@@ -1698,10 +1698,10 @@ static char *ny_read_stdin_all(void) {
   return buf;
 }
 
-static bool ny_repl_batch_can_fast_run(const char *src) {
+static bool ny_repl_batch_can_fast_run(const char *src, bool explicit_repl) {
   if (!src)
     return false;
-  if (!ny_env_enabled("NYTRIX_REPL_FAST_PIPE"))
+  if (!explicit_repl && !ny_env_enabled("NYTRIX_REPL_FAST_PIPE"))
     return false;
   const char *p = src;
   while (*p) {
