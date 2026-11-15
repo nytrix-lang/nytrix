@@ -8,8 +8,22 @@ samples and two warm-ups. Times are medians unless identified as individual
 observations. Matching checksums establish agreement for the measured input,
 not general correctness.
 
+The latest run is summarized as a runtime-ratio distribution against Host C,
+not a wall of per-fixture timing columns. Ratios below `1×` are faster than C;
+ratios above `1×` are slower. The linked raw JSON retains every fixture's
+measurements, checksums, and route metadata for exact comparisons.
+
 Prerequisites: none; these are dated measurements, not current performance
 claims.
+
+## Quick navigation
+
+- [Latest full benchmark graph](#latest-full-benchmark-run)
+- [Measurement and profiling method](performance.md)
+- [Compilation and startup results](#compilation-and-startup)
+- [Compiler build-time fixes (2026-11-12)](#compiler-build-time-fixes-2026-11-12)
+- [Runtime and code-generation investigations](#vectorization-floating-point-and-addressing)
+- [Contribution and verification procedures](../CONTRIBUTE.md)
 
 [Performance](performance.md) owns investigation methods;
 [Contributing](../CONTRIBUTE.md) owns build and verification procedures.
@@ -168,13 +182,13 @@ or parallel HM was implemented.
 
 The retained changes are confined to two compiler translation units:
 
-- `src/code/backend/ir/verify.c` builds a last-definition index during its
+- `src/code/backend/core/verify.c` builds a last-definition index during its
   existing verification setup. Scalar-class and ownership checks use constant
   time definition lookup instead of repeatedly scanning the whole function.
   Same-block reaching-store checks, recursion bounds, and all ABI/ownership
   checks remain. PHI, select, and local-store helpers avoid building analyses
   when there are no corresponding instructions.
-- `src/code/lang/lower.c` indexes immediate valid `use` declarations per module
+- `src/code/lang/ny/lower/lower.c` indexes immediate valid `use` declarations per module
   or block for each compilation snapshot. Recursive re-export lookup visits
   those declarations in the same source order, without rescanning unrelated
   function and variable declarations. Alias, wildcard, cycle, and depth rules
@@ -711,102 +725,53 @@ reverted; this correctness fix does not establish a compile-time speedup.
 
 ## Latest full benchmark run
 
-Generated automatically by the full `ny-test --bench` run at 2026-11-11 08:57:04 CET.
-Host: AMD EPYC 7642; target `x86_64`; compiler `fnv1a64:c2e30831b14c1e99`.
+Generated automatically by the full `ny-test --bench` run at 2026-11-13 21:20:02 CET.
+Host: AMD EPYC 7642; target `x86_64`; compiler `fnv1a64:a2dcf474083c09de`.
 NYR: `-O3`, profile `peak`, tier `opt`, engine `NYR`, cache `warm`.
 C: clang version 23.1.4; flags `-O3 -march=native`. NYC flags `-O3 -c`.
-Samples: 3 plus 1 warm-up; fixture workers 15, route workers 1.
+Samples: 3 plus 1 warm-up; fixture workers 20, route workers 1.
 Results: 77 fixtures; 75 passed, 1 failed or mismatched, 1 timer controls.
-Measurement qualifiers: 0 low-time, 0 noisy; 0 fixture budget misses.
+Measurement qualifiers: 0 low-time, 0 noisy; 1 fixture budget misses.
 
-| Fixture | Status | NYR | LLVM | Host C | NYC | NYR/C | LLVM/C | NYR/LLVM |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `binary-trees` | ok | 2.3µs | 2.9µs | 2.6µs | 2.4µs | 0.86x | 1.10x | 0.79x |
-| `binary` | ok | 840µs | 282µs | 2.39ms | 1.77ms | 0.35x | 0.12x | 2.98x |
-| `collatz` | ok | 82µs | 53µs | 39µs | 47µs | 2.10x | 1.36x | 1.54x |
-| `euler9` | ok | 65µs | 56µs | 22µs | 29µs | 2.99x | 2.56x | 1.17x |
-| `expression-tree` | ok | 7.18ms | 6.99ms | 7.87ms | 10.3ms | 0.91x | 0.89x | 1.03x |
-| `fannkuch` | ok | 233ms | 210ms | 218ms | 245ms | 1.06x | 0.96x | 1.11x |
-| `graph-bfs` | ok | 35.6ms | 29.4ms | 28.1ms | 40.3ms | 1.26x | 1.04x | 1.21x |
-| `havlak` | ok | 2.72ms | 2.67ms | 2.45ms | 3.17ms | 1.11x | 1.09x | 1.02x |
-| `knight` | ok | 57µs | 155µs | 33µs | 42µs | 1.74x | 4.71x | 0.37x |
-| `knucleotide` | ok | 442µs | 530µs | 373µs | 478µs | 1.19x | 1.42x | 0.83x |
-| `mandel` | ok | 129µs | 99µs | 78µs | 101µs | 1.65x | 1.27x | 1.30x |
-| `mandelbrot` | ok | 322µs | 253µs | 252µs | 430µs | 1.28x | 1.00x | 1.27x |
-| `n-body` | ok | 2.76ms | 1.99ms | 1.98ms | 2.36ms | 1.39x | 1.00x | 1.39x |
-| `nqueens` | ok | 32.1ms | 21.2ms | 20.8ms | 33.1ms | 1.54x | 1.02x | 1.51x |
-| `page-rank` | ok | 19µs | 7.6µs | 4.8µs | 19µs | 3.96x | 1.58x | 2.50x |
-| `pbkdf2` | ok | 138µs | 134µs | 1.19ms | 2.46ms | 0.12x | 0.11x | 1.03x |
-| `prime` | ok | 1.38ms | 1.28ms | 1.26ms | 1.38ms | 1.09x | 1.01x | 1.07x |
-| `queen` | ok | 74µs | 67µs | 51µs | 52µs | 1.45x | 1.30x | 1.11x |
-| `sha256` | ok | 1.43ms | 1.42ms | 939µs | 2.54ms | 1.53x | 1.51x | 1.01x |
-| `sieve` | ok | 5.49ms | 6.26ms | 4.85ms | 5.57ms | 1.13x | 1.29x | 0.88x |
-| `sor` | ok | 987µs | 938µs | 1.04ms | 1.42ms | 0.95x | 0.90x | 1.05x |
-| `spectral` | ok | 84µs | 58µs | 51µs | 93µs | 1.65x | 1.14x | 1.45x |
-| `call-chain` | ok | 530µs | 541µs | 249µs | 510µs | 2.13x | 2.17x | 0.98x |
-| `calls` | ok | 115µs | 111µs | 102µs | 124µs | 1.13x | 1.09x | 1.03x |
-| `thread-ring` | ok | 5.48ms | 5.33ms | 5.04ms | 2.88ms | 1.09x | 1.06x | 1.03x |
-| `dict-oracle` | ok | 83µs | 73µs | 28µs | 27µs | 2.99x | 2.62x | 1.14x |
-| `dict-set` | fail | 48.1ms | 104ms | 65.1ms | — | 0.74x | 1.60x | 0.46x |
-| `dict` | ok | 9.96ms | 11.9ms | 5.67ms | 6.76ms | 1.76x | 2.10x | 0.84x |
-| `hash` | ok | 4.62ms | 5.36ms | 3.95ms | 4.60ms | 1.17x | 1.35x | 0.86x |
-| `heapsort` | ok | 4.73ms | 2.77ms | 2.63ms | 5.19ms | 1.80x | 1.05x | 1.71x |
-| `iter` | ok | 368µs | 409µs | 641µs | 874µs | 0.57x | 0.64x | 0.90x |
-| `list-any-append` | ok | 9.52ms | 11.4ms | 11.4ms | 10.2ms | 0.83x | 1.00x | 0.83x |
-| `list-dynamic` | ok | 4.28ms | 4.70ms | 4.60ms | 5.49ms | 0.93x | 1.02x | 0.91x |
-| `list` | ok | 4.35ms | 4.46ms | 4.25ms | 4.45ms | 1.02x | 1.05x | 0.98x |
-| `records` | ok | 45.5ms | 51.8ms | 18.5ms | 61.9ms | 2.47x | 2.81x | 0.88x |
-| `splay` | ok | 4.24ms | 3.65ms | 3.83ms | 6.31ms | 1.11x | 0.95x | 1.16x |
-| `vector` | ok | 379µs | 381µs | 265µs | 387µs | 1.43x | 1.44x | 0.99x |
-| `bce-matrix` | ok | 2.86ms | 6.38ms | 2.29ms | 6.45ms | 1.25x | 2.79x | 0.45x |
-| `bigint-oracle` | ok | 39.5ms | 34.1ms | 3.74ms | 3.95ms | 10.57x | 9.13x | 1.16x |
-| `dgemm` | ok | 62µs | 42µs | 44µs | 63µs | 1.41x | 0.94x | 1.50x |
-| `fft` | ok | 17µs | 28µs | 14µs | 23µs | 1.15x | 1.94x | 0.59x |
-| `fibonacci` | ok | 113µs | 170µs | 131µs | 165µs | 0.86x | 1.29x | 0.67x |
-| `float-cmp-oracle` | ok | 15µs | 15µs | 14µs | 18µs | 1.10x | 1.07x | 1.03x |
-| `float` | ok | 9.71ms | 9.49ms | 9.55ms | 9.71ms | 1.02x | 0.99x | 1.02x |
-| `intops` | ok | 653µs | 636µs | 526µs | 592µs | 1.24x | 1.21x | 1.03x |
-| `linpack` | ok | 161µs | 108µs | 146µs | 286µs | 1.11x | 0.74x | 1.49x |
-| `matrix-raw` | ok | 45µs | 26µs | 28µs | 34µs | 1.60x | 0.94x | 1.70x |
-| `matrix` | ok | 22µs | 15µs | 7.4µs | 24µs | 3.04x | 2.04x | 1.49x |
-| `pbkdf2` | ok | 1.02ms | 371µs | 1.18ms | 2.44ms | 0.87x | 0.31x | 2.76x |
-| `pidigits` | ok | 9.5µs | 7.1µs | 5.9µs | 15µs | 1.61x | 1.20x | 1.34x |
-| `sha256` | ok | 784µs | 732µs | 941µs | 2.40ms | 0.83x | 0.78x | 1.07x |
-| `cmov-sort` | ok | 476µs | 693µs | 368µs | 815µs | 1.30x | 1.88x | 0.69x |
-| `currying` | ok | 4.77ms | 6.81ms | 6.0µs | 5.9µs | 791.81x | 1130.78x | 0.70x |
-| `dce` | ok | 18µs | 11µs | 3.27ms | 2.79ms | <0.01x | <0.01x | 1.66x |
-| `escape-loop` | ok | 4.76ms | 4.13ms | 4.21ms | 8.25ms | 1.13x | 0.98x | 1.15x |
-| `gcbench` | ok | 46.3ms | 47.8ms | 25.6ms | 27.9ms | 1.81x | 1.87x | 0.97x |
-| `inline` | ok | 58µs | 57µs | 26µs | 75µs | 2.20x | 2.16x | 1.02x |
-| `licm-math` | ok | 4.68ms | 4.71ms | 4.78ms | 5.41ms | 0.98x | 0.99x | 0.99x |
-| `licm` | ok | 77µs | 85µs | 39µs | 102µs | 1.95x | 2.15x | 0.91x |
-| `loop-unswitch` | ok | 4.52ms | 4.90ms | 4.28ms | 4.55ms | 1.06x | 1.14x | 0.92x |
-| `loop` | ok | 1.16ms | 1.16ms | 1.04ms | 1.16ms | 1.12x | 1.11x | 1.00x |
-| `mixed-static-island` | ok | 18µs | 14µs | 28µs | 28µs | 0.63x | 0.51x | 1.24x |
-| `native-oracle` | ok | 61µs | 53µs | 27µs | 25µs | 2.28x | 2.00x | 1.14x |
-| `recursive-fibonacci` | ok | 291ns | 221ns | 220ns | 240ns | 1.32x | 1.00x | 1.32x |
-| `startup` | ok | 29ns | 28ns | 28ns | 28ns | n/a | n/a | n/a |
-| `straight` | ok | 20µs | 20µs | 20µs | 20µs | 1.01x | 1.01x | 1.00x |
-| `tce-recursion` | ok | 93µs | 106µs | 83µs | 93µs | 1.12x | 1.28x | 0.87x |
-| `time-profile` | ok | 47µs | 44µs | 33µs | 35µs | 1.43x | 1.34x | 1.07x |
-| `append-scaling` | ok | 9.91ms | 7.75ms | 6.48ms | 18.5ms | 1.53x | 1.20x | 1.28x |
-| `fasta` | ok | 1.34ms | 1.53ms | 977µs | 1.17ms | 1.37x | 1.56x | 0.88x |
-| `json-parser` | ok | 15.5ms | 10.7ms | 12.3ms | 24.9ms | 1.25x | 0.87x | 1.45x |
-| `knucleotide` | ok | 107µs | 74µs | 71µs | 104µs | 1.50x | 1.03x | 1.45x |
-| `repeat` | ok | 85.8ms | 83.9ms | 85.3ms | 119ms | 1.01x | 0.98x | 1.02x |
-| `revcomp` | ok | 6.0µs | 5.2µs | 2.7µs | 8.1µs | 2.24x | 1.95x | 1.15x |
-| `string` | ok | 181µs | 206µs | 189µs | 272µs | 0.96x | 1.09x | 0.88x |
-| `word-frequency-scan` | ok | 3.04ms | 2.34ms | 2.24ms | 3.25ms | 1.36x | 1.04x | 1.30x |
-| `word-frequency` | ok | 4.73ms | 4.76ms | 3.74ms | 5.93ms | 1.26x | 1.27x | 0.99x |
+### Runtime relative to Host C
+
+Fixture medians are grouped by **Nytrix / C time**: lower is faster. Only correctness-passing, stable, above-timer-floor comparisons are counted; the `1×` boundary means parity. This distribution is an overview, not a replacement for per-fixture samples in the linked raw report.
+
+<svg width="880" height="330" viewBox="0 0 880 330" role="img" aria-label="Distribution of NYR and LLVM benchmark ratios relative to Host C">
+<text x="440" y="22" text-anchor="middle" font-size="16" fill="currentColor">Workloads by relative runtime</text>
+<line x1="82" y1="232" x2="780" y2="232" stroke="var(--border)" stroke-width="1"/><text x="70" y="236" text-anchor="end" font-size="11" fill="var(--muted)">0</text>
+<line x1="82" y1="186" x2="780" y2="186" stroke="var(--border)" stroke-width="1"/><text x="70" y="190" text-anchor="end" font-size="11" fill="var(--muted)">9</text>
+<line x1="82" y1="140" x2="780" y2="140" stroke="var(--border)" stroke-width="1"/><text x="70" y="144" text-anchor="end" font-size="11" fill="var(--muted)">18</text>
+<line x1="82" y1="94" x2="780" y2="94" stroke="var(--border)" stroke-width="1"/><text x="70" y="98" text-anchor="end" font-size="11" fill="var(--muted)">27</text>
+<line x1="82" y1="48" x2="780" y2="48" stroke="var(--border)" stroke-width="1"/><text x="70" y="52" text-anchor="end" font-size="11" fill="var(--muted)">36</text>
+<rect x="110" y="222" width="34" height="10" rx="3" fill="var(--c1)"/><text x="127" y="218" text-anchor="middle" font-size="11" fill="currentColor">2</text>
+<rect x="152" y="207" width="34" height="25" rx="3" fill="var(--c2)"/><text x="169" y="203" text-anchor="middle" font-size="11" fill="currentColor">5</text>
+<text x="148" y="250" text-anchor="middle" font-size="11" fill="var(--muted)"><0.5×</text>
+<rect x="252" y="202" width="34" height="30" rx="3" fill="var(--c1)"/><text x="269" y="198" text-anchor="middle" font-size="11" fill="currentColor">6</text>
+<rect x="294" y="202" width="34" height="30" rx="3" fill="var(--c2)"/><text x="311" y="198" text-anchor="middle" font-size="11" fill="currentColor">6</text>
+<text x="290" y="250" text-anchor="middle" font-size="11" fill="var(--muted)">0.5–0.8×</text>
+<rect x="394" y="94" width="34" height="138" rx="3" fill="var(--c1)"/><text x="411" y="90" text-anchor="middle" font-size="11" fill="currentColor">27</text>
+<rect x="436" y="54" width="34" height="178" rx="3" fill="var(--c2)"/><text x="453" y="61" text-anchor="middle" font-size="11" fill="currentColor">35</text>
+<text x="432" y="250" text-anchor="middle" font-size="11" fill="var(--muted)">0.8–1.25×</text>
+<rect x="536" y="105" width="34" height="127" rx="3" fill="var(--c1)"/><text x="553" y="101" text-anchor="middle" font-size="11" fill="currentColor">25</text>
+<rect x="578" y="146" width="34" height="86" rx="3" fill="var(--c2)"/><text x="595" y="142" text-anchor="middle" font-size="11" fill="currentColor">17</text>
+<text x="574" y="250" text-anchor="middle" font-size="11" fill="var(--muted)">1.25–2×</text>
+<rect x="678" y="156" width="34" height="76" rx="3" fill="var(--c1)"/><text x="695" y="152" text-anchor="middle" font-size="11" fill="currentColor">15</text>
+<rect x="720" y="171" width="34" height="61" rx="3" fill="var(--c2)"/><text x="737" y="167" text-anchor="middle" font-size="11" fill="currentColor">12</text>
+<text x="716" y="250" text-anchor="middle" font-size="11" fill="var(--muted)">≥2×</text>
+<text x="26" y="140" text-anchor="middle" font-size="11" fill="var(--muted)">fixture count</text>
+<rect x="590" y="295" width="12" height="12" rx="2" fill="var(--c1)"/><text x="608" y="306" font-size="12" fill="currentColor">NYR (75)</text><rect x="708" y="295" width="12" height="12" rx="2" fill="var(--c2)"/><text x="726" y="306" font-size="12" fill="currentColor">LLVM (75)</text>
+</svg>
+
 
 Checksum and execution failures:
 
 | Fixture | Status | NYR checksum | LLVM checksum | C checksum | NYC checksum | Return codes (NYR/LLVM/C/NYC) | NYC diagnostic |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dict-set` | fail | `749999` | `749999` | `749999` | `—` | 0/0/0/139 | NYC execution failed (exit 139, failures 9) |
+| `currying` | fail | `14017005` | `14017005` | `14017005` | `—` | 0/0/0/139 | NYC execution failed (exit 139, failures 9) |
 
 The empty timer control is shown for completeness and is excluded from workload ratios.
-Raw report: `build/bench-reports/bench-20261111-085551-3992942.json`.
+Raw report: `build/bench-reports/bench-20261113-211904-2583504.json`.
 
 <!-- AUTO_BENCHMARK_RESULTS_END -->
 
@@ -1673,6 +1638,243 @@ the reference and candidate. An earlier aggregate SMT check reached its 40 s
 timeout on both the reference and initial candidate, and supplies no passing
 execution result. The normal `ny-full` build and focused range, boolean, VRP,
 and bounds-check drivers also passed in the shared checkout.
+
+### Runtime gate investigation (2026-11-13)
+
+`./make bench --jobs 4 --bench-run 5 --bench-warmup 2` completed all 77
+fixtures with matching checksums and no execution failures. Its JSON classified
+62 rows as `ok`, 14 as unstable, and `gcbench` as a fixture-budget regression.
+Sixty fixtures had at least one comparable NYR/C, LLVM/C, or NYC/C ratio above
+1.2x. The EPYC 7642 host was shared with compiler and kernel builds (load roughly
+39–50, 66 GB available in `/tmp`). This is investigation evidence, not an idle
+host gate pass. The report precedes the scalar and wrapper changes below.
+
+The `iter` post-inline failure exposed two separate vectorizer assumptions:
+unrolling copied only instructions before the induction update, potentially
+omitting a later reduction update; vector accumulation emitted the final
+reduction at a named successor after an unlabeled exit had already observed it.
+Unrolling now requires the reduction update within its cloned prefix. The
+accumulator result is emitted at the actual exit block, preserving vectorization
+and dominance of exit observations. The vector metadata driver checks both
+orders and exit observations with vector accumulation enabled and disabled.
+Native and LLVM return checksum `400020000`.
+
+The C `iter` reference now uses preallocated, zero-initialized buffers, matching
+the Ny fixture's allocation scope instead of timing dynamic append growth.
+This changes the reference baseline. A focused 5+2 run reported NYR 34 µs and
+LLVM 27 µs; a later cold run under contention reported noisy 72/52 µs results.
+Neither focused result replaces the full gate. `time-profile` also remains
+noise-sensitive; its status has not been hidden or its samples discarded.
+
+The `iter` reduction also exposed a loop-phi carry gap in register allocation.
+`coalesce_loop_edges` rejected any phi edge whose edge block had more than one
+predecessor, even when the copy source was defined in that edge block. The
+accumulator phi (header block 13, `v279`) therefore spilled and reloaded every
+iteration. The carry now accepts a source defined on the edge and uses that
+edge's live segment; only a source that must arrive across the branch still
+requires a unique predecessor and a terminator-ending segment. After the fix,
+the hot latch is `vpaddq ymm10, ymm10, ymm9` with the accumulator resident in
+`ymm10`; the only remaining stack traffic is the loop-exit store/reload at
+`[rbp-2352]`. Focused 5+2 warm runs pinned to an idle CPU reported checksum
+`400020000`, NYR 357–369 µs, LLVM 356–364 µs, C 267–275 µs, NYC 304–307 µs
+(NYR/C 1.30–1.38x, NYR/LLVM 1.00–1.02x).
+
+That harness ratio is not a code comparison. The same fixture built as a
+standalone AOT executable measured 288–307 µs against C at 266–276 µs
+(1.08–1.12x). Both kernels fault the same pages inside the timed region (about
+80 in map, 78 in reverse, none in sum), but `ny -run` starts with about 6,300
+user page faults against C's 260. Pre-touching 24.6 MB in the standalone AOT
+process raised it to about 342 µs and C to about 351 µs, reproducing the
+harness range. The extra cost is first-touch allocation amplified by the
+compiler's resident set, not generated loop code. The result is also
+cache-state sensitive: forcing a fresh stencil or JIT compile
+(`NYTRIX_STENCIL_CACHE=0` or `NYTRIX_JIT_CACHE=0`) pre-faults the heap during
+compilation and the same timed region reports about 34 µs, while the default
+warm-cache harness reports about 350 µs. Keep the cache state fixed when
+comparing and do not read the cold-compile figure as a code result.
+
+One real code gap remains in this fixture: the reverse loop is scalar because
+the affine vectorizer rejects negative strides (`access.stride < 0` in
+`loop_vectorize.c`), while C emits a 4-lane `vpermq` reverse load. It accounts
+for roughly 10 µs of the standalone gap and is left as a vectorizer item.
+
+The new `phi_elim_deep_vec8` regression also showed that vector phi
+elimination materialized `vec8.load.i64`/`vec8.store.i64` without the
+`MAY_TRAP` effect bit required by the verifier, and that its hand-built loop
+used a backedge label that was not a CFG predecessor. Both are fixed and the
+driver passes.
+
+Scalar assembly review found that `3 * n` retained a constant left operand and
+missed the x86 immediate/LEA selection used by `n * 3`. Machine lowering now
+normalizes integer commutative operands without changing floating operations.
+Native execution tests cover both operand orders, factors 3/5/9, large and
+negative constants, live inputs, and wrapping limits. The boolean peephole also
+removes positive-polarity comparisons of an exact `x & 1` result. Its regression
+checks negative inputs, integer extremes, both mask operand orders, and
+comparisons against -1/0/1/2. Native `collatz` assembly uses LEA and omits the
+previous materialized equality comparison; its checksum remains `178`.
+
+## Collatz mask-test fusion (2026-11-13)
+
+The collatz inner loop lowers `if (n & 1) == 1 { n = 3*n+1 } else { n >>= 1 }`
+to a SELECT whose condition is the mask `n & 1` itself (not a `==`/`!=` compare
+against it). The x86-64 NIR emitter in
+`src/code/backend/mach/arch/x86/machine.c` now recognizes a SELECT whose
+condition is directly `AND(x, 1)` and emits `testq $1, %rax` + `cmovne`, dropping
+the `and` instruction and the redundant register copies entirely. The AND's
+stack home is elided, and the source value stays live through the SELECT for
+register coloring.
+
+Before: `mov n,%rax; and $1,%rax; mov n,%r9; sar $1,%r9; ...; test %rax,%rax; cmovne`.
+After: `sar $1,%r9; lea (%r9,%r9,2),%r9; add $1,%r9; test $1,%rax; cmovne`.
+
+Checksum `178` matches C/LLVM/NYC. Focused timing shows the Ny kernel at
+~12µs vs C ~8.5µs (~1.4x; the reported 2.9x was a `ny--time` JIT-run overhead
+artifact, not a kernel gap). Whole-program Ny time improved from ~15ms to
+~12ms, still dominated by runtime and page-fault cost rather than the kernel.
+
+A matching object-encoder pass was prototyped in `src/code/backend/mach/arch/x86/object.c`
+but produced a checksum mismatch (`9` vs `178`) and was reverted; the NIR
+emitter path is sufficient and correct.
+
+A cold GCC rerun exposed an independent reference-wrapper defect: macro-renaming
+C `main` removes its implicit successful return. The timer wrapper now inserts
+an explicit final zero return into that body, preserving explicit early failure
+returns. Its body scan skips comments and quoted braces. The wrapper regression
+executes fallthrough, explicit failure, nested-block, quoted-brace, and argc/argv
+cases through the selected host compiler.
+
+Before runtime work was prioritized, a current-tree editor object compile with
+six caches disabled took 99.24 s wall and 2,772,484 KiB peak RSS. Reported phases
+were 10.36 s type validation, 12.37 s code generation, and 85.69 s object emission;
+phase timings may be nested and must not be summed. A 10-second CPU sample put
+19.28% of samples in `nyr_find_module_in_root_cached`. That helper now rejects
+statement kinds that cannot contain modules before hashing/caching guaranteed
+misses. Four existing alias/reexport/module fixtures passed cold. No isolated
+compile-time speedup or 15-second acceptance result is claimed.
+
+### Compiler build-time fixes (2026-11-12)
+
+Machine: AMD EPYC 7642, 96 threads, 62 GB, shared with other agents. Cold means
+the native, AOT, JIT, stencil, and stdlib caches disabled with a private build
+of the current tree. These are single-session measurements taken at load 8–20,
+not gate evidence. Twelve of the thirteen root projects meet 15 s; no UI
+project does, so the all-project target stays open.
+
+| Project (`-o`, cold) | wall | dominant phase |
+| --- | --- | --- |
+| herodoc | 0.36 s | parse/codegen |
+| ffi | 1.15 s | codegen |
+| args, 110, hexdump, matrix, conway | 2.6–3.5 s | codegen, emit |
+| ant, brainfuck, donut, server | 3.8–4.3 s | emit |
+| sound | 8.7 s | emit |
+| animation | 26.6 s | emit 19.5 s |
+| pong | 36.5 s | emit 28.0 s |
+| term | 51.8 s | emit 36.1 s |
+| monitor | 54.7 s | emit 43.1 s |
+| synth | 60.6 s | emit 49.1 s |
+| input | 95.1 s | emit 78.2 s |
+| engine | 87.0 s | emit 72.9 s |
+| editor | 73.2 s | emit 60.6 s |
+| xtool | 6.8 s | emit 5.1 s |
+
+Emit object is the dominant phase in every UI project. Per-project fixes in
+this batch removed the HM blockers in the UI library (Wayland clipboard
+wrappers, asset font/catalog defaults, engineering batch helpers, camera
+`scale`). The remaining inference fixes made heterogeneous list literals
+`list<any>` and bare
+`list`/`set`/`tuple`/`dict` annotations use `any` elements; the `gf` scalar
+overloads were rewritten from a comptime template into three explicit
+functions, which removed `editor`'s nested-dict error and `xtool`'s
+`expected gf, got int` error. A per-vreg first/last live-range pre-check in
+`nyr_mach_regalloc_segment_at` measured no gain (animation emit 25.4 s vs
+24.6 s, input 75.5 s vs 73.2 s) and was reverted.
+
+The inliner was the other dominant cost. `nyr_inline_general` rebuilt the
+caller CFG topology, loop depths, and type map after every committed splice, so
+a 63k-instruction driver with thousands of tiny calls became quadratic. It now
+stops after 128 splices per function (`NYTRIX_INLINE_MAX_SPLICES`) and skips
+bodies above 100k instructions (`NYTRIX_INLINE_BODY_CAP`). Functions with fewer
+than 128 inlinable calls are unchanged. This took `editor` from 270.7 s (at a
+512-splice cap) to 205.8 s and `engine` from 122.9 s to 93.4 s. Indexing float
+and vector segments by the instruction where they start or end (the scalar
+allocator already did this) then took `engine` to 87.0 s. Finally, the
+loop-edge coalescer's per-candidate `segment_in_block_vreg` scan was replaced
+with a per-vreg index, and then with a one-time `(vreg, block) -> unique
+segment` hash table; a block can hold thousands of segments and a long-lived
+value can have thousands of its own, so both scans were quadratic. That took
+`editor` from 205.8 s to 73.2 s (emit 189.5 s to 60.6 s). The `engine` and
+`animation` objects are byte-identical before and after the index changes
+(SHA-256 prefixes `f1a8e01a67f1f0a5` and `14a899e7b7b03d59`); engine re-runs
+ranged 85.8–93.3 s (emit 72.2–79.2 s) at load ~20. The focused benchmark
+fixtures still pass, but a full runtime benchmark comparison at this cap is
+still owed.
+
+NYIR type-map initialization now allocates flag regions after type propagation:
+one region per class observed in the function, plus one zeroed region shared
+by absent classes. Typed functions no longer allocate and clear fourteen
+full-size value/local arrays when fewer than seven classes are present. The
+earlier profile attributed 1.85% self time to type-map initialization; this
+allocation change has no matched before/after compile-time measurement, so no
+speedup is claimed and the build-time acceptance items remain open.
+
+Run route `--run=native` with the mock replay environment: pong 36–41 s, input
+109 s, engine 142 s (349 s before this batch's fixes). The default LLVM run
+route takes pong 56 s and input 102 s, and engine segfaults in LLVM
+SimplifyCFG after about 115 s on a malformed PHI (the unmodified release
+compiler does the same, so it is separate from the native route).
+
+Remaining engine native time (87.0 s): encode 72.9 s. In the profile taken
+before the segment index, `nyr_mach_regalloc_segment_at` was 12.3 % self,
+`coalesce_loop_edges` 8.2 %, `mach_float_begin_segments` 6.6 %, and
+`mach_float_end_segments` 2.4 %. The float and vector begin/end scans now use
+per-instruction start/end indexes, like the scalar scans;
+`mach_flush_float_to_home_mode` still scans every vreg once per block. A
+persistent per-function object cache is the larger lever for iteration time.
+`editor` still spends 60.6 s in emit on its giant function, so it remains far
+from the 15 s target even though it now compiles.
+
+### Rejected NYIR CFG-boundary scan experiment (2026-11-12)
+
+On the same AMD EPYC 7642 host, a focused `sound.ny` native compile sampled
+`nyr_cfg_build_impl` at 4.04% of 520 CPU-clock samples. The experiment removed
+its temporary boundary bitmap and one full scan, calculating block starts
+directly in two passes. It passed the CFG regression and x86-64 target suites;
+the emitted object stayed byte-identical
+(`7df680223713507fe982ffb1cec8cb25bbb8412b96990520812393dc5dc2f917`).
+
+The A/B used `build/ny-full-before-cfg` (BuildID
+`994641023b6455a692f0dd04ff5036a9e0809a2f`) and the candidate `ny-full`
+(BuildID `3f061e09c999dd80dc81a1a54bd67ecd807bbaab`) with:
+
+```bash
+NYTRIX_STD_CACHE=0 NYTRIX_STD_BC_CACHE_AUTO=0 \
+  perf stat -r 5 -e task-clock,cycles,instructions -- \
+  build/release/ny-full --no-progress --native-only --opt-level=3 \
+  --run=none --output=build/perf-sound-time.o etc/projects/sound.ny
+```
+
+The same command was run against each compiler twice, in baseline/candidate
+then candidate/baseline order. `nice -n 19` was applied to all runs. The host
+was shared with the NYC Linux build. The user later clarified that it was run
+with `-j32`, not `-j16` as initially recorded; the observed load averages were
+16–20. The OS page cache was not cleared. These timings were taken under
+substantial contention; retain them only as a rejected exploratory run, not
+evidence of a real speedup or regression:
+
+| Order | Baseline elapsed | Candidate elapsed |
+| --- | ---: | ---: |
+| First pair | 7.990 s ± 0.22% | 8.168 s ± 0.43% |
+| Reverse pair | 8.067 s ± 0.18% | 8.104 s ± 0.15% |
+| Mean of pair means | 8.028 s | 8.136 s |
+
+Candidate task-clock and instruction counts were also slightly higher. Its
+single CPU-clock profile sampled `nyr_cfg_build_impl` at 2.91% of 516 samples,
+but that small sample-count shift did not correspond to an end-to-end gain.
+The candidate was reverted; no speedup is claimed. The baseline compiler
+passed `cfg_simplify`, the candidate passed `cfg_simplify` and all 166 x86-64
+target tests, and both compilers emitted the identical object above. This
+experiment did not change the open compile-time acceptance items.
 
 ### Native JIT relocation lookup
 
@@ -2656,7 +2858,746 @@ The prior full report measured 3.04x NYC/C. Object inspection confirms no
 `-fno-builtin`. The copy-residency and visible-definition regressions pass;
 both are registered with the C frontend fixture runner.
 
+### Benchmark LLVM rows and the pinned core bitcode (2026-11-15)
+
+The `knight` and `currying` benchmark rows reported `llvm_rc=139` at `-O3`
+while the same materialized source ran fine by hand. The failure was not in
+MCJIT. `./make bench` pins `build/release/core.bc` when the build tree already
+carries one, but did not refresh it, and `ny_jit_cache_path` hashed only that
+artifact's path, so a cached module linked against an older `core.bc` survived
+the rebuild. Storing to core globals the stale bitcode no longer defined
+resolved to address 0 at `_ny_top_entry` and faulted.
+
+Three changes close it: the bench builds the `core_bc` target before pinning,
+the JIT cache key folds the pinned artifact's size and timestamp, and
+`NY_JIT_CACHE_VERSION` is 33. A fresh `build/release/core.bc` plus those keys
+makes the rows measurable again: `knight` runs 2.56ms NYR (1.75x C, 2.00x
+LLVM), 1.28-1.31ms LLVM (0.88x C), and 2.40ms NYC, with checksum `340233`
+matching on all routes and 0.4% spread across three runs. `currying`'s LLVM row
+is 2.36ms; the row still fails the 4.0x NYR/LLVM gate because its closure loops
+cost about 588ns per indirect call, against about 2ns for the direct loop in a
+20000-iteration micro-benchmark. Closure ABI flags latch once at creation, so
+the per-call re-mark is a no-op; answering it and the flag lookup from a
+memoized resolution instead of the callable lock moved the row from 688x to
+668x NYR/C. The rest of the gap is unattributed: `strace -c` shows no per-call
+syscall and the generated trampoline is three instructions, but `perf` is
+denied on this host.
+
+### Constant-condition select folding (2026-11-15)
+
+`knight` is fully unrolled, and every ternary in the expanded loop body has a
+predicate that depends only on the induction value of the copy (`i >> 1`,
+`i & 1`, `pair == 0 || pair == 3`). Those selects survived to machine code as a
+materialized constant, a `test`, and a `cmovne` from a stack home. Nothing
+folded a `SELECT_I64` whose condition was already a known constant.
+
+`nyr_select_chain_fold` now applies that fold (R0) before its existing rules,
+releasing the dead arm so its constants and selects disappear in the same
+round. `nyr_peephole` has the same rule for conditions proven constant later in
+the pipeline, plus the `select(b, b)` identity. On the `knight` fixture,
+`ny_fn_moves` went from 565 to 498 instructions with no conditional moves left,
+and spills/reloads fell from 485/903 to 382/800.
+
+`./make bench knight --bench-run 5 --bench-warmup 2` reports NYR 2.33-2.38ms
+(1.59-1.62x C, 1.84-1.85x LLVM), LLVM 1.29ms, C 1.47ms, NYC 2.41ms, checksum
+`340233` on every route, 1.9-2.3% noise; the row was 1.75x C (2.56ms) before the
+fold. The
+native artifact is byte-identical whether produced by `--native-only -o` or
+the JIT route (`NY_DUMP_JIT` image matches the object's `moves` prologue), so
+this row measures codegen and not the route. Disabling `loop_unroll`,
+`unroll_jam`, or `if_convert` does not improve it (2.43-2.50ms), and disabling
+`loop_unroll_ssa` is worse (3.86ms), so unrolling is not the residual cost.
+
+What remains is home traffic: 199 of the 498 instructions reference `(%rbp)`
+homes. Cross-block GPR residency is opt-in and loop-only, and after unrolling
+`moves` has no loop, so `x`, `y`, `nx`, `ny`, and `total` reload at every
+unrolled block boundary. Eight compares also fail the flags-fused branch
+(`reason=condition-live-out`; the other 50 fuse). Closing the rest needs
+whole-function residency proofs rather than another peephole. Twelve focused
+fixtures covering ternary, select, if-convert, deferred cleanup, function
+values, and the three modified bench sources pass on the rebuilt compiler.
+
+### Acyclic GPR carry across calls (attempted, reverted 2026-11-15)
+
+`coalesce_unchanged_dag_values` proves that a single-definition value stays in
+one register through acyclic blocks, but it rejected any live region containing
+a call and passed `preserve_gpr_calls = false`, so a call split every color.
+The encoder already keeps callee-saved seeds across a call
+(`mach_call_gpr_home_mask` homes only colors 5-11), so the relaxation was to
+allow call blocks and let the candidate check use `preserve_gpr_calls`, which
+leaves only the ABI callee-saved colors eligible for a call-spanning carry.
+
+The proof then accepted 478 values on `knight` (112 ineligible, 54 with no free
+color), but the object did not change where it mattered: `ny_fn_moves` still
+had 199 `(%rbp)` home operations and the row stayed at 2.35ms, with 503
+instructions instead of 498. Disassembly shows why. `x` and `y` were already
+resident after their one prologue reload, and the repeated homes are
+block-boundary temporaries (`nx`, `ny`, `depth - 1`) plus the multi-def
+accumulator `total`. Those cannot use any unchanged-value proof: the join after
+each range check has predecessors that do not all supply the value, and `total`
+is a PHI at every join. The change was reverted. Closing the rest needs acyclic
+PHI/join coalescing - the `coalesce_loop_edges` all-edge proof generalized to
+non-loop headers - plus an executable regression like `regalloc_loop_phi_carry`
+before it can be enabled by default.
+
+### Acyclic join carry in the encoder (attempted, reverted 2026-11-15)
+
+The proposed follow-up changed `coalesce_loop_edges` itself: non-loop headers
+with no layout backedge now run the same all-edge PHI proof behind
+`NYTRIX_GPR_JOIN_CARRY`, a call-spanning carry is limited to callee-saved
+colors 0-4, and a header that returns the value keeps its home. On `knight`
+seven joins committed (`h=12 v=26 C=7`, `h=21 v=36 C=0`, ... plus the same set
+from the second allocation pass), each with five incoming copies and no call
+use of the PHI.
+
+The emitted code did not change: `.text` was byte-identical to the run with the
+flag off, `ny_fn_moves` stayed at 498 instructions and 199 `(%rbp)` operations,
+and the row stayed at 2.4 ms. Two probes explain why. The encoder does not
+consume the pass allocation; it rebuilds GPR segments with
+`nyr_mach_regalloc_build_x64_class` and seeds a carried value only through
+`mach_segment_at(vreg, block_first_inst)`. Instrumenting that seed loop printed
+no carried segment at any block entry even with `NYTRIX_GPR_LOOP_CARRY=1`, and
+`mach_keep_homes_for_store_live_values` clears `carried` for every value that
+appears in a copy or a store - which is exactly the join PHI set. The bit is
+therefore invisible where it would matter, for loop carries as well.
+
+Two cheaper encoder-side variants were measured and reverted for the same
+reason. Eliding a `mov A,B; mov B,A` reversal (37 such pairs in
+`ny_fn_moves`) and a per-home last-store cache both produced byte-identical
+objects: those pairs are emitted by the inline ALU and copy paths
+(`mach_load_src_preg`, the `emitted2` sequences), not through
+`mach_mov_preg_preg` / `mach_mov_reg_rax`, so hooking those helpers never fires.
+
+Conclusion: acyclic GPR residency needs the encoder to consume an
+explicit carried/allocation contract, or a MACH-level copy-forwarding pass that
+folds `copy a,b; copy b,a` and single-use copy chains before lowering. Another
+allocator-side proof cannot move the object. `src/code/backend/lower/
+regalloc.c` and `src/code/backend/mach/arch/x86/object64.c` were restored to
+their pre-experiment state.
+
+### Same-color copy elision in the x64 encoder (kept 2026-11-15)
+
+The three attempts above looked in the wrong place. The reversed pairs are not
+MACH instructions and not `mach_mov_*` calls: the scalar COPY path in
+`object64.c` required `sp != dp` before moving directly between physical
+registers, so a copy whose source and destination already shared a color fell
+through to `mach_load_op_rax(src)` + `mach_commit_vreg(dst)` and staged the
+value through `%rax` although it was already in the destination register. The
+guard now accepts equal colors and skips the move while keeping the same
+seeding, clobber and home-store bookkeeping. `NYTRIX_NO_SAME_COLOR_COPY=1`
+restores the staging path.
+
+- `knight` `moves`: 498 -> 418 x64 instructions; `.text` 5,240 -> 5,016 bytes
+  (-4.3%); all 37 adjacent reversed pairs are gone; checksum `340233` on the
+  object and JIT routes.
+- Time is neutral rather than a speedup. Eleven interleaved
+  `--native-only -O3 -time -run` samples per side gave old median 2.364 ms /
+  min 2.345 ms and new median 2.378 ms / min 2.307 ms, inside this host's
+  1.9-2.3% noise. The win is code size and instruction count.
+- `collatz`, `nqueens`, `sieve`, `mandelbrot`, `knucleotide`, `calls` and
+  `bigint-oracle` still report `ok` through the benchmark runner after the
+  change. Other fixtures move less: `.text` loses 8 bytes on `collatz`, 32 on
+  `sieve`, and is unchanged on `nqueens`, so this is a targeted fix for
+  coalesced definitions rather than a corpus-wide shrink.
+- A full `--bench-correctness` sweep over all 77 `etc/tests/bench/**/*.nshape`
+  passes 76 of 77 with this change. The single failure is
+  `startup/currying.nshape`, which fails identically without the change (it is
+  also the one `FAIL` row in the assembly audit).
+
 Next:
 
 - [Performance](performance.md) — measurement method and profile validation.
 - [Changelog](../CHANGELOG.md) — verified release records.
+
+## i386 object writer compact encoding (kept 2026-11-15)
+
+The i386 ELF object writer was emitting the longest form of every stack-relative
+instruction: `NY_I386_EBP_OP` always produced mod=10 disp32 `(%ebp)` memops, and
+the frame reservation/adjustment always used the `0x81` imm32 group (seven bytes
+per access where three would do).
+
+Changes in `src/code/backend/mach/arch/x86/object.c`:
+
+- `NY_I386_EBP_OP` now takes the ModRM register field and selects mod=01 disp8
+  for offsets in `[-128,127]`, falling back to mod=10 disp32. Offset 0 still
+  takes the disp8 form because mod=00 with base=EBP encodes disp32-without-base.
+- `ny_i386_obj_mov_imm32` (`c7 /0`, the home store used by `NYIR_CONST_I64`)
+  uses `c7 45 disp8 imm32` for narrow offsets.
+- `ny_i386_obj_add_esp_imm` and the prologue use `0x83 /0` and `0x83 /5` imm8
+  forms for stack adjustments up to 127 bytes.
+- `NYTRIX_NO_I386_DISP8=1` forces the old all-disp32 memops so both encodings
+  can be measured from one binary.
+
+Measured with `--native-backend x86 --native-only -O3 --nyr-verify -emit-only -o
+out.o`, taking `.text` bytes through `objcopy -O binary --only-section=.text`:
+
+| build | `knight` `.text` | recursive `fib(12)` `.text` |
+| --- | --- | --- |
+| all-disp32 baseline (`NYTRIX_NO_I386_DISP8=1`) | 8,379 | 1,036 |
+| disp8 memops only | 8,015 | not measured |
+| disp8 memops + imm8 frame forms | 7,909 | 804 |
+
+The `knight` object file shrank 14,304 -> 13,940 bytes. Its own 616-byte frame is
+out of imm8 reach, so its saving is the disp8 memops; the small recursive
+fixture's frame fits a signed byte and its post-call cleanups also collapse to
+`add $imm8,%esp`, giving the combined 22% reduction.
+
+Verification: `--pattern i386` 13/13 and `--pattern elf32` 45/45. The ELF32
+fixtures link the emitted object with clang and execute it under qemu, so these
+encodings are checked by running rather than only by assembling. The x86-64
+object writer and its same-color copy elision are untouched.
+
+## Multi-segment home sharing in the x64 home layout (attempted, reverted 2026-11-15)
+
+`mach_vreg_home_colorable` in `mach/arch/x86/object/regalloc.h` only let
+single-block intervals share a vreg home. Generalizing it to the union of all of
+a value's resident segments (min start / max end, still rejecting call-bearing
+blocks, reload/spill/carried segments, frame-loaded incoming args and float CMP
+results) is a safe extension, since a home is only touched while its value is
+live, but it bought nothing measurable on the hot fixture: `knight` `.text`
+stayed at 5,016 bytes with checksum `340233`, while stack-relative ops went
+199 -> 206 (all still disp8). `--pattern regalloc` 11/11 and `--pattern codegen`
+15/15 passed, but with no size or frame change it fails the rule of keeping only
+measured wins, so the edit was reverted.
+
+The reason is structural: values that stay resident across blocks are already
+colored into registers, so the homes that could gain from sharing are spilled
+ones, which the eligibility filter rejects. The remaining frame bytes are cold
+spill slots, not shareable resident homes. Shrinking them needs spill-slot
+reuse (interval-based slot coloring over spill segments), not home sharing.
+
+## Spill-slot coloring in the x64 home layout (kept 2026-11-15)
+
+`mach_build_vreg_homes` gave every value that was not a single-block resident its
+own home slot. Those are the spilled values, and they dominate the frame: `knight`
+reserved 616 bytes of homes for 104 vregs while only 27 values shared a slot.
+
+`mach_vreg_home_spill_interval` now colors spilled values by the union of all
+their live segments (min start / max end), restricted to GPR-class values with an
+8-byte home that actually touch their home (spill, reload, or spilled color).
+Incoming-argument homes and floating-predicate GPR results keep unshared slots,
+exactly as in the resident path. Disjoint live ranges reuse one slot; overlapping
+ones keep separate slots. A call cannot alias because any value live across it
+has segments on both sides, so its union range covers the call instruction and
+overlaps anything live there.
+
+`NYTRIX_NO_SPILL_HOME_COLOR=1` restores one slot per value so both layouts can be
+measured from one binary.
+
+| fixture | `.text` before -> after | frame bytes before -> after |
+| --- | --- | --- |
+| `knight` | 5,016 -> 4,688 (-6.5%) | 616 -> 488 |
+| `compose-local` | 7,040 -> 6,800 (-3.4%) | 632 -> 488 |
+| `combs-test` | 3,152 -> 3,152 | 88 -> 72 |
+| `eq-test` | 3,928 -> 3,912 | 136 -> 136 |
+| `unicode-identifiers` | 2,632 -> 2,624 | 1,552 -> 1,552 |
+
+`knight` gained 12 instructions (983 -> 995) while losing 328 bytes: the smaller
+frame pulls more accesses into disp8 reach, and reused slots trade distinct
+offsets for shorter encodings.
+
+Correctness: `knight` checksum `340233` is unchanged; `--pattern x86` 223/223,
+`--pattern regalloc` 11/11, `--pattern codegen` 15/15, `--pattern copy` 8/8. A
+full `--bench-correctness` sweep reports 2,357/2,366. The 9 failures are
+`code/probes/tools/doc-rank`, `doc-meta`, `lang/memory/sanitizer-thread-race`,
+`code/intermediate/ny/bare/asm-artifacts`, `code/probes/cli/terminal`,
+`code/intermediate/ny/vm-disasm-artifact-diff`, `lang/comptime/comptime-contracts`
+and both `lang/errors/parser/invalid-byte-stops` fixtures; each one fails
+identically under `NYTRIX_NO_SPILL_HOME_COLOR=1 NYTRIX_NO_SAME_COLOR_COPY=1`, so
+they predate both encoder changes. `startup/currying.nshape` remains the known
+failing row from the earlier sweep.
+
+The earlier attempt that only widened `mach_vreg_home_colorable` to multi-segment
+resident values produced nothing because it still excluded every spilled value.
+The frame was never resident-bound; it was spill-bound.
+
+## x64 frame ModRM narrowing covers the hand-rolled paths (kept 2026-11-15)
+
+Frame accesses no longer hand-roll their ModRM byte. Eleven `0x85 disp32` sites
+now call the range-checked `mach_rbp_disp`: the aggregate-parameter home `lea`,
+the SSE scalar op with a memory operand, the v256 `ymm` load/store, packed
+add/sub/and/or/xor on `ymm`, x87 `fld`/`fstp` for sin/cos, `imul` and the ALU
+fallback with a memory operand, `cmov` and `cmp` with a memory source, and
+`cmpq $0, mem; jne`. The last one also keeps its immediate in the `83 /7 ib`
+form, so a nearby home costs `48 83 7d d8 00` instead of `48 83 bd <disp32> 00`.
+The struct-argument staging `lea` uses `mach_rsp_disp`, which now takes a reg
+field and narrows `lea disp8(%rsp), %rdi` to `48 8d 7c 24 <disp8>`.
+
+`NYTRIX_NO_FRAME_DISP8=1` makes both helpers emit disp32, so the frame encoding
+is A/B-able from a single binary. On `knight`:
+
+| encoding | `.text` |
+| --- | --- |
+| disp32-only (`NYTRIX_NO_FRAME_DISP8=1`) | 5,112 |
+| default | 4,688 |
+
+The 424-byte difference is the cumulative value of frame narrowing (8.3% of
+`.text`), not this round's share: `.text` is byte-identical to the pre-change
+encoder on `knight` (4,688), `compose-local` (6,800), `combs-test` (3,152) and a
+small float kernel (688), so the converted sites are cold in those programs.
+
+What remains is not an encoding gap. `knight` still pays disp32 on 303 frame
+accesses, and the spill-colored frame is 488 bytes, so those accesses address
+homes below -128 bytes where disp32 is the only legal form. Converting any of
+them requires slot ordering, not another encoder helper: rank homes by access
+count and pack the hot ones into the low 128 bytes.
+
+Correctness: `--pattern x86` 223/223, `--pattern regalloc` 11/11, `--pattern
+copy` 8/8. `--pattern codegen` is 14/15: `code/derive/dispatch/codegen-match`
+fails deterministically, and it still fails with `NYTRIX_NO_FRAME_DISP8=1`,
+`NYTRIX_NO_SPILL_HOME_COLOR=1`, `NYTRIX_NO_SAME_COLOR_COPY=1`,
+`NYTRIX_NO_SELECT_CHAIN_FOLD=1`, `NYTRIX_NO_FLOAT_GUARD_FOLD=1` and
+`NYTRIX_PEEPHOLE_SKIP_SERIAL_INTEGER=1`, individually and together, so this
+encoder round is not its cause. Its `.nshape` source has no `main` (the harness
+wraps it), so it cannot be run standalone to bisect further; the fixture needs
+its own investigation.
+
+## Hot-slot ordering for x64 frame homes (kept 2026-11-15)
+
+disp8 frame addressing only reaches the 128 bytes below `%rbp`, so which value
+owns which slot decides three bytes per access. The coloring pass allocates in
+live-range order, which says nothing about how often a slot is touched, so the
+homes that fit in disp8 reach were arbitrary.
+
+`mach_order_hot_homes` counts MACH operand references per vreg, but only for
+vregs that actually reach a home: a fully resident value appears in many
+operands and still has no home traffic, so counting it would let it push a hot
+spilled value out of reach. Vregs that share a slot are grouped into one slot
+weight, and the offsets of equal-width slots are permuted so the most-used homes
+sit closest to `%rbp`. Only offsets move — every slot keeps its byte range, its
+width, and the disjointness the coloring pass proved; width-16/32 vector homes
+keep their offsets; the frame stays the same size.
+
+| fixture | allocation order | hot ordering |
+| --- | --- | --- |
+| `knight` | 4,688 | 4,560 (-128, -2.7%) |
+| `compose-local` | 6,800 | 6,712 (-88, -1.3%) |
+| `combs-test` | 3,152 | 3,152 |
+| `eq-test` | 3,912 | 3,912 |
+| `unicode-identifiers` | 2,624 | 2,624 |
+| `unicode-debug7` | 3,280 | 3,280 |
+
+The first attempt weighted every operand reference regardless of home use and
+cost `unicode-identifiers` 8 bytes: resident values outranked spilled ones and
+displaced hot homes. Restricting the weight to home-using vregs removed that and
+improved `knight` from -88 to -128.
+
+`knight`'s checksum is unchanged (`340233`). Correctness: `--pattern x86`
+223/223, `regalloc` 11/11, `copy` 8/8, `codegen` 14/15 (`codegen-match`, which
+fails identically with every encoder hatch disabled and predates this work). The
+full `--bench-correctness` sweep reports 2,286/2,366 both with hot ordering and
+with `NYTRIX_NO_HOT_HOMES=1`. The 80 failures are concentrated in 10-25 s
+UI/font/audio fixtures and were produced while other agents held the machine at
+load 12-26, so they are timeouts rather than encoding differences; the earlier
+quiet-machine sweep was 2,357/2,366.
+
+The remaining ceiling is the low 128 bytes themselves: they also hold the
+callee-save slots and the source frame slots, so only a handful of 8-byte homes
+land in disp8 reach. Ordering frame slots by access frequency is the next lever,
+not more encoder work.
+
+## Short backward branches (kept 2026-11-15)
+
+Every branch was emitted as rel32 (`e9` or `0f 8x` plus four displacement
+bytes) and patched after the trampoline fold, even for loop latches whose target
+was already laid out. A backward edge knows its displacement when it is emitted
+because `block_off[target]` is recorded at that block's start, so
+`mach_emit_branch_to` now emits `eb`/`7x` with a single displacement byte when
+the distance fits a signed byte.
+
+Short branches still record a patch, flagged in `patch_short`, so the trampoline
+fold's byte compaction moves their patch site with the rest of the code. That
+fold only ever drops bytes, and dropping bytes between a backward target and its
+latch can only shrink the displacement, so a rel8 edge cannot fall out of range
+afterwards. Forward edges keep the rel32 placeholder.
+`NYTRIX_NO_SHORT_BRANCHES=1` restores rel32 everywhere for A/B runs.
+
+| fixture | rel32 only | short backward |
+| --- | --- | --- |
+| `knight` | 4,592 | 4,584 (-8) |
+| `compose-local` | 6,712 | 6,680 (-32) |
+| `combs-test`, `eq-test`, `unicode-identifiers`, `unicode-debug7` | - | unchanged |
+
+Only one of `knight`'s 67 branches fits: its loop bodies are larger than the
+128-byte rel8 reach. `compose-local` converts ten. Reaching the rest needs a real
+fixpoint relaxation that also re-derives block alignment, which is a separate
+change rather than another local widening.
+
+`knight`'s checksum is unchanged (`340233`). `--pattern x86` 223/223, `regalloc`
+11/11, `copy` 8/8. The full `--bench-correctness` sweep reports 2,290/2,370, and
+the failing fixtures are exactly those that fail with `NYTRIX_NO_HOT_HOMES=1` in
+the same binary (80, all heavy UI/font/audio fixtures timing out under the load
+other agents put on the machine). The two fixtures' baselines moved by 8-16 bytes
+between builds because of concurrent edits outside this work, so every number
+above is an A/B inside one binary.
+
+## Symbol addresses materialized in the destination color (kept 2026-11-15)
+
+Auditing `knight`'s 4,584-byte `.text` by instruction class showed the largest
+single redundancy was not arithmetic: 169 of its 175 LEAs were
+`leaq sym(%rip),%rax`, roughly one per address-of-global use, and 87 of those
+were immediately followed by `mov %rax,%rdi`/`%rsi`/`%r12`. The pair costs ten
+bytes where `leaq sym(%rip),%rdi` costs seven.
+
+The move is not a machine COPY. `mach_vreg_def_preg` already gave the LEA a
+destination color, and `mach_commit_vreg` stages the RAX result into that color
+with exactly that three-byte move. The indexed-LEA paths in the same case write
+their result straight into the assigned register, so the symbol path now does the
+same: emit `lea` with the color in ModRM and commit through `mach_commit_preg`
+like its neighbours, falling back to the RAX form when the destination has no
+usable color (unassigned, `%rsp`, `%rbp`).
+
+| fixture | RAX staging | in-color | delta |
+| --- | --- | --- | --- |
+| `knight` | 4,584 | 4,320 | -264 (-5.8%) |
+| `compose-local` | 6,680 | 6,424 | -256 (-3.8%) |
+| `unicode-identifiers` | 2,640 | 2,384 | -256 (-9.7%) |
+| `combs-test` | 3,160 | 2,888 | -272 (-8.6%) |
+| `eq-test` | 3,928 | 3,656 | -272 (-6.9%) |
+| `unicode-debug7` | 3,296 | 3,032 | -264 (-8.0%) |
+
+`NYTRIX_NO_LEA_COLOR=1` restores RAX staging and reproduces the old sizes
+exactly, so each row is an A/B inside one binary. The saving is not simply three
+bytes per folded site: surviving copies include two-byte 32-bit moves, and
+removing the staging move also shifts later block layout. In the disassembly the
+`lea ...; mov %r..` pairs fall from 87 to 22 in `knight` and from 93 to 35 in
+`compose-local`.
+
+Four other levers were measured and rejected before this one, so they are not
+worth re-trying blindly:
+
+- Loop-alignment padding: every NOP run is 7 bytes or shorter (`knight` 24 bytes
+  total, `compose-local` 126), so a GCC-style max-skip policy saves nothing.
+- Branch relaxation: only 1 of `knight`'s 67 branches fits rel8 even with both
+  directions known, so a layout fixpoint would buy about 5 bytes.
+- Address CSE: all 169 symbol targets are distinct, one per use; there is no
+  duplicate materialization to remove.
+- Frame-slot ordering: `knight` has no frame slots and `compose-local` none in
+  reach, all offsets are vreg homes, and hot ordering already fills the disp8
+  window with the busiest of them.
+
+`knight`'s checksum is unchanged (`340233`). `--pattern x86` 223/223, `regalloc`
+11/11, `copy` 8/8, `codegen` 14/15 (`codegen-match`, pre-existing and identical
+with every encoder hatch disabled). The full `--bench-correctness` sweep reports
+2,290/2,370 with exactly the baseline binary's 80 failing fixtures, none new and
+none fixed, under the same host load other agents were generating.
+
+What remains is the 22 (`knight`) and 35 (`compose-local`) surviving LEA+move
+pairs: there the LEA's own color is RAX and the move is a genuine MACH COPY of a
+single-use address. Folding those requires proving the single use and skipping a
+copy instruction — a separate change with its own residency proof, not another
+widening of this one.
+
+## E-graph saturator: hash-consing, batched rebuild, guarded arithmetic (kept 2026-11-15)
+
+`passes/scalar/egraph.c` already saturated pure i64 straight-line blocks, but
+the implementation was the slow shape: interning a node scanned every node,
+and congruence closure compared every pair of nodes on every iteration. Both
+are quadratic in the block, so a large pure block was the most expensive thing
+the mid-pipeline could do, and the rule set could only express unconditionally
+sound equalities.
+
+Three changes, all inside that pass:
+
+- **Hash-consed interning.** Nodes live in an open-addressing table keyed by
+  `(op, imm, child classes)`, rebuilt whenever unions move canonical children.
+  `eg_intern` is now a probe instead of a scan.
+- **Batched congruence closure.** `eg_rebuild` re-canonicalizes every root's
+  child pointers and merges roots that became identical, once per saturation
+  iteration, replacing the pairwise compare. Union-find now merges by rank, so
+  the repeated canonicalization does not walk long parent chains. A merge late
+  in a round can leave a table entry stale; that can only *delay* a merge to
+  the next round, never invent one, because entries are only ever compared for
+  full structural equality.
+- **Analysis-guarded rewriting.** `eg_nonneg_roots` computes class
+  non-negativity as a fixpoint: a class is non-negative when one of its members
+  provably is (the e-graph only equates values that really are equal), with
+  `and` inheriting non-negativity from either operand and COPY forwarding it.
+  That fact justifies rewrites that are *not* equalities in general: NYIR
+  division truncates toward zero while SAR rounds toward -infinity, so
+  `x / 2^k == x >> k` and `x % 2^k == x & (2^k-1)` hold exactly when `x >= 0`.
+  Because the divisor is a nonzero constant, neither form traps where the other
+  did. Bitwise idempotence (`x&x`, `x|x`) was added as unconditional rules.
+
+DIV/MOD are not e-nodes at all — they may fault, so `eg_inst_pure_scalar`
+rejects them — and the first version of the guarded rule therefore never fired.
+The regression driver caught it (`non-negative div was not refined to a
+shift`); the rewrite is now planned per instruction against the dividend's
+e-class fact, and emission is keyed by destination value so a planned DIV/MOD
+replacement reaches the rewritten instruction stream.
+
+| check | result |
+| --- | --- |
+| `ny --backend-test=passes/scalar/egraph` | pass (incl. new guarded-div and idempotence cases) |
+| randomized expression equivalence | 256 seeds, depth 24, unchanged |
+| `knight`, `compose-local`, `unicode-identifiers`, `combs-test`, `eq-test` `.text` | byte-identical with the pass on, guarded rules off, and pass off |
+| compile time, 120-op straight-line function | 543/549/550 ms vs 548/544/554 ms with the guarded rules off |
+
+The zero byte delta is a scheduling fact, not an analysis failure: the pipeline
+runs this saturator only for functions without loops, and on those the earlier
+`const_fold`/`cse`/`peephole`/`strength_reduce` passes already canonicalize
+the arithmetic — a straight-line `band(x,255) / 8` fixture reaches the backend
+with no `idiv` at all. So this change buys compile time on pure blocks and
+correctness of the new rules, not code size on the current fixtures.
+
+Limitations, stated plainly: there is no directional `<=` relation with
+per-argument variance, so a refinement that is legal without an explicit fact
+still cannot be used; non-negativity is the only class fact (no known-bits,
+ranges, alignment, or provenance); extraction still uses a static per-op cost
+plus loop-depth/trip-hint scaling rather than measured register pressure; and
+the new rules are argumented by hand rather than discharged by an SMT bitvector
+proof. Each of those is a separate, independently testable step.
+
+## Explainable x64 missed-optimization audit (kept 2026-11-15)
+
+The x64 encoder now reports what it did and what it left on the table, in the
+terms it actually controls. `NYTRIX_AUDIT=1` prints one stable line per encoded
+function:
+
+```
+[audit] fn=main lea_copy=0 self_move=0 spill_pair=0 fallthrough_elided=9 \
+        lea_color=87 lea_staged=0
+```
+
+- `lea_color` / `lea_staged` — symbol addresses materialized directly in the
+destination's assigned color versus staged through `%rax` and then moved. This
+is an encoder *decision* counter, incremented on the path taken, so a size delta
+is attributed to the transformation instead of inferred from assembly.
+- `lea_copy` — symbol LEAs whose result has exactly one use, the adjacent COPY,
+which could be folded into that copy's register (`mach_build_vreg_use_counts`
+builds the per-vreg reference counts this needs).
+- `self_move` — COPY whose source and destination already share a physical color.
+- `spill_pair` — adjacent store/load through the same frame slot.
+- `fallthrough_elided` — unconditional edges to the following block that emit no
+`jmp`. Nonzero here is the optimization working, not a miss: it is counted so a
+regression to an emitted branch would show up as a different number.
+
+**End-to-end demonstration.** `NYTRIX_NO_LEA_COLOR=1` restores the old RAX
+staging path, which makes the detector's own counters reproduce the defect it was
+written to find:
+
+| fixture | encoding | `lea_color` | `lea_staged` | `.text` |
+| --- | --- | --- | --- | --- |
+| `knight` | in-color (kept) | 87 | 0 | 4,320 |
+| `knight` | `NYTRIX_NO_LEA_COLOR=1` | 0 | 87 | 4,584 |
+| `compose-local` | in-color (kept) | 93 | 3 | 6,424 |
+| `compose-local` | `NYTRIX_NO_LEA_COLOR=1` | 0 | 96 | 6,680 |
+
+The 87 staged materializations in `knight` cost 264 bytes (3.03 bytes each:
+the three-byte `mov` that disappears, plus layout movement); `compose-local`
+spends 256 bytes on 93 convertible sites and keeps 3 in the RAX form because the
+destination has no usable color (unassigned, `%rsp`, `%rbp`). `knight`'s
+checksum is `340233` in both encodings, so the correction is verified by
+behaviour, not by the counters agreeing with themselves.
+
+`self_move=0` and `spill_pair=0` on both fixtures are the expected end state of
+the same-color copy fold and the frame-slot work recorded above. `lea_copy=0`
+means the single-use-address-plus-COPY pattern does not occur: the remaining
+LEA+move pairs are commit staging, not machine copies.
+
+**A rejected experiment, recorded.** A fold that would have emitted such a
+single-use symbol LEA directly into the following COPY's register was implemented
+with a `NYTRIX_NO_LEA_COPY_FOLD` hatch and measured at `lea_copy=0` on both
+fixtures: zero candidates, zero bytes. By the keep-only-measured-wins rule it was
+reverted; the audit counter that would justify it is retained, so the evidence
+for re-adding it later is one `NYTRIX_AUDIT=1` run away.
+
+**A wiring bug the work exposed.** The audit was first called inside
+`if (!encoded)`, but the home-DSE analysis encodes most functions itself, so the
+call never ran and every counter read zero. It is now called after either encode
+path. That is worth remembering for any future instrumentation in this encoder:
+there are two encode entry points, not one.
+
+Cost: the audit is off unless `NYTRIX_AUDIT` is set, the environment is read once
+per function, and the walk is a single pass over the machine form the encoder has
+already visited. No persistent cache, no extra IR, no second code path.
+
+Limitations: there is no Linux `perf`/hardware-counter correlation, no automatic
+ranking or auto-apply loop, and no MIR-to-source-line attribution in the report
+(the encoder already carries `inst_offsets` and debug lines, so that is the
+natural next step). Counters go to stderr as a stable machine-readable line
+rather than into the JSON report. Performance attribution in this session is
+code size plus reference checksums under controlled A/B hatches; the host was
+loaded throughout, so no timing claim is made.
+
+## Register-allocation shape audit (2026-11-15)
+
+`NYTRIX_AUDIT=1` now runs inside `mach_encode_function`, after the GPR, FPR and
+vector allocators have been summarized and before they are freed, and appends
+the allocator's own totals to each `[audit]` line: `ra_segments`, `ra_spilled`,
+`ra_reload`, and `ra_colors` (distinct physical colors actually used). Earlier
+attempts hooked the outer encode callers, where the allocators have already
+been freed; those rows printed zero for every field. A zero row now means an
+empty allocator, not a stale hook.
+
+| fixture | `.text` | segments | spilled | reload | colors |
+| --- | --- | --- | --- | --- | --- |
+| `knight` | 4,320 | 2,202 | 1,608 | 1,600 | 42 |
+| `compose-local` | 6,424 | 2,656 | 1,686 | 1,690 | 96 |
+| `unicode-identifiers` | 2,384 | 366 | 2 | 2 | 16 |
+
+Per function in `knight`: `ny_fn_moves` has 870 segments, 769 spilled and 12
+colors; `main` has 231 segments, 35 spilled and 9 colors. The large spilled
+share in the dispatcher is the same mechanism the spill-slot coloring and
+frame-disp8 narrowing exploit, so a high `ra_spilled` value is not by itself a
+defect — it is the pressure the encoder then folds.
+
+`knight` checksum `340233` and all three `.text` sizes are byte-identical to the
+pre-audit build, so this section records measurement plumbing only, not a code
+generation change. Each function prints twice per build (two deterministic
+encode passes); the duplicate lines carry identical counters, so sum per
+function name rather than per line.
+
+Checks for this change: build clean, `--pattern x86` 223/223, `regalloc` 11/11,
+`copy` 8/8.
+
+### Probe encodes no longer count twice
+
+The duplicated audit line per function was not a second compilation pass. Home
+dead-store analysis (`mach_home_dse_analyze`) runs a throwaway *probe* encode
+inside `mach_encode_function`, then the real encode applies the dead-home
+table. The probe printed its own audit line and, worse, added its segments to
+the process-wide `mach regalloc segments/colored/spilled/reloads` counters, so
+every report about allocation counted each function twice. The encoder now has
+`suppress_stats`, set for probe encodes and cleared when a probe is reused
+(`NYTRIX_NO_HOME_DSE` already disabled the probe). After the fix, `knight`
+prints two audit lines for its two functions and `compose-local` five for five.
+
+The probe encode itself remains deliberate: without it there are no dead-home
+findings. `knight` with `NYTRIX_NO_HOME_DSE=1` grows from 4,320 to 5,600 bytes,
+so the probe still pays for itself.
+
+### Spill composition: stored-and-reloaded versus dying
+
+`[audit]` also splits `ra_spilled` into `ra_spill_live` (the segment is stored
+and later reloaded) and `ra_spill_dying` (the value dies in the segment, so no
+load is needed). A home-based count was rejected: `vreg_home_offs` is only
+populated on the home-DSE path, so counting "spills without a home" reported
+every spill as home-less.
+
+| fixture | `.text` | functions | segments | spilled | reload | colors | live | dying |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `knight` | 4,320 | 2 | 1,101 | 804 | 800 | 21 | 748 | 56 |
+| `compose-local` | 6,424 | 5 | 1,328 | 843 | 845 | 48 | 804 | 39 |
+| `unicode-identifiers` | 2,384 | 1 | 183 | 1 | 1 | 8 | 1 | 0 |
+| `combs-test` | 2,888 | 2 | 236 | 7 | 6 | 13 | 5 | 2 |
+| `eq-test` | 3,656 | 4 | 324 | 2 | 2 | 34 | 2 | 0 |
+| `unicode-debug7` | 3,032 | 1 | 251 | 0 | 0 | 9 | 0 | 0 |
+
+So roughly 93% of spilled segments in the large fixtures are real
+store-and-reload work, not live-through bookkeeping: `knight` is 748 live to 56
+dying. The high spill share is genuine pressure in the dispatchers, which is why
+the encoder-side folds (spill-slot coloring, frame disp8 narrowing, same-color
+copy folding) produced the size wins rather than allocation itself.
+
+### Rejected: call-crossing-weighted spill cost
+
+Spill cost was extended with the number of call and fixed-clobber sites inside
+candidate segments (`uses x (1 + crossings)`, saturating), with
+`NYTRIX_NO_RA_CALL_COST=1` as the A/B hatch. Measured on `knight`,
+`compose-local`, `unicode-identifiers`, `combs-test`, `eq-test` and
+`unicode-debug7`: byte-identical `.text` in every fixture, both settings. The
+existing `use_count` term is already the number of reloads a spill would cause,
+so the crossing weight never displaced a victim. Reverted: `regalloc.c` is back
+to byte-identical with its previous state (`git diff --stat` empty), and the
+crossing weight's binary search came off the eviction hot path.
+
+Final checks after the revert: build clean, `--pattern x86` 223/223,
+`regalloc` 11/11, `copy` 8/8, `--pattern codegen` 14/15 (the pre-existing
+`code/derive/dispatch/codegen-match` failure, unchanged), `knight` checksum
+`340233`, all six `.text` sizes unchanged.
+
+## SCEV: exact trip counts for `!=` loops (2026-11-15)
+
+Nikita Popov's "LLVM: Scalar evolution" describes the addrec + exit-count
+model: an induction variable is `{start,+,step}` over a loop, the backedge-taken
+count is what an exit condition bounds, and the trip count is that count plus
+one. Nytrix's `nyr_scev_analyze` already derived counts for `<`, `<=`, `>` and
+`>=` with constant start, limit and step, but rejected `!=` outright. C loops
+written `for (i = 0; i != n; ++i)` or `while (i != n)` therefore got no trip
+count, `nyr_scev_lite` exported no range fact for their induction variable, and
+bounds-check elimination had to keep runtime guards it could otherwise drop.
+
+`compute_trip` now counts a `NYIR_CMP_NE` loop only when the recurrence lands
+exactly on the limit: `limit - start` must be a whole multiple of `|step|`, the
+step must travel toward the limit, and the resulting exit value
+(`start + n*step`) must equal the limit and stay representable in i64. A loop
+that misses the limit continues until the i64 recurrence wraps, so it must stay
+unknown; the divisibility test, the direction test, and the landing check are
+each necessary. Downward loops use the same rule with a negative step, which
+keeps the article's point that count-down loops should not be second-class.
+
+`passes/loops/scev_ne_trip_count` covers three exact cases (unit step,
+divisible `+2`, downward `-2`) and four that must remain unknown
+(non-divisible in both directions, a step travelling away from the limit, and an
+entry value that already satisfies the exit test). For each exact case it checks
+the derived count, the exit value returned by the reference interpreter, and the
+exported induction-variable range `[min(start, limit), max(start, limit)]`; for
+each unknown case it checks that `scev_lite` exports **no** range fact, so a
+dropped guard cannot follow from a guessed count.
+
+Measured effect on the existing fixtures: `.text` is unchanged at 4,320
+(`knight`), 6,424 (`compose-local`), 2,384 (`unicode-identifiers`) and 2,888
+(`combs-test`), with `knight` checksum `340233`, so this is a capability
+extension on loop shapes those fixtures do not contain rather than a size win.
+The existing `passes/loops/scev_tbuf_length_range` case still passes, and
+`--pattern x86` remains 223/223.
+
+Article items that remain unimplemented, and why: symbolic exit counts (the
+article's `symbolic max exit count`) cannot be represented because
+`nyr_range_t` holds constants only, so `i != n` for a parameter `n` still yields
+no count; there is no known-multiple tracking, no nowrap/poison distinction
+(NYIR has no poison values), and no SCEV expander, so "SCEV at scope" is only
+used as the exhaustion-value singleton that already existed for single-exit
+loops. The constant-range half of the symbolic limit case is addressed in the
+next section.
+
+## SCEV: range-derived bounds for symbolic loops (2026-11-15)
+
+Popov's article treats an induction variable as `{start,+,step}` and its exit
+count as a first-class expression. Nytrix has no symbolic bound type:
+`nyr_range_t` is a constant interval that the binary IR format serializes, so
+`i < n` with a parameter `n` produced no count and no range fact. This change
+gets the useful half without inventing a type. When the limit is loop invariant
+(defined outside the loop, dominating the header) and the start and limit both
+have proven ranges, a constant interval for the induction variable and an upper
+bound on iterations follow from those ranges.
+
+`compute_range_bounds` exports three facts on `nyr_scev_loop_t`: `body_min` /
+`body_max` for values that pass the exit test, `iv_min` / `iv_max` for every
+observation including the final failing test (the exit block observes that
+value, so the phi's range fact must cover it), and `trip_bound` for consumers
+that only need a ceiling. `compute_trip` remains the exact-count path, so no
+consumer that requires an exact count receives an inexact one.
+
+Soundness conditions, each enforced: the start and limit definitions must lie
+outside the natural loop and dominate the header (a per-iteration limit has no
+static bound); the predicate must match the step direction (`<` / `<=`
+ascending, `>` / `>=` descending), because the opposite combination never exits
+on the tested edge; and `body_max + step` (or `body_min + step`) must stay
+representable in i64, because wrapping would let the loop revisit values outside
+any claimed interval. All arithmetic is 128-bit and checked.
+`NYTRIX_NO_SCEV_RANGE_BOUNDS=1` disables the derivation.
+
+A bug was found in the first attempt: bounds were computed on the pass-0 analysis
+record, which SCEV discards, because only pass 1 appends the loop record. The
+call moved to pass 1, which is why the first run reported no bounds at all. The
+negative assertions in the suite are what made that visible; a test that only
+checked accepted loops would have passed while computing into a dead record.
+
+`passes/loops/scev_range_bounds` asserts the body and whole-value intervals, the
+trip ceiling, the in-body `nyr_scev_affine_at` query (the path bounds-check
+elimination uses) and the phi range fact for three loops (ascending `<`,
+ascending `<=` with step 2, descending `>`), and asserts that an unbounded limit
+and an `INT64_MAX`-reaching `<=` limit export nothing at all.
+
+Measured: `.text` unchanged at 4,320 (`knight`), 6,424 (`compose-local`), 2,384
+(`unicode-identifiers`), 2,888 (`combs-test`), 3,656 (`eq-test`) and 3,032
+(`unicode-debug7`); `knight` checksum `340233`; five verification suites green
+(`invariants`, `rules`, `differential`, `passes`, `mach_invariants`);
+`--pattern x86` 223/223. `passes/loops/irce` has no driver on disk, so the
+runner's status 2 for that name means "unknown test", not a failure; IRCE
+coverage comes from the loop drivers that exist.
+
+Still missing: exact symbolic exit counts (an expression such as `n - a`, not an
+interval), known-multiple tracking, and SCEV expansion.

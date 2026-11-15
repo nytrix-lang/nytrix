@@ -80,14 +80,14 @@ extern char **environ;
 #define NY_NATIVE_TAG UINT64_C(2)
 #define NY_NATIVE_SHIFT 2
 #define NY_NATIVE_MARK (UINT64_C(1) << 63)
-#define NY_NATIVE_IS(v)                                     \
-  (((((uint64_t)(v) & NY_NATIVE_MARK) != 0ULL) &&           \
+#define NY_NATIVE_IS(v)                                                        \
+  (((((uint64_t)(v) & NY_NATIVE_MARK) != 0ULL) &&                              \
     (((uint64_t)(v) & NY_NATIVE_TAG_MASK) == NY_NATIVE_TAG)))
 #else
 #define NY_NATIVE_TAG_MASK NY_VALUE_PTR_TAG_MASK
 #define NY_NATIVE_TAG UINT64_C(6)
 #define NY_NATIVE_SHIFT 3
-#define NY_NATIVE_IS(v)                                     \
+#define NY_NATIVE_IS(v)                                                        \
   ((((uint64_t)(v)) & NY_NATIVE_TAG_MASK) == NY_NATIVE_TAG)
 #endif
 
@@ -97,14 +97,14 @@ extern char **environ;
 #define NY_DYNAMIC_CALLABLE_TAG_MASK NY_VALUE_PTR_TAG_MASK
 #define NY_DYNAMIC_CALLABLE_TAG UINT64_C(4)
 #define NY_DYNAMIC_CALLABLE_MARK (UINT64_C(1) << 63)
-#define NY_DYNAMIC_CALLABLE_IS(v)                            \
-  (((((uint64_t)(v)) & NY_DYNAMIC_CALLABLE_MARK) != 0ULL) && \
-   (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_TAG_MASK) ==        \
+#define NY_DYNAMIC_CALLABLE_IS(v)                                              \
+  (((((uint64_t)(v)) & NY_DYNAMIC_CALLABLE_MARK) != 0ULL) &&                   \
+   (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_TAG_MASK) ==                          \
     NY_DYNAMIC_CALLABLE_TAG))
 int64_t rt_dynamic_callable_encode(void *fn, uint64_t flags);
 void *rt_dynamic_callable_decode(int64_t callable);
 #define NY_DYNAMIC_CALLABLE_ENCODE(p) rt_dynamic_callable_encode((void *)(p), 0)
-#define NY_DYNAMIC_CALLABLE_BOOL_ENCODE(p)                               \
+#define NY_DYNAMIC_CALLABLE_BOOL_ENCODE(p)                                     \
   rt_dynamic_callable_encode((void *)(p), NY_DYNAMIC_CALLABLE_BOOL_MARK)
 #define NY_DYNAMIC_CALLABLE_DECODE(v) rt_dynamic_callable_decode((int64_t)(v))
 
@@ -124,37 +124,37 @@ void *rt_dynamic_callable_decode(int64_t callable);
 #define NY_DYNAMIC_CALLABLE_RAW_RESULT_MARK (UINT64_C(1) << 60)
 #define NY_DYNAMIC_CALLABLE_WORD_ARGS_MARK (UINT64_C(1) << 59)
 #define NY_DYNAMIC_CALLABLE_F64_RESULT_MARK (UINT64_C(1) << 58)
-#define NY_DYNAMIC_CALLABLE_MARKS                                             \
-  (NY_DYNAMIC_CALLABLE_MARK | NY_DYNAMIC_CALLABLE_BOOL_MARK |                 \
-   NY_DYNAMIC_CALLABLE_TAGGED_ARGS_MARK |                                     \
-   NY_DYNAMIC_CALLABLE_RAW_RESULT_MARK | NY_DYNAMIC_CALLABLE_WORD_ARGS_MARK | \
+#define NY_DYNAMIC_CALLABLE_MARKS                                              \
+  (NY_DYNAMIC_CALLABLE_MARK | NY_DYNAMIC_CALLABLE_BOOL_MARK |                  \
+   NY_DYNAMIC_CALLABLE_TAGGED_ARGS_MARK |                                      \
+   NY_DYNAMIC_CALLABLE_RAW_RESULT_MARK | NY_DYNAMIC_CALLABLE_WORD_ARGS_MARK |  \
    NY_DYNAMIC_CALLABLE_F64_RESULT_MARK)
-#define NY_DYNAMIC_CALLABLE_BOOL_IS(v)                           \
-  (NY_DYNAMIC_CALLABLE_IS(v) &&                                  \
+#define NY_DYNAMIC_CALLABLE_BOOL_IS(v)                                         \
+  (NY_DYNAMIC_CALLABLE_IS(v) &&                                                \
    (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_BOOL_MARK) != 0))
-#define NY_DYNAMIC_CALLABLE_TAGGED_ARGS_IS(v)                    \
-  (NY_DYNAMIC_CALLABLE_IS(v) &&                                  \
+#define NY_DYNAMIC_CALLABLE_TAGGED_ARGS_IS(v)                                  \
+  (NY_DYNAMIC_CALLABLE_IS(v) &&                                                \
    (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_TAGGED_ARGS_MARK) != 0))
-#define NY_DYNAMIC_CALLABLE_RAW_RESULT_IS(v)                     \
-  (NY_DYNAMIC_CALLABLE_IS(v) &&                                  \
+#define NY_DYNAMIC_CALLABLE_RAW_RESULT_IS(v)                                   \
+  (NY_DYNAMIC_CALLABLE_IS(v) &&                                                \
    (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_RAW_RESULT_MARK) != 0))
-#define NY_DYNAMIC_CALLABLE_WORD_ARGS_IS(v)                      \
-  (NY_DYNAMIC_CALLABLE_IS(v) &&                                  \
+#define NY_DYNAMIC_CALLABLE_WORD_ARGS_IS(v)                                    \
+  (NY_DYNAMIC_CALLABLE_IS(v) &&                                                \
    (((uint64_t)(v) & NY_DYNAMIC_CALLABLE_WORD_ARGS_MARK) != 0))
 
 #define is_int(v) ((((uint64_t)(v)) & NY_VALUE_INT_TAG_BIT) != 0)
-#define is_ptr(v)                                     \
-  (!NY_DYNAMIC_CALLABLE_IS(v) &&                      \
-   ((((uint64_t)(v)) & NY_VALUE_INT_TAG_BIT) == 0) && \
+#define is_ptr(v)                                                              \
+  (!NY_DYNAMIC_CALLABLE_IS(v) &&                                               \
+   ((((uint64_t)(v)) & NY_VALUE_INT_TAG_BIT) == 0) &&                          \
    (uintptr_t)(v) > NY_VALUE_PTR_MIN_ADDR)
 
-#define memset_manual(p, v, n)                \
-  do {                                        \
-    unsigned char *_p = (unsigned char *)(p); \
-    unsigned char _v = (unsigned char)(v);    \
-    size_t _n = (n);                          \
-    while (_n-- > 0)                          \
-      *_p++ = _v;                             \
+#define memset_manual(p, v, n)                                                 \
+  do {                                                                         \
+    unsigned char *_p = (unsigned char *)(p);                                  \
+    unsigned char _v = (unsigned char)(v);                                     \
+    size_t _n = (n);                                                           \
+    while (_n-- > 0)                                                           \
+      *_p++ = _v;                                                              \
   } while (0)
 
 static inline bool rt_env_is_truthy(const char *v) {
@@ -216,6 +216,47 @@ extern const uintptr_t g_rt_oracle_gap;
 
 void rt_map_oracle_init(void);
 void rt_map_oracle_add(uintptr_t start, size_t size);
+
+/*
+ * Every page of every registered runtime range, as a two-level bitmap: one
+ * 32 KiB leaf per GiB of address space that the runtime has touched.  The
+ * exact-range table above holds 256 entries; a long-running program fills
+ * it, and from then on each check of a newer heap page scanned the table,
+ * missed, and fell back to a mincore probe (20-24% of the samples in a UI
+ * frame).  A bit, once set, stays set: like the table, this records ranges
+ * the runtime owns for the life of the process.  Addresses above 47 bits are
+ * not recorded and take the ordinary path.
+ */
+#define RT_ORACLE_PAGE_ROOT_BITS 17u
+#define RT_ORACLE_PAGE_LEAF_BITS 18u
+#define RT_ORACLE_PAGE_LEAF_WORDS ((1u << RT_ORACLE_PAGE_LEAF_BITS) / 64u)
+extern _Atomic(_Atomic(uint64_t) *)
+    g_rt_oracle_pages[1u << RT_ORACLE_PAGE_ROOT_BITS];
+
+static inline int rt_oracle_page_known(uintptr_t page) {
+  uintptr_t root = page >> RT_ORACLE_PAGE_LEAF_BITS;
+  if (root >> RT_ORACLE_PAGE_ROOT_BITS)
+    return 0;
+  _Atomic(uint64_t) *leaf =
+      atomic_load_explicit(&g_rt_oracle_pages[root], memory_order_acquire);
+  if (!leaf)
+    return 0;
+  uintptr_t bit = page & ((1u << RT_ORACLE_PAGE_LEAF_BITS) - 1u);
+  return (int)((atomic_load_explicit(&leaf[bit >> 6], memory_order_relaxed) >>
+                (bit & 63u)) &
+               1u);
+}
+
+/* True when every page of the inclusive byte range [p, e] is registered. */
+static inline int rt_oracle_pages_contain(uintptr_t p, uintptr_t e) {
+  uintptr_t first = p >> 12, last = e >> 12;
+  if (last - first > 64u)
+    return 0; /* large spans keep using the range tables */
+  for (uintptr_t page = first; page <= last; ++page)
+    if (!rt_oracle_page_known(page))
+      return 0;
+  return 1;
+}
 
 /*
  * Per-thread cache of recently confirmed pages, for raw load/store only.  Those
@@ -289,6 +330,10 @@ static inline int rt_oracle_extra_contains(uintptr_t p, uintptr_t e,
       &g_rt_oracle_extra_hints[(page ^ (page >> 8)) &
                                (RT_ORACLE_EXTRA_HINTS - 1u)];
   int single_page = (e >> 12) == page;
+  /* The bitmap holds every registered page, so for an ordinary span it is
+   * the whole answer; only a span too large for it scans the range table. */
+  if ((e >> 12) - page <= 64u)
+    return rt_oracle_pages_contain(p, e);
   if (hint->page == page) {
     if (hint->slot) {
       const rt_oracle_range_t *r = &g_rt_oracle_extra[hint->slot - 1u];
@@ -348,6 +393,16 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
   uint32_t cnt = g_rt_oracle_snapshot_count;
   if (cnt == 0)
     return 0;
+  /* Probes cluster on a few mappings (the program image, the JIT's data,
+   * the first heap); remember the last two snapshot ranges that answered
+   * before paying for the binary search. The snapshot never changes. */
+  static __thread uint32_t recent_range[2] = {0, 0};
+  for (uint32_t k = 0; k < 2u; ++k) {
+    uint32_t idx = recent_range[k];
+    if (idx < cnt && p >= g_rt_oracle_snapshot[idx].start &&
+        e <= g_rt_oracle_snapshot[idx].end)
+      return 1;
+  }
   uint32_t lo2 = 0, hi2 = cnt;
   while (lo2 < hi2) {
     uint32_t mid = lo2 + (hi2 - lo2) / 2;
@@ -358,9 +413,22 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
   }
   if (lo2 > 0) {
     const rt_oracle_range_t *r = &g_rt_oracle_snapshot[lo2 - 1];
-    if (e <= r->end)
+    if (e <= r->end) {
+      recent_range[1] = recent_range[0];
+      recent_range[0] = lo2 - 1;
       return 1;
+    }
     if (lo2 >= cnt || p <= r->end)
+      return 0;
+    /*
+     * A gap between snapshot ranges proves "unmapped" only while every later
+     * mapping is recorded in the extra table.  Once that table is full, heap
+     * growth and new mappings (the allocator's own typed lists among them)
+     * land in these gaps unrecorded, so the answer must be left to a real
+     * probe.  Trusting the gap made every list created after the table filled
+     * read as a plain integer.
+     */
+    if (atomic_load_explicit(&g_rt_oracle_full, memory_order_relaxed))
       return 0;
     uintptr_t gap_prev = p - r->end;
     uintptr_t gap_next = g_rt_oracle_snapshot[lo2].start - e;
@@ -384,7 +452,12 @@ static inline int rt_addr_mapped(uintptr_t p, size_t n) {
   if (oracle == -1)
     return 0;
 #endif
-  return rt_addr_probe_os(p, n);
+  if (rt_probe_cache_hit(p, n))
+    return 1;
+  if (!rt_addr_probe_os(p, n))
+    return 0;
+  rt_probe_cache_store(p, n);
+  return 1;
 }
 
 static inline int rt_addr_probe_os(uintptr_t p, size_t n) {
@@ -621,8 +694,8 @@ static inline bool is_valid_heap_ptr(int64_t v) {
 }
 
 #define is_heap_ptr(v) is_valid_heap_ptr(v)
-#define is_any_ptr(v)                                              \
-  (((v) != 0 && ((((uint64_t)(v)) & NY_VALUE_INT_TAG_BIT) == 0) && \
+#define is_any_ptr(v)                                                          \
+  (((v) != 0 && ((((uint64_t)(v)) & NY_VALUE_INT_TAG_BIT) == 0) &&             \
     (uintptr_t)(v) > NY_VALUE_PTR_MIN_ADDR))
 
 #define NY_IMM_NIL ((int64_t)0)
@@ -674,10 +747,10 @@ static inline int64_t rt_mask_ptr(int64_t v) { return (int64_t)(v & ~2ULL); }
 static inline int64_t rt_mask_ptr(int64_t v) {
   return (int64_t)((uint64_t)v & ~NY_VALUE_PTR_TAG_MASK);
 }
-#define NY_NATIVE_ENCODE(p)                                  \
-  ((int64_t)(((uint64_t)(uintptr_t)(p) << NY_NATIVE_SHIFT) | \
+#define NY_NATIVE_ENCODE(p)                                                    \
+  ((int64_t)(((uint64_t)(uintptr_t)(p) << NY_NATIVE_SHIFT) |                   \
              (uint64_t)NY_NATIVE_TAG))
-#define NY_NATIVE_DECODE(v)                                 \
+#define NY_NATIVE_DECODE(v)                                                    \
   ((void *)(uintptr_t)(((uint64_t)(v)) >> NY_NATIVE_SHIFT))
 #endif
 
@@ -987,6 +1060,7 @@ static inline int64_t _rt_store_item_fast(int64_t lst, int64_t i_v,
 
 void rt_cleanup_args(void);
 void rt_cleanup_small_strings(void);
+int64_t rt_thread_release_string_storage(int64_t result);
 int64_t rt_set_args(int64_t argc, int64_t argv, int64_t envp);
 int64_t rt_set_args_raw(int argc, char **argv, char **envp);
 int _ny_aot_set_args(int argc, char **argv, char **envp);
@@ -1248,12 +1322,15 @@ double rt_f64_from_bits(int64_t bits);
 int64_t rt_type_name(int64_t value);
 int64_t rt_type_name_tagged(int64_t value, int64_t tag);
 double rt_sin_f64(double value);
+double rt_exp_f64(double value);
+double rt_log_f64(double value);
 double rt_cos_f64(double value);
 double rt_f64_round(double value);
 double rt_f64_pow(double base, double exponent);
 double rt_f64_floor(double value);
 double rt_f64_ceil(double value);
 void rt_bounds_check(uint64_t offset, uint64_t len);
+int64_t rt_byte_index_checked(int64_t index, int64_t length);
 void rt_bounds_trap(void);
 void rt_trap(void);
 int64_t rt_print_i64_raw(int64_t v);
@@ -1331,6 +1408,7 @@ int64_t rt_tbuf_concat_raw(int64_t left, int64_t right);
 int64_t rt_tbuf_slice(int64_t buffer, int64_t start, int64_t stop);
 int64_t rt_any_eq(int64_t left, int64_t right);
 int64_t rt_dict_new_raw(int64_t capacity);
+int64_t rt_dict_new_internal_raw(int64_t capacity);
 int64_t rt_dict_word_frequency_raw(int64_t string);
 int64_t rt_set_new(int64_t capacity);
 int64_t rt_set_from_sequence(int64_t sequence);
@@ -1357,6 +1435,8 @@ int64_t rt_dict_get_str_raw(int64_t dict, int64_t key, int64_t fallback);
 int64_t rt_dict_get_i64_str_raw(int64_t dict, int64_t key, int64_t fallback);
 int64_t rt_dict_set_i64_str_raw(int64_t dict, int64_t key, int64_t value);
 int64_t rt_value_get_tagged(int64_t value, int64_t key, int64_t fallback);
+double rt_value_get_f64(int64_t value, int64_t key, int64_t fallback);
+double rt_tbuf_index_any_f64(int64_t buffer, int64_t index);
 /* Dynamic container lookup with an explicitly raw (unboxed) integer index. */
 int64_t rt_value_get_index_raw(int64_t value, int64_t index, int64_t fallback);
 /* Strict source-level indexing for dynamically typed containers. */
@@ -1505,6 +1585,11 @@ int64_t rt_str_byte(int64_t value, int64_t index);
 int64_t rt_str_repeat(int64_t value, int64_t count);
 int64_t rt_str_repeat_raw(int64_t value, int64_t count);
 int64_t rt_str_chr(int64_t code);
+int64_t rt_str_chr_raw(int64_t code);
+int64_t rt_safe_heap_arm(void);
+int64_t rt_safe_heap_byte_addr(int64_t base, int64_t offset);
+int64_t rt_user_alloc_hook(int64_t size);
+bool rt_user_alloc_injected_failure(void);
 int64_t rt_store8_raw(int64_t addr, int64_t idx, int64_t value);
 int64_t rt_cstr_len(int64_t value);
 int64_t rt_len(int64_t value);
@@ -1521,6 +1606,12 @@ int64_t rt_cstr_builder_finalize(int64_t builder);
 int64_t rt_cstr_replace(int64_t s, int64_t old_s, int64_t new_s);
 int64_t rt_i64_min(int64_t a, int64_t b);
 int64_t rt_i64_max(int64_t a, int64_t b);
+int64_t rt_ubsan_add_i64(int64_t a, int64_t b);
+int64_t rt_ubsan_sub_i64(int64_t a, int64_t b);
+int64_t rt_ubsan_mul_i64(int64_t a, int64_t b);
+int64_t rt_ubsan_div_i64(int64_t a, int64_t b);
+int64_t rt_ubsan_mod_i64(int64_t a, int64_t b);
+void rt_ubsan_check_address(int64_t address, int64_t store);
 double rt_f64_min(double a, double b);
 double rt_f64_max(double a, double b);
 int64_t rt_bool_to_cstr(int64_t value);
