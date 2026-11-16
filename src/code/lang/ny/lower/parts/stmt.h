@@ -6517,56 +6517,6 @@ static int nyr_lower_tail_return(nyr_builder_t *b, const expr_t *value) {
   return 1;
 }
 
-/* Prove that an expression lowers to a raw
- * i64 payload in NYIR: integer literals,
- * arithmetic/bitwise trees over proven
- * operands, ternaries whose arms are
- * proven, and idents bound to typed int
- * locals.  Index/get reads are deliberately
- * unproven here because their payload
- * follows the element representation, not
- * the static type. */
-static bool nyr_expr_is_proven_raw_int(nyr_builder_t *b, const expr_t *e,
-                                       unsigned depth) {
-  if (!b || !e || depth > 6)
-    return false;
-  if (e->kind == NY_E_LITERAL)
-    return e->as.literal.kind == NY_LIT_INT && e->tok.kind != NY_T_NIL;
-  if (e->semantic.resolved) {
-    if (e->semantic.rep == NY_SEM_REP_RAW_INT)
-      return true;
-    if (e->semantic.rep == NY_SEM_REP_TAGGED_DYNAMIC ||
-        e->semantic.rep == NY_SEM_REP_F64 || e->semantic.rep == NY_SEM_REP_F32)
-      return false;
-  }
-  switch (e->kind) {
-  case NY_E_IDENT: {
-    if (!e->as.ident.name)
-      return false;
-    const nyr_local_t *local = nyr_find_local(b, e->as.ident.name);
-    if (!local)
-      return false;
-    if (local->is_any || local->is_f64 || local->is_f32 || local->is_cstr ||
-        local->is_list || local->is_dict)
-      return false;
-    if (local->semantic_rep == NY_SEM_REP_RAW_INT)
-      return true;
-    return local->type_name && ny_native_type_name_is_int(local->type_name);
-  }
-  case NY_E_TERNARY:
-    return nyr_expr_is_proven_raw_int(b, e->as.ternary.true_expr, depth + 1) &&
-           nyr_expr_is_proven_raw_int(b, e->as.ternary.false_expr, depth + 1);
-  case NY_E_BINARY: {
-    if (nyr_cmp(e->as.binary.op, NULL))
-      return false;
-    return nyr_expr_is_proven_raw_int(b, e->as.binary.left, depth + 1) &&
-           nyr_expr_is_proven_raw_int(b, e->as.binary.right, depth + 1);
-  }
-  default:
-    return false;
-  }
-}
-
 /* Whether a function body contains a value-less `return` (outside nested
  * lambdas, which are separate statements trees). */
 static bool nyr_stmt_has_bare_return(const stmt_t *s, unsigned depth) {
@@ -8490,6 +8440,20 @@ static void nyr_trace_function_boundary(size_t index, size_t count,
   fflush(stderr);
 }
 
+static char *nyr_proves_strip_proof(char *full) {
+  if (!full)
+    return NULL;
+  const char *inner = full;
+  if (strncmp(inner, "proof<", 6) == 0)
+    inner += 6;
+  size_t ilen = strlen(inner);
+  char *canon = (ilen > 0 && inner[ilen - 1] == '>')
+                    ? ny_strndup(inner, ilen - 1)
+                    : ny_strdup(inner);
+  free(full);
+  return canon;
+}
+
 static void nyr_proves_collect_returns(const stmt_t *stmt,
                                        const expr_t **returns, size_t cap,
                                        size_t *count, bool *overflow) {
@@ -8813,6 +8777,19 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
               d = ny_proof_canon_decide(replaced, NULL, NULL, 0);
             }
           }
+        }
+        if (d != 1 && rets[r]) {
+          nyr_proves_env_t penv = {
+              fn,
+              nyr_proves_strip_proof(
+                  ny_proof_type_from_expr((expr_t *)rets[r])),
+              fn->as.fn.requires_cond
+                  ? nyr_proves_strip_proof(
+                        ny_proof_type_from_expr(fn->as.fn.requires_cond))
+                  : NULL};
+          d = ny_proof_canon_decide(canon, nyr_proves_env_range, &penv, 0);
+          free((char *)penv.ret_canon);
+          free(penv.req_canon);
         }
         if (d != 1) {
           nyr_fail(&b,

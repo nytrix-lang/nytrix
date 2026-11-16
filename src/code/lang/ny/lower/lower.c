@@ -395,6 +395,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__gc_tag_bytes", "rt_gc_tag_bytes_raw"},
     {"__globals", "rt_globals_get"},
     {"__has_tag", "rt_native_has_tag"},
+    {"__heap_collect", "rt_heap_collect_raw"},
     {"__init_str", "rt_init_str"},
     {"__init_str_raw", "rt_init_str_raw"},
     {"__is_int", "rt_native_is_int"},
@@ -1013,16 +1014,16 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_TAGGED_VALUE,
                     NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY_FN("rt_byte_index_checked",
-                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
-                           NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
-                       NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
-                       rt_byte_index_checked),
     NY_NATIVE_ENTRY_FN("rt_bshr_raw",
                        NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                            NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD,
                        NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
                        rt_bshr_raw),
+    NY_NATIVE_ENTRY_FN("rt_byte_index_checked",
+                       NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                           NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                       NY_NATIVE_VM_I64_BINARY_TO_I64, i64_binary_i64,
+                       rt_byte_index_checked),
     NY_NATIVE_ENTRY("rt_bytes_get_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_SOURCE_PREFERRED,
@@ -1334,10 +1335,10 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                         NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(1) |
                         NY_NATIVE_RUNTIME_ABI_RESULT_TAGGED_VALUE,
                     NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY("rt_dict_new_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
-                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_dict_new_internal_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_dict_new_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_dict_set_i64_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
@@ -1514,6 +1515,10 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     NY_NATIVE_ENTRY("rt_handle_valid",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_TAGGED_ARG(0) |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_heap_collect_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY_FN("rt_i64_max",
@@ -1735,6 +1740,14 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_safe_heap_arm",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_safe_heap_byte_addr",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY_FN(
         "rt_sequence_len_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
         NY_NATIVE_VM_I64_UNARY_TO_I64, i64_unary_i64, rt_sequence_len_raw),
@@ -1885,14 +1898,6 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
     NY_NATIVE_ENTRY("rt_str_chr", NY_NATIVE_RUNTIME_ABI_RESULT_CSTR,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_str_chr_raw", NY_NATIVE_RUNTIME_ABI_RESULT_CSTR,
-                    NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY("rt_safe_heap_arm",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
-                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
-                    NY_NATIVE_VM_CALL_NONE),
-    NY_NATIVE_ENTRY("rt_safe_heap_byte_addr",
-                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
-                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_str_repeat", NY_NATIVE_RUNTIME_ABI_RESULT_CSTR,
                     NY_NATIVE_VM_CALL_NONE),
