@@ -132,7 +132,7 @@ static const MakeHelp commands[] = {
         "--bench-show-asm|Print compiler outputs.\n--no-build|Use current "
         "benchmark binaries.\n--bench-out-csv PATH|Write CSV "
         "results.\n--bench-out-json PATH|Write JSON results.\n"
-        "Full suite|Refresh docs/learn/measurements.md automatically.\n"
+        "Full suite|Refresh etc/docs/spec/stats.md automatically.\n"
         "[Example]\n./make bench|Run public benchmark shapes."),
     HELP("fuzz", "./make fuzz [subcommand] [args]",
          "Validate shapes or run smoke fuzzing.",
@@ -181,7 +181,7 @@ static const MakeHelp commands[] = {
          "[Options]\n--out PATH|Select the deployment directory.\n--renderer "
          "NAME|Choose a supported renderer.\n--assets DIR|Add an asset "
          "directory.\n--target TARGET|Select a web target.\n"
-         "[Example]\n./make web etc/projects/ui/pong.ny|Build the Pong browser "
+         "[Example]\n./make web etc/labs/pong.ny|Build the Pong browser "
          "app."),
     HELP("web-demos", "./make web-demos [options]",
          "Build the browser WebGL/Wasm demo portal.",

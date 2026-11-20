@@ -179,7 +179,6 @@ const MARKDOWN_DOC_PRIORITY = [
   "learn/repl",
   "learn/examples",
   "learn/ui",
-  "learn/library",
   "learn/tooling",
   "learn/networking",
   "learn/packages",
@@ -219,7 +218,6 @@ const OVERVIEW_DOC_ROUTES = {
     "learn/start",
     "learn/status",
     "learn/examples",
-    "learn/library",
     "learn/ui",
     "learn/native",
   ]),
@@ -244,7 +242,6 @@ const DOC_CARD_SUMMARIES = new Map(
     "learn/repl": "Interactive probes and completions.",
     "learn/examples": "Small runnable Nytrix programs.",
     "learn/ui": "Windows, input, rendering, text, assets.",
-    "learn/library": "Stdlib map and API lookup.",
     "learn/tooling": "Format, test, docs, packages, builds.",
     "learn/networking": "HTTP, sockets, servers, TLS, processes.",
     "learn/packages": "Manifests, dependencies, installs, lockfiles.",
@@ -489,7 +486,7 @@ const DOC_ICONS = {
   architecture: "tree", browser: "globe", build: "wrench",
   comptime: "comptime", concurrency: "timer", currying: "functional",
   debugging: "debug", effect: "effect", examples: "script",
-  library: "library", measurements: "history", native: "native",
+  library: "library", stats: "history", native: "native",
   networking: "network", numbers: "math", ownership: "lock",
   packages: "package", performance: "gauge", programs: "mod",
   proofs: "proof", quirks: "list", repl: "repl", safety: "shield",
@@ -1477,7 +1474,7 @@ function docRouteFromHref(rawHref, baseRoute) {
     /* keep original spelling */
   }
 
-  cleanPath = cleanPath.replace(/^\/+/, "").replace(/^docs\//, "");
+  cleanPath = cleanPath.replace(/^\/+/, "").replace(/^(?:etc\/)?docs\//, "");
   cleanPath = cleanPath.replace(/\/index(?:\.html?)?$/i, "");
   cleanPath = cleanPath.replace(/\.(?:md|html?)$/i, "");
   if (!cleanPath) return { route: baseRoute || "Overview", anchor };
@@ -1486,12 +1483,14 @@ function docRouteFromHref(rawHref, baseRoute) {
    * the generated manual is a single-page app. Keep the two README spellings
    * on the landing route so old badges and manual links cannot escape the
    * site or open the duplicate root README page. */
-  if (cleanPath === "README" || cleanPath === "docs/README")
+  if (cleanPath === "README" || cleanPath === "docs/README" ||
+      cleanPath === "etc/docs/README")
     return { route: "Overview", anchor };
 
   const rootDocPath = /^(?:learn|spec)\//.test(cleanPath);
   const absolute =
-    path.startsWith("/") || path.startsWith("docs/") || rootDocPath;
+    path.startsWith("/") || path.startsWith("docs/") ||
+    path.startsWith("etc/docs/") || rootDocPath;
   const baseParts = absolute
     ? []
     : String(baseRoute || "")
@@ -1506,7 +1505,7 @@ function docRouteFromHref(rawHref, baseRoute) {
   });
 
   let route = parts.join("/");
-  route = route.replace(/^docs\//, "");
+  route = route.replace(/^(?:etc\/)?docs\//, "");
   if (markdownDocByName.has(route)) return { route, anchor };
   if (moduleByName.has(route) || categorySet.has(route))
     return { route, anchor };
@@ -1546,7 +1545,7 @@ function rewriteMarkdownDocLinks() {
         link.setAttribute("target", "_blank");
         link.setAttribute("rel", "noopener noreferrer");
       } else {
-        const source = new URL(rawHref, `https://repo.invalid/docs/${baseRoute}.md`);
+        const source = new URL(rawHref, `https://repo.invalid/etc/docs/${baseRoute}.md`);
         if (/^\/(?:src|lib|etc|docs\/info)\//.test(source.pathname)) {
           const kind = source.pathname.endsWith("/") ? "tree" : "blob";
           link.setAttribute(

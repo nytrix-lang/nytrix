@@ -152,7 +152,7 @@ def ensure_project_scripts_executable() -> None:
                 chmod_executable(path)
         except OSError:
             continue
-    projects = ROOT / "etc" / "projects"
+    projects = ROOT / "etc" / "labs"
     if projects.is_dir():
         for path in projects.rglob("*.ny"):
             if path.is_file():
@@ -3464,7 +3464,7 @@ def _parse_web_check_args(args: list[str], build_root: Path) -> dict[str, object
 def _demo_id_from_source(source: str) -> str:
     path = Path(source)
     parts = list(path.parts)
-    if len(parts) >= 3 and parts[0] == "etc" and parts[1] == "projects":
+    if len(parts) >= 3 and parts[0] == "etc" and parts[1] == "labs":
         parts = parts[2:]
     if parts and parts[-1].endswith(".ny"):
         parts[-1] = parts[-1][:-3]
@@ -3492,9 +3492,9 @@ def _demo_title_from_source(source: str) -> str:
 def _demo_area_from_source(source: str) -> str:
     path = Path(source)
     parts = list(path.parts)
-    if len(parts) >= 4 and parts[0] == "etc" and parts[1] == "projects":
+    if len(parts) >= 4 and parts[0] == "etc" and parts[1] == "labs":
         return parts[2].upper()
-    return "projects"
+    return "labs"
 
 def _ny_doc_meta(source: str) -> dict[str, object]:
     """Read source metadata through ny-doc rather than a second parser."""
@@ -4215,7 +4215,7 @@ def run_web_test(build_root: Path, kind: str, args: list[str]) -> int:
     else:
         raise SystemExit("web-test: native process fixture unexpectedly passed browser portability analysis")
     app_dir = build_root / "web" / "app"
-    if run_web(build_root, kind, ["etc/projects/ui/pong.ny", "--out", str(app_dir),
+    if run_web(build_root, kind, ["etc/labs/pong.ny", "--out", str(app_dir),
                                   "--assets", "etc/assets/fonts", "--preload-all"]) != 0:
         return 1
     try:
@@ -6180,7 +6180,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         log(
             "TEST",
             f"no benchmark results from this run ({bench_stale_note}); "
-            "docs/learn/measurements.md still shows the previous full run",
+            "etc/docs/spec/stats.md still shows the previous full run",
         )
     try:
         suite_full_bin.unlink()
@@ -6346,8 +6346,8 @@ def _stats_display_path(path: str) -> str:
 def _backlog_stats() -> dict[str, object] | None:
     """Summarize the public contributor work queue."""
     todos = [
-        ROOT / "docs" / "todo" / "ui.md",
-        ROOT / "docs" / "todo" / "nyc.md",
+        ROOT / "etc" / "docs" / "todo" / "ui.md",
+        ROOT / "etc" / "docs" / "todo" / "nyc.md",
     ]
     sections: list[dict[str, object]] = []
     for todo in todos:
@@ -6379,7 +6379,7 @@ def _backlog_stats() -> dict[str, object] | None:
     if not sections:
         return None
     return {
-        "path": "docs/todo/*.md",
+        "path": "etc/docs/todo/*.md",
         "sections": sections,
         "open": sum(int(s["open"]) for s in sections),
         "done": sum(int(s["done"]) for s in sections),
@@ -6543,7 +6543,7 @@ def print_repo_stats(report: dict[str, object], include_cloc: bool) -> None:
     backlog = report.get("backlog")
     if isinstance(backlog, dict):
         UI.section("Backlog")
-        UI.kv(str(backlog.get("path", "docs/todo/*.md")),
+        UI.kv(str(backlog.get("path", "etc/docs/todo/*.md")),
               f"{backlog['open']} open {dot} {backlog['done']} done")
         for entry in backlog["sections"]:
             opens = int(entry["open"])
@@ -6804,9 +6804,9 @@ def _chart_bands(series: list[tuple[str, str, list[float]]]) -> str:
 
 
 def render_measurement_charts(build_root: Path, quiet: bool = False) -> bool:
-    """Regenerate the chart overview in docs/learn/measurements.md from every
+    """Regenerate the chart overview in etc/docs/spec/stats.md from every
     saved bench report (build/bench-reports/bench-*.json)."""
-    doc = ROOT / "docs" / "learn" / "measurements.md"
+    doc = ROOT / "etc" / "docs" / "spec" / "stats.md"
     reports = sorted((build_root / "bench-reports").glob("bench-*.json"))
     runs = []
     for path in reports:
@@ -6905,8 +6905,8 @@ def parse(argv: list[str]) -> tuple[list[str], list[str], int, bool, bool, bool,
 
     def implicit_ny_invocation(raw: list[str]) -> bool:
         # Allow fast direct usage:
-        #   ./make etc/projects/ui/term.ny -h
-        #   ./make -trace etc/projects/ui/term.ny -vk
+        #   ./make etc/labs/term.ny -h
+        #   ./make -trace etc/labs/term.ny -vk
         # without treating -h as make's own help or rejecting the source path as
         # an unknown make target. Stop as soon as an explicit make command appears.
         for item in raw:
@@ -8831,7 +8831,7 @@ def run_make_tar(build_root: Path, kind: str, jobs: int, args: list[str]) -> int
 
     # Source tree. Do not package .git history; it is large and not needed to build.
     # Hardlink staging avoids copying hundreds of megabytes before tar reads it.
-    for name in ("src", "core", "etc", "docs", ".github", ".githooks"):
+    for name in ("src", "core", "etc", ".github", ".githooks"):
         _copytree_hardlink_replace(ROOT / name, package_dir / name, ignore=_tar_source_ignore)
     for name in (
         "make", "CMakeLists.txt", ".clangd", "README.md", "LICENSE", ".editorconfig"
@@ -9354,9 +9354,9 @@ def main() -> int:
                 errors="replace",
             )
             log("SERVE", f"docs server on http://127.0.0.1:{port}/ (Ctrl+C to stop)")
-            # Watch docs/, etc/assets/website/, src/cmd/tools/web/ for changes
+            # Watch etc/docs/, etc/assets/website/, src/cmd/tools/web/ for changes
             watch_dirs = [
-                ROOT / "docs",
+                ROOT / "etc" / "docs",
                 ROOT / "core",
                 ROOT / "etc" / "assets" / "website",
                 ROOT / "etc" / "assets" / "images" / "icons",
