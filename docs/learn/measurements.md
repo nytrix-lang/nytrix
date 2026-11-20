@@ -6627,4 +6627,58 @@ Four interleaved AOT samples of `bigint-oracle` matched checksum `1968365`;
 retired instructions stayed at 165.34 M, and median cycles went from
 60.50 M to 60.22 M. The wall-time change was within sample variation.
 
+An exponent-based BigFloat integer decoder was tried and reverted.
+`bigint-oracle` retired 165.34 M → 163.40 M instructions, but median
+cycles increased from 60.07 M to 61.80 M and every measured kernel
+sample was slower. Checksums and the padding and rounding tests passed.
+
+### 2026-11-20 integer reductions with scalar tails
+
+The vector accumulator now seeds the scalar tail with one horizontal sum
+at the vector exit. The seed is preserved even when the vector prefix has
+zero iterations. The x86-64 encoder uses VEX.128 packed instructions for
+the horizontal sum on AVX targets instead of alternating between AVX and
+legacy SSE inside the loop.
+
+A separate 9,999-element reduction with a nonzero seed and changing
+addend diagnosed the two costs independently. All three NYR artifacts
+returned `14438471528459`; three interleaved samples per variant:
+
+| NYR variant | Median retired instructions | Median kernel time |
+|---|---:|---:|
+| Per-chunk legacy SSE reduction | 92.56 M | 417.9 ms |
+| Per-chunk VEX reduction | 72.12 M | 4.85 ms |
+| VEX reduction once before the scalar tail | 41.40 M | 4.77 ms |
+
+The original object has `vextractf128` followed by legacy `paddq` and
+`pshufd` in the hot body. The final object keeps only packed adds in that
+body and uses `vpaddq`/`vpshufd` at the exit. Runtime-bound reduction tests
+cover empty loops, scalar-only loops, exact vector prefixes and nonempty
+tails. The AVX-only and forced legacy encoder oracles passed. This
+diagnostic does not change the `bce-matrix` benchmark workload.
+
+### 2026-11-20 LLVM FFT and the startup oracle
+
+The timed FFT loop already had raw floating-point operations in LLVM IR.
+Its first `rt_cos_f64` call loaded and resolved libm after the first timer
+read. Preloading libm reduced the old AOT kernel from a median of 124.9 µs
+to 28.5 µs without changing the code or checksum. Raw LLVM sine and cosine
+now call libm directly; AOT supplies the dependency only when the module
+references it. The AOT disassembly calls `cos@plt` and `sin@plt`.
+
+| LLVM route | Before | After | Clang reference |
+|---|---:|---:|---:|
+| MCJIT | 281.0 µs | 27.0 µs | 14.0 µs |
+| AOT | 165.8 µs | 17.7 µs | 14.0 µs |
+
+Seven pinned runs per variant, interleaved; checksum `1423277954`.
+The separate five-sample benchmark reported 0.84× NYR/C, 1.45× LLVM/C
+and 0.94× NYC/C. The float ABI fixture and ORC FFT passed.
+
+`native-oracle` reported `NOISY` and has no kernel timer. LLVM IR contains
+the literal `832040`, not the Fibonacci loop; the corresponding assembly
+formats and prints it. The large ratio is not evidence of a slow
+Fibonacci loop. Its integer-only AOT executable still has no libm
+dependency.
+
 </details>
