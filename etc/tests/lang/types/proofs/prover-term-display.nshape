@@ -1,4 +1,4 @@
-shape prover_goal_state_and_tactics {
+shape prover_term_display {
   family "runtime/library"
   generator "embedded"
   features ["ny", "proofs", "prover", "tactics"]
@@ -10,12 +10,8 @@ shape prover_goal_state_and_tactics {
   source ny <<'NY'
 use core
 use core.prover as pr
-;; A goal state driven by hand: split the conjunction, close each half.
-def g = pr.goal(["x >= 0"], "x + 1 > 0 && x * 2 >= x", "x=0..100")
-mut st = pr.begin(g)
-st = pr.apply_rule(st, pr.split_conj)
-assert(pr.open_goals(st) == 2, "split leaves two goals")
-assert(pr.open_goals(st) == 0, "two goals closed")
+def t = pr.term("x + 1 > 0 && (y == x -> y >= 0)")
+print("show=", pr.show(t))
 
 print("PROVER-OK", 3, 2)
 

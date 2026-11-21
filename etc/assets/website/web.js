@@ -215,7 +215,9 @@ const MARKDOWN_DOC_PRIORITY = [
 const OVERVIEW_DOC_ROUTES = {
   learn: new Set([
     "learn/start",
+    "learn/programs",
     "learn/status",
+    "learn/testing",
     "learn/ui",
     "learn/native",
   ]),
@@ -483,7 +485,7 @@ const DOC_ICONS = {
   architecture: "tree", browser: "globe", build: "wrench",
   comptime: "comptime", concurrency: "timer", currying: "functional",
   debugging: "debug", effect: "effect", examples: "script",
-  library: "library", stats: "history", native: "native",
+  library: "library", stats: "history", native: "cpu",
   networking: "network", numbers: "math", ownership: "lock",
   packages: "package", performance: "gauge", programs: "mod",
   proofs: "proof", quirks: "list", repl: "repl", safety: "shield",
@@ -527,8 +529,9 @@ function moduleIconName(route) {
     // `core.query` and `core.inspect` use the search glyph; the pack keeps no
     // separate icon for either.
     if (leaf === "query" || leaf === "inspect") return "search";
-    // `core.native` uses the CPU glyph (the native artwork is named cpu.svg).
     if (leaf === "native") return "cpu";
+    if (leaf === "atomic") return "atom";
+    if (leaf === "editor") return "code_edit";
     if (MODULE_ICONS.has(leaf)) return leaf;
   }
   if (r.includes(".net.server") || r.includes(".http")) return "server";
@@ -2241,7 +2244,7 @@ function renderDocsHome(overviewMod) {
   let html = header(
     "Index",
     "Language reference",
-    "Specification · Src · Docs",
+    "Spec · Src · Docs",
     "book",
   );
   html += `<div class="docs-home">`;
@@ -2515,8 +2518,12 @@ function buildDocOutlines() {
       (h) => h.textContent.trim(),
     );
     if (headings.length < 2) return;
-    const levels = headings.map((h) => Number(h.tagName.slice(1)));
-    const minLevel = Math.min(...levels);
+    // Collapsed logs hold hundreds of entry headings. Give every heading a
+    // stable anchor for in-page links, but list only the page's own sections
+    // in the contents dropdown.
+    const outlineHeadings = headings.filter((h) => !h.closest("details"));
+    const levels = outlineHeadings.map((h) => Number(h.tagName.slice(1)));
+    const minLevel = levels.length ? Math.min(...levels) : 1;
     const links = headings
       .map((h) => {
         const base = h.id ? h.id.trim() : slugifyHeading(h.textContent);
@@ -2525,13 +2532,16 @@ function buildDocOutlines() {
         while (used.has(id)) id = `${base}-${n++}`;
         h.id = id;
         used.add(id);
+        if (h.closest("details")) return "";
         const level = Math.min(
           Math.max(Number(h.tagName.slice(1)) - minLevel, 0),
           4,
         );
         return `<a class="doc-outline-link lvl-${level}" href="#${encodeURIComponent(id)}">${esc(h.textContent.trim())}</a>`;
       })
+      .filter(Boolean)
       .join("");
+    if (!links) return;
     const outline = document.createElement("div");
     outline.className = "doc-outline";
     outline.innerHTML = `<div class="doc-outline-title">CONTENTS</div>${links}`;
