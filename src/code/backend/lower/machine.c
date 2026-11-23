@@ -5259,6 +5259,10 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
    */
   for (size_t i = 0; i < nyir->len; ++i) {
     const nyr_inst_t *in = &nyir->data[i];
+    if (in->op == NYIR_CALL && (in->flags & NYIR_INST_F_PV_TEMPLATE))
+      return nyr_err(err, err_len,
+                     "machine lower: a paravirt call template requires the "
+                     "NYIR emitter");
     if (in->op == NYIR_CALL && in->symbol &&
         strcmp(in->symbol, "rep_stos_alternative") == 0)
       return nyr_err(err, err_len,
