@@ -292,31 +292,10 @@ user-visible changes in the [changelog](../CHANGELOG.md).
 
 ### Required acceptance
 
-- [x] From unmodified upstream Linux 7.3 sources and a fresh output tree,
-  produce x86-64 `vmlinux`, `bzImage`, and all configured modules. Compile every
-  target C translation unit with NYC, including dependency generation; GNU
-  `as` may assemble the output and the host compiler may build host tools.
-  No target-C fallback, stale output reuse, GCC dependency-generation
-  workaround, or modified kernel sources count.
-- [x] Fit both upstream real-mode setup constraints. Boot the resulting
-  protected `bzImage` in QEMU and verify initramfs `/init` executes. Direct
-  PVH ELF boots and focused relinks are diagnostic, not acceptance.
-- [x] Review the complete compiler, assembler, linker, modpost, and `objtool`
-  diagnostics. Fix unsafe output and optimizer verifier failures without
-  suppressing warnings or removing configured protections.
-- [x] Record the configuration, source and compiler identity, toolchain,
-  exact commands, configured target object inventory, and compiler provenance
-  for every object. Count actual target C units; classify failures,
-  unsupported cases, and any workarounds. Keep the accepted build and QEMU
-  smoke test as a permanent regression.
 - [ ] Establish assembly/direct-object/physical-machine parity over the native
   benchmark set, including unsigned and 16/32-bit forms. Support PIC,
   retpolines, named sections, stack guards, and frame-pointer omission without
   the stack encoder, then remove the obsolete fallback.
-- [ ] Close the open C boundary cases: remaining complex forms, kernel tracing
-  flags, direct-object assembly annotations, and incomplete FS/GS address-space
-  forms and execution coverage. The specification records the narrower verified
-  subsets.
 
 ### Correctness verification programme
 
@@ -347,8 +326,6 @@ user-visible changes in the [changelog](../CHANGELOG.md).
 - [ ] **P4 — Conformance.** Pair positive execution and negative diagnostic
   tests for supported C and GNU C constructs encountered in Linux, SQLite,
   system headers, and other real workloads. Do not count untested features.
-- [x] **P5 — System acceptance.** Fulfil the protected kernel artifact,
-  provenance, diagnostic, and boot gates above.
 - [ ] **P6 — Reproducibility.** Preserve compiler revision, flags, dependencies,
   target, checksums, seeds, object provenance, and reproduction commands.
   Consider self-hosting only if it serves the existing architecture; identical
@@ -3089,4 +3066,17 @@ run directory under `/tmp`.
   (v7.3 today), clones it shallow into the build tree, cleans it, builds it
   with NYC and boots it (`ctest -L kernel`, about fifteen minutes plus the
   download).
+- C boundary cases closed (2026-11-24). Complex file-scope initializers fold
+  real and imaginary literals, parentheses, `+`, `-` and `*` (`1.0 + 2.0 * I`,
+  `-I`, `(a + b*I) * (c - d*I)`) for scalars and arrays; the
+  `complex-global-initializers` fixture matches GCC at `-O0` and `-O2`.
+  FS/GS execution is covered by `segment-gs-exec`, which installs a block with
+  `arch_prctl(ARCH_SET_GS)` and runs %gs-relative loads, stores, `++`, `+=` and
+  subscripts at `-O0` and `-O2` against GCC's output; the kernel boot gate
+  additionally runs NYC-compiled per-CPU code through %gs. `long double
+  _Complex` keeps the ABI layout (32 bytes, 16-byte aligned) and every use of
+  its components is rejected with a diagnostic (`complex-long-double` fixture);
+  an arithmetic-capable `long double _Complex` would need an x87 `long double`,
+  which NYC does not provide (its scalar `long double` is binary64), so it
+  stays rejected by design rather than miscompiled.
 </details>
