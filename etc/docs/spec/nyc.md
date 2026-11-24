@@ -3008,4 +3008,33 @@ run directory under `/tmp`.
   16-byte prefix is not guaranteed to be 16-byte aligned as with GCC's
   `-fmin-function-alignment=16`. The `patchable-entry` fixture checks the
   three-before, two-after layout and both sections after the host assembler.
+- FS/GS address-space forms (2026-11-24). A probe of ten forms against the
+  assembly output found that a `__seg_gs`/`__seg_fs` qualifier on an aggregate
+  pointer (`p->b`), a struct field holding a segment pointer, a typedef of a
+  segment type and an array of segment pointers all emitted no `%gs:` prefix,
+  silently reading the wrong segment. Casts and scalar pointers (the forms the
+  kernel uses: `*(__seg_gs int *)offset`, subscripts, stores, increments) were
+  correct. Aggregate-pointer parameters and locals and globals, fields and
+  typedefs are now rejected with "qualify only scalar pointers and casts";
+  arrays of segment pointers are still not caught. The
+  `segment-unsupported-forms` fixture checks each rejection and the cast form.
+  The kernel builds without warnings and boots with the rejections in place.
+- Direct-object assembly annotations (2026-11-24). Section-bearing inline asm
+  (`.pushsection .discard.*`, bug tables) used to be rejected in ordinary `-c`
+  builds and accepted only with `-mcmodel=kernel`. Every `-c` build now lets
+  GNU as complete such a unit, with the per-unit "emitted through GNU as" note
+  and the annotation sections preserved; nothing is dropped silently. The
+  resumable-asm regression checks the note and that `.discard.test` is in the
+  object.
+- Complex forms (2026-11-24). A GCC differential over fifteen complex forms
+  found, and fixed: complex arguments to calls (a prototype's complex
+  parameter was compared as a scalar, and a call to `creal`, `cimag`, `conj` or
+  any libm complex function failed or crashed because no argument-size table
+  was allocated); a complex result from a prototype; `a * b + c` and `x * a - a`
+  (the multiply and divide helper returned from the expression loop, so the
+  next operator was a syntax error); `(double _Complex)float_complex_value`
+  casts; and complex descriptors of the same width that were compared by
+  pointer. `complex-forms` prints each result and must match GCC's output at
+  `-O0` and `-O2`. Still unsupported: compound assignment on complex values
+  (`a -= b`), arrays of complex values, and `long double _Complex` promotion.
 </details>

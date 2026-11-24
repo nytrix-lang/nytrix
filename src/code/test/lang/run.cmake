@@ -3572,14 +3572,24 @@ foreach(route IN ITEMS S c)
   )
 endforeach()
 
-# Section-bearing raw assembly remains unsupported by the direct encoder:
-# reject it rather than silently dropping its annotation data.
-execute_process(
+# Section-bearing raw assembly has no direct encoding; GNU as completes it with
+# a loud per-unit note, and the annotation section must survive in the object.
+nyc_execute_ok(
+  [=[section-annotated asm no longer compiles in object mode (${status})\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -c "${NY_C_CORPUS_resumable-asm.c}"
           -o "${BINARY_DIR}/resumable-asm-annotated.o"
-  RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-if(status EQUAL 0)
-  message(FATAL_ERROR "direct object silently accepted unsupported section-bearing asm")
+)
+if(NOT stderr MATCHES "emitted through GNU as")
+  message(FATAL_ERROR "the GNU as completion was not announced\n${stderr}")
+endif()
+if(OBJDUMP)
+  nyc_execute_ok(
+    [=[objdump -h failed on the annotated object (${status})\n${stdout}${stderr}]=]
+    COMMAND "${OBJDUMP}" -h "${BINARY_DIR}/resumable-asm-annotated.o"
+  )
+  if(NOT stdout MATCHES "\\.discard\\.test")
+    message(FATAL_ERROR "the annotation section was dropped from the object\n${stdout}")
+  endif()
 endif()
 
 set(weak_function_source "${NY_C_CORPUS_weak-function.c}")
@@ -4207,6 +4217,43 @@ execute_process(
 if(reject_status EQUAL 0)
   message(FATAL_ERROR "nyc -c silently accepted -fpatchable-function-entry")
 endif()
+foreach(seg_form IN ITEMS SEG_AGGREGATE_PARAM SEG_FIELD SEG_TYPEDEF)
+  execute_process(
+    COMMAND "${NYC}" -O2 -S "-D${seg_form}" "${NY_C_CORPUS_segment-unsupported-forms.c}"
+            -o "${BINARY_DIR}/segment-unsupported-${seg_form}.s"
+    RESULT_VARIABLE seg_status OUTPUT_QUIET ERROR_VARIABLE seg_error)
+  if(seg_status EQUAL 0 OR NOT seg_error MATCHES "qualify only scalar pointers")
+    message(FATAL_ERROR "${seg_form}: a segment qualifier on an unsupported form was accepted or rejected without the explanation\n${seg_error}")
+  endif()
+endforeach()
+nyc_execute_ok(
+  [=[the supported segment cast form stopped compiling (${status})\n${stdout}${stderr}]=]
+  COMMAND "${NYC}" -O2 -S -DSEG_CAST_OK "${NY_C_CORPUS_segment-unsupported-forms.c}"
+          -o "${BINARY_DIR}/segment-cast-ok.s"
+)
+file(READ "${BINARY_DIR}/segment-cast-ok.s" segment_cast_asm)
+if(NOT segment_cast_asm MATCHES "%gs:")
+  message(FATAL_ERROR "the segment cast lost its %gs prefix\n${segment_cast_asm}")
+endif()
+file(READ "${SOURCE_DIR}/c/complex-forms.expected" complex_forms_expected)
+foreach(complex_opt -O0 -O2)
+  nyc_execute_ok(
+    [=[nyc failed to compile the complex-forms fixture (${status})\n${stdout}${stderr}]=]
+    COMMAND "${NYC}" ${complex_opt} --all "${NY_C_CORPUS_complex-forms.c}"
+              "${BINARY_DIR}/complex-forms.o"
+  )
+  nyc_execute_ok(
+    [=[linking the complex-forms fixture failed\n${stdout}${stderr}]=]
+    COMMAND "${CC}" -o "${BINARY_DIR}/complex-forms-host" "${BINARY_DIR}/complex-forms.o" -lm
+  )
+  nyc_execute_ok(
+    [=[the complex-forms fixture crashed\n${stdout}${stderr}]=]
+    COMMAND "${BINARY_DIR}/complex-forms-host"
+  )
+  if(NOT stdout STREQUAL complex_forms_expected)
+    message(FATAL_ERROR "complex forms differ from GCC (${complex_opt})\nexpected:\n${complex_forms_expected}\ngot:\n${stdout}")
+  endif()
+endforeach()
 nyc_execute_ok(
   [=[nyc failed to compile the global byte array alignment fixture (${status})\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -O2 -S "${NY_C_CORPUS_global-byte-array-alignment.c}"
