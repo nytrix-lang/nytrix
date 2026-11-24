@@ -3016,8 +3016,9 @@ run directory under `/tmp`.
   kernel uses: `*(__seg_gs int *)offset`, subscripts, stores, increments) were
   correct. Aggregate-pointer parameters and locals and globals, fields and
   typedefs are now rejected with "qualify only scalar pointers and casts";
-  arrays of segment pointers are still not caught. The
-  `segment-unsupported-forms` fixture checks each rejection and the cast form.
+  arrays of segment pointers (file-scope, local and parameter) are now rejected
+  the same way. The `segment-unsupported-forms` fixture checks each rejection
+  and the cast form.
   The kernel builds without warnings and boots with the rejections in place.
 - Direct-object assembly annotations (2026-11-24). Section-bearing inline asm
   (`.pushsection .discard.*`, bug tables) used to be rejected in ordinary `-c`
@@ -3044,6 +3045,23 @@ run directory under `/tmp`.
   (`complex-pointer-index`, compared with GCC at `-O0` and `-O2`). Local arrays of
   complex values (brace initializers, `a[i]` read and write, `a[i] op= x`,
   `p[i] op= x`) follow in `complex-arrays`, also GCC-compared at `-O0` and
-  `-O2`. Still unsupported: file-scope complex variables and arrays (the
-  declaration is not recognised as data) and `long double _Complex` promotion.
+  `-O2`. File-scope `float`/`double`
+  arrays and complex variables and arrays now work too (`global-float-arrays`,
+  GCC-compared at `-O0` and `-O2`): the earlier "plain `double arr[3];` fails"
+  limitation is gone. Complex global initializers take a real constant only
+  (`= 2.0`), not `a + b*I`. Still unsupported: `long double _Complex`.
+- Differential fuzzing (2026-11-24). `src/code/test/lang/fuzz/fuzz-expr.py`
+  generates seeded, undefined-behaviour-free integer programs in three-address
+  form and compares GCC with NYC at `-O0`/`-O2`; `fuzz-reduce.py` shrinks a
+  failing seed by deleting lines. The first 300 seeds found two defects.
+  (1) A store to a file-scope `short` or `signed char` wrote eight bytes and
+  overwrote the neighbouring globals; file-scope `float` scalars were also
+  rejected, and an `int` assigned to a `float`/`double` global failed to
+  compile. Fixed; `global-narrow-stores` is the regression. (2) Open: in the
+  direct-object encoder (`-c`, `-O0`) the result of a multiply that the
+  encoder forwards in `%rax` is never written to its register, and a later use
+  reads another value's register (`seed 245`, `f1`: `-S` through GNU as is
+  correct, `-c` returns 20334 instead of 15757574049326185246). It reproduces
+  on a clean HEAD build, so it belongs to the stack-encoder work above. About
+  8% of fuzz seeds still hit it or a related -O2 divergence.
 </details>

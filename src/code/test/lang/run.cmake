@@ -4217,7 +4217,7 @@ execute_process(
 if(reject_status EQUAL 0)
   message(FATAL_ERROR "nyc -c silently accepted -fpatchable-function-entry")
 endif()
-foreach(seg_form IN ITEMS SEG_AGGREGATE_PARAM SEG_FIELD SEG_TYPEDEF)
+foreach(seg_form IN ITEMS SEG_AGGREGATE_PARAM SEG_FIELD SEG_TYPEDEF SEG_GLOBAL_ARRAY SEG_LOCAL_ARRAY SEG_PARAM_ARRAY)
   execute_process(
     COMMAND "${NYC}" -O2 -S "-D${seg_form}" "${NY_C_CORPUS_segment-unsupported-forms.c}"
             -o "${BINARY_DIR}/segment-unsupported-${seg_form}.s"
@@ -4235,7 +4235,7 @@ file(READ "${BINARY_DIR}/segment-cast-ok.s" segment_cast_asm)
 if(NOT segment_cast_asm MATCHES "%gs:")
   message(FATAL_ERROR "the segment cast lost its %gs prefix\n${segment_cast_asm}")
 endif()
-foreach(complex_case IN ITEMS complex-forms complex-compound complex-arrays)
+foreach(complex_case IN ITEMS complex-forms complex-compound complex-arrays global-float-arrays global-narrow-stores)
 file(READ "${SOURCE_DIR}/c/${complex_case}.expected" complex_forms_expected)
 foreach(complex_opt -O0 -O2)
   nyc_execute_ok(

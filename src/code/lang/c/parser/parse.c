@@ -8667,6 +8667,45 @@ static bool parse_global_char_array_row(c_parser_t *p, unsigned char *bytes,
   return true;
 }
 
+/*
+ * Parse one constant array element and store `count` copies of it. Integer
+ * elements use the integer constant evaluator; floating elements store the
+ * float or double bit pattern; complex elements take a real constant and a
+ * zero imaginary lane.
+ */
+static bool parse_global_array_element(c_parser_t *p, c_type_t type,
+                                       unsigned char *destination,
+                                       size_t destination_stride,
+                                       size_t count) {
+  size_t element_size = c_type_size(p->abi, type);
+  unsigned char element[32] = {0};
+  if (type == C_F32 || type == C_F64 || type == C_C64 || type == C_C128) {
+    double value = 0;
+    if (!parse_global_float_add(p, &p->pos, &value)) {
+      fail(p, "file-scope floating arrays require constant elements");
+      return false;
+    }
+    if (type == C_F32 || type == C_C64) {
+      float narrowed = (float)value;
+      memcpy(element, &narrowed, sizeof(narrowed));
+    } else {
+      memcpy(element, &value, sizeof(value));
+    }
+  } else {
+    int64_t value = 0;
+    if (!parse_global_const_expr(p, &p->pos, &value)) {
+      fail(p, "file-scope integer arrays require constant elements");
+      return false;
+    }
+    uint64_t bits = (uint64_t)value;
+    for (size_t byte = 0; byte < element_size && byte < 8; ++byte)
+      element[byte] = (unsigned char)(bits >> (byte * 8));
+  }
+  for (size_t item = 0; item < count; ++item)
+    memcpy(destination + item * destination_stride, element, element_size);
+  return true;
+}
+
 static bool parse_global_integer_array_initializer(
     c_parser_t *p, c_type_t type, unsigned char *bytes, const size_t *extents,
     unsigned rank, unsigned dimension, size_t base, size_t stride) {
@@ -8674,7 +8713,6 @@ static bool parse_global_integer_array_initializer(
     return false;
   size_t index = 0;
   bool first = true;
-  size_t element_size = c_type_size(p->abi, type);
   while (!tok_is(p, p->pos, "}")) {
     if (!first && !expect(p, ","))
       return false;
@@ -8748,15 +8786,9 @@ static bool parse_global_integer_array_initializer(
     size_t child_stride = stride / extents[dimension];
     size_t offset = base + index * child_stride;
     if (chained_designator) {
-      int64_t value = 0;
-      if (!parse_global_const_expr(p, &p->pos, &value)) {
-        fail(p, "file-scope integer arrays require constant elements");
+      if (!parse_global_array_element(p, type, bytes + offset + chained_offset,
+                                      0, 1))
         return false;
-      }
-      uint64_t bits = (uint64_t)value;
-      size_t at = offset + chained_offset;
-      for (size_t byte = 0; byte < element_size; ++byte)
-        bytes[at + byte] = (unsigned char)(bits >> (byte * 8));
     } else if (dimension + 1 < rank) {
       if (dimension + 2 == rank && (type == C_CHAR || type == C_U8) &&
           current(p)->kind == NY_CTOK_STRING) {
@@ -8776,16 +8808,10 @@ static bool parse_global_integer_array_initializer(
           return false;
       }
     } else {
-      int64_t value = 0;
-      if (!parse_global_const_expr(p, &p->pos, &value)) {
-        fail(p, "file-scope integer arrays require constant elements");
+      if (!parse_global_array_element(p, type,
+                                      bytes + base + index * child_stride,
+                                      child_stride, last_index - index + 1))
         return false;
-      }
-      uint64_t bits = (uint64_t)value;
-      for (size_t item = index; item <= last_index; ++item)
-        for (size_t byte = 0; byte < element_size; ++byte)
-          bytes[base + item * child_stride + byte] =
-              (unsigned char)(bits >> (byte * 8));
     }
     index = last_index + 1;
   }
@@ -8877,7 +8903,9 @@ static bool try_collect_integer_arrays(c_parser_t *p, bool *matched) {
   if ((element_type != C_U8 && element_type != C_CHAR &&
        element_type != C_U16 && element_type != C_I16 &&
        element_type != C_I32 && element_type != C_U32 &&
-       element_type != C_I64 && element_type != C_U64) &&
+       element_type != C_I64 && element_type != C_U64 &&
+       element_type != C_F32 && element_type != C_F64 &&
+       element_type != C_C64 && element_type != C_C128) &&
       !typedef_array_element)
     return true;
   bool type_array = probe.last_type_is_array &&
@@ -9234,6 +9262,31 @@ static bool try_collect_integer_arrays(c_parser_t *p, bool *matched) {
       break;
   }
   return expect(p, ";");
+}
+
+/*
+ * A file-scope declaration of an array whose elements are segment-qualified
+ * pointers (`int __seg_gs *table[4];`) would index without the segment
+ * prefix, so it is rejected instead of silently reading the wrong segment.
+ */
+static bool file_scope_segment_pointer_array(c_parser_t *p) {
+  c_parser_t probe = *p;
+  char probe_error[1] = {0};
+  probe.err = probe_error;
+  probe.err_len = sizeof(probe_error);
+  probe.type_lookahead = true;
+  c_type_t type;
+  if (!parse_type(&probe, &type, false) || !c_type_is_pointer(type) ||
+      probe.last_type_seg == C_SEG_NONE)
+    return false;
+  for (size_t at = probe.pos; at < p->token_count; ++at) {
+    if (tok_is(p, at, ";") || tok_is(p, at, "=") || tok_is(p, at, "(") ||
+        tok_is(p, at, "{"))
+      return false;
+    if (tok_is(p, at, "["))
+      return true;
+  }
+  return false;
 }
 
 static bool try_collect_uninitialized_pointer_arrays(c_parser_t *p,
@@ -15667,7 +15720,7 @@ static bool try_collect_scalar_global(c_parser_t *p, bool *matched) {
   *matched = true;
   if (type != C_I32 && type != C_U32 && type != C_U8 && type != C_CHAR &&
       type != C_I16 && type != C_U16 && type != C_I64 && type != C_U64 &&
-      type != C_F64 && type != C_AGG && type != C_BAD &&
+      type != C_F32 && type != C_F64 && type != C_AGG && type != C_BAD &&
       !c_type_is_complex(type) && !c_type_is_pointer(type)) {
     fail(p, "unsupported file-scope C object type");
     return false;
@@ -15847,14 +15900,19 @@ static bool try_collect_scalar_global(c_parser_t *p, bool *matched) {
       relocs = initializer.relocs;
       reloc_count = initializer.reloc_count;
     } else {
-      if (type == C_F64) {
+      if (type == C_F32 || type == C_F64 || type == C_C64 || type == C_C128) {
         double value;
         if (!parse_global_float_add(p, &p->pos, &value)) {
           free(bytes);
-          fail(p, "invalid file-scope double initializer");
+          fail(p, "invalid file-scope floating initializer");
           return false;
         }
-        memcpy(bytes, &value, sizeof(value));
+        if (type == C_C64 || type == C_F32) {
+          float narrowed = (float)value; /* real lane; imaginary stays zero */
+          memcpy(bytes, &narrowed, sizeof(narrowed));
+        } else {
+          memcpy(bytes, &value, sizeof(value));
+        }
       } else {
         c_global_t address_data = {.relocs = relocs,
                                    .reloc_count = reloc_count,
@@ -16426,7 +16484,9 @@ static bool parse_signature(c_parser_t *p, c_function_t *fn) {
             p->last_type_volatile && c_type_is_arithmetic_pointer(type);
         unsigned char pointee_seg =
             c_type_is_pointer(type) ? p->last_type_seg : C_SEG_NONE;
-        if (pointee_seg != C_SEG_NONE && (type == C_AGG_PTR || type == C_AGG)) {
+        if (pointee_seg != C_SEG_NONE &&
+            (type == C_AGG_PTR || type == C_AGG ||
+             p->last_type_pointer_count > 1 || tok_is(p, p->pos + 1, "["))) {
           fail(p, "__seg_gs/__seg_fs qualify only scalar pointers and casts; aggregate pointers, fields, typedefs and arrays of segment pointers are not supported");
           goto error;
         }
@@ -16811,6 +16871,10 @@ static bool collect_functions(c_parser_t *p) {
      * Give the string-literal array parser priority over the general pointer
      * array parser, which accepts symbol addresses and nulls.
      */
+    if (file_scope_segment_pointer_array(p)) {
+      fail(p, "__seg_gs/__seg_fs qualify only scalar pointers and casts; aggregate pointers, fields, typedefs and arrays of segment pointers are not supported");
+      return false;
+    }
     if (!try_collect_string_pointer_array(p, &matched_global, false))
       return false;
     if (matched_global)

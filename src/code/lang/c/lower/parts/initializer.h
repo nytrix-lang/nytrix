@@ -3901,6 +3901,51 @@ static bool lower_global_assignment(c_parser_t *p, c_global_t *global,
     fail(p, "file-scope C object is not writable by this frontend");
     return false;
   }
+  if (global->type == C_C64 || global->type == C_C128) {
+    /* A file-scope complex object: its symbol address is the value. */
+    const char *prefix = global->is_external || global->is_weak
+                             ? "__nyc_extern_"
+                             : "__nyc_data_";
+    size_t prefix_len = strlen(prefix);
+    char *symbol = malloc(prefix_len + global->name.len + 1);
+    if (!symbol) {
+      fail(p, "out of memory lowering a file-scope complex assignment");
+      return false;
+    }
+    memcpy(symbol, prefix, prefix_len);
+    memcpy(symbol + prefix_len, global->name.start, global->name.len);
+    symbol[prefix_len + global->name.len] = '\0';
+    int complex_address = emit_value(
+        p, (nyr_inst_t){.op = NYIR_ADDR_SYMBOL, .dst = -1, .symbol = symbol});
+    free(symbol);
+    if (complex_address < 0)
+      return false;
+    c_agg_type_t *complex_agg = c_complex_aggregate(global->type);
+    ++p->pos;
+    int compound =
+        lower_complex_compound_assignment(
+            p, (c_value_t){complex_address, C_AGG, complex_agg}, semicolon);
+    if (compound)
+      return compound > 0;
+    if (!expect(p, "="))
+      return false;
+    c_value_t value = parse_expr(p, 1);
+    if (value.value < 0)
+      return false;
+    c_value_t converted =
+        lower_complex_convert(p, value, global->type == C_C64);
+    if (converted.value >= 0)
+      value = converted;
+    if (value.type != C_AGG || !value.agg ||
+        value.agg->size != complex_agg->size) {
+      fail(p, "complex global assignment requires a complex or real value");
+      return false;
+    }
+    if (semicolon && !expect(p, ";"))
+      return false;
+    return lower_copy_struct(p, complex_address, value.value,
+                             complex_agg->size);
+  }
   ny_ctok_t assignment = p->tokens[p->pos + 1];
   bool simple = ny_ctok_eq(assignment, "=");
   bool pointer_compound =
@@ -3988,8 +4033,35 @@ static bool lower_global_assignment(c_parser_t *p, c_global_t *global,
       return false;
     return lower_copy_struct(p, address, value.value, global->agg->size);
   }
+  if ((global->type == C_F32 || global->type == C_F64) && value.value >= 0 &&
+      c_type_is_integer(value.type)) {
+    value.value = emit_value(
+        p, (nyr_inst_t){.op = global->type == C_F32 ? NYIR_I64_TO_F32
+                                                    : NYIR_I64_TO_F64,
+                        .dst = -1,
+                        .a = value.value,
+                        .scalar_class = global->type == C_F32
+                                            ? NYIR_SCALAR_F32
+                                            : NYIR_SCALAR_F64});
+    value.type = global->type;
+  }
+  if (global->type == C_F64 && value.value >= 0 && value.type == C_F32) {
+    value.value = emit_value(p, (nyr_inst_t){.op = NYIR_F32_TO_F64,
+                                             .dst = -1,
+                                             .a = value.value,
+                                             .scalar_class = NYIR_SCALAR_F64});
+    value.type = C_F64;
+  }
+  if (global->type == C_F32 && value.value >= 0 && value.type == C_F64) {
+    value.value = emit_value(p, (nyr_inst_t){.op = NYIR_F64_TO_F32,
+                                             .dst = -1,
+                                             .a = value.value,
+                                             .scalar_class = NYIR_SCALAR_F32});
+    value.type = C_F32;
+  }
   bool valid =
       global->type == C_F64             ? value.type == C_F64
+      : global->type == C_F32 ? (value.type == C_F32 || value.type == C_F64)
       : c_type_is_integer(global->type) ? c_type_is_integer(value.type)
       : c_type_is_pointer(global->type)
           ? c_type_is_pointer(value.type) || c_type_is_integer(value.type)
@@ -4105,6 +4177,13 @@ static bool lower_global_assignment(c_parser_t *p, c_global_t *global,
     c_lvalue_t target = {.address = address,
                          .is_volatile = global->is_volatile,
                          .segment_flags = c_seg_flags(global->object_seg)};
+    return lower_store_scalar_lvalue(p, &target, global->type, value.value);
+  }
+  if (global->type == C_I16 || global->type == C_U16 ||
+      global->type == C_CHAR || global->type == C_F32) {
+    /* Narrow objects must not be written with a full-width store. */
+    c_lvalue_t target = {.address = address,
+                         .is_volatile = global->is_volatile};
     return lower_store_scalar_lvalue(p, &target, global->type, value.value);
   }
   uint8_t flags = global->type == C_I32 || global->type == C_U32 ||
