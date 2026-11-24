@@ -4235,23 +4235,46 @@ file(READ "${BINARY_DIR}/segment-cast-ok.s" segment_cast_asm)
 if(NOT segment_cast_asm MATCHES "%gs:")
   message(FATAL_ERROR "the segment cast lost its %gs prefix\n${segment_cast_asm}")
 endif()
-file(READ "${SOURCE_DIR}/c/complex-forms.expected" complex_forms_expected)
+foreach(complex_case IN ITEMS complex-forms complex-compound complex-arrays)
+file(READ "${SOURCE_DIR}/c/${complex_case}.expected" complex_forms_expected)
 foreach(complex_opt -O0 -O2)
   nyc_execute_ok(
     [=[nyc failed to compile the complex-forms fixture (${status})\n${stdout}${stderr}]=]
-    COMMAND "${NYC}" ${complex_opt} --all "${NY_C_CORPUS_complex-forms.c}"
-              "${BINARY_DIR}/complex-forms.o"
+    COMMAND "${NYC}" ${complex_opt} --all "${SOURCE_DIR}/c/${complex_case}.c"
+              "${BINARY_DIR}/${complex_case}.o"
   )
   nyc_execute_ok(
     [=[linking the complex-forms fixture failed\n${stdout}${stderr}]=]
-    COMMAND "${CC}" -o "${BINARY_DIR}/complex-forms-host" "${BINARY_DIR}/complex-forms.o" -lm
+    COMMAND "${CC}" -o "${BINARY_DIR}/${complex_case}-host" "${BINARY_DIR}/${complex_case}.o" -lm
   )
   nyc_execute_ok(
     [=[the complex-forms fixture crashed\n${stdout}${stderr}]=]
-    COMMAND "${BINARY_DIR}/complex-forms-host"
+    COMMAND "${BINARY_DIR}/${complex_case}-host"
   )
   if(NOT stdout STREQUAL complex_forms_expected)
-    message(FATAL_ERROR "complex forms differ from GCC (${complex_opt})\nexpected:\n${complex_forms_expected}\ngot:\n${stdout}")
+    message(FATAL_ERROR "${complex_case} differs from GCC (${complex_opt})\nexpected:\n${complex_forms_expected}\ngot:\n${stdout}")
+  endif()
+endforeach()
+endforeach()
+file(READ "${SOURCE_DIR}/c/complex-pointer-index.expected" complex_index_expected)
+foreach(complex_opt -O0 -O2)
+  nyc_execute_ok(
+    [=[nyc failed to compile the complex-pointer-index fixture (${status})\n${stdout}${stderr}]=]
+    COMMAND "${NYC}" ${complex_opt} --all "${NY_C_CORPUS_complex-pointer-index.c}"
+              "${BINARY_DIR}/complex-pointer-index.o"
+  )
+  nyc_execute_ok(
+    [=[linking the complex-pointer-index fixture failed\n${stdout}${stderr}]=]
+    COMMAND "${CC}" -o "${BINARY_DIR}/complex-pointer-index-host"
+              "${NY_C_CORPUS_complex-pointer-index-main.c}"
+              "${BINARY_DIR}/complex-pointer-index.o" -lm
+  )
+  nyc_execute_ok(
+    [=[the complex-pointer-index fixture crashed\n${stdout}${stderr}]=]
+    COMMAND "${BINARY_DIR}/complex-pointer-index-host"
+  )
+  if(NOT stdout STREQUAL complex_index_expected)
+    message(FATAL_ERROR "complex pointer subscripts differ from GCC (${complex_opt})\nexpected:\n${complex_index_expected}\ngot:\n${stdout}")
   endif()
 endforeach()
 nyc_execute_ok(
