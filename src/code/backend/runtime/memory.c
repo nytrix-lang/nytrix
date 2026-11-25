@@ -147,8 +147,33 @@ static inline rt_alloc_tls_t *rt_alloc_tls_get(void) {
     return &g_rt_main_alloc_tls;
   return rt_alloc_tls_slow(tp);
 }
+
+/*
+ * Allocation counter for the thread that owns g_rt_main_alloc_tls. It has a
+ * single writer, so a relaxed load/store pair replaces the lock-prefixed
+ * increment, which had to drain the header stores just before it on every
+ * allocation. Other threads keep counting in g_ny_alloc_count.
+ */
+static _Atomic uint64_t g_rt_owner_alloc_count;
+static inline void rt_alloc_count_bump(const rt_alloc_tls_t *tls) {
+  if (__builtin_expect(tls == &g_rt_main_alloc_tls, 1)) {
+    atomic_store_explicit(
+        &g_rt_owner_alloc_count,
+        atomic_load_explicit(&g_rt_owner_alloc_count, memory_order_relaxed) + 1,
+        memory_order_relaxed);
+    return;
+  }
+  atomic_fetch_add_explicit(&g_ny_alloc_count, 1, memory_order_relaxed);
+}
+#define RT_OWNER_ALLOC_COUNT()                                                 \
+  atomic_load_explicit(&g_rt_owner_alloc_count, memory_order_relaxed)
 #else
 static inline rt_alloc_tls_t *rt_alloc_tls_get(void) { return &g_rt_alloc_tls; }
+static inline void rt_alloc_count_bump(const rt_alloc_tls_t *tls) {
+  (void)tls;
+  atomic_fetch_add_explicit(&g_ny_alloc_count, 1, memory_order_relaxed);
+}
+#define RT_OWNER_ALLOC_COUNT() ((uint64_t)0)
 #endif
 
 static inline bool rt_block_chunk_live_get(const rt_block_chunk_t *c,
@@ -1254,7 +1279,7 @@ static int64_t rt_malloc_impl(int64_t size, int zero_fill) {
   *(uint64_t *)((char *)p + 24) = 0;
 
   int64_t res = (int64_t)(uintptr_t)((char *)p + 32);
-  atomic_fetch_add_explicit(&g_ny_alloc_count, 1, memory_order_relaxed);
+  rt_alloc_count_bump(tls);
   if (__builtin_expect(bump, 1)) {
     rt_block_chunk_live_set(tls->block_cur_chunk, (uintptr_t)res, 1u);
   } else if (__builtin_expect(cached_chunk != NULL, 1)) {
@@ -1344,7 +1369,7 @@ int64_t rt_malloc_i64(int64_t size) {
   *(uint64_t *)((char *)p + 24) = 0;
 
   int64_t res = (int64_t)(uintptr_t)((char *)p + 32);
-  atomic_fetch_add_explicit(&g_ny_alloc_count, 1, memory_order_relaxed);
+  rt_alloc_count_bump(tls);
   if (__builtin_expect(bump, 1)) {
     rt_block_chunk_live_set(tls->block_cur_chunk, (uintptr_t)res, 1u);
   } else if (__builtin_expect(cached_chunk != NULL, 1)) {
@@ -1411,8 +1436,20 @@ struct raw_ptr_node_slab {
   raw_ptr_node_slab_t *free_next;
   raw_ptr_node_t *free_nodes;
   size_t free_count;
+  bool in_arena;
   raw_ptr_node_t nodes[RAW_PTR_SLAB_CAPACITY];
 };
+
+/*
+ * Slabs are carved from 8 MiB anonymous mappings advised for transparent
+ * huge pages. A program holding a few hundred thousand raw blocks keeps
+ * about as many nodes; as separate malloc'd slabs they faulted in 4 KiB at a
+ * time (gcbench: 3,300 of its 10,800 page faults). Arena slabs are never
+ * returned to the system; an empty one stays on the free list.
+ */
+#define RAW_PTR_ARENA_BYTES ((size_t)8 << 20)
+static unsigned char *g_raw_ptr_arena_cur = NULL;
+static unsigned char *g_raw_ptr_arena_end = NULL;
 
 static atomic_flag g_raw_ptr_lock = ATOMIC_FLAG_INIT;
 static raw_ptr_node_t *g_raw_ptr_table[RAW_PTR_HASH_BUCKETS] = {0};
@@ -1490,9 +1527,31 @@ static void raw_ptr_slab_add_free(raw_ptr_node_slab_t *slab) {
 static raw_ptr_node_t *raw_ptr_node_acquire(void) {
   raw_ptr_node_slab_t *slab = g_raw_ptr_free_slabs;
   if (!slab) {
-    slab = (raw_ptr_node_slab_t *)malloc(sizeof(*slab));
+    bool in_arena = false;
+#if !defined(_WIN32) && defined(MAP_ANONYMOUS)
+    size_t slab_bytes = (sizeof(*slab) + 63u) & ~(size_t)63u;
+    if ((size_t)(g_raw_ptr_arena_end - g_raw_ptr_arena_cur) < slab_bytes) {
+      void *m = mmap(NULL, RAW_PTR_ARENA_BYTES, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (m != MAP_FAILED) {
+#if defined(MADV_HUGEPAGE)
+        (void)madvise(m, RAW_PTR_ARENA_BYTES, MADV_HUGEPAGE);
+#endif
+        g_raw_ptr_arena_cur = (unsigned char *)m;
+        g_raw_ptr_arena_end = (unsigned char *)m + RAW_PTR_ARENA_BYTES;
+      }
+    }
+    if ((size_t)(g_raw_ptr_arena_end - g_raw_ptr_arena_cur) >= slab_bytes) {
+      slab = (raw_ptr_node_slab_t *)(void *)g_raw_ptr_arena_cur;
+      g_raw_ptr_arena_cur += slab_bytes;
+      in_arena = true;
+    }
+#endif
+    if (!slab)
+      slab = (raw_ptr_node_slab_t *)malloc(sizeof(*slab));
     if (!slab)
       return NULL;
+    slab->in_arena = in_arena;
     slab->free_prev = NULL;
     slab->free_next = NULL;
     slab->free_nodes = NULL;
@@ -1577,7 +1636,8 @@ static bool raw_ptr_unregister(uintptr_t p) {
     match->next = slab->free_nodes;
     slab->free_nodes = match;
     ++slab->free_count;
-    if (slab->free_count == RAW_PTR_SLAB_CAPACITY && g_raw_ptr_slab_count > 1) {
+    if (slab->free_count == RAW_PTR_SLAB_CAPACITY && g_raw_ptr_slab_count > 1 &&
+        !slab->in_arena) {
       raw_ptr_slab_remove_free(slab);
       --g_raw_ptr_slab_count;
       empty_slab = slab;
@@ -2072,6 +2132,12 @@ int64_t rt_drop_owned_slot(int64_t slot_ptr) {
   return rt_drop_owned(v);
 }
 
+uint64_t rt_alloc_count_total(void) {
+  return (uint64_t)atomic_load_explicit(&g_ny_alloc_count,
+                                        memory_order_relaxed) +
+         RT_OWNER_ALLOC_COUNT();
+}
+
 int64_t rt_pool_release(void) {
   int64_t freed_count = 0;
   rt_alloc_tls_t *tls = rt_alloc_tls_get();
@@ -2106,8 +2172,7 @@ static void rt_report_runtime_counters(void) {
     if (atomic_exchange_explicit(&g_ny_counter_reported, true,
                                  memory_order_relaxed))
       return;
-    uint_fast64_t allocs =
-        atomic_load_explicit(&g_ny_alloc_count, memory_order_relaxed);
+    uint_fast64_t allocs = rt_alloc_count_total();
     uint_fast64_t reallocs =
         atomic_load_explicit(&g_ny_realloc_count, memory_order_relaxed);
     fprintf(stderr,
@@ -2133,8 +2198,7 @@ int64_t rt_runtime_cleanup(void) {
     FILE *out = fopen(emit_report, "ab");
     if (out) {
       extern atomic_uint_fast64_t g_ny_gc_alloc_count;
-      uint_fast64_t allocs =
-          atomic_load_explicit(&g_ny_alloc_count, memory_order_relaxed);
+      uint_fast64_t allocs = rt_alloc_count_total();
       uint_fast64_t gc_allocs =
           atomic_load_explicit(&g_ny_gc_alloc_count, memory_order_relaxed);
       allocs = UINT_FAST64_MAX - allocs < gc_allocs ? UINT_FAST64_MAX
