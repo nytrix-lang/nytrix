@@ -42,6 +42,12 @@ def _COMMANDS = [
    ["Debug break_point", "debug-break_point", "C-SPC d b", "break at current line", "debug"],
    ["Debug continue", "debug-continue", "F5", "continue debugger", "debug"],
    ["Debug continue", "debug-continue", "C-SPC d r", "continue debugger", "debug"],
+   ["Debug stop", "debug-stop", "S-F5", "end the debug session", "debug"],
+   ["Debug stop", "debug-stop", "C-SPC d q", "end the debug session", "debug"],
+   ["Debug pause", "debug-pause", "C-SPC d z", "interrupt the running program", "debug"],
+   ["Debug evaluate", "debug-eval", "C-SPC d e", "evaluate the selection or word", "debug"],
+   ["Debug panel", "debug-panel", "C-SPC d w", "show or hide the debug panel", "debug"],
+   ["Debug in terminal", "debug-terminal", "C-SPC d g", "run gdb in the terminal pane", "debug"],
    ["Debug next", "debug-next", "C-SPC d n", "step over", "debug"],
    ["Debug step", "debug-step", "C-SPC d s", "step into", "debug"],
    ["Debug finish", "debug-finish", "C-SPC d f", "finish current frame", "debug"],
@@ -172,7 +178,14 @@ def _COMMANDS = [
    ["Completion popup", "lsp-complete", "C-SPC l c", "request completions", "lsp"],
    ["LSP hover", "lsp-hover", "C-i", "request hover info", "lsp"],
    ["LSP hover", "lsp-hover", "C-SPC l h", "request hover info", "lsp"],
-   ["LSP definition request", "lsp-definition", "C-SPC l g", "emit definition request", "lsp"],
+   ["LSP definition", "lsp-definition", "C-SPC l g", "jump to definition via the language server", "lsp"],
+   ["Find references", "lsp-references", "S-F12", "list every reference to the symbol", "lsp"],
+   ["Find references", "lsp-references", "C-SPC l r", "list every reference to the symbol", "lsp"],
+   ["Rename symbol", "lsp-rename", "C-SPC l n", "rename the symbol across the workspace", "lsp"],
+   ["Format document", "lsp-format", "C-SPC l f", "format with the language server", "lsp"],
+   ["Document symbols", "lsp-symbols", "C-SPC l o", "list symbols in this file", "lsp"],
+   ["Code actions", "lsp-actions", "C-SPC l a", "apply the quick fix at the cursor", "lsp"],
+   ["Signature help", "lsp-signature", "C-SPC l k", "show the call signature", "lsp"],
 ]
 
 def _ALIASES = []
