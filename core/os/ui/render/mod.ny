@@ -37,7 +37,7 @@ module core.os.ui.render(
    draw_line_fast, draw_circle, draw_circle_lines, draw_ring, draw_polygon,
    draw_circle_v, draw_circle_lines_v, draw_circle_sector, draw_circle_sector_lines,
    draw_ellipse, draw_ellipse_v, draw_ellipse_lines, draw_ellipse_lines_v,
-   draw_ring_lines, draw_arc, draw_sector, draw_rect_rounded_sdf, draw_rect_rounded_shadow_sdf,
+   draw_ring_lines, draw_arc, draw_sector, draw_rect_rounded_sdf, draw_rect_rounded_sdf_outline, draw_rect_rounded_sdf_clipped, draw_rect_rounded_shadow_sdf,
    draw_triangle_lines, draw_triangle_fan, draw_triangle_strip,
    draw_poly, draw_poly_lines, draw_poly_lines_ex,
    check_collision_recs, check_collision_circles, check_collision_circle_rec,
@@ -62,7 +62,7 @@ module core.os.ui.render(
    texture_destroy, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
    texture_size, draw_texture, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
-   FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_first, font_destroy,
+   FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_first, font_at_size, font_destroy,
    font_allow_color_fallback, _font_get, font_prepare, draw_text, draw_text_3d, measure_text,
    font_line_height, font_ascent, mesh_load, mesh_create, mesh_create_cpu,
    draw_text_centered, draw_text_centered_x, draw_text_pair,
@@ -119,6 +119,7 @@ use core.os.ui.render.atlas as lib_atlas
 use core.os.ui.render.tty as render_tty
 use core.os.ui.render.env as render_env
 use core.os.ui.font.truetype as lib_ttf
+use core.os.ui.font.harfbuzz as lib_hb
 use core.str as lib_str
 use core.math.crypto.encoding.base as str_base
 use core.math.crypto.encoding.bytes
@@ -2623,12 +2624,13 @@ fn _font_prepare_bitmap_for_atlas(
    [out_bm, font_obj]
 }
 
-fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true) any {
+fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_index=false) any {
    mut font_obj = _font_get(font_id)
    if !is_dict(font_obj) { return 0 }
    def font_size = _dict_int(font_obj, "size", 16)
    mut glyphs = font_obj.get("glyphs", dict(256))
-   def cached = glyphs.get(cp, 0)
+   def cache_key = glyph_index ? cp + 1114112 : cp
+   def cached = glyphs.get(cache_key, 0)
    if cached && !_dict_bool(cached, "_provisional", false) { return cached }
    def info = font_obj.get("info", 0)
    if !info { return 0 }
@@ -2637,10 +2639,10 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true) any {
    mut fallbacks = font_obj.get("fallback_chain", [])
    def atlas_size = _dict_int(font_obj, "atlas_size", 2048)
    def atlas_filter = _dict_int(font_obj, "filter", FONT_FILTER_DEFAULT)
-   mut gi = lib_ttf.get_glyph_index(info, cp)
+   mut gi = glyph_index ? cp : lib_ttf.get_glyph_index(info, cp)
    mut _used_q_fallback = false
    mut _skipped_fallback_build = false
-   if gi == 0 && cp != 32 {
+   if gi == 0 && cp != 32 && !glyph_index {
       if !fallbacks || !is_list(fallbacks) { fallbacks = [] }
       if fallbacks.len == 0 && !_dict_bool(font_obj, "fallback_built", false) {
          _font_build_fallback_chain(font_id)
@@ -2656,7 +2658,7 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true) any {
    }
    if gi == 0 {
       def empty = {"gi": 0, "bitmap": 0, "advance": float(font_size) * 0.5}
-      glyphs[cp] = empty
+      glyphs[cache_key] = empty
       font_obj["glyphs"] = glyphs
       _font_set(font_id, font_obj)
       return empty
@@ -2670,17 +2672,113 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true) any {
    mut hm = lib_ttf.get_hmetrics(info, gi, font_size)
    mut glyph = {"gi": gi}
    if bm {
-      def bm_state = _font_prepare_bitmap_for_atlas(font_id, font_obj, bm, cp, raster_os, atlas_size, atlas_filter)
+      def bm_state = _font_prepare_bitmap_for_atlas(font_id, font_obj, bm, cache_key, raster_os, atlas_size, atlas_filter)
       bm, font_obj = bm_state.get(0, bm), bm_state.get(1, font_obj)
    }
    glyph["bitmap"] = bm
    glyph["advance"] = _list_num_safe(hm, 0, 0.0)
    glyph["_font_id"] = font_id
    if _used_q_fallback { glyph["_provisional"] = true }
-   glyphs[cp] = glyph
+   glyphs[cache_key] = glyph
    font_obj["glyphs"] = glyphs
    _font_set(font_id, font_obj)
    glyph
+}
+
+fn _harfbuzz_eligible(str text) bool {
+   text.len > 0 && lib_str.find(text, "\n") < 0 && lib_str.find(text, "\r") < 0 && lib_str.find(text, "\t") < 0
+}
+
+fn _ttf_harfbuzz_runs(int font_id, str text) list {
+   mut runs = []
+   mut run_font = 0
+   mut run_start = 0
+   mut i = 0
+   def n = text.len
+   while i < n {
+      def decoded = _utf8_next_cp(text, i, n)
+      def cp = int(decoded.get(0, 63))
+      def next_i = int(decoded.get(1, i + 1))
+      def glyph = _font_resolve_glyph(font_id, cp)
+      if !glyph || int(glyph.get("gi", 0)) == 0 { return [] }
+      mut fid = int(glyph.get("_font_id", font_id))
+      ;; Keep combining marks and join controls with the preceding base so a
+      ;; fallback boundary cannot split a shaping cluster.
+      def extender = (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+      (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+      (cp >= 0xFE00 && cp <= 0xFE2F) || cp == 0x200D
+      if extender && run_font { fid = run_font }
+      if run_font && fid != run_font {
+         runs = runs.append({"font_id": run_font, "start": run_start, "end": i})
+         run_start = i
+      }
+      run_font = fid
+      i = next_i
+   }
+   if run_font { runs = runs.append({"font_id": run_font, "start": run_start, "end": n}) }
+   runs
+}
+
+fn _ttf_measure_harfbuzz(int font_id, dict font_obj, str text, f64 letter_spacing=0.0) any {
+   if !_harfbuzz_eligible(text) { return [false, 0.0] }
+   def runs = _ttf_harfbuzz_runs(font_id, text)
+   if runs.len == 0 { return [false, 0.0] }
+   mut width = 0.0
+   mut glyph_count = 0
+   for run in runs {
+      def run_font = _font_get(int(run.get("font_id", font_id)))
+      if !run_font { return [false, 0.0] }
+      def piece = str._substr(text, int(run.get("start", 0)), int(run.get("end", text.len)))
+      def shaped = lib_hb.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
+      if !is_list(shaped) || shaped.len == 0 { return [false, 0.0] }
+      for glyph in shaped {
+         if int(glyph.get(0, 0)) == 0 { return [false, 0.0] }
+         if glyph_count > 0 { width += letter_spacing }
+         width += float(glyph.get(2, 0.0))
+         glyph_count += 1
+      }
+   }
+   [true, width]
+}
+
+fn _ttf_draw_harfbuzz(int font_id, str text, f64 x, f64 baseline, f64 cr, f64 cg, f64 cb, f64 ca, f64 letter_spacing=0.0) list {
+   if !_harfbuzz_eligible(text) { return [false, false] }
+   def runs = _ttf_harfbuzz_runs(font_id, text)
+   if runs.len == 0 { return [false, false] }
+   mut pen_x = x
+   mut pen_y = baseline
+   mut drew = false
+   mut glyph_count = 0
+   for run in runs {
+      def run_id = int(run.get("font_id", font_id))
+      def run_font = _font_get(run_id)
+      if !run_font { return [false, false] }
+      def piece = str._substr(text, int(run.get("start", 0)), int(run.get("end", text.len)))
+      def shaped = lib_hb.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
+      if !is_list(shaped) || shaped.len == 0 { return [false, false] }
+      for item in shaped {
+         def gi = int(item.get(0, 0))
+         if gi == 0 { return [false, false] }
+      }
+      for item in shaped {
+         def gi = int(item.get(0, 0))
+         def glyph = _font_resolve_glyph(run_id, gi, false, true)
+         if glyph {
+            def bm = glyph.get("bitmap", 0)
+            def adv = float(item.get(2, 0.0))
+            if bm {
+               def draw_res = _ttf_draw_bitmap_glyph(run_font, bm,
+                  pen_x + float(item.get(4, 0.0)), pen_y - float(item.get(5, 0.0)), adv, cr, cg, cb, ca)
+               drew = _list_any_safe(draw_res, 1, false) || drew
+            }
+         }
+         if glyph_count > 0 { pen_x += letter_spacing }
+         pen_x += float(item.get(2, 0.0))
+         pen_y -= float(item.get(3, 0.0))
+         glyph_count += 1
+      }
+   }
+   [true, drew]
 }
 
 fn _utf8_next_cp(str s, int i, int n) list {
@@ -2703,10 +2801,12 @@ fn _draw_glyph_bitmap_runs(
    f64 b,
    f64 a,
    int bpp=4,
-   bool is_color=false
+   bool is_color=false,
+   int pitch=0
 )  bool {
    "Internal helper to draw a glyph bitmap on the active backend."
    if !data || bw <= 0 || bh <= 0 || a <= 0.0 { return false }
+   def stride = pitch > 0 ? pitch : bw * bpp
    if _backend == BACKEND_GL || _backend == BACKEND_VK {
       ;; Vulkan safe text also comes through this path when the atlas renderer is
       ;; disabled.  It must still submit real glyph coverage to the GPU instead
@@ -2715,7 +2815,7 @@ fn _draw_glyph_bitmap_runs(
       mut drew_gl = false
       mut yy_gl = 0
       while yy_gl < bh {
-         def row_off_gl = yy_gl * bw * bpp
+         def row_off_gl = yy_gl * stride
          mut xx_gl = 0
          while xx_gl < bw {
             def px_off_gl = row_off_gl + xx_gl * bpp
@@ -2752,7 +2852,7 @@ fn _draw_glyph_bitmap_runs(
    mut drew = false
    mut yy = 0
    while yy < bh {
-      def row_off = yy * bw * bpp
+      def row_off = yy * stride
       mut xx = 0
       while xx < bw {
          def px_off = row_off + xx * bpp
@@ -2786,15 +2886,17 @@ fn _draw_glyph_bitmap_scaled_runs(
    f64 b,
    f64 a,
    int bpp=4,
-   bool is_color=false
+   bool is_color=false,
+   int pitch=0
 ) bool {
    if !data || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 || a <= 0.0 { return false }
    if dst_w == src_w && dst_h == src_h {
-      return _draw_glyph_bitmap_runs(data, src_w, src_h, ox, oy, r, g, b, a, bpp, is_color)
+      return _draw_glyph_bitmap_runs(data, src_w, src_h, ox, oy, r, g, b, a, bpp, is_color, pitch)
    }
    if _backend == BACKEND_GL && lib_glr.capabilities().get("software_upload", false) {
       return lib_glr.draw_glyph_bitmap_scaled(data, src_w, src_h, dst_w, dst_h, ox, oy, r, g, b, a, bpp, is_color)
    }
+   def stride = pitch > 0 ? pitch : src_w * bpp
    mut drew = false
    mut yy = 0
    while yy < dst_h {
@@ -2817,9 +2919,10 @@ fn _draw_glyph_bitmap_scaled_runs(
          mut samples = 0
          mut sy = sy0
          while sy < sy1 {
+            def row_off = sy * stride
             mut sx = sx0
             while sx < sx1 {
-               def px_off = (sy * src_w + sx) * bpp
+               def px_off = row_off + sx * bpp
                def alpha_sample = load8(data, px_off + (bpp >= 4 ? 3 : 0)) & 255
                sum_a += alpha_sample
                if is_color && bpp >= 4 {
@@ -2943,9 +3046,9 @@ fn _ttf_draw_bitmap_glyph(
    def is_color = bm.get("is_color", 0)
    def xoff = float(bm.get("draw_xoff", bm.get("xoff", 0)))
    def yoff = float(bm.get("draw_yoff", bm.get("yoff", 0)))
-   def bpp = int(bm.get("bpp", 4))
-   def ptr bdata = __ffi_untag_ptr(bm.get("data", 0))
-   if _backend == BACKEND_MOCK && !bdata { return [g_adv, false] }
+   mut bpp = int(bm.get("bpp", 4))
+   mut ptr bdata = __ffi_untag_ptr(bm.get("data", 0))
+   mut pitch = 0
    def gl_soft_text = _backend == BACKEND_GL && bdata && (
       lib_glr.capabilities().get("software_upload", false) ||
       !ui_profile.env_truthy_cached("NY_GL_TEXTURE_TEXT")
@@ -2954,6 +3057,21 @@ fn _ttf_draw_bitmap_glyph(
    if bw <= 0.0 || bh <= 0.0 { return [g_adv, drew] }
    def vk_cpu_text = _font_vk_safe_cpu_text()
    def atlas_ref = _font_bitmap_atlas_ref(font_obj, bm)
+   if _backend == BACKEND_MOCK && !bdata {
+      ;; Packed glyphs may drop their standalone bitmap; sample the atlas
+      ;; region directly rather than copying a glyph out for software draws.
+      if !is_dict(atlas_ref) || !is_list(uv) || uv.len < 4 { return [g_adv, false] }
+      def ptr pixels = __ffi_untag_ptr(atlas_ref.get("cpu_buf", 0))
+      if !pixels { return [g_adv, false] }
+      def aw = int(atlas_ref.get("width", 0))
+      def ah = int(atlas_ref.get("height", 0))
+      def ax = int(float(uv.get(0)) * float(aw) + 0.5)
+      def ay = int(float(uv.get(1)) * float(ah) + 0.5)
+      if ax < 0 || ay < 0 || ax + int(bm.get("width", 0)) > aw || ay + int(bm.get("height", 0)) > ah { return [g_adv, false] }
+      bpp = 4
+      pitch = aw * bpp
+      bdata = ptr_add(pixels, ay * pitch + ax * bpp)
+   }
    if is_dict(atlas_ref) {
       if _backend == BACKEND_GL || _backend == BACKEND_VK {
          tex_id = int(lib_atlas.atlas_ensure_texture(atlas_ref))
@@ -2968,10 +3086,11 @@ fn _ttf_draw_bitmap_glyph(
       gcr, gcg, gcb = 1.0, 1.0, 1.0
       def fit = _fit_color_glyph_metrics(font_obj, g_adv, xoff, yoff, bw, bh)
       g_adv = _list_num_safe(fit, 0, g_adv)
-      mut gx, gy = pen_x + _list_num_safe(fit, 1, 0.0), pen_y - _list_num_safe(fit, 2, 0.0)
+      mut f64 gx = pen_x + _list_num_safe(fit, 1, 0.0)
+      mut f64 gy = pen_y - _list_num_safe(fit, 2, 0.0)
       if _backend == BACKEND_GL || _backend == BACKEND_VK {
-         gx = floor(gx + 0.5)
-         gy = floor(gy + 0.5)
+         gx = float(floor(gx + 0.5))
+         gy = float(floor(gy + 0.5))
       }
       bw, bh = _list_num_safe(fit, 3, bw), _list_num_safe(fit, 4, bh)
       if (gl_soft_text || vk_cpu_text) && bdata {
@@ -2995,16 +3114,17 @@ fn _ttf_draw_bitmap_glyph(
                int(bm.get("height", int(bh))),
                int(max(1.0, bw)),
                int(max(1.0, bh)),
-               gx, gy, gcr, gcg, gcb, ca, bpp, !!is_color
+               gx, gy, gcr, gcg, gcb, ca, bpp, !!is_color, pitch
             ) || drew
          }
       }
       return [g_adv, drew]
    }
-   mut gx, gy = pen_x + xoff * gs, pen_y - yoff * gs
+   mut f64 gx = pen_x + xoff * gs
+   mut f64 gy = pen_y - yoff * gs
    if _backend == BACKEND_GL || _backend == BACKEND_VK {
-      gx = floor(gx + 0.5)
-      gy = floor(gy + 0.5)
+      gx = float(floor(gx + 0.5))
+      gy = float(floor(gy + 0.5))
    }
    if (gl_soft_text || vk_cpu_text) && bdata {
       drew = _draw_glyph_bitmap_scaled_runs(
@@ -3028,7 +3148,7 @@ fn _ttf_draw_bitmap_glyph(
             int(bm.get("height", int(bh))),
             int(max(1.0, bw * gs)),
             int(max(1.0, bh * gs)),
-            gx, gy, gcr, gcg, gcb, ca, bpp, !!is_color
+            gx, gy, gcr, gcg, gcb, ca, bpp, !!is_color, pitch
          ) || drew
       }
    }
@@ -3036,27 +3156,32 @@ fn _ttf_draw_bitmap_glyph(
    [g_adv, drew]
 }
 
-fn _draw_text_ttf(int font_id, str text, f64 x, f64 y, any color) bool {
-   if _backend == BACKEND_GL {
-      _font_maybe_prime_string(font_id, text)
-      _font_sync_and_ensure_gpu(font_id)
-   } elif _backend == BACKEND_VK {
-      _font_maybe_prime_string(font_id, text)
-      _font_sync_and_ensure_gpu(font_id)
-   }
+fn _draw_text_ttf(int font_id, str text, f64 x, f64 y, any color, f64 letter_spacing=0.0) bool {
    def font_obj = _font_get(font_id)
    if !font_obj || !is_str(text) { return false }
    def info = font_obj.get("info", 0)
    if !info { return false }
    def font_size = int(font_obj.get("size", 16))
-   def ascent = font_obj.get("ascent", 0.0)
-   def line_h = font_obj.get("line_height", float(font_obj.get("size", 16)))
+   def ascent = float(font_obj.get("ascent", 0.0))
+   def line_h = float(font_obj.get("line_height", float(font_size)))
    def rgba = _ttf_color_rgba(color)
    def cr = _list_num_safe(rgba, 0, 1.0)
    def cg = _list_num_safe(rgba, 1, 1.0)
    def cb = _list_num_safe(rgba, 2, 1.0)
    def ca = _list_num_safe(rgba, 3, 1.0)
-   mut pen_x, pen_y = x, y + ascent
+   if letter_spacing == 0.0 {
+      def shaped = _ttf_draw_harfbuzz(font_id, text, x, y + ascent, cr, cg, cb, ca)
+      if shaped.get(0, false) {
+         if _backend == BACKEND_GL || _backend == BACKEND_VK { _font_sync_and_ensure_gpu(font_id) }
+         return shaped.get(1, false)
+      }
+   }
+   if _backend == BACKEND_GL || _backend == BACKEND_VK {
+      _font_maybe_prime_string(font_id, text)
+      _font_sync_and_ensure_gpu(font_id)
+   }
+   mut f64 pen_x = x
+   mut f64 pen_y = y + ascent
    mut prev_gi = -1
    mut drew = false
    mut i = 0
@@ -3069,16 +3194,21 @@ fn _draw_text_ttf(int font_id, str text, f64 x, f64 y, any color) bool {
       if cp < 0 { cp = 63 }
       def ctrl = _ttf_apply_control_cp(font_id, cp, line_h, x, pen_x, pen_y, prev_gi, space_adv)
       if _list_any_safe(ctrl, 0, false) {
-         pen_x, pen_y = _list_num_safe(ctrl, 1, pen_x), _list_num_safe(ctrl, 2, pen_y)
+         pen_x = _list_num_safe(ctrl, 1, pen_x)
+         pen_y = _list_num_safe(ctrl, 2, pen_y)
          prev_gi = int(_list_any_safe(ctrl, 3, prev_gi))
+         if cp == 13 && letter_spacing != 0.0 { prev_gi = -1 }
          space_adv = _list_num_safe(ctrl, 4, space_adv)
          continue
       }
       def glyph = _font_resolve_glyph(font_id, cp)
       if !glyph { continue }
       def gi = glyph.get("gi", 0)
-      if prev_gi >= 0 && gi > 0 { pen_x += float(lib_ttf.get_kern(info, prev_gi, gi, font_size)) }
-      mut g_adv = glyph.get("advance", 0.0)
+      if prev_gi >= 0 {
+         if letter_spacing != 0.0 { pen_x += letter_spacing }
+         if gi > 0 { pen_x += float(lib_ttf.get_kern(info, prev_gi, gi, font_size)) }
+      }
+      mut f64 g_adv = float(glyph.get("advance", 0.0))
       def bm = glyph.get("bitmap", 0)
       if bm {
          def draw_res = _ttf_draw_bitmap_glyph(font_obj, bm, pen_x, pen_y, g_adv, cr, cg, cb, ca)
@@ -3353,11 +3483,9 @@ fn _font_builtin_create(int size) int {
    id
 }
 
-fn _draw_text_builtin(str text, f64 x, f64 y, any color) bool {
+fn _draw_text_builtin(str text, f64 x, f64 y, any color, f64 letter_spacing=0.0, f64 px=1.45, f64 line_height=13.6) bool {
    mut cx, cy = x, y
-   def px = 1.45
    def cw = px * 6.0
-   def ch = px * 8.0
    def packed = _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true)
    mut verts = 0
    mut quad_count = 0
@@ -3366,14 +3494,30 @@ fn _draw_text_builtin(str text, f64 x, f64 y, any color) bool {
       verts = _shape_scratch_alloc(max_runs * VERTEX_STRIDE * 6)
    }
    mut i = 0
+   mut previous = false
    while i < text.len {
-      def c = load8(text, i)
-      i += 1
-      if c == 13 { continue }
+      mut c = load8(text, i)
+      if letter_spacing != 0.0 && (c & 255) >= 128 {
+         def next = _utf8_next_cp(text, i, text.len)
+         c = 63
+         i = int(next.get(1, i + 1))
+      } else { i += 1 }
+      if c == 13 { previous = false continue }
       if c == 10 {
          cx = x
-         cy += ch + 2.0
+         cy += line_height
+         previous = false
          continue
+      }
+      if c == 9 && letter_spacing != 0.0 {
+         def tab_width = cw * 4.0
+         cx = x + float(int(max(0.0, cx - x) / tab_width) + 1) * tab_width
+         previous = false
+         continue
+      }
+      if letter_spacing != 0.0 {
+         if previous { cx += letter_spacing }
+         previous = true
       }
       if c == 32 {
          cx += cw
@@ -5519,6 +5663,9 @@ fn draw_line_2d(f64 x1, f64 y1, f64 x2, f64 y2, any color, f64 thickness=0.02) b
       }
       return true
    }
+   if _backend == BACKEND_MOCK && _mvp_matrix {
+      return _cpu_line_world_xyz(x1, y1, 0.0, x2, y2, 0.0, _cpu_pack_color_from(color), max(thickness, 1.0))
+   }
    _draw_line_impl([x1, y1, 0.0], [x2, y2, 0.0], color, thickness)
 }
 
@@ -6205,13 +6352,125 @@ fn draw_rect_rounded_sdf(f64 x, f64 y, f64 w, f64 h, f64 radius, any color) bool
    draw_rect_rounded(x, y, w, h, radius, color, 48)
 }
 
-fn draw_rect_rounded_shadow_sdf(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 blur, f64 offset_x, f64 offset_y, any color) bool {
-   "Draws a soft rounded-rectangle shadow with the Vulkan SDF renderer; returns false on backends without this primitive."
-   if _backend != BACKEND_VK { return false }
-   if w <= 0.0 || h <= 0.0 || blur <= 0.0 { return false }
+fn draw_rect_rounded_sdf_outline(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thickness, any color) bool {
+   "Draws a rounded-rectangle outline. Vulkan evaluates the stroke in its SDF; OpenGL and software use the rounded line mesh."
+   if w <= 0.0 || h <= 0.0 || thickness <= 0.0 { return false }
    def r, g = _color_at(color, 0, 1.0), _color_at(color, 1, 1.0)
    def b, a = _color_at(color, 2, 1.0), _color_at(color, 3, 1.0)
-   lib_vkr.draw_rounded_rect_shadow_sdf(x, y, w, h, radius, blur, offset_x, offset_y, r, g, b, a)
+   if a <= 0.0 { return false }
+   if _backend == BACKEND_VK && radius > 0.0 {
+      return lib_vkr.draw_rounded_rect_outline_sdf(x, y, w, h, radius, thickness, r, g, b, a)
+   }
+   draw_rect_rounded_lines_ex([x, y, w, h], max(0.0, radius), 48, thickness, color)
+}
+
+fn draw_rect_rounded_sdf_clipped(f64 x, f64 y, f64 w, f64 h, f64 radius, any color, any clip) bool {
+   "Draws a rounded SDF rect clipped to `clip` [x, y, w, h] and restores the previous scissor."
+   if !is_list(clip) || clip.len < 4 { return draw_rect_rounded_sdf(x, y, w, h, radius, color) }
+   def cx = max(x, float(clip.get(0, 0.0)))
+   def cy = max(y, float(clip.get(1, 0.0)))
+   def cx1 = min(x + w, float(clip.get(0, 0.0)) + max(0.0, float(clip.get(2, 0.0))))
+   def cy1 = min(y + h, float(clip.get(1, 0.0)) + max(0.0, float(clip.get(3, 0.0))))
+   if cx1 <= cx || cy1 <= cy { return false }
+   if _backend == BACKEND_VK && radius > 0.0 {
+      def r, g = _color_at(color, 0, 1.0), _color_at(color, 1, 1.0)
+      def b, a = _color_at(color, 2, 1.0), _color_at(color, 3, 1.0)
+      return lib_vkr.draw_rounded_rect_sdf_clipped(x, y, w, h, radius, r, g, b, a, clip)
+   }
+   scissor_push(cx, cy, cx1 - cx, cy1 - cy)
+   def ok = draw_rect_rounded_sdf(x, y, w, h, radius, color)
+   scissor_pop()
+   ok
+}
+
+fn _draw_shadow_mesh(f64 cx, f64 cy, f64 hw, f64 hh, f64 radius, f64 blur, f64 r, f64 g, f64 b, f64 a) bool {
+   ;; Draw the solid interior and a non-overlapping strip for each coverage
+   ;; interval. A stack of translucent rounded rectangles would blend the
+   ;; same pixel repeatedly and produce a different shadow color.
+   def int arc_steps = 8
+   def int perimeter = 4 * (arc_steps + 1)
+   def int bands = 6
+   def int vertex_bytes = perimeter * (3 + bands * 6) * VERTEX_STRIDE
+   def ptr vertices = _shape_scratch_alloc(vertex_bytes + (bands + 1) * 4)
+   if !vertices { return false }
+   def ptr colors = vertices + vertex_bytes
+   mut int k = 0
+   while k <= bands {
+      def f64 t = float(k) / float(bands)
+      store32(colors, render_shared.pack_rgba_u32(r, g, b, a * (1.0 - t * t * (3.0 - 2.0 * t))), k * 4)
+      k += 1
+   }
+   def f64 inner = -float(min(1.0, min(hw, hh)))
+   def f64 step = (float(max(0.5, min(blur, 2048.0))) + 1.0 - inner) / float(bands)
+   def f64 angle_step = 1.5707963267948966 / float(arc_steps)
+   mut int edge = 0
+   mut int at = 0
+   while edge < perimeter {
+      def int next = (edge + 1) % perimeter
+      def int c0 = int(edge / (arc_steps + 1))
+      def int c1 = int(next / (arc_steps + 1))
+      def f64 angle0 = float(c0 * arc_steps + edge % (arc_steps + 1)) * angle_step
+      def f64 angle1 = float(c1 * arc_steps + next % (arc_steps + 1)) * angle_step
+      def f64 ux = float(cos(angle0))
+      def f64 uy = float(sin(angle0))
+      def f64 vx = float(cos(angle1))
+      def f64 vy = float(sin(angle1))
+      def f64 sx = c0 == 0 || c0 == 3 ? 1.0 : -1.0
+      def f64 sy = c0 < 2 ? 1.0 : -1.0
+      def f64 tx = c1 == 0 || c1 == 3 ? 1.0 : -1.0
+      def f64 ty = c1 < 2 ? 1.0 : -1.0
+      def f64 rr = max(0.0, radius + inner)
+      mut f64 x0 = cx + sx * (hw + inner - rr) + ux * rr
+      mut f64 y0 = cy + sy * (hh + inner - rr) + uy * rr
+      mut f64 x1 = cx + tx * (hw + inner - rr) + vx * rr
+      mut f64 y1 = cy + ty * (hh + inner - rr) + vy * rr
+      mut int col0 = load32(colors, 0)
+      render_shared.store_vertex64_typed(vertices, at, cx, cy, 0.0, 0.0, 0.0, col0)
+      render_shared.store_vertex64_typed(vertices, at + 1, x0, y0, 0.0, 0.0, 0.0, col0)
+      render_shared.store_vertex64_typed(vertices, at + 2, x1, y1, 0.0, 0.0, 0.0, col0)
+      at += 3
+      k = 1
+      while k <= bands {
+         def f64 d = inner + float(k) * step
+         def f64 ro = max(0.0, radius + d)
+         def f64 x2 = cx + sx * (hw + d - ro) + ux * ro
+         def f64 y2 = cy + sy * (hh + d - ro) + uy * ro
+         def f64 x3 = cx + tx * (hw + d - ro) + vx * ro
+         def f64 y3 = cy + ty * (hh + d - ro) + vy * ro
+         def int col1 = load32(colors, k * 4)
+         render_shared.store_vertex64_typed(vertices, at, x0, y0, 0.0, 0.0, 0.0, col0)
+         render_shared.store_vertex64_typed(vertices, at + 1, x2, y2, 0.0, 0.0, 0.0, col1)
+         render_shared.store_vertex64_typed(vertices, at + 2, x3, y3, 0.0, 0.0, 0.0, col1)
+         render_shared.store_vertex64_typed(vertices, at + 3, x0, y0, 0.0, 0.0, 0.0, col0)
+         render_shared.store_vertex64_typed(vertices, at + 4, x3, y3, 0.0, 0.0, 0.0, col1)
+         render_shared.store_vertex64_typed(vertices, at + 5, x1, y1, 0.0, 0.0, 0.0, col0)
+         x0 = x2
+         y0 = y2
+         x1 = x3
+         y1 = y3
+         col0 = col1
+         at += 6
+         k += 1
+      }
+      edge += 1
+   }
+   _reset_material_state()
+   draw_vertices(vertices, at)
+}
+
+fn draw_rect_rounded_shadow_sdf(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 blur, f64 offset_x, f64 offset_y, any color) bool {
+   "Draws a soft rounded-rectangle shadow. Vulkan evaluates its SDF in one quad; OpenGL and software interpolate a feather mesh."
+   if !_active_win || w <= 0.0 || h <= 0.0 || blur <= 0.0 { return false }
+   def r, g = _color_at(color, 0, 1.0), _color_at(color, 1, 1.0)
+   def b, a = _color_at(color, 2, 1.0), _color_at(color, 3, 1.0)
+   if a <= 0.0 { return false }
+   if _backend == BACKEND_VK {
+      return lib_vkr.draw_rounded_rect_shadow_sdf(x, y, w, h, radius, blur, offset_x, offset_y, r, g, b, a)
+   }
+   if _backend != BACKEND_GL && _backend != BACKEND_MOCK { return false }
+   def f64 hw = w * 0.5
+   def f64 hh = h * 0.5
+   _draw_shadow_mesh(x + hw + offset_x, y + hh + offset_y, hw, hh, float(clamp(radius, 0.0, min(hw, hh))), blur, r, g, b, a)
 }
 
 fn draw_rect_rounded_lines_ex(any rec, f64 radius, int segments, f64 thickness, any color) bool {
@@ -8275,6 +8534,18 @@ fn font_load(str path, int size, any filter=FONT_FILTER_DEFAULT, any glyphs=nil)
    id
 }
 
+fn font_at_size(int font, int size) int {
+   "Returns a cached size variant of a loaded face, or the default face when font is zero."
+   if size <= 0 { return font }
+   if font <= 0 { return _ensure_default_font(size) }
+   def face = _font_get(font)
+   if !face { return _ensure_default_font(size) }
+   if int(face.get("size", 0)) == size { return font }
+   if face.get("_kind", "") == "builtin" { return _font_builtin_create(size) }
+   def variant = _font_load_impl(to_str(face.get("path", "")), size, int(face.get("filter", FONT_FILTER_DEFAULT)))
+   variant > 0 ? variant : font
+}
+
 fn font_load_first(list paths, int size, any filter=FONT_FILTER_DEFAULT, any glyphs=nil) int {
    "Loads the first available font from `paths`, resolving repo-relative paths when needed."
    if !is_list(paths) || paths.len == 0 { return 0 }
@@ -8326,13 +8597,22 @@ fn font_destroy(int font) bool {
 }
 
 @jit
-fn draw_text(int font, any text, f64 x, f64 y, any color=WHITE) bool {
-   "Draws text at the given screen coordinates. Automatically uses the fastest path."
-   _draw_text_impl(font, text, x, y, color)
+fn draw_text(int font, any text, f64 x, f64 y, any color=WHITE, f64 letter_spacing=0.0) bool {
+   "Draws text at screen coordinates. Optional letter_spacing adjusts the gap between successive glyphs, in pixels."
+   if letter_spacing == 0.0 { return _draw_text_impl(font, text, x, y, color) }
+   def s = is_str(text) ? text : to_str(text)
+   def font_id = _resolve_text_font(font)
+   def face = _font_get(font_id)
+   if face && face.get("info", 0) {
+      return _draw_text_ttf(font_id, s, x, y, color, letter_spacing)
+   }
+   def px = face ? float(face.get("scale", 1.45)) : 1.45
+   def line_height = face ? float(face.get("line_height", 13.6)) : 13.6
+   _draw_text_builtin(s, x, y, color, letter_spacing, px, line_height)
 }
 
-fn measure_text(int font, any text) list {
-   "Returns [width, height] of the string `text` when rendered with `font`."
+fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
+   "Returns [width, height] of text in pixels, with the same optional glyph spacing as draw_text."
    if !is_str(text) { text = to_str(text) }
    def font_id = _resolve_text_font(font)
    _font_prime_string(font_id, text)
@@ -8342,6 +8622,10 @@ fn measure_text(int font, any text) list {
    def info = f.get("info", 0)
    def size = f.get("size", 16.0)
    def line_h = f.get("line_height", 16.0)
+   if info {
+      def shaped = _ttf_measure_harfbuzz(font_id, f, text, letter_spacing)
+      if shaped.get(0, false) { return [float(shaped.get(1, 0.0)), line_h] }
+   }
    if !glyphs_ptr { return [float(text.len) * line_h * 0.5, line_h] }
    mut pen_x = 0.0
    mut max_x = 0.0
@@ -8365,10 +8649,12 @@ fn measure_text(int font, any text) list {
          def sp_tab = lib_vkr._vkr_glyph_get_off(glyphs_ptr, 32)
          def tab_cell = (sp_tab && load32(sp_tab, 40) != 0) ? load32_f32(sp_tab, 0) : line_h * 0.5
          def tab_w = max(1.0, tab_cell * 4.0)
-         pen_x = float(int(pen_x / tab_w) + 1) * tab_w
+         def rel_x = letter_spacing != 0.0 ? max(0.0, pen_x) : pen_x
+         pen_x = float(int(rel_x / tab_w) + 1) * tab_w
          prev_gi = -1
          continue
       }
+      if prev_gi >= 0 && letter_spacing != 0.0 { pen_x += letter_spacing }
       mut gi = 0
       if info {
          gi = lib_ttf.get_glyph_index(info, cp)
@@ -8381,7 +8667,8 @@ fn measure_text(int font, any text) list {
          pen_x += adv
       } else {
          def sp_off = lib_vkr._vkr_glyph_get_off(glyphs_ptr, 32)
-         if sp_off && load32(sp_off, 40) != 0 { pen_x += load32_f32(sp_off, 0) * (cp > 255 ? 2.0 : 1.0) } else { pen_x += line_h * 0.5 * (cp > 255 ? 2.0 : 1.0) }
+         def cells = cp > 255 && (info || letter_spacing == 0.0) ? 2.0 : 1.0
+         if sp_off && load32(sp_off, 40) != 0 { pen_x += load32_f32(sp_off, 0) * cells } else { pen_x += line_h * 0.5 * cells }
       }
       prev_gi = gi
    }
@@ -9015,11 +9302,17 @@ fn _prime_text_runs_flat_list(int font_id, list runs) bool {
 
 @jit
 fn _prime_text_runs_flat_color_list(int font_id, list runs) bool {
+   def f = _font_get(font_id)
+   def ascii_ready = f && f.get("ascii_preprimed", false) && _font_prime_mode() != 2
    mut i = 0
    def n = runs.len
    while i + 3 < n {
       def text = runs[i]
-      if is_str(text) { _font_maybe_prime_string(font_id, text) }
+      if is_str(text) {
+         if !(ascii_ready && _font_ascii_preprimed(text)) {
+            _font_prime_string(font_id, text)
+         }
+      }
       i += 4
    }
    true
@@ -9264,6 +9557,10 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
       return _draw_text_builtin(text, x, y, color)
    }
    def font_id = _resolve_text_font(font)
+   def use_harfbuzz = font_id > 0 && _harfbuzz_eligible(text) && lib_hb.available()
+   if use_harfbuzz && (_backend == BACKEND_VK || _backend == BACKEND_GL) {
+      if _draw_text_ttf(font_id, text, x, y, color) { return true }
+   }
    if _backend == BACKEND_VK && font_id > 0 {
       def packed = _pack_color_from(color, 1.0, 1.0, 1.0, 1.0, true)
       if _draw_text_ttf_fast(font_id, text, x, y, packed) { return true }
