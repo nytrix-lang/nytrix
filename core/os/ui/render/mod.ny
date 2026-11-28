@@ -28,7 +28,7 @@ module core.os.ui.render(
    init_window, init_mock_surface, close_window, set_active_window, render_init,
    window_should_close, get_active_window, begin_frame, begin_frame_clear, end_frame,
    begin_drawing, end_drawing, begin_mode_3d, end_mode_3d, clear_background,
-   draw_triangles, draw_path, draw_path_outline, draw_polyline, draw_triangle, draw_quad, draw_rect,
+   draw_triangles, draw_triangles_clipped, draw_path, draw_path_outline, draw_path_quadratic, draw_path_cubic, draw_path_commands, draw_polyline, draw_triangle, draw_quad, draw_rect,
    draw_pixel, draw_pixel_v, draw_line_v, draw_line_ex, draw_line_strip,
    draw_rect_v, draw_rect_rec, draw_rect_pro, draw_rect_lines, draw_rect_lines_ex,
    draw_rect_gradient_v, draw_rect_gradient_h, draw_rect_gradient_ex,
@@ -5354,6 +5354,74 @@ fn draw_triangles(list vertices, any color) bool {
    _draw_triangles_impl(verts, tri_count)
 }
 
+fn _clip_polygon_edge(list polygon, int edge, f64 bound) list {
+   if polygon.len == 0 { return [] }
+   mut out = []
+   def int n = polygon.len
+   mut prev = polygon[n - 1]
+   mut prev_coord = edge < 2 ? float(prev.get(0, 0.0)) : float(prev.get(1, 0.0))
+   mut prev_inside = edge == 0 ? prev_coord >= bound : edge == 1 ? prev_coord <= bound : edge == 2 ? prev_coord >= bound : prev_coord <= bound
+   mut i = 0
+   while i < n {
+      def curr = polygon[i]
+      def curr_coord = edge < 2 ? float(curr.get(0, 0.0)) : float(curr.get(1, 0.0))
+      def curr_inside = edge == 0 ? curr_coord >= bound : edge == 1 ? curr_coord <= bound : edge == 2 ? curr_coord >= bound : curr_coord <= bound
+      if curr_inside != prev_inside {
+         def den = curr_coord - prev_coord
+         if abs(den) > 0.0000001 {
+            def t = (bound - prev_coord) / den
+            out = out.append([
+               float(prev.get(0, 0.0)) + (float(curr.get(0, 0.0)) - float(prev.get(0, 0.0))) * t,
+               float(prev.get(1, 0.0)) + (float(curr.get(1, 0.0)) - float(prev.get(1, 0.0))) * t,
+               float(prev.get(2, 0.0)) + (float(curr.get(2, 0.0)) - float(prev.get(2, 0.0))) * t
+            ])
+         }
+      }
+      if curr_inside { out = out.append(curr) }
+      prev, prev_coord, prev_inside = curr, curr_coord, curr_inside
+      i += 1
+   }
+   out
+}
+
+fn draw_triangles_clipped(list vertices, any color, any clip) bool {
+   "Draws triangles clipped to the per-call rectangle `clip` [x, y, w, h] by clipping their geometry before GPU submission."
+   if !is_list(vertices) || !is_list(clip) || clip.len < 4 { return false }
+   def x0, y0 = float(clip.get(0, 0.0)), float(clip.get(1, 0.0))
+   def x1, y1 = x0 + max(0.0, float(clip.get(2, 0.0))), y0 + max(0.0, float(clip.get(3, 0.0)))
+   if x1 <= x0 || y1 <= y0 { return false }
+   mut flat = vertices
+   if vertices.len > 0 && is_list(vertices[0]) && vertices[0].len >= 3 && is_list(vertices[0][0]) {
+      flat = []
+      mut ti = 0
+      while ti < vertices.len {
+         def tri = vertices[ti]
+         if is_list(tri) && tri.len >= 3 {
+            flat = flat.append(tri[0]).append(tri[1]).append(tri[2])
+         }
+         ti += 1
+      }
+   }
+   if flat.len < 3 { return false }
+   mut clipped = []
+   mut base = 0
+   while base + 2 < flat.len {
+      mut poly = [_to_v3(flat[base]), _to_v3(flat[base + 1]), _to_v3(flat[base + 2])]
+      poly = _clip_polygon_edge(poly, 0, x0)
+      poly = _clip_polygon_edge(poly, 1, x1)
+      poly = _clip_polygon_edge(poly, 2, y0)
+      poly = _clip_polygon_edge(poly, 3, y1)
+      mut pi = 1
+      while pi + 1 < poly.len {
+         clipped = clipped.append([poly[0], poly[pi], poly[pi + 1]])
+         pi += 1
+      }
+      base += 3
+   }
+   if clipped.len == 0 { return false }
+   draw_triangles(clipped, color)
+}
+
 fn _path_cross(any a, any b, any c) f64 {
    (float(b.get(0, 0.0)) - float(a.get(0, 0.0))) * (float(c.get(1, 0.0)) - float(a.get(1, 0.0))) -
       (float(b.get(1, 0.0)) - float(a.get(1, 0.0))) * (float(c.get(0, 0.0)) - float(a.get(0, 0.0)))
@@ -5439,6 +5507,103 @@ fn draw_path(list points, any color) bool {
 fn draw_path_outline(list points, any color, f64 thickness=1.0) bool {
    "Strokes a closed path contour with connected line segments."
    draw_polyline(points, color, thickness, true)
+}
+
+fn draw_path_quadratic(any start, any control, any finish, any color, f64 thickness=1.0, int segments=24) bool {
+   "Strokes a quadratic Bezier path segment from `start` through `control` to `finish`."
+   if !is_list(start) || start.len < 2 || !is_list(control) || control.len < 2 || !is_list(finish) || finish.len < 2 { return false }
+   segments = int(clamp(segments, 2, 256))
+   mut points = []
+   mut i = 0
+   while i <= segments {
+      def t = float(i) / float(segments)
+      def u = 1.0 - t
+      def x = u * u * float(start.get(0, 0.0)) + 2.0 * u * t * float(control.get(0, 0.0)) + t * t * float(finish.get(0, 0.0))
+      def y = u * u * float(start.get(1, 0.0)) + 2.0 * u * t * float(control.get(1, 0.0)) + t * t * float(finish.get(1, 0.0))
+      points = points.append([x, y, float(start.get(2, 0.0)) + (float(finish.get(2, 0.0)) - float(start.get(2, 0.0))) * t])
+      i += 1
+   }
+   draw_polyline(points, color, thickness)
+}
+
+fn draw_path_cubic(any start, any control1, any control2, any finish, any color, f64 thickness=1.0, int segments=32) bool {
+   "Strokes a cubic Bezier path segment from `start` through `control1` and `control2` to `finish`."
+   if !is_list(start) || start.len < 2 || !is_list(control1) || control1.len < 2 || !is_list(control2) || control2.len < 2 || !is_list(finish) || finish.len < 2 { return false }
+   segments = int(clamp(segments, 3, 256))
+   mut points = []
+   mut i = 0
+   while i <= segments {
+      def t = float(i) / float(segments)
+      def u = 1.0 - t
+      def x = u * u * u * float(start.get(0, 0.0)) + 3.0 * u * u * t * float(control1.get(0, 0.0)) + 3.0 * u * t * t * float(control2.get(0, 0.0)) + t * t * t * float(finish.get(0, 0.0))
+      def y = u * u * u * float(start.get(1, 0.0)) + 3.0 * u * u * t * float(control1.get(1, 0.0)) + 3.0 * u * t * t * float(control2.get(1, 0.0)) + t * t * t * float(finish.get(1, 0.0))
+      points = points.append([x, y, float(start.get(2, 0.0)) + (float(finish.get(2, 0.0)) - float(start.get(2, 0.0))) * t])
+      i += 1
+   }
+   draw_polyline(points, color, thickness)
+}
+
+fn draw_path_commands(list commands, any color, f64 thickness=1.0, bool filled=false, int curve_segments=24) bool {
+   "Draws a single-contour path command list: [M,x,y], [L,x,y], [Q,cx,cy,x,y], [C,c1x,c1y,c2x,c2y,x,y], and [Z]."
+   if !is_list(commands) || commands.len == 0 { return false }
+   curve_segments = int(clamp(curve_segments, 2, 128))
+   mut points = []
+   mut closed = false
+   mut i = 0
+   while i < commands.len {
+      def command = commands[i]
+      if !is_list(command) || command.len == 0 || !is_str(command[0]) || closed { return false }
+      def op = command[0]
+      if op == "M" {
+         if command.len < 3 || points.len != 0 { return false }
+         points = points.append([float(command[1]), float(command[2]), 0.0])
+      } elif op == "L" {
+         if command.len < 3 || points.len == 0 { return false }
+         points = points.append([float(command[1]), float(command[2]), 0.0])
+      } elif op == "Q" {
+         if command.len < 5 || points.len == 0 { return false }
+         def start = points[points.len - 1]
+         def control = [float(command[1]), float(command[2])]
+         def finish = [float(command[3]), float(command[4])]
+         mut step = 1
+         while step <= curve_segments {
+            def t = float(step) / float(curve_segments)
+            def u = 1.0 - t
+            points = points.append([
+               u * u * float(start[0]) + 2.0 * u * t * float(control[0]) + t * t * float(finish[0]),
+               u * u * float(start[1]) + 2.0 * u * t * float(control[1]) + t * t * float(finish[1]),
+               0.0
+            ])
+            step += 1
+         }
+      } elif op == "C" {
+         if command.len < 7 || points.len == 0 { return false }
+         def start = points[points.len - 1]
+         def c1, c2 = [float(command[1]), float(command[2])], [float(command[3]), float(command[4])]
+         def finish = [float(command[5]), float(command[6])]
+         mut step = 1
+         while step <= curve_segments {
+            def t = float(step) / float(curve_segments)
+            def u = 1.0 - t
+            points = points.append([
+               u * u * u * float(start[0]) + 3.0 * u * u * t * float(c1[0]) + 3.0 * u * t * t * float(c2[0]) + t * t * t * float(finish[0]),
+               u * u * u * float(start[1]) + 3.0 * u * u * t * float(c1[1]) + 3.0 * u * t * t * float(c2[1]) + t * t * t * float(finish[1]),
+               0.0
+            ])
+            step += 1
+         }
+      } elif op == "Z" {
+         if command.len != 1 || points.len < 3 { return false }
+         closed = true
+      } else { return false }
+      i += 1
+   }
+   if points.len < 2 { return false }
+   if filled {
+      if !closed { return false }
+      return draw_path(points, color)
+   }
+   draw_polyline(points, color, thickness, closed)
 }
 
 fn draw_polyline(list points, any color, f64 thickness=0.02, bool closed=false) bool {
