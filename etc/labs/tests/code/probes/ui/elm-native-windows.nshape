@@ -4,7 +4,7 @@ shape elm-native-windows {
   features ["ny", "ui", "elm", "x11", "wayland", "win32", "cocoa"]
   template ny-test-case
   expect compile_and_run
-  flags_matrix "--native-only -O0; --native-only -O3"
+  flags_matrix "--native-backend=llvm --jit -O0; --native-backend=llvm --jit -O3"
   expect_stdout "ELM-NATIVE-WINDOWS-OK"
   source ny <<'NY'
 ;; Run under an isolated display:
@@ -70,7 +70,7 @@ if target == "x11" || target == "wayland" || target == "win32" || target == "coc
       msleep(5)
       attempts += 1
    }
-   assert(attempts < 100, "both native lifecycle events reach the Elm subscriber with their source window IDs")
+   assert(attempts < 100, "both native lifecycle events reach the Elm subscriber with their source window IDs: model=" + to_str(elm.model(app)) + " first_size=" + to_str(platform.get_size(first_id)) + " second_size=" + to_str(platform.get_size(second_id)))
    if target == "win32" || target == "cocoa" {
       window.maximize(first)
       window.maximize(second)
