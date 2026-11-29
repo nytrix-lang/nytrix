@@ -6330,6 +6330,57 @@ static bool lu_clone_reject(const nyr_scev_loop_t *loop, const char *reason) {
  */
 #define LU_CFG_CLONE_MAX_EXPANDED_INSTS 1024u
 
+/*
+ * A side exit every clone may keep branching to unchanged: a labeled block
+ * outside the loop that only returns (`if count >= 4 { return true }` in a
+ * search loop). It has no PHI and reads no loop-defined value, so it is
+ * indifferent to which iteration reached it, and ending in RET it leads
+ * nowhere else. NYTRIX_NO_UNROLL_SIDE_EXIT=1 rejects such loops again.
+ */
+static bool lu_side_exit_block(const nyr_func_t *work, const nyr_cfg_t *cfg,
+                               const bool *members, size_t to) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_UNROLL_SIDE_EXIT");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || to >= cfg->block_count || members[to] ||
+      cfg->block_label[to] < 0 ||
+      cfg->succ_offsets[to + 1] != cfg->succ_offsets[to])
+    return false;
+  bool saw_ret = false;
+  for (size_t i = cfg->block_start[to]; i < cfg->block_end[to]; ++i) {
+    const nyr_inst_t *in = &work->data[i];
+    switch (in->op) {
+    case NYIR_LABEL:
+    case NYIR_NOP:
+    case NYIR_CONST_I64:
+      break;
+    case NYIR_RET:
+      saw_ret = true;
+      break;
+    default:
+      return false;
+    }
+    const int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int k = 0; k < 6; ++k) {
+      int v = ops[k];
+      if (v < 0)
+        continue;
+      for (size_t b = 0; b < cfg->block_count; ++b) {
+        if (!members[b])
+          continue;
+        for (size_t j = cfg->block_start[b]; j < cfg->block_end[b]; ++j)
+          if (work->data[j].dst == v)
+            return false;
+      }
+    }
+    if (in->extra_args_len || in->phi_incoming_len)
+      return false;
+  }
+  return saw_ret;
+}
+
 static bool lu_try_clone_cfg_values(nyr_func_t *work,
                                     const nyr_scev_loop_t *loop,
                                     const nyr_cfg_t *cfg, const bool *members,
@@ -6558,7 +6609,7 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
         continue;
       if (b == l && to == h)
         continue;
-      if (!members[to])
+      if (!members[to] && !lu_side_exit_block(work, cfg, members, to))
         return lu_clone_reject(loop, "edge-leaves-loop");
     }
   }
@@ -6845,11 +6896,15 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
               target = tb;
               break;
             }
-          if (target >= nb || !members[target]) {
+          if (target < nb && !members[target] &&
+              lu_side_exit_block(work, cfg, members, target)) {
+            /* side exit: every clone keeps the original target */
+          } else if (target >= nb || !members[target]) {
             nyr_inst_discard(&copy);
             goto done;
+          } else {
+            copy.imm = labels[k * nb + target];
           }
-          copy.imm = labels[k * nb + target];
         } else if (src->op == NYIR_BR_IF) {
           size_t target = SIZE_MAX;
           for (size_t tb = 0; tb < nb; ++tb)
@@ -6857,11 +6912,15 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
               target = tb;
               break;
             }
-          if (target >= nb || !members[target]) {
+          if (target < nb && !members[target] &&
+              lu_side_exit_block(work, cfg, members, target)) {
+            /* side exit: every clone keeps the original target */
+          } else if (target >= nb || !members[target]) {
             nyr_inst_discard(&copy);
             goto done;
+          } else {
+            copy.imm = labels[k * nb + target];
           }
-          copy.imm = labels[k * nb + target];
         }
         if (copy.dst >= 0 && (size_t)copy.dst < value_count &&
             map[copy.dst] >= 0)
@@ -6899,7 +6958,11 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
           if (to != true_target)
             false_target = to;
         }
-        if (true_target >= nb || false_target >= nb || !members[false_target])
+        bool false_side_exit =
+            false_target < nb && !members[false_target] &&
+            lu_side_exit_block(work, cfg, members, false_target);
+        if (true_target >= nb || false_target >= nb ||
+            (!members[false_target] && !false_side_exit))
           goto done;
         if (explicit_branch == SIZE_MAX) {
           nyr_inst_t br = {.op = NYIR_BR,
@@ -6910,7 +6973,9 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
                            .d = -1,
                            .e = -1,
                            .f = -1,
-                           .imm = labels[k * nb + false_target],
+                           .imm = false_side_exit
+                                      ? cfg->block_label[false_target]
+                                      : labels[k * nb + false_target],
                            .effects = NYIR_EFFECT_CONTROL};
           if (clone_len >= clone_cap)
             goto done;
@@ -6922,7 +6987,8 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
         size_t to = cfg->succ_blocks[cfg->succ_offsets[b]];
         if (b == l && to == h)
           to = k + 1 < trips ? h : exit_block;
-        if ((b == l && to == exit_block) || members[to]) {
+        if ((b == l && to == exit_block) || members[to] ||
+            lu_side_exit_block(work, cfg, members, to)) {
           int64_t target_label =
               members[to] ? labels[k * nb + to] : cfg->block_label[to];
           nyr_inst_t br = {.op = NYIR_BR,
@@ -9538,9 +9604,11 @@ static bool idiom_memset_apply(nyr_func_t *f,
     /*
      * Fallthrough shape: the deleted loop's label follows the inserted
      * sequence, so terminate the preheader with an explicit branch to the
-     * exit block instead.
+     * exit block instead. The branch is the fourth inserted slot; writing
+     * it at at + count overwrote the (shifted) header label and left a
+     * stale copy of a loop instruction in the gap.
      */
-    f->data[at + count] = (nyr_inst_t){.op = NYIR_BR,
+    f->data[w] = (nyr_inst_t){.op = NYIR_BR,
                                        .dst = -1,
                                        .a = -1,
                                        .b = -1,
@@ -9563,6 +9631,258 @@ static bool idiom_memset_apply(nyr_func_t *f,
   }
   free(in_loop);
   return true;
+}
+
+/*
+ * The same idiom after mem2reg, with the induction variable in SSA:
+ *
+ *   header: iv = phi [pre: 0], [latch: iv + 1]; c = iv < LIMIT; br.if c -> body
+ *   body:   st (base + iv*ELEM), 0; br header        (body is the latch)
+ *
+ * A register induction cannot be clobbered by the stores, so unlike the slot
+ * form the base need not be a fresh allocation: the loop writes exactly the
+ * bytes [base, base + LIMIT*ELEM) and nothing else, which is what memset
+ * writes. Every loop-defined value must be dead after the loop.
+ * NYTRIX_NO_LOOP_MEMSET_SSA=1 disables it.
+ */
+static bool idiom_memset_ssa_candidate(const nyr_func_t *f, const int *defs,
+                                       const nyr_cfg_t *cfg, size_t latch,
+                                       size_t header,
+                                       nir_loop_memset_cand_t *out) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_LOOP_MEMSET_SSA");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  /*
+   * C translation units link against libc only; rt_memset_raw is a Nytrix
+   * runtime symbol (NYC objects failed to link: qrsyndrome, doitgen, mont64).
+   */
+  if (disabled || latch == header || f->untagged_values)
+    return false;
+  bool *in_loop = calloc(cfg->block_count, sizeof(*in_loop));
+  if (!in_loop)
+    return false;
+  bool ok = nyr_cfg_natural_loop_blocks(cfg, latch, header, in_loop,
+                                        cfg->block_count);
+  size_t the_pred = SIZE_MAX, br_pos = SIZE_MAX;
+  bool explicit_br = false;
+  int iv = -1, iv_next = -1, cmp_value = -1;
+  int64_t limit = 0, exit_label = -1;
+  size_t store_pos = SIZE_MAX, br_if_count = 0, outside_br_count = 0;
+  for (size_t b = 0; ok && b < cfg->block_count; ++b)
+    if (in_loop[b] && b != header && b != latch)
+      ok = false;
+  /*
+   * One outside predecessor, ending in a branch (or falling) into header.
+   */
+  for (size_t e = cfg->pred_offsets[header];
+       ok && e < cfg->pred_offsets[header + 1]; ++e) {
+    size_t p = cfg->pred_blocks[e];
+    if (in_loop[p])
+      continue;
+    if (the_pred != SIZE_MAX)
+      ok = false;
+    the_pred = p;
+  }
+  if (ok && (the_pred == SIZE_MAX ||
+             cfg->block_end[the_pred] == cfg->block_start[the_pred]))
+    ok = false;
+  if (ok) {
+    br_pos = cfg->block_end[the_pred] - 1;
+    const nyr_inst_t *term = &f->data[br_pos];
+    if (term->op == NYIR_BR && term->imm == cfg->block_label[header]) {
+      explicit_br = true;
+    } else if (term->op != NYIR_BR && term->op != NYIR_BR_IF &&
+               cfg->block_start[header] == cfg->block_end[the_pred]) {
+      explicit_br = false;
+      br_pos = cfg->block_end[the_pred];
+    } else {
+      ok = false;
+    }
+  }
+  for (size_t b = 0; ok && b < cfg->block_count; ++b) {
+    if (!in_loop[b])
+      continue;
+    for (size_t i = cfg->block_start[b]; ok && i < cfg->block_end[b]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      switch (in->op) {
+      case NYIR_LABEL:
+      case NYIR_NOP:
+      case NYIR_CONST_I64:
+      case NYIR_COPY:
+      case NYIR_ADD_I64:
+      case NYIR_SHL_I64:
+      case NYIR_MUL_I64:
+        break;
+      case NYIR_PHI: {
+        if (b != header || iv >= 0 || in->phi_incoming_len != 2) {
+          ok = false;
+          break;
+        }
+        int64_t init = -1;
+        int from_pre = -1, from_latch = -1;
+        for (size_t k = 0; k < 2; ++k) {
+          int64_t lbl = in->phi_incoming[k].predecessor_label;
+          if (lbl == cfg->block_label[latch])
+            from_latch = in->phi_incoming[k].value;
+          else
+            from_pre = in->phi_incoming[k].value;
+        }
+        if (from_pre < 0 || from_latch < 0 ||
+            !const_i64_val(f, defs, from_pre, &init) || init != 0) {
+          ok = false;
+          break;
+        }
+        iv = in->dst;
+        iv_next = from_latch;
+        break;
+      }
+      case NYIR_CMP_I64:
+        if (b != header || cmp_value >= 0 || in->cmp != NYIR_CMP_LT ||
+            iv < 0 || idiom_root_copy(f, defs, in->a) != iv ||
+            !const_i64_val(f, defs, in->b, &limit) || limit <= 0 ||
+            limit > INT64_MAX / 8)
+          ok = false;
+        else
+          cmp_value = in->dst;
+        break;
+      case NYIR_BR_IF:
+        if (b != header || ++br_if_count > 1 ||
+            idiom_root_copy(f, defs, in->a) != cmp_value ||
+            in->imm != cfg->block_label[latch])
+          ok = false;
+        break;
+      case NYIR_BR: {
+        bool inside = in->imm == cfg->block_label[header] ||
+                      in->imm == cfg->block_label[latch];
+        if (inside)
+          break;
+        if (b != header || ++outside_br_count > 1)
+          ok = false;
+        else
+          exit_label = in->imm;
+        break;
+      }
+      case NYIR_STORE_I64:
+        if (b != latch || store_pos != SIZE_MAX)
+          ok = false;
+        else
+          store_pos = i;
+        break;
+      default:
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (ok && (iv < 0 || cmp_value < 0 || store_pos == SIZE_MAX))
+    ok = false;
+  /*
+   * iv + 1 feeds the backedge.
+   */
+  if (ok) {
+    int nx = idiom_root_copy(f, defs, iv_next);
+    const nyr_inst_t *add =
+        nx >= 0 && nx < f->next_value && defs[nx] >= 0 ? &f->data[defs[nx]]
+                                                       : NULL;
+    int64_t step = 0;
+    if (!add || add->op != NYIR_ADD_I64 ||
+        !((idiom_root_copy(f, defs, add->a) == iv &&
+           const_i64_val(f, defs, add->b, &step) && step == 1) ||
+          (idiom_root_copy(f, defs, add->b) == iv &&
+           const_i64_val(f, defs, add->a, &step) && step == 1)))
+      ok = false;
+  }
+  int base = -1;
+  int64_t elem = 0;
+  if (ok) {
+    const nyr_inst_t *st = &f->data[store_pos];
+    int64_t value = -1;
+    elem = (st->flags & NYIR_INST_F_MEM_BYTE) ? 1 : 8;
+    int addr = idiom_root_copy(f, defs, st->a);
+    const nyr_inst_t *add = addr >= 0 && addr < f->next_value && defs[addr] >= 0
+                                ? &f->data[defs[addr]]
+                                : NULL;
+    if (!const_i64_val(f, defs, st->c, &value) || value != 0 || !add ||
+        add->op != NYIR_ADD_I64)
+      ok = false;
+    for (int side = 0; ok && side < 2 && base < 0; ++side) {
+      int off = idiom_root_copy(f, defs, side ? add->a : add->b);
+      int bv = idiom_root_copy(f, defs, side ? add->b : add->a);
+      bool scaled = false;
+      if (elem == 1) {
+        scaled = off == iv;
+      } else if (off >= 0 && off < f->next_value && defs[off] >= 0) {
+        const nyr_inst_t *od = &f->data[defs[off]];
+        int64_t k = 0;
+        scaled = (od->op == NYIR_SHL_I64 &&
+                  idiom_root_copy(f, defs, od->a) == iv &&
+                  const_i64_val(f, defs, od->b, &k) && k == 3) ||
+                 (od->op == NYIR_MUL_I64 &&
+                  ((idiom_root_copy(f, defs, od->a) == iv &&
+                    const_i64_val(f, defs, od->b, &k)) ||
+                   (idiom_root_copy(f, defs, od->b) == iv &&
+                    const_i64_val(f, defs, od->a, &k))) &&
+                  k == 8);
+      }
+      if (scaled && bv >= 0 && bv < f->next_value && defs[bv] >= 0 &&
+          !in_loop[cfg->inst_block[defs[bv]]])
+        base = bv;
+    }
+    if (base < 0)
+      ok = false;
+  }
+  if (ok && outside_br_count == 0) {
+    size_t outside_succ = SIZE_MAX;
+    for (size_t e = cfg->succ_offsets[header];
+         ok && e < cfg->succ_offsets[header + 1]; ++e) {
+      size_t succ = cfg->succ_blocks[e];
+      if (in_loop[succ])
+        continue;
+      if (outside_succ != SIZE_MAX)
+        ok = false;
+      outside_succ = succ;
+    }
+    if (ok && (outside_succ == SIZE_MAX ||
+               (exit_label = idiom_memset_exit_label(f, cfg, outside_succ)) <
+                   0))
+      ok = false;
+  } else if (ok && exit_label < 0) {
+    ok = false;
+  }
+  if (ok && !idiom_memset_no_escape(f, cfg, in_loop, defs))
+    ok = false;
+  /*
+   * The rewrite retargets the preheader straight to the exit. A PHI there
+   * names the deleted header as a predecessor, so keep such loops.
+   */
+  for (size_t b = 0; ok && b < cfg->block_count; ++b) {
+    if (cfg->block_label[b] != exit_label)
+      continue;
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+      if (f->data[i].op == NYIR_PHI) {
+        ok = false;
+        break;
+      }
+      if (f->data[i].op != NYIR_LABEL && f->data[i].op != NYIR_NOP)
+        break;
+    }
+  }
+  if (ok)
+    *out = (nir_loop_memset_cand_t){.latch_block = latch,
+                                    .header_block = header,
+                                    .br_pos = br_pos,
+                                    .base_value = base,
+                                    .limit = limit,
+                                    .elem = elem,
+                                    .exit_label = exit_label,
+                                    .explicit_br = explicit_br};
+  if (idiom_memset_trace_enabled())
+    fprintf(stderr, "[loop-memset-ssa] h=%zu latch=%zu %s\n", header, latch,
+            ok ? "match" : "reject");
+  free(in_loop);
+  return ok;
 }
 
 bool nyr_loop_memset(nyr_func_t *f) {
@@ -9592,7 +9912,8 @@ bool nyr_loop_memset(nyr_func_t *f) {
       if (!nyr_cfg_is_backedge(&cfg, p, h))
         continue;
       nir_loop_memset_cand_t cand;
-      if (!idiom_memset_candidate(f, defs, &cfg, p, h, &cand))
+      if (!idiom_memset_candidate(f, defs, &cfg, p, h, &cand) &&
+          !idiom_memset_ssa_candidate(f, defs, &cfg, p, h, &cand))
         continue;
       if (cand_count == cand_cap) {
         size_t new_cap = cand_cap ? cand_cap * 2 : 8;
@@ -9611,6 +9932,11 @@ bool nyr_loop_memset(nyr_func_t *f) {
   for (size_t ci = cand_count; ci > 0 && !failed; --ci) {
     if (!idiom_memset_apply(f, &cands[ci - 1], &cfg))
       failed = true;
+  }
+  if (cand_count && idiom_memset_trace_enabled()) {
+    char err[512] = {0};
+    if (!nyr_ir_verify(f, err, sizeof(err)))
+      fprintf(stderr, "[loop-memset] verify after apply: %s\n", err);
   }
   free(cands);
   free(defs);
