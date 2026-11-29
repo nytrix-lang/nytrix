@@ -160,7 +160,11 @@ fn _native_value_eq(any a, any b) bool {
 
 fn _native_window(any win) any {
    if is_dict(win) {
-      if get(win, "display", 0) && get(win, "handle", 0) { return win }
+      if get(win, "handle", 0) {
+         if get(win, "display", 0) { return win }
+         def backend_name = _select_backend_name()
+         if backend_name == "win32" || backend_name == "cocoa" { return win }
+      }
    }
    def handle = _native_handle(win)
    if !handle { return 0 }
@@ -1010,23 +1014,14 @@ fn poll_events() any {
       if display { wayland_backend.wait_events(display, 0) }
    }
    if b == "win32" {
-      mut i = 0
-      def windows_n = windows.len
-      while i < windows_n {
-         def win = windows.get(i)
-         if is_dict(win) {
-            def handle = win.get("handle", 0)
-            def result = win32_impl.poll_window_events(win)
-            def updated_win = result.get(0, win)
-            def evs = result.get(1, [])
-            mut current_native_windows = _get_platform_val("native_windows", native_windows)
-            if handle && is_dict(updated_win) {
-               current_native_windows[handle] = updated_win
-               platform_state._set_platform_dict("native_windows", current_native_windows)
-            }
-            def _ignored_win32_events = _queue_native_events(evs, handle, have_window_callbacks)
-         }
-         i += 1
+      def result = win32_impl.poll_all_window_events(windows)
+      def updated_windows = result.get(0, dict(8))
+      def events_by_handle = result.get(1, dict(8))
+      platform_state._set_platform_dict("native_windows",
+         _merge_native_window_updates(updated_windows, native_windows))
+      def handles = dict_keys(events_by_handle)
+      for handle in handles {
+         _queue_native_events(events_by_handle.get(handle, []), handle, have_window_callbacks)
       }
       return 0
    }
@@ -1119,7 +1114,7 @@ fn poll_events_for_window(any win) list {
    if b == "win32" {
       _poll_joysticks_if_needed()
       def native_windows = platform_state._get_platform_dict("native_windows", dict(8))
-      def native = native_windows.get(handle, 0)
+      def native = native_windows.get(handle, is_dict(win) ? win : 0)
       def result = win32_impl.poll_window_events(native)
       def updated = result.get(0, native)
       def raw = result.get(1, [])
@@ -1143,7 +1138,7 @@ fn poll_events_for_window(any win) list {
    if b == "cocoa" {
       _poll_joysticks_if_needed()
       def native_windows = platform_state._get_platform_dict("native_windows", dict(8))
-      def native = native_windows.get(handle, 0)
+      def native = native_windows.get(handle, is_dict(win) ? win : 0)
       def result = cocoa_impl.poll_window_events(native)
       def updated = result.get(0, native)
       def raw = result.get(1, [])
@@ -1515,7 +1510,7 @@ fn set_size(any win, int w, int h) any {
    def native = _native_window(win)
    if b == "x11" { x11_backend.set_size(native, w, h) }
    elif b == "wayland" { wayland_backend.set_size(native, w, h) }
-   elif b == "win32" { win32_impl.set_size(native, w, h) }
+   elif b == "win32" { win32_impl.set_window_size(native, w, h) }
    elif b == "cocoa" { cocoa_impl.set_size(native, w, h) }
 }
 
@@ -1877,20 +1872,26 @@ fn get_clipboard(any win) str {
 }
 
 fn text_input_start(any win, any rect=0) bool {
-   "Starts input-method composition for the window(Wayland zwp_text_input_v3); rect is the caret box [x, y, w, h] in window coordinates. Returns false where the backend has no input-method protocol."
-   if _select_backend_name() != "wayland" { return false }
+   "Starts input-method composition for the window (Wayland zwp_text_input_v3 or AppKit NSTextInputClient); rect is the caret box [x, y, w, h] in window coordinates. Returns false where the backend has no input-method protocol."
+   def b = _select_backend_name()
+   if b == "cocoa" { return cocoa_impl.text_input_enable(_native_window(win), rect) }
+   if b != "wayland" { return false }
    wayland_backend.text_input_enable(_native_window(win), rect)
 }
 
 fn text_input_stop(any win) bool {
    "Stops input-method composition for the window."
-   if _select_backend_name() != "wayland" { return false }
+   def b = _select_backend_name()
+   if b == "cocoa" { return cocoa_impl.text_input_disable(_native_window(win)) }
+   if b != "wayland" { return false }
    wayland_backend.text_input_disable(_native_window(win))
 }
 
 fn text_input_state(any win) dict {
    "Returns the backend's text-input state(wanted, focused, shown_preedit)."
-   if _select_backend_name() != "wayland" { return dict(4) }
+   def b = _select_backend_name()
+   if b == "cocoa" { return cocoa_impl.text_input_state(_native_window(win)) }
+   if b != "wayland" { return dict(4) }
    wayland_backend.text_input_state(_native_window(win))
 }
 

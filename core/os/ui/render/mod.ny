@@ -28,7 +28,7 @@ module core.os.ui.render(
    init_window, init_mock_surface, close_window, set_active_window, render_init,
    window_should_close, get_active_window, begin_frame, begin_frame_clear, end_frame,
    begin_drawing, end_drawing, begin_mode_3d, end_mode_3d, clear_background,
-   draw_triangles, draw_polyline, draw_triangle, draw_quad, draw_rect,
+   draw_triangles, draw_triangles_clipped, draw_scissored, draw_path, draw_path_outline, draw_path_quadratic, draw_path_cubic, draw_path_commands, draw_polyline, draw_triangle, draw_quad, draw_rect,
    draw_pixel, draw_pixel_v, draw_line_v, draw_line_ex, draw_line_strip,
    draw_rect_v, draw_rect_rec, draw_rect_pro, draw_rect_lines, draw_rect_lines_ex,
    draw_rect_gradient_v, draw_rect_gradient_h, draw_rect_gradient_ex,
@@ -61,8 +61,8 @@ module core.os.ui.render(
    texture_try_load_cached_ex, texture_upload_image_ex, texture_create_rgba,
    texture_destroy, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
-   texture_size, draw_texture, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
-   FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_first, font_at_size, font_destroy,
+   texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
+   FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_lcd, font_load_first, font_at_size, font_destroy,
    font_allow_color_fallback, _font_get, font_prepare, draw_text, draw_text_3d, measure_text,
    font_line_height, font_ascent, mesh_load, mesh_create, mesh_create_cpu,
    draw_text_centered, draw_text_centered_x, draw_text_pair,
@@ -88,8 +88,11 @@ use core.os.ui.render.dump as ui_profile
 use core.os.ui.window as lib_uiw
 use core.os.ui.window.platform as ui_backend
 use core.os.ui.render.vk as lib_vkr
+use core.os.ui.render.vk.draw as lib_vk_draw
 use core.os.ui.render.vk.font as lib_vk_font
 use core.os.ui.render.gl as lib_glr
+use core.os.ui.render.gl.state as lib_gl_state
+use core.os.ui.window.consts (WINDOW_TRANSPARENT)
 use core.os.ui.render.texture as render_texture
 use core.os.ui.render.utils as render_utils
 use core.os.ui.render.shared as render_shared
@@ -2010,11 +2013,11 @@ fn _font_build_fallback_chain(int font_id) bool {
    true
 }
 
-fn _font_load_impl(str path, int size, int filter=FONT_FILTER_DEFAULT, any glyphs=nil) int {
+fn _font_load_impl(str path, int size, int filter=FONT_FILTER_DEFAULT, any glyphs=nil, bool lcd=false) int {
    if !is_str(path) || path.len == 0 { return 0 }
    if size < 4 { size = 4 }
    if !is_dict(_font_cache_by_key) { _font_cache_by_key = dict(32) }
-   def cache_key = path + ":" + to_str(size) + ":" + to_str(filter)
+   def cache_key = path + ":" + to_str(size) + ":" + to_str(filter) + (lcd ? ":lcd" : "")
    def cached_id = _font_cache_by_key.get(cache_key, 0)
    if cached_id && _font_get(cached_id) { return cached_id }
    mut f_info = _font_info(path)
@@ -2043,7 +2046,7 @@ fn _font_load_impl(str path, int size, int filter=FONT_FILTER_DEFAULT, any glyph
    mut font_obj = {
       "_kind": "ttf", "path": path, "size": size, "data": f_data, "info": f_info,
       "scale": scale, "ascent": ascent, "descent": descent, "line_height": line_h,
-      "glyphs": dict(256), "filter": resolved_filter,
+      "glyphs": dict(256), "filter": resolved_filter, "lcd": lcd,
       "atlas": a, "atlas_chain": [a], "atlas_size": atlas_sz
    }
    def id = _font_register(font_obj)
@@ -2573,7 +2576,7 @@ fn _font_try_resolve_fallback_chain(
 fn _font_prepare_bitmap_for_atlas(
    int font_id,
    dict font_obj,
-   any bm,
+   dict bm,
    int cp,
    f64 raster_os,
    int atlas_size,
@@ -2586,6 +2589,7 @@ fn _font_prepare_bitmap_for_atlas(
    def ptr bdata = __ffi_untag_ptr(out_bm.get("data", 0))
    def bw = _dict_int(out_bm, "width", 0)
    def bh = _dict_int(out_bm, "height", 0)
+   def is_lcd = _dict_bool(bm, "is_lcd", false)
    def is_color = _font_bitmap_is_color_like(font_obj, bm)
    out_bm["is_color"] = is_color ? 1 : 0
    if raster_os > 1.0 && !is_color {
@@ -2611,7 +2615,7 @@ fn _font_prepare_bitmap_for_atlas(
    if !is_dict(a) { return [out_bm, font_obj] }
    mut ptr atlas_pixels = bdata
    mut ptr atlas_pixels_tmp = 0
-   if !is_color {
+   if !is_color && !is_lcd {
       def total_px = bw * bh
       atlas_pixels_tmp = malloc(total_px * 4)
       if atlas_pixels_tmp {
@@ -2698,7 +2702,9 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_
       return empty
    }
    def raster_os = _font_raster_oversample(font_obj)
-   mut bm = lib_ttf.get_glyph_bitmap(info, scale * raster_os, scale * raster_os, gi)
+   mut bm = 0
+   if _dict_bool(font_obj, "lcd", false) { bm = lib_ttf.get_glyph_bitmap_lcd(info, scale * raster_os, scale * raster_os, gi) }
+   if !bm { bm = lib_ttf.get_glyph_bitmap(info, scale * raster_os, scale * raster_os, gi) }
    ;; Measure advances at the logical font size.  Do not inherit the face size
    ;; left by bitmap rasterization or divide a raster-sized advance afterward;
    ;; that mixes bitmap pixels with monospace cell metrics and causes stretched
@@ -2710,6 +2716,7 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_
       bm, font_obj = bm_state.get(0, bm), bm_state.get(1, font_obj)
    }
    glyph["bitmap"] = bm
+   glyph["is_lcd"] = _dict_bool(bm, "is_lcd", false)
    glyph["advance"] = _list_num_safe(hm, 0, 0.0)
    glyph["_font_id"] = font_id
    if _used_q_fallback { glyph["_provisional"] = true }
@@ -3063,6 +3070,25 @@ fn _draw_glyph_texture_quad(
    false
 }
 
+fn _draw_gl_lcd_glyph(f64 x, f64 y, f64 w, f64 h, list uv, int tex_id, list rgba) bool {
+   if !_backend_texture_id_valid(tex_id) || uv.len != 4 { return false }
+   if lib_gl_state._soft_enabled() || !lib_gl_state._has("glBlendFuncSeparate") { return false }
+   if (int(_active_win.get("flags", 0)) & WINDOW_TRANSPARENT) != 0 { return false }
+   def alpha = _list_num_safe(rgba, 3, 1.0)
+   ;; Fixed-function texture modulation supplies the RGB blend factors.
+   lib_glr.set_blend_mode(BLEND_CUSTOM, 0, 9)
+   def attenuated = _draw_glyph_texture_quad(x, y, w, h, uv, tex_id, alpha, alpha, alpha, 1.0)
+   mut drew = false
+   if attenuated {
+      lib_glr.set_blend_mode(BLEND_CUSTOM, 1, 1)
+      drew = _draw_glyph_texture_quad(x, y, w, h, uv, tex_id,
+         _list_num_safe(rgba, 0, 1.0) * alpha, _list_num_safe(rgba, 1, 1.0) * alpha,
+         _list_num_safe(rgba, 2, 1.0) * alpha, 1.0)
+   }
+   _apply_blend_op(_blend_op)
+   drew
+}
+
 fn _ttf_draw_bitmap_glyph(
    dict font_obj,
    dict bm,
@@ -3078,6 +3104,7 @@ fn _ttf_draw_bitmap_glyph(
    mut bw, bh = float(bm.get("draw_width", bm.get("width", 0))), float(bm.get("draw_height", bm.get("height", 0)))
    def uv = bm.get("uv", 0)
    def is_color = bm.get("is_color", 0)
+   def is_lcd = bm.get("is_lcd", false)
    def xoff = float(bm.get("draw_xoff", bm.get("xoff", 0)))
    def yoff = float(bm.get("draw_yoff", bm.get("yoff", 0)))
    mut bpp = int(bm.get("bpp", 4))
@@ -3091,7 +3118,7 @@ fn _ttf_draw_bitmap_glyph(
    if bw <= 0.0 || bh <= 0.0 { return [g_adv, drew] }
    def vk_cpu_text = _font_vk_safe_cpu_text()
    def atlas_ref = _font_bitmap_atlas_ref(font_obj, bm)
-   if _backend == BACKEND_MOCK && !bdata {
+   if (_backend == BACKEND_MOCK || (_backend == BACKEND_GL && is_lcd)) && !bdata {
       ;; Packed glyphs may drop their standalone bitmap; sample the atlas
       ;; region directly rather than copying a glyph out for software draws.
       if !is_dict(atlas_ref) || !is_list(uv) || uv.len < 4 { return [g_adv, false] }
@@ -3159,6 +3186,18 @@ fn _ttf_draw_bitmap_glyph(
    if _backend == BACKEND_GL || _backend == BACKEND_VK {
       gx = float(floor(gx + 0.5))
       gy = float(floor(gy + 0.5))
+   }
+   if _backend == BACKEND_VK && is_lcd && is_list(uv) {
+      if lib_vk_draw.draw_lcd_glyph(gx, gy, bw, bh, uv, tex_id, _cpu_pack_color(cr, cg, cb, ca)) {
+         return [g_adv, true]
+      }
+   }
+   if _backend == BACKEND_GL && is_lcd {
+      if is_list(uv) && _draw_gl_lcd_glyph(gx, gy, bw, bh, uv, tex_id, [cr, cg, cb, ca]) {
+         return [g_adv, true]
+      }
+      return [g_adv, _draw_glyph_bitmap_scaled_runs(bdata, int(bm.get("width", 0)),
+         int(bm.get("height", 0)), int(bw), int(bh), gx, gy, cr, cg, cb, ca, bpp, false, pitch)]
    }
    if (gl_soft_text || vk_cpu_text) && bdata {
       drew = _draw_glyph_bitmap_scaled_runs(
@@ -5388,6 +5427,258 @@ fn draw_triangles(list vertices, any color) bool {
    _draw_triangles_impl(verts, tri_count)
 }
 
+fn _clip_polygon_edge(list polygon, int edge, f64 bound) list {
+   if polygon.len == 0 { return [] }
+   mut out = []
+   def int n = polygon.len
+   mut prev = polygon[n - 1]
+   mut prev_coord = edge < 2 ? float(prev.get(0, 0.0)) : float(prev.get(1, 0.0))
+   mut prev_inside = edge == 0 ? prev_coord >= bound : edge == 1 ? prev_coord <= bound : edge == 2 ? prev_coord >= bound : prev_coord <= bound
+   mut i = 0
+   while i < n {
+      def curr = polygon[i]
+      def curr_coord = edge < 2 ? float(curr.get(0, 0.0)) : float(curr.get(1, 0.0))
+      def curr_inside = edge == 0 ? curr_coord >= bound : edge == 1 ? curr_coord <= bound : edge == 2 ? curr_coord >= bound : curr_coord <= bound
+      if curr_inside != prev_inside {
+         def den = curr_coord - prev_coord
+         if abs(den) > 0.0000001 {
+            def t = (bound - prev_coord) / den
+            out = out.append([
+               float(prev.get(0, 0.0)) + (float(curr.get(0, 0.0)) - float(prev.get(0, 0.0))) * t,
+               float(prev.get(1, 0.0)) + (float(curr.get(1, 0.0)) - float(prev.get(1, 0.0))) * t,
+               float(prev.get(2, 0.0)) + (float(curr.get(2, 0.0)) - float(prev.get(2, 0.0))) * t
+            ])
+         }
+      }
+      if curr_inside { out = out.append(curr) }
+      prev, prev_coord, prev_inside = curr, curr_coord, curr_inside
+      i += 1
+   }
+   out
+}
+
+fn draw_triangles_clipped(list vertices, any color, any clip) bool {
+   "Draws triangles clipped to the per-call rectangle `clip` [x, y, w, h] by clipping their geometry before GPU submission."
+   if !is_list(vertices) || !is_list(clip) || clip.len < 4 { return false }
+   def x0, y0 = float(clip.get(0, 0.0)), float(clip.get(1, 0.0))
+   def x1, y1 = x0 + max(0.0, float(clip.get(2, 0.0))), y0 + max(0.0, float(clip.get(3, 0.0)))
+   if x1 <= x0 || y1 <= y0 { return false }
+   mut flat = vertices
+   if vertices.len > 0 && is_list(vertices[0]) && vertices[0].len >= 3 && is_list(vertices[0][0]) {
+      flat = []
+      mut ti = 0
+      while ti < vertices.len {
+         def tri = vertices[ti]
+         if is_list(tri) && tri.len >= 3 {
+            flat = flat.append(tri[0]).append(tri[1]).append(tri[2])
+         }
+         ti += 1
+      }
+   }
+   if flat.len < 3 { return false }
+   mut clipped = []
+   mut base = 0
+   while base + 2 < flat.len {
+      mut poly = [_to_v3(flat[base]), _to_v3(flat[base + 1]), _to_v3(flat[base + 2])]
+      poly = _clip_polygon_edge(poly, 0, x0)
+      poly = _clip_polygon_edge(poly, 1, x1)
+      poly = _clip_polygon_edge(poly, 2, y0)
+      poly = _clip_polygon_edge(poly, 3, y1)
+      mut pi = 1
+      while pi + 1 < poly.len {
+         clipped = clipped.append([poly[0], poly[pi], poly[pi + 1]])
+         pi += 1
+      }
+      base += 3
+   }
+   if clipped.len == 0 { return false }
+   draw_triangles(clipped, color)
+}
+
+fn _path_cross(any a, any b, any c) f64 {
+   (float(b.get(0, 0.0)) - float(a.get(0, 0.0))) * (float(c.get(1, 0.0)) - float(a.get(1, 0.0))) -
+      (float(b.get(1, 0.0)) - float(a.get(1, 0.0))) * (float(c.get(0, 0.0)) - float(a.get(0, 0.0)))
+}
+
+fn _path_point_in_triangle(any p, any a, any b, any c, f64 winding) bool {
+   def e = 0.000001
+   _path_cross(a, b, p) * winding >= -e &&
+      _path_cross(b, c, p) * winding >= -e &&
+      _path_cross(c, a, p) * winding >= -e
+}
+
+fn draw_path(list points, any color) bool {
+   "Fills a simple concave or convex polygon path with ear clipping. The contour must be non-self-intersecting."
+   if !is_list(points) || points.len < 3 || points.len > 2048 { return false }
+   mut contour = []
+   mut i = 0
+   while i < points.len {
+      def p = points[i]
+      if !is_list(p) || p.len < 2 { return false }
+      if contour.len == 0 || float(p.get(0, 0.0)) != float(contour[contour.len - 1].get(0, 0.0)) || float(p.get(1, 0.0)) != float(contour[contour.len - 1].get(1, 0.0)) {
+         contour = contour.append(p)
+      }
+      i += 1
+   }
+   if contour.len > 3 && float(contour[0].get(0, 0.0)) == float(contour[contour.len - 1].get(0, 0.0)) && float(contour[0].get(1, 0.0)) == float(contour[contour.len - 1].get(1, 0.0)) {
+      contour = slice(contour, 0, contour.len - 1)
+   }
+   def n = contour.len
+   if n < 3 { return false }
+   mut area = 0.0
+   i = 0
+   while i < n {
+      def p, q = contour[i], contour[(i + 1) % n]
+      area += float(p.get(0, 0.0)) * float(q.get(1, 0.0)) - float(q.get(0, 0.0)) * float(p.get(1, 0.0))
+      i += 1
+   }
+   if abs(area) <= 0.000001 { return false }
+   def winding = area > 0.0 ? 1.0 : -1.0
+   mut remaining = []
+   i = 0
+   while i < n { remaining = remaining.append(i) i += 1 }
+   mut triangles = []
+   mut attempts = 0
+   while remaining.len > 3 && attempts < n * n {
+      mut ear = false
+      i = 0
+      while i < remaining.len && !ear {
+         def prev_i = remaining[(i + remaining.len - 1) % remaining.len]
+         def curr_i = remaining[i]
+         def next_i = remaining[(i + 1) % remaining.len]
+         def a, b, c = contour[prev_i], contour[curr_i], contour[next_i]
+         if _path_cross(a, b, c) * winding > 0.000001 {
+            mut contains = false
+            mut j = 0
+            while j < remaining.len && !contains {
+               def test_i = remaining[j]
+               if test_i != prev_i && test_i != curr_i && test_i != next_i && _path_point_in_triangle(contour[test_i], a, b, c, winding) { contains = true }
+               j += 1
+            }
+            if !contains {
+               triangles = triangles.append([a, b, c])
+               mut next_remaining = []
+               mut ri = 0
+               while ri < remaining.len {
+                  if ri != i { next_remaining = next_remaining.append(remaining[ri]) }
+                  ri += 1
+               }
+               remaining = next_remaining
+               ear = true
+            }
+         }
+         i += 1
+      }
+      if !ear { return false }
+      attempts += 1
+   }
+   if remaining.len != 3 { return false }
+   triangles = triangles.append([contour[remaining[0]], contour[remaining[1]], contour[remaining[2]]])
+   draw_triangles(triangles, color)
+}
+
+fn draw_path_outline(list points, any color, f64 thickness=1.0) bool {
+   "Strokes a closed path contour with connected line segments."
+   draw_polyline(points, color, thickness, true)
+}
+
+fn draw_path_quadratic(any start, any control, any finish, any color, f64 thickness=1.0, int segments=24) bool {
+   "Strokes a quadratic Bezier path segment from `start` through `control` to `finish`."
+   if !is_list(start) || start.len < 2 || !is_list(control) || control.len < 2 || !is_list(finish) || finish.len < 2 { return false }
+   segments = int(clamp(segments, 2, 256))
+   mut points = []
+   mut i = 0
+   while i <= segments {
+      def t = float(i) / float(segments)
+      def u = 1.0 - t
+      def x = u * u * float(start.get(0, 0.0)) + 2.0 * u * t * float(control.get(0, 0.0)) + t * t * float(finish.get(0, 0.0))
+      def y = u * u * float(start.get(1, 0.0)) + 2.0 * u * t * float(control.get(1, 0.0)) + t * t * float(finish.get(1, 0.0))
+      points = points.append([x, y, float(start.get(2, 0.0)) + (float(finish.get(2, 0.0)) - float(start.get(2, 0.0))) * t])
+      i += 1
+   }
+   draw_polyline(points, color, thickness)
+}
+
+fn draw_path_cubic(any start, any control1, any control2, any finish, any color, f64 thickness=1.0, int segments=32) bool {
+   "Strokes a cubic Bezier path segment from `start` through `control1` and `control2` to `finish`."
+   if !is_list(start) || start.len < 2 || !is_list(control1) || control1.len < 2 || !is_list(control2) || control2.len < 2 || !is_list(finish) || finish.len < 2 { return false }
+   segments = int(clamp(segments, 3, 256))
+   mut points = []
+   mut i = 0
+   while i <= segments {
+      def t = float(i) / float(segments)
+      def u = 1.0 - t
+      def x = u * u * u * float(start.get(0, 0.0)) + 3.0 * u * u * t * float(control1.get(0, 0.0)) + 3.0 * u * t * t * float(control2.get(0, 0.0)) + t * t * t * float(finish.get(0, 0.0))
+      def y = u * u * u * float(start.get(1, 0.0)) + 3.0 * u * u * t * float(control1.get(1, 0.0)) + 3.0 * u * t * t * float(control2.get(1, 0.0)) + t * t * t * float(finish.get(1, 0.0))
+      points = points.append([x, y, float(start.get(2, 0.0)) + (float(finish.get(2, 0.0)) - float(start.get(2, 0.0))) * t])
+      i += 1
+   }
+   draw_polyline(points, color, thickness)
+}
+
+fn draw_path_commands(list commands, any color, f64 thickness=1.0, bool filled=false, int curve_segments=24) bool {
+   "Draws a single-contour path command list: [M,x,y], [L,x,y], [Q,cx,cy,x,y], [C,c1x,c1y,c2x,c2y,x,y], and [Z]."
+   if !is_list(commands) || commands.len == 0 { return false }
+   curve_segments = int(clamp(curve_segments, 2, 128))
+   mut points = []
+   mut closed = false
+   mut i = 0
+   while i < commands.len {
+      def command = commands[i]
+      if !is_list(command) || command.len == 0 || !is_str(command[0]) || closed { return false }
+      def op = command[0]
+      if op == "M" {
+         if command.len < 3 || points.len != 0 { return false }
+         points = points.append([float(command[1]), float(command[2]), 0.0])
+      } elif op == "L" {
+         if command.len < 3 || points.len == 0 { return false }
+         points = points.append([float(command[1]), float(command[2]), 0.0])
+      } elif op == "Q" {
+         if command.len < 5 || points.len == 0 { return false }
+         def start = points[points.len - 1]
+         def control = [float(command[1]), float(command[2])]
+         def finish = [float(command[3]), float(command[4])]
+         mut step = 1
+         while step <= curve_segments {
+            def t = float(step) / float(curve_segments)
+            def u = 1.0 - t
+            points = points.append([
+               u * u * float(start[0]) + 2.0 * u * t * float(control[0]) + t * t * float(finish[0]),
+               u * u * float(start[1]) + 2.0 * u * t * float(control[1]) + t * t * float(finish[1]),
+               0.0
+            ])
+            step += 1
+         }
+      } elif op == "C" {
+         if command.len < 7 || points.len == 0 { return false }
+         def start = points[points.len - 1]
+         def c1, c2 = [float(command[1]), float(command[2])], [float(command[3]), float(command[4])]
+         def finish = [float(command[5]), float(command[6])]
+         mut step = 1
+         while step <= curve_segments {
+            def t = float(step) / float(curve_segments)
+            def u = 1.0 - t
+            points = points.append([
+               u * u * u * float(start[0]) + 3.0 * u * u * t * float(c1[0]) + 3.0 * u * t * t * float(c2[0]) + t * t * t * float(finish[0]),
+               u * u * u * float(start[1]) + 3.0 * u * u * t * float(c1[1]) + 3.0 * u * t * t * float(c2[1]) + t * t * t * float(finish[1]),
+               0.0
+            ])
+            step += 1
+         }
+      } elif op == "Z" {
+         if command.len != 1 || points.len < 3 { return false }
+         closed = true
+      } else { return false }
+      i += 1
+   }
+   if points.len < 2 { return false }
+   if filled {
+      if !closed { return false }
+      return draw_path(points, color)
+   }
+   draw_polyline(points, color, thickness, closed)
+}
+
 fn draw_polyline(list points, any color, f64 thickness=0.02, bool closed=false) bool {
    "Draws a sequence of connected lines."
    if !is_list(points) || points.len < 2 { return false }
@@ -5877,6 +6168,34 @@ fn draw_rect_tex_uv(
    if _backend == BACKEND_VK { lib_vkr.draw_rect_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a) return true }
    if _backend == BACKEND_GL { lib_glr.draw_rect_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a) return true }
    false
+}
+
+fn draw_sprite(int tex_id, f64 x, f64 y, f64 w, f64 h, f64 u1=0.0, f64 v1=0.0, f64 u2=1.0, f64 v2=1.0, any tint=WHITE) bool {
+   "Draws a texture region into a destination rectangle, with normalized UV bounds and optional tint."
+   if tex_id <= 0 || w <= 0.0 || h <= 0.0 || u2 <= u1 || v2 <= v1 { return false }
+   return draw_rect_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2,
+      _color_at(tint, 0, 1.0), _color_at(tint, 1, 1.0), _color_at(tint, 2, 1.0), _color_at(tint, 3, 1.0))
+}
+
+fn draw_underline(f64 x, f64 y, f64 width, f64 thickness, any color=WHITE) bool {
+   "Draws a solid horizontal underline centered on y."
+   if width <= 0.0 || thickness <= 0.0 { return false }
+   return draw_rect(x, y - thickness * 0.5, width, thickness, color)
+}
+
+fn draw_squiggly_underline(f64 x, f64 y, f64 width, f64 amplitude=2.0, f64 period=6.0, f64 thickness=1.0, any color=WHITE) bool {
+   "Draws a tessellated wavy underline, useful for spelling and diagnostic marks."
+   if width <= 0.0 || period <= 0.0 || thickness <= 0.0 { return false }
+   mut points = []
+   def step = max(1.0, period / 8.0)
+   mut px = 0.0
+   while px < width {
+      def py = y + amplitude * sin((px / period) * 6.283185307179586)
+      points = points + [[x + px, py]]
+      px = min(width, px + step)
+   }
+   points = points + [[x + width, y + amplitude * sin((width / period) * 6.283185307179586)]]
+   return draw_polyline(points, color, thickness)
 }
 
 fn draw_shader_rect(f64 x, f64 y, f64 w, f64 h, any pipe_override, any pc_ptr=0, int pc_size=0, int pc_offset=64) bool {
@@ -7605,6 +7924,13 @@ fn scissor_pop() bool {
    true
 }
 
+fn draw_scissored(f64 x, f64 y, f64 w, f64 h, fnptr draw_fn) any {
+   "Runs any renderer draw callback inside a nested rectangular clip. Every primitive and backend draw is clipped by the same scissor state. The previous clip is restored even when the callback returns early."
+   if !draw_fn || !scissor_push(x, y, w, h) { return false }
+   defer { scissor_pop() }
+   draw_fn()
+}
+
 mut _texture_cache = dict(8)
 mut _texture_disk_path_cache = dict(64)
 mut _texture_source_sig_cache = dict(256)
@@ -8629,6 +8955,14 @@ fn font_load(str path, int size, any filter=FONT_FILTER_DEFAULT, any glyphs=nil)
    id
 }
 
+fn font_load_lcd(str path, int size, any filter=FONT_FILTER_DEFAULT, any glyphs=nil) int {
+   "Loads a TrueType font with horizontal RGB coverage for opaque Vulkan and native OpenGL windows. Transparent windows and software OpenGL use grayscale coverage."
+   def id = _font_load_impl(path, size, int(filter), glyphs, true)
+   if id { _default_font_fail_sizes = _default_font_fail_sizes.delete(max(4, size)) }
+   if !id && _is_debug() { ui_profile.print_text("[GFX] LCD font load failed: " + to_str(path)) }
+   id
+}
+
 fn font_at_size(int font, int size) int {
    "Returns a cached size variant of a loaded face, or the default face when font is zero."
    if size <= 0 { return font }
@@ -8637,7 +8971,7 @@ fn font_at_size(int font, int size) int {
    if !face { return _ensure_default_font(size) }
    if int(face.get("size", 0)) == size { return font }
    if face.get("_kind", "") == "builtin" { return _font_builtin_create(size) }
-   def variant = _font_load_impl(to_str(face.get("path", "")), size, int(face.get("filter", FONT_FILTER_DEFAULT)))
+   def variant = _font_load_impl(to_str(face.get("path", "")), size, int(face.get("filter", FONT_FILTER_DEFAULT)), nil, _dict_bool(face, "lcd", false))
    variant > 0 ? variant : font
 }
 
@@ -8881,7 +9215,7 @@ fn _gl_draw_text_glyph_fast(ptr glyphs_ptr, f64 x, f64 baseline_y, int cp, int c
    if !verts { return false }
    def gx = floor(x + load32_f32(g_off, render_shared.GLYPH_XOFF) + 0.5)
    def gy = floor(baseline_y - load32_f32(g_off, render_shared.GLYPH_YOFF) + 0.5)
-   def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) != 0) ? 0xffffffff : color_u32
+   def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) & 1) != 0 ? 0xffffffff : color_u32
    _gl_store_text_quad(
       verts,
       gx,
@@ -8911,7 +9245,7 @@ fn _gl_draw_terminal_glyph_fast(any glyphs_ptr, f64 cell_x, f64 baseline_y, int 
    mut gy = floor(baseline_y - load32_f32(g_off, render_shared.GLYPH_YOFF) + 0.5)
    def verts = _shape_scratch_alloc(VERTEX_STRIDE * 6)
    if !verts { return false }
-   def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) != 0) ? 0xffffffff : color_u32
+   def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) & 1) != 0 ? 0xffffffff : color_u32
    _gl_store_text_quad(
       verts,
       gx,
@@ -8986,7 +9320,7 @@ fn _gl_draw_terminal_line_ptr(ptr line_ptr, int co, f64 px, f64 baseline_y, f64 
                      if (md & reverse_mask) != 0 {
                         fg = load32(line_ptr, off + 8) | 0xff000000
                      }
-                     def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) != 0) ? 0xffffffff : fg
+                     def col = (load32(g_off, render_shared.GLYPH_IS_COLOR) & 1) != 0 ? 0xffffffff : fg
                      def gx = floor(px + float(c) * cw + load32_f32(g_off, render_shared.GLYPH_XOFF) + 0.5)
                      def gy = floor(baseline_y - load32_f32(g_off, render_shared.GLYPH_YOFF) + 0.5)
                      _gl_store_text_quad(
@@ -9261,7 +9595,7 @@ fn _gl_draw_text_fast_inner(int font_id, str text, f64 x, f64 y, int color_u32, 
       cur_tex = tex_id
       def gx = floor(pen_x + load32_f32(g_off, render_shared.GLYPH_XOFF) + 0.5)
       def gy = floor(pen_y - load32_f32(g_off, render_shared.GLYPH_YOFF) + 0.5)
-      def color = (load32(g_off, render_shared.GLYPH_IS_COLOR) != 0) ? 0xffffffff : color_u32
+      def color = (load32(g_off, render_shared.GLYPH_IS_COLOR) & 1) != 0 ? 0xffffffff : color_u32
       _gl_store_text_quad(
          verts + glyphs * VERTEX_STRIDE * 6,
          gx, gy, bw, load32_f32(g_off, render_shared.GLYPH_BH),
@@ -9418,7 +9752,7 @@ fn draw_text_batch(int font, list lines, f64 x, f64 y, f64 spacing, int color_u3
    "Draws multiple lines of text with minimal interpreter overhead."
    def font_id = _resolve_text_font(font)
    def n_lines = is_list(lines) ? lines.len : 0
-   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() {
+   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) {
       _font_sync_and_ensure_gpu(font_id)
       def f = _font_get(font_id)
       def glyphs_ptr = f ? f.get("fast_glyphs", 0) : 0
@@ -9432,7 +9766,7 @@ fn draw_text_batch(int font, list lines, f64 x, f64 y, f64 spacing, int color_u3
          return drew_gl
       }
    }
-   if _backend != BACKEND_VK || !_font_can_use_fast_vk_text() {
+   if _backend != BACKEND_VK || !_font_can_use_fast_vk_text() || _font_uses_lcd(font_id) {
       mut i = 0
       while i < n_lines {
          draw_text(font_id, lines[i], x, y + float(i) * float(spacing), color_u32)
@@ -9470,7 +9804,7 @@ fn draw_text_runs(int font, list runs, any color=WHITE) bool {
    def font_id = _resolve_text_font(font)
    def n_runs = is_list(runs) ? runs.len : 0
    if n_runs <= 0 { return false }
-   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() {
+   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) {
       _prime_text_runs_list(font_id, runs)
       _font_sync_and_ensure_gpu(font_id)
       def f = _font_get(font_id)
@@ -9489,7 +9823,7 @@ fn draw_text_runs(int font, list runs, any color=WHITE) bool {
          return drew_gl
       }
    }
-   if !_font_can_use_fast_vk_text() {
+   if !_font_can_use_fast_vk_text() || _font_uses_lcd(font_id) {
       _draw_text_runs_list(font_id, runs, color)
       return true
    }
@@ -9512,7 +9846,7 @@ fn draw_text_runs_flat(int font, list runs, any color=WHITE) bool {
    def font_id = _resolve_text_font(font)
    def n = is_list(runs) ? runs.len : 0
    if n < 3 { return false }
-   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() {
+   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) {
       _prime_text_runs_flat_list(font_id, runs)
       _font_sync_and_ensure_gpu(font_id)
       def f = _font_get(font_id)
@@ -9522,7 +9856,7 @@ fn draw_text_runs_flat(int font, list runs, any color=WHITE) bool {
          return _gl_draw_text_runs_flat_inner(font_id, runs, col_gl, glyphs_ptr, f.get("ascent", 0.0), f.get("line_height", f.get("size", 16.0)))
       }
    }
-   if !_font_can_use_fast_vk_text() {
+   if !_font_can_use_fast_vk_text() || _font_uses_lcd(font_id) {
       if _mock_fast_text_enabled() { return _draw_text_mock_flat_bars(runs, color) }
       _draw_text_runs_flat_list(font_id, runs, color)
       return true
@@ -9546,7 +9880,7 @@ fn draw_text_runs_flat_colors(int font, list runs) bool {
    def font_id = _resolve_text_font(font)
    def n = is_list(runs) ? runs.len : 0
    if n < 4 { return false }
-   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() {
+   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) {
       _prime_text_runs_flat_color_list(font_id, runs)
       _font_sync_and_ensure_gpu(font_id)
       def f = _font_get(font_id)
@@ -9559,7 +9893,7 @@ fn draw_text_runs_flat_colors(int font, list runs) bool {
       _draw_text_runs_flat_color_list(font_id, runs)
       return true
    }
-   if !_font_can_use_fast_vk_text() {
+   if !_font_can_use_fast_vk_text() || _font_uses_lcd(font_id) {
       if _mock_fast_text_enabled() { return _draw_text_mock_flat_color_bars(runs) }
       _draw_text_runs_flat_color_list(font_id, runs)
       return true
@@ -9667,7 +10001,7 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
       _draw_text_builtin(text, x, y, packed)
       return true
    }
-   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && font_id > 0 {
+   if _backend == BACKEND_GL && _font_can_use_fast_gl_text() && !_font_uses_lcd(font_id) && font_id > 0 {
       def f = _font_get(font_id)
       def glyphs_ptr = f ? f.get("fast_glyphs", 0) : 0
       if glyphs_ptr {
@@ -9680,11 +10014,15 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
    true
 }
 
+fn _font_uses_lcd(int font_id) bool {
+   _dict_bool(_font_get(font_id), "lcd", false)
+}
+
 @jit
 fn _draw_text_ttf_fast(int font_id, str text, f64 x, f64 y, int packed_color) bool {
    if _backend == BACKEND_VK && !_font_can_use_fast_vk_text() { return false }
    def f = _font_get(font_id)
-   if !f { return false }
+   if !f || f.get("lcd", false) { return false }
    def glyphs_ptr = f.get("fast_glyphs", 0)
    if !glyphs_ptr { return false }
    _font_maybe_prime_string(font_id, text)

@@ -105,7 +105,7 @@ static bool access_model(const nyr_func_t *f, const int *defs,
                      NYIR_EFFECT_MAY_TRAP;
   if (nyr_effective_effects(in) & ~allowed)
     return false;
-  nyr_poly_access_t a = {.write = in->op == NYIR_STORE_I64,
+  nyr_poly_access_t a = {.is_write = in->op == NYIR_STORE_I64,
                          .width = (in->flags & NYIR_INST_F_MEM_BYTE) ? 1u :
                           (in->flags & NYIR_INST_F_MEM_U16) ? 2u :
                           (in->flags & NYIR_INST_F_MEM_I32) ? 4u : 8u};
