@@ -2127,7 +2127,7 @@ fn _emit_ime_preedit_events(list events, any win) list {
    mut data = dict(4)
    data = data.set("text", text)
    data = data.set("cursor", cursor)
-   _push_event(out, ui_consts.EVENT_TEXT_PREEDIT, win, data)
+   out = _push_event(out, ui_consts.EVENT_TEXT_PREEDIT, win, data)
    ImmReleaseContext(hwnd, himc)
    [win, out]
 }
@@ -3213,7 +3213,7 @@ fn take_accessibility_actions(any win) list {
             free(id_buf, action_buf, value_buf)
             break
          }
-         actions = actions.append({"id": to_str(id_buf), "action": to_str(action_buf), "value": to_str(value_buf)})
+         actions = actions.append({"id": __cstr_to_str(id_buf), "action": __cstr_to_str(action_buf), "value": __cstr_to_str(value_buf)})
          free(id_buf, action_buf, value_buf)
          i += 1
       }

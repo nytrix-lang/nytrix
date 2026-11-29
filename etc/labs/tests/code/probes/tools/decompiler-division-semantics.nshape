@@ -228,6 +228,16 @@ for opt in ["-O0","-O2"] {
       if frec.get("name","") == "lane" { lane_addr = int(frec.get("value",0)) }
    }
    assert(lane_addr > 0,"recover native lane function symbol " + opt)
+   def lane_symbol = d.function_at(native_elf,lane_addr)
+   def symbol_size = int(lane_symbol.get("size",0))
+   def symbol_extent = d.function_extent(native_elf,lane_addr)
+   def recovered_extent = d.function_extent(native_bin,lane_addr)
+   assert(symbol_size > 0 && int(symbol_extent.get("size",0)) == symbol_size &&
+      int(recovered_extent.get("size",0)) == symbol_size,
+      "native lane extent stays within its ELF symbol " + opt)
+   def native_rows = d.lift(native_bin,lane_addr)
+   assert(native_rows.len > 0 && int(native_rows[native_rows.len - 1].get("addr",0)) < lane_addr + symbol_size,
+      "native lane lift stays within its ELF symbol instead of scanning following functions " + opt)
    def native_ssa = d.ssa(native_bin,lane_addr)
    mut native_lane_phi = false
    for phi in native_ssa.get("phis",[]) {

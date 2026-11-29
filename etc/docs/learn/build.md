@@ -67,6 +67,39 @@ a different build configuration.
 See [Tooling](tooling.md) for format/test commands and
 [Troubleshooting](troubleshooting.md) for source and runtime diagnostics.
 
+## Compiler builds and test binaries
+
+The broader repository workflow also exposes `./make check`, the benchmark
+commands `./make bench` and `./make bench NAME`, and direct fixture execution
+with `build/release/ny-test PATH`. Use `./make help check` or `./make help bench` for the current options. `ny -time --run=none FILE.ny` separates
+compiler phases without running the program.
+
+When CMake has already configured a vendored LLVM build, a narrow rebuild can
+use its `llvm-config` explicitly:
+
+```bash
+LLVM_CONFIG=$PWD/build/vendor/bin/llvm-config \
+  ninja -C build/release ny ny-full nyc ny-test core
+```
+
+`./make check` snapshots compiler binaries when it starts and fingerprints the
+generated core library. Do not rebuild those binaries or edit `core/` while
+that check is running. When investigating a compiler change, cached native,
+AOT, JIT, or stencil artifacts can reuse old output; disable the relevant
+cache, and source/bitcode caches too for a cold frontend measurement. For an
+alternate full compiler, pass `--bin PATH` and set
+`NYTRIX_TEST_NY_FULL_BIN=PATH`; check the runner's `[bin]` line to confirm
+which binary the fixture actually used.
+
+Fixture timeouts are declared in each `.nshape`. UI fixtures need enough time
+for their real setup. A replay that exits zero after reporting a failure may
+have timed out under load, so inspect the log and timeout status before
+counting it as a pass.
+
+For shell pipelines in zsh, use `$pipestatus`; zsh does not apply Bash-style
+word splitting to an unquoted variable. Avoid `pkill -f` for a process launched
+from the current shell because its pattern may match that shell too.
+
 Next:
 
 - [Testing](testing.md) — run focused compiler and runtime checks.

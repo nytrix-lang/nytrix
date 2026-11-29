@@ -1822,10 +1822,37 @@ fn start_file_drag(any win, str uri_list) bool {
    if !win || uri_list.len == 0 { return false }
    def b = _select_backend_name()
    def native = _native_window(win)
+   if b == "x11" { return x11_backend.xdnd_begin_drag(native, uri_list) }
    if b == "wayland" { return wayland_backend.start_file_drag(native, uri_list) }
-   if b == "cocoa" { return cocoa_impl.start_file_drag(native, uri_list) }
    if b == "win32" { return win32_impl.start_file_drag(native, uri_list) }
+   if b == "cocoa" { return cocoa_impl.start_file_drag(native, uri_list) }
    false
+}
+
+fn native_accessibility_supported(any win) bool {
+   if !win { return false }
+   def b = _select_backend_name()
+   if b == "cocoa" { return cocoa_impl.available() }
+   if b == "win32" { return win32_impl.native_accessibility_supported(_native_window(win)) }
+   false
+}
+
+fn set_accessibility_tree(any win, any tree) bool {
+   if !win || !tree { return false }
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if b == "cocoa" { return cocoa_impl.set_accessibility_tree(native, tree) }
+   if b == "win32" { return win32_impl.set_accessibility_tree(native, tree) }
+   false
+}
+
+fn take_accessibility_actions(any win) list {
+   if !win { return [] }
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if b == "cocoa" { return cocoa_impl.take_accessibility_actions(native) }
+   if b == "win32" { return win32_impl.take_accessibility_actions(native) }
+   []
 }
 
 comptime emit _native_set1_all(set_window_floating, x11_backend.set_window_floating, win32_impl.set_window_floating, cocoa_impl.set_window_floating)

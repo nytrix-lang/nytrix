@@ -1184,6 +1184,7 @@ fn _ny_ref_operand_bin(dict bin, str op, dict ref, bool address) str {
    str.startswith(plain, "mem(") || str.startswith(plain, "mem_fs(") || str.startswith(plain, "mem_gs(") ? plain : _rename_name(bin, plain)
 }
 
+@returns_owned
 fn _ny_operand_ref_bin(dict bin, str op, dict ref) str {
    _ny_ref_operand_bin(bin, op, ref, false)
 }
@@ -1341,7 +1342,111 @@ fn _zero_flag_condition(str cond) bool {
 
 fn _x86_vector_logic(str m) bool {
    m == "xorps" || m == "xorpd" || m == "andps" || m == "andpd" ||
-   m == "andnps" || m == "andnpd" || m == "orps" || m == "orpd"
+   m == "andnps" || m == "andnpd" || m == "orps" || m == "orpd" ||
+   m == "vxorps" || m == "vxorpd" || m == "vandps" || m == "vandpd" ||
+   m == "vandnps" || m == "vandnpd" || m == "vorps" || m == "vorpd" ||
+   m == "vpxor" || m == "vpxord" || m == "vpxorq" ||
+   m == "vpand" || m == "vpandd" || m == "vpandq" ||
+   m == "vpor" || m == "vpord" || m == "vporq"
+}
+
+fn _x86_vector_arithmetic(str m) bool {
+   m == "vaddps" || m == "vaddpd" || m == "vsubps" || m == "vsubpd" ||
+   m == "vmulps" || m == "vmulpd" || m == "vdivps" || m == "vdivpd" ||
+   m == "vaddss" || m == "vaddsd" || m == "vsubss" || m == "vsubsd" ||
+   m == "vmulss" || m == "vmulsd" || m == "vdivss" || m == "vdivsd" ||
+   m == "vsqrtps" || m == "vsqrtpd" || m == "vsqrtss" || m == "vsqrtsd" ||
+   m == "vpaddd" || m == "vpaddq" || m == "vpsubd" || m == "vpsubq"
+}
+
+fn _x86_vector_move(str m) bool {
+   m == "vmovaps" || m == "vmovapd" || m == "vmovups" || m == "vmovupd" ||
+   m == "vmovdqa" || m == "vmovdqu" || m == "vmovdqa32" || m == "vmovdqa64" ||
+   m == "vmovdqu32" || m == "vmovdqu64" || m == "vmovss" || m == "vmovsd" ||
+   m == "vmovq" || m == "vmovd" || m == "vextractf128" || m == "vinsertf128"
+}
+
+fn _x86_vector_instruction(str m) bool {
+   _x86_vector_logic(m) || _x86_vector_arithmetic(m) || _x86_vector_move(m) ||
+   m == "vzeroupper" || m == "vzeroall"
+}
+
+;; The decoder keeps the original instruction bytes on each row.  Read the
+;; encoding prefix here so write policy follows the actual encoding, not a
+;; mnemonic heuristic: legacy SSE preserves upper lanes, VEX/EVEX clear them.
+fn _x86_vector_effect(list raw, str mnemonic) dict {
+   if raw.len < 3 || !_x86_vector_instruction(mnemonic) { return dict() }
+   def bytes = dasm.unhex(to_str(raw[4]))
+   mut i = 0
+   while i < bytes.len {
+      def b = load8(bytes, i) & 255
+      if b == 0x66 || b == 0xf2 || b == 0xf3 || b == 0x67 || b == 0x26 ||
+         b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65 ||
+         (b >= 0x40 && b <= 0x4f) { i += 1 }
+      else { break }
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0xc5 && i + 2 < bytes.len {
+      def p1 = load8(bytes, i + 1) & 255
+      def bits = (p1 & 4) != 0 ? 256 : 128
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "vex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": "", "mask_mode": "none", "zeroing": false,
+         "broadcast": false, "rounding": false,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : (pp == 1 ? 64 : 32),
+         "scalar": scalar}
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0xc4 && i + 3 < bytes.len {
+      def p1 = load8(bytes, i + 2) & 255
+      def bits = (p1 & 4) != 0 ? 256 : 128
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "vex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": "", "mask_mode": "none", "zeroing": false,
+         "broadcast": false, "rounding": false,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : (pp == 1 ? 64 : 32),
+         "scalar": scalar}
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0x62 && i + 5 < bytes.len {
+      def p1 = load8(bytes, i + 2) & 255
+      def p2 = load8(bytes, i + 3) & 255
+      def ll = (p2 >> 5) & 3
+      if ll == 3 { return dict() }
+      def bits = ll == 0 ? 128 : (ll == 1 ? 256 : 512)
+      def mask = p2 & 7
+      def zeroing = (p2 & 0x80) != 0
+      def modrm = load8(bytes, i + 5) & 255
+      def broadcast = (p2 & 0x10) != 0 && (modrm >> 6) != 3
+      def rounding = (p2 & 0x10) != 0 && (modrm >> 6) == 3
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "evex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": mask > 0 ? ("k" + to_str(mask)) : "",
+         "mask_mode": mask == 0 ? "none" : (zeroing ? "zero" : "merge"),
+         "zeroing": zeroing, "broadcast": broadcast, "rounding": rounding,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : ((pp == 1 || (p1 & 0x80) != 0) ? 64 : 32),
+         "scalar": scalar}
+   }
+   {"encoding": "legacy_sse", "vector_bits": 128, "upper_policy": "preserve",
+      "mask_reg": "", "mask_mode": "none", "zeroing": false,
+      "broadcast": false, "rounding": false,
+      "element_bits": str.endswith(mnemonic, "pd") || str.endswith(mnemonic, "sd") ? 64 : 32,
+      "scalar": str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")}
+}
+
+fn _x86_vector_dest_slice(dict row, str operand) dict {
+   def reg = _x86_register_slice(operand)
+   if reg.len == 0 { return reg }
+   def effect = row.get("vector_effect", dict())
+   if effect.len == 0 { return reg }
+   reg.set("bits", min(int(reg.get("bits", 0)), int(effect.get("vector_bits", reg.get("bits", 0)))))
+      .set("zero_upper", effect.get("upper_policy", "preserve") == "zero")
+}
+
+fn _physical_vector_operand_lanes(str operand, int bits) list {
+   def reg = _x86_register_slice(operand)
+   if reg.len == 0 { return [] }
+   _physical_lane_symbols(reg.set("bits", min(int(reg.get("bits", 0)), bits)))
 }
 
 ;; One expression contract for lifted vector operations and both renderers.
@@ -1354,12 +1459,27 @@ fn _vector_logic_expr(dict row, str lhs, str rhs) str {
    "bv" + to_str(bits) + "(" + expr + ")"
 }
 
+@returns_owned
+fn _vector_write_expr(dict row, str value) str {
+   def effect = row.get("vector_effect", dict())
+   mut expr = value
+   def mode = effect.get("mask_mode", "none")
+   def dst = _ny_operand(row.get("dst", ""))
+   def mask = effect.get("mask_reg", "")
+   if mode == "merge" { expr = "mask_merge(" + dst + ", " + expr + ", " + mask + ")" }
+   elif mode == "zero" { expr = "mask_zero(" + expr + ", " + mask + ")" }
+   if effect.get("upper_policy", "preserve") == "zero" && int(effect.get("vector_bits", 512)) < 512 {
+      expr = "zero_upper(" + expr + ", " + to_str(effect.get("vector_bits", 128)) + ", 512)"
+   }
+   expr
+}
+
 ;; Conservative flag classification: unknown instructions are barriers.
 fn _condition_flag_effect(dict row) str {
    def m = row.get("mnemonic", "")
    def op = row.get("op", "")
    if row.get("family", "") == "x86" {
-      if _x86_vector_logic(m) || m == "pxor" || m == "vpxor" || m == "vxorps" || m == "vxorpd" { return "preserve" }
+      if _x86_vector_instruction(m) || m == "pxor" { return "preserve" }
       if op == "compare" { return "compare" }
       if op == "return" { return "preserve" }
       if m == "add" || m == "sub" || m == "and" || m == "or" || m == "xor" || m == "inc" || m == "dec" || m == "neg" { return "result_zero" }
@@ -1421,7 +1541,8 @@ fn _arith_symbol(str m) str {
 fn _x86_vector_zeroing_idiom(str arch0, str mnemonic, str operands) bool {
    if dasm.arch_family(arch0) != "x86" { return false }
    def m = _normalized_token(mnemonic)
-   if !(m == "pxor" || m == "xorps" || m == "xorpd" || m == "vpxor" || m == "vxorps" || m == "vxorpd") { return false }
+   if !(m == "pxor" || m == "xorps" || m == "xorpd" || m == "vpxor" ||
+      m == "vpxord" || m == "vpxorq" || m == "vxorps" || m == "vxorpd") { return false }
    def parts = _operand_split(operands)
    if parts.len == 2 { return _normalized_token(parts[0]) == _normalized_token(parts[1]) }
    if parts.len >= 3 { return _normalized_token(parts[1]) == _normalized_token(parts[2]) }
@@ -1484,7 +1605,10 @@ fn _lift_row(dict bin, list r) dict {
    def parts = _operand_split(ops)
    def a = arch(bin)
    def fam = dasm.arch_family(a)
-   def op = fam == "x86" && _x86_vector_logic(m) ? "arith" : _lift_op(a, m)
+   def vector_instruction = fam == "x86" && _x86_vector_instruction(m)
+   def vector_effect = vector_instruction ? _x86_vector_effect(r, m) : dict()
+   def op = fam == "x86" && (_x86_vector_logic(m) || _x86_vector_arithmetic(m) || m == "vzeroupper" || m == "vzeroall") ? "arith"
+      : (fam == "x86" && _x86_vector_move(m) ? "assign" : _lift_op(a, m))
    def ref = _best_ref_for_row(bin, r)
    def dst_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[1] : (parts.len > 0 ? parts[0] : "")
    def src_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[0] : (parts.len > 1 ? parts[1] : "")
@@ -1494,8 +1618,21 @@ fn _lift_row(dict bin, list r) dict {
       "dst_kind": dst_raw.len > 0 ? _operand_kind(dst_raw) : "none",
       "src_kind": src_raw.len > 0 ? _operand_kind(src_raw) : "none",
       "target": 0, "target_name": "", "effect": ""}
+   if vector_effect.len > 0 { row = row.set("vector_effect", vector_effect).set("bits", vector_effect.get("vector_bits", 128)) }
    if ref.len > 0 { row = row.set("ref", ref).set("ref_kind", ref.get("kind", "")).set("ref_name", ref.get("name", "")).set("ref_target", ref.get("target", 0)) }
-   if op == "call" {
+   if fam == "x86" && (m == "vzeroupper" || m == "vzeroall") {
+      mut cleared = []
+      mut vi = 0
+      while vi < 16 {
+         def base = "zmm" + to_str(vi)
+         if m == "vzeroall" { cleared = _append_all_unique(cleared, [base + "$0_128", base + "$128_256", base + "$256_512"]) }
+         else { cleared = _append_all_unique(cleared, [base + "$128_256", base + "$256_512"]) }
+         vi += 1
+      }
+      row = row.set("op", "arith").set("kind", "vector_state_clear")
+         .set("defs", cleared).set("observable_effect", true)
+         .set("effect", str(m + "()"))
+   } elif op == "call" {
       def caddr = str.find(ops, "[") >= 0 ? 0 : _row_target(a, int(r[0]), r[2])
       def mem = str.find(ops, "[") >= 0 ? _rip_memory_target(r) : 0
       row = row.set("target", caddr).set("mem_target", mem).set("target_name", _call_name_for_row(bin, r)).set("effect", "call")
@@ -1528,6 +1665,22 @@ fn _lift_row(dict bin, list r) dict {
          row = row.set("kind", "load_pair").set("dst", parts[0]).set("dst2", parts[1]).set("src", parts[2])
          .set("dst_kind", _operand_kind(parts[0])).set("dst2_kind", _operand_kind(parts[1])).set("src_kind", _operand_kind(parts[2]))
          .set("effect", effect)
+      } elif fam == "x86" && _x86_vector_move(m) && parts.len > 2 {
+         def dst = _ny_operand(parts[0])
+         def src1 = _ny_operand(parts[1])
+         def src2 = _ny_operand(parts[2])
+         def scalar = vector_effect.get("scalar", false)
+         def kind = scalar ? "vector_scalar" : "vector_ternary"
+         mut value = m + to_str(vector_effect.get("vector_bits", 128)) + "(" + src1 + ", " + src2
+         if parts.len > 3 { value = value + ", " + _ny_operand_ref_bin(bin, parts[3], ref) }
+         value = value + ")"
+         row = row.set("kind", kind).set("dst", parts[0]).set("src", parts[1]).set("src2", parts[2])
+            .set("src_kind", _operand_kind(parts[1])).set("src2_kind", _operand_kind(parts[2]))
+            .set("effect", str(dst + " = " + _vector_write_expr(row, value)))
+      } elif fam == "x86" && _x86_vector_move(m) && parts.len > 1 {
+         def dst = _ny_operand(parts[0])
+         def src = _ny_operand(parts[1])
+         row = row.set("kind", "vector_move").set("effect", str(dst + " = " + _vector_write_expr(row, src)))
       } else {
          row = row.set("effect", str(_ny_operand_ref_bin(bin, row.get("dst", ""), ref) + " = " + _ny_operand_ref_bin(bin, row.get("src", ""), ref)))
       }
@@ -1545,16 +1698,38 @@ fn _lift_row(dict bin, list r) dict {
          def rhs = _ny_operand_ref(row.get("src", ""), ref)
          row = row.set("kind", "byte_load").set("effect", _ny_operand_ref_bin(bin, row.get("dst", ""), ref) + " = " + (str.startswith(m, "movsx") ? _sext_expr(row.get("src", ""), rhs) : _zext_expr(row.get("src", ""), rhs)))
       }
-   } elif fam == "x86" && _x86_vector_logic(m) && parts.len == 2 {
-      def dst = _ny_operand_ref_bin(bin, dst_raw, ref)
-      def src = _ny_operand_ref_bin(bin, src_raw, ref)
-      def sym = str.startswith(m, "and") ? "&" : (str.startswith(m, "or") ? "|" : "^")
-      def invert = str.startswith(m, "andn")
-      def zero = dst_raw == src_raw && (str.startswith(m, "xor") || invert)
-      row = row.set("op", "arith").set("kind", zero ? "zeroing_idiom" : "vector_logic").set("bits", 128)
-         .set("operator", sym).set("invert_lhs", invert).set("flags", "preserve")
-      def effect = dst + " = " + _vector_logic_expr(row, dst, src)
-      row = row.set("effect", str(effect))
+   } elif fam == "x86" && (_x86_vector_logic(m) || _x86_vector_arithmetic(m)) && parts.len >= 2 {
+      def dst_raw0 = parts[0]
+      def dst = _ny_operand(dst_raw0)
+      def bits = int(vector_effect.get("vector_bits", 128))
+      if parts.len > 2 {
+         def src1_raw = parts[1]
+         def src2_raw = parts[2]
+         def src1 = _ny_operand(src1_raw)
+         def src2 = _ny_operand(src2_raw)
+         def andn = str.startswith(m, "andn") || str.startswith(m, "vandn")
+         def sym = str.startswith(m, "and") || str.startswith(m, "vand") || str.startswith(m, "vpand") ? "&"
+            : (str.startswith(m, "or") || str.startswith(m, "vor") || str.startswith(m, "vpor") ? "|" : "^")
+         def zero = (sym == "^" || andn) && _normalized_token(src1_raw) == _normalized_token(src2_raw)
+         def kind = zero ? "zeroing_idiom" : (vector_effect.get("scalar", false) ? "vector_scalar" : "vector_ternary")
+         row = row.set("op", "arith").set("kind", kind).set("dst", dst_raw0)
+            .set("src", src1_raw).set("src2", src2_raw).set("bits", bits)
+            .set("src_kind", _operand_kind(src1_raw)).set("src2_kind", _operand_kind(src2_raw))
+            .set("operator", sym).set("invert_lhs", andn).set("flags", "preserve")
+         def value = _x86_vector_logic(m) ? _vector_logic_expr(row, src1, src2)
+            : (m + to_str(bits) + "(" + src1 + ", " + src2 + ")")
+         def written = _vector_write_expr(row, value)
+         row = row.set("effect", str(dst + " = " + written))
+      } else {
+         def src = _ny_operand(parts[1])
+         def sym = str.startswith(m, "and") ? "&" : (str.startswith(m, "or") ? "|" : "^")
+         def invert = str.startswith(m, "andn")
+         def zero = _normalized_token(dst_raw0) == _normalized_token(parts[1]) && (sym == "^" || invert)
+         row = row.set("op", "arith").set("kind", zero ? "zeroing_idiom" : "vector_logic")
+            .set("bits", bits).set("operator", sym).set("invert_lhs", invert).set("flags", "preserve")
+         def effect = str(dst + " = " + _vector_write_expr(row, _vector_logic_expr(row, dst, src)))
+         row = row.set("effect", effect)
+      }
    } elif op == "arith" || m == "bswap" || m == "cdqe" || m == "cwde" || m == "cbw" || _x86_vector_zeroing_idiom(a, m, ops) {
       if dasm.is_zeroing_idiom(a, m, ops) || _x86_vector_zeroing_idiom(a, m, ops) {
          row = row.set("op", "arith").set("operator", "=").set("kind", "zeroing_idiom").set("effect", str(_ny_operand_ref_bin(bin, row.get("dst", ""), ref) + " = 0"))
@@ -1660,10 +1835,12 @@ fn _lift_row(dict bin, list r) dict {
       .set("effect", "copy_bytes(rdi, rsi, rcx)")
    }
    if fam == "x86" {
-      def dst_slice = _x86_register_slice(row.get("dst", ""))
+      def dst_slice = _x86_vector_dest_slice(row, row.get("dst", ""))
       def src_slice = _x86_register_slice(row.get("src", ""))
+      def src2_slice = _x86_register_slice(row.get("src2", ""))
       if dst_slice.len > 0 { row = row.set("dst_slice", dst_slice) }
       if src_slice.len > 0 { row = row.set("src_slice", src_slice) }
+      if src2_slice.len > 0 { row = row.set("src2_slice", src2_slice) }
       if row.contains("dst2") {
          def second = _x86_register_slice(row.get("dst2", ""))
          if second.len > 0 { row = row.set("dst2_slice", second) }
@@ -1754,7 +1931,7 @@ fn _row_uses(dict row) list {
    if op == "assign" {
       if row.get("dst_kind", "") == "mem" { out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", ""))) }
       out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
-      if row.get("kind", "") == "store_pair" {
+      if row.get("kind", "") == "store_pair" || row.get("kind", "") == "vector_ternary" || row.get("kind", "") == "vector_scalar" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src2", "")))
       }
    } elif op == "arith" {
@@ -1763,12 +1940,16 @@ fn _row_uses(dict row) list {
       if kind == "sign_extend_acc" || kind == "sign_extend_dividend" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
       } elif kind == "zeroing_idiom" && _x86_vector_logic(row.get("mnemonic", "")) {
-         ;; A full-width vector zero is independent of the prior low 128 bits.
+         ;; The value is independent of both source operands; masked merge
+         ;; still consumes the old destination for inactive elements.
+         if row.get("vector_effect", dict()).get("mask_mode", "none") == "merge" {
+            out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
+         }
       } elif kind == "wide_div" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
          out = _append_all_unique(out, _slice_operand_symbols(row.get("dst2", "")))
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
-      } elif kind == "mul3" || kind == "arith3" || kind == "wide_mul" {
+      } elif kind == "mul3" || kind == "arith3" || kind == "wide_mul" || kind == "vector_ternary" || kind == "vector_scalar" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src2", "")))
       } else {
@@ -1799,6 +1980,12 @@ fn _row_uses(dict row) list {
       if m == "adc" || m == "sbb" || m == "rcl" || m == "rcr" || row.get("kind", "") == "cmovcc" || row.get("kind", "") == "setcc" {
          out = _append_unique(out, "last_cmp")
       }
+   }
+   def vector_effect = row.get("vector_effect", dict())
+   def mask_reg = vector_effect.get("mask_reg", "")
+   if mask_reg.len > 0 { out = _append_unique(out, mask_reg) }
+   if vector_effect.get("mask_mode", "none") == "merge" {
+      out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
    }
    out
 }
@@ -1924,6 +2111,9 @@ fn _physical_state_symbols(dict row, list symbols) list {
    mut out = []
    for sym in symbols {
       def reg = _x86_register_slice(to_str(sym))
+      if row.contains("vector_effect") && reg.len > 0 && str.startswith(reg.get("base", ""), "zmm") {
+         continue
+      }
       out = _append_unique(out, reg.len > 0 ? reg.get("base", "") : to_str(sym))
    }
    out
@@ -1969,19 +2159,25 @@ fn _physical_read_lanes(dict row) list {
    def kind = row.get("kind", "")
    mut out = []
    if op == "return" { return _physical_operand_lanes("rax") }
+   if kind == "vector_state_clear" { return out }
    if op == "assign" || op == "arith" || op == "compare" {
-      if kind == "zeroing_idiom" { return out }
-      out = _append_all_unique(out, _physical_operand_lanes(row.get("src", "")))
+      def vector_effect = row.get("vector_effect", dict())
+      if kind == "zeroing_idiom" && vector_effect.get("mask_mode", "none") != "merge" { return out }
+      if kind != "zeroing_idiom" { out = _append_all_unique(out, _physical_operand_lanes(row.get("src", ""))) }
       if op == "compare" || row.get("dst_kind", "") == "mem" ||
          kind == "cmovcc" || (op == "arith" && kind != "sign_extend_acc" &&
          kind != "sign_extend_dividend" && kind != "wide_mul" &&
-         kind != "arith3" && kind != "mul3") {
+         kind != "arith3" && kind != "mul3" && kind != "vector_ternary" &&
+         kind != "vector_scalar" && kind != "zeroing_idiom") {
          out = _append_all_unique(out, _physical_operand_lanes(row.get("dst", "")))
       }
       if kind == "wide_div" {
          out = _append_all_unique(out, _physical_operand_lanes(row.get("dst2", "")))
       }
-      out = _append_all_unique(out, _physical_operand_lanes(row.get("src2", "")))
+      if kind != "zeroing_idiom" { out = _append_all_unique(out, _physical_operand_lanes(row.get("src2", ""))) }
+      if vector_effect.get("mask_mode", "none") == "merge" {
+         out = _append_all_unique(out, _physical_vector_operand_lanes(row.get("dst", ""), int(vector_effect.get("vector_bits", 128))))
+      }
       return out
    }
    ;; Calls and other implicit operands retain conservative parent reads.
@@ -2005,7 +2201,7 @@ fn _physical_state_defs(dict row) list {
    }
    if op == "assign" || op == "arith" {
       for key in ["dst", "dst2"] {
-         def reg = _x86_register_slice(row.get(key, ""))
+         def reg = key == "dst" ? _x86_vector_dest_slice(row, row.get(key, "")) : _x86_register_slice(row.get(key, ""))
          if reg.len > 0 {
             out = _append_unique(out, reg.get("base", ""))
             out = _append_all_unique(out, _physical_lane_symbols(reg, true))
@@ -2027,11 +2223,17 @@ fn _physical_state_uses(dict row, list symbols) list {
    if op == "return" { return _append_unique(out, "rax") }
    if op != "assign" && op != "arith" { return out }
    for key in ["dst", "dst2"] {
-      def reg = _x86_register_slice(row.get(key, ""))
+      def reg = key == "dst" ? _x86_vector_dest_slice(row, row.get(key, "")) : _x86_register_slice(row.get(key, ""))
       if reg.len > 0 {
          def base = reg.get("base", "")
          if !_x86_slice_covers(reg, _x86_register_slice(base)) {
-            out = _append_unique(out, base)
+            if row.contains("vector_effect") && str.startswith(base, "zmm") {
+               for lane in _physical_lane_symbols(_x86_register_slice(base)) {
+                  if !_x86_write_intersects(reg, _ssa_symbol_slice(lane)) { out = _append_unique(out, lane) }
+               }
+            } else {
+               out = _append_unique(out, base)
+            }
          }
       }
    }
@@ -2078,7 +2280,8 @@ fn _def_use_rows(list rows0, any target=0) dict {
          def symb = to_str(ruses[ui])
          def reaching = int(last_def.get(symb, -1))
          mut rec = {"symbol": symb, "addr": row.get("addr", 0), "index": i,
-            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", "")}
+            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
+            "vector_effect": row.get("vector_effect", dict())}
          if reaching >= 0 && reaching < i {
             def from_addr = int(rows0[reaching].get("addr", 0))
             rec = rec.set("def_addr", from_addr).set("def_index", reaching)
@@ -2093,7 +2296,8 @@ fn _def_use_rows(list rows0, any target=0) dict {
       while di < rdefs.len {
          def symb = to_str(rdefs[di])
          def rec = {"symbol": symb, "addr": row.get("addr", 0), "index": i,
-            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", "")}
+            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
+            "vector_effect": row.get("vector_effect", dict())}
          defs = defs.append(rec)
          by_symbol = _du_symbol_append(by_symbol, symb, "defs", rec)
          last_def = last_def.set(symb, i)
@@ -2140,6 +2344,7 @@ fn _fact_count_by_kind(list facts) dict {
 
 fn _fact_width(str op) int {
    def s = str.lower(op)
+   if str.find(s, "zmmword ptr") >= 0 { return 64 }
    if str.find(s, "ymmword ptr") >= 0 { return 32 }
    if str.find(s, "xmmword ptr") >= 0 { return 16 }
    if str.find(s, "qword ptr") >= 0 { return 8 }
@@ -2530,18 +2735,23 @@ fn _ssa_symbol_slice(str symbol) dict {
 }
 
 fn _ssa_output_index(dict row, str symbol) int {
+   if row.get("kind", "") == "vector_state_clear" { return 0 }
    def value = _ssa_symbol_slice(symbol)
    if value.len == 0 { return -1 }
-   def low = _ssa_symbol_slice(row.get("dst", ""))
+   def low = _x86_vector_dest_slice(row, row.get("dst", ""))
    def high = _ssa_symbol_slice(row.get("dst2", ""))
-   def low_hit = low.len > 0 && _x86_slice_overlap(low, value)
-   def high_hit = high.len > 0 && _x86_slice_overlap(high, value)
+   def low_hit = low.len > 0 && _x86_write_intersects(low, value)
+   def high_hit = high.len > 0 && _x86_write_intersects(high, value)
    if low_hit && !high_hit { return 0 }
    if high_hit && !low_hit { return 1 }
    -1
 }
 
 fn _ssa_output_role(dict row, int output_index) str {
+   if row.get("kind", "") == "vector_state_clear" { return "architectural_vector_clear" }
+   if row.get("kind", "") == "vector_ternary" { return "vector_result" }
+   if row.get("kind", "") == "vector_scalar" { return "vector_scalar_result" }
+   if row.get("kind", "") == "vector_move" { return "vector_move_result" }
    if output_index == 0 {
       if row.get("kind", "") == "wide_div" { return "quotient" }
       if row.get("kind", "") == "wide_mul" { return "product_low" }
@@ -2731,7 +2941,8 @@ fn _ssa_from_facts(dict bundle) dict {
                def rec = {"id": id, "symbol": symb, "row": i, "addr": int(row.get("addr", 0)),
                   "block": block, "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
                   "kind": "row_use", "effect": row.get("effect", ""),
-                  "may_trap": row.get("may_trap", false), "trap": row.get("trap", "")}
+                  "may_trap": row.get("may_trap", false), "trap": row.get("trap", ""),
+                  "vector_effect": row.get("vector_effect", dict())}
                uses = uses.append(rec)
                row_uses = _append_unique(row_uses, id)
                by_value = by_value.set(id, _ssa_value_bucket_add(by_value.get(id, dict()), id, "uses", rec))
@@ -2750,7 +2961,8 @@ fn _ssa_from_facts(dict bundle) dict {
                   "operand": row.get("operands", ""), "kind": "row_def",
                   "output_index": output_index, "output_role": _ssa_output_role(row, output_index),
                   "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
-                  "trap": row.get("trap", ""), "flags": row.get("flags", "")}
+                  "trap": row.get("trap", ""), "flags": row.get("flags", ""),
+                  "vector_effect": row.get("vector_effect", dict())}
                defs = defs.append(rec)
                row_defs = row_defs.append(id)
                versions = versions.set(symb, next_version)
@@ -2763,7 +2975,7 @@ fn _ssa_from_facts(dict bundle) dict {
                         "addr": int(row.get("addr", 0)), "block": block, "kind": "row_dependency",
                         "output_index": output_index, "output_role": _ssa_output_role(row, output_index),
                         "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
-                        "trap": row.get("trap", "")})
+                        "trap": row.get("trap", ""), "vector_effect": row.get("vector_effect", dict())})
                   ri += 1
                }
                di += 1
@@ -2771,7 +2983,8 @@ fn _ssa_from_facts(dict bundle) dict {
             row_values = row_values.append({"row": i, "addr": int(row.get("addr", 0)),
                   "block": block, "uses": row_uses, "defs": row_defs,
                   "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
-                  "trap": row.get("trap", ""), "flags": row.get("flags", "")})
+                  "trap": row.get("trap", ""), "flags": row.get("flags", ""),
+                  "vector_effect": row.get("vector_effect", dict())})
          }
          bri += 1
       }
@@ -3186,7 +3399,7 @@ fn _row_by_index(list rows, int idx) dict {
 }
 
 fn _row_pure_rewrite_candidate(dict row) bool {
-   if row.get("may_trap", false) { return false }
+   if row.get("may_trap", false) || row.get("observable_effect", false) { return false }
    def op = row.get("op", "")
    if !(op == "assign" || op == "arith" || op == "compare") { return false }
    if row.get("dst_kind", "") == "mem" { return false }
@@ -3502,7 +3715,8 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
       rows = rows.append(row)
       facts = _fact_add(facts, "row", {"row": i, "addr": int(row.get("addr", 0)),
             "mnemonic": row.get("mnemonic", ""), "op": row.get("op", ""),
-            "operands": row.get("operands", ""), "effect": row.get("effect", "")})
+            "operands": row.get("operands", ""), "effect": row.get("effect", ""),
+            "vector_effect": row.get("vector_effect", dict())})
       def op = row.get("op", "")
       if op == "call" {
          facts = _fact_add(facts, "call", {"row": i, "addr": int(row.get("addr", 0)),
@@ -3525,7 +3739,8 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
    while i < defs.len {
       def d = defs[i]
       facts = _fact_add(facts, "defines", {"row": int(d.get("index", -1)), "addr": int(d.get("addr", 0)),
-            "symbol": d.get("symbol", ""), "mnemonic": d.get("mnemonic", "")})
+            "symbol": d.get("symbol", ""), "mnemonic": d.get("mnemonic", ""),
+            "vector_effect": d.get("vector_effect", dict())})
       i += 1
    }
    def uses = du.get("uses", [])
@@ -3534,7 +3749,8 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
       def u = uses[i]
       facts = _fact_add(facts, "uses", {"row": int(u.get("index", -1)), "addr": int(u.get("addr", 0)),
             "symbol": u.get("symbol", ""), "def_addr": int(u.get("def_addr", 0)),
-            "def_row": int(u.get("def_index", -1)), "mnemonic": u.get("mnemonic", "")})
+            "def_row": int(u.get("def_index", -1)), "mnemonic": u.get("mnemonic", ""),
+            "vector_effect": u.get("vector_effect", dict())})
       i += 1
    }
    def edges = du.get("edges", [])
@@ -9882,7 +10098,7 @@ fn _clean_skip_map(list rows, dict facts0) dict {
    ;; rewrite candidates or renderer-specific setup recognition.
    i = 0
    while i < rows.len {
-      if rows[i].get("may_trap", false) { out = out.set(to_str(i), false) }
+      if rows[i].get("may_trap", false) || rows[i].get("observable_effect", false) { out = out.set(to_str(i), false) }
       i += 1
    }
    out
@@ -26890,7 +27106,10 @@ fn _decompile_fast_text(dict bin, any target, list raw, list lifted, dict labels
          if _x86_vector_logic(mnemonic) {
             def dst = _ny_operand(row.get("dst", ""))
             def src = _ny_operand(row.get("src", ""))
-            effect = dst + " = " + _vector_logic_expr(row, dst, src)
+            def ternary = row.get("args", []).len > 2
+            def lhs = ternary ? src : dst
+            def rhs = ternary ? _ny_operand(row.get("src2", "")) : src
+            effect = str(dst + " = " + _vector_write_expr(row, _vector_logic_expr(row, lhs, rhs)))
          } elif mnemonic == "leave" {
             effect = "leave_frame()"
          } elif kind == "cmovcc" {
