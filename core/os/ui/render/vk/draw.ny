@@ -9,6 +9,7 @@ use core
 use core.mem
 use core.math
 use core.math.simmd as simmd
+use core.os.ui.window.consts (WINDOW_TRANSPARENT)
 use core.os.ui.render.vk.state as vk_state
 use core.os.ui.render.vk.vulkan (
    cmd_bind_descriptor_sets, cmd_push_constants, cmd_bind_vertex_buffers, cmd_bind_index_buffer,
@@ -17,7 +18,7 @@ use core.os.ui.render.vk.vulkan (
 
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render.vk.utils
-use core.os.ui.render.vk.pipeline (blend_op_pipeline, _ensure_circle_pipeline,
+use core.os.ui.render.vk.pipeline (blend_op_pipeline, _ensure_lcd_pipelines, _ensure_circle_pipeline,
    _ensure_ring_pipeline,
    _ensure_rounded_rect_pipeline,
    _ensure_line_pipeline,
@@ -655,6 +656,33 @@ fn draw_glyph(f64 x,
    _vertex_offset += _VKR_VERT_STRIDE * 6
    _prim_rect_quads += 1
    0
+}
+
+fn draw_lcd_glyph(f64 x, f64 y, f64 w, f64 h, list uv, int tex_id, int color) bool {
+   "Composites one horizontal RGB glyph mask onto the current UI target."
+   if !vk_state.frame_open() || tex_id < 0 || uv.len != 4 { return false }
+   if is_str(_cfg_frag_spv) && _cfg_frag_spv.len > 0 { return false }
+   def subpixel = (_current_window_flags & WINDOW_TRANSPARENT) == 0 && _ensure_lcd_pipelines()
+   if !_check_flush(_VKR_VERT_STRIDE * (subpixel ? 12 : 6)) { return false }
+   _begin_ui_triangle_stream(tex_id)
+   _ensure_ui_vertex_material_mode_fast(76)
+   def u0, v0 = float(uv[0]), float(uv[1])
+   def u1, v1 = float(uv[2]), float(uv[3])
+   ;; Keep each glyph's two draws adjacent so overlapping glyphs compose in
+   ;; submission order. Neither pass requires copying the framebuffer.
+   if subpixel {
+      _activate_pipeline_target(_lcd_attenuate_pipeline)
+      _push_rect_tex_direct(_local_vertex_map + _vertex_offset, x, y, w, h, u0, v0, u1, v1, color, _current_tex_index | 0x40000000)
+      _vertex_offset += _VKR_VERT_STRIDE * 6
+      _activate_pipeline_target(_lcd_ink_pipeline)
+   }
+   def index = subpixel ? _current_tex_index | 0x20000000 : _current_tex_index
+   _push_rect_tex_direct(_local_vertex_map + _vertex_offset, x, y, w, h, u0, v0, u1, v1, color, index)
+   _vertex_offset += _VKR_VERT_STRIDE * 6
+   _use_default_triangle_pipeline()
+   _ensure_ui_vertex_material_mode_fast(44)
+   _prim_rect_quads += subpixel ? 2 : 1
+   true
 }
 
 fn draw_rect_tex_uv(f64 x,

@@ -4,7 +4,7 @@
 ;; - core.os.ui.window.platform
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, utf16_cursor_utf8_bytes, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, touch_count, touch_pos, touch_active, touch_id, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter)
+module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, start_file_drag, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, poll_all_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter, utf16_cursor_utf8_bytes, touch_count, touch_pos, touch_active, touch_id, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions)
 use core
 use core.mem (cstr)
 use core.str as str
@@ -15,6 +15,7 @@ use core.os.ui.window.platform.win32.window_move (start_native_window_move)
 use core.os.ui.window.platform.win32.ole_file_drag (start_file_drag as start_native_file_drag)
 use core.os.ui.window.platform.win32.uia_provider (attach as _uia_attach, detach as _uia_detach, clear as _uia_clear, notify as _uia_notify, add_node as _uia_add_node, pop_action as _uia_pop_action)
 use core.common as common
+use core.os.ffi as ffi
 use core.math (abs)
 use core.os.ui.render.vk.vulkan (vk_create_win32_surface_khr)
 
@@ -277,6 +278,7 @@ layout POINT {
 
 mut _registered_classes = dict(4)
 mut _windows = dict(8)
+mut _pending_events_by_window = dict(8)
 mut _uia_attached = dict(8)
 mut _uia_tree_cache = dict(8)
 mut _timer_frequency = 0
@@ -2043,6 +2045,32 @@ fn _emit_ime_result_events(list events, any win) list {
    [win, out]
 }
 
+fn _utf16_prefix_utf8_len(ptr text, int total_units, int target_units) int {
+   "Maps a UTF-16 cursor offset to a UTF-8 byte offset without splitting surrogate pairs."
+   mut i = 0
+   mut bytes = 0
+   while i < total_units {
+      def unit = int(__load16_idx(text, i * 2))
+      if i >= target_units { break }
+      if unit >= 0xd800 && unit <= 0xdbff && i + 1 < total_units {
+         def low = int(__load16_idx(text, (i + 1) * 2))
+         if low >= 0xdc00 && low <= 0xdfff {
+            ;; An IME cursor should be on a scalar boundary. If it points
+            ;; between the surrogate halves, keep it before the codepoint.
+            if i + 1 >= target_units { break }
+            bytes += 4
+            i += 2
+            continue
+         }
+      }
+      if unit < 0x80 { bytes += 1 }
+      elif unit < 0x800 { bytes += 2 }
+      else { bytes += 3 }
+      i += 1
+   }
+   bytes
+}
+
 fn utf16_cursor_utf8_bytes(any wide, int units, int cursor) int {
    "Converts a UTF-16 code-unit cursor position into a UTF-8 byte offset."
    if !wide || units <= 0 { return 0 }
@@ -2079,24 +2107,27 @@ fn _emit_ime_preedit_events(list events, any win) list {
    if !himc { return [win, events] }
    mut out = events
    def bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, 0, 0)
+   mut text = ""
+   mut cursor = 0
    if bytes >= 0 {
       def buffer = zalloc(bytes + 2)
       if buffer {
          def got = ImmGetCompositionStringW(himc, GCS_COMPSTR, buffer, bytes)
          if got >= 0 {
             def units = got / 2
-            def text = utf8_from_utf16(buffer)
-            def cursor = int(ImmGetCompositionStringW(himc, GCS_CURSORPOS, 0, 0))
-            cursor = max(0, min(cursor, units))
-            def utf8_cursor = utf16_cursor_utf8_bytes(buffer, units, cursor)
-            mut data = dict(4)
-            data = data.set("text", text)
-            data = data.set("cursor", utf8_cursor)
-            out = _push_event(out, ui_consts.EVENT_TEXT_PREEDIT, win, data)
-         }
+            text = utf8_from_utf16(buffer)
+            def position = int(ImmGetCompositionStringW(himc, GCS_CURSORPOS, 0, 0))
+            if position < 0 { cursor = -1 }
+            elif position > units { cursor = text.len }
+            else { cursor = _utf16_prefix_utf8_len(buffer, units, position) }
+         } else { cursor = -1 }
          free(buffer)
-      }
+      } else { cursor = -1 }
    }
+   mut data = dict(4)
+   data = data.set("text", text)
+   data = data.set("cursor", cursor)
+   out = _push_event(out, ui_consts.EVENT_TEXT_PREEDIT, win, data)
    ImmReleaseContext(hwnd, himc)
    [win, out]
 }
@@ -2121,6 +2152,10 @@ fn _translate_message_general(any win, list events, int typ, any wparam, any lpa
             _push_event(events, ui_consts.EVENT_TEXT_PREEDIT, win, data)
          }
          win = win.set("ime_composing", false)
+         mut preedit = dict(4)
+         preedit = preedit.set("text", "")
+         preedit = preedit.set("cursor", -1)
+         _push_event(events, ui_consts.EVENT_TEXT_PREEDIT, win, preedit)
       }
       WM_IME_COMPOSITION -> {
          if band(int(lparam), GCS_COMPSTR) != 0 {
@@ -2836,7 +2871,10 @@ fn destroy_basic_window(any win) bool {
    _uia_attached = _uia_attached.delete(hwnd)
    _uia_tree_cache = _uia_tree_cache.delete(hwnd)
    DragAcceptFiles(hwnd, 0)
-   DestroyWindow(hwnd) != 0
+   def ok = DestroyWindow(hwnd) != 0
+   _windows = _windows.delete(hwnd)
+   _pending_events_by_window = _pending_events_by_window.delete(hwnd)
+   ok
 }
 
 fn show_window(any win, int cmd=8) bool {
@@ -3701,18 +3739,107 @@ fn pump_window_messages(any hwnd=0, int max_messages=512) list {
 }
 
 fn poll_window_events(any win, int max_messages=512) list {
-   "Polls and translates Win32 messages for a backend window."
+   "Drains the shared Win32 queue once and returns messages owned by this window."
    if !available() || !win || !is_dict(win) { return [win, []] }
+   def handle = int(win.get("handle", 0))
+   if !handle { return [win, []] }
+   _windows[handle] = win
+   def result = poll_all_window_events(dict_values(_windows), max_messages)
+   def updated_windows = result.get(0, dict(8))
+   def events_by_handle = result.get(1, dict(8))
+   _windows = updated_windows
+   def handles = dict_keys(events_by_handle)
+   for owner_handle in handles {
+      def queued = _pending_events_by_window.get(owner_handle, [])
+      _pending_events_by_window[owner_handle] = queued.extend(events_by_handle.get(owner_handle, []))
+   }
+   mut events = _pending_events_by_window.get(handle, [])
+   _pending_events_by_window = _pending_events_by_window.delete(handle)
+   [_windows.get(handle, win), events]
+}
+
+fn poll_all_window_events(list windows, int max_messages=512) list {
+   "Drains the Win32 thread queue once and routes each message to its owning native window."
+   mut updated_windows = dict(8)
+   mut events_by_handle = dict(8)
+   for win in windows {
+      if !is_dict(win) { continue }
+      def handle = int(win.get("handle", 0))
+      if handle { updated_windows[handle] = win }
+   }
+   if updated_windows.len <= 0 { return [updated_windows, events_by_handle] }
    wait_messages(0)
    def messages = pump_window_messages(0, max_messages)
-   def res = translate_messages(win, messages)
-   win = res.get(0, win)
-   mut events = res.get(1, [])
-   def synced = _sync_special_key_releases(win, events)
-   win, events = synced.get(0, win), synced.get(1, events)
-   win = _recenter_disabled_cursor(win)
-   win = _apply_cursor_handle(win)
-   [win, events]
+   for msg in messages {
+      if !is_dict(msg) { continue }
+      def msg_handle = int(msg.get("hwnd", 0))
+      mut owner_handle = msg_handle
+      mut win = updated_windows.get(owner_handle, 0)
+      if !is_dict(win) {
+         if msg_handle != 0 { continue }
+         def handles = dict_keys(updated_windows)
+         if handles.len <= 0 { continue }
+         owner_handle = int(handles.get(0, 0))
+         win = updated_windows.get(owner_handle, 0)
+      }
+      if !is_dict(win) { continue }
+      def translated = translate_message(win, msg)
+      win = translated.get(0, win)
+      def evs = translated.get(1, [])
+      updated_windows[owner_handle] = win
+      if is_list(evs) && evs.len > 0 {
+         events_by_handle[owner_handle] = events_by_handle.get(owner_handle, []).extend(evs)
+      }
+   }
+   def handles = dict_keys(updated_windows)
+   for handle in handles {
+      mut win = updated_windows.get(handle, 0)
+      mut evs = events_by_handle.get(handle, [])
+      def synced = _sync_special_key_releases(win, evs)
+      win, evs = synced.get(0, win), synced.get(1, evs)
+      ;; MoveWindow/ShowWindow can deliver WM_SIZE synchronously to the native
+      ;; window procedure, before the thread queue is polled. Reconcile live
+      ;; client and state values here so those transitions still reach callers.
+      def live_size = get_size(win)
+      def live_w, live_h = int(live_size.get(0, 0)), int(live_size.get(1, 0))
+      if live_w > 0 && live_h > 0 &&
+      (live_w != int(win.get("w", 0)) || live_h != int(win.get("h", 0))) {
+         win = win.set("w", live_w)
+         win = win.set("h", live_h)
+         mut data = dict(4)
+         data = data.set("w", live_w)
+         data = data.set("h", live_h)
+         evs = _push_event(evs, ui_consts.EVENT_WINDOW_RESIZED, win, data)
+      }
+      def maximized = is_window_maximized(win)
+      def was_maximized = !!win.get("maximized", false)
+      if maximized && !was_maximized {
+         evs = _push_event(evs, ui_consts.EVENT_WINDOW_MAXIMIZED, win, 0)
+      } elif !maximized && was_maximized {
+         evs = _push_event(evs, ui_consts.EVENT_WINDOW_RESTORED, win, 0)
+      }
+      win = win.set("maximized", maximized)
+      def iconified = is_window_iconified(win)
+      def was_iconified = !!win.get("iconified", false)
+      if iconified && !was_iconified {
+         evs = _push_event(evs, ui_consts.EVENT_WINDOW_MINIMIZED, win, 0)
+      } elif !iconified && was_iconified {
+         evs = _push_event(evs, ui_consts.EVENT_WINDOW_RESTORED, win, 0)
+      }
+      win = win.set("iconified", iconified)
+      win = _recenter_disabled_cursor(win)
+      win = _apply_cursor_handle(win)
+      updated_windows[handle] = win
+      events_by_handle[handle] = evs
+   }
+   def pending_handles = dict_keys(_pending_events_by_window)
+   for handle in pending_handles {
+      def queued = _pending_events_by_window.get(handle, [])
+      def fresh = events_by_handle.get(handle, [])
+      events_by_handle[handle] = queued.extend(fresh)
+   }
+   _pending_events_by_window = dict(8)
+   [updated_windows, events_by_handle]
 }
 
 fn primary_screen_size() list {
@@ -4175,6 +4302,19 @@ fn get_win32_adapter(any mon) any {
    def style = get_window_style(ui_consts.WINDOW_NORMAL, false)
    assert((style & 0x00080000) != 0, "win32 normal style")
    assert(get_window_ex_style(ui_consts.WINDOW_FLOATING, false) != 0, "win32 floating ex style")
+   def ime_text = zalloc(8)
+   if ime_text {
+      store16(ime_text, 0x0061, 0)
+      store16(ime_text, 0x00e9, 2)
+      store16(ime_text, 0xd83d, 4)
+      store16(ime_text, 0xde00, 6)
+      assert(_utf16_prefix_utf8_len(ime_text, 4, 0) == 0, "IME cursor before UTF-16 text")
+      assert(_utf16_prefix_utf8_len(ime_text, 4, 1) == 1, "IME cursor after ASCII")
+      assert(_utf16_prefix_utf8_len(ime_text, 4, 2) == 3, "IME cursor after multibyte BMP scalar")
+      assert(_utf16_prefix_utf8_len(ime_text, 4, 3) == 3, "IME cursor does not split surrogate pair")
+      assert(_utf16_prefix_utf8_len(ime_text, 4, 4) == 7, "IME cursor after supplementary scalar")
+      free(ime_text)
+   }
    if !available() {
       assert(!init_dpi_awareness() && !init_timer(), "win32 init fallback")
       assert(get_timer_value() == 0 && get_timer_frequency() == 0 && module_handle() == 0, "win32 timer fallback")

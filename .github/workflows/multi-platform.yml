@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Run: checks only, tests, benchmarks, or tests + benchmarks"
+        description: "Run: checks only, tests, benchmarks, tests + benchmarks, or focused native UI fixtures"
         type: choice
         default: checks
-        options: [checks, tests, benchmarks, full]
+        options: [checks, tests, benchmarks, full, ui]
       platform:
         description: "Platform: each selected host builds natively"
         type: choice
@@ -58,7 +58,7 @@ jobs:
     runs-on: >-
       ${{ matrix.platform == 'ubuntu' && 'ubuntu-latest' ||
           matrix.platform == 'windows' && 'windows-latest' ||
-          (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full') &&
+          (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full' || inputs.mode == 'ui') &&
           'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'checks' && 180 || 30 }}
     strategy:
@@ -77,6 +77,9 @@ jobs:
       CI_SAMPLES: ${{ inputs.samples || '3' }}
       CI_OPT: ${{ inputs.optimization || 'O3' }}
       NYTRIX_TEST_DIAG_DIR: build/ci/diagnostics
+      NY_TEST_ELM_PLATFORM: ${{ inputs.mode == 'ui' && (matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'cocoa' || 'x11') || '' }}
+      NYTRIX_TEST_ALLOW_DISPLAY: ${{ inputs.mode == 'ui' && '1' || '0' }}
+      NYTRIX_HEADLESS: ${{ inputs.mode == 'ui' && '0' || '' }}
     steps:
       # Toolchain: no emulators or cross-compiler packages.
       - name: Check out source and version history
@@ -108,6 +111,9 @@ jobs:
           echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
           echo "NYTRIX_LLVM_INCLUDE=$llvm_prefix/include" >> "$GITHUB_ENV"
+      - name: Install Ubuntu UI display dependencies
+        if: matrix.platform == 'ubuntu' && inputs.mode == 'ui'
+        run: sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev xvfb
 
       # Default gate: build, hygiene, formatting, parser checks, audit, and the
       # full cold fixture suite with stdlib, replay and benchmarks. CI must not
@@ -115,6 +121,7 @@ jobs:
       # single fixture.
       - name: Build native compiler and run the full check gate
         id: checks
+        if: env.CI_MODE != 'ui'
         env:
           # Each fixture child runs under this address-space cap so one runaway
           # compile cannot exhaust a 16 GiB runner.
@@ -152,10 +159,27 @@ jobs:
         run: C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
       - name: Run fixtures and optional failure replay
         id: tests
-        if: env.CI_MODE == 'tests' || env.CI_MODE == 'full'
+        if: env.CI_MODE == 'tests' || env.CI_MODE == 'full' || env.CI_MODE == 'ui'
         env:
           NYTRIX_TEST_USE_STD_BC: ${{ inputs.pattern != '' && '0' || 'auto' }}
         run: |
+          if [[ "$CI_MODE" == ui ]]; then
+            mkdir -p build/ci
+            pattern="${CI_PATTERN:-elm-native-windows.nshape}"
+            fixture="etc/labs/tests/code/probes/ui/${pattern##*/}"
+            args=(--no-stdlib --cold --pattern "${pattern##*/}" "$fixture")
+            if [[ "$CI_REPLAY" == true ]]; then args+=(--with-replay); else args+=(--no-debug-failures); fi
+            if [[ "${{ matrix.platform }}" == ubuntu ]]; then
+              set +e
+              xvfb-run -a ./make -j 1 test "${args[@]}" 2>&1 | tee build/ci/tests.log
+              rc=${PIPESTATUS[0]}
+              exit "$rc"
+            fi
+            set +e
+            ./make -j 1 test "${args[@]}" 2>&1 | tee build/ci/tests.log
+            rc=${PIPESTATUS[0]}
+            exit "$rc"
+          fi
           args=(--with-stdlib)
           if [[ "$CI_COLD" == true ]]; then args+=(--cold); else args+=(--no-cold); fi
           if [[ "$CI_REPLAY" == true ]]; then args+=(--with-replay); else args+=(--no-debug-failures); fi

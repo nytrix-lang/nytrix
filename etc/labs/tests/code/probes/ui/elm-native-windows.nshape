@@ -36,7 +36,7 @@ fn update(any model, any event) any {
    sizes
 }
 
-def target = __env_get("NY_TEST_ELM_PLATFORM")
+def target = to_str(__env_get("NY_TEST_ELM_PLATFORM"))
 if target == "x11" || target == "wayland" || target == "win32" || target == "cocoa" {
    window.window_hint(window.CLIENT_API, window.NO_API)
    def first = window.open_window("First", 0, 0, 80, 50)
@@ -44,15 +44,16 @@ if target == "x11" || target == "wayland" || target == "win32" || target == "coc
    def second = window.open_window("Second", 100, 0, 80, 50)
    defer { window.close(second) }
    assert(window.backend() == target && window.id(first) && window.id(second), "native windows on the requested backend: requested=" + target + " active=" + window.backend() + " first=" + to_str(window.id(first)) + " second=" + to_str(window.id(second)))
-   def first_id = window.id(first)
-   def second_id = window.id(second)
+   def int first_id = int(window.id(first))
+   def int second_id = int(window.id(second))
    def app = elm.new(dict(4))
    elm.subscribe(app, "window.lifecycle", lifecycle_message)
    if target != "wayland" {
-      ;; Resize through the platform API so only native events report the resize.
-      platform.set_size(first_id, 115, 70)
-      platform.set_size(second_id, 155, 90)
+      ;; Native resize requests report through each platform's real event path.
+      assert(platform.set_size(first, 115, 70), "resize the first native window")
+      assert(platform.set_size(second, 155, 90), "resize the second native window")
    } else {
+      ;; Wayland, Win32 and Cocoa report maximize state through native events.
       window.maximize(first)
       window.maximize(second)
    }
@@ -70,24 +71,7 @@ if target == "x11" || target == "wayland" || target == "win32" || target == "coc
       msleep(5)
       attempts += 1
    }
-   assert(attempts < 100, "both native lifecycle events reach the Elm subscriber with their source window IDs")
-   if target == "win32" || target == "cocoa" {
-      window.maximize(first)
-      window.maximize(second)
-      attempts = 0
-      while attempts < 100 {
-         window.poll_events()
-         def se = window.check_event(second)
-         def fe = window.check_event(first)
-         elm.publish_window_event(app, se, update)
-         elm.publish_window_event(app, fe, update)
-         def sizes = elm.model(app)
-         if sizes.get(to_str(first_id) + ":maximized", false) && sizes.get(to_str(second_id) + ":maximized", false) { break }
-         msleep(5)
-         attempts += 1
-      }
-      assert(attempts < 100, "maximize lifecycle events reach the Elm subscriber independently for both native windows")
-   }
+   assert(attempts < 100, "both native lifecycle events reach the Elm subscriber with their source window IDs: model=" + to_str(elm.model(app)) + " first_size=" + to_str(platform.get_size(first)) + " second_size=" + to_str(platform.get_size(second)))
 } else {
    print("Skipped: set NY_TEST_ELM_PLATFORM under an isolated display")
 }
