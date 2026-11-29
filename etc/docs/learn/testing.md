@@ -62,6 +62,25 @@ A fixture pass proves only its declared source, flags, executor, and assertions.
 See [Implementation status](status.md) for current coverage limits and
 [Contributing](../CONTRIBUTE.md) for compiler change workflow.
 
+## Run one fixture directly
+
+The built test runner accepts a file or directory path:
+
+```bash
+build/release/ny-test etc/labs/tests/path/to/case.nshape
+```
+
+For bench fixtures, `./make bench NAME` runs the repository benchmark path.
+Compiler-phase timing is separate: `build/release/ny -time --run=none
+FILE.ny` compiles without executing the program. Keep the compiler binary and
+core inputs fixed while a suite is running; the standard check snapshots
+binaries at startup. If testing a relocated full compiler, supply `--bin PATH`
+and set `NYTRIX_TEST_NY_FULL_BIN=PATH`, then confirm the runner's `[bin]`
+record.
+
+A timeout is not a successful result. Check a fixture's declared timeout and
+its replay log, especially for UI or compositor tests where setup time varies.
+
 Next:
 
 - [Tooling](tooling.md) — compiler and formatter commands.

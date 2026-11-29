@@ -257,6 +257,41 @@ separate parse/type errors from runtime, linker, and host-capability failures.
 Use `ny --help` for diagnostics and NYIR options; use
 [Troubleshooting](troubleshooting.md) to identify the next owner to inspect.
 
+## Compiler analysis tools
+
+For source-level Nytrix symbols, use `ny-lsp` for definitions, references,
+rename, and diagnostics. In `.nshape`, those diagnostics apply to embedded
+`source ny` blocks; the fixture runner remains responsible for fixture
+metadata and execution mode. Use `ny doc` for exported API documentation and
+read the owning module when a public contract is unclear.
+
+For C-level memory or threading faults, Valgrind can help:
+
+```bash
+valgrind --tool=memcheck --leak-check=full --track-origins=yes \
+  --error-exitcode=99 build/release/ny-test PATH
+valgrind --tool=massif --stacks=yes build/release/ny-test PATH
+valgrind --tool=helgrind --error-exitcode=99 build/release/ny-test PATH
+```
+
+Memcheck finds invalid accesses and uninitialized values, Massif tracks heap
+use, and Helgrind checks threading behavior. These tools change execution cost
+substantially; use them to diagnose correctness, not to compare frame or
+startup timings. Check whether `valgrind` is installed before planning a run.
+
+For compiler internals, incremental analysis currently refreshes a dependency
+inventory; it does not restore saved type schemes or checked AST facts. HM
+inference also shares mutable pass state, arenas, diagnostics, and AST writes,
+so do not parallelize it without independent ownership and deterministic
+merging. Preserve diagnostics in unused functions unless the language contract
+explicitly changes. `ny_dbg_is_enabled` checks a bitmask rather than parsing
+environment variables, and each HM pass captures its constraint-trace policy;
+check both quiet mode and the expected `HM_CONSTRAINT`/`HM_SUBST` output after
+changing that path. Existing caches preserve exact hygienic syntax contexts,
+and lowering already indexes refinement roots and immediate module imports;
+inspect those indexes before adding another cache. See
+[Compiler debugging](debugging.md) for trace and pass investigation.
+
 Next:
 
 - [Build](build.md) — build and install the checkout.

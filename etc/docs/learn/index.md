@@ -43,8 +43,8 @@ Next:
 
 ## Workflows
 
-- [Build](build.md), [testing](testing.md), [tooling](tooling.md), and
-  [troubleshooting](troubleshooting.md).
+- [Build](build.md), [testing](testing.md), [tooling](tooling.md),
+  [porting reference code](porting.md), and [troubleshooting](troubleshooting.md).
 - [REPL](repl.md) for interactive use; [packages](packages.md) for dependency
   workflows.
 - [Browser and WebAssembly](browser.md) for the browser target and its host
