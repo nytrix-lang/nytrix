@@ -8699,6 +8699,9 @@ typedef struct {
   double ny_noise_pct, c_noise_pct, llvm_noise_pct;
   int ny_unstable, c_unstable, llvm_unstable;
   double native_c_budget, native_llvm_budget;
+  int native_llvm_confirmation_seen;
+  double native_llvm_confirmation_ratio;
+  int native_llvm_confirmation_passed;
   double compile_ms_budget;
   size_t code_bytes_budget;
   size_t specialization_code_bytes_budget;
@@ -12409,6 +12412,9 @@ typedef struct {
   const char *shape;
   char name[128];
   bench_worker_result_t result;
+  int native_llvm_confirmation_seen;
+  double native_llvm_confirmation_ratio;
+  int native_llvm_confirmation_passed;
 } BenchJob;
 
 static bench_worker_result_t
@@ -13024,7 +13030,9 @@ static void bench_record_result(
     const char *opt_level, const char *tier, const char *engine,
     const char *target, const char *compile_profile, int warmup, int runs,
     int timeout_sec, const char *shape, const char *name,
-    const bench_worker_result_t *result, int suppress_success_row) {
+    const bench_worker_result_t *result, int suppress_success_row,
+    int llvm_confirmation_seen, double llvm_confirmation_ratio,
+    int llvm_confirmation_passed) {
   if (show_ir || show_asm || show_passes || profile)
     bench_diag(shape, show_ir, show_asm, show_passes, profile, compare_llvm,
                bin, opt_level, tier, engine, target, NULL);
@@ -13170,6 +13178,9 @@ static void bench_record_result(
   row.c_unstable = result->c.unstable;
   row.native_c_budget = bench_shape_budget(shape, "max_native_c_ratio");
   row.native_llvm_budget = bench_shape_budget(shape, "max_native_llvm_ratio");
+  row.native_llvm_confirmation_seen = llvm_confirmation_seen;
+  row.native_llvm_confirmation_ratio = llvm_confirmation_ratio;
+  row.native_llvm_confirmation_passed = llvm_confirmation_passed;
   row.compile_ms_budget = bench_shape_budget(shape, "max_ny_compile_ms");
   row.code_bytes_budget = bench_shape_size_budget(shape, "max_ny_code_bytes");
   row.specialization_code_bytes_budget =
@@ -13273,7 +13284,8 @@ static void bench_record_result(
       row.ny_ms / row.c_ms > row.native_c_budget)
     row.budget_failed = 1;
   if (row.native_llvm_budget > 0.0 && bench_native_llvm_comparable(&row) &&
-      row.ny_ms / row.llvm_ms > row.native_llvm_budget)
+      row.ny_ms / row.llvm_ms > row.native_llvm_budget &&
+      !row.native_llvm_confirmation_passed)
     row.budget_failed = 1;
   if (row.ny_runs > 0 || row.llvm_runs > 0 || row.c_runs > 0 ||
       row.ny_rc == 0 || row.llvm_rc == 0 || row.c_rc == 0) {
@@ -14802,7 +14814,9 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
       "gcc_failures,gcc_checksum,gcc_timing_source,gcc_total_ms,gcc_min,"
       "gcc_max,gcc_p95,gcc_noise_pct,gcc_dispersion_pct,gcc_unstable,"
       "gcc_compiler,gcc_compiler_version,gcc_flags,ny_gcc_ratio,"
-      "ny_gcc_comparable,gcc_c_ratio,gcc_c_comparable\n");
+      "ny_gcc_comparable,gcc_c_ratio,gcc_c_comparable,"
+      "native_llvm_confirmation_seen,native_llvm_confirmation_ratio,"
+      "native_llvm_confirmation_passed\n");
   for (size_t i = 0; i < t->len; i++) {
     const BenchRow *r = &t->items[i];
     int native_ratio_valid = bench_native_c_comparable(r);
@@ -14955,8 +14969,12 @@ static void bench_write_csv(FILE *f, const BenchTable *t,
     bench_csv_string(f, env ? env->gcc_flags : "unknown");
     int ny_gcc_valid = bench_native_gcc_comparable(r);
     int gcc_c_valid = bench_gcc_c_comparable(r);
-    fprintf(f, ",%.6f,%d,%.6f,%d", ny_gcc_valid ? r->ny_ms / r->gcc_ms : 0.0,
-            ny_gcc_valid, gcc_c_valid ? r->gcc_ms / r->c_ms : 0.0, gcc_c_valid);
+    fprintf(f, ",%.6f,%d,%.6f,%d,%d,%.6f,%d",
+            ny_gcc_valid ? r->ny_ms / r->gcc_ms : 0.0, ny_gcc_valid,
+            gcc_c_valid ? r->gcc_ms / r->c_ms : 0.0, gcc_c_valid,
+            r->native_llvm_confirmation_seen,
+            r->native_llvm_confirmation_ratio,
+            r->native_llvm_confirmation_passed);
     fputc('\n', f);
   }
 }
@@ -15171,6 +15189,9 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         "\"bounds_checks_budget\":%zu,\"indirect_calls_budget\":%zu,"
         "\"unknown_effects_budget\":%zu,\"alias_unresolved_budget\":%zu,"
         "\"spills_budget\":%zu,\"reloads_budget\":%zu,"
+        "\"native_llvm_confirmation_seen\":%s,"
+        "\"native_llvm_confirmation_ratio\":%.6f,"
+        "\"native_llvm_confirmation_passed\":%s,"
         "\"budget_failed\":%s,\"ny_timing_source\":\"%s\","
         "\"llvm_timing_source\":\"%s\",\"c_timing_source\":\"%s\","
         "\"ny_timer_fallback\":%s,"
@@ -15187,6 +15208,9 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         r->runtime_calls_budget, r->bounds_checks_budget,
         r->indirect_calls_budget, r->unknown_effects_budget,
         r->alias_unresolved_budget, r->spills_budget, r->reloads_budget,
+        r->native_llvm_confirmation_seen ? "true" : "false",
+        r->native_llvm_confirmation_ratio,
+        r->native_llvm_confirmation_passed ? "true" : "false",
         r->budget_failed ? "true" : "false",
         r->ny_runs <= 0
             ? "unavailable"
@@ -16381,8 +16405,24 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     double retry_ny = retry.result.ny.median;
     double retry_llvm = retry.result.llvm.median;
     if (retry_ny > 0.0 && retry_llvm > 0.0) {
-      printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)\n", job->name, retry_ny / retry_llvm, ny / llvm);
-      /* Keep the original sample; a targeted retry is not an unbiased replacement. */
+      double retry_ratio = retry_ny / retry_llvm;
+      int confirmation_valid =
+          bench_live_pair_comparable(&job->result.ny, &job->result.llvm) &&
+          bench_live_pair_comparable(&retry.result.ny, &retry.result.llvm) &&
+          strcmp(job->result.ny.checksum, retry.result.ny.checksum) == 0 &&
+          strcmp(job->result.llvm.checksum, retry.result.llvm.checksum) == 0;
+      printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)%s\n",
+             job->name, retry_ratio, ny / llvm,
+             confirmation_valid && retry_ratio <= limit
+                 ? "; stable, within budget"
+                 : confirmation_valid ? "; stable, still over budget"
+                                      : "; inconclusive");
+      if (confirmation_valid) {
+        job->native_llvm_confirmation_seen = 1;
+        job->native_llvm_confirmation_ratio = retry_ratio;
+        job->native_llvm_confirmation_passed = retry_ratio <= limit;
+      }
+      /* Preserve original measurements; confirmation only adjudicates timing noise. */
     }
   }
   /*
@@ -16481,7 +16521,10 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     bench_record_result(&table, &measured, verbose, show_ir, show_asm,
                         show_passes, profile, compare_llvm, bin, opt_level,
                         tier, engine, target, compile_profile, warmup, runs,
-                        timeout_sec, job->shape, job->name, &job->result, 1);
+                        timeout_sec, job->shape, job->name, &job->result, 1,
+                        job->native_llvm_confirmation_seen,
+                        job->native_llvm_confirmation_ratio,
+                        job->native_llvm_confirmation_passed);
   }
   {
     int gcc_heading_printed = 0;

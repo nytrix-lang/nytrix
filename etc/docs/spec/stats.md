@@ -4248,7 +4248,7 @@ attributed by their source paths. Traced and untraced builds produced byte-ident
 ### compile phase timing
 
 Added opt-in `--stats` timing for NY and NYC compilation. One focused run: NY's `sha256.ny` compile reported 2.134 s in the phase timer versus 2.244 s
-external process wall time; NYC's 1,428-line `src/code/test/lang/c/translation-unit.c` (181 functions and 69 data symbols) reported 74.975 ms versus 77 ms
+external process wall time; NYC's 1,428-line `src/code/test/lang/c/translation/unit.c` (181 functions and 69 data symbols) reported 74.975 ms versus 77 ms
 external wall time. Scope: one-run instrumentation checks, not comparative performance claims. With and without `--stats`, output ELFs were byte-identical:
 NYC SHA-256 `c93a126068814bc1e34d4d8282e59f4711841a367e283a98f5dc4297ef62f174` and NY SHA-256
 `fd8544b41404d4a176aa0e2bd201e35799cfc07d977801934d31ce7c7b609b4b`.

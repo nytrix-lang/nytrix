@@ -2087,6 +2087,10 @@ fn _utf16_prefix_utf8_len(ptr text, int total_units, int target_units) int {
       if unit < 0x80 { bytes += 1 }
       elif unit < 0x800 { bytes += 2 }
       else { bytes += 3 }
+      i += 1
+   }
+   bytes
+}
 
 fn utf16_cursor_utf8_bytes(any wide, int units, int cursor) int {
    "Converts a UTF-16 code-unit cursor position into a UTF-8 byte offset."
@@ -3368,6 +3372,8 @@ fn start_file_drag(any win, str uri_list) bool {
    if !available() || !win || uri_list.len == 0 { return false }
    #windows { return _win32_start_file_drag(uri_list) } #endif
    false
+}
+
 fn native_accessibility_supported(any win) bool {
    def hwnd = _handle_from(win)
    if !available() || !hwnd { return false }

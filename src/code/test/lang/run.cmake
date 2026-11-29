@@ -180,13 +180,19 @@ list(SORT NY_C_CORPUS_FILES)
 set(_ny_c_corpus_names)
 foreach(_corpus_file IN LISTS NY_C_CORPUS_FILES)
   get_filename_component(_corpus_name "${_corpus_file}" NAME)
-  list(FIND _ny_c_corpus_names "${_corpus_name}" _existing_name)
+  file(RELATIVE_PATH _corpus_relative "${NY_C_CORPUS_DIR}" "${_corpus_file}")
+  if(_corpus_relative MATCHES "^([^/]+)/([^/]+)$")
+    set(_corpus_id "${CMAKE_MATCH_1}-${CMAKE_MATCH_2}")
+  else()
+    set(_corpus_id "${_corpus_name}")
+  endif()
+  list(FIND _ny_c_corpus_names "${_corpus_id}" _existing_name)
   if(NOT _existing_name EQUAL -1)
     message(FATAL_ERROR
-      "C corpus files must have unique basenames when referenced by the runner: ${_corpus_name}")
+      "C corpus paths must have unique stable IDs when referenced by the runner: ${_corpus_id}")
   endif()
-  list(APPEND _ny_c_corpus_names "${_corpus_name}")
-  set("NY_C_CORPUS_${_corpus_name}" "${_corpus_file}")
+  list(APPEND _ny_c_corpus_names "${_corpus_id}")
+  set("NY_C_CORPUS_${_corpus_id}" "${_corpus_file}")
 endforeach()
 
 
@@ -4590,11 +4596,11 @@ if(NOT segment_cast_asm MATCHES "%gs:")
   message(FATAL_ERROR "the segment cast lost its %gs prefix\n${segment_cast_asm}")
 endif()
 foreach(complex_case IN ITEMS complex-forms complex-compound complex-arrays global-float-arrays global-narrow-stores regalloc-carry-spill complex-global-initializers segment-gs-exec builtin-popcount)
-file(READ "${SOURCE_DIR}/c/${complex_case}.expected" complex_forms_expected)
+file(READ "${NY_C_CORPUS_${complex_case}.expected}" complex_forms_expected)
 foreach(complex_opt -O0 -O2)
   nyc_execute_ok(
     [=[nyc failed to compile the complex-forms fixture (${status})\n${stdout}${stderr}]=]
-    COMMAND "${NYC}" ${complex_opt} --all "${SOURCE_DIR}/c/${complex_case}.c"
+    COMMAND "${NYC}" ${complex_opt} --all "${NY_C_CORPUS_${complex_case}.c}"
               "${BINARY_DIR}/${complex_case}.o"
   )
   nyc_execute_ok(
@@ -4612,7 +4618,7 @@ endforeach()
 endforeach()
 # Fuzzer-found regressions run through both code routes at three levels.
 foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
-  file(READ "${SOURCE_DIR}/c/${route_case}.expected" route_expected)
+  file(READ "${NY_C_CORPUS_${route_case}.expected}" route_expected)
   foreach(route_opt IN ITEMS -O0 -O2 -O3)
     foreach(route IN ITEMS object assembly)
       set(route_obj "${BINARY_DIR}/${route_case}${route_opt}-${route}.o")
@@ -4621,7 +4627,7 @@ foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
         nyc_execute_output(
           [=[nyc -S failed for ${route_case} ${route_opt}\n${stdout}${stderr}]=]
           "${route_asm}"
-          COMMAND "${NYC}" ${route_opt} -S "${SOURCE_DIR}/c/${route_case}.c"
+          COMMAND "${NYC}" ${route_opt} -S "${NY_C_CORPUS_${route_case}.c}"
                   -o "${route_asm}")
         nyc_execute_output(
           [=[assembling ${route_case} ${route_opt} failed\n${stdout}${stderr}]=]
@@ -4631,7 +4637,7 @@ foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
         nyc_execute_output(
           [=[nyc -c failed for ${route_case} ${route_opt}\n${stdout}${stderr}]=]
           "${route_obj}"
-          COMMAND "${NYC}" ${route_opt} -c "${SOURCE_DIR}/c/${route_case}.c"
+          COMMAND "${NYC}" ${route_opt} -c "${NY_C_CORPUS_${route_case}.c}"
                   -o "${route_obj}")
       endif()
       set(route_exe "${BINARY_DIR}/${route_case}${route_opt}-${route}")
@@ -4758,7 +4764,7 @@ execute_process(
 if(asm_drop_status EQUAL 0)
   message(FATAL_ERROR "an unsupported inline asm was silently dropped")
 endif()
-file(READ "${SOURCE_DIR}/c/complex-pointer-index.expected" complex_index_expected)
+file(READ "${NY_C_CORPUS_complex-pointer-index.expected}" complex_index_expected)
 foreach(complex_opt -O0 -O2)
   nyc_execute_ok(
     [=[nyc failed to compile the complex-pointer-index fixture (${status})\n${stdout}${stderr}]=]
