@@ -59,7 +59,7 @@ if(HARNESS_FAULT_INJECTION)
     message(FATAL_ERROR "NYC, CC, SOURCE_DIR and BINARY_DIR are required")
   endif()
   file(MAKE_DIRECTORY "${BINARY_DIR}")
-  set(good "${SOURCE_DIR}/c/zero-length-static.c")
+  set(good "${SOURCE_DIR}/c/zero/length-static.c")
 
   function(expect_detected name body)
     set(script "${BINARY_DIR}/fault-${name}.cmake")
