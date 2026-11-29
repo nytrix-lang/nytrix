@@ -535,10 +535,15 @@ static bool nyr_ir_eval_with_calls_profile_impl(
       nyr_eval_note_value(result, in->dst);
       if (in->op == NYIR_I64_TO_F64)
         values[in->dst] = nyr_f64_to_bits((double)a);
-      else if (in->op == NYIR_F64_TO_I64)
-        values[in->dst] = (int64_t)nyr_bits_to_f64(a);
-      else if (in->op == NYIR_F32_TO_I64)
-        values[in->dst] = (int64_t)nyr_bits_to_f32(a);
+      else if (in->op == NYIR_F64_TO_I64 || in->op == NYIR_F32_TO_I64) {
+        double x = in->op == NYIR_F64_TO_I64 ? nyr_bits_to_f64(a)
+                                             : (double)nyr_bits_to_f32(a);
+        /* Same domain as nyr_smt_fp_to_i64_defined. The ordered comparisons
+         * also reject NaN and infinities before the C cast can invoke UB. */
+        if (!(x >= -0x1p63 && x < 0x1p63))
+          goto invalid_float_conversion;
+        values[in->dst] = (int64_t)x;
+      }
       else if (in->op == NYIR_I64_TO_F32)
         values[in->dst] = nyr_f32_to_bits((float)a);
       else if (in->op == NYIR_F64_TO_F32)
@@ -874,6 +879,10 @@ static bool nyr_ir_eval_with_calls_profile_impl(
         result->branch_not_taken++;
       }
       break;
+    case NYIR_BR_INDIRECT:
+      /* NYIR VM values do not carry code-address relocations. Dynamic-label
+       * control flow is handled by the native object or assembly encoder. */
+      goto unsupported;
     case NYIR_RET:
       if (result) {
         result->returned = true;
@@ -1468,6 +1477,11 @@ bounds_violation:
   nyr_eval_pool_end(eval_depth, &eval_slot);
   return nyr_inst_err(err, err_len, in, inst_index,
                       "NYIR VM bounds check failed: offset out of range");
+invalid_float_conversion:
+  nyr_eval_result_free(result);
+  nyr_eval_pool_end(eval_depth, &eval_slot);
+  return nyr_inst_err(err, err_len, in, inst_index,
+                      "NYIR VM float-to-i64 conversion out of range");
 unsupported:
   nyr_eval_result_free(result);
   nyr_eval_pool_end(eval_depth, &eval_slot);

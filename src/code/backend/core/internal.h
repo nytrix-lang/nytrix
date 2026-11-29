@@ -15,6 +15,15 @@
  * `divisor` must be positive and greater than one. */
 static inline void nyr_sdiv_magic_i64(uint64_t divisor, int64_t *magic_out,
                                       unsigned *shift_out) {
+  /* The multiplier construction divides by `divisor` below. Invalid callers
+   * get a harmless sentinel rather than a divide-by-zero or nontermination. */
+  if (!magic_out || !shift_out)
+    return;
+  if (divisor <= 1) {
+    *magic_out = 0;
+    *shift_out = 0;
+    return;
+  }
   const uint64_t two63 = (uint64_t)1 << 63;
   uint64_t anc = two63 - 1 - (two63 % divisor);
   unsigned p = 63;

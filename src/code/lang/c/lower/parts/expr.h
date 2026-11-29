@@ -978,9 +978,208 @@ static c_function_t *find_builtin_function(ny_ctok_t name, nyc_abi_t abi,
   return storage;
 }
 
+/* Legacy CAS returns the observed value, or whether it matched expected.
+ * Normalize both values to the object width before comparing. */
+static c_value_t parse_sync_cas(c_parser_t *p, ny_ctok_t name) {
+  c_value_t address = parse_expr(p, 1);
+  c_type_t type = c_remove_pointer_levels(address.type, 1);
+  if (p->abi != NYC_ABI_SYSV_X86_64 || address.value < 0 ||
+      !c_type_is_pointer(address.type) ||
+      (type != C_I32 && type != C_U32 && type != C_I64 && type != C_U64) ||
+      p->last_value_pointee_const || c_value_pointee_const(address) ||
+      c_value_seg_flags(address) || !expect(p, ",")) {
+    fail(p, "atomic builtin CAS requires a mutable 32/64-bit integer pointer on x86-64 SysV");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t expected = parse_expr(p, 1);
+  if (expected.value < 0 || !c_type_is_integer(expected.type) ||
+      !expect(p, ",")) {
+    fail(p, "atomic builtin CAS expected value must be an integer");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t desired = parse_expr(p, 1);
+  if (desired.value < 0 || !c_type_is_integer(desired.type) ||
+      !expect(p, ")")) {
+    fail(p, "atomic builtin CAS replacement must be an integer");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  int old_expected = normalize_integer(p, type, expected.value);
+  int replacement = normalize_integer(p, type, desired.value);
+  if (old_expected < 0 || replacement < 0)
+    return (c_value_t){-1, C_BAD, NULL};
+  bool wide = type == C_I64 || type == C_U64;
+  int result = emit_value(p, (nyr_inst_t){
+      .op = NYIR_INLINE_ASM, .dst = -1, .a = address.value,
+      .b = old_expected, .c = replacement, .d = -1, .e = -1, .f = -1,
+      .imm = wide ? -16 : type == C_I32 ? -11 : -12,
+      .symbol = wide ? "lock cmpxchgq %rdx, (%rcx)" :
+                       "lock cmpxchgl %edx, (%rcx)",
+      .effects = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                 NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_VOLATILE |
+                 NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+      .scalar_class = NYIR_SCALAR_I64_RAW});
+  if (result < 0)
+    return (c_value_t){-1, C_BAD, NULL};
+  if (ny_ctok_eq(name, "__sync_bool_compare_and_swap")) {
+    result = emit_i64_compare(p, result, old_expected, NYIR_CMP_EQ);
+    type = C_I32;
+  }
+  return result < 0 ? (c_value_t){-1, C_BAD, NULL}
+                    : (c_value_t){result, type, NULL};
+}
+
+/* GCC's six-argument strong/weak compare-exchange interface.  x86 cmpxchg
+ * may fail only on a value mismatch (which is legal even for weak=true), and
+ * returns the observed value in RAX.  The caller-owned *expected object is
+ * updated ONLY on failure; writing it on success would be observable if
+ * another thread reads the expected object independently. */
+static c_value_t parse_atomic_compare_exchange_n(c_parser_t *p) {
+  c_value_t object = parse_expr(p, 1);
+  c_type_t type = c_remove_pointer_levels(object.type, 1);
+  bool byte = type == C_CHAR || type == C_U8;
+  bool word = type == C_I16 || type == C_U16;
+  bool wide = type == C_I64 || type == C_U64;
+  if (p->abi != NYC_ABI_SYSV_X86_64 || object.value < 0 ||
+      !c_type_is_pointer(object.type) ||
+      (!byte && !word && !wide && type != C_I32 && type != C_U32) ||
+      c_value_pointee_const(object) || c_value_seg_flags(object) ||
+      !expect(p, ",")) {
+    fail(p, "__atomic_compare_exchange_n requires a mutable 8/16/32/64-bit integer object on x86-64 SysV");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t expected_ptr = parse_expr(p, 1);
+  if (expected_ptr.value < 0 || !c_type_is_pointer(expected_ptr.type) ||
+      c_remove_pointer_levels(expected_ptr.type, 1) != type ||
+      c_value_pointee_const(expected_ptr) || c_value_seg_flags(expected_ptr) ||
+      !expect(p, ",")) {
+    fail(p, "__atomic_compare_exchange_n requires a mutable matching expected pointer");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t desired = parse_expr(p, 1);
+  if (desired.value < 0 || !c_type_is_integer(desired.type) ||
+      !expect(p, ",")) {
+    fail(p, "__atomic_compare_exchange_n requires an integer desired value");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t weak = parse_expr(p, 1);
+  if (weak.value < 0 || !c_type_is_integer(weak.type) || !expect(p, ",")) {
+    fail(p, "__atomic_compare_exchange_n requires a boolean weak argument");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t success_order = parse_expr(p, 1);
+  int64_t success = -1, failure = -1;
+  if (success_order.value < 0 ||
+      !c_ir_nonnegative_constant(p, success_order.value, &success) ||
+      !expect(p, ",")) {
+    fail(p, "__atomic_compare_exchange_n requires constant memory orders");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  c_value_t failure_order = parse_expr(p, 1);
+  if (failure_order.value < 0 ||
+      !c_ir_nonnegative_constant(p, failure_order.value, &failure) ||
+      !expect(p, ")") || success > 5 || failure > 5 ||
+      failure == 3 || failure == 4 ||
+      (success == 0 && failure != 0) ||
+      (success == 1 && failure > 1) ||
+      (success == 2 && failure > 2) ||
+      (success == 3 && failure != 0) ||
+      (success == 4 && failure > 2)) {
+    fail(p, "invalid __atomic_compare_exchange_n success/failure memory orders");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
+  int loaded = byte ? lower_load_u8_field(p, expected_ptr.value, false)
+               : word ? lower_load_u16_field(p, expected_ptr.value, type, false)
+               : wide ? lower_load_field(p, expected_ptr.value, false, false)
+                      : lower_load_i32_field(p, expected_ptr.value, false);
+  int old_expected = loaded < 0 ? -1 : normalize_integer(p, type, loaded);
+  int replacement = normalize_integer(p, type, desired.value);
+  if (old_expected < 0 || replacement < 0 || p->next_label == INT_MAX)
+    return (c_value_t){-1, C_BAD, NULL};
+  int observed = emit_value(p, (nyr_inst_t){
+      .op = NYIR_INLINE_ASM, .dst = -1, .a = object.value,
+      .b = old_expected, .c = replacement, .d = -1, .e = -1, .f = -1,
+      .imm = wide ? -16 : word ? -145 : byte ? -155
+                  : type == C_I32 ? -11 : -12,
+      .symbol = wide ? "lock cmpxchgq %rdx, (%rcx)"
+                : word ? "lock cmpxchgw %dx, (%rcx)"
+                : byte ? "lock cmpxchgb %dl, (%rcx)"
+                       : "lock cmpxchgl %edx, (%rcx)",
+      .effects = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                 NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_VOLATILE |
+                 NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+      .scalar_class = NYIR_SCALAR_I64_RAW});
+  observed = observed < 0 ? -1 : normalize_integer(p, type, observed);
+  int matched = observed < 0 ? -1 :
+      emit_i64_compare(p, observed, old_expected, NYIR_CMP_EQ);
+  int64_t done = p->next_label++;
+  if (matched < 0 || !emit_branch_if(p, matched, done))
+    return (c_value_t){-1, C_BAD, NULL};
+  bool stored = byte ? lower_store_u8_field(p, expected_ptr.value, observed, false)
+                : word ? emit(p, (nyr_inst_t){
+                    .op = NYIR_STORE_I64, .dst = -1, .a = expected_ptr.value,
+                    .c = observed, .effects = NYIR_EFFECT_WRITE_MEMORY |
+                                               NYIR_EFFECT_MAY_TRAP,
+                    .flags = NYIR_INST_F_MEM_U16,
+                    .scalar_class = NYIR_SCALAR_I64_RAW}, NULL)
+                : wide ? lower_store_field(p, expected_ptr.value, observed,
+                                           false, false)
+                       : lower_store_i32_field(p, expected_ptr.value, observed,
+                                               false);
+  if (!stored || !emit_label(p, done))
+    return (c_value_t){-1, C_BAD, NULL};
+  return (c_value_t){matched, C_I32, NULL};
+}
+
 static c_value_t parse_atomic_builtin(c_parser_t *p, ny_ctok_t name) {
   bool store = ny_ctok_eq(name, "__atomic_store_n") ||
                ny_ctok_eq(name, "__c11_atomic_store");
+  bool exchange = ny_ctok_eq(name, "__atomic_exchange_n") ||
+                  ny_ctok_eq(name, "__sync_lock_test_and_set");
+  bool legacy = ny_ctok_eq(name, "__sync_lock_test_and_set") ||
+                ny_ctok_eq(name, "__sync_fetch_and_add") ||
+                ny_ctok_eq(name, "__sync_fetch_and_sub");
+  bool add = ny_ctok_eq(name, "__atomic_fetch_add") ||
+             ny_ctok_eq(name, "__sync_fetch_and_add");
+  bool sub = ny_ctok_eq(name, "__atomic_fetch_sub") ||
+             ny_ctok_eq(name, "__sync_fetch_and_sub");
+  bool bit_and = ny_ctok_eq(name, "__atomic_fetch_and") ||
+                 ny_ctok_eq(name, "__atomic_and_fetch") ||
+                 ny_ctok_eq(name, "__sync_fetch_and_and") ||
+                 ny_ctok_eq(name, "__sync_and_and_fetch");
+  bool bit_or = ny_ctok_eq(name, "__atomic_fetch_or") ||
+                ny_ctok_eq(name, "__atomic_or_fetch") ||
+                ny_ctok_eq(name, "__sync_fetch_and_or") ||
+                ny_ctok_eq(name, "__sync_or_and_fetch");
+  bool bit_xor = ny_ctok_eq(name, "__atomic_fetch_xor") ||
+                 ny_ctok_eq(name, "__atomic_xor_fetch") ||
+                 ny_ctok_eq(name, "__sync_fetch_and_xor") ||
+                 ny_ctok_eq(name, "__sync_xor_and_fetch");
+  bool bit_nand = ny_ctok_eq(name, "__atomic_fetch_nand") ||
+                  ny_ctok_eq(name, "__atomic_nand_fetch") ||
+                  ny_ctok_eq(name, "__sync_fetch_and_nand") ||
+                  ny_ctok_eq(name, "__sync_nand_and_fetch");
+  bool bitwise = bit_and || bit_or || bit_xor || bit_nand;
+  bool return_new = ny_ctok_eq(name, "__atomic_and_fetch") ||
+                    ny_ctok_eq(name, "__atomic_or_fetch") ||
+                    ny_ctok_eq(name, "__atomic_xor_fetch") ||
+                    ny_ctok_eq(name, "__atomic_nand_fetch") ||
+                    ny_ctok_eq(name, "__sync_and_and_fetch") ||
+                    ny_ctok_eq(name, "__sync_or_and_fetch") ||
+                    ny_ctok_eq(name, "__sync_xor_and_fetch") ||
+                    ny_ctok_eq(name, "__sync_nand_and_fetch");
+  legacy |= ny_ctok_eq(name, "__sync_fetch_and_and") ||
+            ny_ctok_eq(name, "__sync_fetch_and_or") ||
+            ny_ctok_eq(name, "__sync_fetch_and_xor") ||
+            ny_ctok_eq(name, "__sync_fetch_and_nand") ||
+            ny_ctok_eq(name, "__sync_and_and_fetch") ||
+            ny_ctok_eq(name, "__sync_or_and_fetch") ||
+            ny_ctok_eq(name, "__sync_xor_and_fetch") ||
+            ny_ctok_eq(name, "__sync_nand_and_fetch");
+  bool rmw = exchange || add || sub || bitwise;
+  if (rmw && p->abi != NYC_ABI_SYSV_X86_64) {
+    fail(p, "atomic read-modify-write builtin requires x86-64 SysV");
+    return (c_value_t){-1, C_BAD, NULL};
+  }
   c_value_t address = parse_expr(p, 1);
   if (address.value < 0 || !c_type_is_pointer(address.type) ||
       !expect(p, ",")) {
@@ -997,29 +1196,138 @@ static c_value_t parse_atomic_builtin(c_parser_t *p, ny_ctok_t name) {
 
   c_value_t value = {-1, C_BAD, NULL};
   bool null_pointer_constant = false;
-  if (store) {
+  if (store || rmw) {
     value = parse_expr(p, 1);
     null_pointer_constant = p->last_value_null_pointer_constant;
-    if (value.value < 0 || !expect(p, ",")) {
+    if (value.value < 0 || (!legacy && !expect(p, ","))) {
       fail(p, "__atomic_store_n requires a value and memory order");
       return (c_value_t){-1, C_BAD, NULL};
     }
-    if ((c_type_is_pointer(type) && type != value.type &&
+    if (((add || sub || bitwise) && !c_type_is_integer(type)) ||
+        (c_type_is_pointer(type) && type != value.type &&
          !c_pointer_compatible(type, value.type) &&
          !(c_type_is_integer(value.type) && null_pointer_constant)) ||
         (c_type_is_integer(type) && !c_type_is_integer(value.type))) {
-      fail(p, "__atomic_store_n value type is incompatible with its object");
+      fail(p, "atomic builtin value type is incompatible with its object");
       return (c_value_t){-1, C_BAD, NULL};
     }
   }
 
-  c_value_t order = parse_expr(p, 1);
-  int64_t order_value;
-  if (order.value < 0 || !expect(p, ")") ||
-      !c_ir_nonnegative_constant(p, order.value, &order_value) ||
-      order_value != 0) {
-    fail(p, "NYC atomic builtins currently require __ATOMIC_RELAXED");
+  int64_t order_value = 5;
+  if (!legacy) {
+    c_value_t order = parse_expr(p, 1);
+    if (order.value < 0 ||
+        !c_ir_nonnegative_constant(p, order.value, &order_value) ||
+        (rmw ? order_value > 5 :
+         p->abi != NYC_ABI_SYSV_X86_64 ? order_value != 0 :
+         store ? (order_value != 0 && order_value != 3 && order_value != 5) :
+         (order_value != 0 && order_value != 1 && order_value != 2 &&
+          order_value != 5))) {
+      fail(p, "unsupported atomic builtin memory order");
+      return (c_value_t){-1, C_BAD, NULL};
+    }
+  }
+  if (!expect(p, ")"))
     return (c_value_t){-1, C_BAD, NULL};
+
+  /* x86 TSO: acquire/SC loads and release stores need no hardware
+   * fence; SC stores require the locked exchange to order later loads. */
+  bool sc_store = store && order_value == 5;
+  if (bitwise) {
+    /* x86 LOCK AND/OR/XOR do not return the previous value.  A cmpxchg
+     * loop supplies the required fetch semantics (and NAND) without a
+     * racy read-modify-write window.  A failed attempt contributes its
+     * observed old value to the next attempt, with a signed or unsigned
+     * width normalization before every retry. */
+    if (p->next_label > INT_MAX - 2 || p->next_local == SIZE_MAX) {
+      fail(p, "atomic bitwise RMW exceeds local/label capacity");
+      return (c_value_t){-1, C_BAD, NULL};
+    }
+    bool byte = type == C_CHAR || type == C_U8;
+    bool word = type == C_I16 || type == C_U16;
+    bool wide = type == C_I64 || type == C_U64;
+    int initial = byte ? lower_load_u8_field(p, address.value, true)
+                  : word ? lower_load_atomic_u16(p, address.value)
+                  : wide ? lower_load_field(p, address.value, false, true)
+                         : lower_load_i32_field(p, address.value, true);
+    initial = initial < 0 ? -1 : normalize_integer(p, type, initial);
+    int operand = normalize_integer(p, type, value.value);
+    if (initial < 0 || operand < 0)
+      return (c_value_t){-1, C_BAD, NULL};
+    int64_t loop = p->next_label++;
+    int64_t done = p->next_label++;
+    size_t previous_slot = p->next_local++;
+    if (!emit(p, (nyr_inst_t){.op = NYIR_STORE_LOCAL, .dst = -1,
+                              .a = initial, .imm = (int64_t)previous_slot},
+              NULL) || !emit_label(p, loop))
+      return (c_value_t){-1, C_BAD, NULL};
+    int previous = emit_value(p, (nyr_inst_t){
+        .op = NYIR_LOAD_LOCAL, .dst = -1, .imm = (int64_t)previous_slot,
+        .scalar_class = NYIR_SCALAR_I64_RAW});
+    nyr_op_t bit_op = (bit_and || bit_nand) ? NYIR_AND_I64
+                      : bit_or ? NYIR_OR_I64 : NYIR_XOR_I64;
+    int candidate = previous < 0 ? -1 :
+        emit_i64_binary(p, bit_op, previous, operand);
+    if (bit_nand && candidate >= 0)
+      candidate = emit_i64_binary(p, NYIR_XOR_I64, candidate,
+                                  emit_i64_constant(p, -1));
+    candidate = candidate < 0 ? -1 : normalize_integer(p, type, candidate);
+    if (candidate < 0)
+      return (c_value_t){-1, C_BAD, NULL};
+    int64_t form = wide ? -16 : word ? -145 : byte ? -155
+                       : type == C_I32 ? -11 : -12;
+    int observed = emit_value(p, (nyr_inst_t){
+        .op = NYIR_INLINE_ASM, .dst = -1, .a = address.value,
+        .b = previous, .c = candidate, .d = -1, .e = -1, .f = -1,
+        .imm = form,
+        .symbol = wide ? "lock cmpxchgq %rdx, (%rcx)"
+                  : word ? "lock cmpxchgw %dx, (%rcx)"
+                  : byte ? "lock cmpxchgb %dl, (%rcx)"
+                         : "lock cmpxchgl %edx, (%rcx)",
+        .effects = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                   NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_VOLATILE |
+                   NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+        .scalar_class = NYIR_SCALAR_I64_RAW});
+    observed = observed < 0 ? -1 : normalize_integer(p, type, observed);
+    int matched = observed < 0 ? -1 :
+        emit_i64_compare(p, observed, previous, NYIR_CMP_EQ);
+    if (matched < 0 || !emit_branch_if(p, matched, done) ||
+        !emit(p, (nyr_inst_t){.op = NYIR_STORE_LOCAL, .dst = -1,
+                              .a = observed, .imm = (int64_t)previous_slot},
+              NULL) || !emit_branch(p, loop) || !emit_label(p, done))
+      return (c_value_t){-1, C_BAD, NULL};
+    return (c_value_t){return_new ? candidate : previous, type, NULL};
+  }
+  if (rmw || sc_store) {
+    int operand = value.value;
+    if (sub)
+      operand = emit_i64_binary(p, NYIR_SUB_I64, emit_i64_constant(p, 0),
+                                operand);
+    if (operand < 0)
+      return (c_value_t){-1, C_BAD, NULL};
+    int64_t form = type == C_U8 ? -40 : type == C_CHAR ? -41
+                   : type == C_U16 ? -42 : type == C_I16 ? -43
+                   : type == C_U32 ? -44 : type == C_I32 ? -45 : -46;
+    static const char *const exchanges[] = {
+        "xchgb %dl, %P1", "xchgb %dl, %P1", "xchgw %dx, %P1",
+        "xchgw %dx, %P1", "xchgl %edx, %P1", "xchgl %edx, %P1",
+        "xchgq %rdx, %P1"};
+    static const char *const adds[] = {
+        "xaddbu", "xaddbs", "xaddwu", "xaddws", "xaddlu", "xaddls", "xaddq"};
+    size_t index = (size_t)(-form - 40);
+    int result = emit_value(
+        p, (nyr_inst_t){.op = NYIR_INLINE_ASM,
+                        .dst = -1, .a = address.value, .b = operand,
+                        .c = -1, .d = -1, .e = -1, .f = -1,
+                        .imm = (exchange || sc_store) ? form : -50,
+                        .symbol = (exchange || sc_store) ? exchanges[index] : adds[index],
+                        .effects = NYIR_EFFECT_READ_MEMORY |
+                                   NYIR_EFFECT_WRITE_MEMORY |
+                                   NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_VOLATILE |
+                                   NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+                        .scalar_class = NYIR_SCALAR_I64_RAW});
+    return result < 0 || sc_store ? (c_value_t){-1, C_BAD, NULL}
+                      : (c_value_t){result, type, NULL};
   }
 
   if (store) {
@@ -1531,7 +1839,7 @@ static c_value_t lower_aggregate_call_result(c_parser_t *p, int result,
     }
   }
   size_t offset = 0;
-  if (!agg_area_alloc(p, aggregate->size, &offset))
+  if (!agg_area_alloc_aligned(p, aggregate->size, aggregate->align, &offset))
     return (c_value_t){-1, C_BAD, NULL};
   int address = lower_add_const(p, p->agg_base, offset);
   if (address < 0)
@@ -2054,8 +2362,35 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
       return (c_value_t){-1, C_BAD, NULL};
     return (c_value_t){-1, C_BAD, NULL};
   }
+  if (ny_ctok_eq(name, "__sync_val_compare_and_swap") ||
+      ny_ctok_eq(name, "__sync_bool_compare_and_swap"))
+    return parse_sync_cas(p, name);
+  if (ny_ctok_eq(name, "__atomic_compare_exchange_n"))
+    return parse_atomic_compare_exchange_n(p);
   if (ny_ctok_eq(name, "__atomic_store_n") ||
       ny_ctok_eq(name, "__atomic_load_n") ||
+      ny_ctok_eq(name, "__atomic_exchange_n") ||
+      ny_ctok_eq(name, "__atomic_fetch_add") ||
+      ny_ctok_eq(name, "__atomic_fetch_sub") ||
+      ny_ctok_eq(name, "__atomic_fetch_and") ||
+      ny_ctok_eq(name, "__atomic_fetch_or") ||
+      ny_ctok_eq(name, "__atomic_fetch_xor") ||
+      ny_ctok_eq(name, "__atomic_fetch_nand") ||
+      ny_ctok_eq(name, "__atomic_and_fetch") ||
+      ny_ctok_eq(name, "__atomic_or_fetch") ||
+      ny_ctok_eq(name, "__atomic_xor_fetch") ||
+      ny_ctok_eq(name, "__atomic_nand_fetch") ||
+      ny_ctok_eq(name, "__sync_lock_test_and_set") ||
+      ny_ctok_eq(name, "__sync_fetch_and_add") ||
+      ny_ctok_eq(name, "__sync_fetch_and_sub") ||
+      ny_ctok_eq(name, "__sync_fetch_and_and") ||
+      ny_ctok_eq(name, "__sync_fetch_and_or") ||
+      ny_ctok_eq(name, "__sync_fetch_and_xor") ||
+      ny_ctok_eq(name, "__sync_fetch_and_nand") ||
+      ny_ctok_eq(name, "__sync_and_and_fetch") ||
+      ny_ctok_eq(name, "__sync_or_and_fetch") ||
+      ny_ctok_eq(name, "__sync_xor_and_fetch") ||
+      ny_ctok_eq(name, "__sync_nand_and_fetch") ||
       ny_ctok_eq(name, "__c11_atomic_store") ||
       ny_ctok_eq(name, "__c11_atomic_load"))
     return parse_atomic_builtin(p, name);
@@ -2420,7 +2755,7 @@ static c_value_t parse_call(c_parser_t *p, ny_ctok_t name) {
      * its address as the hidden first argument.
      */
     size_t offset = 0;
-    if (!agg_area_alloc(p, fn->result_agg->size, &offset)) {
+    if (!agg_area_alloc_aligned(p, fn->result_agg->size, fn->result_agg->align, &offset)) {
       free((void *)call.symbol);
       return (c_value_t){-1, C_BAD, NULL};
     }
@@ -2808,7 +3143,7 @@ static c_value_t parse_indirect_call(c_parser_t *p, c_value_t target) {
   int result_addr = -1;
   if (sret) {
     size_t offset = 0;
-    if (!agg_area_alloc(p, indirect_result_agg->size, &offset))
+    if (!agg_area_alloc_aligned(p, indirect_result_agg->size, indirect_result_agg->align, &offset))
       return (c_value_t){-1, C_BAD, NULL};
     result_addr = lower_add_const(p, p->agg_base, offset);
     if (result_addr < 0)
@@ -4597,7 +4932,7 @@ static c_value_t parse_primary(c_parser_t *p) {
       if (cast_type == C_AGG && tok_is(p, p->pos, "{")) {
         size_t offset = 0;
         if (!cast_agg || !cast_agg->complete ||
-            !agg_area_alloc(p, cast_agg->size, &offset)) {
+            !agg_area_alloc_aligned(p, cast_agg->size, cast_agg->align, &offset)) {
           if (!p->err[0])
             fail(p, "aggregate compound literal requires a complete type");
           return (c_value_t){-1, C_BAD, NULL};
@@ -4633,7 +4968,7 @@ static c_value_t parse_primary(c_parser_t *p) {
       if (cast_type == C_AGG && cast_agg && cast_agg->is_int128 &&
           c_type_is_integer(operand.type)) {
         size_t offset = 0;
-        if (!agg_area_alloc(p, cast_agg->size, &offset))
+        if (!agg_area_alloc_aligned(p, cast_agg->size, cast_agg->align, &offset))
           return (c_value_t){-1, C_BAD, NULL};
         int low = normalize_integer(
             p,
@@ -4700,7 +5035,7 @@ static c_value_t parse_primary(c_parser_t *p) {
           (c_type_is_integer(operand.type) ||
            c_type_is_pointer(operand.type))) {
         size_t offset = 0;
-        if (!agg_area_alloc(p, cast_agg->size, &offset))
+        if (!agg_area_alloc_aligned(p, cast_agg->size, cast_agg->align, &offset))
           return (c_value_t){-1, C_BAD, NULL};
         int address = lower_add_const(p, p->agg_base, offset);
         if (address < 0 ||
@@ -8151,6 +8486,11 @@ static c_value_t parse_unary(c_parser_t *p) {
               ? C_AGG_ARRAY_PTR
           : global->type == C_AGG      ? C_AGG_PTR
           : global->type == C_CHAR_PTR ? C_CHAR_PTR_PTR
+          : global->type == C_U8       ? C_CHAR_PTR
+          : global->type == C_CHAR     ? C_I8_PTR
+          : global->type == C_I16      ? C_I16_PTR
+          : global->type == C_U16      ? C_U16_PTR
+          : global->type == C_I64      ? C_I64_PTR
           : global->type == C_I32      ? C_I32_PTR
           : global->type == C_U32      ? C_U32_PTR
           : global->type == C_U64      ? C_U64_PTR
@@ -8835,7 +9175,7 @@ static c_value_t parse_unary(c_parser_t *p) {
                                                             : NYIR_SCALAR_F64});
       size_t offset = 0;
       if (zero < 0 || neg_real < 0 || neg_imag < 0 ||
-          !agg_area_alloc(p, value.agg->size, &offset))
+          !agg_area_alloc_aligned(p, value.agg->size, value.agg->align, &offset))
         return (c_value_t){-1, C_BAD, NULL};
       int base = p->agg_base;
       int imag_target = lower_add_const(p, base, neg_lane);
@@ -9673,7 +10013,7 @@ static c_value_t lower_complex_binary(c_parser_t *p, ny_ctok_t op,
       return left;
     }
     size_t offset = 0;
-    if (!agg_area_alloc(p, left.agg->size, &offset)) {
+    if (!agg_area_alloc_aligned(p, left.agg->size, left.agg->align, &offset)) {
       fail(p, "complex arithmetic storage allocation failed");
       return (c_value_t){-1, C_BAD, NULL};
     }

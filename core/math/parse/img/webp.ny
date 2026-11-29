@@ -19,9 +19,21 @@ fn _u32le(str s, int i) int {
    load8(s, i) | (load8(s, i + 1) << 8) | (load8(s, i + 2) << 16) | (load8(s, i + 3) << 24)
 }
 
+fn _u24le(str s, int i) int {
+   load8(s, i) | (load8(s, i + 1) << 8) | (load8(s, i + 2) << 16)
+}
+
+fn _tag_is(str data, int offset, str tag) bool {
+   if offset < 0 || offset + 4 > data.len || tag.len != 4 { return false }
+   load8(data, offset) == load8(tag, 0) &&
+   load8(data, offset + 1) == load8(tag, 1) &&
+   load8(data, offset + 2) == load8(tag, 2) &&
+   load8(data, offset + 3) == load8(tag, 3)
+}
+
 fn _valid_container(str data) bool {
    if data.len < 20 { return false }
-   if str.str_slice(data, 0, 4) != "RIFF" || str.str_slice(data, 8, 12) != "WEBP" { return false }
+   if !_tag_is(data, 0, "RIFF") || !_tag_is(data, 8, "WEBP") { return false }
    def size = _u32le(data, 4)
    size >= 12 && size <= data.len - 8
 }
@@ -105,7 +117,16 @@ fn _vp8l_dims(str data) list {
    while offset + 8 <= end {
       def size = _u32le(data, offset + 4)
       if size < 0 || size > end - offset - 8 { return [0, 0] }
-      if str.str_slice(data, offset, offset + 4) == "VP8L" {
+      ;; VP8X stores the canvas dimensions and is also the container used by
+      ;; animated WebP (where VP8L lives inside ANMF, not at the top level).
+      if _tag_is(data, offset, "VP8X") {
+         if size < 10 { return [0, 0] }
+         def w = 1 + _u24le(data, offset + 8 + 4)
+         def h = 1 + _u24le(data, offset + 8 + 7)
+         if w < 1 || h < 1 || w > 16384 || h > 16384 || w * h > 16777216 { return [0, 0] }
+         return [w, h]
+      }
+      if _tag_is(data, offset, "VP8L") {
          if size < 5 { return [0, 0] }
          def j = offset + 8
          if load8(data, j) != 0x2f || (load8(data, j + 4) >> 5) != 0 { return [0, 0] }

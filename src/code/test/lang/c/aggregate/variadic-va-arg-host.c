@@ -1,7 +1,7 @@
 /*
  * C frontend test fixture: aggregate variadic va arg.
  */
-#include "variadic-va-arg.h"
+#include "aggregate-variadic-va-arg.h"
 
 int main(void) {
   struct va_uid uid = {42};

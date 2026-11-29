@@ -145,6 +145,44 @@ static bool mark_undefined_symbol_weak(const char *object_path,
 }
 
 static bool test_memory_emitters(char *error, size_t error_len) {
+  /* The kernel symbol code model is a backend legality contract, not an
+   * exemption from validation.  The final pass verifier runs again after
+   * -mcmodel=kernel has marked ADDR_SYMBOL with R_X86_64_32S materialization.
+   * Rejecting that valid flag used to prevent noreturn/CFG pruning entirely. */
+  {
+    nyr_func_t kernel = {0};
+    nyr_func_init(&kernel);
+    nyr_inst_t address = nyr_inst_init(NYIR_ADDR_SYMBOL);
+    address.symbol = "kernel_absolute_symbol";
+    address.flags = NYIR_INST_F_KERNEL_ABS32S |
+                    NYIR_INST_F_SYMBOL_NONPREEMPTIBLE;
+    int address_value = -1;
+    bool built = nyr_emit(&kernel, address, &address_value, error,
+                          sizeof(error)) &&
+                 nyr_emit_return(&kernel, address_value, error,
+                                 sizeof(error));
+    if (!built || !nyr_verify(&kernel, error, sizeof(error))) {
+      fprintf(stderr, "backend rejected valid signed kernel relocation: %s\n",
+              error);
+      nyr_func_destroy(&kernel);
+      return 1;
+    }
+    kernel.data[1].flags |= NYIR_INST_F_KERNEL_ABS32S;
+    if (nyr_verify(&kernel, error, sizeof(error)) || !error[0]) {
+      fprintf(stderr, "backend accepted kernel relocation flag on RET\n");
+      nyr_func_destroy(&kernel);
+      return 1;
+    }
+    kernel.data[1].flags &= ~NYIR_INST_F_KERNEL_ABS32S;
+    if (!nyr_verify(&kernel, error, sizeof(error))) {
+      fprintf(stderr, "backend could not restore valid kernel NYIR: %s\n",
+              error);
+      nyr_func_destroy(&kernel);
+      return 1;
+    }
+    nyr_func_destroy(&kernel);
+  }
+
   nyr_func_t function;
   nyr_func_init(&function);
   int address = -1, value = -1, local = -1, loaded = -1;

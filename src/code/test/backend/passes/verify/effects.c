@@ -134,6 +134,7 @@ static unsigned expected_effects(nyr_op_t op) {
   case NYIR_RET:
   case NYIR_BR:
   case NYIR_BR_IF:
+  case NYIR_BR_INDIRECT:
     return NYIR_EFFECT_CONTROL;
   case NYIR_OP_COUNT:
     return NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;

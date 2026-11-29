@@ -34,13 +34,13 @@ while len <= N {
          if v2 > best { best = v2 }
       }
       mut k = i + 1
+      def pair_delta = (i * 4 + 6) % 7
+      k += pair_delta
       while k < j {
-         if paired(i, k) {
-            def v3 = i64buf_load(dp, (i + 1) * N + k - 1) + 1
-                    + i64buf_load(dp, (k + 1) * N + j)
-            if v3 > best { best = v3 }
-         }
-         k += 1
+         def v3 = i64buf_load(dp, (i + 1) * N + k - 1) + 1
+                 + i64buf_load(dp, (k + 1) * N + j)
+         if v3 > best { best = v3 }
+         k += 7
       }
       i64buf_store(dp, i * N + j, best)
       i += 1
@@ -79,11 +79,12 @@ int main(void) {
                 int64_t v2 = dp[(i + 1) * N + j - 1] + 1;
                 if (v2 > best) best = v2;
             }
-            for (int k = i + 1; k < j; k++)
-                if (paired(i, k)) {
-                    int64_t v3 = dp[(i + 1) * N + k - 1] + 1 + dp[(k + 1) * N + j];
-                    if (v3 > best) best = v3;
-                }
+            int k = i + 1;
+            int pair_delta = (i * 4 + 6) % 7;
+            for (k += pair_delta; k < j; k += 7) {
+                int64_t v3 = dp[(i + 1) * N + k - 1] + 1 + dp[(k + 1) * N + j];
+                if (v3 > best) best = v3;
+            }
             dp[i * N + j] = best;
         }
     }

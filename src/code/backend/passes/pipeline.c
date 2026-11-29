@@ -165,6 +165,7 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
    * is nothing this pass can repair.
    */
   bool has_local_store = false;
+  bool needs_reaching_store = false;
   bool has_unknown_ret = false;
   bool has_float_hint = false;
   int64_t max_local = -1;
@@ -183,6 +184,8 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
       max_local = in->imm;
     if (op == NYIR_STORE_LOCAL)
       has_local_store = true;
+    if (op == NYIR_LOAD_LOCAL && in->scalar_class == NYIR_SCALAR_UNKNOWN)
+      needs_reaching_store = true;
     if (op == NYIR_RET && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
         in->a >= 0)
       has_unknown_ret = true;
@@ -272,6 +275,7 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
         slot_mixed[slot] = true;
       }
     }
+    needs_reaching_store = false;
     for (size_t i = 0; i < f->len; ++i) {
       nyr_inst_t *in = &f->data[i];
       if (in->op != NYIR_LOAD_LOCAL || in->imm < 0 ||
@@ -283,6 +287,8 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
           in->scalar_class == NYIR_SCALAR_UNKNOWN) {
         in->scalar_class = slot_class[slot];
       }
+      if (in->scalar_class == NYIR_SCALAR_UNKNOWN)
+        needs_reaching_store = true;
     }
   }
   free(slot_class);
@@ -295,12 +301,39 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
    * taken slots remain conservative because intervening calls can mutate
    * them through an alias.
    */
-  for (size_t i = 0; i < f->len; ++i) {
+  /* Keep the last store per slot, with a single global barrier position.
+   * This is equivalent to the backward search but avoids repeatedly walking
+   * long instruction ranges for loads of unrelated slots. */
+  size_t *last_store = needs_reaching_store && local_count
+                           ? ny_calloc_array(local_count, sizeof(*last_store))
+                           : NULL;
+  size_t barrier = 0;
+  for (size_t i = 0; needs_reaching_store && i < f->len; ++i) {
     nyr_inst_t *load = &f->data[i];
-    if (load->op != NYIR_LOAD_LOCAL || load->imm < 0)
+    nyr_op_t op = load->op;
+    bool valid_slot = load->imm >= 0 && (uint64_t)load->imm < local_count;
+    if (last_store) {
+      if (op == NYIR_LABEL || op == NYIR_BR || op == NYIR_BR_IF ||
+          op == NYIR_CALL) {
+        barrier = i + 1;
+        continue;
+      }
+      if (valid_slot && (op == NYIR_STORE_LOCAL || op == NYIR_ADDR_LOCAL)) {
+        last_store[load->imm] = op == NYIR_STORE_LOCAL ? i + 1 : 0;
+        continue;
+      }
+    }
+    if (op != NYIR_LOAD_LOCAL || !valid_slot ||
+        load->scalar_class != NYIR_SCALAR_UNKNOWN)
       continue;
-    for (size_t j = i; j > 0; --j) {
-      nyr_inst_t *prev = &f->data[j - 1];
+    size_t j = i;
+    if (last_store) {
+      j = last_store[load->imm];
+      if (j <= barrier)
+        continue;
+    }
+    for (; j > 0; --j) {
+      const nyr_inst_t *prev = &f->data[j - 1];
       if (prev->op == NYIR_STORE_LOCAL && prev->imm == load->imm) {
         nyr_scalar_class_t cls = prev->scalar_class;
         if (cls == NYIR_SCALAR_UNKNOWN && prev->a >= 0 &&
@@ -321,6 +354,7 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
         break;
     }
   }
+  free(last_store);
 
   /*
    * Return register classes are a function-wide ABI contract. A return can
@@ -463,6 +497,8 @@ static bool nyr_verify_checkpoint(nyr_func_t *f, const char *pass_name) {
 static bool nyr_pass_is_skipped(bool (*pass)(nyr_func_t *)) {
   if (nyr_pass_stopped)
     return true;
+  if (!nyr_disabled_pass)
+    return false;
   const char *name = nyr_debug_pass_name(pass);
   /*
    * The disable control accepts a comma-separated pass list.
@@ -485,6 +521,8 @@ static bool nyr_pass_is_skipped(bool (*pass)(nyr_func_t *)) {
 }
 
 static void nyr_finish_pass(bool (*pass)(nyr_func_t *)) {
+  if (!nyr_stop_after_pass)
+    return;
   const char *name = nyr_debug_pass_name(pass);
   if (nyr_stop_after_pass && strcmp(nyr_stop_after_pass, name) == 0)
     nyr_pass_stopped = true;
@@ -658,8 +696,8 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   bool want_ir_diff = ny_dbg_is_enabled(NY_DBG_IR_DIFF);
   size_t before_insts = f ? f->len : 0;
   int before_values = f ? f->next_value : 0;
-  size_t before_blocks = nyr_block_count(f);
   bool trace_heuristic = ny_dbg_is_enabled(NY_DBG_HEURISTIC);
+  size_t before_blocks = trace_heuristic ? nyr_block_count(f) : 0;
   bool trace_opt_miss = ny_dbg_is_enabled(NY_DBG_OPT_MISS);
   bool trace_fingerprint = ny_trace_enabled("NY_TRACE_FINGERPRINT");
   bool trace_flaky = ny_trace_enabled("NY_TRACE_FLAKY_PASS");
@@ -670,8 +708,10 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
           : 0;
   bool ok = false;
 
-  snprintf(ir_phase, sizeof(ir_phase), "%s input", name);
-  NY_DBG_IR_FULL(f, ir_phase);
+  if (ny_dbg_enabled & NY_DBG_IR_FULL) {
+    snprintf(ir_phase, sizeof(ir_phase), "%s input", name);
+    NY_DBG_IR_FULL(f, ir_phase);
+  }
   if ((want_tv || want_ir_diff || trace_flaky) &&
       !nyr_ir_func_clone(f, &before)) {
     if (out_ms)
@@ -680,8 +720,10 @@ static bool timed_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   }
   ny_tick_t t0_start = ny_ticks_now();
   ok = pass(f);
-  snprintf(ir_phase, sizeof(ir_phase), "%s output", name);
-  NY_DBG_IR_FULL(f, ir_phase);
+  if (ny_dbg_enabled & NY_DBG_IR_FULL) {
+    snprintf(ir_phase, sizeof(ir_phase), "%s output", name);
+    NY_DBG_IR_FULL(f, ir_phase);
+  }
   if (ok)
     nyr_refresh_metadata(f);
   if (ok)
@@ -999,6 +1041,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_dce, "dce"},
     {nyr_dead_arg_elim, "dead_arg_elim"},
     {nyr_ipa_constprop, "ipa_constprop"},
+    {nyr_ipa_finite_specialize, "ipa_finite_specialize"},
     {nyr_dead_store_elim, "dead_store_elim"},
     {nyr_redundant_load_elim, "redundant_load_elim"},
     {nyr_jump_thread, "jump_thread"},
@@ -1020,6 +1063,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_addr_reassoc, "addr_reassoc"},
     {nyr_dead_alloc_elim, "dead_alloc_elim"},
     {nyr_range_check_fold, "range_check_fold"},
+    {nyr_range_pair_fold, "range_pair_fold"},
     {nyr_memory_ssa_forward, "memory_ssa_forward"},
     {nyr_escape_sroa, "escape_sroa"},
     {nyr_tbuf_scalar_len, "tbuf_scalar_len"},
@@ -1874,9 +1918,10 @@ static void nyr_stats_append(nyr_opt_stats_t *stats, const char *name,
 static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                          nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
   bool skipped = nyr_pass_is_skipped(pass);
+  bool collect = stats && !skipped && stats->pass_count < NYIR_MAX_PASS_STATS;
   size_t before = f ? f->len : 0;
   int before_values = f ? f->next_value : 0;
-  size_t before_blocks = nyr_block_count(f);
+  size_t before_blocks = collect ? nyr_block_count(f) : 0;
   if (skipped && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event("NYIR_PASS", "%s: skip", nyr_debug_pass_name(pass));
   double ms = 0;
@@ -1884,10 +1929,10 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                 : timed_pass(f, pass, &ms);
   if (!r)
     *ok = false;
-  if (!skipped)
+  if (stats && !skipped)
     nyr_stats_append(stats, nyr_debug_pass_name(pass), ms, before,
                      f ? f->len : 0, before_values, f ? f->next_value : 0,
-                     before_blocks, nyr_block_count(f));
+                     before_blocks, collect ? nyr_block_count(f) : 0);
   return r;
 }
 
@@ -2508,6 +2553,8 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_ipa_constprop, stats, dump, &ok);
     if (ok && !nyr_pass_stopped)
+      nyr_run_pass(f, nyr_ipa_finite_specialize, stats, dump, &ok);
+    if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_adce, stats, dump, &ok);
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_dead_arg_elim, stats, dump, &ok);
@@ -2534,6 +2581,8 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
      * Diagnostic: NYTRIX_DUMP_FINAL_NYIR=1 prints each function as it
      * leaves the scalar pipeline (the module-level route).
      */
+    if (ok && !nyr_pass_stopped)
+      nyr_run_pass(f, nyr_range_pair_fold, stats, dump, &ok);
     if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
       nyr_dump(stderr, f, "final");
     /*

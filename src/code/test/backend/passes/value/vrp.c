@@ -32,7 +32,80 @@ static int ny_load_local(nyr_func_t *f, int64_t slot) {
   return nyr_opt_emit_imm(f, NYIR_LOAD_LOCAL, slot);
 }
 
+/* The correlation must be derived from the actual arithmetic, not from an
+ * assumed remainder opcode: a neighboring magic constant is not equivalent
+ * to modulo 97 throughout the same domain. */
+static bool check_magic_remainder_range(void) {
+  const int64_t multipliers[] = {10811, 10810, 10812, INT64_MAX};
+  for (size_t i = 0; i < sizeof(multipliers) / sizeof(multipliers[0]); ++i) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int raw = ny_load_local(&f, 0);
+    int x = nyr_opt_binop(&f, NYIR_AND_I64, raw, nyr_opt_const(&f, 8191));
+    int product = nyr_opt_binop(&f, NYIR_MUL_I64, x,
+                                nyr_opt_const(&f, multipliers[i]));
+    int q = nyr_opt_binop(&f, NYIR_SAR_I64, product, nyr_opt_const(&f, 20));
+    int scaled = nyr_opt_binop(&f, NYIR_MUL_I64, q, nyr_opt_const(&f, 97));
+    int r = nyr_opt_binop(&f, NYIR_SUB_I64, x, scaled);
+    nyr_opt_ret(&f, r);
+    if (!nyr_opt_verify(&f, "vrp/magic-before")) {
+      nyr_ir_func_free(&f);
+      return false;
+    }
+    nyr_vrp(&f);
+    const nyr_inst_t *def = ny_find_def(&f, r);
+    bool ok = nyr_opt_verify(&f, "vrp/magic-after") && def;
+    if (ok && i == 3) {
+      ok = ny_unknown_range(def); /* multiplication can wrap */
+    } else if (ok) {
+      ok = def->range.has_min && def->range.has_max;
+      if (i == 0)
+        ok &= ny_exact_range(def, 0, 96);
+      for (int64_t n = 0; ok && n <= 8191; ++n) {
+        int64_t actual = n - ((n * multipliers[i]) >> 20) * 97;
+        ok = actual >= def->range.min && actual <= def->range.max;
+      }
+    }
+    nyr_ir_func_free(&f);
+    if (!ok) {
+      fprintf(stderr, "[vrp] correlated remainder case %zu failed\n", i);
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Arithmetic right shift of negative values is implementation-defined in C.
+ * VRP must still publish the same floor-shift interval on every host. */
+static bool check_arithmetic_shift_ranges(void) {
+  const struct {
+    int64_t value, shift, expected;
+  } cases[] = {{-9, 3, -2}, {INT64_MIN, 63, -1},
+               {INT64_MAX, 63, 0}, {-1, 0, -1}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int input = nyr_opt_const(&f, cases[i].value);
+    int amount = nyr_opt_const(&f, cases[i].shift);
+    int result = nyr_opt_binop(&f, NYIR_SAR_I64, input, amount);
+    nyr_opt_ret(&f, result);
+    bool ok = nyr_opt_verify(&f, "vrp/sar-before");
+    nyr_vrp(&f);
+    const nyr_inst_t *def = ny_find_def(&f, result);
+    ok = ok && nyr_opt_verify(&f, "vrp/sar-after") &&
+         ny_exact_range(def, cases[i].expected, cases[i].expected);
+    if (!ok)
+      fprintf(stderr, "[vrp] arithmetic shift case %zu failed\n", i);
+    nyr_ir_func_free(&f);
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
 int main(void) {
+  if (!check_magic_remainder_range() || !check_arithmetic_shift_ranges())
+    return 1;
   nyr_func_t f;
   nyr_opt_begin(&f);
 

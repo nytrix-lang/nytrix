@@ -96,6 +96,8 @@ static void nyr_vector_report_reject_counts(
 
 static void nyr_vector_trace(const nyr_func_t *f, size_t pc, const char *status,
                              const char *reason, int vf) {
+  if (!nyr_vector_trace_enabled())
+    return;
   const nyr_inst_t *in = f && pc < f->len ? &f->data[pc] : NULL;
   const nyr_inst_t *site = in;
   if (f && in && (!in->debug.file || in->debug.line == 0)) {
@@ -106,7 +108,7 @@ static void nyr_vector_trace(const nyr_func_t *f, size_t pc, const char *status,
       }
     }
   }
-  if (status && strcmp(status, "reject") == 0 && nyr_vector_trace_enabled())
+  if (status && strcmp(status, "reject") == 0)
     nyr_vector_count_reject(reason ? reason : "none",
                             site ? site->debug.file : NULL);
   if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
@@ -116,8 +118,6 @@ static void nyr_vector_trace(const nyr_func_t *f, size_t pc, const char *status,
         site && site->debug.file ? site->debug.file : "<unknown>",
         site ? site->debug.line : 0, site ? site->debug.column : 0,
         reason ? reason : "none");
-  if (!nyr_vector_trace_enabled())
-    return;
   const char *file = site && site->debug.file ? site->debug.file : "<unknown>";
   unsigned line = site ? site->debug.line : 0;
   unsigned column = site ? site->debug.column : 0;
@@ -4965,9 +4965,13 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     size_t broadcast_count = 0;
     for (size_t v = 0; v < scalar_value_count; ++v)
       broadcast_count += broadcast_value[v];
+    /* A splat inserted in the unique predecessor does not create a PHI
+     * edge. An unlabeled entry block is a valid insertion point; only new
+     * vector recurrence PHIs require a named predecessor. */
     if ((broadcast_count || vec_arith_count || need_iv_vec) &&
         (!unique_loop_preheader(&cfg, in_loop, header, &broadcast_preheader) ||
-         cfg.block_label[broadcast_preheader] < 0)) {
+         ((vec_arith_count || need_iv_vec) &&
+          cfg.block_label[broadcast_preheader] < 0))) {
       free(vec);
       free(rewrite);
       free(use_iv_vec);

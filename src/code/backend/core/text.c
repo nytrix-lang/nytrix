@@ -3158,6 +3158,10 @@ bool nyr_text_print_function(FILE *out, const nyr_func_t *f, const char *name) {
       print_val(out, in->a);
       fprintf(out, ", @L%" PRId64, in->imm);
       break;
+    case NYIR_BR_INDIRECT:
+      fprintf(out, " ");
+      print_val(out, in->a);
+      break;
     case NYIR_CONST_I64:
       fprintf(out, " %" PRId64, in->imm);
       break;

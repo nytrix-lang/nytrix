@@ -194,6 +194,11 @@ typedef enum {
   NYIR_VEC8_SELECT_I64,
   /* Four-lane signed i64 division by non-zero constant in->imm (!= 0, 1, -1, INT64_MIN). */
   NYIR_VEC8_DIV_CONST_I64,
+  /* Computed goto. .a is the target address; possible successors are
+   * NYIR_LABEL instructions bearing NYIR_INST_F_LABEL_ADDRESS_TAKEN.
+   * Frontends must use this only when no scope cleanup is needed on the edge.
+   * Targets belong to the same function (GNU labels-as-values contract). */
+  NYIR_BR_INDIRECT,
   NYIR_OP_COUNT,
 } nyr_op_t;
 
@@ -313,6 +318,10 @@ typedef enum {
 #define NYIR_INST_F_ASM_UNLOCKED (1u << 20)
 /* Marks a block label whose address is embedded in C static data. */
 #define NYIR_INST_F_LABEL_ADDRESS_TAKEN (1u << 18)
+/* -mcmodel=kernel: symbols fit the sign-extended 32-bit high-half range.
+ * Absolute relocation avoids objtool's warning for RIP-relative C jump
+ * tables, and matches the kernel's GCC relocation convention. */
+#define NYIR_INST_F_KERNEL_ABS32S (1u << 29)
 /*
  * Set on integer ALU operations (add/sub/mul/shl) when range analysis proves
  * the operation cannot overflow. Allows codegen to emit non-checking variants.
@@ -1070,6 +1079,7 @@ bool nyr_inline_small(nyr_func_t *f);
 bool nyr_inline_general(nyr_func_t *f);
 /* Propagate constants through conservative local pure calls. */
 bool nyr_ipa_constprop(nyr_func_t *f);
+bool nyr_ipa_finite_specialize(nyr_func_t *f);
 bool nyr_loop_unroll(nyr_func_t *f);
 bool nyr_scev_lite(nyr_func_t *f);
 bool nyr_irce(nyr_func_t *f);
@@ -1128,6 +1138,7 @@ bool nyr_addr_reassoc(nyr_func_t *f);
 extern _Thread_local bool nyr_ifconv_late;
 bool nyr_dead_alloc_elim(nyr_func_t *f);
 bool nyr_range_check_fold(nyr_func_t *f);
+bool nyr_range_pair_fold(nyr_func_t *f);
 bool nyr_rewrite_fuel(nyr_func_t *f);
 /** Equality-saturation e-graph over pure scalar integer ops (see opt/egraph.c).
  */

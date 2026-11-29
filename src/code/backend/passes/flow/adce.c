@@ -46,6 +46,7 @@ static bool inst_has_side_effects(const nyr_func_t *f, const nyr_inst_t *in) {
   case NYIR_STORE_I64:
   case NYIR_BR:
   case NYIR_BR_IF:
+  case NYIR_BR_INDIRECT:
   case NYIR_RET:
   case NYIR_ALLOCA:
   case NYIR_BOUNDS_CHECK:
@@ -82,7 +83,8 @@ static bool inst_has_side_effects(const nyr_func_t *f, const nyr_inst_t *in) {
  * Check if an instruction is a control flow instruction.
  */
 static bool is_control_flow(const nyr_inst_t *in) {
-  return in->op == NYIR_BR || in->op == NYIR_BR_IF || in->op == NYIR_RET;
+  return in->op == NYIR_BR || in->op == NYIR_BR_IF ||
+         in->op == NYIR_BR_INDIRECT || in->op == NYIR_RET;
 }
 
 /*

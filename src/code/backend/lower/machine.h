@@ -135,6 +135,10 @@ typedef enum {
   NYR_MACH_VSHR,
   /* POPCNT of a value already masked to 32 bits. */
   NYR_MACH_POPCOUNT64,
+  /* Sum the eight unsigned bytes independently within each qword. */
+  NYR_MACH_VBYTE_SUM,
+  /* Population count of the low 32 bits of each qword. */
+  NYR_MACH_VPOPCOUNT32,
 } nyr_mach_opcode_t;
 
 typedef enum {
@@ -223,10 +227,14 @@ typedef struct {
   size_t home_slot_count;
   /* C translation unit: plain `main`, no language runtime startup. */
   bool c_abi;
+  /* Honor the C frontend's explicit -fomit-frame-pointer request in the
+   * native x86-64 object encoder by rebasing frame homes to RSP. */
+  bool omit_frame_pointer;
   bool x64_endbr;
   bool x64_return_thunk;
   bool x64_indirect_thunk;
   bool x64_inline_thunk;
+  bool x64_pic;
   /* Largest block label so far; labels above it need no duplicate scan. */
   uint32_t max_block_label;
 } nyr_mach_func_t;

@@ -102,14 +102,16 @@ static int cfg_label_map_find(const nyr_label_map_t *map, int64_t label) {
   return -1;
 }
 
-static bool cfg_add_successor(size_t *successors, size_t *counts, size_t from,
-                              size_t to) {
-  if (!successors || !counts || counts[from] >= 2)
+static bool cfg_add_successor(size_t *successors, size_t *counts, size_t stride,
+                              size_t from, size_t to) {
+  if (!successors || !counts)
     return false;
   for (size_t i = 0; i < counts[from]; ++i)
-    if (successors[from * 2 + i] == to)
+    if (successors[from * stride + i] == to)
       return true;
-  successors[from * 2 + counts[from]++] = to;
+  if (counts[from] >= stride)
+    return false;
+  successors[from * stride + counts[from]++] = to;
   return true;
 }
 
@@ -237,6 +239,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     if (f->data[i].op == NYIR_LABEL)
       boundary[i] = true;
     if ((f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF ||
+         f->data[i].op == NYIR_BR_INDIRECT ||
          f->data[i].op == NYIR_RET ||
          (f->data[i].op == NYIR_INLINE_ASM &&
           (f->data[i].imm == -14 || f->data[i].imm == -82 ||
@@ -253,10 +256,20 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       free(boundary);
     return true;
   }
-  /*
-   * CFG topology is bounded by two outgoing edges per block.
-   */
-  if (blocks > SIZE_MAX - 63 || blocks > SIZE_MAX / 2) {
+  /* A computed goto has one edge to every address-taken label. Keep ordinary
+   * CFGs in their two-edge representation, and expand only when needed. */
+  size_t indirect_targets = 0;
+  bool has_indirect_branch = false;
+  for (size_t i = 0; i < n; ++i) {
+    has_indirect_branch |= f->data[i].op == NYIR_BR_INDIRECT;
+    if (f->data[i].op == NYIR_LABEL &&
+        (f->data[i].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+      ++indirect_targets;
+  }
+  size_t successor_stride = has_indirect_branch ? indirect_targets + 2 : 2;
+  if (blocks > SIZE_MAX - 63 ||
+      successor_stride < indirect_targets ||
+      blocks > SIZE_MAX / successor_stride) {
     if (boundary_heap)
       free(boundary);
     return false;
@@ -302,13 +315,13 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     }
   }
   size_t successor_cap = 0;
-  if (!ny_size_mul_ok(blocks, 2, &successor_cap)) {
+  if (!ny_size_mul_ok(blocks, successor_stride, &successor_cap)) {
     cfg_label_map_free(&labels);
     nyr_cfg_free(cfg);
     return false;
   }
   size_t successors_s[512], successor_counts_s[256];
-  bool succ_heap = blocks > 256;
+  bool succ_heap = blocks > 256 || successor_stride != 2;
   size_t *successors =
       succ_heap ? ny_calloc_array(successor_cap, sizeof(*successors))
                 : successors_s;
@@ -332,6 +345,27 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     size_t end = nyr_block_last_non_nop(f, cfg, b);
     const nyr_inst_t *term =
         end > cfg->block_start[b] ? &f->data[end - 1] : NULL;
+    if (term && term->op == NYIR_BR_INDIRECT) {
+      /* Successors are the label addresses that this function can produce.
+       * A C computed goto to an address from another function is undefined. */
+      for (size_t target = 0; target < n; ++target) {
+        const nyr_inst_t *label = &f->data[target];
+        if (label->op != NYIR_LABEL ||
+            !(label->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+          continue;
+        int to = cfg_label_map_find(&labels, label->imm);
+        if (to < 0 || !cfg_add_successor(successors, successor_counts,
+                                         successor_stride, b, (size_t)to)) {
+          if (succ_heap) {
+            free(successors);
+            free(successor_counts);
+          }
+          cfg_label_map_free(&labels);
+          nyr_cfg_free(cfg);
+          return false;
+        }
+      }
+    }
     if (term &&
         (term->op == NYIR_BR || term->op == NYIR_BR_IF ||
          (term->op == NYIR_INLINE_ASM &&
@@ -339,7 +373,8 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       int64_t target_label = term->op == NYIR_INLINE_ASM ? term->c : term->imm;
       int to = cfg_label_map_find(&labels, target_label);
       if (to >= 0 &&
-          !cfg_add_successor(successors, successor_counts, b, (size_t)to)) {
+          !cfg_add_successor(successors, successor_counts,
+                             successor_stride, b, (size_t)to)) {
         if (succ_heap) {
           free(successors);
           free(successor_counts);
@@ -362,15 +397,18 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
                                    ? &f->data[prev_end - 1]
                                    : NULL;
       dead_nop_island =
-          prev && (prev->op == NYIR_BR || prev->op == NYIR_RET ||
+          prev && (prev->op == NYIR_BR || prev->op == NYIR_BR_INDIRECT ||
+                   prev->op == NYIR_RET ||
                    (prev->op == NYIR_INLINE_ASM &&
                     (prev->imm == -14 || prev->imm == -82 ||
                      prev->imm == -83)));
     }
     if (!dead_nop_island &&
-        (!term || (term->op != NYIR_BR && term->op != NYIR_RET))) {
+        (!term || (term->op != NYIR_BR && term->op != NYIR_BR_INDIRECT &&
+                   term->op != NYIR_RET))) {
       if (b + 1 < blocks &&
-          !cfg_add_successor(successors, successor_counts, b, b + 1)) {
+          !cfg_add_successor(successors, successor_counts,
+                             successor_stride, b, b + 1)) {
         if (succ_heap) {
           free(successors);
           free(successor_counts);
@@ -395,7 +433,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   for (size_t from = 0; from < blocks; ++from) {
     cfg->succ_offsets[from + 1] = successor_counts[from];
     for (size_t i = 0; i < successor_counts[from]; ++i)
-      ++cfg->pred_offsets[successors[from * 2 + i] + 1];
+      ++cfg->pred_offsets[successors[from * successor_stride + i] + 1];
   }
   for (size_t block = 0; block < blocks; ++block) {
     cfg->succ_offsets[block + 1] += cfg->succ_offsets[block];
@@ -430,7 +468,7 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   memcpy(pred_next, cfg->pred_offsets, blocks * sizeof(*pred_next));
   for (size_t from = 0; from < blocks; ++from)
     for (size_t i = 0; i < successor_counts[from]; ++i) {
-      size_t to = successors[from * 2 + i];
+      size_t to = successors[from * successor_stride + i];
       cfg->succ_blocks[cfg->succ_offsets[from] + i] = to;
       cfg->pred_blocks[pred_next[to]++] = from;
     }

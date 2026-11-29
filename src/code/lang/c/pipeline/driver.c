@@ -10,6 +10,7 @@
 #include "code/backend/core/internal.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/lower/machine.h"
+#include "code/backend/mach/verify.h"
 #include "code/backend/mach/object.h"
 #include "nyc_help.h"
 
@@ -253,6 +254,52 @@ static bool nyc_stackless_inline_candidate(const nyr_func_t *func) {
     }
   }
   return returns == 1;
+}
+
+/* A `static inline` shim that forwards directly to one external function
+ * should not survive as a separately allocated frame when -fconserve-stack
+ * is active.  GCC inlines these tiny wrappers even when their target lives
+ * in an __init section.  Leaving the wrapper in ordinary .text both adds a
+ * redundant call and creates a real .text -> .init.text reference which
+ * modpost diagnoses as a lifetime violation.  Only side-effect-free argument
+ * preparation plus the one call and return is eligible; general inlining
+ * still enforces the call's ABI and effect summary. */
+static bool nyc_tiny_call_forwarder_candidate(const nyr_func_t *func) {
+  if (!func || func->len > 24 || func->return_aggregate_size ||
+      func->param_count > 6)
+    return false;
+  size_t calls = 0, returns = 0;
+  for (size_t i = 0; i < func->len; ++i) {
+    const nyr_inst_t *in = &func->data[i];
+    switch (in->op) {
+    case NYIR_CALL:
+      if (!in->symbol || (in->flags & NYIR_INST_F_SRET) ||
+          in->imm < 0 || in->imm > NYIR_CALL_MAX_ARGS)
+        return false;
+      ++calls;
+      break;
+    case NYIR_RET:
+      ++returns;
+      break;
+    case NYIR_LOAD_LOCAL:
+    case NYIR_STORE_LOCAL:
+      if (in->imm < 0 || (uint64_t)in->imm >= func->param_count)
+        return false;
+      break;
+    case NYIR_CONST_I64:
+    case NYIR_COPY:
+    case NYIR_NOP:
+    case NYIR_ADD_I64:
+    case NYIR_AND_I64:
+    case NYIR_OR_I64:
+    case NYIR_SHL_I64:
+    case NYIR_SAR_I64:
+      break;
+    default:
+      return false;
+    }
+  }
+  return calls == 1 && returns == 1;
 }
 
 /*
@@ -886,6 +933,10 @@ static bool supported_by_default_flag(const char *option) {
       "-fno-function-sections",
       "-fno-data-sections",
       "-fno-jump-tables",
+      /* An alignment of one byte imposes no additional constraint on the
+       * native emitter; Kbuild uses these to disable loop/jump padding. */
+      "-falign-jumps=1",
+      "-falign-loops=1",
       "-fno-gcse",
       "-mtune=generic",
       "-mno-red-zone",
@@ -1436,9 +1487,15 @@ static size_t nyc_function_note_counter;
  */
 static char *nyc_text_insert(char *text, size_t at, const char *note) {
   size_t length = strlen(text), note_length = strlen(note);
-  char *grown = realloc(text, length + note_length + 1);
-  if (!grown)
+  if (at > length || note_length > SIZE_MAX - length - 1) {
+    free(text);
     return NULL;
+  }
+  char *grown = realloc(text, length + note_length + 1);
+  if (!grown) {
+    free(text);
+    return NULL;
+  }
   memmove(grown + at + note_length, grown + at, length - at + 1);
   memcpy(grown + at, note, note_length);
   return grown;
@@ -1483,7 +1540,11 @@ static char *nyc_apply_entry_notes(const char *name, const char *text) {
   if (nyc_patchable_total) {
     size_t id = nyc_function_note_counter++;
     char label[512];
-    snprintf(label, sizeof(label), "\n%s:\n", name);
+    int label_n = snprintf(label, sizeof(label), "\n%s:\n", name);
+    if (label_n < 0 || (size_t)label_n >= sizeof(label)) {
+      free(out);
+      return NULL;
+    }
     char *at = strstr(out, label);
     if (!at)
       return out;
@@ -1502,9 +1563,9 @@ static char *nyc_apply_entry_notes(const char *name, const char *text) {
         free(out);
         return NULL;
       }
-      nops[0] = '\0';
       for (unsigned i = 0; i < after_count; ++i)
-        strcat(nops, "\tnop\n");
+        memcpy(nops + (size_t)i * 5, "\tnop\n", 5);
+      nops[note_size - 1] = '\0';
       out = nyc_text_insert(out, body, nops);
       free(nops);
       if (!out)
@@ -1519,9 +1580,20 @@ static char *nyc_apply_entry_notes(const char *name, const char *text) {
       free(out);
       return NULL;
     }
-    int n = snprintf(prefix, note_size, ".Lnyc_pfe_%zu:\n", id);
-    for (unsigned i = 0; i < nyc_patchable_before; ++i)
-      n += snprintf(prefix + n, note_size - (size_t)n, "\tnop\n");
+    int written = snprintf(prefix, note_size, ".Lnyc_pfe_%zu:\n", id);
+    size_t padding = (size_t)nyc_patchable_before * 5;
+    if (written < 0 || (size_t)written >= note_size ||
+        padding >= note_size - (size_t)written) {
+      free(prefix);
+      free(out);
+      return NULL;
+    }
+    size_t n = (size_t)written;
+    for (unsigned i = 0; i < nyc_patchable_before; ++i) {
+      memcpy(prefix + n, "\tnop\n", 5);
+      n += 5;
+    }
+    prefix[n] = '\0';
     out = nyc_text_insert(out, label_offset, prefix);
     if (!out) {
       free(prefix);
@@ -2698,6 +2770,7 @@ static bool write_c_unit_assembly(
       if (target->target == NY_NATIVE_TARGET_X86_64) {
         bool emitted_machine = false;
         bool has_memory_access = false;
+        bool has_indirect_branch = false;
         for (size_t h = 0; h < sizeof(float_helpers) / sizeof(*float_helpers);
              ++h)
           if (strcmp(unit->names[i], float_helpers[h]) == 0)
@@ -2708,13 +2781,14 @@ static bool write_c_unit_assembly(
               in->op == NYIR_ADDR_LOCAL || in->op == NYIR_LOAD_I64 ||
               in->op == NYIR_STORE_I64 || in->op == NYIR_ALLOCA ||
               in->op == NYIR_COPY_STRUCT;
+          has_indirect_branch |= in->op == NYIR_BR_INDIRECT;
           if (in->op == NYIR_CALL && in->symbol)
             for (size_t h = 0;
                  h < sizeof(float_helpers) / sizeof(*float_helpers); ++h)
               if (strcmp(in->symbol, float_helpers[h]) == 0)
                 float_helper_refs |= 1u << h;
         }
-        if (strcmp(target->object_format, "elf") == 0 &&
+        if (!has_indirect_branch && strcmp(target->object_format, "elf") == 0 &&
             target->abi == NY_NATIVE_ABI_SYSV &&
             (!has_memory_access || !getenv("NYC_DISABLE_MACH_MEM_ASM"))) {
           nyr_mach_func_t machine = {0};
@@ -3315,14 +3389,53 @@ static int compile_source(int argc, char **argv, int source_arg,
           for (size_t inst = 0; !required && inst < callee->len; ++inst)
             required = callee->data[inst].op == NYIR_INLINE_ASM &&
                        callee->data[inst].imm == -100;
+          bool tiny_forwarder =
+              unit.function_local[fn] && unit.function_inline[fn] &&
+              nyc_tiny_call_forwarder_candidate(callee);
+          if (tiny_forwarder) {
+            /* Only force a tiny forwarding shim when ALL its call sites
+             * live in init-only code.  The shim's ordinary .text section
+             * would otherwise reference an __init callee after that memory
+             * is released.  Forcing every ordinary wrapper inline instead
+             * perturbs unrelated kernel noreturn/exception CFGs and creates
+             * objtool false reachability and missing-noreturn diagnostics. */
+            bool has_init_caller = false;
+            for (size_t caller = 0; tiny_forwarder && caller < unit.count;
+                 ++caller) {
+              const nyr_func_t *body = &unit.funcs[caller];
+              for (size_t pc = 0; pc < body->len; ++pc) {
+                const nyr_inst_t *call = &body->data[pc];
+                if (call->op != NYIR_CALL || !call->symbol ||
+                    strcmp(call->symbol, unit.names[fn]) != 0)
+                  continue;
+                const char *section = unit.function_sections
+                                          ? unit.function_sections[caller]
+                                          : NULL;
+                bool is_init = section &&
+                               (strstr(section, ".init.text") != NULL ||
+                                strstr(section, ".meminit.text") != NULL ||
+                                strstr(section, ".ref.text") != NULL);
+                has_init_caller |= is_init;
+                if (!is_init) {
+                  tiny_forwarder = false;
+                  break;
+                }
+              }
+            }
+            tiny_forwarder &= has_init_caller;
+            if (tiny_forwarder && getenv("NYC_TRACE_INIT_FORWARDER"))
+              fprintf(stderr, "NYC inlined init-only forwarding shim: %s\n",
+                      unit.names[fn]);
+          }
           if (pass == 0 ? required
                         : !required && unit.function_local[fn] &&
                               unit.function_inline[fn] &&
-                              nyc_stackless_inline_candidate(callee))
+                              (nyc_stackless_inline_candidate(callee) ||
+                               tiny_forwarder))
           {
             targeted_callees[targeted_callee_count] = inline_callees[c];
             targeted_callees[targeted_callee_count++].force =
-                unit.function_always_inline[fn];
+                unit.function_always_inline[fn] || tiny_forwarder;
           }
         }
         if (!targeted_callee_count)
@@ -3521,6 +3634,38 @@ static int compile_source(int argc, char **argv, int source_arg,
     }
     if (ok)
       ok = nyc_unit_prune_static(&unit, err, sizeof(err));
+    /* Late inlining and C-unit specialization can introduce literal
+     * predicates after the main optimization pipeline has finished.  A
+     * branch known not to execute can then appear to escape a kernel SMAP
+     * user-access region before its mandatory CLAC.  Clean up those regions
+     * here, but NOT unrelated functions: re-running SCCP over arbitrary
+     * late-stage noreturn/exception CFGs changes their objtool reachability
+     * contracts, which the ordinary optimizer has already established. */
+    for (size_t f = 0; ok && driver->optimization >= 1 && f < unit.count;
+         ++f) {
+      nyr_func_t *func = &unit.funcs[f];
+      bool has_smap_asm = false;
+      for (size_t ii = 0; ii < func->len && !has_smap_asm; ++ii) {
+        const nyr_inst_t *in = &func->data[ii];
+        has_smap_asm = in->op == NYIR_INLINE_ASM && in->symbol &&
+                       (strstr(in->symbol, "stac") ||
+                        strstr(in->symbol, "clac"));
+      }
+      if (!has_smap_asm)
+        continue;
+      if (getenv("NYC_TRACE_UACCESS_CLEANUP"))
+        fprintf(stderr, "NYC SMAP CFG cleanup: %s\n", unit.names[f]);
+      ok = nyr_sccp(func) && nyr_const_fold(func) &&
+           nyr_cfg_simplify(func) &&
+           nyr_dce(func) && nyr_compact(func);
+      if (ok) {
+        nyr_refresh_metadata(func);
+        ok = nyr_verify(func, err, sizeof(err));
+      }
+      if (!ok && !err[0])
+        snprintf(err, sizeof(err), "late C-unit CFG cleanup failed in %s",
+                 unit.names[f]);
+    }
     for (size_t f = 0; ok && f < unit.count; ++f) {
       nyr_func_t *func = &unit.funcs[f];
       const nyr_inst_t **defs = NULL;
@@ -3613,6 +3758,18 @@ static int compile_source(int argc, char **argv, int source_arg,
     for (size_t i = 0; ok && driver->stack_protector && i < unit.count; ++i)
       if (!unit.function_no_stack_protector[i])
         ok = nyc_protect_stack(&unit.funcs[i], driver, err, sizeof(err));
+    /* The kernel code model guarantees a signed 32-bit address range at
+     * link time. Use absolute sign-extended symbol materialization for
+     * objects in that model, as GCC does. With RIP-relative references,
+     * Linux objtool treats computed-goto tables as suspect switch tables
+     * and masks unreachable-instruction diagnostics for the entire object. */
+    if (ok && driver->kernel_model && !driver->position_independent &&
+        abi == NYC_ABI_SYSV_X86_64) {
+      for (size_t f = 0; f < unit.count; ++f)
+        for (size_t i = 0; i < unit.funcs[f].len; ++i)
+          if (unit.funcs[f].data[i].op == NYIR_ADDR_SYMBOL)
+            unit.funcs[f].data[i].flags |= NYIR_INST_F_KERNEL_ABS32S;
+    }
     if (ok && driver->assembly_output)
       ok = write_c_unit_assembly(
           &unit, &target_info, output_path, driver->verbose_assembly,
@@ -3790,7 +3947,7 @@ static int compile_source(int argc, char **argv, int source_arg,
                     argv[source_arg],
                     unit.has_hidden_references ? "ELF hidden symbol references"
                     : raw_file_asm              ? "file-scope assembly"
-                                                : "an inline-asm form");
+                                                : "an unsupported native instruction");
             ok = true;
             err[0] = '\0';
           }
@@ -3804,6 +3961,13 @@ static int compile_source(int argc, char **argv, int source_arg,
         free(data_relocs);
       }
     }
+    /* Verify the actual ELF bytes, including objects assembled by GNU as.
+     * IR checks alone cannot detect malformed section headers, stale symbol
+     * indices, or out-of-bounds relocations introduced during serialization. */
+    if (ok && !driver->assembly_output && abi == NYC_ABI_SYSV_X86_64 &&
+        getenv("NYC_VERIFY") &&
+        !nyr_elf64_verify_relocatable_file(output_path, err, sizeof(err)))
+      ok = false;
     if (!ok && !err[0])
       snprintf(err, sizeof(err), "C translation-unit compilation failed");
     if (ok)

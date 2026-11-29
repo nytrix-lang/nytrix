@@ -2,6 +2,7 @@
  * Value-use edits must not reinterpret asm-goto labels as SSA values.
  */
 #include "nyr/nyr.h"
+#include "code/backend/passes/util.h"
 #include "opt.h"
 
 static bool check_label(int64_t kind, int label) {
@@ -54,10 +55,33 @@ static bool check_label(int64_t kind, int label) {
   return ok;
 }
 
+static bool check_loop_filter(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  /* Label numbering is deliberately unrelated to instruction order. */
+  nyr_opt_label(&f, 1000);
+  int condition = nyr_opt_const(&f, 1);
+  nyr_opt_br_if(&f, condition, 17);
+  nyr_opt_label(&f, 17);
+  nyr_opt_br(&f, 81); /* Low-six-bit collision is a forward edge. */
+  nyr_opt_label(&f, 81);
+  nyr_opt_ret(&f, condition);
+  bool ok = !nyr_has_loop(&f);
+  f.data[f.len - 1].op = NYIR_BR;
+  f.data[f.len - 1].imm = 17;
+  ok = ok && nyr_has_loop(&f);
+  f.data[f.len - 1].imm = 81;
+  ok = ok && nyr_has_loop(&f);
+  nyr_ir_func_free(&f);
+  if (!ok)
+    fprintf(stderr, "[use-def-labels] loop prefilter changed CFG result\n");
+  return ok;
+}
+
 int main(void) {
   const int64_t kinds[] = {-14, -82, -83};
   for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i)
     if (!check_label(kinds[i], 0) || !check_label(kinds[i], 10000))
       return 1;
-  return 0;
+  return check_loop_filter() ? 0 : 1;
 }

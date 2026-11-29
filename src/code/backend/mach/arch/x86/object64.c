@@ -43,6 +43,13 @@ typedef struct {
   uint32_t *patch_block;
   size_t patch_count;
   size_t patch_cap;
+  /* Function-local read-only vector literals. Patch after branch compaction
+   * so both code and literal locations are final. */
+  struct {
+    size_t at;
+    unsigned literal;
+  } *popcount_patches;
+  size_t popcount_patch_len, popcount_patch_cap;
   nyr_x64_obj_reloc_t *relocs;
   size_t reloc_count;
   size_t reloc_cap;
@@ -125,6 +132,9 @@ typedef struct {
   size_t cur_block;
   bool cur_block_valid;
   bool *color_seeded;
+  bool color_seeded_heap;
+  bool fp_color_seeded_heap;
+  bool vec_color_seeded_heap;
   /*
    * Dedicated callee-saved colors for loop PHIs and COPY snapshots.
    */
@@ -278,6 +288,7 @@ typedef struct {
   bool *decolored_literal;
   int *frame_slot_offsets;
   size_t vreg_home_bytes;
+  size_t frame_bytes;
   /*
    * Defining instruction index per vreg (SIZE_MAX when none), built once
    * per function for address-mode decomposition.
@@ -362,12 +373,11 @@ typedef struct {
   const unsigned char *home_dead; /* second pass, indexed by -off */
   size_t home_limit;
   /*
-   * Per vreg, 1 + the last instruction that loads a float through it or
-   * stores a float through it (0: none); built on first use for `mach`.
+   * Per-vreg reference extents, built on first use for `mach`.
    */
-  size_t *float_mem_last;
-  const nyr_mach_inst_t *float_mem_insts;
-  size_t float_mem_len;
+  struct mach_ref_extent *ref_extent;
+  const nyr_mach_inst_t *ref_extent_insts;
+  size_t ref_extent_len;
   /*
    * Dead frame omission: track whether any [rbp + disp] operand was emitted.
    */
@@ -375,10 +385,16 @@ typedef struct {
   bool omit_rbp_frame;
   bool suppress_frame_alloc;
   bool had_frame_or_rbp;
+  /* In frame-pointer-omitted functions, frame operands are addressed from
+   * the current RSP.  bias converts the old RBP displacement to the fixed
+   * post-prologue RSP coordinate; rsp_adjust tracks temporary outgoing-call
+   * areas below that coordinate. */
+  int64_t frame_rsp_bias;
+  int64_t rsp_adjust;
 } nyr_x64_mach_enc_t;
 
 static bool mach_no_caller_save_loop_gpr(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     /*
      * Opt-in: NYTRIX_CALLER_SAVE_LOOP_GPR=1. It miscompiles crc32 and
@@ -391,7 +407,7 @@ static bool mach_no_caller_save_loop_gpr(void) {
 }
 
 static bool mach_no_dead_frame_omit(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_DEAD_FRAME_OMIT");
     disabled = env && *env && strcmp(env, "0") != 0;
@@ -405,8 +421,6 @@ static bool mach_note_rbp_ref(nyr_x64_mach_enc_t *e) {
   if (!e)
     return false;
   e->rbp_ref_seen = true;
-  if (e->omit_rbp_frame)
-    return mach_err(e, "x64 machine form encode: rbp ref with omitted frame");
   return true;
 }
 
@@ -476,6 +490,7 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   e->addr_fold = NULL;
   e->addr_fold_known = NULL;
   e->vreg_home_offs = NULL;
+  free(e->vreg_home_shared);
   e->vreg_home_shared = NULL;
   free(e->shared_home_offs);
   e->shared_home_offs = NULL;
@@ -540,6 +555,44 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
 }
 
 static void mach_enc_free_scratch(nyr_x64_mach_enc_t *e) {
+  if (e->color_seeded_heap)
+    free(e->color_seeded);
+  if (e->fp_color_seeded_heap)
+    free(e->fp_color_seeded);
+  if (e->vec_color_seeded_heap)
+    free(e->vec_color_seeded);
+  e->color_seeded = NULL;
+  e->fp_color_seeded = NULL;
+  e->vec_color_seeded = NULL;
+  e->color_seeded_heap = false;
+  e->fp_color_seeded_heap = false;
+  e->vec_color_seeded_heap = false;
+  free(e->fp_seed_inst);
+  free(e->fp_last_def_inst);
+  e->fp_seed_inst = NULL;
+  e->fp_last_def_inst = NULL;
+  free(e->def_inst);
+  free(e->def_count);
+  free(e->gpr_home_stored);
+  free(e->vec_home_stored);
+  e->def_inst = NULL;
+  e->def_count = NULL;
+  e->gpr_home_stored = NULL;
+  e->vec_home_stored = NULL;
+  free(e->home_store_counts);
+  free(e->home_offs_snapshot);
+  e->home_store_counts = NULL;
+  e->home_offs_snapshot = NULL;
+  nyr_mach_regalloc_free(&e->regalloc);
+  nyr_mach_regalloc_free(&e->fp_regalloc);
+  nyr_mach_regalloc_free(&e->vec_regalloc);
+  free(e->ref_extent);
+  e->ref_extent = NULL;
+  e->ref_extent_insts = NULL;
+  e->ref_extent_len = 0;
+  free(e->popcount_patches);
+  e->popcount_patches = NULL;
+  e->popcount_patch_len = e->popcount_patch_cap = 0;
   free(e->block_off);
   free(e->ymm_dirty_in);
   e->ymm_dirty_in = NULL;
@@ -582,9 +635,6 @@ static void mach_enc_free_scratch(nyr_x64_mach_enc_t *e) {
 static void mach_enc_dispose(nyr_x64_mach_enc_t *e) {
   if (!e)
     return;
-  free(e->float_mem_last);
-  e->float_mem_last = NULL;
-  e->float_mem_insts = NULL;
   mach_free_remat_maps(e);
   free(e->code.data);
   free(e->relocs);
@@ -855,7 +905,7 @@ static size_t mach_inst_input_uses_vreg(const nyr_mach_inst_t *in,
                                         uint32_t vreg);
 
 static bool mach_skip_literal_recolor(void) {
-  static int skip = -1;
+  static _Atomic int skip = -1;
   if (skip < 0) {
     const char *env = getenv("NYTRIX_NO_LITERAL_RECOLOR_SKIP");
     skip = !(env && *env && strcmp(env, "0") != 0);
@@ -1070,38 +1120,28 @@ static bool mach_is_known_copy(const nyr_mach_inst_t *in) {
 #define MACH_LOOP_GPR_MAX_RANGE_CELLS 1048576u
 #define MACH_LOOP_GPR_MAX_BLOCKS 2048u
 #define MACH_LOOP_GPR_WORK_BUDGET 400000u
-/*
- * The 256-bit set type only crosses static inline helpers in this file, so
- * the AVX return-ABI note for non-AVX builds does not apply.
- */
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic ignored "-Wpsabi"
-#endif
+/* Keep vector operations local: passing 256-bit vectors by value changes
+ * the helper ABI on non-AVX hosts, especially in unoptimized builds. */
 typedef uint64_t mach_set_t __attribute__((vector_size(32)));
-static inline mach_set_t mach_set_bit(size_t b) {
-  mach_set_t s = {0, 0, 0, 0};
-  s[b >> 6] = (uint64_t)1 << (b & 63u);
-  return s;
+static inline void mach_set_add(mach_set_t *s, size_t b) {
+  (*s)[b >> 6] |= (uint64_t)1 << (b & 63u);
 }
-static inline bool mach_set_any(mach_set_t s) {
-  return (s[0] | s[1] | s[2] | s[3]) != 0;
+static inline bool mach_set_any(const mach_set_t *s) {
+  return ((*s)[0] | (*s)[1] | (*s)[2] | (*s)[3]) != 0;
 }
-/*
- * Lowest set bit index; the set must be non-empty.
- */
-static inline unsigned mach_set_first(mach_set_t s) {
+/* Lowest set bit index; the set must be non-empty. */
+static inline unsigned mach_set_first(const mach_set_t *s) {
   for (unsigned w = 0; w < 4; ++w)
-    if (s[w])
-      return w * 64u + (unsigned)__builtin_ctzll(s[w]);
+    if ((*s)[w])
+      return w * 64u + (unsigned)__builtin_ctzll((*s)[w]);
   return 0;
 }
-static inline mach_set_t mach_set_clear_first(mach_set_t s) {
+static inline void mach_set_clear_first(mach_set_t *s) {
   for (unsigned w = 0; w < 4; ++w)
-    if (s[w]) {
-      s[w] &= s[w] - 1;
+    if ((*s)[w]) {
+      (*s)[w] &= (*s)[w] - 1;
       break;
     }
-  return s;
 }
 
 /*
@@ -1119,7 +1159,7 @@ static size_t mach_loop_gpr_color_blocker(const mach_loop_gpr_ranges_t *ranges,
                                           size_t *work) {
   bool has_interval = false;
   if (present)
-    has_interval = mach_set_any(present[vreg]);
+    has_interval = mach_set_any(&present[vreg]);
   else
     for (size_t b = 0; b < ranges->block_len; ++b)
       has_interval |=
@@ -1132,14 +1172,14 @@ static size_t mach_loop_gpr_color_blocker(const mach_loop_gpr_ranges_t *ranges,
       ++(*work);
     if (present) {
       mach_set_t common = present[vreg] & present[other];
-      while (mach_set_any(common)) {
-        unsigned b = mach_set_first(common);
+      while (mach_set_any(&common)) {
+        unsigned b = mach_set_first(&common);
         size_t a = (size_t)vreg * ranges->block_len + b;
         size_t c = other * ranges->block_len + b;
         if (ranges->starts[a] <= ranges->ends[c] &&
             ranges->starts[c] <= ranges->ends[a])
           return other;
-        common = mach_set_clear_first(common);
+        mach_set_clear_first(&common);
       }
     } else {
       for (size_t b = 0; b < ranges->block_len; ++b) {
@@ -1987,7 +2027,7 @@ static bool mach_loop_root_boost(const nyr_mach_func_t *m, size_t def_pc) {
   nyr_mach_opcode_t op = m->insts[def_pc].opcode;
   if (op == NYR_MACH_COPY)
     return false;
-  static int arith = -1;
+  static _Atomic int arith = -1;
   if (arith < 0) {
     const char *env = getenv("NYTRIX_LOOP_ROOT_BOOST_ARITH");
     arith = env && *env && strcmp(env, "0") != 0;
@@ -1996,7 +2036,7 @@ static bool mach_loop_root_boost(const nyr_mach_func_t *m, size_t def_pc) {
       (op == NYR_MACH_ADD || op == NYR_MACH_SUB || op == NYR_MACH_LEA)) {
     if (op == NYR_MACH_LEA &&
         m->insts[def_pc].src0.kind == NYR_MACH_OPERAND_FRAME) {
-      static int no_frame_lea = -1;
+      static _Atomic int no_frame_lea = -1;
       if (no_frame_lea < 0) {
         const char *env = getenv("NYTRIX_NO_LOOP_ROOT_FRAME_LEA");
         no_frame_lea = env && *env && strcmp(env, "0") != 0;
@@ -2138,7 +2178,7 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
     for (size_t v = 0; v < m->vreg_len; ++v)
       for (size_t b = 0; b < ranges.block_len; ++b)
         if (ranges.starts[v * ranges.block_len + b] != UINT32_MAX)
-          present[v] |= mach_set_bit(b);
+          mach_set_add(&present[v], b);
   for (size_t v = 0; v < m->vreg_len; ++v)
     vector_safe[v] =
         mach_loop_gpr_vector_safe_indexed(m, &ranges, (uint32_t)v, &hazard);
@@ -2394,7 +2434,7 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
    * they mirror another vreg; doubling them cost `viterbi` 7.4% by
    * outranking its DP recurrences.
    */
-  static int no_def_depth_fix = -1;
+  static _Atomic int no_def_depth_fix = -1;
   if (no_def_depth_fix < 0) {
     const char *env = getenv("NYTRIX_NO_DEF_DEPTH_FIX");
     no_def_depth_fix = env && *env && strcmp(env, "0") != 0;
@@ -2514,11 +2554,11 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
         if (!fixed_safe)
           continue;
         /*
-         * Per-block distinct-color pressure reserve: adding a NEW color to a
-         * heavy local-expression block (>=16 local defs) is capped at 9
-         * distinct loop-home colors so >=3 scratch colors stay available for
-         * block-local temporaries. Reusing a color already present in that
-         * block (disjoint live range) adds zero concurrent pressure.
+         * Per-block distinct-color pressure reserve: leave more colors for
+         * transient values in heavily unrolled blocks, where a short burst of
+         * independent loads and reductions raises local pressure. Reusing a
+         * color already present in that block (disjoint live range) adds zero
+         * concurrent pressure.
          */
         bool color_pressure_blocked = false;
         if (block_local_defs && block_color_mask && gp_limit > 9) {
@@ -2526,8 +2566,11 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
           for (size_t b = 0; b < ranges.block_len; ++b) {
             if (ranges.starts[(size_t)v * ranges.block_len + b] == UINT32_MAX)
               continue;
-            if (block_local_defs[b] >= 16 && !(block_color_mask[b] & cbit) &&
-                __builtin_popcount(block_color_mask[b]) >= 9) {
+            unsigned home_limit = block_local_defs[b] >= 32 ? 5u : 9u;
+            if (block_local_defs[b] >= 16 &&
+                !(block_color_mask[b] & cbit) &&
+                (unsigned)__builtin_popcount(block_color_mask[b]) >=
+                    home_limit) {
               color_pressure_blocked = true;
               break;
             }
@@ -2877,7 +2920,8 @@ static bool mach_home_store_skip(nyr_x64_mach_enc_t *e, int off) {
   if (index >= e->home_limit)
     return false;
   if (e->home_store_counts) {
-    e->home_store_counts[index]++;
+    if (e->home_store_counts[index] != UINT32_MAX)
+      e->home_store_counts[index]++;
     e->home_store_seen = true;
   }
   return e->home_dead && e->home_dead[index];
@@ -2917,8 +2961,15 @@ static void mach_build_home_shared_map(nyr_x64_mach_enc_t *e) {
     if (e->vreg_home_offs[v])
       sorted[m++] = e->vreg_home_offs[v];
   qsort(sorted, m, sizeof(*sorted), mach_home_off_cmp);
+  int *shared_home_offs =
+      malloc((m ? m : 1) * sizeof(*shared_home_offs));
+  if (!shared_home_offs) {
+    free(shared);
+    free(sorted);
+    return; /* unknown: callers answer conservatively */
+  }
   free(e->shared_home_offs);
-  e->shared_home_offs = malloc((m ? m : 1) * sizeof(*e->shared_home_offs));
+  e->shared_home_offs = shared_home_offs;
   e->shared_home_off_len = 0;
   for (size_t v = 0; v < n; ++v) {
     int off = e->vreg_home_offs[v];
@@ -3649,6 +3700,7 @@ static bool mach_end_segments(nyr_x64_mach_enc_t *e) {
 
 static bool mach_add_reloc(nyr_x64_mach_enc_t *e, const char *sym, int type);
 static bool mach_rbp_disp(nyr_x64_mach_enc_t *e, unsigned reg, int off);
+static bool mach_rsp_disp(nyr_x64_mach_enc_t *e, unsigned reg, int off);
 
 static bool mach_remat_addr_preg(nyr_x64_mach_enc_t *e, int preg,
                                  const nyr_mach_operand_t *addr) {
@@ -3658,10 +3710,14 @@ static bool mach_remat_addr_preg(nyr_x64_mach_enc_t *e, int preg,
     return mach_rex(e, true, preg >= 8, false, false) && mach_u8(e, 0x8d) &&
            mach_rbp_disp(e, (unsigned)preg, mach_slot_off(e, addr));
   if (addr->kind == NYR_MACH_OPERAND_SYMBOL && addr->as.symbol) {
+    bool got = e->mach->x64_pic && !addr->nonpreemptible;
     unsigned char modrm = (unsigned char)(0x05 | ((preg & 7) << 3));
-    return mach_rex(e, true, preg >= 8, false, false) && mach_u8(e, 0x8d) &&
+    return mach_rex(e, true, preg >= 8, false, false) &&
+           mach_u8(e, got ? 0x8b : 0x8d) &&
            mach_u8(e, modrm) &&
-           mach_add_reloc(e, addr->as.symbol, NY_RELOC_PC32) && mach_i32(e, 0);
+           mach_add_reloc(e, addr->as.symbol,
+                          got ? NY_RELOC_GOTPCREL : NY_RELOC_PC32) &&
+           mach_i32(e, 0);
   }
   return false;
 }
@@ -3671,7 +3727,7 @@ static bool mach_remat_addr_preg(nyr_x64_mach_enc_t *e, int preg,
  * NYTRIX_NO_FRAME_DISP8=1 restores disp32 for every home access.
  */
 static bool mach_no_frame_disp8(void) {
-  static int cached = -1;
+  static _Atomic int cached = -1;
   if (cached < 0) {
     const char *v = getenv("NYTRIX_NO_FRAME_DISP8");
     cached = v && strcmp(v, "0") != 0 && strcmp(v, "off") != 0;
@@ -3684,6 +3740,12 @@ static bool mach_rbp_disp(nyr_x64_mach_enc_t *e, unsigned reg, int off) {
     return false;
   if (!e->home_store_counts)
     e->frame_ops++;
+  if (e->omit_rbp_frame) {
+    int64_t rsp_off = e->frame_rsp_bias + e->rsp_adjust + off;
+    if (rsp_off < INT32_MIN || rsp_off > INT32_MAX)
+      return mach_err(e, "x64 machine form encode: RSP frame displacement overflow");
+    return mach_rsp_disp(e, reg, (int)rsp_off);
+  }
   unsigned r = (reg & 7) << 3;
   if (!mach_no_frame_disp8() && off >= -128 && off <= 127)
     return mach_u8(e, 0x45 | r) && mach_u8(e, (unsigned char)off);
@@ -4394,7 +4456,7 @@ static bool mach_commit_vreg(nyr_x64_mach_enc_t *e,
 static int mach_setcc_into_def_preg(nyr_x64_mach_enc_t *e,
                                     const nyr_mach_operand_t *dst, int off,
                                     unsigned char setcc) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0)
     disabled = getenv("NYTRIX_NO_SETCC_DIRECT") != NULL;
   if (!dst || dst->kind != NYR_MACH_OPERAND_VREG || disabled)
@@ -4819,9 +4881,11 @@ static bool mach_patch_rel8(nyr_x64_mach_enc_t *e, size_t disp_off,
                             size_t target_off) {
   if (!e || disp_off >= e->code.len || target_off > e->code.len)
     return false;
-  int64_t delta = (int64_t)target_off - (int64_t)(disp_off + 1);
-  if (delta < INT8_MIN || delta > INT8_MAX)
+  size_t base = disp_off + 1;
+  size_t distance = target_off >= base ? target_off - base : base - target_off;
+  if (distance > (target_off >= base ? INT8_MAX : (size_t)INT8_MAX + 1))
     return mach_err(e, "x64 machine form encode: local branch is out of range");
+  int64_t delta = target_off >= base ? (int64_t)distance : -(int64_t)distance;
   e->code.data[disp_off] = (unsigned char)(int8_t)delta;
   return true;
 }
@@ -4831,9 +4895,11 @@ static bool mach_patch_rel32(nyr_x64_mach_enc_t *e, size_t disp_off,
   if (!e || disp_off > e->code.len || e->code.len - disp_off < 4 ||
       target_off > e->code.len)
     return false;
-  int64_t delta = (int64_t)target_off - (int64_t)(disp_off + 4);
-  if (delta < INT32_MIN || delta > INT32_MAX)
+  size_t base = disp_off + 4;
+  size_t distance = target_off >= base ? target_off - base : base - target_off;
+  if (distance > (target_off >= base ? INT32_MAX : (size_t)INT32_MAX + 1))
     return mach_err(e, "x64 machine form encode: local branch is out of range");
+  int64_t delta = target_off >= base ? (int64_t)distance : -(int64_t)distance;
   uint32_t value = (uint32_t)(int32_t)delta;
   for (unsigned byte = 0; byte < 4; ++byte)
     e->code.data[disp_off + byte] = (unsigned char)(value >> (byte * 8));
@@ -6238,6 +6304,62 @@ typedef struct {
   int32_t disp;
 } ny_x64_mem_addr_t;
 
+/* Last reference positions are 1-based; zero means no reference.
+ * Include definitions exactly as mach_inst_uses_vreg does, not merely uses.
+ * The machine instruction stream is immutable during encoding. */
+typedef struct mach_ref_extent {
+  size_t any, input, non_address, float_address;
+} mach_ref_extent_t;
+
+static const mach_ref_extent_t *mach_ref_extents(const nyr_x64_mach_enc_t *ce) {
+  nyr_x64_mach_enc_t *e = (nyr_x64_mach_enc_t *)ce;
+  const nyr_mach_func_t *m = e->mach;
+  if (e->ref_extent && e->ref_extent_insts == m->insts &&
+      e->ref_extent_len == m->inst_len)
+    return e->ref_extent;
+  free(e->ref_extent);
+  e->ref_extent = calloc(m->vreg_len ? m->vreg_len : 1, sizeof(mach_ref_extent_t));
+  e->ref_extent_insts = m->insts;
+  e->ref_extent_len = m->inst_len;
+  if (!e->ref_extent)
+    return NULL;
+  for (size_t i = 0; i < m->inst_len; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    const nyr_mach_operand_t *addr =
+        in->opcode == NYR_MACH_LOAD ? &in->src0 :
+        in->opcode == NYR_MACH_STORE ? &in->dst : NULL;
+    const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1, &in->src2};
+    for (size_t group = 0; group < 2; ++group) {
+      size_t count = group ? in->args_len : sizeof(ops) / sizeof(ops[0]);
+      for (size_t k = 0; k < count; ++k) {
+        const nyr_mach_operand_t *op = group ? &in->args[k] : ops[k];
+        if (op->kind != NYR_MACH_OPERAND_VREG || op->as.reg >= m->vreg_len)
+          continue;
+        mach_ref_extent_t *r = &e->ref_extent[op->as.reg];
+        r->any = i + 1;
+        if (group || k != 0 || in->opcode == NYR_MACH_STORE)
+          r->input = i + 1;
+        if (!addr || !mach_op_is_vreg(addr, op->as.reg))
+          r->non_address = i + 1;
+        else if (mach_is_float(m, in->opcode == NYR_MACH_LOAD ? &in->dst : &in->src0))
+          r->float_address = i + 1;
+      }
+    }
+  }
+  return e->ref_extent;
+}
+
+static bool mach_has_ref_after(const nyr_x64_mach_enc_t *e, uint32_t v,
+                               size_t pc) {
+  const mach_ref_extent_t *r = mach_ref_extents(e);
+  if (r && v < e->mach->vreg_len)
+    return r[v].any > pc + 1;
+  for (size_t i = pc + 1; i < e->mach->inst_len; ++i)
+    if (mach_inst_uses_vreg(&e->mach->insts[i], v))
+      return true;
+  return false;
+}
+
 static bool mach_sib_lea_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
                              size_t use_index,
                              const nyr_mach_operand_t **base_out,
@@ -6280,10 +6402,8 @@ static bool mach_sib_lea_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
    * load/store pairs need the address value to remain materialized between
    * the two operations.
    */
-  for (size_t i = def_index + 1; i < e->mach->inst_len; ++i) {
-    if (i != use_index && mach_inst_uses_vreg(&e->mach->insts[i], vreg))
-      SIB_LEA_REJECT("address has another use");
-  }
+  if (mach_has_ref_after(e, vreg, use_index))
+    SIB_LEA_REJECT("address has another use");
   if (base_out)
     *base_out = &def->src0;
   if (index_out)
@@ -6417,6 +6537,17 @@ static bool mach_sib_lea_all_uses_mem(const nyr_x64_mach_enc_t *e,
   size_t block = mach_block_for_inst(e, def_index);
   if (block == SIZE_MAX)
     return false;
+  const mach_ref_extent_t *r = mach_ref_extents(e);
+  if (r) {
+    if (r[vreg].any <= def_index + 1 ||
+        r[vreg].non_address > def_index + 1)
+      return false;
+    size_t last = r[vreg].any - 1;
+    /* Blocks occupy contiguous instruction intervals; checking stability
+     * at the last use covers every earlier same-block use as well. */
+    return mach_block_for_inst(e, last) == block &&
+           mach_sib_inputs_stable(e, &e->mach->insts[def_index], def_index, last);
+  }
   bool found = false;
   for (size_t i = def_index + 1; i < e->mach->inst_len; ++i) {
     const nyr_mach_inst_t *in = &e->mach->insts[i];
@@ -6434,43 +6565,14 @@ static bool mach_sib_lea_all_uses_mem(const nyr_x64_mach_enc_t *e,
   return found;
 }
 
-/*
- * The scan below ran from each LEA candidate to the end of the function
- * (quadratic on large bodies). The machine form is const while encoding, so
- * one pass records each vreg's last float memory use.
- */
-static const size_t *mach_float_mem_last(const nyr_x64_mach_enc_t *ce) {
-  nyr_x64_mach_enc_t *e = (nyr_x64_mach_enc_t *)ce;
-  const nyr_mach_func_t *m = e->mach;
-  if (e->float_mem_last && e->float_mem_insts == m->insts &&
-      e->float_mem_len == m->inst_len)
-    return e->float_mem_last;
-  free(e->float_mem_last);
-  e->float_mem_last = calloc(m->vreg_len ? m->vreg_len : 1, sizeof(size_t));
-  e->float_mem_insts = m->insts;
-  e->float_mem_len = m->inst_len;
-  if (!e->float_mem_last)
-    return NULL;
-  for (size_t i = 0; i < m->inst_len; ++i) {
-    const nyr_mach_inst_t *in = &m->insts[i];
-    if (in->opcode == NYR_MACH_LOAD && in->src0.kind == NYR_MACH_OPERAND_VREG &&
-        in->src0.as.reg < m->vreg_len && mach_is_float(m, &in->dst))
-      e->float_mem_last[in->src0.as.reg] = i + 1;
-    if (in->opcode == NYR_MACH_STORE && in->dst.kind == NYR_MACH_OPERAND_VREG &&
-        in->dst.as.reg < m->vreg_len && mach_is_float(m, &in->src0))
-      e->float_mem_last[in->dst.as.reg] = i + 1;
-  }
-  return e->float_mem_last;
-}
-
 static bool mach_sib_lea_has_float_memory_use(const nyr_x64_mach_enc_t *e,
                                               uint32_t vreg, size_t def_index) {
   if (!e || !e->mach || vreg >= e->mach->vreg_len ||
       def_index >= e->mach->inst_len)
     return false;
-  const size_t *last = mach_float_mem_last(e);
+  const mach_ref_extent_t *last = mach_ref_extents(e);
   if (last)
-    return last[vreg] > def_index + 1;
+    return last[vreg].float_address > def_index + 1;
   for (size_t i = def_index + 1; i < e->mach->inst_len; ++i) {
     const nyr_mach_inst_t *in = &e->mach->insts[i];
     if (!mach_inst_uses_vreg(in, vreg))
@@ -6493,7 +6595,7 @@ static bool mach_sib_lea_has_float_memory_use(const nyr_x64_mach_enc_t *e,
 static bool mach_disp_add_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
                               size_t use_index, uint32_t *base_out,
                               int32_t *disp_out) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_DISP_FOLD");
     disabled = env && *env && strcmp(env, "0") != 0;
@@ -6647,7 +6749,10 @@ static bool mach_sib_add_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
   if (scaled_value && index->kind == NYR_MACH_OPERAND_VREG) {
     bool live = false;
     size_t add_index = use_index > 0 ? use_index - 1 : use_index;
-    for (size_t i = add_index; i < e->mach->inst_len && !live; ++i) {
+    const mach_ref_extent_t *r = mach_ref_extents(e);
+    if (r && index->as.reg < e->mach->vreg_len)
+      live = r[index->as.reg].input > add_index;
+    else for (size_t i = add_index; i < e->mach->inst_len && !live; ++i) {
       const nyr_mach_inst_t *later = &e->mach->insts[i];
       live = mach_inst_input_uses_vreg(later, index->as.reg) != 0 ||
              (later->opcode == NYR_MACH_STORE &&
@@ -6661,9 +6766,8 @@ static bool mach_sib_add_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
   for (size_t i = 0; i < sizeof(other_uses) / sizeof(other_uses[0]); ++i)
     if (mach_op_is_vreg(other_uses[i], vreg))
       return false;
-  for (size_t i = use_index + 1; i < e->mach->inst_len; ++i)
-    if (mach_inst_uses_vreg(&e->mach->insts[i], vreg))
-      return false;
+  if (mach_has_ref_after(e, vreg, use_index))
+    return false;
   if (base_out)
     *base_out = base;
   if (index_out)
@@ -6708,7 +6812,7 @@ static bool mach_sib_scaled_index_only_feeds_add(const nyr_x64_mach_enc_t *e,
 }
 
 static bool mach_sib_elided_lea_preg_disabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_SIB_ELIDED_LEA_PREG");
     disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
@@ -6717,7 +6821,7 @@ static bool mach_sib_elided_lea_preg_disabled(void) {
 }
 
 static bool mach_sext32_direct_disabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_SEXT32_DIRECT");
     disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
@@ -7018,7 +7122,7 @@ static bool mach_sib_query(nyr_x64_mach_enc_t *e,
  * displacement. NYTRIX_NO_FRAME_ADD_SIB=1 disables it.
  */
 static bool mach_v256_frame_rhs_fold_disabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_V256_FRAME_RHS_FOLD");
     disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
@@ -7042,7 +7146,7 @@ static bool mach_frame_sib_pending(nyr_x64_mach_enc_t *e, uint32_t addr,
                                    const nyr_mach_operand_t *base,
                                    const nyr_mach_operand_t *index,
                                    unsigned scale) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_FRAME_ADD_SIB");
     disabled = env && *env && strcmp(env, "0") != 0;
@@ -7078,7 +7182,8 @@ static bool mach_frame_sib_pending(nyr_x64_mach_enc_t *e, uint32_t addr,
       idx->as.reg >= e->mach->vreg_len)
     return false;
   int ip = mach_vreg_preg(e, idx->as.reg);
-  if (ip < 0 || (ip & 7) == 4 || !mach_seed_colored_preg(e, idx->as.reg))
+  /* R12 is a legal SIB index with REX.X/VEX.X; only RSP is excluded. */
+  if (ip < 0 || ip == 4 || !mach_seed_colored_preg(e, idx->as.reg))
     return false;
   e->pending_frame_vreg = addr;
   e->pending_frame_index = (unsigned)ip;
@@ -7247,6 +7352,16 @@ static bool mach_emit_mem(nyr_x64_mach_enc_t *e, const ny_x64_mem_addr_t *a,
                           unsigned reg) {
   if (a->base == 5 && !mach_note_rbp_ref(e))
     return false;
+  ny_x64_mem_addr_t rsp_addr;
+  if (a->base == 5 && e->omit_rbp_frame) {
+    int64_t disp = (int64_t)a->disp + e->frame_rsp_bias + e->rsp_adjust;
+    if (disp < INT32_MIN || disp > INT32_MAX)
+      return mach_err(e, "x64 machine form encode: RSP frame displacement overflow");
+    rsp_addr = *a;
+    rsp_addr.base = 4;
+    rsp_addr.disp = (int)disp;
+    a = &rsp_addr;
+  }
   if (a->index < 0 && a->disp == 0)
     return mach_mem_modrm(e, a->base, reg, false);
   if (a->index < 0) {
@@ -7314,6 +7429,9 @@ static bool mach_mem_modrm(nyr_x64_mach_enc_t *e, unsigned base, unsigned reg,
 static bool mach_add_patch_kind(nyr_x64_mach_enc_t *e, uint32_t block,
                                 bool rel8) {
   if (e->patch_count == e->patch_cap) {
+    if (e->patch_cap > SIZE_MAX / 2 / sizeof(size_t) ||
+        e->patch_cap > SIZE_MAX / 2 / sizeof(uint32_t))
+      return mach_err(e, "x64 machine form encode: patch capacity overflow");
     size_t nc = e->patch_cap ? e->patch_cap * 2 : 32;
     size_t *na = realloc(e->patch_at, nc * sizeof(*na));
     uint32_t *nb = realloc(e->patch_block, nc * sizeof(*nb));
@@ -8764,6 +8882,47 @@ static bool mach_try_fuse_load_add(nyr_x64_mach_enc_t *e,
   return true;
 }
 
+/* Fold a dead load into the integer comparison that supplies branch flags. */
+static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
+                                   const nyr_mach_block_t *block,
+                                   const nyr_mach_inst_t *load, bool *applied) {
+  size_t cmp_idx = e->cur_inst + 1;
+  if (cmp_idx + 1 >= block->first_inst + block->inst_count ||
+      load->src0.kind != NYR_MACH_OPERAND_VREG ||
+      load->dst.kind != NYR_MACH_OPERAND_VREG ||
+      !mach_is_i64(e->mach, &load->dst) || load->sext_load ||
+      load->byte_width || (load->mem_size && load->mem_size != 8))
+    return true;
+  const nyr_mach_inst_t *cmp = &e->mach->insts[cmp_idx];
+  uint32_t loaded = load->dst.as.reg;
+  if (cmp->opcode != NYR_MACH_CMP ||
+      cmp->src0.kind != NYR_MACH_OPERAND_VREG ||
+      cmp->src0.as.reg == loaded || !mach_op_is_vreg(&cmp->src1, loaded) ||
+      !mach_is_i64(e->mach, &cmp->src0) ||
+      e->mach->insts[cmp_idx + 1].opcode != NYR_MACH_BR_IF)
+    return true;
+  const nyr_mach_live_segment_t *seg = mach_segment_at(e, loaded, e->cur_inst);
+  if (!seg || seg->end != cmp_idx ||
+      nyr_mach_regalloc_live_out(&e->regalloc, e->cur_block, loaded) ||
+      !mach_cmp_branch_fusable(e, block, cmp_idx, cmp, true, NULL, NULL, NULL,
+                               NULL))
+    return true;
+  int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
+  unsigned char jcc = mach_cond_jcc(cmp->condition, false);
+  /* Address materialization can use RAX, R10 or R11. */
+  if (!jcc || lhs <= 0 || lhs == 10 || lhs == 11)
+    return true;
+  ny_x64_mem_addr_t addr;
+  if (!mach_resolve_mem_addr(e, &load->src0, &addr) ||
+      !mach_rex_for_addr(e, &addr, true, lhs >= 8) || !mach_u8(e, 0x3b) ||
+      !mach_emit_mem(e, &addr, (unsigned)lhs))
+    return false;
+  e->fused_jcc = jcc;
+  e->cur_inst = cmp_idx;
+  *applied = true;
+  return true;
+}
+
 /*
  * A carried phi intentionally has no home write on its backedge.  When the
  * carried value later leaves the loop and is consumed by an ordinary segment,
@@ -9027,11 +9186,10 @@ static bool mach_load_xmm_v128(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
     return false;
   if (e->vex)
     return mach_vex(e, 2, false, reg, 0, 5, 0, 0x6f) &&
-           mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+           mach_rbp_disp(e, reg, off);
   return mach_u8(e, 0xf3) &&
          (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, 0x6f) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, 0x6f) && mach_rbp_disp(e, reg, off);
 }
 
 static bool mach_store_xmm_v128(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
@@ -9041,11 +9199,10 @@ static bool mach_store_xmm_v128(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
     return false;
   if (e->vex)
     return mach_vex(e, 2, false, reg, 0, 5, 0, 0x7f) &&
-           mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+           mach_rbp_disp(e, reg, off);
   return mach_u8(e, 0xf3) &&
          (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, 0x7f) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, 0x7f) && mach_rbp_disp(e, reg, off);
 }
 
 static bool mach_load_xmm0_v128(nyr_x64_mach_enc_t *e, int off) {
@@ -9071,7 +9228,7 @@ static bool mach_ymm_load_v256(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
     return false;
   return mach_u8(e, 0xc4) && mach_u8(e, reg >= 8 ? 0x61 : 0xe1) &&
          mach_u8(e, 0x7e) && mach_u8(e, 0x6f) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_rbp_disp(e, reg, off);
 }
 
 /*
@@ -9085,7 +9242,7 @@ static bool mach_ymm_store_v256(nyr_x64_mach_enc_t *e, int off, unsigned reg) {
     return false;
   return mach_u8(e, 0xc4) && mach_u8(e, reg >= 8 ? 0x61 : 0xe1) &&
          mach_u8(e, 0x7e) && mach_u8(e, 0x7f) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_rbp_disp(e, reg, off);
 }
 
 /*
@@ -9152,6 +9309,77 @@ static bool mach_ymm_op3_reg(nyr_x64_mach_enc_t *e, unsigned dst, unsigned a,
          mach_u8(e, opc) && mach_u8(e, 0xc0 | ((dst & 7) << 3) | (b & 7));
 }
 
+/* Emit a RIP-relative operand of a private constant table, not an absolute
+ * address or external relocation. The two literal kinds are mask and table. */
+static bool mach_popcount_literal(nyr_x64_mach_enc_t *e, unsigned literal) {
+  if (e->popcount_patch_len == e->popcount_patch_cap) {
+    size_t cap = e->popcount_patch_cap ? e->popcount_patch_cap * 2 : 8;
+    if (cap < e->popcount_patch_cap ||
+        cap > SIZE_MAX / sizeof(*e->popcount_patches))
+      return mach_err(e, "x64: vector literal patch overflow");
+    void *p = realloc(e->popcount_patches, cap * sizeof(*e->popcount_patches));
+    if (!p)
+      return mach_err(e, "x64: vector literal patch OOM");
+    e->popcount_patches = p;
+    e->popcount_patch_cap = cap;
+  }
+  size_t i = e->popcount_patch_len++;
+  e->popcount_patches[i].at = e->code.len;
+  e->popcount_patches[i].literal = literal;
+  return mach_i32(e, 0);
+}
+
+static bool mach_ymm_popcount_mask(nyr_x64_mach_enc_t *e, unsigned d,
+                                   unsigned a) {
+  return mach_u8(e, 0xc4) && mach_u8(e, d >= 8 ? 0x61 : 0xe1) &&
+         mach_u8(e, 0x05 | ((~a & 15u) << 3)) && mach_u8(e, 0xdb) &&
+         mach_u8(e, 0x05 | ((d & 7u) << 3)) && mach_popcount_literal(e, 0);
+}
+
+static bool mach_ymm_popcount_table(nyr_x64_mach_enc_t *e, unsigned d) {
+  return mach_u8(e, 0xc4) && mach_u8(e, d >= 8 ? 0x61 : 0xe1) &&
+         mach_u8(e, 0x7e) && mach_u8(e, 0x6f) &&
+         mach_u8(e, 0x05 | ((d & 7u) << 3)) && mach_popcount_literal(e, 1);
+}
+
+/* VPSHUFB is VEX.256.66.0F38.W0 00 /r. */
+static bool mach_ymm_popcount_shuffle(nyr_x64_mach_enc_t *e, unsigned d,
+                                      unsigned table, unsigned indices) {
+  unsigned vex2 = 0xe2u & ~(d >= 8 ? 0x80u : 0u) &
+                         ~(indices >= 8 ? 0x20u : 0u);
+  return mach_u8(e, 0xc4) && mach_u8(e, vex2) &&
+         mach_u8(e, 0x05 | ((~table & 15u) << 3)) && mach_u8(e, 0x00) &&
+         mach_u8(e, 0xc0 | ((d & 7u) << 3) | (indices & 7u));
+}
+
+static bool mach_emit_popcount_literals(nyr_x64_mach_enc_t *e) {
+  if (!e->popcount_patch_len)
+    return true;
+  static const unsigned char mask[32] = {
+      15,15,15,15,0,0,0,0, 15,15,15,15,0,0,0,0,
+      15,15,15,15,0,0,0,0, 15,15,15,15,0,0,0,0};
+  static const unsigned char table[32] = {
+      0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4,
+      0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
+  /* No valid path falls through the final terminator. Trap accidental
+   * fallthrough before the literal bytes embedded in the text section. */
+  if (!mach_u8(e, 0x0f) || !mach_u8(e, 0x0b))
+    return false;
+  size_t offsets[2] = {e->code.len, 0};
+  if (!mach_bytes(e, mask, sizeof(mask)))
+    return false;
+  offsets[1] = e->code.len;
+  if (!mach_bytes(e, table, sizeof(table)))
+    return false;
+  for (size_t i = 0; i < e->popcount_patch_len; ++i) {
+    unsigned lit = e->popcount_patches[i].literal;
+    if (lit >= 2 ||
+        !mach_patch_rel32(e, e->popcount_patches[i].at, offsets[lit]))
+      return false;
+  }
+  return true;
+}
+
 /*
  * vp* ymmD, ymmA, [rbp+off] — VEX.256.66.0F.WIG opc 85 disp32
  */
@@ -9164,7 +9392,7 @@ static bool mach_ymm_op3_mem(nyr_x64_mach_enc_t *e, unsigned dst, unsigned a,
   unsigned char vex3 = (unsigned char)(0x05u | ((~a & 0x0fu) << 3));
   return mach_u8(e, 0xc4) && mach_u8(e, dst >= 8 ? 0x61 : 0xe1) &&
          mach_u8(e, vex3) && mach_u8(e, opc) &&
-         mach_u8(e, 0x85 | ((dst & 7) << 3)) && mach_i32(e, off);
+         mach_rbp_disp(e, dst, off);
 }
 
 /*
@@ -9179,7 +9407,7 @@ static bool mach_ymm_broadcastsd_mem(nyr_x64_mach_enc_t *e, unsigned reg,
     return false;
   return mach_u8(e, 0xc4) && mach_u8(e, reg >= 8 ? 0x62 : 0xe2) &&
          mach_u8(e, 0x7d) && mach_u8(e, 0x19) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_rbp_disp(e, reg, off);
 }
 
 /*
@@ -9237,14 +9465,14 @@ static bool mach_ymm_vfmadd213_mem(nyr_x64_mach_enc_t *e, unsigned dst,
                                    unsigned mul, int off) {
   if (dst >= 16 || mul >= 16)
     return mach_err(e, "x64: unsupported YMM register");
-  unsigned vex2 = 0xe2;
+  unsigned vex2 = 0xe2; /* map 0F38; R=X=B=1 */
   if (dst >= 8)
     vex2 &= ~0x80u;
   unsigned char vex3 =
       (unsigned char)(0x80u | (((~mul) & 0xfu) << 3) | 0x04u | 0x01u);
+  ny_x64_mem_addr_t mem = {.base = 5, .index = -1, .scale = 1, .disp = off};
   return mach_u8(e, 0xc4) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
-         mach_u8(e, 0xa8) && mach_u8(e, 0x85u | ((dst & 7) << 3)) &&
-         mach_i32(e, off);
+         mach_u8(e, 0xa8) && mach_emit_mem(e, &mem, dst);
 }
 
 /*
@@ -9368,11 +9596,10 @@ static bool mach_xmm_movupd_store_mem(nyr_x64_mach_enc_t *e, unsigned reg,
     return mach_err(e, "x64: unsupported movupd register");
   if (e->vex)
     return mach_vex(e, 1, false, reg, 0, 5, 0, 0x11) &&
-           mach_u8(e, 0x85u | ((reg & 7) << 3)) && mach_i32(e, off);
+           mach_rbp_disp(e, reg, off);
   return mach_u8(e, 0x66) &&
          (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, 0x11) &&
-         mach_u8(e, 0x85u | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, 0x11) && mach_rbp_disp(e, reg, off);
 }
 
 static bool mach_vec_mov_reg(nyr_x64_mach_enc_t *e, unsigned dst,
@@ -9452,11 +9679,10 @@ static bool mach_load_xmm(nyr_x64_mach_enc_t *e, int off, bool f32,
     return false;
   if (e->vex)
     return mach_vex(e, f32 ? 2 : 3, false, reg, 0, 5, 0, 0x10) &&
-           mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+           mach_rbp_disp(e, reg, off);
   return mach_u8(e, f32 ? 0xf3 : 0xf2) &&
          (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, 0x10) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, 0x10) && mach_rbp_disp(e, reg, off);
 }
 
 static bool mach_store_xmm(nyr_x64_mach_enc_t *e, int off, bool f32,
@@ -9469,11 +9695,10 @@ static bool mach_store_xmm(nyr_x64_mach_enc_t *e, int off, bool f32,
     return false;
   if (e->vex)
     return mach_vex(e, f32 ? 2 : 3, false, reg, 0, 5, 0, 0x11) &&
-           mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+           mach_rbp_disp(e, reg, off);
   return mach_u8(e, f32 ? 0xf3 : 0xf2) &&
          (reg >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, 0x11) &&
-         mach_u8(e, 0x85 | ((reg & 7) << 3)) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, 0x11) && mach_rbp_disp(e, reg, off);
 }
 
 static bool mach_load_xmm0(nyr_x64_mach_enc_t *e, int off, bool f32) {
@@ -9535,11 +9760,10 @@ static bool mach_sse_op_mem_reg(nyr_x64_mach_enc_t *e, unsigned dst, int off,
     return false;
   if (e->vex)
     return mach_vex(e, f32 ? 2 : 3, false, dst, 0, 5, dst, opc) &&
-           mach_u8(e, (unsigned)(0x85 | ((dst & 7) << 3))) && mach_i32(e, off);
+           mach_rbp_disp(e, dst, off);
   return mach_u8(e, f32 ? 0xf3 : 0xf2) &&
          (dst >= 8 ? mach_rex(e, false, true, false, false) : true) &&
-         mach_u8(e, 0x0f) && mach_u8(e, opc) &&
-         mach_u8(e, (unsigned)(0x85 | ((dst & 7) << 3))) && mach_i32(e, off);
+         mach_u8(e, 0x0f) && mach_u8(e, opc) && mach_rbp_disp(e, dst, off);
 }
 
 static bool mach_sse_cmp_reg(nyr_x64_mach_enc_t *e, unsigned lhs, unsigned rhs,
@@ -10776,19 +11000,20 @@ static bool mach_ymm_copy_vector_operand(nyr_x64_mach_enc_t *e,
   return reg == scratch || mach_ymm_mov_reg(e, scratch, reg);
 }
 
-static bool mach_ymm_pmuludq_operand(nyr_x64_mach_enc_t *e, unsigned acc,
+static bool mach_ymm_pmuludq_operand(nyr_x64_mach_enc_t *e, unsigned dst,
+                                     unsigned lhs,
                                      const nyr_mach_operand_t *op) {
   if (op->kind == NYR_MACH_OPERAND_VREG) {
     int preg = mach_vreg_vpreg(e, op->as.reg);
     if (preg >= 0)
       return mach_seed_vector_preg(e, op->as.reg) &&
-             mach_ymm_op3_reg(e, acc, acc, (unsigned)preg, 0xf4);
+             mach_ymm_op3_reg(e, dst, lhs, (unsigned)preg, 0xf4);
     if (!mach_vreg_is_v256(e->mach, op->as.reg))
       return mach_err(e, "x64: vec8.mul.i64 operand is not V256");
   } else if (op->kind != NYR_MACH_OPERAND_FRAME) {
     return mach_err(e, "x64: unsupported vec8.mul.i64 operand");
   }
-  return mach_ymm_op3_mem(e, acc, acc, mach_slot_off(e, op), 0xf4);
+  return mach_ymm_op3_mem(e, dst, lhs, mach_slot_off(e, op), 0xf4);
 }
 
 static bool mach_vector_ymm_div_lane_rdx(nyr_x64_mach_enc_t *e, int64_t magic,
@@ -10869,7 +11094,7 @@ static bool mach_ymm_broadcast_u32_ymm14(nyr_x64_mach_enc_t *e, uint32_t val) {
 static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
                                           const nyr_mach_inst_t *in,
                                           int dst_off) {
-  static int no_vec_div_u31 = -1;
+  static _Atomic int no_vec_div_u31 = -1;
   if (no_vec_div_u31 < 0) {
     const char *env = getenv("NYTRIX_NO_VEC_DIV_U31");
     no_vec_div_u31 = env && *env && strcmp(env, "0") != 0;
@@ -11038,6 +11263,30 @@ static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
   return mach_ymm_store_v256(e, dst_off, d);
 }
 
+/* A single-definition vector SET1 of a proven scalar constant has the
+ * same bits in every lane.  Do not infer uniformity from a vector load or
+ * a loop phi, and do not rely on the constant map across a class change. */
+static bool mach_ymm_uniform_i64(const nyr_x64_mach_enc_t *e,
+                                 const nyr_mach_operand_t *op, uint64_t *out) {
+  if (!e->def_count || !e->def_inst || op->kind != NYR_MACH_OPERAND_VREG ||
+      op->as.reg >= e->mach->vreg_len || e->def_count[op->as.reg] != 1 ||
+      e->mach->vreg_types[op->as.reg] != NYR_MACH_TYPE_V256_I64)
+    return false;
+  size_t pc = e->def_inst[op->as.reg];
+  if (pc >= e->mach->inst_len || pc >= e->cur_inst)
+    return false;
+  const nyr_mach_inst_t *def = &e->mach->insts[pc];
+  if (def->opcode != NYR_MACH_COPY || def->narrow32 ||
+      (def->src0.kind != NYR_MACH_OPERAND_IMM &&
+       !mach_is_i64(e->mach, &def->src0)))
+    return false;
+  int64_t val;
+  if (!mach_operand_const_i64(e, &def->src0, &val))
+    return false;
+  *out = (uint64_t)val;
+  return true;
+}
+
 static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
                                     const nyr_mach_inst_t *in, int dst_off) {
   if (!e->target || !(e->target->caps & NY_NATIVE_CAP_MACH_AVX2))
@@ -11046,6 +11295,45 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
                      ? mach_vreg_vpreg(e, in->dst.as.reg)
                      : -1;
   const nyr_mach_operand_t *a = &in->src0, *b = &in->src1;
+  /* Exact wrapping shift/add for powers of two and adjacent constants.
+   * A reserved scratch holds the shifted value when the result aliases a.
+   * This avoids the three partial products of a general AVX2 i64 multiply. */
+  uint64_t c;
+  if (!in->unsigned_arith &&
+      (mach_ymm_uniform_i64(e, b, &c) ||
+       (mach_ymm_uniform_i64(e, a, &c) && (a = b)))) {
+    unsigned k = 0, kind = 0;
+    if (c && !(c & (c - 1))) {
+      k = (unsigned)__builtin_ctzll(c);
+      kind = 1;
+    } else if (c > 1 && !((c - 1) & (c - 2))) {
+      k = (unsigned)__builtin_ctzll(c - 1);
+      kind = 2;
+    } else if (c != UINT64_MAX && c > 1 && !((c + 1) & c)) {
+      k = (unsigned)__builtin_ctzll(c + 1);
+      kind = 3;
+    }
+    if (kind) {
+      unsigned src = 15, d = assigned >= 0 ? (unsigned)assigned : 15;
+      if (!mach_load_vector_operand(e, a, 15, &src))
+        return false;
+      if (kind == 1) {
+        if (!mach_ymm_qword_shift_imm(e, d, src, 6, k))
+          return false;
+      } else if (!mach_ymm_qword_shift_imm(e, 14, src, 6, k) ||
+                 !mach_ymm_op3_reg(e, d, 14, src, kind == 2 ? 0xd4 : 0xfb)) {
+        return false;
+      }
+      if (assigned >= 0) {
+        if (e->vec_color_seeded)
+          e->vec_color_seeded[in->dst.as.reg] = true;
+        return true;
+      }
+      return mach_ymm_store_v256(e, dst_off, d);
+    }
+    /* Keep the original operands if the constant has no cheap expansion. */
+    a = &in->src0;
+  }
   if (in->unsigned_arith) {
     unsigned dst_reg = assigned >= 0 ? (unsigned)assigned : 15;
     unsigned lhs_reg = 15;
@@ -11076,23 +11364,55 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
     }
     return mach_ymm_store_v256(e, dst_off, dst_reg);
   }
+  /* AVX2's three-operand forms can read resident sources directly.
+   * Keep the destination untouched until both cross products and the low
+   * product are complete, including when it aliases either source. */
+  int ap = a->kind == NYR_MACH_OPERAND_VREG ? mach_vreg_vpreg(e, a->as.reg) : -1;
+  int bp = b->kind == NYR_MACH_OPERAND_VREG ? mach_vreg_vpreg(e, b->as.reg) : -1;
+  if (ap >= 0 && ap < 14 && bp >= 0 && bp < 14) {
+    unsigned ar = (unsigned)ap, br = (unsigned)bp;
+    unsigned d = assigned >= 0 ? (unsigned)assigned : 15;
+    if (!mach_seed_vector_preg(e, a->as.reg) ||
+        !mach_seed_vector_preg(e, b->as.reg) ||
+        !mach_ymm_qword_shift_imm(e, 15, ar, 2, 32) ||
+        !mach_ymm_op3_reg(e, 15, 15, br, 0xf4) ||
+        !mach_ymm_qword_shift_imm(e, 14, br, 2, 32) ||
+        !mach_ymm_op3_reg(e, 14, 14, ar, 0xf4) ||
+        !mach_ymm_op3_reg(e, 14, 14, 15, 0xd4) ||
+        !mach_ymm_qword_shift_imm(e, 14, 14, 6, 32) ||
+        !mach_ymm_op3_reg(e, 15, ar, br, 0xf4) ||
+        !mach_ymm_op3_reg(e, d, 15, 14, 0xd4))
+      return false;
+    if (assigned >= 0) {
+      if (e->vec_color_seeded)
+        e->vec_color_seeded[in->dst.as.reg] = true;
+      return true;
+    }
+    return mach_ymm_store_v256(e, dst_off, d);
+  }
   /*
    * ymm15 = hi(a) * lo(b); ymm14 = hi(b) * lo(a)
    */
-  if (!mach_ymm_copy_vector_operand(e, a, 15) ||
-      !mach_ymm_qword_shift_imm(e, 15, 15, 2, 32) ||
-      !mach_ymm_pmuludq_operand(e, 15, b) ||
-      !mach_ymm_copy_vector_operand(e, b, 14) ||
-      !mach_ymm_qword_shift_imm(e, 14, 14, 2, 32) ||
-      !mach_ymm_pmuludq_operand(e, 14, a))
+  unsigned ar = 15, br = 14;
+  if (!mach_load_vector_operand(e, a, 15, &ar) ||
+      !mach_ymm_qword_shift_imm(e, 15, ar, 2, 32) ||
+      !mach_ymm_pmuludq_operand(e, 15, 15, b) ||
+      !mach_load_vector_operand(e, b, 14, &br) ||
+      !mach_ymm_qword_shift_imm(e, 14, br, 2, 32) ||
+      !mach_ymm_pmuludq_operand(e, 14, 14, a))
     return false;
   /*
    * ymm14 = (cross terms) << 32; ymm15 = lo(a) * lo(b)
    */
   if (!mach_ymm_op_reg(e, 14, 15, 0xd4) ||
-      !mach_ymm_qword_shift_imm(e, 14, 14, 6, 32) ||
-      !mach_ymm_copy_vector_operand(e, a, 15) ||
-      !mach_ymm_pmuludq_operand(e, 15, b))
+      !mach_ymm_qword_shift_imm(e, 14, 14, 6, 32))
+    return false;
+  unsigned low_product_lhs = 15;
+  if (ap >= 0 && ap < 14)
+    low_product_lhs = (unsigned)ap;
+  else if (!mach_ymm_copy_vector_operand(e, a, 15))
+    return false;
+  if (!mach_ymm_pmuludq_operand(e, 15, low_product_lhs, b))
     return false;
   if (assigned >= 0) {
     if (!mach_ymm_op3_reg(e, (unsigned)assigned, 15, 14, 0xd4))
@@ -11223,18 +11543,22 @@ static bool mach_vector_ymm_cmp_i64(nyr_x64_mach_enc_t *e,
         return false;
     } else {
       unsigned char vex2 = (unsigned char)(d >= 8 ? 0x62u : 0xe2u);
+      ny_x64_mem_addr_t mem = {.base = 5,
+                               .index = -1,
+                               .scale = 1,
+                               .disp = mach_slot_off(e, op_b)};
       if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-          !mach_u8(e, opc) ||
-          !mach_u8(e, (unsigned char)(0x85u | ((d & 7u) << 3))) ||
-          !mach_i32(e, mach_slot_off(e, op_b)))
+          !mach_u8(e, opc) || !mach_emit_mem(e, &mem, d))
         return false;
     }
   } else if (op_b->kind == NYR_MACH_OPERAND_FRAME) {
     unsigned char vex2 = (unsigned char)(d >= 8 ? 0x62u : 0xe2u);
+    ny_x64_mem_addr_t mem = {.base = 5,
+                             .index = -1,
+                             .scale = 1,
+                             .disp = mach_slot_off(e, op_b)};
     if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-        !mach_u8(e, opc) ||
-        !mach_u8(e, (unsigned char)(0x85u | ((d & 7u) << 3))) ||
-        !mach_i32(e, mach_slot_off(e, op_b)))
+        !mach_u8(e, opc) || !mach_emit_mem(e, &mem, d))
       return false;
   } else {
     return mach_err(e, "x64: unsupported vec8.cmp.i64 operand");
@@ -11286,18 +11610,26 @@ static bool mach_vector_ymm_select_i64(nyr_x64_mach_enc_t *e,
         return false;
     } else {
       unsigned char vex2 = (unsigned char)(d >= 8 ? 0x63u : 0xe3u);
+      ny_x64_mem_addr_t mem = {
+          .base = 5,
+          .index = -1,
+          .scale = 1,
+          .disp = mach_slot_off(e, &in->src1)};
       if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-          !mach_u8(e, 0x4b) ||
-          !mach_u8(e, (unsigned char)(0x85u | ((d & 7u) << 3))) ||
-          !mach_i32(e, mach_slot_off(e, &in->src1)) || !mach_u8(e, is4))
+          !mach_u8(e, 0x4b) || !mach_emit_mem(e, &mem, d) ||
+          !mach_u8(e, is4))
         return false;
     }
   } else if (in->src1.kind == NYR_MACH_OPERAND_FRAME) {
     unsigned char vex2 = (unsigned char)(d >= 8 ? 0x63u : 0xe3u);
+    ny_x64_mem_addr_t mem = {
+        .base = 5,
+        .index = -1,
+        .scale = 1,
+        .disp = mach_slot_off(e, &in->src1)};
     if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-        !mach_u8(e, 0x4b) ||
-        !mach_u8(e, (unsigned char)(0x85u | ((d & 7u) << 3))) ||
-        !mach_i32(e, mach_slot_off(e, &in->src1)) || !mach_u8(e, is4))
+        !mach_u8(e, 0x4b) || !mach_emit_mem(e, &mem, d) ||
+        !mach_u8(e, is4))
       return false;
   } else {
     return mach_err(e, "x64: unsupported vec8.select.i64 true operand");
@@ -11370,9 +11702,8 @@ static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
       mach_op_is_vreg(&consumer->src0, load->dst.as.reg) ||
       mach_op_is_vreg(&consumer->src2, load->dst.as.reg))
     return false;
-  for (size_t i = consumer_index + 1; i < e->mach->inst_len; ++i)
-    if (mach_inst_uses_vreg(&e->mach->insts[i], load->dst.as.reg))
-      return false;
+  if (mach_has_ref_after(e, load->dst.as.reg, consumer_index))
+    return false;
 
   /*
    * Initially restrict the fold to addresses the current YMM load path can
@@ -11418,10 +11749,12 @@ static bool mach_vector_ymm_fp_binop(nyr_x64_mach_enc_t *e,
                                NYR_MACH_TYPE_V256_F64))
     folded_load = &e->mach->insts[e->cur_inst - 1];
   if (folded_load && folded_load->src0.kind == NYR_MACH_OPERAND_FRAME) {
-    unsigned char vex2 = (unsigned char)(d >= 8 ? 0x61 : 0xe1);
-    if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-        !mach_u8(e, opc) || !mach_u8(e, 0x85u | ((d & 7) << 3)) ||
-        !mach_i32(e, mach_slot_off(e, &folded_load->src0)))
+    ny_x64_mem_addr_t mem = {
+        .base = 5,
+        .index = -1,
+        .scale = 1,
+        .disp = mach_slot_off(e, &folded_load->src0)};
+    if (!mach_ymm_op3_mem_addr(e, d, a_reg, &mem, opc))
       return false;
   } else if (folded_load) {
     ny_x64_mem_addr_t mem = {0};
@@ -11455,16 +11788,20 @@ static bool mach_vector_ymm_fp_binop(nyr_x64_mach_enc_t *e,
           !mach_u8(e, opc) ||
           !mach_u8(e, 0xc0u | ((d & 7) << 3) | ((unsigned)breg & 7)))
         return false;
-    } else if (!mach_u8(e, 0xc4) || !mach_u8(e, d >= 8 ? 0x61 : 0xe1) ||
-               !mach_u8(e, vex3) || !mach_u8(e, opc) ||
-               !mach_u8(e, 0x85u | ((d & 7) << 3)) ||
-               !mach_i32(e, mach_slot_off(e, &in->src1)))
-      return false;
+    } else {
+      ny_x64_mem_addr_t mem = {.base = 5,
+                               .index = -1,
+                               .scale = 1,
+                               .disp = mach_slot_off(e, &in->src1)};
+      if (!mach_ymm_op3_mem_addr(e, d, a_reg, &mem, opc))
+        return false;
+    }
   } else if (in->src1.kind == NYR_MACH_OPERAND_FRAME) {
-    if (!mach_u8(e, 0xc4) || !mach_u8(e, d >= 8 ? 0x61 : 0xe1) ||
-        !mach_u8(e, vex3) || !mach_u8(e, opc) ||
-        !mach_u8(e, 0x85u | ((d & 7) << 3)) ||
-        !mach_i32(e, mach_slot_off(e, &in->src1)))
+    ny_x64_mem_addr_t mem = {.base = 5,
+                             .index = -1,
+                             .scale = 1,
+                             .disp = mach_slot_off(e, &in->src1)};
+    if (!mach_ymm_op3_mem_addr(e, d, a_reg, &mem, opc))
       return false;
   } else {
     return mach_err(e, "x64: unsupported ymm f64 binop src1");
@@ -11844,8 +12181,9 @@ static bool mach_flush_float_to_home_mode(nyr_x64_mach_enc_t *e,
   return true;
 }
 
-static bool mach_flush_vector_to_home(nyr_x64_mach_enc_t *e,
-                                      bool preserve_loop_carry) {
+static bool mach_flush_vector_to_home_mode(nyr_x64_mach_enc_t *e,
+                                           bool preserve_loop_carry,
+                                           bool branch_residency) {
   if (!e || !e->vec_fast_path || !e->vec_color_seeded)
     return true;
   for (uint32_t v = mach_next_set(e->vec_color_seeded, 0, e->vec_colors_len);
@@ -11861,16 +12199,48 @@ static bool mach_flush_vector_to_home(nyr_x64_mach_enc_t *e,
      * never use this exception because caller-saved vector registers do not
      * survive the ABI boundary.
      */
-    if (preserve_loop_carry &&
-        mach_vector_publish_once_in_def_block(e, v, seg) < 0)
+    int published = preserve_loop_carry
+                        ? mach_vector_publish_once_in_def_block(e, v, seg)
+                        : 0;
+    if (published < 0)
       return false;
     if (preserve_loop_carry && e->vector_loop_carry_seeding && seg->carried &&
         !seg->spill)
       continue;
-    if (!mach_vector_publish_home(e, v, seg))
+    if (!published && !mach_vector_publish_home(e, v, seg))
       return false;
+    /* Publishing an exiting carried value does not clobber its color.
+     * Keep that copy through successor seeding; otherwise we immediately
+     * reload the same register from the store we just emitted. */
+    if (branch_residency && e->vector_loop_carry_seeding && seg->carried &&
+        e->cur_block_valid &&
+        nyr_mach_regalloc_live_out(&e->vec_regalloc, e->cur_block, v))
+      continue;
     e->vec_color_seeded[v] = false;
   }
+  return true;
+}
+
+static bool mach_flush_vector_to_home(nyr_x64_mach_enc_t *e,
+                                      bool preserve_loop_carry) {
+  return mach_flush_vector_to_home_mode(e, preserve_loop_carry, false);
+}
+
+static bool mach_prepare_vector_branch(nyr_x64_mach_enc_t *e) {
+  if (!mach_flush_vector_to_home_mode(e, true, true) ||
+      (e->cur_block_valid &&
+       !mach_seed_vector_carried_successors(e, e->cur_block)))
+    return false;
+  /* The homes are current, but residency is only valid along the proven
+   * carried edges. Restore the usual end-of-block bookkeeping. */
+  if (e->vec_color_seeded)
+    for (uint32_t v = mach_next_set(e->vec_color_seeded, 0, e->vec_colors_len);
+         v < e->vec_colors_len;
+         v = mach_next_set(e->vec_color_seeded, v + 1, e->vec_colors_len)) {
+      const nyr_mach_live_segment_t *seg = mach_vsegment_at(e, v, e->cur_inst);
+      if (seg && seg->carried && seg->spill)
+        e->vec_color_seeded[v] = false;
+    }
   return true;
 }
 
@@ -11961,8 +12331,7 @@ static bool mach_float_binop(nyr_x64_mach_enc_t *e, const nyr_mach_inst_t *in,
                in->src1.kind == NYR_MACH_OPERAND_FRAME) {
       if (!mach_note_rbp_ref(e) ||
           !mach_vex(e, f32 ? 2 : 3, false, d, 0, 5, a, opc) ||
-          !mach_u8(e, 0x85 | ((d & 7) << 3)) ||
-          !mach_i32(e, mach_slot_off(e, &in->src1)))
+          !mach_rbp_disp(e, d, mach_slot_off(e, &in->src1)))
         return false;
     } else {
       return mach_err(e, "x64 machine form encode: unsupported float rhs");
@@ -12153,7 +12522,7 @@ static unsigned mach_convert_loop_fpr_clobbers(const nyr_mach_func_t *m,
 }
 
 static bool mach_loop_fpr_keep_wide_vec_disabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_LOOP_FPR_KEEP_WIDE_VEC");
     disabled = env && *env && strcmp(env, "0") != 0;
@@ -12395,9 +12764,12 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       }
     }
     free(trial_color);
-    if (!all_low)
-      goto done;
-    move_limit = MVEC_WIDE_PREG_BASE;
+    /* If the narrow scalar bank cannot accommodate every segment, keep
+     * the loop homes and use the ordinary scalar/vector register split.
+     * The final vector-bank selection below independently checks whether
+     * all scalar colors remain below MVEC_WIDE_PREG_BASE. */
+    if (all_low)
+      move_limit = MVEC_WIDE_PREG_BASE;
   }
   e->loop_fpr = regs;
   e->loop_fpr_entry = entry;
@@ -13754,6 +14126,9 @@ static bool mach_fold_branch_trampolines(nyr_x64_mach_enc_t *e) {
     for (size_t i = 0; i < e->reloc_count; ++i)
       e->relocs[i].disp_off =
           mach_without_jumps(e->relocs[i].disp_off, cuts, count);
+    for (size_t i = 0; i < e->popcount_patch_len; ++i)
+      e->popcount_patches[i].at =
+          mach_without_jumps(e->popcount_patches[i].at, cuts, count);
     if (e->bare_payload_entry)
       e->bare_payload_entry =
           mach_without_jumps(e->bare_payload_entry - 1, cuts, count) + 1;
@@ -13803,10 +14178,11 @@ static bool mach_build_vreg_use_counts(nyr_x64_mach_enc_t *e) {
     }
   }
   e->vreg_use_count = counts;
-  free(e->vreg_any_ref);
-  e->vreg_any_ref = calloc(m->vreg_len, sizeof(*e->vreg_any_ref));
-  if (!e->vreg_any_ref)
+  uint8_t *vreg_any_ref = calloc(m->vreg_len, sizeof(*vreg_any_ref));
+  if (!vreg_any_ref)
     return false;
+  free(e->vreg_any_ref);
+  e->vreg_any_ref = vreg_any_ref;
   for (size_t i = 0; i < m->inst_len; ++i) {
     const nyr_mach_inst_t *in = &m->insts[i];
     const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1,
@@ -14042,6 +14418,8 @@ static uint32_t mach_inst_bundle_clobber_mask(const nyr_x64_mach_enc_t *e,
   case NYR_MACH_BR_IF:
   case NYR_MACH_TRAP:
   case NYR_MACH_POPCOUNT64:
+  case NYR_MACH_VBYTE_SUM:
+  case NYR_MACH_VPOPCOUNT32:
     return mask;
   default:
     return all_mask;
@@ -14924,8 +15302,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   e->fp_regalloc = (nyr_mach_regalloc_t){0};
   e->vec_regalloc = (nyr_mach_regalloc_t){0};
   e->color_seeded = NULL;
+  e->color_seeded_heap = false;
   e->fp_color_seeded = NULL;
+  e->fp_color_seeded_heap = false;
   e->vec_color_seeded = NULL;
+  e->vec_color_seeded_heap = false;
   e->last_home_store_end = 0;
   e->cur_inst = 0;
   e->cur_block = 0;
@@ -14962,6 +15343,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       memset(e->color_seeded, 0, mach->vreg_len * sizeof(bool));
     } else {
       e->color_seeded = calloc(mach->vreg_len, sizeof(*e->color_seeded));
+      e->color_seeded_heap = true;
     }
     e->cmp_elision_action =
         calloc(mach->vreg_len, sizeof(*e->cmp_elision_action));
@@ -14997,9 +15379,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     e->mach = saved_mach;
     free(alloc_inst_copy);
     if (!alloc_ok) {
-      if (e->color_seeded && e->color_seeded != color_seeded_stack)
+      if (e->color_seeded_heap)
         free(e->color_seeded);
       e->color_seeded = NULL;
+      e->color_seeded_heap = false;
       nyr_mach_regalloc_free(&e->regalloc);
       return mach_err(e, "x64 machine form encode: register allocation failed");
     }
@@ -15057,6 +15440,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   mach_try_build_fast_regalloc(mach, &e->fp_fast_path, &e->fp_color_seeded,
                                fp_color_seeded_stack, &e->fp_colors_len,
                                e->fp_color_limit, &e->fp_regalloc, false);
+  e->fp_color_seeded_heap =
+      e->fp_color_seeded && e->fp_color_seeded != fp_color_seeded_stack;
   free(e->fp_seed_inst);
   free(e->fp_last_def_inst);
   e->fp_seed_inst = e->fp_last_def_inst = NULL;
@@ -15090,6 +15475,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   mach_try_build_fast_regalloc(mach, &e->vec_fast_path, &e->vec_color_seeded,
                                vec_color_seeded_stack, &e->vec_colors_len,
                                e->vec_color_n, &e->vec_regalloc, true);
+  e->vec_color_seeded_heap =
+      e->vec_color_seeded && e->vec_color_seeded != vec_color_seeded_stack;
   /*
    * Vector scalar scratch clobbers are represented in the GPR allocator;
    * vector values still use their separate XMM/YMM color bank.
@@ -15259,26 +15646,38 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     size_t base = (size_t)e->cs_slots * 8u;
     if (frame_slots_bytes > (size_t)INT_MAX - 8u - base)
       return mach_err(e, "x64 machine form encode: frame slot overflow");
-    e->frame_slot_offsets[slot] = -(int)(base + frame_slots_bytes + 8u);
-    if (slot == mach->frame_slot_len)
+    if (slot == mach->frame_slot_len) {
+      e->frame_slot_offsets[slot] =
+          -(int)(base + frame_slots_bytes + 8u);
       break;
+    }
     size_t ssz = mach->frame_slots[slot].size;
     size_t salign = mach->frame_slots[slot].align;
     if (ssz < 8)
       ssz = 8;
     if (!salign)
       salign = 1;
-    if (frame_slots_bytes > SIZE_MAX - (salign - 1))
+    /* Slot addresses are negative RBP displacements. Align the actual
+     * displacement after accounting for callee-save pushes; aligning only
+     * the running byte count leaves 16/32-byte slots misaligned whenever
+     * the save area is not itself a multiple of the slot alignment. */
+    if ((salign & (salign - 1)) != 0 ||
+        frame_slots_bytes > SIZE_MAX - base ||
+        frame_slots_bytes + base > SIZE_MAX - ssz ||
+        frame_slots_bytes + base + ssz > SIZE_MAX - (salign - 1))
       return mach_err(e, "x64 machine form encode: frame slot overflow");
-    size_t aligned = (frame_slots_bytes + salign - 1) & ~(salign - 1);
-    if (aligned > SIZE_MAX - ssz)
+    size_t end = (base + frame_slots_bytes + ssz + salign - 1) &
+                 ~(salign - 1);
+    if (end < base || end - base > (size_t)INT_MAX - 8u)
       return mach_err(e, "x64 machine form encode: frame slot overflow");
-    frame_slots_bytes = aligned + ssz;
+    e->frame_slot_offsets[slot] = -(int)end;
+    frame_slots_bytes = end - base;
   }
   if (!mach_build_vreg_homes(e, frame_slots_bytes) ||
       frame_slots_bytes > SIZE_MAX - e->vreg_home_bytes)
     return mach_err(e, "x64 machine form encode: frame size overflow");
   size_t frame_bytes = frame_slots_bytes + e->vreg_home_bytes;
+  e->frame_bytes = frame_bytes;
   if (ny_dbg_is_enabled(NY_DBG_DEEP)) {
     size_t spilled = 0, reloads = 0, hot_spilled = 0, hot_reloads = 0;
     for (size_t i = 0; i < e->regalloc.segment_len; ++i) {
@@ -15348,8 +15747,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         op == NYR_MACH_INTRINSIC)
       has_any_call = true;
   }
-  const bool no_dead_frame = mach_no_dead_frame_omit();
-  const bool has_rbp = !e->omit_rbp_frame || e->bare_syscalls || no_dead_frame;
+  const bool no_dead_frame =
+      mach_no_dead_frame_omit() && !mach->omit_frame_pointer;
+  const bool has_rbp =
+      !e->omit_rbp_frame || (e->bare_syscalls && !mach->omit_frame_pointer) ||
+      no_dead_frame;
   const size_t eff_frame_bytes =
       (!e->bare_syscalls && !no_dead_frame && e->suppress_frame_alloc)
           ? 0u
@@ -15368,6 +15770,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     return mach_err(e,
                     "x64 machine form encode: internal stack alignment error");
   e->had_frame_or_rbp = has_rbp || (frame != 0);
+  e->frame_rsp_bias = (int64_t)e->cs_slots * 8 + frame - 8;
+  e->rsp_adjust = 0;
 
   if (!mach_emit_early_exit(e, name))
     return false;
@@ -15427,10 +15831,14 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     }
     e->def_count = calloc(mach->vreg_len, sizeof(*e->def_count));
     e->vec_home_stored = calloc(mach->vreg_len, sizeof(*e->vec_home_stored));
-    free(e->gpr_home_stored);
-    e->gpr_home_stored = calloc(mach->vreg_len, sizeof(*e->gpr_home_stored));
-    if (!e->def_count || !e->vec_home_stored || !e->gpr_home_stored)
+    if (!e->def_count || !e->vec_home_stored)
       return mach_err(e, "x64 machine form encode: OOM");
+    bool *gpr_home_stored =
+        calloc(mach->vreg_len, sizeof(*gpr_home_stored));
+    if (!gpr_home_stored)
+      return mach_err(e, "x64 machine form encode: OOM");
+    free(e->gpr_home_stored);
+    e->gpr_home_stored = gpr_home_stored;
     for (size_t i = 0; i < mach->inst_len; ++i) {
       const nyr_mach_inst_t *mi = &mach->insts[i];
       if (mi->opcode != NYR_MACH_STORE &&
@@ -15456,7 +15864,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
        * (NYTRIX_NO_FRAME_FOLD_ANY=1 keeps the entry-block rule). Symbols stay
        * entry-only.
        */
-      static int frame_any = -1;
+      static _Atomic int frame_any = -1;
       if (frame_any < 0) {
         const char *env = getenv("NYTRIX_NO_FRAME_FOLD_ANY");
         frame_any = !(env && *env && strcmp(env, "0") != 0);
@@ -16184,6 +16592,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         bool fused = false;
         if (!mach_try_fuse_load_add(e, in, &fused))
           return false;
+        if (!fused && !mach_try_fuse_load_cmp(e, blk, in, &fused))
+          return false;
         if (fused) {
           ++n;
           break;
@@ -16809,10 +17219,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               return false;
           } else {
             ++e->stat_lea_staged;
-            if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0x8d) ||
-                !mach_u8(e, 0x05) ||
-                !mach_add_reloc(e, in->src0.as.symbol, NY_RELOC_PC32) ||
-                !mach_i32(e, 0) || !mach_commit_vreg(e, &in->dst, dst))
+            if (!mach_remat_addr_preg(e, 0, &in->src0) ||
+                !mach_commit_vreg(e, &in->dst, dst))
               return false;
           }
         } else
@@ -16883,7 +17291,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (mach_is_f64(mach, &in->dst) && mach_is_i64(mach, &in->src0)) {
           /*
-           * cvtsi2sdq/vcvtsi2sd %rax, %xmmD. Break any prior false dependency on
+           * cvtsi2sdq/vcvtsi2sd r64, %xmmD. Break any prior false dependency on
            * xmmD with vxorps when using VEX, and keep colored destinations in
            * their register without an eager home store.
            */
@@ -16891,18 +17299,22 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          ? mach_vreg_fpreg(e, in->dst.as.reg)
                          : -1;
           unsigned d = dreg >= 0 ? (unsigned)dreg : 0;
-          if (!mach_load_op_rax(e, &in->src0))
+          int preg = in->src0.kind == NYR_MACH_OPERAND_VREG
+                         ? mach_vreg_preg(e, in->src0.as.reg)
+                         : -1;
+          unsigned src = preg >= 0 ? (unsigned)preg : 0;
+          if (preg < 0 && !mach_load_op_rax(e, &in->src0))
             return false;
           if (e->vex) {
             if (!mach_vex(e, 0, false, d, 0, d, d, 0x57) ||
                 !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7))) ||
-                !mach_vex(e, 3, true, d, 0, 0, d, 0x2a) ||
-                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3))))
+                !mach_vex(e, 3, true, d, 0, src, d, 0x2a) ||
+                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7))))
               return false;
           } else if (!mach_u8(e, 0xf2) ||
-                     !mach_rex(e, true, dreg >= 8, false, false) ||
+                     !mach_rex(e, true, dreg >= 8, false, src >= 8) ||
                      !mach_u8(e, 0x0f) || !mach_u8(e, 0x2a) ||
-                     !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3)))) {
+                     !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7)))) {
             return false;
           }
           if (dreg >= 0) {
@@ -16918,18 +17330,22 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          ? mach_vreg_fpreg(e, in->dst.as.reg)
                          : -1;
           unsigned d = dreg >= 0 ? (unsigned)dreg : 0;
-          if (!mach_load_op_rax(e, &in->src0))
+          int preg = in->src0.kind == NYR_MACH_OPERAND_VREG
+                         ? mach_vreg_preg(e, in->src0.as.reg)
+                         : -1;
+          unsigned src = preg >= 0 ? (unsigned)preg : 0;
+          if (preg < 0 && !mach_load_op_rax(e, &in->src0))
             return false;
           if (e->vex) {
             if (!mach_vex(e, 0, false, d, 0, d, d, 0x57) ||
                 !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7))) ||
-                !mach_vex(e, 2, true, d, 0, 0, d, 0x2a) ||
-                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3))))
+                !mach_vex(e, 2, true, d, 0, src, d, 0x2a) ||
+                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7))))
               return false;
           } else if (!mach_u8(e, 0xf3) ||
-                     !mach_rex(e, true, dreg >= 8, false, false) ||
+                     !mach_rex(e, true, dreg >= 8, false, src >= 8) ||
                      !mach_u8(e, 0x0f) || !mach_u8(e, 0x2a) ||
-                     !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3)))) {
+                     !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7)))) {
             return false;
           }
           if (dreg >= 0) {
@@ -17054,6 +17470,72 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             !mach_u8(e, 0xdd) || !mach_rbp_disp(e, 3, dst))
           return false;
         break;
+      case NYR_MACH_VPOPCOUNT32: {
+        if (!e->target || !(e->target->caps & NY_NATIVE_CAP_MACH_AVX2) ||
+            mach_v128_type(mach, &in->dst) != NYR_MACH_TYPE_V256_I64 ||
+            mach_v128_type(mach, &in->src0) != NYR_MACH_TYPE_V256_I64)
+          return mach_err(e, "x64: vpopcount32 requires AVX2 v256.i64");
+        int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
+                           ? mach_vreg_vpreg(e, in->dst.as.reg)
+                           : -1;
+        unsigned src = 15;
+        if (!mach_load_vector_operand(e, &in->src0, 15, &src) ||
+            src == 14 || assigned >= 14 ||
+            !mach_ymm_qword_shift_imm(e, 14, src, 2, 4) ||
+            !mach_ymm_popcount_mask(e, 15, src) ||
+            !mach_ymm_popcount_mask(e, 14, 14))
+          return false;
+        unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
+        if (assigned >= 0) {
+          if (!mach_ymm_popcount_table(e, d) ||
+              !mach_ymm_popcount_shuffle(e, 15, d, 15) ||
+              !mach_ymm_popcount_shuffle(e, 14, d, 14))
+            return false;
+        } else {
+          /* Both nibble indices are already computed. The output home can
+           * hold the high indices even if it shares the now-dead input home.
+           * Use it as a memory shuffle operand with the two reserved regs. */
+          if (!mach_ymm_store_v256(e, dst, 14) ||
+              !mach_ymm_popcount_table(e, 14) ||
+              !mach_ymm_popcount_shuffle(e, 15, 14, 15) ||
+              !mach_u8(e, 0xc4) || !mach_u8(e, 0x62) ||
+              !mach_u8(e, 0x0d) || !mach_u8(e, 0x00) ||
+              !mach_rbp_disp(e, 6, dst))
+            return false;
+        }
+        if (!mach_ymm_op3_reg(e, 15, 15, 14, 0xfc) ||
+            !mach_ymm_op3_reg(e, 14, 14, 14, 0xef) ||
+            !mach_ymm_op3_reg(e, d, 15, 14, 0xf6))
+          return false;
+        if (assigned >= 0) {
+          if (e->vec_color_seeded)
+            e->vec_color_seeded[in->dst.as.reg] = true;
+        } else if (!mach_ymm_store_v256(e, dst, d))
+          return false;
+        break;
+      }
+      case NYR_MACH_VBYTE_SUM: {
+        if (!e->target || !(e->target->caps & NY_NATIVE_CAP_MACH_AVX2) ||
+            mach_v128_type(mach, &in->dst) != NYR_MACH_TYPE_V256_I64 ||
+            mach_v128_type(mach, &in->src0) != NYR_MACH_TYPE_V256_I64)
+          return mach_err(e, "x64: vbyte_sum requires v256.i64");
+        int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
+                           ? mach_vreg_vpreg(e, in->dst.as.reg)
+                           : -1;
+        unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
+        unsigned src = 15;
+        if (!mach_load_vector_operand(e, &in->src0, 15, &src) ||
+            src == 14 ||
+            !mach_ymm_op3_reg(e, 14, 14, 14, 0xef) ||
+            !mach_ymm_op3_reg(e, d, src, 14, 0xf6))
+          return false;
+        if (assigned >= 0) {
+          if (e->vec_color_seeded)
+            e->vec_color_seeded[in->dst.as.reg] = true;
+        } else if (!mach_ymm_store_v256(e, dst, d))
+          return false;
+        break;
+      }
       case NYR_MACH_POPCOUNT64:
         if (!mach_is_i64(mach, &in->dst) || !mach_is_i64(mach, &in->src0))
           return mach_err(
@@ -17139,6 +17621,88 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             in->dst.as.reg < e->colors_len &&
             e->select_skip_alu[in->dst.as.reg])
           break;
+        /*
+         * A pressure-spilled load can feed a one-use add temporary which is
+         * immediately folded into another sum.  Keep the load in its
+         * canonical home, but consume that home directly in the final add:
+         *   t = load + x;  dst = t + y
+         * becomes dst = y + x + [home(load)].  This removes the temporary
+         * reload and its register lifetime from wide unrolled reductions.
+         * Restrict the fold to adjacent ADDs, a private spilled load home,
+         * register-resident remaining operands, and a destination with no
+         * required canonical-home publication.
+         */
+        if (in->opcode == NYR_MACH_ADD &&
+            in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->src0.kind == NYR_MACH_OPERAND_VREG &&
+            n + 1 < blk->inst_count) {
+          size_t next_index = blk->first_inst + n + 1;
+          const nyr_mach_inst_t *next = &mach->insts[next_index];
+          uint32_t load_v = in->src0.as.reg;
+          bool chain = next->opcode == NYR_MACH_ADD &&
+                       next->dst.kind == NYR_MACH_OPERAND_VREG &&
+                       ((next->src0.kind == NYR_MACH_OPERAND_VREG &&
+                         next->src0.as.reg == in->dst.as.reg) !=
+                        (next->src1.kind == NYR_MACH_OPERAND_VREG &&
+                         next->src1.as.reg == in->dst.as.reg));
+          if (chain && load_v < mach->vreg_len &&
+              mach_is_i64(mach, &in->src0) &&
+              mach_vreg_preg(e, load_v) < 0 &&
+              !mach_vreg_home_shared(e, load_v) &&
+              mach_vreg_home_off(e, load_v) < 0) {
+            const nyr_mach_operand_t *first_other = &in->src1;
+            const nyr_mach_operand_t *second_other =
+                next->src0.kind == NYR_MACH_OPERAND_VREG &&
+                        next->src0.as.reg == in->dst.as.reg
+                    ? &next->src1
+                    : &next->src0;
+            if (first_other->kind == NYR_MACH_OPERAND_VREG &&
+                second_other->kind == NYR_MACH_OPERAND_VREG &&
+                first_other->as.reg != load_v &&
+                second_other->as.reg != in->dst.as.reg &&
+                mach_is_i64(mach, first_other) &&
+                mach_is_i64(mach, second_other) &&
+                mach_vreg_preg(e, first_other->as.reg) >= 0) {
+              size_t first_index = e->cur_inst;
+              int first_preg = mach_vreg_preg(e, first_other->as.reg);
+              bool first_seeded =
+                  e->color_seeded && first_other->as.reg < e->colors_len &&
+                  e->color_seeded[first_other->as.reg];
+              e->cur_inst = next_index;
+              int second_preg = mach_vreg_preg(e, second_other->as.reg);
+              int dst_preg = mach_vreg_def_preg(e, next->dst.as.reg);
+              bool second_seeded =
+                  e->color_seeded && second_other->as.reg < e->colors_len &&
+                  e->color_seeded[second_other->as.reg];
+              bool needs_home =
+                  mach_vreg_requires_home_after_def(e, next->dst.as.reg);
+              e->cur_inst = first_index;
+              if (first_seeded && second_seeded && !needs_home &&
+                  second_preg >= 0 && dst_preg >= 0 &&
+                  mach_vreg_home_off(e, next->dst.as.reg) < 0 &&
+                  first_preg != dst_preg &&
+                  mach_seed_colored_preg(e, first_other->as.reg) &&
+                  mach_seed_colored_preg(e, second_other->as.reg) &&
+                  (dst_preg == second_preg ||
+                   (dst_preg != first_preg &&
+                    mach_mov_preg_preg(e, dst_preg, second_preg))) &&
+                  mach_alu_preg_preg(e, NYR_MACH_ADD, dst_preg,
+                                     first_preg) &&
+                  mach_alu_preg_home(e, NYR_MACH_ADD, dst_preg,
+                                     mach_vreg_home_off(e, load_v))) {
+                mach_clobber_seeded_gpr_preg(e, dst_preg,
+                                             next->dst.as.reg);
+                if (e->color_seeded && next->dst.as.reg < e->colors_len)
+                  e->color_seeded[next->dst.as.reg] = true;
+                if (dst_preg == 0)
+                  mach_rax_invalidate(e);
+                e->cur_inst = next_index;
+                ++n;
+                break;
+              }
+            }
+          }
+        }
         if (in->opcode == NYR_MACH_ADD &&
             in->dst.kind == NYR_MACH_OPERAND_VREG) {
           uint32_t disp_base = 0;
@@ -18765,7 +19329,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             const unsigned magic_clobbers = (1u << 0) | (1u << 2) | (1u << 10);
             uint32_t dead_dividend =
                 mach_dead_vreg_use_at_current_inst(e, &in->src0);
-            static int no_div_direct = -1;
+            static _Atomic int no_div_direct = -1;
             if (no_div_direct < 0) {
               const char *env = getenv("NYTRIX_NO_DIV_DIRECT");
               no_div_direct = env && *env && strcmp(env, "0") != 0;
@@ -19028,7 +19592,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * spent six instructions per select). NYTRIX_NO_SELECT_REG=1
          * disables it.
          */
-        static int select_reg_disabled = -1;
+        static _Atomic int select_reg_disabled = -1;
         if (select_reg_disabled < 0) {
           const char *env = getenv("NYTRIX_NO_SELECT_REG");
           select_reg_disabled = env && *env && strcmp(env, "0") != 0;
@@ -19347,8 +19911,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   !mach_u8(e, (unsigned char)(0xc0 | (rhs_preg & 7))))
                 return false;
             } else if (!mach_rex(e, true, false, false, false) ||
-                       !mach_u8(e, 0x3b) || !mach_u8(e, 0x85) ||
-                       !mach_i32(e, b))
+                       !mach_u8(e, 0x3b) || !mach_rbp_disp(e, 0, b))
               return false;
           }
         }
@@ -19378,9 +19941,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * protect fall-through execution.
          */
         if (!mach_flush_float_to_home_mode(e, true) ||
-            !mach_flush_vector_to_home(e, true) ||
-            (e->cur_block_valid &&
-             !mach_seed_vector_carried_successors(e, e->cur_block)))
+            !mach_prepare_vector_branch(e))
           return false;
         /*
          * jmp to the target block (rel8 when it is a short backward edge)
@@ -19404,9 +19965,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * directly; other conditions use their canonical home.
          */
         if (!mach_flush_float_to_home_mode(e, true) ||
-            !mach_flush_vector_to_home(e, true) ||
-            (e->cur_block_valid &&
-             !mach_seed_vector_carried_successors(e, e->cur_block)))
+            !mach_prepare_vector_branch(e))
           return false;
         mach_rax_invalidate(e);
         if (e->fused_jcc) {
@@ -19943,6 +20502,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0x81) ||
               !mach_u8(e, 0xec) || !mach_i32(e, (int32_t)stack_bytes))
             return false;
+          e->rsp_adjust += (int64_t)stack_bytes;
         }
         /*
          * Stage only the shapes that cannot be placed directly. Direct
@@ -20152,7 +20712,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * Runtime entry points have fixed signatures, so %al is meaningless
          * for them; it was 8% of all emitted instructions.
          */
-        static int no_call_al_elide = -1;
+        static _Atomic int no_call_al_elide = -1;
         if (no_call_al_elide < 0) {
           const char *env = getenv("NYTRIX_NO_CALL_AL_ELIDE");
           no_call_al_elide = env && *env && strcmp(env, "0") != 0;
@@ -20227,6 +20787,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0x81) ||
               !mach_u8(e, 0xc4) || !mach_i32(e, (int32_t)stack_bytes))
             return false;
+          e->rsp_adjust -= (int64_t)stack_bytes;
         }
         /*
          * Argument placement can re-seed a caller-saved color after the
@@ -20318,12 +20879,29 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * unrecognised template is an owning encoder error, not a nop:
          * silently discarding inline assembly changes program semantics.
          */
-        if (in->src0.kind != NYR_MACH_OPERAND_SYMBOL || !in->src0.as.symbol)
+        if (in->immediate != -184 && in->immediate != -185 &&
+            (in->src0.kind != NYR_MACH_OPERAND_SYMBOL || !in->src0.as.symbol))
           return mach_err(e,
                           "x64 machine form encode: inline asm needs template");
         {
-          const char *t = in->src0.as.symbol;
-          if (strncmp(t, "db", 2) == 0 && t[2] >= '0' && t[2] <= '7' &&
+          const char *t = in->src0.kind == NYR_MACH_OPERAND_SYMBOL
+                              ? in->src0.as.symbol : "";
+          if (in->immediate == -184 || in->immediate == -185) {
+            unsigned segment = in->immediate == -184 ? 0x64 : 0x65;
+            if (t[0]) {
+              const unsigned char prefix[] = {segment, 0x48, 0x8b, 0x04, 0x25};
+              if (!mach_bytes(e, prefix, sizeof(prefix)) ||
+                  !mach_add_reloc(e, t, NY_RELOC_X86_64_32S) || !mach_i32(e, 0))
+                return false;
+            } else {
+              const unsigned char bytes[] = {segment, 0x48, 0x8b, 0x00};
+              if (!mach_load_op_rax(e, &in->src1) ||
+                  !mach_bytes(e, bytes, sizeof(bytes)))
+                return false;
+            }
+            if (!mach_commit_vreg(e, &in->dst, dst))
+              return false;
+          } else if (strncmp(t, "db", 2) == 0 && t[2] >= '0' && t[2] <= '7' &&
               t[3] == '\0') {
             unsigned debug_reg = (unsigned)(t[2] - '0');
             if (in->src1.kind != NYR_MACH_OPERAND_VREG ||
@@ -20750,18 +21328,21 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   nyr_mach_regalloc_free(&e->vec_regalloc);
   nyr_mach_regalloc_free(&e->regalloc);
   nyr_mach_regalloc_free(&e->fp_regalloc);
-  if (e->color_seeded && e->color_seeded != color_seeded_stack)
+  if (e->color_seeded_heap)
     free(e->color_seeded);
   e->color_seeded = NULL;
-  if (e->fp_color_seeded && e->fp_color_seeded != fp_color_seeded_stack)
+  e->color_seeded_heap = false;
+  if (e->fp_color_seeded_heap)
     free(e->fp_color_seeded);
   e->fp_color_seeded = NULL;
+  e->fp_color_seeded_heap = false;
   free(e->fp_seed_inst);
   free(e->fp_last_def_inst);
   e->fp_seed_inst = e->fp_last_def_inst = NULL;
-  if (e->vec_color_seeded && e->vec_color_seeded != vec_color_seeded_stack)
+  if (e->vec_color_seeded_heap)
     free(e->vec_color_seeded);
   e->vec_color_seeded = NULL;
+  e->vec_color_seeded_heap = false;
   if (e->home_store_counts && e->vreg_home_offs && mach->vreg_len) {
     e->home_offs_snapshot = malloc(mach->vreg_len * sizeof(int));
     if (e->home_offs_snapshot)
@@ -20788,19 +21369,15 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     if (blk >= mach->block_len)
       return mach_err(e, "x64 machine form encode: bad branch target");
     if (e->patch_short && e->patch_short[i]) {
-      int64_t short_rel = (int64_t)e->block_off[blk] - (int64_t)(at + 1);
-      if (short_rel < -128 || short_rel > 127)
-        return mach_err(e,
-                        "x64 machine form encode: short branch out of range");
-      e->code.data[at] = (unsigned char)(short_rel & 0xff);
+      if (!mach_patch_rel8(e, at, e->block_off[blk]))
+        return false;
       continue;
     }
-    int32_t rel = (int32_t)((int64_t)e->block_off[blk] - (int64_t)(at + 4));
-    e->code.data[at] = (unsigned char)(rel & 0xff);
-    e->code.data[at + 1] = (unsigned char)((rel >> 8) & 0xff);
-    e->code.data[at + 2] = (unsigned char)((rel >> 16) & 0xff);
-    e->code.data[at + 3] = (unsigned char)((rel >> 24) & 0xff);
+    if (!mach_patch_rel32(e, at, e->block_off[blk]))
+      return false;
   }
+  if (!mach_emit_popcount_literals(e))
+    return false;
   if (ny_dbg_is_enabled(NY_DBG_HEURISTIC) && ny_dbg_function_selected(name)) {
     ny_dbg_heuristic_event("X64_HOME_TRAFFIC",
                            "function=%s stores=%zu loads=%zu frame_ops=%zu "
@@ -20845,17 +21422,39 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
 static bool mach_encode_function_with_dead_frame_omit(
     nyr_x64_mach_enc_t *e, const char *name, bool tag_return, bool encoded,
     const unsigned char *dead_homes, size_t dead_limit) {
+  /* An explicit C frontend request is a correctness/ABI choice, not the
+   * optional size heuristic below. Keep the allocated frame, but address all
+   * homes from RSP and omit the RBP prologue unconditionally. */
+  if (e && e->mach && e->mach->omit_frame_pointer) {
+    e->omit_rbp_frame = true;
+    if (!encoded) {
+      e->home_dead = dead_homes;
+      e->home_limit = dead_limit;
+      encoded = mach_encode_function(e, name, tag_return);
+    }
+    return encoded;
+  }
   if (!encoded) {
     e->home_dead = dead_homes;
     e->home_limit = dead_limit;
     encoded = mach_encode_function(e, name, tag_return);
   }
-  if (!encoded || e->bare_syscalls || e->rbp_ref_seen ||
-      !e->had_frame_or_rbp || mach_no_dead_frame_omit())
+  if (!encoded || e->bare_syscalls || !e->had_frame_or_rbp ||
+      mach_no_dead_frame_omit())
     return encoded;
   const nyr_mach_func_t *mach = e->mach;
   const ny_native_target_info_t *target = e->target;
   bool bare_syscalls = e->bare_syscalls;
+  bool has_frame_refs = e->rbp_ref_seen;
+  /*
+   * With compact referenced frames, rebasing RBP homes to RSP commonly turns
+   * short disp8 accesses into SIB+disp32 instructions. The extra hot-code
+   * bytes can cost more than omitting the frame-pointer prologue saves. Keep
+   * RBP for these frames; frame-free functions and larger frames still use
+   * the dead-frame omission pass.
+   */
+  if (has_frame_refs && e->frame_bytes <= 2048u)
+    return encoded;
   char *err = e->err;
   size_t err_len = e->err_len;
   mach_enc_dispose(e);
@@ -20869,7 +21468,7 @@ static bool mach_encode_function_with_dead_frame_omit(
   e->home_limit = dead_limit;
   e->suppress_div_stats = true;
   e->omit_rbp_frame = true;
-  e->suppress_frame_alloc = true;
+  e->suppress_frame_alloc = !has_frame_refs;
   return mach_encode_function(e, name, tag_return);
 }
 
@@ -20900,10 +21499,11 @@ static bool ny_x64_parallel_encode_task(size_t task, void *opaque) {
   size_t dead_limit = 0;
   bool encoded = false;
   unsigned char *dead_homes =
-      ctx->home_dse ? mach_home_dse_analyze(&mach_mut, ctx->target, r->symbol,
-                                            false, ctx->bare_syscalls,
-                                            &dead_limit, &enc, &encoded)
-                    : NULL;
+      ctx->home_dse && !mach_mut.omit_frame_pointer
+          ? mach_home_dse_analyze(&mach_mut, ctx->target, r->symbol, false,
+                                  ctx->bare_syscalls, &dead_limit, &enc,
+                                  &encoded)
+          : NULL;
   encoded = mach_encode_function_with_dead_frame_omit(
       &enc, r->symbol, false, encoded, dead_homes, dead_limit);
   free(dead_homes);
@@ -21013,7 +21613,7 @@ bool nyr_x64_mach_append_function_debug(
    * written. Keep homes intact while --debug-locals is on.
    */
   unsigned char *dead_homes = NULL;
-  if (!nyr_debug_locals_enabled())
+  if (!nyr_debug_locals_enabled() && !mach_mut.omit_frame_pointer)
     dead_homes = mach_home_dse_analyze(&mach_mut, target, symbol, tag_return,
                                        bare_syscalls, &dead_limit, &enc,
                                        &encoded);
@@ -21464,7 +22064,18 @@ outlined_functions_done:;
   enc.bare_syscalls = bare_syscalls;
   enc.err = err;
   enc.err_len = err_len;
-  if (!mach_align_function_start(code)) {
+  bool entry_aligned = false;
+  if (target->object_format && !strcmp(target->object_format, "elf")) {
+    /* ELF .text is 64-byte aligned below. Bias the entry to the second half
+     * of a cache line; round-6 AOT measurements showed a large front-end
+     * sensitivity when this hot function landed at offset zero. */
+    entry_aligned = mach_align_function_start(code);
+    while (entry_aligned && (code->len & 63u) != 32u)
+      entry_aligned = nyr_obj_u8(code, 0xcc);
+  } else {
+    entry_aligned = mach_align_function_start(code);
+  }
+  if (!entry_aligned) {
     mach_enc_dispose(&enc);
     return false;
   }
@@ -21472,7 +22083,7 @@ outlined_functions_done:;
   size_t dead_limit = 0;
   bool encoded = false;
   unsigned char *dead_homes =
-      home_dse
+      home_dse && !main_mut.omit_frame_pointer
           ? mach_home_dse_analyze(&main_mut, target, entry, tag_return,
                                   bare_syscalls, &dead_limit, &enc, &encoded)
           : NULL;
@@ -22111,7 +22722,7 @@ static bool ny_x64_try_stencil_bundle_impl(
       int cargc = 0;
       if (!nyr_call_args(in, rt_main->next_value, carg, 8, &cargc, NULL, 0))
         goto stencil_unfoldable_call;
-      int64_t avals[8];
+      int64_t avals[8] = {0};
       bool args_ok = true;
       for (int ai = 0; ai < cargc; ++ai) {
         if (carg[ai] < 0 || !known || !known[carg[ai]]) {

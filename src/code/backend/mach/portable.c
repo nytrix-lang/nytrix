@@ -64,18 +64,30 @@ static const char *nyr_port_reg_name(const nyr_port_ctx_t *c, const char *reg) {
   return reg;
 }
 
-static void nyr_port_compute_frame(nyr_port_ctx_t *c) {
+static bool nyr_port_compute_frame(nyr_port_ctx_t *c) {
+  if (c->word_bytes <= 0)
+    return false;
   c->max_local_slot = 0;
   for (size_t i = 0; c->nyir && i < c->nyir->len; ++i) {
     const nyr_inst_t *in = &c->nyir->data[i];
-    if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) &&
-        in->imm >= c->max_local_slot)
-      c->max_local_slot = (int)in->imm + 1;
+    if (in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) {
+      if (in->imm < 0 || in->imm >= INT_MAX)
+        goto overflow;
+      if (in->imm >= c->max_local_slot)
+        c->max_local_slot = (int)in->imm + 1;
+    }
   }
+  if (c->nyir && c->nyir->param_count > INT_MAX)
+    goto overflow;
   if (c->nyir && c->nyir->param_count > (size_t)c->max_local_slot)
     c->max_local_slot = (int)c->nyir->param_count;
   int value_slots =
       c->nyir && c->nyir->next_value > 0 ? c->nyir->next_value : 0;
+  /* Reserve space for the largest prologue and alignment adjustment
+   * before performing any signed frame or offset arithmetic. */
+  if ((uint64_t)value_slots + (uint64_t)c->max_local_slot >
+      (uint64_t)(INT_MAX - 47) / (unsigned)c->word_bytes)
+    goto overflow;
   c->local_base = value_slots * c->word_bytes;
   int spill = (value_slots + c->max_local_slot) * c->word_bytes;
   if (c->kind == NY_PORT_BPF)
@@ -86,6 +98,10 @@ static void nyr_port_compute_frame(nyr_port_ctx_t *c) {
     c->frame_bytes = nyr_port_align(spill, 2);
   else
     c->frame_bytes = nyr_port_align(spill + 32, 16);
+  return true;
+overflow:
+  nyr_set_error(c->err, c->err_len, "portable NYIR frame size or local index out of range");
+  return false;
 }
 
 static int nyr_port_value_off(nyr_port_ctx_t *c, int value) {
@@ -1731,6 +1747,7 @@ static bool nyr_port_instruction_uses_value(const nyr_inst_t *in, int value) {
   case NYIR_STACK_GUARD_STORE:
   case NYIR_RET:
   case NYIR_BR_IF:
+  case NYIR_BR_INDIRECT:
   case NYIR_I64_TO_F64:
   case NYIR_F64_TO_I64:
   case NYIR_F32_TO_I64:
@@ -3326,6 +3343,7 @@ static bool nyr_port_emit_inst(nyr_port_ctx_t *c, const nyr_inst_t *in) {
   case NYIR_READ_X86_RSP:
   case NYIR_STACK_GUARD_LOAD:
   case NYIR_STACK_GUARD_STORE:
+  case NYIR_BR_INDIRECT:
     break;
   case NYIR_OP_COUNT:
     break;
@@ -3603,7 +3621,8 @@ static bool nyr_port_emit_nir(nyr_writer_t *w,
            target->target_name ? target->target_name : "portable", name);
   snprintf(ctx.dispatch_label, sizeof(ctx.dispatch_label), "$dispatch_%s",
            name);
-  nyr_port_compute_frame(&ctx);
+  if (!nyr_port_compute_frame(&ctx))
+    return false;
 
   if (!nyr_port_header(&ctx))
     return false;
@@ -3890,8 +3909,10 @@ bool nyr_avr_emit_ir(nyr_writer_t *w, const ny_native_target_info_t *target,
     }
   }
 
-  nyr_port_ctx_t layout = {.nyir = nyir, .kind = NY_PORT_AVR, .word_bytes = 8};
-  nyr_port_compute_frame(&layout);
+  nyr_port_ctx_t layout = {.nyir = nyir, .kind = NY_PORT_AVR, .word_bytes = 8,
+                          .err = err, .err_len = err_len};
+  if (!nyr_port_compute_frame(&layout))
+    return false;
   if (layout.frame_bytes < 0 || layout.frame_bytes > 1024) {
     nyr_set_error(err, err_len,
                   "AVR portable emitter "
