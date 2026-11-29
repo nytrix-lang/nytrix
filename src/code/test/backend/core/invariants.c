@@ -12,6 +12,7 @@
  * operand type agreement, and dominance of every use.
  */
 #include "opt.h"
+#include "code/backend/core/internal.h"
 
 static int failures;
 
@@ -197,7 +198,133 @@ static void case_nested_select_condition(void) {
   nyr_ir_func_free(&f);
 }
 
+/* Queries are made on partially constructed IR, including sparse value IDs.
+ * The two incoming pairs collide under the old 32-bit PHI fingerprint. */
+static void case_incremental_type_cache(void) {
+  nyr_inst_t ins[20] = {0};
+  for (size_t i = 0; i < 20; ++i) {
+    ins[i].op = NYIR_NOP;
+    ins[i].dst = ins[i].a = ins[i].b = ins[i].c = -1;
+  }
+  nyr_param_type_t param = NYIR_PARAM_F64;
+  nyr_phi_incoming_t edges[2] = {{.value = 23833}, {.value = 0}};
+  ins[0].op = NYIR_LOAD_LOCAL;
+  ins[0].dst = 0;
+  ins[1].op = NYIR_PHI;
+  ins[1].dst = 40000;
+  ins[1].phi_incoming = edges;
+  ins[1].phi_incoming_len = 2;
+  nyr_func_t f = {.data = ins, .len = 20, .next_value = 40001,
+                  .param_count = 1, .param_types = &param};
+  int initial = nyr_type_value_bits_incremental(&f, 40000);
+  edges[0].value = 32792;
+  edges[1].value = 39799;
+  int changed_phi = nyr_type_value_bits_incremental(&f, 40000);
+  param = NYIR_PARAM_F32;
+  int changed_param = nyr_type_value_bits_incremental(&f, 0);
+  /* Temporary tail facts must disappear on the next query. */
+  ins[19].op = NYIR_COPY;
+  ins[19].dst = 40000;
+  ins[19].a = 0;
+  int tail = nyr_type_value_bits_incremental(&f, 40000);
+  ins[19].op = NYIR_NOP;
+  ins[19].dst = ins[19].a = -1;
+  int rolled_back = nyr_type_value_bits_incremental(&f, 40000);
+  if (initial != 1 || changed_phi != 0 || changed_param != 2 ||
+      tail != 2 || rolled_back != 0) {
+    fprintf(stderr, "[invariants] incremental type facts: %d %d %d %d %d\n",
+            initial, changed_phi, changed_param, tail, rolled_back);
+    ++failures;
+  }
+}
+
+/* Operand-only type facts must not be skipped by the integer fast path.
+ * All three query implementations must agree, including on partial IR. */
+static unsigned type_map_bits(const nyr_type_map_t *m, int v) {
+  return m->value_f64[v] | (m->value_f32[v] << 1) |
+         (m->value_v128_i64[v] << 2) | (m->value_v128_f64[v] << 3) |
+         (m->value_v128_f32[v] << 4) | (m->value_v256_i64[v] << 5) |
+         (m->value_v256_f64[v] << 6);
+}
+
+static void case_type_query_parity(void) {
+  nyr_inst_t ins[24];
+  for (int op = 0; op < NYIR_OP_COUNT; ++op) {
+    for (size_t i = 0; i < 24; ++i)
+      ins[i] = (nyr_inst_t){.op = NYIR_NOP, .dst = -1, .a = -1,
+                           .b = -1, .c = -1, .d = -1, .e = -1, .f = -1};
+    for (int i = 0; i < 3; ++i)
+      ins[i] = (nyr_inst_t){.op = NYIR_LOAD_LOCAL, .dst = i,
+                           .a = -1, .b = -1, .c = -1, .imm = i};
+    ins[3] = (nyr_inst_t){.op = (nyr_op_t)op, .dst = 3,
+                         .a = 0, .b = 1, .c = 2, .imm = 11};
+    nyr_func_t f = {.data = ins, .len = 24, .next_value = 4};
+    nyr_type_map_t map = {0};
+    nyr_type_roots_t roots = {0};
+    if (!nyr_type_map_init(&map, &f, 12) ||
+        !nyr_type_roots_init(&roots, &f, 12)) {
+      ++failures;
+      nyr_type_map_free(&map);
+      continue;
+    }
+    for (int v = 0; v < 4; ++v) {
+      unsigned full = type_map_bits(&map, v);
+      unsigned root = nyr_type_roots_value_bits(&roots, v);
+      int inc = nyr_type_value_bits_incremental(&f, v);
+      if (full != root || inc != (int)full) {
+        fprintf(stderr, "[invariants] type query mismatch op=%d v=%d\n", op, v);
+        ++failures;
+      }
+    }
+    if (op == NYIR_CMP_F64 && type_map_bits(&map, 0) != 1)
+      ++failures;
+    if (op == NYIR_CMP_F32 && type_map_bits(&map, 0) != 2)
+      ++failures;
+    nyr_type_map_free(&map);
+  }
+  nyr_func_t malformed = {.len = 1, .next_value = 1};
+  nyr_type_roots_t roots = {.incremental = &malformed};
+  if (nyr_type_roots_value_bits(&roots, 0) != 0 ||
+      nyr_type_roots_init(&roots, &malformed, SIZE_MAX))
+    ++failures;
+}
+
+static void case_call_count_width(void) {
+  nyr_inst_t in = {.op = NYIR_CALL, .a = 0};
+  int args[1], argc = -1;
+  const int64_t invalid[] = {INT64_C(4294967296), INT64_C(4294967297),
+                             -INT64_C(4294967296), INT64_MAX, INT64_MIN};
+  for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+    in.imm = invalid[i];
+    if (nyr_call_args(&in, 1, args, 1, &argc, NULL, 0))
+      ++failures;
+  }
+  in.imm = 1;
+  if (!nyr_call_args(&in, 1, args, 1, &argc, NULL, 0) || argc != 1 || args[0] != 0)
+    ++failures;
+}
+
+static void case_signed_div_magic_domain(void) {
+  int64_t magic = 123;
+  unsigned shift = 99;
+  nyr_sdiv_magic_i64(0, &magic, &shift);
+  if (magic != 0 || shift != 0)
+    ++failures;
+  magic = 123;
+  shift = 99;
+  nyr_sdiv_magic_i64(1, &magic, &shift);
+  if (magic != 0 || shift != 0)
+    ++failures;
+  nyr_sdiv_magic_i64(3, &magic, &shift);
+  if (magic == 0 || shift > 63)
+    ++failures;
+}
+
 int main(void) {
+  case_call_count_width();
+  case_signed_div_magic_domain();
+  case_incremental_type_cache();
+  case_type_query_parity();
   case_control();
   case_undefined_operand();
   case_use_before_def();

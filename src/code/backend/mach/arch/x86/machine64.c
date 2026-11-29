@@ -3283,6 +3283,10 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
           !nyr_printf(c->w, "\t.hidden\t%s\n",
                       ny_x64_nir_link_symbol(in->symbol)))
         return false;
+      if (in->flags & NYIR_INST_F_KERNEL_ABS32S)
+        return nyr_printf(c->w, "\tmovq\t$%s, %%rax\n",
+                          ny_x64_nir_link_symbol(in->symbol)) &&
+               ny_x64_nir_store(c, ny_x64_nir_slot(c, in->dst));
       return nyr_printf(c->w, "\tleaq\t%s(%%rip), %%rax\n",
                         ny_x64_nir_link_symbol(in->symbol)) &&
              ny_x64_nir_store(c, ny_x64_nir_slot(c, in->dst));
@@ -4541,6 +4545,26 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
     return nyr_printf(c->w, "\tjmp\t.Lnyir_%s_L%" PRId64 "\n", c->label_prefix,
                       in->imm);
   }
+  case NYIR_BR_INDIRECT:
+    if (!ny_x64_nir_load_value(c, in->a))
+      return false;
+    /* A computed goto is a jump, not a call. Under -mindirect-branch the
+     * jump must use the same retpoline mitigation as indirect calls: objtool
+     * rejects a raw 'jmp *%rax' in a MITIGATION_RETPOLINE kernel. Keep the
+     * address in rax so the external thunk can transfer to the label. */
+    if (c->retpoline_indirect_calls)
+      return nyr_put(c->w, "\tjmp\t__x86_indirect_thunk_rax\n");
+    if (c->retpoline_inline_calls)
+      return nyr_printf(c->w,
+                        "\tcall\t.Lnyir_%s_indirect_capture_%zu\n"
+                        ".Lnyir_%s_indirect_trap_%zu:\n"
+                        "\tpause\n\tlfence\n"
+                        "\tjmp\t.Lnyir_%s_indirect_trap_%zu\n"
+                        ".Lnyir_%s_indirect_capture_%zu:\n"
+                        "\tmovq\t%%rax, (%%rsp)\n\tret\n",
+                        c->label_prefix, idx, c->label_prefix, idx,
+                        c->label_prefix, idx, c->label_prefix, idx);
+    return nyr_put(c->w, "\tjmp\t*%rax\n");
   case NYIR_BR_IF: {
     if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS && c->fused_cmp[in->a]) {
       int di = c->def_index[in->a];
@@ -6867,7 +6891,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
             !nyr_put(c->w, "\tmovq\t%rax, %rcx\n") ||
             !nyr_put(c->w, "\tmovl\t%r9d, %eax\n") ||
             !nyr_printf(c->w, "\t%s\n", in->symbol) ||
-            !nyr_put(c->w, "\tmovl\t%eax, %eax\n"))
+            !nyr_put(c->w, "\tmovzbl\t%al, %eax\n"))
           return false;
       } else if (in->imm == -145) {
         if (!ny_x64_nir_load_value(c, in->b) ||
@@ -6878,7 +6902,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
             !nyr_put(c->w, "\tmovq\t%rax, %rcx\n") ||
             !nyr_put(c->w, "\tmovl\t%r9d, %eax\n") ||
             !nyr_printf(c->w, "\t%s\n", in->symbol) ||
-            !nyr_put(c->w, "\tmovl\t%eax, %eax\n"))
+            !nyr_put(c->w, "\tmovzwl\t%ax, %eax\n"))
           return false;
       } else if (!ny_x64_nir_load_value(c, in->b) ||
                  !nyr_put(c->w, "\tmovl\t%eax, %r9d\n") ||
@@ -8390,7 +8414,7 @@ static bool ny_x64_emit_ir_with_linkage(
     free(stored);
     return false;
   parameter_init_complete:
-    (void)0;
+    ;
   }
 
   /*
@@ -8712,6 +8736,9 @@ static bool nyr_x64_mach_scalar_supported(const nyr_mach_func_t *mach,
           !nyr_x64_mach_is_f64_operand(mach, &in->src0))
         return nyr_x64_mach_scalar_reject(mach, check_inst);
       break;
+    case NYR_MACH_VBYTE_SUM:
+    case NYR_MACH_VPOPCOUNT32:
+      return nyr_x64_mach_scalar_reject(mach, check_inst);
     case NYR_MACH_BSWAP64:
     case NYR_MACH_BSWAP32:
     case NYR_MACH_POPCOUNT64:

@@ -18,8 +18,11 @@ use core
 use core.os.args as process_args
 use core.common as common
 use core.os.path as path
+use core.str as str
 
 mut _profile_counters, _framebuffer_hash_line = dict(32), ""
+mut _proc_trace_next_frame, _proc_trace_last_ns, _proc_trace_last_rss = 0, 0, 0
+mut _proc_trace_peak_rss = 0
 
 fn env_truthy_cached(any name) bool { common.env_truthy(to_str(name)) }
 
@@ -97,7 +100,55 @@ fn set_framebuffer_hash_line(any line) bool {
 
 fn trace_process_enabled() bool { env_truthy_cached("NY_TRACE_PROC") }
 
-fn trace_process_sample(int frame=0, str label="") bool { "Placeholder for process sampling, always returns false." false }
+fn _proc_status_value(list lines, str key) int {
+   mut i = 0
+   while i < lines.len {
+      def line = to_str(lines.get(i, ""))
+      if str.startswith(line, key) {
+         mut j, value = 0, 0
+         while j < line.len && (load8(line, j) < 48 || load8(line, j) > 57) { j += 1 }
+         while j < line.len {
+            def c = load8(line, j)
+            if c < 48 || c > 57 { break }
+            value = value * 10 + c - 48
+            j += 1
+         }
+         return value
+      }
+      i += 1
+   }
+   0
+}
+
+fn trace_process_sample(int frame=0, str label="") bool {
+   "Emits a throttled Linux RSS sample when NY_TRACE_PROC is enabled."
+   if !trace_process_enabled() || os() != "linux" { return false }
+   def now_ns = __monotonic_ns_raw()
+   def every_ms = env_int_cached("NY_TRACE_PROC_EVERY_MS", 1000, 50, 60000)
+   if frame <= 0 && _proc_trace_last_ns > 0 && now_ns - _proc_trace_last_ns < every_ms * 1000000 { return false }
+   if frame > 2 {
+      def every_frames = env_int_cached("NY_TRACE_PROC_EVERY_FRAMES", 120, 1, 1000000)
+      if every_frames > 1 && _proc_trace_next_frame > 0 && frame < _proc_trace_next_frame { return false }
+      _proc_trace_next_frame = frame + every_frames
+   }
+   match file_read("/proc/self/status") {
+      ok(raw) -> {
+         def lines = str.split(to_str(raw), "\n")
+         def rss = _proc_status_value(lines, "VmRSS:")
+         if rss <= 0 { return false }
+         def vsz = _proc_status_value(lines, "VmSize:")
+         def threads = _proc_status_value(lines, "Threads:")
+         if rss > _proc_trace_peak_rss { _proc_trace_peak_rss = rss }
+         def delta = _proc_trace_last_rss > 0 ? rss - _proc_trace_last_rss : 0
+         _proc_trace_last_ns, _proc_trace_last_rss = now_ns, rss
+         print_line("proc", "f=" + to_str(frame) + " rss=" + to_str(rss) + "KiB d=" +
+            to_str(delta) + "KiB peak=" + to_str(_proc_trace_peak_rss) + "KiB vsz=" +
+            to_str(vsz) + "KiB thr=" + to_str(threads) + " tag=" + to_str(label))
+         true
+      }
+      err(_) -> false
+   }
+}
 
 fn apply_verbose_argv(int start_index=1) bool {
    "Applies verbosity flags from the command line."

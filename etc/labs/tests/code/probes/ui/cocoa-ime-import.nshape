@@ -1,0 +1,21 @@
+shape cocoa-ime-import {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa"]
+  template ny-test-case
+  flags "--native-only -O0 --no-progress"
+  timeout 30
+  expect compile_and_run
+  expect_stdout "COCOA-IME-IMPORT-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.cocoa as cocoa
+
+assert(cocoa.get_backend_name() == "cocoa", "Cocoa backend module resolves")
+assert(!cocoa.start_file_drag(0, ""), "Cocoa file drag rejects an empty or unavailable source")
+assert(!cocoa.native_accessibility_supported(0), "Cocoa native accessibility is unavailable off macOS")
+assert(!cocoa.set_accessibility_tree(0, {}), "Cocoa accessibility tree rejects an unavailable window")
+assert(cocoa.take_accessibility_actions(0).len == 0, "Cocoa accessibility actions are empty off macOS")
+print("COCOA-IME-IMPORT-OK")
+NY
+}

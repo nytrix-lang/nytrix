@@ -55,6 +55,8 @@
     touches: new Map(),
     /* startedThisFrame: Set<touchId> for one-shot edge queries */
     touchStarts: new Set(),
+    /* IDs removed by touchcancel, consumed by the input facade once. */
+    touchCancels: new Set(),
   };
   /* Standard Gamepad mapping (https://w3c.github.io/gamepad/): buttons 0..15
      follow the standard layout (0 = bottom "A", 1 = right "B", ...) and
@@ -251,6 +253,7 @@
     }
     input.touches.clear();
     input.touchStarts.clear();
+    input.touchCancels.clear();
   }
 
   function fullscreenActive() {
@@ -512,7 +515,9 @@
     input.pressed.clear();
     input.buttons.clear();
     input.pressedButtons.clear();
+    input.touches.clear();
     input.touchStarts.clear();
+    input.touchCancels.clear();
   }
 
   function shader(type, source) {
@@ -1067,6 +1072,17 @@
         return list2f(pos[0], pos[1]);
       },
       "core.os.ui.window.input.touch_active": (index = 0n) => bool(ny.int(index) >= 0 && ny.int(index) < input.touches.size),
+      "core.os.ui.window.input.touch_id": (index = 0n) => {
+        const i = ny.int(index);
+        if (i < 0 || i >= input.touches.size) return ny.tag(-1);
+        return ny.tag(Array.from(input.touches.keys())[i]);
+      },
+      "core.os.ui.window.input.touch_cancelled": (id = 0n) => {
+        const key = ny.int(id);
+        const cancelled = input.touchCancels.has(key);
+        if (cancelled) input.touchCancels.delete(key);
+        return bool(cancelled);
+      },
       "core.os.ui.window.gamepad_count": () => ny.tag(readGamepads().length),
       "core.os.ui.window.gamepad_connected": (pad = 0n) => bool(ny.int(pad) >= 0 && ny.int(pad) < readGamepads().length),
       "core.os.ui.window.gamepad_name": (pad = 0n) => {
@@ -2791,7 +2807,10 @@
   canvas.addEventListener("touchstart", (e) => {
     resumeAudio();
     updateTouches(e);
-    for (const t of e.changedTouches) input.touchStarts.add(t.identifier);
+    for (const t of e.changedTouches) {
+      input.touchCancels.delete(t.identifier);
+      input.touchStarts.add(t.identifier);
+    }
   }, { passive: true });
   canvas.addEventListener("touchmove", (e) => { updateTouches(e); }, { passive: true });
   canvas.addEventListener("touchend", (e) => {
@@ -2799,7 +2818,10 @@
     for (const t of e.changedTouches) input.touches.delete(t.identifier);
   }, { passive: true });
   canvas.addEventListener("touchcancel", (e) => {
-    for (const t of e.changedTouches) input.touches.delete(t.identifier);
+    for (const t of e.changedTouches) {
+      input.touches.delete(t.identifier);
+      input.touchCancels.add(t.identifier);
+    }
   }, { passive: true });
   window.addEventListener("mouseup", (e) => { input.buttons.delete(e.button); });
   window.addEventListener("gamepadconnected", refreshGamepadStatus);

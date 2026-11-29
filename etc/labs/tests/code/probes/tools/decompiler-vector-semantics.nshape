@@ -1,0 +1,50 @@
+shape rev-decompiler-vector-semantics {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [simd flags lifting]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.disasm as a
+use core.os.dis.decomp as d
+
+def code = a.unhex("0f54c1660f54c10f55c1660f55c10f56c1660f56c10f57c1660f57c10f57c0660f55c00f5401c3")
+def b = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":code.len,"memsz":code.len,"load":true}],"functions":[{"name":"vec","value":4096,"size":code.len}]}
+def rows = d.lift(b,4096)
+assert(rows.len == 12,"all vector instructions decoded")
+mut i = 0
+while i < 11 {
+   def r = rows[i]
+   assert(r.get("bits",0) == 128,"vector width")
+   assert(r.get("flags","") == "preserve","vector flags")
+   assert(r.get("op","") == "arith","vector semantic lift")
+   i += 1
+}
+assert(rows[2].get("invert_lhs",false),"ANDNOT inverts destination")
+assert(rows[8].get("kind","") == "zeroing_idiom","XOR self zero")
+assert(rows[9].get("kind","") == "zeroing_idiom","ANDNOT self zero")
+def r = d.decompile(b,4096)
+assert(r.get("complete",false),"complete vector body")
+assert(str.find(r.get("text",""),"bv128(0)") >= 0,"typed zero rendering")
+assert(str.find(r.get("text",""),"insn(") < 0,"no opaque vector fallback")
+;; Legacy SSE writes only the low XMM storage interval and preserve the
+;; architectural upper YMM/ZMM lanes.
+def vf = d.facts(b,4096)
+mut low_lane_def = false
+mut upper_lane_def = false
+for value in vf.get("ssa",dict()).get("defs",[]) {
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "zmm0$0_128" {
+      low_lane_def = int(value.get("output_index",-1)) == 0
+   }
+   if int(value.get("row",-1)) == 0 && (value.get("symbol","") == "zmm0$128_256" || value.get("symbol","") == "zmm0$256_512") {
+      upper_lane_def = true
+   }
+}
+assert(low_lane_def && !upper_lane_def,"legacy SSE preserves upper vector lanes in SSA")
+print("vector production semantics passed")
+NY
+}

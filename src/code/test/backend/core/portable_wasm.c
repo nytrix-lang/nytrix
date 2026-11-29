@@ -5,6 +5,7 @@
 #include "code/backend/core/internal.h"
 #include "opt.h"
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,36 @@ typedef bool (*portable_emitter_fn)(nyr_writer_t *,
                                     const ny_native_target_info_t *,
                                     const nyr_func_t *, const char *, bool,
                                     char *, size_t);
+
+static bool check_frame_rejected(nyr_backend_t backend,
+                                 portable_emitter_fn emit, const char *name) {
+  const nyr_target_request_t request =
+      nyr_target_request_make(backend, NY_NATIVE_ABI_AUTO, NULL, false);
+  ny_native_target_info_t target;
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  const int64_t locals[] = {-1, INT64_MAX, INT_MAX - 1, INT_MAX / 8};
+  for (size_t i = 0; i <= sizeof(locals) / sizeof(locals[0]); ++i) {
+    bool large_values = i == sizeof(locals) / sizeof(locals[0]);
+    nyr_inst_t inst = {.op = large_values ? NYIR_CONST_I64 : NYIR_LOAD_LOCAL,
+                       .dst = 0, .a = -1, .b = -1, .c = -1,
+                       .d = -1, .e = -1, .f = -1,
+                       .imm = large_values ? 0 : locals[i]};
+    nyr_func_t ir = {.data = &inst, .len = 1,
+                     .next_value = large_values ? INT_MAX : 1};
+    nyr_writer_t output = {0};
+    char err[256] = {0};
+    bool ok = !emit(&output, &target, &ir, name, false, err, sizeof(err)) &&
+              output.len == 0 && strstr(err, "frame size or local index");
+    free(output.data);
+    if (!ok) {
+      fprintf(stderr, "[portable-frame] %s case %zu not rejected: %s\n",
+              name, i, err);
+      return false;
+    }
+  }
+  return true;
+}
 
 static bool check_case(int64_t value, int64_t count, int64_t expected) {
   nyr_func_t ir;
@@ -1844,6 +1875,10 @@ int main(void) {
   };
   for (size_t i = 0; i < sizeof(portable_targets) / sizeof(portable_targets[0]);
        ++i) {
+    if (!check_frame_rejected(portable_targets[i].backend,
+                              portable_targets[i].emit,
+                              portable_targets[i].name))
+      return 1;
     if (portable_targets[i].backend == NY_NATIVE_BACKEND_MIPS) {
       if (!check_bounds_supported(
               portable_targets[i].backend, portable_targets[i].emit,

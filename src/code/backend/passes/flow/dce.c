@@ -152,7 +152,8 @@ bool nyr_dce(nyr_func_t *f) {
   for (size_t i = f->len; i > 0; --i) {
     nyr_op_t op = f->data[i - 1].op;
     has_phi |= op == NYIR_PHI;
-    has_control_flow |= op == NYIR_LABEL || op == NYIR_BR || op == NYIR_BR_IF;
+    has_control_flow |= op == NYIR_LABEL || op == NYIR_BR ||
+                        op == NYIR_BR_IF || op == NYIR_BR_INDIRECT;
     if (op == NYIR_RET && non_nop_after)
       return_with_live_tail = true;
     non_nop_after |= op != NYIR_NOP;
@@ -308,7 +309,7 @@ bool nyr_dce(nyr_func_t *f) {
                            NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_READ_LOCAL)) !=
                       NYIR_EFFECT_NONE ||
                   in->op == NYIR_RET || in->op == NYIR_BR ||
-                  in->op == NYIR_BR_IF ||
+                  in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT ||
                   (in->op == NYIR_LABEL && NIR_LABEL_REFERENCED(in->imm)) ||
                   (in->dst >= 0 && used[in->dst]);
       if (keep)
@@ -327,7 +328,8 @@ bool nyr_dce(nyr_func_t *f) {
           (eff & ~(NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION |
                    NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_READ_LOCAL)) !=
               NYIR_EFFECT_NONE ||
-          in->op == NYIR_RET || in->op == NYIR_BR || in->op == NYIR_BR_IF;
+          in->op == NYIR_RET || in->op == NYIR_BR ||
+          in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT;
       if (in->op == NYIR_LABEL)
         side_effect = NIR_LABEL_REFERENCED(in->imm);
       if (side_effect)
@@ -382,7 +384,8 @@ bool nyr_dce(nyr_func_t *f) {
         (eff & ~(NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION |
                  NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_READ_LOCAL)) !=
             NYIR_EFFECT_NONE ||
-        in->op == NYIR_RET || in->op == NYIR_BR || in->op == NYIR_BR_IF;
+        in->op == NYIR_RET || in->op == NYIR_BR ||
+        in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT;
     if (in->op == NYIR_LABEL)
       side_effect = NIR_LABEL_REFERENCED(in->imm);
     if (!side_effect && !(in->dst >= 0 && used[in->dst]))

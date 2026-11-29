@@ -1403,20 +1403,28 @@ static const char *parse_index_tail(parser_t *p, const char *first) {
   if (p->cur.kind != NY_T_PLUS && p->cur.kind != NY_T_MINUS)
     return first;
   char raw[256];
-  size_t n = (size_t)snprintf(raw, sizeof(raw), "%s", first ? first : "");
-  while ((p->cur.kind == NY_T_PLUS || p->cur.kind == NY_T_MINUS) &&
-         n + 2 < sizeof(raw)) {
-    raw[n++] = p->cur.kind == NY_T_PLUS ? '+' : '-';
+  size_t n = first ? strlen(first) : 0;
+  if (n >= sizeof(raw)) {
+    parser_error(p, p->cur, "index expression is too long", NULL);
+    return NULL;
+  }
+  if (n)
+    memcpy(raw, first, n);
+  while (p->cur.kind == NY_T_PLUS || p->cur.kind == NY_T_MINUS) {
+    char op = p->cur.kind == NY_T_PLUS ? '+' : '-';
     parser_advance(p);
     if (p->cur.kind != NY_T_NUMBER && p->cur.kind != NY_T_IDENT) {
       parser_error(p, p->cur, "expected an index term after '+' or '-'",
                    "indices are linear: 'n + 1', 'k - 2', '3'");
-      break;
+      return NULL;
     }
-    size_t take = p->cur.len < sizeof(raw) - n - 1 ? p->cur.len
-                                                    : sizeof(raw) - n - 1;
-    memcpy(raw + n, p->cur.lexeme, take);
-    n += take;
+    if (n >= sizeof(raw) - 1 || p->cur.len >= sizeof(raw) - n - 1) {
+      parser_error(p, p->cur, "index expression is too long", NULL);
+      return NULL;
+    }
+    raw[n++] = op;
+    memcpy(raw + n, p->cur.lexeme, p->cur.len);
+    n += p->cur.len;
     parser_advance(p);
   }
   raw[n] = '\0';

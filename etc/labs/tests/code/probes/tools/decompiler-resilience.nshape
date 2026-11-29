@@ -1,0 +1,57 @@
+shape rev-decompiler-resilience {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [partial-decompilation diagnostics callgraph]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.disasm as dasm
+use core.os.dis.decomp as decomp
+
+;; An unsupported opcode follows two instructions with known semantics.
+def code = dasm.unhex("49ffc690c40000c3")
+def bin = {
+   "ok": true,
+   "header": {"machine": "x86_64", "bits": 64, "entry": 0x401000},
+   "data": code,
+   "sections": [],
+   "segments": [{"index": 0, "type": 1, "flags": 5,
+      "offset": 0, "vaddr": 0x401000, "filesz": code.len,
+      "memsz": code.len, "load": true}],
+   "functions": [{"name": "partial_example", "value": 0x401000, "size": code.len}]
+}
+
+def strict = decomp.decompile(bin, 0x401000)
+assert(!strict.get("ok", true), "unsupported opcode fails strict decompilation")
+def partial = decomp.decompile(bin, 0x401000, {"allow_partial": true, "clean": true})
+assert(partial.get("ok", false) && !partial.get("complete", true), "partial mode reports incomplete success")
+assert(partial.get("diagnostics", []).len == 1, "partial mode retains decode diagnostic")
+def stop_stage = partial.get("diagnostics", [])[0].get("stage", "")
+assert(stop_stage == "decode" || stop_stage == "lift", "partial diagnostic identifies stage")
+assert(str.find(partial.get("text", ""), "r14 = r14 + 1") >= 0,
+   "partial mode preserves successfully lifted statements")
+assert(partial.get("structured", dict()).get("rows", []).len > 0,
+   "partial mode preserves structured rows")
+assert(!decomp.decompile(bin, 0x902010).get("ok", true), "unmapped address is an error")
+assert(!decomp.decompile(bin, 0x401000, {"max_bytes": 0}).get("ok", true),
+   "zero byte budget is an error")
+
+def calls_code = dasm.unhex("e80b000000c390909090909090909090c3")
+def calls_bin = bin.set("data", calls_code)
+   .set("segments", [{"index": 0, "type": 1, "flags": 5,
+      "offset": 0, "vaddr": 0x401000, "filesz": calls_code.len,
+      "memsz": calls_code.len, "load": true}])
+   .set("functions", [{"name": "caller", "value": 0x401000, "size": 6},
+      {"name": "callee", "value": 0x401010, "size": 1}])
+def graph = decomp.callgraph(calls_bin)
+assert(graph.get("node_count", 0) == 2 && graph.get("edge_count", 0) == 1, "direct callgraph edge")
+assert(decomp.callers(calls_bin, "callee").len == 1, "callers by name")
+assert(decomp.callees(calls_bin, 0x401000).len == 1, "callees by address")
+assert(decomp.callers(calls_bin, "absent").len == 0, "unknown query has no callers")
+print("✓ decompiler resilience and callgraph checks passed")
+NY
+}

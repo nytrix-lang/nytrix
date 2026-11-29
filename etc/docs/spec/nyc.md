@@ -292,7 +292,7 @@ user-visible changes in the [changelog](../CHANGELOG.md).
 
 ### Required acceptance
 
-- [ ] Make the unmodified-upstream gate clean. `nyc-kernel-boot-latest` clones
+- **Kernel acceptance gate — pending full revalidation.** `nyc-kernel-boot-latest` clones
   the newest release tag (`v7.3`, no source patches), builds all 3003 C units
   with NYC (no `CC` step without NYC, zero build errors) and boots its
   `bzImage` to `/init`, both inits, under QEMU TCG (`qemu64`) and under KVM
@@ -300,31 +300,50 @@ user-visible changes in the [changelog](../CHANGELOG.md).
   both TCG and KVM. One thing remains. The pristine tag
   identifies NYC as GCC 12, so Kbuild enables `X86_KERNEL_IBT`; its objtool
   pass reports one "unreachable instruction" (`___bpf_prog_run+0x1146d`, the
-  `endbr64` of a computed-goto label; the host GCC reports none).
-- [ ] Establish assembly/direct-object/physical-machine parity over the native
+  `endbr64` of a computed-goto label; the host GCC reports none). NYC now
+  emits a real indirect `jmp` for x86-64 computed gotos without scoped
+  cleanup, retains IBT landing pads, and passes dedicated `-O0`/`-O3`
+  assembly and object execution checks under `NYC_VERIFY=1`. The pristine
+  kernel objtool/boot gate must be rerun before this item is closed.
+- **Native emission parity — incomplete.** Establish assembly/direct-object/physical-machine parity over the native
   benchmark set, including unsigned and 16/32-bit forms. Support PIC,
   retpolines, named sections, stack guards, and frame-pointer omission without
-  the stack encoder, then remove the obsolete fallback.
+  the stack encoder, then remove the obsolete fallback. The machine emitter
+  now handles PIC GOT relocations, named sections and FS/GS/global stack
+  guards with focused execution checks. Frame-pointer omission and complete
+  retpoline/unsigned/narrow-width parity remain to be verified; retain the
+  fallback until they pass.
 
 ### Correctness verification programme
 
-- [ ] **P2 — Automated bug discovery (remaining targets).** `ny-fuzz` covers
+- **P2 — Automated bug discovery (expanded; partial).** `ny-fuzz` covers
   integer conversions, aggregates, bit-fields, variadics, aliasing/punning,
   loops, SSA/CFG, scalar and loop optimization, register allocation and
-  linking. Atomics (`__atomic_*`, `__sync_*`) and register-operand inline asm
-  are rejected by NYC (the `atomic` and `gnu` profiles report such programs as
-  unsupported), so those areas have no differential coverage until NYC
-  provides them. `__builtin_popcount{,l,ll}` now lowers to a 64-bit SWAR
-  sequence (`builtin-popcount` matches GCC).
-- [ ] **P3 — Compiler invariants (remaining).** `NYC_VERIFY=1` verifies the
+  linking. A strict `atomic-supported` profile now differentially exercises
+  supported atomic exchange/fetch-add/fetch-sub and legacy sync forms,
+  acquire/consume/seq-cst loads, release/seq-cst stores and restricted
+  register-operand assembly. The strict 40-seed differential run passes
+  240 NYC compilations across object, direct, and assembly routes; invalid
+  memory-order and unsupported-operand probes reject bad forms.
+  Compare-exchange and bitwise atomic RMW variants remain
+  outside this validated subset. `__builtin_popcount{,l,ll}` lowers to a
+  64-bit SWAR sequence (`builtin-popcount` matches GCC).
+- **P3 — Compiler invariants (expanded; incomplete).** `NYC_VERIFY=1` verifies the
   NYIR after every pass (SSA dominance, PHI edges, optimizer rewrites) and the
-  whole frontend suite and the fuzzer pass under it. Still open: machine
-  liveness and allocation (the register-allocation verifier reports false
-  overlaps for tied destinations, so it is not wired), spill and frame layout,
-  ABI constraints, and ELF section/symbol/relocation checks.
-- [ ] **P4 — Conformance.** Pair positive execution and negative diagnostic
-  tests for supported C and GNU C constructs encountered in Linux, SQLite,
-  system headers, and other real workloads. Do not count untested features.
+  whole frontend suite and the fuzzer pass under it. The machine allocator
+  already invokes tied-operand-aware allocation checks; cumulative frame
+  extent overflow detection has positive and negative regression tests.
+  Post-emission ELF64 section, symbol and relocation integrity checks now
+  execute under `NYC_VERIFY=1`, with ten malformed-object regression cases,
+  including relocation fields that overrun their target section.
+  The frontend, conformance and ELF verifier CTests all pass with verification
+  enabled. Complete spill overlap and physical ABI checks remain outstanding.
+- **P4 — Conformance (validated supported subset).** Positive execution and
+  negative diagnostic pairs for Linux-style `container_of`/volatile access,
+  SQLite VFS callback tables and system ABI alignment (including 16/32-byte
+  stack aggregates) are registered in `nyr-c-conformance`; the complete suite
+  passes. Indirect function-pointer prototype arity diagnostics remain a known
+  language-support gap; untested features do not count as covered.
 
 ### Working state (2026-11-25)
 

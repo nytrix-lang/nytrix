@@ -1,0 +1,65 @@
+shape win32-native-runtime {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "accessibility", "clipboard", "cursor"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect_stdout "WIN32-NATIVE-RUNTIME-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.consts as window_consts
+use core.os.ui.window.platform.api as platform_api
+use core.os.ui.window.platform.win32 as win32
+
+if win32.available() {
+   def hidden = win32.create_basic_window("Win32 native UI probe", 32, 24,
+      80, 90, window_consts.WINDOW_HIDE, "NytrixNativeRuntimeProbe")
+   assert(hidden && !hidden.get("visible", true), "create a hidden native Win32 window")
+   defer { assert(win32.destroy_basic_window(hidden), "destroy native Win32 window") }
+
+   assert(win32.set_pos(hidden, 110, 120) && win32.get_pos(hidden) == [110, 120],
+      "round-trip Win32 client position")
+   assert(win32.set_size(hidden, 48, 36) && win32.get_size(hidden) == [48, 36],
+      "round-trip Win32 client dimensions")
+
+   assert(win32.native_accessibility_supported(hidden),
+      "attach the native UI Automation provider")
+   assert(win32.set_accessibility_tree(hidden,
+      {"children": [{"id": "check", "role": "checkbox", "name": "Enabled",
+         "checked": true, "actions": ["activate"]}]}),
+      "publish a valid UI Automation tree")
+   def malformed = {"children": [{"id": "bad", "children": "invalid"}]}
+   assert(!win32.set_accessibility_tree(hidden, malformed) &&
+      !win32.set_accessibility_tree(hidden, malformed),
+      "reject malformed UI Automation trees without caching a partial tree")
+
+   def start_result = win32.translate_message(hidden,
+      {"message": 0x010d, "wparam": 0, "lparam": 0})
+   def composing = start_result.get(0, hidden)
+   assert(composing.get("ime_composing", false),
+      "begin native Win32 IME composition on WM_IME_STARTCOMPOSITION")
+   def end_result = win32.translate_message(composing,
+      {"message": 0x010e, "wparam": 0, "lparam": 0})
+   def committed = end_result.get(0, composing)
+   def ime_events = end_result.get(1, [])
+   def cleared = ime_events.get(0, 0)
+   def cleared_data = cleared ? cleared.get(4, 0) : 0
+   assert(!committed.get("ime_composing", false) && cleared &&
+      int(cleared.get(1, 0)) == window_consts.EVENT_TEXT_PREEDIT &&
+      cleared_data.get("text", "missing") == "" &&
+      int(cleared_data.get("cursor", -1)) == 0,
+      "clear Win32 preedit when WM_IME_ENDCOMPOSITION arrives")
+
+   def clipboard_text = "Nytrix native clipboard probe"
+   assert(win32.set_clipboard(hidden, clipboard_text) &&
+      win32.get_clipboard(hidden) == clipboard_text,
+      "round-trip native Win32 Unicode clipboard text")
+
+   def cursor = win32.create_standard_cursor(platform_api.ARROW_CURSOR)
+   assert(cursor && win32.destroy_cursor(cursor),
+      "create and release a shared native Win32 cursor")
+}
+print("WIN32-NATIVE-RUNTIME-OK")
+NY
+}

@@ -174,8 +174,11 @@ static const MakeHelp commands[] = {
          ".nshape cases with --native-result-oracle."),
     HELP("docs", "./make docs [ny-doc args]", "Build the documentation portal.",
          "[Options]\n-o DIR|Select the output directory (default build/docs).\n"
+         "-s, --serve|Serve the generated portal and read-only MCP endpoint.\n"
+         "-p PORT|Select the HTTP and MCP listener port (default 8000).\n"
          "[Example]\n./make docs -o build/docs/out|Build to a custom "
-         "directory."),
+         "directory.\n./make docs -s -p 8090|Serve the portal with the "
+         "docs MCP endpoint at /mcp."),
     HELP("web", "./make web <file.ny> [options]",
          "Build one Ny source as a deployable WebGL2 app.",
          "[Options]\n--out PATH|Select the deployment directory.\n--renderer "

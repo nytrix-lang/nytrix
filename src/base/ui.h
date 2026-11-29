@@ -32,6 +32,28 @@ static inline void sv_push(StrVec *v, const char *s) {
     v->len++;
 }
 
+/* Append an already-owned string without copying it. Ownership transfers to
+ * the vector, including on allocation failure (where the string is freed). */
+static inline void sv_push_owned(StrVec *v, char *s) {
+  if (!s)
+    return;
+  if (!v) {
+    free(s);
+    return;
+  }
+  if (v->len == v->cap) {
+    size_t nc = v->cap ? v->cap * 2 : 32;
+    char **p = (char **)realloc(v->items, nc * sizeof(char *));
+    if (!p) {
+      free(s);
+      return;
+    }
+    v->items = p;
+    v->cap = nc;
+  }
+  v->items[v->len++] = s;
+}
+
 static inline void sv_free(StrVec *v) {
   if (!v)
     return;

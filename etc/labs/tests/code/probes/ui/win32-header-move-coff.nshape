@@ -1,0 +1,14 @@
+shape win32-header-move-coff {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "header-move", "coff"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-win32-header-move-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.ui.window.platform.win32.window_move as move
+
+move.start_native_window_move(0)
+NY
+}

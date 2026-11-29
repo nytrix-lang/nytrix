@@ -4712,6 +4712,53 @@ static bool nyr_try_lower_multi_bounded_fill(nyr_builder_t *b, const stmt_t *s,
   int bound = nyr_lower_expr(b, bound_expr);
   if (bound < 0)
     return false;
+
+  /* The already-proven empty scalar builder can use the runtime's dense
+   * range constructor for the identity fill.  Require a straight-line zero
+   * initial index and a positive constant bound; preserve the loop's final
+   * induction value, and leave all other accepted builders unchanged.
+   * The runtime constructor is compiled with the host vectorizer in Release.
+   */
+  const char *enable_range = getenv("NYTRIX_LIST_RANGE_FILL");
+  if (enable_range && strcmp(enable_range, "1") == 0) {
+    int64_t initial_index = 0;
+    const nyr_inst_t *bound_def = nyr_reg_def_inst(b, bound);
+    int64_t bound_value = 0;
+    bool known_bound = bound_def && bound_def->op == NYIR_CONST_I64;
+    if (known_bound) {
+      bound_value = bound_def->imm;
+    } else if (bound_def && bound_def->op == NYIR_LOAD_LOCAL &&
+               bound_expr->kind == NY_E_IDENT && bound_expr->as.ident.name) {
+      nyr_local_t *bl = nyr_find_local(b, bound_expr->as.ident.name);
+      known_bound = bl && !bl->semantic_mutable && !bl->is_capture &&
+                    bl->slot == bound_def->imm &&
+                    nyr_local_last_const_i64(b, bl, &bound_value);
+    }
+    if (append_count == 1 && !index_local->is_capture && !index_local->is_bool &&
+        !index_local->is_bigint && !fills[0].local->is_capture &&
+        fills[0].item->kind == NY_E_IDENT && fills[0].item->as.ident.name &&
+        strcmp(fills[0].item->as.ident.name, index_name) == 0 &&
+        nyr_local_last_const_i64(b, index_local, &initial_index) &&
+        initial_index == 0 && known_bound && bound_value > 0) {
+      int entry_last_value = b->last_value;
+      bool entry_return = b->emitted_return;
+      int list = nyr_emit_runtime_call(b, "rt_list_new_i64_range", bound, -1,
+                                       -1, 1, 0);
+      if (list < 0 || !nyr_record_list_len_fact(b, list, bound) ||
+          !nyr_store_local_value(b, fills[0].local->slot, list) ||
+          !nyr_store_local_value(b, index_local->slot, bound))
+        return false;
+      fills[0].local->is_dyn_list = false;
+      fills[0].local->is_any = false;
+      fills[0].local->type_name = "list<int>";
+      fills[0].local->semantic_rep = NY_SEM_REP_TYPED_BUFFER;
+      b->emitted_return = entry_return;
+      b->last_value = entry_last_value;
+      if (matched)
+        *matched = true;
+      return true;
+    }
+  }
   for (size_t i = 0; i < append_count; ++i) {
     int list = nyr_emit_runtime_call(b, "rt_list_new_sized_uninit", bound, -1,
                                      -1, 1, 0);
@@ -8178,6 +8225,19 @@ static bool nyr_lower_stmt(nyr_builder_t *b, const stmt_t *s) {
  * first verifier boundary. */
 static bool nyr_resolve_local_store_classes(nyr_func_t *f, char *err,
                                             size_t err_len) {
+  /* Building a full type map is only useful for unresolved stores. The
+   * verifier independently checks the complete function at this boundary. */
+  bool needs_resolution = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_STORE_LOCAL && in->scalar_class == NYIR_SCALAR_UNKNOWN &&
+        in->a >= 0 && in->a < f->next_value) {
+      needs_resolution = true;
+      break;
+    }
+  }
+  if (!needs_resolution)
+    return true;
   nyr_type_map_t types = {0};
   if (!nyr_type_map_init(&types, f, nyr_max_local(f))) {
     if (err && err_len)
@@ -8253,6 +8313,20 @@ static bool nyr_finalize_fail(const nyr_func_t *f, const char *fn_name,
  */
 static void nyr_fuse_f64_reads(nyr_func_t *f) {
   if (!f || f->len < 2 || f->next_value <= 0)
+    return;
+  /* Do not allocate def/use tables for the overwhelmingly common function
+   * with no dynamic-to-f64 conversion to fuse. */
+  bool has_conversion = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_CALL && in->symbol && in->imm == 1 && in->dst >= 0 &&
+        in->a >= 0 && in->a < f->next_value &&
+        strcmp(in->symbol, "rt_any_to_f64") == 0) {
+      has_conversion = true;
+      break;
+    }
+  }
+  if (!has_conversion)
     return;
   size_t values = (size_t)f->next_value;
   size_t *def_at = malloc(values * sizeof(*def_at));
@@ -8342,8 +8416,11 @@ static bool nyr_finalize_optimize(nyr_func_t *f, int opt_level,
         nyr_optimize_debug_with_options(f, stderr, &stats, opt_level,
                                         nyr_stmt_ir_opt_options(options));
   else
-    optimized = nyr_optimize_with_stats_options(
-        f, &stats, opt_level, nyr_stmt_ir_opt_options(options));
+    optimized = verbose_enabled >= 1
+                    ? nyr_optimize_with_stats_options(
+                          f, &stats, opt_level, nyr_stmt_ir_opt_options(options))
+                    : nyr_ir_optimize_with_options(
+                          f, opt_level, nyr_stmt_ir_opt_options(options));
   if (trace_context)
     ny_dbg_exit_context(trace_fn);
   if (!optimized) {
@@ -10183,6 +10260,7 @@ typedef struct {
   const char **keys;
   size_t cap;
   size_t len;
+  bool failed;
 } nyr_sym_set_t;
 
 static uint64_t nyr_sym_set_hash(const char *s) {
@@ -10210,13 +10288,19 @@ static bool nyr_sym_set_has(const nyr_sym_set_t *set, const char *s) {
 }
 
 static bool nyr_sym_set_add(nyr_sym_set_t *set, const char *s) {
-  if (!set || !s || !*s)
+  if (!set || set->failed || !s || !*s)
     return false;
-  if (!set->keys || set->len * 2 >= set->cap) {
+  if (!set->keys || set->len >= set->cap / 2) {
+    if (set->cap > SIZE_MAX / 2 / sizeof(*set->keys)) {
+      set->failed = true;
+      return false;
+    }
     size_t ncap = set->cap ? set->cap * 2 : 512;
     const char **nkeys = calloc(ncap, sizeof(*nkeys));
-    if (!nkeys)
+    if (!nkeys) {
+      set->failed = true;
       return false;
+    }
     size_t mask = ncap - 1;
     for (size_t i = 0; i < set->cap; ++i) {
       if (!set->keys[i])
@@ -10289,6 +10373,10 @@ static void nyr_prune_unused_stdlib_global_inits(
     }
   }
   size_t nspans = b->stdlib_init_spans_len;
+  if (f->len > INT_MAX || nspans > INT_MAX ||
+      f->len > SIZE_MAX / sizeof(int) ||
+      (f->next_value > 0 && (size_t)f->next_value > SIZE_MAX / sizeof(int)))
+    return;
   int *pc_span = malloc(f->len * sizeof(*pc_span));
   int *val_span =
       f->next_value > 0 ? malloc((size_t)f->next_value * sizeof(*val_span)) : NULL;
@@ -10382,7 +10470,7 @@ static void nyr_prune_unused_stdlib_global_inits(
     }
   }
   bool changed = true;
-  while (changed) {
+  while (changed && !live_syms.failed) {
     changed = false;
     for (size_t k = 0; k < nspans; ++k) {
       size_t beg = b->stdlib_init_spans[k].begin_pc;
@@ -10410,7 +10498,8 @@ static void nyr_prune_unused_stdlib_global_inits(
       }
     }
   }
-  for (size_t k = 0; k < nspans; ++k) {
+  /* An incomplete symbol set cannot prove an initializer dead. */
+  for (size_t k = 0; !live_syms.failed && k < nspans; ++k) {
     if (span_live[k])
       continue;
     size_t beg = b->stdlib_init_spans[k].begin_pc;
@@ -12384,6 +12473,47 @@ static void ny_native_scan_member_global_initializer(const expr_t *e,
   col->scanning_global_initializer = was_scanning_initializer;
 }
 
+/* The scalar cast families in nyr_lower_call handle a positional argument
+ * directly, before ordinary calls. Do not collect the boxed converter for
+ * that exact call form. The boxed body is still required as a function value
+ * and for calls within its own module (floor/ceil, for example). */
+static bool ny_native_collect_raw_cast(ny_native_fn_collector_t *col,
+                                       const expr_t *e) {
+  if (!col->funcs || col->is_precompile || col->is_dynlist_prewarm ||
+      ny_is_stdlib_tok(e->tok) || e->semantic.member_call_kind != NY_SEM_CALL_NONE ||
+      !e->as.call.callee || e->as.call.callee->kind != NY_E_IDENT ||
+      e->as.call.args.len != 1 || e->as.call.args.data[0].name)
+    return false;
+  const char *name = e->as.call.callee->as.ident.name;
+  const char *canonical = e->semantic.canonical_callee;
+  const stmt_t *fn = e->semantic.canonical_callee_stmt;
+  const expr_t *arg = e->as.call.args.data[0].val;
+  if (!name || !canonical || !fn || fn->kind != NY_S_FUNC ||
+      !ny_is_stdlib_tok(fn->tok) || fn->as.fn.attr_async_effects_lowered ||
+      !arg || !arg->semantic.resolved ||
+      (arg->semantic.rep != NY_SEM_REP_RAW_INT &&
+       arg->semantic.rep != NY_SEM_REP_F64 && arg->semantic.rep != NY_SEM_REP_F32))
+    return false;
+  if (!((strcmp(name, "float") == 0 &&
+         strcmp(canonical, "core.math.float.float") == 0) ||
+        (strcmp(name, "int") == 0 &&
+         strcmp(canonical, "core.math.float.int") == 0)))
+    return false;
+  const char *module = ny_native_fn_module(
+      ny_native_fn_index_for(col->shared_cache), col->prog, fn);
+  if (!module || strcmp(module, "core.math.float") != 0 ||
+      ny_native_collector_ident_is_local(col, name))
+    return false;
+  nyr_builder_impl_t probe = {
+      .prog = col->prog,
+      .options = col->opt,
+      .module_name = ny_native_collector_scope_module(col),
+      .source_file = col->scope_fn ? col->scope_fn->tok.filename : e->tok.filename,
+      .cache_owner = col->shared_cache};
+  return !nyr_user_defined_fn(&probe, name) &&
+         !nyr_find_top_level_value(&probe, name);
+}
+
 static void ny_native_scan_expr_for_calls(const expr_t *e,
                                           ny_native_fn_collector_t *col) {
   if (!e || !col)
@@ -12750,6 +12880,10 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
     }
     break;
   case NY_E_CALL: {
+    if (ny_native_collect_raw_cast(col, e)) {
+      ny_native_scan_expr_for_calls(e->as.call.args.data[0].val, col);
+      break;
+    }
     if (col->scope_fn && col->scope_fn->as.fn.name &&
         strcmp(col->scope_fn->as.fn.name, "create_window") == 0 &&
         e->as.call.callee && e->as.call.callee->kind == NY_E_IDENT &&
@@ -14472,8 +14606,15 @@ static uint64_t nyr_build_name_hash(const char *name) {
 static bool nyr_build_name_map_init(nyr_build_name_map_t *map,
                                     const char **names, size_t count) {
   size_t cap = 16;
-  while (cap < count * 2)
+  if (count > SIZE_MAX / 2)
+    return false;
+  while (cap < count * 2) {
+    if (cap > SIZE_MAX / 2)
+      return false;
     cap <<= 1;
+  }
+  if (cap > SIZE_MAX / sizeof(*map->slots))
+    return false;
   map->slots = calloc(cap, sizeof(*map->slots));
   if (!map->slots)
     return false;
@@ -14525,6 +14666,9 @@ static size_t nyr_post_inline_levels(const nyr_func_t *funcs, size_t func_count,
                                      const bool *inline_changed, int opt_level,
                                      size_t *level_of, bool *needs_opt,
                                      bool *need_snapshot) {
+  if (n > func_count || n > UINT32_MAX ||
+      func_count >= SIZE_MAX / sizeof(size_t))
+    return 0;
   size_t *edge_off = calloc(func_count + 1, sizeof(*edge_off));
   size_t *stack = malloc(func_count * sizeof(*stack));
   uint32_t *mark = calloc(func_count, sizeof(*mark));
@@ -14540,8 +14684,15 @@ static size_t nyr_post_inline_levels(const nyr_func_t *funcs, size_t func_count,
   for (size_t i = 0; i < func_count; ++i) {
     for (size_t k = 0; k < funcs[i].len; ++k) {
       size_t t = nyr_build_name_map_find(map, funcs[i].data[k].symbol);
-      if (t != SIZE_MAX && t != i)
+      if (t != SIZE_MAX && t != i) {
+        if (edge_count == SIZE_MAX / sizeof(size_t)) {
+          free(edge_off);
+          free(stack);
+          free(mark);
+          return 0;
+        }
         edge_count++;
+      }
     }
     edge_off[i + 1] = edge_count;
   }
@@ -14580,6 +14731,8 @@ static size_t nyr_post_inline_levels(const nyr_func_t *funcs, size_t func_count,
           continue;
         mark[v] = stamp;
         stack[sp++] = v;
+        if (need_snapshot && v > c && v < n)
+          need_snapshot[v] = true;
         if (v < c) {
           if (needs_opt && !needs_opt[v])
             continue;
@@ -14594,11 +14747,6 @@ static size_t nyr_post_inline_levels(const nyr_func_t *funcs, size_t func_count,
     if (!want) {
       level_of[c] = 0;
       continue;
-    }
-    if (need_snapshot) {
-      for (size_t v = c + 1; v < n; ++v)
-        if (mark[v] == stamp)
-          need_snapshot[v] = true;
     }
     level_of[c] = level;
     if (level + 1 > levels)
@@ -15629,7 +15777,10 @@ static bool nyr_prune_keep_all(const ny_options *opt) {
     return true;
   if (!opt)
     return false;
-  return (opt->emit_module && *opt->emit_module) || opt->emit_shapes ||
+  /* A relocatable object requested explicitly can be linked by a foreign
+   * caller. The entry-point call graph cannot see those references. */
+  return opt->emit_only || (opt->emit_module && *opt->emit_module) ||
+         opt->emit_shapes ||
          opt->stop_after != NY_STOP_AFTER_NONE || opt->nyr_stop_after ||
          opt->emit_ir_path || opt->emit_ir_pre_path || opt->emit_bc_path ||
          opt->emit_asm_path || opt->emit_wasm_path || opt->emit_artifact_path ||

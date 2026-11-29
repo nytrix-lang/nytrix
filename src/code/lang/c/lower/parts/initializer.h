@@ -1788,7 +1788,7 @@ static bool lower_aggregate_declaration(c_parser_t *p, bool semicolon) {
         if (!literal_aggregate_initializer(p) || zero_initializer) {
           size_t offset = 0;
           if (initializer_local == SIZE_MAX || p->next_local == SIZE_MAX ||
-              !agg_area_alloc(p, total_size, &offset)) {
+              !agg_area_alloc_aligned(p, total_size, decl_agg->align, &offset)) {
             if (!p->err[0])
               fail(p, "C frontend local-variable storage capacity exceeded");
             ok = false;
@@ -2059,7 +2059,7 @@ static bool lower_aggregate_declaration(c_parser_t *p, bool semicolon) {
     }
     size_t bytes = type == C_AGG ? decl_agg->size * count : 8;
     size_t offset = 0;
-    if (!agg_area_alloc(p, bytes, &offset)) {
+    if (!agg_area_alloc_aligned(p, bytes, type == C_AGG ? decl_agg->align : 8, &offset)) {
       ok = false;
       break;
     }

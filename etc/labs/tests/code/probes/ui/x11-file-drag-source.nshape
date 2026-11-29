@@ -1,0 +1,76 @@
+shape x11-file-drag-source {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "x11", "xdnd", "drag"]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 25
+  expect compile_and_run
+  expect_stdout "X11-FILE-DRAG-SOURCE-OK"
+  source ny <<'NY'
+use core
+use core.common as common
+use core.os (msleep, now_ms)
+use core.os.ui.window.consts as ui_consts
+use core.os.ui.window.event as ui_event
+use core.os.ui.window.platform.linux.x11 as x11
+
+if common.env_trim("DISPLAY").len == 0 {
+  print("X11-FILE-DRAG-SOURCE-OK")
+  exit(0)
+}
+def probe_display = x11.open_display()
+if !probe_display {
+  print("X11-FILE-DRAG-SOURCE-OK")
+  exit(0)
+}
+x11.close_display(probe_display)
+
+mut source = x11.create_basic_window("Xdnd source", 100, 80, 10, 10)
+assert(source.get("handle", 0), "X11 source window opens")
+defer { x11.destroy_basic_window(source) }
+mut target = x11.create_basic_window("Xdnd target", 180, 120, 140, 80)
+assert(target.get("handle", 0), "X11 target window opens")
+defer { x11.destroy_basic_window(target) }
+x11.set_cursor_pos(target, 30, 25)
+assert(x11.xdnd_begin_drag(source, "file:///tmp/ny-xdnd-source.txt"), "X11 drag source starts")
+assert(source.get("xdnd_last_aware_target", 0) == target.get("handle", 0),
+  "X11 pointer discovery identifies the topmost XdndAware window")
+assert(source.get("xdnd_last_tree_fallback", false),
+  "XQueryTree fallback resolves the target when XQueryPointer provides no child")
+mut target_result = x11.poll_window_events(target)
+target = target_result.get(0, target)
+mut source_result = x11.poll_window_events(source)
+source = source_result.get(0, source)
+assert(source.get("xdnd_drag_accepted", false), "XdndStatus accepts the offered URI list")
+def release = zalloc(96)
+assert(release, "button release event storage")
+store32(release, x11.ButtonRelease, 0)
+store32(release, source.get("handle", 0), 32)
+store32(release, x11.Button1, 84)
+def released = x11.translate_event(source, release)
+source = released.get(0, source)
+free(release)
+mut paths = []
+def end = now_ms() + 5000
+while paths.len == 0 && now_ms() < end {
+  target_result = x11.poll_window_events(target)
+  target = target_result.get(0, target)
+  def events = target_result.get(1, [])
+  mut i = 0
+  while i < events.len {
+    def event = events.get(i)
+    if ui_event.event_type(event) == ui_consts.EVENT_DATA_DROP {
+      paths = ui_event.event_data(event).get("paths", [])
+    }
+    i += 1
+  }
+  source_result = x11.poll_window_events(source)
+  source = source_result.get(0, source)
+  if paths.len == 0 { msleep(5) }
+}
+assert(paths == ["/tmp/ny-xdnd-source.txt"],
+  "X11 native source transfers URI-list selection into the target drop event")
+print("X11-FILE-DRAG-SOURCE-OK")
+NY
+}

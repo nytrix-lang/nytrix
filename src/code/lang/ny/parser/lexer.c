@@ -721,17 +721,7 @@ token_t lexer_next(lexer_t *lx) {
   size_t pos = lx->pos;
   int col = lx->col;
   if (src[pos] == '\0') {
-    token_t tok;
-    tok.kind = NY_T_EOF;
-    tok.lexeme = src + start;
-    tok.len = 0;
-    tok.sym_id = 0;
-    tok.line = lx->line;
-    tok.col = lx->col;
-    tok.filename = lx->filename;
-    tok.module_id = lx->module_id;
-    tok.module_features = lx->module_features;
-    return tok;
+    return make_token(lx, NY_T_EOF, start);
   }
   char c;
   if (lx->split_pos > 0 && pos == lx->split_pos) {

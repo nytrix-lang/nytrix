@@ -276,30 +276,44 @@ bool nyr_and_branch_split(nyr_func_t *f) {
         nyr_func_t cand = {0};
         if (!nyr_ir_func_clone(f, &cand))
           continue;
+        /* New instructions must use debug paths owned by the candidate. */
+        nyr_debug_loc_t branch_debug = cand.data[br_at].debug;
         for (size_t k = 0; k < and_count; ++k)
           nyr_inst_discard(&cand.data[and_pcs[k]]);
         nyr_inst_t emitted[10];
         size_t em_len = 0;
         for (size_t m = 0; m + 1 < leaf_count; ++m) {
+          size_t cmp_at = (size_t)defs[leaves[m].cmp->dst];
+          nyr_debug_loc_t cmp_debug = cand.data[cmp_at].debug;
           abs_discard_leaf_if_dead(&cand, f, &cfg, defs, b, &leaves[m]);
           nyr_cmp_t inv_cmp = leaves[m].negated
                                   ? leaves[m].cmp->cmp
                                   : abs_invert(leaves[m].cmp->cmp);
           int inv_v = cand.next_value++;
-          emitted[em_len++] = abs_make_cmp(leaves[m].cmp, inv_v, inv_cmp);
-          emitted[em_len++] = abs_make_br_if(br, inv_v, exit_label);
+          nyr_inst_t compare = abs_make_cmp(leaves[m].cmp, inv_v, inv_cmp);
+          compare.debug = cmp_debug;
+          emitted[em_len++] = compare;
+          nyr_inst_t branch = abs_make_br_if(br, inv_v, exit_label);
+          branch.debug = branch_debug;
+          emitted[em_len++] = branch;
         }
         const abs_chain_leaf_t *last = &leaves[leaf_count - 1];
         int last_cond = last->val;
         if (abs_uses(f, last->val) == 1 &&
             (!last->negated || abs_uses(f, last->cmp->dst) == 1)) {
+          size_t cmp_at = (size_t)defs[last->cmp->dst];
+          nyr_debug_loc_t cmp_debug = cand.data[cmp_at].debug;
           abs_discard_leaf_if_dead(&cand, f, &cfg, defs, b, last);
           nyr_cmp_t fwd_cmp =
               last->negated ? abs_invert(last->cmp->cmp) : last->cmp->cmp;
           last_cond = cand.next_value++;
-          emitted[em_len++] = abs_make_cmp(last->cmp, last_cond, fwd_cmp);
+          nyr_inst_t compare = abs_make_cmp(last->cmp, last_cond, fwd_cmp);
+          compare.debug = cmp_debug;
+          emitted[em_len++] = compare;
         }
-        emitted[em_len++] = abs_make_br_if(br, last_cond, body_label);
+        nyr_inst_t final_branch = abs_make_br_if(br, last_cond, body_label);
+        final_branch.debug = branch_debug;
+        emitted[em_len++] = final_branch;
         if (em_len > 1 && nir_ensure_inst_space(&cand, em_len - 1)) {
           nyr_inst_discard(&cand.data[br_at]);
           memmove(&cand.data[br_at + em_len], &cand.data[br_at + 1],
@@ -420,6 +434,24 @@ bool nyr_and_branch_split(nyr_func_t *f) {
       if (can_sink && sunk_n > 0) {
         nyr_func_t cand = {0};
         if (nyr_ir_func_clone(f, &cand)) {
+          /*
+           * The source instructions' debug.file pointers are borrowed from f.
+           * nyr_func_replace frees f, so rebind every inserted instruction to
+           * the corresponding debug path already cloned into cand.
+           */
+          nyr_debug_loc_t inv_debug = cand.data[and_at].debug;
+          nyr_debug_loc_t branch_debug = cand.data[br_at].debug;
+          nyr_debug_loc_t sunk_cmp_debug = cand.data[cmp_at].debug;
+          nyr_debug_loc_t feed_debug[2] = {{0}};
+          for (int k = 0; k < feed_n; ++k)
+            feed_debug[k] = cand.data[feed_idx[k]].debug;
+          nyr_inst_t cand_inv = inv;
+          cand_inv.debug = inv_debug;
+          nyr_inst_t cand_second = second;
+          cand_second.debug = branch_debug;
+          for (int k = 0; k < feed_n; ++k)
+            sunk_insts[k].debug = feed_debug[k];
+          sunk_insts[feed_n].debug = sunk_cmp_debug;
           nyr_inst_t nop = {.op = NYIR_NOP,
                             .dst = -1,
                             .a = -1,
@@ -429,7 +461,7 @@ bool nyr_and_branch_split(nyr_func_t *f) {
                             .e = -1,
                             .f = -1};
           nyr_inst_discard(&cand.data[and_at]);
-          cand.data[and_at] = inv;
+          cand.data[and_at] = cand_inv;
           cand.data[br_at].imm = exit_label;
           nyr_inst_discard(&cand.data[cmp_at]);
           cand.data[cmp_at] = nop;
@@ -447,7 +479,7 @@ bool nyr_and_branch_split(nyr_func_t *f) {
                     (cand.len - at) * sizeof(*cand.data));
             for (size_t k = 0; k < sunk_n; ++k)
               cand.data[at + k] = sunk_insts[k];
-            cand.data[at + sunk_n] = second;
+            cand.data[at + sunk_n] = cand_second;
             cand.len += sunk_n + 1;
             char err[256] = {0};
             if (nyr_ir_verify(&cand, err, sizeof(err))) {

@@ -94,6 +94,67 @@ static bool check_return_class_reconciliation(void) {
   return ok;
 }
 
+static void reconciliation_store(nyr_func_t *f, int slot, int value,
+                                 nyr_scalar_class_t cls) {
+  nyr_inst_t store = nyr_opt_inst(NYIR_STORE_LOCAL);
+  store.imm = slot;
+  store.a = value;
+  store.scalar_class = cls;
+  nyr_ir_emit(f, store);
+}
+
+static size_t reconciliation_load(nyr_func_t *f, int slot) {
+  size_t index = f->len;
+  nyr_opt_emit_imm(f, NYIR_LOAD_LOCAL, slot);
+  f->data[index].scalar_class = NYIR_SCALAR_UNKNOWN;
+  return index;
+}
+
+/* Mixed-class locals cannot use a whole-function slot classification. A
+ * reaching store can refine a load, but labels, calls and address-taking
+ * must block that inference. An unrelated slot must not block it. */
+static bool check_local_class_reconciliation(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int word = nyr_opt_const(&f, 42);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int real = nyr_opt_const_f64(&f, 1.25);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_F64;
+  size_t loads[6];
+  reconciliation_store(&f, 0, word, NYIR_SCALAR_I64_RAW);
+  loads[0] = reconciliation_load(&f, 0);
+  reconciliation_store(&f, 1, word, NYIR_SCALAR_I64_RAW);
+  loads[1] = reconciliation_load(&f, 0);
+  nyr_opt_emit_imm(&f, NYIR_ADDR_LOCAL, 0);
+  loads[2] = reconciliation_load(&f, 0);
+  reconciliation_store(&f, 0, real, NYIR_SCALAR_F64);
+  loads[3] = reconciliation_load(&f, 0);
+  nyr_opt_label(&f, 10);
+  loads[4] = reconciliation_load(&f, 0);
+  reconciliation_store(&f, 0, word, NYIR_SCALAR_I64_RAW);
+  nyr_inst_t call = nyr_opt_inst(NYIR_CALL);
+  call.symbol = "external";
+  nyr_ir_emit(&f, call);
+  loads[5] = reconciliation_load(&f, 0);
+  nyr_opt_ret(&f, word);
+  nyr_reconcile_local_scalar_classes(&f);
+  const nyr_scalar_class_t expected[] = {
+      NYIR_SCALAR_I64_RAW, NYIR_SCALAR_I64_RAW, NYIR_SCALAR_UNKNOWN,
+      NYIR_SCALAR_F64, NYIR_SCALAR_UNKNOWN, NYIR_SCALAR_UNKNOWN};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(loads) / sizeof(loads[0]); ++i) {
+    nyr_scalar_class_t actual = f.data[loads[i]].scalar_class;
+    if (actual != expected[i]) {
+      fprintf(stderr, "[return-abi] local load %zu expected %s, got %s\n",
+              i, nyr_scalar_class_name(expected[i]),
+              nyr_scalar_class_name(actual));
+      ok = false;
+    }
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
   const nyr_scalar_class_t words[] = {
       NYIR_SCALAR_UNKNOWN, NYIR_SCALAR_I64_RAW,      NYIR_SCALAR_I64_TAGGED,
@@ -113,7 +174,7 @@ int main(void) {
       !check_pair(NYIR_SCALAR_F64, NYIR_SCALAR_F64, true) ||
       !check_pair(NYIR_SCALAR_F32, NYIR_SCALAR_F64, false) ||
       !check_pair(NYIR_SCALAR_F64, NYIR_SCALAR_F32, false) ||
-      !check_return_class_reconciliation())
+      !check_return_class_reconciliation() || !check_local_class_reconciliation())
     return 1;
   puts("[return-abi] compatible paths execute; mixed conventions are rejected; "
        "whole-function float returns are inferred");

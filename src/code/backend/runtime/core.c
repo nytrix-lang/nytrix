@@ -102,7 +102,7 @@ uint8_t g_rt_oracle_snapshot_stable[RT_ORACLE_SNAPSHOT_MAX];
 uint32_t g_rt_oracle_snapshot_count = 0;
 rt_oracle_range_t g_rt_oracle_extra[RT_ORACLE_EXTRA_MAX] = {{0, 0}};
 _Atomic uint32_t g_rt_oracle_extra_count = 0;
-_Atomic uintptr_t g_rt_oracle_lo = 0;
+_Atomic uintptr_t g_rt_oracle_lo = UINTPTR_MAX;
 _Atomic uintptr_t g_rt_oracle_hi = 0;
 _Atomic uint32_t g_rt_oracle_ready = 0;
 _Atomic uint32_t g_rt_oracle_pending = 0;
@@ -183,6 +183,8 @@ static bool rt_map_line_stable(const char *line) {
 }
 #endif
 
+static void rt_map_oracle_expand_bounds(uintptr_t start, uintptr_t end);
+
 void rt_map_oracle_init(void) {
   if (atomic_load_explicit(&g_rt_oracle_ready, memory_order_acquire))
     return;
@@ -205,6 +207,9 @@ void rt_map_oracle_init(void) {
         g_rt_oracle_snapshot[n++] = range;
       }
     }
+    /* A truncated or failed snapshot cannot prove gaps or outer bounds. */
+    if (ferror(f) || n == RT_ORACLE_SNAPSHOT_MAX)
+      n = 0;
     fclose(f);
     for (uint32_t i = 1; i < n; ++i) {
       rt_oracle_range_t t = g_rt_oracle_snapshot[i];
@@ -237,10 +242,8 @@ void rt_map_oracle_init(void) {
     }
     g_rt_oracle_snapshot_count = m;
     if (m) {
-      atomic_store_explicit(&g_rt_oracle_lo, g_rt_oracle_snapshot[0].start,
-                            memory_order_release);
-      atomic_store_explicit(&g_rt_oracle_hi, g_rt_oracle_snapshot[m - 1].end,
-                            memory_order_release);
+      rt_map_oracle_expand_bounds(g_rt_oracle_snapshot[0].start,
+                                  g_rt_oracle_snapshot[m - 1].end);
     }
   }
 #endif
@@ -277,24 +280,26 @@ _Atomic(_Atomic(uint64_t) *) g_rt_oracle_pages[1u << RT_ORACLE_PAGE_ROOT_BITS];
 static __thread uintptr_t rt_oracle_mark_last_s = 0, rt_oracle_mark_last_e = 0;
 #define last_s rt_oracle_mark_last_s
 #define last_e rt_oracle_mark_last_e
-static void rt_map_oracle_mark_pages(uintptr_t s, uintptr_t e) {
+static bool rt_map_oracle_mark_pages(uintptr_t s, uintptr_t e) {
   if (s >= last_s && e <= last_e)
-    return;
+    return true;
   uintptr_t page = s >> 12, end = e >> 12;
   while (page < end) {
     uintptr_t root = page >> RT_ORACLE_PAGE_LEAF_BITS;
     if (root >> RT_ORACLE_PAGE_ROOT_BITS)
-      return;
+      return false;
     _Atomic(uint64_t) *leaf =
         atomic_load_explicit(&g_rt_oracle_pages[root], memory_order_acquire);
     if (!leaf) {
       _Atomic(uint64_t) *fresh =
           calloc(RT_ORACLE_PAGE_LEAF_WORDS, sizeof(*fresh));
       if (!fresh)
-        return;
+        return false;
       _Atomic(uint64_t) *expected = NULL;
+      /* Failure consumes the winner's published leaf through `expected`, so
+       * acquire failure ordering requires an acq_rel success ordering. */
       if (atomic_compare_exchange_strong_explicit(
-              &g_rt_oracle_pages[root], &expected, fresh, memory_order_release,
+              &g_rt_oracle_pages[root], &expected, fresh, memory_order_acq_rel,
               memory_order_acquire)) {
         leaf = fresh;
       } else {
@@ -316,6 +321,7 @@ static void rt_map_oracle_mark_pages(uintptr_t s, uintptr_t e) {
   }
   last_s = s;
   last_e = e;
+  return true;
 }
 #undef last_s
 #undef last_e
@@ -326,7 +332,7 @@ static __thread uint32_t rt_oracle_dedup_idx;
 static _Atomic uint64_t g_rt_oracle_forget_gen = 0;
 static __thread uint64_t rt_oracle_dedup_gen = 0;
 
-static int g_oracle_dedup_first_disabled = -1;
+static _Atomic int g_oracle_dedup_first_disabled = -1;
 static inline bool rt_oracle_dedup_first_enabled(void) {
   if (__builtin_expect(g_oracle_dedup_first_disabled < 0, 0)) {
     const char *e = getenv("NYTRIX_NO_ORACLE_DEDUP_FIRST");
@@ -335,47 +341,72 @@ static inline bool rt_oracle_dedup_first_enabled(void) {
   return g_oracle_dedup_first_disabled == 0;
 }
 
+/* Both range endpoints are protected by this lock. In particular, a reader
+ * must not combine a recycled slot's old start with its new end. Small probes
+ * use the atomic page bitmap and never take the lock. */
+static void rt_oracle_extra_lock(void) {
+  while (atomic_flag_test_and_set_explicit(&g_rt_oracle_extra_lock,
+                                           memory_order_acquire)) {
+  }
+}
+
+static void rt_oracle_extra_unlock(void) {
+  atomic_flag_clear_explicit(&g_rt_oracle_extra_lock, memory_order_release);
+}
+
+int rt_oracle_extra_contains_large(uintptr_t p, uintptr_t e) {
+  int found = 0;
+  rt_oracle_extra_lock();
+  uint32_t cnt =
+      atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_relaxed);
+  for (uint32_t i = 0; i < cnt; ++i) {
+    const rt_oracle_range_t *r = &g_rt_oracle_extra[i];
+    if (r->end && p >= r->start && e < r->end) {
+      found = 1;
+      break;
+    }
+  }
+  rt_oracle_extra_unlock();
+  return found;
+}
+
+static bool rt_oracle_page_range(uintptr_t start, size_t size,
+                                 uintptr_t *s, uintptr_t *e) {
+  if (!start || !size || (uintptr_t)size > UINTPTR_MAX - start ||
+      start + (uintptr_t)size > UINTPTR_MAX - 4095u)
+    return false;
+  *s = start & ~(uintptr_t)4095u;
+  *e = (start + (uintptr_t)size + 4095u) & ~(uintptr_t)4095u;
+  return *e > *s;
+}
+
 void rt_map_oracle_add(uintptr_t start, size_t size) {
-  if (!start || (uintptr_t)size > UINTPTR_MAX - start)
-    return;
-  uintptr_t s = start & ~(uintptr_t)4095u;
-  uintptr_t e = (start + (uintptr_t)size + 4095u) & ~(uintptr_t)4095u;
-  if (e <= s)
+  uintptr_t s, e;
+  if (!rt_oracle_page_range(start, size, &s, &e))
     return;
   uintptr_t *dedup_s = rt_oracle_dedup_s, *dedup_e = rt_oracle_dedup_e;
 #define dedup_idx rt_oracle_dedup_idx
   bool dedup_first = rt_oracle_dedup_first_enabled();
+  uint64_t fg = atomic_load_explicit(&g_rt_oracle_forget_gen,
+                                     memory_order_acquire);
+  if (__builtin_expect(rt_oracle_dedup_gen != fg, 0)) {
+    for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i)
+      dedup_s[i] = dedup_e[i] = 0;
+    rt_oracle_mark_last_s = rt_oracle_mark_last_e = 0;
+    rt_oracle_dedup_gen = fg;
+  }
   if (dedup_first) {
-    uint64_t fg = atomic_load_explicit(&g_rt_oracle_forget_gen,
-                                       memory_order_acquire);
-    if (__builtin_expect(rt_oracle_dedup_gen != fg, 0)) {
-      for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i)
-        dedup_s[i] = dedup_e[i] = 0;
-      rt_oracle_mark_last_s = rt_oracle_mark_last_e = 0;
-      rt_oracle_dedup_gen = fg;
-    }
     uint32_t recent = (dedup_idx - 1u) % RT_ORACLE_DEDUP;
     if (dedup_e[recent] && s >= dedup_s[recent] && e <= dedup_e[recent])
       return;
-    for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i) {
+    for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i)
       if (dedup_e[i] && s >= dedup_s[i] && e <= dedup_e[i])
         return;
-    }
   }
-  rt_map_oracle_mark_pages(s, e);
-  /*
-   * Once the exact-range table is full, keep extending the conservative
-   * address bounds. They let distant invalid pointers avoid the syscall
-   * fallback without claiming that an unrecorded range is mapped.
-   */
-  if (atomic_load_explicit(&g_rt_oracle_full, memory_order_relaxed)) {
-    rt_map_oracle_expand_bounds(s, e);
-    return;
-  }
-  /*
-   * Adjacent allocations usually share the most recently registered pages.
-   * Check that same cached range before scanning the other dedup entries.
-   */
+  rt_map_oracle_expand_bounds(s, e);
+  bool marked = rt_map_oracle_mark_pages(s, e);
+  if (!marked)
+    atomic_store_explicit(&g_rt_oracle_full, 1, memory_order_release);
   uint32_t recent = (dedup_idx - 1u) % RT_ORACLE_DEDUP;
   if (!dedup_first && dedup_e[recent] && s >= dedup_s[recent] &&
       e <= dedup_e[recent])
@@ -383,59 +414,43 @@ void rt_map_oracle_add(uintptr_t start, size_t size) {
   for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i) {
     if (!dedup_first && dedup_e[i] && s >= dedup_s[i] && e <= dedup_e[i])
       return;
-    if (dedup_s[i] >= s && dedup_e[i] && dedup_e[i] <= e) {
-      dedup_s[i] = 0;
-      dedup_e[i] = 0;
-    }
+    if (dedup_s[i] >= s && dedup_e[i] && dedup_e[i] <= e)
+      dedup_s[i] = dedup_e[i] = 0;
   }
-  uint32_t slot = dedup_idx++;
-  if (slot >= RT_ORACLE_DEDUP)
-    slot %= RT_ORACLE_DEDUP;
-  dedup_s[slot] = s;
-  dedup_e[slot] = e;
-  /*
-   * The extra-range table is append-only and readers use its published count
-   * as the validity boundary. Reserve, initialize, and publish each slot as
-   * one critical section: a load/store increment lets concurrent allocator
-   * threads claim the same index and race while filling the range.
-   */
-  while (atomic_flag_test_and_set_explicit(&g_rt_oracle_extra_lock,
-                                           memory_order_acquire)) {
+  /* Do not memoize a failed bitmap registration. */
+  if (marked) {
+    uint32_t slot = dedup_idx++ % RT_ORACLE_DEDUP;
+    dedup_s[slot] = s;
+    dedup_e[slot] = e;
   }
-  if (atomic_load_explicit(&g_rt_oracle_full, memory_order_relaxed)) {
-    atomic_flag_clear_explicit(&g_rt_oracle_extra_lock, memory_order_release);
-    rt_map_oracle_expand_bounds(s, e);
+  /* Ordinary spans use the bitmap exclusively. Spending one global range
+   * slot per small allocation exhausted the table after 256 distinct pages. */
+  if (e - s <= (uintptr_t)65u * 4096u)
     return;
-  }
+
+  rt_oracle_extra_lock();
   uint32_t cnt =
       atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_relaxed);
-  /*
-   * The tiny thread-local dedup cache can forget a range that is still in
-   * this append-only table. Reusing such a range must not exhaust the table
-   * and disable negative oracle answers for the rest of the process.
-   */
-  bool duplicate = false;
+  uint32_t available = cnt;
   for (uint32_t i = 0; i < cnt; ++i) {
-    if (s >= g_rt_oracle_extra[i].start && e <= g_rt_oracle_extra[i].end) {
-      duplicate = true;
-      break;
+    const rt_oracle_range_t *r = &g_rt_oracle_extra[i];
+    if (!r->end) {
+      if (available == cnt)
+        available = i;
+    } else if (s >= r->start && e <= r->end) {
+      rt_oracle_extra_unlock();
+      return;
     }
   }
-  if (!duplicate && cnt >= RT_ORACLE_EXTRA_MAX) {
-    rt_map_oracle_expand_bounds(s, e);
+  if (available < RT_ORACLE_EXTRA_MAX) {
+    g_rt_oracle_extra[available] = (rt_oracle_range_t){s, e};
+    if (available == cnt)
+      atomic_store_explicit(&g_rt_oracle_extra_count, cnt + 1,
+                            memory_order_release);
+  } else {
     atomic_store_explicit(&g_rt_oracle_full, 1, memory_order_release);
-    atomic_flag_clear_explicit(&g_rt_oracle_extra_lock, memory_order_release);
-    return;
   }
-  if (!duplicate) {
-    g_rt_oracle_extra[cnt].start = s;
-    g_rt_oracle_extra[cnt].end = e;
-  }
-  rt_map_oracle_expand_bounds(s, e);
-  if (!duplicate)
-    atomic_store_explicit(&g_rt_oracle_extra_count, cnt + 1,
-                          memory_order_release);
-  atomic_flag_clear_explicit(&g_rt_oracle_extra_lock, memory_order_release);
+  rt_oracle_extra_unlock();
 }
 #undef dedup_idx
 
@@ -447,10 +462,12 @@ void rt_map_oracle_add(uintptr_t start, size_t size) {
  * rt_is_sso_string checks p - 32, which crashed for such blocks.
  */
 void rt_map_oracle_forget(uintptr_t start, size_t size) {
-  if (!start || size == 0 || (uintptr_t)size > UINTPTR_MAX - start)
+  uintptr_t s, e;
+  if (!rt_oracle_page_range(start, size, &s, &e))
     return;
-  uintptr_t s = start & ~(uintptr_t)4095u;
-  uintptr_t e = (start + (uintptr_t)size + 4095u) & ~(uintptr_t)4095u;
+  /* Clearing shared pages can remove coverage of a still-live neighbour.
+   * Disable gap-based negative answers rather than claim it is unmapped. */
+  atomic_store_explicit(&g_rt_oracle_full, 1, memory_order_release);
   /*
    * Pages shared with a live neighbour lose their bit too; probes of those
    * then take the exact path, which is slower but correct.
@@ -486,21 +503,15 @@ void rt_map_oracle_forget(uintptr_t start, size_t size) {
   for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i)
     if (rt_oracle_dedup_e[i] > s && rt_oracle_dedup_s[i] < e)
       rt_oracle_dedup_s[i] = rt_oracle_dedup_e[i] = 0;
-  /*
-   * Ranges inside the block stop matching: an empty end never contains a
-   * span. Readers load start, then end, so a single store suffices.
-   */
-  while (atomic_flag_test_and_set_explicit(&g_rt_oracle_extra_lock,
-                                           memory_order_acquire)) {
-  }
+  /* Any overlap invalidates a positive range proof, not just complete
+   * containment. Recycle the now-empty slot under the reader/writer lock. */
+  rt_oracle_extra_lock();
   uint32_t cnt =
       atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_relaxed);
   for (uint32_t i = 0; i < cnt; ++i)
-    if (g_rt_oracle_extra[i].end && g_rt_oracle_extra[i].start >= s &&
-        g_rt_oracle_extra[i].end <= e)
-      __atomic_store_n(&g_rt_oracle_extra[i].end, (uintptr_t)0,
-                       __ATOMIC_RELEASE);
-  atomic_flag_clear_explicit(&g_rt_oracle_extra_lock, memory_order_release);
+    if (g_rt_oracle_extra[i].end > s && g_rt_oracle_extra[i].start < e)
+      g_rt_oracle_extra[i].end = 0;
+  rt_oracle_extra_unlock();
   atomic_fetch_add_explicit(&g_rt_oracle_forget_gen, 1, memory_order_release);
 }
 

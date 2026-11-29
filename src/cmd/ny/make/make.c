@@ -539,6 +539,11 @@ static int parse_args(int argc, char **argv, MakeArgs *o) {
   char err[256];
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
+    if ((size_t)o->cmd_count >= sizeof(o->cmds) / sizeof(o->cmds[0]) ||
+        (size_t)o->unknown_count >= sizeof(o->unknown) / sizeof(o->unknown[0])) {
+      nyt_err("ny-make", "too many command line arguments");
+      return 0;
+    }
     int color_mode = -2;
     int color_idx = i;
     int color_rc = ny_arg_consume_color(&color_idx, argc, argv, &color_mode,
@@ -610,6 +615,11 @@ static int parse_args(int argc, char **argv, MakeArgs *o) {
       }
     }
     if (strcmp(a, "ny") == 0 || strcmp(a, "fuzz") == 0) {
+      if ((size_t)(argc - i - 1) >
+          sizeof(o->unknown) / sizeof(o->unknown[0]) - (size_t)o->unknown_count) {
+        nyt_err("ny-make", "too many command line arguments");
+        return 0;
+      }
       o->cmds[o->cmd_count++] = a;
       for (int k = i + 1; k < argc; k++)
         o->unknown[o->unknown_count++] = argv[k];
@@ -1038,8 +1048,9 @@ static int run_test_tool(const char *root, const char *kind, int jobs,
   const char *shared_std_env = getenv("NYTRIX_TEST_USE_STD_BC");
   bool allow_shared_std =
       shared_std_env && nyt_env_truthy("NYTRIX_TEST_USE_STD_BC");
+  char std_bc[PATH_MAX];
   if (!no_std && allow_shared_std && !explicit_std_bc) {
-    char bdir[PATH_MAX], std_bc[PATH_MAX], std_ny[PATH_MAX];
+    char bdir[PATH_MAX], std_ny[PATH_MAX];
     build_kind_dir(bdir, sizeof(bdir), root, kind);
     nyt_path_join(std_bc, sizeof(std_bc), bdir, "core.bc");
     nyt_path_join(std_ny, sizeof(std_ny), bdir, "core.ny");
@@ -1642,7 +1653,7 @@ int ny_make_main(int argc, char **argv) {
       if (rc != 0)
         return rc;
     } else if (strcmp(cmd, "bench") == 0) {
-      const char *bench_args[512];
+      const char *bench_args[515]; /* forwarded args, core option/value, NULL */
       int bench_argc = 0;
       bool explicit_core_bc = false;
       bool no_std = false;
@@ -1658,18 +1669,18 @@ int ny_make_main(int argc, char **argv) {
       const char *shared_std_env = getenv("NYTRIX_TEST_USE_STD_BC");
       bool allow_shared_std =
           shared_std_env && nyt_env_truthy("NYTRIX_TEST_USE_STD_BC");
+      char core_bc[PATH_MAX];
       if (!no_std && allow_shared_std && !explicit_core_bc) {
-        char bdir[PATH_MAX], core_bc[PATH_MAX], core_ny[PATH_MAX];
+        char bdir[PATH_MAX], core_ny[PATH_MAX];
         build_kind_dir(bdir, sizeof(bdir), root, kind);
         nyt_path_join(core_bc, sizeof(core_bc), bdir, "core.bc");
         nyt_path_join(core_ny, sizeof(core_ny), bdir, "core.ny");
-        if (bench_argc + 2 < 512 &&
-            shared_core_bc_cache_is_current(root, kind, core_bc, core_ny)) {
+        if (shared_core_bc_cache_is_current(root, kind, core_bc, core_ny)) {
           bench_args[bench_argc++] = "--core-bc";
           bench_args[bench_argc++] = core_bc;
         }
       }
-      for (int j = 0; j < a.unknown_count && bench_argc < 511; j++)
+      for (int j = 0; j < a.unknown_count; j++)
         bench_args[bench_argc++] = a.unknown[j];
       bench_args[bench_argc] = NULL;
       int rc =
