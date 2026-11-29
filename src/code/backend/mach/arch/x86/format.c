@@ -1208,49 +1208,259 @@ oom:
 /*
  * Emit a compact CodeView C13 line subsection for COFF consumers.
  */
+typedef struct {
+  const char *name;
+  uint32_t string_offset;
+  uint32_t checksum_offset;
+} nyr_codeview_file_t;
+
+typedef struct {
+  uint32_t offset;
+  uint32_t line;
+  size_t order;
+} nyr_codeview_line_entry_t;
+
+static int nyr_codeview_line_entry_compare(const void *lhs, const void *rhs) {
+  const nyr_codeview_line_entry_t *a = lhs;
+  const nyr_codeview_line_entry_t *b = rhs;
+  if (a->offset != b->offset)
+    return a->offset < b->offset ? -1 : 1;
+  return a->order < b->order ? -1 : a->order > b->order ? 1 : 0;
+}
+
 static bool nyr_native_build_codeview_lines(
-    const nyr_native_debug_line_t *lines, size_t line_count, size_t code_len,
-    const char *path, nyr_obj_buf_t *out, char *err, size_t err_len) {
-  if (!out || (!lines && line_count))
+    const nyr_native_debug_line_t *lines, size_t line_count,
+    const nyr_x64_obj_symbol_def_t *defs, size_t def_count, const char *path,
+    nyr_obj_buf_t *out, nyr_x64_obj_reloc_t **debug_relocs,
+    size_t *debug_reloc_count, char *err, size_t err_len) {
+  if (!out || (!lines && line_count) || (!defs && def_count) ||
+      !debug_relocs || !debug_reloc_count)
     return false;
   out->len = 0;
+  *debug_relocs = NULL;
+  *debug_reloc_count = 0;
   if (!line_count)
     return true;
-  if (!nyr_obj_u32(out, 4))
+  if (line_count > SIZE_MAX / sizeof(nyr_codeview_file_t) ||
+      line_count > SIZE_MAX / (2 * sizeof(nyr_x64_obj_reloc_t)))
     goto fail;
-  size_t name_len = strlen(path && path[0] ? path : "nytrix");
-  size_t obj_payload = 4 + name_len + 1;
-  if (obj_payload > UINT16_MAX - 2 ||
-      !nyr_obj_u16(out, (uint16_t)(obj_payload + 2)) ||
-      !nyr_obj_u16(out, 0x1101) || !nyr_obj_u32(out, 0) ||
-      !nyr_obj_emit(out, path && path[0] ? path : "nytrix", name_len + 1))
-    goto fail;
-  while (out->len & 3u)
-    if (!nyr_obj_u8(out, 0))
-      goto fail;
-  size_t payload = 12 + 12 + line_count * 8;
-  if (payload > UINT16_MAX - 2 || !nyr_obj_u16(out, (uint16_t)(payload + 2)) ||
-      !nyr_obj_u16(out, 0x00f2) || !nyr_obj_u32(out, 0) ||
-      !nyr_obj_u16(out, 1) || !nyr_obj_u16(out, 0) ||
-      !nyr_obj_u32(out, (uint32_t)code_len) || !nyr_obj_u32(out, 0) ||
-      !nyr_obj_u32(out, (uint32_t)line_count) ||
-      !nyr_obj_u32(out, (uint32_t)(line_count * 8)))
-    goto fail;
+
+  nyr_codeview_file_t *files = calloc(line_count, sizeof(*files));
+  size_t *line_files = calloc(line_count, sizeof(*line_files));
+  nyr_x64_obj_reloc_t *rels =
+      calloc(line_count * 2, sizeof(*debug_relocs[0]));
+  nyr_obj_buf_t strings = {0}, checksums = {0};
+  size_t file_count = 0, rel_count = 0;
+  if (!files || !line_files || !rels || !nyr_obj_u8(&strings, 0))
+    goto fail_alloc;
+
   for (size_t i = 0; i < line_count; ++i) {
-    uint32_t line = lines[i].line ? lines[i].line : 1;
-    uint32_t column = lines[i].column ? lines[i].column : 1;
-    uint32_t flags = (line & 0x00ffffffu) | ((column & 0x7fu) << 24);
-    if (!nyr_obj_u32(out, (uint32_t)lines[i].offset) ||
-        !nyr_obj_u32(out, flags))
-      goto fail;
+    const char *file = lines[i].file && lines[i].file[0]
+                           ? lines[i].file
+                           : (path && path[0] ? path : "nytrix");
+    size_t fi = 0;
+    while (fi < file_count && strcmp(files[fi].name, file) != 0)
+      ++fi;
+    if (fi == file_count) {
+      size_t len = strlen(file);
+      if (len > UINT32_MAX - strings.len || checksums.len > UINT32_MAX - 8)
+        goto fail_alloc;
+      files[fi].name = file;
+      files[fi].string_offset = (uint32_t)strings.len;
+      files[fi].checksum_offset = (uint32_t)checksums.len;
+      if (!nyr_obj_emit(&strings, file, len + 1) ||
+          !nyr_obj_u32(&checksums, files[fi].string_offset) ||
+          !nyr_obj_u8(&checksums, 0) || !nyr_obj_u8(&checksums, 0))
+        goto fail_alloc;
+      while (checksums.len & 3u)
+        if (!nyr_obj_u8(&checksums, 0))
+          goto fail_alloc;
+      ++file_count;
+    }
+    line_files[i] = fi;
   }
+  if (!nyr_obj_u32(out, 4))
+    goto fail_alloc;
+
+  /* CodeView object-name symbol inside an S_SYMBOLS subsection. */
+  const char *object_name = path && path[0] ? path : "nytrix";
+  size_t object_name_len = strlen(object_name);
+  nyr_obj_buf_t symbols = {0};
+  if (object_name_len > UINT16_MAX - 7 ||
+      !nyr_obj_u16(&symbols, (uint16_t)(6 + object_name_len + 1)) ||
+      !nyr_obj_u16(&symbols, 0x1101) || !nyr_obj_u32(&symbols, 0) ||
+      !nyr_obj_emit(&symbols, object_name, object_name_len + 1)) {
+    nyr_obj_free(&symbols);
+    goto fail_alloc;
+  }
+  while (symbols.len & 3u)
+    if (!nyr_obj_u8(&symbols, 0)) {
+      nyr_obj_free(&symbols);
+      goto fail_alloc;
+    }
+  if (!nyr_obj_u32(out, 0xf1) || !nyr_obj_u32(out, (uint32_t)symbols.len) ||
+      !nyr_obj_emit(out, symbols.data, symbols.len)) {
+    nyr_obj_free(&symbols);
+    goto fail_alloc;
+  }
+  nyr_obj_free(&symbols);
+
+  /* Each function/file pair is one line contribution with its own section
+   * relocations. Line offsets are relative to the relocated function start. */
+  bool *written = calloc(line_count, sizeof(*written));
+  if (!written)
+    goto fail_alloc;
+  for (size_t i = 0; i < line_count; ++i) {
+    if (written[i] || lines[i].def_index >= def_count ||
+        defs[lines[i].def_index].is_data)
+      continue;
+    size_t def_index = lines[i].def_index;
+    if (defs[def_index].size > UINT32_MAX)
+      continue;
+    nyr_obj_buf_t payload = {0};
+    if (!nyr_obj_u32(&payload, 0) || !nyr_obj_u16(&payload, 0) ||
+        !nyr_obj_u16(&payload, 0) ||
+        !nyr_obj_u32(&payload, (uint32_t)defs[def_index].size)) {
+      nyr_obj_free(&payload);
+      goto fail_written;
+    }
+    for (size_t fi = 0; fi < file_count; ++fi) {
+      size_t count = 0;
+      for (size_t j = i; j < line_count; ++j)
+        if (!written[j] && lines[j].def_index == def_index &&
+            line_files[j] == fi)
+          ++count;
+      if (!count)
+        continue;
+      if (count > (UINT32_MAX - 24) / 8) {
+        nyr_obj_free(&payload);
+        goto fail_written;
+      }
+      nyr_codeview_line_entry_t *entries =
+          calloc(count, sizeof(*entries));
+      if (!entries) {
+        nyr_obj_free(&payload);
+        goto fail_written;
+      }
+      size_t entry_count = 0;
+      for (size_t j = i; j < line_count; ++j) {
+        if (written[j] || lines[j].def_index != def_index ||
+            line_files[j] != fi)
+          continue;
+        size_t offset = lines[j].offset >= defs[def_index].off
+                            ? lines[j].offset - defs[def_index].off
+                            : lines[j].offset;
+        if (offset > defs[def_index].size || offset > UINT32_MAX) {
+          nyr_set_error(err, err_len,
+                        "CodeView line offset is outside function %s "
+                        "(offset=%zu function-off=%zu size=%zu)",
+                        defs[def_index].name, offset, defs[def_index].off,
+                        defs[def_index].size);
+          free(entries);
+          nyr_obj_free(&payload);
+          goto fail_written;
+        }
+        entries[entry_count++] = (nyr_codeview_line_entry_t){
+            (uint32_t)offset, lines[j].line ? lines[j].line : 1, j};
+        written[j] = true;
+      }
+      qsort(entries, entry_count, sizeof(*entries),
+            nyr_codeview_line_entry_compare);
+      size_t unique_count = 0;
+      for (size_t j = 0; j < entry_count; ++j) {
+        if (unique_count &&
+            entries[j].offset == entries[unique_count - 1].offset) {
+          entries[unique_count - 1] = entries[j];
+        } else {
+          entries[unique_count++] = entries[j];
+        }
+      }
+      if (!unique_count || unique_count > (UINT32_MAX - 24) / 8 ||
+          !nyr_obj_u32(&payload, files[fi].checksum_offset) ||
+          !nyr_obj_u32(&payload, (uint32_t)unique_count) ||
+          !nyr_obj_u32(&payload, (uint32_t)(12 + unique_count * 8))) {
+        free(entries);
+        nyr_obj_free(&payload);
+        goto fail_written;
+      }
+      for (size_t j = 0; j < unique_count; ++j)
+        if (!nyr_obj_u32(&payload, entries[j].offset) ||
+            !nyr_obj_u32(&payload, entries[j].line & 0x00ffffffu)) {
+          free(entries);
+          nyr_obj_free(&payload);
+          goto fail_written;
+        }
+      free(entries);
+    }
+    if (payload.len <= 12 || payload.len > UINT32_MAX) {
+      nyr_obj_free(&payload);
+      continue;
+    }
+    if (rel_count > SIZE_MAX - 2)
+      {
+        nyr_obj_free(&payload);
+        goto fail_written;
+      }
+    size_t reloc_base = out->len;
+    nyr_x64_obj_reloc_t *secrel = &rels[rel_count++];
+    snprintf(secrel->symbol, sizeof(secrel->symbol), "%s",
+             defs[def_index].name);
+    secrel->disp_off = reloc_base + 8;
+    secrel->type = 0x000b; /* IMAGE_REL_AMD64_SECREL */
+    nyr_x64_obj_reloc_t *section = &rels[rel_count++];
+    snprintf(section->symbol, sizeof(section->symbol), "%s",
+             defs[def_index].name);
+    section->disp_off = reloc_base + 12;
+    section->type = 0x000a; /* IMAGE_REL_AMD64_SECTION */
+
+    if (!nyr_obj_u32(out, 0xf2) ||
+        !nyr_obj_u32(out, (uint32_t)payload.len) ||
+        !nyr_obj_emit(out, payload.data, payload.len)) {
+      nyr_obj_free(&payload);
+      goto fail_written;
+    }
+    nyr_obj_free(&payload);
+    while (out->len & 3u)
+      if (!nyr_obj_u8(out, 0))
+        goto fail_written;
+  }
+  free(written);
+
+  if (checksums.len > UINT32_MAX || strings.len > UINT32_MAX ||
+      !nyr_obj_u32(out, 0xf4) ||
+      !nyr_obj_u32(out, (uint32_t)checksums.len) ||
+      !nyr_obj_emit(out, checksums.data, checksums.len))
+    goto fail_alloc;
   while (out->len & 3u)
     if (!nyr_obj_u8(out, 0))
-      goto fail;
+      goto fail_alloc;
+  if (!nyr_obj_u32(out, 0xf3) || !nyr_obj_u32(out, (uint32_t)strings.len) ||
+      !nyr_obj_emit(out, strings.data, strings.len))
+    goto fail_alloc;
+  while (out->len & 3u)
+    if (!nyr_obj_u8(out, 0))
+      goto fail_alloc;
+
+  free(files);
+  free(line_files);
+  nyr_obj_free(&strings);
+  nyr_obj_free(&checksums);
+  *debug_relocs = rels;
+  *debug_reloc_count = rel_count;
   return true;
+
+fail_written:
+  free(written);
+fail_alloc:
+  free(files);
+  free(line_files);
+  free(rels);
+  nyr_obj_free(&strings);
+  nyr_obj_free(&checksums);
 fail:
   out->len = 0;
-  nyr_set_error(err, err_len, "CodeView line table emission failed");
+  if (!err || !err_len || !err[0])
+    nyr_set_error(err, err_len, "CodeView line table emission failed");
   return false;
 }
 
@@ -1668,7 +1878,7 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
   }
 
   NY_X64_ELF_PROFILE_STAGE("object section data construction");
-  if (!nyr_obj_zero(&file, 64) || !nyr_obj_pad_to(&file, 16))
+  if (!nyr_obj_zero(&file, 64) || !nyr_obj_pad_to(&file, 64))
     goto done;
   size_t text_off = file.len;
   if (!nyr_obj_emit(&file, code, text_len) || !nyr_obj_pad_to(&file, 8))
@@ -2034,7 +2244,7 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
   NY_X64_ELF_PROFILE_STAGE("section header construction");
   size_t shoff = file.len;
   if (!ny_elf64_write_sh(&file, 0, 0, 0, 0, 0, 0, 0, 0, 0) ||
-      !ny_elf64_write_sh(&file, sh_text, 1, 0x6, text_off, text_len, 0, 0, 32,
+      !ny_elf64_write_sh(&file, sh_text, 1, 0x6, text_off, text_len, 0, 0, 64,
                          0) ||
       !ny_elf64_write_sh(&file, sh_rela_text, 4, 0, rela_off, rela_size,
                          symtab_idx, 1, 8, 24))
@@ -2160,6 +2370,8 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   nyr_obj_buf_t file = {0};
   nyr_obj_buf_t strings = {0};
   nyr_obj_buf_t debug = {0};
+  nyr_x64_obj_reloc_t *debug_relocs = NULL;
+  size_t debug_reloc_count = 0;
   bool ok = false;
   char (*reloc_symbols)[256] =
       calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*reloc_symbols));
@@ -2175,19 +2387,25 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
     goto done;
   }
   const size_t header_size = 20;
-  if (!nyr_native_build_codeview_lines(debug_lines, debug_line_count, code_len,
-                                       path, &debug, err, err_len))
+  if (!nyr_native_build_codeview_lines(
+          debug_lines, debug_line_count, defs, def_count, path, &debug,
+          &debug_relocs, &debug_reloc_count, err, err_len))
     goto done;
-
-  /* The bundle buffer holds executable code followed by data definitions.
-   * Keep writes to Ny mutable globals in a writable COFF .data section. */
+  if (debug_reloc_count > UINT16_MAX ||
+      debug_reloc_count > SIZE_MAX / 10) {
+    nyr_set_error(err, err_len,
+                  "x86-64 COFF object writer: too many CodeView relocations");
+    goto done;
+  }
+  /* Bundle emission stores initialized globals after machine code. Keep them
+   * in a writable section so COFF images can initialize Ny globals safely. */
   size_t data_start = code_len;
   for (size_t i = 0; i < def_count; ++i)
     if (defs[i].is_data && defs[i].section == NULL && defs[i].off < data_start)
       data_start = defs[i].off;
-  const size_t text_len = data_start;
-  const size_t data_len = code_len - data_start;
-  const bool have_data = data_len != 0;
+  size_t text_len = data_start;
+  size_t data_len = code_len - data_start;
+  bool have_data = data_len != 0;
   size_t text_reloc_count = 0, data_reloc_count = 0;
   for (size_t i = 0; i < reloc_count; ++i) {
     if (relocs[i].is_data || relocs[i].disp_off >= data_start)
@@ -2208,7 +2426,9 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   const size_t data_reloc_off = data_off + data_len;
   const size_t data_reloc_size = data_reloc_count * 10;
   const size_t debug_off = data_reloc_off + data_reloc_size;
-  const size_t symtab_off = debug_off + debug.len;
+  const size_t debug_reloc_off = debug_off + debug.len;
+  const size_t debug_reloc_size = debug_reloc_count * 10;
+  const size_t symtab_off = debug_reloc_off + debug_reloc_size;
 
   if (!nyr_x64_obj_collect_external_reloc_symbols(
           relocs, reloc_count, defs, def_count, reloc_symbols,
@@ -2258,7 +2478,8 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
         !nyr_obj_u32(&file, (uint32_t)data_len) ||
         !nyr_obj_u32(&file, (uint32_t)data_off) ||
         !nyr_obj_u32(&file, (uint32_t)(data_reloc_count ? data_reloc_off : 0)) ||
-        !nyr_obj_u32(&file, 0) || !nyr_obj_u16(&file, (uint16_t)data_reloc_count) ||
+        !nyr_obj_u32(&file, 0) ||
+        !nyr_obj_u16(&file, (uint16_t)data_reloc_count) ||
         !nyr_obj_u16(&file, 0) || !nyr_obj_u32(&file, 0xC0500040u))
       goto done;
   }
@@ -2268,8 +2489,10 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
     if (!nyr_obj_emit(&file, debug_name, sizeof(debug_name)) ||
         !nyr_obj_u32(&file, 0) || !nyr_obj_u32(&file, 0) ||
         !nyr_obj_u32(&file, (uint32_t)debug.len) ||
-        !nyr_obj_u32(&file, (uint32_t)debug_off) || !nyr_obj_u32(&file, 0) ||
-        !nyr_obj_u32(&file, 0) || !nyr_obj_u16(&file, 0) ||
+        !nyr_obj_u32(&file, (uint32_t)debug_off) ||
+        !nyr_obj_u32(&file, debug_reloc_count ? (uint32_t)debug_reloc_off : 0) ||
+        !nyr_obj_u32(&file, 0) ||
+        !nyr_obj_u16(&file, (uint16_t)debug_reloc_count) ||
         !nyr_obj_u16(&file, 0) || !nyr_obj_u32(&file, 0x42000040u))
       goto done;
   }
@@ -2319,14 +2542,22 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   }
   if (debug.len && !nyr_obj_emit(&file, debug.data, debug.len))
     goto done;
+  for (size_t i = 0; i < debug_reloc_count; ++i) {
+    int def_i = nyr_x64_obj_def_index(defs, def_count, debug_relocs[i].symbol);
+    if (def_i < 0 ||
+        !nyr_obj_u32(&file, (uint32_t)debug_relocs[i].disp_off) ||
+        !nyr_obj_u32(&file, (uint32_t)(1 + def_i)) ||
+        !nyr_obj_u16(&file, (uint16_t)debug_relocs[i].type))
+      goto done;
+  }
   if (!ny_coff_write_sym(&file, ".text", 0, 0, 1, 0, 3))
     goto done;
   for (size_t i = 0; i < def_count; ++i) {
     bool is_data = defs[i].is_data && defs[i].section == NULL && have_data;
     uint32_t value = is_data ? (uint32_t)(defs[i].off - data_start)
                              : (uint32_t)defs[i].off;
-    if (!ny_coff_write_sym(&file, defs[i].name, def_name_offs[i], value,
-                           is_data ? 2 : 1, is_data ? 0 : 0x20, 2))
+    if (!ny_coff_write_sym(&file, defs[i].name, def_name_offs[i],
+                           value, is_data ? 2 : 1, is_data ? 0 : 0x20, 2))
       goto done;
   }
   for (size_t i = 0; i < reloc_symbol_count; ++i) {
@@ -2346,6 +2577,7 @@ done:
   nyr_obj_free(&strings);
   nyr_obj_free(&debug);
   nyr_obj_free(&file);
+  free(debug_relocs);
   if (!ok && err && err_len > 0 && err[0] == '\0')
     nyr_set_error(err, err_len, "x86-64 COFF object writer failed");
   return ok;
@@ -2772,7 +3004,8 @@ static bool nyr_x64_c_func_needs_direct_encoder(const nyr_func_t *f) {
       continue;
     bool arithmetic = in->imm == -21 || in->imm == -22 || in->imm == -23;
     bool operand_free = in->dst < 0 && in->a < 0 && in->b < 0;
-    if (!arithmetic && !operand_free && in->imm != -32)
+    if (!arithmetic && !operand_free && in->imm != -32 &&
+        in->imm != -184 && in->imm != -185)
       return true;
   }
   return false;
@@ -2917,9 +3150,9 @@ static bool nyr_x64_obj_build_c_bundle(
       char function_err[256] = {0};
       /*
        * The register-allocating machine encoder is the same one the language
-       * uses. Functions that ask for frame-pointer omission, use named
-       * sections or PIC, or cannot lower to machine form use the direct
-       * NYIR encoder.
+       * uses. Functions that cannot lower to machine form use the direct NYIR
+       * encoder; explicit frame-pointer omission is carried into the machine
+       * function so its frame homes are rebased to RSP.
        *
        * The machine encoder is the default. It used to be opt-in because
        * stencil-shaped C IR read a store address from a canonical home that was
@@ -2932,17 +3165,19 @@ static bool nyr_x64_obj_build_c_bundle(
        * find a current home. NYC_NO_MACH_OBJECT=1 selects the direct encoder.
        */
       bool machine = false;
-      if (use_machine && !omit_frame_pointer && !position_independent &&
-          !section && !nyr_x64_c_func_needs_direct_encoder(&funcs[i])) {
+      if (use_machine &&
+          !nyr_x64_c_func_needs_direct_encoder(&funcs[i])) {
         nyr_mach_func_t mach = {0};
         char reason[256] = {0};
         if (nyr_mach_lower_nir(&funcs[i], &mach, target->caps, reason,
                                sizeof(reason))) {
           mach.c_abi = true;
+          mach.omit_frame_pointer = omit_frame_pointer;
           mach.x64_endbr = cf_protection_branch;
           mach.x64_return_thunk = function_return_thunk_extern;
           mach.x64_indirect_thunk = retpoline_indirect_calls;
           mach.x64_inline_thunk = retpoline_inline_calls;
+          mach.x64_pic = position_independent;
           for (size_t ii = 0; ii < mach.inst_len; ++ii)
             if (mach.insts[ii].opcode == NYR_MACH_CALL)
               mach.insts[ii].call_is_extern = true;
@@ -2980,6 +3215,41 @@ static bool nyr_x64_obj_build_c_bundle(
       }
       if (!machine) {
         nyr_phi_elim((nyr_func_t *)&funcs[i]);
+        /* The x86-64 assembly emitter resolves __nyc_local_label_N against
+         * this function's .Lnyir_<name>_LN symbol. Canonicalize the same
+         * relocation in the direct ELF path, whose symbol formatter would
+         * otherwise treat it as an external function. */
+        for (size_t ii = 0; ii < funcs[i].len; ++ii) {
+          nyr_inst_t *in = &((nyr_func_t *)&funcs[i])->data[ii];
+          static const char prefix[] = "__nyc_local_label_";
+          if (in->op != NYIR_ADDR_SYMBOL || !in->symbol ||
+              strncmp(in->symbol, prefix, sizeof(prefix) - 1) != 0)
+            continue;
+          const char *digits = in->symbol + sizeof(prefix) - 1;
+          if (!*digits)
+            continue;
+          bool valid = true;
+          for (const char *p = digits; *p; ++p)
+            valid &= *p >= '0' && *p <= '9';
+          if (!valid)
+            continue;
+          char label_name[256];
+          int length = snprintf(label_name, sizeof(label_name),
+                                ".Lnyir_%s_L%s", name, digits);
+          if (length < 0 || (size_t)length >= sizeof(label_name)) {
+            nyr_set_error(err, err_len,
+                          "C computed-goto local label symbol is too long");
+            return false;
+          }
+          const char *owned = nyr_func_own_symbol_copy((nyr_func_t *)&funcs[i],
+                                                        label_name);
+          if (!owned) {
+            nyr_set_error(err, err_len,
+                          "out of memory encoding C local label symbol");
+            return false;
+          }
+          in->symbol = owned;
+        }
         if (!nyr_x64_obj_append_function_with_frame(
                 code, defs, def_count, relocs, reloc_count, &funcs[i], target,
                 symbol, omit_frame_pointer, position_independent,
@@ -2995,6 +3265,12 @@ static bool nyr_x64_obj_build_c_bundle(
       defs[function_def].is_local = function_local && function_local[i];
       defs[function_def].is_weak = function_weak && function_weak[i];
       defs[function_def].section = section;
+      /* Label symbols emitted by the direct path occupy the same text
+       * section as their owning function, even for a named code section. */
+      for (size_t label_def = function_def + 1; label_def < *def_count;
+           ++label_def)
+        if (strncmp(defs[label_def].name, ".Lnyir_", 7) == 0)
+          defs[label_def].section = section;
     }
   }
   if (!nyr_x64_c_bundle_append_float_helpers(code, defs, def_count, relocs,
@@ -3537,6 +3813,15 @@ static bool ny_native_x64_build_mixed_bundle_debug(
       free(inst_offsets);
       return false;
     }
+  }
+  if (target->object_format && !strcmp(target->object_format, "elf")) {
+    /* The serial/mixed path appends the entry separately from its helpers.
+     * Keep its start at offset 32 in the 64-byte-aligned ELF .text section. */
+    while ((code->len & 63u) != 32u)
+      if (!nyr_obj_u8(code, 0xcc)) {
+        nyr_set_error(err, err_len, "x86-64 entry alignment allocation failed");
+        return false;
+      }
   }
   char entry[256];
   snprintf(entry, sizeof(entry), "%s%s",

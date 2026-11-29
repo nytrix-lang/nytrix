@@ -230,7 +230,7 @@ extern _Atomic uint32_t g_rt_oracle_pending;
  * fallback; the snapshot is built once a probe loop makes it worthwhile.
  */
 #define RT_ORACLE_LAZY_THRESHOLD 64u
-/* Exact dynamic ranges are full; registered address bounds remain current. */
+/* Dynamic tracking is incomplete; registered address bounds remain current. */
 extern _Atomic uint32_t g_rt_oracle_full;
 extern const uintptr_t g_rt_oracle_gap;
 
@@ -357,56 +357,25 @@ static inline void rt_probe_cache_store(uintptr_t p, size_t n) {
   entry->hits = 0;
 }
 
-/*
- * Page-keyed memo of the extra-range scan.  The table is append-only and its
- * ranges are page aligned, so a positive stays valid and a negative is valid
- * until the table grows: this changes the cost of the scan, never its answer.
- */
+/* Retain the legacy TLS type and symbol for runtime ABI compatibility.
+ * Recycled ranges are checked under the range lock, not via stale hints. */
 #define RT_ORACLE_EXTRA_HINTS 256u
-
 typedef struct rt_oracle_extra_hint {
   uintptr_t page;
-  uint32_t slot;  /* index + 1; 0 means the page was not in the table */
-  uint32_t count; /* table size when a negative was recorded */
+  uint32_t slot;
+  uint32_t count;
 } rt_oracle_extra_hint_t;
 
 extern __thread rt_oracle_extra_hint_t
     g_rt_oracle_extra_hints[RT_ORACLE_EXTRA_HINTS];
 
+int rt_oracle_extra_contains_large(uintptr_t p, uintptr_t e);
+
 static inline int rt_oracle_extra_contains(uintptr_t p, uintptr_t e,
                                            uint32_t extra_n) {
-  uintptr_t page = p >> 12;
-  rt_oracle_extra_hint_t *hint =
-      &g_rt_oracle_extra_hints[(page ^ (page >> 8)) &
-                               (RT_ORACLE_EXTRA_HINTS - 1u)];
-  int single_page = (e >> 12) == page;
-  /* The bitmap holds every registered page, so for an ordinary span it is
-   * the whole answer; only a span too large for it scans the range table. */
-  if ((e >> 12) - page <= 64u)
+  if ((e >> 12) - (p >> 12) <= 64u)
     return rt_oracle_pages_contain(p, e);
-  if (hint->page == page) {
-    if (hint->slot) {
-      const rt_oracle_range_t *r = &g_rt_oracle_extra[hint->slot - 1u];
-      if (p >= r->start && e <= r->end)
-        return 1;
-    } else if (single_page && hint->count == extra_n) {
-      return 0;
-    }
-  }
-  for (uint32_t i = 0; i < extra_n; ++i) {
-    if (p >= g_rt_oracle_extra[i].start && e <= g_rt_oracle_extra[i].end) {
-      hint->page = page;
-      hint->slot = i + 1u;
-      hint->count = extra_n;
-      return 1;
-    }
-  }
-  if (single_page) {
-    hint->page = page;
-    hint->slot = 0;
-    hint->count = extra_n;
-  }
-  return 0;
+  return extra_n && rt_oracle_extra_contains_large(p, e);
 }
 
 /* 1 = mapped+readable (authoritative), -1 = not mapped (authoritative),
@@ -417,7 +386,7 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
   if (p > UINTPTR_MAX - n)
     return 0;
   uintptr_t e = p + n - 1;
-  if (!atomic_load_explicit(&g_rt_oracle_ready, memory_order_relaxed)) {
+  if (!atomic_load_explicit(&g_rt_oracle_ready, memory_order_acquire)) {
     /* Registered runtime allocations are authoritative without a snapshot. */
     uint32_t pre_n =
         atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_acquire);
@@ -429,18 +398,18 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
       return 0; /* unknown: caller verifies with a real probe */
     rt_map_oracle_init();
   }
+  uint32_t cnt = g_rt_oracle_snapshot_count;
   uintptr_t gap = g_rt_oracle_gap;
   uintptr_t lo = atomic_load_explicit(&g_rt_oracle_lo, memory_order_acquire);
   uintptr_t hi = atomic_load_explicit(&g_rt_oracle_hi, memory_order_acquire);
-  if (e < lo && lo - e > gap)
+  if (cnt && e < lo && lo - e > gap)
     return -1;
-  if (p > hi && p - hi > gap)
+  if (cnt && p > hi && p - hi > gap)
     return -1;
   uint32_t extra_n =
       atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_acquire);
   if (rt_oracle_extra_contains(p, e, extra_n))
     return 1;
-  uint32_t cnt = g_rt_oracle_snapshot_count;
   if (cnt == 0)
     return 0;
   /* Probes cluster on a few mappings (the program image, the JIT's data,
@@ -450,7 +419,7 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
   for (uint32_t k = 0; k < 2u; ++k) {
     uint32_t idx = recent_range[k];
     if (idx < cnt && p >= g_rt_oracle_snapshot[idx].start &&
-        e <= g_rt_oracle_snapshot[idx].end &&
+        e < g_rt_oracle_snapshot[idx].end &&
         (g_rt_oracle_snapshot_stable[idx] || (p >> 12) == (e >> 12)))
       return 1;
   }
@@ -464,7 +433,7 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
   }
   if (lo2 > 0) {
     const rt_oracle_range_t *r = &g_rt_oracle_snapshot[lo2 - 1];
-    if (e <= r->end) {
+    if (e < r->end) {
       /* Anonymous memory may have been unmapped since; a span reaching
        * into another page of it is probed (see rt_addr_readable). */
       if (!g_rt_oracle_snapshot_stable[lo2 - 1] && (p >> 12) != (e >> 12))
@@ -473,7 +442,7 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
       recent_range[0] = lo2 - 1;
       return 1;
     }
-    if (lo2 >= cnt || p <= r->end)
+    if (lo2 >= cnt || p <= r->end || e >= g_rt_oracle_snapshot[lo2].start)
       return 0;
     /*
      * A gap between snapshot ranges proves "unmapped" only while every later

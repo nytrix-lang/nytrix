@@ -26,6 +26,23 @@ typedef struct {
   bool has_max;
 } vrp_range_t;
 
+/* C leaves right-shifting a negative signed integer implementation-defined.
+ * VRP needs the target's arithmetic-shift semantics on every host, including
+ * shift 63, so express the sign extension in the unsigned domain and copy the
+ * resulting bit pattern back without an out-of-range unsigned-to-signed cast. */
+static int64_t vrp_sar_i64(int64_t value, unsigned shift) {
+  if (shift == 0)
+    return value;
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  uint64_t shifted = bits >> shift;
+  if (value < 0)
+    shifted |= UINT64_MAX << (64u - shift);
+  int64_t result;
+  memcpy(&result, &shifted, sizeof(result));
+  return result;
+}
+
 /*
  * Unknown is the top element: no bound is stronger than no fact.
  */
@@ -45,7 +62,7 @@ static void vrp_range_const(vrp_range_t *r, int64_t v) {
 }
 
 static bool vrp_array_store_enabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *e = getenv("NYTRIX_NO_ARRAY_STORE_VRP");
     disabled = (e && e[0] && e[0] != '0') ? 1 : 0;
@@ -154,8 +171,11 @@ static void vrp_compute_binop(vrp_range_t *dst, nyr_op_t op,
   case NYIR_SAR_I64: {
     if (bmin < 0 || bmax >= 64)
       return;
-    int64_t vals[4] = {amin >> (int)bmin, amin >> (int)bmax, amax >> (int)bmin,
-                       amax >> (int)bmax};
+    int64_t vals[4] = {
+        vrp_sar_i64(amin, (unsigned)bmin),
+        vrp_sar_i64(amin, (unsigned)bmax),
+        vrp_sar_i64(amax, (unsigned)bmin),
+        vrp_sar_i64(amax, (unsigned)bmax)};
     rmin = vals[0];
     rmax = vals[0];
     for (int i = 1; i < 4; ++i) {
@@ -466,6 +486,71 @@ static bool vrp_sub_self_and_pow2_neg(const nyr_func_t *f, const int *defs,
   return true;
 }
 
+/* Bound a correlated strength-reduced remainder x - ((x*m)>>s)*d.
+ * Do not assume this is a correct modulo lowering: derive the interval
+ * from the actual multipliers, shift, and nonnegative range of x. In
+ * particular, reject any potentially wrapping intermediate product.
+ */
+static bool vrp_magic_remainder_range(const nyr_func_t *f, const int *defs,
+                                      size_t nv, int lhs, int rhs,
+                                      const vrp_range_t *x, vrp_range_t *out) {
+  if (!vrp_range_is_known(x) || x->min < 0 || x->max < x->min)
+    return false;
+  int root = vrp_resolve_copy(f, defs, nv, lhs);
+  int v = vrp_resolve_copy(f, defs, nv, rhs);
+  if (v < 0 || (size_t)v >= nv || defs[v] < 0)
+    return false;
+  const nyr_inst_t *mul = &f->data[defs[v]];
+  int64_t d, shift, m;
+  if (mul->op != NYIR_MUL_I64)
+    return false;
+  if (vrp_const_i64(f, defs, nv, mul->b, &d))
+    v = mul->a;
+  else if (vrp_const_i64(f, defs, nv, mul->a, &d))
+    v = mul->b;
+  else
+    return false;
+  v = vrp_resolve_copy(f, defs, nv, v);
+  if (d <= 0 || v < 0 || (size_t)v >= nv || defs[v] < 0)
+    return false;
+  const nyr_inst_t *sar = &f->data[defs[v]];
+  if (sar->op != NYIR_SAR_I64 ||
+      !vrp_const_i64(f, defs, nv, sar->b, &shift) || shift < 0 || shift > 62)
+    return false;
+  v = vrp_resolve_copy(f, defs, nv, sar->a);
+  if (v < 0 || (size_t)v >= nv || defs[v] < 0)
+    return false;
+  mul = &f->data[defs[v]];
+  if (mul->op != NYIR_MUL_I64)
+    return false;
+  if (vrp_const_i64(f, defs, nv, mul->b, &m))
+    v = mul->a;
+  else if (vrp_const_i64(f, defs, nv, mul->a, &m))
+    v = mul->b;
+  else
+    return false;
+  if (m <= 0 || vrp_resolve_copy(f, defs, nv, v) != root ||
+      (ny_i128)x->max * m > INT64_MAX)
+    return false;
+  ny_i128 scale = ((ny_i128)1) << (unsigned)shift;
+  if ((((ny_i128)x->max * m) / scale) * d > INT64_MAX)
+    return false;
+  /* r*scale = x*scale - x*m*d + (x*m mod scale)*d.
+   * Each endpoint product is bounded by INT64_MAX squared, and the
+   * remainder term by (2^62-1)*INT64_MAX: all fit signed 128 bits. */
+  ny_i128 e0 = (ny_i128)x->min * scale - ((ny_i128)x->min * m) * d;
+  ny_i128 e1 = (ny_i128)x->max * scale - ((ny_i128)x->max * m) * d;
+  ny_i128 lo = e0 < e1 ? e0 : e1;
+  ny_i128 hi = (e0 > e1 ? e0 : e1) + (scale - 1) * d;
+  ny_i128 min = lo / scale + (lo % scale > 0);
+  ny_i128 max = hi / scale - (hi % scale < 0);
+  if (min < INT64_MIN || max > INT64_MAX || min > max)
+    return false;
+  *out = (vrp_range_t){.min = (int64_t)min, .max = (int64_t)max,
+                      .has_min = true, .has_max = true};
+  return true;
+}
+
 #define VRP_MEM_WIDTH_MASK                                                     \
   (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 | NYIR_INST_F_MEM_I32)
 
@@ -566,10 +651,19 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
         continue;
     }
     if (bi->count == cap) {
+      if (cap > SIZE_MAX / 2 || (cap ? cap * 2 : 8) >
+                                    SIZE_MAX / sizeof(*bi->roots)) {
+        free(bi->roots);
+        memset(bi, 0, sizeof(*bi));
+        return;
+      }
       size_t ncap = cap ? cap * 2 : 8;
       vrp_buf_root_t *nr = realloc(bi->roots, ncap * sizeof(*nr));
-      if (!nr)
+      if (!nr) {
+        free(bi->roots);
+        memset(bi, 0, sizeof(*bi));
         return;
+      }
       bi->roots = nr;
       cap = ncap;
     }
@@ -654,6 +748,13 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
     }
     if (!changed)
       break;
+    if (pass == 15) {
+      /* A bounded provenance walk is not a proof of non-escape until
+       * it reaches a fixed point. Unknown downstream uses may escape. */
+      for (size_t r = 0; r < bi->count; ++r)
+        bi->roots[r].valid = false;
+      return;
+    }
   }
 
   /*
@@ -947,6 +1048,20 @@ static void vrp_eval_inst_range(const nyr_func_t *f, const int *defs,
     if (in->a >= 0 && (size_t)in->a < num_values && in->b >= 0 &&
         (size_t)in->b < num_values) {
       vrp_compute_binop(dr, in->op, &ranges[in->a], &ranges[in->b]);
+      if (in->op == NYIR_SUB_I64 && vrp_array_store_enabled()) {
+        vrp_range_t correlated;
+        if (vrp_magic_remainder_range(f, defs, num_values, in->a, in->b,
+                                      &ranges[in->a], &correlated)) {
+          if (!dr->has_min || correlated.min > dr->min) {
+            dr->has_min = true;
+            dr->min = correlated.min;
+          }
+          if (!dr->has_max || correlated.max < dr->max) {
+            dr->has_max = true;
+            dr->max = correlated.max;
+          }
+        }
+      }
       if (affines && in->op == NYIR_SUB_I64 && affines[in->a].valid &&
           affines[in->b].valid &&
           affines[in->a].loop_idx == affines[in->b].loop_idx) {

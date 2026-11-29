@@ -442,7 +442,9 @@ void nyr_bits_simplify(nyr_func_t *f) {
             (size_t)data >= nv)
           continue;
         int64_t m = constants[mask];
-        if (m <= 0 || (m & (m + 1)) != 0 || w[data] > bits_of_const(m))
+        uint64_t mask_bits = (uint64_t)m;
+        if (m <= 0 || (mask_bits & (mask_bits + UINT64_C(1))) != 0 ||
+            w[data] > bits_of_const(m))
           continue;
         nir_make_copy(in, data);
         break;

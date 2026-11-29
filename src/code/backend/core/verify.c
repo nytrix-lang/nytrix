@@ -206,7 +206,13 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
   unsigned allowed = 0;
   switch (in->op) {
   case NYIR_ADDR_SYMBOL:
-    allowed = NYIR_INST_F_SYMBOL_NONPREEMPTIBLE;
+    /* The C kernel code model marks symbol addresses for signed absolute
+     * R_X86_64_32S materialization after the optimizer has verified NYIR.
+     * The final verifier must accept the same flag: rejecting it silently
+     * disabled late noreturn/CFG pruning in every such translation unit,
+     * leaving unreachable returns that Linux objtool correctly diagnosed. */
+    allowed = NYIR_INST_F_SYMBOL_NONPREEMPTIBLE |
+              NYIR_INST_F_KERNEL_ABS32S;
     break;
   case NYIR_LOAD_LOCAL:
     allowed = NYIR_INST_F_NARROW32;
@@ -349,7 +355,8 @@ static bool nir_verify_cfg_structure(const nyr_func_t *f, char *err,
     if (end == cfg.block_start[block])
       continue;
     nyr_op_t op = f->data[end - 1].op;
-    if ((op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_RET) &&
+    if ((op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_BR_INDIRECT ||
+         op == NYIR_RET) &&
         end != cfg.block_end[block]) {
       nyr_cfg_free(&cfg);
       return nir_verify_inst_err(
@@ -1429,6 +1436,7 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
     case NYIR_STACK_GUARD_STORE:
     case NYIR_RET:
     case NYIR_BR_IF:
+    case NYIR_BR_INDIRECT:
       if (in->a >= 0)
         CHECK_DOMINATES(in->a);
       if (in->op == NYIR_RET && in->b >= 0)
@@ -3234,6 +3242,18 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
             "invalid conditional branch operand or target");
       }
       break;
+    case NYIR_BR_INDIRECT: {
+      bool has_target = false;
+      for (size_t j = 0; j < f->len; ++j)
+        has_target |= f->data[j].op == NYIR_LABEL &&
+                      (f->data[j].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN);
+      if (!nir_value_defined(f, defined, in->a) || !has_target) {
+        free(defined);
+        return nir_verify_inst_err(f, err, err_len, in, i,
+                                   "indirect branch lacks pointer or target labels");
+      }
+      break;
+    }
     case NYIR_CALL:
       if (!(in->flags & NYIR_INST_F_INDIRECT) &&
           (!in->symbol || !in->symbol[0])) {
@@ -3843,6 +3863,9 @@ bool nyr_metadata_summary(const nyr_func_t *f, nyr_metadata_summary_t *summary,
       summary->labels++;
       break;
     case NYIR_BR:
+      summary->branches++;
+      break;
+    case NYIR_BR_INDIRECT:
       summary->branches++;
       break;
     case NYIR_BR_IF:

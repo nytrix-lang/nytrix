@@ -1908,6 +1908,48 @@ static bool checks_float_to_i64(bool single) {
   return built && equivalent && rejected;
 }
 
+static bool checks_eval_float_to_i64_domain(void) {
+  const double input[] = {NAN, INFINITY, -INFINITY, 0x1p63, -0x1p64,
+                          -0x1p63, -3.75, 3.75, 0.0};
+  const int64_t expected[] = {0, 0, 0, 0, 0, INT64_MIN, -3, 3, 0};
+  for (unsigned single = 0; single < 2; ++single) {
+    for (size_t i = 0; i < sizeof(input) / sizeof(input[0]); ++i) {
+      nyr_func_t f = {0};
+      nyr_opt_begin(&f);
+      int v;
+      if (single) {
+        float narrowed = (float)input[i];
+        uint32_t bits;
+        memcpy(&bits, &narrowed, sizeof(bits));
+        v = nyr_opt_emit_imm(&f, NYIR_CONST_F32, bits);
+      } else {
+        v = nyr_opt_const_f64(&f, input[i]);
+      }
+      int converted = nyr_opt_emit_abc(&f, single ? NYIR_F32_TO_I64
+                                                  : NYIR_F64_TO_I64,
+                                       v, -1, -1);
+      nyr_opt_ret(&f, converted);
+      nyr_eval_result_t result = {0};
+      char err[256] = {0};
+      bool built = v >= 0 && converted >= 0 &&
+                   nyr_opt_verify(&f, "tv-eval-fp-to-i64-domain");
+      bool evaluated = built && nyr_ir_eval(&f, NULL, 0, 100, &result,
+                                            err, sizeof(err));
+      bool ok = built && (i < 5
+          ? !evaluated && strstr(err, "conversion out of range") != NULL
+          : evaluated && result.returned && result.result == expected[i]);
+      nyr_eval_result_free(&result);
+      nyr_ir_func_free(&f);
+      if (!ok) {
+        fprintf(stderr, "[tv-eval-fp-domain] single=%u case=%zu: %s\n",
+                single, i, err);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 static bool build_f64_f32_roundtrip_cmp(nyr_func_t *f, double input) {
   nyr_opt_begin(f);
   int original = nyr_opt_const_f64(f, input);
@@ -2785,6 +2827,8 @@ static bool checks_cfg_path_local_store_semantics(void) {
       reference_eval.returned && split_eval.returned &&
       reference_eval.result == INT64_C(0x0123456789abcdef) &&
       split_eval.result == reference_eval.result;
+  nyr_eval_result_free(&reference_eval);
+  nyr_eval_result_free(&split_eval);
   vm_inputs[1] = 1;
   bounded_agrees = bounded_agrees &&
                    nyr_ir_eval(&full_store, vm_inputs, 2, 1000, &reference_eval,
@@ -2811,6 +2855,9 @@ static bool checks_cfg_path_local_store_semantics(void) {
             err[0] ? err
                    : (eval_err[0] ? eval_err
                                   : "CFG store/load memory state mismatch"));
+  nyr_eval_result_free(&reference_eval);
+  nyr_eval_result_free(&split_eval);
+  nyr_eval_result_free(&partial_eval);
   nyr_ir_func_free(&full_store);
   nyr_ir_func_free(&split_store);
   nyr_ir_func_free(&partial_store);
@@ -4354,7 +4401,8 @@ static bool checks_f64_vector_store_semantics(bool cfg) {
       built && nyr_tv_smt_equiv(&vector, &scalar, err, sizeof(err));
   err[0] = '\0';
   bool rejects_missing_lane =
-      built && !nyr_tv_smt_equiv(&vector, &missing_lane, err, sizeof(err));
+      built && !nyr_tv_smt_equiv(&vector, &missing_lane, err, sizeof(err)) &&
+      strstr(err, "counterexample") != NULL;
   if (!built || !equivalent || !rejects_missing_lane)
     fprintf(stderr,
             "[tv-smt-%sf64-vector-store] built=%s equivalent=%s "
@@ -5887,7 +5935,8 @@ static int tv_smt_run_all(void) {
       checks_cfg_sqrt() && checks_cfg_transcendental_congruence() &&
       rejects_cfg_float_arithmetic_change(false) &&
       rejects_cfg_float_arithmetic_change(true) && checks_float_to_i64(false) &&
-      checks_float_to_i64(true) && checks_f64_f32_roundtrip() &&
+      checks_float_to_i64(true) && checks_eval_float_to_i64_domain() &&
+      checks_f64_f32_roundtrip() &&
       checks_straightline_float_conversions() &&
       checks_straightline_trig_congruence() &&
       checks_cfg_integer_vector_reduction() &&
