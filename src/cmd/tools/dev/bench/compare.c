@@ -3,7 +3,7 @@
  * so report comparison does not need a scripting runtime.
  */
 #define _POSIX_C_SOURCE 200809L
-#include "cmd/tools/test/perf/compare.h"
+#include "cmd/tools/dev/bench/compare.h"
 
 #include <ctype.h>
 #include <errno.h>

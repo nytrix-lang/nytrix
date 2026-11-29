@@ -3,7 +3,7 @@
  */
 #define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
-#include "ui.h"
+#include "replay.h"
 
 #ifdef _WIN32
 #include <stdio.h>

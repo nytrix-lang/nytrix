@@ -182,7 +182,33 @@ set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Ninja captures compiler stderr, so automatic compiler color detection is
+# normally disabled. Respect an explicit cache or environment override.
+if(NOT DEFINED CMAKE_COLOR_DIAGNOSTICS AND
+   NOT DEFINED ENV{CMAKE_COLOR_DIAGNOSTICS})
+  if(DEFINED ENV{NO_COLOR} AND NOT "$ENV{NO_COLOR}" STREQUAL "")
+    set(CMAKE_COLOR_DIAGNOSTICS OFF CACHE BOOL "Color compiler diagnostics")
+  else()
+    set(CMAKE_COLOR_DIAGNOSTICS ON CACHE BOOL "Color compiler diagnostics")
+  endif()
+endif()
+
 project(nytrix C CXX)
+# CMake gained native compiler color support in 3.24.
+if(CMAKE_VERSION VERSION_LESS 3.24)
+  if(NOT DEFINED CMAKE_COLOR_DIAGNOSTICS)
+    set(CMAKE_COLOR_DIAGNOSTICS "$ENV{CMAKE_COLOR_DIAGNOSTICS}")
+  endif()
+  if(CMAKE_COLOR_DIAGNOSTICS)
+    if(NOT MSVC)
+      add_compile_options(
+        $<$<COMPILE_LANG_AND_ID:C,GNU>:-fdiagnostics-color=always>
+        $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fdiagnostics-color=always>
+        $<$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>:-fcolor-diagnostics>
+        $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fcolor-diagnostics>)
+    endif()
+  endif()
+endif()
 include(GNUInstallDirs)
 include(CTest)
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
@@ -480,6 +506,7 @@ endif()
 # The generator script rewrites the header only when content actually changed,
 # so steady-state builds pay script runs and no recompiles.
 add_custom_target(nytrix_version_header ALL
+  BYPRODUCTS "${NYTRIX_VERSION_HEADER}" "${STD_ID_HEADER}"
   COMMAND ${CMAKE_COMMAND} -P "${NYTRIX_VERSION_GENERATOR}"
   COMMAND ${CMAKE_COMMAND}
     "-DNYTRIX_STD_LIBDIR=${NYTRIX_ROOT}/core"
@@ -488,6 +515,14 @@ add_custom_target(nytrix_version_header ALL
   VERBATIM
 )
 set_source_files_properties("${NYTRIX_VERSION_HEADER}" PROPERTIES GENERATED TRUE)
+
+# version.c conditionally includes these generated headers with __has_include.
+# If it is first compiled before the headers exist, the compiler depfile cannot
+# record them, so later header generation alone will not rebuild the object.
+# Make the dependency explicit for both the full compiler and thin launcher;
+# otherwise they can embed different stdlib fingerprints in one build tree.
+set_source_files_properties("${NYTRIX_ROOT}/src/base/version.c" PROPERTIES
+  OBJECT_DEPENDS "${NYTRIX_VERSION_HEADER};${STD_ID_HEADER}")
 
 
 if (NYTRIX_USE_ASAN OR NYTRIX_USE_GPROF)
@@ -2112,26 +2147,31 @@ function(nytrix_add_tool tool_target tool_name)
     )
   elseif ("${tool_name}" STREQUAL "perf")
     list(APPEND _tool_sources
-      "${NYTRIX_ROOT}/src/cmd/tools/test/perf/perf.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/perf/bench.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/perf.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/bench.c"
     )
+    if (UNIX)
+      list(APPEND _tool_sources
+        "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/loops.c"
+      )
+    endif()
   elseif ("${tool_name}" STREQUAL "test")
     list(APPEND _tool_sources
-      "${NYTRIX_ROOT}/src/cmd/tools/test/runner.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/test/runner.c"
       "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/perf/compare.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/perf/compiler.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/ui.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/analyze.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/diff/main.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/generate.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/proc.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/shape.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/synth.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/usage.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/util.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/worker.c"
-      "${NYTRIX_ROOT}/src/cmd/tools/test/fuzz/cbridge.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/compare.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/bench/compiler.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/test/ui/replay.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/analyze.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/diff/main.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/generate.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/proc.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/shape.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/synth.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/usage.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/util.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/worker.c"
+      "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/engine/cbridge.c"
     )
   elseif ("${tool_name}" STREQUAL "doc")
     list(APPEND _tool_sources
@@ -2218,7 +2258,7 @@ add_dependencies(ny-test ny-fmt ny-perf ny-doc ny-make)
 
 if (NYTRIX_BUILD_LSP)
   add_executable(ny-lsp
-    "${NYTRIX_ROOT}/src/cmd/tools/lsp/main.c"
+    "${NYTRIX_ROOT}/src/cmd/tools/ide/lsp/main.c"
     $<TARGET_OBJECTS:nytrix_compiler>
     $<TARGET_OBJECTS:nytrix_runtime>
   )
@@ -2280,7 +2320,7 @@ elseif(NYTRIX_BUILD_LSP)
 endif()
 
 add_executable(ny-dap
-  "${NYTRIX_ROOT}/src/cmd/tools/dap/main.c"
+  "${NYTRIX_ROOT}/src/cmd/tools/ide/dap/main.c"
   "${NYTRIX_ROOT}/src/base/process.c"
   "${NYTRIX_ROOT}/src/base/util.c"
   "${NYTRIX_ROOT}/src/base/sha256.c"
@@ -2537,14 +2577,14 @@ else()
     # this process. glibc binds STB_GNU_UNIQUE symbols by name across versions,
     # so the other LLVM ran this one's template statics and crashed. ny-full
     # loads a copy of its LLVM with those symbols rebound as weak (versioned
-    # lookup then keeps the two apart); see src/cmd/tools/elf/main.c.
+    # lookup then keeps the two apart); see src/cmd/tools/dev/elf/main.c.
     if (UNIX AND NOT APPLE AND NYTRIX_LLVM_LIBDIR)
       file(GLOB _nytrix_llvm_shared "${NYTRIX_LLVM_LIBDIR}/libLLVM.so.*")
       list(SORT _nytrix_llvm_shared)
       if (_nytrix_llvm_shared)
         list(GET _nytrix_llvm_shared 0 _nytrix_llvm_shared_lib)
         set(_nytrix_llvm_local "${CMAKE_BINARY_DIR}/llvm-local")
-        add_executable(ny-elf "${NYTRIX_ROOT}/src/cmd/tools/elf/main.c")
+        add_executable(ny-elf "${NYTRIX_ROOT}/src/cmd/tools/dev/elf/main.c")
         add_dependencies(ny-full ny-elf)
         add_custom_command(TARGET ny-full POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E make_directory "${_nytrix_llvm_local}"
@@ -2790,6 +2830,8 @@ if (NYTRIX_BUILD_SHARED AND NOT WIN32 AND NYTRIX_USE_LLVM)
       "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include")
     target_compile_options(nytrix-map-oracle-dedup PRIVATE -Wall -Wextra -Werror)
     target_link_libraries(nytrix-map-oracle-dedup PRIVATE nytrixrt)
+    target_compile_definitions(nytrix-map-oracle-dedup PRIVATE
+      NYR_MAP_ORACLE_CAS_RACE_TEST=1)
     # libnytrixrt is linked -Bsymbolic, so it updates its own copy of the
     # runtime globals. A copy-relocated duplicate in this executable would be
     # invisible to it; reach the library's variables through the GOT instead.
@@ -2913,6 +2955,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   list(APPEND NYR_SOURCES "${NYTRIX_ROOT}/src/code/backend/core/abi.c")
   list(APPEND NYR_SOURCES "${NYTRIX_ROOT}/src/code/backend/core/common.c")
   add_library(nyr STATIC ${NYR_SOURCES})
+  add_dependencies(nyr nytrix_version_header)
   target_link_libraries(nyr PUBLIC ${CMAKE_DL_LIBS})
   if(TARGET nytrixrt)
     target_link_libraries(nytrixrt PRIVATE ${CMAKE_DL_LIBS})
@@ -3060,7 +3103,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
 
   # Differential fuzzer and reducer (reference compiler versus NYC); it
   # drives yarpgen and csmith when they are installed.
-  add_executable(ny-fuzz "${NYTRIX_ROOT}/src/cmd/tools/fuzz/main.c")
+  add_executable(ny-fuzz "${NYTRIX_ROOT}/src/cmd/tools/dev/fuzz/main.c")
   target_compile_options(ny-fuzz PRIVATE -Wall -Wextra -Werror)
   target_link_libraries(ny-fuzz PRIVATE pthread)
   install(TARGETS ny-fuzz RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -3080,6 +3123,13 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         --out "${CMAKE_BINARY_DIR}/ny-fuzz-smoke" --seeds 0:40 --jobs 3
         --gen all
     )
+    add_test(NAME ny-fuzz-atomic-supported
+      COMMAND "$<TARGET_FILE:ny-fuzz>" run --nyc "$<TARGET_FILE:nyc>"
+        --ref "${CMAKE_C_COMPILER}" ${_nyc_fuzz_ref2}
+        --routes object,direct,asm --profile atomic-supported
+        --seeds 0:40 --jobs 3 --strict
+        --out "${CMAKE_BINARY_DIR}/ny-fuzz-atomic-supported")
+    set_tests_properties(ny-fuzz-atomic-supported PROPERTIES TIMEOUT 600 LABELS "fuzz")
     add_dependencies(ny-fuzz nyc)
     set_tests_properties(ny-fuzz-smoke PROPERTIES TIMEOUT 600 LABELS "fuzz")
     # Deep lane (off by default, label "deep"): thousands of seeds at every
@@ -3104,6 +3154,39 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     find_program(NYR_READELF_EXECUTABLE NAMES readelf llvm-readelf)
     set(NYR_C_TEST_DIR "${NYTRIX_ROOT}/src/code/test/lang")
     set(NYR_C_TEST_OUTPUT_DIR "${CMAKE_BINARY_DIR}/nyr-c-tests")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # Fault-injection coverage of the machine-level correctness contract.
+      # Keep it as a runnable CTest, not an unbuilt source-only fixture.
+      add_executable(nyr-mach-invariants-test
+        "${NYTRIX_ROOT}/src/code/test/backend/lower/machine/mach_invariants.c"
+        "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+      target_include_directories(nyr-mach-invariants-test PRIVATE
+        "${NYTRIX_ROOT}/src"
+        "${NYTRIX_ROOT}/src/include"
+        "${NYTRIX_ROOT}/src/code/test/backend")
+      target_link_libraries(nyr-mach-invariants-test PRIVATE nyr m)
+      add_test(NAME nyr-mach-invariants COMMAND nyr-mach-invariants-test)
+      # Exercise the allocator's checked liveness/coloring contract, including
+      # deliberate invalid physical colors and missing source-live segments.
+      foreach(_nyr_regalloc_case IN ITEMS
+          verifier_coverage cfg_edge_carry loop_phi_carry)
+        add_executable(nyr-regalloc-${_nyr_regalloc_case}-test
+          "${NYTRIX_ROOT}/src/code/test/backend/passes/value/regalloc_${_nyr_regalloc_case}.c"
+          "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+        target_include_directories(nyr-regalloc-${_nyr_regalloc_case}-test PRIVATE
+          "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include"
+          "${NYTRIX_ROOT}/src/code/test/backend")
+        target_link_libraries(nyr-regalloc-${_nyr_regalloc_case}-test PRIVATE nyr m)
+        add_test(NAME nyr-regalloc-${_nyr_regalloc_case}
+          COMMAND nyr-regalloc-${_nyr_regalloc_case}-test)
+      endforeach()
+      add_executable(nyr-elf-invariants-test
+        "${NYTRIX_ROOT}/src/code/test/backend/lower/machine/elf_invariants.c"
+        "${NYTRIX_ROOT}/src/code/backend/mach/verify.c")
+      target_include_directories(nyr-elf-invariants-test PRIVATE
+        "${NYTRIX_ROOT}/src")
+      add_test(NAME nyr-elf-invariants COMMAND nyr-elf-invariants-test)
+    endif()
     add_test(
       NAME nyr-c-frontend
       COMMAND "${CMAKE_COMMAND}"
@@ -3119,7 +3202,27 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "-DLD64_LLD=${NYR_LD64_LLD_EXECUTABLE}"
         -P "${NYR_C_TEST_DIR}/run.cmake"
     )
-    set_tests_properties(nyr-c-frontend PROPERTIES TIMEOUT 120)
+    # Sanitizer instrumentation substantially increases the cost of this
+    # compile-and-link matrix. Keep the same assertions and fixtures, but give
+    # the instrumented run enough time to complete instead of timing out
+    # midway through the corpus.
+    if(NYTRIX_USE_ASAN)
+      set_tests_properties(nyr-c-frontend PROPERTIES TIMEOUT 600)
+    else()
+      set_tests_properties(nyr-c-frontend PROPERTIES TIMEOUT 120)
+    endif()
+    add_test(NAME nyr-c-conformance
+      COMMAND "${CMAKE_COMMAND}"
+        "-DNYC=$<TARGET_FILE:nyc>"
+        "-DCC=${CMAKE_C_COMPILER}"
+        "-DSOURCE_DIR=${NYR_C_TEST_DIR}"
+        "-DBINARY_DIR=${NYR_C_TEST_OUTPUT_DIR}/conformance"
+        -P "${NYR_C_TEST_DIR}/conformance.cmake")
+    if(NYTRIX_USE_ASAN)
+      set_tests_properties(nyr-c-conformance PROPERTIES TIMEOUT 600)
+    else()
+      set_tests_properties(nyr-c-conformance PROPERTIES TIMEOUT 120)
+    endif()
     add_test(
       NAME nyr-c-harness-fault-injection
       COMMAND "${CMAKE_COMMAND}"

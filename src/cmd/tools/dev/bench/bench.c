@@ -64,6 +64,10 @@ static void records_push(BenchPackRecords *r, const BenchPackRecord *rec) {
     r->items[r->len++] = *rec;
 }
 
+static int compare_fixture_names(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 static void records_free(BenchPackRecords *r) {
     free(r->items);
     r->items = NULL;
@@ -90,43 +94,38 @@ typedef struct {
     const char *cache_root;
     int asm_refresh;
     BenchPackRecords *records;
-    pthread_mutex_t *records_mutex;
+    pthread_mutex_t mutex;
     char **selection;
     size_t selection_count;
-    size_t *next_index;
-    int asm_jobs;
-    int *completed_count;
-    pthread_mutex_t *completed_mutex;
+    size_t next_index;
+    size_t completed_count;
 } AsmWorkerArgs;
 
 static void *asm_worker(void *arg) {
     AsmWorkerArgs *args = (AsmWorkerArgs *)arg;
     while (1) {
         size_t idx;
-        pthread_mutex_t *idx_mutex = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t));
-        pthread_mutex_init(idx_mutex, NULL);
-        pthread_mutex_lock(idx_mutex);
-        if (*args->next_index >= args->selection_count) {
-            pthread_mutex_unlock(idx_mutex);
-            pthread_mutex_destroy(idx_mutex);
-            free(idx_mutex);
+        pthread_mutex_lock(&args->mutex);
+        if (args->next_index >= args->selection_count) {
+            pthread_mutex_unlock(&args->mutex);
             break;
         }
-        idx = (*args->next_index)++;
-        pthread_mutex_unlock(idx_mutex);
-        pthread_mutex_destroy(idx_mutex);
-        free(idx_mutex);
+        idx = args->next_index++;
+        pthread_mutex_unlock(&args->mutex);
 
+        /* Each worker owns its temporary records, including reallocations. */
+        BenchPackRecords local = {0};
         assemble_fixture(args->fixtures_dir, args->selection[idx], args->out_dir,
                          args->ny_bin, args->nyc_bin, args->objdump, args->timeout_sec,
-                         NULL, args->cache_root, args->asm_refresh, args->records);
+                         NULL, args->cache_root, args->asm_refresh, &local);
 
-        pthread_mutex_lock(args->completed_mutex);
-        (*args->completed_count)++;
-        int completed = *args->completed_count;
-        pthread_mutex_unlock(args->completed_mutex);
-
-        nyt_msg("ASM", NYT_CYAN, "%d/%zu %s", completed, args->selection_count, args->selection[idx]);
+        pthread_mutex_lock(&args->mutex);
+        for (size_t i = 0; i < local.len; ++i)
+            records_push(args->records, &local.items[i]);
+        size_t completed = ++args->completed_count;
+        nyt_msg("ASM", NYT_CYAN, "%zu/%zu %s", completed, args->selection_count, args->selection[idx]);
+        pthread_mutex_unlock(&args->mutex);
+        records_free(&local);
     }
     return NULL;
 }
@@ -151,7 +150,7 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
         return;
     }
 
-    pthread_t *threads = malloc(actual_jobs * sizeof(pthread_t));
+    pthread_t *threads = malloc((size_t)actual_jobs * sizeof(*threads));
     AsmWorkerArgs args = {
         .fixtures_dir = fixtures_dir,
         .out_dir = out_dir,
@@ -162,34 +161,27 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
         .cache_root = cache_root,
         .asm_refresh = asm_refresh,
         .records = records,
-        .records_mutex = malloc(sizeof(pthread_mutex_t)),
         .selection = selection,
         .selection_count = selection_count,
-        .next_index = malloc(sizeof(size_t)),
-        .asm_jobs = actual_jobs,
-        .completed_count = malloc(sizeof(int)),
-        .completed_mutex = malloc(sizeof(pthread_mutex_t)),
     };
-    *args.next_index = 0;
-    *args.completed_count = 0;
-    pthread_mutex_init(args.records_mutex, NULL);
-    pthread_mutex_init(args.completed_mutex, NULL);
-
-    for (int i = 0; i < actual_jobs; i++) {
-        pthread_create(&threads[i], NULL, asm_worker, &args);
+    if (!threads || pthread_mutex_init(&args.mutex, NULL) != 0) {
+        free(threads);
+        run_assembly_parallel(fixtures_dir, selection, selection_count, out_dir,
+                              ny_bin, nyc_bin, objdump, timeout_sec, cache_root,
+                              asm_refresh, 1, records);
+        return;
     }
-
-    for (int i = 0; i < actual_jobs; i++) {
+    int started = 0;
+    for (; started < actual_jobs - 1; ++started) {
+        if (pthread_create(&threads[started], NULL, asm_worker, &args) != 0)
+            break;
+    }
+    /* The calling thread drains the queue even if all thread starts fail. */
+    asm_worker(&args);
+    for (int i = 0; i < started; ++i)
         pthread_join(threads[i], NULL);
-    }
-
+    pthread_mutex_destroy(&args.mutex);
     free(threads);
-    pthread_mutex_destroy(args.records_mutex);
-    free(args.records_mutex);
-    pthread_mutex_destroy(args.completed_mutex);
-    free(args.completed_mutex);
-    free(args.next_index);
-    free(args.completed_count);
 }
 
 static char *read_small_file(const char *path) {
@@ -538,10 +530,14 @@ static int assemble_fixture(const char *fixtures_dir,
             BenchPackRecord rec = {0};
             snprintf(rec.route, sizeof(rec.route), "%s", specs[i].route);
             snprintf(rec.fixture, sizeof(rec.fixture), "%s", name);
-            char *argv_str = rec.argv;
+            size_t argv_used = 0;
             for (int j = 0; compile_argv[j]; j++) {
-                argv_str += snprintf(argv_str, sizeof(rec.argv) - (argv_str - rec.argv),
-                                     "%s ", compile_argv[j]);
+                size_t remaining = sizeof(rec.argv) - argv_used;
+                int written = snprintf(rec.argv + argv_used, remaining,
+                                       "%s ", compile_argv[j]);
+                if (written < 0 || (size_t)written >= remaining)
+                    break;
+                argv_used += (size_t)written;
             }
             rec.exit_code = rc;
             rec.seconds = round(elapsed / 1000.0 * 1000) / 1000.0;
@@ -843,7 +839,7 @@ int ny_perf_bench_main(int argc, char **argv) {
     }
 
     qsort(asm_selection, asm_selection_count, sizeof(char *),
-          (int (*)(const void *, const void *))strcmp);
+          compare_fixture_names);
 
     char *objdump = getenv("OBJDUMP");
     if (!objdump) objdump = "objdump";

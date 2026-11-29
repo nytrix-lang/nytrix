@@ -1,6 +1,7 @@
 /*
- * ny-tools entry point: internal dev tools (repo introspection, platform
- * probes, artifact management) not part of the public-facing CLI.
+ * Common entry point for standalone ny-* tool executables. CMake selects the
+ * command for each binary; basename dispatch serves the shared ny-tools
+ * executable.
  */
 #ifndef _WIN32
 #ifndef _POSIX_C_SOURCE
@@ -30,13 +31,13 @@ int verbose_enabled = 0;
 #include "cmd/tools/fmt/fmt.h"
 #endif
 #ifdef NY_TOOL_HAS_PERF
-#include "cmd/tools/test/perf/perf.h"
+#include "cmd/tools/dev/bench/perf.h"
 #endif
 #ifdef NY_TOOL_HAS_TEST
-#include "cmd/tools/test/runner.h"
+#include "cmd/tools/dev/test/runner.h"
 #endif
 #ifdef NY_TOOL_HAS_FUZZ
-#include "cmd/tools/test/fuzz/core.h"
+#include "cmd/tools/dev/fuzz/engine/core.h"
 #endif
 #ifdef NY_TOOL_HAS_WEB
 #include "cmd/tools/web/web.h"
