@@ -28,13 +28,13 @@ section is not stored here: `./make bench` writes it to
 
 ## Benchmark dashboard
 
-Generated from 24 full `./make bench` reports; the latest is `build/bench-reports/bench-20261127-233955-2440689.json` (11-27 23:39). Ratios are runtime relative to Host C on the same host: below `1×` is faster than C. Only checksum-correct, valid comparisons count. Wall times on this host are noisy (C references moved up to 2× between runs), so read trends, not single points.
+Generated from 24 full `./make bench` reports; the latest is `build/bench-reports/bench-20261129-171356-468877.json` (11-29 17:13). Ratios are runtime relative to Host C on the same host: below `1×` is faster than C. Only checksum-correct, valid comparisons count. Wall times on this host are noisy (C references moved up to 2× between runs), so read trends, not single points.
 
 | Backend | Geomean vs C | Benchmarks ≤2× | Above | Compared |
 |---|---|---|---|---|
-| NYR | 1.02× | 107 | 2 | 109 |
-| LLVM | 0.88× | 106 | 3 | 109 |
-| NYC | 1.18× | 108 | 1 | 109 |
+| NYR | 0.89× | 108 | 1 | 109 |
+| LLVM | 0.84× | 106 | 3 | 109 |
+| NYC | 1.16× | 106 | 3 | 109 |
 
 <svg width="880" height="300" viewBox="0 0 880 300" role="img" aria-label="Geometric-mean runtime relative to C across benchmark runs">
 <text x="440" y="22" text-anchor="middle" font-size="16" fill="currentColor">Geomean runtime vs C, per full run (lower is better)</text>
@@ -44,116 +44,116 @@ Generated from 24 full `./make bench` reports; the latest is `build/bench-report
 <line x1="64" y1="105.3" x2="856" y2="105.3" stroke="var(--border)" stroke-width="1"/><text x="56" y="109.3" text-anchor="end" font-size="11" fill="var(--muted)">1.6×</text>
 <line x1="64" y1="72.7" x2="856" y2="72.7" stroke="var(--border)" stroke-width="1"/><text x="56" y="76.7" text-anchor="end" font-size="11" fill="var(--muted)">1.8×</text>
 <line x1="64" y1="40.0" x2="856" y2="40.0" stroke="var(--border)" stroke-width="1"/><text x="56" y="44.0" text-anchor="end" font-size="11" fill="var(--muted)">2.0×</text>
-<polyline fill="none" stroke="var(--c1)" stroke-width="2.2" stroke-linejoin="round" points="64.0,165.5 98.4,167.2 132.9,167.0 167.3,179.3 201.7,188.4 236.2,189.0 270.6,191.8 305.0,195.3 339.5,194.7 373.9,199.4 408.3,198.2 442.8,201.7 477.2,200.1 511.7,200.0 546.1,197.1 580.5,197.9 615.0,206.2 649.4,207.5 683.8,205.9 718.3,207.6 752.7,201.5 787.1,203.8 821.6,198.7 856.0,200.7"/>
-<circle cx="64.0" cy="165.5" r="3" fill="var(--c1)"/>
-<circle cx="98.4" cy="167.2" r="3" fill="var(--c1)"/>
-<circle cx="132.9" cy="167.0" r="3" fill="var(--c1)"/>
-<circle cx="167.3" cy="179.3" r="3" fill="var(--c1)"/>
-<circle cx="201.7" cy="188.4" r="3" fill="var(--c1)"/>
-<circle cx="236.2" cy="189.0" r="3" fill="var(--c1)"/>
-<circle cx="270.6" cy="191.8" r="3" fill="var(--c1)"/>
-<circle cx="305.0" cy="195.3" r="3" fill="var(--c1)"/>
-<circle cx="339.5" cy="194.7" r="3" fill="var(--c1)"/>
-<circle cx="373.9" cy="199.4" r="3" fill="var(--c1)"/>
-<circle cx="408.3" cy="198.2" r="3" fill="var(--c1)"/>
-<circle cx="442.8" cy="201.7" r="3" fill="var(--c1)"/>
-<circle cx="477.2" cy="200.1" r="3" fill="var(--c1)"/>
-<circle cx="511.7" cy="200.0" r="3" fill="var(--c1)"/>
-<circle cx="546.1" cy="197.1" r="3" fill="var(--c1)"/>
-<circle cx="580.5" cy="197.9" r="3" fill="var(--c1)"/>
-<circle cx="615.0" cy="206.2" r="3" fill="var(--c1)"/>
-<circle cx="649.4" cy="207.5" r="3" fill="var(--c1)"/>
-<circle cx="683.8" cy="205.9" r="3" fill="var(--c1)"/>
-<circle cx="718.3" cy="207.6" r="3" fill="var(--c1)"/>
-<circle cx="752.7" cy="201.5" r="3" fill="var(--c1)"/>
-<circle cx="787.1" cy="203.8" r="3" fill="var(--c1)"/>
-<circle cx="821.6" cy="198.7" r="3" fill="var(--c1)"/>
-<circle cx="856.0" cy="200.7" r="3" fill="var(--c1)"/>
+<polyline fill="none" stroke="var(--c1)" stroke-width="2.2" stroke-linejoin="round" points="64.0,200.7 98.4,210.6 132.9,208.2 167.3,207.5 201.7,210.6 236.2,208.9 270.6,202.5 305.0,203.6 339.5,219.9 373.9,217.4 408.3,221.3 442.8,219.2 477.2,215.4 511.7,221.7 546.1,219.4 580.5,206.4 615.0,214.7 649.4,217.6 683.8,220.0 718.3,218.6 752.7,221.4 787.1,219.2 821.6,222.8 856.0,221.6"/>
+<circle cx="64.0" cy="200.7" r="3" fill="var(--c1)"/>
+<circle cx="98.4" cy="210.6" r="3" fill="var(--c1)"/>
+<circle cx="132.9" cy="208.2" r="3" fill="var(--c1)"/>
+<circle cx="167.3" cy="207.5" r="3" fill="var(--c1)"/>
+<circle cx="201.7" cy="210.6" r="3" fill="var(--c1)"/>
+<circle cx="236.2" cy="208.9" r="3" fill="var(--c1)"/>
+<circle cx="270.6" cy="202.5" r="3" fill="var(--c1)"/>
+<circle cx="305.0" cy="203.6" r="3" fill="var(--c1)"/>
+<circle cx="339.5" cy="219.9" r="3" fill="var(--c1)"/>
+<circle cx="373.9" cy="217.4" r="3" fill="var(--c1)"/>
+<circle cx="408.3" cy="221.3" r="3" fill="var(--c1)"/>
+<circle cx="442.8" cy="219.2" r="3" fill="var(--c1)"/>
+<circle cx="477.2" cy="215.4" r="3" fill="var(--c1)"/>
+<circle cx="511.7" cy="221.7" r="3" fill="var(--c1)"/>
+<circle cx="546.1" cy="219.4" r="3" fill="var(--c1)"/>
+<circle cx="580.5" cy="206.4" r="3" fill="var(--c1)"/>
+<circle cx="615.0" cy="214.7" r="3" fill="var(--c1)"/>
+<circle cx="649.4" cy="217.6" r="3" fill="var(--c1)"/>
+<circle cx="683.8" cy="220.0" r="3" fill="var(--c1)"/>
+<circle cx="718.3" cy="218.6" r="3" fill="var(--c1)"/>
+<circle cx="752.7" cy="221.4" r="3" fill="var(--c1)"/>
+<circle cx="787.1" cy="219.2" r="3" fill="var(--c1)"/>
+<circle cx="821.6" cy="222.8" r="3" fill="var(--c1)"/>
+<circle cx="856.0" cy="221.6" r="3" fill="var(--c1)"/>
 <rect x="80" y="278" width="12" height="12" rx="2" fill="var(--c1)"/><text x="98" y="288" font-size="12" fill="currentColor">NYR</text>
-<polyline fill="none" stroke="var(--c2)" stroke-width="2.2" stroke-linejoin="round" points="64.0,214.7 98.4,210.7 132.9,209.3 167.3,210.9 201.7,207.0 236.2,214.3 270.6,214.1 305.0,216.5 339.5,215.6 373.9,216.7 408.3,218.8 442.8,216.3 477.2,219.5 511.7,220.8 546.1,224.7 580.5,223.1 615.0,224.9 649.4,228.9 683.8,226.0 718.3,226.1 752.7,225.4 787.1,225.2 821.6,221.9 856.0,223.2"/>
-<circle cx="64.0" cy="214.7" r="3" fill="var(--c2)"/>
-<circle cx="98.4" cy="210.7" r="3" fill="var(--c2)"/>
-<circle cx="132.9" cy="209.3" r="3" fill="var(--c2)"/>
-<circle cx="167.3" cy="210.9" r="3" fill="var(--c2)"/>
-<circle cx="201.7" cy="207.0" r="3" fill="var(--c2)"/>
-<circle cx="236.2" cy="214.3" r="3" fill="var(--c2)"/>
-<circle cx="270.6" cy="214.1" r="3" fill="var(--c2)"/>
-<circle cx="305.0" cy="216.5" r="3" fill="var(--c2)"/>
-<circle cx="339.5" cy="215.6" r="3" fill="var(--c2)"/>
-<circle cx="373.9" cy="216.7" r="3" fill="var(--c2)"/>
-<circle cx="408.3" cy="218.8" r="3" fill="var(--c2)"/>
-<circle cx="442.8" cy="216.3" r="3" fill="var(--c2)"/>
-<circle cx="477.2" cy="219.5" r="3" fill="var(--c2)"/>
-<circle cx="511.7" cy="220.8" r="3" fill="var(--c2)"/>
-<circle cx="546.1" cy="224.7" r="3" fill="var(--c2)"/>
-<circle cx="580.5" cy="223.1" r="3" fill="var(--c2)"/>
-<circle cx="615.0" cy="224.9" r="3" fill="var(--c2)"/>
-<circle cx="649.4" cy="228.9" r="3" fill="var(--c2)"/>
-<circle cx="683.8" cy="226.0" r="3" fill="var(--c2)"/>
-<circle cx="718.3" cy="226.1" r="3" fill="var(--c2)"/>
-<circle cx="752.7" cy="225.4" r="3" fill="var(--c2)"/>
-<circle cx="787.1" cy="225.2" r="3" fill="var(--c2)"/>
-<circle cx="821.6" cy="221.9" r="3" fill="var(--c2)"/>
-<circle cx="856.0" cy="223.2" r="3" fill="var(--c2)"/>
+<polyline fill="none" stroke="var(--c2)" stroke-width="2.2" stroke-linejoin="round" points="64.0,223.2 98.4,222.9 132.9,232.6 167.3,229.6 201.7,232.2 236.2,227.2 270.6,224.2 305.0,226.2 339.5,238.9 373.9,231.8 408.3,239.9 442.8,235.8 477.2,230.9 511.7,235.1 546.1,237.5 580.5,231.2 615.0,231.9 649.4,231.3 683.8,233.3 718.3,235.1 752.7,235.3 787.1,234.6 821.6,235.7 856.0,230.1"/>
+<circle cx="64.0" cy="223.2" r="3" fill="var(--c2)"/>
+<circle cx="98.4" cy="222.9" r="3" fill="var(--c2)"/>
+<circle cx="132.9" cy="232.6" r="3" fill="var(--c2)"/>
+<circle cx="167.3" cy="229.6" r="3" fill="var(--c2)"/>
+<circle cx="201.7" cy="232.2" r="3" fill="var(--c2)"/>
+<circle cx="236.2" cy="227.2" r="3" fill="var(--c2)"/>
+<circle cx="270.6" cy="224.2" r="3" fill="var(--c2)"/>
+<circle cx="305.0" cy="226.2" r="3" fill="var(--c2)"/>
+<circle cx="339.5" cy="238.9" r="3" fill="var(--c2)"/>
+<circle cx="373.9" cy="231.8" r="3" fill="var(--c2)"/>
+<circle cx="408.3" cy="239.9" r="3" fill="var(--c2)"/>
+<circle cx="442.8" cy="235.8" r="3" fill="var(--c2)"/>
+<circle cx="477.2" cy="230.9" r="3" fill="var(--c2)"/>
+<circle cx="511.7" cy="235.1" r="3" fill="var(--c2)"/>
+<circle cx="546.1" cy="237.5" r="3" fill="var(--c2)"/>
+<circle cx="580.5" cy="231.2" r="3" fill="var(--c2)"/>
+<circle cx="615.0" cy="231.9" r="3" fill="var(--c2)"/>
+<circle cx="649.4" cy="231.3" r="3" fill="var(--c2)"/>
+<circle cx="683.8" cy="233.3" r="3" fill="var(--c2)"/>
+<circle cx="718.3" cy="235.1" r="3" fill="var(--c2)"/>
+<circle cx="752.7" cy="235.3" r="3" fill="var(--c2)"/>
+<circle cx="787.1" cy="234.6" r="3" fill="var(--c2)"/>
+<circle cx="821.6" cy="235.7" r="3" fill="var(--c2)"/>
+<circle cx="856.0" cy="230.1" r="3" fill="var(--c2)"/>
 <rect x="190" y="278" width="12" height="12" rx="2" fill="var(--c2)"/><text x="208" y="288" font-size="12" fill="currentColor">LLVM</text>
-<polyline fill="none" stroke="var(--c3)" stroke-width="2.2" stroke-linejoin="round" points="64.0,160.9 98.4,158.8 132.9,154.6 167.3,157.9 201.7,158.0 236.2,161.7 270.6,163.0 305.0,170.4 339.5,164.8 373.9,170.0 408.3,164.1 442.8,167.5 477.2,172.0 511.7,170.9 546.1,167.5 580.5,168.5 615.0,174.6 649.4,178.2 683.8,172.0 718.3,177.9 752.7,174.4 787.1,173.9 821.6,170.3 856.0,173.3"/>
-<circle cx="64.0" cy="160.9" r="3" fill="var(--c3)"/>
-<circle cx="98.4" cy="158.8" r="3" fill="var(--c3)"/>
-<circle cx="132.9" cy="154.6" r="3" fill="var(--c3)"/>
-<circle cx="167.3" cy="157.9" r="3" fill="var(--c3)"/>
-<circle cx="201.7" cy="158.0" r="3" fill="var(--c3)"/>
-<circle cx="236.2" cy="161.7" r="3" fill="var(--c3)"/>
-<circle cx="270.6" cy="163.0" r="3" fill="var(--c3)"/>
-<circle cx="305.0" cy="170.4" r="3" fill="var(--c3)"/>
-<circle cx="339.5" cy="164.8" r="3" fill="var(--c3)"/>
-<circle cx="373.9" cy="170.0" r="3" fill="var(--c3)"/>
-<circle cx="408.3" cy="164.1" r="3" fill="var(--c3)"/>
-<circle cx="442.8" cy="167.5" r="3" fill="var(--c3)"/>
-<circle cx="477.2" cy="172.0" r="3" fill="var(--c3)"/>
-<circle cx="511.7" cy="170.9" r="3" fill="var(--c3)"/>
-<circle cx="546.1" cy="167.5" r="3" fill="var(--c3)"/>
-<circle cx="580.5" cy="168.5" r="3" fill="var(--c3)"/>
-<circle cx="615.0" cy="174.6" r="3" fill="var(--c3)"/>
-<circle cx="649.4" cy="178.2" r="3" fill="var(--c3)"/>
-<circle cx="683.8" cy="172.0" r="3" fill="var(--c3)"/>
-<circle cx="718.3" cy="177.9" r="3" fill="var(--c3)"/>
-<circle cx="752.7" cy="174.4" r="3" fill="var(--c3)"/>
-<circle cx="787.1" cy="173.9" r="3" fill="var(--c3)"/>
-<circle cx="821.6" cy="170.3" r="3" fill="var(--c3)"/>
-<circle cx="856.0" cy="173.3" r="3" fill="var(--c3)"/>
+<polyline fill="none" stroke="var(--c3)" stroke-width="2.2" stroke-linejoin="round" points="64.0,173.3 98.4,171.4 132.9,169.0 167.3,168.5 201.7,171.9 236.2,166.1 270.6,166.5 305.0,171.5 339.5,172.3 373.9,179.9 408.3,182.3 442.8,175.5 477.2,177.1 511.7,178.2 546.1,179.1 580.5,173.0 615.0,173.3 649.4,179.0 683.8,177.5 718.3,174.7 752.7,177.3 787.1,176.7 821.6,177.3 856.0,177.1"/>
+<circle cx="64.0" cy="173.3" r="3" fill="var(--c3)"/>
+<circle cx="98.4" cy="171.4" r="3" fill="var(--c3)"/>
+<circle cx="132.9" cy="169.0" r="3" fill="var(--c3)"/>
+<circle cx="167.3" cy="168.5" r="3" fill="var(--c3)"/>
+<circle cx="201.7" cy="171.9" r="3" fill="var(--c3)"/>
+<circle cx="236.2" cy="166.1" r="3" fill="var(--c3)"/>
+<circle cx="270.6" cy="166.5" r="3" fill="var(--c3)"/>
+<circle cx="305.0" cy="171.5" r="3" fill="var(--c3)"/>
+<circle cx="339.5" cy="172.3" r="3" fill="var(--c3)"/>
+<circle cx="373.9" cy="179.9" r="3" fill="var(--c3)"/>
+<circle cx="408.3" cy="182.3" r="3" fill="var(--c3)"/>
+<circle cx="442.8" cy="175.5" r="3" fill="var(--c3)"/>
+<circle cx="477.2" cy="177.1" r="3" fill="var(--c3)"/>
+<circle cx="511.7" cy="178.2" r="3" fill="var(--c3)"/>
+<circle cx="546.1" cy="179.1" r="3" fill="var(--c3)"/>
+<circle cx="580.5" cy="173.0" r="3" fill="var(--c3)"/>
+<circle cx="615.0" cy="173.3" r="3" fill="var(--c3)"/>
+<circle cx="649.4" cy="179.0" r="3" fill="var(--c3)"/>
+<circle cx="683.8" cy="177.5" r="3" fill="var(--c3)"/>
+<circle cx="718.3" cy="174.7" r="3" fill="var(--c3)"/>
+<circle cx="752.7" cy="177.3" r="3" fill="var(--c3)"/>
+<circle cx="787.1" cy="176.7" r="3" fill="var(--c3)"/>
+<circle cx="821.6" cy="177.3" r="3" fill="var(--c3)"/>
+<circle cx="856.0" cy="177.1" r="3" fill="var(--c3)"/>
 <rect x="300" y="278" width="12" height="12" rx="2" fill="var(--c3)"/><text x="318" y="288" font-size="12" fill="currentColor">NYC</text>
-<text x="64.0" y="252" text-anchor="start" font-size="10" fill="var(--muted)">11-24 05:02</text>
-<text x="167.3" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-24 08:42</text>
-<text x="270.6" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-24 21:04</text>
-<text x="373.9" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-25 01:55</text>
-<text x="477.2" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-25 18:43</text>
-<text x="580.5" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-26 18:19</text>
-<text x="683.8" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-26 19:45</text>
-<text x="787.1" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-27 22:04</text>
-<text x="856.0" y="252" text-anchor="end" font-size="10" fill="var(--muted)">11-27 23:39</text>
+<text x="64.0" y="252" text-anchor="start" font-size="10" fill="var(--muted)">11-27 23:39</text>
+<text x="167.3" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-28 01:03</text>
+<text x="270.6" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-28 11:06</text>
+<text x="373.9" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-28 22:27</text>
+<text x="477.2" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-29 13:20</text>
+<text x="580.5" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-29 15:47</text>
+<text x="683.8" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-29 16:17</text>
+<text x="787.1" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">11-29 16:27</text>
+<text x="856.0" y="252" text-anchor="end" font-size="10" fill="var(--muted)">11-29 17:13</text>
 </svg>
 
 <svg width="880" height="300" viewBox="0 0 880 300" role="img" aria-label="Benchmarks per runtime-ratio band and backend">
 <text x="440" y="22" text-anchor="middle" font-size="16" fill="currentColor">Benchmarks per runtime band vs C, latest run</text>
-<rect x="92.2" y="114.9" width="31.0" height="121.1" rx="3" fill="var(--c1)"/><text x="107.7" y="110.9" text-anchor="middle" font-size="10" fill="currentColor">42</text>
-<rect x="126.2" y="63.1" width="31.0" height="172.9" rx="3" fill="var(--c2)"/><text x="141.7" y="59.1" text-anchor="middle" font-size="10" fill="currentColor">60</text>
-<rect x="160.2" y="161.1" width="31.0" height="74.9" rx="3" fill="var(--c3)"/><text x="175.7" y="157.1" text-anchor="middle" font-size="10" fill="currentColor">26</text>
+<rect x="92.2" y="98.2" width="31.0" height="137.8" rx="3" fill="var(--c1)"/><text x="107.7" y="94.2" text-anchor="middle" font-size="10" fill="currentColor">45</text>
+<rect x="126.2" y="70.6" width="31.0" height="165.4" rx="3" fill="var(--c2)"/><text x="141.7" y="66.6" text-anchor="middle" font-size="10" fill="currentColor">54</text>
+<rect x="160.2" y="147.2" width="31.0" height="88.8" rx="3" fill="var(--c3)"/><text x="175.7" y="143.2" text-anchor="middle" font-size="10" fill="currentColor">29</text>
 <text x="143.2" y="252" text-anchor="middle" font-size="11" fill="var(--muted)">≤1×</text>
-<rect x="250.6" y="89.0" width="31.0" height="147.0" rx="3" fill="var(--c1)"/><text x="266.1" y="85.0" text-anchor="middle" font-size="10" fill="currentColor">51</text>
-<rect x="284.6" y="117.8" width="31.0" height="118.2" rx="3" fill="var(--c2)"/><text x="300.1" y="113.8" text-anchor="middle" font-size="10" fill="currentColor">41</text>
-<rect x="318.6" y="40.0" width="31.0" height="196.0" rx="3" fill="var(--c3)"/><text x="334.1" y="36.0" text-anchor="middle" font-size="10" fill="currentColor">68</text>
+<rect x="250.6" y="82.9" width="31.0" height="153.1" rx="3" fill="var(--c1)"/><text x="266.1" y="78.9" text-anchor="middle" font-size="10" fill="currentColor">50</text>
+<rect x="284.6" y="98.2" width="31.0" height="137.8" rx="3" fill="var(--c2)"/><text x="300.1" y="94.2" text-anchor="middle" font-size="10" fill="currentColor">45</text>
+<rect x="318.6" y="40.0" width="31.0" height="196.0" rx="3" fill="var(--c3)"/><text x="334.1" y="36.0" text-anchor="middle" font-size="10" fill="currentColor">64</text>
 <text x="301.6" y="252" text-anchor="middle" font-size="11" fill="var(--muted)">1–1.5×</text>
-<rect x="409.0" y="195.6" width="31.0" height="40.4" rx="3" fill="var(--c1)"/><text x="424.5" y="191.6" text-anchor="middle" font-size="10" fill="currentColor">14</text>
-<rect x="443.0" y="221.6" width="31.0" height="14.4" rx="3" fill="var(--c2)"/><text x="458.5" y="217.6" text-anchor="middle" font-size="10" fill="currentColor">5</text>
-<rect x="477.0" y="195.6" width="31.0" height="40.4" rx="3" fill="var(--c3)"/><text x="492.5" y="191.6" text-anchor="middle" font-size="10" fill="currentColor">14</text>
+<rect x="409.0" y="196.2" width="31.0" height="39.8" rx="3" fill="var(--c1)"/><text x="424.5" y="192.2" text-anchor="middle" font-size="10" fill="currentColor">13</text>
+<rect x="443.0" y="214.6" width="31.0" height="21.4" rx="3" fill="var(--c2)"/><text x="458.5" y="210.6" text-anchor="middle" font-size="10" fill="currentColor">7</text>
+<rect x="477.0" y="196.2" width="31.0" height="39.8" rx="3" fill="var(--c3)"/><text x="492.5" y="192.2" text-anchor="middle" font-size="10" fill="currentColor">13</text>
 <text x="460.0" y="252" text-anchor="middle" font-size="11" fill="var(--muted)">1.5–2×</text>
-<rect x="567.4" y="230.2" width="31.0" height="5.8" rx="3" fill="var(--c1)"/><text x="582.9" y="226.2" text-anchor="middle" font-size="10" fill="currentColor">2</text>
-<rect x="601.4" y="227.4" width="31.0" height="8.6" rx="3" fill="var(--c2)"/><text x="616.9" y="223.4" text-anchor="middle" font-size="10" fill="currentColor">3</text>
-<rect x="635.4" y="233.1" width="31.0" height="2.9" rx="3" fill="var(--c3)"/><text x="650.9" y="229.1" text-anchor="middle" font-size="10" fill="currentColor">1</text>
+<rect x="567.4" y="232.9" width="31.0" height="3.1" rx="3" fill="var(--c1)"/><text x="582.9" y="228.9" text-anchor="middle" font-size="10" fill="currentColor">1</text>
+<rect x="601.4" y="226.8" width="31.0" height="9.2" rx="3" fill="var(--c2)"/><text x="616.9" y="222.8" text-anchor="middle" font-size="10" fill="currentColor">3</text>
+<rect x="635.4" y="232.9" width="31.0" height="3.1" rx="3" fill="var(--c3)"/><text x="650.9" y="228.9" text-anchor="middle" font-size="10" fill="currentColor">1</text>
 <text x="618.4" y="252" text-anchor="middle" font-size="11" fill="var(--muted)">2–4×</text>
 <rect x="725.8" y="236.0" width="31.0" height="0.0" rx="3" fill="var(--c1)"/><text x="741.3" y="232.0" text-anchor="middle" font-size="10" fill="currentColor">0</text>
 <rect x="759.8" y="236.0" width="31.0" height="0.0" rx="3" fill="var(--c2)"/><text x="775.3" y="232.0" text-anchor="middle" font-size="10" fill="currentColor">0</text>
-<rect x="793.8" y="236.0" width="31.0" height="0.0" rx="3" fill="var(--c3)"/><text x="809.3" y="232.0" text-anchor="middle" font-size="10" fill="currentColor">0</text>
+<rect x="793.8" y="229.9" width="31.0" height="6.1" rx="3" fill="var(--c3)"/><text x="809.3" y="225.9" text-anchor="middle" font-size="10" fill="currentColor">2</text>
 <text x="776.8" y="252" text-anchor="middle" font-size="11" fill="var(--muted)">&gt;4×</text>
 <rect x="80" y="278" width="12" height="12" rx="2" fill="var(--c1)"/><text x="98" y="288" font-size="12" fill="currentColor">NYR (109)</text>
 <rect x="230" y="278" width="12" height="12" rx="2" fill="var(--c2)"/><text x="248" y="288" font-size="12" fill="currentColor">LLVM (109)</text>
@@ -169,118 +169,126 @@ Generated from 24 full `./make bench` reports; the latest is `build/bench-report
 <line x1="625.7" y1="34" x2="625.7" y2="1572" stroke="var(--border)" stroke-width="1"/><text x="625.7" y="1588" text-anchor="middle" font-size="10" fill="var(--muted)">4×</text>
 <line x1="720.9" y1="34" x2="720.9" y2="1572" stroke="var(--border)" stroke-width="1"/><text x="720.9" y="1588" text-anchor="middle" font-size="10" fill="var(--muted)">8×</text>
 <line x1="816.0" y1="34" x2="816.0" y2="1572" stroke="var(--border)" stroke-width="1"/><text x="816.0" y="1588" text-anchor="middle" font-size="10" fill="var(--muted)">16×</text>
-<text x="144" y="49" text-anchor="end" font-size="10" fill="currentColor">dce</text><rect x="150.0" y="40" width="285.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="49" font-size="9" fill="var(--muted)"><0.01</text>
-<text x="144" y="63" text-anchor="end" font-size="10" fill="currentColor">pbkdf2</text><rect x="157.2" y="54" width="278.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="63" font-size="9" fill="var(--muted)">0.13</text>
-<text x="144" y="77" text-anchor="end" font-size="10" fill="currentColor">imagick</text><rect x="224.4" y="68" width="211.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="77" font-size="9" fill="var(--muted)">0.21</text>
-<text x="144" y="91" text-anchor="end" font-size="10" fill="currentColor">pbkdf2 #2</text><rect x="332.1" y="82" width="103.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="91" font-size="9" fill="var(--muted)">0.47</text>
-<text x="144" y="105" text-anchor="end" font-size="10" fill="currentColor">radix-tree</text><rect x="350.8" y="96" width="84.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="105" font-size="9" fill="var(--muted)">0.54</text>
-<text x="144" y="119" text-anchor="end" font-size="10" fill="currentColor">repeat</text><rect x="352.4" y="110" width="83.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="119" font-size="9" fill="var(--muted)">0.55</text>
-<text x="144" y="133" text-anchor="end" font-size="10" fill="currentColor">list</text><rect x="355.6" y="124" width="79.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="133" font-size="9" fill="var(--muted)">0.56</text>
-<text x="144" y="147" text-anchor="end" font-size="10" fill="currentColor">fft</text><rect x="362.1" y="138" width="73.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="147" font-size="9" fill="var(--muted)">0.59</text>
-<text x="144" y="161" text-anchor="end" font-size="10" fill="currentColor">mandelbrot</text><rect x="363.3" y="152" width="72.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="161" font-size="9" fill="var(--muted)">0.59</text>
-<text x="144" y="175" text-anchor="end" font-size="10" fill="currentColor">list-any-append</text><rect x="376.7" y="166" width="58.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="175" font-size="9" fill="var(--muted)">0.65</text>
-<text x="144" y="189" text-anchor="end" font-size="10" fill="currentColor">time-profile</text><rect x="387.3" y="180" width="48.2" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="189" font-size="9" fill="var(--muted)">0.70</text>
-<text x="144" y="203" text-anchor="end" font-size="10" fill="currentColor">vector</text><rect x="393.3" y="194" width="42.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="203" font-size="9" fill="var(--muted)">0.74</text>
-<text x="144" y="217" text-anchor="end" font-size="10" fill="currentColor">matmul-int</text><rect x="394.9" y="208" width="40.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="217" font-size="9" fill="var(--muted)">0.74</text>
-<text x="144" y="231" text-anchor="end" font-size="10" fill="currentColor">binary</text><rect x="399.4" y="222" width="36.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="231" font-size="9" fill="var(--muted)">0.77</text>
-<text x="144" y="245" text-anchor="end" font-size="10" fill="currentColor">append-scaling</text><rect x="403.1" y="236" width="32.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="245" font-size="9" fill="var(--muted)">0.79</text>
-<text x="144" y="259" text-anchor="end" font-size="10" fill="currentColor">nussinov</text><rect x="404.1" y="250" width="31.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="259" font-size="9" fill="var(--muted)">0.80</text>
-<text x="144" y="273" text-anchor="end" font-size="10" fill="currentColor">transpose</text><rect x="411.9" y="264" width="23.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="273" font-size="9" fill="var(--muted)">0.84</text>
-<text x="144" y="287" text-anchor="end" font-size="10" fill="currentColor">heapsort-int</text><rect x="414.3" y="278" width="21.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="287" font-size="9" fill="var(--muted)">0.86</text>
-<text x="144" y="301" text-anchor="end" font-size="10" fill="currentColor">richards</text><rect x="414.8" y="292" width="20.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="301" font-size="9" fill="var(--muted)">0.86</text>
-<text x="144" y="315" text-anchor="end" font-size="10" fill="currentColor">list-dynamic</text><rect x="415.1" y="306" width="20.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="315" font-size="9" fill="var(--muted)">0.86</text>
-<text x="144" y="329" text-anchor="end" font-size="10" fill="currentColor">dict</text><rect x="419.3" y="320" width="16.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="329" font-size="9" fill="var(--muted)">0.89</text>
-<text x="144" y="343" text-anchor="end" font-size="10" fill="currentColor">stringsearch</text><rect x="419.4" y="334" width="16.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="343" font-size="9" fill="var(--muted)">0.89</text>
-<text x="144" y="357" text-anchor="end" font-size="10" fill="currentColor">fibonacci</text><rect x="419.4" y="348" width="16.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="357" font-size="9" fill="var(--muted)">0.89</text>
-<text x="144" y="371" text-anchor="end" font-size="10" fill="currentColor">escape-loop</text><rect x="420.6" y="362" width="14.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="371" font-size="9" fill="var(--muted)">0.90</text>
-<text x="144" y="385" text-anchor="end" font-size="10" fill="currentColor">expression-tree</text><rect x="421.0" y="376" width="14.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="385" font-size="9" fill="var(--muted)">0.90</text>
-<text x="144" y="399" text-anchor="end" font-size="10" fill="currentColor">dgemm</text><rect x="421.1" y="390" width="14.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="399" font-size="9" fill="var(--muted)">0.90</text>
-<text x="144" y="413" text-anchor="end" font-size="10" fill="currentColor">tce-recursion</text><rect x="422.2" y="404" width="13.2" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="413" font-size="9" fill="var(--muted)">0.91</text>
-<text x="144" y="427" text-anchor="end" font-size="10" fill="currentColor">pidigits</text><rect x="424.8" y="418" width="10.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="427" font-size="9" fill="var(--muted)">0.93</text>
-<text x="144" y="441" text-anchor="end" font-size="10" fill="currentColor">dict-set</text><rect x="425.6" y="432" width="9.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="441" font-size="9" fill="var(--muted)">0.93</text>
-<text x="144" y="455" text-anchor="end" font-size="10" fill="currentColor">knight</text><rect x="427.2" y="446" width="8.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="455" font-size="9" fill="var(--muted)">0.94</text>
-<text x="144" y="469" text-anchor="end" font-size="10" fill="currentColor">sha256 #2</text><rect x="427.4" y="460" width="8.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="469" font-size="9" fill="var(--muted)">0.94</text>
-<text x="144" y="483" text-anchor="end" font-size="10" fill="currentColor">matrix-raw</text><rect x="427.7" y="474" width="7.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="483" font-size="9" fill="var(--muted)">0.95</text>
-<text x="144" y="497" text-anchor="end" font-size="10" fill="currentColor">lbm</text><rect x="428.6" y="488" width="6.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="497" font-size="9" fill="var(--muted)">0.95</text>
-<text x="144" y="511" text-anchor="end" font-size="10" fill="currentColor">calls</text><rect x="429.3" y="502" width="6.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="511" font-size="9" fill="var(--muted)">0.96</text>
-<text x="144" y="525" text-anchor="end" font-size="10" fill="currentColor">bce-matrix</text><rect x="431.3" y="516" width="4.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="525" font-size="9" fill="var(--muted)">0.97</text>
-<text x="144" y="539" text-anchor="end" font-size="10" fill="currentColor">hash</text><rect x="432.8" y="530" width="2.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="539" font-size="9" fill="var(--muted)">0.98</text>
-<text x="144" y="553" text-anchor="end" font-size="10" fill="currentColor">fasta</text><rect x="433.1" y="544" width="2.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="553" font-size="9" fill="var(--muted)">0.98</text>
-<text x="144" y="567" text-anchor="end" font-size="10" fill="currentColor">sssp</text><rect x="433.4" y="558" width="2.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="567" font-size="9" fill="var(--muted)">0.99</text>
-<text x="144" y="581" text-anchor="end" font-size="10" fill="currentColor">prime</text><rect x="434.2" y="572" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="581" font-size="9" fill="var(--muted)">0.99</text>
-<text x="144" y="595" text-anchor="end" font-size="10" fill="currentColor">qrsyndrome</text><rect x="434.4" y="586" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="595" font-size="9" fill="var(--muted)">0.99</text>
-<text x="144" y="609" text-anchor="end" font-size="10" fill="currentColor">crc32</text><rect x="435.2" y="600" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="609" font-size="9" fill="var(--muted)">1.00</text>
-<text x="144" y="623" text-anchor="end" font-size="10" fill="currentColor">stream</text><rect x="435.2" y="614" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="623" font-size="9" fill="var(--muted)">1.00</text>
-<text x="144" y="637" text-anchor="end" font-size="10" fill="currentColor">straight</text><rect x="435.4" y="628" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="440.7" y="637" font-size="9" fill="var(--muted)">1.01</text>
-<text x="144" y="651" text-anchor="end" font-size="10" fill="currentColor">float</text><rect x="435.4" y="642" width="2.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="441.5" y="651" font-size="9" fill="var(--muted)">1.02</text>
-<text x="144" y="665" text-anchor="end" font-size="10" fill="currentColor">susan</text><rect x="435.4" y="656" width="2.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="442.2" y="665" font-size="9" fill="var(--muted)">1.02</text>
-<text x="144" y="679" text-anchor="end" font-size="10" fill="currentColor">sor</text><rect x="435.4" y="670" width="3.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="442.6" y="679" font-size="9" fill="var(--muted)">1.02</text>
-<text x="144" y="693" text-anchor="end" font-size="10" fill="currentColor">splay</text><rect x="435.4" y="684" width="3.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="442.9" y="693" font-size="9" fill="var(--muted)">1.03</text>
-<text x="144" y="707" text-anchor="end" font-size="10" fill="currentColor">recursive-fibonacci</text><rect x="435.4" y="698" width="3.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="443.3" y="707" font-size="9" fill="var(--muted)">1.03</text>
-<text x="144" y="721" text-anchor="end" font-size="10" fill="currentColor">deltablue</text><rect x="435.4" y="712" width="4.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="444.2" y="721" font-size="9" fill="var(--muted)">1.04</text>
-<text x="144" y="735" text-anchor="end" font-size="10" fill="currentColor">knucleotide</text><rect x="435.4" y="726" width="4.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="444.2" y="735" font-size="9" fill="var(--muted)">1.04</text>
-<text x="144" y="749" text-anchor="end" font-size="10" fill="currentColor">licm-math</text><rect x="435.4" y="740" width="5.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="445.4" y="749" font-size="9" fill="var(--muted)">1.04</text>
-<text x="144" y="763" text-anchor="end" font-size="10" fill="currentColor">float-cmp-oracle</text><rect x="435.4" y="754" width="6.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="446.0" y="763" font-size="9" fill="var(--muted)">1.05</text>
-<text x="144" y="777" text-anchor="end" font-size="10" fill="currentColor">loop-unswitch</text><rect x="435.4" y="768" width="8.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="447.4" y="777" font-size="9" fill="var(--muted)">1.06</text>
-<text x="144" y="791" text-anchor="end" font-size="10" fill="currentColor">json-parser</text><rect x="435.4" y="782" width="8.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="447.6" y="791" font-size="9" fill="var(--muted)">1.06</text>
-<text x="144" y="805" text-anchor="end" font-size="10" fill="currentColor">fannkuch</text><rect x="435.4" y="796" width="11.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="450.9" y="805" font-size="9" fill="var(--muted)">1.09</text>
-<text x="144" y="819" text-anchor="end" font-size="10" fill="currentColor">intops</text><rect x="435.4" y="810" width="12.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="452.1" y="819" font-size="9" fill="var(--muted)">1.10</text>
-<text x="144" y="833" text-anchor="end" font-size="10" fill="currentColor">havlak</text><rect x="435.4" y="824" width="12.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="452.2" y="833" font-size="9" fill="var(--muted)">1.10</text>
-<text x="144" y="847" text-anchor="end" font-size="10" fill="currentColor">doitgen</text><rect x="435.4" y="838" width="13.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="453.2" y="847" font-size="9" fill="var(--muted)">1.11</text>
-<text x="144" y="861" text-anchor="end" font-size="10" fill="currentColor">omnetpp</text><rect x="435.4" y="852" width="13.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="453.3" y="861" font-size="9" fill="var(--muted)">1.11</text>
-<text x="144" y="875" text-anchor="end" font-size="10" fill="currentColor">leela</text><rect x="435.4" y="866" width="18.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="458.0" y="875" font-size="9" fill="var(--muted)">1.14</text>
-<text x="144" y="889" text-anchor="end" font-size="10" fill="currentColor">cmov-sort</text><rect x="435.4" y="880" width="22.7" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="462.2" y="889" font-size="9" fill="var(--muted)">1.18</text>
-<text x="144" y="903" text-anchor="end" font-size="10" fill="currentColor">records</text><rect x="435.4" y="894" width="24.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="463.5" y="903" font-size="9" fill="var(--muted)">1.19</text>
-<text x="144" y="917" text-anchor="end" font-size="10" fill="currentColor">binary-trees</text><rect x="435.4" y="908" width="24.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="463.8" y="917" font-size="9" fill="var(--muted)">1.19</text>
-<text x="144" y="931" text-anchor="end" font-size="10" fill="currentColor">graph-bfs</text><rect x="435.4" y="922" width="26.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="465.7" y="931" font-size="9" fill="var(--muted)">1.21</text>
-<text x="144" y="945" text-anchor="end" font-size="10" fill="currentColor">currying</text><rect x="435.4" y="936" width="26.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="466.0" y="945" font-size="9" fill="var(--muted)">1.21</text>
-<text x="144" y="959" text-anchor="end" font-size="10" fill="currentColor">loop</text><rect x="435.4" y="950" width="26.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="466.1" y="959" font-size="9" fill="var(--muted)">1.21</text>
-<text x="144" y="973" text-anchor="end" font-size="10" fill="currentColor">viterbi</text><rect x="435.4" y="964" width="27.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="467.1" y="973" font-size="9" fill="var(--muted)">1.22</text>
-<text x="144" y="987" text-anchor="end" font-size="10" fill="currentColor">knucleotide #2</text><rect x="435.4" y="978" width="28.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="467.9" y="987" font-size="9" fill="var(--muted)">1.23</text>
-<text x="144" y="1001" text-anchor="end" font-size="10" fill="currentColor">permute</text><rect x="435.4" y="992" width="28.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="468.1" y="1001" font-size="9" fill="var(--muted)">1.23</text>
-<text x="144" y="1015" text-anchor="end" font-size="10" fill="currentColor">nqueens</text><rect x="435.4" y="1006" width="29.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="468.8" y="1015" font-size="9" fill="var(--muted)">1.24</text>
-<text x="144" y="1029" text-anchor="end" font-size="10" fill="currentColor">sha256</text><rect x="435.4" y="1020" width="29.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="469.0" y="1029" font-size="9" fill="var(--muted)">1.24</text>
-<text x="144" y="1043" text-anchor="end" font-size="10" fill="currentColor">mixed-static-island</text><rect x="435.4" y="1034" width="30.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="470.2" y="1043" font-size="9" fill="var(--muted)">1.25</text>
-<text x="144" y="1057" text-anchor="end" font-size="10" fill="currentColor">dict-oracle</text><rect x="435.4" y="1048" width="31.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="470.8" y="1057" font-size="9" fill="var(--muted)">1.26</text>
-<text x="144" y="1071" text-anchor="end" font-size="10" fill="currentColor">thread-ring</text><rect x="435.4" y="1062" width="31.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="470.9" y="1071" font-size="9" fill="var(--muted)">1.26</text>
-<text x="144" y="1085" text-anchor="end" font-size="10" fill="currentColor">matmult-int</text><rect x="435.4" y="1076" width="32.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="471.8" y="1085" font-size="9" fill="var(--muted)">1.27</text>
-<text x="144" y="1099" text-anchor="end" font-size="10" fill="currentColor">euler9</text><rect x="435.4" y="1090" width="32.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="472.0" y="1099" font-size="9" fill="var(--muted)">1.27</text>
-<text x="144" y="1113" text-anchor="end" font-size="10" fill="currentColor">mcf</text><rect x="435.4" y="1104" width="36.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="476.3" y="1113" font-size="9" fill="var(--muted)">1.31</text>
-<text x="144" y="1127" text-anchor="end" font-size="10" fill="currentColor">word-frequency-scan</text><rect x="435.4" y="1118" width="37.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="476.6" y="1127" font-size="9" fill="var(--muted)">1.31</text>
-<text x="144" y="1141" text-anchor="end" font-size="10" fill="currentColor">xz</text><rect x="435.4" y="1132" width="38.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="477.6" y="1141" font-size="9" fill="var(--muted)">1.32</text>
-<text x="144" y="1155" text-anchor="end" font-size="10" fill="currentColor">towers</text><rect x="435.4" y="1146" width="38.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="477.6" y="1155" font-size="9" fill="var(--muted)">1.32</text>
-<text x="144" y="1169" text-anchor="end" font-size="10" fill="currentColor">heapsort</text><rect x="435.4" y="1160" width="38.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="477.7" y="1169" font-size="9" fill="var(--muted)">1.32</text>
-<text x="144" y="1183" text-anchor="end" font-size="10" fill="currentColor">spectral</text><rect x="435.4" y="1174" width="39.2" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="478.6" y="1183" font-size="9" fill="var(--muted)">1.33</text>
-<text x="144" y="1197" text-anchor="end" font-size="10" fill="currentColor">bitcount</text><rect x="435.4" y="1188" width="40.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="479.5" y="1197" font-size="9" fill="var(--muted)">1.34</text>
-<text x="144" y="1211" text-anchor="end" font-size="10" fill="currentColor">jacobi-2d</text><rect x="435.4" y="1202" width="40.2" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="479.7" y="1211" font-size="9" fill="var(--muted)">1.34</text>
-<text x="144" y="1225" text-anchor="end" font-size="10" fill="currentColor">word-frequency</text><rect x="435.4" y="1216" width="41.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="480.8" y="1225" font-size="9" fill="var(--muted)">1.35</text>
-<text x="144" y="1239" text-anchor="end" font-size="10" fill="currentColor">sieve</text><rect x="435.4" y="1230" width="41.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="480.9" y="1239" font-size="9" fill="var(--muted)">1.35</text>
-<text x="144" y="1253" text-anchor="end" font-size="10" fill="currentColor">cd</text><rect x="435.4" y="1244" width="41.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="481.2" y="1253" font-size="9" fill="var(--muted)">1.36</text>
-<text x="144" y="1267" text-anchor="end" font-size="10" fill="currentColor">linpack</text><rect x="435.4" y="1258" width="44.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="483.4" y="1267" font-size="9" fill="var(--muted)">1.38</text>
-<text x="144" y="1281" text-anchor="end" font-size="10" fill="currentColor">page-rank</text><rect x="435.4" y="1272" width="44.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="483.7" y="1281" font-size="9" fill="var(--muted)">1.38</text>
-<text x="144" y="1295" text-anchor="end" font-size="10" fill="currentColor">n-body</text><rect x="435.4" y="1286" width="47.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="487.0" y="1295" font-size="9" fill="var(--muted)">1.41</text>
-<text x="144" y="1309" text-anchor="end" font-size="10" fill="currentColor">string</text><rect x="435.4" y="1300" width="49.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="489.3" y="1309" font-size="9" fill="var(--muted)">1.44</text>
-<text x="144" y="1323" text-anchor="end" font-size="10" fill="currentColor">inline</text><rect x="435.4" y="1314" width="52.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="491.6" y="1323" font-size="9" fill="var(--muted)">1.46</text>
-<text x="144" y="1337" text-anchor="end" font-size="10" fill="currentColor">mandel</text><rect x="435.4" y="1328" width="54.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="493.4" y="1337" font-size="9" fill="var(--muted)">1.48</text>
-<text x="144" y="1351" text-anchor="end" font-size="10" fill="currentColor">queen</text><rect x="435.4" y="1342" width="56.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="496.3" y="1351" font-size="9" fill="var(--muted)">1.51</text>
-<text x="144" y="1365" text-anchor="end" font-size="10" fill="currentColor">ackermann</text><rect x="435.4" y="1356" width="61.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="500.4" y="1365" font-size="9" fill="var(--muted)">1.56</text>
-<text x="144" y="1379" text-anchor="end" font-size="10" fill="currentColor">call-chain</text><rect x="435.4" y="1370" width="61.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="501.4" y="1379" font-size="9" fill="var(--muted)">1.57</text>
-<text x="144" y="1393" text-anchor="end" font-size="10" fill="currentColor">povray</text><rect x="435.4" y="1384" width="62.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="501.8" y="1393" font-size="9" fill="var(--muted)">1.57</text>
-<text x="144" y="1407" text-anchor="end" font-size="10" fill="currentColor">collatz</text><rect x="435.4" y="1398" width="65.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="504.9" y="1407" font-size="9" fill="var(--muted)">1.61</text>
-<text x="144" y="1421" text-anchor="end" font-size="10" fill="currentColor">dijkstra</text><rect x="435.4" y="1412" width="67.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="506.8" y="1421" font-size="9" fill="var(--muted)">1.63</text>
-<text x="144" y="1435" text-anchor="end" font-size="10" fill="currentColor">iter</text><rect x="435.4" y="1426" width="68.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="508.0" y="1435" font-size="9" fill="var(--muted)">1.65</text>
-<text x="144" y="1449" text-anchor="end" font-size="10" fill="currentColor">matrix</text><rect x="435.4" y="1440" width="68.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="508.3" y="1449" font-size="9" fill="var(--muted)">1.65</text>
-<text x="144" y="1463" text-anchor="end" font-size="10" fill="currentColor">licm</text><rect x="435.4" y="1454" width="71.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="510.8" y="1463" font-size="9" fill="var(--muted)">1.68</text>
-<text x="144" y="1477" text-anchor="end" font-size="10" fill="currentColor">mont64</text><rect x="435.4" y="1468" width="75.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="514.7" y="1477" font-size="9" fill="var(--muted)">1.73</text>
-<text x="144" y="1491" text-anchor="end" font-size="10" fill="currentColor">fhourstones</text><rect x="435.4" y="1482" width="78.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="518.0" y="1491" font-size="9" fill="var(--muted)">1.77</text>
-<text x="144" y="1505" text-anchor="end" font-size="10" fill="currentColor">bigint-oracle</text><rect x="435.4" y="1496" width="79.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="518.6" y="1505" font-size="9" fill="var(--muted)">1.78</text>
-<text x="144" y="1519" text-anchor="end" font-size="10" fill="currentColor">gcbench</text><rect x="435.4" y="1510" width="79.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="518.7" y="1519" font-size="9" fill="var(--muted)">1.78</text>
-<text x="144" y="1533" text-anchor="end" font-size="10" fill="currentColor">statemate</text><rect x="435.4" y="1524" width="80.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="519.7" y="1533" font-size="9" fill="var(--muted)">1.79</text>
-<text x="144" y="1547" text-anchor="end" font-size="10" fill="currentColor">native-oracle</text><rect x="435.4" y="1538" width="113.3" height="11" rx="2" fill="var(--bad)" fill-opacity="0.55"/><text x="552.8" y="1547" font-size="9" fill="var(--muted)">2.28</text>
-<text x="144" y="1561" text-anchor="end" font-size="10" fill="currentColor">revcomp</text><rect x="435.4" y="1552" width="127.9" height="11" rx="2" fill="var(--bad)" fill-opacity="0.55"/><text x="567.3" y="1561" font-size="9" fill="var(--muted)">2.54</text>
+<text x="144" y="49" text-anchor="end" font-size="10" fill="currentColor">knight</text><rect x="150.0" y="40" width="285.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="49" font-size="9" fill="var(--muted)"><0.01</text>
+<text x="144" y="63" text-anchor="end" font-size="10" fill="currentColor">dce</text><rect x="150.0" y="54" width="285.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="63" font-size="9" fill="var(--muted)"><0.01</text>
+<text x="144" y="77" text-anchor="end" font-size="10" fill="currentColor">pbkdf2</text><rect x="164.6" y="68" width="270.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="77" font-size="9" fill="var(--muted)">0.14</text>
+<text x="144" y="91" text-anchor="end" font-size="10" fill="currentColor">imagick</text><rect x="182.5" y="82" width="252.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="91" font-size="9" fill="var(--muted)">0.16</text>
+<text x="144" y="105" text-anchor="end" font-size="10" fill="currentColor">stream</text><rect x="299.7" y="96" width="135.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="105" font-size="9" fill="var(--muted)">0.37</text>
+<text x="144" y="119" text-anchor="end" font-size="10" fill="currentColor">list-any-append</text><rect x="303.6" y="110" width="131.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="119" font-size="9" fill="var(--muted)">0.38</text>
+<text x="144" y="133" text-anchor="end" font-size="10" fill="currentColor">matmul-int</text><rect x="303.8" y="124" width="131.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="133" font-size="9" fill="var(--muted)">0.38</text>
+<text x="144" y="147" text-anchor="end" font-size="10" fill="currentColor">matrix-raw</text><rect x="325.5" y="138" width="109.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="147" font-size="9" fill="var(--muted)">0.45</text>
+<text x="144" y="161" text-anchor="end" font-size="10" fill="currentColor">list</text><rect x="341.4" y="152" width="94.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="161" font-size="9" fill="var(--muted)">0.50</text>
+<text x="144" y="175" text-anchor="end" font-size="10" fill="currentColor">pbkdf2 #2</text><rect x="346.5" y="166" width="88.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="175" font-size="9" fill="var(--muted)">0.52</text>
+<text x="144" y="189" text-anchor="end" font-size="10" fill="currentColor">vector</text><rect x="366.5" y="180" width="68.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="189" font-size="9" fill="var(--muted)">0.61</text>
+<text x="144" y="203" text-anchor="end" font-size="10" fill="currentColor">matmult-int</text><rect x="375.3" y="194" width="60.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="203" font-size="9" fill="var(--muted)">0.65</text>
+<text x="144" y="217" text-anchor="end" font-size="10" fill="currentColor">radix-tree</text><rect x="376.7" y="208" width="58.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="217" font-size="9" fill="var(--muted)">0.65</text>
+<text x="144" y="231" text-anchor="end" font-size="10" fill="currentColor">call-chain</text><rect x="381.5" y="222" width="53.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="231" font-size="9" fill="var(--muted)">0.68</text>
+<text x="144" y="245" text-anchor="end" font-size="10" fill="currentColor">nussinov</text><rect x="382.0" y="236" width="53.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="245" font-size="9" fill="var(--muted)">0.68</text>
+<text x="144" y="259" text-anchor="end" font-size="10" fill="currentColor">fft</text><rect x="383.5" y="250" width="52.0" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="259" font-size="9" fill="var(--muted)">0.68</text>
+<text x="144" y="273" text-anchor="end" font-size="10" fill="currentColor">append-scaling</text><rect x="385.1" y="264" width="50.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="273" font-size="9" fill="var(--muted)">0.69</text>
+<text x="144" y="287" text-anchor="end" font-size="10" fill="currentColor">time-profile</text><rect x="392.3" y="278" width="43.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="287" font-size="9" fill="var(--muted)">0.73</text>
+<text x="144" y="301" text-anchor="end" font-size="10" fill="currentColor">binary</text><rect x="393.3" y="292" width="42.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="301" font-size="9" fill="var(--muted)">0.74</text>
+<text x="144" y="315" text-anchor="end" font-size="10" fill="currentColor">dict-set</text><rect x="397.9" y="306" width="37.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="315" font-size="9" fill="var(--muted)">0.76</text>
+<text x="144" y="329" text-anchor="end" font-size="10" fill="currentColor">list-dynamic</text><rect x="399.8" y="320" width="35.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="329" font-size="9" fill="var(--muted)">0.77</text>
+<text x="144" y="343" text-anchor="end" font-size="10" fill="currentColor">records</text><rect x="402.2" y="334" width="33.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="343" font-size="9" fill="var(--muted)">0.79</text>
+<text x="144" y="357" text-anchor="end" font-size="10" fill="currentColor">transpose</text><rect x="402.8" y="348" width="32.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="357" font-size="9" fill="var(--muted)">0.79</text>
+<text x="144" y="371" text-anchor="end" font-size="10" fill="currentColor">stringsearch</text><rect x="403.9" y="362" width="31.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="371" font-size="9" fill="var(--muted)">0.79</text>
+<text x="144" y="385" text-anchor="end" font-size="10" fill="currentColor">fibonacci</text><rect x="418.0" y="376" width="17.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="385" font-size="9" fill="var(--muted)">0.88</text>
+<text x="144" y="399" text-anchor="end" font-size="10" fill="currentColor">expression-tree</text><rect x="418.3" y="390" width="17.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="399" font-size="9" fill="var(--muted)">0.88</text>
+<text x="144" y="413" text-anchor="end" font-size="10" fill="currentColor">qrsyndrome</text><rect x="418.6" y="404" width="16.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="413" font-size="9" fill="var(--muted)">0.88</text>
+<text x="144" y="427" text-anchor="end" font-size="10" fill="currentColor">bce-matrix</text><rect x="418.7" y="418" width="16.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="427" font-size="9" fill="var(--muted)">0.89</text>
+<text x="144" y="441" text-anchor="end" font-size="10" fill="currentColor">escape-loop</text><rect x="419.7" y="432" width="15.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="441" font-size="9" fill="var(--muted)">0.89</text>
+<text x="144" y="455" text-anchor="end" font-size="10" fill="currentColor">tce-recursion</text><rect x="420.8" y="446" width="14.7" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="455" font-size="9" fill="var(--muted)">0.90</text>
+<text x="144" y="469" text-anchor="end" font-size="10" fill="currentColor">inline</text><rect x="420.9" y="460" width="14.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="469" font-size="9" fill="var(--muted)">0.90</text>
+<text x="144" y="483" text-anchor="end" font-size="10" fill="currentColor">dict</text><rect x="421.3" y="474" width="14.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="483" font-size="9" fill="var(--muted)">0.90</text>
+<text x="144" y="497" text-anchor="end" font-size="10" fill="currentColor">sor</text><rect x="422.7" y="488" width="12.7" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="497" font-size="9" fill="var(--muted)">0.91</text>
+<text x="144" y="511" text-anchor="end" font-size="10" fill="currentColor">string</text><rect x="423.1" y="502" width="12.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="511" font-size="9" fill="var(--muted)">0.91</text>
+<text x="144" y="525" text-anchor="end" font-size="10" fill="currentColor">sha256 #2</text><rect x="425.6" y="516" width="9.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="525" font-size="9" fill="var(--muted)">0.93</text>
+<text x="144" y="539" text-anchor="end" font-size="10" fill="currentColor">calls</text><rect x="429.3" y="530" width="6.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="539" font-size="9" fill="var(--muted)">0.96</text>
+<text x="144" y="553" text-anchor="end" font-size="10" fill="currentColor">lbm</text><rect x="429.6" y="544" width="5.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="553" font-size="9" fill="var(--muted)">0.96</text>
+<text x="144" y="567" text-anchor="end" font-size="10" fill="currentColor">fasta</text><rect x="430.8" y="558" width="4.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="567" font-size="9" fill="var(--muted)">0.97</text>
+<text x="144" y="581" text-anchor="end" font-size="10" fill="currentColor">sssp</text><rect x="431.5" y="572" width="3.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="581" font-size="9" fill="var(--muted)">0.97</text>
+<text x="144" y="595" text-anchor="end" font-size="10" fill="currentColor">hash</text><rect x="432.0" y="586" width="3.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="595" font-size="9" fill="var(--muted)">0.98</text>
+<text x="144" y="609" text-anchor="end" font-size="10" fill="currentColor">mandelbrot</text><rect x="432.1" y="600" width="3.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="609" font-size="9" fill="var(--muted)">0.98</text>
+<text x="144" y="623" text-anchor="end" font-size="10" fill="currentColor">prime</text><rect x="433.1" y="614" width="2.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="623" font-size="9" fill="var(--muted)">0.98</text>
+<text x="144" y="637" text-anchor="end" font-size="10" fill="currentColor">licm</text><rect x="433.6" y="628" width="1.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="637" font-size="9" fill="var(--muted)">0.99</text>
+<text x="144" y="651" text-anchor="end" font-size="10" fill="currentColor">crc32</text><rect x="433.6" y="642" width="1.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="439.4" y="651" font-size="9" fill="var(--muted)">0.99</text>
+<text x="144" y="665" text-anchor="end" font-size="10" fill="currentColor">knucleotide</text><rect x="433.9" y="656" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.4" y="665" font-size="9" fill="var(--muted)">0.99</text>
+<text x="144" y="679" text-anchor="end" font-size="10" fill="currentColor">straight</text><rect x="435.4" y="670" width="1.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="439.7" y="679" font-size="9" fill="var(--muted)">1.00</text>
+<text x="144" y="693" text-anchor="end" font-size="10" fill="currentColor">doitgen</text><rect x="435.4" y="684" width="2.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="441.4" y="693" font-size="9" fill="var(--muted)">1.01</text>
+<text x="144" y="707" text-anchor="end" font-size="10" fill="currentColor">float</text><rect x="435.4" y="698" width="2.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="442.2" y="707" font-size="9" fill="var(--muted)">1.02</text>
+<text x="144" y="721" text-anchor="end" font-size="10" fill="currentColor">jacobi-2d</text><rect x="435.4" y="712" width="2.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="442.2" y="721" font-size="9" fill="var(--muted)">1.02</text>
+<text x="144" y="735" text-anchor="end" font-size="10" fill="currentColor">linpack</text><rect x="435.4" y="726" width="3.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="442.5" y="735" font-size="9" fill="var(--muted)">1.02</text>
+<text x="144" y="749" text-anchor="end" font-size="10" fill="currentColor">recursive-fibonacci</text><rect x="435.4" y="740" width="4.2" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="443.6" y="749" font-size="9" fill="var(--muted)">1.03</text>
+<text x="144" y="763" text-anchor="end" font-size="10" fill="currentColor">heapsort-int</text><rect x="435.4" y="754" width="4.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="444.2" y="763" font-size="9" fill="var(--muted)">1.04</text>
+<text x="144" y="777" text-anchor="end" font-size="10" fill="currentColor">licm-math</text><rect x="435.4" y="768" width="6.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="445.4" y="777" font-size="9" fill="var(--muted)">1.04</text>
+<text x="144" y="791" text-anchor="end" font-size="10" fill="currentColor">fannkuch</text><rect x="435.4" y="782" width="6.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="445.9" y="791" font-size="9" fill="var(--muted)">1.05</text>
+<text x="144" y="805" text-anchor="end" font-size="10" fill="currentColor">loop-unswitch</text><rect x="435.4" y="796" width="6.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="446.4" y="805" font-size="9" fill="var(--muted)">1.05</text>
+<text x="144" y="819" text-anchor="end" font-size="10" fill="currentColor">splay</text><rect x="435.4" y="810" width="7.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="447.1" y="819" font-size="9" fill="var(--muted)">1.06</text>
+<text x="144" y="833" text-anchor="end" font-size="10" fill="currentColor">json-parser</text><rect x="435.4" y="824" width="7.7" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="447.2" y="833" font-size="9" fill="var(--muted)">1.06</text>
+<text x="144" y="847" text-anchor="end" font-size="10" fill="currentColor">richards</text><rect x="435.4" y="838" width="8.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="447.8" y="847" font-size="9" fill="var(--muted)">1.06</text>
+<text x="144" y="861" text-anchor="end" font-size="10" fill="currentColor">bitcount</text><rect x="435.4" y="852" width="9.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="448.8" y="861" font-size="9" fill="var(--muted)">1.07</text>
+<text x="144" y="875" text-anchor="end" font-size="10" fill="currentColor">deltablue</text><rect x="435.4" y="866" width="9.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="449.3" y="875" font-size="9" fill="var(--muted)">1.07</text>
+<text x="144" y="889" text-anchor="end" font-size="10" fill="currentColor">graph-bfs</text><rect x="435.4" y="880" width="10.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="449.7" y="889" font-size="9" fill="var(--muted)">1.08</text>
+<text x="144" y="903" text-anchor="end" font-size="10" fill="currentColor">intops</text><rect x="435.4" y="894" width="10.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="450.0" y="903" font-size="9" fill="var(--muted)">1.08</text>
+<text x="144" y="917" text-anchor="end" font-size="10" fill="currentColor">float-cmp-oracle</text><rect x="435.4" y="908" width="12.5" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="451.9" y="917" font-size="9" fill="var(--muted)">1.09</text>
+<text x="144" y="931" text-anchor="end" font-size="10" fill="currentColor">havlak</text><rect x="435.4" y="922" width="13.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="452.8" y="931" font-size="9" fill="var(--muted)">1.10</text>
+<text x="144" y="945" text-anchor="end" font-size="10" fill="currentColor">sieve</text><rect x="435.4" y="936" width="14.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="453.4" y="945" font-size="9" fill="var(--muted)">1.11</text>
+<text x="144" y="959" text-anchor="end" font-size="10" fill="currentColor">thread-ring</text><rect x="435.4" y="950" width="15.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="455.3" y="959" font-size="9" fill="var(--muted)">1.12</text>
+<text x="144" y="973" text-anchor="end" font-size="10" fill="currentColor">omnetpp</text><rect x="435.4" y="964" width="16.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="455.7" y="973" font-size="9" fill="var(--muted)">1.13</text>
+<text x="144" y="987" text-anchor="end" font-size="10" fill="currentColor">sha256</text><rect x="435.4" y="978" width="18.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="458.1" y="987" font-size="9" fill="var(--muted)">1.15</text>
+<text x="144" y="1001" text-anchor="end" font-size="10" fill="currentColor">leela</text><rect x="435.4" y="992" width="19.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="458.4" y="1001" font-size="9" fill="var(--muted)">1.15</text>
+<text x="144" y="1015" text-anchor="end" font-size="10" fill="currentColor">susan</text><rect x="435.4" y="1006" width="20.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="460.0" y="1015" font-size="9" fill="var(--muted)">1.16</text>
+<text x="144" y="1029" text-anchor="end" font-size="10" fill="currentColor">mandel</text><rect x="435.4" y="1020" width="21.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="460.9" y="1029" font-size="9" fill="var(--muted)">1.17</text>
+<text x="144" y="1043" text-anchor="end" font-size="10" fill="currentColor">loop</text><rect x="435.4" y="1034" width="23.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="463.0" y="1043" font-size="9" fill="var(--muted)">1.19</text>
+<text x="144" y="1057" text-anchor="end" font-size="10" fill="currentColor">binary-trees</text><rect x="435.4" y="1048" width="26.7" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="466.1" y="1057" font-size="9" fill="var(--muted)">1.21</text>
+<text x="144" y="1071" text-anchor="end" font-size="10" fill="currentColor">currying</text><rect x="435.4" y="1062" width="26.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="466.3" y="1071" font-size="9" fill="var(--muted)">1.22</text>
+<text x="144" y="1085" text-anchor="end" font-size="10" fill="currentColor">xz</text><rect x="435.4" y="1076" width="27.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="466.5" y="1085" font-size="9" fill="var(--muted)">1.22</text>
+<text x="144" y="1099" text-anchor="end" font-size="10" fill="currentColor">permute</text><rect x="435.4" y="1090" width="27.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="466.7" y="1099" font-size="9" fill="var(--muted)">1.22</text>
+<text x="144" y="1113" text-anchor="end" font-size="10" fill="currentColor">word-frequency</text><rect x="435.4" y="1104" width="28.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="467.7" y="1113" font-size="9" fill="var(--muted)">1.23</text>
+<text x="144" y="1127" text-anchor="end" font-size="10" fill="currentColor">viterbi</text><rect x="435.4" y="1118" width="28.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="467.8" y="1127" font-size="9" fill="var(--muted)">1.23</text>
+<text x="144" y="1141" text-anchor="end" font-size="10" fill="currentColor">nqueens</text><rect x="435.4" y="1132" width="28.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="467.8" y="1141" font-size="9" fill="var(--muted)">1.23</text>
+<text x="144" y="1155" text-anchor="end" font-size="10" fill="currentColor">knucleotide #2</text><rect x="435.4" y="1146" width="28.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="468.1" y="1155" font-size="9" fill="var(--muted)">1.23</text>
+<text x="144" y="1169" text-anchor="end" font-size="10" fill="currentColor">towers</text><rect x="435.4" y="1160" width="29.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="468.5" y="1169" font-size="9" fill="var(--muted)">1.24</text>
+<text x="144" y="1183" text-anchor="end" font-size="10" fill="currentColor">dgemm</text><rect x="435.4" y="1174" width="30.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="469.5" y="1183" font-size="9" fill="var(--muted)">1.25</text>
+<text x="144" y="1197" text-anchor="end" font-size="10" fill="currentColor">heapsort</text><rect x="435.4" y="1188" width="30.3" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="469.8" y="1197" font-size="9" fill="var(--muted)">1.25</text>
+<text x="144" y="1211" text-anchor="end" font-size="10" fill="currentColor">mixed-static-island</text><rect x="435.4" y="1202" width="30.7" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="470.2" y="1211" font-size="9" fill="var(--muted)">1.25</text>
+<text x="144" y="1225" text-anchor="end" font-size="10" fill="currentColor">statemate</text><rect x="435.4" y="1216" width="33.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="473.0" y="1225" font-size="9" fill="var(--muted)">1.28</text>
+<text x="144" y="1239" text-anchor="end" font-size="10" fill="currentColor">pidigits</text><rect x="435.4" y="1230" width="35.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="475.3" y="1239" font-size="9" fill="var(--muted)">1.30</text>
+<text x="144" y="1253" text-anchor="end" font-size="10" fill="currentColor">collatz</text><rect x="435.4" y="1244" width="36.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="475.7" y="1253" font-size="9" fill="var(--muted)">1.30</text>
+<text x="144" y="1267" text-anchor="end" font-size="10" fill="currentColor">mcf</text><rect x="435.4" y="1258" width="39.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="478.6" y="1267" font-size="9" fill="var(--muted)">1.33</text>
+<text x="144" y="1281" text-anchor="end" font-size="10" fill="currentColor">euler9</text><rect x="435.4" y="1272" width="42.3" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="481.7" y="1281" font-size="9" fill="var(--muted)">1.36</text>
+<text x="144" y="1295" text-anchor="end" font-size="10" fill="currentColor">word-frequency-scan</text><rect x="435.4" y="1286" width="42.4" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="481.8" y="1295" font-size="9" fill="var(--muted)">1.36</text>
+<text x="144" y="1309" text-anchor="end" font-size="10" fill="currentColor">spectral</text><rect x="435.4" y="1300" width="43.8" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="483.3" y="1309" font-size="9" fill="var(--muted)">1.38</text>
+<text x="144" y="1323" text-anchor="end" font-size="10" fill="currentColor">n-body</text><rect x="435.4" y="1314" width="47.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="486.4" y="1323" font-size="9" fill="var(--muted)">1.41</text>
+<text x="144" y="1337" text-anchor="end" font-size="10" fill="currentColor">iter</text><rect x="435.4" y="1328" width="49.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="488.9" y="1337" font-size="9" fill="var(--muted)">1.43</text>
+<text x="144" y="1351" text-anchor="end" font-size="10" fill="currentColor">dict-oracle</text><rect x="435.4" y="1342" width="50.1" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="489.5" y="1351" font-size="9" fill="var(--muted)">1.44</text>
+<text x="144" y="1365" text-anchor="end" font-size="10" fill="currentColor">queen</text><rect x="435.4" y="1356" width="54.1" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="493.5" y="1365" font-size="9" fill="var(--muted)">1.48</text>
+<text x="144" y="1379" text-anchor="end" font-size="10" fill="currentColor">ackermann</text><rect x="435.4" y="1370" width="61.5" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="501.0" y="1379" font-size="9" fill="var(--muted)">1.57</text>
+<text x="144" y="1393" text-anchor="end" font-size="10" fill="currentColor">page-rank</text><rect x="435.4" y="1384" width="62.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="501.8" y="1393" font-size="9" fill="var(--muted)">1.58</text>
+<text x="144" y="1407" text-anchor="end" font-size="10" fill="currentColor">dijkstra</text><rect x="435.4" y="1398" width="63.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="503.3" y="1407" font-size="9" fill="var(--muted)">1.59</text>
+<text x="144" y="1421" text-anchor="end" font-size="10" fill="currentColor">mont64</text><rect x="435.4" y="1412" width="65.6" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="505.1" y="1421" font-size="9" fill="var(--muted)">1.61</text>
+<text x="144" y="1435" text-anchor="end" font-size="10" fill="currentColor">povray</text><rect x="435.4" y="1426" width="65.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="505.2" y="1435" font-size="9" fill="var(--muted)">1.61</text>
+<text x="144" y="1449" text-anchor="end" font-size="10" fill="currentColor">cd</text><rect x="435.4" y="1440" width="66.8" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="506.3" y="1449" font-size="9" fill="var(--muted)">1.63</text>
+<text x="144" y="1463" text-anchor="end" font-size="10" fill="currentColor">matrix</text><rect x="435.4" y="1454" width="69.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="509.0" y="1463" font-size="9" fill="var(--muted)">1.66</text>
+<text x="144" y="1477" text-anchor="end" font-size="10" fill="currentColor">gcbench</text><rect x="435.4" y="1468" width="73.0" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="512.4" y="1477" font-size="9" fill="var(--muted)">1.70</text>
+<text x="144" y="1491" text-anchor="end" font-size="10" fill="currentColor">fhourstones</text><rect x="435.4" y="1482" width="75.9" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="515.3" y="1491" font-size="9" fill="var(--muted)">1.74</text>
+<text x="144" y="1505" text-anchor="end" font-size="10" fill="currentColor">revcomp</text><rect x="435.4" y="1496" width="78.6" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="518.0" y="1505" font-size="9" fill="var(--muted)">1.77</text>
+<text x="144" y="1519" text-anchor="end" font-size="10" fill="currentColor">bigint-oracle</text><rect x="435.4" y="1510" width="80.9" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="520.3" y="1519" font-size="9" fill="var(--muted)">1.80</text>
+<text x="144" y="1533" text-anchor="end" font-size="10" fill="currentColor">native-oracle</text><rect x="435.4" y="1524" width="83.4" height="11" rx="2" fill="var(--ok)" fill-opacity="0.55"/><text x="522.9" y="1533" font-size="9" fill="var(--muted)">1.84</text>
+<text x="144" y="1547" text-anchor="end" font-size="10" fill="currentColor">repeat</text><rect x="435.4" y="1538" width="86.2" height="11" rx="2" fill="var(--ok)" fill-opacity="1"/><text x="525.6" y="1547" font-size="9" fill="var(--muted)">1.87</text>
+<text x="144" y="1561" text-anchor="end" font-size="10" fill="currentColor">cmov-sort</text><rect x="435.4" y="1552" width="101.1" height="11" rx="2" fill="var(--bad)" fill-opacity="0.55"/><text x="540.5" y="1561" font-size="9" fill="var(--muted)">2.09</text>
 </svg>
 
 Bars for workloads whose C reference is under 1 ms are drawn lighter: their ratios are dominated by timer resolution.
+
+### Largest gaps above 2× (C reference ≥ 1 ms)
+
+| Benchmark | Backend | Runtime / C | C time |
+|---|---|---|---|
+| cd | NYC | 5.05× | 1.1 ms |
+| repeat | NYC | 4.75× | 20.5 ms |
+| sieve | LLVM | 2.01× | 4.4 ms |
 
 <!-- AUTO_MEASUREMENT_CHARTS_END -->
 
@@ -5643,5 +5651,312 @@ that idle reuse fired. The changes defer accessibility dictionaries, skip
 unchanged theme work, finish the dock layout warmup and update Vulkan's
 vertex offset once per compatible ASCII text run. The GUI remains the
 dominant cost in those samples.
+
+### Round 4: scalar-cast reachability, native code generation and verifier hardening
+
+The native reachability collector now avoids retaining the boxed `int` and
+`float` standard-library bodies for proven direct raw-scalar conversions.
+Dynamic calls, source-defined shadows and noncanonical call shapes retain
+the conservative path. A matrix reachability trace dropped from 337 helper
+bodies to zero. The post-inline dependency walk marks snapshots during DFS,
+ordinary finalization avoids unused optimizer statistics, and register
+allocation computes loop depth with interval deltas and a prefix sum.
+
+On AMD EPYC 7642, CPU 16, alternating cache-disabled native/LLVM JIT runs
+of the unchanged `matrix-raw` fixture (three retained samples per compiler,
+one warm-up) measured median wall time of 1.825 s before resumption and
+0.485 s after the changes, with LLVM at 0.378 s. The reported native compile
+phase fell from 1.335 s to 0.0237 s; LLVM was 0.0135 s. All checksums matched
+(`1105103687680`). This is a targeted compile-latency improvement, not an
+overall cold-compilation win over LLVM. In the earlier five-sample run,
+`call-chain`, `bitcount` and `dgemm` did not beat LLVM's cold wall time.
+
+An isolated synthetic loop-depth stress test checked identical output for
+every sample. At 16,000 blocks the old implementation took a median 42.611
+ms and the interval implementation 0.0862 ms (494x); at 1,000 and 4,000
+blocks the gains were 43x and 164x. The extracted comparison also passed
+ASan/UBSan. This measures only the loop-depth algorithm, not the full
+register allocator or compiler.
+
+The actual warm `./make bench` launcher (`-O3`, six fixture workers, three
+samples and one warm-up, GCC comparison disabled) reported 110/110 matching
+checksums, all gates passing, 36/109 native runtime wins over LLVM, and a
+native/LLVM runtime geomean of 1.1033x. Warm compile geomeans were 7.069 ms
+for NYR and 7.524 ms for LLVM. The recovered baseline was 32/109 wins and
+1.1755x runtime geomean; an intermediate run was 33/109 and 1.1691x. Both
+earlier runs failed the append-scaling gate under heavier host load.
+Aggregate differences are confounded by host load and concurrent source
+changes; they are not isolated speedups attributable to these patches.
+
+Separately compiled AOT executables linked against the same runtime and
+alternated on CPU 16 (ten retained samples and two warm-ups) measured
+`bitcount` at 3.901 ms baseline, 2.600 ms candidate and 2.992 ms LLVM;
+`append-scaling` at 14.690, 13.531 and 14.168 ms, respectively. `matrix-raw`
+improved from 23.214 to 21.310 us but remained behind LLVM (19.757 us).
+`call-chain`, `list`, `dgemm` and `matmult-int` did not beat LLVM in this
+comparison. Seven workloads passed matching checksum and exit-status
+checks; standalone AOT `gcbench` was excluded because both baseline and
+candidate returned 1 after printing the expected checksum, while LLVM
+returned 0. The full launcher passed that fixture. The exact fused vector
+population-count instruction was observed in the native machine dump.
+
+The separate hardened release build passed 138 non-SMT backend groups,
+two cast-reachability fixtures across six variants, the vector-popcount
+spill-home and feature-gating regressions, five security regression scripts,
+and 95/100 strict C fuzz cases (five unsupported atomic forms, no observed
+miscompiles). Twelve standalone SMT subgroups passed; external-memory
+timed out after 45 seconds, and the earlier full SMT group timed out after
+300 seconds. Snyk Code still reported 891 warnings and 434 notes; unmanaged
+dependency scans identified zero packages, so linked-library vulnerability
+coverage is incomplete. Raw measurements, commands and logs are retained
+under `build/perf-round4/`, including `final-bench.json`, `cold-final-ab.json`,
+`final-aot-ab.json`, `loop-depth-scale.log`, and `snyk-resume.json`.
+
+### Round 5: correlated ranges, vector-loop analysis, and SMT memory proofs
+
+The round-4 release compiler was snapshotted in `build/perf-round5/ny-baseline`.
+The independent round-5 release and sanitizer builds are
+`build/perf-round5-build` and `build/perf-round5-asan`. The actual benchmark
+launcher was executed twice with unchanged O3 settings, six workers, three
+retained samples and one warm-up, GCC comparison and code metrics disabled.
+Both returned 0, with 110/110 checksum matches and no performance gate failures.
+The native/LLVM runtime geomean was 1.1378x and 1.1447x respectively (32/109
+native wins in both), versus round 4's 1.1033x and 36/109 wins. Warm NYR/LLVM
+compile geomeans were 7.074/7.523 ms and 7.241/7.596 ms. Aggregate runtime
+superiority was not achieved. Host load varied materially; separate pinned
+comparisons were made rather than discarding apparent regressions.
+
+Correlated remainder-form range inference proves a narrow interval without
+assuming the expression is a valid modulo lowering, checks signed products,
+and enables single-instruction packed unsigned multiplication where operand
+ranges permit. Adjacent magic multipliers, overflow and exhaustive bounded
+inputs have regression checks. Matched AOT comparisons (CPU 16, ten retained
+samples, two warm-ups, common runtime) measured `matmult-int` at
+529.054 -> 354.024 us (LLVM 214.634 us), repeated at 621.105 -> 478.595 us
+(LLVM 236.951 us); `matmul-int` at 6.801705 -> 4.117583 ms (LLVM 3.152839 ms).
+`doitgen` and `matrix-raw` did not reproduce the first launcher's large
+regressions in pinned rechecks or the rebuilt launch. The shared optimizer also
+improves LLVM. AOT bitcount remained faster than LLVM in the controlled run.
+
+The carried-vector analysis for loop rotation now summarizes definitions and
+uses rather than repeatedly scanning the function per vector destination.
+The extracted algorithm comparison passed 10,000 randomized parity cases and
+ASan/UBSan. Single-sample adversarial timings at 1,000, 4,000 and 16,000
+instructions were 2.019 -> 0.031 ms, 39.116 -> 0.105 ms and
+770.733 -> 0.579 ms. These are algorithm-only timings, not whole-compiler gains.
+
+Cold cache-disabled measurements on CPU 16, three retained samples, showed
+matrix-raw at 612 -> 602 ms (LLVM 492 ms), call-chain at 781 -> 877 ms
+(LLVM 610 ms), and doitgen at 957 -> 708 ms (LLVM 716 ms). No broad cold
+compiler-phase advantage was established. Retain the preceding round's
+scalar-cast reachability result independently of these noisy wall timings.
+
+The SMT external-memory timeout was traced to expensive symbolic byte arrays.
+Exact matching-base and disjoint-local read-over-write simplifications preserve
+unknown alias queries. A separate bounded SAT-only preliminary witness search
+can find real counterexamples; UNSAT and unknown still require the unrestricted
+original proof. The formerly timing-out isolated external-memory group took
+about 114 ms and full SMT passed. Sanitizers found out-of-range FP-to-i64
+casts in the VM; its checked conversion now agrees with the SMT definedness
+domain, with 18 boundary cases. The stricter check exposed an overflowing
+multiplicative polyhedral negative-control input; its constants are bounded
+without changing the iteration space or rejection requirement. SMT regression
+profile allocations are explicitly released before reuse and at exit. The
+final corrected polyhedral and full release SMT tests both returned zero.
+The final full SMT suite also returned zero with ASan, UBSan and leak detection
+enabled (`asan-post-ownership-smt.log`), after fixing the ten leaked test
+profile allocations (4,064 bytes). Of 139 backend groups in the post-cast
+isolated run, 138 passed initially and the corrected polyhedral test passed
+on re-run; the two test-only edits were rebuilt in both configurations.
+The benchmark data precedes those final test-only edits, not the production
+cast fix.
+
+Additional hardening: checked VRP root allocation arithmetic and conservative
+fixed-point failure; atomic lazy environment flags; saturating dead-home proof
+counters; shell-free build subprocess argument vectors, including Windows
+installer fallback. Five retained security regression scripts passed, as did
+four build-command regressions. Snyk Code still reported 891 warnings and 434
+notes; Bandit reported 137 low and zero medium/high in `make`. Strict C fuzzing
+passed 189/200, with 11 unsupported atomic forms and no observed miscompiles.
+C frontend, C conformance and module identity tests passed. Win64 aggregate
+cross-linking failed with the same undefined symbol on baseline and candidate.
+The one-process backend runner still exhausts the process-global map oracle;
+isolated invocations distinguish this from semantic test failures. Linked
+library inventory and advisory triage found unresolved provenance and libxml2
+version-level exposure; full dependency clearance and platform coverage remain
+open. See `build/perf-round5/dependency-audit-notes.md`.
+
+Artifacts: `build/perf-round5/final-bench.json`, `post-eval-bench.json`,
+`final-aot-ab.json`, `recheck-aot-ab.json`, `cold-final-ab.json`,
+`rotate-scale.log`, `backend-isolated.log`, `post-eval-backend-isolated.log`,
+`post-eval-smt.log`, `asan-post-eval-smt.log`, `snyk-code.json`, `cppcheck.xml`,
+`fuzz.log`, `security-regressions.log`, and `dependency-inventory.json`.
+
+
+### Round 6: runtime lifetime tracking, encoder scaling, and narrow atomics
+
+The existing dirty workspace and round-4/5 build artifacts were retained.
+Round-5 executable snapshot: `build/perf-round6/ny-baseline`; independent
+release and sanitizer directories: `build/perf-round6-build` and
+`build/perf-round6-asan`. The final benchmark executable SHA-256 was
+`af6f20de20a7ecf36f8e53a7291a7ac98d4f3920eefb4da9a15f9c9260e253e7`.
+
+The actual launcher ran with unchanged O3 settings, three retained samples,
+one warm-up, six requested workers, no code metrics and no GCC comparison:
+
+```sh
+BUILD_DIR="$PWD/build/perf-round6-launch" NYTRIX_TEST_USE_STD_BC=0 \
+  ./make bench --no-build -j 6 --bench-run 3 --bench-warmup 1 \
+  --bench-no-code-metrics --bench-no-compare-gcc \
+  --bench-out-json "$PWD/build/perf-round6/final-validated-bench.json"
+```
+
+The first run had 110/110 checksum matches and zero budget failures, but
+returned 2 because an unrelated core source changed during measurement.
+Its 1.0977x native/LLVM geomean is not a valid performance verdict. The
+second run returned 0, with 110/110 matching checksums, zero gate failures,
+34/109 native wins and 1.1351x native/LLVM geomean. Warm compiler timing
+geomeans were 6.983 ms NYR and 7.421 ms LLVM. Round 5 was 1.1447x and
+32/109 wins; round 4 was 1.1033x. Overall superiority remains unachieved.
+The final benchmark reports retain all fixtures including duplicate display
+names; controlled scripts distinguish those fixtures by source hash.
+
+The process-global map oracle no longer appends small allocations to its
+bounded large-range table. Large range holes are reused, overlapping
+forget operations invalidate cached registration state, and bounds and page
+rounding are checked. Incomplete snapshots cannot prove unmapped address
+bounds; uncertain queries fall back to the real probe. The regression
+covers 320 small pages, 320 large-range reuse cycles, partial invalidation,
+and address overflow. Combined backend tests now complete in one process.
+The real runtime amalgamation and map-oracle test pass leak-enabled
+ASan/UBSan. The runtime still needs wider concurrency and platform coverage.
+
+Narrow 8/16-bit compare/exchange uses exact-width memory accesses, returns
+the observed value with the correct extension, and changes the expected
+argument only on failure. The signed, unsigned, high-bit and adjacent-byte
+regressions passed at O0/O2 across three emission routes. Strict C fuzzing
+passed 200/200 (400 compiles at O0/O2), with zero unsupported cases, oracle
+disputes, observed miscompiles or link failures. Explicit object emission
+retains definitions potentially referenced by foreign callers; ordinary
+executable/JIT reachability pruning is retained. The original Win64
+aggregate fixture now exposes its required COFF symbols and passes MinGW
+linking and Wine execution. This is not a native Windows host audit.
+
+The x86 encoder reference index records last references, input references,
+non-address references, and floating address references in one pass rather
+than repeating whole-function scans at use sites. It retains conservative
+fallback scans on allocation failure and checks address-addend overflow.
+Extracted index-versus-old-predicate parity passed 250 randomized streams
+and ASan/UBSan. Isolated synthetic timings at 1k/4k/16k instructions were
+1.139 -> 0.026, 23.116 -> 0.094 and 410.379 -> 0.434 ms respectively;
+these measure the indexed algorithm, not complete compilation. No new
+vector-RHS register coalescing was enabled: the spilled-home and dying-input
+lifetime interaction still needs a proof and targeted regressions.
+
+The call-argument helper rejects out-of-range counts at original 64-bit
+width before narrowing. Encoder reference-index and shared-home scratch
+allocations are released on success/error paths. Expanded ASan/UBSan
+uncovered the pre-existing home-map leak and UBSan function metadata read
+before a page-aligned generated-code entry. The test helper reserves a
+readable non-executable prefix and preserves the RW-to-RX transition;
+no sanitizer is globally disabled. Native vec4 f64, vec8 reduction,
+dead-input coalescing and machine-home reuse passed after the fix. The full
+SMT semantics group also passed with leak detection enabled before the
+ownership/test-helper cleanup. The combined release backend suite passed
+139/139 twice after integration (including after ownership cleanup); a
+memory-pressure interruption before those successful runs was retained in
+the logs rather than increasing timeouts. C frontend, C conformance, module
+identity and Win64 aggregate CTest checks all passed after host recovery.
+
+The native result oracle avoids undefined negative signed shifts using
+checked-range multiplication/addition; a negative result (-7) matches the
+VM and native result. The package metadata key search is bounded by the
+object end instead of using an unbounded substring scan; the package
+hardening regression passed again. These final two edits were rebuilt in
+both configurations before the validated benchmark.
+
+Exact vendor binaries `libffi` 3.8.0-1 and `zlib` 1:1.3.2-4 were matched
+against signature-verified Arch packages. They differ from installed system
+versions. libxml2 2.15.4 version-level exposure remains open (including
+CVE-2026-137075 and CVE-2026-137069); direct vulnerable-call reachability
+was not established. No dependency upgrade or wholesale security clearance
+is claimed. The previous unmanaged scan did not identify the native library
+closure. Source scan and remaining static-analysis issues are recorded in
+`build/perf-round6/`.
+
+
+
+Matched cold-cache measurements (CPU 16, three retained samples and one
+warm-up, rotating order) covered nine fixtures, including both PBKDF2
+sources. All checksums matched. Median wall-time geomeans were 0.9920x
+round 5 and 1.1694x LLVM; reported JIT-phase ratios were 0.9969x round 5
+and 7.7416x LLVM. Matrix-raw was 485.7 -> 482.8 ms (LLVM 379.0 ms),
+call-chain 500.6 -> 494.2 ms (LLVM 373.2 ms), and DGEMM 244.8 -> 243.7 ms
+(LLVM 283.3 ms). No broad cold compiler-phase improvement is established.
+
+AOT comparisons used CPU 16, ten retained samples and two warm-ups,
+rotating four variants and linking each with its matching runtime. Eleven
+fixtures completed with checksums and zero status across all variants;
+gcbench failed the exit-status requirement. Matmult-int 355.6 -> 354.9 us
+(LLVM 215.0 us), matmul-int 2.380 -> 2.487 ms (LLVM 2.039 ms), DGEMM
+33.03 -> 33.91 us (LLVM 25.66 us), doitgen 1.065 -> 1.062 ms (LLVM
+0.833 ms), and append-scaling 7.712 -> 7.781 ms (LLVM 7.579 ms).
+Bitcount regressed from 2.597 to 3.880 ms (LLVM 2.991 ms). Disassembly
+shows the same population-count sequence; explicit-object retention added
+three helper definitions and changed final main placement. A separate
+controlled experiment relinked the unmodified objects with 32 bytes of
+unused executable text before them: baseline main mod64=32 yielded 2.594
+ms, mod64=0 yielded 3.893 ms; candidate mod64=0 yielded 3.908 ms, mod64=32
+yielded 2.592 ms. This reproduces a placement-sensitive effect in both
+versions, not loss of vector popcount. The padding experiment is diagnostic
+and does not replace the unchanged AOT/launcher results. General code-layout
+remediation is still needed.
+
+The gcbench AOT status mismatch was reproduced independently on all four
+variants: native round 5 and round 6 return 1, LLVM round 5 and round 6
+return 0, all with checksum 554061. Native main propagates the final
+rt_free_raw raw success result, while the LLVM main wrapper normalizes its
+entry result. The exit-status ABI contract needs a general repair; no
+fixture change, blanket integer shift, or status-check relaxation was made.
+
+Final Snyk Code source scan (`snyk-code-post-audit.json`, exit 1) still
+reports 891 warnings and 434 notes. The initial round-6 Cppcheck scope
+covered 14 translation units including the runtime amalgamation, native
+encoder, verifier, loader/process/DAP and frontend code; it reported 11
+findings including a vendor header parsing error. The two negative-shift
+findings and bounded JSON key lookup were addressed and rebuilt. Remaining
+findings include signed arithmetic right-shift portability, divisor
+preconditions, stack-local pointer lifetime and potential uninitialized
+argument diagnostics; no blanket false-positive classification or security
+clearance is asserted. Bootstrap branch pinning, complete linked-library
+advisory coverage and libxml2 remediation remain open. The worker's Win64
+investigation independently confirmed post-lowering dead-function pruning;
+its separate build was stopped to avoid interfering with measurements.
+The post-audit Cppcheck rerun (`cppcheck-post-audit.xml`, 14/14 units,
+exit 0, with `--inconclusive`) emitted eight diagnostics: vendor-header
+parsing, stack-local pointer lifetime, four redundant/null-pointer
+checks, and two incomplete-array-fill portability warnings. The
+negative-shift and package-key diagnostics did not recur in this scan;
+different diagnostic options and parallel analysis preclude a direct
+count comparison or treating other absent findings as resolved.
+
+Artifacts: `build/perf-round6/final-validated-bench.json`,
+`final-validated-bench.log`, `final-bench.json` (invalidated run),
+`cold-final-ab.{py,json,log}`, `recheck-aot-ab.{py,json,log}`,
+`aot-targeted-ab.{py,json,log}`, `bitcount-layout-ab.{py,json,log}`,
+`bitcount-{baseline,candidate}-disasm.txt`, `gcbench-*.log`,
+`ref-extent-scale.log`, `ref-extent-scale-asan.log`,
+`backend-post-ownership.log`, `ctest-recovered.log`, `fuzz-final.log`,
+`asan-post-ownership-*.log`, `asan-passes-verify-tv_smt_semantics.log`,
+`map-oracle-asan.log`, `negative-oracle.log`, `hardening-post-audit.log`,
+`snyk-code-post-audit.json`, `cppcheck.xml`, and
+`dependency-provenance.md` (under `build/perf-round6/`).
+
+The broad objective remains incomplete: improve native runtime beyond
+LLVM on representative workloads, reduce cold startup/compiler phases,
+complete vector allocation and qmul integration where justified, repair
+AOT exit semantics and layout sensitivity, and finish dependency/source
+security and native platform validation. The verifier, checksums, gates,
+benchmark fixtures and existing dirty work remain intact.
 
 </details>
