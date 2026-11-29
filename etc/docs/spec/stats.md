@@ -476,6 +476,7 @@ Representative entries from each part of the log:
 
 - [remaining measured blocker: loop-carried ranges](#remaining-measured-blocker-loop-carried-ranges)
 - [vectorizer proof diagnostics (landed)](#vectorizer-proof-diagnostics-landed)
+- [cd: invariant loads in read-only vector loops (landed)](#cd-invariant-loads-in-read-only-vector-loops-landed-2026-11-29)
 - [vectorizer window: exact blocker located inside SCEV](#vectorizer-window-exact-blocker-located-inside-scev)
 - [lbm: the neighbour-offset proof already works](#lbm-the-neighbour-offset-proof-already-works)
 - [cd resumed: the gap is vectorization, not scalar code](#cd-resumed-the-gap-is-vectorization-not-scalar-code)
@@ -3456,6 +3457,81 @@ the earlier `./make bench` run in the bit-assembly entry remains the last comple
 gate. Not started: vector lowering of recognized conditional-count / signed max
 reductions (cd needs the window; viterbi's inner DP loop first needs a canonical
 induction form) and nested-loop register lending.
+
+### cd: invariant loads in read-only vector loops (landed, 2026-11-29)
+
+**Why the earlier attempts failed.** The four reverted `cd` attempts (SCEV window
+fallback, invariant symbol loads gated on `read_only_loop`, a store-to-symbol scan
+with preheader reload, and a copy-hop address walk) were recorded against the
+Ny-source fixture and each added a predicate that "never fired", which is the
+signature of guarding a path the loop does not take. None had dumped the IR the
+vectorizer actually receives; `NYTRIX_DUMP_PREVEC_NYIR=1` does, and it differs from
+the final dump: `iv_elim` runs *after* the vectorizer, so the always-zero
+`sub(v104, shl(i+1,3))` base term in the final dump is never a vectorizer input.
+For the C `cd` measured here the Ny-source blockers (symbol-slot handle load,
+module-initializer extent) do not exist: `px`/`py` are `calloc` results of
+constant size. Whether the Ny-source `cd` has the same stride-0 blocker was not
+re-checked.
+
+**Actual blocker.** One reject, on the `j` loop only: `px[i]`/`py[i]` are loads
+whose address does not depend on `j` (stride 0), and the affine-memory proof
+required stride 8 per lane ("access stride is not 8 bytes per lane"). The
+`hits += c1 & c2` reduction was already recognized, and the vectorizer already
+lowers `x + bool` to `x - mask` and `and/or/xor` of masks, so the boolean-mask
+reduction needed no change; `bool-mask-reduction.c` now pins that behaviour
+across signed, unsigned and narrow accumulators. The other `phi` rejects in the
+trace belong to the enclosing loops, whose bodies contain the nested loop.
+
+**Change** (`passes/value/loop_vectorize.c`). A load is treated as a preheader
+broadcast only when all of the following hold:
+
+- the loop is read-only (no store, call, volatile, allocation or unknown effect);
+- its address is an invariant expression the preheader can rebuild: wrapping
+  integer arithmetic with no trap, memory or call effect, over values defined
+  outside the loop or literals;
+- the load's block dominates the latch, so it runs on every iteration;
+- the address is proven inside a known private allocation for the whole
+  iteration window (the same proof that guards widened accesses, run with
+  stride 0), so reading it before a loop that may run zero times cannot trap.
+
+Emission clones the dependency chain once, before the preheader is shifted
+(re-collecting after the shift read stale instruction indices and corrupted the
+IR; the verifier caught it). Loops with stores are left scalar. No alias analysis
+beyond "no writes in the loop" was added, so `p[j] = p[j] + p[i]` is never
+hoisted, and a conditionally executed or guard-bounded load is not either.
+
+**Evidence.** `cd` (checksum `387`, host `perf stat -r 21`): instructions
+81,332,066 → 17,203,270 (host C 17,673,385); median kernel time 5.56 ms → 1.62 ms
+(host C 1.37 ms), NYC/C ≈ 4.1× → ≈ 1.2×; spread within one run was under 3%.
+Differential: 600 `ny-fuzz` seeds at `-O2`/`-O3` against GCC with Clang as second
+oracle, 0 mismatches; 712 C sources (the C corpus and every benchmark's C source)
+compiled with a baseline and the new compiler at `-O2` and `-O3`: only `cd` and the
+new positive fixture changed, and both run identically to the baseline. Objects
+for SQLite 3.46 (`sqlite3.c`, 1,656-1,673 functions) are byte-identical at `-O2`
+and `-O3`, and with kernel flags (`-mno-sse` and friends) the vectorizer passes are
+gated off entirely, so the kernel build cannot change; the kernel boot gate was not
+re-run. Mutation checks: dropping the bounds proof is caught by the hoist-count
+assertions, dropping the read-only condition produces a wrong result in
+`invariant-load-store-alias.c`. The dominance condition has no failing mutation
+today because loops with an in-loop branch do not reach the vectorizer; it is
+retained for when they do.
+
+**Not changed, and why.**
+
+- *Redundant `iv_elim` address terms.* `sub(8*(i+1) counter, shl(i+1,3))` is zero
+  and survives into the final scalar loop. It is a missed simplification in
+  `ivelim.c`, but it is not on the vectorizer's input and not on any measured
+  path, so no transformation was justified.
+- *Loops with stores.* Hoisting an invariant load past stores needs a per-store
+  disjointness proof against the loaded byte range; the existing root-access
+  tracking covers widened lanes only. Left unsupported.
+- *Unknown allocation extent.* Loads from pointers with no visible allocation
+  (parameters, `mmap`) are never hoisted: the bounds proof needs the extent.
+- *Pre-existing failures found on the way (not touched):* the `nyr-c-frontend`
+  ctest stops at stale `#include`/path names left by the fixture rename in
+  `f374e62e` (`aggregate-variadic-va-arg.h`, `driver-forced-include.h`,
+  `i386-aggregate-abi.h`, `global-after-static*`), and `NYC_VERIFY=1` rejects
+  `sqlite3_bind_double` (`store.local` verifier error) on the unmodified compiler.
 
 ### vectorizer window: exact blocker located inside SCEV
 
