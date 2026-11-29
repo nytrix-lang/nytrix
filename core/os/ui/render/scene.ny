@@ -976,56 +976,53 @@ fn _scene_anim_part_gpu_key(any part) str {
 }
 
 fn _scene_anim_rec_gpu_key(any rec) str {
-   if !is_list(rec) { return "" }
-   to_str(int(rec.get(11, -1))) + ":" +
+   if !is_list(rec) || rec.len <= 47 { return "" }
+   def node_idx = int(rec.get(11, -1))
+   def vcnt = int(rec.get(6, -1))
+   def icnt = int(rec.get(7, -1))
+   if node_idx < 0 || vcnt < 0 || icnt < 0 { return "" }
+   to_str(node_idx) + ":" +
    to_str(_scene_anim_gpu_rec_mat_idx(rec)) + ":" +
    to_str(int(rec.get(0, -1))) + ":" +
-   to_str(int(rec.get(6, -1))) + ":" +
-   to_str(int(rec.get(7, -1)))
+   to_str(vcnt) + ":" +
+   to_str(icnt)
 }
 
 fn _scene_anim_build_part_gpu_maps(any parts) list {
    mut exact = dict(16)
-   mut node = dict(16)
-   if !is_list(parts) { return [exact, node] }
+   mut valid = is_list(parts) && parts.len > 0
+   if !is_list(parts) { return [exact, false] }
    mut i = 0
    def n = parts.len
    while i < n {
       def p = parts.get(i, 0)
       if is_dict(p) {
          def k = _scene_anim_part_gpu_key(p)
-         if k.len > 0 && !exact.contains(k) { exact[k] = i }
-         def nk = to_str(int(p.get("node_idx", -1)))
-         if nk != "-1" && !node.contains(nk) { node[nk] = i }
+         if k.len <= 0 || int(p.get("node_idx", -1)) < 0 ||
+            int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
+            valid = false
+         } elif exact.contains(k) {
+            ;; Duplicate composite identities are ambiguous. Never pick the
+            ;; first primitive or fall back to node/order matching.
+            exact[k] = -1
+            valid = false
+         } else {
+            exact[k] = i
+         }
+      } else {
+         valid = false
       }
       i += 1
    }
-   [exact, node]
+   [exact, valid]
 }
 
-fn _scene_anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact, dict node, any rec, int fallback_i) int {
+fn _scene_anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact, any rec) int {
    def k = _scene_anim_rec_gpu_key(rec)
-   mut idx = int(exact.get(k, -1))
-   if idx >= 0 && idx < parts.len && !used.get(idx, false) { return idx }
-   def nk = is_list(rec) ? to_str(int(rec.get(11, -2))) : ""
-   idx = int(node.get(nk, -1))
-   if idx >= 0 && idx < parts.len && !used.get(idx, false) { return idx }
-   _scene_anim_find_part_index_for_gpu_rec(parts, used, rec, fallback_i)
-}
-
-fn _scene_anim_find_part_index_for_gpu_rec(any parts, dict used, any rec, int fallback_i) int {
-   if !is_list(parts) || !is_list(rec) { return -1 }
-   mut i = 0
-   while i < parts.len {
-      if !used.get(i, false) && _scene_anim_part_matches_gpu_rec(parts.get(i, 0), rec) { return i }
-      i += 1
-   }
-   i = 0
-   while i < parts.len {
-      if !used.get(i, false) && _scene_anim_part_node_matches_gpu_rec(parts.get(i, 0), rec) { return i }
-      i += 1
-   }
-   if fallback_i >= 0 && fallback_i < parts.len && !used.get(fallback_i, false) { return fallback_i }
+   if k.len <= 0 { return -1 }
+   def idx = int(exact.get(k, -1))
+   if idx >= 0 && idx < parts.len && !used.get(idx, false) &&
+      _scene_anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
    -1
 }
 
@@ -1043,37 +1040,61 @@ fn _scene_sync_rigid_anim_gpu(dict scene, any parts) dict {
       scene["anim_gpu_rigid_ready"] = false
       return scene
    }
-   mut gpu_slab = scene.get("gpu_parts_slab", 0)
+   ;; Scene dictionaries can retain a tagged pointer; normalize it before
+   ;; adding per-record byte offsets and mutating the native slab.
+   mut ptr gpu_slab = _scene_slab_ptr(scene.get("gpu_parts_slab", 0))
    def scene_lights_count = _scene_mesh_int(scene, "scene_lights_count", 0)
-   mut used_parts = dict(max(4, parts.len * 2))
    def part_maps = _scene_anim_build_part_gpu_maps(parts)
    def part_exact = part_maps.get(0, dict(0))
-   def part_node = part_maps.get(1, dict(0))
+   if !bool(part_maps.get(1, false)) {
+      scene["anim_gpu_rigid_ready"] = false
+      return scene
+   }
+   mut used_parts = dict(max(4, parts.len * 2))
+   mut part_indices = list(parts.len)
+   __list_set_len(part_indices, parts.len)
    mut all_matched = true
    mut i = 0
    def parts_n = parts.len
    while i < parts_n {
       def rec0 = gpu_parts.get(i, 0)
-      def part_i = _scene_anim_find_part_index_for_gpu_rec_fast(parts, used_parts, part_exact, part_node, rec0, i)
+      def part_i = _scene_anim_find_part_index_for_gpu_rec_fast(parts, used_parts, part_exact, rec0)
       def part = part_i >= 0 ? parts.get(part_i, 0) : 0
-      if is_dict(part) && is_list(rec0) {
+      def model_m = is_dict(part) ? part.get("model", 0) : 0
+      ;; Validate every matrix before the commit pass starts. A malformed
+      ;; later part must not leave earlier GPU records/slab entries updated.
+      if is_dict(part) && is_list(rec0) && _scene_anim_model_matrix_offset(model_m) >= 0 {
          used_parts[part_i] = true
-         def rec = _scene_sync_gpu_rec_from_part(rec0, part)
-         gpu_parts[i] = rec
-         if gpu_slab {
-            def base = gpu_slab + i * 256
-            _scene_store_gpu_part_model(base, rec.get(10, 0))
-         }
+         part_indices[i] = part_i
       } else {
          all_matched = false
       }
       i += 1
    }
-   if !all_matched {
+   if !all_matched || used_parts.len != parts_n {
       scene["anim_gpu_rigid_ready"] = false
       return scene
    }
+   i = 0
+   while i < parts_n {
+      def rec0 = gpu_parts.get(i, 0)
+      def part = parts.get(int(part_indices.get(i, -1)), 0)
+      def rec = _scene_sync_gpu_rec_from_part(rec0, part)
+      gpu_parts[i] = rec
+      if gpu_slab {
+         def base = gpu_slab + i * 256
+         if !_scene_store_gpu_part_model(base, rec.get(10, 0)) {
+            scene["anim_gpu_rigid_ready"] = false
+            return scene
+         }
+      }
+      i += 1
+   }
    if !gpu_slab { gpu_slab = _pack_scene_gpu_parts_slab(gpu_parts, scene_lights_count <= 0) }
+   if !gpu_slab {
+      scene["anim_gpu_rigid_ready"] = false
+      return scene
+   }
    scene["gpu_parts"] = gpu_parts
    scene["gpu_parts_slab"] = gpu_slab
    scene["gpu_parts_count"] = gpu_parts.len
@@ -1149,6 +1170,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       } else {
          scene["anim_parts_node_identity_ready"] = true
       }
+      ;; Optional rigid GPU update path; keep the conservative CPU path by default.
       rigid_gpu_fast = common.env_toggle("NY_GLTF_RIGID_GPU_ANIM", false) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(scene.get("gpu_parts", 0)) && scene.get("gpu_parts", []).len == parts.len && int(scene.get("gpu_parts_count", 0)) == parts.len && bool(scene.get("gpu_parts_slab", 0))
       scene["parts"] = parts
       scene["parts_count"] = is_list(parts) ? parts.len : 0
@@ -1510,7 +1532,9 @@ fn _scene_bounds_is_backdrop(any pmin, any pmax, f64 scene_area_like) bool {
 }
 
 fn _scene_part_is_backdrop(any part, f64 scene_area_like) bool {
-   if !is_dict(part)|| scene_area_like <= 0.0001 { return false }
+   if !is_dict(part) { return false }
+   if bool(part.get("is_backdrop", false)) { return true }
+   if scene_area_like <= 0.0001 { return false }
    _scene_bounds_is_backdrop(part.get("min", 0), part.get("max", 0), scene_area_like)
 }
 
@@ -2501,12 +2525,31 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
    def raw_sx=mxx-mnx
    def raw_sy=mxy-mny
    def raw_sz=mxz-mnz
-   def raw_max = max(raw_sx,max(raw_sy,raw_sz))
    def scene_area_like = max(raw_sx * raw_sy, max(raw_sx * raw_sz, raw_sy * raw_sz))
-   def fit_sc = (raw_max > 0.0001) ? (72.0 / raw_max) : 1.0
-   def fit_tx_sc = 0.0 - (mnx+mxx)*0.5*fit_sc
-   def fit_ty_sc = 0.0 - mny*fit_sc
-   def fit_tz_sc = 0.0 - (mnz+mxz)*0.5*fit_sc
+   ;; Fit scale and origin must use the same subject bounds as the camera.
+   ;; Otherwise a large skybox can shrink the city before its own bounds are
+   ;; used to position the camera, leaving the actual subject tiny in-frame.
+   mut fit_mnx, fit_mny, fit_mnz = mnx, mny, mnz
+   mut fit_mxx, fit_mxy, fit_mxz = mxx, mxy, mxz
+   def subject_bounds = _scene_subject_bounds_from_parts(mesh, scene_area_like)
+   if int(subject_bounds.get(0, 0)) > 0 && int(subject_bounds.get(1, 0)) > 0 {
+      def sbmin = subject_bounds.get(2, 0)
+      def sbmax = subject_bounds.get(3, 0)
+      if _scene_bounds_ok(sbmin, sbmax) {
+         fit_mnx, fit_mny = _scene_vec_num(sbmin, 0, mnx), _scene_vec_num(sbmin, 1, mny)
+         fit_mnz = _scene_vec_num(sbmin, 2, mnz)
+         fit_mxx, fit_mxy = _scene_vec_num(sbmax, 0, mxx), _scene_vec_num(sbmax, 1, mxy)
+         fit_mxz = _scene_vec_num(sbmax, 2, mxz)
+         mesh["fit_subject_bounds"] = true
+      }
+   }
+   def fit_raw_sx, fit_raw_sy = fit_mxx - fit_mnx, fit_mxy - fit_mny
+   def fit_raw_sz = fit_mxz - fit_mnz
+   def fit_raw_max = max(fit_raw_sx, max(fit_raw_sy, fit_raw_sz))
+   def fit_sc = (fit_raw_max > 0.0001) ? (72.0 / fit_raw_max) : 1.0
+   def fit_tx_sc = 0.0 - (fit_mnx+fit_mxx)*0.5*fit_sc
+   def fit_ty_sc = 0.0 - fit_mny*fit_sc
+   def fit_tz_sc = 0.0 - (fit_mnz+fit_mxz)*0.5*fit_sc
    def sp_sc = use_fit ? fit_sc : 1.0
    def fit_tx = use_fit ? fit_tx_sc : 0.0
    def fit_ty = use_fit ? fit_ty_sc : 0.0
@@ -2515,26 +2558,8 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
    mesh["fit_tx"] = fit_tx
    mesh["fit_ty"] = fit_ty
    mesh["fit_tz"] = fit_tz
-   mesh["fit_world_min"] = [mnx*sp_sc+fit_tx, mny*sp_sc+fit_ty, mnz*sp_sc+fit_tz]
-   mesh["fit_world_max"] = [mxx*sp_sc+fit_tx, mxy*sp_sc+fit_ty, mxz*sp_sc+fit_tz]
-   def subject_bounds = _scene_subject_bounds_from_parts(mesh, scene_area_like)
-   if int(subject_bounds.get(0, 0)) > 0 && int(subject_bounds.get(1, 0)) > 0 {
-      def sbmin = subject_bounds.get(2, 0)
-      def sbmax = subject_bounds.get(3, 0)
-      if _scene_bounds_ok(sbmin, sbmax) {
-         mesh["fit_subject_bounds"] = true
-         mesh["fit_world_min"] = [
-            _scene_vec_num(sbmin, 0, mnx) * sp_sc + fit_tx,
-            _scene_vec_num(sbmin, 1, mny) * sp_sc + fit_ty,
-            _scene_vec_num(sbmin, 2, mnz) * sp_sc + fit_tz
-         ]
-         mesh["fit_world_max"] = [
-            _scene_vec_num(sbmax, 0, mxx) * sp_sc + fit_tx,
-            _scene_vec_num(sbmax, 1, mxy) * sp_sc + fit_ty,
-            _scene_vec_num(sbmax, 2, mxz) * sp_sc + fit_tz
-         ]
-      }
-   }
+   mesh["fit_world_min"] = [fit_mnx*sp_sc+fit_tx, fit_mny*sp_sc+fit_ty, fit_mnz*sp_sc+fit_tz]
+   mesh["fit_world_max"] = [fit_mxx*sp_sc+fit_tx, fit_mxy*sp_sc+fit_ty, fit_mxz*sp_sc+fit_tz]
    def wb_min = mesh.get("fit_world_min",[mnx,mny,mnz])
    def wb_max = mesh.get("fit_world_max",[mxx,mxy,mxz])
    def wsx=_scene_vec_num(wb_max,0,mxx)-_scene_vec_num(wb_min,0,mnx)
@@ -2545,6 +2570,11 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
    def f64 tcx = (_scene_vec_num(wb_min, 0, mnx) + _scene_vec_num(wb_max, 0, mxx)) * 0.5
    def f64 tcy = (_scene_vec_num(wb_min, 1, mny) + _scene_vec_num(wb_max, 1, mxy)) * 0.5
    def f64 tcz = (_scene_vec_num(wb_min, 2, mnz) + _scene_vec_num(wb_max, 2, mxz)) * 0.5
+   if common.env_truthy("NY_UI_FITCAM_TRACE") {
+      print("[gltf:fit-bounds] subject=" + to_str(mesh.get("fit_subject_bounds", false)) +
+         " raw=" + to_str([fit_raw_sx, fit_raw_sy, fit_raw_sz]) +
+         " scale=" + to_str(sp_sc) + " world=" + to_str([wb_min, wb_max]))
+   }
    [mesh,
       mnx,
       mny,
@@ -2552,9 +2582,9 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
       mxx,
       mxy,
       mxz,
-      raw_sx,
-      raw_sy,
-      raw_sz,
+      fit_raw_sx,
+      fit_raw_sy,
+      fit_raw_sz,
       sp_sc,
       fit_tx,
       fit_ty,
@@ -2853,6 +2883,7 @@ fn scene_apply_fit(any mesh) any {
    def anim_count = _scene_mesh_int(mesh, "anim_count", 0)
    def skin_count = _scene_mesh_int(mesh, "skin_count", 0)
    def morph_count = _scene_mesh_int(mesh, "morph_target_count", 0)
+   def preserve_gltf_camera = to_str(mesh.get("fit_cam_source", "")) == "gltf_camera"
    if anim_count > 0 {
       def anim_idx = _scene_mesh_int(mesh, "anim_idx", 0)
       mut fit_time = 0.0
@@ -2863,6 +2894,20 @@ fn scene_apply_fit(any mesh) any {
       mesh = _scene_refresh_bounds_from_parts(mesh)
       mesh = _scene_refresh_orbit_from_parts(mesh, true)
       mesh = _scene_recompute_fit_from_bounds(mesh)
+      ;; Refit can update the model's bounds after sampling animation. Keep
+      ;; the authored glTF camera node while transforming it with the newly
+      ;; computed scene fit.
+      if preserve_gltf_camera {
+         def fit_scale = _scene_mesh_num(mesh, "fit_scale", 1.0)
+         def fit_tx = _scene_mesh_num(mesh, "fit_tx", 0.0)
+         def fit_ty = _scene_mesh_num(mesh, "fit_ty", 0.0)
+         def fit_tz = _scene_mesh_num(mesh, "fit_tz", 0.0)
+         def tcx = _scene_mesh_num(mesh, "fit_target_x", 0.0)
+         def tcy = _scene_mesh_num(mesh, "fit_target_y", 0.0)
+         def tcz = _scene_mesh_num(mesh, "fit_target_z", 0.0)
+         mesh = _scene_try_apply_gltf_camera(mesh, mesh.get("gltf_data", 0),
+            fit_scale, fit_tx, fit_ty, fit_tz, tcx, tcy, tcz, 1.0)
+      }
       return _scene_upload_static_pose_gpu(mesh, false)
    }
    if _scene_mesh_bool(mesh, "fit_applied", false) { return mesh }
@@ -2933,7 +2978,13 @@ fn _scene_try_apply_gltf_camera(
    f64 wspan
 )  dict {
    if !is_dict(mesh)|| !is_dict(gltf_data) { return mesh }
-   if gltf.gltf_camera_count(gltf_data)<= 0 { return mesh }
+   def camera_count = gltf.gltf_camera_count(gltf_data)
+   ;; glTF does not designate an active camera. A single camera is an
+   ;; unambiguous authored view; when a scene contains several (VirtualCity
+   ;; has cameras parented to many city objects), choosing one arbitrarily
+   ;; produces a misleading editor view. Keep the normal fitted orbit camera
+   ;; unless the asset has exactly one camera.
+   if camera_count != 1 { return mesh }
    def cam_instances = gltf.gltf_camera_instances(gltf_data)
    if !is_list(cam_instances)|| cam_instances.len == 0 { return mesh }
    def inst = cam_instances.get(0, 0)
@@ -2947,17 +2998,19 @@ fn _scene_try_apply_gltf_camera(
    def px = px0 * fit_scale + fit_tx
    def py = py0 * fit_scale + fit_ty
    def pz = pz0 * fit_scale + fit_tz
-   def txc, tyc = tcx, tcy
-   def tzc = tcz
-   mut fx, fy = txc - px, tyc - py
-   mut fz = tzc - pz
+   ;; glTF cameras look down their local -Z axis.  A camera node's forward
+   ;; vector is authoritative; aiming every imported camera at the scene AABB
+   ;; center can point it away from the authored view (notably VirtualCity,
+   ;; where the first camera is deliberately offset from the bounds center).
+   mut fx, fy = -float(world_m.get(8, 0.0)), -float(world_m.get(9, 0.0))
+   mut fz = -float(world_m.get(10, 1.0))
    def flen = sqrt(fx * fx + fy * fy + fz * fz)
    if flen > 0.000001 {
       fx, fy = fx / flen, fy / flen
       fz = fz / flen
    } else {
-      fx, fy = -float(world_m.get(8, 0.0)), -float(world_m.get(9, 0.0))
-      fz = -float(world_m.get(10, 1.0))
+      fx, fy = tcx - px, tcy - py
+      fz = tcz - pz
       def f2 = sqrt(fx * fx + fy * fy + fz * fz)
       if f2 > 0.000001 {
          fx, fy = fx / f2, fy / f2
@@ -2967,9 +3020,19 @@ fn _scene_try_apply_gltf_camera(
          fz = -1.0
       }
    }
+   def target_dist = max(1.0, sqrt((tcx - px) * (tcx - px) + (tcy - py) * (tcy - py) + (tcz - pz) * (tcz - pz)))
+   def txc, tyc = px + fx * target_dist, py + fy * target_dist
+   def tzc = pz + fz * target_dist
    def horiz = max(0.000001, sqrt(fx*fx + fz*fz))
    def yaw = atan2(fx, -fz) * 180.0 / PI
    def pitch = atan2(fy, horiz) * 180.0 / PI
+   if common.env_truthy("NY_UI_FITCAM_TRACE") {
+      print("[gltf:camera] node=" + to_str(inst.get("node_idx", -1)) +
+         " pos=[" + to_str(px) + "," + to_str(py) + "," + to_str(pz) + "]" +
+         " forward=[" + to_str(fx) + "," + to_str(fy) + "," + to_str(fz) + "]" +
+         " yaw=" + to_str(yaw) + " pitch=" + to_str(pitch) +
+         " target=[" + to_str(txc) + "," + to_str(tyc) + "," + to_str(tzc) + "]")
+   }
    mut out = mesh
    out["fit_cam_x"] = px
    out["fit_cam_y"] = py
@@ -5503,6 +5566,31 @@ fn _scene_gpu_part_pipeline(bool is_lines, bool is_points, bool unlit, bool nocu
    render.renderer_mesh_pipeline(is_lines, is_points, unlit, nocull, flip_winding, wants_alpha_pipe, fast_lit, no_punctual_lights)
 }
 
+fn _scene_anim_model_matrix_offset(any model_m) int {
+   if !is_list(model_m) { return -1 }
+   def n = model_m.len
+   mut off = -1
+   if n == 18 && (is_int(model_m.get(0, 0)) || is_float(model_m.get(0, 0))) &&
+      (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
+      int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
+      off = 2
+   } elif n >= 18 && is_str(model_m.get(16, 0)) {
+      off = 0
+   } elif n >= 16 {
+      off = 0
+   }
+   if off < 0 { return -1 }
+   mut i = 0
+   while i < 16 {
+      def value = model_m.get(off + i, 0)
+      if !is_int(value) && !is_float(value) { return -1 }
+      def f = float(value)
+      if is_nan(f) || is_inf(f) { return -1 }
+      i += 1
+   }
+   off
+}
+
 fn _scene_store_gpu_part_header(any base, list rec, any pipe, bool is_lines, bool is_points) bool {
    store32(base, int(rec.get(0, -1)), 0)
    store32_f32(base, float(rec.get(1, 1.0)), 4)
@@ -5519,24 +5607,16 @@ fn _scene_store_gpu_part_header(any base, list rec, any pipe, bool is_lines, boo
 }
 
 fn _scene_store_gpu_part_model(ptr base, any model_m) bool {
-   def n = is_list(model_m) ? model_m.len : 0
-   if !base || n <= 0 { return false }
+   if !base { return false }
    ;; Runtime/static glTF matrices come in two layouts:
    ;;   renderer mat4: [4,4,m00..m15]
    ;;   glTF mat4:     [m00..m15,"mat4",400]
    ;; Older animation packing only accepted the renderer layout and silently
    ;; left the slab model stale/identity for glTF node animation.  That made
    ;; simple assets like BoxAnimated freeze or split at high/sky positions.
-   store32(base, 0, 252)
-   mut off = -1
-   if n == 18 && int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
-      off = 2
-   } elif n >= 18 && is_str(model_m.get(16, 0)) {
-      off = 0
-   } elif n >= 16 {
-      off = 0
-   }
+   def off = _scene_anim_model_matrix_offset(model_m)
    if off < 0 { return false }
+   store32(base, 0, 252)
    mut j = 0
    while j < 16 {
       store32_f32(base + 64, float(model_m.get(off + j, (j == 0 || j == 5 || j == 10 || j == 15) ? 1.0 : 0.0)), j * 4)

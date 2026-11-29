@@ -509,10 +509,6 @@ fn _anim_apply_part_overrides(
    mut part_changed = false
    if node_idx >= 0 {
       if skin_idx < 0 {
-         ;; Animation matrices are rebuilt every sample. Try both numeric and
-         ;; string node keys, then always write the sampled matrix so nested
-         ;; parent/child node transforms cannot be skipped by stale identity
-         ;; or dictionary-key coercion checks.
          def world_list = anim_mats.get("__world_list", 0)
          def next_model = (is_list(world_list) && node_idx >= 0 && node_idx < world_list.len) ? world_list.get(node_idx, 0) : anim_mats.get(node_idx, anim_mats.get(to_str(node_idx), 0))
          if is_list(next_model) {
@@ -700,56 +696,53 @@ fn _anim_part_gpu_key(any part) str {
 }
 
 fn _anim_rec_gpu_key(any rec) str {
-   if !is_list(rec) { return "" }
-   to_str(int(rec.get(11, -1))) + ":" +
+   if !is_list(rec) || rec.len <= 47 { return "" }
+   def node_idx = int(rec.get(11, -1))
+   def vcnt = int(rec.get(6, -1))
+   def icnt = int(rec.get(7, -1))
+   if node_idx < 0 || vcnt < 0 || icnt < 0 { return "" }
+   to_str(node_idx) + ":" +
    to_str(_anim_gpu_rec_mat_idx(rec)) + ":" +
    to_str(int(rec.get(0, -1))) + ":" +
-   to_str(int(rec.get(6, -1))) + ":" +
-   to_str(int(rec.get(7, -1)))
+   to_str(vcnt) + ":" +
+   to_str(icnt)
 }
 
 fn _anim_build_part_gpu_maps(any parts) list {
    mut exact = dict(16)
-   mut node = dict(16)
-   if !is_list(parts) { return [exact, node] }
+   mut valid = is_list(parts) && parts.len > 0
+   if !is_list(parts) { return [exact, false] }
    mut i = 0
    def n = parts.len
    while i < n {
       def p = parts.get(i, 0)
       if is_dict(p) {
          def k = _anim_part_gpu_key(p)
-         if k.len > 0 && !exact.contains(k) { exact[k] = i }
-         def nk = to_str(int(p.get("node_idx", -1)))
-         if nk != "-1" && !node.contains(nk) { node[nk] = i }
+         if k.len <= 0 || int(p.get("node_idx", -1)) < 0 ||
+            int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
+            valid = false
+         } elif exact.contains(k) {
+            ;; Duplicate composite identities are ambiguous. Never pick the
+            ;; first primitive or fall back to node/order matching.
+            exact[k] = -1
+            valid = false
+         } else {
+            exact[k] = i
+         }
+      } else {
+         valid = false
       }
       i += 1
    }
-   [exact, node]
+   [exact, valid]
 }
 
-fn _anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact, dict node, any rec, int fallback_i) int {
+fn _anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact, any rec) int {
    def k = _anim_rec_gpu_key(rec)
-   mut idx = int(exact.get(k, -1))
-   if idx >= 0 && idx < parts.len && !used.get(idx, false) { return idx }
-   def nk = is_list(rec) ? to_str(int(rec.get(11, -2))) : ""
-   idx = int(node.get(nk, -1))
-   if idx >= 0 && idx < parts.len && !used.get(idx, false) { return idx }
-   _anim_find_part_index_for_gpu_rec(parts, used, rec, fallback_i)
-}
-
-fn _anim_find_part_index_for_gpu_rec(any parts, dict used, any rec, int fallback_i) int {
-   if !is_list(parts) || !is_list(rec) { return -1 }
-   mut i = 0
-   while i < parts.len {
-      if !used.get(i, false) && _anim_part_matches_gpu_rec(parts.get(i, 0), rec) { return i }
-      i += 1
-   }
-   i = 0
-   while i < parts.len {
-      if !used.get(i, false) && _anim_part_node_matches_gpu_rec(parts.get(i, 0), rec) { return i }
-      i += 1
-   }
-   if fallback_i >= 0 && fallback_i < parts.len && !used.get(fallback_i, false) { return fallback_i }
+   if k.len <= 0 { return -1 }
+   def idx = int(exact.get(k, -1))
+   if idx >= 0 && idx < parts.len && !used.get(idx, false) &&
+      _anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
    -1
 }
 
@@ -760,25 +753,42 @@ fn _anim_sync_gpu_rec_from_part(any rec, any part) any {
    rec
 }
 
-fn _anim_store_gpu_part_model(any base, any model_m) bool {
-   def n = is_list(model_m) ? model_m.len : 0
-   if !base || n <= 0 { return false }
-   ;; Runtime/static glTF matrices come in two layouts:
-   ;;   renderer mat4: [4,4,m00..m15]
-   ;;   glTF mat4:     [m00..m15,"mat4",400]
-   ;; Older animation packing only accepted the renderer layout and silently
-   ;; left the slab model stale/identity for glTF node animation.  That made
-   ;; simple assets like BoxAnimated freeze or split at high/sky positions.
-   store32(base, 0, 252)
+fn _anim_model_matrix_offset(any model_m) int {
+   if !is_list(model_m) { return -1 }
+   def n = model_m.len
    mut off = -1
-   if n == 18 && int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
+   if n == 18 && (is_int(model_m.get(0, 0)) || is_float(model_m.get(0, 0))) &&
+      (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
+      int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
       off = 2
    } elif n >= 18 && is_str(model_m.get(16, 0)) {
       off = 0
    } elif n >= 16 {
       off = 0
    }
+   if off < 0 { return -1 }
+   mut i = 0
+   while i < 16 {
+      def value = model_m.get(off + i, 0)
+      if !is_int(value) && !is_float(value) { return -1 }
+      def f = float(value)
+      if is_nan(f) || is_inf(f) { return -1 }
+      i += 1
+   }
+   off
+}
+
+fn _anim_store_gpu_part_model(ptr base, any model_m) bool {
+   if !base { return false }
+   ;; Runtime/static glTF matrices come in two layouts:
+   ;;   renderer mat4: [4,4,m00..m15]
+   ;;   glTF mat4:     [m00..m15,"mat4",400]
+   ;; Older animation packing only accepted the renderer layout and silently
+   ;; left the slab model stale/identity for glTF node animation.  That made
+   ;; simple assets like BoxAnimated freeze or split at high/sky positions.
+   def off = _anim_model_matrix_offset(model_m)
    if off < 0 { return false }
+   store32(base, 0, 252)
    mut j = 0
    while j < 16 {
       store32_f32(base + 64, float(model_m.get(off + j, (j == 0 || j == 5 || j == 10 || j == 15) ? 1.0 : 0.0)), j * 4)
@@ -794,35 +804,57 @@ fn _anim_sync_rigid_gpu_state(dict group, any parts) dict {
       group["anim_gpu_rigid_ready"] = false
       return group
    }
-   mut gpu_slab = group.get("gpu_parts_slab", 0)
+   ;; Dict/list storage can tag native pointers. Untag once before doing
+   ;; per-record pointer arithmetic or writing the live slab.
+   mut ptr gpu_slab = _scene_gpu_slab_ptr(group.get("gpu_parts_slab", 0))
+   if !gpu_slab {
+      group["anim_gpu_rigid_ready"] = false
+      return group
+   }
    def scene_lights_count = int(group.get("scene_lights_count", 0))
-   mut used_parts = dict(max(4, parts.len * 2))
    def part_maps = _anim_build_part_gpu_maps(parts)
    def part_exact = part_maps.get(0, dict(0))
-   def part_node = part_maps.get(1, dict(0))
+   if !bool(part_maps.get(1, false)) {
+      group["anim_gpu_rigid_ready"] = false
+      return group
+   }
+   mut used_parts = dict(max(4, parts.len * 2))
+   mut part_indices = list(parts.len)
+   __list_set_len(part_indices, parts.len)
    mut all_matched = true
    mut i = 0
    def parts_n = parts.len
    while i < parts_n {
       def rec0 = gpu_parts.get(i, 0)
-      def part_i = _anim_find_part_index_for_gpu_rec_fast(parts, used_parts, part_exact, part_node, rec0, i)
+      def part_i = _anim_find_part_index_for_gpu_rec_fast(parts, used_parts, part_exact, rec0)
       def part = part_i >= 0 ? parts.get(part_i, 0) : 0
-      if is_dict(part) && is_list(rec0) {
+      def model_m = is_dict(part) ? part.get("model", 0) : 0
+      ;; Validate every matrix before the commit pass starts. A malformed
+      ;; later record must not leave earlier slab transforms partially synced.
+      if is_dict(part) && is_list(rec0) && _anim_model_matrix_offset(model_m) >= 0 {
          used_parts[part_i] = true
-         def rec = _anim_sync_gpu_rec_from_part(rec0, part)
-         gpu_parts[i] = rec
-         if gpu_slab {
-            def base = gpu_slab + i * 256
-            _anim_store_gpu_part_model(base, rec.get(10, 0))
-         }
+         part_indices[i] = part_i
       } else {
          all_matched = false
       }
       i += 1
    }
-   if !all_matched || !gpu_slab {
+   if !all_matched || used_parts.len != parts_n {
       group["anim_gpu_rigid_ready"] = false
       return group
+   }
+   i = 0
+   while i < parts_n {
+      def rec0 = gpu_parts.get(i, 0)
+      def part = parts.get(int(part_indices.get(i, -1)), 0)
+      def rec = _anim_sync_gpu_rec_from_part(rec0, part)
+      gpu_parts[i] = rec
+      def base = gpu_slab + i * 256
+      if !_anim_store_gpu_part_model(base, rec.get(10, 0)) {
+         group["anim_gpu_rigid_ready"] = false
+         return group
+      }
+      i += 1
    }
    group["gpu_parts"] = gpu_parts
    group["gpu_parts_slab"] = gpu_slab
@@ -894,6 +926,8 @@ fn _apply_group_gltf_animation(dict group) dict {
       } else {
          group["anim_parts_node_identity_ready"] = true
       }
+      ;; Rigid TRS animation does not mutate geometry or material payloads.
+      ;; Keep this opt-in until the stale-slab keyframe issue is fully resolved.
       rigid_gpu_fast = ui_profile.env_toggle_cached("NY_GLTF_RIGID_GPU_ANIM", false) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(group.get("gpu_parts", 0)) && group.get("gpu_parts", []).len == parts.len && int(group.get("gpu_parts_count", 0)) == parts.len && bool(group.get("gpu_parts_slab", 0))
       if !rigid_gpu_fast {
          group["gpu_parts"] = []
