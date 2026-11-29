@@ -8,8 +8,8 @@
  * (two names, products) keeps its compact text and is equal only to itself,
  * which fails closed: the checker never assumes an equation it cannot see.
  */
-#ifndef NY_PARSER_INDEX_EXPR_H
-#define NY_PARSER_INDEX_EXPR_H
+#ifndef NY_PARSER_LINEARINDEX_H
+#define NY_PARSER_LINEARINDEX_H
 
 #include <ctype.h>
 #include <stdbool.h>
