@@ -1,0 +1,55 @@
+shape win32-ole-uri {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "file-drag"]
+  template ny-test-case
+  expect compile_and_run
+  expect_stdout "WIN32-OLE-URI-OK"
+  source ny <<'NY'
+use core
+use core.mem (memcmp, cstr)
+use core.os.ui.window.platform.win32.ole_file_drag as ole
+
+#windows {
+   #link "shell32"
+   #link "kernel32"
+   extern "" {
+      fn DragQueryFileW(ptr drop, u32 index, ptr path, u32 capacity) u32
+      fn GlobalFree(ptr memory) ptr
+   }
+}
+
+fn check(str input, str expected) any {
+   def p = ole.uri_path(input)
+   assert(p != 0, input)
+   assert(memcmp(p, expected, expected.len + 1) == 0, input)
+   free(p)
+}
+check("file:///C:/Program%20Files/a.txt", "C:\\Program Files\\a.txt")
+check("file://server/share/b.txt", "\\\\server\\share\\b.txt")
+check("FILE://LOCALHOST/C:/ok", "C:\\ok")
+check("C:/plain", "C:\\plain")
+check("file:///C:/%C3%A9.txt", "C:\\é.txt")
+assert(!ole.uri_path("https://example.com/file"), "reject non-file scheme")
+assert(!ole.uri_path("file:///C:/bad%2.txt"), "reject malformed percent escape")
+assert(!ole.uri_path("file:///C:/bad%00.txt"), "reject encoded NUL")
+assert(!ole.uri_path("file://server"), "reject server without path")
+#windows {
+   def input = cstr("#comment\r\nfile:///C:/Program%20Files/a.txt\r\nfile://server/share/b.txt\n")
+   def raw = zalloc(input.len)
+   __memcpy(raw, input, input.len)
+   def drop = ole.make_hdrop(raw)
+   free(raw)
+   assert(drop != 0, "create CF_HDROP")
+   assert(DragQueryFileW(drop, 0xffffffff, 0, 0) == 2, "two drop paths")
+   def path = zalloc(520)
+   assert(DragQueryFileW(drop, 0, path, 260) == 22, "local path length")
+   assert(load16(path, 0) == 67 && load16(path, 4) == 92, "local path contents")
+   assert(DragQueryFileW(drop, 1, path, 260) == 20, "network path length")
+   assert(load16(path, 0) == 92 && load16(path, 2) == 92, "network path prefix")
+   free(path)
+   GlobalFree(drop)
+}
+print("WIN32-OLE-URI-OK")
+NY
+}
