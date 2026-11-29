@@ -2702,7 +2702,8 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_
       return empty
    }
    def raster_os = _font_raster_oversample(font_obj)
-   mut bm = 0
+   ;; Rasterizers return bitmap dictionaries consumed by the glyph atlas cache.
+   mut any bm = nil
    if _dict_bool(font_obj, "lcd", false) { bm = lib_ttf.get_glyph_bitmap_lcd(info, scale * raster_os, scale * raster_os, gi) }
    if !bm { bm = lib_ttf.get_glyph_bitmap(info, scale * raster_os, scale * raster_os, gi) }
    ;; Measure advances at the logical font size.  Do not inherit the face size
