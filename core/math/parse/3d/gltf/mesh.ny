@@ -991,21 +991,21 @@ fn _gltf_indexed_append_instance_parts(
          if part_visible { scene_bounds = mat._gltf_scene_bounds_accum_part(scene_bounds, world_bounds) }
          def skin_state = scn._gltf_resolve_part_skin(gltf_data, g, data, nodes, part_node_idx, meta, vptr, vcnt)
          mut part = _gltf_make_indexed_part_from_state(vptr,
-               vcnt,
-               iptr,
-               icnt,
-               part_opts,
-               material_state,
-               mat_idx,
-               uv_set,
-               model,
-               part_node_idx,
-               skin_state,
-               part_visible,
-               has_gpu_instancing,
-               prim_mode,
-               world_bounds,
-               packed_color)
+            vcnt,
+            iptr,
+            icnt,
+            part_opts,
+            material_state,
+            mat_idx,
+            uv_set,
+            model,
+            part_node_idx,
+            skin_state,
+            part_visible,
+            has_gpu_instancing,
+            prim_mode,
+            world_bounds,
+            packed_color)
          if bool(meta.get("is_backdrop", false)) { part["is_backdrop"] = true }
          parts = parts.append(part)
          smi += 1
@@ -1106,8 +1106,8 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
             ;; planes.
             def mesh_name = str.lower(to_str(mesh.get("name", "")))
             meta["is_backdrop"] = mesh_name == "skbox" ||
-               str.find(mesh_name, "skybox") >= 0 ||
-               str.find(mesh_name, "skydome") >= 0
+            str.find(mesh_name, "skybox") >= 0 ||
+            str.find(mesh_name, "skydome") >= 0
             def targets = prim.get("targets", 0)
             def targets_n = is_list(targets) ? targets.len : 0
             if targets_n > 0 {

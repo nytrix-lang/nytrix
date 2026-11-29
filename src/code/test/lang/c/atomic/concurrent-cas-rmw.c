@@ -1,6 +1,8 @@
-/* Multi-threaded linearizability smoke test.  No reference-output oracle is
+/*
+ * Multi-threaded linearizability smoke test.  No reference-output oracle is
  * required: four workers each perform the same number of atomic updates;
- * no write can disappear, even under true concurrent scheduling. */
+ * no write can disappear, even under true concurrent scheduling.
+ */
 typedef unsigned long test_thread_t;
 extern int pthread_create(test_thread_t *, const void *,
                           void *(*)(void *), void *);
@@ -17,7 +19,9 @@ static void *work(void *arg) {
     while (!__atomic_compare_exchange_n(&count, &expected, expected + 1,
                                         1, __ATOMIC_SEQ_CST,
                                         __ATOMIC_ACQUIRE)) {
-      /* expected now contains the competing thread's observed old value */
+      /*
+       * expected now contains the competing thread's observed old value
+       */
     }
   }
   return (void *)0;

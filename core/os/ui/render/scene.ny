@@ -999,7 +999,7 @@ fn _scene_anim_build_part_gpu_maps(any parts) list {
       if is_dict(p) {
          def k = _scene_anim_part_gpu_key(p)
          if k.len <= 0 || int(p.get("node_idx", -1)) < 0 ||
-            int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
+         int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
             valid = false
          } elif exact.contains(k) {
             ;; Duplicate composite identities are ambiguous. Never pick the
@@ -1022,7 +1022,7 @@ fn _scene_anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact
    if k.len <= 0 { return -1 }
    def idx = int(exact.get(k, -1))
    if idx >= 0 && idx < parts.len && !used.get(idx, false) &&
-      _scene_anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
+   _scene_anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
    -1
 }
 
@@ -5571,8 +5571,8 @@ fn _scene_anim_model_matrix_offset(any model_m) int {
    def n = model_m.len
    mut off = -1
    if n == 18 && (is_int(model_m.get(0, 0)) || is_float(model_m.get(0, 0))) &&
-      (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
-      int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
+   (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
+   int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
       off = 2
    } elif n >= 18 && is_str(model_m.get(16, 0)) {
       off = 0

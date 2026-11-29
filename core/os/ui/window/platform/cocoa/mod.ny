@@ -1238,6 +1238,7 @@ fn _take_drag_event(any hwnd) any {
    _drag_events = _drag_events.delete(hwnd)
    event
 }
+
 mut _known_display_ids = []
 mut _displays_initialized = false
 mut _touch_identity_ids = dict(8)
@@ -1288,7 +1289,7 @@ fn _cocoa_touch_apply(any win, int phase, any identity, f64 x, f64 y) any {
    def contact = touches.get(found)
    def id = contact.get("id", 0)
    def event_type = phase == 1 ? EVENT_TOUCH_BEGIN :
-      (phase == 2 ? EVENT_TOUCH_MOVE : (phase == 8 ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
+   (phase == 2 ? EVENT_TOUCH_MOVE : (phase == 8 ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
    def data = {"id": id, "x": x, "y": y, "space": "device_normalized", "indirect": true}
    _push_event(win, event_type, data)
    if phase == 2 { touches = touches.set(found, contact.set("x", x).set("y", y)) }
@@ -1321,10 +1322,12 @@ fn _cocoa_emit_touches(any self, any event, int wanted_phase) any {
 }
 
 fn _cocoa_touches_began(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 1) }
-fn _cocoa_touches_moved(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 2) }
-fn _cocoa_touches_ended(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 8) }
-fn _cocoa_touches_cancelled(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 16) }
 
+fn _cocoa_touches_moved(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 2) }
+
+fn _cocoa_touches_ended(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 8) }
+
+fn _cocoa_touches_cancelled(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 16) }
 def _COCOA_KEY_MAP = [[0x00, backend_api.KEY_A], [0x01, backend_api.KEY_S], [0x02, backend_api.KEY_D], [0x03, backend_api.KEY_F], [0x04, backend_api.KEY_H], [0x05, backend_api.KEY_G], [0x06, backend_api.KEY_Z], [0x07, backend_api.KEY_X], [0x08, backend_api.KEY_C], [0x09, backend_api.KEY_V], [0x0A, backend_api.KEY_WORLD_1], [0x0B, backend_api.KEY_B], [0x0C, backend_api.KEY_Q], [0x0D, backend_api.KEY_W], [0x0E, backend_api.KEY_E], [0x0F, backend_api.KEY_R], [0x10, backend_api.KEY_Y], [0x11, backend_api.KEY_T], [0x12, backend_api.KEY_1], [0x13, backend_api.KEY_2], [0x14, backend_api.KEY_3], [0x15, backend_api.KEY_4], [0x16, backend_api.KEY_6], [0x17, backend_api.KEY_5], [0x18, backend_api.KEY_EQUAL], [0x19, backend_api.KEY_9], [0x1A, backend_api.KEY_7], [0x1B, backend_api.KEY_MINUS], [0x1C, backend_api.KEY_8], [0x1D, backend_api.KEY_0], [0x1E, backend_api.KEY_RIGHT_BRACKET], [0x1F, backend_api.KEY_O], [0x20, backend_api.KEY_U], [0x21, backend_api.KEY_LEFT_BRACKET], [0x22, backend_api.KEY_I], [0x23, backend_api.KEY_P], [0x24, backend_api.KEY_ENTER], [0x25, backend_api.KEY_L], [0x26, backend_api.KEY_J], [0x27, backend_api.KEY_APOSTROPHE], [0x28, backend_api.KEY_K], [0x29, backend_api.KEY_SEMICOLON], [0x2A, backend_api.KEY_BACKSLASH], [0x2B, backend_api.KEY_COMMA], [0x2C, backend_api.KEY_SLASH], [0x2D, backend_api.KEY_N], [0x2E, backend_api.KEY_M], [0x2F, backend_api.KEY_PERIOD], [0x30, backend_api.KEY_TAB], [0x31, backend_api.KEY_SPACE], [0x32, backend_api.KEY_GRAVE_ACCENT], [0x33, backend_api.KEY_BACKSPACE], [0x35, backend_api.KEY_ESCAPE], [0x36, backend_api.KEY_RIGHT_SUPER], [0x37, backend_api.KEY_LEFT_SUPER], [0x38, backend_api.KEY_LEFT_SHIFT], [0x39, backend_api.KEY_CAPS_LOCK], [0x3A, backend_api.KEY_LEFT_ALT], [0x3B, backend_api.KEY_LEFT_CONTROL], [0x3C, backend_api.KEY_RIGHT_SHIFT], [0x3D, backend_api.KEY_RIGHT_ALT], [0x3E, backend_api.KEY_RIGHT_CONTROL], [0x3F, backend_api.KEY_LEFT_SUPER], [0x40, backend_api.KEY_F17], [0x41, backend_api.KEY_KP_DECIMAL], [0x43, backend_api.KEY_KP_MULTIPLY], [0x45, backend_api.KEY_KP_ADD], [0x47, backend_api.KEY_NUM_LOCK], [0x4B, backend_api.KEY_KP_DIVIDE], [0x4C, backend_api.KEY_KP_ENTER], [0x4E, backend_api.KEY_KP_SUBTRACT], [0x4F, backend_api.KEY_F18], [0x50, backend_api.KEY_F19], [0x51, backend_api.KEY_KP_EQUAL], [0x52, backend_api.KEY_KP_0], [0x53, backend_api.KEY_KP_1], [0x54, backend_api.KEY_KP_2], [0x55, backend_api.KEY_KP_3], [0x56, backend_api.KEY_KP_4], [0x57, backend_api.KEY_KP_5], [0x58, backend_api.KEY_KP_6], [0x59, backend_api.KEY_KP_7], [0x5A, backend_api.KEY_F20], [0x5B, backend_api.KEY_KP_8], [0x5C, backend_api.KEY_KP_9], [0x60, backend_api.KEY_F5], [0x61, backend_api.KEY_F6], [0x62, backend_api.KEY_F7], [0x63, backend_api.KEY_F3], [0x64, backend_api.KEY_F8], [0x65, backend_api.KEY_F9], [0x67, backend_api.KEY_F11], [0x69, backend_api.KEY_PRINT_SCREEN], [0x6A, backend_api.KEY_F16], [0x6B, backend_api.KEY_F14], [0x6D, backend_api.KEY_F10], [0x6E, backend_api.KEY_MENU], [0x6F, backend_api.KEY_F12], [0x71, backend_api.KEY_F15], [0x72, backend_api.KEY_INSERT], [0x73, backend_api.KEY_HOME], [0x74, backend_api.KEY_PAGE_UP], [0x75, backend_api.KEY_DELETE], [0x76, backend_api.KEY_F4], [0x77, backend_api.KEY_END], [0x78, backend_api.KEY_F2], [0x79, backend_api.KEY_PAGE_DOWN], [0x7A, backend_api.KEY_F1], [0x7B, backend_api.KEY_LEFT], [0x7C, backend_api.KEY_RIGHT], [0x7D, backend_api.KEY_DOWN], [0x7E, backend_api.KEY_UP]]
 mut any _cocoa_key_dict = nil
 
@@ -1709,7 +1712,6 @@ fn _ime_view_key_down(any self, any sel, any event) any {
 }
 
 fn _ime_view_do_command(any self, any sel, any command) any { 0 }
-
 mut _a11y_element_class = 0
 mut _a11y_children_by_view = dict(8)
 mut _a11y_children_by_element = dict(32)
@@ -1992,7 +1994,9 @@ fn _a11y_queue_action(any self, str action, any value=0) bool {
 }
 
 fn _a11y_perform_press(any self, any sel) bool { _a11y_queue_action(self, "activate") }
+
 fn _a11y_perform_increment(any self, any sel) bool { _a11y_queue_action(self, "increment") }
+
 fn _a11y_perform_decrement(any self, any sel) bool { _a11y_queue_action(self, "decrement") }
 
 fn _a11y_set_value(any self, any sel, any value) any {
@@ -2083,7 +2087,7 @@ fn text_input_state(any win) dict {
    if !view { return dict(4) }
    def hwnd = _handle_from(win)
    {"wanted": bool(__cocoa_text_enabled(view)), "focused": objc_msgSend_i64(hwnd, get_selector("isKeyWindow")) != 0,
-    "shown_preedit": to_str(__cocoa_text_marked(view))}
+      "shown_preedit": to_str(__cocoa_text_marked(view))}
 }
 
 fn _drain_text_events(any win) any {
@@ -3067,7 +3071,6 @@ fn destroy_basic_window(any win) bool {
       __cocoa_text_disable(view)
       __cocoa_text_forget(view)
    }
-
    def drag_event = _drag_mouse_down_events.get(hwnd, 0)
    if drag_event {
       objc_msgSend(drag_event, get_selector("release"))
@@ -3265,7 +3268,7 @@ fn get_cocoa_view(any win) any {
       _a11y_role_description("treeitem") == "outline row",
       "Cocoa accessibility role descriptions preserve semantic widget names")
    assert(_a11y_frame_in_parent([20, 16, 10, 8], 100.0,
-      {"bounds": [5, 7, 40, 30]} ) == [15.0, 13.0, 10.0, 8.0],
+         {"bounds": [5, 7, 40, 30]} ) == [15.0, 13.0, 10.0, 8.0],
       "Cocoa nested accessibility bounds subtract the parent origin in both axes")
    def str ime_cursor_probe = "A😀B"
    def ime_cursor_bytes = cstr(ime_cursor_probe)
@@ -3327,7 +3330,7 @@ fn get_cocoa_view(any win) any {
       assert(checkbox_value && objc_msgSend_i64(checkbox_value, get_selector("boolValue")) != 0,
          "Cocoa checkbox value remains available when generic value is nil")
       assert(!set_accessibility_tree(hidden,
-         {"children": [{"id": "bad", "children": "invalid"}]}),
+            {"children": [{"id": "bad", "children": "invalid"}]}),
          "Cocoa accessibility rejects malformed nested children")
       def after_children = objc_msgSend_ptr(view, get_selector("accessibilityChildren"))
       assert(after_children == before_children && objc_msgSend_i64(after_children, get_selector("count")) == 1,

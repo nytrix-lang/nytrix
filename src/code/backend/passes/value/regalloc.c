@@ -1557,8 +1557,10 @@ static size_t *compute_loop_depth(size_t nb, const size_vec_t *succ) {
     for (size_t i = 0; i < succ[b].len; ++i) {
       size_t t = succ[b].data[i];
       if (t <= b) {
-        /* Unsigned differences deliberately use modulo arithmetic. The
-         * prefix sum recovers exactly the original per-block counts. */
+        /*
+         * Unsigned differences deliberately use modulo arithmetic. The
+         * prefix sum recovers exactly the original per-block counts.
+         */
         depth[t]++;
         if (b + 1 < nb)
           depth[b + 1]--;

@@ -1,4 +1,6 @@
-/* NYC's register arithmetic subset does not model a memory clobber. */
+/*
+ * NYC's register arithmetic subset does not model a memory clobber.
+ */
 int main(void) {
   unsigned long value = 1;
   unsigned long increment = 2;

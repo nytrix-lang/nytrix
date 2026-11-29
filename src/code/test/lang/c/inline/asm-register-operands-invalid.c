@@ -1,4 +1,6 @@
-/* NYC intentionally does not model the SIMD register-class constraint. */
+/*
+ * NYC intentionally does not model the SIMD register-class constraint.
+ */
 int main(void) {
   unsigned long value = 1;
   unsigned long result;

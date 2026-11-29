@@ -1,4 +1,5 @@
-/* branch-misprediction: what an unpredictable conditional branch costs.
+/*
+ * branch-misprediction: what an unpredictable conditional branch costs.
  *
  * One loop sums every element of a random byte-valued array that is at or
  * above a threshold. The same loop runs over the data unsorted and sorted,
@@ -17,12 +18,14 @@
 
 #define NOINLINE __attribute__((noinline))
 
-/* Branchy. The taken arm holds an empty volatile asm on the accumulator.
+/*
+ * Branchy. The taken arm holds an empty volatile asm on the accumulator.
  * The asm costs nothing, but the compiler may not execute it speculatively,
  * so it cannot if-convert the arm into a csel or vectorise the loop: a real
  * conditional branch on the data has to stay. This is the shape any loop
  * keeps when the taken arm does something the compiler cannot hoist, such
- * as a store it cannot prove safe or a call. */
+ * as a store it cannot prove safe or a call.
+ */
 NOINLINE static uint64_t sum_branchy(const uint32_t *a, size_t n, uint32_t t) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) {
@@ -35,11 +38,13 @@ NOINLINE static uint64_t sum_branchy(const uint32_t *a, size_t n, uint32_t t) {
     return sum;
 }
 
-/* Branchless. The select is unconditional, so the compiler emits csel and
+/*
+ * Branchless. The select is unconditional, so the compiler emits csel and
  * no branch depends on the data. The same empty asm sits on the
  * accumulator, but outside the select, so the only difference from
  * sum_branchy is where the condition is resolved. The asm also keeps the
- * loop scalar, which is the like-for-like comparison with the branchy loop. */
+ * loop scalar, which is the like-for-like comparison with the branchy loop.
+ */
 NOINLINE static uint64_t sum_branchless(const uint32_t *a, size_t n, uint32_t t) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) {
@@ -50,10 +55,12 @@ NOINLINE static uint64_t sum_branchless(const uint32_t *a, size_t n, uint32_t t)
     return sum;
 }
 
-/* The same select with no asm at all, which is what a reader would write.
+/*
+ * The same select with no asm at all, which is what a reader would write.
  * At -O2 clang vectorises it into a NEON compare, and-mask and widening add
  * over several lanes per instruction. Included so the scalar branchless
- * number is not mistaken for the best the compiler can do. */
+ * number is not mistaken for the best the compiler can do.
+ */
 NOINLINE static uint64_t sum_vector(const uint32_t *a, size_t n, uint32_t t) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) {
@@ -63,8 +70,10 @@ NOINLINE static uint64_t sum_vector(const uint32_t *a, size_t n, uint32_t t) {
     return sum;
 }
 
-/* splitmix64: deterministic, so every run and every variant sees the same
- * data and the checksums are comparable across runs. */
+/*
+ * splitmix64: deterministic, so every run and every variant sees the same
+ * data and the checksums are comparable across runs.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -93,12 +102,16 @@ int main(void) {
     const int quick = env_int("QUICK", 0);
     const size_t n = quick ? ((size_t)1 << 18) : ((size_t)1 << 22);
     const int reps = env_int("REPS", quick ? 5 : 31);
-    /* bench.cmake passes the clock_estimate result so cycles can be derived. */
+    /*
+     * bench.cmake passes the clock_estimate result so cycles can be derived.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
-    /* The condition is true for half the values at 128 and for 13 of 256
+    /*
+     * The condition is true for half the values at 128 and for 13 of 256
      * at 243, about 5 percent. The compiled branch skips the add, so it is
      * taken when the condition is false; either way the mispredict rate on
-     * random data is the minority fraction, and both are unpredictable. */
+     * random data is the minority fraction, and both are unpredictable.
+     */
     const uint32_t thresholds[2] = {128, 243};
     const kernel_t kernels[3] = {
         {"branchy", sum_branchy},
@@ -107,8 +120,10 @@ int main(void) {
     };
     const char *orders[2] = {"unsorted", "sorted"};
 
-    /* The brief wants at least 10 reps behind any reported number; the
-     * smoke test may use fewer. */
+    /*
+     * The brief wants at least 10 reps behind any reported number; the
+     * smoke test may use fewer.
+     */
     const int min_reps = quick ? 3 : 10;
     if (reps < min_reps) {
         fprintf(stderr, "REPS must be at least %d%s\n", min_reps, quick ? " under QUICK=1" : "");
@@ -122,9 +137,11 @@ int main(void) {
         return 1;
     }
 
-    /* Fill from the top byte of the generator, then build a histogram so
+    /*
+     * Fill from the top byte of the generator, then build a histogram so
      * the reference sums come from a different computation than the
-     * kernels under test. */
+     * kernels under test.
+     */
     uint64_t hist[256] = {0};
     uint64_t state = 0x0123456789ABCDEFull;
     for (size_t i = 0; i < n; i++) {
@@ -156,9 +173,11 @@ int main(void) {
     }
     if (ghz > 0) printf("RESULT clock %.2f GHz\n", ghz);
 
-    /* Variant v = ti * 6 + oi * 3 + ki. Samples are taken round-robin, one
+    /*
+     * Variant v = ti * 6 + oi * 3 + ki. Samples are taken round-robin, one
      * pass of every variant per rep, so machine noise that drifts over the
-     * run lands on every variant alike instead of on whichever ran last. */
+     * run lands on every variant alike instead of on whichever ran last.
+     */
     const int nvariants = 2 * 2 * 3;
     double *samples = (double *)malloc(sizeof(double) * (size_t)nvariants * (size_t)reps);
     int mismatches = 0;

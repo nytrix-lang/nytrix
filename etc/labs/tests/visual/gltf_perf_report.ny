@@ -51,17 +51,17 @@ fn make_report(str csv_path, str html_path, str comparison_report) int {
    mut worst = 0.0
    mut total_ms = 0.0
    mut html = "<!doctype html><html lang='en'><meta charset='utf-8'>" +
-      "<title>Nytrix glTF Vulkan performance</title><style>" +
-      "body{font:15px system-ui;background:#161820;color:#eee;max-width:1200px;margin:32px auto}" +
-      "table{width:100%;border-collapse:collapse}th{text-align:left;position:sticky;top:0;background:#222733}" +
-      "td,th{padding:8px;border-bottom:1px solid #383d49}tr:hover{background:#282d39}" +
-      "td.num{font-variant-numeric:tabular-nums;text-align:right}" +
-      "p{color:#bac1cc}a{color:#a7c9ff}</style>" +
-      "<h1>Nytrix glTF Vulkan performance</h1>" +
-      "<p>CPU wall time per submitted frame, after four warmup frames. FPS is an estimated submission rate, " +
-      "not GPU timestamp throughput. Each model is measured with the full Editor/Inspector panel visible. " +
-      "Reference screenshots use different lighting, cameras, and animation frames.</p>"
-   mut body = "<table><thead><tr><th>Model (slowest first)</th><th>Frames</th><th>FPS est.</th><th>Mean ms</th><th>Min ms</th><th>Max ms</th><th>Draws</th><th>Vertices</th><th>Load ms</th></tr></thead><tbody>"
+   "<title>Nytrix glTF Vulkan performance</title><style>" +
+   "body{font:15px system-ui;background:#161820;color:#eee;max-width:1200px;margin:32px auto}" +
+   "table{width:100%;border-collapse:collapse}th{text-align:left;position:sticky;top:0;background:#222733}" +
+   "td,th{padding:8px;border-bottom:1px solid #383d49}tr:hover{background:#282d39}" +
+   "td.num{font-variant-numeric:tabular-nums;text-align:right}" +
+   "p{color:#bac1cc}a{color:#a7c9ff}</style>" +
+   "<h1>Nytrix glTF Vulkan performance</h1>" +
+   "<p>CPU wall time per submitted frame, after four warmup frames. FPS is an estimated submission rate, " +
+   "not GPU timestamp throughput. Each model is measured with the full Editor/Inspector panel visible. " +
+   "Reference screenshots use different lighting, cameras, and animation frames.</p>"
+   mut body = "<table><thead><tr><th>Model(slowest first)</th><th>Frames</th><th>FPS est.</th><th>Mean ms</th><th>Min ms</th><th>Max ms</th><th>Draws</th><th>Vertices</th><th>Load ms</th></tr></thead><tbody>"
    for raw in rows {
       def row = str.split(to_str(raw), ",")
       if row.len != 10 { print("gltf_perf: invalid sorted row") return 1 }
@@ -74,19 +74,19 @@ fn make_report(str csv_path, str html_path, str comparison_report) int {
       def name = to_str(row.get(0, ""))
       def anchor = str.str_replace(name, " ", "_")
       body += "<tr><td><a href='" + esc(comparison_report) + "#" + esc(anchor) + "'>" + esc(name) + "</a></td>" +
-         "<td class='num'>" + esc(to_str(row.get(1, "0"))) + "</td>" +
-         "<td class='num'>" + str.to_fixed(fps, 1) + "</td>" +
-         "<td class='num'>" + str.to_fixed(ms, 2) + "</td>" +
-         "<td class='num'>" + esc(to_str(row.get(3, "0"))) + "</td>" +
-         "<td class='num'>" + esc(to_str(row.get(4, "0"))) + "</td>" +
-         "<td class='num'>" + esc(to_str(row.get(6, "0"))) + "</td>" +
-         "<td class='num'>" + esc(to_str(row.get(7, "0"))) + "</td>" +
-         "<td class='num'>" + esc(to_str(row.get(9, "0"))) + "</td></tr>"
+      "<td class='num'>" + esc(to_str(row.get(1, "0"))) + "</td>" +
+      "<td class='num'>" + str.to_fixed(fps, 1) + "</td>" +
+      "<td class='num'>" + str.to_fixed(ms, 2) + "</td>" +
+      "<td class='num'>" + esc(to_str(row.get(3, "0"))) + "</td>" +
+      "<td class='num'>" + esc(to_str(row.get(4, "0"))) + "</td>" +
+      "<td class='num'>" + esc(to_str(row.get(6, "0"))) + "</td>" +
+      "<td class='num'>" + esc(to_str(row.get(7, "0"))) + "</td>" +
+      "<td class='num'>" + esc(to_str(row.get(9, "0"))) + "</td></tr>"
    }
    body += "</tbody></table></html>"
    html += "<p>Models: " + to_str(rows.len) + " · under 30 FPS: " + to_str(slow_30) +
-      " · under 60 FPS: " + to_str(slow_60) +
-      " · mean of model frame times: " + str.to_fixed(total_ms / float(rows.len), 2) + " ms</p>"
+   " · under 60 FPS: " + to_str(slow_60) +
+   " · mean of model frame times: " + str.to_fixed(total_ms / float(rows.len), 2) + " ms</p>"
    html += body
    if is_err(file_write(html_path, html)) { print("gltf_perf: cannot write " + html_path) return 1 }
    print("gltf_perf: " + to_str(rows.len) + " models; <30 FPS=" + to_str(slow_30) +
@@ -96,5 +96,5 @@ fn make_report(str csv_path, str html_path, str comparison_report) int {
 
 def cli = args()
 exit(make_report(to_str(cli.get(1, "build/gltf-testing-perf.csv")),
-   to_str(cli.get(2, "build/gltf-testing-perf.html")),
-   to_str(cli.get(3, "gltf-testing-panel-report.html"))))
+      to_str(cli.get(2, "build/gltf-testing-perf.html")),
+      to_str(cli.get(3, "gltf-testing-panel-report.html"))))

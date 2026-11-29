@@ -1,7 +1,9 @@
-/* Extract bounded rectangular 2D/3D or triangular 2D SCoPs. Each statement
+/*
+ * Extract bounded rectangular 2D/3D or triangular 2D SCoPs. Each statement
  * retains its original instruction order. CFG and SSA uses certify the shape;
  * accesses use byte coordinates of stack objects or conditional raw C pointer
- * roots. External roots require an emitted overflow/disjointness guard. */
+ * roots. External roots require an emitted overflow/disjointness guard.
+ */
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
@@ -15,9 +17,11 @@ static bool checked(ny_i128 v, int64_t *out) {
   return true;
 }
 
-/* Only raw C functions opt into speculative pointer versioning. Valid C
+/*
+ * Only raw C functions opt into speculative pointer versioning. Valid C
  * accesses do not wrap the address space or trap; guard disjoint ranges
- * before exploiting independence between different pointer SSA roots. */
+ * before exploiting independence between different pointer SSA roots.
+ */
 static bool external_root(const nyr_func_t *f,const nyr_inst_t *in) {
   return f->untagged_values&&in->op==NYIR_LOAD_LOCAL&&in->imm>=0&&
          (uint64_t)in->imm<f->param_count&&f->param_types&&
@@ -92,9 +96,11 @@ static bool affine(const nyr_func_t *f, const int *defs,
   return checked((ny_i128)a.constant * scale, &out->constant);
 }
 
-/* Modular ADD/SUB/MUL/SHL address expressions are equal modulo 2^64 to
+/*
+ * Modular ADD/SUB/MUL/SHL address expressions are equal modulo 2^64 to
  * base + affine offset. The final mathematical offset must fit within the
- * live allocation. Natural alignment also excludes unaligned traps. */
+ * live allocation. Natural alignment also excludes unaligned traps.
+ */
 static bool access_model(const nyr_func_t *f, const int *defs,
                          nyr_poly_region_t *r, const nyr_inst_t *in) {
   if (r->access_count == NYR_POLY_MAX_ACCESS ||
@@ -140,24 +146,30 @@ static bool pure(const nyr_inst_t *in) {
   case NYIR_I64_TO_F32: case NYIR_I64_TO_F64:
   case NYIR_ADD_F32: case NYIR_SUB_F32: case NYIR_MUL_F32:
   case NYIR_ADD_F64: case NYIR_SUB_F64: case NYIR_MUL_F64:
-    /* Reordering independent FP statements requires explicit fast-math. */
+    /*
+     * Reordering independent FP statements requires explicit fast-math.
+     */
     return nyr_fast_math();
   default:
     return false;
   }
 }
 
-/* Consume non-NOP instructions in the canonical header/body/latch layout.
+/*
+ * Consume non-NOP instructions in the canonical header/body/latch layout.
  * The CFG checks below additionally reject any hidden incoming or outgoing
- * edge, including edges into the middle of the region. */
+ * edge, including edges into the middle of the region.
+ */
 static const nyr_inst_t *take(const nyr_func_t *f, size_t *p, nyr_op_t op) {
   while (*p < f->len && f->data[*p].op == NYIR_NOP) ++*p;
   if (*p >= f->len || f->data[*p].op != op) return NULL;
   return &f->data[(*p)++];
 }
 
-/* Normalize the original integer recurrence to a zero-based ordinal. The
- * failing exit test must also be representable: a wrapping IV is not affine. */
+/*
+ * Normalize the original integer recurrence to a zero-based ordinal. The
+ * failing exit test must also be representable: a wrapping IV is not affine.
+ */
 static bool recurrence(const nyr_func_t *f, const int *defs, int iv, int next,
                        int64_t *step) {
   if (next < 0 || next >= f->next_value || defs[next] < 0) return false;
@@ -193,10 +205,12 @@ static bool trip_count(int64_t start, int64_t limit, int64_t step,
   return true;
 }
 
-/* A symbolic unit-step bound is usable only when it dominates the entire
+/*
+ * A symbolic unit-step bound is usable only when it dominates the entire
  * region and shared range analysis proves a finite nonnegative envelope.
  * Dependence analysis uses that envelope; regeneration uses the original
- * SSA bound, so no runtime iteration is invented. */
+ * SSA bound, so no runtime iteration is invented.
+ */
 static bool symbolic_bound(const nyr_func_t *f, const int *defs,
                            const nyr_cfg_t *cfg, nyr_value_fact_t **facts,
                            nyr_poly_region_t *r, unsigned d, int value, int64_t init,
@@ -237,10 +251,12 @@ static bool symbolic_bound(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* Literal loop limits may be materialized immediately after the header
+/*
+ * Literal loop limits may be materialized immediately after the header
  * PHI rather than in the preheader. They have no effects; the later
  * use-def check rejects escaping constants and regeneration recreates
- * any literal also used by the retained body. */
+ * any literal also used by the retained body.
+ */
 static void header_constants(const nyr_func_t *f,size_t *p) {
   while (*p<f->len&&(f->data[*p].op==NYIR_NOP||
          (f->data[*p].op==NYIR_CONST_I64&&pure(&f->data[*p])))) ++*p;
@@ -294,7 +310,9 @@ static bool header(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
     if (!trip_count(init,limit,step,cmp->cmp,&r->extent[d])) return false;
   } else if (!symbolic_bound(f,defs,cfg,facts,r,d,cmp->b,init,step,cmp->cmp)) return false;
   if (upper) {
-    /* The two axes share an identical ordinal envelope at runtime. */
+    /*
+     * The two axes share an identical ordinal envelope at runtime.
+     */
     if (r->extent[d]!=r->extent[0]||r->symbolic[d]!=r->symbolic[0]||
         (r->symbolic[d]&&(r->bound_value[d]!=r->bound_value[0]||
                         r->inclusive[d]!=r->inclusive[0]))) return false;
@@ -316,8 +334,10 @@ static bool increment(const nyr_func_t *f, const int *defs, size_t at,
 }
 
 static bool header_shape(const nyr_func_t *f, size_t *p);
-/* Small pure preheader for an affine inner start such as i+1. The region's
- * use-def check still forbids erasing any value needed by the retained body. */
+/*
+ * Small pure preheader for an affine inner start such as i+1. The region's
+ * use-def check still forbids erasing any value needed by the retained body.
+ */
 static bool nested_header(const nyr_func_t *f,size_t p,size_t *at,
                           const nyr_inst_t **go) {
   for (unsigned k=0;k<8&&p<f->len;++k) {
@@ -369,7 +389,9 @@ static bool match(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
   if (last == r->body_begin || !increment(f,defs,last-1,r->iv[inner],next[inner]))
     return false;
   r->body_end=last-1;
-  /* Consume the closing latch of every enclosing loop, innermost first. */
+  /*
+   * Consume the closing latch of every enclosing loop, innermost first.
+   */
   for (unsigned d=dims;d-- > 0;) {
     const nyr_inst_t *endloop=take(f,&p,NYIR_BR);
     if (!endloop || endloop->imm!=h[d]) return false;
@@ -396,14 +418,18 @@ static bool match(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
     for (size_t j=0;j<k;++j) seen|=r->access[j].offset.base==root;
     roots+=!seen;
   }
-  /* External regions use the maximum proven domain for address envelopes.
+  /*
+   * External regions use the maximum proven domain for address envelopes.
    * This may reject otherwise disjoint runtime footprints but never assumes
    * more independence than the actual domain has. Bound cloned IR size and
-   * keep mixed-provenance regions unsupported. */
+   * keep mixed-provenance regions unsupported.
+   */
   r->external=external;
   if (external&&(local||roots>4||r->end-r->begin>128)) return false;
-  /* Removed values must not escape, and only the two IVs (not the original
-   * guard or latch values) may be consumed by the regenerated body. */
+  /*
+   * Removed values must not escape, and only the two IVs (not the original
+   * guard or latch values) may be consumed by the regenerated body.
+   */
   for (size_t i=at;i<p;++i) {
     const nyr_inst_t *in=&f->data[i];
     if (in->op == NYIR_LABEL && (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
@@ -420,8 +446,10 @@ static bool match(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
                                    user < r->body_end)) return false;
     }
   }
-  /* Single entry and exit; no externally visible PHIs on the exit edge
-   * (its predecessor will change). */
+  /*
+   * Single entry and exit; no externally visible PHIs on the exit edge
+   * (its predecessor will change).
+   */
   size_t first=cfg->inst_block[at], end=cfg->inst_block[p];
   if (first >= end) return false;
   for (size_t block=first;block<end;++block) {
@@ -440,8 +468,10 @@ static bool match(const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
   return true;
 }
 
-/* Cheap structural prefilter: do not allocate CFG/dominance/use-def tables
- * for ordinary single loops or functions with no canonical nested header. */
+/*
+ * Cheap structural prefilter: do not allocate CFG/dominance/use-def tables
+ * for ordinary single loops or functions with no canonical nested header.
+ */
 static bool header_shape(const nyr_func_t *f, size_t *p) {
   if (!take(f,p,NYIR_LABEL)||!take(f,p,NYIR_PHI)) return false;
   header_constants(f,p);
@@ -506,8 +536,10 @@ bool nyr_poly_scan_adjacent(nyr_poly_scan_t *scan,const nyr_poly_region_t *out,
                              nyr_poly_region_t *second) {
   if (!scan||!out||!second||out->end>=scan->f->len) return false;
   const nyr_func_t *f=scan->f;
-  /* Look only across the constant/branch bridge. Preserve the scan cursor
-   * and reuse the existing CFG, definitions, use-def and value facts. */
+  /*
+   * Look only across the constant/branch bridge. Preserve the scan cursor
+   * and reuse the existing CFG, definitions, use-def and value facts.
+   */
   size_t q=out->end+1;
   while (q<f->len&&(f->data[q].op==NYIR_NOP||f->data[q].op==NYIR_CONST_I64)) ++q;
   if (q+1<f->len&&f->data[q].op==NYIR_BR&&f->data[q+1].op==NYIR_LABEL&&
@@ -537,9 +569,11 @@ bool nyr_poly_detect(const nyr_func_t *f,size_t start,nyr_poly_region_t *out) {
   return nyr_poly_detect_pair(f,start,out,NULL);
 }
 
-/* A bridge may only contain the first exit label, constants and a branch
+/*
+ * A bridge may only contain the first exit label, constants and a branch
  * into the second header. Its constants can move before the combined nest.
- * No alternative control path may enter it. */
+ * No alternative control path may enter it.
+ */
 bool nyr_poly_adjacent(const nyr_func_t *f,const nyr_poly_region_t *a,
                         const nyr_poly_region_t *b) {
   if (!f||!a||!b||a->end>=b->begin||b->begin>=f->len||b->end>f->len||

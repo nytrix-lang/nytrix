@@ -1,8 +1,10 @@
-/* Finite integer-set dependence engine. Enumerate the bounded domain once,
+/*
+ * Finite integer-set dependence engine. Enumerate the bounded domain once,
  * group accesses by object/byte, then prove lexicographic order preservation
  * for RAW, WAR and WAW. Keeping the last write and maximum scheduled read
  * since it is sufficient: all other conflict orders follow transitively.
- * No pairwise quadratic search, and no approximate alias test. */
+ * No pairwise quadratic search, and no approximate alias test.
+ */
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include "base/compat.h"
 #include <stdlib.h>
@@ -67,8 +69,10 @@ static bool events_build(const nyr_poly_region_t *r, events_t *out) {
   return true;
 }
 
-/* Ranking into a padded rectangular schedule is injective even for partial
- * boundary tiles. Unused ranks are harmless. */
+/*
+ * Ranking into a padded rectangular schedule is injective even for partial
+ * boundary tiles. Unused ranks are harmless.
+ */
 static uint64_t rank_point(const nyr_poly_region_t *r, nyr_poly_schedule_t s,
                            unsigned i, unsigned j) {
   if (s.wavefront) {
@@ -130,11 +134,13 @@ static bool legal(const nyr_poly_region_t *r, const events_t *ev,
   return ok;
 }
 
-/* Cheap sufficient proof for large rectangular domains. If every potentially
+/*
+ * Cheap sufficient proof for large rectangular domains. If every potentially
  * conflicting pair either occupies separate objects/ranges or has the same
  * injective affine address at each iteration, no inter-iteration dependence
  * exists. The proof is conservative; all unresolved pairs go to the exact
- * finite-domain engine. For triangular sets use their actual affine extrema. */
+ * finite-domain engine. For triangular sets use their actual affine extrema.
+ */
 static bool bounds(const nyr_poly_region_t *r, const nyr_poly_access_t *a,
                    ny_i128 *lo, ny_i128 *hi) {
   if (a->offset.base < 0 || !a->width || a->width > 8) return false;
@@ -192,11 +198,13 @@ static bool independent(const nyr_poly_region_t *r) {
   return true;
 }
 
-/* A bounded symbolic conflict proof for large domains. A common affine
+/*
+ * A bounded symbolic conflict proof for large domains. A common affine
  * layout gives a Diophantine equation in the iteration distance, independent
  * of the number of statement instances. For different layouts we can still
  * prove disjoint byte residues using a GCD test. Any unanswered query is
- * conservative: use the finite engine when possible, otherwise reject. */
+ * conservative: use the finite engine when possible, otherwise reject.
+ */
 static uint64_t magnitude(int64_t x) {
   return x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
 }
@@ -208,19 +216,25 @@ static uint64_t gcd_u64(uint64_t a, uint64_t b) {
 
 static bool ordered_distance(nyr_poly_schedule_t s, int64_t di, int64_t dj) {
   if (!di && !dj) return true;
-  /* Orient in the original lexicographic order. */
+  /*
+   * Orient in the original lexicographic order.
+   */
   if (di < 0 || (!di && dj < 0)) { di=-di; dj=-dj; }
   int64_t a=s.interchange?dj:di, b=s.interchange?di:dj;
   if (a < 0 || (!a && b < 0)) return false;
-  /* A mixed-sign distance can cross a reversed inner tile boundary. If
-   * the leading dimension crosses at least one tile, it always dominates. */
+  /*
+   * A mixed-sign distance can cross a reversed inner tile boundary. If
+   * the leading dimension crosses at least one tile, it always dominates.
+   */
   return !s.tile || b >= 0 || a >= (int64_t)s.tile;
 }
 
-/* If accesses use the same row (or column) stride and their combined
+/*
+ * If accesses use the same row (or column) stride and their combined
  * footprint within that slice is narrower than the stride, every conflict
  * has identical coordinates along that axis. Every supported schedule is
- * monotone along the remaining axis, even for different affine layouts. */
+ * monotone along the remaining axis, even for different affine layouts.
+ */
 static bool slice_ordered(const nyr_poly_region_t *r,
                           const nyr_poly_access_t *a,
                           const nyr_poly_access_t *b) {
@@ -241,10 +255,12 @@ static bool slice_ordered(const nyr_poly_region_t *r,
   return false;
 }
 
-/* Search for a counterexample in the four-dimensional product domain.
+/*
+ * Search for a counterexample in the four-dimensional product domain.
  * A box is discarded only when its address interval, domain constraints or
  * schedule intervals prove it cannot contain an inverted conflict. The
- * budget is shared across all pairs; exhausted search never proves legality. */
+ * budget is shared across all pairs; exhausted search never proves legality.
+ */
 typedef struct { unsigned lo[4], hi[4]; } dep_box_t;
 typedef struct {
   const nyr_poly_region_t *r;
@@ -343,8 +359,10 @@ static bool symbolic_legal(const nyr_poly_region_t *r, nyr_poly_schedule_t s) {
           if (!general_pair(r,s,a,b,&box_budget)) return false;
           break;
         }
-        /* Enumerate the shorter distance dimension, solve the other exactly.
-         * A rectangular superset of a triangular domain is conservative. */
+        /*
+         * Enumerate the shorter distance dimension, solve the other exactly.
+         * A rectangular superset of a triangular domain is conservative.
+         */
         unsigned d=r->extent[0]<=r->extent[1]?0:1;
         if (!a->offset.coeff[1-d]) d=1-d;
         int64_t c=a->offset.coeff[d], q=a->offset.coeff[1-d];
@@ -375,10 +393,12 @@ static bool symbolic_legal(const nyr_poly_region_t *r, nyr_poly_schedule_t s) {
   return true;
 }
 
-/* Three-dimensional common-layout proof. Sort nonzero strides by magnitude
+/*
+ * Three-dimensional common-layout proof. Sort nonzero strides by magnitude
  * and require disjoint slabs. Conflicts can then vary only along zero-stride
  * dimensions. A single such dimension is a memory-carried reduction axis;
- * every supported permutation/tile schedule preserves its scalar order. */
+ * every supported permutation/tile schedule preserves its scalar order.
+ */
 static bool layout3(const nyr_poly_region_t *r,const nyr_poly_access_t *a,
                     const nyr_poly_access_t *b) {
   if (a->offset.constant!=b->offset.constant) return false;
@@ -458,17 +478,21 @@ bool nyr_poly_fusion_legal(const nyr_poly_region_t *a,const nyr_poly_region_t *b
       if (dims==2&&x->offset.constant==y->offset.constant&&
           x->offset.coeff[0]==y->offset.coeff[0]&&x->offset.coeff[1]==y->offset.coeff[1]&&
           injective(a,x,x->width>y->width?x->width:y->width)) continue;
-      /* A same-layout reduction is NOT enough: fusion can interleave
-       * accesses on its carried axis. Use the directed relation instead. */
+      /*
+       * A same-layout reduction is NOT enough: fusion can interleave
+       * accesses on its carried axis. Use the directed relation instead.
+       */
       if (!nyr_poly_relation_fusion_pair(a,s,x,y,&budget)) return false;
     }
   return true;
 }
 
-/* A band is coincident iff no conflicting instances with identical outer
+/*
+ * A band is coincident iff no conflicting instances with identical outer
  * coordinates differ along that band. All ordered pairs are checked because
  * the access orientation is independent of the original statement order.
- * Like ISL coincidence constraints, this is separate from legality. */
+ * Like ISL coincidence constraints, this is separate from legality.
+ */
 bool nyr_poly_parallel_band(const nyr_poly_region_t *r, nyr_poly_schedule_t s,
                              unsigned band) {
   if (!valid_region(r)||!valid_schedule_for(r,s)) return false;
@@ -491,10 +515,12 @@ bool nyr_poly_parallel_band(const nyr_poly_region_t *r, nyr_poly_schedule_t s,
   return true;
 }
 
-/* PPCG separates schedule-band properties from tile sizes. A componentwise
+/*
+ * PPCG separates schedule-band properties from tile sizes. A componentwise
  * nonnegative dependence stays ordered after any positive strip-mining or
  * permutation. Cache the stronger certificate during candidate search.
- * Wavefront certificates apply to their own affine coordinate system only. */
+ * Wavefront certificates apply to their own affine coordinate system only.
+ */
 bool nyr_poly_permutable(const nyr_poly_region_t *r, nyr_poly_schedule_t s) {
   if (!valid_region(r)||!valid_schedule_for(r,s)||s.tile) return false;
   if (independent(r)) return true;
@@ -516,8 +542,10 @@ bool nyr_poly_permutable(const nyr_poly_region_t *r, nyr_poly_schedule_t s) {
 
 bool nyr_poly_find_wavefront(const nyr_poly_region_t *r, nyr_poly_schedule_t *out) {
   if (!out||!valid_region(r)||nyr_poly_dims(r)!=2||independent(r)) return false;
-  /* Prefer the smallest positive affine coefficient: less wave overhead.
-   * An inner coincident band is a prerequisite, not a profitability claim. */
+  /*
+   * Prefer the smallest positive affine coefficient: less wave overhead.
+   * An inner coincident band is a prerequisite, not a profitability claim.
+   */
   for (unsigned k=1;k<=8;++k) for (unsigned axis=0;axis<2;++axis) {
     nyr_poly_schedule_t s={.wavefront=true,.skew=k,.interchange=axis!=0};
     if (nyr_poly_symbolic_legal(r,s)&&nyr_poly_parallel_band(r,s,1)) {
@@ -527,20 +555,24 @@ bool nyr_poly_find_wavefront(const nyr_poly_region_t *r, nyr_poly_schedule_t *ou
   return false;
 }
 
-/* A deliberately small cost model: 32KiB L1, 64-byte lines, eight ways,
+/*
+ * A deliberately small cost model: 32KiB L1, 64-byte lines, eight ways,
  * per-access stream line transitions and additional loop-control work.
  * Model object bases separately (no assumed absolute addresses). This is a
- * profitability heuristic, never a legality assumption. */
+ * profitability heuristic, never a legality assumption.
+ */
 #define SETS 64u
 #define WAYS 8u
-/* All candidates visit the same bounded sample. Compute the expensive
+/*
+ * All candidates visit the same bounded sample. Compute the expensive
  * affine addresses once rather than multiplying 128-bit offsets on every
- * candidate. The score and tie-breaking order are unchanged. */
-/* Cache tags pack the line's high bits, a dense object id and the set
+ * candidate. The score and tie-breaking order are unchanged.
+ * Cache tags pack the line's high bits, a dense object id and the set
  * index. Given the object id, the set recovers the low six line bits.
  * The top bit distinguishes valid tags from zero-initialized cache slots.
  * Valid byte offsets are <= INT64_MAX; even the enclosing sample's unused
- * points fit the unsigned line representation. */
+ * points fit the unsigned line representation.
+ */
 typedef struct { uint64_t *line;unsigned ni,nj,nk; } sample_t;
 typedef struct {
   uint64_t tags[SETS][WAYS], prior[NYR_POLY_MAX_ACCESS];
@@ -590,8 +622,10 @@ static uint64_t score(const nyr_poly_region_t *r,const sample_t *sample,
   sample_cost_t c={0};
   unsigned na=s.interchange?sample->nj:sample->ni,nb=s.interchange?sample->ni:sample->nj;
   unsigned ta=s.tile?s.tile:na,tb=s.tile?(s.inner_tile?s.inner_tile:s.tile):nb;
-  /* Project each triangular row before visiting its points. Preserve the
-   * original control-cost accounting and cache access order exactly. */
+  /*
+   * Project each triangular row before visiting its points. Preserve the
+   * original control-cost accounting and cache access order exactly.
+   */
   bool outer_greater=(r->triangle>2)==s.interchange;
   unsigned strict=r->triangle&1u;
   size_t row_stride=(s.interchange?sample->nj:1)*r->access_count;
@@ -613,7 +647,9 @@ static uint64_t score(const nyr_poly_region_t *r,const sample_t *sample,
           const uint64_t *line=sample->line+index;
           for (size_t k=0;k<r->access_count;++k) sample_score_line(&c,k,line[k]);
         }
-        /* Nonnegative cost terms: a losing prefix cannot recover. */
+        /*
+         * Nonnegative cost terms: a losing prefix cannot recover.
+         */
         if (c.cost>=cutoff) return c.cost;
       }
     }
@@ -637,8 +673,10 @@ static void consider(search_t *search, nyr_poly_schedule_t cand) {
   unsigned b=r->extent[cand.interchange?0:1];
   unsigned tb=cand.inner_tile?cand.inner_tile:cand.tile;
   if (!valid_schedule(cand) || (cand.tile && (cand.tile>=a || tb>=b))) return;
-  /* Rectangular hill climbing often revisits the same candidate. Normalize
-   * the implicit square tile and cache visits, not legality assumptions. */
+  /*
+   * Rectangular hill climbing often revisits the same candidate. Normalize
+   * the implicit square tile and cache visits, not legality assumptions.
+   */
   if (cand.tile&&cand.inner_tile==cand.tile) cand.inner_tile=0;
   for (size_t i=0;i<search->seen_count;++i) {
     nyr_poly_schedule_t prior=search->seen[i];
@@ -651,13 +689,17 @@ static void consider(search_t *search, nyr_poly_schedule_t cand) {
   if (cost>=search->best_cost) return;
   if (!search->free_order && !search->band_checked) {
     search->band_checked=true;
-    /* A single certificate covers all remaining axis/tile candidates.
-     * Bounded failure falls back to the existing per-schedule checks. */
+    /*
+     * A single certificate covers all remaining axis/tile candidates.
+     * Bounded failure falls back to the existing per-schedule checks.
+     */
     search->free_order=nyr_poly_permutable(r,(nyr_poly_schedule_t){0});
   }
   if (!search->free_order && !symbolic_legal(r,cand)) {
-    /* Most common affine layouts prove cheaply. Materialize the exact event
-     * relation only when a profitable candidate remains unresolved. */
+    /*
+     * Most common affine layouts prove cheaply. Materialize the exact event
+     * relation only when a profitable candidate remains unresolved.
+     */
     if (!search->attempted_events) {
       search->attempted_events=true;
       search->have_events=events_build(r,search->ev);
@@ -667,8 +709,10 @@ static void consider(search_t *search, nyr_poly_schedule_t cand) {
   search->best=cand; search->best_cost=cost;
 }
 
-/* Bound the three-dimensional search to a few sampled permutations and
- * cube tiles. Large-domain legality is decided once by the slab proof. */
+/*
+ * Bound the three-dimensional search to a few sampled permutations and
+ * cube tiles. Large-domain legality is decided once by the slab proof.
+ */
 static uint64_t score3(const nyr_poly_region_t *r,const sample_t *sample,
                        nyr_poly_schedule_t s,uint64_t cutoff) {
   sample_cost_t c={0};unsigned n[3],t[3],axis[3];
@@ -707,8 +751,10 @@ static bool choose3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out) {
   if (!sample_build(r,&sample)) return false;
   uint64_t baseline=score3(r,&sample,(nyr_poly_schedule_t){0},UINT64_MAX),best=baseline;
   nyr_poly_schedule_t selected={0};
-  /* Cube tiling is available through the explicit schedule API, but its
-   * automatic cost model is not yet competitive on reduction kernels. */
+  /*
+   * Cube tiling is available through the explicit schedule API, but its
+   * automatic cost model is not yet competitive on reduction kernels.
+   */
   for (unsigned perm=1;perm<6;++perm) {
     nyr_poly_schedule_t s={.permutation=perm};
     uint64_t cost=score3(r,&sample,s,best);
@@ -722,10 +768,12 @@ static bool choose3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out) {
   *out=selected;return true;
 }
 
-/* Conservative automatic 3D fast path: only independent streams, a
+/*
+ * Conservative automatic 3D fast path: only independent streams, a
  * genuinely strided write in source order, and a new unit-stride inner
  * dimension for every stream. Reduction axes and mixed layouts stay opt-in.
- * Choose the best middle-axis locality among the eligible permutations. */
+ * Choose the best middle-axis locality among the eligible permutations.
+ */
 bool nyr_poly_choose_stream3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out) {
   if (!out||!valid_region(r)||nyr_poly_dims(r)!=3||points(r)<1024) return false;
   bool strided_write=false;
@@ -754,15 +802,19 @@ bool nyr_poly_choose_stream3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out
 bool nyr_poly_choose(const nyr_poly_region_t *r, nyr_poly_schedule_t *out) {
   if (!out || !valid_region(r) ||
       points(r)<128) return false;
-  /* A large maximum alone is not evidence of profitable runtime blocking.
-   * Keep highly variable or potentially tiny symbolic nests in source order. */
+  /*
+   * A large maximum alone is not evidence of profitable runtime blocking.
+   * Keep highly variable or potentially tiny symbolic nests in source order.
+   */
   for (unsigned d=0;d<nyr_poly_dims(r);++d)
     if (r->symbolic[d] && (r->minimum_extent[d]<16 ||
         (uint64_t)r->minimum_extent[d]*4<r->extent[d])) return false;
   if (nyr_poly_dims(r)==3) return choose3(r,out);
-  /* All streams already walk consecutive bytes (or are loop-invariant).
+  /*
+   * All streams already walk consecutive bytes (or are loop-invariant).
    * Avoid an expensive search that can only disturb this good inner order.
-   * This is a profitability shortcut, not a legality decision. */
+   * This is a profitability shortcut, not a legality decision.
+   */
   bool contiguous=true, swapped_contiguous=true, strided_write=false;
   for (size_t k=0;k<r->access_count;++k) {
     const nyr_poly_access_t *a=&r->access[k];
@@ -774,10 +826,12 @@ bool nyr_poly_choose(const nyr_poly_region_t *r, nyr_poly_schedule_t *out) {
   }
   if (contiguous) return false;
   bool free_order=independent(r);
-  /* If a rectangular nest simply walks every stream in the wrong order,
+  /*
+   * If a rectangular nest simply walks every stream in the wrong order,
    * avoid scoring tiled schedules at all. Require independent accesses,
    * a long enough new inner loop, and a substantial strided write; do not
-   * apply this shortcut to narrow or extremely asymmetric nests. */
+   * apply this shortcut to narrow or extremely asymmetric nests.
+   */
   if (free_order && !r->triangle && swapped_contiguous && strided_write &&
       r->extent[0]>=16 && (uint64_t)r->extent[0]*4>=r->extent[1]) {
     *out=(nyr_poly_schedule_t){.interchange=true};
@@ -789,16 +843,20 @@ bool nyr_poly_choose(const nyr_poly_region_t *r, nyr_poly_schedule_t *out) {
   uint64_t baseline=score(r,&sample,(nyr_poly_schedule_t){0},UINT64_MAX);
   search_t search={.r=r,.ev=&ev,.sample=&sample,.free_order=free_order,
                    .best_cost=baseline};
-  /* First explore order and square tiles, then hill-climb nearby rectangular
-   * tiles. This keeps scoring work bounded rather than a Cartesian sweep. */
+  /*
+   * First explore order and square tiles, then hill-climb nearby rectangular
+   * tiles. This keeps scoring work bounded rather than a Cartesian sweep.
+   */
   static const unsigned tiles[]={0,4,8,16,32};
   for (unsigned order=0;order<2;++order)
     for (size_t t=0;t<sizeof(tiles)/sizeof(tiles[0]);++t) {
       if (!order && !tiles[t]) continue;
       consider(&search,(nyr_poly_schedule_t){.interchange=order!=0,.tile=tiles[t]});
     }
-  /* Strip schedules avoid an unnecessary fourth loop: (a/T,b,a%T).
-   * They often retain most of the locality benefit with cheaper codegen. */
+  /*
+   * Strip schedules avoid an unnecessary fourth loop: (a/T,b,a%T).
+   * They often retain most of the locality benefit with cheaper codegen.
+   */
   for (unsigned order=0;order<2;++order)
     for (size_t t=1;t<sizeof(tiles)/sizeof(tiles[0]);++t)
       consider(&search,(nyr_poly_schedule_t){.interchange=order!=0,

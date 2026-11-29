@@ -49,14 +49,14 @@ fn runner_signature(str manifest, str ny_bin) str {
    def hashed = run_capture(["sha256sum"] + files, [], nil, false)
    if !bool(hashed.get("ok", false)) { return "" }
    "offscreen-v5|ny=" + ny_bin + "|1600x900|full_editor|vulkan|frames=24|batch_animate=1|pose=0.5" +
-      "|rigid_gpu_anim=" + (rigid_gpu_anim ? "1" : "0") +
-      "|static_pose_gpu=" + (static_pose_gpu ? "1" : "0") +
-      "|fit_dist_scale=" + fit_dist_scale +
-      "|vertex_material_batch=" + (vertex_material_batch ? "1" : "0") +
-      "|force_merge=" + (force_merge ? "1" : "0") +
-      "|merge_bake_model=" + (merge_bake_model ? "1" : "0") +
-      "|merge_sort=" + (merge_sort ? "1" : "0") +
-      "\n" + str.strip(to_str(hashed.get("stdout", "")))
+   "|rigid_gpu_anim=" + (rigid_gpu_anim ? "1" : "0") +
+   "|static_pose_gpu=" + (static_pose_gpu ? "1" : "0") +
+   "|fit_dist_scale=" + fit_dist_scale +
+   "|vertex_material_batch=" + (vertex_material_batch ? "1" : "0") +
+   "|force_merge=" + (force_merge ? "1" : "0") +
+   "|merge_bake_model=" + (merge_bake_model ? "1" : "0") +
+   "|merge_sort=" + (merge_sort ? "1" : "0") +
+   "\n" + str.strip(to_str(hashed.get("stdout", "")))
 }
 
 fn valid_png(str shot) bool {
@@ -65,8 +65,8 @@ fn valid_png(str shot) bool {
    def bytes = unwrap(raw)
    if bytes.len < 24 { return false }
    if load8(bytes, 0) != 137 || load8(bytes, 1) != 80 || load8(bytes, 2) != 78 ||
-      load8(bytes, 3) != 71 || load8(bytes, 4) != 13 || load8(bytes, 5) != 10 ||
-      load8(bytes, 6) != 26 || load8(bytes, 7) != 10 { return false }
+   load8(bytes, 3) != 71 || load8(bytes, 4) != 13 || load8(bytes, 5) != 10 ||
+   load8(bytes, 6) != 26 || load8(bytes, 7) != 10 { return false }
    if load8(bytes, 12) != 73 || load8(bytes, 13) != 72 || load8(bytes, 14) != 68 || load8(bytes, 15) != 82 { return false }
    def int width = load8(bytes, 16) * 16777216 + load8(bytes, 17) * 65536 + load8(bytes, 18) * 256 + load8(bytes, 19)
    def int height = load8(bytes, 20) * 16777216 + load8(bytes, 21) * 65536 + load8(bytes, 22) * 256 + load8(bytes, 23)
@@ -90,12 +90,12 @@ fn valid_row(Result<str, int> result, str stem, str shot, str log_path, str meta
    if is_err(log_result) || is_err(meta_result) { return "" }
    def log_text = to_str(unwrap(log_result))
    if str.find(log_text, "[ui:offscreen] backend=none renderer=vulkan surface=none fallback=disabled gpu=ready") < 0 ||
-      str.find(log_text, "[ui:batch:dock-layout] shot=full_editor windows=") < 0 ||
-      str.find(log_text, "animation=on pose_fraction=0.5") < 0 ||
-      str.find(log_text, "editor_main") < 0 || str.find(log_text, "@viewport") < 0 ||
-      str.find(log_text, "inspector") < 0 ||
-      str.find(log_text, "[ui:batch:complete] count=1") < 0 ||
-      str.strip(to_str(unwrap(meta_result))) != signature { return "" }
+   str.find(log_text, "[ui:batch:dock-layout] shot=full_editor windows=") < 0 ||
+   str.find(log_text, "animation=on pose_fraction=0.5") < 0 ||
+   str.find(log_text, "editor_main") < 0 || str.find(log_text, "@viewport") < 0 ||
+   str.find(log_text, "inspector") < 0 ||
+   str.find(log_text, "[ui:batch:complete] count=1") < 0 ||
+   str.strip(to_str(unwrap(meta_result))) != signature { return "" }
    def rows = str.split(unwrap(result), "\n")
    if rows.len < 2 { return "" }
    def row = str.strip(to_str(rows.get(1, "")))
@@ -155,47 +155,47 @@ fn run(str manifest, str output, int first, int last) int {
       }
       print("[gltf:isolated] " + to_str(index) + " " + stem)
       def child = run_capture([
-         "env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "WAYLAND_SOCKET",
-         "NY_UI_BACKEND=none",
-         "NY_UI_HEADLESS=1",
-         "NY_UI_HEADLESS_GUI=1",
-         "NY_UI_OFFSCREEN_CAPTURE=1",
-         "NYTRIX_VK_ALLOW_HEADLESS=1",
-         "NY_UI_RENDER_FALLBACK=0",
-         "NY_UI_FULLSCREEN=0",
-         "NY_GLTF_AUTOPLAY=1",
-         "NY_GLTF_RIGID_GPU_ANIM=" + (common.env_toggle("NY_GLTF_RIGID_GPU_ANIM", false) ? "1" : "0"),
-         "NY_GLTF_STATIC_POSE_GPU=" + (common.env_toggle("NY_GLTF_STATIC_POSE_GPU", false) ? "1" : "0"),
-         "NY_UI_BATCH_FIT_DIST_SCALE=" + (common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE").len > 0 ? common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE") : "1.0"),
-         "NY_UI_VERTEX_MATERIAL_BATCH=" + (common.env_toggle("NY_UI_VERTEX_MATERIAL_BATCH", false) ? "1" : "0"),
-         "NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD=" + (common.env_toggle("NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD", false) ? "1" : "0"),
-         "NY_UI_MERGE_BAKE_MODEL=" + (common.env_toggle("NY_UI_MERGE_BAKE_MODEL", false) ? "1" : "0"),
-         "NY_UI_MERGE_SORT=" + (common.env_toggle("NY_UI_MERGE_SORT", true) ? "1" : "0"),
-         "NY_UI_BATCH_ANIMATE=1",
-         "NY_UI_DUMP_ANIM_POSE_FRACTION=0.5",
-         "NY_UI_WIDTH=1600",
-         "NY_UI_HEIGHT=900",
-         "NY_UI_WINDOW_W=1600",
-         "NY_UI_WINDOW_H=900",
-         "NY_UI_BATCH_DUMP_LIST=" + model,
-         "NY_UI_BATCH_DUMP_DIR=" + path.join(output, "renders"),
-         "NY_UI_BATCH_DUMP_EXT=png",
-         "NY_UI_BATCH_DUMP_SETTLE_FRAMES=2",
-         "NY_UI_BATCH_MODEL_TIMEOUT_SEC=180",
-         "NY_UI_BATCH_PERF_FRAMES=24",
-         "NY_UI_BATCH_PERF_CSV=" + row_path,
-         "NY_UI_GUI_SHOT=full_editor",
-         "NY_UI_LAYOUT_FILE=" + path.join(output, "engine-layout.txt"),
-         "NY_UI_FITCAM_TRACE=1",
-         ny_bin, "etc/labs/engine.ny", "-vk", "-v"
-      ], [], nil, false)
+            "env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "WAYLAND_SOCKET",
+            "NY_UI_BACKEND=none",
+            "NY_UI_HEADLESS=1",
+            "NY_UI_HEADLESS_GUI=1",
+            "NY_UI_OFFSCREEN_CAPTURE=1",
+            "NYTRIX_VK_ALLOW_HEADLESS=1",
+            "NY_UI_RENDER_FALLBACK=0",
+            "NY_UI_FULLSCREEN=0",
+            "NY_GLTF_AUTOPLAY=1",
+            "NY_GLTF_RIGID_GPU_ANIM=" + (common.env_toggle("NY_GLTF_RIGID_GPU_ANIM", false) ? "1" : "0"),
+            "NY_GLTF_STATIC_POSE_GPU=" + (common.env_toggle("NY_GLTF_STATIC_POSE_GPU", false) ? "1" : "0"),
+            "NY_UI_BATCH_FIT_DIST_SCALE=" + (common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE").len > 0 ? common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE") : "1.0"),
+            "NY_UI_VERTEX_MATERIAL_BATCH=" + (common.env_toggle("NY_UI_VERTEX_MATERIAL_BATCH", false) ? "1" : "0"),
+            "NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD=" + (common.env_toggle("NY_UI_FORCE_MERGE_BEFORE_PACKED_UPLOAD", false) ? "1" : "0"),
+            "NY_UI_MERGE_BAKE_MODEL=" + (common.env_toggle("NY_UI_MERGE_BAKE_MODEL", false) ? "1" : "0"),
+            "NY_UI_MERGE_SORT=" + (common.env_toggle("NY_UI_MERGE_SORT", true) ? "1" : "0"),
+            "NY_UI_BATCH_ANIMATE=1",
+            "NY_UI_DUMP_ANIM_POSE_FRACTION=0.5",
+            "NY_UI_WIDTH=1600",
+            "NY_UI_HEIGHT=900",
+            "NY_UI_WINDOW_W=1600",
+            "NY_UI_WINDOW_H=900",
+            "NY_UI_BATCH_DUMP_LIST=" + model,
+            "NY_UI_BATCH_DUMP_DIR=" + path.join(output, "renders"),
+            "NY_UI_BATCH_DUMP_EXT=png",
+            "NY_UI_BATCH_DUMP_SETTLE_FRAMES=2",
+            "NY_UI_BATCH_MODEL_TIMEOUT_SEC=180",
+            "NY_UI_BATCH_PERF_FRAMES=24",
+            "NY_UI_BATCH_PERF_CSV=" + row_path,
+            "NY_UI_GUI_SHOT=full_editor",
+            "NY_UI_LAYOUT_FILE=" + path.join(output, "engine-layout.txt"),
+            "NY_UI_FITCAM_TRACE=1",
+            ny_bin, "etc/labs/engine.ny", "-vk", "-v"
+         ], [], nil, false)
       def child_text = to_str(child.get("stdout", "")) + "\n" + to_str(child.get("stderr", ""))
       def log_ok = is_ok(file_write(log_path, child_text))
       if str.find(child_text, "[parse] error:") >= 0 ||
-         str.find(child_text, "[E1002] error:") >= 0 ||
-         str.find(child_text, "[E2001] error:") >= 0 ||
-         str.find(child_text, "Compilation failed") >= 0 ||
-         str.find(child_text, "NYIR to LLVM emission failed") >= 0 {
+      str.find(child_text, "[E1002] error:") >= 0 ||
+      str.find(child_text, "[E2001] error:") >= 0 ||
+      str.find(child_text, "Compilation failed") >= 0 ||
+      str.find(child_text, "NYIR to LLVM emission failed") >= 0 {
          print("[gltf:isolated:abort] engine compilation failed at " + to_str(index) + " " + stem + "; see " + log_path)
          return 1
       }
@@ -226,6 +226,6 @@ fn run(str manifest, str output, int first, int last) int {
 
 def cli = args()
 exit(run(to_str(cli.get(1, "build/gltf-testing-manifest-native.txt")),
-   to_str(cli.get(2, "build/gltf-testing-offscreen")),
-   int(str.atof(to_str(cli.get(3, "1")))),
-   int(str.atof(to_str(cli.get(4, "0"))))))
+      to_str(cli.get(2, "build/gltf-testing-offscreen")),
+      int(str.atof(to_str(cli.get(3, "1")))),
+      int(str.atof(to_str(cli.get(4, "0"))))))

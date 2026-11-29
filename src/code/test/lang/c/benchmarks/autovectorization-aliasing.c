@@ -1,4 +1,5 @@
-/* autovectorization-aliasing: what the vectoriser does with a loop whose
+/*
+ * autovectorization-aliasing: what the vectoriser does with a loop whose
  * pointers it cannot prove distinct.
  *
  * One loop, a[i] = b[i] * s + c[i], is written several times. The loop
@@ -43,9 +44,11 @@
 
 #define NOINLINE __attribute__((noinline))
 
-/* The pragma spellings differ by compiler. GCC's ivdep is the closest
+/*
+ * The pragma spellings differ by compiler. GCC's ivdep is the closest
  * match to clang's assume_safety; novector exists from GCC 14. A compiler
- * with neither still builds, and main says so. */
+ * with neither still builds, and main says so.
+ */
 #if defined(__clang__)
 #define LOOP_ASSUME_SAFETY _Pragma("clang loop vectorize(assume_safety)")
 #define LOOP_NO_VECTORIZE _Pragma("clang loop vectorize(disable)")
@@ -68,38 +71,50 @@
 #define HAVE_NO_VECTORIZE 0
 #endif
 
-/* The kernels have external linkage so the compiler must keep the general
+/*
+ * The kernels have external linkage so the compiler must keep the general
  * form of each: it cannot fold a call site's arguments into the body, and
- * the in-place call cannot leak into how the plain kernel is compiled. */
+ * the in-place call cannot leak into how the plain kernel is compiled.
+ */
 
-/* Plain pointers. The compiler cannot prove a, b and c are distinct. */
+/*
+ * Plain pointers. The compiler cannot prove a, b and c are distinct.
+ */
 NOINLINE void axpy_plain(float *a, const float *b, const float *c, float s, size_t n) {
     for (size_t i = 0; i < n; i++) a[i] = b[i] * s + c[i];
 }
 
-/* restrict: the caller promises the arrays do not overlap. */
+/*
+ * restrict: the caller promises the arrays do not overlap.
+ */
 NOINLINE void axpy_restrict(float *restrict a, const float *restrict b,
                             const float *restrict c, float s, size_t n) {
     for (size_t i = 0; i < n; i++) a[i] = b[i] * s + c[i];
 }
 
-/* The pragma asserts that no iteration depends on an earlier one, which is
+/*
+ * The pragma asserts that no iteration depends on an earlier one, which is
  * a weaker promise than restrict: a == c still satisfies it, since each
- * iteration reads and writes only its own element. */
+ * iteration reads and writes only its own element.
+ */
 NOINLINE void axpy_pragma(float *a, const float *b, const float *c, float s, size_t n) {
     LOOP_ASSUME_SAFETY
     for (size_t i = 0; i < n; i++) a[i] = b[i] * s + c[i];
 }
 
-/* A stride the compiler cannot see. main passes 1 through a volatile, so
- * the compiler must plan for any value. */
+/*
+ * A stride the compiler cannot see. main passes 1 through a volatile, so
+ * the compiler must plan for any value.
+ */
 NOINLINE void axpy_stride(float *a, const float *b, const float *c, float s, size_t n,
                           size_t inc) {
     for (size_t i = 0; i < n; i++) a[i * inc] = b[i * inc] * s + c[i * inc];
 }
 
-/* A store through a fourth pointer on every iteration. It is a float, so
- * type-based alias analysis cannot separate it from a, b or c. */
+/*
+ * A store through a fourth pointer on every iteration. It is a float, so
+ * type-based alias analysis cannot separate it from a, b or c.
+ */
 NOINLINE void axpy_last(float *a, const float *b, const float *c, float s, size_t n,
                         float *last) {
     for (size_t i = 0; i < n; i++) {
@@ -108,25 +123,30 @@ NOINLINE void axpy_last(float *a, const float *b, const float *c, float s, size_
     }
 }
 
-/* The same loop with the vectoriser told to leave it alone. */
+/*
+ * The same loop with the vectoriser told to leave it alone.
+ */
 NOINLINE void axpy_scalar(float *a, const float *b, const float *c, float s, size_t n) {
     LOOP_NO_VECTORIZE
     for (size_t i = 0; i < n; i++) a[i] = b[i] * s + c[i];
 }
 
-/* Reference: r = c, then r = b * s + r applied `times` times. Every kernel
+/*
+ * Reference: r = c, then r = b * s + r applied `times` times. Every kernel
  * performs exactly this sequence of operations on each element, in the
  * same order and with the same contraction of the multiply and add, so
  * the outputs must match bit for bit whether the loop was vectorised or
  * not. times is 1 for an out-of-place call and the number of calls per
- * timed sample for an in-place one. */
+ * timed sample for an in-place one.
+ */
 static void reference(float *r, const float *b, const float *c, float s, size_t n, int times) {
     memcpy(r, c, n * sizeof(float));
     for (int k = 0; k < times; k++)
         for (size_t i = 0; i < n; i++) r[i] = b[i] * s + r[i];
 }
 
-/* A 64-bit hash of an array of floats, taken over their bit patterns, so
+/*
+ * A 64-bit hash of an array of floats, taken over their bit patterns, so
  * two arrays hash alike only if they are the same bit for bit (up to a
  * chance of about 2^-64 per differing pair). Four independent FNV-style
  * lanes keep four multiplies in flight, so the 16 MiB array hashes in
@@ -135,7 +155,8 @@ static void reference(float *r, const float *b, const float *c, float s, size_t 
  * array because memcmp brought a fourth and fifth 32 KiB array through
  * the 128 KiB L1d between samples, and the variant that followed a
  * particular one of those reads ran about 10 percent slower on identical
- * code; the hash reads only a, which the kernel has just written. */
+ * code; the hash reads only a, which the kernel has just written.
+ */
 static uint64_t hash_floats(const float *p, size_t n) {
     uint64_t h0 = 0xcbf29ce484222325ull, h1 = 0x84222325cbf29ce4ull;
     uint64_t h2 = 0x9ce484222325cbf2ull, h3 = 0x2325cbf29ce48422ull;
@@ -156,7 +177,9 @@ static uint64_t hash_floats(const float *p, size_t n) {
     return (h0 * 31 + h1) * 31 + (h2 * 31 + h3);
 }
 
-/* splitmix64: deterministic, so every run sees the same data. */
+/*
+ * splitmix64: deterministic, so every run sees the same data.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -169,7 +192,8 @@ static double env_double(const char *name, double dflt) {
     return (v && *v) ? atof(v) : dflt;
 }
 
-/* The clock of the core this thread is on right now, measured the way
+/*
+ * The clock of the core this thread is on right now, measured the way
  * clock_estimate measures it: a dependent integer add chain cannot
  * retire faster than one add per cycle, so its wall time per add is the
  * cycle time, and an interrupt during a chain can only lower the reading,
@@ -181,7 +205,8 @@ static double env_double(const char *name, double dflt) {
  * 4.5 GHz against about 3.98 GHz without a probe, in L1), so the chains are
  * kept short to keep the probe's share of the run small; a reading is good
  * to about 1 percent against the 42 ns timer. Without inline asm for the
- * architecture there is no probe. */
+ * architecture there is no probe.
+ */
 #if defined(__aarch64__) || defined(__x86_64__)
 #define HAVE_CLOCK_ASM 1
 static uint64_t int_chain(uint64_t n) {
@@ -224,8 +249,10 @@ static double clock_sample(void) {
 #endif
 }
 
-/* The RESULT lines carry the build label, with "probe" appended when the
- * clock probe is on, so bench.cmake can tell the two regimes apart. */
+/*
+ * The RESULT lines carry the build label, with "probe" appended when the
+ * clock probe is on, so bench.cmake can tell the two regimes apart.
+ */
 static const char *LABEL = BUILD_LABEL;
 static int probe = 0;
 
@@ -268,12 +295,16 @@ static void call(variant_t v, float *a, const float *b, const float *c, float s,
 
 static int run_size(size_t n, int reps) {
     const size_t bytes = n * sizeof(float);
-    /* Enough calls per timed sample to cover 1<<18 elements, so a sample
+    /*
+     * Enough calls per timed sample to cover 1<<18 elements, so a sample
      * at the small size is tens of microseconds and the timer's resolution
-     * does not show in the numbers. */
+     * does not show in the numbers.
+     */
     const int inner = (n >= ((size_t)1 << 18)) ? 1 : (int)(((size_t)1 << 18) / n);
     const float s = 0.75f;
-    /* The compiler sees an unknown stride; the machine sees 1. */
+    /*
+     * The compiler sees an unknown stride; the machine sees 1.
+     */
     volatile size_t vinc = 1;
     const size_t inc = vinc;
 
@@ -292,8 +323,10 @@ static int run_size(size_t n, int reps) {
         c[i] = (float)(splitmix64(&state) >> 40) * (1.0f / 16777216.0f);
         a[i] = 0.0f;
     }
-    /* The references are hashed once and freed, so that only a, b and c
-     * are live while the samples are taken. */
+    /*
+     * The references are hashed once and freed, so that only a, b and c
+     * are live while the samples are taken.
+     */
     reference(ref_out, b, c, s, n, 1);
     reference(ref_in, b, c, s, n, inner);
     const uint64_t h_out = hash_floats(ref_out, n), h_in = hash_floats(ref_in, n);
@@ -318,7 +351,8 @@ static int run_size(size_t n, int reps) {
     }
     int mismatches = 0;
     float last_val = 0.0f;
-    /* One sample of every variant per rep, so noise that drifts over the
+    /*
+     * One sample of every variant per rep, so noise that drifts over the
      * run lands on every variant alike, in a fresh seeded random order each
      * rep, so that no variant owns a slot of the round: with a fixed order
      * and the old memcmp check, the variant in one slot read about 10
@@ -328,7 +362,8 @@ static int run_size(size_t n, int reps) {
      * with a = c, whether or not the variant is in place, so all variants
      * see the same cache state and the in-place ones start from the same
      * input. With PROBE=1 the clock probe runs after the reset and before
-     * the timed call; it touches no memory. */
+     * the timed call; it touches no memory.
+     */
     uint64_t order_state = 0x2545F4914F6CDD1Dull ^ (uint64_t)n;
     int order[NVARIANTS];
     for (int r = -1; r < reps; r++) {
@@ -356,10 +391,12 @@ static int run_size(size_t n, int reps) {
                 size_t cell = (size_t)v * (size_t)reps + (size_t)r;
                 samples[cell] = (double)(t1 - t0) / ((double)n * inner);
                 clocks[cell] = g;
-                /* Converted per pass with that pass's clock; the median of
+                /*
+                 * Converted per pass with that pass's clock; the median of
                  * the conversions is reported, not the product of two
                  * medians, so a pass whose clock dipped is converted with
-                 * the clock it actually ran at. */
+                 * the clock it actually ran at.
+                 */
                 cycles[cell] = samples[cell] * g;
             }
         }
@@ -379,12 +416,14 @@ static int run_size(size_t n, int reps) {
                    sc.median);
         }
     }
-    /* Ratios are paired within a round: each variant's sample over the plain
+    /*
+     * Ratios are paired within a round: each variant's sample over the plain
      * sample of the same round, then the median of those. The core moves
      * between clock states during a run, in stretches of many rounds, and
      * the L1 times of every variant move with it, so a ratio of two medians
      * can land on different states for its two sides while the samples of
-     * one round almost always share a state. */
+     * one round almost always share a state.
+     */
     double *ratios = (double *)malloc(sizeof(double) * (size_t)reps);
     if (!ratios) {
         fprintf(stderr, "allocation failed\n");
@@ -407,8 +446,10 @@ static int run_size(size_t n, int reps) {
         printf("RESULT %s_n%zu_%s_%scv %.2f percent\n", LABEL, n, variants[v].name, stat, 100.0 * st.cv);
     }
     free(ratios);
-    /* The clock the timed passes at this size ran at, over every probe
-     * taken during them. */
+    /*
+     * The clock the timed passes at this size ran at, over every probe
+     * taken during them.
+     */
     if (probe) {
         stats_t sg = stats(clocks, (int)cells);
         printf("%s n%zu clock before each timed pass: min %.3f  median %.3f  max %.3f GHz  "
@@ -430,9 +471,11 @@ static int run_size(size_t n, int reps) {
 int main(void) {
     const int quick = env_int("QUICK", 0);
     const int reps = env_int("REPS", quick ? 11 : 31);
-    /* bench.cmake passes the clock_estimate result taken before the run; it is
+    /*
+     * bench.cmake passes the clock_estimate result taken before the run; it is
      * printed for the record. The cycles this program reports come only
-     * from the PROBE=1 pass, which reads the clock itself. */
+     * from the PROBE=1 pass, which reads the clock itself.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
     probe = env_int("PROBE", 0) != 0;
     if (probe && !HAVE_CLOCK_ASM) {
@@ -440,10 +483,12 @@ int main(void) {
         return 0;
     }
     if (probe) LABEL = BUILD_LABEL "probe";
-    /* 1<<22 floats is 16 MiB per array, 48 MiB for three, three times the
+    /*
+     * 1<<22 floats is 16 MiB per array, 48 MiB for three, three times the
      * 16 MiB L2 of a P-core cluster: the loop streams from DRAM. 1<<13 is
      * 32 KiB per array, 96 KiB for three, inside the 128 KiB P-core L1d.
-     * QUICK shrinks the large size to 1 MiB per array. */
+     * QUICK shrinks the large size to 1 MiB per array.
+     */
     const size_t n_large = quick ? ((size_t)1 << 18) : ((size_t)1 << 22);
     const size_t n_small = (size_t)1 << 13;
 
@@ -463,8 +508,10 @@ int main(void) {
                "dependent integer add chains of %llu adds), then the median of the conversions is "
                "taken\n", CLOCK_PROBE_ADDS);
 
-    /* A few hundred milliseconds of work before the first timed sample so
-     * DVFS has settled; the large size runs first for the same reason. */
+    /*
+     * A few hundred milliseconds of work before the first timed sample so
+     * DVFS has settled; the large size runs first for the same reason.
+     */
     {
         volatile uint64_t x = 0;
         uint64_t t0 = now_ns();

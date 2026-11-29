@@ -1047,9 +1047,11 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
         int c1 = eg_find(&g, child1);
         for (size_t r = 0; r < ny_eg_rule_count(); ++r) {
           const ny_eg_rule_t *rule = &ny_eg_rules[r];
-          /* eg_class_for_const/eg_intern can grow g.nodes and invalidate any
+          /*
+           * eg_class_for_const/eg_intern can grow g.nodes and invalidate any
            * pointer into the node array. Keep the current node fields by
-           * value across those allocations. */
+           * value across those allocations.
+           */
           if ((int)rule->lhs != op)
             continue;
           if (rule->same && c0 != c1)

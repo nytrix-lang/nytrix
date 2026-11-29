@@ -1,5 +1,7 @@
-/* All four bitwise RMW operations return either the old or new word exactly.
- * The test deliberately crosses sign bits and byte/halfword boundaries. */
+/*
+ * All four bitwise RMW operations return either the old or new word exactly.
+ * The test deliberately crosses sign bits and byte/halfword boundaries.
+ */
 static unsigned char b = 0xf3;
 static short s = -8;
 static unsigned short h = 0x800fu;

@@ -1,7 +1,6 @@
 ;; Keywords: ui input touch gesture tap pan pinch rotate
 ;; Stateful touch gesture recognition over normalized contact events.
 module core.os.ui.window.input.gestures(new_tracker, feed, active_count, reset)
-
 use core
 use core.math
 use core.str as str
@@ -66,7 +65,7 @@ fn feed(any tracker, any id, str phase, f64 x, f64 y) list {
          if mode == "pan" {
             def prev = contacts.get(0, dict(0))
             events = events.append({"type": "pan", "phase": "cancel", "id": prev.get("id", nil),
-               "x": prev.get("start_x", 0.0), "y": prev.get("start_y", 0.0), "dx": 0.0, "dy": 0.0})
+                  "x": prev.get("start_x", 0.0), "y": prev.get("start_y", 0.0), "dx": 0.0, "dy": 0.0})
          }
          mode = "pinch"
          def pair = _pair(contacts)
@@ -75,7 +74,7 @@ fn feed(any tracker, any id, str phase, f64 x, f64 y) list {
          tracker["distance"] = pair.get(2, 1.0)
          tracker["angle"] = pair.get(3, 0.0)
          events = events.append({"type": "pinch", "phase": "begin", "x": pair.get(0, 0.0),
-            "y": pair.get(1, 0.0), "dx": 0.0, "dy": 0.0, "scale": 1.0, "rotation": 0.0})
+               "y": pair.get(1, 0.0), "dx": 0.0, "dy": 0.0, "scale": 1.0, "rotation": 0.0})
       } else {
          mode = "blocked"
       }
@@ -95,7 +94,7 @@ fn feed(any tracker, any id, str phase, f64 x, f64 y) list {
          def dx = float(pair.get(0, 0.0)) - float(tracker.get("center_x", 0.0))
          def dy = float(pair.get(1, 0.0)) - float(tracker.get("center_y", 0.0))
          events = events.append({"type": "pinch", "phase": "update", "x": pair.get(0, 0.0),
-            "y": pair.get(1, 0.0), "dx": dx, "dy": dy, "scale": scale, "rotation": rotation})
+               "y": pair.get(1, 0.0), "dx": dx, "dy": dy, "scale": scale, "rotation": rotation})
          tracker["center_x"] = pair.get(0, 0.0)
          tracker["center_y"] = pair.get(1, 0.0)
          tracker["distance"] = pair.get(2, 1.0)
@@ -106,12 +105,12 @@ fn feed(any tracker, any id, str phase, f64 x, f64 y) list {
          if sqrt(dx * dx + dy * dy) >= float(tracker.get("slop", 8.0)) {
             mode = "pan"
             events = events.append({"type": "pan", "phase": "begin", "id": id,
-               "x": sx, "y": sy, "dx": dx, "dy": dy})
+                  "x": sx, "y": sy, "dx": dx, "dy": dy})
          }
       } elif mode == "pan" && contacts.len == 1 {
          events = events.append({"type": "pan", "phase": "update", "id": id,
-            "x": contact.get("start_x", x), "y": contact.get("start_y", y),
-            "dx": x - last_x, "dy": y - last_y})
+               "x": contact.get("start_x", x), "y": contact.get("start_y", y),
+               "dx": x - last_x, "dy": y - last_y})
       }
    } elif p == "up" || p == "end" || p == "ended" || p == "cancel" || p == "cancelled" {
       if idx < 0 { return [tracker, []] }
@@ -120,11 +119,11 @@ fn feed(any tracker, any id, str phase, f64 x, f64 y) list {
       if mode == "pinch" {
          def pair = _pair(contacts)
          events = events.append({"type": "pinch", "phase": cancelled ? "cancel" : "end",
-            "x": pair.get(0, 0.0), "y": pair.get(1, 0.0), "dx": 0.0, "dy": 0.0,
-            "scale": 1.0, "rotation": 0.0})
+               "x": pair.get(0, 0.0), "y": pair.get(1, 0.0), "dx": 0.0, "dy": 0.0,
+               "scale": 1.0, "rotation": 0.0})
       } elif mode == "pan" {
          events = events.append({"type": "pan", "phase": cancelled ? "cancel" : "end",
-            "id": id, "x": x, "y": y, "dx": 0.0, "dy": 0.0})
+               "id": id, "x": x, "y": y, "dx": 0.0, "dy": 0.0})
       } elif mode == "tap" && !cancelled && contacts.len == 1 {
          def dx, dy = x - float(contact.get("start_x", x)), y - float(contact.get("start_y", y))
          if sqrt(dx * dx + dy * dy) < float(tracker.get("slop", 8.0)) {

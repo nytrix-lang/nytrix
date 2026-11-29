@@ -256,8 +256,10 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
       free(boundary);
     return true;
   }
-  /* A computed goto has one edge to every address-taken label. Keep ordinary
-   * CFGs in their two-edge representation, and expand only when needed. */
+  /*
+   * A computed goto has one edge to every address-taken label. Keep ordinary
+   * CFGs in their two-edge representation, and expand only when needed.
+   */
   size_t indirect_targets = 0;
   bool has_indirect_branch = false;
   for (size_t i = 0; i < n; ++i) {
@@ -346,8 +348,10 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
     const nyr_inst_t *term =
         end > cfg->block_start[b] ? &f->data[end - 1] : NULL;
     if (term && term->op == NYIR_BR_INDIRECT) {
-      /* Successors are the label addresses that this function can produce.
-       * A C computed goto to an address from another function is undefined. */
+      /*
+       * Successors are the label addresses that this function can produce.
+       * A C computed goto to an address from another function is undefined.
+       */
       for (size_t target = 0; target < n; ++target) {
         const nyr_inst_t *label = &f->data[target];
         if (label->op != NYIR_LABEL ||

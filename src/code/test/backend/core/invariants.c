@@ -198,8 +198,10 @@ static void case_nested_select_condition(void) {
   nyr_ir_func_free(&f);
 }
 
-/* Queries are made on partially constructed IR, including sparse value IDs.
- * The two incoming pairs collide under the old 32-bit PHI fingerprint. */
+/*
+ * Queries are made on partially constructed IR, including sparse value IDs.
+ * The two incoming pairs collide under the old 32-bit PHI fingerprint.
+ */
 static void case_incremental_type_cache(void) {
   nyr_inst_t ins[20] = {0};
   for (size_t i = 0; i < 20; ++i) {
@@ -222,7 +224,9 @@ static void case_incremental_type_cache(void) {
   int changed_phi = nyr_type_value_bits_incremental(&f, 40000);
   param = NYIR_PARAM_F32;
   int changed_param = nyr_type_value_bits_incremental(&f, 0);
-  /* Temporary tail facts must disappear on the next query. */
+  /*
+   * Temporary tail facts must disappear on the next query.
+   */
   ins[19].op = NYIR_COPY;
   ins[19].dst = 40000;
   ins[19].a = 0;
@@ -238,8 +242,10 @@ static void case_incremental_type_cache(void) {
   }
 }
 
-/* Operand-only type facts must not be skipped by the integer fast path.
- * All three query implementations must agree, including on partial IR. */
+/*
+ * Operand-only type facts must not be skipped by the integer fast path.
+ * All three query implementations must agree, including on partial IR.
+ */
 static unsigned type_map_bits(const nyr_type_map_t *m, int v) {
   return m->value_f64[v] | (m->value_f32[v] << 1) |
          (m->value_v128_i64[v] << 2) | (m->value_v128_f64[v] << 3) |

@@ -1,4 +1,6 @@
-/* System-header style alignment and offset assertions for an ABI record. */
+/*
+ * System-header style alignment and offset assertions for an ABI record.
+ */
 #include <stddef.h>
 #include <stdint.h>
 struct record {

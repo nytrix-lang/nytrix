@@ -206,11 +206,13 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
   unsigned allowed = 0;
   switch (in->op) {
   case NYIR_ADDR_SYMBOL:
-    /* The C kernel code model marks symbol addresses for signed absolute
+    /*
+     * The C kernel code model marks symbol addresses for signed absolute
      * R_X86_64_32S materialization after the optimizer has verified NYIR.
      * The final verifier must accept the same flag: rejecting it silently
      * disabled late noreturn/CFG pruning in every such translation unit,
-     * leaving unreachable returns that Linux objtool correctly diagnosed. */
+     * leaving unreachable returns that Linux objtool correctly diagnosed.
+     */
     allowed = NYIR_INST_F_SYMBOL_NONPREEMPTIBLE |
               NYIR_INST_F_KERNEL_ABS32S;
     break;

@@ -1,6 +1,8 @@
-/* Integer relation emptiness for schedule inversions. Inspired by MLIR
+/*
+ * Integer relation emptiness for schedule inversions. Inspired by MLIR
  * AffineAnalysis's dependence relations and Presburger projection; original
- * NYIR implementation. No external solver. Exhaustion means unknown. */
+ * NYIR implementation. No external solver. Exhaustion means unknown.
+ */
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include "base/compat.h"
 #include <limits.h>
@@ -25,7 +27,9 @@ static ny_i128 floor_div(ny_i128 a,ny_i128 b) {
 static ny_i128 ceil_div(ny_i128 a,ny_i128 b) {
   ny_i128 q=a/b,r=a%b; return q+(r!=0 && ((r<0)==(b<0)));
 }
-/* Integer tightening: a*x is a multiple of gcd(a). */
+/*
+ * Integer tightening: a*x is a multiple of gcd(a).
+ */
 static void normalize(row_t *r,unsigned n) {
   uint64_t g=0;
   for (unsigned i=0;i<n;++i) g=gcd(g,mag(r->a[i]));
@@ -49,8 +53,10 @@ static bool compare(relation_t *r,unsigned x,unsigned y,int64_t rhs) {
 static bool equal(relation_t *r,unsigned x,unsigned y) {
   return compare(r,x,y,0)&&compare(r,y,x,0);
 }
-/* Row minima give necessary bounds on each variable. Shrinking a box
- * makes any earlier minima in the current sweep conservative. */
+/*
+ * Row minima give necessary bounds on each variable. Shrinking a box
+ * makes any earlier minima in the current sweep conservative.
+ */
 static answer_t propagate_wide(const relation_t *r,box_t *box) {
   for (unsigned sweep=0;sweep<8;++sweep) {
     bool changed=false,all=true;
@@ -83,12 +89,14 @@ static answer_t propagate_wide(const relation_t *r,box_t *box) {
   }
   return UNKNOWN;
 }
-/* Transprecision propagation (FPL-inspired): establish a conservative
+/*
+ * Transprecision propagation (FPL-inspired): establish a conservative
  * absolute bound on EVERY row sum, product and rhs once at the root of a
  * query. Subboxes only shrink, so the certificate survives subdivision.
  * Leave enough headroom for rhs - low + coefficient * endpoint. The
  * wide path remains the authoritative fallback for arbitrary i64 inputs.
- * This avoids compiler-runtime 128-bit division for ordinary small rows. */
+ * This avoids compiler-runtime 128-bit division for ordinary small rows.
+ */
 static bool narrow_box(const relation_t *r,const box_t *box) {
   const ny_i128 limit=INT64_MAX/4;
   for (unsigned k=0;k<r->count;++k) {
@@ -142,9 +150,11 @@ static answer_t propagate_narrow(const relation_t *r,box_t *box) {
   }
   return UNKNOWN;
 }
-/* Bounded Fourier-Motzkin projection. Integer tightening preserves every
+/*
+ * Bounded Fourier-Motzkin projection. Integer tightening preserves every
  * integer solution, so proving the projected relaxation empty is sound.
- * No claim of exact integer projection is made. */
+ * No claim of exact integer projection is made.
+ */
 static bool project_empty(const relation_t *src,const box_t *box) {
   relation_t cur=*src;
   for (unsigned d=0;d<cur.n;++d) {
@@ -218,10 +228,12 @@ static answer_t solve(const relation_t *r,box_t box,unsigned *budget,bool projec
   return solve_box(r,box,budget,project,narrow);
 }
 
-/* A lexicographic inversion is a union of relations, one for each pair
+/*
+ * A lexicographic inversion is a union of relations, one for each pair
  * of first-differing schedule coordinates. Quotient dimensions encode
  * floor division for tiles exactly. Original access order is unchanged
- * within each iteration. This query is directed: also test b -> a. */
+ * within each iteration. This query is directed: also test b -> a.
+ */
 static bool relation_pair(const nyr_poly_region_t *r,nyr_poly_schedule_t s,
                           const nyr_poly_access_t *a,const nyr_poly_access_t *b,
                           unsigned *budget,bool fusion,int band,bool permutable) {
@@ -274,10 +286,12 @@ static bool relation_pair(const nyr_poly_region_t *r,nyr_poly_schedule_t s,
   }
   if (permutable) {
     if (s.tile) return false;
-    /* The original schedule orients every conflicting iteration pair.
+    /*
+     * The original schedule orients every conflicting iteration pair.
      * Unlike lexicographic legality, a permutable band requires EVERY
      * component to be nondecreasing. Prove each negative component empty.
-     * No equality on earlier NEW coordinates is imposed. */
+     * No equality on earlier NEW coordinates is imposed.
+     */
     relation_t prefix=base;
     for (unsigned i=0;i<dims;++i) {
       relation_t old=prefix;
@@ -295,12 +309,16 @@ static bool relation_pair(const nyr_poly_region_t *r,nyr_poly_schedule_t s,
     if ((unsigned)band>=levels) return false;
     for (unsigned j=0;j<(unsigned)band;++j)
       if (!equal(&base,x[j],y[j])) return false;
-    /* Caller tests all ordered access pairs; a conflict at x < y suffices. */
+    /*
+     * Caller tests all ordered access pairs; a conflict at x < y suffices.
+     */
     return compare(&base,x[band],y[band],-1)&&solve(&base,box,budget,true)==EMPTY;
   }
   if (fusion) {
-    /* Before fusion every source statement executes before every target
-     * statement. Equal new iteration vectors still execute A before B. */
+    /*
+     * Before fusion every source statement executes before every target
+     * statement. Equal new iteration vectors still execute A before B.
+     */
     relation_t prefix=base;
     for (unsigned j=0;j<levels;++j) {
       relation_t query=prefix;
@@ -342,8 +360,10 @@ bool nyr_poly_relation_band_pair(const nyr_poly_region_t *r, nyr_poly_schedule_t
   return relation_pair(r,s,a,b,budget,false,(int)band,false);
 }
 
-/* A permutable band certificate is stronger than any individual tile
- * legality query. Inspired by PPCG's schedule-band tiling interface. */
+/*
+ * A permutable band certificate is stronger than any individual tile
+ * legality query. Inspired by PPCG's schedule-band tiling interface.
+ */
 bool nyr_poly_relation_permutable_pair(const nyr_poly_region_t *r,
                                       nyr_poly_schedule_t s,
                                       const nyr_poly_access_t *a,

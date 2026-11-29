@@ -1351,6 +1351,7 @@ comptime template _dispatch_native_set2(name, x11_fn, wayland_fn, win32_fn, coco
 comptime emit _dispatch_native_get1_int(get_key, x11_backend.get_key_state, wayland_backend.get_key_state, win32_impl.get_key_state, cocoa_impl.get_key_state)
 comptime emit _dispatch_native_get1_int(get_mouse_button, x11_backend.get_mouse_button_state, wayland_backend.get_mouse_button_state, win32_impl.get_mouse_button_state, cocoa_impl.get_mouse_button_state)
 comptime emit _dispatch_native_get0_list(get_cursor_pos, x11_backend.get_cursor_pos, wayland_backend.get_cursor_pos, win32_impl.get_cursor_pos, cocoa_impl.get_cursor_pos)
+
 fn touch_count(any win) int {
    def b = _select_backend_name()
    def native = _native_window(win)
@@ -1872,7 +1873,7 @@ fn get_clipboard(any win) str {
 }
 
 fn text_input_start(any win, any rect=0) bool {
-   "Starts input-method composition for the window (Wayland zwp_text_input_v3 or AppKit NSTextInputClient); rect is the caret box [x, y, w, h] in window coordinates. Returns false where the backend has no input-method protocol."
+   "Starts input-method composition for the window(Wayland zwp_text_input_v3 or AppKit NSTextInputClient); rect is the caret box [x, y, w, h] in window coordinates. Returns false where the backend has no input-method protocol."
    def b = _select_backend_name()
    if b == "cocoa" { return cocoa_impl.text_input_enable(_native_window(win), rect) }
    if b != "wayland" { return false }

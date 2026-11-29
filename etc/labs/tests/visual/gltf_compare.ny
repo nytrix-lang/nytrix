@@ -22,7 +22,7 @@ fn image_reference(str dir) str {
 
 fn escape_html(str value) str {
    str.str_replace(str.str_replace(str.str_replace(str.str_replace(value,
-      "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
+               "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
 }
 
 fn run(str manifest, str captures, str output) int {
@@ -31,12 +31,12 @@ fn run(str manifest, str captures, str output) int {
    def entries = str.split(unwrap(loaded), "\n")
    mut count, captured, referenced = 0, 0, 0
    mut html = "<!doctype html><html lang='en'><meta charset='utf-8'>" +
-      "<title>Nytrix / Khronos glTF comparisons</title>" +
-      "<style>body{background:#161820;color:#eee;font:16px system-ui;margin:20px auto;max-width:1200px}" +
-      "article{border-top:1px solid #555;padding:12px}section{display:grid;grid-template-columns:1fr 1fr;gap:14px}" +
-      "img{width:100%;max-height:380px;object-fit:contain;background:#292c34}p{color:#bbb}</style>" +
-      "<h1>Nytrix vs Khronos glTF testing</h1>" +
-      "<p>Reference screenshots may differ in camera, lighting, animation time, and tone mapping.</p>"
+   "<title>Nytrix / Khronos glTF comparisons</title>" +
+   "<style>body{background:#161820;color:#eee;font:16px system-ui;margin:20px auto;max-width:1200px}" +
+   "article{border-top:1px solid #555;padding:12px}section{display:grid;grid-template-columns:1fr 1fr;gap:14px}" +
+   "img{width:100%;max-height:380px;object-fit:contain;background:#292c34}p{color:#bbb}</style>" +
+   "<h1>Nytrix vs Khronos glTF testing</h1>" +
+   "<p>Reference screenshots may differ in camera, lighting, animation time, and tone mapping.</p>"
    for model in entries {
       def source = str.strip(to_str(model))
       if source.len == 0 { continue }
@@ -66,7 +66,7 @@ fn run(str manifest, str captures, str output) int {
       if ok { captured += 1 }
       def anchor = str.str_replace(dump.safe_name(display), " ", "_")
       html += "<article id='" + escape_html(anchor) + "'><h2>" + to_str(count) + ". " + escape_html(model_dir) + " — " + (ok ? "captured" : "missing") + "</h2><section>"
-      html += "<div><h3>" + (reference_frame0 ? "Khronos reference (frame 0)" : "Khronos reference") + "</h3>"
+      html += "<div><h3>" + (reference_frame0 ? "Khronos reference(frame 0)" : "Khronos reference") + "</h3>"
       if reference.len > 0 {
          def reference_abs = path.is_abs(reference) ? reference : path.join(getcwd(), reference)
          html += "<img loading='lazy' src='file://" + escape_html(reference_abs) + "'>"

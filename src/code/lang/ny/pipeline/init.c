@@ -527,8 +527,10 @@ static int ny_spawn_aot_program(const ny_options *opt, const char *path,
     const char *win_basename = strrchr(basename, '\\');
     if (win_basename)
       basename = win_basename + 1;
-    /* QEMU supports an explicit guest argv[0]; generic runners take the
-       executable followed by user arguments. */
+    /*
+     * QEMU supports an explicit guest argv[0]; generic runners take the
+     * executable followed by user arguments.
+     */
     bool qemu_argv0 = count && strncmp(basename, "qemu-", 5) == 0;
     size_t dst = 0;
     cross_argv = calloc(count + (qemu_argv0 ? 4 : 2), sizeof(*cross_argv));

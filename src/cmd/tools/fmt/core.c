@@ -9722,8 +9722,10 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
                          &workers[started]) != 0)
         break;
     }
-    /* Every unstarted range still needs to be scanned. Never join an
-     * uninitialized thread ID, or merge a range while it is running. */
+    /*
+     * Every unstarted range still needs to be scanned. Never join an
+     * uninitialized thread ID, or merge a range while it is running.
+     */
     for (size_t t = started; t < num_threads; ++t)
       audit_worker_run(&workers[t]);
     for (size_t t = 0; t < started; ++t)

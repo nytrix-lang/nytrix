@@ -1,4 +1,5 @@
-/* latency-vs-throughput: one dependency chain against many.
+/*
+ * latency-vs-throughput: one dependency chain against many.
  *
  * The same floating-point adds over the same L1-resident array, written as
  * one accumulator (every add waits for the one before it) and as 2, 4, 8 and
@@ -15,27 +16,33 @@
 #endif
 #include "timing.h"
 
-/* 16384 floats = 65536 bytes: half the P-core L1d (131072 bytes) and equal
+/*
+ * 16384 floats = 65536 bytes: half the P-core L1d (131072 bytes) and equal
  * to the E-core L1d, so every pass after the first is served from L1 and
- * the array is never the limit. */
+ * the array is never the limit.
+ */
 #define N_ELEMS 16384
 
-/* The values are 0, 1, 2 or 3, so every partial sum is a small integer and
+/*
+ * The values are 0, 1, 2 or 3, so every partial sum is a small integer and
  * exact in float whatever the association. The compiler cannot reassociate
  * the adds without -ffast-math, and the exact reference lets the program
  * check that no kernel was deleted or miscounted; because the sum is the
  * same under any association, the assembly in bench_O2.s is the check that
  * nothing was reassociated. PASSES is capped so the running total stays
- * below 2^24, where float stops being exact. */
+ * below 2^24, where float stops being exact.
+ */
 #define MAX_VALUE 3
 #define MAX_PASSES ((1 << 24) / (MAX_VALUE * N_ELEMS))
 
-/* An empty asm with the accumulator as an in/out operand in a scalar FP
+/*
+ * An empty asm with the accumulator as an in/out operand in a scalar FP
  * register. It emits no instruction, but it forces each accumulator to live
  * in its own scalar register at that point, so the SLP vectoriser cannot
  * pack two or four of them into one NEON register (which it does otherwise:
  * without this, sum4 compiles to fadd.2s and four chains become two). It
- * does not stop the compiler doing anything else with the loop. */
+ * does not stop the compiler doing anything else with the loop.
+ */
 #if defined(__aarch64__)
 #define PIN(x) __asm__("" : "+w"(x))
 #elif defined(__x86_64__)
@@ -44,20 +51,24 @@
 #define PIN(x) __asm__("" : "+g"(x))
 #endif
 
-/* Every kernel handles 16 elements per inner iteration and differs only in
+/*
+ * Every kernel handles 16 elements per inner iteration and differs only in
  * which accumulator each element goes to: element j goes to accumulator
  * j mod K. So the five kernels execute the same loads, the same number of
- * fadds and the same loop overhead; only the dependency graph changes. */
+ * fadds and the same loop overhead; only the dependency graph changes.
+ */
 #define ADD(acc, j) s##acc += a[i + j]
-#define STEP16(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) \
-    ADD(A0, 0); ADD(A1, 1); ADD(A2, 2); ADD(A3, 3); ADD(A4, 4); ADD(A5, 5); ADD(A6, 6); ADD(A7, 7); \
+#define STEP16(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15)                           \
+    ADD(A0, 0); ADD(A1, 1); ADD(A2, 2); ADD(A3, 3); ADD(A4, 4); ADD(A5, 5); ADD(A6, 6); ADD(A7, 7);            \
     ADD(A8, 8); ADD(A9, 9); ADD(A10, 10); ADD(A11, 11); ADD(A12, 12); ADD(A13, 13); ADD(A14, 14); ADD(A15, 15)
 
-/* Each kernel keeps its accumulators across passes, so the chain form is one
+/*
+ * Each kernel keeps its accumulators across passes, so the chain form is one
  * chain of passes * N_ELEMS dependent adds and not PASSES short chains whose
  * ends the out-of-order window could overlap. noinline keeps the loops out
  * of main, so the assembly is easy to read and the fill pattern is not
- * visible to the optimiser. */
+ * visible to the optimiser.
+ */
 __attribute__((noinline)) static float sum1(const float *a, int passes) {
     float s0 = 0.0f;
     for (int p = 0; p < passes; p++)
@@ -114,10 +125,12 @@ __attribute__((noinline)) static float sum16(const float *a, int passes) {
            (((s8 + s9) + (s10 + s11)) + ((s12 + s13) + (s14 + s15)));
 }
 
-/* Register-only loops. Each asm block is 8 or 16 operations; the loop
+/*
+ * Register-only loops. Each asm block is 8 or 16 operations; the loop
  * counter is the only other work and is independent of them. The integer
  * chain is the same measurement as clock_estimate.c and defines the
- * cycle used to convert every nanosecond figure below. */
+ * cycle used to convert every nanosecond figure below.
+ */
 #if defined(__aarch64__) || defined(__x86_64__)
 #define HAVE_ASM 1
 #else
@@ -143,8 +156,10 @@ __attribute__((noinline)) static float sum16(const float *a, int passes) {
 #endif
 
 #if HAVE_ASM
-/* One chain of dependent integer adds: latency 1 cycle, so ns per add is the
- * cycle time. */
+/*
+ * One chain of dependent integer adds: latency 1 cycle, so ns per add is the
+ * cycle time.
+ */
 __attribute__((noinline)) static uint64_t int_chain(uint64_t adds) {
     uint64_t x = 0;
     for (uint64_t i = 0; i < adds; i += 8)
@@ -153,7 +168,9 @@ __attribute__((noinline)) static uint64_t int_chain(uint64_t adds) {
     return x;
 }
 
-/* Eight independent integer chains: paced by the number of integer ALUs. */
+/*
+ * Eight independent integer chains: paced by the number of integer ALUs.
+ */
 __attribute__((noinline)) static uint64_t int_indep8(uint64_t adds) {
     uint64_t x0 = 0, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x7 = 0;
     for (uint64_t i = 0; i < adds; i += 16)
@@ -164,8 +181,10 @@ __attribute__((noinline)) static uint64_t int_indep8(uint64_t adds) {
     return x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7;
 }
 
-/* One chain of dependent scalar float adds: ns per add times the clock is
- * the fadd latency in cycles. */
+/*
+ * One chain of dependent scalar float adds: ns per add times the clock is
+ * the fadd latency in cycles.
+ */
 __attribute__((noinline)) static float fadd_chain(uint64_t adds) {
     float x = 0.0f;
     const float one = 1.0f;
@@ -176,9 +195,11 @@ __attribute__((noinline)) static float fadd_chain(uint64_t adds) {
     return x;
 }
 
-/* The same for fmul, as a second calibration point for the method: a
+/*
+ * The same for fmul, as a second calibration point for the method: a
  * different unit with a different latency, measured the same way. The
- * multiplier is 1.0 so the value stays finite. */
+ * multiplier is 1.0 so the value stays finite.
+ */
 __attribute__((noinline)) static float fmul_chain(uint64_t muls) {
     float x = 1.0f;
     const float one = 1.0f;
@@ -189,9 +210,11 @@ __attribute__((noinline)) static float fmul_chain(uint64_t muls) {
     return x;
 }
 
-/* Independent scalar float chains, 8 and 16, with the constant as the last
+/*
+ * Independent scalar float chains, 8 and 16, with the constant as the last
  * operand. If the plateau is reached with 8 chains, latency times
- * throughput is at most 8; if only with 16, it is more. */
+ * throughput is at most 8; if only with 16, it is more.
+ */
 __attribute__((noinline)) static float fadd_indep8(uint64_t adds) {
     float x0 = 0, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x7 = 0;
     const float one = 1.0f;
@@ -211,9 +234,11 @@ __attribute__((noinline)) static float fadd_indep16(uint64_t adds) {
     float x8 = 0, x9 = 0, x10 = 0, x11 = 0, x12 = 0, x13 = 0, x14 = 0, x15 = 0;
     const float one = 1.0f;
 #if defined(__x86_64__)
-    /* gcc counts each "+" operand twice against its limit of 30 asm operands,
+    /*
+     * gcc counts each "+" operand twice against its limit of 30 asm operands,
      * so the sixteen chains are split over two statements of eight. The CPU
-     * still overlaps them: asm volatile only pins the compiler's order. */
+     * still overlaps them: asm volatile only pins the compiler's order.
+     */
     for (uint64_t i = 0; i < adds; i += 16) {
         __asm__ volatile(
             FADD1(S(0), S(8)) FADD1(S(1), S(8)) FADD1(S(2), S(8)) FADD1(S(3), S(8))
@@ -242,10 +267,12 @@ __attribute__((noinline)) static float fadd_indep16(uint64_t adds) {
 }
 #endif /* HAVE_ASM */
 
-/* The clock of the core this thread is on right now: the min over three
+/*
+ * The clock of the core this thread is on right now: the min over three
  * short dependent integer add chains, about 1.4 ms in all. The chain cannot
  * run faster than one add per cycle, so an interrupt or a migration during
- * a sample can only lower the reading, and the min of three discards it. */
+ * a sample can only lower the reading, and the min of three discards it.
+ */
 static double clock_sample(void) {
 #if HAVE_ASM
     double best = 1e300;
@@ -263,12 +290,14 @@ static double clock_sample(void) {
 #endif
 }
 
-/* Time `body` reps times after one discarded warmup. Just before every rep
+/*
+ * Time `body` reps times after one discarded warmup. Just before every rep
  * the clock is sampled, because the P-cores share DVFS domains per cluster
  * and macOS may move the thread, so the clock during one rep is not the
  * clock during another; each rep is converted to cycles with its own
  * sample. `body` is a statement; everything it produces must go through
- * SINK() or a checksum inside it. */
+ * SINK() or a checksum inside it.
+ */
 typedef struct { stats_t ns, cyc, ghz; } tm_t;
 
 #define TIME(reps, items, body, out)                                          \
@@ -293,12 +322,14 @@ typedef struct { stats_t ns, cyc, ghz; } tm_t;
         free(gv);                                                             \
     } while (0)
 
-/* Print the human rows and the RESULT lines for one measurement. A chain is
+/*
+ * Print the human rows and the RESULT lines for one measurement. A chain is
  * a latency, so its ns figure is the min; the independent forms are
  * throughputs, so theirs is the median. Cycles are always the median of the
  * per-rep conversions: a clock sample can lag a clock change by one rep,
  * and the min of a ratio would pick exactly that rep. The RESULT name says
- * which ns statistic was used, so bench.cmake does not have to know the rule. */
+ * which ns statistic was used, so bench.cmake does not have to know the rule.
+ */
 static void report(const char *label, const char *name, const char *item, tm_t t,
                    int is_latency) {
     char unit[32];
@@ -326,9 +357,11 @@ int main(void) {
     const int quick = env_int("QUICK", 0);
     int reps = env_int("REPS", quick ? 11 : 31);
     const int passes = env_int("PASSES", quick ? 30 : 300);
-    /* Several calls per timed region so the fastest kernel still runs for
+    /*
+     * Several calls per timed region so the fastest kernel still runs for
      * about a millisecond; each call starts fresh accumulators and is
-     * checked on its own. */
+     * checked on its own.
+     */
     const int calls = env_int("CALLS", quick ? 2 : 4);
     const uint64_t asm_ops = (uint64_t)env_int("ASM_OPS_M", quick ? 2 : 20) * 1000000ull;
     if (reps < 10) reps = 10;
@@ -341,8 +374,10 @@ int main(void) {
         return 2;
     }
 
-    /* A small LCG keeps the values out of the compiler's sight; the seed is
-     * read at run time so nothing about the array is a compile-time constant. */
+    /*
+     * A small LCG keeps the values out of the compiler's sight; the seed is
+     * read at run time so nothing about the array is a compile-time constant.
+     */
     float *a = (float *)malloc(N_ELEMS * sizeof(float));
     if (!a) {
         fprintf(stderr, "allocation failed\n");
@@ -366,8 +401,10 @@ int main(void) {
     tm_t t;
 
 #if HAVE_ASM
-    /* Let DVFS settle before the first measurement: about 100 ms of
-     * dependent adds, discarded. */
+    /*
+     * Let DVFS settle before the first measurement: about 100 ms of
+     * dependent adds, discarded.
+     */
     {
         uint64_t x = 0;
         for (int i = 0; i < 100; i++) x += int_chain(4000000ull);

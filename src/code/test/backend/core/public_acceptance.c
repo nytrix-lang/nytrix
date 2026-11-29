@@ -145,10 +145,12 @@ static bool mark_undefined_symbol_weak(const char *object_path,
 }
 
 static bool test_memory_emitters(char *error, size_t error_len) {
-  /* The kernel symbol code model is a backend legality contract, not an
+  /*
+   * The kernel symbol code model is a backend legality contract, not an
    * exemption from validation.  The final pass verifier runs again after
    * -mcmodel=kernel has marked ADDR_SYMBOL with R_X86_64_32S materialization.
-   * Rejecting that valid flag used to prevent noreturn/CFG pruning entirely. */
+   * Rejecting that valid flag used to prevent noreturn/CFG pruning entirely.
+   */
   {
     nyr_func_t kernel = {0};
     nyr_func_init(&kernel);

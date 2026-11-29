@@ -5529,7 +5529,9 @@ static char *json_read_string(const char **pp) {
   return NULL;
 }
 
-/* Small JSON object reader for the read-only docs MCP endpoint. */
+/*
+ * Small JSON object reader for the read-only docs MCP endpoint.
+ */
 static const char *mcp_json_skip_ws(const char *p) {
   while (p && isspace((unsigned char)*p))
     p++;
@@ -6245,9 +6247,11 @@ static int read_file_bytes(const char *path, char **out, size_t *out_n) {
   return 1;
 }
 
-/* Serve only bounded regular files beneath the selected root. On POSIX walk
+/*
+ * Serve only bounded regular files beneath the selected root. On POSIX walk
  * relative to opened directories, rejecting symlinks at every component.
- * On Windows verify the final opened handle's path, not the requested name. */
+ * On Windows verify the final opened handle's path, not the requested name.
+ */
 static int read_published_file(const char *root, const char *rel, char **out,
                                size_t *out_n) {
   const size_t max_bytes = 64u * 1024u * 1024u;
@@ -6435,7 +6439,9 @@ static int mcp_http_header_length(const char *headers, size_t header_n,
     for (const char *q = colon + 1; q < line_end; ++q)
       if (((unsigned char)*q < 32 && *q != '\t') || *q == 127)
         return 0;
-    /* This endpoint accepts only a single, explicit Content-Length. */
+    /*
+     * This endpoint accepts only a single, explicit Content-Length.
+     */
     if ((size_t)(colon - p) == 17 &&
         strncasecmp(p, "Transfer-Encoding", 17) == 0)
       return 0;
@@ -6701,7 +6707,9 @@ static int serve_http_forever(const char *root, int port) {
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
-  /* Keep the docs/MCP process behind the site's TLS reverse proxy. */
+  /*
+   * Keep the docs/MCP process behind the site's TLS reverse proxy.
+   */
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = htons((uint16_t)port);
 

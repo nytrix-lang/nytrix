@@ -26,10 +26,12 @@ typedef struct {
   bool has_max;
 } vrp_range_t;
 
-/* C leaves right-shifting a negative signed integer implementation-defined.
+/*
+ * C leaves right-shifting a negative signed integer implementation-defined.
  * VRP needs the target's arithmetic-shift semantics on every host, including
  * shift 63, so express the sign extension in the unsigned domain and copy the
- * resulting bit pattern back without an out-of-range unsigned-to-signed cast. */
+ * resulting bit pattern back without an out-of-range unsigned-to-signed cast.
+ */
 static int64_t vrp_sar_i64(int64_t value, unsigned shift) {
   if (shift == 0)
     return value;
@@ -486,7 +488,8 @@ static bool vrp_sub_self_and_pow2_neg(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* Bound a correlated strength-reduced remainder x - ((x*m)>>s)*d.
+/*
+ * Bound a correlated strength-reduced remainder x - ((x*m)>>s)*d.
  * Do not assume this is a correct modulo lowering: derive the interval
  * from the actual multipliers, shift, and nonnegative range of x. In
  * particular, reject any potentially wrapping intermediate product.
@@ -535,9 +538,11 @@ static bool vrp_magic_remainder_range(const nyr_func_t *f, const int *defs,
   ny_i128 scale = ((ny_i128)1) << (unsigned)shift;
   if ((((ny_i128)x->max * m) / scale) * d > INT64_MAX)
     return false;
-  /* r*scale = x*scale - x*m*d + (x*m mod scale)*d.
+  /*
+   * r*scale = x*scale - x*m*d + (x*m mod scale)*d.
    * Each endpoint product is bounded by INT64_MAX squared, and the
-   * remainder term by (2^62-1)*INT64_MAX: all fit signed 128 bits. */
+   * remainder term by (2^62-1)*INT64_MAX: all fit signed 128 bits.
+   */
   ny_i128 e0 = (ny_i128)x->min * scale - ((ny_i128)x->min * m) * d;
   ny_i128 e1 = (ny_i128)x->max * scale - ((ny_i128)x->max * m) * d;
   ny_i128 lo = e0 < e1 ? e0 : e1;
@@ -749,8 +754,10 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
     if (!changed)
       break;
     if (pass == 15) {
-      /* A bounded provenance walk is not a proof of non-escape until
-       * it reaches a fixed point. Unknown downstream uses may escape. */
+      /*
+       * A bounded provenance walk is not a proof of non-escape until
+       * it reaches a fixed point. Unknown downstream uses may escape.
+       */
       for (size_t r = 0; r < bi->count; ++r)
         bi->roots[r].valid = false;
       return;

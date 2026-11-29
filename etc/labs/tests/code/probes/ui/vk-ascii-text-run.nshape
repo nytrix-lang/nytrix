@@ -39,6 +39,12 @@ if !win || !vk._get_device() {
 } else {
    def font = gfx.font_load("etc/assets/fonts/maplemono.ttf", 18)
    assert(font > 0, "bundled test font")
+   def cached_glyph = gfx._font_get(font).get("glyphs", dict()).get(72, nil)
+   assert(is_dict(cached_glyph), "cache the ASCII glyph record")
+   def bitmap = cached_glyph.get("bitmap", nil)
+   assert(is_dict(bitmap), "retain the bitmap dictionary in the glyph cache")
+   assert(int(bitmap.get("width", 0)) > 0 && int(bitmap.get("height", 0)) > 0,
+      "cached glyph has visible bitmap dimensions")
    def red = gfx.color_pack(1.0, 0.0, 0.0, 1.0)
    def green = gfx.color_pack(0.0, 1.0, 0.0, 1.0)
    mut frame = 0

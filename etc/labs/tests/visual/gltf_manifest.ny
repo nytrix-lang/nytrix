@@ -23,7 +23,7 @@ fn manifest(str catalog, str root, str output) int {
       total += 1
       def encoded = to_str(suffixes.get(0, ""))
       def name = str.str_replace(str.str_replace(str.str_replace(encoded,
-         "%20", " "), "%E2%9D%A4", "❤"), "%E2%99%BB", "♻")
+               "%20", " "), "%E2%9D%A4", "❤"), "%E2%99%BB", "♻")
       def dir = path.join(root, name)
       mut model = ""
       def binary_dir = path.join(dir, "glTF-Binary")

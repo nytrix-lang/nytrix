@@ -928,7 +928,9 @@ static void ny_pkg_write_json_field(FILE *f, const char *key,
   fputs(",\n", f);
 }
 
-/* Publish only fully flushed files created exclusively beside the destination. */
+/*
+ * Publish only fully flushed files created exclusively beside the destination.
+ */
 static FILE *ny_pkg_temp_file(const char *path, char *tmp, size_t cap) {
   int n = snprintf(tmp, cap, "%s.XXXXXX", path);
   if (n <= 0 || (size_t)n >= cap) return NULL;
@@ -1126,7 +1128,9 @@ static bool ny_pkg_entry_exists(const char *path) {
 #endif
 }
 
-/* Staging cleanup is native too; never descend into a symlink or junction. */
+/*
+ * Staging cleanup is native too; never descend into a symlink or junction.
+ */
 #ifndef _WIN32
 static int ny_pkg_remove_at(int parent, const char *name) {
   struct stat st;
@@ -1182,7 +1186,9 @@ static int ny_pkg_remove_stage(const char *path, bool verbose) {
   (void)verbose;
   if (!path || !*path || !strcmp(path, "/") || !strcmp(path, ".") || !strcmp(path, "..")) return 1;
 #ifdef _WIN32
-  /* Refuse drive roots as well. */
+  /*
+   * Refuse drive roots as well.
+   */
   if (strlen(path) <= 3 && path[1] == ':') return 1;
   return ny_pkg_remove_win(path);
 #else
@@ -1209,7 +1215,9 @@ static bool ny_pkg_stage(const char *dest, char *stage, size_t cap) {
 #endif
 }
 
-/* Never delete the live installation to make room for its replacement. */
+/*
+ * Never delete the live installation to make room for its replacement.
+ */
 static int ny_pkg_publish_dir(const char *stage, const char *dest) {
   if (!ny_pkg_entry_exists(dest)) {
 #if defined(__linux__) && defined(SYS_renameat2)
@@ -1305,7 +1313,9 @@ static bool ny_pkg_copy_archive_to_cache(const char *source,
 
 #include "archive.h"
 
-/* Local archives require neither cp nor a compressor on PATH. */
+/*
+ * Local archives require neither cp nor a compressor on PATH.
+ */
 static int ny_pkg_stage_archive(const char *source, const char *dest) {
 #ifdef _WIN32
   FILE *in = fopen(source, "rb");
@@ -2384,7 +2394,9 @@ static int ny_pkg_install_dep(const ny_pkg_dep_t *dep,
     free(declared_source);
     return rc;
   }
-  /* An archive is identified by its raw checksum, never by embedded Git metadata. */
+  /*
+   * An archive is identified by its raw checksum, never by embedded Git metadata.
+   */
   char *commit = checksum[0] ? NULL : ny_pkg_git_commit(dest);
   free(reserved->path);
   free(reserved->commit);
@@ -2395,7 +2407,9 @@ static int ny_pkg_install_dep(const ny_pkg_dep_t *dep,
   if (!reserved->path || (commit && !reserved->commit) ||
       (checksum[0] && !reserved->checksum))
     rc = 1;
-  /* Archive installs already cached the verified raw bytes for offline use. */
+  /*
+   * Archive installs already cached the verified raw bytes for offline use.
+   */
   if (rc == 0 && !checksum[0])
     rc = ny_pkg_cache_snapshot(reserved, dest, opts->verbose);
   if (rc == 0)

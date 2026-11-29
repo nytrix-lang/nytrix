@@ -1,6 +1,8 @@
-/* ELF64 object consistency checks used by the standalone C compiler's
+/*
+ * ELF64 object consistency checks used by the standalone C compiler's
  * NYC_VERIFY=1 route. Keep these independent of the object writer so a
- * misplaced section, symbol or relocation is observable after emission. */
+ * misplaced section, symbol or relocation is observable after emission.
+ */
 #include "code/backend/mach/verify.h"
 
 #include <stdarg.h>
@@ -31,10 +33,12 @@ static bool elf_cstring(const unsigned char *table, size_t size,
   return offset < size && memchr(table + offset, '\0', size - offset) != NULL;
 }
 
-/* Relocation offsets refer to a field, rather than merely a byte inside a
+/*
+ * Relocation offsets refer to a field, rather than merely a byte inside a
  * section. The field must fit too, or the linker will read beyond the
  * section when resolving the relocation. Unknown relocation types are left
- * for the system linker, which may support vendor extensions. */
+ * for the system linker, which may support vendor extensions.
+ */
 static size_t elf_relocation_field_width(uint32_t type) {
   switch (type) {
   case R_X86_64_64:
@@ -210,7 +214,9 @@ close_file:
 }
 
 #else
-/* The native x86-64 ELF writer is only enabled on hosts with ELF support. */
+/*
+ * The native x86-64 ELF writer is only enabled on hosts with ELF support.
+ */
 bool nyr_elf64_verify_relocatable_bytes(const void *data, size_t length,
                                          char *err, size_t err_len) {
   (void)data;

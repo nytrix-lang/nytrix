@@ -80,9 +80,11 @@ bool nyr_call_args(const nyr_inst_t *in, int value_count, int *args,
   return true;
 }
 
-/* A single opcode fact table serves both full and incremental inference.
+/*
+ * A single opcode fact table serves both full and incremental inference.
  * Most instructions are integer-only: one indexed load replaces repeated
- * opcode-class predicates and avoids walking roots for zero facts. */
+ * opcode-class predicates and avoids walking roots for zero facts.
+ */
 typedef struct {
   unsigned char dst, a, b, c, stored;
 } nyr_type_facts_t;
@@ -268,8 +270,8 @@ static bool nyr_type_roots_fill(size_t value_count, const nyr_func_t *nyir,
       continue;
     }
     nyr_type_facts_t facts = nyr_type_facts(in);
-#define ADD_FACT(v, bits)                                                       \
-    do {                                                                       \
+#define ADD_FACT(v, bits)                                                        \
+    do {                                                                         \
       if ((bits) && (v) >= 0 && (size_t)(v) < value_count)                       \
         root_types[nyr_type_root(parents, (size_t)(v))] |= (bits);               \
     } while (0)
@@ -473,7 +475,9 @@ typedef struct {
   size_t *roots_ws;
   size_t roots_ws_nodes;
   uint32_t *parent;
-  /* Low byte: class bits. High byte: union-by-rank depth bound. */
+  /*
+   * Low byte: class bits. High byte: union-by-rank depth bound.
+   */
   uint16_t *state;
   size_t node_cap;
   uint32_t *snap;
@@ -499,8 +503,10 @@ static _Thread_local nyr_type_workspace_t *nyr_type_ws;
 #define nyr_type_roots_ws (nyr_type_ws->roots_ws)
 #define nyr_type_roots_ws_nodes (nyr_type_ws->roots_ws_nodes)
 
-/* The key owns the actual workspace, including on Windows fiber switches.
- * Destruction must not depend on whichever fiber happens to be current. */
+/*
+ * The key owns the actual workspace, including on Windows fiber switches.
+ * Destruction must not depend on whichever fiber happens to be current.
+ */
 static void nyr_type_workspace_release(nyr_type_workspace_t *ws) {
   if (!ws)
     return;
@@ -628,9 +634,11 @@ static void ti_union(size_t a, size_t b) {
   uint32_t ra = ti_root(a), rb = ti_root(b);
   if (ra == rb)
     return;
-  /* Without rank balancing, an append-only COPY chain repeatedly makes
+  /*
+   * Without rank balancing, an append-only COPY chain repeatedly makes
    * the newest value its root. Temporary queries cannot compress those
-   * paths without logging writes, so old values can cost linear time. */
+   * paths without logging writes, so old values can cost linear time.
+   */
   unsigned rank_a = g_ti.state[ra] >> 8, rank_b = g_ti.state[rb] >> 8;
   if (rank_a < rank_b) {
     uint32_t swap = ra;
@@ -759,9 +767,9 @@ static bool ti_fold(const nyr_inst_t *in, size_t value_count) {
     return !g_ti.undo_failed;
   }
   nyr_type_facts_t facts = nyr_type_facts(in);
-#define TI_ADD_FACT(v, bits)                                                    \
-  do {                                                                         \
-    if ((bits) && (v) >= 0)                                                     \
+#define TI_ADD_FACT(v, bits)                                                     \
+  do {                                                                           \
+    if ((bits) && (v) >= 0)                                                      \
       ti_or(ti_root(TI_V((size_t)(v))), (bits));                                 \
   } while (0)
   TI_ADD_FACT(in->dst, facts.dst);
@@ -774,7 +782,9 @@ static bool ti_fold(const nyr_inst_t *in, size_t value_count) {
   return !g_ti.undo_failed;
 }
 
-/* Exact PHI values and parameter types are part of the cache identity. */
+/*
+ * Exact PHI values and parameter types are part of the cache identity.
+ */
 static bool ti_grow(void **ptr, size_t *capacity, size_t need, size_t width) {
   if (need <= *capacity)
     return true;

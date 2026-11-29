@@ -58,7 +58,9 @@ static bool check_label(int64_t kind, int label) {
 static bool check_loop_filter(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
-  /* Label numbering is deliberately unrelated to instruction order. */
+  /*
+   * Label numbering is deliberately unrelated to instruction order.
+   */
   nyr_opt_label(&f, 1000);
   int condition = nyr_opt_const(&f, 1);
   nyr_opt_br_if(&f, condition, 17);

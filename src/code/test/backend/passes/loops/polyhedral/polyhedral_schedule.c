@@ -1,5 +1,7 @@
-/* Independent all-pairs oracle for finite schedule legality, followed by
- * end-to-end NYIR regeneration checks. No external solver is required. */
+/*
+ * Independent all-pairs oracle for finite schedule legality, followed by
+ * end-to-end NYIR regeneration checks. No external solver is required.
+ */
 #include "opt.h"
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include <inttypes.h>
@@ -70,7 +72,9 @@ static bool brute_band(const nyr_poly_region_t *r,nyr_poly_schedule_t s,unsigned
   return true;
 }
 
-/* Independent all-pairs proof of componentwise schedule monotonicity. */
+/*
+ * Independent all-pairs proof of componentwise schedule monotonicity.
+ */
 static bool brute_permutable(const nyr_poly_region_t *r,nyr_poly_schedule_t s) {
   unsigned dims=nyr_poly_dims(r),nz=dims==3?r->extent[2]:1;
   for (unsigned i=0;i<r->extent[0];++i) for (unsigned j=0;j<r->extent[1];++j)
@@ -137,8 +141,10 @@ static bool random_legality(void) {
       ++count;
     }
   }
-  /* Larger than the enumeration budget: a row-local recurrence admits
-   * interchange; a cross-row, backwards-column recurrence does not. */
+  /*
+   * Larger than the enumeration budget: a row-local recurrence admits
+   * interchange; a cross-row, backwards-column recurrence does not.
+   */
   nyr_poly_region_t r = {.extent = {256, 256}, .access_count = 2,
     .access = {{{.coeff = {4096, 8}, .constant = 8, .base = 1}, 8, true},
                {{.coeff = {4096, 8}, .constant = 0, .base = 1}, 8, false}}};
@@ -150,8 +156,10 @@ static bool random_legality(void) {
   if (nyr_poly_legal(&r, (nyr_poly_schedule_t){.interchange = true}) ||
       nyr_poly_legal(&r, (nyr_poly_schedule_t){.tile = 16}))
     return false;
-  /* Large different-layout slices: columns scaled differently, but no
-   * dependence crosses a row; interchange and tiling are both legal. */
+  /*
+   * Large different-layout slices: columns scaled differently, but no
+   * dependence crosses a row; interchange and tiling are both legal.
+   */
   r = (nyr_poly_region_t){.extent={256,256},.access_count=2,
     .access={{{.coeff={8192,16},.constant=0,.base=1},8,true},
              {{.coeff={8192,8},.constant=8,.base=1},8,false}}};
@@ -205,7 +213,9 @@ static void build_with_bounds(nyr_func_t *f, int n, int m, unsigned triangle, bo
   nyr_opt_br(f, 30); nyr_opt_label(f, 11);
   int body_one=one;
   if (triangle==3) {
-    /* NYC may share an inner-preheader constant with the retained body. */
+    /*
+     * NYC may share an inner-preheader constant with the retained body.
+     */
     body_one=nyr_opt_const(f,1);
     start_j=nyr_opt_binop(f,NYIR_ADD_I64,i,body_one);
   } else if (triangle==4) start_j=i;
@@ -321,7 +331,9 @@ static bool regenerated(void) {
   nyr_func_t f;
   build(&f, 5, 5, 0, true,0,0,1,1);
   nyr_poly_region_t r;
-  /* In-place transpose has opposing read/write dependences. */
+  /*
+   * In-place transpose has opposing read/write dependences.
+   */
   bool ok = nyr_poly_detect(&f, 0, &r) &&
     !nyr_poly_legal(&r, (nyr_poly_schedule_t){.interchange = true}) &&
     !nyr_poly_emit(&f, &r, (nyr_poly_schedule_t){.interchange = true});
@@ -331,9 +343,11 @@ static bool regenerated(void) {
   return ok;
 }
 
-/* Exact tile boundaries do not need min() and the old recurrence must not
+/*
+ * Exact tile boundaries do not need min() and the old recurrence must not
  * survive as a dead body instruction. This checks the actual emitted shape,
- * not just the result of the interpreter. */
+ * not just the result of the interpreter.
+ */
 static bool exact_tiles(void) {
   nyr_func_t f; nyr_poly_region_t r;
   build(&f, 8, 8, 0, false, 0, 0, 1, 1);
@@ -349,7 +363,9 @@ static bool exact_tiles(void) {
   return ok;
 }
 
-/* Unit-stride streams should not pay for schedule search or regeneration. */
+/*
+ * Unit-stride streams should not pay for schedule search or regeneration.
+ */
 static bool profitability(void) {
   nyr_poly_region_t r={.extent={512,512},.access_count=2};
   r.access[0]=(nyr_poly_access_t){.offset={.coeff={4096,8},.base=0},.width=8};
@@ -364,9 +380,11 @@ static bool profitability(void) {
          nyr_poly_legal(&r,s);
 }
 
-/* Wavefront schedules preserve forward north/west dependences, but not
+/*
+ * Wavefront schedules preserve forward north/west dependences, but not
  * arbitrary backwards-column distances. Exercise clipped rectangles,
- * triangles, descending IVs and every pair of bounded runtime extents. */
+ * triangles, descending IVs and every pair of bounded runtime extents.
+ */
 static bool wavefront_tests(void) {
   unsigned count=0;
   nyr_poly_schedule_t s={.wavefront=true};
@@ -396,8 +414,10 @@ static bool wavefront_tests(void) {
   if (!ok) return false;
   }
   s.skew=1;s.interchange=false;
-  /* A large north/west stencil has a legal diagonal schedule. A
-   * previous-row, two-columns-forward dependence reverses that order. */
+  /*
+   * A large north/west stencil has a legal diagonal schedule. A
+   * previous-row, two-columns-forward dependence reverses that order.
+   */
   nyr_poly_region_t r={.extent={512,512},.access_count=3,
     .access={{{.coeff={8192,8},.constant=8192,.base=1},8,true},
              {{.coeff={8192,8},.constant=0,.base=1},8,false},
@@ -411,9 +431,11 @@ static bool wavefront_tests(void) {
   return true;
 }
 
-/* Check every pair of runtime extents in [0,7] under all candidate forms,
+/*
+ * Check every pair of runtime extents in [0,7] under all candidate forms,
  * including zero-trip rectangles and partial tiles. Dependences are proved
- * for the maximum rectangle, while codegen must respect each actual bound. */
+ * for the maximum rectangle, while codegen must respect each actual bound.
+ */
 static bool symbolic_bounds(void) {
   unsigned count=0;
   for (unsigned swap=0;swap<2;++swap)
@@ -462,8 +484,10 @@ static bool symbolic_shapes(void) {
   return true;
 }
 
-/* Independent 3D oracle. Compare schedule tuples directly, without the
- * engine's padded integer-rank implementation or its affine slab proof. */
+/*
+ * Independent 3D oracle. Compare schedule tuples directly, without the
+ * engine's padded integer-rank implementation or its affine slab proof.
+ */
 static bool inverted3(nyr_poly_schedule_t s,const unsigned *a,const unsigned *b) {
   static const unsigned perm[6][3]={{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
   if (s.tile)
@@ -596,8 +620,10 @@ static bool regenerated3(void) {
   return true;
 }
 
-/* Explicit promotion must introduce a scalar loop-carried PHI and move
- * exactly the recurrence load/store outside the inner loop. */
+/*
+ * Explicit promotion must introduce a scalar loop-carried PHI and move
+ * exactly the recurrence load/store outside the inner loop.
+ */
 static bool promotion_tests(void) {
   unsigned count=0;
   for (unsigned perm=0;perm<6;++perm) {
@@ -658,9 +684,11 @@ static bool blocked_tests(void) {
   return true;
 }
 
-/* SIMD must really widen the recurrence and retain exact scalar tails.
+/*
+ * SIMD must really widen the recurrence and retain exact scalar tails.
  * A strided input, shared output, integer recurrence or short block is
- * deliberately rejected; the original IR must remain executable. */
+ * deliberately rejected; the original IR must remain executable.
+ */
 static bool vector_block_tests(void) {
   unsigned count=0,accepted=0;
   bool old=nyr_fast_math();nyr_set_fast_math(true);
@@ -692,10 +720,12 @@ static bool vector_block_tests(void) {
   return true;
 }
 
-/* Four-wide reduction lanes are legal only for an additive accumulator
+/*
+ * Four-wide reduction lanes are legal only for an additive accumulator
  * with a unit-stride or invariant input. Exercise each tail size, all axis
  * orders, strict FP, and non-additive updates. The evaluator also checks
- * the actual packed reduction with a nonzero initial accumulator. */
+ * the actual packed reduction with a nonzero initial accumulator.
+ */
 static bool horizontal_tests(void) {
   bool old=nyr_fast_math();unsigned count=0,accepted=0;
   for (unsigned fast=0;fast<2;++fast) for (unsigned variant=0;variant<3;++variant)
@@ -725,17 +755,21 @@ static bool horizontal_tests(void) {
         nyr_ir_func_free(&f);++count;
         if (!ok) {fprintf(stderr,"horizontal mismatch %u/%u/%u/%u/%u got=%d want=%d before=%lld after=%lld\n",fast,variant,nk,perm,groups,got,expected,(long long)before,(long long)after);nyr_set_fast_math(old);return false;}
       }
-  /* Non-additive recurrences and a recurrence using its old value twice
+  /*
+   * Non-additive recurrences and a recurrence using its old value twice
    * cannot be combined by horizontal addition. A rejected candidate
-   * must leave the original function executable and unmodified. */
+   * must leave the original function executable and unmodified.
+   */
   nyr_set_fast_math(true);
   for (unsigned mode=0;mode<3;++mode) {
     nyr_func_t f;nyr_poly_region_t r;int64_t before=0,after=0;
     build3_shape(&f,3,5,9,true,1);
-    /* Keep the multiplicative negative control inside the defined f64-to-i64
+    /*
+     * Keep the multiplicative negative control inside the defined f64-to-i64
      * domain: nine products of the original ramp can exceed INT64_MAX.
      * Preserve the iteration space, dependence structure, and rejection test.
-     * Vary the initial values to keep the result comparison meaningful. */
+     * Vary the initial values to keep the result comparison meaningful.
+     */
     if (mode == 1) {
       unsigned constant = 0;
       for (size_t p = 0; p < f.len; ++p) {
@@ -764,8 +798,10 @@ static bool horizontal_tests(void) {
   return true;
 }
 
-/* Cross-statement oracle: original A completes before B starts, even
- * when their iteration coordinates are equal or reversed. */
+/*
+ * Cross-statement oracle: original A completes before B starts, even
+ * when their iteration coordinates are equal or reversed.
+ */
 static bool fusion_brute(const nyr_poly_region_t *a,const nyr_poly_region_t *b,
                          nyr_poly_schedule_t s) {
   if (!brute(a,s)||!brute(b,s)) return false;
@@ -834,8 +870,10 @@ static void build_fusion(nyr_func_t *f,bool shifted,bool side_entry,unsigned tri
     int x=address(f,a,i,j,n,eight);
     if (!k) store(f,x,nyr_opt_binop(f,NYIR_ADD_I64,load(f,x),one));
     else {
-      /* Transpose the read in the negative case: some B instances need
-       * values from later A instances, so fusion must reject it. */
+      /*
+       * Transpose the read in the negative case: some B instances need
+       * values from later A instances, so fusion must reject it.
+       */
       if (narrow_clobber) {
         store(f,x,nyr_opt_const(f,255));
         f->data[f->len-1].flags|=NYIR_INST_F_MEM_BYTE;
@@ -869,7 +907,9 @@ static bool fusion_regeneration(void) {
     if (ok) {
       unsigned loads=0;
       for (size_t p=0;p<f.len;++p) loads+=f.data[p].op==NYIR_LOAD_I64;
-      /* A's load plus the 25 checksum loads; B's reload is gone. */
+      /*
+       * A's load plus the 25 checksum loads; B's reload is gone.
+       */
       ok=loads==26;
     }
     nyr_scev_info_t loops={0};
@@ -882,7 +922,9 @@ static bool fusion_regeneration(void) {
       !nyr_poly_emit_fused(&f,&a,&b,(nyr_poly_schedule_t){0})&&nyr_opt_verify(&f,"fusion-reject-unchanged");
     nyr_ir_func_free(&f);if (!ok) return false;
   }
-  /* A partial store must invalidate the whole-word forwarding group. */
+  /*
+   * A partial store must invalidate the whole-word forwarding group.
+   */
   for (unsigned k=0;k<sizeof(schedules)/sizeof(schedules[0]);++k) {
     nyr_func_t f;nyr_poly_region_t a,b;int64_t before=0,after=0;
     build_fusion(&f,false,false,0,true);
@@ -898,9 +940,11 @@ static bool fusion_regeneration(void) {
   return true;
 }
 
-/* A distinct private producer array has no uses before/after the two
+/*
+ * A distinct private producer array has no uses before/after the two
  * stages. Negative cases keep it live after the pair, read a different
- * element, or use the pointer as a scalar value. */
+ * element, or use the pointer as a scalar value.
+ */
 static void build_inline_stage(nyr_func_t *f,unsigned n,unsigned shape,unsigned variant) {
   nyr_opt_begin(f);f->untagged_values=true;
   int zero=nyr_opt_const(f,0),one=nyr_opt_const(f,1),eight=nyr_opt_const(f,8);
@@ -1004,9 +1048,11 @@ static bool chain_tests(void) {
   return true;
 }
 
-/* Producer and consumer domains are deliberately different. The producer
+/*
+ * Producer and consumer domains are deliberately different. The producer
  * covers a dense rectangle; the consumer uses forward/backward translated
- * coordinates, including a nonzero original IV start. */
+ * coordinates, including a nonzero original IV start.
+ */
 static void build_recompute(nyr_func_t *f,unsigned n,bool transpose,unsigned variant) {
   nyr_opt_begin(f);f->untagged_values=true;
   int zero=nyr_opt_const(f,0),one=nyr_opt_const(f,1),eight=nyr_opt_const(f,8);
@@ -1029,7 +1075,9 @@ static void build_recompute(nyr_func_t *f,unsigned n,bool transpose,unsigned var
     nyr_opt_br_if(f,nyr_opt_cmp(f,i,ilim,NYIR_CMP_LT),h+1);nyr_opt_br(f,exit);
     nyr_opt_label(f,h+1);nyr_opt_br(f,inner);nyr_opt_label(f,inner);
     size_t ij=f->len;int j=f->next_value;nyr_opt_phi(f,h+1,zero,body,zero);
-    /* Test CLooG-style header literal extraction as well. */
+    /*
+     * Test CLooG-style header literal extraction as well.
+     */
     if (k&&variant==3) jlim=nyr_opt_const(f,n-1);
     nyr_opt_br_if(f,nyr_opt_cmp(f,j,jlim,NYIR_CMP_LT),body);nyr_opt_br(f,latch);
     nyr_opt_label(f,body);
@@ -1132,8 +1180,10 @@ static bool domain_extrema(void) {
   return true;
 }
 
-/* Check projected tile prefixes across unequal tile widths, both axis
- * orders and all strict/non-strict triangle orientations. */
+/*
+ * Check projected tile prefixes across unequal tile widths, both axis
+ * orders and all strict/non-strict triangle orientations.
+ */
 static bool projected_tiles(void) {
   unsigned count=0;
   for (unsigned shape=1;shape<=4;++shape)
@@ -1206,8 +1256,10 @@ static bool fp_policy(void) {
   return ok;
 }
 
-/* Complete and partial strips use disjoint SSA namespaces. Compare
- * every runtime residue including empty/short/exact-multiple bounds. */
+/*
+ * Complete and partial strips use disjoint SSA namespaces. Compare
+ * every runtime residue including empty/short/exact-multiple bounds.
+ */
 static bool isolated_tiles(void) {
   const char *env=getenv("NYTRIX_POLY_EXPERIMENTAL_ISOLATE");
   char *saved=env?strdup(env):NULL;
@@ -1225,7 +1277,9 @@ static bool isolated_tiles(void) {
           int64_t a,b;ok=evaluate_seed(&original,seed,&a)&&evaluate_seed(&f,seed,&b)&&a==b;
           ++count;
         }
-        /* The split duplicates the point-loop nest, not just the condition. */
+        /*
+         * The split duplicates the point-loop nest, not just the condition.
+         */
         if (ok&&(symbolic||r.extent[swap?1:0]%width)) {
           nyr_scev_info_t loops={0};
           ok=nyr_scev_analyze(&f,&loops)&&loops.count>=6;

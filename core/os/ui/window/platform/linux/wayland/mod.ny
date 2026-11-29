@@ -724,9 +724,9 @@ fn _init_core_interfaces_base() any {
    )
    def wl_touch_down_types = [0, 0, _wl_surface_interface_local, 0, 0, 0]
    _wl_touch_interface_local = _create_interface("wl_touch", 1, 0, [
-      ["down", "uuoiff", wl_touch_down_types], ["up", "uui", 0],
-      ["motion", "uiff", 0], ["frame", "", 0], ["cancel", "", 0],
-   ])
+         ["down", "uuoiff", wl_touch_down_types], ["up", "uui", 0],
+         ["motion", "uiff", 0], ["frame", "", 0], ["cancel", "", 0],
+      ])
    def wl_pointer_set_cursor_types = [0, _wl_surface_interface_local, 0, 0]
    def wl_pointer_enter_types = [0, _wl_surface_interface_local, 0, 0]
    def wl_pointer_leave_types = [0, _wl_surface_interface_local]

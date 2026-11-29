@@ -1,4 +1,6 @@
-/* SQLite-style VFS method table, designated initialization and callbacks. */
+/*
+ * SQLite-style VFS method table, designated initialization and callbacks.
+ */
 struct file { int value; };
 struct methods {
   int version;

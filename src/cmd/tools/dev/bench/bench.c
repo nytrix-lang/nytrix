@@ -123,7 +123,9 @@ static void *asm_worker(void *arg) {
         idx = args->next_index++;
         pthread_mutex_unlock(&args->mutex);
 
-        /* Each worker owns its temporary records, including reallocations. */
+        /*
+         * Each worker owns its temporary records, including reallocations.
+         */
         BenchPackRecords local = {0};
         assemble_fixture(args->fixtures_dir, args->selection[idx], args->out_dir,
                          args->ny_bin, args->nyc_bin, args->objdump, args->timeout_sec,
@@ -186,7 +188,9 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
         if (pthread_create(&threads[started], NULL, asm_worker, &args) != 0)
             break;
     }
-    /* The calling thread drains the queue even if all thread starts fail. */
+    /*
+     * The calling thread drains the queue even if all thread starts fail.
+     */
     asm_worker(&args);
     for (int i = 0; i < started; ++i)
         pthread_join(threads[i], NULL);

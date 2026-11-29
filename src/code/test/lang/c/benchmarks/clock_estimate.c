@@ -1,4 +1,5 @@
-/* Estimate the clock of the core this thread runs on.
+/*
+ * Estimate the clock of the core this thread runs on.
  *
  * A chain of dependent integer adds retires at one add per cycle on every
  * core this list covers, so wall time per add is the cycle time. Apple does

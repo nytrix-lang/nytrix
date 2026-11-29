@@ -83,8 +83,10 @@ static bool nyr_port_compute_frame(nyr_port_ctx_t *c) {
     c->max_local_slot = (int)c->nyir->param_count;
   int value_slots =
       c->nyir && c->nyir->next_value > 0 ? c->nyir->next_value : 0;
-  /* Reserve space for the largest prologue and alignment adjustment
-   * before performing any signed frame or offset arithmetic. */
+  /*
+   * Reserve space for the largest prologue and alignment adjustment
+   * before performing any signed frame or offset arithmetic.
+   */
   if ((uint64_t)value_slots + (uint64_t)c->max_local_slot >
       (uint64_t)(INT_MAX - 47) / (unsigned)c->word_bytes)
     goto overflow;

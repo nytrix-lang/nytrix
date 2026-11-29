@@ -31,11 +31,13 @@ static bool mach_grow(void **data, size_t *cap, size_t elem_size) {
   return true;
 }
 
-/* The original carried-vector check searched the whole function for every
+/*
+ * The original carried-vector check searched the whole function for every
  * vector destination in a candidate latch. Summarize definition multiplicity
  * and the extent of explicit uses instead. Rebuild after a rotation (the
  * caller invokes this per candidate) rather than retaining stale positions.
- * OOM conservatively prevents rotation, never changes program semantics. */
+ * OOM conservatively prevents rotation, never changes program semantics.
+ */
 static bool mach_loop_has_carried_vector(const nyr_mach_func_t *m,
                                          size_t first, size_t latch) {
   typedef struct { size_t first_use, last_use; unsigned defs; } extent_t;
@@ -1794,8 +1796,10 @@ static void mach_color_local_homes(nyr_mach_func_t *mach) {
      */
     size_t compact_count = 0;
     for (size_t v = 0; v < nv; ++v) {
-      /* Include no-definition vregs: local[] starts true for them, but the
-       * no-def case is classified as nonlocal above and still needs remapping. */
+      /*
+       * Include no-definition vregs: local[] starts true for them, but the
+       * no-def case is classified as nonlocal above and still needs remapping.
+       */
       if (local[v] && def_block[v] != no_block && def_inst[v] != SIZE_MAX)
         continue;
       uint32_t old = homes[v];
@@ -4118,11 +4122,13 @@ void nyr_mach_dump_mixed(const nyr_func_t *nyir, const nyr_mach_func_t *mach,
   free(rows);
 }
 
-/* Validate the canonical spill-home map after lowering has assigned it.
+/*
+ * Validate the canonical spill-home map after lowering has assigned it.
  * Local homes are reusable across distinct blocks (their live ranges are
  * block-confined) and for disjoint same-block intervals; nonlocal homes may
  * be shared only by the explicit cross-block COPY aliases constructed by
- * mach_color_local_homes. */
+ * mach_color_local_homes.
+ */
 static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
                                    size_t err_len) {
   if (!func->home_slots && !func->home_slot_count)
@@ -4194,8 +4200,10 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
                        a, b, func->home_slots[a]);
       }
       if (!local[a]) {
-        /* Cross-block alias homes are reserved for same-type single-def COPY
-         * chains. Resolve each chain to its root before accepting sharing. */
+        /*
+         * Cross-block alias homes are reserved for same-type single-def COPY
+         * chains. Resolve each chain to its root before accepting sharing.
+         */
         size_t roots[2] = {a, b};
         for (size_t r = 0; r < 2; ++r)
           for (size_t depth = 0; depth < nv; ++depth) {
@@ -4222,15 +4230,19 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
         continue;
       }
       if (def_block[a] != def_block[b]) {
-        /* Local values are defined and consumed entirely in their own block.
+        /*
+         * Local values are defined and consumed entirely in their own block.
          * The home colorer intentionally reuses the same local slot numbers
-         * in separate blocks, whose live intervals cannot overlap. */
+         * in separate blocks, whose live intervals cannot overlap.
+         */
         continue;
       }
       bool overlap = def_pc[a] <= last_use[b] && def_pc[b] <= last_use[a];
       if (overlap) {
-        /* A same-block COPY can transfer the canonical home at the exact
-         * source-last-use/destination-definition instruction. */
+        /*
+         * A same-block COPY can transfer the canonical home at the exact
+         * source-last-use/destination-definition instruction.
+         */
         size_t dst = def_pc[a] > def_pc[b] ? a : b;
         size_t src = dst == a ? b : a;
         size_t pc = def_pc[dst];
@@ -4263,16 +4275,20 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
     return nyr_err(
         err, err_len,
         "machine IR verify: instruction, block, or frame storage is missing");
-  /* The first param_count frame slots are incoming argument homes. A
+  /*
+   * The first param_count frame slots are incoming argument homes. A
    * prologue that receives more parameters than homes would access beyond
    * the frame allocation, regardless of whether their uses were optimized
-   * away later in the function. */
+   * away later in the function.
+   */
   if (func->param_count > func->frame_slot_len)
     return nyr_err(err, err_len,
                    "machine IR verify: parameter homes exceed frame slots");
-  /* Check the return convention before the physical encoder chooses a
+  /*
+   * Check the return convention before the physical encoder chooses a
    * register or hidden result pointer. An absent aggregate must not carry
-   * stale eightbyte classes from a previous function. */
+   * stale eightbyte classes from a previous function.
+   */
   const uint32_t ret_size = func->return_aggregate_size;
   const unsigned ret_lo = func->return_aggregate_classes[0];
   const unsigned ret_hi = func->return_aggregate_classes[1];
@@ -4362,8 +4378,10 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
       return nyr_err(err, err_len,
                      "machine IR verify: frame slot %zu has invalid layout",
                      slot);
-    /* Even individually valid slots must fit in a representable aligned
-     * frame. Check before arithmetic so wraparound cannot alias two slots. */
+    /*
+     * Even individually valid slots must fit in a representable aligned
+     * frame. Check before arithmetic so wraparound cannot alias two slots.
+     */
     size_t mask = frame->align - 1;
     if (frame_bytes > SIZE_MAX - mask)
       return nyr_err(err, err_len,
@@ -5138,8 +5156,10 @@ static nyr_mach_type_t mach_nir_value_type(const nyr_type_map_t *types,
 
 bool nyr_mach_opcode_supported(nyr_op_t op) {
   switch (op) {
-  /* Until the machine CFG represents arbitrary computed-goto successors,
-   * leave this in NYIR for the direct ELF encoder's jmp *reg lowering. */
+  /*
+   * Until the machine CFG represents arbitrary computed-goto successors,
+   * leave this in NYIR for the direct ELF encoder's jmp *reg lowering.
+   */
   case NYIR_BR_INDIRECT:
     return false;
   case NYIR_READ_X86_RSP:
@@ -5556,7 +5576,9 @@ static int mach_swar_def(const nyr_func_t *f, const int *definitions, int value,
   return f->data[pc].op == op ? pc : -1;
 }
 
-/* Recognize a broadcast constant on either side of a vector operation. */
+/*
+ * Recognize a broadcast constant on either side of a vector operation.
+ */
 static bool mach_nir_vector_const_side(const nyr_func_t *f, const int *defs,
                                        const nyr_inst_t *in, int64_t constant,
                                        int *other) {
@@ -5573,11 +5595,13 @@ static bool mach_nir_vector_const_side(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-/* For four bytes each <=15, the top byte of the low 32 bits of
+/*
+ * For four bytes each <=15, the top byte of the low 32 bits of
  * v * 0x01010101 is their sum: no byte-column carries are possible.
  * The remaining four bytes of v are zero. Thus VPSADBW(v, zero)
  * computes exactly the same four independent qword results.
- * The mask is a proof, not a profile-derived assumption. */
+ * The mask is a proof, not a profile-derived assumption.
+ */
 static bool mach_nir_match_vbyte_sum(const nyr_func_t *f, const int *defs,
                                      const nyr_use_def_t *uses,
                                      const nyr_cfg_t *cfg, size_t pc,
@@ -5613,11 +5637,13 @@ static bool mach_nir_match_vbyte_sum(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* Match the complete unsigned 32-bit SWAR count, using the same exact
+/*
+ * Match the complete unsigned 32-bit SWAR count, using the same exact
  * constants as the scalar idiom. All eliminated definitions must be earlier
  * in the same block and every consumer must be in the matched subgraph.
  * Keep the shorter byte-sum match as a fallback when intermediate values
- * escape. Shifts may be arithmetic: the initial mask makes them unsigned. */
+ * escape. Shifts may be arithmetic: the initial mask makes them unsigned.
+ */
 static int mach_nir_vec_shift(const nyr_func_t *f, const int *defs, int v,
                               unsigned count) {
   int pc = mach_swar_def(f, defs, v, NYIR_VEC8_SHR_I64);
@@ -6154,8 +6180,10 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
           continue;
         for (size_t k = 0; k < skipped_len; ++k)
           skip_fused_inst[skipped[k]] = true;
-        /* Encode the full vector match as a negative value, leaving -1
-         * for no match. Avoid signed overflow for the largest vreg. */
+        /*
+         * Encode the full vector match as a negative value, leaving -1
+         * for no match. Avoid signed overflow for the largest vreg.
+         */
         fused_popcount[i] = skipped_len > 2 &&
                             nyir->data[i].op != NYIR_SAR_I64
                                 ? -2 - input : input;
@@ -6565,8 +6593,10 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src1 = mach_vreg(&lowered, values[in->b]);
     } else if (in->op == NYIR_INLINE_ASM &&
                (in->imm == -184 || in->imm == -185)) {
-      /* Stack guard reads are volatile segment-relative loads. Preserve
-       * the segment selector, address operand and result through lowering. */
+      /*
+       * Stack guard reads are volatile segment-relative loads. Preserve
+       * the segment selector, address operand and result through lowering.
+       */
       if (!(caps & NY_NATIVE_CAP_MACH_SCALED_LEA) || !in->symbol ||
           in->dst < 0 || (!in->symbol[0] && in->a < 0)) {
         nyr_err(err, err_len, "machine lower: unsupported segment guard read");

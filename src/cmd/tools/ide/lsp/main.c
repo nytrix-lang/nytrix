@@ -1639,8 +1639,10 @@ static uint64_t lsp_now_ms(void) {
 #endif
 }
 
-/* Only saved/opened documents run the disk-backed external goal checker.
- * During typing, coalesce diagnostics and use the in-process parser. */
+/*
+ * Only saved/opened documents run the disk-backed external goal checker.
+ * During typing, coalesce diagnostics and use the in-process parser.
+ */
 static int lsp_flush_diagnostics(void) {
   uint64_t now = lsp_now_ms();
   int wait_ms = -1;

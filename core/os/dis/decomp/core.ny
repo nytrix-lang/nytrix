@@ -1381,8 +1381,8 @@ fn _x86_vector_effect(list raw, str mnemonic) dict {
    while i < bytes.len {
       def b = load8(bytes, i) & 255
       if b == 0x66 || b == 0xf2 || b == 0xf3 || b == 0x67 || b == 0x26 ||
-         b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65 ||
-         (b >= 0x40 && b <= 0x4f) { i += 1 }
+      b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65 ||
+      (b >= 0x40 && b <= 0x4f) { i += 1 }
       else { break }
    }
    if i < bytes.len && (load8(bytes, i) & 255) == 0xc5 && i + 2 < bytes.len {
@@ -1440,7 +1440,7 @@ fn _x86_vector_dest_slice(dict row, str operand) dict {
    def effect = row.get("vector_effect", dict())
    if effect.len == 0 { return reg }
    reg.set("bits", min(int(reg.get("bits", 0)), int(effect.get("vector_bits", reg.get("bits", 0)))))
-      .set("zero_upper", effect.get("upper_policy", "preserve") == "zero")
+   .set("zero_upper", effect.get("upper_policy", "preserve") == "zero")
 }
 
 fn _physical_vector_operand_lanes(str operand, int bits) list {
@@ -1608,7 +1608,7 @@ fn _lift_row(dict bin, list r) dict {
    def vector_instruction = fam == "x86" && _x86_vector_instruction(m)
    def vector_effect = vector_instruction ? _x86_vector_effect(r, m) : dict()
    def op = fam == "x86" && (_x86_vector_logic(m) || _x86_vector_arithmetic(m) || m == "vzeroupper" || m == "vzeroall") ? "arith"
-      : (fam == "x86" && _x86_vector_move(m) ? "assign" : _lift_op(a, m))
+   : (fam == "x86" && _x86_vector_move(m) ? "assign" : _lift_op(a, m))
    def ref = _best_ref_for_row(bin, r)
    def dst_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[1] : (parts.len > 0 ? parts[0] : "")
    def src_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[0] : (parts.len > 1 ? parts[1] : "")
@@ -1630,8 +1630,8 @@ fn _lift_row(dict bin, list r) dict {
          vi += 1
       }
       row = row.set("op", "arith").set("kind", "vector_state_clear")
-         .set("defs", cleared).set("observable_effect", true)
-         .set("effect", str(m + "()"))
+      .set("defs", cleared).set("observable_effect", true)
+      .set("effect", str(m + "()"))
    } elif op == "call" {
       def caddr = str.find(ops, "[") >= 0 ? 0 : _row_target(a, int(r[0]), r[2])
       def mem = str.find(ops, "[") >= 0 ? _rip_memory_target(r) : 0
@@ -1675,8 +1675,8 @@ fn _lift_row(dict bin, list r) dict {
          if parts.len > 3 { value = value + ", " + _ny_operand_ref_bin(bin, parts[3], ref) }
          value = value + ")"
          row = row.set("kind", kind).set("dst", parts[0]).set("src", parts[1]).set("src2", parts[2])
-            .set("src_kind", _operand_kind(parts[1])).set("src2_kind", _operand_kind(parts[2]))
-            .set("effect", str(dst + " = " + _vector_write_expr(row, value)))
+         .set("src_kind", _operand_kind(parts[1])).set("src2_kind", _operand_kind(parts[2]))
+         .set("effect", str(dst + " = " + _vector_write_expr(row, value)))
       } elif fam == "x86" && _x86_vector_move(m) && parts.len > 1 {
          def dst = _ny_operand(parts[0])
          def src = _ny_operand(parts[1])
@@ -1709,15 +1709,15 @@ fn _lift_row(dict bin, list r) dict {
          def src2 = _ny_operand(src2_raw)
          def andn = str.startswith(m, "andn") || str.startswith(m, "vandn")
          def sym = str.startswith(m, "and") || str.startswith(m, "vand") || str.startswith(m, "vpand") ? "&"
-            : (str.startswith(m, "or") || str.startswith(m, "vor") || str.startswith(m, "vpor") ? "|" : "^")
+         : (str.startswith(m, "or") || str.startswith(m, "vor") || str.startswith(m, "vpor") ? "|" : "^")
          def zero = (sym == "^" || andn) && _normalized_token(src1_raw) == _normalized_token(src2_raw)
          def kind = zero ? "zeroing_idiom" : (vector_effect.get("scalar", false) ? "vector_scalar" : "vector_ternary")
          row = row.set("op", "arith").set("kind", kind).set("dst", dst_raw0)
-            .set("src", src1_raw).set("src2", src2_raw).set("bits", bits)
-            .set("src_kind", _operand_kind(src1_raw)).set("src2_kind", _operand_kind(src2_raw))
-            .set("operator", sym).set("invert_lhs", andn).set("flags", "preserve")
+         .set("src", src1_raw).set("src2", src2_raw).set("bits", bits)
+         .set("src_kind", _operand_kind(src1_raw)).set("src2_kind", _operand_kind(src2_raw))
+         .set("operator", sym).set("invert_lhs", andn).set("flags", "preserve")
          def value = _x86_vector_logic(m) ? _vector_logic_expr(row, src1, src2)
-            : (m + to_str(bits) + "(" + src1 + ", " + src2 + ")")
+         : (m + to_str(bits) + "(" + src1 + ", " + src2 + ")")
          def written = _vector_write_expr(row, value)
          row = row.set("effect", str(dst + " = " + written))
       } else {
@@ -1726,7 +1726,7 @@ fn _lift_row(dict bin, list r) dict {
          def invert = str.startswith(m, "andn")
          def zero = _normalized_token(dst_raw0) == _normalized_token(parts[1]) && (sym == "^" || invert)
          row = row.set("op", "arith").set("kind", zero ? "zeroing_idiom" : "vector_logic")
-            .set("bits", bits).set("operator", sym).set("invert_lhs", invert).set("flags", "preserve")
+         .set("bits", bits).set("operator", sym).set("invert_lhs", invert).set("flags", "preserve")
          def effect = str(dst + " = " + _vector_write_expr(row, _vector_logic_expr(row, dst, src)))
          row = row.set("effect", effect)
       }
@@ -2165,7 +2165,7 @@ fn _physical_read_lanes(dict row) list {
       if kind == "zeroing_idiom" && vector_effect.get("mask_mode", "none") != "merge" { return out }
       if kind != "zeroing_idiom" { out = _append_all_unique(out, _physical_operand_lanes(row.get("src", ""))) }
       if op == "compare" || row.get("dst_kind", "") == "mem" ||
-         kind == "cmovcc" || (op == "arith" && kind != "sign_extend_acc" &&
+      kind == "cmovcc" || (op == "arith" && kind != "sign_extend_acc" &&
          kind != "sign_extend_dividend" && kind != "wide_mul" &&
          kind != "arith3" && kind != "mul3" && kind != "vector_ternary" &&
          kind != "vector_scalar" && kind != "zeroing_idiom") {
@@ -11114,14 +11114,14 @@ fn _clean_operand_expr_at(dict bin, list rows, int before_idx, str op0, int dept
             }
             if read_slice.len > 0 && write_slice.len > 0 && !_x86_slice_covers(write_slice, read_slice) {
                if rop == "assign" && r.get("mnemonic", "") == "mov" && !cross_forward_branches &&
-                  int(read_slice.get("bits", 0)) <= 64 && int(write_slice.get("bits", 0)) < 64 &&
-                  _operand_kind(r.get("src", "")) != "mem" {
+               int(read_slice.get("bits", 0)) <= 64 && int(write_slice.get("bits", 0)) < 64 &&
+               _operand_kind(r.get("src", "")) != "mem" {
                   def base = read_slice.get("base", "")
                   def prior = _clean_operand_expr_at(bin, rows, j - 1, base, depth + 1, false, preserve)
                   def incoming = _clean_operand_expr_at(bin, rows, j - 1, r.get("src", ""), depth + 1, false, preserve)
                   def expr = _scalar_extract_expr(_scalar_insert_expr(prior, write_slice, incoming), read_slice)
                   if prior != base && !_symbols_intersect(_symbols_from_text(expr), _slice_symbol_aliases(base)) &&
-                     !_clean_value_symbols_redefined_between(bin, rows, j, before_idx, r.get("family", ""), expr) {
+                  !_clean_value_symbols_redefined_between(bin, rows, j, before_idx, r.get("family", ""), expr) {
                      return expr
                   }
                }
@@ -27020,7 +27020,7 @@ fn _fast_render_return_reg(list rows, int idx) str {
       def row = rows[j]
       def op = row.get("op", "")
       if op == "call" || op == "syscall" ||
-         ((op == "assign" || op == "arith" || op == "stack") && _alias_reg_for(rets, row.get("dst", "")) == reg) { return reg }
+      ((op == "assign" || op == "arith" || op == "stack") && _alias_reg_for(rets, row.get("dst", "")) == reg) { return reg }
       j += 1
    }
    ""
@@ -27114,14 +27114,14 @@ fn _decompile_fast_text(dict bin, any target, list raw, list lifted, dict labels
             effect = "leave_frame()"
          } elif kind == "cmovcc" {
             effect = _ny_operand(row.get("dst", "")) + " = " +
-               _clean_select_expr(_fast_render_condition(lifted, i, mnemonic, row.get("condition", "")),
-                  _ny_operand(row.get("src", "")), _ny_operand(row.get("dst", "")))
+            _clean_select_expr(_fast_render_condition(lifted, i, mnemonic, row.get("condition", "")),
+               _ny_operand(row.get("src", "")), _ny_operand(row.get("dst", "")))
          } elif kind == "setcc" {
             effect = _ny_operand(row.get("dst", "")) + " = bool(" +
-               _fast_render_condition(lifted, i, mnemonic, row.get("condition", "")) + ")"
+            _fast_render_condition(lifted, i, mnemonic, row.get("condition", "")) + ")"
          } elif kind == "sign_extend_acc" {
             effect = _ny_operand(row.get("dst", "")) + " = " +
-               _sext_expr(row.get("src", ""), _ny_operand(row.get("src", "")))
+            _sext_expr(row.get("src", ""), _ny_operand(row.get("src", "")))
          }
          if effect.len == 0 { effect = "insn(" + repr(mnemonic + " " + operands) + ")" }
          b = str.builder_append(b, "  " + effect + "\n")
@@ -27243,7 +27243,7 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
       op == "return" || op == "nop"
       if !renderable {
          def diagnostic = "no Ny semantic lift for " + str(row.get("mnemonic", "instruction")) +
-            " at " + to_str(row.get("addr", 0))
+         " at " + to_str(row.get("addr", 0))
          if !opts.get("allow_partial", false) || li == 0 {
             return {"ok": false, "language": "ny", "text": "", "diagnostic": diagnostic, "analysis": bin}
          }
@@ -27286,7 +27286,7 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
          render_opts.get("show_disassembly", false)),
       "complete": complete, "diagnostic": stop_message, "diagnostic_stage": stop_stage, "diagnostic_addr": stop_addr, "diagnostics": diagnostics,
       "structured": _decompile_structured_rows(bin, target, decoded_rows, lifted, local_labels)
-         .set("complete", complete).set("diagnostics", diagnostics), "analysis": bin}
+      .set("complete", complete).set("diagnostics", diagnostics), "analysis": bin}
 }
 
 fn _decompile_name_has(str name0, str needle) bool {

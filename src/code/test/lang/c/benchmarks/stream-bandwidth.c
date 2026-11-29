@@ -1,4 +1,5 @@
-/* stream-bandwidth: what one thread, then more, get from memory against
+/*
+ * stream-bandwidth: what one thread, then more, get from memory against
  * the package figure the vendor states, and what the same loop reports
  * when its data never leaves the caches.
  *
@@ -80,11 +81,13 @@
 
 enum { PHASE_WARMUP, PHASE_TIMED, PHASE_STOP };
 
-/* Sense-reversing spin barrier. macOS has no pthread_barrier_t, and a
+/*
+ * Sense-reversing spin barrier. macOS has no pthread_barrier_t, and a
  * condition variable would put a scheduler wakeup inside the timed round.
  * The words sit on separate lines so arrivals do not slow the spin. The
  * phase word is written by the main thread before it arrives, and the
- * acquire and release pairs in the barrier carry it to every thread. */
+ * acquire and release pairs in the barrier carry it to every thread.
+ */
 typedef struct {
     _Alignas(LINE) atomic_int count;
     _Alignas(LINE) atomic_int generation;
@@ -103,11 +106,13 @@ static void barrier_wait(barrier_t *b) {
     }
 }
 
-/* The kernel under test. restrict says the three arrays do not overlap,
+/*
+ * The kernel under test. restrict says the three arrays do not overlap,
  * so the compiler need not version the loop behind a runtime overlap
  * check; at -O2 clang emits a NEON loop of ldp, fmla and stp. noinline
  * keeps it one loop in one place in the assembly, and s comes from the
- * environment so nothing about the multiply can be folded away. */
+ * environment so nothing about the multiply can be folded away.
+ */
 NOINLINE static void triad(double *restrict a, const double *restrict b,
                            const double *restrict c, size_t n, double s) {
     for (size_t i = 0; i < n; i++) a[i] = b[i] + s * c[i];
@@ -123,7 +128,9 @@ typedef struct {
     uint64_t *t1;   /* and before the end barrier; REPS entries each */
 } worker_t;
 
-/* First touch of this thread's partition, and the reset of a. */
+/*
+ * First touch of this thread's partition, and the reset of a.
+ */
 static void fill(const worker_t *w) {
     for (size_t i = w->lo; i < w->hi; i++) {
         w->a[i] = -1.0;
@@ -159,8 +166,10 @@ static void *worker(void *arg) {
     return NULL;
 }
 
-/* The main thread's copy of the worker loop: it is worker 0 and decides
- * the phase of every round. Returns the number of warmup rounds. */
+/*
+ * The main thread's copy of the worker loop: it is worker 0 and decides
+ * the phase of every round. Returns the number of warmup rounds.
+ */
 static int main_rounds(const worker_t *w, int reps, double warm_ns) {
     int timed = 0, warm = 0;
     uint64_t warm_start = now_ns();
@@ -190,8 +199,10 @@ static int main_rounds(const worker_t *w, int reps, double warm_ns) {
     return warm;
 }
 
-/* The integer reference for the sum of a over [0, n) after the triad. s is
- * integer-valued, so this is the exact value the double sum must equal. */
+/*
+ * The integer reference for the sum of a over [0, n) after the triad. s is
+ * integer-valued, so this is the exact value the double sum must equal.
+ */
 static uint64_t reference_sum(size_t n, uint64_t s) {
     uint64_t ref = 0;
     for (size_t i = 0; i < n; i++) ref += (i & 1023) + s * ((i >> 3) & 1023);
@@ -210,18 +221,22 @@ typedef struct {
     int ok;
 } config_result_t;
 
-/* One configuration: T threads over n elements, passes per round, warmup
+/*
+ * One configuration: T threads over n elements, passes per round, warmup
  * rounds until warm_ns have run, then reps timed rounds. Fills res with
  * GB/s per round for the whole run, for the thread that finished first and
  * for the one that finished last, counts the rounds in which some thread
  * was not running while the others were, and checks the sum of a against
- * the integer reference. */
+ * the integer reference.
+ */
 static void run_config(double *a, double *b, double *c, size_t n, int T, int npasses,
                        int reps, double warm_ns, double s, config_result_t *res) {
     pthread_t th[MAX_T];
     worker_t w[MAX_T];
     barrier_t bar;
-    /* Partition on a cache-line boundary so no two threads write one line. */
+    /*
+     * Partition on a cache-line boundary so no two threads write one line.
+     */
     const size_t chunk = ((n / (size_t)T + LINE_ELEMS - 1) / LINE_ELEMS) * LINE_ELEMS;
     uint64_t *stamps = (uint64_t *)malloc(sizeof(uint64_t) * 2 * (size_t)reps * (size_t)T);
     if (!stamps) {
@@ -273,9 +288,11 @@ static void run_config(double *a, double *b, double *c, size_t n, int T, int npa
         res->wall[r] = bytes / (double)(last - first); /* bytes per ns = GB/s */
         res->fastest[r] = hi;
         res->slowest[r] = lo;
-        /* The span can only exceed the longest own time if some thread's
+        /*
+         * The span can only exceed the longest own time if some thread's
          * window started or ended outside the others', which on a machine
-         * with no idle core means the scheduler held it back. */
+         * with no idle core means the scheduler held it back.
+         */
         if ((double)(last - first) > (1.0 + LATE_FRACTION) * (double)longest) res->late++;
     }
     free(stamps);
@@ -302,9 +319,13 @@ int main(void) {
     const size_t small_mib = 1;
     const double warm_ns = 1e6 * env_double("WARMUP_MS", 100.0);
     const double s = env_double("SCALAR", 3.0);
-    /* Example vendor figure; override VENDOR_GBS for the measured machine. */
+    /*
+     * Example vendor figure; override VENDOR_GBS for the measured machine.
+     */
     const double vendor = env_double("VENDOR_GBS", 273.0);
-    /* bench.cmake passes the clock_estimate result so the summary can quote it. */
+    /*
+     * bench.cmake passes the clock_estimate result so the summary can quote it.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
     static const config_t configs[] = {
         {1, 1, 0}, {1, 2, 0}, {1, 4, 0}, {1, 8, 0}, {1, 10, 0},
@@ -326,15 +347,19 @@ int main(void) {
 
     const size_t n_big = (big_mib << 20) / sizeof(double);
     const size_t n_small = (small_mib << 20) / sizeof(double);
-    /* As many passes over a thread's small slice as move the bytes of one
+    /*
+     * As many passes over a thread's small slice as move the bytes of one
      * pass over a large array, so a thread does the same work per round in
-     * both cases and a round lasts about as long whatever the count. */
+     * both cases and a round lasts about as long whatever the count.
+     */
     const int small_passes = (int)(n_big / n_small);
     const size_t bytes_per_array = n_big * sizeof(double);
 
     double *a, *b, *c;
-    /* Page-aligned so every partition boundary and every array start sits
-     * at the same offset within a line and a page. */
+    /*
+     * Page-aligned so every partition boundary and every array start sits
+     * at the same offset within a line and a page.
+     */
     if (posix_memalign((void **)&a, 16384, bytes_per_array) != 0 ||
         posix_memalign((void **)&b, 16384, bytes_per_array) != 0 ||
         posix_memalign((void **)&c, 16384, bytes_per_array) != 0) {
@@ -374,8 +399,10 @@ int main(void) {
     for (int ci = 0; ci < nconfigs; ci++) {
         const config_t cfg = configs[ci];
         const int T = cfg.threads;
-        /* The cache case gives every thread its own small slice, so n grows
-         * with the thread count and the partition is exactly one slice. */
+        /*
+         * The cache case gives every thread its own small slice, so n grows
+         * with the thread count and the partition is exactly one slice.
+         */
         const size_t n = cfg.cache ? n_small * (size_t)T : n_big;
         const int npasses = cfg.cache ? small_passes : 1;
         const size_t mib = cfg.cache ? small_mib : big_mib;

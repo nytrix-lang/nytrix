@@ -324,14 +324,17 @@ fn queue_begin_frame(any clear_color) bool {
    _frame_actions = _frame_actions.append([6, clear_color])
    true
 }
+
 fn queue_ortho(f64 left, f64 right, f64 bottom, f64 top) any {
    flush()
    _frame_actions = _frame_actions.append([7, [left, right, bottom, top]])
 }
+
 fn queue_end_frame() any {
    flush()
    _frame_actions = _frame_actions.append([8])
 }
+
 fn queue_frame_capture() any {
    flush()
    _frame_actions = _frame_actions.append([9])

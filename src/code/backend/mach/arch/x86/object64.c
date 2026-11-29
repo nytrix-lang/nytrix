@@ -43,8 +43,10 @@ typedef struct {
   uint32_t *patch_block;
   size_t patch_count;
   size_t patch_cap;
-  /* Function-local read-only vector literals. Patch after branch compaction
-   * so both code and literal locations are final. */
+  /*
+   * Function-local read-only vector literals. Patch after branch compaction
+   * so both code and literal locations are final.
+   */
   struct {
     size_t at;
     unsigned literal;
@@ -385,10 +387,12 @@ typedef struct {
   bool omit_rbp_frame;
   bool suppress_frame_alloc;
   bool had_frame_or_rbp;
-  /* In frame-pointer-omitted functions, frame operands are addressed from
+  /*
+   * In frame-pointer-omitted functions, frame operands are addressed from
    * the current RSP.  bias converts the old RBP displacement to the fixed
    * post-prologue RSP coordinate; rsp_adjust tracks temporary outgoing-call
-   * areas below that coordinate. */
+   * areas below that coordinate.
+   */
   int64_t frame_rsp_bias;
   int64_t rsp_adjust;
 } nyr_x64_mach_enc_t;
@@ -1120,8 +1124,10 @@ static bool mach_is_known_copy(const nyr_mach_inst_t *in) {
 #define MACH_LOOP_GPR_MAX_RANGE_CELLS 1048576u
 #define MACH_LOOP_GPR_MAX_BLOCKS 2048u
 #define MACH_LOOP_GPR_WORK_BUDGET 400000u
-/* Keep vector operations local: passing 256-bit vectors by value changes
- * the helper ABI on non-AVX hosts, especially in unoptimized builds. */
+/*
+ * Keep vector operations local: passing 256-bit vectors by value changes
+ * the helper ABI on non-AVX hosts, especially in unoptimized builds.
+ */
 typedef uint64_t mach_set_t __attribute__((vector_size(32)));
 static inline void mach_set_add(mach_set_t *s, size_t b) {
   (*s)[b >> 6] |= (uint64_t)1 << (b & 63u);
@@ -1129,7 +1135,9 @@ static inline void mach_set_add(mach_set_t *s, size_t b) {
 static inline bool mach_set_any(const mach_set_t *s) {
   return ((*s)[0] | (*s)[1] | (*s)[2] | (*s)[3]) != 0;
 }
-/* Lowest set bit index; the set must be non-empty. */
+/*
+ * Lowest set bit index; the set must be non-empty.
+ */
 static inline unsigned mach_set_first(const mach_set_t *s) {
   for (unsigned w = 0; w < 4; ++w)
     if ((*s)[w])
@@ -6304,9 +6312,11 @@ typedef struct {
   int32_t disp;
 } ny_x64_mem_addr_t;
 
-/* Last reference positions are 1-based; zero means no reference.
+/*
+ * Last reference positions are 1-based; zero means no reference.
  * Include definitions exactly as mach_inst_uses_vreg does, not merely uses.
- * The machine instruction stream is immutable during encoding. */
+ * The machine instruction stream is immutable during encoding.
+ */
 typedef struct mach_ref_extent {
   size_t any, input, non_address, float_address;
 } mach_ref_extent_t;
@@ -6543,8 +6553,10 @@ static bool mach_sib_lea_all_uses_mem(const nyr_x64_mach_enc_t *e,
         r[vreg].non_address > def_index + 1)
       return false;
     size_t last = r[vreg].any - 1;
-    /* Blocks occupy contiguous instruction intervals; checking stability
-     * at the last use covers every earlier same-block use as well. */
+    /*
+     * Blocks occupy contiguous instruction intervals; checking stability
+     * at the last use covers every earlier same-block use as well.
+     */
     return mach_block_for_inst(e, last) == block &&
            mach_sib_inputs_stable(e, &e->mach->insts[def_index], def_index, last);
   }
@@ -7182,7 +7194,9 @@ static bool mach_frame_sib_pending(nyr_x64_mach_enc_t *e, uint32_t addr,
       idx->as.reg >= e->mach->vreg_len)
     return false;
   int ip = mach_vreg_preg(e, idx->as.reg);
-  /* R12 is a legal SIB index with REX.X/VEX.X; only RSP is excluded. */
+  /*
+   * R12 is a legal SIB index with REX.X/VEX.X; only RSP is excluded.
+   */
   if (ip < 0 || ip == 4 || !mach_seed_colored_preg(e, idx->as.reg))
     return false;
   e->pending_frame_vreg = addr;
@@ -8882,7 +8896,9 @@ static bool mach_try_fuse_load_add(nyr_x64_mach_enc_t *e,
   return true;
 }
 
-/* Fold a dead load into the integer comparison that supplies branch flags. */
+/*
+ * Fold a dead load into the integer comparison that supplies branch flags.
+ */
 static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
                                    const nyr_mach_block_t *block,
                                    const nyr_mach_inst_t *load, bool *applied) {
@@ -8909,7 +8925,9 @@ static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
     return true;
   int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
   unsigned char jcc = mach_cond_jcc(cmp->condition, false);
-  /* Address materialization can use RAX, R10 or R11. */
+  /*
+   * Address materialization can use RAX, R10 or R11.
+   */
   if (!jcc || lhs <= 0 || lhs == 10 || lhs == 11)
     return true;
   ny_x64_mem_addr_t addr;
@@ -9309,8 +9327,10 @@ static bool mach_ymm_op3_reg(nyr_x64_mach_enc_t *e, unsigned dst, unsigned a,
          mach_u8(e, opc) && mach_u8(e, 0xc0 | ((dst & 7) << 3) | (b & 7));
 }
 
-/* Emit a RIP-relative operand of a private constant table, not an absolute
- * address or external relocation. The two literal kinds are mask and table. */
+/*
+ * Emit a RIP-relative operand of a private constant table, not an absolute
+ * address or external relocation. The two literal kinds are mask and table.
+ */
 static bool mach_popcount_literal(nyr_x64_mach_enc_t *e, unsigned literal) {
   if (e->popcount_patch_len == e->popcount_patch_cap) {
     size_t cap = e->popcount_patch_cap ? e->popcount_patch_cap * 2 : 8;
@@ -9342,7 +9362,9 @@ static bool mach_ymm_popcount_table(nyr_x64_mach_enc_t *e, unsigned d) {
          mach_u8(e, 0x05 | ((d & 7u) << 3)) && mach_popcount_literal(e, 1);
 }
 
-/* VPSHUFB is VEX.256.66.0F38.W0 00 /r. */
+/*
+ * VPSHUFB is VEX.256.66.0F38.W0 00 /r.
+ */
 static bool mach_ymm_popcount_shuffle(nyr_x64_mach_enc_t *e, unsigned d,
                                       unsigned table, unsigned indices) {
   unsigned vex2 = 0xe2u & ~(d >= 8 ? 0x80u : 0u) &
@@ -9361,8 +9383,10 @@ static bool mach_emit_popcount_literals(nyr_x64_mach_enc_t *e) {
   static const unsigned char table[32] = {
       0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4,
       0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
-  /* No valid path falls through the final terminator. Trap accidental
-   * fallthrough before the literal bytes embedded in the text section. */
+  /*
+   * No valid path falls through the final terminator. Trap accidental
+   * fallthrough before the literal bytes embedded in the text section.
+   */
   if (!mach_u8(e, 0x0f) || !mach_u8(e, 0x0b))
     return false;
   size_t offsets[2] = {e->code.len, 0};
@@ -11263,9 +11287,11 @@ static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
   return mach_ymm_store_v256(e, dst_off, d);
 }
 
-/* A single-definition vector SET1 of a proven scalar constant has the
+/*
+ * A single-definition vector SET1 of a proven scalar constant has the
  * same bits in every lane.  Do not infer uniformity from a vector load or
- * a loop phi, and do not rely on the constant map across a class change. */
+ * a loop phi, and do not rely on the constant map across a class change.
+ */
 static bool mach_ymm_uniform_i64(const nyr_x64_mach_enc_t *e,
                                  const nyr_mach_operand_t *op, uint64_t *out) {
   if (!e->def_count || !e->def_inst || op->kind != NYR_MACH_OPERAND_VREG ||
@@ -11295,9 +11321,11 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
                      ? mach_vreg_vpreg(e, in->dst.as.reg)
                      : -1;
   const nyr_mach_operand_t *a = &in->src0, *b = &in->src1;
-  /* Exact wrapping shift/add for powers of two and adjacent constants.
+  /*
+   * Exact wrapping shift/add for powers of two and adjacent constants.
    * A reserved scratch holds the shifted value when the result aliases a.
-   * This avoids the three partial products of a general AVX2 i64 multiply. */
+   * This avoids the three partial products of a general AVX2 i64 multiply.
+   */
   uint64_t c;
   if (!in->unsigned_arith &&
       (mach_ymm_uniform_i64(e, b, &c) ||
@@ -11331,7 +11359,9 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
       }
       return mach_ymm_store_v256(e, dst_off, d);
     }
-    /* Keep the original operands if the constant has no cheap expansion. */
+    /*
+     * Keep the original operands if the constant has no cheap expansion.
+     */
     a = &in->src0;
   }
   if (in->unsigned_arith) {
@@ -11364,9 +11394,11 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
     }
     return mach_ymm_store_v256(e, dst_off, dst_reg);
   }
-  /* AVX2's three-operand forms can read resident sources directly.
+  /*
+   * AVX2's three-operand forms can read resident sources directly.
    * Keep the destination untouched until both cross products and the low
-   * product are complete, including when it aliases either source. */
+   * product are complete, including when it aliases either source.
+   */
   int ap = a->kind == NYR_MACH_OPERAND_VREG ? mach_vreg_vpreg(e, a->as.reg) : -1;
   int bp = b->kind == NYR_MACH_OPERAND_VREG ? mach_vreg_vpreg(e, b->as.reg) : -1;
   if (ap >= 0 && ap < 14 && bp >= 0 && bp < 14) {
@@ -12209,9 +12241,11 @@ static bool mach_flush_vector_to_home_mode(nyr_x64_mach_enc_t *e,
       continue;
     if (!published && !mach_vector_publish_home(e, v, seg))
       return false;
-    /* Publishing an exiting carried value does not clobber its color.
+    /*
+     * Publishing an exiting carried value does not clobber its color.
      * Keep that copy through successor seeding; otherwise we immediately
-     * reload the same register from the store we just emitted. */
+     * reload the same register from the store we just emitted.
+     */
     if (branch_residency && e->vector_loop_carry_seeding && seg->carried &&
         e->cur_block_valid &&
         nyr_mach_regalloc_live_out(&e->vec_regalloc, e->cur_block, v))
@@ -12231,8 +12265,10 @@ static bool mach_prepare_vector_branch(nyr_x64_mach_enc_t *e) {
       (e->cur_block_valid &&
        !mach_seed_vector_carried_successors(e, e->cur_block)))
     return false;
-  /* The homes are current, but residency is only valid along the proven
-   * carried edges. Restore the usual end-of-block bookkeeping. */
+  /*
+   * The homes are current, but residency is only valid along the proven
+   * carried edges. Restore the usual end-of-block bookkeeping.
+   */
   if (e->vec_color_seeded)
     for (uint32_t v = mach_next_set(e->vec_color_seeded, 0, e->vec_colors_len);
          v < e->vec_colors_len;
@@ -12764,10 +12800,12 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       }
     }
     free(trial_color);
-    /* If the narrow scalar bank cannot accommodate every segment, keep
+    /*
+     * If the narrow scalar bank cannot accommodate every segment, keep
      * the loop homes and use the ordinary scalar/vector register split.
      * The final vector-bank selection below independently checks whether
-     * all scalar colors remain below MVEC_WIDE_PREG_BASE. */
+     * all scalar colors remain below MVEC_WIDE_PREG_BASE.
+     */
     if (all_low)
       move_limit = MVEC_WIDE_PREG_BASE;
   }
@@ -15657,10 +15695,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       ssz = 8;
     if (!salign)
       salign = 1;
-    /* Slot addresses are negative RBP displacements. Align the actual
+    /*
+     * Slot addresses are negative RBP displacements. Align the actual
      * displacement after accounting for callee-save pushes; aligning only
      * the running byte count leaves 16/32-byte slots misaligned whenever
-     * the save area is not itself a multiple of the slot alignment. */
+     * the save area is not itself a multiple of the slot alignment.
+     */
     if ((salign & (salign - 1)) != 0 ||
         frame_slots_bytes > SIZE_MAX - base ||
         frame_slots_bytes + base > SIZE_MAX - ssz ||
@@ -17492,9 +17532,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               !mach_ymm_popcount_shuffle(e, 14, d, 14))
             return false;
         } else {
-          /* Both nibble indices are already computed. The output home can
+          /*
+           * Both nibble indices are already computed. The output home can
            * hold the high indices even if it shares the now-dead input home.
-           * Use it as a memory shuffle operand with the two reserved regs. */
+           * Use it as a memory shuffle operand with the two reserved regs.
+           */
           if (!mach_ymm_store_v256(e, dst, 14) ||
               !mach_ymm_popcount_table(e, 14) ||
               !mach_ymm_popcount_shuffle(e, 15, 14, 15) ||
@@ -21422,9 +21464,11 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
 static bool mach_encode_function_with_dead_frame_omit(
     nyr_x64_mach_enc_t *e, const char *name, bool tag_return, bool encoded,
     const unsigned char *dead_homes, size_t dead_limit) {
-  /* An explicit C frontend request is a correctness/ABI choice, not the
+  /*
+   * An explicit C frontend request is a correctness/ABI choice, not the
    * optional size heuristic below. Keep the allocated frame, but address all
-   * homes from RSP and omit the RBP prologue unconditionally. */
+   * homes from RSP and omit the RBP prologue unconditionally.
+   */
   if (e && e->mach && e->mach->omit_frame_pointer) {
     e->omit_rbp_frame = true;
     if (!encoded) {
@@ -21555,9 +21599,11 @@ static int nyr_x64_debug_frame_offset(const nyr_x64_mach_enc_t *e,
   return -((int)(e->cs_slots * 8u + off + 8));
 }
 
-/* Resolve a source local through the machine instruction generated for its
+/*
+ * Resolve a source local through the machine instruction generated for its
  * load/store. Optimizers can renumber or remove NYIR local slots, so the
- * source slot number is not necessarily a machine frame index. */
+ * source slot number is not necessarily a machine frame index.
+ */
 static int nyr_x64_debug_local_frame_slot(const nyr_x64_mach_enc_t *e,
                                           const nyr_func_t *source,
                                           int source_slot) {
@@ -21666,9 +21712,11 @@ bool nyr_x64_mach_append_function_debug(
       int mapped = nyr_x64_debug_local_frame_slot(&enc, source, dv->slot);
       int off = mapped < 0 ? INT_MIN
                            : nyr_x64_debug_frame_offset(&enc, (size_t)mapped);
-      /* Keep the source declaration when optimization removed its storage.
+      /*
+       * Keep the source declaration when optimization removed its storage.
        * DWARF's variable DIE without a location lets debuggers report it as
-       * optimized out while retaining its name, type and declaration line. */
+       * optimized out while retaining its name, type and declaration line.
+       */
       uint32_t line = dv->decl_line > 0 ? (uint32_t)dv->decl_line : 0;
       for (size_t j = 0; line == 0 && j < source->len; ++j) {
         const nyr_inst_t *in = &source->data[j];
@@ -22066,9 +22114,11 @@ outlined_functions_done:;
   enc.err_len = err_len;
   bool entry_aligned = false;
   if (target->object_format && !strcmp(target->object_format, "elf")) {
-    /* ELF .text is 64-byte aligned below. Bias the entry to the second half
+    /*
+     * ELF .text is 64-byte aligned below. Bias the entry to the second half
      * of a cache line; round-6 AOT measurements showed a large front-end
-     * sensitivity when this hot function landed at offset zero. */
+     * sensitivity when this hot function landed at offset zero.
+     */
     entry_aligned = mach_align_function_start(code);
     while (entry_aligned && (code->len & 63u) != 32u)
       entry_aligned = nyr_obj_u8(code, 0xcc);

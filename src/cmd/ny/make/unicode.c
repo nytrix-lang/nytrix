@@ -162,8 +162,10 @@ static bool file_ok_hash(const char *path, const char *want_hex) {
 static char *read_ucd_member(const char *zip_path, const char *member,
                              size_t *len) {
 #ifdef _WIN32
-  /* Windows ships tar.exe, which can stream a ZIP member without requiring
-   * POSIX fork/exec support in this optional table generator. */
+  /*
+   * Windows ships tar.exe, which can stream a ZIP member without requiring
+   * POSIX fork/exec support in this optional table generator.
+   */
   char command[PATH_MAX * 2 + 256];
   int command_len = snprintf(command, sizeof(command),
                              "tar -xOf \"%s\" \"%s\"", zip_path, member);

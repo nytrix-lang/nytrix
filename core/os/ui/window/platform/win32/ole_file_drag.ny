@@ -170,204 +170,195 @@ fn make_hdrop(ptr uri_list) ptr {
 }
 
 #windows {
-;; COM objects are allocated with a private vtable. Each uses a 64-bit atomic
-;; reference count at offset 8 and an object-specific field at offset 16.
-fn _addref(ptr self) u32 { return __atomic_add64(self, 8, 1) + 1 }
-
-fn _release(ptr self) u32 {
-   def count = __atomic_sub64(self, 8, 1) - 1
-   if count == 0 {
-      free(load64(self, 0))
-      free(self)
+   ;; COM objects are allocated with a private vtable. Each uses a 64-bit atomic
+   ;; reference count at offset 8 and an object-specific field at offset 16.
+   fn _addref(ptr self) u32 { return __atomic_add64(self, 8, 1) + 1 }
+   fn _release(ptr self) u32 {
+      def count = __atomic_sub64(self, 8, 1) - 1
+      if count == 0 {
+         free(load64(self, 0))
+         free(self)
+      }
+      return count
    }
-   return count
-}
-
-;; The standard COM interface identifiers used here share the same tail.
-fn _iid_is(ptr iid, int first) bool {
-   if !iid || load32(iid, 0) != first || load32(iid, 4) != 0 { return false }
-   if load8(iid, 8) != 0xc0 || load8(iid, 15) != 0x46 { return false }
-   mut i = 9
-   while i < 15 {
-      if load8(iid, i) != 0 { return false }
-      i += 1
+   ;; The standard COM interface identifiers used here share the same tail.
+   fn _iid_is(ptr iid, int first) bool {
+      if !iid || load32(iid, 0) != first || load32(iid, 4) != 0 { return false }
+      if load8(iid, 8) != 0xc0 || load8(iid, 15) != 0x46 { return false }
+      mut i = 9
+      while i < 15 {
+         if load8(iid, i) != 0 { return false }
+         i += 1
+      }
+      true
    }
-   true
-}
-
-fn _query(ptr self, ptr iid, ptr out, int kind) i32 {
-   if !out { return -2147467261 }
-   store64(out, 0, 0)
-   if _iid_is(iid, 0) || _iid_is(iid, kind) {
-      store64(out, self, 0)
-      _addref(self)
+   fn _query(ptr self, ptr iid, ptr out, int kind) i32 {
+      if !out { return -2147467261 }
+      store64(out, 0, 0)
+      if _iid_is(iid, 0) || _iid_is(iid, kind) {
+         store64(out, self, 0)
+         _addref(self)
+         return 0
+      }
+      return -2147467262
+   }
+   fn _fmt_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x103) }
+   fn _fmt_addref(ptr self) u32 { return _addref(self) }
+   fn _fmt_release(ptr self) u32 { return _release(self) }
+   fn _fmt_next(ptr self, u32 count, ptr out, ptr fetched) i32 {
+      if !out || (count != 1 && !fetched) { return -2147467261 }
+      mut n = 0
+      if count > 0 && load32(self, 16) == 0 {
+         store16(out, 15, 0) ;; CF_HDROP
+         store64(out, 0, 8) ;; ptd
+         store32(out, 1, 16) ;; DVASPECT_CONTENT
+         store32(out, -1, 20)
+         store32(out, 1, 24) ;; TYMED_HGLOBAL
+         store32(self, 1, 16)
+         n = 1
+      }
+      if fetched { store32(fetched, n, 0) }
+      return n == count ? 0 : 1
+   }
+   fn _fmt_skip(ptr self, u32 count) i32 {
+      def next = load32(self, 16) + count
+      store32(self, next > 1 ? 1 : next, 16)
+      return load32(self, 16) == 1 ? 0 : 1
+   }
+   fn _fmt_reset(ptr self) i32 { store32(self, 0, 16) return 0 }
+   fn _new_format() ptr {
+      def self = zalloc(24)
+      if !self { return 0 }
+      def table = zalloc(7 * 8)
+      if !table { free(self) return 0 }
+      store64(table, ole_file_drag._fmt_qi, 0)
+      store64(table, ole_file_drag._fmt_addref, 8)
+      store64(table, ole_file_drag._fmt_release, 16)
+      store64(table, ole_file_drag._fmt_next, 24)
+      store64(table, ole_file_drag._fmt_skip, 32)
+      store64(table, ole_file_drag._fmt_reset, 40)
+      store64(table, ole_file_drag._fmt_clone, 48)
+      store64(self, table, 0)
+      store64(self, 1, 8)
+      return self
+   }
+   fn _fmt_clone(ptr self, ptr out) i32 {
+      if !out { return -2147467261 }
+      def copy = _new_format()
+      if !copy { return -2147024882 }
+      store32(copy, load32(self, 16), 16)
+      store64(out, copy, 0)
       return 0
    }
-   return -2147467262
-}
-
-fn _fmt_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x103) }
-fn _fmt_addref(ptr self) u32 { return _addref(self) }
-fn _fmt_release(ptr self) u32 { return _release(self) }
-
-fn _fmt_next(ptr self, u32 count, ptr out, ptr fetched) i32 {
-   if !out || (count != 1 && !fetched) { return -2147467261 }
-   mut n = 0
-   if count > 0 && load32(self, 16) == 0 {
-      store16(out, 15, 0)     ;; CF_HDROP
-      store64(out, 0, 8)      ;; ptd
-      store32(out, 1, 16)     ;; DVASPECT_CONTENT
-      store32(out, -1, 20)
-      store32(out, 1, 24)     ;; TYMED_HGLOBAL
-      store32(self, 1, 16)
-      n = 1
+   fn _data_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x10e) }
+   fn _data_addref(ptr self) u32 { return _addref(self) }
+   fn _data_release(ptr self) u32 {
+      def count = __atomic_sub64(self, 8, 1) - 1
+      if count == 0 {
+         def files = load64(self, 16)
+         if files { GlobalFree(files) }
+         free(load64(self, 0))
+         free(self)
+      }
+      return count
    }
-   if fetched { store32(fetched, n, 0) }
-   return n == count ? 0 : 1
-}
-
-fn _fmt_skip(ptr self, u32 count) i32 {
-   def next = load32(self, 16) + count
-   store32(self, next > 1 ? 1 : next, 16)
-   return load32(self, 16) == 1 ? 0 : 1
-}
-fn _fmt_reset(ptr self) i32 { store32(self, 0, 16) return 0 }
-
-fn _new_format() ptr {
-   def self = zalloc(24)
-   if !self { return 0 }
-   def table = zalloc(7 * 8)
-   if !table { free(self) return 0 }
-   store64(table, ole_file_drag._fmt_qi, 0)
-   store64(table, ole_file_drag._fmt_addref, 8)
-   store64(table, ole_file_drag._fmt_release, 16)
-   store64(table, ole_file_drag._fmt_next, 24)
-   store64(table, ole_file_drag._fmt_skip, 32)
-   store64(table, ole_file_drag._fmt_reset, 40)
-   store64(table, ole_file_drag._fmt_clone, 48)
-   store64(self, table, 0)
-   store64(self, 1, 8)
-   return self
-}
-fn _fmt_clone(ptr self, ptr out) i32 {
-   if !out { return -2147467261 }
-   def copy = _new_format()
-   if !copy { return -2147024882 }
-   store32(copy, load32(self, 16), 16)
-   store64(out, copy, 0)
-   return 0
-}
-
-fn _data_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x10e) }
-fn _data_addref(ptr self) u32 { return _addref(self) }
-fn _data_release(ptr self) u32 {
-   def count = __atomic_sub64(self, 8, 1) - 1
-   if count == 0 {
-      def files = load64(self, 16)
-      if files { GlobalFree(files) }
-      free(load64(self, 0))
-      free(self)
-   }
-   return count
-}
-fn _data_query(ptr self, ptr format) i32 {
-   if !format { return -2147467261 }
-   def index = load32(format, 20)
-   if load16(format, 0) == 15 && load32(format, 16) == 1 &&
+   fn _data_query(ptr self, ptr format) i32 {
+      if !format { return -2147467261 }
+      def index = load32(format, 20)
+      if load16(format, 0) == 15 && load32(format, 16) == 1 &&
       (load32(format, 24) & 1) != 0 && (index == -1 || index == 0 || index == 0xffffffff) { return 0 }
-   return -2147221404
-}
-fn _data_get(ptr self, ptr format, ptr out) i32 {
-   def result = _data_query(self, format)
-   if result != 0 { return result }
-   if !out { return -2147467261 }
-   def files = load64(self, 16)
-   def size = GlobalSize(files)
-   def copy = GlobalAlloc(2, size)
-   if !copy { return -2147024882 }
-   def src = GlobalLock(files)
-   def dst = GlobalLock(copy)
-   if !src || !dst {
-      if src { GlobalUnlock(files) }
-      if dst { GlobalUnlock(copy) }
-      GlobalFree(copy)
-      return -2147024882
+      return -2147221404
    }
-   __memcpy(dst, src, size)
-   GlobalUnlock(files)
-   GlobalUnlock(copy)
-   store32(out, 1, 0)
-   store64(out, copy, 8)
-   store64(out, 0, 16)
-   return 0
-}
-fn _data_get_here(ptr self, ptr format, ptr medium) i32 { return -2147221404 }
-fn _data_canonical(ptr self, ptr input, ptr out) i32 {
-   if !out { return -2147467261 }
-   store64(out, 0, 8)
-   return -2147467263
-}
-fn _data_set(ptr self, ptr format, ptr medium, i32 release) i32 { return -2147467263 }
-fn _data_enum(ptr self, u32 direction, ptr out) i32 {
-   if !out { return -2147467261 }
-   store64(out, 0, 0)
-   if direction != 1 { return -2147467263 }
-   def e = _new_format()
-   if !e { return -2147024882 }
-   store64(out, e, 0)
-   return 0
-}
-fn _data_advise(ptr self, ptr format, u32 flags, ptr sink, ptr connection) i32 { return -2147221501 }
-fn _data_unadvise(ptr self, u32 connection) i32 { return -2147221501 }
-fn _data_enum_advise(ptr self, ptr out) i32 {
-   if out { store64(out, 0, 0) }
-   return -2147221501
-}
-fn _new_data(ptr files) ptr {
-   def self = zalloc(24)
-   if !self { return 0 }
-   def table = zalloc(12 * 8)
-   if !table { free(self) return 0 }
-
-   store64(table, ole_file_drag._data_qi, 0)
-   store64(table, ole_file_drag._data_addref, 8)
-   store64(table, ole_file_drag._data_release, 16)
-   store64(table, ole_file_drag._data_get, 24)
-   store64(table, ole_file_drag._data_get_here, 32)
-   store64(table, ole_file_drag._data_query, 40)
-   store64(table, ole_file_drag._data_canonical, 48)
-   store64(table, ole_file_drag._data_set, 56)
-   store64(table, ole_file_drag._data_enum, 64)
-   store64(table, ole_file_drag._data_advise, 72)
-   store64(table, ole_file_drag._data_unadvise, 80)
-   store64(table, ole_file_drag._data_enum_advise, 88)
-   store64(self, table, 0)
-   store64(self, 1, 8)
-   store64(self, files, 16)
-   return self
-}
-fn _source_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x121) }
-fn _source_addref(ptr self) u32 { return _addref(self) }
-fn _source_release(ptr self) u32 { return _release(self) }
-fn _source_continue(ptr self, i32 escape, u32 keys) i32 {
-   if escape != 0 { return 0x40101 }
-   return (keys & 0x7) != 0 ? 0 : 0x40100
-}
-fn _source_feedback(ptr self, u32 effect) i32 { return 0x40102 }
-fn _new_source() ptr {
-   def self = zalloc(16)
-   if !self { return 0 }
-   def table = zalloc(5 * 8)
-   if !table { free(self) return 0 }
-   store64(table, ole_file_drag._source_qi, 0)
-   store64(table, ole_file_drag._source_addref, 8)
-   store64(table, ole_file_drag._source_release, 16)
-   store64(table, ole_file_drag._source_continue, 24)
-   store64(table, ole_file_drag._source_feedback, 32)
-   store64(self, table, 0)
-   store64(self, 1, 8)
-   return self
-}
+   fn _data_get(ptr self, ptr format, ptr out) i32 {
+      def result = _data_query(self, format)
+      if result != 0 { return result }
+      if !out { return -2147467261 }
+      def files = load64(self, 16)
+      def size = GlobalSize(files)
+      def copy = GlobalAlloc(2, size)
+      if !copy { return -2147024882 }
+      def src = GlobalLock(files)
+      def dst = GlobalLock(copy)
+      if !src || !dst {
+         if src { GlobalUnlock(files) }
+         if dst { GlobalUnlock(copy) }
+         GlobalFree(copy)
+         return -2147024882
+      }
+      __memcpy(dst, src, size)
+      GlobalUnlock(files)
+      GlobalUnlock(copy)
+      store32(out, 1, 0)
+      store64(out, copy, 8)
+      store64(out, 0, 16)
+      return 0
+   }
+   fn _data_get_here(ptr self, ptr format, ptr medium) i32 { return -2147221404 }
+   fn _data_canonical(ptr self, ptr input, ptr out) i32 {
+      if !out { return -2147467261 }
+      store64(out, 0, 8)
+      return -2147467263
+   }
+   fn _data_set(ptr self, ptr format, ptr medium, i32 release) i32 { return -2147467263 }
+   fn _data_enum(ptr self, u32 direction, ptr out) i32 {
+      if !out { return -2147467261 }
+      store64(out, 0, 0)
+      if direction != 1 { return -2147467263 }
+      def e = _new_format()
+      if !e { return -2147024882 }
+      store64(out, e, 0)
+      return 0
+   }
+   fn _data_advise(ptr self, ptr format, u32 flags, ptr sink, ptr connection) i32 { return -2147221501 }
+   fn _data_unadvise(ptr self, u32 connection) i32 { return -2147221501 }
+   fn _data_enum_advise(ptr self, ptr out) i32 {
+      if out { store64(out, 0, 0) }
+      return -2147221501
+   }
+   fn _new_data(ptr files) ptr {
+      def self = zalloc(24)
+      if !self { return 0 }
+      def table = zalloc(12 * 8)
+      if !table { free(self) return 0 }
+      store64(table, ole_file_drag._data_qi, 0)
+      store64(table, ole_file_drag._data_addref, 8)
+      store64(table, ole_file_drag._data_release, 16)
+      store64(table, ole_file_drag._data_get, 24)
+      store64(table, ole_file_drag._data_get_here, 32)
+      store64(table, ole_file_drag._data_query, 40)
+      store64(table, ole_file_drag._data_canonical, 48)
+      store64(table, ole_file_drag._data_set, 56)
+      store64(table, ole_file_drag._data_enum, 64)
+      store64(table, ole_file_drag._data_advise, 72)
+      store64(table, ole_file_drag._data_unadvise, 80)
+      store64(table, ole_file_drag._data_enum_advise, 88)
+      store64(self, table, 0)
+      store64(self, 1, 8)
+      store64(self, files, 16)
+      return self
+   }
+   fn _source_qi(ptr self, ptr iid, ptr out) i32 { return _query(self, iid, out, 0x121) }
+   fn _source_addref(ptr self) u32 { return _addref(self) }
+   fn _source_release(ptr self) u32 { return _release(self) }
+   fn _source_continue(ptr self, i32 escape, u32 keys) i32 {
+      if escape != 0 { return 0x40101 }
+      return (keys & 0x7) != 0 ? 0 : 0x40100
+   }
+   fn _source_feedback(ptr self, u32 effect) i32 { return 0x40102 }
+   fn _new_source() ptr {
+      def self = zalloc(16)
+      if !self { return 0 }
+      def table = zalloc(5 * 8)
+      if !table { free(self) return 0 }
+      store64(table, ole_file_drag._source_qi, 0)
+      store64(table, ole_file_drag._source_addref, 8)
+      store64(table, ole_file_drag._source_release, 16)
+      store64(table, ole_file_drag._source_continue, 24)
+      store64(table, ole_file_drag._source_feedback, 32)
+      store64(self, table, 0)
+      store64(self, 1, 8)
+      return self
+   }
 }
 
 fn start_file_drag(ptr owner, ptr uri_list, ptr effect_out) i32 {

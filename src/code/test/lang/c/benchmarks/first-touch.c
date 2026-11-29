@@ -1,4 +1,5 @@
-/* first-touch: allocation is not placement.
+/*
+ * first-touch: allocation is not placement.
  *
  * mmap of anonymous memory returns address space, not memory. The kernel
  * finds a physical page, zeroes it and maps it the first time each page is
@@ -35,37 +36,47 @@
 
 #define NOINLINE __attribute__((noinline))
 
-/* A page whose touch takes longer than this did more than a page walk and
+/*
+ * A page whose touch takes longer than this did more than a page walk and
  * a store: on this machine a warm page-crossing store is a few ns and a
- * page fault is several hundred, so 200 ns separates the two cleanly. */
+ * page fault is several hundred, so 200 ns separates the two cleanly.
+ */
 #define SLOW_NS 200
 
-/* A whole pass whose average is above this did not run at the page-walk
+/*
+ * A whole pass whose average is above this did not run at the page-walk
  * cost: the warm touch is about 4 ns per page here, so 20 ns per page
  * means at least 2.5 % of the pages took a fault-sized stall. Used to
- * count the reps in which a stall recurred. */
+ * count the reps in which a stall recurred.
+ */
 #define SLOW_REP_NS_PER_PAGE 20
 
-/* Minor plus major faults of this process. rusage is the one fault
- * counter user space can read on both macOS and Linux without a PMU. */
+/*
+ * Minor plus major faults of this process. rusage is the one fault
+ * counter user space can read on both macOS and Linux without a PMU.
+ */
 static long faults(void) {
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
     return ru.ru_minflt + ru.ru_majflt;
 }
 
-/* One byte per page. The first time this runs over a fresh mapping every
+/*
+ * One byte per page. The first time this runs over a fresh mapping every
  * store faults; afterwards each store is a TLB miss and a page walk. The
- * store cannot be removed: p escapes and the value is checked later. */
+ * store cannot be removed: p escapes and the value is checked later.
+ */
 NOINLINE static void touch(unsigned char *p, size_t pages, size_t page, unsigned char v) {
     for (size_t i = 0; i < pages; i++) p[i * page] = v;
 }
 
-/* The same loop with a timestamp round every store, so the cost of each
+/*
+ * The same loop with a timestamp round every store, so the cost of each
  * page is known on its own. Only cycle C uses it; the timer calls make it
  * unfit for the headline numbers, and the clock behind now_ns() ticks
  * every 42 ns on this machine, which is fine for telling a fault from a
- * plain store but not for timing the plain store. */
+ * plain store but not for timing the plain store.
+ */
 NOINLINE static void touch_timed(unsigned char *p, size_t pages, size_t page, unsigned char v,
                                  uint64_t *ns) {
     for (size_t i = 0; i < pages; i++) {
@@ -76,16 +87,20 @@ NOINLINE static void touch_timed(unsigned char *p, size_t pages, size_t page, un
     }
 }
 
-/* Reads back the byte each touch wrote; the caller checks the sum. */
+/*
+ * Reads back the byte each touch wrote; the caller checks the sum.
+ */
 NOINLINE static uint64_t sum_first_bytes(const unsigned char *p, size_t pages, size_t page) {
     uint64_t s = 0;
     for (size_t i = 0; i < pages; i++) s += p[i * page];
     return s;
 }
 
-/* Every word of the buffer, sequentially. The value varies with i so the
+/*
+ * Every word of the buffer, sequentially. The value varies with i so the
  * compiler cannot turn the loop into memset, and the sum of i*k over the
- * buffer is known in closed form, which is what the check uses. */
+ * buffer is known in closed form, which is what the check uses.
+ */
 NOINLINE static void fill(uint64_t *p, size_t words, uint64_t k) {
     for (size_t i = 0; i < words; i++) p[i] = (uint64_t)i * k;
 }
@@ -96,7 +111,9 @@ NOINLINE static uint64_t sum_words(const uint64_t *p, size_t words) {
     return s;
 }
 
-/* sum of i*k for i in [0, n) modulo 2^64: k times n(n-1)/2. */
+/*
+ * sum of i*k for i in [0, n) modulo 2^64: k times n(n-1)/2.
+ */
 static uint64_t expected_fill_sum(uint64_t n, uint64_t k) {
     uint64_t tri = (n % 2 == 0) ? (n / 2) * (n - 1) : n * ((n - 1) / 2);
     return tri * k;
@@ -114,9 +131,11 @@ static void *map_anon(size_t bytes) {
         exit(1);
     }
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
-    /* Linux only: THP=never or THP=always picks the 4 KiB or 2 MiB variant
+    /*
+     * Linux only: THP=never or THP=always picks the 4 KiB or 2 MiB variant
      * of the experiment; unset leaves the system default. macOS has no
-     * equivalent and always uses its 16 KiB page here. */
+     * equivalent and always uses its 16 KiB page here.
+     */
     const char *thp = getenv("THP");
     if (thp && strcmp(thp, "never") == 0) madvise(p, bytes, MADV_NOHUGEPAGE);
     if (thp && strcmp(thp, "always") == 0) madvise(p, bytes, MADV_HUGEPAGE);
@@ -129,11 +148,13 @@ static int cmp_u64(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Per-page distribution of one timed pass: median; the share and mean of
+/*
+ * Per-page distribution of one timed pass: median; the share and mean of
  * the pages above SLOW_NS; and how those pages sit in the buffer, as the
  * number of contiguous runs they form and the longest run. Stalls that
  * arrive in long runs of neighbouring pages point at something that walks
- * the pages in the order they were faulted, not at a per-page cost. */
+ * the pages in the order they were faulted, not at a per-page cost.
+ */
 static void page_distribution(const uint64_t *ns, size_t pages, uint64_t *scratch,
                               double *median, double *slow_fraction, double *slow_mean,
                               double *slow_runs, double *slow_longest_run) {
@@ -158,7 +179,9 @@ static void page_distribution(const uint64_t *ns, size_t pages, uint64_t *scratc
     *slow_longest_run = (double)longest;
 }
 
-/* Reps whose whole-pass average is above SLOW_REP_NS_PER_PAGE. */
+/*
+ * Reps whose whole-pass average is above SLOW_REP_NS_PER_PAGE.
+ */
 static int slow_reps(const double *v, int n) {
     int k = 0;
     for (int i = 0; i < n; i++) k += (v[i] > SLOW_REP_NS_PER_PAGE);
@@ -189,12 +212,16 @@ int main(void) {
     const size_t mib = (size_t)env_int("MIB", quick ? 64 : 1024);
     const size_t bytes = mib << 20;
     const int reps = env_int("REPS", quick ? 5 : 15);
-    /* bench.cmake passes the clock_estimate result so cycles can be derived. */
+    /*
+     * bench.cmake passes the clock_estimate result so cycles can be derived.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
     const size_t pages = bytes / page;
     const size_t words = bytes / sizeof(uint64_t);
-    /* Distinct values per pass so a check can tell which pass wrote last. */
+    /*
+     * Distinct values per pass so a check can tell which pass wrote last.
+     */
     const unsigned char v1 = 0x11, v2 = 0x22, v3 = 0x33, v4 = 0x44, v5 = 0x55;
     const uint64_t k3 = 0x9E3779B97F4A7C15ull, kb = 0xD1B54A32D192ED03ull;
 
@@ -214,7 +241,9 @@ int main(void) {
     printf("RESULT pages %zu pages\n", pages);
     if (ghz > 0) printf("RESULT clock %.2f GHz\n", ghz);
 
-    /* Sample arrays, one entry per timed rep. */
+    /*
+     * Sample arrays, one entry per timed rep.
+     */
     double *mmap_us = malloc(sizeof(double) * (size_t)reps);
     double *pass1 = malloc(sizeof(double) * (size_t)reps);
     double *pass2 = malloc(sizeof(double) * (size_t)reps);
@@ -238,7 +267,9 @@ int main(void) {
     double *f_mtouch1 = malloc(sizeof(double) * (size_t)reps);
     double *free_ns = malloc(sizeof(double) * (size_t)reps);
     double *same_addr = malloc(sizeof(double) * (size_t)reps);
-    /* Per-page timings for cycle C, faulted in now so they cost nothing later. */
+    /*
+     * Per-page timings for cycle C, faulted in now so they cost nothing later.
+     */
     uint64_t *d1 = malloc(pages * sizeof(uint64_t));
     uint64_t *d2 = malloc(pages * sizeof(uint64_t));
     uint64_t *scratch = malloc(pages * sizeof(uint64_t));
@@ -259,9 +290,11 @@ int main(void) {
     printf("fill checksums: pass 3 expects %" PRIu64 ", fresh fill expects %" PRIu64 "\n", want3, wantb);
 
     for (int r = -1; r < reps; r++) {
-        /* Cycle A: the headline passes on one mapping. The fault counter is
+        /*
+         * Cycle A: the headline passes on one mapping. The fault counter is
          * read outside every timed window, so a window holds one call to
-         * touch() and nothing else. */
+         * touch() and nothing else.
+         */
         uint64_t t0 = now_ns();
         unsigned char *p = (unsigned char *)map_anon(bytes);
         uint64_t t1 = now_ns();
@@ -301,7 +334,9 @@ int main(void) {
         munmap(p, bytes);
         uint64_t t8 = now_ns();
 
-        /* Cycle B: fill a fresh mapping, faults included. */
+        /*
+         * Cycle B: fill a fresh mapping, faults included.
+         */
         unsigned char *q = (unsigned char *)map_anon(bytes);
         long ff = faults();
         uint64_t t9 = now_ns();
@@ -317,7 +352,9 @@ int main(void) {
         }
         munmap(q, bytes);
 
-        /* Cycle C: pass 1 and pass 2 with every page timed. */
+        /*
+         * Cycle C: pass 1 and pass 2 with every page timed.
+         */
         unsigned char *c = (unsigned char *)map_anon(bytes);
         touch_timed(c, pages, page, v1, d1);
         touch_timed(c, pages, page, v2, d2);
@@ -353,9 +390,11 @@ int main(void) {
                munmap_ns[r], fresh[r], fg - ff, 100.0 * d2_slow[r], d2_runs[r], d2_longest[r]);
     }
 
-    /* Cycle D: malloc and free. The warmup cycle is the allocator's first
+    /*
+     * Cycle D: malloc and free. The warmup cycle is the allocator's first
      * request for a block this size; every timed cycle asks again after a
-     * free, which is where a pool or cache shows itself. */
+     * free, which is where a pool or cache shows itself.
+     */
     unsigned char *prev = NULL;
     for (int r = -1; r < reps; r++) {
         uint64_t t0 = now_ns();
@@ -428,8 +467,10 @@ int main(void) {
     }
     report("timed pass 2 mean of slow pages", "timed_pass2_slow_mean", d2_slow_mean, reps, "ns", ghz, 0);
     {
-        /* Where the slow pages of pass 2 sit: in how many contiguous runs,
-         * and how long the longest run is, per rep. */
+        /*
+         * Where the slow pages of pass 2 sit: in how many contiguous runs,
+         * and how long the longest run is, per rep.
+         */
         stats_t sr = stats(d2_runs, reps), sl = stats(d2_longest, reps);
         printf("%-40s min %12.0f  median %12.0f  max %12.0f  n %d  runs\n",
                "timed pass 2 runs of slow pages", sr.min, sr.median, sr.max, sr.n);
@@ -448,8 +489,10 @@ int main(void) {
     report("free", "free", free_ns, reps, "ns/page", ghz, 0);
     report_count("malloc then first touch faults", "malloc_touch_faults", f_mtouch1, reps);
     {
-        /* In how many reps a fault-sized stall recurred on a pass that
-         * took no counted faults. */
+        /*
+         * In how many reps a fault-sized stall recurred on a pass that
+         * took no counted faults.
+         */
         printf("reps above %d ns/page: pass 2 %d, pass 2 repeated %d, malloc then first touch %d, malloc then second touch %d, of %d\n",
                SLOW_REP_NS_PER_PAGE, slow_reps(pass2, reps), slow_reps(pass2r, reps),
                slow_reps(mtouch1, reps), slow_reps(mtouch2, reps), reps);

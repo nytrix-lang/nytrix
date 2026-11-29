@@ -2399,9 +2399,11 @@ static bool nyr_x64_obj_append_function_debug_options(
   snprintf(def->name, sizeof(def->name), "%s", symbol_name);
   def->off = base;
   def->size = ctx.code.len;
-  /* GNU labels-as-values can be stored in static initializer tables. Such
+  /*
+   * GNU labels-as-values can be stored in static initializer tables. Such
    * relocations need actual local ELF symbols at each address-taken label;
-   * branch patch records alone do not make the target linkable. */
+   * branch patch records alone do not make the target linkable.
+   */
   for (size_t i = 0; i < nyir->len; ++i) {
     const nyr_inst_t *label = &nyir->data[i];
     if (label->op != NYIR_LABEL ||
@@ -3296,9 +3298,11 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
            ny_x64_obj_store_value_rax(c, in->dst);
   }
   case NYIR_LABEL:
-    /* IBT requires an ENDBR64 at every label reachable via a computed
+    /*
+     * IBT requires an ENDBR64 at every label reachable via a computed
      * goto. Record the label before the landing-pad instruction so address
-     * tables and label symbols point exactly to the ENDBR64 byte sequence. */
+     * tables and label symbols point exactly to the ENDBR64 byte sequence.
+     */
     return ny_x64_obj_add_label(c, in->imm) &&
            (!(in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) ||
             !c->cf_protection_branch ||
@@ -3353,9 +3357,11 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     bool got = c->position_independent &&
                !(in->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE);
     if (in->flags & NYIR_INST_F_KERNEL_ABS32S) {
-      /* In -mcmodel=kernel the signed 32-bit immediate is the complete
+      /*
+       * In -mcmodel=kernel the signed 32-bit immediate is the complete
        * linked symbol address. This emits R_X86_64_32S, like GCC, rather
-       * than the PC32 jump-table reference which objtool warns about. */
+       * than the PC32 jump-table reference which objtool warns about.
+       */
       bool colored = c->value_reg && c->value_reg[in->dst] >= 0;
       int reg = colored ? c->value_reg[in->dst] : 0;
       char sym[256];
@@ -3432,9 +3438,11 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     return ny_x64_obj_i32(c, 0) && ny_x64_obj_add_patch(c, in->imm, disp);
   }
   case NYIR_BR_INDIRECT: {
-    /* A computed goto changes control flow within the current function.
+    /*
+     * A computed goto changes control flow within the current function.
      * Indirect *jumps* need retpolines too when requested: emitting ff /4
-     * would violate the Linux MITIGATION_RETPOLINE objtool invariant. */
+     * would violate the Linux MITIGATION_RETPOLINE objtool invariant.
+     */
     if (!ny_x64_obj_load_value_rax(c, in->a))
       return false;
     if (c->retpoline_indirect_calls) {
@@ -3451,9 +3459,11 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
              ny_x64_obj_add_reloc(c, symbol, disp, NY_RELOC_PLT32);
     }
     if (c->retpoline_inline_calls) {
-      /* Unlike an indirect *call*, a jump must not leave an extra return
+      /*
+       * Unlike an indirect *call*, a jump must not leave an extra return
        * address on the stack. The capture overwrites the sole CALL return
-       * slot with the computed label and RET performs the indirect jump. */
+       * slot with the computed label and RET performs the indirect jump.
+       */
       static const unsigned char jump_retpoline[] = {
           0xe8, 0x0a, 0x00, 0x00, 0x00, /* call capture */
           0xf3, 0x90,                   /* speculation trap: pause */
@@ -4807,9 +4817,11 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     }
     if (in->imm == -11 || in->imm == -12 || in->imm == -16 ||
         in->imm == -145 || in->imm == -155) {
-      /* cmpxchg returns the observed old value in RAX. Stage its expected,
+      /*
+       * cmpxchg returns the observed old value in RAX. Stage its expected,
        * replacement and address in distinct fixed registers before LOCK;
-       * loading the final operand must not clobber the earlier two. */
+       * loading the final operand must not clobber the earlier two.
+       */
       bool qword = in->imm == -16;
       bool word = in->imm == -145;
       bool byte = in->imm == -155;

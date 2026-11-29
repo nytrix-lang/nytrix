@@ -1894,7 +1894,7 @@ fn feed_touch(any id, str phase, f64 x, f64 y, bool pointer_touch=true) bool {
       if !is_nil(_touch_pointer_id) && _touch_pointer_id != id {
          def primary = _touch_pointer_id
          feed_event(EVENT_MOUSE_BUTTON_RELEASED, {"button": 0, "x": _touch_last_x, "y": _touch_last_y,
-            "touch": true, "touch_id": primary, "touch_cancel": true})
+               "touch": true, "touch_id": primary, "touch_cancel": true})
          _touch_pointer_id = nil
          if !_touch_syncing { _touch_manual = true }
          return gesture_claimed
