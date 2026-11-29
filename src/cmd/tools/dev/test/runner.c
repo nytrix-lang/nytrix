@@ -21,9 +21,9 @@
 #include "base/strbuf.h"
 #include "base/util.h"
 #include "base/ui.h"
-#include "cmd/tools/test/perf/compare.h"
-#include "cmd/tools/test/perf/compiler.h"
-#include "cmd/tools/test/ui.h"
+#include "cmd/tools/dev/bench/compare.h"
+#include "cmd/tools/dev/bench/compiler.h"
+#include "cmd/tools/dev/test/ui/replay.h"
 #include "runner.h"
 
 #include <ctype.h>
@@ -883,8 +883,10 @@ static size_t shape_names_in_file(const char *path, StrVec *names) {
           if (name) {
             memmove(name, ns, name_len);
             name[name_len] = '\0';
-            sv_push(names, name);
-            count++;
+            size_t before = names->len;
+            sv_push_owned(names, name);
+            if (names->len != before)
+              count++;
           }
         }
       }
@@ -920,7 +922,7 @@ static void expand_multi_shape_files(StrVec *files) {
       char *entry = (char *)malloc(entry_len);
       if (entry) {
         snprintf(entry, entry_len, "%s:%s", p, names.items[k]);
-        sv_push(&out, entry);
+        sv_push_owned(&out, entry);
       }
     }
     sv_free(&names);
@@ -1174,7 +1176,7 @@ static bool test_collect_native(const char *root, StrVec *out,
                                 bool benchmarks_only);
 static bool bench_line_contains(const char *line, size_t len, const char *text);
 
-#include "elf.c"
+#include "cmd/tools/dev/test/elf.c"
 
 static int test_env_truthy(const char *name) {
   return ny_env_is_truthy(getenv(name)) ? 1 : 0;
@@ -2189,8 +2191,7 @@ static int object_link_run_check(const char *shape_path) {
                 en++;
               char *val = decode_shape_quoted_string(st, (size_t)(en - st));
               if (val && *val) {
-                sv_push(&links, val);
-                free(val);
+                sv_push_owned(&links, val);
               }
             } else if (*p) {
               sv_push(&links, p);
@@ -7573,6 +7574,9 @@ static void print_test_help(void) {
   printf("  %s        --bench-show-passes --bench-profile "
          "--bench-hw-counters --bench-runtime-counters%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %s        --bench-no-code-metrics (skip optional report recompiles; "
+         "keep required budget checks)%s\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s        NYTRIX_BENCH_DEBUG_FILTER=--dbg-filter=func:NAME "
          "selects pass-dump function (default rt_main)%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -7660,6 +7664,7 @@ int ny_test_main(int argc, char **argv) {
   int bench_compare_llvm = 1;
   int bench_compare_gcc = 1;
   int bench_correctness = 0;
+  int bench_skip_optional_code_metrics = 0;
   const char *bench_output_csv = NULL;
   const char *bench_output_json = NULL;
   const char *bench_output_md = NULL;
@@ -7861,7 +7866,11 @@ int ny_test_main(int argc, char **argv) {
     } else if (!strcmp(a, "--bench-correctness")) {
       bench_correctness = 1;
     } else if (!strcmp(a, "--bench-code-metrics")) {
+      bench_skip_optional_code_metrics = 0;
       ny_setenv("NYTRIX_BENCH_CODE_METRICS", "1", 1);
+    } else if (!strcmp(a, "--bench-no-code-metrics")) {
+      bench_skip_optional_code_metrics = 1;
+      ny_setenv("NYTRIX_BENCH_CODE_METRICS", "0", 1);
     } else if (ny_arg_match_with_value(a, "--bench-compiler")) {
       const char *v = NULL;
       if (!ny_arg_take_value(a, &i, argc, argv, &v, err, sizeof(err)))
@@ -7992,7 +8001,8 @@ int ny_test_main(int argc, char **argv) {
     test_setenv_default("NYTRIX_TEST_EXEC_CACHE", "1");
     test_setenv_default("NYTRIX_TEST_CACHE", "1");
   }
-  if (bench_mode && (bench_output_csv || bench_output_json || bench_output_md))
+  if (bench_mode && !bench_skip_optional_code_metrics &&
+      (bench_output_csv || bench_output_json || bench_output_md))
     ny_setenv("NYTRIX_BENCH_CODE_METRICS", "1", 1);
   configure_test_cache_defaults();
 
@@ -12401,6 +12411,30 @@ typedef struct {
   bench_worker_result_t result;
 } BenchJob;
 
+static int bench_ratio_signal(double value);
+
+/* An isolated retry is the authoritative sample when every measured route
+ * completed cleanly and the NYR/LLVM pair carries usable timing data. */
+static int bench_retry_result_valid(const bench_worker_result_t *r) {
+  if (!r)
+    return 0;
+  const bench_stats_t *routes[] = {&r->ny, &r->llvm, &r->c, &r->gcc, &r->nyc};
+  for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i)
+    if (routes[i]->failure_count ||
+        (routes[i]->checksum_seen && !routes[i]->checksum_consistent))
+      return 0;
+  if (r->ny.count == 0 || r->llvm.count == 0 ||
+      !bench_ratio_signal(r->ny.median) ||
+      !bench_ratio_signal(r->llvm.median))
+    return 0;
+  if (r->ny.checksum_seen)
+    for (size_t i = 1; i < sizeof(routes) / sizeof(routes[0]); ++i)
+      if (routes[i]->checksum_seen &&
+          strcmp(r->ny.checksum, routes[i]->checksum) != 0)
+        return 0;
+  return 1;
+}
+
 static bench_worker_result_t
 bench_measure_shape(const char *bin, const char *shape, const char *opt_level,
                     const char *tier, const char *engine, const char *target,
@@ -16370,8 +16404,11 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                           NULL);
     double retry_ny = retry.result.ny.median;
     double retry_llvm = retry.result.llvm.median;
-    if (retry_ny > 0.0 && retry_llvm > 0.0 && retry_ny / retry_llvm < ny / llvm)
+    if (bench_retry_result_valid(&retry.result)) {
+      printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)\n",
+             job->name, retry_ny / retry_llvm, ny / llvm);
       job->result = retry.result;
+    }
   }
   /*
    * Under multi-worker execution, a transient OS preemption can leave one
@@ -16459,9 +16496,11 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                               timeout_sec, NULL);
         double retry_ny = retry.result.ny.median;
         double retry_llvm = retry.result.llvm.median;
-        if (retry_ny > 0.0 && retry_llvm > 0.0 &&
-            retry_ny / retry_llvm < worst_ratio)
+        if (bench_retry_result_valid(&retry.result)) {
+          printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)\n",
+                 job->name, retry_ny / retry_llvm, worst_ratio);
           job->result = retry.result;
+        }
       }
     }
   }

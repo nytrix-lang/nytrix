@@ -3685,7 +3685,7 @@ static bool looks_like_nytrix_root(const char *path) {
     return false;
   (void)path_join(cmake, sizeof(cmake), path, "CMakeLists.txt");
   (void)path_join(src, sizeof(src), path, "src");
-  (void)path_join(fuzz, sizeof(fuzz), path, "src/cmd/tools/test/fuzz");
+  (void)path_join(fuzz, sizeof(fuzz), path, "src/cmd/tools/dev/fuzz/engine");
   (void)path_join(tests, sizeof(tests), path, "etc/labs/tests");
   (void)path_join(readme, sizeof(readme), path, "README.md");
   return exists_path(cmake) && exists_path(src) && exists_path(fuzz) &&
@@ -4023,7 +4023,7 @@ static int cmd_public_selftest_python_clean(int argc, char **argv) {
   char *nytrix_dir = strdup(root), *src_dir = NULL, *fuzz_h = NULL;
   bool path_ok =
       nytrix_dir && asprintf(&src_dir, "%s/src", nytrix_dir) >= 0 &&
-      asprintf(&fuzz_h, "%s/src/cmd/tools/test/fuzz/core.h", nytrix_dir) >= 0;
+      asprintf(&fuzz_h, "%s/src/cmd/tools/dev/fuzz/engine/core.h", nytrix_dir) >= 0;
   if (!path_ok) {
     free(nytrix_dir);
     free(src_dir);

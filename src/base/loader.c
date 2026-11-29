@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
 #endif
@@ -302,6 +303,8 @@ static void add_module_from_path(const char *root, const char *full_path,
   free(pkg);
 }
 
+enum { NY_LOADER_MAX_TREE_DEPTH = 32 };
+
 static void scan_dir_recursive_depth(const char *root, const char *dir,
                                      const char *fallback_prefix, int depth);
 
@@ -312,7 +315,7 @@ static void scan_dir_recursive(const char *root, const char *dir,
 
 static void scan_dir_recursive_depth(const char *root, const char *dir,
                                      const char *fallback_prefix, int depth) {
-  if (depth > 32) {
+  if (depth > NY_LOADER_MAX_TREE_DEPTH) {
     if (ny_std_trace_enabled())
       fprintf(stderr, "STD_TRACE max recursion depth at: %s\n", dir);
     return;
@@ -357,7 +360,18 @@ static void scan_dir_recursive_depth(const char *root, const char *dir,
 #endif
     if (!handled) {
       struct stat st;
-      if (stat(fp, &st) == 0) {
+#ifdef _WIN32
+      int stat_rc = stat(fp, &st);
+#else
+      int stat_rc = lstat(fp, &st);
+      if (stat_rc == 0 && S_ISLNK(st.st_mode)) {
+        /* Unknown d_type must obey the same policy as DT_LNK. */
+        if (stat(fp, &st) == 0 && S_ISREG(st.st_mode) && is_ny_file(fp))
+          add_module_from_path(root, fp, fallback_prefix);
+        stat_rc = -1;
+      }
+#endif
+      if (stat_rc == 0) {
         if (S_ISDIR(st.st_mode)) {
           scan_dir_recursive_depth(root, fp, fallback_prefix, depth + 1);
         } else if (S_ISREG(st.st_mode) && is_ny_file(fp)) {
@@ -532,12 +546,10 @@ static long long ny_get_dir_mtime(const char *path) {
   return stat(path, &st) == 0 ? (long long)ny_loader_stat_identity(&st) : 0;
 }
 
-static long long ny_get_tree_mtime(const char *path) {
-  struct stat st;
-  if (stat(path, &st) != 0)
-    return 0;
-  uint64_t identity = ny_loader_stat_identity(&st);
-  if (!S_ISDIR(st.st_mode))
+static long long ny_get_tree_mtime_from_stat(const char *path,
+                                             const struct stat *st, int depth) {
+  uint64_t identity = ny_loader_stat_identity(st);
+  if (!S_ISDIR(st->st_mode) || depth > NY_LOADER_MAX_TREE_DEPTH)
     return (long long)identity;
   DIR *d = opendir(path);
   if (!d)
@@ -548,14 +560,36 @@ static long long ny_get_tree_mtime(const char *path) {
     if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0 ||
         strcmp(ent->d_name, "test") == 0)
       continue;
-    char *fp = ny_path_join_alloc(path, ent->d_name);
+    struct stat child;
+    char *fp = NULL;
+#ifdef _WIN32
+    fp = ny_path_join_alloc(path, ent->d_name);
     if (!fp)
       ny_loader_oom();
-    struct stat child;
-    if (stat(fp, &child) == 0 && (S_ISDIR(child.st_mode) ||
-                                  (S_ISREG(child.st_mode) && is_ny_file(fp)))) {
-      uint64_t value = S_ISDIR(child.st_mode) ? (uint64_t)ny_get_tree_mtime(fp)
-                                              : ny_loader_stat_identity(&child);
+    int stat_rc = stat(fp, &child);
+#else
+    /* Match module discovery: only follow links to regular module files.
+     * Following directory aliases here would fingerprint a tree which the
+     * module scanner never loads and can amplify recursive cycles. */
+    int stat_rc = fstatat(dirfd(d), ent->d_name, &child, AT_SYMLINK_NOFOLLOW);
+    if (stat_rc == 0 && S_ISLNK(child.st_mode)) {
+      stat_rc = fstatat(dirfd(d), ent->d_name, &child, 0);
+      if (stat_rc == 0 && !S_ISREG(child.st_mode))
+        stat_rc = -1;
+    }
+#endif
+    if (stat_rc == 0 && (S_ISDIR(child.st_mode) ||
+                         (S_ISREG(child.st_mode) && is_ny_file(ent->d_name)))) {
+      uint64_t value;
+      if (S_ISDIR(child.st_mode)) {
+        if (!fp)
+          fp = ny_path_join_alloc(path, ent->d_name);
+        if (!fp)
+          ny_loader_oom();
+        value = (uint64_t)ny_get_tree_mtime_from_stat(fp, &child, depth + 1);
+      } else {
+        value = ny_loader_stat_identity(&child);
+      }
       value ^= ny_hash64_cstr(ent->d_name);
       entries += value;
       ++count;
@@ -565,6 +599,11 @@ static long long ny_get_tree_mtime(const char *path) {
   closedir(d);
   identity = ny_hash64_u64(identity, entries);
   return (long long)ny_hash64_u64(identity, count);
+}
+
+static long long ny_get_tree_mtime(const char *path) {
+  struct stat st;
+  return stat(path, &st) == 0 ? ny_get_tree_mtime_from_stat(path, &st, 0) : 0;
 }
 
 static long long ny_std_overlay_mtime(void) {
@@ -656,6 +695,8 @@ static bool ny_std_load_cache(long long current_mtime) {
     fclose(f);
     return false;
   }
+  if (count > 100000) { fclose(f); return false; }
+  uint64_t remaining = UINT64_C(64) * 1024 * 1024;
   char *name = NULL;
   char *path = NULL;
   char *pkg = NULL;
@@ -670,6 +711,12 @@ static bool ny_std_load_cache(long long current_mtime) {
       ok = false;
       break;
     }
+    if (nl > 65536 || pl > 65536 || kl > 65536 ||
+        (uint64_t)nl + pl + kl > remaining) {
+      ok = false;
+      break;
+    }
+    remaining -= (uint64_t)nl + pl + kl;
     if ((size_t)nl + 1 > name_cap) {
       char *grown = realloc(name, (size_t)nl + 1);
       if (!grown) {

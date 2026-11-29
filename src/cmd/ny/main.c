@@ -10,6 +10,7 @@
 #include "base/loader.h"
 #include "base/options.h"
 #include "base/util.h"
+#include "base/subprocess.h"
 #include "cmd/ny/pkg.h"
 #include "code/lang/ny/pipeline/embedding.h"
 #include "code/test/backend/registry.h"
@@ -1945,19 +1946,18 @@ cleanup:
 }
 
 static char *ny_doctor_which(const char *name) {
-  char cmd[512];
-  snprintf(cmd, sizeof(cmd), "which '%s' 2>/dev/null", name);
-  FILE *fp = popen(cmd, "r");
-  if (!fp)
-    return NULL;
-  char buf[4096] = {0};
-  size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
-  pclose(fp);
-  if (n == 0)
-    return NULL;
-  while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
-    buf[--n] = '\0';
-  return n > 0 ? ny_strdup(buf) : NULL;
+  const char *args[] = {
+#ifdef _WIN32
+    "where", name,
+#else
+    "which", "--", name,
+#endif
+    NULL};
+  char *out = NULL;
+  if (ny_process_capture(args, &out, true) != 0 || !out) { free(out); return NULL; }
+  out[strcspn(out, "\r\n")] = '\0';
+  if (!*out) { free(out); return NULL; }
+  return out;
 }
 
 static void ny_cli_rule(void) {
@@ -2186,57 +2186,30 @@ static int ny_run_wasm_info(const char *path) {
     fprintf(stderr, "ny: --wasm-info requires wasm-objdump (install wabt)\n");
     return 1;
   }
-  char cmd[1024];
-  snprintf(cmd, sizeof(cmd), "%s -x '%s' 2>&1", objdump, path);
+  const char *args[] = {objdump, "-x", "--", path, NULL};
+  char *listing = NULL;
+  int status = ny_process_capture(args, &listing, false);
   free(objdump);
-  FILE *fp = popen(cmd, "r");
-  if (!fp) {
-    fprintf(stderr, "ny: failed to run wasm-objdump\n");
-    return 1;
-  }
-  FILE *listing = tmpfile();
-  if (!listing) {
-    pclose(fp);
-    fprintf(stderr, "ny: could not buffer wasm-objdump output\n");
-    return 1;
-  }
-  char line[1024];
-  int in_import = 0, in_export = 0;
-  while (fgets(line, sizeof(line), fp)) {
-    if (strstr(line, "Import[")) {
-      in_import = 1;
-      continue;
-    }
-    if (strstr(line, "Export[")) {
-      in_import = 0;
-      in_export = 1;
-      continue;
-    }
-    if (line[0] != ' ' && line[0] != '\t') {
-      in_import = 0;
-      in_export = 0;
-    }
-    if (in_import || in_export)
-      fputs(line, listing);
-  }
-  int rc = pclose(fp);
-  int status = rc;
-#ifndef _WIN32
-  if (rc >= 0 && WIFEXITED(rc))
-    status = WEXITSTATUS(rc);
-  else if (rc >= 0 && WIFSIGNALED(rc))
-    status = 128 + WTERMSIG(rc);
-#endif
-  if (status != 0) {
-    fclose(listing);
+  if (status != 0 || !listing) {
+    free(listing);
     fprintf(stderr, "ny: wasm-objdump failed with status %d\n", status);
     return 1;
   }
   printf("Wasm info: %s\n\n", path);
-  rewind(listing);
-  while (fgets(line, sizeof(line), listing))
-    fputs(line, stdout);
-  fclose(listing);
+  int in_import = 0, in_export = 0;
+  for (char *line = listing; *line;) {
+    char *end = strchr(line, '\n');
+    if (end) *end = '\0';
+    if (strstr(line, "Import[")) in_import = 1;
+    else if (strstr(line, "Export[")) { in_import = 0; in_export = 1; }
+    else {
+      if (line[0] != ' ' && line[0] != '\t') in_import = in_export = 0;
+      if (in_import || in_export) puts(line);
+    }
+    if (!end) break;
+    line = end + 1;
+  }
+  free(listing);
   return 0;
 }
 
@@ -2760,8 +2733,10 @@ int main(int argc, char **argv, char **envp) {
     (void)rt_enable_vt();
 #endif
   int ui_arg_bridge_rc = ny_bridge_ui_script_args_to_env(&opt, argc, argv);
-  if (ui_arg_bridge_rc != 0)
+  if (ui_arg_bridge_rc != 0) {
+    ny_options_free(&opt);
     return ui_arg_bridge_rc;
+  }
 
   /*
    * A NYIR binary is a validated, pointer-free execution artifact. Running
@@ -2775,13 +2750,16 @@ int main(int argc, char **argv, char **envp) {
                                          sizeof(nyr_err))) {
       fprintf(stderr, "Error: NYIR binary run failed: %s\n",
               nyr_err[0] ? nyr_err : "unknown error");
+      ny_options_free(&opt);
       return 1;
     }
+    ny_options_free(&opt);
     return 0;
   }
   if (opt.native_from_nyir_path && (opt.command_string || opt.input_file)) {
     fprintf(stderr,
             "Error: --native-from-nyr cannot be combined with source input\n");
+    ny_options_free(&opt);
     return 1;
   }
   if (opt.native_from_nyir_path) {
@@ -2792,8 +2770,10 @@ int main(int argc, char **argv, char **envp) {
                                          &opt, nyr_err, sizeof(nyr_err))) {
       fprintf(stderr, "Error: native NYIR emission failed: %s\n",
               nyr_err[0] ? nyr_err : "unknown error");
+      ny_options_free(&opt);
       return 1;
     }
+    ny_options_free(&opt);
     return 0;
   }
 
@@ -2847,9 +2827,22 @@ int main(int argc, char **argv, char **envp) {
   /*
    * --emit-wasm: auto-generate IR path so the pipeline emits .ll for clang
    */
+  char tmp_ir[4096] = {0};
   if (opt.emit_wasm_path && !opt.emit_ir_path) {
-    static char tmp_ir[512];
-    snprintf(tmp_ir, sizeof(tmp_ir), "/tmp/ny-emit-wasm-%d.ll", (int)getpid());
+#ifdef _WIN32
+    if (!GetTempFileNameA(ny_get_temp_dir(), "nyw", 0, tmp_ir)) {
+#else
+    int n = snprintf(tmp_ir, sizeof(tmp_ir), "%s/ny-wasm-XXXXXX", ny_get_temp_dir());
+    int fd = n > 0 && (size_t)n < sizeof(tmp_ir) ? mkstemp(tmp_ir) : -1;
+    if (fd < 0) {
+#endif
+      fprintf(stderr, "ny: cannot create temporary IR file\n");
+      ny_options_free(&opt);
+      return 1;
+    }
+#ifndef _WIN32
+    close(fd);
+#endif
     opt.emit_ir_path = tmp_ir;
   }
 
@@ -3219,21 +3212,15 @@ int main(int argc, char **argv, char **envp) {
       exit_code = 1;
       free(clang);
     } else {
-      char cmd[4096];
-      snprintf(cmd, sizeof(cmd),
-               "%s --target=wasm32 -O2 -nostdlib "
-               "-Wl,--no-entry -Wl,--export-memory -Wl,--allow-undefined "
-               "-Wl,--export-if-defined=_ny_top_entry "
-               "-Wl,--export-if-defined=main "
-               "-Wl,--export-if-defined=ny_web_init "
-               "-Wl,--export-if-defined=ny_web_main "
-               "-Wl,--export-if-defined=ny_web_frame "
-               "-Wl,--export-if-defined=ny_web_render "
-               "-Wl,--initial-memory=16777216 -Wl,--max-memory=67108864 "
-               "-o '%s' '%s' 2>&1",
-               clang, opt.emit_wasm_path, ir);
+      const char *args[] = {clang, "--target=wasm32", "-O2", "-nostdlib",
+          "-Wl,--no-entry", "-Wl,--export-memory", "-Wl,--allow-undefined",
+          "-Wl,--export-if-defined=_ny_top_entry", "-Wl,--export-if-defined=main",
+          "-Wl,--export-if-defined=ny_web_init", "-Wl,--export-if-defined=ny_web_main",
+          "-Wl,--export-if-defined=ny_web_frame", "-Wl,--export-if-defined=ny_web_render",
+          "-Wl,--initial-memory=16777216", "-Wl,--max-memory=67108864",
+          "-x", "ir", "-o", opt.emit_wasm_path, "--", ir, NULL};
+      int rc = ny_exec_spawn(args);
       free(clang);
-      int rc = system(cmd);
       if (rc != 0) {
         fprintf(stderr, "ny: --emit-wasm: clang failed (exit %d)\n", rc);
         exit_code = 1;
@@ -3243,6 +3230,7 @@ int main(int argc, char **argv, char **envp) {
     }
   }
 
+  if (tmp_ir[0]) remove(tmp_ir);
   ny_options_free(&opt);
   ny_std_free_modules();
   rt_runtime_cleanup();
