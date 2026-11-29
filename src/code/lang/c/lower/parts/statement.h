@@ -1606,6 +1606,32 @@ static bool lower_statement_range(c_parser_t *p, size_t start, size_t end,
           fail(p, "computed goto requires a pointer expression");
           break;
         }
+        /* A computed goto must branch through the address in the table:
+         * lowering every possible label into a compare chain hides the
+         * indirect control-flow edge from IBT-aware tools (Linux objtool).
+         * Retain the existing cleanup edge path where a destination needs
+         * an automatic cleanup trampoline, and on non-x86 targets until
+         * their native emitters support indirect branch instructions. */
+        bool needs_cleanup = false;
+        for (size_t i = p->param_count; i < p->local_count; ++i)
+          needs_cleanup |= p->locals[i].cleanup.len != 0;
+        if (!needs_cleanup && p->abi == NYC_ABI_SYSV_X86_64 &&
+            p->label_count) {
+          if (!emit(p, (nyr_inst_t){.op = NYIR_BR_INDIRECT,
+                                   .dst = -1,
+                                   .a = target.value,
+                                   .b = -1,
+                                   .scalar_class = NYIR_SCALAR_I64_RAW},
+                    NULL))
+            break;
+          if (p->next_label == INT_MAX) {
+            fail(p, "C function has too many control-flow labels");
+            break;
+          }
+          if (!emit_label(p, p->next_label++))
+            break;
+          continue;
+        }
         bool ok = true;
         for (size_t i = 0; i < p->label_count && ok; ++i) {
           c_label_t *label = &p->labels[i];

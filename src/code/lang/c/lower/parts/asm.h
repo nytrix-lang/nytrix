@@ -747,6 +747,46 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   if (p->function && (memmem(assembly, assembly_len, ".globl", 6) ||
                       memmem(assembly, assembly_len, ".global", 7)))
     p->function->noinline = true;
+  /* Single-register arithmetic, with no observable flags or memory output.
+   * Do not intercept the existing +m arithmetic forms. */
+  size_t register_constraint_end = p->pos;
+  bool register_arithmetic = false;
+  if (tok_is(p, p->pos, ":")) {
+    ++p->pos;
+    register_arithmetic =
+        inline_asm_string_sequence_is(p, "+r", &register_constraint_end);
+    --p->pos;
+  }
+  if (register_arithmetic && !asm_goto && p->abi == NYC_ABI_SYSV_X86_64 &&
+      (inline_asm_template_is(assembly, assembly_len, "addq %1, %0") ||
+       inline_asm_template_is(assembly, assembly_len, "subq %1, %0"))) {
+    bool subtract = inline_asm_template_is(assembly, assembly_len, "subq %1, %0");
+    ny_ctok_t output_name;
+    if (!expect(p, ":") ||
+        !inline_asm_string_sequence_is(p, "+r", &p->pos) ||
+        !expect(p, "(") || !parse_name(p, &output_name) ||
+        !expect(p, ")") || !expect(p, ":") ||
+        !inline_asm_string_sequence_is(p, "r", &p->pos) || !expect(p, "("))
+      return defer_unsupported_asm(p, open, assembly);
+    c_value_t input = parse_expr(p, 1);
+    if (input.value < 0 || (input.type != C_I64 && input.type != C_U64) ||
+        !expect(p, ")"))
+      return defer_unsupported_asm(p, open, assembly);
+    if (accept(p, ":") && !inline_asm_string_sequence_is(p, "cc", &p->pos))
+      return defer_unsupported_asm(p, open, assembly);
+    if (!expect(p, ")") || !expect(p, ";"))
+      return defer_unsupported_asm(p, open, assembly);
+    c_local_t *output = find_local(p, output_name);
+    if (!output || output->is_const || output->array_rank ||
+        (output->type != C_I64 && output->type != C_U64))
+      return defer_unsupported_asm(p, open, assembly);
+    int old = lower_local_load(p, output);
+    int result = old < 0 ? -1 :
+        emit_i64_binary(p, subtract ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                        old, input.value);
+    free(assembly);
+    return result >= 0 && lower_local_store(p, output, result);
+  }
   static const struct {
     const char *assembly;
     const char *symbol;
@@ -6274,6 +6314,13 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
       free(assembly);
       return false;
     }
+    const char *owned_assembly =
+        nyr_func_own_symbol_copy(p->out, (const char *)assembly);
+    free(assembly);
+    if (!owned_assembly) {
+      fail(p, "out of memory preserving inline-assembly template");
+      return false;
+    }
     bool ok = emit(p,
                    (nyr_inst_t){.op = NYIR_INLINE_ASM,
                                 .dst = -1,
@@ -6281,10 +6328,8 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
                                 .b = inputs[1],
                                 .c = edge,
                                 .imm = -14,
-                                .symbol = (const char *)assembly},
+                                .symbol = owned_assembly},
                    NULL);
-    if (!ok)
-      free(assembly);
     return ok;
   }
 
@@ -10680,6 +10725,21 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
           if (!expect(&read_write_probe, "("))
             return defer_unsupported_asm(p, open, assembly);
           c_value_t memory_lvalue = parse_expr(&read_write_probe, 1);
+          /*
+           * read_write_probe shares the output IR with p, but it is a shallow
+           * parser copy. Expression lowering can grow these owned side tables
+           * (notably lvalues) with realloc. Commit the updated storage
+           * pointers and counts before any fallback return can discard the
+           * probe and leak a moved allocation.
+           */
+          p->lvalues = read_write_probe.lvalues;
+          p->lvalue_count = read_write_probe.lvalue_count;
+          p->lvalue_capacity = read_write_probe.lvalue_capacity;
+          p->value_array_shapes = read_write_probe.value_array_shapes;
+          p->value_array_shape_owners =
+              read_write_probe.value_array_shape_owners;
+          p->value_array_shape_capacity =
+              read_write_probe.value_array_shape_capacity;
           const c_lvalue_t *recorded =
               memory_lvalue.value >= 0
                   ? find_lvalue(&read_write_probe, memory_lvalue.value)

@@ -72,8 +72,23 @@ export NYC_BIN="$OUT/nyc" NYC_KERNEL_COMPAT=1 KCFLAGS=-O2
 M=(make -C "$SRC" O="$OUT/build" ARCH=x86_64 CC="$OUT/cc.sh" HOSTCC=gcc AS=as LD=ld)
 "${M[@]}" x86_64_defconfig >"$OUT/config.log" 2>&1
 "${M[@]}" olddefconfig >>"$OUT/config.log" 2>&1
+# A newer NYC binary can otherwise appear to pass against stale objects from
+# a previous compiler. Clean only the out-of-tree build products after the
+# configuration has been written; GNU make -B also forces Kconfig's .config
+# remake rule and can fail before compilation starts.
+if [ "${NYC_KERNEL_FORCE_REBUILD:-0}" = 1 ]; then
+  "${M[@]}" clean >>"$OUT/config.log" 2>&1
+fi
 "${M[@]}" V=1 -j"${JOBS:-32}" -k bzImage modules >"$OUT/build.log" 2>&1
 python3 "$HERE/kernel-provenance.py" "$OUT/build.log" "$OUT/build" "$OUT/nyc" "$OUT/provenance.json"
+# The original gate accepted objtool's advisory output as success.  Booting
+# does not establish structural correctness when its return-thunk, SMAP and
+# init-section diagnostics are present, so treat these as acceptance failures.
+if grep -Eq 'warning: objtool:|WARNING: modpost:' "$OUT/build.log"; then
+  echo "FAIL: pristine Linux objtool/modpost diagnostics" >&2
+  grep -En 'warning: objtool:|WARNING: modpost:' "$OUT/build.log" >&2
+  exit 1
+fi
 cat > "$OUT/init.c" <<'EOC'
 static long sc(long n,long a,long b,long c){long r;__asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a),"S"(b),"d"(c):"rcx","r11","memory");return r;}
 void _start(void){const char m[]="NYC_KERNEL_INIT_REACHED\n";sc(1,1,(long)m,sizeof m-1);sc(169,0xfee1dead,0x28121969,0x4321fedc);for(;;);}
@@ -108,26 +123,71 @@ init=open(o+'/init_glibc','rb').read()
 out=ent('dev',stat.S_IFDIR|0o755)+ent('dev/console',stat.S_IFCHR|0o600,rdev=(5,1))+ent('init',stat.S_IFREG|0o755,init)+ent('TRAILER!!!',0)
 open(o+'/initramfs_glibc.gz','wb').write(gzip.compress(out))
 EOP
-timeout "${BOOT_TIMEOUT:-300}" qemu-system-x86_64 -m 512 -smp 1 -display none -serial file:"$OUT/serial_glibc.log" -no-reboot -nic none \
-  -kernel "$OUT/build/arch/x86/boot/bzImage" -initrd "$OUT/initramfs_glibc.gz" \
-  -append "console=ttyS0 loglevel=7 panic=-1 rdinit=/init vga=normal nokaslr" -accel "${ACCEL:-tcg}" -cpu "${CPU:-qemu64}" >/dev/null 2>&1 || true
-grep -q NYC_KERNEL_INIT_REACHED "$OUT/serial_glibc.log" || { echo "FAIL: static glibc /init marker missing"; tail -n 20 "$OUT/serial_glibc.log"; exit 1; }
-echo "PASS: static glibc /init"
-timeout "${BOOT_TIMEOUT:-300}" qemu-system-x86_64 -m 512 -smp 1 -display none -serial file:"$OUT/serial.log" -no-reboot -nic none \
-  -kernel "$OUT/build/arch/x86/boot/bzImage" -initrd "$OUT/initramfs.gz" \
-  -append "console=ttyS0 loglevel=7 panic=-1 rdinit=/init vga=normal nokaslr" -accel "${ACCEL:-tcg}" -cpu "${CPU:-qemu64}" >/dev/null 2>&1 || true
-grep -q NYC_KERNEL_INIT_REACHED "$OUT/serial.log" && echo "PASS: kernel reached /init" || { echo "FAIL: /init marker missing"; tail -n 20 "$OUT/serial.log"; exit 1; }
-# Hardware acceleration exercises paravirtual paths (kvm-clock, x2APIC) that
-# software emulation never reaches, so boot both inits under KVM when usable.
-if [ -w /dev/kvm ] && [ "${NYC_KERNEL_KVM:-1}" != 0 ]; then
-  for variant in initramfs_glibc.gz initramfs.gz; do
-    timeout "${BOOT_TIMEOUT:-300}" qemu-system-x86_64 -m 512 -smp 1 -display none -serial file:"$OUT/serial_kvm.log" -no-reboot -nic none \
-      -kernel "$OUT/build/arch/x86/boot/bzImage" -initrd "$OUT/$variant" \
-      -append "console=ttyS0 loglevel=7 panic=-1 rdinit=/init vga=normal nokaslr" -accel kvm -cpu host >/dev/null 2>&1 || true
-    grep -q NYC_KERNEL_INIT_REACHED "$OUT/serial_kvm.log" || { echo "FAIL: KVM boot with $variant: /init marker missing"; tail -n 20 "$OUT/serial_kvm.log"; exit 1; }
+# A bare freestanding /init can print the proven boot marker yet deliberately
+# remain in a kernel loop. SMP printk output can interleave with a userspace
+# serial write, splitting the marker around complete kernel log records. Strip
+# those timestamped records before matching, then stop QEMU immediately after
+# the marker rather than treating a timeout as success.
+nyc_has_init_marker() {
+  python3 - "$1" <<'PY'
+import re, sys
+try:
+    data = open(sys.argv[1], 'rb').read()
+except OSError:
+    sys.exit(1)
+data = re.sub(rb'\[[ \t]*[0-9]+\.[0-9]+\][^\r\n]*', b'', data)
+data = data.replace(b'\r', b'').replace(b'\n', b'')
+sys.exit(0 if b'NYC_KERNEL_INIT_REACHED' in data else 1)
+PY
+}
+nyc_boot_to_init() {
+  local log=$1 pid seconds=0 limit=${BOOT_TIMEOUT:-300}
+  shift
+  rm -f "$log"
+  qemu-system-x86_64 -serial file:"$log" "$@" >/dev/null 2>&1 &
+  pid=$!
+  while ((seconds < limit)); do
+    if nyc_has_init_marker "$log"; then break; fi
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 1
+    ((seconds+=1))
   done
-  echo "PASS: both inits under KVM"
-fi
+  if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid" || true; fi
+  wait "$pid" || true
+  nyc_has_init_marker "$log"
+}
+# Exercise the complete requested CPU/accelerator matrix.  Both initramfs
+# variants are retained at every point so reaching userspace is not dependent
+# on either the freestanding syscall path or static glibc startup.
+for accel in tcg kvm; do
+  if [ "$accel" = kvm ]; then
+    if [ "${NYC_KERNEL_KVM:-1}" = 0 ] || [ ! -w /dev/kvm ]; then
+      if [ "${NYC_KERNEL_REQUIRE_KVM:-0}" = 1 ]; then
+        echo "FAIL: KVM was required but /dev/kvm is unavailable or disabled" >&2
+        exit 1
+      fi
+      echo "SKIP: KVM unavailable or disabled"
+      continue
+    fi
+    cpu=host
+  else
+    cpu=${CPU:-qemu64}
+  fi
+  for smp in 1 4; do
+    for variant in initramfs_glibc.gz initramfs.gz; do
+      log="$OUT/serial_${accel}_${smp}_${variant%.gz}.log"
+      nyc_boot_to_init "$log" -m 512 -smp "$smp" -display none -no-reboot -nic none \
+        -kernel "$OUT/build/arch/x86/boot/bzImage" -initrd "$OUT/$variant" \
+        -append "console=ttyS0 loglevel=7 panic=-1 rdinit=/init vga=normal nokaslr" \
+        -accel "$accel" -cpu "$cpu" || {
+          echo "FAIL: $accel boot with $smp CPU(s) and $variant: /init marker missing" >&2
+          tail -n 30 "$log" >&2
+          exit 1
+        }
+      echo "PASS: $accel / $smp CPU(s) / $variant"
+    done
+  done
+done
 ]==])
 file(WRITE "${WORK_DIR}/helpers/kernel-boot-smoke.sh" "${helper_kernel_boot_smoke_sh}")
 
@@ -137,8 +197,8 @@ set(helper_kernel_provenance_py [==[
 
 usage: kernel-provenance.py BUILD_LOG OUT_DIR NYC_BINARY [MANIFEST.json]
 
-Pairs every `CC <object>` step of a V=1 Kbuild log that went through the strict
-wrapper with the `compiled <source> -> ...nyc.s` line NYC printed for it, and
+Pairs every built-in and module `CC <object>` step of a V=1 Kbuild log that went
+through the strict wrapper with the `compiled <source> -> ...nyc.s` line NYC printed for it, and
 records the compiler and configuration checksums. Exits non-zero when a C unit
 was built by something other than NYC, or an NYC unit has no object.
 """
@@ -155,7 +215,9 @@ def main():
     log, out, nyc = sys.argv[1:4]
     manifest = sys.argv[4] if len(sys.argv) > 4 else os.path.join(out, "provenance.json")
     text = open(log, errors="replace").read()
-    cc_objects = re.findall(r"^\s*# CC\s+(\S+\.o)\s*$", text, re.M)
+    # V=1 parallel output can interleave # CC records into the middle of a
+    # compiler's `compiled ...` line; match the marker wherever it appears.
+    cc_objects = re.findall(r"# CC(?:[ \t]+\[M\])?[ \t]+(\S+\.o)(?=[ \t\r\n]|$)", text)
     # parallel output can interleave lines, so match anywhere in a line
     compiled = re.findall(r"compiled (\S+\.c) -> (\S+?)\.nyc\.", text)
     by_object = {}
@@ -166,12 +228,14 @@ def main():
         if o in by_object:
             continue
         # Interleaved parallel output can cut the "compiled" line; fall back to
-        # the object itself: a GCC-built object carries a "GCC:" .comment.
+        # the object itself: GCC/Clang-built objects carry a compiler .comment.
         path = os.path.join(out, o)
         comment = subprocess.run(["readelf", "-p", ".comment", path],
                                  capture_output=True, text=True).stdout
-        if os.path.exists(path) and "GCC:" not in comment:
-            by_object[o] = "(paired by object: no GCC .comment)"
+        foreign_comment = any(marker in comment.lower()
+                              for marker in ("gcc:", "clang version"))
+        if os.path.exists(path) and not foreign_comment:
+            by_object[o] = "(paired by object: no GCC/Clang .comment)"
         else:
             missing.append(o)
     orphan = [o for o in by_object if o not in set(cc_objects)]

@@ -1,7 +1,7 @@
 /*
  * Host fixture: define i386 aggregate ABI callees for cross-target checks.
  */
-#include "aggregate-abi.h"
+#include "i386-aggregate-abi.h"
 
 int host_i386_registers(int a, int b, int c, int d) {
   return a + 2 * b + 3 * c + 4 * d;
