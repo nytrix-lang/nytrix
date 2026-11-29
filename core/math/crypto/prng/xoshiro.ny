@@ -104,7 +104,7 @@ fn xoshiro256plusplus_jump(list state) list {
 
 fn prng_output_family_hint(str name) str {
    "Return a compact attack hint for common xorshift-family output functions."
-   case name {
+   match name {
       "raw" -> "linear over GF(2); recover with linear algebra or Berlekamp-Massey"
       "star", "*" -> "invert odd multiplication then solve linear state transition"
       "starstar", "**" -> "invert rotation and odd multiplication around linear core when full outputs are known"

@@ -10,7 +10,7 @@ use core.str as str
 use core.math.checked (checked_add)
 
 fn _hex_value(int c) int {
-   case c {
+   match c {
       48..57 -> c - 48
       65..70 -> c - 55
       97..102 -> c - 87

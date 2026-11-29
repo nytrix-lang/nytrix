@@ -408,7 +408,7 @@ fn hex_to_ascii(str hex_str) str {
 
 fn hex_val(int c) int {
    "Return the numeric value of a hex digit byte(0-9, a-f, A-F)."
-   case c {
+   match c {
       48..57 -> c - 48
       97..102 -> c - 87
       65..70 -> c - 55

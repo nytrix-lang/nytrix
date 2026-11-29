@@ -75,7 +75,7 @@ fn _prop_bool(any label, any value) any {
 }
 
 fn _gizmo_label(any mode) str {
-   case int(mode){
+   match int(mode){
       1 -> "rotate"
       2 -> "scale"
       _ -> "move"
@@ -83,7 +83,7 @@ fn _gizmo_label(any mode) str {
 }
 
 fn _axis_label(any axis) str {
-   case int(axis){
+   match int(axis){
       1 -> "X"
       2 -> "Y"
       3 -> "Z"
@@ -252,7 +252,7 @@ fn _material_roughness(any raw, any rec) f64 {
 }
 
 fn _alpha_mode_from_code(int code) str {
-   case code {
+   match code {
       1 -> { return "MASK" }
       2 -> { return "BLEND" }
       _ -> { return "OPAQUE" }
@@ -260,7 +260,7 @@ fn _alpha_mode_from_code(int code) str {
 }
 
 fn _alpha_mode_index(str mode) int {
-   case mode {
+   match mode {
       "MASK" -> { return 1 }
       "BLEND" -> { return 2 }
       _ -> { return 0 }
@@ -493,7 +493,7 @@ fn _object_transform_tab(any state) dict {
       action_idx = gui.combo_box("inspect_obj_action", "Transform Action", TRANSFORM_ACTION_ITEMS, action_idx, 220.0, 6)
       gui.same_line()
       if gui.button("inspect_obj_action_apply", "Apply", 72.0) {
-         case action_idx {
+         match action_idx {
             1 -> { st["action"] = "reset_transform" }
             2 -> { st["action"] = "lookat" }
             3 -> { st["edit_sx"] = 1.0 st["edit_sy"] = 1.0 st["edit_sz"] = 1.0 }
@@ -806,7 +806,7 @@ fn draw_body(any state) dict {
       "  Draws " + to_str(_intv(rs.get("draws", 0))), [0.64, 0.69, 0.72, 1.0])
    st["tab"] = gui.tab_strip("inspector_tabs", st.get("tab_items", TAB_ITEMS), int(st.get("tab", 0)))
    gui.separator()
-   case int(st.get("tab", 0)){
+   match int(st.get("tab", 0)){
       0 -> { return _scene_tab(st) }
       1 -> { return _view_env_tab(st) }
       _ -> { return _render_diag_tab(st) }

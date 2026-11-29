@@ -165,7 +165,7 @@ fn _bytestr(any data) any {
 fn normalize_arch(str arch) str {
    "Returns a canonical architecture name understood by the disassembler."
    def a = lower(strip(arch))
-   case a {
+   match a {
       "", "amd64", "x64" -> "x86_64"
       "i386", "i686", "x86_32" -> "x86"
       "arm64" -> "aarch64"
@@ -418,7 +418,7 @@ fn branch_condition(str arch, str mnemonic) str {
    def fam = arch_family(arch)
    def m = lower(strip(mnemonic))
    if fam == "x86" {
-      case m {
+      match m {
          "je" -> "eq"
          "jz" -> "eq"
          "jne" -> "ne"
@@ -442,7 +442,7 @@ fn branch_condition(str arch, str mnemonic) str {
       if m == "tbz" { return "bit_zero" }
       if m == "tbnz" { return "bit_nonzero" }
       if startswith(m, "b.") {
-         case slice(m, 2, m.len, 1){
+         match slice(m, 2, m.len, 1){
             "eq" -> "eq"
             "ne" -> "ne"
             "gt" -> "gt"
@@ -460,7 +460,7 @@ fn branch_condition(str arch, str mnemonic) str {
             _ -> slice(m, 2, m.len, 1)
          }
       }
-      case m {
+      match m {
          "beq" -> "eq"
          "bne" -> "ne"
          "bgt" -> "gt"
@@ -470,7 +470,7 @@ fn branch_condition(str arch, str mnemonic) str {
          _ -> m
       }
    } elif fam == "riscv" {
-      case m {
+      match m {
          "j" -> "always"
          "beq" -> "eq"
          "bne" -> "ne"

@@ -383,7 +383,7 @@ fn type_name(any x) str {
 }
 
 fn _is_leaf_type(any x, str name) bool {
-   case name {
+   match name {
       "any" -> true
       "int" -> is_int(x)
       "float" -> is_float(x)

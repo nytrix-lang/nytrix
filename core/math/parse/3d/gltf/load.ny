@@ -377,7 +377,7 @@ fn _gltf_sparse_buffer_ptr(any buffers_data, any fallback, int buf_idx) any {
 }
 
 fn _gltf_sparse_index_value(any data, int off, int comp, int i) int {
-   case comp {
+   match comp {
       5121 -> load8(data, off + i)
       5123 -> u16le(data, off + i * 2)
       5125 -> u32le(data, off + i * 4)

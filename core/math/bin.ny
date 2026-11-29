@@ -48,7 +48,7 @@ fn _bytes_like_len(any x) int {
 
 @inline
 fn _hex_nibble(int c) int {
-   case c {
+   match c {
       48..57 -> c - 48
       65..70 -> c - 55
       97..102 -> c - 87
@@ -221,7 +221,7 @@ fn u64le_vec(any s) list {
 
 fn rotl(int x, int n, int bits=32) int {
    "Rotate left: rotate x left by n bits within bits-width."
-   case bits {
+   match bits {
       32 -> simmd.rotl32(x, n)
       64 -> simmd.rotl64(x, n)
       _ -> {
@@ -234,7 +234,7 @@ fn rotl(int x, int n, int bits=32) int {
 
 fn rotr(int x, int n, int bits=32) int {
    "Rotate right: rotate x right by n bits within bits-width."
-   case bits {
+   match bits {
       32 -> simmd.rotr32(x, n)
       64 -> simmd.rotr64(x, n)
       _ -> {

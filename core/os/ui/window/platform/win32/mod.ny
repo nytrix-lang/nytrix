@@ -3497,7 +3497,7 @@ fn set_cursor_pos(any win, any x, any y) bool {
 fn create_standard_cursor(int shape) any {
    "Create a shared Win32 standard cursor for a backend cursor shape."
    if !available() { return 0 }
-   def rid = case shape {
+   def rid = match shape {
       backend_api.ARROW_CURSOR -> IDC_ARROW
       backend_api.IBEAM_CURSOR -> IDC_IBEAM
       backend_api.CROSSHAIR_CURSOR -> IDC_CROSS

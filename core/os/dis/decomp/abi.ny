@@ -79,7 +79,7 @@ fn _stack_slot_renderable(dict slot) bool {
 }
 
 fn _arg_aliases(str reg) list {
-   case reg {
+   match reg {
       "rax" -> ["rax", "eax", "ax", "al"]
       "rbx" -> ["rbx", "ebx", "bx", "bl"]
       "rbp" -> ["rbp", "ebp", "bp", "bpl"]
@@ -161,7 +161,7 @@ fn _alias_reg(str op) str {
 }
 
 fn _cmp_condition_symbol(str cond) str {
-   case cond {
+   match cond {
       "eq" -> "=="
       "ne" -> "!="
       "gt" -> ">"

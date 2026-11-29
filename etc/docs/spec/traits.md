@@ -185,9 +185,9 @@ The target functions must be declared in the surrounding program.
 
 ```ny
 impl Meter {
-   operator + self: self = add_meters
-   operator ** int: self = pow_meters
-   operator ^ self: self = xor_meters
+   operator + self self = add_meters
+   operator ** int self = pow_meters
+   operator ^ self self = xor_meters
 }
 ```
 
@@ -198,10 +198,11 @@ impl Meter {
 Declare `vec3` and `v_add` in the surrounding program.
 
 ```ny
-operator vec3 + vec3: vec3 = v_add
+operator vec3 + vec3 vec3 = v_add
 ```
 
-Form: **`operator` Left Op Right `:` Return `=` target**.
+Form: **`operator` Left Op Right Return `=` target**. The old colon separator
+is accepted for source compatibility but is no longer required.
 
 In expressions, **`^`** is XOR and **`**`** is exponentiation. Overload each
 operator using its own fixed spelling.

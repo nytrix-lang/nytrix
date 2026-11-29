@@ -23,9 +23,9 @@ Prerequisites: none; this is a lookup page.
 | Types go first | `fn greet(str name) str { ... }`; a return type follows `)`. | [Syntax](../spec/syntax.md#bindings), [Functions](../spec/functions.md#bindings-and-declarations) |
 | Semicolons comment | `;` starts a line comment. It never ends a statement. | [Syntax](../spec/syntax.md#lexical-forms) |
 | Use `fn` for functions and lambdas | Function values use the same keyword as named functions. | [Functions](../spec/functions.md#parameters-and-calls) |
-| `if` is not pattern matching | `if` branches on truthiness; `case` dispatches values and inclusive ranges; `match` dispatches on patterns and ADTs. | [Control flow](../spec/control-flow.md), [Patterns](../spec/patterns.md) |
-| Ranges include the end | `for x in 1..4` visits 1, 2, 3, and 4. `case` range arms are inclusive too. | [Control flow](../spec/control-flow.md#loops), [Patterns](../spec/patterns.md#case-patterns) |
-| Counted loops are available | `for(mut i = 0 i < n ++i) { ... }` keeps the counter binding in scope. | [Control flow](../spec/control-flow.md#loops) |
+| `if` is not pattern matching | `if` branches on truthiness; `match` handles values, inclusive ranges, patterns and ADTs. | [Control flow](../spec/control-flow.md), [Patterns](../spec/patterns.md) |
+| Ranges include the end | `for x in 1..4` visits 1, 2, 3, and 4. `match` range arms are inclusive too. | [Control flow](../spec/control-flow.md#loops), [Patterns](../spec/patterns.md#literal-and-range-patterns) |
+| Use iterator or condition loops | `for i in 0..4 { ... }` includes both endpoints; use `mut i = 0` and `while i < n { ... i += 1 }` for counter updates. | [Control flow](../spec/control-flow.md#loops) |
 | `goto` has cleanup rules | Leaving a scope runs its registered `defer` blocks. | [Control flow](../spec/control-flow.md#defer) |
 | `del` is a binding operation | `del name` needs a mutable binding; it sets that binding to `nil` and clears its flow facts. It does not free an object. | [Functions](../spec/functions.md#bindings-and-declarations), [Memory](../spec/memory.md) |
 | Near-miss spellings never parse | `let`, `func`, `import`, `macro`, `var`, `void`, and `printf` are all rejected with a message naming the supported spelling (`def`/`mut`, `fn`, `use`, `quote` with splicing, `none`, `print`). | [Syntax](../spec/syntax.md#lexical-forms) |

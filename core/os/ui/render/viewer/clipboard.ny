@@ -144,7 +144,7 @@ fn process_events(any win, dict st) dict {
 }
 
 fn _action_color(str label) any {
-   case label {
+   match label {
       "COPY" -> widgets.C_ACCENT_HI
       "CLEAR" -> widgets.C_LINE
       "READ" -> widgets.C_MUTED
@@ -153,7 +153,7 @@ fn _action_color(str label) any {
 }
 
 fn _run_action(any win, dict st, str label) dict {
-   case label {
+   match label {
       "CUT" -> cut(win, st)
       "COPY" -> copy(win, st)
       "PASTE" -> paste(win, st)

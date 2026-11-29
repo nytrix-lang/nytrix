@@ -126,7 +126,7 @@ fn detect_language(?str filename) str {
 fn tokenize_auto(str source, ?str filename, list out_tokens) list {
    "Runs the tokenize auto operation."
    def lang = detect_language(filename)
-   case lang {
+   match lang {
       "nytrix" -> _nytrix_mod.tokenize(source, out_tokens)
       "c" -> _c_mod.tokenize(source, out_tokens)
       "python" -> _python_mod.tokenize(source, out_tokens)

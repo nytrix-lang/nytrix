@@ -33,7 +33,7 @@ def _GLB_CHUNK_JSON = 0x4E4F534A
 def _GLB_CHUNK_BIN = 0x004E4942
 
 fn _gltf_is_json_ws(int c) bool {
-   case c {
+   match c {
       0, 9, 10, 11, 12, 13, 32 -> true
       _ -> false
    }
@@ -298,7 +298,7 @@ fn _gltf_path_dirname(any path) str {
    mut j = end - 1
    while j >= 0 && !_gltf_is_path_sep(load8(path, j)) { j -= 1 }
    if j < 0 { return "." }
-   case j {
+   match j {
       0 -> _gltf_copy_bytes(path, 0, 1)
       2 if path.len >= 3 && load8(path, 1) == 58 -> _gltf_copy_bytes(path, 0, 3)
       _ -> _gltf_copy_bytes(path, 0, j)
@@ -315,7 +315,7 @@ fn _gltf_url_decode(any s) str {
    mut i, o = 0, 0
    while i < n {
       def c = load8(s, i)
-      case c {
+      match c {
          37 if i + 2 < n -> {
             def hi = str.hex_val(load8(s, i + 1))
             def lo = str.hex_val(load8(s, i + 2))
@@ -451,7 +451,7 @@ fn _gltf_elem_size(int comp_size, str type_str) int {
 }
 
 fn _gltf_read_f32_fast(any data, int offset, int comp_type) f64 {
-   case comp_type {
+   match comp_type {
       GLTF_COMP_FLOAT -> float(f32le(data, offset))
       GLTF_COMP_UBYTE -> load8(data, offset) * _GLTF_INV_255
       GLTF_COMP_BYTE -> {
@@ -473,7 +473,7 @@ fn _gltf_read_f32_fast(any data, int offset, int comp_type) f64 {
 }
 
 fn _gltf_read_f32_acc(any data_ptr, int offset, int comp_type, bool normalized=false) f64 {
-   case comp_type {
+   match comp_type {
       GLTF_COMP_FLOAT -> float(f32le(data_ptr, offset))
       GLTF_COMP_UBYTE -> {
          def raw = load8(data_ptr, offset)
@@ -510,7 +510,7 @@ fn _gltf_read_f32_acc(any data_ptr, int offset, int comp_type, bool normalized=f
 }
 
 fn _gltf_read_index_acc(any data_ptr, int offset, int comp_type) int {
-   case comp_type {
+   match comp_type {
       GLTF_COMP_USHORT -> u16le(data_ptr, offset)
       GLTF_COMP_UINT -> u32le(data_ptr, offset)
       GLTF_COMP_UBYTE -> load8(data_ptr, offset)
@@ -552,7 +552,7 @@ fn _gltf_make_material_slot(int tex_id, int uv_set, int xf0, int xf1) dict { ret
 
 fn _gltf_alpha_mode_code(str alpha_mode) int {
    def m = str.upper(str.strip(to_str(alpha_mode)))
-   case m {
+   match m {
       "MASK" -> 1
       "BLEND" -> 2
       _ -> 0
@@ -560,14 +560,14 @@ fn _gltf_alpha_mode_code(str alpha_mode) int {
 }
 
 fn _gltf_prim_mode_expands_to_vertices(int prim_mode) bool {
-   case prim_mode {
+   match prim_mode {
       0, 1, 2, 3 -> true
       _ -> false
    }
 }
 
 fn _gltf_apply_prim_mode_opts(dict mesh_opts, int prim_mode, bool has_normals) dict {
-   case prim_mode {
+   match prim_mode {
       0 -> {
          mesh_opts["is_points"] = true
          if !has_normals { mesh_opts["unlit"] = true }

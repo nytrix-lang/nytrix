@@ -281,14 +281,13 @@ def if_init = parse_ast_snapshot(
 assert(if_init.get("init").get("type") == "var" &&
        if_init.get("test").get("type") == "binary",
        "AST snapshots preserve an if header initializer as syntax")
-def while_init = parse_ast_snapshot(
+def while_condition = parse_ast_snapshot(
    "fn while_probe() int {\n" +
-   "   while (def value = 1 value > 0) { break }\n" +
+   "   while (1 > 0) { break }\n" +
    "   return 0\n" +
    "}").get("nodes").get(0).get("body").get("body").get(0)
-assert(while_init.get("init").get("type") == "var" &&
-       while_init.get("test").get("type") == "binary",
-       "AST snapshots preserve a while header initializer as syntax")
+assert(while_condition.get("test").get("type") == "binary",
+       "AST snapshots preserve a parenthesized while condition as syntax")
 def expression = parse_ast("def value = 1 + 2").get(0).get("exprs").get(0)
 def statement = parse_ast("return 1").get(0)
 

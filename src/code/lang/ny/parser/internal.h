@@ -94,12 +94,9 @@ static inline token_kind parser_assign_op_binary_kind(token_t tok) {
 }
 
 static inline void parser_sync_stmt_boundary(parser_t *p) {
-  while (p->cur.kind != NY_T_EOF && p->cur.kind != NY_T_SEMI &&
-         p->cur.kind != NY_T_RBRACE) {
+  while (p->cur.kind != NY_T_EOF && p->cur.kind != NY_T_RBRACE) {
     parser_advance(p);
   }
-  if (p->cur.kind == NY_T_SEMI)
-    parser_advance(p);
 }
 
 void parser_expect_slow(parser_t *p, token_kind kind, const char *msg,
@@ -205,7 +202,7 @@ static inline bool parser_kind_after_return_type(token_kind kind) {
    * Accept them after a return type just like `{`/`=` so forms such as
    * `fn decode(i32 op) str match op { ... }` do not misparse `str` as the
    * function body and leave `match op` at module scope. */
-  return kind == NY_T_LBRACE || kind == NY_T_ASSIGN || kind == NY_T_SEMI ||
+  return kind == NY_T_LBRACE || kind == NY_T_ASSIGN ||
          kind == NY_T_MATCH || kind == NY_T_IF || kind == NY_T_COMPTIME ||
          kind == NY_T_AS || kind == NY_T_FN || kind == NY_T_RBRACE ||
          kind == NY_T_EOF;

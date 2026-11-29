@@ -151,7 +151,7 @@ fn tokenize(any sql) list {
          continue
       }
       def two = (i + 1 < sql.len) ? slice(sql, i, i + 2) : ""
-      if case two { "<=", ">=", "<>", "!=", "||", "::" -> true _ -> false }{
+      if match two { "<=", ">=", "<>", "!=", "||", "::" -> true _ -> false }{
          out = out.append(_tok("op", two, i))
          i += 2
          continue
@@ -276,7 +276,7 @@ fn _parse_primary(list st) dict {
 
 fn _op_prec(str op) int {
    def u = upper(op)
-   case u {
+   match u {
       "OR" -> 1
       "AND" -> 2
       "=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "IN", "IS" -> 3

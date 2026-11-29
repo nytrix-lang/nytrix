@@ -30,7 +30,7 @@ fn _base_builder_take(ptr b) str {
 
 fn _b64_unmap(int c, bool url=false) int {
    if url {
-      return case c {
+      return match c {
          65..90 -> c - 65
          97..122 -> c - 71
          48..57 -> c + 4
@@ -39,7 +39,7 @@ fn _b64_unmap(int c, bool url=false) int {
          _ -> -1
       }
    }
-   return case c {
+   return match c {
       65..90 -> c - 65
       97..122 -> c - 71
       48..57 -> c + 4
@@ -50,7 +50,7 @@ fn _b64_unmap(int c, bool url=false) int {
 }
 
 fn _base_hex_unmap(int c) int {
-   case c {
+   match c {
       48..57 -> c - 48
       65..70 -> c - 55
       97..102 -> c - 87
@@ -145,14 +145,14 @@ fn decode64_url(str s) str {
 
 fn _b32_unmap(int c, bool hex=false) int {
    if hex {
-      return case c {
+      return match c {
          48..57 -> c - 48
          65..86 -> c - 55
          97..118 -> c - 87
          _ -> -1
       }
    }
-   return case c {
+   return match c {
       65..90 -> c - 65
       97..122 -> c - 97
       50..55 -> c - 24

@@ -461,7 +461,7 @@ fn scene_asset_name_from_gltf_path(str path) str {
    "Returns the sample asset folder name for nested glTF/glTF-Binary paths."
    def dir_path = ospath.dirname(path)
    def dir_base = ospath.basename(dir_path)
-   case dir_base {
+   match dir_base {
       "glTF", "glTF-Binary", "glTF-Embedded", "glTF-Draco", "glTF-KTX-BasisU" -> {
          def parent = ospath.basename(ospath.dirname(dir_path))
          if parent.len > 0 { return parent }
@@ -1580,7 +1580,7 @@ fn _scene_part_opts(dict part, f64 scene_area_like, any opts=0) dict {
    mut out = is_dict(opts) ? opts : part.get("opts", 0)
    if !is_dict(out) { out = dict(4) }
    def prim_mode = int(part.get("primitive_mode", 4))
-   case prim_mode {
+   match prim_mode {
       0 -> {
          out["is_points"] = true
          def has_normals = part.get("has_normals", out.get("has_normals", false)) ? true : false
@@ -2389,7 +2389,7 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
    def dx, dy = (nx - float(st.get("start_x", nx))) * mul, (ny - float(st.get("start_y", ny))) * mul
    def axis = int(st.get("axis", 0))
    def snap = bool(st.get("snap", false))
-   case int(st.get("mode", 0)){
+   match int(st.get("mode", 0)){
       1 -> {
          def rot_step = PI / 12.0
          def amt = _scene_drag_projected_delta_for_axis(dx, dy, st, axis) * 0.005

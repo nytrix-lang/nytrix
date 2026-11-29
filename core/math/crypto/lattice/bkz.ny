@@ -2537,7 +2537,7 @@ fn _svp_small_depth_dfs(int idx, list rows, list coeff_order, list coeffs, list 
 }
 
 fn _svp_small_kernel_name(int n) str {
-   case n {
+   match n {
       1..5 -> "dim" + str(n) + "-loop"
       6, 7 -> "dim" + str(n) + "-depth-loop"
       _ -> "dim8-depth-loop"

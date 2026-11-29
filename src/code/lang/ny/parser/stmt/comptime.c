@@ -95,9 +95,6 @@ static bool parse_unsupported_comptime_stmt_form(parser_t *p) {
       if (brace_depth == 0)
         break;
       continue;
-    } else if (p->cur.kind == NY_T_SEMI && brace_depth == 0) {
-      parser_advance(p);
-      break;
     }
     parser_advance(p);
   }
@@ -108,11 +105,8 @@ static bool tok_is_platform_guard(token_t tok) {
   if (tok.kind != NY_T_IDENT)
     return false;
   static const char *guards[] = {
-      "linux",   "unix",      "posix",      "macos",    "mac",
-      "windows", "x86",       "x86_64",     "x64",      "aarch64",
-      "arm64",   "arm",       "riscv",      "LINUX",    "UNIX",
-      "MACOS",   "IS_LINUX",  "IS_UNIX",    "IS_MACOS", "IS_WINDOWS",
-      "IS_X86",  "IS_X86_64", "IS_AARCH64", "IS_ARM",   "IS_RISCV",
+      "linux", "unix", "macos", "windows", "x86", "x86_64",
+      "aarch64", "arm", "riscv",
   };
   for (size_t i = 0; i < sizeof(guards) / sizeof(guards[0]); i++) {
     size_t len = strlen(guards[i]);
@@ -262,8 +256,8 @@ static stmt_t *parse_hash_platform_guard_stmt(parser_t *p, token_t hash_tok) {
   token_t guard_tok = p->cur;
   if (!tok_is_platform_guard(guard_tok)) {
     parser_error(p, guard_tok, "expected platform guard after '#'",
-                 "supported guards are #linux, #macos, #windows, #wasm, "
-                 "#x86_64, #aarch64");
+                 "use lowercase platform guards: #linux, #unix, #macos, "
+                 "#windows, #x86, #x86_64, #aarch64, #arm, #riscv");
     return NULL;
   }
   parser_advance(p);
@@ -530,7 +524,6 @@ static stmt_t *parse_comptime_table_stmt(parser_t *p) {
       arm.conseq = ret_blk;
       vec_push_arena(p->arena, &match->as.match.arms, arm);
     }
-    parser_match(p, NY_T_SEMI);
     parser_match(p, NY_T_COMMA);
   }
   parser_expect(p, NY_T_RBRACE, "'}' after comptime table", NULL);
@@ -713,12 +706,11 @@ static stmt_t *parse_comptime_diagnostic_rule_stmt(parser_t *p) {
   parser_advance(p);
   parser_expect(p, NY_T_LBRACE, "'{' after diagnostic rule name", NULL);
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
-    if (parser_match(p, NY_T_SEMI) || parser_match(p, NY_T_COMMA))
+    if (parser_match(p, NY_T_COMMA))
       continue;
     if (tok_is_ident_text(p->cur, "when")) {
       parse_diag_rule_when(p, &rule);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     if (tok_is_ident_text(p->cur, "error")) {
       parser_advance(p);
@@ -733,8 +725,7 @@ static stmt_t *parse_comptime_diagnostic_rule_stmt(parser_t *p) {
       const char *msg = parser_decode_string(p, p->cur, &msg_len);
       rule.message = parser_intern(p, msg, msg_len);
       parser_advance(p);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     if (tok_is_ident_text(p->cur, "fix")) {
       parser_advance(p);
@@ -749,8 +740,7 @@ static stmt_t *parse_comptime_diagnostic_rule_stmt(parser_t *p) {
       const char *fix = parser_decode_string(p, p->cur, &fix_len);
       rule.fix = parser_intern(p, fix, fix_len);
       parser_advance(p);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     parser_error(p, p->cur, "unknown diagnostic rule clause",
                  "supported clauses are when, error, and fix");
@@ -4490,7 +4480,6 @@ static void ct_expand_template_call(parser_t *p, stmt_t *block,
 
 static stmt_t *parse_emit_call_body(parser_t *p, token_t tok) {
   expr_t *call = p_parse_expr(p, 0);
-  parser_match(p, NY_T_SEMI);
   stmt_t *block = stmt_new_transparent_block(p, tok);
   if (call && call->kind == NY_E_QUOTE) {
     token_t *origin = arena_alloc(p->arena, sizeof(*origin));
@@ -4601,8 +4590,6 @@ static stmt_t *parse_generated_module(parser_t *p, token_t tok,
   ct_bind_push(p, &binds, "generated_from", spec_value);
 
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
-    if (parser_match(p, NY_T_SEMI))
-      continue;
     if (p->cur.kind == NY_T_IDENT) {
       if (tok_is_ident_text(p->cur, "export")) {
         stmt_t *ex = parse_module_profile_stmt(p, false);
@@ -4620,8 +4607,7 @@ static stmt_t *parse_generated_module(parser_t *p, token_t tok,
         token_t emit_tok = p->cur;
         parser_advance(p);
         expr_t *call = p_parse_expr(p, 0);
-        parser_match(p, NY_T_SEMI);
-        stmt_t *block = stmt_new_transparent_block(p, emit_tok);
+            stmt_t *block = stmt_new_transparent_block(p, emit_tok);
         ct_expand_template_call_ex(p, block, call, NULL, NULL, &binds,
                                    mod_name);
         for (size_t i = 0; i < block->as.block.body.len; i++)
@@ -4644,8 +4630,7 @@ static stmt_t *parse_generated_module(parser_t *p, token_t tok,
                        "literals or symbols",
                        "use strings, ints, bools, or names of tables/specs");
         }
-        parser_match(p, NY_T_SEMI);
-        continue;
+            continue;
       }
     }
     parse_stmt_append_or_sync(p, &mod_stmt->as.module.body);
@@ -4725,7 +4710,6 @@ static stmt_t *parse_comptime_family_for_stmt(parser_t *p, bool *handled) {
     expr_t *call = p_parse_expr(p, 0);
     if (call)
       vec_push_arena(p->arena, &emits, call);
-    parser_match(p, NY_T_SEMI);
   }
   parser_expect(p, NY_T_RBRACE, "'}' after comptime function-family block",
                 NULL);
@@ -4776,7 +4760,6 @@ static stmt_t *parse_hash_stmt(parser_t *p) {
       msg->as.literal.as.s.len = slen;
       parser_advance(p);
     }
-    parser_match(p, NY_T_SEMI);
     expr_t *callee = ct_make_ident_expr(p, tok, "static_assert");
     expr_t *call = expr_new(p->arena, NY_E_CALL, tok);
     call->as.call.callee = callee;
@@ -4872,7 +4855,6 @@ static stmt_t *parse_hash_stmt(parser_t *p) {
         parser_advance(p);
       }
     }
-    parser_match(p, NY_T_SEMI);
     stmt_t *s = stmt_new(p->arena, NY_S_INCLUDE, tok);
     s->as.inc.path = path;
     s->as.inc.prefix = prefix;
@@ -4894,7 +4876,6 @@ static stmt_t *parse_hash_stmt(parser_t *p) {
       value = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
       parser_advance(p);
     }
-    parser_match(p, NY_T_SEMI);
     stmt_t *s = stmt_new(p->arena, NY_S_DEFINE, tok);
     s->as.def.name = name;
     s->as.def.value = value;
@@ -4906,8 +4887,8 @@ static stmt_t *parse_hash_stmt(parser_t *p) {
                  "expected platform guard, 'main', 'link', 'include', "
                  "'define', or 'line' after '#'",
                  "'#' is not a comment in Nytrix (comments start with ';'); "
-                 "valid platform guards include #linux, #unix, #windows, "
-                 "#macos, #x86, #x86_64, #arm, #aarch64");
+                 "use lowercase platform guards: #linux, #unix, #macos, "
+                 "#windows, #x86, #x86_64, #aarch64, #arm, #riscv");
     return NULL;
   }
   parser_advance(p);

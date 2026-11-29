@@ -73,7 +73,7 @@ assert(second_count == first_count,
        "source pathname does not create duplicate standard source entries")
 
 mut separator = -1
-for (mut index = 0 index < ny.len index += 1) {
+for index in range(ny.len) {
    if ny[index] == "/" || ny[index] == "\\" { separator = index }
 }
 def compiler_alias = separator < 0 ? "./" + ny :

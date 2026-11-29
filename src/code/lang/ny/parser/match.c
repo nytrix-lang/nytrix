@@ -76,7 +76,6 @@ stmt_t *p_parse_match(parser_t *p) {
         } else {
           token_t etok = p->cur;
           expr_t *e = p_parse_expr(p, 0);
-          parser_match(p, NY_T_SEMI);
           stmt_t *blk = stmt_new(p->arena, NY_S_BLOCK, etok);
           stmt_t *es = stmt_new(p->arena, NY_S_EXPR, etok);
           es->as.expr.expr = e;
@@ -86,7 +85,7 @@ stmt_t *p_parse_match(parser_t *p) {
       } else if (p->cur.kind == NY_T_LBRACE) {
         arm.conseq = p_parse_block(p);
       } else {
-        parser_error(p, p->cur, "expected '->' or block after case patterns", NULL);
+        parser_error(p, p->cur, "expected '->' or block after match patterns", NULL);
         arm.conseq = stmt_new(p->arena, NY_S_BLOCK, p->cur);
         parser_sync_stmt_boundary(p);
       }

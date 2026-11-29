@@ -48,7 +48,7 @@ fn fib(n) {
 assert(fib(10) == 55, "fib")
 
 fn adder(x) {
-   lambda(y){ x + y }
+   return fn(y){ x + y }
 }
 
 def add5 = adder(5)

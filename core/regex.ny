@@ -19,7 +19,7 @@ def M = MULTILINE
 def S = DOTALL
 
 fn _lower_byte(int c) int {
-   return case c {
+   return match c {
       65..90 -> c + 32
       _ -> c
    }
@@ -140,7 +140,7 @@ fn _escape_node(str pat, int pos) list {
       def r = _parse_number(pat, pos)
       return [_n_backref(r[0]), r[1]]
    }
-   return case c {
+   return match c {
       100 -> [_n_class(false, [["cat", "d"]]), pos + 1]
       68 -> [_n_class(true, [["cat", "d"]]), pos + 1]
       119 -> [_n_class(false, [["cat", "w"]]), pos + 1]
@@ -164,7 +164,7 @@ fn _class_item(str pat, int pos) list {
    if c != 92 { return [["ch", c], pos + 1] }
    if pos + 1 >= pat.len { return [["ch", 92], pos + 1] }
    def e = load8(pat, pos + 1)
-   return case e {
+   return match e {
       100 -> [["cat", "d"], pos + 2]
       68 -> [["ncat", "d"], pos + 2]
       119 -> [["cat", "w"], pos + 2]

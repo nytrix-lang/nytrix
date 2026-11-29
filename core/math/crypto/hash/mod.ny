@@ -974,7 +974,7 @@ fn sha256(any data) list {
    __list_set_len(result, 32)
    mut k = 0
    while k < 8 {
-      def hi = case k {
+      def hi = match k {
          0 -> h0
          1 -> h1
          2 -> h2

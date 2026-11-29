@@ -26,7 +26,7 @@ fn _factor_from_candidate(any n, any c) any {
 fn _default_bit_cap(any n, int mul=8) int { int(bit_length(_z(n)) * mul + 256) }
 
 fn _digit_value(int ch) int {
-   case ch {
+   match ch {
       48..57 -> ch - 48
       97..122 -> ch - 87
       65..90 -> ch - 55
@@ -35,7 +35,7 @@ fn _digit_value(int ch) int {
 }
 
 fn _digit_char(int v) str {
-   case v {
+   match v {
       0..9 -> chr(48 + v)
       _ -> chr(87 + v)
    }

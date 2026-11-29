@@ -83,7 +83,7 @@ fn color_component(any color, int idx, f64 fallback=1.0) f64 {
    if idx < 0 || idx > 3 { return fallback }
    if is_list(color) { return float(color.get(idx, fallback)) }
    if is_dict(color) {
-      def key = case idx { 0 -> "x" 1 -> "y" 2 -> "z" _ -> "w" }
+      def key = match idx { 0 -> "x" 1 -> "y" 2 -> "z" _ -> "w" }
       return float(color.get(key, fallback))
    }
    if is_int(color) {

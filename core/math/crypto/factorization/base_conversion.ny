@@ -11,7 +11,7 @@ use core.math.nt
 fn _absz(any x) any { bigint_lt(x, Z(0)) ? (-x) : x }
 
 fn _digits_poly(any n, any base) list {
-   case Z(n){
+   match Z(n){
       Z(0) -> [Z(0)]
       _ -> {
          mut nn = Z(n)
@@ -67,13 +67,13 @@ fn _poly_div_linear(list p, any root) any {
 
 fn _divisors_z(any n) list {
    def nn = _absz(n)
-   case nn {
+   match nn {
       Z(0) -> [Z(0)]
       _ -> {
          mut ds = []
          mut d = Z(1)
          while d * d <= nn {
-            case nn % d {
+            match nn % d {
                Z(0) -> {
                   ds = ds.append(d)
                   if d * d != nn { ds = ds.append(nn / d) }
@@ -88,10 +88,10 @@ fn _divisors_z(any n) list {
 }
 
 fn _root_candidate(list pp, any d) any {
-   case _poly_eval_int(pp, d){
+   match _poly_eval_int(pp, d){
       Z(0) -> d
       _ -> {
-         case _poly_eval_int(pp, -d){
+         match _poly_eval_int(pp, -d){
             Z(0) -> -d
             _ -> nil
          }
@@ -103,14 +103,14 @@ fn _find_integer_root(list p) any {
    def pp = _poly_trim(p)
    if pp.len <= 1 { return nil }
    def c0 = pp.get(0)
-   case c0 {
+   match c0 {
       Z(0) -> Z(0)
       _ -> {
          def ds = _divisors_z(c0)
          mut i = 0
          while i < ds.len {
             def hit = _root_candidate(pp, ds.get(i))
-            case hit {
+            match hit {
                nil -> {}
                _ -> { return hit }
             }
@@ -128,7 +128,7 @@ fn _factor_integer_poly(list p) any {
    mut facs = []
    while work.len > 1 {
       def root = _find_integer_root(work)
-      case root {
+      match root {
          nil -> {
             facs = facs.append(work)
             work = [Z(1)]
@@ -136,7 +136,7 @@ fn _factor_integer_poly(list p) any {
          _ -> {
             facs = facs.append([(-Z(root)), Z(1)])
             work = _poly_div_linear(work, root)
-            case work {
+            match work {
                nil -> { return nil }
                _ -> {}
             }

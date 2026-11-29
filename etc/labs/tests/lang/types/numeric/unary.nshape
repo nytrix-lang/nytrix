@@ -53,12 +53,13 @@ assert(count == 6, "++pre-increment")
 --count
 assert(count == 5, "--pre-decrement")
 
-;; Increment in while loop header
+;; Increment in a condition-only while loop body.
 mut loop_i = 0
 mut loop_sum = 0
 mut i=0
-while i<10 ++i {
+while i<10 {
    loop_sum = loop_sum + i
+   ++i
 }
 
 assert(loop_sum == 45, "loop sequence failed")

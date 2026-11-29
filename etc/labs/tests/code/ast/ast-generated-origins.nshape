@@ -204,14 +204,14 @@ def generated_control_flow = parse_ast_snapshot(
    "    ++answer\n" +
    "    --answer\n" +
    "    def compile_time_value = #comptime 1 + 2\n" +
-"    for (mut i = 0 i < 4 i += 1) {\n" +
+"    for i in 0..3 {\n" +
    "      if i == 1 { continue }\n" +
    "      if i == 3 { break }\n" +
    "      answer += i\n" +
    "    }\n" +
    "    while answer < 2 { answer += 1 }\n" +
    "    def callback = fn(int value) int { return value + 1 }\n" +
-   "    def lambda_callback = lambda(int value) int { return value + 2 }\n" +
+   "    def lambda_callback = fn(int value) int { return value + 2 }\n" +
    "    def quoted = quote { answer + ${answer} }\n" +
    "    answer += callback(1)\n" +
    "    def rendered = f\"answer={answer}, again={answer + 1}\"\n" +

@@ -12,7 +12,7 @@ fn _is_leap(int y) int {
 }
 
 fn _days_in_month(int y, int m) int {
-   case m {
+   match m {
       1, 3, 5, 7, 8, 10, 12 -> 31
       2 -> 28 + _is_leap(y)
       _ -> 30

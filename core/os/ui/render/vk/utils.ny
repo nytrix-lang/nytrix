@@ -351,7 +351,7 @@ fn __vkr_push_rect_sdf(any p, any x, any y, any w, any h, any c, any nx, any ny,
 
 fn _check_debug_env() any {
    if _cached_ubo_env < 0 {
-      case ui_profile.env_lower_cached("NYTRIX_UBO"){
+      match ui_profile.env_lower_cached("NYTRIX_UBO"){
          "1", "true", "on", "yes" -> { _cached_ubo_env = 1 }
          "0", "false", "off", "no" -> { _cached_ubo_env = 2 }
          _ -> { _cached_ubo_env = 0 }

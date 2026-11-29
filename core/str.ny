@@ -191,7 +191,7 @@ fn atoi(any s) int {
 
 @inline
 fn _ascii_radix_value(int c) int {
-   case c {
+   match c {
       48..57 -> c - 48
       65..90 -> c - 55
       97..122 -> c - 87
@@ -201,7 +201,7 @@ fn _ascii_radix_value(int c) int {
 
 @inline
 fn _ascii_decimal_value(int c) int {
-   case c {
+   match c {
       48..57 -> c - 48
       _ -> -1
    }

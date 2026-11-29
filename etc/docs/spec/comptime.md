@@ -603,7 +603,9 @@ Platform guards select source at compile time:
 ```
 
 Platform guards select supported OS and CPU families without an expression
-query:
+query. The shorthand guards are `#linux`, `#unix`, `#macos`, `#windows`,
+`#x86`, `#x86_64`, `#aarch64`, `#arm`, and `#riscv`. Use these lowercase
+spellings. The `#if` and `#elif` directives continue to accept expressions.
 
 > **Warning:** Compile-time expression queries using `arch()` currently fail
 > effect validation; that query is not yet implemented. Use the platform

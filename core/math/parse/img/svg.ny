@@ -306,7 +306,7 @@ fn _parse_color(any raw, any inherited=0) dict {
       def xs = _number_list(s)
       if xs.len >= 3 { return _rgba(int(xs[0]), int(xs[1]), int(xs[2]), 1.0) }
    }
-   case s {
+   match s {
       "white" -> _rgba(255, 255, 255, 1.0)
       "black" -> _rgba(0, 0, 0, 1.0)
       "red" -> _rgba(255, 0, 0, 1.0)

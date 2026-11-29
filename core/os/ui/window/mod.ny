@@ -71,7 +71,7 @@ def _MOD_MASK = MOD_SHIFT | MOD_CONTROL | MOD_ALT | MOD_SUPER | MOD_META
 def _KEY_POLL_COUNT = 120
 
 fn _key_poll_at(i32 idx) i32 {
-   case idx {
+   match idx {
       0 -> KEY_ESCAPE
       1 -> KEY_ENTER
       2 -> KEY_TAB
@@ -296,7 +296,7 @@ fn _raw_keys_for_query(any key) list {
    def nk = _normalize_key(key)
    def cached = _raw_key_query_cache.get(nk, 0)
    if is_list(cached) { return cached }
-   case nk {
+   match nk {
       KEY_LEFT_SHIFT -> { return _cache_raw_key_pair(nk, KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT) }
       KEY_LEFT_CONTROL -> { return _cache_raw_key_pair(nk, KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL) }
       KEY_LEFT_ALT -> { return _cache_raw_key_pair(nk, KEY_LEFT_ALT, KEY_RIGHT_ALT) }
@@ -406,7 +406,7 @@ fn _apply_key_event_state(any win, int typ, any data) dict {
 }
 
 fn _cocoa_function_scancode(int idx) int {
-   case idx {
+   match idx {
       0 -> 0x7A
       1 -> 0x78
       2 -> 0x63
@@ -426,7 +426,7 @@ fn _cocoa_function_scancode(int idx) int {
 fn _function_scancode_candidate(int idx, int slot) int {
    "Returns the scancode function key `idx` (0 = F1) has in one backend table, or 0."
    ;; Slots: 0 x11, 1 wayland/evdev, 2 win32 set-1, 3 win32 virtual-key, 4 cocoa.
-   case slot {
+   match slot {
       0 -> {
          if idx >= 0 && idx <= 9 { return 67 + idx }
          if idx == 10 { return 95 }
@@ -455,7 +455,7 @@ fn _function_scancode_candidate(int idx, int slot) int {
 
 fn _function_scancode_slot_active(int slot, str b) bool {
    if b == "" || b == "none" { return true }
-   case slot {
+   match slot {
       0 -> b == "x11"
       1 -> b == "wayland"
       2, 3 -> b == "win32"
@@ -497,7 +497,7 @@ fn _function_key_from_scancode(int code) int {
    if fk > 0 { return fk }
    fk = _function_key_range(code, 0x70, 0x87, KEY_F1)
    if fk > 0 { return fk }
-   case code {
+   match code {
       0x7A -> KEY_F1
       0x78 -> KEY_F2
       0x63 -> KEY_F3
@@ -524,7 +524,7 @@ fn _scancodes_for_query(any key) list {
    if is_list(cached) { return cached }
    mut out = []
    mut first, second = nk, KEY_NULL
-   case nk {
+   match nk {
       KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT -> { first, second = KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT }
       KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL -> { first, second = KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL }
       KEY_LEFT_ALT, KEY_RIGHT_ALT -> { first, second = KEY_LEFT_ALT, KEY_RIGHT_ALT }
@@ -2543,7 +2543,7 @@ fn _replay_apply_frame(any win, int frame, bool report_events=true) bool {
          if report_events {
             print("NYTRIX_UI_EVENT frame=" + to_str(frame) + " type=" + kind)
          }
-         case kind {
+         match kind {
             "key_down", "key_press" -> push_event(win, EVENT_KEY_PRESSED, {"key": a, "mod": b})
             "key_up", "key_release" -> push_event(win, EVENT_KEY_RELEASED, {"key": a, "mod": b})
             ;; A typed character (code point), for text fields, pickers and prompts.
@@ -2887,7 +2887,7 @@ fn toggle_window_floating(any win) bool {
 
 fn has_window_flag(any win, int flag) bool {
    "Returns whether a raw or facade-managed window flag is active."
-   case flag {
+   match flag {
       WINDOW_NORMAL -> window_flags(win) == 0
       WINDOW_NO_BORDER -> !is_window_decorated(win)
       WINDOW_NO_RESIZE -> !is_window_resizable(win)
@@ -2912,7 +2912,7 @@ fn has_window_flag(any win, int flag) bool {
 
 fn set_window_flag(any win, int flag, bool enabled) bool {
    "Applies a mutable window flag when supported, otherwise records the requested bit."
-   case flag {
+   match flag {
       WINDOW_NORMAL -> {
          if enabled {
             win = _get_win(win)

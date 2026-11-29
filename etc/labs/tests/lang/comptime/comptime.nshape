@@ -295,7 +295,7 @@ fn static_branch_select() int {
 assert(static_branch_select() == 11, "comptime if prunes dead branch")
 
 fn static_case_select() int {
-   case comptime{ return 2 } {
+   match comptime{ return 2 } {
       1 -> { return missing_static_case_symbol() }
       2 -> { return 22 }
       _ -> { return missing_static_case_default() }
@@ -305,7 +305,7 @@ fn static_case_select() int {
 assert(static_case_select() == 22, "comptime case emits selected arm only")
 
 fn static_case_range_select() int {
-   case comptime{ return 0xffc1 } {
+   match comptime{ return 0xffc1 } {
       0x30..0x39 -> { return missing_static_range_digit() }
       0xffbe..0xffc9 -> { return 33 }
       _ -> { return missing_static_range_default() }

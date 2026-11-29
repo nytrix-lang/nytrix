@@ -56,7 +56,7 @@ fn _affine_map_ascii_upper(str text, number a, number b, number m, bool decrypt)
    mut i = 0
    while i < text.len {
       def c = load8(text, i)
-      case c {
+      match c {
          65..90 -> { result = builder_append(result, chr(_affine_map_value(c - 65, a, b, m, decrypt) + 65)) }
          _ -> { result = builder_append(result, chr(c)) }
       }

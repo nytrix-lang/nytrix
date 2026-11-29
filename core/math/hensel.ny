@@ -10,7 +10,7 @@ use core.math.nt
 
 fn poly_eval_mod(list poly, any x, any modulus) any {
    "Evaluate polynomial at x modulo modulus using Horner's method. Returns the result mod modulus."
-   case poly.len {
+   match poly.len {
       0 -> Z(0)
       _ -> {
          mut result, i = Z(0), poly.len - 1

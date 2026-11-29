@@ -67,7 +67,7 @@ fn _is_async_mode() bool {
       if v.len == 0 {
          if eq(_active_backend_name, "pulse") { _async_mode = 0 } else { _async_mode = 1 }
       } else {
-         case v {
+         match v {
             "0", "false", "off", "no" -> { _async_mode = 0 }
             _ -> { _async_mode = 1 }
          }
@@ -102,7 +102,7 @@ fn _get_output_rate() int {
 
 fn _get_output_format_pref() int {
    def s = _env_lower("NY_AUDIO_FORMAT")
-   case s {
+   match s {
       "", "s16", "s16le", "int16" -> FORMAT_S16LE
       "f32", "float32", "float32le" -> FORMAT_FLOAT32LE
       _ -> FORMAT_S16LE

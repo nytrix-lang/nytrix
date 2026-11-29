@@ -39,7 +39,7 @@ fn xor_with_single_byte(list data, int key_byte) list {
 fn xor_with_repeating_key(list data, list key) list {
    "XOR byte list data with a repeating byte-list key. Returns byte list."
    def key_len = key.len
-   case key_len {
+   match key_len {
       0 -> { return [] }
       _ -> {}
    }
@@ -87,12 +87,12 @@ fn hamming_distance(list a, list b) int {
 
 fn _english_byte_score(int b) int {
    mut score = 0
-   case b {
+   match b {
       32..126 -> { score += 2 }
       9, 10, 13 -> { score += 1 }
       _ -> { score -= 5 }
    }
-   case b {
+   match b {
       32, 69, 101 -> { score += 4 }
       65, 73, 78, 79, 83, 84, 97, 105, 110, 111, 115, 116, 95, 123, 125 -> { score += 3 }
       72, 104 -> { score += 2 }

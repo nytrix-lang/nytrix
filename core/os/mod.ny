@@ -344,7 +344,7 @@ fn _facade_env_str_or(str key, str fallback) str {
 fn _facade_bool_or(any v, bool fallback) bool {
    if !is_str(v) { return fallback }
    def s = lower(strip(v))
-   case s {
+   match s {
       "1", "true", "yes", "on" -> true
       "0", "false", "no", "off" -> false
       _ -> fallback
@@ -353,7 +353,7 @@ fn _facade_bool_or(any v, bool fallback) bool {
 
 fn _facade_gpu_mode(str v) str {
    def s = lower(strip(v))
-   case s {
+   match s {
       "off", "auto", "opencl" -> s
       _ -> "auto"
    }
@@ -362,7 +362,7 @@ fn _facade_gpu_mode(str v) str {
 fn _facade_gpu_backend(str v) str {
    mut s = lower(strip(v))
    if eq(s, "off") { s = "none" }
-   case s {
+   match s {
       "none", "auto", "opencl", "cuda", "hip", "metal" -> s
       _ -> "auto"
    }
@@ -372,7 +372,7 @@ fn _facade_gpu_offload(str v) str {
    mut s = lower(strip(v))
    if eq(s, "true") || eq(s, "yes") { s = "on" }
    if eq(s, "false") || eq(s, "no") { s = "off" }
-   case s {
+   match s {
       "off", "auto", "on", "force" -> s
       _ -> "auto"
    }
@@ -390,7 +390,7 @@ fn _facade_accel_target(str v) str {
    } elif eq(s, "hsa") || eq(s, "hsa_code_object") || eq(s, "hsa-code-object") || eq(s, "rocm_hsa") {
       s = "hsaco"
    }
-   case s {
+   match s {
       "none", "auto", "nvptx", "amdgpu", "spirv", "hsaco" -> s
       _ -> "auto"
    }
@@ -400,7 +400,7 @@ fn _facade_accel_object(str v) str {
    mut s = lower(strip(v))
    if eq(s, "obj") { s = "o" }
    if eq(s, "cubin") { s = "ptx" }
-   case s {
+   match s {
       "none", "auto", "ptx", "o", "spv", "hsaco" -> s
       _ -> "auto"
    }
@@ -408,7 +408,7 @@ fn _facade_accel_object(str v) str {
 
 fn _facade_parallel_mode(str v) str {
    def s = lower(strip(v))
-   case s {
+   match s {
       "off", "auto", "threads" -> s
       _ -> "auto"
    }
