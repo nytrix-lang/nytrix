@@ -1074,7 +1074,8 @@ static bool block_for_label(const nyr_cfg_t *cfg, int64_t label, size_t *out);
 static bool tbuf_affine_memory_safe(const nyr_func_t *f, const int *defs,
                                     const nyr_cfg_t *cfg, const bool *in_loop,
                                     int address, int iv, int64_t init,
-                                    int64_t trip, size_t use_pc, affine_t *out,
+                                    int64_t trip, size_t use_pc,
+                                    int64_t expected_stride, affine_t *out,
                                     bool *dynamic_offset, const char **why) {
   if (!f || !defs || !cfg || !in_loop || !out || !dynamic_offset || trip <= 0 ||
       address < 0 || address >= f->next_value || defs[address] < 0) {
@@ -1111,12 +1112,11 @@ static bool tbuf_affine_memory_safe(const nyr_func_t *f, const int *defs,
     }
     return false;
   }
-  if (access.stride != 8) {
-    if (nyr_vector_trace_enabled())
-      ny_trace_line("VECTORIZE", "DBG stride=%lld off=%lld addr=v%d iv=v%d root=v%d",
-                    (long long)access.stride, (long long)access.offset, address, iv, root);
+  if (access.stride != expected_stride) {
     if (why)
-      *why = "access stride is not 8 bytes per lane";
+      *why = expected_stride == 0
+                 ? "address is not loop-invariant"
+                 : "access stride is not 8 bytes per lane";
     return false;
   }
   /*
@@ -1213,7 +1213,7 @@ static bool vector_memory_affine(const nyr_func_t *f, const int *defs,
   }
   if (!variable_trip)
     return tbuf_affine_memory_safe(f, defs, cfg, in_loop, address, iv, init,
-                                   trip, use_pc, out, dynamic_offset, why);
+                                   trip, use_pc, 8, out, dynamic_offset, why);
   /*
    * Variable-trip loop: every vector lane is a scalar iteration, so bounding
    * the whole iteration window [window_init, window_init + window_trip) with
@@ -1225,8 +1225,34 @@ static bool vector_memory_affine(const nyr_func_t *f, const int *defs,
     return false;
   }
   return tbuf_affine_memory_safe(f, defs, cfg, in_loop, address, iv,
-                                 window_init, window_trip, use_pc, out,
+                                 window_init, window_trip, use_pc, 8, out,
                                  dynamic_offset, why);
+}
+
+/*
+ * Prove that a loop-invariant typed-buffer address stays inside its private
+ * allocation for every iteration of the loop window (stride 0).  The proof is
+ * the same bounds proof that guards widened accesses, so a load of this
+ * address cannot trap even when it is executed in the preheader of a loop
+ * that runs zero times.
+ */
+static bool vector_invariant_memory_in_bounds(
+    const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
+    const bool *in_loop, int address, int iv, int64_t init, bool variable_trip,
+    int64_t trip, int64_t window_init, int64_t window_trip, size_t use_pc,
+    const char **why) {
+  affine_t proof = {0};
+  bool dynamic_offset = false;
+  int64_t proof_init = variable_trip ? window_init : init;
+  int64_t proof_trip = variable_trip ? window_trip : trip;
+  if (proof_trip <= 0) {
+    if (why)
+      *why = "iteration window is unknown or empty";
+    return false;
+  }
+  return tbuf_affine_memory_safe(f, defs, cfg, in_loop, address, iv,
+                                 proof_init, proof_trip, use_pc, 0, &proof,
+                                 &dynamic_offset, why);
 }
 
 /*
@@ -3475,24 +3501,146 @@ static bool vector_slot_entry_const(const nyr_func_t *f, const int *defs,
 }
 
 /*
+ * Longest chain of loop-defined instructions that is cloned into the vector
+ * preheader to materialize one invariant broadcast operand.
+ */
+#define VEC_HOIST_CHAIN_MAX 16
+
+static bool vec_hoist_pure_op(nyr_op_t op) {
+  switch (op) {
+  case NYIR_COPY:
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+  case NYIR_MUL_I64:
+  case NYIR_SHL_I64:
+  case NYIR_AND_I64:
+  case NYIR_OR_I64:
+  case NYIR_XOR_I64:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/*
+ * Collect, in dependency order, the loop-defined instructions whose clones
+ * reproduce value `v` in the preheader. Leaves must be defined outside the
+ * loop (so they dominate the preheader) or be constants. Interior nodes are
+ * wrapping integer arithmetic, which cannot trap and has no operand outside
+ * the chain, or a load the analysis proved invariant, in bounds and
+ * unaliased (`hoist_load`). Anything else fails and the value is not
+ * broadcastable.
+ */
+static bool vec_hoist_chain_collect(const nyr_func_t *f, const int *defs,
+                                    const nyr_cfg_t *cfg, const bool *in_loop,
+                                    const bool *hoist_load, int v,
+                                    size_t *order, size_t *count,
+                                    unsigned depth) {
+  if (v < 0 || v >= f->next_value || depth > VEC_HOIST_CHAIN_MAX)
+    return false;
+  if (!value_defined_in_loop(f, defs, cfg, in_loop, v))
+    return true;
+  if (defs[v] < 0 || (size_t)defs[v] >= f->len)
+    return false;
+  size_t at = (size_t)defs[v];
+  for (size_t k = 0; k < *count; ++k)
+    if (order[k] == at)
+      return true;
+  const nyr_inst_t *in = &f->data[at];
+  if (in->op == NYIR_CONST_I64 || in->op == NYIR_CONST_F64) {
+    /* a literal has no operands */
+  } else if (in->op == NYIR_LOAD_I64) {
+    if (!hoist_load || !hoist_load[v] || in->c >= 0 ||
+        !vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, in->a,
+                                 order, count, depth + 1))
+      return false;
+  } else if (vec_hoist_pure_op(in->op)) {
+    /*
+     * Speculating the clone is only sound for an instruction the IR itself
+     * summarizes as having no trap, memory, call or other side effect.
+     */
+    if (nyr_inst_effects(in) != 0 || in->c >= 0 || in->d >= 0 || in->e >= 0 ||
+        in->f >= 0 ||
+        !vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, in->a,
+                                 order, count, depth + 1) ||
+        (in->b >= 0 && !vec_hoist_chain_collect(f, defs, cfg, in_loop,
+                                                hoist_load, in->b, order,
+                                                count, depth + 1)))
+      return false;
+  } else {
+    return false;
+  }
+  if (*count >= VEC_HOIST_CHAIN_MAX)
+    return false;
+  order[(*count)++] = at;
+  return true;
+}
+
+/*
  * Check whether an invariant scalar operand can be materialized in the vector
  * preheader for splatting. External SSA values are already defined before the
  * preheader; in-loop literals (introduced by late passes like strength_reduce)
- * are cloned right before SET1. Other in-loop definitions are rejected so SET1
- * never uses an out-of-dominance operand.
+ * and invariant pure expressions or proven-safe invariant loads built only
+ * from such values are cloned right before SET1. Other in-loop definitions are
+ * rejected so SET1 never uses an out-of-dominance operand.
  */
 static bool broadcast_operand_hoistable(const nyr_func_t *f, const int *defs,
                                         const nyr_cfg_t *cfg,
                                         const bool *in_loop,
-                                        size_t scalar_value_count, int v) {
+                                        size_t scalar_value_count,
+                                        const bool *hoist_load, int v) {
   if (v < 0 || (size_t)v >= scalar_value_count)
     return false;
   if (!value_defined_in_loop(f, defs, cfg, in_loop, v))
     return true;
   if (defs[v] < 0 || (size_t)defs[v] >= f->len)
     return false;
-  nyr_op_t op = f->data[(size_t)defs[v]].op;
-  return op == NYIR_CONST_I64 || op == NYIR_CONST_F64;
+  size_t order[VEC_HOIST_CHAIN_MAX];
+  size_t count = 0;
+  return vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, v, order,
+                                 &count, 0);
+}
+
+/*
+ * Decide whether the scalar load at `load_pc` returns the same value in every
+ * iteration and may be read once in the vector preheader.  All of these hold:
+ *   - the loop has no store, call, volatile or allocation effect (the caller
+ *     passes `read_only_loop`), so no write inside the loop can reach it;
+ *   - its address is an invariant expression whose loop-defined parts can be
+ *     cloned into the preheader (`vec_hoist_chain_collect`);
+ *   - the load executes on every iteration, i.e. its block dominates the
+ *     latch, so any guard the bounds proof relies on is not loop-conditional;
+ *   - the address is inside a known private allocation for the whole iteration
+ *     window, so reading it before the loop (which may run zero times) cannot
+ *     trap.
+ * A loop with stores is left scalar rather than guessed at.
+ */
+static bool vec_invariant_load_hoistable(
+    const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
+    const bool *in_loop, const bool *hoist_load, size_t load_pc, int iv,
+    int64_t init, bool variable_trip, int64_t fixed_trip, int64_t window_init,
+    int64_t window_trip, int64_t latch_label, const char **why) {
+  const nyr_inst_t *in = &f->data[load_pc];
+  size_t latch_block = 0;
+  if (in->op != NYIR_LOAD_I64 || in->dst < 0 || in->a < 0 ||
+      !block_for_label(cfg, latch_label, &latch_block) ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[load_pc], latch_block)) {
+    if (why)
+      *why = "invariant load is not executed on every iteration";
+    return false;
+  }
+  size_t order[VEC_HOIST_CHAIN_MAX];
+  size_t count = 0;
+  if (!vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, in->a, order,
+                               &count, 0)) {
+    if (why)
+      *why = "invariant load address cannot be rebuilt in the preheader";
+    return false;
+  }
+  return vector_invariant_memory_in_bounds(f, defs, cfg, in_loop, in->a, iv,
+                                           init, variable_trip, fixed_trip,
+                                           window_init, window_trip, load_pc,
+                                           why);
 }
 
 static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
@@ -4011,12 +4159,15 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
 
     size_t scalar_value_count = (size_t)f->next_value;
     /*
-     * One allocation holds two maps: vec[v] (value is widened) and, right
-     * after it, vmask[v] (the widened value is a -1/0 lane mask produced by a
-     * vector compare rather than the scalar 0/1 boolean).
+     * One allocation holds three maps: vec[v] (value is widened), right
+     * after it vmask[v] (the widened value is a -1/0 lane mask produced by a
+     * vector compare rather than the scalar 0/1 boolean), and hoist_load[v]
+     * (the scalar load is loop-invariant and may be hoisted to the preheader).
      */
-    bool *vec = calloc(scalar_value_count * 2 + 1, sizeof(*vec));
+    bool *vec = calloc(scalar_value_count * 3 + 1, sizeof(*vec));
     bool *vmask = vec ? vec + scalar_value_count : NULL;
+    /* hoist_load[v]: v is a load proven invariant, in bounds and unaliased. */
+    bool *hoist_load = vec ? vec + scalar_value_count * 2 : NULL;
     bool *rewrite = calloc(f->len, sizeof(*rewrite));
     bool *use_iv_vec = calloc(f->len, sizeof(*use_iv_vec));
     bool *broadcast_value =
@@ -4058,7 +4209,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
         if (back_private && step_ok && initv >= 0 &&
             broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                        scalar_value_count, initv) &&
+                                        scalar_value_count,
+                                            hoist_load, initv) &&
             value_uses_pure_i64_arith(
                 f, &cfg, in_loop, &uses, scalar_value_count,
                 extra_phis[e].phi_dst, extra_phis[e].phi_idx,
@@ -4179,6 +4331,23 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         if (!access_ok && read_only_loop)
           access_ok =
               vector_checked_read_affine(f, defs, &cfg, in_loop, in->a, iv, &a);
+        if (!access_ok && !mem_f64 && read_only_loop &&
+            vec_invariant_load_hoistable(f, defs, &cfg, in_loop, hoist_load,
+                                         i, iv, init, is_var_trip, fixed_trip,
+                                         window_init, window_trip, latch_label,
+                                         &mem_why)) {
+          /*
+           * The address does not change across iterations, nothing in the
+           * loop writes memory, and the address is proven inside its private
+           * allocation, so the value is the same in every iteration and
+           * reading it once in the preheader cannot trap. The scalar load
+           * stays in the loop; widened users take a splat of the hoisted copy.
+           */
+          hoist_load[in->dst] = true;
+          nyr_vector_trace(f, i, "note", "invariant load hoisted to preheader",
+                           vf);
+          continue;
+        }
         if (access_ok && !read_only_loop &&
             !track_root_access(f, defs, seen_roots, &seen_count, 64, a,
                                dynamic_offset, false)) {
@@ -4289,7 +4458,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             if (v < 0 || arm_vec[k2])
               continue;
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                             scalar_value_count, v))
+                                             scalar_value_count,
+                                            hoist_load, v))
               why = vector_mixed_operand_reason(f, defs, v, "i64");
           }
           if (why) {
@@ -4375,7 +4545,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           }
           if (!va) {
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                             scalar_value_count, in->a)) {
+                                             scalar_value_count,
+                                            hoist_load, in->a)) {
               bad = true;
               reject_reason =
                   vector_mixed_operand_reason(f, defs, in->a, "i64");
@@ -4386,7 +4557,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           }
           if (!vb) {
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                             scalar_value_count, in->b)) {
+                                             scalar_value_count,
+                                            hoist_load, in->b)) {
               bad = true;
               reject_reason =
                   vector_mixed_operand_reason(f, defs, in->b, "i64");
@@ -4436,7 +4608,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         if (va || vb) {
           if (!va) {
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                             scalar_value_count, in->a)) {
+                                             scalar_value_count,
+                                            hoist_load, in->a)) {
               bad = true;
               reject_reason = "mixed f64 operand is not loop-invariant";
               reject_pc = i;
@@ -4446,7 +4619,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           }
           if (!vb) {
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
-                                             scalar_value_count, in->b)) {
+                                             scalar_value_count,
+                                            hoist_load, in->b)) {
               bad = true;
               reject_reason = "mixed f64 operand is not loop-invariant";
               reject_pc = i;
@@ -5464,6 +5638,65 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     if (broadcast_count > 0) {
       size_t emit_count = 0;
       size_t extra_consts = 0;
+      /*
+       * Dependency chains of loop-defined broadcast values are collected once,
+       * before the preheader grows: instruction indices stay valid only until
+       * the block below is shifted, and the count here must equal what the
+       * emission loop writes.
+       */
+      size_t hoist_slots = 0;
+      for (size_t v = 0; v < scalar_value_count; ++v)
+        if (broadcast_map[v] >= 0 &&
+            value_defined_in_loop(f, defs, &cfg, in_loop, (int)v))
+          ++hoist_slots;
+      size_t(*hoist_chain)[VEC_HOIST_CHAIN_MAX] =
+          hoist_slots ? malloc(hoist_slots * sizeof(*hoist_chain)) : NULL;
+      size_t *hoist_len = hoist_slots ? calloc(hoist_slots, sizeof(*hoist_len))
+                                      : NULL;
+      int *hoist_of = hoist_slots
+                          ? malloc(scalar_value_count * sizeof(*hoist_of))
+                          : NULL;
+      if (hoist_slots && (!hoist_chain || !hoist_len || !hoist_of)) {
+        free(hoist_chain);
+        free(hoist_len);
+        free(hoist_of);
+        free(saved_body);
+        free(vec);
+        free(rewrite);
+        free(use_iv_vec);
+        free(broadcast_value);
+        free(broadcast_map);
+        free(in_loop);
+        free(defs);
+        nyr_cfg_free(&cfg);
+        return -1;
+      }
+      size_t next_slot = 0;
+      for (size_t v = 0; v < scalar_value_count; ++v) {
+        if (hoist_of)
+          hoist_of[v] = -1;
+        if (broadcast_map[v] < 0 ||
+            !value_defined_in_loop(f, defs, &cfg, in_loop, (int)v))
+          continue;
+        if (!vec_hoist_chain_collect(f, defs, &cfg, in_loop, hoist_load,
+                                     (int)v, hoist_chain[next_slot],
+                                     &hoist_len[next_slot], 0)) {
+          free(hoist_chain);
+          free(hoist_len);
+          free(hoist_of);
+          free(saved_body);
+          free(vec);
+          free(rewrite);
+          free(use_iv_vec);
+          free(broadcast_value);
+          free(broadcast_map);
+          free(in_loop);
+          free(defs);
+          nyr_cfg_free(&cfg);
+          return -1;
+        }
+        hoist_of[v] = (int)next_slot++;
+      }
       for (size_t v = 0; v < scalar_value_count; ++v) {
         if (broadcast_map[v] < 0)
           continue;
@@ -5478,12 +5711,15 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             continue;
         }
         ++emit_count;
-        if (value_defined_in_loop(f, defs, &cfg, in_loop, (int)v))
-          ++extra_consts;
+        if (hoist_of && hoist_of[v] >= 0)
+          extra_consts += hoist_len[hoist_of[v]];
       }
       size_t inserted = emit_count + extra_consts;
       size_t at = ph_insert_at;
       if (!nir_ensure_inst_space(f, inserted)) {
+        free(hoist_chain);
+        free(hoist_len);
+        free(hoist_of);
         free(saved_body);
         free(vec);
         free(rewrite);
@@ -5513,14 +5749,36 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         }
         int splat_src = (int)v;
         if (value_defined_in_loop(f, defs, &cfg, in_loop, (int)v)) {
-          size_t def_idx = (size_t)defs[v];
-          if (def_idx >= at)
-            def_idx += inserted;
-          nyr_inst_t c = f->data[def_idx];
-          splat_src = f->next_value++;
-          c.dst = splat_src;
-          c.effects = nyr_inst_effects(&c);
-          f->data[at + w++] = c;
+          /*
+           * Rebuild the invariant value in the preheader: clone its defining
+           * chain in dependency order, renaming each clone's operands to the
+           * clones of loop-defined inputs. Chain indices were taken before the
+           * block was shifted by the insertion.
+           */
+          const size_t *chain = hoist_chain[hoist_of[v]];
+          size_t chain_len = hoist_len[hoist_of[v]];
+          int old_dst[VEC_HOIST_CHAIN_MAX];
+          int new_dst[VEC_HOIST_CHAIN_MAX];
+          for (size_t k = 0; k < chain_len; ++k) {
+            size_t def_idx = chain[k];
+            if (def_idx >= at)
+              def_idx += inserted;
+            nyr_inst_t c = f->data[def_idx];
+            old_dst[k] = c.dst;
+            for (size_t m = 0; m < k; ++m) {
+              if (c.a == old_dst[m])
+                c.a = new_dst[m];
+              if (c.b == old_dst[m])
+                c.b = new_dst[m];
+            }
+            new_dst[k] = f->next_value++;
+            c.dst = new_dst[k];
+            c.effects = nyr_inst_effects(&c);
+            nyr_clear_derived_facts(&c);
+            f->data[at + w++] = c;
+          }
+          if (chain_len > 0)
+            splat_src = new_dst[chain_len - 1];
         }
         f->data[at + w] = (nyr_inst_t){
             .op = is_f64 ? NYIR_VEC4_SET1_F64
@@ -5541,6 +5799,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                                needs_scalar_tail ? &preheader_insert_at : NULL,
                                extra_phis, extra_phi_count);
       ph_insert_at += inserted;
+      free(hoist_chain);
+      free(hoist_len);
+      free(hoist_of);
     }
 
     for (size_t e = 0; e < extra_phi_count; ++e) {
