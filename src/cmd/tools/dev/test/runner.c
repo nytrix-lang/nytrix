@@ -14550,6 +14550,15 @@ static int bench_print_geomean(const BenchTable *t, bool enforce_budgets) {
       double ratio_limit = r->native_llvm_budget > 0.0
                                ? r->native_llvm_budget
                                : BENCH_MAX_NATIVE_LLVM_RATIO;
+      /*
+       * An isolated re-run that came back within budget adjudicates the
+       * initial ratio as timing noise; gate (and report) the confirmed ratio,
+       * matching the per-row budget check in bench_record_result.
+       */
+      if (r->native_llvm_confirmation_seen &&
+          r->native_llvm_confirmation_passed &&
+          r->native_llvm_confirmation_ratio > 0.0)
+        ratio = r->native_llvm_confirmation_ratio;
       if (ratio > ratio_limit)
         max_nl_failed = true;
       /*

@@ -6220,7 +6220,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         log(
             "TEST",
             f"no benchmark results from this run ({bench_stale_note}); "
-            "etc/docs/spec/stats.md still shows the previous full run",
+            "build/bench-reports still holds the previous full run",
         )
     try:
         suite_full_bin.unlink()
@@ -6844,9 +6844,9 @@ def _chart_bands(series: list[tuple[str, str, list[float]]]) -> str:
 
 
 def render_measurement_charts(build_root: Path, quiet: bool = False) -> bool:
-    """Regenerate the chart overview in etc/docs/spec/stats.md from every
-    saved bench report (build/bench-reports/bench-*.json)."""
-    doc = ROOT / "etc" / "docs" / "spec" / "stats.md"
+    """Write the chart overview for etc/docs/spec/stats.md to the untracked
+    build/bench-reports/dashboard.md from every saved bench report
+    (build/bench-reports/bench-*.json); ny-doc splices it in at render time."""
     reports = sorted((build_root / "bench-reports").glob("bench-*.json"))
     runs = []
     for path in reports:
@@ -6915,22 +6915,18 @@ def render_measurement_charts(build_root: Path, quiet: bool = False) -> bool:
                   f"### Largest gaps above {BENCH_RUNTIME_CEILING:g}× (C reference ≥ 1 ms)", "",
                   "| Benchmark | Backend | Runtime / C | C time |", "|---|---|---|---|"]
         lines += [f"| {n} | {backend} | {r:.2f}× | {c:.1f} ms |" for n, backend, r, c in gaps[:15]]
-    lines += ["", MEASUREMENT_CHARTS_END]
-    block = "\n".join(lines)
+    # The dashboard is generated output: it goes to an untracked file that
+    # ny-doc splices between the AUTO_MEASUREMENT_CHARTS markers of
+    # etc/docs/spec/stats.md when it renders the site. The committed doc keeps
+    # only the markers and a placeholder.
+    block = "\n".join(lines[1:])
     try:
-        text = doc.read_text(encoding="utf-8")
+        out = build_root / "bench-reports" / "dashboard.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(block.strip() + "\n", encoding="utf-8")
     except OSError as exc:
-        err(f"measurements: cannot read {doc}: {exc}")
+        err(f"measurements: cannot write dashboard: {exc}")
         return False
-    if MEASUREMENT_CHARTS_BEGIN in text and MEASUREMENT_CHARTS_END in text:
-        a = text.index(MEASUREMENT_CHARTS_BEGIN)
-        b = text.index(MEASUREMENT_CHARTS_END) + len(MEASUREMENT_CHARTS_END)
-        text = text[:a] + block + text[b:]
-    else:
-        marker = "<!-- AUTO_BENCHMARK_RESULTS_BEGIN -->"
-        at = text.find(marker)
-        text = (text[:at] + block + "\n\n" + text[at:]) if at >= 0 else (text + "\n" + block + "\n")
-    doc.write_text(text, encoding="utf-8")
     if not quiet:
         ok(f"measurements: dashboard regenerated from {len(runs)} reports")
     return True

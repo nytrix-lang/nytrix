@@ -245,3 +245,293 @@ bool nyr_addr_base_reassoc(nyr_func_t *f) {
   free(defs);
   return ok;
 }
+
+/*
+ * Constant sinking through an existing sum. An unrolled body addresses its
+ * second chunk as ((B + C) + k) + c while the first chunk already computes
+ * E = (B + k) + c; each chunk then holds its own base register (matmult-int
+ * spilled one per chunk). For t = P + x with P = Q + C, when E = Q + x is
+ * already computed in t's block, rewrite t = E + C: no instruction is added,
+ * P may die, and a memory access through t takes C as a displacement.
+ * Repeating the rule walks the constant out of nested sums. Wrapping i64
+ * arithmetic makes it exact. NYTRIX_NO_ADDR_CONST_SINK=1 disables it.
+ */
+static bool acs_add_of(const nyr_inst_t *in, int p, int q) {
+  return in->op == NYIR_ADD_I64 && in->dst >= 0 &&
+         ((in->a == p && in->b == q) || (in->a == q && in->b == p));
+}
+
+static bool acs_frame(const nyr_func_t *f, const int *defs, int v) {
+  return v >= 0 && v < f->next_value && defs[v] >= 0 &&
+         (f->data[defs[v]].op == NYIR_ALLOCA ||
+          f->data[defs[v]].op == NYIR_ADDR_LOCAL);
+}
+
+static bool acs_mem_addr_user(const nyr_inst_t *in, int v) {
+  switch (in->op) {
+  case NYIR_LOAD_I64:
+  case NYIR_STORE_I64:
+  case NYIR_VEC4_LOAD_F64:
+  case NYIR_VEC4_STORE_F64:
+  case NYIR_VEC8_LOAD_F32:
+  case NYIR_VEC8_STORE_F32:
+  case NYIR_VEC4_LOAD_I64:
+  case NYIR_VEC4_STORE_I64:
+  case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_STORE_I64:
+    return in->a == v;
+  default:
+    return false;
+  }
+}
+
+/*
+ * Late displacement split. The encoder folds `t = B + C` into [B + C] only
+ * for the single access right after it. When t feeds several accesses (a
+ * read-modify-write of one vector, say), each one gets its own `C; B + C`
+ * pair right before it; the original add dies. Runs after every CSE so the
+ * copies are not merged back. NYTRIX_NO_ADDR_DISP_SPLIT=1 disables it.
+ */
+bool nyr_addr_disp_split(nyr_func_t *f) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_ADDR_DISP_SPLIT");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || !f || f->next_value <= 0 || f->len < 4)
+    return true;
+  int *defs = nyr_build_defs(f);
+  if (!defs)
+    return false;
+  size_t nv = (size_t)f->next_value;
+  /* uses[v]: total references; addr_uses[v]: references as an access address. */
+  uint32_t *uses = calloc(nv, sizeof(*uses));
+  uint32_t *addr_uses = calloc(nv, sizeof(*addr_uses));
+  ab_insert_t *ins = NULL;
+  size_t ins_n = 0, ins_cap = 0;
+  nyr_cfg_t cfg = {0};
+  bool ok = uses && addr_uses;
+  bool cfg_ok = ok && nyr_cfg_build(f, &cfg);
+  for (size_t i = 0; cfg_ok && i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    const int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int s = 0; s < 6; ++s)
+      if (ops[s] >= 0 && (size_t)ops[s] < nv)
+        uses[ops[s]]++;
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      if (in->extra_args[k] >= 0 && (size_t)in->extra_args[k] < nv)
+        uses[in->extra_args[k]] += 2;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+      int v = in->phi_incoming[k].value;
+      if (v >= 0 && (size_t)v < nv)
+        uses[v] += 2;
+    }
+    if (acs_mem_addr_user(in, in->a) && in->a >= 0 && (size_t)in->a < nv &&
+        in->b != in->a && in->c != in->a)
+      addr_uses[in->a]++;
+  }
+  for (size_t i = 0; cfg_ok && ok && i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (!acs_mem_addr_user(in, in->a) || in->a < 0 || (size_t)in->a >= nv ||
+        defs[in->a] < 0)
+      continue;
+    int t = in->a;
+    if (uses[t] < 2 || uses[t] != addr_uses[t])
+      continue;
+    const nyr_inst_t *td = &f->data[defs[t]];
+    if (td->op != NYIR_ADD_I64 || td->a < 0 || td->b < 0 ||
+        cfg.inst_block[defs[t]] != cfg.inst_block[i])
+      continue;
+    int64_t c = 0, tmp = 0;
+    int base = -1;
+    if (ab_const(f, defs, td->b, &c) && !ab_const(f, defs, td->a, &tmp))
+      base = td->a;
+    else if (ab_const(f, defs, td->a, &c) && !ab_const(f, defs, td->b, &tmp))
+      base = td->b;
+    if (base < 0 || c > INT32_MAX || c < INT32_MIN ||
+        acs_frame(f, defs, base))
+      continue;
+    /*
+     * The first access right after the add already folds; split the rest.
+     */
+    if ((size_t)defs[t] + 1 == i)
+      continue;
+    if (ins_n + 2 > ins_cap) {
+      size_t nc = ins_cap ? ins_cap * 2 : 16;
+      ab_insert_t *nd = realloc(ins, nc * sizeof(*nd));
+      if (!nd) {
+        ok = false;
+        break;
+      }
+      ins = nd, ins_cap = nc;
+    }
+    nyr_inst_t k = {.op = NYIR_CONST_I64,
+                    .dst = f->next_value++,
+                    .a = -1, .b = -1, .c = -1, .d = -1, .e = -1, .f = -1,
+                    .imm = c,
+                    .debug = in->debug};
+    k.effects = nyr_inst_effects(&k);
+    nyr_inst_t s = *td;
+    s.dst = f->next_value++;
+    s.a = base;
+    s.b = k.dst;
+    s.c = s.d = s.e = s.f = -1;
+    s.extra_args = NULL;
+    s.extra_args_len = 0;
+    s.arg_sizes = NULL;
+    s.phi_incoming = NULL;
+    s.phi_incoming_len = 0;
+    nyr_clear_derived_facts(&s);
+    ins[ins_n++] = (ab_insert_t){i, k};
+    ins[ins_n++] = (ab_insert_t){i, s};
+    f->data[i].a = s.dst;
+  }
+  if (ok && ins_n) {
+    /*
+     * Stable sort by position, descending; pairs for one position keep
+     * their order (const, add).
+     */
+    for (size_t i = 1; i < ins_n; ++i) {
+      ab_insert_t t = ins[i];
+      size_t j = i;
+      while (j > 0 && ins[j - 1].at < t.at) {
+        ins[j] = ins[j - 1];
+        --j;
+      }
+      ins[j] = t;
+    }
+    if (!nir_ensure_inst_space(f, ins_n)) {
+      ok = false;
+    } else {
+      /*
+       * Walk groups from the highest position; within a group insert the
+       * last entry first so the final order is const, add, access.
+       */
+      for (size_t g = 0; g < ins_n;) {
+        size_t e = g;
+        while (e < ins_n && ins[e].at == ins[g].at)
+          ++e;
+        size_t at = ins[g].at, cnt = e - g;
+        memmove(&f->data[at + cnt], &f->data[at],
+                (f->len - at) * sizeof(*f->data));
+        for (size_t q = 0; q < cnt; ++q)
+          f->data[at + q] = ins[g + q].inst;
+        f->len += cnt;
+        g = e;
+      }
+    }
+  }
+  if (cfg_ok)
+    nyr_cfg_free(&cfg);
+  free(ins);
+  free(uses);
+  free(addr_uses);
+  free(defs);
+  return ok;
+}
+
+bool nyr_addr_const_sink(nyr_func_t *f) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_ADDR_CONST_SINK");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || !f || f->next_value <= 0 || f->len < 4)
+    return true;
+  bool ok = true;
+  /*
+   * Each rewrite may hoist one instruction, so rebuild the maps after it.
+   * Bound the work: real bodies need a handful of rewrites.
+   */
+  for (int round = 0; ok && round < 256; ++round) {
+    int *defs = nyr_build_defs(f);
+    if (!defs)
+      return false;
+    nyr_cfg_t cfg = {0};
+    if (!nyr_cfg_build(f, &cfg)) {
+      free(defs);
+      return ok;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < f->len && !changed; ++i) {
+      nyr_inst_t *t = &f->data[i];
+      if (t->op != NYIR_ADD_I64 || t->dst < 0 || t->a < 0 || t->b < 0 ||
+          t->a >= f->next_value || t->b >= f->next_value)
+        continue;
+      for (int side = 0; side < 2 && !changed; ++side) {
+        int p = side ? t->b : t->a;
+        int x = side ? t->a : t->b;
+        int64_t tmp = 0;
+        if (defs[p] < 0 || ab_const(f, defs, x, &tmp))
+          continue;
+        const nyr_inst_t *pd = &f->data[defs[p]];
+        if (pd->op != NYIR_ADD_I64 || pd->a < 0 || pd->b < 0)
+          continue;
+        int q = -1, cv = -1;
+        int64_t c = 0;
+        if (ab_const(f, defs, pd->b, &c) && !ab_const(f, defs, pd->a, &tmp))
+          q = pd->a, cv = pd->b;
+        else if (ab_const(f, defs, pd->a, &c) &&
+                 !ab_const(f, defs, pd->b, &tmp))
+          q = pd->b, cv = pd->a;
+        if (q < 0 || q == x || c == 0 || c > INT32_MAX || c < INT32_MIN)
+          continue;
+        /*
+         * Only a hoisted `Q + C` (a per-chunk base computed outside t's
+         * block) costs a register. An in-block `i + 1` already folds into a
+         * [base + index] access; splitting it off forced the shared sum
+         * into a register (string/knucleotide +25% time).
+         */
+        if (cfg.inst_block[defs[p]] == cfg.inst_block[i])
+          continue;
+        /*
+         * A frame base already addresses as [rbp + x + slot + C]; splitting
+         * the constant off would only force the frame address into a
+         * register.
+         */
+        if (acs_frame(f, defs, q) && i + 1 < f->len &&
+            acs_mem_addr_user(&f->data[i + 1], t->dst))
+          continue;
+        /*
+         * E may sit before t where its block dominates t, or after t where
+         * t's block dominates it. In the second case it moves up to sit
+         * right before t: its operands Q and x both reach t (x is t's
+         * operand; Q is P's, and P reaches t), and every use of E is
+         * dominated by E's old block, hence by t.
+         */
+        size_t blk = cfg.inst_block[i];
+        size_t e_at = SIZE_MAX;
+        for (size_t j = 0; j < f->len; ++j) {
+          if (j == i || !acs_add_of(&f->data[j], q, x))
+            continue;
+          size_t eb = cfg.inst_block[j];
+          bool usable = eb == blk ||
+                        (j < i ? nyr_cfg_dominates(&cfg, eb, blk)
+                               : nyr_cfg_dominates(&cfg, blk, eb));
+          if (usable) {
+            e_at = j;
+            break;
+          }
+        }
+        if (e_at == SIZE_MAX)
+          continue;
+        if (e_at > i) {
+          nyr_inst_t moved = f->data[e_at];
+          memmove(&f->data[i + 1], &f->data[i], (e_at - i) * sizeof(*f->data));
+          f->data[i] = moved;
+          t = &f->data[i + 1];
+        }
+        int e_dst = f->data[e_at > i ? i : e_at].dst;
+        t->a = e_dst;
+        t->b = cv;
+        nyr_clear_derived_facts(t);
+        changed = true;
+      }
+    }
+    nyr_cfg_free(&cfg);
+    free(defs);
+    if (!changed)
+      break;
+  }
+  return ok;
+}

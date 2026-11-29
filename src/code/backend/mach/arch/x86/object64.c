@@ -1417,10 +1417,13 @@ static bool mach_spill_homes_are_private(const nyr_mach_func_t *mach) {
    * operand denotes the slot's value for every opcode (arithmetic sources,
    * call arguments, load/store addressing are all direct [rbp-off] accesses)
    * except LEA, which materializes the slot's address. Fixed-register
-   * operands and stack-passed or aggregate parameters keep the conservative
-   * answer.
+   * operands and aggregate parameters keep the conservative answer. Scalar
+   * stack-passed parameters do not: the prologue copies each from the
+   * caller's [rbp + 16 + 8k] into the callee's own home and no address of
+   * either is formed (pbkdf2's 10-parameter hmac_sha256 had every loop
+   * counter demoted to its home by the conservative answer).
    */
-  if (!mach || mach->param_count > 6)
+  if (!mach)
     return false;
   for (size_t p = 0; mach->param_types && p < mach->param_count; ++p)
     if (mach->param_types[p] == NYIR_PARAM_AGGREGATE)
@@ -6599,6 +6602,17 @@ static bool mach_sib_lea_has_float_memory_use(const nyr_x64_mach_enc_t *e,
   return false;
 }
 
+static nyr_mach_type_t mach_v128_type(const nyr_mach_func_t *m,
+                                      const nyr_mach_operand_t *op);
+
+static bool mach_is_v256_type(const nyr_mach_func_t *mach,
+                              const nyr_mach_operand_t *op) {
+  if (!mach_is_v128(mach, op))
+    return false;
+  nyr_mach_type_t vt = mach_v128_type(mach, op);
+  return vt == NYR_MACH_TYPE_V256_I64 || vt == NYR_MACH_TYPE_V256_F64;
+}
+
 /*
  * `addr = base + C` read only by the adjacent scalar LOAD/STORE: the access
  * can use [base + C] and the ADD need not be emitted. NYTRIX_NO_DISP_FOLD=1
@@ -6643,16 +6657,22 @@ static bool mach_disp_add_mem(const nyr_x64_mach_enc_t *e, uint32_t vreg,
       e->mach->vreg_classes[base] != NYR_MACH_REGCLASS_GPR ||
       e->mach->vreg_types[base] != NYR_MACH_TYPE_I64)
     return false;
+  /*
+   * YMM loads and stores consume the displacement themselves
+   * (mach_vector_ymm_load/store); other vector and float accesses do not.
+   */
+  bool load_v256 = mach_is_v256_type(e->mach, &use->dst);
+  bool store_v256 = mach_is_v256_type(e->mach, &use->src0);
   bool is_load = use->opcode == NYR_MACH_LOAD &&
                  mach_op_is_vreg(&use->src0, vreg) &&
-                 !mach_is_float(e->mach, &use->dst) &&
-                 !mach_is_v128(e->mach, &use->dst) &&
+                 (load_v256 || (!mach_is_float(e->mach, &use->dst) &&
+                                !mach_is_v128(e->mach, &use->dst))) &&
                  !mach_op_is_vreg(&use->src1, vreg) &&
                  !mach_op_is_vreg(&use->src2, vreg);
   bool is_store = use->opcode == NYR_MACH_STORE &&
                   mach_op_is_vreg(&use->dst, vreg) &&
-                  !mach_is_float(e->mach, &use->src0) &&
-                  !mach_is_v128(e->mach, &use->src0) &&
+                  (store_v256 || (!mach_is_float(e->mach, &use->src0) &&
+                                  !mach_is_v128(e->mach, &use->src0))) &&
                   !mach_op_is_vreg(&use->src0, vreg) &&
                   !mach_op_is_vreg(&use->src1, vreg) &&
                   !mach_op_is_vreg(&use->src2, vreg);
@@ -7140,17 +7160,6 @@ static bool mach_v256_frame_rhs_fold_disabled(void) {
     disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
   }
   return disabled != 0;
-}
-
-static nyr_mach_type_t mach_v128_type(const nyr_mach_func_t *m,
-                                      const nyr_mach_operand_t *op);
-
-static bool mach_is_v256_type(const nyr_mach_func_t *mach,
-                              const nyr_mach_operand_t *op) {
-  if (!mach_is_v128(mach, op))
-    return false;
-  nyr_mach_type_t vt = mach_v128_type(mach, op);
-  return vt == NYR_MACH_TYPE_V256_I64 || vt == NYR_MACH_TYPE_V256_F64;
 }
 
 static bool mach_frame_sib_pending(nyr_x64_mach_enc_t *e, uint32_t addr,
@@ -10690,6 +10699,55 @@ static bool mach_v256_sib_or_frame_addr(nyr_x64_mach_enc_t *e, size_t load_index
   return result;
 }
 
+/*
+ * A YMM access whose address needs no SIB composition: either the adjacent
+ * `base + C` ADD left a pending displacement, or the address vreg is
+ * resident in a GPR and can be the base directly instead of being copied
+ * into RAX first. A pending SIB/frame fold for this vreg takes precedence.
+ */
+static bool mach_ymm_direct_addr(nyr_x64_mach_enc_t *e,
+                                 const nyr_mach_operand_t *op,
+                                 ny_x64_mem_addr_t *out) {
+  if (!e || !op || op->kind != NYR_MACH_OPERAND_VREG || !out)
+    return false;
+  if (e->pending_disp_valid && mach_op_is_vreg(op, e->pending_disp_vreg)) {
+    out->base = e->pending_disp_base;
+    out->index = -1;
+    out->scale = 1;
+    out->disp = e->pending_disp;
+    e->pending_disp_valid = false;
+    return true;
+  }
+  if ((e->pending_sib_valid && mach_op_is_vreg(op, e->pending_sib_vreg)) ||
+      (e->pending_frame_valid && mach_op_is_vreg(op, e->pending_frame_vreg)))
+    return false;
+  uint32_t vreg = op->as.reg;
+  if (vreg >= e->mach->vreg_len ||
+      (e->addr_fold && e->addr_fold_known && e->addr_fold_known[vreg]) ||
+      (e->imm_fold && e->imm_fold_known && e->imm_fold_known[vreg]))
+    return false;
+  /*
+   * An adjacent single-use LEA may have been left unemitted for
+   * mach_sib_query to rematerialize; its register holds nothing yet.
+   */
+  {
+    const nyr_mach_operand_t *lb = NULL, *li = NULL;
+    unsigned ls = 0;
+    if (mach_sib_lea_mem(e, vreg, e->cur_inst, &lb, &li, &ls, NULL) ||
+        mach_sib_lea_mem_use(e, vreg, e->cur_inst, &lb, &li, &ls))
+      return false;
+  }
+  int preg = mach_vreg_preg(e, vreg);
+  if (preg < 0 || preg == 4 || preg == 5 || preg == 0 || preg == 10 ||
+      !mach_seed_colored_preg(e, vreg))
+    return false;
+  out->base = (unsigned)preg;
+  out->index = -1;
+  out->scale = 1;
+  out->disp = 0;
+  return true;
+}
+
 static bool mach_vector_ymm_load(nyr_x64_mach_enc_t *e,
                                  const nyr_mach_inst_t *in, int dst_off) {
   int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
@@ -10701,12 +10759,16 @@ static bool mach_vector_ymm_load(nyr_x64_mach_enc_t *e,
       return false;
   } else if (in->src0.kind == NYR_MACH_OPERAND_VREG) {
     unsigned b = 0, i = 0, s = 0;
+    ny_x64_mem_addr_t direct = {0, -1, 1, 0};
     if (e->pending_frame_valid &&
         mach_op_is_vreg(&in->src0, e->pending_frame_vreg)) {
       ny_x64_mem_addr_t mem = {5, (int)e->pending_frame_index,
                                e->pending_frame_scale, e->pending_frame_disp};
       e->pending_frame_valid = false;
       if (!mach_ymm_v256_mem_op(e, d, &mem, 0x6f))
+        return false;
+    } else if (mach_ymm_direct_addr(e, &in->src0, &direct)) {
+      if (!mach_ymm_v256_mem_op(e, d, &direct, 0x6f))
         return false;
     } else if (mach_sib_query(e, &in->src0, &b, &i, &s)) {
       if (!mach_ymm_load_v256_sib(e, d, b, i, s))
@@ -10750,6 +10812,7 @@ static bool mach_vector_ymm_store(nyr_x64_mach_enc_t *e,
     return mach_ymm_store_v256(e, dst_off, s);
   if (in->dst.kind == NYR_MACH_OPERAND_VREG) {
     unsigned b = 0, i = 0, sc = 0;
+    ny_x64_mem_addr_t direct = {0, -1, 1, 0};
     if (e->pending_frame_valid &&
         mach_op_is_vreg(&in->dst, e->pending_frame_vreg)) {
       ny_x64_mem_addr_t mem = {5, (int)e->pending_frame_index,
@@ -10759,6 +10822,8 @@ static bool mach_vector_ymm_store(nyr_x64_mach_enc_t *e,
         return false;
       return true;
     }
+    if (mach_ymm_direct_addr(e, &in->dst, &direct))
+      return mach_ymm_v256_mem_op(e, s, &direct, 0x7f);
     if (mach_sib_query(e, &in->dst, &b, &i, &sc)) {
       if (!mach_ymm_store_v256_sib(e, s, b, i, sc))
         return false;
@@ -18334,11 +18399,24 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                  * value (the load forwarding proof suppressed the home write),
                  * so fold it in as a register operand instead of reloading.
                  */
-                if (!mach_mov_preg_preg(e, dp, ap))
-                  return false;
                 int rhs_home = mach_slot_off(e, &in->src1);
-                if (dp != 0 && mach_rax_tag_hit(e, rhs_home,
-                                               (int)in->src1.as.reg)) {
+                bool rhs_in_rax = dp != 0 && mach_rax_tag_hit(
+                                                 e, rhs_home,
+                                                 (int)in->src1.as.reg);
+                if (rhs_in_rax && in->opcode == NYR_MACH_ADD && dp != ap) {
+                  /*
+                   * Three-operand sum with the RHS still in RAX: one LEA
+                   * instead of mov+add, off the critical path's extra cycle
+                   * (mcf's relax loop is load -> add -> cmp -> store bound).
+                   */
+                  ny_x64_mem_addr_t sum = {(unsigned)ap, 0, 1, 0};
+                  if (!mach_rex_for_addr(e, &sum, true, dp >= 8) ||
+                      !mach_u8(e, 0x8d) ||
+                      !mach_emit_mem(e, &sum, (unsigned)dp))
+                    return false;
+                } else if (!mach_mov_preg_preg(e, dp, ap)) {
+                  return false;
+                } else if (rhs_in_rax) {
                   if (!mach_alu_preg_preg(e, in->opcode, dp, 0))
                     return false;
                 } else if (!mach_alu_preg_home(e, in->opcode, dp, rhs_home)) {

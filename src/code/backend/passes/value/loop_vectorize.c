@@ -5223,6 +5223,23 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
          * remain a power of two.
          */
         uint64_t factor = 2;
+        /*
+         * A short fixed-trip body (one 32-lane matrix row, say) unrolls
+         * completely, as LLVM does: with displacement-folded addresses
+         * (addr_const_sink / addr_disp_split) every chunk shares one base,
+         * so no loop overhead is left per row. Power-of-two chunk counts
+         * keep vector_step a power of two for the tail mask.
+         * NYTRIX_NO_FULL_VECTOR_UNROLL=1 restores the 2x factor.
+         */
+        static int no_full_unroll = -1;
+        if (no_full_unroll < 0) {
+          const char *env = getenv("NYTRIX_NO_FULL_VECTOR_UNROLL");
+          no_full_unroll = env && *env && strcmp(env, "0") != 0;
+        }
+        if (!no_full_unroll && unroll_fixed_body && !unroll_reduction &&
+            !unroll_accumulator && vec_ops <= 4 && chunks <= 8 &&
+            (chunks & (chunks - 1)) == 0 && body_inst_count * chunks <= 256)
+          factor = chunks;
         if (unroll_accumulator) {
           /*
            * Keep the vector PHI live only in loops with no scalar tail.

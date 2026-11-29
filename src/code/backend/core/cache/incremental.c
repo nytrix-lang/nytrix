@@ -562,8 +562,8 @@ bool ny_incremental_save_graph(const ny_dep_graph_t *graph,
   ny_dir_name(dir, sizeof(dir), cache_path);
   ny_ensure_dir_recursive(dir);
   char tmp[1024];
-  int n = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", cache_path);
-  if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
+  int tmp_len = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", cache_path);
+  if (tmp_len <= 0 || (size_t)tmp_len >= sizeof(tmp)) return false;
 #ifdef _WIN32
   if (_mktemp_s(tmp, sizeof(tmp)) != 0) return false;
   int fd = _open(tmp, _O_CREAT | _O_EXCL | _O_BINARY | _O_WRONLY, _S_IREAD | _S_IWRITE);
