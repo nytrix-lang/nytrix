@@ -1036,15 +1036,21 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
       for (int i = 0; i < g.n; ++i) {
         if (fuel_exhausted)
           break;
-        const ny_eg_node_t *n = &g.nodes[i];
-        if (!eg_is_i64_scalar(n->op) || n->nchild != 2)
+        int op = g.nodes[i].op;
+        int nchild = g.nodes[i].nchild;
+        int child0 = g.nodes[i].child0;
+        int child1 = g.nodes[i].child1;
+        if (!eg_is_i64_scalar(op) || nchild != 2)
           continue;
         int ci = eg_find(&g, i);
-        int c0 = eg_find(&g, n->child0);
-        int c1 = eg_find(&g, n->child1);
+        int c0 = eg_find(&g, child0);
+        int c1 = eg_find(&g, child1);
         for (size_t r = 0; r < ny_eg_rule_count(); ++r) {
           const ny_eg_rule_t *rule = &ny_eg_rules[r];
-          if ((int)rule->lhs != n->op)
+          /* eg_class_for_const/eg_intern can grow g.nodes and invalidate any
+           * pointer into the node array. Keep the current node fields by
+           * value across those allocations. */
+          if ((int)rule->lhs != op)
             continue;
           if (rule->same && c0 != c1)
             continue;

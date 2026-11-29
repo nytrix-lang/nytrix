@@ -820,10 +820,6 @@ static int64_t bf_alloc_zero_dst(uint32_t precision, int64_t dst,
   return p;
 }
 
-static int64_t bf_alloc_zero(uint32_t precision) {
-  return bf_alloc_zero_dst(precision, 0, 0);
-}
-
 static bool bf_mag_round_norm(bf_mag_t *m, int64_t *exp2, uint32_t precision) {
   mag_trim(m);
   if (!m->n)

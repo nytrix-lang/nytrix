@@ -31,6 +31,67 @@ static bool mach_grow(void **data, size_t *cap, size_t elem_size) {
   return true;
 }
 
+/* The original carried-vector check searched the whole function for every
+ * vector destination in a candidate latch. Summarize definition multiplicity
+ * and the extent of explicit uses instead. Rebuild after a rotation (the
+ * caller invokes this per candidate) rather than retaining stale positions.
+ * OOM conservatively prevents rotation, never changes program semantics. */
+static bool mach_loop_has_carried_vector(const nyr_mach_func_t *m,
+                                         size_t first, size_t latch) {
+  typedef struct { size_t first_use, last_use; unsigned defs; } extent_t;
+  size_t vector_defs = 0;
+  for (size_t pc = first; pc <= latch; ++pc) {
+    const nyr_mach_operand_t *dst = &m->insts[pc].dst;
+    if (dst->kind == NYR_MACH_OPERAND_VREG && dst->as.reg < m->vreg_len) {
+      nyr_mach_type_t t = m->vreg_types[dst->as.reg];
+      vector_defs += t == NYR_MACH_TYPE_V256_I64 || t == NYR_MACH_TYPE_V128_I64 ||
+                     t == NYR_MACH_TYPE_V256_F64 || t == NYR_MACH_TYPE_V128_F64 ||
+                     t == NYR_MACH_TYPE_V128_F32;
+    }
+  }
+  if (!vector_defs)
+    return false;
+  size_t bytes;
+  if (!nyr_size_mul_ok(m->vreg_len, sizeof(extent_t), &bytes))
+    return true;
+  extent_t *extent = calloc(1, bytes);
+  if (!extent)
+    return true;
+  for (size_t i = 0; i < m->vreg_len; ++i)
+    extent[i].first_use = SIZE_MAX;
+  for (size_t pc = 0; pc < m->inst_len; ++pc) {
+    const nyr_mach_inst_t *in = &m->insts[pc];
+    if (in->dst.kind == NYR_MACH_OPERAND_VREG && in->dst.as.reg < m->vreg_len &&
+        extent[in->dst.as.reg].defs < 2)
+      ++extent[in->dst.as.reg].defs;
+    const nyr_mach_operand_t *uses[] = {&in->src0, &in->src1, &in->src2};
+    for (size_t k = 0; k < 3; ++k) {
+      const nyr_mach_operand_t *op = uses[k];
+      if (op->kind != NYR_MACH_OPERAND_VREG || op->as.reg >= m->vreg_len)
+        continue;
+      extent_t *x = &extent[op->as.reg];
+      if (x->first_use == SIZE_MAX)
+        x->first_use = pc;
+      x->last_use = pc;
+    }
+  }
+  bool carried = false;
+  for (size_t pc = first; pc <= latch && !carried; ++pc) {
+    const nyr_mach_operand_t *dst = &m->insts[pc].dst;
+    if (dst->kind != NYR_MACH_OPERAND_VREG || dst->as.reg >= m->vreg_len)
+      continue;
+    nyr_mach_type_t t = m->vreg_types[dst->as.reg];
+    if (t != NYR_MACH_TYPE_V256_I64 && t != NYR_MACH_TYPE_V128_I64 &&
+        t != NYR_MACH_TYPE_V256_F64 && t != NYR_MACH_TYPE_V128_F64 &&
+        t != NYR_MACH_TYPE_V128_F32)
+      continue;
+    const extent_t *x = &extent[dst->as.reg];
+    carried = x->defs > 1 || x->first_use < pc || x->last_use > latch;
+  }
+  free(extent);
+  return carried;
+}
+
 /*
  * Duplicate a tiny, pure loop guard at a single-block latch. The initial
  * guard remains in place (including for zero trips); subsequent iterations
@@ -63,35 +124,7 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
      * backedge. Invariant vectors (`carry_invariant_vectors` handles `>= h`)
      * and loop-local vector temporaries rotate safely into single-branch loops.
      */
-    bool has_carried_vector = false;
-    for (size_t pc = body->first_inst; pc <= latch && !has_carried_vector; ++pc) {
-      const nyr_mach_inst_t *in = &m->insts[pc];
-      if (in->dst.kind != NYR_MACH_OPERAND_VREG ||
-          in->dst.as.reg >= m->vreg_len)
-        continue;
-      nyr_mach_type_t dt = m->vreg_types[in->dst.as.reg];
-      bool is_vec = dt == NYR_MACH_TYPE_V256_I64 ||
-                    dt == NYR_MACH_TYPE_V128_I64 ||
-                    dt == NYR_MACH_TYPE_V256_F64 ||
-                    dt == NYR_MACH_TYPE_V128_F64 ||
-                    dt == NYR_MACH_TYPE_V128_F32;
-      if (!is_vec)
-        continue;
-      uint32_t v = in->dst.as.reg;
-      for (size_t k = 0; k < m->inst_len && !has_carried_vector; ++k) {
-        if (k == pc)
-          continue;
-        const nyr_mach_inst_t *o = &m->insts[k];
-        if (o->dst.kind == NYR_MACH_OPERAND_VREG && o->dst.as.reg == v)
-          has_carried_vector = true;
-        else if (k < pc || k > latch) {
-          if ((o->src0.kind == NYR_MACH_OPERAND_VREG && o->src0.as.reg == v) ||
-              (o->src1.kind == NYR_MACH_OPERAND_VREG && o->src1.as.reg == v) ||
-              (o->src2.kind == NYR_MACH_OPERAND_VREG && o->src2.as.reg == v))
-            has_carried_vector = true;
-        }
-      }
-    }
+    bool has_carried_vector = mach_loop_has_carried_vector(m, body->first_inst, latch);
     if (has_carried_vector)
       continue;
     const nyr_mach_inst_t *guard = &m->insts[head->first_inst];
@@ -129,7 +162,7 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
      * also hold the address and store of a promoted global's write-back
      * (NYTRIX_NO_ROTATE_STORE_EXIT=1 keeps exits copy-only).
      */
-    static int copy_only_exit = -1;
+    static _Atomic int copy_only_exit = -1;
     if (copy_only_exit < 0) {
       const char *env = getenv("NYTRIX_NO_ROTATE_STORE_EXIT");
       copy_only_exit = env && *env && strcmp(env, "0") != 0;
@@ -769,15 +802,16 @@ static bool ucmp_unchanged_between(const nyr_mach_func_t *m, uint32_t v,
   return false;
 }
 
-static void mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
-  static int disabled = -1;
+static bool mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
+  bool changed = false;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_UNSIGNED_CMP");
     disabled = env && *env && strcmp(env, "0") != 0;
   }
   size_t nv = m->vreg_len;
   if (disabled || !nv)
-    return;
+    return false;
   uint32_t *uses = calloc(nv, sizeof(*uses));
   uint8_t *defs = calloc(nv, 1);
   size_t *def_at = malloc(nv * sizeof(*def_at));
@@ -808,7 +842,6 @@ static void mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
           m->insts[def_at[(op).as.reg]].src0.kind == NYR_MACH_OPERAND_IMM &&   \
           !m->insts[def_at[(op).as.reg]].narrow32 &&                           \
           ((out) = m->insts[def_at[(op).as.reg]].src0.as.imm, true)))
-  bool changed = false;
   for (size_t i = 0; i < m->inst_len; ++i) {
     nyr_mach_inst_t *cmp = &m->insts[i];
     if (cmp->opcode != NYR_MACH_CMP || cmp->narrow32 ||
@@ -846,7 +879,8 @@ static void mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
         }
       }
       if (k == 1 && UCMP_CONST(*op, c) &&
-          (op->kind == NYR_MACH_OPERAND_IMM || uses[op->as.reg] == 1)) {
+          (op->kind == NYR_MACH_OPERAND_IMM || uses[op->as.reg] == 1 ||
+           (int64_t)(int32_t)(c ^ INT64_MIN) == (c ^ INT64_MIN))) {
         is_const[k] = true;
         konst[k] = c;
         continue;
@@ -872,8 +906,15 @@ static void mach_fuse_unsigned_cmp(nyr_mach_func_t *m) {
     cmp->src0.as.reg = (uint32_t)flip_src[0];
     if (flip_src[1] >= 0) {
       cmp->src1.as.reg = (uint32_t)flip_src[1];
-    } else if (cmp->src1.kind == NYR_MACH_OPERAND_IMM) {
-      cmp->src1.as.imm = konst[1] ^ INT64_MIN;
+    } else if (cmp->src1.kind == NYR_MACH_OPERAND_IMM ||
+               (int64_t)(int32_t)(konst[1] ^ INT64_MIN) ==
+                   (konst[1] ^ INT64_MIN)) {
+      if (cmp->src1.kind == NYR_MACH_OPERAND_VREG &&
+          uses[cmp->src1.as.reg] > 0)
+        --uses[cmp->src1.as.reg];
+      cmp->src1 = (nyr_mach_operand_t){
+          .kind = NYR_MACH_OPERAND_IMM,
+          .as.imm = konst[1] ^ INT64_MIN};
     } else {
       m->insts[def_at[cmp->src1.as.reg]].src0.as.imm = konst[1] ^ INT64_MIN;
     }
@@ -904,6 +945,7 @@ done:
   free(uses);
   free(defs);
   free(def_at);
+  return changed;
 }
 
 /*
@@ -1057,7 +1099,7 @@ static void mach_fuse_int_widening(nyr_mach_func_t *m) {
    * has one definition, so it is unchanged at the SAR. NYTRIX_NO_SEXT_FAR=1
    * disables it.
    */
-  static int sext_far_disabled = -1;
+  static _Atomic int sext_far_disabled = -1;
   if (sext_far_disabled < 0) {
     const char *env = getenv("NYTRIX_NO_SEXT_FAR");
     sext_far_disabled = env && *env && strcmp(env, "0") != 0;
@@ -1752,7 +1794,9 @@ static void mach_color_local_homes(nyr_mach_func_t *mach) {
      */
     size_t compact_count = 0;
     for (size_t v = 0; v < nv; ++v) {
-      if (local[v] || def_block[v] == no_block || def_inst[v] == SIZE_MAX)
+      /* Include no-definition vregs: local[] starts true for them, but the
+       * no-def case is classified as nonlocal above and still needs remapping. */
+      if (local[v] && def_block[v] != no_block && def_inst[v] != SIZE_MAX)
         continue;
       uint32_t old = homes[v];
       if (old >= nv)
@@ -1764,7 +1808,7 @@ static void mach_color_local_homes(nyr_mach_func_t *mach) {
       }
     }
     for (size_t v = 0; v < nv; ++v) {
-      if (local[v] || def_block[v] == no_block || def_inst[v] == SIZE_MAX)
+      if (local[v] && def_block[v] != no_block && def_inst[v] != SIZE_MAX)
         continue;
       uint32_t old = homes[v];
       if (old < nv && dense_homes[old] != 0)
@@ -2768,6 +2812,12 @@ static bool mach_verify_opcode_shape(const nyr_mach_func_t *func,
            mach_is_scalar_value_or_frame(func, &inst->dst) &&
            mach_is_scalar_value_or_frame(func, &inst->src0) &&
            mach_is_none(&inst->src1) && mach_is_none(&inst->src2);
+  case NYR_MACH_VBYTE_SUM:
+  case NYR_MACH_VPOPCOUNT32:
+    return inst->effects == NYR_MACH_EFFECT_NONE &&
+           mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V256_I64 &&
+           mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V256_I64 &&
+           mach_is_none(&inst->src1) && mach_is_none(&inst->src2);
   case NYR_MACH_BSWAP64:
   case NYR_MACH_BSWAP32:
   case NYR_MACH_POPCOUNT64:
@@ -2930,7 +2980,12 @@ static bool mach_verify_opcode_shape(const nyr_mach_func_t *func,
              mach_is_scalar_value(func, &inst->src0) &&
              (mach_same_value_type(func, &inst->src0, &inst->src1) ||
               (mach_is_integer_value(func, &inst->src0) &&
-               mach_is_integer_value(func, &inst->src1)))) ||
+               mach_is_integer_value(func, &inst->src1)) ||
+              (mach_is_integer_value(func, &inst->src0) &&
+               inst->src1.kind == NYR_MACH_OPERAND_IMM &&
+               !inst->narrow32 && inst->condition >= NYR_MACH_COND_B &&
+               inst->condition <= NYR_MACH_COND_A &&
+               (int64_t)(int32_t)inst->src1.as.imm == inst->src1.as.imm))) ||
             (mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V256_I64 &&
              mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V256_I64 &&
              mach_value_type(func, &inst->src1) == NYR_MACH_TYPE_V256_I64)) &&
@@ -2963,6 +3018,14 @@ static bool mach_verify_opcode_shape(const nyr_mach_func_t *func,
            mach_is_none(&inst->dst) && mach_is_none(&inst->src0) &&
            mach_is_none(&inst->src1) && mach_is_none(&inst->src2);
   case NYR_MACH_INLINE_ASM:
+    if (inst->immediate == -184 || inst->immediate == -185)
+      return inst->effects == (NYR_MACH_EFFECT_CALL | NYR_MACH_EFFECT_READ_MEMORY) &&
+             mach_is_integer_value(func, &inst->dst) &&
+             ((inst->src0.kind == NYR_MACH_OPERAND_SYMBOL &&
+               mach_is_none(&inst->src1)) ||
+              (mach_is_none(&inst->src0) &&
+               mach_is_integer_value(func, &inst->src1))) &&
+             mach_is_none(&inst->src2);
     return (inst->effects & NYR_MACH_EFFECT_CALL) != 0 &&
            inst->src0.kind == NYR_MACH_OPERAND_SYMBOL &&
            (mach_is_none(&inst->dst) || mach_is_value(&inst->dst)) &&
@@ -3074,6 +3137,10 @@ const char *nyr_mach_opcode_name(nyr_mach_opcode_t op) {
     return "bswap32";
   case NYR_MACH_POPCOUNT64:
     return "popcount64";
+  case NYR_MACH_VBYTE_SUM:
+    return "vbyte_sum";
+  case NYR_MACH_VPOPCOUNT32:
+    return "vpopcount32";
   case NYR_MACH_FMA:
     return "fma";
   case NYR_MACH_SQRT:
@@ -4051,6 +4118,141 @@ void nyr_mach_dump_mixed(const nyr_func_t *nyir, const nyr_mach_func_t *mach,
   free(rows);
 }
 
+/* Validate the canonical spill-home map after lowering has assigned it.
+ * Local homes are reusable across distinct blocks (their live ranges are
+ * block-confined) and for disjoint same-block intervals; nonlocal homes may
+ * be shared only by the explicit cross-block COPY aliases constructed by
+ * mach_color_local_homes. */
+static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
+                                   size_t err_len) {
+  if (!func->home_slots && !func->home_slot_count)
+    return true;
+  if (!func->home_slots || !func->home_slot_count ||
+      func->vreg_len > SIZE_MAX / sizeof(size_t))
+    return nyr_err(err, err_len,
+                   "machine IR verify: incomplete vreg home-slot map");
+  size_t nv = func->vreg_len;
+  size_t *def_pc = malloc((nv ? nv : 1) * sizeof(*def_pc));
+  size_t *last_use = calloc(nv ? nv : 1, sizeof(*last_use));
+  size_t *def_count = calloc(nv ? nv : 1, sizeof(*def_count));
+  uint32_t *def_block = malloc((nv ? nv : 1) * sizeof(*def_block));
+  uint8_t *local = calloc(nv ? nv : 1, 1);
+  if (!def_pc || !last_use || !def_count || !def_block || !local) {
+    free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+    return nyr_err(err, err_len,
+                   "machine IR verify: out of memory checking vreg homes");
+  }
+  for (size_t v = 0; v < nv; ++v) {
+    def_pc[v] = SIZE_MAX;
+    def_block[v] = UINT32_MAX;
+    local[v] = 1;
+    if (func->home_slots[v] >= func->home_slot_count) {
+      free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+      return nyr_err(err, err_len,
+                     "machine IR verify: vreg %zu home slot %u is out of range (count %zu)",
+                     v, func->home_slots[v], func->home_slot_count);
+    }
+  }
+  for (size_t bi = 0; bi < func->block_len; ++bi) {
+    const nyr_mach_block_t *b = &func->blocks[bi];
+    for (size_t n = 0; n < b->inst_count; ++n) {
+      size_t pc = (size_t)b->first_inst + n;
+      const nyr_mach_inst_t *in = &func->insts[pc];
+      const nyr_mach_operand_t *uses[] = {&in->src0, &in->src1, &in->src2};
+      for (size_t k = 0; k < 3 + in->args_len; ++k) {
+        const nyr_mach_operand_t *op = k < 3 ? uses[k] : &in->args[k - 3];
+        if (op->kind != NYR_MACH_OPERAND_VREG || op->as.reg >= nv)
+          continue;
+        size_t v = op->as.reg;
+        if (def_block[v] != bi)
+          local[v] = 0;
+        if (last_use[v] < pc)
+          last_use[v] = pc;
+      }
+      if (in->dst.kind == NYR_MACH_OPERAND_VREG && in->dst.as.reg < nv) {
+        size_t v = in->dst.as.reg;
+        ++def_count[v];
+        if (def_pc[v] != SIZE_MAX)
+          local[v] = 0;
+        else {
+          def_pc[v] = pc;
+          def_block[v] = (uint32_t)bi;
+          last_use[v] = pc;
+        }
+      }
+    }
+  }
+  for (size_t a = 0; a < nv; ++a) {
+    for (size_t b = a + 1; b < nv; ++b) {
+      if (func->home_slots[a] != func->home_slots[b])
+        continue;
+      if (def_pc[a] == SIZE_MAX || def_pc[b] == SIZE_MAX ||
+          local[a] != local[b]) {
+        free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+        return nyr_err(err, err_len,
+                       "machine IR verify: incompatible vregs %zu and %zu share home slot %u",
+                       a, b, func->home_slots[a]);
+      }
+      if (!local[a]) {
+        /* Cross-block alias homes are reserved for same-type single-def COPY
+         * chains. Resolve each chain to its root before accepting sharing. */
+        size_t roots[2] = {a, b};
+        for (size_t r = 0; r < 2; ++r)
+          for (size_t depth = 0; depth < nv; ++depth) {
+            size_t v = roots[r];
+            if (def_count[v] != 1 || def_pc[v] == SIZE_MAX)
+              break;
+            const nyr_mach_inst_t *copy = &func->insts[def_pc[v]];
+            if (copy->opcode != NYR_MACH_COPY || copy->narrow32 ||
+                copy->src0.kind != NYR_MACH_OPERAND_VREG ||
+                copy->src0.as.reg >= nv)
+              break;
+            size_t src = copy->src0.as.reg;
+            if (func->home_slots[src] != func->home_slots[v] ||
+                func->vreg_types[src] != func->vreg_types[v])
+              break;
+            roots[r] = src;
+          }
+        if (roots[0] != roots[1]) {
+          free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+          return nyr_err(err, err_len,
+                         "machine IR verify: nonlocal vregs %zu and %zu share a non-alias home slot %u",
+                         a, b, func->home_slots[a]);
+        }
+        continue;
+      }
+      if (def_block[a] != def_block[b]) {
+        /* Local values are defined and consumed entirely in their own block.
+         * The home colorer intentionally reuses the same local slot numbers
+         * in separate blocks, whose live intervals cannot overlap. */
+        continue;
+      }
+      bool overlap = def_pc[a] <= last_use[b] && def_pc[b] <= last_use[a];
+      if (overlap) {
+        /* A same-block COPY can transfer the canonical home at the exact
+         * source-last-use/destination-definition instruction. */
+        size_t dst = def_pc[a] > def_pc[b] ? a : b;
+        size_t src = dst == a ? b : a;
+        size_t pc = def_pc[dst];
+        const nyr_mach_inst_t *copy = &func->insts[pc];
+        bool handoff = last_use[src] == pc && copy->opcode == NYR_MACH_COPY &&
+                       !copy->narrow32 &&
+                       copy->src0.kind == NYR_MACH_OPERAND_VREG &&
+                       copy->src0.as.reg == src &&
+                       func->vreg_types[src] == func->vreg_types[dst];
+        if (!handoff) {
+          free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+          return nyr_err(err, err_len,
+                         "machine IR verify: live vregs %zu and %zu share home slot %u",
+                         a, b, func->home_slots[a]);
+        }
+      }
+    }
+  }
+  free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+  return true;
+}
+
 bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
                      size_t err_len) {
   (void)caps;
@@ -4061,6 +4263,29 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
     return nyr_err(
         err, err_len,
         "machine IR verify: instruction, block, or frame storage is missing");
+  /* The first param_count frame slots are incoming argument homes. A
+   * prologue that receives more parameters than homes would access beyond
+   * the frame allocation, regardless of whether their uses were optimized
+   * away later in the function. */
+  if (func->param_count > func->frame_slot_len)
+    return nyr_err(err, err_len,
+                   "machine IR verify: parameter homes exceed frame slots");
+  /* Check the return convention before the physical encoder chooses a
+   * register or hidden result pointer. An absent aggregate must not carry
+   * stale eightbyte classes from a previous function. */
+  const uint32_t ret_size = func->return_aggregate_size;
+  const unsigned ret_lo = func->return_aggregate_classes[0];
+  const unsigned ret_hi = func->return_aggregate_classes[1];
+  if ((ret_size == 0 && (ret_lo != NYIR_ARG_CLASS_NONE ||
+                         ret_hi != NYIR_ARG_CLASS_NONE)) ||
+      (ret_size != 0 &&
+       (ret_lo == NYIR_ARG_CLASS_NONE || ret_lo > NYIR_ARG_CLASS_HFA_F64 ||
+        ret_hi > NYIR_ARG_CLASS_HFA_F64 ||
+        (ret_lo == NYIR_ARG_CLASS_MEMORY &&
+         ret_hi != NYIR_ARG_CLASS_NONE) ||
+        (ret_size <= 8 && ret_hi != NYIR_ARG_CLASS_NONE))))
+    return nyr_err(err, err_len,
+                   "machine IR verify: invalid aggregate return ABI");
   if (func->param_types || func->param_abi ||
       func->param_aggregate_home_slots) {
     if (!func->param_types || !func->param_abi ||
@@ -4086,6 +4311,30 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
                             chunks > func->frame_slot_len - home))
           return nyr_err(err, err_len,
                          "machine IR verify: invalid aggregate parameter home");
+        if (!indirect)
+          for (size_t chunk = 0; chunk < chunks; ++chunk) {
+            const nyr_mach_frame_slot_t *slot = &func->frame_slots[home + chunk];
+            if (slot->size != 8 || slot->align != 8 ||
+                slot->type != NYR_MACH_TYPE_I64 || !slot->address_taken)
+              return nyr_err(err, err_len,
+                             "machine IR verify: malformed aggregate parameter home slot");
+          }
+        if (!indirect)
+          for (size_t prior = 0; prior < i; ++prior) {
+            if (func->param_types[prior] != NYIR_PARAM_AGGREGATE ||
+                NYIR_ARG_AGG_CLASS(func->param_abi[prior], 0) ==
+                    NYIR_ARG_CLASS_MEMORY)
+              continue;
+            size_t prior_size = NYIR_ARG_AGG_SIZE(func->param_abi[prior]);
+            size_t prior_chunks = (prior_size + 7u) / 8u;
+            if (!prior_chunks)
+              prior_chunks = 1;
+            size_t prior_home = func->param_aggregate_home_slots[prior];
+            if (home < prior_home + prior_chunks &&
+                prior_home < (size_t)home + chunks)
+              return nyr_err(err, err_len,
+                             "machine IR verify: aggregate parameter homes overlap");
+          }
       } else if (packed || func->param_aggregate_home_slots[i] != UINT32_MAX) {
         return nyr_err(
             err, err_len,
@@ -4104,6 +4353,7 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
           "machine IR verify: virtual register %zu has invalid type metadata",
           reg);
   }
+  size_t frame_bytes = 0;
   for (size_t slot = 0; slot < func->frame_slot_len; ++slot) {
     const nyr_mach_frame_slot_t *frame = &func->frame_slots[slot];
     if (frame->size == 0 || frame->align == 0 ||
@@ -4112,6 +4362,17 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
       return nyr_err(err, err_len,
                      "machine IR verify: frame slot %zu has invalid layout",
                      slot);
+    /* Even individually valid slots must fit in a representable aligned
+     * frame. Check before arithmetic so wraparound cannot alias two slots. */
+    size_t mask = frame->align - 1;
+    if (frame_bytes > SIZE_MAX - mask)
+      return nyr_err(err, err_len,
+                     "machine IR verify: frame slot %zu alignment overflows", slot);
+    size_t aligned = (frame_bytes + mask) & ~mask;
+    if (frame->size > SIZE_MAX - aligned)
+      return nyr_err(err, err_len,
+                     "machine IR verify: frame slot %zu extent overflows", slot);
+    frame_bytes = aligned + frame->size;
   }
   if (func->block_len) {
     if (func->block_len > SIZE_MAX / sizeof(uint32_t))
@@ -4152,7 +4413,7 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
     const char *bad_field = NULL;
     const char *bad_operand_name = NULL;
     const nyr_mach_operand_t *bad_operand = NULL;
-    if (inst->opcode > NYR_MACH_POPCOUNT64)
+    if (inst->opcode > NYR_MACH_VPOPCOUNT32)
       bad_field = "opcode";
     else if (inst->condition > NYR_MACH_COND_A)
       bad_field = "condition";
@@ -4224,6 +4485,13 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
       return nyr_err(
           err, err_len,
           "machine IR verify: call instruction %zu has no argument storage", i);
+    if (inst->opcode == NYR_MACH_CALL && inst->call_has_sret &&
+        (!inst->args_len ||
+         (inst->args[0].kind == NYR_MACH_OPERAND_VREG &&
+          inst->args[0].reg_class != NYR_MACH_REGCLASS_GPR)))
+      return nyr_err(err, err_len,
+                     "machine IR verify: call %zu lacks a pointer result home",
+                     i);
     if (inst->arg_sizes && !inst->args)
       return nyr_err(err, err_len,
                      "machine IR verify: call instruction %zu has ABI "
@@ -4262,6 +4530,11 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
           mach_type_name(mach_value_type(func, &inst->dst)),
           mach_type_name(mach_value_type(func, &inst->src0)),
           mach_type_name(mach_value_type(func, &inst->src1)));
+    if (inst->opcode == NYR_MACH_LEA &&
+        inst->src0.kind == NYR_MACH_OPERAND_FRAME &&
+        !func->frame_slots[inst->src0.as.frame_index].address_taken)
+      return nyr_err(err, err_len,
+                     "machine IR verify: LEA uses a non-address-taken frame slot");
   }
   for (size_t block = 0; block < func->block_len; ++block) {
     const nyr_mach_block_t *current = &func->blocks[block];
@@ -4282,6 +4555,8 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
        */
     }
   }
+  if (!mach_verify_home_slots(func, err, err_len))
+    return false;
   if (err && err_len)
     err[0] = '\0';
   return true;
@@ -4453,6 +4728,7 @@ static bool mach_emit_parallel_copies(nyr_mach_func_t *out,
 static bool mach_copy_metadata(const nyr_mach_func_t *src,
                                nyr_mach_func_t *dst) {
   dst->param_count = src->param_count;
+  dst->omit_frame_pointer = src->omit_frame_pointer;
   dst->return_aggregate_size = src->return_aggregate_size;
   dst->return_aggregate_classes[0] = src->return_aggregate_classes[0];
   dst->return_aggregate_classes[1] = src->return_aggregate_classes[1];
@@ -4862,6 +5138,10 @@ static nyr_mach_type_t mach_nir_value_type(const nyr_type_map_t *types,
 
 bool nyr_mach_opcode_supported(nyr_op_t op) {
   switch (op) {
+  /* Until the machine CFG represents arbitrary computed-goto successors,
+   * leave this in NYIR for the direct ELF encoder's jmp *reg lowering. */
+  case NYIR_BR_INDIRECT:
+    return false;
   case NYIR_READ_X86_RSP:
     return false;
   case NYIR_STACK_GUARD_LOAD:
@@ -5276,6 +5556,166 @@ static int mach_swar_def(const nyr_func_t *f, const int *definitions, int value,
   return f->data[pc].op == op ? pc : -1;
 }
 
+/* Recognize a broadcast constant on either side of a vector operation. */
+static bool mach_nir_vector_const_side(const nyr_func_t *f, const int *defs,
+                                       const nyr_inst_t *in, int64_t constant,
+                                       int *other) {
+  for (unsigned side = 0; side < 2; ++side) {
+    int v = side ? in->b : in->a;
+    int pc = mach_swar_def(f, defs, v, NYIR_VEC8_SET1_I64);
+    int64_t k;
+    if (pc >= 0 && mach_nir_const_i64(f, defs, f->data[pc].a, &k) &&
+        k == constant) {
+      *other = side ? in->a : in->b;
+      return true;
+    }
+  }
+  return false;
+}
+
+/* For four bytes each <=15, the top byte of the low 32 bits of
+ * v * 0x01010101 is their sum: no byte-column carries are possible.
+ * The remaining four bytes of v are zero. Thus VPSADBW(v, zero)
+ * computes exactly the same four independent qword results.
+ * The mask is a proof, not a profile-derived assumption. */
+static bool mach_nir_match_vbyte_sum(const nyr_func_t *f, const int *defs,
+                                     const nyr_use_def_t *uses,
+                                     const nyr_cfg_t *cfg, size_t pc,
+                                     int *input, size_t skipped[2]) {
+  const nyr_inst_t *fin = &f->data[pc];
+  if ((fin->op != NYIR_VEC8_SHR_I64 && fin->op != NYIR_VEC8_SAR_I64) ||
+      fin->imm != 24)
+    return false;
+  int masked = mach_swar_def(f, defs, fin->a, NYIR_VEC8_AND_I64);
+  int product, bytes, raw;
+  if (masked < 0 || (size_t)masked >= pc ||
+      !mach_nir_vector_const_side(f, defs, &f->data[masked],
+                                  INT64_C(0xffffffff), &product))
+    return false;
+  int mul = mach_swar_def(f, defs, product, NYIR_VEC8_MUL_I64);
+  if (mul < 0 || mul >= masked ||
+      !mach_nir_vector_const_side(f, defs, &f->data[mul],
+                                  INT64_C(0x01010101), &bytes))
+    return false;
+  int mask = mach_swar_def(f, defs, bytes, NYIR_VEC8_AND_I64);
+  if (mask < 0 || mask >= mul ||
+      !mach_nir_vector_const_side(f, defs, &f->data[mask],
+                                  INT64_C(0x0f0f0f0f), &raw))
+    return false;
+  if (cfg->inst_block[masked] != cfg->inst_block[pc] ||
+      cfg->inst_block[mul] != cfg->inst_block[pc] ||
+      (uses && (!mach_nir_single_user(uses, fin->a, pc) ||
+                !mach_nir_single_user(uses, product, (size_t)masked))))
+    return false;
+  *input = bytes;
+  skipped[0] = (size_t)masked;
+  skipped[1] = (size_t)mul;
+  return true;
+}
+
+/* Match the complete unsigned 32-bit SWAR count, using the same exact
+ * constants as the scalar idiom. All eliminated definitions must be earlier
+ * in the same block and every consumer must be in the matched subgraph.
+ * Keep the shorter byte-sum match as a fallback when intermediate values
+ * escape. Shifts may be arithmetic: the initial mask makes them unsigned. */
+static int mach_nir_vec_shift(const nyr_func_t *f, const int *defs, int v,
+                              unsigned count) {
+  int pc = mach_swar_def(f, defs, v, NYIR_VEC8_SHR_I64);
+  if (pc < 0)
+    pc = mach_swar_def(f, defs, v, NYIR_VEC8_SAR_I64);
+  return pc >= 0 && f->data[pc].imm == (int64_t)count ? pc : -1;
+}
+
+static bool mach_nir_match_vpopcount32(
+    const nyr_func_t *f, const int *defs, const nyr_use_def_t *uses,
+    const nyr_cfg_t *cfg, size_t pc, int *input, size_t skipped[16],
+    size_t *skipped_len) {
+  int v, raw;
+  if (!mach_nir_match_vbyte_sum(f, defs, NULL, cfg, pc, &v, skipped))
+    return false;
+  size_t n = 2;
+  int mask = mach_swar_def(f, defs, v, NYIR_VEC8_AND_I64);
+  if (mask < 0 || !mach_nir_vector_const_side(
+          f, defs, &f->data[mask], INT64_C(0x0f0f0f0f), &v))
+    return false;
+  skipped[n++] = (size_t)mask;
+  int add = mach_swar_def(f, defs, v, NYIR_VEC8_ADD_I64);
+  if (add < 0)
+    return false;
+  int a = f->data[add].a, b = f->data[add].b;
+  int sh = mach_nir_vec_shift(f, defs, b, 4);
+  if (sh < 0 || f->data[sh].a != a) {
+    sh = mach_nir_vec_shift(f, defs, a, 4);
+    if (sh < 0 || f->data[sh].a != b)
+      return false;
+    a = b;
+  }
+  skipped[n++] = (size_t)add;
+  skipped[n++] = (size_t)sh;
+  int pair = mach_swar_def(f, defs, a, NYIR_VEC8_ADD_I64);
+  if (pair < 0)
+    return false;
+  int lo = mach_swar_def(f, defs, f->data[pair].a, NYIR_VEC8_AND_I64);
+  int hi = mach_swar_def(f, defs, f->data[pair].b, NYIR_VEC8_AND_I64);
+  int left, right;
+  if (lo < 0 || hi < 0 || !mach_nir_vector_const_side(
+          f, defs, &f->data[lo], INT64_C(0x33333333), &left) ||
+      !mach_nir_vector_const_side(
+          f, defs, &f->data[hi], INT64_C(0x33333333), &right))
+    return false;
+  sh = mach_nir_vec_shift(f, defs, right, 2);
+  if (sh < 0 || f->data[sh].a != left) {
+    sh = mach_nir_vec_shift(f, defs, left, 2);
+    if (sh < 0 || f->data[sh].a != right)
+      return false;
+    left = right;
+  }
+  skipped[n++] = (size_t)pair;
+  skipped[n++] = (size_t)lo;
+  skipped[n++] = (size_t)hi;
+  skipped[n++] = (size_t)sh;
+  int sub = mach_swar_def(f, defs, left, NYIR_VEC8_SUB_I64);
+  if (sub < 0)
+    return false;
+  int rhs = mach_swar_def(f, defs, f->data[sub].b, NYIR_VEC8_AND_I64);
+  if (rhs < 0 || !mach_nir_vector_const_side(
+          f, defs, &f->data[rhs], INT64_C(0x55555555), &v))
+    return false;
+  sh = mach_nir_vec_shift(f, defs, v, 1);
+  if (sh < 0 || f->data[sh].a != f->data[sub].a)
+    return false;
+  int low32 = mach_swar_def(f, defs, f->data[sub].a, NYIR_VEC8_AND_I64);
+  if (low32 < 0 || !mach_nir_vector_const_side(
+          f, defs, &f->data[low32], INT64_C(0xffffffff), &raw))
+    return false;
+  skipped[n++] = (size_t)sub;
+  skipped[n++] = (size_t)rhs;
+  skipped[n++] = (size_t)sh;
+  skipped[n++] = (size_t)low32;
+  for (size_t i = 0; i < n; ++i) {
+    size_t at = skipped[i];
+    int dst = f->data[at].dst;
+    if (at >= pc || cfg->inst_block[at] != cfg->inst_block[pc] ||
+        dst < 0 || dst >= f->next_value || defs[dst] != (int)at)
+      return false;
+    if (uses) {
+      if ((size_t)dst >= uses->value_count)
+        return false;
+      for (size_t u = uses->offsets[dst]; u < uses->offsets[dst+1]; ++u) {
+        size_t user = uses->users[u];
+        bool inside = user == pc;
+        for (size_t j = 0; j < n && !inside; ++j)
+          inside = skipped[j] == user;
+        if (!inside)
+          return false;
+      }
+    }
+  }
+  *input = raw;
+  *skipped_len = n;
+  return true;
+}
+
 /*
  * Recognize the 32-bit SWAR population count:
  *
@@ -5673,7 +6113,10 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       size_t skipped[16];
       size_t skipped_len = 0;
       if (mach_nir_match_swar_popcount(nyir, definitions, NULL, &cfg, i, &input,
-                                       skipped, &skipped_len)) {
+                                       skipped, &skipped_len) ||
+          ((caps & NY_NATIVE_CAP_MACH_AVX2) &&
+           mach_nir_match_vbyte_sum(nyir, definitions, NULL, &cfg, i,
+                                    &input, skipped))) {
         candidate = true;
         break;
       }
@@ -5692,8 +6135,17 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
         size_t skipped[16];
         size_t skipped_len = 0;
         if (!mach_nir_match_swar_popcount(nyir, definitions, &uses, &cfg, i,
-                                          &input, skipped, &skipped_len))
-          continue;
+                                          &input, skipped, &skipped_len)) {
+          if (!(caps & NY_NATIVE_CAP_MACH_AVX2))
+            continue;
+          if (!mach_nir_match_vpopcount32(nyir, definitions, &uses, &cfg, i,
+                                          &input, skipped, &skipped_len)) {
+            if (!mach_nir_match_vbyte_sum(nyir, definitions, &uses, &cfg, i,
+                                          &input, skipped))
+              continue;
+            skipped_len = 2;
+          }
+        }
         bool clash = false;
         for (size_t k = 0; k < skipped_len; ++k)
           if (skip_fused_inst[skipped[k]])
@@ -5702,7 +6154,11 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
           continue;
         for (size_t k = 0; k < skipped_len; ++k)
           skip_fused_inst[skipped[k]] = true;
-        fused_popcount[i] = input;
+        /* Encode the full vector match as a negative value, leaving -1
+         * for no match. Avoid signed overflow for the largest vreg. */
+        fused_popcount[i] = skipped_len > 2 &&
+                            nyir->data[i].op != NYIR_SAR_I64
+                                ? -2 - input : input;
       }
     }
   }
@@ -6107,6 +6563,24 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.dst = mach_vreg(&lowered, values[in->dst]);
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.src1 = mach_vreg(&lowered, values[in->b]);
+    } else if (in->op == NYIR_INLINE_ASM &&
+               (in->imm == -184 || in->imm == -185)) {
+      /* Stack guard reads are volatile segment-relative loads. Preserve
+       * the segment selector, address operand and result through lowering. */
+      if (!(caps & NY_NATIVE_CAP_MACH_SCALED_LEA) || !in->symbol ||
+          in->dst < 0 || (!in->symbol[0] && in->a < 0)) {
+        nyr_err(err, err_len, "machine lower: unsupported segment guard read");
+        goto done;
+      }
+      inst.opcode = NYR_MACH_INLINE_ASM;
+      inst.immediate = in->imm;
+      inst.dst = mach_vreg(&lowered, values[in->dst]);
+      if (in->symbol[0])
+        inst.src0 = (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_SYMBOL,
+                                         .as.symbol = in->symbol};
+      else
+        inst.src1 = mach_vreg(&lowered, values[in->a]);
+      inst.effects = NYR_MACH_EFFECT_CALL | NYR_MACH_EFFECT_READ_MEMORY;
     } else if (in->op == NYIR_INLINE_ASM) {
       inst.opcode = NYR_MACH_INLINE_ASM;
       inst.src0 = (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_SYMBOL,
@@ -6314,10 +6788,14 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
           goto oom;
       }
       continue;
-    } else if (fused_popcount && fused_popcount[i] >= 0) {
-      inst.opcode = NYR_MACH_POPCOUNT64;
+    } else if (fused_popcount && fused_popcount[i] != -1) {
+      bool full_vector = fused_popcount[i] < -1;
+      int input = full_vector ? -(fused_popcount[i] + 2) : fused_popcount[i];
+      inst.opcode = full_vector ? NYR_MACH_VPOPCOUNT32 :
+                    in->op == NYIR_SAR_I64 ? NYR_MACH_POPCOUNT64
+                                            : NYR_MACH_VBYTE_SUM;
       inst.dst = mach_vreg(&lowered, values[in->dst]);
-      inst.src0 = mach_vreg(&lowered, values[fused_popcount[i]]);
+      inst.src0 = mach_vreg(&lowered, values[input]);
       inst.effects = NYR_MACH_EFFECT_NONE;
     } else if (fused_dividend && fused_dividend[i] >= 0) {
       inst.opcode = NYR_MACH_DIV;
@@ -6773,8 +7251,12 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
     goto oom;
   if (nyir->untagged_values)
     mach_fuse_int_widening(&lowered);
-  if (caps & NY_NATIVE_CAP_MACH_SCALED_LEA)
-    mach_fuse_unsigned_cmp(&lowered);
+  if ((caps & NY_NATIVE_CAP_MACH_SCALED_LEA) &&
+      mach_fuse_unsigned_cmp(&lowered)) {
+    if (!mach_remove_unused_literals(&lowered))
+      goto oom;
+    mach_compact_nops(&lowered);
+  }
   mach_coalesce_copies(&lowered, nyir);
   if (!mach_split_around_loops(&lowered))
     goto oom;
@@ -6788,6 +7270,12 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
     goto done;
   }
   mach_color_local_homes(&lowered);
+  if (!nyr_mach_verify(&lowered, 0, err, err_len)) {
+    if (ny_trace_enabled("NY_TRACE_MACHINE_FAIL"))
+      ny_trace_line("MACHINE_FAIL", "machine IR verification failed after home coloring: %s",
+                    err && err[0] ? err : "unknown error");
+    goto done;
+  }
   nyr_mach_func_free(out);
   *out = lowered;
   lowered = (nyr_mach_func_t){0};
@@ -6875,6 +7363,8 @@ static bool mach_schedule_opcode_allowed(nyr_mach_opcode_t opcode) {
   case NYR_MACH_BSWAP64:
   case NYR_MACH_BSWAP32:
   case NYR_MACH_POPCOUNT64:
+  case NYR_MACH_VBYTE_SUM:
+  case NYR_MACH_VPOPCOUNT32:
   case NYR_MACH_FMA:
   case NYR_MACH_SQRT:
   case NYR_MACH_SIN:
@@ -7467,6 +7957,8 @@ static bool mach_outline_inst_ok(const nyr_mach_func_t *func,
   case NYR_MACH_BSWAP64:
   case NYR_MACH_BSWAP32:
   case NYR_MACH_POPCOUNT64:
+  case NYR_MACH_VBYTE_SUM:
+  case NYR_MACH_VPOPCOUNT32:
   case NYR_MACH_FMA:
   case NYR_MACH_SQRT:
   case NYR_MACH_SIN:

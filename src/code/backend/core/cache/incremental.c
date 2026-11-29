@@ -9,6 +9,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -529,6 +530,28 @@ static bool graph_read_fp(FILE *f, ny_file_fingerprint_t *fp) {
          graph_read_u64(f, &fp->ino) && graph_read_u64(f, &fp->dev);
 }
 
+/* Exact comparison of persisted state, including metadata and edges. */
+static bool graph_same(const ny_dep_graph_t *a, const ny_dep_graph_t *b) {
+  if (a->node_count != b->node_count || a->graph_hash != b->graph_hash ||
+      strcmp(a->project_root ? a->project_root : "", b->project_root ? b->project_root : "")) return false;
+  for (ny_dep_node_t *n = a->nodes; n; n = n->next) {
+    ny_dep_node_t *m = graph_find_node((ny_dep_graph_t *)b, n->file_path, 0);
+    if (!m || n->fingerprint_valid != m->fingerprint_valid ||
+        !fingerprint_equal(&n->fingerprint, &m->fingerprint)) return false;
+    size_t na = 0, nb = 0;
+    for (ny_dep_edge_t *e = n->deps; e; e = e->next) {
+      ++na;
+      bool found = false;
+      for (ny_dep_edge_t *f = m->deps; f; f = f->next)
+        if (!strcmp(e->to_file, f->to_file)) { found = true; break; }
+      if (!found) return false;
+    }
+    for (ny_dep_edge_t *f = m->deps; f; f = f->next) ++nb;
+    if (na != nb) return false;
+  }
+  return true;
+}
+
 bool ny_incremental_save_graph(const ny_dep_graph_t *graph,
                                const char *cache_path) {
   if (!graph || !cache_path || !*cache_path)
@@ -537,10 +560,17 @@ bool ny_incremental_save_graph(const ny_dep_graph_t *graph,
   ny_dir_name(dir, sizeof(dir), cache_path);
   ny_ensure_dir_recursive(dir);
   char tmp[1024];
-  snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", cache_path, (long)getpid());
-  FILE *f = fopen(tmp, "wb");
-  if (!f)
-    return false;
+  int n = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", cache_path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
+#ifdef _WIN32
+  if (_mktemp_s(tmp, sizeof(tmp)) != 0) return false;
+  int fd = _open(tmp, _O_CREAT | _O_EXCL | _O_BINARY | _O_WRONLY, _S_IREAD | _S_IWRITE);
+  FILE *f = fd >= 0 ? _fdopen(fd, "wb") : NULL;
+#else
+  int fd = mkstemp(tmp);
+  FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+#endif
+  if (!f) { if (fd >= 0) { close(fd); remove(tmp); } return false; }
   bool ok = graph_write_u64(f, NY_INC_GRAPH_MAGIC) &&
             graph_write_u32(f, NY_INC_GRAPH_VERSION) &&
             graph_write_u64(f, graph->graph_hash) &&
@@ -881,7 +911,8 @@ ny_incremental_compile(const char **source_files, size_t file_count,
   /*
    * save updated graph so the next run diff is against this state
    */
-  if (!ny_incremental_save_graph(&cur, graph_path))
+  if ((!have_old || !graph_same(&cur, &old)) &&
+      !ny_incremental_save_graph(&cur, graph_path))
     goto fail;
   res.recompile_files = rset;
   res.recompile_count = rset_count;
