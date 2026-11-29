@@ -103,7 +103,28 @@ static bool layout_add_field(codegen_t *cg, layout_def_t *def,
     align = (size_t)field->width;
   if (def->pack > 0 && align > def->pack)
     align = def->pack;
-  *offset = align_up_size(*offset, align);
+  if (field->has_offset) {
+    if (field->offset < *offset) {
+      ny_diag_error(field->tok,
+                    "@offset(%zu) on field '%s' overlaps the previous field "
+                    "(next free offset is %zu)",
+                    field->offset, field->name, *offset);
+      cg->had_error = 1;
+      return false;
+    }
+    if (field->offset % align != 0) {
+      ny_diag_error(field->tok,
+                    "@offset(%zu) on field '%s' is not a multiple of its "
+                    "alignment %zu",
+                    field->offset, field->name, align);
+      cg->had_error = 1;
+      return false;
+    }
+    *offset = field->offset;
+    def->has_fixed_offsets = true;
+  } else {
+    *offset = align_up_size(*offset, align);
+  }
   layout_field_info_t info = {
       field->name, field->type_name, *offset,    field_size,
       align,       field->is_array,  array_count};
@@ -130,7 +151,7 @@ static LLVMTypeRef build_layout_llvm_type(codegen_t *cg, layout_def_t *def,
   }
   size_t elem_count = 0;
 
-  if (def->pack == 0 && def->align_override == 0) {
+  if (def->pack == 0 && def->align_override == 0 && !def->has_fixed_offsets) {
     for (size_t i = 0; i < def->fields.len; i++) {
       layout_field_info_t *field = &def->fields.data[i];
       type_layout_t tl = resolve_raw_layout(cg, field->type_name, tok);

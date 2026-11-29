@@ -466,7 +466,7 @@ impl SelfBox {
    operator == self: bool = same
 }
 
-layout SelfPair {
+@repr(c) struct SelfPair {
    i32 x,
    i32 y
 }
@@ -516,28 +516,28 @@ impl int, f32 {
    }
 }
 
-layout TypePoint {
+@repr(c) struct TypePoint {
    i32 x,
    i32 y
 }
 
-layout TypePacked pack(1){
+@repr(c) @packed struct TypePacked {
    u8 a,
    u32 b
 }
 
-layout TypeAligned align(16){
+@repr(c) @align(16) struct TypeAligned {
    u8 a
 }
 
-layout TypeStorePacked pack(1){
+@repr(c) @packed struct TypeStorePacked {
    u8 a,
    u16 b,
    f32 c,
    bool d
 }
 
-layout TypeMaterial pack(4){
+@repr(c) @pack(4) struct TypeMaterial {
    i32 base_tex,
    i32 normal_tex,
    i32 flags,
@@ -545,7 +545,7 @@ layout TypeMaterial pack(4){
    f64 roughness
 }
 
-layout record TypeDerivedMaterial derive(default, eq, hash, debug_str) pack(4){
+@repr(c) @pack(4) struct record TypeDerivedMaterial derive(default, eq, hash, debug_str) {
    i32 base_tex = -1,
    i32 normal_tex = -1,
    i32 flags = 0,
@@ -553,29 +553,29 @@ layout record TypeDerivedMaterial derive(default, eq, hash, debug_str) pack(4){
    f64 roughness = 0.5
 }
 
-layout shape TypeTextureInfo derive(load, store, zero) pack(4){
+@repr(c) @pack(4) struct shape TypeTextureInfo derive(load, store, zero) {
    i32 index = -1,
    i32 texCoord = 0,
    f64 scale = 1.0,
    bool enabled = true
 }
 
-layout shape TypeHeaderInfo derive(load, debug_str) pack(8){
+@repr(c) @pack(8) struct shape TypeHeaderInfo derive(load, debug_str) {
    str sender = "",
    int priority = 0
 }
 
-layout shape StrictHeader derive(load) pack(8){
+@repr(c) @pack(8) struct shape StrictHeader derive(load) {
    str sender = "",
    int priority = 0
 }
 
-layout shape StrictInferHeader derive(load) pack(8){
+@repr(c) @pack(8) struct shape StrictInferHeader derive(load) {
    str sender = "",
    int priority = 0
 }
 
-layout TypePushConstants pack(4){
+@repr(c) @pack(4) struct TypePushConstants {
    f64 time,
    f64 exposure,
    i32 base_color,
@@ -583,7 +583,7 @@ layout TypePushConstants pack(4){
    i32 flags
 }
 
-layout TypeMethodPair pack(4){
+@repr(c) @pack(4) struct TypeMethodPair {
    i32 x,
    i32 y,
    fn new(i32 x, i32 y) *self {
@@ -597,7 +597,7 @@ layout TypeMethodPair pack(4){
    }
 }
 
-layout TypeWindowState {
+@repr(c) struct TypeWindowState {
    i32 backend,
    i32 width,
    i32 height,

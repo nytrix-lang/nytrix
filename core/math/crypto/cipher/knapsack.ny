@@ -225,7 +225,7 @@ fn _knapsack_decoded_solution(
       def v = rows.get(i, [])
       if is_list(v) && (!require_zero_tail || Z(v.get(n, 0)) == 0) {
          def bits = decode(v, n)
-         case bits {
+         match bits {
             nil -> {}
             _ if _sum_weighted(a, bits) == Z(s) -> { return bits }
             _ -> {}
@@ -276,7 +276,7 @@ fn knapsack_cjloss(list a, any s, bool try_on_high_density=false) any {
       mut j = 0
       mut row = basis.get(i, [])
       while j <= n {
-         case j {
+         match j {
             _ if j == n && i < n -> { row[j] = Z(2 * N) * Z(a.get(i, 0)) }
             _ if j == n -> { row[j] = Z(2 * N) * Z(s) }
             _ if i == j -> { row[j] = Z(2) }

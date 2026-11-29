@@ -13,7 +13,7 @@ fn _sg_pow_int(any base, any exp) any {
    mut b = Z(base)
    mut e = int(exp)
    while e > 0 {
-      case e % 2 {
+      match e % 2 {
          1 -> { out = out * b }
          _ -> {}
       }

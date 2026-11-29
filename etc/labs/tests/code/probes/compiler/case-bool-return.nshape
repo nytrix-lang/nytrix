@@ -8,7 +8,7 @@ shape case-bool-return {
   expect_stdout "CASE-BOOL-RETURN-OK"
   source ny <<'NY'
 fn pred(int value) bool {
-   case value {
+   match value {
       77 -> true
       _ -> false
    }

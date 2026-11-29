@@ -88,7 +88,7 @@ fn keyboard_height() f64 {
 
 fn is_viewer_menu_hotkey(int code) bool {
    "Returns whether a key is reserved for viewer menus."
-   case code {
+   match code {
       key.KEY_F1, key.KEY_F3, key.KEY_F4, key.KEY_F5, key.KEY_F6, key.KEY_F7 -> true
       _ -> false
    }

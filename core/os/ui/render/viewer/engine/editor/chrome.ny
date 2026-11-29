@@ -136,7 +136,7 @@ fn _basename(any path) str {
    mut i = s.len - 1
    while i >= 0 {
       def c = load8(s, i)
-      case c {
+      match c {
          47, 92 -> { return str.str_slice(s, i + 1, s.len) }
          _ -> {}
       }

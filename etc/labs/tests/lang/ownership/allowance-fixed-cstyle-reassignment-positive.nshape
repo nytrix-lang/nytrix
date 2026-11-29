@@ -11,7 +11,7 @@ use core
 @allowance(x, [1,2])
 fn cstyle_inclusive_epoch(int x) int {
   def before = x
-  for (mut index = 1 index <= 3 ++index) {
+  for index in 1..3 {
     def observed = x
     x = 7
   }
@@ -21,7 +21,7 @@ fn cstyle_inclusive_epoch(int x) int {
 @allowance(y, [2,2])
 fn cstyle_empty_loop_keeps_epoch(int y) int {
   def before = y
-  for (mut index = 3 index < 3 ++index) {
+  for index in 3..2 {
     y = 9
   }
   y
@@ -30,7 +30,7 @@ fn cstyle_empty_loop_keeps_epoch(int y) int {
 @allowance(z, [1,2])
 fn counted_while_epochs(int z) int {
   def before = z
-  while (mut index = 0 index <= 2 ++index) {
+  for index in 0..2 {
     def observed = z
     z = 9
   }
@@ -38,9 +38,9 @@ fn counted_while_epochs(int z) int {
 }
 
 @allowance(w, [1,2])
-fn descending_counted_loop_epochs(int w) int {
+fn fixed_three_iteration_epochs(int w) int {
   def before = w
-  while (mut index = 3 index >= 1 --index) {
+  for index in 1..3 {
     def observed = w
     w = 11
   }
@@ -50,20 +50,20 @@ fn descending_counted_loop_epochs(int w) int {
 @allowance(v, [2,2])
 fn empty_descending_counted_loop(int v) int {
   def before = v
-  while (mut index = 0 index > 0 --index) {
+  for index in 1..0 {
     v = 12
   }
   v
 }
 
 assert(cstyle_inclusive_epoch(4) == 7,
-       "C-style inclusive loops split every reassignment epoch")
+       "inclusive iterator loops split every reassignment epoch")
 assert(cstyle_empty_loop_keeps_epoch(5) == 5,
-       "an empty C-style loop creates no reassignment epoch")
+       "an empty loop creates no reassignment epoch")
 assert(counted_while_epochs(6) == 9,
        "a bounded counted while loop splits reassignment epochs")
-assert(descending_counted_loop_epochs(10) == 11,
-       "descending counted loops split reassignment epochs")
+assert(fixed_three_iteration_epochs(10) == 11,
+       "fixed three-iteration loops split reassignment epochs")
 assert(empty_descending_counted_loop(13) == 13,
        "an empty descending loop does not split an allowance epoch")
 NY

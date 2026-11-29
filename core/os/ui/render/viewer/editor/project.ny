@@ -660,7 +660,7 @@ fn file_kind(str name) str {
 ;; Returns the result of the `file_icon` operation.
 fn file_icon(dict e) str {
    if e.get("dir", false) { return "folder" }
-   case to_str(e.get("kind", file_kind(to_str(e.get("name", ""))))){
+   match to_str(e.get("kind", file_kind(to_str(e.get("name", ""))))){
       "code" -> "code_edit"
       "doc" -> "text_file"
       "data" -> "dictionary"

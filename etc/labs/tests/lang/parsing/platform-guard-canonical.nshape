@@ -1,0 +1,25 @@
+shape canonical_platform_guards {
+  family "runtime/language"
+  generator "embedded"
+  features [ny test platform comptime]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut os = 0
+#linux { os += 1 }
+#macos { os += 1 }
+#windows { os += 1 }
+assert(os == 1)
+mut unix_target = false
+#unix { unix_target = true }
+#if unix { assert(unix_target) } #else { assert(!unix_target) } #endif
+mut cpu = 0
+#x86 { cpu += 1 }
+#arm { cpu += 1 }
+#riscv { cpu += 1 }
+assert(cpu == 1)
+#x86_64 { assert(cpu == 1) }
+#aarch64 { assert(cpu == 1) }
+NY
+}

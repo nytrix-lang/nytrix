@@ -399,7 +399,7 @@ fn get_version() list {
 fn get_version_string() str {
    "Returns a backend-specific compatibility version string."
    def b = _select_backend_name()
-   case b {
+   match b {
       "x11" -> "3.5.0 X11 EGL OSMesa dynamically-linked"
       "wayland" -> "3.5.0 Wayland EGL OSMesa dynamically-linked"
       "win32" -> "3.5.0 Win32 Vulkan native"
@@ -411,7 +411,7 @@ fn get_version_string() str {
 fn get_platform() int {
    "Returns the active backend platform selector constant."
    def b = _select_backend_name()
-   case b {
+   match b {
       "x11" -> PLATFORM_X11
       "wayland" -> PLATFORM_WAYLAND
       "win32" -> PLATFORM_WIN32

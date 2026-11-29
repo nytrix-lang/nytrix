@@ -8,7 +8,7 @@ shape nyir_for_c_style {
   expect_exit 13
   source ny <<'NY'
 mut sum = 0
-for mut i = 0 i < 6 ++i {
+for i in 0..5 {
   if i == 2 { continue }
   sum += i
 }

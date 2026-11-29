@@ -6083,7 +6083,7 @@ fn byte_offset(str s, int cp_index) int {
 }
 
 fn category(int cp) str {
-   case u_gc(cp) {
+   match u_gc(cp) {
       1 -> "Lu"
       2 -> "Ll"
       3 -> "Lt"
@@ -6999,7 +6999,7 @@ fn is_identifier_allowed(str s) bool {
 }
 
 fn identifier_type(int cp) str {
-   case u_id_type(cp) {
+   match u_id_type(cp) {
       1 -> "Not_XID"
       2 -> "Not_NFKC"
       3 -> "Exclusion"

@@ -160,7 +160,7 @@ fn _smt_expr_to_ast(any ctx, any expr, int bits, dict env=dict()) any {
    }
    def a = _smt_expr_to_ast(ctx, args.len > 0 ? args[0] : expr.get("lhs", 0), bits, env)
    def b = _smt_expr_to_ast(ctx, args.len > 1 ? args[1] : expr.get("rhs", 0), bits, env)
-   case op {
+   match op {
       "add", "+" -> smt.bvadd(ctx, a, b)
       "sub", "-" -> smt.bvsub(ctx, a, b)
       "mul", "*" -> smt.bvmul(ctx, a, b)

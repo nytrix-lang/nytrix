@@ -41,14 +41,14 @@ fn cm11_prime_candidates_from_order_mod(any gift, any modulus) list {
 fn is_cm_discriminant(number d) int {
    "Check if d is a valid CM discriminant(negative fundamental discriminant). Returns 1 if valid, 0 otherwise."
    if d >= 0 { return 0 }
-   case int(d % 4){
+   match int(d % 4){
       1 -> {
          def abs_d = _cm_abs(d)
          return _is_squarefree(abs_d) ? 1 : 0
       }
       0 -> {
          def m = d / 4
-         case int(m % 4){
+         match int(m % 4){
             2, 3 -> {
                def abs_m = _cm_abs(m)
                return _is_squarefree(abs_m) ? 1 : 0

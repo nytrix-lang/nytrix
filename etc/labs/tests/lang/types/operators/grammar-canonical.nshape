@@ -1,0 +1,24 @@
+shape operator_declaration_without_colon {
+  family "runtime/language"
+  generator "embedded"
+  features ["ny", "test", "operator", "grammar"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn twice(int v) int = v * 2
+
+impl Meter {
+   fn add(self left, self right) self {
+      Meter({"value": int(left.get("value", 0)) + int(right.get("value", 0))})
+   }
+   operator + self self = add
+}
+
+def Meter a = Meter({"value": 19})
+def Meter b = Meter({"value": 23})
+assert(int((a + b).get("value", 0)) == 42, "bare return type in operator")
+assert(twice(21) == 42, "explicit expression function body")
+NY
+}

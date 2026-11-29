@@ -972,7 +972,7 @@ comptime template _core_ref_ctor4(name){ fn ${name}(x=0, y=nil, z=nil, w=nil) an
 ;; ABI for zero-valued constructors.
 fn _core_vector(int n, any x, any y=0, any z=0, any w=0) any {
    mut out = dict(8)
-   out = dict_set(out, "__type", case n { 2 -> "vec2" 4 -> "vec4" _ -> "vec3" })
+   out = dict_set(out, "__type", match n { 2 -> "vec2" 4 -> "vec4" _ -> "vec3" })
    out = dict_set(out, "x", x)
    out = dict_set(out, "y", y)
    if n >= 3 { out = dict_set(out, "z", z) }
@@ -1126,7 +1126,7 @@ fn _core_str_to_list(str x) list<int> {
 }
 
 fn _core_hex_nibble(int c) int {
-   return case c {
+   return match c {
       48..57 -> c - 48
       65..70 -> c - 55
       97..102 -> c - 87
@@ -1960,7 +1960,10 @@ fn _pow2(int n) int {
    assert(unary_count == 5, "core increment and decrement")
    mut unary_sum = 0
    mut unary_i = 0
-   while unary_i < 10 ++unary_i { unary_sum = unary_sum + unary_i }
+   while unary_i < 10 {
+      unary_sum = unary_sum + unary_i
+      ++unary_i
+   }
    assert(unary_sum == 45, "core loop update")
    mut compound = 10
    compound += 5
@@ -1982,7 +1985,7 @@ fn _pow2(int n) int {
    fn selftest_ctpop(any value) any { intrinsic("ctpop.i64", value) }
    assert(selftest_fast_add(10, 20) == 30 && selftest_pure_inc(9) == 10 && selftest_ctpop(0xf0f0) == 8, "core attributes and intrinsics")
    struct SelftestVec2 { i32 x, i32 y }
-   struct SelftestPackedPair pack(1) { i32 left, i64 right }
+   @packed struct SelftestPackedPair { i32 left, i64 right }
    assert(__layout_size("SelftestVec2") == 8 && __layout_offset("SelftestVec2", "y") == 4 && __layout_size("SelftestPackedPair") == 12, "core layouts")
    print("✓ core self-test passed")
 }

@@ -39,7 +39,7 @@ def _S_ATTR_PURE_INSTRUCTIONS = 0x80000000
 fn _hex(int v) str { "0x" + str.to_hex(v, 0) }
 
 fn _machine(int id) str {
-   case id {
+   match id {
       _CPU_X86 -> "x86"
       _CPU_X86_64 -> "x86_64"
       _CPU_ARM -> "arm"
@@ -49,7 +49,7 @@ fn _machine(int id) str {
 }
 
 fn _file_type(int id) str {
-   case id {
+   match id {
       0x1 -> "object"
       0x2 -> "executable"
       0x4 -> "core"
@@ -319,7 +319,7 @@ fn functions(any source) list {
 }
 
 fn _reloc_type_name(int typ) str {
-   case typ {
+   match typ {
       0 -> "macho_vanilla"
       1 -> "macho_pair"
       2 -> "macho_sectdiff"

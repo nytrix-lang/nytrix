@@ -14,7 +14,7 @@ use core.compiler.codegen (load_fields_for, zero_for, eq_for, hash_for,
 ;; same declarations and preserve the same observable layout behavior.
 fn parity_default_computed() int { return 29 }
 
-layout GeneratedLoadRecord {
+@repr(c) struct GeneratedLoadRecord {
    i32 count
    bool enabled
    int wide
@@ -22,7 +22,7 @@ layout GeneratedLoadRecord {
    f64 scale
    str label
 }
-layout record LegacyLoadRecord derive(load) {
+@repr(c) struct record LegacyLoadRecord derive(load) {
    i32 count
    bool enabled
    int wide
@@ -32,23 +32,23 @@ layout record LegacyLoadRecord derive(load) {
 }
 comptime emit load_fields_for(GeneratedLoadRecord)
 
-layout GeneratedZeroRecord {
+@repr(c) struct GeneratedZeroRecord {
    i32 count
    bool enabled
 }
-layout record LegacyZeroRecord derive(zero, load) {
+@repr(c) struct record LegacyZeroRecord derive(zero, load) {
    i32 count
    bool enabled
 }
 comptime emit zero_for(GeneratedZeroRecord)
 comptime emit load_fields_for(GeneratedZeroRecord)
 
-layout GeneratedEqHashRecord {
+@repr(c) struct GeneratedEqHashRecord {
    i32 count
    bool enabled
    f64 scale
 }
-layout record LegacyEqHashRecord derive(eq, hash) {
+@repr(c) struct record LegacyEqHashRecord derive(eq, hash) {
    i32 count
    bool enabled
    f64 scale
@@ -56,25 +56,25 @@ layout record LegacyEqHashRecord derive(eq, hash) {
 comptime emit eq_for(GeneratedEqHashRecord)
 comptime emit hash_for(GeneratedEqHashRecord)
 
-layout GeneratedDebugRecord {
+@repr(c) struct GeneratedDebugRecord {
    i32 count
    bool enabled
    f64 scale
 }
-layout record LegacyDebugRecord derive(debug_str) {
+@repr(c) struct record LegacyDebugRecord derive(debug_str) {
    i32 count
    bool enabled
    f64 scale
 }
 comptime emit debug_str_for(GeneratedDebugRecord)
 
-layout GeneratedStoreRecord {
+@repr(c) struct GeneratedStoreRecord {
    i32 count
    bool enabled
    int computed = parity_default_computed()
    f64 scale
 }
-layout record LegacyStoreRecord derive(store, load) {
+@repr(c) struct record LegacyStoreRecord derive(store, load) {
    i32 count
    bool enabled
    int computed = parity_default_computed()
@@ -83,12 +83,12 @@ layout record LegacyStoreRecord derive(store, load) {
 comptime emit store_for(GeneratedStoreRecord)
 comptime emit load_fields_for(GeneratedStoreRecord)
 
-layout GeneratedDefaultRecord {
+@repr(c) struct GeneratedDefaultRecord {
    i32 count = 7
    bool enabled = true
    f64 scale
 }
-layout record LegacyDefaultRecord derive(default, load) {
+@repr(c) struct record LegacyDefaultRecord derive(default, load) {
    i32 count = 7
    bool enabled = true
    f64 scale

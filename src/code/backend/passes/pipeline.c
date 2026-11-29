@@ -2591,6 +2591,8 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
      */
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_addr_disp_split, stats, dump, &ok);
+    if (ok && !nyr_pass_stopped)
+      nyr_run_pass(f, nyr_cmp_sink_to_select, stats, dump, &ok);
     if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
       nyr_dump(stderr, f, "final");
     /*

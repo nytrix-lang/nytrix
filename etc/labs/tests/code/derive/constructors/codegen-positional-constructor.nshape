@@ -8,7 +8,7 @@ shape comptime_parameter_field_splice {
   source ny <<'NY'
 use core
 use core.compiler.codegen (new_fields_for)
-layout ParameterSpliceRecord {
+@repr(c) struct ParameterSpliceRecord {
    int left
    int right = 4
 }

@@ -7,7 +7,7 @@ shape member_splice_wrong_descriptor {
 
   expect_message "member splice requires the active compile-time field descriptor"
   source ny <<'NY'
-layout MemberSpliceRecord {
+@repr(c) struct MemberSpliceRecord {
   i32 value
 }
 

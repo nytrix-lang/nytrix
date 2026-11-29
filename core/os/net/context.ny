@@ -52,7 +52,7 @@ fn level_value(any level) int {
    if is_int(level) { return level }
    if !is_str(level) { return level ? 2 : 0 }
    def s = lower(strip(level))
-   return case s {
+   return match s {
       "", "quiet", "none", "off", "false", "0" -> 0
       "error", "err" -> 1
       "info", "notice" -> 2
@@ -109,7 +109,7 @@ fn color_enabled(any options=0) bool {
 }
 
 fn _ansi_code(str color, int bold=0) str {
-   def c = case color {
+   def c = match color {
       "red" -> "31"
       "green" -> "32"
       "yellow" -> "33"

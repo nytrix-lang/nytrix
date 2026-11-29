@@ -83,7 +83,6 @@ typedef enum token_kind {
   NY_T_RBRACK,
   NY_T_COMMA,
   NY_T_COLON,
-  NY_T_SEMI,
   NY_T_DOT,
   NY_T_RANGE,
   NY_T_ELLIPSIS,

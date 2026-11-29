@@ -8,7 +8,7 @@ shape comptime_reflection_name_splice {
   source ny <<'NY'
 use core
 
-layout ReflectionNameSpliceRecord {
+@repr(c) struct ReflectionNameSpliceRecord {
    i32 count
    bool enabled
 }

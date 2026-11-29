@@ -486,7 +486,7 @@ fn default_font_size(any tag, f64 fallback, str suffix="FONT_SIZE") f64 {
 
 ;; Returns the result of the `font_filter_mode` operation.
 fn font_filter_mode(any mode, int fallback) int {
-   case mode {
+   match mode {
       "nearest", "point", "pixel" -> { return FONT_FILTER_NEAREST }
       "linear", "bilinear", "smooth" -> { return FONT_FILTER_LINEAR }
       _ -> fallback

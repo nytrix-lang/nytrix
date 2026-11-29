@@ -757,38 +757,41 @@ static bool expr_parse_lambda_param_type_first(parser_t *p, param_t *pr) {
 
 static int precedence(token_kind kind) {
   switch (kind) {
-  case NY_T_OR:
+  case NY_T_PIPE:
     return 1;
-  case NY_T_AND:
+  case NY_T_OR:
     return 2;
+  case NY_T_QUESTION_QUESTION:
+    return 3;
+  case NY_T_AND:
+    return 4;
+  case NY_T_BITOR:
+    return 5;
+  case NY_T_BITXOR:
+    return 6;
+  case NY_T_BITAND:
+    return 7;
   case NY_T_EQ:
   case NY_T_NEQ:
-    return 3;
+    return 8;
   case NY_T_LT:
   case NY_T_GT:
   case NY_T_LE:
   case NY_T_GE:
   case NY_T_RANGE:
-    return 4;
+    return 9;
+  case NY_T_LSHIFT:
+  case NY_T_RSHIFT:
+    return 10;
   case NY_T_PLUS:
   case NY_T_MINUS:
-    return 5;
+    return 11;
   case NY_T_STAR:
   case NY_T_SLASH:
   case NY_T_PERCENT:
-    return 6;
+    return 12;
   case NY_T_POW:
-    return 8;
-  case NY_T_BITOR:
-  case NY_T_BITAND:
-  case NY_T_BITXOR:
-  case NY_T_LSHIFT:
-  case NY_T_RSHIFT:
-    return 7;
-  case NY_T_PIPE:
-    return 1;
-  case NY_T_QUESTION_QUESTION:
-    return 2;
+    return 13;
   default:
     return 0;
   }
@@ -1325,8 +1328,7 @@ static expr_t *parse_primary(parser_t *p) {
       if (p->cur.kind == NY_T_LBRACE) {
         parser_advance(p);
         body = p_parse_expr(p, 0);
-        parser_match(p, NY_T_SEMI);
-        parser_expect(p, NY_T_RBRACE, "'}' after exists body", NULL);
+            parser_expect(p, NY_T_RBRACE, "'}' after exists body", NULL);
       } else {
         body = p_parse_expr(p, 0);
       }
@@ -1815,7 +1817,7 @@ static bool expr_ternary_has_colon(parser_t *p) {
   bool seen_token = false;
   for (;;) {
     token_t tok = lexer_next(&lx);
-    if (tok.kind == NY_T_EOF || tok.kind == NY_T_SEMI)
+    if (tok.kind == NY_T_EOF)
       return false;
     if (depth == 0 && lx.skipped_newline) {
       if (tok.kind == NY_T_COLON)

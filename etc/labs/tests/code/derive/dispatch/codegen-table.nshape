@@ -9,7 +9,7 @@ shape codegen_table {
 use core
 use core.compiler.codegen (table_gen)
 
-layout TableRecord {
+@repr(c) struct TableRecord {
    i32 id
    bool active
    f32 precision

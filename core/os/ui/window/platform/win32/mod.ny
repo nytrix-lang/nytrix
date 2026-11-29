@@ -271,7 +271,7 @@ def PROCESS_PER_MONITOR_DPI_AWARE = 2
 def DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 def CURSOR_SHOWING = 0x00000001
 
-layout POINT {
+@repr(c) struct POINT {
    i32 x,
    i32 y
 }
@@ -3497,7 +3497,7 @@ fn set_cursor_pos(any win, any x, any y) bool {
 fn create_standard_cursor(int shape) any {
    "Create a shared Win32 standard cursor for a backend cursor shape."
    if !available() { return 0 }
-   def rid = case shape {
+   def rid = match shape {
       backend_api.ARROW_CURSOR -> IDC_ARROW
       backend_api.IBEAM_CURSOR -> IDC_IBEAM
       backend_api.CROSSHAIR_CURSOR -> IDC_CROSS

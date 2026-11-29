@@ -9,7 +9,7 @@ shape codegen_soa {
 use core
 use core.compiler.codegen (soa_for)
 
-layout SoaRecord {
+@repr(c) struct SoaRecord {
    i32 id
    bool active
    f64 ratio

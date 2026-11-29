@@ -9,7 +9,7 @@ shape ownership_rule_exclusive_borrow_overlapping_field_negative {
   source ny <<'NY'
 use core
 
-layout Pair { int left, int right }
+@repr(c) struct Pair { int left, int right }
 
 fn borrow_left() int {
   mut Pair pair = Pair(5, 8)

@@ -334,7 +334,7 @@ fn underline(any s) str {
 }
 
 fn _ansi_color_code(any c) str {
-   case c {
+   match c {
       "black"   -> "30"
       "red"     -> "31"
       "green"   -> "32"

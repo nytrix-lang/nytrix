@@ -345,21 +345,21 @@ fn load_wordlist_limit(str filename, int max_words) list {
 }
 
 fn _ascii_is_alpha(int c) bool {
-   case c {
+   match c {
       65..90, 97..122 -> true
       _ -> false
    }
 }
 
 fn _ascii_lower_byte(int c) int {
-   case c {
+   match c {
       65..90 -> c + 32
       _ -> c
    }
 }
 
 fn _ascii_upper_byte(int c) int {
-   case c {
+   match c {
       97..122 -> c - 32
       _ -> c
    }
@@ -615,7 +615,7 @@ fn leet_rules_apply(str word) list {
 
 fn _leet_options_full(int c) list {
    def ch = str.chr(c)
-   case c {
+   match c {
       97 -> [ch, "4", "@"]
       98 -> [ch, "6"]
       101 -> [ch, "3"]
@@ -668,7 +668,7 @@ fn case_variants_ascii_full(str word, int max_variants=4096) list {
    mut pos = 0
    while pos < word.len {
       def c = load8(word, pos)
-      def opts = case c {
+      def opts = match c {
          65..90 -> [str.chr(c + 32), str.chr(c)]
          97..122 -> [str.chr(c), str.chr(c - 32)]
          _ -> [str.chr(c)]

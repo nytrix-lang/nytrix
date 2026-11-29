@@ -116,7 +116,7 @@ fn _sr_small_nonnegative_int(any x, str name) int {
 
 fn _poly_pow(list p, any e) list {
    "Raise a coefficient-list polynomial to a non-negative integer power."
-   def early = case e {
+   def early = match e {
       0 -> [Z(1)]
       1 -> _poly_copy(p)
       _ -> {}
@@ -259,7 +259,7 @@ fn _poly_gcd_zz(list a, list b) list {
    if _poly_is_zero(v) { return u }
    while !_poly_is_zero(v) {
       def r0 = _poly_pseudo_remainder_zz(u, v)
-      case r0 {
+      match r0 {
          nil -> { return [Z(1)] }
          _ -> {
             def r = _poly_primitive_part_zz(r0)
@@ -715,7 +715,7 @@ fn _roots_from_poly(list pp, any X) list {
    mut rs = []
    if pp.len <= 1 { return rs }
    def deg = pp.len - 1
-   case deg {
+   match deg {
       1 -> {
          def a0, a1 = pp[0], pp[1]
          def has_slope = a1 != Z(0)
@@ -839,7 +839,7 @@ fn modular_univariate_report(any poly_in, any N, any m, any t, any X, any min_fa
    _sr_trace("shifts count=" + to_str(len(shifts)), t_shifts)
    def t_lattice = ticks()
    def lattice_pack = create_lattice_univariate(shifts, X)
-   case lattice_pack {
+   match lattice_pack {
       nil -> { return _sr_empty_modular_report("failed to build univariate lattice", reduction_method) }
       _ -> {}
    }

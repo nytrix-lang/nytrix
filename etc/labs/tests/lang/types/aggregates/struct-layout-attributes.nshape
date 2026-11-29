@@ -1,0 +1,55 @@
+shape test_struct_layout_attributes {
+  family "runtime/language"
+  generator "embedded"
+  features ["ny", "test", "layout"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+@repr(c) struct Header {
+   u8 tag,
+   @offset(8) u64 sequence,
+   @align(16) @offset(32) [u8, 8] digest,
+   u32 trailer
+}
+
+@packed struct Packed {
+   u8 flag,
+   i64 value
+}
+
+@pack(2) struct TwoByte {
+   u8 flag,
+   u32 value
+}
+
+@align(32) struct Wide {
+   u8 code
+}
+
+@repr(c) struct Sparse {
+   i32 left,
+   @offset(16) i32 right
+}
+
+assert(__layout_offset("Header", "tag") == 0, "header tag offset")
+assert(__layout_offset("Header", "sequence") == 8, "explicit gap before sequence")
+assert(__layout_offset("Header", "digest") == 32, "aligned explicit array offset")
+assert(__layout_offset("Header", "trailer") == 40, "field after explicit array")
+assert(__layout_size("Header") == 48, "header padded size")
+assert(__layout_align("Header") == 16, "header field alignment")
+
+assert(__layout_offset("Packed", "value") == 1, "packed field offset")
+assert(__layout_align("Packed") == 1, "packed alignment")
+assert(__layout_size("Packed") == 9, "packed size")
+assert(__layout_offset("TwoByte", "value") == 2, "pack(2) offset")
+assert(__layout_size("TwoByte") == 6, "pack(2) size")
+assert(__layout_size("Wide") == 32, "explicit aggregate alignment")
+assert(__layout_align("Wide") == 32, "aggregate alignment")
+assert(__layout_offset("Sparse", "right") == 16, "sparse storage offset")
+def sparse = Sparse(11, 29)
+assert(sparse.left == 11 && sparse.right == 29, "sparse field readback")
+print("struct layout attributes OK")
+NY
+}

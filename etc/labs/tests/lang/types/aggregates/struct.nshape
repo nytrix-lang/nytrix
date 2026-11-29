@@ -18,7 +18,7 @@ struct Mixed {
    i64 total
 }
 
-struct PackedPair pack(1) {
+@packed struct PackedPair {
    i32 left,
    i64 right
 }

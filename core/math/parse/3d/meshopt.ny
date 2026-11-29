@@ -29,7 +29,7 @@ fn _meshopt_trace_enabled() bool {
    _meshopt_trace_cache == 1
 }
 
-layout MeshletBounds {
+@repr(c) struct MeshletBounds {
    f32 center_x,
    f32 center_y,
    f32 center_z,
@@ -40,7 +40,7 @@ layout MeshletBounds {
    f32 cone_cutoff
 }
 
-layout Meshlet {
+@repr(c) struct Meshlet {
    u32 vertex_offset,
    u32 triangle_offset,
    u32 vertex_count,

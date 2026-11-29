@@ -465,7 +465,7 @@ fn _cvp_lll_fast_reduce_rows(list basis, any delta=0.75, any eta=0.51, int max_s
 
 fn _cvp_env_bool(str name, bool fallback=false) bool {
    def v = env(name)
-   case v {
+   match v {
       "1", "true", "yes" -> true
       "0", "false", "no" -> false
       _ -> fallback

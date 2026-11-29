@@ -99,7 +99,7 @@ fn _emit_node(any tree, int depth, int max_depth) dict {
       }
       return {"ok":true, "text":to_str(value), "error":nil}
    }
-   def operator = case kind {
+   def operator = match kind {
       "add" -> "+"
       "subtract" -> "-"
       "multiply" -> "*"

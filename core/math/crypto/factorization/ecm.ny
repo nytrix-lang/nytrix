@@ -38,7 +38,7 @@ fn _ecm_micro_attempt(int B1) dict {
 }
 
 fn _ecm_micro_plan(int bits) list {
-   case bits {
+   match bits {
       0..40 -> [27, 32, 0]
       41..44 -> [47, 32, 0]
       45..48 -> [70, 32, 0]

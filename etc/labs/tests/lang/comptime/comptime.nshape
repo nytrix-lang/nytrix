@@ -295,7 +295,7 @@ fn static_branch_select() int {
 assert(static_branch_select() == 11, "comptime if prunes dead branch")
 
 fn static_case_select() int {
-   case comptime{ return 2 } {
+   match comptime{ return 2 } {
       1 -> { return missing_static_case_symbol() }
       2 -> { return 22 }
       _ -> { return missing_static_case_default() }
@@ -305,7 +305,7 @@ fn static_case_select() int {
 assert(static_case_select() == 22, "comptime case emits selected arm only")
 
 fn static_case_range_select() int {
-   case comptime{ return 0xffc1 } {
+   match comptime{ return 0xffc1 } {
       0x30..0x39 -> { return missing_static_range_digit() }
       0xffbe..0xffc9 -> { return 33 }
       _ -> { return missing_static_range_default() }
@@ -314,7 +314,7 @@ fn static_case_range_select() int {
 
 assert(static_case_range_select() == 33, "comptime case range emits selected arm only")
 
-layout CtReflectRecord {
+@repr(c) struct CtReflectRecord {
    i32 a
    f64 b
    bool c
@@ -322,12 +322,12 @@ layout CtReflectRecord {
    i32 tagged align(8) = 7
 }
 
-layout CtReflectJsonRecord {
+@repr(c) struct CtReflectJsonRecord {
    i32 answer
    bool active
 }
 
-layout CtReflectSoaRecord {
+@repr(c) struct CtReflectSoaRecord {
    i32 id
    bool active
 }
@@ -483,7 +483,7 @@ assert(code_has_attribute(reflected_attribute_node, "trace") &&
        "AST reflection queries attributes on parsed declarations")
 
 comptime template make_derived_shape(name, default_value) {
-   layout shape ${name} derive(default, load, store, zero, eq, hash, debug_str) pack(4) {
+   @repr(c) @pack(4) struct shape ${name} derive(default, load, store, zero, eq, hash, debug_str) {
       int value = ${default_value}
    }
 }

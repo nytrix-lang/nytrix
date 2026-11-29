@@ -2967,9 +2967,6 @@ int ny_pipeline_run(ny_options *opt) {
       case NY_T_COLON:
         kind = ":";
         break;
-      case NY_T_SEMI:
-        kind = ";";
-        break;
       case NY_T_DOT:
         kind = ".";
         break;

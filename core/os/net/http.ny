@@ -70,7 +70,7 @@ fn _http_has_ctl(any s) bool {
    mut i = 0
    def n = s.len
    while i < n {
-      if case load8(s, i) { 0, 10, 13 -> true _ -> false }{ return true }
+      if match load8(s, i) { 0, 10, 13 -> true _ -> false }{ return true }
       i += 1
    }
    false

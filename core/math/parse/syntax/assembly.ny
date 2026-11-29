@@ -25,7 +25,7 @@ fn _is_reg_prefix(int b) bool { b == 37 || b == 36 }
 
 @inline
 fn _is_operator_ch(int c) bool {
-   return case c {
+   return match c {
       35, 37, 38, 42, 43, 45, 47, 60, 61, 62, 94, 124, 126 -> true
       _ -> false
    }
@@ -33,7 +33,7 @@ fn _is_operator_ch(int c) bool {
 
 @inline
 fn _is_number_suffix(int c) bool {
-   return case c {
+   return match c {
       46, 66, 72, 79, 88, 95, 98, 104, 111, 120 -> true
       _ -> false
    }

@@ -137,7 +137,7 @@ fn asset_grid_cols(any win_w, any compact=false) int {
    "Runs the grid cols operation."
    if bool(compact) { return 1 }
    def ww = int(float(win_w))
-   case ww {
+   match ww {
       1420..1000000 -> 6
       1120..1419 -> 5
       840..1119 -> 4

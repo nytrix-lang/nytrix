@@ -3437,7 +3437,7 @@ fn _flatter_matmul_tag_report(dict rep, str selected, str kernel_method, int den
    rep["selected_kernel"] = selected
    rep["kernel_method"] = kernel_method
    rep["multiply_adds"] = dense_work
-   case selected {
+   match selected {
       "triangular" -> {
          rep["triangular_structural_work"] = tri_work
          rep["sparse_row_scaled_adds"] = sparse_work.get("row_scaled_adds", 0)
@@ -4494,7 +4494,7 @@ fn _flatter_schoenhage_phase(int rows, int phase, str strategy) dict {
    def n = max(0, rows)
    if n <= 1 { return _flatter_phase("none", 0, n) }
    if strategy == "proved1" {
-      return case phase {
+      return match phase {
          0 -> _flatter_phase("upper-triangular-size", 0, n)
          1 -> _flatter_phase("left", 0, max(2, n / 2))
          2 -> _flatter_phase("right", n / 2, n)
@@ -4502,7 +4502,7 @@ fn _flatter_schoenhage_phase(int rows, int phase, str strategy) dict {
       }
    }
    if strategy == "proved2" || strategy == "heuristic2" || strategy == "phase2" {
-      return case phase {
+      return match phase {
          0 -> _flatter_phase("left", 0, max(2, n / 2))
          1 -> _flatter_phase("right", n / 2, n)
          _ -> _flatter_phase("all", 0, n)
@@ -4510,7 +4510,7 @@ fn _flatter_schoenhage_phase(int rows, int phase, str strategy) dict {
    }
    if strategy == "heuristic1" {
       def start1 = n / 4
-      return case phase {
+      return match phase {
          0 -> _flatter_phase("left-rectangular", 0, max(2, n / 2))
          1 -> _flatter_phase("middle-rectangular", start1, min(n, max(start1 + 2, (3 * n) / 4)))
          2 -> _flatter_phase("right-rectangular", n / 2, n)
@@ -4518,7 +4518,7 @@ fn _flatter_schoenhage_phase(int rows, int phase, str strategy) dict {
       }
    }
    def start = n / 4
-   case phase {
+   match phase {
       0 -> _flatter_phase("middle", start, min(n, max(start + 2, (3 * n) / 4)))
       1 -> _flatter_phase("left", 0, max(2, n / 2))
       _ -> _flatter_phase("right", n / 2, n)

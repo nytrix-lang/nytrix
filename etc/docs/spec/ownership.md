@@ -41,8 +41,8 @@ can discharge its obligation. Reusing a moved value is rejected.
 > refer to declarations in the surrounding function.
 
 ```ny
-linear layout File { int fd }
-affine layout Socket { int fd }
+@repr(c) linear struct File { int fd }
+@repr(c) affine struct Socket { int fd }
 
 @borrows(value)
 @returns_borrow(value)

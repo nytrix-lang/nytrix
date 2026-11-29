@@ -238,7 +238,7 @@ fn _qs_factor_base_report(any n, any modulus, int bound) dict {
 }
 
 fn _qs_sieve_score_min(list base) int {
-   case base.len {
+   match base.len {
       0..23 -> 1
       24..31 -> 4
       _ -> 5
@@ -504,7 +504,7 @@ fn siqs_cutoff_tune_report(any n, int factor_base_bound=64, int polynomial_count
 }
 
 fn _mpqs_sieve_score_min(list base) int {
-   case base.len {
+   match base.len {
       0..47 -> _qs_sieve_score_min(base)
       _ -> 6
    }
@@ -5123,7 +5123,7 @@ fn mpqs_source_work_plan_report(any n, int max_factor_base_count=96, int max_pri
 }
 
 fn _mpqs_default_work_plan(int bits) list {
-   case bits {
+   match bits {
       _ if bits <= 16 -> [31, 3, 128, 20]
       _ if bits <= 28 -> [213, 3, 2000, 40]
       _ if bits <= 36 -> [337, 3, 4000, 44]

@@ -740,6 +740,8 @@ typedef struct layout_field_t {
   int is_array;      /* field is `[elem, size]` — element type in type_name */
   expr_t *array_len; /* array extent expression: integer literal or def-bound
                         deftype param name */
+  int has_offset;    /* `@offset(N)`: field placed at exactly `offset` bytes */
+  size_t offset;
 } layout_field_t;
 
 typedef VEC(layout_field_t) ny_layout_field_list;

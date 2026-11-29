@@ -2,6 +2,8 @@
  * Statement parser core: fn, let, mut, def, type, module, extern,
  * and top-level declaration parsing with attribute/directive handling.
  */
+#include <errno.h>
+
 static char *parse_name_splice_owned(parser_t *p) {
   token_t start = p->cur;
   parser_advance(p);
@@ -395,7 +397,6 @@ static stmt_t *parse_leading_deref_assign_stmt(parser_t *p) {
   token_t assign_tok = p->cur;
   parser_advance(p);
   expr_t *rhs = parse_assignment_rhs_expr(p);
-  parser_match(p, NY_T_SEMI);
   if (!rhs) {
     parser_error(p, assign_tok,
                  "expected expression after dereference assignment", NULL);
@@ -512,7 +513,7 @@ static bool stmt_token_looks_type_name(token_t tok) {
 }
 
 static bool stmt_token_can_follow_decl_name(token_kind kind) {
-  return kind == NY_T_ASSIGN || kind == NY_T_COMMA || kind == NY_T_SEMI ||
+  return kind == NY_T_ASSIGN || kind == NY_T_COMMA ||
          kind == NY_T_RBRACE || kind == NY_T_EOF;
 }
 
@@ -660,14 +661,6 @@ static stmt_t *make_resource_cleanup(parser_t *p, token_t tok,
 
 static const char *parse_missing_ident_hint(token_t tok, const char *what) {
   static char buf[192];
-  if (tok.kind == NY_T_SEMI) {
-    snprintf(buf, sizeof(buf),
-             "';' starts a line comment here; all text after it on this line "
-             "is ignored. Put the "
-             "%s name before ';' or on its own line",
-             what ? what : "binding");
-    return buf;
-  }
   if (tok.kind == NY_T_ASSIGN) {
     snprintf(buf, sizeof(buf), "did you forget the %s name before '='?",
              what ? what : "binding");
@@ -2155,7 +2148,6 @@ static stmt_t *parse_type_level_stmt(parser_t *p) {
   }
   const char *body_src =
       parser_type_src_text(p, body_start, p->prev.lexeme + p->prev.len);
-  parser_match(p, NY_T_SEMI);
   if (parser_register_type_alias(p, name, patterns, arity, body, name_tok,
                                  true)) {
     parser_type_alias *a = parser_find_type_alias(p, name);
@@ -2346,11 +2338,11 @@ static stmt_t *parse_operator_stmt_with_left(parser_t *p,
   if (!parse_operator_token(p->cur.kind)) {
     if (left_override) {
       parser_error(p, p->cur, "impl operator omits the left operand type",
-                   "write 'operator + Right: Return = target' inside impl");
+                   "write 'operator + Right Return = target' inside impl");
     } else {
       parser_error(p, p->cur,
                    "expected binary operator in operator declaration",
-                   "example: operator vec3 + vec3: vec3 = v_add");
+                   "example: operator vec3 + vec3 vec3 = v_add");
     }
     return NULL;
   }
@@ -2361,23 +2353,20 @@ static stmt_t *parse_operator_stmt_with_left(parser_t *p,
       parse_type_ref(p, "expected right operand type in operator declaration");
   if (!right_type)
     return NULL;
-  if (!parser_match(p, NY_T_COLON)) {
-    parser_error(p, p->cur, "expected ':' before operator return type",
-                 "example: operator vec3 * vec3: f64 = dot3");
-    return NULL;
-  }
+  /* The return type follows the right operand like a function return type.
+   * Old `operator A + B: R` declarations remain accepted during migration. */
+  (void)parser_match(p, NY_T_COLON);
   const char *return_type = parse_type_ref(p, "expected operator return type");
   if (!return_type)
     return NULL;
   if (!parser_match(p, NY_T_ASSIGN)) {
     parser_error(p, p->cur, "expected '=' before operator target function",
-                 "example: operator vec3 / f64: vec3 = divs");
+                 "example: operator vec3 / f64 vec3 = divs");
     return NULL;
   }
   const char *target = parse_operator_target_for_owner(p, target_owner);
   if (!target)
     return NULL;
-  parser_match(p, NY_T_SEMI);
 
   stmt_t *s = stmt_new(p->arena, NY_S_OPERATOR, tok);
   s->as.oper.op = op;
@@ -2419,6 +2408,40 @@ static size_t parse_align_attr(parser_t *p, const char *kind) {
   parser_expect(p, NY_T_RPAREN, "')' after attribute", NULL);
   (void)kind;
   return (size_t)val;
+}
+
+/*
+ * `offset(N)`: a byte offset, any non-negative integer (not a power of two).
+ */
+static size_t parse_offset_attr(parser_t *p) {
+  token_t kw = p->cur;
+  parser_advance(p);
+  if (!parser_match(p, NY_T_LPAREN)) {
+    parser_error(p, kw, "expected '(' after offset", NULL);
+    return 0;
+  }
+  if (p->cur.kind != NY_T_NUMBER) {
+    parser_error(p, p->cur, "expected a byte offset", "write '@offset(16)'");
+    return 0;
+  }
+  const char *num = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+  char *end = NULL;
+  errno = 0;
+  unsigned long long val = strtoull(num, &end, 0);
+  if (errno == ERANGE || !end || *end || val > SIZE_MAX)
+    parser_error(p, p->cur, "byte offset is out of range", NULL);
+  parser_advance(p);
+  parser_expect(p, NY_T_RPAREN, "')' after offset", NULL);
+  return (size_t)val;
+}
+
+static bool tok_is_field_layout_attr(parser_t *p) {
+  if (p->cur.kind != NY_T_AT)
+    return false;
+  token_t next = parser_peek(p);
+  return next.kind == NY_T_IDENT &&
+         ((next.len == 5 && strncmp(next.lexeme, "align", 5) == 0) ||
+          (next.len == 6 && strncmp(next.lexeme, "offset", 6) == 0));
 }
 
 static const char *parse_func_return_type(parser_t *p) {
@@ -2856,7 +2879,6 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
       proposition->as.logical.left = neg;
       proposition->as.logical.right = right;
     }
-    parser_match(p, NY_T_SEMI);
     parser_expect(p, NY_T_RBRACE, "'}' after lemma proposition", NULL);
     if (!proposition)
       return NULL;
@@ -2878,7 +2900,7 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
     parser_error(p, p->prev, "old function return separator",
                  "write 'fn name(params) RetType { ... }', without ':'");
     if (p->cur.kind != NY_T_LBRACE && p->cur.kind != NY_T_ASSIGN &&
-        p->cur.kind != NY_T_SEMI && p->cur.kind != NY_T_EOF)
+        p->cur.kind != NY_T_EOF)
       (void)parse_type_ref(p, "expected return type");
   } else {
     fn_stmt->as.fn.return_type = parse_func_return_type(p);
@@ -2945,7 +2967,6 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
   if (parser_match(p, NY_T_ASSIGN)) {
     token_t body_tok = p->prev;
     expr_t *e = p_parse_expr(p, 0);
-    parser_match(p, NY_T_SEMI);
     stmt_t *blk = stmt_new(p->arena, NY_S_BLOCK, body_tok);
     vec_reserve_arena(p->arena, &blk->as.block.body, 1);
     if (e) {
@@ -2963,7 +2984,7 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
     s->as.fn.src_end = p->prev.lexeme + p->prev.len;
     return s;
   }
-  if (parser_match(p, NY_T_SEMI) || (is_ext && p->cur.kind != NY_T_LBRACE) ||
+  if ((is_ext && p->cur.kind != NY_T_LBRACE) ||
       p->cur.kind == NY_T_RBRACE || p->cur.kind == NY_T_EOF) {
     stmt_t *s = fn_stmt;
     s->as.fn.name = name;
@@ -2975,28 +2996,13 @@ static stmt_t *parse_func_impl(parser_t *p, ny_attribute_list attrs) {
     s->as.fn.src_end = p->prev.lexeme + p->prev.len;
     return s;
   }
-  stmt_t *body = NULL;
-  if (p->cur.kind == NY_T_LBRACE) {
-    body = p_parse_block(p);
-  } else {
-
-    if (p->cur.kind == NY_T_EOF || p->cur.line > p->prev.line) {
-      parser_error(p, p->cur, "expected function body",
-                   "use '{ ... }', '= expr', or ';' for declarations");
-      stmt_free_members(fn_stmt);
-      return NULL;
-    }
-    token_t body_tok = p->cur;
-    expr_t *e = p_parse_expr(p, 0);
-    stmt_t *blk = stmt_new(p->arena, NY_S_BLOCK, body_tok);
-    vec_reserve_arena(p->arena, &blk->as.block.body, 2);
-    if (e) {
-      stmt_t *ret = stmt_new(p->arena, NY_S_RETURN, body_tok);
-      ret->as.ret.value = e;
-      vec_push_arena(p->arena, &blk->as.block.body, ret);
-    }
-    body = blk;
+  if (p->cur.kind != NY_T_LBRACE) {
+    parser_error(p, p->cur, "expected function body",
+                 "use '{ ... }' or '= expr' for function bodies");
+    stmt_free_members(fn_stmt);
+    return NULL;
   }
+  stmt_t *body = p_parse_block(p);
   const char *doc = NULL;
   if (body->as.block.body.len > 1) {
     stmt_t *s0 = body->as.block.body.data[0];
@@ -3153,13 +3159,11 @@ static stmt_t *parse_impl_stmt(parser_t *p) {
       parser_advance(p);
       parser_expect(p, NY_T_LBRACE, "'{' after 'law'", NULL);
       expr_t *law = p_parse_expr(p, 0);
-      parser_match(p, NY_T_SEMI);
-      parser_expect(p, NY_T_RBRACE, "'}' after law expr", NULL);
+        parser_expect(p, NY_T_RBRACE, "'}' after law expr", NULL);
       if (law)
         vec_push_arena(p->arena, &s->as.impl.laws, law);
       parser_match(p, NY_T_COMMA);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     bool is_operator = (p->cur.kind == NY_T_IDENT && p->cur.len == 8 &&
                         strncmp(p->cur.lexeme, "operator", 8) == 0);
@@ -3168,8 +3172,7 @@ static stmt_t *parse_impl_stmt(parser_t *p) {
       if (oper)
         vec_push_arena(p->arena, &s->as.impl.methods, oper);
       parser_match(p, NY_T_COMMA);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     if (p->cur.kind != NY_T_FN && p->cur.kind != NY_T_AT) {
       parser_error(
@@ -3186,7 +3189,6 @@ static stmt_t *parse_impl_stmt(parser_t *p) {
     if (method)
       vec_push_arena(p->arena, &s->as.impl.methods, method);
     parser_match(p, NY_T_COMMA);
-    parser_match(p, NY_T_SEMI);
   }
   p->current_impl_owner = prev_impl_owner;
   parser_expect(p, NY_T_RBRACE, "'}' after impl block", NULL);
@@ -3242,8 +3244,7 @@ static stmt_t *parse_extern_fn_decl(parser_t *p, token_t tok,
   if (parser_match(p, NY_T_COLON)) {
     parser_error(p, p->prev, "old extern return separator",
                  "write 'fn name(params) RetType', without ':'");
-    if (p->cur.kind != NY_T_AS && p->cur.kind != NY_T_SEMI &&
-        p->cur.kind != NY_T_EOF)
+    if (p->cur.kind != NY_T_AS && p->cur.kind != NY_T_EOF)
       (void)parse_type_ref(p, "expected return type");
   } else
     return_type = parser_parse_return_type_suffix(p, parse_type_ref,
@@ -3264,7 +3265,6 @@ static stmt_t *parse_extern_fn_decl(parser_t *p, token_t tok,
   } else if (default_link_name) {
     link_name = extern_default_symbol_name(p, name);
   }
-  parser_match(p, NY_T_SEMI);
   stmt_t *s = stmt_new(p->arena, NY_S_EXTERN, tok);
   s->as.ext.name = name;
   s->as.ext.params = params;
@@ -3284,8 +3284,6 @@ static stmt_t *parse_extern_block(parser_t *p, token_t tok, const char *lib) {
     vec_push_arena(p->arena, &blk->as.block.body, link);
   }
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
-    if (parser_match(p, NY_T_SEMI))
-      continue;
     token_t fn_tok = p->cur;
     stmt_t *decl = parse_extern_fn_decl(p, fn_tok, true);
     if (decl) {
@@ -3318,8 +3316,7 @@ static stmt_t *parse_extern(parser_t *p) {
       s->as.link.lib =
           arena_strndup(p->arena, p->cur.lexeme + 1, p->cur.len - 2);
       parser_advance(p);
-      parser_match(p, NY_T_SEMI);
-      return s;
+        return s;
     }
     if (p->cur.kind == NY_T_IDENT &&
         strncmp(p->cur.lexeme, "include", p->cur.len) == 0) {
@@ -3366,8 +3363,7 @@ static stmt_t *parse_extern(parser_t *p) {
           parser_advance(p);
         }
       }
-      parser_match(p, NY_T_SEMI);
-      stmt_t *s = stmt_new(p->arena, NY_S_INCLUDE, tok);
+        stmt_t *s = stmt_new(p->arena, NY_S_INCLUDE, tok);
       s->as.inc.path = path;
       s->as.inc.prefix = prefix;
       s->as.inc.is_std = is_std;
@@ -3383,11 +3379,6 @@ static stmt_t *parse_extern(parser_t *p) {
     size_t len = 0;
     const char *lib = parser_decode_string(p, p->cur, &len);
     parser_advance(p);
-    if (parser_match(p, NY_T_SEMI)) {
-      stmt_t *s = stmt_new(p->arena, NY_S_LINK, tok);
-      s->as.link.lib = lib;
-      return s;
-    }
     return parse_extern_block(p, tok, lib);
   }
   if (p->cur.kind == NY_T_LBRACE)
@@ -3508,7 +3499,6 @@ static stmt_t *parse_use(parser_t *p) {
   if (!first)
     return NULL;
   if (!parser_match(p, NY_T_COMMA)) {
-    parser_match(p, NY_T_SEMI);
     return first;
   }
   stmt_t *block = stmt_new_transparent_block(p, tok);
@@ -3519,7 +3509,6 @@ static stmt_t *parse_use(parser_t *p) {
       break;
     vec_push_arena(p->arena, &block->as.block.body, next);
   } while (parser_match(p, NY_T_COMMA));
-  parser_match(p, NY_T_SEMI);
   return block;
 }
 
@@ -3619,7 +3608,6 @@ static stmt_t *parse_module_profile_stmt(parser_t *p, bool is_internal) {
     break;
   }
   parser_expect(p, NY_T_RPAREN, "')' after module export profile", NULL);
-  parser_match(p, NY_T_SEMI);
   return ex;
 }
 
@@ -4135,11 +4123,129 @@ static stmt_t *parse_layout_guard_stmt(parser_t *p) {
   return s;
 }
 
+/*
+ * Layout control written as attributes before `struct`:
+ *   @repr(c)   ABI-shaped record (what `layout` declared): C field layout,
+ *              by-value FFI, resource qualifiers, deftype params, derive
+ *   @packed    pack(1)      @pack(N)   cap field alignment at N
+ *   @align(N)  aggregate alignment
+ * `layout Name` remains a deprecated spelling of `@repr(c) struct Name`.
+ */
+typedef struct {
+  bool repr_c;
+  size_t pack;
+  size_t align;
+  bool any;
+} ny_struct_attrs_t;
+
+static stmt_t *parse_struct_with_attrs(parser_t *p,
+                                       const ny_struct_attrs_t *attrs);
+
 static stmt_t *parse_struct(parser_t *p) {
+  return parse_struct_with_attrs(p, NULL);
+}
+
+/*
+ * True when the `@name(...)` run at the cursor ends at a struct declaration
+ * (`struct`, `layout`, or `linear`/`affine` followed by one). The parser
+ * state is restored either way.
+ */
+static bool attrs_precede_struct(parser_t *p) {
+  parser_t saved = *p;
+  while (p->cur.kind == NY_T_AT) {
+    parser_advance(p);
+    if (p->cur.kind < NY_T_IDENT || p->cur.kind > NY_T_ENUM)
+      break;
+    parser_advance(p);
+    if (p->cur.kind == NY_T_LPAREN) {
+      int depth = 0;
+      do {
+        if (p->cur.kind == NY_T_LPAREN)
+          ++depth;
+        else if (p->cur.kind == NY_T_RPAREN)
+          --depth;
+        parser_advance(p);
+      } while (depth > 0 && p->cur.kind != NY_T_EOF);
+    }
+  }
+  bool is_struct = p->cur.kind == NY_T_STRUCT ||
+                   ((tok_is_ident_text(p->cur, "linear") ||
+                     tok_is_ident_text(p->cur, "affine")) &&
+                    parser_peek(p).kind == NY_T_STRUCT);
+  *p = saved;
+  return is_struct;
+}
+
+/*
+ * Parse `@repr(c) @packed @pack(N) @align(N)` and then the struct, applying
+ * a `linear`/`affine` resource qualifier if one follows the attributes.
+ */
+static stmt_t *parse_attributed_struct(parser_t *p) {
+  ny_struct_attrs_t attrs = {0};
+  while (p->cur.kind == NY_T_AT) {
+    parser_advance(p);
+    token_t name = p->cur;
+    if (tok_is_ident_text(name, "packed")) {
+      parser_advance(p);
+      if (attrs.pack)
+        parser_error(p, name, "duplicate pack attribute", NULL);
+      attrs.pack = 1;
+    } else if (tok_is_ident_text(name, "pack")) {
+      if (attrs.pack)
+        parser_error(p, name, "duplicate pack attribute", NULL);
+      attrs.pack = parse_align_attr(p, "pack");
+    } else if (tok_is_ident_text(name, "align")) {
+      if (attrs.align)
+        parser_error(p, name, "duplicate align attribute", NULL);
+      attrs.align = parse_align_attr(p, "align");
+    } else if (tok_is_ident_text(name, "repr")) {
+      parser_advance(p);
+      parser_expect(p, NY_T_LPAREN, "'(' after repr", "write '@repr(c)'");
+      if (!tok_is_ident_text(p->cur, "c"))
+        parser_error(p, p->cur, "unknown struct representation",
+                     "the supported representation is '@repr(c)'");
+      parser_advance(p);
+      parser_expect(p, NY_T_RPAREN, "')' after repr", NULL);
+      attrs.repr_c = true;
+    } else {
+      parser_error(p, name, "unknown struct attribute",
+                   "struct attributes are @repr(c), @packed, @pack(N) and "
+                   "@align(N)");
+      parser_advance(p);
+    }
+    attrs.any = true;
+  }
+  const char *qualifier = NULL;
+  token_t qual_tok = p->cur;
+  if (tok_is_ident_text(p->cur, "linear") ||
+      tok_is_ident_text(p->cur, "affine")) {
+    qualifier = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+    parser_advance(p);
+    /*
+     * Resource ownership is tracked on ABI records only.
+     */
+    attrs.repr_c = true;
+  }
+  stmt_t *s = parse_struct_with_attrs(p, &attrs);
+  if (s && qualifier) {
+    if (s->kind == NY_S_LAYOUT)
+      s->as.layout.resource_qualifier = qualifier;
+    else
+      parser_error(p, qual_tok, "resource qualifier requires a struct", NULL);
+  }
+  return s;
+}
+
+static stmt_t *parse_struct_with_attrs(parser_t *p,
+                                       const ny_struct_attrs_t *attrs) {
   token_t tok = p->cur;
   bool is_layout = (tok.len == 6 && strncmp(tok.lexeme, "layout", 6) == 0);
   bool is_shape = (tok.len == 5 && strncmp(tok.lexeme, "shape", 5) == 0);
+  if (is_layout)
+    ny_diag_warning(tok, "'layout' is deprecated; write '@repr(c) struct'");
   if (is_shape)
+    is_layout = true;
+  if (attrs && attrs->repr_c)
     is_layout = true;
   if (tok.kind == NY_T_IDENT && is_shape) {
     parser_advance(p);
@@ -4185,8 +4291,8 @@ static stmt_t *parse_struct(parser_t *p) {
     }
     parser_expect(p, NY_T_RPAREN, "')' after deftype params", NULL);
   }
-  size_t align_override = 0;
-  size_t pack = 0;
+  size_t align_override = attrs ? attrs->align : 0;
+  size_t pack = attrs ? attrs->pack : 0;
   layout_derive_list derives = {0};
   while (p->cur.kind == NY_T_IDENT) {
     if (p->cur.len == 5 && strncmp(p->cur.lexeme, "align", 5) == 0) {
@@ -4195,6 +4301,8 @@ static stmt_t *parse_struct(parser_t *p) {
         parser_advance(p);
         continue;
       }
+      ny_diag_warning(p->cur, "postfix 'align(N)' is deprecated; write "
+                              "'@align(N)' before 'struct'");
       align_override = parse_align_attr(p, "align");
       continue;
     }
@@ -4204,6 +4312,8 @@ static stmt_t *parse_struct(parser_t *p) {
         parser_advance(p);
         continue;
       }
+      ny_diag_warning(p->cur, "postfix 'pack(N)' is deprecated; write "
+                              "'@packed' or '@pack(N)' before 'struct'");
       pack = parse_align_attr(p, "pack");
       continue;
     }
@@ -4252,6 +4362,26 @@ static stmt_t *parse_struct(parser_t *p) {
     }
   }
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
+    /*
+     * Field layout attributes: `@align(N)` and `@offset(N)` before the
+     * field type. Any other `@` starts an attached method.
+     */
+    int attr_align = 0;
+    int attr_has_offset = 0;
+    size_t attr_offset = 0;
+    while (tok_is_field_layout_attr(p)) {
+      parser_advance(p);
+      if (p->cur.len == 5) {
+        if (attr_align)
+          parser_error(p, p->cur, "duplicate @align on field", NULL);
+        attr_align = (int)parse_align_attr(p, "align");
+      } else {
+        if (attr_has_offset)
+          parser_error(p, p->cur, "duplicate @offset on field", NULL);
+        attr_offset = parse_offset_attr(p);
+        attr_has_offset = 1;
+      }
+    }
     if (parser_match(p, NY_T_PLUS)) {
       const char *bname = parse_qualified_name(p);
       if (bname) {
@@ -4263,8 +4393,7 @@ static stmt_t *parse_struct(parser_t *p) {
         }
       }
       parser_match(p, NY_T_COMMA);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     if (p->cur.kind == NY_T_IDENT && p->cur.len == 8 &&
         strncmp(p->cur.lexeme, "operator", 8) == 0) {
@@ -4272,16 +4401,14 @@ static stmt_t *parse_struct(parser_t *p) {
       if (oper)
         vec_push_arena(p->arena, methods, oper);
       parser_match(p, NY_T_COMMA);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     if (p->cur.kind == NY_T_FN || p->cur.kind == NY_T_AT) {
       stmt_t *method = parse_attached_method(p, owner);
       if (method)
         vec_push_arena(p->arena, methods, method);
       parser_match(p, NY_T_COMMA);
-      parser_match(p, NY_T_SEMI);
-      continue;
+        continue;
     }
     /*
      * Array field: `[elem, size] name` (type-first, comma separator — `;` is
@@ -4311,8 +4438,11 @@ static stmt_t *parse_struct(parser_t *p) {
       layout_field_t af = {.tok = field_tok,
                            .name = aname,
                            .type_name = elem,
+                           .width = attr_align,
                            .is_array = 1,
-                           .array_len = arr_len};
+                           .array_len = arr_len,
+                           .has_offset = attr_has_offset,
+                           .offset = attr_offset};
       vec_push_arena(p->arena, fields, af);
       if (p->cur.kind == NY_T_COMMA)
         parser_advance(p);
@@ -4348,9 +4478,13 @@ static stmt_t *parse_struct(parser_t *p) {
       ptr_tname[base_len + ptr_depth] = '\0';
       tname = ptr_tname;
     }
-    int field_align = 0;
+    int field_align = attr_align;
     if (p->cur.kind == NY_T_IDENT && p->cur.len == 5 &&
         strncmp(p->cur.lexeme, "align", 5) == 0) {
+      if (field_align)
+        parser_error(p, p->cur, "duplicate align on field", NULL);
+      ny_diag_warning(p->cur, "postfix field 'align(N)' is deprecated; write "
+                              "'@align(N)' before the field type");
       field_align = (int)parse_align_attr(p, "align");
     }
     expr_t *default_value = NULL;
@@ -4369,7 +4503,9 @@ static stmt_t *parse_struct(parser_t *p) {
                               .type_name = tname,
                               .width = field_align,
                               .default_value = default_value,
-                              .default_src = default_src};
+                              .default_src = default_src,
+                              .has_offset = attr_has_offset,
+                              .offset = attr_offset};
     vec_push_arena(p->arena, fields, f_field);
     if (p->cur.kind == NY_T_COMMA)
       parser_advance(p);
@@ -4568,7 +4704,6 @@ static stmt_t *parse_refine_stmt(parser_t *p) {
   parser_expect(p, NY_T_RPAREN, "')' after predicate variable", NULL);
   parser_expect(p, NY_T_LBRACE, "'{' before refinement predicate", NULL);
   expr_t *predicate = p_parse_expr(p, 0);
-  parser_match(p, NY_T_SEMI);
   parser_expect(p, NY_T_RBRACE, "'}' after refinement predicate", NULL);
   if (!base_type || !predicate)
     return NULL;
@@ -4602,7 +4737,6 @@ static stmt_t *parse_trait(parser_t *p) {
     if (method)
       vec_push_arena(p->arena, &s->as.trait.methods, method);
     parser_match(p, NY_T_COMMA);
-    parser_match(p, NY_T_SEMI);
   }
   parser_expect(p, NY_T_RBRACE, "'}' after trait body", NULL);
   return s;

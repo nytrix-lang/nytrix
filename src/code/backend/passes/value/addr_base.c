@@ -430,6 +430,85 @@ bool nyr_addr_disp_split(nyr_func_t *f) {
   return ok;
 }
 
+/*
+ * Late compare sinking. A select whose condition was computed several
+ * instructions earlier makes the encoder materialize the flag (setcc,
+ * movzx) and re-test it (test, cmov). Move a single-use pure compare to
+ * sit right before its select in the same block so the flags are live at
+ * the cmov. Operands are SSA values already defined above the compare, so
+ * moving it down never reads a value early. Experimental: enabled only with
+ * NYTRIX_CMP_SINK=1 until validated.
+ */
+bool nyr_cmp_sink_to_select(nyr_func_t *f) {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_CMP_SINK");
+    enabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (!enabled || !f || f->next_value <= 0 || f->len < 4)
+    return true;
+  size_t nv = (size_t)f->next_value;
+  uint32_t *uses = calloc(nv, sizeof(*uses));
+  int *defs = nyr_build_defs(f);
+  nyr_cfg_t cfg = {0};
+  bool ok = uses && defs && nyr_cfg_build(f, &cfg);
+  if (!ok) {
+    free(uses);
+    free(defs);
+    return uses && defs ? true : false;
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    const int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int s = 0; s < 6; ++s)
+      if (ops[s] >= 0 && (size_t)ops[s] < nv)
+        uses[ops[s]]++;
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      if (in->extra_args[k] >= 0 && (size_t)in->extra_args[k] < nv)
+        uses[in->extra_args[k]] += 2;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      if (in->phi_incoming[k].value >= 0 &&
+          (size_t)in->phi_incoming[k].value < nv)
+        uses[in->phi_incoming[k].value] += 2;
+  }
+  /*
+   * Walk backwards so moving one compare down never shifts a select that is
+   * still to be visited.
+   */
+  for (size_t i = f->len; i-- > 0;) {
+    const nyr_inst_t *sel = &f->data[i];
+    if (sel->op != NYIR_SELECT_I64 || sel->a < 0 || (size_t)sel->a >= nv ||
+        uses[sel->a] != 1 || defs[sel->a] < 0)
+      continue;
+    size_t c = (size_t)defs[sel->a];
+    if (c + 1 >= i || f->data[c].op != NYIR_CMP_I64 ||
+        f->data[c].dst != sel->a ||
+        cfg.inst_block[c] != cfg.inst_block[i] || f->data[c].symbol ||
+        f->data[c].extra_args_len)
+      continue;
+    nyr_inst_t moved = f->data[c];
+    memmove(&f->data[c], &f->data[c + 1], (i - 1 - c) * sizeof(*f->data));
+    f->data[i - 1] = moved;
+    /*
+     * The move shifted every instruction in (c, i): rebuild the position
+     * maps before matching the next select (a stale map once moved the
+     * wrong compare below its select: statemate failed verification).
+     */
+    free(defs);
+    nyr_cfg_free(&cfg);
+    defs = nyr_build_defs(f);
+    if (!defs || !nyr_cfg_build(f, &cfg)) {
+      free(defs);
+      free(uses);
+      return false;
+    }
+  }
+  nyr_cfg_free(&cfg);
+  free(uses);
+  free(defs);
+  return true;
+}
+
 bool nyr_addr_const_sink(nyr_func_t *f) {
   static int disabled = -1;
   if (disabled < 0) {

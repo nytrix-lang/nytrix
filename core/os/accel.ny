@@ -44,7 +44,7 @@ fn _accel_env_str_or(str key, str fallback) str {
 fn _accel_bool_or(any v, bool fallback) bool {
    if !is_str(v) { return fallback }
    def s = lower(strip(v))
-   case s {
+   match s {
       "1", "true", "yes", "on" -> true
       "0", "false", "no", "off" -> false
       _ -> fallback
@@ -53,7 +53,7 @@ fn _accel_bool_or(any v, bool fallback) bool {
 
 fn _accel_gpu_mode(str v) str {
    def s = lower(strip(v))
-   case s {
+   match s {
       "off", "auto", "opencl" -> s
       _ -> "auto"
    }
@@ -62,7 +62,7 @@ fn _accel_gpu_mode(str v) str {
 fn _accel_gpu_backend(str v) str {
    mut s = lower(strip(v))
    if eq(s, "off") { s = "none" }
-   case s {
+   match s {
       "none", "auto", "opencl", "cuda", "hip", "metal" -> s
       _ -> "auto"
    }
@@ -72,7 +72,7 @@ fn _accel_gpu_offload(str v) str {
    mut s = lower(strip(v))
    if eq(s, "true") || eq(s, "yes") { s = "on" }
    if eq(s, "false") || eq(s, "no") { s = "off" }
-   case s {
+   match s {
       "off", "auto", "on", "force" -> s
       _ -> "auto"
    }
@@ -82,7 +82,7 @@ fn _accel_target_const(str v) str {
    mut s = lower(strip(v))
    if eq(s, "off") { s = "none" }
    if eq(s, "cuda") || eq(s, "ptx") { s = "nvptx" } elif eq(s, "hip") || eq(s, "rocm") || eq(s, "gcn") || eq(s, "rdna") { s = "amdgpu" } elif eq(s, "opencl") || eq(s, "vulkan") || eq(s, "spv") { s = "spirv" } elif eq(s, "hsa") || eq(s, "hsa_code_object") || eq(s, "hsa-code-object") || eq(s, "rocm_hsa") { s = "hsaco" }
-   case s {
+   match s {
       "none", "auto", "nvptx", "amdgpu", "spirv", "hsaco" -> s
       _ -> "auto"
    }
@@ -92,7 +92,7 @@ fn _accel_object_const(str v) str {
    mut s = lower(strip(v))
    if eq(s, "obj") { s = "o" }
    if eq(s, "cubin") { s = "ptx" }
-   case s {
+   match s {
       "none", "auto", "ptx", "o", "spv", "hsaco" -> s
       _ -> "auto"
    }
@@ -100,7 +100,7 @@ fn _accel_object_const(str v) str {
 
 fn _accel_parallel_mode(str v) str {
    def s = lower(strip(v))
-   case s {
+   match s {
       "off", "auto", "threads" -> s
       _ -> "auto"
    }

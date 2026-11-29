@@ -9,7 +9,7 @@ shape type-layout-unknown-field {
   source ny <<'NY'
 use core
 
-layout BadLayout {
+@repr(c) struct BadLayout {
    i32 x
 }
 

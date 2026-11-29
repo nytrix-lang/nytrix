@@ -973,6 +973,8 @@ bool nyr_addr_base_reassoc(nyr_func_t *f);
 bool nyr_addr_const_sink(nyr_func_t *f);
 /* Late: one `B + C` per access so each folds C as a displacement. */
 bool nyr_addr_disp_split(nyr_func_t *f);
+/* Late: sink a single-use compare next to its select (NYTRIX_CMP_SINK=1). */
+bool nyr_cmp_sink_to_select(nyr_func_t *f);
 /* Versioned register promotion of a loop-invariant cell (runtime overlap check). */
 bool nyr_loop_store_promote(nyr_func_t *f);
 /* Split `br.if (c1 & c2)` loop tests into two compare-and-branch pairs. */

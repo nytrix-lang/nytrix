@@ -1,0 +1,18 @@
+shape struct-offset-unaligned {
+  family "compiler-errors/layout"
+  generator "error"
+  features ["error", "layout", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "is not a multiple of its alignment"
+  source ny <<'NY'
+use core
+
+@repr(c) struct BadAlign {
+   u8 first,
+   @offset(3) u32 second
+}
+
+print(__layout_size("BadAlign"))
+NY
+}

@@ -8,7 +8,7 @@ shape resource_dynamic_list_double_extraction {
   expect_message "linear resource 'files'"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 @consumes(file)
 fn dispose(File file) int { forget(file) 0 }
 fn run(int index) int {
@@ -34,7 +34,7 @@ shape resource_dynamic_dict_double_extraction {
   expect_message "linear resource 'files'"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 @consumes(file)
 fn dispose(File file) int { forget(file) 0 }
 fn run(str key) int {
@@ -60,9 +60,9 @@ shape resource_nested_collection_owner_reuse {
   expect_message "linear resource 'holder.files'"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 type FileList = list<File>
-layout Holder { FileList files, int tag }
+@repr(c) struct Holder { FileList files, int tag }
 @consumes(file)
 fn dispose(File file) int { forget(file) 0 }
 fn run(int index) int {
@@ -85,7 +85,7 @@ shape resource_collection_scalar_reads_positive {
   flags_matrix "--ownership-strict --native-only; --ownership-strict --native-backend=llvm"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 fn inspect(int index, str key) int {
    def list<File> files = [File(7), File(8)]
    def dict<str, File> entries = {"left": File(11)}

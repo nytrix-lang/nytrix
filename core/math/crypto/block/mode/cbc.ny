@@ -26,7 +26,7 @@ fn cbc_bit_flip_byte(list iv, list ct, int block_size, int pt_block_idx, int byt
    def diff = old_byte ^ new_byte
    mut new_iv = clone(iv)
    mut new_ct = clone(ct)
-   case pt_block_idx {
+   match pt_block_idx {
       0 -> { new_iv[byte_offset] = iv[byte_offset] ^ diff }
       _ -> {
          def prev_block_start = (pt_block_idx - 1) * block_size

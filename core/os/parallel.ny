@@ -20,7 +20,7 @@ fn _normalize_parallel_mode(any v) str {
    ;; prose. Compare the documented spellings directly: calling the general
    ;; string trim/lower helpers during module initialization recursively
    ;; re-entered the JIT's str.strip bridge before execution could start.
-   case v {
+   match v {
       "off", "auto", "threads" -> v
       _ -> "auto"
    }
@@ -28,7 +28,7 @@ fn _normalize_parallel_mode(any v) str {
 
 fn _normalize_scheduler_policy(any v) str {
    if !is_str(v) { return "auto" }
-   case v {
+   match v {
       "off", "direct", "auto", "work-stealing" -> v
       "work_stealing" -> "work-stealing"
       _ -> "auto"
@@ -103,7 +103,7 @@ fn parallel_min_work() int {
 }
 
 fn _parallel_status_reason(str mode, int threads_eff, int work_items, int min_work_eff) str {
-   case mode {
+   match mode {
       "off" -> "parallel_mode_off"
       _ -> (threads_eff <= 1 ? "single_thread_budget" :
          ((work_items > 0 && work_items < min_work_eff) ? "below_min_work" : "eligible"))
@@ -132,7 +132,7 @@ fn scheduler_policy() str {
 
 fn work_stealing_enabled(int work_items=0) bool {
    "Returns true when the thread runner should use work-stealing queues for this workload."
-   case scheduler_policy(){
+   match scheduler_policy(){
       "off", "direct" -> false
       "work-stealing" -> true
       _ -> parallel_should_threads(work_items) && thread_budget(work_items) > 1
@@ -140,7 +140,7 @@ fn work_stealing_enabled(int work_items=0) bool {
 }
 
 fn _active_scheduler_policy(str configured, bool stealing) str {
-   case configured {
+   match configured {
       "auto" -> stealing ? "work-stealing" : "direct"
       _ -> configured
    }

@@ -18,7 +18,7 @@ fn _vigenere_require_key(str key, str scope) bool {
    mut i = 0
    while i < key.len {
       def c = load8(key, i)
-      case c {
+      match c {
          65..90, 97..122 -> {}
          _ -> { crypto_fail(scope, "key must contain only alphabetic characters") }
       }
@@ -46,12 +46,12 @@ fn _vg_zero_list(int n) list {
 
 fn _vg_english_byte_score(int b) int {
    mut score = 0
-   case b {
+   match b {
       32..126 -> { score += 2 }
       9, 10, 13 -> { score += 1 }
       _ -> { score -= 5 }
    }
-   case b {
+   match b {
       32, 69 -> { score += 4 }
       65, 73, 78, 79, 83, 84, 95, 123, 125 -> { score += 3 }
       72 -> { score += 2 }
@@ -82,7 +82,7 @@ fn _vg_clean_alpha(str text) str {
    mut i = 0
    while i < text.len {
       def c = load8(text, i)
-      case c {
+      match c {
          65..90 -> { out = builder_append_byte(out, c) }
          97..122 -> { out = builder_append_byte(out, c - 32) }
          _ -> {}
@@ -101,7 +101,7 @@ fn _vg_avg_ic_for_len(str text, int key_len) f64 {
    mut i = 0
    while i < text.len {
       def c = load8(text, i)
-      case c {
+      match c {
          65..90 -> {
             def col = alpha_pos % key_len
             counts[col * 26 + c - 65] = counts[col * 26 + c - 65] + 1
@@ -172,7 +172,7 @@ fn _vg_key_for_len(str clean, int key_len) str {
    mut i = 0
    while i < clean.len {
       def c = load8(clean, i)
-      case c {
+      match c {
          65..90 -> {
             def col = i % key_len
             counts[col * 26 + c - 65] = counts[col * 26 + c - 65] + 1
@@ -246,7 +246,7 @@ fn _vg_transform(str text, str key, bool decrypt, str scope, str name) str {
    mut i = 0
    while i < text.len {
       def c = load8(text, i)
-      case c {
+      match c {
          65..90 -> {
             def key_val = load8(key, ki % key_len) - 65
             result = builder_append_byte(result, _vg_apply_shift(c - 65, key_val, decrypt) + 65)
@@ -324,7 +324,7 @@ fn index_of_coincidence(str text) f64 {
    mut i = 0
    while i < text.len {
       def c = load8(text, i)
-      case c {
+      match c {
          65..90 -> {
             def idx = c - 65
             freq_table[idx] = freq_table[idx] + 1

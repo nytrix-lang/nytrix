@@ -1997,7 +1997,7 @@ fn _img_abgr_from_id(int id) int {
 }
 
 fn _diacritic_to_num(int code) int {
-   case code {
+   match code {
       0x305 -> 1
       0x30d..0x30e -> code - 0x30d + 2
       0x310 -> 4
@@ -2429,7 +2429,7 @@ fn _tcsi_edit_ops(dict vt, ptr st, int co, int ro, ptr g, int dfg, int dbg, int 
 fn _tcsi_cursor_style(dict vt, ptr st, int u, int a0) any {
    if u != 113 { return nil }
    store8(st, 1, OFF_CURSOR_VISIBLE)
-   def cs = case a0 {
+   def cs = match a0 {
       0 -> vt.get("cursor_style_default", 2)
       1, 2 -> 1
       3, 4 -> 3
@@ -3945,7 +3945,7 @@ fn _vterm_printable_code(int k, int md) int {
       return out
    }
    if k >= KEY_KP_0 && k <= KEY_KP_9 { return 48 + (k - KEY_KP_0) }
-   case k {
+   match k {
       KEY_KP_DECIMAL -> 46
       KEY_KP_DIVIDE -> 47
       KEY_KP_MULTIPLY -> 42

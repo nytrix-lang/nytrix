@@ -176,7 +176,7 @@ shape aarch64_elf64_internal_link_run_aggregate_align16_integer {
   flags "--native-only --native-backend aarch64 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-aggregate-align16.o"
   expect object_link_run_i64_42
   source ny <<'NY'
-struct AlignedPair align(16) {
+@align(16) struct AlignedPair {
   i64 left,
   i64 right
 }
@@ -224,7 +224,7 @@ shape aarch64_elf64_internal_link_run_aggregate_packed {
   flags "--native-only --native-backend aarch64 --nyr-verify -emit-only -o /tmp/nytrix-aarch64-aggregate-packed.o"
   expect object_link_run_i64_42
   source ny <<'NY'
-struct Packed pack(1) {
+@packed struct Packed {
   i32 prefix,
   i64 value
 }

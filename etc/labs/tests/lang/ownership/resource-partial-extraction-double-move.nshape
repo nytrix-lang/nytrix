@@ -9,8 +9,8 @@ shape ownership_resource_partial_extraction_double_move {
   source ny <<'NY'
 use core
 
-linear layout File { int fd }
-layout ResourcePair { File left, int tag }
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
 
 fn move_field_twice() int {
   def ResourcePair pair = ResourcePair(File(11), 7)

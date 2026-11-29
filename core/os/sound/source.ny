@@ -121,7 +121,7 @@ fn sample_format(any src) int {
    if sf != 0 { return sf }
    def bits = d.get("bits", 16)
    def tag = d.get("format_tag", 1)
-   case int(bits){
+   match int(bits){
       8 -> SAMPLE_FMT_U8
       16 -> SAMPLE_FMT_S16
       24 -> SAMPLE_FMT_S24

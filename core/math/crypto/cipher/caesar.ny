@@ -14,7 +14,7 @@ use core.math.crypto.error
 fn _caesar_builder_take(list b) str { def out = builder_to_str(b) builder_free(b) out }
 
 fn _caesar_apply_shift(int c, int shift, bool digits=false) str {
-   case c {
+   match c {
       65..90 -> chr(((c - 65 + shift) % 26 + 26) % 26 + 65)
       97..122 -> chr(((c - 97 + shift) % 26 + 26) % 26 + 97)
       48..57 -> digits ? chr(((c - 48 + shift) % 10 + 10) % 10 + 48) : chr(c)

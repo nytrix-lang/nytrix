@@ -33,9 +33,6 @@ assert(int(from_calls.get("value", 0)) == 42,
        "resolved operators on call results retain their reachable target")
 def Meter powered = left ** 2
 assert(int(powered.get("value", 0)) == 361, "Ny-defined power operator overload")
-def Meter alias_powered = left ^^ 2
-assert(int(alias_powered.get("value", 0)) == 361,
-       "Ny power alias resolves to the power overload")
 def Meter toggled = left ^ right
 assert(int(toggled.get("value", 0)) == 4, "Ny-defined XOR operator overload")
 NY

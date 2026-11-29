@@ -7,7 +7,7 @@ shape match_wildcard_aggregate_return {
   expect compile_and_run
   source ny <<'NY'
 fn hsv_rgb(int sector, f64 value, f64 p, f64 q, f64 t) list {
-   case sector {
+   match sector {
       0 -> { return [value, t, p] }
       1 -> { return [q, value, p] }
       2 -> { return [p, value, t] }

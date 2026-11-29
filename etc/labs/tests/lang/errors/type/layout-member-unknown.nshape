@@ -9,7 +9,7 @@ shape type-layout-member-unknown {
   source ny <<'NY'
 use core
 
-layout HMPair {
+@repr(c) struct HMPair {
    i32 x
 }
 

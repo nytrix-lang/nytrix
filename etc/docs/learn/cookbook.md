@@ -67,7 +67,7 @@ assert(opcode_name(0x10) == "load", "table lookup")
 **Why it works:** The table is evaluated during compilation, and the function
 uses the generated lookup.
 
-## Classify with case
+## Classify with match
 
 **Problem:** Map a value to ordered literal and range categories.
 
@@ -75,7 +75,7 @@ uses the generated lookup.
 use core
 
 fn bucket(int n) str {
-   case n {
+   match n {
       0 -> "zero"
       1..9 -> "small"
       _ -> "large"
@@ -85,7 +85,7 @@ fn bucket(int n) str {
 assert(bucket(5) == "small", "range dispatch")
 ```
 
-**Why it works:** `case` checks literal and inclusive-range arms in source
+**Why it works:** `match` checks literal and inclusive-range arms in source
 order.
 
 ## Check a callback result
@@ -338,7 +338,7 @@ assert_eq(abs(-3), 3, "absolute value")
 use core
 
 fn step(str state, str input) str {
-   case state + ":" + input {
+   match state + ":" + input {
       "idle:start" -> "running"
       "running:stop" -> "idle"
       _ -> state
@@ -348,7 +348,7 @@ fn step(str state, str input) str {
 assert(step("idle", "start") == "running", "state machine")
 ```
 
-**Why it works:** Each `case` arm represents one transition, and `_` preserves
+**Why it works:** Each `match` arm represents one transition, and `_` preserves
 the current state for unknown input.
 
 ## Optional member access

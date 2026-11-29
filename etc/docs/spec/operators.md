@@ -21,7 +21,6 @@ a * b
 a / b
 a % b
 a ** b
-a ^^ b
 a ^ b
 ```
 
@@ -29,8 +28,7 @@ a ^ b
 
 1. Parentheses override the precedence table; custom declarations never change
    precedence.
-2. `**` and `^^` are right-associative exponentiation spellings; `^` is
-   bitwise XOR.
+2. `**` is right-associative exponentiation; `^` is bitwise XOR.
 3. `>>` is arithmetic for signed integers. Use `bshr` when the operation must
    fill with zero bits.
 4. Nytrix has no wrapping `+%` or `*%` operators. Use checked helpers when
@@ -40,9 +38,9 @@ Arithmetic operators work on numeric values that the active type and runtime
 path accept. The value type and compiler mode choose overflow, widening, and
 native-code behavior.
 
-`**` and `^^` are exponentiation spellings and are right-associative, so
-`2 ** 3 ** 2` parses as `2 ** (3 ** 2)`. `^^` is an alias for `**`; `^` is
-bitwise XOR.
+`**` is right-associative exponentiation, so `2 ** 3 ** 2` parses as
+`2 ** (3 ** 2)`. `^` is bitwise XOR. The former exponentiation alias `^^`
+is rejected with a migration hint.
 Since legacy `^` power and modern `^` XOR are lexically indistinguishable,
 migration requires an explicit dialect: `ny fmt --migrate-operators
 --assume-legacy-operators path` converts legacy `^` power and `^^` XOR to
@@ -71,23 +69,31 @@ Higher rows bind more tightly.
 
 | Level | Operators | Associativity |
 | --- | --- | --- |
-| 8 | `**`, `^^` | right |
-| 7 | `&`, `\|`, `^`, `<<`, `>>` | left |
-| 6 | `*`, `/`, `%` | left |
-| 5 | `+`, `-` | left |
-| 4 | `<`, `<=`, `>`, `>=`, `lo..hi` range | left |
-| 3 | `==`, `!=` | left |
-| 2 | `&&`, `??` | left |
-| 1 | `\|\|`, `a \|> f` | left |
+| 13 | `**` | right |
+| 12 | `*`, `/`, `%` | left |
+| 11 | `+`, `-` | left |
+| 10 | `<<`, `>>` | left |
+| 9 | `<`, `<=`, `>`, `>=`, `lo..hi` range | left |
+| 8 | `==`, `!=` | left |
+| 7 | `&` | left |
+| 6 | `^` | left |
+| 5 | `\|` | left |
+| 4 | `&&` | left |
+| 3 | `??` | left |
+| 2 | `\|\|` | left |
+| 1 | `a \|> f` | left |
 | - | `cond ? a : b`, assignment `=` and compound forms | right |
 
 Consequences worth noting:
 
-- Bitwise and shift operators bind tighter than `+` and `-`, so
-  `a & b + c` is `(a & b) + c`.
+- Addition binds tighter than shifts, and shifts bind tighter than bitwise
+  operations. `a & b + c` is `a & (b + c)`.
+- Bitwise `&` binds more tightly than `^`, which binds more tightly than `|`.
+  Equality binds more tightly than bitwise operators, so parenthesize a
+  bitwise result when comparing it: `(flags & 1) != 0`.
 - The range operator `..` binds with the ordering comparisons, so
   `1..n == 1..n` compares two range values.
-- `??` binds with `&&`, looser than `==`: `x == y ?? z` parses as
+- `??` binds between `&&` and `||`, looser than `==`: `x == y ?? z` parses as
   `(x == y) ?? z`.
 - Ternary and assignment are loosest. `a ? b : c = d` groups as
   `a ? b : (c = d)`.
@@ -122,7 +128,7 @@ impl Meter {
       Meter({"value": int(left.get("value", 0)) +
                     int(right.get("value", 0))})
    }
-   operator + self: self = add
+   operator + self self = add
 }
 
 def Meter left = Meter({"value": 19})
@@ -132,13 +138,13 @@ assert(int(total.get("value", 0)) == 42,
        "the operator uses its declared target")
 ```
 
-The operator body is a named function. The colon separates the right operand
-type from the return type; parameters elsewhere use the normal `Type name`
-spelling.
+The operator body is a named function. The return type follows the right
+operand type, as it does in function signatures. Older declarations with a
+colon separator remain accepted during migration.
 
 ## Related
 
 - [Syntax](syntax.md) for source spelling.
 - [Values](values.md) for equality and representation.
 - [Types](types.md) for numeric and native type constraints.
-- [Control Flow](control-flow.md) for `if`, loops, `case`, and `match`.
+- [Control Flow](control-flow.md) for `if`, loops, and `match`.

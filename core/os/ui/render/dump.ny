@@ -1255,7 +1255,7 @@ fn path_named(any name, any cli_dump_dir="") str {
 
 fn _snapshot_ext() str {
    def raw = str.lower(str.strip(common.env_trim("NY_UI_BATCH_DUMP_EXT")))
-   case raw {
+   match raw {
       "tga", ".tga" -> ".tga"
       "png", ".png" -> ".png"
       _ -> ".png"
@@ -1464,7 +1464,7 @@ fn suite_exit_enabled() bool {
 fn gizmo_mode(any name, any fallback) int {
    "Parses a gizmo mode name into its numeric mode."
    def s = str.lower(str.strip(to_str(name)))
-   case s {
+   match s {
       "1", "rotate", "rot", "r" -> 1
       "2", "scale", "s" -> 2
       "0", "move", "translate", "g", "w" -> 0

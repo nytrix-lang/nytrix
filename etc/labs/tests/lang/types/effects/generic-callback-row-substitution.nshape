@@ -194,7 +194,7 @@ fn invoke_while_mixed(bool update) int {
 @effects(io)
 fn invoke_for_mixed() int {
   mut callback = pure_answer
-  for (mut i = 0 i < 1 i += 1) {
+  for i in 0..0 {
     callback = print_answer
   }
   run_eff(callback)

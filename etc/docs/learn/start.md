@@ -40,7 +40,7 @@ use core
 ; Declares a function that maps an integer to a string.
 fn label(int value) str {
    ; Selects one result from ordered matching arms.
-   case value {
+   match value {
       ; Returns "zero" for the exact value zero.
       0 -> "zero"
       ; Returns "one" for the exact value one.

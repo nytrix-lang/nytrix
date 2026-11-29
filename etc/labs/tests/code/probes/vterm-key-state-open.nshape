@@ -11,7 +11,7 @@ use core.os.ui.window.consts
 use core.os.ui.window.input as ui
 use core.os.ui.render.viewer.vterm as vterm
 mut vt = vterm.new(80, 24, {"regular": 0, "bold": 0, "italic": 0, "emoji": 0}, 0, 0)
-case vterm.open(vt, "/bin/sh", ["sh", "-c", "sleep 1"]){
+match vterm.open(vt, "/bin/sh", ["sh", "-c", "sleep 1"]){
    ok(next_vt) -> { vt = next_vt }
    err(e) -> { panic("vterm open failed: " + to_str(e)) }
 }

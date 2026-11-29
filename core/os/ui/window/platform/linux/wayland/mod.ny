@@ -2153,7 +2153,7 @@ fn _ensure_custom_cursor_buffer(any cursor, any globals) bool {
 }
 
 fn _wl_cursor_shape_names(int shape) list {
-   case shape {
+   match shape {
       ARROW_CURSOR -> ["default", "left_ptr", "arrow"]
       IBEAM_CURSOR -> ["text", "xterm", "ibeam"]
       CROSSHAIR_CURSOR -> ["crosshair", "cross"]

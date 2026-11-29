@@ -8,7 +8,7 @@ shape ownership_rule_resource_move_reassignment_positive {
   source ny <<'NY'
 use core
 
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 @consumes(file)
 fn close_file(File file) int {

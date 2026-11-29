@@ -9,12 +9,12 @@ shape codegen_eq {
 use core
 use core.compiler.codegen (eq_for)
 
-layout GeneratedEqRecord {
+@repr(c) struct GeneratedEqRecord {
    i32 value
    bool enabled
    f32 precision
 }
-layout record LegacyEqRecord derive(eq) {
+@repr(c) struct record LegacyEqRecord derive(eq) {
    i32 value
    bool enabled
    f32 precision

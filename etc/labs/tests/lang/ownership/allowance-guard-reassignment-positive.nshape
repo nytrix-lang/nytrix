@@ -7,7 +7,7 @@ shape ownership_allowance_guard_reassignment_positive {
   expect compile_and_run
   source ny <<'NY'
 use core
-layout AllowanceGuard {
+@repr(c) struct AllowanceGuard {
    i32 value
 }
 @allowance(x, [1,2])

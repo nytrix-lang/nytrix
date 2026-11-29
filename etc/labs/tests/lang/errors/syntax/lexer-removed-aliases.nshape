@@ -1,0 +1,60 @@
+shape lexer_removed_power_alias {
+  family "syntax"
+  generator "error"
+  features [error syntax lexer diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "operator '^^' is not supported"
+  source ny <<'NY'
+def value = 2 ^^ 3
+NY
+}
+
+shape lexer_removed_power_assignment_alias {
+  family "syntax"
+  generator "error"
+  features [error syntax lexer diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "operator '^^=' is not supported"
+  source ny <<'NY'
+mut value = 2
+value ^^= 3
+NY
+}
+
+shape lexer_removed_null_alias {
+  family "syntax"
+  generator "error"
+  features [error syntax lexer diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "'NULL' is not used in Nytrix"
+  source ny <<'NY'
+def value = NULL
+NY
+}
+
+shape lexer_removed_lambda_alias {
+  family "syntax"
+  generator "error"
+  features [error syntax lexer diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "'lambda' is not used in Nytrix"
+  source ny <<'NY'
+def value = lambda(x) { x }
+NY
+}
+
+shape lexer_unterminated_brace_comment {
+  family "syntax"
+  generator "error"
+  features [error syntax lexer diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "unterminated block comment"
+  source ny <<'NY'
+;{ unclosed block
+NY
+}

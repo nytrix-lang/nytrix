@@ -21,7 +21,7 @@ use core.math.crypto.encoding.xor
 
 @inline
 fn _is_alpha_byte(int c) bool {
-   case c {
+   match c {
       65..90, 97..122 -> true
       _ -> false
    }
@@ -29,7 +29,7 @@ fn _is_alpha_byte(int c) bool {
 
 @inline
 fn _is_printable_byte(int c) bool {
-   case c {
+   match c {
       9, 10, 13 -> true
       32..126 -> true
       _ -> false
@@ -38,7 +38,7 @@ fn _is_printable_byte(int c) bool {
 
 @inline
 fn _is_upper_vowel_byte(int c) bool {
-   case c {
+   match c {
       65, 69, 73, 79, 85, 89 -> true
       _ -> false
    }
@@ -46,7 +46,7 @@ fn _is_upper_vowel_byte(int c) bool {
 
 @inline
 fn _is_digit_byte(int c) bool {
-   case c {
+   match c {
       48..57 -> true
       _ -> false
    }
@@ -54,7 +54,7 @@ fn _is_digit_byte(int c) bool {
 
 @inline
 fn _is_symbol_byte(int c) bool {
-   case c {
+   match c {
       33..64, 91..96, 123..126 -> true
       _ -> false
    }

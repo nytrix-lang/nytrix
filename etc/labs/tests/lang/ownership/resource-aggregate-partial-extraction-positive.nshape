@@ -8,8 +8,8 @@ shape ownership_resource_aggregate_partial_extraction_positive {
   flags "--ownership-strict --nyr-verify"
   source ny <<'NY'
 use core
-linear layout File { int fd }
-layout Pair { File left, File right }
+@repr(c) linear struct File { int fd }
+@repr(c) struct Pair { File left, File right }
 
 @consumes(file)
 fn dispose(File file) int { forget(file) 0 }

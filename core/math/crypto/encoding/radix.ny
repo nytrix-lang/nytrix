@@ -24,7 +24,7 @@ mut _BASE91_DEFAULT = nil
 
 fn digit_value(int ch) int {
    "Return numeric digit value for ASCII code ch, or -1 if invalid."
-   case ch {
+   match ch {
       48..57 -> ch - 48
       97..122 -> 10 + ch - 97
       65..90 -> 10 + ch - 65
@@ -181,7 +181,7 @@ fn base62_decode_bytes(str s) ?list {
 
 @inline
 fn _radix_is_ws(int c) bool {
-   return case c {
+   return match c {
       9, 10, 13, 32 -> true
       _ -> false
    }
@@ -232,7 +232,7 @@ fn _radix_clean_whitespace(str s) str {
 }
 
 fn _base45_value(int c) int {
-   return case c {
+   return match c {
       48..57 -> c - 48
       65..90 -> 10 + c - 65
       32 -> 36
@@ -331,7 +331,7 @@ fn ascii85_decode(str s) str {
 }
 
 fn _base92_value(int c) int {
-   return case c {
+   return match c {
       33 -> 0
       35..95 -> c - 34
       97..125 -> c - 35
@@ -502,7 +502,7 @@ fn base58_encode_bytes(list bytes) str {
 }
 
 fn _base58_value(int c) int {
-   return case c {
+   return match c {
       49..57 -> c - 49
       65..72 -> 9 + c - 65
       74..78 -> 17 + c - 74

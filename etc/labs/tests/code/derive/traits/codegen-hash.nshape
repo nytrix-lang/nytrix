@@ -9,12 +9,12 @@ shape codegen_hash {
 use core
 use core.compiler.codegen (hash_for)
 
-layout GeneratedHashRecord {
+@repr(c) struct GeneratedHashRecord {
    i32 value
    bool enabled
    f32 precision
 }
-layout record LegacyHashRecord derive(hash) {
+@repr(c) struct record LegacyHashRecord derive(hash) {
    i32 value
    bool enabled
    f32 precision

@@ -240,7 +240,7 @@ fn _curl_error(int code) str {
 fn _curl_auth_mask(any v, int fallback=1) int {
    if is_int(v) { return v }
    def s = lower(strip(to_str(v)))
-   case s {
+   match s {
       "", "basic" -> 1
       "digest" -> 2
       "negotiate", "gssapi", "spnego" -> 4
@@ -256,7 +256,7 @@ fn _curl_auth_mask(any v, int fallback=1) int {
 fn _curl_http_version(any v) int {
    if is_int(v) { return v }
    def s = lower(strip(to_str(v)))
-   case s {
+   match s {
       "", "auto", "none" -> 0
       "1", "1.0", "http/1.0" -> 1
       "1.1", "http/1.1" -> 2
@@ -272,7 +272,7 @@ fn _curl_http_version(any v) int {
 fn _curl_ip_resolve(any v) int {
    if is_int(v) { return v }
    def s = lower(strip(to_str(v)))
-   case s {
+   match s {
       "4", "v4", "ipv4" -> 1
       "6", "v6", "ipv6" -> 2
       _ -> 0
@@ -283,7 +283,7 @@ fn _curl_postredir(any v) int {
    if is_int(v) { return v }
    if v ? false : true { return 0 }
    def s = lower(strip(to_str(v)))
-   case s {
+   match s {
       "all", "true", "1", "yes", "on" -> 7
       "301" -> 1
       "302" -> 2

@@ -342,7 +342,7 @@ fn _clear_key_masks() any {
 fn _key_mask_set(int key) any {
    if key < 0 || key >= 512 { return 0 }
    def bit = 1 << (key & 63)
-   case key / 64 {
+   match key / 64 {
       0 -> { _key_mask_0 = _key_mask_0 | bit }
       1 -> { _key_mask_1 = _key_mask_1 | bit }
       2 -> { _key_mask_2 = _key_mask_2 | bit }
@@ -358,7 +358,7 @@ fn _key_mask_set(int key) any {
 fn _key_mask_has(int key) bool {
    if key < 0 || key >= 512 { return false }
    def bit = 1 << (key & 63)
-   case key / 64 {
+   match key / 64 {
       0 -> (_key_mask_0 & bit) != 0
       1 -> (_key_mask_1 & bit) != 0
       2 -> (_key_mask_2 & bit) != 0
@@ -629,7 +629,7 @@ fn tile_editor_shell(f64 ww, f64 wh, f64 gap=10.0, f64 left_ratio=0.27, f64 top_
 fn tile_editor_shell_preset(str name, f64 ww, f64 wh, f64 gap=10.0) dict {
    "Returns named editor shell layout presets."
    def preset = str.lower(str.strip(to_str(name)))
-   case preset {
+   match preset {
       "probe", "validate", "validation" -> _tile_editor_shell_cfg(ww, wh, gap, 0.30, 0.30, 0.22,
          [0.30, 0.22, 0.48], [1.02, 1.04], [1.10, 0.88, 0.82, 0.88])
       "graph", "nodes" -> _tile_editor_shell_cfg(ww, wh, gap, 0.24, 0.42, 0.18,
@@ -4853,7 +4853,7 @@ fn _color_hsv_to_rgb(f64 h, f64 s, f64 v) list {
    def p = v * (1.0 - s)
    def q = v * (1.0 - s * f)
    def t = v * (1.0 - s * (1.0 - f))
-   case sector {
+   match sector {
       0 -> { return [v, t, p] }
       1 -> { return [q, v, p] }
       2 -> { return [p, v, t] }

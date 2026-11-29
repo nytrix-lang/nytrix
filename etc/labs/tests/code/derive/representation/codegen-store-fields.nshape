@@ -12,7 +12,7 @@ use core.compiler.codegen (store_fields_for, store_dict_for, new_for,
 
 fn computed_store_default() int { return 29 }
 
-layout GeneratedStoreRecord {
+@repr(c) struct GeneratedStoreRecord {
    i32 count
    bool enabled
    int computed = computed_store_default()
@@ -20,7 +20,7 @@ layout GeneratedStoreRecord {
    f64 scale
    str label
 }
-layout record LegacyStoreRecord derive(store, load) {
+@repr(c) struct record LegacyStoreRecord derive(store, load) {
    i32 count
    bool enabled
    int computed = computed_store_default()

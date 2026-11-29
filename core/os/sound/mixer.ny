@@ -233,7 +233,7 @@ fn reset_fx() any {
 ;; Updates the fx param and returns the resulting state.
 fn set_fx_param(str name, any value) any {
    def v = value + 0.0
-   case name {
+   match name {
       "drive", "saturation", "distortion" -> { _fx_drive = clamp01(v) }
       "compress", "compression", "comp" -> { _fx_comp = clamp01(v) }
       "hpf", "highpass", "high_pass" -> { _fx_hpf = clamp(v, 10.0, 12000.0) }
@@ -254,7 +254,7 @@ fn set_fx_param(str name, any value) any {
 
 ;; Returns the fx param.
 fn get_fx_param(str name) f64 {
-   case name {
+   match name {
       "drive", "saturation", "distortion" -> _fx_drive
       "compress", "compression", "comp" -> _fx_comp
       "hpf", "highpass", "high_pass" -> _fx_hpf
@@ -275,7 +275,7 @@ fn get_fx_param(str name) f64 {
 
 ;; Returns the result of the `fx_preset` operation.
 fn fx_preset(str name) any {
-   case name {
+   match name {
       "clean" -> {
          _fx_drive = 0.04
          _fx_comp = 0.14

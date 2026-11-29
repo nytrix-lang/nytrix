@@ -1,40 +1,40 @@
 <!-- nytrix-doc: {"audience":"user","featured":false,"group":"spec","order":110,"summary":"Pattern matching forms, bindings, ranges, and exhaustiveness behavior."} -->
 # Patterns
 
-Patterns describe value dispatch in `case` and `match` forms. A branch can be
+Patterns describe value dispatch in `match` expressions. A branch can be
 selected by a literal value, literal set, range, wildcard, or value shape.
 
 ## Contents
 
-- [Case and match patterns](#case-patterns)
+- [Literal and range patterns](#literal-and-range-patterns)
 - [Arm order and exhaustiveness](#arm-order)
 - [Diagnostics](#diagnostics)
 
 ```ny
-case value { 1 -> "one" }
+match value { 1 -> "one" }
 match value { Option.Some(item) -> item }
 ```
 
 ## Rules
 
-1. Use `case` for literal, literal-set, and range dispatch; use `match` for
-   value-shape and ADT-variant dispatch.
+1. Use `match` for literal, literal-set, range, value-shape and ADT-variant
+   dispatch.
 2. Arms run in source order. Put specific arms before broader ones and keep a
    wildcard fallback last.
 3. A failed guard continues to the next arm. Payload bindings are scoped to
    the arm that declares them.
-4. ADT `match` must cover every variant. `case` without a wildcard can fall
-   through when no arm matches.
+4. ADT `match` must cover every variant. For value dispatch without an
+   exhaustive variant set, include an explicit wildcard fallback.
 
-## Case patterns
+## Literal and range patterns
 
-`case` performs value dispatch:
+`match` performs value dispatch:
 
 ```ny
 use core
 
 fn byte_class(int byte) str {
-   case byte {
+   match byte {
       9, 10, 13 -> "space"
       32..126 -> "printable"
       _ -> "other"
@@ -99,12 +99,12 @@ assert(positive_radius(Shape.Circle(4)) == 4, "guard matches")
 assert(positive_radius(Shape.Circle(0)) == 0, "guard falls through")
 ```
 
-When arms use only literals or ranges, `case` is the direct form.
+When arms use only literals or ranges, use `match` with the same arm syntax.
 
 ## Wildcard
 
 > **Note:** This is a single match-arm form; place it inside a `match` or
-> `case` expression.
+> `match` expression.
 
 ```ny
 _ -> fallback
@@ -120,7 +120,7 @@ Arms are checked in source order. Put specific arms before broad arms:
 use core
 
 fn status_class(int code) str {
-   case code {
+   match code {
       404 -> "missing"
       400..499 -> "client-error"
       500..599 -> "server-error"
@@ -137,8 +137,8 @@ Reversing the first two arms would select `"client-error"` for `404` too.
 ## Exhaustiveness and binding
 
 A `match` over an ADT is exhaustive when the arms cover every variant; the
-compiler rejects a non-exhaustive ADT match. A `case` is exhaustive only with a
-wildcard arm; without one, an unmatched value falls through. The compiler
+compiler rejects a non-exhaustive ADT match. Non-ADT dispatch should include
+a wildcard arm for an unmatched value. The compiler
 checks duplicate variants, payload arity, unknown constructors, and
 non-exhaustive ADT matches.
 
@@ -158,7 +158,7 @@ fn sign_name(int x) str {
    if(x < 0){
       "negative"
    } else {
-      case x {
+      match x {
          0 -> "zero"
          _ -> "positive"
       }
@@ -182,6 +182,6 @@ Pattern bugs include:
 
 ## Related
 
-- [Control Flow](control-flow.md) for `case`, `match`, loops, and cleanup.
+- [Control Flow](control-flow.md) for `match`, loops, and cleanup.
 - [Operators](operators.md) for comparisons and boolean operators.
 - [Syntax](syntax.md) for source spellings.

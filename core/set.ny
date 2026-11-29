@@ -87,7 +87,7 @@ fn _set_insert(set s, any key) set {
    while probes < cap {
       def off = 16 + idx * 24
       def st = load64_i(s, off + 16)
-      case st {
+      match st {
          0 -> {
             store64(s, retain(key), off)
             store64(s, 1, off + 8)
@@ -135,7 +135,7 @@ fn _set_has_existing(any s, any key) bool {
    while probes < cap {
       def off = 16 + idx * 24
       def st = load64_i(s, off + 16)
-      case st {
+      match st {
          0 -> { return false }
          1 if core_ref.eq(load64(s, off), key) -> { return true }
          _ -> {}
@@ -184,7 +184,7 @@ fn _set_remove(any s, any key) any {
    while probes < cap {
       def off = 16 + idx * 24
       def st = load64_i(s, off + 16)
-      case st {
+      match st {
          0 -> { return s }
          1 if core_ref.eq(load64(s, off), key) -> {
             return _set_tombstone_at(s, off)

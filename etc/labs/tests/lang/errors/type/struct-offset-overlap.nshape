@@ -1,0 +1,18 @@
+shape struct-offset-overlap {
+  family "compiler-errors/layout"
+  generator "error"
+  features ["error", "layout", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "overlaps the previous field"
+  source ny <<'NY'
+use core
+
+@repr(c) struct BadOffset {
+   u64 first,
+   @offset(4) u64 second
+}
+
+print(__layout_size("BadOffset"))
+NY
+}

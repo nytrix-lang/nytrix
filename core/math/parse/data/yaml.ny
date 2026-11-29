@@ -73,7 +73,7 @@ fn _yaml_numeric_like(str v) bool {
 }
 
 fn _yaml_literal_kind(any lo) int {
-   case lo {
+   match lo {
       "true", "yes", "on" -> 1
       "false", "no", "off" -> 2
       "null", "~" -> 3
@@ -86,7 +86,7 @@ fn _yaml_scalar(any raw) any {
    if v.len == 0 { return "" }
    def lo = str.lower(v)
    def lit = _yaml_literal_kind(lo)
-   if lit > 0 { return case lit { 1 -> true 2 -> false _ -> 0 } }
+   if lit > 0 { return match lit { 1 -> true 2 -> false _ -> 0 } }
    if load8(v, 0) == 91 && load8(v, v.len - 1) == 93 {
       def inner = str.str_slice(v, 1, v.len - 1)
       def parts = str.split(inner, ",")

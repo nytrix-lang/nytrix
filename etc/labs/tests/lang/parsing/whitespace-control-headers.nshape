@@ -7,18 +7,19 @@ shape whitespace_control_headers {
   expect compile_and_run
   source ny <<'NY'
 mut total = 0
-for (mut i = 0 i < 3 i += 1) {
+for i in 0..2 {
    total += i
 }
 if (def seed = 10 seed == 10) {
    total += seed
 }
-while (mut target = 15 total < target) {
+def target = 15
+while total < target {
    total += 1
 }
 total += 0 ; a trailing semicolon comment
 ;; A standalone semicolon comment after control headers.
 assert(total == 15,
-       "whitespace-separated control headers preserve semicolon comments")
+       "control headers preserve semicolon comments")
 NY
 }

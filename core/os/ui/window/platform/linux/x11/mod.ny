@@ -2184,7 +2184,7 @@ fn get_key_state(any win, int key) int {
 }
 
 fn _x11_mouse_button_mask_for_ny_button(int button) int {
-   case button {
+   match button {
       0 -> Button1Mask
       1 -> Button3Mask
       2 -> Button2Mask
@@ -4473,14 +4473,14 @@ fn _translate_keycode(any win, int keycode) int {
 }
 
 fn _modifier_bit_for_key_event(int key, int scancode) int {
-   case key {
+   match key {
       KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT -> { return MOD_SHIFT }
       KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL -> { return MOD_CONTROL }
       KEY_LEFT_ALT, KEY_RIGHT_ALT -> { return MOD_ALT }
       KEY_LEFT_SUPER, KEY_RIGHT_SUPER -> { return MOD_SUPER }
       _ -> {}
    }
-   case int(scancode){
+   match int(scancode){
       50, 62 -> { return MOD_SHIFT }
       37, 105 -> { return MOD_CONTROL }
       64, 108 -> { return MOD_ALT }

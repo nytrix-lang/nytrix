@@ -1004,7 +1004,7 @@ fn _idct_emit_rows(list blk, any out, int out_len, int off, int step_x, int step
       def fv7 = _c_u8(_jpeg_descale(tmp10 - tmp3, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
       mut x = 0
       while x < 8 {
-         def fv = case x {
+         def fv = match x {
             1 -> fv1
             2 -> fv2
             3 -> fv3

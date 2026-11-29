@@ -1288,7 +1288,7 @@ fn _branch_condition(str a, str m) str {
 
 fn _setcc_condition(str m) str {
    def s = _normalized_token(m)
-   case s {
+   match s {
       "sete", "setz" -> "eq"
       "setne", "setnz" -> "ne"
       "seta", "setnbe" -> "ugt"
@@ -3149,7 +3149,7 @@ fn _vsa_shape_confidence(dict sh, str cls) int {
 }
 
 fn _vsa_shape_role(str cls) str {
-   case cls {
+   match cls {
       "indexed_memory" -> "array"
       "strided_offset_cluster" -> "array_or_struct"
       "struct_offset_cluster" -> "struct"
@@ -6453,7 +6453,7 @@ fn _clean_direct_noreturn_name(str name0) bool {
    if name.len == 0 { return false }
    name = str.str_replace(name, "@plt", "")
    name = str.str_replace(name, "__imp_", "")
-   case name {
+   match name {
       "exit", "_exit", "abort", "quick_exit", "__stack_chk_fail", "__assert_fail",
       "panic", "fatal", "err", "errx" -> true
       _ -> false

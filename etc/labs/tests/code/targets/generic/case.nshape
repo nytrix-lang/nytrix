@@ -8,7 +8,7 @@ shape case_target {
   expect_exit 30
   source ny <<'NY'
 fn classify(v) {
-  case v {
+  match v {
     1..9 if v % 2 == 0 -> 20
     1..9 -> 10
     _ -> 0

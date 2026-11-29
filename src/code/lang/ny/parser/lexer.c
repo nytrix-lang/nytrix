@@ -342,35 +342,11 @@ static void skip_whitespace(lexer_t *lx) {
       size_t semi_pos = lx->pos;
       advance(lx); // Consume ';'
 
-      char opener = peek(lx);
-
-      /*
-       * A bare ';' or ';' followed by whitespace is always an asm-style line
-       * comment. This makes inline notes safe:
-       * def x = 1 ; explanation
-       * Marker/symbol block comments must start immediately after ';'.
-       */
-      if (opener == '\0' || opener == '\n' || opener == ' ' || opener == '\t' ||
-          opener == '\r') {
-        while (peek(lx) != '\n' && peek(lx) != '\0')
-          advance(lx);
-      } else if (opener == '{' || opener == '<' || opener == '[' ||
-                 opener == '(') {
-        /*
-         * Symmetric/symbol multiline comments:
-         * ;{ ... };
-         * ;< ... >;
-         * ;[ ... ];
-         * ;( ... );
-         */
-        char closer = (opener == '{')   ? '}'
-                      : (opener == '<') ? '>'
-                      : (opener == '[') ? ']'
-                                        : ')';
-        advance(lx); // Consume opener
+      if (peek(lx) == '{') {
+        advance(lx);
         bool found = false;
         while (peek(lx) != '\0') {
-          if (peek(lx) == closer) {
+          if (peek(lx) == '}') {
             size_t close_pos = lx->pos + 1;
             while (lx->src[close_pos] == ' ' || lx->src[close_pos] == '\t' ||
                    lx->src[close_pos] == '\r')
@@ -384,56 +360,10 @@ static void skip_whitespace(lexer_t *lx) {
           }
           advance(lx);
         }
-        if (!found) {
-          lexer_error(
-              lx, semi_pos, "unterminated symbol comment",
-              "make sure the matching closing symbol and ';' are present");
-        }
-      } else if (IS_ALPHA(opener) || opener == '_') {
-        /*
-         * Heredoc-style multiline comment:
-         * ;MARKER
-         * ignored text
-         * MARKER;
-         * Because line comments require whitespace after ';', marker names are
-         * still available when they start immediately after ';'.
-         */
-        size_t marker_start = lx->pos;
-        while (IS_ALNUM(peek(lx)) || peek(lx) == '_') {
-          advance(lx);
-        }
-        size_t marker_len = lx->pos - marker_start;
-        const char *marker = lx->src + marker_start;
-
-        bool found = false;
-        while (peek(lx) != '\0') {
-          size_t cur_pos = lx->pos;
-          size_t marker_end = cur_pos + marker_len;
-          while (lx->src[marker_end] == ' ' || lx->src[marker_end] == '\t' ||
-                 lx->src[marker_end] == '\r')
-            marker_end++;
-          if (strncmp(lx->src + cur_pos, marker, marker_len) == 0 &&
-              lx->src[marker_end] == ';') {
-            char prev = (cur_pos > 0) ? lx->src[cur_pos - 1] : '\0';
-            if (!(IS_ALNUM(prev) || prev == '_')) {
-              while (lx->pos <= marker_end) {
-                advance(lx);
-              }
-              found = true;
-              break;
-            }
-          }
-          advance(lx);
-        }
-        if (!found) {
-          lexer_error(lx, semi_pos, "unterminated marker comment",
-                      "use '; marker' for a line comment, or close this block "
-                      "with MARKER;");
-        }
+        if (!found)
+          lexer_error(lx, semi_pos, "unterminated block comment",
+                      "close the block comment with '};'");
       } else {
-        /*
-         * Other semicolon forms, including ';;', are line comments.
-         */
         while (peek(lx) != '\n' && peek(lx) != '\0')
           advance(lx);
       }
@@ -526,8 +456,11 @@ static token_kind identifier_type(lexer_t *lx, const char *start, size_t len) {
       return NY_T_BREAK;
     break;
   case 'c':
-    if (len == 4 && memcmp(start, "case", 4) == 0)
-      return NY_T_MATCH;
+    if (len == 4 && memcmp(start, "case", 4) == 0) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'case' is not used in Nytrix", "use 'match' instead");
+      return NY_T_IDENT;
+    }
     if (len == 5 && memcmp(start, "catch", 5) == 0)
       return NY_T_CATCH;
     if (len == 8 && memcmp(start, "continue", 8) == 0)
@@ -609,12 +542,17 @@ static token_kind identifier_type(lexer_t *lx, const char *start, size_t len) {
     break;
   case 'N':
     if (len == 4 && memcmp(start, "NULL", 4) == 0) {
-      return NY_T_NIL;
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'NULL' is not used in Nytrix", "use 'nil' instead");
+      return NY_T_IDENT;
     }
     break;
   case 'l':
-    if (len == 6 && memcmp(start, "lambda", 6) == 0)
-      return NY_T_LAMBDA;
+    if (len == 6 && memcmp(start, "lambda", 6) == 0) {
+      lexer_error(lx, (size_t)(start - lx->src),
+                  "'lambda' is not used in Nytrix", "use 'fn' instead");
+      return NY_T_IDENT;
+    }
     if (len == 6 && memcmp(start, "layout", 6) == 0)
       return NY_T_STRUCT;
     break;
@@ -1115,8 +1053,12 @@ token_t lexer_next(lexer_t *lx) {
   case '^':
     if (match(lx, '^')) {
       if (match(lx, '='))
-        return make_token(lx, NY_T_POW_EQ, start);
-      return make_token(lx, NY_T_POW, start);
+        lexer_error(lx, start, "operator '^^=' is not supported",
+                    "use '**=' for exponentiation assignment");
+      else
+        lexer_error(lx, start, "operator '^^' is not supported",
+                    "use '**' for exponentiation");
+      return make_token(lx, NY_T_ERROR, start);
     }
     if (match(lx, '='))
       return make_token(lx, NY_T_BITXOR_EQ, start);

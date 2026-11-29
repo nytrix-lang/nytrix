@@ -9,14 +9,14 @@ shape any_case_float_return {
 use core
 
 fn any_case_float(any tag) any {
-  case tag {
+  match tag {
     1 -> 1.25
     _ -> 0.5
   }
 }
 
 fn any_case_mixed(any tag) any {
-  case tag {
+  match tag {
     1 -> 7
     _ -> 0.5
   }

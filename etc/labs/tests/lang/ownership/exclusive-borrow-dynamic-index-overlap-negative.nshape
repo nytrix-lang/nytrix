@@ -9,7 +9,7 @@ shape ownership_rule_exclusive_borrow_dynamic_index_overlap_negative {
   source ny <<'NY'
 use core
 
-layout Pair { int left, int right }
+@repr(c) struct Pair { int left, int right }
 
 fn borrow_dynamic_member() int {
   mut list<Pair> values = [Pair(7, 8)]

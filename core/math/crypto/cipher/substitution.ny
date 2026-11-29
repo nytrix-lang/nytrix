@@ -27,7 +27,7 @@ fn _sub_inverse_key_map(str key) list {
    i = 0
    while i < 26 {
       def code = ord(upper(utf8_slice(key, i, i + 1, 1)))
-      case code {
+      match code {
          65..90 -> { inv[code - 65] = i }
          _ -> {}
       }
@@ -98,7 +98,7 @@ fn substitution_apply_key(str text, str key, bool encrypt) str {
    while i < text.len {
       def ch = utf8_slice(text, i, i + 1, 1)
       def code = ord(ch)
-      case code {
+      match code {
          65..90 -> {
             def idx = code - 65
             if encrypt { out = str_add(out, upper(utf8_slice(key, idx, idx + 1, 1))) } else {

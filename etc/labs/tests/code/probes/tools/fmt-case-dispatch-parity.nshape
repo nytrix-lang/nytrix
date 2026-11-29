@@ -28,7 +28,7 @@ fn dispatch(mode) {
    elif (mode == "check") { return 2 }
    elif (mode == "format") { return 3 }
    elif (mode == "parse") { return 4 }
-   def ignored = "case mode { 1 -> fake() }"
+   def ignored = "match mode { 1 -> fake() }"
    if (i == 1 || i == 2) { return 5 }
    elif (i == 3) { return 6 }
    elif (i == 4) { return 7 }

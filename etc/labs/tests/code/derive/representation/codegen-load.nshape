@@ -9,7 +9,7 @@ shape codegen_load {
 use core
 use core.compiler.codegen (json_for, load_fields_for)
 
-layout GeneratedLoadRecord {
+@repr(c) struct GeneratedLoadRecord {
    i32 count
    bool enabled
    int wide
@@ -17,7 +17,7 @@ layout GeneratedLoadRecord {
    f64 scale
    str label
 }
-layout record LegacyLoadRecord derive(load) {
+@repr(c) struct record LegacyLoadRecord derive(load) {
    i32 count
    bool enabled
    int wide

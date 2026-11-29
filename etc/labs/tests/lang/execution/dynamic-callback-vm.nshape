@@ -22,22 +22,22 @@ fn vm_invoke_callback_any_pair(any callback, any left, any right) bool {
    callback(left, right)
 }
 fn vm_make_threshold_callback(int threshold) any {
-   lambda(dict values) bool { values.get("x") == threshold }
+   return fn(dict values) bool { values.get("x") == threshold }
 }
 fn vm_make_int_threshold_callback(int threshold) any {
-   lambda(int value) bool { value >= threshold }
+   return fn(int value) bool { value >= threshold }
 }
 @effects(all)
 fn vm_invoke_int_callback(any callback, int value) bool { callback(value) }
 fn vm_make_int_range_callback(int lower) any {
-   lambda(int value, int upper) bool { value >= lower && value <= upper }
+   return fn(int value, int upper) bool { value >= lower && value <= upper }
 }
 @effects(all)
 fn vm_invoke_int_range_callback(any callback, int value, int upper) bool {
    callback(value, upper)
 }
 fn vm_make_int_sum_callback(int threshold) any {
-   lambda(int first, int second, int third) bool {
+   return fn(int first, int second, int third) bool {
       first + second + third >= threshold
    }
 }
@@ -45,7 +45,7 @@ fn vm_make_int_sum_callback(int threshold) any {
 fn vm_invoke_int_sum_callback(any callback, int first, int second,
       int third) bool { callback(first, second, third) }
 fn vm_make_int_window_callback(int lower) any {
-   lambda(int first, int second, int third, int fourth) bool {
+   return fn(int first, int second, int third, int fourth) bool {
       first >= lower && second <= third && fourth == 4
    }
 }
@@ -53,7 +53,7 @@ fn vm_make_int_window_callback(int lower) any {
 fn vm_invoke_int_window_callback(any callback, int first, int second,
       int third, int fourth) bool { callback(first, second, third, fourth) }
 fn vm_make_int_window5_callback(int lower) any {
-   lambda(int first, int second, int third, int fourth, int fifth) bool {
+   return fn(int first, int second, int third, int fourth, int fifth) bool {
       first >= lower && second <= third && fourth == 4 && fifth == 5
    }
 }
@@ -63,12 +63,12 @@ fn vm_invoke_int_window5_callback(any callback, int first, int second,
    callback(first, second, third, fourth, fifth)
 }
 fn vm_make_sum5_callback() any {
-   lambda(int first, int second, int third, int fourth, int fifth) int {
+   return fn(int first, int second, int third, int fourth, int fifth) int {
       first + second + third + fourth + fifth
    }
 }
 fn vm_make_sum6_callback() any {
-   lambda(int first, int second, int third, int fourth, int fifth,
+   return fn(int first, int second, int third, int fourth, int fifth,
       int sixth) int { first + second + third + fourth + fifth + sixth }
 }
 @effects(all)
@@ -82,24 +82,24 @@ fn vm_invoke_int_sum6_callback(any callback, int first, int second,
    callback(first, second, third, fourth, fifth, sixth)
 }
 fn vm_make_any_threshold_callback(int threshold) any {
-   lambda(any value) bool { to_int(value) >= threshold }
+   return fn(any value) bool { to_int(value) >= threshold }
 }
 @effects(all)
 fn vm_invoke_any_int_callback(any callback, any value) bool {
    callback(value)
 }
 fn vm_make_int_result_callback(int offset) any {
-   lambda(int value) int { value + offset }
+   return fn(int value) int { value + offset }
 }
 @effects(all)
 fn vm_invoke_int_result_callback(any callback, int value) int {
    callback(value)
 }
 fn vm_make_payload_callback(any payload) any {
-   lambda(int ignored) any { payload }
+   return fn(int ignored) any { payload }
 }
 fn vm_make_zero_payload_callback(any payload) any {
-   lambda() any { payload }
+   return fn() any { payload }
 }
 fn vm_callback_payload() any { ["heap", "value"] }
 @effects(all)

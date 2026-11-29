@@ -12,7 +12,7 @@ use core.compiler.codegen (defaults_for, default_for, default_ctor_for,
 
 fn computed_default() int { return 29 }
 
-layout GeneratedDefaults {
+@repr(c) struct GeneratedDefaults {
    i32 count = 37
    bool enabled = true
    int computed = computed_default()
@@ -23,7 +23,7 @@ layout GeneratedDefaults {
    f64 scale
    str label
 }
-layout record LegacyDefaults derive(default, load) {
+@repr(c) struct record LegacyDefaults derive(default, load) {
    i32 count = 37
    bool enabled = true
    int computed = computed_default()
@@ -34,12 +34,12 @@ layout record LegacyDefaults derive(default, load) {
    f64 scale
    str label
 }
-layout GeneratedDefaultCtor {
+@repr(c) struct GeneratedDefaultCtor {
    i32 count = 7
    bool enabled = true
    f64 scale
 }
-layout record LegacyDefaultCtor derive(default, load) {
+@repr(c) struct record LegacyDefaultCtor derive(default, load) {
    i32 count = 7
    bool enabled = true
    f64 scale

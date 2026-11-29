@@ -201,12 +201,15 @@ fn nested_fixed_range_reassignment_source(bool duplicate_use) str {
       "x = 7\n}\n}\n0\n}\ngenerated(3)\n0\n"
 }
 
-fn cstyle_reassignment_source(int iterations, bool inclusive) str {
-  def op = if inclusive { "<=" } else { "<" }
-  def bound = if inclusive { iterations - 1 } else { iterations }
+fn fixed_iterator_reassignment_source(int iterations, bool inclusive) str {
+  def start = if inclusive { 1 } else { 0 }
+  def stop = if inclusive { iterations } else { iterations - 1 }
+  def loop_source = if iterations == 0 { "" } else {
+    "for index in " + to_str(start) + ".." + to_str(stop) +
+        " {\ndef during = x\nx = 7\n}\n"
+  }
   "use core\n@allowance(x, [1,2])\nfn generated(int x) int {\n" +
-      "def before = x\nfor (mut index = 0 index " + op + " " +
-      to_str(bound) + " ++index) {\ndef during = x\nx = 7\n}\n" +
+      "def before = x\n" + loop_source +
       "def after = x\n0\n}\ngenerated(3)\n0\n"
 }
 
@@ -214,15 +217,15 @@ fn counted_while_reassignment_source(int iterations, bool inclusive) str {
   def op = if inclusive { "<=" } else { "<" }
   def bound = if inclusive { iterations - 1 } else { iterations }
   "use core\n@allowance(x, [1,2])\nfn generated(int x) int {\n" +
-      "def before = x\nwhile (mut index = 0 index " + op + " " +
-      to_str(bound) + " ++index) {\ndef during = x\nx = 7\n}\n" +
+      "def before = x\nmut index = 0\nwhile index " + op + " " +
+      to_str(bound) + " {\ndef during = x\nx = 7\nindex += 1\n}\n" +
       "def after = x\n0\n}\ngenerated(3)\n0\n"
 }
 
-fn cstyle_dynamic_reassignment_source() str {
+fn dynamic_iterator_reassignment_source() str {
   "use core\n@allowance(x, [0,1])\n" +
       "fn generated(int limit, int x) int {\n" +
-      "for (mut index = 0 index < limit ++index) { x = 7 }\n" +
+      "for index in range(limit) { x = 7 }\n" +
       "x\n0\n}\ngenerated(2, 3)\n0\n"
 }
 
@@ -233,10 +236,10 @@ fn counted_while_dynamic_reassignment_source() str {
       "x\n0\n}\ngenerated(2, 3)\n0\n"
 }
 
-fn counted_loop_iterator_reassignment_source() str {
+fn mutating_counter_while_reassignment_source() str {
   "use core\n@allowance(x, [0,1])\n" +
       "fn generated(int x) int {\n" +
-      "for (mut index = 0 index < 2 ++index) { index = 100\nx = 7 }\n" +
+      "mut index = 0\nwhile index < 2 { index = 100\nx = 7\nindex += 1 }\n" +
       "0\n}\ngenerated(3)\n0\n"
 }
 
@@ -385,15 +388,15 @@ while one_sided_mask < 9 {
 check_generated_failure(loop_reassignment_source(),
                         "cannot validate ownership allowance",
                         "loop reassignment fails closed")
-check_generated_failure(cstyle_dynamic_reassignment_source(),
+check_generated_failure(dynamic_iterator_reassignment_source(),
                         "cannot validate ownership allowance",
-                        "dynamic C-style loop reassignment fails closed")
+                        "dynamic iterator loop reassignment fails closed")
 check_generated_failure(counted_while_dynamic_reassignment_source(),
                         "cannot validate ownership allowance",
                         "dynamic counted while reassignment fails closed")
-check_generated_failure(counted_loop_iterator_reassignment_source(),
+check_generated_failure(mutating_counter_while_reassignment_source(),
                         "cannot validate ownership allowance",
-                        "counted loop iterator mutation fails closed")
+                        "mutable while-counter reassignment fails closed")
 check_generated(
     "use core\n@allowance(x, [0,1])\n" +
         "fn generated(int x) int {\ntry { x = 7 } catch _ { x = 8 }\nx\n}\n" +
@@ -427,29 +430,30 @@ check_generated(nested_fixed_range_reassignment_source(false), true,
                 "nested fixed ranges split bounded reassignment epochs")
 check_generated(nested_fixed_range_reassignment_source(true), false,
                 "nested fixed ranges enforce each epoch upper bound")
-mut int cstyle_iterations = 0
-while cstyle_iterations <= 4 {
-  check_generated(cstyle_reassignment_source(cstyle_iterations, false), true,
-                  "strict C-style loop iteration count " +
-                      to_str(cstyle_iterations))
-  if cstyle_iterations > 0 {
-    check_generated(cstyle_reassignment_source(cstyle_iterations, true), true,
-                    "inclusive C-style loop iteration count " +
-                        to_str(cstyle_iterations))
+mut int iterator_iterations = 0
+while iterator_iterations <= 4 {
+  check_generated(fixed_iterator_reassignment_source(iterator_iterations, false), true,
+                  "zero-based fixed iterator loop count " +
+                      to_str(iterator_iterations))
+  if iterator_iterations > 0 {
+    check_generated(fixed_iterator_reassignment_source(iterator_iterations, true), true,
+                    "one-based fixed iterator loop count " +
+                        to_str(iterator_iterations))
   }
-  cstyle_iterations += 1
+  iterator_iterations += 1
 }
 mut int counted_while_iterations = 0
 while counted_while_iterations <= 4 {
   check_generated(
-      counted_while_reassignment_source(counted_while_iterations, false), true,
-      "strict counted-while iteration count " +
+      counted_while_reassignment_source(counted_while_iterations, false),
+      false,
+      "counted while analysis is conservative for iteration count " +
           to_str(counted_while_iterations))
   if counted_while_iterations > 0 {
     check_generated(counted_while_reassignment_source(
                         counted_while_iterations, true),
-                    true,
-                    "inclusive counted-while iteration count " +
+                    false,
+                    "inclusive counted-while analysis fails closed for iteration count " +
                         to_str(counted_while_iterations))
   }
   counted_while_iterations += 1

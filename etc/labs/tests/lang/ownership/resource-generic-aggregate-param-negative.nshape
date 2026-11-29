@@ -8,7 +8,7 @@ shape ownership_rule_resource_generic_aggregate_param_negative {
   expect_message "linear resource 'files' must be consumed exactly once"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn lose_resource_list(list<File> files) int {
   0

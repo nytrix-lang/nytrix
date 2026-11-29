@@ -74,7 +74,7 @@ fn _env_bool(str key, bool fallback=false) bool {
    def raw = env(key)
    if !is_str(raw) { return fallback }
    def v = lower(strip(raw))
-   return case v {
+   return match v {
       "1", "true", "yes", "on" -> true
       "0", "false", "no", "off" -> false
       _ -> fallback

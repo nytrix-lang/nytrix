@@ -84,7 +84,7 @@ fn ease_out_bounce(f64 t) f64 {
 
 fn ease(str name, f64 t) f64 {
    "Easing curve by name(linear, quad, cubic, quint, expo, back, elastic, bounce, in-/in-out- variants)."
-   case name {
+   match name {
       "in-quad" -> ease_in_quad(t)
       "quad", "out-quad" -> ease_out_quad(t)
       "in-out-quad" -> ease_in_out_quad(t)

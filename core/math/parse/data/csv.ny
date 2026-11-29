@@ -22,7 +22,7 @@ fn decode(any data, str sep=",") list {
    while i < n {
       def c = load8(data, i)
       if in_quote {
-         case c {
+         match c {
             34 -> { ; '"'
                if i + 1 < n && load8(data, i + 1) == 34 {
                   cell_b = builder_append(cell_b, "\"")
@@ -34,7 +34,7 @@ fn decode(any data, str sep=",") list {
             _ -> { cell_b = builder_append(cell_b, chr(c)) }
          }
       } else {
-         case c {
+         match c {
             34 -> { in_quote = true }
             _ if c == s_code -> {
                row = row.append(builder_to_str(cell_b))

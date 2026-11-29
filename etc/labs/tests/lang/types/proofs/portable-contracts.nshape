@@ -267,9 +267,11 @@ fn disjunctive_loop_guard(int value) int {
 
 fn disjunctive_for_guard(int value) int {
   mut calls = 0
-  for (mut i = 0 value > 0 && i < 1 i += 1) {
+  mut i = 0
+  while value > 0 && i < 1 {
     positive(value)
     calls += 1
+    i += 1
   }
   calls
 }
@@ -290,8 +292,10 @@ fn local_loop(int n) int requires n >= 0 && n <= 100 {
 
 fn local_for_loop(int n) int requires n >= 0 && n <= 100 {
   mut total = 0
-  for (mut i = 0 i >= 0 && i < n i += 1) {
+  mut i = 0
+  while i >= 0 && i < n {
     total += within(i, n)
+    i += 1
   }
   total
 }

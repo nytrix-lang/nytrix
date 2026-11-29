@@ -131,7 +131,7 @@ impl Shape { fn area(self shape) int { 0 } }
 impl Show for Point { fn show(Point value) str { "Point" } }
 ```
 
-`struct` declares a language value; `layout` declares a native representation.
+`struct` declares a language value; `@repr(c) struct` declares a native ABI representation. The legacy `layout` spelling is deprecated.
 See [Types](types.md), [Traits and impl](traits.md), and [Native](native.md).
 
 ## Statements and control flow
@@ -145,25 +145,24 @@ if (def value = expression condition) { body }
 while (condition) { body }
 for value in iterable { body }
 for value, index in iterable { body }
-for (mut index = 0 index < limit ++index) { body }
 for value in lower..upper { body }
 break
 continue
 match expression { arms }
-case expression { arms }
 try { body } catch error { handler }
 defer { cleanup }
 with Type name = expression { body }
 ```
 
-`case` dispatches values and ranges; `match` handles patterns and ADTs. See
+`match` handles literal values, ranges, patterns and ADTs. Use `match` instead
+of the removed `case` alias. See
 [Control Flow](control-flow.md) and [Patterns](patterns.md).
 
 ## Operators
 
 ```ny
-+  -  *  /  %  **  ^^  ^
-=  +=  -=  *=  /=  %=  **=  ^^=  ^=
++  -  *  /  %  **  ^
+=  +=  -=  *=  /=  %=  **=  ^=
 ++  --
 ==  !=  <  <=  >  >=
 &&  ||  !
@@ -173,7 +172,7 @@ call(...)  value[index]  value.member
 ```
 
 Unary `&expression` is borrow syntax. Binary `&` is bitwise-and, `^` is XOR,
-and both `**` and `^^` spell exponentiation. See [Operators](operators.md)
+and `**` is exponentiation. See [Operators](operators.md)
 for precedence and associativity.
 
 ## Attributes
@@ -196,7 +195,7 @@ See [Functions](functions.md) for attribute contracts.
 #include <stdlib.h> as "c"
 #include "./header.h"
 extern "library" { fn symbol(Type argument) Type }
-layout Name { Type field, Type other }
+@repr(c) struct Name { Type field, Type other }
 ```
 
 See [Native](native.md) for FFI and ABI rules.

@@ -512,7 +512,7 @@ fn _hf_brent_step(any n, any y0, any c0, int max_gcds, any t0) dict {
 }
 
 fn _hf_named_report(any n, str method) any {
-   case method {
+   match method {
       "p-1-stage2" -> pollard.pollard_pm1_stage2_report(n, 2000, 50000)
       "p+1" -> pollard.williams_pp1_report(n, 20000)
       "ecm-stage1-stage2" -> ecm.ecm_scheduled_factor_report(n, false, 24, 2000, 5000, 8)

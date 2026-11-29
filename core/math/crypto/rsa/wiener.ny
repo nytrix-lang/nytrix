@@ -92,14 +92,14 @@ fn _wiener_small_d_fallback(any N, any e, any limit=4096) any {
 fn _wiener_square_residue_filter(any n) bool {
    "Cheap prefilter before big isqrt: every square must be a quadratic
    residue modulo 64."
-   case int(n & Z(63)){
+   match int(n & Z(63)){
       0, 1, 4, 9, 16, 17, 25, 33, 36, 41, 49, 57 -> true
       _ -> false
    }
 }
 
 fn _wiener_square_residue_filter_int(int n) bool {
-   case n & 63 {
+   match n & 63 {
       0, 1, 4, 9, 16, 17, 25, 33, 36, 41, 49, 57 -> true
       _ -> false
    }

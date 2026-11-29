@@ -821,7 +821,7 @@ fn _gltf_pack_indices(any g, any data, any meta) any {
    }
    out_cleanup = out
    mut int out_cnt = 0
-   case prim_mode {
+   match prim_mode {
       0 -> { out_cnt = _gltf_pack_point_indices(out, use_u32, has_idx, idx_ptr, idx_stride, i_comp, src_count) }
       1 -> { out_cnt = _gltf_pack_line_indices(out, use_u32, has_idx, idx_ptr, idx_stride, i_comp, src_count, 2, false) }
       2 -> { out_cnt = _gltf_pack_line_indices(out, use_u32, has_idx, idx_ptr, idx_stride, i_comp, src_count, 1, true) }

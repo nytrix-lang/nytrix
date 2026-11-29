@@ -39,7 +39,7 @@ for x in nums {
 
 assert(pair_sum == 514579, "indexed for loop with mutating add")
 mut loop = 0
-while mut i = 0 i < 10 ++i {
+for i in 0..9 {
    loop = i
 }
 

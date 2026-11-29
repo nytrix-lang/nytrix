@@ -36,7 +36,7 @@ fn env_lower(str name) str {
 
 fn env_truthy(str name) bool {
    "Returns whether environment variable `name` is set to a common truthy textual value."
-   case env_lower(name){
+   match env_lower(name){
       "1", "true", "on", "yes" -> true
       _ -> false
    }
@@ -44,7 +44,7 @@ fn env_truthy(str name) bool {
 
 fn env_falsey(str name) bool {
    "Returns whether environment variable `name` is set to a common falsey textual value."
-   case env_lower(name){
+   match env_lower(name){
       "0", "false", "off", "no" -> true
       _ -> false
    }
@@ -52,7 +52,7 @@ fn env_falsey(str name) bool {
 
 fn env_enabled(str name) bool {
    "Returns true when `name` is present and not a common falsey textual value."
-   case env_lower(name){
+   match env_lower(name){
       "", "0", "false", "off", "no" -> false
       _ -> true
    }
@@ -60,7 +60,7 @@ fn env_enabled(str name) bool {
 
 fn env_toggle(str name, bool default_value=false) bool {
    "Parses an environment toggle, returning `default_value` when unset or unrecognized."
-   case env_lower(name){
+   match env_lower(name){
       "0", "false", "off", "no" -> false
       "1", "true", "on", "yes" -> true
       _ -> default_value
@@ -127,7 +127,7 @@ fn env_hex(str name, int def_val) int {
    mut res = 0
    mut i = 0 while i < s.len {
       def c = load8(s, i)
-      def val = case c {
+      def val = match c {
          48..57 -> c - 48
          65..70 -> c - 55
          97..102 -> c - 87
@@ -155,7 +155,7 @@ fn parse_toggle_arg(list parts, bool cur, bool default_next) bool {
    "Parses common on/off/toggle arguments from `parts`, otherwise returns `default_next`."
    if parts.len <= 1 { return default_next }
    def arg = lower(parts.get(1, ""))
-   case arg {
+   match arg {
       "on", "1", "true", "yes" -> true
       "off", "0", "false", "no" -> false
       "toggle", "tog" -> !cur

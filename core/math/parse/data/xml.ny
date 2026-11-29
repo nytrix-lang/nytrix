@@ -30,7 +30,7 @@ fn _skip_ws(str s, int p, int n) int {
 
 @inline
 fn _attr_key_stop(int c) bool {
-   return case c {
+   return match c {
       47, 61, 62 -> true
       _ -> c <= 32
    }

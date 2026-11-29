@@ -21,10 +21,10 @@ possible result, and use `any` at a dynamic boundary.
 | `T<A>` | A generic type. | `Option<int>`, `Result<T, E>`. |
 | `struct Name` | A Nytrix record value. | Ordinary program data. |
 | `enum Name` | A finite set of variants. | State and alternatives. |
-| `layout Name` | An ABI-shaped record. | FFI and raw memory only. |
+| `@repr(c) struct Name` | An ABI-shaped record. | FFI and raw memory only. |
 
 ```ny
-layout Pixel {
+@repr(c) struct Pixel {
    u8 r,
    u8 g,
    u8 b,
@@ -36,7 +36,7 @@ layout Pixel {
 
 1. Prefer a concrete type. Use `?T` when `nil` is a valid result and `any` at a
    dynamic boundary.
-2. Use `struct` for ordinary records and `layout` when field order and
+2. Use `struct` for ordinary records and `@repr(c) struct` when field order and
    representation are part of an ABI. Pointers, handles, and `fnptr` remain
    distinct types.
 3. A refinement keeps its base representation and adds a compile-time

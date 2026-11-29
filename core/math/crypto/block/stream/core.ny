@@ -19,7 +19,7 @@ fn _xor_overlap(list a, list b) list {
 }
 
 fn _ascii_base_score(int b) int {
-   case int(b){
+   match int(b){
       9, 10, 13 -> 1
       32..126 -> 10
       _ -> -40

@@ -64,11 +64,13 @@ object-emission target limits are narrower than the full in-tree native backend.
 > declaration.
 
 ```ny
-layout Name {
+@repr(c) struct Name {
    Type field,
    Type field2
 }
 ```
+
+Use `@packed` for byte packing, `@pack(N)` to cap field alignment at N bytes, and `@align(N)` to request aggregate alignment. These attributes precede the declaration, for example `@repr(c) @packed struct Header { u8 tag, u32 size }`. The legacy `layout` keyword and postfix `pack(N)` / `align(N)` declaration modifiers remain accepted but are deprecated.
 
 Field order is part of the ABI. Reordering fields changes the ABI. On the LLVM
 route, a by-value FFI parameter or result requires a fully materialized LLVM

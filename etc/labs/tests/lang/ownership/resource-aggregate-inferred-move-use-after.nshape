@@ -9,8 +9,8 @@ shape ownership_resource_aggregate_inferred_move_use_after {
   source ny <<'NY'
 use core
 
-linear layout File { int fd }
-layout ResourcePair { File left, int tag }
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
 
 fn transfer_then_read_source() int {
   def ResourcePair original = ResourcePair(File(11), 7)

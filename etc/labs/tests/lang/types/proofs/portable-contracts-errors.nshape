@@ -64,8 +64,10 @@ fn within(int index, int limit) int requires index >= 0 && index < limit {
 
 fn unsafe_for(int n) int {
   mut total = 0
-  for (mut i = 0 i >= 0 || i < n i += 1) {
+  mut i = 0
+  while i >= 0 || i < n {
     total = total + within(i, n)
+    i += 1
   }
   total
 }

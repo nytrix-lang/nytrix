@@ -11,7 +11,7 @@ use core.reflect (layout_for, fields_for, fields_with_origins_for,
                       exports_for, variants_for, variants_with_origins_for,
                       attributes_for)
 
-layout ReflectMetadataRecord {
+@repr(c) struct ReflectMetadataRecord {
    i32 id
    [u8, 4] bytes
    bool active = true

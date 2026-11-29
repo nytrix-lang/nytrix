@@ -128,7 +128,7 @@ fn normalize_key(any key) i32 {
    if is_str(key) { return _normalize_named_key(to_str(key)) }
    if !is_int(key) && !is_float(key) { return KEY_NULL }
    def k = int(key)
-   case k {
+   match k {
       97..122 -> k - 32
       16 -> KEY_LEFT_SHIFT
       17 -> KEY_LEFT_CONTROL
@@ -156,7 +156,7 @@ fn normalize_key(any key) i32 {
 fn mod_bit_for_key(any key) i32 {
    "Returns the modifier bit corresponding to the given native key code."
    def k = normalize_key(key)
-   case k {
+   match k {
       0xFFE1, 0xFFE2, 16, KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT -> MOD_SHIFT
       0xFFE3, 0xFFE4, 17, KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL -> MOD_CONTROL
       0xFFE9, 0xFFEA, 18, KEY_LEFT_ALT, KEY_RIGHT_ALT -> MOD_ALT

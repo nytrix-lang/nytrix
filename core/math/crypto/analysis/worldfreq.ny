@@ -23,7 +23,7 @@ fn _is_ascii_upper(int c) bool { c >= 65 && c <= 90 }
 
 @inline
 fn _ascii_alpha_value(int c) int {
-   return case c {
+   return match c {
       65..90 -> c - 65
       97..122 -> c - 97
       _ -> -1
@@ -68,7 +68,7 @@ fn _weight_bucket(int count, int bias=0) int {
 }
 
 fn _packed_size_for_len(int n) int {
-   case n {
+   match n {
       1 -> _WF_PACK1
       2 -> _WF_PACK2
       3 -> _WF_PACK3
@@ -262,7 +262,7 @@ fn _profile_name_from_prefixed_filename(str name) str {
    def dash = str.find(name, "-")
    if dash <= 0 { return "" }
    def suffix = str.str_slice(name, dash + 1, name.len)
-   case suffix {
+   match suffix {
       "words.txt", "monograms.txt", "bigrams.txt", "trigrams.txt", "quadgrams.txt" -> str.str_slice(name, 0, dash)
       _ -> ""
    }

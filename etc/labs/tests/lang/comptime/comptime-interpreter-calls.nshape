@@ -12,7 +12,7 @@ fn ct_add(a, b=3) int {
 
 fn ct_c_sum() int {
   mut total = 0
-  for (mut i = 0 i < 4 i += 1) {
+  for i in 0..3 {
     total += i
   }
   return total
@@ -20,7 +20,7 @@ fn ct_c_sum() int {
 
 fn ct_loop_control() int {
   mut total = 0
-  for (mut i = 0 i < 10 i += 1) {
+  for i in 0..9 {
     if i == 2 { continue }
     if i == 6 { break }
     total += i
@@ -91,7 +91,7 @@ def comptime_fstring = comptime {
 assert(default_arg == 7, "comptime call evaluates defaults")
 assert(named_args == 13, "comptime call binds named arguments")
 assert(iter_sum == 15, "comptime call evaluates iterator for loops")
-assert(c_sum == 6, "comptime call evaluates C-style for loops")
+assert(c_sum == 6, "comptime call evaluates inclusive iterator loops")
 assert(loop_control == 13, "comptime interpreter handles loop break and continue")
 assert(match_zero == 11 && match_guard == 20 && match_wildcard == 30,
        "comptime interpreter evaluates match patterns, guards, and wildcard")
