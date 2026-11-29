@@ -30,35 +30,6 @@ static bool ny_native_target_has(const ny_native_target_info_t *target,
   return target && (target->caps & (unsigned)cap) != 0;
 }
 
-static bool ny_native_x64_win64_aggregate_supported(const nyr_func_t *func,
-                                                    const char *name, char *err,
-                                                    size_t err_len) {
-  if (!func)
-    return true;
-  bool aggregate = func->return_aggregate_size > 0;
-  for (size_t i = 0; !aggregate && i < func->len; ++i) {
-    const nyr_inst_t *ret = &func->data[i];
-    if (ret->op != NYIR_RET || ret->a < 0)
-      continue;
-    for (size_t j = 0; j < func->len; ++j) {
-      const nyr_inst_t *call = &func->data[j];
-      if (call->op == NYIR_CALL &&
-          call->scalar_class == NYIR_SCALAR_AGGREGATE &&
-          (call->dst == ret->a || call->a == ret->a)) {
-        aggregate = true;
-        break;
-      }
-    }
-  }
-  if (!aggregate)
-    return true;
-  nyr_set_error(err, err_len,
-                "native x86-64 Win64: aggregate return ABI is unsupported in "
-                "function %s",
-                name && name[0] ? name : "<anonymous>");
-  return false;
-}
-
 static bool ny_wasm_func_uses_runtime_helpers(const nyr_func_t *func) {
   for (size_t i = 0; func && i < func->len; ++i) {
     const nyr_inst_t *in = &func->data[i];
@@ -613,16 +584,6 @@ bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
   char nir_err[512] = {0};
   bool nir_ok = nyr_build_ir(prog, opt, &rt_main_nir, func_nirs, &func_count,
                              func_names, func_cap, nir_err, sizeof(nir_err));
-  if (nir_ok && target.abi == NY_NATIVE_ABI_WIN64) {
-    for (size_t i = 0; nir_ok && i < func_count; ++i)
-      nir_ok = ny_native_x64_win64_aggregate_supported(
-          &func_nirs[i], func_names && func_names[i] ? func_names[i] : NULL,
-          err, err_len);
-    if (nir_ok)
-      nir_ok = ny_native_x64_win64_aggregate_supported(
-          &rt_main_nir, entry_name && entry_name[0] ? entry_name : "rt_main",
-          err, err_len);
-  }
   if (nir_ok && opt->native_only && opt->callgraph) {
     char callgraph_err[512] = {0};
     ny_dbg_enter_context("callgraph from compiled NYIR");
@@ -873,16 +834,6 @@ bool ny_pipeline_emit_program_object(const program_t *prog,
       fprintf(
           stderr, "[aot-object] phase=build-ir elapsed=%.6fs functions=%zu\n",
           (double)(phase_ended - phase_started) / CLOCKS_PER_SEC, func_count);
-    }
-    if (nir_built && target.abi == NY_NATIVE_ABI_WIN64) {
-      for (size_t i = 0; nir_built && i < func_count; ++i)
-        nir_built = ny_native_x64_win64_aggregate_supported(
-            &func_nirs[i], func_names && func_names[i] ? func_names[i] : NULL,
-            err, err_len);
-      if (nir_built)
-        nir_built = ny_native_x64_win64_aggregate_supported(
-            &rt_main_nir, entry_name && entry_name[0] ? entry_name : "rt_main",
-            err, err_len);
     }
     if (nir_built && rt_main_nir.len > 0) {
       const char *dump_obj_nyir = getenv("NY_DUMP_OBJ_NYIR");

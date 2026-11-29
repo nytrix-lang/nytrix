@@ -11,7 +11,7 @@ if (NY_NY_RUN_DEBUG_PATH)
   endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env NYTRIX_STD_CACHE=0
-      "${NY_NY_FULL}" -g -O0 "--emit-ir=${NY_NY_DEBUG_OUTPUT}" -emit-only
+      "${NY_NY_FULL}" --debug -O0 "--emit-ir=${NY_NY_DEBUG_OUTPUT}" -emit-only
       "${NY_NY_FIXTURE}"
     WORKING_DIRECTORY "${NY_NY_ROOT}"
     RESULT_VARIABLE _ny_debug_result
@@ -143,7 +143,7 @@ if (DEFINED NYTRIX_ROOT)
       set(NY_TEST_LANG_NY_DEBUG_FIXTURE
         "${NY_TEST_LANG_NY_GENERATED_DIR}/stdlib-debug-path.ny")
       file(WRITE "${NY_TEST_LANG_NY_DEBUG_FIXTURE}"
-        "use core.str\n\nprint(\"registered stdlib debug path\".len)\n")
+        "use core.str (find)\n\nprint(find(\"registered stdlib debug path\", \"stdlib\"))\n")
       set(NY_TEST_LANG_NY_DEBUG_IR
         "${NY_TEST_LANG_NY_GENERATED_DIR}/stdlib-debug.ll")
       add_test(NAME ny-stdlib-debug-path
@@ -176,6 +176,8 @@ include(CMakeParseArguments)
 set(NY_C_CORPUS_DIR "${SOURCE_DIR}/c")
 file(GLOB_RECURSE NY_C_CORPUS_FILES LIST_DIRECTORIES false
   "${NY_C_CORPUS_DIR}/*")
+# These trees have their own runners and are not ordinary C regression files.
+list(FILTER NY_C_CORPUS_FILES EXCLUDE REGEX "/(benchmarks|conformance)/")
 list(SORT NY_C_CORPUS_FILES)
 set(_ny_c_corpus_names)
 foreach(_corpus_file IN LISTS NY_C_CORPUS_FILES)
@@ -195,10 +197,11 @@ foreach(_corpus_file IN LISTS NY_C_CORPUS_FILES)
   set("NY_C_CORPUS_${_corpus_id}" "${_corpus_file}")
 endforeach()
 
+
 file(MAKE_DIRECTORY "${BINARY_DIR}")
 
-# C regression sources live directly under lang/c/; this script owns build
-# outputs and generated artifacts.
+# Ordinary C regression sources live under lang/c/. Benchmark probes and the
+# paired conformance corpus use separate runners; outputs stay in the build tree.
 
 include("${CMAKE_CURRENT_LIST_DIR}/harness.cmake")
 
@@ -566,7 +569,8 @@ foreach(route IN ITEMS -c -S)
   )
 endforeach()
 
-# Stack protection: execute actual corruption through both native routes.
+# Stack protection: execute actual corruption through assembly, the direct
+# encoder, and the physical machine encoder.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   foreach(guard IN ITEMS global global-symbol fs fs-symbol gs-offset gs-symbol disabled)
     set(guard_flags -fno-stack-protector -fstack-protector-strong)
@@ -600,18 +604,30 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
              -mstack-protector-guard-symbol=__nyc_guard_offset)
       endif()
     endif()
-    foreach(route IN ITEMS S c)
+    foreach(route IN ITEMS S c machine)
       set(stem "${BINARY_DIR}/stack-protector-${guard}-${route}")
       set(frame_flags)
+      set(guard_compiler "${NYC}")
+      set(guard_output_mode "-${route}")
       if(route STREQUAL "c")
         set(frame_flags -fomit-frame-pointer)
+        set(guard_compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=1 "${NYC}")
+      elseif(route STREQUAL "machine")
+        set(guard_output_mode -c)
+        set(guard_compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=0
+          NYC_TRACE_MACHINE_FALLBACK=1 "${NYC}" --mixed-disasm=protected_buffer)
       endif()
       nyc_execute_ok(
         [=[stack protector compile failed\n${stdout}${stderr}]=]
-        COMMAND "${NYC}" -O2 ${guard_flags} ${frame_flags} "-${route}"
+        COMMAND ${guard_compiler} -O2 ${guard_flags} ${frame_flags} ${guard_output_mode}
                         "-DNYC_EXPECT_SSP=${ssp_mode}"
                         "${NY_C_CORPUS_stack-protector.c}" -o "${stem}.o"
       )
+      if(route STREQUAL "machine" AND
+         (stderr MATCHES "NYC object fallback" OR
+          NOT stderr MATCHES "== protected_buffer  src="))
+        message(FATAL_ERROR "stack protector ${guard} did not use physical machine emission: ${stderr}")
+      endif()
       if(route STREQUAL "S")
         file(RENAME "${stem}.o" "${stem}.s")
         set(input "${stem}.s")
@@ -805,6 +821,64 @@ if(READELF)
     message(FATAL_ERROR "visibility pragma produced incorrect PIC relocations or binding\n${stdout}")
   endif()
 endif()
+
+# Exercise actual physical PIC emission, including a named text section and
+# rematerialized external addresses. A successful link alone cannot prove
+# that the machine encoder was selected.
+file(WRITE "${BINARY_DIR}/pic-machine.c" [=[
+extern int shared_value;
+static int private_value = 11;
+__attribute__((section(".pic_machine")))
+int pic_machine(int x) {
+  shared_value += x;
+  return shared_value + private_value++;
+}
+]=])
+file(WRITE "${BINARY_DIR}/pic-machine-main.c" [=[
+int shared_value = 7;
+int pic_machine(int);
+int main(void) {
+  return pic_machine(3) == 21 && pic_machine(2) == 24 && shared_value == 12
+             ? 0 : 1;
+}
+]=])
+foreach(route IN ITEMS assembly direct machine)
+  set(pic_flags -c)
+  set(pic_compiler "${NYC}")
+  set(pic_artifact "${BINARY_DIR}/pic-machine-${route}.o")
+  if(route STREQUAL "assembly")
+    set(pic_flags -S)
+    set(pic_artifact "${BINARY_DIR}/pic-machine-${route}.s")
+  elseif(route STREQUAL "direct")
+    set(pic_compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=1 "${NYC}")
+  else()
+    set(pic_compiler "${CMAKE_COMMAND}" -E env NYC_NO_MACH_OBJECT=0
+      NYC_TRACE_MACHINE_FALLBACK=1 "${NYC}" --mixed-disasm=pic_machine)
+  endif()
+  nyc_execute_output("PIC ${route} compilation failed" "${pic_artifact}"
+    COMMAND ${pic_compiler} -O2 -fPIC ${pic_flags}
+      "${BINARY_DIR}/pic-machine.c" -o "${pic_artifact}")
+  if(route STREQUAL "machine" AND
+     (stderr MATCHES "NYC object fallback" OR NOT stderr MATCHES "== pic_machine  src="))
+    message(FATAL_ERROR "PIC did not use physical machine emission: ${stderr}")
+  endif()
+  if(READELF AND NOT route STREQUAL "assembly")
+    nyc_execute_ok("PIC ${route} relocation inspection failed"
+      COMMAND "${READELF}" -rSW "${pic_artifact}")
+    if(NOT stdout MATCHES "GOTPCREL[^\n]*shared_value" OR
+       NOT stdout MATCHES "[.]rela[.]pic_machine")
+      message(FATAL_ERROR "PIC ${route} lost GOT relocation or named section: ${stdout}")
+    endif()
+  endif()
+  set(pic_library "${BINARY_DIR}/libpic-machine-${route}.so")
+  nyc_execute_output("PIC ${route} shared library link failed" "${pic_library}"
+    COMMAND "${CC}" -shared "${pic_artifact}" -o "${pic_library}")
+  set(pic_program "${BINARY_DIR}/pic-machine-${route}")
+  nyc_execute_output("PIC ${route} executable link failed" "${pic_program}"
+    COMMAND "${CC}" "${BINARY_DIR}/pic-machine-main.c" "${pic_library}"
+      -o "${pic_program}")
+  nyc_execute_ok("PIC ${route} execution failed" COMMAND "${pic_program}")
+endforeach()
 
 # Unsigned arithmetic, 16/32-bit widths, and named sections must agree across
 # the assembly and direct-object routes and with the pinned reference output.
@@ -1490,9 +1564,11 @@ endif()
 nyc_compile_asm_run(cleanup-jumps-asm
   "${NY_C_CORPUS_cleanup-jumps.c}" NYC_FLAGS -O2)
 nyc_compile_obj_run(cleanup-jumps-object
-  "${NY_C_CORPUS_cleanup-jumps.c}" NYC_FLAGS -O2 -mcmodel=kernel)
+  "${NY_C_CORPUS_cleanup-jumps.c}" NYC_FLAGS -O2 -mcmodel=kernel
+  LINK_FLAGS -no-pie)
 nyc_compile_obj_run(elf-mergeable-file-asm
-  "${NY_C_CORPUS_elf-mergeable-file-asm.c}" NYC_FLAGS -mcmodel=kernel)
+  "${NY_C_CORPUS_elf-mergeable-file-asm.c}" NYC_FLAGS -mcmodel=kernel
+  LINK_FLAGS -no-pie)
 nyc_compile_obj_run(size-disabled-paths
   "${NY_C_CORPUS_size-disabled-paths.c}" NYC_FLAGS -Os)
 if(READELF)
@@ -1857,6 +1933,57 @@ nyc_execute_ok(
   [=[failed -fomit-frame-pointer stack/call regression\n${stdout}${stderr}]=]
   COMMAND "${BINARY_DIR}/omit-frame-pointer-host"
 )
+set(omit_fp_rsp_source "${NY_C_CORPUS_omit-frame-pointer-rsp.c}")
+nyc_execute_output(
+  "RSP-relative omitted-frame-pointer machine compilation failed"
+  "${BINARY_DIR}/omit-frame-pointer-rsp.o"
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_TRACE_MACHINE_FALLBACK=1
+          "${NYC}" --mixed-disasm=omit_fp_rsp_heavy -O2
+          -fomit-frame-pointer -fstack-protector-strong -c
+          "${omit_fp_rsp_source}" -o
+          "${BINARY_DIR}/omit-frame-pointer-rsp.o"
+)
+if(stderr MATCHES "NYC object fallback" OR
+   NOT stderr MATCHES "== omit_fp_rsp_heavy  src=" OR
+   stderr MATCHES "push rbp|mov rbp, rsp|\\[rbp")
+  message(FATAL_ERROR
+    "-fomit-frame-pointer stack-heavy function retained an RBP frame or missed machine route\n${stderr}")
+endif()
+nyc_execute_ok(
+  [=[could not link RSP-relative omitted-frame-pointer regression\n${stdout}${stderr}]=]
+  COMMAND "${CC}" "${BINARY_DIR}/omit-frame-pointer-rsp.o" -o
+          "${BINARY_DIR}/omit-frame-pointer-rsp"
+)
+nyc_execute_ok(
+  [=[RSP-relative omitted-frame-pointer stack/call/canary regression failed\n${stdout}${stderr}]=]
+  COMMAND "${BINARY_DIR}/omit-frame-pointer-rsp"
+)
+if(OBJDUMP)
+  execute_process(
+    COMMAND "${OBJDUMP}" -d "${BINARY_DIR}/omit-frame-pointer-rsp.o"
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr
+  )
+  if(NOT status EQUAL 0 OR
+     stdout MATCHES "push[ \t]+%rbp|mov[ \t]+%rsp,%rbp|\\(%rbp\\)")
+    message(FATAL_ERROR
+      "omitted-frame-pointer object retained RBP prologue or frame references\n${stdout}${stderr}")
+  endif()
+  foreach(saved_gpr IN ITEMS rbx r12 r13 r14 r15)
+    if(NOT stdout MATCHES "pushq?[ \t]+%${saved_gpr}([\r\n]|$)")
+      message(FATAL_ERROR
+        "omitted-frame-pointer callee-save regression did not push %${saved_gpr}\n${stdout}${stderr}")
+    endif()
+  endforeach()
+  if(NOT stdout MATCHES "subq?[ \t]+\\$0x3d0, %rsp" OR
+     NOT stdout MATCHES "0x3b0\\(%rsp\\)" OR
+     NOT stdout MATCHES "0x370\\(%rsp\\)" OR
+     NOT stdout MATCHES "0x2b0\\(%rsp\\)")
+    message(FATAL_ERROR
+      "omitted-frame-pointer callee-save frame layout did not match expected RSP offsets\n${stdout}${stderr}")
+  endif()
+endif()
 execute_process(
   COMMAND "${NYC}" -fno-omit-frame-pointer -fomit-frame-pointer
           "${function_array_source}"
@@ -2496,10 +2623,16 @@ nyc_execute_ok(
 )
 nyc_execute_ok(
   [=[NYC could not protect computed-label targets\n${stdout}${stderr}]=]
-  COMMAND "${NYC}" -O2 -fcf-protection=branch -DEXPECT_IBT=1 -S
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1
+          "${NYC}" -O3 -fcf-protection=branch -DEXPECT_IBT=1 -S
             "${NY_C_CORPUS_computed-goto-label-table.c}"
             -o "${BINARY_DIR}/ibt-label-targets.s"
 )
+file(READ "${BINARY_DIR}/ibt-label-targets.s" ibt_label_assembly)
+if(NOT ibt_label_assembly MATCHES "jmp[ \t]+\\*%rax")
+  message(FATAL_ERROR
+    "computed goto lowered to comparisons instead of a real indirect branch")
+endif()
 nyc_execute_ok(
   [=[computed-label IBT output did not assemble\n${stdout}${stderr}]=]
   COMMAND "${CC}" "${BINARY_DIR}/ibt-label-targets.s"
@@ -2509,7 +2642,213 @@ nyc_execute_ok(
   [=[computed goto reached an invalid IBT landing pad (${status})\n${stdout}${stderr}]=]
   COMMAND "${BINARY_DIR}/ibt-label-targets"
 )
+nyc_execute_ok(
+  [=[computed-goto protected object compilation failed\n${stdout}${stderr}]=]
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1
+          "${NYC}" -O3 -fcf-protection=branch -DEXPECT_IBT=1 -c
+          "${NY_C_CORPUS_computed-goto-label-table.c}"
+          -o "${BINARY_DIR}/ibt-label-targets.o"
+)
+nyc_execute_ok(
+  [=[computed-goto protected object link failed\n${stdout}${stderr}]=]
+  COMMAND "${CC}" "${BINARY_DIR}/ibt-label-targets.o"
+          -o "${BINARY_DIR}/ibt-label-targets-object"
+)
+nyc_execute_ok(
+  [=[computed-goto protected object execution failed (${status})\n${stdout}${stderr}]=]
+  COMMAND "${BINARY_DIR}/ibt-label-targets-object"
+)
+nyc_execute_ok(
+  [=[computed-goto direct ELF compilation failed\n${stdout}${stderr}]=]
+  COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1 NYC_NO_MACH_OBJECT=1
+          "${NYC}" -O3 -fcf-protection=branch -DEXPECT_IBT=1 -c
+          "${NY_C_CORPUS_computed-goto-label-table.c}"
+          -o "${BINARY_DIR}/ibt-label-targets-direct.o"
+)
+nyc_execute_ok(
+  [=[computed-goto direct ELF object link failed\n${stdout}${stderr}]=]
+  COMMAND "${CC}" "${BINARY_DIR}/ibt-label-targets-direct.o"
+          -o "${BINARY_DIR}/ibt-label-targets-direct"
+)
+nyc_execute_ok(
+  [=[computed-goto direct ELF IBT landing-pad execution failed (${status})\n${stdout}${stderr}]=]
+  COMMAND "${BINARY_DIR}/ibt-label-targets-direct"
+)
+# Retpoline mitigation applies to computed-goto *jumps*, not only indirect
+# function calls.  Compare both emitters with the same runtime label-table
+# fixture; the external thunk must remain a relocatable rax symbol, while
+# the inline thunk must execute without changing the caller's stack depth.
+foreach(jump_thunk IN ITEMS extern inline)
+  foreach(jump_route IN ITEMS S c)
+    set(jump_stem "${BINARY_DIR}/ibt-retpoline-jump-${jump_thunk}-${jump_route}")
+    if(jump_route STREQUAL "S")
+      set(jump_ext s)
+    else()
+      set(jump_ext o)
+    endif()
+    nyc_execute_ok(
+      [=[computed-goto retpoline compilation failed (${jump_thunk}/${jump_route})\n${stdout}${stderr}]=]
+      COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1 "${NYC}" -O3
+              -fcf-protection=branch -DEXPECT_IBT=1
+              "-mindirect-branch=thunk-${jump_thunk}" "-${jump_route}"
+              "${NY_C_CORPUS_computed-goto-label-table.c}"
+              -o "${jump_stem}.${jump_ext}"
+    )
+    if(jump_thunk STREQUAL "extern")
+      if(jump_route STREQUAL "S")
+        file(READ "${jump_stem}.s" jump_asm)
+        if(NOT jump_asm MATCHES "jmp[ \t]+__x86_indirect_thunk_rax")
+          message(FATAL_ERROR
+            "assembly computed goto bypassed external retpoline thunk")
+        endif()
+      else()
+        nyc_execute_ok(
+          [=[computed-goto thunk relocations could not be inspected\n${stdout}${stderr}]=]
+          COMMAND "${READELF}" -Wr "${jump_stem}.o"
+        )
+        if(NOT stdout MATCHES "R_X86_64_PLT32.*__x86_indirect_thunk_rax")
+          message(FATAL_ERROR
+            "direct ELF computed goto lacks external jump-thunk relocation")
+        endif()
+      endif()
+      set(jump_thunk_source "${NY_C_CORPUS_retpoline-indirect-jump-thunk.S}")
+    else()
+      set(jump_thunk_source)
+    endif()
+    nyc_execute_ok(
+      [=[computed-goto retpoline link failed (${jump_thunk}/${jump_route})\n${stdout}${stderr}]=]
+      COMMAND "${CC}" -no-pie "${jump_stem}.${jump_ext}"
+              ${jump_thunk_source} -o "${jump_stem}"
+    )
+    nyc_execute_ok(
+      [=[computed-goto retpoline execution failed (${jump_thunk}/${jump_route})\n${stdout}${stderr}]=]
+      COMMAND "${jump_stem}" TIMEOUT 5
+    )
+  endforeach()
+endforeach()
+foreach(bitwise_opt IN ITEMS 0 2)
+  foreach(bitwise_route IN ITEMS asm object direct)
+    set(bitwise_stem "${BINARY_DIR}/atomic-bitwise-${bitwise_opt}-${bitwise_route}")
+    if(bitwise_route STREQUAL "asm")
+      set(bitwise_flag -S)
+      set(bitwise_ext s)
+      set(bitwise_direct 0)
+    else()
+      set(bitwise_flag -c)
+      set(bitwise_ext o)
+      if(bitwise_route STREQUAL "direct")
+        set(bitwise_direct 1)
+      else()
+        set(bitwise_direct 0)
+      endif()
+    endif()
+    nyc_execute_ok(
+      [=[atomic bitwise RMW compilation failed (${bitwise_opt}/${bitwise_route})\n${stdout}${stderr}]=]
+      COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1
+              NYC_NO_MACH_OBJECT=${bitwise_direct}
+              "${NYC}" "-O${bitwise_opt}" "${bitwise_flag}"
+              "${NY_C_CORPUS_atomic-bitwise-rmw.c}"
+              -o "${bitwise_stem}.${bitwise_ext}"
+    )
+    nyc_execute_ok(
+      [=[atomic bitwise RMW link failed (${bitwise_opt}/${bitwise_route})\n${stdout}${stderr}]=]
+      COMMAND "${CC}" -no-pie "${bitwise_stem}.${bitwise_ext}"
+              -o "${bitwise_stem}"
+    )
+    nyc_execute_ok(
+      [=[atomic bitwise RMW execution failed (${bitwise_opt}/${bitwise_route})\n${stdout}${stderr}]=]
+      COMMAND "${bitwise_stem}" TIMEOUT 5
+    )
+  endforeach()
+endforeach()
+# The same locked CAS and bitwise RMWs must survive real concurrent updates,
+# not merely agree with a reference compiler in a single-threaded oracle.
+foreach(concurrent_opt IN ITEMS 0 2)
+  foreach(concurrent_route IN ITEMS asm direct)
+    set(concurrent_stem "${BINARY_DIR}/atomic-concurrent-${concurrent_opt}-${concurrent_route}")
+    if(concurrent_route STREQUAL "asm")
+      set(concurrent_flag -S)
+      set(concurrent_ext s)
+      set(concurrent_direct 0)
+    else()
+      set(concurrent_flag -c)
+      set(concurrent_ext o)
+      set(concurrent_direct 1)
+    endif()
+    nyc_execute_ok(
+      [=[concurrent atomics compile failed (${concurrent_opt}/${concurrent_route})\n${stdout}${stderr}]=]
+      COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1
+              NYC_NO_MACH_OBJECT=${concurrent_direct}
+              "${NYC}" "-O${concurrent_opt}" "${concurrent_flag}"
+              "${NY_C_CORPUS_atomic-concurrent-cas-rmw.c}"
+              -o "${concurrent_stem}.${concurrent_ext}"
+    )
+    nyc_execute_ok(
+      [=[concurrent atomics link failed (${concurrent_opt}/${concurrent_route})\n${stdout}${stderr}]=]
+      COMMAND "${CC}" -pthread -no-pie "${concurrent_stem}.${concurrent_ext}"
+              -o "${concurrent_stem}"
+    )
+    nyc_execute_ok(
+      [=[concurrent atomic CAS/RMW lost updates (${concurrent_opt}/${concurrent_route})\n${stdout}${stderr}]=]
+      COMMAND "${concurrent_stem}" TIMEOUT 10
+    )
+  endforeach()
+endforeach()
 set(pic-lowercase-source "${NY_C_CORPUS_pic-lowercase.c}")
+
+# Modern compare-exchange preserves the caller-owned *expected object on
+# success and writes the observed old value only on mismatch.  Exercise both
+# widths, signedness, weak/strong, legal memory-order pairs and emitters.
+foreach(cas_opt IN ITEMS 0 2)
+  foreach(cas_route IN ITEMS asm object direct)
+    set(cas_stem "${BINARY_DIR}/atomic-compare-exchange-${cas_opt}-${cas_route}")
+    if(cas_route STREQUAL "asm")
+      set(cas_flag -S)
+      set(cas_ext s)
+      set(cas_direct 0)
+    else()
+      set(cas_flag -c)
+      set(cas_ext o)
+      if(cas_route STREQUAL "direct")
+        set(cas_direct 1)
+      else()
+        set(cas_direct 0)
+      endif()
+    endif()
+    nyc_execute_ok(
+      [=[modern compare-exchange compile failed (${cas_opt}/${cas_route})\n${stdout}${stderr}]=]
+      COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1 NYC_NO_MACH_OBJECT=${cas_direct}
+              "${NYC}" "-O${cas_opt}" "${cas_flag}"
+              "${NY_C_CORPUS_atomic-compare-exchange-n.c}"
+              -o "${cas_stem}.${cas_ext}"
+    )
+    nyc_execute_ok(
+      [=[modern compare-exchange link failed (${cas_opt}/${cas_route})\n${stdout}${stderr}]=]
+      COMMAND "${CC}" -no-pie "${cas_stem}.${cas_ext}" -o "${cas_stem}"
+    )
+    nyc_execute_ok(
+      [=[modern compare-exchange execution failed (${cas_opt}/${cas_route})\n${stdout}${stderr}]=]
+      COMMAND "${cas_stem}" TIMEOUT 5
+    )
+  endforeach()
+endforeach()
+foreach(cas_invalid IN ITEMS TEST_ORDER_RELEASE TEST_ORDER_TOO_STRONG
+                             TEST_ORDER_NONCONSTANT TEST_EXPECTED_MISMATCH)
+  set(cas_bad_object "${BINARY_DIR}/cas-invalid-${cas_invalid}.o")
+  file(REMOVE "${cas_bad_object}")
+  execute_process(
+    COMMAND "${NYC}" -O2 "-D${cas_invalid}" -c
+      "${NY_C_CORPUS_atomic-compare-exchange-invalid.c}"
+      -o "${cas_bad_object}"
+    RESULT_VARIABLE cas_bad_status OUTPUT_VARIABLE cas_bad_stdout
+    ERROR_VARIABLE cas_bad_stderr)
+  if(cas_bad_status EQUAL 0 OR EXISTS "${cas_bad_object}" OR
+     NOT cas_bad_stderr MATCHES
+       "(invalid __atomic_compare_exchange_n success/failure memory orders|requires a mutable matching expected pointer)")
+    message(FATAL_ERROR
+      "modern CAS invalid fixture was not diagnosed: ${cas_invalid}\n${cas_bad_stdout}${cas_bad_stderr}")
+  endif()
+endforeach()
 
 nyc_execute_ok(
   [=[nyc rejected the Linux vDSO -fpic option\n${stdout}${stderr}]=]
@@ -4260,11 +4599,13 @@ if(NOT segment_cast_asm MATCHES "%gs:")
   message(FATAL_ERROR "the segment cast lost its %gs prefix\n${segment_cast_asm}")
 endif()
 foreach(complex_case IN ITEMS complex-forms complex-compound complex-arrays global-float-arrays global-narrow-stores regalloc-carry-spill complex-global-initializers segment-gs-exec builtin-popcount)
-file(READ "${NY_C_CORPUS_${complex_case}.expected}" complex_forms_expected)
+set(complex_source "${NY_C_CORPUS_${complex_case}.c}")
+set(complex_expected "${NY_C_CORPUS_${complex_case}.expected}")
+file(READ "${complex_expected}" complex_forms_expected)
 foreach(complex_opt -O0 -O2)
   nyc_execute_ok(
     [=[nyc failed to compile the complex-forms fixture (${status})\n${stdout}${stderr}]=]
-    COMMAND "${NYC}" ${complex_opt} --all "${NY_C_CORPUS_${complex_case}.c}"
+    COMMAND "${NYC}" ${complex_opt} --all "${complex_source}"
               "${BINARY_DIR}/${complex_case}.o"
   )
   nyc_execute_ok(
@@ -4282,7 +4623,9 @@ endforeach()
 endforeach()
 # Fuzzer-found regressions run through both code routes at three levels.
 foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
-  file(READ "${NY_C_CORPUS_${route_case}.expected}" route_expected)
+  set(route_source "${NY_C_CORPUS_${route_case}.c}")
+  set(route_expected_file "${NY_C_CORPUS_${route_case}.expected}")
+  file(READ "${route_expected_file}" route_expected)
   foreach(route_opt IN ITEMS -O0 -O2 -O3)
     foreach(route IN ITEMS object assembly)
       set(route_obj "${BINARY_DIR}/${route_case}${route_opt}-${route}.o")
@@ -4291,7 +4634,7 @@ foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
         nyc_execute_output(
           [=[nyc -S failed for ${route_case} ${route_opt}\n${stdout}${stderr}]=]
           "${route_asm}"
-          COMMAND "${NYC}" ${route_opt} -S "${NY_C_CORPUS_${route_case}.c}"
+          COMMAND "${NYC}" ${route_opt} -S "${route_source}"
                   -o "${route_asm}")
         nyc_execute_output(
           [=[assembling ${route_case} ${route_opt} failed\n${stdout}${stderr}]=]
@@ -4301,7 +4644,7 @@ foreach(route_case IN ITEMS shift-sext-fusion licm-dead-loop)
         nyc_execute_output(
           [=[nyc -c failed for ${route_case} ${route_opt}\n${stdout}${stderr}]=]
           "${route_obj}"
-          COMMAND "${NYC}" ${route_opt} -c "${NY_C_CORPUS_${route_case}.c}"
+          COMMAND "${NYC}" ${route_opt} -c "${route_source}"
                   -o "${route_obj}")
       endif()
       set(route_exe "${BINARY_DIR}/${route_case}${route_opt}-${route}")
@@ -4703,6 +5046,38 @@ else()
 endif()
 
 # Negative diagnostics and argument-limit checks.
+# Atomic builtin and register-operand assembly rejection probes.
+foreach(probe IN ITEMS atomic-order atomic-dynamic-order atomic-float
+                       atomic-value atomic-release-load atomic-acquire-store
+                       atomic-acq-rel-load atomic-acq-rel-store register-asm-clobber)
+  if(probe STREQUAL "atomic-order")
+    set(source "int x; int main(void){return __atomic_fetch_add(&x,1,6);}")
+  elseif(probe STREQUAL "atomic-dynamic-order")
+    set(source "int x; int main(int argc,char **argv){return __atomic_fetch_add(&x,1,argc);}")
+  elseif(probe STREQUAL "atomic-release-load")
+    set(source "int x; int main(void){return __atomic_load_n(&x,3);}")
+  elseif(probe STREQUAL "atomic-acquire-store")
+    set(source "int x; int main(void){__atomic_store_n(&x,1,2);return 0;}")
+  elseif(probe STREQUAL "atomic-acq-rel-load")
+    set(source "int x; int main(void){return __atomic_load_n(&x,4);}")
+  elseif(probe STREQUAL "atomic-acq-rel-store")
+    set(source "int x; int main(void){__atomic_store_n(&x,1,4);return 0;}")
+  elseif(probe STREQUAL "atomic-float")
+    set(source "float x; int main(void){return __atomic_exchange_n(&x,1,0);}")
+  elseif(probe STREQUAL "atomic-value")
+    set(source "int x; int main(void){return __sync_fetch_and_add(&x,1.5);}")
+  else()
+    set(source [=[int main(void){unsigned long x=1,y=2; __asm__("addq %1, %0":"+r"(x):"r"(y):"memory");return x;}]=])
+  endif()
+  file(WRITE "${BINARY_DIR}/p2-${probe}.c" "${source}\n")
+  execute_process(COMMAND "${NYC}" -O2 -c "${BINARY_DIR}/p2-${probe}.c"
+    -o "${BINARY_DIR}/p2-${probe}.o" RESULT_VARIABLE result
+    ERROR_VARIABLE stderr)
+  if(result EQUAL 0 OR NOT stderr MATCHES "atomic builtin|unsupported inline.asm|unsupported inline-assembly")
+    message(FATAL_ERROR "P2 negative probe ${probe}: ${result}: ${stderr}")
+  endif()
+endforeach()
+
 set(unsupported_cases
   "unsupported.c|c_unsupported|continue statement is not inside a loop"
   "unsupported.c|c_break_outside|break statement is not inside a loop"
@@ -6459,7 +6834,10 @@ nyc_execute_ok(
 )
 execute_process(
   COMMAND "${LD}" -m elf_x86_64 -Ttext=0xffffffff81000000
-          -Tdata=0x10000000
+          # Kernel-model global addresses use R_X86_64_32S, not PC32.
+          # 0x10000000 fits the signed 32-bit relocation and cannot be a
+          # negative case; 0x90000000 exceeds INT32_MAX and must fail.
+          -Tdata=0x90000000
           -o "${BINARY_DIR}/kernel-model-out-of-range.elf"
           "${BINARY_DIR}/kernel-model-range.o"
   RESULT_VARIABLE status
@@ -6925,5 +7303,98 @@ foreach(volatile_mode IN ITEMS -m16 -m64)
   if(NOT volatile_load_count EQUAL 4 OR NOT volatile_halfword_count EQUAL 2)
     message(FATAL_ERROR
       "volatile global arrays lost a read or used the wrong access width in ${volatile_mode}\n${stderr}")
+  endif()
+endforeach()
+
+# Register-operand inline asm: validate a register output tied to an input,
+# a read/write register operand, and condition-code clobbers through both NYC
+# code-generation routes. Keep the unsupported SIMD constraint as an
+# explicit negative boundary.
+set(register_asm_source "${NY_C_CORPUS_inline-asm-register-operands.c}")
+set(register_asm_invalid_sources
+    "${NY_C_CORPUS_inline-asm-register-operands-invalid.c}"
+    "${NY_C_CORPUS_inline-asm-register-clobber-invalid.c}")
+nyc_execute_ok(
+  [=[host compiler rejected the register-operand reference fixture
+${stdout}${stderr}]=]
+  COMMAND "${CC}" -O2 "${register_asm_source}"
+          -o "${BINARY_DIR}/inline-asm-register-operands-reference")
+nyc_execute_ok(
+  [=[host register-operand reference fixture failed
+${stdout}${stderr}]=]
+  COMMAND "${BINARY_DIR}/inline-asm-register-operands-reference")
+execute_process(
+  COMMAND "${BINARY_DIR}/inline-asm-register-operands-reference"
+  RESULT_VARIABLE register_asm_reference_status
+  OUTPUT_VARIABLE register_asm_reference_output)
+if(NOT register_asm_reference_status EQUAL 0)
+  message(FATAL_ERROR "host register-operand reference execution failed")
+endif()
+foreach(register_asm_route IN ITEMS asm object direct)
+  if(register_asm_route STREQUAL "asm")
+    nyc_execute_ok(
+      [=[NYC rejected supported register operands in assembly route
+${stdout}${stderr}]=]
+      COMMAND "${NYC}" -O2 -S "${register_asm_source}"
+              -o "${BINARY_DIR}/inline-asm-register-operands.s")
+    nyc_execute_ok(
+      [=[host assembler rejected NYC register-operand assembly
+${stdout}${stderr}]=]
+      COMMAND "${CC}" "${BINARY_DIR}/inline-asm-register-operands.s"
+              -o "${BINARY_DIR}/inline-asm-register-operands-asm")
+    set(register_asm_executable
+        "${BINARY_DIR}/inline-asm-register-operands-asm")
+  else()
+    if(register_asm_route STREQUAL "direct")
+      set(register_asm_direct 1)
+    else()
+      set(register_asm_direct 0)
+    endif()
+    nyc_execute_ok(
+      [=[NYC rejected supported register operands in object route
+${stdout}${stderr}]=]
+      COMMAND "${CMAKE_COMMAND}" -E env
+              "NYC_NO_MACH_OBJECT=${register_asm_direct}"
+              "${NYC}" -O2 -c "${register_asm_source}"
+              -o "${BINARY_DIR}/inline-asm-register-operands-${register_asm_route}.o")
+    nyc_execute_ok(
+      [=[host linker rejected NYC register-operand object
+${stdout}${stderr}]=]
+      COMMAND "${CC}"
+              "${BINARY_DIR}/inline-asm-register-operands-${register_asm_route}.o"
+              -o "${BINARY_DIR}/inline-asm-register-operands-${register_asm_route}")
+    set(register_asm_executable
+        "${BINARY_DIR}/inline-asm-register-operands-${register_asm_route}")
+  endif()
+  execute_process(COMMAND "${register_asm_executable}"
+    RESULT_VARIABLE register_asm_status
+    OUTPUT_VARIABLE register_asm_output
+    ERROR_VARIABLE register_asm_error)
+  if(NOT register_asm_status EQUAL 0 OR
+     NOT register_asm_output STREQUAL register_asm_reference_output)
+    message(FATAL_ERROR
+      "register-operand inline asm disagreed in ${register_asm_route} route: ${register_asm_status}\n${register_asm_output}${register_asm_error}\nreference: ${register_asm_reference_output}")
+  endif()
+endforeach()
+
+foreach(register_asm_invalid_source IN LISTS register_asm_invalid_sources)
+  get_filename_component(register_asm_invalid_name
+    "${register_asm_invalid_source}" NAME_WE)
+  nyc_execute_ok(
+    [=[host compiler rejected an inline-asm negative reference fixture
+${stdout}${stderr}]=]
+    COMMAND "${CC}" -O2 -c "${register_asm_invalid_source}"
+            -o "${BINARY_DIR}/${register_asm_invalid_name}-reference.o")
+  execute_process(
+    COMMAND "${NYC}" -O2 -c "${register_asm_invalid_source}"
+            -o "${BINARY_DIR}/${register_asm_invalid_name}.o"
+    RESULT_VARIABLE register_asm_invalid_status
+    OUTPUT_VARIABLE register_asm_invalid_stdout
+    ERROR_VARIABLE register_asm_invalid_stderr)
+  if(register_asm_invalid_status EQUAL 0 OR
+     NOT "${register_asm_invalid_stdout}${register_asm_invalid_stderr}"
+         MATCHES "unsupported inline-assembly")
+    message(FATAL_ERROR
+      "unsupported inline-asm form ${register_asm_invalid_name} was not rejected with the expected diagnostic\n${register_asm_invalid_stdout}${register_asm_invalid_stderr}")
   endif()
 endforeach()
