@@ -2465,12 +2465,7 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
         !nyr_obj_u32(&file, sym_index) || !nyr_obj_u16(&file, 0x0004))
       goto done;
   }
-  if (debug.len &&
-      (!nyr_obj_emit(&file, debug.data, debug.len) ||
-       !nyr_obj_u32(&file, debug_reloc_base) || !nyr_obj_u32(&file, 0) ||
-       !nyr_obj_u16(&file, 0x000b) || /* IMAGE_REL_AMD64_SECREL */
-       !nyr_obj_u32(&file, debug_reloc_base + 4) || !nyr_obj_u32(&file, 0) ||
-       !nyr_obj_u16(&file, 0x000a))) /* IMAGE_REL_AMD64_SECTION */
+  if (debug.len && !nyr_obj_emit(&file, debug.data, debug.len))
     goto done;
   for (size_t i = 0; i < debug_reloc_count; ++i) {
     int def_i = nyr_x64_obj_def_index(defs, def_count, debug_relocs[i].symbol);
