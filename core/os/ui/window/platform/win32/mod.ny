@@ -2326,7 +2326,7 @@ fn _touch_apply(any win, int id, f64 x, f64 y, str phase) list {
    }
    win = win.set("touch_points", contacts)
    def typ = phase == "begin" ? ui_consts.EVENT_TOUCH_BEGIN :
-      (phase == "move" ? ui_consts.EVENT_TOUCH_MOVE :
+   (phase == "move" ? ui_consts.EVENT_TOUCH_MOVE :
       (phase == "end" ? ui_consts.EVENT_TOUCH_END : ui_consts.EVENT_TOUCH_CANCEL))
    mut data = dict(8)
    data["id"] = id
@@ -2349,7 +2349,7 @@ fn _translate_pointer_touch(any win, list events, int typ, int id, f64 sx, f64 s
       free(point)
    }
    def phase = typ == WM_POINTERDOWN ? "begin" :
-      (typ == WM_POINTERUPDATE ? "move" :
+   (typ == WM_POINTERUPDATE ? "move" :
       (typ == WM_POINTERUP ? "end" : "cancel"))
    def res = _touch_apply(win, id, x, y, phase)
    [true, res.get(0, win), events.extend(res.get(1, []))]

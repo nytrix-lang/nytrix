@@ -1,4 +1,5 @@
-/* aos-vs-soa-simd: data layout sets the bytes a loop has to move.
+/*
+ * aos-vs-soa-simd: data layout sets the bytes a loop has to move.
  *
  * The same 1<<22 records of sixteen floats are stored twice: as an array
  * of 64-byte structs (AoS) and as sixteen separate float arrays (SoA).
@@ -34,26 +35,32 @@ typedef struct {
 } rec_t;
 _Static_assert(sizeof(rec_t) == 64, "a record must be exactly 64 bytes");
 
-/* Reassociation is the one fast-math permission a vectorised reduction
+/*
+ * Reassociation is the one fast-math permission a vectorised reduction
  * needs. The pragma is scoped to the kernel body, so the rest of the
  * program keeps strict IEEE ordering. GCC has no equivalent pragma, so
  * under GCC every kernel stays strict and the -O2 array variant does not
- * vectorise; inspect each compiler's output before comparing results. */
+ * vectorise; inspect each compiler's output before comparing results.
+ */
 #if defined(__clang__)
 #define FP_REASSOC _Pragma("clang fp reassociate(on)")
 #else
 #define FP_REASSOC
 #endif
 
-/* Every kernel takes both layouts and reads only the one it is about, so
- * the timing loop can call any of them through one pointer type. */
+/*
+ * Every kernel takes both layouts and reads only the one it is about, so
+ * the timing loop can call any of them through one pointer type.
+ */
 typedef float (*kernel_fn)(const rec_t *aos, const float *f3, const float *f7, size_t n);
 
 #if defined(SCALAR_TU)
 
-/* Built with -fno-vectorize -fno-slp-vectorize. The reassociation
+/*
+ * Built with -fno-vectorize -fno-slp-vectorize. The reassociation
  * permission is granted here too, so the only difference from the -O2
- * unit is that the vectorisers are off. */
+ * unit is that the vectorisers are off.
+ */
 
 float sum3_aos_scalar(const rec_t *aos, const float *f3, const float *f7, size_t n) {
     FP_REASSOC
@@ -97,12 +104,14 @@ float dot37_aos_scalar(const rec_t *aos, const float *f3, const float *f7, size_
 float sum3_soa_scalar(const rec_t *aos, const float *f3, const float *f7, size_t n);
 float dot37_soa_scalar(const rec_t *aos, const float *f3, const float *f7, size_t n);
 
-/* The struct layout at -O2. For the sum clang vectorises the loop
+/*
+ * The struct layout at -O2. For the sum clang vectorises the loop
  * anyway, as a gather: it fills each vector one lane at a time with
  * loads 64 bytes apart, so there is still one 4-byte load per record.
  * For the product the cost model declines and the loop is interleaved
  * four ways as scalar fmadd instead. Neither changes the bytes moved:
- * the whole line comes in for every record either way. */
+ * the whole line comes in for every record either way.
+ */
 NOINLINE static float sum3_aos_o2(const rec_t *aos, const float *f3, const float *f7, size_t n) {
     FP_REASSOC
     (void)f3;
@@ -121,14 +130,16 @@ NOINLINE static float dot37_aos_o2(const rec_t *aos, const float *f3, const floa
     return s;
 }
 
-/* The array layout at -O2 with strict IEEE ordering, which is what a
+/*
+ * The array layout at -O2 with strict IEEE ordering, which is what a
  * reader gets by default. The vectoriser reports both loops as
  * vectorised, but without permission to reorder it must add the lanes
  * one at a time into one accumulator. For the sum that is the same
  * serial fadd chain as the scalar unit; for the product the multiply
  * stays vectorised (fmul.4s) and only the adds are serial, so the chain
  * is the fadd latency rather than the scalar unit's fmadd latency. Timed
- * to show that the remark alone proves nothing. */
+ * to show that the remark alone proves nothing.
+ */
 NOINLINE static float sum3_soa_strict(const rec_t *aos, const float *f3, const float *f7, size_t n) {
     (void)aos;
     (void)f7;
@@ -144,10 +155,12 @@ NOINLINE static float dot37_soa_strict(const rec_t *aos, const float *f3, const 
     return s;
 }
 
-/* The array layout at -O2 with reassociation permitted: the loop the
+/*
+ * The array layout at -O2 with reassociation permitted: the loop the
  * claim is about. Clang vectorises it four lanes wide and interleaves
  * four times, which is sixteen records per iteration into four
- * independent vector accumulators. */
+ * independent vector accumulators.
+ */
 NOINLINE static float sum3_soa_o2(const rec_t *aos, const float *f3, const float *f7, size_t n) {
     FP_REASSOC
     (void)aos;
@@ -169,9 +182,11 @@ NOINLINE static float dot37_soa_o2(const rec_t *aos, const float *f3, const floa
 #define HAVE_NEON 1
 #include <arm_neon.h>
 
-/* Hand-written NEON with four accumulators, the shape the compiler
+/*
+ * Hand-written NEON with four accumulators, the shape the compiler
  * reaches on its own above. Four chains cover the add latency; the
- * remainder loop only runs when n is not a multiple of sixteen. */
+ * remainder loop only runs when n is not a multiple of sixteen.
+ */
 NOINLINE static float sum3_soa_neon(const rec_t *aos, const float *f3, const float *f7, size_t n) {
     (void)aos;
     (void)f7;
@@ -240,8 +255,10 @@ typedef struct {
     double ref;
 } kernel_t;
 
-/* splitmix64: deterministic, so every run sees the same data and the
- * reference sums are the same across runs. */
+/*
+ * splitmix64: deterministic, so every run sees the same data and the
+ * reference sums are the same across runs.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -254,17 +271,20 @@ static double env_double(const char *name, double dflt) {
     return (v && *v) ? atof(v) : dflt;
 }
 
-/* Sweep a buffer far larger than the L2 so every timed pass starts with
+/*
+ * Sweep a buffer far larger than the L2 so every timed pass starts with
  * its data out of cache. A 16 MiB field array is exactly the size of the
  * P-core L2, so without this the second array variant in a rep would
- * find much of its input left behind by the first. */
+ * find much of its input left behind by the first.
+ */
 NOINLINE static void evict_caches(const uint64_t *buf, size_t words) {
     uint64_t s = 0;
     for (size_t i = 0; i < words; i++) s += buf[i];
     SINK(s);
 }
 
-/* The clock of the core this thread is on right now, measured the way
+/*
+ * The clock of the core this thread is on right now, measured the way
  * clock_estimate and latency-versus-throughput probe measure it: a dependent integer
  * add chain cannot retire faster than one add per cycle, so its wall time
  * per add is the cycle time, and an interrupt or a migration during a
@@ -275,7 +295,8 @@ NOINLINE static void evict_caches(const uint64_t *buf, size_t words) {
  * cycles with its own sample because DVFS is on and macOS may move the
  * thread, so one estimate taken before the run can land on a dip and
  * shift the whole cycles column. Without inline asm for the architecture
- * the sample falls back to the estimate bench.cmake passes in. */
+ * the sample falls back to the estimate bench.cmake passes in.
+ */
 #if defined(__aarch64__) || defined(__x86_64__)
 #define HAVE_CLOCK_ASM 1
 static uint64_t int_chain(uint64_t n) {
@@ -322,11 +343,14 @@ int main(void) {
     const int quick = env_int("QUICK", 0);
     const size_t n = quick ? ((size_t)1 << 19) : ((size_t)1 << 22);
     const int reps = env_int("REPS", quick ? 5 : 31);
-    /* bench.cmake passes the clock_estimate result taken before the run. It is
+    /*
+     * bench.cmake passes the clock_estimate result taken before the run. It is
      * printed for the record and used only where clock_sample has no
-     * inline asm; every timed pass otherwise carries its own sample. */
+     * inline asm; every timed pass otherwise carries its own sample.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
-    /* A float accumulator near 1e6 has an ulp of 1/16, so a serial chain
+    /*
+     * A float accumulator near 1e6 has an ulp of 1/16, so a serial chain
      * of four million adds drifts: for the product kernel, whose addends
      * crowd towards zero, more of them fall below half an ulp and vanish
      * than round up, and the one-chain variants come out about 2e-3 low.
@@ -334,7 +358,8 @@ int main(void) {
      * sixteenth the size and land within 1e-5. The tolerance sits above
      * the worst chain and fifty times below what a loop over half the
      * data would give; the largest deviation per variant is printed so
-     * the accuracy difference between the forms is on record. */
+     * the accuracy difference between the forms is on record.
+     */
     const double tol = 1e-2;
     const size_t evict_bytes = (size_t)128 << 20;
 
@@ -358,10 +383,12 @@ int main(void) {
         }
     }
 
-    /* Same value into both layouts, uniform in [0, 1) with 24 significant
+    /*
+     * Same value into both layouts, uniform in [0, 1) with 24 significant
      * bits so every value is an exact float. All sixteen fields are
      * filled so both layouts hold the full data set; the kernels then
-     * read one or two of them. */
+     * read one or two of them.
+     */
     uint64_t state = 0x0123456789ABCDEFull;
     for (size_t i = 0; i < n; i++) {
         for (int k = 0; k < NFIELDS; k++) {
@@ -372,8 +399,10 @@ int main(void) {
     }
     for (size_t i = 0; i < evict_bytes / sizeof(uint64_t); i++) evict[i] = i;
 
-    /* References in double, from the struct copy, so they come from a
-     * different layout and a different precision than any kernel. */
+    /*
+     * References in double, from the struct copy, so they come from a
+     * different layout and a different precision than any kernel.
+     */
     double ref3 = 0.0, ref37 = 0.0;
     for (size_t i = 0; i < n; i++) {
         ref3 += (double)aos[i].f[3];
@@ -407,10 +436,12 @@ int main(void) {
     printf("neon variant: skipped, this target has no NEON\n");
 #endif
 
-    /* Samples are taken round-robin, one pass of every kernel and variant
+    /*
+     * Samples are taken round-robin, one pass of every kernel and variant
      * per rep, so machine noise that drifts over the run lands on every
      * variant alike instead of on whichever ran last. Each pass starts
-     * after the eviction sweep. */
+     * after the eviction sweep.
+     */
     const size_t cells = (size_t)nk * (size_t)nv * (size_t)reps;
     double *samples = (double *)malloc(sizeof(double) * cells);
     double *clocks = (double *)malloc(sizeof(double) * cells);
@@ -441,10 +472,12 @@ int main(void) {
                     size_t cell = (size_t)(k * nv + v) * (size_t)reps + (size_t)r;
                     samples[cell] = (double)(t1 - t0) / (double)n;
                     clocks[cell] = g;
-                    /* Converted per pass with that pass's clock; the median
+                    /*
+                     * Converted per pass with that pass's clock; the median
                      * of the conversions is reported, since the min of a
                      * ratio would pick the pass whose sample lagged a clock
-                     * change. */
+                     * change.
+                     */
                     cycles[cell] = samples[cell] * g;
                 }
             }
@@ -470,7 +503,9 @@ int main(void) {
             printf("RESULT %s_median %.4f ns/rec\n", key, s.median);
             printf("RESULT %s_min %.4f ns/rec\n", key, s.min);
             printf("RESULT %s_cv %.2f percent\n", key, 100.0 * s.cv);
-            /* Bytes per record over ns per record is bytes per ns, which is GB/s with GB = 1e9 bytes. */
+            /*
+             * Bytes per record over ns per record is bytes per ns, which is GB/s with GB = 1e9 bytes.
+             */
             printf("RESULT %s_gbps %.2f GB/s\n", key, (double)var->bytes_per_rec / s.median);
             if (sg.median > 0) {
                 printf("RESULT %s_cycles %.3f cycles/rec\n", key, sc.median);

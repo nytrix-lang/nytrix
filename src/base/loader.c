@@ -365,7 +365,9 @@ static void scan_dir_recursive_depth(const char *root, const char *dir,
 #else
       int stat_rc = lstat(fp, &st);
       if (stat_rc == 0 && S_ISLNK(st.st_mode)) {
-        /* Unknown d_type must obey the same policy as DT_LNK. */
+        /*
+         * Unknown d_type must obey the same policy as DT_LNK.
+         */
         if (stat(fp, &st) == 0 && S_ISREG(st.st_mode) && is_ny_file(fp))
           add_module_from_path(root, fp, fallback_prefix);
         stat_rc = -1;
@@ -568,9 +570,11 @@ static long long ny_get_tree_mtime_from_stat(const char *path,
       ny_loader_oom();
     int stat_rc = stat(fp, &child);
 #else
-    /* Match module discovery: only follow links to regular module files.
+    /*
+     * Match module discovery: only follow links to regular module files.
      * Following directory aliases here would fingerprint a tree which the
-     * module scanner never loads and can amplify recursive cycles. */
+     * module scanner never loads and can amplify recursive cycles.
+     */
     int stat_rc = fstatat(dirfd(d), ent->d_name, &child, AT_SYMLINK_NOFOLLOW);
     if (stat_rc == 0 && S_ISLNK(child.st_mode)) {
       stat_rc = fstatat(dirfd(d), ent->d_name, &child, 0);

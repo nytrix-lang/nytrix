@@ -4965,9 +4965,11 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     size_t broadcast_count = 0;
     for (size_t v = 0; v < scalar_value_count; ++v)
       broadcast_count += broadcast_value[v];
-    /* A splat inserted in the unique predecessor does not create a PHI
+    /*
+     * A splat inserted in the unique predecessor does not create a PHI
      * edge. An unlabeled entry block is a valid insertion point; only new
-     * vector recurrence PHIs require a named predecessor. */
+     * vector recurrence PHIs require a named predecessor.
+     */
     if ((broadcast_count || vec_arith_count || need_iv_vec) &&
         (!unique_loop_preheader(&cfg, in_loop, header, &broadcast_preheader) ||
          ((vec_arith_count || need_iv_vec) &&

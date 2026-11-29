@@ -1,4 +1,5 @@
-/* sgemm-naive-vs-blas: where the gap between a triple loop and the
+/*
+ * sgemm-naive-vs-blas: where the gap between a triple loop and the
  * vendor BLAS comes from.
  *
  * One SGEMM, C = A B with M = N = K = 1024 in float32, is computed four
@@ -23,9 +24,11 @@
 #include <inttypes.h>
 #include <sys/resource.h>
 #include <sys/time.h>
-/* The intrinsics below (vfmaq_laneq_f32, vaddvq_f32, vdotq_s32, vaddlvq_s32)
+/*
+ * The intrinsics below (vfmaq_laneq_f32, vaddvq_f32, vdotq_s32, vaddlvq_s32)
  * are AArch64-only, so 32-bit Arm, which also defines __ARM_NEON, takes the
- * no-NEON path like x86 does. */
+ * no-NEON path like x86 does.
+ */
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #define HAVE_NEON 1
@@ -47,24 +50,30 @@
 #endif
 
 #define NOINLINE __attribute__((noinline))
-/* Make two pointers opaque to the optimiser. The dot kernels read memory
+/*
+ * Make two pointers opaque to the optimiser. The dot kernels read memory
  * that never escapes, so clang treats a repeated call with the same
  * arguments as loop-invariant and would hoist it out of the pass loop; a
- * pointer that passes through a volatile asm is a new value each pass. */
+ * pointer that passes through a volatile asm is a new value each pass.
+ */
 #define OPAQUE(p, q) __asm__ volatile("" : "+r"(p), "+r"(q) : : "memory")
 
-/* Blocking for a P-core with a 128 KiB L1d and a 16 MiB L2. A KC x NR
+/*
+ * Blocking for a P-core with a 128 KiB L1d and a 16 MiB L2. A KC x NR
  * panel of B (8 KiB) and an MC x KC block of A (64 KiB) both sit in L1
  * while the microkernel sweeps them; the KC x N block of B (1 MiB at
- * N = 1024) sits in L2 and is packed once per K step. */
+ * N = 1024) sits in L2 and is packed once per K step.
+ */
 #define MR 8
 #define NR 8
 #define KC 256
 #define MC 64
 
-/* (1) Naive i-j-k. The inner loop is a reduction into one float, so
+/*
+ * (1) Naive i-j-k. The inner loop is a reduction into one float, so
  * without -ffast-math the compiler may not reorder it and it stays a
- * scalar fmadd chain; B is read down a column, one cache line per k. */
+ * scalar fmadd chain; B is read down a column, one cache line per k.
+ */
 NOINLINE static void sgemm_naive(int m, int n, int k, const float *restrict a,
                                  const float *restrict b, float *restrict c) {
     for (int i = 0; i < m; i++)
@@ -75,9 +84,11 @@ NOINLINE static void sgemm_naive(int m, int n, int k, const float *restrict a,
         }
 }
 
-/* (2) i-k-j. The inner loop is a saxpy over contiguous rows of B and C,
+/*
+ * (2) i-k-j. The inner loop is a saxpy over contiguous rows of B and C,
  * which the compiler vectorises at -O2, but every FMA still carries a
- * load and a store of C, so it is bound by the load and store ports. */
+ * load and a store of C, so it is bound by the load and store ports.
+ */
 NOINLINE static void sgemm_ikj(int m, int n, int k, const float *restrict a,
                                const float *restrict b, float *restrict c) {
     memset(c, 0, sizeof(float) * (size_t)m * (size_t)n);
@@ -92,10 +103,12 @@ NOINLINE static void sgemm_ikj(int m, int n, int k, const float *restrict a,
 
 #if defined(__aarch64__)
 #define HAVE_FMADD_LATENCY 1
-/* Latency of one dependent scalar fmadd, measured the way clock_estimate
+/*
+ * Latency of one dependent scalar fmadd, measured the way clock_estimate
  * measures the integer add: a chain of eight on one register. The naive
  * loop's inner reduction is exactly this chain, so its ceiling is two
- * flops per latency. */
+ * flops per latency.
+ */
 NOINLINE static double fmadd_latency_ns(uint64_t n) {
     float s = 0.0f;
     const float a = 1.0000001f, b = 0.9999999f;
@@ -115,30 +128,36 @@ NOINLINE static double fmadd_latency_ns(uint64_t n) {
 #endif
 
 #if HAVE_NEON
-/* Pack an mc x kc block of A into panels of MR rows: for each k the MR
+/*
+ * Pack an mc x kc block of A into panels of MR rows: for each k the MR
  * values A[p*MR+r][k] are contiguous, so the microkernel loads a column of
- * the tile as two vectors instead of gathering it down a stride. */
+ * the tile as two vectors instead of gathering it down a stride.
+ */
 static void pack_a(const float *a, int lda, int mc, int kc, float *dst) {
     for (int p = 0; p < mc; p += MR)
         for (int q = 0; q < kc; q++)
             for (int r = 0; r < MR; r++) *dst++ = a[(size_t)(p + r) * lda + q];
 }
 
-/* Pack a kc x nc block of B into panels of NR columns, so the microkernel
- * reads B as a stream of NR-wide rows and touches one line per k. */
+/*
+ * Pack a kc x nc block of B into panels of NR columns, so the microkernel
+ * reads B as a stream of NR-wide rows and touches one line per k.
+ */
 static void pack_b(const float *b, int ldb, int kc, int nc, float *dst) {
     for (int p = 0; p < nc; p += NR)
         for (int q = 0; q < kc; q++)
             for (int col = 0; col < NR; col++) *dst++ = b[(size_t)q * ldb + p + col];
 }
 
-/* 8x8 register-tile microkernel: C[0..8)[0..8) += Apanel (8 x kc) times
+/*
+ * 8x8 register-tile microkernel: C[0..8)[0..8) += Apanel (8 x kc) times
  * Bpanel (kc x 8). Sixteen 128-bit accumulators hold the tile for the
  * whole k loop; each k step is four loads and sixteen FMAs, each FMA
  * broadcasting one lane of A. Four FMA pipes times the three-cycle fmadd
  * latency this benchmark measures need twelve independent chains in
  * flight; sixteen leaves slack, which is why the tile is 8x8 and not
- * 4x4. */
+ * 4x4.
+ */
 #define TILE_ROW(r, av, lane)                                  \
     c0##r = vfmaq_laneq_f32(c0##r, b0, av, lane);              \
     c1##r = vfmaq_laneq_f32(c1##r, b1, av, lane);
@@ -170,9 +189,11 @@ static inline void ukernel_8x8(int kc, const float *restrict ap, const float *re
     vst1q_f32(c + 7 * ldc, c07); vst1q_f32(c + 7 * ldc + 4, c17);
 }
 
-/* (3) Blocked: the Goto loop order. For each K step pack B once into L2,
+/*
+ * (3) Blocked: the Goto loop order. For each K step pack B once into L2,
  * then for each M block pack A into L1 and run the microkernel over every
- * 8x8 tile, B panel outermost so it stays in L1 while the A block streams. */
+ * 8x8 tile, B panel outermost so it stays in L1 while the A block streams.
+ */
 NOINLINE static void sgemm_blocked(int m, int n, int k, const float *a, const float *b, float *c,
                                    float *apack, float *bpack) {
     memset(c, 0, sizeof(float) * (size_t)m * (size_t)n);
@@ -190,11 +211,13 @@ NOINLINE static void sgemm_blocked(int m, int n, int k, const float *a, const fl
     }
 }
 
-/* The NEON ceiling: sixteen independent FMA chains on registers only, no
+/*
+ * The NEON ceiling: sixteen independent FMA chains on registers only, no
  * memory. Different starting values keep the chains distinct expressions.
  * The empty volatile asm gives the function a side effect; without it
  * clang proves the function touches no memory and is free to move the
- * call across the clock_gettime calls that time it. */
+ * call across the clock_gettime calls that time it.
+ */
 NOINLINE static float neon_fma_peak(uint64_t iters, float x, float y) {
     __asm__ volatile("" : "+r"(iters));
     float32x4_t acc[16];
@@ -207,7 +230,9 @@ NOINLINE static float neon_fma_peak(uint64_t iters, float x, float y) {
     return vaddvq_f32(s);
 }
 
-/* float32 dot product, eight fmla accumulators, four MACs per instruction. */
+/*
+ * float32 dot product, eight fmla accumulators, four MACs per instruction.
+ */
 NOINLINE static float dot_f32_fmla(const float *restrict a, const float *restrict b, size_t n) {
     float32x4_t acc[8];
     for (int i = 0; i < 8; i++) acc[i] = vdupq_n_f32(0.0f);
@@ -221,9 +246,11 @@ NOINLINE static float dot_f32_fmla(const float *restrict a, const float *restric
 
 #if defined(__ARM_FEATURE_DOTPROD)
 #define HAVE_SDOT 1
-/* int8 dot product, eight sdot accumulators, sixteen MACs per instruction
+/*
+ * int8 dot product, eight sdot accumulators, sixteen MACs per instruction
  * into four int32 lanes. Inputs are kept in [-16, 16) so no lane can
- * overflow int32 whatever the data. */
+ * overflow int32 whatever the data.
+ */
 NOINLINE static int64_t dot_int8_sdot(const int8_t *restrict a, const int8_t *restrict b, size_t n) {
     int32x4_t acc[8];
     for (int i = 0; i < 8; i++) acc[i] = vdupq_n_s32(0);
@@ -239,8 +266,10 @@ NOINLINE static int64_t dot_int8_sdot(const int8_t *restrict a, const int8_t *re
 #endif
 #endif /* HAVE_NEON */
 
-/* splitmix64: deterministic, so every run sees the same data and the
- * checksums are comparable across runs. */
+/*
+ * splitmix64: deterministic, so every run sees the same data and the
+ * checksums are comparable across runs.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -286,7 +315,9 @@ typedef struct {
     float *c, *apack, *bpack;
 } gemm_args_t;
 
-/* Run one variant once. Returns 0 if the variant is unavailable here. */
+/*
+ * Run one variant once. Returns 0 if the variant is unavailable here.
+ */
 static int run_variant(int v, const gemm_args_t *g) {
     switch (v) {
     case V_NAIVE: sgemm_naive(g->m, g->n, g->k, g->a, g->b, g->c); return 1;
@@ -344,18 +375,22 @@ static void gemm_table(int quick, int reps, int blas_only) {
     printf("RESULT sgemm_flops %.0f flops\n", flops);
     printf("RESULT sgemm_reps %d reps\n", reps);
 
-    /* The naive result is the reference every other variant is checked
-     * against; it is computed once here, outside any timing. */
+    /*
+     * The naive result is the reference every other variant is checked
+     * against; it is computed once here, outside any timing.
+     */
     sgemm_naive(m, n, k, a, b, ref);
     double checksum = 0;
     for (size_t i = 0; i < elems; i++) checksum += ref[i];
     printf("reference: naive C, checksum (sum of all entries) %.6f\n", checksum);
     printf("RESULT sgemm_checksum %.6f sum\n", checksum);
 
-    /* Samples are taken round-robin, one call of every variant per rep, so
+    /*
+     * Samples are taken round-robin, one call of every variant per rep, so
      * machine noise that drifts over the run lands on every variant alike
      * instead of on whichever ran last. CPU time is accumulated around the
-     * BLAS call only, so cpu/wall says how many threads the library used. */
+     * BLAS call only, so cpu/wall says how many threads the library used.
+     */
     double *samples = (double *)malloc(sizeof(double) * V_COUNT * (size_t)reps);
     double maxerr[V_COUNT] = {0, 0, 0, 0};
     double blas_cpu = 0, blas_wall = 0;
@@ -427,8 +462,10 @@ static void gemm_table(int quick, int reps, int blas_only) {
 #endif
 #if HAVE_NEON
     if (!blas_only) {
-        /* Enough iterations for a few milliseconds per sample: 16 FMAs of
-         * 4 lanes is 128 flops per iteration. */
+        /*
+         * Enough iterations for a few milliseconds per sample: 16 FMAs of
+         * 4 lanes is 128 flops per iteration.
+         */
         const uint64_t iters = quick ? 1u << 20 : 1u << 23;
         float peak_sum = 0;
         for (int r = -1; r < reps; r++) {
@@ -462,11 +499,13 @@ static void gemm_table(int quick, int reps, int blas_only) {
 
 #if HAVE_NEON
 static void dot_table(int quick, int reps) {
-    /* The streaming size is 1<<24 elements: 16 MiB per int8 array and
+    /*
+     * The streaming size is 1<<24 elements: 16 MiB per int8 array and
      * 64 MiB per float32 array, both beyond the 16 MiB L2. The L1 size is
      * 1<<13 elements, 8 KiB per int8 array and 32 KiB per float32 array,
      * inside the 128 KiB L1d, repeated so that each sample does the same
-     * number of multiply-adds as one streaming pass. */
+     * number of multiply-adds as one streaming pass.
+     */
     const size_t n_stream = quick ? ((size_t)1 << 20) : ((size_t)1 << 24);
     const size_t n_l1 = (size_t)1 << 13;
     const size_t passes_l1 = n_stream / n_l1;
@@ -481,12 +520,14 @@ static void dot_table(int quick, int reps) {
     }
     for (size_t i = 0; i < n_stream; i++) fa[i] = unit_float(&state);
     for (size_t i = 0; i < n_stream; i++) fb[i] = unit_float(&state);
-    /* The L1-resident arrays are copies of the first n_l1 elements placed
+    /*
+     * The L1-resident arrays are copies of the first n_l1 elements placed
      * next to each other in one small block. Reading them from the heads
      * of the two large allocations instead ran the float32 loop at about
      * half this rate on this core, at some separations of the two streams
      * and not others, an address-placement effect that has nothing to do
-     * with the arithmetic being compared. */
+     * with the arithmetic being compared.
+     */
     int8_t *il1 = (int8_t *)alloc_aligned(2 * n_l1);
     float *fl1 = (float *)alloc_aligned(2 * sizeof(float) * n_l1);
     int8_t *ia_l1 = il1, *ib_l1 = il1 + n_l1;
@@ -496,9 +537,11 @@ static void dot_table(int quick, int reps) {
     memcpy(fa_l1, fa, sizeof(float) * n_l1);
     memcpy(fb_l1, fb, sizeof(float) * n_l1);
 
-    /* References computed a different way: exact int64 for the int8 dot,
+    /*
+     * References computed a different way: exact int64 for the int8 dot,
      * double accumulation for the float32 dot, with sum|a b| for its
-     * tolerance. */
+     * tolerance.
+     */
     int64_t iref_stream = 0, iref_l1 = 0;
     double fref_stream = 0, fabs_stream = 0, fref_l1 = 0, fabs_l1 = 0;
     for (size_t i = 0; i < n_stream; i++) {
@@ -528,9 +571,11 @@ static void dot_table(int quick, int reps) {
     printf("RESULT dot_reps %d reps\n", reps);
 
     int failures = 0;
-    /* Variants: 0 int8 stream, 1 f32 stream, 2 int8 l1, 3 f32 l1. Samples
+    /*
+     * Variants: 0 int8 stream, 1 f32 stream, 2 int8 l1, 3 f32 l1. Samples
      * are taken round-robin, one pass of every variant per rep, so drift
-     * over the run lands on every variant alike. */
+     * over the run lands on every variant alike.
+     */
     static const char *const dkey[4] = {"dot_int8_sdot_stream", "dot_f32_fmla_stream",
                                         "dot_int8_sdot_l1", "dot_f32_fmla_l1"};
     double *all = (double *)malloc(sizeof(double) * 4 * (size_t)reps);

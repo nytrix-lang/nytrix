@@ -722,7 +722,7 @@ fn _anim_build_part_gpu_maps(any parts) list {
       if is_dict(p) {
          def k = _anim_part_gpu_key(p)
          if k.len <= 0 || int(p.get("node_idx", -1)) < 0 ||
-            int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
+         int(p.get("vcnt", -1)) < 0 || int(p.get("icnt", -1)) < 0 {
             valid = false
          } elif exact.contains(k) {
             ;; Duplicate composite identities are ambiguous. Never pick the
@@ -745,7 +745,7 @@ fn _anim_find_part_index_for_gpu_rec_fast(any parts, dict used, dict exact, any 
    if k.len <= 0 { return -1 }
    def idx = int(exact.get(k, -1))
    if idx >= 0 && idx < parts.len && !used.get(idx, false) &&
-      _anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
+   _anim_part_matches_gpu_rec(parts.get(idx, 0), rec) { return idx }
    -1
 }
 
@@ -761,8 +761,8 @@ fn _anim_model_matrix_offset(any model_m) int {
    def n = model_m.len
    mut off = -1
    if n == 18 && (is_int(model_m.get(0, 0)) || is_float(model_m.get(0, 0))) &&
-      (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
-      int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
+   (is_int(model_m.get(1, 0)) || is_float(model_m.get(1, 0))) &&
+   int(model_m.get(0, 0)) == 4 && int(model_m.get(1, 0)) == 4 {
       off = 2
    } elif n >= 18 && is_str(model_m.get(16, 0)) {
       off = 0
@@ -3197,7 +3197,7 @@ fn _ttf_draw_bitmap_glyph(
          return [g_adv, true]
       }
       return [g_adv, _draw_glyph_bitmap_scaled_runs(bdata, int(bm.get("width", 0)),
-         int(bm.get("height", 0)), int(bw), int(bh), gx, gy, cr, cg, cb, ca, bpp, false, pitch)]
+            int(bm.get("height", 0)), int(bw), int(bh), gx, gy, cr, cg, cb, ca, bpp, false, pitch)]
    }
    if (gl_soft_text || vk_cpu_text) && bdata {
       drew = _draw_glyph_bitmap_scaled_runs(
@@ -5444,10 +5444,10 @@ fn _clip_polygon_edge(list polygon, int edge, f64 bound) list {
          if abs(den) > 0.0000001 {
             def t = (bound - prev_coord) / den
             out = out.append([
-               float(prev.get(0, 0.0)) + (float(curr.get(0, 0.0)) - float(prev.get(0, 0.0))) * t,
-               float(prev.get(1, 0.0)) + (float(curr.get(1, 0.0)) - float(prev.get(1, 0.0))) * t,
-               float(prev.get(2, 0.0)) + (float(curr.get(2, 0.0)) - float(prev.get(2, 0.0))) * t
-            ])
+                  float(prev.get(0, 0.0)) + (float(curr.get(0, 0.0)) - float(prev.get(0, 0.0))) * t,
+                  float(prev.get(1, 0.0)) + (float(curr.get(1, 0.0)) - float(prev.get(1, 0.0))) * t,
+                  float(prev.get(2, 0.0)) + (float(curr.get(2, 0.0)) - float(prev.get(2, 0.0))) * t
+               ])
          }
       }
       if curr_inside { out = out.append(curr) }
@@ -5497,14 +5497,14 @@ fn draw_triangles_clipped(list vertices, any color, any clip) bool {
 
 fn _path_cross(any a, any b, any c) f64 {
    (float(b.get(0, 0.0)) - float(a.get(0, 0.0))) * (float(c.get(1, 0.0)) - float(a.get(1, 0.0))) -
-      (float(b.get(1, 0.0)) - float(a.get(1, 0.0))) * (float(c.get(0, 0.0)) - float(a.get(0, 0.0)))
+   (float(b.get(1, 0.0)) - float(a.get(1, 0.0))) * (float(c.get(0, 0.0)) - float(a.get(0, 0.0)))
 }
 
 fn _path_point_in_triangle(any p, any a, any b, any c, f64 winding) bool {
    def e = 0.000001
    _path_cross(a, b, p) * winding >= -e &&
-      _path_cross(b, c, p) * winding >= -e &&
-      _path_cross(c, a, p) * winding >= -e
+   _path_cross(b, c, p) * winding >= -e &&
+   _path_cross(c, a, p) * winding >= -e
 }
 
 fn draw_path(list points, any color) bool {
@@ -5643,10 +5643,10 @@ fn draw_path_commands(list commands, any color, f64 thickness=1.0, bool filled=f
             def t = float(step) / float(curve_segments)
             def u = 1.0 - t
             points = points.append([
-               u * u * float(start[0]) + 2.0 * u * t * float(control[0]) + t * t * float(finish[0]),
-               u * u * float(start[1]) + 2.0 * u * t * float(control[1]) + t * t * float(finish[1]),
-               0.0
-            ])
+                  u * u * float(start[0]) + 2.0 * u * t * float(control[0]) + t * t * float(finish[0]),
+                  u * u * float(start[1]) + 2.0 * u * t * float(control[1]) + t * t * float(finish[1]),
+                  0.0
+               ])
             step += 1
          }
       } elif op == "C" {
@@ -5659,10 +5659,10 @@ fn draw_path_commands(list commands, any color, f64 thickness=1.0, bool filled=f
             def t = float(step) / float(curve_segments)
             def u = 1.0 - t
             points = points.append([
-               u * u * u * float(start[0]) + 3.0 * u * u * t * float(c1[0]) + 3.0 * u * t * t * float(c2[0]) + t * t * t * float(finish[0]),
-               u * u * u * float(start[1]) + 3.0 * u * u * t * float(c1[1]) + 3.0 * u * t * t * float(c2[1]) + t * t * t * float(finish[1]),
-               0.0
-            ])
+                  u * u * u * float(start[0]) + 3.0 * u * u * t * float(c1[0]) + 3.0 * u * t * t * float(c2[0]) + t * t * t * float(finish[0]),
+                  u * u * u * float(start[1]) + 3.0 * u * u * t * float(c1[1]) + 3.0 * u * t * t * float(c2[1]) + t * t * t * float(finish[1]),
+                  0.0
+               ])
             step += 1
          }
       } elif op == "Z" {

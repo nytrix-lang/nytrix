@@ -1,4 +1,5 @@
-/* pcore-vs-ecore: the same code on a performance core and on an
+/*
+ * pcore-vs-ecore: the same code on a performance core and on an
  * efficiency core of the same part.
  *
  * Three kernels with three different bottlenecks run under four
@@ -36,11 +37,15 @@
 
 #define NOINLINE __attribute__((noinline))
 
-/* ---- kernel 1: dependent add chain, the clock estimate --------------- */
+/*
+ * kernel 1: dependent add chain, the clock estimate
+ */
 
-/* The same asm as ../clock_estimate.c, so the two estimates agree.
+/*
+ * The same asm as ../clock_estimate.c, so the two estimates agree.
  * Every core this list covers retires one dependent add per cycle, so
- * adds per nanosecond is the clock in GHz for the core the thread was on. */
+ * adds per nanosecond is the clock in GHz for the core the thread was on.
+ */
 NOINLINE static uint64_t dep_add_chain(uint64_t n) {
     uint64_t x = 0;
     for (uint64_t i = 0; i < n; i += 8) {
@@ -55,8 +60,10 @@ NOINLINE static uint64_t dep_add_chain(uint64_t n) {
             "add $1, %0\n\tadd $1, %0\n\tadd $1, %0\n\tadd $1, %0\n\t"
             : "+r"(x));
 #else
-        /* Any other target: the empty asm keeps each add a real dependent
-         * instruction rather than letting the compiler fold the loop. */
+        /*
+         * Any other target: the empty asm keeps each add a real dependent
+         * instruction rather than letting the compiler fold the loop.
+         */
         for (int k = 0; k < 8; k++) {
             x += 1;
             __asm__ volatile("" : "+r"(x));
@@ -66,7 +73,9 @@ NOINLINE static uint64_t dep_add_chain(uint64_t n) {
     return x;
 }
 
-/* ---- kernel 2: L1-resident FMA loop, compute-bound -------------------- */
+/*
+ * kernel 2: L1-resident FMA loop, compute-bound
+ */
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -76,13 +85,15 @@ static inline v4f v4_load(const float *p) { return vld1q_f32(p); }
 static inline v4f v4_fma(v4f acc, v4f a, v4f b) { return vfmaq_f32(acc, a, b); }
 static inline void v4_store(float *p, v4f v) { vst1q_f32(p, v); }
 #else
-/* Hosts without NEON get the GCC vector extension and a separate multiply
+/*
+ * Hosts without NEON get the GCC vector extension and a separate multiply
  * and add. This path exists so the file compiles on x86-64; it is not a
  * measurement of FMA throughput. With v * v the same for all sixteen
  * accumulators the compiler emits one multiply and sixteen adds per
  * vector, so the flops count in report() overstates the work this path
  * does by nearly two. The result is still exact on the data used here,
- * so the checksum holds, and main() prints a warning on such a build. */
+ * so the checksum holds, and main() prints a warning on such a build.
+ */
 typedef float v4f __attribute__((vector_size(16)));
 static inline v4f v4_splat(float f) { v4f v = {f, f, f, f}; return v; }
 static inline v4f v4_load(const float *p) { v4f v; memcpy(&v, p, sizeof v); return v; }
@@ -90,14 +101,16 @@ static inline v4f v4_fma(v4f acc, v4f a, v4f b) { return acc + a * b; }
 static inline void v4_store(float *p, v4f v) { memcpy(p, &v, sizeof v); }
 #endif
 
-/* Sixteen independent accumulators: enough chains to cover the FMA latency
+/*
+ * Sixteen independent accumulators: enough chains to cover the FMA latency
  * on four pipes, so the loop is bound by FMA throughput and not by the
  * latency of one chain. One 16-byte load feeds sixteen FMAs, so the loop
  * is not bound by the load ports either. The accumulators start at
  * different values so no two chains compute the same thing and the
- * compiler cannot merge them. */
+ * compiler cannot merge them.
+ */
 #define NACC 16
-#define ACC_LIST \
+#define ACC_LIST                                                                          \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
 
 NOINLINE static void fma_l1(const float *x, size_t n, int passes, float *out) {
@@ -117,27 +130,35 @@ NOINLINE static void fma_l1(const float *x, size_t n, int passes, float *out) {
 #undef X
 }
 
-/* ---- kernel 3: streaming sum, bandwidth-bound ------------------------- */
+/*
+ * kernel 3: streaming sum, bandwidth-bound
+ */
 
-/* A plain reduction that clang vectorises into widening NEON adds. The
+/*
+ * A plain reduction that clang vectorises into widening NEON adds. The
  * array is 64 MiB, four times the P-core cluster L2 and sixteen times the
  * E-core cluster L2, so every pass streams from memory. One read stream
  * on one core does not reach the memory system's limit (section 15 moves
  * more from one P-core with three streams); what binds it is how many
  * misses the core keeps in flight and how far its prefetcher runs ahead,
- * both of which are core properties and smaller on an efficiency core. */
+ * both of which are core properties and smaller on an efficiency core.
+ */
 NOINLINE static uint64_t stream_sum(const uint32_t *a, size_t n) {
     uint64_t s = 0;
     for (size_t i = 0; i < n; i++) s += a[i];
     return s;
 }
 
-/* ---- placement and accounting helpers --------------------------------- */
+/*
+ * placement and accounting helpers
+ */
 
-/* CPU time of the calling thread. Wall time includes the slices other
+/*
+ * CPU time of the calling thread. Wall time includes the slices other
  * threads got on the same core; the ratio of the two says how much of a
  * sample the thread was actually running, which matters on the shared
- * efficiency cores. */
+ * efficiency cores.
+ */
 static inline uint64_t thread_cpu_ns(void) {
 #if defined(CLOCK_THREAD_CPUTIME_ID)
     struct timespec ts;
@@ -148,8 +169,10 @@ static inline uint64_t thread_cpu_ns(void) {
 #endif
 }
 
-/* The cpu id the calling thread is on right now, or -1 if the platform
- * does not say. */
+/*
+ * The cpu id the calling thread is on right now, or -1 if the platform
+ * does not say.
+ */
 static int cpu_id(void) {
 #if defined(__APPLE__)
     size_t c = 0;
@@ -161,8 +184,10 @@ static int cpu_id(void) {
 #endif
 }
 
-/* Estimate the efficiency-core count, or return -1 when the OS does not
- * expose enough topology information. */
+/*
+ * Estimate the efficiency-core count, or return -1 when the OS does not
+ * expose enough topology information.
+ */
 static int efficiency_cpu_count(void) {
 #if defined(__APPLE__)
     char name[32] = {0};
@@ -195,8 +220,10 @@ static const char *qos_name_self(void) {
 #endif
 }
 
-/* Ask for the efficiency-core hint. Returns 1 if the platform has the
- * call, 0 if it does not. */
+/*
+ * Ask for the efficiency-core hint. Returns 1 if the platform has the
+ * call, 0 if it does not.
+ */
 static int request_background_qos(void) {
 #if defined(__APPLE__)
     return pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0;
@@ -205,7 +232,9 @@ static int request_background_qos(void) {
 #endif
 }
 
-/* ---- one placement --------------------------------------------------- */
+/*
+ * one placement
+ */
 
 typedef struct {
     uint64_t adds;        /* dependent adds per clock sample */
@@ -224,12 +253,14 @@ typedef struct {
 
 typedef struct {
     double wall_ns, cpu_ns;
-    /* FMA and stream samples only: the mean clock in GHz of two short add
+    /*
+     * FMA and stream samples only: the mean clock in GHz of two short add
      * chains run immediately before and after the kernel, on wall time and
      * on thread CPU time. The per-cycle columns divide by these rather than
      * by the rep's own clock sample, which ran tens of milliseconds earlier
      * and, on the clamped efficiency cluster, often in a different DVFS
-     * state. */
+     * state.
+     */
     double bracket_wall_ghz, bracket_cpu_ghz;
     int cpu_start, cpu_end;
 } sample_t;
@@ -241,15 +272,19 @@ typedef struct {
     const char *tag;
     int use_thread;
     int want_background;
-    /* filled in by the run */
+    /*
+     * filled in by the run
+     */
     int qos_call_ok;
     char qos[32];
     sample_t *samples[NKERNELS]; /* reps each */
     int mismatches;
 } run_t;
 
-/* One short add chain; returns its clock in GHz on both bases. Checked
- * and sunk like the long one. */
+/*
+ * One short add chain; returns its clock in GHz on both bases. Checked
+ * and sunk like the long one.
+ */
 static void clock_bracket(run_t *r, double *wall_ghz, double *cpu_ghz) {
     const config_t *c = r->cfg;
     uint64_t c0 = thread_cpu_ns();
@@ -270,20 +305,26 @@ static void run_kernels(run_t *r) {
     const config_t *c = r->cfg;
     if (r->want_background) {
         r->qos_call_ok = request_background_qos();
-        /* Block once so the scheduler places the thread according to its
-         * new class before any timing starts. */
+        /*
+         * Block once so the scheduler places the thread according to its
+         * new class before any timing starts.
+         */
         usleep(20000);
     }
     snprintf(r->qos, sizeof r->qos, "%s", qos_name_self());
 
-    /* Spin until the DVFS governor has had time to reach its steady clock
-     * for this thread. Discarded. */
+    /*
+     * Spin until the DVFS governor has had time to reach its steady clock
+     * for this thread. Discarded.
+     */
     uint64_t t0 = now_ns();
     while (now_ns() - t0 < c->warm_ns) SINK(dep_add_chain(c->adds / 16));
 
-    /* Samples are taken round-robin, one of every kernel per rep, so
+    /*
+     * Samples are taken round-robin, one of every kernel per rep, so
      * machine noise that drifts over the run lands on all three alike
-     * instead of on whichever kernel ran last. Rep -1 is the warmup. */
+     * instead of on whichever kernel ran last. Rep -1 is the warmup.
+     */
     float out[NACC * 4];
     for (int rep = -1; rep < c->reps; rep++) {
         for (int k = 0; k < NKERNELS; k++) {
@@ -304,8 +345,10 @@ static void run_kernels(run_t *r) {
                 s.wall_ns = (double)(w1 - w0);
                 s.cpu_ns = (double)(c1 - c0);
             } else {
-                /* The kernel sits between two short clock brackets so the
-                 * per-cycle figure divides by the clock the kernel saw. */
+                /*
+                 * The kernel sits between two short clock brackets so the
+                 * per-cycle figure divides by the clock the kernel saw.
+                 */
                 double bw0, bc0, bw1, bc1;
                 clock_bracket(r, &bw0, &bc0);
                 uint64_t c0 = thread_cpu_ns();
@@ -351,16 +394,20 @@ static void *thread_main(void *arg) {
     return NULL;
 }
 
-/* Print the human rows and the RESULT lines for one placement. */
+/*
+ * Print the human rows and the RESULT lines for one placement.
+ */
 static void report(const run_t *r) {
     const config_t *c = r->cfg;
     const int reps = c->reps;
     double *v = (double *)malloc(sizeof(double) * (size_t)reps * NKERNELS);
     char label[96];
 
-    /* Placement evidence: the set of cpu ids seen, the share of samples
+    /*
+     * Placement evidence: the set of cpu ids seen, the share of samples
      * that started and ended on an efficiency-core id, and the share of
-     * wall time the thread was running. */
+     * wall time the thread was running.
+     */
     uint64_t seen = 0;
     int on_e = 0, total = 0;
     for (int k = 0; k < NKERNELS; k++) {
@@ -371,8 +418,10 @@ static void report(const run_t *r) {
             if (c->ecount > 0 && s->cpu_start >= 0 && s->cpu_start < c->ecount &&
                 s->cpu_end >= 0 && s->cpu_end < c->ecount) on_e++;
             total++;
-            /* Capped at 1: the two clocks are read a few ns apart, so the
-             * ratio can exceed 1 by accounting granularity. */
+            /*
+             * Capped at 1: the two clocks are read a few ns apart, so the
+             * ratio can exceed 1 by accounting granularity.
+             */
             double sh = s->cpu_ns > 0 ? s->cpu_ns / s->wall_ns : 0;
             v[k * reps + i] = sh > 1 ? 1 : sh;
         }
@@ -399,11 +448,13 @@ static void report(const run_t *r) {
         printf("RESULT %s_ecore_samples n/a percent\n", r->tag);
     printf("RESULT %s_cpu_share %.1f percent\n", r->tag, 100.0 * share.median);
 
-    /* Wall time is the primary measure, as everywhere in this repository.
+    /*
+     * Wall time is the primary measure, as everywhere in this repository.
      * Thread CPU time is reported alongside it because the efficiency
      * cores are shared with whatever else the system runs at background
      * QoS: the two agree when cpu share is 100 percent and diverge when
-     * the thread was descheduled mid-sample. */
+     * the thread was descheduled mid-sample.
+     */
     const char *basis[2] = {"", "_cpu"};
     int have_cpu = 1;
     for (int k = 0; k < NKERNELS && have_cpu; k++)
@@ -423,7 +474,9 @@ static void report(const run_t *r) {
         }
         const char *how = b ? "thread cpu time" : "wall time";
 
-        /* Clock: ns per add is latency-like, so the minimum is the estimate. */
+        /*
+         * Clock: ns per add is latency-like, so the minimum is the estimate.
+         */
         for (int i = 0; i < reps; i++) {
             const sample_t *s = &r->samples[K_CLOCK][i];
             v[i] = (b ? s->cpu_ns : s->wall_ns) / (double)c->adds;
@@ -435,7 +488,9 @@ static void report(const run_t *r) {
         printf("RESULT %s_clock%s_median_ghz %.3f GHz\n", r->tag, basis[b], 1.0 / sc.median);
         printf("RESULT %s_clock%s_cv %.2f percent\n", r->tag, basis[b], 100.0 * sc.cv);
 
-        /* FMA and stream are throughput-like, so the median. */
+        /*
+         * FMA and stream are throughput-like, so the median.
+         */
         for (int i = 0; i < reps; i++) {
             const sample_t *s = &r->samples[K_FMA][i];
             v[i] = flops / (b ? s->cpu_ns : s->wall_ns);
@@ -456,13 +511,15 @@ static void report(const run_t *r) {
         printf("RESULT %s_stream%s_gbps %.2f GB/s\n", r->tag, basis[b], ss.median);
         printf("RESULT %s_stream%s_cv %.2f percent\n", r->tag, basis[b], 100.0 * ss.cv);
 
-        /* Per-cycle rates divide each FMA or stream sample by the mean of
+        /*
+         * Per-cycle rates divide each FMA or stream sample by the mean of
          * the two short clock brackets around it, so a clock that moves
          * within a rep (the shared efficiency cluster under DVFS) is
          * divided out sample by sample rather than median by median. On
          * wall time a descheduling that lands in a bracket but not in the
          * kernel still distorts one sample; the CPU-time basis is unaffected
-         * by descheduling, so use its per-cycle figures for that comparison. */
+         * by descheduling, so use its per-cycle figures for that comparison.
+         */
         for (int i = 0; i < reps; i++) {
             const sample_t *sf_ = &r->samples[K_FMA][i];
             double clk = b ? sf_->bracket_cpu_ghz : sf_->bracket_wall_ghz;
@@ -487,8 +544,10 @@ static void report(const run_t *r) {
     free(v);
 }
 
-/* splitmix64: deterministic, so every run sees the same streaming data
- * and the checksum is comparable across runs. */
+/*
+ * splitmix64: deterministic, so every run sees the same streaming data
+ * and the checksum is comparable across runs.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -516,11 +575,13 @@ int main(void) {
         return 1;
     }
 
-    /* FMA data: values 0.5 and 1.0, squares 0.25 and 1.0, so every partial
+    /*
+     * FMA data: values 0.5 and 1.0, squares 0.25 and 1.0, so every partial
      * sum is a multiple of 0.25 and stays below 2^22 at the sizes above.
      * All of them are exactly representable in float, so the float
      * accumulators must equal the double reference bit for bit; a loop
-     * the compiler shortened would not. */
+     * the compiler shortened would not.
+     */
     float *xf = NULL;
     if (posix_memalign((void **)&xf, 64, c.fma_floats * sizeof(float)) != 0) return 1;
     double lane_sq[4] = {0, 0, 0, 0};

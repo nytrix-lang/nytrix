@@ -3202,7 +3202,9 @@ static bool nyr_ipa_effectful_result_summary_matches(const nyr_inst_t *call,
          (body_effects & NYIR_EFFECT_WRITE_MEMORY) != 0;
 }
 
-/* Bounded per-query memoization of successful pure scalar evaluations. */
+/*
+ * Bounded per-query memoization of successful pure scalar evaluations.
+ */
 #define NYR_IPA_FINITE_ARGS 6u
 #define NYR_IPA_FINITE_MEMO 512u
 typedef struct {
@@ -3528,9 +3530,11 @@ static bool nyr_ipa_eval_callee(const nyr_func_t *callee, const int64_t *args,
   return true;
 }
 
-/* Finite-domain IPA: prove a small set of runtime arguments structurally,
+/*
+ * Finite-domain IPA: prove a small set of runtime arguments structurally,
  * evaluate every member with a bounded pure interpreter, and replace the
- * call by a register-only lookup. No speculative recursive CFG cloning. */
+ * call by a register-only lookup. No speculative recursive CFG cloning.
+ */
 #define NYR_IPA_FINITE_VALUES 64u
 
 typedef struct { int64_t lo, hi; } nyr_ipa_interval_t;
@@ -3588,8 +3592,10 @@ static bool nyr_ipa_finite_range(const nyr_func_t *f, const int *defs,
              __builtin_sub_overflow(a.hi, b.lo, &r->hi)) {
     return false;
   }
-  /* Narrow x86 integer operations may zero-extend. Only use ranges that
-   * agree with both full-width and narrow execution. */
+  /*
+   * Narrow x86 integer operations may zero-extend. Only use ranges that
+   * agree with both full-width and narrow execution.
+   */
   return !(in->flags & NYIR_INST_F_NARROW32) ||
          (r->lo >= 0 && r->hi <= INT32_MAX);
 }
@@ -3613,9 +3619,11 @@ static bool nyr_ipa_finite_call(const nyr_func_t *caller,
   return true;
 }
 
-/* The existing scalar interpreter models local slots and direct recursion.
+/*
+ * The existing scalar interpreter models local slots and direct recursion.
  * Require acyclic intraprocedural CFGs here: in particular, no loop PHIs
- * whose parallel assignments could be observed sequentially by it. */
+ * whose parallel assignments could be observed sequentially by it.
+ */
 static bool nyr_ipa_finite_body(const nyr_func_t *f) {
   if (!f || !f->len || f->len > 512 || f->next_value <= 0 ||
       f->next_value > 512 || f->param_count < 1 ||
@@ -3666,7 +3674,9 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
       bool allowed = (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
                       in->op == NYIR_MUL_I64) &&
                      !(in->flags & ~NYIR_INST_F_NO_OVERFLOW);
-      /* A narrow AND with a boolean operand still has full-width semantics. */
+      /*
+       * A narrow AND with a boolean operand still has full-width semantics.
+       */
       if (in->op == NYIR_AND_I64 && in->flags == NYIR_INST_F_NARROW32) {
         const nyr_inst_t *a = nyr_ipa_finite_def(f, defs, in->a, i);
         const nyr_inst_t *b = nyr_ipa_finite_def(f, defs, in->b, i);
@@ -3691,8 +3701,10 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
       if (!forward)
         ok = false;
     }
-    /* The interpreter only updates its predecessor at an explicit branch.
-     * Do not allow fallthrough from an ordinary instruction into a PHI block. */
+    /*
+     * The interpreter only updates its predecessor at an explicit branch.
+     * Do not allow fallthrough from an ordinary instruction into a PHI block.
+     */
     if (in->op == NYIR_PHI) {
       if (i == 0 || (f->data[i-1].op != NYIR_LABEL &&
                      f->data[i-1].op != NYIR_PHI))
@@ -3722,7 +3734,9 @@ static int nyr_ipa_finite_emit(nyr_func_t *f, nyr_inst_t *seq, size_t *n,
   return dst;
 }
 
-/* Run late, after loop simplification exposes masks and constant arguments. */
+/*
+ * Run late, after loop simplification exposes masks and constant arguments.
+ */
 bool nyr_ipa_finite_specialize(nyr_func_t *f) {
   const char *disable = getenv("NYTRIX_NO_IPA_FINITE");
   if (!f || !f->has_symbol_calls || f->next_value <= 0 || f->len > 32768 ||
@@ -3734,8 +3748,10 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     return false;
   size_t budget = 100000;
   unsigned changed = 0, attempted = 0, screened = 0;
-  /* Walk backwards so inserting at a call cannot invalidate definitions of
-   * operands at earlier sites. Original value numbers remain unchanged. */
+  /*
+   * Walk backwards so inserting at a call cannot invalidate definitions of
+   * operands at earlier sites. Original value numbers remain unchanged.
+   */
   for (size_t i = f->len; i-- > 0 && budget && attempted < 8 && screened < 64;) {
     nyr_inst_t *in = &f->data[i];
     if (!nyr_ipa_finite_call(f, in) ||
@@ -3826,8 +3842,10 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
       ++changed;
       continue;
     }
-    /* Prefer an exact affine expression over a table, including modular
-     * integer overflow. Check every point, not just the endpoints. */
+    /*
+     * Prefer an exact affine expression over a table, including modular
+     * integer overflow. Check every point, not just the endpoints.
+     */
     uint64_t delta = (uint64_t)results[1] - (uint64_t)results[0];
     bool affine = true;
     for (size_t k = 2; k < count; ++k)
@@ -3838,8 +3856,10 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     bool packed = nonnegative && largest <= UINT32_MAX && count * width <= 64;
     size_t capacity = index_cost + (affine ? 4 : packed ? 6 :
                                     1 + 4 * (count - 1));
-    /* For two varying arguments, test affine rows in either orientation.
-     * A small coefficient lookup plus arithmetic can replace a large table. */
+    /*
+     * For two varying arguments, test affine rows in either orientation.
+     * A small coefficient lookup plus arithmetic can replace a large table.
+     */
     int affine_axis = -1, row_axis = -1;
     uint64_t row_base[NYR_IPA_FINITE_VALUES];
     uint64_t row_delta[NYR_IPA_FINITE_VALUES];
@@ -3879,8 +3899,10 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
         }
       }
     }
-    /* Compare against the estimated uncached runtime IR work, not the
-     * memoized evaluation cost. Keep cheap paths out of select ladders. */
+    /*
+     * Compare against the estimated uncached runtime IR work, not the
+     * memoized evaluation cost. Keep cheap paths out of select ladders.
+     */
     if (min_steps < 2 * capacity + 4)
       continue;
     if (f->next_value > INT_MAX - (int)capacity ||
@@ -3895,7 +3917,9 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     size_t n = 0;
 #define FE(op,a,b,c,imm,cmp) nyr_ipa_finite_emit(f,seq,&n,op,a,b,c,imm,cmp,debug)
 #define FC(imm) FE(NYIR_CONST_I64,-1,-1,-1,imm,0)
-    /* Mixed-radix ordinal of the Cartesian product, in [0,count). */
+    /*
+     * Mixed-radix ordinal of the Cartesian product, in [0,count).
+     */
     int index = -1, result;
     if (affine_axis < 0) {
       for (int j = 0; j < argc; ++j) {
@@ -7564,7 +7588,9 @@ static bool nyr_rc_bound(const nyr_func_t *f, const int *defs, int t,
   return false;
 }
 
-/* Fold signed zero-based range predicates through bitwise AND trees. */
+/*
+ * Fold signed zero-based range predicates through bitwise AND trees.
+ */
 static const nyr_inst_t *nyr_rc_def(const nyr_func_t *f, const int *defs,
                                     int v) {
   if (v < 0 || v >= f->next_value || defs[v] < 0 ||
@@ -7659,7 +7685,9 @@ static bool nyr_rc_fold_inside(nyr_func_t *f, bool *any) {
     int a = old.a, b = old.b, x = -1, rest = -1;
     int64_t limit = 0;
     bool match = nyr_rc_inside_pair(f, defs, a, b, &x, &limit);
-    /* Match (A & B) & C or C & (A & B), without changing CFG edges. */
+    /*
+     * Match (A & B) & C or C & (A & B), without changing CFG edges.
+     */
     for (int side = 0; !match && side < 2; ++side) {
       int nv = side ? old.b : old.a;
       int other = side ? old.a : old.b;
@@ -7736,7 +7764,8 @@ static bool nyr_rc_fold_inside(nyr_func_t *f, bool *any) {
   return true;
 }
 
-/* Collect a four-leaf conjunction of full-width scalar comparisons.
+/*
+ * Collect a four-leaf conjunction of full-width scalar comparisons.
  * Narrow32 ANDs are safe here: each leaf produces exactly zero or one.
  * Require single-use interior nodes and leaves for profitability, not legality.
  */
@@ -7764,7 +7793,8 @@ static bool nyr_rc_collect_pair(const nyr_func_t *f, const int *defs,
          nyr_rc_collect_pair(f, defs, uses, in->b, leaves, n, depth + 1, false);
 }
 
-/* (0 <= x < 2^k) && (0 <= y < 2^k) iff ((x | y) & -2^k) == 0.
+/*
+ * (0 <= x < 2^k) && (0 <= y < 2^k) iff ((x | y) & -2^k) == 0.
  * This avoids sign-biased constants and requires no unsigned machine opcode.
  * Run after scalar cleanup so late unrolling/combining cannot hide the input.
  */

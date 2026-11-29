@@ -641,8 +641,10 @@ static bool check_vector_phi_carry(void) {
   return ok;
 }
 
-/* Check each lane independently: a reduction could hide lane swaps or
- * compensating errors. Unsigned C multiplication defines wrapping exactly. */
+/*
+ * Check each lane independently: a reduction could hide lane swaps or
+ * compensating errors. Unsigned C multiplication defines wrapping exactly.
+ */
 static bool check_vec8_uniform_mul(void) {
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
@@ -737,8 +739,10 @@ static bool check_vec8_uniform_mul(void) {
   return true;
 }
 
-/* Check both operand orders and reject a mask that permits byte carries.
- * Keeping an intermediate live must also prevent the destructive fusion. */
+/*
+ * Check both operand orders and reject a mask that permits byte carries.
+ * Keeping an intermediate live must also prevent the destructive fusion.
+ */
 static bool check_vec8_byte_sum(void) {
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
@@ -762,9 +766,11 @@ static bool check_vec8_byte_sum(void) {
     int src = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
     int dst = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
     if (mode == 8) {
-      /* A four-lane f64 shuffle makes vector register residency ineligible.
+      /*
+       * A four-lane f64 shuffle makes vector register residency ineligible.
        * Keep the integer population count on its spill-home path, without
-       * changing the final output or requiring a special encoder option. */
+       * changing the final output or requiring a special encoder option.
+       */
       int fv = emit(&ir, NYIR_VEC4_LOAD_F64, src, -1, -1, 0);
       int sh = emit(&ir, NYIR_VEC4_SHUFFLE_F64, fv, -1, -1, 0x1b);
       emit(&ir, NYIR_VEC4_STORE_F64, dst, sh, -1, 0);

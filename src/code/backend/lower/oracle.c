@@ -613,8 +613,10 @@ bool nyr_native_result_oracle_for_nir(
       opt->native_result_oracle_expected[0] &&
       nyr_native_parse_expected_result(opt->native_result_oracle_expected,
                                        return_class, &expected);
-  /* The bounds make multiplication and addition defined even for negative
-     expected values, unlike a signed left shift. */
+  /*
+   * The bounds make multiplication and addition defined even for negative
+   * expected values, unlike a signed left shift.
+   */
   bool can_tag_expected = has_expected && expected >= INT64_MIN / 2 &&
                           expected <= INT64_MAX / 2;
   int64_t tagged_expected = can_tag_expected ? expected * 2 + 1 : 0;

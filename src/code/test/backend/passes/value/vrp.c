@@ -32,9 +32,11 @@ static int ny_load_local(nyr_func_t *f, int64_t slot) {
   return nyr_opt_emit_imm(f, NYIR_LOAD_LOCAL, slot);
 }
 
-/* The correlation must be derived from the actual arithmetic, not from an
+/*
+ * The correlation must be derived from the actual arithmetic, not from an
  * assumed remainder opcode: a neighboring magic constant is not equivalent
- * to modulo 97 throughout the same domain. */
+ * to modulo 97 throughout the same domain.
+ */
 static bool check_magic_remainder_range(void) {
   const int64_t multipliers[] = {10811, 10810, 10812, INT64_MAX};
   for (size_t i = 0; i < sizeof(multipliers) / sizeof(multipliers[0]); ++i) {
@@ -75,8 +77,10 @@ static bool check_magic_remainder_range(void) {
   return true;
 }
 
-/* Arithmetic right shift of negative values is implementation-defined in C.
- * VRP must still publish the same floor-shift interval on every host. */
+/*
+ * Arithmetic right shift of negative values is implementation-defined in C.
+ * VRP must still publish the same floor-shift interval on every host.
+ */
 static bool check_arithmetic_shift_ranges(void) {
   const struct {
     int64_t value, shift, expected;

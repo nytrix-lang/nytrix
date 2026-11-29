@@ -538,8 +538,10 @@ static bool nyr_ir_eval_with_calls_profile_impl(
       else if (in->op == NYIR_F64_TO_I64 || in->op == NYIR_F32_TO_I64) {
         double x = in->op == NYIR_F64_TO_I64 ? nyr_bits_to_f64(a)
                                              : (double)nyr_bits_to_f32(a);
-        /* Same domain as nyr_smt_fp_to_i64_defined. The ordered comparisons
-         * also reject NaN and infinities before the C cast can invoke UB. */
+        /*
+         * Same domain as nyr_smt_fp_to_i64_defined. The ordered comparisons
+         * also reject NaN and infinities before the C cast can invoke UB.
+         */
         if (!(x >= -0x1p63 && x < 0x1p63))
           goto invalid_float_conversion;
         values[in->dst] = (int64_t)x;
@@ -880,8 +882,10 @@ static bool nyr_ir_eval_with_calls_profile_impl(
       }
       break;
     case NYIR_BR_INDIRECT:
-      /* NYIR VM values do not carry code-address relocations. Dynamic-label
-       * control flow is handled by the native object or assembly encoder. */
+      /*
+       * NYIR VM values do not carry code-address relocations. Dynamic-label
+       * control flow is handled by the native object or assembly encoder.
+       */
       goto unsupported;
     case NYIR_RET:
       if (result) {

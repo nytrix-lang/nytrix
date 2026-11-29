@@ -1,6 +1,8 @@
 #include <stdio.h>
 
-/* Focused coverage for register outputs, tied inputs, and clobber handling. */
+/*
+ * Focused coverage for register outputs, tied inputs, and clobber handling.
+ */
 static int scan(int value) {
   int bit = 0;
   __asm__("bsfl %1,%0" : "=r"(bit) : "rm"(value), "0"(-1) : "cc");

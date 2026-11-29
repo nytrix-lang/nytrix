@@ -1,13 +1,17 @@
-/* O3 bounded polyhedral scheduling. Unsupported regions are normal no-ops. */
+/*
+ * O3 bounded polyhedral scheduling. Unsupported regions are normal no-ops.
+ */
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include "base/debug.h"
 #include <stdlib.h>
 #include <string.h>
 
-/* Restrict automatic fusion to streaming producer/consumer nests. General
+/*
+ * Restrict automatic fusion to streaming producer/consumer nests. General
  * explicit fusion remains available through the schedule API. A shared
  * same-point read after write is a concrete locality opportunity; mere
- * legality or two unrelated loops is not sufficient. */
+ * legality or two unrelated loops is not sufficient.
+ */
 static bool fusion_candidate(const nyr_poly_region_t *a,const nyr_poly_region_t *b,
                              nyr_poly_schedule_t *s) {
   if (a->depth!=2||b->depth!=2||a->triangle||b->triangle||
@@ -38,9 +42,11 @@ static bool fusion_candidate(const nyr_poly_region_t *a,const nyr_poly_region_t 
   return true;
 }
 
-/* Cheap producer filter: do not look ahead for generic reductions or
+/*
+ * Cheap producer filter: do not look ahead for generic reductions or
  * read/modify/write stages. Default scheduling only tries private buffer
- * elimination, not arbitrary legal fusion. */
+ * elimination, not arbitrary legal fusion.
+ */
 static bool possible_inline(const nyr_func_t *f,const nyr_poly_region_t *r) {
   if (!f->untagged_values||r->external||r->depth!=2||r->triangle||
       r->access_count>3||r->body_end-r->body_begin>40||
@@ -82,8 +88,10 @@ static bool run_polyhedral(nyr_func_t *f,bool allow_simd,bool auto_horizontal) {
     start=r.end;
     nyr_poly_dump_model(f,&r,NULL,(nyr_poly_schedule_t){0},0,false,true);
     if (replay&&nyr_poly_replay_schedule(&profile,f,&r,&s)) {
-      /* Explicit original order skips this region. Every transformed replay
-       * is validated, even if the profile was generated on this revision. */
+      /*
+       * Explicit original order skips this region. Every transformed replay
+       * is validated, even if the profile was generated on this revision.
+       */
       if (!s.interchange&&!s.permutation&&!s.tile&&!s.wavefront) continue;
       if (nyr_poly_emit(f,&r,s)) {
         start=f->len-(old_len-r.end);
@@ -95,8 +103,10 @@ static bool run_polyhedral(nyr_func_t *f,bool allow_simd,bool auto_horizontal) {
     bool complex_symbolic=false;
     for (unsigned d=0;d<nyr_poly_dims(&r);++d)
       complex_symbolic|=r.symbolic[d]&&(r.initial[d]||r.stride[d]!=1);
-    /* These domains are legal, but normalized strides have shown mixed
-     * profitability in native code. Keep the new automatic path opt-in. */
+    /*
+     * These domains are legal, but normalized strides have shown mixed
+     * profitability in native code. Keep the new automatic path opt-in.
+     */
     if (complex_symbolic&&!allow_symbolic_stride) continue;
     if ((allow_fusion||((allow_inline||allow_recompute)&&possible_inline(f,&r)))&&
         nyr_poly_scan_adjacent(scan,&r,&b)) {
@@ -113,8 +123,10 @@ static bool run_polyhedral(nyr_func_t *f,bool allow_simd,bool auto_horizontal) {
         (allow_fusion?nyr_poly_emit_fused(f,&r,&b,s):
          allow_inline&&nyr_poly_emit_inlined(f,&r,&b,s));
       if (!applied&&allow_recompute&&r.access_count<=3) {
-        /* The consumer's original order is always a candidate; the
-         * compute-inline planner proves translated producer coverage. */
+        /*
+         * The consumer's original order is always a candidate; the
+         * compute-inline planner proves translated producer coverage.
+         */
         s=(nyr_poly_schedule_t){0};
         applied=nyr_poly_emit_recomputed(f,&r,&b,s);
       }
@@ -128,7 +140,9 @@ static bool run_polyhedral(nyr_func_t *f,bool allow_simd,bool auto_horizontal) {
     if (nyr_poly_apply(f,&r,allow_3d,allow_simd,auto_horizontal,&s)) {
       NY_DBG(NY_DBG_PASS,"polyhedral schedule: depth=%u permutation=%u interchange=%d tile=%ux%u",nyr_poly_dims(&r),s.permutation,s.interchange,s.tile,s.inner_tile?s.inner_tile:s.tile);
       start=f->len-(old_len-r.end);
-      /* The old snapshot borrows no IR payload; close it before rescanning. */
+      /*
+       * The old snapshot borrows no IR payload; close it before rescanning.
+       */
       nyr_poly_scan_close(scan);
       scan=NULL;
     }

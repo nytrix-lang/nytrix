@@ -4548,10 +4548,12 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   case NYIR_BR_INDIRECT:
     if (!ny_x64_nir_load_value(c, in->a))
       return false;
-    /* A computed goto is a jump, not a call. Under -mindirect-branch the
+    /*
+     * A computed goto is a jump, not a call. Under -mindirect-branch the
      * jump must use the same retpoline mitigation as indirect calls: objtool
      * rejects a raw 'jmp *%rax' in a MITIGATION_RETPOLINE kernel. Keep the
-     * address in rax so the external thunk can transfer to the label. */
+     * address in rax so the external thunk can transfer to the label.
+     */
     if (c->retpoline_indirect_calls)
       return nyr_put(c->w, "\tjmp\t__x86_indirect_thunk_rax\n");
     if (c->retpoline_inline_calls)

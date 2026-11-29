@@ -497,9 +497,11 @@ bool nyr_cfg_simplify(nyr_func_t *f) {
       if (s_start >= s_end || f->data[s_start].op != NYIR_LABEL ||
           f->data[s_start].imm != s_label)
         continue;
-      /* A C labels-as-values address may still name this exact instruction.
+      /*
+       * A C labels-as-values address may still name this exact instruction.
        * It cannot be merged away even when every explicit BR comes from the
-       * immediately preceding block: an indirect jump also reaches it. */
+       * immediately preceding block: an indirect jump also reaches it.
+       */
       if (f->data[s_start].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN)
         continue;
       size_t s_first = nir_next_non_nop(f, s_start + 1);

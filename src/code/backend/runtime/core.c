@@ -207,7 +207,9 @@ void rt_map_oracle_init(void) {
         g_rt_oracle_snapshot[n++] = range;
       }
     }
-    /* A truncated or failed snapshot cannot prove gaps or outer bounds. */
+    /*
+     * A truncated or failed snapshot cannot prove gaps or outer bounds.
+     */
     if (ferror(f) || n == RT_ORACLE_SNAPSHOT_MAX)
       n = 0;
     fclose(f);
@@ -296,8 +298,10 @@ static bool rt_map_oracle_mark_pages(uintptr_t s, uintptr_t e) {
       if (!fresh)
         return false;
       _Atomic(uint64_t) *expected = NULL;
-      /* Failure consumes the winner's published leaf through `expected`, so
-       * acquire failure ordering requires an acq_rel success ordering. */
+      /*
+       * Failure consumes the winner's published leaf through `expected`, so
+       * acquire failure ordering requires an acq_rel success ordering.
+       */
       if (atomic_compare_exchange_strong_explicit(
               &g_rt_oracle_pages[root], &expected, fresh, memory_order_acq_rel,
               memory_order_acquire)) {
@@ -341,9 +345,11 @@ static inline bool rt_oracle_dedup_first_enabled(void) {
   return g_oracle_dedup_first_disabled == 0;
 }
 
-/* Both range endpoints are protected by this lock. In particular, a reader
+/*
+ * Both range endpoints are protected by this lock. In particular, a reader
  * must not combine a recycled slot's old start with its new end. Small probes
- * use the atomic page bitmap and never take the lock. */
+ * use the atomic page bitmap and never take the lock.
+ */
 static void rt_oracle_extra_lock(void) {
   while (atomic_flag_test_and_set_explicit(&g_rt_oracle_extra_lock,
                                            memory_order_acquire)) {
@@ -417,14 +423,18 @@ void rt_map_oracle_add(uintptr_t start, size_t size) {
     if (dedup_s[i] >= s && dedup_e[i] && dedup_e[i] <= e)
       dedup_s[i] = dedup_e[i] = 0;
   }
-  /* Do not memoize a failed bitmap registration. */
+  /*
+   * Do not memoize a failed bitmap registration.
+   */
   if (marked) {
     uint32_t slot = dedup_idx++ % RT_ORACLE_DEDUP;
     dedup_s[slot] = s;
     dedup_e[slot] = e;
   }
-  /* Ordinary spans use the bitmap exclusively. Spending one global range
-   * slot per small allocation exhausted the table after 256 distinct pages. */
+  /*
+   * Ordinary spans use the bitmap exclusively. Spending one global range
+   * slot per small allocation exhausted the table after 256 distinct pages.
+   */
   if (e - s <= (uintptr_t)65u * 4096u)
     return;
 
@@ -465,8 +475,10 @@ void rt_map_oracle_forget(uintptr_t start, size_t size) {
   uintptr_t s, e;
   if (!rt_oracle_page_range(start, size, &s, &e))
     return;
-  /* Clearing shared pages can remove coverage of a still-live neighbour.
-   * Disable gap-based negative answers rather than claim it is unmapped. */
+  /*
+   * Clearing shared pages can remove coverage of a still-live neighbour.
+   * Disable gap-based negative answers rather than claim it is unmapped.
+   */
   atomic_store_explicit(&g_rt_oracle_full, 1, memory_order_release);
   /*
    * Pages shared with a live neighbour lose their bit too; probes of those
@@ -503,8 +515,10 @@ void rt_map_oracle_forget(uintptr_t start, size_t size) {
   for (uint32_t i = 0; i < RT_ORACLE_DEDUP; ++i)
     if (rt_oracle_dedup_e[i] > s && rt_oracle_dedup_s[i] < e)
       rt_oracle_dedup_s[i] = rt_oracle_dedup_e[i] = 0;
-  /* Any overlap invalidates a positive range proof, not just complete
-   * containment. Recycle the now-empty slot under the reader/writer lock. */
+  /*
+   * Any overlap invalidates a positive range proof, not just complete
+   * containment. Recycle the now-empty slot under the reader/writer lock.
+   */
   rt_oracle_extra_lock();
   uint32_t cnt =
       atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_relaxed);

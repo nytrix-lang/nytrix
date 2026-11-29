@@ -1,15 +1,9 @@
-
-
 ;; Win32 UI Automation provider and window-local semantic tree.
 module core.os.ui.window.platform.win32.uia_provider(attach, detach, clear, notify, add_node, pop_action, _subclass, _qi_simple, _qi_fragment, _qi_root, _qi_invoke, _qi_toggle, _qi_value, _qi_range, _add_simple, _add_fragment, _add_root, _add_invoke, _add_toggle, _add_value, _add_range, _release_simple, _release_fragment, _release_root, _release_invoke, _release_toggle, _release_value, _release_range, _options, _pattern, _property, _host, _navigate, _runtime_id, _rect, _embedded, _set_focus, _get_root, _from_point, _get_focus, _invoke, _toggle, _toggle_state, _value_set, _value_get, _value_readonly, _range_set, _range_get, _range_readonly, _range_max, _range_min, _range_large, _range_small, _options_fragment, _pattern_fragment, _property_fragment, _host_fragment, _options_root, _pattern_root, _property_root, _host_root, _navigate_root, _runtime_id_root, _rect_root, _embedded_root, _set_focus_root, _get_root_root)
 use core
 use core.str as str
 
-
-
 ;; Window state is attached through a Win32 property, so it follows HWND
-
-
 ;; lifetime and does not depend on a process-global window table.
 def _NODE_SIZE = 1392
 def _ACTION_SIZE = 800
@@ -27,7 +21,6 @@ def _SELECTED = 8
 def _EXPANDED = 16
 def _PRESSED = 32
 def _PROP = "Nytrix.UIA.Provider"
-
 #windows {
    #link "user32"
    #link "comctl32"
@@ -119,6 +112,7 @@ fn _copy(ptr dst, int cap, ptr src) any {
    while n + 1 < cap && load8(src, n) != 0 { n += 1 }
    if n > 0 { __memcpy(dst, src, n) }
 }
+
 fn _cstrlen(ptr s) int {
    if !s { return 0 }
    mut n = 0
@@ -127,9 +121,13 @@ fn _cstrlen(ptr s) int {
 }
 
 fn _owner(ptr iface, int offset) ptr { ptr_add(iface, -offset) }
+
 fn _hwnd(ptr e) ptr { load64(e, 64) }
+
 fn _index(ptr e) int { load32(e, 72) }
+
 fn _generation(ptr e) u32 { load32(e, 80) }
+
 fn _valid(ptr e) bool {
    if !e { return false }
    def state = _state(_hwnd(e), false)
@@ -137,12 +135,13 @@ fn _valid(ptr e) bool {
 }
 
 fn _addref(ptr e) u32 { return __atomic_add64(e, 56, 1) + 1 }
+
 fn _release(ptr e) u32 {
    def refs = __atomic_sub64(e, 56, 1) - 1
    if refs == 0 {
       mut i = 0
       while i < 7 { free(load64(e, i * 8))
-    i += 1 }
+         i += 1 }
       free(e)
    }
    refs
@@ -152,11 +151,7 @@ fn _guid(ptr iid, u64 low, u64 high) bool {
    iid && load64(iid, 0) == low && load64(iid, 8) == high
 }
 
-
-
 ;; Construct one COM element with embedded interface slots and instance-owned
-
-
 ;; vtables. Ny functions are stored as raw code pointers for native callbacks.
 fn _new(ptr hwnd, int index) ptr {
    def state = _state(hwnd, false)
@@ -182,81 +177,81 @@ fn _new(ptr hwnd, int index) ptr {
 fn _free_tables(ptr e, int count) any {
    mut i = 0
    while i < count { free(load64(e, i * 8))
-    i += 1 }
+      i += 1 }
 }
 
 fn _fill_tables(ptr e) any {
    def s = load64(e, 0)
    store64(s, uia_provider._qi_simple, 0)
-    store64(s, uia_provider._add_simple, 8)
-    store64(s, uia_provider._release_simple, 16)
+   store64(s, uia_provider._add_simple, 8)
+   store64(s, uia_provider._release_simple, 16)
    store64(s, uia_provider._options, 24)
-    store64(s, uia_provider._pattern, 32)
-    store64(s, uia_provider._property, 40)
-    store64(s, uia_provider._host, 48)
+   store64(s, uia_provider._pattern, 32)
+   store64(s, uia_provider._property, 40)
+   store64(s, uia_provider._host, 48)
    def f = load64(e, 8)
    store64(f, uia_provider._qi_fragment, 0)
-    store64(f, uia_provider._add_fragment, 8)
-    store64(f, uia_provider._release_fragment, 16)
+   store64(f, uia_provider._add_fragment, 8)
+   store64(f, uia_provider._release_fragment, 16)
    store64(f, uia_provider._options_fragment, 24)
-    store64(f, uia_provider._pattern_fragment, 32)
-    store64(f, uia_provider._property_fragment, 40)
-    store64(f, uia_provider._host_fragment, 48)
+   store64(f, uia_provider._pattern_fragment, 32)
+   store64(f, uia_provider._property_fragment, 40)
+   store64(f, uia_provider._host_fragment, 48)
    store64(f, uia_provider._navigate, 56)
-    store64(f, uia_provider._runtime_id, 64)
-    store64(f, uia_provider._rect, 72)
-    store64(f, uia_provider._embedded, 80)
-    store64(f, uia_provider._set_focus, 88)
-    store64(f, uia_provider._get_root, 96)
+   store64(f, uia_provider._runtime_id, 64)
+   store64(f, uia_provider._rect, 72)
+   store64(f, uia_provider._embedded, 80)
+   store64(f, uia_provider._set_focus, 88)
+   store64(f, uia_provider._get_root, 96)
    def r = load64(e, 16)
    store64(r,uia_provider._qi_root,0)
-    store64(r,uia_provider._add_root,8)
-    store64(r,uia_provider._release_root,16)
+   store64(r,uia_provider._add_root,8)
+   store64(r,uia_provider._release_root,16)
    store64(r, uia_provider._options_root, 24)
-    store64(r, uia_provider._pattern_root, 32)
-    store64(r, uia_provider._property_root, 40)
-    store64(r, uia_provider._host_root, 48)
+   store64(r, uia_provider._pattern_root, 32)
+   store64(r, uia_provider._property_root, 40)
+   store64(r, uia_provider._host_root, 48)
    store64(r, uia_provider._navigate_root,56)
-    store64(r,uia_provider._runtime_id_root,64)
-    store64(r,uia_provider._rect_root,72)
-    store64(r,uia_provider._embedded_root,80)
-    store64(r,uia_provider._set_focus_root,88)
-    store64(r,uia_provider._get_root_root,96)
+   store64(r,uia_provider._runtime_id_root,64)
+   store64(r,uia_provider._rect_root,72)
+   store64(r,uia_provider._embedded_root,80)
+   store64(r,uia_provider._set_focus_root,88)
+   store64(r,uia_provider._get_root_root,96)
    store64(r, uia_provider._from_point, 104)
-    store64(r, uia_provider._get_focus, 112)
+   store64(r, uia_provider._get_focus, 112)
    def inv = load64(e, 24)
    store64(inv, uia_provider._qi_invoke, 0)
-    store64(inv, uia_provider._add_invoke, 8)
-    store64(inv, uia_provider._release_invoke, 16)
-    store64(inv, uia_provider._invoke, 24)
+   store64(inv, uia_provider._add_invoke, 8)
+   store64(inv, uia_provider._release_invoke, 16)
+   store64(inv, uia_provider._invoke, 24)
    def tog = load64(e, 32)
    store64(tog, uia_provider._qi_toggle, 0)
-    store64(tog, uia_provider._add_toggle, 8)
-    store64(tog, uia_provider._release_toggle, 16)
-    store64(tog, uia_provider._toggle, 24)
-    store64(tog, uia_provider._toggle_state, 32)
+   store64(tog, uia_provider._add_toggle, 8)
+   store64(tog, uia_provider._release_toggle, 16)
+   store64(tog, uia_provider._toggle, 24)
+   store64(tog, uia_provider._toggle_state, 32)
    def val = load64(e, 40)
    store64(val, uia_provider._qi_value, 0)
-    store64(val, uia_provider._add_value, 8)
-    store64(val, uia_provider._release_value, 16)
-    store64(val, uia_provider._value_set, 24)
-    store64(val, uia_provider._value_get, 32)
-    store64(val, uia_provider._value_readonly, 40)
+   store64(val, uia_provider._add_value, 8)
+   store64(val, uia_provider._release_value, 16)
+   store64(val, uia_provider._value_set, 24)
+   store64(val, uia_provider._value_get, 32)
+   store64(val, uia_provider._value_readonly, 40)
    def rng = load64(e, 48)
    store64(rng, uia_provider._qi_range, 0)
-    store64(rng, uia_provider._add_range, 8)
-    store64(rng, uia_provider._release_range, 16)
-    store64(rng, uia_provider._range_set, 24)
-    store64(rng, uia_provider._range_get, 32)
-    store64(rng, uia_provider._range_readonly, 40)
-    store64(rng, uia_provider._range_max, 48)
-    store64(rng, uia_provider._range_min, 56)
-    store64(rng, uia_provider._range_large, 64)
-    store64(rng, uia_provider._range_small, 72)
+   store64(rng, uia_provider._add_range, 8)
+   store64(rng, uia_provider._release_range, 16)
+   store64(rng, uia_provider._range_set, 24)
+   store64(rng, uia_provider._range_get, 32)
+   store64(rng, uia_provider._range_readonly, 40)
+   store64(rng, uia_provider._range_max, 48)
+   store64(rng, uia_provider._range_min, 56)
+   store64(rng, uia_provider._range_large, 64)
+   store64(rng, uia_provider._range_small, 72)
 }
 
-
 fn _iface(ptr e, int index) ptr { ptr_add(e, index * 8) }
+
 fn _qi(ptr e, ptr iid, ptr out) i32 {
    if !out { return -2147467261 }
    store64(out, 0, 0)
@@ -282,28 +277,49 @@ fn _qi(ptr e, ptr iid, ptr out) i32 {
 }
 
 fn _qi_simple(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 0), iid, out) }
+
 fn _qi_fragment(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 8), iid, out) }
+
 fn _qi_root(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 16), iid, out) }
+
 fn _qi_invoke(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 24), iid, out) }
+
 fn _qi_toggle(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 32), iid, out) }
+
 fn _qi_value(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 40), iid, out) }
+
 fn _qi_range(ptr p, ptr iid, ptr out) i32 { return _qi(_owner(p, 48), iid, out) }
+
 fn _add_simple(ptr p) u32 { return _addref(_owner(p, 0)) }
+
 fn _add_fragment(ptr p) u32 { return _addref(_owner(p, 8)) }
+
 fn _add_root(ptr p) u32 { return _addref(_owner(p, 16)) }
+
 fn _add_invoke(ptr p) u32 { return _addref(_owner(p, 24)) }
+
 fn _add_toggle(ptr p) u32 { return _addref(_owner(p, 32)) }
+
 fn _add_value(ptr p) u32 { return _addref(_owner(p, 40)) }
+
 fn _add_range(ptr p) u32 { return _addref(_owner(p, 48)) }
+
 fn _release_simple(ptr p) u32 { return _release(_owner(p, 0)) }
+
 fn _release_fragment(ptr p) u32 { return _release(_owner(p, 8)) }
+
 fn _release_root(ptr p) u32 { return _release(_owner(p, 16)) }
+
 fn _release_invoke(ptr p) u32 { return _release(_owner(p, 24)) }
+
 fn _release_toggle(ptr p) u32 { return _release(_owner(p, 32)) }
+
 fn _release_value(ptr p) u32 { return _release(_owner(p, 40)) }
+
 fn _release_range(ptr p) u32 { return _release(_owner(p, 48)) }
 
 fn _options(ptr self, ptr out) i32 { if !out { return -2147467261 } store32(out, 2, 0) return 0 }
+
 fn _pattern(ptr p, i32 id, ptr out) i32 {
    if !out { return -2147467261 }
    store64(out, 0, 0)
@@ -395,6 +411,7 @@ fn _window_title(ptr hwnd) ptr {
    free(wide)
    utf8
 }
+
 fn _role_id(ptr role) int {
    if strcmp(role,cstr("button"))==0 { return 50000 }
    if strcmp(role,cstr("checkbox"))==0 || strcmp(role,cstr("switch"))==0 { return 50002 }
@@ -412,20 +429,35 @@ fn _role_id(ptr role) int {
    if strcmp(role,cstr("application"))==0 { return 50025 }
    50026
 }
+
 fn _host(ptr p, ptr out) i32 { if !out { return -2147467261 } return UiaHostProviderFromHwnd(_hwnd(_owner(p,0)),out) }
+
 fn _options_fragment(ptr p, ptr out) i32 { return _options(ptr_add(p,-8),out) }
+
 fn _pattern_fragment(ptr p, i32 id, ptr out) i32 { return _pattern(ptr_add(p,-8),id,out) }
+
 fn _property_fragment(ptr p, i32 id, ptr out) i32 { return _property(ptr_add(p,-8),id,out) }
+
 fn _host_fragment(ptr p, ptr out) i32 { return _host(ptr_add(p,-8),out) }
+
 fn _options_root(ptr p, ptr out) i32 { return _options(ptr_add(p,-16),out) }
+
 fn _pattern_root(ptr p, i32 id, ptr out) i32 { return _pattern(ptr_add(p,-16),id,out) }
+
 fn _property_root(ptr p, i32 id, ptr out) i32 { return _property(ptr_add(p,-16),id,out) }
+
 fn _host_root(ptr p, ptr out) i32 { return _host(ptr_add(p,-16),out) }
+
 fn _navigate_root(ptr p, i32 d, ptr out) i32 { return _navigate(ptr_add(p,-8),d,out) }
+
 fn _runtime_id_root(ptr p, ptr out) i32 { return _runtime_id(ptr_add(p,-8),out) }
+
 fn _rect_root(ptr p, ptr out) i32 { return _rect(ptr_add(p,-8),out) }
+
 fn _embedded_root(ptr p, ptr out) i32 { return _embedded(ptr_add(p,-8),out) }
+
 fn _set_focus_root(ptr p) i32 { return _set_focus(ptr_add(p,-8)) }
+
 fn _get_root_root(ptr p, ptr out) i32 { return _get_root(ptr_add(p,-8),out) }
 
 fn _navigate(ptr p, i32 direction, ptr out) i32 {
@@ -454,6 +486,7 @@ fn _navigate(ptr p, i32 direction, ptr out) i32 {
    store64(out,ptr_add(child,8),0)
    0
 }
+
 fn _runtime_id(ptr p, ptr out) i32 {
    def e = _owner(p,8)
    if !out { return -2147467261 }
@@ -466,13 +499,14 @@ fn _runtime_id(ptr p, ptr out) i32 {
    if !index_ptr || !value_ptr { free(index_ptr,value_ptr) return -2147024882 }
    mut i=0
    while i<3 { def v = i==0 ? 3 : i==1 ? int(_hwnd(e)) : _index(e)+1 store32(index_ptr,i,0)
-    store32(value_ptr,v,0)
-    SafeArrayPutElement(a,index_ptr,value_ptr)
-    i+=1 }
+      store32(value_ptr,v,0)
+      SafeArrayPutElement(a,index_ptr,value_ptr)
+      i+=1 }
    free(index_ptr,value_ptr)
    store64(out,a,0)
    0
 }
+
 fn _rect(ptr p, ptr out) i32 {
    def e = _owner(p,8)
    if !out { return -2147467261 }
@@ -483,22 +517,26 @@ fn _rect(ptr p, ptr out) i32 {
    def point = zalloc(8)
    if !client || !point { free(client,point) return -2147024882 }
    if node { store32(point,int(load64_f64(node,1336)),0)
-    store32(point,int(load64_f64(node,1344)),4) }
+      store32(point,int(load64_f64(node,1344)),4) }
    if !GetClientRect(_hwnd(e),client) { free(client,point) return -2147467259 }
    ClientToScreen(_hwnd(e),point)
    store64_f64(out,float(load32(point,0)),0)
-    store64_f64(out,float(load32(point,4)),8)
+   store64_f64(out,float(load32(point,4)),8)
    if node { store64_f64(out,load64_f64(node,1352),16)
-    store64_f64(out,load64_f64(node,1360),24) }
+      store64_f64(out,load64_f64(node,1360),24) }
    else { store64_f64(out,float(load32(client,8)-load32(client,0)),16)
-    store64_f64(out,float(load32(client,12)-load32(client,4)),24) }
+      store64_f64(out,float(load32(client,12)-load32(client,4)),24) }
    free(client,point)
    0
 }
+
 fn _embedded(ptr p, ptr out) i32 { if !out { return -2147467261 } store64(out,0,0) 0 }
+
 fn _set_focus(ptr p) i32 { def e=_owner(p,8) if !_valid(e)||_index(e)<0 { return -2147220991 } SetForegroundWindow(_hwnd(e))
-    _queue(e,"focus","") }
+   _queue(e,"focus","") }
+
 fn _get_root(ptr p, ptr out) i32 { def e=_owner(p,8) if !out { return -2147467261 } store64(out,0,0) if !_valid(e) { return -2147220991 } def r=_new(_hwnd(e),-1) if !r { return -2147024882 } store64(out,ptr_add(r,16),0) 0 }
+
 fn _from_point(ptr p, f64 x, f64 y, ptr out) i32 {
    def e=_owner(p,16)
    if !out { return -2147467261 }
@@ -552,18 +590,31 @@ fn _queue(ptr e, str action, str value) i32 {
    PostMessageW(_hwnd(e),0,0,0)
    0
 }
+
 fn _invoke(ptr p) i32 { def e=_owner(p,24) if !_valid(e) { return -2147220991 } _queue(e,"activate","") }
+
 fn _toggle(ptr p) i32 { return _invoke(ptr_add(p,-8)) }
+
 fn _toggle_state(ptr p, ptr out) i32 { def e=_owner(p,32) if !out { return -2147467261 } if !_valid(e)||_index(e)<0 { return -2147220991 } store32(out,(load32(_node(_state(_hwnd(e),false),_index(e)),1384)&_CHECKED)!=0 ? 1 : 0,0) 0 }
+
 fn _value_set(ptr p, ptr value) i32 { def e=_owner(p,40) if !_valid(e) { return -2147220991 } if !value { return _queue(e,"set_value","") } def count=WideCharToMultiByte(65001,0,value,-1,0,0,0,0) if count<=0 { return -2147024809 } def utf=zalloc(count) if !utf { return -2147024882 } WideCharToMultiByte(65001,0,value,-1,utf,count,0,0) def hr=_queue(e,"set_value",__cstr_to_str(utf)) free(utf) hr }
+
 fn _value_get(ptr p, ptr out) i32 { def e=_owner(p,40) if !out { return -2147467261 } store64(out,0,0) if !_valid(e)||_index(e)<0 { return -2147220991 } def b=_bstr(ptr_add(_node(_state(_hwnd(e),false),_index(e)),816)) if !b { return -2147024882 } store64(out,b,0) 0 }
+
 fn _value_readonly(ptr p, ptr out) i32 { if !out { return -2147467261 } store32(out,0,0) 0 }
+
 fn _range_set(ptr p, f64 value) i32 { def e=_owner(p,48) if !_valid(e)||_index(e)<0 { return -2147220991 } def n=_node(_state(_hwnd(e),false),_index(e)) if strcmp(ptr_add(n,256),cstr("progressbar"))==0 || value<load64_f64(n,1368)||value>load64_f64(n,1376) { return -2146233079 } _queue(e,"set_value",to_str(value)) }
+
 fn _range_get(ptr p, ptr out) i32 { def e=_owner(p,48) if !out { return -2147467261 } if !_valid(e)||_index(e)<0 { return -2147220991 } def n=_node(_state(_hwnd(e),false),_index(e)) store64_f64(out,str.atof(__cstr_to_str(ptr_add(n,816))),0) 0 }
+
 fn _range_readonly(ptr p, ptr out) i32 { def e=_owner(p,48) if !out { return -2147467261 } if !_valid(e)||_index(e)<0 { return -2147220991 } store32(out,strcmp(ptr_add(_node(_state(_hwnd(e),false),_index(e)),256),cstr("progressbar"))==0 ? 1 : 0,0) 0 }
+
 fn _range_max(ptr p, ptr out) i32 { def e=_owner(p,48) if !out { return -2147467261 } if !_valid(e)||_index(e)<0 { return -2147220991 } store64_f64(out,load64_f64(_node(_state(_hwnd(e),false),_index(e)),1376),0) 0 }
+
 fn _range_min(ptr p, ptr out) i32 { def e=_owner(p,48) if !out { return -2147467261 } if !_valid(e)||_index(e)<0 { return -2147220991 } store64_f64(out,load64_f64(_node(_state(_hwnd(e),false),_index(e)),1368),0) 0 }
+
 fn _range_large(ptr p, ptr out) i32 { if !out { return -2147467261 } store64_f64(out,0.1,0) 0 }
+
 fn _range_small(ptr p, ptr out) i32 { if !out { return -2147467261 } store64_f64(out,0.01,0) 0 }
 
 fn attach(ptr hwnd) i32 {
@@ -576,6 +627,7 @@ fn attach(ptr hwnd) i32 {
    #else { return 0 }
    #endif
 }
+
 fn detach(ptr hwnd) any {
    #windows {
       def state=_state(hwnd,false)
@@ -587,6 +639,7 @@ fn detach(ptr hwnd) any {
       free(load64(state,24),load64(state,32),state)
    }
 }
+
 fn clear(ptr hwnd) any {
    def s=_state(hwnd,false)
    if !s { return }
@@ -608,33 +661,35 @@ fn add_node(ptr hwnd, ptr id, ptr parent, ptr role, ptr name, ptr value, f64 x, 
    def i=load32(s,12)
    def n=ptr_add(load64(s,24),i*_NODE_SIZE)
    _copy(n,256,id)
-    _copy(ptr_add(n,256),48,role)
-    _copy(ptr_add(n,304),512,name)
-    _copy(ptr_add(n,816),512,value)
+   _copy(ptr_add(n,256),48,role)
+   _copy(ptr_add(n,304),512,name)
+   _copy(ptr_add(n,816),512,value)
    store32(n,parent && load8(parent,0)!=0 ? _node_find(s,parent) : -1,1328)
    store64_f64(n,x,1336)
-    store64_f64(n,y,1344)
-    store64_f64(n,w,1352)
-    store64_f64(n,h,1360)
-    store64_f64(n,minv,1368)
-    store64_f64(n,maxv,1376)
+   store64_f64(n,y,1344)
+   store64_f64(n,w,1352)
+   store64_f64(n,h,1360)
+   store64_f64(n,minv,1368)
+   store64_f64(n,maxv,1376)
    store32(n,state_bits,1384)
-    store32(n,action_bits,1388)
+   store32(n,action_bits,1388)
    store32(s,i+1,12)
    i+1
 }
+
 fn pop_action(ptr hwnd, ptr id, int id_cap, ptr action, int action_cap, ptr value, int value_cap) int {
    def s=_state(hwnd,false)
    if !s || load32(s,20)==0 { return 0 }
    def a=ptr_add(load64(s,32),load32(s,16)*_ACTION_SIZE)
    _copy(id,id_cap,a)
-    _copy(action,action_cap,ptr_add(a,256))
-    _copy(value,value_cap,ptr_add(a,288))
+   _copy(action,action_cap,ptr_add(a,256))
+   _copy(value,value_cap,ptr_add(a,288))
    __memset(a,0,_ACTION_SIZE)
    store32(s,(load32(s,16)+1)%_ACTIONS,16)
-    store32(s,load32(s,20)-1,20)
+   store32(s,load32(s,20)-1,20)
    1
 }
+
 fn notify(ptr hwnd) i32 {
    def s=_state(hwnd,false)
    if !s { return -2147024809 }

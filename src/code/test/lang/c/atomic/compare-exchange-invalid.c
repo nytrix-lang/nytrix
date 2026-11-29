@@ -1,5 +1,7 @@
-/* Reject invalid failure orders, mismatched expected object types and
- * runtime memory-order expressions instead of silently weakening atomics. */
+/*
+ * Reject invalid failure orders, mismatched expected object types and
+ * runtime memory-order expressions instead of silently weakening atomics.
+ */
 static unsigned long object;
 static unsigned long expected;
 #if defined(TEST_ORDER_RELEASE)
