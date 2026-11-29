@@ -506,6 +506,7 @@ endif()
 # The generator script rewrites the header only when content actually changed,
 # so steady-state builds pay script runs and no recompiles.
 add_custom_target(nytrix_version_header ALL
+  BYPRODUCTS "${NYTRIX_VERSION_HEADER}" "${STD_ID_HEADER}"
   COMMAND ${CMAKE_COMMAND} -P "${NYTRIX_VERSION_GENERATOR}"
   COMMAND ${CMAKE_COMMAND}
     "-DNYTRIX_STD_LIBDIR=${NYTRIX_ROOT}/core"
