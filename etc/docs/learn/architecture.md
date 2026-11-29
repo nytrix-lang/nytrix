@@ -124,10 +124,10 @@ checker is the sole verdict decider. `core/proof.ny` owns the language-side
 `core.proof` policy, where `unknown` is first-class and never stands in for
 false.
 
-The fuzz harness under `src/cmd/tools/test/fuzz/` synthesizes random programs from
-shape templates (`generate.c`, covering parser, type-checker, and codegen
-edges), drives workers (`proc.c`, `worker.c`), and compares results through
-`compare/` (its JSON reports carry `native_compare`/`native_replay` fields;
+The fuzz harness under `src/cmd/tools/dev/fuzz/engine/` synthesizes random
+programs from shape templates (`generate.c`, covering parser, type-checker, and
+codegen edges), drives workers (`proc.c`, `worker.c`), and compares results
+through its differential engine (JSON reports carry `native_compare`/`native_replay` fields;
 its audit tools cross-check definition/reference sets, including the SIMMD
 wrapper audit). `usage.c` prints the recommended command lines with
 tuned profiles, thread counts, and duration parameters; the driver is

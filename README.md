@@ -26,7 +26,6 @@ Statically typed for native performance, comptime generation, and low-level cont
 <div><b><img class="ico ico-xs ico-terminal" src="assets/website/svg/terminal.svg" alt="">REPL</b><code>ny</code></div>
 <div><b><img class="ico ico-xs ico-check" src="assets/website/svg/check.svg" alt="">Format</b><code>ny fmt file.ny</code></div>
 <div><b><img class="ico ico-xs ico-search" src="assets/website/svg/search.svg" alt="">Symbols</b><code>ny doc search --symbols print</code></div>
-<div><b><img class="ico ico-xs ico-new" src="assets/website/svg/new.svg" alt="">New</b><code>ny new app</code></div>
 </div>
 -->
 

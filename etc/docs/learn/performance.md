@@ -308,6 +308,58 @@ The [measurement archive](../spec/stats.md) retains the full record and rejected
 allocator/inliner experiments. Those earlier unresolved instruction addresses
 keep their sampled shares provisional.
 
+## Compare compiler and backend changes
+
+For an optimizer change, start with the relevant `.nshape` under
+`etc/labs/tests/bench/`. Use `./make bench NAME` for the scored fixture path;
+for a separate build, select its `ny-test` and compiler with `--bin`. Freeze
+the baseline and candidate revision, runtime objects, core inputs, workload,
+flags, cache state, and expected checksum. The ordinary NYR benchmark measures
+in-process native JIT; inspect an AOT executable to isolate generated code,
+then confirm the change on the fixture route too. Measure compile time
+separately with `ny -time --run=none` or `--stats`.
+
+Use `perf stat` for counters such as instructions, cycles, and branch misses;
+use a profile to find the hot function, and confirm attribution against the
+exact executable and emitted code. A lower instruction count is a clue, not a
+speedup by itself. Compare medians and spread, and keep compile, startup, and
+kernel time separate.
+
+For compiler investigation, the pipeline is in
+`src/code/backend/passes/pipeline.c`; control-flow passes are under
+`src/code/backend/passes/flow/`, loop transforms under `loops/`, and value
+transforms including vectorization under `value/`. `NYTRIX_DUMP_PREVEC_NYIR=1`
+and `NY_TRACE_VECTORIZE=1` expose vectorization input and decisions. Use
+`NY_DUMP_MACH=1` or `NY_DUMP_REGALLOC=1` for machine form and register homes.
+When function-list or verbose diagnostics force serial NYIR construction,
+compare with `NYTRIX_SERIAL_NYIR_BUILD=1` before trusting a route-sensitive
+dump.
+
+IR edits must preserve instruction-indexed definition/block maps, PHI edges,
+block reachability, and runtime function collection. Parallel NYIR builds must
+retain the post-inline optimization stage, and runtime reachability must match
+lowering, including bigint dispatch for untyped arithmetic. When changing
+function collection, use `NY_TRACE_NATIVE_REACHABLE_MISSES=1` to find omitted
+reachable functions. Verify native IR with
+`ny --native-only --nyr-verify`; when changing shared passes, rerun the target,
+neighboring fixtures, and broad gates. Diagnostic output can perturb timing,
+so repeat the quiet measurement after explaining the mechanism.
+
+For small C frontend probes, use the repository driver
+`src/code/test/lang/bench.cmake`. It builds matching host-C and NYC binaries
+from `src/code/test/lang/c/benchmarks/` into a build directory. For example:
+
+```sh
+cmake -DNYC=build/release/nyc -DCC=clang \
+  -DPROBES=branch-misprediction -DRUN=ON \
+  -P src/code/test/lang/bench.cmake
+```
+
+Omit `PROBES` to build every probe; omit `RUN=ON` to build without executing
+them. Confirm code-generation hypotheses with a matching Nytrix fixture before
+calling a result a compiler performance claim. These probes do not replace
+`./make bench` for scored results.
+
 ## Recording a result
 
 Keep the exact command, identities, checksum, time/memory samples, spread,

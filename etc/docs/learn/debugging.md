@@ -222,6 +222,40 @@ The enabled record must answer the missing question; the disabled path must
 remain quiet. Remove one-off print probes. Record the operands and rule that
 ran; a plausible explanation or profile percentage is not sufficient.
 
+## Compare generated code and isolate a miscompile
+
+For a C frontend mismatch, first compare a stable checksum with GCC or a
+trusted Nytrix route, and check the reduced input for undefined behavior. Then
+separate optimizer output from object emission. `NYC_NO_MACH_OBJECT=1` selects
+the direct NYIR encoder for C; if that route is also wrong, investigate the
+IR before the machine object writer. Disable one pass at a time with
+`NYC_DISABLE_PASS=NAME` or `--nyr-pass=disable:NAME`; the pass whose removal
+hides the failure is a lead, not proof of fault. Add checkpoints and find the
+first wrong value before changing the compiler.
+
+`NYTRIX_DUMP_FINAL_NYIR=1` prints final C NYIR;
+`NYTRIX_DUMP_PREVEC_NYIR=1` prints the pre-vectorization form. `NYC_PP_TRACE=1`
+and `nyc -E` help inspect preprocessing and modeled headers. For machine
+output, inspect the object or linked executable with `objdump`; readable
+`--emit=asm` output can take a different route from the bytes written to an
+object. Compare instruction counts before timing on a loaded host.
+
+For a frontend or encoder hypothesis, `NYTRIX_NO_HOME_DSE=1` and
+`NYTRIX_FORCE_STACK_GPR=1` can remove risky lowering layers. Use them to narrow
+a reproducer, then verify the fix with normal settings and a regression.
+
+## Source-level gotchas
+
+- `;` begins a comment and consumes the remainder of the line, including text
+  that might look like a string literal.
+- `nil` is distinct from integer zero; for example, an absent environment
+  variable returned by `__env_get` is `nil`.
+- Inside a method, calling the method's own bare name is recursive.
+- Tagged integers use `(n << 1) | 1`; raw odd values and tagged values cannot
+  be distinguished at runtime solely by that bit pattern.
+- When scratch code cannot selectively import a private name, import the
+  containing module and qualify or use the name there.
+
 Next:
 
 - [Testing](testing.md) — reproduce a behavior with a focused fixture.
