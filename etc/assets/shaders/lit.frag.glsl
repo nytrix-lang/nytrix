@@ -457,7 +457,7 @@ void main(){
 	  if(logicalBackface && length(vNormal) >= 1e-5){ N = -N ; }
   bool clearcoatOnlyNormal = (pc.normalTexIndex & 0x80000000u) != 0u ;
   float normalScale = decodeNormalScale7(pc.normalTexIndex) ;
-  if(normalScale <= 0.0001){ normalScale = 1.0 ; }
+  // glTF normalTexture.scale=0 disables the normal-map perturbation.
   float normalMapTileAA = ((pc.normalTexIndex & 0xFFFFu) < 1024u) ? normalTileAA(pc.normalUvXf1) * clamp(normalScale / 0.30, 0.0, 1.0) : 0.0 ;
   vec3 coatNormal = N ;
   vec3 mappedNormal = applyNormalMap(N, vTangent, pc.normalTexIndex, pc.normalUvXf0, pc.normalUvXf1, normalScale) ;
@@ -498,7 +498,6 @@ void main(){
     } else {
       roughness = max(roughness * mrTex.g, 0.04) ;
       float metallicTex = mrTex.b ;
-      metallicTex = metallicTex < 0.08 ? 0.0 : (metallicTex > 0.72 ? min(1.0, metallicTex * 1.18) : metallicTex) ;
       metallic = clamp(metallic * metallicTex, 0.0, 1.0) ;
     }
   }
