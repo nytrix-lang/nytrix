@@ -102,7 +102,8 @@ fn _x86_slice_overlap(dict a, dict b) bool {
 
 ;; Effective architectural writes include implicit zero extension.
 fn _x86_write_end(dict write) int {
-   int(write.get("offset", 0)) + (write.get("zero_upper", false) ? 64 : int(write.get("bits", 0)))
+   def base = write.get("base", "")
+   int(write.get("offset", 0)) + (write.get("zero_upper", false) ? (str.startswith(base, "zmm") ? 512 : 64) : int(write.get("bits", 0)))
 }
 
 fn _x86_write_intersects(dict write, dict read) bool {

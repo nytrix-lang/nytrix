@@ -45,6 +45,67 @@ for value in vf.get("ssa",dict()).get("defs",[]) {
    }
 }
 assert(low_lane_def && !upper_lane_def,"legacy SSE preserves upper vector lanes in SSA")
+
+;; Encoding-specific writes: VEX and EVEX clear lanes above VL. EVEX masks
+;; add a mask-register use and choose merge/zero behavior for inactive elements.
+def vector_code = a.unhex("c5f057c2c5dc57dd62d14548eff062c12d29efcb62c115caefe662117540efd762c10c8958fd62f164595810c5f877c5fc77")
+def vb = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":20480},"data":vector_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":20480,"filesz":vector_code.len,"memsz":vector_code.len,"load":true}],"functions":[{"name":"vec_encoding","value":20480,"size":vector_code.len}]}
+def vrows = d.lift(vb,20480)
+assert(vrows.len == 10,"VEX, EVEX and vector-state instructions decode as whole rows")
+assert(vrows[0].get("mnemonic","") == "vxorps" && vrows[0].get("vector_effect",dict()).get("encoding","") == "vex","VEX.128 encoding metadata")
+assert(vrows[0].get("vector_effect",dict()).get("vector_bits",0) == 128 && vrows[0].get("vector_effect",dict()).get("upper_policy","") == "zero","VEX.128 clears upper lanes")
+assert(vrows[1].get("vector_effect",dict()).get("vector_bits",0) == 256,"VEX.256 width")
+assert(vrows[2].get("mnemonic","") == "vpxord" && vrows[2].get("vector_effect",dict()).get("vector_bits",0) == 512,"EVEX.512 decode")
+assert(vrows[3].get("vector_effect",dict()).get("mask_reg","") == "k1" && vrows[3].get("vector_effect",dict()).get("mask_mode","") == "merge","EVEX merging mask")
+assert(vrows[4].get("vector_effect",dict()).get("mask_reg","") == "k2" && vrows[4].get("vector_effect",dict()).get("mask_mode","") == "zero","EVEX zeroing mask")
+assert(str.find(vrows[5].get("operands",""),"zmm18") >= 0 && str.find(vrows[5].get("operands",""),"zmm17") >= 0 && str.find(vrows[5].get("operands",""),"zmm31") >= 0,"EVEX high vector register extensions")
+assert(vrows[6].get("vector_effect",dict()).get("vector_bits",0) == 128 && vrows[6].get("vector_effect",dict()).get("mask_mode","") == "zero","EVEX.128 zeroing mask")
+assert(vrows[7].get("vector_effect",dict()).get("broadcast",false) && vrows[7].get("src2_kind","") == "mem","EVEX scalar broadcast memory width")
+assert(vrows[8].get("kind","") == "vector_state_clear" && vrows[8].get("defs",[]).len == 32,"VZEROUPPER clears upper lanes of vector registers")
+assert(vrows[9].get("kind","") == "vector_state_clear" && vrows[9].get("defs",[]).len == 48,"VZEROALL clears vector register state")
+assert(str.find(vrows[3].get("effect",""),"mask_merge") >= 0 && str.find(vrows[3].get("effect",""),"zero_upper") >= 0,"EVEX merge and upper-clear semantics reach the lifted effect")
+assert(str.find(vrows[4].get("effect",""),"mask_zero") >= 0,"EVEX zeroing semantics reach the lifted effect")
+def vrender = d.decompile(vb,20480)
+assert(vrender.get("complete",false) && str.find(vrender.get("text",""),"mask_merge") >= 0 && str.find(vrender.get("text",""),"mask_zero") >= 0 && str.find(vrender.get("text",""),"vzeroupper()") >= 0,"vector architectural effects reach semantic pseudocode")
+
+def vs = d.facts(vb,20480).get("ssa",dict())
+mut vex128_low = false
+mut vex128_upper = false
+mut vex256_low = false
+mut vex256_mid = false
+mut vex256_upper = false
+mut evex512_low = false
+mut evex512_mid = false
+mut evex512_upper = false
+mut merge_low = false
+mut merge_mid = false
+mut merge_upper = false
+mut merge_mask = false
+mut zero_dest_read = false
+mut zero_mask = false
+for value in vs.get("defs",[]) {
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "zmm0$0_128" && int(value.get("output_index",-1)) == 0 { vex128_low = true }
+   if int(value.get("row",-1)) == 0 && (value.get("symbol","") == "zmm0$128_256" || value.get("symbol","") == "zmm0$256_512") { vex128_upper = true }
+   if int(value.get("row",-1)) == 1 && value.get("symbol","") == "zmm3$0_128" { vex256_low = true }
+   if int(value.get("row",-1)) == 1 && value.get("symbol","") == "zmm3$128_256" { vex256_mid = true }
+   if int(value.get("row",-1)) == 1 && value.get("symbol","") == "zmm3$256_512" { vex256_upper = true }
+   if int(value.get("row",-1)) == 2 && value.get("symbol","") == "zmm6$0_128" { evex512_low = true }
+   if int(value.get("row",-1)) == 2 && value.get("symbol","") == "zmm6$128_256" { evex512_mid = true }
+   if int(value.get("row",-1)) == 2 && value.get("symbol","") == "zmm6$256_512" { evex512_upper = true }
+}
+for value in vs.get("uses",[]) {
+   if int(value.get("row",-1)) == 3 && value.get("symbol","") == "zmm9$0_128" { merge_low = true }
+   if int(value.get("row",-1)) == 3 && value.get("symbol","") == "zmm9$128_256" { merge_mid = true }
+   if int(value.get("row",-1)) == 3 && value.get("symbol","") == "zmm9$256_512" { merge_upper = true }
+   if int(value.get("row",-1)) == 3 && value.get("symbol","") == "k1" { merge_mask = true }
+   if int(value.get("row",-1)) == 4 && str.startswith(value.get("symbol",""),"zmm12$") { zero_dest_read = true }
+   if int(value.get("row",-1)) == 4 && value.get("symbol","") == "k2" { zero_mask = true }
+}
+assert(vex128_low && vex128_upper,"VEX.128 defines low and architecturally zeroed upper lanes")
+assert(vex256_low && vex256_mid && vex256_upper,"VEX.256 defines all lanes including the zeroed ZMM upper band")
+assert(evex512_low && evex512_mid && evex512_upper,"EVEX.512 owns all three physical vector lanes")
+assert(merge_low && merge_mid && !merge_upper && merge_mask,"EVEX merge reads only destination lanes within VL and its mask")
+assert(!zero_dest_read && zero_mask,"EVEX zeroing has no old-destination dependency and reads its mask")
 print("vector production semantics passed")
 NY
 }

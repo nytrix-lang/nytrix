@@ -68,6 +68,32 @@ assert(decomp.function_at(inferred_overlap, 0x1002).len == 0,
    "older inferred executable extent stops at its own successor")
 assert(decomp.function_extent(bin, "start").get("size",0) == 2, "original snapshot preserved")
 assert(decomp.decompile(bin, "start", {"max_bytes":2}).get("complete",false), "exact budget complete")
+def inferred = decomp.function_at(bin, 0x1001)
+assert(inferred.get("name","") == "start" && inferred.get("inferred_size",false) && inferred.get("size",0) == 2,
+   "interior lookup marks inferred size")
+def inferred_extent = decomp.function_extent(bin, inferred)
+assert(inferred_extent.get("size",0) == 2 && inferred_extent.get("inferred",false),
+   "function_extent preserves inferred-size semantics")
+def empty_functions = bin.clone().set("functions", [])
+def recovered_once = decomp.recover_functions(empty_functions, 0)
+def recovered_twice = decomp.recover_functions(empty_functions.clone().set("functions", recovered_once), 0)
+assert(recovered_once.len == recovered_twice.len && recovered_once.len > 0, "recovery is idempotent")
+assert(recovered_once[0].get("source","") == "entry" && recovered_twice[0].get("source","") == "entry" &&
+   recovered_twice[0].get("origin","") == "entry", "recovery retains source/origin")
+assert(recovered_twice[0].get("section","") == "load_0", "recovery retains executable section")
+def malformed = bin.clone().set("functions", [
+   {"name":"bad_address", "value":"4096", "size":1},
+   {"name":"outside", "value":0x1004, "size":1},
+   {"name":"bad_size", "value":0x1000, "size":"large"},
+   {"name":"clamped", "value":0x1000, "size":99}
+])
+def clamped = decomp.function_at(malformed, 0x1000)
+assert(clamped.get("name","") == "clamped" && clamped.get("size",0) == 4 && clamped.get("size_clamped",false),
+   "malformed records are rejected and oversized records are clamped before lookup")
+assert(decomp.function_at(malformed, 0x1004).len == 0, "out-of-range record cannot own zero-fill bytes")
+def numeric_budget = decomp.decompile(empty_functions, 0x1000, {"max_bytes":1,"allow_partial":true})
+assert(numeric_budget.get("ok",false) && !numeric_budget.get("complete",true) &&
+   numeric_budget.get("diagnostic_stage","") == "budget", "numeric address reports file-extent budget truncation")
 print("ELF bounds regression passed")
 NY
 }

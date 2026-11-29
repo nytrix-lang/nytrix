@@ -228,6 +228,35 @@ Diagnostic output perturbs timing, so repeat the quiet comparison after
 attribution. See [Performance](performance.md) for address validation, counters,
 and interpretation limits.
 
+### Headless Wayland checks
+
+Headless rendering checks should use a private compositor, a unique socket, and
+an owner-only runtime directory. Keep renderer selection explicit and confirm
+the log reports the backend you intended. A compositor that lacks Vulkan
+surface support can route the application to a mock renderer; a requested GL
+backend falling back to Vulkan is not a GL measurement. Do not silently change
+the renderer to make a failed setup appear successful.
+
+For a Vulkan rendering check, set `NYTRIX_GPU_BACKEND=vulkan` and confirm the
+log says `[gfx] Using Native Vulkan Backend`; this catches compositor fallbacks
+to the mock renderer. `NYTRIX_PONG_FRAME_TIMES=1` and
+`NYTRIX_PONG_MAX_FRAMES=N` make the pong demo emit a fixed number of frame
+samples.
+
+For a real virtual-seat input probe, set `NY_WAYLAND_SEAT_DRIVER` to the
+repository driver and run the dedicated fixture:
+
+```bash
+NY_WAYLAND_SEAT_DRIVER=$PWD/etc/labs/ytool.ny \
+  ny-test --bin build/release/ny \
+  etc/labs/tests/code/probes/ui/wayland-compositor-input.nshape
+```
+
+The test skips without a seat driver. Headless Weston can test rendering and
+protocol behavior but has no seat or input method by itself. Keep its runtime
+directory private, use a unique socket, and stop the compositor after the
+probe. Never capture or reuse the user's desktop session for these checks.
+
 Next:
 
 - [Browser](browser.md) — use the browser rendering route.
