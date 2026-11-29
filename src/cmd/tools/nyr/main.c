@@ -115,7 +115,14 @@ static bool build(nyr_text_module_t *m, int level, const char *output) {
   size_t nargv = 0;
   char **argv = calloc(n + 9, sizeof(*argv));
   char **paths = calloc(n + 1, sizeof(*paths));
-  bool ok = argv && paths;
+  if (!argv || !paths) {
+    fprintf(stderr, "nyr: out of memory building argument list\n");
+    free(argv);
+    free(paths);
+    rmdir(dir);
+    return false;
+  }
+  bool ok = true;
   const char *cc = getenv("CC");
   argv[nargv++] = (char *)(cc && *cc ? cc : "cc");
   argv[nargv++] = "-no-pie"; /* NYIR objects use absolute relocations */
@@ -291,14 +298,19 @@ int main(int argc, char **argv) {
           rc = 1;
         else {
           char **av = calloc((size_t)(argc - first_arg) + 2, sizeof(*av));
-          av[0] = exe;
-          for (int i = first_arg; i < argc; ++i)
-            av[i - first_arg + 1] = argv[i];
-          fflush(stdout);
-          rc = run_wait(av);
-          if (rc < 0)
+          if (!av) {
+            fprintf(stderr, "nyr: out of memory building run arguments\n");
             rc = 1;
-          free(av);
+          } else {
+            av[0] = exe;
+            for (int i = first_arg; i < argc; ++i)
+              av[i - first_arg + 1] = argv[i];
+            fflush(stdout);
+            rc = run_wait(av);
+            if (rc < 0)
+              rc = 1;
+            free(av);
+          }
         }
         unlink(exe);
       }
