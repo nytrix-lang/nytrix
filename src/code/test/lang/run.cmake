@@ -323,6 +323,45 @@ nyc_compile_asm_run(loop-entry-range-asm "${NY_C_CORPUS_loop-entry-range.c}"
 nyc_compile_obj_run(loop-entry-range-obj "${NY_C_CORPUS_loop-entry-range.c}"
   TIMEOUT 5 NYC_FLAGS -O2)
 
+# Loop vectorizer: invariant-load hoisting and boolean counting reductions.
+# Each fixture is self-checking against a barrier-carrying scalar reference and
+# runs at every optimization level with per-pass IR verification. The trace
+# also pins whether the vectorizer hoisted a load: it must for the positive
+# fixture and must not for the unproven or aliased ones.
+function(nyc_vectorize_case probe hoist_expected)
+  set(source "${NY_C_CORPUS_vectorize-${probe}.c}")
+  foreach(level IN ITEMS -O1 -O2 -O3)
+    set(name "vectorize-${probe}${level}")
+    set(object "${BINARY_DIR}/${name}.o")
+    set(program "${BINARY_DIR}/${name}")
+    nyc_execute_output("${name} compilation failed" "${object}"
+      COMMAND "${CMAKE_COMMAND}" -E env NYC_VERIFY=1 NY_TRACE_VECTORIZE=1
+        "${NYC}" ${level} -c "${source}" -o "${object}" TIMEOUT 60)
+    set(vectorizer_trace "${stderr}")
+    nyc_execute_output("${name} link failed" "${program}"
+      COMMAND "${CC}" "${object}" -o "${program}")
+    nyc_execute_ok("${name} execution failed (\${status})"
+      COMMAND "${program}" TIMEOUT 20)
+    if(level STREQUAL "-O3")
+      string(REGEX MATCHALL "invariant load hoisted to preheader" _hoists
+        "${vectorizer_trace}")
+      list(LENGTH _hoists _hoist_count)
+      if(hoist_expected AND _hoist_count EQUAL 0)
+        message(FATAL_ERROR
+          "${name}: expected the vectorizer to hoist an invariant load\n${vectorizer_trace}")
+      elseif(NOT hoist_expected AND NOT _hoist_count EQUAL 0)
+        message(FATAL_ERROR
+          "${name}: the vectorizer hoisted a load that is not provably safe\n${vectorizer_trace}")
+      endif()
+    endif()
+  endforeach()
+endfunction()
+nyc_vectorize_case(invariant-load-hoist TRUE)
+nyc_vectorize_case(invariant-load-store-alias FALSE)
+nyc_vectorize_case(invariant-load-no-speculation FALSE)
+nyc_vectorize_case(invariant-load-unproven-address FALSE)
+nyc_vectorize_case(bool-mask-reduction FALSE)
+
 # Frontend semantics, declarations, and aggregate layout.
 foreach(probe IN ITEMS small-copy-loop-residency declared-copy-definition
                        unevaluated-metadata abstract-callback-parameters
