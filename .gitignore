@@ -1,8 +1,8 @@
 *
 */**
-!.gitattributes
 !.github/
 !.githooks/
+!.gitattributes
 !etc/
 !src/
 !core/
@@ -16,7 +16,6 @@
 !LICENSE
 !README.md
 !.editorconfig
-!AGENTS.md
 !make
 __pycache__
 *.a

@@ -206,7 +206,7 @@ typedef struct {
   const char *baseline; /* file holding the compile-cost baseline */
   bool save_baseline;
   int routes;           /* bit 0 object, 1 direct encoder, 2 assembly */
-  int profile;          /* -1 all, 0 integer ... 6 gnu */
+  int profile;          /* -1 all, 0 integer ... 7 atomic-supported */
   long seed_lo;
   long seed_hi;
   int jobs;
@@ -695,8 +695,74 @@ static void gen_gnu(uint64_t seed, sb_t *out) {
   gen_epilogue(out);
 }
 
+/* Keep a strict executable subset alongside the exploratory atomic profile. */
+static void gen_atomic_supported(uint64_t seed, sb_t *out) {
+  rng_t r = {.state = seed * UINT64_C(0xa0761d6478bd642f) + 31};
+  gen_preamble(out);
+  static const char *const types[] = {"uint8_t", "uint16_t", "uint32_t", "uint64_t"};
+  for (int i = 0; i < 4; ++i)
+    sb_addf(out, "static %s a%d = %uu;\n", types[i], i,
+            rng_below(&r, 65536));
+  sb_addf(out, "static __attribute__((noinline)) void step(uint64_t k) {\n"
+               "  uint64_t x = k, y = k ^ 31;\n"
+               "  __asm__(\"addq %%1, %%0\" : \"+r\"(x) : \"r\"(y) : \"cc\");\n"
+               "  __asm__(\"subq %%1, %%0\" : \"+r\"(x) : \"r\"(k));\n"
+               "  mix(x);\n");
+  for (int i = 0; i < 4; ++i) {
+    sb_addf(out, "  mix(__atomic_fetch_add(&a%d, x, %u));\n", i, rng_below(&r, 6));
+    sb_addf(out, "  mix(__atomic_fetch_sub(&a%d, y, %u));\n", i, rng_below(&r, 6));
+    sb_addf(out, "  mix(__atomic_exchange_n(&a%d, k, %u));\n", i, rng_below(&r, 6));
+    sb_addf(out, "  mix(__sync_fetch_and_add(&a%d, y));\n", i);
+    sb_addf(out, "  mix(__sync_fetch_and_sub(&a%d, x));\n", i);
+    sb_addf(out, "  mix(__sync_lock_test_and_set(&a%d, k ^ x));\n", i);
+    sb_addf(out, "  mix(__atomic_load_n(&a%d, __ATOMIC_RELAXED));\n", i);
+    sb_addf(out, "  __atomic_store_n(&a%d, y, __ATOMIC_RELAXED);\n", i);
+    sb_addf(out, "  mix(__atomic_load_n(&a%d, __ATOMIC_CONSUME));\n", i);
+    sb_addf(out, "  __atomic_store_n(&a%d, x, __ATOMIC_RELEASE);\n", i);
+    sb_addf(out, "  mix(__atomic_load_n(&a%d, __ATOMIC_ACQUIRE));\n", i);
+    sb_addf(out, "  __atomic_store_n(&a%d, k, __ATOMIC_SEQ_CST);\n", i);
+    sb_addf(out, "  mix(__atomic_load_n(&a%d, __ATOMIC_SEQ_CST));\n", i);
+    if (i >= 2) {
+      sb_addf(out, "  mix(__sync_val_compare_and_swap(&a%d, k, x));\n", i);
+      sb_addf(out, "  mix(__sync_bool_compare_and_swap(&a%d, x, y));\n", i);
+      sb_addf(out, "  mix(__sync_bool_compare_and_swap(&a%d, y ^ 1, k));\n", i);
+      sb_addf(out, "  mix(__sync_val_compare_and_swap(&a%d, y ^ 1, k));\n", i);
+    }
+    /* Exercise expected-storage semantics at every supported width.  The
+     * first CAS succeeds without changing e; the second fails and writes the
+     * observed object value back through e. */
+    sb_addf(out,
+            "  { __typeof__(a%d) e = __atomic_load_n(&a%d, 0); "
+            "mix(__atomic_compare_exchange_n(&a%d, &e, k | 1, 0, 5, 5)); "
+            "mix(e); }\n", i, i, i);
+    sb_addf(out,
+            "  { __typeof__(a%d) e = (__typeof__(a%d))"
+            "(__atomic_load_n(&a%d, 0) ^ 1); "
+            "mix(__atomic_compare_exchange_n(&a%d, &e, y, 1, 4, 2)); "
+            "mix(e); }\n", i, i, i, i);
+    sb_addf(out, "  mix(__atomic_fetch_and(&a%d, x | 3, 4));\n", i);
+    sb_addf(out, "  mix(__atomic_fetch_or(&a%d, y, 5));\n", i);
+    sb_addf(out, "  mix(__atomic_fetch_xor(&a%d, x >> 1, 2));\n", i);
+    sb_addf(out, "  mix(__atomic_fetch_nand(&a%d, y | 1, 0));\n", i);
+    sb_addf(out, "  mix(__atomic_or_fetch(&a%d, x | 1, 5));\n", i);
+    sb_addf(out, "  mix(__sync_fetch_and_xor(&a%d, y));\n", i);
+    sb_addf(out, "  mix(__sync_and_and_fetch(&a%d, x | 7));\n", i);
+    sb_addf(out, "  mix(__atomic_nand_fetch(&a%d, y | 1, 3));\n", i);
+    sb_addf(out, "  mix(__sync_fetch_and_or(&a%d, x | 1));\n", i);
+    sb_addf(out, "  mix(__sync_nand_and_fetch(&a%d, y | 3));\n", i);
+  }
+  sb_addf(out, "  __sync_synchronize();\n}\nint main(void) {\n");
+  for (unsigned i = 0; i < 5; ++i)
+    sb_addf(out, "  step(%lluull);\n",
+            ((unsigned long long)rng_below(&r, 1u << 30) << 32) |
+            rng_below(&r, 1u << 30));
+  for (int i = 0; i < 4; ++i)
+    sb_addf(out, "  mix(a%d);\n", i);
+  gen_epilogue(out);
+}
+
 static void gen_builtin(uint64_t seed, bool small, int profile, sb_t *out) {
-  int pick = profile >= 0 ? profile : (int)(seed % 7);
+  int pick = profile >= 0 ? profile : (int)(seed % 8);
   if (pick == 1) {
     gen_struct(seed, out);
     return;
@@ -711,6 +777,8 @@ static void gen_builtin(uint64_t seed, bool small, int profile, sb_t *out) {
     gen_alias(seed, out);
   else if (pick == 6)
     gen_gnu(seed, out);
+  else if (pick == 7)
+    gen_atomic_supported(seed, out);
   else
     gen_integer(seed, small, out);
 }
@@ -1442,7 +1510,7 @@ static void usage(void) {
       "  --opts LIST    NYC optimization levels (default -O0,-O2)\n"
       "  --jobs N       parallel workers (default: half the CPUs, at most 4)\n"
       "  --timeout S    per-command timeout in seconds (default 30)\n"
-      "  --profile P    builtin program shape: all (default), int, struct, bits, va, atomic, alias, gnu\n"
+      "  --profile P    builtin program shape: all (default), int, struct, bits, va, atomic, alias, gnu, atomic-supported\n"
       "  --routes LIST  NYC code routes: object (default), direct, asm\n"
       "  --ref2 CC      second reference compiler; disagreements are oracle disputes\n"
       "  --baseline F   compare compile cost with F (--save-baseline writes it)\n"
@@ -1545,6 +1613,7 @@ int main(int argc, char **argv) {
                     : !strcmp(name, "atomic") ? 4
                     : !strcmp(name, "alias")  ? 5
                     : !strcmp(name, "gnu")    ? 6
+                    : !strcmp(name, "atomic-supported") ? 7
                                               : atoi(name);
     } else if (!strcmp(a, "--save-baseline"))
       cfg.save_baseline = true;

@@ -22,6 +22,8 @@
 #include <string.h>
 #ifndef _WIN32
 #include <strings.h>
+#include <poll.h>
+#include <time.h>
 #include <unistd.h>
 #else
 #include <io.h>
@@ -83,7 +85,7 @@ static char *read_message(void) {
   char *body = malloc((size_t)content_len + 1);
   if (!body)
     return NULL;
-  if (read_exact(STDIN_FILENO, body, (size_t)content_len) <= 0) {
+  if (read_exact(STDIN_FILENO, body, (size_t)content_len) != content_len) {
     free(body);
     return NULL;
   }
@@ -342,6 +344,8 @@ typedef struct {
   lsp_symbol_t *symbols;
   size_t symbols_len;
   size_t symbols_cap;
+  uint64_t diagnostic_due;
+  bool goals_current;
 } lsp_doc_t;
 
 typedef struct {
@@ -545,11 +549,13 @@ static void doc_put(const char *uri, const char *text) {
     doc->uri = ny_strdup(uri);
     doc->text = NULL;
   }
+  if (doc->text && strcmp(doc->text, text) == 0) return;
   char *copy = ny_strdup(text);
   if (!copy)
     return;
   free(doc->text);
   doc->text = copy;
+  doc->goals_current = false;
   doc_rebuild_symbols(doc);
 }
 
@@ -1432,8 +1438,10 @@ static void analyze_goals(const char *text, lsp_diag_vec_t *out) {
   snprintf(dump_flag, sizeof(dump_flag), "--dump-dir=%s", dir);
   FILE *f = fopen(src, "wb");
   if (f) {
-    fwrite(text, 1, strlen(text), f);
-    fclose(f);
+    size_t size = strlen(text);
+    bool written = fwrite(text, 1, size, f) == size;
+    if (fclose(f) != 0) written = false;
+    if (!written) { unlink(src); rmdir(dir); return; }
     pid_t pid = fork();
     if (pid == 0) {
       int devnull = open("/dev/null", O_WRONLY);
@@ -1456,7 +1464,7 @@ static void analyze_goals(const char *text, lsp_diag_vec_t *out) {
         fseek(j, 0, SEEK_END);
         long size = ftell(j);
         fseek(j, 0, SEEK_SET);
-        if (size > 0 && (data = malloc((size_t)size + 1)) != NULL) {
+        if (size > 0 && size <= 16 * 1024 * 1024 && (data = malloc((size_t)size + 1)) != NULL) {
           len = fread(data, 1, (size_t)size, j);
           data[len] = '\0';
         }
@@ -1494,7 +1502,7 @@ static void analyze_goals(const char *text, lsp_diag_vec_t *out) {
 }
 #endif
 
-static bool analyze_text(const char *text, lsp_diag_vec_t *out) {
+static bool analyze_text(const char *text, lsp_diag_vec_t *out, bool goals) {
   if (!text || !out)
     return false;
   parser_t parser;
@@ -1514,7 +1522,7 @@ static bool analyze_text(const char *text, lsp_diag_vec_t *out) {
         parser.last_error_hint[0] ? parser.last_error_hint : NULL, "nytrix");
   }
   analyze_style_hints(text, out);
-  if (parser.error_count == 0)
+  if (goals && parser.error_count == 0)
     analyze_goals(text, out);
   return out->len > 0;
 }
@@ -1531,7 +1539,7 @@ static bool lsp_line_equals(const char *line, size_t len,
   return len == strlen(expected) && memcmp(line, expected, len) == 0;
 }
 
-static void analyze_nshape_text(const char *text, lsp_diag_vec_t *out) {
+static void analyze_nshape_text(const char *text, lsp_diag_vec_t *out, bool goals) {
   if (!text || !out)
     return;
   /*
@@ -1583,7 +1591,7 @@ static void analyze_nshape_text(const char *text, lsp_diag_vec_t *out) {
       memcpy(source, source_start, source_len);
       source[source_len] = '\0';
       lsp_diag_vec_t embedded = {0};
-      analyze_text(source, &embedded);
+      analyze_text(source, &embedded, goals);
       for (size_t i = 0; i < embedded.len; ++i) {
         const lsp_diag_t *diag = &embedded.items[i];
         diag_vec_push(out, diag->line + (int)source_line, diag->col,
@@ -1602,23 +1610,52 @@ static void analyze_nshape_text(const char *text, lsp_diag_vec_t *out) {
 }
 
 static void analyze_document(const char *uri, const char *text,
-                             lsp_diag_vec_t *out) {
+                             lsp_diag_vec_t *out, bool goals) {
   if (!uri || !text || !out)
     return;
   size_t uri_len = strlen(uri);
   if (uri_len >= 7 && strcmp(uri + uri_len - 7, ".nshape") == 0)
-    analyze_nshape_text(text, out);
+    analyze_nshape_text(text, out, goals);
   else
-    analyze_text(text, out);
+    analyze_text(text, out, goals);
 }
 
-static void check_document(const char *uri, const char *text) {
+static void check_document(const char *uri, const char *text, bool goals) {
   if (!uri)
     return;
   lsp_diag_vec_t diags = {0};
-  analyze_document(uri, text, &diags);
+  analyze_document(uri, text, &diags, goals);
   publish_diagnostics(uri, &diags);
   diag_vec_free(&diags);
+}
+
+static uint64_t lsp_now_ms(void) {
+#ifdef _WIN32
+  return GetTickCount64();
+#else
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+}
+
+/* Only saved/opened documents run the disk-backed external goal checker.
+ * During typing, coalesce diagnostics and use the in-process parser. */
+static int lsp_flush_diagnostics(void) {
+  uint64_t now = lsp_now_ms();
+  int wait_ms = -1;
+  for (size_t i = 0; i < g_docs_len; ++i) {
+    lsp_doc_t *doc = &g_docs[i];
+    if (!doc->diagnostic_due) continue;
+    if (doc->diagnostic_due <= now) {
+      doc->diagnostic_due = 0;
+      check_document(doc->uri, doc->text, false);
+    } else {
+      int delay = (int)(doc->diagnostic_due - now);
+      if (wait_ms < 0 || delay < wait_ms) wait_ms = delay;
+    }
+  }
+  return wait_ms;
 }
 
 static void send_result(const char *id, const char *result_json) {
@@ -3105,10 +3142,19 @@ static void handle_request(const char *body) {
     } else {
       text = json_extract_string_near(body, "\"textDocument\"", "text");
     }
-    if (uri && text)
-      doc_put(uri, text);
+    lsp_doc_t *old = uri ? doc_find(uri) : NULL;
+    bool changed = text && (!old || !old->text || strcmp(old->text, text));
+    if (uri && text) doc_put(uri, text);
     lsp_doc_t *doc = uri ? doc_find(uri) : NULL;
-    check_document(uri, text ? text : (doc ? doc->text : NULL));
+    if (doc && changed) {
+      if (strcmp(method, "textDocument/didOpen") == 0) {
+        doc->diagnostic_due = 0;
+        check_document(uri, doc->text, true);
+        doc->goals_current = true;
+      } else {
+        doc->diagnostic_due = lsp_now_ms() + 400;
+      }
+    }
     free(text);
     free(uri);
   } else if (strcmp(method, "textDocument/didSave") == 0) {
@@ -3119,7 +3165,11 @@ static void handle_request(const char *body) {
     if (uri && text)
       doc_put(uri, text);
     lsp_doc_t *doc = uri ? doc_find(uri) : NULL;
-    check_document(uri, text ? text : (doc ? doc->text : NULL));
+    if (doc && !doc->goals_current) {
+      doc->diagnostic_due = 0;
+      check_document(uri, doc->text, true);
+      doc->goals_current = true;
+    }
     free(text);
     free(uri);
   } else if (strcmp(method, "textDocument/didClose") == 0) {
@@ -3188,6 +3238,22 @@ int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   ny_intern_init();
   while (1) {
+    int delay = lsp_flush_diagnostics();
+#ifndef _WIN32
+    struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+    int ready = poll(&fd, 1, delay);
+    if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
+    if (ready < 0) break;
+#else
+    if (delay >= 0) {
+      DWORD available = 0;
+      HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+      if (PeekNamedPipe(input, NULL, 0, NULL, &available, NULL) && !available) {
+        Sleep((DWORD)(delay < 20 ? delay : 20));
+        continue;
+      }
+    }
+#endif
     char *msg = read_message();
     if (!msg)
       break;

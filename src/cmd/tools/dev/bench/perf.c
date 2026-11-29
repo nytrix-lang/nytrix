@@ -2034,7 +2034,7 @@ static int run_compare_mode(const char *repo, const char *bin,
 static void usage(void) {
   nyt_heading("Nytrix Performance");
   nyt_subheading("Usage");
-  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compare,bench} "
+  printf("%susage:%s %sny perf%s %s[options] {gate,matrix,profile,compare,bench,loops} "
          "[target] [-- args...]%s\n",
          nyt_clr(NYT_BOLD), nyt_clr(NYT_RESET), nyt_clr(NYT_CYAN),
          nyt_clr(NYT_RESET), nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -2049,6 +2049,8 @@ static void usage(void) {
       "  %scompare%s  Ny benchmark matrix or arbitrary executable targets\n",
       nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   printf("  %sbench%s  benchmark evidence collection with assembly\n\n",
+         nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
+  printf("  %sloops%s  inspect loops and instruction mix in an executable\n",
          nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
   nyt_subheading("Benchmark setup");
   printf("  %s--bin BIN --write-baseline --freq HZ --out DIR%s\n",
@@ -2072,9 +2074,15 @@ static void usage(void) {
   printf("  %sny perf compare --target old=./bench-old --target "
          "new=./bench-new --samples 5 -- --bench%s\n",
          nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
+  printf("  %sny perf loops build/release/nyc.o main --body%s\n",
+         nyt_clr(NYT_CYAN), nyt_clr(NYT_RESET));
 }
 
 int ny_perf_main(int argc, char **argv) {
+#ifndef _WIN32
+  if (argc > 1 && strcmp(argv[1], "loops") == 0)
+    return ny_perf_loops_main(argc - 1, argv + 1);
+#endif
   char repo[PATH_MAX];
   if (!nyt_ensure_repo_root_cmake(repo, sizeof(repo))) {
     nyt_err("ny-perf", "could not locate repository root");

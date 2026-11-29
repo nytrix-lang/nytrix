@@ -561,7 +561,7 @@ def err(msg: str) -> None:
 def kv(label: str, value: object, *, code: str | None = None) -> None:
     UI.kv(label, value, code=code)
 
-def _cmd_display(cmd: list[str] | str, shell: bool = False) -> str:
+def _cmd_display(cmd: list[str] | str) -> str:
     if isinstance(cmd, str):
         return cmd
     return " ".join(shlex.quote(str(x)) for x in cmd)
@@ -628,6 +628,8 @@ def bench_tools_current(build_root: Path, kind: str) -> bool:
     through the ordinary locked path.
     """
     bdir = cmake_build_dir(build_root, kind)
+    if not cmake_source_matches(bdir):
+        return False
     if os.name == "nt" or not (bdir / "build.ninja").is_file():
         return False
     ninja = which("ninja")
@@ -1062,7 +1064,9 @@ def _follow_build_lock(build_lock, bdir: Path) -> None:
                     print(color_build_line(shown), file=sys.stderr, flush=True)
         time.sleep(0.1)
 
-def run(cmd: list[str] | str, *, shell: bool = False, env: dict[str, str] | None = None, quiet: bool = False) -> None:
+def run(cmd: list[str], *, env: dict[str, str] | None = None, quiet: bool = False) -> None:
+    if not isinstance(cmd, list) or not cmd:
+        raise TypeError("run requires a nonempty argument list")
     merged = os.environ.copy()
     if env:
         merged.update(env)
@@ -1075,7 +1079,7 @@ def run(cmd: list[str] | str, *, shell: bool = False, env: dict[str, str] | None
     show_cmd = _env_flag("NYTRIX_MAKE_COMMANDS", False)
     started = time.perf_counter()
     if show_cmd and not quiet:
-        step("$ " + _cmd_display(cmd, shell))
+        step("$ " + _cmd_display(cmd))
     if COLOR:
         merged.setdefault("FORCE_COLOR", "1")
         merged.setdefault("CLICOLOR_FORCE", "1")
@@ -1083,7 +1087,6 @@ def run(cmd: list[str] | str, *, shell: bool = False, env: dict[str, str] | None
         proc = subprocess.Popen(
             cmd,
             cwd=str(ROOT),
-            shell=shell,
             env=merged,
             text=True,
             encoding="utf-8",
@@ -1357,14 +1360,16 @@ def color_cmake_line(line: str) -> str:
         return prefix + c(tone + ";1", words[0]) + " " + c(tone, words[1])
     return prefix + c(tone, body)
 
-def run_capture(cmd: list[str] | str, *, shell: bool = False) -> subprocess.CompletedProcess[str]:
+def run_capture(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    if not isinstance(cmd, list) or not cmd:
+        raise TypeError("run_capture requires a nonempty argument list")
     try:
         merged = os.environ.copy()
         merged.setdefault("NYTRIX_ROOT", str(ROOT))
         merged.setdefault("PYTHONUTF8", "1")
         merged.setdefault("PYTHONIOENCODING", "utf-8")
         return subprocess.run(
-            cmd, cwd=str(ROOT), shell=shell, text=True,
+            cmd, cwd=str(ROOT), text=True,
             encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=merged,
         )
@@ -1461,9 +1466,9 @@ def read_os_release() -> dict[str, str]:
     return out
 
 def apt_best_llvm_ver() -> int:
-    res = run_capture("apt-cache search '^llvm-[0-9]+$'", shell=True)
+    res = run_capture(["apt-cache", "search", "^llvm-[0-9]+$"])
     if res.returncode != 0:
-        res = run_capture("apt-cache search llvm-", shell=True)
+        res = run_capture(["apt-cache", "search", "llvm-"])
     vers: set[int] = set()
     for line in (res.stdout or "").splitlines():
         name = (line.split() or [""])[0]
@@ -1691,11 +1696,10 @@ def _nytrix_cache_root(subdir: str) -> Path:
 def _windows_cmd_exists(name: str) -> bool:
     if host_os() != "windows":
         return False
-    res = subprocess.run(["cmd", "/d", "/c", "where", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return res.returncode == 0
+    return run_capture(["where.exe", name]).returncode == 0
 
-def _windows_run_install(cmdline: str) -> None:
-    res = run_capture(cmdline, shell=True)
+def _windows_run_install(cmdline: list[str]) -> None:
+    res = run_capture(cmdline)
     if res.returncode == 0:
         return
     out = (res.stdout or "") + (res.stderr or "")
@@ -1851,18 +1855,18 @@ def _windows_install_msys2_base() -> None:
     attempted: list[str] = []
     if _windows_cmd_exists("winget") or which("winget"):
         cmd = (
-            "winget install -e --id MSYS2.MSYS2 --accept-source-agreements "
-            "--accept-package-agreements --disable-interactivity"
+            ["winget", "install", "-e", "--id", "MSYS2.MSYS2", "--accept-source-agreements",
+             "--accept-package-agreements", "--disable-interactivity"]
         )
-        attempted.append(cmd)
+        attempted.append(_cmd_display(cmd))
         try:
             step("deps: winget install MSYS2")
             _windows_run_install(cmd)
         except SystemExit:
             pass
     if not _windows_find_msys2_bash() and (_windows_cmd_exists("choco") or which("choco")):
-        cmd = "choco install msys2 -y --no-progress --accept-license"
-        attempted.append(cmd)
+        cmd = ["choco", "install", "msys2", "-y", "--no-progress", "--accept-license"]
+        attempted.append(_cmd_display(cmd))
         try:
             step("deps: choco install MSYS2")
             _windows_run_install(cmd)
@@ -1965,38 +1969,28 @@ def _windows_install_msys2_deps(missing: list[str]) -> None:
     if prefix:
         _windows_configure_msys2_env(prefix)
 
-def _windows_install_cmds(missing: list[str]) -> list[str]:
-    out: list[str] = []
+def _windows_install_deps(missing: list[str]) -> None:
+    # Keep the existing where/choco/winget fallback order without passing
+    # package identifiers or command strings through cmd.exe.
     m = set(missing)
+    candidates = []
     if "llvm" in m or "clang" in m:
-        out.append(
-            '(where clang >nul 2>nul || where clang-cl >nul 2>nul) || '
-            '(choco install llvm -y --no-progress --accept-license || '
-            'winget install -e --id LLVM.LLVM --accept-source-agreements '
-            '--accept-package-agreements --disable-interactivity)'
-        )
-    if "cmake" in m:
-        out.append(
-            'where cmake >nul 2>nul || '
-            '(choco install cmake -y --no-progress --accept-license || '
-            'winget install -e --id Kitware.CMake --accept-source-agreements '
-            '--accept-package-agreements --disable-interactivity)'
-        )
-    if "ninja" in m:
-        out.append(
-            'where ninja >nul 2>nul || '
-            '(choco install ninja -y --no-progress --accept-license || '
-            'winget install -e --id Ninja-build.Ninja --accept-source-agreements '
-            '--accept-package-agreements --disable-interactivity)'
-        )
-    if "git" in m:
-        out.append(
-            'where git >nul 2>nul || '
-            '(choco install git -y --no-progress --accept-license || '
-            'winget install -e --id Git.Git --accept-source-agreements '
-            '--accept-package-agreements --disable-interactivity)'
-        )
-    return out
+        candidates.append((("clang", "clang-cl"), "llvm", "LLVM.LLVM"))
+    for name, package_id in (("cmake", "Kitware.CMake"),
+                             ("ninja", "Ninja-build.Ninja"), ("git", "Git.Git")):
+        if name in m:
+            candidates.append(((name,), name, package_id))
+    for tools, choco_package, winget_id in candidates:
+        if any(_windows_cmd_exists(tool) for tool in tools):
+            continue
+        choco = ["choco", "install", choco_package, "-y", "--no-progress", "--accept-license"]
+        winget = ["winget", "install", "-e", "--id", winget_id,
+                  "--accept-source-agreements", "--accept-package-agreements",
+                  "--disable-interactivity"]
+        try:
+            _windows_run_install(choco)
+        except SystemExit:
+            _windows_run_install(winget)
 
 def _windows_has_llvm_headers(llvm_root: Path) -> bool:
     include_dir = llvm_root / "include"
@@ -2157,6 +2151,36 @@ def _windows_vcpkg_builtin_baseline(vcpkg_root: Path) -> str:
         return baseline
     return ""
 
+_WINDOWS_LLVM_REPOSITORY = "https://github.com/llvm/llvm-project.git"
+_WINDOWS_LLVM_18_1_8_COMMIT = "3b5b5c1ec4a3095ab096dd780e84d7ab81f3d7ff"
+
+def _windows_fetch_pinned_llvm_source(src_root: Path, commit: str) -> None:
+    """Fetch and check out one immutable LLVM commit from the trusted origin."""
+    if len(commit) != 40 or any(ch not in "0123456789abcdef" for ch in commit):
+        raise SystemExit("NYTRIX_WINDOWS_LLVM_REF must be a full lowercase 40-digit commit hash")
+    git_dir = src_root / ".git"
+    if git_dir.exists():
+        remote = run_capture(["git", "-C", str(src_root), "remote", "get-url", "origin"])
+        if remote.returncode != 0 or remote.stdout.strip().rstrip("/") != _WINDOWS_LLVM_REPOSITORY:
+            raise SystemExit(f"refusing LLVM checkout with unexpected origin: {src_root}")
+        status = run_capture(["git", "-C", str(src_root), "status", "--porcelain"])
+        if status.returncode != 0:
+            raise SystemExit(f"unable to inspect LLVM source checkout: {src_root}")
+        if status.stdout.strip():
+            raise SystemExit(f"refusing to overwrite modified LLVM source checkout: {src_root}")
+    else:
+        src_root.mkdir(parents=True, exist_ok=True)
+        run(["git", "-C", str(src_root), "init"])
+        run(["git", "-C", str(src_root), "remote", "add", "origin", _WINDOWS_LLVM_REPOSITORY])
+    run(["git", "-C", str(src_root), "fetch", "--depth", "1", "origin", commit])
+    fetched = run_capture(["git", "-C", str(src_root), "rev-parse", "FETCH_HEAD^{commit}"])
+    if fetched.returncode != 0 or fetched.stdout.strip().lower() != commit:
+        raise SystemExit("LLVM bootstrap fetched commit does not match the pinned revision")
+    run(["git", "-C", str(src_root), "checkout", "--detach", commit])
+    checked_out = run_capture(["git", "-C", str(src_root), "rev-parse", "HEAD"])
+    if checked_out.returncode != 0 or checked_out.stdout.strip().lower() != commit:
+        raise SystemExit("LLVM bootstrap checkout does not match the pinned revision")
+
 def _windows_bootstrap_llvm_from_source() -> bool:
     if host_os() != "windows":
         return False
@@ -2183,7 +2207,7 @@ def _windows_bootstrap_llvm_from_source() -> bool:
     src_root = cache_root / "llvm-project"
     build_root = cache_root / "build"
     install_root = cache_root / "install"
-    ref = (os.environ.get("NYTRIX_WINDOWS_LLVM_REF") or "llvmorg-18.1.8").strip() or "llvmorg-18.1.8"
+    ref = (os.environ.get("NYTRIX_WINDOWS_LLVM_REF") or _WINDOWS_LLVM_18_1_8_COMMIT).strip()
     jobs = max(1, int((os.environ.get("NYTRIX_WINDOWS_LLVM_JOBS") or "0").strip() or "0") or (os.cpu_count() or 8))
 
     if _windows_has_llvm_install(install_root):
@@ -2198,13 +2222,8 @@ def _windows_bootstrap_llvm_from_source() -> bool:
         )
 
     cache_root.mkdir(parents=True, exist_ok=True)
-    if (src_root / ".git").exists():
-        step(f"LLVM: updating source checkout ({ref})")
-        run(["git", "-C", str(src_root), "fetch", "--depth", "1", "origin", ref])
-        run(["git", "-C", str(src_root), "checkout", "--force", "FETCH_HEAD"])
-    else:
-        step(f"LLVM: cloning source ({ref})")
-        run(["git", "clone", "--depth", "1", "--branch", ref, "https://github.com/llvm/llvm-project.git", str(src_root)])
+    step(f"LLVM: fetching pinned source revision ({ref[:12]})")
+    _windows_fetch_pinned_llvm_source(src_root, ref)
 
     step("LLVM: configuring source build")
     build_root.mkdir(parents=True, exist_ok=True)
@@ -2504,11 +2523,9 @@ def ensure_deps(force_optional_prompt: bool = False, require_git: bool = False) 
                 log("DEPS", "installing Windows dependencies with MSYS2/UCRT64")
                 _windows_install_msys2_deps(missing)
         else:
-            cmds = _windows_install_cmds(missing)
-            if cmds:
+            if missing:
                 log("DEPS", "installing Windows dependencies")
-                for cmd in cmds:
-                    run(cmd, shell=True)
+                _windows_install_deps(missing)
         _install_optional_std_deps(force_optional_prompt)
         _clean_stale_cmake_caches()
         return
@@ -3019,6 +3036,16 @@ def _same_cmake_path(a: str, b: str) -> bool:
         return x.strip().strip('"').replace("\\", "/").lower()
     return norm(a) == norm(b)
 
+def cmake_source_matches(bdir: Path) -> bool:
+    """Reject build graphs configured against a different source checkout."""
+    source = cmake_cache_value(bdir, "CMAKE_HOME_DIRECTORY", "")
+    if not source:
+        return False
+    try:
+        return Path(source).resolve() == ROOT.resolve()
+    except OSError:
+        return False
+
 def cmake_configure(build_root: Path, kind: str) -> Path:
     configure_macos_llvm_env()
     if host_os() == "windows":
@@ -3060,6 +3087,7 @@ def cmake_configure(build_root: Path, kind: str) -> Path:
     use_llvm = os.environ.get("NYTRIX_USE_LLVM", "ON")
     if cache.exists():
         cache_matches_flags = (
+            cmake_source_matches(bdir) and
             cmake_cache_value(bdir, "NYTRIX_HOST_CFLAGS", "") == host_cflags and
             cmake_cache_value(bdir, "NYTRIX_HOST_LDFLAGS", "") == host_ldflags and
             (not ("NYTRIX_USE_LLVM" in os.environ) or cmake_cache_value(bdir, "NYTRIX_USE_LLVM", "ON") == use_llvm)
@@ -3076,7 +3104,11 @@ def cmake_configure(build_root: Path, kind: str) -> Path:
         boot_ok(f"cmake ({kind}) up to date (unchanged)")
         return bdir
     if cache.exists() and (not cmake_configure_complete(bdir) or not cache_matches_flags):
-        cache.unlink(missing_ok=True)
+        # Invalidate the graph together with its dependency database. Keeping
+        # Ninja state from another checkout can leave paths to deleted object
+        # directories and allow stale generated artifacts to look current.
+        for name in ("CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log"):
+            (bdir / name).unlink(missing_ok=True)
         shutil.rmtree(bdir / "CMakeFiles", ignore_errors=True)
     boot_step(f"cmake configure ({kind})")
     cfg = "Debug" if kind in ("debug", "asan", "ubsan", "coverage") else "Release"
@@ -9139,9 +9171,20 @@ def main() -> int:
             shared_core_setting = os.environ.get(
                 "NYTRIX_TEST_USE_STD_BC", "auto"
             ).strip().lower()
-            if shared_core_setting in ("1", "true", "yes", "on"):
+            bench_uses_explicit_core = any(
+                arg in ("--core-bc", "--std-bc")
+                or arg.startswith(("--core-bc=", "--std-bc="))
+                for arg in extra
+            )
+            bench_uses_shared_core = (
+                not bench_uses_explicit_core
+                and "--no-stdlib" not in extra
+                and shared_core_setting in ("auto", "1", "true", "yes", "on")
+            )
+            if bench_uses_shared_core and shared_core_setting != "auto":
                 targets.append("core_bc")
-            elif (cmake_build_dir(build_root, active_kind) / "core.bc").is_file():
+            elif (bench_uses_shared_core and
+                  (cmake_build_dir(build_root, active_kind) / "core.bc").is_file()):
                 # "auto" pins the existing core.bc for every sample, so refresh
                 # it first: a stale pin links JIT samples against bitcode that
                 # no longer defines the core globals they store to.

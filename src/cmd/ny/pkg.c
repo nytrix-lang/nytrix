@@ -3,6 +3,9 @@
  * and vendoring for Nytrix packages bundled under `ny pkg`.
  */
 #ifndef _WIN32
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -17,6 +20,7 @@
 #include "code/lang/ny/pipeline/build.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #ifndef _WIN32
 #include <dirent.h>
 #endif
@@ -35,9 +39,13 @@
 #define getcwd _getcwd
 #define getpid _getpid
 #else
+#include <fcntl.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 #ifndef STDERR_FILENO
 #define STDERR_FILENO 2
@@ -670,14 +678,13 @@ static char *ny_pkg_json_object_string(const char *obj, const char *end,
   snprintf(pat, sizeof(pat), "\"%.*s\"", (int)raw_len, raw);
   size_t key_len = strlen(pat);
   const char *p = obj;
-  while (p && p < end) {
-    p = strstr(p, pat);
-    if (!p || p >= end)
-      break;
+  while (p && p < end && (size_t)(end - p) >= key_len) {
+    if (memcmp(p, pat, key_len) != 0) {
+      p++;
+      continue;
+    }
     const char *q = ny_pkg_skip_ws(p + key_len, end);
     if (q < end && *q == ':') {
-      if (!q || q >= end)
-        return NULL;
       q++;
       return ny_pkg_parse_json_string(&q, end);
     }
@@ -921,11 +928,49 @@ static void ny_pkg_write_json_field(FILE *f, const char *key,
   fputs(",\n", f);
 }
 
-static int ny_pkg_write_manifest(const ny_pkg_manifest_t *m) {
+/* Publish only fully flushed files created exclusively beside the destination. */
+static FILE *ny_pkg_temp_file(const char *path, char *tmp, size_t cap) {
+  int n = snprintf(tmp, cap, "%s.XXXXXX", path);
+  if (n <= 0 || (size_t)n >= cap) return NULL;
+#ifdef _WIN32
+  if (_mktemp_s(tmp, cap) != 0) return NULL;
+  int fd = _open(tmp, _O_CREAT | _O_EXCL | _O_BINARY | _O_WRONLY,
+                 _S_IREAD | _S_IWRITE);
+  FILE *f = fd >= 0 ? _fdopen(fd, "wb") : NULL;
+  if (!f && fd >= 0) { _close(fd); remove(tmp); }
+#else
+  int fd = mkstemp(tmp);
+  FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+  if (!f && fd >= 0) { close(fd); remove(tmp); }
+#endif
+  return f;
+}
+
+static bool ny_pkg_flush_close(FILE *f) {
+  bool ok = !ferror(f);
+  if (fflush(f) != 0) ok = false;
+  if (ok && fsync(fileno(f)) != 0) ok = false;
+  if (fclose(f) != 0) ok = false;
+  return ok;
+}
+
+static bool ny_pkg_publish_file(const char *tmp, const char *path) {
+#ifdef _WIN32
+  return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+  return rename(tmp, path) == 0;
+#endif
+}
+
+static int ny_pkg_prepare_manifest(const ny_pkg_manifest_t *m, char *temporary, size_t cap) {
   char parent[4096];
   ny_dir_name(parent, sizeof(parent), m->path);
   ny_ensure_dir_recursive(parent);
-  FILE *f = fopen(m->path, "wb");
+#ifndef _WIN32
+  struct stat st;
+  if (lstat(m->path, &st) == 0 && !S_ISREG(st.st_mode)) return 1;
+#endif
+  FILE *f = ny_pkg_temp_file(m->path, temporary, cap);
   if (!f) {
     nyt_err("ny pkg", "cannot write %s: %s", m->path, strerror(errno));
     return 1;
@@ -953,8 +998,21 @@ static int ny_pkg_write_manifest(const ny_pkg_manifest_t *m) {
     fputs(i + 1 == m->len ? "\n" : ",\n", f);
   }
   fputs("  }\n}\n", f);
-  fclose(f);
-  return 0;
+  bool ok = ny_pkg_flush_close(f);
+  if (!ok) {
+    remove(temporary);
+    nyt_err("ny pkg", "cannot publish manifest %s", m->path);
+  }
+  return ok ? 0 : 1;
+}
+
+static int ny_pkg_write_manifest(const ny_pkg_manifest_t *m) {
+  char temporary[4120];
+  if (ny_pkg_prepare_manifest(m, temporary, sizeof(temporary))) return 1;
+  if (ny_pkg_publish_file(temporary, m->path)) return 0;
+  remove(temporary);
+  nyt_err("ny pkg", "cannot publish manifest %s", m->path);
+  return 1;
 }
 
 static void ny_pkg_global_root(char *out, size_t out_len) {
@@ -1059,49 +1117,138 @@ static const char *ny_pkg_git_url(const char *source) {
   return source && strncmp(source, "git+", 4) == 0 ? source + 4 : source;
 }
 
-static int ny_pkg_copy_local(const char *source, const char *dest, bool force,
-                             bool verbose) {
-  char parent[4096];
-  ny_dir_name(parent, sizeof(parent), dest);
-  ny_ensure_dir_recursive(parent);
-  if (ny_pkg_path_exists(dest) && !force)
-    return 0;
+static bool ny_pkg_entry_exists(const char *path) {
+#ifdef _WIN32
+  return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#else
+  struct stat st;
+  return lstat(path, &st) == 0;
+#endif
+}
+
+/* Staging cleanup is native too; never descend into a symlink or junction. */
+#ifndef _WIN32
+static int ny_pkg_remove_at(int parent, const char *name) {
+  struct stat st;
+  if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+    return errno == ENOENT ? 0 : 1;
+  if (!S_ISDIR(st.st_mode)) return unlinkat(parent, name, 0) != 0;
+  int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return 1;
+  DIR *dir = fdopendir(fd);
+  if (!dir) { close(fd); return 1; }
   int rc = 0;
-  if (force && ny_pkg_path_exists(dest)) {
-    const char *rm_argv[] = {"rm", "-rf", dest, NULL};
-    rc = ny_pkg_run_argv(rm_argv, verbose);
+  for (;;) {
+    errno = 0;
+    struct dirent *ent = readdir(dir);
+    if (!ent) { if (errno) rc = 1; break; }
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+    if (ny_pkg_remove_at(fd, ent->d_name)) rc = 1;
   }
-  if (rc == 0)
-    ny_ensure_dir_recursive(dest);
-  if (rc == 0) {
-    if (ny_pkg_is_dir(source)) {
-      /*
-       * Copy the whole directory; the source trailing slash handling is
-       * platform-dependent, so use the safer form: cp -R <src> <dst> where dst
-       * is the parent.
-       */
-      const char *cp_dir_argv[] = {"cp", "-R", /* filled below */ NULL, NULL,
-                                   NULL};
-      char src_slash[4096];
-      snprintf(src_slash, sizeof(src_slash), "%s/.", source);
-      cp_dir_argv[2] = src_slash;
-      cp_dir_argv[3] = dest;
-      rc = ny_pkg_run_argv(cp_dir_argv, verbose);
-    } else {
-      char mod_path[4096];
-      ny_pkg_join(mod_path, sizeof(mod_path), dest, "mod.ny");
-      const char *cp_argv[] = {"cp", source, mod_path, NULL};
-      rc = ny_pkg_run_argv(cp_argv, verbose);
-    }
+  if (closedir(dir)) rc = 1;
+  return rc || unlinkat(parent, name, AT_REMOVEDIR) != 0;
+}
+#else
+static int ny_pkg_remove_win(const char *path) {
+  DWORD attr = GetFileAttributesA(path);
+  if (attr == INVALID_FILE_ATTRIBUTES) {
+    DWORD err = GetLastError();
+    return err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND;
   }
-  return rc;
+  if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return !DeleteFileA(path);
+  if (attr & FILE_ATTRIBUTE_REPARSE_POINT) return !RemoveDirectoryA(path);
+  char pattern[4096];
+  int n = snprintf(pattern, sizeof(pattern), "%s/*", path);
+  if (n < 0 || (size_t)n >= sizeof(pattern)) return 1;
+  WIN32_FIND_DATAA entry;
+  HANDLE find = FindFirstFileA(pattern, &entry);
+  int rc = 0;
+  if (find == INVALID_HANDLE_VALUE) {
+    if (GetLastError() != ERROR_FILE_NOT_FOUND) return 1;
+  } else {
+    do {
+      if (!strcmp(entry.cFileName, ".") || !strcmp(entry.cFileName, "..")) continue;
+      char child[4096];
+      n = snprintf(child, sizeof(child), "%s/%s", path, entry.cFileName);
+      if (n < 0 || (size_t)n >= sizeof(child) || ny_pkg_remove_win(child)) rc = 1;
+    } while (FindNextFileA(find, &entry));
+    if (GetLastError() != ERROR_NO_MORE_FILES) rc = 1;
+    FindClose(find);
+  }
+  return rc || !RemoveDirectoryA(path);
+}
+#endif
+static int ny_pkg_remove_stage(const char *path, bool verbose) {
+  (void)verbose;
+  if (!path || !*path || !strcmp(path, "/") || !strcmp(path, ".") || !strcmp(path, "..")) return 1;
+#ifdef _WIN32
+  /* Refuse drive roots as well. */
+  if (strlen(path) <= 3 && path[1] == ':') return 1;
+  return ny_pkg_remove_win(path);
+#else
+  return ny_pkg_remove_at(AT_FDCWD, path);
+#endif
 }
 
 static int ny_pkg_remove_path(const char *path, bool verbose) {
-  if (!ny_pkg_path_exists(path))
-    return 0;
-  const char *rm_argv[] = {"rm", "-rf", path, NULL};
-  return ny_pkg_run_argv(rm_argv, verbose);
+  if (!ny_pkg_entry_exists(path)) return 0;
+  const char *args[] = {"rm", "-rf", "--", path, NULL};
+  return ny_pkg_run_argv(args, verbose);
+}
+
+static bool ny_pkg_stage(const char *dest, char *stage, size_t cap) {
+  char parent[4096];
+  ny_dir_name(parent, sizeof(parent), dest);
+  ny_ensure_dir_recursive(parent);
+  int n = snprintf(stage, cap, "%s/.ny-stage-XXXXXX", parent);
+  if (n <= 0 || (size_t)n >= cap) return false;
+#ifdef _WIN32
+  return _mktemp_s(stage, cap) == 0 && _mkdir(stage) == 0;
+#else
+  return mkdtemp(stage) != NULL;
+#endif
+}
+
+/* Never delete the live installation to make room for its replacement. */
+static int ny_pkg_publish_dir(const char *stage, const char *dest) {
+  if (!ny_pkg_entry_exists(dest)) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    return syscall(SYS_renameat2, AT_FDCWD, stage, AT_FDCWD, dest, 1u) == 0 ? 0 : 1;
+#else
+    return rename(stage, dest) == 0 ? 0 : 1;
+#endif
+  }
+#if defined(__linux__) && defined(SYS_renameat2)
+  if (syscall(SYS_renameat2, AT_FDCWD, stage, AT_FDCWD, dest, 2u) == 0) return 0;
+#elif defined(__APPLE__) && defined(RENAME_SWAP)
+  if (renamex_np(stage, dest, RENAME_SWAP) == 0) return 0;
+#endif
+  nyt_err("ny pkg", "atomic replacement unavailable for %s; old install preserved", dest);
+  return 1;
+}
+
+static int ny_pkg_copy_local(const char *source, const char *dest, bool force,
+                             bool verbose) {
+  if (ny_pkg_entry_exists(dest) && !force) return 0;
+  char stage[4096], payload[4096];
+  if (!ny_pkg_stage(dest, stage, sizeof(stage))) return 1;
+  ny_pkg_join(payload, sizeof(payload), stage, "payload");
+  ny_ensure_dir_recursive(payload);
+  int rc;
+  if (ny_pkg_is_dir(source)) {
+    char src[4096];
+    int n = snprintf(src, sizeof(src), "%s/.", source);
+    const char *args[] = {"cp", "-R", "--", src, payload, NULL};
+    rc = n < 0 || (size_t)n >= sizeof(src) ? 1 : ny_pkg_run_argv(args, verbose);
+  } else {
+    char mod[4096];
+    ny_pkg_join(mod, sizeof(mod), payload, "mod.ny");
+    const char *args[] = {"cp", "--", source, mod, NULL};
+    rc = ny_pkg_run_argv(args, verbose);
+  }
+  if (!rc) rc = ny_pkg_publish_dir(payload, dest);
+  ny_pkg_remove_stage(stage, verbose);
+  return rc;
 }
 
 static bool ny_pkg_archive_cache_path(const char *checksum, const char *source,
@@ -1131,20 +1278,12 @@ static bool ny_pkg_copy_archive_to_cache(const char *source,
     if (ny_sha256_file(cache, actual, sizeof(actual)) &&
         strcmp(actual, checksum) == 0)
       return true;
-    (void)remove(cache);
   }
   ny_dir_name(parent, sizeof(parent), cache);
   ny_ensure_dir_recursive(parent);
-  int n = snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", cache, (long)getpid());
-  if (n <= 0 || (size_t)n >= sizeof(tmp))
-    return false;
   FILE *in = fopen(source, "rb");
-  FILE *out = in ? fopen(tmp, "wb") : NULL;
-  if (!out) {
-    if (in)
-      fclose(in);
-    return false;
-  }
+  FILE *out = in ? ny_pkg_temp_file(cache, tmp, sizeof(tmp)) : NULL;
+  if (!out) { if (in) fclose(in); return false; }
   unsigned char buf[16384];
   size_t used;
   bool ok = true;
@@ -1155,13 +1294,38 @@ static bool ny_pkg_copy_archive_to_cache(const char *source,
     }
   if (ferror(in))
     ok = false;
-  if (fclose(out) != 0)
-    ok = false;
-  fclose(in);
-  if (ok && rename(tmp, cache) == 0)
-    return true;
-  (void)remove(tmp);
-  return ny_pkg_path_exists(cache);
+  if (!ny_pkg_flush_close(out)) ok = false;
+  if (fclose(in) != 0) ok = false;
+  char actual[80];
+  if (ok && (!ny_sha256_file(tmp, actual, sizeof(actual)) || strcmp(actual, checksum))) ok = false;
+  if (ok && ny_pkg_publish_file(tmp, cache)) return true;
+  remove(tmp);
+  return false;
+}
+
+#include "archive.h"
+
+/* Local archives require neither cp nor a compressor on PATH. */
+static int ny_pkg_stage_archive(const char *source, const char *dest) {
+#ifdef _WIN32
+  FILE *in = fopen(source, "rb");
+  if (!in) return 1;
+  struct stat st;
+  bool ok = fstat(_fileno(in), &st) == 0;
+#else
+  int fd = open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return 1;
+  struct stat st;
+  bool ok = fstat(fd, &st) == 0;
+  FILE *in = fdopen(fd, "rb");
+  if (!in) { close(fd); return 1; }
+#endif
+  ok = ok && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= 0x7fffffffU;
+  FILE *out = ok ? pa_create(dest, 0) : NULL;
+  ok = out && pa_copy(in, out, (uint64_t)st.st_size) && fgetc(in) == EOF && !ferror(in);
+  if (out && fclose(out)) ok = false;
+  if (fclose(in)) ok = false;
+  return ok ? 0 : 1;
 }
 
 static int ny_pkg_install_archive(const char *source, const char *dest,
@@ -1170,189 +1334,111 @@ static int ny_pkg_install_archive(const char *source, const char *dest,
                                   const char *expected_checksum, char *checksum,
                                   size_t checksum_len) {
   source = ny_pkg_archive_source(source);
-  if (checksum && checksum_len)
-    checksum[0] = '\0';
-  char parent[4096];
-  ny_dir_name(parent, sizeof(parent), dest);
-  ny_ensure_dir_recursive(parent);
-  bool keep_existing = ny_pkg_path_exists(dest) && !force;
-  if (keep_existing && (!checksum || checksum_len == 0) && !expected_checksum)
-    return 0;
-
-  char tmp_dir[4096];
-  snprintf(tmp_dir, sizeof(tmp_dir), "%s/ny-pkg-%ld-%s", ny_get_temp_dir(),
-           (long)getpid(),
-           strrchr(dest, '/') ? strrchr(dest, '/') + 1 : "archive");
-  char archive_path[4096];
-  bool downloaded = ny_pkg_source_is_url(source);
-  if (downloaded) {
-    snprintf(archive_path, sizeof(archive_path), "%s.pkg", tmp_dir);
+  if (checksum && checksum_len) checksum[0] = '\0';
+  bool keep = ny_pkg_entry_exists(dest) && !force;
+  if (keep && !checksum && !expected_checksum) return 0;
+  char stage[4096], archive_path[4096], payload[4096], selected[4096];
+  if (!ny_pkg_stage(dest, stage, sizeof(stage))) return 1;
+  ny_pkg_join(archive_path, sizeof(archive_path), stage, "archive");
+  ny_pkg_join(payload, sizeof(payload), stage, "payload");
+  int rc;
+  if (ny_pkg_source_is_url(source)) {
+    const char *curl[] = {"curl", "-fsSL", "-o", archive_path, "--", source, NULL};
+    rc = ny_pkg_run_argv(curl, verbose);
+    if (rc) { const char *wget[] = {"wget", "-q", "-O", archive_path, "--", source, NULL}; rc = ny_pkg_run_argv(wget, verbose); }
   } else {
-    snprintf(archive_path, sizeof(archive_path), "%s", source);
+    rc = ny_pkg_stage_archive(source, archive_path);
   }
-
-  int rc = ny_pkg_remove_path(tmp_dir, verbose);
-  if (rc == 0) {
-    const char *mkdir_argv[] = {"mkdir", "-p", tmp_dir, NULL};
-    rc = ny_pkg_run_argv(mkdir_argv, verbose);
-  }
-  if (rc == 0 && downloaded) {
-    /*
-     * Try curl, fall back to wget
-     */
-    const char *curl_argv[] = {"curl",       "-fsSL", "-o",
-                               archive_path, source,  NULL};
-    rc = ny_pkg_run_argv(curl_argv, verbose);
-    if (rc != 0) {
-      const char *wget_argv[] = {"wget",       "-q",   "-O",
-                                 archive_path, source, NULL};
-      rc = ny_pkg_run_argv(wget_argv, verbose);
-    }
-  }
-  char actual_checksum[80] = {0};
-  if (rc == 0 &&
-      !ny_sha256_file(archive_path, actual_checksum, sizeof(actual_checksum)))
-    rc = 1;
-  if (rc == 0 && expected_checksum &&
-      strcmp(actual_checksum, expected_checksum) != 0) {
-    nyt_err("ny pkg", "archive checksum mismatch for %s", source);
-    rc = 1;
-  }
-  if (rc == 0 && checksum && checksum_len) {
-    if (snprintf(checksum, checksum_len, "%s", actual_checksum) >=
-        (int)checksum_len)
-      rc = 1;
-  }
-  if (rc == 0 &&
-      !ny_pkg_copy_archive_to_cache(archive_path, actual_checksum, source))
-    rc = 1;
-  if (keep_existing) {
-    if (downloaded)
-      (void)ny_pkg_remove_path(archive_path, verbose);
-    (void)ny_pkg_remove_path(tmp_dir, verbose);
-    return rc;
-  }
-  if (rc == 0)
-    rc = ny_pkg_remove_path(dest, verbose);
-  if (rc == 0)
-    ny_ensure_dir_recursive(dest);
-  if (rc == 0) {
-    if (ny_pkg_ends_with_ci(source, ".zip")) {
-      const char *unzip_argv[] = {"unzip", "-q",    archive_path,
-                                  "-d",    tmp_dir, NULL};
-      rc = ny_pkg_run_argv(unzip_argv, verbose);
-    } else {
-      const char *tar_argv[] = {"tar", "-xf",   archive_path,
-                                "-C",  tmp_dir, NULL};
-      rc = ny_pkg_run_argv(tar_argv, verbose);
-    }
-  }
-  if (rc == 0) {
-    if (strip_single_root) {
-      /*
-       * Native check: count top-level entries in tmp_dir, if exactly one and it
-       * is a directory, move its contents instead of the directory itself.
-       */
-      int top_count = 0;
-      char first_entry[4096];
-      first_entry[0] = '\0';
+  char actual[80];
+  if (!rc && (!ny_sha256_file(archive_path, actual, sizeof(actual)) ||
+      (expected_checksum && strcmp(expected_checksum, actual)))) rc = 1;
+  if (!rc && checksum && (checksum_len == 0 || strlen(actual) >= checksum_len)) rc = 1;
+  if (!rc) {
+    ny_ensure_dir_recursive(payload);
 #ifndef _WIN32
-      DIR *d = opendir(tmp_dir);
-      if (d) {
-        struct dirent *ent;
-        while ((ent = readdir(d)) != NULL) {
-          if (ent->d_name[0] == '.' &&
-              (ent->d_name[1] == '\0' ||
-               (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
-            continue;
-          top_count++;
-          if (top_count == 1) {
-            snprintf(first_entry, sizeof(first_entry), "%s/%s", tmp_dir,
-                     ent->d_name);
-          }
-        }
-        closedir(d);
-      }
+    char *canonical = realpath(payload, NULL);
+    rc = canonical ? ny_pkg_extract(archive_path, canonical) : 1;
+    free(canonical);
+#else
+    rc = ny_pkg_extract(archive_path, payload);
 #endif
-      if (top_count == 1 && first_entry[0] && ny_pkg_is_dir(first_entry)) {
-        /*
-         * Move contents of the single root directory into dest
-         */
-        const char *cp_argv[] = {"cp", "-R", /* src/., dst */ NULL, NULL, NULL};
-        char src_dot[4096];
-        snprintf(src_dot, sizeof(src_dot), "%s/.", first_entry);
-        cp_argv[2] = src_dot;
-        cp_argv[3] = dest;
-        rc = ny_pkg_run_argv(cp_argv, verbose);
-      } else {
-        const char *cp_argv[] = {"cp", "-R", /* staging, dst */ NULL, NULL, NULL};
-        char src_dot[4096];
-        snprintf(src_dot, sizeof(src_dot), "%s/.", tmp_dir);
-        cp_argv[2] = src_dot;
-        cp_argv[3] = dest;
-        rc = ny_pkg_run_argv(cp_argv, verbose);
+  }
+  if (!rc && !ny_pkg_copy_archive_to_cache(archive_path, actual, source)) rc = 1;
+  snprintf(selected, sizeof(selected), "%s", payload);
+#ifndef _WIN32
+  if (!rc && strip_single_root) {
+    DIR *d = opendir(payload);
+    if (!d) rc = 1;
+    else {
+      struct dirent *ent; size_t count = 0;
+      char child[4096] = {0};
+      while ((ent = readdir(d))) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        if (++count == 1) ny_pkg_join(child, sizeof(child), payload, ent->d_name);
       }
-    } else {
-      const char *cp_argv[] = {"cp", "-R", /* staging, dst */ NULL, NULL, NULL};
-      char src_dot[4096];
-      snprintf(src_dot, sizeof(src_dot), "%s/.", tmp_dir);
-      cp_argv[2] = src_dot;
-      cp_argv[3] = dest;
-      rc = ny_pkg_run_argv(cp_argv, verbose);
+      closedir(d);
+      if (count == 1 && ny_pkg_is_dir(child)) snprintf(selected, sizeof(selected), "%s", child);
     }
   }
-  if (downloaded)
-    (void)ny_pkg_remove_path(archive_path, verbose);
-  (void)ny_pkg_remove_path(tmp_dir, verbose);
+#else
+  (void)strip_single_root;
+#endif
+  if (!rc && !keep) rc = ny_pkg_publish_dir(selected, dest);
+  if (!rc && checksum) memcpy(checksum, actual, strlen(actual) + 1);
+  ny_pkg_remove_stage(stage, verbose);
   return rc;
 }
 
 static int ny_pkg_install_git(const char *source, const char *ref,
                               const char *dest, bool force, bool verbose) {
-  char parent[4096];
-  ny_dir_name(parent, sizeof(parent), dest);
-  ny_ensure_dir_recursive(parent);
-  char git_dir[4096];
-  ny_pkg_join(git_dir, sizeof(git_dir), dest, ".git");
-  int rc = 0;
-  if (force && ny_pkg_path_exists(dest)) {
-    rc = ny_pkg_remove_path(dest, verbose);
+  bool update = ny_pkg_entry_exists(dest) && !force;
+  if (update) {
+    char git_dir[4096]; ny_pkg_join(git_dir, sizeof(git_dir), dest, ".git");
+    if (!ny_pkg_is_dir(git_dir)) return 1;
+    const char *status[] = {"git", "-C", dest, "status", "--porcelain", NULL};
+    char *dirty = NULL;
+    bool clean = ny_process_capture(status, &dirty, true) == 0 && dirty && !*dirty;
+    free(dirty);
+    if (!clean) { nyt_err("ny pkg", "local changes in %s; use --force to replace", dest); return 1; }
   }
-  if (rc == 0) {
-    if (ny_pkg_is_dir(git_dir)) {
-      const char *remote_argv[] = {"git",
-                                   "-C",
-                                   dest,
-                                   "remote",
-                                   "set-url",
-                                   "origin",
-                                   ny_pkg_git_url(source),
-                                   NULL};
-      rc = ny_pkg_run_argv(remote_argv, verbose);
-      if (rc == 0) {
-        const char *fetch_argv[] = {"git",   "-C",     dest,      "fetch",
-                                    "--all", "--tags", "--prune", NULL};
-        rc = ny_pkg_run_argv(fetch_argv, verbose);
-      }
-    } else if (ny_pkg_path_exists(dest)) {
-      nyt_err("ny pkg", "%s exists and is not a git checkout (use --force)",
-              dest);
-      rc = 1;
-    } else {
-      const char *clone_argv[] = {"git", "clone", ny_pkg_git_url(source), dest,
-                                  NULL};
-      rc = ny_pkg_run_argv(clone_argv, verbose);
+  char stage[4096], payload[4096];
+  if (!ny_pkg_stage(dest, stage, sizeof(stage))) return 1;
+  ny_pkg_join(payload, sizeof(payload), stage, "payload");
+  const char *clone[] = {"git", "-c", "protocol.ext.allow=never", "clone", "--", ny_pkg_git_url(source), payload, NULL};
+  int rc;
+  if (update) {
+    const char *copy[] = {"cp", "-R", "--", dest, payload, NULL};
+    const char *remote[] = {"git", "-C", payload, "remote", "set-url", "origin", ny_pkg_git_url(source), NULL};
+    const char *fetch[] = {"git", "-C", payload, "-c", "protocol.ext.allow=never", "fetch", "--all", "--tags", "--prune", NULL};
+    rc = ny_pkg_run_argv(copy, verbose);
+    if (!rc) rc = ny_pkg_run_argv(remote, verbose);
+    if (!rc) rc = ny_pkg_run_argv(fetch, verbose);
+    if (!rc && (!ref || !*ref)) {
+      const char *pull[] = {"git", "-C", payload, "-c", "protocol.ext.allow=never", "pull", "--ff-only", NULL};
+      rc = ny_pkg_run_argv(pull, verbose);
     }
+  } else {
+    rc = ny_pkg_run_argv(clone, verbose);
   }
-  if (rc == 0 && ref && *ref) {
-    const char *co_argv[] = {
-        "git",      "-C", dest, "-c", "advice.detachedHead=false",
-        "checkout", ref,  NULL};
-    rc = ny_pkg_run_argv(co_argv, verbose);
-  } else if (rc == 0 && ny_pkg_is_dir(git_dir)) {
-    const char *pull_argv[] = {"git", "-C", dest, "pull", "--ff-only", NULL};
-    (void)ny_pkg_run_argv(pull_argv, verbose);
+  if (!rc && ref && *ref) {
+    char spec[4096];
+    int n = snprintf(spec, sizeof(spec), "%s^{commit}", ref);
+    const char *resolve[] = {"git", "-C", payload, "rev-parse", "--verify", "--end-of-options", spec, NULL};
+    char *commit = n > 0 && (size_t)n < sizeof(spec) ? ny_pkg_capture_argv(resolve) : NULL;
+    if (!commit && n > 0 && (size_t)n < sizeof(spec)) {
+      n = snprintf(spec, sizeof(spec), "refs/remotes/origin/%s^{commit}", ref);
+      if (n > 0 && (size_t)n < sizeof(spec)) commit = ny_pkg_capture_argv(resolve);
+    }
+    bool pinned = (strlen(ref) == 40 || strlen(ref) == 64) && strspn(ref, "0123456789abcdefABCDEF") == strlen(ref);
+    if (!commit || (pinned && strcmp(ref, commit))) rc = 1;
+    else {
+      const char *checkout[] = {"git", "-C", payload, "checkout", "--detach", commit, NULL};
+      rc = ny_pkg_run_argv(checkout, verbose);
+    }
+    free(commit);
   }
+  if (!rc) rc = ny_pkg_publish_dir(payload, dest);
+  ny_pkg_remove_stage(stage, verbose);
   return rc;
 }
 
@@ -1795,25 +1881,7 @@ static int ny_pkg_cache_snapshot(const ny_pkg_lock_entry_t *e,
     return 0; /* local/unversioned dependencies stay local-path backed */
   if (ny_pkg_path_exists(cache))
     return 0;
-  char parent[4096];
-  ny_dir_name(parent, sizeof(parent), cache);
-  ny_ensure_dir_recursive(parent);
-  char tmp[4096];
-  int n = snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", cache, (long)getpid());
-  if (n <= 0 || (size_t)n >= sizeof(tmp))
-    return 1;
-  (void)ny_pkg_remove_path(tmp, verbose);
-  if (ny_pkg_copy_local(installed, tmp, true, verbose) != 0) {
-    (void)ny_pkg_remove_path(tmp, verbose);
-    return 1;
-  }
-  int rc = rename(tmp, cache) == 0 ? 0 : 1;
-  if (rc != 0) {
-    nyt_err("ny pkg", "cannot publish package cache %s: %s", cache,
-            strerror(errno));
-    (void)ny_pkg_remove_path(tmp, verbose);
-  }
-  return rc;
+  return ny_pkg_copy_local(installed, cache, false, verbose);
 }
 
 static bool ny_pkg_read_lock(const char *manifest_path, ny_pkg_lock_t *lock) {
@@ -2173,16 +2241,8 @@ static int ny_pkg_write_lock(const char *manifest_path,
     fputs(i + 1 == lock->edge_len ? "\n" : ",\n", f);
   }
   fputs("  ]\n}\n", f);
-  bool ok = !ferror(f);
-  if (fclose(f) != 0)
-    ok = false;
-#ifdef _WIN32
-  if (ok)
-    ok = MoveFileExA(temporary, lock_path, MOVEFILE_REPLACE_EXISTING) != 0;
-#else
-  if (ok)
-    ok = rename(temporary, lock_path) == 0;
-#endif
+  bool ok = ny_pkg_flush_close(f);
+  if (ok) ok = ny_pkg_publish_file(temporary, lock_path);
   if (!ok) {
     nyt_err("ny pkg", "cannot publish %s: %s", lock_path, strerror(errno));
     (void)remove(temporary);
@@ -2324,7 +2384,8 @@ static int ny_pkg_install_dep(const ny_pkg_dep_t *dep,
     free(declared_source);
     return rc;
   }
-  char *commit = ny_pkg_git_commit(dest);
+  /* An archive is identified by its raw checksum, never by embedded Git metadata. */
+  char *commit = checksum[0] ? NULL : ny_pkg_git_commit(dest);
   free(reserved->path);
   free(reserved->commit);
   free(reserved->checksum);
@@ -2334,7 +2395,8 @@ static int ny_pkg_install_dep(const ny_pkg_dep_t *dep,
   if (!reserved->path || (commit && !reserved->commit) ||
       (checksum[0] && !reserved->checksum))
     rc = 1;
-  if (rc == 0)
+  /* Archive installs already cached the verified raw bytes for offline use. */
+  if (rc == 0 && !checksum[0])
     rc = ny_pkg_cache_snapshot(reserved, dest, opts->verbose);
   if (rc == 0)
     rc = ny_pkg_install_nested(dest, opts, root_manifest, dep->name, lock,
@@ -2510,9 +2572,16 @@ static int ny_pkg_cmd_add(int argc, char **argv, ny_pkg_opts_t *opts,
                              opts->init_license, opts->init_repository);
   }
   ny_pkg_manifest_push(&m, name, clean_source, clean_ref);
-  int rc = ny_pkg_write_manifest(&m);
-  if (rc == 0)
+  char temporary[4120];
+  int rc = ny_pkg_prepare_manifest(&m, temporary, sizeof(temporary));
+  if (rc == 0) {
     rc = ny_pkg_install_added_dep(&m, opts, name);
+    if (rc == 0 && !ny_pkg_publish_file(temporary, m.path)) {
+      nyt_err("ny pkg", "cannot publish manifest %s", m.path);
+      rc = 1;
+    }
+    if (rc) remove(temporary);
+  }
   free(name);
   free(source);
   free(clean_source);
