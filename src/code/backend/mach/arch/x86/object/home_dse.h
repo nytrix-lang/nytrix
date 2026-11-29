@@ -27,7 +27,7 @@ static void mach_home_count_refs(const unsigned char *code, size_t len,
     } else {
       continue;
     }
-    if (disp < 0 && (uint64_t)(-disp) < limit)
+    if (disp < 0 && (uint64_t)(-disp) < limit && refs[-disp] != UINT32_MAX)
       refs[-disp]++;
   }
 }
@@ -56,9 +56,12 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
   }
   if (!enabled_value || !mach->vreg_len)
     return NULL;
-  size_t limit = (mach->vreg_len + mach->frame_slot_len + 64) * 40;
-  if (limit > (size_t)1 << 20)
-    limit = (size_t)1 << 20;
+  const size_t cap = (size_t)1 << 20;
+  size_t limit = cap;
+  if (mach->vreg_len <= cap / 40 &&
+      mach->frame_slot_len <= cap / 40 - mach->vreg_len &&
+      mach->vreg_len + mach->frame_slot_len <= cap / 40 - 64)
+    limit = (mach->vreg_len + mach->frame_slot_len + 64) * 40;
   bool has_scalar_home = false;
   for (size_t i = 0; i < mach->vreg_len; ++i) {
     if (mach_vreg_home_size(mach, i) == 8) {
@@ -99,7 +102,7 @@ mach_home_dse_analyze(const nyr_mach_func_t *mach,
           if (off >= 0 || (size_t)(-(int64_t)off) >= limit)
             continue;
           size_t index = (size_t)(-(int64_t)off);
-          if (probe.home_store_counts[index] > 0 &&
+          if (probe.home_store_counts[index] > 0 && refs[index] != UINT32_MAX &&
               probe.home_store_counts[index] == refs[index]) {
             dead[index] = 1;
             any = true;

@@ -704,8 +704,7 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
       bool unary = !strcmp(op, "incl") || !strcmp(op, "decl") ||
                    !strcmp(op, "negl") || !strcmp(op, "notl");
       if (unary) {
-        strcpy(operand, update->args ? update->args : "");
-        if (strcmp(operand, reg))
+        if (!update->args || strcmp(update->args, reg))
           continue;
       } else {
         if (strcmp(op, "addl") && strcmp(op, "subl") && strcmp(op, "andl") &&
@@ -1346,9 +1345,11 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
           strcmp(def_line->op, "movswl"))
         continue;
       char src[192], dst[192], copy_src[192], copy_dst[192];
-      if (pop_def)
-        strcpy(src, def_line->args ? def_line->args : "");
-      else if (!sm_i386_spill_split(def_line, src, dst))
+      if (pop_def) {
+        if (!def_line->args || strlen(def_line->args) >= sizeof(src))
+          continue;
+        memcpy(src, def_line->args, strlen(def_line->args) + 1);
+      } else if (!sm_i386_spill_split(def_line, src, dst))
         continue;
       if (!pop_def && !strcmp(def_line->op, "movl") && src[0] != '$' &&
           sm_i386_spill_register(src) < 0)

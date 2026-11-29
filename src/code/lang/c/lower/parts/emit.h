@@ -543,8 +543,18 @@ static int lower_pointer_index_address_for(c_parser_t *p, c_type_t pointer_type,
  * allocation lowers to its own NYIR_ALLOCA; the result address is the
  * aggregate's base.
  */
-static bool agg_area_alloc(c_parser_t *p, size_t bytes, size_t *offset_out) {
-  size_t padded = align_up(bytes, 8);
+static bool agg_area_alloc_aligned(c_parser_t *p, size_t bytes,
+                                   size_t alignment, size_t *offset_out) {
+  if (alignment > 65536 || (alignment && (alignment & (alignment - 1)))) {
+    fail(p, "unsupported automatic aggregate alignment");
+    return false;
+  }
+  size_t extra = alignment > 8 ? alignment - 1 : 0;
+  if (bytes > (size_t)INT32_MAX - extra) {
+    fail(p, "aggregate storage area exceeds the frontend limit");
+    return false;
+  }
+  size_t padded = align_up(bytes + extra, 8);
   if (padded < bytes || padded > (size_t)INT32_MAX) {
     fail(p, "aggregate storage area exceeds the frontend limit");
     return false;
@@ -558,9 +568,21 @@ static bool agg_area_alloc(c_parser_t *p, size_t bytes, size_t *offset_out) {
       fail(p, "aggregate storage allocation failed");
     return false;
   }
+  if (extra) {
+    int bias = emit_i64_constant(p, (int64_t)extra);
+    int mask = emit_i64_constant(p, ~(int64_t)extra);
+    base = emit_i64_binary(p, NYIR_ADD_I64, base, bias);
+    base = emit_i64_binary(p, NYIR_AND_I64, base, mask);
+    if (base < 0)
+      return false;
+  }
   p->agg_base = base;
   *offset_out = 0;
   return true;
+}
+
+static bool agg_area_alloc(c_parser_t *p, size_t bytes, size_t *offset_out) {
+  return agg_area_alloc_aligned(p, bytes, 8, offset_out);
 }
 
 static int lower_add_const(c_parser_t *p, int base, size_t offset) {

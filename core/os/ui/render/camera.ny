@@ -320,13 +320,35 @@ fn fit_scene_state(any mesh, any opts=0) dict {
       def sane_target_y = _mesh_num(mesh, "fit_target_y", (min_y + max_y) * 0.5)
       def sane_target_z = _mesh_num(mesh, "fit_target_z", (min_z + max_z) * 0.5)
       def angles = angle_state(fit_cam_x, fit_cam_y, fit_cam_z, sane_target_x, sane_target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
+      mut cam_x, cam_y, cam_z = fit_cam_x, fit_cam_y, fit_cam_z
+      mut branch = "stored-fit"
+      if dump_pose {
+         ;; Cached/source camera distances can be too small for the full glTF
+         ;; test board. Maintain the authored viewing direction while moving
+         ;; far enough back to include the model's complete bounds.
+         def safe = fit_bounds_pose(sane_target_x, sane_target_y, sane_target_z,
+            span_x, span_y, span_z, safe_fov, safe_aspect,
+            float(angles.get(0, fit_cam_yaw)), float(angles.get(1, fit_cam_pitch)), 1.10)
+         def dx = fit_cam_x - sane_target_x
+         def dy = fit_cam_y - sane_target_y
+         def dz = fit_cam_z - sane_target_z
+         def current_dist = sqrt(dx * dx + dy * dy + dz * dz)
+         def sx = float(safe.get("x", fit_cam_x)) - sane_target_x
+         def sy = float(safe.get("y", fit_cam_y)) - sane_target_y
+         def sz = float(safe.get("z", fit_cam_z)) - sane_target_z
+         def required_dist = sqrt(sx * sx + sy * sy + sz * sz)
+         if current_dist < required_dist {
+            cam_x, cam_y, cam_z = float(safe.get("x", fit_cam_x)), float(safe.get("y", fit_cam_y)), float(safe.get("z", fit_cam_z))
+            branch = "stored-fit-expanded"
+         }
+      }
       return {
          "fit_cam_x": fit_cam_x, "fit_cam_y": fit_cam_y, "fit_cam_z": fit_cam_z,
-         "cam_x": fit_cam_x, "cam_y": fit_cam_y, "cam_z": fit_cam_z,
+         "cam_x": cam_x, "cam_y": cam_y, "cam_z": cam_z,
          "target_x": sane_target_x, "target_y": sane_target_y, "target_z": sane_target_z,
          "min_x": min_x, "min_y": min_y, "min_z": min_z,
          "max_x": max_x, "max_y": max_y, "max_z": max_z,
-         "force_dump_pose": false, "branch": "stored-fit",
+         "force_dump_pose": false, "branch": branch,
          "yaw": float(angles.get(0, fit_cam_yaw)), "pitch": float(angles.get(1, fit_cam_pitch)), "fov": safe_fov
       }
    }

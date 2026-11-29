@@ -3,10 +3,11 @@
 ;; References:
 ;; - core.os.ui.render
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, queue_rect, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv)
+module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, set_packet_recording, take_frame, draw_frame, release_frame, queue_text, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv)
 use core
 use core.math as math
 use core.os.ui.render as gfx
+use core.os.ui.render.shared (color_component as _color_component)
 use core.os.ui.render.matrix as rmat
 
 def RECT_STRIDE = 20
@@ -24,6 +25,8 @@ mut _tex_count = 0
 mut _last_rect_valid = false
 mut _last_rect_x, _last_rect_y, _last_rect_w, _last_rect_h = 0.0, 0.0, 0.0, 0.0
 mut _last_rect_color = 0
+mut _packet_recording = false
+mut _frame_actions = []
 mut _mesh_t = rmat.mat4_identity()
 mut _mesh_r = rmat.mat4_identity()
 mut _mesh_s = rmat.mat4_identity()
@@ -48,6 +51,12 @@ fn shutdown() any {
    _rects, _cap, _count = 0, 0, 0
    _tex, _tex_cap, _tex_count = 0, 0, 0
    _last_rect_valid = false
+   _packet_recording = false
+}
+
+fn set_packet_recording(bool enabled) any {
+   "When enabled, queue overflow never falls back to drawing on the producer thread; callers must handle a false queue result."
+   _packet_recording = enabled
 }
 
 fn queued_count() int {
@@ -134,7 +143,12 @@ fn _flush_tex() int {
 }
 
 fn flush() int {
-   "Submits queued packed rectangles/textures and returns the submitted count."
+   "Submits queued packed rectangles/textures and returns the submitted count. Packet recording leaves commands queued for take_frame."
+   if _packet_recording {
+      def segment = _take_segment()
+      if int(segment.get(1, 0)) > 0 || int(segment.get(3, 0)) > 0 { _frame_actions = _frame_actions.append([0, segment]) }
+      return int(segment.get(1, 0)) + int(segment.get(3, 0))
+   }
    mut n = 0
    if _count <= 0 || !_rects {
       _count = 0
@@ -145,6 +159,231 @@ fn flush() int {
    }
    _last_rect_valid = false
    n + _flush_tex()
+}
+
+fn _take_segment() list {
+   def rect_count, tex_count = _count, _tex_count
+   def rect_bytes, tex_bytes = rect_count * RECT_STRIDE, tex_count * TEX_STRIDE
+   mut rect_packet, tex_packet = 0, 0
+   if rect_bytes > 0 {
+      rect_packet = malloc(rect_bytes)
+      if !rect_packet { return [] }
+      memcpy(rect_packet, _rects, rect_bytes)
+   }
+   if tex_bytes > 0 {
+      tex_packet = malloc(tex_bytes)
+      if !tex_packet {
+         if rect_packet { free(rect_packet) }
+         return []
+      }
+      memcpy(tex_packet, _tex, tex_bytes)
+   }
+   _count, _tex_count = 0, 0
+   _last_rect_valid = false
+   [rect_packet, rect_count, tex_packet, tex_count]
+}
+
+fn take_frame() list {
+   "Seals queued commands into an ordered frame packet. Owned rectangle and texture storage must be released after consumption; texture handles are borrowed."
+   if _packet_recording { flush() } else {
+      def segment = _take_segment()
+      if int(segment.get(1, 0)) > 0 || int(segment.get(3, 0)) > 0 { _frame_actions = _frame_actions.append([0, segment]) }
+   }
+   def packet = _frame_actions
+   _frame_actions = []
+   packet
+}
+
+fn _draw_segment(list segment) int {
+   def rects, rect_count = segment.get(0, 0), int(segment.get(1, 0))
+   def textures, texture_count = segment.get(2, 0), int(segment.get(3, 0))
+   mut drawn = 0
+   if rect_count > 0 && rects {
+      gfx.draw_rects_fast_ptr(rects, rect_count, RECT_STRIDE)
+      drawn += rect_count
+   }
+   mut i = 0
+   while textures && i < texture_count {
+      def rec = textures + i * TEX_STRIDE
+      gfx.draw_rect_tex_uv(
+         load32_f32(rec, 0), load32_f32(rec, 4), load32_f32(rec, 8), load32_f32(rec, 12),
+         load32(rec, 48), load32_f32(rec, 16), load32_f32(rec, 20),
+         load32_f32(rec, 24), load32_f32(rec, 28), load32_f32(rec, 32),
+         load32_f32(rec, 36), load32_f32(rec, 40), load32_f32(rec, 44)
+      )
+      i += 1
+   }
+   drawn + i
+}
+
+fn draw_frame(list packet) int {
+   "Draws an ordered owned packet on the render thread. Call release_frame after consumption."
+   mut drawn = 0
+   for action in packet {
+      def kind = int(action.get(0, -1))
+      if kind == 0 {
+         drawn += _draw_segment(action.get(1, []))
+      } elif kind == 1 {
+         if gfx.draw_text(int(action.get(1, 0)), action.get(2, ""), float(action.get(3, 0.0)), float(action.get(4, 0.0)), action.get(5, gfx.WHITE), float(action.get(6, 0.0))) { drawn += 1 }
+      } elif kind == 2 {
+         def font = int(action.get(1, 0))
+         def label = action.get(2, "")
+         def width = float(gfx.measure_text_fast(font, label).get(0, 0.0))
+         if gfx.draw_text(font, label, float(action.get(3, 0.0)) - width * 0.5, float(action.get(4, 0.0)), action.get(5, gfx.WHITE)) { drawn += 1 }
+      } elif kind == 3 {
+         if gfx.draw_text_runs(int(action.get(1, 0)), action.get(2, [])) { drawn += 1 }
+      } elif kind == 4 {
+         if gfx.draw_text_runs_flat_colors(int(action.get(1, 0)), action.get(2, [])) { drawn += 1 }
+      } elif kind == 5 {
+         if gfx.draw_text_runs_flat(int(action.get(1, 0)), action.get(2, []), action.get(3, gfx.WHITE)) { drawn += 1 }
+      } elif kind == 6 {
+         if !gfx.begin_frame_clear(action.get(1, [0.0, 0.0, 0.0, 1.0])) { return -1 }
+      } elif kind == 7 {
+         def viewport = action.get(1, [0.0, 0.0, 1.0, 1.0])
+         gfx.set_ortho_2d(float(viewport.get(0, 0.0)), float(viewport.get(1, 1.0)), float(viewport.get(2, 0.0)), float(viewport.get(3, 1.0)))
+      } elif kind == 8 {
+         if !gfx.end_frame() { return -2 }
+      } elif kind == 9 {
+         gfx.request_frame_capture()
+      } elif kind == 10 {
+         gfx.draw_line_2d(float(action.get(1, 0.0)), float(action.get(2, 0.0)), float(action.get(3, 0.0)), float(action.get(4, 0.0)), action.get(5, gfx.WHITE), float(action.get(6, 1.0)))
+         drawn += 1
+      } elif kind == 11 {
+         gfx.draw_rect_rounded(float(action.get(1, 0.0)), float(action.get(2, 0.0)), float(action.get(3, 0.0)), float(action.get(4, 0.0)), float(action.get(5, 0.0)), action.get(6, gfx.WHITE), int(action.get(7, 24)))
+         drawn += 1
+      } elif kind == 12 {
+         gfx.draw_rect_rounded_lines_ex(action.get(1, []), float(action.get(2, 0.0)), int(action.get(3, 24)), float(action.get(4, 1.0)), action.get(5, gfx.WHITE))
+         drawn += 1
+      } elif kind == 13 {
+         gfx.scissor_push(float(action.get(1, 0.0)), float(action.get(2, 0.0)), float(action.get(3, 0.0)), float(action.get(4, 0.0)))
+      } elif kind == 14 {
+         gfx.scissor_pop()
+      }
+   }
+   drawn
+}
+
+fn release_frame(list packet) any {
+   "Releases the owned buffers returned by take_frame after the consumer is done."
+   for action in packet {
+      if int(action.get(0, -1)) != 0 { continue }
+      def segment = action.get(1, [])
+      def rects, textures = segment.get(0, 0), segment.get(2, 0)
+      if rects { free(rects) }
+      if textures { free(textures) }
+   }
+   0
+}
+
+fn _copy_runs(list runs) list {
+   mut out = []
+   for run in runs { out = out.append(run) }
+   out
+}
+
+fn queue_text(int font, any text, f64 x, f64 y, any color=gfx.WHITE, f64 letter_spacing=0.0) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_text(font, text, x, y, color, letter_spacing) }
+   _frame_actions = _frame_actions.append([1, font, text, x, y, color, letter_spacing])
+   true
+}
+
+fn queue_text_center(int font, any text, f64 cx, f64 y, any color=gfx.WHITE) bool {
+   flush()
+   if !_packet_recording {
+      def width = float(gfx.measure_text_fast(font, text).get(0, 0.0))
+      return gfx.draw_text(font, text, cx - width * 0.5, y, color)
+   }
+   _frame_actions = _frame_actions.append([2, font, text, cx, y, color])
+   true
+}
+
+fn queue_text_runs(int font, list runs) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_text_runs(font, runs) }
+   _frame_actions = _frame_actions.append([3, font, _copy_runs(runs)])
+   true
+}
+
+fn queue_text_runs_flat_colors(int font, list runs) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_text_runs_flat_colors(font, runs) }
+   _frame_actions = _frame_actions.append([4, font, _copy_runs(runs)])
+   true
+}
+
+fn queue_text_runs_flat(int font, list runs, any color) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_text_runs_flat(font, runs, color) }
+   _frame_actions = _frame_actions.append([5, font, _copy_runs(runs), color])
+   true
+}
+
+fn queue_begin_frame(any clear_color) bool {
+   flush()
+   _frame_actions = _frame_actions.append([6, clear_color])
+   true
+}
+fn queue_ortho(f64 left, f64 right, f64 bottom, f64 top) any {
+   flush()
+   _frame_actions = _frame_actions.append([7, [left, right, bottom, top]])
+}
+fn queue_end_frame() any {
+   flush()
+   _frame_actions = _frame_actions.append([8])
+}
+fn queue_frame_capture() any {
+   flush()
+   _frame_actions = _frame_actions.append([9])
+}
+
+fn queue_rect_tex(int texture, f64 x, f64 y, f64 w, f64 h, any tint=gfx.WHITE) bool {
+   flush()
+   def ok = draw_tex_uv(x, y, w, h, texture, 0.0, 0.0, 1.0, 1.0, _color_component(tint, 0), _color_component(tint, 1), _color_component(tint, 2), _color_component(tint, 3))
+   flush()
+   ok
+}
+
+fn queue_rect_tex_uv(f64 x, f64 y, f64 w, f64 h, int texture, f64 u1, f64 v1, f64 u2, f64 v2, f64 r=1.0, f64 g=1.0, f64 b=1.0, f64 a=1.0) bool {
+   flush()
+   def ok = draw_tex_uv(x, y, w, h, texture, u1, v1, u2, v2, r, g, b, a)
+   flush()
+   ok
+}
+
+fn queue_line_2d(f64 x1, f64 y1, f64 x2, f64 y2, any color, f64 thickness=0.02) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_line_2d(x1, y1, x2, y2, color, thickness) }
+   _frame_actions = _frame_actions.append([10, x1, y1, x2, y2, color, thickness])
+   true
+}
+
+fn queue_rect_rounded(f64 x, f64 y, f64 w, f64 h, f64 radius, any color, int segments=24) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_rect_rounded(x, y, w, h, radius, color, segments) }
+   _frame_actions = _frame_actions.append([11, x, y, w, h, radius, color, segments])
+   true
+}
+
+fn queue_rect_rounded_lines_ex(any rect, f64 radius, int segments, f64 thickness, any color) bool {
+   flush()
+   if !_packet_recording { return gfx.draw_rect_rounded_lines_ex(rect, radius, segments, thickness, color) }
+   _frame_actions = _frame_actions.append([12, rect, radius, segments, thickness, color])
+   true
+}
+
+fn queue_scissor_push(f64 x, f64 y, f64 w, f64 h) bool {
+   flush()
+   if !_packet_recording { return gfx.scissor_push(x, y, w, h) }
+   _frame_actions = _frame_actions.append([13, x, y, w, h])
+   true
+}
+
+fn queue_scissor_pop() bool {
+   flush()
+   if !_packet_recording { return gfx.scissor_pop() }
+   _frame_actions = _frame_actions.append([14])
+   true
 }
 
 fn queue_rect(f64 x, f64 y, f64 w, f64 h, int color) bool {
@@ -158,6 +397,7 @@ fn queue_rect(f64 x, f64 y, f64 w, f64 h, int color) bool {
       return true
    }
    if !_reserve(_count + 1) {
+      if _packet_recording { return false }
       gfx.draw_rect_fast(x, y, w, h, color)
       return true
    }
@@ -167,7 +407,7 @@ fn queue_rect(f64 x, f64 y, f64 w, f64 h, int color) bool {
    _last_rect_x, _last_rect_y = float(x), float(y)
    _last_rect_w, _last_rect_h = float(w), float(h)
    _last_rect_color = int(color)
-   if _count >= RECT_SOFT_FLUSH { flush() }
+   if !_packet_recording && _count >= RECT_SOFT_FLUSH { flush() }
    true
 }
 
@@ -175,6 +415,7 @@ fn queue_outline(f64 x, f64 y, f64 w, f64 h, int color) bool {
    "Queues a 1px outline as four packed solid rectangles."
    if w <= 0.0 || h <= 0.0 { return true }
    if !_reserve(_count + 4) {
+      if _packet_recording { return false }
       flush()
       gfx.draw_rect_outline_fast(x, y, w, h, color)
       return true
@@ -184,7 +425,7 @@ fn queue_outline(f64 x, f64 y, f64 w, f64 h, int color) bool {
    _write(_count + 2, x, y, 1.0, h, color)
    _write(_count + 3, x + w - 1.0, y, 1.0, h, color)
    _count += 4
-   if _count >= RECT_SOFT_FLUSH { flush() }
+   if !_packet_recording && _count >= RECT_SOFT_FLUSH { flush() }
    true
 }
 
@@ -458,12 +699,13 @@ fn draw_tex_uv(
    "Queues a textured rectangle. Solids and textures are flushed together before text."
    if w <= 0.0 || h <= 0.0 { return true }
    if !_reserve_tex(_tex_count + 1) {
+      if _packet_recording { return false }
       flush()
       gfx.draw_rect_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a)
       return true
    }
    _write_tex(_tex_count, x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a)
    _tex_count += 1
-   if _tex_count >= RECT_SOFT_FLUSH { flush() }
+   if !_packet_recording && _tex_count >= RECT_SOFT_FLUSH { flush() }
    true
 }

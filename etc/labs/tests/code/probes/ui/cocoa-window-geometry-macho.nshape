@@ -1,0 +1,23 @@
+shape cocoa-window-geometry-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "geometry", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-window-geometry-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.cocoa as cocoa
+
+def win = {"handle": 0, "x": 11, "y": 13, "w": 40, "h": 30}
+assert(cocoa.get_pos(win) == [11, 13], "Cocoa geometry cached-position fallback")
+assert(!cocoa.set_pos(win, 20, 25), "Cocoa geometry unavailable position setter")
+assert(cocoa.get_size(win) == [40, 30] && !cocoa.set_size(win, 48, 36),
+   "Cocoa client-size getter and setter fallback")
+def display = {"handle": 1}
+cocoa.get_video_mode(display)
+cocoa.get_video_modes(display)
+cocoa.set_window_monitor(win, display, 0, 0, 40, 30)
+NY
+}

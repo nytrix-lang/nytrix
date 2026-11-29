@@ -613,11 +613,14 @@ bool nyr_native_result_oracle_for_nir(
       opt->native_result_oracle_expected[0] &&
       nyr_native_parse_expected_result(opt->native_result_oracle_expected,
                                        return_class, &expected);
-  bool decode_tagged_integer = has_expected && expected >= (INT64_MIN >> 1) &&
-                               expected <= (INT64_MAX >> 1) &&
-                               vm.result == ((expected << 1) | 1);
-  if (decode_tagged_integer && (vm.result & 1))
-    vm.result >>= 1;
+  /* The bounds make multiplication and addition defined even for negative
+     expected values, unlike a signed left shift. */
+  bool can_tag_expected = has_expected && expected >= INT64_MIN / 2 &&
+                          expected <= INT64_MAX / 2;
+  int64_t tagged_expected = can_tag_expected ? expected * 2 + 1 : 0;
+  bool decode_tagged_integer = can_tag_expected && vm.result == tagged_expected;
+  if (decode_tagged_integer)
+    vm.result = expected;
   if (!nyr_native_result_oracle_emit_asm(&target, rt_main, funcs, names, count,
                                          asm_path, err, err_len))
     goto done;
@@ -740,8 +743,7 @@ bool nyr_native_result_oracle_for_nir(
    * an expected integer is available, normalize that exact tagged encoding
    * before comparing; do not guess from arbitrary odd result bits.
    */
-  if (has_expected && expected >= (INT64_MIN >> 1) &&
-      expected <= (INT64_MAX >> 1) && native_result == ((expected << 1) | 1))
+  if (can_tag_expected && native_result == tagged_expected)
     native_result = expected;
   if (native_result != vm.result) {
     nyr_set_error(err, err_len,

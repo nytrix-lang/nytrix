@@ -126,7 +126,7 @@ static bool lower_int128_compound_bitwise(c_parser_t *p, int address,
 
 static int lower_int128_allocate(c_parser_t *p, const c_agg_type_t *agg,
                                  size_t *offset) {
-  if (!agg || !agg->is_int128 || !agg_area_alloc(p, agg->size, offset))
+  if (!agg || !agg->is_int128 || !agg_area_alloc_aligned(p, agg->size, agg->align, offset))
     return -1;
   return lower_add_const(p, p->agg_base, *offset);
 }

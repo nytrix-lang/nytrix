@@ -641,6 +641,245 @@ static bool check_vector_phi_carry(void) {
   return ok;
 }
 
+/* Check each lane independently: a reduction could hide lane swaps or
+ * compensating errors. Unsigned C multiplication defines wrapping exactly. */
+static bool check_vec8_uniform_mul(void) {
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  if (!(target.caps & NY_NATIVE_CAP_MACH_AVX2)) {
+    puts("[vec8-uniform-mul] skipped: host has no AVX2");
+    return true;
+  }
+  const int64_t constants[] = {0, 1, 2, 3, 5, 7, 8, 9, 17, 31, 33, 11,
+                              -1, -3, INT64_MIN, INT64_MAX};
+  const uint64_t lanes[4] = {UINT64_MAX, UINT64_C(0x8000000000000001),
+                             UINT64_C(0x123456789abcdef0), 7};
+  const uint64_t other[4] = {3, 5, UINT64_MAX, UINT64_C(0x100000001)};
+  for (size_t k = 0; k <= sizeof(constants) / sizeof(constants[0]); ++k) {
+    bool uniform = k < sizeof(constants) / sizeof(constants[0]);
+    for (unsigned reverse = 0; reverse < 2; ++reverse) {
+      nyr_func_t ir;
+      nyr_opt_begin(&ir);
+      ir.param_count = 3;
+      ir.param_types = calloc(3, sizeof(*ir.param_types));
+      if (!ir.param_types) {
+        nyr_ir_func_free(&ir);
+        return false;
+      }
+      for (unsigned i = 0; i < 3; ++i)
+        ir.param_types[i] = NYIR_PARAM_I64;
+      int src = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+      int rhs = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
+      int dst = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 2);
+      int a = emit(&ir, NYIR_VEC8_LOAD_I64, src, -1, -1, 0);
+      int b = uniform ? emit(&ir, NYIR_VEC8_SET1_I64,
+                             nyr_opt_const(&ir, constants[k]), -1, -1, 0)
+                      : emit(&ir, NYIR_VEC8_LOAD_I64, rhs, -1, -1, 0);
+      int product = emit(&ir, NYIR_VEC8_MUL_I64, reverse ? b : a,
+                         reverse ? a : b, -1, 0);
+      emit(&ir, NYIR_VEC8_STORE_I64, dst, product, -1, 0);
+      nyr_opt_ret(&ir, nyr_opt_const(&ir, 0));
+      nyr_mach_func_t mach = {0};
+      nyr_obj_buf_t code = {0};
+      nyr_x64_obj_symbol_def_t defs[2] = {0};
+      nyr_x64_obj_reloc_t relocs[2] = {0};
+      size_t def_count = 0, reloc_count = 0;
+      char err[256] = {0};
+      bool ok = nyr_opt_verify(&ir, "vec8-uniform-mul") &&
+                nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+                nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                    &reloc_count, &mach, &target, "vec8_uniform_mul", false,
+                    err, sizeof(err));
+      int symbol = ok ? nyr_x64_obj_def_index(defs, def_count,
+                                             "vec8_uniform_mul") : -1;
+      void *mapping = MAP_FAILED;
+      if (ok && symbol >= 0 && reloc_count == 0)
+        mapping = nyr_opt_execmem_alloc(code.len);
+      ok = ok && mapping != MAP_FAILED;
+      if (ok) {
+        memcpy(mapping, code.data, code.len);
+        ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+      }
+      if (ok) {
+        uint64_t output[6] = {42, 0, 0, 0, 0, 43};
+        typedef int64_t (*fn_t)(const uint64_t *, const uint64_t *, uint64_t *);
+        fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+        ok = fn(lanes, other, output + 1) == 0 &&
+             output[0] == 42 && output[5] == 43;
+        for (unsigned i = 0; i < 4; ++i) {
+          uint64_t expected = lanes[i] * (uniform ? (uint64_t)constants[k]
+                                                   : other[i]);
+          if (output[i + 1] != expected) {
+            fprintf(stderr, "[vec8-uniform-mul] case=%zu reverse=%u lane=%u "
+                    "actual=%llx expected=%llx\n", k, reverse, i,
+                    (unsigned long long)output[i + 1],
+                    (unsigned long long)expected);
+            ok = false;
+          }
+        }
+      }
+      if (!ok)
+        fprintf(stderr, "[vec8-uniform-mul] case=%zu reverse=%u (%s)\n",
+                k, reverse, err);
+      if (mapping != MAP_FAILED)
+        nyr_opt_execmem_free(mapping, code.len);
+      nyr_obj_free(&code);
+      nyr_mach_func_free(&mach);
+      nyr_ir_func_free(&ir);
+      if (!ok)
+        return false;
+    }
+  }
+  puts("[vec8-uniform-mul] wrapping products preserve all lanes in both orders");
+  return true;
+}
+
+/* Check both operand orders and reject a mask that permits byte carries.
+ * Keeping an intermediate live must also prevent the destructive fusion. */
+static bool check_vec8_byte_sum(void) {
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  if (!(target.caps & NY_NATIVE_CAP_MACH_AVX2))
+    return true;
+  uint64_t lanes[4] = {UINT64_MAX, UINT64_C(0x123456789abcdef0),
+                             UINT64_C(0x8000000080808080), 0};
+  for (unsigned mode = 0; mode < 9; ++mode) {
+    nyr_func_t ir;
+    nyr_opt_begin(&ir);
+    ir.param_count = 2;
+    ir.param_types = calloc(2, sizeof(*ir.param_types));
+    if (!ir.param_types) {
+      nyr_ir_func_free(&ir);
+      return false;
+    }
+    ir.param_types[0] = ir.param_types[1] = NYIR_PARAM_I64;
+    int src = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+    int dst = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
+    if (mode == 8) {
+      /* A four-lane f64 shuffle makes vector register residency ineligible.
+       * Keep the integer population count on its spill-home path, without
+       * changing the final output or requiring a special encoder option. */
+      int fv = emit(&ir, NYIR_VEC4_LOAD_F64, src, -1, -1, 0);
+      int sh = emit(&ir, NYIR_VEC4_SHUFFLE_F64, fv, -1, -1, 0x1b);
+      emit(&ir, NYIR_VEC4_STORE_F64, dst, sh, -1, 0);
+    }
+    int v = emit(&ir, NYIR_VEC8_LOAD_I64, src, -1, -1, 0);
+    uint64_t mask = mode == 2 ? UINT64_C(0xffffffff) : UINT64_C(0x0f0f0f0f);
+    int m = emit(&ir, NYIR_VEC8_SET1_I64, nyr_opt_const(&ir, mask), -1, -1, 0);
+    int k = emit(&ir, NYIR_VEC8_SET1_I64, nyr_opt_const(&ir, 0x01010101), -1, -1, 0);
+    int lo = emit(&ir, NYIR_VEC8_SET1_I64, nyr_opt_const(&ir, UINT64_C(0xffffffff)), -1, -1, 0);
+    if (mode >= 4) {
+      int m55 = emit(&ir, NYIR_VEC8_SET1_I64, nyr_opt_const(&ir, 0x55555555), -1, -1, 0);
+      int m33 = emit(&ir, NYIR_VEC8_SET1_I64, nyr_opt_const(&ir, 0x33333333), -1, -1, 0);
+      int initial = mode == 7 ? emit(&ir, NYIR_VEC8_SET1_I64,
+          nyr_opt_const(&ir, UINT64_C(0x1ffffffff)), -1, -1, 0) : lo;
+      v = emit(&ir, NYIR_VEC8_AND_I64, v, initial, -1, 0);
+      int shift = emit(&ir, NYIR_VEC8_SHR_I64, v, -1, -1, 1);
+      int rhs = emit(&ir, NYIR_VEC8_AND_I64, shift, m55, -1, 0);
+      v = emit(&ir, NYIR_VEC8_SUB_I64, v, rhs, -1, 0);
+      if (mode == 6)
+        emit(&ir, NYIR_VEC8_STORE_I64, dst, v, -1, 0);
+      int left = emit(&ir, NYIR_VEC8_AND_I64, v, m33, -1, 0);
+      shift = emit(&ir, NYIR_VEC8_SHR_I64, v, -1, -1, 2);
+      int right = emit(&ir, NYIR_VEC8_AND_I64, m33, shift, -1, 0);
+      v = emit(&ir, NYIR_VEC8_ADD_I64, mode == 5 ? right : left,
+               mode == 5 ? left : right, -1, 0);
+      shift = emit(&ir, NYIR_VEC8_SHR_I64, v, -1, -1, 4);
+      v = emit(&ir, NYIR_VEC8_ADD_I64, v, shift, -1, 0);
+    }
+    int bytes = emit(&ir, NYIR_VEC8_AND_I64, v, m, -1, 0);
+    int product = emit(&ir, NYIR_VEC8_MUL_I64, mode == 1 ? k : bytes,
+                       mode == 1 ? bytes : k, -1, 0);
+    int masked = emit(&ir, NYIR_VEC8_AND_I64, product, lo, -1, 0);
+    int sum = emit(&ir, NYIR_VEC8_SHR_I64, masked, -1, -1, 24);
+    if (mode == 3)
+      emit(&ir, NYIR_VEC8_STORE_I64, dst, product, -1, 0);
+    emit(&ir, NYIR_VEC8_STORE_I64, dst, sum, -1, 0);
+    nyr_opt_ret(&ir, nyr_opt_const(&ir, 0));
+    nyr_mach_func_t mach = {0};
+    nyr_obj_buf_t code = {0};
+    nyr_x64_obj_symbol_def_t defs[2] = {0};
+    nyr_x64_obj_reloc_t relocs[2] = {0};
+    size_t def_count = 0, reloc_count = 0;
+    char err[256] = {0};
+    bool ok = nyr_opt_verify(&ir, "vec8-byte-sum") &&
+              nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err));
+    bool fused = false, full = false;
+    if (ok)
+      for (size_t i = 0; i < mach.inst_len; ++i) {
+        fused |= mach.insts[i].opcode == NYR_MACH_VBYTE_SUM;
+        full |= mach.insts[i].opcode == NYR_MACH_VPOPCOUNT32;
+      }
+    ok = ok && full == (mode == 4 || mode == 5 || mode == 8) &&
+         fused == (mode < 2 || mode == 6 || mode == 7) &&
+         nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+             &reloc_count, &mach, &target, "vec8_byte_sum", false, err, sizeof(err));
+    if (ok && full) {
+      ny_native_target_info_t avx_only = target;
+      avx_only.caps &= ~NY_NATIVE_CAP_MACH_AVX2;
+      nyr_obj_buf_t rejected = {0};
+      nyr_x64_obj_symbol_def_t rejected_defs[2] = {0};
+      nyr_x64_obj_reloc_t rejected_relocs[2] = {0};
+      size_t rejected_dc = 0, rejected_rc = 0;
+      char rejected_err[256] = {0};
+      ok = !nyr_x64_mach_append_function(
+          &rejected, rejected_defs, &rejected_dc, rejected_relocs, &rejected_rc,
+          &mach, &avx_only, "rejected_popcount32", false, rejected_err,
+          sizeof(rejected_err)) && strstr(rejected_err, "AVX2") != NULL;
+      nyr_obj_free(&rejected);
+    }
+    int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "vec8_byte_sum") : -1;
+    void *mapping = MAP_FAILED;
+    if (ok && symbol >= 0 && reloc_count == 0)
+      mapping = nyr_opt_execmem_alloc(code.len);
+    ok = ok && mapping != MAP_FAILED;
+    if (ok) {
+      memcpy(mapping, code.data, code.len);
+      ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+    }
+    if (ok) {
+      uint64_t output[6] = {42, 0, 0, 0, 0, 43};
+      typedef int64_t (*fn_t)(const uint64_t *, uint64_t *);
+      fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+      for (unsigned trial = 0; ok && trial < 128; ++trial) {
+        ok = fn(lanes, output + 1) == 0 && output[0] == 42 && output[5] == 43;
+        for (unsigned i = 0; i < 4; ++i) {
+          uint64_t v = lanes[i];
+          if (mode >= 4) {
+            v &= mode == 7 ? UINT64_C(0x1ffffffff) : UINT64_C(0xffffffff);
+            v -= (v >> 1) & UINT64_C(0x55555555);
+            v = (v & UINT64_C(0x33333333)) +
+                ((v >> 2) & UINT64_C(0x33333333));
+            v += v >> 4;
+          }
+          uint64_t want = (((v & mask) * UINT64_C(0x01010101)) &
+                           UINT64_C(0xffffffff)) >> 24;
+          ok = ok && output[i + 1] == want;
+          lanes[i] = lanes[i] * UINT64_C(6364136223846793005) +
+                     UINT64_C(1442695040888963407);
+        }
+      }
+    }
+    if (!ok)
+      fprintf(stderr, "[vec8-byte-sum] mode=%u fused=%d full=%d (%s)\n", mode, fused, full, err);
+    if (mapping != MAP_FAILED)
+      nyr_opt_execmem_free(mapping, code.len);
+    nyr_obj_free(&code);
+    nyr_mach_func_free(&mach);
+    nyr_ir_func_free(&ir);
+    if (!ok)
+      return false;
+  }
+  puts("[vec8-byte-sum] exact lane sums and non-fusion controls passed");
+  return true;
+}
+
 int main(void) {
   if (!check_v256_f64_requires_avx() || !check_v256_fma_requires_fma() ||
       !check_vector_phi_carry())
@@ -659,7 +898,8 @@ int main(void) {
     }
   }
   if (!check_vec8_set1_machine() || !check_vec8_bitwise_avx_machine() ||
-      !check_vec8_add_avx1_fallback())
+      !check_vec8_add_avx1_fallback() || !check_vec8_uniform_mul() ||
+      !check_vec8_byte_sum())
     return 1;
   nyr_func_t ir;
   nyr_opt_begin(&ir);

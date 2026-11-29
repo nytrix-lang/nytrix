@@ -732,6 +732,19 @@ static bool horizontal_tests(void) {
   for (unsigned mode=0;mode<3;++mode) {
     nyr_func_t f;nyr_poly_region_t r;int64_t before=0,after=0;
     build3_shape(&f,3,5,9,true,1);
+    /* Keep the multiplicative negative control inside the defined f64-to-i64
+     * domain: nine products of the original ramp can exceed INT64_MAX.
+     * Preserve the iteration space, dependence structure, and rejection test.
+     * Vary the initial values to keep the result comparison meaningful. */
+    if (mode == 1) {
+      unsigned constant = 0;
+      for (size_t p = 0; p < f.len; ++p) {
+        if (f.data[p].op != NYIR_CONST_F64)
+          continue;
+        double value = (double)(1 + constant++ % 3);
+        memcpy(&f.data[p].imm, &value, sizeof(value));
+      }
+    }
     bool ok=nyr_poly_detect(&f,0,&r);
     if (ok) for (size_t p=r.body_begin;p<r.body_end;++p)
       if (f.data[p].op==NYIR_ADD_F64) {
@@ -744,7 +757,7 @@ static bool horizontal_tests(void) {
        !nyr_poly_emit_horizontal(&f,&r,(nyr_poly_schedule_t){0},1)&&f.len==len&&
        nyr_opt_verify(&f,"horizontal/negative-unchanged")&&evaluate(&f,&after)&&before==after;
     nyr_ir_func_free(&f);++count;
-    if (!ok) {nyr_set_fast_math(old);return false;}
+    if (!ok) {fprintf(stderr,"horizontal negative mismatch mode=%u\n",mode);nyr_set_fast_math(old);return false;}
   }
   nyr_set_fast_math(old);
   printf("polyhedral: %u horizontal SIMD reduction cases (%u applied)\n",count,accepted);

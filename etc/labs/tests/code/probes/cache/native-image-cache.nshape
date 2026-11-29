@@ -27,11 +27,16 @@ assert(setup.get("code", 127) == 0, "create isolated native image directory")
 fn run_image(str expected, bool expect_hit, list args,
              list extra_env) str {
    def command = [cmake, "-E", "env",
+      "--unset=NYTRIX_STD_PREBUILT",
+      "--unset=NYTRIX_BUILD_STD_PATH",
+      "--unset=NYTRIX_STD_PATH",
+      "--unset=NYTRIX_CORE_PATH",
       "NYTRIX_CACHE_DIR=" + cache,
       "NYTRIX_JIT_CACHE=1",
       "NYTRIX_JIT_CACHE_RUN=1",
       "NYTRIX_STENCIL_CACHE=1",
       "NYTRIX_STD_CACHE=1",
+      "NYTRIX_STD_BC_CACHE_AUTO=0",
       "NYTRIX_TRACE_CACHE=1"]
    for entry in extra_env { command.append(entry) }
    command.append(ny)
@@ -46,7 +51,9 @@ fn run_image(str expected, bool expect_hit, list args,
    def output = result.get("stdout", "")
    assert(result.get("code", 127) == 0 &&
           str.find(output, expected + "\n") >= 0,
-          "native image output mismatch: " + output)
+          "native image output mismatch (exit=" +
+          to_str(result.get("code", 127)) + ", stdout=" + output +
+          ", stderr=" + result.get("stderr", "") + ")")
    def hit = str.find(output, "native image cache hit:") >= 0
    assert(hit == expect_hit,
           "native image cache expected hit=" + to_str(expect_hit) +

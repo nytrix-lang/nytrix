@@ -1,0 +1,73 @@
+shape render-frame-handoff {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui render threads frame ownership]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  timeout 120
+  expect_stdout "RENDER-FRAME-HANDOFF-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.batch as batch
+use core.os.thread (thread_spawn, thread_join)
+
+fn consume_frame(any packet) int {
+   batch.draw_frame(packet)
+}
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock backend")
+assert(gfx.init_window(64, 64, "frame handoff"), "mock window")
+batch.reset()
+batch.set_packet_recording(true)
+mut overflow_index = 0
+while overflow_index < 32768 {
+   assert(batch.queue_rect(float(overflow_index), 0.0, 1.0, 1.0, 0xff00ffff), "record-mode queue beyond auto-flush threshold")
+   overflow_index += 1
+}
+assert(batch.queued_count() == 32768, "packet recording suppresses producer-thread GPU auto-flush")
+assert(batch.flush() == 32768 && batch.queued_count() == 0, "packet recording seals queued work without producer-thread drawing")
+def overflow_packet = batch.take_frame()
+assert(overflow_packet.len == 1 && int(overflow_packet.get(0, []).get(0, -1)) == 0, "packet contains a rectangle batch")
+assert(int(overflow_packet.get(0, []).get(1, []).get(1, 0)) == 32768 && overflow_packet.get(0, []).get(1, []).get(0, 0), "take_frame seals overflow-threshold rectangle segment")
+def overflow_drawn = batch.draw_frame(overflow_packet)
+assert(overflow_drawn == 32768, "render consumer receives sealed overflow-threshold segment")
+batch.release_frame(overflow_packet)
+batch.reset()
+batch.queue_begin_frame([0.0, 0.0, 0.0, 1.0])
+batch.queue_ortho(0.0, 64.0, 0.0, 64.0)
+assert(batch.queue_rect(1.0, 2.0, 3.0, 4.0, 0xff00ffff), "queue first frame rectangle")
+assert(batch.draw_tex_uv(5.0, 6.0, 7.0, 8.0, 0, 0.0, 0.0, 1.0, 1.0), "queue first frame texture")
+def first = batch.take_frame()
+assert(first.len == 3 && int(first.get(2, []).get(0, -1)) == 0, "frame begins with render state and batch")
+def first_segment = first.get(2, []).get(1, [])
+assert(int(first_segment.get(1, 0)) == 1 && int(first_segment.get(3, 0)) == 1, "frame has rectangle and texture commands")
+def first_ptr = first_segment.get(0, 0)
+def first_tex = first_segment.get(2, 0)
+assert(first_ptr && load32_f32(first_ptr, 0) == 1.0 && load32_f32(first_ptr, 4) == 2.0, "first packet owns expected rectangle")
+assert(first_tex && load32_f32(first_tex, 0) == 5.0 && load32_f32(first_tex, 4) == 6.0, "first packet owns expected texture")
+def render_thread = thread_spawn(consume_frame, first)
+assert(render_thread, "launch render consumer")
+batch.queue_begin_frame([0.0, 0.0, 0.0, 1.0])
+batch.queue_ortho(0.0, 64.0, 0.0, 64.0)
+assert(batch.queue_rect(10.0, 20.0, 30.0, 40.0, 0x00ffffff), "queue next frame while packet is owned")
+assert(batch.draw_tex_uv(15.0, 16.0, 17.0, 18.0, 0, 0.0, 0.0, 1.0, 1.0), "queue next frame texture")
+assert(load32_f32(first_ptr, 0) == 1.0 && load32_f32(first_ptr, 4) == 2.0 && load32_f32(first_tex, 0) == 5.0 && load32_f32(first_tex, 4) == 6.0, "producer reuse does not mutate sealed packet")
+batch.queue_end_frame()
+def second = batch.take_frame()
+def second_segment = second.get(2, []).get(1, [])
+assert(int(second_segment.get(1, 0)) == 1 && int(second_segment.get(3, 0)) == 1 && load32_f32(second_segment.get(0, 0), 0) == 10.0 && load32_f32(second_segment.get(2, 0), 0) == 15.0, "next frame has independent storage")
+assert(int(thread_join(render_thread)) == 2, "render worker consumes rectangle and texture commands")
+batch.release_frame(first)
+batch.release_frame(second)
+batch.set_packet_recording(false)
+assert(gfx.begin_frame_clear([0.0, 0.0, 0.0, 1.0]), "begin legacy batch frame")
+assert(batch.queue_rect(2.0, 3.0, 4.0, 5.0, 0xffffffff), "queue legacy rectangle")
+assert(batch.flush() == 1, "legacy mode still flushes directly")
+assert(gfx.end_frame(), "present legacy batch frame")
+batch.shutdown()
+gfx.close_window()
+print("RENDER-FRAME-HANDOFF-OK")
+NY
+}

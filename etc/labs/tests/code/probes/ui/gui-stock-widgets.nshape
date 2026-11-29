@@ -86,6 +86,26 @@ if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
 finish()
 assert(selected == 3, "clicking the last list row selects it")
 
+;; A single touch follows the same capture, activation, and focus path as a
+;; primary pointer; releasing the contact commits the selected row.
+selected = -1
+assert(gui.feed_touch("finger-1", "down", mx, my) || gui.mouse_xy() == [mx, my], "touch down reaches GUI pointer path")
+frame()
+if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
+   selected = gui.list_view("lv", list_rows, 280.0, 190.0, selected)
+   gui.end_window()
+}
+finish()
+gui.feed_touch("finger-1", "up", mx, my)
+frame()
+if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
+   selected = gui.list_view("lv", list_rows, 280.0, 190.0, selected)
+   gui.end_window()
+}
+finish()
+assert(selected == 3, "touch activation selects the last list row")
+assert(!gui.feed_touch("finger-1", "move", mx + 2.0, my + 2.0), "released touch is no longer captured")
+
 gui.feed_event(EVENT_KEY_PRESSED, {"key": KEY_UP, "mod": 0})
 frame()
 if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
@@ -94,6 +114,39 @@ if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
 }
 finish()
 assert(selected == 2, "Up moves the focused list selection")
+
+;; Large lists create controls and semantic nodes only for nearby rows.
+mut large_rows = []
+mut i = 0
+while i < 2000 {
+   large_rows = large_rows.append("Row " + to_str(i))
+   i += 1
+}
+mx, my = 40.0, 90.0
+frame()
+if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
+   selected = gui.list_view("lv", large_rows, 280.0, 190.0, selected)
+   gui.end_window()
+}
+finish()
+mut visible_options = 0
+for win in gui.accessibility_tree().get("children", []) {
+   for node in win.get("children", []) {
+      if to_str(node.get("role", "")) == "option" { visible_options += 1 }
+   }
+}
+assert(visible_options > 0 && visible_options < 40,
+   "virtualized list exposes only visible rows")
+gui.feed_event(EVENT_MOUSE_SCROLL,
+   {"dx": 0.0, "dy": -10000.0, "x": mx, "y": my})
+frame()
+if gui.begin_window("w", "", 10.0, 10.0, 300.0, 250.0, win_opts) {
+   selected = gui.list_view("lv", large_rows, 280.0, 190.0, selected)
+   gui.end_window()
+}
+finish()
+assert(is_dict(a11y_node("Row 1999", "option")),
+   "virtualized list exposes the scrolled-to final row")
 
 ;; ---- message dialog -------------------------------------------------------
 assert(gui.dialog_open("msg", 300.0), "message dialog opens")

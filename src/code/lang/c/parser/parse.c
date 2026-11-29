@@ -1118,54 +1118,31 @@ static c_agg_type_t *declare_tag(c_parser_t *p, ny_ctok_t name, bool is_union) {
  * registers, no MEMORY,sret), and discrete low/high halves survive every
  * load/store path the pared-down frontend owns.
  */
+/* c_agg_type_t embeds C_AGG_MAX_FIELDS descriptors, so a heap-allocated
+ * synthetic int128 tag costs roughly 900 KiB even though it has two fields.
+ * These immutable compiler-internal descriptors are shared across parser
+ * instances instead of being inserted into parser-local (and speculatively
+ * copied) tag tables. */
+static c_agg_type_t g_arch_int128_tags[2] = {
+    {.is_int128 = true,
+     .complete = true,
+     .size = 16,
+     .align = 16,
+     .field_count = 2,
+     .fields = {{.kind = C_AGG_FIELD_I64, .offset = 0, .size = 8, .align = 8},
+                {.kind = C_AGG_FIELD_I64, .offset = 8, .size = 8, .align = 8}}},
+    {.is_int128 = true,
+     .complete = true,
+     .size = 16,
+     .align = 16,
+     .field_count = 2,
+     .fields = {{.kind = C_AGG_FIELD_U64, .offset = 0, .size = 8, .align = 8},
+                {.kind = C_AGG_FIELD_U64, .offset = 8, .size = 8, .align = 8}}},
+};
+
 static c_agg_type_t *arch_int128_tag(c_parser_t *p, bool is_unsigned) {
-  static const char *const kinds[2] = {"unsigned", "signed"};
-  (void)kinds;
-  for (size_t i = 0; i < p->tag_count; ++i) {
-    c_agg_type_t *tag = p->tags[i];
-    if (!tag->name.len && tag->is_union == false && tag->field_count == 2) {
-      bool matches =
-          (is_unsigned ? tag->fields[0].kind == C_AGG_FIELD_U64 &&
-                             tag->fields[1].kind == C_AGG_FIELD_U64
-                       : tag->fields[0].kind == C_AGG_FIELD_I64 &&
-                             tag->fields[1].kind == C_AGG_FIELD_I64) &&
-          tag->size == 16 && tag->align == 16 && tag->complete;
-      if (matches) {
-        tag->is_int128 = true;
-        return tag;
-      }
-    }
-  }
-  if (p->tag_count >= p->tag_capacity) {
-    size_t next_capacity = p->tag_capacity ? p->tag_capacity * 2 : 16;
-    c_agg_type_t **grown = realloc(p->tags, next_capacity * sizeof(*p->tags));
-    if (!grown) {
-      fail(p, "out of memory allocating struct tag table");
-      return NULL;
-    }
-    p->tags = grown;
-    p->tag_capacity = next_capacity;
-  }
-  c_agg_type_t *tag = calloc(1, sizeof(*tag));
-  if (!tag) {
-    fail(p, "out of memory allocating struct tag");
-    return NULL;
-  }
-  tag->is_union = false;
-  tag->is_int128 = true;
-  tag->complete = true;
-  tag->align = 16;
-  tag->size = 16;
-  tag->field_count = 2;
-  for (unsigned half = 0; half < 2; ++half) {
-    tag->fields[half] =
-        (c_agg_field_t){.kind = is_unsigned ? C_AGG_FIELD_U64 : C_AGG_FIELD_I64,
-                        .offset = half * 8u,
-                        .size = 8,
-                        .align = 8};
-  }
-  p->tags[p->tag_count++] = tag;
-  return tag;
+  (void)p;
+  return &g_arch_int128_tags[is_unsigned ? 1 : 0];
 }
 
 static void free_tag_table(c_parser_t *p) {
@@ -17641,6 +17618,8 @@ static void parser_destroy(c_parser_t *p) {
     return;
   free(p->lvalues);
   free(p->labels);
+  free(p->value_array_shapes);
+  free(p->value_array_shape_owners);
   free_tag_table(p);
   free_function_table(p);
   for (size_t i = 0; i < p->global_count; ++i) {

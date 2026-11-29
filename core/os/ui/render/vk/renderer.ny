@@ -47,13 +47,17 @@ fn _vk_capture_trace() bool {
 mut int _flush_diag_gen = 0
 mut bool _flush_diag_on = false
 
-fn _flush_diag(str msg) any {
+fn _flush_diag_enabled() bool {
    def int gen = ui_profile.env_generation()
    if _flush_diag_gen != gen {
       _flush_diag_on = ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_VK_PIPE_TRACE")
       _flush_diag_gen = gen
    }
-   if !_flush_diag_on { return 0 }
+   _flush_diag_on && _flush_diag_counter < 24
+}
+
+fn _flush_diag(str msg) any {
+   if !_flush_diag_enabled() { return 0 }
    if _flush_diag_counter < 24 { ui_profile.print_text("[vk:flush:diag] " + msg) }
    _flush_diag_counter += 1
    0
@@ -1666,7 +1670,9 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
          _last_static_ibuf_off = ibo_bind_off
          _last_static_ibuf_type = index_type
       }
-      _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
+      if _flush_diag_enabled() {
+         _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
+      }
       cmd_draw_indexed(cb, idx_count, 1, first_index, first_vertex, 0)
    } else {
       cmd_draw(cb, draw_count, 1, first_vertex, 0)

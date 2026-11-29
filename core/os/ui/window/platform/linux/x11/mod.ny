@@ -4,7 +4,7 @@
 ;; - core.os.ui.window.platform.linux
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.linux.x11(available, get_backend_name, InputOutput, AllocNone, CWBackPixel, CWBorderPixel, CWColormap, CWEventMask, ShiftMask, LockMask, ControlMask, Mod1Mask, Mod2Mask, Mod4Mask, KeyPressMask, KeyReleaseMask, ButtonPressMask, ButtonReleaseMask, EnterWindowMask, LeaveWindowMask, PointerMotionMask, ExposureMask, FocusChangeMask, StructureNotifyMask, PropertyChangeMask, PropertyNewValue, WithdrawnState, NormalState, IconicState, IsViewable, XA_ATOM, XA_CARDINAL, PropModeReplace, PropModeAppend, MWM_HINTS_DECORATIONS, MWM_DECOR_ALL, PMinSize, PMaxSize, PAspect, SubstructureNotifyMask, SubstructureRedirectMask, NET_WM_STATE_REMOVE, NET_WM_STATE_ADD, NET_WM_STATE_TOGGLE, RRScreenChangeNotifyMask, RRCrtcChangeNotifyMask, RROutputChangeNotifyMask, Button1, Button2, Button3, Button4, Button5, Button6, Button7, NotifyGrab, NotifyUngrab, ClientMessage, ReparentNotify, ConfigureNotify, PropertyNotify, DestroyNotify, Expose, FocusIn, FocusOut, KeyPress, KeyRelease, ButtonPress, ButtonRelease, MotionNotify, VisibilityNotify, SelectionClear, SelectionRequest, SelectionNotify, EnterNotify, LeaveNotify, translate_keysym, translate_scancode, get_window_property, get_window_state, is_window_iconified, get_cardinal_value, get_window_frame_size, get_window_size, property_has_atom, is_window_visible, is_window_maximized, is_window_floating, is_window_fullscreen, append_atom_property, remove_atom_property, send_client_message, start_window_move, send_wm_state_event, iconify_window, show_window, hide_window, update_normal_hints, set_window_size, set_size, set_window_size_limits, set_window_aspect_ratio, maximize_window, restore_window, set_window_floating, set_window_fullscreen, set_window_decorated, request_window_attention, set_clipboard, get_clipboard, set_primary_selection, get_primary_selection, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_x11_monitor, get_x11_adapter, get_video_mode, get_video_modes, get_window_monitor, set_window_monitor, get_key_state, get_mouse_button_state, get_cursor_pos, get_key_name, get_key_scancode, get_size, set_size, get_pos, set_pos, set_input_mode, get_input_mode, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, translate_event, poll_window_events, poll_display_events, set_window_opacity, get_window_opacity, get_window_content_scale, set_window_resizable, post_empty_event, set_window_icon, focus_window, set_cursor_pos, ARROW_CURSOR, IBEAM_CURSOR, CROSSHAIR_CURSOR, POINTING_HAND_CURSOR, RESIZE_EW_CURSOR, RESIZE_NS_CURSOR, RESIZE_NWSE_CURSOR, RESIZE_NESW_CURSOR, RESIZE_ALL_CURSOR, NOT_ALLOWED_CURSOR, INPUT_MODE_CURSOR, INPUT_MODE_STICKY_KEYS, INPUT_MODE_STICKY_MOUSE_BUTTONS, INPUT_MODE_LOCK_KEY_MODS, INPUT_MODE_RAW_MOUSE, CURSOR_MODE_NORMAL, CURSOR_MODE_HIDDEN, CURSOR_MODE_DISABLED, CURSOR_MODE_CAPTURED, wait_events, translate_state, create_basic_window, destroy_basic_window, set_title, set_window_icon, get_window_attrib, open_display, close_display, default_screen, root_window, default_visual, default_depth, intern_atom, create_colormap, create_window_raw, destroy_window_raw, map_window, unmap_window, next_event, pending, select_input, flush, sync, put_pixels, store_name, move_window, resize_window, set_wm_protocols, create_surface, get_gamma_ramp, set_gamma_ramp, vulkan_supported, vulkan_required_extensions, vulkan_get_surface_capabilities, xdnd_begin_drag, _handle_xdnd_status, _handle_xdnd_finished, set_video_mode, restore_video_mode, INVALID_CODEPOINT)
+module core.os.ui.window.platform.linux.x11(available, get_backend_name, InputOutput, AllocNone, CWBackPixel, CWBorderPixel, CWColormap, CWEventMask, ShiftMask, LockMask, ControlMask, Mod1Mask, Mod2Mask, Mod4Mask, KeyPressMask, KeyReleaseMask, ButtonPressMask, ButtonReleaseMask, EnterWindowMask, LeaveWindowMask, PointerMotionMask, ExposureMask, FocusChangeMask, StructureNotifyMask, PropertyChangeMask, PropertyNewValue, WithdrawnState, NormalState, IconicState, IsViewable, XA_ATOM, XA_CARDINAL, PropModeReplace, PropModeAppend, MWM_HINTS_DECORATIONS, MWM_DECOR_ALL, PMinSize, PMaxSize, PAspect, SubstructureNotifyMask, SubstructureRedirectMask, NET_WM_STATE_REMOVE, NET_WM_STATE_ADD, NET_WM_STATE_TOGGLE, RRScreenChangeNotifyMask, RRCrtcChangeNotifyMask, RROutputChangeNotifyMask, Button1, Button2, Button3, Button4, Button5, Button6, Button7, NotifyGrab, NotifyUngrab, ClientMessage, ReparentNotify, ConfigureNotify, PropertyNotify, DestroyNotify, Expose, FocusIn, FocusOut, KeyPress, KeyRelease, ButtonPress, ButtonRelease, MotionNotify, VisibilityNotify, SelectionClear, SelectionRequest, SelectionNotify, EnterNotify, LeaveNotify, translate_keysym, translate_scancode, get_window_property, get_window_state, is_window_iconified, get_cardinal_value, get_window_frame_size, get_window_size, property_has_atom, is_window_visible, is_window_maximized, is_window_floating, is_window_fullscreen, append_atom_property, remove_atom_property, send_client_message, start_window_move, send_wm_state_event, iconify_window, show_window, hide_window, update_normal_hints, set_window_size, set_size, set_window_size_limits, set_window_aspect_ratio, maximize_window, restore_window, set_window_floating, set_window_fullscreen, set_window_decorated, request_window_attention, set_clipboard, get_clipboard, set_primary_selection, get_primary_selection, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_x11_monitor, get_x11_adapter, get_video_mode, get_video_modes, get_window_monitor, set_window_monitor, get_key_state, get_mouse_button_state, touch_count, touch_pos, touch_active, touch_id, get_cursor_pos, get_key_name, get_key_scancode, get_size, set_size, get_pos, set_pos, set_input_mode, get_input_mode, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, translate_event, poll_window_events, poll_display_events, set_window_opacity, get_window_opacity, get_window_content_scale, set_window_resizable, post_empty_event, set_window_icon, focus_window, set_cursor_pos, ARROW_CURSOR, IBEAM_CURSOR, CROSSHAIR_CURSOR, POINTING_HAND_CURSOR, RESIZE_EW_CURSOR, RESIZE_NS_CURSOR, RESIZE_NWSE_CURSOR, RESIZE_NESW_CURSOR, RESIZE_ALL_CURSOR, NOT_ALLOWED_CURSOR, INPUT_MODE_CURSOR, INPUT_MODE_STICKY_KEYS, INPUT_MODE_STICKY_MOUSE_BUTTONS, INPUT_MODE_LOCK_KEY_MODS, INPUT_MODE_RAW_MOUSE, CURSOR_MODE_NORMAL, CURSOR_MODE_HIDDEN, CURSOR_MODE_DISABLED, CURSOR_MODE_CAPTURED, wait_events, translate_state, create_basic_window, destroy_basic_window, set_title, set_window_icon, get_window_attrib, open_display, close_display, default_screen, root_window, default_visual, default_depth, intern_atom, create_colormap, create_window_raw, destroy_window_raw, map_window, unmap_window, next_event, pending, select_input, flush, sync, put_pixels, store_name, move_window, resize_window, set_wm_protocols, create_surface, get_gamma_ramp, set_gamma_ramp, vulkan_supported, vulkan_required_extensions, vulkan_get_surface_capabilities, xdnd_begin_drag, _handle_xdnd_status, _handle_xdnd_finished, set_video_mode, restore_video_mode, INVALID_CODEPOINT)
 use core
 use core.mem
 use core.math (abs)
@@ -151,9 +151,16 @@ def XkbEventCode = 0
 def XkbStateNotify = 2
 def XkbGroupStateMask = (1 << 4)
 def XI_2_Major = 2
-def XI_2_Minor = 0
+def XI_2_Minor = 2
+def XIAllDevices = 0
 def XIAllMasterDevices = 1
 def XI_RawMotion = 17
+def XI_TouchBegin = 18
+def XI_TouchUpdate = 19
+def XI_TouchEnd = 20
+def XI_TouchOwnership = 21
+def XIAcceptTouch = 6
+def XI_LASTEVENT = 32
 def MWM_HINTS_DECORATIONS = 2
 def MWM_DECOR_ALL = 1
 def InputHint = (1 << 0)
@@ -329,6 +336,10 @@ fn _next_cursor_id() int {
       fn _c_xget_window_property(ptr display, u64 win, u64 property, i64 offset, i64 length, i32 delete, u64 req_type, ptr actual_type, ptr actual_format, ptr nitems, ptr bytes_after, ptr prop) i32 as "XGetWindowProperty"
       fn _c_xget_input_focus(ptr display, ptr focus, ptr revert_to) i32 as "XGetInputFocus"
       fn _c_xquery_pointer(ptr display, u64 window, ptr root, ptr child, ptr root_x, ptr root_y, ptr window_x, ptr window_y, ptr mask) i32 as "XQueryPointer"
+      fn _c_xquery_tree(ptr display, u64 window, ptr root, ptr parent, ptr children, ptr child_count) i32 as "XQueryTree"
+      fn _c_xget_geometry(ptr display, u64 drawable, ptr root, ptr x, ptr y, ptr width, ptr height, ptr border_width, ptr depth) i32 as "XGetGeometry"
+      fn _c_xset_selection_owner(ptr display, u64 selection, u64 owner, u64 time) i32 as "XSetSelectionOwner"
+      fn _c_xget_selection_owner(ptr display, u64 selection) u64 as "XGetSelectionOwner"
       fn _c_xflush(ptr display) i32 as "XFlush"
       fn _c_xpending(ptr display) i32 as "XPending"
       fn _c_xintern_atom(ptr display, ptr name, i32 only_if_exists) u64 as "XInternAtom"
@@ -392,6 +403,7 @@ fn _next_cursor_id() int {
    extern "Xi" {
       fn XIQueryVersion(ptr display, ptr major_version_inout, ptr minor_version_inout) i32
       fn XISelectEvents(ptr display, u64 win, ptr masks, i32 num_masks) i32
+      fn XIAllowTouchEvents(ptr display, i32 deviceid, u32 touchid, u64 win, i32 event_mode) i32
    }
    extern "Xrandr" {
       fn XRRUpdateConfiguration(ptr event) i32
@@ -424,6 +436,9 @@ fn _next_cursor_id() int {
    fn _c_xset_wm_protocols(..._args) any { 0 }
    fn _c_xstore_name(..._args) any { 0 }
    fn _c_xchange_property(..._args) any { 0 }
+   fn _c_xconvert_selection(..._args) i32 { 0 }
+   fn _c_xdelete_property(..._args) i32 { 0 }
+   fn _c_xget_window_property(..._args) i32 { 0 }
    fn _c_xmap_window(..._args) any { 0 }
    fn _c_xmap_raised(..._args) any { 0 }
    fn _c_xunmap_window(..._args) any { 0 }
@@ -441,6 +456,10 @@ fn _next_cursor_id() int {
    fn _c_xget_window_property(..._args) i32 { 0 }
    fn _c_xget_input_focus(..._args) any { 0 }
    fn _c_xquery_pointer(..._args) any { 0 }
+   fn _c_xquery_tree(..._args) i32 { 0 }
+   fn _c_xget_geometry(..._args) i32 { 0 }
+   fn _c_xset_selection_owner(..._args) i32 { 0 }
+   fn _c_xget_selection_owner(..._args) u64 { 0 }
    fn _c_xflush(..._args) any { 0 }
    fn _c_xpending(..._args) any { 0 }
    fn _c_xintern_atom(..._args) u64 { 0 }
@@ -671,6 +690,10 @@ fn _next_cursor_id() int {
    }
    fn XISelectEvents(..._args) any {
       "Runs the XISelectEvents operation."
+      0
+   }
+   fn XIAllowTouchEvents(..._args) any {
+      "Runs the XIAllowTouchEvents operation."
       0
    }
    fn XkbQueryExtension(..._args) any {
@@ -1996,14 +2019,13 @@ fn _set_cursor_pos_raw(any display, any win, any x, any y) bool {
 }
 
 fn _alloc_query_pointer_args(bool zeroed=false) any {
-   def alloc4, alloc8 = zeroed ? zalloc : malloc, zeroed ? zalloc : malloc
-   def root = alloc8(8)
-   def child = alloc8(8)
-   def root_x = alloc4(4)
-   def root_y = alloc4(4)
-   def win_x = alloc4(4)
-   def win_y = alloc4(4)
-   def mask = alloc4(4)
+   def root = zeroed ? zalloc(8) : malloc(8)
+   def child = zeroed ? zalloc(8) : malloc(8)
+   def root_x = zeroed ? zalloc(4) : malloc(4)
+   def root_y = zeroed ? zalloc(4) : malloc(4)
+   def win_x = zeroed ? zalloc(4) : malloc(4)
+   def win_y = zeroed ? zalloc(4) : malloc(4)
+   def mask = zeroed ? zalloc(4) : malloc(4)
    if !root || !child || !root_x || !root_y || !win_x || !win_y || !mask {
       if root { free(root) }
       if child { free(child) }
@@ -2208,6 +2230,54 @@ fn get_mouse_button_state(any win, int button) int {
       if mask { free(mask) }
    }
    win.get("mouse_buttons", dict(8)).get(button, false) ? 1 : 0
+}
+
+fn touch_count(any win) int {
+   if !is_dict(win) { return 0 }
+   def contacts = win.get("touch_points", [])
+   is_list(contacts) ? contacts.len : 0
+}
+
+fn touch_active(any win, int index) bool { index >= 0 && index < touch_count(win) }
+
+fn touch_pos(any win, int index) list {
+   if !touch_active(win, index) { return [0.0, 0.0] }
+   def point = win.get("touch_points", []).get(index, dict(0))
+   [float(point.get("x", 0.0)), float(point.get("y", 0.0))]
+}
+
+fn touch_id(any win, int index) int {
+   if !touch_active(win, index) { return -1 }
+   int(win.get("touch_points", []).get(index, dict(0)).get("id", -1))
+}
+
+fn _xi_touch_apply(dict win, int contact_id, f64 x, f64 y, str phase, list events) list {
+   mut contacts = win.get("touch_points", [])
+   if !is_list(contacts) { contacts = [] }
+   mut index = -1
+   mut i = 0
+   while i < contacts.len {
+      if int(contacts.get(i, dict(0)).get("id", -1)) == contact_id { index = i break }
+      i += 1
+   }
+   if phase == "begin" {
+      def point = {"id": contact_id, "x": x, "y": y}
+      if index < 0 { contacts = contacts.append(point) } else { contacts[index] = point }
+      index = index < 0 ? contacts.len - 1 : index
+   } elif index < 0 { return [win, events] }
+   elif phase == "move" { contacts[index] = {"id": contact_id, "x": x, "y": y} }
+   def typ = phase == "begin" ? EVENT_TOUCH_BEGIN :
+      (phase == "move" ? EVENT_TOUCH_MOVE : (phase == "end" ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
+   events = _push_translated_event(events, typ, win,
+      {"id": contact_id, "x": x, "y": y, "coordinate_space": "window"})
+   if phase == "end" || phase == "cancel" {
+      mut remaining = []
+      i = 0
+      while i < contacts.len { if i != index { remaining = remaining.append(contacts.get(i)) } i += 1 }
+      contacts = remaining
+   }
+   win = win.set("touch_points", contacts)
+   [win, events]
 }
 
 fn _x11_clear_mouse_buttons(any win) any {
@@ -2815,6 +2885,207 @@ fn _send_xdnd_status(any display, any source, any target, bool accept, any actio
 fn _send_xdnd_finished(any display, any source, any target, bool accepted, any action_copy_atom=0) bool {
    _send_xdnd_client_message(display, source, target.get("xdnd_finished", 0),
       target.get("handle", 0), accepted ? 1 : 0, accepted ? action_copy_atom : 0)
+}
+
+fn _xdnd_parent_window(any display, any window_handle) any {
+   if !display || !window_handle { return 0 }
+   def root = zalloc(8)
+   def parent = zalloc(8)
+   def children = zalloc(8)
+   def child_count = zalloc(4)
+   if !root || !parent || !children || !child_count {
+      free(root, parent, children, child_count)
+      return 0
+   }
+   def ok = _c_xquery_tree(_x11_raw(display), _x11_raw(window_handle), root,
+      parent, children, child_count)
+   def out = ok != 0 ? load64_h(parent, 0) : 0
+   def child_list = load64_h(children, 0)
+   if child_list { XFree(child_list) }
+   free(root, parent, children, child_count)
+   out
+}
+
+fn _xdnd_tree_window_at(any display, any root, int root_x, int root_y) any {
+   mut parent = root
+   while parent {
+      def root_out = malloc(8)
+      def parent_out = malloc(8)
+      def children_out = malloc(8)
+      def count_out = malloc(4)
+      if !root_out || !parent_out || !children_out || !count_out {
+         free(root_out, parent_out, children_out, count_out)
+         return 0
+      }
+      def queried = _c_xquery_tree(_x11_raw(display), _x11_raw(parent), root_out, parent_out, children_out, count_out)
+      def children = load64_h(children_out, 0)
+      def count = queried != 0 ? load32(count_out, 0) : 0
+      mut hit = 0
+      mut i = count - 1
+      while i >= 0 {
+         def candidate = load64_h(children, i * 8)
+         def geom_root = malloc(8)
+         def gx = malloc(4)
+         def gy = malloc(4)
+         def width = malloc(4)
+         def height = malloc(4)
+         def border = malloc(4)
+         def depth = malloc(4)
+         def tx = malloc(4)
+         def ty = malloc(4)
+         def translated = malloc(8)
+         if geom_root && gx && gy && width && height && border && depth && tx && ty && translated && candidate {
+            def geom_ok = _c_xget_geometry(_x11_raw(display), candidate, geom_root, gx, gy, width, height, border, depth)
+            def pos_ok = _c_xtranslate_coordinates(_x11_raw(display), candidate, _x11_raw(root), 0, 0, tx, ty, translated)
+            def left = load32(tx, 0)
+            def top = load32(ty, 0)
+            def right = left + int(load32(width, 0))
+            def bottom = top + int(load32(height, 0))
+            if geom_ok != 0 && pos_ok != 0 && root_x >= left && root_y >= top && root_x < right && root_y < bottom {
+               hit = candidate
+               i = -1
+            }
+         }
+         free(geom_root, gx, gy, width, height, border, depth, tx, ty, translated)
+         i -= 1
+      }
+      if children { XFree(children) }
+      free(root_out, parent_out, children_out, count_out)
+      if !hit { break }
+      parent = hit
+   }
+   parent
+}
+
+fn _xdnd_find_target(any win) any {
+   if !win || !is_dict(win) { return false }
+   def display = win.get("display", 0)
+   def aware_atom = win.get("xdnd_aware", 0)
+   if !display || !aware_atom { return false }
+   def args = _alloc_query_pointer_args(true)
+   if !args { return false }
+   def root = root_window(display, default_screen(display))
+   def child = args.get("child", 0)
+   def root_x = args.get("root_x", 0)
+   def root_y = args.get("root_y", 0)
+   mut probe = root
+   mut deepest = 0
+   mut ok = true
+   mut root_query_ok = false
+   while probe {
+      if _c_xquery_pointer(_x11_raw(display), _x11_raw(probe), args.get("root", 0), child,
+         root_x, root_y, args.get("win_x", 0), args.get("win_y", 0), args.get("mask", 0)) == 0 {
+         ok = false
+         break
+      }
+      if probe == root { root_query_ok = true }
+      deepest = load64_h(child, 0)
+      if !deepest { break }
+      probe = deepest
+   }
+   def x = load32(root_x, 0)
+   def y = load32(root_y, 0)
+   def query_root = load64_h(args.get("root", 0), 0)
+   _free_query_pointer_args(args)
+   mut used_tree_fallback = false
+   if root_query_ok && !deepest {
+      deepest = _xdnd_tree_window_at(display, root, x, y)
+      used_tree_fallback = true
+   }
+   win["xdnd_last_pointer_root"] = [x, y]
+   win["xdnd_last_deepest"] = deepest
+   win["xdnd_last_pointer_query_same_screen"] = ok
+   win["xdnd_last_pointer_query_root"] = query_root
+   win["xdnd_last_tree_fallback"] = used_tree_fallback
+   if !root_query_ok || !deepest { return false }
+   mut candidate = deepest
+   mut version = 0
+   mut target = 0
+   while candidate && candidate != root {
+      def prop = get_window_property(display, candidate, aware_atom, XA_ATOM, 1)
+      if prop && is_dict(prop) {
+         def data = _prop_data_ptr(prop)
+         version = data && int(prop.get("count", 0)) > 0 ? load64_h(data, 0) : 0
+         if data { XFree(data) }
+         if version > 0 { target = candidate break }
+      }
+      candidate = _xdnd_parent_window(display, candidate)
+   }
+   if !target { return false }
+   win["xdnd_last_aware_target"] = target
+   {"handle": target, "version": min(version, XDND_VERSION), "x": x, "y": y}
+}
+
+fn _xdnd_source_send_enter(any win, any target) bool {
+   if !win || !is_dict(win) || !target || !is_dict(target) { return false }
+   def display = win.get("display", 0)
+   def source = win.get("handle", 0)
+   def target_handle = target.get("handle", 0)
+   def enter_atom = win.get("xdnd_enter", 0)
+   def mime_atom = win.get("text_uri_list", 0)
+   if !display || !source || !target_handle || !enter_atom || !mime_atom { return false }
+   def flags = bshl(int(target.get("version", XDND_VERSION)), 24) | 1
+   _send_xdnd_client_message(display, target_handle, enter_atom, source, flags, mime_atom, 0, 0)
+}
+
+fn _xdnd_source_send_position(any win, any target) bool {
+   if !win || !is_dict(win) || !target || !is_dict(target) { return false }
+   def display = win.get("display", 0)
+   def source = win.get("handle", 0)
+   def target_handle = target.get("handle", 0)
+   def position_atom = win.get("xdnd_position", 0)
+   if !display || !source || !target_handle || !position_atom { return false }
+   def packed = (band(int(target.get("x", 0)), 0xffff) << 16) | band(int(target.get("y", 0)), 0xffff)
+   _send_xdnd_client_message(display, target_handle, position_atom, source, packed,
+      CurrentTime, win.get("xdnd_action_copy", 0), 0)
+}
+
+fn _xdnd_source_motion(any win) any {
+   if !win || !is_dict(win) || !win.get("xdnd_drag_active", false) { return win }
+   def target = _xdnd_find_target(win)
+   def old_target = win.get("xdnd_drag_target", 0)
+   def display = win.get("display", 0)
+   def source = win.get("handle", 0)
+   if old_target && (!target || target.get("handle", 0) != old_target) {
+      _send_xdnd_client_message(display, old_target, win.get("xdnd_leave", 0), source)
+      win["xdnd_drag_accepted"] = false
+   }
+   if target {
+      if target.get("handle", 0) != old_target {
+         _xdnd_source_send_enter(win, target)
+         win["xdnd_drag_accepted"] = false
+      }
+      _xdnd_source_send_position(win, target)
+      win["xdnd_drag_target"] = target.get("handle", 0)
+      win["xdnd_drag_target_version"] = target.get("version", XDND_VERSION)
+      win["xdnd_drag_root_x"] = target.get("x", 0)
+      win["xdnd_drag_root_y"] = target.get("y", 0)
+   } else {
+      win["xdnd_drag_target"] = 0
+      win["xdnd_drag_target_version"] = 0
+   }
+   win
+}
+
+fn _xdnd_source_finish(any win) any {
+   if !win || !is_dict(win) || !win.get("xdnd_drag_active", false) { return win }
+   def display = win.get("display", 0)
+   def source = win.get("handle", 0)
+   def target = win.get("xdnd_drag_target", 0)
+   if target {
+      if win.get("xdnd_drag_accepted", false) {
+         _send_xdnd_client_message(display, target, win.get("xdnd_drop", 0), source,
+            CurrentTime, 0, 0, 0)
+      } else {
+         _send_xdnd_client_message(display, target, win.get("xdnd_leave", 0), source)
+         _c_xset_selection_owner(_x11_raw(display), win.get("xdnd_selection", 0), 0, CurrentTime)
+      }
+   } else {
+      _c_xset_selection_owner(_x11_raw(display), win.get("xdnd_selection", 0), 0, CurrentTime)
+   }
+   _c_xungrab_pointer(_x11_raw(display), CurrentTime)
+   win["xdnd_drag_active"] = false
+   win
 }
 
 fn _send_xdnd_client_message(any display, any source, any message, any window_handle, any l0=0, any l1=0, any l2=0, any l3=0) bool {
@@ -3897,7 +4168,7 @@ fn _xkb_setup(any display) dict {
 
 fn _xi_setup(any display) dict {
    mut out = {
-      "available": false, "major_opcode": -1, "event_base": -1,
+      "available": false, "touch_available": false, "major_opcode": -1, "event_base": -1,
       "error_base": -1, "major": XI_2_Major, "minor": XI_2_Minor
    }
    if !display { return out }
@@ -3919,14 +4190,45 @@ fn _xi_setup(any display) dict {
    mut available = XQueryExtension(display, cstr("XInputExtension"), major_opcode, event_base, error_base) != 0
    if available {
       available = XIQueryVersion(display, major, minor) == Success
+      if !available {
+         store32(major, 2, 0)
+         store32(minor, 0, 0)
+         available = XIQueryVersion(display, major, minor) == Success
+      }
    }
    out = {
       "available": available, "major_opcode": available ? load32(major_opcode, 0) : -1,
       "event_base": available ? load32(event_base, 0) : -1, "error_base": available ? load32(error_base, 0) : -1,
-      "major": available ? load32(major, 0) : XI_2_Major, "minor": available ? load32(minor, 0) : XI_2_Minor
+      "major": available ? load32(major, 0) : XI_2_Major, "minor": available ? load32(minor, 0) : XI_2_Minor,
+      "touch_available": available && (load32(major, 0) > 2 ||
+         (load32(major, 0) == 2 && load32(minor, 0) >= 2))
    }
    free(major_opcode, event_base, error_base, major, minor)
    out
+}
+
+fn _xi_select_touch_events(any display, any window) bool {
+   if !display || !window { return false }
+   def mask_len = (XI_LASTEVENT >> 3) + 1
+   def mask = zalloc(mask_len)
+   def event_mask = zalloc(16)
+   if !mask || !event_mask {
+      if mask { free(mask) }
+      if event_mask { free(event_mask) }
+      return false
+   }
+   store8(mask, bor(load8(mask, XI_TouchBegin >> 3), 1 << band(XI_TouchBegin, 7)), XI_TouchBegin >> 3)
+   store8(mask, bor(load8(mask, XI_TouchUpdate >> 3), 1 << band(XI_TouchUpdate, 7)), XI_TouchUpdate >> 3)
+   store8(mask, bor(load8(mask, XI_TouchEnd >> 3), 1 << band(XI_TouchEnd, 7)), XI_TouchEnd >> 3)
+   store8(mask, bor(load8(mask, XI_TouchOwnership >> 3), 1 << band(XI_TouchOwnership, 7)), XI_TouchOwnership >> 3)
+   store32(event_mask, XIAllDevices, 0)
+   store32(event_mask, mask_len, 4)
+   store64_h(event_mask, mask, 8)
+   def ok = XISelectEvents(_x11_raw(display), _x11_raw(window), event_mask, 1) == Success
+   free(event_mask)
+   free(mask)
+   if ok { flush(display) }
+   ok
 }
 
 fn _xi_set_raw_motion_enabled(any display, any root, bool enabled) bool {
@@ -4027,6 +4329,45 @@ fn _translate_raw_motion_event(any win, any event_ptr, list events) list {
       events = _push_translated_event(events, 7, win, data_ev)
    }
    [win, events]
+}
+
+fn _translate_xi_touch_event(any win, any event_ptr, list events, int xi_major_opcode) list {
+   if !win || !event_ptr || !win.get("xi_touch_available", false) ||
+      load32(event_ptr, 32) != xi_major_opcode { return [false, win, events] }
+   def evtype = load32(event_ptr, 36)
+   if evtype != XI_TouchBegin && evtype != XI_TouchUpdate && evtype != XI_TouchEnd {
+      return [false, win, events]
+   }
+   def display = win.get("display", 0)
+   if !display || XGetEventData(display, event_ptr) == 0 { return [true, win, events] }
+   def data = load64_h(event_ptr, 48)
+   if !data {
+      XFreeEventData(display, event_ptr)
+      return [false, win, events]
+   }
+   def out = _xi_touch_from_data(win, evtype, data, events)
+   XFreeEventData(display, event_ptr)
+   [true, out.get(0, win), out.get(1, events)]
+}
+
+fn _xi_touch_from_data(any win, int evtype, any data, list events) list {
+   if !is_dict(win) || !data ||
+      (evtype != XI_TouchBegin && evtype != XI_TouchUpdate && evtype != XI_TouchEnd) {
+      return [win, events]
+   }
+   def source_id = load32(data, 52)
+   def detail = load32(data, 56)
+   def device_id = load32(data, 48)
+   def display = win.get("display", 0)
+   if evtype == XI_TouchBegin && display {
+      XIAllowTouchEvents(_x11_raw(display), device_id, detail,
+         _x11_raw(win.get("handle", 0)), XIAcceptTouch)
+   }
+   def contact_id = source_id * 65536 + detail
+   def x = load64_f64(data, 104)
+   def y = load64_f64(data, 112)
+   def phase = evtype == XI_TouchBegin ? "begin" : (evtype == XI_TouchUpdate ? "move" : "end")
+   _xi_touch_apply(win, contact_id, x, y, phase, events)
 }
 
 fn _x11_button_to_ny(int button) int {
@@ -4480,6 +4821,24 @@ fn _translate_client_message_event(
       _reply_wm_ping(display, root, event_ptr)
       return [win, events]
    }
+   if message_type == win.get("xdnd_status", 0) {
+      if _xevent_client_l(event_ptr, 0) == win.get("xdnd_drag_target", 0) {
+         def version = int(win.get("xdnd_drag_target_version", XDND_VERSION))
+         win["xdnd_drag_accepted"] = band(_xevent_client_l(event_ptr, 1), 1) != 0 &&
+            (version < 2 || _xevent_client_l(event_ptr, 4) == win.get("xdnd_action_copy", 0))
+      }
+      return [win, events]
+   }
+   if message_type == win.get("xdnd_finished", 0) {
+      if _xevent_client_l(event_ptr, 0) == win.get("xdnd_drag_target", 0) {
+         win["xdnd_drag_finished"] = band(_xevent_client_l(event_ptr, 1), 1) != 0
+         win["xdnd_drag_active"] = false
+         _c_xset_selection_owner(_x11_raw(display), win.get("xdnd_selection", 0), 0, CurrentTime)
+         win["xdnd_drag_target"] = 0
+         _c_xungrab_pointer(_x11_raw(display), CurrentTime)
+      }
+      return [win, events]
+   }
    if message_type == xdnd_enter_at {
       def source = _xevent_client_l(event_ptr, 0)
       def version = bshr(_xevent_client_l(event_ptr, 1), 24)
@@ -4646,6 +5005,15 @@ fn _translate_focus_out_event(
    win["key_states"] = dict(64)
    win["scancode_states"] = dict(64)
    win["mouse_buttons"] = dict(8)
+   def active_touches = win.get("touch_points", [])
+   if is_list(active_touches) {
+      for point in active_touches {
+         events = _push_translated_event(events, EVENT_TOUCH_CANCEL, win,
+            {"id": point.get("id", -1), "x": point.get("x", 0.0),
+               "y": point.get("y", 0.0), "coordinate_space": "window"})
+      }
+   }
+   win["touch_points"] = []
    win["modifiers"] = 0
    win["repeat_scancode"] = -1
    win["focused"] = false
@@ -4716,6 +5084,29 @@ fn _translate_selection_request_event(any win, any event_ptr, any display) bool 
    def target = load64_h(event_ptr, 56)
    def property = load64_h(event_ptr, 64)
    def time = load64_h(event_ptr, 72)
+   if selection == win.get("xdnd_selection", 0) {
+      def mime_atom = win.get("text_uri_list", 0)
+      def property_atom = property ? property : target
+      mut reply_property = NoAtom
+      if property_atom && target == mime_atom {
+         def payload = cstr(win.get("xdnd_drag_uri_list", ""))
+         def text = to_str(win.get("xdnd_drag_uri_list", ""))
+         if text.len > 0 && _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property_atom),
+            _x11_raw(mime_atom), 8, PropModeReplace, payload, text.len) == 0 {
+            reply_property = property_atom
+         }
+      } elif property_atom && target == win.get("targets_atom", 0) && mime_atom {
+         def offered = zalloc(8)
+         if offered {
+            store64_h(offered, mime_atom, 0)
+            if _c_xchange_property(_x11_raw(display), _x11_raw(requestor), _x11_raw(property_atom), XA_ATOM, 32,
+               PropModeReplace, offered, 1) == 0 { reply_property = property_atom }
+            free(offered)
+         }
+      }
+      _send_selection_notify(display, requestor, selection, target, reply_property, time)
+      return true
+   }
    def utf8_string = win.get("utf8_string", 0)
    def targets_atom = win.get("targets_atom", 0)
    def multiple_atom = win.get("multiple_atom", 0)
@@ -4775,6 +5166,10 @@ fn _translate_event_server_events(
       }
    }
    if typ == GenericEvent {
+      if xi_available && load32(event_ptr, 32) == xi_major_opcode {
+         def touch = _translate_xi_touch_event(win, event_ptr, events, xi_major_opcode)
+         if touch.get(0, false) { return [true, touch.get(1, win), touch.get(2, events)] }
+      }
       if xi_available && disabled_cursor && raw_mouse_motion &&
       load32(event_ptr, 32) == xi_major_opcode{
          def out = _translate_raw_motion_event(win, event_ptr, events)
@@ -4819,6 +5214,7 @@ fn _translate_event_input_dispatch(
       ButtonRelease -> {
          def out = _translate_button_release_event(win, event_ptr, events, mouse_buttons)
          win, events = out.get(0, win), out.get(1, events)
+         if load32(event_ptr, 84) == Button1 { win = _xdnd_source_finish(win) }
       }
       EnterNotify -> {
          def out = _translate_enter_event(win, event_ptr, events)
@@ -4834,6 +5230,7 @@ fn _translate_event_input_dispatch(
             win_w, win_h, mouse_x_prev, mouse_y_prev, display, window_handle,
          )
          win, events = out.get(0, win), out.get(1, events)
+         win = _xdnd_source_motion(win)
       }
       _ -> { return [false, win, events] }
    }
@@ -5450,7 +5847,7 @@ fn _x11_window_atom_state(any display) dict {
          "_NET_REQUEST_FRAME_EXTENTS", "CLIPBOARD", "CLIPBOARD_MANAGER",
          "PRIMARY", "TARGETS", "MULTIPLE", "ATOM_PAIR", "INCR", "SAVE_TARGETS",
          "UTF8_STRING", "_NET_WM_NAME", "_NET_WM_ICON", "_NET_WM_ICON_NAME",
-         "NYTRIX_SELECTION", "XdndAware", "XdndEnter", "XdndPosition",
+         "NYTRIX_SELECTION", "XdndAware", "XdndEnter", "XdndLeave", "XdndPosition",
          "XdndStatus", "XdndActionCopy", "XdndDrop", "XdndFinished",
          "XdndSelection", "XdndTypeList", "text/uri-list",
       ])
@@ -5490,6 +5887,7 @@ fn _x11_window_atom_state(any display) dict {
       "selection_property": raw.get("NYTRIX_SELECTION", 0),
       "xdnd_aware": raw.get("XdndAware", 0),
       "xdnd_enter": raw.get("XdndEnter", 0),
+      "xdnd_leave": raw.get("XdndLeave", 0),
       "xdnd_position": raw.get("XdndPosition", 0),
       "xdnd_status": raw.get("XdndStatus", 0),
       "xdnd_action_copy": raw.get("XdndActionCopy", 0),
@@ -5615,6 +6013,7 @@ fn _x11_build_window_state(
       "title": title ? to_str(title) : "", "clipboard_string": "", "clipboard_owned": false,
       "primary_selection_string": "", "primary_owned": false,
       "key_states": dict(64), "key_press_times": dict(64), "mouse_buttons": dict(8),
+      "touch_points": [], "xi_touch_available": xi.get("touch_available", false),
       "x": x, "y": y, "w": width, "h": height,
       "resizable": resizable, "decorated": decorated, "floating": floating, "fullscreen": fullscreen,
       "override_redirect": fullscreen && !(net_wm_state && net_wm_state_fullscreen),
@@ -5660,7 +6059,7 @@ fn create_basic_window(
    if !display { return dict(0) }
    mut im, ic = _open_input_method(display), 0
    def xkb = _xkb_setup(display)
-   def xi = _xi_setup(display)
+   mut xi = _xi_setup(display)
    def key_tables = _create_key_tables(display)
    def screen = default_screen(display)
    def root = root_window(display, screen)
@@ -5691,6 +6090,9 @@ fn create_basic_window(
       return dict(0)
    }
    if event_mask != 0 { select_input(display, handle, event_mask) }
+   if xi.get("touch_available", false) {
+      xi["touch_available"] = _xi_select_touch_events(display, handle)
+   }
    def atoms = _x11_window_atom_state(display)
    def wm_protocols = atoms.get("wm_protocols", 0)
    def wm_delete = atoms.get("wm_delete", 0)
@@ -5766,6 +6168,49 @@ fn create_basic_window(
    win
 }
 
+#main {
+   def touch_data = zalloc(120)
+   assert(touch_data, "XI2 touch fixture allocates event data")
+   store32(touch_data, 5, 48)
+   store32(touch_data, 3, 52)
+   store32(touch_data, 11, 56)
+   store64_f64(touch_data, 20.5, 104)
+   store64_f64(touch_data, 14.25, 112)
+   mut touch_win = {"handle": 101, "display": 0, "xi_touch_available": true,
+      "touch_points": [], "focused": true}
+   def touch_begin = _xi_touch_from_data(touch_win, XI_TouchBegin, touch_data, [])
+   touch_win = touch_begin.get(0)
+   def id = 3 * 65536 + 11
+   assert(touch_count(touch_win) == 1 && touch_id(touch_win, 0) == id &&
+      touch_pos(touch_win, 0) == [20.5, 14.25] &&
+      ui_event.event_type(touch_begin.get(1).get(0)) == EVENT_TOUCH_BEGIN,
+      "X11 XI2 touch begin exports source-scoped ID and window coordinates")
+   store64_f64(touch_data, 32.0, 104)
+   store64_f64(touch_data, 28.0, 112)
+   def touch_move = _xi_touch_from_data(touch_win, XI_TouchUpdate, touch_data, [])
+   touch_win = touch_move.get(0)
+   assert(touch_id(touch_win, 0) == id && touch_pos(touch_win, 0) == [32.0, 28.0] &&
+      ui_event.event_type(touch_move.get(1).get(0)) == EVENT_TOUCH_MOVE,
+      "X11 XI2 touch update preserves ID and advances position")
+   def touch_end = _xi_touch_from_data(touch_win, XI_TouchEnd, touch_data, [])
+   touch_win = touch_end.get(0)
+   assert(touch_count(touch_win) == 0 &&
+      ui_event.event_type(touch_end.get(1).get(0)) == EVENT_TOUCH_END,
+      "X11 XI2 touch end releases the active contact")
+
+   touch_win = _xi_touch_from_data(touch_win, XI_TouchBegin, touch_data, []).get(0)
+   def focus_event = zalloc(48)
+   def focus_out = _translate_focus_out_event(touch_win, focus_event, [],
+      0, 101, 1, 0, CURSOR_MODE_NORMAL, false, false, false)
+   def focus_events = focus_out.get(1)
+   assert(touch_count(focus_out.get(0)) == 0 && focus_events.len == 2 &&
+      ui_event.event_type(focus_events.get(0)) == EVENT_TOUCH_CANCEL &&
+      ui_event.event_type(focus_events.get(1)) == EVENT_FOCUS_OUT,
+      "X11 focus loss cancels contacts before publishing focus out")
+   free(focus_event)
+   free(touch_data)
+}
+
 fn get_key_name(any win, int key, int scancode) str {
    "Returns the layout-specific name of the specified printable key."
    if !win || !is_dict(win) { return "" }
@@ -5808,6 +6253,8 @@ fn close_basic_window(any win) bool {
    def handle = win.get("handle", 0)
    def colormap = win.get("colormap", 0)
    if win.get("clipboard_owned", false) { _push_selection_to_manager(win) }
+   if win.get("xdnd_drag_active", false) { _xdnd_source_finish(win) }
+   if win.get("xdnd_selection", 0) { _c_xset_selection_owner(_x11_raw(display), win.get("xdnd_selection", 0), 0, CurrentTime) }
    if ic { _c_xdestroyic(_x11_raw(ic)) }
    if colormap && display { free_colormap(display, colormap) }
    if handle && display { destroy_window_raw(display, handle) }
@@ -6081,24 +6528,32 @@ fn xdnd_begin_drag(any win, any data, str mime_type="text/uri-list") bool {
    def handle = win.get("handle", 0)
    if !display || !handle { return false }
    def xdnd_type_list = intern_atom(display, "XdndTypeList")
-   def nytrix_dnd_data = intern_atom(display, "_NYTRIX_DND_DATA")
    def xdnd_selection = intern_atom(display, "XdndSelection")
    def mime_atom = intern_atom(display, mime_type)
    if !xdnd_type_list || !mime_atom { return false }
    def type_buf = zalloc(8)
    if !type_buf { return false }
    store32(type_buf, mime_atom, 0)
-   XChangeProperty(display, handle, xdnd_type_list, XA_ATOM, 32, PropModeReplace, type_buf, 1)
+   _c_xchange_property(_x11_raw(display), _x11_raw(handle), _x11_raw(xdnd_type_list), XA_ATOM, 32, PropModeReplace, type_buf, 1)
    free(type_buf)
-   if data && is_str(data) && xdnd_selection {
-      def cs = cstr(data)
-      def utf8 = intern_atom(display, "UTF8_STRING")
-      if utf8 { XChangeProperty(display, handle, nytrix_dnd_data, utf8, 8, PropModeReplace, cs, data.len) }
-      XSetSelectionOwner(display, xdnd_selection, handle, CurrentTime)
-   }
-   XGrabPointer(display, handle, 1,
+   if !is_str(data) || data.len == 0 || !xdnd_selection { return false }
+   _c_xset_selection_owner(_x11_raw(display), xdnd_selection, handle, CurrentTime)
+   if _c_xget_selection_owner(_x11_raw(display), xdnd_selection) != handle { return false }
+   win["xdnd_drag_uri_list"] = data
+   win["xdnd_drag_selection"] = xdnd_selection
+   win["xdnd_drag_active"] = true
+   win["xdnd_drag_target"] = 0
+   win["xdnd_drag_accepted"] = false
+   win["xdnd_drag_finished"] = false
+   def grab = _c_xgrab_pointer(_x11_raw(display), _x11_raw(handle), 0,
       bor(ButtonPressMask, bor(ButtonReleaseMask, PointerMotionMask)),
       GrabModeAsync, GrabModeAsync, 0, 0, CurrentTime)
+   if grab != GrabSuccess {
+      win["xdnd_drag_active"] = false
+      _c_xset_selection_owner(_x11_raw(display), xdnd_selection, 0, CurrentTime)
+      return false
+   }
+   win = _xdnd_source_motion(win)
    flush(display)
    true
 }
@@ -6114,7 +6569,7 @@ fn _handle_xdnd_finished(any win, any display, any event_ptr) any {
    if !win || !display || !event_ptr { return win }
    def success = band(load64_h(event_ptr, 64), 1) != 0
    win["xdnd_drag_finished"] = success
-   XUngrabPointer(display, CurrentTime)
+   _c_xungrab_pointer(_x11_raw(display), CurrentTime)
    flush(display)
    win
 }

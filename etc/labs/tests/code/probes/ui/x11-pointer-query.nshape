@@ -1,0 +1,34 @@
+shape x11-pointer-query {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "x11"]
+  template ny-test-case
+  flags "--native-only -O2 --no-progress"
+  timeout 30
+  expect compile_and_run
+  expect_stdout "X11-POINTER-QUERY-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.linux.x11 as x11
+use core.common as common
+
+if common.env_trim("DISPLAY").len == 0 {
+  print("X11-POINTER-QUERY-OK")
+  exit(0)
+}
+def probe_display = x11.open_display()
+if !probe_display {
+  print("X11-POINTER-QUERY-OK")
+  exit(0)
+}
+x11.close_display(probe_display)
+
+mut win = x11.create_basic_window("X11 pointer query", 140, 90, 30, 30)
+assert(win.get("handle", 0), "X11 window opens under DISPLAY")
+defer { x11.destroy_basic_window(win) }
+x11.set_cursor_pos(win, 37, 29)
+def pos = x11.get_cursor_pos(win)
+assert(pos == [37.0, 29.0], "XQueryPointer returns local coordinates: " + to_str(pos))
+print("X11-POINTER-QUERY-OK")
+NY
+}

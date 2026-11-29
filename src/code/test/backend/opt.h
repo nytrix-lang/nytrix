@@ -33,6 +33,7 @@
 #define MAP_FAILED ((void *)(intptr_t)-1)
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 static inline int nyr_opt_setenv(const char *name, const char *value) {
@@ -51,37 +52,68 @@ static inline int nyr_opt_unsetenv(const char *name) {
 #endif
 }
 
-static inline void *nyr_opt_execmem_alloc(size_t size) {
+/* Clang's function sanitizer reads a type-metadata marker eight bytes before
+ * indirect call targets. Generated machine code has no such C metadata. Keep
+ * a zero-filled readable, non-executable page before the code; a target at
+ * offset zero no longer causes the sanitizer's metadata read to fault. The
+ * code remains page aligned, and RW -> RX protection and all execution checks
+ * are retained. */
+static inline size_t nyr_opt_execmem_page_size(void) {
 #ifdef _WIN32
-  void *mapping =
-      VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-  return mapping ? mapping : MAP_FAILED;
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  return (size_t)info.dwPageSize;
 #else
-  return mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-              -1, 0);
+  long size = sysconf(_SC_PAGESIZE);
+  return size > 0 ? (size_t)size : 0;
+#endif
+}
+
+static inline void *nyr_opt_execmem_alloc(size_t size) {
+  size_t page = nyr_opt_execmem_page_size();
+  if (page < 8 || !size || size > SIZE_MAX - page)
+    return MAP_FAILED;
+#ifdef _WIN32
+  void *base = VirtualAlloc(NULL, size + page, MEM_RESERVE | MEM_COMMIT,
+                            PAGE_READWRITE);
+  return base ? (unsigned char *)base + page : MAP_FAILED;
+#else
+  void *base = mmap(NULL, size + page, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return base == MAP_FAILED ? MAP_FAILED : (unsigned char *)base + page;
 #endif
 }
 
 static inline int nyr_opt_execmem_protect(void *mapping, size_t size) {
+  size_t page = nyr_opt_execmem_page_size();
+  if (!mapping || mapping == MAP_FAILED || page < 8 || !size ||
+      size > SIZE_MAX - page)
+    return -1;
+  unsigned char *base = (unsigned char *)mapping - page;
 #ifdef _WIN32
   DWORD old_protection;
-  if (VirtualProtect(mapping, size, PAGE_EXECUTE_READ, &old_protection) == 0 ||
+  if (VirtualProtect(base, page, PAGE_READONLY, &old_protection) == 0 ||
+      VirtualProtect(mapping, size, PAGE_EXECUTE_READ, &old_protection) == 0 ||
       FlushInstructionCache(GetCurrentProcess(), mapping, size) == 0)
     return -1;
   return 0;
 #else
+  if (mprotect(base, page, PROT_READ) != 0)
+    return -1;
   return mprotect(mapping, size, PROT_READ | PROT_EXEC);
 #endif
 }
 
 static inline void nyr_opt_execmem_free(void *mapping, size_t size) {
-  if (mapping == MAP_FAILED)
+  size_t page = nyr_opt_execmem_page_size();
+  if (!mapping || mapping == MAP_FAILED || page < 8 || !size ||
+      size > SIZE_MAX - page)
     return;
+  unsigned char *base = (unsigned char *)mapping - page;
 #ifdef _WIN32
-  (void)size;
-  (void)VirtualFree(mapping, 0, MEM_RELEASE);
+  (void)VirtualFree(base, 0, MEM_RELEASE);
 #else
-  (void)munmap(mapping, size);
+  (void)munmap(base, size + page);
 #endif
 }
 

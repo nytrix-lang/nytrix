@@ -442,6 +442,17 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
                    op2 == 0x28 ? reg_name : rm_name,
                    op2 == 0x28 ? rm_name : reg_name);
         }
+      } else if (op2 >= 0x54 && op2 <= 0x57 && i < n && !rep) {
+        static const char *const ps[] = {"andps", "andnps", "orps", "xorps"};
+        static const char *const pd[] = {"andpd", "andnpd", "orpd", "xorpd"};
+        unsigned char mr = b[i++];
+        reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
+        char rm_name[192];
+        if (!nyr_x64_vec_rm(b, n, &i, mr, rex, 128, 16, rm_name,
+                            sizeof(rm_name)))
+          goto unsupported;
+        DIS_SET(m, (op16 ? pd : ps)[op2 - 0x54]);
+        snprintf(args, sizeof(args), "xmm%u, %s", reg, rm_name);
       } else if ((op2 == 0x6f || op2 == 0x7f) && i < n &&
                  ((rep == 0xf3 && !op16) || (op16 && !rep))) {
         unsigned char mr = b[i++];
@@ -1385,6 +1396,16 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
       default:
         break;
       }
+      /* The eight legacy ALU families share the same ModRM encoding:
+       * bit 0 selects byte versus operand width; bit 1 selects direction.
+       * This covers both register lanes and memory forms, including REX.
+       */
+      if (op < 0x40 && (op & 7) < 4) {
+        static const char *const alu[] = {"add", "or", "adc", "sbb",
+                                          "and", "sub", "xor", "cmp"};
+        mn = alu[op >> 3];
+        dir = (op & 2) != 0;
+      }
       if (acc) {
         /*
          * ALU imm-acc: `48 05 imm32` = add rax, imm32 (sign extended).
@@ -1400,10 +1421,10 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         DIS_SET(m, mn);
         if (iv < 0)
           snprintf(args, sizeof(args), "%s, -0x%" PRIx64,
-                   nyr_x64_reg((op & 1) ? rb : 0, width, rex), (uint64_t)-iv);
+                   nyr_x64_reg(0, width, rex), (uint64_t)-iv);
         else
           snprintf(args, sizeof(args), "%s, 0x%" PRIx64,
-                   nyr_x64_reg((op & 1) ? rb : 0, width, rex), (uint64_t)iv);
+                   nyr_x64_reg(0, width, rex), (uint64_t)iv);
         goto decoded;
       }
       if (mn) {
@@ -1412,7 +1433,8 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         unsigned char mr = b[i++];
         reg = ((mr >> 3) & 7) + ((rex & 4) ? 8 : 0);
         char lhs[128], rhs[128];
-        unsigned width = op == 0x84 || op == 0x88 || op == 0x8a ? 1 : w;
+        unsigned width = (op < 0x40 && (op & 7) < 4 && !(op & 1)) ||
+                                 op == 0x84 || op == 0x88 || op == 0x8a ? 1 : w;
         if (!nyr_x64_rm(b, n, &i, mr, rex, op == 0x8d ? 0 : width, lhs,
                         sizeof(lhs)))
           goto unsupported;

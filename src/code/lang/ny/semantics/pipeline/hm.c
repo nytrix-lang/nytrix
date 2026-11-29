@@ -2,7 +2,7 @@
  * HM type checker: constraint-based Hindley-Milner inference engine
  * with arena allocation, unification, and type-variable management.
  */
-#include "code/lang/ny/parser/index_expr.h"
+#include "code/lang/ny/parser/linearindex.h"
 #include "base/debug.h"
 #include "base/loader.h"
 #include "code/lang/ny/semantics/ownership.h"

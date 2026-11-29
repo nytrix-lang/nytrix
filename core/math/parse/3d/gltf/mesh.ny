@@ -990,7 +990,7 @@ fn _gltf_indexed_append_instance_parts(
          def world_bounds = mat._gltf_part_world_bounds(lbs, model)
          if part_visible { scene_bounds = mat._gltf_scene_bounds_accum_part(scene_bounds, world_bounds) }
          def skin_state = scn._gltf_resolve_part_skin(gltf_data, g, data, nodes, part_node_idx, meta, vptr, vcnt)
-         parts = parts.append(_gltf_make_indexed_part_from_state(vptr,
+         mut part = _gltf_make_indexed_part_from_state(vptr,
                vcnt,
                iptr,
                icnt,
@@ -1005,7 +1005,9 @@ fn _gltf_indexed_append_instance_parts(
                has_gpu_instancing,
                prim_mode,
                world_bounds,
-               packed_color))
+               packed_color)
+         if bool(meta.get("is_backdrop", false)) { part["is_backdrop"] = true }
+         parts = parts.append(part)
          smi += 1
       }
       mi += 1
@@ -1098,6 +1100,14 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
          def prim = primitives.get(pi)
          mut meta = _gltf_prim_meta(prim, accs)
          if is_dict(meta) {
+            ;; Named skybox meshes are environmental framing geometry, not the
+            ;; scene subject. Keep them renderable, but exclude them from the
+            ;; automatic fit bounds just like explicitly detected backdrop
+            ;; planes.
+            def mesh_name = str.lower(to_str(mesh.get("name", "")))
+            meta["is_backdrop"] = mesh_name == "skbox" ||
+               str.find(mesh_name, "skybox") >= 0 ||
+               str.find(mesh_name, "skydome") >= 0
             def targets = prim.get("targets", 0)
             def targets_n = is_list(targets) ? targets.len : 0
             if targets_n > 0 {

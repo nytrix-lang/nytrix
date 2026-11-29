@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 
 static bool summary_emitted = false;
 
@@ -209,6 +212,15 @@ typedef struct ny_trace_memo_t {
  * new thread's TLS block at creation.
  */
 static _Thread_local ny_trace_memo_t *g_trace_memo;
+#if !defined(_WIN32)
+static pthread_key_t g_trace_memo_key;
+static pthread_once_t g_trace_memo_key_once = PTHREAD_ONCE_INIT;
+static int g_trace_memo_key_status = -1;
+
+static void ny_trace_memo_key_init(void) {
+  g_trace_memo_key_status = pthread_key_create(&g_trace_memo_key, free);
+}
+#endif
 
 bool ny_trace_enabled(const char *env) {
   if (!env)
@@ -223,9 +235,18 @@ bool ny_trace_enabled(const char *env) {
   for (size_t i = 0; i < len; ++i)
     h = (h ^ (unsigned char)env[i]) * 16777619u;
   if (!g_trace_memo) {
-    g_trace_memo = calloc(256, sizeof(*g_trace_memo));
-    if (!g_trace_memo)
+    ny_trace_memo_t *memo = calloc(256, sizeof(*memo));
+    if (!memo)
       return ny_trace_enabled_uncached(env);
+#if !defined(_WIN32)
+    if (pthread_once(&g_trace_memo_key_once, ny_trace_memo_key_init) != 0 ||
+        g_trace_memo_key_status != 0 ||
+        pthread_setspecific(g_trace_memo_key, memo) != 0) {
+      free(memo);
+      return ny_trace_enabled_uncached(env);
+    }
+#endif
+    g_trace_memo = memo;
   }
   ny_trace_memo_t *m = &g_trace_memo[h & 255u];
   if (m->valid && m->generation == ny_env_generation &&

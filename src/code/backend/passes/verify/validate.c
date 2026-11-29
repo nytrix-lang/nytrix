@@ -1304,6 +1304,87 @@ static Z3_ast nyr_smt_copy_struct_valid(Z3_context z3, Z3_sort bv,
                               Z3_mk_and(z3, 2, (Z3_ast[]){no_wrap, disjoint})});
 }
 
+/* Recognize only an internal local base. Local bases are generated
+ * by nyr_smt_local_base, and the solver constrains their eight-byte regions
+ * to be disjoint and non-wrapping. User symbols and external pointers use
+ * different declarations. Do not infer disjointness for out-of-slot offsets,
+ * arbitrary arithmetic, or other pointer kinds. */
+static bool nyr_smt_is_local_base(Z3_context z3, Z3_ast address) {
+  if (Z3_get_ast_kind(z3, address) != Z3_APP_AST)
+    return false;
+  Z3_app app = Z3_to_app(z3, address);
+  Z3_func_decl decl = Z3_get_app_decl(z3, app);
+  if (Z3_get_decl_kind(z3, decl) != Z3_OP_UNINTERPRETED ||
+      Z3_get_app_num_args(z3, app) != 0)
+    return false;
+  Z3_symbol name = Z3_get_decl_name(z3, decl);
+  if (Z3_get_symbol_kind(z3, name) != Z3_STRING_SYMBOL)
+    return false;
+  static const char prefix[] = "nyir.tv.local.";
+  const char *s = Z3_get_symbol_string(z3, name);
+  if (!s || strncmp(s, prefix, sizeof(prefix) - 1))
+    return false;
+  s += sizeof(prefix) - 1;
+  if (!*s)
+    return false;
+  for (; *s; ++s)
+    if (*s < '0' || *s > '9')
+      return false;
+  return true;
+}
+
+/* A normalized BV base plus a constant offset, including offset zero.
+ * Comparing offsets on the same base is exact even for modular wraparound. */
+static Z3_ast nyr_smt_byte_base(Z3_context z3, Z3_ast address,
+                                uint64_t *offset) {
+  *offset = 0;
+  if (Z3_get_ast_kind(z3, address) == Z3_APP_AST) {
+    Z3_app app = Z3_to_app(z3, address);
+    if (Z3_get_decl_kind(z3, Z3_get_app_decl(z3, app)) == Z3_OP_BADD &&
+        Z3_get_app_num_args(z3, app) == 2) {
+      Z3_ast a = Z3_get_app_arg(z3, app, 0);
+      Z3_ast b = Z3_get_app_arg(z3, app, 1);
+      if (Z3_is_numeral_ast(z3, a) &&
+          Z3_get_numeral_uint64(z3, a, offset))
+        return b;
+      if (Z3_is_numeral_ast(z3, b) &&
+          Z3_get_numeral_uint64(z3, b, offset))
+        return a;
+    }
+  }
+  return address;
+}
+
+/* Exact read-over-write reduction using modular offsets on identical bases
+ * and the existing local-region constraints. Keep unknown aliases as array selects. In particular, do
+ * not turn an external-pointer access into a disjointness assumption. */
+static Z3_ast nyr_smt_memory_select(Z3_context z3, Z3_ast bytes,
+                                    Z3_ast address) {
+  uint64_t offset;
+  Z3_ast base = nyr_smt_byte_base(z3, address, &offset);
+  bool local = offset < 8 && nyr_smt_is_local_base(z3, base);
+  while (Z3_get_ast_kind(z3, bytes) == Z3_APP_AST) {
+    Z3_app store = Z3_to_app(z3, bytes);
+    if (Z3_get_decl_kind(z3, Z3_get_app_decl(z3, store)) != Z3_OP_STORE ||
+        Z3_get_app_num_args(z3, store) != 3)
+      break;
+    Z3_ast at = Z3_get_app_arg(z3, store, 1);
+    if (Z3_is_eq_ast(z3, at, address))
+      return Z3_get_app_arg(z3, store, 2);
+    uint64_t other_offset;
+    Z3_ast other = nyr_smt_byte_base(z3, at, &other_offset);
+    if (Z3_is_eq_ast(z3, base, other)) {
+      if (offset == other_offset)
+        return Z3_get_app_arg(z3, store, 2);
+    } else if (!(local && other_offset < 8 &&
+                 nyr_smt_is_local_base(z3, other))) {
+      break;
+    }
+    bytes = Z3_get_app_arg(z3, store, 0);
+  }
+  return Z3_mk_select(z3, bytes, address);
+}
+
 static Z3_ast nyr_smt_memory_copy_struct(Z3_context z3, Z3_sort bv,
                                          Z3_ast bytes, Z3_ast dst, Z3_ast src,
                                          unsigned size) {
@@ -1311,7 +1392,7 @@ static Z3_ast nyr_smt_memory_copy_struct(Z3_context z3, Z3_sort bv,
     Z3_ast offset = Z3_mk_int64(z3, i, bv);
     Z3_ast source = Z3_mk_bvadd(z3, src, offset);
     Z3_ast destination = Z3_mk_bvadd(z3, dst, offset);
-    Z3_ast value = Z3_mk_select(z3, bytes, source);
+    Z3_ast value = nyr_smt_memory_select(z3, bytes, Z3_simplify(z3, source));
     bytes = Z3_mk_store(z3, bytes, destination, value);
   }
   return bytes;
@@ -1322,7 +1403,7 @@ static Z3_ast nyr_smt_memory_load32(Z3_context z3, Z3_sort bv, Z3_ast bytes,
   Z3_ast value = NULL;
   for (unsigned i = 0; i < 4; ++i) {
     Z3_ast at = nyr_smt_address_add_const(z3, bv, address, i);
-    Z3_ast byte = Z3_mk_select(z3, bytes, at);
+    Z3_ast byte = nyr_smt_memory_select(z3, bytes, at);
     value = value ? Z3_mk_concat(z3, byte, value) : byte;
   }
   return value;
@@ -1330,9 +1411,9 @@ static Z3_ast nyr_smt_memory_load32(Z3_context z3, Z3_sort bv, Z3_ast bytes,
 
 static Z3_ast nyr_smt_memory_load16(Z3_context z3, Z3_sort bv, Z3_ast bytes,
                                     Z3_ast address) {
-  Z3_ast low = Z3_mk_select(z3, bytes, address);
+  Z3_ast low = nyr_smt_memory_select(z3, bytes, Z3_simplify(z3, address));
   Z3_ast high_address = nyr_smt_address_add_const(z3, bv, address, 1);
-  Z3_ast high = Z3_mk_select(z3, bytes, high_address);
+  Z3_ast high = nyr_smt_memory_select(z3, bytes, high_address);
   Z3_ast value = Z3_mk_concat(z3, high, low);
   return Z3_mk_zero_ext(z3, 48, value);
 }
@@ -1342,7 +1423,7 @@ static Z3_ast nyr_smt_memory_load64(Z3_context z3, Z3_sort bv, Z3_ast bytes,
   Z3_ast value = NULL;
   for (unsigned i = 0; i < 8; ++i) {
     Z3_ast at = nyr_smt_address_add_const(z3, bv, address, i);
-    Z3_ast byte = Z3_mk_select(z3, bytes, at);
+    Z3_ast byte = nyr_smt_memory_select(z3, bytes, at);
     value = value ? Z3_mk_concat(z3, byte, value) : byte;
   }
   value = Z3_simplify(z3, value);
@@ -2774,10 +2855,74 @@ static bool nyr_smt_function_supported(const nyr_func_t *f) {
   return ok;
 }
 
+/* Searching for a counterexample in a concrete memory layout is much cheaper
+ * than immediately bit-blasting floating-point arithmetic on symbolic array
+ * selects. This is a SAT-only fast path: a restricted UNSAT/unknown result
+ * says nothing about equivalence and must fall back to the original solver.
+ * The probe copies every original assertion and never changes its parameters.
+ */
+static bool nyr_smt_fp_memory_witness(Z3_context z3, Z3_solver solver,
+                                     size_t nloc) {
+  if (!nloc || nloc > 16)
+    return false;
+  Z3_solver probe = Z3_mk_solver(z3);
+  Z3_solver_inc_ref(z3, probe);
+  Z3_params params = Z3_mk_params(z3);
+  Z3_params_inc_ref(z3, params);
+  Z3_params_set_uint(z3, params, Z3_mk_string_symbol(z3, "timeout"), 100);
+  Z3_solver_set_params(z3, probe, params);
+  Z3_params_dec_ref(z3, params);
+  Z3_ast_vector assertions = Z3_solver_get_assertions(z3, solver);
+  Z3_ast_vector_inc_ref(z3, assertions);
+  unsigned count = Z3_ast_vector_size(z3, assertions);
+  for (unsigned i = 0; i < count; ++i)
+    Z3_solver_assert(z3, probe, Z3_ast_vector_get(z3, assertions, i));
+  Z3_ast_vector_dec_ref(z3, assertions);
+
+  Z3_sort bv = Z3_mk_bv_sort(z3, 64), byte = Z3_mk_bv_sort(z3, 8);
+  ny_smt_memory_t memory = nyr_smt_memory_model(z3, bv);
+  Z3_ast bytes = Z3_mk_const_array(z3, bv, Z3_mk_int64(z3, 0, byte));
+  for (size_t i = 0; i < nloc; ++i) {
+    char name[32];
+    snprintf(name, sizeof(name), "L%zu", i);
+    Z3_ast local = Z3_mk_const(z3, Z3_mk_string_symbol(z3, name), bv);
+    int64_t address = (int64_t)(i + 1) * 0x4000;
+    Z3_solver_assert(z3, probe, Z3_mk_eq(z3, local,
+                                        Z3_mk_int64(z3, address, bv)));
+    Z3_solver_assert(z3, probe,
+                     Z3_mk_eq(z3, nyr_smt_local_base(z3, bv, i),
+                              Z3_mk_int64(z3, 0x1000 + (int64_t)i * 16, bv)));
+    /* A mixed finite/exceptional corpus catches changes to FP memory
+     * operations, including omitted writes, without assuming disjointness
+     * in the actual proof. Alternate zero-filled and NaN-containing regions. */
+    if (i & 1) {
+      bytes = Z3_mk_store(z3, bytes, Z3_mk_int64(z3, address + 30, bv),
+                          Z3_mk_int64(z3, 0xf8, byte));
+      bytes = Z3_mk_store(z3, bytes, Z3_mk_int64(z3, address + 31, bv),
+                          Z3_mk_int64(z3, 0x7f, byte));
+    }
+  }
+  Z3_solver_assert(z3, probe, Z3_mk_eq(z3, memory.initial_bytes, bytes));
+  bool found = Z3_solver_check(z3, probe) == Z3_L_TRUE;
+  Z3_solver_dec_ref(z3, probe);
+  return found;
+}
+
+static bool nyr_smt_needs_fp_memory_probe(const nyr_func_t *f) {
+  bool cast = false, writes = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    cast |= in->op == NYIR_F64_TO_I64 || in->op == NYIR_F32_TO_I64;
+    writes |= (in->effects & NYIR_EFFECT_WRITE_MEMORY) != 0;
+  }
+  return cast && writes;
+}
+
 static bool nyr_smt_results_equivalent(Z3_context z3, Z3_solver solver,
                                        Z3_ast valid_before, Z3_ast value_before,
                                        Z3_ast valid_after, Z3_ast value_after,
-                                       bool cfg, char *err, size_t err_len) {
+                                       bool cfg, size_t witness_locals,
+                                       char *err, size_t err_len) {
   bool valid_same = Z3_is_eq_ast(z3, valid_before, valid_after);
   bool value_same = Z3_is_eq_ast(z3, value_before, value_after);
   if (valid_same && value_same)
@@ -2788,7 +2933,9 @@ static bool nyr_smt_results_equivalent(Z3_context z3, Z3_solver solver,
       ny_trace_line("TV_SMT", "checking definedness equivalence");
     Z3_solver_push(z3, solver);
     Z3_solver_assert(z3, solver, Z3_mk_xor(z3, valid_before, valid_after));
-    Z3_lbool status = Z3_solver_check(z3, solver);
+    Z3_lbool status = nyr_smt_fp_memory_witness(z3, solver, witness_locals)
+                          ? Z3_L_TRUE
+                          : Z3_solver_check(z3, solver);
     Z3_solver_pop(z3, solver, 1);
     if (ny_trace_enabled("NY_TRACE_TV_SMT"))
       ny_trace_line("TV_SMT", "definedness query status=%d", (int)status);
@@ -2907,7 +3054,9 @@ bool nyr_tv_smt_equiv(const nyr_func_t *before, const nyr_func_t *after,
                      "SMT CFG TV: bounded exploration incomplete");
     }
     bool ok = nyr_smt_results_equivalent(
-        z3, solver, rb.valid, rb.value, ra.valid, ra.value, true, err, err_len);
+        z3, solver, rb.valid, rb.value, ra.valid, ra.value, true,
+        nyr_smt_needs_fp_memory_probe(before) || nyr_smt_needs_fp_memory_probe(after)
+            ? nloc : 0, err, err_len);
     free(locals);
     nyr_smt_memory_free(&memory);
     Z3_solver_dec_ref(z3, solver);
@@ -2980,7 +3129,9 @@ bool nyr_tv_smt_equiv(const nyr_func_t *before, const nyr_func_t *after,
     return nyr_tv_equiv_straightline(before, after, 64, err, err_len);
   }
   bool ok = nyr_smt_results_equivalent(z3, solver, valid_b, ret_b, valid_a,
-                                       ret_a, false, err, err_len);
+                                       ret_a, false,
+                                       nyr_smt_needs_fp_memory_probe(before) || nyr_smt_needs_fp_memory_probe(after)
+                                           ? nloc : 0, err, err_len);
 
   free(locals);
   nyr_smt_memory_free(&memory);

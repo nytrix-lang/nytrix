@@ -1,0 +1,15 @@
+shape cocoa-ime-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-ime-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.cocoa as cocoa
+
+cocoa.get_backend_name()
+NY
+}

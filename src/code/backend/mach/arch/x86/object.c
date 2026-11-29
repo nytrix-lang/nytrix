@@ -2399,6 +2399,44 @@ static bool nyr_x64_obj_append_function_debug_options(
   snprintf(def->name, sizeof(def->name), "%s", symbol_name);
   def->off = base;
   def->size = ctx.code.len;
+  /* GNU labels-as-values can be stored in static initializer tables. Such
+   * relocations need actual local ELF symbols at each address-taken label;
+   * branch patch records alone do not make the target linkable. */
+  for (size_t i = 0; i < nyir->len; ++i) {
+    const nyr_inst_t *label = &nyir->data[i];
+    if (label->op != NYIR_LABEL ||
+        !(label->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+      continue;
+    bool found = false;
+    size_t off = 0;
+    for (size_t l = 0; l < ctx.label_count; ++l) {
+      if (ctx.labels[l].label == label->imm) {
+        off = ctx.labels[l].off;
+        found = true;
+        break;
+      }
+    }
+    if (!found || *def_count >= NY_NATIVE_MAX_DEFS) {
+      nyr_set_error(err, err_len,
+                    "x86-64 object writer: missing computed-goto target or symbol capacity");
+      nyr_x64_obj_ctx_free(&ctx);
+      return false;
+    }
+    char label_name[256];
+    int n = snprintf(label_name, sizeof(label_name), ".Lnyir_%s_L%lld",
+                     symbol_name, (long long)label->imm);
+    if (n < 0 || (size_t)n >= sizeof(label_name) ||
+        nyr_x64_obj_def_index(defs, *def_count, label_name) >= 0) {
+      nyr_set_error(err, err_len,
+                    "x86-64 object writer: invalid computed-goto label symbol");
+      nyr_x64_obj_ctx_free(&ctx);
+      return false;
+    }
+    nyr_x64_obj_symbol_def_t *label_def = &defs[(*def_count)++];
+    snprintf(label_def->name, sizeof(label_def->name), "%s", label_name);
+    label_def->off = base + off;
+    label_def->is_local = true;
+  }
   for (size_t i = 0; i < ctx.reloc_count; ++i) {
     relocs[*reloc_count] = ctx.relocs[i];
     relocs[*reloc_count].disp_off += base;
@@ -3258,7 +3296,14 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
            ny_x64_obj_store_value_rax(c, in->dst);
   }
   case NYIR_LABEL:
-    return ny_x64_obj_add_label(c, in->imm);
+    /* IBT requires an ENDBR64 at every label reachable via a computed
+     * goto. Record the label before the landing-pad instruction so address
+     * tables and label symbols point exactly to the ENDBR64 byte sequence. */
+    return ny_x64_obj_add_label(c, in->imm) &&
+           (!(in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) ||
+            !c->cf_protection_branch ||
+            ny_x64_obj_bytes(c, (const unsigned char[]){0xf3, 0x0f, 0x1e, 0xfa},
+                             4));
   case NYIR_LOAD_LOCAL:
     if (in->imm < 0 || in->imm >= c->local_slots) {
       nyr_set_error(c->err, c->err_len,
@@ -3307,6 +3352,28 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     }
     bool got = c->position_independent &&
                !(in->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE);
+    if (in->flags & NYIR_INST_F_KERNEL_ABS32S) {
+      /* In -mcmodel=kernel the signed 32-bit immediate is the complete
+       * linked symbol address. This emits R_X86_64_32S, like GCC, rather
+       * than the PC32 jump-table reference which objtool warns about. */
+      bool colored = c->value_reg && c->value_reg[in->dst] >= 0;
+      int reg = colored ? c->value_reg[in->dst] : 0;
+      char sym[256];
+      if (!ny_x86_obj_reloc_symbol(sym, sizeof(sym), c->target, in->symbol))
+        return false;
+      if (!ny_x64_obj_bytes(c,
+                            (const unsigned char[]){
+                                (unsigned char)(0x48 | (reg >= 8 ? 1 : 0)),
+                                0xc7,
+                                (unsigned char)(0xc0 | (reg & 7))},
+                            3))
+        return false;
+      size_t imm = c->code.len;
+      if (!ny_x64_obj_i32(c, 0) ||
+          !ny_x64_obj_add_reloc(c, sym, imm, NY_RELOC_X86_64_32S))
+        return false;
+      return colored || ny_x64_obj_store_value_rax(c, in->dst);
+    }
     if (c->value_reg && c->value_reg[in->dst] >= 0) {
       int reg = c->value_reg[in->dst];
       unsigned char op[] = {(unsigned char)(0x48 | (reg >= 8 ? 0x04 : 0)),
@@ -3363,6 +3430,40 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
       return false;
     size_t disp = c->code.len;
     return ny_x64_obj_i32(c, 0) && ny_x64_obj_add_patch(c, in->imm, disp);
+  }
+  case NYIR_BR_INDIRECT: {
+    /* A computed goto changes control flow within the current function.
+     * Indirect *jumps* need retpolines too when requested: emitting ff /4
+     * would violate the Linux MITIGATION_RETPOLINE objtool invariant. */
+    if (!ny_x64_obj_load_value_rax(c, in->a))
+      return false;
+    if (c->retpoline_indirect_calls) {
+      if (!ny_x64_obj_u8(c, 0xe9))
+        return false;
+      size_t disp = c->code.len;
+      char symbol[256];
+      const char *prefix = c->target->symbol_prefix
+                               ? c->target->symbol_prefix : "";
+      int written = snprintf(symbol, sizeof(symbol),
+                             "%s__x86_indirect_thunk_rax", prefix);
+      return written > 0 && (size_t)written < sizeof(symbol) &&
+             ny_x64_obj_i32(c, 0) &&
+             ny_x64_obj_add_reloc(c, symbol, disp, NY_RELOC_PLT32);
+    }
+    if (c->retpoline_inline_calls) {
+      /* Unlike an indirect *call*, a jump must not leave an extra return
+       * address on the stack. The capture overwrites the sole CALL return
+       * slot with the computed label and RET performs the indirect jump. */
+      static const unsigned char jump_retpoline[] = {
+          0xe8, 0x0a, 0x00, 0x00, 0x00, /* call capture */
+          0xf3, 0x90,                   /* speculation trap: pause */
+          0x0f, 0xae, 0xe8,             /* lfence */
+          0xe9, 0xf6, 0xff, 0xff, 0xff, /* jmp trap */
+          0x48, 0x89, 0x04, 0x24,       /* capture: mov rax,(rsp) */
+          0xc3};                        /* ret to computed label */
+      return ny_x64_obj_bytes(c, jump_retpoline, sizeof(jump_retpoline));
+    }
+    return ny_x64_obj_bytes(c, (const unsigned char[]){0xff, 0xe0}, 2);
   }
   case NYIR_BR_IF: {
     if (!ny_x64_obj_load_value_rax(c, in->a) ||
@@ -4673,6 +4774,78 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
         return false;
       return ny_x64_obj_bytes(c, forms[form].extend, forms[form].extend_len) &&
              ny_x64_obj_store_value_rax(c, in->dst);
+    }
+    if (in->imm == -50) {
+      static const struct {
+        const char *symbol;
+        unsigned char extend[4];
+        unsigned char extend_len;
+      } forms[] = {{"xaddbu", {0x0f, 0xb6, 0xc2}, 3},
+                   {"xaddbs", {0x48, 0x0f, 0xbe, 0xc2}, 4},
+                   {"xaddwu", {0x0f, 0xb7, 0xc2}, 3},
+                   {"xaddws", {0x48, 0x0f, 0xbf, 0xc2}, 4},
+                   {"xaddlu", {0x89, 0xd0}, 2},
+                   {"xaddls", {0x48, 0x63, 0xc2}, 3},
+                   {"xaddq", {0x48, 0x89, 0xd0}, 3}};
+      size_t form = 0;
+      while (form < sizeof(forms) / sizeof(forms[0]) &&
+             strcmp(in->symbol, forms[form].symbol) != 0)
+        ++form;
+      if (form == sizeof(forms) / sizeof(forms[0]) || in->dst < 0 ||
+          in->a < 0 || in->b < 0 || in->c != -1)
+        return false;
+      return ny_x64_obj_load_value_rax(c, in->b) &&
+             ny_x64_obj_bytes(c, (const unsigned char[]){0x48, 0x89, 0xc2}, 3) &&
+             ny_x64_obj_load_value_rax(c, in->a) &&
+             ny_x64_obj_u8(c, 0xf0) &&
+             (form < 2 || form > 3 || ny_x64_obj_u8(c, 0x66)) &&
+             (form != 6 || ny_x64_obj_u8(c, 0x48)) &&
+             ny_x64_obj_bytes(c, (const unsigned char[]){0x0f,
+                              form < 2 ? 0xc0 : 0xc1, 0x10}, 3) &&
+             ny_x64_obj_bytes(c, forms[form].extend, forms[form].extend_len) &&
+             ny_x64_obj_store_value_rax(c, in->dst);
+    }
+    if (in->imm == -11 || in->imm == -12 || in->imm == -16 ||
+        in->imm == -145 || in->imm == -155) {
+      /* cmpxchg returns the observed old value in RAX. Stage its expected,
+       * replacement and address in distinct fixed registers before LOCK;
+       * loading the final operand must not clobber the earlier two. */
+      bool qword = in->imm == -16;
+      bool word = in->imm == -145;
+      bool byte = in->imm == -155;
+      const char *expected = qword ? "lock cmpxchgq %rdx, (%rcx)"
+                             : word ? "lock cmpxchgw %dx, (%rcx)"
+                             : byte ? "lock cmpxchgb %dl, (%rcx)"
+                                    : "lock cmpxchgl %edx, (%rcx)";
+      if (in->dst < 0 || in->a < 0 || in->b < 0 || in->c < 0 ||
+          strcmp(in->symbol, expected) != 0 ||
+          !ny_x64_obj_load_value_rax(c, in->b) ||
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x49, 0x89, 0xc1}, 3) ||
+          !ny_x64_obj_load_value_rax(c, in->c) ||
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x48, 0x89, 0xc2}, 3) ||
+          !ny_x64_obj_load_value_rax(c, in->a) ||
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x48, 0x89, 0xc1,
+                                                     0x4c, 0x89, 0xc8}, 6) ||
+          !ny_x64_obj_u8(c, 0xf0) ||
+          (qword && !ny_x64_obj_u8(c, 0x48)) ||
+          (word && !ny_x64_obj_u8(c, 0x66)) ||
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x0f,
+                                                      0xb0 + (byte ? 0 : 1),
+                                                      0x11}, 3))
+        return false;
+      if (in->imm == -11 &&
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x48, 0x63, 0xc0}, 3))
+        return false;
+      if (in->imm == -12 &&
+          !ny_x64_obj_bytes(c, (const unsigned char[]){0x89, 0xc0}, 2))
+        return false;
+      if (byte && !ny_x64_obj_bytes(c, (const unsigned char[]){0x0f, 0xb6,
+                                                              0xc0}, 3))
+        return false;
+      if (word && !ny_x64_obj_bytes(c, (const unsigned char[]){0x0f, 0xb7,
+                                                              0xc0}, 3))
+        return false;
+      return ny_x64_obj_store_value_rax(c, in->dst);
     }
     if (in->imm == -182) {
       static const struct {

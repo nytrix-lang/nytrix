@@ -2,13 +2,23 @@
  * Regression test for stable standard-module identity lookup.
  */
 #include "base/loader.h"
+#include "base/common.h"
 #include "code/lang/ny/parser/parser.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+
+static void release_owned_parser_arena(parser_t *parser) {
+  if (!parser || !parser->arena)
+    return;
+  arena_free(parser->arena);
+  free(parser->arena);
+  parser->arena = NULL;
+}
 
 int main(void) {
   int core_index = ny_std_find_module_by_name("core");
@@ -103,9 +113,12 @@ int main(void) {
       synthetic_module.module_features != NY_MODULE_FEATURE_STDLIB) {
     fprintf(stderr, "[module_identity] synthetic stdlib source did not resolve "
                     "its registered module ID\n");
+    release_owned_parser_arena(&parser);
+    parser_global_cleanup();
     return 1;
   }
   parser_leave_module_origin(&parser, previous);
+  release_owned_parser_arena(&parser);
   parser_global_cleanup();
 
   char parent[4096];

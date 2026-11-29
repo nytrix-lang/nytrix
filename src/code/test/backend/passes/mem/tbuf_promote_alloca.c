@@ -4,7 +4,7 @@
 #include "opt.h"
 
 static void build_typed_buffer_access(nyr_func_t *f, int64_t offset,
-                                      bool overflowing_offset, bool store,
+                                      int overflow_kind, bool store,
                                       size_t *allocation_index) {
   nyr_opt_begin(f);
   int count = nyr_opt_const(f, 1);
@@ -21,10 +21,18 @@ static void build_typed_buffer_access(nyr_func_t *f, int64_t offset,
                                            .imm = 2,
                                            .symbol = "rt_tbuf_new_typed_raw"});
   int byte_offset = nyr_opt_const(f, offset);
-  if (overflowing_offset) {
+  if (overflow_kind == 1) {
     int max = nyr_opt_const(f, INT64_MAX);
     int one = nyr_opt_const(f, 1);
     byte_offset = nyr_opt_binop(f, NYIR_ADD_I64, max, one);
+  } else if (overflow_kind == 2) {
+    int max = nyr_opt_const(f, INT64_MAX);
+    int two = nyr_opt_const(f, 2);
+    byte_offset = nyr_opt_binop(f, NYIR_MUL_I64, max, two);
+  } else if (overflow_kind == 3) {
+    int min = nyr_opt_const(f, INT64_MIN);
+    int minus_one = nyr_opt_const(f, -1);
+    byte_offset = nyr_opt_binop(f, NYIR_ADD_I64, min, minus_one);
   }
   int address = nyr_opt_binop(f, NYIR_ADD_I64, buffer, byte_offset);
   int result = -1;
@@ -38,11 +46,11 @@ static void build_typed_buffer_access(nyr_func_t *f, int64_t offset,
   nyr_opt_ret(f, result);
 }
 
-static int check_offset(int64_t offset, bool overflowing_offset, bool store,
+static int check_offset(int64_t offset, int overflow_kind, bool store,
                         bool expected_promotion) {
   nyr_func_t f;
   size_t allocation_index = 0;
-  build_typed_buffer_access(&f, offset, overflowing_offset, store,
+  build_typed_buffer_access(&f, offset, overflow_kind, store,
                             &allocation_index);
   bool ok = nyr_tbuf_promote_alloca(&f);
   bool promoted = f.data[allocation_index].op == NYIR_ALLOCA;
@@ -62,10 +70,12 @@ static int check_offset(int64_t offset, bool overflowing_offset, bool store,
 
 int main(void) {
   for (int store = 0; store <= 1; ++store) {
-    if (check_offset(0, false, store != 0, true) ||
-        check_offset(8, false, store != 0, false) ||
-        check_offset(-8, false, store != 0, false) ||
-        check_offset(0, true, store != 0, false))
+    if (check_offset(0, 0, store != 0, true) ||
+        check_offset(8, 0, store != 0, false) ||
+        check_offset(-8, 0, store != 0, false) ||
+        check_offset(0, 1, store != 0, false) ||
+        check_offset(0, 2, store != 0, false) ||
+        check_offset(0, 3, store != 0, false))
       return 1;
   }
   puts("[tbuf-promote-alloca] load/store bounds preserved");

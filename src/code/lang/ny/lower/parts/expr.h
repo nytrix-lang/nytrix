@@ -1512,6 +1512,9 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
      * memory reads. Dynamic list index reads instead return tagged words even
      * when inference has narrowed the element type to int. */
     if (e->as.call.args.len == 1 && e->as.call.args.data[0].val &&
+        !e->as.call.args.data[0].name && e->as.call.callee &&
+        e->as.call.callee->kind == NY_E_IDENT &&
+        !nyr_user_defined_fn(b, e->as.call.callee->as.ident.name) &&
         ny_native_call_leaf(e) && strcmp(ny_native_call_leaf(e), "int") == 0) {
       const expr_t *arg_expr = e->as.call.args.data[0].val;
       bool raw_dynamic_read = nyr_expr_is_raw_dynamic_read(b, arg_expr);

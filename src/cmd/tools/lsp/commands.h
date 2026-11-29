@@ -210,7 +210,7 @@ static void handle_execute_command(const char *id, const char *body) {
     if (strcmp(c->id, "nytrix.check") == 0 && uri) {
       lsp_doc_t *doc = doc_find(uri);
       if (doc)
-        check_document(uri, doc->text);
+        check_document(uri, doc->text, true);
     }
     /* Workspace-only commands (tests) run from the root, not the file's dir. */
     bool workspace_only = (c->scope & LSP_ON_WORKSPACE) &&

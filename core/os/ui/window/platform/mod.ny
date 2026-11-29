@@ -12,7 +12,7 @@ module core.os.ui.window.platform(
    set_window_icon, get_pos, set_pos, get_window_pos, set_window_pos, get_size, get_window_size,
    get_framebuffer_size, surface_buffer_ready, set_size, set_window_size, get_window_attrib, set_window_attrib, set_window_opacity,
    post_empty_event, poll_events, poll_events_for_window, pump_window_events, uses_native_events,
-   supports_state_polling, swap_buffers, swap_interval, get_key, get_mouse_button, get_cursor_pos,
+   supports_state_polling, swap_buffers, swap_interval, get_key, get_mouse_button, get_cursor_pos, touch_count, touch_pos, touch_active, touch_id,
    cursor_visible, get_key_name, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor,
    set_key_callback, set_mouse_button_callback, set_scroll_callback, set_cursor_pos_callback,
    set_cursor_enter_callback, set_drop_callback, set_joystick_callback, set_window_size_callback,
@@ -24,7 +24,7 @@ module core.os.ui.window.platform(
    get_win32_monitor, get_wgl_context, get_cocoa_window, get_nsgl_context, get_cocoa_monitor, get_cocoa_view,
    get_egl_display, get_egl_context, get_egl_surface, get_egl_config, get_osmesa_context,
    get_osmesa_color_buffer, get_osmesa_depth_buffer, get_window_monitor, set_window_monitor,
-   get_x11_selection_string, set_x11_selection_string, set_window_decorated, start_window_move, start_file_drag, set_window_floating,
+   get_x11_selection_string, set_x11_selection_string, set_window_decorated, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_window_floating,
    set_window_resizable, get_clipboard, set_clipboard, text_input_start, text_input_stop,
    text_input_state, get_surface_support, joystick_present,
    get_joystick_axes, get_joystick_buttons, get_joystick_hats, get_joystick_name, get_joystick_guid,
@@ -1351,6 +1351,50 @@ comptime template _dispatch_native_set2(name, x11_fn, wayland_fn, win32_fn, coco
 comptime emit _dispatch_native_get1_int(get_key, x11_backend.get_key_state, wayland_backend.get_key_state, win32_impl.get_key_state, cocoa_impl.get_key_state)
 comptime emit _dispatch_native_get1_int(get_mouse_button, x11_backend.get_mouse_button_state, wayland_backend.get_mouse_button_state, win32_impl.get_mouse_button_state, cocoa_impl.get_mouse_button_state)
 comptime emit _dispatch_native_get0_list(get_cursor_pos, x11_backend.get_cursor_pos, wayland_backend.get_cursor_pos, win32_impl.get_cursor_pos, cocoa_impl.get_cursor_pos)
+fn touch_count(any win) int {
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if !is_dict(native) { return 0 }
+   if b == "wayland" { return wayland_backend.touch_count(native) }
+   if b == "win32" { return win32_impl.touch_count(native) }
+   if b == "cocoa" { return cocoa_impl.touch_count(native) }
+   if b == "x11" { return x11_backend.touch_count(native) }
+   0
+}
+
+fn touch_pos(any win, int index) list {
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if !is_dict(native) { return [0.0, 0.0] }
+   if b == "wayland" { return wayland_backend.touch_pos(native, index) }
+   if b == "win32" { return win32_impl.touch_pos(native, index) }
+   if b == "cocoa" { return cocoa_impl.touch_pos(native, index) }
+   if b == "x11" { return x11_backend.touch_pos(native, index) }
+   [0.0, 0.0]
+}
+
+fn touch_active(any win, int index) bool {
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if !is_dict(native) { return false }
+   if b == "wayland" { return wayland_backend.touch_active(native, index) }
+   if b == "win32" { return win32_impl.touch_active(native, index) }
+   if b == "cocoa" { return cocoa_impl.touch_active(native, index) }
+   if b == "x11" { return x11_backend.touch_active(native, index) }
+   false
+}
+
+fn touch_id(any win, int index) int {
+   def b = _select_backend_name()
+   def native = _native_window(win)
+   if !is_dict(native) { return -1 }
+   if b == "wayland" { return wayland_backend.touch_id(native, index) }
+   if b == "win32" { return win32_impl.touch_id(native, index) }
+   if b == "cocoa" { return cocoa_impl.touch_id(native, index) }
+   if b == "x11" { return x11_backend.touch_id(native, index) }
+   -1
+}
+
 comptime emit _dispatch_native_set2(set_cursor_pos, x11_backend.set_cursor_pos, wayland_backend.set_cursor_pos, win32_impl.set_cursor_pos, cocoa_impl.set_cursor_pos)
 
 fn cursor_visible() bool {
@@ -2247,7 +2291,11 @@ fn set_window_icon(any win, any images) any {
 
 fn get_surface_capabilities(any phys, any surf, any caps) int { "Alias for Vulkan surface capability queries." _platform_vulkan_get_surface_capabilities(phys, surf, caps) }
 
-fn xdnd_begin_drag(any win, any data) any { "Begins an Xdnd drag operation when implemented." 0 }
+fn xdnd_begin_drag(any win, any data) any {
+   "Begins an Xdnd source operation for a native X11 window."
+   if _select_backend_name() != "x11" { return false }
+   x11_backend.xdnd_begin_drag(_native_window(win), data)
+}
 
 fn _handle_xdnd_status(any win, any data) any { 0 }
 
