@@ -1,4 +1,5 @@
-/* false-sharing: private counters on one cache line against padded ones.
+/*
+ * false-sharing: private counters on one cache line against padded ones.
  *
  * T threads each increment their own 64-bit counter ITERS times. Nothing
  * varies but where the counters sit and how the increment reaches memory:
@@ -51,20 +52,26 @@
 #include <sched.h>
 #endif
 
-/* The pad128 stride and the buffer alignment. A compile-time constant so
+/*
+ * The pad128 stride and the buffer alignment. A compile-time constant so
  * the layouts are fixed at build time; main also asks the OS for its line
  * size at run time and prints both, so a build on a 64-byte-line machine
- * shows the mismatch instead of a sysctl figure nobody read. */
+ * shows the mismatch instead of a sysctl figure nobody read.
+ */
 #define LINE 128
 #define MAX_T 8
-/* One guard line each side so nothing else the program touches can share a
- * line with a counter. */
+/*
+ * One guard line each side so nothing else the program touches can share a
+ * line with a counter.
+ */
 #define BUF_LINES (MAX_T + 2)
 
-/* Sense-reversing spin barrier. macOS has no pthread_barrier_t, and a
+/*
+ * Sense-reversing spin barrier. macOS has no pthread_barrier_t, and a
  * condition variable would put a scheduler wakeup inside the timed region.
  * The two words sit on separate lines so the arrivals do not slow the
- * waiters' spin. */
+ * waiters' spin.
+ */
 typedef struct {
     _Alignas(LINE) atomic_int count;
     _Alignas(LINE) atomic_int generation;
@@ -82,10 +89,12 @@ static void barrier_wait(barrier_t *b) {
     }
 }
 
-/* Which cpu the calling thread is on, or -1 where the platform cannot say.
+/*
+ * Which cpu the calling thread is on, or -1 where the platform cannot say.
  * macOS has no affinity API, so this is the only way to see whether the
  * scheduler put two threads in the same L2 cluster. Cheap, and called
- * outside the increment loop. */
+ * outside the increment loop.
+ */
 static int current_cpu(void) {
 #if defined(__APPLE__)
     size_t n = 0;
@@ -97,8 +106,10 @@ static int current_cpu(void) {
 #endif
 }
 
-/* The cache line size the OS reports, or 0 where the platform cannot say.
- * Printed beside the compiled-in LINE so the two can be compared. */
+/*
+ * The cache line size the OS reports, or 0 where the platform cannot say.
+ * Printed beside the compiled-in LINE so the two can be compared.
+ */
 static long reported_line_size(void) {
 #if defined(__APPLE__)
     int64_t n = 0;
@@ -119,8 +130,10 @@ typedef struct {
     int cpu_start, cpu_end; /* where the thread ran when the loop began and ended */
 } worker_t;
 
-/* store: volatile makes the compiler emit every store; without it the loop
- * folds to one store of ITERS, which is the register variant. */
+/*
+ * store: volatile makes the compiler emit every store; without it the loop
+ * folds to one store of ITERS, which is the register variant.
+ */
 static void *worker_store(void *arg) {
     worker_t *w = (worker_t *)arg;
     volatile uint64_t *p = w->slot;
@@ -133,8 +146,10 @@ static void *worker_store(void *arg) {
     return NULL;
 }
 
-/* atomic: one read-modify-write per increment. The builtin avoids punning
- * the shared buffer to _Atomic. */
+/*
+ * atomic: one read-modify-write per increment. The builtin avoids punning
+ * the shared buffer to _Atomic.
+ */
 static void *worker_atomic(void *arg) {
     worker_t *w = (worker_t *)arg;
     uint64_t *p = w->slot;
@@ -146,8 +161,10 @@ static void *worker_atomic(void *arg) {
     return NULL;
 }
 
-/* register: the empty asm keeps one add per iteration; without it the loop
- * folds to x = n. */
+/*
+ * register: the empty asm keeps one add per iteration; without it the loop
+ * folds to x = n.
+ */
 static void *worker_reg(void *arg) {
     worker_t *w = (worker_t *)arg;
     uint64_t n = w->iters;
@@ -182,10 +199,12 @@ static const variant_t variants[] = {
 
 static _Alignas(LINE) uint64_t buf[BUF_LINES * LINE / sizeof(uint64_t)];
 
-/* One timed run: zero the slots, start T threads, wait at the barrier with
+/*
+ * One timed run: zero the slots, start T threads, wait at the barrier with
  * them, time until join, check the sum. Returns wall nanoseconds and fills
  * cpus[t] with the cpu each thread ended on, negated if it moved during
- * the loop. */
+ * the loop.
+ */
 static double run_once(const variant_t *V, int T, uint64_t iters, int *ok, int *cpus) {
     pthread_t th[MAX_T];
     worker_t w[MAX_T];
@@ -230,18 +249,22 @@ static double env_double(const char *name, double dflt) {
 int main(void) {
     const int quick = env_int("QUICK", 0);
     const int reps = env_int("REPS", quick ? 5 : 11);
-    /* 1<<24 keeps the full run near one minute: the 8-thread adjacent
+    /*
+     * 1<<24 keeps the full run near one minute: the 8-thread adjacent
      * atomic cell costs over 100 ns per increment. ITERS_LOG2=27 is the
      * long form. Even the fastest cell (register, about a quarter of a
      * nanosecond per increment) then lasts milliseconds, far above the
-     * clock resolution and the join overhead. */
+     * clock resolution and the join overhead.
+     */
     const int log2iters = env_int("ITERS_LOG2", quick ? 20 : 24);
     const uint64_t iters = 1ull << log2iters;
-    /* bench.cmake passes the clock_estimate results so cycles can be derived:
+    /*
+     * bench.cmake passes the clock_estimate results so cycles can be derived:
      * CLOCK_GHZ from one copy on an otherwise idle machine, and
      * CLOCK_GHZ_T<n> from n concurrent copies, because the all-core clock
      * sits below the single-core one under DVFS and a cycle count for a
-     * T-thread row has to use the clock those T cores actually ran at. */
+     * T-thread row has to use the clock those T cores actually ran at.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
     const long line_reported = reported_line_size();
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
@@ -273,7 +296,9 @@ int main(void) {
 
     double *samples = (double *)malloc(sizeof(double) * (size_t)reps * NV);
     double *col = (double *)malloc(sizeof(double) * (size_t)reps);
-    /* cpus[(v * reps + r) * MAX_T + t]: where thread t of variant v ended round r */
+    /*
+     * cpus[(v * reps + r) * MAX_T + t]: where thread t of variant v ended round r
+     */
     int *cpus = (int *)malloc(sizeof(int) * (size_t)reps * NV * MAX_T);
     if (!samples || !col || !cpus) {
         fprintf(stderr, "allocation failed\n");
@@ -287,16 +312,20 @@ int main(void) {
             printf("skipping %d threads: only %ld online cpus\n", T, ncpu);
             continue;
         }
-        /* The clock for this thread count: T concurrent copies of
-         * clock_estimate, falling back to the single-core figure. */
+        /*
+         * The clock for this thread count: T concurrent copies of
+         * clock_estimate, falling back to the single-core figure.
+         */
         char clockvar[32];
         snprintf(clockvar, sizeof clockvar, "CLOCK_GHZ_T%d", T);
         const double ghz_t = env_double(clockvar, ghz);
         if (ghz_t > 0) printf("RESULT clock_t%d %.2f GHz\n", T, ghz_t);
         for (int v = 0; v < NV; v++) ok[v] = 1;
-        /* Round r = -1 is the warmup: every variant runs once and the time
+        /*
+         * Round r = -1 is the warmup: every variant runs once and the time
          * is dropped, so page faults on the buffer, the first thread
-         * creations and the clock ramp fall outside the samples. */
+         * creations and the clock ramp fall outside the samples.
+         */
         for (int r = -1; r < reps; r++) {
             for (int v = 0; v < NV; v++) {
                 int scratch[MAX_T];
@@ -321,11 +350,13 @@ int main(void) {
                    (unsigned long long)want, ok[v] ? "ok" : "MISMATCH");
             if (!ok[v]) all_ok = 0;
         }
-        /* Per-round samples and placement, so a slow round can be matched
+        /*
+         * Per-round samples and placement, so a slow round can be matched
          * with where its threads ran. samples: ns per increment per thread
          * for each timed round in order. cpus: the cpu id each thread ended
          * on, in thread order, a trailing * if it moved during the loop.
-         * Not RESULT lines; they explain the spread of a cell. */
+         * Not RESULT lines; they explain the spread of a cell.
+         */
         for (int v = 0; v < NV; v++) {
             printf("samples %s t%d:", variants[v].name, T);
             for (int r = 0; r < reps; r++) printf(" %.4f", samples[v * reps + r]);

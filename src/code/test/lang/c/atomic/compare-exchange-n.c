@@ -1,5 +1,7 @@
-/* Executable modern CAS regression for signed/unsigned, 8/16/32/64-bit types.
- * Expected storage must be updated on failure, never on success. */
+/*
+ * Executable modern CAS regression for signed/unsigned, 8/16/32/64-bit types.
+ * Expected storage must be updated on failure, never on success.
+ */
 static int i32 = -9;
 static unsigned int u32 = 0xffffffffu;
 static long i64 = -7;

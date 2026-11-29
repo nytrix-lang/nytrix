@@ -256,14 +256,16 @@ static bool nyc_stackless_inline_candidate(const nyr_func_t *func) {
   return returns == 1;
 }
 
-/* A `static inline` shim that forwards directly to one external function
+/*
+ * A `static inline` shim that forwards directly to one external function
  * should not survive as a separately allocated frame when -fconserve-stack
  * is active.  GCC inlines these tiny wrappers even when their target lives
  * in an __init section.  Leaving the wrapper in ordinary .text both adds a
  * redundant call and creates a real .text -> .init.text reference which
  * modpost diagnoses as a lifetime violation.  Only side-effect-free argument
  * preparation plus the one call and return is eligible; general inlining
- * still enforces the call's ABI and effect summary. */
+ * still enforces the call's ABI and effect summary.
+ */
 static bool nyc_tiny_call_forwarder_candidate(const nyr_func_t *func) {
   if (!func || func->len > 24 || func->return_aggregate_size ||
       func->param_count > 6)
@@ -933,8 +935,10 @@ static bool supported_by_default_flag(const char *option) {
       "-fno-function-sections",
       "-fno-data-sections",
       "-fno-jump-tables",
-      /* An alignment of one byte imposes no additional constraint on the
-       * native emitter; Kbuild uses these to disable loop/jump padding. */
+      /*
+       * An alignment of one byte imposes no additional constraint on the
+       * native emitter; Kbuild uses these to disable loop/jump padding.
+       */
       "-falign-jumps=1",
       "-falign-loops=1",
       "-fno-gcse",
@@ -3393,12 +3397,14 @@ static int compile_source(int argc, char **argv, int source_arg,
               unit.function_local[fn] && unit.function_inline[fn] &&
               nyc_tiny_call_forwarder_candidate(callee);
           if (tiny_forwarder) {
-            /* Only force a tiny forwarding shim when ALL its call sites
+            /*
+             * Only force a tiny forwarding shim when ALL its call sites
              * live in init-only code.  The shim's ordinary .text section
              * would otherwise reference an __init callee after that memory
              * is released.  Forcing every ordinary wrapper inline instead
              * perturbs unrelated kernel noreturn/exception CFGs and creates
-             * objtool false reachability and missing-noreturn diagnostics. */
+             * objtool false reachability and missing-noreturn diagnostics.
+             */
             bool has_init_caller = false;
             for (size_t caller = 0; tiny_forwarder && caller < unit.count;
                  ++caller) {
@@ -3634,13 +3640,15 @@ static int compile_source(int argc, char **argv, int source_arg,
     }
     if (ok)
       ok = nyc_unit_prune_static(&unit, err, sizeof(err));
-    /* Late inlining and C-unit specialization can introduce literal
+    /*
+     * Late inlining and C-unit specialization can introduce literal
      * predicates after the main optimization pipeline has finished.  A
      * branch known not to execute can then appear to escape a kernel SMAP
      * user-access region before its mandatory CLAC.  Clean up those regions
      * here, but NOT unrelated functions: re-running SCCP over arbitrary
      * late-stage noreturn/exception CFGs changes their objtool reachability
-     * contracts, which the ordinary optimizer has already established. */
+     * contracts, which the ordinary optimizer has already established.
+     */
     for (size_t f = 0; ok && driver->optimization >= 1 && f < unit.count;
          ++f) {
       nyr_func_t *func = &unit.funcs[f];
@@ -3758,11 +3766,13 @@ static int compile_source(int argc, char **argv, int source_arg,
     for (size_t i = 0; ok && driver->stack_protector && i < unit.count; ++i)
       if (!unit.function_no_stack_protector[i])
         ok = nyc_protect_stack(&unit.funcs[i], driver, err, sizeof(err));
-    /* The kernel code model guarantees a signed 32-bit address range at
+    /*
+     * The kernel code model guarantees a signed 32-bit address range at
      * link time. Use absolute sign-extended symbol materialization for
      * objects in that model, as GCC does. With RIP-relative references,
      * Linux objtool treats computed-goto tables as suspect switch tables
-     * and masks unreachable-instruction diagnostics for the entire object. */
+     * and masks unreachable-instruction diagnostics for the entire object.
+     */
     if (ok && driver->kernel_model && !driver->position_independent &&
         abi == NYC_ABI_SYSV_X86_64) {
       for (size_t f = 0; f < unit.count; ++f)
@@ -3961,9 +3971,11 @@ static int compile_source(int argc, char **argv, int source_arg,
         free(data_relocs);
       }
     }
-    /* Verify the actual ELF bytes, including objects assembled by GNU as.
+    /*
+     * Verify the actual ELF bytes, including objects assembled by GNU as.
      * IR checks alone cannot detect malformed section headers, stale symbol
-     * indices, or out-of-bounds relocations introduced during serialization. */
+     * indices, or out-of-bounds relocations introduced during serialization.
+     */
     if (ok && !driver->assembly_output && abi == NYC_ABI_SYSV_X86_64 &&
         getenv("NYC_VERIFY") &&
         !nyr_elf64_verify_relocatable_file(output_path, err, sizeof(err)))

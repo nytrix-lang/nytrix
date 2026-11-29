@@ -2267,7 +2267,7 @@ fn _xi_touch_apply(dict win, int contact_id, f64 x, f64 y, str phase, list event
    } elif index < 0 { return [win, events] }
    elif phase == "move" { contacts[index] = {"id": contact_id, "x": x, "y": y} }
    def typ = phase == "begin" ? EVENT_TOUCH_BEGIN :
-      (phase == "move" ? EVENT_TOUCH_MOVE : (phase == "end" ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
+   (phase == "move" ? EVENT_TOUCH_MOVE : (phase == "end" ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
    events = _push_translated_event(events, typ, win,
       {"id": contact_id, "x": x, "y": y, "coordinate_space": "window"})
    if phase == "end" || phase == "cancel" {
@@ -4333,7 +4333,7 @@ fn _translate_raw_motion_event(any win, any event_ptr, list events) list {
 
 fn _translate_xi_touch_event(any win, any event_ptr, list events, int xi_major_opcode) list {
    if !win || !event_ptr || !win.get("xi_touch_available", false) ||
-      load32(event_ptr, 32) != xi_major_opcode { return [false, win, events] }
+   load32(event_ptr, 32) != xi_major_opcode { return [false, win, events] }
    def evtype = load32(event_ptr, 36)
    if evtype != XI_TouchBegin && evtype != XI_TouchUpdate && evtype != XI_TouchEnd {
       return [false, win, events]
@@ -4352,7 +4352,7 @@ fn _translate_xi_touch_event(any win, any event_ptr, list events, int xi_major_o
 
 fn _xi_touch_from_data(any win, int evtype, any data, list events) list {
    if !is_dict(win) || !data ||
-      (evtype != XI_TouchBegin && evtype != XI_TouchUpdate && evtype != XI_TouchEnd) {
+   (evtype != XI_TouchBegin && evtype != XI_TouchUpdate && evtype != XI_TouchEnd) {
       return [win, events]
    }
    def source_id = load32(data, 52)
@@ -4825,7 +4825,7 @@ fn _translate_client_message_event(
       if _xevent_client_l(event_ptr, 0) == win.get("xdnd_drag_target", 0) {
          def version = int(win.get("xdnd_drag_target_version", XDND_VERSION))
          win["xdnd_drag_accepted"] = band(_xevent_client_l(event_ptr, 1), 1) != 0 &&
-            (version < 2 || _xevent_client_l(event_ptr, 4) == win.get("xdnd_action_copy", 0))
+         (version < 2 || _xevent_client_l(event_ptr, 4) == win.get("xdnd_action_copy", 0))
       }
       return [win, events]
    }
@@ -6197,7 +6197,6 @@ fn create_basic_window(
    assert(touch_count(touch_win) == 0 &&
       ui_event.event_type(touch_end.get(1).get(0)) == EVENT_TOUCH_END,
       "X11 XI2 touch end releases the active contact")
-
    touch_win = _xi_touch_from_data(touch_win, XI_TouchBegin, touch_data, []).get(0)
    def focus_event = zalloc(48)
    def focus_out = _translate_focus_out_event(touch_win, focus_event, [],

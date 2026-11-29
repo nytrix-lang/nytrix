@@ -12419,8 +12419,10 @@ typedef struct {
 
 static int bench_ratio_signal(double value);
 
-/* An isolated retry is the authoritative sample when every measured route
- * completed cleanly and the NYR/LLVM pair carries usable timing data. */
+/*
+ * An isolated retry is the authoritative sample when every measured route
+ * completed cleanly and the NYR/LLVM pair carries usable timing data.
+ */
 static int bench_retry_result_valid(const bench_worker_result_t *r) {
   if (!r)
     return 0;
@@ -16446,7 +16448,9 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
         job->native_llvm_confirmation_ratio = retry_ratio;
         job->native_llvm_confirmation_passed = retry_ratio <= limit;
       }
-      /* Preserve original measurements; confirmation only adjudicates timing noise. */
+      /*
+       * Preserve original measurements; confirmation only adjudicates timing noise.
+       */
     }
   }
   /*

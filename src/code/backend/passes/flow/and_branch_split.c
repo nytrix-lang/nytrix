@@ -276,7 +276,9 @@ bool nyr_and_branch_split(nyr_func_t *f) {
         nyr_func_t cand = {0};
         if (!nyr_ir_func_clone(f, &cand))
           continue;
-        /* New instructions must use debug paths owned by the candidate. */
+        /*
+         * New instructions must use debug paths owned by the candidate.
+         */
         nyr_debug_loc_t branch_debug = cand.data[br_at].debug;
         for (size_t k = 0; k < and_count; ++k)
           nyr_inst_discard(&cand.data[and_pcs[k]]);

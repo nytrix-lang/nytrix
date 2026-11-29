@@ -695,7 +695,9 @@ static void gen_gnu(uint64_t seed, sb_t *out) {
   gen_epilogue(out);
 }
 
-/* Keep a strict executable subset alongside the exploratory atomic profile. */
+/*
+ * Keep a strict executable subset alongside the exploratory atomic profile.
+ */
 static void gen_atomic_supported(uint64_t seed, sb_t *out) {
   rng_t r = {.state = seed * UINT64_C(0xa0761d6478bd642f) + 31};
   gen_preamble(out);
@@ -728,9 +730,11 @@ static void gen_atomic_supported(uint64_t seed, sb_t *out) {
       sb_addf(out, "  mix(__sync_bool_compare_and_swap(&a%d, y ^ 1, k));\n", i);
       sb_addf(out, "  mix(__sync_val_compare_and_swap(&a%d, y ^ 1, k));\n", i);
     }
-    /* Exercise expected-storage semantics at every supported width.  The
+    /*
+     * Exercise expected-storage semantics at every supported width.  The
      * first CAS succeeds without changing e; the second fails and writes the
-     * observed object value back through e. */
+     * observed object value back through e.
+     */
     sb_addf(out,
             "  { __typeof__(a%d) e = __atomic_load_n(&a%d, 0); "
             "mix(__atomic_compare_exchange_n(&a%d, &e, k | 1, 0, 5, 5)); "

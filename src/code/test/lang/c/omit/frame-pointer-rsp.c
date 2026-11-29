@@ -22,9 +22,11 @@ uint64_t omit_fp_rsp_heavy(uint64_t x) {
     return 0;
   for (unsigned i = 0; i < 24; ++i)
     spills[i] = x + i;
-  /* A loop-carried value is live across each non-leaf call.  The allocator's
+  /*
+   * A loop-carried value is live across each non-leaf call.  The allocator's
    * carried-value path prefers callee-save GPR colors, making this exercise
-   * the saved-register pushes as well as the RSP frame displacement. */
+   * the saved-register pushes as well as the RSP frame displacement.
+   */
   uint64_t result = x;
   unsigned call_count = (unsigned)(x & 7u) + 1u;
   for (unsigned i = 0; i < call_count; ++i)

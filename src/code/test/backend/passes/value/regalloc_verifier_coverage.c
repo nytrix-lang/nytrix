@@ -81,11 +81,13 @@ static bool check_fixed_clobber(void) {
   return ok;
 }
 
-/* A destination may inherit a dying input's physical register at the
+/*
+ * A destination may inherit a dying input's physical register at the
  * defining instruction.  The same reuse is illegal if the source remains
  * live on the next instruction.  Verify both sides rather than declaring
  * all overlapping colored endpoints a conflict (which would disable legal
- * machine two-address operations). */
+ * machine two-address operations).
+ */
 static bool check_tied_destinations(void) {
   nyr_mach_func_t mach = {0};
   nyr_mach_regalloc_t alloc = {0};

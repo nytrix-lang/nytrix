@@ -1,4 +1,5 @@
-/* syscall-cost: what one kernel crossing costs, and why the size of the
+/*
+ * syscall-cost: what one kernel crossing costs, and why the size of the
  * request does not amortise it.
  *
  * A 64 MiB file is written to a temporary directory and read back once so
@@ -33,11 +34,13 @@
 #define NSIZES 5
 static const size_t sizes[NSIZES] = {1, 64, 4096, 65536, 1048576};
 
-/* n calls of pread for len bytes at the same offset. The byte count each
+/*
+ * n calls of pread for len bytes at the same offset. The byte count each
  * call returns and the first and last byte it wrote are folded into the
  * sum, so no call can be dropped and every call's data is used. main
  * compares the sum with a value computed from the source buffer and also
- * memcmps the destination against the source after the loop. */
+ * memcmps the destination against the source after the loop.
+ */
 NOINLINE static uint64_t loop_pread(int fd, unsigned char *dst, size_t len, off_t off, size_t n) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) {
@@ -47,11 +50,13 @@ NOINLINE static uint64_t loop_pread(int fd, unsigned char *dst, size_t len, off_
     return sum;
 }
 
-/* The same copy without the kernel. CLOBBER() tells the compiler memory
+/*
+ * The same copy without the kernel. CLOBBER() tells the compiler memory
  * may have changed, so it cannot treat a second identical memcpy as
  * redundant and has to issue the call every time round. len is a runtime
  * value, so this is a real call into the libc memcpy, not an inlined
- * constant-size move. */
+ * constant-size move.
+ */
 NOINLINE static uint64_t loop_memcpy(unsigned char *dst, const unsigned char *src, size_t len, size_t n) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) {
@@ -62,17 +67,21 @@ NOINLINE static uint64_t loop_memcpy(unsigned char *dst, const unsigned char *sr
     return sum;
 }
 
-/* The smallest call that still enters the kernel: no descriptor, no copy,
- * one word read from the process structure. */
+/*
+ * The smallest call that still enters the kernel: no descriptor, no copy,
+ * one word read from the process structure.
+ */
 NOINLINE static uint64_t loop_getppid(size_t n) {
     uint64_t sum = 0;
     for (size_t i = 0; i < n; i++) sum += (uint64_t)getppid();
     return sum;
 }
 
-/* The same clock now_ns() reads. Served without a trap from the commpage on
+/*
+ * The same clock now_ns() reads. Served without a trap from the commpage on
  * macOS and from the vDSO on Linux, so it shows what a "system call" costs
- * when it never actually crosses. */
+ * when it never actually crosses.
+ */
 NOINLINE static uint64_t loop_clock(size_t n) {
     uint64_t sum = 0;
     struct timespec ts;
@@ -83,8 +92,10 @@ NOINLINE static uint64_t loop_clock(size_t n) {
     return sum;
 }
 
-/* splitmix64: deterministic, so the file, the source buffer and the
- * reference sums agree across runs. */
+/*
+ * splitmix64: deterministic, so the file, the source buffer and the
+ * reference sums agree across runs.
+ */
 static uint64_t splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -97,7 +108,9 @@ static double env_double(const char *name, double dflt) {
     return (v && *v) ? atof(v) : dflt;
 }
 
-/* Least-squares line t = a + b * s through the given points. */
+/*
+ * Least-squares line t = a + b * s through the given points.
+ */
 static void fit_line(const double *s, const double *t, int n, double *a, double *b) {
     double ms = 0, mt = 0, sxx = 0, sxy = 0;
     for (int i = 0; i < n; i++) { ms += s[i]; mt += t[i]; }
@@ -121,11 +134,15 @@ enum { V_PREAD = 0, V_MEMCPY = NSIZES, V_GETPPID = 2 * NSIZES, V_CLOCK = 2 * NSI
 int main(void) {
     const int quick = env_int("QUICK", 0);
     const int reps = env_int("REPS", quick ? 5 : 31);
-    /* bench.cmake passes the clock_estimate result so cycles can be derived. */
+    /*
+     * bench.cmake passes the clock_estimate result so cycles can be derived.
+     */
     const double ghz = env_double("CLOCK_GHZ", 0.0);
-    /* Small requests get a fixed number of calls per rep; large ones are
+    /*
+     * Small requests get a fixed number of calls per rep; large ones are
      * capped by a byte budget so a rep of 1 MiB reads takes as long as a
-     * rep of 1-byte reads rather than a thousand times longer. */
+     * rep of 1-byte reads rather than a thousand times longer.
+     */
     const size_t small_calls = quick ? ((size_t)1 << 12) : ((size_t)1 << 16);
     const size_t byte_budget = quick ? ((size_t)16 << 20) : ((size_t)256 << 20);
 
@@ -140,8 +157,10 @@ int main(void) {
         calls[i] = by_budget < small_calls ? by_budget : small_calls;
     }
 
-    /* Source buffer: the bytes the file will hold, kept for the memcpy
-     * baseline and for checking what pread returns. */
+    /*
+     * Source buffer: the bytes the file will hold, kept for the memcpy
+     * baseline and for checking what pread returns.
+     */
     unsigned char *src = NULL, *dst = NULL;
     if (posix_memalign((void **)&src, 16384, FILE_BYTES) || posix_memalign((void **)&dst, 16384, sizes[NSIZES - 1])) {
         fprintf(stderr, "allocation failed\n");
@@ -154,9 +173,11 @@ int main(void) {
     }
     memset(dst, 0, sizes[NSIZES - 1]);
 
-    /* The file lives in the temp directory, on whatever file system that
+    /*
+     * The file lives in the temp directory, on whatever file system that
      * is; every timed read is served from the page cache so the file
-     * system only matters for the write and the single read that follow. */
+     * system only matters for the write and the single read that follow.
+     */
     const char *tmp = getenv("TMPDIR");
     if (!tmp || !*tmp) tmp = "/tmp";
     char dir[4096], path[4096];
@@ -168,8 +189,10 @@ int main(void) {
     uint64_t t0 = now_ns();
     if (write_all(fd, src, FILE_BYTES) < 0 || fsync(fd) < 0) { perror("write"); return 1; }
     uint64_t t1 = now_ns();
-    /* Read the whole file back once so every page is resident and any
-     * first-touch cost is paid before timing starts. */
+    /*
+     * Read the whole file back once so every page is resident and any
+     * first-touch cost is paid before timing starts.
+     */
     for (size_t off = 0; off < FILE_BYTES; off += sizes[NSIZES - 1]) {
         ssize_t got = pread(fd, dst, sizes[NSIZES - 1], (off_t)off);
         if (got != (ssize_t)sizes[NSIZES - 1] || memcmp(dst, src + off, (size_t)got) != 0) {
@@ -188,14 +211,18 @@ int main(void) {
     if (ghz > 0) printf("RESULT clock %.2f GHz\n", ghz);
     printf("RESULT reps %d runs\n", reps);
 
-    /* Reference sums, from the source buffer rather than from the loops. */
+    /*
+     * Reference sums, from the source buffer rather than from the loops.
+     */
     uint64_t ref[NSIZES];
     for (int i = 0; i < NSIZES; i++)
         ref[i] = (uint64_t)calls[i] * (sizes[i] + src[READ_OFFSET] + src[READ_OFFSET + sizes[i] - 1]);
     const uint64_t ppid = (uint64_t)getppid();
 
-    /* Samples are taken round-robin, one pass of every variant per rep, so
-     * noise that drifts over the run lands on every variant alike. */
+    /*
+     * Samples are taken round-robin, one pass of every variant per rep, so
+     * noise that drifts over the run lands on every variant alike.
+     */
     double *samples = (double *)malloc(sizeof(double) * NVARIANTS * (size_t)reps);
     int mismatches = 0;
     uint64_t clock_sum = 0;
@@ -277,10 +304,12 @@ int main(void) {
         else if (v < V_GETPPID) memcpy_min[v - V_MEMCPY] = s.min;
     }
 
-    /* Fixed cost: intercept of a line through the three small sizes (1, 64
+    /*
+     * Fixed cost: intercept of a line through the three small sizes (1, 64
      * and 4096 bytes), where the copy is at most a few tens of nanoseconds
      * and cannot swamp the crossing. Per-byte cost of the copy: slope
-     * between the two large sizes, where the crossing is a rounding error. */
+     * between the two large sizes, where the crossing is a rounding error.
+     */
     double sx[3] = {(double)sizes[0], (double)sizes[1], (double)sizes[2]};
     double a_p, b_p, a_m, b_m;
     fit_line(sx, pread_min, 3, &a_p, &b_p);

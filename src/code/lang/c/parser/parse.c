@@ -1117,12 +1117,12 @@ static c_agg_type_t *declare_tag(c_parser_t *p, ny_ctok_t name, bool is_union) {
  * SysV x86-64 classification of GCC's __int128 (INTEGER,INTEGER in two
  * registers, no MEMORY,sret), and discrete low/high halves survive every
  * load/store path the pared-down frontend owns.
- */
-/* c_agg_type_t embeds C_AGG_MAX_FIELDS descriptors, so a heap-allocated
+ * c_agg_type_t embeds C_AGG_MAX_FIELDS descriptors, so a heap-allocated
  * synthetic int128 tag costs roughly 900 KiB even though it has two fields.
  * These immutable compiler-internal descriptors are shared across parser
  * instances instead of being inserted into parser-local (and speculatively
- * copied) tag tables. */
+ * copied) tag tables.
+ */
 static c_agg_type_t g_arch_int128_tags[2] = {
     {.is_int128 = true,
      .complete = true,

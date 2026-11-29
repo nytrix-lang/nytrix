@@ -68,8 +68,10 @@ static bool build_valid(nyr_mach_func_t *mach, nyr_mach_reg_t *out) {
   return true;
 }
 
-/* v0 dies at pc1; v2 is first defined at pc2. Their canonical home may be
- * reused even though the vreg IDs are different. */
+/*
+ * v0 dies at pc1; v2 is first defined at pc2. Their canonical home may be
+ * reused even though the vreg IDs are different.
+ */
 static bool build_disjoint_homes(nyr_mach_func_t *mach) {
   nyr_mach_reg_t v0, v1, v2;
   uint32_t entry;
@@ -186,8 +188,10 @@ int main(void) {
     nyr_mach_func_free(&mach);
   }
   {
-    /* A vreg without a machine definition still receives a unique canonical
-     * home; compaction must not leave its pre-compaction ID out of range. */
+    /*
+     * A vreg without a machine definition still receives a unique canonical
+     * home; compaction must not leave its pre-compaction ID out of range.
+     */
     nyr_mach_func_t mach = {0};
     nyr_mach_reg_t unused = NYR_MACH_REG_INVALID;
     if (!build_valid(&mach, NULL) ||

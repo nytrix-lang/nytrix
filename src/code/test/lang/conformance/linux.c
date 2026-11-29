@@ -1,10 +1,12 @@
-/* Linux-style type-checked container_of and READ_ONCE/WRITE_ONCE. */
+/*
+ * Linux-style type-checked container_of and READ_ONCE/WRITE_ONCE.
+ */
 struct node { int value; };
 struct owner { unsigned long cookie; struct node link; };
-#define container_of(ptr, type, member) ({ \
-  _Static_assert(__builtin_types_compatible_p(typeof(*(ptr)), \
+#define container_of(ptr, type, member) ({                                 \
+  _Static_assert(__builtin_types_compatible_p(typeof(*(ptr)),              \
       typeof(((type *)0)->member)), "container_of pointer type mismatch"); \
-  (type *)((char *)(ptr) - __builtin_offsetof(type, member)); \
+  (type *)((char *)(ptr) - __builtin_offsetof(type, member));              \
 })
 #define WRITE_ONCE(x, v) (*(volatile typeof(x) *)&(x) = (v))
 #define READ_ONCE(x) (*(volatile typeof(x) *)&(x))

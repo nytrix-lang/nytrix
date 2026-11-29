@@ -1,4 +1,6 @@
-/* C evaluation fixture for the bounded polyhedral optimizer. */
+/*
+ * C evaluation fixture for the bounded polyhedral optimizer.
+ */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>

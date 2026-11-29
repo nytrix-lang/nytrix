@@ -1,4 +1,5 @@
-/* roofline: which roof binds a loop is set by its arithmetic intensity.
+/*
+ * roofline: which roof binds a loop is set by its arithmetic intensity.
  *
  * The roofs are measured first. The compute roof is the NEON FMA rate of
  * twenty independent accumulator chains fed from a 4 KiB buffer that never
@@ -93,24 +94,30 @@ static const float g_a = 0.5f;   /* saxpy scalar */
 static const float g_fillv = 0.375f;
 static const float g_fsc = 0.25f; /* FMA loop scale: a power of two, so x * g_fsc is exact */
 
-/* Data are multiples of 1/8 so that the sum, copy, saxpy, stencil and
+/*
+ * Data are multiples of 1/8 so that the sum, copy, saxpy, stencil and
  * fma_stream results are exact in float32 and a double-precision reference
- * matches them exactly; the polynomial is checked to a tolerance instead. */
+ * matches them exactly; the polynomial is checked to a tolerance instead.
+ */
 static float xval(size_t i) { return (float)((i * 5) & 7) / 8.0f; }
 static float yval(size_t i) { return (float)((i * 3 + 1) & 7) / 8.0f; }
 
 #if HAVE_NEON
-/* Reduce four lanes in double so the reduction adds no float32 rounding. */
+/*
+ * Reduce four lanes in double so the reduction adds no float32 rounding.
+ */
 static inline double hsum_d(float32x4_t v) {
     float t[4];
     vst1q_f32(t, v);
     return ((double)t[0] + (double)t[1]) + ((double)t[2] + (double)t[3]);
 }
 
-/* One Horner step, p' = c + p * x. fmla accumulates into its destination,
+/*
+ * One Horner step, p' = c + p * x. fmla accumulates into its destination,
  * so the coefficient has to be copied into a fresh register first; this is
  * the whole cost the ISA imposes on Horner. k_poly_intrin does the same
- * step as vfmaq_f32; inspect emitted assembly when comparing the forms. */
+ * step as vfmaq_f32; inspect emitted assembly when comparing the forms.
+ */
 static inline float32x4_t horner_step(float32x4_t c, float32x4_t p, float32x4_t x) {
     float32x4_t r;
     __asm__("mov %0.16b, %1.16b\n\tfmla %0.4s, %2.4s, %3.4s"
@@ -119,7 +126,8 @@ static inline float32x4_t horner_step(float32x4_t c, float32x4_t p, float32x4_t 
 }
 #endif
 
-/* The FMA loop: N accumulator chains, one load per N FMAs, from
+/*
+ * The FMA loop: N accumulator chains, one load per N FMAs, from
  * base + ((i * 4) & mask). With mask = L1_FLOATS - 1 the load cycles a
  * 4 KiB buffer and the loop is the compute roof; with mask = SIZE_MAX the
  * same instructions walk memory and the loop is the fma_stream kernel, so
@@ -128,40 +136,43 @@ static inline float32x4_t horner_step(float32x4_t c, float32x4_t p, float32x4_t 
  * the optimiser cannot merge them, and the scale is 1/4, so that over one
  * 64 KiB block of x (multiples of 1/8) every partial sum is a multiple of
  * 1/32 below 2^19 and exact in float32; the pairwise reduction is exact
- * for the same reason and one hsum_d finishes it. */
+ * for the same reason and one hsum_d finishes it.
+ */
 #if HAVE_NEON
-#define FMA_KERNEL(NAME, N)                                                     \
-    NOINLINE static double NAME(const float *base, size_t mask, uint64_t iters) { \
-        float32x4_t acc[N];                                                     \
-        for (int k = 0; k < N; k++) acc[k] = vdupq_n_f32((float)(k + 1) / 32.0f); \
-        const float32x4_t cv = vdupq_n_f32(g_fsc);                              \
-        for (uint64_t i = 0; i < iters; i++) {                                  \
-            const float32x4_t v = vld1q_f32(base + ((i * 4) & mask));           \
-            for (int k = 0; k < N; k++) acc[k] = vfmaq_f32(acc[k], v, cv);      \
-        }                                                                       \
-        for (int w = N; w > 1; w = (w + 1) / 2)                                 \
+#define FMA_KERNEL(NAME, N)                                                             \
+    NOINLINE static double NAME(const float *base, size_t mask, uint64_t iters) {       \
+        float32x4_t acc[N];                                                             \
+        for (int k = 0; k < N; k++) acc[k] = vdupq_n_f32((float)(k + 1) / 32.0f);       \
+        const float32x4_t cv = vdupq_n_f32(g_fsc);                                      \
+        for (uint64_t i = 0; i < iters; i++) {                                          \
+            const float32x4_t v = vld1q_f32(base + ((i * 4) & mask));                   \
+            for (int k = 0; k < N; k++) acc[k] = vfmaq_f32(acc[k], v, cv);              \
+        }                                                                               \
+        for (int w = N; w > 1; w = (w + 1) / 2)                                         \
             for (int k = 0; k < w / 2; k++) acc[k] = vaddq_f32(acc[k], acc[w - 1 - k]); \
-        return hsum_d(acc[0]);                                                  \
+        return hsum_d(acc[0]);                                                          \
     }
 #else
-#define FMA_KERNEL(NAME, N)                                                     \
+#define FMA_KERNEL(NAME, N)                                                       \
     NOINLINE static double NAME(const float *base, size_t mask, uint64_t iters) { \
-        float acc[N * 4];                                                       \
-        for (int k = 0; k < N * 4; k++) acc[k] = (float)(k / 4 + 1) / 32.0f;    \
-        for (uint64_t i = 0; i < iters; i++) {                                  \
-            const float *v = base + ((i * 4) & mask);                           \
-            for (int k = 0; k < N * 4; k++) acc[k] = acc[k] + v[k & 3] * g_fsc;  \
-        }                                                                       \
-        double s = 0;                                                           \
-        for (int k = 0; k < N * 4; k++) s += (double)acc[k];                    \
-        return s;                                                               \
+        float acc[N * 4];                                                         \
+        for (int k = 0; k < N * 4; k++) acc[k] = (float)(k / 4 + 1) / 32.0f;      \
+        for (uint64_t i = 0; i < iters; i++) {                                    \
+            const float *v = base + ((i * 4) & mask);                             \
+            for (int k = 0; k < N * 4; k++) acc[k] = acc[k] + v[k & 3] * g_fsc;   \
+        }                                                                         \
+        double s = 0;                                                             \
+        for (int k = 0; k < N * 4; k++) s += (double)acc[k];                      \
+        return s;                                                                 \
     }
 #endif
 FMA_KERNEL(k_fma, ACC)
 FMA_KERNEL(k_fma16, ACC16)
 
-/* Read roof: sum a[lo, hi) with SUMACC accumulators so the add latency
- * never limits the load stream. hi - lo is a multiple of 4 * SUMACC. */
+/*
+ * Read roof: sum a[lo, hi) with SUMACC accumulators so the add latency
+ * never limits the load stream. hi - lo is a multiple of 4 * SUMACC.
+ */
 NOINLINE static double k_sum(const float *a, size_t lo, size_t hi) {
 #if HAVE_NEON
     float32x4_t acc[SUMACC];
@@ -181,9 +192,11 @@ NOINLINE static double k_sum(const float *a, size_t lo, size_t hi) {
 #endif
 }
 
-/* Copy roof: one load stream and one store stream, 8 bytes per element.
+/*
+ * Copy roof: one load stream and one store stream, 8 bytes per element.
  * The empty asm stops clang replacing the loop with a memcpy call, so the
- * streams measured are this loop's own loads and stores. */
+ * streams measured are this loop's own loads and stores.
+ */
 NOINLINE static void k_copy(const float *restrict x, float *restrict y, size_t lo, size_t hi) {
 #if HAVE_NEON
     for (size_t i = lo; i + 16 <= hi; i += 16) {
@@ -198,9 +211,11 @@ NOINLINE static void k_copy(const float *restrict x, float *restrict y, size_t l
 #endif
 }
 
-/* Triad roof: z = x + a * y, two load streams and one store stream, 12
+/*
+ * Triad roof: z = x + a * y, two load streams and one store stream, 12
  * bytes per element. This is saxpy's stream mix, but out of place: the
- * stored lines are not the ones just loaded. */
+ * stored lines are not the ones just loaded.
+ */
 NOINLINE static void k_triad(const float *restrict x, const float *restrict y, float *restrict z, size_t lo, size_t hi, float a) {
 #if HAVE_NEON
     const float32x4_t av = vdupq_n_f32(a);
@@ -215,8 +230,10 @@ NOINLINE static void k_triad(const float *restrict x, const float *restrict y, f
 #endif
 }
 
-/* Write roof: a store stream with no loads, 4 bytes per element. The empty
- * asm stops clang turning the loop into a memset_pattern16 call. */
+/*
+ * Write roof: a store stream with no loads, 4 bytes per element. The empty
+ * asm stops clang turning the loop into a memset_pattern16 call.
+ */
 NOINLINE static void k_fill(float *y, size_t lo, size_t hi, float v) {
 #if HAVE_NEON
     const float32x4_t vv = vdupq_n_f32(v);
@@ -232,7 +249,9 @@ NOINLINE static void k_fill(float *y, size_t lo, size_t hi, float v) {
 #endif
 }
 
-/* saxpy: 2 flops per element, 12 bytes (read x, read y, write y). */
+/*
+ * saxpy: 2 flops per element, 12 bytes (read x, read y, write y).
+ */
 NOINLINE static void k_saxpy(const float *restrict x, float *restrict y, size_t lo, size_t hi, float a) {
 #if HAVE_NEON
     const float32x4_t av = vdupq_n_f32(a);
@@ -247,10 +266,12 @@ NOINLINE static void k_saxpy(const float *restrict x, float *restrict y, size_t 
 #endif
 }
 
-/* Seven-point stencil: out[i] = sum_k tap[k] * in[i + k - 3], one multiply
+/*
+ * Seven-point stencil: out[i] = sum_k tap[k] * in[i + k - 3], one multiply
  * and six FMAs, 13 flops per element. Seven loads per four elements, all
  * but one of them L1 hits, and one store. lo >= 4 and hi <= n - 4 keep the
- * shifted loads in bounds. */
+ * shifted loads in bounds.
+ */
 NOINLINE static void k_stencil(const float *restrict in, float *restrict out, size_t lo, size_t hi) {
 #if HAVE_NEON
     const float32x4_t c0 = vdupq_n_f32(g_tap[0]), c1 = vdupq_n_f32(g_tap[1]);
@@ -276,19 +297,22 @@ NOINLINE static void k_stencil(const float *restrict in, float *restrict out, si
 #endif
 }
 
-/* The roof's own loop fed from memory: k_fma with the mask open, so its
+/*
+ * The roof's own loop fed from memory: k_fma with the mask open, so its
  * load walks x, 40 flops over the 4 bytes read. It is called once per
  * 64 KiB block so the float32 sums stay exact and each block's result is
  * added in double; the block is long enough that draining the twenty
  * chains at its end costs under one percent. hi - lo is a multiple of
- * 4 * SBLK, which measure() arranges. */
+ * 4 * SBLK, which measure() arranges.
+ */
 static double k_fma_stream(const float *x, size_t lo, size_t hi) {
     double s = 0;
     for (size_t i = lo; i + 4 * SBLK <= hi; i += 4 * SBLK) s += k_fma(x + i, SIZE_MAX, SBLK);
     return s;
 }
 
-/* Degree-32 polynomial by Horner on every element, summed: 32 FMAs per
+/*
+ * Degree-32 polynomial by Horner on every element, summed: 32 FMAs per
  * element, 64 flops over the 4 bytes read; the reduction adds are not
  * counted. PCH vectors are in flight at once so the 32-deep dependent chain
  * of each does not bound the rate; the coefficient loop is unrolled by two
@@ -297,34 +321,35 @@ static double k_fma_stream(const float *x, size_t lo, size_t hi) {
  * intensity in the tens; a stored result would halve it. hi - lo is a
  * multiple of 4; the tail after the last full block runs one chain. STEP
  * is the Horner step: the inline asm for k_poly, vfmaq_f32 for
- * k_poly_intrin, which computes the same thing. */
+ * k_poly_intrin, which computes the same thing.
+ */
 #if HAVE_NEON
-#define HORNER_KERNEL(NAME, STEP)                                               \
-    NOINLINE static double NAME(const float *x, size_t lo, size_t hi) {         \
-        double s = 0;                                                           \
-        size_t i = lo;                                                          \
-        for (; i + 4 * PCH <= hi; i += 4 * PCH) {                               \
-            float32x4_t xv[PCH], p[PCH];                                        \
-            const float32x4_t top = vdupq_n_f32(g_coef[DEG]);                   \
+#define HORNER_KERNEL(NAME, STEP)                                                           \
+    NOINLINE static double NAME(const float *x, size_t lo, size_t hi) {                     \
+        double s = 0;                                                                       \
+        size_t i = lo;                                                                      \
+        for (; i + 4 * PCH <= hi; i += 4 * PCH) {                                           \
+            float32x4_t xv[PCH], p[PCH];                                                    \
+            const float32x4_t top = vdupq_n_f32(g_coef[DEG]);                               \
             for (int k = 0; k < PCH; k++) { xv[k] = vld1q_f32(x + i + 4 * k); p[k] = top; } \
-            for (int j = DEG - 1; j >= 1; j -= 2) {                             \
-                const float32x4_t ca = vdupq_n_f32(g_coef[j]);                  \
-                const float32x4_t cb = vdupq_n_f32(g_coef[j - 1]);              \
-                for (int k = 0; k < PCH; k++) {                                 \
-                    float32x4_t t = STEP(ca, p[k], xv[k]);                      \
-                    p[k] = STEP(cb, t, xv[k]);                                  \
-                }                                                               \
-            }                                                                   \
-            float32x4_t r = p[0];                                               \
-            for (int k = 1; k < PCH; k++) r = vaddq_f32(r, p[k]);               \
-            s += hsum_d(r);                                                     \
-        }                                                                       \
-        for (; i + 4 <= hi; i += 4) {                                           \
-            float32x4_t xv = vld1q_f32(x + i), p = vdupq_n_f32(g_coef[DEG]);    \
-            for (int j = DEG - 1; j >= 0; j--) p = STEP(vdupq_n_f32(g_coef[j]), p, xv); \
-            s += hsum_d(p);                                                     \
-        }                                                                       \
-        return s;                                                               \
+            for (int j = DEG - 1; j >= 1; j -= 2) {                                         \
+                const float32x4_t ca = vdupq_n_f32(g_coef[j]);                              \
+                const float32x4_t cb = vdupq_n_f32(g_coef[j - 1]);                          \
+                for (int k = 0; k < PCH; k++) {                                             \
+                    float32x4_t t = STEP(ca, p[k], xv[k]);                                  \
+                    p[k] = STEP(cb, t, xv[k]);                                              \
+                }                                                                           \
+            }                                                                               \
+            float32x4_t r = p[0];                                                           \
+            for (int k = 1; k < PCH; k++) r = vaddq_f32(r, p[k]);                           \
+            s += hsum_d(r);                                                                 \
+        }                                                                                   \
+        for (; i + 4 <= hi; i += 4) {                                                       \
+            float32x4_t xv = vld1q_f32(x + i), p = vdupq_n_f32(g_coef[DEG]);                \
+            for (int j = DEG - 1; j >= 0; j--) p = STEP(vdupq_n_f32(g_coef[j]), p, xv);     \
+            s += hsum_d(p);                                                                 \
+        }                                                                                   \
+        return s;                                                                           \
     }
 #else
 #define HORNER_KERNEL(NAME, STEP)                                               \
@@ -341,10 +366,12 @@ static double k_fma_stream(const float *x, size_t lo, size_t hi) {
 HORNER_KERNEL(k_poly, horner_step)
 HORNER_KERNEL(k_poly_intrin, vfmaq_f32)
 
-/* One thread per P-core, no pinning (macOS has none); every thread asks for
+/*
+ * One thread per P-core, no pinning (macOS has none); every thread asks for
  * user-interactive QoS so the scheduler prefers P-cores. A spin barrier
  * gives a sharp common start; the master thread is worker 0, so a
- * ten-thread case has exactly ten threads and nothing else to schedule. */
+ * ten-thread case has exactly ten threads and nothing else to schedule.
+ */
 typedef struct {
     _Atomic int count;
     _Atomic int gen;
@@ -375,7 +402,9 @@ static void want_pcore(void) {
 #endif
 }
 
-/* One per thread, each on its own cache line so the out fields never share. */
+/*
+ * One per thread, each on its own cache line so the out fields never share.
+ */
 typedef struct {
     int id;
     size_t lo, hi;
@@ -390,9 +419,11 @@ static _Atomic int g_quit;
 static void run_slice(worker_t *w) {
     double out = 0;
     for (int p = 0; p < g_passes; p++) {
-        /* The read-only kernels are pure functions of global memory and
+        /*
+         * The read-only kernels are pure functions of global memory and
          * loop-invariant bounds; the barrier tells the compiler memory may
-         * have changed, so it cannot hoist one call out of the pass loop. */
+         * have changed, so it cannot hoist one call out of the pass loop.
+         */
         CLOBBER();
         switch (g_kind) {
         case K_FMA:     out += k_fma(g_l1, L1_FLOATS - 1, g_fma_iters); break;
@@ -424,8 +455,10 @@ static void *worker_main(void *arg) {
     return NULL;
 }
 
-/* Double-precision references, computed from the value formulas and the
- * coefficients rather than from the arrays or the kernels. */
+/*
+ * Double-precision references, computed from the value formulas and the
+ * coefficients rather than from the arrays or the kernels.
+ */
 static double dsum(const float *a, size_t lo, size_t hi) {
     double s = 0;
     for (size_t i = lo; i < hi; i++) s += (double)a[i];
@@ -441,8 +474,10 @@ static double ref_y0(size_t lo, size_t hi) {
     for (size_t i = lo; i < hi; i++) s += (double)yval(i);
     return s;
 }
-/* Sum of y after the stencil over one region: y0 at the four edge elements
- * each side, the stencil of x in between. */
+/*
+ * Sum of y after the stencil over one region: y0 at the four edge elements
+ * each side, the stencil of x in between.
+ */
 static double ref_stencil(size_t base, size_t len) {
     double s = ref_y0(base, base + 4) + ref_y0(base + len - 4, base + len);
     for (size_t i = base + 4; i < base + len - 4; i++) {
@@ -452,15 +487,19 @@ static double ref_stencil(size_t base, size_t len) {
     }
     return s;
 }
-/* fma_stream over [0, span): every block adds its twenty starting values
- * (four lanes each) and ACC times the scaled sum of its x. */
+/*
+ * fma_stream over [0, span): every block adds its twenty starting values
+ * (four lanes each) and ACC times the scaled sum of its x.
+ */
 static double ref_fma_stream(size_t span) {
     double start = 0;
     for (int k = 0; k < ACC; k++) start += 4.0 * (double)(k + 1) / 32.0;
     return (double)(span / (4 * SBLK)) * start + (double)ACC * (double)g_fsc * ref_x(0, span);
 }
-/* x takes eight values, so the polynomial sum is a histogram times eight
- * double-precision Horner evaluations. */
+/*
+ * x takes eight values, so the polynomial sum is a histogram times eight
+ * double-precision Horner evaluations.
+ */
 static double ref_poly(size_t lo, size_t hi) {
     double hist[8] = { 0 }, s = 0;
     for (size_t i = lo; i < hi; i++) hist[(i * 5) & 7] += 1.0;
@@ -484,17 +523,21 @@ typedef struct {
     int warmups;
 } rate_t;
 
-/* Run one kernel on T threads: untimed passes until warm_ns have elapsed
+/*
+ * Run one kernel on T threads: untimed passes until warm_ns have elapsed
  * (at least one), then reps timed ones, median and cv of the rate. Every
  * result is consumed with SINK() and compared with a reference computed
- * another way. tag, if given, names one of the two roof measurements. */
+ * another way. tag, if given, names one of the two roof measurements.
+ */
 static rate_t measure(int kind, int mode, int T, int reps, double warm_ns, const char *tag) {
     const size_t n = (kind == K_SUM) ? g_nbig : g_n;
-    /* The L1 slice is 16 KiB of x and 16 KiB of y per thread, or 64 KiB of
+    /*
+     * The L1 slice is 16 KiB of x and 16 KiB of y per thread, or 64 KiB of
      * x alone for fma_stream, whose block is that long; its passes are
      * fewer so the work per timed pass is the same. DRAM slices are
      * multiples of 64 KiB, which every kernel's block divides, and the last
-     * thread takes the remainder, also a multiple because n is. */
+     * thread takes the remainder, also a multiple because n is.
+     */
     const size_t slice = (kind == K_FSTREAM) ? (size_t)FS_L1N : (size_t)L1N;
     const int passes = (mode == MODE_L1) ? ((kind == K_FSTREAM) ? g_l1_passes / 4 : g_l1_passes) : 1;
     const size_t chunk = (mode == MODE_L1) ? slice : (n / (size_t)T) & ~(size_t)(FS_L1N - 1);
@@ -503,8 +546,10 @@ static rate_t measure(int kind, int mode, int T, int reps, double warm_ns, const
         g_w[t].lo = (size_t)t * chunk;
         g_w[t].hi = (mode == MODE_DRAM && t == T - 1) ? n : g_w[t].lo + chunk;
         if (kind == K_STENCIL) {
-            /* Each L1 slice keeps its own four-element edges; the DRAM
-             * chunks abut, so only the ends of the whole array are trimmed. */
+            /*
+             * Each L1 slice keeps its own four-element edges; the DRAM
+             * chunks abut, so only the ends of the whole array are trimmed.
+             */
             if (mode == MODE_L1) { g_w[t].lo += 4; g_w[t].hi -= 4; }
             else {
                 if (g_w[t].lo < 4) g_w[t].lo = 4;
@@ -529,7 +574,9 @@ static rate_t measure(int kind, int mode, int T, int reps, double warm_ns, const
             exit(1);
         }
 
-    /* Work per timed pass: flops, or bytes for the bandwidth roofs. */
+    /*
+     * Work per timed pass: flops, or bytes for the bandwidth roofs.
+     */
     const double elems = (mode == MODE_L1) ? (double)T * passes * slice : (double)n;
     const double stencil_elems = (mode == MODE_L1) ? (double)T * passes * (L1N - 8) : (double)(n - 8);
     double work;
@@ -567,8 +614,10 @@ static rate_t measure(int kind, int mode, int T, int reps, double warm_ns, const
     barrier_wait(&g_bar);
     for (int t = 1; t < T; t++) pthread_join(th[t], NULL);
 
-    /* Reference for the checksum. The in-place kernels leave their result
-     * in y, which is summed here, untimed, in double. */
+    /*
+     * Reference for the checksum. The in-place kernels leave their result
+     * in y, which is summed here, untimed, in double.
+     */
     const size_t span = (mode == MODE_L1) ? (size_t)T * slice : n;
     const double total_passes = (double)(warm + reps) * passes;
     double ref = 0, tol = 1e-9;
@@ -592,7 +641,9 @@ static rate_t measure(int kind, int mode, int T, int reps, double warm_ns, const
         else ref = ref_stencil(0, n);
         break;
     case K_FSTREAM:
-        /* Returned per timed pass, not accumulated, like the polynomials. */
+        /*
+         * Returned per timed pass, not accumulated, like the polynomials.
+         */
         ref = (double)passes * ref_fma_stream(span);
         break;
     default:
@@ -653,9 +704,11 @@ static double env_double(const char *name, double dflt) {
     return (v && *v) ? atof(v) : dflt;
 }
 
-/* Spin the FMA roof loop untimed for spin_ns before anything is measured,
+/*
+ * Spin the FMA roof loop untimed for spin_ns before anything is measured,
  * so the clock has ramped before the first roof, which is otherwise the
- * coldest case of the run. */
+ * coldest case of the run.
+ */
 static void prespin(double spin_ns) {
     const uint64_t t0 = now_ns();
     double s = 0;
@@ -665,15 +718,19 @@ static void prespin(double spin_ns) {
     printf("warm-up: %d untimed FMA passes over %.0f ms before the first roof\n", passes, (double)(now_ns() - t0) / 1e6);
 }
 
-/* The roofs, in the order they are measured, and the kernels. */
+/*
+ * The roofs, in the order they are measured, and the kernels.
+ */
 #define NROOF 6
 static const int roofs[NROOF] = { K_FMA, K_FMA16, K_SUM, K_COPY, K_TRIAD, K_FILL };
 enum { R_PEAK, R_PEAK16, R_READ, R_COPY, R_TRIAD, R_FILL }; /* indices into roofs[] */
 #define NKERN 5
 static const int kern[NKERN] = { K_SAXPY, K_STENCIL, K_FSTREAM, K_POLY, K_POLYI };
-/* The memory roof whose stream mix matches each kernel: saxpy reads two
+/*
+ * The memory roof whose stream mix matches each kernel: saxpy reads two
  * arrays and writes one like the triad, the stencil reads one and writes
- * one like the copy, the rest only read. */
+ * one like the copy, the rest only read.
+ */
 static const int kern_bw[NKERN] = { R_TRIAD, R_COPY, R_READ, R_READ, R_READ };
 static const char *const bwname[NROOF] = { "", "", "read", "copy", "triad", "" };
 static const double kern_ai[NKERN] = { 2.0 / 12.0, 13.0 / 8.0, 2.0 * ACC / 4.0, 2.0 * DEG / 4.0, 2.0 * DEG / 4.0 };
@@ -693,14 +750,18 @@ int main(void) {
     }
     want_pcore();
 
-    /* Floats per kernel array. The QUICK arrays are 64 MiB each so that even
+    /*
+     * Floats per kernel array. The QUICK arrays are 64 MiB each so that even
      * ten threads, whose two clusters hold 32 MiB of L2 between them, still
-     * stream from DRAM. */
+     * stream from DRAM.
+     */
     g_n = quick ? ((size_t)16 << 20) : ((size_t)64 << 20);
     g_nbig = 2 * g_n;                                        /* floats in the bandwidth array */
-    /* A roof pass is kept about as long as a kernel pass (a few ms) so that
+    /*
+     * A roof pass is kept about as long as a kernel pass (a few ms) so that
      * a thread descheduled by other work on the machine costs the two the
-     * same; a barrier-synchronised pass lasts as long as its slowest thread. */
+     * same; a barrier-synchronised pass lasts as long as its slowest thread.
+     */
     g_fma_iters = quick ? ((uint64_t)1 << 21) : ((uint64_t)1 << 23);
     g_l1_passes = (int)(g_n / 16 / L1N);                     /* L1 work per pass is a sixteenth of the one-thread DRAM work */
     if ((size_t)T * FS_L1N > g_n) {
@@ -726,14 +787,18 @@ int main(void) {
     printf("RESULT warmup_ms %.0f ms\n", warm_ns / 1e6);
     if (ghz > 0) printf("RESULT clock %.2f GHz\n", ghz);
 
-    /* Coefficients: taps of a binomial smoother for the stencil, 1/(j+1) for
-     * the polynomial, which converges on [0, 1) so no value overflows. */
+    /*
+     * Coefficients: taps of a binomial smoother for the stencil, 1/(j+1) for
+     * the polynomial, which converges on [0, 1) so no value overflows.
+     */
     static const float taps[7] = { 1.0f / 64, 6.0f / 64, 15.0f / 64, 20.0f / 64, 15.0f / 64, 6.0f / 64, 1.0f / 64 };
     for (int j = 0; j <= DEG; j++) g_coef[j] = 1.0f / (float)(j + 1);
     for (int k = 0; k < 7; k++) g_tap[k] = taps[k];
     for (int i = 0; i < L1_FLOATS; i++) g_l1[i] = 0.5f + (float)(i & 255) / 512.0f;
 
-    /* First touch on the main thread so every page exists before timing. */
+    /*
+     * First touch on the main thread so every page exists before timing.
+     */
     g_big = alloc_floats(g_nbig);
     g_x = g_big;
     g_y = g_big + g_n;
@@ -752,7 +817,9 @@ int main(void) {
         if (ti == 1 && t == 1) break;
         const char *ts = (t == 1) ? "" : "s";
 
-        /* Roofs before the kernels, the kernels, the roofs again. */
+        /*
+         * Roofs before the kernels, the kernels, the roofs again.
+         */
         rate_t before[NROOF], after[NROOF], roof[NROOF];
         rate_t dram[NKERN], l1[NKERN];
         for (int r = 0; r < NROOF; r++) before[r] = measure(roofs[r], MODE_DRAM, t, reps, warm_ns, "before");
@@ -762,8 +829,10 @@ int main(void) {
         }
         for (int r = 0; r < NROOF; r++) after[r] = measure(roofs[r], MODE_DRAM, t, reps, warm_ns, "after");
 
-        /* A roof is a ceiling: the measurement with the higher median is
-         * the roof, and the other median is printed beside it. */
+        /*
+         * A roof is a ceiling: the measurement with the higher median is
+         * the roof, and the other median is printed beside it.
+         */
         for (int r = 0; r < NROOF; r++) {
             const int keep_after = after[r].median > before[r].median;
             roof[r] = keep_after ? after[r] : before[r];

@@ -10,19 +10,23 @@ use core.os.ui.render as gfx
 
 def str path = common.env_trim("NY_WAYLAND_DROP_FILE")
 def str ready = common.env_trim("NY_WAYLAND_DROP_READY")
+
 if path.len == 0 || ready.len == 0 { panic("Wayland drop source needs file and ready paths") }
 def str uri = "file://" + path + "\r\n"
 gfx.apply_backend_name("vk")
 def win = gfx.init_window(480, 300, "Wayland drop source", window.WINDOW_ALLOW_DND, false, true, 1)
+
 if !win || window.backend() != "wayland" || gfx.get_backend_type() == gfx.BACKEND_MOCK {
    if win { gfx.close_window() }
    panic("Wayland drop source needs a Vulkan surface")
 }
+
 mut int frame = 0
 while frame < 4 {
    if gfx.begin_frame_clear([0.08, 0.08, 0.08, 1.0]) { gfx.end_frame() }
    frame += 1
 }
+
 file_write(ready, "ready")
 mut bool started = false
 mut bool released = false
@@ -43,5 +47,7 @@ while !released && now_ms() < end {
    }
    msleep(16)
 }
+
 gfx.close_window()
+
 if !started { panic("Wayland source received no pointer press") }

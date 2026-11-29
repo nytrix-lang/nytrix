@@ -25,8 +25,10 @@ static void *map_oracle_register_race_page(void *opaque) {
   return NULL;
 }
 
-/* Run in its own CTest process: use a fresh synthetic root so concurrent
- * first-touch registration races to publish one shared bitmap leaf. */
+/*
+ * Run in its own CTest process: use a fresh synthetic root so concurrent
+ * first-touch registration races to publish one shared bitmap leaf.
+ */
 static int check_map_oracle_concurrent_leaf_publish(void) {
   enum { THREADS = 16, PAGE_BYTES = 4096 };
   uintptr_t root = 1;
@@ -99,8 +101,10 @@ int main(void) {
                                  base + (i + 1) * PAGE_BYTES - 1))
       failed = 1;
 
-  /* Repeated large range lifetimes must not consume new slots. The full
-   * flag may already be set by earlier groups, but freed slots remain usable. */
+  /*
+   * Repeated large range lifetimes must not consume new slots. The full
+   * flag may already be set by earlier groups, but freed slots remain usable.
+   */
   for (size_t pass = 0; pass < RANGES; ++pass) {
     rt_map_oracle_add(big, LARGE_PAGES * PAGE_BYTES);
     if (!rt_oracle_extra_contains_large(big, big + LARGE_PAGES * PAGE_BYTES - 1) ||
@@ -116,7 +120,9 @@ int main(void) {
       atomic_load_explicit(&g_rt_oracle_extra_count, memory_order_acquire);
   if (final > after + 1)
     failed = 1;
-  /* Page rounding must not wrap or register a zero-byte allocation. */
+  /*
+   * Page rounding must not wrap or register a zero-byte allocation.
+   */
   rt_map_oracle_add(UINTPTR_MAX - 10u, 5);
   rt_map_oracle_forget(UINTPTR_MAX - 10u, 5);
   rt_map_oracle_add(base, 0);

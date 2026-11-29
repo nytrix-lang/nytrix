@@ -530,7 +530,9 @@ static bool graph_read_fp(FILE *f, ny_file_fingerprint_t *fp) {
          graph_read_u64(f, &fp->ino) && graph_read_u64(f, &fp->dev);
 }
 
-/* Exact comparison of persisted state, including metadata and edges. */
+/*
+ * Exact comparison of persisted state, including metadata and edges.
+ */
 static bool graph_same(const ny_dep_graph_t *a, const ny_dep_graph_t *b) {
   if (a->node_count != b->node_count || a->graph_hash != b->graph_hash ||
       strcmp(a->project_root ? a->project_root : "", b->project_root ? b->project_root : "")) return false;

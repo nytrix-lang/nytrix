@@ -1,6 +1,8 @@
-/* Rebuild scheduled loops in scratch IR. The original statement is emitted
+/*
+ * Rebuild scheduled loops in scratch IR. The original statement is emitted
  * once syntactically and its SSA IDs are retained. Original IV IDs become
- * point-loop PHIs; all new tile/control values use fresh IDs. */
+ * point-loop PHIs; all new tile/control values use fresh IDs.
+ */
 #include "code/backend/passes/loops/polyhedral/domain.h"
 #include "code/backend/passes/util.h"
 #include <limits.h>
@@ -17,7 +19,9 @@ typedef struct {
   int64_t label;
   int zero, one, wave, skew, skew_plus_one, tile[3], bound[3], origin[3], initial[3], stride[3];
   bool ok;
-  /* Optional fixed-trip, single-object recurrence carried in an SSA PHI. */
+  /*
+   * Optional fixed-trip, single-object recurrence carried in an SSA PHI.
+   */
   size_t promote_load, promote_store;
   int promote_phi[POLY_MAX_BLOCK], promote_value[POLY_MAX_BLOCK], block_iv[POLY_MAX_BLOCK];
   int vector_shared[NYR_POLY_MAX_ACCESS];
@@ -25,8 +29,10 @@ typedef struct {
   bool promote, vector, horizontal, horizontal_epilogue;
   int inline_root, inline_root2; /* private storage removed by placement */
   int inline_values[512];size_t inline_count;
-  /* Separate pure producer algorithm from the consumer traversal. Each
-   * read has a proven translation from consumer to producer coordinates. */
+  /*
+   * Separate pure producer algorithm from the consumer traversal. Each
+   * read has a proven translation from consumer to producer coordinates.
+   */
   const nyr_poly_region_t *producer;
   int64_t shift[NYR_POLY_MAX_ACCESS][2];
   bool sliding;
@@ -34,7 +40,9 @@ typedef struct {
   int slide_phi,slide_next;
   bool tail;
   int tail_begin, tail_iv[3];
-  /* Optional full/partial strip separation, distinct from register tails. */
+  /*
+   * Optional full/partial strip separation, distinct from register tails.
+   */
   bool isolate, isolate_tail;
   int full_end;
 } emitter_t;
@@ -65,11 +73,13 @@ static int select_bound(emitter_t *e, int a, int b, bool min) {
   int cond=bin(e,NYIR_CMP_I64,a,b);
   nyr_inst_t in=inst(NYIR_SELECT_I64);in.a=cond;in.b=min?a:b;in.c=min?b:a;return emit(e,in);
 }
-/* Same-point reference groups, inspired by PPCG gpu_group.c's private
+/*
+ * Same-point reference groups, inspired by PPCG gpu_group.c's private
  * storage selection. Keep the latest full-width SSA value for an exact
  * affine reference. Any possibly overlapping write kills the entry.
  * This is local promotion only: stores stay observable, no memory is
- * allocated or moved, and no value crosses an iteration boundary. */
+ * allocated or moved, and no value crosses an iteration boundary.
+ */
 typedef struct {
   nyr_poly_access_t access;
   int value;
@@ -98,20 +108,24 @@ static bool plain_word(const nyr_inst_t *in,const nyr_poly_access_t *a) {
          (in->scalar_class==NYIR_SCALAR_UNKNOWN||in->scalar_class==NYIR_SCALAR_I64_RAW);
 }
 
-/* Same-width FP load/store forwarding is valid under the existing
- * fast-math region policy; no arithmetic is reassociated here. */
+/*
+ * Same-width FP load/store forwarding is valid under the existing
+ * fast-math region policy; no arithmetic is reassociated here.
+ */
 static bool point_word(const nyr_inst_t *in,const nyr_poly_access_t *a) {
   return plain_word(in,a)||(a->width==8&&!in->flags&&!in->semantic_ownership&&
       in->scalar_class==NYIR_SCALAR_F64&&nyr_fast_math());
 }
 
-/* Halide-style compute-at for a restricted two-stage pipeline. The producer
+/*
+ * Halide-style compute-at for a restricted two-stage pipeline. The producer
  * writes exactly one plain word per point; every consumer reference to this
  * object is an exact same-point read of that word. The existing fusion
  * legality proof is still mandatory. The entire SSA use graph of the
  * allocation must end exclusively in these memory addresses. In particular,
  * a pointer stored as data, passed to a call, used outside either body, or
- * converted to an integer result prevents storage elimination. */
+ * converted to an integer result prevents storage elimination.
+ */
 static bool body_has(const nyr_poly_region_t *r,size_t p) {
   return p>=r->body_begin&&p<r->body_end;
 }
@@ -121,7 +135,9 @@ static bool private_address_uses(const nyr_func_t *f,const nyr_poly_region_t *a,
                                  int *values,size_t *value_count) {
   nyr_use_def_t uses={0};
   if (!nyr_build_use_def(f,&uses)) return false;
-  /* A bounded graph walk; excessive address complexity conservatively fails. */
+  /*
+   * A bounded graph walk; excessive address complexity conservatively fails.
+   */
   int pending[256]={root};size_t count=1;
   bool ok=root>=0&&(size_t)root<uses.value_count;
   for (size_t n=0;ok&&n<count;++n) {
@@ -210,13 +226,15 @@ static bool inline_address_value(const emitter_t *e,int v) {
   return false;
 }
 
-/* Compute-inline instead of compute-root: a cheap, effect-free producer
+/*
+ * Compute-inline instead of compute-root: a cheap, effect-free producer
  * writing an injective dense 2D array may be evaluated at the translated
  * coordinates of each consumer read. Every read must have a producer point
  * in the actual domain, not just an in-bounds byte address. The consumer
  * schedule is checked independently; the eliminated object has no other
  * observers. Read-only producer inputs may be replayed only if every
- * access is proven in bounds and the consumer cannot modify their roots. */
+ * access is proven in bounds and the consumer cannot modify their roots.
+ */
 static bool plan_recompute(emitter_t *e,const nyr_poly_region_t *a,
                            const nyr_poly_region_t *b) {
   const nyr_func_t *f=e->src;
@@ -235,9 +253,11 @@ static bool plan_recompute(emitter_t *e,const nyr_poly_region_t *a,
   const nyr_poly_access_t *w=&a->access[writer];
   const nyr_inst_t *wi=access_inst(f,a,writer);
   if (!wi||!point_word(wi,w)||w->offset.base<0) return false;
-  /* Recomputing a producer read after an intervening consumer write can
+  /*
+   * Recomputing a producer read after an intervening consumer write can
    * change the observed value. Separate stack allocations are disjoint;
-   * same-root writes are conservatively rejected even if offsets differ. */
+   * same-root writes are conservatively rejected even if offsets differ.
+   */
   for (size_t k=0;k<a->access_count;++k) if (k!=writer) {
     const nyr_poly_access_t *x=&a->access[k];
     const nyr_inst_t *ri=access_inst(f,a,k);
@@ -274,16 +294,20 @@ static bool plan_recompute(emitter_t *e,const nyr_poly_region_t *a,
     if (++reads>3) return false;
   }
   if (!reads||!shifted||!private_address_uses(f,a,b,w->offset.base,e->inline_values,&e->inline_count)) return false;
-  /* Limit recomputation to cheap integer arithmetic and constants. The
+  /*
+   * Limit recomputation to cheap integer arithmetic and constants. The
    * extractor already excludes effects, but keep an explicit whitelist
-   * because this transformation may duplicate the computation. */
+   * because this transformation may duplicate the computation.
+   */
   unsigned work=0;
   for (size_t p=a->body_begin;p<a->body_end;++p) {
     const nyr_inst_t *in=&f->data[p];
     if (in==wi||in->op==NYIR_NOP||inline_address_value(e,in->dst)) continue;
     if (in->op==NYIR_LOAD_I64) {
-      /* Every such input has a read-only, in-bounds affine model above.
-       * Charge more than an ALU operation for duplicated input loads. */
+      /*
+       * Every such input has a read-only, in-bounds affine model above.
+       * Charge more than an ALU operation for duplicated input loads.
+       */
       work+=3;continue;
     }
     if (in->flags||in->semantic_ownership||nyr_effective_effects(in)||in->symbol||
@@ -298,10 +322,12 @@ static bool plan_recompute(emitter_t *e,const nyr_poly_region_t *a,
   }
   if (work*reads>(a->access_count>1?32u:24u)) return false;
   e->inline_root=w->offset.base;e->producer=a;
-  /* Halide-style sliding window: two adjacent producer coordinates in
+  /*
+   * Halide-style sliding window: two adjacent producer coordinates in
    * the innermost unit-step consumer loop. Warm up the first coordinate
    * outside that loop, then carry the next value in one SSA PHI. A tile,
-   * skew, or unrelated third reference falls back to recomputation. */
+   * skew, or unrelated third reference falls back to recomputation.
+   */
   const char *sliding=getenv("NYTRIX_POLY_SLIDING");
   if ((!sliding||strcmp(sliding,"0"))&&!e->schedule.tile&&!e->schedule.wavefront) {
     unsigned inner=nyr_poly_axis(e->schedule,2,1),outer=inner^1u;
@@ -366,7 +392,9 @@ static void emit_point_body(emitter_t *e,const nyr_poly_region_t *r,
     bool word=point_word(&in,a);
     if (e->producer&&a->offset.base==e->inline_root) {
       if (a->is_write||!word) {e->ok=false;return;}
-      /* Reuse repeated identical translated reads in the same consumer. */
+      /*
+       * Reuse repeated identical translated reads in the same consumer.
+       */
       int value=-1;
       for (size_t k=0;k<*count;++k)
         if (same_ref(a,&values[k].access)&&values[k].type==in.scalar_class) value=values[k].value;
@@ -393,9 +421,11 @@ static void emit_point_body(emitter_t *e,const nyr_poly_region_t *r,
       }
       if (!mem) continue;
     }
-    /* A deleted producer store still defines the same-point SSA value.
+    /*
+     * A deleted producer store still defines the same-point SSA value.
      * Every consumer load must actually forward, otherwise abort the
-     * transaction instead of accidentally reading uninitialized storage. */
+     * transaction instead of accidentally reading uninitialized storage.
+     */
     if (inline_storage(e,a->offset.base)) {
       if (!a->is_write||!word||*count>=3*NYR_POLY_MAX_ACCESS) {e->ok=false;return;}
     } else emit(e,in);
@@ -405,11 +435,13 @@ static void emit_point_body(emitter_t *e,const nyr_poly_region_t *r,
   if (!r->external&&access!=r->access_count) e->ok=false;
 }
 
-/* Promote one full-width location invariant along the innermost loop.
+/*
+ * Promote one full-width location invariant along the innermost loop.
  * All other references must use different roots. For external roots the
  * versioned fast path proves write/read envelopes disjoint, and the
  * original recurrence remains in the fallback. Trip counts are fixed
- * and positive; no speculation across zero-trip loops. */
+ * and positive; no speculation across zero-trip loops.
+ */
 static bool promotable_word(const nyr_inst_t *in,const nyr_poly_access_t *a) {
   return point_word(in,a);
 }
@@ -432,10 +464,12 @@ static bool plan_promotion(emitter_t *e) {
   }
   if (wr==SIZE_MAX) return false;
   const nyr_poly_access_t *w=&r->access[wr];
-  /* The blocked schedule interleaves lanes on the middle axis. Output
+  /*
+   * The blocked schedule interleaves lanes on the middle axis. Output
    * byte intervals in those lanes must be disjoint; all inputs are read
    * only and rooted separately from the output. The outer axis retains
-   * its order. This is the legality proof for this restricted microtile. */
+   * its order. This is the legality proof for this restricted microtile.
+   */
   if (!e->horizontal&&e->block_count>1&&w->offset.coeff[mid]>-8&&w->offset.coeff[mid]<8) return false;
   for (size_t k=0;k<r->access_count;++k) {
     const nyr_poly_access_t *a=&r->access[k];
@@ -461,10 +495,12 @@ static bool plan_promotion(emitter_t *e) {
   return true;
 }
 
-/* Horizontal vectorization changes the association of an additive FP
+/*
+ * Horizontal vectorization changes the association of an additive FP
  * recurrence, not its memory order. Only the final store's direct add may
  * consume the accumulator. Other lane-varying inputs must be unit-stride
- * (checked by vector_body). Fast-math is required by the caller. */
+ * (checked by vector_body). Fast-math is required by the caller.
+ */
 static bool plan_horizontal(const emitter_t *e) {
   const nyr_poly_region_t *r=e->r;
   unsigned inner=nyr_poly_axis(e->schedule,3,2);
@@ -491,8 +527,10 @@ static bool plan_horizontal(const emitter_t *e) {
   return true;
 }
 
-/* Reconstruct the proven affine byte address before the inner loop.
- * Ordinals equal original IVs by the promotion precondition. */
+/*
+ * Reconstruct the proven affine byte address before the inner loop.
+ * Ordinals equal original IVs by the promotion precondition.
+ */
 static int promotion_address(emitter_t *e,unsigned inner,unsigned lane) {
   const nyr_poly_region_t *r=e->r;
   const nyr_poly_affine_t *a=NULL;
@@ -509,10 +547,12 @@ static int promotion_address(emitter_t *e,unsigned inner,unsigned lane) {
   return addr;
 }
 
-/* A four-wide microtile may use a packed recurrence instead of scalar
+/*
+ * A four-wide microtile may use a packed recurrence instead of scalar
  * lanes when all input addresses are invariant or consecutive along the
  * blocked axis. The preflight walks exactly the same SSA graph as emission;
- * unsupported scalar consumers of vector values reject before cloning. */
+ * unsupported scalar consumers of vector values reject before cloning.
+ */
 static int vector_value(const int *old,const int *mapped,size_t n,int value) {
   for (size_t k=0;k<n;++k) if (old[k]==value) return mapped[k];
   return -1;
@@ -561,7 +601,9 @@ static bool vector_body(emitter_t *e,bool generate,unsigned group) {
       } else {
         value=in.dst;
         if (generate) {
-          /* Share the invariant input broadcast across vector groups. */
+          /*
+           * Share the invariant input broadcast across vector groups.
+           */
           if (group) value=e->vector_shared[access-1];
           else {
             emit(e,in);
@@ -604,10 +646,12 @@ static bool vector_body(emitter_t *e,bool generate,unsigned group) {
   return access==r->access_count;
 }
 
-/* Emit the original statement once per register lane. Each copy gets a
+/*
+ * Emit the original statement once per register lane. Each copy gets a
  * disjoint SSA namespace, apart from values defined outside the body.
  * An input load invariant along the blocked axis can reuse lane zero's
- * exact value: the only write targets a different allocation. */
+ * exact value: the only write targets a different allocation.
+ */
 static void emit_promoted_body(emitter_t *e) {
   const nyr_poly_region_t *r=e->r;
   unsigned mid=nyr_poly_axis(e->schedule,3,1);
@@ -691,9 +735,11 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
     if (e->isolate_tail) low=e->full_end;
     else high=e->full_end;
   }
-  /* Separate full register microtiles from the scalar remainder.
+  /*
+   * Separate full register microtiles from the scalar remainder.
    * The hot loop has no lane predicates; the disjoint tail covers
-   * precisely the remaining ordinals (CLooG-style domain splitting). */
+   * precisely the remaining ordinals (CLooG-style domain splitting).
+   */
   bool split_tail=e->promote&&!e->horizontal&&!e->tail&&level==1&&e->block_count>1&&
                   e->r->extent[d]%e->block_count;
   if (e->promote&&!e->horizontal&&level==1&&e->block_count>1) step=constant(e,e->block_count);
@@ -703,8 +749,10 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
   if (wave) {
     unsigned k=nyr_poly_skew(e->schedule);
     if (!level) {
-      /* q = k*i+j, 0 <= q < k*(N-1)+M. Empty N or M may
-       * produce empty inner bands, never a spurious statement. */
+      /*
+       * q = k*i+j, 0 <= q < k*(N-1)+M. Empty N or M may
+       * produce empty inner bands, never a spurious statement.
+       */
       int last=bin(e,NYIR_SUB_I64,e->bound[d],e->one);
       if (k!=1) last=bin(e,NYIR_MUL_I64,last,e->skew);
       high=bin(e,NYIR_ADD_I64,last,e->bound[1-d]);
@@ -714,8 +762,10 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
       low=select_bound(e,e->zero,delta,false);
       int last=e->wave;
       if (k!=1) {
-        /* ceil(max(0,q-M+1)/k); all divisions have nonnegative
-         * dividends and positive constant divisors. */
+        /*
+         * ceil(max(0,q-M+1)/k); all divisions have nonnegative
+         * dividends and positive constant divisors.
+         */
         low=bin(e,NYIR_DIV_I64,bin(e,NYIR_ADD_I64,low,constant(e,k-1)),e->skew);
         last=bin(e,NYIR_DIV_I64,last,e->skew);
       }
@@ -725,14 +775,18 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
         if (d) triangle=triangle>2?triangle-2:triangle+2;
         int num=e->wave;
         if (triangle>2) {
-          /* j=q-k*i >= i+cut: i < floor((q+k+1-cut)/(k+1)). */
+          /*
+           * j=q-k*i >= i+cut: i < floor((q+k+1-cut)/(k+1)).
+           */
           int add=triangle==3?e->skew:constant(e,k+1);
           num=bin(e,NYIR_ADD_I64,num,add);
           int bound=k==1?bin(e,NYIR_SAR_I64,num,e->one):
                           bin(e,NYIR_DIV_I64,num,e->skew_plus_one);
           high=select_bound(e,high,bound,true);
         } else {
-          /* j=q-k*i <= i-cut. */
+          /*
+           * j=q-k*i <= i-cut.
+           */
           if (triangle==2) num=bin(e,NYIR_ADD_I64,num,e->skew);
           int bound=k==1?bin(e,NYIR_SAR_I64,num,e->one):
                           bin(e,NYIR_DIV_I64,num,e->skew_plus_one);
@@ -747,16 +801,20 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
     int tile_end=bin(e,NYIR_ADD_I64,low,e->tile[d]);
     unsigned width=dims==3 || d==(e->schedule.interchange?1u:0u)?e->schedule.tile:
                    e->schedule.inner_tile?e->schedule.inner_tile:e->schedule.tile;
-    /* Full tiles need no dynamic min; triangle clipping is still separate. */
+    /*
+     * Full tiles need no dynamic min; triangle clipping is still separate.
+     */
     high=e->isolate?(e->isolate_tail?e->bound[d]:tile_end):
       e->r->symbolic[d] || e->r->extent[d]%width ?
       select_bound(e,tile_end,high,true):tile_end;
   }
-  /* CLooG-style projection of the triangle onto the scheduled prefix.
+  /*
+   * CLooG-style projection of the triangle onto the scheduled prefix.
    * Restrict the outer band to nonempty rows, then restrict the second
    * tile/strip band to tiles intersecting those rows. A tile origin is
    * rounded DOWN on a lower bound, since the point loop clips its tail.
-   * Final point clipping below still defines the exact integer domain. */
+   * Final point clipping below still defines the exact integer domain.
+   */
   if (!wave&&e->r->triangle) {
     unsigned greater=e->r->triangle>2?1u:0u;
     bool strict=(e->r->triangle&1u)!=0;
@@ -780,8 +838,10 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
       }
     }
   }
-  /* The second point dimension is constrained by the first. Generate
-   * clipped affine bounds, not a rectangular loop with a per-point guard. */
+  /*
+   * The second point dimension is constrained by the first. Generate
+   * clipped affine bounds, not a rectangular loop with a per-point guard.
+   */
   if (!wave && e->r->triangle && level == levels - 1) {
     int other=e->r->iv[1-d];
     bool strict=(e->r->triangle&1u)!=0;
@@ -910,10 +970,12 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
           add.a=result;add.b=e->promote_phi[g];add.scalar_class=NYIR_SCALAR_F64;
           result=emit(e,add);
         }
-        /* Finish complete vector groups before horizontal reduction. This
+        /*
+         * Finish complete vector groups before horizontal reduction. This
          * bounds the scalar epilogue to three iterations regardless of the
          * main microtile width. The epilogue gets fresh SSA definitions;
-         * no values defined solely inside the hot loop are reused here. */
+         * no values defined solely inside the hot loop are reused here.
+         */
         unsigned groups=e->block_count,width=4*groups,n=e->r->extent[d];
         e->horizontal_epilogue=true;
         for (unsigned k=n/width*width;k<n/4*4&&e->ok;k+=4) {
@@ -949,10 +1011,12 @@ static void loop(emitter_t *e, unsigned level, int64_t pre, int64_t exit) {
   }
 }
 
-/* The second copy of a scheduled region uses a distinct SSA namespace.
+/*
+ * The second copy of a scheduled region uses a distinct SSA namespace.
  * Fresh temporaries already have distinct IDs. Remap only reused original
  * definitions in this suffix, including incoming values of generated PHIs.
- * Original preheader constants and roots are shared, never duplicated. */
+ * Original preheader constants and roots are shared, never duplicated.
+ */
 static bool rename_isolated_tail(emitter_t *e,size_t begin) {
   int old[128],fresh[128];size_t count=0;
   for (size_t p=begin;p<e->tmp.len;++p) {
@@ -973,8 +1037,10 @@ static bool rename_isolated_tail(emitter_t *e,size_t begin) {
   return true;
 }
 
-/* Unsigned address comparisons in the signed NYIR comparison vocabulary.
- * An overflowed exclusive end fails the guard before any reordered access. */
+/*
+ * Unsigned address comparisons in the signed NYIR comparison vocabulary.
+ * An overflowed exclusive end fails the guard before any reordered access.
+ */
 static int unsigned_le(emitter_t *e,int a,int b,int sign) {
   nyr_inst_t in=inst(NYIR_CMP_I64);
   in.a=bin(e,NYIR_XOR_I64,a,sign);in.b=bin(e,NYIR_XOR_I64,b,sign);
@@ -983,13 +1049,15 @@ static int unsigned_le(emitter_t *e,int a,int b,int sign) {
 }
 
 typedef struct { int base, low, high; int64_t lo, hi; bool is_write; } envelope_t;
-/* Dynamic rectangles: exact affine min/max over the actual ordinal box.
+/*
+ * Dynamic rectangles: exact affine min/max over the actual ordinal box.
  * For an empty dimension use ordinal zero; the resulting nonempty envelope
  * is conservative (the scheduled loop still executes zero times).
  * For any nonempty max rectangle all individual positive and negative
  * stride contributions, and the intermediate sums, fit i64: its minimum
  * is nonnegative and its maximum byte is < INT64_MAX, as checked below.
- * A symbolic triangle uses its already proven maximum domain instead. */
+ * A symbolic triangle uses its already proven maximum domain instead.
+ */
 static bool access_envelope(emitter_t *e,const nyr_poly_access_t *a,
                             const int last[3],int *low,int *high) {
   const nyr_poly_region_t *r=e->r;
@@ -1034,7 +1102,9 @@ static bool alias_guard(emitter_t *e,int64_t fast,int64_t slow) {
       if (hi>x->hi) x->hi=(int64_t)hi;
       continue;
     }
-    /* A load/store of the same reference has the same envelope. */
+    /*
+     * A load/store of the same reference has the same envelope.
+     */
     bool seen=false;
     for (size_t j=0;j<k;++j) seen|=same_ref(a,&r->access[j]);
     if (seen) continue;
@@ -1062,15 +1132,19 @@ static bool alias_guard(emitter_t *e,int64_t fast,int64_t slow) {
                          unsigned_le(e,b->high,a->low,sign));
     ok=bin(e,NYIR_AND_I64,ok,separate);
   }
-  /* Convert boolean algebra to an explicit compare before BR_IF. */
+  /*
+   * Convert boolean algebra to an explicit compare before BR_IF.
+   */
   nyr_inst_t cmp=inst(NYIR_CMP_I64);cmp.a=ok;cmp.b=e->one;cmp.cmp=NYIR_CMP_EQ;
   nyr_inst_t test=inst(NYIR_BR_IF);test.a=emit(e,cmp);test.imm=fast;emit(e,test);
   branch(e,slow);
   return e->ok;
 }
 
-/* Clone the original region into a disjoint SSA/label namespace. The model
- * rejects all live-outs and side entrances, so only its exit is shared. */
+/*
+ * Clone the original region into a disjoint SSA/label namespace. The model
+ * rejects all live-outs and side entrances, so only its exit is shared.
+ */
 static bool emit_fallback(emitter_t *e,int64_t pre) {
   const nyr_poly_region_t *r=e->r;
   const nyr_func_t *f=e->src;
@@ -1119,8 +1193,10 @@ static bool emit_fallback(emitter_t *e,int64_t pre) {
   return true;
 }
 
-/* The detector has proved every intermediate and the exit recurrence fit
- * in i64 for the original bound's full range. Work in ordinal space. */
+/*
+ * The detector has proved every intermediate and the exit recurrence fit
+ * in i64 for the original bound's full range. Work in ordinal space.
+ */
 static int symbolic_extent(emitter_t *e,unsigned d) {
   const nyr_poly_region_t *r=e->r;
   int limit=r->bound_value[d];
@@ -1136,9 +1212,11 @@ static int symbolic_extent(emitter_t *e,unsigned d) {
   return mag==1?delta:bin(e,NYIR_DIV_I64,delta,constant(e,mag));
 }
 
-/* A preheader/latch constant may also be consumed by the retained body.
+/*
+ * A preheader/latch constant may also be consumed by the retained body.
  * Recreate only those constants, at the new region entry; never speculate
- * an arbitrary computation or carry stale range metadata. */
+ * an arbitrary computation or carry stale range metadata.
+ */
 static void emit_body_constants(emitter_t *e,const nyr_poly_region_t *r,size_t end) {
   for (size_t p=r->begin;p<end;++p) {
     if (p>=r->body_begin&&p<r->body_end) continue;
@@ -1182,8 +1260,10 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
     merged.begin=r->begin;merged.entry=r->entry;merged.end=third?third->end:second->end;merged.exit=third?third->exit:second->exit;
     r=&merged;
   }
-  /* The model only accepts payload-free statements. Do not share owned
-   * pointers with the source even if a caller supplies an invalid model. */
+  /*
+   * The model only accepts payload-free statements. Do not share owned
+   * pointers with the source even if a caller supplies an invalid model.
+   */
   for (size_t p=first->body_begin;p<first->body_end;++p) {
     const nyr_inst_t *in=&f->data[p];
     if (in->symbol || in->extra_args || in->arg_sizes || in->phi_incoming)
@@ -1197,16 +1277,20 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
     const nyr_inst_t *in=&f->data[p];
     if (in->symbol||in->extra_args||in->arg_sizes||in->phi_incoming) return false;
   }
-  /* Clone once before emitting, so body debug locations borrow strings
+  /*
+   * Clone once before emitting, so body debug locations borrow strings
    * already owned by the candidate. Discarding old instructions does not
-   * release the candidate's string pool. */
+   * release the candidate's string pool.
+   */
   emitter_t e={.src=f,.r=r,.second=recompute?NULL:second,.third=third,.schedule=s,.ok=true,.block_count=block_count,.vector=vector,.horizontal=horizontal,.inline_root=-1,.inline_root2=-1};
   const char *inline_stage=getenv("NYTRIX_POLY_INLINE_STAGE");
   if (recompute) {
     if (!plan_recompute(&e,first,second)) return false;
   } else if (second&&(!inline_stage||strcmp(inline_stage,"0")))
     e.inline_root=inline_plan(f,first,second,e.inline_values,&e.inline_count);
-  /* Reject an unsupported recurrence before cloning the whole function. */
+  /*
+   * Reject an unsupported recurrence before cloning the whole function.
+   */
   if (require_inline&&e.inline_root<0) return false;
   if (third) {
     size_t count=0;
@@ -1214,12 +1298,16 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
     if (e.inline_root2<0||e.inline_root2==e.inline_root) return false;
     e.inline_count+=count;
   }
-  /* Test private placement before expensive dependence/CFG proofs. A
-   * rejected storage candidate is a normal no-op, not a fusion request. */
+  /*
+   * Test private placement before expensive dependence/CFG proofs. A
+   * rejected storage candidate is a normal no-op, not a fusion request.
+   */
   if (!proven&&(recompute?!nyr_poly_legal(second,s):
                 second?!nyr_poly_fusion_legal(first,second,s):!nyr_poly_legal(first,s))) return false;
   if (second&&!nyr_poly_adjacent(f,first,second)) return false;
-  /* Preserve every cross-stage dependence, not just neighboring pairs. */
+  /*
+   * Preserve every cross-stage dependence, not just neighboring pairs.
+   */
   if (third&&(!nyr_poly_adjacent(f,second,third)||
       !nyr_poly_fusion_legal(first,third,s)||!nyr_poly_fusion_legal(second,third,s))) return false;
   if (block_count&&!plan_promotion(&e)) return false;
@@ -1267,9 +1355,11 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
     if (!alias_guard(&e,fast,slow)) goto fail;
     mark(&e,fast);
   }
-  /* Polly's full/partial tile isolation trades code size for a regular
+  /*
+   * Polly's full/partial tile isolation trades code size for a regular
    * vectorizable point loop. Start with one strip axis and bounded body
-   * size. The flag is opt-in until the downstream cost model is calibrated. */
+   * size. The flag is opt-in until the downstream cost model is calibrated.
+   */
   const char *isolate=getenv("NYTRIX_POLY_EXPERIMENTAL_ISOLATE");
   unsigned axis=nyr_poly_axis(s,dims,0);
   if (isolate&&!strcmp(isolate,"1")&&!second&&!third&&!block_count&&!r->external&&
@@ -1299,13 +1389,17 @@ static bool emit_region(nyr_func_t *f,const nyr_poly_region_t *r,
   memcpy(data+r->begin+e.tmp.len,copy.data+r->end,(copy.len-r->end)*sizeof(*data));
   free(copy.data);copy.data=data;copy.len=copy.cap=len;
   copy.next_value=e.tmp.next_value;
-  /* Move generated PHI payloads; the copied source owns debug strings. */
+  /*
+   * Move generated PHI payloads; the copied source owns debug strings.
+   */
   free(e.tmp.data);e.tmp.data=NULL;e.tmp.len=e.tmp.cap=0;
   char err[256];
   if (e.inline_root>=0) {
-    /* The escape proof identified every derived pointer. All its body
+    /*
+     * The escape proof identified every derived pointer. All its body
      * definitions were omitted and every matching load forwarded. Remove
-     * only the proven allocation (no whole-function DCE or compaction). */
+     * only the proven allocation (no whole-function DCE or compaction).
+     */
     for (size_t p=0;p<r->begin;++p)
       if (copy.data[p].op==NYIR_ALLOCA&&inline_storage(&e,copy.data[p].dst))
         nyr_inst_discard(&copy.data[p]);
@@ -1364,11 +1458,13 @@ bool nyr_poly_emit_recomputed(nyr_func_t *f,const nyr_poly_region_t *a,
   return b&&emit_region(f,a,b,NULL,s,false,0,NYR_POLY_SCALAR,true,true);
 }
 
-/* A deliberately narrow default: a private dense matrix recurrence with
+/*
+ * A deliberately narrow default: a private dense matrix recurrence with
  * two read-only input streams, one invariant across the middle axis.
  * Avoid blocking unit-stride integer dot products: their single PHI is
  * useful to the downstream vectorizer. FP and strided integer kernels
- * benefit from shared input loads and multiple scalar accumulators. */
+ * benefit from shared input loads and multiple scalar accumulators.
+ */
 static unsigned profitable_promotion(const nyr_func_t *f,const nyr_poly_region_t *r) {
   if (!f->untagged_values||r->access_count!=4||
       r->body_end-r->body_begin>64||r->extent[0]<16||
@@ -1405,10 +1501,12 @@ static unsigned profitable_promotion(const nyr_func_t *f,const nyr_poly_region_t
   return r->extent[1]>=64||(r->extent[1]>=48&&r->extent[2]>=48)?2:0;
 }
 
-/* For dense dot products, vectorizing the reduction axis avoids the
+/*
+ * For dense dot products, vectorizing the reduction axis avoids the
  * strided gather of a middle-axis microtile. A second vector accumulator
  * hides the dependency latency if the remainder is cheap. Keep other
- * layouts and very small/variable domains on the previous path. */
+ * layouts and very small/variable domains on the previous path.
+ */
 static unsigned profitable_horizontal(const nyr_func_t *f,const nyr_poly_region_t *r) {
   if (!f->untagged_values||!nyr_fast_math()||r->access_count!=4||
       r->body_end-r->body_begin>64||r->extent[0]<16||r->extent[1]<16||
@@ -1432,7 +1530,9 @@ static unsigned profitable_horizontal(const nyr_func_t *f,const nyr_poly_region_
     col|=!a->offset.coeff[0]&&a->offset.coeff[1]>=(int64_t)r->extent[2]*8;
   }
   if (reads!=2||roots[0]==roots[1]||!row||!col) return 0;
-  /* Check the type before invoking the recurrence planner. */
+  /*
+   * Check the type before invoking the recurrence planner.
+   */
   for (size_t p=r->body_begin;p<r->body_end;++p)
     if (f->data[p].op==NYIR_STORE_I64&&f->data[p].scalar_class!=NYIR_SCALAR_F64)
       return 0;
@@ -1440,8 +1540,10 @@ static unsigned profitable_horizontal(const nyr_func_t *f,const nyr_poly_region_
   return n>=32&&(n%8<=3||n>=128)?2:1;
 }
 
-/* Explicit block-width overrides are a tuning control, not a legality
- * override. The recurrence planner still checks every lane. */
+/*
+ * Explicit block-width overrides are a tuning control, not a legality
+ * override. The recurrence planner still checks every lane.
+ */
 static unsigned requested_block_width(void) {
   const char *value=getenv("NYTRIX_POLY_EXPERIMENTAL_REGISTER_BLOCK");
   if (!value||value[0]<'1'||value[0]>'8'||value[1]) return 1;
@@ -1456,8 +1558,10 @@ bool nyr_poly_apply(nyr_func_t *f,const nyr_poly_region_t *r,bool allow_3d,
   if (nyr_poly_dims(r)==3&&(!promotion||forced)) {
     unsigned lanes=forced?1:profitable_promotion(f,r);
     if (forced) lanes=requested_block_width();
-    /* Source order is legal by construction. The promotion planner proves
-     * the stronger local recurrence and disjoint-lane conditions. */
+    /*
+     * Source order is legal by construction. The promotion planner proves
+     * the stronger local recurrence and disjoint-lane conditions.
+     */
     nyr_poly_schedule_t identity={0};
     const char *simd=getenv("NYTRIX_POLY_EXPERIMENTAL_SIMD");
     const char *horizontal=getenv("NYTRIX_POLY_HORIZONTAL");

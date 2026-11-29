@@ -1,6 +1,8 @@
-/* Malformed ELF objects must fail NYC_VERIFY's post-emission consistency
+/*
+ * Malformed ELF objects must fail NYC_VERIFY's post-emission consistency
  * checker. These mutations test the validator itself, independently of the
- * compiler and assembler which normally produce valid ELF. */
+ * compiler and assembler which normally produce valid ELF.
+ */
 #include "code/backend/mach/verify.h"
 
 #if defined(__linux__)

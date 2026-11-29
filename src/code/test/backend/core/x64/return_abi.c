@@ -110,9 +110,11 @@ static size_t reconciliation_load(nyr_func_t *f, int slot) {
   return index;
 }
 
-/* Mixed-class locals cannot use a whole-function slot classification. A
+/*
+ * Mixed-class locals cannot use a whole-function slot classification. A
  * reaching store can refine a load, but labels, calls and address-taking
- * must block that inference. An unrelated slot must not block it. */
+ * must block that inference. An unrelated slot must not block it.
+ */
 static bool check_local_class_reconciliation(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);

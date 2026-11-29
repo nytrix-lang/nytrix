@@ -20,6 +20,7 @@ use core.math.parse.3d.gltf.load as ld
 ;; Content-addressed files are verified before reuse. Keep the on-disk cache
 ;; bounded by entry count and size; prefer evicting entries not used this run.
 mut dict _gltf_image_recent = dict(128)
+
 fn _gltf_cache_image(str bytes, str mime) str {
    if bytes.len <= 0 || bytes.len > 32 * 1024 * 1024 { return "" }
    def root = ospath.cache_dir()

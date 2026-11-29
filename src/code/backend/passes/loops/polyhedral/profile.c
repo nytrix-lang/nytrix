@@ -1,7 +1,9 @@
-/* Optional region inspection and empirical schedule replay. The key is
+/*
+ * Optional region inspection and empirical schedule replay. The key is
  * a deterministic fingerprint of the current extracted NYIR region, not
  * a semantic identity across compiler revisions. Every replay is checked
- * by the ordinary legality engine and transactional regenerator. */
+ * by the ordinary legality engine and transactional regenerator.
+ */
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -37,9 +39,11 @@ uint64_t nyr_poly_model_key(const nyr_func_t *f,const nyr_poly_region_t *r) {
   return h;
 }
 
-/* Parse exactly key:order:tile:inner_tile:wavefront:skew. No implicit
+/*
+ * Parse exactly key:order:tile:inner_tile:wavefront:skew. No implicit
  * truncation, signs, whitespace or trailing junk. Malformed input is a
- * no-op rather than a compilation failure. */
+ * no-op rather than a compilation failure.
+ */
 bool nyr_poly_parse_replay(const char *text,nyr_poly_replay_t *out) {
   if (!text||!out||strlen(text)<16||strlen(text)>48) return false;
   for (unsigned k=0;k<16;++k)
@@ -76,10 +80,12 @@ bool nyr_poly_replay_schedule(const nyr_poly_replay_t *profile,
   return true;
 }
 
-/* OpenScop-inspired separation of iteration domains, ordered accesses and
+/*
+ * OpenScop-inspired separation of iteration domains, ordered accesses and
  * scheduling. This is a versioned NYR diagnostic, not the OSL file format.
  * Symbolic dimensions record a conservative bounding domain; the actual
- * runtime comparison and original SSA bound are retained separately. */
+ * runtime comparison and original SSA bound are retained separately.
+ */
 static void dump_statement(FILE *out,const nyr_poly_region_t *r) {
   unsigned dims=nyr_poly_dims(r);
   fprintf(out,"{\"triangle\":%u,\"external\":%s,\"domain\":[",r->triangle,
@@ -128,8 +134,10 @@ void nyr_poly_dump_model(const nyr_func_t *f,const nyr_poly_region_t *r,
   nyr_poly_dump_model_chain(f,r,second,NULL,s,lanes,vector?NYR_POLY_VECTOR_BLOCK:NYR_POLY_SCALAR,candidate);
 }
 
-/* Placement is separate from traversal. Record the original regions and
- * removed roots without claiming that recomputation is a permutation. */
+/*
+ * Placement is separate from traversal. Record the original regions and
+ * removed roots without claiming that recomputation is a permutation.
+ */
 void nyr_poly_dump_placement(const nyr_func_t *f,const nyr_poly_region_t *a,
                             const nyr_poly_region_t *b,const nyr_poly_region_t *c,
                             int root,int root2,const char *mode) {

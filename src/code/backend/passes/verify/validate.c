@@ -1304,11 +1304,13 @@ static Z3_ast nyr_smt_copy_struct_valid(Z3_context z3, Z3_sort bv,
                               Z3_mk_and(z3, 2, (Z3_ast[]){no_wrap, disjoint})});
 }
 
-/* Recognize only an internal local base. Local bases are generated
+/*
+ * Recognize only an internal local base. Local bases are generated
  * by nyr_smt_local_base, and the solver constrains their eight-byte regions
  * to be disjoint and non-wrapping. User symbols and external pointers use
  * different declarations. Do not infer disjointness for out-of-slot offsets,
- * arbitrary arithmetic, or other pointer kinds. */
+ * arbitrary arithmetic, or other pointer kinds.
+ */
 static bool nyr_smt_is_local_base(Z3_context z3, Z3_ast address) {
   if (Z3_get_ast_kind(z3, address) != Z3_APP_AST)
     return false;
@@ -1333,8 +1335,10 @@ static bool nyr_smt_is_local_base(Z3_context z3, Z3_ast address) {
   return true;
 }
 
-/* A normalized BV base plus a constant offset, including offset zero.
- * Comparing offsets on the same base is exact even for modular wraparound. */
+/*
+ * A normalized BV base plus a constant offset, including offset zero.
+ * Comparing offsets on the same base is exact even for modular wraparound.
+ */
 static Z3_ast nyr_smt_byte_base(Z3_context z3, Z3_ast address,
                                 uint64_t *offset) {
   *offset = 0;
@@ -1355,9 +1359,11 @@ static Z3_ast nyr_smt_byte_base(Z3_context z3, Z3_ast address,
   return address;
 }
 
-/* Exact read-over-write reduction using modular offsets on identical bases
+/*
+ * Exact read-over-write reduction using modular offsets on identical bases
  * and the existing local-region constraints. Keep unknown aliases as array selects. In particular, do
- * not turn an external-pointer access into a disjointness assumption. */
+ * not turn an external-pointer access into a disjointness assumption.
+ */
 static Z3_ast nyr_smt_memory_select(Z3_context z3, Z3_ast bytes,
                                     Z3_ast address) {
   uint64_t offset;
@@ -2855,7 +2861,8 @@ static bool nyr_smt_function_supported(const nyr_func_t *f) {
   return ok;
 }
 
-/* Searching for a counterexample in a concrete memory layout is much cheaper
+/*
+ * Searching for a counterexample in a concrete memory layout is much cheaper
  * than immediately bit-blasting floating-point arithmetic on symbolic array
  * selects. This is a SAT-only fast path: a restricted UNSAT/unknown result
  * says nothing about equivalence and must fall back to the original solver.
@@ -2892,9 +2899,11 @@ static bool nyr_smt_fp_memory_witness(Z3_context z3, Z3_solver solver,
     Z3_solver_assert(z3, probe,
                      Z3_mk_eq(z3, nyr_smt_local_base(z3, bv, i),
                               Z3_mk_int64(z3, 0x1000 + (int64_t)i * 16, bv)));
-    /* A mixed finite/exceptional corpus catches changes to FP memory
+    /*
+     * A mixed finite/exceptional corpus catches changes to FP memory
      * operations, including omitted writes, without assuming disjointness
-     * in the actual proof. Alternate zero-filled and NaN-containing regions. */
+     * in the actual proof. Alternate zero-filled and NaN-containing regions.
+     */
     if (i & 1) {
       bytes = Z3_mk_store(z3, bytes, Z3_mk_int64(z3, address + 30, bv),
                           Z3_mk_int64(z3, 0xf8, byte));

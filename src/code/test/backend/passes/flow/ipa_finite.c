@@ -1,4 +1,6 @@
-/* Finite-domain IPA regression: no benchmark-specific rules. */
+/*
+ * Finite-domain IPA regression: no benchmark-specific rules.
+ */
 #include "code/backend/core/nyr.h"
 #include <nyr/ir.h>
 #include <stdint.h>
@@ -33,7 +35,9 @@ static int invoke(nyr_func_t *f, int d, int x) {
   return result;
 }
 
-/* R(d,x)=R(d-1,x)+R(d-1,x+1), R(0,x)=x. */
+/*
+ * R(d,x)=R(d-1,x)+R(d-1,x+1), R(0,x)=x.
+ */
 static void make_recur(nyr_func_t *f, bool infinite, bool narrow) {
   params(f,2);
   int d=emit(f,NYIR_LOAD_LOCAL,-1,-1,0,0,0);
@@ -102,7 +106,9 @@ static bool check(nyr_func_t *callee, int64_t offset, int64_t mask,
       for (int bit=0;ok && bit<(mode==6 ? 2 : 1);++bit) {
         int64_t inputs[2]={args[i],bit};
         uint64_t x=(uint64_t)offset+((uint64_t)inputs[0]&(uint64_t)mask);
-        /* Closed form, modulo 2^64. */
+        /*
+         * Closed form, modulo 2^64.
+         */
         unsigned depth=mode==4 ? (unsigned)x : 7u+(unsigned)bit;
         int64_t want=(int64_t)((x<<depth)+
             (depth ? ((uint64_t)depth<<(depth-1)) : 0));

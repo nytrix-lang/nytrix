@@ -300,10 +300,10 @@ static void nyr_stamp_local_store_classes(nyr_func_t *f) {
    * than an old class copied from a former occupant of the slot. Address-
    * taken slots remain conservative because intervening calls can mutate
    * them through an alias.
-   */
-  /* Keep the last store per slot, with a single global barrier position.
+   * Keep the last store per slot, with a single global barrier position.
    * This is equivalent to the backward search but avoids repeatedly walking
-   * long instruction ranges for loads of unrelated slots. */
+   * long instruction ranges for loads of unrelated slots.
+   */
   size_t *last_store = needs_reaching_store && local_count
                            ? ny_calloc_array(local_count, sizeof(*last_store))
                            : NULL;

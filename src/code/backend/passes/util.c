@@ -1064,11 +1064,13 @@ bool nyr_has_control_flow(const nyr_func_t *f) {
 bool nyr_has_loop(const nyr_func_t *f) {
   if (!f || f->len == 0)
     return false;
-  /* A cycle needs at least one edge to an earlier block (or itself).
+  /*
+   * A cycle needs at least one edge to an earlier block (or itself).
    * Most functions have only forward branches. A small conservative label
    * filter avoids building a CFG and dominator tree just to reject them.
    * Collisions only trigger the existing exact analysis. Indirect branches
-   * and asm-goto also take that path. */
+   * and asm-goto also take that path.
+   */
   uint64_t seen_labels = 0;
   bool possible_loop = false;
   for (size_t i = 0; i < f->len; ++i) {

@@ -295,7 +295,9 @@ static bool ny_coff_write_sym(nyr_obj_buf_t *b, const char *name,
          nyr_obj_u8(b, 0);
 }
 
-/* Map the backend's relocation kinds onto IMAGE_REL_AMD64_* values. */
+/*
+ * Map the backend's relocation kinds onto IMAGE_REL_AMD64_* values.
+ */
 static uint16_t ny_coff_reloc_type(int type) {
   switch (type) {
   case NY_RELOC_X86_64_64:
@@ -1282,7 +1284,9 @@ static bool nyr_native_build_codeview_lines(
   if (!nyr_obj_u32(out, 4))
     goto fail_alloc;
 
-  /* CodeView object-name symbol inside an S_SYMBOLS subsection. */
+  /*
+   * CodeView object-name symbol inside an S_SYMBOLS subsection.
+   */
   const char *object_name = path && path[0] ? path : "nytrix";
   size_t object_name_len = strlen(object_name);
   nyr_obj_buf_t symbols = {0};
@@ -1305,8 +1309,10 @@ static bool nyr_native_build_codeview_lines(
   }
   nyr_obj_free(&symbols);
 
-  /* Each function/file pair is one line contribution with its own section
-   * relocations. Line offsets are relative to the relocated function start. */
+  /*
+   * Each function/file pair is one line contribution with its own section
+   * relocations. Line offsets are relative to the relocated function start.
+   */
   bool *written = calloc(line_count, sizeof(*written));
   if (!written)
     goto fail_alloc;
@@ -2397,8 +2403,10 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
                   "x86-64 COFF object writer: too many CodeView relocations");
     goto done;
   }
-  /* Bundle emission stores initialized globals after machine code. Keep them
-   * in a writable section so COFF images can initialize Ny globals safely. */
+  /*
+   * Bundle emission stores initialized globals after machine code. Keep them
+   * in a writable section so COFF images can initialize Ny globals safely.
+   */
   size_t data_start = code_len;
   for (size_t i = 0; i < def_count; ++i)
     if (defs[i].is_data && defs[i].section == NULL && defs[i].off < data_start)
@@ -3215,10 +3223,12 @@ static bool nyr_x64_obj_build_c_bundle(
       }
       if (!machine) {
         nyr_phi_elim((nyr_func_t *)&funcs[i]);
-        /* The x86-64 assembly emitter resolves __nyc_local_label_N against
+        /*
+         * The x86-64 assembly emitter resolves __nyc_local_label_N against
          * this function's .Lnyir_<name>_LN symbol. Canonicalize the same
          * relocation in the direct ELF path, whose symbol formatter would
-         * otherwise treat it as an external function. */
+         * otherwise treat it as an external function.
+         */
         for (size_t ii = 0; ii < funcs[i].len; ++ii) {
           nyr_inst_t *in = &((nyr_func_t *)&funcs[i])->data[ii];
           static const char prefix[] = "__nyc_local_label_";
@@ -3265,8 +3275,10 @@ static bool nyr_x64_obj_build_c_bundle(
       defs[function_def].is_local = function_local && function_local[i];
       defs[function_def].is_weak = function_weak && function_weak[i];
       defs[function_def].section = section;
-      /* Label symbols emitted by the direct path occupy the same text
-       * section as their owning function, even for a named code section. */
+      /*
+       * Label symbols emitted by the direct path occupy the same text
+       * section as their owning function, even for a named code section.
+       */
       for (size_t label_def = function_def + 1; label_def < *def_count;
            ++label_def)
         if (strncmp(defs[label_def].name, ".Lnyir_", 7) == 0)
@@ -3815,8 +3827,10 @@ static bool ny_native_x64_build_mixed_bundle_debug(
     }
   }
   if (target->object_format && !strcmp(target->object_format, "elf")) {
-    /* The serial/mixed path appends the entry separately from its helpers.
-     * Keep its start at offset 32 in the 64-byte-aligned ELF .text section. */
+    /*
+     * The serial/mixed path appends the entry separately from its helpers.
+     * Keep its start at offset 32 in the 64-byte-aligned ELF .text section.
+     */
     while ((code->len & 63u) != 32u)
       if (!nyr_obj_u8(code, 0xcc)) {
         nyr_set_error(err, err_len, "x86-64 entry alignment allocation failed");

@@ -128,7 +128,9 @@ static size_t ivm_use_count(const nyr_func_t *f, int v) {
 
 static bool ivm_invariant(const nyr_cfg_t *cfg, const int *defs,
                           const bool *member, int defs_count, int v) {
-  /* Staged insertions have fresh SSA IDs, but defs describes the old CFG. */
+  /*
+   * Staged insertions have fresh SSA IDs, but defs describes the old CFG.
+   */
   if (v < 0 || v >= defs_count)
     return false;
   if (defs[v] < 0)

@@ -1,4 +1,5 @@
-/* cache-latency: dependent-load latency across the memory hierarchy.
+/*
+ * cache-latency: dependent-load latency across the memory hierarchy.
  *
  * A pointer chase over a random single-cycle permutation of cache-line-sized
  * nodes. Each step is one load whose address is the value the previous load
@@ -35,8 +36,10 @@ typedef struct node {
     uint64_t pad[(LINE - sizeof(void *)) / sizeof(uint64_t)];
 } node_t;
 
-/* splitmix64: fixed seed so every run builds the same cycles and the
- * printed end node is a reproducible checksum. */
+/*
+ * splitmix64: fixed seed so every run builds the same cycles and the
+ * printed end node is a reproducible checksum.
+ */
 static uint64_t rng_state = 0x9E3779B97F4A7C15ull;
 static inline uint64_t rng(void) {
     uint64_t z = (rng_state += 0x9E3779B97F4A7C15ull);
@@ -48,8 +51,10 @@ static inline uint32_t rng_below(uint32_t n) {
     return (uint32_t)(((rng() >> 32) * (uint64_t)n) >> 32);
 }
 
-/* Sattolo's shuffle: j < i (never j == i) makes the result one n-cycle, so a
- * chase from any node visits every node before it repeats. */
+/*
+ * Sattolo's shuffle: j < i (never j == i) makes the result one n-cycle, so a
+ * chase from any node visits every node before it repeats.
+ */
 static void sattolo(uint32_t *perm, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) perm[i] = i;
     for (uint32_t i = n - 1; i > 0; i--) {
@@ -60,17 +65,21 @@ static void sattolo(uint32_t *perm, uint32_t n) {
     }
 }
 
-/* The timed region. Kept out of line so its loop is a named symbol in
- * emitted assembly. */
+/*
+ * The timed region. Kept out of line so its loop is a named symbol in
+ * emitted assembly.
+ */
 static __attribute__((noinline)) const node_t *chase(const node_t *p, uint64_t steps) {
     for (uint64_t i = 0; i < steps; i++) p = p->next;
     return p;
 }
 
-/* Same dependent add chain as clock_estimate.c. Always run once
+/*
+ * Same dependent add chain as clock_estimate.c. Always run once
  * before the first measurement: the quarter second of dependent adds lets
  * DVFS ramp the core to its steady clock, which a 4 KiB chase on its own is
- * too short to do, and the result cross-checks the CLOCK_GHZ bench.cmake passes. */
+ * too short to do, and the result cross-checks the CLOCK_GHZ bench.cmake passes.
+ */
 static double clock_ghz_inprocess(void) {
 #if defined(__aarch64__) || defined(__x86_64__)
     const uint64_t n = 200000000ull;
@@ -108,9 +117,11 @@ static const char *human(size_t b, char *buf, size_t len) {
     return buf;
 }
 
-/* One working set in one placement. bytes is the working set (line mode) or
+/*
+ * One working set in one placement. bytes is the working set (line mode) or
  * the span (page mode); stride is LINE or the page size. Returns 0 on
- * allocation failure so the caller can stop cleanly. */
+ * allocation failure so the caller can stop cleanly.
+ */
 static int run_one(const char *mode, size_t bytes, size_t stride, size_t page,
                    uint64_t steps, int reps, double ghz) {
     size_t n = bytes / stride;
@@ -126,10 +137,12 @@ static int run_one(const char *mode, size_t bytes, size_t stride, size_t page,
         free(perm); free(off); free(buf);
         return 0;
     }
-    /* Page mode: balanced shuffled offsets. Offset i % (page / LINE) uses every
+    /*
+     * Page mode: balanced shuffled offsets. Offset i % (page / LINE) uses every
      * line slot of a page, and so every L1 set, exactly n/128 times (see the
      * header comment); the Fisher-Yates shuffle then decorrelates the offset
-     * from the page index so the chase order is random in both. */
+     * from the page index so the chase order is random in both.
+     */
     int page_mode = stride > LINE;
     uint32_t slots = (uint32_t)(stride / LINE);
     for (size_t i = 0; i < n; i++) off[i] = page_mode ? (uint32_t)(i % slots) : 0;
@@ -142,8 +155,10 @@ static int run_one(const char *mode, size_t bytes, size_t stride, size_t page,
         }
     sattolo(perm, (uint32_t)n);
 
-    /* Writing every node's next pointer also faults every page in, so the
-     * warmup run below never pays a page fault. */
+    /*
+     * Writing every node's next pointer also faults every page in, so the
+     * warmup run below never pays a page fault.
+     */
     for (size_t i = 0; i < n; i++) {
         node_t *from = (node_t *)(buf + i * stride + (size_t)off[i] * LINE);
         node_t *to = (node_t *)(buf + (size_t)perm[i] * stride + (size_t)off[perm[i]] * LINE);
@@ -151,7 +166,9 @@ static int run_one(const char *mode, size_t bytes, size_t stride, size_t page,
     }
     const node_t *start = (const node_t *)(buf + (size_t)off[0] * LINE);
 
-    /* Prove it is one cycle: the first return to the start must be at step n. */
+    /*
+     * Prove it is one cycle: the first return to the start must be at step n.
+     */
     uint64_t len = 0;
     const node_t *q = start;
     do { q = q->next; len++; } while (q != start && len < n + 1);
@@ -226,13 +243,17 @@ int main(void) {
     if (ghz > 0) printf("RESULT clock %.2f GHz\n", ghz);
     fflush(stdout);
 
-    /* Line mode: contiguous, one node per line, 4 KiB upwards. */
+    /*
+     * Line mode: contiguous, one node per line, 4 KiB upwards.
+     */
     printf("\nline mode: nodes %u B apart\n", LINE);
     for (size_t b = 4096; b <= max_bytes; b <<= 1)
         if (!run_one("line", b, LINE, page, steps, reps, ghz)) break;
 
-    /* Page mode: one node per page, from the span whose line count matches
-     * the smallest line-mode working set, so every row has a partner. */
+    /*
+     * Page mode: one node per page, from the span whose line count matches
+     * the smallest line-mode working set, so every row has a partner.
+     */
     printf("\npage mode: one node per %zu B page, line offsets shuffled and balanced over the %zu slots of a page\n",
            page, page / LINE);
     for (size_t b = 4096 * (page / LINE); b <= max_bytes; b <<= 1)

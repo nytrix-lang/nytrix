@@ -1505,7 +1505,8 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
       default:
         break;
       }
-      /* The eight legacy ALU families share the same ModRM encoding:
+      /*
+       * The eight legacy ALU families share the same ModRM encoding:
        * bit 0 selects byte versus operand width; bit 1 selects direction.
        * This covers both register lanes and memory forms, including REX.
        */

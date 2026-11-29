@@ -1,4 +1,5 @@
-/* coordinated-omission: a closed-loop load generator hides a stall.
+/*
+ * coordinated-omission: a closed-loop load generator hides a stall.
  *
  * Everything runs on a virtual clock: a uint64_t of simulated nanoseconds
  * that the code advances by the service time of each request and never by
@@ -54,7 +55,9 @@
 
 #define NOINLINE __attribute__((noinline))
 
-/* Simulated nanoseconds. */
+/*
+ * Simulated nanoseconds.
+ */
 #define SERVICE_NS      100000ull      /* 100 us per request */
 #define STALL_NS        200000000ull   /* 200 ms per stall */
 #define STALL_PERIOD_NS 1000000000ull  /* one stall per second */
@@ -72,13 +75,15 @@ static void server_reset(server_t *s) {
     s->stalls = 0;
 }
 
-/* Serve one request that begins at start; return when it completes. Every
+/*
+ * Serve one request that begins at start; return when it completes. Every
  * stall that begins before the request would otherwise complete is
  * consumed here: one already over when the request arrived hit nobody,
  * one in progress at arrival delays the start, one that begins during
  * service extends it. With the constants above the server is never idle
  * for a whole stall, so the first case never occurs, but the model stays
- * right if the constants change. */
+ * right if the constants change.
+ */
 static inline uint64_t service(server_t *s, uint64_t start) {
     uint64_t done = start + SERVICE_NS;
     while (s->next_stall < done) {
@@ -91,10 +96,12 @@ static inline uint64_t service(server_t *s, uint64_t start) {
     return done;
 }
 
-/* Closed loop: request i leaves at the later of its due time and the
+/*
+ * Closed loop: request i leaves at the later of its due time and the
  * previous reply, and its latency counts from when it left. Returns the
  * completion time of the last request. noinline keeps each loop a
- * separate symbol in emitted assembly for inspection. */
+ * separate symbol in emitted assembly for inspection.
+ */
 static NOINLINE uint64_t run_closed(server_t *s, uint64_t *lat, uint64_t n) {
     uint64_t free_at = 0;
     for (uint64_t i = 0; i < n; i++) {
@@ -106,10 +113,12 @@ static NOINLINE uint64_t run_closed(server_t *s, uint64_t *lat, uint64_t n) {
     return free_at;
 }
 
-/* Open loop: request i is sent when due; the server starts it at the
+/*
+ * Open loop: request i is sent when due; the server starts it at the
  * later of that and the previous completion, and its latency counts from
  * when it was due. The timeline is the closed loop's; only the
- * subtraction differs. */
+ * subtraction differs.
+ */
 static NOINLINE uint64_t run_open(server_t *s, uint64_t *lat, uint64_t n) {
     uint64_t free_at = 0;
     for (uint64_t i = 0; i < n; i++) {
@@ -121,10 +130,12 @@ static NOINLINE uint64_t run_open(server_t *s, uint64_t *lat, uint64_t n) {
     return free_at;
 }
 
-/* HdrHistogram recordValueWithExpectedInterval: every sample is kept, and a
+/*
+ * HdrHistogram recordValueWithExpectedInterval: every sample is kept, and a
  * sample v with v >= 2 * interval also records v - interval, v - 2 *
  * interval, ... down to the last value that is still >= interval. The
- * early continue keeps the unsigned subtraction from wrapping. */
+ * early continue keeps the unsigned subtraction from wrapping.
+ */
 static NOINLINE uint64_t correct_co(const uint64_t *lat, uint64_t n, uint64_t interval,
                                     uint64_t *out, uint64_t cap) {
     uint64_t m = 0;
@@ -146,12 +157,14 @@ static int cmp_u64(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* HdrHistogram's rank convention (getValueAtPercentile): the sample at
+/*
+ * HdrHistogram's rank convention (getValueAtPercentile): the sample at
  * rank round(p / 100 * n), at least 1, of the sorted list; p = 100 is the
  * maximum. This is nearest-rank with rounding where the textbook rule
  * takes a ceiling; the two differ only when p * n / 100 is not an integer,
  * which it is not for the corrected data set, so the rule is stated
- * explicitly rather than assumed. */
+ * explicitly rather than assumed.
+ */
 static uint64_t pct_index(uint64_t n, double p) {
     uint64_t k = (uint64_t)(p * (double)n / 100.0 + 0.5);
     if (k < 1) k = 1;
@@ -170,7 +183,8 @@ static const char *CLIENT_LABEL[NCLIENT] = {"closed loop, from actual send",
                                             "open loop, from intended send",
                                             "closed loop, corrected"};
 
-/* The closed form. In every recording the sorted samples are a run of
+/*
+ * The closed form. In every recording the sorted samples are a run of
  * n_fast copies of SERVICE_NS followed by `copies` copies (one per stall)
  * of each value of an arithmetic sequence, so a percentile is a division
  * away and the sum is a formula. Derived here independently of the loops
@@ -195,7 +209,8 @@ static const char *CLIENT_LABEL[NCLIENT] = {"closed loop, from actual send",
  *
  * Both loops end when the last request completes; it is due after the
  * last recovery, so it starts on time and completes SERVICE after it is
- * due. */
+ * due.
+ */
 typedef struct {
     uint64_t n_fast, copies, nvals, first, step, n;
 } model_t;
@@ -212,7 +227,9 @@ static uint64_t model_sum(const model_t *m) {
            m->copies * (m->nvals * m->first + m->step * (m->nvals * (m->nvals - 1) / 2));
 }
 
-/* Samples above SLOW_NS: none of the fast run, and every tail value past it. */
+/*
+ * Samples above SLOW_NS: none of the fast run, and every tail value past it.
+ */
 static uint64_t model_slow(const model_t *m) {
     uint64_t d = 0;
     while (d < m->nvals && m->first + d * m->step <= SLOW_NS) d++;
@@ -257,19 +274,23 @@ int main(void) {
     const uint64_t sim_s = quick ? 5 : 20;
     const uint64_t run_ns = sim_s * 1000000000ull;
     const uint64_t n = run_ns / INTERVAL_NS; /* requests due in the run, for both clients */
-    /* Stalls that begin before the run ends: k with FIRST + k * PERIOD < run. */
+    /*
+     * Stalls that begin before the run ends: k with FIRST + k * PERIOD < run.
+     */
     const uint64_t stalls = run_ns > STALL_FIRST_NS
         ? (run_ns - STALL_FIRST_NS + STALL_PERIOD_NS - 1) / STALL_PERIOD_NS : 0;
     const uint64_t gap = INTERVAL_NS - SERVICE_NS;
     const uint64_t K = (STALL_NS + gap - 1) / gap; /* open-loop requests delayed per stall */
     const uint64_t stalled = SERVICE_NS + STALL_NS; /* the one slow closed-loop sample per stall */
 
-    /* The closed form assumes each stall begins at a due instant with the
+    /*
+     * The closed form assumes each stall begins at a due instant with the
      * server idle and on schedule, that the schedule is back on time
      * before the next stall and before the last request is due, and that
      * the stalled sample is long enough for the correction to add at
      * least one sample. The constants satisfy all of these; say so rather
-     * than print a wrong reference if they are edited. */
+     * than print a wrong reference if they are edited.
+     */
     if (INTERVAL_NS <= SERVICE_NS || STALL_FIRST_NS % INTERVAL_NS || STALL_PERIOD_NS % INTERVAL_NS ||
         K * INTERVAL_NS > STALL_PERIOD_NS || stalls == 0 ||
         STALL_FIRST_NS + (stalls - 1) * STALL_PERIOD_NS + K * INTERVAL_NS > (n - 1) * INTERVAL_NS ||
@@ -285,11 +306,13 @@ int main(void) {
         [CORRECTED] = {n - stalls, stalls, M + 1, stalled - M * INTERVAL_NS, INTERVAL_NS, n + stalls * M},
     };
 
-    /* The correction adds at most one sample per INTERVAL_NS of recorded
+    /*
+     * The correction adds at most one sample per INTERVAL_NS of recorded
      * closed-loop latency, which is n service times plus one stall per
      * stall met; two spare stalls cover a loop that meets one the closed
      * form does not expect, so that it fails a check rather than the
-     * capacity. */
+     * capacity.
+     */
     const uint64_t cap_corr = n + (n * SERVICE_NS + (stalls + 2) * STALL_NS) / INTERVAL_NS + 16;
     uint64_t *closed = xmalloc(n * sizeof(uint64_t));
     uint64_t *open = xmalloc(n * sizeof(uint64_t));
@@ -354,11 +377,13 @@ int main(void) {
         SINK(sm[OPEN].sum);
         SINK(sm[CORRECTED].sum);
 
-        /* Reference checks against the closed form. The two loops must
+        /*
+         * Reference checks against the closed form. The two loops must
          * agree with it on the timeline (stall count and last completion),
          * the correction on how many samples it added, and every recording
          * on its sum, its slow count and every percentile. The closed and
-         * open sample counts are n by construction and are not checks. */
+         * open sample counts are n by construction and are not checks.
+         */
         int bad = 0;
         bad |= stalls_closed != stalls && fail("closed-loop stalls", stalls_closed, stalls);
         bad |= stalls_open != stalls && fail("open-loop stalls", stalls_open, stalls);
@@ -403,13 +428,15 @@ int main(void) {
     }
     printf("\n");
 
-    /* Percentiles are latency-like, so the minimum over reps is reported;
+    /*
+     * Percentiles are latency-like, so the minimum over reps is reported;
      * on a virtual clock every rep is identical and cv is 0 by
      * construction. Counts and shares are medians. The wall cost of the
      * simulation per request is the one number here that this machine and
      * its load can move; it is latency-like too (interference and the
      * clock ramp only add to it), so its minimum is reported, with the
-     * median and cv beside it. */
+     * median and cv beside it.
+     */
     for (int c = 0; c < NCLIENT; c++) {
         for (int k = 0; k < NSTAT; k++) {
             char label[80];

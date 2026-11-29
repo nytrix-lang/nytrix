@@ -1,4 +1,6 @@
-/* CMake-driven native checksum and SIMD regression for polyhedral fixtures. */
+/*
+ * CMake-driven native checksum and SIMD regression for polyhedral fixtures.
+ */
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
