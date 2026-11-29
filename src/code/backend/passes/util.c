@@ -1064,6 +1064,30 @@ bool nyr_has_control_flow(const nyr_func_t *f) {
 bool nyr_has_loop(const nyr_func_t *f) {
   if (!f || f->len == 0)
     return false;
+  /* A cycle needs at least one edge to an earlier block (or itself).
+   * Most functions have only forward branches. A small conservative label
+   * filter avoids building a CFG and dominator tree just to reject them.
+   * Collisions only trigger the existing exact analysis. Indirect branches
+   * and asm-goto also take that path. */
+  uint64_t seen_labels = 0;
+  bool possible_loop = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL) {
+      seen_labels |= UINT64_C(1) << ((uint64_t)in->imm & 63u);
+    } else if ((in->op == NYIR_BR || in->op == NYIR_BR_IF) &&
+               (seen_labels & (UINT64_C(1) << ((uint64_t)in->imm & 63u)))) {
+      possible_loop = true;
+      break;
+    } else if (in->op == NYIR_BR_INDIRECT ||
+               (in->op == NYIR_INLINE_ASM &&
+                (in->imm == -14 || in->imm == -82 || in->imm == -83))) {
+      possible_loop = true;
+      break;
+    }
+  }
+  if (!possible_loop)
+    return false;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
     return false;

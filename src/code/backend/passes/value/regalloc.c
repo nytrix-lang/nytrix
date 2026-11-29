@@ -1148,7 +1148,7 @@ bool nyr_mach_regalloc_verify(const nyr_mach_func_t *mach,
  * through a canonical home and reloading it immediately.
  */
 static bool no_caller_save_loop_gpr(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     /*
      * Opt-in: NYTRIX_CALLER_SAVE_LOOP_GPR=1. It miscompiles crc32 and
@@ -1556,11 +1556,17 @@ static size_t *compute_loop_depth(size_t nb, const size_vec_t *succ) {
   for (size_t b = 0; b < nb; ++b) {
     for (size_t i = 0; i < succ[b].len; ++i) {
       size_t t = succ[b].data[i];
-      if (t <= b)
-        for (size_t k = t; k <= b; ++k)
-          depth[k]++;
+      if (t <= b) {
+        /* Unsigned differences deliberately use modulo arithmetic. The
+         * prefix sum recovers exactly the original per-block counts. */
+        depth[t]++;
+        if (b + 1 < nb)
+          depth[b + 1]--;
+      }
     }
   }
+  for (size_t b = 1; b < nb; ++b)
+    depth[b] += depth[b - 1];
   return depth;
 }
 
@@ -3504,7 +3510,7 @@ static bool segment_color_survives_clobbers(const nyr_mach_func_t *mach,
 }
 
 static bool regalloc_inv_vec_swap_disabled(void) {
-  static int disabled = -1;
+  static _Atomic int disabled = -1;
   if (disabled < 0) {
     const char *env = getenv("NYTRIX_NO_INV_VEC_PREHEADER_SWAP");
     disabled = env && *env && strcmp(env, "0") != 0;

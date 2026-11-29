@@ -55,9 +55,8 @@ static bool check_known(int64_t start, int64_t limit, int64_t step,
   nyr_func_t f;
   size_t phi = build_loop(&f, start, limit, step);
   int iv = f.data[phi].dst;
-  bool ok = nyr_opt_verify(&f, "ne-known") && nyr_scev_analyze(&f, &(nyr_scev_info_t){0});
   nyr_scev_info_t info = {0};
-  ok = nyr_opt_verify(&f, "ne-known") && nyr_scev_analyze(&f, &info);
+  bool ok = nyr_opt_verify(&f, "ne-known") && nyr_scev_analyze(&f, &info);
   const nyr_scev_loop_t *loop = ok ? find_loop(&info, iv) : NULL;
   ok = ok && loop && loop->trip_count_known && loop->trip_count == want_trip;
   /*

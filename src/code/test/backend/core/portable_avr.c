@@ -34,6 +34,7 @@ static bool reject_unsupported_op(nyr_op_t op) {
 
 int main(void) {
   static const nyr_op_t unsupported[] = {
+      NYIR_BR_INDIRECT,
       NYIR_SQRT_F64,
       NYIR_SIN_F64,
       NYIR_COS_F64,

@@ -2,7 +2,7 @@
  * Proof-parser bridge: extracts proof constraints and refinement
  * annotations from parse nodes for the semantic proof-checking layer.
  */
-#include "code/lang/ny/parser/index_expr.h"
+#include "code/lang/ny/parser/linearindex.h"
 #include "code/lang/ny/parser/proof.h"
 #include "base/strbuf.h"
 #include "base/util.h"

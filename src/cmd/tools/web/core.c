@@ -33,8 +33,10 @@
 #endif
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #else
 #include <process.h>
@@ -1942,6 +1944,8 @@ static void append_markdown_docs_json(sb_t *json, const char *root) {
 }
 
 static int read_file_bytes(const char *path, char **out, size_t *out_n);
+static int read_published_file(const char *root, const char *rel, char **out,
+                               size_t *out_n);
 
 static void append_project_examples_json(sb_t *json, const char *root) {
   char dir_path[PATH_MAX];
@@ -5525,6 +5529,334 @@ static char *json_read_string(const char **pp) {
   return NULL;
 }
 
+/* Small JSON object reader for the read-only docs MCP endpoint. */
+static const char *mcp_json_skip_ws(const char *p) {
+  while (p && isspace((unsigned char)*p))
+    p++;
+  return p;
+}
+
+static const char *mcp_json_skip_value(const char *p, unsigned depth) {
+  p = mcp_json_skip_ws(p);
+  if (!p || depth > 64)
+    return NULL;
+  if (*p == '"') {
+    char *value = json_read_string(&p);
+    int ok = value != NULL;
+    free(value);
+    return ok ? p : NULL;
+  }
+  if (*p == '{' || *p == '[') {
+    char close = *p++ == '{' ? '}' : ']';
+    p = mcp_json_skip_ws(p);
+    if (*p == close)
+      return p + 1;
+    for (;;) {
+      if (close == '}' && *p == '"') {
+        char *key = json_read_string(&p);
+        if (!key)
+          return NULL;
+        free(key);
+        p = mcp_json_skip_ws(p);
+        if (*p++ != ':')
+          return NULL;
+      }
+      p = mcp_json_skip_value(p, depth + 1);
+      if (!p)
+        return NULL;
+      p = mcp_json_skip_ws(p);
+      if (*p == close)
+        return p + 1;
+      if (*p++ != ',')
+        return NULL;
+      p = mcp_json_skip_ws(p);
+    }
+  }
+  const char *start = p;
+  while (*p && *p != ',' && *p != ']' && *p != '}' &&
+         !isspace((unsigned char)*p))
+    p++;
+  return p > start ? p : NULL;
+}
+
+static int mcp_json_object_field(const char *object, const char *key,
+                                 const char **value, size_t *value_n) {
+  if (value)
+    *value = NULL;
+  if (value_n)
+    *value_n = 0;
+  const char *p = mcp_json_skip_ws(object);
+  if (!p || *p++ != '{')
+    return 0;
+  p = mcp_json_skip_ws(p);
+  while (*p && *p != '}') {
+    char *name = json_read_string(&p);
+    if (!name)
+      return 0;
+    p = mcp_json_skip_ws(p);
+    if (*p++ != ':') {
+      free(name);
+      return 0;
+    }
+    p = mcp_json_skip_ws(p);
+    const char *start = p;
+    const char *end = mcp_json_skip_value(p, 0);
+    if (!end) {
+      free(name);
+      return 0;
+    }
+    if (strcmp(name, key) == 0) {
+      if (value)
+        *value = start;
+      if (value_n)
+        *value_n = (size_t)(end - start);
+      free(name);
+      return 1;
+    }
+    free(name);
+    p = mcp_json_skip_ws(end);
+    if (*p == '}')
+      break;
+    if (*p++ != ',')
+      return 0;
+    p = mcp_json_skip_ws(p);
+  }
+  return 0;
+}
+
+static char *mcp_json_string_field(const char *object, const char *key) {
+  const char *value = NULL;
+  size_t value_n = 0;
+  if (!mcp_json_object_field(object, key, &value, &value_n) || !value ||
+      *value != '"')
+    return NULL;
+  const char *end = value + value_n;
+  char *copy = strndup0(value, value_n);
+  if (!copy)
+    return NULL;
+  const char *p = copy;
+  char *result = json_read_string(&p);
+  if (!result || p != copy + value_n || end == value) {
+    free(result);
+    result = NULL;
+  }
+  free(copy);
+  return result;
+}
+
+static char *mcp_doc_url(const char *repo_root, const char *display_path) {
+  if (!repo_root || !display_path)
+    return NULL;
+  char docs_root[PATH_MAX], source_path[PATH_MAX];
+  if (!join_path(docs_root, sizeof(docs_root), repo_root, "etc/docs") ||
+      !join_path(source_path, sizeof(source_path), repo_root, display_path))
+    return NULL;
+  char *route = doc_route_name(docs_root, source_path);
+  if (!route)
+    return NULL;
+  sb_t url = {0};
+  sb_add(&url, "https://nytrix.x3ric.com/");
+  sb_add(&url, route);
+  if (*route)
+    sb_add(&url, "/");
+  free(route);
+  return url.data;
+}
+
+static int mcp_append_jsonrpc_id(sb_t *out, const char *request) {
+  const char *id = NULL;
+  size_t id_n = 0;
+  if (!mcp_json_object_field(request, "id", &id, &id_n))
+    return sb_add(out, "null");
+  return sb_addn(out, id, id_n);
+}
+
+static char *mcp_tool_search(const char *repo_root, const char *query) {
+  doc_search_index_t idx = {0};
+  char default_input[PATH_MAX];
+  const char *input = doc_search_resolve_input(repo_root, NULL, default_input);
+  if (!build_search_index(&idx, repo_root, input, 1, 0, NULL, NULL, NULL)) {
+    doc_search_index_free(&idx);
+    return strdup("Could not build the Nytrix documentation index.");
+  }
+  doc_search_entry_t **matches = NULL;
+  size_t count = 0;
+  if (!doc_search_collect_matches(&idx, query, &matches, &count)) {
+    doc_search_index_free(&idx);
+    return strdup("Could not search the Nytrix documentation index.");
+  }
+  sb_t result = {0};
+  size_t shown = count < 12 ? count : 12;
+  if (!shown)
+    sb_add(&result, "No Nytrix documentation matched that query.");
+  else {
+    ny_strbuf_appendf(&result,
+                      "Found %zu documentation matches (showing %zu):\n",
+                      count, shown);
+    for (size_t i = 0; i < shown; i++) {
+      doc_search_entry_t *entry = matches[i];
+      char *url = mcp_doc_url(repo_root, entry->path);
+      char *snippet = one_line_snippet_for_query(entry->doc, query);
+      ny_strbuf_appendf(&result, "\n%zu. %s\nPath: %s", i + 1,
+                        entry->full_name ? entry->full_name : entry->name,
+                        entry->path ? entry->path : "");
+      if (entry->line > 0)
+        ny_strbuf_appendf(&result, ":%d", entry->line);
+      if (url)
+        ny_strbuf_appendf(&result, "\nURL: %s", url);
+      if (snippet && *snippet)
+        ny_strbuf_appendf(&result, "\n%s", snippet);
+      sb_add(&result, "\n");
+      free(url);
+      free(snippet);
+    }
+  }
+  free(matches);
+  doc_search_index_free(&idx);
+  return result.data ? result.data : strdup("");
+}
+
+static char *mcp_tool_read_doc(const char *repo_root, const char *path) {
+  if (!path || !*path || strstr(path, "..") || strchr(path, '\\') ||
+      path[0] == '/')
+    return strdup("Invalid documentation path. Use a path such as learn/tooling.md.");
+  const char *rel = path;
+  if (strncmp(rel, "etc/docs/", 9) == 0)
+    rel += 9;
+  if (!(strncmp(rel, "learn/", 6) == 0 || strncmp(rel, "spec/", 5) == 0 ||
+        strcmp(rel, "CONTRIBUTE.md") == 0 ||
+        strcmp(rel, "CHANGELOG.md") == 0) ||
+      !path_has_suffix(rel, ".md"))
+    return strdup("Only published Nytrix Markdown documentation can be read.");
+  char docs_root[PATH_MAX];
+  if (!join_path(docs_root, sizeof(docs_root), repo_root, "etc/docs"))
+    return strdup("Documentation path is too long.");
+  char *text = NULL;
+  size_t length = 0;
+  if (!read_published_file(docs_root, rel, &text, &length))
+    return strdup("No documentation page exists at that path.");
+  const size_t max_bytes = 48000;
+  if (length > max_bytes) {
+    text[max_bytes] = '\0';
+    sb_t clipped = {0};
+    sb_add(&clipped, text);
+    sb_add(&clipped, "\n\n[Page clipped at 48,000 bytes. Use section links or request a narrower topic.]\n");
+    free(text);
+    text = clipped.data ? clipped.data : strdup("");
+  }
+  return text;
+}
+
+static char *mcp_tool_guidance(const char *repo_root) {
+  return mcp_tool_read_doc(repo_root, "learn/agents.md");
+}
+
+static int mcp_response(sb_t *out, const char *request, const char *result_json) {
+  return sb_add(out, "{\"jsonrpc\":\"2.0\",\"id\":") &&
+         mcp_append_jsonrpc_id(out, request) &&
+         sb_add(out, ",\"result\":") && sb_add(out, result_json) &&
+         sb_add(out, "}");
+}
+
+static char *mcp_handle_request(const char *repo_root, const char *request,
+                               int *notification) {
+  if (notification)
+    *notification = 0;
+  char *method = mcp_json_string_field(request, "method");
+  if (!method)
+    return strdup("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}");
+  const char *id = NULL;
+  size_t id_n = 0;
+  int has_id = mcp_json_object_field(request, "id", &id, &id_n);
+  sb_t out = {0}, result = {0};
+  if (!has_id && strncmp(method, "notifications/", 14) == 0) {
+    if (notification)
+      *notification = 1;
+    free(method);
+    return strdup("");
+  }
+  if (strcmp(method, "ping") == 0) {
+    sb_add(&result, "{}");
+  } else if (strcmp(method, "initialize") == 0) {
+    const char *params_start = NULL;
+    size_t params_n = 0;
+    char *params = NULL;
+    if (mcp_json_object_field(request, "params", &params_start, &params_n))
+      params = strndup0(params_start, params_n);
+    char *version = params ? mcp_json_string_field(params, "protocolVersion")
+                           : NULL;
+    const char *negotiated = "2025-11-25";
+    if (version &&
+        (strcmp(version, "2024-11-05") == 0 ||
+         strcmp(version, "2025-03-26") == 0 ||
+         strcmp(version, "2025-06-18") == 0 ||
+         strcmp(version, "2025-11-25") == 0))
+      negotiated = version;
+    sb_add(&result, "{\"protocolVersion\":");
+    sb_add_json_str(&result, negotiated);
+    sb_add(&result,
+           ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"nytrix-docs\",\"version\":\"1.0.0\"},\"instructions\":\"Read-only official Nytrix language documentation. Search this server before relying on memory for Nytrix syntax, APIs, compiler behavior, or project workflows. Use read_doc for the canonical page and follow the agent guidance.\"}");
+    free(version);
+    free(params);
+  } else if (strcmp(method, "tools/list") == 0) {
+    sb_add(&result,
+           "{\"tools\":["
+           "{\"name\":\"search_docs\",\"description\":\"Search official Nytrix documentation. Use this before answering Nytrix questions or changing Nytrix code; then read the matching page.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Topic, API, compiler behavior, or workflow to find.\"}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false}},"
+           "{\"name\":\"read_doc\",\"description\":\"Read a published Nytrix documentation page by path, such as learn/tooling.md or spec/syntax.md. Read the complete relevant contract before making changes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false}},"
+           "{\"name\":\"agent_guidance\",\"description\":\"Get the official instructions for agents working on Nytrix: source of truth, implementation workflow, verification, and contribution rules. Call at the start of a Nytrix task.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false}}]}");
+  } else if (strcmp(method, "tools/call") == 0) {
+    const char *params_start = NULL, *args_start = NULL;
+    size_t params_n = 0, args_n = 0;
+    char *params = NULL, *args = NULL;
+    if (mcp_json_object_field(request, "params", &params_start, &params_n))
+      params = strndup0(params_start, params_n);
+    if (params &&
+        mcp_json_object_field(params, "arguments", &args_start, &args_n))
+      args = strndup0(args_start, args_n);
+    char *name = params ? mcp_json_string_field(params, "name") : NULL;
+    char *query = args ? mcp_json_string_field(args, "query") : NULL;
+    char *path = args ? mcp_json_string_field(args, "path") : NULL;
+    char *content = NULL;
+    int tool_error = 0;
+    if (name && strcmp(name, "search_docs") == 0 && query && *query)
+      content = mcp_tool_search(repo_root, query);
+    else if (name && strcmp(name, "read_doc") == 0 && path && *path)
+      content = mcp_tool_read_doc(repo_root, path);
+    else if (name && strcmp(name, "agent_guidance") == 0)
+      content = mcp_tool_guidance(repo_root);
+    else {
+      tool_error = 1;
+      content = strdup("Unknown tool or missing required argument.");
+    }
+    sb_add(&result, "{\"content\":[{\"type\":\"text\",\"text\":");
+    sb_add_json_str(&result, content ? content : "");
+    sb_add(&result, tool_error ? "}],\"isError\":true}"
+                               : "}],\"isError\":false}");
+    free(name);
+    free(query);
+    free(path);
+    free(content);
+    free(params);
+    free(args);
+  } else {
+    sb_add(&out,
+           "{\"jsonrpc\":\"2.0\",\"id\":");
+    mcp_append_jsonrpc_id(&out, request);
+    sb_add(&out,
+           ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
+    free(method);
+    free(result.data);
+    return out.data;
+  }
+  if (!mcp_response(&out, request, result.data ? result.data : "{}")) {
+    free(out.data);
+    out.data = NULL;
+  }
+  free(result.data);
+  free(method);
+  return out.data ? out.data : strdup("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}");
+}
+
 static int ny_web_doc_paths_decode(const char *json, char ***out_paths,
                                    size_t *out_len) {
   if (!json || !out_paths || !out_len)
@@ -5912,6 +6244,114 @@ static int read_file_bytes(const char *path, char **out, size_t *out_n) {
   *out_n = n;
   return 1;
 }
+
+/* Serve only bounded regular files beneath the selected root. On POSIX walk
+ * relative to opened directories, rejecting symlinks at every component.
+ * On Windows verify the final opened handle's path, not the requested name. */
+static int read_published_file(const char *root, const char *rel, char **out,
+                               size_t *out_n) {
+  const size_t max_bytes = 64u * 1024u * 1024u;
+  if (!root || !rel || !*rel || !out || !out_n || strlen(rel) >= PATH_MAX ||
+      strchr(rel, '\\') || strchr(rel, ':'))
+    return 0;
+  *out = NULL;
+  *out_n = 0;
+  for (const char *p = rel; *p;) {
+    const char *slash = strchr(p, '/');
+    size_t n = slash ? (size_t)(slash - p) : strlen(p);
+    if (!n || (n == 1 && p[0] == '.') ||
+        (n == 2 && p[0] == '.' && p[1] == '.'))
+      return 0;
+    if (!slash)
+      break;
+    p = slash + 1;
+    if (!*p)
+      return 0;
+  }
+  size_t size = 0, have = 0;
+  char *buf = NULL;
+#ifdef _WIN32
+  char path[PATH_MAX], base[PATH_MAX], final[PATH_MAX];
+  if (!join_path(path, sizeof(path), root, rel))
+    return 0;
+  HANDLE dir = CreateFileA(root, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (dir == INVALID_HANDLE_VALUE)
+    return 0;
+  DWORD base_n = GetFinalPathNameByHandleA(dir, base, sizeof(base), 0);
+  CloseHandle(dir);
+  if (!base_n || base_n >= sizeof(base))
+    return 0;
+  HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (file == INVALID_HANDLE_VALUE)
+    return 0;
+  DWORD final_n = GetFinalPathNameByHandleA(file, final, sizeof(final), 0);
+  BY_HANDLE_FILE_INFORMATION info;
+  LARGE_INTEGER length;
+  if (!final_n || final_n >= sizeof(final) || final_n <= base_n ||
+      memcmp(base, final, base_n) ||
+      (base[base_n - 1] != '\\' && final[base_n] != '\\') ||
+      GetFileType(file) != FILE_TYPE_DISK ||
+      !GetFileInformationByHandle(file, &info) ||
+      (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+      !GetFileSizeEx(file, &length) || length.QuadPart < 0 ||
+      (uint64_t)length.QuadPart > max_bytes)
+    goto close_file;
+  size = (size_t)length.QuadPart;
+  buf = malloc(size + 1);
+  while (buf && have < size) {
+    DWORD got = 0;
+    if (!ReadFile(file, buf + have, (DWORD)(size - have), &got, NULL) || !got)
+      break;
+    have += got;
+  }
+close_file:
+  CloseHandle(file);
+#else
+  int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0)
+    return 0;
+  char parts[PATH_MAX];
+  memcpy(parts, rel, strlen(rel) + 1);
+  for (char *p = parts; p;) {
+    char *slash = strchr(p, '/');
+    if (slash)
+      *slash = '\0';
+    int next = openat(fd, p, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
+                             (slash ? O_DIRECTORY : 0));
+    close(fd);
+    if (next < 0)
+      return 0;
+    fd = next;
+    p = slash ? slash + 1 : NULL;
+  }
+  struct stat st;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+      (uint64_t)st.st_size <= max_bytes) {
+    size = (size_t)st.st_size;
+    buf = malloc(size + 1);
+    while (buf && have < size) {
+      ssize_t got = read(fd, buf + have, size - have);
+      if (got < 0 && errno == EINTR)
+        continue;
+      if (got <= 0)
+        break;
+      have += (size_t)got;
+    }
+  }
+  close(fd);
+#endif
+  if (!buf || have != size) {
+    free(buf);
+    return 0;
+  }
+  buf[size] = '\0';
+  *out = buf;
+  *out_n = size;
+  return 1;
+}
 static const char *guess_mime(const char *path) {
   const char *dot = strrchr(path, '.');
   if (!dot)
@@ -5947,11 +6387,20 @@ typedef int ny_doc_socket_t;
 
 static int send_all(ny_doc_socket_t fd, const char *buf, size_t n) {
   size_t off = 0;
+  ny_tick_t start = ny_ticks_now();
   while (off < n) {
+    if (ny_ticks_elapsed_sec(start) >= 5.0)
+      return 0;
 #ifdef _WIN32
     int wr = send(fd, buf + off, (int)(n - off), 0);
 #else
-    ssize_t wr = send(fd, buf + off, n - off, 0);
+    ssize_t wr = send(fd, buf + off, n - off,
+#ifdef MSG_NOSIGNAL
+                      MSG_NOSIGNAL
+#else
+                      0
+#endif
+    );
 #endif
     if (wr <= 0)
       return 0;
@@ -5960,8 +6409,150 @@ static int send_all(ny_doc_socket_t fd, const char *buf, size_t n) {
   return 1;
 }
 
+static int mcp_http_header_length(const char *headers, size_t header_n,
+                                  size_t *content_length) {
+  const char *end = headers + header_n;
+  *content_length = 0;
+  int found_length = 0;
+  const char *p = memchr(headers, '\n', header_n);
+  if (!p || p == headers || p[-1] != '\r')
+    return 0;
+  ++p;
+  while (p < end) {
+    const char *lf = memchr(p, '\n', (size_t)(end - p));
+    if (!lf || lf == p || lf[-1] != '\r')
+      return 0;
+    const char *line_end = lf - 1;
+    if (line_end == p)
+      return found_length && lf + 1 == end;
+    const char *colon = memchr(p, ':', (size_t)(line_end - p));
+    if (!colon || colon == p)
+      return 0;
+    for (const char *q = p; q < colon; ++q)
+      if (!isalnum((unsigned char)*q) &&
+          !strchr("!#$%&'*+-.^_`|~", *q))
+        return 0;
+    for (const char *q = colon + 1; q < line_end; ++q)
+      if (((unsigned char)*q < 32 && *q != '\t') || *q == 127)
+        return 0;
+    /* This endpoint accepts only a single, explicit Content-Length. */
+    if ((size_t)(colon - p) == 17 &&
+        strncasecmp(p, "Transfer-Encoding", 17) == 0)
+      return 0;
+    if ((size_t)(colon - p) == 14 &&
+        strncasecmp(p, "Content-Length", 14) == 0) {
+      if (found_length)
+        return 0;
+      found_length = 1;
+      const char *v = colon + 1;
+      while (v < line_end && (*v == ' ' || *v == '\t'))
+        v++;
+      const char *value_end = line_end;
+      while (value_end > v && (value_end[-1] == ' ' || value_end[-1] == '\t'))
+        --value_end;
+      size_t n = 0;
+      if (v == value_end)
+        return 0;
+      for (; v < value_end; v++) {
+        size_t digit = (size_t)(*v - '0');
+        if (!isdigit((unsigned char)*v) || n > (SIZE_MAX - digit) / 10)
+          return 0;
+        n = n * 10 + digit;
+      }
+      *content_length = n;
+    }
+    p = lf + 1;
+  }
+  return 0;
+}
+
+static void mcp_send_http(ny_doc_socket_t cfd, int status, const char *reason,
+                          const char *body) {
+  size_t body_n = body ? strlen(body) : 0;
+  char header[768];
+  snprintf(header, sizeof(header),
+           "HTTP/1.1 %d %s\r\nConnection: close\r\n"
+           "Content-Type: application/json; charset=utf-8\r\n"
+           "Content-Length: %zu\r\n"
+           "Access-Control-Allow-Origin: *\r\n"
+           "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+           "Access-Control-Allow-Headers: Content-Type, MCP-Protocol-Version\r\n"
+           "Cache-Control: no-store\r\n\r\n",
+           status, reason, body_n);
+  (void)send_all(cfd, header, strlen(header));
+  if (body_n)
+    (void)send_all(cfd, body, body_n);
+}
+
+static void mcp_serve_client(ny_doc_socket_t cfd, const char *initial,
+                             size_t initial_n, const char *header_end,
+                             const char *repo_root) {
+  size_t header_n = (size_t)(header_end - initial) + 4;
+  if (header_n > initial_n) {
+    mcp_send_http(cfd, 400, "Bad Request", "{}");
+    return;
+  }
+  size_t body_n = 0;
+  if (!mcp_http_header_length(initial, header_n, &body_n)) {
+    mcp_send_http(cfd, 400, "Bad Request", "{}");
+    return;
+  }
+  if (body_n > 65536) {
+    mcp_send_http(cfd, 413, "Content Too Large", "{}");
+    return;
+  }
+  char *request = (char *)malloc(body_n + 1);
+  if (!request) {
+    mcp_send_http(cfd, 500, "Internal Server Error", "{}");
+    return;
+  }
+  size_t have = initial_n - header_n;
+  if (have > body_n) {
+    free(request);
+    mcp_send_http(cfd, 400, "Bad Request", "{}");
+    return;
+  }
+  if (have)
+    memcpy(request, initial + header_n, have);
+  ny_tick_t start = ny_ticks_now();
+  while (have < body_n) {
+    if (ny_ticks_elapsed_sec(start) >= 5.0) {
+      free(request);
+      return;
+    }
+#ifdef _WIN32
+    int n = recv(cfd, request + have, (int)(body_n - have), 0);
+#else
+    ssize_t n = recv(cfd, request + have, body_n - have, 0);
+#endif
+    if (n <= 0) {
+      free(request);
+      mcp_send_http(cfd, 400, "Bad Request", "{}");
+      return;
+    }
+    have += (size_t)n;
+  }
+  if (memchr(request, '\0', body_n)) {
+    free(request);
+    mcp_send_http(cfd, 400, "Bad Request", "{}");
+    return;
+  }
+  request[body_n] = '\0';
+  int notification = 0;
+  char *response = mcp_handle_request(repo_root, request, &notification);
+  free(request);
+  if (notification)
+    mcp_send_http(cfd, 202, "Accepted", NULL);
+  else if (response)
+    mcp_send_http(cfd, 200, "OK", response);
+  else
+    mcp_send_http(cfd, 500, "Internal Server Error", "{}");
+  free(response);
+}
+
 static void serve_client(ny_doc_socket_t cfd, const char *root) {
-  char req[4096];
+  char req[16384];
+  ny_tick_t start = ny_ticks_now();
 #ifdef _WIN32
   int rn = recv(cfd, req, sizeof(req) - 1, 0);
 #else
@@ -5969,12 +6560,68 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
 #endif
   if (rn <= 0)
     return;
-  req[rn] = '\0';
+  size_t req_n = (size_t)rn;
+  req[req_n] = '\0';
+  while (!strstr(req, "\r\n\r\n") && req_n + 1 < sizeof(req)) {
+    if (ny_ticks_elapsed_sec(start) >= 5.0)
+      return;
+#ifdef _WIN32
+    int n = recv(cfd, req + req_n, (int)(sizeof(req) - req_n - 1), 0);
+#else
+    ssize_t n = recv(cfd, req + req_n, sizeof(req) - req_n - 1, 0);
+#endif
+    if (n <= 0)
+      return;
+    req_n += (size_t)n;
+    req[req_n] = '\0';
+  }
 
   char method[16] = {0}, path[1024] = {0};
-  if (sscanf(req, "%15s %1023s", method, path) < 2) {
+  const char *header_end = strstr(req, "\r\n\r\n");
+  const char *line_end = strstr(req, "\r\n");
+  const char *space = strchr(req, ' ');
+  const char *version = space ? strchr(space + 1, ' ') : NULL;
+  if (!header_end || !line_end || !space || !version || space >= line_end ||
+      version >= line_end || space == req || version == space + 1 ||
+      (size_t)(space - req) >= sizeof(method) ||
+      (size_t)(version - space - 1) >= sizeof(path) ||
+      line_end - version != 9 ||
+      (memcmp(version, " HTTP/1.1", 9) && memcmp(version, " HTTP/1.0", 9)) ||
+      space[1] != '/') {
     const char *resp = "HTTP/1.1 400 Bad Request\r\nConnection: "
                        "close\r\nContent-Length: 0\r\n\r\n";
+    (void)send_all(cfd, resp, strlen(resp));
+    return;
+  }
+  memcpy(method, req, (size_t)(space - req));
+  memcpy(path, space + 1, (size_t)(version - space - 1));
+  if (strcmp(method, "OPTIONS") == 0 &&
+      (strcmp(path, "/") == 0 || strcmp(path, "/mcp") == 0 ||
+       strcmp(path, "/mcp/") == 0)) {
+    mcp_send_http(cfd, 204, "No Content", NULL);
+    return;
+  }
+  if (strcmp(method, "POST") == 0 &&
+      (strcmp(path, "/") == 0 || strcmp(path, "/mcp") == 0 ||
+       strcmp(path, "/mcp/") == 0)) {
+    char *headers_end = strstr(req, "\r\n\r\n");
+    if (!headers_end) {
+      mcp_send_http(cfd, 400, "Bad Request", "{}");
+      return;
+    }
+    const char *repo_root = find_nytrix_share_root();
+    if (!repo_root || !*repo_root) {
+      mcp_send_http(cfd, 500, "Internal Server Error", "{}");
+      return;
+    }
+    mcp_serve_client(cfd, req, req_n, headers_end, repo_root);
+    return;
+  }
+  if ((strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) &&
+      (strcmp(path, "/mcp") == 0 || strcmp(path, "/mcp/") == 0)) {
+    const char *resp = "HTTP/1.1 405 Method Not Allowed\r\nAllow: POST, "
+                       "OPTIONS\r\nConnection: close\r\nContent-Length: "
+                       "0\r\n\r\n";
     (void)send_all(cfd, resp, strlen(resp));
     return;
   }
@@ -5985,7 +6632,6 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
     return;
   }
 
-  char local[PATH_MAX];
   const char *rel = path;
   if (rel[0] == '/')
     rel++;
@@ -5997,11 +6643,9 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
     (void)send_all(cfd, resp, strlen(resp));
     return;
   }
-  snprintf(local, sizeof(local), "%s/%s", root, rel);
-
   char *body = NULL;
   size_t body_n = 0;
-  int ok = read_file_bytes(local, &body, &body_n);
+  int ok = read_published_file(root, rel, &body, &body_n);
   if (!ok) {
     const char *msg = "404 Not Found\n";
     char hdr[256];
@@ -6016,7 +6660,7 @@ static void serve_client(ny_doc_socket_t cfd, const char *root) {
     return;
   }
 
-  const char *mime = guess_mime(local);
+  const char *mime = guess_mime(rel);
   char hdr[512];
   snprintf(hdr, sizeof(hdr),
            "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: "
@@ -6057,7 +6701,8 @@ static int serve_http_forever(const char *root, int port) {
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  /* Keep the docs/MCP process behind the site's TLS reverse proxy. */
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = htons((uint16_t)port);
 
   if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
@@ -6086,14 +6731,34 @@ static int serve_http_forever(const char *root, int port) {
 
   nyt_msg("SERVE", NYT_CYAN, "docs from %s at http://127.0.0.1:%d/", root,
           port);
+  unsigned delay_ms = 10;
   for (;;) {
     ny_doc_socket_t cfd = accept(sfd, NULL, NULL);
 #ifdef _WIN32
-    if (cfd == INVALID_SOCKET)
+    if (cfd == INVALID_SOCKET) {
+      Sleep(delay_ms);
 #else
-    if (cfd < 0)
+    if (cfd < 0) {
+      if (errno == EINTR) continue;
+      struct timespec delay = {delay_ms / 1000, (long)(delay_ms % 1000) * 1000000L};
+      nanosleep(&delay, NULL);
 #endif
+      if (delay_ms < 1000) delay_ms = delay_ms > 500 ? 1000 : delay_ms * 2;
       continue;
+    }
+    delay_ms = 10;
+#ifdef _WIN32
+    DWORD timeout_ms = 5000;
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
+#else
+    struct timeval timeout = {5, 0};
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+#ifdef SO_NOSIGPIPE
+    setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+#endif
     serve_client(cfd, root);
 #ifdef _WIN32
     closesocket(cfd);
@@ -6156,6 +6821,7 @@ static void web_print_usage(void) {
          nyt_clr(NYT_RESET));
   nyt_subheading("Commands");
   nyt_kv("ny web / ny doc", "Build the documentation portal");
+  nyt_kv("MCP endpoint", "POST /mcp exposes read-only Nytrix docs tools");
   nyt_kv("ny web|doc search", "Search documentation or exported symbols");
   nyt_kv("ny web|doc get", "Print the best documentation or symbol match");
   nyt_kv("Search options", "--docs or --symbols selects the search catalog");

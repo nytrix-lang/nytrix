@@ -1254,6 +1254,15 @@ static void *nyr_api_jit_resolve_symbol(void *userdata, const char *symbol) {
 #endif
 }
 
+typedef int64_t (*nyr_entry_fn_t)(void);
+#if defined(__clang__)
+/* UBSan's function-type check expects compiler metadata before the entry. */
+__attribute__((no_sanitize("function")))
+#elif defined(__GNUC__)
+__attribute__((no_sanitize_undefined))
+#endif
+static int64_t nyr_call_jit_entry(nyr_entry_fn_t entry) { return entry(); }
+
 bool nyr_jit_run(const nyr_func_t *func, int64_t *result, char *err,
                  size_t err_len) {
   if (!func || !result) {
@@ -1322,8 +1331,9 @@ bool nyr_jit_run(const nyr_func_t *func, int64_t *result, char *err,
     return false;
   }
 
-  typedef int64_t (*nyr_entry_fn_t)(void);
-  int64_t value = (__extension__ (nyr_entry_fn_t)image.entry)();
+  /* Generated machine code has no compiler-emitted UBSan type descriptor. */
+  int64_t value =
+      nyr_call_jit_entry((__extension__ (nyr_entry_fn_t)image.entry));
   nyr_jit_image_free(&image);
   *result = value;
   if (err && err_len)

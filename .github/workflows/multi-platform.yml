@@ -2,6 +2,7 @@ name: Native CI
 run-name: "${{ inputs.mode || 'checks' }} · ${{ inputs.platform || 'all' }} · ${{ github.ref_name }}"
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       mode:
@@ -129,6 +130,43 @@ jobs:
           mkdir -p build/ci
           ./make check 2>&1 | tee build/ci/checks.log
 
+      - name: Verify native multi-window event delivery
+        id: native_ui
+        if: matrix.platform == 'windows' || matrix.platform == 'macos'
+        env:
+          NY_TEST_ELM_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || 'cocoa' }}
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/elm-native-windows.nshape
+
+      - name: Verify native Cocoa window, drop, and accessibility behavior
+        id: cocoa_ui
+        if: matrix.platform == 'macos'
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/cocoa-native-runtime.nshape
+
+      - name: Verify native Win32 window, UIA, clipboard, and cursor behavior
+        id: win32_ui
+        if: matrix.platform == 'windows'
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/win32-native-runtime.nshape
+
+      - name: Verify native UI Automation client access and actions
+        id: uia_client
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $installer -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $install) { throw 'Visual Studio C++ tools are unavailable' }
+          $vcvars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
+          $script = Join-Path $env:RUNNER_TEMP 'run-uia-client.cmd'
+          @"
+          call `"$vcvars`"
+          if errorlevel 1 exit /b %errorlevel%
+          set NYTRIX_REQUIRE_NATIVE_UIA_CLIENT=1
+          python `"$env:GITHUB_WORKSPACE\etc\labs\tests\code\win32_uia_provider_regression.py`"
+          exit /b %errorlevel%
+          "@ | Set-Content -Encoding ascii $script
+          cmd.exe /d /c $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run test suite on pull requests
         id: pr_tests
         if: github.event_name == 'pull_request' && matrix.platform == 'ubuntu'
@@ -183,6 +221,10 @@ jobs:
           CI_PLATFORM: ${{ matrix.platform }}
           CI_ARCH: ${{ runner.arch }}
           CHECK_RESULT: ${{ steps.checks.outcome }}
+          NATIVE_UI_RESULT: ${{ steps.native_ui.outcome }}
+          COCOA_UI_RESULT: ${{ steps.cocoa_ui.outcome }}
+          WIN32_UI_RESULT: ${{ steps.win32_ui.outcome }}
+          UIA_CLIENT_RESULT: ${{ steps.uia_client.outcome }}
           PR_TEST_RESULT: ${{ steps.pr_tests.outcome }}
           TEST_RESULT: ${{ steps.tests.outcome }}
           BENCH_RESULT: ${{ steps.benchmarks.outcome }}
@@ -192,6 +234,10 @@ jobs:
             printf 'Mode: `%s` · Filter: `%s`\n\n' "$CI_MODE" "${CI_PATTERN:-all fixtures}"
             printf '| Stage | Result |\n| --- | --- |\n'
             printf '| Native build and source checks | %s |\n' "$CHECK_RESULT"
+            printf '| Native multi-window UI | %s |\n' "${NATIVE_UI_RESULT:-not run}"
+            printf '| Native Cocoa UI behavior | %s |\n' "${COCOA_UI_RESULT:-not run}"
+            printf '| Native Win32 UI behavior | %s |\n' "${WIN32_UI_RESULT:-not run}"
+            printf '| Native UI Automation client | %s |\n' "${UIA_CLIENT_RESULT:-not run}"
             printf '| Pull request full test suite | %s |\n' "$PR_TEST_RESULT"
             printf '| Fixtures and failure replay | %s |\n' "$TEST_RESULT"
             printf '| Serial benchmarks | %s |\n' "$BENCH_RESULT"

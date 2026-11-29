@@ -9681,15 +9681,25 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
   if (num_threads < 1)
     num_threads = 1;
 
+  AuditWorkerCtx *workers = NULL;
+  pthread_t *tids = NULL;
+  if (num_threads > 1) {
+    workers = calloc(num_threads, sizeof(*workers));
+    tids = malloc(num_threads * sizeof(*tids));
+    if (!workers || !tids) {
+      free(workers);
+      free(tids);
+      workers = NULL;
+      tids = NULL;
+      num_threads = 1;
+    }
+  }
   if (num_threads == 1) {
     for (size_t i = 0; i < scan.len; i++) {
       audit_scan_file(scan.items[i], &fns, &files, &functions, &issues, &stats,
                       mode, &calls);
     }
   } else {
-    AuditWorkerCtx *workers =
-        (AuditWorkerCtx *)calloc(num_threads, sizeof(AuditWorkerCtx));
-    pthread_t *tids = (pthread_t *)malloc(num_threads * sizeof(pthread_t));
     size_t chunk = (scan.len + num_threads - 1) / num_threads;
 
     for (size_t t = 0; t < num_threads; t++) {
@@ -9706,10 +9716,19 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
       if (workers[t].end_idx > scan.len)
         workers[t].end_idx = scan.len;
     }
-    for (size_t t = 0; t < num_threads; t++)
-      pthread_create(&tids[t], NULL, audit_worker_run, &workers[t]);
-    for (size_t t = 0; t < num_threads; t++) {
+    size_t started = 0;
+    for (; started < num_threads; ++started) {
+      if (pthread_create(&tids[started], NULL, audit_worker_run,
+                         &workers[started]) != 0)
+        break;
+    }
+    /* Every unstarted range still needs to be scanned. Never join an
+     * uninitialized thread ID, or merge a range while it is running. */
+    for (size_t t = started; t < num_threads; ++t)
+      audit_worker_run(&workers[t]);
+    for (size_t t = 0; t < started; ++t)
       pthread_join(tids[t], NULL);
+    for (size_t t = 0; t < num_threads; t++) {
 
       stats.files += workers[t].stats.files;
       stats.hot_files += workers[t].stats.hot_files;
@@ -9737,7 +9756,9 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
         fpress_push(&functions, &workers[t].functions.items[k]);
       }
       for (size_t k = 0; k < workers[t].issues.len; k++) {
-        VEC_GROW_OR(&issues, 256, (void)0);
+        VEC_GROW_OR(&issues, 256, break);
+        if (issues.len == issues.cap)
+          break;
         issues.items[issues.len++] = workers[t].issues.items[k];
       }
       for (size_t k = 0; k < workers[t].calls.len; k++) {
@@ -9768,9 +9789,13 @@ static int run_audit_simple(StrVec *paths, const char *mode, int json_mode,
     free(tids);
   }
 
-  qsort(files.items, files.len, sizeof(FilePressure), cmp_file_score);
-  qsort(functions.items, functions.len, sizeof(FunctionPressure), cmp_fn_score);
-  qsort(calls.items, calls.len, sizeof(CallSeq), cmp_callseq_count);
+  if (files.len > 1)
+    qsort(files.items, files.len, sizeof(FilePressure), cmp_file_score);
+  if (functions.len > 1)
+    qsort(functions.items, functions.len, sizeof(FunctionPressure),
+          cmp_fn_score);
+  if (calls.len > 1)
+    qsort(calls.items, calls.len, sizeof(CallSeq), cmp_callseq_count);
   if (issues.len > 1)
     qsort(issues.items, issues.len, sizeof(Issue), cmp_issue_stable);
   for (size_t i = 0; i < calls.len; i++)

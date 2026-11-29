@@ -1,0 +1,43 @@
+shape raw_cast_reachability {
+  family "code/intermediate/ny"
+  generator "embedded"
+  features [float, native, reachability]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --run=jit -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn convert(int n) int {
+   def f64 x = float(n) * 2.5
+   int(x)
+}
+
+def int n = 9
+assert(int(float(n) * 1.5) == 13, "root scalar conversions")
+assert(convert(-3) == -7, "function scalar conversions")
+assert(convert(8) == 20, "positive scalar conversion")
+print("raw cast reachability ok")
+NY
+}
+
+shape raw_cast_dynamic_and_shadowed {
+  family "code/intermediate/ny"
+  generator "embedded"
+  features [float, native, reachability]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --run=jit -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.float as flt
+
+fn identity(any x) any { x }
+fn int(x) { 123 }
+
+assert(int(7) == 123, "raw integer argument does not bypass user shadow")
+assert(float(identity(6.5)) == 6.5, "dynamic numeric conversion")
+assert(flt.floor(-1.2) == -2 && flt.ceil(-1.2) == -1, "boxed helper dependencies")
+print("dynamic and shadowed casts ok")
+NY
+}

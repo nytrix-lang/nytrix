@@ -1,0 +1,24 @@
+shape win32-ime-cursor {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32"]
+  template ny-test-case
+  expect compile_and_run
+  expect_stdout "WIN32-IME-CURSOR-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.win32 as win32
+
+def wide = zalloc(10)
+assert(wide, "UTF-16 test buffer allocates")
+store16(wide, 0x0041, 0)
+store16(wide, 0xd83d, 2)
+store16(wide, 0xde00, 4)
+store16(wide, 0x0042, 6)
+assert(win32.utf16_cursor_utf8_bytes(wide, 4, 3) == 5, "cursor after surrogate pair is a UTF-8 byte offset")
+assert(win32.utf16_cursor_utf8_bytes(wide, 4, 2) == 4, "split surrogate is safely replaced")
+assert(win32.utf16_cursor_utf8_bytes(wide, 4, 40) == 6, "cursor clamps to composition length")
+free(wide)
+print("WIN32-IME-CURSOR-OK")
+NY
+}
