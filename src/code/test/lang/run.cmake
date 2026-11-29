@@ -1901,6 +1901,7 @@ set(global_after_static_consumer "${NY_C_CORPUS_global-after-static-consumer.c}"
 foreach(source IN ITEMS "${global_after_static_source}"
                         "${global_after_static_consumer}")
   get_filename_component(stem "${source}" NAME_WE)
+  set(stem "global-${stem}")
   nyc_execute_ok(
     [=[nyc failed to compile a cross-translation-unit global linkage probe\n${stdout}${stderr}]=]
     COMMAND "${NYC}" -c "${source}"
