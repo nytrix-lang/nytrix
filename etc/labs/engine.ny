@@ -49,6 +49,7 @@ use core.os.ui.render.viewer.engine.panels as viewer_panels
 use core.os.ui.render.viewer.engine.shell as ui_shell
 use core.os.ui.render.viewer.engine.tools as viewer_tools
 use core.os.ui.window
+use core.os.ui.window as uiw
 use core.os.ui.window.input as uin
 use core.os.ui.window.native as win_native
 use core.math.parse.3d.gltf as gltf
@@ -633,28 +634,102 @@ fn _gui_dock_default_layout() bool {
    true
 }
 
+fn _gui_dock_capture_layout() bool {
+   "Builds a deterministic dock tree from only the panels enabled by the current capture shot."
+   def ids = ["editor_main", "inspector", "profiler", "workspace_grid", "node_graph", "widget_probe", "widget_gallery", "asset_browser"]
+   mut i = 0
+   while i < ids.len {
+      def id = to_str(ids.get(i, ""))
+      gui.undock_window(id)
+      gui.show_window(id, false)
+      i += 1
+   }
+   gui.show_window("editor_main", _gui_show_editor)
+   gui.show_window("inspector", _gui_show_inspector)
+   gui.show_window("profiler", _gui_show_profiler)
+   gui.show_window("workspace_grid", _gui_show_workspace)
+   gui.show_window("node_graph", _gui_show_graph)
+   gui.show_window("widget_probe", _gui_show_probe)
+   gui.show_window("widget_gallery", _gui_show_gallery)
+   gui.show_window("asset_browser", _gui_show_browser && !_gui_show_editor)
+
+   mut ok = gui.dock_window("engine", "@viewport")
+   if _gui_show_editor { ok = gui.dock_window("engine", "editor_main", "@viewport", "left") && ok }
+   if _gui_show_browser && !_gui_show_editor {
+      ok = gui.dock_window("engine", "asset_browser", "@viewport", "bottom") && ok
+   }
+
+   ;; Add enabled side tools as tabs, with Inspector last so it is the active
+   ;; tab in the standard full-editor capture. Disabled tools never enter the
+   ;; tree and therefore cannot leave empty tab chrome behind.
+   mut side_ids = []
+   if _gui_show_profiler { side_ids = side_ids.append("profiler") }
+   if _gui_show_workspace { side_ids = side_ids.append("workspace_grid") }
+   if _gui_show_graph { side_ids = side_ids.append("node_graph") }
+   if _gui_show_probe { side_ids = side_ids.append("widget_probe") }
+   if _gui_show_gallery { side_ids = side_ids.append("widget_gallery") }
+   if _gui_show_inspector { side_ids = side_ids.append("inspector") }
+   if side_ids.len > 0 {
+      def anchor = to_str(side_ids.get(0, ""))
+      ok = gui.dock_window("engine", anchor, "@viewport", "right") && ok
+      mut side_i = 1
+      while side_i < side_ids.len {
+         ok = gui.dock_window("engine", to_str(side_ids.get(side_i, "")), anchor, "center") && ok
+         side_i += 1
+      }
+      if _gui_show_inspector { gui.focus_window("inspector") }
+   }
+
+   if _gui_show_editor && side_ids.len > 0 {
+      gui.dock_split_ratio("engine", "", 0.24)
+      gui.dock_split_ratio("engine", "b", 0.66)
+   } elif _gui_show_editor {
+      gui.dock_split_ratio("engine", "", 0.24)
+   } elif side_ids.len > 0 {
+      gui.dock_split_ratio("engine", "", 0.70)
+   }
+   if !ok {
+      eprint("[ui:batch:dock-layout] failed to build capture dock tree")
+      return false
+   }
+   if ui_profile.env_truthy_cached("NY_UI_FITCAM_TRACE") {
+      print("[ui:batch:dock-layout] shot=" + _gui_shot_name + " windows=" + to_str(gui.dock_windows("engine")))
+   }
+   true
+}
+
 fn _gui_dock_begin_frame() bool {
    "Restores or builds the layout once, runs the dockspace, and writes the layout file when the arrangement has changed."
    def preset = _gui_layout_preset_env()
+   def capture = _batch_dump_enabled()
+   def dock_preset = capture ? ("capture:" + _gui_shot_name + ":" + preset) : preset
    if !_gui_dock_ready {
       _gui_dock_ready = true
-      _gui_dock_preset = preset
+      _gui_dock_preset = dock_preset
       mut loaded = false
       def path = _gui_dock_path()
-      if path.len > 0 && osfs.is_file(path) {
+      if !capture && path.len > 0 && osfs.is_file(path) {
          def saved = file_read(path)
          if is_ok(saved) { loaded = gui.dock_layout_load("engine", str.strip(to_str(unwrap(saved)))) }
       }
-      if !loaded { _gui_dock_default_layout() }
+      if !loaded {
+         if capture {
+            if !_gui_dock_capture_layout() { exit(2) }
+         }
+         else { _gui_dock_default_layout() }
+      }
       _gui_dock_saved = gui.dock_layout_save("engine")
-   } elif preset != _gui_dock_preset {
+   } elif dock_preset != _gui_dock_preset {
       ;; Choosing a layout preset resets the arrangement.
-      _gui_dock_preset = preset
-      _gui_dock_default_layout()
+      _gui_dock_preset = dock_preset
+      if capture {
+         if !_gui_dock_capture_layout() { exit(2) }
+      }
+      else { _gui_dock_default_layout() }
    }
    gui.dockspace("engine", 0.0, 0.0, _win_w, _win_h)
    _gui_dock_tick += 1
-   if (_gui_dock_tick % 45) == 0 && !gui.mouse_down() {
+   if !capture && (_gui_dock_tick % 45) == 0 && !gui.mouse_down() {
       def now = gui.dock_layout_save("engine")
       if now != _gui_dock_saved {
          _gui_dock_saved = now
@@ -910,7 +985,11 @@ fn _prime_dump_anim_pose() {
       pose_time = _anim_duration * pose_frac
    }
    _anim_time = float(pose_time)
-   _anim_speed = 0.0
+   ;; A deterministic still capture normally freezes at the selected pose.
+   ;; The full offscreen performance audit opts into live animation so the
+   ;; measured frames include node animation, skinning, and morph evaluation.
+   def batch_animate = _batch_dump_enabled() && ui_profile.env_truthy_cached("NY_UI_BATCH_ANIMATE")
+   _anim_speed = batch_animate ? 1.0 : 0.0
    def _discard_anim_guard_pose = _anim_update_guard_reset()
    active_scene["anim_idx"] = _anim_idx
    active_scene["anim_time"] = _anim_time
@@ -929,6 +1008,11 @@ fn _prime_dump_anim_pose() {
 
 fn _freeze_dump_deform_pose() {
    if !ui_profile.dump_pose_enabled(_auto_dump_enabled, _cli_dump_requested, _batch_dump_enabled(), _gui_dump_suite_active, _gui_probe_mode_enabled()) || !is_dict(active_scene) {
+      return false
+   }
+   ;; Preserve the animation and skin/morph pipeline for measured batch frames.
+   ;; Static screenshot suites retain the deterministic frozen-pose behavior.
+   if _batch_dump_enabled() && ui_profile.env_truthy_cached("NY_UI_BATCH_ANIMATE") && _anim_enabled && _anim_count > 0 {
       return false
    }
    def skin_count = int(active_scene.get("skin_count", 0))
@@ -1422,7 +1506,7 @@ fn _snapshot_ok(path) {
       def res = run_capture(["mkdir", "-p", dir], [], nil, false)
       if !bool(res.get("ok", false)) && !osfs.is_dir(dir) { return false }
    }
-   gfx.snapshot(out_path)
+   gfx.snapshot(out_path) && osfs.is_file(out_path)
 }
 
 fn _gui_take_snapshot() {
@@ -1824,22 +1908,94 @@ fn _batch_dump_parse_env() {
    _batch_dump_dir = to_str(cfg.get("dir", ""))
    _batch_dump_settle_frames = int(cfg.get("settle_frames", 4))
    _batch_dump_model_timeout_sec = float(cfg.get("timeout_sec", 45.0))
+   _batch_perf_target_frames = ui_profile.env_int_cached("NY_UI_BATCH_PERF_FRAMES", 0, 0, 100000)
+   _batch_perf_csv = ui_profile.env_trim_cached("NY_UI_BATCH_PERF_CSV")
+   _batch_perf_reset()
+   if _batch_perf_target_frames > 0 && _batch_perf_csv.len > 0 {
+      _ = file_write(_batch_perf_csv, "model,frames,mean_frame_ms,min_frame_ms,max_frame_ms,estimated_fps,mean_draws,mean_vertices,mean_renderer_cpu_ms,load_ms\n")
+   }
    if bool(cfg.get("no_missing", false)) {
       ui_profile.print_text("[ui:batch:complete] count=0 reason=no_missing dir=" + _batch_dump_dir)
       __exit(0)
    }
    _batch_dump_active_mode = bool(cfg.get("active", false))
    if _batch_dump_active_mode {
+      ;; A long one-shot corpus should release the previous model's texture
+      ;; residency. Keeping every distinct glTF texture hot across 100+ models
+      ;; can exhaust GPU memory and distort later frame-time measurements.
+      ;; An explicit caller setting retains precedence for cache benchmarks.
+      if !ui_profile.env_present_cached("NY_UI_DESTROY_SCENE_TEXTURES") {
+         ui_profile.set_bool("NY_UI_DESTROY_SCENE_TEXTURES", true)
+      }
       _batch_dump_run_started_ns = ticks()
       print(
          "[ui:batch:init] count=" + to_str(_batch_dump_models.len)
          + " settle_frames=" + to_str(_batch_dump_settle_frames)
          + " timeout_sec=" + to_str(_batch_dump_model_timeout_sec)
          + " prefetch=" + to_str(ui_profile.batch_prefetch_enabled())
+         + " animation=" + (ui_profile.env_truthy_cached("NY_UI_BATCH_ANIMATE") ? "on" : "off")
+         + " pose_fraction=" + to_str(asset_batch.dump_anim_pose_fraction(0.5))
          + " skip=" + to_str(_batch_dump_skip_models.len)
          + " dir=" + _batch_dump_dir
       )
    }
+}
+
+;; Timings are sampled after warmup on actual submitted frames, excluding
+;; one-time model load and synchronous PNG encode. FPS is an observed CPU/frame
+;; throughput estimate; asynchronous GPU completion may occur on later frames.
+mut int _batch_perf_target_frames = 0
+mut str _batch_perf_csv = ""
+mut int _batch_perf_warmup = 4
+mut int _batch_perf_frames = 0
+mut int _batch_perf_samples = 0
+mut f64 _batch_perf_ms_sum = 0.0
+mut f64 _batch_perf_ms_min = 1e12
+mut f64 _batch_perf_ms_max = 0.0
+mut f64 _batch_perf_draw_sum = 0.0
+mut f64 _batch_perf_vert_sum = 0.0
+mut f64 _batch_perf_cpu_sum = 0.0
+mut f64 _batch_perf_load_ms = 0.0
+mut bool _batch_panel_fit_pending = false
+
+fn _batch_perf_reset() {
+   _batch_perf_frames, _batch_perf_samples = 0, 0
+   _batch_perf_ms_sum, _batch_perf_ms_min, _batch_perf_ms_max = 0.0, 1e12, 0.0
+   _batch_perf_draw_sum, _batch_perf_vert_sum, _batch_perf_cpu_sum = 0.0, 0.0, 0.0
+   _batch_perf_load_ms = 0.0
+}
+
+fn _batch_perf_note_frame(int started_ns) {
+   if _batch_perf_target_frames <= 0 || !_batch_dump_enabled() { return }
+   _batch_perf_frames += 1
+   if _batch_perf_frames <= _batch_perf_warmup || _batch_perf_samples >= _batch_perf_target_frames { return }
+   def frame_ms = float(ticks() - started_ns) / 1e6
+   def rs = renderer_frame_stats()
+   _batch_perf_ms_sum += frame_ms
+   _batch_perf_ms_min = min(_batch_perf_ms_min, frame_ms)
+   _batch_perf_ms_max = max(_batch_perf_ms_max, frame_ms)
+   _batch_perf_draw_sum += float(rs.get("draws", 0))
+   _batch_perf_vert_sum += float(rs.get("submitted_vertices", 0))
+   _batch_perf_cpu_sum += float(rs.get("cpu_ms", 0.0))
+   _batch_perf_samples += 1
+}
+
+fn _batch_perf_finish(str model_name) {
+   if _batch_perf_target_frames <= 0 || _batch_perf_samples <= 0 { return }
+   def n = float(_batch_perf_samples)
+   def mean_ms = _batch_perf_ms_sum / n
+   def fps_est = mean_ms > 0.000001 ? 1000.0 / mean_ms : 0.0
+   def fields = model_name + "," + to_str(_batch_perf_samples) + "," +
+      str.to_fixed(mean_ms, 3) + "," +
+      str.to_fixed(_batch_perf_ms_min, 3) + "," +
+      str.to_fixed(_batch_perf_ms_max, 3) + "," +
+      str.to_fixed(fps_est, 2) + "," +
+      str.to_fixed(_batch_perf_draw_sum / n, 2) + "," +
+      str.to_fixed(_batch_perf_vert_sum / n, 1) + "," +
+      str.to_fixed(_batch_perf_cpu_sum / n, 3) + "," +
+      str.to_fixed(_batch_perf_load_ms, 2)
+   if _batch_perf_csv.len > 0 { ui_dump.append_line(_batch_perf_csv, fields) }
+   print("[ui:batch:perf] " + fields)
 }
 
 fn _gui_dump_suite_active_now() {
@@ -2005,6 +2161,17 @@ fn _batch_dump_begin_current() {
    show_scene = false
    _loaded_scene_name = ""
    _clear_anim_state()
+   ;; Scene switches are a natural collection boundary: the old scene has
+   ;; been detached, and any expensive collection is outside frame samples.
+   if _batch_dump_index > 0 && ui_profile.env_truthy_cached("NY_UI_BATCH_COLLECT_SCENES") {
+      def collect_t0 = ticks()
+      def freed = __heap_collect(2)
+      if ui_profile.env_truthy_cached("NY_UI_BATCH_HEAP_TRACE") {
+         print("[ui:batch:heap] switch=" + to_str(_batch_dump_index) + " freed=" + to_str(freed) + " ms=" + str.to_fixed(float(ticks() - collect_t0) / 1e6, 2) + " old=" + to_str(__heap_collect(15)))
+      }
+   }
+   _batch_perf_reset()
+   _batch_panel_fit_pending = ui_profile.headless_gui_enabled()
    _batch_dump_load_started_ns = ticks()
    _batch_dump_model_started_ns = _batch_dump_load_started_ns
    print(
@@ -2066,6 +2233,7 @@ fn _batch_dump_begin_current() {
    ui_profile.stage_log("ui:batch:prof", _loaded_scene_name, "lookat", step_t0)
    _batch_dump_wait_frames = _batch_dump_settle_frames
    _batch_dump_wait_frames = asset_batch.fast_static_settle_frames(_batch_dump_wait_frames)
+   _batch_perf_load_ms = ui_profile.stage_ms_since(_batch_dump_load_started_ns)
    _batch_dump_model_started_ns = ticks()
    _schedule_batch_prefetch_next()
    _batch_dump_terminal_log("batch load: " + _loaded_scene_name)
@@ -2430,6 +2598,23 @@ fn _setup_window() {
    _dbg_ui("[ui] startup: opening window")
    _apply_startup_render_env()
    ui_bootstrap.apply_identity_hints()
+   def strict_offscreen = ui_profile.env_truthy_cached("NY_UI_OFFSCREEN_CAPTURE")
+   if strict_offscreen {
+      def window_backend = uiw.backend()
+      def display_present = ui_profile.env_present_cached("DISPLAY") ||
+         ui_profile.env_present_cached("WAYLAND_DISPLAY") ||
+         ui_profile.env_present_cached("WAYLAND_SOCKET")
+      if window_backend != "none" || display_present ||
+         !ui_profile.headless_enabled() || !ui_profile.headless_gui_enabled() ||
+         !ui_profile.nosurface_enabled() ||
+         ui_profile.env_lower_cached("NY_UI_BACKEND") != "none" ||
+         !ui_profile.env_truthy_cached("NYTRIX_VK_ALLOW_HEADLESS") ||
+         ui_profile.env_toggle_cached("NY_UI_RENDER_FALLBACK", true) ||
+         ui_profile.env_truthy_cached("NY_UI_FULLSCREEN") {
+         eprint("[ui:offscreen:fail] strict preflight rejected native-display or fallback configuration backend=" + window_backend + " display=" + to_str(display_present))
+         exit(2)
+      }
+   }
    if ui_profile.headless_sim_enabled() && ui_bootstrap.headless_sim_refused() {
       ui_profile.print_line("ui:headless-sim:fail", "refused surfaced backend; expected no-surface backend")
       exit(2)
@@ -2465,6 +2650,19 @@ fn _setup_window() {
    active_backend_name = get_active_backend_name()
    set_clear_color(APP_BG)
    def renderer_caps = gfx.backend_capabilities()
+   if strict_offscreen {
+      if uiw.backend() != "none" ||
+         !bool(renderer_caps.get("vulkan", false)) ||
+         bool(renderer_caps.get("opengl", false)) ||
+         bool(renderer_caps.get("software", false)) ||
+         bool(renderer_caps.get("auto_fallback", true)) ||
+         to_str(renderer_caps.get("requested", "")) != "vulkan" ||
+         !gfx.renderer_gpu_ready() {
+         eprint("[ui:offscreen:fail] strict renderer assertion failed window_backend=" + uiw.backend() + " caps=" + to_str(renderer_caps))
+         exit(2)
+      }
+      print("[ui:offscreen] backend=none renderer=vulkan surface=none fallback=disabled gpu=ready extent=" + to_str([int(_win_w), int(_win_h)]))
+   }
    def replay_mock = ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") && active_backend_name == "mock"
    if !renderer_caps.get("double_buffered", false) && !replay_mock {
       def fail_msg = ui_bootstrap.failure_summary(active_backend_name, ui_profile.headless_enabled())
@@ -2903,6 +3101,64 @@ fn _cmd_lookat(log_result=true) {
    _scene_selection_bounds_cache_update()
    if log_result {
       terminal.log("lookat: " + _loaded_scene_name)
+   }
+   true
+}
+
+fn _batch_fit_panel_view() bool {
+   ;; The world is projected across the framebuffer; dock panels cover parts
+   ;; of it. After the first actual GUI layout, fit within the clear central
+   ;; rectangle using the same projection center and camera direction.
+   if !_batch_panel_fit_pending || !_batch_dump_enabled() || !_active_scene_valid() { return false }
+   if !_gui_dock_ready || _win_w <= 0.0 || _win_h <= 0.0 { return false }
+   def rect = gui.dock_spacer_rect("engine", "@viewport")
+   if rect.len < 4 { return false }
+   _batch_panel_fit_pending = false
+   def f64 x = float(rect.get(0, 0.0))
+   def f64 y = float(rect.get(1, 0.0))
+   def f64 w = float(rect.get(2, _win_w))
+   def f64 h = float(rect.get(3, _win_h))
+   def f64 cx, cy = float(_win_w) * 0.5, float(_win_h) * 0.5
+   def f64 clip_x = clamp(float(min(cx - x, x + w - cx)) / cx, 0.05, 1.0)
+   def f64 clip_y = clamp(float(min(cy - y, y + h - cy)) / cy, 0.05, 1.0)
+   def f64 fov = _cam_slot_num(16, _cam_fov)
+   def f64 fit_fov = 2.0 * atan(tan(fov * PI / 360.0) * clip_y) * 180.0 / PI
+   def f64 aspect = float(_win_w) / float(_win_h) * clip_x / clip_y
+   def b = camera.mesh_fit_center_span(active_scene)
+   def f64 tx, ty, tz = float(b.get(6, 0.0)), float(b.get(7, 0.0)), float(b.get(8, 0.0))
+   def f64 yaw, pitch = _cam_slot_num(6, 0.0), _cam_slot_num(7, 0.0)
+   def pose = camera.fit_bounds_pose(tx, ty, tz, float(b.get(9, 0.001)), float(b.get(10, 0.001)), float(b.get(11, 0.001)), fit_fov, aspect, yaw, pitch, 1.08)
+   mut f64 fit_dist_scale = 1.0
+   def fit_dist_scale_text = common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE")
+   if fit_dist_scale_text.len > 0 { fit_dist_scale = clamp(atof(fit_dist_scale_text), 0.1, 4.0) }
+   def f64 pose_dx = atof(to_str(pose.get("x", tx))) - tx
+   def f64 pose_dy = atof(to_str(pose.get("y", ty))) - ty
+   def f64 pose_dz = atof(to_str(pose.get("z", tz))) - tz
+   def f64 dx = pose_dx * fit_dist_scale
+   def f64 dy = pose_dy * fit_dist_scale
+   def f64 dz = pose_dz * fit_dist_scale
+   def f64 px = tx + dx
+   def f64 py = ty + dy
+   def f64 pz = tz + dz
+   def f64 ox = atof(to_str(_cam_slot_num(0, 0.0))) - tx
+   def f64 oy = atof(to_str(_cam_slot_num(1, 0.0))) - ty
+   def f64 oz = atof(to_str(_cam_slot_num(2, 0.0))) - tz
+   def f64 desired_dist2 = dx * dx + dy * dy + dz * dz
+   def f64 current_dist2 = ox * ox + oy * oy + oz * oz
+   def f64 dist2_delta = desired_dist2 - current_dist2
+   def f64 dist2_abs = dist2_delta < 0.0 ? 0.0 - dist2_delta : dist2_delta
+   def f64 dist2_tolerance_raw = current_dist2 * 0.01
+   def f64 dist2_tolerance = dist2_tolerance_raw > 0.01 ? dist2_tolerance_raw : 0.01
+   ;; Fit in both directions. Previously this only backed the camera away
+   ;; when a dock clipped the model; source cameras that started too far away
+   ;; left small models occupying a fraction of the viewport.
+   if dist2_abs <= dist2_tolerance { return false }
+   _commit_fit_camera_state(px, py, pz, yaw, pitch, fov)
+   _invalidate_chrome_frame(2)
+   _batch_dump_wait_frames = max(_batch_dump_wait_frames, 2)
+   _batch_perf_frames = 0
+   if ui_profile.env_truthy_cached("NY_UI_FITCAM_TRACE") {
+      print("[ui:batch:panel-fit] " + _loaded_scene_name + " rect=" + to_str(rect) + " clip=" + to_str([clip_x, clip_y]) + " fit_dist_scale=" + to_str(fit_dist_scale) + " camera=" + to_str([px, py, pz]))
    }
    true
 }
@@ -6411,7 +6667,6 @@ fn _draw_world_grid_and_scene(phase, cam_px, cam_pz, chrome_on, gui_probe_on, gu
    }
    if have_scene {
       gfx.clear_depth()
-      _set_active_scene_model_matrix()
       gfx.reset_overlay_state()
       gfx.set_unlit(false)
       _draw_active_scene_fast_or_fallback()
@@ -6431,7 +6686,6 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    _main_loop_trace_once("[ui:world] scene_env.before")
    def _discard_scene_env_ready = _world_ensure_scene_env_ready()
    _main_loop_trace_once("[ui:world] env_textures.before")
-   mut env_tex_map = _world_env_textures()
    _main_loop_trace_once("[ui:world] mode_flags.before")
    def modes = scene_engine.mode_flags(
       _scene_pref_studio, _scene_pref_neutral, _scene_pref_reflect,
@@ -6456,7 +6710,7 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
       compare_visible_env, optical_spec_env, feature_fallback_env
    )
    _main_loop_trace_once("[ui:world] generated_envs.after")
-   env_tex_map = _world_env_textures()
+   def env_tex_map = _world_env_textures()
    gfx.set_cam_pos(cam_px, cam_py, cam_pz)
    _main_loop_trace_once("[ui:world] override.before")
    def override_pair = scene_engine.scene_override_pair(
@@ -7371,6 +7625,12 @@ fn _main_loop_gui_capture_requests(bool gui_now_frame) {
    if _batch_dump_enabled() && _batch_dump_wait_frames <= 0 {
       want_batch_capture = _batch_dump_index >= 0 && _batch_dump_index < _batch_dump_models.len
    }
+   if _batch_perf_target_frames > 0 && _batch_dump_enabled() &&
+      _batch_perf_samples < _batch_perf_target_frames {
+      ;; Benchmark actual draws even when a static scene could be idle-reused.
+      _main_loop_force_full_render = true
+      want_batch_capture = false
+   }
    if _pending_auto_dump && !_auto_dump_done {
       _main_loop_want_auto_capture = _auto_dump_ready_now()
    }
@@ -7411,6 +7671,7 @@ fn _main_loop_render_frame(int frame_t0, int update_t1, bool trace) {
       panic(err)
    }
    _main_loop_trace_once("[ui:loop] render.after=" + to_str(_main_loop_rendered))
+   if _main_loop_rendered { _batch_perf_note_frame(frame_t0) }
    _note_first_frame_render_result(_main_loop_rendered)
    _main_loop_draw_t1 = trace ? ticks() : update_t1
 }
@@ -7487,8 +7748,14 @@ fn _main_loop_process_batch_dump() {
    if !_batch_dump_enabled() {
       return
    }
+   if _batch_fit_panel_view() { return }
    if _batch_dump_wait_frames > 0 {
       _batch_dump_wait_frames -= 1
+      return
+   }
+   if _batch_perf_target_frames > 0 &&
+      (_batch_perf_samples < _batch_perf_target_frames ||
+       _batch_perf_frames <= _batch_perf_warmup + _batch_perf_target_frames) {
       return
    }
    if _batch_dump_index < 0 || _batch_dump_index >= _batch_dump_models.len {
@@ -7505,6 +7772,10 @@ fn _main_loop_process_batch_dump() {
    )
    def snapshot_ok = _snapshot_ok(batch_path)
    if snapshot_ok {
+      _batch_perf_finish(model_name)
+      if ui_profile.env_truthy_cached("NY_UI_BATCH_HEAP_TRACE") {
+         print("[ui:batch:heap] model=" + model_name + " collections=" + to_str(__heap_collect(10)) + " major=" + to_str(__heap_collect(11)) + " freed_bytes=" + to_str(__heap_collect(13)) + " last_us=" + to_str(__heap_collect(14)) + " old=" + to_str(__heap_collect(15)))
+      }
       _batch_dump_completed_count += 1
       print(
          "[ui:batch] done idx=" + to_str(_batch_dump_index + 1)
@@ -7756,7 +8027,9 @@ fn draw_frame(any app=0) {
 }
 
 #main {
-   if common.env_truthy("NY_UI_HEADLESS") && !common.env_truthy("NYTRIX_UI_REPLAY") { exit(0) }
+   ;; Surface-backed headless captures still need the UI frame loop. Only the
+   ;; no-surface headless mode should return before creating a window.
+   if common.env_truthy("NY_UI_HEADLESS") && !common.env_truthy("NY_UI_HEADLESS_GUI") && !common.env_truthy("NYTRIX_UI_REPLAY") { exit(0) }
    if _ui_has_help_arg() { _ui_print_help() exit(0) }
    def app = create(from_env())
    startup(app)
