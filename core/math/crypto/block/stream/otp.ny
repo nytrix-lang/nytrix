@@ -23,7 +23,7 @@ fn _otp_lower(int b) int { (b >= 65 && b <= 90) ? (b + 32) : b }
 
 fn _otp_default_weight_or(int b, int fallback) int {
    def c = _otp_lower(b)
-   case c {
+   match c {
       32 -> 130
       101 -> 127
       116 -> 91
@@ -59,13 +59,13 @@ fn _otp_default_printable_weight(int b) int { _otp_default_weight_or(b, -1) }
 fn _otp_default_weight(int b) int { _otp_default_weight_or(b, 0) }
 
 fn _otp_freq_weight(any char_frequencies, int b, any char_floor) any {
-   case char_frequencies {
+   match char_frequencies {
       nil -> _otp_default_weight(b)
       _ -> {
          def c = _otp_lower(b)
          def direct = char_frequencies.get(c, nil)
          def weight = direct == nil ? char_frequencies.get([c].text, nil) : direct
-         case weight {
+         match weight {
             nil -> char_floor
             _ if weight <= 0 -> char_floor
             _ -> log10(weight)

@@ -32,7 +32,7 @@ def _DIR_BASERELOC = 5
 fn _hex(int v) str { "0x" + str.to_hex(v, 0) }
 
 fn _machine(int id) str {
-   case id {
+   match id {
       _PE_MACHINE_I386 -> "x86"
       _PE_MACHINE_AMD64 -> "x86_64"
       _PE_MACHINE_ARM -> "arm"
@@ -44,7 +44,7 @@ fn _machine(int id) str {
 }
 
 fn _file_type(int id) str {
-   case id {
+   match id {
       0x1 -> "relocatable"
       0x2 -> "executable"
       0x3 -> "dll"
@@ -321,7 +321,7 @@ fn functions(any source) list {
 }
 
 fn _reloc_type_name(int typ) str {
-   case typ {
+   match typ {
       0 -> "pe_abs"
       _RELOC_HIGHLOW -> "pe_highlow"
       _RELOC_DIR32 -> "pe_dir32"

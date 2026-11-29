@@ -20,7 +20,7 @@ fn is_vector(any v) bool {
 @pure
 @jit
 fn _type_dim(str t) int {
-   case t {
+   match t {
       "vec2", "Vector2" -> 2
       "vec3", "Vector3" -> 3
       "vec4", "Vector4" -> 4
@@ -201,7 +201,7 @@ fn _list_at(any v, int i, any default=0) any {
 @readonly
 @jit
 fn _dict_at(any v, int i, any default=0) any {
-   case i {
+   match i {
       0 -> v.get("x", default)
       1 -> v.get("y", default)
       2 -> v.get("z", default)
@@ -219,7 +219,7 @@ fn at(any v, int i, any default=0) any {
 }
 
 fn _dict_set_at(any v, int i, any x) any {
-   case i {
+   match i {
       0 -> v.set("x", x)
       1 -> v.set("y", x)
       2 -> v.set("z", x)
@@ -278,7 +278,7 @@ fn _zip2_op(any av, any bv, int op) any {
    ;; route, turning a nonzero divisor into zero.  Convert both operands
    ;; explicitly before calling the float primitive.
    if op == 3 { return __flt_div(float(av), float(bv)) }
-   case op {
+   match op {
       0 -> core.add(av, bv)
       1 -> core.sub(av, bv)
       2 -> core.mul(av, bv)

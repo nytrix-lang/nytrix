@@ -19,7 +19,7 @@ fn bacon_decode_ab(str bits) str {
    mut i = 0
    while i + 4 < bits.len {
       def chunk = str_slice(bits, i, i + 5, 1)
-      def ch = case chunk {
+      def ch = match chunk {
          "AAAAA" -> "A"  "AAAAB" -> "B"  "AAABA" -> "C"  "AAABB" -> "D"
          "AABAA" -> "E"  "AABAB" -> "F"  "AABBA" -> "G"  "AABBB" -> "H"
          "ABAAA" -> "I"  "ABAAB" -> "K"  "ABABA" -> "L"  "ABABB" -> "M"

@@ -1,0 +1,35 @@
+shape platform_guard_uppercase_rejected {
+  family "syntax"
+  generator "error"
+  features [error syntax platform diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "use lowercase platform guards"
+  source ny <<'NY'
+#LINUX { print(1) }
+NY
+}
+
+shape platform_guard_posix_alias_rejected {
+  family "syntax"
+  generator "error"
+  features [error syntax platform diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "use lowercase platform guards"
+  source ny <<'NY'
+#posix { print(1) }
+NY
+}
+
+shape platform_guard_arch_alias_rejected {
+  family "syntax"
+  generator "error"
+  features [error syntax platform diagnostic]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "use lowercase platform guards"
+  source ny <<'NY'
+#arm64 { print(1) }
+NY
+}

@@ -90,7 +90,7 @@ fn while_conjunctive_guarded_positive(int value) int {
 }
 fn c_for_guarded_positive(int value) int {
    mut result = 0
-   for (mut i = 0 value > 0 i += 1) {
+   while value > 0 {
       result = accept_positive(value)
       break
    }
@@ -98,7 +98,7 @@ fn c_for_guarded_positive(int value) int {
 }
 fn c_for_conjunctive_guarded_positive(int value) int {
    mut result = 0
-   for (mut i = 0 value > 0 && value < 10 i += 1) {
+   while value > 0 && value < 10 {
       result = accept_positive(value)
       break
    }
@@ -135,9 +135,9 @@ assert(while_guarded_positive(5) == 5,
 assert(while_conjunctive_guarded_positive(5) == 5,
        "a true conjunction transports refinement facts into while bodies")
 assert(c_for_guarded_positive(5) == 5,
-       "an exact C-style for guard proves its immutable local in the body")
+       "an exact loop guard proves its immutable local in the body")
 assert(c_for_conjunctive_guarded_positive(5) == 5,
-       "a true conjunction transports refinement facts into C-style for bodies")
+       "a true conjunction transports refinement facts into loop bodies")
 assert(readonly_mutable_guard_returns_positive(5) == 5 &&
            readonly_mutable_guard_returns_positive(-5) == 1,
        "a mutable local keeps its guard fact in a proven read-only branch")

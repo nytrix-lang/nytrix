@@ -177,7 +177,7 @@ fn _skybox_env_source(str env_name, str default_rel_path) str {
    }
    if raw.len == 0 { return "" }
    def low = str.lower(raw)
-   case low {
+   match low {
       "0", "false", "off", "no" -> { return "" }
       "1", "true", "on", "yes" -> { return default_rel_path }
       _ -> {}

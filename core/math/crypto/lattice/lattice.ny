@@ -643,7 +643,7 @@ fn gen_lattice(str type="modular", int n=4, int m=8, any q=11, any seed=nil, any
    "General crypto lattice constructor.
    Supported types: modular, random, qary, uniform, intrel, simdioph, ideal, cyclotomic. Returns Matrix rows
    with standard primal/dual block shapes."
-   case type {
+   match type {
       "random" -> gen_random_lattice(m, q, seed, dual)
       "qary" -> gen_qary_lattice(m, n, q, seed, dual)
       "uniform" -> gen_uniform_lattice(m, int(q), seed)
@@ -926,7 +926,7 @@ fn _lattice_closest_embedding(any basis, list target, str method) list {
 fn lattice_closest_vectors(any basis, list target, str algorithm="embedding", str method="ny") list {
    "Return candidate closest vectors to target.
    The embedding mode appends the target and reduces the augmented lattice."
-   case algorithm {
+   match algorithm {
       "babai" -> _lattice_closest_babai(basis, target, method)
       _ -> _lattice_closest_embedding(basis, target, method)
    }

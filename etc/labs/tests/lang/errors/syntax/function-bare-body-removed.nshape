@@ -1,0 +1,14 @@
+shape function_bare_body_removed {
+  family "compiler-errors/parser"
+  generator "error"
+  features ["parser", "negative", "diagnostic"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "expected function body"
+  source ny <<'NY'
+use core
+
+fn plus(int n) int n + 1
+print(plus(2))
+NY
+}

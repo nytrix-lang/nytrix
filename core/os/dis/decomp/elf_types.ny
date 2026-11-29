@@ -5,7 +5,7 @@ use core
 
 fn machine(int id) str {
    "Returns the name of an ELF machine id."
-   case id {
+   match id {
       3 -> "x86"
       40 -> "arm"
       62 -> "x86_64"
@@ -17,7 +17,7 @@ fn machine(int id) str {
 
 fn file_type(int id) str {
    "Returns the name of an ELF file type."
-   case id {
+   match id {
       1 -> "relocatable"
       2 -> "executable"
       3 -> "shared"
@@ -28,7 +28,7 @@ fn file_type(int id) str {
 
 fn symbol_bind(int info) str {
    "Returns the binding name from an ELF symbol info byte."
-   case(info >> 4) {
+   match(info >> 4) {
       0 -> "local"
       1 -> "global"
       2 -> "weak"
@@ -38,7 +38,7 @@ fn symbol_bind(int info) str {
 
 fn symbol_type(int info) str {
    "Returns the type name from an ELF symbol info byte."
-   case(info & 15) {
+   match(info & 15) {
       0 -> "none"
       1 -> "object"
       2 -> "function"

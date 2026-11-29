@@ -102,7 +102,7 @@ fn path_of(str uri) str {
 
 fn _lang(str path) str {
    def ext = str.lower(ospath.extname(path))
-   case ext {
+   match ext {
       ".ny", ".nyt", ".nshape" -> "nytrix"
       ".c", ".h" -> "c"
       ".cpp", ".hpp", ".cc", ".cxx", ".hh" -> "cpp"
@@ -780,7 +780,7 @@ fn decode_semantic_tokens(dict st, any res) list {
 }
 
 fn _semantic_kind(str typ) int {
-   case typ {
+   match typ {
       "namespace", "type", "class", "enum", "interface", "struct", "typeParameter" -> syntax.TOK_TYPE
       "parameter" -> syntax.TOK_PARAM
       "variable" -> syntax.TOK_VARIABLE
@@ -925,7 +925,7 @@ fn _response(dict st, dict m) list {
    def res = m.get("result", nil)
    mut dict ev = {"kind": kind}
    for k in info.keys() { if k != "kind" { ev[k] = info.get(k) } }
-   case kind {
+   match kind {
       "completion" -> { ev["items"] = _completion_items(res) ev["incomplete"] = is_dict(res) && bool(res.get("isIncomplete", false)) }
       "hover" -> {
          ev["text"] = is_dict(res) ? _markup(res.get("contents", nil)) : ""

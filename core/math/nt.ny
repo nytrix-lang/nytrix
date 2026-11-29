@@ -1726,7 +1726,7 @@ fn hex_to_int(str s) int {
 }
 
 fn _hex_skip_byte(int c) bool {
-   case c {
+   match c {
       9, 10, 13, 32, 58, 95 -> true
       _ -> false
    }

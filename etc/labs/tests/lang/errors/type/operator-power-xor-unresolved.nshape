@@ -16,7 +16,7 @@ print(c)
 NY
 }
 
-shape type_operator_power_alias_unresolved {
+shape type_operator_power_unresolved {
   family "compiler-errors/type"
   generator "error"
   features ["error", "type", "operator", "power", "negative", "diagnostic"]
@@ -28,7 +28,7 @@ use core
 
 impl Meter {}
 def Meter a = Meter({"value": 1})
-def value = a ^^ 2
+def value = a ** 2
 print(value)
 NY
 }

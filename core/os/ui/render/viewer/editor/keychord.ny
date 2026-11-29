@@ -49,7 +49,7 @@ fn _mods(any data) int {
 }
 
 fn _key_name(int k) str {
-   case k {
+   match k {
       key.KEY_A..key.KEY_Z -> chr(97 + (k - key.KEY_A))
       key.KEY_0..key.KEY_9 -> chr(48 + (k - key.KEY_0))
       key.KEY_TAB -> "TAB"
@@ -91,7 +91,7 @@ fn _key_name(int k) str {
 }
 
 fn _shifted_printable_name(int k) str {
-   case k {
+   match k {
       key.KEY_0 -> ")"
       key.KEY_1 -> "!"
       key.KEY_2 -> "@"

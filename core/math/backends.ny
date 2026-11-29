@@ -15,7 +15,7 @@ mut _backend_errors = dict(16)
 
 fn _backend_norm(any name) str {
    def n = str.lower(str.strip(to_str(name)))
-   case n {
+   match n {
       "pari/gp", "parigp", "gp" -> "pari"
       _ -> n
    }
@@ -48,7 +48,7 @@ fn backend_mode(any name="") str {
 fn native_enabled(any name) bool {
    "Return whether optional native/CLI backends are allowed for `name`."
    if _backend_removed_lattice_cli(name) { return false }
-   case backend_mode(name){
+   match backend_mode(name){
       "0", "false", "no", "off", "pure" -> false
       _ -> true
    }
@@ -60,13 +60,13 @@ fn backend_command(any name) str {
    if _backend_removed_lattice_cli(n) { return "" }
    def modern = common.env_trim(_backend_env_key(n, "CMD"))
    if modern.len > 0 { return modern }
-   def env_key = case n {
+   def env_key = match n {
       "pari" -> "GP"
       _ -> _backend_env_key(n, "CMD")
    }
    def override = common.env_trim(env_key)
    if override.len > 0 { return override }
-   case n {
+   match n {
       "pari" -> "gp"
       _ -> n
    }
@@ -104,14 +104,14 @@ fn _cmd_exists(str cmd) bool {
 }
 
 fn _backend_lib(any name) str {
-   case _backend_norm(name){
+   match _backend_norm(name){
       "pari" -> "pari"
       _ -> _backend_norm(name)
    }
 }
 
 fn _backend_required_symbol(any name) str {
-   case _backend_norm(name){
+   match _backend_norm(name){
       "z3" -> "Z3_mk_config"
       _ -> ""
    }

@@ -1,0 +1,66 @@
+shape iterator_only_loops {
+  family "runtime/language/parser"
+  generator "embedded"
+  features ["ny", "parser", "loops", "iterator", "range"]
+  template ny-test-case
+  flags "--native --run"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+mut inclusive = []
+for i in 1..3 {
+  inclusive = inclusive.append(i)
+}
+assert(inclusive == [1, 2, 3], "range iterator includes both endpoints")
+
+mut indexed = 0
+for item, index in [5, 7, 11] {
+  indexed += item * index
+}
+assert(indexed == 29, "indexed iterator binds value then index")
+
+mut empty_count = 0
+for unused in range(0) { empty_count += 1 }
+assert(empty_count == 0, "empty iterator does not run")
+
+mut counter = 0
+while (counter < 3) { counter += 1 }
+assert(counter == 3, "while accepts parenthesized condition")
+NY
+}
+
+shape reject_counter_for_header {
+  family "compiler-errors/syntax"
+  generator "error"
+  features ["ny", "parser", "loops", "counter-header"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "for expects an iterator binding"
+  source ny <<'NY'
+for (mut i = 0 i < 3 ++i) { }
+NY
+}
+
+shape reject_counter_while_header {
+  family "compiler-errors/syntax"
+  generator "error"
+  features ["ny", "parser", "loops", "counter-header"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "unexpected token"
+  source ny <<'NY'
+while (mut i = 0 i < 3 ++i) { }
+NY
+}
+
+shape reject_parenthesized_iterator_header {
+  family "compiler-errors/syntax"
+  generator "error"
+  features ["ny", "parser", "loops", "parenthesized-iterator"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "for expects an iterator binding"
+  source ny <<'NY'
+for (x in [1, 2, 3]) { }
+NY
+}

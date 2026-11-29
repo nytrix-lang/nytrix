@@ -500,7 +500,7 @@ fn _type_error(str op, str want, any got) any {
 }
 
 fn _vec_dim_type(any t) int {
-   return case t {
+   return match t {
       "vec2", "Vector2" -> 2
       "vec3", "Vector3" -> 3
       "vec4", "Vector4" -> 4
@@ -509,7 +509,7 @@ fn _vec_dim_type(any t) int {
 }
 
 fn _vec_kind_name(int n) str {
-   return case n {
+   return match n {
       2 -> "vec2"
       4 -> "vec4"
       _ -> "vec3"
@@ -530,7 +530,7 @@ fn _seq_at(any x, int i, any default=0) any {
 }
 
 fn _vec_at(any x, int i, any default=0) any {
-   return case i {
+   return match i {
       0 -> _dict_get_raw(x, "x", default)
       1 -> _dict_get_raw(x, "y", default)
       2 -> _dict_get_raw(x, "z", default)
@@ -540,7 +540,7 @@ fn _vec_at(any x, int i, any default=0) any {
 }
 
 fn _vec_set(any x, int i, any val) any {
-   return case i {
+   return match i {
       0 -> _dict_put_raw(x, "x", val)
       1 -> _dict_put_raw(x, "y", val)
       2 -> _dict_put_raw(x, "z", val)
@@ -1176,7 +1176,7 @@ fn _list_zip2(any a, any b, int op) any {
    mut i = 0
    while i < n {
       def x, y = __load_item(a, i), __load_item(b, i)
-      def z = case op {
+      def z = match op {
          0 -> __add(x, y)
          1 -> __sub(x, y)
          2 -> __mul(x, y)
@@ -1196,7 +1196,7 @@ fn _list_scale(any a, any s, int op) any {
    def want_tuple = _is_tuple(a)
    mut out, i = _list_like(n), 0
    while i < n {
-      def x, z = __load_item(a, i), case op {
+      def x, z = __load_item(a, i), match op {
          0 -> __mul(x, s)
          _ -> __div(x, s)
       }

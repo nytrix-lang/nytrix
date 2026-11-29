@@ -36,7 +36,7 @@ fn _startup_cmd_arity(cmd, one_arg_cmds) int {
 
 fn option_takes_value(token_l) bool {
    "Returns true for CLI options that consume the next token."
-   case _truthy_token(token_l){
+   match _truthy_token(token_l){
       "--timeout", "--dump-path", "--dump-settle-frames", "--profile-dir", "--dump-dir",
       "--dump-models", "--dump-png-level", "--gui-shot", "--gui-layout",
       "--expect-frame-hash", "--expect-fb-hash", "--check-frame-hash", "--set",

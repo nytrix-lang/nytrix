@@ -92,7 +92,8 @@ if def a = 100 a == 100 {
 
 mut j = 0
 mut seen = false
-while def k = 10 j < k {
+def k = 10
+while j < k {
    seen = true
    assert(k == 10, "while-def binding")
    j = j + 5
@@ -101,7 +102,7 @@ while def k = 10 j < k {
 assert(seen == true, "while-def entered")
 assert(j == 10, "while-def result")
 mut acc = 0
-while mut i = 0 i < 5 ++i {
+for i in 0..4 {
    acc += i
 }
 
@@ -110,7 +111,7 @@ assert(P1.get(0) == 0, "per-binding def init first binding")
 assert(P2.get(0) == 1, "per-binding def init second binding")
 mut A = 10, B = 20
 assert(A == 10 && B == 20, "per-binding mut init")
-assert(acc == 10, "while header sugar")
+assert(acc == 10, "inclusive iterator counter")
 print("✓ all pipeline/option tests passed")
 NY
 }

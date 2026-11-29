@@ -315,8 +315,6 @@ const char *parser_token_name(token_kind k) {
     return "..";
   case NY_T_COLON:
     return ":";
-  case NY_T_SEMI:
-    return ";";
   case NY_T_QUESTION:
     return "?";
   case NY_T_AT:

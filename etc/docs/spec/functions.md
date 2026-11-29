@@ -67,15 +67,22 @@ function(positional)
 function(name = value)
 ```
 
-A lambda body may be a block or one brace-free expression:
+A function value may have a block or a single expression body:
 
 ```ny
 fn(parameters) { body }
 fn(parameters) expression
 ```
 
-A brace-free body parses exactly one expression and returns its value
-implicitly. Blocks retain their existing scope and return behavior. Function
+A brace-free body on a function value parses exactly one expression and returns
+its value implicitly. Named functions instead require `{ ... }` or `= expr`:
+
+```ny
+fn increase(int n) int = n + 1
+fn increase_twice(int n) int { increase(increase(n)) }
+```
+
+Blocks retain their existing scope and return behavior. Function
 values and lambdas can capture bindings from their enclosing scope. Their
 parameter and return types may be inferred when the call site provides enough
 information. For explicit callable shapes, use `fnptr` where required by an

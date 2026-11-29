@@ -21,7 +21,7 @@ fn _env_str_or(str key, str fallback) str {
 fn _parse_bool_or(any v, bool fallback) bool {
    if !is_str(v) { return fallback }
    def s = lower(strip(v))
-   return case s {
+   return match s {
       "1", "true", "yes", "on" -> true
       "0", "false", "no", "off" -> false
       _ -> fallback
@@ -33,7 +33,7 @@ fn _path_exists(str path) bool { __access(path, 0) == 0 }
 fn _normalize_gpu_mode(any v) str {
    if !is_str(v) { return "auto" }
    def s = lower(strip(v))
-   case s {
+   match s {
       "off", "auto", "opencl" -> s
       _ -> "auto"
    }
@@ -43,7 +43,7 @@ fn _normalize_gpu_backend(any v) str {
    if !is_str(v) { return "auto" }
    mut s = lower(strip(v))
    if eq(s, "off") { s = "none" }
-   case s {
+   match s {
       "none", "auto", "opencl", "cuda", "hip", "metal" -> s
       _ -> "auto"
    }
@@ -54,7 +54,7 @@ fn _normalize_gpu_offload(any v) str {
    mut s = lower(strip(v))
    if eq(s, "true") || eq(s, "yes") { s = "on" }
    if eq(s, "false") || eq(s, "no") { s = "off" }
-   case s {
+   match s {
       "off", "auto", "on", "force" -> s
       _ -> "auto"
    }
@@ -68,7 +68,7 @@ fn _normalize_accel_target(any v) str {
    elif eq(s, "hip") || eq(s, "rocm") || eq(s, "gcn") || eq(s, "rdna") { s = "amdgpu" }
    elif eq(s, "opencl") || eq(s, "vulkan") || eq(s, "spv") { s = "spirv" }
    elif eq(s, "hsa") || eq(s, "hsa_code_object") || eq(s, "hsa-code-object") || eq(s, "rocm_hsa") { s = "hsaco" }
-   case s {
+   match s {
       "none", "auto", "nvptx", "amdgpu", "spirv", "hsaco" -> s
       _ -> "auto"
    }
@@ -79,7 +79,7 @@ fn _normalize_accel_object(any v) str {
    mut s = lower(strip(v))
    if s == "obj" { s = "o" }
    if s == "cubin" { s = "ptx" }
-   return case s {
+   return match s {
       "none", "auto", "ptx", "o", "spv", "hsaco" -> s
       _ -> "auto"
    }

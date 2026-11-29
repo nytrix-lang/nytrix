@@ -309,7 +309,7 @@ fn _png_adam7_pass_h(int h, int y0, int ystep) int {
 
 fn _png_adam7_pass_params(int pi) list {
    "Returns `[x0, y0, xstep, ystep]` for Adam7 pass `pi`."
-   case pi {
+   match pi {
       0 -> [0, 0, 8, 8]
       1 -> [4, 0, 8, 8]
       2 -> [0, 4, 4, 8]
@@ -334,7 +334,7 @@ fn _png_adam7_expected_raw(int w, int h, int channels, int bytes_per_sample, int
 }
 
 fn _png_color_channels(int color_type) int {
-   case color_type {
+   match color_type {
       6 -> 4
       4 -> 2
       2 -> 3
@@ -344,7 +344,7 @@ fn _png_color_channels(int color_type) int {
 }
 
 fn _png_bit_depth_ok(int color_type, int bit_depth) bool {
-   case color_type {
+   match color_type {
       0 -> bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8 || bit_depth == 16
       2 -> bit_depth == 8 || bit_depth == 16
       3 -> bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8
@@ -354,7 +354,7 @@ fn _png_bit_depth_ok(int color_type, int bit_depth) bool {
 }
 
 fn _png_bit_depth_error(int color_type, int bit_depth) str {
-   case color_type {
+   match color_type {
       0 -> "unsupported grayscale bit depth " + to_str(bit_depth)
       2 -> "unsupported truecolor bit depth " + to_str(bit_depth)
       3 -> "unsupported palette bit depth " + to_str(bit_depth)
@@ -432,7 +432,7 @@ fn _png_unfilter_row_8(any raw, int src_off, any cur, any prev, int stride, int 
 }
 
 fn _png_unfilter_raw_row_inplace(any raw, int raw_p, int stride, int bpp, int row_idx, int filter) bool {
-   case filter {
+   match filter {
       0 -> true
       1 -> {
          mut x = 0

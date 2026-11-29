@@ -51,7 +51,7 @@ fn _wave_sample(int kind, f64 phase, f64 duty, f64 step) f64 {
    def p = phase / SYNTH_TAU
    mut dt = step / SYNTH_TAU
    if dt < 0.0 { dt = 0.0 - dt }
-   case kind {
+   match kind {
       1 -> sin(phase)
       2 -> 1.0 - (4.0 * abs(p - 0.5))
       3 -> {

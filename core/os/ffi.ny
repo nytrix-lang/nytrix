@@ -435,7 +435,7 @@ fn offsetof_struct(any d, any name) int {
 
 fn _cstruct_storage_kind(any typ) int {
    if !is_str(typ) { return 0 }
-   case typ {
+   match typ {
       "u32", "i32" -> 32
       "u64", "i64", "ptr" -> 64
       "f32" -> 33
@@ -467,7 +467,7 @@ fn cstruct_get(any p, any d, any name) any {
    if !info { return 0 }
    def off = info.get("offset")
    def kind = _cstruct_storage_kind(info.get("type"))
-   case kind {
+   match kind {
       32 -> load32(p, off)
       64 -> load64_h(p, off)
       33 -> load32_f32(p, off)

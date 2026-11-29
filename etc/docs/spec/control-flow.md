@@ -10,7 +10,7 @@ For pattern matching and failure handling, see [Patterns](patterns.md) and
 ## Contents
 
 - [Branches and loops](#conditionals)
-- [Value and pattern dispatch](#case)
+- [Value and pattern dispatch](#match)
 - [Exits and cleanup](#defer)
 
 ## Conditionals
@@ -41,8 +41,8 @@ expression or a nested value-producing `if`.
    must produce a value.
 2. Source-level `for item in lo..hi` includes both endpoints. `break` and
    `continue` affect only the innermost enclosing loop.
-3. `case` selects by literal or range; `match` selects by value shape and checks
-   ADT exhaustiveness.
+3. `match` selects by literal, range or value shape and checks ADT
+   exhaustiveness.
 4. `defer` runs on scope exit in last-in-first-out order, including panic
    unwinding. `with` releases its scoped resource when the body exits.
 
@@ -73,11 +73,9 @@ Grammar forms:
 
 ```ny
 while(cond){ body }
-while(mut i = 0 i < n ++i){ body }
+while cond { body }
 for item in iterable { body }
 for item, index in iterable { body }
-for(index in iterable){ body }
-for(mut i = 0 i < n ++i){ body }
 for item in lo..hi { body }
 while true {
    if done { break }
@@ -85,37 +83,38 @@ while true {
 }
 ```
 
-`while` repeats while the condition stays true. The parser accepts
-`while(init cond update)`. Prefer `for(init cond update)` for counter loops.
-
-The `for(init cond update)` loop keeps an explicit counter binding:
+`while` repeats while the condition stays true. It accepts a plain condition or
+a parenthesized condition. Declare counters before the loop and update them in
+the body:
 
 ```ny
 use core
 
 mut total = 0
-for(mut i = 0 i < 5 ++i){ total += i }
+mut i = 0
+while i < 5 {
+   total += i
+   i += 1
+}
 assert(total == 10, "counter loop")
 ```
 
 `for` iterates over iterable values such as lists, ranges, strings, and
 standard-library iterable helpers. The comma form binds the current value first
 and the zero-based index second. The `lo..hi` range expression is inclusive in
-source-level `for` loops.
-
-Parenthesized counter loops use spaces between the initializer, condition, and
-update. Semicolons start comments in Nytrix:
+source-level `for` loops. For a fixed inclusive counter range, write an
+iterator loop:
 
 ```ny
 use core
 
 mut total = 0
-for (mut i = 0 i < 5 i += 1) { total += i }
-assert(total == 10, "parenthesized counter loop")
+for i in 0..4 { total += i }
+assert(total == 10, "inclusive counter range")
 ```
 
-The parenthesized `for(index in xs){ ... }` form binds the zero-based index.
-Use it when the body reads `xs[index]`.
+The `for item, index in xs` form binds the item and its zero-based index.
+Use `index` when the body needs the position of an item.
 
 ```ny
 use core
@@ -145,14 +144,14 @@ for i in 1..10 {
 }
 ```
 
-## Case
+## Match
 
-`case` is value dispatch.
+`match` dispatches literals, ranges and structured patterns.
 
 See [Patterns](patterns.md#guards-and-clarity) for full arm syntax and guards.
 
 ```ny
-case value {
+match value {
    literal -> expr
    a, b, c -> expr
    lo..hi if guard -> expr
@@ -161,15 +160,14 @@ case value {
 }
 ```
 
-`case` handles literal, set-of-literals, and range dispatch. Range arms include
-both endpoints and use the same ordered comparisons as `>=` and `<=`. `case`
-supports integers, floats, and strings.
+Range arms include both endpoints and use the same ordered comparisons as
+`>=` and `<=`. Literal patterns support integers, floats, and strings.
 
-Use `case` in binding position when each selected arm produces a value.
+Use `match` in binding position when each selected arm produces a value.
 
-## Match
+### Structured patterns
 
-`match` is pattern dispatch.
+`match` also dispatches by value shape.
 
 See [Patterns](patterns.md#match-patterns) for full arm syntax and guards.
 
@@ -279,6 +277,6 @@ returns, or unwinds through a panic. `with ptr` scopes raw allocations from
 
 ## Related
 
-- [Patterns](patterns.md#guards-and-clarity) for `case` and `match` arm shapes.
+- [Patterns](patterns.md#guards-and-clarity) for `match` arm shapes.
 - [Errors](errors.md) for failure behavior.
 - [Runtime](runtime.md) for cleanup and resource boundaries.

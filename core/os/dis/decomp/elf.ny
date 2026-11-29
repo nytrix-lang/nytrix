@@ -945,7 +945,7 @@ fn imports(any source) list {
 
 fn _reloc_type_name(int machine, int typ) str {
    if machine == 62 {
-      case typ {
+      match typ {
          1 -> "x86_64_64"
          2 -> "x86_64_pc32"
          3 -> "x86_64_got32"
@@ -967,7 +967,7 @@ fn _reloc_type_name(int machine, int typ) str {
          _ -> "x86_64_" + to_str(typ)
       }
    } else if machine == 183 {
-      case typ {
+      match typ {
          257 -> "aarch64_none"
          276 -> "aarch64_abs64"
          277 -> "aarch64_abs32"
@@ -1012,7 +1012,7 @@ fn _reloc_type_name(int machine, int typ) str {
          _ -> "aarch64_" + to_str(typ)
       }
    } else if machine == 40 {
-      case typ {
+      match typ {
          0 -> "arm_none"
          1 -> "arm_pc24"
          2 -> "arm_abs32"
@@ -1038,7 +1038,7 @@ fn _reloc_type_name(int machine, int typ) str {
          _ -> "arm_" + to_str(typ)
       }
    } else if machine == 243 {
-      case typ {
+      match typ {
          0 -> "riscv_none"
          1 -> "riscv_32"
          2 -> "riscv_64"

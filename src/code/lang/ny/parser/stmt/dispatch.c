@@ -43,11 +43,9 @@ static stmt_t *ny_dispatch_make_aug_stmt(parser_t *p, token_t stmt_tok,
    * token.  The statement terminator itself stays in the source so the
    * rewrite never has to resynthesize it.
    */
-  s->as.aug.stmt_end =
-      p->prev.lexeme ? (p->prev.kind == NY_T_SEMI
-                            ? (size_t)(p->prev.lexeme - p->src)
-                            : (size_t)(p->prev.lexeme - p->src) + p->prev.len)
-                     : 0;
+  s->as.aug.stmt_end = p->prev.lexeme
+                           ? (size_t)(p->prev.lexeme - p->src) + p->prev.len
+                           : 0;
   s->as.aug.idx_start = idx_expr && idx_expr->tok.lexeme
                             ? (size_t)(idx_expr->tok.lexeme - p->src)
                             : (size_t)-1;
@@ -223,9 +221,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       return deref_assign;
   }
   switch (p->cur.kind) {
-  case NY_T_SEMI:
-    parser_advance(p);
-    return NULL;
   case NY_T_USE:
     return parse_use(p);
   case NY_T_MODULE:
@@ -265,7 +260,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     stmt_t *s = stmt_new(p->arena, NY_S_EXPR, first);
     s->as.expr.expr = e;
-    parser_match(p, NY_T_SEMI);
     return s;
   }
   case NY_T_HASH:
@@ -531,7 +525,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       zero->as.literal.as.i = 0;
       vec_push_arena(p->arena, &s->as.var.exprs, zero);
     }
-    parser_match(p, NY_T_SEMI);
     s->as.var.is_decl = true;
     s->as.var.is_del = false;
     return s;
@@ -546,7 +539,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     token_t ident = p->cur;
     parser_advance(p);
-    parser_match(p, NY_T_SEMI);
     stmt_t *s = stmt_new(p->arena, NY_S_VAR, start_tok);
     const char *name_s = arena_strndup(p->arena, ident.lexeme, ident.len);
     vec_push_arena(p->arena, &s->as.var.names, name_s);
@@ -575,9 +567,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
             parser_advance(p);
             break;
           }
-        } else if (p->cur.kind == NY_T_SEMI && brace_depth == 0) {
-          parser_advance(p);
-          break;
         }
         parser_advance(p);
       }
@@ -690,8 +679,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
         if (!parser_match(p, NY_T_COMMA))
           break;
       }
-      parser_match(p, NY_T_SEMI);
-      s->as.var.is_decl = false;
+        s->as.var.is_decl = false;
       s->as.var.is_del = false;
       return s;
     }
@@ -707,8 +695,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     if (assign_op != NY_T_EOF) {
       expr_t *rhs = p_parse_expr(p, 0);
-      parser_match(p, NY_T_SEMI);
-      if (p->raw_compound_assign) {
+        if (p->raw_compound_assign) {
         return ny_dispatch_make_aug_stmt(
             p, ident_tok, lhs, rhs, assign_tok,
             lhs->kind == NY_E_INDEX ? lhs->as.index.start : NULL,
@@ -829,7 +816,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     stmt_t *s = stmt_new(p->arena, NY_S_EXPR, ident_tok);
     s->as.expr.expr = lhs;
-    parser_match(p, NY_T_SEMI);
     return s;
   }
   case NY_T_PLUS_PLUS:
@@ -862,7 +848,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     vec_push_arena(p->arena, &s->as.var.exprs, bin);
     s->as.var.is_decl = false;
     s->as.var.is_del = false;
-    parser_match(p, NY_T_SEMI);
     return s;
   }
   case NY_T_STAR: {
@@ -887,8 +872,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       token_t assign_tok = p->cur;
       parser_advance(p);
       expr_t *rhs = p_parse_expr(p, 0);
-      parser_match(p, NY_T_SEMI);
-      if (p->raw_compound_assign && !parser_assign_op_is_plain(assign_tok)) {
+        if (p->raw_compound_assign && !parser_assign_op_is_plain(assign_tok)) {
         expr_t *deref = expr_new(p->arena, NY_E_DEREF, first);
         deref->as.deref.target = target;
         return ny_dispatch_make_aug_stmt(p, first, deref, rhs, assign_tok, NULL,
@@ -921,7 +905,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     deref->as.deref.target = target;
     stmt_t *s = stmt_new(p->arena, NY_S_EXPR, first);
     s->as.expr.expr = deref;
-    parser_match(p, NY_T_SEMI);
     return s;
   }
   case NY_T_LBRACE:
@@ -934,8 +917,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       }
       stmt_t *s = stmt_new(p->arena, NY_S_EXPR, first);
       s->as.expr.expr = e;
-      parser_match(p, NY_T_SEMI);
-      return s;
+        return s;
     }
     return p_parse_block(p);
   default: {
@@ -949,8 +931,7 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       token_t assign_tok = p->cur;
       parser_advance(p);
       expr_t *rhs = p_parse_expr(p, 0);
-      parser_match(p, NY_T_SEMI);
-      if (p->raw_compound_assign && !parser_assign_op_is_plain(assign_tok)) {
+        if (p->raw_compound_assign && !parser_assign_op_is_plain(assign_tok)) {
         return ny_dispatch_make_aug_stmt(p, first, e, rhs, assign_tok, NULL,
                                          e->as.deref.target);
       }
@@ -977,7 +958,6 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     stmt_t *s = stmt_new(p->arena, NY_S_EXPR, first);
     s->as.expr.expr = e;
-    parser_match(p, NY_T_SEMI);
     return s;
   }
   }

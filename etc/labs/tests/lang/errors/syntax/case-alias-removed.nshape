@@ -1,0 +1,17 @@
+shape case_alias_removed {
+  family "compiler-errors/parser"
+  generator "error"
+  features ["parser", "negative", "diagnostic", "match"]
+  template ny-compile-fail
+  expect compile_fail
+  expect_message "'case' is not used in Nytrix"
+  source ny <<'NY'
+use core
+
+def result = case 1 {
+   1 -> "one"
+   _ -> "other"
+}
+print(result)
+NY
+}

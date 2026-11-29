@@ -145,25 +145,24 @@ if (def value = expression condition) { body }
 while (condition) { body }
 for value in iterable { body }
 for value, index in iterable { body }
-for (mut index = 0 index < limit ++index) { body }
 for value in lower..upper { body }
 break
 continue
 match expression { arms }
-case expression { arms }
 try { body } catch error { handler }
 defer { cleanup }
 with Type name = expression { body }
 ```
 
-`case` dispatches values and ranges; `match` handles patterns and ADTs. See
+`match` handles literal values, ranges, patterns and ADTs. Use `match` instead
+of the removed `case` alias. See
 [Control Flow](control-flow.md) and [Patterns](patterns.md).
 
 ## Operators
 
 ```ny
-+  -  *  /  %  **  ^^  ^
-=  +=  -=  *=  /=  %=  **=  ^^=  ^=
++  -  *  /  %  **  ^
+=  +=  -=  *=  /=  %=  **=  ^=
 ++  --
 ==  !=  <  <=  >  >=
 &&  ||  !
@@ -173,7 +172,7 @@ call(...)  value[index]  value.member
 ```
 
 Unary `&expression` is borrow syntax. Binary `&` is bitwise-and, `^` is XOR,
-and both `**` and `^^` spell exponentiation. See [Operators](operators.md)
+and `**` is exponentiation. See [Operators](operators.md)
 for precedence and associativity.
 
 ## Attributes

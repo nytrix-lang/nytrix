@@ -17,7 +17,7 @@ use core.math.crypto.cipher.caesar (caesar_bruteforce)
 use core.str (to_hex)
 
 fn _is_printable_byte(int c) bool {
-   case c {
+   match c {
       9, 10, 13 -> true
       32..126 -> true
       _ -> false
@@ -25,7 +25,7 @@ fn _is_printable_byte(int c) bool {
 }
 
 fn _is_alpha_byte(int c) bool {
-   case c {
+   match c {
       65..90, 97..122 -> true
       _ -> false
    }

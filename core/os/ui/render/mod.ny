@@ -340,7 +340,7 @@ fn _gltf_frustum_cull_enabled() bool {
 }
 
 fn _env_full_none_mode(str name) int {
-   case ui_profile.env_lower_cached(name){
+   match ui_profile.env_lower_cached(name){
       "full", "1", "true", "yes", "on" -> 1
       "none", "0", "false", "no", "off" -> 2
       _ -> 0
@@ -1775,7 +1775,7 @@ fn _fallback_merge_ranked(list base, list extra) list {
       if is_str(p) && p.len > 0 && !seen.get(p, 0) && file_exists(p) {
          seen[p] = 1
          def pri = _fallback_path_priority(p)
-         case pri {
+         match pri {
             0 -> { b0 = b0.append(p) }
             1 -> { b1 = b1.append(p) }
             2 -> { b2 = b2.append(p) }

@@ -41,14 +41,14 @@ fn playfair_make_square(str key) list {
    mut i = 0
    while i < key.len {
       def c = load8(key, i)
-      mut letter = case c {
+      mut letter = match c {
          65..90 -> c - 65
          97..122 -> c - 97
          _ -> -1
       }
       if letter >= 0 {
          letter = letter == 9 ? 8 : letter
-         case used[letter] {
+         match used[letter] {
             0 -> {
                used[letter] = 1
                square = square.append(chr(letter + 65))
@@ -60,10 +60,10 @@ fn playfair_make_square(str key) list {
    }
    mut j = 0
    while j < 26 {
-      case j {
+      match j {
          9 -> {}
          _ -> {
-            case used[j] {
+            match used[j] {
                0 -> { square = square.append(chr(j + 65)) }
                _ -> {}
             }
@@ -95,7 +95,7 @@ fn playfair_prepare_digraphs(str plaintext) list {
    mut i = 0
    while i < plaintext.len {
       def c = load8(plaintext, i)
-      case c {
+      match c {
          65..90 -> { cleaned_b = builder_append(cleaned_b, chr(c)) }
          97..122 -> { cleaned_b = builder_append(cleaned_b, chr(c == 106 ? 73 : c - 32)) }
          _ -> {}
@@ -104,7 +104,7 @@ fn playfair_prepare_digraphs(str plaintext) list {
    }
    def cleaned = _playfair_builder_take(cleaned_b)
    def n = cleaned.len
-   case n {
+   match n {
       0 -> { return list(0) }
       _ -> {}
    }

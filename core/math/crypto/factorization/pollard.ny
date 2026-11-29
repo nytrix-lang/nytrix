@@ -21,7 +21,7 @@ mut _pollard_prime_powers_last_bound = 0
 mut _pollard_prime_powers_last_value = nil
 
 fn _pollard_rho_floyd_d(any n, int max_iter) any {
-   def g = lambda(any x) any { (x * x + 1) % n }
+   def g = fn(any x) any { (x * x + 1) % n }
    mut x, y = 2, 2
    mut d = 1
    mut iters = 0
@@ -191,7 +191,7 @@ fn _is_nontrivial_factor(any g, any n) bool {
 }
 
 fn _pollard_brent_fermat_precheck_budget(any n) int {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       67..69 -> 4096
       70..72 -> 256
       73..75 -> 1024
@@ -203,7 +203,7 @@ fn _pollard_brent_fermat_precheck_budget(any n) int {
 }
 
 fn _pollard_brent_pm1_precheck_bound(any n) int {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       80..81 -> 1024
       _ -> 0
    }
@@ -211,7 +211,7 @@ fn _pollard_brent_pm1_precheck_bound(any n) int {
 
 fn _pollard_brent_tuned_precheck_params(any n, any y0, any c0, any m0, int max_gcds) list {
    if max_gcds < 200000 || int(m0) < 128 || Z(y0) != Z(2) || Z(c0) != Z(1) { return [Z(0), Z(0), 0, 0] }
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       77 -> [Z(11), Z(17), 16, 8]
       _ -> [Z(0), Z(0), 0, 0]
    }
@@ -651,23 +651,23 @@ fn _ceil_isqrt_z(any n) bigint {
 }
 
 fn _lehman_square_residue_mods_ok(int r64, int r105, int r11, int r13) bool {
-   def ok64 = case r64 {
+   def ok64 = match r64 {
       0, 1, 4, 9, 16, 17, 25, 33, 36, 41, 49, 57 -> true
       _ -> false
    }
    if !ok64 { return false }
-   def ok105 = case r105 {
+   def ok105 = match r105 {
       0, 1, 4, 9, 15, 16, 21, 25, 30, 36, 39, 46, 49, 51,
       60, 64, 70, 79, 81, 84, 85, 91, 99, 100 -> true
       _ -> false
    }
    if !ok105 { return false }
-   def ok11 = case r11 {
+   def ok11 = match r11 {
       0, 1, 3, 4, 5, 9 -> true
       _ -> false
    }
    if !ok11 { return false }
-   case r13 {
+   match r13 {
       0, 1, 3, 4, 9, 10, 12 -> true
       _ -> false
    }
@@ -755,7 +755,7 @@ fn _lehman_report_metrics_kernel(int probes, int sqrt_checks, int square_prefilt
 }
 
 fn _lehman_fermat_precheck_budget(any n) int {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       44..55 -> 256
       56..64 -> 256
       _ -> 0
@@ -763,7 +763,7 @@ fn _lehman_fermat_precheck_budget(any n) int {
 }
 
 fn _lehman_pm1_precheck_bounds(any n) list {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       44..47 -> [1500, 16000]
       48 -> [1024, 12000]
       52..54 -> [512, 4096]
@@ -774,7 +774,7 @@ fn _lehman_pm1_precheck_bounds(any n) list {
 }
 
 fn _lehman_squfof_precheck_enabled(any n) bool {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       48..64 -> true
       _ -> false
    }
@@ -988,7 +988,7 @@ fn _squfof_saved_q_contains_int(list<int> saved_q, int needle) bool {
 }
 
 fn _squfof_round_count(int bits) int {
-   case bits {
+   match bits {
       0..49 -> 4
       50..54 -> 8
       55..57 -> 16
@@ -1055,7 +1055,7 @@ fn _squfof_finish_hit(dict out, any nz, any factor, any t0, str status, list cou
 
 fn _squfof_brent_precheck_budget(any n) int {
    def bits = bit_length(Z(n))
-   case bits {
+   match bits {
       64 -> 16
       73, 74 -> 16
       75 -> 24
@@ -1066,7 +1066,7 @@ fn _squfof_brent_precheck_budget(any n) int {
 }
 
 fn _squfof_brent_precheck_params(any n) list {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       64 -> [Z(23), Z(41), 32, _squfof_brent_precheck_budget(n)]
       73 -> [Z(5), Z(3), 32, _squfof_brent_precheck_budget(n)]
       75 -> [Z(23), Z(41), 32, _squfof_brent_precheck_budget(n)]
@@ -1076,7 +1076,7 @@ fn _squfof_brent_precheck_params(any n) list {
 }
 
 fn _squfof_fast_brent_precheck_params(any n) list {
-   case bit_length(Z(n)){
+   match bit_length(Z(n)){
       77 -> [Z(11), Z(17), 16, 8]
       _ -> [Z(0), Z(0), 0, 0]
    }
@@ -1084,7 +1084,7 @@ fn _squfof_fast_brent_precheck_params(any n) list {
 
 fn _squfof_fermat_precheck_budget(any n) int {
    def bits = bit_length(Z(n))
-   case bits {
+   match bits {
       54..59 -> 512
       60..65 -> 32
       67..69 -> 4096
@@ -1099,7 +1099,7 @@ fn _squfof_fermat_precheck_budget(any n) int {
 
 fn _squfof_fast_fermat_precheck_budget(any n) int {
    def bits = bit_length(Z(n))
-   case bits {
+   match bits {
       82..96 -> 8
       _ -> 0
    }
@@ -1107,7 +1107,7 @@ fn _squfof_fast_fermat_precheck_budget(any n) int {
 
 fn _squfof_pm1_precheck_bounds(any n) list {
    def bits = bit_length(Z(n))
-   case bits {
+   match bits {
       60, 61 -> [256, 512]
       80..81 -> [256, 1024]
       _ -> [0, 0]

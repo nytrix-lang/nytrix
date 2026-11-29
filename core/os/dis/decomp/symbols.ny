@@ -151,7 +151,7 @@ fn _x86_slice_write(int parent, dict reg, int value) int {
 
 fn _slice_symbol_aliases(str sym) list {
    def s = str.lower(sym)
-   case s {
+   match s {
       "rax", "eax", "ax", "al" -> ["rax", "eax", "ax", "al"]
       "rbx", "ebx", "bx", "bl" -> ["rbx", "ebx", "bx", "bl"]
       "rcx", "ecx", "cx", "cl" -> ["rcx", "ecx", "cx", "cl"]

@@ -7,7 +7,7 @@ shape x86_case_target {
   expect compile_and_run
   source ny <<'NY'
 fn classify(v) {
-  case v {
+  match v {
     1..9 if v % 2 == 0 -> 20
     1..9 -> 10
     _ -> 0

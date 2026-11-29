@@ -1,0 +1,25 @@
+shape lexer_semicolon_comments {
+  family "runtime/language"
+  generator "embedded"
+  features [ny test lexer comments]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+;
+;word without whitespace
+def a = 1 ;inline
+;;another line
+def b = 2
+;<not a block opener
+def c = 3
+;[not a block opener
+def d = 4
+;(not a block opener
+def e = 5
+;{ignored
+def a = invalid syntax !
+}; def f = 6
+assert(a + b + c + d + e + f == 21)
+NY
+}

@@ -4,7 +4,7 @@ module core.os.dis.decomp.syscalls *
 use core
 
 fn _syscall_name_x86_64(int nr) str {
-   case nr {
+   match nr {
       0 -> "read"
       1 -> "write"
       2 -> "open"
@@ -68,7 +68,7 @@ fn _syscall_name_x86_64(int nr) str {
 }
 
 fn _syscall_name_linux_generic(int nr) str {
-   case nr {
+   match nr {
       17 -> "getcwd"
       23 -> "dup"
       24 -> "dup3"
@@ -112,7 +112,7 @@ fn _syscall_name_linux_generic(int nr) str {
 }
 
 fn _syscall_name_linux_arm(int nr) str {
-   case nr {
+   match nr {
       1 -> "exit"
       3 -> "read"
       4 -> "write"
