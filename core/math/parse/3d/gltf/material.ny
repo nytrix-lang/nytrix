@@ -298,19 +298,8 @@ fn _gltf_resolve_image_uri(any gltf_data, any tex_info, str slot="") str {
    }
    if src_idx < 0 || src_idx >= images.len { return "" }
    def resolved = _gltf_extract_embedded_image(gltf_data, src_idx)
-   ;; Safety net for material slots: prefer a slot-named image whenever the
-   ;; chosen source is clearly wrong OR too generic to prove it belongs to this
-   ;; slot.  Some exporters/converted samples keep texture.source indexes but
-   ;; expose image names only through the image list; in that case a baseColor
-   ;; material can otherwise land on an ORM/roughness-looking grayscale map in VK.
-   if slot.len > 0 && resolved.len > 0 {
-      def img = images.get(src_idx, 0)
-      def name = is_dict(img) ? _gltf_image_name_lower(img, resolved) : str.lower(ospath.basename(resolved))
-      if _gltf_name_is_bad_for_slot(slot, name) || !_gltf_name_good_for_slot(slot, name) {
-         def alt = _gltf_find_image_uri_by_slot(gltf_data, slot)
-         if alt.len > 0 { return alt }
-      }
-   }
+   ;; glTF texture.source is authoritative. Image filenames are optional
+   ;; metadata and cannot be used to choose another material's texture.
    resolved
 }
 
