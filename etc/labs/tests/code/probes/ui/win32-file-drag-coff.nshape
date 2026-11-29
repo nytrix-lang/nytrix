@@ -1,0 +1,15 @@
+shape win32-file-drag-coff {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "coff"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-win32-file-drag-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.win32 as win32
+
+win32.start_file_drag(0, "file:///C:/tmp/drag.txt")
+NY
+}

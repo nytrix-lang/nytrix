@@ -5,14 +5,14 @@ use core
 use core.str as str
 
 fn _u16(str b, int off, bool le=true) int {
-   if off < 0 || off + 1 >= b.len { return 0 }
+   if off < 0 || off > b.len - 2 { return 0 }
    def a = load8(b, off)
    def c = load8(b, off + 1)
    le ? (a | (c << 8)) : ((a << 8) | c)
 }
 
 fn _u32(str b, int off, bool le=true) int {
-   if off < 0 || off + 3 >= b.len { return 0 }
+   if off < 0 || off > b.len - 4 { return 0 }
    if le {
       return load8(b, off) |
       (load8(b, off + 1) << 8) |
@@ -26,14 +26,14 @@ fn _u32(str b, int off, bool le=true) int {
 }
 
 fn _u64(str b, int off, bool le=true) int {
-   if off < 0 || off + 7 >= b.len { return 0 }
+   if off < 0 || off > b.len - 8 { return 0 }
    le ? (_u32(b, off, true) | (_u32(b, off + 4, true) << 32)) :
    ((_u32(b, off, false) << 32) | _u32(b, off + 4, false))
 }
 
 fn _slice(str b, int off, int n) str {
    if off < 0 || n <= 0 || off >= b.len { return "" }
-   def end = min(b.len, off + n)
+   def end = off + min(n, b.len - off)
    mut out = str.Builder(end - off)
    mut i = off
    while i < end {
@@ -47,7 +47,7 @@ fn _slice(str b, int off, int n) str {
 
 fn _slice_list(str b, int off, int n) list {
    if off < 0 || n <= 0 || off >= b.len { return [] }
-   def end = min(b.len, off + n)
+   def end = off + min(n, b.len - off)
    mut out = []
    mut i = off
    while i < end { out = out.append(load8(b, i)) i += 1 }

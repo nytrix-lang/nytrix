@@ -45,12 +45,12 @@ fn _cg_predecessors(list edges, str name, bool internal_only=true) list {
    out
 }
 
-fn _cg_reaches(str start, str goal, list edges, int limit=256) bool {
+fn _cg_reaches(str start, str goal, list edges, int limit=0) bool {
    if start == goal { return true }
    mut seen = dict().set(start, true)
    mut queue = [start]
    mut qi = 0
-   while qi < queue.len && qi < limit {
+   while qi < queue.len && (limit <= 0 || qi < limit) {
       def name = queue[qi]
       qi += 1
       def successors = _cg_successors(edges, name, true)
@@ -77,25 +77,105 @@ fn _cg_has_self_edge(str name, list edges) bool {
    false
 }
 
+fn _cg_adjacency(list names, list edges, bool reverse=false) dict {
+   ;; Only selected internal nodes can participate in a component. External
+   ;; imports and unresolved indirect calls remain edges, never SCC members.
+   mut members = dict()
+   mut out = dict()
+   mut i = 0
+   while i < names.len {
+      members = members.set(names[i], true)
+      out = out.set(names[i], [])
+      i += 1
+   }
+   i = 0
+   while i < edges.len {
+      def edge = edges[i]
+      def from = edge.get("from", "")
+      def to = edge.get("to", "")
+      if edge.get("internal", false) && members.get(from, false) && members.get(to, false) {
+         def source = reverse ? to : from
+         def dest = reverse ? from : to
+         out = out.set(source, _append_unique(out.get(source, []), dest))
+      }
+      i += 1
+   }
+   out
+}
+
 fn _cg_components(list names, list edges) list {
-   mut assigned = dict()
-   mut components = []
+   ;; Iterative Kosaraju: bounded by the selected graph rather than a fixed
+   ;; traversal depth. Preserve the caller's node order in the final groups.
+   def forward = _cg_adjacency(names, edges)
+   def backward = _cg_adjacency(names, edges, true)
+   mut visited = dict()
+   mut finished = []
    mut i = 0
    while i < names.len {
       def name = names[i]
-      if !assigned.get(name, false) {
-         mut component = [name]
-         assigned = assigned.set(name, true)
-         mut j = i + 1
-         while j < names.len {
-            def other = names[j]
-            if !assigned.get(other, false) && _cg_reaches(name, other, edges) && _cg_reaches(other, name, edges) {
-               component = component.append(other)
-               assigned = assigned.set(other, true)
+      if !visited.get(name, false) {
+         mut work = [{"name": name, "exit": false}]
+         while work.len > 0 {
+            def frame = work.pop()
+            def node = frame.get("name", "")
+            if frame.get("exit", false) {
+               finished = finished.append(node)
+               continue
+            }
+            if visited.get(node, false) { continue }
+            visited = visited.set(node, true)
+            work = work.append({"name": node, "exit": true})
+            def nexts = forward.get(node, [])
+            mut j = nexts.len
+            while j > 0 {
+               j -= 1
+               if !visited.get(nexts[j], false) { work = work.append({"name": nexts[j], "exit": false}) }
+            }
+         }
+      }
+      i += 1
+   }
+   mut assigned = dict()
+   mut component_for = dict()
+   mut component_count = 0
+   i = finished.len
+   while i > 0 {
+      i -= 1
+      def root = finished[i]
+      if assigned.get(root, false) { continue }
+      mut work = [root]
+      assigned = assigned.set(root, true)
+      while work.len > 0 {
+         def node = work.pop()
+         component_for = component_for.set(node, component_count)
+         def nexts = backward.get(node, [])
+         mut j = 0
+         while j < nexts.len {
+            def next = nexts[j]
+            if !assigned.get(next, false) {
+               assigned = assigned.set(next, true)
+               work = work.append(next)
             }
             j += 1
          }
-         components = components.append({"nodes": component, "recursive": component.len > 1 || _cg_has_self_edge(name, edges)})
+      }
+      component_count += 1
+   }
+   mut components = []
+   mut emitted = dict()
+   i = 0
+   while i < names.len {
+      def name = names[i]
+      def id = int(component_for.get(name, -1))
+      if id >= 0 && !emitted.get(to_str(id), false) {
+         emitted = emitted.set(to_str(id), true)
+         mut group = []
+         mut j = 0
+         while j < names.len {
+            if int(component_for.get(names[j], -1)) == id { group = group.append(names[j]) }
+            j += 1
+         }
+         components = components.append({"nodes": group, "recursive": group.len > 1 || _cg_has_self_edge(name, edges)})
       }
       i += 1
    }
@@ -106,5 +186,20 @@ fn _cg_components(list names, list edges) list {
    def edges = [{"from": "a", "to": "b", "site": 1, "internal": true}, {"from": "b", "to": "a", "site": 2, "internal": true}]
    assert(_cg_components(["a", "b"], edges)[0].get("recursive", false), "recursive component")
    assert(_cg_successors(edges, "a").len == 1, "graph successor")
+   def path_edges = [{"from": "a", "to": "b", "internal": true}, {"from": "b", "to": "c", "internal": true}]
+   assert(_cg_components(["a", "b", "c"], path_edges).len == 3, "non-recursive components stay separate")
+   mut long_names = []
+   mut long_edges = []
+   mut i = 0
+   while i < 320 {
+      def name = "n" + to_str(i)
+      long_names = long_names.append(name)
+      if i > 0 { long_edges = long_edges.append({"from": "n" + to_str(i - 1), "to": name, "internal": true}) }
+      i += 1
+   }
+   long_edges = long_edges.append({"from": "n319", "to": "n0", "internal": true})
+   assert(_cg_reaches("n0", "n319", long_edges), "long callgraph reachability")
+   def long_components = _cg_components(long_names, long_edges)
+   assert(long_components.len == 1 && long_components[0].get("nodes", []).len == 320 && long_components[0].get("recursive", false), "large recursive component")
    print("✓ core.os.dis.decomp.graph self-test passed")
 }

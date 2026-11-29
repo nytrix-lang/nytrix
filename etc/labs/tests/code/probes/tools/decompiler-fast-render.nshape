@@ -1,0 +1,53 @@
+shape rev-decompiler-fast-render {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [elf decompilation calling-conventions]
+  timeout 180
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os as os
+use core.os.subprocess as sub
+use core.os.dis.decomp as d
+
+def dir = os.temp_dir() + "/ny-fast-render-" + to_str(os.pid())
+assert(int(sub.run_capture(["cmake", "-E", "make_directory", dir], [], nil, false).get("code", 127)) == 0, "create fixture directory")
+def source = dir + "/fixture.c"
+assert(is_ok(os.file_write(source,
+   "__attribute__((noinline)) int add(int x, int y) { return x+y; }\n" +
+   "__attribute__((noinline)) int choose(int x) { return x<0 ? 3 : x+1; }\n" +
+   "__attribute__((noinline)) int twice(int x) { return add(x,x); }\n" +
+   "__attribute__((noinline)) int forward(int x, int y) { return add(x,y); }\n" +
+   "int main(void) { return twice(5) == 10 && choose(-1) == 3 && choose(8) == 9 && forward(4,5) == 9 ? 0 : 1; }\n")), "write C fixture")
+for opt in ["-O0", "-O2"] {
+   def binary = dir + "/fixture" + opt
+   mut built = sub.run_capture(["cc", opt, "-no-pie", source, "-o", binary], [], nil, false)
+   if int(built.get("code", 127)) != 0 {
+      built = sub.run_capture(["clang", opt, "-no-pie", source, "-o", binary], [], nil, false)
+   }
+   assert(int(built.get("code", 127)) == 0, "compile C fixture " + opt)
+   assert(int(sub.run_capture([binary], [], nil, false).get("code", 127)) == 0, "execute C fixture")
+   def ar = d.decompile(binary, "add", {"max_bytes": 128})
+   def ch = d.decompile(binary, "choose", {"max_bytes": 128})
+   def tw = d.decompile(binary, "twice", {"max_bytes": 128})
+   def fw = d.decompile(binary, "forward", {"max_bytes": 128})
+   assert(ar.get("ok", false) && ch.get("ok", false) && tw.get("ok", false) && fw.get("ok", false), "decompile fixture")
+   def a = str(ar.get("text", ""))
+   def c = str(ch.get("text", ""))
+   def t = str(tw.get("text", ""))
+   def f = str(fw.get("text", ""))
+   assert(str.find(a, "fn add(arg0, arg1)") >= 0 && str.find(a, "rdi = arg0") >= 0 && str.find(a, "rsi = arg1") >= 0, "bind ABI parameters " + a)
+   assert(str.find(a, "return eax") >= 0 || str.find(a, "return rax") >= 0, "render arithmetic return " + a)
+   assert(str.find(c, ">= 0") >= 0 || str.find(c, "< 0") >= 0, "render signed predicate " + c)
+   assert(str.find(c, "last_cmp.") < 0 && str.find(c, "return ") >= 0, "render conditional result " + c)
+   assert(str.find(t, "add(rdi, rsi)") >= 0 && str.find(t, "return ") >= 0, "render ABI call and result " + t)
+   assert(str.find(t, "\n   = \n") < 0, "render epilogue without empty assignment " + t)
+   assert(str.find(f, "fn forward(arg0, arg1)") >= 0 && str.find(f, "rdi = arg0") >= 0 && str.find(f, "rsi = arg1") >= 0 && str.find(f, "add(rdi, rsi)") >= 0, "recover forwarded arguments " + f)
+   print(opt, a, c, t, f)
+}
+assert(int(sub.run_capture(["cmake", "-E", "rm", "-rf", dir], [], nil, false).get("code", 127)) == 0, "clean fixture directory")
+print("fast render regression passed")
+NY
+}

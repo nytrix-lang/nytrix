@@ -295,6 +295,20 @@ static bool ny_coff_write_sym(nyr_obj_buf_t *b, const char *name,
          nyr_obj_u8(b, 0);
 }
 
+/* Map the backend's relocation kinds onto IMAGE_REL_AMD64_* values. */
+static uint16_t ny_coff_reloc_type(int type) {
+  switch (type) {
+  case NY_RELOC_X86_64_64:
+    return 0x0001; /* IMAGE_REL_AMD64_ADDR64 */
+  case NY_RELOC_X86_64_32S:
+    return 0x0002; /* IMAGE_REL_AMD64_ADDR32 */
+  case NY_RELOC_PC32:
+  case NY_RELOC_PLT32:
+  default:
+    return 0x0004; /* IMAGE_REL_AMD64_REL32 */
+  }
+}
+
 static bool ny_native_emit_coff_x64_object_code(
     const unsigned char *code, size_t code_len,
     const nyr_x64_obj_reloc_t *relocs, size_t reloc_count, const char *path,
@@ -2164,12 +2178,36 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   if (!nyr_native_build_codeview_lines(debug_lines, debug_line_count, code_len,
                                        path, &debug, err, err_len))
     goto done;
-  const size_t section_count = debug.len ? 2 : 1;
+
+  /* The bundle buffer holds executable code followed by data definitions.
+   * Keep writes to Ny mutable globals in a writable COFF .data section. */
+  size_t data_start = code_len;
+  for (size_t i = 0; i < def_count; ++i)
+    if (defs[i].is_data && defs[i].section == NULL && defs[i].off < data_start)
+      data_start = defs[i].off;
+  const size_t text_len = data_start;
+  const size_t data_len = code_len - data_start;
+  const bool have_data = data_len != 0;
+  size_t text_reloc_count = 0, data_reloc_count = 0;
+  for (size_t i = 0; i < reloc_count; ++i) {
+    if (relocs[i].is_data || relocs[i].disp_off >= data_start)
+      ++data_reloc_count;
+    else
+      ++text_reloc_count;
+  }
+  if (text_reloc_count > UINT16_MAX || data_reloc_count > UINT16_MAX) {
+    nyr_set_error(err, err_len, "x86-64 COFF object writer: too many relocations");
+    goto done;
+  }
+  const size_t section_count = 1 + (have_data ? 1 : 0) + (debug.len ? 1 : 0);
   const size_t section_table_size = 40 * section_count;
   const size_t text_off = header_size + section_table_size;
-  const size_t reloc_off = text_off + code_len;
-  const size_t reloc_size = reloc_count * 10;
-  const size_t debug_off = reloc_off + reloc_size;
+  const size_t text_reloc_off = text_off + text_len;
+  const size_t text_reloc_size = text_reloc_count * 10;
+  const size_t data_off = text_reloc_off + text_reloc_size;
+  const size_t data_reloc_off = data_off + data_len;
+  const size_t data_reloc_size = data_reloc_count * 10;
+  const size_t debug_off = data_reloc_off + data_reloc_size;
   const size_t symtab_off = debug_off + debug.len;
 
   if (!nyr_x64_obj_collect_external_reloc_symbols(
@@ -2206,13 +2244,25 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   memcpy(sec_name, ".text", 5);
   if (!nyr_obj_emit(&file, sec_name, sizeof(sec_name)) ||
       !nyr_obj_u32(&file, 0) || !nyr_obj_u32(&file, 0) ||
-      !nyr_obj_u32(&file, (uint32_t)code_len) ||
+      !nyr_obj_u32(&file, (uint32_t)text_len) ||
       !nyr_obj_u32(&file, (uint32_t)text_off) ||
-      !nyr_obj_u32(&file, (uint32_t)(reloc_count ? reloc_off : 0)) ||
-      !nyr_obj_u32(&file, 0) || !nyr_obj_u16(&file, (uint16_t)reloc_count) ||
+      !nyr_obj_u32(&file, (uint32_t)(text_reloc_count ? text_reloc_off : 0)) ||
+      !nyr_obj_u32(&file, 0) || !nyr_obj_u16(&file, (uint16_t)text_reloc_count) ||
       !nyr_obj_u16(&file, 0) || !nyr_obj_u32(&file, 0x60500020u))
     goto done;
-  if (section_count == 2) {
+  if (have_data) {
+    char data_name[8] = {0};
+    memcpy(data_name, ".data", 5);
+    if (!nyr_obj_emit(&file, data_name, sizeof(data_name)) ||
+        !nyr_obj_u32(&file, 0) || !nyr_obj_u32(&file, 0) ||
+        !nyr_obj_u32(&file, (uint32_t)data_len) ||
+        !nyr_obj_u32(&file, (uint32_t)data_off) ||
+        !nyr_obj_u32(&file, (uint32_t)(data_reloc_count ? data_reloc_off : 0)) ||
+        !nyr_obj_u32(&file, 0) || !nyr_obj_u16(&file, (uint16_t)data_reloc_count) ||
+        !nyr_obj_u16(&file, 0) || !nyr_obj_u32(&file, 0xC0500040u))
+      goto done;
+  }
+  if (debug.len) {
     char debug_name[8] = {0};
     memcpy(debug_name, ".debug$S", 8);
     if (!nyr_obj_emit(&file, debug_name, sizeof(debug_name)) ||
@@ -2224,9 +2274,11 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
       goto done;
   }
 
-  if (!nyr_obj_emit(&file, code, code_len))
+  if (!nyr_obj_emit(&file, code, text_len))
     goto done;
   for (size_t i = 0; i < reloc_count; ++i) {
+    if (relocs[i].is_data || relocs[i].disp_off >= data_start)
+      continue;
     int def_i = nyr_x64_obj_def_index(defs, def_count, relocs[i].symbol);
     uint32_t sym_index = 0;
     if (def_i >= 0) {
@@ -2239,7 +2291,30 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
       sym_index = (uint32_t)(1 + def_count + (size_t)ext_i);
     }
     if (!nyr_obj_u32(&file, (uint32_t)relocs[i].disp_off) ||
-        !nyr_obj_u32(&file, sym_index) || !nyr_obj_u16(&file, 0x0004))
+        !nyr_obj_u32(&file, sym_index) ||
+        !nyr_obj_u16(&file, ny_coff_reloc_type(relocs[i].type)))
+      goto done;
+  }
+  if (have_data && !nyr_obj_emit(&file, code + data_start, data_len))
+    goto done;
+  for (size_t i = 0; i < reloc_count; ++i) {
+    if (!relocs[i].is_data && relocs[i].disp_off < data_start)
+      continue;
+    int def_i = nyr_x64_obj_def_index(defs, def_count, relocs[i].symbol);
+    uint32_t sym_index = 0;
+    if (def_i >= 0) {
+      sym_index = (uint32_t)(1 + def_i);
+    } else {
+      int ext_i = nyr_x86_obj_symbol_index(reloc_symbols, reloc_symbol_count,
+                                           relocs[i].symbol);
+      if (ext_i < 0)
+        goto done;
+      sym_index = (uint32_t)(1 + def_count + (size_t)ext_i);
+    }
+    if (relocs[i].disp_off < data_start ||
+        !nyr_obj_u32(&file, (uint32_t)(relocs[i].disp_off - data_start)) ||
+        !nyr_obj_u32(&file, sym_index) ||
+        !nyr_obj_u16(&file, ny_coff_reloc_type(relocs[i].type)))
       goto done;
   }
   if (debug.len && !nyr_obj_emit(&file, debug.data, debug.len))
@@ -2247,8 +2322,11 @@ static bool ny_native_emit_coff_x64_object_bundle_code(
   if (!ny_coff_write_sym(&file, ".text", 0, 0, 1, 0, 3))
     goto done;
   for (size_t i = 0; i < def_count; ++i) {
-    if (!ny_coff_write_sym(&file, defs[i].name, def_name_offs[i],
-                           (uint32_t)defs[i].off, 1, 0x20, 2))
+    bool is_data = defs[i].is_data && defs[i].section == NULL && have_data;
+    uint32_t value = is_data ? (uint32_t)(defs[i].off - data_start)
+                             : (uint32_t)defs[i].off;
+    if (!ny_coff_write_sym(&file, defs[i].name, def_name_offs[i], value,
+                           is_data ? 2 : 1, is_data ? 0 : 0x20, 2))
       goto done;
   }
   for (size_t i = 0; i < reloc_symbol_count; ++i) {

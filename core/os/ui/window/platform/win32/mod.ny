@@ -4,13 +4,16 @@
 ;; - core.os.ui.window.platform
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter)
+module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter)
 use core
 use core.mem (cstr)
 use core.str as str
 use core.os.ui.window.platform.api as backend_api
 use core.os.ui.window.consts as ui_consts
 use core.os.ui.window.event as ui_event
+use core.os.ui.window.platform.win32.window_move (start_native_window_move)
+use core.os.ui.window.platform.win32.ole_file_drag (start_file_drag as start_native_file_drag)
+use core.os.ui.window.platform.win32.uia_provider (attach as _uia_attach, detach as _uia_detach, clear as _uia_clear, notify as _uia_notify, add_node as _uia_add_node, pop_action as _uia_pop_action)
 use core.common as common
 use core.math (abs)
 use core.os.ui.render.vk.vulkan (vk_create_win32_surface_khr)
@@ -268,6 +271,8 @@ layout POINT {
 
 mut _registered_classes = dict(4)
 mut _windows = dict(8)
+mut _uia_attached = dict(8)
+mut _uia_tree_cache = dict(8)
 mut _timer_frequency = 0
 mut _dpi_awareness_done = false
 mut _known_monitor_names = []
@@ -281,6 +286,11 @@ mut _cursor_visible_asserted = false
    #link "shell32"
    #link "shcore"
    #link "imm32"
+   #link "ole32"
+   #link "uuid"
+   #link "comctl32"
+   #link "uiautomationcore"
+   #link "oleaut32"
    #include <windows.h>
    #include <dwmapi.h>
    #include <shellapi.h>
@@ -2562,6 +2572,7 @@ fn create_basic_window(any title, int width, int height, int x=CW_USEDEFAULT, in
       if common.env_truthy("NY_DEBUG") { print("[window:win32:error] CreateWindowExW failed last_error=" + to_str(GetLastError()) + " atom=" + to_str(atom) + " style=0x" + to_hex(style) + " ex=0x" + to_hex(ex_style)) }
       return false
    }
+   #windows { _uia_attached = _uia_attached.set(hwnd, _uia_attach(hwnd) != 0) }
    def prop_name = utf16_from_utf8("nytrix")
    if prop_name {
       SetPropW(hwnd, prop_name, hwnd)
@@ -2647,6 +2658,9 @@ fn destroy_basic_window(any win) bool {
    }
    def hwnd = _handle_from(win)
    if !hwnd { return false }
+   #windows { _uia_detach(hwnd) }
+   _uia_attached = _uia_attached.delete(hwnd)
+   _uia_tree_cache = _uia_tree_cache.delete(hwnd)
    DragAcceptFiles(hwnd, 0)
    DestroyWindow(hwnd) != 0
 }
@@ -2862,9 +2876,139 @@ fn start_window_move(any win) bool {
    if !available() { return false }
    def hwnd = _handle_from(win)
    if !hwnd { return false }
-   ReleaseCapture()
-   SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+   start_native_window_move(hwnd)
+}
+
+fn start_file_drag(any win, str uri_list) bool {
+   "Starts a native OLE drag that offers URI-list files as CF_HDROP after the initiating pointer event."
+   if !available() || !win || uri_list.len == 0 { return false }
+   def hwnd = _handle_from(win)
+   if !hwnd { return false }
+   #windows {
+      def effect = zalloc(4)
+      if !effect { return false }
+      def hr = start_native_file_drag(hwnd, cstr(uri_list), effect)
+      def accepted = hr >= 0 && load32(effect, 0) != 0
+      free(effect)
+      return accepted
+   }
+   #else { return false }
+   #endif
+}
+
+fn _uia_node_action_mask(any node) int {
+   mut mask = 0
+   def actions = node.get("actions", [])
+   if !is_list(actions) { return 0 }
+   for action in actions {
+      def a = to_str(action)
+      if a == "activate" { mask = bor(mask, 1) }
+      elif a == "focus" { mask = bor(mask, 2) }
+      elif a == "set_value" { mask = bor(mask, 4) }
+      elif a == "increment" { mask = bor(mask, 8) }
+      elif a == "decrement" { mask = bor(mask, 16) }
+   }
+   mask
+}
+
+fn _uia_node_state(any node) int {
+   mut state = 0
+   if node.get("disabled", false) { state = bor(state, 1) }
+   if node.get("focused", false) { state = bor(state, 2) }
+   if node.get("checked", false) { state = bor(state, 4) }
+   if node.get("selected", false) { state = bor(state, 8) }
+   if node.get("expanded", false) { state = bor(state, 16) }
+   if node.get("pressed", false) { state = bor(state, 32) }
+   state
+}
+
+fn _uia_emit_node(any hwnd, str parent_id, any node) bool {
+   if !is_dict(node) { return false }
+   def id = to_str(node.get("id", ""))
+   if id.len == 0 { return false }
+   def bounds = node.get("bounds", [0, 0, 0, 0])
+   if !is_list(bounds) { bounds = [0, 0, 0, 0] }
+   def lo = node.get("min", 0.0)
+   def hi = node.get("max", 0.0)
+   def min_value = is_nil(lo) ? 0.0 : float(lo)
+   def max_value = is_nil(hi) ? 0.0 : float(hi)
+   def value = node.get("value", "")
+   mut added = 0
+   #windows {
+      added = _uia_add_node(hwnd, cstr(id), cstr(parent_id),
+         cstr(to_str(node.get("role", "group"))), cstr(to_str(node.get("name", ""))),
+         cstr(to_str(value)), float(bounds.get(0, 0.0)), float(bounds.get(1, 0.0)),
+         float(bounds.get(2, 0.0)), float(bounds.get(3, 0.0)), min_value, max_value,
+         _uia_node_state(node), _uia_node_action_mask(node))
+   }
+   #else { return false }
+   #endif
+   if added == 0 { return false }
+   def children = node.get("children", [])
+   if !is_list(children) { return false }
+   for child in children { if !_uia_emit_node(hwnd, id, child) { return false } }
    true
+}
+
+fn native_accessibility_supported(any win) bool {
+   def hwnd = _handle_from(win)
+   if !available() || !hwnd { return false }
+   _uia_attached.get(hwnd, false)
+}
+
+fn set_accessibility_tree(any win, any tree) bool {
+   if !available() || !is_dict(tree) { return false }
+   def hwnd = _handle_from(win)
+   if !hwnd || !_uia_attached.get(hwnd, false) { return false }
+   if _uia_tree_cache.get(hwnd, 0) == tree { return true }
+   def windows = tree.get("children", [])
+   def orphans = tree.get("orphans", [])
+   if !is_list(windows) || !is_list(orphans) { return false }
+   mut emitted = true
+   #windows {
+      _uia_clear(hwnd)
+      for node in windows { if !_uia_emit_node(hwnd, "", node) { emitted = false break } }
+      if emitted { for node in orphans { if !_uia_emit_node(hwnd, "", node) { emitted = false break } } }
+      if !emitted { _uia_clear(hwnd) }
+      _uia_notify(hwnd)
+   }
+   if !emitted {
+      _uia_tree_cache = _uia_tree_cache.delete(hwnd)
+      return false
+   }
+   _uia_tree_cache = _uia_tree_cache.set(hwnd, tree)
+   true
+}
+
+fn take_accessibility_actions(any win) list {
+   def hwnd = _handle_from(win)
+   if !hwnd || !_uia_attached.get(hwnd, false) { return [] }
+   #windows {
+      mut actions = []
+      mut i = 0
+      while i < 32 {
+         def id_buf = zalloc(256)
+         def action_buf = zalloc(32)
+         def value_buf = zalloc(512)
+         if !id_buf || !action_buf || !value_buf {
+            if id_buf { free(id_buf) }
+            if action_buf { free(action_buf) }
+            if value_buf { free(value_buf) }
+            break
+         }
+         def found = _uia_pop_action(hwnd, id_buf, 256, action_buf, 32, value_buf, 512)
+         if found == 0 {
+            free(id_buf, action_buf, value_buf)
+            break
+         }
+         actions = actions.append({"id": __cstr_to_str(id_buf), "action": __cstr_to_str(action_buf), "value": __cstr_to_str(value_buf)})
+         free(id_buf, action_buf, value_buf)
+         i += 1
+      }
+      return actions
+   }
+   #else { return [] }
+   #endif
 }
 
 comptime template _win32_hwnd_bool(name, doc, call_fn){
