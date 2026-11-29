@@ -1030,6 +1030,8 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_store_promote, "loop_store_promote"},
     {nyr_and_branch_split, "and_branch_split"},
     {nyr_addr_base_reassoc, "addr_base_reassoc"},
+    {nyr_addr_const_sink, "addr_const_sink"},
+    {nyr_addr_disp_split, "addr_disp_split"},
     {nyr_loop_guard_hoist, "loop_guard_hoist"},
     {nyr_mem_dse, "mem_dse"},
     {nyr_loop_global_promote, "loop_global_promote"},
@@ -2545,10 +2547,10 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok && !nyr_pass_stopped) {
       static bool (*const gvn_cleanup[])(nyr_func_t *) = {
           nyr_dead_alloc_elim,  nyr_loop_store_promote, nyr_iv_merge,
-          nyr_addr_reassoc,     nyr_addr_base_reassoc,  nyr_copy_prop,
-          nyr_gvn_pre,          nyr_range_check_fold,   nyr_dce,
-          nyr_compact_if_sparse};
-      nyr_run_seq(f, gvn_cleanup, 10, stats, dump, &ok);
+          nyr_addr_reassoc,     nyr_addr_base_reassoc,  nyr_addr_const_sink,
+          nyr_copy_prop,        nyr_gvn_pre,            nyr_range_check_fold,
+          nyr_dce,              nyr_compact_if_sparse};
+      nyr_run_seq(f, gvn_cleanup, 11, stats, dump, &ok);
     }
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_ipa_constprop, stats, dump, &ok);
@@ -2583,6 +2585,12 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
      */
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_range_pair_fold, stats, dump, &ok);
+    /*
+     * After every CSE: give each access of a shared `B + C` its own copy so
+     * the encoder folds C into each one.
+     */
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+      nyr_run_pass(f, nyr_addr_disp_split, stats, dump, &ok);
     if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
       nyr_dump(stderr, f, "final");
     /*
