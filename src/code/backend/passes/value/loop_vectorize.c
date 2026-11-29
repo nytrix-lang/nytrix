@@ -1112,6 +1112,9 @@ static bool tbuf_affine_memory_safe(const nyr_func_t *f, const int *defs,
     return false;
   }
   if (access.stride != 8) {
+    if (nyr_vector_trace_enabled())
+      ny_trace_line("VECTORIZE", "DBG stride=%lld off=%lld addr=v%d iv=v%d root=v%d",
+                    (long long)access.stride, (long long)access.offset, address, iv, root);
     if (why)
       *why = "access stride is not 8 bytes per lane";
     return false;
