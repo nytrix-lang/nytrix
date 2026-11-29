@@ -224,6 +224,7 @@ fn clean_operand(str op) str {
    s = _drop_prefix(s, "qword ptr ")
    s = _drop_prefix(s, "xmmword ptr ")
    s = _drop_prefix(s, "ymmword ptr ")
+   s = _drop_prefix(s, "zmmword ptr ")
    if startswith(s, "#") { s = strip(slice(s, 1, s.len, 1)) }
    s
 }
