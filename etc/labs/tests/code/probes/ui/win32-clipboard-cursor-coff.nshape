@@ -1,0 +1,19 @@
+shape win32-clipboard-cursor-coff {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "clipboard", "cursor", "coff"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-win32-clipboard-cursor-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.win32 as win32
+
+win32.set_clipboard(0, "clipboard probe")
+win32.get_clipboard(0)
+win32.create_standard_cursor(0)
+win32.get_cursor_pos(0)
+win32.destroy_cursor({"handle": 0, "shared": false})
+NY
+}

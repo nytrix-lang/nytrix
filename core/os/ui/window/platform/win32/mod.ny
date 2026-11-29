@@ -4,7 +4,7 @@
 ;; - core.os.ui.window.platform
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter)
+module core.os.ui.window.platform.win32(available, get_backend_name, module_handle, primary_screen_size, init_dpi_awareness, init_timer, get_timer_value, get_timer_frequency, utf16_from_utf8, utf8_from_utf16, utf16_cursor_utf8_bytes, translate_vk_key, translate_message, translate_messages, get_key_state, get_mouse_button_state, touch_count, touch_pos, touch_active, touch_id, get_key_name, get_window_style, get_window_ex_style, ensure_window_class, create_basic_window, destroy_basic_window, show_window, hide_window, set_title, set_window_icon, get_pos, set_pos, get_size, get_framebuffer_size, set_size, iconify_window, restore_window, maximize_window, focus_window, request_window_attention, get_window_attrib, is_window_focused, is_window_iconified, is_window_visible, is_window_maximized, is_window_hovered, get_window_opacity, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_clipboard, get_clipboard, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, cursor_visible, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, get_window_monitor, set_window_monitor, set_input_mode, set_window_size_limits, poll_messages, pump_window_messages, poll_window_events, vulkan_supported, vulkan_required_extensions, create_surface, set_video_mode, restore_video_mode, get_win32_window, get_win32_monitor, get_win32_adapter)
 use core
 use core.mem (cstr)
 use core.str as str
@@ -134,6 +134,11 @@ def WM_MOUSEWHEEL = 0x020A
 def WM_XBUTTONDOWN = 0x020B
 def WM_XBUTTONUP = 0x020C
 def WM_MOUSEHWHEEL = 0x020E
+def WM_POINTERUPDATE = 0x0245
+def WM_POINTERDOWN = 0x0246
+def WM_POINTERUP = 0x0247
+def WM_POINTERCAPTURECHANGED = 0x024C
+def PT_TOUCH = 2
 def WM_MOUSELEAVE = 0x02A3
 def WM_CAPTURECHANGED = 0x0215
 def WM_SETFOCUS = 0x0007
@@ -235,6 +240,7 @@ def XBUTTON2 = 0x0002
 def UNICODE_NOCHAR = 0xffff
 def MAPVK_VK_TO_VSC = 0
 def GCS_COMPSTR = 0x0008
+def GCS_CURSORPOS = 0x0080
 def GCS_RESULTSTR = 0x0800
 def SM_XVIRTUALSCREEN = 76
 def SM_YVIRTUALSCREEN = 77
@@ -318,6 +324,7 @@ mut _cursor_visible_asserted = false
       fn DefWindowProcW(any _hwnd, any _msg, any _wparam, any _lparam) any
       fn DeleteDC(ptr _dc) i32
       fn DeleteObject(any _obj) any
+      fn DestroyCursor(any _cursor) any
       fn DestroyIcon(any _icon) any
       fn DestroyWindow(any _hwnd) any
       fn DisableProcessWindowsGhosting() any
@@ -346,6 +353,7 @@ mut _cursor_visible_asserted = false
       fn GetDpiForWindow(ptr _hwnd) u32
       fn GetKeyNameTextW(any _lparam, any _buf, any _len) any
       fn GetKeyState(any _key) any
+      fn GetPointerType(u32 _pointer_id, ptr _pointer_type) i32
       fn GetLastError() u32
       fn GetLayeredWindowAttributes(any _hwnd, any _key, any _alpha, any _flags) any
       fn GetMonitorInfoW(ptr _monitor, ptr _info) i32
@@ -478,6 +486,10 @@ mut _cursor_visible_asserted = false
       "Runs the DeleteObject operation."
       0
    }
+   fn DestroyCursor(any _cursor) any {
+      "Runs the DestroyCursor operation."
+      0
+   }
    fn DestroyIcon(any _icon) any {
       "Runs the DestroyIcon operation."
       0
@@ -588,6 +600,10 @@ mut _cursor_visible_asserted = false
    }
    fn GetKeyState(any _key) any {
       "Runs the GetKeyState operation."
+      0
+   }
+   fn GetPointerType(u32 _pointer_id, ptr _pointer_type) i32 {
+      "Runs the GetPointerType operation."
       0
    }
    fn GetLastError() u32 {
@@ -2027,6 +2043,64 @@ fn _emit_ime_result_events(list events, any win) list {
    [win, out]
 }
 
+fn utf16_cursor_utf8_bytes(any wide, int units, int cursor) int {
+   "Converts a UTF-16 code-unit cursor position into a UTF-8 byte offset."
+   if !wide || units <= 0 { return 0 }
+   def end = max(0, min(cursor, units))
+   mut bytes = 0
+   mut i = 0
+   while i < end {
+      def ch = int(load16(wide, i * 2))
+      mut cp = ch
+      if ch >= 0xd800 && ch <= 0xdbff {
+         if i + 1 < end {
+            def low = int(load16(wide, (i + 1) * 2))
+            if low >= 0xdc00 && low <= 0xdfff {
+               cp = ((ch - 0xd800) << 10) + (low - 0xdc00) + 0x10000
+               i += 1
+            } else { cp = 0xfffd }
+         } else { cp = 0xfffd }
+      } elif ch >= 0xdc00 && ch <= 0xdfff { cp = 0xfffd }
+      if cp < 0x80 { bytes += 1 }
+      elif cp < 0x800 { bytes += 2 }
+      elif cp < 0x10000 { bytes += 3 }
+      else { bytes += 4 }
+      i += 1
+   }
+   bytes
+}
+
+fn _emit_ime_preedit_events(list events, any win) list {
+   "Reads the active IMM composition string and emits UTF-8 text and cursor data."
+   if !available() || !win || !is_dict(win) { return [win, events] }
+   def hwnd = win.get("handle", 0)
+   if !hwnd { return [win, events] }
+   def himc = ImmGetContext(hwnd)
+   if !himc { return [win, events] }
+   mut out = events
+   def bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, 0, 0)
+   if bytes >= 0 {
+      def buffer = zalloc(bytes + 2)
+      if buffer {
+         def got = ImmGetCompositionStringW(himc, GCS_COMPSTR, buffer, bytes)
+         if got >= 0 {
+            def units = got / 2
+            def text = utf8_from_utf16(buffer)
+            def cursor = int(ImmGetCompositionStringW(himc, GCS_CURSORPOS, 0, 0))
+            cursor = max(0, min(cursor, units))
+            def utf8_cursor = utf16_cursor_utf8_bytes(buffer, units, cursor)
+            mut data = dict(4)
+            data = data.set("text", text)
+            data = data.set("cursor", utf8_cursor)
+            out = _push_event(out, ui_consts.EVENT_TEXT_PREEDIT, win, data)
+         }
+         free(buffer)
+      }
+   }
+   ImmReleaseContext(hwnd, himc)
+   [win, out]
+}
+
 fn _translate_message_general(any win, list events, int typ, any wparam, any lparam) list {
    match typ {
       WM_CLOSE, WM_QUIT -> {
@@ -2040,14 +2114,23 @@ fn _translate_message_general(any win, list events, int typ, any wparam, any lpa
          win = win.set("ime_composing", true)
       }
       WM_IME_ENDCOMPOSITION -> {
+         if win.get("ime_composing", false) {
+            mut data = dict(4)
+            data = data.set("text", "")
+            data = data.set("cursor", 0)
+            _push_event(events, ui_consts.EVENT_TEXT_PREEDIT, win, data)
+         }
          win = win.set("ime_composing", false)
       }
       WM_IME_COMPOSITION -> {
+         if band(int(lparam), GCS_COMPSTR) != 0 {
+            win = win.set("ime_composing", true)
+            def preedit = _emit_ime_preedit_events(events, win)
+            win, events = preedit.get(0, win), preedit.get(1, events)
+         }
          if band(int(lparam), GCS_RESULTSTR) != 0 {
             def res = _emit_ime_result_events(events, win)
             win, events = res.get(0, win), res.get(1, events)
-         } elif band(int(lparam), GCS_COMPSTR) != 0 {
-            win = win.set("ime_composing", true)
          }
       }
       WM_IME_SETCONTEXT -> {
@@ -2182,6 +2265,73 @@ fn _any_mouse_button_down(any buttons) bool {
    buttons.get(backend_api.MOUSE_BUTTON_MIDDLE, false) ||
    buttons.get(backend_api.MOUSE_BUTTON_4, false) ||
    buttons.get(backend_api.MOUSE_BUTTON_5, false)
+}
+
+fn _touch_apply(any win, int id, f64 x, f64 y, str phase) list {
+   mut contacts = win.get("touch_points", [])
+   if !is_list(contacts) { contacts = [] }
+   mut index = -1
+   mut i = 0
+   while i < contacts.len {
+      if int(contacts.get(i, dict(0)).get("id", -1)) == id { index = i break }
+      i += 1
+   }
+   if phase == "begin" {
+      def point = {"id": id, "x": x, "y": y}
+      if index < 0 { contacts = contacts.append(point) } else { contacts[index] = point }
+   } elif index < 0 {
+      return [win, []]
+   } elif phase == "move" {
+      contacts[index] = {"id": id, "x": x, "y": y}
+   } else {
+      mut next = []
+      i = 0
+      while i < contacts.len { if i != index { next = next.append(contacts.get(i)) } i += 1 }
+      contacts = next
+   }
+   win = win.set("touch_points", contacts)
+   def typ = phase == "begin" ? ui_consts.EVENT_TOUCH_BEGIN :
+      (phase == "move" ? ui_consts.EVENT_TOUCH_MOVE :
+      (phase == "end" ? ui_consts.EVENT_TOUCH_END : ui_consts.EVENT_TOUCH_CANCEL))
+   mut data = dict(8)
+   data["id"] = id
+   data["x"] = x
+   data["y"] = y
+   data["mod"] = _mods_from_win_state(win)
+   [win, _push_event([], typ, win, data)]
+}
+
+fn _translate_pointer_touch(any win, list events, int typ, int id, f64 sx, f64 sy, int pointer_type) list {
+   if pointer_type != PT_TOUCH { return [false, win, events] }
+   def point = zalloc(8)
+   mut x, y = float(sx), float(sy)
+   if point {
+      store32(point, int(sx), 0)
+      store32(point, int(sy), 4)
+      if ScreenToClient(win.get("handle", 0), point) != 0 {
+         x, y = float(_signed32(load32(point, 0))), float(_signed32(load32(point, 4)))
+      }
+      free(point)
+   }
+   def phase = typ == WM_POINTERDOWN ? "begin" :
+      (typ == WM_POINTERUPDATE ? "move" :
+      (typ == WM_POINTERUP ? "end" : "cancel"))
+   def res = _touch_apply(win, id, x, y, phase)
+   [true, res.get(0, win), events.extend(res.get(1, []))]
+}
+
+fn _translate_message_touch(any win, list events, int typ, any wparam, any lparam) list {
+   if typ != WM_POINTERUPDATE && typ != WM_POINTERDOWN && typ != WM_POINTERUP && typ != WM_POINTERCAPTURECHANGED {
+      return [false, win, events]
+   }
+   def pointer_type = zalloc(4)
+   if !pointer_type { return [true, win, events] }
+   def known = GetPointerType(_loword(wparam), pointer_type) != 0
+   def kind = known ? int(load32(pointer_type, 0)) : 0
+   free(pointer_type)
+   if !known { return [true, win, events] }
+   _translate_pointer_touch(win, events, typ, _loword(wparam),
+      float(_get_x_lparam(lparam)), float(_get_y_lparam(lparam)), kind)
 }
 
 fn _translate_message_pointer(any win, list events, int typ, any wparam, any lparam) list {
@@ -2380,6 +2530,8 @@ fn translate_message(any win, any msg) list {
    if general.get(0, false) { return [general.get(1, win), general.get(2, events)] }
    def key = _translate_message_key(win, events, typ, wparam, lparam)
    if key.get(0, false) { return [key.get(1, win), key.get(2, events)] }
+   def touch = _translate_message_touch(win, events, typ, wparam, lparam)
+   if touch.get(0, false) { return [touch.get(1, win), touch.get(2, events)] }
    def ptr = _translate_message_pointer(win, events, typ, wparam, lparam)
    if ptr.get(0, false) { return [ptr.get(1, win), ptr.get(2, events)] }
    def wnd = _translate_message_window_state(win, events, typ, wparam, lparam)
@@ -2471,6 +2623,27 @@ fn get_mouse_button_state(any win, int button) int {
    "Returns cached mouse button state from the cached native window dictionary."
    if !win || !is_dict(win) { return 0 }
    win.get("mouse_buttons", dict(8)).get(button, false) ? 1 : 0
+}
+
+fn touch_count(any win) int {
+   if !win || !is_dict(win) { return 0 }
+   def points = win.get("touch_points", [])
+   is_list(points) ? points.len : 0
+}
+
+fn touch_active(any win, int index) bool {
+   index >= 0 && index < touch_count(win)
+}
+
+fn touch_pos(any win, int index) list {
+   if !touch_active(win, index) { return [0.0, 0.0] }
+   def point = win.get("touch_points", []).get(index, dict(0))
+   [float(point.get("x", 0.0)), float(point.get("y", 0.0))]
+}
+
+fn touch_id(any win, int index) int {
+   if !touch_active(win, index) { return -1 }
+   int(win.get("touch_points", []).get(index, dict(0)).get("id", -1))
 }
 
 fn ensure_window_class(any class_name="NytrixWindowClass", any icon_res=0) any {
@@ -2600,6 +2773,7 @@ fn create_basic_window(any title, int width, int height, int x=CW_USEDEFAULT, in
    win = win.set("opacity", 1.0)
    win = win.set("key_states", dict(64))
    win = win.set("mouse_buttons", dict(8))
+   win = win.set("touch_points", [])
    win = win.set("mouse_x", 0)
    win = win.set("mouse_y", 0)
    win = win.set("cursor", 0)
@@ -3211,11 +3385,20 @@ fn set_clipboard(any win, any s) bool {
       return false
    }
    GlobalUnlock(object)
-   if !_open_clipboard_with_retry(_clipboard_hwnd(win)) {
+   def owner = _clipboard_hwnd(win)
+   if !owner {
       GlobalFree(object)
       return false
    }
-   EmptyClipboard()
+   if !_open_clipboard_with_retry(owner) {
+      GlobalFree(object)
+      return false
+   }
+   if EmptyClipboard() == 0 {
+      CloseClipboard()
+      GlobalFree(object)
+      return false
+   }
    def ok = SetClipboardData(CF_UNICODETEXT, object) != 0
    CloseClipboard()
    if !ok {
@@ -3318,7 +3501,7 @@ fn destroy_cursor(any cursor) bool {
    if !cursor || !is_dict(cursor) { return true }
    if !cursor.get("shared", false) {
       def handle = cursor.get("handle", 0)
-      if handle { DestroyIcon(handle) }
+      if handle { return DestroyCursor(handle) != 0 }
    }
    true
 }
@@ -3483,6 +3666,20 @@ fn poll_messages(any hwnd=0, int max_messages=512, bool remove=true) list {
    out
 }
 
+fn _is_touch_pointer_message(any msg) bool {
+   if !msg { return false }
+   def typ = load32(msg, 8)
+   if typ != WM_POINTERUPDATE && typ != WM_POINTERDOWN && typ != WM_POINTERUP && typ != WM_POINTERCAPTURECHANGED {
+      return false
+   }
+   def pointer_type = zalloc(4)
+   if !pointer_type { return false }
+   def known = GetPointerType(_loword(load64_h(msg, 16)), pointer_type) != 0
+   def is_touch = known && int(load32(pointer_type, 0)) == PT_TOUCH
+   free(pointer_type)
+   is_touch
+}
+
 fn pump_window_messages(any hwnd=0, int max_messages=512) list {
    "Polls and dispatches queued Win32 messages."
    if !available() { return [] }
@@ -3492,8 +3689,10 @@ fn pump_window_messages(any hwnd=0, int max_messages=512) list {
    mut n = 0
    while n < max_messages && PeekMessageW(msg, hwnd, 0, 0, PM_REMOVE) != 0 {
       out = out.append(_message_to_dict(msg))
-      TranslateMessage(msg)
-      DispatchMessageW(msg)
+      if !_is_touch_pointer_message(msg) {
+         TranslateMessage(msg)
+         DispatchMessageW(msg)
+      }
       n += 1
    }
    PeekMessageW(msg, 0, 0, 0, PM_NOREMOVE)
@@ -3941,6 +4140,35 @@ fn get_win32_adapter(any mon) any {
 
 #main {
    assert(get_backend_name() == "win32", "win32 backend name")
+   mut touch_win = {"handle": 0, "touch_points": []}
+   def touch_down = _translate_pointer_touch(touch_win, [], WM_POINTERDOWN, 17, 12.0, 14.0, PT_TOUCH)
+   touch_win = touch_down.get(1)
+   assert(touch_down.get(0) && touch_count(touch_win) == 1 && touch_id(touch_win, 0) == 17 &&
+      touch_pos(touch_win, 0) == [12.0, 14.0] &&
+      ui_event.event_type(touch_down.get(2).get(0)) == ui_consts.EVENT_TOUCH_BEGIN,
+      "Win32 pointer down publishes a stable client-space touch contact")
+   def touch_move = _translate_pointer_touch(touch_win, [], WM_POINTERUPDATE, 17, 20.0, 25.0, PT_TOUCH)
+   touch_win = touch_move.get(1)
+   assert(touch_count(touch_win) == 1 && touch_pos(touch_win, 0) == [20.0, 25.0] &&
+      ui_event.event_type(touch_move.get(2).get(0)) == ui_consts.EVENT_TOUCH_MOVE,
+      "Win32 pointer update advances contact coordinates")
+   def touch_cancel = _translate_pointer_touch(touch_win, [], WM_POINTERCAPTURECHANGED, 17, 20.0, 25.0, PT_TOUCH)
+   touch_win = touch_cancel.get(1)
+   assert(touch_count(touch_win) == 0 &&
+      ui_event.event_type(touch_cancel.get(2).get(0)) == ui_consts.EVENT_TOUCH_CANCEL,
+      "Win32 capture loss emits cancel and releases the contact")
+   assert(!_translate_pointer_touch(touch_win, [], WM_POINTERDOWN, 18, 1.0, 2.0, PT_PEN).get(0),
+      "Win32 pen pointers are not misreported as touch contacts")
+   def ime_wide = zalloc(10)
+   assert(ime_wide, "IME cursor probe allocates")
+   store16(ime_wide, 0x0041, 0)
+   store16(ime_wide, 0xd83d, 2)
+   store16(ime_wide, 0xde00, 4)
+   store16(ime_wide, 0x0042, 6)
+   assert(utf16_cursor_utf8_bytes(ime_wide, 4, 3) == 5, "IME cursor converts a surrogate pair to UTF-8 bytes")
+   assert(utf16_cursor_utf8_bytes(ime_wide, 4, 2) == 4, "IME cursor replaces a split surrogate safely")
+   assert(utf16_cursor_utf8_bytes(ime_wide, 4, 40) == 6, "IME cursor clamps to composition length")
+   free(ime_wide)
    assert(translate_vk_key(0x1B, 0, false) == backend_api.KEY_ESCAPE, "win32 escape key")
    assert(translate_vk_key(0x41, 0x01E, false) == backend_api.KEY_A, "win32 scancode key")
    assert(translate_vk_key(0x10, 0x36, false) == backend_api.KEY_RIGHT_SHIFT, "win32 shift side")
