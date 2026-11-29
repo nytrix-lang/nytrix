@@ -94,22 +94,24 @@ python3 ./make
 use core
 
 enum Shape {
-    Circle(int radius),
+    Square(int side),
+    Rectangle(int width, int height),
     Empty
 }
 
-fn area(shape) int {
+fn area(Shape shape) int {
     match shape {
-        Shape.Circle(r) -> r * r
-        Shape.Empty -> 0
+        Shape.Square(s)       -> s * s
+        Shape.Rectangle(w, h) -> w * h
+        Shape.Empty           -> 0
     }
 }
 
-assert(area(Shape.Circle(4)) == 16, "area")
+assert(area(Shape.Square(4)) == 16, "area")
 ```
 
-ADT payloads use `Type name` in declarations and positional values in
-constructors and match patterns.
+ADT payloads use `Type name` declarations, positional constructors,
+and destructuring patterns. Matches are exhaustive expressions.
 
 ### Compile-time
 
@@ -117,41 +119,44 @@ constructors and match patterns.
 use core
 
 def base = comptime{ 2 ** 5 }
-def shifted = comptime{ range(4).map(fn(i){ i + base }) }
+def shifted = comptime{
+    range(4).map(fn(i){ i + base })
+}
 
 assert(base == 32, "comptime value")
 assert(to_str(shifted) == "[32, 33, 34, 35]", "comptime list")
 ```
+
+`comptime` evaluates ordinary expressions during compilation,
+making their results available at runtime.
 
 ### Native ABI
 
 ```ny
 use core
 
-layout Vec2 pack(4) {
+#include <math.h>
+
+struct Vec2 pack(4) {
     f32 x,
     f32 y
 }
 
-#include <math.h>
-
 assert(cos(0.0) == 1.0, "cos")
 ```
 
-Layouts use `Type name` fields. A colon may still parse as an implicit
-separator where the grammar is otherwise unambiguous.
-
-Compiler contributors can start with the [contribution guide](etc/docs/CONTRIBUTE.md).
+Structs support native memory layouts with explicit packing.
+Fields use `Type name`; colons are accepted where unambiguous.
 
 ## Project layout
 
-| Path            | Purpose                                              |
-| --------------- | ---------------------------------------------------- |
-| `src/`          | Compiler, runtime, native backend, and tools         |
-| `core/`         | Standard library                                     |
-| `etc/labs/tests/`    | Tests, fixtures, and benchmarks                      |
-| `etc/labs/` | Examples and larger projects                         |
-| `etc/docs/`         | Manual, guides, specification, and API documentation |
+| Path              | Purpose                                              |
+| ----------------- | -----------------------------------------------------|
+| `src/`            | Compiler, runtime, native backend, and tools         |
+| `core/`           | Standard library                                     |
+| `etc/labs/`       | Examples and larger projects                         |
+| `etc/docs/`       | Manual, guides, specification, and API documentation |
+| `etc/labs/tests/` | Tests, fixtures, and benchmarks                      |
 
 ## Status
 
@@ -163,5 +168,7 @@ Pin a commit for reproducible builds and check the [Changelog](etc/docs/CHANGELO
 
 Ask questions on [Discord](https://discord.gg/XQDR6DZWb), report bugs through
 GitHub issues, or write to [nytrixlang@gmail.com](mailto:nytrixlang@gmail.com).
+
+Compiler contributors can start with the [contribution guide](etc/docs/CONTRIBUTE.md).
 
 Send security reports privately by email with the affected commit, platform, command, and a proof of concept.
