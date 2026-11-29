@@ -9,8 +9,8 @@ shape ownership_resource_partial_extraction_use_after_move {
   source ny <<'NY'
 use core
 
-linear layout File { int fd }
-layout ResourcePair { File left, int tag }
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, int tag }
 
 fn use_moved_field() int {
   def ResourcePair pair = ResourcePair(File(11), 7)

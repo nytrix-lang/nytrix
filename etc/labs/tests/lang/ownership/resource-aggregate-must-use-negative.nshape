@@ -8,7 +8,7 @@ shape ownership_rule_resource_aggregate_must_use_negative {
   expect_message "linear resource 'pair' must be consumed exactly once"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn lose_resource_in_tuple() int {
   def File file = File(7)

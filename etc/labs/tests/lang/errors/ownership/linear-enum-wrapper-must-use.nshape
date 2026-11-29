@@ -7,7 +7,7 @@ shape ownership_linear_enum_wrapper_must_use {
   flags "--ownership-strict"
   expect_message "linear resource 'wrapped' must be consumed exactly once"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 enum MaybeFile<T> { Some(T file), None }
 
 fn make_maybe_file() MaybeFile<File> {

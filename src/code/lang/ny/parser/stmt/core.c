@@ -2,6 +2,8 @@
  * Statement parser core: fn, let, mut, def, type, module, extern,
  * and top-level declaration parsing with attribute/directive handling.
  */
+#include <errno.h>
+
 static char *parse_name_splice_owned(parser_t *p) {
   token_t start = p->cur;
   parser_advance(p);
@@ -2421,6 +2423,40 @@ static size_t parse_align_attr(parser_t *p, const char *kind) {
   return (size_t)val;
 }
 
+/*
+ * `offset(N)`: a byte offset, any non-negative integer (not a power of two).
+ */
+static size_t parse_offset_attr(parser_t *p) {
+  token_t kw = p->cur;
+  parser_advance(p);
+  if (!parser_match(p, NY_T_LPAREN)) {
+    parser_error(p, kw, "expected '(' after offset", NULL);
+    return 0;
+  }
+  if (p->cur.kind != NY_T_NUMBER) {
+    parser_error(p, p->cur, "expected a byte offset", "write '@offset(16)'");
+    return 0;
+  }
+  const char *num = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+  char *end = NULL;
+  errno = 0;
+  unsigned long long val = strtoull(num, &end, 0);
+  if (errno == ERANGE || !end || *end || val > SIZE_MAX)
+    parser_error(p, p->cur, "byte offset is out of range", NULL);
+  parser_advance(p);
+  parser_expect(p, NY_T_RPAREN, "')' after offset", NULL);
+  return (size_t)val;
+}
+
+static bool tok_is_field_layout_attr(parser_t *p) {
+  if (p->cur.kind != NY_T_AT)
+    return false;
+  token_t next = parser_peek(p);
+  return next.kind == NY_T_IDENT &&
+         ((next.len == 5 && strncmp(next.lexeme, "align", 5) == 0) ||
+          (next.len == 6 && strncmp(next.lexeme, "offset", 6) == 0));
+}
+
 static const char *parse_func_return_type(parser_t *p) {
   /*
    * `fn f(...) _ { ... }`: a hole for the result type, which inference
@@ -4135,11 +4171,129 @@ static stmt_t *parse_layout_guard_stmt(parser_t *p) {
   return s;
 }
 
+/*
+ * Layout control written as attributes before `struct`:
+ *   @repr(c)   ABI-shaped record (what `layout` declared): C field layout,
+ *              by-value FFI, resource qualifiers, deftype params, derive
+ *   @packed    pack(1)      @pack(N)   cap field alignment at N
+ *   @align(N)  aggregate alignment
+ * `layout Name` remains a deprecated spelling of `@repr(c) struct Name`.
+ */
+typedef struct {
+  bool repr_c;
+  size_t pack;
+  size_t align;
+  bool any;
+} ny_struct_attrs_t;
+
+static stmt_t *parse_struct_with_attrs(parser_t *p,
+                                       const ny_struct_attrs_t *attrs);
+
 static stmt_t *parse_struct(parser_t *p) {
+  return parse_struct_with_attrs(p, NULL);
+}
+
+/*
+ * True when the `@name(...)` run at the cursor ends at a struct declaration
+ * (`struct`, `layout`, or `linear`/`affine` followed by one). The parser
+ * state is restored either way.
+ */
+static bool attrs_precede_struct(parser_t *p) {
+  parser_t saved = *p;
+  while (p->cur.kind == NY_T_AT) {
+    parser_advance(p);
+    if (p->cur.kind < NY_T_IDENT || p->cur.kind > NY_T_ENUM)
+      break;
+    parser_advance(p);
+    if (p->cur.kind == NY_T_LPAREN) {
+      int depth = 0;
+      do {
+        if (p->cur.kind == NY_T_LPAREN)
+          ++depth;
+        else if (p->cur.kind == NY_T_RPAREN)
+          --depth;
+        parser_advance(p);
+      } while (depth > 0 && p->cur.kind != NY_T_EOF);
+    }
+  }
+  bool is_struct = p->cur.kind == NY_T_STRUCT ||
+                   ((tok_is_ident_text(p->cur, "linear") ||
+                     tok_is_ident_text(p->cur, "affine")) &&
+                    parser_peek(p).kind == NY_T_STRUCT);
+  *p = saved;
+  return is_struct;
+}
+
+/*
+ * Parse `@repr(c) @packed @pack(N) @align(N)` and then the struct, applying
+ * a `linear`/`affine` resource qualifier if one follows the attributes.
+ */
+static stmt_t *parse_attributed_struct(parser_t *p) {
+  ny_struct_attrs_t attrs = {0};
+  while (p->cur.kind == NY_T_AT) {
+    parser_advance(p);
+    token_t name = p->cur;
+    if (tok_is_ident_text(name, "packed")) {
+      parser_advance(p);
+      if (attrs.pack)
+        parser_error(p, name, "duplicate pack attribute", NULL);
+      attrs.pack = 1;
+    } else if (tok_is_ident_text(name, "pack")) {
+      if (attrs.pack)
+        parser_error(p, name, "duplicate pack attribute", NULL);
+      attrs.pack = parse_align_attr(p, "pack");
+    } else if (tok_is_ident_text(name, "align")) {
+      if (attrs.align)
+        parser_error(p, name, "duplicate align attribute", NULL);
+      attrs.align = parse_align_attr(p, "align");
+    } else if (tok_is_ident_text(name, "repr")) {
+      parser_advance(p);
+      parser_expect(p, NY_T_LPAREN, "'(' after repr", "write '@repr(c)'");
+      if (!tok_is_ident_text(p->cur, "c"))
+        parser_error(p, p->cur, "unknown struct representation",
+                     "the supported representation is '@repr(c)'");
+      parser_advance(p);
+      parser_expect(p, NY_T_RPAREN, "')' after repr", NULL);
+      attrs.repr_c = true;
+    } else {
+      parser_error(p, name, "unknown struct attribute",
+                   "struct attributes are @repr(c), @packed, @pack(N) and "
+                   "@align(N)");
+      parser_advance(p);
+    }
+    attrs.any = true;
+  }
+  const char *qualifier = NULL;
+  token_t qual_tok = p->cur;
+  if (tok_is_ident_text(p->cur, "linear") ||
+      tok_is_ident_text(p->cur, "affine")) {
+    qualifier = arena_strndup(p->arena, p->cur.lexeme, p->cur.len);
+    parser_advance(p);
+    /*
+     * Resource ownership is tracked on ABI records only.
+     */
+    attrs.repr_c = true;
+  }
+  stmt_t *s = parse_struct_with_attrs(p, &attrs);
+  if (s && qualifier) {
+    if (s->kind == NY_S_LAYOUT)
+      s->as.layout.resource_qualifier = qualifier;
+    else
+      parser_error(p, qual_tok, "resource qualifier requires a struct", NULL);
+  }
+  return s;
+}
+
+static stmt_t *parse_struct_with_attrs(parser_t *p,
+                                       const ny_struct_attrs_t *attrs) {
   token_t tok = p->cur;
   bool is_layout = (tok.len == 6 && strncmp(tok.lexeme, "layout", 6) == 0);
   bool is_shape = (tok.len == 5 && strncmp(tok.lexeme, "shape", 5) == 0);
+  if (is_layout)
+    ny_diag_warning(tok, "'layout' is deprecated; write '@repr(c) struct'");
   if (is_shape)
+    is_layout = true;
+  if (attrs && attrs->repr_c)
     is_layout = true;
   if (tok.kind == NY_T_IDENT && is_shape) {
     parser_advance(p);
@@ -4185,8 +4339,8 @@ static stmt_t *parse_struct(parser_t *p) {
     }
     parser_expect(p, NY_T_RPAREN, "')' after deftype params", NULL);
   }
-  size_t align_override = 0;
-  size_t pack = 0;
+  size_t align_override = attrs ? attrs->align : 0;
+  size_t pack = attrs ? attrs->pack : 0;
   layout_derive_list derives = {0};
   while (p->cur.kind == NY_T_IDENT) {
     if (p->cur.len == 5 && strncmp(p->cur.lexeme, "align", 5) == 0) {
@@ -4195,6 +4349,8 @@ static stmt_t *parse_struct(parser_t *p) {
         parser_advance(p);
         continue;
       }
+      ny_diag_warning(p->cur, "postfix 'align(N)' is deprecated; write "
+                              "'@align(N)' before 'struct'");
       align_override = parse_align_attr(p, "align");
       continue;
     }
@@ -4204,6 +4360,8 @@ static stmt_t *parse_struct(parser_t *p) {
         parser_advance(p);
         continue;
       }
+      ny_diag_warning(p->cur, "postfix 'pack(N)' is deprecated; write "
+                              "'@packed' or '@pack(N)' before 'struct'");
       pack = parse_align_attr(p, "pack");
       continue;
     }
@@ -4252,6 +4410,26 @@ static stmt_t *parse_struct(parser_t *p) {
     }
   }
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
+    /*
+     * Field layout attributes: `@align(N)` and `@offset(N)` before the
+     * field type. Any other `@` starts an attached method.
+     */
+    int attr_align = 0;
+    int attr_has_offset = 0;
+    size_t attr_offset = 0;
+    while (tok_is_field_layout_attr(p)) {
+      parser_advance(p);
+      if (p->cur.len == 5) {
+        if (attr_align)
+          parser_error(p, p->cur, "duplicate @align on field", NULL);
+        attr_align = (int)parse_align_attr(p, "align");
+      } else {
+        if (attr_has_offset)
+          parser_error(p, p->cur, "duplicate @offset on field", NULL);
+        attr_offset = parse_offset_attr(p);
+        attr_has_offset = 1;
+      }
+    }
     if (parser_match(p, NY_T_PLUS)) {
       const char *bname = parse_qualified_name(p);
       if (bname) {
@@ -4311,8 +4489,11 @@ static stmt_t *parse_struct(parser_t *p) {
       layout_field_t af = {.tok = field_tok,
                            .name = aname,
                            .type_name = elem,
+                           .width = attr_align,
                            .is_array = 1,
-                           .array_len = arr_len};
+                           .array_len = arr_len,
+                           .has_offset = attr_has_offset,
+                           .offset = attr_offset};
       vec_push_arena(p->arena, fields, af);
       if (p->cur.kind == NY_T_COMMA)
         parser_advance(p);
@@ -4348,9 +4529,13 @@ static stmt_t *parse_struct(parser_t *p) {
       ptr_tname[base_len + ptr_depth] = '\0';
       tname = ptr_tname;
     }
-    int field_align = 0;
+    int field_align = attr_align;
     if (p->cur.kind == NY_T_IDENT && p->cur.len == 5 &&
         strncmp(p->cur.lexeme, "align", 5) == 0) {
+      if (field_align)
+        parser_error(p, p->cur, "duplicate align on field", NULL);
+      ny_diag_warning(p->cur, "postfix field 'align(N)' is deprecated; write "
+                              "'@align(N)' before the field type");
       field_align = (int)parse_align_attr(p, "align");
     }
     expr_t *default_value = NULL;
@@ -4369,7 +4554,9 @@ static stmt_t *parse_struct(parser_t *p) {
                               .type_name = tname,
                               .width = field_align,
                               .default_value = default_value,
-                              .default_src = default_src};
+                              .default_src = default_src,
+                              .has_offset = attr_has_offset,
+                              .offset = attr_offset};
     vec_push_arena(p->arena, fields, f_field);
     if (p->cur.kind == NY_T_COMMA)
       parser_advance(p);

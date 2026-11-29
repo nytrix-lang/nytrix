@@ -6,8 +6,8 @@ shape ownership_rule_resource_wrapper_positive {
   expect compile_and_run
   flags "--ownership-strict"
   source ny <<'NY'
-linear layout File { int fd }
-layout Holder { File file }
+@repr(c) linear struct File { int fd }
+@repr(c) struct Holder { File file }
 enum MaybeFile<T> { Some(T file), None }
 
 fn consume_holder(Holder holder) int {

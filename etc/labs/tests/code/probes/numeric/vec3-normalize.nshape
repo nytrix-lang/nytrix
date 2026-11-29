@@ -14,7 +14,7 @@ fn normalize(vec3 src) vec3 {
    Vector3(src.x / len, src.y / len, src.z / len)
 }
 ;; Raw layout surface: this is the current low-level typed-memory form.
-layout Vec3 {
+@repr(c) struct Vec3 {
    f64 x,
    f64 y,
    f64 z

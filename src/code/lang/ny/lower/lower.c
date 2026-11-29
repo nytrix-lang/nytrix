@@ -22018,7 +22018,18 @@ static bool nyr_ast_layout_query_depth(const nyr_builder_impl_t *b,
     size_t fa = f->width > 0 ? (size_t)f->width : elem_align;
     if (pack && fa > pack)
       fa = pack;
-    offset = nyr_align_up(offset, fa);
+    if (f->has_offset) {
+      /*
+       * `@offset(N)`: exact placement. It may skip ahead (padding) but not
+       * overlap the previous field or break the field's alignment; the LLVM
+       * route reports those as errors.
+       */
+      if (f->offset < offset || (fa && f->offset % fa != 0))
+        return false;
+      offset = f->offset;
+    } else {
+      offset = nyr_align_up(offset, fa);
+    }
     if (field_name && f->name && !strcmp(f->name, field_name)) {
       if (offset_out)
         *offset_out = offset;

@@ -10,7 +10,7 @@ use core.error
 use core.io
 use core.os.sys
 
-layout ExternDivResult {
+@repr(c) struct ExternDivResult {
    i32 quot,
    i32 rem
 }

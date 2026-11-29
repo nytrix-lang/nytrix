@@ -10,7 +10,7 @@ shape test_layout_array_field {
 ;; and the layout size must include the array extent.
 use core
 
-layout Buffer {
+@repr(c) struct Buffer {
    [u8, 32] data,
    i32 tag
 }
@@ -22,7 +22,7 @@ assert(od == 0, "data at offset 0")
 assert(ot == 32, "tag after 32-byte [u8,32] array")
 assert(sz >= 36, "size includes the 32-byte array field")
 
-layout Packed pack(1) {
+@repr(c) @packed struct Packed {
    [u8, 40] bytes,
    u16 count
 }
@@ -32,7 +32,7 @@ assert(ps >= 42, "packed layout includes 40-byte array + u16")
 print("layout-array-field OK sz=" + to_str(sz) + " packed=" + to_str(ps))
 
 ;; deftype-param array extent resolved from the param's `= default` literal.
-layout Fluid(int n = 16) {
+@repr(c) struct Fluid(int n = 16) {
    [u8, n] data,
    i32 tag
 }
@@ -44,7 +44,7 @@ assert(fs >= 20, "deftype-default array extent sized")
 print("layout array-field OK(incl deftype default)")
 
 ;; explicit deftype-layout instantiation at a comptime-int bound.
-layout Sized(int n = 8) {
+@repr(c) struct Sized(int n = 8) {
    [u8, n] data,
    i32 tag
 }

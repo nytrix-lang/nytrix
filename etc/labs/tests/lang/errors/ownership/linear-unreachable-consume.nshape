@@ -7,7 +7,7 @@ shape ownership_rule_linear_unreachable_consume {
   flags "--ownership-strict"
   expect_message "linear resource 'file' must be consumed exactly once"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn return_before_consume() int {
   def File file = File(47)

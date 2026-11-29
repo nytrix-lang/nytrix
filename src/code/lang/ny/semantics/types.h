@@ -598,6 +598,7 @@ typedef struct layout_def_t {
   stmt_t *stmt;
   bool is_layout;
   bool heap_allocated;
+  bool has_fixed_offsets; /* some field uses @offset(N): explicit padding */
   LLVMTypeRef llvm_type;
 } layout_def_t;
 

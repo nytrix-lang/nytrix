@@ -131,7 +131,7 @@ impl Shape { fn area(self shape) int { 0 } }
 impl Show for Point { fn show(Point value) str { "Point" } }
 ```
 
-`struct` declares a language value; `layout` declares a native representation.
+`struct` declares a language value; `@repr(c) struct` declares a native ABI representation. The legacy `layout` spelling is deprecated.
 See [Types](types.md), [Traits and impl](traits.md), and [Native](native.md).
 
 ## Statements and control flow
@@ -196,7 +196,7 @@ See [Functions](functions.md) for attribute contracts.
 #include <stdlib.h> as "c"
 #include "./header.h"
 extern "library" { fn symbol(Type argument) Type }
-layout Name { Type field, Type other }
+@repr(c) struct Name { Type field, Type other }
 ```
 
 See [Native](native.md) for FFI and ABI rules.

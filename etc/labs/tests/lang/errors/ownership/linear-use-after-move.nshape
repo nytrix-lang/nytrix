@@ -7,7 +7,7 @@ shape ownership_rule_linear_use_after_move {
   flags "--ownership-strict"
   expect_message "linear resource 'first'"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn use_after_move() int {
   def File first = File(31)

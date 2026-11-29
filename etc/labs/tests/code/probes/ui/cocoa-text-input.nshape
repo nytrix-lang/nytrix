@@ -14,7 +14,7 @@ use core.os.ui.window.consts as kinds
 
 #macos {
    #link "objc"
-   layout TestRange { u64 location, u64 length }
+   @repr(c) struct TestRange { u64 location, u64 length }
    extern {
       fn send_mark(ptr view, ptr sel, ptr value, TestRange selected, TestRange replaced) as "objc_msgSend"
       fn send_commit(ptr view, ptr sel, ptr value, TestRange replaced) as "objc_msgSend"

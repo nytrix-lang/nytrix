@@ -7,7 +7,7 @@ shape currying_consuming_capture_rejected {
   expect compile_fail
   expect_message "cannot partially bind consuming parameter `f`"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 @consumes(f)
 fn close_file(File f, int n) int {
    def fd = f.fd

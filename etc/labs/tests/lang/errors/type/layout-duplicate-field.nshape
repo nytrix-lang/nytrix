@@ -9,7 +9,7 @@ shape layout-duplicate-field {
   source ny <<'NY'
 use core
 
-layout Bad {
+@repr(c) struct Bad {
    int x
    int x
 }

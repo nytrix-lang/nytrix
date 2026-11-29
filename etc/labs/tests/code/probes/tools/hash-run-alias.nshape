@@ -10,12 +10,12 @@ use core
 
 fn square(int x) int { return x * x }
 
-layout HashAliasLayout {
+@repr(c) struct HashAliasLayout {
   i32 value
   [u8, 2] bytes
 }
 
-layout MemberSpliceRecord {
+@repr(c) struct MemberSpliceRecord {
   i32 value
 }
 

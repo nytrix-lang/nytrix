@@ -46,7 +46,7 @@ comptime table GltfAnimPointerKind {
    "uvTexCoord" -> 9
 }
 
-layout VkrMaterialSlab pack(4){
+@repr(c) @pack(4) struct VkrMaterialSlab {
    i32 base_color_u32,
    i32 material_u32,
    i32 emissive_u32,

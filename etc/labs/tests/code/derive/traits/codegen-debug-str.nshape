@@ -9,12 +9,12 @@ shape codegen_debug_str {
 use core
 use core.compiler.codegen (debug_str_for)
 
-layout GeneratedDebugRecord {
+@repr(c) struct GeneratedDebugRecord {
    i32 value
    bool enabled
    f32 precision
 }
-layout record LegacyDebugRecord derive(debug_str) {
+@repr(c) struct record LegacyDebugRecord derive(debug_str) {
    i32 value
    bool enabled
    f32 precision

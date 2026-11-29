@@ -7,7 +7,7 @@ shape ownership_rule_linear_resource_must_use {
   flags "--ownership-strict"
   expect_message "linear resource 'file' must be consumed exactly once"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn forget(File file) int { 0 }
 
