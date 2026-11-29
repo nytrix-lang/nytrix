@@ -26,7 +26,7 @@ use core.os.dis.decomp.bytes (_u16, _u32, _u64, _slice, _slice_list, _cstring)
 use core.os.dis.decomp.source (_read, _source_data, _looks_path)
 use core.os.dis.decomp.collections (_list_has, _append_unique, _append_all_unique, _symbols_intersect)
 use core.os.dis.decomp.cfg_sets (_set_intersection, _same_set, _list_without, _set_difference)
-use core.os.dis.decomp.symbols (_symbol_is_name_char, _symbol_token_ok, _symbols_from_text, _slice_symbol_aliases)
+use core.os.dis.decomp.symbols (_symbol_is_name_char, _symbol_token_ok, _symbols_from_text, _slice_symbol_aliases, _x86_register_slice, _x86_slice_overlap, _x86_write_intersects, _x86_result_slot, _x86_slice_covers, _x86_slice_read, _x86_slice_write)
 use core.os.dis.decomp.annotations (_safe_name, _rename_map, _rename_name, _rename_addr, with_renames, _note_key, _note_record, with_notes, notes, note_at)
 use core.os.dis.decomp.graph (_cg_edge_key, _cg_add_edge, _cg_successors, _cg_predecessors, _cg_reaches, _cg_has_self_edge, _cg_components)
 use core.os.dis.decomp.text (_clean_outer_balanced_parens_wrap, _clean_balanced_delimiters, _clean_strip_outer_balanced_parens, _clean_strip_outer_parens, _clean_top_level_find, _clean_top_level_split, _clean_literal_int_value)
@@ -35,7 +35,7 @@ use core.os.dis.decomp.render_text (_clean_token_char, _clean_replace_token, _cl
 use core.os.dis.decomp.structure (_clean_next_nonblank_index, _clean_compact_blank_lines, _clean_structure_report, _clean_balance_trailing_braces, _clean_switch_block_at, _clean_drop_repeated_switches)
 use core.os.dis.symbolic as sym
 use core.os.dis.decomp.elf (
-   analyze, arch, arch_profile, disassemble, disassemble_function, elf_header,
+   analyze, arch, arch_profile, disassemble, disassemble_function, elf_header, _target_bytes, _decode_target_bytes,
    entry, executable_sections, flirt_apply, flirt_match, flirt_signature,
    flirt_signatures, function_at, function_extent, function_ranges, functions,
    imports, import_sites, load, msleep, recover_functions, relocations, section,
@@ -55,15 +55,9 @@ fn _builder_finish(ptr b) str {
    out
 }
 
-fn _has_decomp_header(any source) bool {
-   if !is_dict(source) { return false }
-   def header = source.get("header", dict())
-   is_dict(header) && header.len > 0
-}
-
 fn arch(any source) str {
    "Return the recovered binary architecture rather than the host architecture."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    bin.get("header", dict()).get("machine", "unknown")
 }
 
@@ -275,7 +269,7 @@ fn _data_refs_from_rows(dict bin, list rows) list {
 
 fn data_refs(any source, any target=0, int max_bytes=1024) list {
    "Return data/import/string references from a decompiled range."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    _data_refs_from_rows(bin, disassemble(bin, target, max_bytes))
 }
 
@@ -344,7 +338,7 @@ fn _call_arg_refs(dict bin, any target, int max_bytes) list {
 
 fn xrefs(any source, any targets=0, int max_bytes=65536) list {
    "Return flat recovered import/data/string/jump-table/call-argument xrefs from executable ranges."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def ranges = targets == 0 ? executable_sections(bin) : _ref_targets(targets)
    mut out = []
    mut seen = dict()
@@ -487,7 +481,7 @@ fn _call_search_match(dict call, any query) bool {
 
 fn search(any source, any query, any opts=dict()) list {
    "Search recovered analysis views: functions, imports, strings, globals, xrefs, calls, variables, and notes."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def q = to_str(query)
    def max_results = int(opts.get("limit", 64))
    def range = opts.get("range", ".text")
@@ -699,7 +693,7 @@ fn crackme_targets(any source, any opts=dict()) dict {
    "Find likely crackme success/failure targets from strings and xrefs.
    Returns classified string records plus `find` and `avoid` address lists that
    can be passed into `symbolic_solve(..., {find:{kind:'addr', addr: ...}})`."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin = analyze(source, opts)
    if !bin.get("ok", false) { return {"ok": false, "kind": "crackme_targets", "reason": bin.get("reason", "load_failed")} }
    def range = opts.get("range", ".text")
    def max_bytes = int(opts.get("max_bytes", 65536))
@@ -929,7 +923,7 @@ fn crackme_solve(any source, any target=0, any opts=dict()) dict {
    This is the high-level path: strings/xrefs -> find/avoid -> sliced lifted
    solve. The returned record keeps the target candidates beside the solver
    result so scripts can inspect or override the inferred path."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin = analyze(source, opts)
    if !bin.get("ok", false) { return {"ok": false, "kind": "crackme_solve", "reason": bin.get("reason", "load_failed")} }
    def t = crackme_targets(bin, {"range": opts.get("range", target == 0 ? ".text" : target),
          "max_bytes": int(opts.get("target_bytes", opts.get("max_bytes", 65536)))})
@@ -955,7 +949,7 @@ fn crackme_solve_all(any source, any target=0, any opts=dict()) dict {
    "Crackme-oriented multi-model solve: infer success/failure xrefs, add
    find/avoid predicates, auto-plan symbolic input when needed, and enumerate
    found models with `symbolic_solve_all(...)`."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin = analyze(source, opts)
    if !bin.get("ok", false) { return {"ok": false, "kind": "crackme_solve_all", "reason": bin.get("reason", "load_failed")} }
    def t = crackme_targets(bin, {"range": opts.get("range", target == 0 ? ".text" : target),
          "max_bytes": int(opts.get("target_bytes", opts.get("max_bytes", 65536)))})
@@ -981,7 +975,7 @@ fn crackme_solve_all(any source, any target=0, any opts=dict()) dict {
 fn crackme_report(any source, any target=0, any opts=dict()) dict {
    "One-call crackme report: classify strings, solve the path, explain the
    chosen route, and return patch-plan metadata for UI/CLI tooling."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin = analyze(source, opts)
    if !bin.get("ok", false) { return {"ok": false, "kind": "crackme_report", "reason": bin.get("reason", "load_failed")} }
    def range = opts.get("range", target == 0 ? ".text" : target)
    def t = crackme_targets(bin, {"range": range,
@@ -1036,7 +1030,7 @@ fn _name_for_addr(dict bin, int addr) str {
 
 fn call_targets(any source, any target=0, int max_bytes=512) list {
    "Return direct call targets discovered in a section/function/address."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def rows = target == 0 ? disassemble(bin, ".text", max_bytes) : disassemble(bin, target, max_bytes)
    def a = arch(bin)
    mut out = []
@@ -1190,6 +1184,7 @@ fn _ny_ref_operand_bin(dict bin, str op, dict ref, bool address) str {
    str.startswith(plain, "mem(") || str.startswith(plain, "mem_fs(") || str.startswith(plain, "mem_gs(") ? plain : _rename_name(bin, plain)
 }
 
+@returns_owned
 fn _ny_operand_ref_bin(dict bin, str op, dict ref) str {
    _ny_ref_operand_bin(bin, op, ref, false)
 }
@@ -1345,6 +1340,157 @@ fn _zero_flag_condition(str cond) bool {
    cond == "eq" || cond == "ne" || cond == "zero" || cond == "nonzero"
 }
 
+fn _x86_vector_logic(str m) bool {
+   m == "xorps" || m == "xorpd" || m == "andps" || m == "andpd" ||
+   m == "andnps" || m == "andnpd" || m == "orps" || m == "orpd" ||
+   m == "vxorps" || m == "vxorpd" || m == "vandps" || m == "vandpd" ||
+   m == "vandnps" || m == "vandnpd" || m == "vorps" || m == "vorpd" ||
+   m == "vpxor" || m == "vpxord" || m == "vpxorq" ||
+   m == "vpand" || m == "vpandd" || m == "vpandq" ||
+   m == "vpor" || m == "vpord" || m == "vporq"
+}
+
+fn _x86_vector_arithmetic(str m) bool {
+   m == "vaddps" || m == "vaddpd" || m == "vsubps" || m == "vsubpd" ||
+   m == "vmulps" || m == "vmulpd" || m == "vdivps" || m == "vdivpd" ||
+   m == "vaddss" || m == "vaddsd" || m == "vsubss" || m == "vsubsd" ||
+   m == "vmulss" || m == "vmulsd" || m == "vdivss" || m == "vdivsd" ||
+   m == "vsqrtps" || m == "vsqrtpd" || m == "vsqrtss" || m == "vsqrtsd" ||
+   m == "vpaddd" || m == "vpaddq" || m == "vpsubd" || m == "vpsubq"
+}
+
+fn _x86_vector_move(str m) bool {
+   m == "vmovaps" || m == "vmovapd" || m == "vmovups" || m == "vmovupd" ||
+   m == "vmovdqa" || m == "vmovdqu" || m == "vmovdqa32" || m == "vmovdqa64" ||
+   m == "vmovdqu32" || m == "vmovdqu64" || m == "vmovss" || m == "vmovsd" ||
+   m == "vmovq" || m == "vmovd" || m == "vextractf128" || m == "vinsertf128"
+}
+
+fn _x86_vector_instruction(str m) bool {
+   _x86_vector_logic(m) || _x86_vector_arithmetic(m) || _x86_vector_move(m) ||
+   m == "vzeroupper" || m == "vzeroall"
+}
+
+;; The decoder keeps the original instruction bytes on each row.  Read the
+;; encoding prefix here so write policy follows the actual encoding, not a
+;; mnemonic heuristic: legacy SSE preserves upper lanes, VEX/EVEX clear them.
+fn _x86_vector_effect(list raw, str mnemonic) dict {
+   if raw.len < 3 || !_x86_vector_instruction(mnemonic) { return dict() }
+   def bytes = dasm.unhex(to_str(raw[4]))
+   mut i = 0
+   while i < bytes.len {
+      def b = load8(bytes, i) & 255
+      if b == 0x66 || b == 0xf2 || b == 0xf3 || b == 0x67 || b == 0x26 ||
+         b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65 ||
+         (b >= 0x40 && b <= 0x4f) { i += 1 }
+      else { break }
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0xc5 && i + 2 < bytes.len {
+      def p1 = load8(bytes, i + 1) & 255
+      def bits = (p1 & 4) != 0 ? 256 : 128
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "vex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": "", "mask_mode": "none", "zeroing": false,
+         "broadcast": false, "rounding": false,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : (pp == 1 ? 64 : 32),
+         "scalar": scalar}
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0xc4 && i + 3 < bytes.len {
+      def p1 = load8(bytes, i + 2) & 255
+      def bits = (p1 & 4) != 0 ? 256 : 128
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "vex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": "", "mask_mode": "none", "zeroing": false,
+         "broadcast": false, "rounding": false,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : (pp == 1 ? 64 : 32),
+         "scalar": scalar}
+   }
+   if i < bytes.len && (load8(bytes, i) & 255) == 0x62 && i + 5 < bytes.len {
+      def p1 = load8(bytes, i + 2) & 255
+      def p2 = load8(bytes, i + 3) & 255
+      def ll = (p2 >> 5) & 3
+      if ll == 3 { return dict() }
+      def bits = ll == 0 ? 128 : (ll == 1 ? 256 : 512)
+      def mask = p2 & 7
+      def zeroing = (p2 & 0x80) != 0
+      def modrm = load8(bytes, i + 5) & 255
+      def broadcast = (p2 & 0x10) != 0 && (modrm >> 6) != 3
+      def rounding = (p2 & 0x10) != 0 && (modrm >> 6) == 3
+      def pp = p1 & 3
+      def scalar = str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")
+      return {"encoding": "evex", "vector_bits": bits, "upper_policy": "zero",
+         "mask_reg": mask > 0 ? ("k" + to_str(mask)) : "",
+         "mask_mode": mask == 0 ? "none" : (zeroing ? "zero" : "merge"),
+         "zeroing": zeroing, "broadcast": broadcast, "rounding": rounding,
+         "element_bits": scalar ? (str.endswith(mnemonic, "sd") ? 64 : 32) : ((pp == 1 || (p1 & 0x80) != 0) ? 64 : 32),
+         "scalar": scalar}
+   }
+   {"encoding": "legacy_sse", "vector_bits": 128, "upper_policy": "preserve",
+      "mask_reg": "", "mask_mode": "none", "zeroing": false,
+      "broadcast": false, "rounding": false,
+      "element_bits": str.endswith(mnemonic, "pd") || str.endswith(mnemonic, "sd") ? 64 : 32,
+      "scalar": str.endswith(mnemonic, "ss") || str.endswith(mnemonic, "sd")}
+}
+
+fn _x86_vector_dest_slice(dict row, str operand) dict {
+   def reg = _x86_register_slice(operand)
+   if reg.len == 0 { return reg }
+   def effect = row.get("vector_effect", dict())
+   if effect.len == 0 { return reg }
+   reg.set("bits", min(int(reg.get("bits", 0)), int(effect.get("vector_bits", reg.get("bits", 0)))))
+      .set("zero_upper", effect.get("upper_policy", "preserve") == "zero")
+}
+
+fn _physical_vector_operand_lanes(str operand, int bits) list {
+   def reg = _x86_register_slice(operand)
+   if reg.len == 0 { return [] }
+   _physical_lane_symbols(reg.set("bits", min(int(reg.get("bits", 0)), bits)))
+}
+
+;; One expression contract for lifted vector operations and both renderers.
+@returns_owned
+fn _vector_logic_expr(dict row, str lhs, str rhs) str {
+   def bits = int(row.get("bits", 128))
+   def sym = row.get("operator", "")
+   def inv = row.get("invert_lhs", false)
+   def expr = row.get("kind", "") == "zeroing_idiom" ? "0" : ((inv ? "~(" + lhs + ")" : lhs) + " " + sym + " " + rhs)
+   "bv" + to_str(bits) + "(" + expr + ")"
+}
+
+@returns_owned
+fn _vector_write_expr(dict row, str value) str {
+   def effect = row.get("vector_effect", dict())
+   mut expr = value
+   def mode = effect.get("mask_mode", "none")
+   def dst = _ny_operand(row.get("dst", ""))
+   def mask = effect.get("mask_reg", "")
+   if mode == "merge" { expr = "mask_merge(" + dst + ", " + expr + ", " + mask + ")" }
+   elif mode == "zero" { expr = "mask_zero(" + expr + ", " + mask + ")" }
+   if effect.get("upper_policy", "preserve") == "zero" && int(effect.get("vector_bits", 512)) < 512 {
+      expr = "zero_upper(" + expr + ", " + to_str(effect.get("vector_bits", 128)) + ", 512)"
+   }
+   expr
+}
+
+;; Conservative flag classification: unknown instructions are barriers.
+fn _condition_flag_effect(dict row) str {
+   def m = row.get("mnemonic", "")
+   def op = row.get("op", "")
+   if row.get("family", "") == "x86" {
+      if _x86_vector_instruction(m) || m == "pxor" { return "preserve" }
+      if op == "compare" { return "compare" }
+      if op == "return" { return "preserve" }
+      if m == "add" || m == "sub" || m == "and" || m == "or" || m == "xor" || m == "inc" || m == "dec" || m == "neg" { return "result_zero" }
+      if str.startswith(m, "mov") || str.startswith(m, "cmov") || str.startswith(m, "set") || m == "lea" || m == "nop" || m == "endbr64" || m == "endbr32" || m == "push" || m == "pop" || m == "leave" || m == "not" || m == "xchg" || m == "cdq" || m == "cqo" || m == "cdqe" { return "preserve" }
+      return "unknown"
+   }
+   if op == "compare" { return "compare" }
+   if op == "assign" { return "preserve" }
+   "unknown"
+}
+
 @returns_owned
 fn _attach_compare_context(dict bin, list rows) list {
    mut out = rows
@@ -1357,14 +1503,16 @@ fn _attach_compare_context(dict bin, list rows) list {
             def prev = out[j]
             def pop = prev.get("op", "")
             if pop == "call" || pop == "branch" || pop == "syscall" || pop == "return" { break }
-            if pop == "compare" {
+            def flags = _condition_flag_effect(prev)
+            if flags == "compare" {
                out = out.set(i, _refresh_condition_effect(bin, row.set("cmp_lhs", prev.get("dst", "")).set("cmp_rhs", prev.get("src", "")).set("cmp_mnemonic", prev.get("mnemonic", ""))))
                break
             }
-            if pop == "arith" && _zero_flag_condition(row.get("condition", "")) && prev.get("dst_kind", "") == "reg" {
+            if flags == "result_zero" && _zero_flag_condition(row.get("condition", "")) && prev.get("dst_kind", "") == "reg" {
                out = out.set(i, _refresh_condition_effect(bin, row.set("cmp_lhs", prev.get("dst", "")).set("cmp_rhs", "0").set("cmp_mnemonic", prev.get("mnemonic", ""))))
                break
             }
+            if flags != "preserve" { break }
             j -= 1
          }
       }
@@ -1393,7 +1541,8 @@ fn _arith_symbol(str m) str {
 fn _x86_vector_zeroing_idiom(str arch0, str mnemonic, str operands) bool {
    if dasm.arch_family(arch0) != "x86" { return false }
    def m = _normalized_token(mnemonic)
-   if !(m == "pxor" || m == "xorps" || m == "xorpd" || m == "vpxor" || m == "vxorps" || m == "vxorpd") { return false }
+   if !(m == "pxor" || m == "xorps" || m == "xorpd" || m == "vpxor" ||
+      m == "vpxord" || m == "vpxorq" || m == "vxorps" || m == "vxorpd") { return false }
    def parts = _operand_split(operands)
    if parts.len == 2 { return _normalized_token(parts[0]) == _normalized_token(parts[1]) }
    if parts.len >= 3 { return _normalized_token(parts[1]) == _normalized_token(parts[2]) }
@@ -1456,7 +1605,10 @@ fn _lift_row(dict bin, list r) dict {
    def parts = _operand_split(ops)
    def a = arch(bin)
    def fam = dasm.arch_family(a)
-   def op = _lift_op(a, m)
+   def vector_instruction = fam == "x86" && _x86_vector_instruction(m)
+   def vector_effect = vector_instruction ? _x86_vector_effect(r, m) : dict()
+   def op = fam == "x86" && (_x86_vector_logic(m) || _x86_vector_arithmetic(m) || m == "vzeroupper" || m == "vzeroall") ? "arith"
+      : (fam == "x86" && _x86_vector_move(m) ? "assign" : _lift_op(a, m))
    def ref = _best_ref_for_row(bin, r)
    def dst_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[1] : (parts.len > 0 ? parts[0] : "")
    def src_raw = _is_store_mnemonic(m) && parts.len > 1 ? parts[0] : (parts.len > 1 ? parts[1] : "")
@@ -1466,8 +1618,21 @@ fn _lift_row(dict bin, list r) dict {
       "dst_kind": dst_raw.len > 0 ? _operand_kind(dst_raw) : "none",
       "src_kind": src_raw.len > 0 ? _operand_kind(src_raw) : "none",
       "target": 0, "target_name": "", "effect": ""}
+   if vector_effect.len > 0 { row = row.set("vector_effect", vector_effect).set("bits", vector_effect.get("vector_bits", 128)) }
    if ref.len > 0 { row = row.set("ref", ref).set("ref_kind", ref.get("kind", "")).set("ref_name", ref.get("name", "")).set("ref_target", ref.get("target", 0)) }
-   if op == "call" {
+   if fam == "x86" && (m == "vzeroupper" || m == "vzeroall") {
+      mut cleared = []
+      mut vi = 0
+      while vi < 16 {
+         def base = "zmm" + to_str(vi)
+         if m == "vzeroall" { cleared = _append_all_unique(cleared, [base + "$0_128", base + "$128_256", base + "$256_512"]) }
+         else { cleared = _append_all_unique(cleared, [base + "$128_256", base + "$256_512"]) }
+         vi += 1
+      }
+      row = row.set("op", "arith").set("kind", "vector_state_clear")
+         .set("defs", cleared).set("observable_effect", true)
+         .set("effect", str(m + "()"))
+   } elif op == "call" {
       def caddr = str.find(ops, "[") >= 0 ? 0 : _row_target(a, int(r[0]), r[2])
       def mem = str.find(ops, "[") >= 0 ? _rip_memory_target(r) : 0
       row = row.set("target", caddr).set("mem_target", mem).set("target_name", _call_name_for_row(bin, r)).set("effect", "call")
@@ -1500,6 +1665,22 @@ fn _lift_row(dict bin, list r) dict {
          row = row.set("kind", "load_pair").set("dst", parts[0]).set("dst2", parts[1]).set("src", parts[2])
          .set("dst_kind", _operand_kind(parts[0])).set("dst2_kind", _operand_kind(parts[1])).set("src_kind", _operand_kind(parts[2]))
          .set("effect", effect)
+      } elif fam == "x86" && _x86_vector_move(m) && parts.len > 2 {
+         def dst = _ny_operand(parts[0])
+         def src1 = _ny_operand(parts[1])
+         def src2 = _ny_operand(parts[2])
+         def scalar = vector_effect.get("scalar", false)
+         def kind = scalar ? "vector_scalar" : "vector_ternary"
+         mut value = m + to_str(vector_effect.get("vector_bits", 128)) + "(" + src1 + ", " + src2
+         if parts.len > 3 { value = value + ", " + _ny_operand_ref_bin(bin, parts[3], ref) }
+         value = value + ")"
+         row = row.set("kind", kind).set("dst", parts[0]).set("src", parts[1]).set("src2", parts[2])
+            .set("src_kind", _operand_kind(parts[1])).set("src2_kind", _operand_kind(parts[2]))
+            .set("effect", str(dst + " = " + _vector_write_expr(row, value)))
+      } elif fam == "x86" && _x86_vector_move(m) && parts.len > 1 {
+         def dst = _ny_operand(parts[0])
+         def src = _ny_operand(parts[1])
+         row = row.set("kind", "vector_move").set("effect", str(dst + " = " + _vector_write_expr(row, src)))
       } else {
          row = row.set("effect", str(_ny_operand_ref_bin(bin, row.get("dst", ""), ref) + " = " + _ny_operand_ref_bin(bin, row.get("src", ""), ref)))
       }
@@ -1516,6 +1697,38 @@ fn _lift_row(dict bin, list r) dict {
       } elif (str.startswith(m, "movzx") || str.startswith(m, "movsx")) && parts.len > 1 {
          def rhs = _ny_operand_ref(row.get("src", ""), ref)
          row = row.set("kind", "byte_load").set("effect", _ny_operand_ref_bin(bin, row.get("dst", ""), ref) + " = " + (str.startswith(m, "movsx") ? _sext_expr(row.get("src", ""), rhs) : _zext_expr(row.get("src", ""), rhs)))
+      }
+   } elif fam == "x86" && (_x86_vector_logic(m) || _x86_vector_arithmetic(m)) && parts.len >= 2 {
+      def dst_raw0 = parts[0]
+      def dst = _ny_operand(dst_raw0)
+      def bits = int(vector_effect.get("vector_bits", 128))
+      if parts.len > 2 {
+         def src1_raw = parts[1]
+         def src2_raw = parts[2]
+         def src1 = _ny_operand(src1_raw)
+         def src2 = _ny_operand(src2_raw)
+         def andn = str.startswith(m, "andn") || str.startswith(m, "vandn")
+         def sym = str.startswith(m, "and") || str.startswith(m, "vand") || str.startswith(m, "vpand") ? "&"
+            : (str.startswith(m, "or") || str.startswith(m, "vor") || str.startswith(m, "vpor") ? "|" : "^")
+         def zero = (sym == "^" || andn) && _normalized_token(src1_raw) == _normalized_token(src2_raw)
+         def kind = zero ? "zeroing_idiom" : (vector_effect.get("scalar", false) ? "vector_scalar" : "vector_ternary")
+         row = row.set("op", "arith").set("kind", kind).set("dst", dst_raw0)
+            .set("src", src1_raw).set("src2", src2_raw).set("bits", bits)
+            .set("src_kind", _operand_kind(src1_raw)).set("src2_kind", _operand_kind(src2_raw))
+            .set("operator", sym).set("invert_lhs", andn).set("flags", "preserve")
+         def value = _x86_vector_logic(m) ? _vector_logic_expr(row, src1, src2)
+            : (m + to_str(bits) + "(" + src1 + ", " + src2 + ")")
+         def written = _vector_write_expr(row, value)
+         row = row.set("effect", str(dst + " = " + written))
+      } else {
+         def src = _ny_operand(parts[1])
+         def sym = str.startswith(m, "and") ? "&" : (str.startswith(m, "or") ? "|" : "^")
+         def invert = str.startswith(m, "andn")
+         def zero = _normalized_token(dst_raw0) == _normalized_token(parts[1]) && (sym == "^" || invert)
+         row = row.set("op", "arith").set("kind", zero ? "zeroing_idiom" : "vector_logic")
+            .set("bits", bits).set("operator", sym).set("invert_lhs", invert).set("flags", "preserve")
+         def effect = str(dst + " = " + _vector_write_expr(row, _vector_logic_expr(row, dst, src)))
+         row = row.set("effect", effect)
       }
    } elif op == "arith" || m == "bswap" || m == "cdqe" || m == "cwde" || m == "cbw" || _x86_vector_zeroing_idiom(a, m, ops) {
       if dasm.is_zeroing_idiom(a, m, ops) || _x86_vector_zeroing_idiom(a, m, ops) {
@@ -1544,9 +1757,15 @@ fn _lift_row(dict bin, list r) dict {
          row = row.set("op", "arith").set("operator", "sign_extend").set("kind", "sign_extend_acc").set("dst", "ax").set("src", "al")
          .set("dst_kind", "reg").set("src_kind", "reg").set("effect", "ax = sext(al)")
       } elif fam == "x86" && (m == "idiv" || m == "div") {
-         def rhs = _ny_operand_ref_bin(bin, row.get("dst", ""), ref)
-         row = row.set("operator", "/").set("kind", m == "idiv" ? "signed_div" : "unsigned_div").set("src", row.get("dst", "")).set("src_kind", row.get("dst_kind", "")).set("dst", "eax").set("dst_kind", "reg")
-         .set("effect", str("eax, edx = divmod(eax, " + rhs + ")"))
+         def divisor = row.get("dst", "")
+         def bits = _clean_operand_bits(divisor)
+         def lo = bits == 64 ? "rax" : (bits == 16 ? "ax" : (bits == 8 ? "al" : "eax"))
+         def hi = bits == 64 ? "rdx" : (bits == 16 ? "dx" : (bits == 8 ? "ah" : "edx"))
+         def rhs = _ny_operand_ref_bin(bin, divisor, ref)
+         def intrinsic = m == "idiv" ? "sdivmod_wide" : "udivmod_wide"
+         row = row.set("operator", "/").set("kind", "wide_div").set("bits", bits).set("signed", m == "idiv")
+         .set("may_trap", true).set("trap", "divide_error").set("src", divisor).set("src_kind", _operand_kind(divisor)).set("dst", lo).set("dst_kind", "reg")
+         .set("dst2", hi).set("dst2_kind", "reg").set("effect", lo + ", " + hi + " = " + intrinsic + to_str(bits) + "(" + hi + ", " + lo + ", " + rhs + ")")
       } elif m == "bswap" {
          def dst = _ny_operand_ref_bin(bin, row.get("dst", ""), ref)
          def bits = _clean_operand_bits(row.get("dst", ""))
@@ -1608,14 +1827,26 @@ fn _lift_row(dict bin, list r) dict {
       row = row.set("op", "assign").set("kind", "lea").set("effect", effect)
       .set("dst", dst).set("src", src)
    }
-   if fam == "x86" && m == "endbr64" {
+   if fam == "x86" && (m == "endbr64" || m == "endbr32" || m == "nop") {
       row = row.set("op", "nop").set("kind", "landing_pad").set("effect", "")
-   } elif fam == "x86" && (m == "rep movsb" || m == "movsb") {
+   } elif fam == "x86" && m == "rep movsb" {
       row = row.set("op", "assign").set("kind", "memory_copy")
       .set("dst", "rdi").set("src", "rsi")
       .set("effect", "copy_bytes(rdi, rsi, rcx)")
    }
-   row
+   if fam == "x86" {
+      def dst_slice = _x86_vector_dest_slice(row, row.get("dst", ""))
+      def src_slice = _x86_register_slice(row.get("src", ""))
+      def src2_slice = _x86_register_slice(row.get("src2", ""))
+      if dst_slice.len > 0 { row = row.set("dst_slice", dst_slice) }
+      if src_slice.len > 0 { row = row.set("src_slice", src_slice) }
+      if src2_slice.len > 0 { row = row.set("src2_slice", src2_slice) }
+      if row.contains("dst2") {
+         def second = _x86_register_slice(row.get("dst2", ""))
+         if second.len > 0 { row = row.set("dst2_slice", second) }
+      }
+   }
+   row.set("flags", _condition_flag_effect(row))
 }
 
 @returns_owned
@@ -1641,7 +1872,7 @@ fn _lift_rows(dict bin, list rows) list {
 
 fn lift(any source, any target=0, int max_bytes=1024) list {
    "Lift disassembly rows into compact Nytrix IR rows for later CFG/symbolic passes."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    _lift_rows(bin, disassemble(bin, target, max_bytes))
 }
 
@@ -1672,7 +1903,7 @@ fn _row_defs(dict row) list {
       out = _append_all_unique(out, _slice_operand_symbols(dst))
       if op == "assign" && row.get("kind", "") == "load_pair" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("dst2", "")))
-      } elif op == "arith" && row.get("kind", "") == "wide_mul" {
+      } elif op == "arith" && (row.get("kind", "") == "wide_mul" || row.get("kind", "") == "wide_div") {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("dst2", "")))
       }
    } elif op == "compare" {
@@ -1686,6 +1917,11 @@ fn _row_defs(dict row) list {
       if m == "pop" { out = _append_all_unique(out, _slice_operand_symbols(dst)) }
       out = _append_unique(out, "rsp")
    }
+   ;; A comparison token is invalidated by arithmetic flag writes and unknown
+   ;; effects. SIMD logical operations deliberately preserve it.
+   if row.get("family", "") == "x86" && _condition_flag_effect(row) != "preserve" {
+      out = _append_unique(out, "last_cmp")
+   }
    out
 }
 
@@ -1695,7 +1931,7 @@ fn _row_uses(dict row) list {
    if op == "assign" {
       if row.get("dst_kind", "") == "mem" { out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", ""))) }
       out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
-      if row.get("kind", "") == "store_pair" {
+      if row.get("kind", "") == "store_pair" || row.get("kind", "") == "vector_ternary" || row.get("kind", "") == "vector_scalar" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src2", "")))
       }
    } elif op == "arith" {
@@ -1703,7 +1939,17 @@ fn _row_uses(dict row) list {
       if row.get("dst_kind", "") == "mem" { out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", ""))) }
       if kind == "sign_extend_acc" || kind == "sign_extend_dividend" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
-      } elif kind == "mul3" || kind == "arith3" || kind == "wide_mul" {
+      } elif kind == "zeroing_idiom" && _x86_vector_logic(row.get("mnemonic", "")) {
+         ;; The value is independent of both source operands; masked merge
+         ;; still consumes the old destination for inactive elements.
+         if row.get("vector_effect", dict()).get("mask_mode", "none") == "merge" {
+            out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
+         }
+      } elif kind == "wide_div" {
+         out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
+         out = _append_all_unique(out, _slice_operand_symbols(row.get("dst2", "")))
+         out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
+      } elif kind == "mul3" || kind == "arith3" || kind == "wide_mul" || kind == "vector_ternary" || kind == "vector_scalar" {
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src", "")))
          out = _append_all_unique(out, _slice_operand_symbols(row.get("src2", "")))
       } else {
@@ -1717,7 +1963,7 @@ fn _row_uses(dict row) list {
       if row.get("kind", "") == "switch" {
          def idx = row.get("jump_table", dict()).get("index_reg", "")
          out = idx.len > 0 ? _append_unique(out, str.lower(idx)) : _append_all_unique(out, _slice_operand_symbols(row.get("operands", "")))
-      } else {
+      } elif row.get("condition", "") != "always" {
          out = _append_unique(out, "last_cmp")
       }
    } elif op == "call" {
@@ -1728,6 +1974,18 @@ fn _row_uses(dict row) list {
       def m = row.get("mnemonic", "")
       if m == "push" { out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", ""))) }
       out = _append_unique(out, "rsp")
+   }
+   if row.get("family", "") == "x86" {
+      def m = row.get("mnemonic", "")
+      if m == "adc" || m == "sbb" || m == "rcl" || m == "rcr" || row.get("kind", "") == "cmovcc" || row.get("kind", "") == "setcc" {
+         out = _append_unique(out, "last_cmp")
+      }
+   }
+   def vector_effect = row.get("vector_effect", dict())
+   def mask_reg = vector_effect.get("mask_reg", "")
+   if mask_reg.len > 0 { out = _append_unique(out, mask_reg) }
+   if vector_effect.get("mask_mode", "none") == "merge" {
+      out = _append_all_unique(out, _slice_operand_symbols(row.get("dst", "")))
    }
    out
 }
@@ -1845,6 +2103,149 @@ fn _du_symbol_append(dict by_symbol, str sym, str key, dict rec) dict {
    by_symbol.set(sym, cur)
 }
 
+;; The SSA storage unit is the architectural parent. A partial definition
+;; consumes its previous version, while a complete write kills it.
+;; Operand-specific slices remain on the lifted row for extraction/insertion.
+fn _physical_state_symbols(dict row, list symbols) list {
+   if row.get("family", "") != "x86" { return symbols }
+   mut out = []
+   for sym in symbols {
+      def reg = _x86_register_slice(to_str(sym))
+      if row.contains("vector_effect") && reg.len > 0 && str.startswith(reg.get("base", ""), "zmm") {
+         continue
+      }
+      out = _append_unique(out, reg.len > 0 ? reg.get("base", "") : to_str(sym))
+   }
+   out
+}
+
+;; Disjoint storage atoms span every supported scalar/vector register view.
+;; Keep parent symbols for existing reconstruction consumers, but version
+;; these atoms independently in the same def-use and dominance-frontier graph.
+@returns_owned
+fn _physical_lane_symbols(dict reg, bool write=false) list {
+   if reg.len == 0 { return [] }
+   def base = reg.get("base", "")
+   def lo = int(reg.get("offset", 0))
+   def hi = write ? _x86_write_end(reg) : lo + int(reg.get("bits", 0))
+   def bounds = str.startswith(base, "zmm") ? [0, 128, 256, 512] : [0, 8, 16, 32, 64]
+   mut out = []
+   mut i = 0
+   while i + 1 < bounds.len {
+      def start = int(bounds[i])
+      def end = int(bounds[i + 1])
+      if lo < end && start < hi {
+         out = out.append(base + "$" + to_str(start) + "_" + to_str(end))
+      }
+      i += 1
+   }
+   out
+}
+
+fn _physical_operand_lanes(str operand) list {
+   def reg = _x86_register_slice(operand)
+   if reg.len > 0 { return _physical_lane_symbols(reg) }
+   mut out = []
+   if _operand_kind(operand) == "mem" {
+      for sym in _symbols_from_text(operand) {
+         out = _append_all_unique(out, _physical_lane_symbols(_x86_register_slice(sym)))
+      }
+   }
+   out
+}
+
+fn _physical_read_lanes(dict row) list {
+   def op = row.get("op", "")
+   def kind = row.get("kind", "")
+   mut out = []
+   if op == "return" { return _physical_operand_lanes("rax") }
+   if kind == "vector_state_clear" { return out }
+   if op == "assign" || op == "arith" || op == "compare" {
+      def vector_effect = row.get("vector_effect", dict())
+      if kind == "zeroing_idiom" && vector_effect.get("mask_mode", "none") != "merge" { return out }
+      if kind != "zeroing_idiom" { out = _append_all_unique(out, _physical_operand_lanes(row.get("src", ""))) }
+      if op == "compare" || row.get("dst_kind", "") == "mem" ||
+         kind == "cmovcc" || (op == "arith" && kind != "sign_extend_acc" &&
+         kind != "sign_extend_dividend" && kind != "wide_mul" &&
+         kind != "arith3" && kind != "mul3" && kind != "vector_ternary" &&
+         kind != "vector_scalar" && kind != "zeroing_idiom") {
+         out = _append_all_unique(out, _physical_operand_lanes(row.get("dst", "")))
+      }
+      if kind == "wide_div" {
+         out = _append_all_unique(out, _physical_operand_lanes(row.get("dst2", "")))
+      }
+      if kind != "zeroing_idiom" { out = _append_all_unique(out, _physical_operand_lanes(row.get("src2", ""))) }
+      if vector_effect.get("mask_mode", "none") == "merge" {
+         out = _append_all_unique(out, _physical_vector_operand_lanes(row.get("dst", ""), int(vector_effect.get("vector_bits", 128))))
+      }
+      return out
+   }
+   ;; Calls and other implicit operands retain conservative parent reads.
+   for sym in _physical_state_symbols(row, _row_uses(row)) {
+      out = _append_all_unique(out, _physical_operand_lanes(sym))
+   }
+   out
+}
+
+;; Derive writes from actual destinations, not textual alias enumeration.
+fn _physical_state_defs(dict row) list {
+   mut out = _physical_state_symbols(row, _row_defs(row))
+   if row.get("family", "") != "x86" { return out }
+   def op = row.get("op", "")
+   if (op == "assign" || op == "arith") && row.get("dst_kind", "") == "mem" {
+      mut filtered = []
+      for sym in out {
+         if _x86_register_slice(sym).len == 0 { filtered = _append_unique(filtered, sym) }
+      }
+      out = filtered
+   }
+   if op == "assign" || op == "arith" {
+      for key in ["dst", "dst2"] {
+         def reg = key == "dst" ? _x86_vector_dest_slice(row, row.get(key, "")) : _x86_register_slice(row.get(key, ""))
+         if reg.len > 0 {
+            out = _append_unique(out, reg.get("base", ""))
+            out = _append_all_unique(out, _physical_lane_symbols(reg, true))
+         }
+      }
+   } else {
+      for sym in _physical_state_symbols(row, _row_defs(row)) {
+         out = _append_all_unique(out, _physical_lane_symbols(_x86_register_slice(sym), true))
+      }
+   }
+   out
+}
+
+fn _physical_state_uses(dict row, list symbols) list {
+   mut out = _physical_state_symbols(row, symbols)
+   if row.get("family", "") != "x86" { return out }
+   def op = row.get("op", "")
+   out = _append_all_unique(out, _physical_read_lanes(row))
+   if op == "return" { return _append_unique(out, "rax") }
+   if op != "assign" && op != "arith" { return out }
+   for key in ["dst", "dst2"] {
+      def reg = key == "dst" ? _x86_vector_dest_slice(row, row.get(key, "")) : _x86_register_slice(row.get(key, ""))
+      if reg.len > 0 {
+         def base = reg.get("base", "")
+         if !_x86_slice_covers(reg, _x86_register_slice(base)) {
+            if row.contains("vector_effect") && str.startswith(base, "zmm") {
+               for lane in _physical_lane_symbols(_x86_register_slice(base)) {
+                  if !_x86_write_intersects(reg, _ssa_symbol_slice(lane)) { out = _append_unique(out, lane) }
+               }
+            } else {
+               out = _append_unique(out, base)
+            }
+         }
+      }
+   }
+   out
+}
+
+@returns_owned
+fn _du_edge(str symbol, int from_addr, int from_index, int to_addr, int index) dict {
+   {"symbol": symbol, "from": from_addr, "from_index": from_index,
+      "to": to_addr, "to_index": index}
+}
+
 fn _def_use_rows(list rows0, any target=0) dict {
    mut rows = []
    mut defs = []
@@ -1852,22 +2253,40 @@ fn _def_use_rows(list rows0, any target=0) dict {
    mut edges = []
    mut by_symbol = dict()
    mut last_def = dict()
+   mut targets = dict()
+   mut unresolved = false
+   for r in rows0 {
+      if r.get("op", "") == "branch" {
+         def target_addr = int(r.get("target", 0))
+         if target_addr > 0 { targets = targets.set(to_str(target_addr), true) }
+         else { unresolved = true }
+      }
+   }
    mut i = 0
    while i < rows0.len {
       def row = _slice_row(rows0[i]).set("index", i)
-      rows = rows.append(row)
-      def rdefs = row.get("defs", [])
-      def ruses = row.get("uses", [])
+      ;; Linear edges are only authoritative within a straight-line region.
+      ;; CFG SSA separately constructs join definitions from the fact bundle.
+      if unresolved || targets.contains(to_str(row.get("addr", 0))) { last_def = dict() }
+      if i > 0 {
+         def previous = rows0[i - 1].get("op", "")
+         if previous == "branch" || previous == "return" { last_def = dict() }
+      }
+      def rdefs = _physical_state_defs(row)
+      def ruses = _physical_state_uses(row, row.get("uses", []))
+      rows = rows.append(row.clone().set("state_defs", rdefs).set("state_uses", ruses))
       mut ui = 0
       while ui < ruses.len {
          def symb = to_str(ruses[ui])
-         def reaching = last_def.get(symb, dict())
+         def reaching = int(last_def.get(symb, -1))
          mut rec = {"symbol": symb, "addr": row.get("addr", 0), "index": i,
-            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", "")}
-         if reaching.len > 0 {
-            rec = rec.set("def_addr", reaching.get("addr", 0)).set("def_index", reaching.get("index", -1))
-            edges = edges.append({"symbol": symb, "from": reaching.get("addr", 0), "from_index": reaching.get("index", -1),
-                  "to": row.get("addr", 0), "to_index": i})
+            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
+            "vector_effect": row.get("vector_effect", dict())}
+         if reaching >= 0 && reaching < i {
+            def from_addr = int(rows0[reaching].get("addr", 0))
+            rec = rec.set("def_addr", from_addr).set("def_index", reaching)
+            def edge = _du_edge(symb, from_addr, reaching, int(row.get("addr", 0)), i)
+            edges = edges.append(edge)
          }
          uses = uses.append(rec)
          by_symbol = _du_symbol_append(by_symbol, symb, "uses", rec)
@@ -1877,10 +2296,11 @@ fn _def_use_rows(list rows0, any target=0) dict {
       while di < rdefs.len {
          def symb = to_str(rdefs[di])
          def rec = {"symbol": symb, "addr": row.get("addr", 0), "index": i,
-            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", "")}
+            "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
+            "vector_effect": row.get("vector_effect", dict())}
          defs = defs.append(rec)
          by_symbol = _du_symbol_append(by_symbol, symb, "defs", rec)
-         last_def = last_def.set(symb, rec)
+         last_def = last_def.set(symb, i)
          di += 1
       }
       i += 1
@@ -1924,6 +2344,7 @@ fn _fact_count_by_kind(list facts) dict {
 
 fn _fact_width(str op) int {
    def s = str.lower(op)
+   if str.find(s, "zmmword ptr") >= 0 { return 64 }
    if str.find(s, "ymmword ptr") >= 0 { return 32 }
    if str.find(s, "xmmword ptr") >= 0 { return 16 }
    if str.find(s, "qword ptr") >= 0 { return 8 }
@@ -2144,12 +2565,31 @@ fn _ssa_value_id(str sym, int version) str {
    sym + "#" + to_str(version)
 }
 
+@returns_owned
+fn _owned_record_copy(dict source) dict {
+   mut out = dict()
+   def keys = source.keys()
+   mut i = 0
+   while i < keys.len {
+      out = out.set(keys[i], source.get(keys[i]))
+      i += 1
+   }
+   out
+}
+
+@returns_owned
 fn _facts_of_kind(dict bundle, str kind) list {
    def xs = bundle.get("facts", [])
    mut out = []
    mut i = 0
    while i < xs.len {
-      if xs[i].get("kind", "") == kind { out = out.append(xs[i]) }
+      if xs[i].get("kind", "") == kind {
+         ;; Fact records belong to the caller's bundle.  Returning their raw
+         ;; dictionary handles in a newly-owned list lets the handles expire
+         ;; with the source frame on some JIT paths.  Materialize each record
+         ;; before it crosses the helper boundary so SSA sees stable fields.
+         out = out.append(_owned_record_copy(xs[i]))
+      }
       i += 1
    }
    out
@@ -2175,7 +2615,7 @@ fn _ssa_block_for_addr(dict graph, int addr) int {
       def start = int(n.get("addr", 0))
       def end = int(n.get("end", start))
       if i == 0 { fallback = start }
-      if addr >= start && (end <= start || addr < end) { return start }
+      if addr == start || (end > start && addr > start && addr < end) { return start }
       i += 1
    }
    fallback
@@ -2239,7 +2679,7 @@ fn _ssa_place_phis(dict bundle, list row_blocks, dict frontiers) list {
    mut si = 0
    while si < syms.len {
       def sym = syms[si]
-      mut work = def_blocks.get(sym, [])
+      mut work = def_blocks.get(sym, []).clone()
       mut wi = 0
       while wi < work.len {
          def b = int(work[wi])
@@ -2263,18 +2703,84 @@ fn _ssa_place_phis(dict bundle, list row_blocks, dict frontiers) list {
    phis
 }
 
-fn _ssa_phis_for_block(list phis, int block) list {
-   mut out = []
-   mut i = 0
-   while i < phis.len {
-      if int(phis[i].get("block", 0)) == block { out = out.append(phis[i]) }
-      i += 1
+@returns_owned
+fn _ssa_phis_index(list phis) dict {
+   mut out = dict()
+   for p in phis {
+      def key = to_str(int(p.get("block", 0)))
+      ;; Do not retain the temporary phi dictionary through an index.  The
+      ;; index outlives the list-building frame in the JIT ownership model.
+      out = out.set(key, out.get(key, []).append(_owned_record_copy(p)))
    }
    out
 }
 
 fn _ssa_phi_key(dict p) str {
    p.get("symbol", "") + "@" + to_str(int(p.get("block", 0)))
+}
+
+fn _ssa_symbol_slice(str symbol) dict {
+   def direct = _x86_register_slice(symbol)
+   if direct.len > 0 { return direct }
+   def dollar = str.find(symbol, "$")
+   if dollar <= 0 { return dict() }
+   def base = slice(symbol, 0, dollar, 1)
+   def range = slice(symbol, dollar + 1, symbol.len, 1)
+   def split = str.find(range, "_")
+   if split <= 0 { return dict() }
+   def lo = _parse_int_piece(slice(range, 0, split, 1))
+   def hi = _parse_int_piece(slice(range, split + 1, range.len, 1))
+   if lo < 0 || hi <= lo || hi > 512 { return dict() }
+   {"base": base, "offset": lo, "bits": hi - lo, "zero_upper": false}
+}
+
+fn _ssa_output_index(dict row, str symbol) int {
+   if row.get("kind", "") == "vector_state_clear" { return 0 }
+   def value = _ssa_symbol_slice(symbol)
+   if value.len == 0 { return -1 }
+   def low = _x86_vector_dest_slice(row, row.get("dst", ""))
+   def high = _ssa_symbol_slice(row.get("dst2", ""))
+   def low_hit = low.len > 0 && _x86_write_intersects(low, value)
+   def high_hit = high.len > 0 && _x86_write_intersects(high, value)
+   if low_hit && !high_hit { return 0 }
+   if high_hit && !low_hit { return 1 }
+   -1
+}
+
+fn _ssa_output_role(dict row, int output_index) str {
+   if row.get("kind", "") == "vector_state_clear" { return "architectural_vector_clear" }
+   if row.get("kind", "") == "vector_ternary" { return "vector_result" }
+   if row.get("kind", "") == "vector_scalar" { return "vector_scalar_result" }
+   if row.get("kind", "") == "vector_move" { return "vector_move_result" }
+   if output_index == 0 {
+      if row.get("kind", "") == "wide_div" { return "quotient" }
+      if row.get("kind", "") == "wide_mul" { return "product_low" }
+      return "result"
+   }
+   if output_index == 1 {
+      if row.get("kind", "") == "wide_div" { return "remainder" }
+      if row.get("kind", "") == "wide_mul" { return "product_high" }
+      return "result2"
+   }
+   "merged_or_ambiguous"
+}
+
+@returns_owned
+fn _ssa_phi_edge(int pred, str value, bool resolved) dict {
+   {"block": pred, "value": value, "resolved": resolved,
+      "kind": resolved ? "reaching_definition" : "live_in_fallback"}
+}
+
+@returns_owned
+fn _ssa_value_bucket_add(dict old, str id, str field, dict rec) dict {
+   mut defs = []
+   mut uses = []
+   for d in old.get("defs", []) { defs = defs.append(_owned_record_copy(d)) }
+   for u in old.get("uses", []) { uses = uses.append(_owned_record_copy(u)) }
+   mut owned = dict().set("id", id).set("defs", defs).set("uses", uses)
+   if field == "defs" { defs = defs.append(_owned_record_copy(rec)) owned = owned.set("defs", defs) }
+   else { uses = uses.append(_owned_record_copy(rec)) owned = owned.set("uses", uses) }
+   owned
 }
 
 fn _ssa_dom_children(list nodes, dict idom) dict {
@@ -2296,33 +2802,33 @@ fn _ssa_dom_children(list nodes, dict idom) dict {
    out
 }
 
-fn _ssa_rows_for_block(list row_blocks, int block) list {
-   mut out = []
+@returns_owned
+fn _ssa_block_rows_index(list row_blocks) dict {
+   mut out = dict()
    mut i = 0
    while i < row_blocks.len {
-      if int(row_blocks[i]) == block { out = out.append(i) }
+      def key = to_str(int(row_blocks[i]))
+      out = out.set(key, out.get(key, []).append(i))
       i += 1
    }
    out
 }
 
-fn _ssa_ensure_livein_value(dict st, dict current, str sym) dict {
-   if sym.len == 0 { return {"state": st, "current": current, "id": ""} }
-   if current.contains(sym) { return {"state": st, "current": current, "id": current.get(sym, "")} }
+fn _ssa_ensure_livein_value(dict st, dict current, dict liveins, str sym) dict {
+   if sym.len == 0 { return {"state": st, "current": current, "liveins": liveins, "id": ""} }
+   if current.contains(sym) { return {"state": st, "current": current, "liveins": liveins, "id": current.get(sym, "")} }
    def id = _ssa_value_id(sym, 0)
    mut values = st.get("values", [])
-   mut versions = st.get("versions", dict())
-   mut liveins = st.get("liveins", dict())
    if !liveins.get(sym, false) {
       values = values.append({"id": id, "symbol": sym, "version": 0, "kind": "live_in",
             "row": -1, "addr": 0, "mnemonic": ""})
       liveins = liveins.set(sym, true)
    }
-   if !versions.contains(sym) { versions = versions.set(sym, 0) }
-   {"state": st.set("values", values).set("versions", versions).set("liveins", liveins),
-      "current": current.set(sym, id), "id": id}
+   {"state": st.set("values", values), "current": current.set(sym, id),
+      "liveins": liveins, "id": id}
 }
 
+@returns_owned
 fn _ssa_phi_incoming(list phis, dict graph, dict exit_current) list {
    mut out = []
    mut i = 0
@@ -2332,16 +2838,24 @@ fn _ssa_phi_incoming(list phis, dict graph, dict exit_current) list {
       def block = int(p.get("block", 0))
       def preds = _cfg_predecessors(graph, block)
       mut incoming = []
+      mut incoming_count = 0
+      mut resolved_count = 0
+      mut unresolved_count = 0
       mut pi = 0
       while pi < preds.len {
          def pred = int(preds[pi])
          def cur = exit_current.get(to_str(pred), dict())
+         def resolved = cur.contains(sym)
          mut value = cur.get(sym, "")
          if value.len == 0 { value = _ssa_value_id(sym, 0) }
-         incoming = incoming.append({"block": pred, "value": value})
+         if resolved { resolved_count += 1 } else { unresolved_count += 1 }
+         incoming = incoming.append(_ssa_phi_edge(pred, value, resolved))
+         incoming_count += 1
          pi += 1
       }
-      out = out.append(p.set("incoming", incoming).set("incoming_count", incoming.len))
+      def item = _owned_record_copy(p)
+      out = out.append(item.set("incoming", incoming).set("incoming_count", incoming_count)
+         .set("resolved_incoming_count", resolved_count).set("unresolved_incoming_count", unresolved_count))
       i += 1
    }
    out
@@ -2356,10 +2870,17 @@ fn _ssa_from_facts(dict bundle) dict {
    def idom = dfinfo.get("idominators", dict())
    def frontiers = dfinfo.get("frontiers", dict())
    def row_blocks = _ssa_row_blocks(rows, graph)
+   def block_rows_index = _ssa_block_rows_index(row_blocks)
    def placed_phis = _ssa_place_phis(bundle, row_blocks, frontiers)
+   def phis_index = _ssa_phis_index(placed_phis)
    def row_uses_map = _ssa_symbols_by_row(bundle, "uses")
    def row_defs_map = _ssa_symbols_by_row(bundle, "defines")
-   mut st = {"versions": dict(), "values": [], "liveins": dict()}
+   ;; Keep the version map as a frame-local value.  Nesting a freshly-created
+   ;; dictionary inside `st` and immediately replacing `st` caused its handle
+   ;; to expire between row definitions under JIT ownership analysis.
+   mut versions = dict()
+   mut st = {"values": []}
+   mut liveins = dict()
    mut defs = []
    mut phi_defs = []
    mut uses = []
@@ -2378,30 +2899,30 @@ fn _ssa_from_facts(dict bundle) dict {
       def block = int(frame.get("block", 0))
       if seen_blocks.get(to_str(block), false) { continue }
       seen_blocks = seen_blocks.set(to_str(block), true)
-      mut current = frame.get("current", dict())
-      def bphis = _ssa_phis_for_block(placed_phis, block)
+      mut current = frame.get("current", dict()).clone()
+      def bphis = phis_index.get(to_str(block), [])
       mut pi = 0
       while pi < bphis.len {
          def p0 = bphis[pi]
          def sym = p0.get("symbol", "")
-         def next_version = int(st.get("versions", dict()).get(sym, 0)) + 1
+         def next_version = int(versions.get(sym, 0)) + 1
          def id = _ssa_value_id(sym, next_version)
          def first_row = int(p0.get("row", -1))
          def addr = first_row >= 0 && first_row < rows.len ? int(rows[first_row].get("addr", block)) : block
          def rec = {"id": id, "symbol": sym, "version": next_version, "row": first_row,
             "addr": addr, "block": block, "mnemonic": "phi", "operand": "",
-            "kind": "phi", "source": "dominance_frontier"}
+            "kind": "phi", "source": "dominance_frontier", "output_index": -1,
+            "output_role": "merge", "effect": "phi"}
          defs = defs.append(rec)
          phi_defs = phi_defs.append(rec)
-         st = st.set("versions", st.get("versions", dict()).set(sym, next_version))
-         .set("values", st.get("values", []).append(rec))
+         versions = versions.set(sym, next_version)
+         st = st.set("values", st.get("values", []).append(rec))
          current = current.set(sym, id)
-         by_value = by_value.set(id, by_value.get(id, {"id": id, "defs": [], "uses": []})
-            .set("defs", by_value.get(id, {"defs": []}).get("defs", []).append(rec)))
+         by_value = by_value.set(id, _ssa_value_bucket_add(by_value.get(id, dict()), id, "defs", rec))
          phi_ids = phi_ids.set(_ssa_phi_key(p0), id)
          pi += 1
       }
-      def block_rows = _ssa_rows_for_block(row_blocks, block)
+      def block_rows = block_rows_index.get(to_str(block), [])
       mut bri = 0
       while bri < block_rows.len {
          def i = int(block_rows[bri])
@@ -2412,16 +2933,19 @@ fn _ssa_from_facts(dict bundle) dict {
             mut ui = 0
             while ui < ruses.len {
                def symb = to_str(ruses[ui])
-               def live = _ssa_ensure_livein_value(st, current, symb)
+               def live = _ssa_ensure_livein_value(st, current, liveins, symb)
                st = live.get("state", st)
                current = live.get("current", current)
+               liveins = live.get("liveins", liveins)
                def id = live.get("id", current.get(symb, _ssa_value_id(symb, 0)))
                def rec = {"id": id, "symbol": symb, "row": i, "addr": int(row.get("addr", 0)),
-                  "block": block, "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", "")}
+                  "block": block, "mnemonic": row.get("mnemonic", ""), "operand": row.get("operands", ""),
+                  "kind": "row_use", "effect": row.get("effect", ""),
+                  "may_trap": row.get("may_trap", false), "trap": row.get("trap", ""),
+                  "vector_effect": row.get("vector_effect", dict())}
                uses = uses.append(rec)
                row_uses = _append_unique(row_uses, id)
-               by_value = by_value.set(id, by_value.get(id, {"id": id, "defs": [], "uses": []})
-                  .set("uses", by_value.get(id, {"uses": []}).get("uses", []).append(rec)))
+               by_value = by_value.set(id, _ssa_value_bucket_add(by_value.get(id, dict()), id, "uses", rec))
                ui += 1
             }
             mut row_defs = []
@@ -2429,28 +2953,38 @@ fn _ssa_from_facts(dict bundle) dict {
             mut di = 0
             while di < rdefs.len {
                def symb = to_str(rdefs[di])
-               def next_version = int(st.get("versions", dict()).get(symb, 0)) + 1
+               def next_version = int(versions.get(symb, 0)) + 1
                def id = _ssa_value_id(symb, next_version)
+               def output_index = _ssa_output_index(row, symb)
                def rec = {"id": id, "symbol": symb, "version": next_version, "row": i,
                   "addr": int(row.get("addr", 0)), "block": block, "mnemonic": row.get("mnemonic", ""),
-                  "operand": row.get("operands", ""), "kind": "row_def"}
+                  "operand": row.get("operands", ""), "kind": "row_def",
+                  "output_index": output_index, "output_role": _ssa_output_role(row, output_index),
+                  "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
+                  "trap": row.get("trap", ""), "flags": row.get("flags", ""),
+                  "vector_effect": row.get("vector_effect", dict())}
                defs = defs.append(rec)
                row_defs = row_defs.append(id)
-               st = st.set("versions", st.get("versions", dict()).set(symb, next_version))
-               .set("values", st.get("values", []).append(rec))
+               versions = versions.set(symb, next_version)
+               st = st.set("values", st.get("values", []).append(rec))
                current = current.set(symb, id)
-               by_value = by_value.set(id, by_value.get(id, {"id": id, "defs": [], "uses": []})
-                  .set("defs", by_value.get(id, {"defs": []}).get("defs", []).append(rec)))
+               by_value = by_value.set(id, _ssa_value_bucket_add(by_value.get(id, dict()), id, "defs", rec))
                mut ri = 0
                while ri < row_uses.len {
                   deps = deps.append({"from": row_uses[ri], "to": id, "row": i,
-                        "addr": int(row.get("addr", 0)), "block": block, "kind": "row_dependency"})
+                        "addr": int(row.get("addr", 0)), "block": block, "kind": "row_dependency",
+                        "output_index": output_index, "output_role": _ssa_output_role(row, output_index),
+                        "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
+                        "trap": row.get("trap", ""), "vector_effect": row.get("vector_effect", dict())})
                   ri += 1
                }
                di += 1
             }
             row_values = row_values.append({"row": i, "addr": int(row.get("addr", 0)),
-                  "block": block, "uses": row_uses, "defs": row_defs})
+                  "block": block, "uses": row_uses, "defs": row_defs,
+                  "effect": row.get("effect", ""), "may_trap": row.get("may_trap", false),
+                  "trap": row.get("trap", ""), "flags": row.get("flags", ""),
+                  "vector_effect": row.get("vector_effect", dict())})
          }
          bri += 1
       }
@@ -2494,6 +3028,12 @@ fn _ssa_from_facts(dict bundle) dict {
       while ii < incoming.len {
          def from_id = incoming[ii].get("value", "")
          if id.len > 0 && from_id.len > 0 {
+            def sym = p.get("symbol", "")
+            if from_id == _ssa_value_id(sym, 0) {
+               def live = _ssa_ensure_livein_value(st, dict(), liveins, sym)
+               st = live.get("state", st)
+               liveins = live.get("liveins", liveins)
+            }
             deps = deps.append({"from": from_id, "to": id, "block": int(p.get("block", 0)),
                   "pred": int(incoming[ii].get("block", 0)), "kind": "phi_incoming"})
          }
@@ -2504,7 +3044,8 @@ fn _ssa_from_facts(dict bundle) dict {
    {"kind": "ssa", "target": target, "scope": "global_cfg", "input": "facts",
       "input_surface": "facts(...)", "fact_count_input": bundle.get("facts", []).len,
       "note": "CFG-aware SSA from facts(...): phi records are placed with dominance frontiers and renamed through the dominator tree.",
-      "values": st.get("values", []), "defs": defs, "uses": uses, "deps": deps,
+      "values": st.get("values", []), "liveins": liveins, "defs": defs, "uses": uses, "deps": deps,
+      "versions": versions,
       "phis": phis, "phi_defs": phi_defs, "phi_count": phis.len,
       "by_value": by_value, "rows": row_values, "row_blocks": row_blocks,
       "dominators": dominfo, "idominators": idom, "dom_children": dom_children,
@@ -2750,7 +3291,7 @@ fn vsa(any source, any target=0, any opts=dict()) dict {
    offset clusters so struct/array/slice recovery can use data instead of
    renderer patterns."
    def max_bytes = int(is_dict(opts) ? opts.get("max_bytes", 1024) : (is_int(opts) ? opts : 1024))
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def rows = lift(bin, target, max_bytes)
    mut mems = []
    mut i = 0
@@ -2843,6 +3384,12 @@ fn _ssa_use_counts(dict ssa0) dict {
       if id.len > 0 { out = out.set(id, int(out.get(id, 0)) + 1) }
       i += 1
    }
+   for phi in ssa0.get("phis", []) {
+      for incoming in phi.get("incoming", []) {
+         def id = incoming.get("value", "")
+         if id.len > 0 { out = out.set(id, int(out.get(id, 0)) + 1) }
+      }
+   }
    out
 }
 
@@ -2852,29 +3399,37 @@ fn _row_by_index(list rows, int idx) dict {
 }
 
 fn _row_pure_rewrite_candidate(dict row) bool {
+   if row.get("may_trap", false) || row.get("observable_effect", false) { return false }
    def op = row.get("op", "")
    if !(op == "assign" || op == "arith" || op == "compare") { return false }
    if row.get("dst_kind", "") == "mem" { return false }
-   if row.get("src_kind", "") == "mem" && op != "compare" { return false }
+   if row.get("src_kind", "") == "mem" { return false }
    true
 }
 
 fn _ssa_rewrite_candidates(list rows, dict ssa0) dict {
    def counts = _ssa_use_counts(ssa0)
    def defs = ssa0.get("defs", [])
+   mut live_rows = dict()
+   for d in defs {
+      if int(counts.get(d.get("id", ""), 0)) > 0 {
+         live_rows = live_rows.set(to_str(d.get("row", -1)), true)
+      }
+   }
    mut dead = []
    mut inline = []
    mut i = 0
    while i < defs.len {
       def d = defs[i]
+      if d.get("kind", "") == "phi" { i += 1 continue }
       def id = d.get("id", "")
       def row = _row_by_index(rows, int(d.get("row", -1)))
       def uses = int(counts.get(id, 0))
-      if uses == 0 {
+      if uses == 0 && !live_rows.get(to_str(d.get("row", -1)), false) && _row_pure_rewrite_candidate(row) {
          dead = dead.append({"id": id, "symbol": d.get("symbol", ""), "row": int(d.get("row", -1)),
                "addr": int(d.get("addr", 0)), "mnemonic": d.get("mnemonic", ""),
                "reason": "ssa value has no recorded use in this function"})
-      } elif uses == 1 && _row_pure_rewrite_candidate(row) {
+      } elif uses == 1 && str.find(d.get("symbol", ""), "$") < 0 && row.get("dst2", "").len == 0 && _row_pure_rewrite_candidate(row) {
          inline = inline.append({"id": id, "symbol": d.get("symbol", ""), "row": int(d.get("row", -1)),
                "addr": int(d.get("addr", 0)), "mnemonic": d.get("mnemonic", ""),
                "reason": "pure row value has one recorded use"})
@@ -3160,7 +3715,8 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
       rows = rows.append(row)
       facts = _fact_add(facts, "row", {"row": i, "addr": int(row.get("addr", 0)),
             "mnemonic": row.get("mnemonic", ""), "op": row.get("op", ""),
-            "operands": row.get("operands", ""), "effect": row.get("effect", "")})
+            "operands": row.get("operands", ""), "effect": row.get("effect", ""),
+            "vector_effect": row.get("vector_effect", dict())})
       def op = row.get("op", "")
       if op == "call" {
          facts = _fact_add(facts, "call", {"row": i, "addr": int(row.get("addr", 0)),
@@ -3177,12 +3733,14 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
       i += 1
    }
    def du = _def_use_rows(rows, target)
+   rows = du.get("rows", rows)
    def defs = du.get("defs", [])
    i = 0
    while i < defs.len {
       def d = defs[i]
       facts = _fact_add(facts, "defines", {"row": int(d.get("index", -1)), "addr": int(d.get("addr", 0)),
-            "symbol": d.get("symbol", ""), "mnemonic": d.get("mnemonic", "")})
+            "symbol": d.get("symbol", ""), "mnemonic": d.get("mnemonic", ""),
+            "vector_effect": d.get("vector_effect", dict())})
       i += 1
    }
    def uses = du.get("uses", [])
@@ -3191,7 +3749,8 @@ fn _facts_from(dict bin, any target, list rows0, dict graph) dict {
       def u = uses[i]
       facts = _fact_add(facts, "uses", {"row": int(u.get("index", -1)), "addr": int(u.get("addr", 0)),
             "symbol": u.get("symbol", ""), "def_addr": int(u.get("def_addr", 0)),
-            "def_row": int(u.get("def_index", -1)), "mnemonic": u.get("mnemonic", "")})
+            "def_row": int(u.get("def_index", -1)), "mnemonic": u.get("mnemonic", ""),
+            "vector_effect": u.get("vector_effect", dict())})
       i += 1
    }
    def edges = du.get("edges", [])
@@ -3331,7 +3890,7 @@ fn facts(any source, any target=0, any opts=dict()) dict {
    memory shapes. Later SSA, VSA, SMT cleanup, and rewrite passes should consume
    this instead of reparsing pseudocode."
    def max_bytes = int(is_dict(opts) ? opts.get("max_bytes", 1024) : (is_int(opts) ? opts : 1024))
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def rows = lift(bin, target, max_bytes)
    _facts_from(bin, target, rows, cfg(bin, target, max_bytes))
 }
@@ -3510,7 +4069,7 @@ fn _labels_from_rows(dict bin, list rows, list jts) list {
 
 fn labels(any source, any target=0, int max_bytes=1024) list {
    "Return local labels needed by branch and jump-table targets inside a decompiled range."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def rows = disassemble(bin, target, max_bytes)
    def jts = target == 0 ? _jump_tables_from_rows(bin, disassemble(bin, ".text", max_bytes)) : _jump_tables_from_rows(bin, rows)
    _labels_from_rows(bin, rows, jts)
@@ -3542,7 +4101,8 @@ fn _branch_condition_expr(list rows, int idx, str cond) str {
       def r = rows[j]
       def rop = str(r.get("op", ""))
       if rop == "call" || rop == "branch" || rop == "syscall" || rop == "return" { break }
-      if rop == "compare" {
+      def flags = _condition_flag_effect(r)
+      if flags == "compare" {
          def lhs = _ny_operand(r.get("dst", ""))
          def rhs = _ny_operand(r.get("src", ""))
          if str.startswith(r.get("mnemonic", ""), "test") {
@@ -3551,10 +4111,11 @@ fn _branch_condition_expr(list rows, int idx, str cond) str {
          if cond == "negative" || cond == "non_negative" { return lhs + " " + op }
          return lhs + " " + op + " " + rhs
       }
-      if rop == "arith" && (cond == "eq" || cond == "ne" || cond == "zero" || cond == "nonzero") {
+      if flags == "result_zero" && _zero_flag_condition(cond) {
          def lhs = _ny_operand(r.get("dst", ""))
          return lhs + ((cond == "eq" || cond == "zero") ? " == 0" : " != 0")
       }
+      if flags != "preserve" { break }
       j -= 1
    }
    "last_cmp." + cond
@@ -5783,7 +6344,7 @@ fn _variables_from_rows(dict bin, list rows, dict sig0, str sig_name) list {
 
 fn variables(any source, any target=0, int max_bytes=1024) list {
    "Return decompiler symbols with use sites: locals, params, globals/imports/strings, and labels."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def rows = lift(bin, target, max_bytes)
    def tb = _target_bytes(bin, target, max_bytes)
    def sig_name = is_str(target) ? _safe_name(target, "sub") : _safe_name(tb.get("name", ""), "sub")
@@ -5956,13 +6517,14 @@ fn _param_name_for_token(dict sig, str family, str tok) str {
    while i < ps.len {
       def p = ps[i]
       if _alias_reg_for([p.get("reg", "")], canon).len > 0 || _alias_reg_for([p.get("reg", "")], tok).len > 0 {
-         return p.get("name", "")
+         return to_str(p.get("name", ""))
       }
       i += 1
    }
    ""
 }
 
+@returns_owned
 fn _clean_expr_with_sig(dict sig, list rows, str expr0) str {
    if sig.get("params", []).len == 0 { return expr0 }
    def expr = str.strip(expr0)
@@ -5993,9 +6555,18 @@ fn _clean_expr_with_sig(dict sig, list rows, str expr0) str {
       if _symbol_is_name_char(ch) {
          def start = i
          while i < expr.len && _symbol_is_name_char(load8(expr, i)) { i += 1 }
-         def tok = slice(expr, start, i, 1)
-         def pname = _param_name_for_token(sig, family, tok)
-         out = out + (pname.len > 0 ? pname : tok)
+         ;; Keep the byte scanner in typed string storage. Generic slice()
+         ;; returns tagged any; mixing it with a native string in a ternary
+         ;; can cross the representation boundary without conversion.
+         mut str tok = ""
+         mut j = start
+         while j < i {
+            tok = tok + chr(load8(expr, j))
+            j += 1
+         }
+         def str pname = _param_name_for_token(sig, family, tok)
+         if pname.len > 0 { out = out + pname }
+         else { out = out + tok }
       } else {
          out = out + chr(ch)
          i += 1
@@ -7448,7 +8019,7 @@ fn type_recovery(any source, any target=0, any opts=dict()) dict {
    signatures, and optional clean rendered text. It intentionally reports
    evidence instead of inventing source-level names."
    def maxb = int(opts.get("max_bytes", 512))
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    if !bin.get("ok", false) { return {"kind": "type_recovery", "ok": false, "locals": [], "calls": [], "structs": []} }
    def tb = _target_bytes(bin, target, maxb)
    def rows = lift(bin, target, maxb)
@@ -7467,7 +8038,7 @@ fn type_recovery(any source, any target=0, any opts=dict()) dict {
 
 fn function_model(any source, any target=0, int max_bytes=1024) dict {
    "Return Ny decompiler function metadata: rows, labels, refs, CFG, frame, signature, and call args."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def tb = _target_bytes(bin, target, max_bytes)
    def raw = disassemble(bin, target, max_bytes)
    def rows = _lift_rows(bin, raw)
@@ -7506,7 +8077,7 @@ fn function_model(any source, any target=0, int max_bytes=1024) dict {
 
 fn function_signature(any source, any target=0, any opts=dict()) dict {
    "Return the ABI signature guess for a function, including local live-in uses and incoming call evidence."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def maxb = int(opts.get("max_bytes", 512))
    def tb = _target_bytes(bin, target, maxb)
    def rows = lift(bin, target, maxb)
@@ -7524,7 +8095,7 @@ fn semantic_summary(any source, any target=0, any opts=dict()) dict {
    branch dependencies, input surfaces, crackme targets, and concrete next-step
    recommendations. It is intentionally data-first so UIs/tools do not need to
    parse pseudocode."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin = analyze(source, opts)
    if !bin.get("ok", false) { return {"ok": false, "kind": "semantic_summary", "reason": bin.get("reason", "load_failed")} }
    def maxb = int(is_dict(opts) ? opts.get("max_bytes", 1024) : 1024)
    def model = function_model(bin, target, maxb)
@@ -8000,7 +8571,7 @@ fn _harness_watch(any spec) any {
 fn symbolic_harness(any source, any target=0, any opts=dict()) dict {
    "Create a decompiler-backed symbolic harness: project, state, simgr, model, and predicates."
    def maxb = int(opts.get("max_bytes", 4096))
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    mut proj = symbolic_project(bin, target, maxb)
    if !proj.get("ok", false) { return proj.set("kind", "symbolic_harness") }
    proj = _apply_harness_project_opts(proj, bin, opts)
@@ -8453,7 +9024,7 @@ fn state_machines(any source, any target=0, int max_bytes=2048) list {
    "Recover switch-dispatcher state machines from lifted rows.
    Each machine records selector, case targets, string clues, and proven
    transitions back to the dispatcher."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    _state_machines_from_rows(bin, lift(bin, target, max_bytes))
 }
 
@@ -9105,17 +9676,27 @@ fn _row_def_intersects_symbols(dict row, list target) bool {
 }
 
 fn _row_def_intersects_operand(dict row, str op) bool {
+   if row.get("family", "") == "x86" {
+      def read = _x86_register_slice(op)
+      if read.len > 0 {
+         def operation = row.get("op", "")
+         if operation == "assign" || operation == "arith" {
+            if row.get("dst_kind", "") == "reg" && _x86_write_intersects(_x86_register_slice(row.get("dst", "")), read) { return true }
+            if row.get("dst2_kind", "") == "reg" && _x86_write_intersects(_x86_register_slice(row.get("dst2", "")), read) { return true }
+            return false
+         }
+         for name in _row_defs(row) {
+            def written = _x86_register_slice(name)
+            if _x86_write_intersects(written, read) { return true }
+         }
+         return false
+      }
+   }
    _row_def_intersects_symbols(row, _slice_operand_symbols(op))
 }
 
 fn _clean_flag_preserving_between_compare_and_branch(dict row) bool {
-   def op = row.get("op", "")
-   if op == "assign" { return true }
-   if op == "stack" {
-      def m = row.get("mnemonic", "")
-      return m == "push" || m == "pop" || m == "leave"
-   }
-   false
+   _condition_flag_effect(row) == "preserve"
 }
 
 fn _clean_compare_feeds_later_branch(list rows, int idx) bool {
@@ -9512,6 +10093,13 @@ fn _clean_skip_map(list rows, dict facts0) dict {
          }
          i += 1
       }
+   }
+   ;; Observable instruction effects cannot be eliminated by value-only
+   ;; rewrite candidates or renderer-specific setup recognition.
+   i = 0
+   while i < rows.len {
+      if rows[i].get("may_trap", false) || rows[i].get("observable_effect", false) { out = out.set(to_str(i), false) }
+      i += 1
    }
    out
 }
@@ -10431,6 +11019,30 @@ fn _clean_magic_signed_div3_expr(dict bin, list rows, int row_idx, str dst, str 
    _clean_paren(x_mul) + " / 3"
 }
 
+;; Symbolic counterpart of the scalar interval evaluator. The parent
+;; expression and incoming value must denote the pre-instruction state.
+@returns_owned
+fn _scalar_extract_expr(str parent, dict reg) str {
+   def bits = int(reg.get("bits", 0))
+   def offset = int(reg.get("offset", 0))
+   if bits == 64 && offset == 0 { return parent }
+   def mask = to_str((1 << bits) - 1)
+   def shifted = offset == 0 ? parent : ("(" + parent + " >> " + to_str(offset) + ")")
+   "(" + shifted + " & " + mask + ")"
+}
+
+@returns_owned
+fn _scalar_insert_expr(str parent, dict reg, str value) str {
+   def bits = int(reg.get("bits", 0))
+   def offset = int(reg.get("offset", 0))
+   if bits == 64 { return value }
+   def mask = to_str((1 << bits) - 1)
+   def low = "(" + value + " & " + mask + ")"
+   if reg.get("zero_upper", false) { return low }
+   def shifted = offset == 0 ? low : ("(" + low + " << " + to_str(offset) + ")")
+   "((" + parent + " & ~(" + mask + " << " + to_str(offset) + ")) | " + shifted + ")"
+}
+
 fn _clean_operand_expr_at(dict bin, list rows, int before_idx, str op0, int depth=0, bool cross_forward_branches=false, list preserve=[]) str {
    def op = str.strip(op0)
    if op.len == 0 { return "" }
@@ -10479,7 +11091,43 @@ fn _clean_operand_expr_at(dict bin, list rows, int before_idx, str op0, int dept
          guard += 1
          continue
       }
-      if _row_def_intersects_symbols(r, op_syms) {
+      if _row_def_intersects_operand(r, op) {
+         ;; A partial write is a reaching definition, not necessarily a
+         ;; complete replacement for the requested register value.
+         if r.get("family", "") == "x86" && (rop == "assign" || rop == "arith") && r.get("kind", "") != "wide_div" && r.get("kind", "") != "wide_mul" {
+            def read_slice = _x86_register_slice(op)
+            def write_slice = _x86_register_slice(r.get("dst", ""))
+            if read_slice.len > 0 && write_slice.len > 0 && rop == "assign" && r.get("mnemonic", "") == "mov" {
+               def literal = _clean_literal_int_value(r.get("src", ""))
+               if literal.get("ok", false) && int(read_slice.get("bits", 0)) <= 64 && int(write_slice.get("bits", 0)) <= 64 {
+                  if _x86_slice_covers(write_slice, read_slice) {
+                     def value = _x86_slice_write(0, write_slice, int(literal.get("value", 0)))
+                     return to_str(_x86_slice_read(value, read_slice))
+                  }
+                  def parent = _clean_operand_expr_at(bin, rows, j - 1, read_slice.get("base", ""), depth + 1, cross_forward_branches, preserve)
+                  def prior = _clean_literal_int_value(parent)
+                  if prior.get("ok", false) {
+                     def value = _x86_slice_write(int(prior.get("value", 0)), write_slice, int(literal.get("value", 0)))
+                     return to_str(_x86_slice_read(value, read_slice))
+                  }
+               }
+            }
+            if read_slice.len > 0 && write_slice.len > 0 && !_x86_slice_covers(write_slice, read_slice) {
+               if rop == "assign" && r.get("mnemonic", "") == "mov" && !cross_forward_branches &&
+                  int(read_slice.get("bits", 0)) <= 64 && int(write_slice.get("bits", 0)) < 64 &&
+                  _operand_kind(r.get("src", "")) != "mem" {
+                  def base = read_slice.get("base", "")
+                  def prior = _clean_operand_expr_at(bin, rows, j - 1, base, depth + 1, false, preserve)
+                  def incoming = _clean_operand_expr_at(bin, rows, j - 1, r.get("src", ""), depth + 1, false, preserve)
+                  def expr = _scalar_extract_expr(_scalar_insert_expr(prior, write_slice, incoming), read_slice)
+                  if prior != base && !_symbols_intersect(_symbols_from_text(expr), _slice_symbol_aliases(base)) &&
+                     !_clean_value_symbols_redefined_between(bin, rows, j, before_idx, r.get("family", ""), expr) {
+                     return expr
+                  }
+               }
+               return _ny_operand_ref_bin(bin, op, dict())
+            }
+         }
          if rop == "assign" {
             if _clean_row_saves_recent_call_result(rows, j) {
                return _ny_operand_ref_bin(bin, r.get("dst", ""), r.get("ref", dict()))
@@ -10528,7 +11176,7 @@ fn _clean_operand_expr_at(dict bin, list rows, int before_idx, str op0, int dept
             def rk = r.get("kind", "")
             def dst = r.get("dst", "")
             def sym = r.get("operator", "")
-            if rk == "zeroing_idiom" { return "0" }
+            if rk == "zeroing_idiom" { return _x86_vector_logic(r.get("mnemonic", "")) ? _vector_logic_expr(r, "", "") : "0" }
             if rk == "imm_load" { return _ny_operand_ref_bin(bin, r.get("src", ""), r.get("ref", dict())) }
             if sym == "-" {
                def magic_div = _clean_magic_signed_div3_expr(bin, rows, j, dst, r.get("src", ""), depth)
@@ -10543,16 +11191,30 @@ fn _clean_operand_expr_at(dict bin, list rows, int before_idx, str op0, int dept
                def right = _clean_operand_expr_at(bin, rows, j - 1, r.get("src2", ""), depth + 1, cross_forward_branches, preserve)
                return _clean_binary_expr(left, "*", right)
             }
+            if rk == "vector_logic" {
+               def left = _clean_operand_expr_at(bin, rows, j - 1, dst, depth + 1, cross_forward_branches, preserve)
+               def right = _clean_operand_expr_at(bin, rows, j - 1, r.get("src", ""), depth + 1, cross_forward_branches, preserve)
+               return _vector_logic_expr(r, _clean_paren(left), _clean_paren(right))
+            }
+            if rk == "wide_div" {
+               ;; Division is a single trapping, two-result operation. Do not
+               ;; duplicate or move it by substituting a quotient expression
+               ;; into a later consumer. The original result remains live.
+               return _ny_operand_bin(bin, op)
+            }
             if rk == "wide_mul" {
                def left = _clean_operand_expr_at(bin, rows, j - 1, r.get("src", ""), depth + 1, cross_forward_branches, preserve)
                def right = _clean_operand_expr_at(bin, rows, j - 1, r.get("src2", ""), depth + 1, cross_forward_branches, preserve)
                def bits = int(r.get("bits", _clean_operand_bits(r.get("src2", ""))))
                def prefix = r.get("signed", false) ? "smul" : "umul"
-               def target = _slice_operand_symbols(op)
-               if _symbols_intersect(_slice_symbol_aliases(r.get("dst2", "")), target) {
-                  return prefix + "hi" + to_str(bits) + "(" + left + ", " + right + ")"
-               }
-               return prefix + "lo" + to_str(bits) + "(" + left + ", " + right + ")"
+               def read = _x86_register_slice(op)
+               def low = _x86_register_slice(r.get("dst", ""))
+               def high = _x86_register_slice(r.get("dst2", ""))
+               def slot = _x86_result_slot(low, high, read)
+               if slot == 0 { return _ny_operand_bin(bin, op) }
+               def written = slot == 2 ? high : low
+               if int(read.get("offset", 0)) != int(written.get("offset", 0)) || int(read.get("bits", 0)) < bits { return _ny_operand_bin(bin, op) }
+               return prefix + (slot == 2 ? "hi" : "lo") + to_str(bits) + "(" + left + ", " + right + ")"
             }
             if rk == "arith3" {
                def left = _clean_operand_expr_at(bin, rows, j - 1, r.get("src", ""), depth + 1, cross_forward_branches, preserve)
@@ -10793,19 +11455,23 @@ fn _clean_setcc_divmod_expr(dict bin, list rows, int row_idx, dict row, int dept
    def cond = row.get("condition", "")
    if !(cond == "eq" || cond == "ne" || cond == "zero" || cond == "nonzero") { return "" }
    def cmp = rows[row_idx - 1]
-   if cmp.get("op", "") != "compare" { return "" }
+   if cmp.get("op", "") != "compare" || cmp.get("mnemonic", "") != "test" { return "" }
    def lhs = _canonical_value_reg(_rows_family(rows), cmp.get("dst", ""))
    def rhs = _canonical_value_reg(_rows_family(rows), cmp.get("src", ""))
    if lhs.len == 0 || lhs != rhs { return "" }
    def div = rows[row_idx - 2]
-   if div.get("op", "") != "arith" || !(div.get("kind", "") == "signed_div" || div.get("kind", "") == "unsigned_div") { return "" }
-   mut dividend = _clean_operand_expr_at(bin, rows, row_idx - 3, div.get("dst", ""), depth + 1, true)
+   if div.get("op", "") != "arith" || div.get("kind", "") != "wide_div" { return "" }
+   ;; Only a test of the actual remainder may become a divisibility predicate.
+   def rem = _canonical_value_reg(_rows_family(rows), div.get("dst2", ""))
+   if rem.len == 0 || lhs != rem { return "" }
+   ;; Canonical aliases are not sufficient: AL and AH are disjoint lanes.
+   if str.lower(cmp.get("dst", "")) != str.lower(div.get("dst2", "")) || str.lower(cmp.get("src", "")) != str.lower(div.get("dst2", "")) { return "" }
+   def hi = _clean_operand_expr_at(bin, rows, row_idx - 3, div.get("dst2", ""), depth + 1, true)
+   def lo = _clean_operand_expr_at(bin, rows, row_idx - 3, div.get("dst", ""), depth + 1, true)
    def divisor = _clean_operand_expr_at(bin, rows, row_idx - 3, div.get("src", ""), depth + 1, true)
-   if dividend.len == 0 || divisor.len == 0 { return "" }
-   if str.find(dividend, "mem(") >= 0 || str.find(dividend, "sext8(") >= 0 || str.find(dividend, "zext8(") >= 0 {
-      dividend = _ny_operand_ref_bin(bin, div.get("dst", ""), dict())
-   }
-   _clean_paren(dividend) + " % " + _clean_paren(divisor) + ((cond == "eq" || cond == "zero") ? " == 0" : " != 0")
+   if hi.len == 0 || lo.len == 0 || divisor.len == 0 { return "" }
+   def prefix = div.get("signed", false) ? "srem_wide" : "urem_wide"
+   prefix + to_str(div.get("bits", 0)) + "(" + hi + ", " + lo + ", " + divisor + ")" + ((cond == "eq" || cond == "zero") ? " == 0" : " != 0")
 }
 
 fn _clean_select_expr(str cond0, str then0, str else0) str {
@@ -11020,29 +11686,9 @@ fn _clean_byte_at_expr(str base, int idx) str {
 }
 
 fn _clean_byte_reg_lane(str op0) dict {
-   def s = _normalized_token(_ny_operand(op0))
-   if s == "al" { return {"ok": true, "base": "rax", "lane": 0} }
-   if s == "ah" { return {"ok": true, "base": "rax", "lane": 1} }
-   if s == "bl" { return {"ok": true, "base": "rbx", "lane": 0} }
-   if s == "bh" { return {"ok": true, "base": "rbx", "lane": 1} }
-   if s == "cl" { return {"ok": true, "base": "rcx", "lane": 0} }
-   if s == "ch" { return {"ok": true, "base": "rcx", "lane": 1} }
-   if s == "dl" { return {"ok": true, "base": "rdx", "lane": 0} }
-   if s == "dh" { return {"ok": true, "base": "rdx", "lane": 1} }
-   if s == "sil" { return {"ok": true, "base": "rsi", "lane": 0} }
-   if s == "dil" { return {"ok": true, "base": "rdi", "lane": 0} }
-   if s == "bpl" { return {"ok": true, "base": "rbp", "lane": 0} }
-   if s == "spl" { return {"ok": true, "base": "rsp", "lane": 0} }
-   if s.len >= 3 && load8(s, 0) == 114 && load8(s, s.len - 1) == 98 {
-      def mid = slice(s, 1, s.len - 1, 1)
-      mut i = 0
-      while i < mid.len {
-         if !str.ascii_is_digit(load8(mid, i)) { return dict() }
-         i += 1
-      }
-      if mid.len > 0 { return {"ok": true, "base": "r" + mid, "lane": 0} }
-   }
-   dict()
+   def r = _x86_register_slice(_normalized_token(_ny_operand(op0)))
+   if int(r.get("bits", 0)) != 8 { return dict() }
+   {"ok": true, "base": r.get("base", ""), "lane": int(r.get("offset", 0)) / 8}
 }
 
 fn _clean_byte_reg_expr_at(dict bin, list rows, int before_idx, str op0, int depth=0, list preserve=[]) str {
@@ -11244,7 +11890,17 @@ fn _clean_pack_or_expr(dict bin, list rows, int row_idx, str dst, str src, int d
 }
 
 fn _clean_operand_bits(str op) int {
+   def raw = str.lower(str.strip(op))
+   if str.startswith(raw, "byte ptr ") { return 8 }
+   if str.startswith(raw, "word ptr ") { return 16 }
+   if str.startswith(raw, "dword ptr ") { return 32 }
+   if str.startswith(raw, "qword ptr ") { return 64 }
+   if str.startswith(raw, "xmmword ptr ") { return 128 }
+   if str.startswith(raw, "ymmword ptr ") { return 256 }
+   if str.startswith(raw, "zmmword ptr ") { return 512 }
    def s = _normalized_token(_ny_operand(op))
+   def reg = _x86_register_slice(s)
+   if reg.len > 0 { return int(reg.get("bits", 0)) }
    if s.len == 0 { return 0 }
    if (s == "rax" || s == "rbx" || s == "rcx" || s == "rdx" || s == "rsi" || s == "rdi" ||
       s == "rbp" || s == "rsp" || s == "rip"){ return 64 }
@@ -11926,6 +12582,11 @@ fn _clean_store_src_expr_at(dict bin, list rows, int before_idx, str src0) str {
    }
    if kind == "mem" { return _ny_operand_ref_bin(bin, src, dict()) }
    if kind != "reg" { return _clean_operand_expr_at(bin, rows, before_idx, src) }
+   ;; Register stores must use the same slice-aware reaching definitions
+   ;; as return values, not a separate textual alias scan.
+   if _rows_family(rows) == "x86" && _x86_register_slice(src).len > 0 {
+      return _clean_operand_expr_at(bin, rows, before_idx, src)
+   }
    def src_name = str.lower(_ny_operand(src))
    def src_alias = _slice_symbol_aliases(src_name)
    mut j = before_idx
@@ -13500,6 +14161,7 @@ fn _clean_drop_redundant_gotos_fixed(str text) str {
 
 fn _clean_rendered_expr_has_side_effect_call(str expr0) bool {
    def expr = str.strip(expr0)
+   if str.find(expr, "div_wide") >= 0 || str.find(expr, "rem_wide") >= 0 || str.find(expr, "divmod_wide") >= 0 { return true }
    mut i = 0
    while i < expr.len {
       def ch = load8(expr, i)
@@ -18312,16 +18974,17 @@ fn _clean_render_text_has_token(str text, str tok) bool {
 }
 
 fn _clean_render_text_has_alias(str text, str tok) bool {
-   def aliases = _slice_symbol_aliases(tok)
-   mut i = 0
-   while i < aliases.len {
-      if _clean_render_text_has_token(text, aliases[i]) { return true }
-      i += 1
+   def reg = _x86_register_slice(tok)
+   if reg.len == 0 { return _clean_render_text_has_token(text, tok) }
+   for name in _symbols_from_text(text) {
+      if _x86_slice_overlap(reg, _x86_register_slice(name)) { return true }
    }
    false
 }
 
 fn _clean_rendered_pure_temp_rhs(str rhs) bool {
+   ;; A dead quotient does not make an architectural divide fault dead.
+   if str.find(rhs, "div_wide") >= 0 || str.find(rhs, "rem_wide") >= 0 || str.find(rhs, "divmod_wide") >= 0 { return false }
    if rhs.len == 0 { return false }
    if str.find(rhs, "=") >= 0 { return false }
    mut i = 0
@@ -18353,6 +19016,15 @@ fn _clean_rendered_accumulator_rhs(str lhs, str rhs) bool {
    str.find(rhs, " + ") >= 0 && (str.find(rhs, "mem(") >= 0 || str.find(rhs, "[") >= 0)
 }
 
+;; Rendered assignments must cover all of a prior register value before
+;; a dead-store scan may stop. Non-register temporaries retain exact names.
+fn _clean_rendered_write_covers(str dst, str prior) bool {
+   def write = _x86_register_slice(dst)
+   def read = _x86_register_slice(prior)
+   if write.len > 0 && read.len > 0 { return _x86_slice_covers(write, read) }
+   dst == prior
+}
+
 fn _clean_rendered_alias_appears_after(list lines, int idx, str lhs) bool {
    mut j = idx + 1
    while j < lines.len {
@@ -18362,7 +19034,7 @@ fn _clean_rendered_alias_appears_after(list lines, int idx, str lhs) bool {
          continue
       }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return _clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return true }
@@ -18382,7 +19054,7 @@ fn _clean_rendered_temp_dead_after(list lines, int idx, str lhs) bool {
       if _clean_rendered_label_name(raw).len > 0 { return false }
       if _clean_raw_goto_label(raw).len > 0 { return false }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -18402,7 +19074,7 @@ fn _clean_rendered_temp_dead_after_labels_ok(list lines, int idx, str lhs) bool 
       }
       if _clean_raw_goto_label(raw).len > 0 { return false }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -18430,7 +19102,7 @@ fn _clean_rendered_temp_dead_after_block_close(list lines, int idx, str lhs) boo
       if (_clean_rendered_label_name(raw).len > 0 || _clean_raw_goto_label(raw).len > 0 ||
          _clean_rendered_is_return(raw)){ return false }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -18445,7 +19117,7 @@ fn _clean_rendered_temp_dead_after_block_close(list lines, int idx, str lhs) boo
          continue
       }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -18479,7 +19151,7 @@ fn _clean_rendered_temp_unused_after_call(list lines, int call_idx, str lhs) boo
          continue
       }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -18549,7 +19221,7 @@ fn _clean_rendered_alias_unused_after_anywhere(list lines, int idx, str lhs) boo
          continue
       }
       def parts = _clean_rendered_assignment_parts(raw)
-      if parts.len > 0 && _symbols_intersect(_slice_symbol_aliases(parts.get("lhs", "")), _slice_symbol_aliases(lhs)) {
+      if parts.len > 0 && _clean_rendered_write_covers(parts.get("lhs", ""), lhs) {
          return !_clean_render_text_has_alias(parts.get("rhs", ""), lhs)
       }
       if _clean_render_text_has_alias(raw, lhs) { return false }
@@ -26126,7 +26798,7 @@ fn _pseudo_body(dict bin, list rows, int indent, any opts=dict()) str {
 
 fn ny_pseudocode(any source, any target=0, any opts=dict()) str {
    "Render recovered Nytrix-style pseudocode for a section/function/address. Set `show_disassembly` to include instruction comments."
-   mut bin = _has_decomp_header(source) ? source : load(to_str(source))
+   mut bin = analyze(source)
    if opts.contains("renames") { bin = with_renames(bin, opts.get("renames", dict())) }
    mut rows = []
    mut name = is_int(target) && int(target) > 0 ? "sub_" + str.to_hex(int(target), 0) : "entry_" + str.to_hex(entry(bin), 0)
@@ -26145,6 +26817,12 @@ fn ny_pseudocode(any source, any target=0, any opts=dict()) str {
       if is_dict(target) { name = target.get("name", name) }
    }
    def addr_for_name = is_dict(target) ? int(target.get("value", target.get("addr", 0))) : (is_int(target) ? int(target) : (is_str(target) ? _named_addr(bin, target) : 0))
+   if is_int(target) && addr_for_name > 0 {
+      def known = function_at(bin, addr_for_name)
+      if int(known.get("value", known.get("addr", 0))) == addr_for_name {
+         name = known.get("name", name)
+      }
+   }
    name = addr_for_name > 0 ? _rename_addr(bin, addr_for_name, _rename_name(bin, _safe_name(name, "sub"))) : _rename_name(bin, _safe_name(name, "sub"))
    mut lifted = []
    if is_dict(opts) && is_list(opts.get("lifted", [])) && opts.get("lifted", []).len == rows.len {
@@ -26224,11 +26902,22 @@ fn _decompile_local_labels(dict bin, list raw, list lifted) dict {
    labels
 }
 
+fn _decompile_function_name(dict bin, any target, int addr) str {
+   def fallback = "sub_" + str.to_hex(addr, 0)
+   if is_str(target) { return _safe_name(target, fallback) }
+   if is_dict(target) { return _safe_name(target.get("name", fallback), fallback) }
+   if addr > 0 {
+      def known = function_at(bin, addr)
+      if int(known.get("value", known.get("addr", 0))) == addr {
+         return _safe_name(known.get("name", fallback), fallback)
+      }
+   }
+   fallback
+}
+
 fn _decompile_structured_rows(dict bin, any target, list raw, list lifted, dict labels) dict {
    def addr = raw.len > 0 ? int(raw[0][0]) : 0
-   def target_name = is_str(target) ? target :
-   (is_dict(target) ? target.get("name", "sub_" + str.to_hex(addr, 0)) :
-      "sub_" + str.to_hex(addr, 0))
+   def target_name = _decompile_function_name(bin, target, addr)
    mut label_rows = []
    mut jump_tables = []
    mut i = 0
@@ -26253,23 +26942,157 @@ fn _decompile_structured_rows(dict bin, any target, list raw, list lifted, dict 
    }
 }
 
+fn _fast_known_call_arity(dict bin, int target, str name) int {
+   def fixed = _call_known_fixed_arg_count(name)
+   if fixed >= 0 { return fixed }
+   if target <= 0 { return -1 }
+   def known = function_at(bin, target)
+   if int(known.get("value", known.get("addr", 0))) != target { return -1 }
+   def callee = _signature_guess(lift(bin, known, 128))
+   mut argc = -1
+   for p in callee.get("params", []) {
+      argc = max(argc, _param_abi_index(callee.get("abi", ""), p) + 1)
+   }
+   argc
+}
+
+fn _fast_render_signature(dict bin, list rows, dict labels) dict {
+   def sig = _signature_guess(rows)
+   def regs = _abi_profile(_rows_family(rows)).get("args", [])
+   mut params = []
+   mut last = -1
+   for p in sig.get("params", []) {
+      last = max(last, _param_abi_index(sig.get("abi", ""), p))
+   }
+   ;; A forwarding function may never read its incoming registers explicitly.
+   mut written = dict()
+   mut ri = 0
+   while ri < rows.len {
+      def row = rows[ri]
+      def op = row.get("op", "")
+      def target = int(row.get("target", 0))
+      if op == "call" || (op == "branch" && row.get("condition", "") == "always" && target > 0 && !labels.contains(to_str(target))) {
+         def argc = _fast_known_call_arity(bin, target, row.get("target_name", ""))
+         mut ai = 0
+         while ai < min(argc, regs.len) {
+            if !written.get(regs[ai], false) { last = max(last, ai) }
+            ai += 1
+         }
+         if op == "call" {
+            for reg in regs { written = written.set(reg, true) }
+         }
+      } elif op == "assign" || op == "arith" {
+         def reg = _alias_reg_for(regs, row.get("dst", ""))
+         if reg.len > 0 { written = written.set(reg, true) }
+      }
+      ri += 1
+   }
+   ;; The signature must follow ABI argument order, not first-use order.
+   mut i = 0
+   while i <= last && i < regs.len {
+      params = params.append({"name": "arg" + to_str(i), "reg": regs[i], "kind": "abi_guess"})
+      i += 1
+   }
+   sig.set("params", params)
+}
+
+fn _fast_render_return_reg(list rows, int idx) str {
+   def rets = _abi_profile(_rows_family(rows)).get("returns", [])
+   if rets.len == 0 { return "" }
+   def reg = rets[0]
+   mut j = idx - 1
+   while j >= 0 {
+      def row = rows[j]
+      def op = row.get("op", "")
+      if op == "call" || op == "syscall" { return reg }
+      if op == "return" || op == "branch" { break }
+      def dst = row.get("dst", "")
+      if (op == "assign" || op == "arith" || op == "stack") && _alias_reg_for(rets, dst) == reg {
+         ;; A narrow write still leaves the rest of the return register live.
+         if dst == reg || dst == "eax" || dst == "w0" { return dst }
+         return reg
+      }
+      j -= 1
+   }
+   ;; A join may receive a return value from more than one predecessor.
+   j = 0
+   while j < idx {
+      def row = rows[j]
+      def op = row.get("op", "")
+      if op == "call" || op == "syscall" ||
+         ((op == "assign" || op == "arith" || op == "stack") && _alias_reg_for(rets, row.get("dst", "")) == reg) { return reg }
+      j += 1
+   }
+   ""
+}
+
+fn _fast_render_call(dict bin, list rows, int idx, str name) str {
+   def family = _rows_family(rows)
+   def regs = _abi_profile(family).get("args", [])
+   def target = int(rows[idx].get("target", 0))
+   mut argc = _fast_known_call_arity(bin, target, name)
+   if argc < 0 {
+      ;; Preserve explicit argument register setup even when the callee is unknown.
+      mut j = idx - 1
+      while j >= 0 && idx - j <= 24 {
+         def r = rows[j]
+         def op = r.get("op", "")
+         if op == "call" || op == "branch" || op == "syscall" || op == "return" { break }
+         if op == "assign" || op == "arith" {
+            def reg = _alias_reg_for(regs, r.get("dst", ""))
+            if reg.len > 0 { argc = max(argc, _abi_arg_index(family, reg) + 1) }
+         }
+         j -= 1
+      }
+   }
+   mut args = []
+   mut i = 0
+   while i < min(argc, regs.len) {
+      args = args.append(regs[i])
+      i += 1
+   }
+   if argc < 0 { return name + "(/* unknown arguments */)" }
+   name + "(" + str.join(args, ", ") + ")"
+}
+
+fn _fast_render_condition(list rows, int idx, str mnemonic, str cond0) str {
+   mut cond = cond0
+   if cond.len == 0 && str.startswith(mnemonic, "cmov") {
+      cond = _branch_condition("x86_64", "j" + slice(mnemonic, 4, mnemonic.len, 1))
+   } elif cond.len == 0 && str.startswith(mnemonic, "set") {
+      cond = _branch_condition("x86_64", "j" + slice(mnemonic, 3, mnemonic.len, 1))
+   }
+   if cond.len == 0 { return "condition(" + repr(mnemonic) + ")" }
+   _branch_condition_expr(rows, idx, cond)
+}
+
 @returns_owned
 fn _decompile_fast_text(dict bin, any target, list raw, list lifted, dict labels, bool show_disassembly=false) str {
    def addr = raw.len > 0 ? int(raw[0][0]) : 0
    def default_name = "sub_" + str.to_hex(addr, 0)
-   def base_name = is_str(target) ? target :
-   (is_dict(target) ? target.get("name", default_name) : default_name)
-   def safe_name = _safe_name(base_name, default_name)
+   def safe_name = _safe_name(_decompile_function_name(bin, target, addr), default_name)
    def name = addr > 0 ? _rename_addr(bin, addr, _rename_name(bin, safe_name)) : safe_name
-   def sig = _signature_main_aliases(_signature_guess(lifted), name).set("name", name)
+   def sig = _signature_main_aliases(_fast_render_signature(bin, lifted, labels), name).set("name", name)
    mut b = str.Builder(max(128, lifted.len * 48))
    b = str.builder_append(b, "fn " + name + "(" + _signature_param_text(sig) + "){\n")
+   ;; Bind ABI registers explicitly at entry; later writes retain register semantics.
+   def params = sig.get("params", [])
+   mut pi = 0
+   while pi < params.len {
+      def p = params[pi]
+      def reg = p.get("reg", "")
+      if reg.len > 0 {
+         b = str.builder_append(b, "  " + reg + " = " + p.get("name", "") + "\n")
+      }
+      pi += 1
+   }
    mut i = 0
    while i < lifted.len {
       def row = lifted[i]
       def mnemonic = row.get("mnemonic", "")
       def operands = row.get("operands", "")
-      def effect = str(row.get("effect", ""))
+      def effect0 = row.get("effect", "")
+      mut effect = is_str(effect0) ? effect0 : ""
       def row_addr = int(row.get("addr", 0))
       def label = labels.get(to_str(row_addr), "")
       if label.len > 0 { b = str.builder_append(b, "  " + label + ":\n") }
@@ -26279,24 +27102,69 @@ fn _decompile_fast_text(dict bin, any target, list raw, list lifted, dict labels
       }
       def op = str(row.get("op", "insn"))
       if op == "assign" || op == "arith" || op == "compare" || op == "stack" {
+         def kind = row.get("kind", "")
+         if _x86_vector_logic(mnemonic) {
+            def dst = _ny_operand(row.get("dst", ""))
+            def src = _ny_operand(row.get("src", ""))
+            def ternary = row.get("args", []).len > 2
+            def lhs = ternary ? src : dst
+            def rhs = ternary ? _ny_operand(row.get("src2", "")) : src
+            effect = str(dst + " = " + _vector_write_expr(row, _vector_logic_expr(row, lhs, rhs)))
+         } elif mnemonic == "leave" {
+            effect = "leave_frame()"
+         } elif kind == "cmovcc" {
+            effect = _ny_operand(row.get("dst", "")) + " = " +
+               _clean_select_expr(_fast_render_condition(lifted, i, mnemonic, row.get("condition", "")),
+                  _ny_operand(row.get("src", "")), _ny_operand(row.get("dst", "")))
+         } elif kind == "setcc" {
+            effect = _ny_operand(row.get("dst", "")) + " = bool(" +
+               _fast_render_condition(lifted, i, mnemonic, row.get("condition", "")) + ")"
+         } elif kind == "sign_extend_acc" {
+            effect = _ny_operand(row.get("dst", "")) + " = " +
+               _sext_expr(row.get("src", ""), _ny_operand(row.get("src", "")))
+         }
+         if effect.len == 0 { effect = "insn(" + repr(mnemonic + " " + operands) + ")" }
          b = str.builder_append(b, "  " + effect + "\n")
       } elif op == "call" {
-         b = str.builder_append(b, "  call " + row.get("target_name", "call_target") + "\n")
+         def call = _fast_render_call(bin, lifted, i, row.get("target_name", "call_target"))
+         def rets = _abi_profile(_rows_family(lifted)).get("returns", [])
+         def prefix = rets.len > 0 ? (rets[0] + " = ") : ""
+         b = str.builder_append(b, "  " + prefix + call + "\n")
       } elif op == "syscall" {
          b = str.builder_append(b, "  " + (effect.len > 0 ? effect : "syscall") + "\n")
       } elif op == "branch" {
          def to = int(row.get("target", 0))
          def condition = str(row.get("condition", ""))
-         def label_name = labels.get(to_str(to), to > 0 ? ("0x" + str.to_hex(to, 0)) : "computed_target")
+         mut label_name = labels.get(to_str(to), to > 0 ? ("0x" + str.to_hex(to, 0)) : "computed_target")
+         if to > 0 && !labels.contains(to_str(to)) {
+            def known = function_at(bin, to)
+            if int(known.get("value", known.get("addr", 0))) == to {
+               label_name = _rename_addr(bin, to, _safe_name(known.get("name", label_name), label_name))
+            }
+         }
          if condition == "always" {
-            b = str.builder_append(b, "  goto " + label_name + "\n")
+            if to > 0 && !labels.contains(to_str(to)) && label_name != _hex(to) && label_name != ("0x" + str.to_hex(to, 0)) {
+               b = str.builder_append(b, "  return " + _fast_render_call(bin, lifted, i, label_name) + "\n")
+            } else {
+               b = str.builder_append(b, "  goto " + label_name + "\n")
+            }
          } else {
             def predicate = _branch_condition_expr(lifted, i, condition)
             b = str.builder_append(b, "  if " + predicate +
                "{ goto " + label_name + " }\n")
          }
       } elif op == "return" {
-         b = str.builder_append(b, "  return\n")
+         def reg = _fast_render_return_reg(lifted, i)
+         mut value = reg
+         ;; Share constant register reconstruction even in the fast renderer.
+         ;; Never cross a control-flow join or speculate on unknown inputs.
+         ;; A label on any predecessor in the scanned region makes a
+         ;; linear reaching definition insufficient to prove a constant.
+         if reg.len > 0 && _rows_family(lifted) == "x86" && labels.len == 0 {
+            def expr = _clean_operand_expr_at(bin, lifted, i - 1, reg)
+            if _clean_literal_int_value(expr).get("ok", false) { value = expr }
+         }
+         b = str.builder_append(b, "  return" + (value.len > 0 ? (" " + value) : "") + "\n")
       } elif op == "nop" {
          ;; Architecture landing pads and no-op instructions have no source-level effect.
       }
@@ -26312,13 +27180,12 @@ fn _decompile_trailing_after_ret(list rows, int unsupported_index, str arch_name
    def ret = rows[unsupported_index - 1]
    if str(ret[1]) != "ret" { return -1 }
    def ret_end = int(ret[0]) + int(ret[3])
-   def unsupported_addr = int(rows[unsupported_index][0])
    mut i = 0
    while i < unsupported_index - 1 {
       def row = rows[i]
       if dasm.instruction_kind(arch_name, str(row[1])) == "branch" {
          def target = _row_target(arch_name, int(row[0]), str(row[2]))
-         if target == 0 || (target >= ret_end && target <= unsupported_addr) { return -1 }
+         if target == 0 || (target >= ret_end && target <= int(rows[rows.len - 1][0])) { return -1 }
       }
       i += 1
    }
@@ -26326,8 +27193,8 @@ fn _decompile_trailing_after_ret(list rows, int unsupported_index, str arch_name
 }
 
 fn decompile(any source, any target=0, any opts=dict()) dict {
-   "Return source-style Ny pseudocode and lifted CFG rows. Set `show_disassembly` to include instruction comments or `clean` to enable aggressive cleanup."
-   def loaded_bin = _has_decomp_header(source) ? source : load(to_str(source))
+   "Return source-style Ny pseudocode and lifted CFG rows. Set `show_disassembly` for instruction comments, `clean` for aggressive cleanup, or `allow_partial` to retain a verified prefix when decoding fails."
+   def loaded_bin = analyze(source)
    def bin = opts.contains("renames") ? with_renames(loaded_bin, opts.get("renames", dict())) : loaded_bin
    if !bin.get("ok", false) { return {"ok": false, "text": "", "analysis": bin} }
    def render_opts = opts.contains("clean") ? opts : opts.set("clean", false)
@@ -26335,7 +27202,17 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
       render_opts = render_opts.set("show_disassembly", false)
    }
    def maxb = int(opts.get("max_bytes", 512))
-   def decoded_rows = disassemble(bin, target, maxb)
+   if maxb <= 0 {
+      return {"ok": false, "language": "ny", "text": "", "diagnostic": "max_bytes must be positive", "analysis": bin}
+   }
+   def selected = _target_bytes(bin, target, maxb)
+   mut decoded_rows = _decode_target_bytes(selected)
+   if decoded_rows.len == 0 {
+      return {"ok": false, "language": "ny", "text": "", "diagnostic": "no decodable instructions for " + to_str(target), "analysis": bin}
+   }
+   mut stop_stage = ""
+   mut stop_addr = 0
+   mut stop_message = ""
    mut ri = 0
    while ri < decoded_rows.len {
       if str(decoded_rows[ri][1]) == "unsupported" {
@@ -26344,11 +27221,19 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
             decoded_rows = slice(decoded_rows, 0, terminal + 1, 1)
             break
          }
-         return {"ok": false, "language": "ny", "text": "", "diagnostic": "unsupported instruction in " + to_str(target) + " at " + to_str(decoded_rows[ri][0]) + ": " + to_str(decoded_rows[ri][2]), "analysis": bin}
+         def diagnostic = "unsupported instruction in " + to_str(target) + " at " + to_str(decoded_rows[ri][0]) + ": " + to_str(decoded_rows[ri][2])
+         if !opts.get("allow_partial", false) || ri == 0 {
+            return {"ok": false, "language": "ny", "text": "", "diagnostic": diagnostic, "analysis": bin}
+         }
+         stop_stage = "decode"
+         stop_addr = int(decoded_rows[ri][0])
+         stop_message = diagnostic
+         decoded_rows = slice(decoded_rows, 0, ri, 1)
+         break
       }
       ri += 1
    }
-   def lifted = _lift_rows(bin, decoded_rows)
+   mut lifted = _lift_rows(bin, decoded_rows)
    mut li = 0
    while li < lifted.len {
       def row = lifted[li]
@@ -26357,23 +27242,51 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
       op == "stack" || op == "call" || op == "syscall" || op == "branch" ||
       op == "return" || op == "nop"
       if !renderable {
-         return {"ok": false, "language": "ny", "text": "",
-            "diagnostic": "no Ny semantic lift for " + str(row.get("mnemonic", "instruction")) +
-            " at " + to_str(row.get("addr", 0)), "analysis": bin}
+         def diagnostic = "no Ny semantic lift for " + str(row.get("mnemonic", "instruction")) +
+            " at " + to_str(row.get("addr", 0))
+         if !opts.get("allow_partial", false) || li == 0 {
+            return {"ok": false, "language": "ny", "text": "", "diagnostic": diagnostic, "analysis": bin}
+         }
+         ;; A lift failure before an already noticed decoder failure is the
+         ;; first actual gap in the returned prefix. Report that gap only.
+         stop_stage = "lift"
+         stop_addr = int(row.get("addr", 0))
+         stop_message = diagnostic
+         decoded_rows = slice(decoded_rows, 0, li, 1)
+         lifted = slice(lifted, 0, li, 1)
+         break
       }
       li += 1
    }
+   ;; Use the same selected extent as decoding, not a second symbol lookup.
+   if stop_stage.len == 0 && selected.get("budget_truncated", false) {
+      stop_stage = "budget"
+      stop_addr = int(selected.get("addr", 0)) + int(selected.get("size", 0))
+      stop_message = "byte budget truncates known extent at " + to_str(stop_addr)
+      if !opts.get("allow_partial", false) {
+         return {"ok": false, "language": "ny", "text": "", "complete": false,
+            "diagnostic": stop_message, "diagnostic_stage": stop_stage, "diagnostic_addr": stop_addr, "analysis": bin}
+      }
+   }
    def local_labels = _decompile_local_labels(bin, decoded_rows, lifted)
-   if _clean_enabled(render_opts) {
+   def complete = stop_stage.len == 0
+   def diagnostic_record = {"stage": stop_stage, "addr": stop_addr, "message": stop_message}
+   def diagnostics = complete ? [] : [diagnostic_record]
+   ;; Advanced cleanup needs a complete function model. On a partial prefix,
+   ;; preserve only the semantics that were successfully decoded and lifted.
+   if _clean_enabled(render_opts) && complete {
       def clean_opts = render_opts.set("rows", decoded_rows).set("lifted", lifted)
       return {"ok": true, "language": "ny",
          "text": ny_pseudocode(bin, target, clean_opts),
-         "structured": structured(bin, target, maxb), "analysis": bin}
+         "complete": complete, "diagnostic": stop_message, "diagnostic_stage": stop_stage, "diagnostic_addr": stop_addr, "diagnostics": diagnostics,
+         "structured": structured(bin, target, maxb).set("complete", complete).set("diagnostics", diagnostics), "analysis": bin}
    }
    {"ok": true, "language": "ny",
       "text": _decompile_fast_text(bin, target, decoded_rows, lifted, local_labels,
          render_opts.get("show_disassembly", false)),
-      "structured": _decompile_structured_rows(bin, target, decoded_rows, lifted, local_labels), "analysis": bin}
+      "complete": complete, "diagnostic": stop_message, "diagnostic_stage": stop_stage, "diagnostic_addr": stop_addr, "diagnostics": diagnostics,
+      "structured": _decompile_structured_rows(bin, target, decoded_rows, lifted, local_labels)
+         .set("complete", complete).set("diagnostics", diagnostics), "analysis": bin}
 }
 
 fn _decompile_name_has(str name0, str needle) bool {
@@ -26659,7 +27572,7 @@ fn decompile_all(any source, any opts=dict()) dict {
    Returns {ok, language:'ny', functions, text, analysis} ; this is the
    whole-binary entry point, intentionally bounded by `max_functions` and
    `max_bytes` so scripts can iterate safely on large binaries."
-   mut bin = _has_decomp_header(source) ? source : load(to_str(source))
+   mut bin = analyze(source)
    if opts.contains("renames") { bin = with_renames(bin, opts.get("renames", dict())) }
    if !bin.get("ok", false) { return {"ok": false, "language": "ny", "functions": [], "text": "", "analysis": bin} }
    def max_funcs = int(opts.get("max_functions", 24))
@@ -26735,7 +27648,7 @@ fn flatten_calls(any source, any root=0, int depth=2, int max_functions=24, int 
    "Flatten direct calls from `root` like an angr-style exploration view.
    Returns ordered function nodes and edges without pretending indirect calls are
    resolved."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    mut queue = []
    if root == 0 { queue = queue.append(function_at(bin, entry(bin))) }
    elif is_dict(root) { queue = queue.append(root) }
@@ -26799,7 +27712,7 @@ fn _cg_name(dict bin, dict f) str {
 
 fn callgraph(any source, int max_functions=64) dict {
    "Build a lightweight callgraph with normalized nodes, edges, roots, leaves, SCCs, and cycles."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def fs0 = bin.contains("functions") ? bin.get("functions", []) : recover_functions(bin)
    mut selected = []
    mut node_by_addr = dict()
@@ -26874,16 +27787,23 @@ fn _call_query_name(dict bin, any query) str {
    s
 }
 
+fn _call_query_addr(any query) int {
+   if is_dict(query) { return int(query.get("value", query.get("addr", 0))) }
+   if is_int(query) { return int(query) }
+   0
+}
+
 fn callers(any source, any query, int max_functions=128) list {
    "Return normalized callgraph edges that call `query`."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def name = _call_query_name(bin, query)
+   def query_addr = _call_query_addr(query)
    def g = callgraph(bin, max_functions)
    def edges = g.get("edges", [])
    mut out = []
    mut i = 0
    while i < edges.len {
-      if edges[i].get("to", "") == name || int(edges[i].get("to_addr", 0)) == int(is_dict(query) ? query.get("value", query.get("addr", 0)) : (is_int(query) ? query : 0)) {
+      if edges[i].get("to", "") == name || (query_addr > 0 && int(edges[i].get("to_addr", 0)) == query_addr) {
          out = out.append(edges[i])
       }
       i += 1
@@ -26893,14 +27813,15 @@ fn callers(any source, any query, int max_functions=128) list {
 
 fn callees(any source, any query, int max_functions=128) list {
    "Return normalized callgraph edges called by `query`."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def name = _call_query_name(bin, query)
+   def query_addr = _call_query_addr(query)
    def g = callgraph(bin, max_functions)
    def edges = g.get("edges", [])
    mut out = []
    mut i = 0
    while i < edges.len {
-      if edges[i].get("from", "") == name || int(edges[i].get("from_addr", 0)) == int(is_dict(query) ? query.get("value", query.get("addr", 0)) : (is_int(query) ? query : 0)) {
+      if edges[i].get("from", "") == name || (query_addr > 0 && int(edges[i].get("from_addr", 0)) == query_addr) {
          out = out.append(edges[i])
       }
       i += 1
@@ -26972,7 +27893,7 @@ fn triage(any source, any opts=dict()) dict {
    "Return a bounded whole-binary analyst triage record.
    This is the fast orientation layer: imports by category, callgraph shape,
    crackme targets, and semantic summaries for the first recovered functions."
-   def bin0 = _has_decomp_header(source) ? source : load(to_str(source), opts)
+   def bin0 = analyze(source, opts)
    if !bin0.get("ok", false) { return {"ok": false, "kind": "triage", "reason": bin0.get("reason", "load_failed")} }
    def max_funcs = int(opts.get("max_functions", 8))
    def maxb = int(opts.get("max_bytes", 512))
@@ -27061,7 +27982,7 @@ fn workspace(str p, any opts=dict()) dict {
 
 fn report(any source, int string_limit=12) str {
    "Return a compact human-readable binary report."
-   def bin = _has_decomp_header(source) ? source : load(to_str(source), {"string_limit": string_limit})
+   def bin = analyze(source, {"string_limit": string_limit})
    if !bin.get("ok", false) { return "not an ELF: " + bin.get("reason", "unknown") + "\n" }
    def h = bin.get("header", dict())
    mut b = str.Builder(512)

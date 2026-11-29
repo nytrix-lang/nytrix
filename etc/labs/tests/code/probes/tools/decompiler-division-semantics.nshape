@@ -1,0 +1,258 @@
+shape rev-decompiler-division-semantics {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [division lifting register-aliases]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os as os
+use core.os.subprocess as sub
+use core.os.disasm as a
+use core.os.dis.decomp as d
+use core.os.dis.decomp.symbols (_x86_register_slice, _x86_slice_overlap, _x86_write_intersects, _x86_result_slot, _x86_slice_covers, _x86_slice_read, _x86_slice_write)
+def ah = _x86_register_slice("ah")
+def al = _x86_register_slice("al")
+def ax = _x86_register_slice("ax")
+def eax = _x86_register_slice("eax")
+def rax = _x86_register_slice("rax")
+assert(int(ah.get("offset",0)) == 8,"AH offset")
+assert(!_x86_slice_overlap(ah,al),"disjoint byte lanes")
+assert(_x86_slice_covers(ax,ah),"AX covers AH")
+assert(_x86_slice_covers(eax,rax),"EAX zero extension")
+assert(!_x86_slice_covers(ax,rax),"AX partial write")
+assert(!_x86_write_intersects(al, ah), "disjoint effective byte write")
+assert(_x86_write_intersects(eax, rax), "effective dword write")
+assert(_x86_result_slot(al, ah, al) == 1, "low result")
+assert(_x86_result_slot(al, ah, ah) == 2, "high result")
+assert(_x86_result_slot(al, ah, ax) == 0, "combined result requires merge")
+assert(_x86_slice_read(0x12345678,ah) == 0x56,"extract AH")
+assert(_x86_slice_read(0x12345678,al) == 0x78,"extract AL")
+assert(_x86_slice_write(0x12345678,ah,0xab) == 0x1234ab78,"insert AH")
+assert(_x86_slice_write(0x12345678,al,0xcd) == 0x123456cd,"insert AL")
+assert(_x86_slice_write(0x12345678,ax,0xfedc) == 0x1234fedc,"insert AX")
+assert(_x86_slice_write(0x123456789abc,eax,0xffffffff) == 0xffffffff,"zero extend EAX")
+assert(_x86_slice_write(0x12345678,al,0x1ff) == 0x123456ff,"truncate AL input")
+
+
+def code = a.unhex("f6f1f6f966f7f166f7f9f7f1f7f948f7f148f7f9c3")
+def b = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":code.len,"memsz":code.len,"load":true}],"functions":[{"name":"divide","value":4096,"size":code.len}]}
+def rows = d.lift(b,4096)
+assert(rows.len == 9,"division boundaries")
+def widths = [8,8,16,16,32,32,64,64]
+def lows = ["al","al","ax","ax","eax","eax","rax","rax"]
+def highs = ["ah","ah","dx","dx","edx","edx","rdx","rdx"]
+def divisors = ["cl","cl","cx","cx","ecx","ecx","rcx","rcx"]
+mut i = 0
+while i < 8 {
+   def r = rows[i]
+   assert(r.get("kind","") == "wide_div","division lift")
+   assert(r.get("bits",0) == widths[i],"division width")
+   assert(r.get("dst","") == lows[i],"quotient slice")
+   assert(r.get("dst2","") == highs[i],"remainder slice")
+   assert(r.get("src","") == divisors[i],"divisor")
+   assert(r.get("signed",false) == (i % 2 == 1),"signedness")
+   i += 1
+}
+def division_facts = d.facts(b,4096)
+def division_ssa = division_facts.get("ssa",dict())
+mut quotient_owned = false
+mut remainder_owned = false
+mut quotient_dependency = false
+mut remainder_dependency = false
+for value in division_ssa.get("defs",[]) {
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rax$0_8" {
+      quotient_owned = int(value.get("output_index",-1)) == 0 && value.get("output_role","") == "quotient" && value.get("may_trap",false)
+   }
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rax$8_16" {
+      remainder_owned = int(value.get("output_index",-1)) == 1 && value.get("output_role","") == "remainder" && value.get("may_trap",false)
+   }
+}
+for dep in division_ssa.get("deps",[]) {
+   if int(dep.get("row",-1)) == 0 && dep.get("output_role","") == "quotient" && dep.get("may_trap",false) { quotient_dependency = true }
+   if int(dep.get("row",-1)) == 0 && dep.get("output_role","") == "remainder" && dep.get("may_trap",false) { remainder_dependency = true }
+}
+assert(quotient_owned && remainder_owned,"division outputs retain independent SSA ownership")
+assert(quotient_dependency && remainder_dependency,"both division outputs retain trapping input dependencies")
+for dead in division_facts.get("rewrite_candidates",dict()).get("dead_defs",[]) {
+   assert(int(dead.get("row",-1)) != 0,"trapping division cannot become a dead pure assignment")
+}
+def mul_code = a.unhex("f7e1c3")
+def mul_bin = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":mul_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":mul_code.len,"memsz":mul_code.len,"load":true}],"functions":[{"name":"wide_mul","value":4096,"size":mul_code.len}]}
+def mul_ssa = d.ssa(mul_bin,4096)
+mut product_low = false
+mut product_high = false
+for value in mul_ssa.get("defs",[]) {
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rax$0_8" {
+      product_low = int(value.get("output_index",-1)) == 0 && value.get("output_role","") == "product_low"
+   }
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rdx$0_8" {
+      product_high = int(value.get("output_index",-1)) == 1 && value.get("output_role","") == "product_high"
+   }
+}
+assert(product_low && product_high,"wide multiply retains independent low/high output ownership")
+assert(d.decompile(b,4096).get("complete",false),"complete division body")
+def merge_code = a.unhex("b878563412b4abc3")
+def merge_bin = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":merge_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":merge_code.len,"memsz":merge_code.len,"load":true}],"functions":[{"name":"merge_register","value":4096,"size":merge_code.len}]}
+def merged = d.decompile(merge_bin,4096,{"clean":true})
+print("MERGED",merged.get("text",""))
+assert(merged.get("complete",false),"complete register merge body")
+def merge_text = merged.get("text", "")
+assert(str.find(merge_text,"return 305441656") >= 0 || str.find(str.lower(merge_text),"return 0x1234ab78") >= 0,"computed merged return")
+def du = d.def_use(merge_bin,4096)
+def state_rows = du.get("rows",[])
+assert(state_rows.len == 3, "physical state rows")
+assert(state_rows[0].get("state_defs",[]).len > 0, "physical definition")
+def edges = du.get("edges",[])
+mut merge_dep = false
+mut return_dep = false
+for edge in edges {
+   if edge.get("symbol","") == "rax" {
+      if int(edge.get("from_index",-1)) == 0 && int(edge.get("to_index",-1)) == 1 { merge_dep = true }
+      if int(edge.get("from_index",-1)) == 1 && int(edge.get("to_index",-1)) == 2 { return_dep = true }
+   }
+}
+assert(merge_dep, "partial AH write consumes previous parent")
+assert(return_dep, "return consumes merged parent")
+;; Independent low and high byte reaching definitions must survive parent merging.
+mut low_edge = false
+mut high_edge = false
+mut stale_high = false
+for edge in edges {
+   if int(edge.get("to_index",-1)) == 2 {
+      def symbol = edge.get("symbol","")
+      def source = int(edge.get("from_index",-1))
+      if symbol == "rax$0_8" && source == 0 { low_edge = true }
+      if symbol == "rax$8_16" && source == 1 { high_edge = true }
+      if symbol == "rax$8_16" && source == 0 { stale_high = true }
+   }
+}
+assert(low_edge, "AL lane retains independent reaching definition")
+assert(high_edge && !stale_high, "AH lane has updated reaching definition")
+def diamond_code = a.unhex("89f885c97404b412eb02b434c3")
+def diamond_bin = merge_bin.clone().set("data",diamond_code).set("segments",[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":diamond_code.len,"memsz":diamond_code.len,"load":true}]).set("functions",[{"name":"diamond","value":4096,"size":diamond_code.len}])
+def ss = d.ssa(diamond_bin,4096)
+mut high_phi = ""
+mut first_input = ""
+mut second_input = ""
+for v in ss.get("defs",[]) {
+   if v.get("symbol","") == "rax$8_16" {
+      if int(v.get("addr",0)) == 4102 { first_input = v.get("id","") }
+      if int(v.get("addr",0)) == 4106 { second_input = v.get("id","") }
+   }
+}
+assert(first_input.len > 0 && second_input.len > 0 && first_input != second_input,"distinct branch lane definitions")
+def first_lane_bucket = ss.get("by_value",dict()).get(first_input,dict())
+def second_lane_bucket = ss.get("by_value",dict()).get(second_input,dict())
+assert(first_lane_bucket.get("defs",[]).len == 1 && second_lane_bucket.get("defs",[]).len == 1,"stable lane definition-use index")
+for phi in ss.get("phis",[]) {
+   if phi.get("symbol","") == "rax$8_16" && int(phi.get("block",0)) == 4108 {
+      high_phi = phi.get("id","")
+      mut first = false
+      mut second = false
+      for input in phi.get("incoming",[]) {
+         if input.get("value","") == first_input { first = true }
+         if input.get("value","") == second_input { second = true }
+      }
+      assert(first && second && phi.get("incoming",[]).len == 2,"phi merges both branch definitions")
+   }
+}
+assert(high_phi.len > 0,"AH join phi")
+mut verified_lane_phi = false
+for phi in ss.get("phis",[]) {
+   if phi.get("symbol","") == "rax$8_16" && int(phi.get("block",0)) == 4108 {
+      verified_lane_phi = int(phi.get("incoming_count",0)) == 2 &&
+         int(phi.get("resolved_incoming_count",0)) == 2 &&
+         int(phi.get("unresolved_incoming_count",-1)) == 0
+   }
+}
+assert(verified_lane_phi,"both predecessor lane inputs are resolved")
+mut return_phi = false
+for u in ss.get("uses",[]) {
+   if int(u.get("addr",0)) == 4108 && u.get("id","") == high_phi { return_phi = true }
+}
+assert(return_phi,"return consumes joined AH lane")
+def joined_lane_bucket = ss.get("by_value",dict()).get(high_phi,dict())
+assert(joined_lane_bucket.get("defs",[]).len == 1 && joined_lane_bucket.get("uses",[]).len > 0,"joined lane value retains downstream use-def chain")
+;; Use-before-definition must create explicit live-in values instead of
+;; silently omitting dependencies from the public SSA result.
+def before_code = a.unhex("01f8c3")
+def before_bin = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":before_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":before_code.len,"memsz":before_code.len,"load":true}],"functions":[{"name":"use_before_def","value":4096,"size":before_code.len}]}
+def before_ssa = d.ssa(before_bin,4096)
+assert(before_ssa.get("liveins",dict()).contains("eax"),"read-modify-write EAX has a live-in")
+assert(before_ssa.get("liveins",dict()).contains("edi"),"source EDI has a live-in")
+assert(before_ssa.get("def_count",0) > 0 && before_ssa.get("use_count",0) > 0,"use-before-def still has complete SSA records")
+;; A loop header has an entry predecessor and a backedge. Its phi must retain
+;; both the incoming initial value and the loop-carried value.
+def loop_code = a.unhex("89f883c001ebfb")
+def loop_bin = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":loop_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":loop_code.len,"memsz":loop_code.len,"load":true}],"functions":[{"name":"loop_state","value":4096,"size":loop_code.len}]}
+def loop_cfg = d.cfg(loop_bin,4096)
+mut saw_backedge = false
+for edge in loop_cfg.get("edges",[]) {
+   if int(edge.get("from",0)) == 4098 && int(edge.get("to",0)) == 4098 { saw_backedge = true }
+}
+assert(saw_backedge,"loop CFG retains its backedge")
+def loop_ssa = d.ssa(loop_bin,4096)
+mut loop_phi = false
+for phi in loop_ssa.get("phis",[]) {
+   if phi.get("symbol","") == "eax" && int(phi.get("block",0)) == 4098 {
+      loop_phi = int(phi.get("incoming_count",0)) == 2 &&
+         int(phi.get("resolved_incoming_count",0)) == 2 &&
+         int(phi.get("unresolved_incoming_count",-1)) == 0
+   }
+}
+assert(loop_phi,"loop-carried EAX phi has entry and backedge values")
+;; Compile and execute the same divergent partial-register sequence as a real
+;; ELF function. Compare native results with Unicorn's architectural RAX state
+;; and require the production SSA graph to retain the two branch definitions.
+def native_dir = os.temp_dir() + "/ny-native-lane-" + to_str(os.pid())
+assert(int(sub.run_capture(["cmake","-E","make_directory",native_dir],[],nil,false).get("code",127)) == 0,"create native lane corpus")
+def native_src = native_dir + "/lane.c"
+assert(is_ok(os.file_write(native_src,
+   "#include <stdint.h>\n#include <stdio.h>\n" +
+   "__attribute__((naked,noinline)) uint64_t lane(unsigned x) { __asm__ volatile(\"mov $0x12345678, %eax\\n\\ttest %edi, %edi\\n\\tjz 1f\\n\\tmov $0xab, %ah\\n\\tjmp 2f\\n\\t1: mov $0xcd, %ah\\n\\t2: ret\"); }\n" +
+   "int main(void) { printf(\"%llu %llu\\n\", (unsigned long long)lane(0), (unsigned long long)lane(1)); return 0; }\n")),"write native lane fixture")
+for opt in ["-O0","-O2"] {
+   def native_bin = native_dir + "/lane" + opt
+   def compiled = sub.run_capture(["cc",opt,"-fno-pie","-no-pie",native_src,"-o",native_bin],[],nil,false)
+   assert(int(compiled.get("code",127)) == 0,"compile native lane fixture " + opt)
+   def native_result = sub.run_capture([native_bin],[],nil,false)
+   assert(str.find(native_result.get("stdout",""),"305450360 305441656") >= 0,"native branch results " + opt)
+   def native_elf = d.load(native_bin,{"recover_functions":false})
+   assert(native_elf.get("ok",false),"load native lane ELF " + opt)
+   mut lane_addr = 0
+   for frec in d.functions(native_elf) {
+      if frec.get("name","") == "lane" { lane_addr = int(frec.get("value",0)) }
+   }
+   assert(lane_addr > 0,"recover native lane function symbol " + opt)
+   def lane_symbol = d.function_at(native_elf,lane_addr)
+   def symbol_size = int(lane_symbol.get("size",0))
+   def symbol_extent = d.function_extent(native_elf,lane_addr)
+   def recovered_extent = d.function_extent(native_bin,lane_addr)
+   assert(symbol_size > 0 && int(symbol_extent.get("size",0)) == symbol_size &&
+      int(recovered_extent.get("size",0)) == symbol_size,
+      "native lane extent stays within its ELF symbol " + opt)
+   def native_rows = d.lift(native_bin,lane_addr)
+   assert(native_rows.len > 0 && int(native_rows[native_rows.len - 1].get("addr",0)) < lane_addr + symbol_size,
+      "native lane lift stays within its ELF symbol instead of scanning following functions " + opt)
+   def native_ssa = d.ssa(native_bin,lane_addr)
+   mut native_lane_phi = false
+   for phi in native_ssa.get("phis",[]) {
+      if phi.get("symbol","") == "rax$8_16" {
+         native_lane_phi = int(phi.get("incoming_count",0)) == 2 &&
+            int(phi.get("resolved_incoming_count",0)) == 2
+      }
+   }
+   assert(native_lane_phi,"native lane SSA retains both resolved predecessors " + opt)
+   def native_zero = d.emulate(native_bin,lane_addr,{"rdi":0},0,256)
+   def native_nonzero = d.emulate(native_bin,lane_addr,{"rdi":1},0,256)
+   assert(int(native_zero.get("regs",dict()).get("rax",-1)) == 305450360,"Unicorn branch-zero RAX matches native " + opt)
+   assert(int(native_nonzero.get("regs",dict()).get("rax",-1)) == 305441656,"Unicorn branch-one RAX matches native " + opt)
+}
+assert(int(sub.run_capture(["cmake","-E","rm","-rf",native_dir],[],nil,false).get("code",127)) == 0,"remove native lane corpus")
+print("division production semantics passed")
+NY
+}
