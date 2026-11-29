@@ -6,8 +6,8 @@ shape ownership_rule_resource_qualifier_positive {
   expect compile_and_run
   flags "--ownership-strict"
   source ny <<'NY'
-linear layout File { int fd }
-affine layout Socket { int fd }
+@repr(c) linear struct File { int fd }
+@repr(c) affine struct Socket { int fd }
 
 fn read_fd(File file) int {
   def fd = file.fd

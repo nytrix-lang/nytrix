@@ -8,7 +8,7 @@ shape test_sizeof {
 use core
 use core.os
 
-layout TestPoint {
+@repr(c) struct TestPoint {
    i32 x,
    i32 y
 }

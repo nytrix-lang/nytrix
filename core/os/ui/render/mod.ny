@@ -164,7 +164,7 @@ def FONT_FILTER_NEAREST = 0
 def FONT_FILTER_LINEAR = 1
 def FONT_FILTER_BILINEAR = 1
 
-layout MeshGpuDrawSlab pack(8){
+@repr(c) @pack(8) struct MeshGpuDrawSlab {
    ptr sbuf_handle,
    ptr sbuf_offset,
    ptr ibuf,

@@ -8,7 +8,7 @@ shape ownership_rule_resource_aggregate_move_negative {
   expect_message "linear resource 'file' may be consumed at most once on every path"
   source ny <<'NY'
 use core
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 @consumes(file)
 fn consume_file(File file) int {

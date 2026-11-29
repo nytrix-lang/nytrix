@@ -8,7 +8,7 @@ shape comptime_field_parameter_splice_rejects_wrong_type {
   source ny <<'NY'
 use core.compiler.codegen (new_fields_for)
 
-layout SpliceTypedRecord {
+@repr(c) struct SpliceTypedRecord {
    int count
 }
 

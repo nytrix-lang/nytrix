@@ -9,7 +9,7 @@ shape ownership_rule_borrow_store_field {
   source ny <<'NY'
 use core
 
-layout BorrowField { ptr value }
+@repr(c) struct BorrowField { ptr value }
 
 fn bad(int x) {
   def ptr box = malloc(__layout_size("BorrowField"))

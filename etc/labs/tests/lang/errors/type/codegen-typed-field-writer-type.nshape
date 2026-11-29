@@ -9,7 +9,7 @@ shape codegen_typed_field_writer_rejects_wrong_type {
   source ny <<'NY'
 use core.compiler.codegen (store_fields_for, store_for)
 
-layout TypedWriterRecord {
+@repr(c) struct TypedWriterRecord {
    i32 count
 }
 

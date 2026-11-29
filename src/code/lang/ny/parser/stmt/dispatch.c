@@ -305,6 +305,8 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
       *p = saved;
     }
 
+    if (attrs_precede_struct(p))
+      return parse_attributed_struct(p);
     ny_attribute_list attrs = {0};
     while (p->cur.kind == NY_T_AT) {
       parser_advance(p);
@@ -586,18 +588,8 @@ static stmt_t *p_parse_stmt_raw(parser_t *p) {
     }
     if ((id_len == 6 && strncmp(id, "linear", 6) == 0) ||
         (id_len == 6 && strncmp(id, "affine", 6) == 0)) {
-      if (next.kind == NY_T_STRUCT && next.len == 6 &&
-          strncmp(next.lexeme, "layout", 6) == 0) {
-        const char *qualifier = arena_strndup(p->arena, id, id_len);
-        parser_advance(p);
-        stmt_t *layout = parse_struct(p);
-        if (layout && layout->kind == NY_S_LAYOUT)
-          layout->as.layout.resource_qualifier = qualifier;
-        else
-          parser_error(p, ident_tok, "resource qualifier requires a layout",
-                       NULL);
-        return layout;
-      }
+      if (next.kind == NY_T_STRUCT)
+        return parse_attributed_struct(p);
     }
     if (id_len == 8 && strncmp(id, "operator", 8) == 0) {
       return parse_operator_stmt(p);

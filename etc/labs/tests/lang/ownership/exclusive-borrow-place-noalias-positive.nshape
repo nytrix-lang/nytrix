@@ -9,8 +9,8 @@ shape ownership_exclusive_borrow_place_noalias_positive {
   source ny <<'NY'
 use core
 
-layout Pair { int left, int right }
-layout Nest { Pair inner, int tail }
+@repr(c) struct Pair { int left, int right }
+@repr(c) struct Nest { Pair inner, int tail }
 
 @returns_borrow(x)
 fn mutable_borrow_parameter(any x) any {

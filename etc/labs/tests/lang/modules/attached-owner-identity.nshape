@@ -10,7 +10,7 @@ use core
 module left(
    make_left,
 ){
-   layout Token { i64 value }
+   @repr(c) struct Token { i64 value }
    impl Token {
       fn identify(*self token) int { 101 }
    }
@@ -24,7 +24,7 @@ module left(
 module right(
    make_right,
 ){
-   layout Token { i64 value }
+   @repr(c) struct Token { i64 value }
    impl Token {
       fn identify(*self token) int { 202 }
    }

@@ -7,7 +7,7 @@ shape user_attached_length_origin {
   expect compile_and_run
   source ny <<'NY'
 use core
-layout CounterBox { i64 value }
+@repr(c) struct CounterBox { i64 value }
 impl CounterBox {
   fn len(*self value) int { 73 }
   fn long(*self value) f64 { 2.5 }

@@ -277,7 +277,7 @@ dereferencing a null pointer.
 ```ny
 use core.compiler.codegen (json_for, soa_for, table_gen)
 
-layout Packet {
+@repr(c) struct Packet {
    i32 id
    bool active
 }

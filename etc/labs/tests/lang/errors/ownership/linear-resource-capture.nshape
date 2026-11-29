@@ -7,7 +7,7 @@ shape ownership_rule_linear_resource_capture {
   flags "--ownership-strict"
   expect_message "[L4] ownership"
   source ny <<'NY'
-linear layout File { int fd }
+@repr(c) linear struct File { int fd }
 
 fn capture(File file) int {
   def later = fn() { file.fd }

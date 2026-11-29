@@ -8,8 +8,8 @@ shape ownership_resource_partial_extraction_positive {
   source ny <<'NY'
 use core
 
-linear layout File { int fd }
-layout ResourcePair { File left, File right, int tag }
+@repr(c) linear struct File { int fd }
+@repr(c) struct ResourcePair { File left, File right, int tag }
 
 fn consume_fields() int {
   def pair = ResourcePair(File(11), File(22), 7)

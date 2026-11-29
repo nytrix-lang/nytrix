@@ -7,7 +7,7 @@
 module core.os.ui.window.platform.contract(WindowBackendContract, CAP_CREATE, CAP_DESTROY, CAP_POLL, CAP_TITLE, CAP_SIZE, CAP_SWAP, CAP_SURFACE, CAP_CURSOR, CAP_CLIPBOARD, CAP_JOYSTICK, REQUIRED_WINDOW, REQUIRED_RENDER_WINDOW, REQUIRED_INPUT, make, get_backend, get_mask, get_required, has, missing_mask, valid, cap_name)
 use core
 
-layout WindowBackendContract pack(4){
+@repr(c) @pack(4) struct WindowBackendContract {
    i32 backend,
    i32 mask,
    i32 required

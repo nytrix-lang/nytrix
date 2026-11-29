@@ -9,11 +9,11 @@ shape codegen_zero {
 use core
 use core.compiler.codegen (zero_for)
 
-layout ZeroGeneratedRecord {
+@repr(c) struct ZeroGeneratedRecord {
    i32 count
    bool enabled
 }
-layout record LegacyZeroRecord derive(zero) {
+@repr(c) struct record LegacyZeroRecord derive(zero) {
    i32 count
    bool enabled
 }

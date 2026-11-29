@@ -8,7 +8,7 @@ shape safe_profile_borrow_escape {
   expect_message "alias policy violation"
   source ny <<'NY'
 use core
-layout BorrowField { ptr value }
+@repr(c) struct BorrowField { ptr value }
 fn escape(int value) {
    def ptr box = malloc(__layout_size("BorrowField"))
    store_layout_field(box, "BorrowField", "value", &value)

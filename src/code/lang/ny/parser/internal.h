@@ -113,6 +113,7 @@ static inline void parser_expect(parser_t *p, token_kind kind, const char *msg,
   parser_expect_slow(p, kind, msg, hint);
 }
 void parser_error(parser_t *p, token_t tok, const char *msg, const char *hint);
+void ny_diag_warning(token_t tok, const char *fmt, ...);
 token_t parser_peek(parser_t *p);
 const char *parser_token_name(token_kind k);
 const char *parser_decode_string(parser_t *p, token_t tok, size_t *out_len);

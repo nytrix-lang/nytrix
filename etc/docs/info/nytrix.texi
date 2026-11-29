@@ -166,7 +166,7 @@ explicit ownership.
 extern "library" @{ fn symbol(Type arg) Type @}
 extern @{ fn process_symbol(Type arg) Type @}
 
-layout Pixel @{
+@@repr(c) struct Pixel @{
    u8 r,
    u8 g,
    u8 b,

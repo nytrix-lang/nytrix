@@ -9,7 +9,7 @@ shape ownership_rule_affine_match_guard_double_consume {
   source ny <<'NY'
 use core
 
-affine layout File { int fd }
+@repr(c) affine struct File { int fd }
 
 @consumes(file)
 fn consume_file(File file) bool {
