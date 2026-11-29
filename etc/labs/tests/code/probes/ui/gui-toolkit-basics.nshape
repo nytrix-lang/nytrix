@@ -247,6 +247,16 @@ frame()
 gui.feed_event(EVENT_MOUSE_SCROLL, {"dx": 0.0, "dy": -3.0, "x": mx, "y": my})
 frame() frame()
 chk(area_scroll > 10.0, "wheel scrolls the area under the pointer: " + to_str(area_scroll))
+def area_before_touch = area_scroll
+def touch_start_x, touch_start_y = mx, my
+gui.feed_touch("scroll-finger", "down", mx, my)
+frame()
+my = touch_start_y + 32.0
+gui.feed_touch("scroll-finger", "move", touch_start_x, my)
+frame()
+gui.feed_touch("scroll-finger", "up", touch_start_x, my)
+frame()
+chk(area_scroll < area_before_touch - 1.0, "touch drag pans the scroll area: " + to_str(area_scroll))
 
 ;; --- combo box
 at("cmb", 0.5, 0.75) click() frame()

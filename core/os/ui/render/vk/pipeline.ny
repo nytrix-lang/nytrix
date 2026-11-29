@@ -7,7 +7,7 @@
 module core.os.ui.render.vk.pipeline(blend_op_pipeline, compile_glsl_to_spirv, create_shader_module_from_source, create_pipeline, create_pipeline_no_vertex_input, bind_pipeline, push_constants, shader_pc_bytes, _get_default_pipeline, _get_nocull_pipeline, _get_unlit_nocull_pipeline, _get_flip_pipeline, _get_flip_unlit_pipeline, _get_mesh_opaque_pipeline, _get_mesh_opaque_nocull_pipeline, _get_mesh_opaque_nocull_flip_pipeline, _get_mesh_opaque_unlit_pipeline, _get_mesh_opaque_unlit_nocull_pipeline, _get_mesh_opaque_unlit_nocull_flip_pipeline, _get_mesh_fast_opaque_pipeline, _get_mesh_fast_opaque_nocull_pipeline, _get_mesh_fast_opaque_flip_pipeline, _get_mesh_fast_opaque_nocull_flip_pipeline, _get_mesh_fast_env_opaque_pipeline, _get_mesh_fast_env_opaque_nocull_pipeline, _get_mesh_fast_env_opaque_flip_pipeline, _get_mesh_fast_env_opaque_nocull_flip_pipeline, _get_mesh_alpha_pipeline, _get_mesh_alpha_nocull_pipeline, _get_mesh_alpha_nocull_flip_pipeline, _get_mesh_alpha_unlit_pipeline, _get_mesh_alpha_unlit_nocull_pipeline, _get_mesh_alpha_unlit_nocull_flip_pipeline, _get_mesh_alpha_flip_pipeline, _get_mesh_alpha_unlit_flip_pipeline, _create_shader_module, _ensure_shader_binaries, _create_graphics_pipeline, _ensure_nocull_pipeline, _ensure_line_pipeline, _ensure_sdf_line_pipeline, _ensure_point_pipeline, _ensure_wire_pipeline, _ensure_circle_pipeline, _ensure_ring_pipeline, _ensure_rounded_rect_pipeline, _ensure_skybox_pipeline)
 use core
 use core.mem
-use core.os (file_exists, file_read, file_remove, file_write, ticks)
+use core.os (file_exists, file_read, file_remove, file_write, file_rename, ticks)
 use core.os.path as ospath
 use core.os.fs as osfs
 use core.os.sys as sys
@@ -19,7 +19,9 @@ use core.os.ui.render.vk.vulkan
 use core.os.ui.render.vk.renderer (_flush)
 use core.os.ui.render.vk.utils (_dbg_handle)
 use core.common as common
-use core.str (to_hex)
+use core.str (to_hex, strip)
+use core.math.crypto.hash as shader_hash
+use core.os.subprocess as subprocess
 
 def _SHADER_PC_BYTES = 256
 def _VK_TOPO_POINTS = 0
@@ -253,30 +255,56 @@ comptime emit _shader_cache_path_getter(_shader_sdf_line_spv, "nytrix_line.frag.
 comptime emit _shader_cache_path_getter(_shader_ring_spv, "nytrix_ring.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_rounded_rect_spv, "nytrix_rounded_rect.frag.spv")
 
-fn _compile_shader_spv(str source, str stage_ext, str out_spv) bool {
-   def tmp_src = ospath.join(ospath.temp_dir(), f"ny_shader_auto_{to_str(ticks())}_{stage_ext}.{stage_ext}")
-   if !_write_tmp_text_file(tmp_src, source) { return false }
-   if file_exists(out_spv) { _ = proc.run("rm", ["rm", "-f", out_spv]) }
-   def rc = proc.run("glslc", ["glslc", "-fshader-stage=" + stage_ext, tmp_src, "-o", out_spv])
-   match file_remove(tmp_src) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }
-   if rc != 0 { return false }
-   file_exists(out_spv)
+fn _shader_temp(str parent) str {
+   def r = subprocess.run_capture("mktemp", ["-d", ospath.join(parent, ".ny-shader-XXXXXX")], nil, false)
+   if !r.get("ok", false) { return "" }
+   strip(to_str(r.get("stdout", "")))
+}
+
+fn _compile_shader_spv(str source, str stage_ext, str out_spv) str {
+   if stage_ext != "vert" && stage_ext != "frag" && stage_ext != "comp" && stage_ext != "geom" && stage_ext != "tesc" && stage_ext != "tese" && stage_ext != "rgen" && stage_ext != "rchit" && stage_ext != "rahit" && stage_ext != "rmiss" && stage_ext != "rint" && stage_ext != "rcall" && stage_ext != "task" && stage_ext != "mesh" { return "" }
+   def tmp_dir = _shader_temp(ospath.dirname(out_spv))
+   if tmp_dir.len == 0 { return "" }
+   def tmp_src = ospath.join(tmp_dir, "shader." + stage_ext)
+   def tmp_spv = ospath.join(tmp_dir, "shader.spv")
+   defer { _ = file_remove(tmp_src)  _ = file_remove(tmp_spv)  _ = osfs.remove_dir(tmp_dir) }
+   if !_write_tmp_text_file(tmp_src, source) { return "" }
+   def rc = proc.run("glslc", ["glslc", "-fshader-stage=" + stage_ext, tmp_src, "-o", tmp_spv])
+   if rc != 0 { return "" }
+   def binary = file_read(tmp_spv)
+   if is_err(binary) || unwrap(binary).len < 20 { return "" }
+   def digest = shader_hash.sha256_hex(unwrap(binary))
+   if !is_ok(file_rename(tmp_spv, out_spv)) { return "" }
+   digest
 }
 
 fn _shader_recompile_forced() bool {
    ui_profile.env_truthy_cached("NY_UI_SHADER_RECOMPILE")
 }
 
+mut str _shader_compiler_version = ""
+
 fn _shader_compile_cached(str source, str stage_ext, str out_spv) bool {
-   def sig = stage_ext + ":" + to_hex(shader_mod.shader_hash32(source))
+   if _shader_compiler_version.len == 0 {
+      def version = subprocess.run_capture("glslc", ["--version"], nil, false)
+      if !version.get("ok", false) { return false }
+      _shader_compiler_version = to_str(version.get("stdout", ""))
+   }
+   def sig = shader_hash.sha256_hex("ny-shader-v2|glslc|-fshader-stage=" + stage_ext + "|" + _shader_compiler_version + "|" + source)
    def sig_path = out_spv + ".hash"
    if !_shader_recompile_forced() && file_exists(out_spv) && file_exists(sig_path) {
       def res = file_read(sig_path)
-      if is_ok(res) && unwrap(res) == sig { return true }
+      def binary = file_read(out_spv)
+      if is_ok(res) && is_ok(binary) && unwrap(binary).len >= 20 && unwrap(res) == sig + ":" + shader_hash.sha256_hex(unwrap(binary)) { return true }
    }
-   if !_compile_shader_spv(source, stage_ext, out_spv) { return false }
-   _ = file_write(sig_path, sig)
-   true
+   def digest = _compile_shader_spv(source, stage_ext, out_spv)
+   if digest.len == 0 { return false }
+   def tmp_dir = _shader_temp(ospath.dirname(out_spv))
+   if tmp_dir.len == 0 { return false }
+   def tmp_sig = ospath.join(tmp_dir, "signature")
+   defer { _ = file_remove(tmp_sig)  _ = osfs.remove_dir(tmp_dir) }
+   if !is_ok(file_write(tmp_sig, sig + ":" + digest)) { return false }
+   is_ok(file_rename(tmp_sig, sig_path))
 }
 
 fn _ensure_sdf_shader_binary() bool {
@@ -309,8 +337,12 @@ fn _write_tmp_text_file(any path, any content) bool {
 
 fn compile_glsl_to_spirv(str source, str stage_ext) any {
    "Compiles GLSL source string to SPIR-V bytes using glslc."
-   def tmp_src = ospath.join(ospath.temp_dir(), f"ny_shader_custom_{to_str(ticks())}.{stage_ext}")
-   def tmp_spv = f"{tmp_src}.spv"
+   if stage_ext != "vert" && stage_ext != "frag" && stage_ext != "comp" && stage_ext != "geom" && stage_ext != "tesc" && stage_ext != "tese" && stage_ext != "rgen" && stage_ext != "rchit" && stage_ext != "rahit" && stage_ext != "rmiss" && stage_ext != "rint" && stage_ext != "rcall" && stage_ext != "task" && stage_ext != "mesh" { return 0 }
+   def tmp_dir = _shader_temp(ospath.temp_dir())
+   if tmp_dir.len == 0 { return 0 }
+   def tmp_src = ospath.join(tmp_dir, "shader." + stage_ext)
+   def tmp_spv = ospath.join(tmp_dir, "shader.spv")
+   defer { _ = file_remove(tmp_src)  _ = file_remove(tmp_spv)  _ = osfs.remove_dir(tmp_dir) }
    if !_write_tmp_text_file(tmp_src, source) { return 0 }
    def rc = proc.run("glslc", ["glslc", f"-fshader-stage={stage_ext}", tmp_src, "-o", tmp_spv])
    match file_remove(tmp_src) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }

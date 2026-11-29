@@ -2,6 +2,7 @@ name: Native CI
 run-name: "${{ inputs.mode || 'checks' }} · ${{ inputs.platform || 'all' }} · ${{ github.ref_name }}"
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       mode:
@@ -122,6 +123,18 @@ jobs:
           mkdir -p build/ci
           ./make check 2>&1 | tee build/ci/checks.log
 
+      - name: Verify native multi-window event delivery
+        id: native_ui
+        if: matrix.platform == 'windows' || matrix.platform == 'macos'
+        env:
+          NY_TEST_ELM_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || 'cocoa' }}
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/elm-native-windows.nshape
+
+      - name: Verify native Cocoa window, drop, and accessibility behavior
+        id: cocoa_ui
+        if: matrix.platform == 'macos'
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/cocoa-native-runtime.nshape
+
       - name: Verify native Win32 window, UIA, clipboard, and cursor behavior
         id: win32_ui
         if: matrix.platform == 'windows'
@@ -164,6 +177,8 @@ jobs:
           CI_PLATFORM: ${{ matrix.platform }}
           CI_ARCH: ${{ runner.arch }}
           CHECK_RESULT: ${{ steps.checks.outcome }}
+          NATIVE_UI_RESULT: ${{ steps.native_ui.outcome }}
+          COCOA_UI_RESULT: ${{ steps.cocoa_ui.outcome }}
           WIN32_UI_RESULT: ${{ steps.win32_ui.outcome }}
           PR_TEST_RESULT: ${{ steps.pr_tests.outcome }}
           TEST_RESULT: ${{ steps.tests.outcome }}
@@ -174,6 +189,8 @@ jobs:
             printf 'Mode: `%s` · Filter: `%s`\n\n' "$CI_MODE" "${CI_PATTERN:-all fixtures}"
             printf '| Stage | Result |\n| --- | --- |\n'
             printf '| Native build and source checks | %s |\n' "$CHECK_RESULT"
+            printf '| Native multi-window UI | %s |\n' "${NATIVE_UI_RESULT:-not run}"
+            printf '| Native Cocoa UI behavior | %s |\n' "${COCOA_UI_RESULT:-not run}"
             printf '| Native Win32 UI behavior | %s |\n' "${WIN32_UI_RESULT:-not run}"
             printf '| Pull request full test suite | %s |\n' "$PR_TEST_RESULT"
             printf '| Fixtures and failure replay | %s |\n' "$TEST_RESULT"

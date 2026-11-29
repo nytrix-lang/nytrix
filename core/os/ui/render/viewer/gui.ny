@@ -3,19 +3,22 @@
 ;; References:
 ;; - core.os.ui.render.viewer.batch
 ;; - core.os.ui.window
-module core.os.ui.render.viewer.gui(paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
+module core.os.ui.render.viewer.gui(paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
 use core
 use core.os.ui.anim as ui_anim
 use core.math
 use core.os.ui.window.consts
 use core.os.ui.render
 use core.os.ui.window as uiw
+use core.os.ui.window.input as ui_input
+use core.os.ui.window.input.gestures as ui_gestures
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render.viewer.batch as gui_batch
+use core.os.ui.assets as ui_assets
 use core.str as str
 use core.common as common
 use core.cache as cache
-use core.os (file_read, file_write)
+use core.os (file_read, file_write, os)
 use core.os.fs as fs
 use core.os.path as ospath
 use core.math.parse.data.json as json
@@ -46,6 +49,13 @@ mut bool _defer_release0 = false
 mut bool _apply_release0 = false
 mut _event_mouse_x, _event_mouse_y = 0.0, 0.0
 mut _event_mouse_down0, _event_mouse_pressed0, _event_mouse_released0 = false, false, false
+mut any _touch_pointer_id = nil
+mut _touch_last_x, _touch_last_y = 0.0, 0.0
+mut bool _touch_ignore_until_clear = false
+mut bool _touch_syncing = false
+mut bool _touch_manual = false
+mut _touch_gesture_state = ui_gestures.new_tracker()
+mut _touch_gesture_events = []
 mut _suppress_mouse_frames, _suppress_mouse_until_up = 0, false
 mut _event_scroll_dx, _event_scroll_dy = 0.0, 0.0
 mut _key_events = []
@@ -861,6 +871,12 @@ fn reset_state() any {
    _last_item_id = ""
    _mouse_pressed1, _event_mouse_pressed1 = false, false
    _fed_down0, _fed_down0_valid = false, false
+   _touch_pointer_id = nil
+   _touch_last_x, _touch_last_y = 0.0, 0.0
+   _touch_ignore_until_clear = false
+   _touch_syncing, _touch_manual = false, false
+   _touch_gesture_state = ui_gestures.reset(_touch_gesture_state)
+   _touch_gesture_events = []
 }
 
 fn _reset_font_metric_caches() any {
@@ -1102,7 +1118,7 @@ fn _gui_rect_tex_uv(
    f64 u1, f64 v1, f64 u2, f64 v2,
    f64 r, f64 g, f64 b, f64 a) bool {
    if _ov_depth > 0 { return _ov_push(5, [x, y, w, h, u1, v1, u2, v2, r, g, b, a], tex_id, 0, 0, 0) }
-   gui_batch.draw_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a)
+   gui_batch.queue_rect_tex_uv(x, y, w, h, tex_id, u1, v1, u2, v2, r, g, b, a)
 }
 
 fn _tex_ref_id(any tex_ref) int {
@@ -1144,8 +1160,8 @@ fn _draw_text_ui_now(int font_id, any txt, f64 x, f64 y, any color, f64 shadow_a
    _flush_rect_batch()
    def a = float((packed >> 24) & 255) / 255.0
    def sh_a = clamp(float(shadow_alpha), 0.0, 1.0)
-   if a > 0.001 && sh_a > 0.001 { draw_text(fid, fit_txt, px + 1.0, py + 1.0, color_pack(0.0, 0.0, 0.0, min(sh_a, a * sh_a))) }
-   draw_text(fid, fit_txt, px, py, packed)
+   if a > 0.001 && sh_a > 0.001 { gui_batch.queue_text(fid, fit_txt, px + 1.0, py + 1.0, color_pack(0.0, 0.0, 0.0, min(sh_a, a * sh_a))) }
+   gui_batch.queue_text(fid, fit_txt, px, py, packed)
 }
 
 fn _queue_text_ui(int font_id, any txt, f64 x, f64 y, any color, f64 max_w=0.0) any {
@@ -1209,13 +1225,13 @@ fn _flush_text_runs() any {
    while i + 1 < _text_run_segments.len {
       def seg = _text_run_segments.get(i + 1, nil)
       if is_list(seg) && seg.len > 0 {
-         draw_text_runs_flat_colors(int(_text_run_segments.get(i, _font_body())), seg)
+         gui_batch.queue_text_runs_flat_colors(int(_text_run_segments.get(i, _font_body())), seg)
          batches += 1
       }
       i += 2
    }
    if _text_run_queue.len > 0 {
-      draw_text_runs_flat_colors(_text_run_font, _text_run_queue)
+      gui_batch.queue_text_runs_flat_colors(_text_run_font, _text_run_queue)
       batches += 1
    }
    _text_runs_reset()
@@ -1565,6 +1581,44 @@ fn _capture_event_pointer_pos(dict data) any {
 
 fn _event_pointer_claimed() bool { _pointer_window_id() != "" || _active_widget_id != "" || _active_window_move != "" || _active_window_resize != "" }
 
+fn _sync_touch_input(any win) any {
+   if os() != "web" { return 0 }
+   if _touch_manual { return 0 }
+   if !win { return 0 }
+   def count = ui_input.touch_count(win)
+   if count <= 0 {
+      if !is_nil(_touch_pointer_id) {
+         def phase = ui_input.touch_cancelled(_touch_pointer_id, win) ? "cancel" : "up"
+         _touch_syncing = true
+         feed_touch(_touch_pointer_id, phase, _touch_last_x, _touch_last_y)
+         _touch_syncing = false
+      }
+      _touch_ignore_until_clear = false
+      return 0
+   }
+   if _touch_ignore_until_clear { return 0 }
+   def id = ui_input.touch_id(0, win)
+   if id < 0 { return 0 }
+   def pos = ui_input.touch_pos(0, win)
+   def x, y = float(pos.get(0, 0.0)), float(pos.get(1, 0.0))
+   if is_nil(_touch_pointer_id) {
+      _touch_syncing = true
+      feed_touch(id, "down", x, y)
+      _touch_syncing = false
+   } elif _touch_pointer_id != id {
+      _touch_syncing = true
+      feed_touch(_touch_pointer_id, "cancel", _touch_last_x, _touch_last_y)
+      _touch_syncing = false
+      _touch_ignore_until_clear = true
+      return 0
+   } else {
+      _touch_syncing = true
+      feed_touch(id, "move", x, y)
+      _touch_syncing = false
+   }
+   _touch_last_x, _touch_last_y = x, y
+}
+
 fn _queue_key_event(int key) any {
    if !is_list(_key_events) { _key_events = [] }
    _key_events = _key_events.append(key)
@@ -1588,6 +1642,7 @@ fn prepare_input(any win, f64 ww=0.0, f64 wh=0.0) any {
       _clear_pending_input_events()
       return 0
    }
+   _sync_touch_input(win)
    if _apply_release0 {
       _apply_release0 = false
       if !_event_mouse_pressed0 {
@@ -1679,15 +1734,25 @@ fn prepare_input(any win, f64 ww=0.0, f64 wh=0.0) any {
 fn feed_event(int typ, dict data) bool {
    "Feeds a window/input event into the GUI and returns whether it was claimed."
    if !_enabled { return false }
+   def pointer_touch = !data.get("indirect", false)
+   if typ == EVENT_TOUCH_BEGIN { return feed_touch(data.get("id", nil), "down", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
+   if typ == EVENT_TOUCH_MOVE { return feed_touch(data.get("id", nil), "move", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
+   if typ == EVENT_TOUCH_END { return feed_touch(data.get("id", nil), "up", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
+   if typ == EVENT_TOUCH_CANCEL { return feed_touch(data.get("id", nil), "cancel", float(data.get("x", 0.0)), float(data.get("y", 0.0)), pointer_touch) }
    if typ == EVENT_MOUSE_POS_CHANGED {
+      if data.get("touch", false) { _touch_pointer_id = data.get("touch_id", "native-touch") }
       _capture_event_pointer_pos(data)
       return _event_pointer_claimed()
    }
    if typ == EVENT_MOUSE_BUTTON_PRESSED || typ == EVENT_MOUSE_BUTTON_RELEASED {
       def b = int(data.get("button", -1))
+      if data.get("touch", false) { _touch_pointer_id = data.get("touch_id", "native-touch") }
       _capture_event_pointer_pos(data)
-      if b == 0 && typ == EVENT_MOUSE_BUTTON_RELEASED && _event_mouse_pressed0 && _event_mouse_down0_known && _event_mouse_down0 {
+      def touch_cancel = typ == EVENT_MOUSE_BUTTON_RELEASED && data.get("touch_cancel", false)
+      if touch_cancel { suppress_mouse_clicks(1, false) }
+      if b == 0 && typ == EVENT_MOUSE_BUTTON_RELEASED && !touch_cancel && _event_mouse_pressed0 && _event_mouse_down0_known && _event_mouse_down0 {
          _defer_release0 = true
+         if data.get("touch", false) { _touch_pointer_id = nil }
          return _event_pointer_claimed()
       }
       if b == 0 {
@@ -1700,6 +1765,7 @@ fn feed_event(int typ, dict data) bool {
       } elif b == 1 && typ == EVENT_MOUSE_BUTTON_PRESSED {
          _event_mouse_pressed1 = true
       }
+      if typ == EVENT_MOUSE_BUTTON_RELEASED && data.get("touch", false) { _touch_pointer_id = nil }
       return _event_pointer_claimed()
    }
    if typ == EVENT_MOUSE_SCROLL {
@@ -1806,6 +1872,65 @@ fn feed_event(int typ, dict data) bool {
    false
 }
 
+fn feed_touch(any id, str phase, f64 x, f64 y, bool pointer_touch=true) bool {
+   "Routes touch input through pointer controls and queues recognized tap/pan/pinch gestures."
+   if !_enabled || is_nil(id) { return false }
+   def p = str.lower(str.strip(phase))
+   if p != "down" && p != "start" && p != "began"
+   && p != "move" && p != "motion"
+   && p != "up" && p != "end" && p != "ended"
+   && p != "cancel" && p != "cancelled" { return false }
+   def gesture_x = pointer_touch ? x : x * 1000.0
+   def gesture_y = pointer_touch ? y : y * 1000.0
+   def gesture_result = ui_gestures.feed(_touch_gesture_state, id, p, gesture_x, gesture_y)
+   _touch_gesture_state = gesture_result.get(0, _touch_gesture_state)
+   def generated = gesture_result.get(1, [])
+   for event in generated { _touch_gesture_events = _touch_gesture_events.append(event) }
+   while _touch_gesture_events.len > 256 { _touch_gesture_events = _touch_gesture_events.remove(0) }
+   def gesture_claimed = generated.len > 0
+   if !pointer_touch { return gesture_claimed }
+   def point = {"x": x, "y": y, "button": 0}
+   if p == "down" || p == "start" || p == "began" {
+      if !is_nil(_touch_pointer_id) && _touch_pointer_id != id {
+         def primary = _touch_pointer_id
+         feed_event(EVENT_MOUSE_BUTTON_RELEASED, {"button": 0, "x": _touch_last_x, "y": _touch_last_y,
+            "touch": true, "touch_id": primary, "touch_cancel": true})
+         _touch_pointer_id = nil
+         if !_touch_syncing { _touch_manual = true }
+         return gesture_claimed
+      }
+      _touch_pointer_id = id
+      _touch_last_x, _touch_last_y = x, y
+      if !_touch_syncing { _touch_manual = true }
+      feed_event(EVENT_MOUSE_POS_CHANGED, point)
+      return feed_event(EVENT_MOUSE_BUTTON_PRESSED, point) || gesture_claimed
+   }
+   if is_nil(_touch_pointer_id) || _touch_pointer_id != id { return gesture_claimed }
+   _touch_last_x, _touch_last_y = x, y
+   feed_event(EVENT_MOUSE_POS_CHANGED, point)
+   if p == "move" || p == "motion" { return _event_pointer_claimed() || gesture_claimed }
+   if p == "up" || p == "end" || p == "ended" {
+      _touch_pointer_id = nil
+      if !_touch_syncing { _touch_manual = false }
+      return feed_event(EVENT_MOUSE_BUTTON_RELEASED, point) || gesture_claimed
+   }
+   if p == "cancel" || p == "cancelled" {
+      suppress_mouse_clicks(1, false)
+      _touch_pointer_id = nil
+      if !_touch_syncing { _touch_manual = false }
+      feed_event(EVENT_MOUSE_BUTTON_RELEASED, point.set("touch", true).set("touch_id", id).set("touch_cancel", true))
+      return true
+   }
+   false
+}
+
+fn take_touch_gestures() list {
+   "Returns and clears recognized tap, pan, and pinch/rotation gesture events."
+   def out = _touch_gesture_events
+   _touch_gesture_events = []
+   out
+}
+
 fn key_pressed(any key) bool {
    "Returns true when the GUI has a queued key press for this frame."
    _enabled && _key_event_present(int(key))
@@ -1883,7 +2008,6 @@ fn begin_frame(any win=0, int font=0, f64 ww=0.0, f64 wh=0.0, f64 dt=0.016666667
    _overlay_offsets = dict(16)
    _theme_hot_reload_tick()
    ui_anim.step(_ui_animator, dt)
-   if is_list(_accessibility_nodes) { clear(_accessibility_nodes) } else { _accessibility_nodes = [] }
    if _accessibility_request_count > 0 {
       for request_id in _accessibility_requests.keys() {
          def request = _accessibility_requests.get(request_id)
@@ -1896,6 +2020,17 @@ fn begin_frame(any win=0, int font=0, f64 ww=0.0, f64 wh=0.0, f64 dt=0.016666667
    if !_text_caches_ready { _ensure_text_caches() }
    if win { prepare_input(win, ww, wh) }
    else { _theme_refresh() }
+   if is_dict(_win) && uiw.native_accessibility_supported(_win) {
+      def native_actions = uiw.take_accessibility_actions(_win)
+      if is_list(native_actions) {
+         for request in native_actions {
+            if is_dict(request) {
+               accessibility_action(request.get("id", ""), request.get("action", ""), request.get("value", nil))
+            }
+         }
+      }
+   }
+   if is_list(_accessibility_nodes) { clear(_accessibility_nodes) } else { _accessibility_nodes = [] }
    if font {
       _font = font
       if !_font_title { _font_title = _font }
@@ -1952,6 +2087,9 @@ fn end_frame() any {
    _flush_text_runs()
    _overlay_finish()
    _ime_end_frame()
+   if is_dict(_win) && uiw.native_accessibility_supported(_win) {
+      uiw.set_accessibility_tree(_win, accessibility_tree())
+   }
    if prof { ui_profile.mark("flush_text", t_flush, " runs=" + to_str(run_count)) }
    def t_tail = prof ? ui_profile.now() : 0
    if !_mouse_down0 {
@@ -2564,7 +2702,7 @@ fn push_clip_rect(any x, any y=0.0, any w=0.0, any h=0.0) any {
    }
    _flush_text_runs()
    if is_list(x) {
-      scissor_push(
+      gui_batch.queue_scissor_push(
          float(x.get(0, 0.0)),
          float(x.get(1, 0.0)),
          float(x.get(2, 0.0)),
@@ -2572,7 +2710,7 @@ fn push_clip_rect(any x, any y=0.0, any w=0.0, any h=0.0) any {
       )
       return 0
    }
-   scissor_push(float(x), float(y), float(w), float(h))
+   gui_batch.queue_scissor_push(float(x), float(y), float(w), float(h))
 }
 
 fn pop_clip_rect() any {
@@ -2582,7 +2720,7 @@ fn pop_clip_rect() any {
       return 0
    }
    _flush_text_runs()
-   scissor_pop()
+   gui_batch.queue_scissor_pop()
 }
 
 @jit
@@ -2648,7 +2786,10 @@ fn item_hovered() bool {
    _rect_hit(_mouse_x, _mouse_y, float(clip.get(0, 0.0)), float(clip.get(1, 0.0)), float(clip.get(2, 0.0)), float(clip.get(3, 0.0)))
 }
 
-fn mouse_xy() list { "Returns the pointer position GUI sees, [x, y]." [_mouse_x, _mouse_y] }
+fn mouse_xy() list {
+   "Returns the pointer position GUI sees, [x, y]."
+   [_mouse_x, _mouse_y]
+}
 
 fn spacer_px(any px=0.0) any {
    "Adds vertical layout spacing measured in pixels."
@@ -2917,9 +3058,9 @@ fn _draw_flex_rounded(list shape, any color) any {
    def x, y = float(shape.get(0)), float(shape.get(1))
    def w, h = float(shape.get(2)), float(shape.get(3))
    def radius, thickness = float(shape.get(4)), float(shape.get(5))
-   if thickness <= 0.0 { return draw_rect_rounded(x, y, w, h, radius, color) }
+   if thickness <= 0.0 { return gui_batch.queue_rect_rounded(x, y, w, h, radius, color) }
    def inset = thickness * 0.5
-   draw_rect_rounded_lines_ex([x + inset, y + inset, w - thickness, h - thickness], max(0.0, radius - inset), 24, thickness, color)
+   gui_batch.queue_rect_rounded_lines_ex([x + inset, y + inset, w - thickness, h - thickness], max(0.0, radius - inset), 24, thickness, color)
 }
 
 fn _flex_font(dict data) int {
@@ -2946,7 +3087,7 @@ fn _draw_flex_text(int font, str text, f64 x, f64 y, any color, f64 letter_spaci
    def packed = _text_color_u32(color)
    if _ov_depth > 0 { return _ov_push(8, font, text, px, py, [packed, letter_spacing]) }
    _flush_text_runs()
-   draw_text(font, text, px, py, packed, letter_spacing)
+   gui_batch.queue_text(font, text, px, py, packed, letter_spacing)
 }
 
 fn _flex_menu_at(any id, str label, list items, list rect) list {
@@ -3467,33 +3608,41 @@ fn ime_preedit() str {
 }
 
 fn list_view(any id, list rows, any w=0.0, any h=0.0, int selected=-1) int {
-   "Draws a standalone scrollable list with click and Up/Down selection; returns the selected row index(-1 when none)."
+   "Draws a virtualized scrollable list with click and Up/Down selection; returns the selected row index(-1 when none)."
    def rw = _pick_positive(w, _current_body_w())
    def rh = _pick_positive(h, _sx(220.0))
    def scroll_id = to_str(id) + "#scroll"
    mut int out = selected
-   set_scroll_area_content_hint(scroll_id, float(rows.len) * _small_item_h() + _sx(8.0))
+   def row_h = _small_item_h()
+   def row_step = row_h + _gap()
+   set_scroll_area_content_hint(scroll_id, float(rows.len) * row_step)
    if begin_scroll_area(scroll_id, rw, rh) {
-      mut i = 0
-      while i < rows.len {
+      def range = ui_assets.virtual_row_range(rows.len, row_step,
+         scroll_area_visible_h(), scroll_area_scroll_y(), 3)
+      def first = min(rows.len, max(0, int(range.get(0, 0))))
+      def last = min(rows.len, max(first, int(range.get(1, first))))
+      if first > 0 { spacer_px(float(first) * row_step) }
+      mut i = first
+      while i < last {
          def row = rows.get(i)
          def label_text = is_dict(row) ? to_str(row.get("label", "")) : _ui_text(row)
          def detail_text = is_dict(row) ? to_str(row.get("detail", "")) : ""
          def int icon = is_dict(row) ? int(row.get("icon", -1)) : -1
-         if selectable(to_str(id) + "#row" + to_str(i), label_text, i == out, 0.0, _small_item_h(), detail_text, icon) { out = i }
+         if selectable(to_str(id) + "#row" + to_str(i), label_text, i == out, 0.0, row_h, detail_text, icon) { out = i }
          i += 1
       }
-      end_scroll_area()
-   }
-   def row_prefix = _wid(to_str(id) + "#row")
-   if rows.len > 0 && str.startswith(_kbd_focus_id, row_prefix) {
-      mut int next = out
-      if _key_event_present(KEY_DOWN) { next = min(rows.len - 1, max(0, out) + 1) }
-      elif _key_event_present(KEY_UP) { next = max(0, out - 1) }
-      if next != out {
-         out = next
-         request_focus(_wid(to_str(id) + "#row" + to_str(next)))
+      if last < rows.len { spacer_px(float(rows.len - last) * row_step) }
+      def row_prefix = _wid(to_str(id) + "#row")
+      if rows.len > 0 && str.startswith(_kbd_focus_id, row_prefix) {
+         mut int next = out
+         if _key_event_present(KEY_DOWN) { next = min(rows.len - 1, max(0, out) + 1) }
+         elif _key_event_present(KEY_UP) { next = max(0, out - 1) }
+         if next != out {
+            out = next
+            request_focus(_wid(to_str(id) + "#row" + to_str(next)))
+         }
       }
+      end_scroll_area()
    }
    out
 }
@@ -4933,6 +5082,18 @@ fn begin_scroll_area(any id, any w=0.0, any h=0.0) bool {
    if hovered && abs(_mouse_scroll_dy) > 0.000001 { scroll_y = clamp(scroll_y - _mouse_scroll_dy * _scroll_step(), 0.0, max_scroll) }
    mut area_st = _widget_state.get(full, 0)
    if !is_dict(area_st) { area_st = dict(12) }
+   if hovered && _mouse_pressed0 && !is_nil(_touch_pointer_id) {
+      area_st["touch_drag"] = true
+      area_st["touch_drag_y"] = _mouse_y
+      area_st["touch_drag_scroll"] = scroll_y
+   }
+   if area_st.get("touch_drag", false) {
+      if _mouse_down0 {
+         scroll_y = clamp(float(area_st.get("touch_drag_scroll", scroll_y))
+            - (_mouse_y - float(area_st.get("touch_drag_y", _mouse_y))), 0.0, max_scroll)
+         _wants_mouse = true
+      } else { area_st["touch_drag"] = false }
+   }
    area_st["scroll_y"] = scroll_y
    _widget_state[full] = area_st
    _scroll_area_capture_window = win_id
@@ -5431,29 +5592,29 @@ fn _overlay_replay(list cmds) any {
          gui_batch.queue_outline(float(cmds.get(i1, 0.0)), float(cmds.get(i2, 0.0)), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(cmds.get(i5, 0)))
       } elif kind == 2 {
          _flush_rect_batch()
-         draw_text(int(cmds.get(i1, 0)), to_str(cmds.get(i2, "")), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(cmds.get(i5, 0)))
+         gui_batch.queue_text(int(cmds.get(i1, 0)), to_str(cmds.get(i2, "")), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(cmds.get(i5, 0)))
       } elif kind == 3 {
          _flush_rect_batch()
-         scissor_push(float(cmds.get(i1, 0.0)), float(cmds.get(i2, 0.0)), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)))
+         gui_batch.queue_scissor_push(float(cmds.get(i1, 0.0)), float(cmds.get(i2, 0.0)), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)))
       } elif kind == 4 {
          _flush_rect_batch()
-         scissor_pop()
+         gui_batch.queue_scissor_pop()
       } elif kind == 7 {
          def shape = cmds.get(i1, [])
          if is_list(shape) && shape.len == 6 { _draw_flex_rounded(shape, cmds.get(i2, 0)) }
       } elif kind == 8 {
          _flush_rect_batch()
          def style = cmds.get(i5, [])
-         draw_text(int(cmds.get(i1, 0)), to_str(cmds.get(i2, "")), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(style.get(0, 0)), float(style.get(1, 0.0)))
+         gui_batch.queue_text(int(cmds.get(i1, 0)), to_str(cmds.get(i2, "")), float(cmds.get(i3, 0.0)), float(cmds.get(i4, 0.0)), int(style.get(0, 0)), float(style.get(1, 0.0)))
       } elif kind == 6 {
          _flush_rect_batch()
          def any ln = cmds.get(i1, 0)
-         if is_list(ln) { draw_line_2d(float(ln.get(0, 0.0)), float(ln.get(1, 0.0)), float(ln.get(2, 0.0)), float(ln.get(3, 0.0)), cmds.get(i2, 0), float(ln.get(4, 1.0))) }
+         if is_list(ln) { gui_batch.queue_line_2d(float(ln.get(0, 0.0)), float(ln.get(1, 0.0)), float(ln.get(2, 0.0)), float(ln.get(3, 0.0)), cmds.get(i2, 0), float(ln.get(4, 1.0))) }
       } elif kind == 5 {
          _flush_rect_batch()
          def any t = cmds.get(i1, 0)
          if is_list(t) {
-            gui_batch.draw_tex_uv(float(t.get(0, 0.0)), float(t.get(1, 0.0)), float(t.get(2, 0.0)), float(t.get(3, 0.0)), int(cmds.get(i2, -1)),
+            gui_batch.queue_rect_tex_uv(float(t.get(0, 0.0)), float(t.get(1, 0.0)), float(t.get(2, 0.0)), float(t.get(3, 0.0)), int(cmds.get(i2, -1)),
                float(t.get(4, 0.0)), float(t.get(5, 0.0)), float(t.get(6, 1.0)), float(t.get(7, 1.0)),
                float(t.get(8, 1.0)), float(t.get(9, 1.0)), float(t.get(10, 1.0)), float(t.get(11, 1.0)))
          }
@@ -5524,7 +5685,7 @@ fn _gui_line(f64 x1, f64 y1, f64 x2, f64 y2, any rgba, f64 thick) any {
       _ov_push(6, [x1, y1, x2, y2, thick], rgba, 0, 0, 0)
       return 0
    }
-   draw_line_2d(x1, y1, x2, y2, rgba, thick)
+   gui_batch.queue_line_2d(x1, y1, x2, y2, rgba, thick)
 }
 
 fn _overlay_tag(str txt, f64 x, f64 y, int edge) any {
@@ -5943,7 +6104,7 @@ fn theme_editor(any id, str path="") dict {
    same_line()
    if button(to_str(id) + ".stop", "Stop watching") { unwatch_theme_file() }
    if _theme_file_path.len > 0 { label("Watching: " + _theme_file_path) }
-   end_window()
+   def closed = end_window()
    {"open": true, "path": file_path, "saved": saved, "watched": watched}
 }
 
@@ -8090,6 +8251,12 @@ fn dock_layout_load(any space, str text) bool {
    assert(debug_overlay(), "gui debug overlay on")
    set_debug_overlay(false)
    assert(!debug_overlay(), "gui debug overlay off")
+   assert(feed_touch("finger-1", "down", 24.0, 36.0) || mouse_xy() == [24.0, 36.0], "gui touch down enters pointer path")
+   assert(!feed_touch("finger-2", "down", 96.0, 72.0), "gui ignores competing touch pointer")
+   assert(mouse_xy() == [24.0, 36.0], "gui competing touch does not move pointer")
+   assert(feed_touch("finger-1", "move", 30.0, 40.0) || mouse_xy() == [30.0, 40.0], "gui touch move enters pointer path")
+   feed_touch("finger-1", "up", 30.0, 40.0)
+   assert(!feed_touch("finger-1", "move", 32.0, 42.0), "gui ignores touch move after release")
    assert(rect(1.0, 2.0, 3.0, 4.0) == [1.0, 2.0, 3.0, 4.0], "gui rect")
    assert(inset([0.0, 0.0, 10.0, 10.0], 2.0) == [2.0, 2.0, 6.0, 6.0], "gui inset")
    assert(split_cols([0.0, 0.0, 100.0, 20.0], [1.0, 1.0], 4.0).len == 2, "gui split cols")

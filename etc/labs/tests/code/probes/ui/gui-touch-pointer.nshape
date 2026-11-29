@@ -1,0 +1,61 @@
+shape gui-touch-pointer {
+  family "runtime-ui"
+  generator "regression"
+  features [ny ui gui input touch]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  timeout 20
+  expect_stdout "GUI-TOUCH-POINTER-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render as gfx
+use core.os.ui.render.viewer.gui as gui
+use core.os.ui.window.consts as ui_consts
+
+assert(gfx.set_backend_type(gfx.BACKEND_MOCK) && gfx.init_window(320, 240, "touch pointer"), "mock window")
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.prepare_input(0, 320.0, 240.0)
+
+assert(gui.feed_touch("finger-a", "down", 24.0, 36.0) || gui.mouse_xy() == [24.0, 36.0], "touch down updates pointer")
+assert(gui.feed_touch("finger-b", "down", 90.0, 80.0), "second touch cancels pointer activation and begins pinch recognition")
+assert(gui.mouse_xy() == [24.0, 36.0], "secondary touch leaves primary pointer unchanged")
+def pinch_begin = gui.take_touch_gestures()
+assert(pinch_begin.len == 1 && pinch_begin.get(0).get("type") == "pinch" &&
+   pinch_begin.get(0).get("phase") == "begin", "second contact starts a pinch gesture")
+assert(gui.feed_touch("finger-a", "move", 30.0, 42.0) || gui.mouse_xy() == [30.0, 42.0], "touch motion updates pointer")
+gui.feed_touch("finger-a", "up", 30.0, 42.0)
+assert(!gui.feed_touch("finger-a", "move", 33.0, 45.0), "released contact loses pointer capture")
+
+gui.feed_touch("finger-c", "down", 48.0, 50.0)
+assert(gui.feed_touch("finger-c", "cancel", 48.0, 50.0), "touch cancellation clears pointer state")
+assert(!gui.feed_touch("finger-c", "up", 48.0, 50.0), "cancelled contact cannot activate on late release")
+assert(!gui.feed_touch("finger-d", "unknown", 0.0, 0.0), "unknown touch phase is rejected")
+
+gui.reset_state()
+gui.set_enabled(true)
+gui.set_headless_input(true)
+gui.prepare_input(0, 320.0, 240.0)
+def pointer_before_indirect = gui.mouse_xy()
+gui.feed_event(ui_consts.EVENT_TOUCH_BEGIN,
+   {"id": "trackpad-contact", "x": 0.2, "y": 0.3, "indirect": true})
+gui.feed_event(ui_consts.EVENT_TOUCH_MOVE,
+   {"id": "trackpad-contact", "x": 0.22, "y": 0.3, "indirect": true})
+def indirect_gestures = gui.take_touch_gestures()
+assert(gui.mouse_xy() == pointer_before_indirect && indirect_gestures.len > 0 &&
+   indirect_gestures.get(0).get("type") == "pan",
+   "indirect Cocoa contacts drive gestures without fabricating window pointer clicks")
+gui.feed_event(ui_consts.EVENT_TOUCH_CANCEL,
+   {"id": "trackpad-contact", "x": 0.22, "y": 0.3, "indirect": true})
+
+gui.feed_touch("window-change-contact", "down", 72.0, 84.0)
+gui.reset_state()
+assert(!gui.feed_touch("window-change-contact", "up", 72.0, 84.0),
+   "window state reset drops captured touches and prevents late activation")
+
+gfx.close_window()
+print("GUI-TOUCH-POINTER-OK")
+NY
+}

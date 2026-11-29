@@ -4,7 +4,7 @@
 ;; - core.os.ui.window.platform
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.cocoa(available, get_backend_name, get_class, get_selector, shared_application, create_autorelease_pool, drain_autorelease_pool, set_activation_policy_regular, finish_launching, activate_ignoring_other_apps, install_app_delegate, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, current_event, next_event, wait_events, send_event, update_windows, run_app, stop_app, request_user_attention, post_event, get_window_monitor, set_window_monitor, get_key_state, get_mouse_button_state, get_key_name, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, set_window_title, get_window_attrib, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, set_window_icon, get_pos, set_pos, get_size, set_size, get_framebuffer_size, get_window_content_scale, create_basic_window, destroy_basic_window, poll_window_events, show_window, hide_window, iconify_window, restore_window, maximize_window, vulkan_supported, vulkan_required_extensions, focus_window, start_window_move, set_clipboard, get_clipboard, set_input_mode, create_surface, objc_msgSend, objc_msgSend_ptr, objc_msgSend_ptr_ptr, objc_msgSend_ptr_i64, get_cocoa_window, get_cocoa_monitor, get_cocoa_view)
+module core.os.ui.window.platform.cocoa(available, get_backend_name, get_class, get_selector, shared_application, create_autorelease_pool, drain_autorelease_pool, set_activation_policy_regular, finish_launching, activate_ignoring_other_apps, install_app_delegate, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_video_mode, get_video_modes, get_gamma_ramp, set_gamma_ramp, current_event, next_event, wait_events, send_event, update_windows, run_app, stop_app, request_user_attention, post_event, get_window_monitor, set_window_monitor, get_key_state, get_mouse_button_state, touch_count, touch_pos, touch_active, touch_id, get_key_name, get_cursor_pos, set_cursor_pos, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, set_window_title, get_window_attrib, set_window_opacity, set_window_resizable, set_window_decorated, set_window_floating, set_window_icon, get_pos, set_pos, get_size, set_size, get_framebuffer_size, get_window_content_scale, create_basic_window, destroy_basic_window, poll_window_events, show_window, hide_window, iconify_window, restore_window, maximize_window, vulkan_supported, vulkan_required_extensions, focus_window, start_window_move, start_file_drag, native_accessibility_supported, set_accessibility_tree, take_accessibility_actions, set_clipboard, get_clipboard, set_input_mode, create_surface, objc_msgSend, objc_msgSend_bool, objc_msgSend_ptr, objc_msgSend_ptr_ptr, objc_msgSend_ptr_i64, get_cocoa_window, get_cocoa_monitor, get_cocoa_view)
 use core
 use core.mem (cstr)
 use core.str as str
@@ -56,6 +56,7 @@ fn _load_cocoa_frameworks() bool {
    #macos {
       def flags = ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()
       ffi.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", flags)
+      ffi.dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", flags)
       ffi.dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", flags)
       ffi.dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", flags)
    }
@@ -65,6 +66,7 @@ fn _load_cocoa_frameworks() bool {
 
 #macos {
    #link "-framework AppKit"
+   #link "-framework CoreGraphics"
    #link "-framework ApplicationServices"
    #link "-framework CoreFoundation"
    #link "-framework QuartzCore"
@@ -73,8 +75,10 @@ fn _load_cocoa_frameworks() bool {
    #include <objc/objc-runtime.h>
    #include <AppKit/AppKit.h>
    #include <ApplicationServices/ApplicationServices.h>
+   #include "touch.h"
    extern {
       fn _objc_msgSend(ptr target, ptr op) ptr as "objc_msgSend"
+      fn _objc_msgSend_bool(ptr target, ptr op) bool as "objc_msgSend"
       fn _objc_msgSend_ptr(ptr target, ptr op, ptr arg) ptr as "objc_msgSend"
       fn _objc_msgSend_ptr_ptr(ptr target, ptr op, ptr a1, ptr a2) ptr as "objc_msgSend"
       fn _objc_msgSend_ptr_ptr_ptr(ptr target, ptr op, ptr a1, ptr a2, ptr a3) ptr as "objc_msgSend"
@@ -88,14 +92,22 @@ fn _load_cocoa_frameworks() bool {
       fn _objc_msgSend_ptr_point(ptr target, ptr op, ptr arg, f64 x, f64 y) ptr as "objc_msgSend"
       fn _objc_msgSend_bitmap_init(ptr target, ptr op, ptr planes, i64 pixels_wide, i64 pixels_high, i64 bits_per_sample, i64 samples_per_pixel, i8 has_alpha, i8 is_planar, ptr color_space_name, u64 bitmap_format, i64 bytes_per_row, i64 bits_per_pixel) ptr as "objc_msgSend"
       fn _objc_msgSend_rect_u64_i64_i8(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, u64 style, i64 backing, i8 do_defer) ptr as "objc_msgSend"
+      fn _objc_msgSend_rect_ptr(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, ptr arg) ptr as "objc_msgSend"
+      fn _objc_msgSend_rect(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h) ptr as "objc_msgSend"
+      fn _objc_msgSend_rect_ptr_ptr(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, ptr a1, ptr a2) ptr as "objc_msgSend"
       fn _objc_msgSend_i64(ptr target, ptr op) i64 as "objc_msgSend"
       fn _objc_msgSend_i64_arg(ptr target, ptr op, i64 arg) i64 as "objc_msgSend"
       fn _objc_msgSend_i64_sel(ptr target, ptr op, ptr arg) i64 as "objc_msgSend"
+      fn _objc_msgSendSuper_noargs(ptr super_info, ptr op) ptr as "objc_msgSendSuper"
+      fn _objc_msgSendSuper_ptr_u64_u64(ptr super_info, ptr op, ptr object, u64 a1, u64 a2) ptr as "objc_msgSendSuper"
+      fn _objc_msgSendSuper_ptr_u64_u64_u64_u64(ptr super_info, ptr op, ptr object, u64 a1, u64 a2, u64 a3, u64 a4) ptr as "objc_msgSendSuper"
       fn _ny_objc_getClass(ptr name) ptr as "objc_getClass"
       fn _ny_sel_registerName(ptr name) ptr as "sel_registerName"
       fn _ny_objc_allocateClassPair(ptr superclass, ptr name, u64 extra_bytes) ptr as "objc_allocateClassPair"
       fn _ny_class_addMethod(ptr cls, ptr name, fnptr imp, ptr types) bool as "class_addMethod"
       fn _ny_objc_registerClassPair(ptr cls) any as "objc_registerClassPair"
+      fn _ny_cocoa_touch_normalized_x(ptr touch) f64
+      fn _ny_cocoa_touch_normalized_y(ptr touch) f64
       fn CGAssociateMouseAndMouseCursorPosition(any connected) any
       fn CGDisplayCopyAllDisplayModes(any display_id, any options) any
       fn CGDisplayCopyDisplayMode(any display_id) any
@@ -113,6 +125,7 @@ fn _load_cocoa_frameworks() bool {
       fn CFArrayGetCount(any arr) int
       fn CFArrayGetValueAtIndex(any arr, int index) any
       fn CFRelease(any obj) any
+      fn NSAccessibilityPostNotification(any element, any notification) any
    }
 } #else {
    "Runs the CFRelease operation."
@@ -121,6 +134,16 @@ fn _load_cocoa_frameworks() bool {
    fn _ny_objc_allocateClassPair(ptr _superclass, ptr _name, u64 _extra_bytes) ptr { 0 }
    fn _ny_class_addMethod(ptr _cls, ptr _name, fnptr _imp, ptr _types) bool { false }
    fn _ny_objc_registerClassPair(ptr _cls) any { 0 }
+   fn _ny_cocoa_touch_normalized_x(ptr _touch) f64 { 0.0 }
+   fn _ny_cocoa_touch_normalized_y(ptr _touch) f64 { 0.0 }
+   fn _objc_msgSend_rect_ptr(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h, ptr _arg) ptr { 0 }
+   fn _objc_msgSend_rect(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h) ptr { 0 }
+   fn _objc_msgSend_rect_ptr_ptr(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h, ptr _a1, ptr _a2) ptr { 0 }
+   fn _objc_msgSend_bool(ptr _target, ptr _op) bool { false }
+   fn NSAccessibilityPostNotification(any _element, any _notification) any { 0 }
+   fn _objc_msgSendSuper_noargs(ptr _super_info, ptr _op) ptr { 0 }
+   fn _objc_msgSendSuper_ptr_u64_u64(ptr _super_info, ptr _op, ptr _object, u64 _a1, u64 _a2) ptr { 0 }
+   fn _objc_msgSendSuper_ptr_u64_u64_u64_u64(ptr _super_info, ptr _op, ptr _object, u64 _a1, u64 _a2, u64 _a3, u64 _a4) ptr { 0 }
    fn CGAssociateMouseAndMouseCursorPosition(any _connected) any {
       "Runs the CGAssociateMouseAndMouseCursorPosition operation."
       0
@@ -195,6 +218,12 @@ fn objc_msgSend(ptr target, ptr op) ptr {
    "Runs the objc msgSend operation."
    #macos { return _objc_msgSend(target, op) }
    0
+}
+
+fn objc_msgSend_bool(ptr target, ptr op) bool {
+   "Runs objc_msgSend with a BOOL return value."
+   #macos { return _objc_msgSend_bool(target, op) }
+   false
 }
 
 fn objc_msgSend_ptr(ptr target, ptr op, ptr arg=0) ptr {
@@ -281,6 +310,11 @@ fn objc_msgSend_rect_u64_i64_i8(any target, any op, any x, any y, any w, any h, 
    0
 }
 
+fn _objc_msgSend_rect_object(any target, any op, any x, any y, any w, any h, any object) any {
+   #macos { return _objc_msgSend_rect_ptr(target, op, float(x), float(y), float(w), float(h), object) }
+   0
+}
+
 fn objc_msgSend_i64(any target, any op) int {
    "Runs the objc msgSend i64 operation."
    #macos { return _objc_msgSend_i64(target, op) }
@@ -299,6 +333,41 @@ fn objc_msgSend_i64_sel(any target, any op, any arg) int {
    "Runs the objc msgSend i64 sel operation."
    #macos { return _objc_msgSend_i64_sel(target, op, arg) }
    0
+}
+
+fn _objc_super_info(any receiver, any superclass) ptr {
+   def info = zalloc(16)
+   if info {
+      store64_h(info, receiver, 0)
+      store64_h(info, superclass, 8)
+   }
+   info
+}
+
+fn _objc_super_insert(any receiver, any op, any object, u64 location, u64 length) bool {
+   def info = _objc_super_info(receiver, get_class("NSTextView"))
+   if !info { return false }
+   _objc_msgSendSuper_ptr_u64_u64(info, op, object, location, length)
+   free(info)
+   true
+}
+
+fn _objc_super_marked(any receiver, any op, any object, u64 selected_location, u64 selected_length,
+   u64 replacement_location, u64 replacement_length) bool {
+   def info = _objc_super_info(receiver, get_class("NSTextView"))
+   if !info { return false }
+   _objc_msgSendSuper_ptr_u64_u64_u64_u64(info, op, object, selected_location, selected_length,
+      replacement_location, replacement_length)
+   free(info)
+   true
+}
+
+fn _objc_super_unmark(any receiver, any op) bool {
+   def info = _objc_super_info(receiver, get_class("NSTextView"))
+   if !info { return false }
+   _objc_msgSendSuper_noargs(info, op)
+   free(info)
+   true
 }
 
 fn get_class(str name) ptr {
@@ -705,12 +774,16 @@ fn focus_window(any win) bool {
 }
 
 fn start_window_move(any win) bool {
-   "Starts an AppKit window drag using the active mouse-down event."
+   "Starts an AppKit window drag using the initiating per-window left mouse-down event."
    if !available() { return false }
    def hwnd = if is_dict(win) { win.get("handle", 0) } else { win }
-   def event = current_event()
+   def event = _drag_mouse_down_events.get(hwnd, 0)
    if !hwnd || !event { return false }
    objc_msgSend_ptr(hwnd, get_selector("performWindowDragWithEvent:"), event)
+   if _drag_mouse_down_events.get(hwnd, 0) == event {
+      objc_msgSend(event, get_selector("release"))
+      _drag_mouse_down_events = _drag_mouse_down_events.delete(hwnd)
+   }
    true
 }
 
@@ -719,12 +792,24 @@ fn set_clipboard(any win, any s) bool {
    if !available() { return false }
    def pool = create_autorelease_pool()
    def pb = objc_msgSend_ptr(get_class("NSPasteboard"), get_selector("generalPasteboard"), 0)
-   objc_msgSend_i64(pb, get_selector("clearContents"))
+   if !pb {
+      drain_autorelease_pool(pool)
+      return false
+   }
    def str_obj = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(to_str(s)))
+   if !str_obj {
+      drain_autorelease_pool(pool)
+      return false
+   }
    def arr = objc_msgSend_ptr(get_class("NSArray"), get_selector("arrayWithObject:"), str_obj)
-   objc_msgSend_ptr(pb, get_selector("writeObjects:"), arr)
+   if !arr {
+      drain_autorelease_pool(pool)
+      return false
+   }
+   objc_msgSend_i64(pb, get_selector("clearContents"))
+   def written = objc_msgSend_i64_sel(pb, get_selector("writeObjects:"), arr) != 0
    drain_autorelease_pool(pool)
-   true
+   written
 }
 
 fn get_clipboard(any win) str {
@@ -1064,14 +1149,94 @@ fn post_event(any event, bool at_start=true) bool {
 }
 
 mut _windows = dict(8)
+mut _drag_mouse_down_events = dict(8)
 mut _pending_events = []
 mut _known_display_ids = []
 mut _displays_initialized = false
+mut _touch_identity_ids = dict(8)
+mut _touch_next_id = 1
 
 fn _push_event(any win, int typ, any data=0) any {
    if !win { return 0 }
    _pending_events = _pending_events.append([typ, win, win.get("handle", 0), data])
 }
+
+fn _cocoa_touch_position(any touch) list {
+   "Reads AppKit's NSPoint return through NSInvocation to avoid an ABI-specific objc_msgSend struct call."
+   if !touch { return [0.0, 0.0] }
+   def selector = get_selector("normalizedPosition")
+   def signature = objc_msgSend_ptr(touch, get_selector("methodSignatureForSelector:"), selector)
+   if !signature { return [0.0, 0.0] }
+   def invocation = objc_msgSend_ptr(get_class("NSInvocation"),
+      get_selector("invocationWithMethodSignature:"), signature)
+   if !invocation { return [0.0, 0.0] }
+   objc_msgSend_ptr(invocation, get_selector("setTarget:"), touch)
+   objc_msgSend_sel(invocation, get_selector("setSelector:"), selector)
+   objc_msgSend(invocation, get_selector("invoke"))
+   def point = malloc(16)
+   if !point { return [0.0, 0.0] }
+   objc_msgSend_ptr(invocation, get_selector("getReturnValue:"), point)
+   def x, y = load64_f64(point, 0), load64_f64(point, 8)
+   free(point)
+   [x, y]
+}
+
+fn _cocoa_touch_apply(any win, int phase, any identity, f64 x, f64 y) any {
+   if !is_dict(win) || !identity { return win }
+   mut touches = win.get("touch_points", [])
+   mut found = -1
+   mut idx = 0
+   while idx < touches.len {
+      if touches.get(idx).get("identity", 0) == identity { found = idx break }
+      idx += 1
+   }
+   if phase == 1 && found < 0 {
+      def id = _touch_next_id
+      _touch_next_id += 1
+      _touch_identity_ids = _touch_identity_ids.set(identity, id)
+      touches = touches.append({"identity": identity, "id": id, "x": x, "y": y})
+      found = touches.len - 1
+   }
+   if found < 0 { return win }
+   def contact = touches.get(found)
+   def id = contact.get("id", 0)
+   def event_type = phase == 1 ? EVENT_TOUCH_BEGIN :
+      (phase == 2 ? EVENT_TOUCH_MOVE : (phase == 8 ? EVENT_TOUCH_END : EVENT_TOUCH_CANCEL))
+   def data = {"id": id, "x": x, "y": y, "space": "device_normalized", "indirect": true}
+   _push_event(win, event_type, data)
+   if phase == 2 { touches = touches.set(found, contact.set("x", x).set("y", y)) }
+   elif phase == 8 || phase == 16 {
+      touches = touches.remove(found)
+      _touch_identity_ids = _touch_identity_ids.delete(identity)
+   }
+   win.set("touch_points", touches)
+}
+
+fn _cocoa_emit_touches(any self, any event, int wanted_phase) any {
+   def hwnd = objc_msgSend_ptr(self, get_selector("window"))
+   mut win = _windows.get(hwnd, 0)
+   if !is_dict(win) { return 0 }
+   def touches = objc_msgSend_ptr(event, get_selector("allTouches"))
+   def enumerator = touches ? objc_msgSend_ptr(touches, get_selector("objectEnumerator")) : 0
+   if !enumerator { return 0 }
+   while true {
+      def touch = objc_msgSend_ptr(enumerator, get_selector("nextObject"))
+      if !touch { break }
+      def phase = int(objc_msgSend_i64(touch, get_selector("phase")))
+      if phase != wanted_phase { continue }
+      def identity = objc_msgSend_ptr(touch, get_selector("identity"))
+      def position = _cocoa_touch_position(touch)
+      win = _cocoa_touch_apply(win, phase, identity,
+         float(position.get(0, 0.0)), float(position.get(1, 0.0)))
+      _windows = _windows.set(hwnd, win)
+   }
+   0
+}
+
+fn _cocoa_touches_began(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 1) }
+fn _cocoa_touches_moved(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 2) }
+fn _cocoa_touches_ended(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 8) }
+fn _cocoa_touches_cancelled(any self, any sel, any event) any { _cocoa_emit_touches(self, event, 16) }
 
 def _COCOA_KEY_MAP = [[0x00, backend_api.KEY_A], [0x01, backend_api.KEY_S], [0x02, backend_api.KEY_D], [0x03, backend_api.KEY_F], [0x04, backend_api.KEY_H], [0x05, backend_api.KEY_G], [0x06, backend_api.KEY_Z], [0x07, backend_api.KEY_X], [0x08, backend_api.KEY_C], [0x09, backend_api.KEY_V], [0x0A, backend_api.KEY_WORLD_1], [0x0B, backend_api.KEY_B], [0x0C, backend_api.KEY_Q], [0x0D, backend_api.KEY_W], [0x0E, backend_api.KEY_E], [0x0F, backend_api.KEY_R], [0x10, backend_api.KEY_Y], [0x11, backend_api.KEY_T], [0x12, backend_api.KEY_1], [0x13, backend_api.KEY_2], [0x14, backend_api.KEY_3], [0x15, backend_api.KEY_4], [0x16, backend_api.KEY_6], [0x17, backend_api.KEY_5], [0x18, backend_api.KEY_EQUAL], [0x19, backend_api.KEY_9], [0x1A, backend_api.KEY_7], [0x1B, backend_api.KEY_MINUS], [0x1C, backend_api.KEY_8], [0x1D, backend_api.KEY_0], [0x1E, backend_api.KEY_RIGHT_BRACKET], [0x1F, backend_api.KEY_O], [0x20, backend_api.KEY_U], [0x21, backend_api.KEY_LEFT_BRACKET], [0x22, backend_api.KEY_I], [0x23, backend_api.KEY_P], [0x24, backend_api.KEY_ENTER], [0x25, backend_api.KEY_L], [0x26, backend_api.KEY_J], [0x27, backend_api.KEY_APOSTROPHE], [0x28, backend_api.KEY_K], [0x29, backend_api.KEY_SEMICOLON], [0x2A, backend_api.KEY_BACKSLASH], [0x2B, backend_api.KEY_COMMA], [0x2C, backend_api.KEY_SLASH], [0x2D, backend_api.KEY_N], [0x2E, backend_api.KEY_M], [0x2F, backend_api.KEY_PERIOD], [0x30, backend_api.KEY_TAB], [0x31, backend_api.KEY_SPACE], [0x32, backend_api.KEY_GRAVE_ACCENT], [0x33, backend_api.KEY_BACKSPACE], [0x35, backend_api.KEY_ESCAPE], [0x36, backend_api.KEY_RIGHT_SUPER], [0x37, backend_api.KEY_LEFT_SUPER], [0x38, backend_api.KEY_LEFT_SHIFT], [0x39, backend_api.KEY_CAPS_LOCK], [0x3A, backend_api.KEY_LEFT_ALT], [0x3B, backend_api.KEY_LEFT_CONTROL], [0x3C, backend_api.KEY_RIGHT_SHIFT], [0x3D, backend_api.KEY_RIGHT_ALT], [0x3E, backend_api.KEY_RIGHT_CONTROL], [0x3F, backend_api.KEY_LEFT_SUPER], [0x40, backend_api.KEY_F17], [0x41, backend_api.KEY_KP_DECIMAL], [0x43, backend_api.KEY_KP_MULTIPLY], [0x45, backend_api.KEY_KP_ADD], [0x47, backend_api.KEY_NUM_LOCK], [0x4B, backend_api.KEY_KP_DIVIDE], [0x4C, backend_api.KEY_KP_ENTER], [0x4E, backend_api.KEY_KP_SUBTRACT], [0x4F, backend_api.KEY_F18], [0x50, backend_api.KEY_F19], [0x51, backend_api.KEY_KP_EQUAL], [0x52, backend_api.KEY_KP_0], [0x53, backend_api.KEY_KP_1], [0x54, backend_api.KEY_KP_2], [0x55, backend_api.KEY_KP_3], [0x56, backend_api.KEY_KP_4], [0x57, backend_api.KEY_KP_5], [0x58, backend_api.KEY_KP_6], [0x59, backend_api.KEY_KP_7], [0x5A, backend_api.KEY_F20], [0x5B, backend_api.KEY_KP_8], [0x5C, backend_api.KEY_KP_9], [0x60, backend_api.KEY_F5], [0x61, backend_api.KEY_F6], [0x62, backend_api.KEY_F7], [0x63, backend_api.KEY_F3], [0x64, backend_api.KEY_F8], [0x65, backend_api.KEY_F9], [0x67, backend_api.KEY_F11], [0x69, backend_api.KEY_PRINT_SCREEN], [0x6A, backend_api.KEY_F16], [0x6B, backend_api.KEY_F14], [0x6D, backend_api.KEY_F10], [0x6E, backend_api.KEY_MENU], [0x6F, backend_api.KEY_F12], [0x71, backend_api.KEY_F15], [0x72, backend_api.KEY_INSERT], [0x73, backend_api.KEY_HOME], [0x74, backend_api.KEY_PAGE_UP], [0x75, backend_api.KEY_DELETE], [0x76, backend_api.KEY_F4], [0x77, backend_api.KEY_END], [0x78, backend_api.KEY_F2], [0x79, backend_api.KEY_PAGE_DOWN], [0x7A, backend_api.KEY_F1], [0x7B, backend_api.KEY_LEFT], [0x7C, backend_api.KEY_RIGHT], [0x7D, backend_api.KEY_DOWN], [0x7E, backend_api.KEY_UP]]
 mut any _cocoa_key_dict = nil
@@ -1148,12 +1313,24 @@ fn _translate_event(any event) any {
    match type {
       1, 3, 25 -> {
          def btn = (type == 1) ? 0 : (type == 3) ? 1 : int(objc_msgSend_i64(event, get_selector("buttonNumber")))
+         if btn == 0 {
+            def old_event = _drag_mouse_down_events.get(hwnd, 0)
+            if old_event { objc_msgSend(old_event, get_selector("release")) }
+            _drag_mouse_down_events = _drag_mouse_down_events.set(hwnd, objc_msgSend(event, get_selector("retain")))
+         }
          mut next_win = win.set(f"mouse_button_{btn}", true)
          _windows = _windows.set(hwnd, next_win)
          return [EVENT_MOUSE_BUTTON_PRESSED, next_win, 0, btn]
       }
       2, 4, 26 -> {
          def btn = (type == 2) ? 0 : (type == 4) ? 1 : int(objc_msgSend_i64(event, get_selector("buttonNumber")))
+         if btn == 0 {
+            def old_event = _drag_mouse_down_events.get(hwnd, 0)
+            if old_event {
+               objc_msgSend(old_event, get_selector("release"))
+               _drag_mouse_down_events = _drag_mouse_down_events.delete(hwnd)
+            }
+         }
          mut next_win = win.set(f"mouse_button_{btn}", false)
          _windows = _windows.set(hwnd, next_win)
          return [EVENT_MOUSE_BUTTON_RELEASED, next_win, 0, btn]
@@ -1181,11 +1358,9 @@ fn _translate_event(any event) any {
             "mod": mods,
             "mods": mods
          }
-         def nsstr = objc_msgSend_ptr(event, get_selector("characters"))
-         if nsstr {
-            def utf8 = objc_msgSend_ptr(nsstr, get_selector("UTF8String"))
-            if utf8 { _push_utf8_char_events(next_win, utf8, mods) }
-         }
+         ;; Dispatch through AppKit so the first-responder NSTextInputClient can
+         ;; run interpretKeyEvents: and produce committed or marked text.
+         send_event(event)
          return [EVENT_KEY_PRESSED, next_win, 0, data]
       }
       11 -> {
@@ -1301,23 +1476,487 @@ fn _window_delegate_did_move(any self, any sel, any notification) any {
    def hwnd = objc_msgSend_ptr(notification, get_selector("object"))
    def win = _find_window_by_handle(hwnd)
    if !win { return 0 }
-   def rect = _get_nswindow_rect(hwnd, "frame")
-   def nx = rect.get(0)
-   def ny = rect.get(1)
+   def frame = _get_nswindow_rect(hwnd, "frame")
+   def content = _get_nswindow_rect(hwnd, "contentLayoutRect")
+   def nx = frame.get(0) + content.get(0)
+   def ny = frame.get(1) + content.get(1)
    mut next_win = win.set("x", nx)
    next_win = next_win.set("y", ny)
    _windows = _windows.set(hwnd, next_win)
    _push_event(next_win, EVENT_WINDOW_MOVED, [nx, ny])
 }
 
-fn _ime_insert_text(any self, any sel, any string_obj, any replacement_range) any {
-   "NSTextInputClient insertText:replacementRange: — pushes EVENT_KEY_CHAR for each codepoint."
+fn _cocoa_text_utf8(any object) any {
+   if !object { return ["", 0] }
+   def string_sel = get_selector("string")
+   mut text_obj = object
+   if objc_msgSend_i64_sel(object, get_selector("respondsToSelector:"), string_sel) != 0 {
+      def string_value = objc_msgSend_ptr(object, string_sel)
+      if string_value { text_obj = string_value }
+   }
+   def utf8_sel = get_selector("UTF8String")
+   if objc_msgSend_i64_sel(text_obj, get_selector("respondsToSelector:"), utf8_sel) == 0 {
+      def description = objc_msgSend_ptr(text_obj, get_selector("description"))
+      if !description { return ["", 0] }
+      text_obj = description
+   }
+   def cs = objc_msgSend_ptr(text_obj, get_selector("UTF8String"))
+   if !cs { return ["", 0] }
+   [to_str(cs), cs]
+}
+
+fn _cocoa_utf16_cursor_to_utf8(any utf8, str text, any utf16_cursor) int {
+   if !utf8 || text.len == 0 { return 0 }
+   def limit = max(0, int(utf16_cursor))
+   mut byte_i, units = 0, 0
+   while byte_i < text.len && units < limit {
+      def lead = load8(utf8, byte_i)
+      mut step = 1
+      if band(lead, 0xe0) == 0xc0 { step = 2 }
+      elif band(lead, 0xf0) == 0xe0 { step = 3 }
+      elif band(lead, 0xf8) == 0xf0 { step = 4 }
+      if byte_i + step > text.len { break }
+      byte_i += step
+      units += step == 4 ? 2 : 1
+   }
+   byte_i
+}
+
+fn _cocoa_text_input_window(any self) any {
+   if !self { return 0 }
+   _find_window_by_handle(objc_msgSend_ptr(self, get_selector("window")))
+}
+
+fn _ime_insert_text(any self, any sel, any string_obj, u64 replacement_location=0, u64 replacement_length=0) any {
+   "NSTextInputClient insertText:replacementRange: — commits text to this view's window."
    if !string_obj { return 0 }
-   def cs = objc_msgSend_ptr(string_obj, get_selector("UTF8String"))
-   if !cs { return 0 }
-   def hwnd = _last_key_window()
-   def win = _find_window_by_handle(hwnd)
-   if win { _push_utf8_char_events(win, cs) }
+   _objc_super_insert(self, sel, string_obj, replacement_location, replacement_length)
+   def value = _cocoa_text_utf8(string_obj)
+   def text, cs = value.get(0, ""), value.get(1, 0)
+   def win = _cocoa_text_input_window(self)
+   if !win || !cs { return 0 }
+   def hwnd = win.get("handle", 0)
+   def was_marked = to_str(win.get("ime_marked_text", "")).len > 0
+   def mods = int(win.get("ime_key_mods", 0))
+   def next_win = win.set("ime_marked_text", "").set("ime_marked_cursor", 0)
+   _windows = _windows.set(hwnd, next_win)
+   if was_marked { _push_event(next_win, backend_api.EVENT_TEXT_PREEDIT, {"text": "", "cursor": 0}) }
+   _push_utf8_char_events(next_win, cs, mods)
+   0
+}
+
+fn _ime_set_marked_text(
+   any self, any sel, any string_obj, u64 selected_location=0, u64 selected_length=0,
+   u64 replacement_location=0, u64 replacement_length=0,
+) any {
+   "NSTextInputClient setMarkedText:selectedRange:replacementRange: — publishes per-view composition."
+   if !string_obj { return 0 }
+   _objc_super_marked(self, sel, string_obj, selected_location, selected_length,
+      replacement_location, replacement_length)
+   def value = _cocoa_text_utf8(string_obj)
+   def text, cs = value.get(0, ""), value.get(1, 0)
+   def win = _cocoa_text_input_window(self)
+   if !win { return 0 }
+   def cursor = _cocoa_utf16_cursor_to_utf8(cs, text, selected_location)
+   def hwnd = win.get("handle", 0)
+   def next_win = win.set("ime_marked_text", text).set("ime_marked_cursor", cursor)
+   _windows = _windows.set(hwnd, next_win)
+   _push_event(next_win, backend_api.EVENT_TEXT_PREEDIT, {"text": text, "cursor": cursor})
+   0
+}
+
+fn _ime_unmark_text(any self, any sel) any {
+   _objc_super_unmark(self, sel)
+   def win = _cocoa_text_input_window(self)
+   if !win { return 0 }
+   def hwnd = win.get("handle", 0)
+   if to_str(win.get("ime_marked_text", "")).len > 0 {
+      def next_win = win.set("ime_marked_text", "").set("ime_marked_cursor", 0)
+      _windows = _windows.set(hwnd, next_win)
+      _push_event(next_win, backend_api.EVENT_TEXT_PREEDIT, {"text": "", "cursor": 0})
+   }
+   0
+}
+
+fn _ime_has_marked_text(any self, any sel) bool {
+   def win = _cocoa_text_input_window(self)
+   win && to_str(win.get("ime_marked_text", "")).len > 0
+}
+
+fn _ime_view_accepts_first_responder(any self, any sel) bool { true }
+
+fn _ime_view_key_down(any self, any sel, any event) any {
+   if !self || !event { return 0 }
+   def win = _cocoa_text_input_window(self)
+   if win {
+      def hwnd = win.get("handle", 0)
+      def flags = objc_msgSend_i64(event, get_selector("modifierFlags"))
+      _windows = _windows.set(hwnd, win.set("ime_key_mods", _mods_from_flags(flags)))
+   }
+   def events = objc_msgSend_ptr(get_class("NSArray"), get_selector("arrayWithObject:"), event)
+   if events { objc_msgSend_ptr(self, get_selector("interpretKeyEvents:"), events) }
+   if win { _windows = _windows.set(win.get("handle", 0), _windows.get(win.get("handle", 0), win).set("ime_key_mods", 0)) }
+   0
+}
+
+fn _ime_view_do_command(any self, any sel, any command) any { 0 }
+
+mut _a11y_element_class = 0
+mut _a11y_children_by_view = dict(8)
+mut _a11y_children_by_element = dict(32)
+mut _a11y_node_by_element = dict(64)
+mut _a11y_elements_by_window = dict(8)
+mut _a11y_arrays_by_window = dict(8)
+mut _a11y_pending_actions = dict(8)
+mut _a11y_build_failed = false
+
+fn _a11y_view_children(any self, any sel) any {
+   _a11y_children_by_view.get(self, 0)
+}
+
+fn _a11y_element_children(any self, any sel) any {
+   _a11y_children_by_element.get(self, 0)
+}
+
+fn _a11y_element_value(any self, any sel) any {
+   def node = _a11y_node_by_element.get(self, 0)
+   if !is_dict(node) { return 0 }
+   def role = to_str(node.get("role", ""))
+   if role == "checkbox" || role == "radio" || role == "switch" || role == "menuitem" {
+      return objc_msgSend_ptr_i64_arg(get_class("NSNumber"), get_selector("numberWithBool:"), node.get("checked", false) ? 1 : 0)
+   }
+   if is_nil(node.get("value", nil)) { return 0 }
+   if role == "slider" || role == "progressbar" {
+      return objc_msgSend_ptr_f64(get_class("NSNumber"), get_selector("numberWithDouble:"), node.get("value", 0.0))
+   }
+   objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(to_str(node.get("value", ""))))
+}
+
+fn _a11y_element_min_value(any self, any sel) any {
+   def node = _a11y_node_by_element.get(self, 0)
+   if !is_dict(node) || is_nil(node.get("min", nil)) { return 0 }
+   objc_msgSend_ptr_f64(get_class("NSNumber"), get_selector("numberWithDouble:"), node.get("min", 0.0))
+}
+
+fn _a11y_element_max_value(any self, any sel) any {
+   def node = _a11y_node_by_element.get(self, 0)
+   if !is_dict(node) || is_nil(node.get("max", nil)) { return 0 }
+   objc_msgSend_ptr_f64(get_class("NSNumber"), get_selector("numberWithDouble:"), node.get("max", 0.0))
+}
+
+fn _a11y_element_enabled(any self, any sel) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   is_dict(node) && !node.get("disabled", false)
+}
+
+fn _a11y_element_checked(any self, any sel) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   is_dict(node) && !!node.get("checked", false)
+}
+
+fn _a11y_element_selected(any self, any sel) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   is_dict(node) && !!node.get("selected", false)
+}
+
+fn _a11y_element_expanded(any self, any sel) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   is_dict(node) && !!node.get("expanded", false)
+}
+
+fn _a11y_element_focused(any self, any sel) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   is_dict(node) && !!node.get("focused", false)
+}
+
+fn _a11y_view_is_element(any self, any sel) bool { true }
+
+fn _a11y_view_role(any self, any sel) any {
+   objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr("AXGroup"))
+}
+
+fn _a11y_role(any role) str {
+   def r = to_str(role)
+   if r == "button" { return "AXButton" }
+   if r == "checkbox" { return "AXCheckBox" }
+   if r == "radio" { return "AXRadioButton" }
+   if r == "switch" { return "AXCheckBox" }
+   if r == "slider" { return "AXSlider" }
+   if r == "spinbutton" { return "AXIncrementor" }
+   if r == "textbox" || r == "textinput" { return "AXTextField" }
+   if r == "combobox" { return "AXPopUpButton" }
+   if r == "option" { return "AXStaticText" }
+   if r == "tab" { return "AXRadioButton" }
+   if r == "treeitem" { return "AXRow" }
+   if r == "menuitem" { return "AXMenuItem" }
+   if r == "progressbar" { return "AXProgressIndicator" }
+   if r == "window" { return "AXWindow" }
+   "AXGroup"
+}
+
+fn _a11y_subrole(any role) str {
+   def r = to_str(role)
+   if r == "switch" { return "AXSwitch" }
+   if r == "treeitem" { return "AXOutlineRow" }
+   ""
+}
+
+fn _a11y_role_description(any role) str {
+   def r = to_str(role)
+   if r == "tab" { return "tab" }
+   if r == "switch" { return "switch" }
+   if r == "treeitem" { return "outline row" }
+   if r == "option" { return "option" }
+   ""
+}
+
+fn _a11y_frame_in_parent(any bounds, f64 parent_height, any parent_node=0) list {
+   if !is_list(bounds) || bounds.len < 4 { return [0.0, 0.0, 0.0, 0.0] }
+   def parent_bounds = is_dict(parent_node) ? parent_node.get("bounds", [0, 0, 0, 0]) : [0, 0, 0, 0]
+   def parent_x = is_list(parent_bounds) && parent_bounds.len >= 4 ? float(parent_bounds.get(0, 0)) : 0.0
+   def parent_y = is_list(parent_bounds) && parent_bounds.len >= 4 ? parent_height - float(parent_bounds.get(1, 0)) - float(parent_bounds.get(3, 0)) : 0.0
+   [float(bounds.get(0, 0)) - parent_x,
+      parent_height - float(bounds.get(1, 0)) - float(bounds.get(3, 0)) - parent_y,
+      float(bounds.get(2, 0)), float(bounds.get(3, 0))]
+}
+
+fn _a11y_build_node(any hwnd, any view, any parent, any node, any held) any {
+   if !is_dict(node) { _a11y_build_failed = true return 0 }
+   def cls = _create_a11y_element_class()
+   if !cls { _a11y_build_failed = true return 0 }
+   def element = objc_msgSend_ptr(objc_msgSend(cls, get_selector("alloc")), get_selector("initWithAccessibilityContainer:"), parent)
+   if !element { _a11y_build_failed = true return 0 }
+   mut elements = _a11y_elements_by_window.get(hwnd, [])
+   _a11y_elements_by_window = _a11y_elements_by_window.set(hwnd, elements.append(element))
+   objc_msgSend_ptr(element, get_selector("setAccessibilityRole:"), objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(_a11y_role(node.get("role", "group")))))
+   def subrole = _a11y_subrole(node.get("role", ""))
+   if subrole.len > 0 {
+      objc_msgSend_ptr(element, get_selector("setAccessibilitySubrole:"),
+         objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(subrole)))
+   }
+   def role_description = _a11y_role_description(node.get("role", ""))
+   if role_description.len > 0 {
+      objc_msgSend_ptr(element, get_selector("setAccessibilityRoleDescription:"),
+         objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(role_description)))
+   }
+   def label = to_str(node.get("name", ""))
+   if label.len > 0 { objc_msgSend_ptr(element, get_selector("setAccessibilityLabel:"), objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(label))) }
+   def bounds = node.get("bounds", [0, 0, 0, 0])
+   if is_list(bounds) && bounds.len >= 4 {
+      def wh = get_size(_windows.get(hwnd, 0))
+      def parent_node = _a11y_node_by_element.get(parent, 0)
+      def frame = _a11y_frame_in_parent(bounds, float(wh.get(1, 0)), parent_node)
+      _objc_msgSend_rect(element, get_selector("setAccessibilityFrameInParentSpace:"),
+         frame.get(0), frame.get(1), frame.get(2), frame.get(3))
+   }
+   _a11y_node_by_element = _a11y_node_by_element.set(element, node.set("_native_window", hwnd))
+   mut children = objc_msgSend(objc_msgSend(get_class("NSMutableArray"), get_selector("alloc")), get_selector("init"))
+   if !children {
+      _a11y_build_failed = true
+      objc_msgSend(element, get_selector("release"))
+      return 0
+   }
+   mut arrays = _a11y_arrays_by_window.get(hwnd, [])
+   _a11y_arrays_by_window = _a11y_arrays_by_window.set(hwnd, arrays.append(children))
+   _a11y_children_by_element = _a11y_children_by_element.set(element, children)
+   def kids = node.get("children", [])
+   if !is_list(kids) { _a11y_build_failed = true }
+   if is_list(kids) {
+      for kid in kids {
+         def child = _a11y_build_node(hwnd, view, element, kid, held)
+         if child {
+            objc_msgSend_ptr(children, get_selector("addObject:"), child)
+            objc_msgSend(child, get_selector("release"))
+         }
+      }
+   }
+   element
+}
+
+fn _a11y_rebuild(any hwnd, any tree) bool {
+   def win = _windows.get(hwnd, 0)
+   if !is_dict(win) { return false }
+   def view = win.get("input_view", 0)
+   if !view { return false }
+   def old = _a11y_arrays_by_window.get(hwnd, [])
+   def old_elements = _a11y_elements_by_window.get(hwnd, [])
+   def previous_arrays = _a11y_arrays_by_window
+   def previous_elements = _a11y_elements_by_window
+   def previous_children = _a11y_children_by_element
+   def previous_nodes = _a11y_node_by_element
+   _a11y_arrays_by_window = _a11y_arrays_by_window.set(hwnd, [])
+   _a11y_elements_by_window = _a11y_elements_by_window.set(hwnd, [])
+   _a11y_build_failed = false
+   mut held = []
+   mut roots = objc_msgSend(objc_msgSend(get_class("NSMutableArray"), get_selector("alloc")), get_selector("init"))
+   if !roots { _a11y_build_failed = true }
+   _a11y_arrays_by_window = _a11y_arrays_by_window.set(hwnd, [roots])
+   def windows = tree.get("children", [])
+   if !is_list(windows) { _a11y_build_failed = true }
+   if is_list(windows) {
+      for node in windows {
+         def element = _a11y_build_node(hwnd, view, view, node, held)
+         if element {
+            objc_msgSend_ptr(roots, get_selector("addObject:"), element)
+            objc_msgSend(element, get_selector("release"))
+         }
+      }
+   }
+   def orphans = tree.get("orphans", [])
+   if !is_list(orphans) { _a11y_build_failed = true }
+   if is_list(orphans) {
+      for node in orphans {
+         def element = _a11y_build_node(hwnd, view, view, node, held)
+         if element {
+            objc_msgSend_ptr(roots, get_selector("addObject:"), element)
+            objc_msgSend(element, get_selector("release"))
+         }
+      }
+   }
+   if _a11y_build_failed {
+      def staged_arrays = _a11y_arrays_by_window.get(hwnd, [])
+      def staged_elements = _a11y_elements_by_window.get(hwnd, [])
+      if is_list(staged_arrays) { for object in staged_arrays { if object { objc_msgSend(object, get_selector("release")) } } }
+      _a11y_arrays_by_window = previous_arrays
+      _a11y_elements_by_window = previous_elements
+      _a11y_children_by_element = previous_children
+      _a11y_node_by_element = previous_nodes
+      return false
+   }
+   _a11y_children_by_view = _a11y_children_by_view.set(view, roots)
+   if is_list(old) { for object in old { if object { objc_msgSend(object, get_selector("release")) } } }
+   if is_list(old_elements) {
+      for element in old_elements {
+         _a11y_children_by_element = _a11y_children_by_element.delete(element)
+         _a11y_node_by_element = _a11y_node_by_element.delete(element)
+      }
+   }
+   true
+}
+
+fn native_accessibility_supported(any win) bool {
+   #macos { return available() && !!_create_a11y_element_class() }
+   #else { return false }
+   #endif
+}
+
+fn set_accessibility_tree(any win, any tree) bool {
+   #macos {
+      if !is_dict(tree) { return false }
+      def hwnd = _handle_from(win)
+      def record = _windows.get(hwnd, 0)
+      if !is_dict(record) { return false }
+      if record.get("a11y_tree", 0) == tree { return true }
+      if !_a11y_rebuild(hwnd, tree) { return false }
+      _windows = _windows.set(hwnd, record.set("a11y_tree", tree))
+      NSAccessibilityPostNotification(record.get("input_view", 0), objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr("AXLayoutChanged")))
+      return true
+   }
+   #else { return false }
+   #endif
+}
+
+fn take_accessibility_actions(any win) list {
+   #macos {
+      def hwnd = _handle_from(win)
+      def actions = _a11y_pending_actions.get(hwnd, [])
+      _a11y_pending_actions = _a11y_pending_actions.set(hwnd, [])
+      return actions
+   }
+   #else { return [] }
+   #endif
+}
+
+fn _a11y_queue_action(any self, str action, any value=0) bool {
+   def node = _a11y_node_by_element.get(self, 0)
+   if !is_dict(node) || node.get("disabled", false) { return false }
+   def actions = node.get("actions", [])
+   if !is_list(actions) { return false }
+   mut found = false
+   for allowed in actions { if to_str(allowed) == action { found = true break } }
+   if !found { return false }
+   def hwnd = node.get("_native_window", 0)
+   mut pending = _a11y_pending_actions.get(hwnd, [])
+   pending = pending.append({"id": node.get("id", ""), "action": action, "value": value})
+   _a11y_pending_actions = _a11y_pending_actions.set(hwnd, pending)
+   true
+}
+
+fn _a11y_perform_press(any self, any sel) bool { _a11y_queue_action(self, "activate") }
+fn _a11y_perform_increment(any self, any sel) bool { _a11y_queue_action(self, "increment") }
+fn _a11y_perform_decrement(any self, any sel) bool { _a11y_queue_action(self, "decrement") }
+
+fn _a11y_set_value(any self, any sel, any value) any {
+   def decoded = _cocoa_text_utf8(value)
+   _a11y_queue_action(self, "set_value", decoded.get(0, ""))
+   0
+}
+
+fn _create_a11y_element_class() any {
+   if _a11y_element_class { return _a11y_element_class }
+   def cls = _ny_objc_allocateClassPair(get_class("NSAccessibilityElement"), cstr("NytrixAccessibilityElement"), 0)
+   if !cls { return 0 }
+   _ny_class_addMethod(cls, get_selector("accessibilityPerformPress"), _a11y_perform_press, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityPerformIncrement"), _a11y_perform_increment, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityPerformDecrement"), _a11y_perform_decrement, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("setAccessibilityValue:"), _a11y_set_value, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("accessibilityChildren"), _a11y_element_children, cstr("@@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityValue"), _a11y_element_value, cstr("@@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityMinValue"), _a11y_element_min_value, cstr("@@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityMaxValue"), _a11y_element_max_value, cstr("@@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilityEnabled"), _a11y_element_enabled, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilitySelected"), _a11y_element_selected, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilityFocused"), _a11y_element_focused, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilityExpanded"), _a11y_element_expanded, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilityChecked"), _a11y_element_checked, cstr("c@:"))
+   _ny_objc_registerClassPair(cls)
+   _a11y_element_class = cls
+   cls
+}
+
+mut _text_input_view_class = 0
+
+fn _create_text_input_view_class() any {
+   if _text_input_view_class { return _text_input_view_class }
+   def cls = _ny_objc_allocateClassPair(get_class("NSTextView"), cstr("NytrixTextInputView"), 0)
+   if !cls { return 0 }
+   _ny_class_addMethod(cls, get_selector("acceptsFirstResponder"), _ime_view_accepts_first_responder, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("keyDown:"), _ime_view_key_down, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("doCommandBySelector:"), _ime_view_do_command, cstr("v@::"))
+   _ny_class_addMethod(cls, get_selector("insertText:replacementRange:"), _ime_insert_text, cstr("v@:@{_NSRange=QQ}"))
+   _ny_class_addMethod(cls, get_selector("setMarkedText:selectedRange:replacementRange:"), _ime_set_marked_text, cstr("v@:@{_NSRange=QQ}{_NSRange=QQ}"))
+   _ny_class_addMethod(cls, get_selector("unmarkText"), _ime_unmark_text, cstr("v@:"))
+   _ny_class_addMethod(cls, get_selector("hasMarkedText"), _ime_has_marked_text, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("touchesBeganWithEvent:"), _cocoa_touches_began, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("touchesMovedWithEvent:"), _cocoa_touches_moved, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("touchesEndedWithEvent:"), _cocoa_touches_ended, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("touchesCancelledWithEvent:"), _cocoa_touches_cancelled, cstr("v@:@"))
+   _ny_class_addMethod(cls, get_selector("draggingEntered:"), _drag_enter, cstr("Q@:@"))
+   _ny_class_addMethod(cls, get_selector("draggingUpdated:"), _drag_updated, cstr("Q@:@"))
+   _ny_class_addMethod(cls, get_selector("performDragOperation:"), _drag_performed, cstr("c@:@"))
+   _ny_class_addMethod(cls, get_selector("draggingSession:sourceOperationMaskForDraggingContext:"), _drag_source_operation_mask, cstr("Q@:@Q"))
+   _ny_class_addMethod(cls, get_selector("ignoreModifierKeysForDraggingSession:"), _drag_source_ignore_modifiers, cstr("c@:@"))
+   _ny_class_addMethod(cls, get_selector("draggingSession:endedAtPoint:operation:"), _drag_source_ended, cstr("v@:@{CGPoint=dd}Q"))
+   _ny_class_addMethod(cls, get_selector("accessibilityChildren"), _a11y_view_children, cstr("@@:"))
+   _ny_class_addMethod(cls, get_selector("isAccessibilityElement"), _a11y_view_is_element, cstr("c@:"))
+   _ny_class_addMethod(cls, get_selector("accessibilityRole"), _a11y_view_role, cstr("@@:"))
+   _ny_objc_registerClassPair(cls)
+   _text_input_view_class = cls
+   cls
+}
+
+fn _create_text_input_view() any {
+   def cls = _create_text_input_view_class()
+   if !cls { return 0 }
+   def allocated = objc_msgSend(objc_msgSend(cls, get_selector("alloc")), get_selector("init"))
+   if allocated {
+      objc_msgSend_i64_arg(allocated, get_selector("setDrawsBackground:"), 0)
+      objc_msgSend_i64_arg(allocated, get_selector("setAcceptsTouchEvents:"), 1)
+      objc_msgSend_i64_arg(allocated, get_selector("setWantsRestingTouches:"), 1)
+      def clear = objc_msgSend(get_class("NSColor"), get_selector("clearColor"))
+      if clear { objc_msgSend_ptr(allocated, get_selector("setTextColor:"), clear) }
+   }
+   allocated
 }
 
 fn _last_key_window() any {
@@ -1335,6 +1974,31 @@ fn _drag_enter(any self, any sel, any sender) int {
 fn _drag_updated(any self, any sel, any sender) int {
    "NSDraggingDestination draggingUpdated: — keep accepting copy."
    1
+}
+
+fn _drag_source_operation_mask(any self, any sel, any session, u64 context) u64 { 1 }
+
+fn _drag_source_ignore_modifiers(any self, any sel, any session) bool { true }
+
+fn _drag_source_ended(any self, any sel, any session, f64 x, f64 y, u64 operation) any {
+   def hwnd = objc_msgSend_ptr(self, get_selector("window"))
+   def event = _drag_mouse_down_events.get(hwnd, 0)
+   if event {
+      objc_msgSend(event, get_selector("release"))
+      _drag_mouse_down_events = _drag_mouse_down_events.delete(hwnd)
+   }
+   0
+}
+
+fn _cocoa_dropped_file_url(any value) any {
+   if !value { return 0 }
+   def string_class = get_class("NSString")
+   mut url = value
+   if objc_msgSend_i64_sel(value, get_selector("isKindOfClass:"), string_class) != 0 {
+      url = objc_msgSend_ptr(get_class("NSURL"), get_selector("URLWithString:"), value)
+   }
+   if !url || objc_msgSend_i64(url, get_selector("isFileURL")) == 0 { return 0 }
+   url
 }
 
 fn _drag_performed(any self, any sel, any sender) bool {
@@ -1357,14 +2021,64 @@ fn _drag_performed(any self, any sel, any sender) bool {
          idx += 1
       }
    }
-   def hwnd = _last_key_window()
-   def win = _find_window_by_handle(hwnd)
+   if paths.len == 0 {
+      def url_type = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr("public.file-url"))
+      def url_values = objc_msgSend_ptr(pb, get_selector("propertyListForType:"), url_type)
+      def array_class = get_class("NSArray")
+      if url_values && objc_msgSend_i64_sel(url_values, get_selector("isKindOfClass:"), array_class) != 0 {
+         def count = objc_msgSend_i64(url_values, get_selector("count"))
+         mut idx = 0
+         while idx < count {
+            def value = objc_msgSend_ptr_i64_arg(url_values, get_selector("objectAtIndex:"), idx)
+            def url = _cocoa_dropped_file_url(value)
+            if url {
+               def path = objc_msgSend_ptr(url, get_selector("path"))
+               def cs = path ? objc_msgSend_ptr(path, get_selector("UTF8String")) : 0
+               if cs { paths = paths.append(to_str(cs)) }
+            }
+            idx += 1
+         }
+      } else {
+         def url_value = url_values ? url_values : objc_msgSend_ptr(pb, get_selector("stringForType:"), url_type)
+         if url_value {
+            def is_string = objc_msgSend_i64_sel(url_value, get_selector("isKindOfClass:"), get_class("NSString")) != 0
+            def url = is_string ? objc_msgSend_ptr(get_class("NSURL"), get_selector("URLWithString:"), url_value) : url_value
+            if url && objc_msgSend_i64(url, get_selector("isFileURL")) != 0 {
+               def path = objc_msgSend_ptr(url, get_selector("path"))
+               def cs = path ? objc_msgSend_ptr(path, get_selector("UTF8String")) : 0
+               if cs { paths = paths.append(to_str(cs)) }
+            }
+         }
+      }
+   }
+   def win = _cocoa_text_input_window(self)
    if win && paths.len > 0 {
       mut data = dict(8)
       data = data.set("paths", paths)
       _push_event(win, EVENT_DATA_DROP, data)
    }
    paths.len > 0
+}
+
+fn _register_file_drop_types(any view) bool {
+   if !view { return false }
+   def pool = create_autorelease_pool()
+   def allocated = objc_msgSend(objc_msgSend(get_class("NSMutableArray"), get_selector("alloc")), get_selector("init"))
+   if !allocated {
+      drain_autorelease_pool(pool)
+      return false
+   }
+   def names = ["NSFilenamesPboardType", "public.file-url", "NSURLPboardType"]
+   mut i = 0
+   while i < names.len {
+      def name = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(names.get(i)))
+      if name { objc_msgSend_ptr(allocated, get_selector("addObject:"), name) }
+      i += 1
+   }
+   objc_msgSend_ptr(view, get_selector("registerForDraggedTypes:"), allocated)
+   objc_msgSend(allocated, get_selector("release"))
+   drain_autorelease_pool(pool)
+   true
 }
 
 mut _delegate_class = 0
@@ -1383,7 +2097,6 @@ fn create_window_delegate() any {
       _ny_class_addMethod(cls, get_selector("windowDidResignKey:"), _window_delegate_did_resign_key, cstr("v@:@"))
       _ny_class_addMethod(cls, get_selector("windowDidChangeBackingProperties:"), _window_delegate_did_change_backing, cstr("v@:@"))
       _ny_class_addMethod(cls, get_selector("windowDidMove:"), _window_delegate_did_move, cstr("v@:@"))
-      _ny_class_addMethod(cls, get_selector("insertText:replacementRange:"), _ime_insert_text, cstr("v@:@{NSRange=QQ}"))
       _ny_class_addMethod(cls, get_selector("draggingEntered:"), _drag_enter, cstr("Q@:@"))
       _ny_class_addMethod(cls, get_selector("draggingUpdated:"), _drag_updated, cstr("Q@:@"))
       _ny_class_addMethod(cls, get_selector("performDragOperation:"), _drag_performed, cstr("c@:@"))
@@ -1419,6 +2132,69 @@ fn get_window_monitor(any win) any {
       i += 1
    }
    0
+}
+
+fn _cocoa_file_urls_from_uri_list(str uri_list) any {
+   def urls = objc_msgSend(objc_msgSend(get_class("NSMutableArray"), get_selector("alloc")), get_selector("init"))
+   def source = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(uri_list))
+   def separator = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr("\n"))
+   def lines = objc_msgSend_ptr(source, get_selector("componentsSeparatedByString:"), separator)
+   def whitespace = objc_msgSend(get_class("NSCharacterSet"), get_selector("whitespaceAndNewlineCharacterSet"))
+   def count = objc_msgSend_i64(lines, get_selector("count"))
+   mut i = 0
+   while i < count {
+      def raw_line = objc_msgSend_ptr_i64_arg(lines, get_selector("objectAtIndex:"), i)
+      def line = objc_msgSend_ptr(raw_line, get_selector("stringByTrimmingCharactersInSet:"), whitespace)
+      def length = objc_msgSend_i64(line, get_selector("length"))
+      def comment_prefix = objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr("#"))
+      def is_comment = objc_msgSend_i64_arg(line, get_selector("hasPrefix:"), comment_prefix) != 0
+      if length > 0 && !is_comment {
+         def url = objc_msgSend_ptr(get_class("NSURL"), get_selector("URLWithString:"), line)
+         def is_file = url && objc_msgSend_i64(url, get_selector("isFileURL")) != 0
+         if is_file { objc_msgSend_ptr(urls, get_selector("addObject:"), url) }
+      }
+      i += 1
+   }
+   urls
+}
+
+fn start_file_drag(any win, str uri_list) bool {
+   if !available() || !win || !is_dict(win) { return false }
+   def hwnd = win.get("handle", 0)
+   def view = win.get("input_view", 0)
+   def event = _drag_mouse_down_events.get(hwnd, 0)
+   if !hwnd || !view || !event || uri_list.len == 0 { return false }
+   def pool = create_autorelease_pool()
+   def urls = _cocoa_file_urls_from_uri_list(uri_list)
+   def url_count = objc_msgSend_i64(urls, get_selector("count"))
+   if url_count == 0 {
+      objc_msgSend(urls, get_selector("release"))
+      drain_autorelease_pool(pool)
+      return false
+   }
+   def items = objc_msgSend(objc_msgSend(get_class("NSMutableArray"), get_selector("alloc")), get_selector("init"))
+   mut i = 0
+   while i < url_count {
+      def url = objc_msgSend_ptr_i64_arg(urls, get_selector("objectAtIndex:"), i)
+      def item = objc_msgSend_ptr(objc_msgSend(get_class("NSDraggingItem"), get_selector("alloc")), get_selector("initWithPasteboardWriter:"), url)
+      if item {
+         def path = objc_msgSend_ptr(url, get_selector("path"))
+         def workspace = objc_msgSend(get_class("NSWorkspace"), get_selector("sharedWorkspace"))
+         def icon = path && workspace ? objc_msgSend_ptr(workspace, get_selector("iconForFile:"), path) : 0
+         _objc_msgSend_rect_object(item, get_selector("setDraggingFrame:contents:"), 0.0, 0.0, 32.0, 32.0, icon)
+         objc_msgSend_ptr(items, get_selector("addObject:"), item)
+         objc_msgSend(item, get_selector("release"))
+      }
+      i += 1
+   }
+   mut any session = 0
+   if objc_msgSend_i64(items, get_selector("count")) > 0 {
+      session = objc_msgSend_ptr_ptr_ptr(view, get_selector("beginDraggingSessionWithItems:event:source:"), items, event, view)
+   }
+   objc_msgSend(urls, get_selector("release"))
+   objc_msgSend(items, get_selector("release"))
+   drain_autorelease_pool(pool)
+   !!session
 }
 
 fn _cocoa_window_style(bool decorated, bool resizable, bool fullscreen=false, bool transparent=false) int {
@@ -1683,6 +2459,27 @@ fn get_mouse_button_state(any win, int btn) int {
    win.get(f"mouse_button_{btn}", 0)
 }
 
+fn touch_count(any win) int {
+   if !is_dict(win) { return 0 }
+   def points = win.get("touch_points", [])
+   is_list(points) ? points.len : 0
+}
+
+fn touch_pos(any win, int index) list {
+   def points = is_dict(win) ? win.get("touch_points", []) : []
+   if !is_list(points) || index < 0 || index >= points.len { return [0.0, 0.0] }
+   def point = points.get(index)
+   [float(point.get("x", 0.0)), float(point.get("y", 0.0))]
+}
+
+fn touch_active(any win, int index) bool { touch_count(win) > index && index >= 0 }
+
+fn touch_id(any win, int index) int {
+   def points = is_dict(win) ? win.get("touch_points", []) : []
+   if !is_list(points) || index < 0 || index >= points.len { return -1 }
+   int(points.get(index).get("id", -1))
+}
+
 fn get_cursor_pos(any win) list {
    "Returns the current cursor position relative to the Cocoa window."
    if !available() || !win || !is_dict(win) { return [0.0, 0.0] }
@@ -1695,8 +2492,7 @@ fn set_cursor_pos(any win, any x, any y) bool {
    def win_x, win_y = float(win.get("x", 0)), float(win.get("y", 0))
    def win_h = float(win.get("h", 600))
    def screen_y = win_y + win_h - float(y)
-   CGWarpMouseCursorPosition(win_x + float(x), screen_y)
-   true
+   CGWarpMouseCursorPosition(win_x + float(x), screen_y) == 0
 }
 
 fn create_cursor(any image, int xhot=0, int yhot=0) any {
@@ -1755,8 +2551,8 @@ fn create_standard_cursor(int shape) any {
          POINTING_HAND_CURSOR -> { sel = "pointingHandCursor" }
          RESIZE_EW_CURSOR -> { sel = "resizeLeftRightCursor" }
          RESIZE_NS_CURSOR -> { sel = "resizeUpDownCursor" }
-         RESIZE_NWSE_CURSOR -> { sel = "closedHandCursor" }
-         RESIZE_NESW_CURSOR -> { sel = "closedHandCursor" }
+         RESIZE_NWSE_CURSOR -> { sel = "resizeLeftRightCursor" }
+         RESIZE_NESW_CURSOR -> { sel = "resizeUpDownCursor" }
          RESIZE_ALL_CURSOR -> { sel = "openHandCursor" }
          NOT_ALLOWED_CURSOR -> { sel = "operationNotAllowedCursor" }
          _ -> { sel = "arrowCursor" }
@@ -1963,11 +2759,12 @@ fn _get_nswindow_rect(any win, str key_name) list {
 
 fn get_pos(any win) list {
    "Returns the bottom-left Cocoa screen coordinates [x, y] of a window's client area."
-   def rect = _get_nswindow_rect(win, "contentLayoutRect")
-   def x = rect.get(0)
-   def y = rect.get(1)
-   if x == 0 && y == 0 && is_dict(win) { return [win.get("x", 0), win.get("y", 0)] }
-   [x, y]
+   if !is_dict(win) { return [0, 0] }
+   if !available() || !win.get("handle", 0) { return [win.get("x", 0), win.get("y", 0)] }
+   def frame = _get_nswindow_rect(win, "frame")
+   def content = _get_nswindow_rect(win, "contentLayoutRect")
+   if frame.get(2, 0) <= 0 { return [win.get("x", 0), win.get("y", 0)] }
+   [frame.get(0) + content.get(0), frame.get(1) + content.get(1)]
 }
 
 fn set_pos(any win, int x, int y) bool {
@@ -1976,9 +2773,12 @@ fn set_pos(any win, int x, int y) bool {
    def hwnd = win.get("handle", 0)
    if !hwnd { return false }
    def current = _get_nswindow_rect(win, "frame")
+   def content = _get_nswindow_rect(win, "contentLayoutRect")
    def w = current.get(2)
    def h = current.get(3)
-   objc_msgSend_rect_u64_i64_i8(hwnd, get_selector("setFrame:display:"), float(x), float(y), float(w), float(h), 1, 1, 0)
+   def frame_x = float(x) - float(content.get(0, 0))
+   def frame_y = float(y) - float(content.get(1, 0))
+   objc_msgSend_rect_u64_i64_i8(hwnd, get_selector("setFrame:display:"), frame_x, frame_y, float(w), float(h), 1, 1, 0)
    true
 }
 
@@ -1997,9 +2797,11 @@ fn set_size(any win, int w, int h) bool {
    def hwnd = win.get("handle", 0)
    if !hwnd { return false }
    def current = _get_nswindow_rect(win, "frame")
-   def x = current.get(0)
-   def y = current.get(1)
-   objc_msgSend_rect_u64_i64_i8(hwnd, get_selector("setFrame:display:"), float(x), float(y), float(w), float(h), 1, 1, 0)
+   def content = _get_nswindow_rect(win, "contentLayoutRect")
+   def frame_w = float(w) + current.get(2) - content.get(2)
+   def frame_h = float(h) + current.get(3) - content.get(3)
+   objc_msgSend_rect_u64_i64_i8(hwnd, get_selector("setFrame:display:"),
+      current.get(0), current.get(1), frame_w, frame_h, 1, 1, 0)
    true
 }
 
@@ -2028,9 +2830,16 @@ fn create_basic_window(str title, int width, int height, int x=0, int y=0, int f
    def hwnd = objc_msgSend_rect_u64_i64_i8(win_obj, get_selector("initWithContentRect:styleMask:backing:defer:"),
       float(x), float(y), float(width), float(height), style, 2, 0)
    mut delegate = 0
+   mut any input_view = 0
    if hwnd {
       objc_msgSend_ptr(hwnd, get_selector("setTitle:"),
          objc_msgSend_ptr(get_class("NSString"), get_selector("stringWithUTF8String:"), cstr(to_str(title))))
+      input_view = _create_text_input_view()
+      if input_view {
+         objc_msgSend_ptr(hwnd, get_selector("setContentView:"), input_view)
+         _register_file_drop_types(input_view)
+         objc_msgSend_ptr(hwnd, get_selector("makeFirstResponder:"), input_view)
+      }
       def delegate_cls = create_window_delegate()
       delegate = objc_msgSend(objc_msgSend(delegate_cls, get_selector("alloc")), get_selector("init"))
       objc_msgSend_ptr(hwnd, get_selector("setDelegate:"), delegate)
@@ -2044,6 +2853,7 @@ fn create_basic_window(str title, int width, int height, int x=0, int y=0, int f
    drain_autorelease_pool(pool)
    def win = {
       "handle": hwnd,
+      "input_view": input_view,
       "title": to_str(title),
       "x": x,
       "y": y,
@@ -2067,6 +2877,25 @@ fn destroy_basic_window(any win) bool {
    def hwnd = win.get("handle", 0)
    if !hwnd { return false }
    win = _restore_display_mode(win)
+   def drag_event = _drag_mouse_down_events.get(hwnd, 0)
+   if drag_event {
+      objc_msgSend(drag_event, get_selector("release"))
+      _drag_mouse_down_events = _drag_mouse_down_events.delete(hwnd)
+   }
+   def a11y = _a11y_arrays_by_window.get(hwnd, [])
+   if is_list(a11y) { for object in a11y { if object { objc_msgSend(object, get_selector("release")) } } }
+   def elements = _a11y_elements_by_window.get(hwnd, [])
+   if is_list(elements) {
+      for element in elements {
+         _a11y_children_by_element = _a11y_children_by_element.delete(element)
+         _a11y_node_by_element = _a11y_node_by_element.delete(element)
+      }
+   }
+   def input_view = win.get("input_view", 0)
+   if input_view { _a11y_children_by_view = _a11y_children_by_view.delete(input_view) }
+   _a11y_arrays_by_window = _a11y_arrays_by_window.delete(hwnd)
+   _a11y_elements_by_window = _a11y_elements_by_window.delete(hwnd)
+   _a11y_pending_actions = _a11y_pending_actions.delete(hwnd)
    _windows = _windows.set(hwnd, 0)
    objc_msgSend_ptr(hwnd, get_selector("setDelegate:"), 0)
    objc_msgSend_ptr(hwnd, get_selector("orderOut:"), 0)
@@ -2215,6 +3044,41 @@ fn get_cocoa_view(any win) any {
 
 #main {
    assert(get_backend_name() == "cocoa", "cocoa backend name")
+   mut touch_probe = {"handle": 0xc0ca, "touch_points": []}
+   touch_probe = _cocoa_touch_apply(touch_probe, 1, "trackpad-a", 0.2, 0.4)
+   def touch_probe_id = touch_id(touch_probe, 0)
+   assert(touch_probe_id > 0 && touch_count(touch_probe) == 1 &&
+      touch_active(touch_probe, 0) && touch_pos(touch_probe, 0) == [0.2, 0.4],
+      "Cocoa touch begin retains a stable ID and normalized contact position")
+   touch_probe = _cocoa_touch_apply(touch_probe, 2, "trackpad-a", 0.3, 0.5)
+   assert(touch_id(touch_probe, 0) == touch_probe_id && touch_pos(touch_probe, 0) == [0.3, 0.5],
+      "Cocoa touch move updates position without changing ID")
+   touch_probe = _cocoa_touch_apply(touch_probe, 8, "trackpad-a", 0.3, 0.5)
+   assert(touch_count(touch_probe) == 0 && _pending_events.get(_pending_events.len - 1).get(0) == EVENT_TOUCH_END,
+      "Cocoa touch end removes its active contact")
+   touch_probe = _cocoa_touch_apply(touch_probe, 1, "trackpad-b", 0.6, 0.7)
+   touch_probe = _cocoa_touch_apply(touch_probe, 16, "trackpad-b", 0.6, 0.7)
+   def cancelled_touch_event = _pending_events.get(_pending_events.len - 1)
+   assert(touch_count(touch_probe) == 0 && cancelled_touch_event.get(0) == EVENT_TOUCH_CANCEL,
+      "Cocoa touch cancellation clears contact state and emits cancel")
+   assert(_a11y_role("spinbutton") == "AXIncrementor" && _a11y_role("option") == "AXStaticText" &&
+      _a11y_role("tab") == "AXRadioButton" && _a11y_role("treeitem") == "AXRow",
+      "Cocoa roles cover all GUI-emitted interactive item types")
+   assert(_a11y_subrole("switch") == "AXSwitch" && _a11y_subrole("treeitem") == "AXOutlineRow",
+      "Cocoa exposes switch and outline-row subroles")
+   assert(_a11y_role_description("tab") == "tab" && _a11y_role_description("switch") == "switch" &&
+      _a11y_role_description("treeitem") == "outline row",
+      "Cocoa accessibility role descriptions preserve semantic widget names")
+   assert(_a11y_frame_in_parent([20, 16, 10, 8], 100.0,
+      {"bounds": [5, 7, 40, 30]} ) == [15.0, 13.0, 10.0, 8.0],
+      "Cocoa nested accessibility bounds subtract the parent origin in both axes")
+   def str ime_cursor_probe = "A😀B"
+   def ime_cursor_bytes = cstr(ime_cursor_probe)
+   assert(_cocoa_utf16_cursor_to_utf8(ime_cursor_bytes, ime_cursor_probe, 0) == 0 &&
+      _cocoa_utf16_cursor_to_utf8(ime_cursor_bytes, ime_cursor_probe, 1) == 1 &&
+      _cocoa_utf16_cursor_to_utf8(ime_cursor_bytes, ime_cursor_probe, 3) == 5 &&
+      _cocoa_utf16_cursor_to_utf8(ime_cursor_bytes, ime_cursor_probe, 4) == 6,
+      "Cocoa IME UTF-16 selection offsets convert to UTF-8 preedit byte offsets")
    if !available() {
       assert(get_class("NSApplication") == 0 && get_selector("sharedApplication") == 0, "cocoa objc fallback")
       assert(shared_application() == 0 && create_autorelease_pool() == 0 && !drain_autorelease_pool(0), "cocoa app fallback")
@@ -2243,6 +3107,37 @@ fn get_cocoa_view(any win) any {
       assert(get_window_content_scale(win) == 1.0 && get_window_monitor(win) == 0, "cocoa window monitor fallback")
       assert(set_window_monitor(win, {"handle": 123}, 0, 0, 10, 10) == win, "cocoa set monitor fallback")
       assert(get_cocoa_window(win) == 0 && get_cocoa_monitor({"handle": 123}) == 123 && get_cocoa_view(win) == 0, "cocoa raw handles")
+   } else {
+      def hidden = create_basic_window("cocoa hidden drop registration", 32, 24, 0, 0, WINDOW_HIDE)
+      assert(hidden && !hidden.get("visible", true), "hidden Cocoa window creation")
+      def pos = get_pos(hidden)
+      assert(set_pos(hidden, int(pos.get(0)) + 17, int(pos.get(1)) + 23),
+         "Cocoa hidden-window position setter")
+      def moved = get_pos(hidden)
+      assert(moved.get(0) == int(pos.get(0)) + 17 && moved.get(1) == int(pos.get(1)) + 23,
+         "Cocoa client-origin position round trip")
+      assert(set_size(hidden, 48, 36) && get_size(hidden) == [48, 36],
+         "Cocoa set_size preserves requested content dimensions")
+      def view = hidden.get("input_view", 0)
+      def types = view ? objc_msgSend_ptr(view, get_selector("registeredDraggedTypes")) : 0
+      assert(types && objc_msgSend_i64(types, get_selector("count")) >= 3,
+         "hidden Cocoa window registers legacy and modern file drop types")
+      def tree = {"children": [{"id": "kept", "role": "checkbox", "name": "Kept", "checked": true, "value": nil}]}
+      assert(set_accessibility_tree(hidden, tree), "Cocoa accessibility initial tree")
+      def before_children = objc_msgSend_ptr(view, get_selector("accessibilityChildren"))
+      assert(before_children && objc_msgSend_i64(before_children, get_selector("count")) == 1,
+         "Cocoa accessibility initial children")
+      def checkbox_element = objc_msgSend_ptr_i64_arg(before_children, get_selector("objectAtIndex:"), 0)
+      def checkbox_value = checkbox_element ? _a11y_element_value(checkbox_element, 0) : 0
+      assert(checkbox_value && objc_msgSend_i64(checkbox_value, get_selector("boolValue")) != 0,
+         "Cocoa checkbox value remains available when generic value is nil")
+      assert(!set_accessibility_tree(hidden,
+         {"children": [{"id": "bad", "children": "invalid"}]}),
+         "Cocoa accessibility rejects malformed nested children")
+      def after_children = objc_msgSend_ptr(view, get_selector("accessibilityChildren"))
+      assert(after_children == before_children && objc_msgSend_i64(after_children, get_selector("count")) == 1,
+         "Cocoa accessibility preserves old hierarchy after failed rebuild")
+      assert(destroy_basic_window(hidden), "hidden Cocoa window cleanup")
    }
    print("✓ core.os.ui.window.platform.cocoa self-test passed")
 }

@@ -1,0 +1,51 @@
+shape ui-touch-gestures {
+  family "runtime-ui"
+  generator "regression"
+  features [ny ui touch gesture tap pan pinch rotate cancel]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  timeout 20
+  expect_stdout "UI-TOUCH-GESTURES-OK"
+  source ny <<'NY'
+use core.os.ui.window.input.gestures as gestures
+
+mut tracker = gestures.new_tracker(8.0)
+tracker = gestures.feed(tracker, "tap", "down", 20.0, 30.0).get(0)
+def tap_result = gestures.feed(tracker, "tap", "up", 21.0, 31.0)
+tracker = tap_result.get(0)
+def tap_events = tap_result.get(1)
+assert(tap_events.len == 1 && tap_events.get(0).get("type") == "tap",
+   "one-finger release within slop emits tap")
+
+tracker = gestures.feed(tracker, "pan", "down", 0.0, 0.0).get(0)
+def pan_start = gestures.feed(tracker, "pan", "move", 12.0, 2.0)
+tracker = pan_start.get(0)
+assert(pan_start.get(1).get(0).get("type") == "pan" &&
+   pan_start.get(1).get(0).get("phase") == "begin", "movement past slop begins pan")
+def pan_update = gestures.feed(tracker, "pan", "move", 16.0, 5.0)
+tracker = pan_update.get(0)
+assert(pan_update.get(1).get(0).get("phase") == "update", "continued movement updates pan")
+def pan_cancel = gestures.feed(tracker, "pan", "cancel", 16.0, 5.0)
+tracker = pan_cancel.get(0)
+assert(pan_cancel.get(1).get(0).get("phase") == "cancel", "cancel terminates pan")
+
+tracker = gestures.feed(tracker, "pinch-a", "down", 0.0, 0.0).get(0)
+def pinch_start = gestures.feed(tracker, "pinch-b", "down", 100.0, 0.0)
+tracker = pinch_start.get(0)
+assert(pinch_start.get(1).get(0).get("type") == "pinch" &&
+   pinch_start.get(1).get(0).get("phase") == "begin", "second contact begins pinch")
+def pinch_update = gestures.feed(tracker, "pinch-b", "move", 0.0, 200.0)
+tracker = pinch_update.get(0)
+def pinch = pinch_update.get(1).get(0)
+assert(pinch.get("phase") == "update" && pinch.get("scale") > 1.9 &&
+   pinch.get("rotation") > 1.5, "pinch update reports scale and rotation")
+def pinch_cancel = gestures.feed(tracker, "pinch-b", "cancel", 0.0, 200.0)
+tracker = pinch_cancel.get(0)
+assert(pinch_cancel.get(1).get(0).get("phase") == "cancel" &&
+   gestures.active_count(tracker) == 1, "cancel terminates pinch while preserving the other contact")
+tracker = gestures.reset(tracker)
+assert(gestures.active_count(tracker) == 0, "window reset drops all active contacts")
+print("UI-TOUCH-GESTURES-OK")
+NY
+}

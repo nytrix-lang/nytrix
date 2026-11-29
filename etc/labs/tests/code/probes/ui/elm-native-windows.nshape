@@ -43,7 +43,7 @@ if target == "x11" || target == "wayland" || target == "win32" || target == "coc
    defer { window.close(first) }
    def second = window.open_window("Second", 100, 0, 80, 50)
    defer { window.close(second) }
-   assert(window.backend() == target && window.id(first) && window.id(second), "native windows on the requested backend")
+   assert(window.backend() == target && window.id(first) && window.id(second), "native windows on the requested backend: requested=" + target + " active=" + window.backend() + " first=" + to_str(window.id(first)) + " second=" + to_str(window.id(second)))
    def first_id = window.id(first)
    def second_id = window.id(second)
    def app = elm.new(dict(4))
