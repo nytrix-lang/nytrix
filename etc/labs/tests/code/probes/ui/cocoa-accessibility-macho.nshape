@@ -1,0 +1,22 @@
+shape cocoa-accessibility-macho {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "accessibility", "macho"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-apple-darwin --nyr-verify -emit-only -o /tmp/nytrix-cocoa-accessibility-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.cocoa as cocoa
+
+def tree = {"children": [{
+   "id": "toggle", "role": "checkbox", "name": "Enabled", "value": true,
+   "bounds": [1, 2, 3, 4], "checked": true, "actions": ["activate"]
+}]}
+cocoa.native_accessibility_supported(0)
+cocoa.set_accessibility_tree(0, tree)
+cocoa.take_accessibility_actions(0)
+cocoa.objc_msgSend_bool(0, 0)
+NY
+}

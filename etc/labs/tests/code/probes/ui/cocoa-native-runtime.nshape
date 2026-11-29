@@ -1,0 +1,93 @@
+shape cocoa-native-runtime {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "cocoa", "accessibility", "file-drag"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect_stdout "COCOA-NATIVE-RUNTIME-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.consts as window_consts
+use core.os.ui.window.platform.api as platform_api
+use core.os.ui.window.platform.cocoa as cocoa
+use core.str as string
+
+if cocoa.available() {
+   def hidden = cocoa.create_basic_window("Cocoa native UI probe", 32, 24,
+      0, 0, window_consts.WINDOW_HIDE)
+   assert(hidden && !hidden.get("visible", true), "create a hidden native Cocoa window")
+   defer { assert(cocoa.destroy_basic_window(hidden), "destroy native Cocoa window") }
+
+   def pos = cocoa.get_pos(hidden)
+   assert(cocoa.set_pos(hidden, int(pos.get(0)) + 17, int(pos.get(1)) + 23),
+      "set hidden Cocoa window position")
+   def moved = cocoa.get_pos(hidden)
+   assert(moved.get(0) == int(pos.get(0)) + 17 && moved.get(1) == int(pos.get(1)) + 23,
+      "round-trip Cocoa client origin")
+   assert(cocoa.set_size(hidden, 48, 36) && cocoa.get_size(hidden) == [48, 36],
+      "preserve Cocoa content dimensions")
+
+   def clipboard_text = "Nytrix native Cocoa clipboard probe"
+   assert(cocoa.set_clipboard(hidden, clipboard_text) &&
+      cocoa.get_clipboard(hidden) == clipboard_text,
+      "round-trip native Cocoa clipboard text")
+
+   def cursor = cocoa.create_standard_cursor(platform_api.ARROW_CURSOR)
+   assert(cursor && cocoa.destroy_cursor(cursor),
+      "create and release a native Cocoa standard cursor")
+
+   def view = cocoa.get_cocoa_view(hidden)
+   def types = view ? cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("registeredDraggedTypes")) : 0
+   assert(types && int(cocoa.objc_msgSend_ptr_i64(types,
+      cocoa.get_selector("count"))) >= 3,
+      "register legacy and modern native Cocoa file-drop types")
+
+   assert(cocoa.native_accessibility_supported(hidden),
+      "enable native Cocoa accessibility")
+   def tree = {"children": [{"id": "kept", "role": "checkbox",
+      "name": "Kept", "checked": true, "value": nil,
+      "actions": ["activate"]}]}
+   assert(cocoa.set_accessibility_tree(hidden, tree),
+      "publish the native Cocoa accessibility tree")
+   def before = cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("accessibilityChildren"))
+   assert(before && int(cocoa.objc_msgSend_ptr_i64(before,
+      cocoa.get_selector("count"))) == 1,
+      "expose the native Cocoa accessibility child")
+   def checkbox = cocoa.objc_msgSend_ptr_i64(before,
+      cocoa.get_selector("objectAtIndex:"), 0)
+   def role = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityRole")) : 0
+   def role_text = role ? cocoa.objc_msgSend_ptr(role,
+      cocoa.get_selector("UTF8String")) : 0
+   def label = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityLabel")) : 0
+   def label_text = label ? cocoa.objc_msgSend_ptr(label,
+      cocoa.get_selector("UTF8String")) : 0
+   assert(role_text && string.cstr_to_str(role_text) == "AXCheckBox" &&
+      label_text && string.cstr_to_str(label_text) == "Kept",
+      "expose the native checkbox role and label")
+   def checked = checkbox ? cocoa.objc_msgSend_ptr(checkbox,
+      cocoa.get_selector("accessibilityValue")) : 0
+   assert(checked && int(cocoa.objc_msgSend_ptr_i64(checked,
+      cocoa.get_selector("boolValue"))) != 0,
+      "expose checked state when the generic checkbox value is nil")
+   assert(cocoa.objc_msgSend_bool(checkbox,
+      cocoa.get_selector("accessibilityPerformPress")),
+      "perform the native accessibility press action")
+   def actions = cocoa.take_accessibility_actions(hidden)
+   assert(actions.len == 1 && actions.get(0).get("id") == "kept" &&
+      actions.get(0).get("action") == "activate",
+      "route the native accessibility action to the Ny action queue")
+   assert(!cocoa.set_accessibility_tree(hidden,
+      {"children": [{"id": "bad", "children": "invalid"}]}),
+      "reject a malformed Cocoa accessibility tree")
+   def after = cocoa.objc_msgSend_ptr(view,
+      cocoa.get_selector("accessibilityChildren"))
+   assert(after == before, "preserve the last valid Cocoa accessibility hierarchy")
+}
+print("COCOA-NATIVE-RUNTIME-OK")
+NY
+}

@@ -4,7 +4,7 @@
 ;; - core.os.ui.window.platform.linux
 ;; - core.os.ui.window
 ;; - core.os.ui.window.consts
-module core.os.ui.window.platform.linux.wayland(surface_buffer_ready, apply_buffer_scale, available, get_backend_name, connect_display, disconnect_display, get_registry, destroy_registry, flush, roundtrip, get_fd, dispatch_pending, dispatch, prepare_read, cancel_read, read_events, wait_events, wait_events_queue, create_event_queue, destroy_event_queue, prepare_read_queue, dispatch_queue_pending, create_proxy_wrapper, destroy_proxy_wrapper, set_proxy_queue, get_proxy_user_data, set_proxy_user_data, get_proxy_version, destroy_proxy, bootstrap_globals, destroy_globals, set_globals, vulkan_supported, vulkan_required_extensions, probe_display, presentation_supported, create_surface, create_wl_surface, create_xdg_surface, create_xdg_toplevel, xdg_toplevel_set_title, create_basic_window, destroy_basic_window, poll_window_events, show_window, hide_window, iconify_window, restore_window, maximize_window, start_window_move, get_window_attrib, set_window_opacity, set_window_resizable, set_title, get_size, set_size, get_cursor_pos, set_cursor_pos, set_window_icon, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, get_key_state, get_mouse_button_state, get_key_name, get_window_monitor, set_window_monitor, set_clipboard, start_file_drag, get_clipboard, get_gamma_ramp, set_gamma_ramp, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_wayland_monitor, get_video_mode, get_video_modes, set_input_mode, get_input_mode, get_key_name, get_key_scancode, text_input_enable, text_input_disable, text_input_state, get_window_content_scale, get_window_opacity, get_window_frame_size, request_window_attention, get_seat_capabilities, poll_joystick_events, inject_input)
+module core.os.ui.window.platform.linux.wayland(surface_buffer_ready, apply_buffer_scale, available, get_backend_name, connect_display, disconnect_display, get_registry, destroy_registry, flush, roundtrip, get_fd, dispatch_pending, dispatch, prepare_read, cancel_read, read_events, wait_events, wait_events_queue, create_event_queue, destroy_event_queue, prepare_read_queue, dispatch_queue_pending, create_proxy_wrapper, destroy_proxy_wrapper, set_proxy_queue, get_proxy_user_data, set_proxy_user_data, get_proxy_version, destroy_proxy, bootstrap_globals, destroy_globals, set_globals, vulkan_supported, vulkan_required_extensions, probe_display, presentation_supported, create_surface, create_wl_surface, create_xdg_surface, create_xdg_toplevel, xdg_toplevel_set_title, create_basic_window, destroy_basic_window, poll_window_events, show_window, hide_window, iconify_window, restore_window, maximize_window, start_window_move, get_window_attrib, set_window_opacity, set_window_resizable, set_title, get_size, set_size, get_cursor_pos, set_cursor_pos, touch_count, touch_pos, touch_active, touch_id, set_window_icon, create_cursor, create_standard_cursor, destroy_cursor, set_cursor, get_key_state, get_mouse_button_state, get_key_name, get_window_monitor, set_window_monitor, set_clipboard, start_file_drag, get_clipboard, get_gamma_ramp, set_gamma_ramp, get_monitors, get_primary_monitor, get_monitor_pos, get_monitor_workarea, get_monitor_physical_size, get_monitor_content_scale, get_monitor_name, get_wayland_monitor, get_video_mode, get_video_modes, set_input_mode, get_input_mode, get_key_name, get_key_scancode, text_input_enable, text_input_disable, text_input_state, get_window_content_scale, get_window_opacity, get_window_frame_size, request_window_attention, get_seat_capabilities, poll_joystick_events, inject_input)
 use core
 use core.mem (cstr)
 use core.str as str
@@ -33,6 +33,10 @@ use core.os.ffi as ffi
       fn _c_wl_proxy_marshal_flags3(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, ptr arg0, ptr arg1, ptr arg2) ptr as "wl_proxy_marshal_flags"
       fn _c_wl_proxy_marshal_flags4(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, ptr arg0, ptr arg1, ptr arg2, ptr arg3) ptr as "wl_proxy_marshal_flags"
       fn _c_wl_proxy_marshal_flags5(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, ptr arg0, ptr arg1, ptr arg2, ptr arg3, ptr arg4) ptr as "wl_proxy_marshal_flags"
+      fn _c_wl_shm_create_pool(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, ptr new_id, i32 fd, i32 size) ptr as "wl_proxy_marshal_flags"
+      fn _c_wl_shm_pool_create_buffer(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, ptr new_id, i32 offset, i32 width, i32 height, i32 stride, u32 format) ptr as "wl_proxy_marshal_flags"
+      fn _c_wl_surface_damage(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, i32 x, i32 y, i32 width, i32 height) ptr as "wl_proxy_marshal_flags"
+      fn _c_wl_surface_damage(ptr proxy, i32 opcode, ptr interface, u32 version, u32 flags, i32 x, i32 y, i32 width, i32 height) ptr as "wl_proxy_marshal_flags"
       fn wl_proxy_destroy(ptr proxy) any
       fn wl_proxy_add_listener(ptr proxy, ptr implementation, ptr data) i32
       fn wl_display_connect(ptr name) ptr
@@ -80,6 +84,8 @@ use core.os.ffi as ffi
    }
    extern "" {
       fn close(i32 fd) i32
+      fn memfd_create(ptr name, u32 flags) i32
+      fn ftruncate(i32 fd, i64 length) i32
       fn wl_close_fd(i32 fd) i32 as "close"
       fn mmap(ptr addr, u64 length, i32 prot, i32 flags, i32 fd, i64 offset) ptr
       fn munmap(ptr addr, u64 length) i32
@@ -295,6 +301,8 @@ use core.os.ffi as ffi
       "Stub for non-Linux file descriptor control."
       -1
    }
+   fn memfd_create(..._args) int { -1 }
+   fn ftruncate(..._args) int { -1 }
 }
 
 fn _is_debug() bool { ui_debug.debug_enabled() }
@@ -321,6 +329,7 @@ def WL_REGISTRY_BIND = 0
 def WL_COMPOSITOR_CREATE_SURFACE = 0
 def WL_SEAT_GET_POINTER = 0
 def WL_SEAT_GET_KEYBOARD = 1
+def WL_SEAT_GET_TOUCH = 2
 def WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 1
 def WL_OUTPUT_MODE_CURRENT = 0x1
 def WL_SURFACE_ATTACH = 1
@@ -426,7 +435,9 @@ def _WG_DND_READ_BUFFER = 576
 def _WG_DND_READ_LEN = 584
 def _WG_DND_READ_SURFACE = 592
 def _WG_DND_READ_OFFER = 600
-def _WG_SIZE = 608
+def _WG_TOUCH = 608
+def _WG_TOUCH_LISTENER = 616
+def _WG_SIZE = 624
 def _WRS_HANDLE = 0
 def _WRS_WIDTH = 8
 def _WRS_HEIGHT = 16
@@ -465,6 +476,7 @@ mut _clipboard_source = 0
 mut _wl_data_source_iface = 0
 mut _cursor_theme = 0
 mut _cursor_surface = 0
+mut dict _custom_cursor_resources = dict(8)
 mut _wl_client_lib = 0
 
 comptime table WaylandScancodeKey {
@@ -683,7 +695,6 @@ fn _init_core_interfaces_base() any {
    _wl_buffer_interface_local = _create_interface(
       "wl_buffer", 1, [["destroy", "", 0]], [["release", "", 0]],
    )
-   _wl_touch_interface_local = _create_interface("wl_touch", 1, 0, 0)
    _wl_region_interface_local = _create_interface(
       "wl_region", 7,
       [["destroy", "", 0], ["add", "iiii", 0], ["subtract", "iiii", 0]],
@@ -711,6 +722,11 @@ fn _init_core_interfaces_base() any {
       ],
       [["enter", "o", wl_surface_output_types], ["leave", "o", wl_surface_output_types]],
    )
+   def wl_touch_down_types = [0, 0, _wl_surface_interface_local, 0, 0, 0]
+   _wl_touch_interface_local = _create_interface("wl_touch", 1, 0, [
+      ["down", "uuoiff", wl_touch_down_types], ["up", "uui", 0],
+      ["motion", "uiff", 0], ["frame", "", 0], ["cancel", "", 0],
+   ])
    def wl_pointer_set_cursor_types = [0, _wl_surface_interface_local, 0, 0]
    def wl_pointer_enter_types = [0, _wl_surface_interface_local, 0, 0]
    def wl_pointer_leave_types = [0, _wl_surface_interface_local]
@@ -986,7 +1002,9 @@ def XKB_STATE_MODS_LATCHED = 2
 def XKB_STATE_MODS_LOCKED = 4
 def XKB_STATE_LAYOUT_EFFECTIVE = 1
 def PROT_READ = 0x1
+def PROT_READ_WRITE = 0x3
 def MAP_PRIVATE = 0x02
+def MAP_SHARED = 0x01
 
 comptime template _wl_marshal_flags_wrap0(name){
    fn ${name}(any proxy, int opcode, any interface, int version, any flags) any {
@@ -1043,6 +1061,21 @@ comptime emit _wl_marshal_flags_wrap2(wl_proxy_marshal_flags_s_fd)
 comptime emit _wl_marshal_flags_wrap0(wl_proxy_marshal_flags_void)
 comptime emit _wl_marshal_flags_wrap1(wl_proxy_marshal_flags_u)
 comptime emit _wl_marshal_flags_wrap4(wl_proxy_marshal_flags_registry_bind)
+
+fn _wl_shm_create_pool(any shm, int fd, int size) any {
+   #linux { return _c_wl_shm_create_pool(shm, 0, _wl_shm_pool_interface_local, int(get_proxy_version(shm)), 0, 0, fd, size) }
+   #else { return 0 } #endif
+}
+
+fn _wl_shm_pool_create_buffer(any pool, int width, int height, int stride) any {
+   #linux { return _c_wl_shm_pool_create_buffer(pool, 0, _wl_buffer_interface_local, int(get_proxy_version(pool)), 0, 0, 0, width, height, stride, 0) }
+   #else { return 0 } #endif
+}
+
+fn _wl_surface_damage(any surface, int width, int height) any {
+   #linux { return _c_wl_surface_damage(surface, 2, 0, int(get_proxy_version(surface)), 0, 0, 0, width, height) }
+   #else { return 0 } #endif
+}
 
 fn _wl_proxy_marshal_new_id0(any proxy, int opcode, any interface) any {
    if !proxy || !interface { return 0 }
@@ -1295,6 +1328,13 @@ fn _create_seat_pointer(any seat) any {
    def iface = _interface_symbol("wl_pointer_interface")
    if !iface { return 0 }
    _wl_proxy_marshal_new_id0(seat, WL_SEAT_GET_POINTER, iface)
+}
+
+fn _create_seat_touch(any seat) any {
+   if !seat { return 0 }
+   def iface = _interface_symbol("wl_touch_interface")
+   if !iface { return 0 }
+   _wl_proxy_marshal_new_id0(seat, WL_SEAT_GET_TOUCH, iface)
 }
 
 fn _create_seat_keyboard(any seat) any {
@@ -1792,7 +1832,9 @@ fn create_basic_window(any globals, str title, int width, int height, str app_id
       "title": title,
       "app_id": app_id,
       "visible": false,
-      "configured": false
+      "configured": false,
+      "touch_points": [],
+      "touch_pointer_id": -1
    }
    win = _create_shell_objects(win)
    win = win.set("visible", true)
@@ -1996,6 +2038,120 @@ fn _ensure_cursor_surface(any globals) any {
    _cursor_surface
 }
 
+fn _cursor_image_pixels(any image) any {
+   if !is_dict(image) { return 0 }
+   image.get("pixels_ptr", image.get("pixels", image.get("data", 0)))
+}
+
+fn _cursor_pixel_byte(any pixels, int index) int {
+   if is_list(pixels) || is_tuple(pixels) { return int(pixels.get(index, 0)) }
+   if is_ptr(pixels) || is_str(pixels) || is_bytes(pixels) { return load8(pixels, index) }
+   0
+}
+
+fn _destroy_custom_cursor_native(any cursor) any {
+   if !is_dict(cursor) { return 0 }
+   def buffer = cursor.get("wl_buffer", 0)
+   def map = cursor.get("mapping", 0)
+   def map_size = int(cursor.get("mapping_size", 0))
+   def listener = cursor.get("release_listener", 0)
+   def pool = cursor.get("wl_pool", 0)
+   if buffer {
+      _ = wl_proxy_marshal_flags_void(buffer, 0, 0, int(get_proxy_version(buffer)), 1)
+      _custom_cursor_resources = _custom_cursor_resources.delete(int(buffer))
+   }
+   if pool { _ = wl_proxy_marshal_flags_void(pool, 1, 0, int(get_proxy_version(pool)), 1) }
+   if map && map_size > 0 { _ = munmap(map, map_size) }
+   if listener { free(listener) }
+   cursor["wl_buffer"] = 0
+   cursor["wl_pool"] = 0
+   cursor["mapping"] = 0
+   cursor["release_listener"] = 0
+   cursor["destroy_pending"] = false
+   0
+}
+
+fn _cursor_buffer_release(ptr data, ptr buffer) any {
+   if !buffer { return 0 }
+   mut cursor = _custom_cursor_resources.get(int(buffer), 0)
+   if !is_dict(cursor) { return 0 }
+   cursor["released"] = true
+   if cursor.get("destroy_pending", false) { _destroy_custom_cursor_native(cursor) }
+   0
+}
+
+fn _ensure_custom_cursor_buffer(any cursor, any globals) bool {
+   if !is_dict(cursor) || !is_dict(globals) { return false }
+   if cursor.get("wl_buffer", 0) { return true }
+   if cursor.get("destroy_pending", false) { return false }
+   def image = cursor.get("image", 0)
+   if !is_dict(image) { return false }
+   def width = int(image.get("width", image.get("w", 0)))
+   def height = int(image.get("height", image.get("h", 0)))
+   def pixels = _cursor_image_pixels(image)
+   def stride = width * 4
+   def bytes = stride * height
+   if width <= 0 || height <= 0 || width > 256 || height > 256 || !pixels { return false }
+   if (is_str(pixels) || is_bytes(pixels) || is_list(pixels) || is_tuple(pixels)) && pixels.len < bytes { return false }
+   def shm = globals.get("shm", 0)
+   if !shm { return false }
+   def fd = memfd_create(cstr("nytrix-wayland-cursor"), 1)
+   if fd < 0 { return false }
+   if ftruncate(fd, bytes) != 0 { wl_close_fd(fd) return false }
+   def mapping = mmap(0, bytes, PROT_READ_WRITE, MAP_SHARED, fd, 0)
+   if int(mapping) == -1 {
+      wl_close_fd(fd)
+      return false
+   }
+   mut i = 0
+   while i < width * height {
+      def src = i * 4
+      def r = _cursor_pixel_byte(pixels, src) & 255
+      def g = _cursor_pixel_byte(pixels, src + 1) & 255
+      def b = _cursor_pixel_byte(pixels, src + 2) & 255
+      def a = _cursor_pixel_byte(pixels, src + 3) & 255
+      store8(mapping, (b * a) / 255, src)
+      store8(mapping, (g * a) / 255, src + 1)
+      store8(mapping, (r * a) / 255, src + 2)
+      store8(mapping, a, src + 3)
+      i += 1
+   }
+   def pool = _wl_shm_create_pool(shm, fd, bytes)
+   wl_close_fd(fd)
+   if !pool { munmap(mapping, bytes) return false }
+   def buffer = _wl_shm_pool_create_buffer(pool, width, height, stride)
+   if !buffer {
+      _ = wl_proxy_marshal_flags_void(pool, 1, 0, int(get_proxy_version(pool)), 1)
+      munmap(mapping, bytes)
+      return false
+   }
+   def listener = zalloc(8)
+   if !listener {
+      _ = wl_proxy_marshal_flags_void(buffer, 0, 0, int(get_proxy_version(buffer)), 1)
+      _ = wl_proxy_marshal_flags_void(pool, 1, 0, int(get_proxy_version(pool)), 1)
+      munmap(mapping, bytes)
+      return false
+   }
+   store64_h(listener, _cursor_buffer_release, 0)
+   if wl_proxy_add_listener(buffer, listener, buffer) != 0 {
+      free(listener)
+      _ = wl_proxy_marshal_flags_void(buffer, 0, 0, int(get_proxy_version(buffer)), 1)
+      _ = wl_proxy_marshal_flags_void(pool, 1, 0, int(get_proxy_version(pool)), 1)
+      munmap(mapping, bytes)
+      return false
+   }
+   cursor["wl_buffer"] = buffer
+   cursor["wl_pool"] = pool
+   cursor["mapping"] = mapping
+   cursor["mapping_size"] = bytes
+   cursor["release_listener"] = listener
+   cursor["width"] = width
+   cursor["height"] = height
+   cursor["released"] = false
+   _custom_cursor_resources[int(buffer)] = cursor
+   true
+}
+
 fn _wl_cursor_shape_names(int shape) list {
    case shape {
       ARROW_CURSOR -> ["default", "left_ptr", "arrow"]
@@ -2038,7 +2194,13 @@ fn create_standard_cursor(int shape) dict {
 }
 
 fn destroy_cursor(any cursor) bool {
-   "Destroys a cursor dict(theme-owned cursors are freed with the theme)."
+   "Destroys a cursor dict and releases its shared-memory buffer after the compositor releases it."
+   if !is_dict(cursor) { return true }
+   if cursor.get("wl_buffer", 0) && !cursor.get("released", false) {
+      cursor["destroy_pending"] = true
+      return true
+   }
+   _destroy_custom_cursor_native(cursor)
    true
 }
 
@@ -2056,17 +2218,28 @@ fn set_cursor(any win, any cursor) any {
       wl_proxy_marshal_flags_full_set_cursor(pointer, serial, 0, 0, 0)
       return win
    }
+   if is_dict(cursor) && to_str(cursor.get("type", "standard")) == "custom" {
+      def surf = _ensure_cursor_surface(globals)
+      if surf && _ensure_custom_cursor_buffer(cursor, globals) {
+         def buffer = cursor.get("wl_buffer", 0)
+         def width, height = int(cursor.get("width", 0)), int(cursor.get("height", 0))
+         wl_proxy_marshal_flags_obj_ii(surf, WL_SURFACE_ATTACH, 0, int(get_proxy_version(surf)), 0, buffer, 0, 0)
+         _wl_surface_damage(surf, width, height)
+         _wl_proxy_marshal_void(surf, WL_SURFACE_COMMIT)
+         wl_proxy_marshal_flags_full_set_cursor(pointer, serial, surf,
+            max(0, min(width - 1, int(cursor.get("xhot", 0)))),
+            max(0, min(height - 1, int(cursor.get("yhot", 0)))))
+         cursor["released"] = false
+         def display = globals.get("display", globals.get("handle", 0))
+         if display { wl_display_flush(display) }
+         return win
+      }
+      _dbgu("custom cursor SHM upload failed; using the standard arrow cursor")
+   }
    def theme = _ensure_cursor_theme(globals)
    def surf  = _ensure_cursor_surface(globals)
    if !theme || !surf { return win }
    mut cur_shape = cursor.get("shape", ARROW_CURSOR)
-   if is_dict(cursor) && to_str(cursor.get("type", "standard")) == "custom" {
-      ;; Raw custom cursor upload requires wl_shm buffer plumbing.  Do not
-      ;; silently reinterpret custom cursor data as shape 0; use a stable arrow
-      ;; fallback and leave an explicit debug breadcrumb instead.
-      _dbgu("custom cursor requested; falling back to standard arrow cursor")
-      cur_shape = ARROW_CURSOR
-   }
    def wl_cur = _wl_cursor_for_shape(theme, cur_shape)
    if !wl_cur { return win }
    def image_count = load32(wl_cur, 0)
@@ -2781,6 +2954,161 @@ fn _output_state_to_dict(any out_state) any {
    out
 }
 
+fn _touch_set_contact(any surface, int id, f64 x, f64 y, bool active) bool {
+   mut win = dict_get(_windows, int(surface), 0)
+   if !is_dict(win) { return false }
+   def contacts = win.get("touch_points", [])
+   mut next = []
+   mut found = false
+   for point in contacts {
+      if is_dict(point) && int(point.get("id", -1)) == id {
+         found = true
+         if active { next = next.append({"id": id, "x": x, "y": y}) }
+      } else { next = next.append(point) }
+   }
+   if active && !found { next = next.append({"id": id, "x": x, "y": y}) }
+   win["touch_points"] = next
+   _windows = dict_set(_windows, int(surface), win)
+   true
+}
+
+fn _touch_push_event(any surface, int id, int typ, f64 x, f64 y) bool {
+   def win = dict_get(_windows, int(surface), 0)
+   if !is_dict(win) { return false }
+   _push_event(win, typ, {"id": id, "x": x, "y": y, "mod": win.get("modifiers", 0)})
+}
+
+fn _touch_find_surface(int id) any {
+   def keys = dict_keys(_windows)
+   mut i = 0
+   while i < keys.len {
+      def surface = keys.get(i)
+      def win = dict_get(_windows, int(surface), 0)
+      if is_dict(win) {
+         for point in win.get("touch_points", []) {
+            if is_dict(point) && int(point.get("id", -1)) == id { return surface }
+         }
+      }
+      i += 1
+   }
+   0
+}
+
+fn _touch_handle_down(ptr data, ptr touch, u32 serial, u32 time, ptr surface, i32 raw_id, i32 sx, i32 sy) any {
+   if !data || !surface { return 0 }
+   def id = int(from_int(raw_id))
+   def x, y = float(from_int(sx)) / 256.0, float(from_int(sy)) / 256.0
+   mut win = dict_get(_windows, int(surface), 0)
+   if !is_dict(win) { return 0 }
+   def primary = int(win.get("touch_pointer_id", -1)) < 0
+   _touch_set_contact(surface, id, x, y, true)
+   if primary {
+      win = dict_get(_windows, int(surface), win)
+      win["touch_pointer_id"] = id
+      _windows = dict_set(_windows, int(surface), win)
+   }
+   _touch_push_event(surface, id, EVENT_TOUCH_BEGIN, x, y)
+}
+
+fn _touch_handle_up(ptr data, ptr touch, u32 serial, u32 time, i32 raw_id) any {
+   def id = int(from_int(raw_id))
+   def surface = _touch_find_surface(id)
+   if !surface { return 0 }
+   def win = dict_get(_windows, int(surface), 0)
+   def primary = is_dict(win) && int(win.get("touch_pointer_id", -1)) == id
+   mut x, y = 0.0, 0.0
+   if is_dict(win) {
+      for point in win.get("touch_points", []) {
+         if is_dict(point) && int(point.get("id", -1)) == id {
+            x, y = float(point.get("x", 0.0)), float(point.get("y", 0.0))
+         }
+      }
+   }
+   _touch_set_contact(surface, id, 0.0, 0.0, false)
+   if primary {
+      mut next = dict_get(_windows, int(surface), win)
+      next["touch_pointer_id"] = -1
+      _windows = dict_set(_windows, int(surface), next)
+   }
+   _touch_push_event(surface, id, EVENT_TOUCH_END, x, y)
+}
+
+fn _touch_handle_motion(ptr data, ptr touch, u32 time, i32 raw_id, i32 sx, i32 sy) any {
+   def id = int(from_int(raw_id))
+   def surface = _touch_find_surface(id)
+   if !surface { return 0 }
+   def x, y = float(from_int(sx)) / 256.0, float(from_int(sy)) / 256.0
+   def win = dict_get(_windows, int(surface), 0)
+   _touch_set_contact(surface, id, x, y, true)
+   _touch_push_event(surface, id, EVENT_TOUCH_MOVE, x, y)
+}
+
+fn _touch_handle_frame(ptr data, ptr touch) any { 0 }
+
+fn _touch_handle_cancel(ptr data, ptr touch) any {
+   def keys = dict_keys(_windows)
+   mut i = 0
+   while i < keys.len {
+      def surface = keys.get(i)
+      mut win = dict_get(_windows, int(surface), 0)
+      if is_dict(win) && win.get("touch_points", []).len > 0 {
+         for point in win.get("touch_points", []) {
+            if is_dict(point) {
+               _touch_push_event(surface, int(point.get("id", -1)), EVENT_TOUCH_CANCEL,
+                  float(point.get("x", 0.0)), float(point.get("y", 0.0)))
+            }
+         }
+         win = dict_get(_windows, int(surface), win)
+         win = win.set("touch_points", [])
+         win = win.set("touch_pointer_id", -1)
+         _windows = dict_set(_windows, int(surface), win)
+      }
+      i += 1
+   }
+}
+
+fn _install_touch_listener(any state) bool {
+   if !state { return false }
+   def touch = load64_h(state, _WG_TOUCH)
+   if !touch || load64_h(state, _WG_TOUCH_LISTENER) { return true }
+   def listener = zalloc(40)
+   if !listener { return false }
+   store64_h(listener, _touch_handle_down, 0)
+   store64_h(listener, _touch_handle_up, 8)
+   store64_h(listener, _touch_handle_motion, 16)
+   store64_h(listener, _touch_handle_frame, 24)
+   store64_h(listener, _touch_handle_cancel, 32)
+   if wl_proxy_add_listener(touch, listener, state) != 0 {
+      free(listener)
+      return false
+   }
+   store64_h(state, listener, _WG_TOUCH_LISTENER)
+   true
+}
+
+fn touch_count(any win) int {
+   if !is_dict(win) { return 0 }
+   def points = win.get("touch_points", [])
+   is_list(points) ? points.len : 0
+}
+
+fn touch_active(any win, int index) bool {
+   if !is_dict(win) || index < 0 { return false }
+   def points = win.get("touch_points", [])
+   is_list(points) && index < points.len
+}
+
+fn touch_pos(any win, int index) list {
+   if !touch_active(win, index) { return [0.0, 0.0] }
+   def point = win.get("touch_points", []).get(index, dict(0))
+   [float(point.get("x", 0.0)), float(point.get("y", 0.0))]
+}
+
+fn touch_id(any win, int index) int {
+   if !touch_active(win, index) { return -1 }
+   int(win.get("touch_points", []).get(index, dict(0)).get("id", -1))
+}
+
 fn _ensure_seat_objects(any state) any {
    if !state { return 0 }
    def seat = load64_h(state, _WG_SEAT)
@@ -2791,6 +3119,13 @@ fn _ensure_seat_objects(any state) any {
       if pointer {
          store64_h(state, pointer, _WG_POINTER)
          _install_pointer_listener(state)
+      }
+   }
+   if seat && band(caps, WL_SEAT_CAPABILITY_TOUCH) && load64_h(state, _WG_TOUCH) == 0 {
+      def touch = _create_seat_touch(seat)
+      if touch {
+         store64_h(state, touch, _WG_TOUCH)
+         _install_touch_listener(state)
       }
    }
    if seat && band(caps, WL_SEAT_CAPABILITY_KEYBOARD) && load64_h(state, _WG_KEYBOARD) == 0 {
@@ -2835,7 +3170,7 @@ fn _pointer_apply_cursor(any data, any pointer, any serial, any win) any {
    if mode == CURSOR_HIDDEN || mode == CURSOR_DISABLED { wl_proxy_marshal_flags_full_set_cursor(pointer, serial, 0, 0, 0) }
 }
 
-fn _pointer_push_motion(any surface, any x, any y) bool {
+fn _pointer_push_motion(any surface, any x, any y, bool touch=false, int touch_id=-1) bool {
    mut win = dict_get(_windows, int(surface), 0)
    if !win { return false }
    def prev_x = float(win.get("mouse_x", x))
@@ -2844,11 +3179,12 @@ fn _pointer_push_motion(any surface, any x, any y) bool {
    win = win.set("mouse_y", y)
    _windows = dict_set(_windows, int(surface), win)
    def ev_data = {"x": x, "y": y, "dx": float(x) - prev_x, "dy": float(y) - prev_y, "relative": false, "raw": false, "mod": win.get("modifiers", 0)}
+   if touch { ev_data["touch"] = true ev_data["touch_id"] = touch_id }
    _push_event(win, EVENT_MOUSE_POS_CHANGED, ev_data)
    true
 }
 
-fn _pointer_push_button(any surface, int btn, bool action) bool {
+fn _pointer_push_button(any surface, int btn, bool action, bool touch=false, int touch_id=-1, bool touch_cancel=false) bool {
    mut win = dict_get(_windows, int(surface), 0)
    if !win { return false }
    win = win.set("mouse_button_" + to_str(btn), action ? 1 : 0)
@@ -2859,6 +3195,8 @@ fn _pointer_push_button(any surface, int btn, bool action) bool {
       "y": win.get("mouse_y", 0),
       "mod": win.get("modifiers", 0)
    }
+   if touch { ev_data["touch"] = true ev_data["touch_id"] = touch_id }
+   if touch_cancel { ev_data["touch_cancel"] = true }
    def kind = action ? EVENT_MOUSE_BUTTON_PRESSED : EVENT_MOUSE_BUTTON_RELEASED
    _push_event(win, kind, ev_data)
    true
@@ -3490,6 +3828,17 @@ fn _seat_handle_capabilities(ptr data, ptr seat, u32 capabilities) any {
       if pointer {
          destroy_proxy(pointer)
          store64_h(data, 0, _WG_POINTER)
+      }
+   }
+   if !band(caps, WL_SEAT_CAPABILITY_TOUCH) {
+      def touch = load64_h(data, _WG_TOUCH)
+      if touch {
+         _touch_handle_cancel(data, touch)
+         def listener = load64_h(data, _WG_TOUCH_LISTENER)
+         destroy_proxy(touch)
+         if listener { free(listener) }
+         store64_h(data, 0, _WG_TOUCH)
+         store64_h(data, 0, _WG_TOUCH_LISTENER)
       }
    }
    if !band(caps, WL_SEAT_CAPABILITY_KEYBOARD) {
@@ -4541,6 +4890,32 @@ fn get_wayland_monitor(any mon) any {
    def configured_size = stale_size.set("w", 579).set("h", 1056)
    def saved_windows = _windows
    def saved_events = _pending_events
+   mut dict touch_test_win = {"handle": test_surface, "w": 320, "h": 240,
+      "mouse_x": 0.0, "mouse_y": 0.0, "modifiers": 0,
+      "touch_points": [], "touch_pointer_id": -1}
+   _windows = dict_set(dict(1), int(test_surface), touch_test_win)
+   _pending_events = []
+   _touch_handle_down(1, 1, 0, 0, test_surface, 7, 2560, 5120)
+   def touch_win_down = dict_get(_windows, int(test_surface), dict(0))
+   assert(touch_count(touch_win_down) == 1 && touch_id(touch_win_down, 0) == 7 &&
+      touch_pos(touch_win_down, 0) == [10.0, 20.0], "Wayland touch down tracks indexed contact")
+   assert(_pending_events.len == 1 && ui_event.event_type(_pending_events.get(0)) == EVENT_TOUCH_BEGIN &&
+      ui_event.event_data(_pending_events.get(0)).get("id", -1) == 7,
+      "Wayland touch down emits a normalized touch event")
+   _touch_handle_motion(1, 1, 1, 7, 3840, 6400)
+   def touch_win_moved = dict_get(_windows, int(test_surface), dict(0))
+   assert(touch_pos(touch_win_moved, 0) == [15.0, 25.0], "Wayland touch motion updates contact")
+   _touch_handle_up(1, 1, 2, 1, 7)
+   def touch_win_up = dict_get(_windows, int(test_surface), dict(0))
+   assert(touch_count(touch_win_up) == 0 && !touch_active(touch_win_up, 0), "Wayland touch up removes contact")
+   _pending_events = []
+   _touch_handle_down(1, 1, 0, 0, test_surface, 8, 2560, 5120)
+   _touch_handle_cancel(1, 1)
+   def touch_win_cancel = dict_get(_windows, int(test_surface), dict(0))
+   def cancel_event = _pending_events.get(_pending_events.len - 1, [])
+   assert(touch_count(touch_win_cancel) == 0 && ui_event.event_type(cancel_event) == EVENT_TOUCH_CANCEL,
+      "Wayland touch cancel emits cancellation and clears contact")
+   _windows, _pending_events = saved_windows, saved_events
    def resize_state = zalloc(_WRS_SIZE)
    assert(resize_state, "Wayland configure state allocation")
    store64_h(resize_state, test_surface, _WRS_HANDLE)

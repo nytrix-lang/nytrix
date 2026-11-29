@@ -21,8 +21,8 @@ module core.os.ui.window.input(
    MOUSE_RIGHT, MOUSE_MIDDLE, normalize_key, parse_notation, mod_bit_for_key, mods_from_key_states,
    is_function_key, function_key_from_scancode, event_function_key, event_key, event_is_key,
    resize_event_size, resize_event_extent,
-   key_down, key_pressed, key_chord, mod_down, is_input_event, is_mouse_event, event_mouse_xy, scale_event_xy,
-   mouse_pos, mouse_view_pos, mouse_view_state, mouse_button_down, mouse_button_pressed, touch_count, touch_pos, touch_active,
+   key_down, key_pressed, key_chord, mod_down, is_input_event, is_mouse_event, is_touch_event, event_mouse_xy, scale_event_xy,
+   mouse_pos, mouse_view_pos, mouse_view_state, mouse_button_down, mouse_button_pressed, touch_count, touch_pos, touch_active, touch_id, touch_cancelled,
    gamepad_count, gamepads, gamepad_connected, gamepad_mapped, gamepad_name, gamepad_guid, gamepad_axis,
    gamepad_button, gamepad_axis_count, gamepad_button_count, is_gamepad_connected, is_mapped,
    get_gamepad_name, get_gamepad_button, get_gamepad_axis, get_gamepad_guid, load_joysticks,
@@ -294,15 +294,13 @@ fn mouse_pos(any win_ref=0) list {
 }
 
 fn touch_count(any win_ref=0) int {
-   "Returns the number of currently active touches. Native desktop builds without
-   a touch device report zero ; browser builds report live touch state."
+   "Returns the number of active contacts. Cocoa trackpad contacts are indirect."
    def win = _resolve_window(win_ref)
    win ? window.touch_count(win) : 0
 }
 
 fn touch_pos(any index=0, any win_ref=0) list {
-   "Returns [x, y] window coordinates of the touch at `index`, or [0, 0] when
-   the index is out of range or no touches are active."
+   "Returns [x, y] for the contact at `index`; Cocoa indirect contacts use normalized device coordinates."
    def win = _resolve_window(win_ref)
    def i = int(index)
    win ? window.touch_pos(win, i) : [0.0, 0.0]
@@ -316,15 +314,28 @@ fn touch_active(any index=0, any win_ref=0) bool {
    win ? window.touch_active(win, i) : false
 }
 
+fn touch_id(any index=0, any win_ref=0) int {
+   "Returns the stable identifier for an active touch at `index`, or -1."
+   def win = _resolve_window(win_ref)
+   def i = int(index)
+   win && window.touch_active(win, i) ? window.touch_id(win, i) : -1
+}
+
+fn touch_cancelled(any id, any win_ref=0) bool {
+   "Returns true once when the browser cancels the touch with `id`; false natively."
+   false
+}
+
 fn is_input_event(int typ) bool {
-   "Returns true for keyboard or mouse input event types."
+   "Returns true for keyboard, mouse, or touch input event types."
    typ == EVENT_KEY_PRESSED ||
    typ == EVENT_KEY_RELEASED ||
    typ == EVENT_KEY_CHAR ||
    typ == EVENT_MOUSE_SCROLL ||
    typ == EVENT_MOUSE_BUTTON_PRESSED ||
    typ == EVENT_MOUSE_BUTTON_RELEASED ||
-   typ == EVENT_MOUSE_POS_CHANGED
+   typ == EVENT_MOUSE_POS_CHANGED ||
+   is_touch_event(typ)
 }
 
 fn is_mouse_event(int typ) bool {
@@ -333,6 +344,11 @@ fn is_mouse_event(int typ) bool {
    typ == EVENT_MOUSE_BUTTON_PRESSED ||
    typ == EVENT_MOUSE_BUTTON_RELEASED ||
    typ == EVENT_MOUSE_SCROLL
+}
+
+fn is_touch_event(int typ) bool {
+   "Returns true for a normalized touch contact event."
+   typ == EVENT_TOUCH_BEGIN || typ == EVENT_TOUCH_MOVE || typ == EVENT_TOUCH_END || typ == EVENT_TOUCH_CANCEL
 }
 
 fn event_mouse_xy(any win, any data) list {
