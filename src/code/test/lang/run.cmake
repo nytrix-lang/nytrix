@@ -352,6 +352,7 @@ foreach(probe IN ITEMS small-copy-loop-residency declared-copy-definition
                        typeof-aggregate-local
                        automatic-array-designator-extent
                        sizeof-empty-global-array
+                       sizeof-type-name-array
                        function-pointer-byte-arithmetic
                        generic-function-pointer-call
                        generic-aggregate-pointer-call

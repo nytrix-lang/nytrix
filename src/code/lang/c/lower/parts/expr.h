@@ -6804,24 +6804,29 @@ static c_value_t parse_unary(c_parser_t *p) {
       }
       free(probe.tags);
     }
+    /* An explicit array suffix determines the complete type-name size. */
     if (parsed_type && parenthesized && tok_is(&probe, probe.pos, "[")) {
       size_t array_size =
           type == C_AGG ? aggregate_size : c_type_size(p->abi, type);
-      bool valid_array = array_size != 0;
+      bool valid_array =
+          array_size != 0 || (type == C_AGG && aggregate_alignment != 0);
       while (valid_array && accept(&probe, "[")) {
         uint64_t extent = 0;
         if (!parse_array_extent_expr(&probe, 1, &extent) ||
-            !expect(&probe, "]") || extent > SIZE_MAX / array_size) {
+            !expect(&probe, "]") ||
+            (array_size && extent > SIZE_MAX / array_size)) {
           valid_array = false;
           break;
         }
         array_size *= (size_t)extent;
       }
-      if (valid_array && array_size && array_size <= INT64_MAX &&
-          tok_is(&probe, probe.pos, ")"))
+      if (valid_array && array_size <= INT64_MAX &&
+          tok_is(&probe, probe.pos, ")")) {
         size = array_size;
-    }
-    if (parsed_type && (!parenthesized || tok_is(&probe, probe.pos, ")"))) {
+        known_zero_size = array_size == 0;
+      }
+    } else if (parsed_type &&
+               (!parenthesized || tok_is(&probe, probe.pos, ")"))) {
       if (probe.last_type_is_array && !probe.last_type_array_decayed) {
         size = probe.last_type_array_size;
       } else if (type == C_AGG && aggregate_size && aggregate_alignment) {
