@@ -25,11 +25,10 @@ if win32.available() {
 
    assert(win32.native_accessibility_supported(hidden),
       "attach the native UI Automation provider")
-   def accessibility_tree = {"children": [{"id": "check", "role": "checkbox", "name": "Enabled",
-      "checked": true, "actions": ["activate"]}]}
-   assert(win32.set_accessibility_tree(hidden, accessibility_tree),
+   assert(win32.set_accessibility_tree(hidden,
+      {"children": [{"id": "check", "role": "checkbox", "name": "Enabled",
+         "checked": true, "actions": ["activate"]}]}),
       "publish a valid UI Automation tree")
-
    def malformed = {"children": [{"id": "bad", "children": "invalid"}]}
    assert(!win32.set_accessibility_tree(hidden, malformed) &&
       !win32.set_accessibility_tree(hidden, malformed),
