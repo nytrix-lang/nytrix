@@ -1593,6 +1593,7 @@ fn text_input_enable(any win, any rect=0) bool {
    if !view || !_content_text_client { return false }
    def r = if is_list(rect) && rect.len >= 4 { rect } else { [0, 0, 1, 1] }
    bool(__cocoa_text_enable(view, int(r.get(0, 0)), int(r.get(1, 0)), max(1, int(r.get(2, 1))), max(1, int(r.get(3, 1)))))
+}
 
 fn _cocoa_text_utf8(any object) any {
    if !object { return ["", 0] }
@@ -2118,8 +2119,6 @@ fn _drag_destination_window(any sender) any {
    _find_window_by_handle(hwnd)
 }
 
-fn _drag_performed(ptr self, ptr sel, ptr sender) i8 {
-
 fn _drag_source_operation_mask(any self, any sel, any session, u64 context) u64 { 1 }
 
 fn _drag_source_ignore_modifiers(any self, any sel, any session) bool { true }
@@ -2145,6 +2144,7 @@ fn _cocoa_dropped_file_url(any value) any {
    url
 }
 
+fn _drag_performed(ptr self, ptr sel, ptr sender) i8 {
    "NSDraggingDestination performDragOperation: — reads pasteboard, pushes EVENT_DROP."
    if !sender { return 0 }
    def win = _drag_destination_window(sender)
