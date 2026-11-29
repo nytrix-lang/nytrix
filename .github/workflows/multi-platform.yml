@@ -122,6 +122,11 @@ jobs:
           mkdir -p build/ci
           ./make check 2>&1 | tee build/ci/checks.log
 
+      - name: Verify native Win32 window, UIA, clipboard, and cursor behavior
+        id: win32_ui
+        if: matrix.platform == 'windows'
+        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/win32-native-runtime.nshape
+
       - name: Run test suite on pull requests
         id: pr_tests
         if: github.event_name == 'pull_request' && matrix.platform == 'ubuntu'
@@ -159,6 +164,7 @@ jobs:
           CI_PLATFORM: ${{ matrix.platform }}
           CI_ARCH: ${{ runner.arch }}
           CHECK_RESULT: ${{ steps.checks.outcome }}
+          WIN32_UI_RESULT: ${{ steps.win32_ui.outcome }}
           PR_TEST_RESULT: ${{ steps.pr_tests.outcome }}
           TEST_RESULT: ${{ steps.tests.outcome }}
           BENCH_RESULT: ${{ steps.benchmarks.outcome }}
@@ -168,6 +174,7 @@ jobs:
             printf 'Mode: `%s` · Filter: `%s`\n\n' "$CI_MODE" "${CI_PATTERN:-all fixtures}"
             printf '| Stage | Result |\n| --- | --- |\n'
             printf '| Native build and source checks | %s |\n' "$CHECK_RESULT"
+            printf '| Native Win32 UI behavior | %s |\n' "${WIN32_UI_RESULT:-not run}"
             printf '| Pull request full test suite | %s |\n' "$PR_TEST_RESULT"
             printf '| Fixtures and failure replay | %s |\n' "$TEST_RESULT"
             printf '| Serial benchmarks | %s |\n' "$BENCH_RESULT"

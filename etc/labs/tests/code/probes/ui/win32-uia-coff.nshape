@@ -1,0 +1,21 @@
+shape win32-uia-coff {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "ui", "win32", "uia", "coff"]
+  template ny-test-case
+  flags "--native-backend x86_64 --host-triple x86_64-w64-windows-gnu --nyr-verify -emit-only -o /tmp/nytrix-win32-uia-smoke.o"
+  timeout 30
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.ui.window.platform.win32 as win32
+
+def tree = {"children": [{
+   "id": "toggle", "role": "checkbox", "name": "Enabled", "value": true,
+   "bounds": [1, 2, 3, 4], "checked": true, "actions": ["activate"]
+}]}
+win32.native_accessibility_supported(0)
+win32.set_accessibility_tree(0, tree)
+win32.take_accessibility_actions(0)
+NY
+}
