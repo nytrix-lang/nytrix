@@ -4,8 +4,10 @@ module core.math.parse.3d.gltf.material(_gltf_extract_embedded_image, _gltf_text
 use core
 use core.math.bin
 use core.math
-use core.os (file_exists, file_read, file_write)
+use core.os (file_exists, file_read, file_write, file_remove, file_rename, ticks)
 use core.os.path as ospath
+use core.os.fs as osfs
+use core.os.subprocess as subprocess
 use core.math.float (is_nan, is_inf)
 use core.str as str
 use core.common as common
@@ -15,18 +17,71 @@ use core.math.parse.3d.gltf.math as gltf_math
 use core.math.parse.3d.gltf.shared as shr
 use core.math.parse.3d.gltf.load as ld
 
+;; Content-addressed files are verified before reuse. Keep the on-disk cache
+;; bounded by entry count and size; prefer evicting entries not used this run.
+mut dict _gltf_image_recent = dict(128)
+fn _gltf_cache_image(str bytes, str mime) str {
+   if bytes.len <= 0 || bytes.len > 32 * 1024 * 1024 { return "" }
+   def root = ospath.cache_dir()
+   def digest = lib_hash.sha256_hex(bytes)
+   def name = "ny_gltf_v2_" + digest + shr._gltf_image_ext_from_mime(mime)
+   def path = ospath.join(root, name)
+   def existing = file_read(path)
+   if !is_ok(existing) || lib_hash.sha256_hex(unwrap(existing)) != digest {
+      def temp = subprocess.run_capture("mktemp", ["-d", ospath.join(root, ".ny-gltf-XXXXXX")], nil, false)
+      if !temp.get("ok", false) { return "" }
+      def dir = str.strip(to_str(temp.get("stdout", "")))
+      def tmp = ospath.join(dir, "image")
+      defer { _ = file_remove(tmp)  _ = osfs.remove_dir(dir) }
+      if !is_ok(file_write(tmp, bytes)) || !is_ok(file_rename(tmp, path)) { return "" }
+   }
+   _gltf_image_recent[name] = ticks()
+   mut list entries = []
+   for item in osfs.list_dir(root) {
+      if str.find(item, "ny_gltf_v2_") == 0 { entries = entries.append(item) }
+   }
+   while entries.len > 128 {
+      mut victim = ""
+      mut int oldest = 0
+      for item in entries {
+         if item != name {
+            def int seen = int(_gltf_image_recent.get(item, 0))
+            if victim.len == 0 || seen < oldest { victim = item  oldest = seen }
+         }
+      }
+      if victim.len == 0 || !is_ok(file_remove(ospath.join(root, victim))) { break }
+      mut list kept = []
+      for item in entries { if item != victim { kept = kept.append(item) } }
+      entries = kept
+   }
+   if _gltf_image_recent.len > 256 { _gltf_image_recent = dict(128) }
+   path
+}
+
+fn _gltf_memo_image_path(any gltf_data, str key, str resolved) str {
+   ;; Scoped to the parsed glTF object: a second model can use identical image
+   ;; indexes without inheriting a path from the first model. The disk cache
+   ;; continues to verify content on the first read per model.
+   mut memo = gltf_data.get("_ny_image_path_cache", 0)
+   if !is_dict(memo) { memo = dict(32) }
+   memo[key] = resolved
+   gltf_data["_ny_image_path_cache"] = memo
+   resolved
+}
+
 fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
    shr._gltf_ensure_caches()
    def g = gltf_data.get("gltf", 0)
    if !is_dict(g) { return "" }
    def images = g.get("images")
    if !is_list(images) || img_idx < 0 || img_idx >= images.len { return "" }
+   def memo_key = to_str(img_idx)
+   def memo = gltf_data.get("_ny_image_path_cache", 0)
+   if is_dict(memo) && memo.contains(memo_key) {
+      return to_str(memo.get(memo_key, ""))
+   }
    def img = images[img_idx]
    def base_path = to_str(gltf_data.get("base_path", ""))
-   def source_path = to_str(gltf_data.get("source_path", ""))
-   def cache_root = (source_path.len > 0) ? source_path : base_path
-   def cache_key = cache_root + "|" + to_str(img_idx)
-   if _gltf_img_uri_cache.contains(cache_key) { return to_str(_gltf_img_uri_cache.get(cache_key, "")) }
    mut out_path = ""
    mut uri = to_str(img.get("uri", ""))
    if uri.len > 0 {
@@ -40,13 +95,11 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
             if semi > 5 { mime = shr._gltf_copy_bytes(uri, 5, semi - 5) }
             elif comma > 5 { mime = shr._gltf_copy_bytes(uri, 5, comma - 5) }
          }
-         out_path = ospath.join(ospath.cache_dir(), "ny_gltf_img_" + to_str(lib_hash.xxh32(base_path + "|" + to_str(img_idx) + "|" + mime + "|data")) + shr._gltf_image_ext_from_mime(mime))
-         if !file_exists(out_path) { _ = file_write(out_path, decoded) }
+         out_path = _gltf_cache_image(decoded, mime)
       } else {
          out_path = ospath.join(base_path, shr._gltf_url_decode(uri))
       }
-      _gltf_img_uri_cache = cache.cache_put_reset(shr._gltf_img_uri_cache, cache_key, out_path, shr._GLTF_CACHE_LIMIT_MED, 128)
-      return out_path
+      return _gltf_memo_image_path(gltf_data, memo_key, out_path)
    }
    def bv_list = g.get("bufferViews")
    def bv_idx = int(img.get("bufferView", -1))
@@ -70,10 +123,8 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
    def bytes = shr._gltf_copy_blob_bytes(bin_blob, off, blen)
    if !is_str(bytes) || bytes.len <= 0 { return "" }
    def mime = to_str(img.get("mimeType", "application/octet-stream"))
-   out_path = ospath.join(ospath.cache_dir(), "ny_gltf_img_" + to_str(lib_hash.xxh32(cache_root + "|" + to_str(img_idx) + "|" + to_str(off) + "|" + to_str(blen) + "|" + mime)) + shr._gltf_image_ext_from_mime(mime))
-   if !file_exists(out_path) { _ = file_write(out_path, bytes) }
-   _gltf_img_uri_cache = cache.cache_put_reset(shr._gltf_img_uri_cache, cache_key, out_path, shr._GLTF_CACHE_LIMIT_MED, 128)
-   out_path
+   out_path = _gltf_cache_image(bytes, mime)
+   _gltf_memo_image_path(gltf_data, memo_key, out_path)
 }
 
 fn _gltf_texture_uv_props(dict out, str prefix, any tex_info) dict {

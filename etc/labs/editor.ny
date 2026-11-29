@@ -12,6 +12,7 @@ use core.os.args as cli
 use core.os.subprocess (run_capture)
 use core.os.fs as osfs
 use core.os.path as ospath
+use core.os.thread (thread_spawn, thread_join, mutex_new, mutex_lock, mutex_unlock, mutex_free)
 use core.os.ui.window.consts as key
 use core.os.ui.render as gfx
 use core.os.ui.render.shared (color_u32 as _pack, color_component as _color_at)
@@ -160,6 +161,92 @@ def EditorState editor_state = EditorState(borrow(dict(128)))
 ;; Mutable borrowed view: keeps writes visible to the record owner across calls.
 mut dict _editor_values = borrow(editor_state.data)
 fn _editor_get(str name) any { borrow(_editor_values.get(name, nil)) }
+mut _render_mutex = 0
+mut _render_packet = []
+mut _render_packet_ready = false
+mut _render_busy = false
+mut _render_stopping = false
+mut _render_last_result = 0
+mut _render_thread_handle = 0
+mut _render_started = false
+mut _render_start_ok = false
+
+fn _editor_render_worker(any win) int {
+   def started_ok = gfx.get_active_backend_name() != "opengl" || !!window.make_current(win)
+   mutex_lock(_render_mutex)
+   _render_start_ok = started_ok
+   _render_started = true
+   mutex_unlock(_render_mutex)
+   if !started_ok { return -1 }
+   while true {
+      mutex_lock(_render_mutex)
+      if _render_packet_ready {
+         def packet = _render_packet
+         _render_packet = []
+         _render_packet_ready = false
+         mutex_unlock(_render_mutex)
+         def result = ui_batch.draw_frame(packet)
+         ui_batch.release_frame(packet)
+         mutex_lock(_render_mutex)
+         _render_last_result = result
+         _render_busy = false
+         mutex_unlock(_render_mutex)
+      } elif _render_stopping {
+         mutex_unlock(_render_mutex)
+         break
+      } else {
+         mutex_unlock(_render_mutex)
+         msleep(1)
+      }
+   }
+   if gfx.get_active_backend_name() == "opengl" { window.make_current(0) }
+   0
+}
+
+fn _editor_render_wait() int {
+   while true {
+      mutex_lock(_render_mutex)
+      def busy = _render_busy || _render_packet_ready
+      def result = _render_last_result
+      mutex_unlock(_render_mutex)
+      if !busy { return result }
+      msleep(1)
+   }
+   0
+}
+
+fn _editor_render_submit(any packet) int {
+   if !_render_thread_handle {
+      def result = ui_batch.draw_frame(packet)
+      ui_batch.release_frame(packet)
+      return result
+   }
+   def previous_result = _editor_render_wait()
+   if previous_result < 0 {
+      ui_batch.release_frame(packet)
+      return previous_result
+   }
+   mutex_lock(_render_mutex)
+   _render_packet = packet
+   _render_packet_ready = true
+   _render_busy = true
+   mutex_unlock(_render_mutex)
+   0
+}
+
+fn _editor_render_stop() any {
+   if !_render_thread_handle { return 0 }
+   _editor_render_wait()
+   mutex_lock(_render_mutex)
+   _render_stopping = true
+   mutex_unlock(_render_mutex)
+   thread_join(_render_thread_handle)
+   _render_thread_handle = 0
+   if gfx.get_active_backend_name() == "opengl" { window.make_current(_editor_get("win")) }
+   mutex_free(_render_mutex)
+   _render_mutex = 0
+}
+
 _editor_values["win"] = gfx.init_window(START_W, START_H, "Nytrix Editor", START_FLAGS, EDITOR_PRESENT_MODE, false, 4)
 
 if !_editor_get("win") { panic("window init failed") }
@@ -289,13 +376,13 @@ fn _stroke_rect(f64 x, f64 y, f64 w, f64 h, any c, f64 thick=1.0) int {
 
 fn _text(int font, any text, f64 x, f64 y, any color) int {
    _flush_rects()
-   gfx.draw_text(font, text, x, y, color)
+   ui_batch.queue_text(font, text, x, y, color)
    0
 }
 
 fn _text_center(int font, any text, f64 x, f64 y, any color) int {
    _flush_rects()
-   widgets.text_center(font, text, x, y, color)
+   ui_batch.queue_text_center(font, text, x, y, color)
    0
 }
 
@@ -369,7 +456,7 @@ fn _draw_tex_rect(int tex, f64 x, f64 y, f64 w, f64 h, any tint=gfx.WHITE) int {
    def sz = gfx.texture_size(tex)
    if !is_list(sz) || int(sz.get(0, 0)) <= 0 || int(sz.get(1, 0)) <= 0 { return 0 }
    _flush_rects()
-   gfx.draw_rect_tex(x, y, w, h, tex, _color_at(tint, 0, 1.0), _color_at(tint, 1, 1.0), _color_at(tint, 2, 1.0), _color_at(tint, 3, 1.0))
+   ui_batch.queue_rect_tex(tex, x, y, w, h, tint)
    0
 }
 
@@ -5142,7 +5229,7 @@ fn _draw_diagnostics(dict lay) int {
       }
    }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(sf, runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(sf, runs) }
    0
 }
 
@@ -5252,8 +5339,8 @@ fn _draw_lsp_popup(dict lay, f64 sw, f64 sh) int {
       i += 1
    }
    _flush_rects()
-   if body_runs.len > 0 { gfx.draw_text_runs_flat_colors(bf, body_runs) }
-   if small_runs.len > 0 { gfx.draw_text_runs_flat_colors(sf, small_runs) }
+   if body_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(bf, body_runs) }
+   if small_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(sf, small_runs) }
    0
 }
 
@@ -5460,8 +5547,8 @@ fn _draw_debug_panel(dict lay, f64 sw, f64 sh) int {
       }
    }
    _flush_rects()
-   if body.len > 0 { gfx.draw_text_runs_flat_colors(bf, body) }
-   if small.len > 0 { gfx.draw_text_runs_flat_colors(sf, small) }
+   if body.len > 0 { ui_batch.queue_text_runs_flat_colors(bf, body) }
+   if small.len > 0 { ui_batch.queue_text_runs_flat_colors(sf, small) }
    0
 }
 
@@ -7678,7 +7765,7 @@ fn _draw_editor_body_runs(int font, list runs) int {
       def f64 y = float(runs.get(int(i + 2), 0.0))
       def int kind = int(runs.get(int(i + 3), syntax.TOK_TEXT))
       def color = _body_run_color(kind)
-      if gfx.draw_text(font, text, x, y, color) { drew = 1 }
+      if ui_batch.queue_text(font, text, x, y, color) { drew = 1 }
       i += 4
    }
    drew
@@ -8141,7 +8228,7 @@ fn _draw_top(dict lay, int fps) int {
       i += 1
    }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_modeline")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_modeline")), runs) }
    0
 }
 
@@ -8166,7 +8253,7 @@ fn _draw_section_title(str icon, str title, f64 x, f64 y, f64 w, str right="") i
    runs = _append_text_run(runs, _fit_chrome_text(font, title, w - 46.0 - tail_w), x + 30.0, text_y, U_MUTED)
    if tail.len > 0 { runs = _append_right_run(runs, font, tail, x + w - 8.0, text_y, U_MUTED) }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    0
 }
 
@@ -8247,7 +8334,7 @@ fn _draw_rail_tabs(f64 x, f64 y, f64 w) int {
       i += 1
    }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    0
 }
 
@@ -8276,7 +8363,7 @@ fn _draw_git_panel(f64 x, f64 y, f64 w, f64 h) int {
    }
    if rows.len == 0 { runs = _append_text_run(runs, "working tree clean", x + 12.0, y + 36.0, U_MUTED) }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    i
 }
 
@@ -8327,7 +8414,7 @@ fn _draw_timeline_panel(f64 x, f64 y, f64 w, f64 h) int {
    }
    if rows.len == 0 { runs = _append_text_run(runs, "no timeline yet", x + 12.0, y + 36.0, U_MUTED) }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    i
 }
 
@@ -8385,7 +8472,7 @@ fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
       _fill_rect(x + w - 5.0, thumb_y, 4.0, thumb_h, gfx.color_alpha(C_ACCENT, 0.55))
    }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    i
 }
 
@@ -8421,7 +8508,7 @@ fn _draw_outline(f64 x, f64 y, f64 w, f64 h) int {
    }
    if syms.len == 0 { runs = _append_text_run(runs, "no symbols", x + 12.0, y + 34.0, U_MUTED) }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    0
 }
 
@@ -8911,11 +8998,11 @@ fn _draw_editor(dict lay, bool caret) int {
    def blame_runs = _queue_git_inline(lay, rows)
    _queue_fold_markers(lay, view, start_vis, rows)
    _flush_rects()
-   if line_runs.len > 0 { gfx.draw_text_runs_flat(int(_editor_get("font_small")), line_runs, C_MUTED) }
+   if line_runs.len > 0 { ui_batch.queue_text_runs_flat(int(_editor_get("font_small")), line_runs, C_MUTED) }
    if text_runs.len > 0 { _draw_editor_body_runs(int(_editor_get("font_body")), text_runs) }
    _draw_inlay_tooltip(lay)
-   if lens_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), lens_runs) }
-   if blame_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), blame_runs) }
+   if lens_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), lens_runs) }
+   if blame_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), blame_runs) }
    _draw_minimap(lay, rows, start_vis, view.len)
    if caret && cursor_screen >= 0 && cursor_screen < rows {
       def line = to_str(lines.get(cursor_row, ""))
@@ -8983,7 +9070,7 @@ fn _draw_terminal(dict lay) int {
       runs = _append_right_run(runs, hint_font, "F6 shell  F7 repl", x + w - 10.0, _row_text_y(hint_font, y + 3.0, TERM_TAB_H - 5.0), U_DIM)
    }
    _flush_rects()
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
    _stroke_rect(x, y, w, h, to_str(_editor_get("st").get("focus", "editor")) == "terminal" ? C_ACCENT : C_LINE, to_str(_editor_get("st").get("focus", "editor")) == "terminal" ? 2.0 : 1.0)
    0
 }
@@ -9203,8 +9290,8 @@ fn _draw_completion(dict lay, f64 sw, f64 sh) int {
       i += 1
    }
    _flush_rects()
-   if body_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_body")), body_runs) }
-   if small_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), small_runs) }
+   if body_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_body")), body_runs) }
+   if small_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), small_runs) }
    0
 }
 
@@ -9240,7 +9327,7 @@ fn _draw_which_key(f64 sw, f64 sh) int {
       kruns = _append_text_run(kruns, _preview_small(seen, w0 - 66.0), x0 + 10.0, _row_text_y(int(_editor_get("font_small")), y0, 28.0), U_TEXT)
       kruns = _append_right_run(kruns, int(_editor_get("font_small")), "key", x0 + w0 - 10.0, _row_text_y(int(_editor_get("font_small")), y0, 28.0), U_DIM)
       _flush_rects()
-      if kruns.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), kruns) }
+      if kruns.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), kruns) }
       return 0
    }
    def prefix = chord.describe(_editor_get("chord_state"))
@@ -9287,8 +9374,8 @@ fn _draw_which_key(f64 sw, f64 sh) int {
       _fill_rect(track_x, thumb_y, 2.0, thumb_h, gfx.color_alpha(C_ACCENT, 0.74))
    }
    _flush_rects()
-   if body_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_body")), body_runs) }
-   if small_runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_small")), small_runs) }
+   if body_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_body")), body_runs) }
+   if small_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), small_runs) }
    0
 }
 
@@ -9479,7 +9566,7 @@ fn _draw_gui_overlays(dict lay, f64 sw, f64 sh) int {
    gui.set_enabled(true)
    gui.set_fonts(int(_editor_get("font_body")), int(_editor_get("font_title")), int(_editor_get("font_small")))
    gui.prepare_input(_editor_get("win"), sw, sh)
-   gfx.set_ortho_2d(0.0, sw, sh, 0.0)
+   ui_batch.queue_ortho(0.0, sw, sh, 0.0)
    gui.begin_frame(0, int(_editor_get("font_body")), sw, sh)
    _draw_context_menu(sw, sh)
    _draw_color_picker(lay, sw, sh)
@@ -9691,7 +9778,7 @@ fn _draw_status(dict lay) int {
    def icon_y = _center_y(y, h, 14.0)
    _draw_icon(left_icon, left_x, icon_y, 14.0, mode == "MOD" ? C_WARN : (mode == "RO" ? C_CYAN : C_ACCENT))
    if mid_w > 0.0 { _draw_icon("git_branch", mid_icon_x, icon_y, 14.0, dirty > 0 ? C_ACCENT_2 : C_DIM) }
-   if runs.len > 0 { gfx.draw_text_runs_flat_colors(int(_editor_get("font_modeline")), runs) }
+   if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_modeline")), runs) }
    0
 }
 
@@ -10095,6 +10182,40 @@ if probe_flags.get("TERMINAL", false) && common.env_truthy("NY_UI_HEADLESS") {
    window.set_should_close(_editor_get("win"), true)
 }
 
+if gfx.get_active_backend_name() != "mock" {
+   _render_mutex = mutex_new()
+   if _render_mutex {
+      def context_released = gfx.get_active_backend_name() != "opengl" || !!window.make_current(0)
+      if context_released { _render_thread_handle = thread_spawn(_editor_render_worker, _editor_get("win")) }
+      if _render_thread_handle {
+         while true {
+            mutex_lock(_render_mutex)
+            def started = _render_started
+            def start_ok = _render_start_ok
+            mutex_unlock(_render_mutex)
+            if started {
+               if !start_ok {
+                  thread_join(_render_thread_handle)
+                  _render_thread_handle = 0
+                  if gfx.get_active_backend_name() == "opengl" { window.make_current(_editor_get("win")) }
+               }
+               break
+            }
+            msleep(1)
+         }
+      } else {
+         if gfx.get_active_backend_name() == "opengl" { window.make_current(_editor_get("win")) }
+      }
+      if !_render_thread_handle {
+         mutex_free(_render_mutex)
+         _render_mutex = 0
+      }
+   }
+}
+if common.env_truthy("NY_EDITOR_RENDER_THREAD_REQUIRED") {
+   assert(_render_thread_handle, "editor render worker starts and owns the renderer (backend=" + gfx.get_active_backend_name() + ", mutex=" + to_str(_render_mutex) + ", started=" + to_str(_render_started) + ", start_ok=" + to_str(_render_start_ok) + ")")
+}
+ui_batch.set_packet_recording(true)
 while !gfx.window_should_close(_editor_get("win")) {
    def t_frame0 = FRAME_TRACE ? ticks() : 0
    def dt = gfx.get_delta_time()
@@ -10273,7 +10394,7 @@ while !gfx.window_should_close(_editor_get("win")) {
    _editor_values["frame_events_seen"] = bool(_editor_get("frame_events_seen")) || _editor_get("st").get("drag_terminal", false) || _editor_get("st").get("drag_divider", false) || _editor_get("st").get("drag_select", false) || _editor_get("st").get("drag_scrollbar", false)
    _editor_values["reuse_state"] = ui_reuse.note_events_seen(_editor_get("reuse_state"), bool(_editor_get("frame_events_seen")))
    def reuse_opts = _editor_reuse_opts(sw, sh)
-   if ui_reuse.try_present(_editor_get("reuse_state"), reuse_opts) {
+   if !_render_thread_handle && ui_reuse.try_present(_editor_get("reuse_state"), reuse_opts) {
       _editor_values["reuse_present_count"] = int(_editor_get("reuse_present_count")) + (1)
       if probe_flags.get("BENCH", false) {
          _editor_values["frame_count"] = int(_editor_get("frame_count")) + (1)
@@ -10284,24 +10405,10 @@ while !gfx.window_should_close(_editor_get("win")) {
       ui_runtime.close_on_timeout(_editor_get("win"), int(_editor_get("fps_state").get("start", 0)), timeout_limit)
       continue
    }
-   if !gfx.begin_frame_clear(C_BG) {
-      _editor_values["begin_fail_count"] = int(_editor_get("begin_fail_count")) + (1)
-      if probe_flags.get("BENCH", false) {
-         _editor_values["frame_count"] = int(_editor_get("frame_count")) + (1)
-         if int(_editor_get("frame_count")) >= BENCH_FRAME_LIMIT { window.set_should_close(_editor_get("win"), true) }
-      } else {
-         _status("renderer begin failed on " + gfx.get_active_backend_name() + "; retrying")
-         if int(_editor_get("begin_fail_count")) >= BEGIN_FAIL_LIMIT {
-            _status("renderer begin failed repeatedly; closing safely")
-            window.set_should_close(_editor_get("win"), true)
-         }
-      }
-      ui_runtime.close_on_timeout(_editor_get("win"), int(_editor_get("fps_state").get("start", 0)), timeout_limit)
-      continue
-   }
+   ui_batch.queue_begin_frame(C_BG)
    def t_begin = FRAME_TRACE ? ticks() : 0
    _editor_values["begin_fail_count"] = 0
-   gfx.set_ortho_2d(0.0, sw, 0.0, sh)
+   ui_batch.queue_ortho(0.0, sw, 0.0, sh)
    def caret = int(gfx.get_time() / CARET_BLINK_SEC) % 2 == 0
    if bool(_editor_get("st").get("show_titlebar", true)) { _draw_top(lay, fps) }
    def t_top = FRAME_TRACE ? ticks() : 0
@@ -10334,10 +10441,17 @@ while !gfx.window_should_close(_editor_get("win")) {
    _trace_draw(int(_editor_get("frame_count")), t_begin, t_top, t_rail, t_editor, t_terminal, t_status, t_draw)
    _flush_rects()
    def t_flush = FRAME_TRACE ? ticks() : 0
-   ui_dump.auto_dump_pre_frame(bool(_editor_get("auto_dump_done")), int(_editor_get("frame_count")), auto_dump_delay)
-   if FRAME_HASH && int(_editor_get("frame_count")) + 1 >= FRAME_HASH_FRAME { gfx.request_frame_capture() }
-   if probe_flags.get("INLAY_LIVE", false) { gfx.request_frame_capture() }
-   gfx.end_frame()
+   if ui_dump.auto_dump_enabled() && !bool(_editor_get("auto_dump_done")) && int(_editor_get("frame_count")) + 1 >= auto_dump_delay { ui_batch.queue_frame_capture() }
+   if FRAME_HASH && int(_editor_get("frame_count")) + 1 >= FRAME_HASH_FRAME { ui_batch.queue_frame_capture() }
+   if probe_flags.get("INLAY_LIVE", false) { ui_batch.queue_frame_capture() }
+   ui_batch.queue_end_frame()
+   def render_packet = ui_batch.take_frame()
+   mut render_result = _editor_render_submit(render_packet)
+   if FRAME_HASH || probe_flags.get("INLAY_LIVE", false) || probe_flags.get("GIT_INLINE", false) || ui_dump.auto_dump_enabled() { render_result = _editor_render_wait() }
+   if render_result < 0 {
+      _editor_values["begin_fail_count"] = int(_editor_get("begin_fail_count")) + 1
+      if int(_editor_get("begin_fail_count")) >= BEGIN_FAIL_LIMIT { window.set_should_close(_editor_get("win"), true) }
+   } else { _editor_values["begin_fail_count"] = 0 }
    if probe_flags.get("INLAY_LIVE", false) { _inlay_live_probe(lay) }
    if probe_flags.get("GIT_INLINE", false) { _git_inline_probe(lay) }
    def t_end = FRAME_TRACE ? ticks() : 0
@@ -10378,6 +10492,9 @@ while !gfx.window_should_close(_editor_get("win")) {
 }
 
 _bench_finish()
+_editor_render_stop()
+ui_batch.set_packet_recording(false)
+if common.env_truthy("NY_EDITOR_RENDER_THREAD_REQUIRED") { print("EDITOR-RENDER-THREAD-OK") }
 ui_runtime.fps_finish("editor", _editor_get("fps_state"))
 _save_ui_cache()
 _editor_values["term_state"] = termpane.dismiss(_editor_get("term_state"))
