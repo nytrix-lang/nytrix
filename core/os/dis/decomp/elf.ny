@@ -95,16 +95,43 @@ fn _section_call_targets(dict bin, dict section, int max_bytes=512) list {
    out
 }
 
+@returns_owned
+fn _elf_source_data(any source) str {
+   def raw = is_dict(source) && source.contains("data") ? source.get("data", "") : source
+   if is_bytes(raw) {
+      mut buf = str.Builder(raw.len)
+      mut i = 0
+      while i < raw.len {
+         buf = str.builder_append_byte(buf, load8(raw, i))
+         i += 1
+      }
+      def data = str.builder_to_str(buf)
+      str.builder_free(buf)
+      return data
+   }
+   _source_data(source)
+}
+
 fn elf_header(any source) dict {
    "Parse an ELF header from a path, bytes, or an analysis record."
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    if b.len < 16 { return {"ok": false, "format": "unknown", "reason": "too_small"} }
    if load8(b, 0) != 0x7f || load8(b, 1) != 69 || load8(b, 2) != 76 || load8(b, 3) != 70 {
       return {"ok": false, "format": "unknown", "reason": "not_elf"}
    }
    def cls = load8(b, 4)
-   def le = load8(b, 5) != 2
+   def encoding = load8(b, 5)
+   if (cls != 1 && cls != 2) || (encoding != 1 && encoding != 2) || load8(b, 6) != 1 {
+      return {"ok": false, "format": "elf", "reason": "invalid_ident"}
+   }
+   def le = encoding == 1
    def bits = cls == 2 ? 64 : 32
+   def header_size = bits == 64 ? 64 : 52
+   if b.len < header_size { return {"ok": false, "format": "elf", "reason": "truncated_header"} }
+   def ehsize = _u16(b, bits == 64 ? 52 : 40, le)
+   if ehsize != header_size || _u32(b, 20, le) != 1 {
+      return {"ok": false, "format": "elf", "reason": "invalid_header"}
+   }
    if bits == 64 {
       return {"ok": true, "format": "elf", "bits": 64, "little": le, "type": _elf_type(_u16(b, 16, le)),
          "machine": _machine(_u16(b, 18, le)), "machine_id": _u16(b, 18, le),
@@ -143,6 +170,10 @@ fn _section_record(str b, int off, int i, bool le, int bits) dict {
       "align": _u32(b, off + 32, le), "entsize": _u32(b, off + 36, le)}
 }
 
+fn _file_range(str b, int off, int size) bool {
+   off >= 0 && off <= b.len && size >= 0 && size <= b.len - off
+}
+
 fn _section_table(str b, dict h) list {
    if !h.get("ok", false) { return [] }
    def le = h.get("little", true)
@@ -150,7 +181,8 @@ fn _section_table(str b, dict h) list {
    def shoff = int(h.get("shoff", 0))
    def entsz = int(h.get("shentsize", 0))
    def n = int(h.get("shnum", 0))
-   if shoff <= 0 || entsz <= 0 || n <= 0 { return [] }
+   if shoff <= 0 || shoff > b.len || entsz < (bits == 64 ? 64 : 40) || n <= 0 { return [] }
+   if n > (b.len - shoff) / entsz { return [] }
    mut raw = []
    mut i = 0
    while i < n {
@@ -161,16 +193,22 @@ fn _section_table(str b, dict h) list {
    }
    def shidx = int(h.get("shstrndx", -1))
    mut names_base = -1
+   mut names_size = 0
    if shidx >= 0 && shidx < raw.len {
       def sh = raw[shidx]
-      names_base = int(sh.get("offset", 0))
+      def base = int(sh.get("offset", 0))
+      def size = int(sh.get("size", 0))
+      if sh.get("type", 0) == SHT_STRTAB && _file_range(b, base, size) {
+         names_base = base
+         names_size = size
+      }
    }
    mut out = []
    i = 0
    while i < raw.len {
       def s = raw[i]
       def noff = int(s.get("name_off", 0))
-      out = out.append(s.set("name", names_base >= 0 ? _cstring(b, names_base + noff) : ""))
+      out = out.append(s.set("name", names_base >= 0 && noff >= 0 && noff < names_size ? _cstring(b, names_base + noff, min(4096, names_size - noff)) : ""))
       i += 1
    }
    out
@@ -180,7 +218,7 @@ fn sections(any source) list {
    "Return section records. Loaded records return their cached sections; raw
    sources are parsed as ELF(or the containing format's loader)."
    if is_dict(source) && source.contains("sections") { return source.get("sections", []) }
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    _section_table(b, elf_header(b))
 }
 
@@ -200,9 +238,13 @@ fn section(any source, str name) dict {
 
 fn section_bytes(any source, str name) str {
    "Return raw bytes for a section name."
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    def s = section(source, name)
-   _slice(b, int(s.get("offset", 0)), int(s.get("size", 0)))
+   if s.len == 0 || s.get("type", 0) == 8 { return "" }
+   def off = int(s.get("offset", 0))
+   def size = int(s.get("size", 0))
+   if !_file_range(b, off, size) { return "" }
+   _slice(b, off, size)
 }
 
 @returns_owned
@@ -244,7 +286,7 @@ fn segments(any source) list {
       }
       return copied
    }
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    def h = elf_header(b)
    if !h.get("ok", false) { return [] }
    def le = h.get("little", true)
@@ -252,6 +294,8 @@ fn segments(any source) list {
    def phoff = int(h.get("phoff", 0))
    def entsz = int(h.get("phentsize", 0))
    def n = int(h.get("phnum", 0))
+   if phoff <= 0 || phoff > b.len || entsz < (bits == 64 ? 56 : 32) || n <= 0 { return [] }
+   if n > (b.len - phoff) / entsz { return [] }
    mut out = []
    mut i = 0
    while i < n {
@@ -294,20 +338,28 @@ fn _symbols_from_section(str b, dict h, list ss, dict symsec) list {
    def le = h.get("little", true)
    def bits = h.get("bits", 64)
    def ent = int(symsec.get("entsize", bits == 64 ? 24 : 16))
-   if ent <= 0 { return [] }
+   if ent < (bits == 64 ? 24 : 16) { return [] }
    def stridx = int(symsec.get("link", -1))
    mut tab_base = -1
+   mut tab_size = 0
    if stridx >= 0 && stridx < ss.len {
       def st = ss[stridx]
-      tab_base = int(st.get("offset", 0))
+      def base = int(st.get("offset", 0))
+      def size = int(st.get("size", 0))
+      if st.get("type", 0) == SHT_STRTAB && _file_range(b, base, size) {
+         tab_base = base
+         tab_size = size
+      }
    }
    mut out = []
    mut off = int(symsec.get("offset", 0))
-   def end = off + int(symsec.get("size", 0))
+   def size = int(symsec.get("size", 0))
+   if !_file_range(b, off, size) { return [] }
+   def end = off + size
    mut idx = 0
-   while off + ent <= b.len && off + ent <= end {
+   while ent <= end - off {
       def name_off = _u32(b, off, le)
-      def nm = tab_base >= 0 ? _cstring(b, tab_base + name_off) : ""
+      def nm = tab_base >= 0 && name_off >= 0 && name_off < tab_size ? _cstring(b, tab_base + name_off, min(4096, tab_size - name_off)) : ""
       def symbol = _symbol_record(b, h, off, idx, nm, symsec.get("name", ""))
       if nm.len > 0 || symbol.get("value", 0) != 0 {
          out = out.append(symbol)
@@ -332,7 +384,7 @@ fn symbols(any source) list {
       }
       return copied
    }
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    def h = elf_header(b)
    def ss = _section_table(b, h)
    mut out = []
@@ -393,6 +445,7 @@ fn functions(any source) list {
    out
 }
 
+@returns_owned
 fn executable_sections(any source) list {
    "Return executable sections, usually `.init`, `.plt`, `.text`, `.fini`."
    def ss = is_dict(source) && source.contains("sections") ? source.get("sections", []) : sections(source)
@@ -401,8 +454,13 @@ fn executable_sections(any source) list {
    while i < ss.len {
       def s = ss[i]
       def exe = s.contains("exec") ? s.get("exec", false) : (int(s.get("flags", 0)) & SHF_EXECINSTR) != 0
-      if exe && int(s.get("size", 0)) > 0 {
-         out = out.append(s)
+      if exe && s.get("type", 0) != 8 && int(s.get("size", 0)) > 0 {
+         def raw_name = s.get("name", "")
+         def name = is_str(raw_name) ? str._substr(raw_name, 0, raw_name.len) : ""
+         out = out.append({"index": int(s.get("index", i)), "name": name,
+            "addr": int(s.get("addr", 0)), "offset": int(s.get("offset", 0)),
+            "size": int(s.get("size", 0)), "flags": int(s.get("flags", 0)),
+            "type": int(s.get("type", 0)), "exec": true})
       }
       i += 1
    }
@@ -412,10 +470,15 @@ fn executable_sections(any source) list {
       while i < segs.len {
          def s = segs[i]
          if s.get("load", false) && (int(s.get("flags", 0)) & PF_X) != 0 && int(s.get("filesz", 0)) > 0 {
-            out = out.append(s.set("addr", s.get("vaddr", 0))
-               .set("size", s.get("filesz", 0))
-               .set("exec", true)
-               .set("name", "load_" + str(s.get("index", i))))
+            def index = int(s.get("index", i))
+            def name = "load_" + to_str(index)
+            def owned_name = str._substr(name, 0, name.len)
+            out = out.append({"index": index, "name": owned_name,
+               "addr": int(s.get("vaddr", 0)), "vaddr": int(s.get("vaddr", 0)),
+               "offset": int(s.get("offset", 0)), "size": int(s.get("filesz", 0)),
+               "filesz": int(s.get("filesz", 0)), "memsz": int(s.get("memsz", 0)),
+               "flags": int(s.get("flags", 0)), "type": int(s.get("type", 0)),
+               "load": true, "exec": true})
          }
          i += 1
       }
@@ -423,14 +486,20 @@ fn executable_sections(any source) list {
    out
 }
 
+@returns_owned
 fn _section_for_addr(dict bin, int addr) dict {
    def xs = executable_sections(bin)
    mut i = 0
    while i < xs.len {
       def s = xs[i]
       def start = int(s.get("addr", 0))
-      def end = start + int(s.get("size", 0))
-      if addr >= start && addr < end { return s }
+      def size = int(s.get("size", 0))
+      def end = start + size
+      if addr >= start && addr < end {
+         def raw_name = s.get("name", "")
+         def name = is_str(raw_name) ? str._substr(raw_name, 0, raw_name.len) : ""
+         return {"name": name, "addr": start, "size": size}
+      }
       i += 1
    }
    dict()
@@ -449,42 +518,193 @@ fn _any_section_for_addr(dict bin, int addr) dict {
    dict()
 }
 
-fn _next_function_addr(list fs, int addr) int {
-   mut best = 0
-   mut i = 0
-   while i < fs.len {
-      def n = int(fs[i].get("value", fs[i].get("addr", 0)))
-      if n > addr { return n }
-      i += 1
+fn _function_origin(dict f) str {
+   def origin = f.get("origin", "")
+   if is_str(origin) && origin.len > 0 { return origin }
+   def source = f.get("source", "")
+   if source == "entry" || source == "exec_section" || source == "prologue" || source == "call_target" || source == "symbol" {
+      return source
    }
-   best
+   "symbol"
 }
 
-fn _extent_from_functions(dict bin, dict f, list fs, int max_bytes=4096) dict {
+fn _next_function_addr(list fs, int addr) int {
+   ;; Callers pass a sorted, normalized snapshot. Find the first strict
+   ;; successor without rescanning every record for each extent query.
+   mut lo = 0
+   mut hi = fs.len
+   while lo < hi {
+      def mid = (lo + hi) / 2
+      def value = int(fs[mid].get("value", fs[mid].get("addr", 0)))
+      if value <= addr { lo = mid + 1 } else { hi = mid }
+   }
+   lo < fs.len ? int(fs[lo].get("value", fs[lo].get("addr", 0))) : 0
+}
+
+@returns_owned
+fn _extent_from_functions(dict bin, dict f, list fs, int max_bytes=4096, int indexed_next=-1) dict {
    def start = int(f.get("value", f.get("addr", 0)))
-   def declared = int(f.get("size", 0))
+   def origin = _function_origin(f)
+   ;; `function_at` exposes an inferred size to callers. It remains inferred
+   ;; when passed back through `function_extent`, rather than becoming a new
+   ;; declared boundary. Executable-section records are section markers too.
+   mut int declared = max(0, int(f.get("size", 0)))
+   if f.get("inferred_size", false) || origin == "exec_section" { declared = 0 }
    def sec = _section_for_addr(bin, start)
    def sec_end = sec.len > 0 ? int(sec.get("addr", 0)) + int(sec.get("size", 0)) : start + max_bytes
-   def next = _next_function_addr(fs, start)
-   def src = f.get("source", "")
-   def natural_end = (src == "exec_section" && next > 0) ? next : (declared > 0 ? start + declared : (next > 0 ? next : sec_end))
-   mut end = natural_end
-   if end <= start { end = start + max(1, max_bytes) }
-   def clipped_by_cap = max_bytes > 0 && end > start + max_bytes
-   if clipped_by_cap { end = start + max_bytes }
-   if sec_end > start && end > sec_end { end = sec_end }
-   {"name": f.get("name", "sub_" + str.to_hex(start, 0)), "start": start, "end": end,
-      "size": max(0, end - start), "declared_size": declared, "inferred": declared <= 0,
-      "next": next, "section": sec.get("name", ""), "clipped": clipped_by_cap && end < natural_end}
+   def next = indexed_next >= 0 ? indexed_next : _next_function_addr(fs, start)
+   mut int natural_end = sec_end
+   if next > 0 { natural_end = next }
+   if declared > 0 { natural_end = start + declared }
+   mut int extent_end = int(natural_end)
+   if extent_end <= start { extent_end = start + max(1, max_bytes) }
+   if max_bytes > 0 && extent_end > start + max_bytes { extent_end = start + max_bytes }
+   if sec_end > start && extent_end > sec_end { extent_end = sec_end }
+   def mapping = _file_mapping(bin, start)
+   if mapping.len > 0 {
+      def int file_end = start + int(mapping.get("size", 0))
+      if extent_end > file_end { extent_end = file_end }
+   }
+   {"name": f.get("name", "sub_" + str.to_hex(start, 0)), "start": start, "end": extent_end,
+      "size": max(0, extent_end - start), "declared_size": declared, "inferred": declared <= 0,
+      "next": next, "section": sec.get("name", ""), "clipped": extent_end < natural_end}
 }
 
+@returns_owned
+fn _normalize_function_records(dict bin, list records0) dict {
+   ;; Validate before exact-start lookup or ownership checks. Every accepted
+   ;; record must begin in an executable section and in file-backed bytes;
+   ;; declared extents are clipped to both boundaries.
+   mut records = []
+   mut addresses = []
+   mut by_addr = dict()
+   mut rejected = []
+   mut clamped = []
+   mut i = 0
+   while i < records0.len {
+      def f = records0[i]
+      if !is_dict(f) {
+         rejected = rejected.append({"index": i, "reason": "not_a_record"})
+         i += 1
+         continue
+      }
+      def raw_addr = f.get("value", f.get("addr", nil))
+      if !is_int(raw_addr) || type(raw_addr) == "bool" || int(raw_addr) <= 0 {
+         rejected = rejected.append({"index": i, "reason": "invalid_address"})
+         i += 1
+         continue
+      }
+      def addr = int(raw_addr)
+      def sec = _section_for_addr(bin, addr)
+      def mapping = _file_mapping(bin, addr)
+      if sec.len == 0 || mapping.len == 0 || int(mapping.get("size", 0)) <= 0 {
+         rejected = rejected.append({"index": i, "address": addr, "reason": "outside_executable_file_bytes"})
+         i += 1
+         continue
+      }
+      def sec_remaining = int(sec.get("addr", 0)) + int(sec.get("size", 0)) - addr
+      def limit = min(sec_remaining, int(mapping.get("size", 0)))
+      if limit <= 0 {
+         rejected = rejected.append({"index": i, "address": addr, "reason": "empty_executable_extent"})
+         i += 1
+         continue
+      }
+      def raw_size = f.get("size", 0)
+      if !is_int(raw_size) || type(raw_size) == "bool" || int(raw_size) < 0 {
+         rejected = rejected.append({"index": i, "address": addr, "reason": "invalid_size"})
+         i += 1
+         continue
+      }
+      def requested_size = int(raw_size)
+      def bounded_size = min(requested_size, limit)
+      def origin = _function_origin(f)
+      def raw_source = f.get("source", "")
+      def source = is_str(raw_source) && raw_source.len > 0 ? raw_source : origin
+      def raw_name = f.get("name", "")
+      def name = is_str(raw_name) ? _display_symbol(raw_name) : ""
+      def normalized = dict_clone(f)
+         .set("name", _elf_safe_name(name, "sub_" + str.to_hex(addr, 0)))
+         .set("value", addr)
+         .set("size", bounded_size)
+         .set("type", "function")
+         .set("source", source)
+         .set("origin", origin)
+         .set("section", sec.get("name", ""))
+         .set("size_clamped", f.get("size_clamped", false) || bounded_size < requested_size)
+      if bounded_size < requested_size {
+         clamped = clamped.append({"index": i, "address": addr, "requested_size": raw_size, "size": bounded_size, "limit": limit})
+      }
+      def key = to_str(addr)
+      if !by_addr.contains(key) {
+         addresses = addresses.append(addr)
+         by_addr = by_addr.set(key, [records.len])
+      } else {
+         by_addr = by_addr.set(key, by_addr.get(key, []).append(records.len))
+      }
+      records = records.append(normalized)
+      i += 1
+   }
+   def ordered = sorted(addresses)
+   mut out = []
+   i = 0
+   while i < ordered.len {
+      def indices = by_addr.get(to_str(int(ordered[i])), [])
+      mut j = 0
+      while j < indices.len {
+         def index = int(indices[j])
+         if index >= 0 && index < records.len { out = out.append(dict_clone(records[index])) }
+         j += 1
+      }
+      i += 1
+   }
+   {"records": out, "input_records": records, "rejected": rejected, "clamped": clamped}
+}
+
+fn _function_lower_bound(list fs, int addr) int {
+   mut lo = 0
+   mut hi = fs.len
+   while lo < hi {
+      def mid = (lo + hi) / 2
+      def value = int(fs[mid].get("value", fs[mid].get("addr", 0)))
+      if value < addr { lo = mid + 1 } else { hi = mid }
+   }
+   lo
+}
+
+@returns_owned
+fn _function_lookup_index(dict bin, list fs) dict {
+   ;; Per-query prefix maxima let a predecessor lookup stop as soon as no
+   ;; earlier function extent can overlap the address. The index is never
+   ;; cached on `bin`, so caller mutations cannot leave it stale.
+   mut ends = []
+   mut prefix_ends = []
+   mut max_end = 0
+   mut i = 0
+   while i < fs.len {
+      def start = int(fs[i].get("value", fs[i].get("addr", 0)))
+      def next = _next_function_addr(fs, start)
+      def extent = _extent_from_functions(bin, fs[i], fs, 1 << 30, next)
+      def end = int(extent.get("end", start))
+      ends = ends.append(end)
+      max_end = max(max_end, end)
+      prefix_ends = prefix_ends.append(max_end)
+      i += 1
+   }
+   {"ends": ends, "prefix_ends": prefix_ends}
+}
+
+@returns_owned
 fn function_extent(any source, any fn_or_addr, int max_bytes=4096) dict {
    "Return one inferred function extent as `{start,end,size,inferred}`."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
-   def fs = bin.contains("functions") ? bin.get("functions", []) : recover_functions(bin)
+   def bin = analyze(source)
+   def raw_fs = bin.contains("functions") ? bin.get("functions", []) : recover_functions(bin)
+   def snapshot = _normalize_function_records(bin, raw_fs)
+   def fs = snapshot.get("records", [])
    if is_dict(fn_or_addr) {
       if fn_or_addr.len == 0 { return {"ok": false, "reason": "function_not_found", "start": 0, "end": 0, "size": 0} }
-      return _extent_from_functions(bin, fn_or_addr, fs, max_bytes).set("ok", true)
+      def one = _normalize_function_records(bin, [fn_or_addr]).get("records", [])
+      if one.len == 0 { return {"ok": false, "reason": "function_not_found", "start": 0, "end": 0, "size": 0} }
+      return _extent_from_functions(bin, one[0], fs, max_bytes).set("ok", true)
    } elif is_str(fn_or_addr) {
       mut i = 0
       while i < fs.len {
@@ -495,51 +715,44 @@ fn function_extent(any source, any fn_or_addr, int max_bytes=4096) dict {
       }
       return {"ok": false, "reason": "function_not_found", "start": 0, "end": 0, "size": 0}
    }
-   def f = function_at(bin.set("functions", fs), int(fn_or_addr))
+   def f = function_at(bin.clone().set("functions", fs), int(fn_or_addr))
    if f.len == 0 { return {"ok": false, "reason": "function_not_found", "start": 0, "end": 0, "size": 0} }
    _extent_from_functions(bin, f, fs, max_bytes).set("ok", true)
 }
 
+@returns_owned
 fn function_ranges(any source) list {
    "Return compact inferred function ranges for UI/reversing scripts."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
-   def fs = is_dict(source) && source.contains("functions") ? source.get("functions", []) : recover_functions(source)
+   def bin = analyze(source)
+   def raw_fs = bin.contains("functions") ? bin.get("functions", []) : recover_functions(bin)
+   def normalized = _normalize_function_records(bin, raw_fs)
+   def fs = normalized.get("records", [])
+   def input_fs = normalized.get("input_records", [])
    mut out = []
    mut i = 0
-   while i < fs.len {
-      out = out.append(_extent_from_functions(bin, fs[i], fs, 1 << 30))
+   while i < input_fs.len {
+      def next = _next_function_addr(fs, int(input_fs[i].get("value", input_fs[i].get("addr", 0))))
+      out = out.append(_extent_from_functions(bin, input_fs[i], fs, 1 << 30, next))
       i += 1
    }
    out
 }
 
-@returns_owned
-fn _put_func(dict seen, list out, str name, int addr, int size, str source) dict {
-   mut copied_seen = dict_clone(seen)
-   mut copied_out = []
+fn _candidate_index(dict bin, int addr) bool {
+   addr > 0 && _section_for_addr(bin, addr).len > 0 && _vaddr_to_offset(bin, addr) >= 0
+}
+
+fn _inside_sized_function(list fs, int addr) bool {
    mut i = 0
-   while i < out.len {
-      copied_out = copied_out.append(dict_clone(out[i]))
+   while i < fs.len {
+      def f = fs[i]
+      def start = int(f.get("value", f.get("addr", 0)))
+      def size = int(f.get("size", 0))
+      if _function_origin(f) != "exec_section" && !f.get("inferred_size", false) &&
+         size > 0 && addr > start && addr - start < size { return true }
       i += 1
    }
-   if addr <= 0 || copied_seen.get(to_str(addr), false) {
-      return {"seen": copied_seen, "out": copied_out}
-   }
-   copied_seen = copied_seen.set(to_str(addr), true)
-   def rec = {"name": _elf_safe_name(name, "sub_" + str.to_hex(addr, 0)), "value": addr, "size": size, "type": "function", "source": source}
-   mut sorted = []
-   mut inserted = false
-   i = 0
-   while i < copied_out.len {
-      if !inserted && int(copied_out[i].get("value", copied_out[i].get("addr", 0))) > addr {
-         sorted = sorted.append(dict_clone(rec))
-         inserted = true
-      }
-      sorted = sorted.append(copied_out[i])
-      i += 1
-   }
-   if !inserted { sorted = sorted.append(dict_clone(rec)) }
-   {"seen": copied_seen, "out": sorted}
+   false
 }
 
 fn _x86_recovery_padding_byte(int c) bool {
@@ -567,17 +780,16 @@ fn _x86_rip_entry_pattern(str data, int off, int pos, int cap) bool {
    modrm == 0x05 || modrm == 0x35 || modrm == 0x3d
 }
 
-fn _recover_x86_prologue_functions(dict bin, dict seen0, list out0, dict sec, int scan_bytes) dict {
+fn _recover_x86_prologue_addresses(dict bin, dict sec, int scan_bytes) list {
    def fam = dasm.arch_family(arch(bin))
-   if fam != "x86" { return {"seen": seen0, "out": out0} }
+   if fam != "x86" { return [] }
    def data = bin.get("data", "")
    def off = int(sec.get("offset", 0))
    def size = min(int(sec.get("size", 0)), scan_bytes)
-   if off < 0 || off >= data.len || size <= 0 { return {"seen": seen0, "out": out0} }
+   if off < 0 || off >= data.len || size <= 0 { return [] }
    def cap = min(size, data.len - off)
    def base = int(sec.get("addr", 0))
-   mut seen = seen0
-   mut out = out0
+   mut out = []
    mut i = 0
    while i + 3 < cap {
       mut pro = false
@@ -605,65 +817,115 @@ fn _recover_x86_prologue_functions(dict bin, dict seen0, list out0, dict sec, in
       }
       if pro {
          def addr = base + pstart
-         def add = _put_func(seen, out, "sub_" + str.to_hex(addr, 0), addr, 0, "prologue")
-         seen = add.get("seen", dict())
-         out = add.get("out", [])
+         out = out.append(addr)
       }
       i += 1
    }
-   {"seen": seen, "out": out}
+   out
 }
 
 @returns_owned
-fn recover_functions(any source, int scan_bytes=65536) list {
-   "Recover function candidates from symbols, entry, executable sections, and direct call targets.
-   This is intentionally conservative: it creates useful Nytrix decompile entry
-   points without inventing fake function bodies."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+fn _recover_functions_report(any source, int scan_bytes=65536) dict {
+   "Recover functions and retain validation/scan diagnostics with the snapshot."
+   def bin = analyze(source, {"recover_functions": false})
+   if !bin.get("ok", false) {
+      return {"functions": [], "diagnostics": {"rejected_records": [], "clamped_records": [], "scan_coverage": [], "scan_bytes": max(0, scan_bytes)}}
+   }
+   def normalized = _normalize_function_records(bin, bin.get("functions", []))
+   mut out = normalized.get("records", [])
    mut seen = dict()
-   mut out = []
-   def fs = bin.get("functions", [])
    mut i = 0
-   while i < fs.len {
-      def f = fs[i]
-      def added = _put_func(seen, out, _display_symbol(f.get("name", "")), int(f.get("value", 0)), int(f.get("size", 0)), "symbol")
-      seen = added.get("seen", dict())
-      out = added.get("out", [])
+   while i < out.len {
+      seen = seen.set(to_str(int(out[i].get("value", 0))), true)
       i += 1
    }
+   def scan_limit = max(0, scan_bytes)
    def e = entry(bin)
-   def add_entry = _put_func(seen, out, "entry_" + str.to_hex(e, 0), e, 0, "entry")
-   seen = add_entry.get("seen", dict())
-   out = add_entry.get("out", [])
+   if _candidate_index(bin, e) && !seen.contains(to_str(e)) && !_inside_sized_function(out, e) {
+      def sec = _section_for_addr(bin, e)
+      seen = seen.set(to_str(e), true)
+      out = out.append({"name": "entry_" + str.to_hex(e, 0), "value": e, "size": 0,
+         "type": "function", "source": "entry", "origin": "entry", "section": sec.get("name", "")})
+   }
    def xs = executable_sections(bin)
+   def data = bin.get("data", "")
+   mut scan_coverage = []
    i = 0
    while i < xs.len {
       def s = xs[i]
       def start = int(s.get("addr", 0))
       def sname = s.get("name", "")
-      if sname != ".plt" && sname != ".plt.sec" && sname != ".got.plt" {
-         def add_sec = _put_func(seen, out, sname + "_start", start, int(s.get("size", 0)), "exec_section")
-         seen = add_sec.get("seen", dict())
-         out = add_sec.get("out", [])
-         def pros = _recover_x86_prologue_functions(bin, seen, out, s, scan_bytes)
-         seen = pros.get("seen", dict())
-         out = pros.get("out", [])
-      }
-      def calls = _section_call_targets(bin, s, min(scan_bytes, int(s.get("size", 0))))
-      mut j = 0
-      while j < calls.len {
-         def ck = calls[j].get("kind", "")
-         if ck != "import_plt" && ck != "import_indirect" {
-            def ca = int(calls[j].get("target", 0))
-            def add_call = _put_func(seen, out, calls[j].get("name", ""), ca, 0, "call_target")
-            seen = add_call.get("seen", dict())
-            out = add_call.get("out", [])
+      if sname != ".plt" && sname != ".plt.sec" && sname != ".got.plt" && sname != ".plt.got" {
+         def off = int(s.get("offset", -1))
+         def section_size = max(0, int(s.get("size", 0)))
+         def available = off >= 0 && off < data.len ? min(section_size, data.len - off) : 0
+         def scanned = min(scan_limit, available)
+         scan_coverage = scan_coverage.append({"section": sname, "requested_bytes": scan_limit,
+            "available_bytes": available, "scanned_bytes": scanned, "truncated": scanned < available})
+         if _candidate_index(bin, start) && !seen.contains(to_str(start)) && !_inside_sized_function(out, start) {
+            def sec = _section_for_addr(bin, start)
+            seen = seen.set(to_str(start), true)
+            out = out.append({"name": sname + "_start", "value": start, "size": section_size,
+               "type": "function", "source": "exec_section", "origin": "exec_section", "section": sec.get("name", sname)})
          }
-         j += 1
+         def pros = _recover_x86_prologue_addresses(bin, s, scan_limit)
+         mut j = 0
+         while j < pros.len {
+            def addr = int(pros[j])
+            def key = to_str(addr)
+            if _candidate_index(bin, addr) && !seen.contains(key) && !_inside_sized_function(out, addr) {
+               def sec = _section_for_addr(bin, addr)
+               seen = seen.set(key, true)
+               out = out.append({"name": "sub_" + str.to_hex(addr, 0), "value": addr, "size": 0,
+                  "type": "function", "source": "prologue", "origin": "prologue", "section": sec.get("name", "")})
+            }
+            j += 1
+         }
+         def calls = _section_call_targets(bin, s, min(scan_limit, section_size))
+         j = 0
+         while j < calls.len {
+            def ck = calls[j].get("kind", "")
+            def addr = int(calls[j].get("target", 0))
+            def key = to_str(addr)
+            if ck != "import_plt" && ck != "import_indirect" && _candidate_index(bin, addr) &&
+               !seen.contains(key) && !_inside_sized_function(out, addr) {
+               def target_sec = _section_for_addr(bin, addr)
+               def target_name = target_sec.get("name", "")
+               if target_name != ".plt" && target_name != ".plt.sec" && target_name != ".plt.got" {
+                  seen = seen.set(key, true)
+                  out = out.append({"name": "sub_" + str.to_hex(addr, 0), "value": addr, "size": 0,
+                     "type": "function", "source": "call_target", "origin": "call_target", "section": target_name})
+               }
+            }
+            j += 1
+         }
       }
       i += 1
    }
-   out
+   def final_records = _normalize_function_records(bin, out)
+   mut rejected = normalized.get("rejected", [])
+   mut clamped = normalized.get("clamped", [])
+   def final_rejected = final_records.get("rejected", [])
+   def final_clamped = final_records.get("clamped", [])
+   i = 0
+   while i < final_rejected.len {
+      rejected = rejected.append(final_rejected[i])
+      i += 1
+   }
+   i = 0
+   while i < final_clamped.len {
+      clamped = clamped.append(final_clamped[i])
+      i += 1
+   }
+   {"functions": final_records.get("records", []), "diagnostics": {"rejected_records": rejected,
+      "clamped_records": clamped, "scan_coverage": scan_coverage, "scan_bytes": scan_limit,
+      "function_count": final_records.get("records", []).len}}
+}
+
+@returns_owned
+fn recover_functions(any source, int scan_bytes=65536) list {
+   "Recover function candidates from symbols, entry, executable sections, and direct call targets."
+   _recover_functions_report(source, scan_bytes).get("functions", [])
 }
 
 fn imports(any source) list {
@@ -890,14 +1152,16 @@ fn _relocations_from_section(str b, dict h, list ss, any syms, dict relsec) list
    def bits = h.get("bits", 64)
    def rela = int(relsec.get("type", 0)) == SHT_RELA
    def ent = int(relsec.get("entsize", bits == 64 ? (rela ? 24 : 16) : (rela ? 12 : 8)))
-   if ent <= 0 { return [] }
+   if ent < (bits == 64 ? (rela ? 24 : 16) : (rela ? 12 : 8)) { return [] }
    def symtab_idx = int(relsec.get("link", -1))
    def sym_source = (symtab_idx >= 0 && symtab_idx < ss.len) ? ss[symtab_idx].get("name", "") : ""
    mut out = []
    mut off = int(relsec.get("offset", 0))
-   def end = off + int(relsec.get("size", 0))
+   def size = int(relsec.get("size", 0))
+   if !_file_range(b, off, size) { return [] }
+   def end = off + size
    mut idx = 0
-   while off + ent <= b.len && off + ent <= end {
+   while ent <= end - off {
       def r_off = bits == 64 ? _u64(b, off, le) : _u32(b, off, le)
       def packed_info = _relocation_info(b, off, bits, le)
       def addend = rela ? (bits == 64 ? _u64(b, off + 16, le) : _u32(b, off + 8, le)) : 0
@@ -918,7 +1182,7 @@ fn _relocations_from_section(str b, dict h, list ss, any syms, dict relsec) list
 @returns_owned
 fn relocations(any source) list {
    "Return ELF relocation records with symbol names when available."
-   def b = _source_data(source)
+   def b = _elf_source_data(source)
    def h = elf_header(b)
    def ss = is_dict(source) && source.contains("sections") ? source.get("sections", []) : _section_table(b, h)
    def sy = is_dict(source) && source.contains("symbols") ? source.get("symbols", []) : symbols({"data": b})
@@ -980,13 +1244,13 @@ fn _plt_import_sites(dict bin) list {
 
 fn import_sites(any source) list {
    "Return best-effort import call sites such as x86_64 PLT stubs."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    _plt_import_sites(bin)
 }
 
 fn strings(any source, int min_len=4, int limit=512) list {
    "Extract printable ASCII strings from a binary."
-   rev_strings.scan(_source_data(source), min_len, limit)
+   rev_strings.scan(_elf_source_data(source), min_len, limit)
 }
 
 fn _detect_format(str data) str {
@@ -1007,6 +1271,21 @@ fn _detect_format(str data) str {
 }
 
 @returns_owned
+fn _elf_analysis(str data, str p, any opts) dict {
+   def h = elf_header(data)
+   def ss = _section_table(data, h)
+   def segs = segments(data)
+   def sy = symbols({"data": data})
+   def rel = relocations({"data": data, "sections": ss, "symbols": sy, "header": h})
+   def sym_funcs = functions({"symbols": sy})
+   {"ok": h.get("ok", false), "path": p, "name": path.basename(p), "data": data, "header": h,
+      "sections": ss, "segments": segs, "symbols": sy, "functions": sym_funcs,
+      "imports": imports({"symbols": sy}), "relocations": rel, "import_sites": _plt_import_sites({"sections": ss, "relocations": rel}),
+      "strings": strings(data, int(opts.get("min_string", 4)), int(opts.get("string_limit", 256))),
+      "tools": tool_status()}
+}
+
+@returns_owned
 fn load(str p, any opts=dict()) dict {
    "Load and analyze a binary file(ELF, PE, or Mach-O). The returned record is
    intentionally compact and stable for scripts, UI panels, and later
@@ -1021,30 +1300,35 @@ fn load(str p, any opts=dict()) dict {
    } elif fmt == "macho" {
       bin = macho.load(p, opts)
    } else {
-      def h = elf_header(data)
-      def ss = _section_table(data, h)
-      def segs = segments(data)
-      def sy = symbols({"data": data})
-      def rel = relocations({"data": data, "sections": ss, "symbols": sy, "header": h})
-      def sym_funcs = functions({"symbols": sy})
-      bin = {"ok": h.get("ok", false), "path": p, "name": path.basename(p), "data": data, "header": h,
-         "sections": ss, "segments": segs, "symbols": sy, "functions": sym_funcs,
-         "imports": imports({"symbols": sy}), "relocations": rel, "import_sites": _plt_import_sites({"sections": ss, "relocations": rel}),
-         "strings": strings(data, int(opts.get("min_string", 4)), int(opts.get("string_limit", 256))),
-         "tools": tool_status()}
+      bin = _elf_analysis(data, p, opts)
    }
-   if bin.get("ok", false) && bool(opts.get("recover_functions", true)) {
-      def recovered = recover_functions(bin, int(opts.get("scan_bytes", 65536)))
-      if recovered.len > 0 && is_dict(recovered[0]) {
-         bin = bin.set("functions", recovered)
-      }
+   if fmt == "elf" && bin.get("ok", false) && bool(opts.get("recover_functions", true)) {
+      def report = _recover_functions_report(bin, int(opts.get("scan_bytes", 65536)))
+      bin = bin.set("functions", report.get("functions", []))
+         .set("recovery_diagnostics", report.get("diagnostics", dict()))
    }
    bin
 }
 
 fn analyze(any source, any opts=dict()) dict {
-   "Load a path or return an existing ELF analysis record unchanged."
-   if _has_analysis_header(source) { return source }
+   "Load a path, analyze raw ELF bytes, or return an existing analysis record."
+   if _has_analysis_header(source) {
+      if is_bytes(source.get("data", "")) { return source.clone().set("data", _elf_source_data(source)) }
+      return source
+   }
+   if is_dict(source) && !source.contains("data") && source.contains("path") {
+      return load(to_str(source.get("path", "")), opts)
+   }
+   if is_dict(source) || is_bytes(source) || (is_str(source) && !_looks_path(source)) {
+      def data = _elf_source_data(source)
+      mut bin = _elf_analysis(data, "", opts)
+      if bin.get("ok", false) && bool(opts.get("recover_functions", true)) {
+         def report = _recover_functions_report(bin, int(opts.get("scan_bytes", 65536)))
+         bin = bin.set("functions", report.get("functions", []))
+            .set("recovery_diagnostics", report.get("diagnostics", dict()))
+      }
+      return bin
+   }
    load(to_str(source), opts)
 }
 
@@ -1069,55 +1353,77 @@ fn arch_profile(any source) dict {
       "entry": int(h.get("entry", 0)), "disassembler": "nytrix-x86-64"}
 }
 
+@returns_owned
 fn function_at(any source, int addr) dict {
    "Return a function symbol covering or starting at `addr`."
-   def bin = is_dict(source) ? source : load(to_str(source))
-   def fs = is_dict(source) && source.contains("functions") ? source.get("functions", []) : recover_functions(source)
-   mut i = 0
-   while i < fs.len {
-      def f = fs[i]
-      if int(f.get("value", 0)) == addr { return f }
-      i += 1
+   def bin = analyze(source)
+   def raw_fs = bin.contains("functions") ? bin.get("functions", []) : recover_functions(bin)
+   def fs = _normalize_function_records(bin, raw_fs).get("records", [])
+   ;; One sorted, validated snapshot serves exact-start and covering queries.
+   ;; No persistent index is stored on the mutable analysis record.
+   def lower = _function_lower_bound(fs, addr)
+   if lower < fs.len && int(fs[lower].get("value", fs[lower].get("addr", 0))) == addr {
+      return fs[lower].clone()
    }
-   mut best = dict()
-   mut best_start = -1
-   mut best_size = 0
-   i = 0
-   while i < fs.len {
-      def f = fs[i]
-      def start = int(f.get("value", 0))
-      def ext = _extent_from_functions(bin, f, fs, 1 << 30)
-      def end = int(ext.get("end", start + int(f.get("size", 0))))
-      if start == addr || (end > start && addr >= start && addr < end) {
-         def sz = int(ext.get("size", 0))
-         if start > best_start || (start == best_start && (best_size == 0 || (sz > 0 && sz < best_size))) {
-            best_start = start
-            best_size = sz
-            best = f
-            if int(best.get("size", 0)) <= 0 && sz > 0 {
-               best = best.set("size", sz).set("inferred_size", true)
-            }
+   def lookup = _function_lookup_index(bin, fs)
+   def ends = lookup.get("ends", [])
+   def prefix_ends = lookup.get("prefix_ends", [])
+   mut i = lower - 1
+   while i >= 0 {
+      if i >= prefix_ends.len || int(prefix_ends[i]) <= addr { break }
+      def group_start = int(fs[i].get("value", fs[i].get("addr", 0)))
+      mut best_index = -1
+      mut best_end = 0
+      mut j = i
+      ;; Same-start aliases may overlap. Prefer the narrowest valid extent,
+      ;; but only among records that actually cover this query address.
+      while j >= 0 && int(fs[j].get("value", fs[j].get("addr", 0))) == group_start {
+         def end = int(ends[j])
+         if end > group_start && addr >= group_start && addr < end &&
+            (best_index < 0 || end < best_end) {
+            best_index = j
+            best_end = end
+         }
+         j -= 1
+      }
+      if best_index >= 0 {
+         def f = fs[best_index]
+         def result = f.clone()
+         def inferred = f.get("inferred_size", false) || _function_origin(f) == "exec_section" || int(f.get("size", 0)) <= 0
+         if inferred && best_end > group_start {
+            result = result.set("size", best_end - group_start).set("inferred_size", true)
+         }
+         return result
+      }
+      i = j
+   }
+   dict()
+}
+
+@returns_owned
+fn _file_mapping(dict bin, int addr) dict {
+   def data = bin.get("data", "")
+   def segs = bin.get("segments", [])
+   mut i = 0
+   while i < segs.len {
+      def seg = segs[i]
+      if seg.get("load", false) {
+         def va = int(seg.get("vaddr", 0))
+         def off = int(seg.get("offset", -1))
+         def size = int(seg.get("filesz", 0))
+         if off >= 0 && off < data.len && addr >= va && addr - va < size {
+            def delta = addr - va
+            def cap = min(size, data.len - off)
+            if delta < cap { return {"offset": off + delta, "size": cap - delta} }
          }
       }
       i += 1
    }
-   if best.len > 0 { return best }
    dict()
 }
 
 fn _vaddr_to_offset(dict bin, int addr) int {
-   def segs = bin.get("segments", [])
-   mut i = 0
-   while i < segs.len {
-      def s = segs[i]
-      if s.get("load", false) {
-         def va = int(s.get("vaddr", 0))
-         def sz = int(s.get("filesz", 0))
-         if addr >= va && addr < va + sz { return int(s.get("offset", 0)) + (addr - va) }
-      }
-      i += 1
-   }
-   -1
+   int(_file_mapping(bin, addr).get("offset", -1))
 }
 
 fn _offset_to_vaddr(dict bin, int off) int {
@@ -1136,74 +1442,89 @@ fn _offset_to_vaddr(dict bin, int off) int {
 }
 
 fn _target_bytes(any source, any target=0, int max_bytes=512) dict {
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
-   if !bin.get("ok", false) { return {"ok": false, "bytes": "", "addr": 0, "name": "", "analysis": bin} }
-   mut bytes = ""
-   mut byte_list = []
+   def bin = analyze(source)
+   if !bin.get("ok", false) || max_bytes <= 0 {
+      return {"ok": false, "bytes": "", "addr": 0, "name": "", "analysis": bin}
+   }
+   def data = bin.get("data", "")
    mut addr = 0
    mut name = ""
    mut off = -1
-   mut n = 0
-   if target == 0 {
-      addr = entry(bin)
-      off = _vaddr_to_offset(bin, addr)
-      n = max_bytes
-      bytes = _slice(bin.get("data", ""), off, n)
-      byte_list = _slice_list(bin.get("data", ""), off, n)
-      name = "entry_" + str.to_hex(addr, 0)
-   } elif is_str(target) {
+   mut n = 1 << 30
+   mut known_extent = false
+   if is_str(target) {
       def sec = section(bin, target)
       if sec.len > 0 {
          addr = int(sec.get("addr", 0))
-         off = int(sec.get("offset", 0))
-         n = min(max_bytes, int(sec.get("size", 0)))
-         bytes = _slice(bin.get("data", ""), off, n)
-         byte_list = _slice_list(bin.get("data", ""), off, n)
+         if sec.get("type", 0) != 8 {
+            off = int(sec.get("offset", -1))
+            n = min(n, int(sec.get("size", 0)))
+            known_extent = true
+         }
          name = target
       } else {
-         def symbol_rows = symbols({"data": bin.get("data", "")})
-         def frows = functions({"symbols": symbol_rows})
+         def fs = bin.get("functions", [])
          mut i = 0
-         while i < frows.len {
-            def f = frows[i]
-            if to_str(f.get("name", "")) == to_str(target) { return _target_bytes(bin, f, max_bytes) }
+         while i < fs.len {
+            def f = fs[i]
+            if to_str(f.get("name", "")) == target { return _target_bytes(bin, f, max_bytes) }
             i += 1
          }
       }
-   } elif is_dict(target) {
-      addr = int(target.get("value", target.get("addr", entry(bin))))
-      off = _vaddr_to_offset(bin, addr)
-      def declared = int(target.get("size", 0))
-      if declared > 0 { n = min(declared, max_bytes) }
-      else {
-         def ext = function_extent(bin, target, max_bytes)
-         n = min(max(1, int(ext.get("size", max_bytes))), max_bytes)
-      }
-      bytes = _slice(bin.get("data", ""), off, n)
-      byte_list = _slice_list(bin.get("data", ""), off, n)
-      name = target.get("name", "sub_" + str.to_hex(addr, 0))
    } else {
-      addr = int(target)
-      off = _vaddr_to_offset(bin, addr)
-      def f = function_at(bin, addr)
+      if is_dict(target) {
+         if target.len == 0 || (!target.contains("value") && !target.contains("addr")) {
+            return {"ok": false, "bytes": "", "addr": 0, "name": "", "analysis": bin}
+         }
+         addr = int(target.get("value", target.get("addr", 0)))
+      } else {
+         addr = target == 0 ? entry(bin) : int(target)
+      }
+      def mapping = _file_mapping(bin, addr)
+      off = int(mapping.get("offset", -1))
+      n = min(n, int(mapping.get("size", 0)))
+      ;; A numeric address still has a known safe file-backed extent even
+      ;; when no recovered function owns it. Report budget truncation for it.
+      known_extent = mapping.len > 0 && int(mapping.get("size", 0)) > 0
+      if is_dict(target) && target.contains("offset") && !target.contains("value") {
+         if target.get("type", 0) == 8 { n = 0 }
+         else {
+            off = int(target.get("offset", -1))
+            n = int(target.get("size", 0))
+            known_extent = true
+         }
+      }
+      def f = is_dict(target) && (target.contains("value") || target.contains("addr")) ? target : function_at(bin, addr)
       if f.len > 0 {
-         def ext = function_extent(bin, f, max_bytes)
-         n = min(max(1, int(ext.get("size", max_bytes))), max_bytes)
+         def ext = function_extent(bin, f, 1 << 30)
+         n = min(n, max(0, int(ext.get("end", addr)) - addr))
+         known_extent = true
          name = f.get("name", "sub_" + str.to_hex(addr, 0))
       } else {
-         n = max_bytes
          name = "sub_" + str.to_hex(addr, 0)
       }
-      bytes = _slice(bin.get("data", ""), off, n)
-      byte_list = _slice_list(bin.get("data", ""), off, n)
+      def sec = _section_for_addr(bin, addr)
+      if sec.len > 0 {
+         n = min(n, int(sec.get("size", 0)) - (addr - int(sec.get("addr", 0))))
+      }
    }
-   {"ok": byte_list.len > 0 || bytes.len > 0, "bytes": bytes, "byte_list": byte_list, "addr": addr, "offset": off, "size": n, "name": name, "analysis": bin}
+   n = off >= 0 && off < data.len ? max(0, min(n, data.len - off)) : 0
+   def budget_truncated = known_extent && n > max_bytes
+   n = min(n, max_bytes)
+   def bytes = _slice(data, off, n)
+   def byte_list = _slice_list(data, off, n)
+   {"ok": byte_list.len > 0, "bytes": bytes, "byte_list": byte_list, "addr": addr, "offset": off, "size": byte_list.len, "budget_truncated": budget_truncated, "name": name, "analysis": bin}
 }
 
 @returns_owned
 fn disassemble(any source, any target=".text", int max_bytes=512) list {
    "Disassemble a section name, address, or function record. Returns internal-decoder rows."
    def tb = _target_bytes(source, target, max_bytes)
+   _decode_target_bytes(tb)
+}
+
+@returns_owned
+fn _decode_target_bytes(dict tb) list {
    if !tb.get("ok", false) { return [] }
    def a = arch(tb.get("analysis", dict()))
    def bytes = tb.get("byte_list", [])
@@ -1217,7 +1538,7 @@ fn disassemble(any source, any target=".text", int max_bytes=512) list {
 @returns_owned
 fn disassemble_function(any source, any fn_name_or_addr, int max_bytes=512) list {
    "Disassemble one known function by name or address."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    if is_dict(fn_name_or_addr) {
       if fn_name_or_addr.len == 0 { return [] }
       return disassemble(bin, fn_name_or_addr, max_bytes)
@@ -1352,7 +1673,7 @@ fn flirt_signature(any source, any target=0, any opts=dict()) dict {
    "Build a conservative FLIRT-style signature for one function.
    The signature stores a masked first-byte pattern, CRC16 over the next stable
    byte run, and named references used to disambiguate otherwise identical code."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def o = is_dict(opts) ? opts : dict()
    def maxb = int(o.get("max_bytes", 256))
    def pat_cap = int(o.get("pattern_bytes", 32))
@@ -1383,7 +1704,7 @@ fn flirt_signature(any source, any target=0, any opts=dict()) dict {
 
 fn flirt_signatures(any source, any opts=dict()) list {
    "Build FLIRT-style signatures for recovered functions in a binary."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def o = is_dict(opts) ? opts : dict()
    def scan = int(o.get("scan_bytes", 65536))
    def include_rejected = o.get("include_rejected", false)
@@ -1442,7 +1763,7 @@ fn _flirt_signature_match(dict sig, dict target, bool strict_refs=false) dict {
 fn flirt_match(any source, list signatures, any opts=dict()) list {
    "Match FLIRT-style signatures against recovered functions.
    Ambiguous collisions are reported but not considered safe for automatic renaming."
-   def bin = _has_analysis_header(source) ? source : load(to_str(source))
+   def bin = analyze(source)
    def o = is_dict(opts) ? opts : dict()
    def targets = flirt_signatures(bin, o)
    def strict_refs = o.get("strict_refs", false)
@@ -1471,7 +1792,7 @@ fn flirt_match(any source, list signatures, any opts=dict()) list {
 
 fn flirt_apply(any source, list signatures, any opts=dict()) dict {
    "Return an analysis record with safe FLIRT-style matches applied as renames."
-   def bin = is_dict(source) && source.contains("header") ? source : load(to_str(source))
+   def bin = analyze(source)
    def o = is_dict(opts) ? opts : dict()
    def matches = flirt_match(bin, signatures, o)
    mut renames = dict()

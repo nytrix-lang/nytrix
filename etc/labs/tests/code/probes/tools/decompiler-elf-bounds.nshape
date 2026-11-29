@@ -1,0 +1,99 @@
+shape rev-decompiler-elf-bounds {
+  suite "native"
+  family "reverse-engineering"
+  generator "deterministic"
+  features [elf_bounds]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str as str
+use core.os.disasm as dasm
+use core.os.dis.decomp as decomp
+
+;; Preserve binary NUL bytes across Ny's dynamic bytes-to-string boundary.
+@returns_owned
+fn binary_string(bytes raw) str {
+   mut builder = str.Builder(raw.len)
+   mut i = 0
+   while i < raw.len {
+      builder = str.builder_append_byte(builder, load8(raw, i))
+      i += 1
+   }
+   def out = str.builder_to_str(builder)
+   str.builder_free(builder)
+   out
+}
+
+;; ELF64 little-endian header, no tables.
+def valid = binary_string(dasm.unhex("7f454c4602010100000000000000000002003e000100000000000000000000000000000000000000000000000000000000000000400000000000000000000000"))
+assert(decomp.elf_header(valid).get("ok", false), "valid ELF64 header")
+assert(!decomp.elf_header(binary_string(dasm.unhex("7f454c46020101000000000000000000"))).get("ok", false), "truncated ELF64 header")
+assert(!decomp.elf_header(binary_string(dasm.unhex("7f454c46030101000000000000000000"))).get("ok", false), "invalid ELF class")
+assert(decomp.analyze({"data": valid}, {"recover_functions": false}).get("ok", false), "raw ELF source record")
+def code = dasm.unhex("90909090c3")
+def bin = {
+   "ok": true,
+   "header": {"machine": "x86_64", "bits": 64, "entry": 0x1000},
+   "data": code,
+   "sections": [],
+   "segments": [{"index": 0, "load": true, "flags": 5, "offset": 0, "vaddr": 0x1000, "filesz": 4, "memsz": 5}],
+   "functions": [{"name": "start", "value": 0x1000, "size": 0},
+      {"name": "far", "value": 0x1003, "size": 1},
+      {"name": "near", "value": 0x1002, "size": 1}]
+}
+assert(decomp.function_extent(bin, "start").get("size", 0) == 2, "unsorted functions use nearest successor")
+assert(decomp.disassemble(bin, "start", 10).len == 2, "named recovered function uses extent")
+assert(decomp.disassemble(bin, 0x1001, 10).len == 1, "interior address uses remaining function extent")
+assert(decomp.disassemble(bin, {"value": 0x1003, "size": 99}, 10).len == 1, "declared function cannot cross file-backed segment")
+assert(decomp.disassemble(bin, 0x1004, 10).len == 0, "zero-fill segment tail cannot read next file byte")
+assert(decomp.disassemble(bin, 0x1000, 0).len == 0, "zero byte cap")
+def ranges = decomp.function_ranges(bin)
+assert(ranges.len == 3,"all indexed ranges")
+assert(ranges[0].get("size",0) == 2,"indexed nearest successor")
+assert(ranges[2].get("next",0) == 0x1003,"indexed unsorted successor")
+def budget = decomp.decompile(bin, "start", {"max_bytes":1,"allow_partial":true})
+assert(budget.get("ok",false) && !budget.get("complete",true), "known truncated function")
+assert(budget.get("diagnostic_stage","") == "budget", "budget diagnostic")
+assert(!decomp.decompile(bin, "start", {"max_bytes":1}).get("ok",true), "strict budget rejection")
+def overlap = bin.clone().set("functions", [{"name":"outer","value":0x1000,"size":4},
+   {"name":"short","value":0x1001,"size":1}, {"name":"inner","value":0x1001,"size":3}])
+assert(decomp.function_at(overlap, 0x1002).get("name","") == "inner", "overlapping extent lookup")
+def inferred_overlap = bin.clone().set("functions", [
+   {"name":"outer_exec", "value":0x1000, "size":0, "source":"exec_section"},
+   {"name":"bounded_inner", "value":0x1001, "size":1}
+])
+assert(decomp.function_at(inferred_overlap, 0x1002).len == 0,
+   "older inferred executable extent stops at its own successor")
+assert(decomp.function_extent(bin, "start").get("size",0) == 2, "original snapshot preserved")
+assert(decomp.decompile(bin, "start", {"max_bytes":2}).get("complete",false), "exact budget complete")
+def inferred = decomp.function_at(bin, 0x1001)
+assert(inferred.get("name","") == "start" && inferred.get("inferred_size",false) && inferred.get("size",0) == 2,
+   "interior lookup marks inferred size")
+def inferred_extent = decomp.function_extent(bin, inferred)
+assert(inferred_extent.get("size",0) == 2 && inferred_extent.get("inferred",false),
+   "function_extent preserves inferred-size semantics")
+def empty_functions = bin.clone().set("functions", [])
+def recovered_once = decomp.recover_functions(empty_functions, 0)
+def recovered_twice = decomp.recover_functions(empty_functions.clone().set("functions", recovered_once), 0)
+assert(recovered_once.len == recovered_twice.len && recovered_once.len > 0, "recovery is idempotent")
+assert(recovered_once[0].get("source","") == "entry" && recovered_twice[0].get("source","") == "entry" &&
+   recovered_twice[0].get("origin","") == "entry", "recovery retains source/origin")
+assert(recovered_twice[0].get("section","") == "load_0", "recovery retains executable section")
+def malformed = bin.clone().set("functions", [
+   {"name":"bad_address", "value":"4096", "size":1},
+   {"name":"outside", "value":0x1004, "size":1},
+   {"name":"bad_size", "value":0x1000, "size":"large"},
+   {"name":"clamped", "value":0x1000, "size":99}
+])
+def clamped = decomp.function_at(malformed, 0x1000)
+assert(clamped.get("name","") == "clamped" && clamped.get("size",0) == 4 && clamped.get("size_clamped",false),
+   "malformed records are rejected and oversized records are clamped before lookup")
+assert(decomp.function_at(malformed, 0x1004).len == 0, "out-of-range record cannot own zero-fill bytes")
+def numeric_budget = decomp.decompile(empty_functions, 0x1000, {"max_bytes":1,"allow_partial":true})
+assert(numeric_budget.get("ok",false) && !numeric_budget.get("complete",true) &&
+   numeric_budget.get("diagnostic_stage","") == "budget", "numeric address reports file-extent budget truncation")
+print("ELF bounds regression passed")
+NY
+}
