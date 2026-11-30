@@ -9,18 +9,6 @@
 ;; - core.math.parse.img
 ;; - core.math.parse
 module core.math.parse.img.jpeg(encode, decode)
-#include <turbojpeg.h>
-extern "turbojpeg" {
-   fn tjInitDecompress() ptr
-   fn tjDecompressHeader3(ptr tj, ptr jpeg_buf, u64 jpeg_size, ptr width_p, ptr height_p, ptr subsamp_p, ptr colorspace_p) i32
-   fn tjDecompress2(ptr tj, ptr jpeg_buf, u64 jpeg_size, ptr dst_buf, i32 width, i32 pitch, i32 height, i32 pixel_format, i32 flags) i32
-   fn tjDestroy(ptr tj) i32
-   fn _tj_init_decompress() ptr as "tjInitDecompress"
-   fn _tj_decompress_header3(ptr tj, ptr jpeg_buf, u64 jpeg_size, ptr width_p, ptr height_p, ptr subsamp_p, ptr colorspace_p) i32 as "tjDecompressHeader3"
-   fn _tj_decompress2(ptr tj, ptr jpeg_buf, u64 jpeg_size, ptr dst_buf, i32 width, i32 pitch, i32 height, i32 pixel_format, i32 flags) i32 as "tjDecompress2"
-   fn _tj_destroy(ptr tj) i32 as "tjDestroy"
-}
-
 use core
 use core.dict
 use core.math
@@ -38,12 +26,44 @@ def _VAL = [1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20,
 def _ACC = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
 def _VAC = [0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]
 def _ZZ = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
-mut _jpeg_diag_total_blocks = 0
-mut _jpeg_diag_dc_fail = 0
-mut _jpeg_diag_ac_fail = 0
-mut _jpeg_trace_cache = -1
-mut _jpeg_disable_turbo_cache = -1
-mut _jpeg_max_scan_cache = -1
+use core.os.ffi as ffi
+
+;; ---------------------------------------------------------------------------
+;; Native decoder.
+;;
+;; The decoder reproduces libjpeg-turbo's default decompression bit for bit:
+;; ISLOW integer IDCT (jidctint.c) with the post-IDCT range-limit table,
+;; "fancy" triangle upsampling (jdsample.c) with edge-row replication
+;; (jdmainct.c), and the fixed-point YCbCr->RGB tables (jdcolor.c).  Baseline
+;; and progressive Huffman scans, restart intervals, grayscale, JFIF/Adobe/RGB
+;; component guesses (jdapimin.c) are supported; CMYK/YCCK and arithmetic
+;; coding fail closed, as turbojpeg does for RGBA output.
+;;
+;; libjpeg-turbo is never required.  Set NYTRIX_C_ORACLE=turbojpeg (or `all`)
+;; to decode through the system library instead, for A/B comparisons.
+;; ---------------------------------------------------------------------------
+
+def _JD_NAT = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63]
+
+;; Huffman table layout (i32 cells): [0,512) 9-bit lookahead (len << 8 | sym,
+;; 0 = miss), [512,530) maxcode + 1 per length, [530,548) valoffset + 65536,
+;; [548,804) huffval.
+def _JD_HT_CELLS = 804
+def _JD_LOOK = 9
+
+mut ptr _jd_data = 0
+mut _jd_len = 0
+mut _jd_pos = 0
+mut _jd_bits = 0
+mut _jd_cnt = 0
+mut _jd_marker = false
+mut ptr _jd_nat = 0
+mut _jd_turbo_lib = 0
+mut _jd_turbo_checked = false
+mut _jd_fn_init = 0
+mut _jd_fn_header = 0
+mut _jd_fn_decompress = 0
+mut _jd_fn_destroy = 0
 
 fn _raw_ptr(any p) any {
    if !p { return 0 }
@@ -51,70 +71,1081 @@ fn _raw_ptr(any p) any {
    p
 }
 
+fn _jd_oracle(str name) bool {
+   "True when NYTRIX_C_ORACLE requests the C library `name` (or `all`)."
+   def raw = __env_get("NYTRIX_C_ORACLE")
+   if is_nil(raw) { return false }
+   def v = lower(raw)
+   v == "1" || v == "all" || v.contains(name)
+}
+
+fn _jd_load_turbo() bool {
+   if _jd_turbo_checked { return !!_jd_turbo_lib }
+   _jd_turbo_checked = true
+   mut lib = 0
+   if comptime { __os_name() == "linux" } {
+      lib = ffi.dlopen_checked("libturbojpeg.so.0", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
+      if !lib { lib = ffi.dlopen_checked("libturbojpeg.so", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
+   } elif comptime { __os_name() == "macos" } {
+      lib = ffi.dlopen_checked("libturbojpeg.dylib", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
+      if !lib { lib = ffi.dlopen_checked("libturbojpeg.0.dylib", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
+   } else {
+      lib = ffi.dlopen_checked("turbojpeg.dll", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
+      if !lib { lib = ffi.dlopen_checked("libturbojpeg.dll", "tjInitDecompress", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
+   }
+   if !lib { return false }
+   _jd_fn_init = ffi.dlsym(lib, "tjInitDecompress")
+   _jd_fn_header = ffi.dlsym(lib, "tjDecompressHeader3")
+   _jd_fn_decompress = ffi.dlsym(lib, "tjDecompress2")
+   _jd_fn_destroy = ffi.dlsym(lib, "tjDestroy")
+   if !_jd_fn_init || !_jd_fn_header || !_jd_fn_decompress || !_jd_fn_destroy { return false }
+   _jd_turbo_lib = lib
+   true
+}
+
 fn _jpeg_decode_turbo(any data) any {
-   def handle = _tj_init_decompress()
+   "Decodes through the system libjpeg-turbo (oracle route only)."
+   if !_jd_load_turbo() { return 0 }
+   def handle = ffi.any0(_jd_fn_init)
    if !handle { return 0 }
-   def w_p = zalloc(4) def h_p = zalloc(4) def ss_p = zalloc(4) def cs_p = zalloc(4)
-   if !w_p || !h_p || !ss_p || !cs_p {
-      free(w_p, h_p, ss_p, cs_p)
-      _tj_destroy(handle)
+   def hdr = zalloc(16)
+   if !hdr {
+      ffi.any1(_jd_fn_destroy, handle)
       return 0
    }
-   def hdr_res = _tj_decompress_header3(handle, _raw_ptr(data), data.len, w_p, h_p, ss_p, cs_p)
-   if int(hdr_res) != 0 {
-      free(w_p, h_p, ss_p, cs_p)
-      _tj_destroy(handle)
+   def hdr_res = ffi.any7(_jd_fn_header, handle, _raw_ptr(data), data.len, hdr, hdr + 4, hdr + 8, hdr + 12)
+   def w, h = load32(hdr, 0), load32(hdr, 4)
+   free(hdr)
+   if (int(hdr_res) & 4294967295) != 0 || w <= 0 || h <= 0 || w > 32768 || h > 32768 {
+      ffi.any1(_jd_fn_destroy, handle)
       return 0
    }
-   def wVal, hVal = load32(w_p, 0), load32(h_p, 0)
-   free(w_p, h_p, ss_p, cs_p)
-   if wVal <= 0 || hVal <= 0 || wVal > 16384 || hVal > 16384 {
-      _tj_destroy(handle)
-      return 0
-   }
-   def pix_len = wVal * hVal * 4
+   def pix_len = w * h * 4
    def pix_raw = malloc(pix_len + 32)
    if !pix_raw {
-      _tj_destroy(handle)
+      ffi.any1(_jd_fn_destroy, handle)
       return 0
    }
-   def dec_res = _tj_decompress2(handle, _raw_ptr(data), data.len, pix_raw, wVal, 0, hVal, 7, 0)
-   _tj_destroy(handle)
-   if int(dec_res) != 0 {
+   def dec_res = ffi.any9(_jd_fn_decompress, handle, _raw_ptr(data), data.len, pix_raw, w, 0, h, 7, 0)
+   ffi.any1(_jd_fn_destroy, handle)
+   if (int(dec_res) & 4294967295) != 0 {
       free(pix_raw)
       return 0
    }
-   def pix = init_str(pix_raw, pix_len)
+   _jd_result(init_str(pix_raw, pix_len), w, h)
+}
+
+fn _jd_result(any pix, int w, int h) dict {
    mut rd = dict(8)
-   rd = rd.set("data", pix)
-   rd = rd.set("width", wVal)
-   rd = rd.set("height", hVal)
-   rd = rd.set("channels", 4)
+   rd["data"] = pix
+   rd["width"] = w
+   rd["height"] = h
+   rd["channels"] = 4
    rd
 }
 
-fn _jpeg_diag_enabled() bool {
-   _jpeg_trace_cache = common.cached_env_truthy(_jpeg_trace_cache, "NY_JPEG_TRACE")
-   _jpeg_trace_cache == 1
+fn _jd_u16(int off) int { (load8(_jd_data, off) << 8) | load8(_jd_data, off + 1) }
+
+;; ---- entropy bit reader (jdhuff.c semantics: stuffed 0xFF00, zero fill
+;; after a marker or the end of the data) ----
+
+fn _jd_fill() any {
+   while _jd_cnt <= 48 {
+      mut b = 0
+      if !_jd_marker && _jd_pos < _jd_len {
+         b = load8(_jd_data, _jd_pos)
+         if b == 255 {
+            def nb = _jd_pos + 1 < _jd_len ? load8(_jd_data, _jd_pos + 1) : 217
+            if nb == 0 {
+               _jd_pos += 2
+            } else {
+               _jd_marker = true
+               b = 0
+            }
+         } else {
+            _jd_pos += 1
+         }
+      }
+      _jd_bits = (_jd_bits << 8) | b
+      _jd_cnt += 8
+   }
+   0
 }
 
-fn _jpeg_diag_on() bool { _jpeg_diag_enabled() }
-
-fn _jpeg_disable_turbo() bool {
-   _jpeg_disable_turbo_cache = common.cached_env_truthy(_jpeg_disable_turbo_cache, "NY_JPEG_DISABLE_TURBO")
-   _jpeg_disable_turbo_cache == 1
+fn _jd_skip(int n) any {
+   _jd_cnt -= n
+   _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
+   0
 }
 
-fn _jpeg_prog_max_scan() int {
-   if _jpeg_max_scan_cache != -1 { return _jpeg_max_scan_cache }
-   _jpeg_max_scan_cache = common.parse_nonneg_int(common.env_trim("NY_JPEG_MAX_SCAN"))
-   _jpeg_max_scan_cache
+fn _jd_get(int n) int {
+   if n == 0 { return 0 }
+   if _jd_cnt < n { _jd_fill() }
+   def v = (_jd_bits >> (_jd_cnt - n)) & ((1 << n) - 1)
+   _jd_cnt -= n
+   _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
+   v
 }
 
-fn _c_u8(any v) int {
+fn _jd_extend(int v, int s) int {
+   if s == 0 { return 0 }
+   if v < (1 << (s - 1)) { return v - (1 << s) + 1 }
+   v
+}
+
+fn _jd_reset_bits() any {
+   _jd_bits = 0
+   _jd_cnt = 0
+   0
+}
+
+fn _jd_huff(ptr t) int {
+   if _jd_cnt < 16 { _jd_fill() }
+   def look = (_jd_bits >> (_jd_cnt - 9)) & 511
+   def e = load32(t, look * 4)
+   if e != 0 {
+      _jd_cnt -= (e >> 8)
+      _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
+      return e & 255
+   }
+   mut l = 10
+   mut code = (_jd_bits >> (_jd_cnt - 10)) & 1023
+   while l <= 16 && code >= load32(t, (512 + l) * 4) {
+      l += 1
+      if l <= 16 { code = (_jd_bits >> (_jd_cnt - l)) & ((1 << l) - 1) }
+   }
+   if l > 16 {
+      ;; Corrupt data: libjpeg warns and returns symbol 0.
+      return 0
+   }
+   _jd_skip(l)
+   load32(t, (548 + ((code + load32(t, (530 + l) * 4) - 65536) & 255)) * 4)
+}
+
+fn _jd_build_huff(list counts, list vals) any {
+   "Builds the derived decoding table (jpeg_make_d_derived_tbl)."
+   def ptr t = zalloc(_JD_HT_CELLS * 4)
+   if !t { return 0 }
+   mut code = 0
+   mut p = 0
+   mut l = 1
+   while l <= 16 {
+      def n = int(counts.get(l - 1))
+      if n > 0 {
+         store32(t, p - code + 65536, (530 + l) * 4)
+         mut i = 0
+         while i < n {
+            if l <= _JD_LOOK {
+               def sym = int(vals.get(p + i))
+               def shift = _JD_LOOK - l
+               mut fill = (code + i) << shift
+               def end = fill + (1 << shift)
+               while fill < end {
+                  store32(t, (l << 8) | sym, fill * 4)
+                  fill += 1
+               }
+            }
+            i += 1
+         }
+         code += n
+         p += n
+         store32(t, code, (512 + l) * 4)
+      } else {
+         store32(t, 0, (512 + l) * 4)
+      }
+      code = code << 1
+      l += 1
+   }
+   store32(t, 0, (512 + 17) * 4)
+   mut i = 0
+   while i < vals.len && i < 256 {
+      store32(t, int(vals.get(i)), (548 + i) * 4)
+      i += 1
+   }
+   t
+}
+
+;; ---- coefficient storage: i16 per coefficient, natural order ----
+
+fn _jd_coef(ptr buf, int idx) int {
+   def v = load16(buf, idx * 2)
+   v >= 32768 ? v - 65536 : v
+}
+
+fn _jd_set_coef(ptr buf, int idx, int v) any { store16(buf, v & 65535, idx * 2) }
+
+;; ---- IDCT (jidctint.c, CONST_BITS 13, PASS1_BITS 2) ----
+
+fn _jd_clamp_idct(int v) int {
+   def t = v & 1023
+   if t < 128 { return t + 128 }
+   if t < 512 { return 255 }
+   if t < 896 { return 0 }
+   t - 896
+}
+
+fn _jd_idct_block(ptr coef, int cbase, ptr qt, ptr ws, ptr out, int obase, int stride) any {
+   mut c = 0
+   while c < 8 {
+      def c1 = _jd_coef(coef, cbase + 8 + c)
+      def c2 = _jd_coef(coef, cbase + 16 + c)
+      def c3 = _jd_coef(coef, cbase + 24 + c)
+      def c4 = _jd_coef(coef, cbase + 32 + c)
+      def c5 = _jd_coef(coef, cbase + 40 + c)
+      def c6 = _jd_coef(coef, cbase + 48 + c)
+      def c7 = _jd_coef(coef, cbase + 56 + c)
+      if c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0 && c5 == 0 && c6 == 0 && c7 == 0 {
+         def dc = (_jd_coef(coef, cbase + c) * load32(qt, c * 4)) << 2
+         mut r = 0
+         while r < 8 {
+            store64_i(ws, dc, (r * 8 + c) * 8)
+            r += 1
+         }
+      } else {
+         mut z2 = c2 * load32(qt, (16 + c) * 4)
+         mut z3 = c6 * load32(qt, (48 + c) * 4)
+         mut z1 = (z2 + z3) * 4433
+         mut tmp2 = z1 + z3 * -15137
+         mut tmp3 = z1 + z2 * 6270
+         z2 = _jd_coef(coef, cbase + c) * load32(qt, c * 4)
+         z3 = c4 * load32(qt, (32 + c) * 4)
+         mut tmp0 = (z2 + z3) << 13
+         mut tmp1 = (z2 - z3) << 13
+         def tmp10 = tmp0 + tmp3
+         def tmp13 = tmp0 - tmp3
+         def tmp11 = tmp1 + tmp2
+         def tmp12 = tmp1 - tmp2
+         tmp0 = c7 * load32(qt, (56 + c) * 4)
+         tmp1 = c5 * load32(qt, (40 + c) * 4)
+         tmp2 = c3 * load32(qt, (24 + c) * 4)
+         tmp3 = c1 * load32(qt, (8 + c) * 4)
+         z1 = tmp0 + tmp3
+         z2 = tmp1 + tmp2
+         z3 = tmp0 + tmp2
+         mut z4 = tmp1 + tmp3
+         def z5 = (z3 + z4) * 9633
+         tmp0 = tmp0 * 2446
+         tmp1 = tmp1 * 16819
+         tmp2 = tmp2 * 25172
+         tmp3 = tmp3 * 12299
+         z1 = z1 * -7373
+         z2 = z2 * -20995
+         z3 = z3 * -16069 + z5
+         z4 = z4 * -3196 + z5
+         tmp0 += z1 + z3
+         tmp1 += z2 + z4
+         tmp2 += z2 + z3
+         tmp3 += z1 + z4
+         store64_i(ws, (tmp10 + tmp3 + 1024) >> 11, c * 8)
+         store64_i(ws, (tmp10 - tmp3 + 1024) >> 11, (56 + c) * 8)
+         store64_i(ws, (tmp11 + tmp2 + 1024) >> 11, (8 + c) * 8)
+         store64_i(ws, (tmp11 - tmp2 + 1024) >> 11, (48 + c) * 8)
+         store64_i(ws, (tmp12 + tmp1 + 1024) >> 11, (16 + c) * 8)
+         store64_i(ws, (tmp12 - tmp1 + 1024) >> 11, (40 + c) * 8)
+         store64_i(ws, (tmp13 + tmp0 + 1024) >> 11, (24 + c) * 8)
+         store64_i(ws, (tmp13 - tmp0 + 1024) >> 11, (32 + c) * 8)
+      }
+      c += 1
+   }
+   mut r = 0
+   while r < 8 {
+      def rb = r * 64
+      def w0 = load64_i(ws, rb)
+      def w1 = load64_i(ws, rb + 8)
+      def w2 = load64_i(ws, rb + 16)
+      def w3 = load64_i(ws, rb + 24)
+      def w4 = load64_i(ws, rb + 32)
+      def w5 = load64_i(ws, rb + 40)
+      def w6 = load64_i(ws, rb + 48)
+      def w7 = load64_i(ws, rb + 56)
+      def o = obase + r * stride
+      if w1 == 0 && w2 == 0 && w3 == 0 && w4 == 0 && w5 == 0 && w6 == 0 && w7 == 0 {
+         def dv = _jd_clamp_idct((w0 + 16) >> 5)
+         def d4 = dv | (dv << 8) | (dv << 16) | (dv << 24)
+         store32(out, d4, o)
+         store32(out, d4, o + 4)
+      } else {
+         mut z1 = (w2 + w6) * 4433
+         def tmp2 = z1 + w6 * -15137
+         def tmp3 = z1 + w2 * 6270
+         def tmp0 = (w0 + w4) << 13
+         def tmp1 = (w0 - w4) << 13
+         def tmp10 = tmp0 + tmp3
+         def tmp13 = tmp0 - tmp3
+         def tmp11 = tmp1 + tmp2
+         def tmp12 = tmp1 - tmp2
+         mut o0 = w7
+         mut o1 = w5
+         mut o2 = w3
+         mut o3 = w1
+         z1 = o0 + o3
+         mut z2 = o1 + o2
+         mut z3 = o0 + o2
+         mut z4 = o1 + o3
+         def z5 = (z3 + z4) * 9633
+         o0 = o0 * 2446
+         o1 = o1 * 16819
+         o2 = o2 * 25172
+         o3 = o3 * 12299
+         z1 = z1 * -7373
+         z2 = z2 * -20995
+         z3 = z3 * -16069 + z5
+         z4 = z4 * -3196 + z5
+         o0 += z1 + z3
+         o1 += z2 + z4
+         o2 += z2 + z3
+         o3 += z1 + z4
+         def half = 131072
+         store8(out, _jd_clamp_idct((tmp10 + o3 + half) >> 18), o)
+         store8(out, _jd_clamp_idct((tmp11 + o2 + half) >> 18), o + 1)
+         store8(out, _jd_clamp_idct((tmp12 + o1 + half) >> 18), o + 2)
+         store8(out, _jd_clamp_idct((tmp13 + o0 + half) >> 18), o + 3)
+         store8(out, _jd_clamp_idct((tmp13 - o0 + half) >> 18), o + 4)
+         store8(out, _jd_clamp_idct((tmp12 - o1 + half) >> 18), o + 5)
+         store8(out, _jd_clamp_idct((tmp11 - o2 + half) >> 18), o + 6)
+         store8(out, _jd_clamp_idct((tmp10 - o3 + half) >> 18), o + 7)
+      }
+      r += 1
+   }
+   0
+}
+
+;; ---- frame model ----
+;; comp list entry: [id, h, v, tq, coef_buf, bw (padded blocks per row),
+;;                   bh (padded block rows), dc_pred, td, ta, wib, hib,
+;;                   plane, dsw, dsh]
+
+def _C_ID = 0
+def _C_H = 1
+def _C_V = 2
+def _C_TQ = 3
+def _C_COEF = 4
+def _C_BW = 5
+def _C_BH = 6
+def _C_DC = 7
+def _C_TD = 8
+def _C_TA = 9
+def _C_WIB = 10
+def _C_HIB = 11
+def _C_PLANE = 12
+def _C_DSW = 13
+def _C_DSH = 14
+
+fn _jd_ceil_div(int a, int b) int { (a + b - 1) / b }
+
+fn _jd_free_frame(list comps, list qts, list dcs, list acs) any {
+   for c in comps {
+      if c.get(_C_COEF) { free(c.get(_C_COEF)) }
+      if c.get(_C_PLANE) { free(c.get(_C_PLANE)) }
+   }
+   for t in qts { if t { free(t) } }
+   for t in dcs { if t { free(t) } }
+   for t in acs { if t { free(t) } }
+   0
+}
+
+fn _jd_restart() bool {
+   "Consumes the RSTn marker that ends a restart interval."
+   _jd_reset_bits()
+   _jd_marker = false
+   while _jd_pos + 1 < _jd_len && load8(_jd_data, _jd_pos) == 255 {
+      def m = load8(_jd_data, _jd_pos + 1)
+      if m == 255 {
+         _jd_pos += 1
+      } elif m >= 208 && m <= 215 {
+         _jd_pos += 2
+         return true
+      } else {
+         return true
+      }
+   }
+   true
+}
+
+fn _jd_decode_block_baseline(list c, int bi, ptr dct, ptr act) any {
+   def ptr coef = __ffi_untag_ptr(c.get(_C_COEF))
+   def base = bi * 64
+   def s = _jd_huff(dct)
+   def pred = int(c.get(_C_DC)) + _jd_extend(_jd_get(s), s)
+   c[_C_DC] = pred
+   _jd_set_coef(coef, base, pred)
+   mut k = 1
+   while k < 64 {
+      def rs = _jd_huff(act)
+      def r = rs >> 4
+      def sz = rs & 15
+      if sz != 0 {
+         k += r
+         def v = _jd_extend(_jd_get(sz), sz)
+         _jd_set_coef(coef, base + load8(_jd_nat, k), v)
+         k += 1
+      } else {
+         if r != 15 { break }
+         k += 16
+      }
+   }
+   0
+}
+
+fn _jd_decode_dc_prog(list c, int bi, ptr dct, int ah, int al) any {
+   def ptr coef = __ffi_untag_ptr(c.get(_C_COEF))
+   def base = bi * 64
+   if ah == 0 {
+      def s = _jd_huff(dct)
+      def pred = int(c.get(_C_DC)) + _jd_extend(_jd_get(s), s)
+      c[_C_DC] = pred
+      _jd_set_coef(coef, base, pred << al)
+   } else {
+      if _jd_get(1) {
+         _jd_set_coef(coef, base, _jd_coef(coef, base) | (1 << al))
+      }
+   }
+   0
+}
+
+mut _jd_eobrun = 0
+
+fn _jd_decode_ac_first(list c, int bi, ptr act, int ss, int se, int al) any {
+   if _jd_eobrun > 0 {
+      _jd_eobrun -= 1
+      return 0
+   }
+   def ptr coef = __ffi_untag_ptr(c.get(_C_COEF))
+   def base = bi * 64
+   mut k = ss
+   while k <= se {
+      def rs = _jd_huff(act)
+      def r = rs >> 4
+      def s = rs & 15
+      if s != 0 {
+         k += r
+         def v = _jd_extend(_jd_get(s), s)
+         _jd_set_coef(coef, base + load8(_jd_nat, k), v << al)
+      } else {
+         if r == 15 {
+            k += 15
+         } else {
+            _jd_eobrun = 1 << r
+            if r != 0 { _jd_eobrun += _jd_get(r) }
+            _jd_eobrun -= 1
+            break
+         }
+      }
+      k += 1
+   }
+   0
+}
+
+fn _jd_refine_coef(ptr coef, int idx, int p1, int m1) any {
+   def cur = _jd_coef(coef, idx)
+   if _jd_get(1) {
+      if (cur & p1) == 0 {
+         if cur >= 0 { _jd_set_coef(coef, idx, cur + p1) } else { _jd_set_coef(coef, idx, cur + m1) }
+      }
+   }
+   0
+}
+
+fn _jd_decode_ac_refine(list c, int bi, ptr act, int ss, int se, int al) any {
+   def ptr coef = __ffi_untag_ptr(c.get(_C_COEF))
+   def base = bi * 64
+   def p1 = 1 << al
+   def m1 = -1 << al
+   mut k = ss
+   if _jd_eobrun == 0 {
+      while k <= se {
+         def rs = _jd_huff(act)
+         mut r = rs >> 4
+         mut s = rs & 15
+         mut stop = false
+         if s != 0 {
+            if _jd_get(1) { s = p1 } else { s = m1 }
+         } else {
+            if r != 15 {
+               _jd_eobrun = 1 << r
+               if r != 0 { _jd_eobrun += _jd_get(r) }
+               stop = true
+            }
+         }
+         if stop { break }
+         mut go = true
+         while go && k <= se {
+            def idx = base + load8(_jd_nat, k)
+            if _jd_coef(coef, idx) != 0 {
+               _jd_refine_coef(coef, idx, p1, m1)
+               k += 1
+            } else {
+               r -= 1
+               if r < 0 { go = false } else { k += 1 }
+            }
+         }
+         if s != 0 { _jd_set_coef(coef, base + load8(_jd_nat, k), s) }
+         k += 1
+      }
+   }
+   if _jd_eobrun > 0 {
+      while k <= se {
+         def idx = base + load8(_jd_nat, k)
+         if _jd_coef(coef, idx) != 0 { _jd_refine_coef(coef, idx, p1, m1) }
+         k += 1
+      }
+      _jd_eobrun -= 1
+   }
+   0
+}
+
+fn _jd_decode_scan(list comps, list scomps, list dcs, list acs, int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy) bool {
+   _jd_reset_bits()
+   _jd_marker = false
+   _jd_eobrun = 0
+   for c in comps { c[_C_DC] = 0 }
+   def ns = scomps.len
+   mut mcu_count = 0
+   if ns == 1 {
+      def c = scomps.get(0)
+      def wib, hib = int(c.get(_C_WIB)), int(c.get(_C_HIB))
+      def bw = int(c.get(_C_BW))
+      def ptr dct = __ffi_untag_ptr(dcs.get(int(c.get(_C_TD))))
+      def ptr act = __ffi_untag_ptr(acs.get(int(c.get(_C_TA))))
+      if (!progressive || ss == 0) && ah == 0 && !dct { return false }
+      if (!progressive || ss != 0) && !act { return false }
+      mut by = 0
+      while by < hib {
+         mut bx = 0
+         while bx < wib {
+            if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 {
+               _jd_restart()
+               _jd_eobrun = 0
+               c[_C_DC] = 0
+            }
+            def bi = by * bw + bx
+            if !progressive {
+               _jd_decode_block_baseline(c, bi, dct, act)
+            } elif ss == 0 {
+               _jd_decode_dc_prog(c, bi, dct, ah, al)
+            } elif ah == 0 {
+               _jd_decode_ac_first(c, bi, act, ss, se, al)
+            } else {
+               _jd_decode_ac_refine(c, bi, act, ss, se, al)
+            }
+            mcu_count += 1
+            bx += 1
+         }
+         by += 1
+      }
+      return true
+   }
+   for c in scomps {
+      if !(progressive && ah != 0) && !dcs.get(int(c.get(_C_TD))) { return false }
+      if !progressive && !acs.get(int(c.get(_C_TA))) { return false }
+   }
+   mut my = 0
+   while my < mcuy {
+      mut mx = 0
+      while mx < mcux {
+         if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 {
+            _jd_restart()
+            for c in comps { c[_C_DC] = 0 }
+         }
+         for c in scomps {
+            def h, v = int(c.get(_C_H)), int(c.get(_C_V))
+            def bw = int(c.get(_C_BW))
+            def ptr dct = __ffi_untag_ptr(dcs.get(int(c.get(_C_TD))))
+            def ptr act = __ffi_untag_ptr(acs.get(int(c.get(_C_TA))))
+            mut yy = 0
+            while yy < v {
+               mut xx = 0
+               while xx < h {
+                  def bi = (my * v + yy) * bw + (mx * h + xx)
+                  if progressive {
+                     _jd_decode_dc_prog(c, bi, dct, ah, al)
+                  } else {
+                     _jd_decode_block_baseline(c, bi, dct, act)
+                  }
+                  xx += 1
+               }
+               yy += 1
+            }
+         }
+         mcu_count += 1
+         mx += 1
+      }
+      my += 1
+   }
+   true
+}
+
+fn _jd_skip_to_marker() any {
+   "Moves past any entropy bytes left after a scan to the next real marker."
+   _jd_reset_bits()
+   _jd_marker = false
+   while _jd_pos + 1 < _jd_len {
+      if load8(_jd_data, _jd_pos) == 255 {
+         def m = load8(_jd_data, _jd_pos + 1)
+         if m != 0 && m != 255 && !(m >= 208 && m <= 215) { return 0 }
+      }
+      _jd_pos += 1
+   }
+   0
+}
+
+;; ---- upsampling and color conversion ----
+
+fn _jd_up_row(list c, int y, int maxh, int maxv, int out_w, ptr row) any {
+   "Produces upsampled output row `y` of component `c` into `row` (jdsample.c)."
+   def h, v = int(c.get(_C_H)), int(c.get(_C_V))
+   def ptr plane = __ffi_untag_ptr(c.get(_C_PLANE))
+   def stride = int(c.get(_C_BW)) * 8
+   def dsw = int(c.get(_C_DSW))
+   def dsh = int(c.get(_C_DSH))
+   if h == maxh && v == maxv {
+      memcpy(row, ptr_add(plane, y * stride), out_w)
+      return 0
+   }
+   if h * 2 == maxh && v == maxv {
+      def ib = y * stride
+      if dsw > 2 {
+         mut inv = load8(plane, ib + 0)
+         store8(row, inv, 0)
+         store8(row, (inv * 3 + load8(plane, ib + 1) + 2) >> 2, 1)
+         mut x = 1
+         mut o = 2
+         while x < dsw - 1 {
+            inv = load8(plane, ib + x) * 3
+            store8(row, (inv + load8(plane, ib + x - 1) + 1) >> 2, o)
+            store8(row, (inv + load8(plane, ib + x + 1) + 2) >> 2, o + 1)
+            o += 2
+            x += 1
+         }
+         inv = load8(plane, ib + dsw - 1)
+         store8(row, (inv * 3 + load8(plane, ib + dsw - 2) + 1) >> 2, o)
+         store8(row, inv, o + 1)
+      } else {
+         mut x = 0
+         while x < dsw {
+            def s = load8(plane, ib + x)
+            store8(row, s, x * 2)
+            store8(row, s, x * 2 + 1)
+            x += 1
+         }
+      }
+      return 0
+   }
+   if h == maxh && v * 2 == maxv {
+      def r = y >> 1
+      def bias = (y & 1) == 0 ? 1 : 2
+      mut nr = (y & 1) == 0 ? r - 1 : r + 1
+      if nr < 0 { nr = 0 }
+      if nr > dsh - 1 { nr = dsh - 1 }
+      def b0 = r * stride
+      def b1 = nr * stride
+      mut x = 0
+      while x < dsw {
+         store8(row, (load8(plane, b0 + x) * 3 + load8(plane, b1 + x) + bias) >> 2, x)
+         x += 1
+      }
+      return 0
+   }
+   if h * 2 == maxh && v * 2 == maxv {
+      def r = y >> 1
+      if dsw > 2 {
+         mut nr = (y & 1) == 0 ? r - 1 : r + 1
+         if nr < 0 { nr = 0 }
+         if nr > dsh - 1 { nr = dsh - 1 }
+         def b0 = r * stride
+         def b1 = nr * stride
+         mut thiscs = load8(plane, b0 + 0) * 3 + load8(plane, b1 + 0)
+         mut nextcs = load8(plane, b0 + 1) * 3 + load8(plane, b1 + 1)
+         store8(row, (thiscs * 4 + 8) >> 4, 0)
+         store8(row, (thiscs * 3 + nextcs + 7) >> 4, 1)
+         mut lastcs = thiscs
+         thiscs = nextcs
+         mut x = 2
+         mut o = 2
+         while x < dsw {
+            nextcs = load8(plane, b0 + x) * 3 + load8(plane, b1 + x)
+            store8(row, (thiscs * 3 + lastcs + 8) >> 4, o)
+            store8(row, (thiscs * 3 + nextcs + 7) >> 4, o + 1)
+            lastcs = thiscs
+            thiscs = nextcs
+            o += 2
+            x += 1
+         }
+         store8(row, (thiscs * 3 + lastcs + 8) >> 4, o)
+         store8(row, (thiscs * 4 + 7) >> 4, o + 1)
+      } else {
+         def ib = r * stride
+         mut x = 0
+         while x < dsw {
+            def s = load8(plane, ib + x)
+            store8(row, s, x * 2)
+            store8(row, s, x * 2 + 1)
+            x += 1
+         }
+      }
+      return 0
+   }
+   ;; Generic integral factors (int_upsample): replicate.
+   def hx = maxh / h
+   def vx = maxv / v
+   def ib = (y / vx) * stride
+   mut x = 0
+   mut o = 0
+   while x < dsw {
+      def s = load8(plane, ib + x)
+      mut k = 0
+      while k < hx {
+         store8(row, s, o)
+         o += 1
+         k += 1
+      }
+      x += 1
+   }
+   0
+}
+
+fn _jd_clamp255(int v) int {
    if v < 0 { return 0 }
    if v > 255 { return 255 }
    v
+}
+
+fn _jd_decode_native(any data) any {
+   _jd_data = __any_to_cstr(data)
+   _jd_len = data.len
+   if !_jd_nat {
+      _jd_nat = malloc(80)
+      mut i = 0
+      while i < 80 {
+         store8(_jd_nat, int(_JD_NAT.get(i)), i)
+         i += 1
+      }
+   }
+   mut qts = [0, 0, 0, 0]
+   mut dcs = [0, 0, 0, 0]
+   mut acs = [0, 0, 0, 0]
+   mut comps = []
+   mut width = 0
+   mut height = 0
+   mut progressive = false
+   mut restart = 0
+   mut saw_jfif = false
+   mut saw_adobe = false
+   mut adobe_transform = -1
+   mut maxh = 1
+   mut maxv = 1
+   mut mcux = 0
+   mut mcuy = 0
+   mut frame_ok = false
+   mut ok = true
+   _jd_pos = 2
+   while ok && _jd_pos + 4 <= _jd_len {
+      if load8(_jd_data, _jd_pos) != 255 {
+         _jd_pos += 1
+         continue
+      }
+      def m = load8(_jd_data, _jd_pos + 1)
+      if m == 255 {
+         _jd_pos += 1
+         continue
+      }
+      _jd_pos += 2
+      if m == 217 { break }
+      if m == 1 || m == 216 || (m >= 208 && m <= 215) { continue }
+      def seg = _jd_u16(_jd_pos)
+      if seg < 2 || _jd_pos + seg > _jd_len {
+         ok = false
+         break
+      }
+      def body = _jd_pos + 2
+      def seg_end = _jd_pos + seg
+      if m == 192 || m == 193 || m == 194 {
+         if frame_ok || seg < 8 {
+            ok = false
+            break
+         }
+         progressive = m == 194
+         if load8(_jd_data, body) != 8 {
+            ok = false
+            break
+         }
+         height = _jd_u16(body + 1)
+         width = _jd_u16(body + 3)
+         def nf = load8(_jd_data, body + 5)
+         if width <= 0 || height <= 0 || width > 32768 || height > 32768 || (nf != 1 && nf != 3) || seg < 8 + nf * 3 {
+            ok = false
+            break
+         }
+         mut i = 0
+         while i < nf {
+            def o = body + 6 + i * 3
+            def hv = load8(_jd_data, o + 1)
+            def h, v = hv >> 4, hv & 15
+            if h < 1 || h > 4 || v < 1 || v > 4 { ok = false }
+            comps = comps.append([load8(_jd_data, o), h, v, load8(_jd_data, o + 2) & 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            if h > maxh { maxh = h }
+            if v > maxv { maxv = v }
+            i += 1
+         }
+         if !ok { break }
+         mcux = _jd_ceil_div(width, maxh * 8)
+         mcuy = _jd_ceil_div(height, maxv * 8)
+         for c in comps {
+            def h, v = int(c.get(_C_H)), int(c.get(_C_V))
+            if maxh % h != 0 || maxv % v != 0 { ok = false }
+            def bw, bh = mcux * h, mcuy * v
+            def dsw = _jd_ceil_div(width * h, maxh)
+            def dsh = _jd_ceil_div(height * v, maxv)
+            c[_C_BW] = bw
+            c[_C_BH] = bh
+            c[_C_WIB] = _jd_ceil_div(dsw, 8)
+            c[_C_HIB] = _jd_ceil_div(dsh, 8)
+            c[_C_DSW] = dsw
+            c[_C_DSH] = dsh
+            def coef = zalloc(bw * bh * 64 * 2)
+            if !coef { ok = false }
+            c[_C_COEF] = coef
+         }
+         frame_ok = ok
+      } elif m >= 195 && m <= 207 && m != 196 && m != 200 && m != 204 {
+         ;; Lossless, hierarchical and arithmetic frames are not supported.
+         ok = false
+         break
+      } elif m == 196 {
+         mut p = body
+         while ok && p < seg_end {
+            def tc = load8(_jd_data, p) >> 4
+            def th = load8(_jd_data, p) & 15
+            if th > 3 || tc > 1 || p + 17 > seg_end {
+               ok = false
+               break
+            }
+            mut counts = []
+            mut total = 0
+            mut i = 0
+            while i < 16 {
+               def n = load8(_jd_data, p + 1 + i)
+               counts = counts.append(n)
+               total += n
+               i += 1
+            }
+            if total > 256 || p + 17 + total > seg_end {
+               ok = false
+               break
+            }
+            mut vals = []
+            i = 0
+            while i < total {
+               vals = vals.append(load8(_jd_data, p + 17 + i))
+               i += 1
+            }
+            def t = _jd_build_huff(counts, vals)
+            if !t {
+               ok = false
+               break
+            }
+            if tc == 0 {
+               if dcs.get(th) { free(dcs.get(th)) }
+               dcs[th] = t
+            } else {
+               if acs.get(th) { free(acs.get(th)) }
+               acs[th] = t
+            }
+            p += 17 + total
+         }
+      } elif m == 219 {
+         mut p = body
+         while ok && p < seg_end {
+            def pq = load8(_jd_data, p) >> 4
+            def tq = load8(_jd_data, p) & 15
+            def need = pq == 0 ? 65 : 129
+            if tq > 3 || pq > 1 || p + need > seg_end {
+               ok = false
+               break
+            }
+            def ptr t = zalloc(64 * 4)
+            if !t {
+               ok = false
+               break
+            }
+            mut k = 0
+            while k < 64 {
+               def qv = pq == 0 ? load8(_jd_data, p + 1 + k) : _jd_u16(p + 1 + k * 2)
+               store32(t, qv, load8(_jd_nat, k) * 4)
+               k += 1
+            }
+            if qts.get(tq) { free(qts.get(tq)) }
+            qts[tq] = t
+            p += need
+         }
+      } elif m == 221 {
+         restart = _jd_u16(body)
+      } elif m == 224 {
+         if seg >= 7 && load8(_jd_data, body) == 74 && load8(_jd_data, body + 1) == 70 && load8(_jd_data, body + 2) == 73 && load8(_jd_data, body + 3) == 70 && load8(_jd_data, body + 4) == 0 {
+            saw_jfif = true
+         }
+      } elif m == 238 {
+         if seg >= 14 && load8(_jd_data, body) == 65 && load8(_jd_data, body + 1) == 100 && load8(_jd_data, body + 2) == 111 && load8(_jd_data, body + 3) == 98 && load8(_jd_data, body + 4) == 101 {
+            saw_adobe = true
+            adobe_transform = load8(_jd_data, body + 11)
+         }
+      } elif m == 218 {
+         if !frame_ok {
+            ok = false
+            break
+         }
+         def ns = load8(_jd_data, body)
+         if ns < 1 || ns > 4 || seg < 6 + ns * 2 {
+            ok = false
+            break
+         }
+         mut scomps = []
+         mut i = 0
+         while i < ns {
+            def cid = load8(_jd_data, body + 1 + i * 2)
+            def tt = load8(_jd_data, body + 2 + i * 2)
+            mut found = false
+            for c in comps {
+               if !found && int(c.get(_C_ID)) == cid {
+                  c[_C_TD] = (tt >> 4) & 3
+                  c[_C_TA] = tt & 3
+                  scomps = scomps.append(c)
+                  found = true
+               }
+            }
+            if !found { ok = false }
+            i += 1
+         }
+         if !ok { break }
+         def so = body + 1 + ns * 2
+         def ss = load8(_jd_data, so)
+         def se = load8(_jd_data, so + 1)
+         def ah = load8(_jd_data, so + 2) >> 4
+         def al = load8(_jd_data, so + 2) & 15
+         if progressive {
+            if ss > se || se > 63 || (ss == 0 && se != 0) || (ss != 0 && ns != 1) || al > 13 {
+               ok = false
+               break
+            }
+         }
+         _jd_pos = seg_end
+         if !_jd_decode_scan(comps, scomps, dcs, acs, ss, se, ah, al, progressive, restart, mcux, mcuy) {
+            ok = false
+            break
+         }
+         _jd_skip_to_marker()
+         continue
+      }
+      _jd_pos = seg_end
+   }
+   if !ok || !frame_ok {
+      _jd_free_frame(comps, qts, dcs, acs)
+      _jd_data = 0
+      return 0
+   }
+   ;; Inverse DCT every block into per-component sample planes.
+   def ptr ws = malloc(64 * 8)
+   for c in comps {
+      def ptr qt = __ffi_untag_ptr(qts.get(int(c.get(_C_TQ))))
+      if !qt { ok = false }
+      if ok {
+         def bw, bh = int(c.get(_C_BW)), int(c.get(_C_BH))
+         def stride = bw * 8
+         def ptr plane = malloc(stride * bh * 8 + 16)
+         c[_C_PLANE] = plane
+         if !plane { ok = false }
+         if ok {
+            def ptr coef = __ffi_untag_ptr(c.get(_C_COEF))
+            def hib = int(c.get(_C_HIB))
+            def wib = int(c.get(_C_WIB))
+            mut by = 0
+            while by < hib {
+               mut bx = 0
+               while bx < wib {
+                  _jd_idct_block(coef, (by * bw + bx) * 64, qt, ws, plane, by * 8 * stride + bx * 8, stride)
+                  bx += 1
+               }
+               by += 1
+            }
+         }
+      }
+   }
+   free(ws)
+   if !ok {
+      _jd_free_frame(comps, qts, dcs, acs)
+      _jd_data = 0
+      return 0
+   }
+   mut rgb_space = false
+   if comps.len == 3 {
+      if saw_jfif {
+         rgb_space = false
+      } elif saw_adobe {
+         rgb_space = adobe_transform == 0
+      } else {
+         rgb_space = int(comps.get(0).get(_C_ID)) == 82 && int(comps.get(1).get(_C_ID)) == 71 && int(comps.get(2).get(_C_ID)) == 66
+      }
+   }
+   def pix_len = width * height * 4
+   def ptr pix = malloc(pix_len + 32)
+   def row_w = mcux * maxh * 8 + 16
+   def ptr r0 = malloc(row_w)
+   def ptr r1 = malloc(row_w)
+   def ptr r2 = malloc(row_w)
+   if !pix || !r0 || !r1 || !r2 {
+      free(pix, r0, r1, r2)
+      _jd_free_frame(comps, qts, dcs, acs)
+      _jd_data = 0
+      return 0
+   }
+   def nc = comps.len
+   mut y = 0
+   while y < height {
+      _jd_up_row(comps.get(0), y, maxh, maxv, width, r0)
+      def ob = y * width * 4
+      if nc == 1 {
+         mut x = 0
+         while x < width {
+            def g = load8(r0, x)
+            store32(pix, g | (g << 8) | (g << 16) | 4278190080, ob + x * 4)
+            x += 1
+         }
+      } else {
+         _jd_up_row(comps.get(1), y, maxh, maxv, width, r1)
+         _jd_up_row(comps.get(2), y, maxh, maxv, width, r2)
+         mut x = 0
+         if rgb_space {
+            while x < width {
+               store32(pix, load8(r0, x) | (load8(r1, x) << 8) | (load8(r2, x) << 16) | 4278190080, ob + x * 4)
+               x += 1
+            }
+         } else {
+            while x < width {
+               def yy = load8(r0, x)
+               def cb = load8(r1, x) - 128
+               def cr = load8(r2, x) - 128
+               def rr = _jd_clamp255(yy + ((91881 * cr + 32768) >> 16))
+               def gg = _jd_clamp255(yy + ((-22554 * cb + 32768 - 46802 * cr) >> 16))
+               def bb = _jd_clamp255(yy + ((116130 * cb + 32768) >> 16))
+               store32(pix, rr | (gg << 8) | (bb << 16) | 4278190080, ob + x * 4)
+               x += 1
+            }
+         }
+      }
+      y += 1
+   }
+   free(r0, r1, r2)
+   _jd_free_frame(comps, qts, dcs, acs)
+   _jd_data = 0
+   _jd_result(init_str(pix, pix_len), width, height)
+}
+
+fn decode(any data) any {
+   "Decodes a baseline or progressive JPEG byte string into an RGBA image dictionary."
+   if !is_str(data) || data.len < 4 { return 0 }
+   if load8(data, 0) != 255 || load8(data, 1) != 216 { return 0 }
+   if _jd_oracle("turbojpeg") { return _jpeg_decode_turbo(data) }
+   _jd_decode_native(data)
 }
 
 fn _m_hm(list b, list val_list) list {
@@ -136,1202 +1167,6 @@ fn _m_hm(list b, list val_list) list {
       lIdx += 1
    }
    return [cm, sm]
-}
-
-fn _h_new(list ctx) int {
-   mut nodeList = ctx.get(0)
-   def idx = nodeList.len
-   mut n = list(4)
-   n = n.append(0)
-   n = n.append(0)
-   n = n.append(-1)
-   n = n.append(-1)
-   nodeList = nodeList.append(n)
-   ctx[0] = nodeList
-   return idx
-}
-
-fn _h_add(list ctx, int root, int code, int len_bits, int sym) any {
-   mut cur = root
-   mut iBit = len_bits
-   while iBit > 0 {
-      def nodeList = ctx.get(0)
-      def nObj = nodeList.get(cur)
-      def bitVal = (code >> (iBit - 1)) & 1
-      if bitVal {
-         mut rVal = nObj.get(3)
-         if rVal == -1 {
-            rVal = _h_new(ctx)
-            def nUpd = ctx.get(0).get(cur)
-            nUpd[3] = rVal
-         }
-         cur = rVal
-      } else {
-         mut lVal = nObj.get(2)
-         if lVal == -1 {
-            lVal = _h_new(ctx)
-            def nUpd = ctx.get(0).get(cur)
-            nUpd[2] = lVal
-         }
-         cur = lVal
-      }
-      iBit -= 1
-   }
-   def nodeListF = ctx.get(0)
-   def leaf = nodeListF.get(cur)
-   leaf[0] = sym
-   leaf[1] = 1
-   0
-}
-
-fn _h_parse(any data, int off) list {
-   mut ctx = list(0)
-   ctx = ctx.append(list(512))
-   _h_new(ctx)
-   mut counts = list(16)
-   mut iC = 0
-   while iC < 16 {
-      counts = counts.append(load8(data, (off + iC)))
-      iC += 1
-   }
-   mut pPtr = off + 16
-   mut cvVal = 0
-   mut clIdx = 1
-   while clIdx <= 16 {
-      def cntVal = counts.get((clIdx - 1))
-      mut j = 0
-      while j < cntVal {
-         _h_add(ctx, 0, cvVal, clIdx, load8(data, pPtr))
-         pPtr += 1
-         cvVal += 1
-         j += 1
-      }
-      cvVal = cvVal << 1
-      clIdx += 1
-   }
-   return [ctx.get(0), (pPtr - off)]
-}
-
-fn _h_res(any symbol, any stream) list {
-   "Packs a Huffman decode result as [symbol, bitstream state]."
-   [symbol, stream]
-}
-
-fn _h_dec(list nodes, list bs) list {
-   mut cur = 0
-   mut bs2 = bs
-   while 1 {
-      def bl = bs2.get(3)
-      if bl == 0 {
-         def db = bs2.get(0)
-         def bp = bs2.get(1)
-         if bp >= db.len { return _h_res(-1, bs2) }
-         def cV = load8(db, bp)
-         bp += 1
-         if cV == 255 {
-            if bp < db.len { if load8(db, bp) == 0 { bp += 1 } }
-         }
-         bs2 = [bs2.get(0), bp, cV, 8, bs2.get(4)]
-         bl = 8
-      }
-      bl -= 1
-      def bit = (bs2.get(2) >> bl) & 1
-      bs2 = [bs2.get(0), bs2.get(1), bs2.get(2), bl, bs2.get(4)]
-      def n = nodes.get(cur)
-      if bit { cur = n.get(3) } else { cur = n.get(2) }
-      if cur == -1 { return _h_res(-1, bs2) }
-      def cn = nodes.get(cur)
-      if cn.get(1) { return _h_res(cn.get(0), bs2) }
-   }
-}
-
-fn _bs_m(any data, int start) list {
-   return [data, start, 0, 0, 0]
-}
-
-fn _bs_skip_restart(list bs, int expected_rst=-1) list {
-   if !is_list(bs) { return [false, bs] }
-   def db = bs.get(0)
-   def bp = bs.get(1)
-   if !is_str(db) || bp < 0 || bp + 1 >= db.len { return [false, bs] }
-   while bp + 1 < db.len && load8(db, bp) == 255 && load8(db, bp + 1) == 255 { bp += 1 }
-   if bp + 1 >= db.len || load8(db, bp) != 255 { return [false, bs] }
-   def mk = load8(db, bp + 1)
-   if mk < 208 || mk > 215 { return [false, bs] }
-   if expected_rst >= 0 && mk != (208 + (expected_rst & 7)) { return [false, bs] }
-   bp += 2
-   return [true, [db, bp, bs.get(2), 0, bs.get(4)]]
-}
-
-fn _bs_gbs(list bs, int n) list {
-   mut v = 0
-   mut iCount = 0
-   mut bs2 = bs
-   while iCount < n {
-      def bl = bs2.get(3)
-      if bl == 0 {
-         def db = bs2.get(0)
-         def bp = bs2.get(1)
-         if bp < db.len {
-            def cV = load8(db, bp)
-            bp += 1
-            if cV == 255 {
-               if bp < db.len { if load8(db, bp) == 0 { bp += 1 } }
-            }
-            bs2 = [db, bp, cV, 8, bs2.get(4)]
-            bl = 8
-         } else {
-            break
-         }
-      }
-      bl -= 1
-      v = (v << 1) | ((bs2.get(2) >> bl) & 1)
-      bs2 = [bs2.get(0), bs2.get(1), bs2.get(2), bl, bs2.get(4)]
-      iCount += 1
-   }
-   return [v, bs2]
-}
-
-fn _d_cf(int sz, int bits) int {
-   if sz == 0 { return 0 }
-   if (bits >> (sz - 1)) & 1 { return bits }
-   return bits - (1 << sz) + 1
-}
-
-fn _jpeg_find_next_marker(any data, int start) int {
-   if !is_str(data) { return data.len }
-   mut i = start
-   def n = data.len
-   while i + 1 < n {
-      def b = load8(data, i)
-      if b != 255 {
-         i += 1
-         continue
-      }
-      mut j = i + 1
-      while j < n && load8(data, j) == 255 { j += 1 }
-      if j >= n { return n }
-      def c = load8(data, j)
-      if c == 0 {
-         i = j + 1
-         continue
-      }
-      if c >= 208 && c <= 215 {
-         i = j + 1
-         continue
-      }
-      return i
-   }
-   n
-}
-
-fn _jpeg_prog_block_dims(int wVal, int hVal, int mh, int mv, int hs, int vs) list {
-   def mcu_w, mcu_h = mh * 8, mv * 8
-   def bw, bh = max(1, ((wVal + mcu_w - 1) / mcu_w) * hs), max(1, ((hVal + mcu_h - 1) / mcu_h) * vs)
-   [bw, bh, bw * bh]
-}
-
-fn _jpeg_prog_alloc_component(int wVal, int hVal, int mh, int mv, any dobj) list {
-   def hs, vs = int(dobj.get(1, 1)), int(dobj.get(2, 1))
-   def dims = _jpeg_prog_block_dims(wVal, hVal, mh, mv, hs, vs)
-   def bw = int(dims.get(0, 0))
-   def bh = int(dims.get(1, 0))
-   def full_blocks = max(1, ((wVal + 7) / 8) * ((hVal + 7) / 8))
-   def blocks = max(int(dims.get(2, 0)), full_blocks)
-   def coeff_bytes = blocks * 64 * 4
-   if coeff_bytes <= 0 || coeff_bytes > (256 * 1024 * 1024) { return [bw, bh, blocks, 0] }
-   def coeff = malloc(coeff_bytes)
-   if !coeff { return [bw, bh, blocks, 0] }
-   mut zi = 0
-   while zi < coeff_bytes {
-      store8(coeff, 0, zi)
-      zi += 1
-   }
-   [bw, bh, blocks, coeff]
-}
-
-fn _jpeg_prog_coeff_at(any coeff, int block_idx, int pos) int {
-   mut v = load32(coeff, (block_idx * 64 + pos) * 4)
-   if v >= 2147483648 { v -= 4294967296 }
-   v
-}
-
-fn _jpeg_prog_set_coeff(any coeff, int block_idx, int pos, any value) any {
-   store32(coeff, int(value), (block_idx * 64 + pos) * 4)
-   0
-}
-
-fn _jpeg_prog_refine_nonzero(any coeff, int block_idx, int pos, int al, list bs) list {
-   def cur = _jpeg_prog_coeff_at(coeff, block_idx, pos)
-   if cur == 0 { return bs }
-   def bit_res = _bs_gbs(bs, 1)
-   def bit = bit_res.get(0)
-   def bs2 = bit_res.get(1)
-   if bit == 0 { return bs2 }
-   def step = 1 << al
-   if cur > 0 {
-      if (cur & step) == 0 { _jpeg_prog_set_coeff(coeff, block_idx, pos, cur + step) }
-   } else {
-      def mag = -cur
-      if (mag & step) == 0 { _jpeg_prog_set_coeff(coeff, block_idx, pos, cur - step) }
-   }
-   bs2
-}
-
-fn _jpeg_prog_render_component(any plane, int plane_len, int plane_w, any coeff, any qtbl, int bw, int bh, int step_x, int step_y) any {
-   if !plane || !coeff || bw <= 0 || bh <= 0 || !is_list(qtbl) { return 0 }
-   mut cf = pbin.zero_list(64)
-   mut blk = pbin.zero_list(64)
-   mut nat = pbin.zero_list(64)
-   mut by = 0
-   while by < bh {
-      mut bx = 0
-      while bx < bw {
-         def bi = by * bw + bx
-         mut k = 0
-         while k < 64 {
-            cf[k] = _jpeg_prog_coeff_at(coeff, bi, k)
-            k += 1
-         }
-         def off = (by * 8 * step_y * plane_w) + (bx * 8 * step_x)
-         _idct(cf, qtbl, plane, plane_len, off, step_x, step_y, plane_w, blk, nat)
-         bx += 1
-      }
-      by += 1
-   }
-   0
-}
-
-fn _jpeg_alloc_planes(int plane_sz) any {
-   def alloc_sz = plane_sz + 32
-   def cy_raw = malloc(alloc_sz)
-   def ccb_raw = malloc(alloc_sz)
-   def ccr_raw = malloc(alloc_sz)
-   if !cy_raw || !ccb_raw || !ccr_raw {
-      if cy_raw { free(cy_raw) }
-      if ccb_raw { free(ccb_raw) }
-      if ccr_raw { free(ccr_raw) }
-      return 0
-   }
-   def cyB = init_str(cy_raw, plane_sz)
-   def ccbB = init_str(ccb_raw, plane_sz)
-   def ccrB = init_str(ccr_raw, plane_sz)
-   mut i = 0
-   while i < plane_sz {
-      store8(cyB, 128, i)
-      store8(ccbB, 128, i)
-      store8(ccrB, 128, i)
-      i += 1
-   }
-   [cyB, ccbB, ccrB]
-}
-
-fn _jpeg_planes_to_rgba(any cyB, any ccbB, any ccrB, int wVal, int hVal) any {
-   def tpx = wVal * hVal
-   def pix_raw = malloc(tpx * 4 + 32)
-   if !pix_raw { return 0 }
-   def pix = init_str(pix_raw, (tpx * 4))
-   mut kL = 0
-   while kL + 4 <= tpx {
-      def y0, y1 = load8(cyB, kL), load8(cyB, kL + 1)
-      def y2, y3 = load8(cyB, kL + 2), load8(cyB, kL + 3)
-      def cb0, cb1 = load8(ccbB, kL) - 128, load8(ccbB, kL + 1) - 128
-      def cb2, cb3 = load8(ccbB, kL + 2) - 128, load8(ccbB, kL + 3) - 128
-      def cr0, cr1 = load8(ccrB, kL) - 128, load8(ccrB, kL + 1) - 128
-      def cr2, cr3 = load8(ccrB, kL + 2) - 128, load8(ccrB, kL + 3) - 128
-      def r0, g0 = y0 + (cr0 * 1436) / 1024, y0 - (cb0 * 352) / 1024 - (cr0 * 731) / 1024
-      def b0 = y0 + (cb0 * 1815) / 1024
-      def r1 = y1 + (cr1 * 1436) / 1024
-      def g1 = y1 - (cb1 * 352) / 1024 - (cr1 * 731) / 1024
-      def b1 = y1 + (cb1 * 1815) / 1024
-      def r2 = y2 + (cr2 * 1436) / 1024
-      def g2 = y2 - (cb2 * 352) / 1024 - (cr2 * 731) / 1024
-      def b2 = y2 + (cb2 * 1815) / 1024
-      def r3 = y3 + (cr3 * 1436) / 1024
-      def g3 = y3 - (cb3 * 352) / 1024 - (cr3 * 731) / 1024
-      def b3 = y3 + (cb3 * 1815) / 1024
-      def d0 = kL * 4
-      store32(pix, _c_u8(r0)|(_c_u8(g0)<<8)|(_c_u8(b0)<<16)|(255<<24), d0)
-      store32(pix, _c_u8(r1)|(_c_u8(g1)<<8)|(_c_u8(b1)<<16)|(255<<24), d0+4)
-      store32(pix, _c_u8(r2)|(_c_u8(g2)<<8)|(_c_u8(b2)<<16)|(255<<24), d0+8)
-      store32(pix, _c_u8(r3)|(_c_u8(g3)<<8)|(_c_u8(b3)<<16)|(255<<24), d0+12)
-      kL = kL + 4
-   }
-   while kL < tpx {
-      def y = load8(cyB, kL)
-      def cb = load8(ccbB, kL) - 128
-      def cr = load8(ccrB, kL) - 128
-      def r = y + (cr * 1436) / 1024
-      def g = y - (cb * 352) / 1024 - (cr * 731) / 1024
-      def b = y + (cb * 1815) / 1024
-      def d = kL * 4
-      store32(pix, _c_u8(r)|(_c_u8(g)<<8)|(_c_u8(b)<<16)|(255<<24), d)
-      kL += 1
-   }
-   pix
-}
-
-fn _jpeg_image_result(any pix, int wVal, int hVal) any {
-   mut rd = dict(8)
-   rd = rd.set("data", pix)
-   rd = rd.set("width", wVal)
-   rd = rd.set("height", hVal)
-   rd = rd.set("channels", 4)
-   rd
-}
-
-fn _jpeg_prog_component_info(int wVal, int hVal, int mh, int mv, list cidMap, list cord) any {
-   mut comp_info = dict(16)
-   def cord_n = cord.len
-   mut ci = 0
-   while ci < cord_n {
-      def cid = cord.get(ci, -1)
-      def dobj = cidMap.get(cid)
-      if is_list(dobj) {
-         def alloc = _jpeg_prog_alloc_component(wVal, hVal, mh, mv, dobj)
-         def bw = int(alloc.get(0, 0))
-         def bh = int(alloc.get(1, 0))
-         def coeff = alloc.get(3, 0)
-         if coeff {
-            mut nd = list(6)
-            nd = nd.append(dobj.get(0, 0))
-            nd = nd.append(dobj.get(1, 1))
-            nd = nd.append(dobj.get(2, 1))
-            nd = nd.append(bw)
-            nd = nd.append(bh)
-            nd = nd.append(coeff)
-            comp_info = comp_info.set(cid, nd)
-         }
-      }
-      ci += 1
-   }
-   comp_info
-}
-
-fn _jpeg_progressive_result(list planes, int plane_sz, int wVal, int hVal, int mh, int mv, list cord, any comp_info, list qts) any {
-   def cyB, ccbB = planes.get(0), planes.get(1)
-   def ccrB = planes.get(2)
-   mut Yid = 1
-   if cord.len > 0 { Yid = cord.get(0) }
-   mut Cbid = Yid
-   if cord.len > 1 { Cbid = cord.get(1) }
-   mut Crid = Cbid
-   if cord.len > 2 { Crid = cord.get(2) }
-   mut yInfo = comp_info.get(Yid, 0)
-   mut cbInfo = comp_info.get(Cbid, 0)
-   mut crInfo = comp_info.get(Crid, 0)
-   if !is_list(yInfo) || !is_list(cbInfo) || !is_list(crInfo) {
-      free(cyB) free(ccbB) free(ccrB)
-      return 0
-   }
-   def yCoeff = yInfo.get(5, 0)
-   def cbCoeff = cbInfo.get(5, 0)
-   def crCoeff = crInfo.get(5, 0)
-   def yQt = qts.get(int(yInfo.get(0, 0)), 0)
-   def cbQt = qts.get(int(cbInfo.get(0, 0)), 0)
-   def crQt = qts.get(int(crInfo.get(0, 0)), 0)
-   def yStepX = max(1, mh / max(1, int(yInfo.get(1, 1))))
-   def yStepY = max(1, mv / max(1, int(yInfo.get(2, 1))))
-   def cbStepX = max(1, mh / max(1, int(cbInfo.get(1, 1))))
-   def cbStepY = max(1, mv / max(1, int(cbInfo.get(2, 1))))
-   def crStepX = max(1, mh / max(1, int(crInfo.get(1, 1))))
-   def crStepY = max(1, mv / max(1, int(crInfo.get(2, 1))))
-   _jpeg_prog_render_component(cyB, plane_sz, wVal, yCoeff, yQt, int(yInfo.get(3, 0)), int(yInfo.get(4, 0)), yStepX, yStepY)
-   _jpeg_prog_render_component(ccbB, plane_sz, wVal, cbCoeff, cbQt, int(cbInfo.get(3, 0)), int(cbInfo.get(4, 0)), cbStepX, cbStepY)
-   _jpeg_prog_render_component(ccrB, plane_sz, wVal, crCoeff, crQt, int(crInfo.get(3, 0)), int(crInfo.get(4, 0)), crStepX, crStepY)
-   def pix = _jpeg_planes_to_rgba(cyB, ccbB, ccrB, wVal, hVal)
-   def rd = _jpeg_image_result(pix, wVal, hVal)
-   free(cyB, ccbB, ccrB)
-   rd
-}
-
-fn _jpeg_prog_decode_interleaved_dc(int wVal, int hVal, int mh, int mv, any comp_info, list hdc, any comps, any comp_meta, int comps_n, int comp_meta_n, int ah, int al, list bs) any {
-   mut pdc_map = dict(8)
-   mut mcy = 0
-   while (mcy * 8 * mv) < hVal {
-      mut mcx = 0
-      while (mcx * 8 * mh) < wVal {
-         mut cii = 0
-         while cii < comps_n {
-            def cid = comps.get(cii, -1)
-            def info = comp_info.get(cid, 0)
-            if is_list(info) {
-               mut meta = 0
-               if cii < comp_meta_n { meta = comp_meta.get(cii, 0) }
-               def hs, vs = int(info.get(1, 1)), int(info.get(2, 1))
-               mut dcid = 0
-               mut dh = 0
-               if is_list(meta) {
-                  dcid = int(meta.get(1, 0))
-                  dh = meta.get(3, 0)
-               }
-               def bw = int(info.get(3, 0))
-               def coeff = info.get(5, 0)
-               if !dh { dh = hdc.get(dcid, 0) }
-               mut pdc = int(pdc_map.get(cid, 0))
-               mut vb = 0
-               while vb < vs {
-                  mut hb = 0
-                  while hb < hs {
-                     def bi = (mcy * vs + vb) * bw + (mcx * hs + hb)
-                     if bi >= 0 && bi < (bw * int(info.get(4, 0))) {
-                        if ah == 0 {
-                           def sz_res = _h_dec(dh, bs)
-                           def sz = sz_res.get(0)
-                           def bs2 = sz_res.get(1)
-                           if sz < 0 { break }
-                           def bits_res = _bs_gbs(bs2, sz)
-                           def bits = bits_res.get(0)
-                           def bs3 = bits_res.get(1)
-                           def d_val = _d_cf(sz, bits)
-                           pdc = pdc + d_val
-                           _jpeg_prog_set_coeff(coeff, bi, 0, pdc << al)
-                           bs = bs3
-                        } else {
-                           def bit_res = _bs_gbs(bs, 1)
-                           def bit = bit_res.get(0)
-                           def bs2 = bit_res.get(1)
-                           if bit != 0 {
-                              def cur = _jpeg_prog_coeff_at(coeff, bi, 0)
-                              _jpeg_prog_set_coeff(coeff, bi, 0, cur | (1 << al))
-                           }
-                           bs = bs2
-                        }
-                     }
-                     hb += 1
-                  }
-                  vb += 1
-               }
-               pdc_map = pdc_map.set(cid, pdc)
-            }
-            cii += 1
-         }
-         mcx += 1
-      }
-      mcy += 1
-   }
-   0
-}
-
-fn _jpeg_prog_ac_first_block(any coeff, int bi, int ss, int se, int al, any ah_tbl, list bs0) list {
-   "Decodes one first-pass AC band; returns [pending EOB run, bitstream] or [-1, bitstream]."
-   mut bs = bs0
-   mut k = ss
-   while k <= se {
-      def sym_res = _h_dec(ah_tbl, bs)
-      def sym = int(sym_res.get(0))
-      bs = sym_res.get(1)
-      if sym < 0 { return [-1, bs] }
-      def run = sym >> 4
-      def size = sym & 15
-      if size == 0 {
-         if run < 15 {
-            mut eob = (1 << run) - 1
-            if run > 0 {
-               def extra = _bs_gbs(bs, run)
-               eob += int(extra.get(0))
-               bs = extra.get(1)
-            }
-            return [eob, bs]
-         }
-         k += 16
-         continue
-      }
-      k += run
-      if k > se { break }
-      def bits_res = _bs_gbs(bs, size)
-      bs = bits_res.get(1)
-      _jpeg_prog_set_coeff(coeff, bi, k, _d_cf(size, int(bits_res.get(0))) * (1 << al))
-      k += 1
-   }
-   [0, bs]
-}
-
-fn _jpeg_prog_ac_refine_block(any coeff, int bi, int ss, int se, int al, any ah_tbl, list bs0, int eobrun0) list {
-   "Applies one AC refinement band; returns [pending EOB run, bitstream] or [-1, bitstream]."
-   mut bs = bs0
-   mut eobrun = eobrun0
-   mut k = ss
-   def p1 = 1 << al
-   if eobrun == 0 {
-      while k <= se {
-         def sym_res = _h_dec(ah_tbl, bs)
-         def sym = int(sym_res.get(0))
-         bs = sym_res.get(1)
-         if sym < 0 { return [-1, bs] }
-         mut run = sym >> 4
-         def size = sym & 15
-         mut value = 0
-         if size != 0 {
-            def bit_res = _bs_gbs(bs, 1)
-            bs = bit_res.get(1)
-            value = int(bit_res.get(0)) != 0 ? p1 : 0 - p1
-         } elif run != 15 {
-            eobrun = 1 << run
-            if run > 0 {
-               def extra = _bs_gbs(bs, run)
-               eobrun += int(extra.get(0))
-               bs = extra.get(1)
-            }
-            break
-         }
-         while k <= se {
-            if _jpeg_prog_coeff_at(coeff, bi, k) != 0 {
-               bs = _jpeg_prog_refine_nonzero(coeff, bi, k, al, bs)
-            } else {
-               if run == 0 { break }
-               run -= 1
-            }
-            k += 1
-         }
-         if value != 0 && k <= se { _jpeg_prog_set_coeff(coeff, bi, k, value) }
-         k += 1
-      }
-   }
-   if eobrun > 0 {
-      while k <= se {
-         if _jpeg_prog_coeff_at(coeff, bi, k) != 0 {
-            bs = _jpeg_prog_refine_nonzero(coeff, bi, k, al, bs)
-         }
-         k += 1
-      }
-      eobrun -= 1
-   }
-   [eobrun, bs]
-}
-
-fn _jpeg_prog_decode_ac_raster(any coeff, int stride, int blocks_w, int blocks_h, int ss, int se, int ah, int al, any ah_tbl, list bs0) any {
-   "Decodes a non-interleaved AC scan over the component's natural block raster."
-   mut bs = bs0
-   mut eobrun = 0
-   mut by = 0
-   while by < blocks_h {
-      mut bx = 0
-      while bx < blocks_w {
-         def bi = by * stride + bx
-         if ah == 0 && eobrun > 0 {
-            eobrun -= 1
-         } else {
-            def res = ah == 0 ? _jpeg_prog_ac_first_block(coeff, bi, ss, se, al, ah_tbl, bs) : _jpeg_prog_ac_refine_block(coeff, bi, ss, se, al, ah_tbl, bs, eobrun)
-            eobrun = int(res.get(0))
-            bs = res.get(1)
-            if eobrun < 0 { return 0 }
-         }
-         bx += 1
-      }
-      by += 1
-   }
-   0
-}
-
-fn _jpeg_prog_decode_dc_raster(any coeff, int stride, int blocks_w, int blocks_h, int ah, int al, any dc_tbl, list bs0) any {
-   "Decodes a non-interleaved DC scan over the component's natural block raster."
-   mut bs = bs0
-   mut pdc = 0
-   mut by = 0
-   while by < blocks_h {
-      mut bx = 0
-      while bx < blocks_w {
-         def bi = by * stride + bx
-         if ah == 0 {
-            def sz_res = _h_dec(dc_tbl, bs)
-            def sz = int(sz_res.get(0))
-            if sz < 0 { return 0 }
-            def bits_res = _bs_gbs(sz_res.get(1), sz)
-            bs = bits_res.get(1)
-            pdc += _d_cf(sz, int(bits_res.get(0)))
-            _jpeg_prog_set_coeff(coeff, bi, 0, pdc * (1 << al))
-         } else {
-            def bit_res = _bs_gbs(bs, 1)
-            bs = bit_res.get(1)
-            if int(bit_res.get(0)) != 0 {
-               _jpeg_prog_set_coeff(coeff, bi, 0, _jpeg_prog_coeff_at(coeff, bi, 0) | (1 << al))
-            }
-         }
-         bx += 1
-      }
-      by += 1
-   }
-   0
-}
-
-fn _jpeg_decode_progressive(any data, int wVal, int hVal, int mh, int mv, list qts, list hdc, list hac, list cidMap, list cord, list scan_list) any {
-   def tpx = wVal * hVal
-   def mcu_w = mh * 8
-   def mcu_h = mv * 8
-   def plane_sz = ((wVal + mcu_w - 1) / mcu_w) * mcu_w * ((hVal + mcu_h - 1) / mcu_h) * mcu_h
-   def planes = _jpeg_alloc_planes(plane_sz)
-   if !planes { return 0 }
-   def comp_info = _jpeg_prog_component_info(wVal, hVal, mh, mv, cidMap, cord)
-   def max_scan = _jpeg_prog_max_scan()
-   def scan_list_n = scan_list.len
-   mut si = 0
-   while si < scan_list_n {
-      if max_scan > 0 && si >= max_scan { break }
-      def scan = scan_list.get(si, 0)
-      if is_list(scan) && scan.len >= 8 {
-         def scan_start = int(scan.get(0, 0))
-         def comps = scan.get(2, 0)
-         def comp_meta = scan.get(3, 0)
-         def ss = int(scan.get(4, 0))
-         def se = int(scan.get(5, 0))
-         def ah = int(scan.get(6, 0))
-         def al = int(scan.get(7, 0))
-         def bs = _bs_m(data, scan_start)
-         def comps_n = is_list(comps) ? comps.len : 0
-         def comp_meta_n = is_list(comp_meta) ? comp_meta.len : 0
-         def interleaved = comps_n > 1
-         if interleaved && ss == 0 {
-            _jpeg_prog_decode_interleaved_dc(wVal, hVal, mh, mv, comp_info, hdc, comps, comp_meta, comps_n, comp_meta_n, ah, al, bs)
-            si += 1
-            continue
-         }
-         mut cii = 0
-         while cii < comps_n {
-            def cid = comps.get(cii, -1)
-            def info = comp_info.get(cid, 0)
-            if is_list(info) {
-               mut meta = 0
-               if cii < comp_meta_n { meta = comp_meta.get(cii, 0) }
-               def hs, vs = int(info.get(1, 1)), int(info.get(2, 1))
-               mut dcid, acid = 0, 0
-               mut dh = 0
-               mut ah_tbl = 0
-               if is_list(meta) {
-                  dcid, acid = int(meta.get(1, 0)), int(meta.get(2, 0))
-                  dh, ah_tbl = meta.get(3, 0), meta.get(4, 0)
-               }
-               def bw, bh = int(info.get(3, 0)), int(info.get(4, 0))
-               def coeff = info.get(5, 0)
-               if !dh { dh = hdc.get(dcid, 0) }
-               if !ah_tbl { ah_tbl = hac.get(acid, 0) }
-               mut pdc = 0
-               ;; A non-interleaved scan covers the component natural size, not its MCU-padded plane.
-               def blocks_w = (((wVal * hs + mh - 1) / mh) + 7) / 8
-               def blocks_h = (((hVal * vs + mv - 1) / mv) + 7) / 8
-               if ss > 0 {
-                  _jpeg_prog_decode_ac_raster(coeff, bw, min(blocks_w, bw), min(blocks_h, bh), ss, se, ah, al, ah_tbl, bs)
-               } else {
-                  _jpeg_prog_decode_dc_raster(coeff, bw, min(blocks_w, bw), min(blocks_h, bh), ah, al, dh, bs)
-               }
-            }
-            cii += 1
-         }
-      }
-      si += 1
-   }
-   _jpeg_progressive_result(planes, plane_sz, wVal, hVal, mh, mv, cord, comp_info, qts)
-}
-
-def _JIDCT_CONST_BITS = 13
-def _JIDCT_PASS1_BITS = 2
-def _JIDCT_FIX_0_298631336 = 2446
-def _JIDCT_FIX_0_390180644 = 3196
-def _JIDCT_FIX_0_541196100 = 4433
-def _JIDCT_FIX_0_765366865 = 6270
-def _JIDCT_FIX_0_899976223 = 7373
-def _JIDCT_FIX_1_175875602 = 9633
-def _JIDCT_FIX_1_501321110 = 12299
-def _JIDCT_FIX_1_847759065 = 15137
-def _JIDCT_FIX_1_961570560 = 16069
-def _JIDCT_FIX_2_053119869 = 16819
-def _JIDCT_FIX_2_562915447 = 20995
-def _JIDCT_FIX_3_072711026 = 25172
-
-fn _jpeg_descale(int v, int n) int {
-   if n <= 0 { return v }
-   def add = 1 << (n - 1)
-   if v >= 0 { return (v + add) >> n }
-   -(((-v) + add) >> n)
-}
-
-fn _idct_has_ac(list cf) bool {
-   mut ci = 1
-   while ci < 64 {
-      if cf.get(ci) != 0 { return true }
-      ci += 1
-   }
-   false
-}
-
-fn _idct_store_sample(any out, int out_len, int plane_w, int off, int step_x, int step_y, int x, int y, int fv) any {
-   def py, px = (off / plane_w) + y * step_y, (off % plane_w) + x * step_x
-   mut dy = 0
-   while dy < step_y {
-      mut dx = 0
-      while dx < step_x {
-         def pidx = (py + dy) * plane_w + (px + dx)
-         if pidx < out_len { store8(out, fv, pidx) }
-         dx += 1
-      }
-      dy += 1
-   }
-   0
-}
-
-fn _idct_store_dc(list cf, list qt, any out, int out_len, int off, int step_x, int step_y, int plane_w) any {
-   def dcv = cf.get(0) * qt.get(0)
-   def fv = _c_u8(_jpeg_descale(dcv, 3) + 128)
-   mut y = 0
-   while y < 8 {
-      mut x = 0
-      while x < 8 {
-         _idct_store_sample(out, out_len, plane_w, off, step_x, step_y, x, y, fv)
-         x += 1
-      }
-      y += 1
-   }
-   0
-}
-
-fn _idct_prepare_block(list cf, list qt, list blk, list natural) any {
-   mut kIdx = 0
-   while kIdx < 64 {
-      blk.set(kIdx, cf.get(kIdx) * qt.get(kIdx))
-      kIdx += 1
-   }
-   kIdx = 0
-   while kIdx < 64 {
-      natural.set(_ZZ.get(kIdx), blk.get(kIdx))
-      kIdx += 1
-   }
-   0
-}
-
-fn _idct_pass_columns(list blk, list natural) any {
-   mut col = 0
-   while col < 8 {
-      def c1, c2 = natural.get(8 + col), natural.get(16 + col)
-      def c3, c4 = natural.get(24 + col), natural.get(32 + col)
-      def c5, c6 = natural.get(40 + col), natural.get(48 + col)
-      def c7 = natural.get(56 + col)
-      if c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0 && c5 == 0 && c6 == 0 && c7 == 0 {
-         def dcval = natural.get(col) << _JIDCT_PASS1_BITS
-         mut ry = 0
-         while ry < 8 {
-            blk.set(ry * 8 + col, dcval)
-            ry += 1
-         }
-         col += 1
-         continue
-      }
-      mut z2, z3 = natural.get(16 + col), natural.get(48 + col)
-      mut z1 = (z2 + z3) * _JIDCT_FIX_0_541196100
-      mut tmp2 = z1 + z3 * (-_JIDCT_FIX_1_847759065)
-      mut tmp3 = z1 + z2 * _JIDCT_FIX_0_765366865
-      z2, z3 = natural.get(col), natural.get(32 + col)
-      mut tmp0, tmp1 = (z2 + z3) << _JIDCT_CONST_BITS, (z2 - z3) << _JIDCT_CONST_BITS
-      mut tmp10, tmp13 = tmp0 + tmp3, tmp0 - tmp3
-      mut tmp11, tmp12 = tmp1 + tmp2, tmp1 - tmp2
-      tmp0, tmp1 = natural.get(56 + col), natural.get(40 + col)
-      tmp2, tmp3 = natural.get(24 + col), natural.get(8 + col)
-      z1, z2 = tmp0 + tmp3, tmp1 + tmp2
-      z3 = tmp0 + tmp2
-      mut z4, z5 = tmp1 + tmp3, (z3 + z4) * _JIDCT_FIX_1_175875602
-      tmp0, tmp1 = tmp0 * _JIDCT_FIX_0_298631336, tmp1 * _JIDCT_FIX_2_053119869
-      tmp2, tmp3 = tmp2 * _JIDCT_FIX_3_072711026, tmp3 * _JIDCT_FIX_1_501321110
-      z1, z2 = z1 * (-_JIDCT_FIX_0_899976223), z2 * (-_JIDCT_FIX_2_562915447)
-      z3, z4 = z3 * (-_JIDCT_FIX_1_961570560), z4 * (-_JIDCT_FIX_0_390180644)
-      z3 += z5
-      z4 += z5
-      tmp0 += z1 + z3
-      tmp1 += z2 + z4
-      tmp2 += z2 + z3
-      tmp3 += z1 + z4
-      blk.set(col, _jpeg_descale(tmp10 + tmp3, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(56 + col, _jpeg_descale(tmp10 - tmp3, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(8 + col, _jpeg_descale(tmp11 + tmp2, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(48 + col, _jpeg_descale(tmp11 - tmp2, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(16 + col, _jpeg_descale(tmp12 + tmp1, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(40 + col, _jpeg_descale(tmp12 - tmp1, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(24 + col, _jpeg_descale(tmp13 + tmp0, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      blk.set(32 + col, _jpeg_descale(tmp13 - tmp0, _JIDCT_CONST_BITS - _JIDCT_PASS1_BITS))
-      col += 1
-   }
-   0
-}
-
-fn _idct_emit_rows(list blk, any out, int out_len, int off, int step_x, int step_y, int plane_w) any {
-   mut y = 0
-   while y < 8 {
-      def row_off = y * 8
-      mut r1, r2 = blk.get(row_off + 1), blk.get(row_off + 2)
-      mut r3, r4 = blk.get(row_off + 3), blk.get(row_off + 4)
-      mut r5, r6 = blk.get(row_off + 5), blk.get(row_off + 6)
-      mut r7 = blk.get(row_off + 7)
-      if r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 && r5 == 0 && r6 == 0 && r7 == 0 {
-         def fv = _c_u8(_jpeg_descale(blk.get(row_off), _JIDCT_PASS1_BITS + 3) + 128)
-         mut x = 0
-         while x < 8 {
-            _idct_store_sample(out, out_len, plane_w, off, step_x, step_y, x, y, fv)
-            x += 1
-         }
-         y += 1
-         continue
-      }
-      mut z2, z3 = r2, r6
-      mut z1 = (z2 + z3) * _JIDCT_FIX_0_541196100
-      mut tmp2 = z1 + z3 * (-_JIDCT_FIX_1_847759065)
-      mut tmp3 = z1 + z2 * _JIDCT_FIX_0_765366865
-      mut tmp0 = (blk.get(row_off) + r4) << _JIDCT_CONST_BITS
-      mut tmp1 = (blk.get(row_off) - r4) << _JIDCT_CONST_BITS
-      mut tmp10 = tmp0 + tmp3
-      mut tmp13 = tmp0 - tmp3
-      mut tmp11 = tmp1 + tmp2
-      mut tmp12 = tmp1 - tmp2
-      tmp0, tmp1 = r7, r5
-      tmp2, tmp3 = r3, r1
-      z1, z2 = tmp0 + tmp3, tmp1 + tmp2
-      z3 = tmp0 + tmp2
-      mut z4, z5 = tmp1 + tmp3, (z3 + z4) * _JIDCT_FIX_1_175875602
-      tmp0, tmp1 = tmp0 * _JIDCT_FIX_0_298631336, tmp1 * _JIDCT_FIX_2_053119869
-      tmp2, tmp3 = tmp2 * _JIDCT_FIX_3_072711026, tmp3 * _JIDCT_FIX_1_501321110
-      z1, z2 = z1 * (-_JIDCT_FIX_0_899976223), z2 * (-_JIDCT_FIX_2_562915447)
-      z3, z4 = z3 * (-_JIDCT_FIX_1_961570560), z4 * (-_JIDCT_FIX_0_390180644)
-      z3 += z5
-      z4 += z5
-      tmp0 += z1 + z3
-      tmp1 += z2 + z4
-      tmp2 += z2 + z3
-      tmp3 += z1 + z4
-      def fv0 = _c_u8(_jpeg_descale(tmp10 + tmp3, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv1 = _c_u8(_jpeg_descale(tmp11 + tmp2, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv2 = _c_u8(_jpeg_descale(tmp12 + tmp1, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv3 = _c_u8(_jpeg_descale(tmp13 + tmp0, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv4 = _c_u8(_jpeg_descale(tmp13 - tmp0, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv5 = _c_u8(_jpeg_descale(tmp12 - tmp1, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv6 = _c_u8(_jpeg_descale(tmp11 - tmp2, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      def fv7 = _c_u8(_jpeg_descale(tmp10 - tmp3, _JIDCT_CONST_BITS + _JIDCT_PASS1_BITS + 3) + 128)
-      mut x = 0
-      while x < 8 {
-         def fv = match x {
-            1 -> fv1
-            2 -> fv2
-            3 -> fv3
-            4 -> fv4
-            5 -> fv5
-            6 -> fv6
-            7 -> fv7
-            _ -> fv0
-         }
-         _idct_store_sample(out, out_len, plane_w, off, step_x, step_y, x, y, fv)
-         x += 1
-      }
-      y += 1
-   }
-   0
-}
-
-fn _idct(list cf, list qt, any out, int out_len, int off, int step_x, int step_y, int plane_w, list blk, list natural) any {
-   if !_idct_has_ac(cf) {
-      _idct_store_dc(cf, qt, out, out_len, off, step_x, step_y, plane_w)
-      return 0
-   }
-   _idct_prepare_block(cf, qt, blk, natural)
-   _idct_pass_columns(blk, natural)
-   _idct_emit_rows(blk, out, out_len, off, step_x, step_y, plane_w)
-   0
-}
-
-fn _d_du(list bs, any dh, any ah, any qt, int pdc, any plane, int plane_len, int off, int step_x, int step_y, int pw, list cf, list blk, list natural) list {
-   if _jpeg_diag_on() { _jpeg_diag_total_blocks += 1 }
-   def sz_res = _h_dec(dh, bs)
-   def sz = sz_res.get(0)
-   def bs2 = sz_res.get(1)
-   if sz < 0 {
-      if _jpeg_diag_on() { _jpeg_diag_dc_fail += 1 }
-      return [bs2.get(0), bs2.get(1), bs2.get(2), bs2.get(3), pdc]
-   }
-   def bits_res = _bs_gbs(bs2, sz)
-   def bits = bits_res.get(0)
-   def bs3 = bits_res.get(1)
-   def d_val = _d_cf(sz, bits)
-   def ndc = pdc + d_val
-   def bs4 = [bs3.get(0), bs3.get(1), bs3.get(2), bs3.get(3), ndc]
-   cf[0] = ndc
-   mut iC = 1
-   while iC < 64 {
-      cf[iC] = 0
-      iC += 1
-   }
-   mut jI = 1
-   mut bs5 = bs4
-   while jI < 64 {
-      def sym_res = _h_dec(ah, bs5)
-      def sym = sym_res.get(0)
-      def bs6 = sym_res.get(1)
-      if sym < 0 {
-         if _jpeg_diag_on() { _jpeg_diag_ac_fail += 1 }
-         break
-      }
-      def run = sym >> 4
-      def asz = sym & 15
-      if asz == 0 {
-         if run == 15 { jI += 16 } else { break }
-      } else {
-         jI += run
-         if jI < 64 {
-            def bV_res = _bs_gbs(bs6, asz)
-            def bV = bV_res.get(0)
-            def bs7 = bV_res.get(1)
-            cf[jI] = _d_cf(asz, bV)
-            jI += 1
-            bs5 = bs7
-         }
-      }
-   }
-   _idct(cf, qt, plane, plane_len, off, step_x, step_y, pw, blk, natural)
-   bs5
-}
-
-fn _jpeg_parse_headers(any data) any {
-   mut wVal, hVal = 0, 0
-   mut ncVal = 0
-   mut ssVal = 0
-   mut ptr = 2
-   mut qts = pbin.zero_list(16)
-   mut hdc = pbin.zero_list(16)
-   mut hac = pbin.zero_list(16)
-   mut cidMap = pbin.zero_list(256)
-   mut cord = list(0)
-   mut scan = list(0)
-   mut scan_list = list(0)
-   mut is_prog = false
-   mut mh = 1
-   mut mv = 1
-   mut restart_interval = 0
-   while ptr < (data.len - 1) {
-      if load8(data, ptr) != 255 {
-         ptr += 1
-         continue
-      }
-      def mark = (load8(data, ptr) << 8) | load8(data, (ptr + 1))
-      ptr += 2
-      if mark == 0xFFD9 { break }
-      def sl = (load8(data, ptr) << 8) | load8(data, (ptr + 1))
-      if sl < 2 || (ptr + sl) > data.len { return 0 }
-      def soff = ptr + 2
-      if mark == 0xFFC0 || mark == 0xFFC2 {
-         if mark == 0xFFC2 { is_prog = true }
-         hVal, wVal = (load8(data, (soff + 1)) << 8) | load8(data, (soff + 2)), (load8(data, (soff + 3)) << 8) | load8(data, (soff + 4))
-         if wVal > 16384 || hVal > 16384 || wVal == 0 || hVal == 0 { return 0 }
-         ncVal = load8(data, (soff + 5))
-         mut kC = 0
-         while kC < ncVal {
-            def idV = load8(data, (soff + 6 + kC * 3))
-            def sV = load8(data, (soff + 7 + kC * 3))
-            def qV = load8(data, (soff + 8 + kC * 3))
-            def hsV = sV >> 4
-            def vsV = sV & 15
-            if hsV > mh { mh = hsV }
-            if vsV > mv { mv = vsV }
-            mut dobj = list(5)
-            dobj = dobj.append(qV)
-            dobj = dobj.append(hsV)
-            dobj = dobj.append(vsV)
-            dobj = dobj.append(0)
-            dobj = dobj.append(0)
-            cidMap[idV] = dobj
-            cord = cord.append(idV)
-            kC += 1
-         }
-      } elif mark == 0xFFDB {
-         mut qoff = soff
-         while qoff < (soff + sl - 2) {
-            def qid = load8(data, qoff) & 15
-            qoff += 1
-            mut qtl = list(64)
-            mut kq = 0
-            while kq < 64 {
-               qtl = qtl.append(load8(data, (qoff + kq)))
-               kq += 1
-            }
-            qoff += 64
-            qts[qid] = qtl
-         }
-      } elif mark == 0xFFC4 {
-         mut hoff = soff
-         while hoff < (soff + sl - 2) {
-            def tiV, tcV = load8(data, hoff), tiV >> 4
-            def tidV = tiV & 15
-            def h_res = _h_parse(data, (hoff + 1))
-            hoff += (1 + h_res.get(1))
-            if tcV == 0 { hdc[tidV] = h_res.get(0) } else { hac[tidV] = h_res.get(0) }
-         }
-      } elif mark == 0xFFDD {
-         if sl >= 4 { restart_interval = (load8(data, soff) << 8) | load8(data, (soff + 1)) }
-      } elif mark == 0xFFDA {
-         scan = list(4)
-         mut scan_meta = list(0)
-         def countC = load8(data, soff)
-         mut sidx = 0
-         while sidx < countC {
-            def sid = load8(data, (soff + 1 + sidx * 2))
-            def tiv = load8(data, (soff + 2 + sidx * 2))
-            def dobj = cidMap.get(sid)
-            if is_list(dobj) {
-               dobj[3] = (tiv >> 4)
-               dobj[4] = (tiv & 15)
-            }
-            scan = scan.append(sid)
-            mut sm = list(0)
-            sm = sm.append(sid)
-            sm = sm.append(tiv >> 4)
-            sm = sm.append(tiv & 15)
-            sm = sm.append(hdc.get(tiv >> 4, 0))
-            sm = sm.append(hac.get(tiv & 15, 0))
-            scan_meta = scan_meta.append(sm)
-            sidx += 1
-         }
-         ssVal = (soff + sl - 2)
-         if is_prog {
-            def scan_ss, scan_se = load8(data, (soff + 1 + countC * 2)), load8(data, (soff + 2 + countC * 2))
-            def scan_ahal = load8(data, (soff + 3 + countC * 2))
-            mut rec = list(0)
-            rec = rec.append(ssVal)
-            rec = rec.append(_jpeg_find_next_marker(data, ssVal))
-            rec = rec.append(scan)
-            rec = rec.append(scan_meta)
-            rec = rec.append(scan_ss)
-            rec = rec.append(scan_se)
-            rec = rec.append(scan_ahal >> 4)
-            rec = rec.append(scan_ahal & 15)
-            scan_list = scan_list.append(rec)
-            ptr = _jpeg_find_next_marker(data, ssVal)
-            continue
-         }
-         break
-      }
-      ptr = (soff + sl - 2)
-   }
-   [wVal, hVal, ncVal, ssVal, qts, hdc, hac, cidMap, cord, scan, scan_list, is_prog, mh, mv, restart_interval]
-}
-
-fn decode(any data) any {
-   "Decodes a baseline JPEG byte string into an image dictionary."
-   if !is_str(data) || data.len < 4 { return 0 }
-   if load8(data, 0) != 255 || load8(data, 1) != 216 { return 0 }
-   if !_jpeg_disable_turbo() {
-      def turbo = _jpeg_decode_turbo(data)
-      if turbo { return turbo }
-   }
-   def diag_on = _jpeg_diag_on()
-   if diag_on {
-      _jpeg_diag_total_blocks = 0
-      _jpeg_diag_dc_fail = 0
-      _jpeg_diag_ac_fail = 0
-   }
-   def parsed = _jpeg_parse_headers(data)
-   if !parsed { return 0 }
-   def wVal, hVal = int(parsed.get(0, 0)), int(parsed.get(1, 0))
-   def ssVal = int(parsed.get(3, 0))
-   def qts, hdc = parsed.get(4), parsed.get(5)
-   def hac, cidMap = parsed.get(6), parsed.get(7)
-   def cord, scan = parsed.get(8), parsed.get(9)
-   def scan_list = parsed.get(10)
-   def is_prog = parsed.get(11)
-   def mh, mv = int(parsed.get(12, 1)), int(parsed.get(13, 1))
-   def restart_interval = int(parsed.get(14, 0))
-   if is_prog { return _jpeg_decode_progressive(data, wVal, hVal, mh, mv, qts, hdc, hac, cidMap, cord, scan_list) }
-   if wVal == 0 || hVal == 0 || ssVal == 0 { return 0 }
-   def tpx = wVal * hVal
-   def mcu_w, mcu_h = mh * 8, mv * 8
-   def padded_w, padded_h = ((wVal + mcu_w - 1) / mcu_w) * mcu_w, ((hVal + mcu_h - 1) / mcu_h) * mcu_h
-   def tpx_pad = padded_w * padded_h
-   mut plane_sz = tpx
-   if tpx_pad > tpx { plane_sz = tpx_pad }
-   def planes = _jpeg_alloc_planes(plane_sz)
-   if !planes { return 0 }
-   def cyB, ccbB = planes.get(0), planes.get(1)
-   def ccrB = planes.get(2)
-   def bs = _bs_m(data, ssVal)
-   mut pdc1, pdc2 = 0, 0
-   mut pdc3 = 0
-   mut mcu_count = 0
-   mut restart_seq = 0
-   mut Yid = 1
-   if cord.len > 0 { Yid = cord.get(0) }
-   mut Cbid = 2
-   if cord.len > 1 { Cbid = cord.get(1) }
-   mut decode_cf = list(64)
-   mut decode_blk = list(64)
-   mut decode_natural = list(64)
-   mut i64 = 0
-   while i64 < 64 {
-      decode_cf = decode_cf.append(0)
-      decode_blk = decode_blk.append(0)
-      decode_natural = decode_natural.append(0)
-      i64 += 1
-   }
-   mut mcy = 0
-   while (mcy * 8 * mv) < hVal {
-      mut mcx = 0
-      while (mcx * 8 * mh) < wVal {
-         if restart_interval > 0 && mcu_count > 0 && (mcu_count % restart_interval) == 0 {
-            def skip_res = _bs_skip_restart(bs, restart_seq)
-            def skip_ok = skip_res.get(0)
-            bs = skip_res.get(1)
-            if !skip_ok { return 0 }
-            restart_seq = (restart_seq + 1) & 7
-            pdc1 = 0
-            pdc2 = 0
-            pdc3 = 0
-         }
-         def scan_n = scan.len
-         mut sidx_l = 0
-         while sidx_l < scan_n {
-            def cid = scan.get(sidx_l)
-            def dobj = cidMap.get(cid)
-            if !is_list(dobj) {
-               sidx_l += 1
-               continue
-            }
-            def hsV, vsV = dobj.get(1), dobj.get(2)
-            def qtV = qts.get(dobj.get(0))
-            def dhV = hdc.get(dobj.get(3))
-            def ahV = hac.get(dobj.get(4))
-            mut vb = 0
-            while vb < vsV {
-               mut hb = 0
-               while hb < hsV {
-                  mut pdcV = pdc3
-                  mut planeL = ccrB
-                  if cid == Yid {
-                     pdcV = pdc1
-                     planeL = cyB
-                  } elif cid == Cbid {
-                     pdcV = pdc2
-                     planeL = ccbB
-                  }
-                  def step_x, step_y = max(1, mh / max(1, hsV)), max(1, mv / max(1, vsV))
-                  bs = _d_du(bs, dhV, ahV, qtV, pdcV, planeL, plane_sz, ((mcy * 8 * mv + vb * 8) * wVal + (mcx * 8 * mh + hb * 8)), step_x, step_y, wVal, decode_cf, decode_blk, decode_natural)
-                  def ndcV = bs.get(4)
-                  if cid == Yid { pdc1 = ndcV } elif cid == Cbid {
-                     pdc2 = ndcV
-                  } else {
-                     pdc3 = ndcV
-                  }
-                  hb += 1
-               }
-               vb += 1
-            }
-            sidx_l += 1
-         }
-         mcu_count += 1
-         mcx += 1
-      }
-      mcy += 1
-   }
-   def pix = _jpeg_planes_to_rgba(cyB, ccbB, ccrB, wVal, hVal)
-   def rd = _jpeg_image_result(pix, wVal, hVal)
-   free(cyB, ccbB, ccrB)
-   if diag_on {
-      print("[jpeg] blocks=" + to_str(_jpeg_diag_total_blocks) +
-         " dc_fail=" + to_str(_jpeg_diag_dc_fail) +
-         " ac_fail=" + to_str(_jpeg_diag_ac_fail) +
-         " size=" + to_str(wVal) + "x" + to_str(hVal))
-   }
-   return rd
 }
 
 fn _mgb(any v) int {
