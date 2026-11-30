@@ -1241,9 +1241,18 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       if (nyr_ubsan_signed_i64(b, e->as.unary.right))
         return nyr_emit_runtime_call(b, "rt_ubsan_sub_i64", zero, rv, -1, 2,
                                      NYIR_SCALAR_I64_RAW);
+      /* Negating a raw integer stays raw.  Leaving the class UNKNOWN made a
+       * join such as `a < 0 ? -a : a` (RAW vs UNKNOWN) fall back to the
+       * low-bit tag guess, which halved every odd result. */
       return nyr_ir_emit(
           &b->nyir,
-          (nyr_inst_t){.op = NYIR_SUB_I64, .dst = -1, .a = zero, .b = rv});
+          (nyr_inst_t){.op = NYIR_SUB_I64,
+                       .dst = -1,
+                       .a = zero,
+                       .b = rv,
+                       .scalar_class = operand_class == NYIR_SCALAR_I64_RAW
+                                           ? NYIR_SCALAR_I64_RAW
+                                           : NYIR_SCALAR_UNKNOWN});
     }
     if (strcmp(e->as.unary.op, "!") == 0) {
       if (nyr_expr_is_f64(b, e->as.unary.right)) {
