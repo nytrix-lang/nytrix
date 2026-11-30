@@ -18,8 +18,8 @@ use core.common as common
 
 mut _png_encode_level_cache = -2
 
-;; libpng is an optional accelerator: it is bound through `dlopen` so a host
-;; without it still runs every PNG through the in-tree decoder.
+;; libpng is an optional A/B oracle (NYTRIX_C_ORACLE=libpng): it is bound
+;; through `dlopen` and never needed; every PNG decodes in-tree by default.
 mut _png_lib_checked = false
 mut _png_lib_ok = false
 mut _png_lib_handle = 0
@@ -130,10 +130,13 @@ fn _png_env_truthy(str name) bool {
 }
 
 fn _png_disable_libpng() bool {
-   ;; Env naming convention for the C-route toggles: `NY_<MODULE>_DISABLE_<LIB>`.
-   ;; The read is deliberately uncached: the toggle is consulted once per
-   ;; decode, and callers that flip it inside a process must see the flip.
-   _png_env_truthy("NY_PNG_DISABLE_LIBPNG")
+   ;; The in-tree decoder is the default route.  libpng is an A/B oracle only:
+   ;; NYTRIX_C_ORACLE=libpng (or `all`) routes eligible images through it.
+   ;; The read is uncached so a process can flip it between decodes.
+   def raw = __env_get("NYTRIX_C_ORACLE")
+   if is_nil(raw) { return true }
+   def v = lower(raw)
+   !(v == "1" || v == "all" || v.contains("libpng"))
 }
 
 fn _png_has_sensitive_colorspace_chunks(any data) bool {
