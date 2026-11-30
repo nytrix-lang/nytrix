@@ -18,7 +18,7 @@ use core.common as common
 
 mut _png_encode_level_cache = -2
 
-;; libpng is an optional A/B oracle (NYTRIX_C_ORACLE=libpng): it is bound
+;; libpng is optional and only for A/B comparison (NYTRIX_C_LIB=libpng); it is bound
 ;; through `dlopen` and never needed; every PNG decodes in-tree by default.
 mut _png_lib_checked = false
 mut _png_lib_ok = false
@@ -130,10 +130,10 @@ fn _png_env_truthy(str name) bool {
 }
 
 fn _png_disable_libpng() bool {
-   ;; The in-tree decoder is the default route.  libpng is an A/B oracle only:
-   ;; NYTRIX_C_ORACLE=libpng (or `all`) routes eligible images through it.
+   ;; The in-tree decoder is the default route.  libpng is for A/B comparison only:
+   ;; NYTRIX_C_LIB=libpng (or `all`) routes eligible images through it.
    ;; The read is uncached so a process can flip it between decodes.
-   def raw = __env_get("NYTRIX_C_ORACLE")
+   def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return true }
    def v = lower(raw)
    !(v == "1" || v == "all" || v.contains("libpng"))
