@@ -153,6 +153,22 @@ static void *nyr_native_jit_alloc(size_t size) {
 }
 
 #ifndef NYR_NO_EVAL
+/*
+ * Data pool placed next to the code image so AArch64 ADRP (+-4 GiB) reaches
+ * it.  The hint is advisory; callers must verify the distance.
+ */
+static void *nyr_native_jit_alloc_data_near(const void *hint, size_t size) {
+#ifdef _WIN32
+  (void)hint;
+  return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+  uintptr_t want = ((uintptr_t)hint + 4095u) & ~(uintptr_t)4095u;
+  void *p = mmap((void *)want, size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
 static void *nyr_native_jit_alloc_data(size_t size) {
 #ifdef _WIN32
   void *p = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -429,7 +445,9 @@ static bool nyr_native_jit_compile_aarch64_bundle(
   }
   for (size_t i = 0; i < reloc_count; ++i) {
     if (!memchr(relocs[i].symbol, 0, sizeof(relocs[i].symbol)) ||
-        relocs[i].type != NY_RELOC_AARCH64_CALL26 ||
+        (relocs[i].type != NY_RELOC_AARCH64_CALL26 &&
+         relocs[i].type != NY_RELOC_AARCH64_ADR_PREL_PG_HI21 &&
+         relocs[i].type != NY_RELOC_AARCH64_ADD_ABS_LO12_NC) ||
         !nyr_jit_range(text_len, relocs[i].disp_off, 4) ||
         (relocs[i].disp_off & 3)) {
       nyr_set_error(err, err_len, "native AArch64 JIT: invalid relocation");
@@ -456,7 +474,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
 
   unsigned char *data_memory = NULL;
   if (data_len > 0) {
-    data_memory = (unsigned char *)nyr_native_jit_alloc_data(data_len);
+    data_memory = (unsigned char *)nyr_native_jit_alloc_data_near(
+        memory + alloc_size, data_len);
     if (!data_memory) {
       nyr_set_error(err, err_len,
                     "native AArch64 JIT: data pool allocation failed");
@@ -508,6 +527,37 @@ static bool nyr_native_jit_compile_aarch64_bundle(
     unsigned char *branch_target = (unsigned char *)resolved;
     unsigned char *patch = memory + relocs[i].disp_off;
     uint32_t imm;
+    if (relocs[i].type == NY_RELOC_AARCH64_ADR_PREL_PG_HI21 ||
+        relocs[i].type == NY_RELOC_AARCH64_ADD_ABS_LO12_NC) {
+      uint64_t target_addr = (uint64_t)(uintptr_t)resolved + (uint64_t)relocs[i].addend;
+      uint32_t insn_word = 0;
+      memcpy(&insn_word, patch, sizeof(insn_word));
+      if (relocs[i].type == NY_RELOC_AARCH64_ADD_ABS_LO12_NC) {
+        insn_word = (insn_word & ~(0xfffu << 10)) |
+                    (((uint32_t)target_addr & 0xfffu) << 10);
+      } else {
+        int64_t pages = (int64_t)(target_addr >> 12) -
+                        (int64_t)((uint64_t)(uintptr_t)patch >> 12);
+        if (pages < -(int64_t)(1 << 20) || pages >= (int64_t)(1 << 20)) {
+          nyr_set_error(err, err_len,
+                        "native AArch64 JIT: ADRP relocation for '%s' is out "
+                        "of range",
+                        relocs[i].symbol);
+          image->memory = memory;
+          image->size = alloc_size;
+          nyr_jit_image_free(image);
+          *image = (nyr_jit_image_t){0};
+          free(defs);
+          free(relocs);
+          return false;
+        }
+        uint32_t page_imm = (uint32_t)pages & 0x1fffffu;
+        insn_word = (insn_word & 0x9f00001fu) | ((page_imm & 3u) << 29) |
+                    (((page_imm >> 2) & 0x7ffffu) << 5);
+      }
+      memcpy(patch, &insn_word, sizeof(insn_word));
+      continue;
+    }
     if (index < 0 &&
         !nyr_jit_call26((uintptr_t)resolved, (uintptr_t)patch, &imm)) {
       size_t offset;
