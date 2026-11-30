@@ -2,6 +2,10 @@ name: Native CI
 run-name: "${{ inputs.mode || 'checks' }} · ${{ inputs.platform || 'all' }} · ${{ github.ref_name }}"
 
 on:
+  # Every push to a long-lived branch runs the full check gate on Ubuntu,
+  # macOS, and Windows so the commit status reflects all three hosts.
+  push:
+    branches: [main, next, dev]
   pull_request:
   workflow_dispatch:
     inputs:
