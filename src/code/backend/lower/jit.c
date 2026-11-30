@@ -1300,7 +1300,15 @@ static void *nyr_api_jit_resolve_symbol(void *userdata, const char *symbol) {
    * JIT code is the user's own program; it may call any process export, as
    * the AOT-linked program could (Brainfuck's generated code calls calloc).
    */
-  return symbol ? dlsym(RTLD_DEFAULT, symbol) : NULL;
+  if (!symbol)
+    return NULL;
+  void *address = dlsym(RTLD_DEFAULT, symbol);
+#ifdef __APPLE__
+  /* Mach-O symbol names carry a leading underscore; dlsym() adds its own. */
+  if (!address && symbol[0] == '_' && symbol[1])
+    address = dlsym(RTLD_DEFAULT, symbol + 1);
+#endif
+  return address;
 #endif
 }
 
