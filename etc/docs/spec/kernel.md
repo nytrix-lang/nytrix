@@ -353,13 +353,13 @@ Limits, each a reported failure rather than a wrong answer:
   (`core.indexed`); user-defined families run there (the dependent fixtures
   include `--wasm`).
 
-Compiler defects found while writing these libraries (worked around in them,
-still open): a local named `s` that is assigned a dict reads as `str`
-(`mut s = {}` then `s` has type `str`); an empty list stored in a record can
-read back as an integer across a module boundary; `return d.set(k, v)` can hand
-back a raw handle, so the libraries bind the result before returning it; an int
-match payload appended to a list inside a stdlib module is stored untagged
-(`out.append(h + 0)` stores a fresh int).
+The libraries still use some workarounds from before these were fixed (binding
+the result of `d.set(k, v)` before returning it, appending `h + 0` for an int
+match payload, avoiding a local named `s`). The underlying compiler defects
+(a local named `s` read as `str`, an empty list in a record read as an integer,
+`return d.set(k, v)` returning a raw handle, and an untagged int match payload
+appended inside a stdlib module) are fixed and covered by the
+`representation/record-boundaries` fixture; the workarounds can be removed.
 
 ## Level terms (design, not shipped)
 

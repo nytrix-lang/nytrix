@@ -46,7 +46,7 @@ Prerequisites: none; this is a lookup page.
 | Remember | Nytrix rule | Full details |
 | --- | --- | --- |
 | `module` and `#main` serve two jobs | A file can expose an importable module and have a direct-entry body guarded by `#main`. | [Units](../spec/units.md) |
-| `struct` and `layout` differ | `struct` is a language value; `layout` fixes field order and representation for ABI use. | [Types](../spec/types.md), [Native](../spec/native.md#layouts) |
+| `struct` and `@repr(c) struct` differ | A plain `struct` is a language value; `@repr(c)` fixes field order and representation for ABI use (the old `layout` keyword is deprecated). | [Types](../spec/types.md), [Native](../spec/native.md#layouts) |
 | Choose the execution path | Default execution, `--run=aot`/`--output`, `--native-only`, and browser Wasm select different compiler paths. Unsupported forms can differ by path. | [Pipeline](../spec/pipeline.md), [Implementation status](status.md) |
 | Safety has levels | Ownership analysis is off by default. `--borrow-check` enables advisory diagnostics; `--ownership-check=strict` promotes supported rules, and `--mode=safe` also enables strict typing and tracked raw-memory checks. | [Ownership](ownership.md), [Runtime](../spec/runtime.md#safety-profile) |
 | Attributes are an open namespace | Any `@name` parses and stays visible to reflection; behavior attaches only to the recognized set in [Functions](../spec/functions.md#attributes). | [Functions](../spec/functions.md#attributes), [Comptime](../spec/comptime.md) |

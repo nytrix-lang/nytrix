@@ -16,12 +16,12 @@ Skip this guide unless your program crosses a native ABI boundary.
 
 | Need | Form |
 | --- | --- |
-| Describe a fixed native field layout | `layout` |
+| Describe a fixed native field layout | `@repr(c) struct` |
 | Declare a known function symbol | `extern` |
 | Import declarations from a C header | `#include` |
 | Explore a symbol dynamically | `core.os.ffi` |
 
-Prefer `extern`, `#include`, and `layout` when the compiler can know the ABI
+Prefer `extern`, `#include`, and `@repr(c) struct` when the compiler can know the ABI
 shape. Use dynamic FFI for experiments or APIs whose function signatures are
 not statically available.
 
