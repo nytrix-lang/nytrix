@@ -78,6 +78,17 @@ assert(clamp_lo(1, 8) == 8 && clamp_lo(9, 8) == 9, "max clamp")
 register("a", 1)
 assert(is_dict(registry) && registry.get("a", 0) == 1, "module global dict")
 assert(limits_len() == 3 && LIMITS.len == 3, "list global len")
+
+;; A function-typed enum payload bound by a pattern is callable even when no
+;; global of that name exists.
+enum Handler { Wrap(fn(int) int zq_unlikely_name) }
+def handler = Handler.Wrap(fn(int n) int { n + 1 })
+match handler {
+   Handler.Wrap(zq_unlikely_name) -> {
+      def called = zq_unlikely_name(41)
+      assert(called == 42, "match-bound function payload is callable")
+   }
+}
 print("REPRESENTATION-BOUNDARIES-OK")
 NY
 }
