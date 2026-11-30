@@ -218,6 +218,15 @@ bool nyr_target_info_init(ny_native_target_info_t *info,
   memset(info, 0, sizeof(*info));
   info->outline_machine_functions = request->size_optimized;
   const char *triple = request->target_triple;
+#if defined(_WIN32)
+  /*
+   * With no explicit triple a Windows host must still produce COFF objects
+   * and the Win64 ABI; falling through to the generic default emitted an ELF
+   * object the host linker cannot resolve.
+   */
+  if (!triple || !*triple)
+    triple = "x86_64-pc-windows-host";
+#endif
   nyr_backend_t backend = request->backend;
   if (backend == NY_NATIVE_BACKEND_LLVM) {
     nyr_target_trace(request, NULL,
