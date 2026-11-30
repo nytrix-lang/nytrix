@@ -5938,11 +5938,15 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                 # checker, which incorrectly makes every cold test compile
                 # the standard library from source.
                 env={**os.environ, "NY_HASH_NATIVE": "1"},
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
                 timeout=30,
                 check=False,
             )
+            if cache_check.returncode != 0:
+                log("TEST", f"core.bc freshness check rc={cache_check.returncode}: "
+                    f"{(cache_check.stdout or '').strip()[-400:]}")
             std_bc_is_current = (
                 suite_core_bc.is_file()
                 and suite_core_bc.stat().st_size > 0

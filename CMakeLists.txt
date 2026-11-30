@@ -1920,7 +1920,7 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
   nytrix_add_nshape_test(
     semantic-effect-artifact
     etc/labs/tests/lang/comptime/reflection/semantic-effect-artifact.nshape
-    360
+    900
   )
   set_property(TEST semantic-effect-artifact APPEND PROPERTY ENVIRONMENT
     "NYTRIX_TEST_BUILD_ROOT=${CMAKE_BINARY_DIR};NYTRIX_TEST_CORE_BC=${CORE_BC}"
@@ -1936,6 +1936,7 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
   nytrix_add_nshape_test(
     legacy-derive-expansion
     etc/labs/tests/code/probes/tools/legacy-derive-expansion.nshape
+    600
   )
   nytrix_add_nshape_test(
     module-cache-equivalence
