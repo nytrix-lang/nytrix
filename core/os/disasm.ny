@@ -442,7 +442,7 @@ fn branch_condition(str arch, str mnemonic) str {
       if m == "tbz" { return "bit_zero" }
       if m == "tbnz" { return "bit_nonzero" }
       if startswith(m, "b.") {
-         match slice(m, 2, m.len, 1){
+         match slice(m, 2, m.len, 1) {
             "eq" -> "eq"
             "ne" -> "ne"
             "gt" -> "gt"

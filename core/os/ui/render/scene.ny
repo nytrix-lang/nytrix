@@ -2389,7 +2389,7 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
    def dx, dy = (nx - float(st.get("start_x", nx))) * mul, (ny - float(st.get("start_y", ny))) * mul
    def axis = int(st.get("axis", 0))
    def snap = bool(st.get("snap", false))
-   match int(st.get("mode", 0)){
+   match int(st.get("mode", 0)) {
       1 -> {
          def rot_step = PI / 12.0
          def amt = _scene_drag_projected_delta_for_axis(dx, dy, st, axis) * 0.005

@@ -3355,7 +3355,7 @@ execute_process(
   ERROR_VARIABLE stderr
 )
 if(NOT status EQUAL 0 OR
-   NOT stdout MATCHES "mapped/driver-forced-include\\.c" OR
+   NOT stdout MATCHES "mapped/driver/forced-include\\.c" OR
    stdout MATCHES "mapped-source" OR
    NOT stdout MATCHES "mapped/driver-forced-include\\.h")
   message(FATAL_ERROR
@@ -3374,7 +3374,7 @@ nyc_require_artifact("nyc forced-include dependencies" "${driver_depfile}")
 file(READ "${driver_depfile}" driver_dependencies)
 if(NOT driver_dependencies MATCHES
    "driver-forced-include\\.h" OR NOT driver_dependencies MATCHES
-   "driver-forced-include\\.c")
+   "driver/forced-include\\.c")
   message(FATAL_ERROR
     "nyc dependency output omitted the forced header or source: ${driver_dependencies}")
 endif()
@@ -3411,7 +3411,7 @@ nyc_require_artifact("nyc preprocessing dependencies" "${preprocess_depfile}")
 file(READ "${preprocess_depfile}" preprocess_dependencies)
 if(NOT preprocess_dependencies MATCHES
    "driver-forced-include\\.h" OR NOT preprocess_dependencies MATCHES
-   "driver-forced-include\\.c")
+   "driver/forced-include\\.c")
   message(FATAL_ERROR
     "nyc preprocessing dependencies omitted input/header: ${preprocess_dependencies}")
 endif()

@@ -31,7 +31,9 @@ static int64_t self_ref(int64_t *p, int n) {
   return s;
 }
 
-/* a and b alias at runtime: b = a + 1 */
+/*
+ * a and b alias at runtime: b = a + 1
+ */
 static __attribute__((noinline)) int64_t alias_fast(int64_t *a, int64_t *b,
                                                     int n) {
   int64_t s = 0;

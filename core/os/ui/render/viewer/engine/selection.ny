@@ -15,7 +15,7 @@ fn selection_bounds_valid(any v) bool {
 
 fn selection_gizmo_label(any mode) str {
    "Returns the canonical label for a transform gizmo mode."
-   match int(mode){
+   match int(mode) {
       1 -> "rotate"
       2 -> "scale"
       _ -> "move"

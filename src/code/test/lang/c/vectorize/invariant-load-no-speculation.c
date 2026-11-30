@@ -9,7 +9,9 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-/* Declared here: the freestanding header set does not provide them. */
+/*
+ * Declared here: the freestanding header set does not provide them.
+ */
 extern void *mmap(void *, unsigned long, int, int, int, long);
 extern int mprotect(void *, unsigned long, int);
 enum { PROT_NONE_ = 0, PROT_RW_ = 3 };
@@ -49,7 +51,9 @@ int main(void) {
   long page = sysconf(_SC_PAGESIZE);
   if (page != 4096)
     return 0; /* layout below assumes 4 KiB pages */
-  /* 0x22 is MAP_PRIVATE | MAP_ANONYMOUS on Linux; the test is x86-64 only. */
+  /*
+   * 0x22 is MAP_PRIVATE | MAP_ANONYMOUS on Linux; the test is x86-64 only.
+   */
   char *base = mmap(0, (size_t)page * 3, PROT_RW_, 0x22, -1, 0);
   if (base == (char *)-1)
     return 90;
@@ -60,17 +64,23 @@ int main(void) {
   for (int i = 0; i < ELEMS; i++)
     p[i] = i + 1;
 
-  /* zero trips with addresses just outside the buffer on both sides */
+  /*
+   * zero trips with addresses just outside the buffer on both sides
+   */
   if (zero_trip(p, 0, ELEMS) != 0 || zero_trip(p, 0, -1) != 0 ||
       zero_trip(p, 0, (int64_t)1 << 40) != 0)
     return 1;
   if (zero_trip(p, 4, 3) != 4 * 4 + (1 + 2 + 3 + 4))
     return 2;
-  /* the in-bounds guard is evaluated inside the loop */
+  /*
+   * the in-bounds guard is evaluated inside the loop
+   */
   if (guarded(p, 0, ELEMS) != 0 || guarded(p, 3, ELEMS + 100) != 1 + 2 + 3 ||
       guarded(p, 3, 1) != 3 * 2 + (1 + 2 + 3))
     return 3;
-  /* the lower bound of n holds only when the loop body runs */
+  /*
+   * the lower bound of n holds only when the loop body runs
+   */
   if (limit_only(p, 0) != 0 || limit_only(p, -5) != 0 ||
       limit_only(p, -((int64_t)1 << 40)) != 0)
     return 4;

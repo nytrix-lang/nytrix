@@ -164,7 +164,9 @@ def FONT_FILTER_NEAREST = 0
 def FONT_FILTER_LINEAR = 1
 def FONT_FILTER_BILINEAR = 1
 
-@repr(c) @pack(8) struct MeshGpuDrawSlab {
+@repr(c)
+@pack(8)
+struct MeshGpuDrawSlab {
    ptr sbuf_handle,
    ptr sbuf_offset,
    ptr ibuf,
@@ -340,7 +342,7 @@ fn _gltf_frustum_cull_enabled() bool {
 }
 
 fn _env_full_none_mode(str name) int {
-   match ui_profile.env_lower_cached(name){
+   match ui_profile.env_lower_cached(name) {
       "full", "1", "true", "yes", "on" -> 1
       "none", "0", "false", "no", "off" -> 2
       _ -> 0

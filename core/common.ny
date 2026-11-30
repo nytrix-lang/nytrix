@@ -36,7 +36,7 @@ fn env_lower(str name) str {
 
 fn env_truthy(str name) bool {
    "Returns whether environment variable `name` is set to a common truthy textual value."
-   match env_lower(name){
+   match env_lower(name) {
       "1", "true", "on", "yes" -> true
       _ -> false
    }
@@ -44,7 +44,7 @@ fn env_truthy(str name) bool {
 
 fn env_falsey(str name) bool {
    "Returns whether environment variable `name` is set to a common falsey textual value."
-   match env_lower(name){
+   match env_lower(name) {
       "0", "false", "off", "no" -> true
       _ -> false
    }
@@ -52,7 +52,7 @@ fn env_falsey(str name) bool {
 
 fn env_enabled(str name) bool {
    "Returns true when `name` is present and not a common falsey textual value."
-   match env_lower(name){
+   match env_lower(name) {
       "", "0", "false", "off", "no" -> false
       _ -> true
    }
@@ -60,7 +60,7 @@ fn env_enabled(str name) bool {
 
 fn env_toggle(str name, bool default_value=false) bool {
    "Parses an environment toggle, returning `default_value` when unset or unrecognized."
-   match env_lower(name){
+   match env_lower(name) {
       "0", "false", "off", "no" -> false
       "1", "true", "on", "yes" -> true
       _ -> default_value

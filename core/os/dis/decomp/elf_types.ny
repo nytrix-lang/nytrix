@@ -28,7 +28,7 @@ fn file_type(int id) str {
 
 fn symbol_bind(int info) str {
    "Returns the binding name from an ELF symbol info byte."
-   match(info >> 4) {
+   match info >> 4 {
       0 -> "local"
       1 -> "global"
       2 -> "weak"
@@ -38,7 +38,7 @@ fn symbol_bind(int info) str {
 
 fn symbol_type(int info) str {
    "Returns the type name from an ELF symbol info byte."
-   match(info & 15) {
+   match info & 15 {
       0 -> "none"
       1 -> "object"
       2 -> "function"

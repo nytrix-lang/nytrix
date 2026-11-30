@@ -78,19 +78,22 @@ fn semantic_decreases_countdown(int value) int requires value >= 0 decreases val
    return semantic_decreases_countdown(value - 1)
 }
 
-@repr(c) struct SemanticArtifactLayout {
+@repr(c)
+struct SemanticArtifactLayout {
    i32 value
    bool ready
 }
 
 module SemanticOwnerLeft {
-   @repr(c) struct SharedArtifactLayout {
+   @repr(c)
+   struct SharedArtifactLayout {
       i32 left_value
    }
 }
 
 module SemanticOwnerRight {
-   @repr(c) struct SharedArtifactLayout {
+   @repr(c)
+   struct SharedArtifactLayout {
       i32 right_value
    }
 }
