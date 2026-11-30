@@ -39,7 +39,7 @@ use core.os.ffi as ffi
 ;; component guesses (jdapimin.c) are supported; CMYK/YCCK and arithmetic
 ;; coding fail closed, as turbojpeg does for RGBA output.
 ;;
-;; libjpeg-turbo is never required.  Set NYTRIX_C_ORACLE=turbojpeg (or `all`)
+;; libjpeg-turbo is never required.  Set NYTRIX_C_LIB=turbojpeg (or `all`)
 ;; to decode through the system library instead, for A/B comparisons.
 ;; ---------------------------------------------------------------------------
 
@@ -70,9 +70,9 @@ fn _raw_ptr(any p) any {
    p
 }
 
-fn _jd_oracle(str name) bool {
-   "True when NYTRIX_C_ORACLE requests the C library `name` (or `all`)."
-   def raw = __env_get("NYTRIX_C_ORACLE")
+fn _jd_c_lib(str name) bool {
+   "True when NYTRIX_C_LIB requests the C library `name` (or `all`)."
+   def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return false }
    def v = lower(raw)
    v == "1" || v == "all" || v.contains(name)
@@ -103,7 +103,7 @@ fn _jd_load_turbo() bool {
 }
 
 fn _jpeg_decode_turbo(any data) any {
-   "Decodes through the system libjpeg-turbo (oracle route only)."
+   "Decodes through the system libjpeg-turbo (NYTRIX_C_LIB route only)."
    if !_jd_load_turbo() { return 0 }
    def handle = ffi.any0(_jd_fn_init)
    if !handle { return 0 }
@@ -1220,7 +1220,7 @@ fn decode(any data) any {
    "Decodes a baseline or progressive JPEG byte string into an RGBA image dictionary."
    if !is_str(data) || data.len < 4 { return 0 }
    if load8(data, 0) != 255 || load8(data, 1) != 216 { return 0 }
-   if _jd_oracle("turbojpeg") { return _jpeg_decode_turbo(data) }
+   if _jd_c_lib("turbojpeg") { return _jpeg_decode_turbo(data) }
    _jd_decode_native(data)
 }
 

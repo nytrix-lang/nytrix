@@ -15,7 +15,7 @@ use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 
 ;; Both formats decode in-tree with no C library.  libpng and libjpeg-turbo
-;; are A/B oracles only (NYTRIX_C_ORACLE=libpng|turbojpeg|all).  The JPEG
+;; are used only for A/B comparison (NYTRIX_C_LIB=libpng|turbojpeg|all).  The JPEG
 ;; checksums below were computed from libjpeg-turbo 3.2.1's own RGBA output
 ;; for these files: the native decoder must match it byte for byte.
 fn bytes_sum(any px, int n) int {
