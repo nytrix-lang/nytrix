@@ -104,8 +104,6 @@ fn _load_cocoa_frameworks() bool {
       fn _objc_msgSend_rect_display(ptr target, ptr op, CocoaRect rect, i8 display) as "objc_msgSend"
       fn _objc_msgSend_bitmap_init(ptr target, ptr op, ptr planes, i64 pixels_wide, i64 pixels_high, i64 bits_per_sample, i64 samples_per_pixel, i8 has_alpha, i8 is_planar, ptr color_space_name, u64 bitmap_format, i64 bytes_per_row, i64 bits_per_pixel) ptr as "objc_msgSend"
       fn _objc_msgSend_rect_u64_i64_i8(ptr target, ptr op, CocoaRect rect, u64 style, i64 backing, i8 do_defer) ptr as "objc_msgSend"
-      fn _objc_msgSend_rect_u64_i64_i8(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, u64 style, i64 backing, i8 do_defer) ptr as "objc_msgSend"
-      fn _objc_msgSend_rect_ptr(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, ptr arg) ptr as "objc_msgSend"
       fn _objc_msgSend_rect(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h) ptr as "objc_msgSend"
       fn _objc_msgSend_rect_ptr_ptr(ptr target, ptr op, f64 x, f64 y, f64 w, f64 h, ptr a1, ptr a2) ptr as "objc_msgSend"
       fn _objc_msgSend_i64(ptr target, ptr op) i64 as "objc_msgSend"
@@ -149,7 +147,6 @@ fn _load_cocoa_frameworks() bool {
    fn _ny_objc_registerClassPair(ptr _cls) any { 0 }
    fn _ny_cocoa_touch_normalized_x(ptr _touch) f64 { 0.0 }
    fn _ny_cocoa_touch_normalized_y(ptr _touch) f64 { 0.0 }
-   fn _objc_msgSend_rect_ptr(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h, ptr _arg) ptr { 0 }
    fn _objc_msgSend_rect(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h) ptr { 0 }
    fn _objc_msgSend_rect_ptr_ptr(ptr _target, ptr _op, f64 _x, f64 _y, f64 _w, f64 _h, ptr _a1, ptr _a2) ptr { 0 }
    fn _objc_msgSend_bool(ptr _target, ptr _op) bool { false }
@@ -344,7 +341,7 @@ fn objc_msgSend_rect_ptr(any target, any op, any x, any y, any w, any h, ptr arg
 }
 
 fn _objc_msgSend_rect_object(any target, any op, any x, any y, any w, any h, any object) any {
-   #macos { return _objc_msgSend_rect_ptr(target, op, float(x), float(y), float(w), float(h), object) }
+   #macos { return objc_msgSend_rect_ptr(target, op, x, y, w, h, object) }
    0
 }
 
