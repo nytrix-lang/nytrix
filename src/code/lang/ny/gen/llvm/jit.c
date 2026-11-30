@@ -628,6 +628,26 @@ void *ny_jit_load_library(const char *path) {
       return h;
   }
 #else
+  /*
+   * `#link "libEGL.so"` names the development symlink, which only exists
+   * when the -dev package is installed.  A runtime-only host still has the
+   * versioned soname (libEGL.so.1, libfreetype.so.6, libturbojpeg.so.0), so
+   * try those before giving up.
+   */
+  size_t path_len = strlen(path);
+  if (!has_sep && path_len > 3 && path_len < 200 &&
+      strcmp(path + path_len - 3, ".so") == 0) {
+    char buf[256];
+    for (int ver = 0; ver <= 20; ++ver) {
+      snprintf(buf, sizeof(buf), "%s.%d", path, ver);
+      h = dlopen(buf, RTLD_GLOBAL | RTLD_LAZY);
+      if (h) {
+        if (verbose_enabled >= 2)
+          fprintf(stderr, "JIT: loaded library '%s' as '%s'\n", path, buf);
+        return h;
+      }
+    }
+  }
   if (!has_dot && !has_sep) {
     char buf[256];
     snprintf(buf, sizeof(buf), "lib%s.so", path);
