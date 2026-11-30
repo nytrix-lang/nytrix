@@ -6032,6 +6032,12 @@ static bool nyr_bind_result_pattern(nyr_builder_t *b, int test_value,
         nyr_local_t *local = nyr_bind_local(b, arg->as.ident.name);
         if (!local || !nyr_store_local_value(b, local->slot, val))
           return false;
+        /* The payload word is stored raw; record the declared field type so
+         * bodies the semantic pass does not annotate (stdlib modules) still
+         * know the local is a raw int and tag it when it is appended. */
+        if (local->semantic_rep == NY_SEM_REP_UNRESOLVED &&
+            ny_native_type_name_is_int(adt_item->fields.data[i].type_name))
+          local->semantic_rep = NY_SEM_REP_RAW_INT;
       }
       return true;
     }

@@ -4244,6 +4244,7 @@ typedef struct {
   unsigned depth;
   bool qualified;
   bool is_mut;
+  bool main_body; /* declared inside a `#main { ... }` self-test body */
   int32_t next;
 } ny_tlv_ent_t;
 
@@ -4589,6 +4590,7 @@ struct nyr_builder_impl_t {
   const char *top_mut_active_name;
   const ny_top_mut_int_visit_t *top_mut_int_active;
   ny_tlv_ent_t *tlv_ents;
+  bool tlv_in_main;
   size_t tlv_len;
   size_t tlv_cap;
   int32_t *tlv_head;
@@ -5635,6 +5637,7 @@ static void ny_tlv_add(nyr_builder_impl_t *owner, const char *name,
     owner->tlv_complete = false;
     return;
   }
+  ent->main_body = owner->tlv_in_main;
   ent->val = val;
   ent->file = val->tok.filename;
   ent->root = root;
@@ -5652,6 +5655,21 @@ static void ny_tlv_add(nyr_builder_impl_t *owner, const char *name,
     owner->tlv_ents[owner->tlv_tail[h]].next = (int32_t)owner->tlv_len;
   owner->tlv_tail[h] = (int32_t)owner->tlv_len;
   ++owner->tlv_len;
+}
+
+static bool ny_tlv_is_main_guard(const expr_t *test) {
+  if (!test || test->kind != NY_E_COMPTIME)
+    return false;
+  const stmt_t *body = test->as.comptime_expr.body;
+  if (body && body->kind == NY_S_BLOCK && body->as.block.body.len == 1)
+    body = body->as.block.body.data[0];
+  const expr_t *value = body && body->kind == NY_S_RETURN ? body->as.ret.value
+                        : body && body->kind == NY_S_EXPR ? body->as.expr.expr
+                                                          : NULL;
+  return value && value->kind == NY_E_CALL && value->as.call.callee &&
+         value->as.call.callee->kind == NY_E_IDENT &&
+         value->as.call.callee->as.ident.name &&
+         strcmp(value->as.call.callee->as.ident.name, "__main") == 0;
 }
 
 static void ny_tlv_collect_stmt(nyr_builder_impl_t *owner, const stmt_t *s,
@@ -5691,6 +5709,16 @@ static void ny_tlv_collect_stmt(nyr_builder_impl_t *owner, const stmt_t *s,
   }
   if (s->kind == NY_S_IF) {
     bool selected = false;
+    if (s->as.iff.test && ny_tlv_is_main_guard(s->as.iff.test)) {
+      /* Index `#main` bodies (the entry file's script still sees them) but
+       * mark them so other files' lookups can ignore them. */
+      bool saved = owner->tlv_in_main;
+      owner->tlv_in_main = true;
+      ny_tlv_collect_stmt(owner, s->as.iff.conseq, prefix, root, depth + 1);
+      ny_tlv_collect_stmt(owner, s->as.iff.alt, prefix, root, depth + 1);
+      owner->tlv_in_main = saved;
+      return;
+    }
     if (s->as.iff.test && s->as.iff.test->kind == NY_E_COMPTIME &&
         nyr_target_eval_bool(NULL, s->as.iff.test, &selected)) {
       ny_tlv_collect_stmt(owner, selected ? s->as.iff.conseq : s->as.iff.alt,
@@ -10140,6 +10168,17 @@ static bool nyr_expr_is_bigfloat(nyr_builder_impl_t *b, const expr_t *e) {
   return false;
 }
 
+static bool nyr_same_source_file(const char *a, const char *b);
+/* True when `val` is a top-level value declared inside a `#main` body. */
+static bool nyr_tlv_value_is_main_body(const nyr_builder_impl_t *b,
+                                       const expr_t *val) {
+  const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;
+  for (size_t i = 0; i < owner->tlv_len; ++i)
+    if (owner->tlv_ents[i].val == val)
+      return owner->tlv_ents[i].main_body;
+  return false;
+}
+
 static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
   if (!e)
     return false;
@@ -10506,11 +10545,12 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
     if (!g)
       g = nyr_find_imported_value(b, e->as.ident.name);
     /*
-     * A stdlib `#main` self-test binding (`def s = "hello"`) is not a global
-     * a user program can see; classifying a user's dict local `s` from it
-     * made `fn f() any { def s = dict(4)  s }` return a string.
+     * A `#main` self-test binding (`def s = "hello"`) in another file is not
+     * a global this code can see; classifying a dict local `s` from it made
+     * `fn f() any { def s = dict(4)  s }` return a string.
      */
-    if (g && ny_is_stdlib_tok(g->tok) && !ny_is_stdlib_tok(e->tok))
+    if (g && nyr_tlv_value_is_main_body(b, g) &&
+        !nyr_same_source_file(g->tok.filename, e->tok.filename))
       g = NULL;
     if (g && g != e && g->kind != NY_E_IDENT)
       return nyr_expr_is_cstr(b, g);
@@ -10549,7 +10589,8 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
     const expr_t *g = nyr_find_top_level_value(b, e->as.ident.name);
     if (!g)
       g = nyr_find_imported_value(b, e->as.ident.name);
-    if (g && ny_is_stdlib_tok(g->tok) && !ny_is_stdlib_tok(e->tok))
+    if (g && nyr_tlv_value_is_main_body(b, g) &&
+        !nyr_same_source_file(g->tok.filename, e->tok.filename))
       g = NULL;
     if (g && g != e && g->kind != NY_E_IDENT)
       return nyr_expr_is_cstr(b, g);
