@@ -35,7 +35,7 @@ fn run() int {
    while i < 64 {
       hi = hi - 1
       lo = lo + 1
-      acc = acc ^ (hi + lo) + 31
+      acc = (acc ^ (hi + lo)) + 31
       ;; Loop-invariant condition: legal to unswitch, illegal to reorder
       ;; across the reduction chain.
       if (i & 1) == 1 {

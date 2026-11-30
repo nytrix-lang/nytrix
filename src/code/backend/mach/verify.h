@@ -1,3 +1,6 @@
+/*
+ * Interface for verifying relocatable ELF64 objects emitted by the x86-64 backend.
+ */
 #ifndef NYR_MACH_VERIFY_H
 #define NYR_MACH_VERIFY_H
 

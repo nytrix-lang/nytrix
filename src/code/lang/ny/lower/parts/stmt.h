@@ -1962,8 +1962,14 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       if (dynamic_rhs && !raw_dynamic_update && !raw_dynamic_read &&
           !raw_bitwise_update) {
         int old = nyr_load_local_value(b, prior_local->slot);
+        /* A value already in tagged dynamic form (a dict/list record from a
+         * ternary or `get`) must not be tagged again: rt_tag shifts it and
+         * stores the record back as a bare handle. */
         int boxed = old < 0                            ? -1
-                    : nyr_value_is_heap_carrier(b, old) ? old
+                    : nyr_value_is_heap_carrier(b, old) ||
+                            nyr_value_scalar_class(b, old) ==
+                                NYIR_SCALAR_I64_TAGGED
+                        ? old
                         : nyr_emit_runtime_call(b, "rt_tag", old, -1, -1, 1, 0);
         if (boxed < 0 || !nyr_store_local_value(b, prior_local->slot, boxed))
           return false;

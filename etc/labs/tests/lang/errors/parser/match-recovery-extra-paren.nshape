@@ -5,7 +5,7 @@ shape parser-match-recovery-extra-paren {
   template ny-compile-fail
   expect compile_fail
 
-  expect_message "expected '->' or block after case patterns"
+  expect_message "expected '->' or block after match patterns"
   source ny <<'NY'
 use core
 

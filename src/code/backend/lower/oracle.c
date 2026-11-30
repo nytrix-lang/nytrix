@@ -225,8 +225,9 @@ static bool nyr_native_result_oracle_emit_asm(
    * must provide the equivalent common symbols or its temporary harness link
    * fails on names such as `sum` and `i`.
    */
-  const char *globals[256] = {0};
-  size_t global_count = 0;
+  const char **globals = NULL;
+  size_t global_count = 0, global_cap = 0;
+  size_t *global_slots = NULL, global_slot_cap = 0;
   for (size_t pass = 0; pass <= count; ++pass) {
     const nyr_func_t *f = pass < count ? &funcs[pass] : rt_main;
     if (!f)
@@ -236,28 +237,58 @@ static bool nyr_native_result_oracle_emit_asm(
       if (in->op != NYIR_ADDR_SYMBOL || !in->symbol ||
           !nyr_globaltab_has(in->symbol))
         continue;
+      if (global_count * 2 >= global_slot_cap) {
+        size_t next_cap = global_slot_cap ? global_slot_cap * 2 : 1024;
+        size_t *slots = calloc(next_cap, sizeof(*slots));
+        if (!slots) {
+          nyr_set_error(err, err_len, "native oracle: global table OOM");
+          goto done_globals;
+        }
+        for (size_t k = 0; k < global_count; ++k) {
+          size_t h = nyr_native_oracle_name_hash(globals[k]) & (next_cap - 1);
+          while (slots[h])
+            h = (h + 1) & (next_cap - 1);
+          slots[h] = k + 1;
+        }
+        free(global_slots);
+        global_slots = slots;
+        global_slot_cap = next_cap;
+      }
+      size_t h = nyr_native_oracle_name_hash(in->symbol) & (global_slot_cap - 1);
       bool seen = false;
-      for (size_t k = 0; k < global_count; ++k)
-        if (strcmp(globals[k], in->symbol) == 0) {
+      while (global_slots[h]) {
+        if (strcmp(globals[global_slots[h] - 1], in->symbol) == 0) {
           seen = true;
           break;
         }
+        h = (h + 1) & (global_slot_cap - 1);
+      }
       if (seen)
         continue;
-      if (global_count == sizeof(globals) / sizeof(globals[0])) {
-        nyr_set_error(err, err_len, "native oracle: too many global cells");
-        goto done;
+      if (global_count == global_cap) {
+        size_t next = global_cap ? global_cap * 2 : 256;
+        const char **grown = realloc(globals, next * sizeof(*globals));
+        if (!grown) {
+          nyr_set_error(err, err_len, "native oracle: global table OOM");
+          goto done_globals;
+        }
+        globals = grown;
+        global_cap = next;
       }
       globals[global_count++] = in->symbol;
+      global_slots[h] = global_count;
     }
   }
   for (size_t i = 0; i < global_count; ++i)
     if (!nyr_printf(&w, "\t.comm\t%s,8,8\n", globals[i]))
-      goto done;
+      goto done_globals;
   ok = ny_write_file(path, w.data ? w.data : "", w.len) == 0;
   if (!ok)
     nyr_set_error(err, err_len, "native oracle: failed to write %s: %s", path,
                   strerror(errno));
+done_globals:
+  free(globals);
+  free(global_slots);
 done:
   for (size_t i = 0; i < emitted_alias_count; ++i)
     free(emitted_aliases[i]);

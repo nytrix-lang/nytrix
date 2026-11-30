@@ -1,3 +1,6 @@
+/*
+ * NYC conformance: inline-asm register outputs, tied inputs, and clobbers.
+ */
 #include <stdio.h>
 
 /*
