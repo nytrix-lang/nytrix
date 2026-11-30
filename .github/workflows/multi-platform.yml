@@ -148,6 +148,21 @@ jobs:
             nm "$obj" | head -60 || true
             objdump -h "$obj" || true
           done
+      - name: Diagnose macOS JIT behavior
+        if: failure() && matrix.platform == 'macos'
+        run: |
+          mkdir -p build/ci
+          printf 'use core\nprint("hi")\n' > build/ci/t.ny
+          printf 'use core\nmut v = [1, 2]\nprint(v[1])\n' > build/ci/t2.ny
+          for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
+            echo "=== ny $flags t.ny"
+            build/release/ny $flags build/ci/t.ny; echo "rc=$?"
+            echo "=== ny $flags t2.ny"
+            build/release/ny $flags build/ci/t2.ny; echo "rc=$?"
+          done
+          echo "=== failing fixture, verbose"
+          NYTRIX_TEST_VERBOSE=1 NYTRIX_TRACE=1 build/release/ny-test --cold \
+            etc/labs/tests/code/probes/tools/legacy-derive-expansion.nshape || true
       - name: Verify native multi-window event delivery
         id: native_ui
         if: matrix.platform == 'windows' || matrix.platform == 'macos'
