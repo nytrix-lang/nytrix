@@ -624,6 +624,13 @@ static void tp_emit_grouped_fallback(const ny_tp_ctx_t *ctx,
   }
 
   ny_diag_warning_code(primary->tok, 2101, "dynamic type fallback: %s", msg);
+  /*
+   * A filtered warning (stdlib site or warn level) must not leave orphan
+   * origin notes behind, nor consume the per-build warning budget that user
+   * code fallbacks need.
+   */
+  if (!ny_diag_last_primary_emitted())
+    return;
 
   /*
    * Origin note pointing to root cause

@@ -8240,7 +8240,9 @@ int ny_test_main(int argc, char **argv) {
                 */
                strcmp(p, "etc/labs/tests/code/probes/ui/"
                          "wayland-file-drop-source.ny") == 0 ||
-               /* Manual glTF gallery tools; they need a model manifest. */
+               /*
+                * Manual glTF gallery tools; they need a model manifest.
+                */
                test_path_in(p, "visual/")) {
       skipped_cmake_helper_sources++;
       timings_push(&timings, p, 0, "Skipped", "skip");
