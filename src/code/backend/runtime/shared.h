@@ -824,13 +824,53 @@ static inline int rt_addr_readable_safe(uintptr_t p, size_t n) {
  * or an ASAN-poisoned allocation boundary. */
 int rt_checked_cstr_len(const char *text, size_t max_bytes, size_t *out_len);
 
+/*
+ * Copy `n` bytes from an address that may be unmapped or be unmapped by
+ * another thread at any moment.  Probing a page and then dereferencing it is
+ * racy: a thread freeing a large buffer can unmap the page between the two.
+ * On Linux the kernel does the copy and reports EFAULT instead of faulting.
+ */
+static inline int rt_safe_read_bytes(uintptr_t p, void *out, size_t n) {
+  if (!out || n == 0)
+    return 0;
+#if defined(__linux__)
+  if (p < 0x1000 || p > UINTPTR_MAX - n)
+    return 0;
+  int oracle = rt_map_oracle_check(p, n);
+  if (oracle > 0) {
+    memcpy(out, (const void *)p, n);
+    return 1;
+  }
+  if (oracle < 0)
+    return 0;
+  struct iovec local = {out, n};
+  struct iovec remote = {(void *)p, n};
+  int saved_errno = errno;
+  ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+  int err = errno;
+  errno = saved_errno;
+  if (got == (ssize_t)n)
+    return 1;
+  if (got >= 0 || err != EFAULT)
+    return got >= 0 ? 0 : (rt_addr_readable_safe(p, n) ? (memcpy(out, (const void *)p, n), 1) : 0);
+  /* process_vm_readv refuses device mappings; those are never freed under us. */
+  if (rt_addr_probe_copy(p) && rt_addr_readable_safe(p, n)) {
+    memcpy(out, (const void *)p, n);
+    return 1;
+  }
+  return 0;
+#else
+  if (!rt_addr_readable_safe(p, n))
+    return 0;
+  memcpy(out, (const void *)p, n);
+  return 1;
+#endif
+}
+
 static inline int rt_try_read_i64(uintptr_t p, int64_t *out) {
   if (!out)
     return 0;
-  if (!rt_addr_readable_safe(p, sizeof(int64_t)))
-    return 0;
-  memcpy(out, (const void *)p, sizeof(int64_t));
-  return 1;
+  return rt_safe_read_bytes(p, out, sizeof(int64_t));
 }
 
 static inline int rt_header_readable_cached(uintptr_t p, size_t n) {
@@ -1103,12 +1143,12 @@ static inline int rt_is_sso_string(int64_t v) {
    * candidates. SSO allocation/free advances the generation globally, so
    * reused slots and slots created on other threads cannot reuse stale answers.
    */
-  if (rt_addr_readable_safe(p - 32, 32)) {
+  {
     uint64_t magic = 0;
     int64_t tag = 0;
-    memcpy(&magic, (const void *)(p - 32), sizeof(magic));
-    memcpy(&tag, (const void *)(p - 8), sizeof(tag));
-    result = magic == NY_SSO_STRING_MAGIC && tag == TAG_STR;
+    if (rt_safe_read_bytes(p - 32, &magic, sizeof(magic)) &&
+        rt_safe_read_bytes(p - 8, &tag, sizeof(tag)))
+      result = magic == NY_SSO_STRING_MAGIC && tag == TAG_STR;
   }
   entry->pointer = p;
   entry->result = result;
@@ -1122,8 +1162,15 @@ static inline int is_v_str_managed(int64_t heap_v) {
   uintptr_t p = (uintptr_t)heap_v;
   int64_t tag = 0;
   /* Allocator/GC provenance already guarantees the live object header.
-   * Only foreign/static addresses need the mapping probe below. */
-  memcpy(&tag, (const void *)(p - 8), sizeof(tag));
+   * Only foreign/static addresses need the mapping probe below.  A headerless
+   * raw buffer that starts a page inside the heap range has its would-be
+   * header in the previous (possibly unmapped) page, so probe that case. */
+  if ((p & 4095u) < sizeof(tag)) {
+    if (!rt_try_read_i64(p - 8, &tag))
+      return 0;
+  } else {
+    memcpy(&tag, (const void *)(p - 8), sizeof(tag));
+  }
   if (tag == TAG_STR_CONST)
     rt_const_str_cache_store(p);
   return (tag == TAG_STR || tag == TAG_STR_CONST);

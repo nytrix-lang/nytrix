@@ -2653,59 +2653,65 @@ static bool ny_a64_emit_inst(ny_a64_obj_ctx_t *c, const nyr_inst_t *in) {
         break;
       }
     }
-    if (ny_native_runtime_operation(in->symbol) ==
-        NY_NATIVE_RUNTIME_OP_LINUX_SYSCALL)
-      return ny_a64_inline_bare_syscall(c, in, argc);
-    ny_native_runtime_op_t operation = ny_native_runtime_operation(in->symbol);
-    if (operation == NY_NATIVE_RUNTIME_OP_CSTR_EQUAL ||
-        operation == NY_NATIVE_RUNTIME_OP_CSTR_COMPARE ||
-        operation == NY_NATIVE_RUNTIME_OP_CSTR_CONCAT ||
-        operation == NY_NATIVE_RUNTIME_OP_CSTR_TO_STRING ||
-        operation == NY_NATIVE_RUNTIME_OP_PRINT_CSTR ||
-        operation == NY_NATIVE_RUNTIME_OP_PRINT_NEWLINE ||
-        operation == NY_NATIVE_RUNTIME_OP_PRINT_I64 ||
-        operation == NY_NATIVE_RUNTIME_OP_BOOL_TO_CSTR ||
-        operation == NY_NATIVE_RUNTIME_OP_MONOTONIC_NS ||
-        operation == NY_NATIVE_RUNTIME_OP_STR_CHR ||
-        operation == NY_NATIVE_RUNTIME_OP_STR_REPEAT)
-      return ny_a64_inline_bare_print(c, in, argc);
-    if (in->symbol && (strcmp(in->symbol, "rt_malloc_i64") == 0 ||
-                       strcmp(in->symbol, "rt_malloc_raw_i64") == 0 ||
-                       strcmp(in->symbol, "rt_malloc_raw") == 0 ||
-                       strcmp(in->symbol, "rt_calloc_raw_i64") == 0 ||
-                       strcmp(in->symbol, "rt_calloc_raw") == 0 ||
-                       strcmp(in->symbol, "rt_zalloc_raw") == 0 ||
-                       strcmp(in->symbol, "rt_malloc") == 0 ||
-                       strcmp(in->symbol, "rt_malloc_uninit") == 0 ||
-                       strcmp(in->symbol, "rt_free") == 0 ||
-                       strcmp(in->symbol, "rt_free_raw") == 0 ||
-                       strcmp(in->symbol, "rt_zfree_raw") == 0 ||
-                       strcmp(in->symbol, "rt_untag") == 0 ||
-                       ny_native_runtime_operation(in->symbol) ==
-                           NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_NEW))
-      return ny_a64_inline_bare_alloc(c, in, argc);
-    if (operation == NY_NATIVE_RUNTIME_OP_MEMSET)
-      return ny_a64_inline_bare_memset(c, in, argc);
-    if (operation == NY_NATIVE_RUNTIME_OP_MEMCPY ||
-        operation == NY_NATIVE_RUNTIME_OP_MEMCMP)
-      return ny_a64_inline_bare_memory(c, in, argc);
-    if (ny_native_runtime_operation(in->symbol) ==
-        NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_CLONE)
-      return ny_a64_inline_bare_tbuf_clone(c, in, argc);
-    if (ny_native_runtime_operation(in->symbol) ==
-        NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_LEN)
-      return ny_a64_inline_bare_tbuf_len(c, in, argc);
-    if (ny_native_runtime_operation(in->symbol) ==
-        NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_POP)
-      return ny_a64_inline_bare_tbuf_pop(c, in, argc);
-    if (strcmp(in->symbol, "rt_tbuf_pop_any") == 0)
-      return ny_a64_inline_bare_tbuf_pop(c, in, argc);
-    if (ny_native_runtime_operation(in->symbol) ==
-        NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_INDEX_READ)
-      return ny_a64_inline_bare_tbuf_index(c, in, argc);
-    if (operation == NY_NATIVE_RUNTIME_OP_CSTR_LEN ||
-        operation == NY_NATIVE_RUNTIME_OP_WRITE_OFF)
-      return ny_a64_inline_bare_io(c, in, argc);
+    /*
+     * These expansions issue raw Linux syscalls and exist for freestanding
+     * targets.  Hosted targets (macOS, Windows) call the runtime instead.
+     */
+    if (c->target && c->target->syscalls.available) {
+      if (ny_native_runtime_operation(in->symbol) ==
+          NY_NATIVE_RUNTIME_OP_LINUX_SYSCALL)
+        return ny_a64_inline_bare_syscall(c, in, argc);
+      ny_native_runtime_op_t operation = ny_native_runtime_operation(in->symbol);
+      if (operation == NY_NATIVE_RUNTIME_OP_CSTR_EQUAL ||
+          operation == NY_NATIVE_RUNTIME_OP_CSTR_COMPARE ||
+          operation == NY_NATIVE_RUNTIME_OP_CSTR_CONCAT ||
+          operation == NY_NATIVE_RUNTIME_OP_CSTR_TO_STRING ||
+          operation == NY_NATIVE_RUNTIME_OP_PRINT_CSTR ||
+          operation == NY_NATIVE_RUNTIME_OP_PRINT_NEWLINE ||
+          operation == NY_NATIVE_RUNTIME_OP_PRINT_I64 ||
+          operation == NY_NATIVE_RUNTIME_OP_BOOL_TO_CSTR ||
+          operation == NY_NATIVE_RUNTIME_OP_MONOTONIC_NS ||
+          operation == NY_NATIVE_RUNTIME_OP_STR_CHR ||
+          operation == NY_NATIVE_RUNTIME_OP_STR_REPEAT)
+        return ny_a64_inline_bare_print(c, in, argc);
+      if (in->symbol && (strcmp(in->symbol, "rt_malloc_i64") == 0 ||
+                         strcmp(in->symbol, "rt_malloc_raw_i64") == 0 ||
+                         strcmp(in->symbol, "rt_malloc_raw") == 0 ||
+                         strcmp(in->symbol, "rt_calloc_raw_i64") == 0 ||
+                         strcmp(in->symbol, "rt_calloc_raw") == 0 ||
+                         strcmp(in->symbol, "rt_zalloc_raw") == 0 ||
+                         strcmp(in->symbol, "rt_malloc") == 0 ||
+                         strcmp(in->symbol, "rt_malloc_uninit") == 0 ||
+                         strcmp(in->symbol, "rt_free") == 0 ||
+                         strcmp(in->symbol, "rt_free_raw") == 0 ||
+                         strcmp(in->symbol, "rt_zfree_raw") == 0 ||
+                         strcmp(in->symbol, "rt_untag") == 0 ||
+                         ny_native_runtime_operation(in->symbol) ==
+                             NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_NEW))
+        return ny_a64_inline_bare_alloc(c, in, argc);
+      if (operation == NY_NATIVE_RUNTIME_OP_MEMSET)
+        return ny_a64_inline_bare_memset(c, in, argc);
+      if (operation == NY_NATIVE_RUNTIME_OP_MEMCPY ||
+          operation == NY_NATIVE_RUNTIME_OP_MEMCMP)
+        return ny_a64_inline_bare_memory(c, in, argc);
+      if (ny_native_runtime_operation(in->symbol) ==
+          NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_CLONE)
+        return ny_a64_inline_bare_tbuf_clone(c, in, argc);
+      if (ny_native_runtime_operation(in->symbol) ==
+          NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_LEN)
+        return ny_a64_inline_bare_tbuf_len(c, in, argc);
+      if (ny_native_runtime_operation(in->symbol) ==
+          NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_POP)
+        return ny_a64_inline_bare_tbuf_pop(c, in, argc);
+      if (strcmp(in->symbol, "rt_tbuf_pop_any") == 0)
+        return ny_a64_inline_bare_tbuf_pop(c, in, argc);
+      if (ny_native_runtime_operation(in->symbol) ==
+          NY_NATIVE_RUNTIME_OP_TYPED_BUFFER_INDEX_READ)
+        return ny_a64_inline_bare_tbuf_index(c, in, argc);
+      if (operation == NY_NATIVE_RUNTIME_OP_CSTR_LEN ||
+          operation == NY_NATIVE_RUNTIME_OP_WRITE_OFF)
+        return ny_a64_inline_bare_io(c, in, argc);
+    }
     char symbol[256];
     snprintf(symbol, sizeof(symbol), "%s%s%s",
              c->target->symbol_prefix ? c->target->symbol_prefix : "",
