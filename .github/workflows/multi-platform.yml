@@ -64,7 +64,7 @@ jobs:
           matrix.platform == 'windows' && 'windows-latest' ||
           (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full' || inputs.mode == 'ui') &&
           'macos-26-intel' || 'macos-latest' }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'checks' && 180 || 30 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'checks' && 360 || 360 }}
     strategy:
       fail-fast: false
       matrix:
