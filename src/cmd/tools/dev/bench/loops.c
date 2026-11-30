@@ -1,3 +1,6 @@
+/*
+ * ny-perf loops: disassembles an executable and reports its loops (size, memory ops, frame use).
+ */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <errno.h>

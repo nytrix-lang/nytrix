@@ -1,0 +1,83 @@
+shape representation_record_boundaries {
+  family "runtime/language"
+  generator "embedded"
+  features ["ny", "test", "representation", "dict", "ternary", "regression"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "REPRESENTATION-BOUNDARIES-OK"
+  source ny <<'NY'
+use core
+use core.math.crypto.encoding.base as base64_unit
+
+;; A record chosen by a ternary keeps its dict representation when it is
+;; updated and stored back.
+fn ternary_record(any table, int handle) any {
+   def r = handle ? table.get(handle, 0) : 0
+   if is_dict(r) { r = r.set("seen", 1) }
+   r
+}
+
+;; `return d.set(...)` from a function returning a record.
+fn returned_set(dict d, str key, int value) dict {
+   return d.set(key, value)
+}
+
+;; A dict-valued local named `s` must not read as `str`, even though an
+;; imported stdlib module's `#main` self-test declares `def s = "hello"`.
+fn local_s() any {
+   def s = dict(4)
+   s["a"] = 3
+   s
+}
+
+;; An empty list stored in a record keeps its list representation.
+fn empty_record() dict { {"items": []} }
+
+;; A typed int parameter stored in a dict reads back unchanged.
+fn store_int(dict d, int v) dict {
+   d["v"] = v
+   d
+}
+
+;; Reassigning an int parameter from min/max keeps its value.
+fn clamp_hi(int n, int hi) int {
+   n = min(n, hi)
+   n
+}
+fn clamp_lo(int n, int lo) int {
+   n = max(n, lo)
+   n
+}
+
+;; A module-level dict global and an imported-length list read.
+mut any registry = dict(8)
+fn register(str key, int v) int { registry[key] = v  0 }
+def LIMITS = [1, 2, 3]
+fn limits_len() int { LIMITS.len }
+
+def table = dict(4)
+table[7] = {"x": 1}
+def rec = ternary_record(table, 7)
+assert(is_dict(rec) && rec.get("x", 0) == 1 && rec.get("seen", 0) == 1, "ternary record")
+assert(ternary_record(table, 0) == 0, "ternary miss")
+
+def set_rec = returned_set(dict(4), "a", 5)
+assert(is_dict(set_rec) && set_rec.get("a", 0) == 5, "returned set record")
+
+def s_rec = local_s()
+assert(is_dict(s_rec) && !is_str(s_rec) && s_rec.get("a", 0) == 3, "local s dict")
+
+def items = empty_record().get("items", 0)
+assert(is_list(items) && items.len == 0, "empty list in record")
+
+assert(store_int(dict(4), 5).get("v", nil) == 5, "int param in dict")
+assert(clamp_hi(10, 4) == 4 && clamp_hi(2, 4) == 2, "min clamp")
+assert(clamp_lo(1, 8) == 8 && clamp_lo(9, 8) == 9, "max clamp")
+
+register("a", 1)
+assert(is_dict(registry) && registry.get("a", 0) == 1, "module global dict")
+assert(limits_len() == 3 && LIMITS.len == 3, "list global len")
+print("REPRESENTATION-BOUNDARIES-OK")
+NY
+}

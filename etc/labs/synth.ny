@@ -135,7 +135,7 @@ fn apply_fx() {
 
 fn set_preset(str name) {
    patch = name
-   case name {
+   match name {
       "clean" -> {
          p_drive = 0.025
          p_comp = 0.18

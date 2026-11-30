@@ -469,33 +469,92 @@ static bool nyr_ir_eval_with_calls_profile_impl(
       current_label = in->imm;
       break;
     case NYIR_PHI: {
-      bool found = false;
-      for (size_t k = 0; k < in->phi_incoming_len; ++k) {
-        if (in->phi_incoming[k].predecessor_label == predecessor_label) {
-          int incoming = in->phi_incoming[k].value;
-          if (!nyr_eval_read_value(values, known, incoming, &out))
-            goto missing_value;
+      /*
+       * All phis at the head of a block read their incoming values
+       * simultaneously.  Evaluating them one at a time lets an earlier phi's
+       * result clobber a value a later phi still needs (the swap problem), so
+       * gather every incoming value first and commit afterwards.
+       */
+      size_t first = pc - 1;
+      size_t last = first;
+      while (last < f->len && f->data[last].op == NYIR_PHI)
+        last++;
+      size_t group = last - first;
+      int64_t stack_vals[32];
+      int64_t stack_vecs[32 * 4];
+      uint8_t stack_widths[32];
+      int64_t *group_vals = stack_vals;
+      int64_t *group_vecs = stack_vecs;
+      uint8_t *group_widths = stack_widths;
+      if (group > 32) {
+        group_vals = (int64_t *)malloc(group * sizeof(int64_t));
+        group_vecs = (int64_t *)malloc(group * 4 * sizeof(int64_t));
+        group_widths = (uint8_t *)malloc(group);
+        if (!group_vals || !group_vecs || !group_widths) {
+          free(group_vals);
+          free(group_vecs);
+          free(group_widths);
+          goto unsupported;
+        }
+      }
+      bool group_ok = true;
+      bool group_missing = false;
+      for (size_t g = 0; g < group && group_ok; ++g) {
+        const nyr_inst_t *pi = &f->data[first + g];
+        bool found = false;
+        group_widths[g] = 0;
+        for (size_t k = 0; k < pi->phi_incoming_len; ++k) {
+          if (pi->phi_incoming[k].predecessor_label != predecessor_label)
+            continue;
+          int incoming = pi->phi_incoming[k].value;
+          if (!nyr_eval_read_value(values, known, incoming, &group_vals[g])) {
+            group_missing = true;
+            group_ok = false;
+            break;
+          }
           if (incoming >= 0 && (size_t)incoming < eval_slot.value_cap &&
               eval_slot.vector_width[incoming] != 0) {
             unsigned width = eval_slot.vector_width[incoming];
-            if (in->dst < 0 || (size_t)in->dst >= eval_slot.value_cap ||
-                (eval_slot.vector_width[in->dst] != 0 &&
-                 eval_slot.vector_width[in->dst] != width))
-              goto unsupported;
-            memcpy(eval_slot.vector_values + (size_t)in->dst * 4,
+            if (pi->dst < 0 || (size_t)pi->dst >= eval_slot.value_cap ||
+                (eval_slot.vector_width[pi->dst] != 0 &&
+                 eval_slot.vector_width[pi->dst] != width)) {
+              group_ok = false;
+              break;
+            }
+            memcpy(group_vecs + g * 4,
                    eval_slot.vector_values + (size_t)incoming * 4,
                    width * sizeof(int64_t));
-            eval_slot.vector_width[in->dst] = (uint8_t)width;
+            group_widths[g] = (uint8_t)width;
           }
           found = true;
           break;
         }
+        if (group_ok && !found)
+          group_ok = false;
       }
-      if (!found)
+      if (group_ok) {
+        for (size_t g = 0; g < group; ++g) {
+          const nyr_inst_t *pi = &f->data[first + g];
+          if (group_widths[g] != 0) {
+            memcpy(eval_slot.vector_values + (size_t)pi->dst * 4,
+                   group_vecs + g * 4, group_widths[g] * sizeof(int64_t));
+            eval_slot.vector_width[pi->dst] = group_widths[g];
+          }
+          values[pi->dst] = group_vals[g];
+          known[pi->dst] = true;
+          nyr_eval_note_value(result, pi->dst);
+        }
+        pc = last;
+      }
+      if (group > 32) {
+        free(group_vals);
+        free(group_vecs);
+        free(group_widths);
+      }
+      if (group_missing)
+        goto missing_value;
+      if (!group_ok)
         goto unsupported;
-      values[in->dst] = out;
-      known[in->dst] = true;
-      nyr_eval_note_value(result, in->dst);
       break;
     }
     case NYIR_CONST_I64:

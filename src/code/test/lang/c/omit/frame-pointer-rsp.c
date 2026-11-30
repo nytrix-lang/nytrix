@@ -1,3 +1,6 @@
+/*
+ * NYC conformance: omitted frame pointer keeps rsp-relative stack arguments correct.
+ */
 #include <stdint.h>
 
 static volatile uint64_t omit_fp_rsp_sink;

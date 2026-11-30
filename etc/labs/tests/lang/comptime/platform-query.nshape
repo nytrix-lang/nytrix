@@ -1,0 +1,26 @@
+shape comptime_platform_query {
+  family "runtime/language"
+  generator "embedded"
+  features ["ny", "test", "comptime", "platform"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "PLATFORM-QUERY-OK"
+  source ny <<'NY'
+use core
+
+;; arch() and os() are available in compile-time expressions and agree with
+;; the runtime query.
+def build_arch = comptime { arch() }
+def build_os = comptime { os() }
+assert(build_arch == arch(), "comptime arch matches runtime arch")
+assert(build_os == os(), "comptime os matches runtime os")
+assert(build_arch.len > 0 && build_os.len > 0, "platform names are not empty")
+
+mut hit = false
+#if comptime { arch() == "x86_64" || arch() != "x86_64" } {
+   hit = true
+}
+assert(hit, "comptime platform query works in an #if condition")
+print("PLATFORM-QUERY-OK")
+NY
+}

@@ -137,7 +137,7 @@ use core
 
 #include <math.h>
 
-struct Vec2 pack(4) {
+@pack(4) struct Vec2 {
     f32 x,
     f32 y
 }

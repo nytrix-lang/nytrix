@@ -15863,7 +15863,14 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           : frame_bytes;
   if (eff_frame_bytes > (size_t)INT_MAX - 23u)
     return mach_err(e, "x64 machine form encode: frame too large");
-  int frame = (int)((eff_frame_bytes + 15u) & ~(size_t)15u);
+  /*
+   * Slot offsets are rbp-relative. Without an rbp frame the virtual rbp sits
+   * one qword below the entry rsp (frame_rsp_bias), so the deepest home needs
+   * 8 bytes more than frame_bytes; otherwise it lands below rsp whenever
+   * frame_bytes is already 16-aligned and the next call overwrites it.
+   */
+  const size_t home_gap = (!has_rbp && eff_frame_bytes) ? 8u : 0u;
+  int frame = (int)((eff_frame_bytes + home_gap + 15u) & ~(size_t)15u);
   const size_t qwords_pushed = (has_rbp ? 1u : 0u) + (size_t)e->cs_slots;
   const bool leaf_unaligned_ok =
       !has_rbp && frame == 0 && !has_any_call && e->cs_slots == 0 &&
@@ -20452,9 +20459,16 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
            * Reloading an operand can seed a register used by the syscall ABI.
            * Read every operand before placing any of them in those registers.
            */
-          for (size_t ai = 1; ai < in->args_len; ++ai)
+          /*
+           * Each push moves %rsp, so later operand loads from rsp-relative
+           * homes must see the pending push bytes (rsp_adjust); otherwise a
+           * spilled operand is read from the neighbouring slot.
+           */
+          for (size_t ai = 1; ai < in->args_len; ++ai) {
             if (!mach_load_call_arg_rax(e, &in->args[ai]) || !mach_u8(e, 0x50))
               return false;
+            e->rsp_adjust += 8;
+          }
           if (!mach_load_call_arg_rax(e, &in->args[0]))
             return false;
           for (size_t ai = in->args_len - 1; ai > 0; --ai) {
@@ -20462,6 +20476,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             if ((reg >= 8 && !mach_u8(e, 0x41)) ||
                 !mach_u8(e, 0x58 | (reg & 7)))
               return false;
+            e->rsp_adjust -= 8;
           }
           for (size_t ai = in->args_len - 1; ai < max_args; ++ai)
             if (!mach_mov_preg_imm(e, syscall_arg_regs[ai], 0))

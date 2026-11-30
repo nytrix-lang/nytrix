@@ -3728,7 +3728,15 @@ static bool ny_native_x64_build_mixed_bundle_debug(
     *debug_line_count = 0;
   if (debug_line_cap)
     *debug_line_cap = 0;
-  if (ny_native_x64_try_parallel_bundle_debug(
+  /*
+   * The parallel bundle carries line records but not variable DIEs; when any
+   * function declares debug variables, encode serially so they survive.
+   */
+  bool has_debug_vars = false;
+  for (size_t i = 0; !has_debug_vars && debug_vars && i < func_count; ++i)
+    has_debug_vars = funcs[i].debug_var_count > 0;
+  if (!has_debug_vars &&
+      ny_native_x64_try_parallel_bundle_debug(
           rt_main, funcs, func_names, func_count, target, entry_symbol,
           tag_return, bare_syscalls, code, defs, def_count, relocs, reloc_count,
           debug_lines, debug_line_count, debug_line_cap, err, err_len))

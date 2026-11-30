@@ -34,7 +34,7 @@ fn reduction_kernel() int {
   while i < 64 {
     hi -= 1
     lo += 1
-    acc = acc ^ (hi + lo) + 31
+    acc = (acc ^ (hi + lo)) + 31
     if (i & 1) == 1 { acc += 7 }
     def d = divisors[i & 7]
     if d != 0 { acc += 120000 / d } else { acc += 17 }

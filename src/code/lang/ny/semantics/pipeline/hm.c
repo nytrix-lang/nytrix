@@ -1324,6 +1324,22 @@ static ny_hm_type_t *hm_merge(ny_hm_state_t *hm, ny_hm_type_t *a,
    */
   const ny_tp_origin_t *merged_origin = hm_type_merge_origins(
       a ? a->origin : NULL, b ? b->origin : NULL);
+  /*
+   * An arm that is explicitly `any` makes the merged value `any`: taking the
+   * other arm's concrete type (`h ? m.get(h, 0) : 0` became `int`) lets a
+   * record flow into integer-typed lowering and be stored back as a bare
+   * handle.  Only an unresolved variable or `empty` defers to the other arm.
+   */
+  if (hm_is_any(a) && !hm_is_any(b) && b->kind != NY_HM_VAR) {
+    if (merged_origin && !a->origin)
+      a->origin = merged_origin;
+    return a;
+  }
+  if (hm_is_any(b) && !hm_is_any(a) && a->kind != NY_HM_VAR) {
+    if (merged_origin && !b->origin)
+      b->origin = merged_origin;
+    return b;
+  }
   if (hm_type_is_dynamic(a)) {
     if (b && merged_origin && !b->origin)
       b->origin = merged_origin;

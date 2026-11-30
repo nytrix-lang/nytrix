@@ -1962,8 +1962,14 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       if (dynamic_rhs && !raw_dynamic_update && !raw_dynamic_read &&
           !raw_bitwise_update) {
         int old = nyr_load_local_value(b, prior_local->slot);
+        /* A value already in tagged dynamic form (a dict/list record from a
+         * ternary or `get`) must not be tagged again: rt_tag shifts it and
+         * stores the record back as a bare handle. */
         int boxed = old < 0                            ? -1
-                    : nyr_value_is_heap_carrier(b, old) ? old
+                    : nyr_value_is_heap_carrier(b, old) ||
+                            nyr_value_scalar_class(b, old) ==
+                                NYIR_SCALAR_I64_TAGGED
+                        ? old
                         : nyr_emit_runtime_call(b, "rt_tag", old, -1, -1, 1, 0);
         if (boxed < 0 || !nyr_store_local_value(b, prior_local->slot, boxed))
           return false;
@@ -6026,6 +6032,12 @@ static bool nyr_bind_result_pattern(nyr_builder_t *b, int test_value,
         nyr_local_t *local = nyr_bind_local(b, arg->as.ident.name);
         if (!local || !nyr_store_local_value(b, local->slot, val))
           return false;
+        /* The payload word is stored raw; record the declared field type so
+         * bodies the semantic pass does not annotate (stdlib modules) still
+         * know the local is a raw int and tag it when it is appended. */
+        if (local->semantic_rep == NY_SEM_REP_UNRESOLVED &&
+            ny_native_type_name_is_int(adt_item->fields.data[i].type_name))
+          local->semantic_rep = NY_SEM_REP_RAW_INT;
       }
       return true;
     }

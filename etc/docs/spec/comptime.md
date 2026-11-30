@@ -607,9 +607,8 @@ query. The shorthand guards are `#linux`, `#unix`, `#macos`, `#windows`,
 `#x86`, `#x86_64`, `#aarch64`, `#arm`, and `#riscv`. Use these lowercase
 spellings. The `#if` and `#elif` directives continue to accept expressions.
 
-> **Warning:** Compile-time expression queries using `arch()` currently fail
-> effect validation; that query is not yet implemented. Use the platform
-> guards above.
+`arch()` and `os()` are also available inside `comptime { ... }` blocks and
+`#if` conditions, and agree with the runtime queries.
 
 ## Embedded files
 
