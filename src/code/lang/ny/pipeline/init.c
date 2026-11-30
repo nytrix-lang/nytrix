@@ -1048,7 +1048,7 @@ static bool handle_non_compile_modes(ny_options *opt, int *exit_code) {
     if (opt->help_env)
       ny_options_usage_env(opt->argv0 ? opt->argv0 : "ny");
     else
-      ny_options_usage(opt->argv0 ? opt->argv0 : "ny");
+      ny_options_print_help(opt->argv0 ? opt->argv0 : "ny", opt->help_topic);
     *exit_code = 0;
     return true;
   }
