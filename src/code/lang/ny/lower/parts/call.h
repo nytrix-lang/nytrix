@@ -8194,7 +8194,7 @@ ordinary_call:
      * and foreign-container classification probes on every operand. */
     return nyr_emit_runtime_call(b, "rt_is_bigint_raw", value, -1, -1, 1, 0);
   }
-  if (leaf_kind == NY_NATIVE_LEAF_IS_BOOL && !nyr_user_defined_fn(b, name)) {
+  if (leaf_kind == NY_NATIVE_LEAF_IS_BOOL && nyr_leaf_intrinsic_owns_call(b, name)) {
     if (e->as.call.args.len != 1 || e->as.call.args.data[0].name) {
       return nyr_fail(b, "native NYIR lower: is_bool expects one value"), -1;
     }
@@ -9055,6 +9055,17 @@ ordinary_call:
             is_f64_arg = true;
           else if (def->scalar_class == NYIR_SCALAR_F32)
             is_f32_arg = true;
+          else if (def->scalar_class == NYIR_SCALAR_I64_TAGGED &&
+                   !is_list_arg && !is_tuple_arg && !is_dict_arg &&
+                   !is_bigint_arg && !nyr_expr_is_cstr(b, arg)) {
+            /* The producer returned a tagged dynamic word (for example a
+             * representation-aware list read); its class outranks an
+             * inferred int type, or `print([10, 20].get(0))` showed 21. */
+            is_any_arg = true;
+            is_raw_int_arg = false;
+            arg_arith_raw = false;
+            bare_raw_integer_print = false;
+          }
           break;
         }
         if (is_f64_arg || is_f32_arg) {

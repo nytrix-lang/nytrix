@@ -4344,6 +4344,39 @@ typedef struct {
   bool value;
 } ny_native_cstr_query_cache_entry_t;
 
+/*
+ * Query memo tables shared by every builder on a thread.  They used to be
+ * inline arrays (192 KiB) in nyr_builder_impl_t, so every short-lived probe
+ * builder (`nyr_builder_impl_t probe = {...}`) zero-filled them; that memset
+ * alone cost several GB of memory traffic per large compile.  Entries are
+ * tagged with a generation drawn from a per-thread counter, so a builder only
+ * ever hits entries written during its own active query; entries from other
+ * builders can only cause misses.
+ */
+typedef struct {
+  ny_native_scalar_probe_cache_entry_t scalar[NY_SCALAR_PROBE_CACHE_SIZE];
+  ny_native_cstr_query_cache_entry_t cstr[NY_CSTR_QUERY_CACHE_SIZE];
+  uint32_t scalar_generation;
+  uint32_t cstr_generation;
+} ny_query_tls_t;
+static _Thread_local ny_query_tls_t ny_query_tls;
+
+static uint32_t ny_query_tls_next_scalar_generation(void) {
+  if (++ny_query_tls.scalar_generation == 0) {
+    memset(ny_query_tls.scalar, 0, sizeof(ny_query_tls.scalar));
+    ny_query_tls.scalar_generation = 1;
+  }
+  return ny_query_tls.scalar_generation;
+}
+
+static uint32_t ny_query_tls_next_cstr_generation(void) {
+  if (++ny_query_tls.cstr_generation == 0) {
+    memset(ny_query_tls.cstr, 0, sizeof(ny_query_tls.cstr));
+    ny_query_tls.cstr_generation = 1;
+  }
+  return ny_query_tls.cstr_generation;
+}
+
 typedef struct {
   const expr_t *expr;
   const struct nyr_builder_impl_t *scope;
@@ -4613,15 +4646,16 @@ struct nyr_builder_impl_t {
   size_t operator_pair_cache_cap;
   struct nyr_builder_impl_t *cache_owner;
   struct ny_fold_memo_entry *fold_memo; /* cache owner only; see fold memo */
-  ny_native_scalar_probe_cache_entry_t
-      scalar_probe_cache[NY_SCALAR_PROBE_CACHE_SIZE];
+  /*
+   * Probe caches live in thread-local storage (see ny_query_tls); builders
+   * keep only their query generation so stack probes stay cheap to zero.
+   */
   uint32_t scalar_probe_generation;
   size_t scalar_probe_active;
   const expr_t *any_probe_stack[NY_ANY_PROBE_STACK_LIMIT];
   size_t any_probe_depth;
   const ny_dynlist_probe_frame_t *dynlist_probe_stack;
   size_t dynlist_probe_depth;
-  ny_native_cstr_query_cache_entry_t cstr_query_cache[NY_CSTR_QUERY_CACHE_SIZE];
   uint32_t cstr_query_generation;
   size_t type_query_cache_count;
   size_t type_query_cache_cap;
@@ -5880,6 +5914,23 @@ static bool ny_native_type_name_is_dyn_list(const char *name) {
       return false;
   }
   return true;
+}
+
+/*
+ * The is_bool leaf intrinsic shadows the same-named stdlib helper: the
+ * native reachability collector never builds a core.* body whose leaf is an
+ * intrinsic, so a call that resolves to that stdlib body must also lower to
+ * the intrinsic. Otherwise a call made inside the defining module (for
+ * example core.compiler.syntax.type._is_leaf_type -> is_bool) emitted a
+ * reference to a body that was never compiled and AOT linking failed.
+ * A user-defined function with the same name is still called normally.
+ */
+static bool nyr_leaf_intrinsic_owns_call(nyr_builder_impl_t *b,
+                                         const char *name) {
+  if (!nyr_user_defined_fn(b, name))
+    return true;
+  const stmt_t *fn = nyr_find_user_function(b, name);
+  return fn && fn->kind == NY_S_FUNC && ny_is_stdlib_tok(fn->tok);
 }
 
 static bool
@@ -8154,7 +8205,24 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
                                                -1, 1, NYIR_SCALAR_I64_TAGGED);
       if (b_arg < 0)
         return -1;
+    } else if (nyr_value_scalar_class(b, b_arg) == NYIR_SCALAR_I64_RAW) {
+      /* The tagged append stores its value verbatim: a raw integer (a
+       * min()/max() result in a loop-carried local) was stored as the tagged
+       * word for v/2, or as false/a pointer for even values. */
+      b_arg = nyr_emit_runtime_call(b, "rt_tag", b_arg, -1, -1, 1,
+                                    NYIR_SCALAR_I64_TAGGED);
+      if (b_arg < 0)
+        return -1;
     }
+  }
+  if (strcmp(symbol, "rt_tbuf_set_tagged") == 0 && argc >= 3 && c >= 0 &&
+      nyr_value_scalar_class(b, c) == NYIR_SCALAR_I64_RAW) {
+    /* Same contract as the tagged append: list-literal slots filled from a
+     * raw local (`[gid, cluster]` after a min() loop) stored v as v/2. */
+    c = nyr_emit_runtime_call(b, "rt_tag", c, -1, -1, 1,
+                              NYIR_SCALAR_I64_TAGGED);
+    if (c < 0)
+      return -1;
   }
   if ((strcmp(symbol, "rt_tbuf_get_any") == 0 ||
        strcmp(symbol, "rt_value_get_index_raw") == 0) &&
@@ -8719,17 +8787,14 @@ static size_t ny_native_scalar_probe_slot(const expr_t *e, unsigned kind,
 static void ny_native_scalar_probe_enter(nyr_builder_impl_t *b) {
   if (b->scalar_probe_active++ != 0)
     return;
-  if (++b->scalar_probe_generation == 0) {
-    memset(b->scalar_probe_cache, 0, sizeof(b->scalar_probe_cache));
-    b->scalar_probe_generation = 1;
-  }
+  b->scalar_probe_generation = ny_query_tls_next_scalar_generation();
 }
 
 static bool ny_native_scalar_probe_get(const nyr_builder_impl_t *b,
                                        const expr_t *e, unsigned kind,
                                        unsigned depth, bool *value) {
   const ny_native_scalar_probe_cache_entry_t *entry =
-      &b->scalar_probe_cache[ny_native_scalar_probe_slot(e, kind, depth)];
+      &ny_query_tls.scalar[ny_native_scalar_probe_slot(e, kind, depth)];
   if (entry->generation != b->scalar_probe_generation || entry->expr != e ||
       entry->kind != kind || entry->depth != depth)
     return false;
@@ -8741,7 +8806,7 @@ static void ny_native_scalar_probe_put(nyr_builder_impl_t *b, const expr_t *e,
                                        unsigned kind, unsigned depth,
                                        bool value) {
   ny_native_scalar_probe_cache_entry_t *entry =
-      &b->scalar_probe_cache[ny_native_scalar_probe_slot(e, kind, depth)];
+      &ny_query_tls.scalar[ny_native_scalar_probe_slot(e, kind, depth)];
   *entry = (ny_native_scalar_probe_cache_entry_t){
       .expr = e,
       .generation = b->scalar_probe_generation,
@@ -9661,7 +9726,7 @@ static bool nyr_expr_is_f64_depth(nyr_builder_impl_t *b, const expr_t *e,
   size_t mask = NY_CSTR_QUERY_CACHE_SIZE - 1u;
   size_t slot = (((uintptr_t)e >> 4) * UINT64_C(11400714819323198485)) & mask;
   for (size_t probe = 0; probe < NY_CSTR_QUERY_CACHE_SIZE; ++probe) {
-    ny_native_cstr_query_cache_entry_t *entry = &b->cstr_query_cache[slot];
+    ny_native_cstr_query_cache_entry_t *entry = &ny_query_tls.cstr[slot];
     if (entry->generation != b->cstr_query_generation)
       break;
     if (entry->expr == e && entry->kind == kind && entry->depth == query_depth)
@@ -9671,7 +9736,7 @@ static bool nyr_expr_is_f64_depth(nyr_builder_impl_t *b, const expr_t *e,
   bool value = nyr_expr_is_f64_depth_uncached(b, e, depth);
   slot = (((uintptr_t)e >> 4) * UINT64_C(11400714819323198485)) & mask;
   for (size_t probe = 0; probe < NY_CSTR_QUERY_CACHE_SIZE; ++probe) {
-    ny_native_cstr_query_cache_entry_t *entry = &b->cstr_query_cache[slot];
+    ny_native_cstr_query_cache_entry_t *entry = &ny_query_tls.cstr[slot];
     if (entry->generation != b->cstr_query_generation ||
         (entry->expr == e && entry->kind == kind &&
          entry->depth == query_depth)) {
@@ -10653,7 +10718,7 @@ static bool nyr_expr_is_cstr(nyr_builder_impl_t *b, const expr_t *e) {
   size_t mask = NY_CSTR_QUERY_CACHE_SIZE - 1u;
   size_t slot = (((uintptr_t)e >> 4) * UINT64_C(11400714819323198485)) & mask;
   for (size_t probe = 0; probe < NY_CSTR_QUERY_CACHE_SIZE; ++probe) {
-    ny_native_cstr_query_cache_entry_t *entry = &b->cstr_query_cache[slot];
+    ny_native_cstr_query_cache_entry_t *entry = &ny_query_tls.cstr[slot];
     if (entry->generation != b->cstr_query_generation)
       break;
     if (entry->expr == e && entry->kind == 1)
@@ -10663,7 +10728,7 @@ static bool nyr_expr_is_cstr(nyr_builder_impl_t *b, const expr_t *e) {
   bool value = nyr_expr_is_cstr_impl(b, e);
   slot = (((uintptr_t)e >> 4) * UINT64_C(11400714819323198485)) & mask;
   for (size_t probe = 0; probe < NY_CSTR_QUERY_CACHE_SIZE; ++probe) {
-    ny_native_cstr_query_cache_entry_t *entry = &b->cstr_query_cache[slot];
+    ny_native_cstr_query_cache_entry_t *entry = &ny_query_tls.cstr[slot];
     if (entry->generation != b->cstr_query_generation || entry->expr == e) {
       *entry = (ny_native_cstr_query_cache_entry_t){
           .expr = e,
@@ -22896,11 +22961,8 @@ static const char *nyr_expr_type_name(const nyr_builder_impl_t *b,
     return delegated;
   }
   nyr_builder_impl_t *mutable_b = (nyr_builder_t *)b;
-  if (mutable_b->type_query_depth == 0 &&
-      ++mutable_b->cstr_query_generation == 0) {
-    memset(mutable_b->cstr_query_cache, 0, sizeof(mutable_b->cstr_query_cache));
-    mutable_b->cstr_query_generation = 1;
-  }
+  if (mutable_b->type_query_depth == 0)
+    mutable_b->cstr_query_generation = ny_query_tls_next_cstr_generation();
   const bool contextual_query = mutable_b->transient_query_depth > 0;
   const nyr_builder_impl_t *context_scope =
       contextual_query && mutable_b->transient_query_depth <=
