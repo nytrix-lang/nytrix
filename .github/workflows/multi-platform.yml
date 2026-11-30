@@ -81,6 +81,8 @@ jobs:
       CI_SAMPLES: ${{ inputs.samples || '3' }}
       CI_OPT: ${{ inputs.optimization || 'O3' }}
       NYTRIX_TEST_DIAG_DIR: build/ci/diagnostics
+      # Print the full output of a failing fixture instead of a truncated head.
+      NYTRIX_TEST_VERBOSE: "1"
       NY_TEST_ELM_PLATFORM: ${{ inputs.mode == 'ui' && (matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'cocoa' || 'x11') || '' }}
       NYTRIX_TEST_ALLOW_DISPLAY: ${{ inputs.mode == 'ui' && '1' || '0' }}
       NYTRIX_HEADLESS: ${{ inputs.mode == 'ui' && '0' || '' }}
@@ -134,6 +136,33 @@ jobs:
           mkdir -p build/ci
           ./make check 2>&1 | tee build/ci/checks.log
 
+      - name: Diagnose a failed NYR native link
+        if: failure() && matrix.platform == 'windows'
+        run: |
+          mkdir -p build/ci
+          NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-precompile=build/ci/diag.nyr \
+            etc/labs/tests/code/intermediate/ny/native-from-nyr-diag.ny || true
+          NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-from-nyr=build/ci/diag.nyr \
+            -o build/ci/diag.exe 2>&1 | tee build/ci/diag-link.log | grep -a "keep\]" || true
+          for obj in $(grep -a "program object" build/ci/diag-link.log | sed 's/.*: //'); do
+            nm "$obj" | head -60 || true
+            objdump -h "$obj" || true
+          done
+      - name: Diagnose macOS JIT behavior
+        if: failure() && matrix.platform == 'macos'
+        run: |
+          mkdir -p build/ci
+          printf 'use core\nprint("hi")\n' > build/ci/t.ny
+          printf 'use core\nmut v = [1, 2]\nprint(v[1])\n' > build/ci/t2.ny
+          for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
+            echo "=== ny $flags t.ny"
+            build/release/ny $flags build/ci/t.ny; echo "rc=$?"
+            echo "=== ny $flags t2.ny"
+            build/release/ny $flags build/ci/t2.ny; echo "rc=$?"
+          done
+          echo "=== failing fixture, verbose"
+          NYTRIX_TEST_VERBOSE=1 NYTRIX_TRACE=1 build/release/ny-test --cold \
+            etc/labs/tests/code/probes/tools/legacy-derive-expansion.nshape || true
       - name: Verify native multi-window event delivery
         id: native_ui
         if: matrix.platform == 'windows' || matrix.platform == 'macos'
