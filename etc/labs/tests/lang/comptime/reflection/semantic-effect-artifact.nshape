@@ -89,8 +89,11 @@ def token = "__SEMANTIC_ARTIFACT_PATH__"
 def token_at = str.find(template_source, token)
 assert(token_at >= 0, "consumer template has artifact path placeholder: " +
        consumer_template + " bytes=" + to_str(template_source.len))
+;; The path is spliced into a Ny string literal; Windows backslashes would be
+;; read as escapes, and Windows accepts forward slashes everywhere.
+def artifact_literal = str.str_replace(artifact, "\\", "/")
 def consumer_source =
-   str.str_slice(template_source, 0, token_at) + artifact +
+   str.str_slice(template_source, 0, token_at) + artifact_literal +
    str.str_slice(template_source, token_at + token.len, template_source.len)
 def consumer_path = test_dir + "/semantic-reflection-consumer.ny"
 assert(is_ok(file_write(consumer_path, consumer_source)),

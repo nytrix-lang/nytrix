@@ -15,9 +15,8 @@
  * Runtime AST inspection is available to compiled programs as well.
  */
 #ifdef NYTRIX_RUNTIME_ONLY
-#include "../parse/ast.c"
-#include "../parse/lexer.c"
-#include "../parse/shared.c"
+#include "../../lang/ny/parser/ast.c"
+#include "../../lang/ny/parser/lexer.c"
 #endif
 
 #include "bigfloat.c"
