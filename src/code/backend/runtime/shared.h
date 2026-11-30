@@ -836,6 +836,12 @@ static inline int rt_safe_read_bytes(uintptr_t p, void *out, size_t n) {
 #if defined(__linux__)
   if (p < 0x1000 || p > UINTPTR_MAX - n)
     return 0;
+#if NY_WITH_ASAN
+  /* Header probes look in front of arbitrary pointers; under ASan that is
+   * often a global or heap redzone, which the mapping check reports readable. */
+  if (__asan_region_is_poisoned((void *)p, n))
+    return 0;
+#endif
   int oracle = rt_map_oracle_check(p, n);
   if (oracle > 0) {
     memcpy(out, (const void *)p, n);
