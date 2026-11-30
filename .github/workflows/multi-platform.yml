@@ -151,18 +151,20 @@ jobs:
       - name: Diagnose macOS JIT behavior
         if: failure() && matrix.platform == 'macos'
         run: |
+          set +e
           mkdir -p build/ci
           printf 'use core\nprint("hi")\n' > build/ci/t.ny
-          printf 'use core\nmut v = [1, 2]\nprint(v[1])\n' > build/ci/t2.ny
           for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
             echo "=== ny $flags t.ny"
             build/release/ny $flags build/ci/t.ny; echo "rc=$?"
-            echo "=== ny $flags t2.ny"
-            build/release/ny $flags build/ci/t2.ny; echo "rc=$?"
           done
-          echo "=== failing fixture, verbose"
-          NYTRIX_TEST_VERBOSE=1 NYTRIX_TRACE=1 build/release/ny-test --cold \
-            etc/labs/tests/code/probes/tools/legacy-derive-expansion.nshape || true
+          echo "=== emitted assembly: syscalls and runtime calls"
+          build/release/ny --native-only -emit-only --emit-asm=build/ci/t.s build/ci/t.ny
+          grep -n "svc\|bl.*write\|bl.*print" build/ci/t.s | head -20
+          echo "=== lldb backtrace of the trap"
+          lldb -b -o run -o "bt 12" -o "register read pc x16 x8" \
+            -- build/release/ny-full --native-only build/ci/t.ny 2>&1 | tail -40
+          exit 0
       - name: Verify native multi-window event delivery
         id: native_ui
         if: matrix.platform == 'windows' || matrix.platform == 'macos'
