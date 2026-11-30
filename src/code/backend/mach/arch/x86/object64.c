@@ -17759,7 +17759,18 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          next->src0.as.reg == in->dst.as.reg) !=
                         (next->src1.kind == NYR_MACH_OPERAND_VREG &&
                          next->src1.as.reg == in->dst.as.reg));
-          if (chain && load_v < mach->vreg_len &&
+          /*
+           * The fused form never materializes t, so t must have no reader
+           * besides `next`: a later use (possibly in another block, through
+           * t's home) would read a value that was never computed.  The IDCT
+           * row pass `tmp10 + o3 ... tmp10 - o3` hit exactly that.
+           */
+          uint32_t t_v = in->dst.as.reg;
+          bool t_single_use = e->vreg_use_count && e->vreg_any_ref &&
+                              t_v < mach->vreg_len &&
+                              e->vreg_use_count[t_v] == 1 &&
+                              e->vreg_any_ref[t_v] == 2;
+          if (chain && t_single_use && load_v < mach->vreg_len &&
               mach_is_i64(mach, &in->src0) &&
               mach_vreg_preg(e, load_v) < 0 &&
               !mach_vreg_home_shared(e, load_v) &&
