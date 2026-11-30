@@ -19,17 +19,13 @@ forms. The parser-oriented grammar is in
 ### Spelling: comments
 
 `;` starts a line comment; it is not a statement separator or terminator. The
-lexer also supports delimited multiline comments: `;MARKER ... MARKER;` and
-the paired forms `;{ ... };`, `;< ... >;`, `;[ ... ];`, and `;( ... );`.
-There are no C-style `/* ... */` comments.
+multiline form is the brace block `;{ ... };`.
 
 ```ny
 ; line comment
 value = 1 ; inline comment
-;NOTE
-ignored documentation block
-NOTE;
-;{ ignored block };
+;{ ignored block
+spanning lines };
 ```
 
 ### Meaning: statement boundaries

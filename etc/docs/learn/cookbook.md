@@ -9,12 +9,12 @@ Prerequisites: basic [Nytrix syntax](start.md#tour).
 | Goal | Combine | Read next |
 | --- | --- | --- |
 | Choose an ADT branch | `match` and exhaustive arms | [Patterns](../spec/patterns.md) |
-| Choose a literal or range | `case` and guards | [Control flow](../spec/control-flow.md) |
+| Choose a literal or range | `match` arms, ranges, and guards | [Control flow](../spec/control-flow.md) |
 | Precompute a table | `comptime table` and a typed lookup | [Comptime](comptime.md) |
 | Check an index | `assert_compile_range` and `assert_compile_index` | [Proofs](proofs.md) |
 | Return resource ownership | `@returns_owned` and a narrow owner | [Ownership](ownership.md) |
 | Attach methods or traits | `impl`, `trait`, `law`, operators | [Traits and impl](../spec/traits.md) |
-| Cross a C boundary | `layout`, `extern`, and a typed wrapper | [Native compilation](native.md) |
+| Cross a C boundary | `@repr(c) struct`, `extern`, and a typed wrapper | [Native compilation](native.md) |
 | Run independent work | async task plus `parallel_map` | [Effects](effect.md) |
 | Draw a portable frame | window, frame, then render calls | [UI and rendering](ui.md) |
 | Inspect a public API | `ny doc get` and source comments | [Tooling](tooling.md#find-api-documentation) |
@@ -43,8 +43,7 @@ assert(answer == 7, "matched result")
 **Why it works:** `match` binds the selected constructor's payload and checks
 that every ADT variant is covered.
 
-> **Tip:** Use `case` for literal and range dispatch; use `match` to inspect
-> ADT variants.
+> **Tip:** `match` handles literal and range dispatch as well as ADT variants.
 
 ## Use a compile-time table
 

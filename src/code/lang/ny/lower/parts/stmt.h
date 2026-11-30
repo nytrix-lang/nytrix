@@ -6035,9 +6035,18 @@ static bool nyr_bind_result_pattern(nyr_builder_t *b, int test_value,
         /* The payload word is stored raw; record the declared field type so
          * bodies the semantic pass does not annotate (stdlib modules) still
          * know the local is a raw int and tag it when it is appended. */
+        const enum_field_t *payload_field = &adt_item->fields.data[i];
         if (local->semantic_rep == NY_SEM_REP_UNRESOLVED &&
-            ny_native_type_name_is_int(adt_item->fields.data[i].type_name))
+            ny_native_type_name_is_int(payload_field->type_name))
           local->semantic_rep = NY_SEM_REP_RAW_INT;
+        /* A function-typed payload is a callable value; without the closure
+         * representation a call through the bound name lowered to zero. */
+        else if (local->semantic_rep == NY_SEM_REP_UNRESOLVED &&
+                 ((payload_field->type_name &&
+                   strcmp(payload_field->type_name, "fnptr") == 0) ||
+                  (payload_field->type_src &&
+                   strncmp(payload_field->type_src, "fn(", 3) == 0)))
+          local->semantic_rep = NY_SEM_REP_CLOSURE;
       }
       return true;
     }

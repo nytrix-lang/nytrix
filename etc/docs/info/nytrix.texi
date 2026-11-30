@@ -129,7 +129,6 @@ Common forms are @code{list<int>}, @code{dict<str, int>},
 if(cond)@{ body @} elif(other)@{ body @} else @{ body @}
 while(cond)@{ body @}
 for value, index in expr @{ body @}
-case value @{ literal -> expr _ -> fallback @}
 match value @{ Pattern(value) -> expr _ -> fallback @}
 try @{ body @} catch err @{ handler @}
 defer @{ cleanup @}

@@ -60,15 +60,15 @@ for value in values {
    total += value
 }
 
-; Checks that the matching case arm is selected.
-assert_eq(label(1), "one", "case dispatch")
+; Checks that the matching match arm is selected.
+assert_eq(label(1), "one", "match dispatch")
 ; Checks the accumulated sum.
 assert_eq(total, 3, "loop accumulation")
 ; Prints "other".
 print(label(total))
 ```
 
-The final expression in a function body is its result. `case` selects the first
+The final expression in a function body is its result. `match` selects the first
 matching arm; `_` handles values not matched earlier. The loop visits each list
 element.
 

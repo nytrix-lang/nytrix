@@ -4,14 +4,9 @@
 source ::= { stmt } EOF
 
 ignored ::= whitespace | newline | comment | shebang | line_directive
-comment ::= line_comment | delimited_comment | marker_comment
+comment ::= line_comment | block_comment
 line_comment ::= ';' { any_char - newline } [newline]
-delimited_comment ::= ';' ('{' { any_char } '}'
-                       | '<' { any_char } '>'
-                       | '[' { any_char } ']'
-                       | '(' { any_char } ')') [space] ';'
-marker_comment ::= ';' marker newline { any_char } newline marker [space] ';'
-marker ::= (letter | '_') { letter | digit | '_' }
+block_comment ::= ';' '{' { any_char } '}' [space] ';'
 shebang ::= '#!' { any_char - newline } newline
 line_directive ::= '#' ['line'] number [string] newline
 
@@ -26,7 +21,7 @@ path ::= path_part { '.' path_part }
 path_part ::= identifier | number [identifier]
 
 literal ::= number | string | fstring | 'true' | 'false' | nil
-nil ::= 'nil' | 'none' | 'NULL'
+nil ::= 'nil' | 'none'
 
 number ::= decimal [number_suffix]
          | hexadecimal [int_suffix]
@@ -131,13 +126,8 @@ hash_alt ::= ('else' | '#' 'else') stmt_or_block ['#' 'endif']
 
 hash_condition ::= ['('] expr [')']
 
-platform_name ::= 'linux' | 'unix' | 'posix' | 'macos' | 'mac'
-                | 'windows' | 'x86' | 'x86_64' | 'x64'
-                | 'aarch64' | 'arm64' | 'arm' | 'riscv'
-                | 'LINUX' | 'UNIX' | 'MACOS'
-                | 'IS_LINUX' | 'IS_UNIX' | 'IS_MACOS'
-                | 'IS_WINDOWS' | 'IS_X86' | 'IS_X86_64'
-                | 'IS_AARCH64' | 'IS_ARM' | 'IS_RISCV'
+platform_name ::= 'linux' | 'unix' | 'macos' | 'windows'
+                | 'x86' | 'x86_64' | 'aarch64' | 'arm' | 'riscv'
 
 include_target ::= string | '<' { any_char - '>' } '>'
 include_alias ::= string | identifier
@@ -156,7 +146,6 @@ same_line_expr ::= expr
 empty_extern_body ::= ε
 
 fn_expr ::= 'fn' '(' [params] ')' [type_ref] fn_expr_body
-lambda_expr ::= 'lambda' '(' [params] ')' [type_ref] fn_expr_body
 fn_expr_body ::= block | expr
 
 params ::= param { ',' param } [',']
@@ -182,11 +171,14 @@ binding_target ::= identifier | type_ref identifier
 
 del_stmt ::= 'del' identifier
 
-struct_decl ::= 'struct' path struct_attrs '{' { struct_member [','] } '}'
-layout_decl ::= 'layout' ['record' | 'shape'] path layout_attrs '{' { layout_member [','] } '}'
-
-struct_attrs ::= { align_attr | pack_attr }
-layout_attrs ::= { align_attr | pack_attr | derive_attr }
+struct_decl ::= { struct_prefix_attr } [ownership_kw] 'struct' path '{' { struct_member [','] } '}'
+ownership_kw ::= 'linear' | 'affine'
+struct_prefix_attr ::= '@' ('repr' '(' 'c' ')' | 'packed' | 'pack' '(' number ')'
+                         | 'align' '(' number ')')
+(* Deprecated, still accepted with a warning: `layout Name`, and the postfix
+   `align(N)` / `pack(N)` forms after the declaration name. *)
+layout_decl ::= 'layout' ['record' | 'shape'] path { align_attr | pack_attr | derive_attr }
+                '{' { layout_member [','] } '}'
 
 align_attr ::= 'align' '(' number ')'
 pack_attr ::= 'pack' '(' number ')'
@@ -195,7 +187,8 @@ derive_attr ::= 'derive' '(' identifier { ',' identifier } [','] ')'
 struct_member ::= field | attr_fn | fn_decl | operator_decl
 layout_member ::= layout_field | attr_fn | fn_decl | operator_decl
 
-field ::= type_ref identifier [align_attr]
+field ::= { field_attr } type_ref identifier
+field_attr ::= '@' ('align' '(' number ')' | 'offset' '(' number ')')
 layout_field ::= field ['=' expr]
 
 layout_guard ::= 'layout' 'guard' path identifier '=' expr 'else' stmt_or_block
@@ -218,7 +211,7 @@ operator_decl ::= 'operator' operator_form
 operator_form ::= type_ref operator type_ref ':' type_ref '=' path
                 | operator type_ref ':' type_ref '=' path
 
-operator ::= '+' | '-' | '*' | '**' | '^^' | '/' | '%' | '^'
+operator ::= '+' | '-' | '*' | '**' | '/' | '%' | '^'
            | '==' | '!=' | '<' | '<=' | '>' | '>='
            | '&' | '|' | '<<' | '>>'
 
@@ -290,7 +283,7 @@ loop_attr ::= 'unroll' | 'nounroll' | 'vectorize' | 'simd'
 try_stmt ::= 'try' block 'catch' [identifier | '(' [identifier] ')'] block
 
 match_stmt ::= match_kw expr '{' { match_arm | match_default } '}'
-match_kw ::= 'match' | 'case'
+match_kw ::= 'match'
 
 match_arm ::= match_patterns ['if' expr] (('->' arm_body) | block)
 match_patterns ::= expr { [','] expr }
@@ -320,20 +313,26 @@ expr_list ::= expr { ',' expr } [',']
 
 expr ::= ternary
 
-ternary ::= pipe_or ['?' expr ':' expr]
+ternary ::= pipe ['?' expr ':' expr]
 
-pipe_or ::= and_null { '||' and_null | '|>' pipe_target }
-pipe_target ::= and_null
+(* Binary operators, loosest first; see spec/operators.md for the table. *)
+pipe ::= or_expr { '|>' pipe_target }
+pipe_target ::= or_expr
               | '.' identifier ['(' [call_args] ')']
               | '[' expr ']'
 
-and_null ::= equality { ('&&' | '??') equality }
+or_expr ::= nullish { '||' nullish }
+nullish ::= and_expr { '??' and_expr }
+and_expr ::= bit_or { '&&' bit_or }
+bit_or ::= bit_xor { '|' bit_xor }
+bit_xor ::= bit_and { '^' bit_and }
+bit_and ::= equality { '&' equality }
 equality ::= relation { ('==' | '!=') relation }
-relation ::= additive { ('<' | '<=' | '>' | '>=' | '..') additive }
+relation ::= shift { ('<' | '<=' | '>' | '>=' | '..') shift }
+shift ::= additive { ('<<' | '>>') additive }
 additive ::= multiplicative { ('+' | '-') multiplicative }
-multiplicative ::= bitwise { ('*' | '/' | '%') bitwise }
-bitwise ::= power { ('|' | '&' | '^' | '<<' | '>>') power }
-power ::= pow_prefix [('**' | '^^') power]
+multiplicative ::= power { ('*' | '/' | '%') power }
+power ::= pow_prefix ['**' power]
 
 pow_prefix ::= ('-' | '!' | '~') power
              | unary
@@ -361,7 +360,6 @@ primary ::= identifier
           | dict_lit
           | set_lit
           | fn_expr
-          | lambda_expr
           | asm_expr
           | embed_expr
           | sizeof_expr
@@ -399,10 +397,10 @@ lexer_keyword ::= 'fn' | 'return' | 'if' | 'else' | 'elif'
                 | 'while' | 'for' | 'in'
                 | 'true' | 'false'
                 | 'try' | 'catch'
-                | 'use' | 'goto' | 'lambda' | 'defer'
+                | 'use' | 'goto' | 'defer'
                 | 'break' | 'continue'
                 | 'asm' | 'as' | 'comptime'
-                | 'struct' | 'layout' | 'match' | 'case'
+                | 'struct' | 'layout' | 'match'
                 | 'embed' | 'sizeof' | 'extern'
-                | 'def' | 'mut' | 'nil' | 'none' | 'NULL'
+                | 'def' | 'mut' | 'nil' | 'none'
                 | 'del' | 'module' | 'enum'
