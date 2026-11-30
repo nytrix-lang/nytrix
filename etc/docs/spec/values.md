@@ -22,7 +22,7 @@ Module documentation defines the helpers for each value type.
 | Dicts | `{"name": "ny"}` |
 | Sets | Set values from standard-library helpers. |
 | Tuples | `(1, 2, 3)` and `()`. |
-| Ranges | Range values used by iteration and `case`. |
+| Ranges | Range values used by iteration and `match`. |
 | Functions | Named functions and `fn(...) { ... }` values. |
 | Native values | Pointers, handles, layouts, extern values. |
 

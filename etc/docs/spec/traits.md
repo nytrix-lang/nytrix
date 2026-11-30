@@ -88,7 +88,7 @@ assert(Shape.Circle(5).method_area() == 25, "ADT method call")
 - Call sites use **`value.method_name(...)`** (member call / receiver syntax).
 - An **`impl`** body may contain **`fn`**, **`operator`**, and **`law`** entries.
 
-Methods can also live on **`struct`** and **`layout`** declarations in addition
+Methods can also live on **`struct`** and **`@repr(c) struct`** declarations in addition
 to freestanding **`impl`** blocks (same attachment rules).
 
 ## One impl, several owners

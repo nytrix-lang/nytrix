@@ -25,7 +25,7 @@ their full contracts.
 | [Functions](functions.md) | Calls, parameters, closures, and function contracts |
 | [Control flow](control-flow.md) | Branches, loops, exits, cleanup, and error handling |
 | [Operators](operators.md) | Precedence, built-ins, and overloads |
-| [Patterns](patterns.md) | `case`, `match`, bindings, and exhaustiveness |
+| [Patterns](patterns.md) | `match`, bindings, and exhaustiveness |
 | [Errors](errors.md) | Assertions, panics, results, and propagation |
 | [Traits and impl](traits.md) | Methods, operators, capabilities, and laws |
 
