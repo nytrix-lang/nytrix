@@ -3979,7 +3979,7 @@ fn _editor_layout_tab(bool dense, bool compact_header, bool compact, str layout_
    _gui_shot_name = to_str(res.get(2, _gui_shot_name))
    _gui_layout_slot_idx = int(res.get(3, _gui_layout_slot_idx))
    if bool(res.get(4, false)) { _gui_layout_dirty = true }
-   case to_str(res.get(5, "")){
+   match to_str(res.get(5, "")){
       "apply_shot" -> { _gui_apply_shell_shot(_gui_shot_name) }
       "retile" -> { _gui_layout_dirty = true }
       "save_slot" -> {
@@ -4018,7 +4018,7 @@ fn _editor_console_info_tab(bool dense, bool compact_header, bool compact, str l
 }
 
 fn _editor_tab_body(bool dense, bool compact_header, bool compact, str layout_now, str active_shot) int {
-   case _gui_editor_tab {
+   match _gui_editor_tab {
       0 -> { _editor_catalog_tab(dense) }
       1 -> { _editor_hierarchy_tab(dense) }
       2 -> { _editor_style_tab() }
@@ -4355,7 +4355,7 @@ fn _apply_inspector_result(st) any {
    if APP_MSAA != old_msaa { terminal.log("MSAA queued for next renderer init: " + to_str(APP_MSAA)) }
    if APP_VSYNC != old_vsync { terminal.log("VSync queued for next renderer init: " + (APP_VSYNC ? "on" : "off")) }
    if APP_FILTER_LINEAR != old_filter { terminal.log("Texture filter queued for next renderer init: " + (APP_FILTER_LINEAR ? "on" : "off")) }
-   case to_str(st.get("action", "")){
+   match to_str(st.get("action", "")){
       "autofit" -> { def _discard_48 = _cmd_autofit(true) }
       "lookat" -> { def _discard_49 = _cmd_lookat(true) }
       "unload" -> { def _discard_unload = _queue_gui_unload_scene() }
@@ -4944,7 +4944,7 @@ fn _ui_handle_menu_hotkey(typ, data, fast=false) bool {
       return true
    }
    if action == 2 { return false }
-   case k {
+   match k {
       uin.KEY_F3 -> {
          _gui_visible = !_gui_visible
          _invalidate_chrome_frame(4)
@@ -6144,7 +6144,7 @@ fn _app_process_events() {
       def gui_event_consumed = gui_on_event ? gui.feed_event(typ, data) : false
       def gui_block_keys = _app_gui_blocks_keys(gui_on_event, gui_event_consumed)
       def gui_blocks_world = gui_block_keys
-      def consumed = case typ {
+      def consumed = match typ {
          EVENT_KEY_PRESSED -> _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_frame, gui_event_consumed)
          EVENT_KEY_RELEASED -> { _app_handle_key_released(data) false }
          EVENT_MOUSE_POS_CHANGED -> { _app_handle_mouse_pos(data, gui_on_event) true }

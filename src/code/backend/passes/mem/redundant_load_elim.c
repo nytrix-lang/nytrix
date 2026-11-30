@@ -50,6 +50,35 @@ static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
 }
 
 /*
+ * A sub-word store writes only the low bytes of its value, and the matching
+ * load zero- or sign-extends them.  Forwarding the full register value to
+ * that load is only correct when the value already fits the stored width.
+ */
+static bool rle_store_value_fits(const nyr_func_t *f, const int *definition,
+                                 int v, unsigned flags) {
+  unsigned w = rle_mem_width(flags);
+  if (w >= 8u)
+    return true;
+  int64_t c = 0;
+  if (rle_const_value(f, definition, v, &c, 0)) {
+    if (w == 1u)
+      return c >= 0 && c <= 0xff;
+    if (w == 2u)
+      return c >= 0 && c <= 0xffff;
+    return c >= INT32_MIN && c <= INT32_MAX;
+  }
+  if (!f || !definition || v < 0 || v >= f->next_value)
+    return false;
+  int di = definition[v];
+  if (di < 0 || (size_t)di >= f->len)
+    return false;
+  const nyr_inst_t *def = &f->data[di];
+  unsigned mask = NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
+                  NYIR_INST_F_MEM_I32;
+  return def->op == NYIR_LOAD_I64 && (def->flags & mask) == (flags & mask);
+}
+
+/*
  * Decompose an address expression into `(base_vreg, byte_offset)` across COPY
  * and constant ADD/SUB chains. When `is_root` is set, `base_vreg` is a proven
  * fresh allocation (`ALLOCA`, `rt_tbuf_new_*`, `malloc`/`calloc`, or global
@@ -848,6 +877,8 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
       int val = in->c;
       unsigned flags = in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
                                     NYIR_INST_F_MEM_I32);
+      if (val >= 0 && !rle_store_value_fits(f, definition, val, flags))
+        val = -1; /* narrowing store: the cached value would be wrong */
       /*
        * A store through one SSA address kills every other cached
        * address entry: distinct SSA values can denote the same memory
@@ -964,7 +995,11 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
               rle_same_address(f, definition, addr, mem_avail[m].addr, 0,
                                &(unsigned){128}) &&
               (mem_avail[m].scalar_class == in->scalar_class ||
-               in->scalar_class == NYIR_SCALAR_I64_RAW)) {
+               /* A raw load of a stored float is a bit reinterpretation, not
+                * a copy of the float value. */
+               (in->scalar_class == NYIR_SCALAR_I64_RAW &&
+                mem_avail[m].scalar_class != NYIR_SCALAR_F64 &&
+                mem_avail[m].scalar_class != NYIR_SCALAR_F32))) {
             /*
              * Replace the load through the shared shape constructor so
              * metadata derived from the old memory read (notably range and

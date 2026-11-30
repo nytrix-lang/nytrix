@@ -10505,6 +10505,13 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
     const expr_t *g = nyr_find_top_level_value(b, e->as.ident.name);
     if (!g)
       g = nyr_find_imported_value(b, e->as.ident.name);
+    /*
+     * A stdlib `#main` self-test binding (`def s = "hello"`) is not a global
+     * a user program can see; classifying a user's dict local `s` from it
+     * made `fn f() any { def s = dict(4)  s }` return a string.
+     */
+    if (g && ny_is_stdlib_tok(g->tok) && !ny_is_stdlib_tok(e->tok))
+      g = NULL;
     if (g && g != e && g->kind != NY_E_IDENT)
       return nyr_expr_is_cstr(b, g);
   }
@@ -10542,6 +10549,8 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
     const expr_t *g = nyr_find_top_level_value(b, e->as.ident.name);
     if (!g)
       g = nyr_find_imported_value(b, e->as.ident.name);
+    if (g && ny_is_stdlib_tok(g->tok) && !ny_is_stdlib_tok(e->tok))
+      g = NULL;
     if (g && g != e && g->kind != NY_E_IDENT)
       return nyr_expr_is_cstr(b, g);
     return false;

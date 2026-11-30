@@ -923,7 +923,7 @@ fn _editor_file_icon(dict e) str {
    if kind == "diff" { return "git_branch" }
    if ext == ".ny" || ext == ".nyt" { return "nytrix" }
    if ext == ".c" || ext == ".h" { return "nyc" }
-   case kind {
+   match kind {
       "code" -> "file_code"
       "doc" -> "text_file"
       "data" -> "dict"
@@ -940,7 +940,7 @@ fn _editor_file_icon(dict e) str {
 }
 
 fn _editor_symbol_icon(str kind) str {
-   case kind {
+   match kind {
       "fn" -> "callable"
       "struct" -> "collections"
       "enum" -> "dict"
@@ -4038,7 +4038,7 @@ fn _alt(any data) bool {
 fn _key_event_char_cp(any data) int {
    def k = int(data.get("key", key.KEY_NULL))
    def shifted = _shift(data)
-   case k {
+   match k {
       key.KEY_A..key.KEY_Z -> shifted ? k : k + 32
       key.KEY_0..key.KEY_9 -> k
       key.KEY_SPACE -> 32
@@ -4266,7 +4266,7 @@ fn _apply_scrollbar_target(dict target, f64 my) int {
       int(target.get("visible", 0)),
       my
    )
-   case to_str(target.get("kind", "")){
+   match to_str(target.get("kind", "")){
       "editor" -> { _editor_get("st")["scroll"] = value _editor_get("st")["scroll_follow"] = false }
       "tree" -> { _editor_get("st")["tree_scroll"] = value }
       "outline" -> { _editor_get("st")["outline_scroll"] = value }
@@ -7162,7 +7162,7 @@ fn _process_events(dict lay) int {
 }
 
 fn _tok_color(int kind) any {
-   case kind {
+   match kind {
       syntax.TOK_KEYWORD, syntax.TOK_DIRECTIVE -> C_KEYWORD
       syntax.TOK_TYPE, syntax.TOK_STRUCT, syntax.TOK_TAG -> C_TYPE
       syntax.TOK_STRING -> C_STRING
@@ -7189,7 +7189,7 @@ fn _syntax_lang(str filename) str {
 
 fn _syntax_alias(str raw) str {
    def s = str.lower(str.strip(raw))
-   case s {
+   match s {
       "ny", "nytrix" -> "nytrix"
       "c", "h", "cpp", "c++", "hpp", "cc", "cxx" -> "c"
       "py", "python" -> "python"
@@ -7269,7 +7269,7 @@ fn _markdown_fenced_lang_at(int target_li) str {
 }
 
 fn _tokenize_language(str lang, str line) list {
-   case lang {
+   match lang {
       "nytrix" -> syntax.nytrix_tokenize(line, [])
       "c" -> syntax.c_tokenize(line, [])
       "python" -> syntax.python_tokenize(line, [])
@@ -7297,7 +7297,7 @@ fn _tokenize_language(str lang, str line) list {
 def int SYNTAX_STATE_MAX_LINES = 60000
 
 fn _syn_line_comment(str lang) str {
-   case lang {
+   match lang {
       "nytrix" -> ";"
       "c", "javascript", "typescript" -> "//"
       "python", "bash", "cmake", "yaml" -> "#"
@@ -7307,7 +7307,7 @@ fn _syn_line_comment(str lang) str {
 }
 
 fn _syn_block(str lang) list {
-   case lang {
+   match lang {
       "c", "javascript", "typescript" -> ["/*", "*/"]
       "lua" -> ["--[[", "]]"]
       "html", "xml", "markdown" -> ["<!--", "-->"]
@@ -7317,7 +7317,7 @@ fn _syn_block(str lang) list {
 
 ;; Delimiters whose strings may continue onto the next line.
 fn _syn_spanning(str lang, str delim) bool {
-   case lang {
+   match lang {
       "nytrix" -> true
       "python" -> delim.len == 3
       "javascript", "typescript" -> delim == "`"

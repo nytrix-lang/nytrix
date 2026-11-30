@@ -8234,7 +8234,10 @@ int ny_test_main(int argc, char **argv) {
     } else if (strcmp(p, "etc/labs/tests/lang/comptime/reflection/"
                          "semantic-effect-artifact.ny") == 0 ||
                strcmp(p, "etc/labs/tests/code/formats/coff64/"
-                         "aggregate-call-probe.ny") == 0) {
+                         "aggregate-call-probe.ny") == 0 ||
+               /* Launched with file/ready paths by wayland-file-drop.nshape. */
+               strcmp(p, "etc/labs/tests/code/probes/ui/"
+                         "wayland-file-drop-source.ny") == 0) {
       skipped_cmake_helper_sources++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (strcmp(p, "etc/labs/tests/code/formats/coff64/"
