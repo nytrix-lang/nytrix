@@ -41,7 +41,8 @@ def NSBitmapFormatAlphaNonpremultiplied = 2
 
 ;; NSRect is a four-double aggregate, not four scalar parameters. In
 ;; particular the x86-64 Darwin ABI passes it in memory.
-@repr(c) struct CocoaRect {
+@repr(c)
+struct CocoaRect {
    f64 x,
    f64 y,
    f64 width,

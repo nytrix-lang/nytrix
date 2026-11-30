@@ -304,7 +304,9 @@ bool nyr_addr_disp_split(nyr_func_t *f) {
   if (!defs)
     return false;
   size_t nv = (size_t)f->next_value;
-  /* uses[v]: total references; addr_uses[v]: references as an access address. */
+  /*
+   * uses[v]: total references; addr_uses[v]: references as an access address.
+   */
   uint32_t *uses = calloc(nv, sizeof(*uses));
   uint32_t *addr_uses = calloc(nv, sizeof(*addr_uses));
   ab_insert_t *ins = NULL;

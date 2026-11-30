@@ -33,7 +33,9 @@ LOOPS(three, int64_t, (a[i] < 0) & (b[i] > -5) & (a[i] != b[i]))
 LOOPS(mixed, int64_t, 3 * (a[i] < b[i]) + (a[i] == b[i]))
 LOOPS(ucount, uint64_t, a[i] < b[i])
 LOOPS(sub_, int64_t, -(a[i] < b[i]))
-/* narrow and unsigned accumulators wrap at their own width */
+/*
+ * narrow and unsigned accumulators wrap at their own width
+ */
 LOOPS(i32, int, 3 * (a[i] < b[i]) - (a[i] > 7))
 LOOPS(u32, unsigned, (a[i] < b[i]) * 4000000000u)
 LOOPS(i16, short, 700 * (a[i] < b[i]) + (a[i] >= b[i]))

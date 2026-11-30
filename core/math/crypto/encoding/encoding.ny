@@ -14,7 +14,9 @@ use core.math.crypto.encoding.xor
 use core.math.crypto.encoding.radix
 use core.math.crypto.encoding.uu
 
-@repr(c) @pack(8) struct shape Asn1Node derive(load) {
+@repr(c)
+@pack(8)
+struct shape Asn1Node derive(load) {
    int tag = 0,
    int len = 0
 }

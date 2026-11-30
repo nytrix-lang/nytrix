@@ -8235,9 +8235,13 @@ int ny_test_main(int argc, char **argv) {
                          "semantic-effect-artifact.ny") == 0 ||
                strcmp(p, "etc/labs/tests/code/formats/coff64/"
                          "aggregate-call-probe.ny") == 0 ||
-               /* Launched with file/ready paths by wayland-file-drop.nshape. */
+               /*
+                * Launched with file/ready paths by wayland-file-drop.nshape.
+                */
                strcmp(p, "etc/labs/tests/code/probes/ui/"
-                         "wayland-file-drop-source.ny") == 0) {
+                         "wayland-file-drop-source.ny") == 0 ||
+               /* Manual glTF gallery tools; they need a model manifest. */
+               test_path_in(p, "visual/")) {
       skipped_cmake_helper_sources++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (strcmp(p, "etc/labs/tests/code/formats/coff64/"

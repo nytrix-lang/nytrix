@@ -3548,7 +3548,9 @@ static bool vec_hoist_chain_collect(const nyr_func_t *f, const int *defs,
       return true;
   const nyr_inst_t *in = &f->data[at];
   if (in->op == NYIR_CONST_I64 || in->op == NYIR_CONST_F64) {
-    /* a literal has no operands */
+    /*
+     * a literal has no operands
+     */
   } else if (in->op == NYIR_LOAD_I64) {
     if (!hoist_load || !hoist_load[v] || in->c >= 0 ||
         !vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, in->a,
@@ -4166,7 +4168,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
      */
     bool *vec = calloc(scalar_value_count * 3 + 1, sizeof(*vec));
     bool *vmask = vec ? vec + scalar_value_count : NULL;
-    /* hoist_load[v]: v is a load proven invariant, in bounds and unaliased. */
+    /*
+     * hoist_load[v]: v is a load proven invariant, in bounds and unaliased.
+     */
     bool *hoist_load = vec ? vec + scalar_value_count * 2 : NULL;
     bool *rewrite = calloc(f->len, sizeof(*rewrite));
     bool *use_iv_vec = calloc(f->len, sizeof(*use_iv_vec));

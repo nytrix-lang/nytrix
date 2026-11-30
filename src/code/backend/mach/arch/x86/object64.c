@@ -20458,8 +20458,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           /*
            * Reloading an operand can seed a register used by the syscall ABI.
            * Read every operand before placing any of them in those registers.
-           */
-          /*
+           *
            * Each push moves %rsp, so later operand loads from rsp-relative
            * homes must see the pending push bytes (rsp_adjust); otherwise a
            * spilled operand is read from the neighbouring slot.
