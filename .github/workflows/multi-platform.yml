@@ -81,6 +81,8 @@ jobs:
       CI_SAMPLES: ${{ inputs.samples || '3' }}
       CI_OPT: ${{ inputs.optimization || 'O3' }}
       NYTRIX_TEST_DIAG_DIR: build/ci/diagnostics
+      # Print the full output of a failing fixture instead of a truncated head.
+      NYTRIX_TEST_VERBOSE: "1"
       NY_TEST_ELM_PLATFORM: ${{ inputs.mode == 'ui' && (matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'cocoa' || 'x11') || '' }}
       NYTRIX_TEST_ALLOW_DISPLAY: ${{ inputs.mode == 'ui' && '1' || '0' }}
       NYTRIX_HEADLESS: ${{ inputs.mode == 'ui' && '0' || '' }}
