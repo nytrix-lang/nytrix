@@ -132,7 +132,7 @@ fn scheduler_policy() str {
 
 fn work_stealing_enabled(int work_items=0) bool {
    "Returns true when the thread runner should use work-stealing queues for this workload."
-   match scheduler_policy(){
+   match scheduler_policy() {
       "off", "direct" -> false
       "work-stealing" -> true
       _ -> parallel_should_threads(work_items) && thread_budget(work_items) > 1

@@ -48,7 +48,7 @@ fn backend_mode(any name="") str {
 fn native_enabled(any name) bool {
    "Return whether optional native/CLI backends are allowed for `name`."
    if _backend_removed_lattice_cli(name) { return false }
-   match backend_mode(name){
+   match backend_mode(name) {
       "0", "false", "no", "off", "pure" -> false
       _ -> true
    }
@@ -104,14 +104,14 @@ fn _cmd_exists(str cmd) bool {
 }
 
 fn _backend_lib(any name) str {
-   match _backend_norm(name){
+   match _backend_norm(name) {
       "pari" -> "pari"
       _ -> _backend_norm(name)
    }
 }
 
 fn _backend_required_symbol(any name) str {
-   match _backend_norm(name){
+   match _backend_norm(name) {
       "z3" -> "Z3_mk_config"
       _ -> ""
    }

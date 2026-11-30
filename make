@@ -5804,7 +5804,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         # identity comparison, which the POSIX driver cannot cover.
         step("build Windows module identity driver")
         identity_build = subprocess.run(
-            ["cmake", "--build", str(build_root), "--target",
+            ["cmake", "--build", str(cmake_build_dir(build_root, kind)), "--target",
              "ny-module-identity-test", "--config", "Release",
              "--parallel", str(test_jobs)],
             cwd=str(ROOT),
@@ -5813,8 +5813,8 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
             err("Windows module identity driver build failed")
             return identity_build.returncode
         identity_candidates = (
-            build_root / "ny-module-identity-test.exe",
-            build_root / "Release" / "ny-module-identity-test.exe",
+            cmake_build_dir(build_root, kind) / "ny-module-identity-test.exe",
+            cmake_build_dir(build_root, kind) / "Release" / "ny-module-identity-test.exe",
         )
         identity_bin = next(
             (candidate for candidate in identity_candidates if candidate.is_file()),

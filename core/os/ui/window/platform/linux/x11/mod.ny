@@ -4480,7 +4480,7 @@ fn _modifier_bit_for_key_event(int key, int scancode) int {
       KEY_LEFT_SUPER, KEY_RIGHT_SUPER -> { return MOD_SUPER }
       _ -> {}
    }
-   match int(scancode){
+   match int(scancode) {
       50, 62 -> { return MOD_SHIFT }
       37, 105 -> { return MOD_CONTROL }
       64, 108 -> { return MOD_ALT }

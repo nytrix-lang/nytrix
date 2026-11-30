@@ -271,7 +271,8 @@ def PROCESS_PER_MONITOR_DPI_AWARE = 2
 def DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 def CURSOR_SHOWING = 0x00000001
 
-@repr(c) struct POINT {
+@repr(c)
+struct POINT {
    i32 x,
    i32 y
 }

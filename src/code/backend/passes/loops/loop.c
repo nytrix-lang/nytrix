@@ -6898,7 +6898,9 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
             }
           if (target < nb && !members[target] &&
               lu_side_exit_block(work, cfg, members, target)) {
-            /* side exit: every clone keeps the original target */
+            /*
+             * side exit: every clone keeps the original target
+             */
           } else if (target >= nb || !members[target]) {
             nyr_inst_discard(&copy);
             goto done;
@@ -6914,7 +6916,9 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
             }
           if (target < nb && !members[target] &&
               lu_side_exit_block(work, cfg, members, target)) {
-            /* side exit: every clone keeps the original target */
+            /*
+             * side exit: every clone keeps the original target
+             */
           } else if (target >= nb || !members[target]) {
             nyr_inst_discard(&copy);
             goto done;

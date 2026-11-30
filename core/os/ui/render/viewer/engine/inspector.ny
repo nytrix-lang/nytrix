@@ -75,7 +75,7 @@ fn _prop_bool(any label, any value) any {
 }
 
 fn _gizmo_label(any mode) str {
-   match int(mode){
+   match int(mode) {
       1 -> "rotate"
       2 -> "scale"
       _ -> "move"
@@ -83,7 +83,7 @@ fn _gizmo_label(any mode) str {
 }
 
 fn _axis_label(any axis) str {
-   match int(axis){
+   match int(axis) {
       1 -> "X"
       2 -> "Y"
       3 -> "Z"
@@ -806,7 +806,7 @@ fn draw_body(any state) dict {
       "  Draws " + to_str(_intv(rs.get("draws", 0))), [0.64, 0.69, 0.72, 1.0])
    st["tab"] = gui.tab_strip("inspector_tabs", st.get("tab_items", TAB_ITEMS), int(st.get("tab", 0)))
    gui.separator()
-   match int(st.get("tab", 0)){
+   match int(st.get("tab", 0)) {
       0 -> { return _scene_tab(st) }
       1 -> { return _view_env_tab(st) }
       _ -> { return _render_diag_tab(st) }

@@ -1985,7 +1985,8 @@ fn _pow2(int n) int {
    fn selftest_ctpop(any value) any { intrinsic("ctpop.i64", value) }
    assert(selftest_fast_add(10, 20) == 30 && selftest_pure_inc(9) == 10 && selftest_ctpop(0xf0f0) == 8, "core attributes and intrinsics")
    struct SelftestVec2 { i32 x, i32 y }
-   @packed struct SelftestPackedPair { i32 left, i64 right }
+   @packed
+   struct SelftestPackedPair { i32 left, i64 right }
    assert(__layout_size("SelftestVec2") == 8 && __layout_offset("SelftestVec2", "y") == 4 && __layout_size("SelftestPackedPair") == 12, "core layouts")
    print("✓ core self-test passed")
 }

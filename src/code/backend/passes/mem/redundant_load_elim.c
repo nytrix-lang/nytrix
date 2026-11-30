@@ -995,8 +995,10 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
               rle_same_address(f, definition, addr, mem_avail[m].addr, 0,
                                &(unsigned){128}) &&
               (mem_avail[m].scalar_class == in->scalar_class ||
-               /* A raw load of a stored float is a bit reinterpretation, not
-                * a copy of the float value. */
+               /*
+                * A raw load of a stored float is a bit reinterpretation, not
+                * a copy of the float value.
+                */
                (in->scalar_class == NYIR_SCALAR_I64_RAW &&
                 mem_avail[m].scalar_class != NYIR_SCALAR_F64 &&
                 mem_avail[m].scalar_class != NYIR_SCALAR_F32))) {

@@ -5710,8 +5710,10 @@ static void ny_tlv_collect_stmt(nyr_builder_impl_t *owner, const stmt_t *s,
   if (s->kind == NY_S_IF) {
     bool selected = false;
     if (s->as.iff.test && ny_tlv_is_main_guard(s->as.iff.test)) {
-      /* Index `#main` bodies (the entry file's script still sees them) but
-       * mark them so other files' lookups can ignore them. */
+      /*
+       * Index `#main` bodies (the entry file's script still sees them) but
+       * mark them so other files' lookups can ignore them.
+       */
       bool saved = owner->tlv_in_main;
       owner->tlv_in_main = true;
       ny_tlv_collect_stmt(owner, s->as.iff.conseq, prefix, root, depth + 1);
@@ -10169,7 +10171,9 @@ static bool nyr_expr_is_bigfloat(nyr_builder_impl_t *b, const expr_t *e) {
 }
 
 static bool nyr_same_source_file(const char *a, const char *b);
-/* True when `val` is a top-level value declared inside a `#main` body. */
+/*
+ * True when `val` is a top-level value declared inside a `#main` body.
+ */
 static bool nyr_tlv_value_is_main_body(const nyr_builder_impl_t *b,
                                        const expr_t *val) {
   const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;

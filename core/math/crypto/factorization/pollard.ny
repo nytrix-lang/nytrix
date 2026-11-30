@@ -191,7 +191,7 @@ fn _is_nontrivial_factor(any g, any n) bool {
 }
 
 fn _pollard_brent_fermat_precheck_budget(any n) int {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       67..69 -> 4096
       70..72 -> 256
       73..75 -> 1024
@@ -203,7 +203,7 @@ fn _pollard_brent_fermat_precheck_budget(any n) int {
 }
 
 fn _pollard_brent_pm1_precheck_bound(any n) int {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       80..81 -> 1024
       _ -> 0
    }
@@ -211,7 +211,7 @@ fn _pollard_brent_pm1_precheck_bound(any n) int {
 
 fn _pollard_brent_tuned_precheck_params(any n, any y0, any c0, any m0, int max_gcds) list {
    if max_gcds < 200000 || int(m0) < 128 || Z(y0) != Z(2) || Z(c0) != Z(1) { return [Z(0), Z(0), 0, 0] }
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       77 -> [Z(11), Z(17), 16, 8]
       _ -> [Z(0), Z(0), 0, 0]
    }
@@ -755,7 +755,7 @@ fn _lehman_report_metrics_kernel(int probes, int sqrt_checks, int square_prefilt
 }
 
 fn _lehman_fermat_precheck_budget(any n) int {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       44..55 -> 256
       56..64 -> 256
       _ -> 0
@@ -763,7 +763,7 @@ fn _lehman_fermat_precheck_budget(any n) int {
 }
 
 fn _lehman_pm1_precheck_bounds(any n) list {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       44..47 -> [1500, 16000]
       48 -> [1024, 12000]
       52..54 -> [512, 4096]
@@ -774,7 +774,7 @@ fn _lehman_pm1_precheck_bounds(any n) list {
 }
 
 fn _lehman_squfof_precheck_enabled(any n) bool {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       48..64 -> true
       _ -> false
    }
@@ -1066,7 +1066,7 @@ fn _squfof_brent_precheck_budget(any n) int {
 }
 
 fn _squfof_brent_precheck_params(any n) list {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       64 -> [Z(23), Z(41), 32, _squfof_brent_precheck_budget(n)]
       73 -> [Z(5), Z(3), 32, _squfof_brent_precheck_budget(n)]
       75 -> [Z(23), Z(41), 32, _squfof_brent_precheck_budget(n)]
@@ -1076,7 +1076,7 @@ fn _squfof_brent_precheck_params(any n) list {
 }
 
 fn _squfof_fast_brent_precheck_params(any n) list {
-   match bit_length(Z(n)){
+   match bit_length(Z(n)) {
       77 -> [Z(11), Z(17), 16, 8]
       _ -> [Z(0), Z(0), 0, 0]
    }

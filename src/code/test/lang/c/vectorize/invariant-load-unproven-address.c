@@ -27,7 +27,9 @@ int main(int argc, char **argv) {
     for (unsigned c = 0; c < 3; c++) {
       int64_t n = trips[t], k = ks[c] + argc - 1;
       int64_t a = 0, b = 0;
-      /* unproven runtime index */
+      /*
+       * unproven runtime index
+       */
       for (int64_t j = 0; j < n; j++)
         a += p[k] + p[j];
       for (int64_t j = 0; j < n; j++) {
@@ -36,7 +38,9 @@ int main(int argc, char **argv) {
       }
       if (a != b)
         return 1;
-      /* load guarded inside the loop */
+      /*
+       * load guarded inside the loop
+       */
       a = b = 0;
       for (int64_t j = 0; j < n; j++) {
         if ((uint64_t)(k + 1000 * (argc - 1)) < E)
@@ -51,7 +55,9 @@ int main(int argc, char **argv) {
       }
       if (a != b)
         return 2;
-      /* lower bound known only when the body runs */
+      /*
+       * lower bound known only when the body runs
+       */
       int64_t m = n > E ? E : n;
       a = b = 0;
       for (int64_t j = 0; j < m; j++)

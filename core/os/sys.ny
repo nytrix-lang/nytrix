@@ -15,7 +15,7 @@ fn syscall(any num, any a=0, any b=0, any c=0, any d=0, any e=0, any f=0) int {
    #linux {
       mut n = num
       #aarch64 {
-         n = match int(num){
+         n = match int(num) {
             39 -> 172
             0 -> 63
             1 -> 64
@@ -24,7 +24,7 @@ fn syscall(any num, any a=0, any b=0, any c=0, any d=0, any e=0, any f=0) int {
             _ -> int(num)
          }
       } #elif arm {
-         n = match int(num){
+         n = match int(num) {
             39 -> 20
             0 -> 3
             1 -> 4

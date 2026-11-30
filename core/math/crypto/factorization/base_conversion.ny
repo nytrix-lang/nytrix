@@ -11,7 +11,7 @@ use core.math.nt
 fn _absz(any x) any { bigint_lt(x, Z(0)) ? (-x) : x }
 
 fn _digits_poly(any n, any base) list {
-   match Z(n){
+   match Z(n) {
       Z(0) -> [Z(0)]
       _ -> {
          mut nn = Z(n)
@@ -88,10 +88,10 @@ fn _divisors_z(any n) list {
 }
 
 fn _root_candidate(list pp, any d) any {
-   match _poly_eval_int(pp, d){
+   match _poly_eval_int(pp, d) {
       Z(0) -> d
       _ -> {
-         match _poly_eval_int(pp, -d){
+         match _poly_eval_int(pp, -d) {
             Z(0) -> -d
             _ -> nil
          }

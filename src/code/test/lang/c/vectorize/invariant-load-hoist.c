@@ -40,7 +40,9 @@ static int64_t pairs_ref(const int64_t *p, const int64_t *q, int n) {
   return h;
 }
 
-/* The invariant address depends on the outer index through a row offset. */
+/*
+ * The invariant address depends on the outer index through a row offset.
+ */
 static int64_t rows_fast(const int64_t *m, const int64_t *v, int r, int c) {
   int64_t tot = 0;
   for (int i = 0; i < r; i++) {
@@ -68,7 +70,9 @@ static int64_t rows_ref(const int64_t *m, const int64_t *v, int r, int c) {
   return tot;
 }
 
-/* Wrapping arithmetic on invariant operands stays modulo 2^64. */
+/*
+ * Wrapping arithmetic on invariant operands stays modulo 2^64.
+ */
 static int64_t wrap_fast(const int64_t *p, int n) {
   int64_t h = 0;
   for (int i = 0; i < n; i++)

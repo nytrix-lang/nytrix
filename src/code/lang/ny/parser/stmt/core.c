@@ -2353,8 +2353,10 @@ static stmt_t *parse_operator_stmt_with_left(parser_t *p,
       parse_type_ref(p, "expected right operand type in operator declaration");
   if (!right_type)
     return NULL;
-  /* The return type follows the right operand like a function return type.
-   * Old `operator A + B: R` declarations remain accepted during migration. */
+  /*
+   * The return type follows the right operand like a function return type.
+   * Old `operator A + B: R` declarations remain accepted during migration.
+   */
   (void)parser_match(p, NY_T_COLON);
   const char *return_type = parse_type_ref(p, "expected operator return type");
   if (!return_type)

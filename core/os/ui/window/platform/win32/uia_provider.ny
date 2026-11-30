@@ -53,6 +53,8 @@ def _PROP = "Nytrix.UIA.Provider"
    }
 }
 
+;; Win32-only helpers: compiled for Windows targets, absent elsewhere.
+#windows {
 fn _state(ptr hwnd, bool create) ptr {
    if !hwnd { return 0 }
    def name = cstr(_PROP)
@@ -616,6 +618,7 @@ fn _range_min(ptr p, ptr out) i32 { def e=_owner(p,48) if !out { return -2147467
 fn _range_large(ptr p, ptr out) i32 { if !out { return -2147467261 } store64_f64(out,0.1,0) 0 }
 
 fn _range_small(ptr p, ptr out) i32 { if !out { return -2147467261 } store64_f64(out,0.01,0) 0 }
+}
 
 fn attach(ptr hwnd) i32 {
    #windows {
@@ -641,91 +644,108 @@ fn detach(ptr hwnd) any {
 }
 
 fn clear(ptr hwnd) any {
-   def s=_state(hwnd,false)
-   if !s { return }
-   def root=load64(s,40)
-   if root {
-      _release(_owner(root,0))
-      store64(s,0,40)
+   #windows {
+      def s=_state(hwnd,false)
+      if !s { return }
+      def root=load64(s,40)
+      if root {
+         _release(_owner(root,0))
+         store64(s,0,40)
+      }
+      store32(s,load32(s,8)+1,8)
+      store32(s,0,12)
+      store32(s,0,16)
+      store32(s,0,20)
+      __memset(ptr_add(s,48),0,256)
    }
-   store32(s,load32(s,8)+1,8)
-   store32(s,0,12)
-   store32(s,0,16)
-   store32(s,0,20)
-   __memset(ptr_add(s,48),0,256)
+   #else { return 0 }
+   #endif
 }
 
 fn add_node(ptr hwnd, ptr id, ptr parent, ptr role, ptr name, ptr value, f64 x, f64 y, f64 w, f64 h, f64 minv, f64 maxv, u32 state_bits, u32 action_bits) int {
-   def s=_state(hwnd,true)
-   if !s || !id || load32(s,12)>=_NODES { return 0 }
-   def i=load32(s,12)
-   def n=ptr_add(load64(s,24),i*_NODE_SIZE)
-   _copy(n,256,id)
-   _copy(ptr_add(n,256),48,role)
-   _copy(ptr_add(n,304),512,name)
-   _copy(ptr_add(n,816),512,value)
-   store32(n,parent && load8(parent,0)!=0 ? _node_find(s,parent) : -1,1328)
-   store64_f64(n,x,1336)
-   store64_f64(n,y,1344)
-   store64_f64(n,w,1352)
-   store64_f64(n,h,1360)
-   store64_f64(n,minv,1368)
-   store64_f64(n,maxv,1376)
-   store32(n,state_bits,1384)
-   store32(n,action_bits,1388)
-   store32(s,i+1,12)
-   i+1
+   #windows {
+      def s=_state(hwnd,true)
+      if !s || !id || load32(s,12)>=_NODES { return 0 }
+      def i=load32(s,12)
+      def n=ptr_add(load64(s,24),i*_NODE_SIZE)
+      _copy(n,256,id)
+      _copy(ptr_add(n,256),48,role)
+      _copy(ptr_add(n,304),512,name)
+      _copy(ptr_add(n,816),512,value)
+      store32(n,parent && load8(parent,0)!=0 ? _node_find(s,parent) : -1,1328)
+      store64_f64(n,x,1336)
+      store64_f64(n,y,1344)
+      store64_f64(n,w,1352)
+      store64_f64(n,h,1360)
+      store64_f64(n,minv,1368)
+      store64_f64(n,maxv,1376)
+      store32(n,state_bits,1384)
+      store32(n,action_bits,1388)
+      store32(s,i+1,12)
+      i+1
+   }
+   #else { return 0 }
+   #endif
 }
 
 fn pop_action(ptr hwnd, ptr id, int id_cap, ptr action, int action_cap, ptr value, int value_cap) int {
-   def s=_state(hwnd,false)
-   if !s || load32(s,20)==0 { return 0 }
-   def a=ptr_add(load64(s,32),load32(s,16)*_ACTION_SIZE)
-   _copy(id,id_cap,a)
-   _copy(action,action_cap,ptr_add(a,256))
-   _copy(value,value_cap,ptr_add(a,288))
-   __memset(a,0,_ACTION_SIZE)
-   store32(s,(load32(s,16)+1)%_ACTIONS,16)
-   store32(s,load32(s,20)-1,20)
-   1
+   #windows {
+      def s=_state(hwnd,false)
+      if !s || load32(s,20)==0 { return 0 }
+      def a=ptr_add(load64(s,32),load32(s,16)*_ACTION_SIZE)
+      _copy(id,id_cap,a)
+      _copy(action,action_cap,ptr_add(a,256))
+      _copy(value,value_cap,ptr_add(a,288))
+      __memset(a,0,_ACTION_SIZE)
+      store32(s,(load32(s,16)+1)%_ACTIONS,16)
+      store32(s,load32(s,20)-1,20)
+      1
+   }
+   #else { return 0 }
+   #endif
 }
 
 fn notify(ptr hwnd) i32 {
-   def s=_state(hwnd,false)
-   if !s { return -2147024809 }
-   mut root=load64(s,40)
-   if !root {
-      def e=_new(hwnd,-1)
-      if !e { return -2147024882 }
-      root=ptr_add(e,0)
-      store64(s,root,40)
-   }
-   mut hr=UiaRaiseStructureChangedEvent(root,2,0,0)
-   mut i=0
-   mut focused=false
-   while i<load32(s,12) {
-      def node=_node(s,i)
-      if (load32(node,1384)&_FOCUSED)!=0 {
-         focused=true
-         def last=ptr_add(s,48)
-         if strcmp(last,node)!=0 {
-            def e=_new(hwnd,i)
-            if !e { if hr>=0 { hr=-2147024882 } }
-            else {
-               def event_hr=UiaRaiseAutomationEvent(ptr_add(e,0),20005)
-               if event_hr>=0 { _copy(last,256,node) }
-               elif hr>=0 { hr=event_hr }
-               _release(e)
-            }
-         }
-         break
+   #windows {
+      def s=_state(hwnd,false)
+      if !s { return -2147024809 }
+      mut root=load64(s,40)
+      if !root {
+         def e=_new(hwnd,-1)
+         if !e { return -2147024882 }
+         root=ptr_add(e,0)
+         store64(s,root,40)
       }
-      i+=1
+      mut hr=UiaRaiseStructureChangedEvent(root,2,0,0)
+      mut i=0
+      mut focused=false
+      while i<load32(s,12) {
+         def node=_node(s,i)
+         if (load32(node,1384)&_FOCUSED)!=0 {
+            focused=true
+            def last=ptr_add(s,48)
+            if strcmp(last,node)!=0 {
+               def e=_new(hwnd,i)
+               if !e { if hr>=0 { hr=-2147024882 } }
+               else {
+                  def event_hr=UiaRaiseAutomationEvent(ptr_add(e,0),20005)
+                  if event_hr>=0 { _copy(last,256,node) }
+                  elif hr>=0 { hr=event_hr }
+                  _release(e)
+               }
+            }
+            break
+         }
+         i+=1
+      }
+      if !focused { __memset(ptr_add(s,48),0,256) }
+      hr
    }
-   if !focused { __memset(ptr_add(s,48),0,256) }
-   hr
+   #else { return 0 }
+   #endif
 }
 
+#windows {
 fn _subclass(ptr hwnd, u32 message, u64 wp, i64 lp, u64 id, u64 data) i64 {
    if message==0x003d && lp == -25 {
       def s=_state(hwnd,true)
@@ -740,4 +760,5 @@ fn _subclass(ptr hwnd, u32 message, u64 wp, i64 lp, u64 id, u64 data) i64 {
       return UiaReturnRawElementProvider(hwnd,wp,lp,root)
    }
    DefSubclassProc(hwnd,message,wp,lp)
+}
 }
