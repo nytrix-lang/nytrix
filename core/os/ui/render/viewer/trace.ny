@@ -1,4 +1,7 @@
+;; Keywords: trace viewer render ui os
 ;; Structured viewer diagnostics with an optional application-owned sink.
+;; References:
+;; - core.os.ui.render.viewer
 module core.os.ui.render.viewer.trace(set_sink, emit)
 use core
 

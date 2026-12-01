@@ -1,5 +1,7 @@
 ;; Keywords: source paths files bytes normalization
 ;; Source normalization for decompiler paths, bytes, and analysis records.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.source(_read, _source_data, _looks_path)
 use core
 use core.os (file_exists, file_read)

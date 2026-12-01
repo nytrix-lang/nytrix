@@ -1,5 +1,7 @@
 ;; Keywords: logic prolog unification rules facts query backtracking
 ;; A bounded, self-hosted logic-programming engine.
+;; References:
+;; - core.math.logic
 module core.math.logic.prolog(
    variable, term, fact, rule, is_variable, is_term, is_clause,
    substitute, unify, bindings, query)

@@ -1,5 +1,7 @@
 ;; Keywords: smt z3 proofs equivalence bitvectors semantics
 ;; SMT-backed equivalence proofs used by semantic recovery.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.smt_proofs *
 use core
 use core.str as str

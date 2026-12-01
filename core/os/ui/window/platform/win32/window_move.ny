@@ -1,4 +1,7 @@
+;; Keywords: move win32 platform window ui os
 ;; Win32 native helper for initiating custom titlebar movement.
+;; References:
+;; - core.os.ui.window.platform.win32
 module core.os.ui.window.platform.win32.window_move(start_native_window_move)
 use core
 

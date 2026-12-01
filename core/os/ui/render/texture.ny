@@ -1,5 +1,7 @@
 ;; Keywords: render texture image atlas environment mip os ui
 ;; Backend-neutral texture helpers: CPU mip generation, atlas packing, environment images, and upload-job planning.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.texture(
    tex_job_make, tex_job_queue_make, tex_job_queue_push, tex_job_queue_pop,
    tex_job_result_make, tex_job_cache_key, tex_job_worker_plan, tex_job_upload_plan,

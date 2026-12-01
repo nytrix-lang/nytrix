@@ -1,5 +1,7 @@
 ;; Keywords: 3d gltf glb parse
 ;; Submodule: mesh
+;; References:
+;; - core.math.parse.3d.gltf
 module core.math.parse.3d.gltf.mesh(_gltf_make_indexed_part_from_state, gltf_mesh_count, gltf_get_mesh, _gltf_accessor_local_bounds, _gltf_prim_meta, _gltf_collect_indexed_semantics, _gltf_release_vertex_pack_accessors, _gltf_try_pack_vertices_pnc_raw, _gltf_apply_morph_vec3, _gltf_pack_unique_vertices, _gltf_store_index, _gltf_store_index2, _gltf_store_index3, _gltf_pack_index_value, _gltf_pack_point_indices, _gltf_pack_line_indices, _gltf_pack_triangle_strip_indices, _gltf_pack_triangle_fan_indices, _gltf_pack_triangle_indices, _gltf_pack_indices, _gltf_index_value, _gltf_expand_primitive_vertices, _gltf_copy_part_opts, _gltf_pack_cacheable_meta, _gltf_pack_vertex_cache_key, _gltf_pack_index_cache_key, _gltf_pack_primitive_buffers, _gltf_indexed_append_instance_parts, _gltf_indexed_scene_world_mats, _gltf_indexed_finish_result, gltf_to_mesh_group_indexed, gltf_warm_runtime)
 use core
 use core.math.bin
