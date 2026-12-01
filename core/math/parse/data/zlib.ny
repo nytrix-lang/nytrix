@@ -211,7 +211,21 @@ fn _distance_base(int i) int {
 }
 
 ;; Return output length, -1 malformed stream, or -2 insufficient output space.
-fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit, ptr dist, ptr clen) int {
+fn _grow_out(ptr r, int pos, int need) int {
+   mut cap = load64_h(r, 24)
+   if cap < 1 { cap = 1 }
+   while need > cap - pos {
+      if cap > (9223372036854775807 - 32) / 2 { return -2 }
+      cap *= 2
+   }
+   def next = realloc(load64_h(r, 16), cap + 32)
+   if !next { return -3 }
+   store64_h(r, next, 16)
+   store64_h(r, cap, 24)
+   cap
+}
+
+fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit, ptr dist, ptr clen, bool grow) int {
    mut pos = 0
    mut final = 0
    while final == 0 {
@@ -225,7 +239,13 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
          if n < 0 || inv < 0 || (n ^ inv) != 65535 { return -1 }
          def p = load64_h(r, 0)
          if p + n * 8 > load64_h(r, 8) { return -1 }
-         if n > cap - pos { return -2 }
+         if n > cap - pos {
+            if !grow { return -2 }
+            def nc = _grow_out(r, pos, n)
+            if nc < 0 { return nc }
+            out = load64_h(r, 16)
+            cap = nc
+         }
          mut j = 0
          while j < n {
             store8(out, load8(s, (p / 8) + j), pos + j)
@@ -251,7 +271,13 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
             def sym = _symbol(s, r, lit, lit_width)
             if sym < 0 || sym > 285 { return -1 }
             if sym < 256 {
-               if pos >= cap { return -2 }
+               if pos >= cap {
+                  if !grow { return -2 }
+                  def nc = _grow_out(r, pos, 1)
+                  if nc < 0 { return nc }
+                  out = load64_h(r, 16)
+                  cap = nc
+               }
                store8(out, sym, pos)
                pos += 1
             } elif sym == 256 {
@@ -267,7 +293,13 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
                if de < 0 { return -1 }
                def back = _distance_base(ds) + de
                if back > pos || back > window { return -1 }
-               if count > cap - pos { return -2 }
+               if count > cap - pos {
+                  if !grow { return -2 }
+                  def nc = _grow_out(r, pos, count)
+                  if nc < 0 { return nc }
+                  out = load64_h(r, 16)
+                  cap = nc
+               }
                mut j = 0
                while j < count {
                   store8(out, load8(out, pos - back), pos)
@@ -281,12 +313,13 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
    pos
 }
 
-fn _inflate(any s, ptr out, int cap, bool exact=false) int {
+fn _inflate(any s, ptr hold, int cap, bool grow, bool exact=false) int {
+   def out0 = load64_h(hold, 0)
    def n = s.len
    if n < 6 { return -1 }
    def cmf, flg = load8(s, 0), load8(s, 1)
    if (cmf & 15) != 8 || (cmf >> 4) > 7 || ((cmf << 8) | flg) % 31 != 0 || (flg & 32) != 0 { return -1 }
-   def r = zalloc(16)
+   def r = zalloc(32)
    def lens = zalloc(320)
    def lit = malloc(65536)
    def dist = malloc(65536)
@@ -301,7 +334,12 @@ fn _inflate(any s, ptr out, int cap, bool exact=false) int {
    }
    store64_h(r, 16, 0)
    store64_h(r, (n - 4) * 8, 8)
-   mut size = _inflate_blocks(s, r, out, cap, 1 << ((cmf >> 4) + 8), lens, lit, dist, clen)
+   store64_h(r, out0, 16)
+   store64_h(r, cap, 24)
+   mut size = _inflate_blocks(s, r, out0, cap, 1 << ((cmf >> 4) + 8), lens, lit, dist, clen, grow)
+   def out = load64_h(r, 16)
+   store64_h(hold, out, 0)
+   store64_h(hold, load64_h(r, 24), 8)
    if size >= 0 {
       def p = (load64_h(r, 0) + 7) / 8
       if p + 4 > n || (exact && p + 4 != n) { size = -1 }
@@ -315,21 +353,15 @@ fn _inflate(any s, ptr out, int cap, bool exact=false) int {
 }
 
 fn _decompress(any s, int cap, bool grow, bool exact=false) str {
-   mut raw = malloc(cap + 32)
-   if !raw { return _set_error("output alloc failed") }
-   mut size = _inflate(s, raw, cap, exact)
-   while size == -2 && grow {
-      if cap > (9223372036854775807 - 32) / 2 {
-         free(raw)
-         return _set_error("output size overflow")
-      }
-      cap *= 2
-      def next = realloc(raw, cap + 32)
-      if !next { free(raw) return _set_error("output realloc failed") }
-      raw = next
-      size = _inflate(s, raw, cap, exact)
-      if cap > 128 * 1024 * 1024 { break }
-   }
+   def raw0 = malloc(cap + 32)
+   if !raw0 { return _set_error("output alloc failed") }
+   def hold = zalloc(16)
+   if !hold { free(raw0) return _set_error("output alloc failed") }
+   store64_h(hold, raw0, 0)
+   store64_h(hold, cap, 8)
+   def size = _inflate(s, hold, cap, grow, exact)
+   def raw = load64_h(hold, 0)
+   free(hold)
    if size < 0 {
       free(raw)
       if size == -2 { return _set_error("output buffer too small") }

@@ -18,9 +18,9 @@
 ;; Mandaic, Indic scripts, Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian and
 ;; other script blocks beyond the supported Latin, Greek, Cyrillic, Hebrew,
 ;; Arabic, kana, Han and precomposed Hangul paths.
-module core.os.ui.font.shape(available, supports, shape, shape_native, load_font, compare, glyph_index)
+module core.os.ui.font.shape(available, oracle_mode, supports, shape, shape_native, load_font, compare, glyph_index)
 use core
-use core.os (file_read)
+use core.os (file_read, env)
 use core.str as str
 use core.os.ui.font.harfbuzz as hb
 
@@ -29,6 +29,12 @@ mut _cache = dict(256)
 mut _cache_count = 0
 mut _hb_checked = false
 mut _hb_ready = false
+
+fn oracle_mode() str {
+   "Returns the NY_SHAPE_ORACLE setting (empty when unset); the native shaper is mandatory unless it names an oracle."
+   def v = env("NY_SHAPE_ORACLE")
+   is_str(v) ? to_str(v) : ""
+}
 
 fn available() bool {
    "The native shaper is always available."

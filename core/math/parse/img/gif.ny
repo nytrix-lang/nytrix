@@ -169,10 +169,10 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
    return out
 }
 
-fn _g_di(any src, int w, int h) str {
-   if !is_str(src) || w <= 0 || h <= 0 || w > 65535 || h > 65535 || w * h > 16777216 || src.len < w * h { return "" }
+fn _g_di(any src, int w, int h) any {
+   if !is_str(src) || w <= 0 || h <= 0 || w > 65535 || h > 65535 || w * h > 16777216 || src.len < w * h { return 0 }
    def out_raw = malloc(w * h + 1)
-   if !out_raw { return "" }
+   if !out_raw { return 0 }
    def out = init_str(out_raw, w * h)
    memset(out, 0, w * h)
    mut p = 0
@@ -302,14 +302,9 @@ fn decode_frames(any data) any {
                if gce_f & 1 { trans_idx = load8(data, p + 4) } else { trans_idx = -1 }
             }
             p += sz + 1
-            while p < data_n {
-               def sub_sz = load8(data, p)
-               p += 1
-               if sub_sz == 0 { break }
-               if sub_sz > data_n - p { return 0 }
-               p += sub_sz
-            }
-            if p > data_n || p == data_n { return 0 }
+            if load8(data, p) != 0 { return 0 }
+            p += 1
+            if p >= data_n { return 0 }
             continue
          }
          while p < data_n {

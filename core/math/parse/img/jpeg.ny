@@ -37,8 +37,8 @@ use core.os.ffi as ffi
 ;; (jdmainct.c), and the fixed-point YCbCr->RGB tables (jdcolor.c).  Baseline
 ;; and progressive Huffman scans, restart intervals, grayscale, JFIF/Adobe/RGB
 ;; component guesses (jdapimin.c) and arithmetic-coded sequential and
-;; progressive frames (jdarith.c) are supported; CMYK/YCCK fail closed, as
-;; turbojpeg does for RGBA output.
+;; progressive frames (jdarith.c) are supported, as are Adobe CMYK/YCCK frames
+;; (converted to RGBA through the inverted-CMYK product).
 ;;
 ;; libjpeg-turbo is never required.  Set NYTRIX_C_LIB=turbojpeg (or `all`)
 ;; to decode through the system library instead, for A/B comparisons.
@@ -72,7 +72,7 @@ fn _jd_c_lib(str name) bool {
    "True when NYTRIX_C_LIB requests the C library `name` (or `all`)."
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return false }
-   def v = lower(raw)
+   def v = str.lower(raw)
    v == "1" || v == "all" || v.contains(name)
 }
 
@@ -462,8 +462,11 @@ fn _jd_free_frame() any {
    0
 }
 
+mut bool _jd_run_bad = false
+mut int _jd_rst_n = 0
+
 fn _jd_restart() bool {
-   "Consumes the RSTn marker that ends a restart interval."
+   "Consumes the RSTn marker that ends a restart interval; a missing or out-of-sequence marker fails the scan."
    _jd_reset_bits()
    _jd_marker = false
    while _jd_pos + 1 < _jd_len && load8(_jd_data, _jd_pos) == 255 {
@@ -471,12 +474,16 @@ fn _jd_restart() bool {
       if m == 255 {
          _jd_pos += 1
       } elif m >= 208 && m <= 215 {
+         if m != 208 + _jd_rst_n { _jd_run_bad = true }
+         _jd_rst_n = (_jd_rst_n + 1) & 7
          _jd_pos += 2
          return true
       } else {
+         _jd_run_bad = true
          return true
       }
    }
+   _jd_run_bad = true
    true
 }
 
@@ -494,6 +501,10 @@ fn _jd_decode_block_baseline(int c, int bi, ptr dct, ptr act) any {
       def sz = rs & 15
       if sz != 0 {
          k += r
+         if k > 63 {
+            _jd_run_bad = true
+            break
+         }
          def v = _jd_extend(_jd_get(sz), sz)
          _jd_set_coef(coef, base + load8(_jd_nat, k), v)
          k += 1
@@ -613,6 +624,8 @@ fn _jd_decode_ac_refine(int c, int bi, ptr act, int ss, int se, int al) any {
 }
 
 fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy) bool {
+   _jd_run_bad = false
+   _jd_rst_n = 0
    _jd_reset_bits()
    _jd_marker = false
    _jd_eobrun = 0
@@ -655,7 +668,7 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
          }
          by += 1
       }
-      return true
+      return !_jd_run_bad
    }
    mut int k0 = 0
    while k0 < _jd_ns {
@@ -705,7 +718,7 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
       }
       my += 1
    }
-   true
+   !_jd_run_bad
 }
 
 ;; ---- arithmetic entropy decoding (ITU T.81 Annex D/F, libjpeg jdarith.c) ----
@@ -1333,7 +1346,7 @@ fn _jd_decode_native(any data) any {
          height = _jd_u16(body + 1)
          width = _jd_u16(body + 3)
          def int nf = load8(_jd_data, body + 5)
-         if width <= 0 || height <= 0 || width > 32768 || height > 32768 || (nf != 1 && nf != 3) || seg < 8 + nf * 3 {
+         if width <= 0 || height <= 0 || width > 32768 || height > 32768 || (nf != 1 && nf != 3 && nf != 4) || seg < 8 + nf * 3 {
             ok = false
             break
          }
@@ -1590,8 +1603,9 @@ fn _jd_decode_native(any data) any {
    def ptr r0 = malloc(row_w)
    def ptr r1 = malloc(row_w)
    def ptr r2 = malloc(row_w)
-   if !pix || !r0 || !r1 || !r2 {
-      free(pix, r0, r1, r2)
+   def ptr r3 = malloc(row_w)
+   if !pix || !r0 || !r1 || !r2 || !r3 {
+      free(pix, r0, r1, r2, r3)
       _jd_free_frame()
       _jd_data = 0
       return 0
@@ -1612,7 +1626,31 @@ fn _jd_decode_native(any data) any {
          _jd_up_row(1, y, maxh, maxv, width, r1)
          _jd_up_row(2, y, maxh, maxv, width, r2)
          mut x = 0
-         if rgb_space {
+         if nc == 4 {
+            _jd_up_row(3, y, maxh, maxv, width, r3)
+            ;; Adobe CMYK/YCCK samples are stored inverted (jdcolor.c
+            ;; ycck_cmyk_convert + the usual inverted-CMYK -> RGB product).
+            def bool ycck = saw_adobe && adobe_transform == 2
+            while x < width {
+               mut int cc = load8(r0, x)
+               mut int mm = load8(r1, x)
+               mut int yl = load8(r2, x)
+               def int kk = load8(r3, x)
+               if ycck {
+                  def int yv = cc
+                  def int cb = mm - 128
+                  def int cr = yl - 128
+                  cc = 255 - _jd_clamp255(yv + ((91881 * cr + 32768) >> 16))
+                  mm = 255 - _jd_clamp255(yv + ((-22554 * cb + 32768 - 46802 * cr) >> 16))
+                  yl = 255 - _jd_clamp255(yv + ((116130 * cb + 32768) >> 16))
+               }
+               def int rr = (cc * kk + 127) / 255
+               def int gg = (mm * kk + 127) / 255
+               def int bb = (yl * kk + 127) / 255
+               store32(pix, rr | (gg << 8) | (bb << 16) | 4278190080, ob + x * 4)
+               x += 1
+            }
+         } elif rgb_space {
             while x < width {
                store32(pix, load8(r0, x) | (load8(r1, x) << 8) | (load8(r2, x) << 16) | 4278190080, ob + x * 4)
                x += 1
@@ -1632,7 +1670,7 @@ fn _jd_decode_native(any data) any {
       }
       y += 1
    }
-   free(r0, r1, r2)
+   free(r0, r1, r2, r3)
    _jd_free_frame()
    _jd_data = 0
    _jd_result(init_str(pix, pix_len), width, height)

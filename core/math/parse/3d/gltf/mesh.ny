@@ -787,7 +787,7 @@ fn _gltf_pack_indices(any g, any data, any meta) any {
    def has_idx = meta.get("has_idx", false)
    def pos_cnt = meta.get("pos_cnt", 0)
    def prim_mode = int(meta.get("mode", shr.GLTF_MODE_TRIANGLES))
-   mut idx_res = 0
+   mut any idx_res = 0
    mut i_cnt, i_comp, idx_ptr, idx_stride = 0, 0, 0, 0
    if has_idx {
       idx_res = ld._gltf_resolve_accessor_data(g, meta.get("i_acc_idx", -1), data)
@@ -929,8 +929,8 @@ fn _gltf_pack_index_cache_key(any meta) str {
 }
 
 fn _gltf_pack_primitive_buffers(any g, any data, any meta, int packed_color, int tex_id, int uv_set, any uv_xform, bool pack_cache_enabled, any vertex_pack_cache, any index_pack_cache) list {
-   mut verts = 0
-   mut inds = 0
+   mut any verts = 0
+   mut any inds = 0
    mut vcache = vertex_pack_cache
    mut icache = index_pack_cache
    def use_pack_cache = pack_cache_enabled && _gltf_pack_cacheable_meta(meta)
@@ -968,7 +968,7 @@ fn _gltf_indexed_append_instance_parts(
       def is_mat_pair = is_list(inst_pair) && inst_pair.len == 2 && is_list(inst_pair.get(0))
       def base_model = is_mat_pair ? inst_pair.get(0) : inst_pair
       def part_node_idx = is_mat_pair ? int(inst_pair.get(1, -1)) : -1
-      mut sub_mats = 0
+      mut any sub_mats = 0
       mut has_gpu_instancing = false
       if part_node_idx >= 0 && part_node_idx < nodes.len {
          def node_obj = nodes.get(part_node_idx, 0)

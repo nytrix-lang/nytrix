@@ -1652,7 +1652,7 @@ fn _gltf_build_node_world_mats_animated_fast(list nodes, any base_local_mats, li
    if !is_dict(node) { return node_world_mats }
    mut anim_ov = is_list(fast_node_overrides) ? fast_node_overrides.get(node_idx, 0) : 0
    if !is_dict(anim_ov) { anim_ov = overrides.get(int(node_idx), overrides.get(to_str(node_idx), 0)) }
-   mut local_m = 0
+   mut any local_m = 0
    if is_dict(anim_ov) {
       def t = anim_ov.get("T", node.get("translation", [0.0,0.0,0.0]))
       def r_raw = anim_ov.get("R", node.get("rotation", [0.0,0.0,0.0,1.0]))
