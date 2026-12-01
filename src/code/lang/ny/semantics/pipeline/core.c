@@ -1955,8 +1955,7 @@ static char *tp_call_return_type(ny_tp_ctx_t *ctx, ny_tp_env_t *env,
     }
   }
   if (args && args->len <= 1 &&
-      (strcmp(name, "__tagof") == 0 || strcmp(name, "__runtime_tag") == 0 ||
-       strcmp(name, "__tag") == 0))
+      (strcmp(name, "__tagof") == 0 || strcmp(name, "__runtime_tag") == 0))
     return ny_strdup("int");
   return ny_strdup("any");
 }

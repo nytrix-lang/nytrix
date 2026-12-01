@@ -1,0 +1,40 @@
+shape index_eq_dynamic_peer {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "list", "equality", "any", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit; --run=aot"
+  expect compile_and_run
+  expect_stdout "INDEX-EQ-DYNAMIC-PEER-OK"
+  source ny <<'NY'
+use core
+
+;; An untyped indexed read compared with == / != was decoded to a raw int
+;; for every peer. Against a dynamic peer that turned a string handle into
+;; an integer, so `xs[i] == v` was always false for strings and list
+;; membership helpers never deduplicated.
+
+fn has(list xs, any v) bool {
+   mut i = 0
+   while i < xs.len {
+      if xs[i] == v { return true }
+      i += 1
+   }
+   false
+}
+fn differs(list xs, any v) bool { xs[0] != v }
+fn same(list a, list b) bool { a[0] == b[0] }
+fn below(list a, int k) bool { a[0] < k }
+fn at_is(list a, int k) bool { a[1] == k }
+
+assert(has(["a", "b"], "b") && !has(["a", "b"], "c"), "string membership")
+assert(has([1, 2, 5], 5) && !has([1, 2], 3), "int membership")
+assert(!differs(["x"], "x") && differs(["x"], "y"), "string inequality")
+assert(same(["q"], ["q"]) && same([5], [5]) && !same([5], [6]), "indexed peers")
+assert(below([3], 5) && !below([7], 5), "ordering stays scalar")
+def xs = [3, 5, 7]
+assert(at_is(xs, 5) && !at_is(xs, 3), "int peer stays scalar")
+assert(xs[2] == 7 && !(xs[1] != 5), "literal peers")
+print("INDEX-EQ-DYNAMIC-PEER-OK")
+NY
+}

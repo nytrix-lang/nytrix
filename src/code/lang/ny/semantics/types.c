@@ -2098,7 +2098,7 @@ static const char *infer_expr_type_uncached(codegen_t *cg, scope *scopes,
         return "int";
       if (!builtin_shadowed &&
           (call_name_is_int_length_builtin(n) || strcmp(n, "__tagof") == 0 ||
-           strcmp(n, "__runtime_tag") == 0 || strcmp(n, "__tag") == 0 ||
+           strcmp(n, "__runtime_tag") == 0 ||
            strcmp(n, "__load8_idx") == 0 || strcmp(n, "__load16_idx") == 0 ||
            strcmp(n, "__load32_idx") == 0 || strcmp(n, "__load64_idx") == 0 ||
            call_name_tail_is(n, "load8") || call_name_tail_is(n, "load16") ||
@@ -4854,7 +4854,7 @@ static bool ny_is_proven_int_inner(codegen_t *cg, scope *scopes, size_t depth,
         return false;
       if (!builtin_shadowed &&
           (call_name_is_int_length_builtin(n) || strcmp(n, "__tagof") == 0 ||
-           strcmp(n, "__runtime_tag") == 0 || strcmp(n, "__tag") == 0 ||
+           strcmp(n, "__runtime_tag") == 0 ||
            strcmp(n, "__load8_idx") == 0 || strcmp(n, "__load16_idx") == 0 ||
            strcmp(n, "__load32_idx") == 0 || strcmp(n, "__load64_idx") == 0 ||
            call_name_tail_is(n, "load8") || call_name_tail_is(n, "load16") ||

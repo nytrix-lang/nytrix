@@ -2414,9 +2414,18 @@ scalar_multiply:
    * indexed operands before that path.  Without this, `a[j] > key` compares
    * (2*value+1) against value and insertion/heapsort silently leave the
    * array partially ordered. */
+  /* Equality is not scalar-only: `xs[0] == v` with a dynamic `v` may compare
+   * strings, so decode an indexed operand only against a raw integer peer.
+   * Decoding a string handle to an int made every such test false
+   * (`_list_has(["a"], "a")`). */
+  bool cmp_eq_like = cmp == NYIR_CMP_EQ || cmp == NYIR_CMP_NE;
+  bool left_peer_scalar = !cmp_eq_like || right_int_literal ||
+                          (right_raw_i64 && !right_any && !right_dynamic_index);
+  bool right_peer_scalar = !cmp_eq_like || left_int_literal ||
+                           (left_raw_i64 && !left_any && !left_dynamic_index);
   if (is_cmp && !expr_f64 && !expr_f32 && !left_f64 && !right_f64 &&
       !left_f32 && !right_f32) {
-    if (left_dynamic_index &&
+    if (left_dynamic_index && left_peer_scalar &&
         !nyr_index_read_is_proven_scalar(b, e->as.binary.left)) {
       a = nyr_emit_runtime_call(b, "rt_any_to_i64", a, -1, -1, 1, 0);
       if (a < 0)
@@ -2425,7 +2434,7 @@ scalar_multiply:
       left_dynamic_result = false;
       left_raw_i64 = true;
     }
-    if (right_dynamic_index &&
+    if (right_dynamic_index && right_peer_scalar &&
         !nyr_index_read_is_proven_scalar(b, e->as.binary.right)) {
       rhs = nyr_emit_runtime_call(b, "rt_any_to_i64", rhs, -1, -1, 1, 0);
       if (rhs < 0)
