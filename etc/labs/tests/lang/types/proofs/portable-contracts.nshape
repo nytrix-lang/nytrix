@@ -1419,14 +1419,17 @@ assert_compile(9223372036854775807 == 9223372036854775808)
 NY
 }
 
-shape portable_range_match_pure_predicate {
+shape portable_positive_batch_1 {
   family "runtime/proofs"
   generator "program"
-  features ["backend-parity", "match", "proofs", "range-pattern", "requires"]
   template ny-test-case
+  timeout 60
   expect compile_and_run
   flags_matrix "--strict-types --native --run; --strict-types --native-backend=llvm --jit --jit-engine=mcjit; --strict-types --native-backend=llvm --jit --jit-engine=orc; --strict-types --native-only"
   source ny <<'NY'
+
+
+;; ---- case: portable_range_match_pure_predicate ----
 @pure
 fn positive_in_range(int value) bool {
   return match value {
@@ -1446,17 +1449,8 @@ fn forwards_range(int value) int requires value >= 1 && value <= 10 {
 assert(forwards_range(5) == 5, "closed integer range matches refine requires")
 assert(forwards_range(1) == 1, "the lower range-match endpoint is included")
 assert(forwards_range(10) == 10, "the upper range-match endpoint is included")
-NY
-}
 
-shape portable_finite_match_exhaustiveness {
-  family "runtime/proofs"
-  generator "program"
-  features ["backend-parity", "finite-range", "match", "proofs", "requires"]
-  template ny-test-case
-  expect compile_and_run
-  flags_matrix "--strict-types --native --run; --strict-types --native-backend=llvm --jit --jit-engine=mcjit; --strict-types --native-backend=llvm --jit --jit-engine=orc; --strict-types --native-only"
-  source ny <<'NY'
+;; ---- case: portable_finite_match_exhaustiveness ----
 @pure
 fn finite_positive(Fin<4> value) bool {
   return match value {
@@ -1476,17 +1470,8 @@ fn forwards_finite_match(Fin<4> value) int
 
 assert(forwards_finite_match(3) == 3,
        "exhaustive Fin patterns prove the predicate without a default")
-NY
-}
 
-shape portable_pure_predicate_if_initializer {
-  family "runtime/proofs"
-  generator "program"
-  features ["backend-parity", "if-initializer", "proofs", "pure-predicate", "requires"]
-  template ny-test-case
-  expect compile_and_run
-  flags_matrix "--strict-types --native --run; --strict-types --native-backend=llvm --jit --jit-engine=mcjit; --strict-types --native-backend=llvm --jit --jit-engine=orc; --strict-types --native-only"
-  source ny <<'NY'
+;; ---- case: portable_pure_predicate_if_initializer ----
 @pure
 fn positive_from_local(int value) bool {
   if (def is_positive = value > 0 is_positive) {
@@ -1526,17 +1511,8 @@ assert(forwards_positive_local(1) == 1,
        "pure predicate expansion substitutes immutable if initializer")
 assert(forwards_positive_early_guard(2) == 2,
        "pure early-return guard substitutes immutable if initializer")
-NY
-}
 
-shape portable_nested_expression_match_predicate {
-  family "runtime/proofs"
-  generator "program"
-  features ["backend-parity", "expression", "match", "proofs", "pure-predicate", "requires"]
-  template ny-test-case
-  expect compile_and_run
-  flags_matrix "--strict-types --native --run; --strict-types --native-backend=llvm --jit --jit-engine=mcjit; --strict-types --native-backend=llvm --jit --jit-engine=orc; --strict-types --native-only"
-  source ny <<'NY'
+;; ---- case: portable_nested_expression_match_predicate ----
 @pure
 fn nested_positive(int value) bool {
   return (match value {
@@ -1577,17 +1553,8 @@ assert(forwards_nested_positive(3) == 3,
        "a match nested in a boolean expression is lowered for proof")
 assert(forwards_nested_match_argument(4) == 4,
        "a match nested in a pure-call argument is lowered for proof")
-NY
-}
 
-shape portable_statement_range_match_predicate {
-  family "runtime/proofs"
-  generator "program"
-  features ["backend-parity", "match", "proofs", "pure-predicate", "range-pattern", "requires", "statement-match"]
-  template ny-test-case
-  expect compile_and_run
-  flags_matrix "--strict-types --native --run; --strict-types --native-backend=llvm --jit --jit-engine=mcjit; --strict-types --native-backend=llvm --jit --jit-engine=orc; --strict-types --native-only"
-  source ny <<'NY'
+;; ---- case: portable_statement_range_match_predicate ----
 @pure
 fn positive_statement_range(int value) bool {
   match value {
