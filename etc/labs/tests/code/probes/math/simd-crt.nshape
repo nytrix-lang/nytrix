@@ -1,0 +1,31 @@
+shape simd_crt {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "simmd"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.arb
+use core.math.simd_fused
+fn main() {
+   mut a = []
+   mut b = []
+   mut i = 0
+   while i < 40 {
+      a = a.append(i * 987654321 % 1000000007)
+      b = b.append((i * 31 + 7) * 123456789 % 1000000007)
+      i += 1
+   }
+   def c = ntt_mul_crt(a, b)
+   assert(c.len == 79, "crt length")
+   assert(bigint_to_str(Z(c.get(1))) == "853528417788446883", "crt c[1]")
+   assert(bigint_to_str(Z(c.get(20))) == "9930791586378342471", "crt c[20]")
+   assert(bigint_to_str(Z(c.get(78))) == "64013346331688622", "crt c[78]")
+   def r = arb_poly_solve_fused([Z(-2), Z(0), Z(1)], 64)
+   assert(r.len == 2 && arb_overlaps(r.get(1), arb_sqrt(arb_set_si(2), 64)), "poly solve")
+   print("simd crt ok")
+}
+NY
+}

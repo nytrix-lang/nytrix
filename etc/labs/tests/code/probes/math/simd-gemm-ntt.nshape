@@ -1,0 +1,87 @@
+shape simd_gemm_ntt {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "simmd"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.matrix
+use core.math.crypto.ntt
+use core.math.simmd
+fn mk(int n, f64 s) any {
+   mut rows = []
+   mut i = 0
+   while i < n {
+      mut r = []
+      mut j = 0
+      while j < n { r = r.append(0.0 + ((i * 31 + j * 17) % 13) * s + 0.5)  j = j + 1 }
+      rows = rows.append(r)
+      i = i + 1
+   }
+   Matrix(rows)
+}
+fn main() {
+   ;; GEMM vs naive triple loop (odd sizes exercise the edge paths)
+   def n = 37
+   def a = mk(n, 0.25)
+   def b = mk(n, 0.125)
+   def c = matrix_mul(a, b)
+   mut bad = 0
+   mut i = 0
+   while i < n {
+      mut j = 0
+      while j < n {
+         mut acc = 0.0
+         mut k = 0
+         while k < n { acc = acc + mat_get(a, i, k) * mat_get(b, k, j)  k = k + 1 }
+         def f64 d = mat_get(c, i, j) - acc
+         if d > 0.000001 || d < -0.000001 { bad = bad + 1 }
+         j = j + 1
+      }
+      i = i + 1
+   }
+   assert(bad == 0, "gemm matches naive")
+   ;; NTT: matches the direct DFT, round-trips, convolves
+   def p = 998244353
+   def m = 64
+   def g = ntt_get_root(m, p)
+   mut s = list(m)
+   __list_set_len(s, m)
+   i = 0
+   while i < m { s[i] = (i * 7919 + 13) % 1000  i = i + 1 }
+   def f = ntt(s, p, g)
+   mut k = 0
+   while k < m {
+      mut acc = Z(0)
+      mut j = 0
+      while j < m {
+         acc = (acc + Z(s.get(j)) * power_mod(g, k * j, p)) % Z(p)
+         j = j + 1
+      }
+      assert(bigint_to_str(acc) == to_str(f.get(k)), "ntt vs dft")
+      k = k + 1
+   }
+   def back = intt(f, p, g)
+   i = 0
+   while i < m { assert(to_str(back.get(i)) == to_str(s.get(i)), "ntt roundtrip")  i = i + 1 }
+   def prod = ntt_mul([1, 2, 3, 4], [1, 1, 1, 1], 7681)
+   assert(to_str(prod.get(0)) == "1" && to_str(prod.get(3)) == "10" && to_str(prod.get(6)) == "4", "ntt_mul")
+   ;; new primitives
+   def x = malloc(32)
+   def y = malloc(32)
+   def o = malloc(32)
+   store32(x, 7, 0)
+   store32(x, 9, 4)
+   store32(y, 6, 0)
+   store32(y, 5, 4)
+   u32x4_mullo_ptr(x, y, o)
+   assert(load32(o, 0) == 42 && load32(o, 4) == 45, "u32x4_mullo")
+   free(x)
+   free(y)
+   free(o)
+   print("simd gemm ntt ok")
+}
+NY
+}

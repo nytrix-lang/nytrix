@@ -963,10 +963,19 @@ scalar_multiply:
                                                            : NYIR_DIV_F64;
         return nyr_push_val(b, fop, lf, rf, 0, NULL);
       }
-      if (!operator_left_bigint)
+      /*
+       * A tagged/`any` operand (for example the result of `g * g` on a
+       * global) is already either a tagged small int or a BigInt handle and
+       * is accepted as-is by the runtime. Only raw machine integers need the
+       * raw->handle box; applying it to an `any` value reinterprets a heap
+       * pointer as an integer.
+       */
+      if (!operator_left_bigint &&
+          nyr_value_scalar_class(b, left) != NYIR_SCALAR_I64_TAGGED)
         left = nyr_emit_runtime_call(b, "rt_bigint_from_i64_raw", left, -1, -1,
                                      1, 0);
-      if (!operator_right_bigint)
+      if (!operator_right_bigint &&
+          nyr_value_scalar_class(b, right) != NYIR_SCALAR_I64_TAGGED)
         right = nyr_emit_runtime_call(b, "rt_bigint_from_i64_raw", right, -1,
                                       -1, 1, 0);
       return left < 0 || right < 0
