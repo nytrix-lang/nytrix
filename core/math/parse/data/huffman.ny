@@ -1,10 +1,15 @@
-;; Keywords: data compression huffman canonical decode
-;; Shared canonical Huffman code assignment, validation, decoding, and lookup
-;; tables. Codecs keep their own bit readers; the canonical algorithm lives here.
+;; Keywords: data compression huffman canonical prefix-code decode
+;; Shared canonical Huffman code assignment, validation, decoding and tables.
+;; References:
+;; - RFC 1951 section 3.2.2 (canonical Huffman codes)
+;; - OpenEXR PIZ reverse-canonical codes (openexr ImfHuf.cpp)
+;; - core.math.parse.data.zlib
+;; - core.math.parse.data.piz
+;; - core.math.parse.data.vp8
 ;;
-;; Two views share one implementation:
-;;   canonical_ptr  raw arrays for large/hot alphabets (OpenEXR PIZ)
-;;   canonical      list table for small alphabets (VP8L, JPEG, DEFLATE)
+;; Codecs keep their own bit readers. Two views share one implementation:
+;;   canonical_ptr  raw arrays for large or hot alphabets (PIZ, VP8L)
+;;   canonical      list table for small alphabets (DEFLATE fast tables)
 module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb, fill_fast_lsb_code)
 use core
 
@@ -29,17 +34,17 @@ use core
 fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, bool require_complete) any {
    if n < 1 || max_bits < 1 || max_bits > 62 { return 0 }
    def int words = max_bits + 1
-   ;; Leave 16 zeroed guard bytes before each sub-array so values in the
-   ;; preceding table (e.g. offsets[max_bits] == 120) can never collide with
-   ;; a Nytrix runtime object header tag at (ptr - 8) when boxed in the list.
-   def int stride = (words + 2) * 8
-   def base = zalloc(16 + 4*stride + n*4 + 16)
+   ;; Layout: [single, max_len] header, then counts, first, bases, offsets
+   ;; (one i64 per length) and the i32 symbol table. Hot decoders can read a
+   ;; table straight from `base` with these fixed offsets.
+   def base = zalloc(16 + 4*words*8 + n*4)
    if !base { return 0 }
-   def counts = ptr_add(base, 16)
-   def first = ptr_add(counts, stride)
-   def bases = ptr_add(first, stride)
-   def offsets = ptr_add(bases, stride)
-   def symbols = ptr_add(offsets, stride)
+   store64(base, -1, 0)
+   def counts = base + 16
+   def first = counts + words*8
+   def bases = counts + 2*words*8
+   def offsets = counts + 3*words*8
+   def symbols = counts + 4*words*8
    if !lengths { free(base) return 0 }
    mut used = 0
    mut only = -1
@@ -58,7 +63,7 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
    }
    if used == 0 {
       if !allow_single { free(base) return 0 }
-      return [base, counts, first, bases, offsets, symbols, -1, 0, 0, reverse]
+      return [base, counts, first, bases, offsets, symbols, -1, 0, 0, reverse, max_bits]
    }
    mut pos = 0
    mut k = 1
@@ -93,7 +98,7 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       k += 1
    }
    if require_complete && !(allow_single && used == 1) &&
-      code + load64(counts, max_bits*8) != (1 << max_bits) {
+   code + load64(counts, max_bits*8) != (1 << max_bits) {
       free(base)
       return 0
    }
@@ -106,39 +111,39 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       code = (code + count) >> 1
       k -= 1
    }
-   ;; Completeness is a property of the length counts (Kraft sum == 1), so the
-   ;; forward check above covers reverse tables too. The reverse walk ends at
-   ;; 1 for every complete tree, never 0; testing it rejected valid tables.
-   [base, counts, first, bases, offsets, symbols, (used == 1 ? only : -1), max_len, used, reverse]
+   store64(base, used == 1 ? only : -1, 0)
+   store64(base, max_len, 8)
+   [base, counts, first, bases, offsets, symbols, (used == 1 ? only : -1), max_len, used, reverse, max_bits]
 }
 
 ;; List view of canonical_ptr, used by codecs with small alphabets.
 fn canonical(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, bool require_complete) any {
    def p = canonical_ptr(lengths, n, max_bits, reverse, allow_single, require_complete)
    if !p { return 0 }
-   def base = p[0]
-   def counts_p = p[1]
-   def first_p = p[2]
-   def bases_p = p[3]
-   def offsets_p = p[4]
-   def symbols_p = p[5]
+   def ptr base = p[0]
+   def int words = max_bits + 1
+   def int counts_off = 16
+   def int first_off = 16 + words*8
+   def int bases_off = 16 + 2*words*8
+   def int offsets_off = 16 + 3*words*8
+   def int symbols_off = 16 + 4*words*8
    mut counts = []
    mut first = []
    mut bases = []
    mut offsets = []
    mut k = 0
    while k <= max_bits {
-      counts = counts.append(int(load64(counts_p, k*8)))
-      first = first.append(int(load64(first_p, k*8)))
-      bases = bases.append(int(load64(bases_p, k*8)))
-      offsets = offsets.append(int(load64(offsets_p, k*8)))
+      counts = counts.append(int(load64(base, counts_off + k*8)))
+      first = first.append(int(load64(base, first_off + k*8)))
+      bases = bases.append(int(load64(base, bases_off + k*8)))
+      offsets = offsets.append(int(load64(base, offsets_off + k*8)))
       k += 1
    }
    def used = int(p[8])
    mut symbols = []
    mut i = 0
    while i < used {
-      symbols = symbols.append(int(load32(symbols_p, i*4)))
+      symbols = symbols.append(int(load32(base, symbols_off + i*4)))
       i += 1
    }
    free(base)
@@ -149,18 +154,13 @@ fn canonical(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, 
 ;; [-1, new_state] on a truncated or invalid stream. Returns [symbol, state].
 fn decode(any t, any state, fnptr next_bit) any {
    if !t { return [-1, state] }
-   ;; Read table fields through non-destructive accessors. Direct list-field
-   ;; extraction from an `any` record can transfer ownership of the nested
-   ;; arrays in native code; that silently empties a one-owner Huffman table
-   ;; after its first symbol and breaks progressive JPEG scans that build a
-   ;; fresh table per scan. Huffman tables are immutable and reusable.
-   def counts = t.get(0, 0)
-   def first = t.get(1, 0)
-   def bases = t.get(2, 0)
-   def offsets = t.get(3, 0)
-   def symbols = t.get(4, 0)
-   if !is_list(counts) || !is_list(first) || !is_list(bases) || !is_list(offsets) || !is_list(symbols) || symbols.len == 0 { return [-1, state] }
-   def reverse = bool(t.get(7, false))
+   def list<int> counts = t[0]
+   def list<int> first = t[1]
+   def list<int> bases = t[2]
+   def list<int> offsets = t[3]
+   def list<int> symbols = t[4]
+   if symbols.len == 0 { return [-1, state] }
+   def reverse = bool(t[7])
    mut code = 0
    mut k = 1
    mut s = state
@@ -170,10 +170,10 @@ fn decode(any t, any state, fnptr next_bit) any {
       if bit < 0 { return [-1, res[1]] }
       s = res[1]
       code = (code << 1) | bit
-      def int base = reverse ? int(bases.get(k, 0)) : int(first.get(k, 0))
+      def int base = reverse ? bases[k] : first[k]
       def int d = code - base
-      if d >= 0 && d < int(counts.get(k, 0)) {
-         return [symbols.get(int(offsets.get(k, 0)) + d, -1), s]
+      if d >= 0 && d < counts[k] {
+         return [symbols[offsets[k] + d], s]
       }
       k += 1
    }
@@ -186,22 +186,25 @@ fn decode(any t, any state, fnptr next_bit) any {
 ;; allocation failure or a duplicate code.
 fn build_fast(any t, int width) any {
    if !t || width < 1 || width > 16 { return 0 }
-   def counts = t[1]
-   def first = t[2]
-   def bases = t[3]
-   def offsets = t[4]
-   def symbols = t[5]
+   def ptr tbl = t[0]
+   def int max_bits = t.len > 10 ? int(t[10]) : width
+   def int words = max_bits + 1
+   def int counts_off = 16
+   def int first_off = 16 + words*8
+   def int bases_off = 16 + 2*words*8
+   def int offsets_off = 16 + 3*words*8
+   def int symbols_off = 16 + 4*words*8
    def reverse = bool(t[9])
    def out = zalloc((1 << width) * 4)
    if !out { return 0 }
    mut k = 1
-   while k <= width {
-      def count = int(load64(counts, k*8))
-      def base = reverse ? int(load64(bases, k*8)) : int(load64(first, k*8))
-      def start = int(load64(offsets, k*8))
+   while k <= width && k <= max_bits {
+      def count = int(load64(tbl, counts_off + k*8))
+      def base = reverse ? int(load64(tbl, bases_off + k*8)) : int(load64(tbl, first_off + k*8))
+      def start = int(load64(tbl, offsets_off + k*8))
       mut j = 0
       while j < count {
-         def sym = int(load32(symbols, (start + j)*4))
+         def sym = int(load32(tbl, symbols_off + (start + j)*4))
          mut idx = (base + j) << (width - k)
          def stop = idx + (1 << (width - k))
          while idx < stop {
@@ -258,17 +261,15 @@ fn build_fast_lsb(any t, any table, int width) bool {
    true
 }
 
-;; Fills all entries matching MSB-first codeword `code` of bit length `cl` into
-;; an LSB-first `(1 << width)` i64 lookup table with `(cl << 32) | sym`.
-;; Used by LSB-first codecs with non-canonical prefix trees (e.g. Vorbis).
-fn fill_fast_lsb_code(ptr table, int width, int code, int cl, int sym) {
-   if !table || cl < 1 || cl > width || width > 16 { return }
+fn fill_fast_lsb_code(any table, int width, int code, int cl, int sym) bool {
+   if !table || width < 1 || width > 16 || cl < 1 || cl > width { return false }
+   def int ent = (cl << 32) | (sym & 0xffffffff)
    def int step = 1 << cl
    def int limit = 1 << width
-   def int entry = (cl << 32) | (sym & 0xffffffff)
    mut int idx = _reverse_bits(code, cl)
    while idx < limit {
-      store64_i(table, entry, idx * 8)
+      store64_i(table, ent, idx * 8)
       idx += step
    }
+   true
 }

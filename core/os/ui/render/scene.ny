@@ -1556,8 +1556,9 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
          def pmax = part.get("max", 0)
          mut wmin = pmin
          mut wmax = pmax
+         def bounds_already_world = bool(part.get("bounds_world", false)) || bool(mesh.get("loader_bounds_ready", false))
          def model_m = part.get("model", 0)
-         if is_list(model_m) && model_m.len >= 16 {
+         if !bounds_already_world && is_list(model_m) && model_m.len >= 16 {
             def wb = _scene_transform_aabb(pmin, pmax, model_m)
             if is_list(wb) && wb.len >= 2 && _scene_bounds_ok(wb.get(0, 0), wb.get(1, 0)) {
                wmin, wmax = wb.get(0, pmin), wb.get(1, pmax)
@@ -1807,6 +1808,7 @@ fn _scene_refresh_bounds_from_parts(any mesh) any {
             if _scene_bounds_ok(pmin, pmax) && _scene_bounds_ok(wmin, wmax) {
                part["min"] = pmin
                part["max"] = pmax
+               part["bounds_world"] = false
                parts[i] = part
                def mnx, mny = _num_or(wmin.get(0, 0.0), 0.0), _num_or(wmin.get(1, 0.0), 0.0)
                def mnz = _num_or(wmin.get(2, 0.0), 0.0)

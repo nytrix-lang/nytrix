@@ -98,7 +98,8 @@ fn _gltf_make_indexed_part_from_state(
       "primitive_mode": prim_mode,
       "has_normals": part_opts.get("has_normals", false),
       "min": [float(world_bounds.get(0, 0.0)), float(world_bounds.get(1, 0.0)), float(world_bounds.get(2, 0.0))],
-      "max": [float(world_bounds.get(3, 0.0)), float(world_bounds.get(4, 0.0)), float(world_bounds.get(5, 0.0))]
+      "max": [float(world_bounds.get(3, 0.0)), float(world_bounds.get(4, 0.0)), float(world_bounds.get(5, 0.0))],
+      "bounds_world": true
    }
 }
 
