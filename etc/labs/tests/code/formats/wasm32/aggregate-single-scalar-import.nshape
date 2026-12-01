@@ -1,4 +1,5 @@
 shape wasm32_single_scalar_aggregate_imports_use_direct_values {
+  requires_tools "wasmtime wat2wasm"
   family "runtime-native"
   generator "embedded"
   features [ny test wasm32 aggregate integer sse c-abi nyir]

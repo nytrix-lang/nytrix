@@ -1,4 +1,5 @@
 shape stack_targets_enforce_native_bounds_checks {
+  requires_tools "qemu-aarch64 qemu-arm qemu-i386 qemu-mips64 qemu-ppc64 qemu-riscv64"
   family "runtime/compiler"
   generator "cross-runner"
   features ["ny", "test", "cross-target", "bounds-check", "runtime"]

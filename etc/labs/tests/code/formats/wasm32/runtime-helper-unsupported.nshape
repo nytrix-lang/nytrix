@@ -21,6 +21,7 @@ NY
 }
 
 shape wasm32_runtime_allocator_executes {
+  requires_tools "wasmtime wat2wasm"
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "test", "wasm", "runtime-helper", "allocator", "nyir"]
