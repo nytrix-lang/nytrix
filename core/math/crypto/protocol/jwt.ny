@@ -16,6 +16,7 @@ use core.math.crypto.ecc.ecc
 use core.math.crypto.ecc.smart_attack
 use core.math.crypto.number.partial
 use core.math.crypto.protocol.seal
+use core.encoding as codec
 
 fn _strip_b64_padding(str s) str {
    mut n = s.len
@@ -23,38 +24,25 @@ fn _strip_b64_padding(str s) str {
    slice(s, 0, n)
 }
 
-fn _b64url_to_b64(str s) str {
-   mut out = str.str_replace(str.str_replace(s, "-", "+"), "_", "/")
-   def rem = out.len % 4
-   if rem == 2 {
-      out = out + "=="
-   } elif rem == 3 {
-      out = out + "="
-   } elif rem == 1 {
-      panic("invalid base64url length")
-   }
-   out
-}
-
 fn jwt_base64url_encode_bytes(list data) str {
    "Encode bytes with unpadded RFC 7515 base64url."
-   def b64 = data.base64
-   _strip_b64_padding(str.str_replace(str.str_replace(b64, "+", "-"), "/", "_"))
+   def raw = bin.bytes_to_str(data)
+   _strip_b64_padding(codec.base64url_encode(ptr_add(raw, 0), raw.len))
 }
 
 fn jwt_base64url_encode_str(str data) str {
    "Encode a string with unpadded RFC 7515 base64url."
-   jwt_base64url_encode_bytes(data.to_bytes)
+   _strip_b64_padding(codec.base64url_encode(ptr_add(data, 0), data.len))
 }
 
 fn jwt_base64url_decode_bytes(str data) list {
    "Decode unpadded RFC 7515 base64url to bytes."
-   _b64url_to_b64(data).base64_decode
+   bin.str_to_bytes(codec.base64url_decode_text(data))
 }
 
 fn jwt_base64url_decode_str(str data) str {
    "Decode unpadded RFC 7515 base64url to text."
-   jwt_base64url_decode_bytes(data).text
+   codec.base64url_decode_text(data)
 }
 
 fn _jwt_parts(str token) list {

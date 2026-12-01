@@ -140,24 +140,27 @@ fn _build_aes_rcon() list {
 def AES_RCON = _build_aes_rcon()
 
 fn _xtime(int x) int {
-   def y = (x << 1) & 0xff
-   (x & 0x80) != 0 ? (y ^ 0x1b) : y
+   def int reduce_mask = -((x >> 7) & 1)
+   ((x << 1) & 0xff) ^ (0x1b & reduce_mask)
 }
 
-fn _sub_word(any w) any {
-   def b0, b1 = AES_SBOX[w & 0xff], AES_SBOX[(w >> 8) & 0xff] << 8
-   def b2, b3 = AES_SBOX[(w >> 16) & 0xff] << 16, AES_SBOX[(w >> 24) & 0xff] << 24
+fn _sub_word(int w) int {
+   ;; Keep table reads and bitwise operations unboxed in the key schedule.
+   def int b0 = int(AES_SBOX[w & 0xff])
+   def int b1 = int(AES_SBOX[(w >> 8) & 0xff]) << 8
+   def int b2 = int(AES_SBOX[(w >> 16) & 0xff]) << 16
+   def int b3 = int(AES_SBOX[(w >> 24) & 0xff]) << 24
    b0 | b1 | b2 | b3
 }
 
-fn _rot_word(any w) any { simmd.rotl32(w, 8) }
+fn _rot_word(int w) int { simmd.rotl32(w, 8) }
 
 fn aes_init(list key) list {
    "Key expansion for AES-128/192/256."
-   def n = key.len
-   def nk = n / 4
-   def nr = (nk == 4) ? 10 : ((nk == 6) ? 12 : 14)
-   def words = (nr + 1) * 4
+   def int n = key.len
+   def int nk = n / 4
+   def int nr = (nk == 4) ? 10 : ((nk == 6) ? 12 : 14)
+   def int words = (nr + 1) * 4
    mut w = list(words)
    store64(w, words, 0)
    mut i = 0 while i < nk {
@@ -165,13 +168,13 @@ fn aes_init(list key) list {
       i += 1
    }
    while i < words {
-      mut temp = w[i - 1]
+      mut int temp = int(w[i - 1])
       if i % nk == 0 {
-         temp = _sub_word(_rot_word(temp)) ^ (AES_RCON[i / nk] << 24)
+         temp = _sub_word(_rot_word(temp)) ^ (int(AES_RCON[i / nk]) << 24)
       } elif nk > 6 && i % nk == 4 {
          temp = _sub_word(temp)
       }
-      w[i] = w[i - nk] ^ temp
+      w[i] = int(w[i - nk]) ^ temp
       i += 1
    }
    [w, nr]

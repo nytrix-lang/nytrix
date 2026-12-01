@@ -1,10 +1,20 @@
 ;; Keywords: sound res os
 ;; Unified resource loader for sound and image files.
-;; Pure-Ny WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, and MPEG Layers I-III.
+;; Pure-Ny WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, and MPEG Layers I-III.
 ;; Other sound formats may use optional libsndfile, bound via dlopen.
-;; References:
-;; - core.os.sound
-;; - core.os
+;;
+;; Format matrix (decode):
+;;   WAV (PCM 8/16/24/32, float, ADPCM)  native   core.os.sound.wav
+;;   AIFF / AIFC                         native   core.os.sound.aiff
+;;   AU / SND                            native   core.os.sound.au
+;;   FLAC / Ogg FLAC                     native   core.os.sound.flac
+;;   MP1 / MP2 / MP3                     native   core.os.sound.mpeg
+;;   Ogg Vorbis (floor 0/1, residue 0-2) native   core.os.sound.vorbis
+;;   Opus, CELT-only (5-20 ms)           native   core.os.sound.opus
+;;   Opus with SILK/hybrid, CAF/W64/...  libsndfile only (load() returns 0 without it)
+;;   AAC/M4A, WMA, AMR, Speex            unsupported
+;; Env: NY_SNDFILE_DISABLE=1 or NY_SOUND_DISABLE_LIBSNDFILE=1 forces pure-Ny;
+;; NY_WAV_DISABLE / NY_AU_DISABLE skip those native decoders.
 module core.os.sound.res(init, shutdown, load, get_sound_info, get_image_info, clear_cache, is_cached)
 use core
 use core.error
@@ -22,6 +32,8 @@ use core.os.sound.au as au
 use core.os.sound.aiff as aiff
 use core.os.sound.flac as flac
 use core.os.sound.mpeg as mpeg
+use core.os.sound.vorbis as vorbis
+use core.os.sound.opus as opus
 use core.os.ffi as ffi
 
 ;; libsndfile is optional: bound through dlopen so hosts without it can still
@@ -38,7 +50,7 @@ mut _snd_fn_read_short = 0
 fn _env_off(str name) bool {
    def raw = __env_get(name)
    if !is_str(raw) { return false }
-   def v = lower(raw)
+   def v = str.lower(raw)
    v == "1" || v == "true" || v == "on" || v == "yes"
 }
 
@@ -149,21 +161,11 @@ fn _snd_decode(str filepath) any {
 }
 
 fn _wav_disable() bool {
-   def raw = __env_get("NY_WAV_DISABLE")
-   if is_str(raw) {
-      def v = lower(raw)
-      v == "1" || v == "true" || v == "on" || v == "yes"
-   }
-   false
+   _env_off("NY_WAV_DISABLE")
 }
 
 fn _au_disable() bool {
-   def raw = __env_get("NY_AU_DISABLE")
-   if is_str(raw) {
-      def v = lower(raw)
-      v == "1" || v == "true" || v == "on" || v == "yes"
-   }
-   false
+   _env_off("NY_AU_DISABLE")
 }
 
 fn _raw_ptr(any p) any {
@@ -228,7 +230,7 @@ fn _decode_au(str filepath) any {
 }
 
 fn _sndfile_required(str filepath) any {
-   print("sound res: " + filepath + " requires libsndfile; pure-Ny covers WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, and MPEG")
+   print("sound res: " + filepath + " requires libsndfile; pure-Ny covers WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, and MPEG")
    0
 }
 
@@ -252,11 +254,30 @@ fn decode(str filepath) any {
       def raw = file_read(full)
       if is_err(raw) { return 0 }
       return mpeg.decode_bytes(unwrap(raw))
-   } else if ext == ".flac" || ext == ".oga" || ext == ".ogg" {
+   } else if ext == ".flac" || ext == ".oga" || ext == ".ogg" || ext == ".opus" {
       def raw = file_read(full)
       if !is_err(raw) {
          def res = flac.decode_bytes(unwrap(raw))
          if res != 0 { return res }
+         if vorbis.probe(unwrap(raw)) {
+            def vres = vorbis.decode_bytes(unwrap(raw))
+            if vres != 0 { return vres }
+            ;; The native decoder rejected a Vorbis stream as malformed
+            ;; (vorbis.last_error()); never let libsndfile mask that.
+            if debug { print("RES: invalid Vorbis stream " + full + ": " + vorbis.last_error()) }
+            return 0
+         }
+         if opus.probe(unwrap(raw)) {
+            def ores = opus.decode_bytes(unwrap(raw))
+            if ores != 0 { return ores }
+            ;; Only allow optional libsndfile fallback when the native decoder
+            ;; explicitly declined an unsupported mode (SILK/hybrid/2.5ms);
+            ;; never let libsndfile mask a malformed CELT/Ogg Opus stream.
+            if !opus.is_unsupported() {
+               if debug { print("RES: invalid Opus stream " + full + ": " + opus.last_error()) }
+               return 0
+            }
+         }
       }
       if ext == ".flac" || ext == ".oga" { return 0 }
    }

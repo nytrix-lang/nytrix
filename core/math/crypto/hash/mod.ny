@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.crypto.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, sha256, sha256_into, sha512, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.crypto.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -11,44 +11,25 @@ use core.math.bin (
    _load_le32, rotr, zero_list,
 )
 
-use core.math.big (bigint_from_str, bigint_to_int)
 use core.math.simmd as simmd
 use core.str as str
+use core.checksum as csum
 use core.math.crypto.hash.ntlm
-use core.common as common
 
-if comptime { __os_name() == "linux" }{
-   #link "libcrypto.so"
-   #include <openssl/evp.h> as "EVP_"
-   #include <openssl/hmac.h> as "HMAC_"
+fn native_available() bool {
+   "The Ny hash implementations are available on every supported platform."
+   true
 }
 
-if comptime { __os_name() == "windows" }{
-   #link "libcrypto.lib"
-   #include <openssl/evp.h> as "EVP_"
-   #include <openssl/hmac.h> as "HMAC_"
+fn native_backend_name() str {
+   "Returns the hash implementation backend name."
+   "ny"
 }
 
-if comptime { __os_name() == "macos" }{
-   #link "libcrypto.dylib"
-   #include <openssl/evp.h> as "EVP_"
-   #include <openssl/hmac.h> as "HMAC_"
+fn native_last_error() str {
+   "Returns an empty string; native Ny hashing needs no optional crypto provider."
+   ""
 }
-
-extern "crypto" {
-   fn _EVP_MD_CTX_new() ptr as "EVP_MD_CTX_new"
-   fn _EVP_MD_CTX_free(ptr ctx) as "EVP_MD_CTX_free"
-   fn _EVP_get_digestbyname(str name) ptr as "EVP_get_digestbyname"
-   fn _EVP_DigestInit_ex(ptr ctx, ptr typ, ptr impl) i32 as "EVP_DigestInit_ex"
-   fn _EVP_DigestUpdate(ptr ctx, ptr data, u64 count) i32 as "EVP_DigestUpdate"
-   fn _EVP_DigestFinal_ex(ptr ctx, ptr md, ptr size) i32 as "EVP_DigestFinal_ex"
-   fn _HMAC(ptr evp_md, ptr key, i32 key_len, ptr data, u64 data_len, ptr md, ptr md_len) ptr as "HMAC"
-}
-
-mut _hash_native_checked = false
-mut _hash_native_ok = false
-mut _hash_native_backend_name = ""
-mut _hash_native_last_error = ""
 
 fn _hash_norm_start(any s, int start) int {
    if !is_int(start) { start = 0 }
@@ -70,28 +51,6 @@ fn _hash_norm_span(any s, int start, int span_len) list {
    span_len = _hash_norm_span_len(s, start, span_len)
    [start, span_len]
 }
-
-fn _hash_native_set_error(any msg) bool {
-   _hash_native_last_error = to_str(msg)
-   false
-}
-
-fn native_available() bool {
-   "Returns whether the optional native OpenSSL hash backend is available."
-   _hash_native_load()
-}
-
-fn native_backend_name() str {
-   "Returns the active native hash backend name, or empty string."
-   _hash_native_backend_name
-}
-
-fn native_last_error() str {
-   "Returns the last native hash backend initialization error."
-   _hash_native_last_error
-}
-
-fn _hash_native_enabled() bool { common.env_toggle("NY_HASH_NATIVE", true) }
 
 fn _hash_input_bytes(any data, int start=0, int span_len=0) list {
    start = _hash_norm_start(data, start)
@@ -168,191 +127,33 @@ fn _hash_mul32(int a, int b) int {
    _u32((alo * blo) + (((ahi * blo) + (alo * bhi)) << 16))
 }
 
-fn _hash_native_load() bool {
-   if _hash_native_checked { return _hash_native_ok }
-   _hash_native_checked = true
-   _hash_native_ok = false
-   _hash_native_backend_name = ""
-   _hash_native_last_error = ""
-   if !_hash_native_enabled() { return _hash_native_set_error("disabled by NY_HASH_NATIVE") }
-   def os_name = __os_name()
-   if os_name != "linux" && os_name != "macos" && os_name != "windows" {
-      return _hash_native_set_error("native hash backend unsupported on this OS")
-   }
-   def ptr probe_ctx = _EVP_MD_CTX_new()
-   def ptr probe_md = _EVP_get_digestbyname("SHA256")
-   if probe_ctx == 0 || probe_md == 0 {
-      if probe_ctx != 0 { _EVP_MD_CTX_free(probe_ctx) }
-      return _hash_native_set_error("OpenSSL EVP backend missing required symbols")
-   }
-   _EVP_MD_CTX_free(probe_ctx)
-   _hash_native_backend_name = "openssl-evp"
-   _hash_native_last_error = ""
-   _hash_native_ok = true
-   true
-}
-
-fn _hash_native_digest_obj(list names) ptr {
-   if !_hash_native_load() { return 0 }
-   mut i = 0
-   while i < names.len {
-      def ptr md = _EVP_get_digestbyname(names[i])
-      if md { return md }
-      i += 1
-   }
-   0
-}
-
-;; The tuple carries a raw pointer, a scalar byte count, and an ownership flag.
-;; Keep the contract dynamic until the ABI has a heterogeneous tuple type;
-;; annotating it as `list` makes HM specialize the list to `int` and rejects
-;; the pointer/bool branches used by the native hash path.
-fn _hash_span_buf(any s, int start, int span_len) any {
-   def span = _hash_norm_span(s, start, span_len)
-   start = span[0]
-   def slen = span[1]
-   if slen == 0 { return [0, 0, false] }
-   if is_str(s) || is_bytes(s) { return [ptr_add(s, start), slen, false] }
-   def buf = malloc(slen)
-   if !buf { return [0, 0, false] }
-   mut i = 0
-   while i < slen {
-      store8(buf, (is_str(s) || is_bytes(s)) ? load8(s, start + i) : (int(s.get(start + i)) & 255), i)
-      i += 1
-   }
-   return [buf, slen, true]
-}
-
-fn _hash_bytes_from_ptr(any p, int n) list {
-   mut out = list(n)
-   __list_set_len(out, n)
-   mut i = 0
-   while i < n {
-      __store_item_fast(out, i, load8(p, i))
-      i += 1
-   }
-   out
-}
-
-fn _hash_native_digest_hex(list names, any s, int start=0, int count=0) any {
-   def out = _hash_native_digest_bytes(names, s, start, count)
-   if out == nil { return nil }
-   bin.bytes_to_hex(out)
-}
-
-fn _hash_native_digest_mem(list names, ptr buf, int slen) any {
-   def md = _hash_native_digest_obj(names)
-   if !md { return nil }
-   if !buf && slen > 0 { return nil }
-   def ptr ctx = _EVP_MD_CTX_new()
-   def out = malloc(128)
-   def out_len_p = malloc(8)
-   if !ctx || !out || !out_len_p {
-      if ctx { _EVP_MD_CTX_free(ctx) }
-      free(out, out_len_p)
-      return nil
-   }
-   store32(out_len_p, 0, 0)
-   if _EVP_DigestInit_ex(ctx, md, 0) != 1 {
-      _EVP_MD_CTX_free(ctx)
-      free(out, out_len_p)
-      return nil
-   }
-   if slen > 0 && _EVP_DigestUpdate(ctx, buf, slen) != 1 {
-      _EVP_MD_CTX_free(ctx)
-      free(out, out_len_p)
-      return nil
-   }
-   if _EVP_DigestFinal_ex(ctx, out, out_len_p) != 1 {
-      _EVP_MD_CTX_free(ctx)
-      free(out, out_len_p)
-      return nil
-   }
-   def out_len = load32(out_len_p, 0)
-   def res = _hash_bytes_from_ptr(out, out_len)
-   _EVP_MD_CTX_free(ctx)
-   free(out, out_len_p)
-   res
-}
-
-fn _hash_native_digest_bytes(list names, any s, int start=0, int count=0) any {
-   def src = _hash_span_buf(s, start, count)
-   def buf = src[0]
-   def slen = src[1]
-   def owned = src[2]
-   def res = _hash_native_digest_mem(names, buf, slen)
-   if owned { free(buf) }
-   res
-}
-
 fn _mem_to_list(ptr buf, int n) list {
    mut out = list(n)
    __list_set_len(out, n)
    mut i = 0
    while i < n {
-      __store_item_fast(out, i, load8(buf, i))
+      out[i] = load8(buf, i)
       i += 1
    }
    out
 }
 
 fn digest_mem(int kind, ptr buf, int n) list {
-   "Hash `n` bytes at `buf`. `kind` is 1(MD5), 5(SHA-256), or 6(SHA-512)."
+   "Hash `n` bytes at `buf` with Ny. `kind` is 1(MD5), 5(SHA-256), 6(SHA-512)."
+   if n < 0 || (!buf && n > 0) { return [] }
    if kind == 1 {
-      def native = _hash_native_digest_mem(["MD5", "md5"], buf, n)
-      if native != nil { return native }
-      return md5(_mem_to_list(buf, n)).unhex
+      def digest = zalloc(16)
+      if !digest || !md5_into(buf, n, digest) {
+         if digest { free(digest) }
+         return []
+      }
+      def out = _mem_to_list(digest, 16)
+      free(digest)
+      return out
    }
-   if kind == 5 {
-      def native = _hash_native_digest_mem(["SHA256", "sha256", "SHA-256"], buf, n)
-      if native != nil { return native }
-      def simmd_digest = _hash_simmd_digest_bytes(_mem_to_list(buf, n))
-      if simmd_digest != nil { return simmd_digest }
-      return sha256(_mem_to_list(buf, n))
-   }
-   def native = _hash_native_digest_mem(["SHA512", "sha512", "SHA-512"], buf, n)
-   if native != nil { return native }
-   sha512(_mem_to_list(buf, n)).unhex
-}
-
-fn _hash_native_hmac_hex(list names, any key, any data) any {
-   def out = _hash_native_hmac_bytes(names, key, data)
-   if out == nil { return nil }
-   bin.bytes_to_hex(out)
-}
-
-fn _hash_native_hmac_bytes(list names, any key, any data) any {
-   def md = _hash_native_digest_obj(names)
-   if !md || !_hash_native_load() { return nil }
-   def key_src = _hash_span_buf(key, 0, 0)
-   def data_src = _hash_span_buf(data, 0, 0)
-   def key_buf = key_src[0]
-   def key_len = key_src[1]
-   def key_owned = key_src[2]
-   def data_buf = data_src[0]
-   def data_len = data_src[1]
-   def data_owned = data_src[2]
-   def out = malloc(128)
-   def out_len_p = malloc(8)
-   if !out || !out_len_p {
-      if key_owned { free(key_buf) }
-      if data_owned { free(data_buf) }
-      free(out, out_len_p)
-      return nil
-   }
-   store32(out_len_p, 0, 0)
-   if !_HMAC(md, key_buf, key_len, data_buf, data_len, out, out_len_p) {
-      if key_owned { free(key_buf) }
-      if data_owned { free(data_buf) }
-      free(out, out_len_p)
-      return nil
-   }
-   def out_len = load32(out_len_p, 0)
-   def res = _hash_bytes_from_ptr(out, out_len)
-   if key_owned { free(key_buf) }
-   if data_owned { free(data_buf) }
-   free(out, out_len_p)
-   res
+   if kind == 5 { return sha256(_mem_to_list(buf, n)) }
+   if kind == 6 { return _sha512_digest_ptr(buf, n) }
+   []
 }
 
 fn _hash_simmd_digest_bytes(any data) any {
@@ -408,28 +209,6 @@ fn _hash_simmd_digest_bytes(any data) any {
    result
 }
 
-def _U64_MASK = bigint_from_str("18446744073709551615")
-def _U64_ZERO = bigint_from_str("0")
-
-fn _u64_list(int n) list {
-   mut out = list(n)
-   mut i = 0
-   while i < n {
-      out = out.append(_U64_ZERO)
-      i += 1
-   }
-   out
-}
-
-fn _u64_word(any x) any { (x & _U64_MASK) + _U64_ZERO }
-
-fn _rotr64(any x, int n) any {
-   def shift = n % 64
-   def word = _u64_word(x)
-   if shift == 0 { return word }
-   _u64_word((word >> shift) | (word << (64 - shift)))
-}
-
 fn _sha512_rothi(int hi, int lo, int n) int {
    if n < 32 { return ((hi >> n) | (lo << (32 - n))) & 0xffffffff }
    n -= 32
@@ -442,158 +221,177 @@ fn _sha512_rotlo(int hi, int lo, int n) int {
    ((hi >> n) | (lo << (32 - n))) & 0xffffffff
 }
 
-fn sha512(any msg, int start=0, int count=0) str {
-   "Compute SHA-512 digest; returns 128 hexadecimal characters."
-   if _hash_native_load() {
-      def native = _hash_native_digest_hex(["SHA512", "sha512", "SHA-512"], msg, start, count)
-      if native != nil { return str.cstr_to_str(native) }
-   }
-   def data = _hash_input_bytes(msg, start, count)
-   def n = data.len
+;; The SHA-512 compression state and message schedule use fixed 32-bit
+;; halves.  Raw Ny byte operations avoid per-round dynamic list allocations.
+def _SHA512_KHI = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298, 3391569614, 3515267271, 3940187606, 4118630271, 116418474, 174292421, 289380356, 460393269, 685471733, 852142971, 1017036298, 1126000580, 1288033470, 1501505948, 1607167915, 1816402316]
+def _SHA512_KLO = [3609767458, 602891725, 3964484399, 2173295548, 4081628472, 3053834265, 2937671579, 3664609560, 2734883394, 1164996542, 1323610764, 3590304994, 4068182383, 991336113, 633803317, 3479774868, 2666613458, 944711139, 2341262773, 2007800933, 1495990901, 1856431235, 3175218132, 2198950837, 3999719339, 766784016, 2566594879, 3203337956, 1034457026, 2466948901, 3758326383, 168717936, 1188179964, 1546045734, 1522805485, 2643833823, 2343527390, 1014477480, 1206759142, 344077627, 1290863460, 3158454273, 3505952657, 106217008, 3606008344, 1432725776, 1467031594, 851169720, 3100823752, 1363258195, 3750685593, 3785050280, 3318307427, 3812723403, 2003034995, 3602036899, 1575990012, 1125592928, 2716904306, 442776044, 593698344, 3733110249, 2999351573, 3815920427, 3928383900, 566280711, 3454069534, 4000239992, 1914138554, 2731055270, 3203993006, 320620315, 587496836, 1086792851, 365543100, 2618297676, 3409855158, 4234509866, 987167468, 1246189591]
+
+fn _sha512_digest_ptr(ptr data, int n) list {
+   if n < 0 || (!data && n > 0) || n > 9223372036854775680 { return [] }
    def size = ((n + 16) / 128 + 1) * 128
-   def buf = zalloc_or_panic(size, "sha512 padding buffer")
-   mut i = 0
-   while i < n { store8(buf, data[i], i) i += 1 }
+   def buf = zalloc(size)
+   def w = malloc(640)
+   def h = malloc(64)
+   if !buf || !w || !h {
+      free(buf, w, h)
+      return []
+   }
+   if n > 0 { __copy_mem(buf, data, n) }
    store8(buf, 128, n)
    mut bits = n * 8
-   i = 0
+   mut i = 0
    while i < 8 {
       store8(buf, bits & 255, size - 1 - i)
       bits = bits >> 8
       i += 1
    }
-   def khi = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298, 3391569614, 3515267271, 3940187606, 4118630271, 116418474, 174292421, 289380356, 460393269, 685471733, 852142971, 1017036298, 1126000580, 1288033470, 1501505948, 1607167915, 1816402316]
-   def klo = [3609767458, 602891725, 3964484399, 2173295548, 4081628472, 3053834265, 2937671579, 3664609560, 2734883394, 1164996542, 1323610764, 3590304994, 4068182383, 991336113, 633803317, 3479774868, 2666613458, 944711139, 2341262773, 2007800933, 1495990901, 1856431235, 3175218132, 2198950837, 3999719339, 766784016, 2566594879, 3203337956, 1034457026, 2466948901, 3758326383, 168717936, 1188179964, 1546045734, 1522805485, 2643833823, 2343527390, 1014477480, 1206759142, 344077627, 1290863460, 3158454273, 3505952657, 106217008, 3606008344, 1432725776, 1467031594, 851169720, 3100823752, 1363258195, 3750685593, 3785050280, 3318307427, 3812723403, 2003034995, 3602036899, 1575990012, 1125592928, 2716904306, 442776044, 593698344, 3733110249, 2999351573, 3815920427, 3928383900, 566280711, 3454069534, 4000239992, 1914138554, 2731055270, 3203993006, 320620315, 587496836, 1086792851, 365543100, 2618297676, 3409855158, 4234509866, 987167468, 1246189591]
-   mut hh = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-   mut hl = [4089235720, 2227873595, 4271175723, 1595750129, 2917565137, 725511199, 4215389547, 327033209]
+   def initial_hi = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+   def initial_lo = [4089235720, 2227873595, 4271175723, 1595750129, 2917565137, 725511199, 4215389547, 327033209]
+   i = 0
+   while i < 8 {
+      store32(h, int(initial_hi[i]), i * 8)
+      store32(h, int(initial_lo[i]), i * 8 + 4)
+      i += 1
+   }
    mut off = 0
    while off < size {
-      mut wh = list(80)
-      mut wl = list(80)
-      __list_set_len(wh, 80)
-      __list_set_len(wl, 80)
       i = 0
       while i < 16 {
          def j = off + i * 8
-         wh[i] = (load8(buf, j) << 24) | (load8(buf, j + 1) << 16) | (load8(buf, j + 2) << 8) | load8(buf, j + 3)
-         wl[i] = (load8(buf, j + 4) << 24) | (load8(buf, j + 5) << 16) | (load8(buf, j + 6) << 8) | load8(buf, j + 7)
+         store32(w, (load8(buf, j) << 24) | (load8(buf, j + 1) << 16) |
+            (load8(buf, j + 2) << 8) | load8(buf, j + 3), i * 8)
+         store32(w, (load8(buf, j + 4) << 24) | (load8(buf, j + 5) << 16) |
+            (load8(buf, j + 6) << 8) | load8(buf, j + 7), i * 8 + 4)
          i += 1
       }
       while i < 80 {
-         def int xh = int(wh[i - 15])
-         def int xl = int(wl[i - 15])
-         def int yh = int(wh[i - 2])
-         def int yl = int(wl[i - 2])
-         def int s0h = _sha512_rothi(xh, xl, 1) ^ _sha512_rothi(xh, xl, 8) ^ (xh >> 7)
-         def int s0l = (_sha512_rotlo(xh, xl, 1) ^ _sha512_rotlo(xh, xl, 8) ^ ((xl >> 7) | (xh << 25))) & 0xffffffff
-         def int s1h = _sha512_rothi(yh, yl, 19) ^ _sha512_rothi(yh, yl, 61) ^ (yh >> 6)
-         def int s1l = (_sha512_rotlo(yh, yl, 19) ^ _sha512_rotlo(yh, yl, 61) ^ ((yl >> 6) | (yh << 26))) & 0xffffffff
-         def int low = wl[i - 16] + s0l + wl[i - 7] + s1l
-         wl[i] = low & 0xffffffff
-         wh[i] = (wh[i - 16] + s0h + wh[i - 7] + s1h + (low >> 32)) & 0xffffffff
+         def xh = load32(w, (i - 15) * 8)
+         def xl = load32(w, (i - 15) * 8 + 4)
+         def yh = load32(w, (i - 2) * 8)
+         def yl = load32(w, (i - 2) * 8 + 4)
+         def s0h = _sha512_rothi(xh, xl, 1) ^ _sha512_rothi(xh, xl, 8) ^ (xh >> 7)
+         def s0l = (_sha512_rotlo(xh, xl, 1) ^ _sha512_rotlo(xh, xl, 8) ^ ((xl >> 7) | (xh << 25))) & 0xFFFFFFFF
+         def s1h = _sha512_rothi(yh, yl, 19) ^ _sha512_rothi(yh, yl, 61) ^ (yh >> 6)
+         def s1l = (_sha512_rotlo(yh, yl, 19) ^ _sha512_rotlo(yh, yl, 61) ^ ((yl >> 6) | (yh << 26))) & 0xFFFFFFFF
+         def low = load32(w, (i - 16) * 8 + 4) + s0l + load32(w, (i - 7) * 8 + 4) + s1l
+         store32(w, low & 0xFFFFFFFF, i * 8 + 4)
+         store32(w, (load32(w, (i - 16) * 8) + s0h + load32(w, (i - 7) * 8) + s1h + (low >> 32)) & 0xFFFFFFFF, i * 8)
          i += 1
       }
-      mut int ah = hh[0]
-      mut int al = hl[0]
-      mut int bh = hh[1]
-      mut int bl = hl[1]
-      mut int ch = hh[2]
-      mut int cl = hl[2]
-      mut int dh = hh[3]
-      mut int dl = hl[3]
-      mut int eh = hh[4]
-      mut int el = hl[4]
-      mut int fh = hh[5]
-      mut int fl = hl[5]
-      mut int gh = hh[6]
-      mut int gl = hl[6]
-      mut int zh = hh[7]
-      mut int zl = hl[7]
+      mut int ah = load32(h, 0)
+      mut int al = load32(h, 4)
+      mut int bh = load32(h, 8)
+      mut int bl = load32(h, 12)
+      mut int ch = load32(h, 16)
+      mut int cl = load32(h, 20)
+      mut int dh = load32(h, 24)
+      mut int dl = load32(h, 28)
+      mut int eh = load32(h, 32)
+      mut int el = load32(h, 36)
+      mut int fh = load32(h, 40)
+      mut int fl = load32(h, 44)
+      mut int gh = load32(h, 48)
+      mut int gl = load32(h, 52)
+      mut int zh = load32(h, 56)
+      mut int zl = load32(h, 60)
       i = 0
       while i < 80 {
-         def int s1h = _sha512_rothi(eh, el, 14) ^ _sha512_rothi(eh, el, 18) ^ _sha512_rothi(eh, el, 41)
-         def int s1l = _sha512_rotlo(eh, el, 14) ^ _sha512_rotlo(eh, el, 18) ^ _sha512_rotlo(eh, el, 41)
-         def int chh = (eh & fh) ^ ((~eh) & gh)
-         def int chl = (el & fl) ^ ((~el) & gl)
-         def int low1 = zl + s1l + chl + klo[i] + wl[i]
-         def int t1l = low1 & 0xffffffff
-         def int t1h = (zh + s1h + chh + khi[i] + wh[i] + (low1 >> 32)) & 0xffffffff
-         def int s0h = _sha512_rothi(ah, al, 28) ^ _sha512_rothi(ah, al, 34) ^ _sha512_rothi(ah, al, 39)
-         def int s0l = _sha512_rotlo(ah, al, 28) ^ _sha512_rotlo(ah, al, 34) ^ _sha512_rotlo(ah, al, 39)
-         def int mah = (ah & bh) ^ (ah & ch) ^ (bh & ch)
-         def int mal = (al & bl) ^ (al & cl) ^ (bl & cl)
-         def int low2 = s0l + mal
-         def int t2l = low2 & 0xffffffff
-         def int t2h = (s0h + mah + (low2 >> 32)) & 0xffffffff
+         def s1h = _sha512_rothi(eh, el, 14) ^ _sha512_rothi(eh, el, 18) ^ _sha512_rothi(eh, el, 41)
+         def s1l = _sha512_rotlo(eh, el, 14) ^ _sha512_rotlo(eh, el, 18) ^ _sha512_rotlo(eh, el, 41)
+         def chh = (eh & fh) ^ ((~eh) & gh)
+         def chl = (el & fl) ^ ((~el) & gl)
+         def low1 = zl + s1l + chl + int(_SHA512_KLO[i]) + load32(w, i * 8 + 4)
+         def t1l = low1 & 0xFFFFFFFF
+         def t1h = (zh + s1h + chh + int(_SHA512_KHI[i]) + load32(w, i * 8) + (low1 >> 32)) & 0xFFFFFFFF
+         def s0h = _sha512_rothi(ah, al, 28) ^ _sha512_rothi(ah, al, 34) ^ _sha512_rothi(ah, al, 39)
+         def s0l = _sha512_rotlo(ah, al, 28) ^ _sha512_rotlo(ah, al, 34) ^ _sha512_rotlo(ah, al, 39)
+         def mah = (ah & bh) ^ (ah & ch) ^ (bh & ch)
+         def mal = (al & bl) ^ (al & cl) ^ (bl & cl)
+         def low2 = s0l + mal
+         def t2l = low2 & 0xFFFFFFFF
+         def t2h = (s0h + mah + (low2 >> 32)) & 0xFFFFFFFF
          zh = gh zl = gl
          gh = fh gl = fl
          fh = eh fl = el
-         def int newel = dl + t1l
-         eh = (dh + t1h + (newel >> 32)) & 0xffffffff
-         el = newel & 0xffffffff
+         def newel = dl + t1l
+         eh = (dh + t1h + (newel >> 32)) & 0xFFFFFFFF
+         el = newel & 0xFFFFFFFF
          dh = ch dl = cl
          ch = bh cl = bl
          bh = ah bl = al
-         def int newal = t1l + t2l
-         ah = (t1h + t2h + (newal >> 32)) & 0xffffffff
-         al = newal & 0xffffffff
+         def newal = t1l + t2l
+         ah = (t1h + t2h + (newal >> 32)) & 0xFFFFFFFF
+         al = newal & 0xFFFFFFFF
          i += 1
       }
-      def states_hi = [ah,bh,ch,dh,eh,fh,gh,zh]
-      def states_lo = [al,bl,cl,dl,el,fl,gl,zl]
+      def hi = [ah,bh,ch,dh,eh,fh,gh,zh]
+      def lo = [al,bl,cl,dl,el,fl,gl,zl]
       i = 0
       while i < 8 {
-         def int low = hl[i] + states_lo[i]
-         hl[i] = low & 0xffffffff
-         hh[i] = (hh[i] + states_hi[i] + (low >> 32)) & 0xffffffff
+         def low = load32(h, i * 8 + 4) + int(lo[i])
+         store32(h, low & 0xFFFFFFFF, i * 8 + 4)
+         store32(h, (load32(h, i * 8) + int(hi[i]) + (low >> 32)) & 0xFFFFFFFF, i * 8)
          i += 1
       }
       off += 128
    }
-   free(buf)
-   mut out = str.Builder(128)
+   mut out = list(0)
    i = 0
    while i < 8 {
-      out = str.builder_append(out, str.to_hex(hh[i], 8))
-      out = str.builder_append(out, str.to_hex(hl[i], 8))
+      def top = load32(h, i * 8)
+      def bottom = load32(h, i * 8 + 4)
+      out = out.append((top >> 24) & 255)
+      out = out.append((top >> 16) & 255)
+      out = out.append((top >> 8) & 255)
+      out = out.append(top & 255)
+      out = out.append((bottom >> 24) & 255)
+      out = out.append((bottom >> 16) & 255)
+      out = out.append((bottom >> 8) & 255)
+      out = out.append(bottom & 255)
       i += 1
    }
-   def result = str.builder_to_str(out)
-   str.builder_free(out)
-   result
+   free(buf, w, h)
+   out
+}
+
+fn sha512(any msg, int start=0, int count=0) str {
+   "Compute SHA-512 digest in Ny; returns 128 hexadecimal characters."
+   def data = _hash_input_bytes(msg, start, count)
+   def buf = malloc(data.len + 1)
+   if !buf { return "" }
+   mut i = 0
+   while i < data.len {
+      store8(buf, int(data[i]), i)
+      i += 1
+   }
+   def result = _sha512_digest_ptr(buf, data.len)
+   free(buf)
+   bin.bytes_to_hex(result)
 }
 
 fn _bit(any v) int { int(v) }
 
-fn crc32(any s, int start=0, int count=0) int {
-   "Calculates the CRC32(Cyclic Redundancy Check) checksum of a string or buffer."
+fn _checksum_bytes(any s, int start, int count) bytes {
    def data = _hash_input_bytes(s, start, count)
-   def slen = data.len
-   mut c, i = 4294967295, 0
-   while i < slen {
-      c = (c ^ data.get(i))
-      mut j = 0
-      while j < 8 {
-         if (c & 1) != 0 { c = (_lshr32(c, 1) ^ 3988292384) } else { c = _lshr32(c, 1) }
-         j += 1
-      }
+   def out = bytes(data.len)
+   mut i = 0
+   while i < data.len {
+      store8(out, int(data.get(i)), i)
       i += 1
    }
-   _u32((c ^ 4294967295))
+   out
+}
+
+fn crc32(any s, int start=0, int count=0) int {
+   "Calculates the CRC32(Cyclic Redundancy Check) checksum of a string or buffer."
+   def b = _checksum_bytes(s, start, count)
+   csum.crc32(b, 0, b.len)
 }
 
 fn adler32(any s, int start=0, int count=0) int {
    "Calculates the Adler-32 checksum of a string or buffer."
-   def data = _hash_input_bytes(s, start, count)
-   def slen = data.len
-   mut a, b = 1, 0
-   mut i = 0
-   while i < slen {
-      a = (a + _bit(data.get(i))) % 65521
-      b = (b + a) % 65521
-      i += 1
-   }
-   _u32(((b << 16) | a))
+   def b = _checksum_bytes(s, start, count)
+   csum.adler32(b, 0, b.len)
 }
 
 fn fnv1a(any s, int start=0, int count=0) int {
@@ -669,123 +467,125 @@ fn xxh32(any s, int seed=0, int start=0, int count=0) int {
    h32
 }
 
-fn sha1(any s, int start=0, int count=0) str {
-   "Calculates the SHA-1 hash of a string or buffer. Returns the result as a 40-character hexadecimal string."
-   if _hash_native_load() {
-      def native = _hash_native_digest_hex(["SHA1", "sha1", "SHA-1"], s, start, count)
-      if native != nil {
-         def str native_digest = str.cstr_to_str(native)
-         return native_digest
-      }
+fn _sha1_digest_ptr(ptr data, int n) list {
+   "SHA-1 digest bytes using native Ny 32-bit words."
+   if n < 0 || (!data && n > 0) || n > 9223372036854775680 { return [] }
+   def padded = ((n + 8) / 64 + 1) * 64
+   def m = zalloc(padded)
+   def w = malloc(320)
+   if !m || !w {
+      free(m, w)
+      return []
    }
-   def data = _hash_input_bytes(s, start, count)
-   def slen = data.len
-   mut h0, h1 = 1732584193, 4023233417
-   mut h2, h3 = 2562383102, 271733878
-   mut h4 = 3285377520
-   def p_len = ((slen + 8) / 64 + 1) * 64
-   mut m = zalloc_or_panic(p_len, "hash padding buffer")
-   mut cpi = 0
-   while cpi < slen {
-      store8(m, data.get(cpi), cpi)
-      cpi += 1
+   if n > 0 { __copy_mem(m, data, n) }
+   store8(m, 128, n)
+   def bitlen = n * 8
+   mut i = 0
+   while i < 8 {
+      store8(m, (bitlen >> (i * 8)) & 255, padded - i - 1)
+      i += 1
    }
-   store8(m, 128, slen)
-   def bitlen = slen * 8
-   store8(m, ((bitlen >> 56) & 255), p_len - 8)
-   store8(m, ((bitlen >> 48) & 255), p_len - 7)
-   store8(m, ((bitlen >> 40) & 255), p_len - 6)
-   store8(m, ((bitlen >> 32) & 255), p_len - 5)
-   store8(m, ((bitlen >> 24) & 255), p_len - 4)
-   store8(m, ((bitlen >> 16) & 255), p_len - 3)
-   store8(m, ((bitlen >> 8) & 255), p_len - 2)
-   store8(m, (bitlen & 255), p_len - 1)
-   ;; SHA-1 expands 32-bit words; the plain dynamic list stores and retrieves
-   ;; full-width integers, so no typed list signature is needed.
-   mut w = list(80)
+   mut int h0 = 0x67452301
+   mut int h1 = 0xEFCDAB89
+   mut int h2 = 0x98BADCFE
+   mut int h3 = 0x10325476
+   mut int h4 = 0xC3D2E1F0
    mut off = 0
-   while off < p_len {
-      mut t = 0
-      while t < 16 {
-         def base_idx = off + t * 4
-         def val =
-         (((_bit(load8(m, base_idx)) << 24) | (_bit(load8(m, base_idx + 1)) << 16)) |
-            (_bit(load8(m, base_idx + 2)) << 8)) | _bit(load8(m, base_idx + 3))
-         w[t] = _u32(val)
-         t += 1
+   while off < padded {
+      i = 0
+      while i < 16 {
+         def pos = off + i * 4
+         store32(w, (load8(m, pos) << 24) | (load8(m, pos + 1) << 16) |
+            (load8(m, pos + 2) << 8) | load8(m, pos + 3), i * 4)
+         i += 1
       }
-      while t < 80 {
-         def v = _xor32(_xor32(w.get(t - 3), w.get(t - 8)), _xor32(w.get(t - 14), w.get(t - 16)))
-         w[t] = _rotl32(v, 1)
-         t += 1
+      while i < 80 {
+         def v = load32(w, (i - 3) * 4) ^ load32(w, (i - 8) * 4) ^
+            load32(w, (i - 14) * 4) ^ load32(w, (i - 16) * 4)
+         store32(w, ((v << 1) | (v >> 31)) & 0xFFFFFFFF, i * 4)
+         i += 1
       }
-      mut ha, hb = h0, h1
-      mut hc, hd = h2, h3
-      mut he = h4
-      mut i = 0
+      mut int a = h0
+      mut int b = h1
+      mut int c = h2
+      mut int d = h3
+      mut int e = h4
+      i = 0
       while i < 80 {
          mut int f = 0
          mut int k = 0
          if i < 20 {
-            f, k = _or32(_and32(hb, hc), _and32(_not32(hb), hd)), 1518500249
-         } else if i < 40 {
-            f, k = _xor32(_xor32(hb, hc), hd), 1859775393
-         } else if i < 60 {
-            f, k = _or32(_or32(_and32(hb, hc), _and32(hb, hd)), _and32(hc, hd)), 2400959708
+            f = (b & c) | ((b ^ 0xFFFFFFFF) & d)
+            k = 0x5A827999
+         } elif i < 40 {
+            f = b ^ c ^ d
+            k = 0x6ED9EBA1
+         } elif i < 60 {
+            f = (b & c) | (b & d) | (c & d)
+            k = 0x8F1BBCDC
          } else {
-            f, k = _xor32(_xor32(hb, hc), hd), 3395469782
+            f = b ^ c ^ d
+            k = 0xCA62C1D6
          }
-         def temp = _u32(_rotl32(ha, 5) + f + he + k + w.get(i))
-         he, hd = hd, hc
-         hc, hb = _rotl32(hb, 30), ha
-         ha = temp
+         def temp = (((a << 5) | (a >> 27)) + f + e + k + load32(w, i * 4)) & 0xFFFFFFFF
+         e = d
+         d = c
+         c = ((b << 30) | (b >> 2)) & 0xFFFFFFFF
+         b = a
+         a = temp
          i += 1
       }
-      h0, h1 = _u32(h0 + ha), _u32(h1 + hb)
-      h2, h3 = _u32(h2 + hc), _u32(h3 + hd)
-      h4 = _u32(h4 + he)
-      off = off + 64
+      h0 = (h0 + a) & 0xFFFFFFFF
+      h1 = (h1 + b) & 0xFFFFFFFF
+      h2 = (h2 + c) & 0xFFFFFFFF
+      h3 = (h3 + d) & 0xFFFFFFFF
+      h4 = (h4 + e) & 0xFFFFFFFF
+      off += 64
    }
-   free(m)
-   mut out = str.Builder(48)
-   out = str.builder_append(out, str.to_hex(h0, 8))
-   out = str.builder_append(out, str.to_hex(h1, 8))
-   out = str.builder_append(out, str.to_hex(h2, 8))
-   out = str.builder_append(out, str.to_hex(h3, 8))
-   out = str.builder_append(out, str.to_hex(h4, 8))
-   def result = str.builder_to_str(out)
-   str.builder_free(out)
-   result
+   mut out = list(0)
+   def words = [h0,h1,h2,h3,h4]
+   i = 0
+   while i < 5 {
+      def x = int(words[i])
+      out = out.append((x >> 24) & 255)
+      out = out.append((x >> 16) & 255)
+      out = out.append((x >> 8) & 255)
+      out = out.append(x & 255)
+      i += 1
+   }
+   free(m, w)
+   out
 }
 
-fn md5(any s, int start=0, int count=0) str {
-   "Calculates the MD5(Message-Digest Algorithm 5) hash of a string or buffer. " +
-   "Returns a 32-character hexadecimal string."
-   if _hash_native_load() {
-      def native = _hash_native_digest_hex(["MD5", "md5"], s, start, count)
-      if native != nil { return str.cstr_to_str(native) }
-   }
+fn sha1(any s, int start=0, int count=0) str {
+   "Compute SHA-1 digest in native Ny; returns forty hexadecimal characters."
    def data = _hash_input_bytes(s, start, count)
-   def slen = data.len
-   mut h0, h1 = 1732584193, 4023233417
-   mut h2, h3 = 2562383102, 271733878
-   def p_len = ((slen + 8) / 64 + 1) * 64
-   mut m = zalloc_or_panic(p_len, "hash padding buffer")
-   mut cpi = 0
-   while cpi < slen {
-      store8(m, data.get(cpi), cpi)
-      cpi += 1
+   def buf = malloc(data.len + 1)
+   if !buf { return "" }
+   mut i = 0
+   while i < data.len {
+      store8(buf, int(data[i]), i)
+      i += 1
    }
-   store8(m, 128, slen)
-   def bitlen = slen * 8
-   store8(m, bitlen % 256, p_len - 8)
-   store8(m, (bitlen / 256) % 256, p_len - 7)
-   store8(m, (bitlen / 65536) % 256, p_len - 6)
-   store8(m, (bitlen / 16777216) % 256, p_len - 5)
-   store8(m, (bitlen / 4294967296) % 256, p_len - 4)
-   store8(m, (bitlen / 1099511627776) % 256, p_len - 3)
-   store8(m, (bitlen / 281474976710656) % 256, p_len - 2)
-   store8(m, (bitlen / 72057594037927936) % 256, p_len - 1)
+   def out = _sha1_digest_ptr(buf, data.len)
+   free(buf)
+   bin.bytes_to_hex(out)
+}
+
+fn md5_into(ptr data, int n, ptr out) bool {
+   "Writes the 16-byte MD5 digest of `n` bytes at `data` to `out`; false on allocation failure."
+   if n < 0 || !out || (!data && n > 0) { return false }
+   def int p_len = ((n + 8) / 64 + 1) * 64
+   def m = zalloc(p_len)
+   if !m { return false }
+   if n > 0 { memcpy(m, data, n) }
+   store8(m, 128, n)
+   def int bitlen = n * 8
+   mut int bi = 0
+   while bi < 8 {
+      store8(m, (bitlen >> (bi * 8)) & 255, p_len - 8 + bi)
+      bi += 1
+   }
    def K = [
       3614090360, 3905402710, 606105819, 3250441966, 4118548399, 1200080426, 2821735955, 4249261313,
       1770035416, 2336552879, 4294925233, 2304563134, 1804603682, 4254626195, 2792965006, 1236535329,
@@ -802,11 +602,17 @@ fn md5(any s, int start=0, int count=0) str {
       4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
       6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
    ]
-   mut off = 0
+   mut int h0 = 1732584193
+   mut int h1 = 4023233417
+   mut int h2 = 2562383102
+   mut int h3 = 271733878
+   mut int off = 0
    while off < p_len {
-      mut a, b = h0, h1
-      mut c, d = h2, h3
-      mut i = 0
+      mut int a = h0
+      mut int b = h1
+      mut int c = h2
+      mut int d = h3
+      mut int i = 0
       while i < 64 {
          mut int f = 0
          mut int g = 0
@@ -819,12 +625,11 @@ fn md5(any s, int start=0, int count=0) str {
          } else {
             f, g = _xor32(c, _or32(b, _not32(d))), (7 * i) % 16
          }
-         def base_idx = off + g * 4
-         def M_g = _load_le32(m, base_idx)
-         def round_sum = _add32(_add32(_add32(a, f), K[i]), M_g)
-         def shift = S[i]
-         def rotated = ((round_sum << shift) | (round_sum >> (32 - shift))) & 0xffffffff
-         def temp = _add32(b, rotated)
+         def int M_g = _load_le32(m, off + g * 4)
+         def int round_sum = _add32(_add32(_add32(a, f), K[i]), M_g)
+         def int shift = S[i]
+         def int rotated = ((round_sum << shift) | (round_sum >> (32 - shift))) & 0xffffffff
+         def int temp = _add32(b, rotated)
          a, d = d, c
          c, b = b, temp
          i += 1
@@ -834,22 +639,41 @@ fn md5(any s, int start=0, int count=0) str {
       off = off + 64
    }
    free(m)
-   return str.to_hex(h0 % 256, 2) +
-   str.to_hex((h0 / 256) % 256, 2) +
-   str.to_hex((h0 / 65536) % 256, 2) +
-   str.to_hex((h0 / 16777216) % 256, 2) +
-   str.to_hex(h1 % 256, 2) +
-   str.to_hex((h1 / 256) % 256, 2) +
-   str.to_hex((h1 / 65536) % 256, 2) +
-   str.to_hex((h1 / 16777216) % 256, 2) +
-   str.to_hex(h2 % 256, 2) +
-   str.to_hex((h2 / 256) % 256, 2) +
-   str.to_hex((h2 / 65536) % 256, 2) +
-   str.to_hex((h2 / 16777216) % 256, 2) +
-   str.to_hex(h3 % 256, 2) +
-   str.to_hex((h3 / 256) % 256, 2) +
-   str.to_hex((h3 / 65536) % 256, 2) +
-   str.to_hex((h3 / 16777216) % 256, 2)
+   mut int wi = 0
+   while wi < 4 {
+      store8(out, (h0 >> (wi * 8)) & 255, wi)
+      store8(out, (h1 >> (wi * 8)) & 255, 4 + wi)
+      store8(out, (h2 >> (wi * 8)) & 255, 8 + wi)
+      store8(out, (h3 >> (wi * 8)) & 255, 12 + wi)
+      wi += 1
+   }
+   true
+}
+
+fn md5(any s, int start=0, int count=0) str {
+   "Calculates the MD5(Message-Digest Algorithm 5) hash of a string or buffer. " +
+   "Returns a 32-character hexadecimal string."
+   def data = _hash_input_bytes(s, start, count)
+   def slen = data.len
+   def buf = zalloc_or_panic(slen + 16, "hash input buffer")
+   mut cpi = 0
+   while cpi < slen {
+      store8(buf, data.get(cpi), cpi)
+      cpi += 1
+   }
+   def digest = zalloc_or_panic(16, "hash digest buffer")
+   if !md5_into(buf, slen, digest) {
+      free(buf, digest)
+      panic("md5: allocation failed")
+   }
+   mut hex = ""
+   mut di = 0
+   while di < 16 {
+      hex = hex + str.to_hex(load8(digest, di), 2)
+      di += 1
+   }
+   free(buf, digest)
+   hex
 }
 
 fn md5_bytes(any data) list {
@@ -873,15 +697,9 @@ fn sha256(any data) list {
       def digest = __simmd_sha256_digest_mem(data, data.len)
       if digest != nil { return digest }
    }
-   ;; The runtime path performs a complete digest in one native call. For short
-   ;; messages, avoiding EVP setup and teardown through repeated FFI calls is
-   ;; substantially cheaper; retain OpenSSL as a fallback if SIMD is unavailable.
+   ;; The runtime SIMD path is an optional optimization of the native digest.
    def simmd_digest = _hash_simmd_digest_bytes(data)
    if simmd_digest != nil { return simmd_digest }
-   if _hash_native_load() {
-      def native = _hash_native_digest_bytes(["SHA256", "sha256", "SHA-256"], data, 0, 0)
-      if native != nil { return native }
-   }
    mut msg_len = 0
    if is_str(data) || is_bytes(data) || is_list(data) { msg_len = data.len }
    mut padded_len = msg_len + 1
@@ -1069,7 +887,7 @@ fn _ripemd160_kp(int j) int {
 
 fn _ripemd160_word(list msg, int off, int i) int {
    def p = off + i * 4
-   _u32(msg[p] | (msg[p+1] << 8) | (msg[p+2] << 16) | (msg[p+3] << 24))
+   (int(msg[p]) | (int(msg[p + 1]) << 8) | (int(msg[p + 2]) << 16) | (int(msg[p + 3]) << 24)) & 0xFFFFFFFF
 }
 
 fn _ripemd160_append_le32(list out, int x) list {
@@ -1133,11 +951,7 @@ fn _ripemd160_pure(any data) list {
 
 fn ripemd160_bytes(any data) list {
    "Compute RIPEMD-160 hash of message(string or bytes). Returns bytes list.
-   Uses native OpenSSL when available, then a pure-Ny fallback."
-   if _hash_native_load() {
-      def out = _hash_native_digest_bytes(["RIPEMD160", "ripemd160", "RIPEMD-160"], data, 0, 0)
-      if out != nil { return out }
-   }
+   Uses the native Ny RIPEMD-160 implementation."
    _ripemd160_pure(data)
 }
 
@@ -1146,110 +960,132 @@ fn ripemd160_hex(any data) str {
    bin.bytes_to_hex(ripemd160_bytes(data))
 }
 
-def _KECCAK_RC = [
-   0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
-   0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-   0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
-   0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
-   0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
-   0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
-]
+;; Keccak-f[1600] lanes are two 32-bit words.  This avoids signed
+;; 64-bit overflow and tagged bigint coercions on each backend.
+def _KECCAK_RC_LO = [0x00000001, 0x00008082, 0x0000808a, 0x80008000, 0x0000808b, 0x80000001, 0x80008081, 0x00008009, 0x0000008a, 0x00000088, 0x80008009, 0x8000000a, 0x8000808b, 0x0000008b, 0x00008089, 0x00008003, 0x00008002, 0x00000080, 0x0000800a, 0x8000000a, 0x80008081, 0x00008080, 0x80000001, 0x80008008]
+def _KECCAK_RC_HI = [0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x00000000, 0x80000000, 0x80000000, 0x80000000, 0x00000000, 0x80000000]
+def _KECCAK_RHO = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]
 
-def _KECCAK_RHO = [
-   0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14
-]
+fn _keccak_rot(int lo, int hi, int n) list {
+   if n == 0 { return [lo, hi] }
+   if n == 32 { return [hi, lo] }
+   if n > 32 { return _keccak_rot(hi, lo, n - 32) }
+   [((lo << n) | (hi >> (32 - n))) & 0xFFFFFFFF,
+    ((hi << n) | (lo >> (32 - n))) & 0xFFFFFFFF]
+}
 
-def _KECCAK_PI = [
-   0, 10, 20, 5, 15, 16, 1, 11, 21, 6, 7, 17, 2, 12, 22, 23, 8, 18, 3, 13, 14, 24, 9, 19, 4
-]
-
-fn _keccak_f1600(list st) any {
-   mut i = 0
-   while i < 24 {
-      mut c, x = _u64_list(0), 0 while x < 5 {
-         c = c.append(st.get(x) ^ st.get(x+5) ^ st.get(x+10) ^ st.get(x+15) ^ st.get(x+20))
-         x += 1
-      }
-      mut d = _u64_list(0)
-      x = 0 while x < 5 {
-         def v = _u64_word(c.get((x+4)%5) ^ _rotr64(c.get((x+1)%5), 63))
-         d = d.append(v)
-         x += 1
-      }
-      x = 0 while x < 25 {
-         st[x] = _u64_word(st.get(x) ^ d.get(x%5))
-         x += 1
-      }
-      mut st_new = _u64_list(25)
-      x = 0 while x < 25 {
-         def idx = _KECCAK_PI.get(x)
-         st_new[idx] = _rotr64(st.get(x), 64 - _KECCAK_RHO.get(x))
-         x += 1
-      }
-      x = 0 while x < 5 {
-         mut y = 0 while y < 5 {
-            def base = y*5 + x
-            def v = st_new.get(base) ^ ((_U64_MASK ^ st_new.get(y*5 + (x+1)%5)) & st_new.get(y*5 + (x+2)%5))
-            st[base] = _u64_word(v)
+fn _keccak_f1600(ptr st) bool {
+   def c = malloc(40)
+   def d = malloc(40)
+   def b = malloc(200)
+   if !c || !d || !b {
+      free(c, d, b)
+      return false
+   }
+   mut round = 0
+   while round < 24 {
+      ;; Theta: xor the five lanes in each column.
+      mut x = 0
+      while x < 5 {
+         mut lo = 0
+         mut hi = 0
+         mut y = 0
+         while y < 5 {
+            def off = (x + 5 * y) * 8
+            lo = lo ^ load32(st, off)
+            hi = hi ^ load32(st, off + 4)
             y += 1
          }
+         store32(c, lo, x * 8)
+         store32(c, hi, x * 8 + 4)
          x += 1
       }
-      st[0] = _u64_word(st.get(0) ^ _KECCAK_RC.get(i))
-      i += 1
+      x = 0
+      while x < 5 {
+         def prior = (x + 4) % 5
+         def after = (x + 1) % 5
+         def rot = _keccak_rot(load32(c, after * 8), load32(c, after * 8 + 4), 1)
+         store32(d, load32(c, prior * 8) ^ int(rot[0]), x * 8)
+         store32(d, load32(c, prior * 8 + 4) ^ int(rot[1]), x * 8 + 4)
+         x += 1
+      }
+      ;; Rho and Pi: rotate each lane and permute the two dimensions.
+      mut y = 0
+      while y < 5 {
+         x = 0
+         while x < 5 {
+            def lane = x + 5 * y
+            def src = lane * 8
+            def r = _keccak_rot(load32(st, src) ^ load32(d, x * 8),
+               load32(st, src + 4) ^ load32(d, x * 8 + 4),
+               int(_KECCAK_RHO[lane]))
+            def dest = (y + 5 * ((2 * x + 3 * y) % 5)) * 8
+            store32(b, int(r[0]), dest)
+            store32(b, int(r[1]), dest + 4)
+            x += 1
+         }
+         y += 1
+      }
+      ;; Chi: one 5-lane row at a time.
+      y = 0
+      while y < 5 {
+         x = 0
+         while x < 5 {
+            def base = (x + 5 * y) * 8
+            def next = ((x + 1) % 5 + 5 * y) * 8
+            def next2 = ((x + 2) % 5 + 5 * y) * 8
+            store32(st, load32(b, base) ^ ((load32(b, next) ^ 0xFFFFFFFF) & load32(b, next2)), base)
+            store32(st, load32(b, base + 4) ^ ((load32(b, next + 4) ^ 0xFFFFFFFF) & load32(b, next2 + 4)), base + 4)
+            x += 1
+         }
+         y += 1
+      }
+      ;; Iota.
+      store32(st, load32(st, 0) ^ int(_KECCAK_RC_LO[round]), 0)
+      store32(st, load32(st, 4) ^ int(_KECCAK_RC_HI[round]), 4)
+      round += 1
    }
+   free(c, d, b)
+   true
 }
 
 fn _sha3_common(any data, int capacity, int out_len) str {
    mut msg = _hash_data_bytes(data)
-   def rate = 1600 - capacity
-   def rate_bytes = rate / 8
+   def rate_bytes = (1600 - capacity) / 8
    msg = msg.append(0x06)
-   while (msg.len % rate_bytes) != (rate_bytes - 1) { msg = msg.append(0) }
-   msg = msg.append(0x80)
-   mut st = _u64_list(25)
+   while msg.len % rate_bytes != 0 { msg = msg.append(0) }
+   msg[msg.len - 1] = int(msg[msg.len - 1]) ^ 0x80
+   def st = zalloc(200)
+   if !st { return "" }
    mut off = 0
    while off < msg.len {
       mut j = 0
-      while j < rate_bytes && (off + j) < msg.len {
-         def lane_idx = j / 8
-         def cur = st.get(lane_idx)
-         def b = msg.get(off + j)
-         st[lane_idx] = _u64_word(cur ^ ((_U64_ZERO + b) << (8 * (j % 8))))
+      while j < rate_bytes {
+         store8(st, load8(st, j) ^ int(msg[off + j]), j)
          j += 1
       }
-      _keccak_f1600(st)
+      if !_keccak_f1600(st) { free(st) return "" }
       off += rate_bytes
    }
-   mut bytes_needed = out_len / 8
-   mut out = str.Builder(bytes_needed * 2 + 8)
+   mut out = str.Builder(out_len / 4)
    mut k = 0
-   while k < bytes_needed {
-      def lane = st.get(k / 8)
-      def b = (lane >> (8 * (k % 8))) & 255
-      out = str.builder_append(out, str.to_hex(b, 2))
+   while k < out_len / 8 {
+      out = str.builder_append(out, str.to_hex(load8(st, k), 2))
       k += 1
    }
-   def hex_text = str.builder_to_str(out)
+   def digest = str.builder_to_str(out)
    str.builder_free(out)
-   hex_text
+   free(st)
+   digest
 }
 
 fn sha3_256(any data) str {
    "Return SHA3-256 digest as a hexadecimal string."
-   if _hash_native_load() {
-      def native = _hash_native_digest_hex(["SHA3-256", "sha3-256", "SHA3_256"], data, 0, 0)
-      if native != nil { return str.cstr_to_str(native) }
-   }
    _sha3_common(data, 512, 256)
 }
 
 fn sha3_512(any data) str {
    "Return SHA3-512 digest as a hexadecimal string."
-   if _hash_native_load() {
-      def native = _hash_native_digest_hex(["SHA3-512", "sha3-512", "SHA3_512"], data, 0, 0)
-      if native != nil { return str.cstr_to_str(native) }
-   }
    _sha3_common(data, 1024, 512)
 }
 
@@ -1261,7 +1097,10 @@ def _BLAKE2S_IV = [
 def _BLAKE2S_SIGMA = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3], [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4], [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8], [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13], [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9], [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11], [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10], [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5], [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]]
 
 fn _blake2s_g(list v, int a, int b, int c, int d, int x, int y) any {
-   mut va, vb, vc, vd = v.get(a), v.get(b), v.get(c), v.get(d)
+   mut int va = int(v.get(a))
+   mut int vb = int(v.get(b))
+   mut int vc = int(v.get(c))
+   mut int vd = int(v.get(d))
    va = _u32(va + vb + x)
    vd = rotr(vd ^ va, 16, 32)
    vc = _u32(vc + vd)
@@ -1276,20 +1115,30 @@ fn _blake2s_g(list v, int a, int b, int c, int d, int x, int y) any {
    v[d] = vd
 }
 
-fn _blake2s_le32(any msg, int off) int { msg.get(off, 0) | (msg.get(off + 1, 0) << 8) | (msg.get(off + 2, 0) << 16) | (msg.get(off + 3, 0) << 24) }
+fn _blake2s_le32(list msg, int off) int {
+   mut word = 0
+   mut i = 0
+   while i < 4 {
+      if off + i < msg.len { word = word | ((int(msg[off + i]) & 255) << (8 * i)) }
+      i += 1
+   }
+   word
+}
 
 fn blake2s(any data, any key=nil, int out_len=32) str {
    "Return BLAKE2s digest as a hexadecimal string."
-   if key == nil && out_len == 32 && _hash_native_load() {
-      def native = _hash_native_digest_hex(["BLAKE2S-256", "blake2s256", "BLAKE2s256"], data, 0, 0)
-      if native != nil { return str.cstr_to_str(native) }
-   }
    mut msg = _hash_data_bytes(data)
-   def key_len = key == nil ? 0 : key.len
-   mut h = clone(_BLAKE2S_IV)
-   h[0] = h.get(0) ^ 0x01010000 ^ (key_len << 8) ^ out_len
+   def int key_len = key == nil ? 0 : key.len
+   if out_len < 1 || out_len > 32 || key_len > 32 { return "" }
+   mut h = list(0)
+   mut iv_i = 0
+   while iv_i < 8 {
+      h = h.append(int(_BLAKE2S_IV[iv_i]))
+      iv_i += 1
+   }
+   h[0] = _u32(int(h[0]) ^ (0x01010000 | (key_len << 8) | out_len))
    if key != nil && key_len > 0 {
-      mut k_pad = clone(key)
+      mut k_pad = _hash_data_bytes(key)
       while k_pad.len < 64 { k_pad = k_pad.append(0) }
       msg = k_pad.extend(msg)
    }
@@ -1303,24 +1152,27 @@ fn blake2s(any data, any key=nil, int out_len=32) str {
          m[i] = _blake2s_le32(msg, p + i*4)
          i += 1
       }
-      mut v = clone(h)
-      v = v.extend(_BLAKE2S_IV)
-      v[12] = v.get(12) ^ t
-      if is_last { v[14] = v.get(14) ^ 0xffffffff }
+      mut v = list(0)
+      mut vi = 0
+      while vi < 8 { v = v.append(int(h[vi])) vi += 1 }
+      vi = 0
+      while vi < 8 { v = v.append(int(_BLAKE2S_IV[vi])) vi += 1 }
+      v[12] = int(v.get(12)) ^ t
+      if is_last { v[14] = _u32(int(v.get(14)) ^ 0xffffffff) }
       mut r = 0 while r < 10 {
          def sig = _BLAKE2S_SIGMA.get(r)
-         _blake2s_g(v, 0, 4, 8, 12, m.get(sig.get(0)), m.get(sig.get(1)))
-         _blake2s_g(v, 1, 5, 9, 13, m.get(sig.get(2)), m.get(sig.get(3)))
-         _blake2s_g(v, 2, 6, 10, 14, m.get(sig.get(4)), m.get(sig.get(5)))
-         _blake2s_g(v, 3, 7, 11, 15, m.get(sig.get(6)), m.get(sig.get(7)))
-         _blake2s_g(v, 0, 5, 10, 15, m.get(sig.get(8)), m.get(sig.get(9)))
-         _blake2s_g(v, 1, 6, 11, 12, m.get(sig.get(10)), m.get(sig.get(11)))
-         _blake2s_g(v, 2, 7, 8, 13, m.get(sig.get(12)), m.get(sig.get(13)))
-         _blake2s_g(v, 3, 4, 9, 14, m.get(sig.get(14)), m.get(sig.get(15)))
+         _blake2s_g(v, 0, 4, 8, 12, int(m.get(sig.get(0))), int(m.get(sig.get(1))))
+         _blake2s_g(v, 1, 5, 9, 13, int(m.get(sig.get(2))), int(m.get(sig.get(3))))
+         _blake2s_g(v, 2, 6, 10, 14, int(m.get(sig.get(4))), int(m.get(sig.get(5))))
+         _blake2s_g(v, 3, 7, 11, 15, int(m.get(sig.get(6))), int(m.get(sig.get(7))))
+         _blake2s_g(v, 0, 5, 10, 15, int(m.get(sig.get(8))), int(m.get(sig.get(9))))
+         _blake2s_g(v, 1, 6, 11, 12, int(m.get(sig.get(10))), int(m.get(sig.get(11))))
+         _blake2s_g(v, 2, 7, 8, 13, int(m.get(sig.get(12))), int(m.get(sig.get(13))))
+         _blake2s_g(v, 3, 4, 9, 14, int(m.get(sig.get(14))), int(m.get(sig.get(15))))
          r += 1
       }
       i = 0 while i < 8 {
-         h[i] = h.get(i) ^ v.get(i) ^ v.get(i+8)
+         h[i] = int(h.get(i)) ^ int(v.get(i)) ^ int(v.get(i+8))
          i += 1
       }
       p += 64
@@ -1328,7 +1180,7 @@ fn blake2s(any data, any key=nil, int out_len=32) str {
    }
    mut out = str.Builder(out_len * 2 + 8)
    mut i = 0 while i < out_len {
-      def word = h.get(i / 4)
+      def int word = int(h.get(i / 4))
       out = str.builder_append(out, str.to_hex((word >> (8 * (i % 4))) & 255, 2))
       i += 1
    }
@@ -1339,10 +1191,6 @@ fn blake2s(any data, any key=nil, int out_len=32) str {
 
 fn md5_hmac(any key, any message) str {
    "HMAC-MD5 implementation."
-   if _hash_native_load() {
-      def native = _hash_native_hmac_hex(["MD5", "md5"], key, message)
-      if native != nil { return native }
-   }
    bin.bytes_to_hex(_hash_hmac_bytes(key, message, "md5"))
 }
 
@@ -1384,10 +1232,6 @@ fn sha256_hmac(any key, any data) list {
    "HMAC-SHA256."
    def simmd = __simmd_sha256_hmac_values(key, data)
    if simmd != 0 { return simmd }
-   if _hash_native_load() {
-      def native = _hash_native_hmac_bytes(["SHA256", "sha256", "SHA-256"], key, data)
-      if native != nil { return native }
-   }
    _hash_hmac_bytes(key, data, "sha256")
 }
 
@@ -1405,12 +1249,45 @@ fn sha256_hmac_bytes(any key, any data) bytes {
    out
 }
 
+fn _pbkdf2_sha256_ny(any key, any salt, int iterations) bytes {
+   ;; RFC 8018: PBKDF2-HMAC-SHA256 with one 32-byte output block.
+   mut message = _hash_data_bytes(salt)
+   message = message.append(0)
+   message = message.append(0)
+   message = message.append(0)
+   message = message.append(1)
+   mut u = _hash_hmac_bytes(key, message, "sha256")
+   mut result = list(0)
+   mut i = 0
+   while i < 32 {
+      result = result.append(int(u[i]) & 255)
+      i += 1
+   }
+   mut round = 1
+   while round < iterations {
+      u = _hash_hmac_bytes(key, u, "sha256")
+      i = 0
+      while i < 32 {
+         result[i] = (int(result[i]) ^ int(u[i])) & 255
+         i += 1
+      }
+      round += 1
+   }
+   mut out = bytes(32)
+   i = 0
+   while i < 32 {
+      store8(out, int(result[i]), i)
+      i += 1
+   }
+   out
+}
+
 fn pbkdf2_sha256(any key, any salt, int iterations) bytes {
-   "PBKDF2-HMAC-SHA256 with one 32-byte output block; key and salt are byte sequences."
+   "PBKDF2-HMAC-SHA256 with one 32-byte output block; native Ny fallback."
    if iterations < 1 { __panic("pbkdf2_sha256 requires at least one iteration") }
    def out = __simmd_pbkdf2_sha256_values(key, salt, iterations)
-   if out == 0 { __panic("pbkdf2_sha256 could not allocate or process its inputs") }
-   out
+   if out != 0 { return out }
+   _pbkdf2_sha256_ny(key, salt, iterations)
 }
 
 fn md5_padding(int msg_len) list {

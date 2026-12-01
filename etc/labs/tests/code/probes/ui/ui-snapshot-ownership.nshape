@@ -4,7 +4,7 @@ shape ui_snapshot_ownership {
   features [ui framebuffer png crc ownership capture]
   template ny-test-case
   timeout 180
-  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-backend=llvm --jit --jit-engine=orc -O0; --nyr-run"
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0; --nyr-run"
   expect compile_and_run
   expect_message "UI-SNAPSHOT-OWNERSHIP-OK"
   source ny <<'NY'

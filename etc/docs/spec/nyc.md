@@ -281,9 +281,16 @@ section explains how to investigate and verify changes.
 
 ### Run C frontend checks
 
-The maintained C frontend corpus is registered as the `nyr-c-frontend` CTest
-and its cases live under `src/code/test/lang/c/`. Run it from the repository
-root with `ctest --test-dir build/release -R '^nyr-c-frontend$'`. Keep generated
+The maintained C frontend corpus is registered as the `nyr-c-frontend-N`
+CTests (label `nyr-c-frontend`) and its cases live under
+`src/code/test/lang/c/`. `src/code/test/lang/run.cmake` is split at
+`# @nyc-shard` lines into self-contained chunks, one CTest each, so run them in
+parallel from the repository root with
+`ctest --test-dir build/release -R '^nyr-c-frontend' -j 8`. A chunk writes to
+its own `nyr-c-tests/shard-N/` directory and must not read another chunk's
+artifacts; put shared corpus paths above the `# @nyc-shard-begin` marker.
+Running `run.cmake` without `-DNYC_SHARD` still executes the whole corpus
+serially. Keep generated
 one-off comparisons and profiling captures in private lab storage; they are
 not part of NYC's supported test interface. A standard function reported as
 undeclared may be missing from NYC's modeled headers in
@@ -707,7 +714,7 @@ The cross-target C frontend checks now require fresh nonempty AArch64,
 Win64, COFF, and Mach-O artifacts. The unsupported-input cases require
 exit status 1, the case-specific diagnostic on stderr, and no object.
 Previously the runner ignored the expected diagnostic field and could accept
-an unrelated rejection. `ctest --test-dir build/release -R '^nyr-c-frontend$'
+an unrelated rejection. `ctest --test-dir build/release -R '^nyr-c-frontend' -j 8
 --output-on-failure` passed with the existing release compiler. Repeating
 the runner with fault-injecting tools rejected a stale AArch64 object, a
 stale COFF executable, an unrelated diagnostic, and a crash that printed
@@ -2619,7 +2626,7 @@ fallback emits them. Backends that cannot express a segment (i386, x86-64 and
 AArch64 object writers, portable, LLVM) now report a hard error instead of
 silently emitting an unprefixed access.
 
-REGRESSION. `ctest -R '^nyr-c-frontend$'` 100% (53.4 s). C corpus 523 cases:
+REGRESSION. `ctest -R '^nyr-c-frontend' -j 8` 100% (53.4 s). C corpus 523 cases:
 517 identical, 6 differences that are the same baseline set (five inputs that
 segfault under the frozen HEAD binary and now exit 0, plus the known
 `i386-lsl-alternative` flake). i386 probe matrix: 72 cases, the same 8

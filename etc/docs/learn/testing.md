@@ -48,6 +48,32 @@ options your program will use. `ny` on the default route does not prove
 `./make web-test`; C frontend and target-link checks have their own registered
 tests.
 
+## The check gate
+
+`./make check` is the full fail-closed gate: hygiene, format, parse and audit
+reports, the C frontend CTests (in parallel, overlapped with the fixtures),
+the cold fixture suite with stdlib and replay coverage, then benchmarks.
+
+`./make check --quick` is budgeted local feedback, not a substitute for the
+full gate. It runs fixtures you changed, fixtures whose paths share a word
+with changed sources, the fastest fixture of every test directory, and then
+the least recently run fixtures, until the estimated CPU time fills
+`NYTRIX_CHECK_BUDGET` seconds (default 60) per job. Repeated quick checks
+rotate through the whole suite.
+
+Both runs lower their CPU and I/O priority and size parallelism from free
+memory (about a quarter of the logical CPUs, at most 12 jobs, and at most 6
+concurrent UI fixtures), so a suite run does not freeze the desktop. Ask for
+more with `-j N` or `NYTRIX_TEST_JOBS`; `NYTRIX_TEST_MEM_RESERVE_GIB` changes
+how much memory stays free for the host.
+
+Keep fixtures cheap: one compile of the UI stack costs 10-30 CPU-seconds.
+Most UI probes run only `--native-only -O0`; a small representative set
+(`cpu-scissor`, `fontstash-layout`, `gui-layout-route-parity`,
+`gui-toolkit-widgets`, `render-terminal`, `vg-golden`, `vk-rounded-shadow`)
+keeps the full `-O0`/`-O3`/MCJIT route matrix. Add a route row only when the
+fixture checks route-specific behavior.
+
 ## Add a regression
 
 - Put language and runtime fixtures under `etc/labs/tests/` using the existing

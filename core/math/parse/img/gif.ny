@@ -12,25 +12,42 @@ use core.math.bin as pbin
 
 fn _g_sb(any data, int p) dict {
    def n = data.len
+   if p < 0 || p >= n {
+      return nil
+   }
    mut q = p
    mut total = 0
+   mut terminated = false
    while q < n {
       def sz = load8(data, q)
       q += 1
-      if sz == 0 { break }
+      if sz == 0 {
+         terminated = true
+         break
+      }
+      if sz > n - q {
+         return nil
+      }
       total += sz
       q += sz
    }
+   if !terminated {
+      return nil
+   }
    def out_raw = malloc(total + 1)
-   if !out_raw { return nil }
+   if !out_raw {
+      return nil
+   }
    def out = init_str(out_raw, total)
    mut w = 0
    mut q2 = p
    while q2 < n {
       def sz = load8(data, q2)
       q2 += 1
-      if sz == 0 { break }
-      __copy_mem(out + w, data + q2, sz)
+      if sz == 0 {
+         break
+      }
+      memcpy(ptr_add(out, w), ptr_add(data, q2), sz)
       w += sz
       q2 += sz
    }
@@ -41,7 +58,9 @@ fn _g_sb(any data, int p) dict {
 }
 
 fn _g_lzw_dec(any comp, int mcs, int olen) any {
-   if !is_str(comp) || olen <= 0 { return 0 }
+   if !is_str(comp) || olen <= 0 || mcs < 2 || mcs > 8 {
+      return 0
+   }
    def clr = 1 << mcs
    def end_code = clr + 1
    def pre = pbin.zero_list(4096)
@@ -53,14 +72,19 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
    mut oldcode = -1
    mut op = 0
    mut guard = 0
+   mut saw_eoi = false
    def guard_limit = comp.len * 16 + olen * 32 + 8192
    def out_raw = malloc(olen + 1)
-   if !out_raw { return 0 }
+   if !out_raw {
+      return 0
+   }
    def out = init_str(out_raw, olen)
    memset(out, 0, olen)
-   while op < olen {
+   while !saw_eoi {
       guard += 1
-      if guard > guard_limit { break }
+      if guard > guard_limit {
+         break
+      }
       mut code = 0
       mut k = 0
       while k < csz {
@@ -74,38 +98,59 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
          k += 1
       }
       bpos += csz
-      if code == -1 || code == end_code { break }
+      if code == -1 {
+         free(out_raw)
+         return 0
+      }
+      if code == end_code {
+         saw_eoi = true
+         break
+      }
       if code == clr {
          csz = mcs + 1
          nextcode = end_code + 1
          oldcode = -1
          continue
       }
+      if code < 0 || code > nextcode || code >= 4096 || (code == nextcode && oldcode == -1) {
+         free(out_raw)
+         return 0
+      }
       mut cur = code
       mut extra_char = -1
-      if code >= nextcode {
-         if oldcode == -1 { break }
+      if code == nextcode {
          cur = oldcode
          extra_char = 1
       }
       mut sp = 0
       mut xVal = cur
       while xVal >= clr && sp < 4096 {
+      if xVal >= nextcode || xVal < end_code + 1 || sp >= 4096 {
+         free(out_raw)
+         return 0
+      }
          stk[sp] = suf.get(xVal)
          sp += 1
          xVal = pre.get(xVal)
       }
+   if xVal < 0 || xVal >= clr || sp >= 4096 {
+      free(out_raw)
+      return 0
+   }
       def first = xVal
-      if op < olen {
-         store8(out, first, op)
-         op += 1
-      }
-      while sp > 0 && op < olen {
+      def emit_n = sp + 1 + (extra_char == 1 ? 1 : 0)
+   if emit_n > olen - op {
+      free(out_raw)
+      return 0
+   }
+      store8(out, first, op)
+      op += 1
+      while sp > 0 {
          sp -= 1
          store8(out, stk.get(sp), op)
          op += 1
       }
-      if extra_char == 1 && op < olen {
+      if extra_char == 1 {
          store8(out, first, op)
          op += 1
       }
@@ -117,10 +162,15 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
       }
       oldcode = code
    }
+   if !saw_eoi || op != olen {
+      free(out_raw)
+      return 0
+   }
    return out
 }
 
 fn _g_di(any src, int w, int h) str {
+   if !is_str(src) || w <= 0 || h <= 0 || w > 65535 || h > 65535 || w * h > 16777216 || src.len < w * h { return "" }
    def out_raw = malloc(w * h + 1)
    if !out_raw { return "" }
    def out = init_str(out_raw, w * h)
@@ -186,12 +236,12 @@ fn _g_draw_indexed_frame(any data, any canv, int w, int h, int fx, int fy, int f
       while x_loop < fw {
          if (fy + y_loop) < h && (fx + x_loop) < w {
             def pi = load8(idx_data, (y_loop * fw + x_loop))
-            if pi != trans_idx && cp_addr != -1 {
+            if cp_addr != -1 {
                def off_pix = ((fy + y_loop) * w + (fx + x_loop)) * 4
                store8(canv, load8(data, cp_addr + pi * 3), off_pix)
                store8(canv, load8(data, cp_addr + pi * 3 + 1), off_pix + 1)
                store8(canv, load8(data, cp_addr + pi * 3 + 2), off_pix + 2)
-               store8(canv, 255, off_pix + 3)
+               store8(canv, pi == trans_idx ? 0 : 255, off_pix + 3)
             }
          }
          x_loop += 1
@@ -208,12 +258,16 @@ fn decode_frames(any data) any {
    if data_n < 13 { return 0 }
    if load8(data, 0) != 71 || load8(data, 1) != 73 || load8(data, 2) != 70 { return 0 }
    def w, h = pbin.u16le(data, 6), pbin.u16le(data, 8)
+   if w <= 0 || h <= 0 || w > 16384 || h > 16384 || w * h > 16777216 { return 0 }
    def flags = load8(data, 10)
    mut p = 13
    mut gaddr = -1
+   mut gcount = 0
    if flags & 128 {
       gaddr = p
-      p += (1 << ((flags & 7) + 1)) * 3
+      gcount = 1 << ((flags & 7) + 1)
+      if gcount < 2 || gcount > 256 || gcount * 3 > data_n - p { return 0 }
+      p += gcount * 3
    }
    def canvas_bytes = w * h * 4
    mut canv = _g_new_canvas(canvas_bytes)
@@ -223,17 +277,24 @@ fn decode_frames(any data) any {
    mut disposal = 0
    mut delay_cs = 0
    mut guard = 0
-   while p < (data_n - 1) {
+   mut saw_trailer = false
+   while p < data_n {
       guard += 1
       if guard > data_n * 4 { break }
       def bt = load8(data, p)
       p += 1
-      if bt == 0x3B { break }
+      if bt == 0x3B {
+         saw_trailer = true
+         break
+      }
       if bt == 0x21 {
+         if p >= data_n { return 0 }
          def ext_type = load8(data, p)
          p += 1
          if ext_type == 0xF9 {
+            if p >= data_n { return 0 }
             def sz = load8(data, p)
+            if sz != 4 || p + 1 + sz >= data_n { return 0 }
             if sz == 4 {
                def gce_f = load8(data, p + 1)
                disposal = (gce_f >> 2) & 7
@@ -241,41 +302,60 @@ fn decode_frames(any data) any {
                if gce_f & 1 { trans_idx = load8(data, p + 4) } else { trans_idx = -1 }
             }
             p += sz + 1
-            while p < data_n && load8(data, p) != 0 { p += (load8(data, p) + 1) }
-            if p < data_n { p += 1 }
+            while p < data_n {
+               def sub_sz = load8(data, p)
+               p += 1
+               if sub_sz == 0 { break }
+               if sub_sz > data_n - p { return 0 }
+               p += sub_sz
+            }
+            if p > data_n || p == data_n { return 0 }
             continue
          }
          while p < data_n {
             def sz_ext = load8(data, p)
             p += 1
             if sz_ext == 0 { break }
+            if sz_ext > data_n - p { return 0 }
             p += sz_ext
          }
          continue
       }
       if bt != 0x2C { continue }
-      if p + 8 >= data_n { break }
+      if p + 9 > data_n { return 0 }
       def fx, fy = pbin.u16le(data, p), pbin.u16le(data, p + 2)
       def fw, fh = pbin.u16le(data, p + 4), pbin.u16le(data, p + 6)
       def ffl = load8(data, p + 8)
-      if fw <= 0 || fh <= 0 || fx < 0 || fy < 0 || fx + fw > w || fy + fh > h { continue }
+      if fw <= 0 || fh <= 0 || fw > w || fh > h || fx + fw > w || fy + fh > h || fw * fh > 16777216 { return 0 }
       p += 9
       mut cp_addr = gaddr
+      mut active_count = gcount
       if ffl & 128 {
          cp_addr = p
-         p += (1 << ((ffl & 7) + 1)) * 3
+         def local_count = 1 << ((ffl & 7) + 1)
+         if local_count < 2 || local_count > 256 || local_count * 3 > data_n - p { return 0 }
+         p += local_count * 3
+         active_count = local_count
       }
       if p >= data.len { break }
       def mcs = load8(data, p)
+      if mcs < 2 || mcs > 8 { return 0 }
       p += 1
       def blocks_res = _g_sb(data, p)
       if !blocks_res { return 0 }
       p = blocks_res.get("next")
       mut idx_data = _g_lzw_dec(blocks_res.get("blob"), mcs, (fw * fh))
-      if is_int(idx_data) { return 0 }
+      if !is_str(idx_data) || idx_data.len != fw * fh { return 0 }
       if ffl & 64 {
          idx_data = _g_di(idx_data, fw, fh)
-         if idx_data.len < fw * fh { return 0 }
+         if !is_str(idx_data) || idx_data.len != fw * fh { return 0 }
+      }
+      if cp_addr < 0 || active_count < 2 || active_count > 256 || cp_addr + active_count * 3 > data_n { return 0 }
+      if trans_idx >= active_count { return 0 }
+      mut pi_check = 0
+      while pi_check < idx_data.len {
+         if load8(idx_data, pi_check) >= active_count { return 0 }
+         pi_check += 1
       }
       def restore_prev = disposal == 3 ? _g_copy_canvas(canv, canvas_bytes) : 0
       if disposal == 3 && restore_prev.len < canvas_bytes { return 0 }
@@ -292,7 +372,7 @@ fn decode_frames(any data) any {
       disposal = 0
       delay_cs = 0
    }
-   if frames.len == 0 { return 0 }
+   if !saw_trailer || frames.len == 0 { return 0 }
    {"frames": frames, "width": w, "height": h, "channels": 4}
 }
 

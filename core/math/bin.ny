@@ -27,6 +27,7 @@ use core.math.crypto.encoding.base
 use core.math.big
 use core.math.checked (checked_add, checked_mul)
 use core.math.simmd as simmd
+use core.encoding as codec
 
 fn _bin_max_int(int a, int b) int { a > b ? a : b }
 
@@ -44,16 +45,6 @@ fn _byte_list_store(list out, int i, int value) any { __store_item_fast(out, i, 
 fn _bytes_like_len(any x) int {
    if is_str(x) || is_bytes(x) || is_list(x) { return x.len }
    0
-}
-
-@inline
-fn _hex_nibble(int c) int {
-   match c {
-      48..57 -> c - 48
-      65..70 -> c - 55
-      97..102 -> c - 87
-      _ -> 0
-   }
 }
 
 @inline
@@ -104,14 +95,14 @@ fn u64be(any s, int i=0) int {
 
 fn unpack_le32(list b, int i=0) int {
    "Read 32-bit little-endian value from bytes list."
-   (b[i] | (b[i + 1] << 8) |
-      (b[i + 2] << 16) | (b[i + 3] << 24)) & 4294967295
+   ((int(b[i]) & 255) | ((int(b[i + 1]) & 255) << 8) |
+      ((int(b[i + 2]) & 255) << 16) | ((int(b[i + 3]) & 255) << 24)) & 4294967295
 }
 
 fn unpack_be32(list b, int i=0) int {
    "Read 32-bit big-endian value from bytes list."
-   ((b[i] << 24) | (b[i + 1] << 16) |
-      (b[i + 2] << 8) | b[i + 3]) & 4294967295
+   (((int(b[i]) & 255) << 24) | ((int(b[i + 1]) & 255) << 16) |
+      ((int(b[i + 2]) & 255) << 8) | (int(b[i + 3]) & 255)) & 4294967295
 }
 
 fn unpack_le64(list b, int i=0) int {
@@ -426,49 +417,13 @@ fn _long_to_bytes(any n, int length=0) list<int> {
 
 fn _bytes_to_hex(list<int> b) str {
    "Convert bytes list to hex string."
-   def n = b.len
-   if n <= 0 { return "" }
-   def out_len_result = checked_mul(n, 2)
-   if !is_ok(out_len_result) { return "" }
-   def out_len = int(unwrap(out_len_result))
-   def out_size_result = checked_add(out_len, 1)
-   if !is_ok(out_size_result) { return "" }
-   def out = malloc(int(unwrap(out_size_result)))
-   if !out { return "" }
-   mut i, p = 0, 0
-   while i < n {
-      def byte = b[i] & 255
-      def hi = byte / 16
-      def lo = byte % 16
-      store8(out, hi < 10 ? (48 + hi) : (87 + hi), p)
-      store8(out, lo < 10 ? (48 + lo) : (87 + lo), p + 1)
-      i += 1
-      p += 2
-   }
-   store8(out, 0, out_len)
-   init_str(out, out_len)
+   def raw = _bytes_to_str(b)
+   codec.hex_encode(ptr_add(raw, 0), raw.len)
 }
 
 fn _hex_to_bytes(str hex_str) list<int> {
    "Convert hex string to bytes list."
-   def n = _bytes_like_len(hex_str)
-   if n <= 0 { return list(0) }
-   def out_n = (n + 1) >> 1
-   mut result = _byte_list_new(out_n)
-   mut out_i = 0
-   mut i = 0
-   if n % 2 == 1 {
-      _byte_list_store(result, out_i, _hex_nibble(load8(hex_str, 0)))
-      out_i += 1
-      i = 1
-   }
-   while i < n {
-      def val1, val2 = _hex_nibble(load8(hex_str, i)), _hex_nibble(load8(hex_str, i + 1))
-      _byte_list_store(result, out_i, val1 * 16 + val2)
-      out_i += 1
-      i += 2
-   }
-   result
+   _str_to_bytes(codec.hex_decode_text(hex_str))
 }
 
 fn hex_normalize(str s) str {
@@ -593,34 +548,8 @@ fn f32le(any s, int i=0) f32 {
 
 fn _bytes_to_base64(list b) str {
    "Encode bytes list to base64 string."
-   def chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-   mut result = Builder(_bin_max_int(16, ((b.len + 2) / 3) * 4 + 8))
-   mut i = 0
-   while i < b.len {
-      def b1 = b[i]
-      mut b2, b3 = 0, 0
-      if i + 1 < b.len { b2 = b[i + 1] }
-      if i + 2 < b.len { b3 = b[i + 2] }
-      def c1, c2 = b1 >> 2, ((b1 & 3) << 4) | (b2 >> 4)
-      result = builder_append(result, slice(chars, c1, c1 + 1))
-      result = builder_append(result, slice(chars, c2, c2 + 1))
-      if i + 1 < b.len {
-         def c3 = ((b2 & 15) << 2) | (b3 >> 6)
-         result = builder_append(result, slice(chars, c3, c3 + 1))
-      } else {
-         result = builder_append(result, "=")
-      }
-      if i + 2 < b.len {
-         def c4 = b3 & 63
-         result = builder_append(result, slice(chars, c4, c4 + 1))
-      } else {
-         result = builder_append(result, "=")
-      }
-      i += 3
-   }
-   def out = builder_to_str(result)
-   builder_free(result)
-   out
+   def raw = _bytes_to_str(b)
+   codec.base64_encode(ptr_add(raw, 0), raw.len)
 }
 
 fn _base64_to_bytes(str b64_str) list<int> {
@@ -734,7 +663,7 @@ impl str {
    @inline
    fn hex(str s) str { _bytes_to_hex(_str_to_bytes(s)) }
    @inline
-   fn base64(str s) str { _bytes_to_base64(_str_to_bytes(s)) }
+   fn base64(str s) str { codec.base64_encode(ptr_add(s, 0), s.len) }
    @inline
    fn u8(str s, int i=0) int { _read_u8(s, i) }
    @inline

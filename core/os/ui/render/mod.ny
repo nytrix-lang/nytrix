@@ -122,7 +122,7 @@ use core.os.ui.render.atlas as lib_atlas
 use core.os.ui.render.tty as render_tty
 use core.os.ui.render.env as render_env
 use core.os.ui.font.truetype as lib_ttf
-use core.os.ui.font.harfbuzz as lib_hb
+use core.os.ui.font.shape as lib_shape
 use core.str as lib_str
 use core.math.crypto.encoding.base as str_base
 use core.math.crypto.encoding.bytes
@@ -2385,7 +2385,7 @@ fn _font_sync_bitmap_tex_id(any atlas_ref, any bm, any glyph, int font_id, int c
    tex_id = live_tex
    bm["tex_id"] = live_tex
    glyph["bitmap"] = bm
-   mut glyphs = font_obj.get("glyphs", dict(256))
+   mut dict glyphs = font_obj.get("glyphs", dict(256))
    glyphs[cp] = glyph
    font_obj["glyphs"] = glyphs
    _font_set(font_id, font_obj)
@@ -2668,7 +2668,7 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_
    mut font_obj = _font_get(font_id)
    if !is_dict(font_obj) { return 0 }
    def font_size = _dict_int(font_obj, "size", 16)
-   mut glyphs = font_obj.get("glyphs", dict(256))
+   mut dict glyphs = font_obj.get("glyphs", dict(256))
    def cache_key = glyph_index ? cp + 1114112 : cp
    def cached = glyphs.get(cache_key, 0)
    if cached && !_dict_bool(cached, "_provisional", false) { return cached }
@@ -2729,11 +2729,11 @@ fn _font_resolve_glyph(int font_id, int cp, bool allow_default=true, bool glyph_
    glyph
 }
 
-fn _harfbuzz_eligible(str text) bool {
+fn _shape_eligible(str text) bool {
    text.len > 0 && lib_str.find(text, "\n") < 0 && lib_str.find(text, "\r") < 0 && lib_str.find(text, "\t") < 0
 }
 
-fn _ttf_harfbuzz_runs(int font_id, str text) list {
+fn _ttf_shape_runs(int font_id, str text) list {
    mut runs = []
    mut run_font = 0
    mut run_start = 0
@@ -2763,20 +2763,20 @@ fn _ttf_harfbuzz_runs(int font_id, str text) list {
    runs
 }
 
-fn _ttf_measure_harfbuzz(int font_id, dict font_obj, str text, f64 letter_spacing=0.0) any {
-   if !_harfbuzz_eligible(text) { return [false, 0.0] }
-   def runs = _ttf_harfbuzz_runs(font_id, text)
-   if runs.len == 0 { return [false, 0.0] }
+fn _ttf_measure_native_shape(int font_id, dict font_obj, str text, f64 letter_spacing=0.0) any {
+   if !_shape_eligible(text) { return [false, 0.0] }
+   def runs = _ttf_shape_runs(font_id, text)
+   if runs.len == 0 { return [true, 0.0] }
    mut width = 0.0
    mut glyph_count = 0
    for run in runs {
       def run_font = _font_get(int(run.get("font_id", font_id)))
-      if !run_font { return [false, 0.0] }
+      if !run_font { return [true, 0.0] }
       def piece = str._substr(text, int(run.get("start", 0)), int(run.get("end", text.len)))
-      def shaped = lib_hb.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
-      if !is_list(shaped) || shaped.len == 0 { return [false, 0.0] }
+      def shaped = lib_shape.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
+      if !is_list(shaped) || shaped.len == 0 { return [true, 0.0] }
       for glyph in shaped {
-         if int(glyph.get(0, 0)) == 0 { return [false, 0.0] }
+         if int(glyph.get(0, 0)) == 0 { return [true, 0.0] }
          if glyph_count > 0 { width += letter_spacing }
          width += float(glyph.get(2, 0.0))
          glyph_count += 1
@@ -2785,10 +2785,10 @@ fn _ttf_measure_harfbuzz(int font_id, dict font_obj, str text, f64 letter_spacin
    [true, width]
 }
 
-fn _ttf_draw_harfbuzz(int font_id, str text, f64 x, f64 baseline, f64 cr, f64 cg, f64 cb, f64 ca, f64 letter_spacing=0.0) list {
-   if !_harfbuzz_eligible(text) { return [false, false] }
-   def runs = _ttf_harfbuzz_runs(font_id, text)
-   if runs.len == 0 { return [false, false] }
+fn _ttf_draw_native_shape(int font_id, str text, f64 x, f64 baseline, f64 cr, f64 cg, f64 cb, f64 ca, f64 letter_spacing=0.0) list {
+   if !_shape_eligible(text) { return [false, false] }
+   def runs = _ttf_shape_runs(font_id, text)
+   if runs.len == 0 { return [true, false] }
    mut pen_x = x
    mut pen_y = baseline
    mut drew = false
@@ -2796,13 +2796,13 @@ fn _ttf_draw_harfbuzz(int font_id, str text, f64 x, f64 baseline, f64 cr, f64 cg
    for run in runs {
       def run_id = int(run.get("font_id", font_id))
       def run_font = _font_get(run_id)
-      if !run_font { return [false, false] }
+      if !run_font { return [true, false] }
       def piece = str._substr(text, int(run.get("start", 0)), int(run.get("end", text.len)))
-      def shaped = lib_hb.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
-      if !is_list(shaped) || shaped.len == 0 { return [false, false] }
+      def shaped = lib_shape.shape(to_str(run_font.get("path", "")), int(run_font.get("size", 16)), piece)
+      if !is_list(shaped) || shaped.len == 0 { return [true, false] }
       for item in shaped {
          def gi = int(item.get(0, 0))
-         if gi == 0 { return [false, false] }
+         if gi == 0 { return [true, false] }
       }
       for item in shaped {
          def gi = int(item.get(0, 0))
@@ -3237,6 +3237,9 @@ fn _draw_text_ttf(int font_id, str text, f64 x, f64 y, any color, f64 letter_spa
    if !font_obj || !is_str(text) { return false }
    def info = font_obj.get("info", 0)
    if !info { return false }
+   ;; Complex scripts that the native engine does not implement must not fall
+   ;; through to the per-codepoint renderer, which would draw misleading text.
+   if !lib_shape.supports(text) { return true }
    def font_size = int(font_obj.get("size", 16))
    def ascent = float(font_obj.get("ascent", 0.0))
    def line_h = float(font_obj.get("line_height", float(font_size)))
@@ -3245,12 +3248,10 @@ fn _draw_text_ttf(int font_id, str text, f64 x, f64 y, any color, f64 letter_spa
    def cg = _list_num_safe(rgba, 1, 1.0)
    def cb = _list_num_safe(rgba, 2, 1.0)
    def ca = _list_num_safe(rgba, 3, 1.0)
-   if letter_spacing == 0.0 {
-      def shaped = _ttf_draw_harfbuzz(font_id, text, x, y + ascent, cr, cg, cb, ca)
-      if shaped.get(0, false) {
-         if _backend == BACKEND_GL || _backend == BACKEND_VK { _font_sync_and_ensure_gpu(font_id) }
-         return shaped.get(1, false)
-      }
+   def shaped = _ttf_draw_native_shape(font_id, text, x, y + ascent, cr, cg, cb, ca, letter_spacing)
+   if shaped.get(0, false) {
+      if _backend == BACKEND_GL || _backend == BACKEND_VK { _font_sync_and_ensure_gpu(font_id) }
+      return shaped.get(1, false)
    }
    if _backend == BACKEND_GL || _backend == BACKEND_VK {
       _font_maybe_prime_string(font_id, text)
@@ -9047,18 +9048,22 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
    "Returns [width, height] of text in pixels, with the same optional glyph spacing as draw_text."
    if !is_str(text) { text = to_str(text) }
    def font_id = _resolve_text_font(font)
+   def before_prime = _font_get(font_id)
+   if !before_prime { return [0.0, 0.0] }
+   def line_h = before_prime.get("line_height", 16.0)
+   if !lib_shape.supports(text) { return [0.0, line_h] }
    _font_prime_string(font_id, text)
    def f = _font_get(font_id)
    if !f { return [0.0, 0.0] }
    def glyphs_ptr = f.get("fast_glyphs", 0)
    def info = f.get("info", 0)
    def size = f.get("size", 16.0)
-   def line_h = f.get("line_height", 16.0)
+   def line_h2 = f.get("line_height", line_h)
    if info {
-      def shaped = _ttf_measure_harfbuzz(font_id, f, text, letter_spacing)
-      if shaped.get(0, false) { return [float(shaped.get(1, 0.0)), line_h] }
+      def shaped = _ttf_measure_native_shape(font_id, f, text, letter_spacing)
+      if shaped.get(0, false) { return [float(shaped.get(1, 0.0)), line_h2] }
    }
-   if !glyphs_ptr { return [float(text.len) * line_h * 0.5, line_h] }
+   if !glyphs_ptr { return [float(text.len) * line_h2 * 0.5, line_h2] }
    mut pen_x = 0.0
    mut max_x = 0.0
    mut lines = 1
@@ -9079,7 +9084,7 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
       if cp == 13 { prev_gi = -1 continue }
       if cp == 9 {
          def sp_tab = lib_vkr._vkr_glyph_get_off(glyphs_ptr, 32)
-         def tab_cell = (sp_tab && load32(sp_tab, 40) != 0) ? load32_f32(sp_tab, 0) : line_h * 0.5
+         def tab_cell = (sp_tab && load32(sp_tab, 40) != 0) ? load32_f32(sp_tab, 0) : line_h2 * 0.5
          def tab_w = max(1.0, tab_cell * 4.0)
          def rel_x = letter_spacing != 0.0 ? max(0.0, pen_x) : pen_x
          pen_x = float(int(rel_x / tab_w) + 1) * tab_w
@@ -9100,12 +9105,12 @@ fn measure_text(int font, any text, f64 letter_spacing=0.0) list {
       } else {
          def sp_off = lib_vkr._vkr_glyph_get_off(glyphs_ptr, 32)
          def cells = cp > 255 && (info || letter_spacing == 0.0) ? 2.0 : 1.0
-         if sp_off && load32(sp_off, 40) != 0 { pen_x += load32_f32(sp_off, 0) * cells } else { pen_x += line_h * 0.5 * cells }
+         if sp_off && load32(sp_off, 40) != 0 { pen_x += load32_f32(sp_off, 0) * cells } else { pen_x += line_h2 * 0.5 * cells }
       }
       prev_gi = gi
    }
    if pen_x > max_x { max_x = pen_x }
-   [max_x, float(lines) * line_h]
+   [max_x, float(lines) * line_h2]
 }
 
 mut _mt_cache = dict(256)
@@ -9989,8 +9994,9 @@ fn _draw_text_impl(int font, any text, f64 x, f64 y, any color=WHITE) bool {
       return _draw_text_builtin(text, x, y, color)
    }
    def font_id = _resolve_text_font(font)
-   def use_harfbuzz = font_id > 0 && _harfbuzz_eligible(text) && lib_hb.available()
-   if use_harfbuzz && (_backend == BACKEND_VK || _backend == BACKEND_GL) {
+   if !lib_shape.supports(text) { return true }
+   def use_native_shape = font_id > 0 && _shape_eligible(text) && lib_shape.available()
+   if use_native_shape && (_backend == BACKEND_VK || _backend == BACKEND_GL) {
       if _draw_text_ttf(font_id, text, x, y, color) { return true }
    }
    if _backend == BACKEND_VK && font_id > 0 {

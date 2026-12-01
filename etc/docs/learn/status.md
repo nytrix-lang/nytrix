@@ -55,6 +55,7 @@ interactive execution, and [Browser](browser.md) for browser capabilities.
 | Compile-time generation | Bounded evaluation and syntax insertion; generated declarations pass through normal checks. | [Comptime](../spec/comptime.md) |
 | C interop | Declaration import and aggregate ABI support depend on frontend, target, and signature. | [Native](../spec/native.md) |
 | UI, audio, and networking | Host capabilities differ between native and browser routes. | [UI](ui.md), [Networking](networking.md), [Browser](browser.md) |
+| Audio decoders | Native: WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, CELT-only Opus (5-20 ms), MP1/MP2/MP3. SILK and hybrid Opus need optional libsndfile; AAC, WMA, AMR, Speex are unsupported. `NY_SNDFILE_DISABLE=1` forces the native route. | `core/os/sound/res.ny` |
 
 ## Evaluate a project
 

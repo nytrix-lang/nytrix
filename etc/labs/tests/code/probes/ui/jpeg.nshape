@@ -4,9 +4,10 @@ shape jpeg {
   features ["ny", "sys"]
   template ny-test-case
   expect compile_and_run
-  ci optional
+  flags_matrix "--native-only -O0; --native --run -O0"
   source ny <<'NY'
 use core
+use core.os (file_write)
 use core.math.parse.img.jpeg as jpeg
 
 fn make_rgba(int w, int h) any {
@@ -25,7 +26,7 @@ fn make_rgba(int w, int h) any {
       }
       y += 1
    }
-   data
+   init_str(data, w * h * 4)
 }
 
 def rgba = make_rgba(8, 8)
@@ -43,6 +44,41 @@ def pixels = decoded.get("data", 0)
 assert(is_str(pixels), "jpeg decoded pixel buffer")
 assert(pixels.len == 8 * 8 * 4, "jpeg decoded pixel length")
 assert(load8(pixels, 3) == 255, "jpeg decoded alpha")
+assert(file_write("/tmp/ny-jpeg-rgba.webp.jpg", encoded), "write RGBA JPEG oracle fixture")
+
+def rgb = malloc(17 * 11 * 3 + 32)
+mut ri = 0
+while ri < 17 * 11 {
+   store8(rgb, (ri * 31 + 9) & 255, ri * 3)
+   store8(rgb, (ri * 17 + 41) & 255, ri * 3 + 1)
+   store8(rgb, (ri * 7 + 83) & 255, ri * 3 + 2)
+   ri += 1
+}
+def rgb_encoded = jpeg.encode({"width":17,"height":11,"channels":3,"data":init_str(rgb,17*11*3)}, 65)
+assert(is_str(rgb_encoded), "odd RGB JPEG encoding")
+assert(file_write("/tmp/ny-jpeg-rgb.jpg",rgb_encoded), "write RGB JPEG oracle fixture")
+def rgb_decoded = jpeg.decode(rgb_encoded)
+assert(is_dict(rgb_decoded) && rgb_decoded.get("width")==17 && rgb_decoded.get("height")==11, "odd RGB round trip dimensions")
+assert(rgb_decoded.get("data").len == 17*11*4, "odd RGB round trip RGBA length")
+
+def gray = malloc(17 * 11 + 32)
+ri = 0
+while ri < 17 * 11 { store8(gray,(ri*13+17)&255,ri) ri += 1 }
+def gray_encoded = jpeg.encode({"width":17,"height":11,"channels":1,"data":init_str(gray,17*11)}, 92)
+assert(is_str(gray_encoded), "odd grayscale JPEG encoding")
+assert(file_write("/tmp/ny-jpeg-gray.jpg",gray_encoded), "write grayscale JPEG oracle fixture")
+def gray_decoded = jpeg.decode(gray_encoded)
+assert(is_dict(gray_decoded) && gray_decoded.get("width")==17 && gray_decoded.get("height")==11, "odd grayscale round trip dimensions")
+assert(load8(gray_decoded.get("data"),3)==255, "grayscale output is opaque RGBA")
+def gray_alpha = malloc(17*11*2+32)
+ri = 0
+while ri < 17*11 { store8(gray_alpha,(ri*9+31)&255,ri*2) store8(gray_alpha,ri&255,ri*2+1) ri += 1 }
+def gray_alpha_encoded = jpeg.encode({"width":17,"height":11,"channels":2,"data":init_str(gray_alpha,17*11*2)}, 80)
+assert(is_str(gray_alpha_encoded), "odd grayscale-alpha JPEG encoding")
+assert(jpeg.decode(gray_alpha_encoded).get("width")==17, "grayscale-alpha JPEG round trip")
+assert(jpeg.decode("\xff\xd8") == 0, "reject truncated JPEG marker stream")
+assert(jpeg.decode("\xff\xd8\xff\xc0\x00\x02\xff\xd9") == 0, "reject frame without a valid frame header")
+assert(jpeg.decode("not a JPEG") == 0, "reject non-JPEG input")
 free(rgba)
 print("jpeg_probe ok")
 NY

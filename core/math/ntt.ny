@@ -63,6 +63,28 @@ fn _ntt_bit_reverse_copy(list a, int n) list {
    res
 }
 
+mut any _ntt_root_cache = 0
+
+fn _ntt_get_root_i(int n, int p) int {
+   if _ntt_root_cache == 0 { _ntt_root_cache = dict(32) }
+   def int key = (p << 26) ^ n
+   def hit = _ntt_root_cache.get(key, 0)
+   if hit != 0 { return int(hit) }
+   if (p - 1) % n != 0 { return 0 }
+   def int k = (p - 1) / n
+   def int half = n >> 1
+   mut int g = 2
+   while g < p {
+      def int root = _ipowmod(g, k, p)
+      if _ipowmod(root, half, p) != 1 {
+         _ntt_root_cache = _ntt_root_cache.set(key, root)
+         return root
+      }
+      g += 1
+   }
+   0
+}
+
 fn ntt_simd(ptr a, int n, int p, int g) int {
    "In-place u32 NTT of a flat buffer (SIMD Montgomery butterflies). g is a primitive n-th root of unity mod p."
    ntt_u32_ptr(a, n, p, g, 0)
@@ -70,7 +92,7 @@ fn ntt_simd(ptr a, int n, int p, int g) int {
 
 fn intt_simd(ptr a, int n, int p, int g) int {
    "In-place inverse u32 NTT of a flat buffer; g is the same primitive n-th root used forward."
-   ntt_u32_ptr(a, n, p, bigint_to_int(inverse_mod(Z(g), Z(p))), 1)
+   ntt_u32_ptr(a, n, p, _ipowmod(g % p, p - 2, p), 1)
 }
 
 ;; Flat-buffer fast path used by ntt() when the modulus fits the u32 kernel (odd p < 2^31).
@@ -238,29 +260,42 @@ fn intt(list a, any p, any g) list {
 
 fn ntt_mul_simd(list a, list b, any p) any {
    "Fused SIMD polynomial product mod p (two NTTs + pointwise + inverse in one kernel call). Returns the padded n-length list like ntt_mul, or nil when p does not fit the u32 kernel or no root exists."
-   def na = a.len
-   def nb = b.len
-   def bigint q = Z(p)
-   if na == 0 || nb == 0 || q >= Z(2147483648) || q < Z(3) || q % Z(2) == Z(0) { return nil }
-   def need = na + nb - 1
-   mut n = 2
+   def int na = a.len
+   def int nb = b.len
+   if na == 0 || nb == 0 { return nil }
+   mut int pi = 0
+   if is_int(p) {
+      pi = int(p)
+      if pi >= 2147483648 || pi < 3 || (pi & 1) == 0 { return nil }
+   } else {
+      def bigint q = Z(p)
+      if q >= Z(2147483648) || q < Z(3) || q % Z(2) == Z(0) { return nil }
+      pi = bigint_to_int(q)
+   }
+   def int need = na + nb - 1
+   mut int n = 2
    while n < need { n = n << 1 }
-   if (q - Z(1)) % Z(n) != Z(0) { return nil }
-   def root = ntt_get_root(n, q)
-   if root == nil { return nil }
-   def pi = bigint_to_int(q)
+   if (pi - 1) % n != 0 { return nil }
+   def int root = _ntt_get_root_i(n, pi)
+   if root == 0 { return nil }
    def pa = malloc(na * 4)
    def pb = malloc(nb * 4)
    def po = malloc(n * 4)
-   mut i = 0
+   if !pa || !pb || !po {
+      if pa { free(pa) }
+      if pb { free(pb) }
+      if po { free(po) }
+      return nil
+   }
+   mut int i = 0
    while i < na {
       def any ev = a.get(i)
       mut int er = 0
       if is_int(ev) {
-         def int ei = ev
-         er = ei % pi
+         er = int(ev)
+         if er < 0 || er >= pi { er = er % pi }
       } else {
-         er = bigint_to_int(_ntt_mod(ev, q))
+         er = bigint_to_int(_ntt_mod(ev, Z(pi)))
       }
       if er < 0 { er = er + pi }
       store32(pa, er, i * 4)
@@ -271,16 +306,16 @@ fn ntt_mul_simd(list a, list b, any p) any {
       def any ev = b.get(i)
       mut int er = 0
       if is_int(ev) {
-         def int ei = ev
-         er = ei % pi
+         er = int(ev)
+         if er < 0 || er >= pi { er = er % pi }
       } else {
-         er = bigint_to_int(_ntt_mod(ev, q))
+         er = bigint_to_int(_ntt_mod(ev, Z(pi)))
       }
       if er < 0 { er = er + pi }
       store32(pb, er, i * 4)
       i += 1
    }
-   def ok = ntt_mul_u32_ptr(pa, na, pb, nb, po, pi, bigint_to_int(Z(root)))
+   def ok = ntt_mul_u32_ptr(pa, na, pb, nb, po, pi, root)
    mut res = nil
    if ok == 1 {
       res = list(n)

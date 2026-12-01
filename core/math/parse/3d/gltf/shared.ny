@@ -13,6 +13,7 @@ use core.math.parse.data.json
 use core.math.crypto.hash as lib_hash
 use core.os (file_exists, file_read)
 use core.math.parse.3d.gltf.math as gltf_math
+use core.encoding as codec
 
 def GLTF_COMP_NONE = 0
 def GLTF_COMP_BYTE = 5120
@@ -307,42 +308,7 @@ fn _gltf_path_dirname(any path) str {
 
 fn _gltf_url_decode(any s) str {
    if !is_str(s) { return "" }
-   if str.find(s, "%") < 0 && str.find(s, "+") < 0 { return s }
-   def n = s.len
-   def out = malloc(n + 1)
-   if !out { return "" }
-   init_str(out, n)
-   mut i, o = 0, 0
-   while i < n {
-      def c = load8(s, i)
-      match c {
-         37 if i + 2 < n -> {
-            def hi = str.hex_val(load8(s, i + 1))
-            def lo = str.hex_val(load8(s, i + 2))
-            if hi >= 0 && lo >= 0 {
-               store8(out, hi * 16 + lo, o)
-               o += 1
-               i = i + 3
-            } else {
-               store8(out, 37, o)
-               o += 1
-               i += 1
-            }
-         }
-         43 -> {
-            store8(out, 32, o)
-            o += 1
-            i += 1
-         }
-         _ -> {
-            store8(out, c, o)
-            o += 1
-            i += 1
-         }
-      }
-   }
-   store8(out, 0, o)
-   out
+   codec.url_decode(s)
 }
 
 fn _gltf_float_bad(any v) bool {
