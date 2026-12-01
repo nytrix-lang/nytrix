@@ -96,6 +96,221 @@ static const char *nyr_global_declared_type(nyr_builder_t *b,
   return NULL;
 }
 
+/* True when some reassignment of `name` inside `s` stores a value that is
+ * not an integer (a container, string, float, or dynamic read). An untyped
+ * `mut x = 0` takes a raw-int slot from its literal; such a later store
+ * must not be decoded into it (a dict handle came back as an int). */
+static bool nyr_stmt_declares_ident(const stmt_t *s, const char *name,
+                                    int depth) {
+  if (!s || depth > 64)
+    return false;
+  switch (s->kind) {
+  case NY_S_VAR:
+    if (s->as.var.is_decl)
+      for (size_t i = 0; i < s->as.var.names.len; ++i)
+        if (s->as.var.names.data[i] &&
+            strcmp(s->as.var.names.data[i], name) == 0)
+          return true;
+    return false;
+  case NY_S_BLOCK:
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      if (nyr_stmt_declares_ident(s->as.block.body.data[i], name, depth + 1))
+        return true;
+    return false;
+  case NY_S_IF:
+    return nyr_stmt_declares_ident(s->as.iff.init, name, depth + 1) ||
+           nyr_stmt_declares_ident(s->as.iff.conseq, name, depth + 1) ||
+           nyr_stmt_declares_ident(s->as.iff.alt, name, depth + 1);
+  case NY_S_WHILE:
+    return nyr_stmt_declares_ident(s->as.whl.init, name, depth + 1) ||
+           nyr_stmt_declares_ident(s->as.whl.body, name, depth + 1);
+  case NY_S_FOR:
+    return (s->as.fr.iter_var && strcmp(s->as.fr.iter_var, name) == 0) ||
+           (s->as.fr.iter_index_var &&
+            strcmp(s->as.fr.iter_index_var, name) == 0) ||
+           nyr_stmt_declares_ident(s->as.fr.init, name, depth + 1) ||
+           nyr_stmt_declares_ident(s->as.fr.body, name, depth + 1);
+  case NY_S_TRY:
+    return nyr_stmt_declares_ident(s->as.tr.body, name, depth + 1) ||
+           nyr_stmt_declares_ident(s->as.tr.handler, name, depth + 1);
+  case NY_S_MATCH:
+    for (size_t i = 0; i < s->as.match.arms.len; ++i)
+      if (nyr_stmt_declares_ident(s->as.match.arms.data[i].conseq, name,
+                                  depth + 1))
+        return true;
+    return nyr_stmt_declares_ident(s->as.match.default_conseq, name,
+                                   depth + 1);
+  default:
+    return false;
+  }
+}
+
+/* `file` (when set) limits the walk to statements of that source file: a
+ * root global is assigned only by its own module. */
+static bool nyr_stmt_assigns_ident_non_int_in(nyr_builder_t *b,
+                                              const stmt_t *s,
+                                              const char *name, int depth,
+                                              const char *file) {
+  if (!s || !name || !*name || depth > 64)
+    return false;
+  if (file && s->tok.filename && strcmp(s->tok.filename, file) != 0)
+    return false;
+  switch (s->kind) {
+  case NY_S_VAR:
+    if (s->as.var.is_decl || s->as.var.is_destructure)
+      return false;
+    for (size_t i = 0; i < s->as.var.names.len; ++i) {
+      if (!s->as.var.names.data[i] ||
+          strcmp(s->as.var.names.data[i], name) != 0 ||
+          i >= s->as.var.exprs.len)
+        continue;
+      const expr_t *rhs = s->as.var.exprs.data[i];
+      if (!rhs)
+        continue;
+      if (rhs->kind == NY_E_DICT || rhs->kind == NY_E_LIST ||
+          rhs->kind == NY_E_SET || rhs->kind == NY_E_TUPLE)
+        return true;
+      if (rhs->kind == NY_E_LITERAL)
+        return rhs->as.literal.kind == NY_LIT_STR ||
+               rhs->as.literal.kind == NY_LIT_FLOAT;
+      /* Arithmetic and logic keep the integer domain (`k = k + 5`), even
+       * when an operand is dynamic. Only a read that may produce any value
+       * (call, member call, index, another binding) widens the slot. */
+      if (rhs->kind == NY_E_BINARY || rhs->kind == NY_E_UNARY ||
+          rhs->kind == NY_E_LOGICAL)
+        continue;
+      if (rhs->kind == NY_E_FSTRING)
+        return true;
+      /* Type queries resolve identifiers in the builder's current scope.
+       * That is only this function's scope for a local scan, and even there
+       * a bare name may not be bound yet: classify only expressions whose
+       * type does not depend on a name lookup. */
+      if (file || rhs->kind == NY_E_IDENT)
+        continue;
+      if (nyr_expr_is_dict(b, rhs) || nyr_expr_is_list(b, rhs) ||
+          nyr_expr_is_cstr(b, rhs) || nyr_expr_is_f64(b, rhs))
+        return true;
+      /* A dynamic container read (`found = cache.get(k)`) may hold any
+       * value. Only a function local widens on it: every reader of a local
+       * follows its slot, while a global's readers in other functions keep
+       * the literal's int view (`_d = max(1, n)` must stay raw). */
+      if (!file && (rhs->kind == NY_E_INDEX ||
+                    (rhs->kind == NY_E_MEMCALL && rhs->as.memcall.name &&
+                     (strcmp(rhs->as.memcall.name, "get") == 0 ||
+                      strcmp(rhs->as.memcall.name, "pop") == 0))) &&
+          nyr_expr_is_any(b, rhs) && !nyr_expr_is_raw_dynamic_read(b, rhs))
+        return true;
+    }
+    return false;
+  case NY_S_BLOCK:
+    for (size_t i = 0; i < s->as.block.body.len; ++i)
+      if (nyr_stmt_assigns_ident_non_int_in(b, s->as.block.body.data[i], name,
+                                         depth + 1, file))
+        return true;
+    return false;
+  case NY_S_IF:
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.iff.init, name, depth + 1, file) ||
+           nyr_stmt_assigns_ident_non_int_in(b, s->as.iff.conseq, name, depth + 1, file) ||
+           nyr_stmt_assigns_ident_non_int_in(b, s->as.iff.alt, name, depth + 1, file);
+  case NY_S_GUARD:
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.guard.fallback, name,
+                                          depth + 1, file);
+  case NY_S_WHILE:
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.whl.body, name, depth + 1, file) ||
+           nyr_stmt_assigns_ident_non_int_in(b, s->as.whl.update, name, depth + 1, file);
+  case NY_S_FOR:
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.fr.body, name, depth + 1, file) ||
+           nyr_stmt_assigns_ident_non_int_in(b, s->as.fr.update, name, depth + 1, file);
+  case NY_S_TRY:
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.tr.body, name, depth + 1, file) ||
+           nyr_stmt_assigns_ident_non_int_in(b, s->as.tr.handler, name, depth + 1, file);
+  case NY_S_MATCH:
+    for (size_t i = 0; i < s->as.match.arms.len; ++i)
+      if (nyr_stmt_assigns_ident_non_int_in(b, s->as.match.arms.data[i].conseq,
+                                         name, depth + 1, file))
+        return true;
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.match.default_conseq, name,
+                                          depth + 1, file);
+  case NY_S_FUNC:
+    /* A parameter or local of the same name shadows the global. */
+    for (size_t i = 0; i < s->as.fn.params.len; ++i)
+      if (s->as.fn.params.data[i].name &&
+          strcmp(s->as.fn.params.data[i].name, name) == 0)
+        return false;
+    if (nyr_stmt_declares_ident(s->as.fn.body, name, 0))
+      return false;
+    return nyr_stmt_assigns_ident_non_int_in(b, s->as.fn.body, name, depth + 1,
+                                             file);
+  case NY_S_MODULE:
+    for (size_t i = 0; i < s->as.module.body.len; ++i)
+      if (nyr_stmt_assigns_ident_non_int_in(b, s->as.module.body.data[i], name,
+                                         depth + 1, file))
+        return true;
+    return false;
+  default:
+    return false;
+  }
+}
+
+/* Every statement of the program, function and module bodies included: a
+ * root global may be reassigned anywhere. */
+static bool nyr_stmt_assigns_ident_non_int(nyr_builder_t *b, const stmt_t *s,
+                                           const char *name, int depth) {
+  return nyr_stmt_assigns_ident_non_int_in(b, s, name, depth, NULL);
+}
+
+static bool nyr_program_assigns_ident_non_int(nyr_builder_t *b,
+                                              const char *name,
+                                              const char *file) {
+  if (!b->prog)
+    return false;
+  for (size_t i = 0; i < b->prog->body.len; ++i)
+    if (nyr_stmt_assigns_ident_non_int_in(b, b->prog->body.data[i], name, 0,
+                                          file))
+      return true;
+  return false;
+}
+
+/* Untyped `mut g = 0` whose program also stores a non-int into it holds a
+ * dynamic value: give it the `mut any` cell. Cached per declaration because
+ * every global read asks. */
+static bool nyr_global_untyped_int_widens(nyr_builder_t *b, const stmt_t *decl,
+                                          size_t index, const char *leaf) {
+  const expr_t *init =
+      index < decl->as.var.exprs.len ? decl->as.var.exprs.data[index] : NULL;
+  if (!decl->as.var.is_mut || !init || init->kind != NY_E_LITERAL ||
+      init->as.literal.kind != NY_LIT_INT)
+    return false;
+  static _Thread_local struct {
+    const program_t *prog;
+    const stmt_t *decl[512];
+    size_t index[512];
+    unsigned char result[512];
+  } cache;
+  if (cache.prog != b->prog) {
+    memset(&cache, 0, sizeof(cache));
+    cache.prog = b->prog;
+  }
+  size_t h = (((uintptr_t)decl >> 4) ^ index * 31u) & 511u;
+  for (size_t probe = 0; probe < 512; ++probe) {
+    size_t at = (h + probe) & 511u;
+    if (cache.decl[at] == decl && cache.index[at] == index)
+      return cache.result[at] == 2;
+    if (!cache.decl[at]) {
+      /* Reserve the entry first: the scan's type queries can ask about this
+       * same global again, and must see "not widened" instead of
+       * recursing. */
+      cache.decl[at] = decl;
+      cache.index[at] = index;
+      cache.result[at] = 1;
+      bool widens = nyr_program_assigns_ident_non_int(b, leaf, decl->tok.filename);
+      cache.result[at] = widens ? 2 : 1;
+      return widens;
+    }
+  }
+  return false;
+}
+
 static bool nyr_global_declared_any(nyr_builder_t *b, const char *name) {
   const stmt_t *decl = nyr_find_top_level_var_stmt(b, name);
   if (!decl || decl->kind != NY_S_VAR || !name)
@@ -114,7 +329,9 @@ static bool nyr_global_declared_any(nyr_builder_t *b, const char *name) {
         i < decl->as.var.types.len ? decl->as.var.types.data[i] : NULL;
     if (!type && decl->as.var.types.len == 1)
       type = decl->as.var.types.data[0];
-    return type && strcmp(type, "any") == 0;
+    if (!type || !*type)
+      return nyr_global_untyped_int_widens(b, decl, i, leaf);
+    return strcmp(type, "any") == 0;
   }
   return false;
 }
@@ -886,6 +1103,41 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
     return nyr_fail(
         b, "native NYIR lower: only simple def/mut bindings are supported");
   }
+  /* `mut x = 0` followed by `x = cache.get(k)` (or a dict, list or
+   * string): the untyped int literal would give the slot a raw-int ABI and
+   * the later store would decode the handle into an integer. Such a slot
+   * must hold any value, so lower the declaration as `mut any x = 0`. */
+  if (v->is_decl && v->is_mut && (b->current_fn_body || b->prog)) {
+    bool widen = false;
+    const char **types = NULL;
+    for (size_t i = 0; i < v->names.len; ++i) {
+      bool untyped = i >= v->types.len || !v->types.data[i] ||
+                     !v->types.data[i][0];
+      const expr_t *init = i < v->exprs.len ? v->exprs.data[i] : NULL;
+      if (!untyped || !init || init->kind != NY_E_LITERAL ||
+          init->as.literal.kind != NY_LIT_INT || !v->names.data[i] ||
+          !(b->current_fn_body
+                ? nyr_stmt_assigns_ident_non_int(b, b->current_fn_body,
+                                                 v->names.data[i], 0)
+                : nyr_program_assigns_ident_non_int(b, v->names.data[i], s->tok.filename)))
+        continue;
+      if (!types) {
+        types = (const char **)alloca(sizeof(*types) * v->names.len);
+        for (size_t j = 0; j < v->names.len; ++j)
+          types[j] = j < v->types.len ? v->types.data[j] : NULL;
+      }
+      types[i] = "any";
+      widen = true;
+    }
+    if (widen) {
+      stmt_t expanded = *s;
+      expanded.as.var = *v;
+      expanded.as.var.types.data = types;
+      expanded.as.var.types.len = v->names.len;
+      expanded.as.var.types.cap = v->names.len;
+      return nyr_lower_var(b, &expanded);
+    }
+  }
   if (v->is_del) {
     for (size_t i = 0; i < v->names.len; ++i) {
       const char *name = v->names.data[i];
@@ -1074,7 +1326,13 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
           nyr_value_scalar_class(b, value) != NYIR_SCALAR_STRING &&
           nyr_value_scalar_class(b, value) != NYIR_SCALAR_POINTER &&
           !nyr_expr_is_dict(b, global_init) &&
-          !nyr_expr_is_any(b, global_init) &&
+          /* An `any`-typed initializer is usually already tagged, but the
+           * emitter can decode a dynamic operand and leave a raw sum:
+           * `k = k + 5` on a `mut any k` stored raw 5 (read back as 2). */
+          /* The emitter's own raw-arithmetic fact is the only proof: some
+           * producers keep a raw class label on an already tagged word. */
+          (!nyr_expr_is_any(b, global_init) ||
+           (b->last_arith_raw && b->last_arith_expr == global_init)) &&
           !nyr_expr_is_f64(b, global_init) &&
           !nyr_expr_is_f32(b, global_init) &&
           !nyr_expr_is_bool(b, global_init) &&
@@ -1083,6 +1341,22 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
           !nyr_expr_is_ptr(b, global_init))
         value = nyr_emit_runtime_call(b, "rt_tag", value, -1, -1, 1,
                                       NYIR_SCALAR_I64_TAGGED);
+      /* A float result stored into a dynamic cell must be boxed: the raw
+       * IEEE bits read back as an unrelated word (`k = k + 1` with
+       * `mut any k = 1.5` printed 0). */
+      if (value >= 0 && global_decl_any &&
+          (nyr_value_scalar_class(b, value) == NYIR_SCALAR_F64 ||
+           nyr_value_scalar_class(b, value) == NYIR_SCALAR_F32)) {
+        int as_f64 = nyr_value_scalar_class(b, value) == NYIR_SCALAR_F32
+                         ? nyr_emit_f32_to_f64(b, value)
+                         : value;
+        int bits = as_f64 < 0 ? -1
+                              : nyr_emit_runtime_call(b, "rt_f64_bits", as_f64,
+                                                      -1, -1, 1, 0);
+        value = bits < 0 ? -1
+                         : nyr_emit_runtime_call(b, "rt_flt_box_val", bits, -1,
+                                                 -1, 1, NYIR_SCALAR_I64_TAGGED);
+      }
       if (value >= 0 && global_init && global_init->kind == NY_E_BINARY &&
           nyr_expr_is_any(b, global_init) &&
           !(b->last_arith_raw && b->last_arith_expr == global_init) &&
@@ -1204,7 +1478,8 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
        * convert the value, not what the cell is; it made the store skip the
        * decode and a tagged 3 read back as 7. */
       bool global_raw_integer =
-          global_decl_type ? ny_native_type_name_is_int(global_decl_type)
+          global_decl_any ? false
+          : global_decl_type ? ny_native_type_name_is_int(global_decl_type)
                            : decl_init &&
                                  (!v->is_decl || !global_init_tagged_call) &&
                                  !nyr_expr_is_bool(b, decl_init) &&
@@ -1229,11 +1504,15 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
         if (value < 0)
           return false;
       }
-      bool global_is_f64 = !(decl_init && nyr_expr_is_cstr(b, decl_init)) &&
+      /* A dynamic cell keeps boxed values whatever this right-hand side
+       * computes; only a float-typed global stores raw float bits. */
+      bool global_is_f64 = !global_decl_any &&
+                           !(decl_init && nyr_expr_is_cstr(b, decl_init)) &&
                            ((i < v->types.len && v->types.data[i] &&
                              ny_native_type_name_is_f64(v->types.data[i])) ||
                             nyr_expr_is_f64(b, global_init));
-      bool global_is_f32 = !(decl_init && nyr_expr_is_cstr(b, decl_init)) &&
+      bool global_is_f32 = !global_decl_any &&
+                           !(decl_init && nyr_expr_is_cstr(b, decl_init)) &&
                            ((i < v->types.len && v->types.data[i] &&
                              ny_native_type_name_is_f32(v->types.data[i])) ||
                             (decl_init && nyr_expr_is_f32(b, decl_init)));
@@ -1470,8 +1749,15 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       is_f32 = false;
       is_cstr = false;
     }
+    /* Reassigning a dynamic slot from an integer-returning call
+     * (`raw_key = int(data)`) keeps the slot dynamic: other branches stored
+     * tagged values into it. Other concrete results still retype the
+     * local. */
+    bool concrete_int_into_dynamic =
+        !v->is_decl && prior_dynamic_slot && concrete_call_result &&
+        nyr_rep_for_type(b, init_call_return_type) == NY_SEM_REP_RAW_INT;
     if ((!declared_type || ny_native_type_name_is_any(declared_type)) &&
-        concrete_call_result) {
+        !concrete_int_into_dynamic && concrete_call_result) {
       ny_sem_rep_t call_rep = init_call_sem_resolved
                                   ? init_call_sem_rep
                                   : nyr_rep_for_type(b, init_call_return_type);
@@ -1848,7 +2134,9 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
      * elem-8 producer is raw; waiting until after STORE_LOCAL lets that stale
      * class become the slot's reaching class and makes a later rt_tag look
      * redundant to NYIR optimization. */
-    if (l && !canonical_dynamic_init &&
+    /* An assignment keeps a dynamic slot dynamic (see prior_dynamic_slot);
+     * only a declaration takes its ABI from a raw producer. */
+    if (l && !canonical_dynamic_init && (v->is_decl || !prior_dynamic_slot) &&
         (indexed_raw_scalar || raw_scalar_alias || raw_len_member)) {
       l->is_any = false;
       l->semantic_rep = NY_SEM_REP_RAW_INT;
@@ -2065,6 +2353,7 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
         (v->is_decl || !prior_local || !prior_type_name))
       l->type_name = v->types.data[i];
     if (l && concrete_call_result && !prior_bigint_slot &&
+        !concrete_int_into_dynamic &&
         (!declared_type || ny_native_type_name_is_any(declared_type))) {
       ny_sem_rep_t call_rep = init_call_sem_resolved
                                   ? init_call_sem_rep
@@ -2223,7 +2512,9 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       l->semantic_rep = NY_SEM_REP_F32;
     else if (l && is_f64 && !is_any && !handle_init)
       l->semantic_rep = NY_SEM_REP_F64;
-    if (l && !canonical_dynamic_init &&
+    /* An assignment keeps a dynamic slot dynamic (see prior_dynamic_slot);
+     * only a declaration takes its ABI from a raw producer. */
+    if (l && !canonical_dynamic_init && (v->is_decl || !prior_dynamic_slot) &&
         (indexed_raw_scalar || raw_scalar_alias || raw_len_member)) {
       l->is_any = false;
       l->semantic_rep = NY_SEM_REP_RAW_INT;
@@ -2238,14 +2529,16 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
      * it.  Without this guard `rt_long`'s tagged result was stored into a
      * raw-int slot and integer compares matched the tag encoding.
      */
-    if (l && !canonical_dynamic_init && i < v->exprs.len &&
+    if (l && !canonical_dynamic_init && (v->is_decl || !prior_dynamic_slot) &&
+        i < v->exprs.len &&
         nyr_expr_is_raw_integer_conversion(b, v->exprs.data[i])) {
       l->is_any = false;
       l->is_bigint = false;
       l->semantic_rep = NY_SEM_REP_RAW_INT;
       is_any = false;
     }
-    if (l && !canonical_dynamic_init && raw_dynamic_read) {
+    if (l && !canonical_dynamic_init && (v->is_decl || !prior_dynamic_slot) &&
+        raw_dynamic_read) {
       l->is_any = false;
       l->semantic_rep = NY_SEM_REP_RAW_INT;
     }
@@ -2677,8 +2970,11 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       bool init_arith_tagged = init && init->kind == NY_E_BINARY &&
                                b->last_arith_expr == init &&
                                b->last_arith_tagged;
+      /* A dynamic slot stays dynamic: its type name can be a stale `int`
+       * fact from the declaration's literal (`mut any k = 0`). */
       bool raw_integer_call_initializer =
-          !v->is_decl && prior_local && prior_local->type_name &&
+          !v->is_decl && prior_local && !prior_dynamic_slot &&
+          prior_local->type_name &&
           ny_native_type_name_is_int(prior_local->type_name) && init &&
           init->kind == NY_E_CALL && nyr_expr_has_raw_int_abi(b, init, 0);
       /* A runtime builtin with a raw integer ABI (`__open_raw`) returns a
@@ -3363,7 +3659,8 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
         nyr_value_scalar_class(b, val) == NYIR_SCALAR_I64_RAW &&
         !init_is_bool &&
         ((!canonical_dynamic_init && nyr_expr_is_raw_int(init)) ||
-         nyr_raw_bitwise_value(b, init, 0))) {
+         nyr_raw_bitwise_value(b, init, 0) ||
+         nyr_expr_is_raw_integer_conversion(b, init))) {
       val = nyr_emit_runtime_call(b, "rt_tag", val, -1, -1, 1, 0);
       if (val < 0)
         return false;
@@ -9272,6 +9569,7 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
     param->fin_bound = ny_native_resolve_fin_bound(&b, param_type);
   }
   b.current_fn_name = fn->as.fn.name;
+  b.current_fn_body = fn->as.fn.body;
   b.nyir.param_count = (unsigned)arg_index;
   if (!nyr_emit_trace_enter(&b, fn->as.fn.name, fn->tok.filename,
                             fn->tok.line)) {

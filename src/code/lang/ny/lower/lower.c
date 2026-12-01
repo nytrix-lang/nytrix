@@ -4459,6 +4459,8 @@ struct nyr_builder_impl_t {
   const ny_options *options;
   const char *profile_name;
   const char *current_fn_name;
+  /* Body of the function being lowered (NULL for top-level code). */
+  const stmt_t *current_fn_body;
   bool initializing_stdlib_globals;
   nyr_stdlib_init_span_t *stdlib_init_spans;
   size_t stdlib_init_spans_len;
@@ -21679,7 +21681,28 @@ typedef struct {
   size_t len;
   size_t cap;
   size_t source_order;
+  /* The program's entry file: only its `#main` bodies declare globals. */
+  const char *main_file;
 } ny_top_var_index_builder_t;
+
+/* Same source file, tolerating one spelling being relative ("t.ny") and
+ * the other absolute ("/dir/t.ny"). */
+static bool ny_top_var_same_file(const char *a, const char *b) {
+  if (strcmp(a, b) == 0)
+    return true;
+  size_t la = strlen(a), lb = strlen(b);
+  const char *longer = la >= lb ? a : b;
+  const char *shorter = la >= lb ? b : a;
+  size_t ls = la >= lb ? lb : la, ll = la >= lb ? la : lb;
+  if (shorter[0] == '/')
+    return false;
+  if (shorter[0] == '.' && shorter[1] == '/') {
+    shorter += 2;
+    ls -= 2;
+  }
+  return ls < ll && longer[ll - ls - 1] == '/' &&
+         strcmp(longer + ll - ls, shorter) == 0;
+}
 
 static bool ny_top_var_index_collect(ny_top_var_index_builder_t *builder,
                                      const stmt_t *stmt, unsigned depth) {
@@ -21717,6 +21740,14 @@ static bool ny_top_var_index_collect(ny_top_var_index_builder_t *builder,
       if (!ny_top_var_index_collect(builder, body->data[i], depth + 1))
         return false;
   } else if (stmt->kind == NY_S_IF) {
+    /* Another module's `#main { ... }` self-test never runs in this
+     * program. Indexing its locals let them shadow a user global of the
+     * same name (`mut q` in core.collections' self-test made the user's
+     * `mut any q` look like an int cell and print as an address). */
+    if (stmt->as.iff.test && ny_tlv_is_main_guard(stmt->as.iff.test) &&
+        builder->main_file && stmt->tok.filename &&
+        !ny_top_var_same_file(stmt->tok.filename, builder->main_file))
+      return true;
     return ny_top_var_index_collect(builder, stmt->as.iff.conseq, depth + 1) &&
            ny_top_var_index_collect(builder, stmt->as.iff.alt, depth + 1);
   }
@@ -21747,7 +21778,7 @@ static bool ny_native_top_var_index_build(nyr_builder_impl_t *owner,
   }
   if (owner->top_var_index_state != 0)
     return owner->top_var_index_state == 1;
-  ny_top_var_index_builder_t builder = {0};
+  ny_top_var_index_builder_t builder = {.main_file = owner->source_main_file};
   bool ok = true;
   for (size_t i = 0; i < prog->body.len && ok; ++i)
     ok = ny_top_var_index_collect(&builder, prog->body.data[i], 0);
