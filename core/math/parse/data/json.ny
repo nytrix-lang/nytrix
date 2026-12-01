@@ -536,5 +536,14 @@ fn json_encode(any obj) str {
    def back = json_encode(parsed)
    assert(str_contains(back, "\"name\""), "json encoded name")
    assert(str_contains(back, "\"tags\""), "json encoded tags")
+   assert(dict_get(json_try_decode("{\"copyright\":\"\",\"generator\":\"x\"}"), "ok", false), "json empty string value")
+   assert(dict_get(json_try_decode("{\"@id\":\"\",\"dc:contributor\":{\"@set\":[\"a\",\"b\"]}}"), "ok", false), "json xmp shape")
+   assert(dict_get(json_try_decode("{\"a\":{\"b\":\"c\"},\"d\":1}"), "ok", false), "json nested object try-decode")
+   def within_limit = json_try_decode_bounded("[{}]", 2)
+   def beyond_limit = json_try_decode_bounded("[[{}]]", 2)
+   assert(bool(dict_get(within_limit, "ok", false)) &&
+          !bool(dict_get(beyond_limit, "ok", false)) &&
+          dict_get(beyond_limit, "error", "") == "JSON nesting limit exceeded",
+          "bounded JSON decode accepts the limit and rejects deeper containers")
    print("✓ core.math.parse.data.json self-test passed")
 }
