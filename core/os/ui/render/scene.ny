@@ -6761,7 +6761,7 @@ fn _upload_scene_gpu_parts(any parts) dict {
       }
       mut gpu_opts = _scene_part_opts(part, scene_area_like, part_opts)
       gpu_opts["storage"] = "static"
-      mut gpu_part = 0
+      mut any gpu_part = 0
       if iptr && icnt > 0 {
          gpu_part = mesh_create_indexed(vptr, vcnt, iptr, icnt, gpu_opts)
       } else {
@@ -7862,7 +7862,7 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    def tcz, dcy = float(fit_stage.get("tcz", 0.0)), float(fit_stage.get("dcy", 0.0))
    def sort_cam_x, sort_cam_y = float(fit_stage.get("sort_cam_x", 0.0)), float(fit_stage.get("sort_cam_y", dcy))
    def sort_cam_z = float(fit_stage.get("sort_cam_z", tcz))
-   mut scene_lights_pipeline_overrides = 0
+   mut any scene_lights_pipeline_overrides = 0
    if anim_cnt_pre > 0 { scene_lights_pipeline_overrides = gltf.gltf_sample_animation_merged(gltf_data, 0.0) }
    mut scene_lights_pipeline_raw = _scene_limit_lights(gltf.gltf_scene_punctual_lights(gltf_data, scene_lights_pipeline_overrides), _SCENE_LIGHT_MAX)
    if !is_list(scene_lights_pipeline_raw) { scene_lights_pipeline_raw = [] }

@@ -1,5 +1,4 @@
-;; Keywords: lattice lll cvp svp bkz flatter basis gram-schmidt gso matrix reduction
-;; Keywords: small-roots coppersmith ntru lwe acd linmod mvpoly math crypto number-theory
+;; Keywords: lattice lll cvp svp bkz flatter basis gram-schmidt gso matrix reduction small-roots coppersmith ntru lwe acd linmod mvpoly math crypto number-theory
 ;; Cryptography lattice helpers for algorithms, analysis, validation, or supporting math.
 ;; References:
 ;; - https://web.cs.elte.hu/~lovasz/scans/lll.pdf

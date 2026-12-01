@@ -2345,6 +2345,19 @@ int64_t rt_clone_raw(int64_t value) {
   }
   if (ny_native_dict_ptr(value))
     return rt_dict_clone_raw(value);
+  /*
+   * bytes are mutable: returning the same buffer made every write to the
+   * "copy" change the original. Strings stay shared (immutable).
+   */
+  if (is_heap_ptr(value) && rt_value_tag(value) == TAG_BYTES) {
+    int64_t n = rt_untag_v(*(int64_t *)((char *)(uintptr_t)value - 16));
+    if (n < 0)
+      return 0;
+    int64_t copy = rt_bytes_new_raw(n);
+    if (copy && n > 0)
+      memcpy((void *)(uintptr_t)copy, (void *)(uintptr_t)value, (size_t)n);
+    return copy;
+  }
   return value;
 }
 int64_t rt_tbuf_swap(int64_t buffer, int64_t left, int64_t right) {

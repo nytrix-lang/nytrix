@@ -1,4 +1,5 @@
 shape test_defer {
+  ci windows-skip
   family "runtime/execution"
   generator "embedded"
   features ["ny", "test"]

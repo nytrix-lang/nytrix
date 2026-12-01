@@ -1,5 +1,7 @@
 ;; Keywords: bytes binary endian strings elf
 ;; Bounds-checked binary byte and string primitives for ELF readers.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.bytes(_u16, _u32, _u64, _slice, _slice_list, _cstring)
 use core
 use core.str as str

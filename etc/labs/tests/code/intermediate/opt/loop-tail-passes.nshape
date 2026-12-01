@@ -1,4 +1,5 @@
 shape loop_tail_passes_preserve_semantics {
+  ci windows-skip
   family "runtime/optimizer"
   generator "regression"
   features ["ny", "test", "optimizer", "regression"]

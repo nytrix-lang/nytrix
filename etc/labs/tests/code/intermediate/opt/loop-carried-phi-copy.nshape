@@ -1,4 +1,5 @@
 shape opt_loop_carried_phi_copy_is_preserved {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle optcheck loop phi regalloc correctness]

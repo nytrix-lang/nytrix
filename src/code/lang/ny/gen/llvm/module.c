@@ -1619,7 +1619,7 @@ static const char *const k_core_root_use_modules[] = {
 static bool ny_bare_use_keeps_shallow_surface(const char *mod) {
   if (!mod)
     return false;
-  return strcmp(mod, "core") == 0 || strcmp(mod, "core.math.crypto") == 0;
+  return strcmp(mod, "core") == 0;
 }
 
 static void ny_process_bare_core_use_imports(codegen_t *cg, bool user_use) {

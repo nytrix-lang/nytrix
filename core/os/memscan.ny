@@ -1,5 +1,8 @@
 ;; Keywords: memory scanner process proc mem value search cheat debug linux
 ;; Process memory scanner for Linux /proc/<pid>/mem: typed value parsing,
+;; References:
+;; - core.os
+;;
 ;; first/next scans with comparison modes, scan history, writes and value
 ;; locks. Used by etc/labs/smem.ny (a port of x3ric/smem).
 ;;

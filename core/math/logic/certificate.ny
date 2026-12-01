@@ -1,5 +1,7 @@
 ;; Keywords: logic proof certificate checker canonical digest budget
 ;; Compact certificate envelope shared by self-hosted reasoning modules.
+;; References:
+;; - core.math.logic
 module core.math.logic.certificate(
    envelope, check, key)
 use core

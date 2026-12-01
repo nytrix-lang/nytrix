@@ -1,0 +1,128 @@
+shape sound_ogg_opus_hardening {
+  family "runtime/sound"
+  generator "regression"
+  features [ny sound opus celt ogg crc fail-closed unsupported]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "OGG-OPUS-HARDENING-OK"
+  source ny <<'NY'
+use core
+use core.checksum as csum
+use core.math.bin as bin
+use core.os as os
+use core.os.sound.opus as opus
+use core.os.sound.res as res
+
+def mono_opus = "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"
+def silk_opus = "T2dnUwACAAAAAAAAAABmnjeFAAAAANa0DyoBE09wdXNIZWFkAQE4AYA+AAAAAABPZ2dTAAAAAAAAAAAAAGaeN4UBAAAAxEDOEwE8T3B1c1RhZ3MMAAAATGF2ZjYzLjEuMTAyAQAAABwAAABlbmNvZGVyPUxhdmM2My4xLjEwMiBsaWJvcHVzT2dnUwAE+BMAAAAAAABmnjeFAgAAAPs3kpwGTSYkJyEeSIGoKDVS97b4CZjZnwQwn+DXpkgkcTlbi4xGHS2d8rPYihpjzgFC4q+jzn/MjfsPiZqQrwAMDYamr48FKaAhesh2zXx4+v0Hyry0cjhIoz/jHulLNk/1+09Q17g7ISKEn00ZhcnOPQcH+Bw9S+/NL7ZvgEiaspJTxFiSg3Bteqtlx6NIGsNpzD6RLNrDYwARGOk4kLlAoEiasq1oJeINRZHCYZ7LgviUBPNXAa8o5s4yRMclwyFF+PDBWhJ28EiaspJW2A5WvIkA1ZnB6aJiECKe10fYH1fn8fKZYWTfnUgFpBXvZHtZ/T6MDYD0brXs+EyU6BJCVotwvw0Wfg=="
+
+fn raw(str b64) bytes {
+   def octets = bin.base64_to_bytes(b64)
+   mut bytes data = bytes(octets.len)
+   mut i = 0
+   while i < octets.len { store8(data, int(octets[i]), i) i += 1 }
+   data
+}
+
+fn copy_bytes(bytes src, int n) bytes {
+   def out = bytes(n)
+   if n > 0 { memcpy(out, src, n) }
+   out
+}
+
+fn fix_page_crc(bytes d, int at, int end) {
+   store8(d, 0, at + 22)
+   store8(d, 0, at + 23)
+   store8(d, 0, at + 24)
+   store8(d, 0, at + 25)
+   def crc = csum.crc_msb(d, at, end - at, 32, 0x04c11db7)
+   store8(d, crc & 255, at + 22)
+   store8(d, (crc >> 8) & 255, at + 23)
+   store8(d, (crc >> 16) & 255, at + 24)
+   store8(d, (crc >> 24) & 255, at + 25)
+}
+
+fn page_end(bytes d, int at) int {
+   def n = load8(d, at + 26)
+   mut sz = 0
+   mut i = 0
+   while i < n { sz += load8(d, at + 27 + i) i += 1 }
+   at + 27 + n + sz
+}
+
+def good = raw(mono_opus)
+def silk = raw(silk_opus)
+
+;; 1. Native CELT decode emits zero debug output on stdout
+print_history_clear()
+def ok_dec = opus.decode_bytes(good)
+assert(is_list(ok_dec), "valid CELT stream decodes")
+assert(opus.last_error() == "" && !opus.is_unsupported(), "clean error state after valid decode")
+def drained = print_history_drain()
+assert(drained.len == 0, "native Opus decode must not emit stdout debug lines")
+
+;; 2. SILK stream returns typed unsupported error (not malformed)
+assert(opus.decode_bytes(silk) == 0, "SILK rejected by native CELT decoder")
+assert(opus.is_unsupported(), "SILK flagged as unsupported")
+assert(startswith(opus.last_error(), "unsupported:"), "SILK error starts with unsupported: got " + opus.last_error())
+
+;; 3. Hybrid TOC (config 12..15) returns typed unsupported error
+def p0_end = page_end(good, 0)
+def p1_end = page_end(good, p0_end)
+def p2_end = page_end(good, p1_end)
+def p2_payload = p1_end + 27 + load8(good, p1_end + 26)
+
+def hybrid = copy_bytes(good, good.len)
+store8(hybrid, (12 << 3) | (load8(hybrid, p2_payload) & 7), p2_payload)
+fix_page_crc(hybrid, p1_end, p2_end)
+assert(opus.decode_bytes(hybrid) == 0, "hybrid TOC rejected")
+assert(opus.is_unsupported(), "hybrid TOC flagged as unsupported")
+assert(startswith(opus.last_error(), "unsupported:"), "hybrid error starts with unsupported:")
+
+;; 4. Bad Ogg CRC fails closed (not unsupported) and res.decode refuses fallback
+def bad_crc = copy_bytes(good, good.len)
+store8(bad_crc, load8(bad_crc, p2_payload) ^ 1, p2_payload)
+assert(opus.decode_bytes(bad_crc) == 0, "bad Ogg CRC rejected")
+assert(!opus.is_unsupported() && contains(opus.last_error(), "CRC"), "CRC error reported: " + opus.last_error())
+
+def bad_path = os.temp_dir() + "/ny-opus-badcrc-" + to_str(os.pid()) + ".opus"
+unwrap(os.file_write(bad_path, bad_crc))
+assert(res.decode(bad_path) == 0, "res.decode must not fall back on malformed Opus CRC")
+unwrap(os.file_remove(bad_path))
+
+;; 5. Truncated Ogg page fails closed
+def trunc = copy_bytes(good, good.len - 10)
+assert(opus.decode_bytes(trunc) == 0 && !opus.is_unsupported(), "truncated page fails closed")
+
+;; 6. Sequence number gap fails closed
+def bad_seq = copy_bytes(good, good.len)
+store8(bad_seq, 9, p1_end + 18)
+fix_page_crc(bad_seq, p1_end, p2_end)
+assert(opus.decode_bytes(bad_seq) == 0 && !opus.is_unsupported(), "sequence gap fails closed")
+assert(contains(opus.last_error(), "sequence"), "sequence error reported: " + opus.last_error())
+
+;; 7. Continued-packet flag mismatch fails closed
+def bad_cont = copy_bytes(good, good.len)
+store8(bad_cont, load8(bad_cont, p1_end + 5) | 1, p1_end + 5)
+fix_page_crc(bad_cont, p1_end, p2_end)
+assert(opus.decode_bytes(bad_cont) == 0 && !opus.is_unsupported(), "continued flag mismatch fails closed")
+
+;; 8. Corrupt OpusTags header fails closed
+def bad_tags = copy_bytes(good, good.len)
+def p1_payload = p0_end + 27 + load8(good, p0_end + 26)
+store8(bad_tags, 88, p1_payload)
+fix_page_crc(bad_tags, p0_end, p1_end)
+assert(opus.decode_bytes(bad_tags) == 0 && !opus.is_unsupported(), "corrupt OpusTags fails closed")
+
+;; 9. Malformed Opus packet framing (code 3 with frame count 0) fails closed
+def bad_frame = copy_bytes(good, good.len)
+store8(bad_frame, (load8(bad_frame, p2_payload) & 252) | 3, p2_payload)
+store8(bad_frame, 0, p2_payload + 1)
+fix_page_crc(bad_frame, p1_end, p2_end)
+assert(opus.decode_bytes(bad_frame) == 0 && !opus.is_unsupported(), "malformed Opus frame packing fails closed")
+
+print("OGG-OPUS-HARDENING-OK")
+NY
+}

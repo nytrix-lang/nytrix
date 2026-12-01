@@ -1,9 +1,11 @@
 ;; Keywords: encoding uu math crypto
-;; Reference:
+;; Unix-to-Unix (uuencode) encoding and decoding.
+;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc4648
 ;; - https://cacr.uwaterloo.ca/hac/about/chap1.pdf
-;; References:
 ;; - core.math.encoding
+;;
+;; Unix-to-Unix (uuencode) encoding and decoding.
 module core.math.encoding.uu(uu_decode_line)
 use core
 use core.str

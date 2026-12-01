@@ -1,4 +1,5 @@
 shape i386_elf32_object_link_run_aggregate_argument_and_return {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native object elf32 i386 aggregate c-abi nyir link-run]

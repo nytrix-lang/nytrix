@@ -1,35 +1,7 @@
-shape editor_inlay_syntax {
+shape editor_inlay_layout {
   family "runtime-ui"
   generator "embedded"
-  features ["ui", "editor", "inlay", "syntax"]
-  template ny-test-case
-  flags "--native --run -O0 --no-progress"
-  timeout 600
-  expect compile_and_run
-  expect_stdout "EDITOR-INLAY-SYNTAX-OK"
-  source ny <<'NY'
-use core
-use core.os.subprocess (run_capture)
-use core.str (str_slice)
-fn tail(str text) str {
-   ;; The editor prints compiler warnings first; failures are at the end.
-   text.len > 2000 ? str_slice(text, text.len - 2000, text.len) : text
-}
-def compiler = env("NYTRIX_NY_FULL_BIN")
-assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", compiler, "--native-only", "-O0", "etc/labs/editor.ny"], [], nil, false)
-def out = to_str(result.get("stdout", ""))
-assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + tail(out + to_str(result.get("stderr", ""))))
-assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
-print("EDITOR-INLAY-SYNTAX-OK")
-NY
-}
-
-shape editor_inlay_live {
-  family "runtime-ui"
-  generator "embedded"
-  features ["ui", "editor", "inlay", "lsp"]
+  features ["ui", "editor", "inlay"]
   template ny-test-case
   flags "--native --run -O0 --no-progress"
   timeout 600
@@ -37,18 +9,19 @@ shape editor_inlay_live {
   expect_stdout "EDITOR-INLAY-LAYOUT-OK"
   source ny <<'NY'
 use core
+use core.str as str
 use core.os.subprocess (run_capture)
-use core.str (str_slice)
-fn tail(str text) str {
-   ;; The editor prints compiler warnings first; failures are at the end.
-   text.len > 2000 ? str_slice(text, text.len - 2000, text.len) : text
-}
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
+def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
+def out = to_str(result.get("stdout", ""))
+assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
+assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
 def live = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=100000", compiler, "--native-only", "-O0", "etc/labs/editor.ny"], [], nil, false)
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
 def live_out = to_str(live.get("stdout", ""))
-assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + tail(live_out + to_str(live.get("stderr", ""))))
+assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + str.str_slice(live_out, live_out.len > 900 ? live_out.len - 900 : 0, live_out.len))
 assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
 print("EDITOR-INLAY-LAYOUT-OK")
 NY

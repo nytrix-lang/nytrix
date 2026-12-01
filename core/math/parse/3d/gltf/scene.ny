@@ -1,5 +1,7 @@
 ;; Keywords: 3d gltf glb parse
 ;; Submodule: scene
+;; References:
+;; - core.math.parse.3d.gltf
 module core.math.parse.3d.gltf.scene(_gltf_build_node_world_mats, _gltf_root_relevant_for_mesh_limit, gltf_scene_punctual_lights, _gltf_compute_mesh_instance_mats_fast, _gltf_node_default_visibility, _gltf_node_local_visibility, _gltf_build_node_visibility_map, gltf_has_node_visibility, gltf_resolve_node_visibility, _gltf_resolve_part_skin, gltf_camera_count, gltf_camera_info, gltf_camera_instances, _gltf_model_has_negative_det, _gltf_model_mean_scale, _gltf_scale_bsdf2_thickness, _gltf_resolve_instancing_mats)
 use core
 use core.math.bin

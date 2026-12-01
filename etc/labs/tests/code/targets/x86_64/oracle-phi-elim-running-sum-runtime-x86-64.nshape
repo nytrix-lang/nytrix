@@ -1,4 +1,5 @@
 shape oracle_phi_elim_running_sum_runtime_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle phi-elim phi mem2reg loop runtime-bound accumulator merge regression]

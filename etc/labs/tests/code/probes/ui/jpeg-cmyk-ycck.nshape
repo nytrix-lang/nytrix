@@ -1,0 +1,55 @@
+shape jpeg_cmyk_ycck {
+  family "probe-image/jpeg-cmyk-ycck"
+  generator "stress"
+  features ["ny", "image"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  source ny <<'NY'
+use core
+use core.os
+use core.os.path as ospath
+use core.math.parse.img.jpeg as jpeg
+
+fn read_fixture(str name) any {
+   def res = os.file_read(ospath.resolve_repo_asset("etc/labs/tests/code/probes/ui/fixtures/" + name))
+   assert(is_ok(res), "read JPEG fixture: " + name)
+   unwrap(res)
+}
+
+fn assert_pixels(str jpg_name, str rgba_name, int tolerance) {
+   def encoded = read_fixture(jpg_name)
+   def expected = read_fixture(rgba_name)
+   def decoded = jpeg.decode(encoded)
+   assert(is_dict(decoded), "decode " + jpg_name)
+   assert(decoded.get("width") == 32, jpg_name + " width")
+   assert(decoded.get("height") == 24, jpg_name + " height")
+   assert(decoded.get("channels") == 4, jpg_name + " RGBA channels")
+   def actual = decoded.get("data", 0)
+   assert(is_str(actual) && actual.len == expected.len, jpg_name + " pixel buffer size")
+   assert(expected.len == 32 * 24 * 4, rgba_name + " reference size")
+   mut max_error = 0
+   mut over_tolerance = 0
+   mut i = 0
+   while i < expected.len {
+      mut delta = load8(actual, i) - load8(expected, i)
+      if delta < 0 { delta = -delta }
+      if delta > max_error { max_error = delta }
+      if delta > tolerance { over_tolerance += 1 }
+      i += 1
+   }
+   assert(over_tolerance == 0, jpg_name + " pixel tolerance exceeded; max=" + to_str(max_error) + " channels=" + to_str(over_tolerance))
+   assert(max_error <= tolerance, jpg_name + " maximum pixel error")
+}
+
+assert_pixels("ui-jpeg-cmyk.jpg", "ui-jpeg-cmyk.rgba", 3)
+assert_pixels("ui-jpeg-ycck.jpg", "ui-jpeg-ycck.rgba", 3)
+assert_pixels("ui-jpeg-cmyk-progressive.jpg", "ui-jpeg-cmyk-progressive.rgba", 3)
+assert_pixels("ui-jpeg-ycck-progressive.jpg", "ui-jpeg-ycck-progressive.rgba", 3)
+assert_pixels("ui-jpeg-cmyk-progressive-restart.jpg", "ui-jpeg-cmyk-progressive-restart.rgba", 3)
+assert_pixels("ui-jpeg-ycck-progressive-restart.jpg", "ui-jpeg-ycck-progressive-restart.rgba", 3)
+assert(!is_dict(jpeg.decode(read_fixture("ui-jpeg-progressive-truncated.jpg"))), "truncated progressive JPEG must fail closed")
+assert(!is_dict(jpeg.decode(read_fixture("ui-jpeg-progressive-bad-rst.jpg"))), "out-of-sequence restart marker must fail closed")
+print("jpeg_cmyk_ycck_probe ok")
+NY
+}

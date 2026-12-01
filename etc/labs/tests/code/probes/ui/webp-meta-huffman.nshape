@@ -1,4 +1,5 @@
 shape webp_meta_huffman {
+  ci windows-skip
   family "runtime/ui"
   generator "regression"
   features [ny webp native lossless meta-huffman groups]

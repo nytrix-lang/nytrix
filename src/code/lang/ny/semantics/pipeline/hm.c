@@ -7260,8 +7260,7 @@ static ny_hm_type_t *hm_builtin_call_type(ny_hm_state_t *hm, const char *name,
   if (strcmp(name, "addr_of") == 0)
     return hm_unary(hm, NY_HM_PTR, hm_any(hm));
   if (args && args->len <= 1 &&
-      (strcmp(name, "__tagof") == 0 || strcmp(name, "__runtime_tag") == 0 ||
-       strcmp(name, "__tag") == 0))
+      (strcmp(name, "__tagof") == 0 || strcmp(name, "__runtime_tag") == 0))
     return hm_name(hm, "int");
   return NULL;
 }

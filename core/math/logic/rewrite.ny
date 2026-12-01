@@ -1,5 +1,7 @@
 ;; Keywords: logic rewrite normalize congruence bounded terms
 ;; Deterministic, bounded rewriting over core.math.logic.prolog terms.
+;; References:
+;; - core.math.logic
 module core.math.logic.rewrite(rule, is_rule, rewrite_once, normalize)
 use core
 use core.math.logic.prolog as prolog

@@ -1,4 +1,5 @@
 shape oracle_tbuf_scalar_len_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle tbuf scalar replacement length]

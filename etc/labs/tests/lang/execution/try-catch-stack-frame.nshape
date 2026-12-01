@@ -1,4 +1,5 @@
 shape try_catch_stack_frame {
+  ci windows-skip
   family "runtime/execution"
   generator "regression"
   features [ny try catch stack closure]

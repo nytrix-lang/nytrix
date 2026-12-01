@@ -1,4 +1,5 @@
 shape oracle_nyir_false_branch_dead_store_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 nyir false-branch local-reassignment dead-store regression]

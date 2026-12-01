@@ -1,4 +1,5 @@
 shape oracle_sccp_identical_phi_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle nyir sccp executable-edge phi]

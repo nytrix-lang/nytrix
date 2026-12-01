@@ -1135,37 +1135,30 @@ uint64_t ny_hash64_fast(const void *data, size_t len) {
     pos += 8;
   }
   uint64_t v = 0;
+#if defined(__GNUC__) || defined(__clang__)
+#define NY_UTIL_FALLTHROUGH __attribute__((fallthrough))
+#else
+#define NY_UTIL_FALLTHROUGH ((void)0)
+#endif
   switch (len & 7) {
   case 7:
     v ^= (uint64_t)pos[6] << 48;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 6:
     v ^= (uint64_t)pos[5] << 40;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 5:
     v ^= (uint64_t)pos[4] << 32;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 4:
     v ^= (uint64_t)pos[3] << 24;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 3:
     v ^= (uint64_t)pos[2] << 16;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 2:
     v ^= (uint64_t)pos[1] << 8;
-    /*
-     * fallthrough
-     */
+    NY_UTIL_FALLTHROUGH;
   case 1:
     v ^= (uint64_t)pos[0];
     h ^= ny_fasthash_mix(v);

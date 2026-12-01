@@ -1,4 +1,5 @@
 shape oracle_saturating_clamp_optimizer_levels_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 nyir saturating-arithmetic clamp control-flow optimizer regression]

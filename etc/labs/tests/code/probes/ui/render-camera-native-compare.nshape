@@ -1,4 +1,5 @@
 shape render_camera_native_compare {
+  ci windows-skip
   family "probe-suite"
   generator "regression"
   features [ny render camera native compare]

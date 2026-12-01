@@ -1,5 +1,7 @@
 ;; Keywords: symbols registers aliases tokens def-use slicing
 ;; Register aliases and token extraction for def-use and slicing passes.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.symbols(_symbol_is_name_char, _symbol_token_ok, _symbols_from_text, _slice_symbol_aliases, _x86_register_slice, _x86_slice_overlap, _x86_slice_covers, _x86_slice_read, _x86_slice_write)
 use core
 use core.str as str

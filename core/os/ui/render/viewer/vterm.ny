@@ -378,7 +378,7 @@ fn _maybe_apply_palette_overrides(any p) bool {
          if has_any { return true }
       }
    }
-   mut cfg = 0
+   mut any cfg = 0
    def xdg = common.env_trim("XDG_CONFIG_HOME")
    if xdg.len > 0 {
       def r1 = file_read(xdg + "/alacritty/alacritty.toml")

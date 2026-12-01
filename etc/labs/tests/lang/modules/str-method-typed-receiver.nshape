@@ -1,0 +1,52 @@
+shape str_method_typed_receiver {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "str", "impl", "method", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "STR-METHOD-RECEIVER-OK"
+  source ny <<'NY'
+use core
+use core.os (file_write, file_remove, pid, run_capture, temp_dir)
+use core.os.fs (make_dir)
+
+;; A method call on a typed `str` receiver binds to the `impl str` method,
+;; but reachability collected only the free function of the same leaf: the
+;; method body was never built (split returned [], upper "", find 0, and the
+;; native route failed to link ny_fn_core.str.str.split).
+
+fn pieces(str a) int { a.split("\n").len }
+fn shout(str a) str { a.upper() }
+fn starts(str a, str b) bool { a.startswith(b) }
+fn where(str a) int { a.find("y") }
+
+assert(pieces("x\ny\nz") == 3, "split on a str parameter")
+assert(shout("ab") == "AB", "upper on a str parameter")
+assert(starts("abc", "ab") && !starts("abc", "b"), "startswith on a str parameter")
+assert(where("xyz") == 1, "find on a str parameter")
+
+;; An imported module's own `impl str` is emitted under its module-qualified
+;; name; the call must bind to that symbol on every backend.
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0, "runner provides the compiler")
+def dir = temp_dir() + "/ny-str-impl-" + to_str(pid())
+make_dir(dir)
+assert(is_ok(file_write(dir + "/strx.ny", "module strx(shout)\nuse core\nfn shout(any s) str { s + \"!\" }\n" +
+   "impl str {\n   fn shout(self s) str { shout(s) }\n   fn twice(self s, str t) str { s + t + t }\n}\n")), "write module")
+assert(is_ok(file_write(dir + "/main.ny", "use core\nuse strx\nfn h(str a) str { a.shout() }\n" +
+   "fn k(str a) str { a.twice(\"-\") }\nprint(h(\"ab\"), k(\"x\"))\n")), "write main")
+for route in [["--native-only"], ["--native-backend=llvm"]] {
+   mut args = [compiler]
+   for flag in route { args = args.append(flag) }
+   args = args.append("main.ny")
+   def result = run_capture(["sh", "-c", "cd '" + dir + "' && exec \"$@\"", "sh"] + args, [], nil, false)
+   def out = to_str(result.get("stdout", ""))
+   assert(int(result.get("code", 127)) == 0, "module impl program runs: " + out + to_str(result.get("stderr", "")))
+   assert(out.contains("ab! x--"), to_str(route) + " binds the module's impl str methods: " + out)
+}
+file_remove(dir + "/strx.ny")
+file_remove(dir + "/main.ny")
+print("STR-METHOD-RECEIVER-OK")
+NY
+}

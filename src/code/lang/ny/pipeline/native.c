@@ -30,6 +30,17 @@ static void *ny_pipeline_resolve_runtime_symbol(void *userdata,
   (void)userdata;
   if (!name || !*name)
     return NULL;
+#ifdef __APPLE__
+  /*
+   * Mach-O objects spell C symbols with a leading underscore, while the
+   * runtime table and dlsym() use the C name.  Retry unmangled.
+   */
+  if (name[0] == '_' && name[1]) {
+    void *unmangled = ny_pipeline_resolve_runtime_symbol(userdata, name + 1);
+    if (unmangled)
+      return unmangled;
+  }
+#endif
   if (strncmp(name, "ny_fn_", 6) == 0) {
     const char *runtime_name = nyr_runtime_symbol(name + 6);
     if (runtime_name)

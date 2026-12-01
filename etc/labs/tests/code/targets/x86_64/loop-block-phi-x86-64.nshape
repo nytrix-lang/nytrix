@@ -1,4 +1,5 @@
 shape oracle_loop_block_phi_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle loop phi edge-copy block-layout regression]

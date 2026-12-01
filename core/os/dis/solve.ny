@@ -1,5 +1,7 @@
 ;; Keywords: reverse decompiler solver smt
 ;; Solves constraints extracted from decompiled programs and runtime inputs.
+;; References:
+;; - core.os.dis
 module core.os.dis.solve(
    status, tool_status, backend_status,
    base64_index, base64_values, bit_sliced_output_writes,

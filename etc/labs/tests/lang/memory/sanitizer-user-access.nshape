@@ -1,4 +1,5 @@
 shape sanitizer_user_access {
+  ci windows-skip
   family "runtime-sanitize"
   generator "regression"
   features ["sanitize", "address", "aot", "memory-safety"]

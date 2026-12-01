@@ -1,5 +1,7 @@
 ;; Keywords: elf machine symbols segments permissions
 ;; Stable ELF classification helpers shared by decompiler passes.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.elf_types(machine, file_type, symbol_bind, symbol_type, segment_perms)
 use core
 

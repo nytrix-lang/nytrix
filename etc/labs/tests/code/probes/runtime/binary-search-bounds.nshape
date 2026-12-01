@@ -1,0 +1,60 @@
+shape binary_search_bounds {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "core", "search"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.search as search
+use core.iter as iter
+use core.collections as collections
+use core.math.sort as sortmod
+
+fn compare(any a, any b) int {
+   if a < b { return -1 }
+   if a > b { return 1 }
+   0
+}
+
+fn compare_desc(any a, any b) int { compare(b, a) }
+
+@effects(all)
+fn main() {
+   def empty = []
+   assert(search.lower_bound(empty, 4, compare) == 0, "empty lower")
+   assert(search.upper_bound(empty, 4, compare) == 0, "empty upper")
+   assert(search.binary_search(empty, 4, compare) == -1, "empty search")
+
+   def xs = [-3, 0, 0, 0, 7, 9]
+   assert(search.lower_bound(xs, -4, compare) == 0, "before first")
+   assert(search.lower_bound(xs, 0, compare) == 1, "first duplicate")
+   assert(search.upper_bound(xs, 0, compare) == 4, "after duplicates")
+   assert(search.lower_bound(xs, 5, compare) == 4, "between values")
+   assert(search.upper_bound(xs, 10, compare) == 6, "after last")
+   assert(search.binary_search(xs, 0, compare) == 1, "first equal index")
+   assert(search.binary_search(xs, 5, compare) == -1, "missing value")
+   assert(search.binary_search_by(xs, 9, compare) == 5, "custom search")
+   assert(search.binary_search([42], 42, compare) == 0, "singleton")
+
+   def descending = [9, 7, 7, 1]
+   assert(search.lower_bound(descending, 7, compare_desc) == 1, "descending lower")
+   assert(search.upper_bound(descending, 7, compare_desc) == 3, "descending upper")
+   assert(search.binary_search_by(descending, 1, compare_desc) == 3, "descending search")
+
+   assert(iter.binary_search(xs, 0, compare) == 1, "iter export")
+   assert(iter.lower_bound(xs, 5, compare) == 4, "iter lower")
+   assert(iter.upper_bound(xs, 0, compare) == 4, "iter upper")
+   assert(iter.binary_search_by(xs, 7, compare) == 4, "iter by")
+   assert(collections.binary_search(xs, 7, compare) == 4, "collections export")
+   assert(collections.lower_bound(xs, 0, compare) == 1, "collections lower")
+   assert(collections.upper_bound(xs, 0, compare) == 4, "collections upper")
+   assert(collections.binary_search_by(xs, 100, compare) == -1, "collections by")
+   assert(sortmod.binary_search(xs, 0, compare) == 1, "sort export")
+   assert(sortmod.lower_bound(xs, 0, compare) == 1, "sort lower")
+   assert(sortmod.upper_bound(xs, 0, compare) == 4, "sort upper")
+   assert(sortmod.binary_search_by(xs, 9, compare) == 5, "sort by")
+   print("binary search bounds ok")
+}
+NY
+}

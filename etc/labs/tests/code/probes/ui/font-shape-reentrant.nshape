@@ -1,0 +1,51 @@
+shape font_shape_reentrant {
+  family "runtime/ui"
+  generator "regression"
+  features [ny font native shaping gpos reentrant]
+  template ny-test-case
+  timeout 180
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "FONT-SHAPE-REENTRANT-OK"
+  source ny <<'NY'
+use core
+use core.os (file_exists)
+use core.os.ui.font.shape as shaper
+
+;; GPOS positions and the RTL flag lived in module globals that shape() set
+;; and reset, so interleaved or nested shaping shared them. They are now
+;; per-call state. Interleaving RTL and LTR shaping with GPOS kerning must
+;; give exactly the results of isolated calls.
+
+fn flat(list glyphs) str {
+   mut out = ""
+   for g in glyphs {
+      out = out + to_str(int(g.get(0, 0))) + ":" + to_str(int(g.get(1, 0))) + ":" +
+         to_str(float(g.get(2, 0.0))) + ":" + to_str(float(g.get(4, 0.0))) + ";"
+   }
+   out
+}
+
+mut path = ""
+for candidate in ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"] {
+   if path == "" && file_exists(candidate) { path = candidate }
+}
+def latin_path = "etc/assets/fonts/jetbrains.ttf"
+def ltr_alone = flat(shaper.shape(latin_path, 24, "AVATAR Wave"))
+assert(ltr_alone.len > 0, "LTR shaping")
+if path != "" {
+   def rtl_alone = flat(shaper.shape(path, 24, "مرحبا بالعالم"))
+   def kern_alone = flat(shaper.shape(path, 24, "AVATAR Wave To"))
+   mut round = 0
+   while round < 3 {
+      assert_eq(flat(shaper.shape(path, 24, "مرحبا بالعالم")), rtl_alone, "RTL result is independent of call order")
+      assert_eq(flat(shaper.shape(latin_path, 24, "AVATAR Wave")), ltr_alone, "LTR result after RTL")
+      assert_eq(flat(shaper.shape(path, 24, "AVATAR Wave To")), kern_alone, "GPOS kerning after RTL")
+      round += 1
+   }
+} else {
+   assert_eq(flat(shaper.shape(latin_path, 24, "AVATAR Wave")), ltr_alone, "repeat LTR shaping")
+}
+print("FONT-SHAPE-REENTRANT-OK")
+NY
+}

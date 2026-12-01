@@ -1,8 +1,10 @@
 ;; Keywords: factorization classical dixon euler gcd
-;; Reference:
-;; - J. D. Dixon, Asymptotically Fast Factorization of Integers.
+;; Dixon's random-squares integer factorization.
 ;; References:
+;; - J. D. Dixon, Asymptotically Fast Factorization of Integers.
 ;; - core.math.factorization
+;;
+;; Dixon's random-squares integer factorization.
 module core.math.factorization.classical.dixon(dixon_factor, euler_factor)
 use core.math.nt
 use core.math.scalar as math

@@ -1,0 +1,37 @@
+shape png_feature_matrix {
+  family "runtime/ui"
+  generator "regression"
+  features [ny png palette transparency packed grayscale sixteen-bit adam7]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "PNG-FEATURE-MATRIX-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.png as png
+
+fn check(str stem) {
+   def source = file_read("etc/labs/tests/code/probes/ui/fixtures/" + stem + ".png")
+   def expected = file_read("etc/labs/tests/code/probes/ui/fixtures/" + stem + ".rgba")
+   assert(is_ok(source) && is_ok(expected), "PNG fixture and independent RGBA oracle available")
+   def decoded = png.decode(unwrap(source))
+   assert(is_dict(decoded), "native PNG feature decode")
+   def pixels = decoded.get("data", 0)
+   def reference = unwrap(expected)
+   assert(int(decoded.get("channels")) == 4 && pixels.len == reference.len, "RGBA output length")
+   mut i = 0
+   while i < pixels.len {
+      assert(load8(pixels,i) == load8(reference,i), stem + " pixel mismatch at byte " + to_str(i))
+      i += 1
+   }
+}
+
+check("ui-png-gray1")
+check("ui-png-palette-trns")
+check("ui-png-gray16")
+check("ui-png-adam7")
+print("PNG-FEATURE-MATRIX-OK")
+NY
+}

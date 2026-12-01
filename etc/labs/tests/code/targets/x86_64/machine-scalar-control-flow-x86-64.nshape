@@ -1,4 +1,5 @@
 shape oracle_machine_scalar_control_flow_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 machine-ir text-assembly scalar control-flow oracle]

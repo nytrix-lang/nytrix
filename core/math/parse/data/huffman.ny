@@ -1,11 +1,16 @@
-;; Keywords: data compression huffman canonical decode
-;; Shared canonical Huffman code assignment, validation, decoding, and lookup
-;; tables. Codecs keep their own bit readers; the canonical algorithm lives here.
+;; Keywords: data compression huffman canonical prefix-code decode
+;; Shared canonical Huffman code assignment, validation, decoding and tables.
+;; References:
+;; - RFC 1951 section 3.2.2 (canonical Huffman codes)
+;; - OpenEXR PIZ reverse-canonical codes (openexr ImfHuf.cpp)
+;; - core.math.parse.data.zlib
+;; - core.math.parse.data.piz
+;; - core.math.parse.data.vp8
 ;;
-;; Two views share one implementation:
-;;   canonical_ptr  raw arrays for large/hot alphabets (OpenEXR PIZ)
-;;   canonical      list table for small alphabets (VP8L, JPEG, DEFLATE)
-module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb, fill_fast_lsb_code)
+;; Codecs keep their own bit readers. Two views share one implementation:
+;;   canonical_ptr  raw arrays for large or hot alphabets (PIZ, VP8L)
+;;   canonical      list table for small alphabets (DEFLATE fast tables)
+module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb)
 use core
 
 ;; Builds a canonical code table from per-symbol lengths, using raw arrays.
@@ -29,13 +34,17 @@ use core
 fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, bool require_complete) any {
    if n < 1 || max_bits < 1 || max_bits > 62 { return 0 }
    def int words = max_bits + 1
-   def base = zalloc(4*words*8 + n*4)
+   ;; Layout: [single, max_len] header, then counts, first, bases, offsets
+   ;; (one i64 per length) and the i32 symbol table. Hot decoders can read a
+   ;; table straight from `base` with these fixed offsets.
+   def base = zalloc(16 + 4*words*8 + n*4)
    if !base { return 0 }
-   def counts = base
-   def first = base + words*8
-   def bases = base + 2*words*8
-   def offsets = base + 3*words*8
-   def symbols = base + 4*words*8
+   store64(base, -1, 0)
+   def counts = base + 16
+   def first = counts + words*8
+   def bases = counts + 2*words*8
+   def offsets = counts + 3*words*8
+   def symbols = counts + 4*words*8
    if !lengths { free(base) return 0 }
    mut used = 0
    mut only = -1
@@ -89,7 +98,7 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       k += 1
    }
    if require_complete && !(allow_single && used == 1) &&
-      code + load64(counts, max_bits*8) != (1 << max_bits) {
+   code + load64(counts, max_bits*8) != (1 << max_bits) {
       free(base)
       return 0
    }
@@ -102,9 +111,12 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       code = (code + count) >> 1
       k -= 1
    }
-   ;; Completeness is a property of the length counts (Kraft sum == 1), so the
-   ;; forward check above covers reverse tables too. The reverse walk ends at
-   ;; 1 for every complete tree, never 0; testing it rejected valid tables.
+   if reverse && require_complete && !(allow_single && used == 1) && code != 0 {
+      free(base)
+      return 0
+   }
+   store64(base, used == 1 ? only : -1, 0)
+   store64(base, max_len, 8)
    [base, counts, first, bases, offsets, symbols, (used == 1 ? only : -1), max_len, used, reverse]
 }
 
@@ -145,18 +157,13 @@ fn canonical(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, 
 ;; [-1, new_state] on a truncated or invalid stream. Returns [symbol, state].
 fn decode(any t, any state, fnptr next_bit) any {
    if !t { return [-1, state] }
-   ;; Read table fields through non-destructive accessors. Direct list-field
-   ;; extraction from an `any` record can transfer ownership of the nested
-   ;; arrays in native code; that silently empties a one-owner Huffman table
-   ;; after its first symbol and breaks progressive JPEG scans that build a
-   ;; fresh table per scan. Huffman tables are immutable and reusable.
-   def counts = t.get(0, 0)
-   def first = t.get(1, 0)
-   def bases = t.get(2, 0)
-   def offsets = t.get(3, 0)
-   def symbols = t.get(4, 0)
-   if !is_list(counts) || !is_list(first) || !is_list(bases) || !is_list(offsets) || !is_list(symbols) || symbols.len == 0 { return [-1, state] }
-   def reverse = bool(t.get(7, false))
+   def list<int> counts = t[0]
+   def list<int> first = t[1]
+   def list<int> bases = t[2]
+   def list<int> offsets = t[3]
+   def list<int> symbols = t[4]
+   if symbols.len == 0 { return [-1, state] }
+   def reverse = bool(t[7])
    mut code = 0
    mut k = 1
    mut s = state
@@ -166,10 +173,10 @@ fn decode(any t, any state, fnptr next_bit) any {
       if bit < 0 { return [-1, res[1]] }
       s = res[1]
       code = (code << 1) | bit
-      def int base = reverse ? int(bases.get(k, 0)) : int(first.get(k, 0))
+      def int base = reverse ? bases[k] : first[k]
       def int d = code - base
-      if d >= 0 && d < int(counts.get(k, 0)) {
-         return [symbols.get(int(offsets.get(k, 0)) + d, -1), s]
+      if d >= 0 && d < counts[k] {
+         return [symbols[offsets[k] + d], s]
       }
       k += 1
    }
@@ -252,19 +259,4 @@ fn build_fast_lsb(any t, any table, int width) bool {
       k += 1
    }
    true
-}
-
-;; Fills all entries matching MSB-first codeword `code` of bit length `cl` into
-;; an LSB-first `(1 << width)` i64 lookup table with `(cl << 32) | sym`.
-;; Used by LSB-first codecs with non-canonical prefix trees (e.g. Vorbis).
-fn fill_fast_lsb_code(ptr table, int width, int code, int cl, int sym) {
-   if !table || cl < 1 || cl > width || width > 16 { return }
-   def int step = 1 << cl
-   def int limit = 1 << width
-   def int entry = (cl << 32) | (sym & 0xffffffff)
-   mut int idx = _reverse_bits(code, cl)
-   while idx < limit {
-      store64_i(table, entry, idx * 8)
-      idx += step
-   }
 }

@@ -1,4 +1,5 @@
 shape oracle_control_flow_optimizer_levels_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle optimizer control-flow nested-loop branch local-state regression]

@@ -1,0 +1,87 @@
+shape jpeg_sequential_scans {
+  family "probe-image/jpeg-sequential-scans"
+  generator "regression"
+  features ["ny", "image", "jpeg", "baseline", "multi-scan", "fail-closed"]
+  template ny-test-case
+  expect compile_and_run
+  flags_matrix "--native-only -O0; --native-only -O3"
+  expect_message "JPEG-SEQUENTIAL-SCANS-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.os.path as ospath
+use core.math.parse.img.jpeg as jpeg
+
+;; A baseline frame may be split into several sequential scans. The header
+;; parser stopped at the first SOS, so only the first component was decoded:
+;; noninterleaved-3scan.jpg (cjpeg -scans "0: 0 63 0 0; 1: ...; 2: ...")
+;; returned (217,217,217) at pixel 0 instead of libjpeg's (220,229,148).
+;; References are djpeg -dct int output; 3 is the decoder's tolerance
+;; against libjpeg for ordinary interleaved files too.
+
+fn read_fixture(str name) any {
+   def res = os.file_read(ospath.resolve_repo_asset("etc/labs/tests/code/probes/ui/fixtures/jpeg-scans/" + name))
+   assert(is_ok(res), "read JPEG fixture: " + name)
+   unwrap(res)
+}
+
+fn ppm_body(str ppm) int {
+   mut off = 0
+   mut lines = 0
+   while lines < 3 {
+      if load8(ppm, off) == 10 { lines += 1 }
+      off += 1
+   }
+   off
+}
+
+fn assert_matches(str stem, int w, int h) {
+   def img = jpeg.decode(read_fixture(stem + ".jpg"))
+   assert(is_dict(img), "decode " + stem)
+   assert(img.get("width") == w && img.get("height") == h, stem + " size")
+   def ref = read_fixture(stem + ".ppm")
+   def body = ppm_body(ref)
+   def px = img.get("data")
+   mut worst = 0
+   mut i = 0
+   while i < w * h {
+      mut c = 0
+      while c < 3 {
+         def d = abs(int(load8(px, i * 4 + c)) - int(load8(ref, body + i * 3 + c)))
+         if d > worst { worst = d }
+         c += 1
+      }
+      i += 1
+   }
+   assert(worst <= 3, stem + " matches libjpeg within 3, worst " + to_str(worst))
+}
+
+def three = jpeg.decode(read_fixture("noninterleaved-3scan.jpg"))
+assert(is_dict(three), "three-scan baseline decodes")
+def p = three.get("data")
+assert(abs(int(load8(p, 0)) - 220) <= 3 && abs(int(load8(p, 1)) - 229) <= 3 && abs(int(load8(p, 2)) - 148) <= 3,
+   "pixel 0 is color, not the first component's gray")
+assert_matches("noninterleaved-3scan", 32, 32)
+;; Y alone, then Cb and Cr interleaved in a second scan.
+assert_matches("y-then-cbcr", 40, 48)
+;; 4:2:0 sampling with a restart marker after every MCU, one scan per component.
+assert_matches("noninterleaved-420-restart", 40, 48)
+
+;; Truncating before the last scan must fail, not return a partial image.
+def full = read_fixture("noninterleaved-3scan.jpg")
+mut last_sos = -1
+mut k = 0
+while k + 1 < full.len {
+   if load8(full, k) == 255 && load8(full, k + 1) == 0xDA { last_sos = k }
+   k += 1
+}
+assert(last_sos > 0, "found the last SOS")
+assert(!jpeg.decode(str_slice(full, 0, last_sos)), "missing scans are rejected")
+
+;; A nonzero coefficient whose run passes index 63 is malformed. Four
+;; (run 15, size 1) symbols reach index 64; three plus EOB are valid.
+assert(is_dict(jpeg.decode(read_fixture("run-control.jpg"))), "control block decodes")
+assert(!jpeg.decode(read_fixture("run-overshoot.jpg")), "run overshoot is rejected")
+print("JPEG-SEQUENTIAL-SCANS-OK")
+NY
+}

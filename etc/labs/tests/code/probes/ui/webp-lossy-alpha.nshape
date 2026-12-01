@@ -1,0 +1,56 @@
+shape webp_lossy_alpha {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy alpha raw compressed filtering]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-ALPHA-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as img
+
+fn check_file(str name) {
+   def prefix = "etc/labs/tests/code/probes/ui/fixtures/" + name
+   def compressed = file_read(prefix + ".webp")
+   def reference = file_read(prefix + ".rgba")
+   assert(is_ok(compressed) && is_ok(reference), "lossy-alpha fixture readable")
+   def expected = unwrap(reference)
+   def decoded = webp.decode(unwrap(compressed))
+   assert(is_dict(decoded), "native WebP reads lossy alpha")
+   assert(int(decoded.get("width")) == 37 && int(decoded.get("height")) == 29, "alpha frame dimensions")
+   def pixels = decoded.get("data")
+   assert(is_str(pixels) && pixels.len == expected.len, "RGBA output size")
+   mut i = 0
+   while i < pixels.len {
+      def difference = int(load8(pixels, i)) - int(load8(expected, i))
+      if (i & 3) == 3 {
+         assert(difference == 0, "alpha channel matches decoded image exactly")
+      } else {
+         assert(difference >= -1 && difference <= 1, "VP8 RGB within one rounding unit")
+      }
+      i += 1
+   }
+   def via_loader = img.load(prefix + ".webp")
+   assert(is_dict(via_loader), "generic image loader accepts native WebP alpha")
+}
+
+check_file("ui-vp8-alpha-60")
+check_file("ui-vp8-alpha-85")
+check_file("ui-vp8-alpha-100")
+check_file("ui-vp8-alpha-raw0")
+check_file("ui-vp8-alpha-raw1")
+check_file("ui-vp8-alpha-raw2")
+check_file("ui-vp8-alpha-raw3")
+def malformed = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-alpha-85.webp")
+assert(is_ok(malformed), "invalid ALPH fixture available")
+def invalid = unwrap(malformed)
+;; ALPH payload begins after RIFF(12) and VP8X(18) plus the ALPH header(8).
+store8(invalid, 2, 38)
+assert(webp.decode(invalid) == 0, "reject an unsupported ALPH compression method")
+print("WEBP-LOSSY-ALPHA-OK")
+NY
+}

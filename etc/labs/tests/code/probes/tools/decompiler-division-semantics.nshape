@@ -183,8 +183,10 @@ assert(joined_lane_bucket.get("defs",[]).len == 1 && joined_lane_bucket.get("use
 def before_code = a.unhex("01f8c3")
 def before_bin = {"ok":true,"header":{"machine":"x86_64","bits":64,"entry":4096},"data":before_code,"sections":[],"segments":[{"index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,"filesz":before_code.len,"memsz":before_code.len,"load":true}],"functions":[{"name":"use_before_def","value":4096,"size":before_code.len}]}
 def before_ssa = d.ssa(before_bin,4096)
-assert(before_ssa.get("liveins",dict()).contains("eax"),"read-modify-write EAX has a live-in")
-assert(before_ssa.get("liveins",dict()).contains("edi"),"source EDI has a live-in")
+;; The SSA storage unit is the architectural parent, so the EAX/EDI views
+;; live in through RAX/RDI.
+assert(before_ssa.get("liveins",dict()).contains("rax"),"read-modify-write EAX has a live-in on its parent RAX")
+assert(before_ssa.get("liveins",dict()).contains("rdi"),"source EDI has a live-in on its parent RDI")
 assert(before_ssa.get("def_count",0) > 0 && before_ssa.get("use_count",0) > 0,"use-before-def still has complete SSA records")
 ;; A loop header has an entry predecessor and a backedge. Its phi must retain
 ;; both the incoming initial value and the loop-carried value.
@@ -199,13 +201,13 @@ assert(saw_backedge,"loop CFG retains its backedge")
 def loop_ssa = d.ssa(loop_bin,4096)
 mut loop_phi = false
 for phi in loop_ssa.get("phis",[]) {
-   if phi.get("symbol","") == "eax" && int(phi.get("block",0)) == 4098 {
+   if phi.get("symbol","") == "rax" && int(phi.get("block",0)) == 4098 {
       loop_phi = int(phi.get("incoming_count",0)) == 2 &&
          int(phi.get("resolved_incoming_count",0)) == 2 &&
          int(phi.get("unresolved_incoming_count",-1)) == 0
    }
 }
-assert(loop_phi,"loop-carried EAX phi has entry and backedge values")
+assert(loop_phi,"loop-carried EAX parent (RAX) phi has entry and backedge values")
 ;; Compile and execute the same divergent partial-register sequence as a real
 ;; ELF function. Compare native results with Unicorn's architectural RAX state
 ;; and require the production SSA graph to retain the two branch definitions.

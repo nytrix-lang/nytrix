@@ -1,0 +1,43 @@
+shape module_unary_neg_ternary_raw {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "ternary", "abi"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 180
+  expect compile_and_run
+  expect_message "UNARY-NEG-TERNARY-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; In an imported module file the HM facts that classify `-a` are not
+;; available to the native lowering, so `a < 0 ? -a : a` joined a RAW arm
+;; with an UNKNOWN one and the result went through the low-bit tag guess:
+;; every odd result came back halved on the JIT routes (7 -> 3), which broke
+;; FreeType-style fixed-point helpers (FT_DivFix) and silently scaled glyphs.
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-neg-ternary-" + to_str(pid())
+def mod_path = dir + "/negmod.ny"
+def main_path = dir + "/main.ny"
+run_capture(["mkdir", "-p", dir], [], nil, false)
+defer {
+   file_remove(mod_path)
+   file_remove(main_path)
+}
+def mod_src = "module negmod(absmul, divfix)\nuse core\nfn absmul(int a, int b) int {\n   def ua = a < 0 ? -a : a\n   ua * 10 + b\n}\nfn divfix(int a, int b) int {\n   mut s = 1\n   mut ua = a\n   if ua < 0 {\n      ua = -ua\n      s = -s\n   }\n   def q = ((ua << 16) + (b >> 1)) / b\n   s < 0 ? -q : q\n}\n"
+def main_src = "use core\nuse core.os (env)\nuse negmod\ndef k = env(\"NEG_K\").len\nprint(negmod.absmul(7 * k, 3), negmod.absmul(-7 * k, 3), negmod.divfix(7 * k, 3), negmod.divfix(-7 * k, 3), negmod.divfix(1024 * k, 1000))\n"
+assert(is_ok(file_write(mod_path, mod_src)), "write module")
+assert(is_ok(file_write(main_path, main_src)), "write main")
+def want = "73 73 152917 -152917 67109"
+for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=llvm", "--jit"], ["--run=aot"]] {
+   mut args = [ny]
+   for flag in route { args = args.append(flag) }
+   def out = run_capture(["env", "NEG_K=x"] + args.append(main_path), [], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   assert(out.get("code", 127) == 0 && text.contains(want), "route " + to_str(route) + " -> " + text + to_str(out.get("stderr", "")))
+}
+print("UNARY-NEG-TERNARY-OK")
+NY
+}

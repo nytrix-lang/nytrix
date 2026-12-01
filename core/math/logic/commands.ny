@@ -1,5 +1,7 @@
 ;; Keywords: reasoning command macro comptime metadata generated module LSP
 ;; Ordinary module-defined reasoning commands backed by the syntax registry.
+;; References:
+;; - core.math.logic
 module core.math.logic.commands(
    new_registry, register, standard_registry, run, metadata, names)
 use core

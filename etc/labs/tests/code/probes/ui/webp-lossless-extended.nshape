@@ -1,0 +1,57 @@
+shape webp_lossless_extended {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native lossless lz77 transforms palette alpha]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSLESS-EXTENDED-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.data.vp8 as vp8
+use core.math.parse.img.webp as webp
+
+fn checksum(str rgba) int {
+   mut int s = 0
+   mut i = 0
+   while i < rgba.len {
+      s = (s + (i + 1) * load8(rgba, i)) % 2147483647
+      i += 1
+   }
+   s
+}
+
+fn check_file(str name, str reference_name, int width, int height, int expected) {
+   def filename = "etc/labs/tests/code/probes/ui/fixtures/" + name
+   def r = file_read(filename)
+   assert(is_ok(r), "lossless WebP fixture readable")
+   def encoded = unwrap(r)
+   def image = vp8.decode_lossless(encoded, 20, encoded.len - 20)
+   assert(is_dict(image), "native VP8L decoder accepts sample")
+   assert(int(image.get("width")) == width && int(image.get("height")) == height, "VP8L sample dimensions")
+   def bytes = image.get("data")
+   assert(is_str(bytes) && bytes.len == width * height * 4, "VP8L sample output RGBA")
+   def reference_path = "etc/labs/tests/code/probes/ui/fixtures/" + reference_name
+   def reference_read = file_read(reference_path)
+   assert(is_ok(reference_read), "independent Pillow RGBA reference readable")
+   def reference = unwrap(reference_read)
+   assert(is_str(reference) && reference.len == bytes.len, "Pillow RGBA reference length")
+   assert(bytes == reference, "VP8L output matches independent Pillow bytes exactly")
+   assert(checksum(bytes) == expected, "VP8L pixels match independent reference")
+   def public_image = webp.decode(encoded)
+   assert(is_dict(public_image), "public WebP route decodes VP8L sample")
+   def public_bytes = public_image.get("data", 0)
+   assert(is_str(public_bytes) && public_bytes == reference, "public WebP route matches Pillow RGBA bytes")
+}
+
+;; .rgba fixtures are independent Pillow decodes (libwebp 1.6.0) of saved WebP bytes.
+check_file("ui-vp8l-gradient.webp", "ui-vp8l-gradient.rgba", 37, 31, 1701962548)
+check_file("ui-vp8l-stripes.webp", "ui-vp8l-stripes.rgba", 77, 41, 1871842852)
+;; Encoder may canonicalize the RGB channels of fully transparent pixels;
+;; reference hashes are computed by independently decoding saved .webp bytes.
+check_file("ui-vp8l-alpha.webp", "ui-vp8l-alpha.rgba", 31, 27, 734700297)
+print("WEBP-LOSSLESS-EXTENDED-OK")
+NY
+}

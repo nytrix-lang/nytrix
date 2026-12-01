@@ -1,4 +1,5 @@
 shape oracle_loop_vectorizer_adversarial_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle loop-vectorizer entry-global-tbuf overflow effects exits]

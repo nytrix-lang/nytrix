@@ -1,5 +1,7 @@
 ;; Keywords: compiler cache bitcode
 ;; Build-time validator for shared-core bitcode cache identity.
+;; References:
+;; - core.compiler.tools
 module core.compiler.tools.core_bc_cache
 use core
 use core.os (args, file_exists, file_read, exit)

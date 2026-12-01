@@ -1,5 +1,8 @@
 ;; Keywords: render terminal tty tui ansi backend input
 ;; Terminal backend state for the CPU renderer: selection, raw input, and
+;; References:
+;; - core.os.ui.render
+;;
 ;; true-color presentation. It does not import the renderer, so the renderer
 ;; can drive it from init_window/end_frame/window_should_close.
 module core.os.ui.render.tty(

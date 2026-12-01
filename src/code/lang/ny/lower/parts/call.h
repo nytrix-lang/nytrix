@@ -36,6 +36,64 @@ static int nyr_raw_byte_address(nyr_builder_t *b, int base, int offset) {
   return nyr_emit_add_i64(b, base, offset);
 }
 
+/*
+ * 16- and 32-bit accesses through a statically typed raw `ptr` lower to a
+ * sized NYIR load/store, exactly as load8/store8 already do.  The runtime
+ * helpers (rt_load32_idx & co.) exist for `any` carriers that may name a
+ * managed object; on a raw pointer they only added a registry probe per
+ * access (~12 ns, 25x a direct store).  Safe-heap builds keep the checked
+ * address through nyr_raw_byte_address.  NYTRIX_NO_RAW_SIZED_MEM=1 restores
+ * the helper route for A/B.
+ */
+static bool nyr_raw_sized_mem_ok(nyr_builder_t *b, const expr_t *addr_expr) {
+  static int disabled = -1;
+  if (disabled < 0)
+    disabled = ny_env_enabled("NYTRIX_NO_RAW_SIZED_MEM") ? 1 : 0;
+  return !disabled && addr_expr && nyr_expr_is_ptr(b, addr_expr) &&
+         !nyr_expr_is_any(b, addr_expr);
+}
+
+static int nyr_emit_sized_load(nyr_builder_t *b, int addr, unsigned flags) {
+  int value = nyr_ir_emit(&b->nyir, (nyr_inst_t){.op = NYIR_LOAD_I64,
+                                                 .dst = -1,
+                                                 .a = addr,
+                                                 .b = -1,
+                                                 .scalar_class =
+                                                     NYIR_SCALAR_I64_RAW,
+                                                 .flags = flags});
+  if (value < 0)
+    nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
+  return value;
+}
+
+static bool nyr_emit_sized_store(nyr_builder_t *b, int addr, int value,
+                                 unsigned flags) {
+  size_t before = b->nyir.len;
+  nyr_ir_emit(&b->nyir, (nyr_inst_t){.op = NYIR_STORE_I64,
+                                     .dst = -1,
+                                     .a = addr,
+                                     .b = -1,
+                                     .c = value,
+                                     .flags = flags});
+  return b->nyir.len != before || nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
+}
+
+/*
+ * True when a lowered address must be decoded from the dynamic carrier.  The
+ * semantic `any` probe sees through a `def ptr p = list.get(i)` local only to
+ * its HM type, so every use of such a local re-ran rt_any_to_i64 (a registry
+ * probe per byte in image loops).  A value the lowering already holds as a
+ * raw pointer or raw integer is never tagged: decoding it again is at best
+ * redundant and, for an odd raw word, wrong.
+ */
+static bool nyr_addr_needs_any_decode(nyr_builder_t *b, const expr_t *expr,
+                                      int value) {
+  if (value < 0 || !nyr_expr_is_any(b, expr))
+    return false;
+  nyr_scalar_class_t cls = nyr_value_scalar_class(b, value);
+  return cls != NYIR_SCALAR_POINTER && cls != NYIR_SCALAR_I64_RAW;
+}
+
 static inline bool nyr_size_fits_i64(size_t n) {
   return n <= (size_t)INT64_MAX;
 }
@@ -2319,7 +2377,7 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
       e->as.call.args.len == 2 && !e->as.call.args.data[0].name &&
       !e->as.call.args.data[1].name) {
     int ptr = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (ptr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, ptr))
       ptr = nyr_emit_runtime_call(b, "rt_any_to_i64", ptr, -1, -1, 1,
                                   NYIR_SCALAR_I64_RAW);
     int off =
@@ -4442,7 +4500,7 @@ ordinary_call:
     /* An address read back from a dict or list arrives as a tagged `any`
      * integer.  Decode it as the integer load/store helpers do; otherwise
      * the f32 bridge reads 0 and the f64 path dereferences addr*2+1. */
-    if (addr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr))
       addr = nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int idx = e->as.call.args.len == (store ? 3u : 2u)
@@ -8793,6 +8851,15 @@ ordinary_call:
         is_raw_int_arg = true;
         is_any_arg = false;
       }
+      /* A root global whose cell is dynamic (`mut any`, or an untyped
+       * `mut g = 0` later assigned a dict or string) keeps the literal's int
+       * semantic rep; the cell holds a tagged value, so format it as any. */
+      if (is_raw_int_arg && arg->kind == NY_E_IDENT && arg->as.ident.name &&
+          !nyr_find_local_nearest(b, arg->as.ident.name) &&
+          nyr_global_declared_any(b, arg->as.ident.name)) {
+        is_raw_int_arg = false;
+        is_any_arg = true;
+      }
       if (!is_raw_int_arg && arg && arg->kind == NY_E_INDEX) {
         const expr_t *literal_target =
             nyr_resolve_list_literal(b, arg->as.index.target, 0);
@@ -8982,13 +9049,24 @@ ordinary_call:
         if (raw < 0)
           return -1;
         arg_rendered_cstr = true;
+        /* Rendered: no later branch may format the string pointer again
+         * (an untyped `mut q = 0` reassigned a dict kept is_raw_int_arg and
+         * printed the text's address). */
+        bare_raw_integer_print = false;
+        is_any_arg = false;
+        is_raw_int_arg = false;
+        is_list_arg = false;
+        is_tuple_arg = false;
+        is_f64_arg = false;
+        is_f32_arg = false;
+        is_bool = false;
       }
       /* The source classifier can miss a dispatched member/operator call
        * whose selected implementation has an f64 return ABI.  The defining
        * NYIR instruction is authoritative after lowering; use its scalar
        * class to keep print on the floating ABI instead of rendering IEEE
        * bits as an integer. */
-      if (!is_bool && !is_f64_arg && !is_f32_arg) {
+      if (!is_bool && !is_f64_arg && !is_f32_arg && !arg_rendered_cstr) {
         for (size_t ni = b->nyir.len; ni > 0; --ni) {
           const nyr_inst_t *def = &b->nyir.data[ni - 1];
           if (def->dst != raw)
@@ -9033,7 +9111,8 @@ ordinary_call:
         raw = nyr_emit_runtime_call(b, "rt_tbuf_to_cstr", raw, -1, -1, 1, 0);
         if (raw < 0)
           return -1;
-      } else if (arg_arith_raw && !is_f64_arg && !is_f32_arg) {
+      } else if (arg_arith_raw && !is_f64_arg && !is_f32_arg &&
+                 !arg_rendered_cstr) {
         if (!bare_raw_integer_print) {
           raw =
               nyr_emit_runtime_call(b, "rt_i64_to_cstr_raw", raw, -1, -1, 1, 0);
@@ -9559,7 +9638,7 @@ ordinary_call:
              -1;
     }
     int addr = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (addr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr))
       addr = nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int index = e->as.call.args.len > 1
@@ -9588,7 +9667,7 @@ ordinary_call:
              -1;
     }
     int base = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (base >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, base))
       base = nyr_emit_runtime_call(b, "rt_any_to_i64", base, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int offset = e->as.call.args.len == 2
@@ -9602,6 +9681,12 @@ ordinary_call:
                                      NYIR_SCALAR_I64_RAW);
       if (offset < 0)
         return -1;
+    }
+    if (nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+      int raw_addr = nyr_raw_byte_address(b, base, offset);
+      return raw_addr < 0 ? -1
+                          : nyr_emit_sized_load(b, raw_addr,
+                                                NYIR_INST_F_MEM_U16);
     }
     int addr = nyr_emit_add_i64(b, base, offset);
     int zero = nyr_emit_const(b, 0);
@@ -9628,7 +9713,7 @@ ordinary_call:
              -1;
     }
     int addr = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (addr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr))
       addr = nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     size_t value_index = intrinsic ? 2u : 1u;
@@ -9668,7 +9753,7 @@ ordinary_call:
     size_t value_index = intrinsic ? 2u : 1u;
     size_t index_index = intrinsic ? 1u : 2u;
     int addr = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (addr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr))
       addr = nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int value = nyr_lower_int_value(b, e->as.call.args.data[value_index].val);
@@ -9678,6 +9763,13 @@ ordinary_call:
             : nyr_emit_const(b, 0);
     if (addr < 0 || value < 0 || index < 0)
       return -1;
+    if (nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+      int raw_addr = nyr_raw_byte_address(b, addr, index);
+      return raw_addr < 0 ||
+                     !nyr_emit_sized_store(b, raw_addr, value, NYIR_INST_F_MEM_U16)
+                 ? -1
+                 : value;
+    }
     int effective = nyr_emit_add_i64(b, addr, index);
     int one = nyr_emit_const(b, 1);
     int shifted = one < 0
@@ -9709,7 +9801,7 @@ ordinary_call:
     size_t value_index = intrinsic ? 2u : 1u;
     size_t index_index = intrinsic ? 1u : 2u;
     int addr = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    if (addr >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr))
       addr = nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int value = nyr_lower_int_value(b, e->as.call.args.data[value_index].val);
@@ -9719,6 +9811,13 @@ ordinary_call:
             : nyr_emit_const(b, 0);
     if (addr < 0 || value < 0 || index < 0)
       return -1;
+    if (nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+      int raw_addr = nyr_raw_byte_address(b, addr, index);
+      return raw_addr < 0 ||
+                     !nyr_emit_sized_store(b, raw_addr, value, NYIR_INST_F_MEM_I32)
+                 ? -1
+                 : value;
+    }
     int effective = nyr_emit_add_i64(b, addr, index);
     int one = nyr_emit_const(b, 1);
     int shifted = one < 0
@@ -9748,7 +9847,7 @@ ordinary_call:
     int base = nyr_lower_expr(b, e->as.call.args.data[0].val);
     /* Dictionary/list-held addresses use the dynamic integer carrier, as
      * they do for 64-bit loads. Decode it before adding a byte offset. */
-    if (base >= 0 && nyr_expr_is_any(b, e->as.call.args.data[0].val))
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, base))
       base = nyr_emit_runtime_call(b, "rt_any_to_i64", base, -1, -1, 1,
                                    NYIR_SCALAR_I64_RAW);
     int offset = e->as.call.args.len == 2
@@ -9763,6 +9862,16 @@ ordinary_call:
                                      NYIR_SCALAR_I64_RAW);
       if (offset < 0)
         return -1;
+    }
+    if (nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+      /* MEM_I32 sign-extends; load32 is unsigned.  The machine lowering
+       * folds the mask into a zero-extending 32-bit load. */
+      int raw_addr = nyr_raw_byte_address(b, base, offset);
+      int loaded = raw_addr < 0 ? -1
+                                : nyr_emit_sized_load(b, raw_addr,
+                                                      NYIR_INST_F_MEM_I32);
+      int mask = loaded < 0 ? -1 : nyr_emit_const(b, 0xffffffffLL);
+      return mask < 0 ? -1 : nyr_emit_binop(b, NYIR_AND_I64, loaded, mask);
     }
     int addr = nyr_emit_add_i64(b, base, offset);
     int zero = nyr_emit_const(b, 0);
@@ -9800,7 +9909,7 @@ ordinary_call:
      * tag bits (the remote-socket server thread's store64 through an
      * args.get slot). Proven raw pointers skip the decode.
      */
-    if (nyr_expr_is_any(b, e->as.call.args.data[0].val)) {
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr)) {
       int decoded =
           nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1, 0);
       if (decoded < 0)
@@ -9862,7 +9971,7 @@ ordinary_call:
      * bits (the remote-socket server thread crashed storing through an
      * args.get slot). Proven raw pointers skip the decode.
      */
-    if (nyr_expr_is_any(b, e->as.call.args.data[0].val)) {
+    if (nyr_addr_needs_any_decode(b, e->as.call.args.data[0].val, addr)) {
       int decoded =
           nyr_emit_runtime_call(b, "rt_any_to_i64", addr, -1, -1, 1, 0);
       if (decoded < 0)
@@ -9877,8 +9986,12 @@ ordinary_call:
      * but function values already contain their code address. Interpreting
      * an odd callback address as a tagged integer halves it, corrupting C
      * listener tables such as wl_registry_listener. */
+    /* Decode by the lowered value's class: `def q = load64(p, 8)` is
+     * semantically dynamic, but `q + 1` lowers to a raw add, and decoding
+     * that word again stored v/2 (an incremented 0 stayed 0). */
     if (value_expr && nyr_expr_is_any(b, value_expr) &&
-        !nyr_expr_is_callable_value(b, value_expr)) {
+        !nyr_expr_is_callable_value(b, value_expr) &&
+        nyr_value_scalar_class(b, value) != NYIR_SCALAR_I64_RAW) {
       value = nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1, 0);
       if (value < 0)
         return -1;
@@ -10197,6 +10310,12 @@ ordinary_call:
                  : (e->as.call.callee->kind == NY_E_IDENT
                         ? nyr_find_user_function_for_arity(b, name, call_argc)
                         : nyr_find_user_function(b, name)));
+  if (getenv("NYDBG_CALLEE") && name && strstr(name, "str."))
+    fprintf(stderr, "[callee] fn=%s name=%s direct=%s(%d) sem=%s(%d) chosen=%s\n",
+            b->current_fn_name ? b->current_fn_name : "?", name,
+            direct_callee_fn && direct_callee_fn->as.fn.name ? direct_callee_fn->as.fn.name : "-", direct_callee_accepts,
+            semantic_callee_fn && semantic_callee_fn->as.fn.name ? semantic_callee_fn->as.fn.name : "-", semantic_callee_accepts,
+            callee_fn && callee_fn->as.fn.name ? callee_fn->as.fn.name : "-");
   /* An `extern` the caller's own source declares names the C symbol: a
    * same-leaf function elsewhere in the program (the window `close`, the
    * stdlib `cstr_dup` for `dup`) must not capture the call. */
@@ -14259,6 +14378,22 @@ ordinary_call:
     symbol = nyr_builder_own_string(
         b, ny_native_emitted_fn_name(ny_native_fn_index_for(b), b->prog,
                                      b->options, callee_fn));
+  /* An attached method of an imported module is defined under its emitted,
+   * module-qualified name (`strx.str.shout`). Binding the call to the bare
+   * declaration spelling (`str.shout`) only resolved on the native route,
+   * which matches by suffix; LLVM bound a different same-leaf function and
+   * read the expanded string arguments with the wrong ABI. */
+  else if (!ext && !runtime_symbol && !decl_symbol && callee_fn && symbol &&
+           callee_fn->as.fn.name && strcmp(symbol, callee_fn->as.fn.name) == 0 &&
+           strchr(callee_fn->as.fn.name, '.')) {
+    const char *emitted = ny_native_emitted_fn_name(
+        ny_native_fn_index_for(b), b->prog, b->options, callee_fn);
+    size_t el = emitted ? strlen(emitted) : 0;
+    size_t sl = strlen(symbol);
+    if (emitted && el > sl + 1 && emitted[el - sl - 1] == '.' &&
+        strcmp(emitted + el - sl, symbol) == 0)
+      symbol = nyr_builder_own_string(b, emitted);
+  }
   /* Trace return intrinsics have a tagged interpreter entry and a raw native
    * scalar ABI. A generated declaration's link_name otherwise wins above
    * the runtime alias and calls the tagged helper with a raw NYIR argument.

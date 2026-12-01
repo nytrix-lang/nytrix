@@ -1,4 +1,5 @@
 shape wasm32_selected_static_panic_messages_preserve_the_runtime_branch {
+  requires_tools "wasmtime wat2wasm"
   family "runtime/compiler"
   generator "regression"
   features ["ny", "test", "wasm", "runtime", "panic", "conditional"]

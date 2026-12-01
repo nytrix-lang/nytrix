@@ -1,5 +1,10 @@
 ;; Keywords: render opengl gl buffer vbo ibo static
-;; References: core.os.ui.render.gl.state core.os.ui.render.gl.texture
+;; OpenGL vertex and index buffer creation for static geometry.
+;; References:
+;; - core.os.ui.render.gl.state
+;; - core.os.ui.render.gl.texture
+;;
+;; OpenGL vertex and index buffer creation for static geometry.
 module core.os.ui.render.gl.buffer(base, bytes, cp, create_static_buffer, create_static_index_buffer, create_static_indexed_buffer, destroy_static_buffer, draw_static_buffer, draw_static_buffer_indexed, draw_static_buffer_indexed_raw, draw_static_buffer_raw, h, ib, id, idx_ty, sip, sp, stride, use_u32, vb)
 use core
 use core.math

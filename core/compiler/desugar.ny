@@ -1,5 +1,8 @@
 ;; Keywords: desugar compound assignment frontend differential ny-desugar
 ;; The Ny implementation of the compound-assignment desugar pass.
+;; References:
+;; - core.compiler
+;;
 ;;
 ;; The in-parser C desugar (parse/stmt/dispatch.c) is the differential
 ;; reference.  This

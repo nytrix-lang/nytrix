@@ -1,0 +1,74 @@
+shape gif_safety {
+  family "runtime/ui"
+  generator "regression"
+  features [ny gif lzw malformed interlace palette bounds]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "GIF-SAFETY-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.gif as gif
+
+def root = "etc/labs/tests/code/probes/ui/fixtures/"
+fn fixture(str name) str {
+   def r = file_read(root + name)
+   assert(is_ok(r), "fixture read")
+   unwrap(r)
+}
+fn copy_bytes(str src) str {
+   def p = malloc(src.len + 32)
+   assert(p, "mutation allocation")
+   memcpy(p, src, src.len)
+   init_str(p, src.len)
+}
+fn expect_pixels(str stem, int w, int h) {
+   def src = fixture(stem + ".gif")
+   def expected = fixture(stem + ".rgba")
+   def decoded = gif.decode(src)
+   assert(is_dict(decoded), "valid GIF decodes")
+   assert(int(decoded.get("width")) == w && int(decoded.get("height")) == h, "GIF dimensions")
+   def pixels = decoded.get("data")
+   assert(is_str(pixels) && pixels.len == w*h*4, "GIF RGBA length")
+   assert(memcmp(pixels, expected, expected.len) == 0, "Pillow RGBA reference exact")
+}
+expect_pixels("ui-gif-palette", 4, 3)
+expect_pixels("ui-gif-interlace", 19, 17)
+expect_pixels("ui-gif-transparency", 3, 2)
+
+def sb_missing = gif._g_sb("\x03\x01\x02\x03", 0)
+assert(!is_dict(sb_missing), "sub-block requires terminator")
+def sb_truncated = gif._g_sb("\x04\x01\x02", 0)
+assert(!is_dict(sb_truncated), "sub-block length is bounded")
+assert(!is_str(gif._g_lzw_dec("\x04", 1, 1)), "LZW minimum code size below 2")
+assert(!is_str(gif._g_lzw_dec("\x04", 9, 1)), "LZW minimum code size above 8")
+assert(!is_str(gif._g_lzw_dec("\x04", 2, 1)), "LZW requires EOI after complete pixels")
+assert(!is_str(gif._g_lzw_dec("\x3c", 2, 1)), "LZW impossible code rejected")
+assert(!is_str(gif._g_di("abc", 2, 2)), "interlace requires complete source pixels")
+
+def valid = fixture("ui-gif-transparency.gif")
+def short_header = copy_bytes(valid)
+store8(short_header, 0, 0)
+assert(!gif.decode(short_header), "bad signature rejected")
+def truncated_gct = copy_bytes(valid)
+store8(truncated_gct, truncated_gct.len-1, 0)
+def huge = copy_bytes(valid)
+store8(huge, 255, 6)
+store8(huge, 255, 7)
+assert(!gif.decode(huge), "oversized logical screen rejected")
+def no_trailer = copy_bytes(valid)
+store8(no_trailer, 0, 0, no_trailer.len-1)
+assert(!gif.decode(no_trailer), "missing trailer rejected")
+def bad_gce = copy_bytes(valid)
+mut int gce = 13 + 768
+assert(load8(bad_gce, gce) == 0x21 && load8(bad_gce, gce+1) == 0xF9, "fixture contains GCE")
+store8(bad_gce, 3, gce+2)
+assert(!gif.decode(bad_gce), "GCE size must be four")
+def truncated_gce = copy_bytes(valid)
+store8(truncated_gce, 255, gce+6)
+assert(!gif.decode(truncated_gce), "GCE terminator must be present")
+
+print("GIF-SAFETY-OK")
+NY
+}

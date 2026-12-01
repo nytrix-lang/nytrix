@@ -1,0 +1,38 @@
+shape webp_lossy_large {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy large-image]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-LARGE-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.math.parse.img.webp as webp
+
+def input = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-large.webp")
+assert(is_ok(input), "large native WebP fixture readable")
+def img = webp.decode(unwrap(input))
+assert(is_dict(img), "native VP8 decodes beyond one megapixel")
+assert(int(img.get("width")) == 1920 && int(img.get("height")) == 1080, "full-HD dimensions")
+def pixels = img.get("data")
+assert(is_str(pixels) && pixels.len == 1920 * 1080 * 4, "full-HD RGBA payload")
+
+fn check_pixel(str pixels, int x, int y, list expected) {
+   def offset = (y * 1920 + x) * 4
+   mut i = 0
+   while i < 4 {
+      def difference = int(load8(pixels, offset + i)) - int(expected[i])
+      assert(difference >= -1 && difference <= 1, "large VP8 pixel matches independent reference")
+      i += 1
+   }
+}
+
+check_pixel(pixels, 0, 0, [37,105,180,255])
+check_pixel(pixels, 960, 540, [37,104,182,255])
+check_pixel(pixels, 1919, 1079, [37,104,182,255])
+print("WEBP-LOSSY-LARGE-OK")
+NY
+}

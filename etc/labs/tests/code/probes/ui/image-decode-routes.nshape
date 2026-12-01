@@ -1,7 +1,7 @@
 shape image_decode_routes {
   family "runtime/ui"
   generator "regression"
-  features [ny image png jpeg file bytes dispatch]
+  features [ny image png jpeg file bytes dispatch native-decoder]
   template ny-test-case
   timeout 120
   flags_matrix "--native-only -O0; --native --run -O0"
@@ -14,11 +14,24 @@ use core.math.parse.img as img
 use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 
-;; PNG and JPEG use the in-tree implementations on every host.
+;; Both formats decode in-tree with no C library.  libpng and libjpeg-turbo
+;; are used only for A/B comparison (NYTRIX_C_LIB=libpng|turbojpeg|all).  The JPEG
+;; checksums below were computed from libjpeg-turbo 3.2.1's own RGBA output
+;; for these files: the native decoder must match it byte for byte.
+fn bytes_sum(any px, int n) int {
+   mut h = 0
+   mut i = 0
+   while i < n {
+      h = (h * 131 + load8(px, i)) & 1099511627775
+      i += 1
+   }
+   h
+}
+
 def png_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png")
 assert(is_ok(png_bytes), "png fixture readable")
 def png_img = png.decode(unwrap(png_bytes))
-assert(is_dict(png_img), "png decodes with the native decoder")
+assert(is_dict(png_img), "png decodes on the selected route")
 assert(int(png_img.get("width")) == 2 && int(png_img.get("height")) == 2, "png dimensions")
 def png_px = png_img.get("data")
 assert(len(png_px) == 16, "png RGBA buffer size")
@@ -28,15 +41,21 @@ assert(load8(png_px, 10) == 255 && load8(png_px, 15) == 0, "png blue and transpa
 def loaded = img.load("etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png")
 assert(is_dict(loaded), "png image loader dispatches on disk")
 
-def jpeg_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-baseline.jpg")
-assert(is_ok(jpeg_bytes), "jpeg fixture readable")
-def jpeg_img = jpeg.decode(unwrap(jpeg_bytes))
-assert(is_dict(jpeg_img), "native jpeg decoder is required")
-assert(int(jpeg_img.get("width")) == 17 && int(jpeg_img.get("height")) == 11, "jpeg dimensions")
-def jpeg_px = jpeg_img.get("data")
-assert(len(jpeg_px) == 17 * 11 * 4, "jpeg RGBA buffer size")
-assert(load8(jpeg_px, 3) == 255, "jpeg alpha")
-assert(is_dict(img.load("etc/labs/tests/code/probes/ui/fixtures/ui-baseline.jpg")), "jpeg file dispatch")
+fn check_jpeg(str name, int want) any {
+   def jpeg_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/" + name)
+   assert(is_ok(jpeg_bytes), "jpeg fixture readable")
+   def jpeg_img = jpeg.decode(unwrap(jpeg_bytes))
+   assert(is_dict(jpeg_img), "jpeg decodes natively: " + name)
+   assert(int(jpeg_img.get("width")) == 17 && int(jpeg_img.get("height")) == 11, "jpeg dimensions")
+   def jpeg_px = jpeg_img.get("data")
+   assert(len(jpeg_px) == 17 * 11 * 4, "jpeg RGBA buffer size")
+   assert(load8(jpeg_px, 3) == 255, "jpeg alpha")
+   def int got = bytes_sum(jpeg_px, 17 * 11 * 4)
+   assert(got == want, "jpeg pixels match libjpeg-turbo: " + name + " " + to_str(got))
+   0
+}
+check_jpeg("ui-baseline.jpg", 334311338449)
+check_jpeg("ui-progressive.jpg", 869977773006)
 print("IMAGE-DECODE-ROUTES-OK")
 NY
 }

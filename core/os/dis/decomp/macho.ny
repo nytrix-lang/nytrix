@@ -1,5 +1,8 @@
 ;; Keywords: macho darwin mach-o sections symbols imports loader
 ;; Mach-O loader. Produces the same bin record contract as the ELF loader so
+;; References:
+;; - core.os.dis.decomp
+;;
 ;; every decompiler pass (disassembly, lifting, decompilation) works on Mach-O
 ;; binaries unchanged. Supports thin 32/64-bit files and universal (FAT) files.
 module core.os.dis.decomp.macho(macho_header, sections, segments, symbols, functions, imports, relocations, strings, entry, arch, load)

@@ -1,4 +1,5 @@
 shape wasm32_memory_class_aggregate_argument_uses_wasm32_pointer {
+  requires_tools "wasmtime wat2wasm"
   family "runtime-native"
   generator "embedded"
   features [ny test wasm32 aggregate memory-class c-abi nyir]

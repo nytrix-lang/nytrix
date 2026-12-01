@@ -1,5 +1,8 @@
 ;; Keywords: reverse decompiler symbolic solver facade
 ;; Stable composed API over the rev/* implementation package. Use this module
+;; References:
+;; - core.os
+;;
 ;; when scripts want one reverse stack instead of individual engine modules.
 module core.os.dis(
    status, backend_status,

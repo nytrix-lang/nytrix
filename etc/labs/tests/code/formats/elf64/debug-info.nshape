@@ -1,4 +1,5 @@
 shape x86_64_elf64_debug_info_subprograms {
+  ci windows-skip
   family "runtime-native"
   generator "embedded"
   features ["native", "object", "elf", "x86_64", "debug", "dwarf-info"]

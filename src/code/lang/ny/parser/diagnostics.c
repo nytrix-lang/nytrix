@@ -381,6 +381,8 @@ void ny_diag_warning_code(token_t tok, int code, const char *fmt, ...) {
   va_end(ap);
 }
 
+bool ny_diag_last_primary_emitted(void) { return g_last_primary_emitted; }
+
 void ny_diag_hint(const char *fmt, ...) {
   if (!g_last_primary_emitted)
     return;

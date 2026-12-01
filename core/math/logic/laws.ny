@@ -1,5 +1,7 @@
 ;; Keywords: law certificate algebra property bounded counterexample
 ;; Certify laws over the values and operations of existing modules.
+;; References:
+;; - core.math.logic
 module core.math.logic.laws(check, unary, binary, ternary)
 use core
 use core.reflect as reflect

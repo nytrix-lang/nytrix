@@ -1,0 +1,66 @@
+shape test_png_structure {
+  family "code/probes/ui"
+  generator "regression"
+  features ["ny", "test", "image", "png", "chunks", "structure"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  timeout 90
+  source ny <<'NY'
+use core
+use core.math.bin as bin
+use core.math.parse.img.png as png
+
+def late_ihdr = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAADdEVYdGsAdssE85AAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgZGL+DwABFAEG1rmmRQAAAABJRU5ErkJggg=="))
+def duplicate_ihdr = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlIRFIAAAABAAAAAQgGAAAAHxXEiQAAAA1JREFUeJxjYGRi/g8AARQBBta5pkUAAAAASUVORK5CYII="))
+def missing_iend = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgZGL+DwABFAEG1rmmRQ=="))
+def split_idat = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAABklEQVR4nGNgZGIAGGFnAAAAA3RFWHRrAHbLBPOQAAAAB0lEQVT+DwABFAEG36rQyAAAAABJRU5ErkJggg=="))
+def unknown_critical = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAEFCQ0TbFyClAAAADUlEQVR4nGNgZGL+DwABFAEG1rmmRQAAAABJRU5ErkJggg=="))
+def bad_ihdr_length = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAAOSUhEUgAAAAEAAAABCAYAAAAARnnBzQAAAA1JREFUeJxjYGRi/g8AARQBBta5pkUAAAAASUVORK5CYII="))
+def split_idat_valid = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAklEQVR4nGKkkSsAAAALSURBVGNgZGL+DwABFAEGcUW2iQAAAABJRU5ErkJggg=="))
+def reserved_chunk_bit = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAklEYVR4nMKWPhUAAAALSURBVGNgZGL+DwABFAEGcUW2iQAAAABJRU5ErkJggg=="))
+def excessive_dimensions = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAgAAAAIAACAYAAADEfKN/AAAAAklEQVR4nGKkkSsAAAALSURBVGNgZGL+DwABFAEGcUW2iQAAAABJRU5ErkJggg=="))
+def excessive_trns_sample = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAAnRSTlMBAG+I/HkAAAAKSURBVHicY6gHAACBAIDTlFNKAAAAAElFTkSuQmCC"))
+def trailing_idat = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-idat-trailing-zlib.png"))
+def icc_shared = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-icc-shared.png"))
+def icc_overlap = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-icc-overlap.png"))
+def metadata_over_16m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-over-16m.png"))
+def ztxt_over_16m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-ztxt-over-16m.png"))
+def metadata_expand_over_64m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-expand-over-64m.png"))
+assert_eq(png.decode(late_ihdr), 0, "IHDR must be first")
+assert_eq(png.decode(duplicate_ihdr), 0, "duplicate IHDR rejected")
+assert_eq(png.decode(missing_iend), 0, "missing IEND rejected")
+assert_eq(png.decode(split_idat), 0, "nonconsecutive IDAT rejected")
+assert_eq(png.decode(unknown_critical), 0, "unknown critical chunk rejected")
+assert_eq(png.decode(bad_ihdr_length), 0, "IHDR must be exactly 13 bytes")
+assert_eq(png.decode(reserved_chunk_bit), 0, "PNG reserved chunk-type bit must be clear")
+assert_eq(png.decode(excessive_dimensions), 0, "PNG dimensions must be bounded before allocation")
+assert_eq(png.decode(excessive_trns_sample), 0, "grayscale tRNS sample must fit the bit depth")
+assert(is_dict(png.decode(split_idat_valid)), "consecutive IDAT chunks are concatenated")
+assert_eq(png.decode(trailing_idat), 0, "PNG IDAT rejects trailing bytes after zlib stream")
+assert(is_dict(png.decode(icc_shared)), "ICC tag data may be shared by exact range")
+assert_eq(png.decode(icc_overlap), 0, "partially overlapping ICC tag ranges rejected")
+def large_metadata = png.decode(metadata_over_16m)
+assert(is_dict(large_metadata), "valid ancillary metadata above the former 16 MiB limit is accepted")
+def large_payload = large_metadata.get("metadata").get(0).get(1)
+def large_expected = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-over-16m.payload"))
+assert(large_payload.len == large_expected.len, "large metadata payload length is preserved")
+mut metadata_i = 0
+while metadata_i < large_payload.len {
+   assert(load8(large_payload,metadata_i) == load8(large_expected,metadata_i), "large metadata payload is byte-exact")
+   metadata_i += 1
+}
+def large_ztxt = png.decode(ztxt_over_16m)
+assert(is_dict(large_ztxt), "valid compressed ancillary metadata inflating above 16 MiB is accepted within the 64 MiB bound")
+def ztxt_payload = large_ztxt.get("metadata").get(0).get(1)
+def ztxt_expected = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-ztxt-over-16m.payload"))
+assert(ztxt_payload.len == ztxt_expected.len, "compressed metadata payload length is preserved")
+mut ztxt_i = 0
+while ztxt_i < ztxt_payload.len {
+   assert(load8(ztxt_payload,ztxt_i) == load8(ztxt_expected,ztxt_i), "compressed metadata payload is byte-exact")
+   ztxt_i += 1
+}
+assert_eq(png.decode(metadata_expand_over_64m), 0, "compressed ancillary expansion above 64 MiB is rejected")
+print("PNG structure validation passed")
+NY
+}

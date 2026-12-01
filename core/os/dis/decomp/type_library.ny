@@ -1,5 +1,7 @@
 ;; Keywords: c library signatures calls types malloc libc
 ;; Known C-library signatures for call and type recovery.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.type_library *
 use core
 use core.str as str

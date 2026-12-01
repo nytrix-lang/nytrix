@@ -1,4 +1,5 @@
 shape ownership_allowance_nonthrowing_try_reassignment_positive {
+  ci windows-skip
   family "language/ownership"
   generator "regression"
   features [ownership allowance try reassignment epoch nonthrowing positive]

@@ -1,0 +1,56 @@
+shape webp_native_decode {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 vp8l lossless lossy riff]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-NATIVE-DECODE-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.webp as webp
+use core.math.parse.data.vp8 as vp8
+
+fn hexbytes(str hex) str {
+   def byte_values = hex.unhex
+   def n = byte_values.len
+   def raw = malloc(n + 32)
+   assert(raw, "fixture allocation")
+   mut i = 0
+   while i < n {
+      store8(raw, byte_values[i], i)
+      i += 1
+   }
+   init_str(raw, n)
+}
+
+def lossless = hexbytes("524946463c000000574542505650384c300000002f024000102f201048da1f7a0d02491bd7fccd3fff049236361f4ffe80b913742628641b014eed1e8333bb88fec77a00")
+def decoded_lossless = vp8.decode_lossless(lossless, 20, lossless.len - 20)
+assert(is_dict(decoded_lossless), "native VP8L decodes sample")
+assert(int(decoded_lossless.get("width")) == 3 && int(decoded_lossless.get("height")) == 2, "VP8L dimensions")
+def rgba_lossless = decoded_lossless.get("data")
+assert(is_str(rgba_lossless) && rgba_lossless.len == 24, "VP8L RGBA output")
+assert(load8(rgba_lossless, 0) == 255 && load8(rgba_lossless, 1) == 0, "VP8L red")
+assert(load8(rgba_lossless, 11) == 128 && load8(rgba_lossless, 23) == 0, "VP8L transparency")
+
+def lossy = hexbytes("52494646700000005745425056503820640000009002009d012a0300020000c01225a80274470064807e8002dd9f393a8000fefe2e7ff886fffed7ff8eb1ffbfce9f7fddfa2d32ffd6121fbc4a8898225deffeaf4ffc53cae91d3fffc80ffffabd3ff14f2ba474ffc5d1fe78e213bb507e78e21388c00000")
+def decoded_lossy = webp.decode(lossy)
+assert(is_dict(decoded_lossy), "native VP8 decodes sample")
+def rgba_lossy = decoded_lossy.get("data")
+assert(is_str(rgba_lossy) && rgba_lossy.len == 24, "VP8 RGBA output")
+def reference = [108,73,5,255,171,145,122,255,31,25,88,255,255,223,155,255,89,64,40,255,0,0,53,255]
+mut i = 0
+while i < 24 {
+   assert(load8(rgba_lossy, i) == int(reference[i]), "VP8 channel matches reference")
+   i += 1
+}
+
+assert(webp.decode("not a WebP image") == 0, "invalid header")
+assert(webp.decode("RIFF\x00\x00\x00\x00WEBP") == 0, "invalid RIFF size")
+;; A RIFF size larger than supplied bytes must fail closed.
+def huge = hexbytes("52494646ffffffff574542505650384c300000002f024000102f201048da1f7a0d02491bd7fccd3fff049236361f4ffe80b913742628641b014eed1e8333bb88fec77a00")
+assert(webp.decode(huge) == 0, "truncated RIFF payload")
+print("WEBP-NATIVE-DECODE-OK")
+NY
+}

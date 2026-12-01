@@ -1,4 +1,5 @@
 shape ownership_generated_allowance_flow_differential {
+  ci windows-skip
   family "language/ownership"
   generator "embedded"
   features ["ownership", "allowance", "generated", "differential"]

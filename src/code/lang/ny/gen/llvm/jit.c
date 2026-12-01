@@ -7,6 +7,7 @@
 #include "base/loader.h"
 #include "base/util.h"
 #include "code/backend/runtime/runtime.h"
+#include "code/backend/lower/jit.h"
 #ifdef _WIN32
 #include <process.h>
 #include <windows.h>
@@ -628,6 +629,26 @@ void *ny_jit_load_library(const char *path) {
       return h;
   }
 #else
+  /*
+   * `#link "libEGL.so"` names the development symlink, which only exists
+   * when the -dev package is installed.  A runtime-only host still has the
+   * versioned soname (libEGL.so.1, libfreetype.so.6, libturbojpeg.so.0), so
+   * try those before giving up.
+   */
+  size_t path_len = strlen(path);
+  if (!has_sep && path_len > 3 && path_len < 200 &&
+      strcmp(path + path_len - 3, ".so") == 0) {
+    char buf[256];
+    for (int ver = 0; ver <= 20; ++ver) {
+      snprintf(buf, sizeof(buf), "%s.%d", path, ver);
+      h = dlopen(buf, RTLD_GLOBAL | RTLD_LAZY);
+      if (h) {
+        if (verbose_enabled >= 2)
+          fprintf(stderr, "JIT: loaded library '%s' as '%s'\n", path, buf);
+        return h;
+      }
+    }
+  }
   if (!has_dot && !has_sep) {
     char buf[256];
     snprintf(buf, sizeof(buf), "lib%s.so", path);
@@ -872,6 +893,12 @@ void ny_jit_map_unresolved_symbols(LLVMExecutionEngineRef ee, LLVMModuleRef mod,
     if (addr) {
       if (verbose_enabled >= 3)
         fprintf(stderr, "JIT: mapped symbol '%s' to %p\n", name, addr);
+      LLVMAddGlobalMapping(ee, f, addr);
+    } else if (LLVMIsDeclaration(f) &&
+               (addr = nyr_jit_missing_call_target(name)) != NULL) {
+      /*
+       * Optional library not installed: trap only if actually called.
+       */
       LLVMAddGlobalMapping(ee, f, addr);
     } else {
       if (verbose_enabled >= 2 && LLVMIsDeclaration(f))
@@ -2380,8 +2407,12 @@ static void ny_orc_register_extern_symbols(LLVMModuleRef mod, codegen_t *cg) {
       if (!symbol || !llvm_name)
         continue;
       void *ptr = resolve_symbol_with_fallback(symbol);
+      if (!ptr)
+        ptr = nyr_jit_missing_call_target(symbol);
       if (ptr)
         LLVMAddSymbol(llvm_name, ptr);
+      if (ptr && strcmp(llvm_name, symbol) != 0)
+        LLVMAddSymbol(symbol, ptr);
     }
   }
   for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
@@ -2392,6 +2423,11 @@ static void ny_orc_register_extern_symbols(LLVMModuleRef mod, codegen_t *cg) {
     if (!name || !*name || strncmp(name, "llvm.", 5) == 0)
       continue;
     void *ptr = resolve_symbol_with_fallback(name);
+    if (!ptr)
+      /*
+       * Optional library not installed: trap only if actually called.
+       */
+      ptr = nyr_jit_missing_call_target(name);
     if (ptr)
       LLVMAddSymbol(name, ptr);
   }
@@ -2472,6 +2508,36 @@ bool ny_orc_jit_execute(codegen_t *cg, LLVMModuleRef module,
   ny_orc_register_extern_symbols(module, cg);
 
   LLVMOrcJITDylibRef dylib = LLVMOrcLLJITGetMainJITDylib(jit);
+  /*
+   * ORC's process search generator only sees real process symbols, not the
+   * LLVMAddSymbol table. Define a trap for each used foreign declaration
+   * whose library is not installed, so the program still runs unless it
+   * actually calls one (see nyr_jit_missing_call_target).
+   */
+  for (LLVMValueRef fn = LLVMGetFirstFunction(module); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    if (!LLVMIsDeclaration(fn) || !LLVMGetFirstUse(fn))
+      continue;
+    const char *name = LLVMGetValueName(fn);
+    if (!name || !*name || strncmp(name, "llvm.", 5) == 0)
+      continue;
+    void *found = resolve_symbol_with_fallback(name);
+    if (found && found != nyr_jit_missing_trap_address())
+      continue;
+    void *trap = NULL;
+    if (!trap)
+      continue;
+    LLVMOrcCSymbolMapPair pair = {
+        .Name = LLVMOrcLLJITMangleAndIntern(jit, name),
+        .Sym = {.Address = (LLVMOrcExecutorAddress)(uintptr_t)trap,
+                .Flags = {.GenericFlags = LLVMJITSymbolGenericFlagsExported |
+                                          LLVMJITSymbolGenericFlagsCallable,
+                          .TargetFlags = 0}}};
+    LLVMErrorRef define_err =
+        LLVMOrcJITDylibDefine(dylib, LLVMOrcAbsoluteSymbols(&pair, 1));
+    if (define_err)
+      LLVMConsumeError(define_err); /* already defined by an earlier module */
+  }
   LLVMOrcResourceTrackerRef rt = LLVMOrcJITDylibCreateResourceTracker(dylib);
   if (!rt) {
     ny_orc_free_perf_names(perf_names, perf_name_count);

@@ -2806,6 +2806,9 @@ fn _ttf_draw_native_shape(int font_id, str text, f64 x, f64 baseline, f64 cr, f6
       }
       for item in shaped {
          def gi = int(item.get(0, 0))
+         ;; Letter spacing separates glyphs, so it moves every glyph after
+         ;; the first (matching the measurement path).
+         if glyph_count > 0 { pen_x += letter_spacing }
          def glyph = _font_resolve_glyph(run_id, gi, false, true)
          ;; Letter spacing separates glyphs, so it applies before drawing every glyph
          ;; after the first (matching _ttf_measure_native_shape).
@@ -10919,7 +10922,7 @@ fn _draw_mesh_gl_fast(dict m, bool is_lines=false, f64 width=1.0) bool {
    }
    if !dynamic_vertices && (!sbuf_handle || !ibuf) && cpu_ptr_for_upgrade && cpu_idx_for_upgrade && idx_count > 0 &&
    !m.get("gl_static_upgrade_failed", false) && ui_profile.env_toggle_cached("NY_GL_DYNAMIC_STATIC_INDEX", true){
-      mut gl_opts = 0
+      mut any gl_opts = 0
       if idx_u32 {
          gl_opts = dict(4)
          gl_opts["index_type_u32"] = true
@@ -11108,7 +11111,7 @@ fn _mesh_pipe_override(
 }
 
 fn _mesh_unpack_draw_source(dict m, any gpu_slab) list {
-   mut gpu_draw = 0
+   mut any gpu_draw = 0
    mut _has_gpu = false
    mut gpu_draw_len = 0
    if gpu_slab { _has_gpu = true } else {
@@ -11365,8 +11368,8 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
    def use_nocull = (_nocull_flag || mesh_nocull) && !lines && !points
    _mesh_diag("flags")
    def log_mesh = _deep_should_log_mesh()
-   mut cpu_ptr = 0
-   mut cpu_idx_ptr = 0
+   mut any cpu_ptr = 0
+   mut any cpu_idx_ptr = 0
    if dynamic_vertices || !sbuf_handle || log_mesh {
       cpu_ptr = m.get("ptr", 0)
       if idx_count > 0 { cpu_idx_ptr = m.get("idx_ptr", 0) }
@@ -11518,7 +11521,7 @@ fn _cpu_part_is_optical(any part) bool {
    }
    def mesh = part.get("mesh", 0)
    def mesh_is_dict = is_dict(mesh)
-   mut mslab = 0
+   mut any mslab = 0
    if mesh_is_dict { mslab = mesh.get("material_slab", 0) }
    if mslab {
       def bsdf0, bsdf5 = load32(mslab, 36), load32(mslab, 148)

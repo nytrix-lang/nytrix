@@ -1,5 +1,8 @@
 ;; Keywords: pe coff windows imports relocations sections loader
 ;; Portable Executable loader. Produces the same bin record contract as the ELF
+;; References:
+;; - core.os.dis.decomp
+;;
 ;; loader so every decompiler pass (disassembly, lifting, decompilation) works
 ;; on PE binaries unchanged.
 module core.os.dis.decomp.pe(pe_header, sections, segments, symbols, functions, imports, relocations, strings, entry, arch, load)

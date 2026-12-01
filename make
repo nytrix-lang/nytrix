@@ -9,7 +9,6 @@ import platform
 import re
 import shlex
 import shutil
-import threading
 import signal
 import socket
 import subprocess
@@ -1487,6 +1486,10 @@ def apt_has_pkg(name: str) -> bool:
 
 def _optional_std_dep_checks() -> list[tuple[str, str]]:
     return [
+        ("libwebp", "libwebp / NYTRIX_C_LIB=libwebp comparisons"),
+        ("libturbojpeg", "libturbojpeg / core.parse.img.jpeg"),
+        ("libpng", "libpng / core.parse.img.png"),
+        ("freetype2", "freetype / core.os.ui.font.truetype"),
         ("fontconfig", "fontconfig / font discovery"),
         ("librsvg-2.0", "librsvg / core.parse.img.svg"),
         ("cairo", "cairo / core.parse.img.svg"),
@@ -1518,6 +1521,10 @@ def _linux_optional_std_packages(distro: str, like: str) -> list[str]:
         return [
             "pkg-config",
 
+            "libwebp-dev",
+            "libturbojpeg0-dev",
+            "libpng-dev",
+            "libfreetype-dev",
             "libfontconfig1-dev",
             "librsvg2-dev",
             "libcairo2-dev",
@@ -1539,6 +1546,10 @@ def _linux_optional_std_packages(distro: str, like: str) -> list[str]:
         return [
             "pkgconf",
 
+            "libwebp",
+            "libjpeg-turbo",
+            "libpng",
+            "freetype2",
             "fontconfig",
             "librsvg",
             "cairo",
@@ -1560,6 +1571,10 @@ def _linux_optional_std_packages(distro: str, like: str) -> list[str]:
         return [
             "pkgconf-pkg-config",
 
+            "libwebp-devel",
+            "libjpeg-turbo-devel",
+            "libpng-devel",
+            "freetype-devel",
             "fontconfig-devel",
             "librsvg2-devel",
             "cairo-devel",
@@ -1639,6 +1654,10 @@ def _install_optional_std_deps(force_prompt: bool = False) -> None:
                 "install",
                 "pkg-config",
 
+                "webp",
+                "jpeg-turbo",
+                "libpng",
+                "freetype",
                 "fontconfig",
                 "librsvg",
                 "cairo",
@@ -2599,22 +2618,17 @@ def resolve_test_jobs(cli_jobs: int) -> int:
     if cli_jobs > 0:
         return cli_jobs
     cpu = os.cpu_count() or 1
-    # Each fixture compile already runs ~3-4 compiler threads and UI fixtures
-    # peak at 2-3 GiB, so one job per logical CPU oversubscribes the host and
-    # can freeze a desktop.  Use half the CPUs on small hosts (up to 4) and a
-    # third on large ones (up to 32). The suite runs at nice 10 / idle I/O.  -j or
-    # NYTRIX_TEST_JOBS asks for more explicitly.
-    auto = max(min(4, max(1, cpu // 2)), min(32, cpu // 3))
-    if (os.environ.get("CI") or "").strip().lower() in ("1", "true", "yes"):
-        # Dedicated CI runners have no desktop to keep responsive.
-        auto = max(1, min(16, cpu))
+    # Fixture jobs are independent processes. Three eighths of the logical
+    # CPUs, capped at 36, keeps a many-core desktop responsive; on a 96-thread
+    # EPYC the old quarter/12 cap left 80% of the machine idle (suite 1250 s at
+    # 12 jobs, 868 s at 36). The memory guard below still bounds the count, and
+    # callers can override with -j or the environment variable above.
+    auto = max(min(4, max(1, cpu // 2)), min(36, cpu * 3 // 8))
     avail_gib = host_available_mem_gib()
+    # Keep 8 GiB available for the system and use the heavy-fixture budget for
+    # every worker. Some fixtures peak well above the old 0.8 GiB estimate.
     if avail_gib > 0.0:
-        reserve = min(8.0, max(1.5, avail_gib * 0.2))
-        # Most fixtures peak well under 1 GiB; ny-test separately budgets
-        # 2.5 GiB for each concurrent UI fixture and re-checks MemAvailable
-        # before every launch, so this is only the outer bound.
-        auto = min(auto, max(1, int((avail_gib - reserve) / 1.25)))
+        auto = min(auto, max(1, int((avail_gib - 8.0) / 2.5)))
     else:
         auto = min(auto, 2)
     return auto
@@ -5647,6 +5661,7 @@ def _lower_test_priority() -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+
 _CORE_BC_SIGNATURE_PREFIX = (
     "artifact=core.bc\nselector=lib\nformat=nyir-bodies-v2\nentry=no\n"
     "compiler-source="
@@ -5674,6 +5689,152 @@ def _core_bc_identity_matches(bitcode: Path, core_source: Path,
         return inputs_path.read_bytes() == expected.encode()
     except OSError:
         return False
+
+
+
+
+_SMART_GENERIC_TOKENS = {
+    "src", "code", "core", "lang", "test", "tests", "labs", "etc", "lib",
+    "init", "main", "util", "common", "parts", "include", "base", "shared",
+    "nshape", "make", "cmake", "docs", "spec", "learn", "github", "workflows",
+}
+
+
+def _smart_tokens(path: str) -> set[str]:
+    parts = re.split(r"[/_.\-]+", path.lower())
+    return {t for t in parts if len(t) >= 4 and t not in _SMART_GENERIC_TOKENS}
+
+
+
+def _smart_changed_paths() -> list[str]:
+    """Paths changed in the working tree and in commits not yet upstream."""
+    paths: set[str] = set()
+    status = _repo_git(["status", "--porcelain", "--untracked-files=all"])
+    if status.returncode == 0:
+        for line in status.stdout.splitlines():
+            entry = line[3:].strip()
+            if " -> " in entry:
+                entry = entry.split(" -> ", 1)[1]
+            if entry:
+                paths.add(entry.strip('"'))
+    upstream = _repo_git(["rev-parse", "--verify", "--quiet", "@{upstream}"])
+    if upstream.returncode == 0:
+        ahead = _repo_git(["diff", "--name-only", "@{upstream}...HEAD"])
+        if ahead.returncode == 0:
+            paths.update(p for p in ahead.stdout.splitlines() if p)
+    return sorted(paths)
+
+
+
+def _smart_fixture_durations() -> dict[str, int]:
+    """Measured per-fixture milliseconds (all cases summed), repo-relative."""
+    table = ROOT / "build" / "cache" / "nytrix" / "test-results.tsv"
+    out: dict[str, int] = {}
+    try:
+        lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    root_prefix = str(ROOT) + os.sep
+    for line in lines:
+        cols = line.split("\t")
+        if len(cols) < 4:
+            continue
+        path = cols[3].split(":", 1)[0]
+        if path.startswith(root_prefix):
+            path = path[len(root_prefix):]
+        path = path.replace(os.sep, "/")
+        try:
+            out[path] = out.get(path, 0) + max(0, int(cols[2]))
+        except ValueError:
+            continue
+    return out
+
+
+
+def _smart_check_selection(budget_s: float, jobs: int):
+    """Pick fixtures for the budgeted default `./make check`.
+
+    Order: fixtures changed in the tree, fixtures whose path shares a token
+    with a changed source path, the fastest fixture of every test directory
+    (breadth), then the least recently selected rest (rotation, so repeated
+    quick checks cover the whole suite over time). Selection stops when the
+    estimated CPU time would exceed budget_s * jobs.
+    """
+    test_root = ROOT / "etc" / "labs" / "tests"
+    universe = sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in test_root.rglob("*")
+        if p.is_file() and p.suffix in (".nshape", ".ny")
+    )
+    durations = _smart_fixture_durations()
+
+    def estimate(path: str) -> int:
+        if path in durations:
+            return durations[path]
+        return 20000 if "/ui/" in path or "/ui-" in path else 3000
+
+    changed = _smart_changed_paths()
+    universe_set = set(universe)
+    changed_fixtures = [p for p in changed if p in universe_set]
+    source_tokens: set[str] = set()
+    for path in changed:
+        if path in universe_set or path.startswith(("etc/docs/", "tmp/")):
+            continue
+        source_tokens |= _smart_tokens(path)
+    impacted = [
+        p for p in universe
+        if p not in changed_fixtures
+        and source_tokens & _smart_tokens(p[len("etc/labs/tests/"):])
+    ]
+    impacted.sort(key=estimate)
+    by_dir: dict[str, list[str]] = {}
+    for path in universe:
+        by_dir.setdefault(path.rsplit("/", 1)[0], []).append(path)
+    sentinels = sorted(
+        (min(items, key=estimate) for items in by_dir.values()), key=estimate)
+    rotation_path = ROOT / "build" / "cache" / "nytrix" / "check-rotation.json"
+    try:
+        last_seen = json.loads(rotation_path.read_text(encoding="utf-8"))
+        if not isinstance(last_seen, dict):
+            last_seen = {}
+    except (OSError, ValueError):
+        last_seen = {}
+    rotation = sorted(universe, key=lambda p: (last_seen.get(p, 0), estimate(p)))
+
+    capacity_ms = max(1.0, budget_s) * 1000.0 * max(1, jobs)
+    chosen: list[str] = []
+    chosen_set: set[str] = set()
+    counts = {"changed": 0, "impacted": 0, "breadth": 0, "rotation": 0}
+    used = 0.0
+    for tier, items, must in (("changed", changed_fixtures, True),
+                              ("impacted", impacted, False),
+                              ("breadth", sentinels, False),
+                              ("rotation", rotation, False)):
+        for path in items:
+            if path in chosen_set:
+                continue
+            cost = estimate(path)
+            if not must and used + cost > capacity_ms:
+                continue
+            chosen.append(path)
+            chosen_set.add(path)
+            counts[tier] += 1
+            used += cost
+    now = int(time.time())
+    for path in chosen:
+        last_seen[path] = now
+    try:
+        rotation_path.parent.mkdir(parents=True, exist_ok=True)
+        rotation_path.write_text(json.dumps(last_seen), encoding="utf-8")
+    except OSError:
+        pass
+    run_preflight = any(
+        path.startswith(("src/code/lang/c/", "src/code/backend/",
+                         "src/code/test/lang/", "src/code/lang/ny/pipeline/"))
+        or path == "CMakeLists.txt"
+        for path in changed
+    )
+    return chosen, counts, len(universe), used / 1000.0, run_preflight
 
 
 def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:
@@ -5810,13 +5971,6 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         )
     step("build test tools and core library")
     targets = ["ny", "ny-full", "ny-test", "core"]
-    build_dir_for_targets = cmake_build_dir(build_root, kind)
-    if with_preflight and not focused_run and (
-        (build_dir_for_targets / "CMakeFiles" / "nyc.dir").is_dir()
-        or (build_dir_for_targets / "nyc.vcxproj").is_file()
-    ):
-        # The preflight CTests exercise nyc directly; never test a stale one.
-        targets.append("nyc")
     cmake_build(build_root, kind, targets, build_jobs)
     ny_bin = resolve_tool_bin(build_root, kind, "ny")
     std_bundle = cmake_build_dir(build_root, kind) / "core.ny"
@@ -5959,19 +6113,18 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         build_root, kind, ["ny-full", "ny"], build_jobs,
         snapshot_tools={"ny-full": suite_full_bin},
     )
-    if build_shared_std_bc:
-        checker_name = "ny-core-bc-check.exe" if os.name == "nt" else "ny-core-bc-check"
-        checker = cmake_build_dir(build_root, kind) / checker_name
-        if not checker.is_file():
-            # Use the same identity check on hosts without the Ny checker.
-            std_bc_is_current = _core_bc_identity_matches(
-                suite_core_bc, suite_core_ny, suite_core_signature,
-                suite_core_inputs)
-            if not std_bc_is_current:
-                log("TEST", "core.bc identity check failed (python fallback); "
-                    "fixtures will compile core from source")
-        else:
-          try:
+    if build_shared_std_bc and not (cmake_build_dir(build_root, kind) / (
+            "ny-core-bc-check.exe" if os.name == "nt" else "ny-core-bc-check")).is_file():
+        # Hosts without the Ny checker use its Python twin.
+        std_bc_is_current = _core_bc_identity_matches(
+            suite_core_bc, suite_core_ny, suite_core_signature, suite_core_inputs)
+        if not std_bc_is_current:
+            log("TEST", "core.bc identity check failed (python fallback); "
+                "fixtures will compile core from source")
+    elif build_shared_std_bc:
+        try:
+            checker_name = "ny-core-bc-check.exe" if os.name == "nt" else "ny-core-bc-check"
+            checker = cmake_build_dir(build_root, kind) / checker_name
             cache_check = subprocess.run(
                 [
                     str(checker),
@@ -5981,6 +6134,12 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                     str(suite_core_inputs),
                 ],
                 cwd=str(ROOT),
+                # The generated checker links libcrypto and the core hash
+                # module can use that backend.  Its pure Ny SHA-256 fallback
+                # currently trips native dynamic-list lowering in this tiny
+                # checker, which incorrectly makes every cold test compile
+                # the standard library from source.
+                env={**os.environ, "NY_HASH_NATIVE": "1"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -5995,8 +6154,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                 and suite_core_bc.stat().st_size > 0
                 and cache_check.returncode == 0
             )
-          except (OSError, subprocess.TimeoutExpired) as exc:
-            log("TEST", f"core.bc freshness check could not run: {exc}")
+        except (OSError, subprocess.TimeoutExpired):
             std_bc_is_current = False
         if std_bc_is_current:
             # Keep this suite on one implementation even if another build
@@ -6025,11 +6183,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
             os.environ.pop("NYTRIX_STD_PREFER_PREBUILT", None)
     if build_shared_std_bc and not shared_std_args:
         log("TEST", "shared core bytecode unavailable; fixtures will compile core from source")
-    artifact_proc = None
-    artifact_log = None
-    artifact_log_path = None
-    artifact_started = 0.0
-    artifact_finished = [0.0]
+    artifact_ctest_cmd = None
     if with_preflight and not focused_run:
         cache_text = (
             cmake_build_dir(build_root, kind) / "CMakeCache.txt"
@@ -6045,29 +6199,14 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                     os.environ.pop("NYTRIX_CORE_BC_COMPILER", None)
                 else:
                     os.environ["NYTRIX_CORE_BC_COMPILER"] = previous_core_bc_compiler
-        # These CTests (C frontend corpus shards plus artifact checks) do not
-        # depend on fixture results, so run them in parallel and in the
-        # background while the fixture suite runs; the gate joins them before
-        # reporting. The C frontend corpus alone took ~60 s run serially.
-        step("start semantic artifact, legacy expansion, and C frontend checks (background)")
-        artifact_log_path = trace_dir / "preflight-ctest.log"
-        artifact_jobs = max(2, min(8, (os.cpu_count() or 2) // 4))
-        artifact_log = open(artifact_log_path, "w", encoding="utf-8", errors="replace")
-        artifact_proc = subprocess.Popen(
-            ["ctest", "--test-dir", str(cmake_build_dir(build_root, kind)),
-             "--output-on-failure", "-C", "Release", "--parallel",
-             str(artifact_jobs), "-R",
-             "^(semantic-effect-artifact|legacy-derive-expansion|nyr-c-frontend-[0-9]+|ny-native-from-nyr)$"],
-            cwd=str(ROOT), stdout=artifact_log, stderr=subprocess.STDOUT,
-        )
-        artifact_started = time.perf_counter()
-        artifact_finished = [0.0]
-
-        def _note_artifact_finish(proc=artifact_proc, slot=artifact_finished):
-            proc.wait()
-            slot[0] = time.perf_counter()
-
-        threading.Thread(target=_note_artifact_finish, daemon=True).start()
+        # These four ctest cases are independent of the fixture suite (about
+        # 80 s serial, 65 s of it nyr-c-frontend). Start them just before the
+        # suite and join them after it so they overlap; a failure still fails
+        # the gate.
+        artifact_ctest_cmd = [
+            "ctest", "--test-dir", str(cmake_build_dir(build_root, kind)),
+            "--output-on-failure", "-C", "Release", "-j4", "-R",
+            "^(semantic-effect-artifact|legacy-derive-expansion|nyr-c-frontend|ny-native-from-nyr)$"]
     os.environ["NYTRIX_TEST_TRACE_DIR"] = str(trace_dir)
     os.environ["NYTRIX_TEST_NY_FULL_BIN"] = str(suite_full_bin)
     suite_ny_bin = ny_bin.with_name(
@@ -6197,6 +6336,15 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         # default check run prints each fixture result so its coverage is
         # visible; complete logs are still retained by the runner.
         test_extra.append("--failures-only")
+    artifact_proc = None
+    artifact_log = None
+    artifact_rc = 0
+    if artifact_ctest_cmd:
+        step("run semantic artifact and legacy expansion checks (overlapped with the suite)")
+        artifact_log = tempfile.TemporaryFile()
+        artifact_proc = subprocess.Popen(
+            artifact_ctest_cmd, cwd=str(ROOT),
+            stdout=artifact_log, stderr=subprocess.STDOUT)
     try:
         rc = run_tool(
             build_root, kind, "ny-test",
@@ -6207,21 +6355,15 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         suite_ny_bin.unlink(missing_ok=True)
         if artifact_proc is not None:
             artifact_rc = artifact_proc.wait()
+            artifact_log.seek(0)
+            sys.stdout.flush()
+            sys.stdout.buffer.write(artifact_log.read())
+            sys.stdout.flush()
             artifact_log.close()
-            artifact_text = artifact_log_path.read_text(
-                encoding="utf-8", errors="replace")
-            elapsed = (artifact_finished[0] or time.perf_counter()) - artifact_started
             if artifact_rc != 0:
-                err(f"preflight CTests failed (rc={artifact_rc}); log: {artifact_log_path}")
-                sys.stdout.write(artifact_text)
-                sys.stdout.flush()
-            else:
-                summary = next(
-                    (line.strip() for line in artifact_text.splitlines()
-                     if "tests passed" in line), "passed")
-                ok(f"preflight CTests: {summary} ({elapsed:.1f}s wall, ran alongside the fixtures)")
-    if artifact_proc is not None and artifact_proc.returncode != 0 and rc == 0:
-        rc = artifact_proc.returncode
+                err("semantic artifact and legacy expansion checks failed")
+    if artifact_rc != 0 and rc == 0:
+        rc = artifact_rc
     # validate-shapes is part of the unfiltered functional gate on every host;
     # focused fixture selections skip this full-tree audit to keep iteration scoped.
     # Printed cooler via run_shapes_audit_cool (human summary, raw JSON only
@@ -6311,9 +6453,9 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         if fingerprint_error:
             log("TEST", f"source recheck failed: {fingerprint_error}")
     elif suite_rc == 0 and bench_rc == 0:
-        ok(f"test suite completed in {_fmt_elapsed(elapsed_ms / 1000.0)}")
+        ok(f"test suite completed in {elapsed_ms}ms ({_hms(elapsed_ms)})")
     else:
-        log("TEST", f"test suite failed after {_fmt_elapsed(elapsed_ms / 1000.0)} (suite={suite_rc}, bench={bench_rc})")
+        log("TEST", f"test suite failed after {elapsed_ms}ms ({_hms(elapsed_ms)}) (suite={suite_rc}, bench={bench_rc})")
     if bench_stale_note:
         log(
             "TEST",
@@ -6326,6 +6468,11 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         pass
     _remove_suite_files(_trace_snapshot_files(trace_dir))
     return 2 if sources_changed else suite_rc or bench_rc
+
+
+def _hms(ms: int) -> str:
+    seconds = int(ms) // 1000
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 def run_test(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:
@@ -6448,147 +6595,6 @@ def check_source_hygiene() -> int:
         return 1
     ok("source hygiene")
     return 0
-
-_SMART_GENERIC_TOKENS = {
-    "src", "code", "core", "lang", "test", "tests", "labs", "etc", "lib",
-    "init", "main", "util", "common", "parts", "include", "base", "shared",
-    "nshape", "make", "cmake", "docs", "spec", "learn", "github", "workflows",
-}
-
-
-def _smart_changed_paths() -> list[str]:
-    """Paths changed in the working tree and in commits not yet upstream."""
-    paths: set[str] = set()
-    status = _repo_git(["status", "--porcelain", "--untracked-files=all"])
-    if status.returncode == 0:
-        for line in status.stdout.splitlines():
-            entry = line[3:].strip()
-            if " -> " in entry:
-                entry = entry.split(" -> ", 1)[1]
-            if entry:
-                paths.add(entry.strip('"'))
-    upstream = _repo_git(["rev-parse", "--verify", "--quiet", "@{upstream}"])
-    if upstream.returncode == 0:
-        ahead = _repo_git(["diff", "--name-only", "@{upstream}...HEAD"])
-        if ahead.returncode == 0:
-            paths.update(p for p in ahead.stdout.splitlines() if p)
-    return sorted(paths)
-
-
-def _smart_tokens(path: str) -> set[str]:
-    parts = re.split(r"[/_.\-]+", path.lower())
-    return {t for t in parts if len(t) >= 4 and t not in _SMART_GENERIC_TOKENS}
-
-
-def _smart_fixture_durations() -> dict[str, int]:
-    """Measured per-fixture milliseconds (all cases summed), repo-relative."""
-    table = ROOT / "build" / "cache" / "nytrix" / "test-results.tsv"
-    out: dict[str, int] = {}
-    try:
-        lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return out
-    root_prefix = str(ROOT) + os.sep
-    for line in lines:
-        cols = line.split("\t")
-        if len(cols) < 4:
-            continue
-        path = cols[3].split(":", 1)[0]
-        if path.startswith(root_prefix):
-            path = path[len(root_prefix):]
-        path = path.replace(os.sep, "/")
-        try:
-            out[path] = out.get(path, 0) + max(0, int(cols[2]))
-        except ValueError:
-            continue
-    return out
-
-
-def _smart_check_selection(budget_s: float, jobs: int):
-    """Pick fixtures for the budgeted default `./make check`.
-
-    Order: fixtures changed in the tree, fixtures whose path shares a token
-    with a changed source path, the fastest fixture of every test directory
-    (breadth), then the least recently selected rest (rotation, so repeated
-    quick checks cover the whole suite over time). Selection stops when the
-    estimated CPU time would exceed budget_s * jobs.
-    """
-    test_root = ROOT / "etc" / "labs" / "tests"
-    universe = sorted(
-        p.relative_to(ROOT).as_posix()
-        for p in test_root.rglob("*")
-        if p.is_file() and p.suffix in (".nshape", ".ny")
-    )
-    durations = _smart_fixture_durations()
-
-    def estimate(path: str) -> int:
-        if path in durations:
-            return durations[path]
-        return 20000 if "/ui/" in path or "/ui-" in path else 3000
-
-    changed = _smart_changed_paths()
-    universe_set = set(universe)
-    changed_fixtures = [p for p in changed if p in universe_set]
-    source_tokens: set[str] = set()
-    for path in changed:
-        if path in universe_set or path.startswith(("etc/docs/", "tmp/")):
-            continue
-        source_tokens |= _smart_tokens(path)
-    impacted = [
-        p for p in universe
-        if p not in changed_fixtures
-        and source_tokens & _smart_tokens(p[len("etc/labs/tests/"):])
-    ]
-    impacted.sort(key=estimate)
-    by_dir: dict[str, list[str]] = {}
-    for path in universe:
-        by_dir.setdefault(path.rsplit("/", 1)[0], []).append(path)
-    sentinels = sorted(
-        (min(items, key=estimate) for items in by_dir.values()), key=estimate)
-    rotation_path = ROOT / "build" / "cache" / "nytrix" / "check-rotation.json"
-    try:
-        last_seen = json.loads(rotation_path.read_text(encoding="utf-8"))
-        if not isinstance(last_seen, dict):
-            last_seen = {}
-    except (OSError, ValueError):
-        last_seen = {}
-    rotation = sorted(universe, key=lambda p: (last_seen.get(p, 0), estimate(p)))
-
-    capacity_ms = max(1.0, budget_s) * 1000.0 * max(1, jobs)
-    chosen: list[str] = []
-    chosen_set: set[str] = set()
-    counts = {"changed": 0, "impacted": 0, "breadth": 0, "rotation": 0}
-    used = 0.0
-    for tier, items, must in (("changed", changed_fixtures, True),
-                              ("impacted", impacted, False),
-                              ("breadth", sentinels, False),
-                              ("rotation", rotation, False)):
-        for path in items:
-            if path in chosen_set:
-                continue
-            cost = estimate(path)
-            if not must and used + cost > capacity_ms:
-                continue
-            chosen.append(path)
-            chosen_set.add(path)
-            counts[tier] += 1
-            used += cost
-    now = int(time.time())
-    for path in chosen:
-        last_seen[path] = now
-    try:
-        rotation_path.parent.mkdir(parents=True, exist_ok=True)
-        rotation_path.write_text(json.dumps(last_seen), encoding="utf-8")
-    except OSError:
-        pass
-    run_preflight = any(
-        path.startswith(("src/code/lang/c/", "src/code/backend/",
-                         "src/code/test/lang/", "src/code/lang/ny/pipeline/"))
-        or path == "CMakeLists.txt"
-        for path in changed
-    )
-    return chosen, counts, len(universe), used / 1000.0, run_preflight
-
 
 _CLOC_LANGUAGES: dict[str, tuple[str, ...]] = {
     "Nytrix": (".ny", ".nshape"),
@@ -9387,10 +9393,12 @@ def main() -> int:
             targets = (
                 ["ny", "ny-fmt"]
                 if "--no-test-suite" in extra
-                else ["ny", "ny-full", "ny-test", "ny-fmt"]
+                else ["ny", "ny-full", "ny-test", "ny-fmt", "ny-lsp"]
             )
         elif cmd in ("test", "asan", "ubsan"):
-            targets = ["ny", "ny-full", "ny-test"]
+            # editor-lsp-live starts the real ny-lsp server, so the suite must
+            # not depend on an earlier `./make build` having produced it.
+            targets = ["ny", "ny-full", "ny-test", "ny-lsp"]
         elif cmd == "fuzz":
             targets = ["ny-full", "ny-test"]
         elif cmd == "bench":
@@ -9561,6 +9569,7 @@ def main() -> int:
                     # results as part of the same live run.
                     os.environ["NYTRIX_TEST_COLD"] = "1"
                     os.environ.setdefault("NYTRIX_CHECK_COMPACT", "0")
+                    # Benchmarks in the gate check parity, not timings.
                     os.environ.setdefault("NYTRIX_CHECK_BENCH_PARITY_DIR",
                                           str(report_dir))
                     check_test_args = [

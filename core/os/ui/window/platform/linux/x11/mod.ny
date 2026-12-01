@@ -5510,7 +5510,7 @@ fn poll_display_events(list windows, int max_events=256) list {
             " release=" + to_str(KeyRelease) +
             " equals=" + to_str(typ == KeyPress) + "/" + to_str(typ == KeyRelease))
       }
-      mut win = 0
+      mut any win = 0
       mut win_from_list = false
       if target { win = updated.get(target, 0) }
       if !win {

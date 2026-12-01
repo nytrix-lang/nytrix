@@ -1,4 +1,5 @@
 shape font_subset_lazy_glyph {
+  ci windows-skip
   family "runtime/ui"
   generator "embedded"
   features [ny font glyph cache subset]

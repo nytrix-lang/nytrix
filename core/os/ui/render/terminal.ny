@@ -1,5 +1,7 @@
 ;; Keywords: render terminal ansi framebuffer tty
 ;; True-color terminal output for CPU-rendered RGBA frames.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.terminal(init, frame_to_ansi, present)
 use core
 use core.str as str

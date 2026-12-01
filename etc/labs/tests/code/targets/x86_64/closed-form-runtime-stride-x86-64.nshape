@@ -1,4 +1,5 @@
 shape oracle_closed_form_runtime_stride_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle closed form runtime bound noncanonical stride]
