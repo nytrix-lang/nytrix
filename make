@@ -2618,11 +2618,12 @@ def resolve_test_jobs(cli_jobs: int) -> int:
     if cli_jobs > 0:
         return cli_jobs
     cpu = os.cpu_count() or 1
-    # Fixture jobs are independent processes. A quarter of the logical CPUs,
-    # capped at 12, keeps a many-core desktop responsive while using far more
-    # of the machine than the old fixed 4; callers can request more with -j or
-    # the environment override above.
-    auto = max(min(4, max(1, cpu // 2)), min(12, cpu // 4))
+    # Fixture jobs are independent processes. Three eighths of the logical
+    # CPUs, capped at 36, keeps a many-core desktop responsive; on a 96-thread
+    # EPYC the old quarter/12 cap left 80% of the machine idle (suite 1250 s at
+    # 12 jobs, 868 s at 36). The memory guard below still bounds the count, and
+    # callers can override with -j or the environment variable above.
+    auto = max(min(4, max(1, cpu // 2)), min(36, cpu * 3 // 8))
     avail_gib = host_available_mem_gib()
     # Keep 8 GiB available for the system and use the heavy-fixture budget for
     # every worker. Some fixtures peak well above the old 0.8 GiB estimate.
@@ -6237,9 +6238,9 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         if fingerprint_error:
             log("TEST", f"source recheck failed: {fingerprint_error}")
     elif suite_rc == 0 and bench_rc == 0:
-        ok(f"test suite completed in {elapsed_ms}ms")
+        ok(f"test suite completed in {elapsed_ms}ms ({_hms(elapsed_ms)})")
     else:
-        log("TEST", f"test suite failed after {elapsed_ms}ms (suite={suite_rc}, bench={bench_rc})")
+        log("TEST", f"test suite failed after {elapsed_ms}ms ({_hms(elapsed_ms)}) (suite={suite_rc}, bench={bench_rc})")
     if bench_stale_note:
         log(
             "TEST",
@@ -6252,6 +6253,11 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         pass
     _remove_suite_files(_trace_snapshot_files(trace_dir))
     return 2 if sources_changed else suite_rc or bench_rc
+
+
+def _hms(ms: int) -> str:
+    seconds = int(ms) // 1000
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 def run_test(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:
