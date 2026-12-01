@@ -7728,6 +7728,24 @@ int ny_test_main(int argc, char **argv) {
         sv_free(&patterns);
         return 2;
       }
+      /* Reject a missing/empty/non-bitcode file up front: every fixture
+       * would otherwise load it and fail (or crash) one by one. */
+      {
+        FILE *bc = fopen(v, "rb");
+        unsigned char magic[4] = {0, 0, 0, 0};
+        size_t got = bc ? fread(magic, 1, sizeof(magic), bc) : 0;
+        if (bc)
+          fclose(bc);
+        if (got != sizeof(magic) ||
+            !((magic[0] == 'B' && magic[1] == 'C' && magic[2] == 0xC0 &&
+               magic[3] == 0xDE) ||
+              (magic[0] == 0xDE && magic[1] == 0xC0 && magic[2] == 0x17 &&
+               magic[3] == 0x0B))) {
+          nyt_err("ny-test", "--core-bc %s is missing or not LLVM bitcode", v);
+          sv_free(&patterns);
+          return 2;
+        }
+      }
       std_bc = v;
     } else if (ny_arg_match_with_value(a, "--triple")) {
       const char *v = NULL;
