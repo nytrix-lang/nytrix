@@ -98,7 +98,7 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       k += 1
    }
    if require_complete && !(allow_single && used == 1) &&
-      code + load64(counts, max_bits*8) != (1 << max_bits) {
+   code + load64(counts, max_bits*8) != (1 << max_bits) {
       free(base)
       return 0
    }
