@@ -164,785 +164,1267 @@ def _ac_qlookup = [
    249, 254, 259, 264, 269, 274, 279, 284
 ]
 
-def _bands = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
-def _zig = [0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15]
-def _tree = [-11,2,0,4,-1,6,8,12,-2,10,-3,-4,14,16,-5,-6,18,20,-7,-8,-9,-10]
-def _btree = [0,2,-1,4,-2,6,8,12,-3,10,-5,-6,-4,14,-7,16,-8,-9]
-def _segment_tree = [2,4,0,-1,-2,-3]
-def _ytree = [-4,2,4,6,0,-1,-2,-3]
-def _utree = [0,2,-1,4,-2,-3]
-def _yp = [145,156,163,128]
-def _up = [142,114,183]
-def _catbase = [5,7,11,19,35,67]
-def _cats = [[159],[165,145],[173,148,140],[176,155,140,135],[180,157,141,134,130],[254,254,243,230,196,177,153,140,133,130,129]]
+;; ------------------------------------------------------------- VP8 lossy ----
+;; Keyframe decoder on raw byte buffers. Every step follows libwebp's decode
+;; path (bit reader, token contexts, border samples, predictors, transforms,
+;; loop filter, fancy upsampler and fixed-point YUV->RGB), so the RGBA output
+;; matches WebPDecodeRGBA byte for byte.
 
-;; State: range, value, next byte, end, consumed bits, error.
-fn _reader(str data, int start, int end) list {
-   if start + 2 > end { return [255,0,end,end,0,1] }
-   [255, (load8(data,start)<<8)|load8(data,start+1),start+2,end,0,0]
-}
-fn _bit(str data, list b, int p) int {
-   def int split = 1 + (((int(b[0])-1)*p)>>8)
-   mut int r = split
-   mut int v = int(b[1])
-   mut result = 0
-   if v >= (split<<8) {
-      result = 1
-      r = int(b[0])-split
-      v = v - (split<<8)
-   }
-   mut int count = int(b[4])
-   mut int pos = int(b[2])
-   while r < 128 {
-      r = r << 1
-      v = v << 1
-      count += 1
-      if count == 8 {
-         count = 0
-         if pos < b[3] { v = v | load8(data,pos) }
-         ;; A bounded zero tail is needed to finish VP8 boolean decoding at
-         ;; partition EOF; reject a stream that consumes beyond that padding.
-         elif pos >= b[3]+8 { b[5] = 1 }
-         pos += 1
-      }
-   }
-   b[0] = r
-   b[1] = v
-   b[2] = pos
-   b[4] = count
-   result
-}
-fn _uint(str data,list b,int n) int {
-   mut v = 0
+;; Constant tables, copied into one raw block on first use:
+;; [0,1056) default coefficient probabilities, [1056,2112) update
+;; probabilities, [2112,3012) 4x4 mode probabilities [above][left][9],
+;; [3012,3268) DC/AC dequantizers (i16 pairs), [3268,3285) bands (17 with the
+;; sentinel), [3285,3301) zigzag, [3301,3334) cat3..cat6 probabilities with
+;; zero terminators, [3334,3352) 4x4 mode tree.
+mut ptr _vt = 0
+def _VT_COEFF = 0
+def _VT_UPDATE = 1056
+def _VT_BMODE = 2112
+def _VT_DC = 3012
+def _VT_AC = 3268
+def _VT_BANDS = 3524
+def _VT_ZIGZAG = 3541
+def _VT_CATS = 3557
+def _VT_BTREE = 3590
+def _VT_SIZE = 3616
+
+fn _vt_init() ptr {
+   if _vt { return _vt }
+   def ptr t = zalloc(_VT_SIZE)
+   if !t { return 0 }
+   def list coeff = _default_coeff_probs
+   def list update = _coeff_update_probs
+   def list bmode = _kf_bmode_prob
+   def list dc = _dc_qlookup
+   def list ac = _ac_qlookup
    mut i = 0
-   while i < n {
-      v = (v<<1) | _bit(data,b,128)
-      i += 1
-   }
-   v
-}
-fn _signed(str data,list b,int n) int {
-   if !_bit(data,b,128) { return 0 }
-   def v = _uint(data,b,n)
-   if _bit(data,b,128) { return -v }
-   v
-}
-fn _read_tree(str data,list b,list tree,list probs,int base,int start) int {
-   mut int i = start
-   while true {
-      i = int(tree[i + _bit(data,b,int(probs[base+(i>>1)]))])
-      if i <= 0 { return -i }
-   }
-   0
-}
-fn _clip(int v,int hi) int {
-   if v < 0 { return 0 }
-   if v > hi { return hi }
-   v
-}
-fn _zeros(int n) list {
-   mut a = []
-   mut i = 0
-   while i < n { a = a.append(0) i += 1 }
-   a
-}
-fn _coeff(str data,list b,list probs,int plane,int ctx,int start,int dc,int ac) list {
-   def c = _zeros(16)
-   mut i = start
-   mut prevzero = 0
-   while i < 16 {
-      def int base = ((plane*8+int(_bands[i]))*3+ctx)*11
-      def tok = _read_tree(data,b,_tree,probs,base,prevzero*2)
-      if tok == 11 { break }
-      mut v = tok
-      if tok >= 5 {
-         def cat = tok-5
-         def list ps = _cats[cat]
-         mut j = 0
-         v = 0
-         while j < ps.len {
-            v = (v<<1)|_bit(data,b,ps[j])
-            j += 1
-         }
-         v += int(_catbase[cat])
-      }
-      prevzero = 0
-      if v == 0 { ctx = 0 prevzero = 1 }
-      else {
-         ctx = 2
-         if v == 1 { ctx = 1 }
-         if _bit(data,b,128) { v = -v }
-         if i == 0 { v *= dc } else { v *= ac }
-         c[int(_zig[i])] = v
-      }
-      i += 1
-   }
-   c
-}
-fn _nonzero(list c) int {
-   mut i = 0
-   while i < 16 {
-      if c[i] != 0 { return 1 }
-      i += 1
-   }
-   0
-}
-fn _idct(list c) list {
-   def t = _zeros(16)
-   def o = _zeros(16)
-   mut i = 0
-   while i < 4 {
-      def a = c[i]+c[i+8]
-      def b = c[i]-c[i+8]
-      def cc = ((c[i+4]*35468)>>16)-c[i+12]-((c[i+12]*20091)>>16)
-      def d = c[i+4]+((c[i+4]*20091)>>16)+((c[i+12]*35468)>>16)
-      t[i]=a+d
-      t[i+4]=b+cc
-      t[i+8]=b-cc
-      t[i+12]=a-d
+   while i < 1056 {
+      store8(t, int(coeff[i]), _VT_COEFF + i)
+      store8(t, int(update[i]), _VT_UPDATE + i)
       i += 1
    }
    i = 0
-   while i < 16 {
-      def a=t[i]+t[i+2]
-      def b=t[i]-t[i+2]
-      def cc=((t[i+1]*35468)>>16)-t[i+3]-((t[i+3]*20091)>>16)
-      def d=t[i+1]+((t[i+1]*20091)>>16)+((t[i+3]*35468)>>16)
-      o[i]=(a+d+4)>>3
-      o[i+1]=(b+cc+4)>>3
-      o[i+2]=(b-cc+4)>>3
-      o[i+3]=(a-d+4)>>3
-      i += 4
-   }
-   o
-}
-
-;; Inverse 4x4 Walsh-Hadamard transform for the optional Y2 DC coefficients.
-fn _iwht(list c) list {
-   def t=_zeros(16)
-   def o=_zeros(16)
-   mut x=0
-   while x<4 {
-      def a=c[x]+c[12+x]
-      def b=c[4+x]+c[8+x]
-      def cc=c[4+x]-c[8+x]
-      def d=c[x]-c[12+x]
-      t[x]=a+b
-      t[4+x]=cc+d
-      t[8+x]=a-b
-      t[12+x]=d-cc
-      x+=1
-   }
-   mut y=0
-   while y<4 {
-      def i=y*4
-      def a=t[i]+t[i+3]
-      def b=t[i+1]+t[i+2]
-      def cc=t[i+1]-t[i+2]
-      def d=t[i]-t[i+3]
-      o[i]=(a+b+3)>>3
-      o[i+1]=(cc+d+3)>>3
-      o[i+2]=(a-b+3)>>3
-      o[i+3]=(d-cc+3)>>3
-      y+=1
-   }
-   o
-}
-fn _predict(list p,int stride,int x,int y,int n,int mode,bool small) bool {
-   mut sum = 0
-   mut i = 0
-   while i < n {
-      if y > 0 { sum += p[(y-1)*stride+x+i] }
-      elif small { sum += 127 }
-      if x > 0 { sum += p[(y+i)*stride+x-1] }
-      elif small { sum += 129 }
+   while i < 900 {
+      store8(t, int(bmode[i]), _VT_BMODE + i)
       i += 1
    }
-   mut dc = 128
-   if small || (x>0 && y>0) { dc = (sum+n)/(2*n) }
-   elif x>0 || y>0 { dc = (sum+(n>>1))/n }
-   mut corner = 127
-   if y>0 {
-      corner = 129
-      if x>0 { corner=p[(y-1)*stride+x-1] }
+   i = 0
+   while i < 128 {
+      store16(t, int(dc[i]), _VT_DC + i * 2)
+      store16(t, int(ac[i]), _VT_AC + i * 2)
+      i += 1
    }
-   if mode > 3 { return false }
-   mut j = 0
-   while j < n {
-      mut k = 0
-      while k < n {
-         mut a = 127
-         mut b = 129
-         if y>0 { a=p[(y-1)*stride+x+k] }
-         if x>0 { b=p[(y+j)*stride+x-1] }
-         mut v = dc
-         if mode == 1 { v = _clip(a+b-corner,255) }
-         elif mode == 2 { v=a }
-         elif mode == 3 { v=b }
-         p[(y+j)*stride+x+k]=v
-         k += 1
-      }
-      j += 1
+   def bands = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+   i = 0
+   while i < 17 {
+      store8(t, int(bands[i]), _VT_BANDS + i)
+      i += 1
    }
-   true
+   def zigzag = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+   i = 0
+   while i < 16 {
+      store8(t, int(zigzag[i]), _VT_ZIGZAG + i)
+      i += 1
+   }
+   ;; cat3 at +0, cat4 at +4, cat5 at +9, cat6 at +15, each zero terminated.
+   def cats = [173, 148, 140, 0, 176, 155, 140, 135, 0, 180, 157, 141, 134, 130, 0,
+      254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0]
+   i = 0
+   while i < 27 {
+      store8(t, int(cats[i]), _VT_CATS + i)
+      i += 1
+   }
+   ;; RFC 6386 bmode_tree; leaves are stored as 128 + mode.
+   def tree = [128, 2, 129, 4, 130, 6, 8, 12, 131, 10, 133, 134, 132, 14, 135, 16, 136, 137]
+   i = 0
+   while i < 18 {
+      store8(t, int(tree[i]), _VT_BTREE + i)
+      i += 1
+   }
+   _vt = t
+   t
 }
-fn _add(list p,int stride,int x,int y,list c) {
-   def r=_idct(c)
-   mut i=0
-   while i<16 {
-      def j=(y+(i>>2))*stride+x+(i&3)
-      p[j]=_clip(p[j]+r[i],255)
-      i+=1
+
+;; Boolean decoder state: [value, range - 1, bits, pos, end, eof] (i64 each).
+fn _br_init(ptr br, int start, int end) {
+   store64(br, 0, 0)
+   store64(br, 254, 8)
+   store64(br, -8, 16)
+   store64(br, start, 24)
+   store64(br, end, 32)
+   store64(br, 0, 40)
+}
+
+fn _br_load(str d, ptr br) {
+   def pos = load64(br, 24)
+   if pos < load64(br, 32) {
+      store64(br, (load64(br, 0) << 8) | load8(d, pos), 0)
+      store64(br, pos + 1, 24)
+      store64(br, load64(br, 16) + 8, 16)
+   } elif load64(br, 40) == 0 {
+      store64(br, load64(br, 0) << 8, 0)
+      store64(br, load64(br, 16) + 8, 16)
+      store64(br, 1, 40)
+   } else {
+      store64(br, 0, 16)
    }
 }
 
-fn _abs(int v) int {
-   if v<0 { return -v }
+fn _br_bit(str d, ptr br, int prob) int {
+   if load64(br, 16) < 0 { _br_load(d, br) }
+   def pos = load64(br, 16)
+   mut range = load64(br, 8)
+   def split = (range * prob) >> 8
+   mut bit = 0
+   if (load64(br, 0) >> pos) > split {
+      range = range - split
+      store64(br, load64(br, 0) - ((split + 1) << pos), 0)
+      bit = 1
+   } else {
+      range = split + 1
+   }
+   mut shift = 0
+   while range < 128 {
+      range = range << 1
+      shift += 1
+   }
+   store64(br, range - 1, 8)
+   store64(br, pos - shift, 16)
+   bit
+}
+
+fn _br_value(str d, ptr br, int n) int {
+   mut v = 0
+   mut k = n
+   while k > 0 {
+      k -= 1
+      v = v | (_br_bit(d, br, 128) << k)
+   }
    v
 }
-fn _sat8(int v) int { _clip(v+128,255)-128 }
-;; VP8 deblocking after the full frame has been reconstructed (RFC 6386,
-;; section 15). `at` is the first pixel on the far side of the block edge.
-fn _filter_segment(list pixels,int at,int step,int edge,int interior,int hev,bool simple,bool mb) {
-   def p0=int(pixels[at-step])
-   def p1=int(pixels[at-2*step])
-   def q0=int(pixels[at])
-   def q1=int(pixels[at+step])
-   if 2*_abs(p0-q0)+(_abs(p1-q1)>>1)>edge { return }
-   if !simple {
-      def p2=int(pixels[at-3*step])
-      def p3=int(pixels[at-4*step])
-      def q2=int(pixels[at+2*step])
-      def q3=int(pixels[at+3*step])
-      if _abs(p3-p2)>interior || _abs(p2-p1)>interior || _abs(p1-p0)>interior ||
-         _abs(q3-q2)>interior || _abs(q2-q1)>interior || _abs(q1-q0)>interior { return }
-      if _abs(p1-p0)<=hev && _abs(q1-q0)<=hev && mb {
-         def a=_sat8(_sat8(p1-q1)+3*(q0-p0))
-         def d0=(27*a+63)>>7
-         def d1=(18*a+63)>>7
-         def d2=(9*a+63)>>7
-         pixels[at-step]=_clip(p0+d0,255)
-         pixels[at]=_clip(q0-d0,255)
-         pixels[at-2*step]=_clip(p1+d1,255)
-         pixels[at+step]=_clip(q1-d1,255)
-         pixels[at-3*step]=_clip(p2+d2,255)
-         pixels[at+2*step]=_clip(q2-d2,255)
-         return
-      }
+
+fn _br_signed_value(str d, ptr br, int n) int {
+   def v = _br_value(d, br, n)
+   _br_bit(d, br, 128) ? -v : v
+}
+
+;; libwebp's VP8GetSigned: a prob-128 read with a fixed one-bit renormalize.
+fn _br_sign(str d, ptr br, int v) int {
+   if load64(br, 16) < 0 { _br_load(d, br) }
+   def pos = load64(br, 16)
+   def range = load64(br, 8)
+   def split = range >> 1
+   store64(br, pos - 1, 16)
+   if (load64(br, 0) >> pos) > split {
+      store64(br, (range - 1) | 1, 8)
+      store64(br, load64(br, 0) - ((split + 1) << pos), 0)
+      return -v
    }
-   mut outer=true
-   if !simple && _abs(p1-p0)<=hev && _abs(q1-q0)<=hev { outer=false }
-   mut a=3*(q0-p0)
-   if outer { a+=_sat8(p1-q1) }
-   a=_sat8(a)
-   def f0=_sat8(a+4)>>3
-   def f1=_sat8(a+3)>>3
-   pixels[at-step]=_clip(p0+f1,255)
-   pixels[at]=_clip(q0-f0,255)
-   if !outer {
-      def d=(f0+1)>>1
-      pixels[at-2*step]=_clip(p1+d,255)
-      pixels[at+step]=_clip(q1-d,255)
+   store64(br, range | 1, 8)
+   v
+}
+
+fn _i16(int v) int { ((v & 0xffff) ^ 0x8000) - 0x8000 }
+
+fn _cf(ptr c, int i) int { _i16(load32(c, i * 4)) }
+
+fn _large_value(str d, ptr br, ptr probs, int p) int {
+   if _br_bit(d, br, load8(probs, p + 3)) == 0 {
+      if _br_bit(d, br, load8(probs, p + 4)) == 0 { return 2 }
+      return 3 + _br_bit(d, br, load8(probs, p + 5))
+   }
+   if _br_bit(d, br, load8(probs, p + 6)) == 0 {
+      if _br_bit(d, br, load8(probs, p + 7)) == 0 { return 5 + _br_bit(d, br, 159) }
+      def hi = 7 + 2 * _br_bit(d, br, 165)
+      return hi + _br_bit(d, br, 145)
+   }
+   def bit1 = _br_bit(d, br, load8(probs, p + 8))
+   def bit0 = _br_bit(d, br, load8(probs, p + 9 + bit1))
+   def cat = 2 * bit1 + bit0
+   mut tab = _VT_CATS + (cat == 0 ? 0 : cat == 1 ? 4 : cat == 2 ? 9 : 15)
+   mut v = 0
+   while load8(_vt, tab) != 0 {
+      v = v + v + _br_bit(d, br, load8(_vt, tab))
+      tab += 1
+   }
+   v + 3 + (8 << cat)
+}
+
+;; Decodes one block's tokens into out[zigzag[n]] (i16 in i32 slots) and
+;; returns the position after the last decoded coefficient.
+fn _coeffs(str d, ptr br, ptr probs, int type, int ctx, int dq_dc, int dq_ac, int first, ptr out) int {
+   def base = type * 264
+   mut n = first
+   mut p = base + load8(_vt, _VT_BANDS + n) * 33 + ctx * 11
+   while n < 16 {
+      if _br_bit(d, br, load8(probs, p)) == 0 { return n }
+      while _br_bit(d, br, load8(probs, p + 1)) == 0 {
+         n += 1
+         if n == 16 { return 16 }
+         p = base + load8(_vt, _VT_BANDS + n) * 33
+      }
+      mut v = 1
+      mut next_ctx = 1
+      if _br_bit(d, br, load8(probs, p + 2)) != 0 {
+         v = _large_value(d, br, probs, p)
+         next_ctx = 2
+      }
+      def q = n > 0 ? dq_ac : dq_dc
+      store32(out, _i16(_br_sign(d, br, v) * q), load8(_vt, _VT_ZIGZAG + n) * 4)
+      p = base + load8(_vt, _VT_BANDS + n + 1) * 33 + next_ctx * 11
+      n += 1
+   }
+   16
+}
+
+fn _nz_code(int bits, int nz, bool dc_nz) int {
+   (bits << 2) | (nz > 3 ? 3 : nz > 1 ? 2 : (dc_nz ? 1 : 0))
+}
+
+fn _clamp8(int v) int { v < 0 ? 0 : v > 255 ? 255 : v }
+
+;; ------------------------------------------------------------- transforms ----
+
+fn _mul1(int a) int { ((a * 20091) >> 16) + a }
+fn _mul2(int a) int { (a * 35468) >> 16 }
+
+fn _idct_add(ptr c, int ci, ptr dst, int at) {
+   def tmp = zalloc(64)
+   mut i = 0
+   while i < 4 {
+      def i0 = _cf(c, ci + i)
+      def i4 = _cf(c, ci + 4 + i)
+      def i8 = _cf(c, ci + 8 + i)
+      def i12 = _cf(c, ci + 12 + i)
+      def a = i0 + i8
+      def b = i0 - i8
+      def cc = _mul2(i4) - _mul1(i12)
+      def dd = _mul1(i4) + _mul2(i12)
+      store32(tmp, a + dd, (i * 4) * 4)
+      store32(tmp, b + cc, (i * 4 + 1) * 4)
+      store32(tmp, b - cc, (i * 4 + 2) * 4)
+      store32(tmp, a - dd, (i * 4 + 3) * 4)
+      i += 1
+   }
+   i = 0
+   while i < 4 {
+      def t0 = _i32(load32(tmp, i * 4))
+      def t4 = _i32(load32(tmp, (4 + i) * 4))
+      def t8 = _i32(load32(tmp, (8 + i) * 4))
+      def t12 = _i32(load32(tmp, (12 + i) * 4))
+      def dc = t0 + 4
+      def a = dc + t8
+      def b = dc - t8
+      def cc = _mul2(t4) - _mul1(t12)
+      def dd = _mul1(t4) + _mul2(t12)
+      def row = at + i * 32
+      store8(dst, _clamp8(load8(dst, row) + ((a + dd) >> 3)), row)
+      store8(dst, _clamp8(load8(dst, row + 1) + ((b + cc) >> 3)), row + 1)
+      store8(dst, _clamp8(load8(dst, row + 2) + ((b - cc) >> 3)), row + 2)
+      store8(dst, _clamp8(load8(dst, row + 3) + ((a - dd) >> 3)), row + 3)
+      i += 1
+   }
+   free(tmp)
+}
+
+fn _i32(int v) int { ((v & 0xffffffff) ^ 0x80000000) - 0x80000000 }
+
+;; Inverse Walsh-Hadamard of the Y2 block into the DC slot of each 4x4 block.
+fn _iwht_into(ptr dc, ptr out) {
+   def tmp = zalloc(64)
+   mut i = 0
+   while i < 4 {
+      def a0 = _cf(dc, i) + _cf(dc, 12 + i)
+      def a1 = _cf(dc, 4 + i) + _cf(dc, 8 + i)
+      def a2 = _cf(dc, 4 + i) - _cf(dc, 8 + i)
+      def a3 = _cf(dc, i) - _cf(dc, 12 + i)
+      store32(tmp, a0 + a1, i * 4)
+      store32(tmp, a0 - a1, (8 + i) * 4)
+      store32(tmp, a3 + a2, (4 + i) * 4)
+      store32(tmp, a3 - a2, (12 + i) * 4)
+      i += 1
+   }
+   i = 0
+   while i < 4 {
+      def t0 = _i32(load32(tmp, (i * 4) * 4))
+      def t1 = _i32(load32(tmp, (i * 4 + 1) * 4))
+      def t2 = _i32(load32(tmp, (i * 4 + 2) * 4))
+      def t3 = _i32(load32(tmp, (i * 4 + 3) * 4))
+      def dcv = t0 + 3
+      def a0 = dcv + t3
+      def a1 = t1 + t2
+      def a2 = t1 - t2
+      def a3 = dcv - t3
+      def blk = i * 4
+      store32(out, _i16((a0 + a1) >> 3), (blk * 16) * 4)
+      store32(out, _i16((a3 + a2) >> 3), ((blk + 1) * 16) * 4)
+      store32(out, _i16((a0 - a1) >> 3), ((blk + 2) * 16) * 4)
+      store32(out, _i16((a3 - a2) >> 3), ((blk + 3) * 16) * 4)
+      i += 1
+   }
+   free(tmp)
+}
+
+;; -------------------------------------------------------------- predictors ----
+;; dst offsets point into the 32-byte-stride work buffer (libwebp's BPS).
+
+fn _avg3(int a, int b, int c) int { (a + 2 * b + c + 2) >> 2 }
+fn _avg2(int a, int b) int { (a + b + 1) >> 1 }
+
+fn _put4(ptr w, int at, int x, int y, int v) { store8(w, v, at + x + y * 32) }
+
+fn _tm(ptr w, int at, int size) {
+   def tl = load8(w, at - 33)
+   mut y = 0
+   while y < size {
+      def left = load8(w, at + y * 32 - 1)
+      mut x = 0
+      while x < size {
+         store8(w, _clamp8(load8(w, at - 32 + x) + left - tl), at + y * 32 + x)
+         x += 1
+      }
+      y += 1
    }
 }
 
-;; Block geometry and filter ordering are shared by the luma and the two
-;; chroma planes. Skip inner edges for undistorted 16x16 prediction blocks.
-fn _filter_frame_plane(list pixels,int stride,int mbw,int mbh,int block,list levels,int sharp,bool simple,list inner) {
-   mut my=0
-   while my<mbh {
-      mut mx=0
-      while mx<mbw {
-         def mbid=my*mbw+mx
-         def level=int(levels[mbid])
-         if level>0 {
-            mut int interior=level
-            if sharp>0 {
-               if sharp>4 { interior=interior>>2 } else { interior=interior>>1 }
-               if interior>9-sharp { interior=9-sharp }
-            }
-            if interior<1 { interior=1 }
-            def edge=level*2+interior
-            mut hev=0
-            if level>=15 { hev=1 }
-            if level>=40 { hev=2 }
-            def at=(my*block)*stride+mx*block
-            def has_inner=inner[mbid]
-            if mx>0 {
-               mut j=0
-               while j<block {
-                  _filter_segment(pixels,at+j*stride,1,edge+4,interior,hev,simple,true)
-                  j+=1
-               }
-            }
-            if has_inner {
-               mut sub=4
-               while sub<block {
-                  mut j=0
-                  while j<block {
-                     _filter_segment(pixels,at+j*stride+sub,1,edge,interior,hev,simple,false)
-                     j+=1
-                  }
-                  sub+=4
-               }
-            }
-            if my>0 {
-               mut j=0
-               while j<block {
-                  _filter_segment(pixels,at+j,stride,edge+4,interior,hev,simple,true)
-                  j+=1
-               }
-            }
-            if has_inner {
-               mut sub=4
-               while sub<block {
-                  mut j=0
-                  while j<block {
-                     _filter_segment(pixels,at+sub*stride+j,stride,edge,interior,hev,simple,false)
-                     j+=1
-                  }
-                  sub+=4
-               }
-            }
-         }
-         mx+=1
+fn _fill(ptr w, int at, int size, int v) {
+   mut y = 0
+   while y < size {
+      mut x = 0
+      while x < size {
+         store8(w, v, at + y * 32 + x)
+         x += 1
       }
-      my+=1
+      y += 1
    }
 }
 
-;; Chroma samples are centered between luma pixels. Replicate visible
-;; edges, then use a separable 3:1 interpolation with one rounding step.
-fn _chroma(list p,int stride,int w,int h,int x,int y) int {
-   def cx=x>>1
-   def cy=y>>1
-   mut nx=cx-1
-   mut ny=cy-1
-   if x&1 { nx=cx+1 }
-   if y&1 { ny=cy+1 }
-   nx=_clip(nx,(w-1)>>1)
-   ny=_clip(ny,(h-1)>>1)
-   def int a=int(p[cy*stride+cx])
-   def int b=int(p[cy*stride+nx])
-   def int c=int(p[ny*stride+cx])
-   def int d=int(p[ny*stride+nx])
-   (9*a+3*b+3*c+d+8)>>4
-}
-
-fn _avg2(int a,int b) int { (a+b+1)>>1 }
-fn _avg3(int a,int b,int c) int { (a+2*b+c+2)>>2 }
-
-;; Predict the ten intra 4x4 VP8 luma modes using the previously reconstructed
-;; pixels of this frame. For the right-edge subblocks of a macroblock, the
-;; extra top-right predictors come from the row above that macroblock.
-fn _predict4(list p,int stride,int mbwidth,int x,int y,int mode) bool {
-   if mode<0 || mode>9 { return false }
-   def a=_zeros(8)
-   def l=_zeros(4)
-   mut int corner=127
-   if y>0 && x>0 { corner=int(p[(y-1)*stride+x-1]) }
-   elif y>0 { corner=129 }
-   mut k=0
-   while k<8 {
-      mut int v=127
-      if y>0 {
-         mut int xx=x+k
-         mut int yy=y-1
-         if (x&15)==12 && k>=4 {
-            yy=(y&-16)-1
-            if xx>=mbwidth*16 { xx=mbwidth*16-1 }
+;; Whole-block prediction for 16x16 luma (size 16) and 8x8 chroma (size 8).
+;; mode: 0 DC, 1 TM, 2 V, 3 H; DC drops unavailable edges as libwebp does.
+fn _pred_block(ptr w, int at, int size, int mode, int mb_x, int mb_y) {
+   if mode == 1 {
+      _tm(w, at, size)
+   } elif mode == 2 {
+      mut y = 0
+      while y < size {
+         memcpy(w + at + y * 32, w + at - 32, size)
+         y += 1
+      }
+   } elif mode == 3 {
+      mut y = 0
+      while y < size {
+         def left = load8(w, at + y * 32 - 1)
+         mut x = 0
+         while x < size {
+            store8(w, left, at + y * 32 + x)
+            x += 1
          }
-         if yy>=0 {
-            if xx>=stride { xx=stride-1 }
-            v=int(p[yy*stride+xx])
-         }
+         y += 1
       }
-      a[k]=v
-      k+=1
-   }
-   k=0
-   while k<4 {
-      if x>0 { l[k]=int(p[(y+k)*stride+x-1]) }
-      else { l[k]=129 }
-      k+=1
-   }
-   def e=[l[3],l[2],l[1],l[0],corner,a[0],a[1],a[2],a[3]]
-   def b=_zeros(16)
-   if mode==0 {
-      mut total=4
-      k=0
-      while k<4 { total+=int(a[k])+int(l[k]) k+=1 }
-      k=0
-      while k<16 { b[k]=total>>3 k+=1 }
-   } elif mode==1 {
-      mut row=0
-      while row<4 {
-         mut col=0
-         while col<4 {
-            b[row*4+col]=_clip(int(l[row])+int(a[col])-corner,255)
-            col+=1
-         }
-         row+=1
-      }
-   } elif mode==2 {
-      k=0
-      while k<4 {
-         def v=_avg3(k==0?corner:int(a[k-1]),int(a[k]),int(a[k+1]))
-         b[k]=v b[4+k]=v b[8+k]=v b[12+k]=v
-         k+=1
-      }
-   } elif mode==3 {
-      k=0
-      while k<4 {
-         def v=_avg3(k==0?corner:int(l[k-1]),int(l[k]),int(l[k==3?3:k+1]))
-         b[k*4]=v b[k*4+1]=v b[k*4+2]=v b[k*4+3]=v
-         k+=1
-      }
-   } elif mode==4 {
-      mut row=0
-      while row<4 {
-         mut col=0
-         while col<4 {
-            def d=row+col+1
-            b[row*4+col]=d==7?_avg3(int(a[6]),int(a[7]),int(a[7])):_avg3(int(a[d-1]),int(a[d]),int(a[d+1]))
-            col+=1
-         }
-         row+=1
-      }
-   } elif mode==5 {
-      mut row=0
-      while row<4 {
-         mut col=0
-         while col<4 {
-            def d=4-row+col
-            b[row*4+col]=_avg3(int(e[d-1]),int(e[d]),int(e[d+1]))
-            col+=1
-         }
-         row+=1
-      }
-   } elif mode==6 {
-      b[12]=_avg3(e[1],e[2],e[3])
-      b[8]=_avg3(e[2],e[3],e[4])
-      b[13]=_avg3(e[3],e[4],e[5]) b[4]=b[13]
-      b[9]=_avg2(e[4],e[5]) b[0]=b[9]
-      b[14]=_avg3(e[4],e[5],e[6]) b[5]=b[14]
-      b[10]=_avg2(e[5],e[6]) b[1]=b[10]
-      b[15]=_avg3(e[5],e[6],e[7]) b[6]=b[15]
-      b[11]=_avg2(e[6],e[7]) b[2]=b[11]
-      b[7]=_avg3(e[6],e[7],e[8])
-      b[3]=_avg2(e[7],e[8])
-   } elif mode==7 {
-      b[0]=_avg2(a[0],a[1])
-      b[4]=_avg3(a[0],a[1],a[2])
-      b[8]=_avg2(a[1],a[2]) b[1]=b[8]
-      b[5]=_avg3(a[1],a[2],a[3]) b[12]=b[5]
-      b[9]=_avg2(a[2],a[3]) b[2]=b[9]
-      b[13]=_avg3(a[2],a[3],a[4]) b[6]=b[13]
-      b[10]=_avg2(a[3],a[4]) b[3]=b[10]
-      b[14]=_avg3(a[3],a[4],a[5]) b[7]=b[14]
-      b[11]=_avg3(a[4],a[5],a[6])
-      b[15]=_avg3(a[5],a[6],a[7])
-   } elif mode==8 {
-      b[12]=_avg2(e[0],e[1])
-      b[13]=_avg3(e[0],e[1],e[2])
-      b[8]=_avg2(e[1],e[2]) b[14]=b[8]
-      b[9]=_avg3(e[1],e[2],e[3]) b[15]=b[9]
-      b[10]=_avg2(e[2],e[3]) b[4]=b[10]
-      b[11]=_avg3(e[2],e[3],e[4]) b[5]=b[11]
-      b[6]=_avg2(e[3],e[4]) b[0]=b[6]
-      b[7]=_avg3(e[3],e[4],e[5]) b[1]=b[7]
-      b[2]=_avg3(e[4],e[5],e[6])
-      b[3]=_avg3(e[5],e[6],e[7])
    } else {
-      b[0]=_avg2(l[0],l[1])
-      b[1]=_avg3(l[0],l[1],l[2])
-      b[2]=_avg2(l[1],l[2]) b[4]=b[2]
-      b[3]=_avg3(l[1],l[2],l[3]) b[5]=b[3]
-      b[6]=_avg2(l[2],l[3]) b[8]=b[6]
-      b[7]=_avg3(l[2],l[3],l[3]) b[9]=b[7]
-      k=10
-      while k<16 { b[k]=l[3] k+=1 }
+      def shift = size == 16 ? 4 : 3
+      mut sum_top = 0
+      mut sum_left = 0
+      mut k = 0
+      while k < size {
+         sum_top += load8(w, at - 32 + k)
+         sum_left += load8(w, at + k * 32 - 1)
+         k += 1
+      }
+      mut dc = 128
+      if mb_x > 0 && mb_y > 0 {
+         dc = (sum_top + sum_left + size) >> (shift + 1)
+      } elif mb_y > 0 {
+         dc = (sum_top + (size >> 1)) >> shift
+      } elif mb_x > 0 {
+         dc = (sum_left + (size >> 1)) >> shift
+      }
+      _fill(w, at, size, dc)
    }
-   k=0
-   while k<16 {
-      p[(y+(k>>2))*stride+x+(k&3)]=b[k]
-      k+=1
-   }
-   true
 }
 
-;; Reconstruct a keyframe across multiple macroblocks. The mode partition is
-;; shared by all macroblocks; coefficient partitions alternate by MB row.
-fn _decode_multi(str data,int offset,int size,int w,int h,int tag) any {
-   def end=offset+size
-   def tokenpos=offset+10+(tag>>5)
-   if tokenpos<offset+12 || tokenpos+2>end { return 0 }
-   def b=_reader(data,offset+10,tokenpos)
-   if _bit(data,b,128) || _bit(data,b,128) { return 0 }
-   def segmentation=_bit(data,b,128)
-   mut int update_map=0
-   mut int absolute=0
-   def segment_quant=_zeros(4)
-   def segment_filter=_zeros(4)
-   mut segment_prob=[255,255,255]
-   if segmentation {
-      update_map=_bit(data,b,128)
-      if _bit(data,b,128) {
-         absolute=_bit(data,b,128)
-         mut i=0
-         while i<4 { segment_quant[i]=_signed(data,b,7) i+=1 }
-         i=0
-         while i<4 { segment_filter[i]=_signed(data,b,6) i+=1 }
+;; 4x4 prediction, RFC 6386 numbering:
+;; 0 DC, 1 TM, 2 VE, 3 HE, 4 LD, 5 RD, 6 VR, 7 VL, 8 HD, 9 HU.
+fn _pred4(ptr w, int at, int mode) {
+   def top = at - 32
+   if mode == 0 {
+      mut dc = 4
+      mut k = 0
+      while k < 4 {
+         dc += load8(w, top + k) + load8(w, at + k * 32 - 1)
+         k += 1
+      }
+      _fill(w, at, 4, dc >> 3)
+      return
+   }
+   if mode == 1 {
+      _tm(w, at, 4)
+      return
+   }
+   if mode == 2 {
+      def v0 = _avg3(load8(w, top - 1), load8(w, top), load8(w, top + 1))
+      def v1 = _avg3(load8(w, top), load8(w, top + 1), load8(w, top + 2))
+      def v2 = _avg3(load8(w, top + 1), load8(w, top + 2), load8(w, top + 3))
+      def v3 = _avg3(load8(w, top + 2), load8(w, top + 3), load8(w, top + 4))
+      mut y = 0
+      while y < 4 {
+         _put4(w, at, 0, y, v0)
+         _put4(w, at, 1, y, v1)
+         _put4(w, at, 2, y, v2)
+         _put4(w, at, 3, y, v3)
+         y += 1
+      }
+      return
+   }
+   def ii = load8(w, at - 1)
+   def jj = load8(w, at + 31)
+   def kk = load8(w, at + 63)
+   def ll = load8(w, at + 95)
+   def xx = load8(w, top - 1)
+   def aa = load8(w, top)
+   def bb = load8(w, top + 1)
+   def cc = load8(w, top + 2)
+   def dd = load8(w, top + 3)
+   def ee = load8(w, top + 4)
+   def ff = load8(w, top + 5)
+   def gg = load8(w, top + 6)
+   def hh = load8(w, top + 7)
+   if mode == 3 {
+      def r0 = _avg3(xx, ii, jj)
+      def r1 = _avg3(ii, jj, kk)
+      def r2 = _avg3(jj, kk, ll)
+      def r3 = _avg3(kk, ll, ll)
+      mut x = 0
+      while x < 4 {
+         _put4(w, at, x, 0, r0)
+         _put4(w, at, x, 1, r1)
+         _put4(w, at, x, 2, r2)
+         _put4(w, at, x, 3, r3)
+         x += 1
+      }
+   } elif mode == 4 {
+      _put4(w, at, 0, 0, _avg3(aa, bb, cc))
+      def v1 = _avg3(bb, cc, dd)
+      _put4(w, at, 1, 0, v1) _put4(w, at, 0, 1, v1)
+      def v2 = _avg3(cc, dd, ee)
+      _put4(w, at, 2, 0, v2) _put4(w, at, 1, 1, v2) _put4(w, at, 0, 2, v2)
+      def v3 = _avg3(dd, ee, ff)
+      _put4(w, at, 3, 0, v3) _put4(w, at, 2, 1, v3) _put4(w, at, 1, 2, v3) _put4(w, at, 0, 3, v3)
+      def v4 = _avg3(ee, ff, gg)
+      _put4(w, at, 3, 1, v4) _put4(w, at, 2, 2, v4) _put4(w, at, 1, 3, v4)
+      def v5 = _avg3(ff, gg, hh)
+      _put4(w, at, 3, 2, v5) _put4(w, at, 2, 3, v5)
+      _put4(w, at, 3, 3, _avg3(gg, hh, hh))
+   } elif mode == 5 {
+      _put4(w, at, 0, 3, _avg3(jj, kk, ll))
+      def v1 = _avg3(ii, jj, kk)
+      _put4(w, at, 1, 3, v1) _put4(w, at, 0, 2, v1)
+      def v2 = _avg3(xx, ii, jj)
+      _put4(w, at, 2, 3, v2) _put4(w, at, 1, 2, v2) _put4(w, at, 0, 1, v2)
+      def v3 = _avg3(aa, xx, ii)
+      _put4(w, at, 3, 3, v3) _put4(w, at, 2, 2, v3) _put4(w, at, 1, 1, v3) _put4(w, at, 0, 0, v3)
+      def v4 = _avg3(bb, aa, xx)
+      _put4(w, at, 3, 2, v4) _put4(w, at, 2, 1, v4) _put4(w, at, 1, 0, v4)
+      def v5 = _avg3(cc, bb, aa)
+      _put4(w, at, 3, 1, v5) _put4(w, at, 2, 0, v5)
+      _put4(w, at, 3, 0, _avg3(dd, cc, bb))
+   } elif mode == 6 {
+      def a0 = _avg2(xx, aa)
+      _put4(w, at, 0, 0, a0) _put4(w, at, 1, 2, a0)
+      def a1 = _avg2(aa, bb)
+      _put4(w, at, 1, 0, a1) _put4(w, at, 2, 2, a1)
+      def a2 = _avg2(bb, cc)
+      _put4(w, at, 2, 0, a2) _put4(w, at, 3, 2, a2)
+      _put4(w, at, 3, 0, _avg2(cc, dd))
+      _put4(w, at, 0, 3, _avg3(kk, jj, ii))
+      _put4(w, at, 0, 2, _avg3(jj, ii, xx))
+      def b0 = _avg3(ii, xx, aa)
+      _put4(w, at, 0, 1, b0) _put4(w, at, 1, 3, b0)
+      def b1 = _avg3(xx, aa, bb)
+      _put4(w, at, 1, 1, b1) _put4(w, at, 2, 3, b1)
+      def b2 = _avg3(aa, bb, cc)
+      _put4(w, at, 2, 1, b2) _put4(w, at, 3, 3, b2)
+      _put4(w, at, 3, 1, _avg3(bb, cc, dd))
+   } elif mode == 7 {
+      _put4(w, at, 0, 0, _avg2(aa, bb))
+      def a1 = _avg2(bb, cc)
+      _put4(w, at, 1, 0, a1) _put4(w, at, 0, 2, a1)
+      def a2 = _avg2(cc, dd)
+      _put4(w, at, 2, 0, a2) _put4(w, at, 1, 2, a2)
+      def a3 = _avg2(dd, ee)
+      _put4(w, at, 3, 0, a3) _put4(w, at, 2, 2, a3)
+      _put4(w, at, 0, 1, _avg3(aa, bb, cc))
+      def b1 = _avg3(bb, cc, dd)
+      _put4(w, at, 1, 1, b1) _put4(w, at, 0, 3, b1)
+      def b2 = _avg3(cc, dd, ee)
+      _put4(w, at, 2, 1, b2) _put4(w, at, 1, 3, b2)
+      def b3 = _avg3(dd, ee, ff)
+      _put4(w, at, 3, 1, b3) _put4(w, at, 2, 3, b3)
+      _put4(w, at, 3, 2, _avg3(ee, ff, gg))
+      _put4(w, at, 3, 3, _avg3(ff, gg, hh))
+   } elif mode == 8 {
+      def a0 = _avg2(ii, xx)
+      _put4(w, at, 0, 0, a0) _put4(w, at, 2, 1, a0)
+      def a1 = _avg2(jj, ii)
+      _put4(w, at, 0, 1, a1) _put4(w, at, 2, 2, a1)
+      def a2 = _avg2(kk, jj)
+      _put4(w, at, 0, 2, a2) _put4(w, at, 2, 3, a2)
+      _put4(w, at, 0, 3, _avg2(ll, kk))
+      _put4(w, at, 3, 0, _avg3(aa, bb, cc))
+      _put4(w, at, 2, 0, _avg3(xx, aa, bb))
+      def b0 = _avg3(ii, xx, aa)
+      _put4(w, at, 1, 0, b0) _put4(w, at, 3, 1, b0)
+      def b1 = _avg3(jj, ii, xx)
+      _put4(w, at, 1, 1, b1) _put4(w, at, 3, 2, b1)
+      def b2 = _avg3(kk, jj, ii)
+      _put4(w, at, 1, 2, b2) _put4(w, at, 3, 3, b2)
+      _put4(w, at, 1, 3, _avg3(ll, kk, jj))
+   } else {
+      _put4(w, at, 0, 0, _avg2(ii, jj))
+      def a1 = _avg2(jj, kk)
+      _put4(w, at, 2, 0, a1) _put4(w, at, 0, 1, a1)
+      def a2 = _avg2(kk, ll)
+      _put4(w, at, 2, 1, a2) _put4(w, at, 0, 2, a2)
+      _put4(w, at, 1, 0, _avg3(ii, jj, kk))
+      def b1 = _avg3(jj, kk, ll)
+      _put4(w, at, 3, 0, b1) _put4(w, at, 1, 1, b1)
+      def b2 = _avg3(kk, ll, ll)
+      _put4(w, at, 3, 1, b2) _put4(w, at, 1, 2, b2)
+      _put4(w, at, 3, 2, ll) _put4(w, at, 2, 2, ll)
+      _put4(w, at, 0, 3, ll) _put4(w, at, 1, 3, ll) _put4(w, at, 2, 3, ll) _put4(w, at, 3, 3, ll)
+   }
+}
+
+;; ------------------------------------------------------------- loop filter ----
+
+fn _sclip1(int v) int { v < -128 ? -128 : v > 127 ? 127 : v }
+fn _sclip2(int v) int { v < -16 ? -16 : v > 15 ? 15 : v }
+fn _abs0(int v) int { v < 0 ? -v : v }
+
+fn _do_filter2(ptr p, int at, int step) {
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   def a = 3 * (q0 - p0) + _sclip1(p1 - q1)
+   def a1 = _sclip2((a + 4) >> 3)
+   def a2 = _sclip2((a + 3) >> 3)
+   store8(p, _clamp8(p0 + a2), at - step)
+   store8(p, _clamp8(q0 - a1), at)
+}
+
+fn _do_filter4(ptr p, int at, int step) {
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   def a = 3 * (q0 - p0)
+   def a1 = _sclip2((a + 4) >> 3)
+   def a2 = _sclip2((a + 3) >> 3)
+   def a3 = (a1 + 1) >> 1
+   store8(p, _clamp8(p1 + a3), at - 2 * step)
+   store8(p, _clamp8(p0 + a2), at - step)
+   store8(p, _clamp8(q0 - a1), at)
+   store8(p, _clamp8(q1 - a3), at + step)
+}
+
+fn _do_filter6(ptr p, int at, int step) {
+   def p2 = load8(p, at - 3 * step)
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   def q2 = load8(p, at + 2 * step)
+   def a = _sclip1(3 * (q0 - p0) + _sclip1(p1 - q1))
+   def a1 = (27 * a + 63) >> 7
+   def a2 = (18 * a + 63) >> 7
+   def a3 = (9 * a + 63) >> 7
+   store8(p, _clamp8(p2 + a3), at - 3 * step)
+   store8(p, _clamp8(p1 + a2), at - 2 * step)
+   store8(p, _clamp8(p0 + a1), at - step)
+   store8(p, _clamp8(q0 - a1), at)
+   store8(p, _clamp8(q1 - a2), at + step)
+   store8(p, _clamp8(q2 - a3), at + 2 * step)
+}
+
+fn _hev(ptr p, int at, int step, int thresh) bool {
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   _abs0(p1 - p0) > thresh || _abs0(q1 - q0) > thresh
+}
+
+fn _needs_filter(ptr p, int at, int step, int t) bool {
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   4 * _abs0(p0 - q0) + _abs0(p1 - q1) <= t
+}
+
+fn _needs_filter2(ptr p, int at, int step, int t, int it) bool {
+   def p3 = load8(p, at - 4 * step)
+   def p2 = load8(p, at - 3 * step)
+   def p1 = load8(p, at - 2 * step)
+   def p0 = load8(p, at - step)
+   def q0 = load8(p, at)
+   def q1 = load8(p, at + step)
+   def q2 = load8(p, at + 2 * step)
+   def q3 = load8(p, at + 3 * step)
+   if 4 * _abs0(p0 - q0) + _abs0(p1 - q1) > t { return false }
+   _abs0(p3 - p2) <= it && _abs0(p2 - p1) <= it && _abs0(p1 - p0) <= it &&
+      _abs0(q3 - q2) <= it && _abs0(q2 - q1) <= it && _abs0(q1 - q0) <= it
+}
+
+;; Simple filter across `count` positions starting at `at`: hstep crosses the
+;; edge, vstep walks along it.
+fn _simple_edge(ptr p, int at, int hstep, int vstep, int thresh) {
+   def t2 = 2 * thresh + 1
+   mut i = 0
+   while i < 16 {
+      def pos = at + i * vstep
+      if _needs_filter(p, pos, hstep, t2) { _do_filter2(p, pos, hstep) }
+      i += 1
+   }
+}
+
+fn _complex_edge(ptr p, int at, int hstep, int vstep, int size, int thresh, int ithresh, int hev_t, bool mb_edge) {
+   def t2 = 2 * thresh + 1
+   mut i = 0
+   while i < size {
+      def pos = at + i * vstep
+      if _needs_filter2(p, pos, hstep, t2, ithresh) {
+         if _hev(p, pos, hstep, hev_t) { _do_filter2(p, pos, hstep) }
+         elif mb_edge { _do_filter6(p, pos, hstep) }
+         else { _do_filter4(p, pos, hstep) }
+      }
+      i += 1
+   }
+}
+
+;; ---------------------------------------------------------------- output ----
+
+fn _yuv_r(int y, int v) int { _yuv_clip(((y * 19077) >> 8) + ((v * 26149) >> 8) - 14234) }
+fn _yuv_g(int y, int u, int v) int { _yuv_clip(((y * 19077) >> 8) - ((u * 6419) >> 8) - ((v * 13320) >> 8) + 8708) }
+fn _yuv_b(int y, int u) int { _yuv_clip(((y * 19077) >> 8) + ((u * 33050) >> 8) - 17685) }
+fn _yuv_clip(int v) int { (v & ~16383) == 0 ? v >> 6 : v < 0 ? 0 : 255 }
+
+fn _rgb_px(ptr out, int at, int y, int u, int v) {
+   store8(out, _yuv_r(y, v), at)
+   store8(out, _yuv_g(y, u, v), at + 1)
+   store8(out, _yuv_b(y, u), at + 2)
+   store8(out, 255, at + 3)
+}
+
+;; libwebp's fancy upsampler for one pair of output rows (bottom optional).
+fn _upsample_pair(ptr yp, int ystride, int top_y, int bot_y, ptr up, ptr vp, int uvstride,
+      int top_uv, int cur_uv, ptr out, int top_out, int bot_out, int len) {
+   def tu_row = top_uv * uvstride
+   def cu_row = cur_uv * uvstride
+   mut tl_u = load8(up, tu_row)
+   mut tl_v = load8(vp, tu_row)
+   mut l_u = load8(up, cu_row)
+   mut l_v = load8(vp, cu_row)
+   _rgb_px(out, top_out, load8(yp, top_y * ystride), (3 * tl_u + l_u + 2) >> 2, (3 * tl_v + l_v + 2) >> 2)
+   if bot_y >= 0 {
+      _rgb_px(out, bot_out, load8(yp, bot_y * ystride), (3 * l_u + tl_u + 2) >> 2, (3 * l_v + tl_v + 2) >> 2)
+   }
+   def last_pair = (len - 1) >> 1
+   mut x = 1
+   while x <= last_pair {
+      def t_u = load8(up, tu_row + x)
+      def t_v = load8(vp, tu_row + x)
+      def c_u = load8(up, cu_row + x)
+      def c_v = load8(vp, cu_row + x)
+      def avg_u = tl_u + t_u + l_u + c_u + 8
+      def avg_v = tl_v + t_v + l_v + c_v + 8
+      def d12_u = (avg_u + 2 * (t_u + l_u)) >> 3
+      def d12_v = (avg_v + 2 * (t_v + l_v)) >> 3
+      def d03_u = (avg_u + 2 * (tl_u + c_u)) >> 3
+      def d03_v = (avg_v + 2 * (tl_v + c_v)) >> 3
+      def x1 = 2 * x - 1
+      def x2 = 2 * x
+      _rgb_px(out, top_out + x1 * 4, load8(yp, top_y * ystride + x1), (d12_u + tl_u) >> 1, (d12_v + tl_v) >> 1)
+      _rgb_px(out, top_out + x2 * 4, load8(yp, top_y * ystride + x2), (d03_u + t_u) >> 1, (d03_v + t_v) >> 1)
+      if bot_y >= 0 {
+         _rgb_px(out, bot_out + x1 * 4, load8(yp, bot_y * ystride + x1), (d03_u + l_u) >> 1, (d03_v + l_v) >> 1)
+         _rgb_px(out, bot_out + x2 * 4, load8(yp, bot_y * ystride + x2), (d12_u + c_u) >> 1, (d12_v + c_v) >> 1)
+      }
+      tl_u = t_u
+      tl_v = t_v
+      l_u = c_u
+      l_v = c_v
+      x += 1
+   }
+   if (len & 1) == 0 {
+      def xl = len - 1
+      _rgb_px(out, top_out + xl * 4, load8(yp, top_y * ystride + xl), (3 * tl_u + l_u + 2) >> 2, (3 * tl_v + l_v + 2) >> 2)
+      if bot_y >= 0 {
+         _rgb_px(out, bot_out + xl * 4, load8(yp, bot_y * ystride + xl), (3 * l_u + tl_u + 2) >> 2, (3 * l_v + tl_v + 2) >> 2)
+      }
+   }
+}
+
+;; ---------------------------------------------------------------- decoder ----
+
+def _W_Y = 40      ;; BPS + 8
+def _W_U = 584     ;; Y + 16 * BPS + BPS
+def _W_V = 600     ;; U + 16
+
+fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any {
+   if !_vt_init() { return 0 }
+   def end = offset + size
+   def first_start = offset + 10
+   def first_end = first_start + first_size
+   if first_end > end { return 0 }
+   def ptr br = zalloc(48 * 9)
+   if !br { return 0 }
+   defer { free(br) }
+   _br_init(br, first_start, first_end)
+   _br_bit(d, br, 128)   ;; color space
+   _br_bit(d, br, 128)   ;; clamping type
+   ;; Segment header.
+   def use_segment = _br_bit(d, br, 128)
+   mut update_map = 0
+   mut absolute = 0
+   def ptr seg = zalloc(64)
+   if !seg { return 0 }
+   defer { free(seg) }
+   ;; seg: quantizer[4] at 0, filter[4] at 16, tree probs[3] at 32 (i32 each)
+   store32(seg, 255, 32)
+   store32(seg, 255, 36)
+   store32(seg, 255, 40)
+   if use_segment {
+      update_map = _br_bit(d, br, 128)
+      if _br_bit(d, br, 128) {
+         absolute = _br_bit(d, br, 128)
+         mut s = 0
+         while s < 4 {
+            store32(seg, _br_bit(d, br, 128) ? _br_signed_value(d, br, 7) : 0, s * 4)
+            s += 1
+         }
+         s = 0
+         while s < 4 {
+            store32(seg, _br_bit(d, br, 128) ? _br_signed_value(d, br, 6) : 0, 16 + s * 4)
+            s += 1
+         }
       }
       if update_map {
-         mut i=0
-         while i<3 {
-            if _bit(data,b,128) { segment_prob[i]=_uint(data,b,8) }
-            i+=1
+         mut s = 0
+         while s < 3 {
+            store32(seg, _br_bit(d, br, 128) ? _br_value(d, br, 8) : 255, 32 + s * 4)
+            s += 1
          }
       }
    }
-   def simple=_bit(data,b,128)
-   def filter=_uint(data,b,6)
-   def sharp=_uint(data,b,3)
-   def loop_filter_delta=_bit(data,b,128)
-   def ref_deltas=_zeros(4)
-   def mode_deltas=_zeros(4)
-   if loop_filter_delta && _bit(data,b,128) {
-      mut i=0
-      while i<4 { ref_deltas[i]=_signed(data,b,6) i+=1 }
-      i=0
-      while i<4 { mode_deltas[i]=_signed(data,b,6) i+=1 }
-   }
-   def n_parts=1<<_uint(data,b,2)
-   def q=_uint(data,b,7)
-   def yd=_signed(data,b,4)
-   def y2d=_signed(data,b,4)
-   def y2a=_signed(data,b,4)
-   def uvd=_signed(data,b,4)
-   def uva=_signed(data,b,4)
-   _bit(data,b,128)  ;; refresh entropy probabilities
-   mut probs=[]
-   mut i=0
-   while i<1056 {
-      mut int p=int(_default_coeff_probs[i])
-      if _bit(data,b,int(_coeff_update_probs[i])) { p=_uint(data,b,8) }
-      probs.append(p)
-      i+=1
-   }
-   def has_skip=_bit(data,b,128)
-   mut skip_prob=0
-   if has_skip { skip_prob=_uint(data,b,8) }
-   if b[5] { return 0 }
-
-   def part_table_end=tokenpos+3*(n_parts-1)
-   if part_table_end>end-2 { return 0 }
-   mut readers=[]
-   mut ptr=part_table_end
-   i=0
-   while i<n_parts {
-      mut part_end=end
-      if i<n_parts-1 {
-         def pos=tokenpos+3*i
-         def len=load8(data,pos)|(load8(data,pos+1)<<8)|(load8(data,pos+2)<<16)
-         if len<2 || len>end-ptr { return 0 }
-         part_end=ptr+len
-      }
-      if part_end-ptr<2 { return 0 }
-      readers.append(_reader(data,ptr,part_end))
-      ptr=part_end
-      i+=1
-   }
-
-   def mbw=(w+15)>>4
-   def mbh=(h+15)>>4
-   if mbw*mbh>65536 { return 0 }
-   def stride=mbw*16
-   def chroma_stride=mbw*8
-   def y=_zeros(stride*mbh*16)
-   def u=_zeros(chroma_stride*mbh*8)
-   def v=_zeros(chroma_stride*mbh*8)
-   def bw=mbw*4
-   def cw=mbw*2
-   def modes=_zeros(bw*mbh*4)
-   def nz_y=_zeros(bw*mbh*4)
-   def nz_u=_zeros(cw*mbh*2)
-   def nz_v=_zeros(cw*mbh*2)
-   def nz_y2=_zeros(mbw*mbh)
-   def filter_inner=_zeros(mbw*mbh)
-   def filter_levels=_zeros(mbw*mbh)
-   mut my=0
-   while my<mbh {
-      def list t=readers[my%n_parts]
-      mut mx=0
-      while mx<mbw {
-         mut segment=0
-         if segmentation && update_map {
-            segment=_read_tree(data,b,_segment_tree,segment_prob,0,0)
+   ;; Filter header.
+   def simple = _br_bit(d, br, 128)
+   def level = _br_value(d, br, 6)
+   def sharpness = _br_value(d, br, 3)
+   def use_lf_delta = _br_bit(d, br, 128)
+   mut ref_delta0 = 0
+   mut mode_delta0 = 0
+   if use_lf_delta && _br_bit(d, br, 128) {
+      mut k = 0
+      while k < 4 {
+         if _br_bit(d, br, 128) {
+            def v = _br_signed_value(d, br, 6)
+            if k == 0 { ref_delta0 = v }
          }
-         if segment<0 || segment>3 { return 0 }
-         mut q_mb=q
-         mut lf_mb=filter
-         if segmentation {
-            if absolute {
-               q_mb=int(segment_quant[segment])
-               lf_mb=int(segment_filter[segment])
-            } else {
-               q_mb+=int(segment_quant[segment])
-               lf_mb+=int(segment_filter[segment])
+         k += 1
+      }
+      k = 0
+      while k < 4 {
+         if _br_bit(d, br, 128) {
+            def v = _br_signed_value(d, br, 6)
+            if k == 0 { mode_delta0 = v }
+         }
+         k += 1
+      }
+   }
+   def filter_type = level == 0 ? 0 : simple ? 1 : 2
+   if load64(br, 40) { return 0 }
+   ;; Partitions.
+   def last_part = (1 << _br_value(d, br, 2)) - 1
+   if end - first_end < 3 * last_part { return 0 }
+   mut part_start = first_end + 3 * last_part
+   mut size_left = end - first_end - 3 * last_part
+   mut pi = 0
+   while pi < last_part {
+      def sz = first_end + 3 * pi
+      mut psize = load8(d, sz) | (load8(d, sz + 1) << 8) | (load8(d, sz + 2) << 16)
+      if psize > size_left { psize = size_left }
+      _br_init(br + 48 * (pi + 1), part_start, part_start + psize)
+      part_start += psize
+      size_left -= psize
+      pi += 1
+   }
+   _br_init(br + 48 * (last_part + 1), part_start, part_start + size_left)
+   if part_start >= end { return 0 }
+   ;; Quantizers: per segment y1 dc/ac, y2 dc/ac, uv dc/ac (i32 each).
+   def base_q = _br_value(d, br, 7)
+   def dq_y1_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def dq_y2_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def dq_y2_ac = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def dq_uv_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def dq_uv_ac = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def ptr quant = zalloc(4 * 6 * 4)
+   if !quant { return 0 }
+   defer { free(quant) }
+   mut s = 0
+   while s < 4 {
+      mut q = base_q
+      if use_segment {
+         q = _i32(load32(seg, s * 4))
+         if !absolute { q += base_q }
+      }
+      def at = s * 24
+      store32(quant, load16(_vt, _VT_DC + _qclip(q + dq_y1_dc, 127) * 2), at)
+      store32(quant, load16(_vt, _VT_AC + _qclip(q, 127) * 2), at + 4)
+      store32(quant, load16(_vt, _VT_DC + _qclip(q + dq_y2_dc, 127) * 2) * 2, at + 8)
+      mut y2ac = (load16(_vt, _VT_AC + _qclip(q + dq_y2_ac, 127) * 2) * 101581) >> 16
+      if y2ac < 8 { y2ac = 8 }
+      store32(quant, y2ac, at + 12)
+      store32(quant, load16(_vt, _VT_DC + _qclip(q + dq_uv_dc, 117) * 2), at + 16)
+      store32(quant, load16(_vt, _VT_AC + _qclip(q + dq_uv_ac, 127) * 2), at + 20)
+      s += 1
+   }
+   _br_bit(d, br, 128)   ;; update_proba, unused for a single keyframe
+   def ptr probs = malloc(1056)
+   if !probs { return 0 }
+   defer { free(probs) }
+   mut i = 0
+   while i < 1056 {
+      store8(probs, _br_bit(d, br, load8(_vt, _VT_UPDATE + i)) ? _br_value(d, br, 8) : load8(_vt, _VT_COEFF + i), i)
+      i += 1
+   }
+   def use_skip = _br_bit(d, br, 128)
+   mut skip_p = 0
+   if use_skip { skip_p = _br_value(d, br, 8) }
+   if load64(br, 40) { return 0 }
+
+   ;; Filter strengths per [segment][i4x4]: limit, ilevel, hev threshold.
+   def ptr fstr = zalloc(8 * 3 * 4)
+   if !fstr { return 0 }
+   defer { free(fstr) }
+   if filter_type > 0 {
+      s = 0
+      while s < 4 {
+         mut base_level = level
+         if use_segment {
+            base_level = _i32(load32(seg, 16 + s * 4))
+            if !absolute { base_level += level }
+         }
+         mut i4 = 0
+         while i4 < 2 {
+            mut lv = base_level
+            if use_lf_delta {
+               lv += ref_delta0
+               if i4 { lv += mode_delta0 }
+            }
+            lv = lv < 0 ? 0 : lv > 63 ? 63 : lv
+            def at = (s * 2 + i4) * 12
+            if lv > 0 {
+               mut ilevel = lv
+               if sharpness > 0 {
+                  ilevel = sharpness > 4 ? ilevel >> 2 : ilevel >> 1
+                  if ilevel > 9 - sharpness { ilevel = 9 - sharpness }
+               }
+               if ilevel < 1 { ilevel = 1 }
+               store32(fstr, 2 * lv + ilevel, at)
+               store32(fstr, ilevel, at + 4)
+               store32(fstr, lv >= 40 ? 2 : lv >= 15 ? 1 : 0, at + 8)
+            }
+            i4 += 1
+         }
+         s += 1
+      }
+   }
+
+   def mbw = (w + 15) >> 4
+   def mbh = (h + 15) >> 4
+   def ystride = mbw * 16
+   def uvstride = mbw * 8
+   def ptr yp = zalloc(ystride * mbh * 16 + 32)
+   def ptr up = zalloc(uvstride * mbh * 8 + 32)
+   def ptr vp = zalloc(uvstride * mbh * 8 + 32)
+   def ptr wb = zalloc(32 * 26 + 32)
+   def ptr top_y = zalloc(mbw * 32 + 32)       ;; 16 y + 8 u + 8 v per MB column
+   def ptr intra_t = zalloc(mbw * 4 + 8)
+   def ptr top_nz = zalloc(mbw * 2 + 8)        ;; nz bits, nz_dc per MB column
+   def ptr coeffs = zalloc(384 * 4)
+   def ptr dcb = zalloc(64)
+   def ptr minfo = zalloc(mbw * mbh * 4 + 8)   ;; filter limit index, inner flag
+   defer {
+      free(wb) free(top_y) free(intra_t) free(top_nz) free(coeffs) free(dcb) free(minfo)
+   }
+   if !yp || !up || !vp || !wb || !top_y || !intra_t || !top_nz || !coeffs || !dcb || !minfo {
+      if yp { free(yp) }
+      if up { free(up) }
+      if vp { free(vp) }
+      return 0
+   }
+   mut ok = true
+   def ptr modes = zalloc(32)
+   defer { free(modes) }
+   mut mb_y = 0
+   while mb_y < mbh && ok {
+      def ptr tbr = br + 48 * ((mb_y & last_part) + 1)
+      mut intra_l0 = 0
+      mut intra_l1 = 0
+      mut intra_l2 = 0
+      mut intra_l3 = 0
+      mut left_nz = 0
+      mut left_nz_dc = 0
+      ;; Row borders (libwebp ReconstructRow).
+      mut j = 0
+      while j < 16 {
+         store8(wb, 129, _W_Y + j * 32 - 1)
+         j += 1
+      }
+      j = 0
+      while j < 8 {
+         store8(wb, 129, _W_U + j * 32 - 1)
+         store8(wb, 129, _W_V + j * 32 - 1)
+         j += 1
+      }
+      if mb_y > 0 {
+         store8(wb, 129, _W_Y - 33)
+         store8(wb, 129, _W_U - 33)
+         store8(wb, 129, _W_V - 33)
+      } else {
+         memset(wb + _W_Y - 33, 127, 21)
+         memset(wb + _W_U - 33, 127, 9)
+         memset(wb + _W_V - 33, 127, 9)
+      }
+      mut mb_x = 0
+      while mb_x < mbw && ok {
+         ;; Intra modes from the first partition.
+         mut segment = 0
+         if update_map {
+            segment = _br_bit(d, br, load32(seg, 32)) == 0
+               ? _br_bit(d, br, load32(seg, 36))
+               : _br_bit(d, br, load32(seg, 40)) + 2
+         }
+         mut skip = use_skip ? _br_bit(d, br, skip_p) : 0
+         def is_i4x4 = _br_bit(d, br, 145) == 0
+         mut ymode = 0
+         if !is_i4x4 {
+            ymode = _br_bit(d, br, 156) ? (_br_bit(d, br, 128) ? 1 : 3) : (_br_bit(d, br, 163) ? 2 : 0)
+            store32(intra_t, ymode * 0x01010101, mb_x * 4)
+            intra_l0 = ymode
+            intra_l1 = ymode
+            intra_l2 = ymode
+            intra_l3 = ymode
+         } else {
+            mut yy = 0
+            while yy < 4 {
+               mut left = yy == 0 ? intra_l0 : yy == 1 ? intra_l1 : yy == 2 ? intra_l2 : intra_l3
+               mut xx = 0
+               while xx < 4 {
+                  def above = load8(intra_t, mb_x * 4 + xx)
+                  def pbase = _VT_BMODE + (above * 10 + left) * 9
+                  mut node = 0
+                  mut leaf = -1
+                  while leaf < 0 {
+                     def next = load8(_vt, _VT_BTREE + node + _br_bit(d, br, load8(_vt, pbase + (node >> 1))))
+                     if next >= 128 { leaf = next - 128 } else { node = next }
+                  }
+                  store8(intra_t, leaf, mb_x * 4 + xx)
+                  store8(modes, leaf, yy * 4 + xx)
+                  left = leaf
+                  xx += 1
+               }
+               if yy == 0 { intra_l0 = left }
+               elif yy == 1 { intra_l1 = left }
+               elif yy == 2 { intra_l2 = left }
+               else { intra_l3 = left }
+               yy += 1
             }
          }
-         q_mb=_clip(q_mb,127)
-         def dc_y=int(_dc_qlookup[_clip(q_mb+yd,127)])
-         def ac_y=int(_ac_qlookup[q_mb])
-         def dc_y2=int(_dc_qlookup[_clip(q_mb+y2d,127)])*2
-         mut ac_y2=int(_ac_qlookup[_clip(q_mb+y2a,127)])*155/100
-         if ac_y2<8 { ac_y2=8 }
-         mut dc_uv=int(_dc_qlookup[_clip(q_mb+uvd,127)])
-         if dc_uv>132 { dc_uv=132 }
-         def ac_uv=int(_ac_qlookup[_clip(q_mb+uva,127)])
-         mut skip=0
-         if has_skip { skip=_bit(data,b,skip_prob) }
-         def ym=_read_tree(data,b,_ytree,_yp,0,0)
-         if loop_filter_delta {
-            lf_mb+=int(ref_deltas[0])
-            if ym==4 { lf_mb+=int(mode_deltas[0]) }
+         def uvmode = _br_bit(d, br, 142) == 0 ? 0 : _br_bit(d, br, 114) == 0 ? 2 : _br_bit(d, br, 183) ? 1 : 3
+
+         ;; Residuals from the token partition (libwebp ParseResiduals).
+         memset(coeffs, 0, 384 * 4)
+         def qa = segment * 24
+         mut nz_top = load8(top_nz, mb_x * 2)
+         mut nz_top_dc = load8(top_nz, mb_x * 2 + 1)
+         if !skip {
+            mut non_zero = 0
+            mut first = 0
+            mut ac_type = 3
+            if !is_i4x4 {
+               memset(dcb, 0, 64)
+               def nz = _coeffs(d, tbr, probs, 1, nz_top_dc + left_nz_dc, load32(quant, qa + 8), load32(quant, qa + 12), 0, dcb)
+               nz_top_dc = nz > 0 ? 1 : 0
+               left_nz_dc = nz_top_dc
+               if nz > 1 {
+                  _iwht_into(dcb, coeffs)
+               } else {
+                  def dc0 = _i16((_cf(dcb, 0) + 3) >> 3)
+                  mut k = 0
+                  while k < 16 {
+                     store32(coeffs, dc0, k * 64)
+                     k += 1
+                  }
+               }
+               first = 1
+               ac_type = 0
+            }
+            mut tnz = nz_top & 0x0f
+            mut lnz = left_nz & 0x0f
+            mut blk = 0
+            mut yy = 0
+            while yy < 4 {
+               mut l = lnz & 1
+               mut code = 0
+               mut xx = 0
+               while xx < 4 {
+                  def ctx = l + (tnz & 1)
+                  def cbase = blk * 16
+                  def nz = _coeffs(d, tbr, probs, ac_type, ctx, load32(quant, qa), load32(quant, qa + 4), first, coeffs + cbase * 4)
+                  l = nz > first ? 1 : 0
+                  tnz = (tnz >> 1) | (l << 7)
+                  code = _nz_code(code, nz, _cf(coeffs, cbase) != 0)
+                  blk += 1
+                  xx += 1
+               }
+               tnz = tnz >> 4
+               lnz = (lnz >> 1) | (l << 7)
+               non_zero = non_zero | code
+               yy += 1
+            }
+            mut out_t = tnz
+            mut out_l = lnz >> 4
+            mut ch = 0
+            while ch < 4 {
+               mut code = 0
+               mut ctnz = nz_top >> (4 + ch)
+               mut clnz = left_nz >> (4 + ch)
+               mut cy = 0
+               while cy < 2 {
+                  mut l = clnz & 1
+                  mut cx = 0
+                  while cx < 2 {
+                     def ctx = l + (ctnz & 1)
+                     def cbase = blk * 16
+                     def nz = _coeffs(d, tbr, probs, 2, ctx, load32(quant, qa + 16), load32(quant, qa + 20), 0, coeffs + cbase * 4)
+                     l = nz > 0 ? 1 : 0
+                     ctnz = (ctnz >> 1) | (l << 3)
+                     code = _nz_code(code, nz, _cf(coeffs, cbase) != 0)
+                     blk += 1
+                     cx += 1
+                  }
+                  ctnz = ctnz >> 2
+                  clnz = (clnz >> 1) | (l << 5)
+                  cy += 1
+               }
+               non_zero = non_zero | code
+               out_t = out_t | ((ctnz << 4) << ch)
+               out_l = out_l | ((clnz & 0xf0) << ch)
+               ch += 2
+            }
+            nz_top = out_t & 0xff
+            left_nz = out_l & 0xff
+            skip = non_zero == 0 ? 1 : 0
+         } else {
+            nz_top = 0
+            left_nz = 0
+            if !is_i4x4 {
+               nz_top_dc = 0
+               left_nz_dc = 0
+            }
          }
-         def y2id=my*mbw+mx
-         filter_levels[y2id]=_clip(lf_mb,63)
-         mut bm=_zeros(16)
-         if ym==4 {
-            i=0
-            while i<16 {
-               def xx=mx*4+(i&3)
-               def yy=my*4+(i>>2)
-               def at=yy*bw+xx
-               mut a=0
-               mut l=0
-               if yy>0 { a=int(modes[at-bw]) }
-               if xx>0 { l=int(modes[at-1]) }
-               def mode=_read_tree(data,b,_btree,_kf_bmode_prob,(a*10+l)*9,0)
-               if mode<0 || mode>9 { return 0 }
-               bm[i]=mode
-               modes[at]=mode
-               i+=1
+         store8(top_nz, nz_top, mb_x * 2)
+         store8(top_nz, nz_top_dc, mb_x * 2 + 1)
+         if load64(tbr, 40) { ok = false }
+         if filter_type > 0 {
+            store8(minfo, segment * 2 + (is_i4x4 ? 1 : 0), (mb_y * mbw + mb_x) * 4)
+            store8(minfo, (is_i4x4 || !skip) ? 1 : 0, (mb_y * mbw + mb_x) * 4 + 1)
+         }
+
+         ;; Reconstruction (libwebp ReconstructRow).
+         if mb_x > 0 {
+            j = -1
+            while j < 16 {
+               memcpy(wb + _W_Y + j * 32 - 4, wb + _W_Y + j * 32 + 12, 4)
+               j += 1
+            }
+            j = -1
+            while j < 8 {
+               memcpy(wb + _W_U + j * 32 - 4, wb + _W_U + j * 32 + 4, 4)
+               memcpy(wb + _W_V + j * 32 - 4, wb + _W_V + j * 32 + 4, 4)
+               j += 1
+            }
+         }
+         def tcol = mb_x * 32
+         if mb_y > 0 {
+            memcpy(wb + _W_Y - 32, top_y + tcol, 16)
+            memcpy(wb + _W_U - 32, top_y + tcol + 16, 8)
+            memcpy(wb + _W_V - 32, top_y + tcol + 24, 8)
+         }
+         if is_i4x4 {
+            def tr = _W_Y - 32 + 16
+            if mb_y > 0 {
+               if mb_x >= mbw - 1 {
+                  memset(wb + tr, load8(top_y, tcol + 15), 4)
+               } else {
+                  memcpy(wb + tr, top_y + tcol + 32, 4)
+               }
+            }
+            memcpy(wb + tr + 128, wb + tr, 4)
+            memcpy(wb + tr + 256, wb + tr, 4)
+            memcpy(wb + tr + 384, wb + tr, 4)
+            mut n = 0
+            while n < 16 {
+               def at = _W_Y + (n & 3) * 4 + (n >> 2) * 128
+               _pred4(wb, at, load8(modes, n))
+               _idct_add(coeffs, n * 16, wb, at)
+               n += 1
             }
          } else {
-            if ym<0 || ym>3 { return 0 }
-            mut mode=0
-            if ym==1 { mode=2 }
-            elif ym==2 { mode=3 }
-            elif ym==3 { mode=1 }
-            i=0
-            while i<16 {
-               bm[i]=mode
-               modes[(my*4+(i>>2))*bw+mx*4+(i&3)]=mode
-               i+=1
+            _pred_block(wb, _W_Y, 16, ymode, mb_x, mb_y)
+            mut n = 0
+            while n < 16 {
+               _idct_add(coeffs, n * 16, wb, _W_Y + (n & 3) * 4 + (n >> 2) * 128)
+               n += 1
             }
          }
-         def uv=_read_tree(data,b,_utree,_up,0,0)
-         if uv<0 || uv>3 || b[5] { return 0 }
-         mut filter_this=0
-         if ym==4 { filter_this=1 }
-         def cy2=(mx>0?int(nz_y2[y2id-1]):0)+(my>0?int(nz_y2[y2id-mbw]):0)
-         mut y2=_zeros(16)
-         if ym!=4 {
-            if !skip { y2=_coeff(data,t,probs,1,cy2,0,dc_y2,ac_y2) }
-            nz_y2[y2id]=_nonzero(y2)
-            if nz_y2[y2id] { filter_this=1 }
+         _pred_block(wb, _W_U, 8, uvmode, mb_x, mb_y)
+         _pred_block(wb, _W_V, 8, uvmode, mb_x, mb_y)
+         mut n = 0
+         while n < 4 {
+            def off = (n & 1) * 4 + (n >> 1) * 128
+            _idct_add(coeffs, (16 + n) * 16, wb, _W_U + off)
+            _idct_add(coeffs, (20 + n) * 16, wb, _W_V + off)
+            n += 1
          }
-         def dc_blocks=_iwht(y2)
-         if ym!=4 {
-            mut prediction=ym
-            if ym==1 { prediction=2 }
-            elif ym==2 { prediction=3 }
-            elif ym==3 { prediction=1 }
-            if !_predict(y,stride,mx*16,my*16,16,prediction,false) { return 0 }
+         if mb_y < mbh - 1 {
+            memcpy(top_y + tcol, wb + _W_Y + 15 * 32, 16)
+            memcpy(top_y + tcol + 16, wb + _W_U + 7 * 32, 8)
+            memcpy(top_y + tcol + 24, wb + _W_V + 7 * 32, 8)
          }
-         i=0
-         while i<16 {
-            def xx=mx*4+(i&3)
-            def yy=my*4+(i>>2)
-            def at=yy*bw+xx
-            def ctx=(xx>0?int(nz_y[at-1]):0)+(yy>0?int(nz_y[at-bw]):0)
-            mut c=_zeros(16)
-            if !skip {
-               c=_coeff(data,t,probs,ym==4?3:0,ctx,ym==4?0:1,dc_y,ac_y)
-            }
-            nz_y[at]=_nonzero(c)
-            if nz_y[at] { filter_this=1 }
-            if ym!=4 { c[0]=dc_blocks[i] }
-            def x=mx*16+(i&3)*4
-            def yy_pix=my*16+(i>>2)*4
-            if ym==4 && !_predict4(y,stride,mbw,x,yy_pix,int(bm[i])) { return 0 }
-            _add(y,stride,x,yy_pix,c)
-            i+=1
+         j = 0
+         while j < 16 {
+            memcpy(yp + (mb_y * 16 + j) * ystride + mb_x * 16, wb + _W_Y + j * 32, 16)
+            j += 1
          }
-         mut uv_prediction=uv
-         if uv==1 { uv_prediction=2 }
-         elif uv==2 { uv_prediction=3 }
-         elif uv==3 { uv_prediction=1 }
-         if !_predict(u,chroma_stride,mx*8,my*8,8,uv_prediction,false) || !_predict(v,chroma_stride,mx*8,my*8,8,uv_prediction,false) { return 0 }
-         mut plane=0
-         while plane<2 {
-            def buf=plane==0?u:v
-            def marks=plane==0?nz_u:nz_v
-            mut j=0
-            while j<4 {
-               def xx=mx*2+(j&1)
-               def yy=my*2+(j>>1)
-               def at=yy*cw+xx
-               def ctx=(xx>0?int(marks[at-1]):0)+(yy>0?int(marks[at-cw]):0)
-               mut c=_zeros(16)
-               if !skip { c=_coeff(data,t,probs,2,ctx,0,dc_uv,ac_uv) }
-               marks[at]=_nonzero(c)
-               if marks[at] { filter_this=1 }
-               _add(buf,chroma_stride,mx*8+(j&1)*4,my*8+(j>>1)*4,c)
-               j+=1
-            }
-            plane+=1
+         j = 0
+         while j < 8 {
+            memcpy(up + (mb_y * 8 + j) * uvstride + mb_x * 8, wb + _W_U + j * 32, 8)
+            memcpy(vp + (mb_y * 8 + j) * uvstride + mb_x * 8, wb + _W_V + j * 32, 8)
+            j += 1
          }
-         if t[5] { return 0 }
-         filter_inner[y2id]=filter_this
-         mx+=1
+         mb_x += 1
       }
-      my+=1
+      if load64(br, 40) { ok = false }
+      mb_y += 1
    }
-   if b[5] { return 0 }
-   _filter_frame_plane(y,stride,mbw,mbh,16,filter_levels,sharp,bool(simple),filter_inner)
-   if !simple {
-      _filter_frame_plane(u,chroma_stride,mbw,mbh,8,filter_levels,sharp,false,filter_inner)
-      _filter_frame_plane(v,chroma_stride,mbw,mbh,8,filter_levels,sharp,false,filter_inner)
+   if !ok {
+      free(yp) free(up) free(vp)
+      return 0
    }
-   def raw=malloc(w*h*4+32)
-   if !raw { return 0 }
-   i=0
-   while i<w*h {
-      def x=i%w
-      def yy=i/w
-      def cy=int(y[yy*stride+x])-16
-      def cu=_chroma(u,chroma_stride,w,h,x,yy)-128
-      def cv=_chroma(v,chroma_stride,w,h,x,yy)-128
-      store8(raw,_clip((298*cy+409*cv+128)>>8,255),i*4)
-      store8(raw,_clip((298*cy-100*cu-208*cv+128)>>8,255),i*4+1)
-      store8(raw,_clip((298*cy+516*cu+128)>>8,255),i*4+2)
-      store8(raw,255,i*4+3)
-      i+=1
+
+   ;; Loop filter in macroblock raster order (libwebp DoFilter).
+   if filter_type > 0 {
+      mb_y = 0
+      while mb_y < mbh {
+         mut mb_x = 0
+         while mb_x < mbw {
+            def mi = (mb_y * mbw + mb_x) * 4
+            def fa = load8(minfo, mi) * 12
+            def limit = _i32(load32(fstr, fa))
+            if limit > 0 {
+               def ilevel = load32(fstr, fa + 4)
+               def hev_t = load32(fstr, fa + 8)
+               def inner = load8(minfo, mi + 1) != 0
+               def ya = mb_y * 16 * ystride + mb_x * 16
+               if filter_type == 1 {
+                  if mb_x > 0 { _simple_edge(yp, ya, 1, ystride, limit + 4) }
+                  if inner {
+                     _simple_edge(yp, ya + 4, 1, ystride, limit)
+                     _simple_edge(yp, ya + 8, 1, ystride, limit)
+                     _simple_edge(yp, ya + 12, 1, ystride, limit)
+                  }
+                  if mb_y > 0 { _simple_edge(yp, ya, ystride, 1, limit + 4) }
+                  if inner {
+                     _simple_edge(yp, ya + 4 * ystride, ystride, 1, limit)
+                     _simple_edge(yp, ya + 8 * ystride, ystride, 1, limit)
+                     _simple_edge(yp, ya + 12 * ystride, ystride, 1, limit)
+                  }
+               } else {
+                  def ca = mb_y * 8 * uvstride + mb_x * 8
+                  if mb_x > 0 {
+                     _complex_edge(yp, ya, 1, ystride, 16, limit + 4, ilevel, hev_t, true)
+                     _complex_edge(up, ca, 1, uvstride, 8, limit + 4, ilevel, hev_t, true)
+                     _complex_edge(vp, ca, 1, uvstride, 8, limit + 4, ilevel, hev_t, true)
+                  }
+                  if inner {
+                     _complex_edge(yp, ya + 4, 1, ystride, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(yp, ya + 8, 1, ystride, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(yp, ya + 12, 1, ystride, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(up, ca + 4, 1, uvstride, 8, limit, ilevel, hev_t, false)
+                     _complex_edge(vp, ca + 4, 1, uvstride, 8, limit, ilevel, hev_t, false)
+                  }
+                  if mb_y > 0 {
+                     _complex_edge(yp, ya, ystride, 1, 16, limit + 4, ilevel, hev_t, true)
+                     _complex_edge(up, ca, uvstride, 1, 8, limit + 4, ilevel, hev_t, true)
+                     _complex_edge(vp, ca, uvstride, 1, 8, limit + 4, ilevel, hev_t, true)
+                  }
+                  if inner {
+                     _complex_edge(yp, ya + 4 * ystride, ystride, 1, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(yp, ya + 8 * ystride, ystride, 1, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(yp, ya + 12 * ystride, ystride, 1, 16, limit, ilevel, hev_t, false)
+                     _complex_edge(up, ca + 4 * uvstride, uvstride, 1, 8, limit, ilevel, hev_t, false)
+                     _complex_edge(vp, ca + 4 * uvstride, uvstride, 1, 8, limit, ilevel, hev_t, false)
+                  }
+               }
+            }
+            mb_x += 1
+         }
+         mb_y += 1
+      }
    }
+
+   ;; Fancy upsampling and YUV -> RGBA (libwebp EmitFancyRGB).
+   def ptr raw = malloc(w * h * 4 + 32)
+   if !raw {
+      free(yp) free(up) free(vp)
+      return 0
+   }
+   def row_bytes = w * 4
+   _upsample_pair(yp, ystride, 0, -1, up, vp, uvstride, 0, 0, raw, 0, 0, w)
+   mut y = 0
+   mut uv = 0
+   while y + 2 < h {
+      _upsample_pair(yp, ystride, y + 1, y + 2, up, vp, uvstride, uv, uv + 1, raw, (y + 1) * row_bytes, (y + 2) * row_bytes, w)
+      uv += 1
+      y += 2
+   }
+   if (h & 1) == 0 && h > 1 {
+      _upsample_pair(yp, ystride, h - 1, -1, up, vp, uvstride, uv, uv, raw, (h - 1) * row_bytes, 0, w)
+   }
+   free(yp) free(up) free(vp)
    {"width":w,"height":h,"channels":4,"data":init_str(raw,w*h*4)}
 }
 
-;; Decode a still VP8 keyframe, including segmented quantization and filtering.
-fn decode(str data,int offset,int size) any {
-   if offset<0 || size<12 || offset>data.len || size>data.len-offset { return 0 }
-   def end=offset+size
-   def tag=load8(data,offset)|(load8(data,offset+1)<<8)|(load8(data,offset+2)<<16)
-   if (tag&1)!=0 || (tag&14)!=0 || (tag&16)==0 { return 0 }
-   if load8(data,offset+3)!=157 || load8(data,offset+4)!=1 || load8(data,offset+5)!=42 { return 0 }
-   def w=(load8(data,offset+6)|(load8(data,offset+7)<<8))&0x3fff
-   def h=(load8(data,offset+8)|(load8(data,offset+9)<<8))&0x3fff
-   if w<1 || h<1 || w*h>16777216 { return 0 }
-   return _decode_multi(data,offset,size,w,h,tag)
+fn _qclip(int v, int m) int { v < 0 ? 0 : v > m ? m : v }
+
+;; Decodes a VP8 keyframe chunk (RFC 6386 frame header) to RGBA.
+fn decode(str data, int offset, int size) any {
+   if offset < 0 || size < 10 || offset > data.len || size > data.len - offset { return 0 }
+   def tag = load8(data, offset) | (load8(data, offset + 1) << 8) | (load8(data, offset + 2) << 16)
+   def key_frame = (tag & 1) == 0
+   def profile = (tag >> 1) & 7
+   def show = (tag >> 4) & 1
+   def first_size = tag >> 5
+   if !key_frame || profile > 3 || !show { return 0 }
+   if load8(data, offset + 3) != 0x9d || load8(data, offset + 4) != 0x01 || load8(data, offset + 5) != 0x2a { return 0 }
+   def w = (load8(data, offset + 6) | (load8(data, offset + 7) << 8)) & 0x3fff
+   def h = (load8(data, offset + 8) | (load8(data, offset + 9) << 8)) & 0x3fff
+   if w < 1 || h < 1 || w * h > 16777216 || first_size > size - 10 { return 0 }
+   _decode_frame(data, offset, size, w, h, first_size)
 }
 
 ;; Alpha subchunk decode for extended lossy WebP (ALPH chunk).
@@ -959,7 +1441,9 @@ fn decode_alpha(str data, int offset, int size, int width, int height) any {
    def flags = load8(data, offset)
    def compression = flags & 3
    def filter = (flags >> 2) & 3
-   if compression > 1 || (flags & 0xF0) != 0 { return 0 }
+   ;; Bits 4-5 name the encoder's pre-processing (level reduction), which
+   ;; needs no decoder work; bits 6-7 are reserved.
+   if compression > 1 || (flags & 0xC0) != 0 { return 0 }
    def count = width * height
    mut any compressed_pixels = 0
    mut stream = 0
