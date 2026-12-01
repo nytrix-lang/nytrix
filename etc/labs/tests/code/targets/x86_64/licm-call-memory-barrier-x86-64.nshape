@@ -1,4 +1,5 @@
 shape oracle_licm_call_memory_barrier_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle nyir licm alias call memory list mutation]

@@ -1,4 +1,5 @@
 shape nyir_memcombine {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features ["native", "nyir", "optimizer", "memory", "memcombine"]

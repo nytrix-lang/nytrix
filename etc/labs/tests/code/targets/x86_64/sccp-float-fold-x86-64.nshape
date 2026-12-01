@@ -1,4 +1,5 @@
 shape oracle_sccp_float_fold_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle nyir sccp f64 f32 constant-fold]

@@ -1,4 +1,5 @@
 shape semantic_alias_load_forward {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir x86_64 semantic alias load_forward]

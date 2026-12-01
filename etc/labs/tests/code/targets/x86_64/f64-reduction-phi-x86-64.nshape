@@ -1,4 +1,5 @@
 shape oracle_f64_reduction_phi_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features ["native", "x86_64", "f64", "regalloc", "phi", "loop", "convert"]

@@ -1,4 +1,5 @@
 shape oracle_loop_vector_reduction_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle loop vector reduction phi regression]

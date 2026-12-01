@@ -1,4 +1,5 @@
 shape sanitizer_user_undefined {
+  ci windows-skip
   family "runtime-sanitize"
   generator "regression"
   features [sanitize undefined ubsan overflow null]

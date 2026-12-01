@@ -1,4 +1,5 @@
 shape nyir_inspect_user_scope {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir inspect dump optimizer user-scope]

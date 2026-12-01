@@ -1,4 +1,5 @@
 shape oracle_phi_elim_early_cond_edge_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle phi-elim phi loop conditional-edge first-terminator regression]

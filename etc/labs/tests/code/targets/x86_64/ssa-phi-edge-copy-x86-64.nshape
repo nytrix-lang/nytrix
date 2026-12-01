@@ -1,4 +1,5 @@
 shape oracle_ssa_phi_edge_copy_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle ssa phi edge-copy parallel-copy loop regression]

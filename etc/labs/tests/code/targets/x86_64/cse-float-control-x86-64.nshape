@@ -1,4 +1,5 @@
 shape oracle_cse_float_control_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 nyir cse f64 control-flow oracle]

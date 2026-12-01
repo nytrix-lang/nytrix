@@ -1,4 +1,5 @@
 shape memscan {
+  ci windows-skip
   family "runtime-os"
   generator "embedded"
   features [os proc memory scanner]

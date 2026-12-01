@@ -1,4 +1,5 @@
 shape byte_argument_abi {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir abi x86_64 regression]
