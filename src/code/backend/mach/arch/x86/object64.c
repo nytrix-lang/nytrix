@@ -4370,9 +4370,16 @@ static bool mach_vreg_requires_home_after_def(nyr_x64_mach_enc_t *e,
    * with a never-written loop-GPR home because this exemption returned
    * before the address feed was consulted.
    */
+  /*
+   * The exemption also needs the definition itself to land in that reserved
+   * register. A constant copy can be materialized into a different colored
+   * register (its def segment's color); the loop then seeds the reserved
+   * register from the never-written home. WebP's subtract-green loop read
+   * its 0xff00ff00 mask that way and corrupted green and alpha at -O2.
+   */
   bool address_feed = e && mach_vreg_feeds_block_address(e, vreg);
   if (e && e->loop_gpr && vreg < e->colors_len && e->loop_gpr[vreg] >= 0 &&
-      !address_feed)
+      !address_feed && mach_vreg_def_preg(e, vreg) == e->loop_gpr[vreg])
     return false;
   /*
    * A globally folded integer literal whose every use is an encodable RHS
