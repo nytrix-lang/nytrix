@@ -9965,8 +9965,12 @@ ordinary_call:
      * but function values already contain their code address. Interpreting
      * an odd callback address as a tagged integer halves it, corrupting C
      * listener tables such as wl_registry_listener. */
+    /* Decode by the lowered value's class: `def q = load64(p, 8)` is
+     * semantically dynamic, but `q + 1` lowers to a raw add, and decoding
+     * that word again stored v/2 (an incremented 0 stayed 0). */
     if (value_expr && nyr_expr_is_any(b, value_expr) &&
-        !nyr_expr_is_callable_value(b, value_expr)) {
+        !nyr_expr_is_callable_value(b, value_expr) &&
+        nyr_value_scalar_class(b, value) != NYIR_SCALAR_I64_RAW) {
       value = nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1, 0);
       if (value < 0)
         return -1;
@@ -10285,6 +10289,12 @@ ordinary_call:
                  : (e->as.call.callee->kind == NY_E_IDENT
                         ? nyr_find_user_function_for_arity(b, name, call_argc)
                         : nyr_find_user_function(b, name)));
+  if (getenv("NYDBG_CALLEE") && name && strstr(name, "str."))
+    fprintf(stderr, "[callee] fn=%s name=%s direct=%s(%d) sem=%s(%d) chosen=%s\n",
+            b->current_fn_name ? b->current_fn_name : "?", name,
+            direct_callee_fn && direct_callee_fn->as.fn.name ? direct_callee_fn->as.fn.name : "-", direct_callee_accepts,
+            semantic_callee_fn && semantic_callee_fn->as.fn.name ? semantic_callee_fn->as.fn.name : "-", semantic_callee_accepts,
+            callee_fn && callee_fn->as.fn.name ? callee_fn->as.fn.name : "-");
   /* An `extern` the caller's own source declares names the C symbol: a
    * same-leaf function elsewhere in the program (the window `close`, the
    * stdlib `cstr_dup` for `dup`) must not capture the call. */
@@ -14347,6 +14357,22 @@ ordinary_call:
     symbol = nyr_builder_own_string(
         b, ny_native_emitted_fn_name(ny_native_fn_index_for(b), b->prog,
                                      b->options, callee_fn));
+  /* An attached method of an imported module is defined under its emitted,
+   * module-qualified name (`strx.str.shout`). Binding the call to the bare
+   * declaration spelling (`str.shout`) only resolved on the native route,
+   * which matches by suffix; LLVM bound a different same-leaf function and
+   * read the expanded string arguments with the wrong ABI. */
+  else if (!ext && !runtime_symbol && !decl_symbol && callee_fn && symbol &&
+           callee_fn->as.fn.name && strcmp(symbol, callee_fn->as.fn.name) == 0 &&
+           strchr(callee_fn->as.fn.name, '.')) {
+    const char *emitted = ny_native_emitted_fn_name(
+        ny_native_fn_index_for(b), b->prog, b->options, callee_fn);
+    size_t el = emitted ? strlen(emitted) : 0;
+    size_t sl = strlen(symbol);
+    if (emitted && el > sl + 1 && emitted[el - sl - 1] == '.' &&
+        strcmp(emitted + el - sl, symbol) == 0)
+      symbol = nyr_builder_own_string(b, emitted);
+  }
   /* Trace return intrinsics have a tagged interpreter entry and a raw native
    * scalar ABI. A generated declaration's link_name otherwise wins above
    * the runtime alias and calls the tagged helper with a raw NYIR argument.
