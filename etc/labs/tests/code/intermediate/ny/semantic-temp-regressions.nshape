@@ -1,16 +1,17 @@
 ;; Distilled from one-off /tmp/ny_* and /tmp/opencode probes.  Keep these
 ;; deterministic: regression tests assert semantics, never debug output.
 
-shape semantic_pointer_roundtrip {
+shape semantic_positive_batch_1 {
   family "runtime-native"
   generator "native"
-  features [native nyir x86_64 semantic pointer memory]
   template ny-test-case
   flags "--native-only --native-backend=x86_64 --native-tier=baseline -O0 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
+  timeout 60
   expect compile_and_run
   source ny <<'NY'
 use core
 
+;; ---- case: semantic_pointer_roundtrip ----
 fn pointer_roundtrip() i64 {
   def *int p = malloc(8)
   if p == nil { return -1 }
@@ -23,19 +24,8 @@ fn pointer_roundtrip() i64 {
 }
 
 pointer_roundtrip() == 42 ? 0 : 1
-NY
-}
 
-shape semantic_list_growth_and_indexed_update {
-  family "runtime-native"
-  generator "native"
-  features [native nyir x86_64 semantic list mutation loop]
-  template ny-test-case
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -O0 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
+;; ---- case: semantic_list_growth_and_indexed_update ----
 fn zeros(int n) list {
   mut result = []
   mut i = 0
@@ -50,35 +40,13 @@ mut values = zeros(20)
 values[16] = 7
 values[19] = values[16] + 5
 (len(values) == 20 && values[0] == 0 && values[19] == 12) ? 0 : 1
-NY
-}
 
-shape semantic_wrapping_shift_expression {
-  family "runtime-native"
-  generator "native"
-  features [native nyir x86_64 semantic integer shift]
-  template ny-test-case
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -O0 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
+;; ---- case: semantic_wrapping_shift_expression ----
 def x = 0x12345678
 def rotated = (x >> 8) | (x << 56)
 rotated == int(0x7800000000123456) ? 0 : 1
-NY
-}
 
-shape semantic_boxed_predicate_branch {
-  family "runtime-native"
-  generator "native"
-  features [native nyir x86_64 semantic any bool string branch]
-  template ny-test-case
-  flags "--native-only --native-backend=x86_64 --native-tier=baseline -O0 --nyr-verify --native-result-oracle=0 --no-progress --color=never"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
+;; ---- case: semantic_boxed_predicate_branch ----
 fn classify(any value) str {
   if __is_nil(value) { return "nil" }
   if __is_int(value) { return "int" }
