@@ -1,0 +1,110 @@
+shape mut_int_literal_dynamic_reassign {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "mut", "any", "dict", "global", "abi"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit; --run=aot"
+  expect compile_and_run
+  expect_stdout "MUT-INT-LITERAL-DYNAMIC-OK"
+  source ny <<'NY'
+use core
+
+;; An untyped `mut x = 0` took a raw-int slot from its literal, so a later
+;; `x = cache.get(k)` decoded the dict handle and it came back as an int.
+fn pick(dict cache, str k) any {
+   mut found = 0
+   if cache.contains(k) {
+      found = cache.get(k)
+   }
+   found
+}
+def picked = pick({"a": {"x": 1}}, "a")
+assert(type(picked) == "dict" && picked.get("x") == 1, "local widened to any")
+assert(pick({"a": 1}, "b") == 0, "untaken branch keeps the literal")
+
+;; The same for root globals, assigned a dict or a string.
+mut q = 0
+q = {"y": 2}
+assert(type(q) == "dict" && q.get("y") == 2 && to_str(q) == "{y: 2}", "root global holds a dict")
+print(q)
+mut h = 0
+h = "txt"
+assert(type(h) == "str" && h.len == 3, "root global holds a string")
+print(h)
+
+;; Single-letter names also used inside stdlib `#main` self-tests
+;; (core.collections has `mut q`, core.os.args `def ag`): those locals
+;; shadowed the user's global and `print` formatted it as an integer.
+mut any ag = 0
+ag = [1, 2]
+print(ag)
+
+;; Integer-only reassignment stays a raw integer.
+mut k = 0
+k = k + 5
+k += 2
+assert(k == 7, "int-only mut stays scalar")
+
+;; Arithmetic stored back into a root `mut any` cell is tagged or boxed:
+;; the raw sum was stored as is (5 read back as 2, 1.5 + 1 as 0).
+mut any n = 0
+n = n + 5
+n += 2
+assert(n == 7, "any int arithmetic stored tagged")
+mut any m = 1
+m = m * 3 - 4
+assert(m == -1, "any int expression stored tagged")
+mut any f = 1.5
+f = f + 1
+assert(f == 2.5, "any float arithmetic stored boxed")
+
+;; A module's `mut any` cell stores an int call result tagged; it was
+;; decoded as if the cell were raw (max(1, 3) read back as 1).
+module anycell(
+   set_any,
+   get_any,
+){
+   mut any _cell = 0
+   fn set_any(int n) bool {
+      _cell = max(1, n)
+      true
+   }
+   fn get_any() int { _cell }
+}
+anycell.set_any(3)
+assert(anycell.get_any() == 3, "module any cell keeps an int call result")
+
+;; Inside a module, a dynamic local reassigned from `int(...)` was flipped
+;; to a raw slot, so the dict branch's tagged 65 read back as 131 (the
+;; window key path reported the wrong key).
+module keyread(
+   key_of,
+){
+   fn _plus(any k) int { int(k) + 1 }
+   fn key_of(any data) list {
+      mut raw_key = 0
+      if is_dict(data) { raw_key = data.get("key", 0) }
+      elif is_int(data) { raw_key = data }
+      elif is_float(data) { raw_key = int(data) }
+      [_plus(raw_key), raw_key, raw_key + 1]
+   }
+}
+assert(keyread.key_of({"key": 65}) == [66, 65, 66], "dict branch keeps the tagged key")
+assert(keyread.key_of(66) == [67, 66, 67], "int branch")
+assert(keyread.key_of(7.5) == [8, 7, 8], "int() branch stored tagged")
+
+fn bump() int {
+   mut n = 0
+   n = n + 3
+   n
+}
+assert(bump() == 3, "int-only local stays scalar")
+
+#main {
+   mut own = 1
+   own = own + 1
+   assert(own == 2, "entry file #main still declares its globals")
+}
+print("MUT-INT-LITERAL-DYNAMIC-OK")
+NY
+}
