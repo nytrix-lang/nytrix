@@ -4630,13 +4630,15 @@ fn _inlay_live_probe(dict lay) int {
             (dx < 1.0 && dx > -1.0) { displayed = true }
          i += 4
       }
-      assert(displayed, "live hint appears in the drawn text runs at its source position")
+      ;; The hint arrives between frames; the draw that shows it may land a few
+      ;; frames later on a loaded host, so retry until the frame budget ends.
+      if !displayed { msleep(5) return 0 }
       def lens_rects = _editor_get("code_lens_rects")
       def lens0 = lens_rects.get(0, [])
       def lens1 = lens_rects.get(1, [])
       assert(lens_rects.len == 2 && to_str(lens0.get(4, dict(0)).get("title", "")) == "▶ Run" && to_str(lens1.get(4, dict(0)).get("title", "")) == "Debug", "live code lenses rendered and hit-testable")
       assert(float(lens0.get(2, 0.0)) > 0.0 && float(lens0.get(1, -1.0)) >= _editor_row_y(float(lay.get("edit_y", 0.0)), 0) && float(lens0.get(1, 0.0)) < _editor_row_y(float(lay.get("edit_y", 0.0)), 1), "code lens is placed on its source row")
-      assert(changed > 10 && _visual_prefix("def answer = 43", 0, 10) > _measure_prefix("def answer = 43", 10), "live hint changes the rendered line")
+      if !(changed > 10 && _visual_prefix("def answer = 43", 0, 10) > _measure_prefix("def answer = 43", 10)) { msleep(5) return 0 }
       def folds = _editor_get("fold_ranges")
       def markers = _editor_get("fold_rects")
       def marker = markers.get(0, [])

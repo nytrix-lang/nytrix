@@ -13,15 +13,13 @@ use core.str as str
 use core.os.subprocess (run_capture)
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
-def probe_bin = str.strip(to_str(run_capture(["sh", "etc/labs/tests/ci/editor-probe-bin.sh", compiler], [], nil, false).get("stdout", "")))
-assert(probe_bin.len > 0 && file_exists(probe_bin), "shared editor probe binary builds: " + probe_bin)
 def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", probe_bin, "etc/labs/editor.ny"], [], nil, false)
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
 def out = to_str(result.get("stdout", ""))
 assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
 assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
 def live = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", probe_bin, "etc/labs/editor.ny"], [], nil, false)
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
 def live_out = to_str(live.get("stdout", ""))
 assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + str.str_slice(live_out, live_out.len > 900 ? live_out.len - 900 : 0, live_out.len))
 assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
