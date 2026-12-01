@@ -4393,6 +4393,11 @@ typedef struct {
 
 struct nyr_builder_impl_t {
   nyr_func_t nyir;
+  /* Value ids produced by an explicit int(...) conversion: proven raw
+   * integers whatever class a later local copy carries. */
+  int *int_conv_values;
+  size_t int_conv_len;
+  size_t int_conv_cap;
   nyr_local_t *locals;
   size_t local_count;
   size_t local_cap;
@@ -5205,6 +5210,9 @@ static void nyr_builder_dispose(nyr_builder_impl_t *b) {
             (unsigned long long)b->prog_query_misses,
             (unsigned long long)b->prog_query_evictions,
             (unsigned)NY_PROG_QUERY_CACHE_SIZE);
+  free(b->int_conv_values);
+  b->int_conv_values = NULL;
+  b->int_conv_len = b->int_conv_cap = 0;
   free(b->locals);
   free(b->loop_frames);
   free(b->labels);
@@ -8133,6 +8141,109 @@ static nyr_resolved_call_contract_t nyr_runtime_call_contract(
 }
 
 static bool nyr_value_is_any_decoded(const nyr_builder_impl_t *b, int value);
+static void nyr_note_int_conversion(nyr_builder_impl_t *b, int value) {
+  if (!b || value < 0)
+    return;
+  if (b->int_conv_len == b->int_conv_cap) {
+    size_t cap = b->int_conv_cap ? b->int_conv_cap * 2 : 32;
+    int *grown = realloc(b->int_conv_values, cap * sizeof(*grown));
+    if (!grown)
+      return;
+    b->int_conv_values = grown;
+    b->int_conv_cap = cap;
+  }
+  b->int_conv_values[b->int_conv_len++] = value;
+}
+
+static bool nyr_is_int_conversion_value(const nyr_builder_impl_t *b,
+                                        int value) {
+  for (size_t i = 0; b && i < b->int_conv_len; ++i)
+    if (b->int_conv_values[i] == value)
+      return true;
+  return false;
+}
+
+/*
+ * Whether a value is provably a raw machine integer: integer arithmetic
+ * and constants (not comparisons: those are booleans and box as
+ * true/false), raw-integer runtime results and explicit int() results, copies of
+ * those, and locals whose every store so far was one. The scalar class alone
+ * is not proof: `mut verts = 0` keeps a raw class after `verts = dict(...)`,
+ * and tagging that dict word before a tagged store corrupted it.
+ */
+static bool nyr_value_proven_raw_int(nyr_builder_impl_t *b, int value,
+                                     int depth) {
+  if (!b || value < 0 || depth > 8)
+    return false;
+  const nyr_inst_t *def = NULL;
+  size_t def_at = 0;
+  for (size_t i = b->nyir.len; i > 0; --i)
+    if (b->nyir.data[i - 1].dst == value) {
+      def = &b->nyir.data[i - 1];
+      def_at = i - 1;
+      break;
+    }
+  if (!def)
+    return false;
+  if (nyr_is_int_conversion_value(b, value))
+    return true;
+  switch (def->op) {
+  case NYIR_CONST_I64:
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+  case NYIR_MUL_I64:
+  case NYIR_DIV_I64:
+  case NYIR_MOD_I64:
+  case NYIR_AND_I64:
+  case NYIR_OR_I64:
+  case NYIR_XOR_I64:
+  case NYIR_SHL_I64:
+  case NYIR_SAR_I64:
+  case NYIR_ROR_I64:
+    /* Only arithmetic labelled raw: unlabelled sequences also build tagged
+     * words (a boxed bool is `(v != 0) * 6 + 2`). */
+    return def->scalar_class == NYIR_SCALAR_I64_RAW;
+  case NYIR_COPY:
+    return nyr_value_proven_raw_int(b, def->a, depth + 1);
+  case NYIR_CALL: {
+    if (!def->symbol)
+      return false;
+    /* Decoding a boxed integer gives it back; decoding anything else (a
+     * dict word routed through a raw-classed local) proves nothing. */
+    if (strcmp(def->symbol, "rt_any_to_i64") == 0) {
+      const nyr_inst_t *boxed = NULL;
+      for (size_t i = def_at; i > 0; --i)
+        if (b->nyir.data[i - 1].dst == def->a) {
+          boxed = &b->nyir.data[i - 1];
+          break;
+        }
+      return boxed && boxed->op == NYIR_CALL && boxed->symbol &&
+             (strcmp(boxed->symbol, "rt_tag") == 0 ||
+              strcmp(boxed->symbol, "rt_box_i64") == 0) &&
+             nyr_value_proven_raw_int(b, boxed->a, depth + 1);
+    }
+    return def->scalar_class == NYIR_SCALAR_I64_RAW &&
+           (strncmp(def->symbol, "rt_i64_", 7) == 0 ||
+            strcmp(def->symbol, "rt_tbuf_len_raw") == 0 ||
+            strcmp(def->symbol, "rt_cstr_len") == 0);
+  }
+  case NYIR_LOAD_LOCAL: {
+    bool stored = false;
+    for (size_t i = 0; i < def_at; ++i) {
+      const nyr_inst_t *in = &b->nyir.data[i];
+      if (in->op != NYIR_STORE_LOCAL || in->imm != def->imm)
+        continue;
+      if (!nyr_value_proven_raw_int(b, in->a, depth + 1))
+        return false;
+      stored = true;
+    }
+    return stored;
+  }
+  default:
+    return false;
+  }
+}
+
 static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
                                  int a, int b_arg, int c, int argc,
                                  nyr_scalar_class_t return_class) {
@@ -8205,7 +8316,7 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
                                                -1, 1, NYIR_SCALAR_I64_TAGGED);
       if (b_arg < 0)
         return -1;
-    } else if (nyr_value_scalar_class(b, b_arg) == NYIR_SCALAR_I64_RAW) {
+    } else if (nyr_value_proven_raw_int(b, b_arg, 0)) {
       /* The tagged append stores its value verbatim: a raw integer (a
        * min()/max() result in a loop-carried local) was stored as the tagged
        * word for v/2, or as false/a pointer for even values. */
@@ -8216,7 +8327,7 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
     }
   }
   if (strcmp(symbol, "rt_tbuf_set_tagged") == 0 && argc >= 3 && c >= 0 &&
-      nyr_value_scalar_class(b, c) == NYIR_SCALAR_I64_RAW) {
+      nyr_value_proven_raw_int(b, c, 0)) {
     /* Same contract as the tagged append: list-literal slots filled from a
      * raw local (`[gid, cluster]` after a min() loop) stored v as v/2. */
     c = nyr_emit_runtime_call(b, "rt_tag", c, -1, -1, 1,

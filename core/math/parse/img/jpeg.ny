@@ -36,8 +36,9 @@ use core.os.ffi as ffi
 ;; "fancy" triangle upsampling (jdsample.c) with edge-row replication
 ;; (jdmainct.c), and the fixed-point YCbCr->RGB tables (jdcolor.c).  Baseline
 ;; and progressive Huffman scans, restart intervals, grayscale, JFIF/Adobe/RGB
-;; component guesses (jdapimin.c) are supported; CMYK/YCCK and arithmetic
-;; coding fail closed, as turbojpeg does for RGBA output.
+;; component guesses (jdapimin.c) and arithmetic-coded sequential and
+;; progressive frames (jdarith.c) are supported; CMYK/YCCK fail closed, as
+;; turbojpeg does for RGBA output.
 ;;
 ;; libjpeg-turbo is never required.  Set NYTRIX_C_LIB=turbojpeg (or `all`)
 ;; to decode through the system library instead, for A/B comparisons.
@@ -715,6 +716,402 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
    true
 }
 
+;; ---- arithmetic entropy decoding (ITU T.81 Annex D/F, libjpeg jdarith.c) ----
+
+;; QM-coder state: C and A registers, bit counter (-16 forces two initial
+;; bytes, -1 marks a decoding error), and the stop-at-marker flag.
+mut int _ja_c = 0
+mut int _ja_a = 0
+mut int _ja_ct = -16
+mut bool _ja_at_marker = false
+;; jpeg_aritab: Qe << 16 | Next_Index_MPS << 8 | Switch_MPS << 7 | Next_Index_LPS.
+mut ptr _ja_tab = 0
+;; Statistics: 16 DC tables x 64 bins, 16 AC tables x 256 bins, the fixed
+;; bin, then per-component DC context; conditioning L/U/K per table.
+mut ptr _ja_dc = 0
+mut ptr _ja_ac = 0
+mut ptr _ja_fixed = 0
+mut ptr _ja_ctx = 0
+mut ptr _ja_cond = 0
+
+fn _ja_init() bool {
+   if !_ja_tab {
+      def values = [1511850369, 629539342, 286524176, 134939666, 64488724, 31065623, 15009561, 7276572, 3541278, 1706529, 854819, 396297, 199946, 68876, 1518276495, 1059393572, 754061606, 545002023, 398005032, 293737514, 216995115, 161551917, 120526638, 89921584, 67508529, 50534963, 37755700, 28384310, 21241144, 16064057, 12001083, 9052220, 6824254, 5120575, 3875616, 2885921, 1524704677, 1212950080, 973940545, 787556419, 639576388, 523446853, 430451526, 353905736, 293023049, 242495050, 201011019, 167260237, 140587342, 117846607, 97334064, 81671218, 68105522, 56833587, 47462196, 39598133, 33044790, 27540023, 23083832, 19217465, 16137530, 13319739, 11222845, 9379901, 1527923137, 1292124752, 1093419857, 936920146, 803751251, 691816020, 595150678, 517949527, 447301975, 391006792, 337922888, 295455818, 258690378, 223432267, 196497229, 171978829, 1479692752, 1293701720, 1133400921, 1004360794, 888034651, 783177308, 697980765, 622217046, 1433426392, 1286167135, 1155095392, 1042439265, 941907299, 850681443, 773281373, 1453875423, 1330012517, 1206215270, 1104110439, 1010656360, 928931171, 1378969193, 1276077930, 1178167403, 1096704871, 1445423849, 1357343596, 1267033965, 1435987310, 1347382127, 1511026670, 1428319600, 1508601840, 1511879025]
+      def ptr t = zalloc(114 * 8)
+      if !t { return false }
+      mut i = 0
+      while i < 114 {
+         store64(t, int(values[i]), i * 8)
+         i += 1
+      }
+      _ja_tab = t
+   }
+   if !_ja_dc {
+      _ja_dc = zalloc(16 * 64)
+      _ja_ac = zalloc(16 * 256)
+      _ja_fixed = zalloc(8)
+      _ja_ctx = zalloc(64 * 8)
+      _ja_cond = zalloc(48)
+      if !_ja_dc || !_ja_ac || !_ja_fixed || !_ja_ctx || !_ja_cond { return false }
+   }
+   ;; DAC defaults: L = 0, U = 1, K = 5 for every table.
+   mut i = 0
+   while i < 16 {
+      store8(_ja_cond, 0, i)
+      store8(_ja_cond, 1, 16 + i)
+      store8(_ja_cond, 5, 32 + i)
+      i += 1
+   }
+   store8(_ja_fixed, 113, 0)
+   true
+}
+
+fn _ja_byte() int {
+   "Next entropy byte with 0xFF00 unstuffing; zero data once a marker is reached."
+   if _ja_at_marker || _jd_pos >= _jd_len { return 0 }
+   mut int data = load8(_jd_data, _jd_pos)
+   if data != 255 {
+      _jd_pos += 1
+      return data
+   }
+   mut int p = _jd_pos + 1
+   while p < _jd_len && load8(_jd_data, p) == 255 { p += 1 }
+   if p < _jd_len && load8(_jd_data, p) == 0 {
+      _jd_pos = p + 1
+      return 255
+   }
+   ;; A marker: decoding continues on zero data, and the parser resumes at it.
+   _jd_pos = p - 1
+   _ja_at_marker = true
+   0
+}
+
+fn _ja_decode(ptr st, int at) int {
+   while _ja_a < 0x8000 {
+      _ja_ct -= 1
+      if _ja_ct < 0 {
+         _ja_c = (_ja_c << 8) | _ja_byte()
+         _ja_ct += 8
+         if _ja_ct < 0 {
+            _ja_ct += 1
+            if _ja_ct == 0 { _ja_a = 0x8000 }
+         }
+      }
+      _ja_a = _ja_a << 1
+   }
+   mut int sv = load8(st, at)
+   def int entry = load64(_ja_tab, (sv & 0x7f) * 8)
+   def int nl = entry & 255
+   def int nm = (entry >> 8) & 255
+   def int qe = entry >> 16
+   mut int temp = _ja_a - qe
+   _ja_a = temp
+   temp = temp << _ja_ct
+   if _ja_c >= temp {
+      _ja_c -= temp
+      if _ja_a < qe {
+         _ja_a = qe
+         store8(st, (sv & 0x80) ^ nm, at)
+      } else {
+         _ja_a = qe
+         store8(st, (sv & 0x80) ^ nl, at)
+         sv = sv ^ 0x80
+      }
+   } elif _ja_a < 0x8000 {
+      if _ja_a < qe {
+         store8(st, (sv & 0x80) ^ nl, at)
+         sv = sv ^ 0x80
+      } else {
+         store8(st, (sv & 0x80) ^ nm, at)
+      }
+   }
+   sv >> 7
+}
+
+fn _ja_reset_scan_state(int ss, int ah, bool progressive) {
+   mut int k = 0
+   while k < _jd_ns {
+      def int c = _tab(_jd_scan, k)
+      if !progressive || (ss == 0 && ah == 0) {
+         memset(_ja_dc + _cg(c, _C_TD) * 64, 0, 64)
+         _cs(c, _C_DC, 0)
+         store64(_ja_ctx, 0, c * 8)
+      }
+      if !progressive || ss != 0 {
+         memset(_ja_ac + _cg(c, _C_TA) * 256, 0, 256)
+      }
+      k += 1
+   }
+   _ja_c = 0
+   _ja_a = 0
+   _ja_ct = -16
+}
+
+fn _ja_restart(int ss, int ah, bool progressive) {
+   "libjpeg process_restart: find and consume the RSTn marker, reset statistics."
+   while _jd_pos + 1 < _jd_len {
+      if load8(_jd_data, _jd_pos) == 255 {
+         def int m = load8(_jd_data, _jd_pos + 1)
+         if m >= 208 && m <= 215 {
+            _jd_pos += 2
+            break
+         }
+         if m != 0 && m != 255 { break }
+      }
+      _jd_pos += 1
+   }
+   _ja_at_marker = false
+   _ja_reset_scan_state(ss, ah, progressive)
+}
+
+;; Decodes a DC difference (Figures F.19-F.24); returns the new predictor or
+;; -1 << 20 after a magnitude overflow.
+fn _ja_dc_diff(int c, int tbl) int {
+   def ptr st = _ja_dc
+   def int s0 = tbl * 64 + load64(_ja_ctx, c * 8)
+   if _ja_decode(st, s0) == 0 {
+      store64(_ja_ctx, 0, c * 8)
+      return _cg(c, _C_DC)
+   }
+   def int sign = _ja_decode(st, s0 + 1)
+   mut int at = s0 + 2 + sign
+   mut int m = _ja_decode(st, at)
+   if m != 0 {
+      at = tbl * 64 + 20
+      while _ja_decode(st, at) {
+         m = m << 1
+         if m == 0x8000 {
+            _ja_ct = -1
+            return -1 << 20
+         }
+         at += 1
+      }
+   }
+   def int lo = (1 << load8(_ja_cond, tbl)) >> 1
+   def int hi = (1 << load8(_ja_cond, 16 + tbl)) >> 1
+   if m < lo {
+      store64(_ja_ctx, 0, c * 8)
+   } elif m > hi {
+      store64(_ja_ctx, 12 + sign * 4, c * 8)
+   } else {
+      store64(_ja_ctx, 4 + sign * 4, c * 8)
+   }
+   mut int v = m
+   at += 14
+   m = m >> 1
+   while m != 0 {
+      if _ja_decode(st, at) { v = v | m }
+      m = m >> 1
+   }
+   v += 1
+   if sign { v = -v }
+   def int dc = (_cg(c, _C_DC) + v) & 0xffff
+   _cs(c, _C_DC, dc)
+   dc
+}
+
+;; Decodes one AC magnitude after its sign (Figures F.21-F.24).
+fn _ja_ac_value(int tbl, int at0, int k) int {
+   def ptr st = _ja_ac
+   mut int at = at0
+   mut int m = _ja_decode(st, at)
+   if m != 0 {
+      if _ja_decode(st, at) {
+         m = m << 1
+         at = tbl * 256 + (k <= load8(_ja_cond, 32 + tbl) ? 189 : 217)
+         while _ja_decode(st, at) {
+            m = m << 1
+            if m == 0x8000 {
+               _ja_ct = -1
+               return 0
+            }
+            at += 1
+         }
+      }
+   }
+   mut int v = m
+   at += 14
+   m = m >> 1
+   while m != 0 {
+      if _ja_decode(st, at) { v = v | m }
+      m = m >> 1
+   }
+   v + 1
+}
+
+fn _ja_block_sequential(int c, int bi, int lim_se) {
+   def ptr coef = _cg(c, _C_COEF)
+   def int base = bi * 64
+   def int dc = _ja_dc_diff(c, _cg(c, _C_TD))
+   if _ja_ct == -1 { return }
+   _jd_set_coef(coef, base, dc)
+   if lim_se == 0 { return }
+   def int tbl = _cg(c, _C_TA)
+   mut int k = 0
+   while k < lim_se {
+      mut int at = tbl * 256 + 3 * k
+      if _ja_decode(_ja_ac, at) { return }
+      mut bool found = false
+      while !found {
+         k += 1
+         if _ja_decode(_ja_ac, at + 1) {
+            found = true
+         } else {
+            at += 3
+            if k >= lim_se {
+               _ja_ct = -1
+               return
+            }
+         }
+      }
+      def int sign = _ja_decode(_ja_fixed, 0)
+      mut int v = _ja_ac_value(tbl, at + 2, k)
+      if _ja_ct == -1 { return }
+      if sign { v = -v }
+      _jd_set_coef(coef, base + load8(_jd_nat, k), v)
+   }
+}
+
+fn _ja_block_dc_first(int c, int bi, int al) {
+   def int dc = _ja_dc_diff(c, _cg(c, _C_TD))
+   if _ja_ct == -1 { return }
+   _jd_set_coef(_cg(c, _C_COEF), bi * 64, dc << al)
+}
+
+fn _ja_block_dc_refine(int c, int bi, int al) {
+   def ptr coef = _cg(c, _C_COEF)
+   if _ja_decode(_ja_fixed, 0) {
+      _jd_set_coef(coef, bi * 64, _jd_coef(coef, bi * 64) | (1 << al))
+   }
+}
+
+fn _ja_block_ac_first(int c, int bi, int ss, int se, int al) {
+   def ptr coef = _cg(c, _C_COEF)
+   def int base = bi * 64
+   def int tbl = _cg(c, _C_TA)
+   mut int k = ss
+   while k <= se {
+      mut int at = tbl * 256 + 3 * (k - 1)
+      if _ja_decode(_ja_ac, at) { return }
+      while _ja_decode(_ja_ac, at + 1) == 0 {
+         at += 3
+         k += 1
+         if k > se {
+            _ja_ct = -1
+            return
+         }
+      }
+      def int sign = _ja_decode(_ja_fixed, 0)
+      mut int v = _ja_ac_value(tbl, at + 2, k)
+      if _ja_ct == -1 { return }
+      if sign { v = -v }
+      _jd_set_coef(coef, base + load8(_jd_nat, k), v << al)
+      k += 1
+   }
+}
+
+fn _ja_block_ac_refine(int c, int bi, int ss, int se, int al) {
+   def ptr coef = _cg(c, _C_COEF)
+   def int base = bi * 64
+   def int tbl = _cg(c, _C_TA)
+   def int p1 = 1 << al
+   def int m1 = -1 << al
+   mut int kex = se
+   while kex > 0 && _jd_coef(coef, base + load8(_jd_nat, kex)) == 0 { kex -= 1 }
+   mut int k = ss
+   while k <= se {
+      mut int at = tbl * 256 + 3 * (k - 1)
+      if k > kex && _ja_decode(_ja_ac, at) { return }
+      mut bool done = false
+      while !done {
+         def int idx = base + load8(_jd_nat, k)
+         def int cur = _jd_coef(coef, idx)
+         if cur != 0 {
+            if _ja_decode(_ja_ac, at + 2) {
+               _jd_set_coef(coef, idx, cur < 0 ? cur + m1 : cur + p1)
+            }
+            done = true
+         } elif _ja_decode(_ja_ac, at + 1) {
+            _jd_set_coef(coef, idx, _ja_decode(_ja_fixed, 0) ? m1 : p1)
+            done = true
+         } else {
+            at += 3
+            k += 1
+            if k > se {
+               _ja_ct = -1
+               return
+            }
+         }
+      }
+      k += 1
+   }
+}
+
+fn _ja_block(int c, int bi, int ss, int se, int ah, int al, bool progressive) {
+   if _ja_ct == -1 { return }
+   if !progressive {
+      _ja_block_sequential(c, bi, se)
+   } elif ss == 0 {
+      if ah == 0 { _ja_block_dc_first(c, bi, al) } else { _ja_block_dc_refine(c, bi, al) }
+   } elif ah == 0 {
+      _ja_block_ac_first(c, bi, ss, se, al)
+   } else {
+      _ja_block_ac_refine(c, bi, ss, se, al)
+   }
+}
+
+fn _ja_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart, int mcux, int mcuy) bool {
+   _ja_at_marker = false
+   _ja_reset_scan_state(ss, ah, progressive)
+   mut int mcu_count = 0
+   if _jd_ns == 1 {
+      def int c = _tab(_jd_scan, 0)
+      def int wib = _cg(c, _C_WIB)
+      def int hib = _cg(c, _C_HIB)
+      def int bw = _cg(c, _C_BW)
+      mut int by = 0
+      while by < hib {
+         mut int bx = 0
+         while bx < wib {
+            if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 { _ja_restart(ss, ah, progressive) }
+            _ja_block(c, by * bw + bx, ss, se, ah, al, progressive)
+            mcu_count += 1
+            bx += 1
+         }
+         by += 1
+      }
+      return true
+   }
+   mut int my = 0
+   while my < mcuy {
+      mut int mx = 0
+      while mx < mcux {
+         if restart > 0 && mcu_count > 0 && mcu_count % restart == 0 { _ja_restart(ss, ah, progressive) }
+         mut int k = 0
+         while k < _jd_ns {
+            def int c = _tab(_jd_scan, k)
+            def int h = _cg(c, _C_H)
+            def int v = _cg(c, _C_V)
+            def int bw = _cg(c, _C_BW)
+            mut int yy = 0
+            while yy < v {
+               mut int xx = 0
+               while xx < h {
+                  _ja_block(c, (my * v + yy) * bw + (mx * h + xx), ss, se, ah, al, progressive)
+                  xx += 1
+               }
+               yy += 1
+            }
+            k += 1
+         }
+         mcu_count += 1
+         mx += 1
+      }
+      my += 1
+   }
+   true
+}
+
 fn _jd_skip_to_marker() any {
    "Moves past any entropy bytes left after a scan to the next real marker."
    _jd_reset_bits()
@@ -894,6 +1291,7 @@ fn _jd_decode_native(any data) any {
    mut width = 0
    mut height = 0
    mut progressive = false
+   mut arith = false
    mut restart = 0
    mut saw_jfif = false
    mut saw_adobe = false
@@ -925,12 +1323,17 @@ fn _jd_decode_native(any data) any {
       }
       def body = _jd_pos + 2
       def seg_end = _jd_pos + seg
-      if m == 192 || m == 193 || m == 194 {
+      if m == 192 || m == 193 || m == 194 || m == 201 || m == 202 {
          if frame_ok || seg < 8 {
             ok = false
             break
          }
-         progressive = m == 194
+         progressive = m == 194 || m == 202
+         arith = m == 201 || m == 202
+         if arith && !_ja_init() {
+            ok = false
+            break
+         }
          if load8(_jd_data, body) != 8 {
             ok = false
             break
@@ -985,10 +1388,35 @@ fn _jd_decode_native(any data) any {
             c += 1
          }
          frame_ok = ok
-      } elif m >= 195 && m <= 207 && m != 196 && m != 200 && m != 204 {
-         ;; Lossless, hierarchical and arithmetic frames are not supported.
+      } elif m >= 195 && m <= 207 && m != 196 && m != 200 && m != 204 && m != 201 && m != 202 {
+         ;; Lossless and hierarchical frames are not supported.
          ok = false
          break
+      } elif m == 204 {
+         ;; DAC: arithmetic conditioning (DC L/U bounds, AC K) per table.
+         if !_ja_init() {
+            ok = false
+            break
+         }
+         mut p = body
+         while ok && p + 2 <= seg_end {
+            def int index = load8(_jd_data, p)
+            def int val = load8(_jd_data, p + 1)
+            if index >= 32 {
+               ok = false
+            } elif index >= 16 {
+               if val < 1 || val > 63 { ok = false } else { store8(_ja_cond, val, 32 + index - 16) }
+            } else {
+               def int lo = val & 15
+               def int hi = val >> 4
+               if lo > hi { ok = false } else {
+                  store8(_ja_cond, lo, index)
+                  store8(_ja_cond, hi, 16 + index)
+               }
+            }
+            p += 2
+         }
+         if !ok { break }
       } elif m == 196 {
          mut p = body
          while ok && p < seg_end {
@@ -1077,8 +1505,8 @@ fn _jd_decode_native(any data) any {
             mut int c = 0
             while c < _jd_nc {
                if !found && _cg(c, _C_ID) == cid {
-                  _cs(c, _C_TD, (tt >> 4) & 3)
-                  _cs(c, _C_TA, tt & 3)
+                  _cs(c, _C_TD, arith ? (tt >> 4) & 15 : (tt >> 4) & 3)
+                  _cs(c, _C_TA, arith ? tt & 15 : tt & 3)
                   store64_i(_jd_scan, c, _jd_ns * 8)
                   _jd_ns += 1
                   found = true
@@ -1101,7 +1529,9 @@ fn _jd_decode_native(any data) any {
             }
          }
          _jd_pos = seg_end
-         if !_jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy) {
+         def bool scanned = arith ? _ja_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
+            : _jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
+         if !scanned {
             ok = false
             break
          }

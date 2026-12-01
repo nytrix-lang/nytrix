@@ -1,6 +1,8 @@
-;; Keywords: font shaping harfbuzz unicode script direction ligature
-;; Optional HarfBuzz shaping backend for the UI font renderer.
+;; Keywords: font shaping harfbuzz unicode script direction ligature ffi
+;; Optional HarfBuzz binding, loaded with dlopen only under NYTRIX_C_LIB.
 ;; References:
+;; - https://harfbuzz.github.io/
+;; - core.os.ui.font.shape
 ;; - core.os.ui.font.truetype
 module core.os.ui.font.harfbuzz(available, shape)
 use core
