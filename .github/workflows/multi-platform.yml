@@ -141,7 +141,7 @@ jobs:
         run: |
           mkdir -p build/ci
           NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-precompile=build/ci/diag.nyr \
-            etc/labs/tests/code/intermediate/ny/native-from-nyr-diag.ny || true
+            etc/labs/tests/ci/native-from-nyr-diag.ny || true
           NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-from-nyr=build/ci/diag.nyr \
             -o build/ci/diag.exe 2>&1 | tee build/ci/diag-link.log | grep -a "keep\]" || true
           for obj in $(grep -a "program object" build/ci/diag-link.log | sed 's/.*: //'); do

@@ -1,0 +1,133 @@
+shape test_lz4_native_round_trip {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "test", "compression", "stdlib"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "core.math.parse.data.lz4 self-test passed"
+  source ny <<'NY'
+use core
+use core.math.parse.data.lz4 (available, version, error, compress_bound, compress, compress_hc, decompress, frame_bound, compress_frame, decompress_frame, HC_DEFAULT, HC_MAX)
+
+fn fixture_bytes(str hex) str {
+   def bytes = hex.unhex
+   def buf = malloc(bytes.len + 1)
+   mut i = 0
+   while i < bytes.len {
+      store8(buf, bytes[i], i)
+      i += 1
+   }
+   store8(buf, 0, bytes.len)
+   init_str(buf, bytes.len)
+}
+
+   assert(available(), "native LZ4 is available")
+   {
+      mut text = ""
+      mut i = 0
+      while i < 400 {
+         text = text + "nytrix lz4 round trip " + to_str(i % 17) + " "
+         i += 1
+      }
+      def packed = compress(text)
+      assert(packed.len > 0 && packed.len < text.len, "block compresses repetitive text")
+      assert_eq(decompress(packed, text.len), text, "block round trip")
+      def hc = compress_hc(text, HC_MAX)
+      assert(hc.len > 0 && hc.len <= packed.len, "HC is at least as small as fast")
+      assert_eq(decompress(hc, text.len), text, "HC round trip")
+      assert_eq(decompress(packed, text.len - 1), "", "wrong size is rejected")
+      assert(error() != "", "wrong size sets an error")
+      def frame = compress_frame(text)
+      assert(frame.len > 4 && load8(frame, 0) == 0x04 && load8(frame, 1) == 0x22, "frame magic")
+      assert_eq(decompress_frame(frame), text, "frame round trip")
+      assert_eq(decompress_frame("not a frame"), "", "garbage frame is rejected")
+      assert_eq(decompress(compress(""), 0), "", "empty block round trip")
+      assert_eq(error(), "", "empty block succeeds")
+      ;; Short, incompressible, binary and overlapping-match inputs must all
+      ;; round trip at different fast accelerations and HC search depths.
+      for sample in ["", "a", "abc", "abcabcabcabcabc", "012345678901234567890123456789", fixture_bytes("00010203ff00ff808100")] {
+         for speed in [0, 1, 4, 17] {
+            def encoded = compress(sample, speed)
+            assert(encoded.len > 0 && encoded.len <= compress_bound(sample.len), "fast block bound")
+            assert_eq(decompress(encoded, sample.len), sample, "fast block input variety")
+         }
+         for depth in [1, HC_DEFAULT, HC_MAX] {
+            def encoded = compress_hc(sample, depth)
+            assert(encoded.len > 0 && encoded.len <= compress_bound(sample.len), "HC block bound")
+            assert_eq(decompress(encoded, sample.len), sample, "HC block input variety")
+         }
+         assert_eq(decompress_frame(compress_frame(sample), sample.len), sample, "frame input variety")
+      }
+      assert_eq(decompress(fixture_bytes("00"), 0), "", "canonical empty block")
+      assert_eq(error(), "", "canonical empty block succeeds")
+      ;; Independent block vectors: literal-only, overlapping match and
+      ;; extended literal and match lengths.
+      assert_eq(decompress(fixture_bytes("5068656c6c6f"), 5), "hello", "literal block")
+      assert_eq(decompress(fixture_bytes("1f410100015068656c6c6f"), 26), "AAAAAAAAAAAAAAAAAAAAAhello", "overlapping extended match")
+      assert_eq(decompress(fixture_bytes("f0006162636465666768696a6b6c6d6e6f"), 15), "abcdefghijklmno", "extended literal length")
+      assert_eq(decompress(fixture_bytes("104100005068656c6c6f"), 10), "", "zero offset rejected")
+      assert(error() != "", "zero offset error")
+      assert_eq(decompress(fixture_bytes("104102005068656c6c6f"), 10), "", "offset before output rejected")
+      assert(error() != "", "invalid offset error")
+      assert_eq(decompress(fixture_bytes("f0ff"), 16), "", "truncated literal length rejected")
+      assert(error() != "", "truncated literal length error")
+      assert_eq(decompress(fixture_bytes("1f410100"), 26), "", "truncated match length rejected")
+      assert(error() != "", "truncated match length error")
+      ;; Standard frames with fixed XXH32 checksums (no encoder dependency).
+      def raw = fixture_bytes("04224d186040820500008068656c6c6f00000000")
+      assert_eq(decompress_frame(raw), "hello", "uncompressed frame block")
+      assert_eq(decompress_frame(raw, 5), "hello", "exact output limit")
+      assert_eq(decompress_frame(raw, 4), "", "frame output limit")
+      assert(error() != "", "frame output limit error")
+      def checked = fixture_bytes("04224d187c400500000000000000030500008068656c6c6ff97700fb00000000f97700fb")
+      assert_eq(decompress_frame(checked), "hello", "frame with content size and both checksums")
+      assert_eq(decompress_frame(fixture_bytes("04224d1860408300000000")), "", "bad header checksum")
+      assert(error() != "", "header checksum error")
+      assert_eq(decompress_frame(fixture_bytes("04224d186040820000008000000000")), "", "zero-length nonterminal block rejected")
+      assert(error() != "", "zero-length block error")
+      assert_eq(decompress_frame(fixture_bytes("04224d186040820500008068656c6c6f")), "", "missing frame end mark")
+      assert(error() != "", "truncated frame error")
+      assert_eq(decompress_frame(fixture_bytes("04224d187c400500000000000000030500008068656c6c6ff87700fb00000000f97700fb")), "", "bad block checksum")
+      assert(error() != "", "block checksum error")
+      assert_eq(decompress_frame(fixture_bytes("04224d187c400500000000000000030500008068656c6c6ff97700fb00000000f87700fb")), "", "bad content checksum")
+      assert(error() != "", "content checksum error")
+      assert_eq(decompress_frame(compress_frame(""), 0), "", "empty frame with zero limit")
+      assert_eq(error(), "", "empty frame succeeds")
+      ;; The second block refers eight bytes back into the first raw block.
+      ;; Both headers and the linked output were verified with xxhsum/lz4.
+      def linked = fixture_bytes("04224d184040c0080000806162636465666768090000000408005068656c6c6f00000000")
+      assert_eq(decompress_frame(linked, 21), "abcdefghabcdefghhello", "linked block history")
+      def independent = fixture_bytes("04224d18604082080000806162636465666768090000000408005068656c6c6f00000000")
+      assert_eq(decompress_frame(independent), "", "independent blocks cannot use history")
+      assert(error() != "", "independent history error")
+      ;; Skippable records may occur before, between and after ordinary frames.
+      def stream = fixture_bytes("502a4d180300000061626304224d186040820500008068656c6c6f000000005f2a4d180000000004224d187c400500000000000000030500008068656c6c6ff97700fb00000000f97700fb502a4d180100000000")
+      assert_eq(decompress_frame(stream, 10), "hellohello", "concatenated and skippable frames")
+      assert_eq(decompress_frame(stream, 9), "", "limit applies across frames")
+      assert(error() != "", "concatenated output limit error")
+      assert_eq(decompress_frame(fixture_bytes("502a4d1804000000616263")), "", "truncated skippable payload")
+      assert(error() != "", "skippable payload error")
+      assert(compress_bound(text.len) >= packed.len && compress_bound(text.len) >= hc.len, "block output bound")
+      assert(frame_bound(text.len) >= frame.len && frame_bound(0) >= compress_frame("").len, "frame output bound")
+      assert_eq(compress_bound(-1), 0, "negative block bound")
+      assert_eq(compress_bound(0x7e000001), 0, "oversized block bound")
+      assert_eq(frame_bound(-1), 0, "negative frame bound")
+      assert_eq(decompress(packed, -1), "", "negative original size")
+      assert(error() != "", "negative original size error")
+      assert_eq(decompress_frame(raw, -1), "", "negative frame output limit")
+      assert(error() != "", "negative frame output limit error")
+      assert_eq(compress(123), "", "reject non-byte compression input")
+      assert(error() != "", "non-byte compression error")
+      assert_eq(compress_hc([]), "", "reject non-byte HC input")
+      assert_eq(decompress([], 0), "", "reject non-byte block input")
+      assert_eq(compress_frame(nil), "", "reject non-byte frame input")
+      assert_eq(decompress_frame([]), "", "reject non-byte framed input")
+      assert(error() != "", "non-byte frame error")
+      assert_eq(decompress_frame(raw), "hello", "success after failure")
+      assert_eq(error(), "", "success clears last error")
+      print("✓ core.math.parse.data.lz4 self-test passed")
+   }
+
+NY
+}

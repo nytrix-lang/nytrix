@@ -1486,7 +1486,7 @@ def apt_has_pkg(name: str) -> bool:
 
 def _optional_std_dep_checks() -> list[tuple[str, str]]:
     return [
-        ("libwebp", "libwebp / core.parse.img.webp"),
+        ("libwebp", "libwebp / NYTRIX_C_LIB=libwebp comparisons"),
         ("libturbojpeg", "libturbojpeg / core.parse.img.jpeg"),
         ("libpng", "libpng / core.parse.img.png"),
         ("freetype2", "freetype / core.os.ui.font.truetype"),

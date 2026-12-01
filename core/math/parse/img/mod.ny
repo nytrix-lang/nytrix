@@ -7,7 +7,6 @@ use core
 use core.dict
 use core.os
 use core.os.thread
-use core.os.path as ospath
 use core.str as str
 use core.math.parse.img.bmp as bmp
 use core.math.parse.img.exr as exr
@@ -129,23 +128,6 @@ fn pack16(any image, str format) any { "Packs pixels as little-endian RGB565, RG
 
 fn unpack16(any packed_image) any { "Converts a packed 16-bit image back to RGBA8." ops.unpack16(packed_image) }
 
-fn _decode_exr_staged(any data, str ext="") any {
-   if !is_str(data) || data.len < 4 { return 0 }
-   if load8(data, 0) != 118 || load8(data, 1) != 47 || load8(data, 2) != 49 || load8(data, 3) != 1 { return 0 }
-   def td = temp_dir()
-   if !is_str(td) || td.len == 0 { return 0 }
-   def suffix = (is_str(ext) && ext == ".exr") ? ".exr" : ".tmp.exr"
-   def path = ospath.join(td, "ny_img_exr_" + to_str(ticks()) + suffix)
-   match file_write(path, data) {
-      ok(ignoredok) -> { ignoredok }
-      err(ignorederr) -> { ignorederr  return 0 }
-   }
-   defer {
-      match file_remove(path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }
-   }
-   exr.load_path(path)
-}
-
 fn _image_dbg(any msg) any {
    if _image_debug_cache < 0 { _image_debug_cache = common.cached_env_truthy(_image_debug_cache, "NY_IMAGE_DEBUG") }
    if _image_debug_cache == 1 { print("[image] " + msg) }
@@ -181,7 +163,7 @@ fn _image_decode_dispatch(any data, str ext="") any {
    load8(data, 8) == 87 && load8(data, 9) == 69 && load8(data, 10) == 66 && load8(data, 11) == 80{
       return webp.decode(data)
    }
-   if b0 == 118 && b1 == 47 && b2 == 49 && b3 == 1 { return _decode_exr_staged(data, ext) }
+   if b0 == 118 && b1 == 47 && b2 == 49 && b3 == 1 { return exr.decode_bytes(data, ext) }
    def svg_try = svg.decode(data, ext)
    if svg_try { return svg_try }
    def lext = str.lower(ext)
@@ -196,13 +178,13 @@ fn _image_decode_dispatch(any data, str ext="") any {
    } elif lext == ".webp" {
       return webp.decode(data)
    } elif lext == ".exr" {
-      return _decode_exr_staged(data, ext)
+      return exr.decode_bytes(data, ext)
    } elif lext == ".svg" {
       return svg.decode(data)
    }
    if data.len > 18 {
       def img_type = load8(data, 2)
-      if img_type == 2 || img_type == 3 || img_type == 10 || img_type == 11 { return tga.decode(data) }
+      if img_type == 2 { return tga.decode(data) }
    }
    0
 }
@@ -258,6 +240,7 @@ fn encode(any img, str format="bmp") any {
    if eq(format, "png") { return png.encode(img) }
    if eq(format, "jpg") || eq(format, "jpeg") { return jpeg.encode(img) }
    if eq(format, "gif") { return gif.encode(img) }
+   if eq(format, "webp") { return webp.encode(img) }
    0
 }
 
@@ -270,6 +253,7 @@ fn save(any img, str path, str format="auto") any {
       elif str.endswith(path, ".png") { fmt = "png" }
       elif str.endswith(path, ".jpg") || str.endswith(path, ".jpeg") { fmt = "jpeg" }
       elif str.endswith(path, ".gif") { fmt = "gif" }
+      elif str.endswith(path, ".webp") { fmt = "webp" }
       else { fmt = "bmp" }
    }
    if eq(fmt, "tga") { return tga.save(img, path) }

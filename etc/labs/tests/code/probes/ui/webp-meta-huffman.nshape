@@ -1,0 +1,37 @@
+shape webp_meta_huffman {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native lossless meta-huffman groups]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "WEBP-META-HUFFMAN-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.crypto.hash as hash
+
+;; The fixture's VP8L meta-Huffman flag is active: prefix_bits=6, entropy map
+;; 32x32, with 84 distinct prefix-code groups (verified in the decoder).
+def path = "etc/labs/tests/code/probes/ui/fixtures/ui-vp8l-meta-groups.webp"
+def encoded_read = file_read(path)
+assert(is_ok(encoded_read), "meta-Huffman WebP fixture readable")
+def encoded = unwrap(encoded_read)
+def decoded = webp.decode(encoded)
+assert(is_dict(decoded), "public WebP route decodes VP8L meta-Huffman fixture")
+assert(int(decoded.get("width")) == 2048 && int(decoded.get("height")) == 2048, "meta-Huffman dimensions")
+def rgba = decoded.get("data")
+assert(is_str(rgba) && rgba.len == 2048 * 2048 * 4, "meta-Huffman RGBA length")
+assert(hash.sha256_hex(rgba) == "2841d657c776d91c34dbf249280d7b5fc661dc6e99378f53f97c50f0debf63da", "meta-Huffman Pillow RGBA SHA-256")
+mut checksum = 0
+mut i = 0
+while i < rgba.len {
+   checksum = (checksum + (i + 1) * load8(rgba, i)) % 2147483647
+   i += 1
+}
+assert(checksum == 1487953594, "meta-Huffman RGBA checksum")
+print("WEBP-META-HUFFMAN-OK")
+NY
+}
