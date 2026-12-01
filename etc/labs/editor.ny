@@ -3687,8 +3687,8 @@ fn _definition_add(dict idx, str kind, str name, str raw, int line, str path) di
 
 fn _definition_index_from_lines(list lines, str path="", int max_lines=0) dict {
    mut idx = dict(128)
-   mut i = 0
-   def n = max_lines > 0 ? min(lines.len, max_lines) : lines.len
+   mut int i = 0
+   def int n = max_lines > 0 ? min(lines.len, max_lines) : lines.len
    while i < n {
       def raw = to_str(lines.get(i, ""))
       def line = str.strip(raw)
@@ -4571,7 +4571,13 @@ fn _git_inline_probe(dict lay) int {
       def info = _editor_get("blame_lines").get("0", dict(0))
       assert(_editor_get("blame_lines").len > 0 && to_str(info.get("author", "")).len > 0, "porcelain blame parsed")
       assert(_editor_get("git_inline_runs").len > 0, "blame annotation rendered")
-      if _editor_get("blame_hunks").len > 0 { assert(int(_editor_get("git_hunk_bars")) > 0, "hunk bars rendered") }
+      ;; Bars are drawn for visible rows only, so require one just when a hunk
+      ;; sits in the first screenful (a dirty tree may change only deep lines).
+      def hunk_map = _editor_get("blame_hunks")
+      mut bool hunk_in_view = false
+      mut int hi = 0
+      while hi < 12 { if to_str(hunk_map.get(to_str(hi), "")).len > 0 { hunk_in_view = true } hi += 1 }
+      if hunk_in_view { assert(int(_editor_get("git_hunk_bars")) > 0, "hunk bars rendered") }
       print("EDITOR-GIT-INLINE-OK")
       _editor_values["git_inline_probe_phase"] = 2
       window.set_should_close(_editor_get("win"), true)
@@ -4619,8 +4625,9 @@ fn _inlay_live_probe(dict lay) int {
       mut bool displayed = false
       mut int i = 0
       while i + 3 < runs.len {
+         def float dx = float(runs.get(i + 1, 0.0)) - float(x0)
          if to_str(runs.get(i, "")) == " : int " && int(runs.get(i + 3, 0)) == 10006 &&
-            abs(float(runs.get(i + 1, 0.0)) - float(x0)) < 1.0 { displayed = true }
+            (dx < 1.0 && dx > -1.0) { displayed = true }
          i += 4
       }
       assert(displayed, "live hint appears in the drawn text runs at its source position")
