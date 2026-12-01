@@ -48,6 +48,36 @@ options your program will use. `ny` on the default route does not prove
 `./make web-test`; C frontend and target-link checks have their own registered
 tests.
 
+## The check gate
+
+`./make check` is the full fail-closed gate: hygiene, format, parse and audit
+reports, the C frontend and artifact CTests (overlapped with the fixtures),
+the cold fixture suite with stdlib and replay coverage, then benchmarks. In
+the gate, benchmarks check C/Ny/LLVM parity with one parallel sample each
+and write `bench-parity.md` beside the check reports; `./make bench` takes
+the real timings.
+
+`./make check --quick` is budgeted local feedback, not a substitute for the
+full gate. It runs fixtures you changed, fixtures whose paths share a word
+with changed sources, the fastest fixture of every test directory, and then
+the least recently run fixtures, until the estimated CPU time fills
+`NYTRIX_CHECK_BUDGET` seconds (default 60) per job. Repeated quick checks
+rotate through the whole suite. `./make test --files-from LIST` runs an
+explicit list of fixture paths.
+
+Suite runs lower their CPU and I/O priority (`NYTRIX_TEST_NO_NICE=1` keeps
+the normal priority) and size parallelism from the host: three eighths of
+the logical CPUs (at most 36), bounded by free memory, with at most
+`min(16, CPUs / 6)` concurrent UI fixtures. 15% of RAM (1.5-10 GiB) stays
+free for the host. Ask for more with `-j N` or `NYTRIX_TEST_JOBS`;
+`NYTRIX_TEST_MEM_RESERVE_GIB` changes the reserve. Fixtures that take 20 s
+or more and have several route rows run each row as its own job
+(`NYTRIX_TEST_SPLIT_VARIANTS=0` turns that off), and `requires_tools` in a
+shape skips a fixture when a tool such as `qemu-arm` is missing.
+
+Keep fixtures cheap: one compile of the UI stack costs 10-30 CPU-seconds.
+Add a route row only when the fixture checks route-specific behavior.
+
 ## Add a regression
 
 - Put language and runtime fixtures under `etc/labs/tests/` using the existing
