@@ -9172,10 +9172,12 @@ def main() -> int:
             targets = (
                 ["ny", "ny-fmt"]
                 if "--no-test-suite" in extra
-                else ["ny", "ny-full", "ny-test", "ny-fmt"]
+                else ["ny", "ny-full", "ny-test", "ny-fmt", "ny-lsp"]
             )
         elif cmd in ("test", "asan", "ubsan"):
-            targets = ["ny", "ny-full", "ny-test"]
+            # editor-lsp-live starts the real ny-lsp server, so the suite must
+            # not depend on an earlier `./make build` having produced it.
+            targets = ["ny", "ny-full", "ny-test", "ny-lsp"]
         elif cmd == "fuzz":
             targets = ["ny-full", "ny-test"]
         elif cmd == "bench":
