@@ -103,4 +103,13 @@ static inline bool nyr_jit_call26(uintptr_t target, uintptr_t pc,
   return true;
 }
 
+/*
+ * Address of a trap for a foreign call whose library is not available on this
+ * host, or NULL when `symbol` is a Ny/runtime symbol (or strict mode is on).
+ * The trap names every missing symbol and aborts only when called.
+ */
+void *nyr_jit_missing_call_target(const char *symbol);
+/* The shared trap address (no bookkeeping side effects). */
+void *nyr_jit_missing_trap_address(void);
+
 #endif
