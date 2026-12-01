@@ -51,11 +51,11 @@ def _JD_HT_CELLS = 804
 def _JD_LOOK = 9
 
 mut ptr _jd_data = 0
-mut _jd_len = 0
-mut _jd_pos = 0
-mut _jd_bits = 0
-mut _jd_cnt = 0
-mut _jd_marker = false
+mut int _jd_len = 0
+mut int _jd_pos = 0
+mut int _jd_bits = 0
+mut int _jd_cnt = 0
+mut bool _jd_marker = false
 mut ptr _jd_nat = 0
 mut _jd_turbo_lib = 0
 mut _jd_turbo_checked = false
@@ -148,13 +148,13 @@ fn _jd_u16(int off) int { (load8(_jd_data, off) << 8) | load8(_jd_data, off + 1)
 ;; ---- entropy bit reader (jdhuff.c semantics: stuffed 0xFF00, zero fill
 ;; after a marker or the end of the data) ----
 
-fn _jd_fill() any {
+fn _jd_fill() {
    while _jd_cnt <= 48 {
-      mut b = 0
+      mut int b = 0
       if !_jd_marker && _jd_pos < _jd_len {
          b = load8(_jd_data, _jd_pos)
          if b == 255 {
-            def nb = _jd_pos + 1 < _jd_len ? load8(_jd_data, _jd_pos + 1) : 217
+            def int nb = _jd_pos + 1 < _jd_len ? load8(_jd_data, _jd_pos + 1) : 217
             if nb == 0 {
                _jd_pos += 2
             } else {
@@ -168,13 +168,13 @@ fn _jd_fill() any {
       _jd_bits = (_jd_bits << 8) | b
       _jd_cnt += 8
    }
-   0
+
 }
 
-fn _jd_skip(int n) any {
+fn _jd_skip(int n) {
    _jd_cnt -= n
    _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
-   0
+
 }
 
 fn _jd_get(int n) int {
@@ -192,16 +192,16 @@ fn _jd_extend(int v, int s) int {
    v
 }
 
-fn _jd_reset_bits() any {
+fn _jd_reset_bits() {
    _jd_bits = 0
    _jd_cnt = 0
-   0
+
 }
 
 fn _jd_huff(ptr t) int {
    if _jd_cnt < 16 { _jd_fill() }
    def look = (_jd_bits >> (_jd_cnt - 9)) & 511
-   def e = load32(t, look * 4)
+   def int e = load32(t, look * 4)
    if e != 0 {
       _jd_cnt -= (e >> 8)
       _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
@@ -268,7 +268,7 @@ fn _jd_build_huff(int counts_off, int vals_off, int total) any {
 ;; ---- coefficient storage: i16 per coefficient, natural order ----
 
 fn _jd_coef(ptr buf, int idx) int {
-   def v = load16(buf, idx * 2)
+   def int v = load16(buf, idx * 2)
    v >= 32768 ? v - 65536 : v
 }
 
@@ -474,7 +474,7 @@ fn _jd_restart() bool {
    _jd_reset_bits()
    _jd_marker = false
    while _jd_pos + 1 < _jd_len && load8(_jd_data, _jd_pos) == 255 {
-      def m = load8(_jd_data, _jd_pos + 1)
+      def int m = load8(_jd_data, _jd_pos + 1)
       if m == 255 {
          _jd_pos += 1
       } elif m >= 208 && m <= 215 {
@@ -528,7 +528,7 @@ fn _jd_decode_dc_prog(int c, int bi, ptr dct, int ah, int al) any {
    0
 }
 
-mut _jd_eobrun = 0
+mut int _jd_eobrun = 0
 
 fn _jd_decode_ac_first(int c, int bi, ptr act, int ss, int se, int al) any {
    if _jd_eobrun > 0 {
@@ -721,7 +721,7 @@ fn _jd_skip_to_marker() any {
    _jd_marker = false
    while _jd_pos + 1 < _jd_len {
       if load8(_jd_data, _jd_pos) == 255 {
-         def m = load8(_jd_data, _jd_pos + 1)
+         def int m = load8(_jd_data, _jd_pos + 1)
          if m != 0 && m != 255 && !(m >= 208 && m <= 215) { return 0 }
       }
       _jd_pos += 1
@@ -746,7 +746,7 @@ fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
    if h * 2 == maxh && v == maxv {
       def ib = y * stride
       if dsw > 2 {
-         mut inv = load8(plane, ib + 0)
+         mut int inv = load8(plane, ib + 0)
          store8(row, inv, 0)
          store8(row, (inv * 3 + load8(plane, ib + 1) + 2) >> 2, 1)
          mut x = 1
@@ -764,7 +764,7 @@ fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
       } else {
          mut x = 0
          while x < dsw {
-            def s = load8(plane, ib + x)
+            def int s = load8(plane, ib + x)
             store8(row, s, x * 2)
             store8(row, s, x * 2 + 1)
             x += 1
@@ -795,8 +795,8 @@ fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
          if nr > dsh - 1 { nr = dsh - 1 }
          def b0 = r * stride
          def b1 = nr * stride
-         mut thiscs = load8(plane, b0 + 0) * 3 + load8(plane, b1 + 0)
-         mut nextcs = load8(plane, b0 + 1) * 3 + load8(plane, b1 + 1)
+         mut int thiscs = load8(plane, b0 + 0) * 3 + load8(plane, b1 + 0)
+         mut int nextcs = load8(plane, b0 + 1) * 3 + load8(plane, b1 + 1)
          store8(row, (thiscs * 4 + 8) >> 4, 0)
          store8(row, (thiscs * 3 + nextcs + 7) >> 4, 1)
          mut lastcs = thiscs
@@ -818,7 +818,7 @@ fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
          def ib = r * stride
          mut x = 0
          while x < dsw {
-            def s = load8(plane, ib + x)
+            def int s = load8(plane, ib + x)
             store8(row, s, x * 2)
             store8(row, s, x * 2 + 1)
             x += 1
@@ -833,7 +833,7 @@ fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
    mut x = 0
    mut o = 0
    while x < dsw {
-      def s = load8(plane, ib + x)
+      def int s = load8(plane, ib + x)
       mut k = 0
       while k < hx {
          store8(row, s, o)
@@ -910,7 +910,7 @@ fn _jd_decode_native(any data) any {
          _jd_pos += 1
          continue
       }
-      def m = load8(_jd_data, _jd_pos + 1)
+      def int m = load8(_jd_data, _jd_pos + 1)
       if m == 255 {
          _jd_pos += 1
          continue
@@ -937,7 +937,7 @@ fn _jd_decode_native(any data) any {
          }
          height = _jd_u16(body + 1)
          width = _jd_u16(body + 3)
-         def nf = load8(_jd_data, body + 5)
+         def int nf = load8(_jd_data, body + 5)
          if width <= 0 || height <= 0 || width > 32768 || height > 32768 || (nf != 1 && nf != 3) || seg < 8 + nf * 3 {
             ok = false
             break
@@ -945,7 +945,7 @@ fn _jd_decode_native(any data) any {
          mut i = 0
          while i < nf {
             def o = body + 6 + i * 3
-            def hv = load8(_jd_data, o + 1)
+            def int hv = load8(_jd_data, o + 1)
             def h, v = hv >> 4, hv & 15
             if h < 1 || h > 4 || v < 1 || v > 4 { ok = false }
             mut int f0 = 0
@@ -992,8 +992,8 @@ fn _jd_decode_native(any data) any {
       } elif m == 196 {
          mut p = body
          while ok && p < seg_end {
-            def tc = load8(_jd_data, p) >> 4
-            def th = load8(_jd_data, p) & 15
+            def int tc = load8(_jd_data, p) >> 4
+            def int th = load8(_jd_data, p) & 15
             if th > 3 || tc > 1 || p + 17 > seg_end {
                ok = false
                break
@@ -1025,8 +1025,8 @@ fn _jd_decode_native(any data) any {
       } elif m == 219 {
          mut p = body
          while ok && p < seg_end {
-            def pq = load8(_jd_data, p) >> 4
-            def tq = load8(_jd_data, p) & 15
+            def int pq = load8(_jd_data, p) >> 4
+            def int tq = load8(_jd_data, p) & 15
             def need = pq == 0 ? 65 : 129
             if tq > 3 || pq > 1 || p + need > seg_end {
                ok = false
@@ -1063,7 +1063,7 @@ fn _jd_decode_native(any data) any {
             ok = false
             break
          }
-         def ns = load8(_jd_data, body)
+         def int ns = load8(_jd_data, body)
          if ns < 1 || ns > 4 || seg < 6 + ns * 2 {
             ok = false
             break
@@ -1071,8 +1071,8 @@ fn _jd_decode_native(any data) any {
          _jd_ns = 0
          mut i = 0
          while i < ns {
-            def cid = load8(_jd_data, body + 1 + i * 2)
-            def tt = load8(_jd_data, body + 2 + i * 2)
+            def int cid = load8(_jd_data, body + 1 + i * 2)
+            def int tt = load8(_jd_data, body + 2 + i * 2)
             mut found = false
             mut int c = 0
             while c < _jd_nc {
@@ -1090,10 +1090,10 @@ fn _jd_decode_native(any data) any {
          }
          if !ok { break }
          def so = body + 1 + ns * 2
-         def ss = load8(_jd_data, so)
-         def se = load8(_jd_data, so + 1)
-         def ah = load8(_jd_data, so + 2) >> 4
-         def al = load8(_jd_data, so + 2) & 15
+         def int ss = load8(_jd_data, so)
+         def int se = load8(_jd_data, so + 1)
+         def int ah = load8(_jd_data, so + 2) >> 4
+         def int al = load8(_jd_data, so + 2) & 15
          if progressive {
             if ss > se || se > 63 || (ss == 0 && se != 0) || (ss != 0 && ns != 1) || al > 13 {
                ok = false
@@ -1182,7 +1182,7 @@ fn _jd_decode_native(any data) any {
       if nc == 1 {
          mut x = 0
          while x < width {
-            def g = load8(r0, x)
+            def int g = load8(r0, x)
             store32(pix, g | (g << 8) | (g << 16) | 4278190080, ob + x * 4)
             x += 1
          }
@@ -1197,9 +1197,9 @@ fn _jd_decode_native(any data) any {
             }
          } else {
             while x < width {
-               def yy = load8(r0, x)
-               def cb = load8(r1, x) - 128
-               def cr = load8(r2, x) - 128
+               def int yy = load8(r0, x)
+               def int cb = load8(r1, x) - 128
+               def int cr = load8(r2, x) - 128
                def rr = _jd_clamp255(yy + ((91881 * cr + 32768) >> 16))
                def gg = _jd_clamp255(yy + ((-22554 * cb + 32768 - 46802 * cr) >> 16))
                def bb = _jd_clamp255(yy + ((116130 * cb + 32768) >> 16))
