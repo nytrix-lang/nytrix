@@ -1,8 +1,5 @@
 ;; Keywords: sound streaming frame range seek wav aiff au
 ;; File-backed decoding. Header scanning skips payloads, and each read loads
-;; References:
-;; - core.os.sound
-;;
 ;; only the PCM span or independent ADPCM packets covering the requested range.
 ;; FLAC and MPEG retain compressed bytes and decode bounded PCM blocks.
 ;; FLAC uses seek points; MPEG restores reservoir/overlap state on backward seeks.

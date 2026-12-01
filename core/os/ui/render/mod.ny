@@ -59,7 +59,7 @@ module core.os.ui.render(
    apply_backend_name, apply_backend_env, apply_backend_argv, apply_verbose_argv, scissor_push,
    scissor_pop, texture_load, texture_load_ex, texture_load_gltf,
    texture_try_load_cached_ex, texture_upload_image_ex, texture_create_rgba,
-   texture_destroy, texture_bind, texture_bind_default,
+   texture_destroy, texture_destroy_generation, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
    texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
    FONT_FILTER_LINEAR, FONT_FILTER_BILINEAR, font_load, font_load_lcd, font_load_first, font_at_size, font_destroy,
@@ -2023,7 +2023,7 @@ fn _font_load_impl(str path, int size, int filter=FONT_FILTER_DEFAULT, any glyph
    def cached_id = _font_cache_by_key.get(cache_key, 0)
    if cached_id && _font_get(cached_id) { return cached_id }
    mut f_info = _font_info(path)
-   mut f_data = 0
+   mut any f_data = 0
    if !f_info {
       def rd = file_read(path)
       if is_err(rd) { return 0 }
@@ -4906,31 +4906,7 @@ fn renderer_frame_stats() dict {
    "Returns the most recent renderer counters for the active backend."
    mut stats = {"backend": get_active_backend_name()}
    if _backend == BACKEND_VK {
-      stats = _renderer_frame_stats_pack(
-         stats,
-         _last_frame_draw_calls,
-         _last_frame_dynamic_draw_calls,
-         _last_frame_static_draw_calls,
-         _last_frame_indexed_draw_calls,
-         _last_flush_total,
-         _last_pipeline_bind_count,
-         _last_descriptor_bind_count,
-         _last_submitted_vertices,
-         _last_frame_begin_cpu_us,
-         _last_frame_sync_pc_cpu_us,
-         _last_frame_flush_cpu_us,
-         _last_frame_end_cpu_us
-      )
-      stats = dict_merge(stats, {
-            "prim_rect_quads": _last_prim_rect_quads,
-            "prim_outline_quads": _last_prim_outline_quads,
-            "prim_line_quads": _last_prim_line_quads,
-            "prim_raw_lines": _last_prim_raw_lines,
-            "prim_raw_points": _last_prim_raw_points,
-            "prim_text_calls": _last_prim_text_calls,
-            "prim_text_glyphs": _last_prim_text_glyphs,
-         })
-      return stats
+      return dict_merge(stats, lib_vkr.frame_stats())
    }
    if _backend == BACKEND_GL {
       return dict_merge(stats, lib_glr.frame_stats())
@@ -7281,7 +7257,7 @@ fn draw_grid_pair_axes(f64 coarse_dx, f64 coarse_dz, f64 axes_dx, f64 axes_dz) b
    def qrdz = int(float(coarse_dz) * 1000.0)
    def qadx = int(float(axes_dx) * 1000.0)
    def qadz = int(float(axes_dz) * 1000.0)
-   mut cached = 0
+   mut any cached = 0
    if qrdx == _grid_axes_last_qrdx
    && qrdz == _grid_axes_last_qrdz
    && qadx == _grid_axes_last_qadx
@@ -8136,7 +8112,7 @@ fn _texture_cache_write_job(any path, int w, int h, int format, bool use_mipmaps
 fn _texture_cache_writer_loop() int {
    _ensure_texture_caches()
    while true {
-      mut job = 0
+      mut any job = 0
       def mu = _texture_cache_writer_mutex()
       if mu { mutex_lock(mu) }
       if is_list(_texture_cache_writer_jobs) && _texture_cache_writer_jobs.len > 0 {
@@ -8471,7 +8447,7 @@ fn texture_load_ex(
          t0)
       if cached_tex >= 0 { return cached_tex }
    }
-   mut img = 0
+   mut any img = 0
    mut loaded_from_disk_cache = false
    def dt0 = deep_on ? ticks() : 0
    if !img || !is_dict(img) { img = _texture_load_image_locked(path) }
@@ -8854,6 +8830,13 @@ fn texture_load_gltf(str uri, str base_path="", str usage="color", int filter=-1
    return -1
 }
 
+mut int _texture_destroy_gen = 0
+
+fn texture_destroy_generation() int {
+   "Returns a monotonically increasing counter incremented whenever a texture is destroyed."
+   _texture_destroy_gen
+}
+
 fn texture_destroy(int tex) bool {
    "Releases a texture and its GPU memory."
    _ensure_texture_caches()
@@ -8869,6 +8852,7 @@ fn texture_destroy(int tex) bool {
    if _backend == BACKEND_GL { lib_glr.destroy_texture(tex) }
    elif _backend == BACKEND_VK { lib_vkr.destroy_texture(tex) }
    else { return false }
+   _texture_destroy_gen += 1
    true
 }
 

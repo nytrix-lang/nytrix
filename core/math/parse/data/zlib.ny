@@ -1,11 +1,11 @@
-;; Keywords: data serialization zlib deflate inflate compression parse
-;; Native zlib and DEFLATE codec.
+;; Keywords: data serialization zlib deflate compression parse
+;; Native RFC 1950 zlib and RFC 1951 DEFLATE codec for Nytrix
 ;; References:
-;; - RFC 1950 (zlib compressed data format)
-;; - RFC 1951 (DEFLATE compressed data format)
-;; - core.math.parse.data.huffman
+;; - core.math.parse.data
+;; - core.math.parse
 module core.math.parse.data.zlib(decompress_zlib, compress_zlib, error, last_out_len, decompress_zlib_limit, decompress_zlib_exact)
 use core
+use core.checksum as csum
 use core.math.parse.data.huffman as huffman
 
 mut _error = ""
@@ -37,19 +37,6 @@ fn _result(ptr p, int n) str {
    _error = ""
    _last_out_len = n
    out
-}
-
-fn _adler(any s, int n) int {
-   mut a, b = 1, 0
-   mut i = 0
-   while i < n {
-      a += load8(s, i)
-      if a >= 65521 { a -= 65521 }
-      b += a
-      if b >= 65521 { b -= 65521 }
-      i += 1
-   }
-   (b << 16) | a
 }
 
 fn _reverse(int code, int n) int {
@@ -210,22 +197,45 @@ fn _distance_base(int i) int {
    (((i & 1) + 2) << _distance_extra(i)) + 1
 }
 
-;; Return output length, -1 malformed stream, or -2 insufficient output space.
-fn _grow_out(ptr r, int pos, int need) int {
-   mut cap = load64_h(r, 24)
-   if cap < 1 { cap = 1 }
-   while need > cap - pos {
-      if cap > (9223372036854775807 - 32) / 2 { return -2 }
+;; The output buffer lives in `ob` = [ptr, capacity, grow]. A growable buffer
+;; doubles in place and keeps the bytes already produced, so an unbounded
+;; inflate is linear in its output; a bounded one reports -2 instead.
+fn _out_grow(ptr ob, int need) bool {
+   if load64(ob, 16) == 0 { return false }
+   mut int cap = load64(ob, 8)
+   while cap < need {
+      if cap > (9223372036854775807 - 32) / 2 { return false }
       cap *= 2
    }
-   def next = realloc(load64_h(r, 16), cap + 32)
-   if !next { return -3 }
-   store64_h(r, next, 16)
-   store64_h(r, cap, 24)
-   cap
+   def next = realloc(load64(ob, 0), cap + 32)
+   if !next { return false }
+   store64(ob, next, 0)
+   store64(ob, cap, 8)
+   true
 }
 
-fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit, ptr dist, ptr clen, bool grow) int {
+;; LZ77 match: one memcpy when source and destination do not overlap,
+;; otherwise doubling copies from the match start. Every chunk but the last
+;; is a multiple of `back`, so the copied text stays periodic.
+fn _match_copy(ptr out, int pos, int back, int count) {
+   def src = ptr_add(out, pos - back)
+   if back >= count {
+      memcpy(ptr_add(out, pos), src, count)
+      return
+   }
+   mut done = 0
+   while done < count {
+      mut n = back + done
+      if n > count - done { n = count - done }
+      memcpy(ptr_add(out, pos + done), src, n)
+      done += n
+   }
+}
+
+;; Return output length, -1 malformed stream, or -2 insufficient output space.
+fn _inflate_blocks(any s, ptr r, ptr ob, int window, ptr lens, ptr lit, ptr dist, ptr clen) int {
+   mut ptr out = load64(ob, 0)
+   mut int cap = load64(ob, 8)
    mut pos = 0
    mut final = 0
    while final == 0 {
@@ -240,17 +250,11 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
          def p = load64_h(r, 0)
          if p + n * 8 > load64_h(r, 8) { return -1 }
          if n > cap - pos {
-            if !grow { return -2 }
-            def nc = _grow_out(r, pos, n)
-            if nc < 0 { return nc }
-            out = load64_h(r, 16)
-            cap = nc
+            if !_out_grow(ob, pos + n) { return -2 }
+            out = load64(ob, 0)
+            cap = load64(ob, 8)
          }
-         mut j = 0
-         while j < n {
-            store8(out, load8(s, (p / 8) + j), pos + j)
-            j += 1
-         }
+         if n > 0 { memcpy(ptr_add(out, pos), ptr_add(s, p / 8), n) }
          pos += n
          store64_h(r, p + n * 8, 0)
       } else {
@@ -272,11 +276,9 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
             if sym < 0 || sym > 285 { return -1 }
             if sym < 256 {
                if pos >= cap {
-                  if !grow { return -2 }
-                  def nc = _grow_out(r, pos, 1)
-                  if nc < 0 { return nc }
-                  out = load64_h(r, 16)
-                  cap = nc
+                  if !_out_grow(ob, pos + 1) { return -2 }
+                  out = load64(ob, 0)
+                  cap = load64(ob, 8)
                }
                store8(out, sym, pos)
                pos += 1
@@ -294,18 +296,12 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
                def back = _distance_base(ds) + de
                if back > pos || back > window { return -1 }
                if count > cap - pos {
-                  if !grow { return -2 }
-                  def nc = _grow_out(r, pos, count)
-                  if nc < 0 { return nc }
-                  out = load64_h(r, 16)
-                  cap = nc
+                  if !_out_grow(ob, pos + count) { return -2 }
+                  out = load64(ob, 0)
+                  cap = load64(ob, 8)
                }
-               mut j = 0
-               while j < count {
-                  store8(out, load8(out, pos - back), pos)
-                  pos += 1
-                  j += 1
-               }
+               _match_copy(out, pos, back, count)
+               pos += count
             }
          }
       }
@@ -313,13 +309,14 @@ fn _inflate_blocks(any s, ptr r, ptr out, int cap, int window, ptr lens, ptr lit
    pos
 }
 
-fn _inflate(any s, ptr hold, int cap, bool grow, bool exact=false) int {
-   def out0 = load64_h(hold, 0)
+;; Inflates into the buffer described by `ob` (see _out_grow); the buffer may
+;; be replaced when it grows.
+fn _inflate(any s, ptr ob, bool exact=false) int {
    def n = s.len
    if n < 6 { return -1 }
    def cmf, flg = load8(s, 0), load8(s, 1)
    if (cmf & 15) != 8 || (cmf >> 4) > 7 || ((cmf << 8) | flg) % 31 != 0 || (flg & 32) != 0 { return -1 }
-   def r = zalloc(32)
+   def r = zalloc(16)
    def lens = zalloc(320)
    def lit = malloc(65536)
    def dist = malloc(65536)
@@ -334,18 +331,14 @@ fn _inflate(any s, ptr hold, int cap, bool grow, bool exact=false) int {
    }
    store64_h(r, 16, 0)
    store64_h(r, (n - 4) * 8, 8)
-   store64_h(r, out0, 16)
-   store64_h(r, cap, 24)
-   mut size = _inflate_blocks(s, r, out0, cap, 1 << ((cmf >> 4) + 8), lens, lit, dist, clen, grow)
-   def out = load64_h(r, 16)
-   store64_h(hold, out, 0)
-   store64_h(hold, load64_h(r, 24), 8)
+   mut size = _inflate_blocks(s, r, ob, 1 << ((cmf >> 4) + 8), lens, lit, dist, clen)
    if size >= 0 {
       def p = (load64_h(r, 0) + 7) / 8
       if p + 4 > n || (exact && p + 4 != n) { size = -1 }
       else {
          def checksum = (load8(s, p) << 24) | (load8(s, p + 1) << 16) | (load8(s, p + 2) << 8) | load8(s, p + 3)
-         if _adler(out, size) != checksum { size = -1 }
+         def int outp = load64(ob, 0)
+         if csum.adler32_raw(1, outp, size) != checksum { size = -1 }
       }
    }
    free(r, lens, lit, dist, clen)
@@ -353,18 +346,22 @@ fn _inflate(any s, ptr hold, int cap, bool grow, bool exact=false) int {
 }
 
 fn _decompress(any s, int cap, bool grow, bool exact=false) str {
+   def ob = zalloc(24)
+   if !ob { return _set_error("output alloc failed") }
    def raw0 = malloc(cap + 32)
-   if !raw0 { return _set_error("output alloc failed") }
-   def hold = zalloc(16)
-   if !hold { free(raw0) return _set_error("output alloc failed") }
-   store64_h(hold, raw0, 0)
-   store64_h(hold, cap, 8)
-   def size = _inflate(s, hold, cap, grow, exact)
-   def raw = load64_h(hold, 0)
-   free(hold)
+   if !raw0 {
+      free(ob)
+      return _set_error("output alloc failed")
+   }
+   store64(ob, raw0, 0)
+   store64(ob, cap, 8)
+   store64(ob, grow ? 1 : 0, 16)
+   def size = _inflate(s, ob, exact)
+   def ptr raw = load64(ob, 0)
+   free(ob)
    if size < 0 {
       free(raw)
-      if size == -2 { return _set_error("output buffer too small") }
+      if size == -2 { return _set_error(grow ? "output allocation failed" : "output buffer too small") }
       if size == -3 { return _set_error("inflate allocation failed") }
       return _set_error("invalid zlib stream")
    }
@@ -433,7 +430,7 @@ fn _hash3(any s, int i) int {
 }
 
 fn _finish_stream(ptr out, int p, any s, int n) str {
-   def v = _adler(s, n)
+   def v = csum.adler32(s, 0, n)
    store8(out, (v >> 24) & 255, p)
    store8(out, (v >> 16) & 255, p + 1)
    store8(out, (v >> 8) & 255, p + 2)

@@ -16,7 +16,7 @@ module core.os.ui.render.scene(
    base_pair, scene_fallbacks, apply_overrides, scene_override_pair, normalize_pair,
    generated_plan, background_requested,
    proof_needs_generated, proof_fallbacks, skybox_fallback,
-   upload_generated_texture
+   upload_generated_texture, scene_invalidate_texture_cache
 )
 
 use core
@@ -1526,9 +1526,9 @@ fn _scene_bounds_is_backdrop(any pmin, any pmax, f64 scene_area_like) bool {
    def dz = abs(float(pmax.get(2, 0)) - float(pmin.get(2, 0)))
    def max_dim = max(dx, max(dy, dz))
    def min_dim = min(dx, min(dy, dz))
-   if max_dim <= 0.0001 || min_dim >= max_dim * 0.08 { return false }
+   if max_dim <= 0.0001 || min_dim >= max_dim * 0.025 { return false }
    def area_like = max(dx * dy, max(dx * dz, dy * dz))
-   area_like >= scene_area_like * 0.18
+   area_like >= scene_area_like * 0.45
 }
 
 fn _scene_part_is_backdrop(any part, f64 scene_area_like) bool {
@@ -1543,8 +1543,11 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
    def parts = mesh.get("parts", [])
    if !is_list(parts) || parts.len == 0 { return [0, 0, 0, 0] }
    mut state = _scene_bounds_accum_new()
+   mut overall_state = _scene_bounds_accum_new()
+   mut heur_state = _scene_bounds_accum_new()
    mut subject_count = 0
-   mut backdrop_count = 0
+   mut explicit_backdrop_count = 0
+   mut heur_backdrop_count = 0
    mut i = 0
    while i < parts.len {
       def part = parts.get(i, 0)
@@ -1561,8 +1564,14 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
             }
          }
          if _scene_bounds_ok(wmin, wmax) {
-            if _scene_bounds_is_backdrop(wmin, wmax, scene_area_like) || _scene_part_is_backdrop(part, scene_area_like) {
-               backdrop_count += 1
+            overall_state = _scene_bounds_accum(overall_state, wmin, wmax)
+            def is_explicit_bd = bool(part.get("is_backdrop", false))
+            def is_heur_bd = !is_explicit_bd && (_scene_bounds_is_backdrop(wmin, wmax, scene_area_like) || _scene_bounds_is_backdrop(pmin, pmax, scene_area_like))
+            if is_explicit_bd {
+               explicit_backdrop_count += 1
+            } elif is_heur_bd {
+               heur_backdrop_count += 1
+               heur_state = _scene_bounds_accum(heur_state, wmin, wmax)
             } else {
                state = _scene_bounds_accum(state, wmin, wmax)
                subject_count += 1
@@ -1571,9 +1580,30 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
       }
       i += 1
    }
-   if subject_count <= 0 || backdrop_count <= 0 { return [subject_count, backdrop_count, 0, 0] }
+   def total_backdrop_count = explicit_backdrop_count + heur_backdrop_count
+   if subject_count <= 0 || total_backdrop_count <= 0 { return [subject_count, total_backdrop_count, 0, 0] }
    def bounds = _scene_bounds_accum_result(state)
-   [subject_count, backdrop_count, bounds.get(0, 0), bounds.get(1, 0)]
+   def smin = bounds.get(0, 0)
+   def smax = bounds.get(1, 0)
+   if explicit_backdrop_count <= 0 && _scene_bounds_ok(smin, smax) {
+      def obounds = _scene_bounds_accum_result(overall_state)
+      def omin = obounds.get(0, 0)
+      def omax = obounds.get(1, 0)
+      def hbounds = _scene_bounds_accum_result(heur_state)
+      def hmin = hbounds.get(0, 0)
+      def hmax = hbounds.get(1, 0)
+      if _scene_bounds_ok(omin, omax) && _scene_bounds_ok(hmin, hmax) {
+         def smax_dim = max(abs(float(smax.get(0, 0)) - float(smin.get(0, 0))), max(abs(float(smax.get(1, 0)) - float(smin.get(1, 0))), abs(float(smax.get(2, 0)) - float(smin.get(2, 0)))))
+         def omax_dim = max(abs(float(omax.get(0, 0)) - float(omin.get(0, 0))), max(abs(float(omax.get(1, 0)) - float(omin.get(1, 0))), abs(float(omax.get(2, 0)) - float(omin.get(2, 0)))))
+         def scx = (float(smin.get(0, 0)) + float(smax.get(0, 0))) * 0.5
+         def scz = (float(smin.get(2, 0)) + float(smax.get(2, 0))) * 0.5
+         def encloses_xz = scx >= min(float(hmin.get(0, 0)), float(hmax.get(0, 0))) && scx <= max(float(hmin.get(0, 0)), float(hmax.get(0, 0))) && scz >= min(float(hmin.get(2, 0)), float(hmax.get(2, 0))) && scz <= max(float(hmin.get(2, 0)), float(hmax.get(2, 0)))
+         if omax_dim > 0.0001 && (smax_dim < omax_dim * 0.30 || !encloses_xz) {
+            return [subject_count, 0, 0, 0]
+         }
+      }
+   }
+   [subject_count, total_backdrop_count, smin, smax]
 }
 
 fn _scene_part_opts(dict part, f64 scene_area_like, any opts=0) dict {
@@ -1622,7 +1652,7 @@ fn _scene_part_opts(dict part, f64 scene_area_like, any opts=0) dict {
          def area_yz = dy * dz
          if area_xz > area_like { area_like = area_xz }
          if area_yz > area_like { area_like = area_yz }
-         force_backdrop = max_dim > 0.0001 && min_dim < max_dim * 0.08 && area_like >= scene_area_like * 0.18
+         force_backdrop = bool(part.get("is_backdrop", false)) || (max_dim > 0.0001 && min_dim < max_dim * 0.025 && area_like >= scene_area_like * 0.45)
       }
    }
    if force_backdrop {
@@ -3208,7 +3238,15 @@ fn _scene_limit_lights(any lights, int max_lights=_SCENE_LIGHT_MAX) list {
 }
 
 mut _gltf_tex_cache = dict(64)
+mut int _gltf_tex_cache_gen = -1
 mut _gltf_tex_resolve_cache = dict(256)
+
+fn scene_invalidate_texture_cache() bool {
+   "Invalidates cached glTF URI -> GPU texture mappings after backend texture teardown."
+   _gltf_tex_cache = dict(64)
+   _gltf_tex_cache_gen = render.texture_destroy_generation()
+   true
+}
 
 fn _gltf_tex_use_mips() bool {
    if _gltf_tex_mips_cache != -1 { return _gltf_tex_mips_cache == 1 }
@@ -4144,6 +4182,11 @@ fn _try_load_tex(any uri, str base_path, str usage="color", int filter=-1, any s
       return direct
    }
    _scene_ensure_runtime_caches()
+   def destroy_gen = render.texture_destroy_generation()
+   if _gltf_tex_cache_gen != destroy_gen {
+      _gltf_tex_cache = dict(64)
+      _gltf_tex_cache_gen = destroy_gen
+   }
    mut resolved = _resolve_texture_path(p, base_path)
    def wrap_s = is_dict(sampler) ? int(sampler.get("wrap_s", 10497)) : 10497
    def wrap_t = is_dict(sampler) ? int(sampler.get("wrap_t", 10497)) : 10497
@@ -4155,7 +4198,11 @@ fn _try_load_tex(any uri, str base_path, str usage="color", int filter=-1, any s
    key = key + "|wt=" + to_str(wrap_t)
    if _gltf_tex_cache.contains(key) {
       def cached = int(_gltf_tex_cache.get(key, -1))
-      return cached
+      def csz = cached >= 0 ? render.texture_size(cached) : []
+      if cached >= 0 && is_list(csz) && csz.len >= 2 && int(csz.get(0, 0)) > 0 && int(csz.get(1, 0)) > 0 {
+         return cached
+      }
+      _gltf_tex_cache = _gltf_tex_cache.delete(key)
    }
    mut tid = _stable_loaded_texture_id(texture_load_gltf(resolved.len > 0 ? resolved : uri, "", usage, filter, sampler))
    if tid < 0 {
@@ -4771,12 +4818,16 @@ fn _mat_slow_factor_state(dict st) dict {
       float(spec_col_factor.get(0, 1.0)),
       max(float(spec_col_factor.get(1, 1.0)), float(spec_col_factor.get(2, 1.0)))
    )
-   def has_volume_like = transmission_factor_live > 0.000001
-   || float(spec.get("thickness_factor", 0.0)) > 0.000001
-   || diffuse_transmission_factor_live > 0.000001
-   || float(spec.get("refraction_factor", 0.0)) > 0.000001
-   || float(spec.get("subsurface_factor", 0.0)) > 0.000001
-   if spec_col_peak > 1.001 && !has_volume_like { spec["specular_color_factor"] = _mat_clamp01_vec3(spec_col_factor) }
+   if spec_col_peak > 1.001 {
+      def hdr_scale = min(spec_col_peak, 25.0)
+      spec["specular_hdr_scale"] = hdr_scale
+      spec["specular_color_factor"] = [
+         float(spec_col_factor.get(0, 1.0)) / hdr_scale,
+         float(spec_col_factor.get(1, 1.0)) / hdr_scale,
+         float(spec_col_factor.get(2, 1.0)) / hdr_scale
+      ]
+      alpha_u32 = bor(alpha_u32, 0x10000000)
+   }
    out["spec"] = spec
    out["alpha_u32"] = alpha_u32
    out

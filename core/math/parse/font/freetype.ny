@@ -1,33 +1,22 @@
-;; Keywords: font truetype freetype os parse ui
-;; FreeType binding for core.os.ui.font.truetype.
-;; The library is dlopen'ed on first use and never linked, so nothing needs it
-;; installed.  core.os.ui.font.truetype calls into it only when NYTRIX_C_LIB
-;; names `freetype` (unhinted, the same glyphs the native rasterizer produces),
-;; `freetype-hinted` (FreeType's own hinting), or for faces the native loader
-;; does not handle yet (CFF/OTTO outlines, bitmap-only color fonts).
+;; Keywords: font truetype os parse ui oracle
+;; Optional FreeType oracle for the native TrueType implementation.
+;; This module is called only when NY_FONT_ORACLE is explicitly enabled.
 ;; References:
-;; - core.os.ui.font.truetype
+;; - core.os.ui.font
 ;; - core.os
-module core.os.ui.font.freetype(load, load_path, unload, shutdown, available, set_hinting, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box)
+module core.os.ui.font.freetype(load, load_path, unload, shutdown, available, scale_for_pixel_height, scale_for_em, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box, set_lcd_filter)
 use core
 use core.mem
 use core.math.checked (checked_mul)
 use core.os (file_exists)
 use core.os.ffi (dlopen_checked, dlsym, RTLD_NOW, RTLD_GLOBAL)
 use core.os.ffi as calls
+use core.os.path as ospath
+
+def FT_LOAD_NO_HINTING = 2
+def FT_LOAD_RENDER = 4
 
 mut _FT_library  = 0
-
-;; FT_LOAD_NO_HINTING (2) renders exactly what the native path renders; 0 keeps
-;; FreeType's own hinting.
-mut _ft_hint_flags = 2
-
-fn set_hinting(bool on) any {
-   "Selects FreeType's hinted(true) or unhinted(false) glyph loading."
-   _ft_hint_flags = on ? 0 : 2
-   0
-}
-
 mut _FT_dyn_lib  = 0
 mut _FT_ptr_init = 0
 mut _FT_ptr_new_memory_face = 0
@@ -39,6 +28,7 @@ mut _FT_ptr_set_pixel_sizes = 0
 mut _FT_ptr_get_char_index = 0
 mut _FT_ptr_load_glyph = 0
 mut _FT_ptr_get_kerning = 0
+mut _FT_ptr_set_lcd_filter = 0
 
 fn _raw_ptr(any p) any {
    if !p { return 0 }
@@ -100,6 +90,7 @@ fn _load_dyn() bool {
    _FT_ptr_get_char_index = dlsym(lib, "FT_Get_Char_Index")
    _FT_ptr_load_glyph = dlsym(lib, "FT_Load_Glyph")
    _FT_ptr_get_kerning = dlsym(lib, "FT_Get_Kerning")
+   _FT_ptr_set_lcd_filter = dlsym(lib, "FT_Library_SetLcdFilter")
    _FT_ptr_init && _FT_ptr_new_memory_face && _FT_ptr_new_face && _FT_ptr_done_face &&
    _FT_ptr_select_size && _FT_ptr_set_pixel_sizes && _FT_ptr_get_char_index &&
    _FT_ptr_load_glyph && _FT_ptr_get_kerning
@@ -124,6 +115,11 @@ fn _init() bool {
 fn available() bool {
    "Returns whether the FreeType-backed TrueType loader is available."
    _init()
+}
+
+fn set_lcd_filter(int filter) bool {
+   if !_init() || !_FT_ptr_set_lcd_filter { return false }
+   _rc(calls.any2(_FT_ptr_set_lcd_filter, _raw_ptr(_FT_library), filter)) == 0
 }
 
 fn load(any data, int index=0) any {
@@ -300,7 +296,8 @@ fn get_glyph_index(any info, int cp) int {
 fn _load_glyph(dict info, int gi, int flags) bool {
    def face = info.get("face", 0)
    if !face { return false }
-   _rc(calls.any3(_FT_ptr_load_glyph, _raw_ptr(face), gi, flags)) == 0
+   ;; Oracle measurements must not inherit the host's hinter decisions.
+   _rc(calls.any3(_FT_ptr_load_glyph, _raw_ptr(face), gi, flags | FT_LOAD_NO_HINTING)) == 0
 }
 
 fn get_hmetrics(dict info, int gi, int px_hint=0) list {
@@ -311,7 +308,7 @@ fn get_hmetrics(dict info, int gi, int px_hint=0) list {
    if px <= 0 { px = _px_val(info) }
    if px <= 0 { return [0, 0] }
    _set_size(info, px)
-   if !_load_glyph(info, gi, _ft_hint_flags) { return [0, 0] }
+   if !_load_glyph(info, gi, 0) { return [0, 0] }
    def face_p = _raw_ptr(face)
    def gs = load64_h(face_p, 152)
    if !gs { return [0, 0] }
@@ -322,23 +319,29 @@ fn get_hmetrics(dict info, int gi, int px_hint=0) list {
    ]
 }
 
-fn get_glyph_box(dict info, int gi) any {
-   "Returns glyph bounds for glyph index `gi`."
-   def face = info.get("face", 0)
-   if !face { return 0 }
-   def px = _px_val(info)
-   if px <= 0 { return 0 }
-   _set_size(info, px)
-   if !_load_glyph(info, gi, _ft_hint_flags) { return 0 }
-   def face_p = _raw_ptr(face)
-   def gs = load64_h(face_p, 152)
-   if !gs { return 0 }
-   def gs_p = _raw_ptr(gs)
-   def rows  = _load_i32_h(gs_p, 152)
-   def width = _load_i32_h(gs_p, 156)
-   if rows <= 0 || width <= 0 { return 0 }
-   def bl_s, bt_s = _load_i32_h(gs_p, 192), _load_i32_h(gs_p, 196)
-   [float(bl_s), float(bt_s - rows), float(bl_s + width), float(bt_s)]
+fn get_glyph_box(dict info, int gi, int px_hint=0) any {
+   "Returns rendered, unhinted glyph bitmap bounds."
+   mut px = px_hint
+   if px <= 0 { px = _px_val(info) }
+   def span = int(info.get("ascender", 0)) - int(info.get("descender", 0))
+   if px <= 0 || span <= 0 { return 0 }
+   def bitmap = _get_glyph_bitmap(info, 1.0, float(px) / float(span), gi, false)
+   if !is_dict(bitmap) { return 0 }
+   def width = int(bitmap.get("width", 0))
+   def height = int(bitmap.get("height", 0))
+   def data = bitmap.get("data", 0)
+   if width <= 0 || height <= 0 {
+      if data { free(data) }
+      return 0
+   }
+   def box = [
+      float(bitmap.get("xoff", 0)),
+      float(bitmap.get("yoff", 0)) - float(height),
+      float(bitmap.get("xoff", 0)) + float(width),
+      float(bitmap.get("yoff", 0))
+   ]
+   if data { free(data) }
+   box
 }
 
 fn get_kern(any info, int g1, int g2, int px=0) float {
@@ -377,10 +380,9 @@ fn _get_glyph_bitmap(dict info, any _scale_x, any scale_y, int gi, bool lcd) any
    if px < 1 { px = 1 }
    if px > 1024 { px = 1024 }
    if !_set_size(info, px) { return 0 }
-   ;; Render at the requested pixel size with the face's native hinting.  Do
-   ;; not force auto-hinting here: at editor sizes it visibly distorts some
-   ;; mono glyph stems and makes text look stretched/jagged.
-   mut load_flags = 4 | _ft_hint_flags
+   ;; Keep the oracle unhinted so its outline metrics and rendered coverage can
+   ;; be compared with the native outline pipeline.
+   mut load_flags = FT_LOAD_RENDER | FT_LOAD_NO_HINTING
    if lcd { load_flags = load_flags | 0x30000 }
    if is_color_font { load_flags = load_flags | 0x100000 }
    def rc = _rc(calls.any3(_FT_ptr_load_glyph, _raw_ptr(face), gi, load_flags))
@@ -491,6 +493,6 @@ fn get_glyph_bitmap(dict info, any scale_x, any scale_y, int gi) any {
 }
 
 fn get_glyph_bitmap_lcd(dict info, any scale_x, any scale_y, int gi) any {
-   "Rasterizes an RGB LCD glyph, one RGB coverage triplet per output pixel."
+   "Rasterizes an RGB LCD glyph and returns one RGB coverage triplet per output pixel."
    _get_glyph_bitmap(info, scale_x, scale_y, gi, true)
 }

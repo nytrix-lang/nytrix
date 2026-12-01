@@ -1,7 +1,5 @@
 ;; Keywords: sound mpeg mp3 mp2 layer huffman reservoir gapless
 ;; Mp3 decoder inspired by minimp3 (public domain / CC0)
-;; References:
-;; - core.os.sound
 module core.os.sound.mpeg(open_bytes, read_range, decode_bytes)
 use core
 use core.tbuf

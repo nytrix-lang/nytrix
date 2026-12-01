@@ -1,6 +1,6 @@
 ;; Keywords: sound res os
 ;; Unified resource loader for sound and image files.
-;; Pure-Ny WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, Ogg Opus (CELT), and MPEG Layers I-III.
+;; Pure-Ny WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, and MPEG Layers I-III.
 ;; Other sound formats may use optional libsndfile, bound via dlopen.
 ;;
 ;; Format matrix (decode):
@@ -37,7 +37,7 @@ use core.os.sound.opus as opus
 use core.os.ffi as ffi
 
 ;; libsndfile is optional: bound through dlopen so hosts without it can still
-;; decode WAV, AIFF, AU, FLAC, Ogg Vorbis, Ogg Opus (CELT), and MPEG files via the pure-Ny decoders.
+;; decode WAV, AIFF, AU, FLAC, and MPEG files via the pure-Ny decoders.
 mut _snd_checked = false
 mut _snd_ok = false
 mut _snd_handle = 0

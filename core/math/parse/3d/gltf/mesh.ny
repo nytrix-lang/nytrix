@@ -289,15 +289,15 @@ fn _gltf_try_pack_vertices_pnc_raw(
       if c_valid && vi < c_cnt {
          def cbase = vi * c_stride
          if c_comp == shr.GLTF_COMP_UBYTE {
-            def ir, ig = load8(c_ptr, cbase + 0), load8(c_ptr, cbase + 1)
-            def ib, ia = load8(c_ptr, cbase + 2), c_type_count == 4 ? load8(c_ptr, cbase + 3) : 255
-            store32(off, ir | (ig << 8) | (ib << 16) | (ia << 24), shr._GLTF_VTX_OFF_C)
+            def int ir, ig = int(load8(c_ptr, cbase + 0)), int(load8(c_ptr, cbase + 1))
+            def int ib, ia = int(load8(c_ptr, cbase + 2)), c_type_count == 4 ? int(load8(c_ptr, cbase + 3)) : 255
+            store32(off, bor(bor(ir, bshl(ig, 8)), bor(bshl(ib, 16), bshl(ia, 24))), shr._GLTF_VTX_OFF_C)
          } else {
-            def ir = band(int(clamp01(f32le(c_ptr, cbase + 0)) * 255.0 + 0.5), 255)
-            def ig = band(int(clamp01(f32le(c_ptr, cbase + 4)) * 255.0 + 0.5), 255)
-            def ib = band(int(clamp01(f32le(c_ptr, cbase + 8)) * 255.0 + 0.5), 255)
-            def ia = c_type_count == 4 ? band(int(clamp01(f32le(c_ptr, cbase + 12)) * 255.0 + 0.5), 255) : 255
-            store32(off, ir | (ig << 8) | (ib << 16) | (ia << 24), shr._GLTF_VTX_OFF_C)
+            def int ir = int(band(int(clamp01(f32le(c_ptr, cbase + 0)) * 255.0 + 0.5), 255))
+            def int ig = int(band(int(clamp01(f32le(c_ptr, cbase + 4)) * 255.0 + 0.5), 255))
+            def int ib = int(band(int(clamp01(f32le(c_ptr, cbase + 8)) * 255.0 + 0.5), 255))
+            def int ia = c_type_count == 4 ? int(band(int(clamp01(f32le(c_ptr, cbase + 12)) * 255.0 + 0.5), 255)) : 255
+            store32(off, bor(bor(ir, bshl(ig, 8)), bor(bshl(ib, 16), bshl(ia, 24))), shr._GLTF_VTX_OFF_C)
          }
       } else {
          store32(off, 0xffffffff, shr._GLTF_VTX_OFF_C)
@@ -576,6 +576,8 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
       }
       mi += 1
    }
+   mut morph_min_x, morph_min_y, morph_min_z = 1e9, 1e9, 1e9
+   mut morph_max_x, morph_max_y, morph_max_z = -1e9, -1e9, -1e9
    mut vi = 0
    if vi < count {
       while vi < count {
@@ -586,7 +588,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
          mut mx, my, mz = px, py, pz
          mi = 0
          while mi < morph_targets_n {
-            def w = mt_weight[mi]
+            def f64 w = float(mt_weight[mi])
             if abs(w) > 0.0000001 {
                def ptr = mt_pos_ptr[mi]
                if ptr && vi < mt_pos_cnt[mi] {
@@ -599,6 +601,14 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
             }
             mi += 1
          }
+         if morph_targets_n > 0 {
+            if mx < morph_min_x { morph_min_x = mx }
+            if my < morph_min_y { morph_min_y = my }
+            if mz < morph_min_z { morph_min_z = mz }
+            if mx > morph_max_x { morph_max_x = mx }
+            if my > morph_max_y { morph_max_y = my }
+            if mz > morph_max_z { morph_max_z = mz }
+         }
          mut nx, ny = 0.0, 0.0
          mut nz = 0.0
          if n_valid && vi < n_cnt {
@@ -610,7 +620,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
          if morph_has_norm {
             mi = 0
             while mi < morph_targets_n {
-               def w = mt_weight[mi]
+               def f64 w = float(mt_weight[mi])
                if abs(w) > 0.0000001 {
                   def ptr = mt_norm_ptr[mi]
                   if ptr && vi < mt_norm_cnt[mi] {
@@ -638,7 +648,7 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
          if morph_has_tan {
             mi = 0
             while mi < morph_targets_n {
-               def w = mt_weight[mi]
+               def f64 w = float(mt_weight[mi])
                if abs(w) > 0.0000001 {
                   def ptr = mt_tan_ptr[mi]
                   if ptr && vi < mt_tan_cnt[mi] {
@@ -690,6 +700,9 @@ fn _gltf_pack_unique_vertices(dict g, any data, dict meta, int packed_color, int
    mut out = dict(4)
    out["ptr"] = buf
    out["count"] = count
+   if count > 0 && morph_targets_n > 0 && morph_min_x <= morph_max_x {
+      out["local_bounds"] = [[morph_min_x, morph_min_y, morph_min_z], [morph_max_x, morph_max_y, morph_max_z]]
+   }
    buf_cleanup = 0
    out
 }
@@ -1109,7 +1122,8 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
             def mesh_name = str.lower(to_str(mesh.get("name", "")))
             meta["is_backdrop"] = mesh_name == "skbox" ||
             str.find(mesh_name, "skybox") >= 0 ||
-            str.find(mesh_name, "skydome") >= 0
+            str.find(mesh_name, "skydome") >= 0 ||
+            str.find(mesh_name, "backdrop") >= 0
             def targets = prim.get("targets", 0)
             def targets_n = is_list(targets) ? targets.len : 0
             if targets_n > 0 {
@@ -1165,10 +1179,11 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
                      }
                   }
                   def mesh_opts = mat._gltf_indexed_mesh_opts(material_state, idx_u32, meta_inst, prim_mode, use_static)
+                  def part_lbs = (has_morph_targets && is_list(verts.get("local_bounds", 0))) ? verts.get("local_bounds", lbs) : lbs
                   def emit_instances = has_morph_targets ? [inst_pair] : instance_mats
                   def emitted = _gltf_indexed_append_instance_parts(parts, scene_bounds, gltf_data, g, data, nodes, emit_instances,
                      node_vis_map, meta_inst, vptr, vcnt, iptr, icnt, mesh_opts, material_state,
-                     uv_set, packed_color, prim_mode, lbs)
+                     uv_set, packed_color, prim_mode, part_lbs)
                   parts = emitted.get(0, parts)
                   scene_bounds = emitted.get(1, scene_bounds)
                }
