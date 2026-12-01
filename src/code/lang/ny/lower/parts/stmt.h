@@ -621,6 +621,15 @@ static bool nyr_stmt_uses_ident(const stmt_t *s, const char *name);
       return true;                            \
   } while (0)
 
+/*
+ * Representation probe over the identifier walker: while active, every use of
+ * the probed name records whether the semantic pass typed it as a tagged
+ * dynamic value, and the walk continues instead of stopping at the first use.
+ */
+static _Thread_local int nyr_rep_probe_active;
+static _Thread_local bool nyr_rep_probe_dynamic;
+static _Thread_local bool nyr_rep_probe_unresolved;
+
 static bool nyr_expr_uses_ident(const nyr_builder_t *b, const expr_t *e,
                                 const char *name) {
   (void)b;
@@ -628,6 +637,15 @@ static bool nyr_expr_uses_ident(const nyr_builder_t *b, const expr_t *e,
     return false;
   switch (e->kind) {
   case NY_E_IDENT:
+    if (nyr_rep_probe_active) {
+      if (e->as.ident.name && strcmp(e->as.ident.name, name) == 0) {
+        if (!e->semantic.resolved)
+          nyr_rep_probe_unresolved = true;
+        else if (e->semantic.rep == NY_SEM_REP_TAGGED_DYNAMIC)
+          nyr_rep_probe_dynamic = true;
+      }
+      return false;
+    }
     return e->as.ident.name && strcmp(e->as.ident.name, name) == 0;
   case NY_E_CALL:
     if (e->as.call.callee)
@@ -5419,12 +5437,97 @@ static bool nyr_lower_for_range(nyr_builder_t *b, const stmt_t *s) {
   nyr_scope_restore(b, loop_scope_mark);
   return true;
 }
+/*
+ * How the semantic pass typed the uses of a loop variable: 2 = some use is a
+ * tagged dynamic value, 1 = some use is unresolved (imported modules are not
+ * fully annotated), 0 = every use is a resolved non-dynamic representation.
+ */
+static int nyr_for_var_use_state(const stmt_t *body, const char *name) {
+  if (!body || !name || !*name)
+    return 0;
+  nyr_rep_probe_active++;
+  bool saved_dynamic = nyr_rep_probe_dynamic;
+  bool saved_unresolved = nyr_rep_probe_unresolved;
+  nyr_rep_probe_dynamic = false;
+  nyr_rep_probe_unresolved = false;
+  (void)nyr_stmt_uses_ident(body, name);
+  int state = nyr_rep_probe_dynamic ? 2 : (nyr_rep_probe_unresolved ? 1 : 0);
+  nyr_rep_probe_dynamic = saved_dynamic;
+  nyr_rep_probe_unresolved = saved_unresolved;
+  nyr_rep_probe_active--;
+  return state;
+}
+
+static bool nyr_expr_is_int_literal_list(const expr_t *e) {
+  if (!e || (e->kind != NY_E_LIST && e->kind != NY_E_TUPLE) ||
+      e->as.list_like.len == 0)
+    return false;
+  for (size_t i = 0; i < e->as.list_like.len; ++i) {
+    const expr_t *item = e->as.list_like.data[i];
+    if (!item || item->kind != NY_E_LITERAL ||
+        item->as.literal.kind != NY_LIT_INT || item->tok.kind == NY_T_NIL)
+      return false;
+  }
+  return true;
+}
+
+/*
+ * True when iterating `e` yields elements whose type is not known statically:
+ * an `any` value, or a local declared as plain `list`/`tuple` (no element
+ * type). Literals, element-typed lists, and inferred int lists keep the raw
+ * element path.
+ */
+static bool nyr_for_iterable_elem_unknown(nyr_builder_t *b, const expr_t *e) {
+  if (!b || !e)
+    return false;
+  if (e->kind == NY_E_IDENT && e->as.ident.name) {
+    const nyr_local_t *local = nyr_find_local_nearest(b, e->as.ident.name);
+    if (local) {
+      if (local->is_any)
+        return true;
+      const char *t = local->type_name;
+      return t && (strcmp(t, "list") == 0 || strcmp(t, "tuple") == 0 ||
+                   strcmp(t, "any") == 0);
+    }
+    return false;
+  }
+  if (e->kind == NY_E_LIST || e->kind == NY_E_TUPLE)
+    return false;
+  /* Calls and member calls (`d.keys()`, helpers returning plain `list`). */
+  if (e->kind == NY_E_CALL || e->kind == NY_E_MEMCALL) {
+    if (nyr_expr_is_any(b, e))
+      return true;
+    const char *t = nyr_expr_type_name(b, e);
+    return !t || !*t || strcmp(t, "list") == 0 || strcmp(t, "tuple") == 0 ||
+           strcmp(t, "any") == 0;
+  }
+  return false;
+}
+
 static bool nyr_lower_for_list(nyr_builder_t *b, const stmt_t *s) {
   bool is_str = nyr_expr_is_cstr(b, s->as.fr.iterable) ||
                 (s->as.fr.iterable && s->as.fr.iterable->kind == NY_E_LITERAL &&
                  s->as.fr.iterable->as.literal.kind == NY_LIT_STR);
   bool is_dyn_list = !is_str && nyr_expr_is_dyn_list(b, s->as.fr.iterable);
   bool is_range = !is_str && nyr_expr_is_range(b, s->as.fr.iterable);
+  bool iter_raw_int = false;
+  int use_state = (is_str || is_range || is_dyn_list)
+                      ? 0
+                      : nyr_for_var_use_state(s->as.fr.body, s->as.fr.iter_var);
+  if (use_state == 1 && nyr_expr_is_int_literal_list(s->as.fr.iterable)) {
+    /* Unannotated uses, but the elements are provably raw ints. */
+    use_state = 0;
+    iter_raw_int = true;
+  }
+  if (!is_str && !is_range && !is_dyn_list &&
+      (use_state != 0 ||
+       nyr_for_iterable_elem_unknown(b, s->as.fr.iterable))) {
+    /* Without a static element type the loop variable is dynamic, so it must
+     * receive tagged values. A plain `list`/`any` parameter has the raw
+     * typed-buffer ABI: rt_tbuf_get returned untagged ints for an int-typed
+     * buffer, and int(x) then decoded them a second time (7 -> 3). */
+    is_dyn_list = true;
+  }
   if (!s->as.fr.iter_var || !s->as.fr.iterable ||
       (!nyr_expr_is_list(b, s->as.fr.iterable) &&
        !nyr_expr_is_dyn_list(b, s->as.fr.iterable) && !is_str && !is_range &&
@@ -5454,6 +5557,8 @@ static bool nyr_lower_for_list(nyr_builder_t *b, const stmt_t *s) {
   if (is_str) {
     iter->is_cstr = true;
     iter->semantic_rep = NY_SEM_REP_STRING;
+  } else if (iter_raw_int && !is_dyn_list) {
+    iter->semantic_rep = NY_SEM_REP_RAW_INT;
   } else if (is_dyn_list) {
     /* Dynamic list elements are descriptor-backed and must cross the loop
      * binding as tagged values, just like an `any` return or callback arg. */
@@ -8159,6 +8264,17 @@ static bool nyr_register_defer(nyr_builder_t *b, const stmt_t *body) {
               "[defer-dbg] %s mut=%d assigns=%d slot=%d any=%d list=%d\n",
               local->name, local->is_mut_binding, _assigns, local->slot,
               local->is_any, local->is_list);
+    /* A local the enclosing function reassigns is shared with the frame too.
+     * The semantic pass leaves imported std-module bodies partly
+     * unannotated, so relying on semantic_mutable alone snapshotted
+     * `mut keep = false` there: the later `keep = true` never reached the
+     * deferred cleanup, which freed the buffers the function had just
+     * returned (WebP animation frames). */
+    if (!_assigns && !local->semantic_mutable && b->current_fn_name) {
+      const stmt_t *enclosing = nyr_find_user_function(b, b->current_fn_name);
+      _assigns = enclosing && enclosing->kind == NY_S_FUNC &&
+                 nyr_stmt_assigns_ident(enclosing->as.fn.body, local->name);
+    }
     if (_assigns || local->semantic_mutable)
       entry->capture_types[i].capture_by_ref = true;
   }

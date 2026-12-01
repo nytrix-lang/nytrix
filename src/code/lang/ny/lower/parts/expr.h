@@ -4090,6 +4090,19 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       }
       if (!dynamic_get)
         return value;
+      /*
+       * The representation-aware accessor returns a tagged word, but when
+       * inference typed this read as `int` its direct consumers (print, int(),
+       * arithmetic in call arguments) use the raw-int path: `[10, 20].get(0)`
+       * printed 21. Normalize that producer to a raw int exactly once.
+       */
+      if (value >= 0 && !nil_default && !b->force_dynamic_get_any &&
+          !nyr_expr_is_dyn_list(b, e->as.memcall.target)) {
+        const char *rt = nyr_expr_type_name(b, e);
+        if (rt && strcmp(rt, "int") == 0)
+          return nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
+      }
       int tag = value < 0 ? -1
                           : nyr_emit_runtime_call(b, "rt_tbuf_tag", list, index,
                                                   -1, 2, 0);
@@ -6733,7 +6746,27 @@ static bool nyr_ternary_arm_is_raw_int(nyr_builder_t *b, int value) {
     const nyr_inst_t *in = &b->nyir.data[i - 1];
     if (in->dst != value)
       continue;
-    return in->op == NYIR_CONST_I64;
+    /* Integer arithmetic always yields a raw i64 (dynamic operands are
+     * unboxed first or go through rt_any_* calls). Treating such an arm as
+     * already tagged stored `(n + 1024) / 2048` raw under a tagged join, and
+     * the caller's unboxing halved odd results after inlining. */
+    switch (in->op) {
+    case NYIR_CONST_I64:
+    case NYIR_ADD_I64:
+    case NYIR_SUB_I64:
+    case NYIR_MUL_I64:
+    case NYIR_DIV_I64:
+    case NYIR_MOD_I64:
+    case NYIR_AND_I64:
+    case NYIR_OR_I64:
+    case NYIR_XOR_I64:
+    case NYIR_SHL_I64:
+    case NYIR_SAR_I64:
+    case NYIR_ROR_I64:
+      return true;
+    default:
+      return false;
+    }
   }
   return false;
 }
