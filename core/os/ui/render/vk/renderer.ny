@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, debug_stage)
+module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, debug_stage)
 use core
 use core.mem
 use core.math
@@ -1674,8 +1674,10 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
          _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
       }
       cmd_draw_indexed(cb, idx_count, 1, first_index, first_vertex, 0)
+      vk_state.record_static_vertices(idx_count)
    } else {
       cmd_draw(cb, draw_count, 1, first_vertex, 0)
+      vk_state.record_static_vertices(draw_count)
    }
    vk_state.record_draw_call(false, ibuf && idx_count > 0)
    true
@@ -3551,7 +3553,7 @@ fn _end_frame_internal(bool present) bool {
    _last_flush_total = _flush_total
    _last_pipeline_bind_count = _pipeline_bind_count
    _last_descriptor_bind_count = _descriptor_bind_count
-   _last_submitted_vertices = int(_vertex_offset / _VKR_VERT_STRIDE)
+   _last_submitted_vertices = int(_vertex_offset / _VKR_VERT_STRIDE) + vk_state._last_static_submitted_vertices
    _last_prim_rect_quads = _prim_rect_quads
    _last_prim_outline_quads = _prim_outline_quads
    _last_prim_line_quads = _prim_line_quads
@@ -5705,4 +5707,35 @@ fn get_swapchain_height() int {
 fn get_swapchain_image_count() int {
    "Runs the get swapchain image count operation."
    _swapchain_image_count
+}
+
+fn frame_stats() dict {
+   "Returns live frame draw/vertex/flush/CPU timing counters for the Vulkan backend."
+   def begin_us = int(_last_frame_begin_cpu_us)
+   def syncpc_us = int(_last_frame_sync_pc_cpu_us)
+   def flush_us = int(_last_frame_flush_cpu_us)
+   def end_us = int(_last_frame_end_cpu_us)
+   {
+      "draws": vk_state._last_frame_draw_calls,
+      "dynamic_draws": vk_state._last_frame_dynamic_draw_calls,
+      "static_draws": vk_state._last_frame_static_draw_calls,
+      "indexed_draws": vk_state._last_frame_indexed_draw_calls,
+      "current_draws": vk_state._frame_draw_calls,
+      "flushes": _last_flush_total,
+      "pipeline_binds": _last_pipeline_bind_count,
+      "descriptor_binds": _last_descriptor_bind_count,
+      "submitted_vertices": _last_submitted_vertices,
+      "begin_ms": float(begin_us) / 1000.0,
+      "syncpc_ms": float(syncpc_us) / 1000.0,
+      "flush_ms": float(flush_us) / 1000.0,
+      "end_ms": float(end_us) / 1000.0,
+      "cpu_ms": float(begin_us + end_us) / 1000.0,
+      "prim_rect_quads": _last_prim_rect_quads,
+      "prim_outline_quads": _last_prim_outline_quads,
+      "prim_line_quads": _last_prim_line_quads,
+      "prim_raw_lines": _last_prim_raw_lines,
+      "prim_raw_points": _last_prim_raw_points,
+      "prim_text_calls": _last_prim_text_calls,
+      "prim_text_glyphs": _last_prim_text_glyphs,
+   }
 }

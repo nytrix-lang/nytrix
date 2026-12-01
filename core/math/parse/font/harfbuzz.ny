@@ -1,8 +1,6 @@
-;; Keywords: font shaping harfbuzz unicode script direction ligature ffi
-;; Optional HarfBuzz binding, loaded with dlopen only under NYTRIX_C_LIB.
+;; Keywords: font shaping harfbuzz unicode script direction ligature
+;; Optional HarfBuzz shaping backend for the UI font renderer.
 ;; References:
-;; - https://harfbuzz.github.io/
-;; - core.os.ui.font.shape
 ;; - core.os.ui.font.truetype
 module core.os.ui.font.harfbuzz(available, shape)
 use core
@@ -80,7 +78,7 @@ fn _font(str path, int size) any {
 }
 
 fn _i32(any p, int off) int {
-   def v = load32(p, off)
+   def int v = load32(p, off)
    v > 2147483647 ? v - 4294967296 : v
 }
 
@@ -111,7 +109,9 @@ fn shape(str path, int size, str text) list {
       while i < count {
          def io = i * 20
          def po = i * 20
-         shaped = shaped.append([load32(infos, io), load32(infos, io + 8),
+         def int glyph_id = load32(infos, io)
+         def int cluster = load32(infos, io + 8)
+         shaped = shaped.append([glyph_id, cluster,
                float(_i32(positions, po)) / 64.0, float(_i32(positions, po + 4)) / 64.0,
                float(_i32(positions, po + 8)) / 64.0, float(_i32(positions, po + 12)) / 64.0])
          i += 1

@@ -1416,6 +1416,7 @@ fn _schedule_batch_prefetch_next() {
 }
 
 fn _sync_model_index_from_loaded() {
+   if _loaded_scene_name.len > 0 { _gui_model_selected_name = _loaded_scene_name }
    _model_index = viewer_catalog.model_index(_refresh_model_catalog(), _loaded_scene_name)
    _model_index
 }
@@ -2208,6 +2209,7 @@ fn _batch_dump_begin_current() {
    if _loaded_scene_name.len == 0 {
       _loaded_scene_name = spec
    }
+   _gui_model_selected_name = _loaded_scene_name
    _invalidate_chrome_frame(max(4, _batch_dump_settle_frames + 2))
    mut step_t0 = ticks()
    _apply_batch_scene_clear_color(_loaded_scene_name)
@@ -5236,6 +5238,7 @@ fn _startup_exec_commands_and_scene() {
    }
    if !show_scene && boot_scene_env.len > 0 {
       _loaded_scene_name = boot_scene_env
+      _gui_model_selected_name = _loaded_scene_name
       show_scene = _loaded_scene_name.len > 0
       _clear_anim_state()
       if show_scene {
@@ -5248,6 +5251,7 @@ fn _startup_exec_commands_and_scene() {
    def startup_argv = viewer_cli.argv_list()
    if !show_scene && startup_argv.len > 2 && eq(str.lower(to_str(startup_argv.get(1, ""))), "load") {
       _loaded_scene_name = str.strip(to_str(startup_argv.get(2, "")))
+      _gui_model_selected_name = _loaded_scene_name
       show_scene = _loaded_scene_name.len > 0
       _clear_anim_state()
       _cli_scene_requested = true

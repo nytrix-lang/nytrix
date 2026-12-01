@@ -645,7 +645,12 @@ fn _gltf_pack_bsdf0(any info) int {
 }
 
 fn _gltf_pack_bsdf1(any info) int {
-   def c = is_dict(info) ? info.get("specular_color_factor", [1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0]
+   mut c = is_dict(info) ? info.get("specular_color_factor", [1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0]
+   def peak = is_list(c) ? max(float(c.get(0, 1.0)), max(float(c.get(1, 1.0)), float(c.get(2, 1.0)))) : 1.0
+   if peak > 1.001 {
+      def scale = min(peak, 25.0)
+      c = [float(c.get(0, 1.0)) / scale, float(c.get(1, 1.0)) / scale, float(c.get(2, 1.0)) / scale]
+   }
    def ior_v = is_dict(info) ? float(info.get("ior", 1.5)) : 1.5
    _gltf_pack_vec3_lane(c, 1.0, _gltf_u8((ior_v - 1.0) / 1.5))
 }
@@ -672,11 +677,14 @@ fn _gltf_pack_bsdf2(any info) int {
 
 fn _gltf_pack_bsdf3(any info) int {
    def c = is_dict(info) ? info.get("attenuation_color", [1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0]
+   def sc = is_dict(info) ? info.get("specular_color_factor", [1.0, 1.0, 1.0]) : [1.0, 1.0, 1.0]
+   def sc_peak = is_list(sc) ? max(float(sc.get(0, 1.0)), max(float(sc.get(1, 1.0)), float(sc.get(2, 1.0)))) : 1.0
    def has_att_dist = is_dict(info) && info.contains("attenuation_distance")
    def att_dist = has_att_dist ? float(info.get("attenuation_distance", 0.0)) : -1.0
    mut att_r, att_g = clamp01(float(c.get(0, 1.0))), clamp01(float(c.get(1, 1.0)))
    mut att_b = clamp01(float(c.get(2, 1.0)))
    def use_iri_pack =
+   sc_peak <= 1.001 &&
    is_dict(info) &&
    float(info.get("iridescence_factor", 0.0)) > 0.0 &&
    !has_att_dist &&
@@ -696,7 +704,10 @@ fn _gltf_pack_bsdf3(any info) int {
       return _gltf_pack_u8x4(iri_ior_u8, iri_min_u8, iri_max_u8, 254)
    }
    mut att_u8 = 255
-   if has_att_dist {
+   if sc_peak > 1.001 {
+      def clipped = min(sc_peak, 25.0)
+      att_u8 = band(int(clamp01((clipped - 1.0) / 24.0) * 255.0 + 0.5), 255)
+   } elif has_att_dist {
       def finite_dist = att_dist <= 0.0 ? 1.0 : att_dist
       att_u8 = band(int(clamp01(finite_dist / 10.0) * 253.0 + 0.5), 255)
       if att_u8 < 1 { att_u8 = 1 }
@@ -731,8 +742,11 @@ fn _gltf_pack_alpha_ext_flags(any info) int {
    if !is_dict(info) { return 0 }
    def dt = float(info.get("diffuse_transmission_factor", 0.0))
    def dtc = info.get("diffuse_transmission_color_factor", [1.0, 1.0, 1.0])
+   def sc = info.get("specular_color_factor", [1.0, 1.0, 1.0])
+   def sc_peak = is_list(sc) ? max(float(sc.get(0, 1.0)), max(float(sc.get(1, 1.0)), float(sc.get(2, 1.0)))) : 1.0
    mut flags = 0
    if dt > 0.0 && _gltf_vec3_needs_factor(dtc, 1.0) { flags = bor(flags, 0x80000000) }
+   if sc_peak > 1.001 { flags = bor(flags, 0x10000000) }
    flags
 }
 

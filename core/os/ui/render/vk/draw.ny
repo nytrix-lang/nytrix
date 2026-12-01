@@ -1679,6 +1679,7 @@ fn draw_static_buffer_raw(any buf,
    def first_vertex = _bind_static_vertex_buffer(cb, buf, voff)
    if first_vertex < 0 { return false }
    cmd_draw(cb, count, 1, first_vertex, 0)
+   vk_state.record_static_vertices(count)
    vk_state.record_draw_call(false, false)
    true
 }
@@ -1717,6 +1718,7 @@ fn draw_static_buffer_indexed_raw(any buf,
    if first_vertex < 0 { return false }
    def first_index = _bind_static_index_buffer(cb, idx_buf, ioff, index_type)
    cmd_draw_indexed(cb, index_count, 1, first_index, first_vertex, 0)
+   vk_state.record_static_vertices(index_count)
    vk_state.record_draw_call(false, true)
    true
 }

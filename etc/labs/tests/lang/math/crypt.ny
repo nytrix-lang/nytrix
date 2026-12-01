@@ -101,7 +101,7 @@ fn test_crypt_settings() {
    assert(crypt.crypt_hash("password", "$6$rounds=01000$salt") == "", "leading zero in rounds")
    assert(crypt.crypt_hash("password", "$1$bad:salt") == "", "invalid MD5 salt")
    assert(crypt.crypt_hash("password", "$5$rounds=1000$salt with space") == "", "invalid SHA salt")
-   assert(unix_crypt_hash("password", "$y$j9T$abcdefghijklmnop") == "", "unsupported yescrypt")
+   assert(unix_crypt_hash("password", "$z$j9T$abcdefghijklmnop") == "", "unsupported scheme")
 }
 
 #main {

@@ -1,24 +1,22 @@
 ;; Keywords: font shaping opentype gsub gpos kerning ligature arabic rtl
-;; Native OpenType text shaper with HarfBuzz-compatible glyph records.
+;; Native OpenType text shaper: cmap, hmtx, GDEF, GSUB and GPOS lookups, the
+;; legacy kern table, Arabic joining forms, and right-to-left output order.
+;; It needs no foreign library. HarfBuzz (core.os.ui.font.harfbuzz) is only an
+;; optional oracle: with NY_SHAPE_ORACLE=1 every shape() call is compared with
+;; HarfBuzz and mismatches are reported on stderr (NY_SHAPE_ORACLE=strict
+;; panics instead).
+;; Output records match HarfBuzz: [glyph_id, cluster_byte, x_advance,
+;; y_advance, x_offset, y_offset] in pixels, in visual order.
+;; Not implemented: full Unicode normalization (common Latin-1 compositions are
+;; covered), vertical text, device-table hinting adjustments, and emoji ZWJ sequences. `supports()`
+;; fails closed for Syriac, Thaana, N'Ko, Samaritan, Mandaic, Indic scripts,
+;; Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian, and other unrecognized script
+;; blocks that need shaping/reordering beyond the supported Latin, Greek,
+;; Cyrillic, Hebrew, Arabic, kana, Han, and precomposed Hangul paths.
 ;; References:
-;; - OpenType specification (cmap, hmtx, GDEF, GSUB, GPOS, kern)
-;; - Unicode Standard Annex #9 and ArabicShaping.txt (joining types)
-;; - core.os.ui.font.truetype
 ;; - core.os.ui.font.harfbuzz
-;;
-;; Covers cmap, hmtx, GDEF, GSUB and GPOS lookups, the legacy kern table,
-;; Arabic joining forms and right-to-left output order, with no foreign
-;; library. Records are [glyph_id, cluster_byte, x_advance, y_advance,
-;; x_offset, y_offset] in pixels, in visual order, as HarfBuzz returns them.
-;; NYTRIX_C_LIB=harfbuzz (or `all`) shapes through the system HarfBuzz
-;; instead, for A/B comparison; compare() reports the first differing field.
-;; Not implemented: full Unicode normalization (common Latin-1 compositions
-;; are covered), vertical text, device-table hinting adjustments and emoji
-;; ZWJ sequences. supports() fails closed for Syriac, Thaana, N'Ko, Samaritan,
-;; Mandaic, Indic scripts, Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian and
-;; other script blocks beyond the supported Latin, Greek, Cyrillic, Hebrew,
-;; Arabic, kana, Han and precomposed Hangul paths.
-module core.os.ui.font.shape(available, oracle_mode, supports, shape, shape_native, load_font, compare, glyph_index)
+;; - core.os.ui.font.truetype
+module core.os.ui.font.shape(available, supports, shape, shape_native, load_font, compare, oracle_mode, glyph_index)
 use core
 use core.os (file_read, env)
 use core.str as str
@@ -27,14 +25,9 @@ use core.os.ui.font.harfbuzz as hb
 mut _fonts = dict(16)
 mut _cache = dict(256)
 mut _cache_count = 0
-mut _hb_checked = false
-mut _hb_ready = false
-
-fn oracle_mode() str {
-   "Returns the NY_SHAPE_ORACLE setting (empty when unset); the native shaper is mandatory unless it names an oracle."
-   def v = env("NY_SHAPE_ORACLE")
-   is_str(v) ? to_str(v) : ""
-}
+mut _shape_oracle_checked = false
+mut _shape_oracle_ready = false
+mut _shape_oracle_warned = false
 
 fn available() bool {
    "The native shaper is always available."
@@ -42,6 +35,7 @@ fn available() bool {
 }
 
 ;; ---------------------------------------------------------------- bytes ----
+
 fn _u8(str d, int o) int {
    if o < 0 || o >= d.len { return 0 }
    load8(d, o) & 255
@@ -57,17 +51,24 @@ fn _i16(str d, int o) int {
 fn _u32(str d, int o) int { (_u16(d, o) << 16) | _u16(d, o + 2) }
 
 fn _tag(str d, int o) str {
-   ;; A substring of the font data; building it from chr() of loaded bytes
-   ;; crashed the JIT route (a std-module chr/concat hazard).
-   if o < 0 || o + 4 > d.len { return "" }
-   str._substr(d, o, o + 4)
+   ;; Byte buffer, not per-character concatenation: chr() of control bytes (00 01 00 00)
+   ;; crashed rt_cstr_concat. Non-printable bytes become '?'.
+   def buf = bytes(4)
+   mut i = 0
+   while i < 4 {
+      def b = _u8(d, o + i)
+      store8(buf, (b >= 32 && b < 127) ? b : 63, i)
+      i += 1
+   }
+   to_str(buf)
 }
 
 fn _has(str d, int o, int n) bool { o > 0 && n >= 0 && o + n <= d.len }
 
 ;; ----------------------------------------------------------------- font ----
+
 fn load_font(str path) any {
-   "Parses(and caches) the tables the shaper needs; 0 if the file is not an sfnt font."
+   "Parses (and caches) the tables the shaper needs; 0 if the file is not an sfnt font."
    def cached = _fonts.get(path, 0)
    if cached { return cached }
    def raw = match file_read(path) {
@@ -137,7 +138,7 @@ fn _pick_cmap(str d, int cmap) int {
 }
 
 fn glyph_index(dict font, int cp) int {
-   "Maps a code point to a glyph id with the font's best Unicode cmap(0 = .notdef)."
+   "Maps a code point to a glyph id with the font's best Unicode cmap (0 = .notdef)."
    def dict gids = font.get("gids", dict(0))
    def cached = gids.get(cp, -1)
    if cached >= 0 { return int(cached) }
@@ -205,6 +206,7 @@ fn _glyph_class(dict font, int gid) int {
 }
 
 ;; ------------------------------------------------- coverage and classes ----
+
 fn _coverage(str d, int off, int gid) int {
    if off <= 0 || off >= d.len { return -1 }
    def format = _u16(d, off)
@@ -257,12 +259,14 @@ fn _class_def(str d, int off, int gid) int {
 
 ;; --------------------------------------------------------------- buffer ----
 ;; A glyph is [gid, cluster, mask, gdef_class, lig_id, lig_comp, codepoint].
+
 def int G_GID = 0
 def int G_CLUSTER = 1
 def int G_MASK = 2
 def int G_CLASS = 3
 def int G_LIG_ID = 4
 def int G_LIG_COMP = 5
+
 def int MASK_GLOBAL = 1
 def int MASK_ISOL = 2
 def int MASK_FINA = 4
@@ -380,8 +384,8 @@ fn _is_rtl_cp(int cp) bool {
 
 fn _is_arabic_cp(int cp) bool {
    (cp >= 1536 && cp <= 1791) || (cp >= 1872 && cp <= 1919) || (cp >= 2208 && cp <= 2303) ||
-   (cp >= 64336 && cp <= 65023) || (cp >= 65136 && cp <= 65279) ||
-   (cp >= 126464 && cp <= 126719)
+      (cp >= 64336 && cp <= 65023) || (cp >= 65136 && cp <= 65279) ||
+      (cp >= 126464 && cp <= 126719)
 }
 
 fn _is_combining_cp(int cp) bool {
@@ -409,21 +413,21 @@ fn _unsupported_complex_cp(int cp) bool {
 fn _script_tag(int cp) str {
    if cp >= 0x0590 && cp <= 0x05FF || (cp >= 0xFB1D && cp <= 0xFB4F) { return "hebr" }
    if (cp >= 0x0030 && cp <= 0x0039) || (cp >= 0x0660 && cp <= 0x0669) ||
-   (cp >= 0x06F0 && cp <= 0x06F9) { return "DFLT" }
+      (cp >= 0x06F0 && cp <= 0x06F9) { return "DFLT" }
    if _is_arabic_cp(cp) { return "arab" }
    if (cp >= 0x0041 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF) ||
-   (cp >= 0xA720 && cp <= 0xA7FF) || (cp >= 0xAB30 && cp <= 0xAB6F) { return "latn" }
+      (cp >= 0xA720 && cp <= 0xA7FF) || (cp >= 0xAB30 && cp <= 0xAB6F) { return "latn" }
    if (cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x1F00 && cp <= 0x1FFF) { return "grek" }
    if (cp >= 0x0400 && cp <= 0x052F) || (cp >= 0x2DE0 && cp <= 0x2DFF) ||
-   (cp >= 0xA640 && cp <= 0xA69F) { return "cyrl" }
+      (cp >= 0xA640 && cp <= 0xA69F) { return "cyrl" }
    if cp >= 0x3040 && cp <= 0x30FF { return "kana" }
    if (cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) { return "hani" }
    if cp >= 0xAC00 && cp <= 0xD7A3 { return "hang" }
    if (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x1D000 && cp <= 0x1D7FF) ||
-   (cp >= 0x2100 && cp <= 0x2BFF) || (cp >= 0xFF00 && cp <= 0xFFEF) { return "DFLT" }
+      (cp >= 0x2100 && cp <= 0x2BFF) || (cp >= 0xFF00 && cp <= 0xFFEF) { return "DFLT" }
    if _is_combining_cp(cp) || cp < 0x0041 || (cp >= 0x2000 && cp <= 0x206F) ||
-   (cp >= 0x20A0 && cp <= 0x20CF) || (cp >= 0x2100 && cp <= 0x2BFF) ||
-   (cp >= 0x3000 && cp <= 0x303F) { return "" }
+      (cp >= 0x20A0 && cp <= 0x20CF) || (cp >= 0x2100 && cp <= 0x2BFF) ||
+      (cp >= 0x3000 && cp <= 0x303F) { return "" }
    "unsupported"
 }
 
@@ -448,21 +452,21 @@ fn supports(str text) bool {
 fn _joining_type(int cp) int {
    if cp == 8205 || cp == 1600 { return 3 }
    if (cp >= 0x0610 && cp <= 0x061A) || (cp >= 1611 && cp <= 1631) || cp == 1648 ||
-   (cp >= 0x06D6 && cp <= 0x06ED) || (cp >= 1750 && cp <= 1756) ||
-   (cp >= 1759 && cp <= 1764) || cp == 1767 || cp == 1768 || (cp >= 1770 && cp <= 1773) ||
-   (cp >= 768 && cp <= 879) { return 4 }
+      (cp >= 0x06D6 && cp <= 0x06ED) || (cp >= 1750 && cp <= 1756) ||
+      (cp >= 1759 && cp <= 1764) || cp == 1767 || cp == 1768 || (cp >= 1770 && cp <= 1773) ||
+      (cp >= 768 && cp <= 879) { return 4 }
    if cp < 1569 || cp > 1791 { return 0 }
    if cp == 1569 || cp == 1652 { return 0 }
    if (cp >= 1570 && cp <= 1573) || cp == 1575 || cp == 1577 || (cp >= 1583 && cp <= 1586) ||
-   cp == 1608 || (cp >= 1649 && cp <= 1651) || (cp >= 1653 && cp <= 1655) ||
-   (cp >= 1672 && cp <= 1689) || cp == 1728 || (cp >= 1731 && cp <= 1739) ||
-   cp == 1741 || cp == 1743 || cp == 1746 || cp == 1747 || cp == 1749 ||
-   cp == 1774 || cp == 1775 { return 1 }
+      cp == 1608 || (cp >= 1649 && cp <= 1651) || (cp >= 1653 && cp <= 1655) ||
+      (cp >= 1672 && cp <= 1689) || cp == 1728 || (cp >= 1731 && cp <= 1739) ||
+      cp == 1741 || cp == 1743 || cp == 1746 || cp == 1747 || cp == 1749 ||
+      cp == 1774 || cp == 1775 { return 1 }
    if cp == 1574 || cp == 1576 || (cp >= 1578 && cp <= 1582) || (cp >= 1587 && cp <= 1599) ||
-   (cp >= 1601 && cp <= 1607) || cp == 1609 || cp == 1610 || cp == 1646 || cp == 1647 ||
-   (cp >= 1656 && cp <= 1671) || (cp >= 1690 && cp <= 1727) || cp == 1729 || cp == 1730 ||
-   cp == 1740 || cp == 1742 || cp == 1744 || cp == 1745 || (cp >= 1786 && cp <= 1788) ||
-   cp == 1791 { return 2 }
+      (cp >= 1601 && cp <= 1607) || cp == 1609 || cp == 1610 || cp == 1646 || cp == 1647 ||
+      (cp >= 1656 && cp <= 1671) || (cp >= 1690 && cp <= 1727) || cp == 1729 || cp == 1730 ||
+      cp == 1740 || cp == 1742 || cp == 1744 || cp == 1745 || (cp >= 1786 && cp <= 1788) ||
+      cp == 1791 { return 2 }
    0
 }
 
@@ -506,6 +510,7 @@ fn _arabic_masks(list cps) list {
 }
 
 ;; ------------------------------------------------- script / feature map ----
+
 fn _find_script(str d, int table, list tags) int {
    def sl = table + _u16(d, table + 4)
    def count = _u16(d, sl)
@@ -574,6 +579,7 @@ fn _lookup_masks(dict font, str table_key, list script_tags, list stages, dict f
 }
 
 ;; -------------------------------------------------------------- lookups ----
+
 fn _lookup(str d, int table, int index) any {
    def ll = table + _u16(d, table + 8)
    if index >= _u16(d, ll) { return 0 }
@@ -586,7 +592,7 @@ fn _lookup(str d, int table, int index) any {
    while i < count {
       mut st = lk + _u16(d, lk + 6 + i * 2)
       mut stype = type
-      if table_is_gsub_ext(type) && _u16(d, st) == 1 {
+      if (table_is_gsub_ext(type) && _u16(d, st) == 1) {
          stype = _u16(d, st + 2)
          st = st + _u32(d, st + 4)
       }
@@ -682,6 +688,7 @@ fn _match_lookahead(dict font, dict lk, list buf, int last, int count, int kind,
 }
 
 ;; ----------------------------------------------------------------- GSUB ----
+
 fn _set_gid(dict font, list g, int gid) {
    g[G_GID] = gid
    g[G_CLASS] = _glyph_class(font, gid)
@@ -966,7 +973,7 @@ fn _apply_nested(dict font, bool gsub, int li, list buf, int at) list {
    if _skip(font, lk, buf.get(at)) { return buf }
    for sub in lk.get("subs", []) {
       def res = gsub ? _gsub_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, at)
-      : _gpos_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, at)
+                     : _gpos_apply(font, lk, int(sub.get(0)), int(sub.get(1)), buf, at)
       if bool(res.get(0)) { return res.get(1) }
    }
    buf
@@ -1016,6 +1023,7 @@ fn _apply_gsub_lookup(dict font, int li, int mask, list buf) list {
 ;; ----------------------------------------------------------------- GPOS ----
 ;; Positions are [x_advance, y_advance, x_offset, y_offset, attach_to] in font
 ;; units; attach_to is the base index of an attached mark or -1.
+
 fn _value_size(int vf) int {
    mut n = 0
    mut b = vf & 255
@@ -1029,47 +1037,36 @@ fn _value_size(int vf) int {
 fn _apply_value(str d, int at, int vf, list p) {
    mut o = at
    if vf & 1 {
-      p[2] = int(p.get(2)) + _em(_i16(d, o))
+      p[2] = int(p.get(2)) + _i16(d, o)
       o += 2
    }
    if vf & 2 {
-      p[3] = int(p.get(3)) + _em(_i16(d, o))
+      p[3] = int(p.get(3)) + _i16(d, o)
       o += 2
    }
    if vf & 4 {
-      p[0] = int(p.get(0)) + _em(_i16(d, o))
+      p[0] = int(p.get(0)) + _i16(d, o)
       o += 2
    }
    if vf & 8 {
-      p[1] = int(p.get(1)) + _em(_i16(d, o))
+      p[1] = int(p.get(1)) + _i16(d, o)
       o += 2
    }
 }
 
-mut _gpos_pos = []
-mut _gpos_rtl = false
-
-;; HarfBuzz scales every advance and adjustment to 26.6 on its own:
-;; em(v) = (v * mult + 32768) >> 16 with mult = (scale << 16) / upem, and
-;; anchors with roundf(v * scale / upem). Positions are kept in those units.
-mut int _em_mult = 0
-mut int _em_scale = 0
-mut int _em_upem = 1000
-
-fn _em(int v) int { (v * _em_mult + 32768) >> 16 }
-
-fn _em_round(int v) int {
-   def n = v * _em_scale
-   n >= 0 ? (2 * n + _em_upem) / (2 * _em_upem) : -((-2 * n + _em_upem) / (2 * _em_upem))
-}
-
-;; Anchor coordinates in 26.6 units (format 1 x/y; device and contour-point
-;; refinements are not applied).
 fn _anchor(str d, int off) list {
-   [_em_round(_i16(d, off + 2)), _em_round(_i16(d, off + 4))]
+   [_i16(d, off + 2), _i16(d, off + 4)]
 }
+
+;; GPOS state is per shaping call: shape() passes a shallow copy of the font
+;; dict carrying the positions list and the RTL flag, so nested or concurrent
+;; shaping never shares it (it used to live in module globals).
+fn _gpos_positions(dict font) list { font.get("_gpos_pos", []) }
+
+fn _gpos_is_rtl(dict font) bool { bool(font.get("_gpos_rtl", false)) }
 
 fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
+   def gpos_pos = _gpos_positions(font)
    def d = to_str(font.get("data", ""))
    def gid = int(buf.get(i).get(G_GID))
    def format = _u16(d, st)
@@ -1077,10 +1074,10 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
       def idx = _coverage(d, st + _u16(d, st + 2), gid)
       if idx < 0 { return [false, buf, i] }
       def vf = _u16(d, st + 4)
-      if format == 1 { _apply_value(d, st + 6, vf, _gpos_pos.get(i)) }
+      if format == 1 { _apply_value(d, st + 6, vf, gpos_pos.get(i)) }
       elif format == 2 {
          if idx >= _u16(d, st + 6) { return [false, buf, i] }
-         _apply_value(d, st + 8 + idx * _value_size(vf), vf, _gpos_pos.get(i))
+         _apply_value(d, st + 8 + idx * _value_size(vf), vf, gpos_pos.get(i))
       } else { return [false, buf, i] }
       return [true, buf, i + 1]
    }
@@ -1106,8 +1103,8 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
             def r = set + 2 + mid * rec
             def second = _u16(d, r)
             if second == gid2 {
-               _apply_value(d, r + 2, vf1, _gpos_pos.get(i))
-               _apply_value(d, r + 2 + s1, vf2, _gpos_pos.get(j))
+               _apply_value(d, r + 2, vf1, gpos_pos.get(i))
+               _apply_value(d, r + 2 + s1, vf2, gpos_pos.get(j))
                return [true, buf, vf2 ? j + 1 : j]
             }
             if second < gid2 { lo = mid + 1 } else { hi = mid }
@@ -1121,8 +1118,8 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
          def n2 = _u16(d, st + 14)
          if c1 >= n1 || c2 >= n2 { return [false, buf, i] }
          def r = st + 16 + (c1 * n2 + c2) * (s1 + s2)
-         _apply_value(d, r, vf1, _gpos_pos.get(i))
-         _apply_value(d, r + s1, vf2, _gpos_pos.get(j))
+         _apply_value(d, r, vf1, gpos_pos.get(i))
+         _apply_value(d, r + s1, vf2, gpos_pos.get(j))
          return [true, buf, vf2 ? j + 1 : j]
       }
       return [false, buf, i]
@@ -1139,9 +1136,9 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
       if idx >= count || idx2 < 0 || idx2 >= count { return [false, buf, i] }
       def rec1 = st + 6 + idx * 4
       def rec2 = st + 6 + idx2 * 4
-      def p1 = _gpos_pos.get(i)
-      def p2 = _gpos_pos.get(j)
-      if _gpos_rtl {
+      def p1 = gpos_pos.get(i)
+      def p2 = gpos_pos.get(j)
+      if _gpos_is_rtl(font) {
          def entry_off = _u16(d, rec1)
          def exit_off = _u16(d, rec2 + 2)
          if !entry_off || !exit_off { return [false, buf, i] }
@@ -1204,7 +1201,7 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
          banchor_off = bases + ao
       }
       def banchor = _anchor(d, banchor_off)
-      def p = _gpos_pos.get(i)
+      def p = gpos_pos.get(i)
       p[2] = int(banchor.get(0)) - int(manchor.get(0))
       p[3] = int(banchor.get(1)) - int(manchor.get(1))
       p[4] = j
@@ -1217,6 +1214,7 @@ fn _gpos_apply(dict font, dict lk, int type, int st, list buf, int i) list {
 }
 
 fn _apply_gpos_lookup(dict font, int li, int mask, list buf) {
+   def gpos_pos = _gpos_positions(font)
    def d = to_str(font.get("data", ""))
    def lk = _lookup(d, int(font.get("gpos", 0)), li)
    if !lk { return 0 }
@@ -1242,6 +1240,7 @@ fn _apply_gpos_lookup(dict font, int li, int mask, list buf) {
 }
 
 fn _apply_kern_table(dict font, list buf) {
+   def gpos_pos = _gpos_positions(font)
    def d = to_str(font.get("data", ""))
    def kern = int(font.get("kern", 0))
    if !kern || _u16(d, kern) != 0 { return 0 }
@@ -1265,8 +1264,8 @@ fn _apply_kern_table(dict font, list buf) {
                def rec = o + 14 + mid * 6
                def k = _u32(d, rec)
                if k == key {
-                  def p = _gpos_pos.get(i)
-                  p[0] = int(p.get(0)) + _em(_i16(d, rec + 4))
+                  def p = gpos_pos.get(i)
+                  p[0] = int(p.get(0)) + _i16(d, rec + 4)
                   break
                }
                if k < key { lo = mid + 1 } else { hi = mid }
@@ -1286,6 +1285,7 @@ fn _gpos_has_feature(dict font, list script_tags, str tag) bool {
 }
 
 ;; ---------------------------------------------------------------- shape ----
+
 fn _scale(int v, int scale, int upem) int {
    def n = v * scale
    n >= 0 ? (n + upem / 2) / upem : -((-n + upem / 2) / upem)
@@ -1350,9 +1350,12 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
       def item = cps.get(k)
       def cp = int(item.get(0))
       if cp == 0x200C || cp == 0x200D { k += 1 continue }
-      ;; A code point the font lacks maps to .notdef (glyph 0), as in
-      ;; HarfBuzz; the renderer picks fallback fonts for such runs.
-      def gid = glyph_index(font, cp)
+      mut gid = glyph_index(font, cp)
+      if gid == 0 {
+         if _is_combining_cp(cp) { return [] }
+         gid = glyph_index(font, 63)
+         if gid == 0 { return [] }
+      }
       mut cluster = int(item.get(1))
       if _is_combining_cp(cp) && last_cluster >= 0 { cluster = last_cluster }
       elif !_is_combining_cp(cp) { last_cluster = cluster }
@@ -1365,30 +1368,28 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
    }
    def script_tags = [script_tag, "DFLT", "dflt", "latn"]
    def gsub_stages = arabic ?
-   [["rvrn"], ["stch"], ["ccmp", "locl"], ["isol"], ["fina"], ["fin2"], ["fin3"], ["medi"], ["med2"], ["init"],
-      ["rlig"], ["calt"], ["liga", "clig", "rclt", "mset"]] :
-   [["rvrn"], ["ccmp", "locl", "rlig", "calt", "clig", "liga", "rclt", "frac", "numr", "dnom"]]
+      [["rvrn"], ["stch"], ["ccmp", "locl"], ["isol"], ["fina"], ["fin2"], ["fin3"], ["medi"], ["med2"], ["init"],
+       ["rlig"], ["calt"], ["liga", "clig", "rclt", "mset"]] :
+      [["rvrn"], ["ccmp", "locl", "rlig", "calt", "clig", "liga", "rclt", "frac", "numr", "dnom"]]
    def feature_masks = {"isol": MASK_ISOL, "fina": MASK_FINA, "fin2": MASK_FINA, "fin3": MASK_FINA,
       "medi": MASK_MEDI, "med2": MASK_MEDI, "init": MASK_INIT}
    for stage in _lookup_masks(font, "gsub", script_tags, gsub_stages, feature_masks) {
       for pair in stage { buf = _apply_gsub_lookup(font, int(pair.get(0)), int(pair.get(1)), buf) }
    }
-   ;; Positioning in logical order, in HarfBuzz's 26.6 units.
-   _em_upem = int(font.get("upem", 1000))
-   _em_scale = size * 64
-   _em_mult = (_em_scale << 16) / _em_upem
+   ;; Positioning in logical order, in font units.
    mut positions = []
-   for g in buf { positions = positions.append([_em(_advance(font, int(g.get(G_GID)))), 0, 0, 0, -1]) }
-   _gpos_pos = positions
-   _gpos_rtl = rtl
-   ;; HarfBuzz's default feature set leaves Hebrew mark
+   for g in buf { positions = positions.append([_advance(font, int(g.get(G_GID))), 0, 0, 0, -1]) }
+   mut gfont = font.clone()
+   gfont["_gpos_pos"] = positions
+   gfont["_gpos_rtl"] = rtl
+   ;; HarfBuzz's default feature set in the oracle path leaves Hebrew mark
    ;; attachment inactive; preserve its cluster order without adding anchors.
    def gpos_stages = script_tag == "hebr" ? [["kern"]] :
-   [["abvm", "blwm", "dist", "kern", "mark", "mkmk", "curs"]]
+      [["abvm", "blwm", "dist", "kern", "mark", "mkmk", "curs"]]
    for stage in _lookup_masks(font, "gpos", script_tags, gpos_stages, dict(0)) {
-      for pair in stage { _apply_gpos_lookup(font, int(pair.get(0)), int(pair.get(1)), buf) }
+      for pair in stage { _apply_gpos_lookup(gfont, int(pair.get(0)), int(pair.get(1)), buf) }
    }
-   if !_gpos_has_feature(font, script_tags, "kern") { _apply_kern_table(font, buf) }
+   if !_gpos_has_feature(font, script_tags, "kern") { _apply_kern_table(gfont, buf) }
    ;; Zero mark advances (GDEF, late) and propagate attachment offsets.
    mut i = 0
    while i < buf.len {
@@ -1423,8 +1424,6 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
       }
       i += 1
    }
-   _gpos_pos = []
-   _gpos_rtl = false
    def upem = int(font.get("upem", 1000))
    def scale = size * 64
    mut order = []
@@ -1435,8 +1434,8 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
       def g = buf.get(int(at))
       def p = positions.get(int(at))
       out = out.append([int(g.get(G_GID)), int(g.get(G_CLUSTER)),
-            float(int(p.get(0))) / 64.0, float(int(p.get(1))) / 64.0,
-            float(int(p.get(2))) / 64.0, float(int(p.get(3))) / 64.0])
+         float(_scale(int(p.get(0)), scale, upem)) / 64.0, float(_scale(int(p.get(1)), scale, upem)) / 64.0,
+         float(_scale(int(p.get(2)), scale, upem)) / 64.0, float(_scale(int(p.get(3)), scale, upem)) / 64.0])
    }
    out
 }
@@ -1482,42 +1481,41 @@ fn shape_native(str path, int size, str text) list {
       if shaped.len == 0 { return [] }
       for glyph in shaped {
          out = out.append([int(glyph.get(0)), int(glyph.get(1)) + start,
-               float(glyph.get(2)), float(glyph.get(3)), float(glyph.get(4)), float(glyph.get(5))])
+            float(glyph.get(2)), float(glyph.get(3)), float(glyph.get(4)), float(glyph.get(5))])
       }
    }
    out
 }
 
-;; ----------------------------------------------------------- C library ----
-fn _harfbuzz_requested() bool {
-   "True when NYTRIX_C_LIB requests HarfBuzz(or `all`)."
-   def raw = __env_get("NYTRIX_C_LIB")
-   if is_nil(raw) { return false }
-   def v = str.lower(raw)
-   v == "1" || v == "all" || v.contains("harfbuzz")
+;; --------------------------------------------------------------- oracle ----
+
+fn oracle_mode() str {
+   "NY_SHAPE_ORACLE: \"\" (off), \"1\" (report mismatches), or \"strict\" (panic)."
+   def v = env("NY_SHAPE_ORACLE")
+   is_str(v) ? to_str(v) : ""
 }
 
-fn _harfbuzz_ready() bool {
-   if !_hb_checked {
-      _hb_ready = hb.available()
-      _hb_checked = true
+fn _oracle_available() bool {
+   if !_shape_oracle_checked {
+      _shape_oracle_ready = hb.available()
+      _shape_oracle_checked = true
    }
-   _hb_ready
+   _shape_oracle_ready
 }
 
-fn compare(list a, list b) str {
-   "Returns \"\" when all six fields of two glyph-record lists agree exactly, else the first difference."
-   if a.len != b.len { return "glyph count " + to_str(a.len) + " != " + to_str(b.len) }
+fn compare(list native, list oracle) str {
+   "Returns \"\" only when all six native and HarfBuzz glyph fields agree exactly."
+   if native.len != oracle.len { return "glyph count " + to_str(native.len) + " != " + to_str(oracle.len) }
    mut i = 0
-   while i < a.len {
-      def x = a.get(i)
-      def y = b.get(i)
-      if int(x.get(0)) != int(y.get(0)) { return "glyph " + to_str(i) + " id " + to_str(x.get(0)) + " != " + to_str(y.get(0)) }
-      if int(x.get(1)) != int(y.get(1)) { return "glyph " + to_str(i) + " cluster " + to_str(x.get(1)) + " != " + to_str(y.get(1)) }
+   while i < native.len {
+      def a = native.get(i)
+      def b = oracle.get(i)
+      if int(a.get(0)) != int(b.get(0)) { return "glyph " + to_str(i) + " id " + to_str(a.get(0)) + " != " + to_str(b.get(0)) }
+      if int(a.get(1)) != int(b.get(1)) { return "glyph " + to_str(i) + " cluster " + to_str(a.get(1)) + " != " + to_str(b.get(1)) }
       mut c = 2
       while c < 6 {
-         if float(x.get(c)) != float(y.get(c)) {
-            return "glyph " + to_str(i) + " field " + to_str(c) + " " + to_str(x.get(c)) + " != " + to_str(y.get(c))
+         if float(a.get(c)) != float(b.get(c)) {
+            return "glyph " + to_str(i) + " field " + to_str(c) + " " + to_str(a.get(c)) + " != " + to_str(b.get(c))
          }
          c += 1
       }
@@ -1527,20 +1525,36 @@ fn compare(list a, list b) str {
 }
 
 fn shape(str path, int size, str text) list {
-   "Shapes UTF-8 text and returns [glyph_id, cluster_byte, x_advance, y_advance, x_offset, y_offset] records in pixels, in visual order. NYTRIX_C_LIB=harfbuzz shapes through the system HarfBuzz instead."
-   if _harfbuzz_requested() && _harfbuzz_ready() {
-      def list via_c = hb.shape(path, size, text)
-      if via_c.len > 0 || text.len == 0 { return via_c }
-   }
+   "Shapes UTF-8 text and returns [glyph_id, cluster_byte, x_advance, y_advance, x_offset, y_offset] records in pixels, in visual order. Native; NY_SHAPE_ORACLE=1 cross-checks HarfBuzz."
    def key = path + "|" + to_str(size) + "|" + text
    def cached = _cache.get(key, 0)
-   if cached { return cached }
-   def list result = shape_native(path, size, text)
-   if _cache_count >= 4096 {
-      _cache = dict(256)
-      _cache_count = 0
+   mut list result = []
+   if cached { result = cached }
+   else { result = shape_native(path, size, text) }
+   def mode = oracle_mode()
+   if mode == "1" || mode == "strict" {
+      if _oracle_available() {
+         def oracle = hb.shape(path, size, text)
+         def diff = compare(result, oracle)
+         if diff.len > 0 {
+            def msg = "shape oracle mismatch [" + path + " " + to_str(size) + "px \"" + text + "\"]: " + diff
+            if mode == "strict" { panic(msg) }
+            eprint(msg)
+         }
+      } elif mode == "strict" {
+         panic("NY_SHAPE_ORACLE=strict requested but HarfBuzz is unavailable")
+      } elif !_shape_oracle_warned {
+         eprint("NY_SHAPE_ORACLE=1 requested but HarfBuzz is unavailable; comparisons are disabled")
+         _shape_oracle_warned = true
+      }
    }
-   _cache[key] = result
-   _cache_count += 1
+   if !cached {
+      if _cache_count >= 4096 {
+         _cache = dict(256)
+         _cache_count = 0
+      }
+      _cache[key] = result
+      _cache_count += 1
+   }
    result
 }

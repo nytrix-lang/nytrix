@@ -1,16 +1,8 @@
-;; Keywords: image webp vp8 vp8l riff animation parse encode
-;; Native RIFF WebP loader and encoder: VP8 lossy, VP8L lossless, ALPH, ANIM.
-;; References:
-;; - RFC 9649 (WebP image format)
-;; - RFC 6386 (VP8 data format and decoding guide)
-;; - core.math.parse.data.vp8
-;;
-;; libwebp is never required. NYTRIX_C_LIB=libwebp (or `all`) decodes through
-;; the system libwebpdemux instead, for byte-for-byte A/B comparisons.
+;; Keywords: image webp parse
+;; RIFF WebP image loader. VP8L and VP8 payloads are decoded by in-tree Nytrix
+;; implementations, with no external codec libraries or subprocesses.
 module core.math.parse.img.webp(decode, decode_frames, encode, encode_lossy)
 use core
-use core.str as str
-use core.os.ffi as ffi
 use core.math.parse.data.vp8 as vp8
 
 fn encode(any img) any {
@@ -18,9 +10,9 @@ fn encode(any img) any {
    vp8.encode_lossless(img)
 }
 
-fn encode_lossy(any img) any {
-   "Encodes the currently supported baseline lossy VP8 keyframe subset."
-   vp8.encode(img,vp8.coeff_update_probs())
+fn encode_lossy(any img, int quality=75) any {
+   "Encodes RGB/RGBA8 as native lossy VP8 with exact alpha, quality from 0 to 100."
+   vp8.encode(img,vp8.coeff_update_probs(),quality)
 }
 
 fn _u32le(str s, int i) int {
@@ -84,14 +76,14 @@ fn _decode_still(any data) any {
          ;; Animated WebP requires compositing ANMF frames; reject it until the
          ;; frame decoder and canvas blending both support that representation.
          if (flags & 0xC1) != 0 || (flags & 0x02) != 0 ||
-         load8(data, payload+1) != 0 || load8(data, payload+2) != 0 ||
-         load8(data, payload+3) != 0 { return 0 }
+            load8(data, payload+1) != 0 || load8(data, payload+2) != 0 ||
+            load8(data, payload+3) != 0 { return 0 }
          canvas_w = 1 + _u24le(data, payload + 4)
          canvas_h = 1 + _u24le(data, payload + 7)
          if canvas_w < 1 || canvas_h < 1 || canvas_w > 16384 || canvas_h > 16384 || canvas_w * canvas_h > 16777216 { return 0 }
       } elif _tag_is(data, offset, "ALPH") {
          if !extended || image_seen || alpha_chunk || size < 2 ||
-         (extension_flags & 0x10) == 0 { return 0 }
+            (extension_flags & 0x10) == 0 { return 0 }
          alpha_chunk = true
          alpha_offset = payload
          alpha_size = size
@@ -223,7 +215,7 @@ fn _blend_pixel(str canvas, int dst, str pixels, int src, bool replace) {
 
 fn _is_animation(str data) bool {
    data.len >= 30 && _tag_is(data,12,"VP8X") &&
-   _u32le(data,16) == 10 && (load8(data,20) & 2) != 0
+      _u32le(data,16) == 10 && (load8(data,20) & 2) != 0
 }
 
 fn _decode_animation(str data, bool first_only) any {
@@ -300,7 +292,7 @@ fn _decode_animation(str data, bool first_only) any {
             if !snapshot { free(frame_raw) return 0 }
             memcpy(snapshot,canvas,n)
             frames.append({"data":snapshot,"delay":duration,"duration":duration,"timestamp":timestamp,
-                  "x":x,"y":y,"w":fw,"h":fh,"blend":(ff&2)==0,"dispose":(ff&1)!=0})
+               "x":x,"y":y,"w":fw,"h":fh,"blend":(ff&2)==0,"dispose":(ff&1)!=0})
          }
          frame_count += 1
          ;; Reference animation decoders clear to transparent black; ANIM's
@@ -317,7 +309,7 @@ fn _decode_animation(str data, bool first_only) any {
             }
          }
       } elif _tag_is(data,offset,"VP8X") || _tag_is(data,offset,"VP8 ") ||
-      _tag_is(data,offset,"VP8L") || _tag_is(data,offset,"ALPH") {
+         _tag_is(data,offset,"VP8L") || _tag_is(data,offset,"ALPH") {
          return 0
       }
       offset = payload+size+(size&1)
@@ -330,7 +322,7 @@ fn _decode_animation(str data, bool first_only) any {
 }
 
 fn decode_frames(any data) any {
-   "Returns composed RGBA frames with duration and cumulative timestamp in milliseconds, and animation loop count(0 means infinite)."
+   "Returns composed RGBA frames with duration and cumulative timestamp in milliseconds, and animation loop count (0 means infinite)."
    if !is_str(data) { return 0 }
    def str input = data
    if _is_animation(input) { return _decode_animation(input,false) }
@@ -343,100 +335,10 @@ fn decode_frames(any data) any {
       "width":w,"height":h,"channels":4,"frame_count":1,"loop_count":1,"background":[0,0,0,0],"duration":0}
 }
 
-mut _c_lib_handle = 0
-mut _c_lib_checked = false
-mut _c_fn_opts_init = 0
-mut _c_fn_new = 0
-mut _c_fn_info = 0
-mut _c_fn_next = 0
-mut _c_fn_delete = 0
-
-;; WEBP_DEMUX_ABI_VERSION and MODE_RGBA from libwebp's demux.h/decode.h.
-def _C_DEMUX_ABI = 0x0107
-def _C_MODE_RGBA = 1
-
-fn _c_lib_requested() bool {
-   "True when NYTRIX_C_LIB requests libwebp(or `all`)."
-   def raw = __env_get("NYTRIX_C_LIB")
-   if is_nil(raw) { return false }
-   def v = str.lower(raw)
-   v == "1" || v == "all" || v.contains("libwebp")
-}
-
-fn _c_lib_load() bool {
-   if _c_lib_checked { return !!_c_lib_handle }
-   _c_lib_checked = true
-   mut lib = 0
-   def sym = "WebPAnimDecoderNewInternal"
-   if comptime { __os_name() == "linux" } {
-      lib = ffi.dlopen_checked("libwebpdemux.so.2", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("libwebpdemux.so", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   } elif comptime { __os_name() == "macos" } {
-      lib = ffi.dlopen_checked("libwebpdemux.2.dylib", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("libwebpdemux.dylib", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   } else {
-      lib = ffi.dlopen_checked("libwebpdemux.dll", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("webpdemux.dll", sym, ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   }
-   if !lib { return false }
-   _c_fn_opts_init = ffi.dlsym(lib, "WebPAnimDecoderOptionsInitInternal")
-   _c_fn_new = ffi.dlsym(lib, sym)
-   _c_fn_info = ffi.dlsym(lib, "WebPAnimDecoderGetInfo")
-   _c_fn_next = ffi.dlsym(lib, "WebPAnimDecoderGetNext")
-   _c_fn_delete = ffi.dlsym(lib, "WebPAnimDecoderDelete")
-   if !_c_fn_opts_init || !_c_fn_new || !_c_fn_info || !_c_fn_next || !_c_fn_delete { return false }
-   _c_lib_handle = lib
-   true
-}
-
-fn _decode_c_lib(str input) any {
-   "Decodes a still image or the first composed animation frame through libwebpdemux."
-   if !_c_lib_load() { return 0 }
-   ;; WebPAnimDecoderOptions (36 bytes), WebPData (16), WebPAnimInfo (36),
-   ;; then the frame pointer and timestamp out-parameters.
-   def scratch = zalloc(128)
-   if !scratch { return 0 }
-   def opts = scratch
-   def webp_data = scratch + 48
-   def info = scratch + 64
-   def out_buf = scratch + 104
-   def out_ts = scratch + 112
-   mut any result = 0
-   if int(ffi.any2(_c_fn_opts_init, opts, _C_DEMUX_ABI)) & 4294967295 {
-      store32(opts, _C_MODE_RGBA, 0)
-      store32(opts, 0, 4)
-      store64(webp_data, input, 0)
-      store64(webp_data, input.len, 8)
-      def dec = ffi.any3(_c_fn_new, webp_data, opts, _C_DEMUX_ABI)
-      if dec {
-         if (int(ffi.any2(_c_fn_info, dec, info)) & 4294967295) &&
-         (int(ffi.any3(_c_fn_next, dec, out_buf, out_ts)) & 4294967295) {
-            def w = load32(info, 0)
-            def h = load32(info, 4)
-            def frames = load32(info, 16)
-            def src = load64(out_buf, 0)
-            def n = w * h * 4
-            def raw = (src && w > 0 && h > 0) ? malloc(n + 32) : 0
-            if raw {
-               memcpy(raw, src, n)
-               result = {"data":init_str(raw, n),"width":w,"height":h,"channels":4,"frame_count":max(frames, 1)}
-            }
-         }
-         ffi.any1(_c_fn_delete, dec)
-      }
-   }
-   free(scratch)
-   result
-}
-
 fn decode(any data) any {
    "Decodes a still WebP or the first composed animation frame to RGBA."
    if !is_str(data) { return 0 }
    def str input = data
-   if _c_lib_requested() {
-      def any via_c = _decode_c_lib(input)
-      if via_c { return via_c }
-   }
    if !_is_animation(input) { return _decode_still(input) }
    def any anim = _decode_animation(input,true)
    if !anim { return 0 }

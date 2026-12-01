@@ -532,7 +532,7 @@ void main(){
   uint bsdf3A = (pc.bsdf3Packed >> 24u) & 255u ;
   bool packedIriParams = iridescence > 0.001 && !extSpecularHDR && bsdf3A == 254u ;
   float attenuationDist = bsdf3A >= 254u ? 1.0 : float(bsdf3A) / 253.0 ;
-  float specularHdrScale = extSpecularHDR ? mix(1.0, 16.0, float(bsdf3A) / 255.0) : 1.0 ;
+  float specularHdrScale = extSpecularHDR ? mix(1.0, 25.0, float(bsdf3A) / 255.0) : 1.0 ;
   specularColor *= specularHdrScale ;
   float iridescenceIor = packedIriParams ? mix(1.0, 3.0, float(pc.bsdf3Packed & 255u) / 255.0) : 1.3 ;
   float iridescenceThicknessMin = packedIriParams ? (float((pc.bsdf3Packed >> 8u) & 255u) / 255.0) * 800.0 : 100.0 ;
@@ -637,7 +637,7 @@ void main(){
   // Viewer autofit is a presentation transform, not authored material depth.
   // Scaling thickness here makes volume/transmission assets over-attenuate.
   thickness = clamp(thickness, 0.0, 4.0) ;
-  vec3 diffuseTransmissionAlbedo = baseColor * diffuseTransmissionColor ;
+  vec3 diffuseTransmissionAlbedo = diffuseTransmissionColor ;
   bool diffuseTransmissionAlphaCard = alphaMode != 0u && diffuseTransmission > 0.001 ;
   vec3 diffuseTransmissionScatterAlbedo = diffuseTransmissionAlbedo ;
   vec3 diffuseTransmissionCardFill = diffuseTransmissionScatterAlbedo ;
@@ -685,11 +685,11 @@ void main(){
       bool extensionSurface = clearcoat > 0.0 || anisotropyStrength > 0.0 || iridescence > 0.0 || transmission > 0.05 || diffuseTransmission > 0.0 || subsurfaceFactor > 0.0 || dot(sheenColor, sheenColor) > 0.0005 ;
       float safeIor = max(ior, 1.001) ;
       float dielectricF0Scalar = pow((safeIor - 1.0) / (safeIor + 1.0), 2.0) ;
-      bool glossyMaterial = sourceSpecGlossWorkflow || specGlossWorkflow || extSpecularMap || extSpecularColorMap || metallic > 0.05 || clearcoat > 0.0 || transmission > 0.05 || iridescence > 0.0 ;
+      bool glossyMaterial = sourceSpecGlossWorkflow || specGlossWorkflow || extSpecularMap || extSpecularColorMap || metallic > 0.05 || clearcoat > 0.0 || transmission > 0.05 || iridescence > 0.0 || roughness < 0.35 ;
       float defaultSpecScale = glossyMaterial ? 0.82 : 0.06 ;
       float defaultDiffuseScale = glossyMaterial ? 0.05 : 0.24 ;
       float directSpecScale = glossyMaterial ? max(defaultSpecScale, mix(1.10, 0.34, roughness)) : mix(1.10, 0.24, roughness) ;
-      vec3 dielectricF0 = min(vec3(max(dielectricF0Scalar, 0.04)) * max(specularColor, vec3(0.0)), vec3(1.0)) * clamp(specularFactor, 0.0, 1.0) ;
+      vec3 dielectricF0 = min(vec3(dielectricF0Scalar) * max(specularColor, vec3(0.0)), vec3(1.0)) * clamp(specularFactor, 0.0, 1.0) ;
       float dielectricF90 = clamp(specularFactor, 0.0, 1.0) ;
       vec3 F0 = specGlossWorkflow ? clamp(specularColor, vec3(0.0), vec3(1.0)) : mix(dielectricF0, baseColor, metallic) ;
       vec3 envF90 = specGlossWorkflow ? vec3(1.0) : mix(vec3(dielectricF90), vec3(1.0), metallic) ;
@@ -751,10 +751,7 @@ void main(){
       float darkSurfaceScale = 1.0 ;
       float emissiveOnlySpecScale = 1.0 ;
       float specularOnlyBoost = specularOnlySurface ? 1.15 : 1.0 ;
-      if(darkReflectiveSurface && metallic <= 0.05 && transmission <= 0.001 && diffuseTransmission <= 0.001 && clearcoat <= 0.001 && iridescence <= 0.001 && subsurfaceFactor <= 0.001){
-         darkSurfaceScale = mix(0.18, 0.42, clamp(specularFactor, 0.0, 1.0)) ;
-      }
-      float darkReflectiveBoost = darkReflectiveSurface ? mix(0.35, 4.40, metallic) : 1.0 ;
+      float darkReflectiveBoost = darkReflectiveSurface ? mix(1.0, 4.40, metallic) : 1.0 ;
       float darkClearcoatEnvBoost = 1.0 ;
       if(clearcoat > 0.001){
          float baseEnergyNorm = clamp(dot(baseColor, baseColor) / 0.05, 0.0, 1.0) ;
@@ -832,7 +829,7 @@ void main(){
             coatLayer = clearcoat * (0.03 + 0.30 * pow5(1.0 - max(sat1(dot(coatN, V)), 0.001))) ;
          }
          float baseLayer = 1.0 - coatLayer ;
-         Lo += ((((diff + spec) * sheenScale + sheen) * baseLayer + coat) * radiance * NdotL + diffT * baseLayer * radiance * sat1(dot(-N, L)) * 0.55) * darkSurfaceScale * emissiveOnlySpecScale * specularOnlyBoost ;
+         Lo += ((((diff + spec) * sheenScale + sheen) * baseLayer + coat) * radiance * NdotL + diffT * baseLayer * radiance * sat1(dot(-N, L))) * darkSurfaceScale * emissiveOnlySpecScale * specularOnlyBoost ;
       }
       float texturedSheenDamp = baseIndex < 1024u ? 0.42 : 1.0 ;
       if(anySceneLight < 0.5){
@@ -857,7 +854,7 @@ void main(){
             float NoLSpec = NoLFront ;
             float NoH = sat1(dot(N, H)) ;
             float VoH = sat1(dot(V, H)) ;
-            vec3 F = F_Schlick(F0, VoH) ;
+            vec3 F = (specGlossWorkflow || metallic > 0.01) ? F_Schlick(F0, VoH) : mix(dielectricF0 + (vec3(dielectricF90) - dielectricF0) * pow(1.0 - VoH, 5.0), F_Schlick(F0, VoH), metallic) ;
             float D = anisotropyStrength > 0.001 ? D_GGX_Aniso(H, N, anisoTangent, anisoBitangent, roughness, anisotropyStrength) : D_GGX(NoH, roughness) ;
             float Vis = anisotropyStrength > 0.001 ? V_GGX_Aniso(V, L, N, anisoTangent, anisoBitangent, roughness, anisotropyStrength) : V_Smith(max(NdotV, 0.001), max(NoLSpec, 0.001), roughness) ;
             vec3 spec = D * Vis * F ;
@@ -1028,13 +1025,6 @@ void main(){
 		      if(transmission <= 0.001 && diffuseTransmission <= 0.001 && metallic <= 0.05 && thickness > 0.001 && max3(baseColor) <= 0.020){
 		         Lo *= mix(0.035, 0.090, clamp(specularFactor, 0.0, 1.0)) ;
 		      }
-	      if(darkReflectiveSurface && transmission <= 0.001 && diffuseTransmission <= 0.001 && clearcoat <= 0.001 && iridescence <= 0.001 && subsurfaceFactor <= 0.001 && metallic <= 0.05){
-	         float darkBaseClamp = mix(0.055, 0.125, clamp(specularFactor, 0.0, 1.0)) ;
-	         vec3 darkClamped = min(Lo, vec3(darkBaseClamp)) * mix(0.55, 0.90, roughness) ;
-	         float darkHighlightGate = smoothstep(0.08, 0.90, specularFactor) * (1.0 - smoothstep(0.62, 0.98, roughness)) ;
-	         vec3 darkHighlight = Lo * mix(1.0, 1.35, darkHighlightGate) ;
-	         Lo = mix(darkClamped, max(darkClamped, darkHighlight), clamp(darkHighlightGate, 0.0, 0.78)) ;
-	      }
 		      if(!extSpecularMap && !extSheenColorMap && !extClearcoatMap && !extThicknessMap && !extIridescenceMap && hasOccTexture && occIndex < 1024u){
          float occ = texture(texSamplers[nonuniformEXT(occIndex)], occUV).r ;
          float occMix = occStrength ;
@@ -1062,6 +1052,7 @@ void main(){
          float opticalThickness = max(thickness, (transmission > 0.001 && ior > 1.01) ? 0.015 : thickness) ;
          float volumeScatter = clamp(opticalThickness * (0.80 + 1.00 * iorNorm), 0.0, 1.0) ;
          float opticalVolumeGate = smoothstep(0.0001, 0.012, opticalThickness) ;
+         float opticalIriGate = max(opticalVolumeGate, clamp(iridescence, 0.0, 1.0)) ;
          float viewWrap = 0.5 + 0.5 * max(dot(-N, V), 0.0) ;
          float dtMix = clamp(diffuseTransmission, 0.0, 1.0) ;
          vec3 boundaryTint = baseColor ;
@@ -1123,7 +1114,7 @@ void main(){
             float filmVioletBand = 1.0 - smoothstep(430.0, 510.0, filmThicknessNm) ;
             vec3 thicknessTint = mix(vec3(0.74, 0.50, 1.18), vec3(0.12, 0.82, 0.58), filmGreenBand) ;
             thicknessTint = mix(thicknessTint, vec3(0.88, 0.54, 1.10), filmVioletBand * 0.55) ;
-            opticalFilmTint = mix(opticalFilmTint, thicknessTint, clamp(opticalIri * opticalVolumeGate * (0.18 + filmGreenBand * 0.48 + volumeScatter * 0.16), 0.0, 0.72) * filmStrengthScale) ;
+            opticalFilmTint = mix(opticalFilmTint, thicknessTint, clamp(opticalIri * opticalIriGate * (0.18 + filmGreenBand * 0.48 + volumeScatter * 0.16), 0.0, 0.72) * filmStrengthScale) ;
          }
          vec3 refrDir = refract(-V, N, 1.0 / safeIor) ;
          if(dot(refrDir, refrDir) < 1e-5){
@@ -1150,7 +1141,7 @@ void main(){
             ) ;
          }
          if(opticalIri > 0.001){
-            refrEnv = mix(refrEnv, opticalLightRigEnv(refrDir, roughScatter), clamp(opticalIri * opticalVolumeGate * (0.66 + 0.26 * (1.0 - roughScatter)), 0.0, 0.92)) ;
+            refrEnv = mix(refrEnv, opticalLightRigEnv(refrDir, roughScatter), clamp(opticalIri * opticalIriGate * (0.66 + 0.26 * (1.0 - roughScatter)), 0.0, 0.92)) ;
          }
          if(dispersion > 0.001){
             float dispGate = clamp(dispersion * 0.12, 0.0, 1.0) ;
@@ -1214,7 +1205,7 @@ void main(){
                through = mix(through, through * 1.10 + vec3(0.012, 0.014, 0.018), neutralLift) ;
             }
             if(opticalIri > 0.001){
-               through = mix(through, throughEnv * opticalFilmTint, clamp(opticalIri * opticalVolumeGate * (0.44 + volumeScatter * 0.50 + fresnelView * 0.56), 0.0, 0.90)) ;
+               through = mix(through, throughEnv * opticalFilmTint, clamp(opticalIri * opticalIriGate * (0.44 + volumeScatter * 0.50 + fresnelView * 0.56), 0.0, 0.90)) ;
 	            }
 		            through *= transTint * thinTransmissionTint ;
 			            if(amberVolumeCue > 0.001){
@@ -1236,17 +1227,17 @@ void main(){
 	               through = max(through, coloredGlassFill * coloredGlassBody) ;
 	            }
 	            vec3 transmitWeight = clamp(transmission * (1.0 - metallic), 0.0, 1.0) * clamp(vec3(1.0) - fresnelV * 0.70, vec3(0.0), vec3(1.0)) ;
-            transmitWeight *= mix(vec3(1.0), vec3(0.52), clamp(opticalIri * opticalVolumeGate * (0.46 + volumeScatter * 0.46), 0.0, 0.78) * filmStrengthScale) ;
+            transmitWeight *= mix(vec3(1.0), vec3(0.52), clamp(opticalIri * opticalIriGate * (0.46 + volumeScatter * 0.46), 0.0, 0.78) * filmStrengthScale) ;
 	            sceneClearTransmission = hasSceneColorCapture() ? clamp(transmission * (1.0 - metallic) * (1.0 - roughScatter * 0.70), 0.0, 1.0) : 0.0 ;
 	            float volumeTintWeight = mix(0.18, 0.72, volumeScatter) * attenuationPresence * max(tintChromaWeight, neutralDispersionGlass * 1.35) ;
 		            volumeTintWeight = max(volumeTintWeight, boundaryVolumeTint * mix(0.58, 0.92, volumeScatter)) ;
 		            volumeTint = mix(vec3(1.0), opticalTintBase, clamp(volumeTintWeight, 0.0, 0.92)) ;
 		            volumeTint = mix(volumeTint, texturedVolumeTint, clamp(boundaryVolumeTint * (0.55 + 0.35 * volumeScatter), 0.0, 0.85)) ;
-	            volumeTint = mix(volumeTint, opticalFilmTint, clamp(opticalIri * opticalVolumeGate * (0.42 + volumeScatter * 0.52 + fresnelView * 0.50), 0.0, 0.90)) ;
+	            volumeTint = mix(volumeTint, opticalFilmTint, clamp(opticalIri * opticalIriGate * (0.42 + volumeScatter * 0.52 + fresnelView * 0.50), 0.0, 0.90)) ;
             float denseVolumeCue = max(attenuationPresence * tintChromaWeight, neutralDispersionGlass * 0.78) ;
             denseVolumeCue = max(denseVolumeCue, attenuationPresence * neutralDispersionGlass * 0.40) ;
             float denseVolumeTint = clamp(transmission * opticalVolumeGate * denseVolumeCue, 0.0, 1.0) ;
-	            vec3 transmitted = through * volumeTint * transmitWeight * mix(1.00, 0.78, roughScatter) * mix(1.0, 1.08, sceneClearTransmission) * mix(1.0, 0.66, opticalIri * opticalVolumeGate) * mix(1.0, mix(0.72, 0.56, amberVolumeCue), denseVolumeTint) ;
+	            vec3 transmitted = through * volumeTint * transmitWeight * mix(1.00, 0.78, roughScatter) * mix(1.0, 1.08, sceneClearTransmission) * mix(1.0, 0.66, opticalIri * opticalIriGate) * mix(1.0, mix(0.72, 0.56, amberVolumeCue), denseVolumeTint) ;
             opticalLo += transmitted ;
 		            float bodyDensity = clamp(roughScatter * 0.40 + volumeScatter * 0.45 + max(tintChromaWeight, boundaryVolumeTint * 1.08) * 0.55, 0.0, 1.0) ;
             float opaqueLoss = mix(0.995, 0.92, bodyDensity) ;
@@ -1308,9 +1299,9 @@ void main(){
          }
          edgeReflect *= mix(vec3(1.0), mix(thinTransmissionTint, vec3(0.35), 0.35), clamp(darkThinTint * 0.70, 0.0, 0.70)) ;
          if(opticalIri > 0.001){
-            edgeReflect *= mix(vec3(1.0), opticalFilmTint, clamp(opticalIri * (0.26 + 0.58 * opticalVolumeGate), 0.0, 0.82)) ;
-            edgeReflect += envSpec * opticalFilmTint * opticalIri * opticalVolumeGate * (0.17 + 0.56 * fresnelEdge) ;
-            edgeReflect += refrEnv * opticalFilmTint * opticalIri * opticalVolumeGate * (0.11 + 0.36 * fresnelEdge) ;
+            edgeReflect *= mix(vec3(1.0), opticalFilmTint, clamp(opticalIri * (0.26 + 0.58 * opticalIriGate), 0.0, 0.82)) ;
+            edgeReflect += envSpec * opticalFilmTint * opticalIri * opticalIriGate * (0.17 + 0.56 * fresnelEdge) ;
+            edgeReflect += refrEnv * opticalFilmTint * opticalIri * opticalIriGate * (0.11 + 0.36 * fresnelEdge) ;
          }
          if(transmission <= 0.001 && diffuseTransmission > 0.001){
             edgeReflect *= 0.18 ;
@@ -1321,13 +1312,13 @@ void main(){
 	            vec3 bodyTint = mix(opticalTintBase, attenuationColor, clamp((0.24 + volumeScatter * 0.46) * attenuationPresence, 0.0, 1.0)) ;
 	            bodyTint = mix(bodyTint, texturedVolumeTint, clamp(boundaryVolumeTint * 0.78, 0.0, 0.78)) ;
             bodyTint = mix(bodyTint, vec3(1.0), clamp(dispersion * 0.018, 0.0, 0.10) * tintChromaWeight) ;
-            bodyTint = mix(bodyTint, opticalFilmTint, clamp(opticalIri * opticalVolumeGate * (0.30 + volumeScatter * 0.54 + silhouette * 0.42), 0.0, 0.88)) ;
+            bodyTint = mix(bodyTint, opticalFilmTint, clamp(opticalIri * opticalIriGate * (0.30 + volumeScatter * 0.54 + silhouette * 0.42), 0.0, 0.88)) ;
             vec3 bodyLight = mix(refrEnv, envSpec, 0.62) * bodyTint ;
             vec3 bodyCore = mix(bodyTint, bodyLight, 0.78) ;
 		            float coloredVolumeBody = max(attenuationPresence * max(tintChromaWeight, neutralDispersionGlass * 0.72), boundaryVolumeTint * 1.04) ;
             float bodyStrength = max(neutralDispersionGlass * 0.060, mix(0.010, 0.090, tintChromaWeight)) ;
             bodyStrength = max(bodyStrength, coloredVolumeBody * mix(0.045, 0.180, volumeScatter)) ;
-            bodyStrength = max(bodyStrength, opticalIri * opticalVolumeGate * mix(0.045, 0.18, clamp(volumeScatter + silhouette * 0.75, 0.0, 1.0))) ;
+            bodyStrength = max(bodyStrength, opticalIri * opticalIriGate * mix(0.045, 0.18, clamp(volumeScatter + silhouette * 0.75, 0.0, 1.0))) ;
             opticalLo += bodyCore * transmission * bodyStrength * (0.12 + 1.20 * silhouette) * (0.30 + 0.50 * volumeScatter) ;
             if(dispersion > 0.001){
                vec3 fringe = mix(vec3(0.52, 0.20, 0.62), vec3(0.30, 0.72, 1.16), neutralDispersionGlass * 0.45) * clamp(dispersion / 5.0, 0.0, 1.0) ;
@@ -1563,20 +1554,6 @@ void main(){
 		            }
 		         }
       }
-      if(baseIndex < 1024u && !extensionSurface && metallic <= 0.12 && transmission <= 0.001 && diffuseTransmission <= 0.001){
-         float albedoLum = dot(baseColor, vec3(0.299, 0.587, 0.114)) ;
-         float albedoChroma = max3(abs(baseColor - vec3(albedoLum))) ;
-         float albedoFloor = clamp(0.18 + roughness * 0.38 + albedoChroma * 0.22, 0.22, 0.62) ;
-         float litLum = dot(max(Lo, vec3(0.0)), vec3(0.299, 0.587, 0.114)) ;
-         vec3 albedoTarget = baseColor * max(albedoFloor, litLum * 1.10) ;
-         float lowMetalAlbedo = 1.0 - smoothstep(0.04, 0.12, metallic) ;
-         vec3 albedoLit = max(albedoTarget, baseColor * max(albedoFloor, 0.42)) ;
-         float albedoWeight = lowMetalAlbedo * clamp(0.52 + albedoChroma * 0.46 + roughness * 0.12, 0.52, 0.92) ;
-         float chromaPreserve = lowMetalAlbedo * smoothstep(0.035, 0.14, albedoChroma) * (1.0 - smoothstep(0.52, 0.80, roughness)) ;
-         float smoothOpaquePaint = lowMetalAlbedo * (1.0 - smoothstep(0.52, 0.72, roughness)) ;
-         vec3 albedoPreserve = mix(max(baseColor * 0.96, albedoLit), baseColor, max(chromaPreserve, smoothOpaquePaint)) ;
-         Lo = mix(Lo, albedoPreserve, max(albedoWeight, smoothOpaquePaint * 0.88)) ;
-      }
       vec3 emissiveFactor = unpackEmissive(pc.emissivePacked) ;
       vec3 emissive = emissiveFactor ;
       if(emissiveIndex < 1024u){
@@ -1606,10 +1583,10 @@ void main(){
          outColor = vec4(linearToSrgb(clamp(emissive, 0.0, 1.0)), 1.0) ;
          return ;
       }
-      float emissiveBoost = emissiveOnlySurface ? 1.85 : 1.12 ;
+      float emissiveBoost = 1.0 ;
       vec3 litBase = max(Lo, vec3(0.0)) ;
       vec3 emitBase = max(emissive, vec3(0.0)) * emissiveBoost ;
-      outLin = emissiveOnlySurface ? (emitBase + litBase * 0.02) : (litBase + emitBase) ;
+      outLin = litBase + emitBase ;
    }
    vec3 safeOut = max(outLin, vec3(0.0)) ;
    vec3 mapped = neutralToneMap(safeOut) ;
