@@ -26,7 +26,7 @@ use core.str
 use core.math.encoding.base
 use core.math.big
 use core.math.checked (checked_add, checked_mul)
-use core.math.simmd as simmd
+use core.math.simd as simmd
 use core.encoding as codec
 
 fn _bin_max_int(int a, int b) int { a > b ? a : b }

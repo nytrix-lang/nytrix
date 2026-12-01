@@ -12,7 +12,6 @@ use core
 use core.str as str
 use core.os.ffi as ffi
 use core.math.parse.data.vp8 as vp8
-use core.math.parse.data.vp8enc as vp8enc
 
 fn encode(any img) any {
    "Encodes arbitrary RGBA8 images as native lossless WebP."
@@ -20,8 +19,8 @@ fn encode(any img) any {
 }
 
 fn encode_lossy(any img, int quality=75) any {
-   "Encodes RGBA8 images as lossy VP8 (quality 0..100)."
-   vp8enc.encode(img,vp8enc.coeff_update_probs(),quality)
+   "Encodes RGBA8 images as lossy VP8(quality 0..100)."
+   vp8.encode(img,vp8.coeff_update_probs(),quality)
 }
 
 fn _u32le(str s, int i) int {

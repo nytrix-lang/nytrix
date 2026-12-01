@@ -11,7 +11,7 @@ module core.math.cipher.symmetric.aes(aes_encrypt_block, aes_decrypt_block, aes_
    aes_sub_bytes_matrix, aes_inv_shift_rows_matrix, aes_inv_mix_columns_matrix)
 use core
 use core.math.bin (unpack_be32)
-use core.math.simmd as simmd
+use core.math.simd as simmd
 
 fn _build_aes_sbox() list {
    [
