@@ -4237,12 +4237,14 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
       order[fill[func->home_slots[v]]++] = v;
     free(fill);
   }
+/* Format the message first: its arguments read `order` and friends. */
 #define MACH_HOME_FAIL(...)                                                    \
   do {                                                                         \
+    bool mach_home_result = nyr_err(err, err_len, __VA_ARGS__);                \
     free(slot_start); free(order); free(members);                              \
     free(def_pc); free(last_use); free(def_count); free(def_block);            \
     free(local);                                                               \
-    return nyr_err(err, err_len, __VA_ARGS__);                                 \
+    return mach_home_result;                                                   \
   } while (0)
   for (size_t s = 0; s < slot_count; ++s) {
     size_t lo = slot_start[s], hi = slot_start[s + 1];
