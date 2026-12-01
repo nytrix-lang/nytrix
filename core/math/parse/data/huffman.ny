@@ -10,7 +10,7 @@
 ;; Codecs keep their own bit readers. Two views share one implementation:
 ;;   canonical_ptr  raw arrays for large or hot alphabets (PIZ, VP8L)
 ;;   canonical      list table for small alphabets (DEFLATE fast tables)
-module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb)
+module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb, fill_fast_lsb_code)
 use core
 
 ;; Builds a canonical code table from per-symbol lengths, using raw arrays.
@@ -110,10 +110,6 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
       store64(bases, code, k*8)
       code = (code + count) >> 1
       k -= 1
-   }
-   if reverse && require_complete && !(allow_single && used == 1) && code != 0 {
-      free(base)
-      return 0
    }
    store64(base, used == 1 ? only : -1, 0)
    store64(base, max_len, 8)
@@ -257,6 +253,19 @@ fn build_fast_lsb(any t, any table, int width) bool {
          j += 1
       }
       k += 1
+   }
+   true
+}
+
+fn fill_fast_lsb_code(any table, int width, int code, int cl, int sym) bool {
+   if !table || width < 1 || width > 16 || cl < 1 || cl > width { return false }
+   def int ent = (cl << 32) | (sym & 0xffffffff)
+   def int step = 1 << cl
+   def int limit = 1 << width
+   mut int idx = _reverse_bits(code, cl)
+   while idx < limit {
+      store64_i(table, ent, idx * 8)
+      idx += step
    }
    true
 }

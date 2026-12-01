@@ -870,7 +870,6 @@ set(NYTRIX_ENABLE_BOLT "off" CACHE STRING "Enable BOLT post-link optimization: o
 set_property(CACHE NYTRIX_ENABLE_BOLT PROPERTY STRINGS off on)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-find_package(ZLIB REQUIRED)
 
 # The internal persistent thread pool is the real parallelism backend. OpenMP
 # is an explicit opt-in oracle build for comparisons, never a default
@@ -1824,13 +1823,10 @@ set_target_properties(ny PROPERTIES
 # The native checker object emitter currently produces ELF, not Mach-O.
 if (NYTRIX_BUILD_SHARED AND UNIX AND NOT APPLE AND NYTRIX_USE_LLVM AND
     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64)$")
-  find_library(NYTRIX_CORE_BC_CHECKER_CRYPTO_LIBRARY NAMES crypto)
-  if(NYTRIX_CORE_BC_CHECKER_CRYPTO_LIBRARY)
-    set(NYTRIX_CORE_BC_CHECKER
-      "${CMAKE_BINARY_DIR}/ny-core-bc-check${CMAKE_EXECUTABLE_SUFFIX}")
-    set(NYTRIX_CORE_BC_CHECKER_OBJECT
-      "${CMAKE_BINARY_DIR}/ny-core-bc-check.o")
-  endif()
+  set(NYTRIX_CORE_BC_CHECKER
+    "${CMAKE_BINARY_DIR}/ny-core-bc-check${CMAKE_EXECUTABLE_SUFFIX}")
+  set(NYTRIX_CORE_BC_CHECKER_OBJECT
+    "${CMAKE_BINARY_DIR}/ny-core-bc-check.o")
 endif()
 
 if (BUILD_TESTING)
@@ -2461,22 +2457,6 @@ endif()
     if(NYTRIX_LLVM_LIBDIR AND IS_DIRECTORY "${NYTRIX_LLVM_LIBDIR}")
       list(APPEND _runtime_dirs "${NYTRIX_LLVM_LIBDIR}")
     endif()
-    if(TARGET ZLIB::ZLIB)
-      get_target_property(_zlib_loc ZLIB::ZLIB IMPORTED_LOCATION)
-      get_target_property(_zlib_implib ZLIB::ZLIB IMPORTED_IMPLIB)
-      foreach(_path IN ITEMS "${_zlib_loc}" "${_zlib_implib}")
-        if(_path)
-          get_filename_component(_dir "${_path}" DIRECTORY)
-          get_filename_component(_parent "${_dir}" DIRECTORY)
-          if(IS_DIRECTORY "${_dir}")
-            list(APPEND _runtime_dirs "${_dir}")
-          endif()
-          if(IS_DIRECTORY "${_parent}/bin")
-            list(APPEND _runtime_dirs "${_parent}/bin")
-          endif()
-        endif()
-      endforeach()
-    endif()
     list(REMOVE_DUPLICATES _runtime_dirs)
     add_custom_command(TARGET ${target_name} POST_BUILD
       COMMAND "${CMAKE_COMMAND}"
@@ -2504,7 +2484,7 @@ endif()
     endforeach()
 
     # LDFLAGS & LIBS
-    target_link_libraries(ny-full PRIVATE ws2_32 user32 kernel32 advapi32 shell32 ole32 uuid "${NYTRIX_CLANG_LIBRARY_FOUND}" ZLIB::ZLIB)
+    target_link_libraries(ny-full PRIVATE ws2_32 user32 kernel32 advapi32 shell32 ole32 uuid "${NYTRIX_CLANG_LIBRARY_FOUND}")
     set(_all_ldflags ${NYTRIX_LLVM_LDFLAGS_LIST} ${NYTRIX_HOST_LDFLAGS} ${NYTRIX_WINSDK_LDFLAGS})
     foreach(_flag IN LISTS _all_ldflags)
       if(_flag MATCHES "^-L" OR _flag MATCHES "^/LIBPATH" OR _flag MATCHES "^-l")
@@ -2518,7 +2498,7 @@ endif()
     endforeach()
 
     if (NYTRIX_BUILD_LSP)
-      target_link_libraries(ny-lsp PRIVATE ws2_32 user32 kernel32 advapi32 shell32 ole32 uuid "${NYTRIX_CLANG_LIBRARY_FOUND}" ZLIB::ZLIB)
+      target_link_libraries(ny-lsp PRIVATE ws2_32 user32 kernel32 advapi32 shell32 ole32 uuid "${NYTRIX_CLANG_LIBRARY_FOUND}")
       foreach(_flag IN LISTS _all_ldflags)
         if(_flag MATCHES "^-L" OR _flag MATCHES "^/LIBPATH" OR _flag MATCHES "^-l")
           target_link_options(ny-lsp PRIVATE "${_flag}")
@@ -2568,9 +2548,7 @@ else()
     endforeach()
 
     if (UNIX AND NOT APPLE)
-      target_link_libraries(ny-full PRIVATE dl util m ZLIB::ZLIB)
-    elseif (APPLE)
-      target_link_libraries(ny-full PRIVATE ZLIB::ZLIB)
+      target_link_libraries(ny-full PRIVATE dl util m)
     endif()
     target_link_options(ny-full PRIVATE -rdynamic)
 
@@ -2619,9 +2597,7 @@ else()
         target_link_libraries(ny-lsp PRIVATE "${_lib}")
       endforeach()
       if (UNIX AND NOT APPLE)
-        target_link_libraries(ny-lsp PRIVATE dl ZLIB::ZLIB)
-      elseif (APPLE)
-        target_link_libraries(ny-lsp PRIVATE ZLIB::ZLIB)
+        target_link_libraries(ny-lsp PRIVATE dl)
       endif()
       target_link_options(ny-lsp PRIVATE -rdynamic)
     endif()
@@ -2629,10 +2605,9 @@ else()
     if (NYTRIX_BUILD_LSP)
       target_link_libraries(ny-lsp PRIVATE m pthread util)
       if (UNIX AND NOT APPLE)
-        target_link_libraries(ny-lsp PRIVATE dl ZLIB::ZLIB)
+        target_link_libraries(ny-lsp PRIVATE dl)
         target_link_options(ny-lsp PRIVATE -Wl,--unresolved-symbols=ignore-all)
       elseif (APPLE)
-        target_link_libraries(ny-lsp PRIVATE ZLIB::ZLIB)
         target_link_options(ny-lsp PRIVATE -undefined dynamic_lookup)
       endif()
       target_link_options(ny-lsp PRIVATE -rdynamic)
@@ -2806,9 +2781,7 @@ if (NYTRIX_BUILD_SHARED AND NOT WIN32 AND NYTRIX_USE_LLVM)
   target_link_libraries(nytrixrt PRIVATE "${NYTRIX_CLANG_LIBRARY_FOUND}")
   if (UNIX AND NOT APPLE)
     target_compile_definitions(nytrixrt PRIVATE _GNU_SOURCE)
-    target_link_libraries(nytrixrt PRIVATE dl ZLIB::ZLIB)
-  elseif (APPLE)
-    target_link_libraries(nytrixrt PRIVATE ZLIB::ZLIB)
+    target_link_libraries(nytrixrt PRIVATE dl)
   endif()
 
   if(BUILD_TESTING)
@@ -2919,8 +2892,7 @@ if (NYTRIX_CORE_BC_CHECKER)
     EXTERNAL_OBJECT TRUE GENERATED TRUE)
   add_executable(ny-core-bc-checker "${NYTRIX_CORE_BC_CHECKER_OBJECT}")
   set_target_properties(ny-core-bc-checker PROPERTIES LINKER_LANGUAGE C)
-  target_link_libraries(ny-core-bc-checker PRIVATE
-    nytrixrt "${NYTRIX_CORE_BC_CHECKER_CRYPTO_LIBRARY}")
+  target_link_libraries(ny-core-bc-checker PRIVATE nytrixrt)
   target_link_options(ny-core-bc-checker PRIVATE ${NYTRIX_HOST_LDFLAGS})
   set_target_properties(ny-core-bc-checker PROPERTIES
     OUTPUT_NAME "ny-core-bc-check"
@@ -3192,29 +3164,46 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${NYTRIX_ROOT}/src")
       add_test(NAME nyr-elf-invariants COMMAND nyr-elf-invariants-test)
     endif()
-    add_test(
-      NAME nyr-c-frontend
-      COMMAND "${CMAKE_COMMAND}"
-        "-DNYC=$<TARGET_FILE:nyc>"
-        "-DCC=${CMAKE_C_COMPILER}"
-        "-DCC_ID=${CMAKE_C_COMPILER_ID}"
-        "-DSOURCE_DIR=${NYR_C_TEST_DIR}"
-        "-DBINARY_DIR=${NYR_C_TEST_OUTPUT_DIR}"
-        "-DOBJDUMP=${CMAKE_OBJDUMP}"
-        "-DREADELF=${NYR_READELF_EXECUTABLE}"
-        "-DLD=${CMAKE_LINKER}"
-        "-DLLD_LINK=${NYR_LLD_LINK_EXECUTABLE}"
-        "-DLD64_LLD=${NYR_LD64_LLD_EXECUTABLE}"
-        -P "${NYR_C_TEST_DIR}/run.cmake"
-    )
+    # The C frontend corpus is split at "# @nyc-shard" lines in run.cmake and
+    # registered as one test per chunk so CTest can run them in parallel
+    # (`ctest -R '^nyr-c-frontend' -j N`). Each chunk is self-contained and
+    # writes to its own BINARY_DIR subdirectory; run.cmake without NYC_SHARD
+    # still executes the whole corpus serially.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${NYR_C_TEST_DIR}/run.cmake")
+    file(STRINGS "${NYR_C_TEST_DIR}/run.cmake" _nyr_c_shard_markers
+      REGEX "^# @nyc-shard$")
+    list(LENGTH _nyr_c_shard_markers _nyr_c_shard_last)
+    set(NYR_C_FRONTEND_TESTS)
+    foreach(_nyr_c_shard RANGE 0 ${_nyr_c_shard_last})
+      add_test(
+        NAME nyr-c-frontend-${_nyr_c_shard}
+        COMMAND "${CMAKE_COMMAND}"
+          "-DNYC=$<TARGET_FILE:nyc>"
+          "-DCC=${CMAKE_C_COMPILER}"
+          "-DCC_ID=${CMAKE_C_COMPILER_ID}"
+          "-DSOURCE_DIR=${NYR_C_TEST_DIR}"
+          "-DBINARY_DIR=${NYR_C_TEST_OUTPUT_DIR}"
+          "-DOBJDUMP=${CMAKE_OBJDUMP}"
+          "-DREADELF=${NYR_READELF_EXECUTABLE}"
+          "-DLD=${CMAKE_LINKER}"
+          "-DLLD_LINK=${NYR_LLD_LINK_EXECUTABLE}"
+          "-DLD64_LLD=${NYR_LD64_LLD_EXECUTABLE}"
+          "-DNYC_SHARD=${_nyr_c_shard}"
+          -P "${NYR_C_TEST_DIR}/run.cmake"
+      )
+      list(APPEND NYR_C_FRONTEND_TESTS nyr-c-frontend-${_nyr_c_shard})
+    endforeach()
     # Sanitizer instrumentation substantially increases the cost of this
     # compile-and-link matrix. Keep the same assertions and fixtures, but give
     # the instrumented run enough time to complete instead of timing out
     # midway through the corpus.
     if(NYTRIX_USE_ASAN)
-      set_tests_properties(nyr-c-frontend PROPERTIES TIMEOUT 600)
+      set_tests_properties(${NYR_C_FRONTEND_TESTS} PROPERTIES TIMEOUT 600
+        LABELS nyr-c-frontend)
     else()
-      set_tests_properties(nyr-c-frontend PROPERTIES TIMEOUT 120)
+      set_tests_properties(${NYR_C_FRONTEND_TESTS} PROPERTIES TIMEOUT 120
+        LABELS nyr-c-frontend)
     endif()
     add_test(NAME nyr-c-conformance
       COMMAND "${CMAKE_COMMAND}"
@@ -3283,7 +3272,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       )
     endif()
     add_custom_target(nyc-test
-      COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure -R "^nyr-c-frontend$"
+      COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure -R "^nyr-c-frontend-[0-9]+$"
+              --parallel 16
       DEPENDS nyc
       USES_TERMINAL
       VERBATIM

@@ -19,6 +19,7 @@
 ;; - core.os
 module core.os.ui.font.truetype(load, load_path, unload, shutdown, available, scale_for_pixel_height, scale_for_em, get_vmetrics, get_hmetrics, get_kern, get_glyph_index, get_glyph_bitmap, get_glyph_bitmap_lcd, get_glyph_box)
 use core
+use core.str as str
 use core.mem
 use core.math.checked (checked_mul)
 use core.os (file_exists, file_read)
@@ -55,7 +56,7 @@ fn _c_lib_mode() int {
    "0 = native, 1 = FreeType unhinted(byte comparison), 2 = FreeType hinted."
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return 0 }
-   def v = lower(raw)
+   def v = str.lower(raw)
    if v.contains("freetype-hinted") { return 2 }
    if v == "1" || v == "all" || v.contains("freetype") { return 1 }
    0
@@ -1268,7 +1269,13 @@ fn _nt_glyph_bitmap_lcd(dict info, any scale_y, int gi) any {
    def int w = right - left
    def int h = top - bottom
    if w >= 65536 || h >= 65536 || w > 16 * px || h > 16 * px { return 0 }
-   if w <= 0 || h <= 0 { return _nt_empty_bitmap(left, top) }
+   if w <= 0 || h <= 0 {
+      mut empty = _nt_empty_bitmap(left, top)
+      empty["bpp"] = 4
+      empty["is_color"] = false
+      empty["is_lcd"] = true
+      return empty
+   }
    def int pitch = ((w * 3) + 3) & -4
    def ptr cov = _nt_raster(w * 3, h, left, bottom, false, 3, pitch)
    if !cov { return 0 }
@@ -1311,6 +1318,30 @@ fn available() bool {
    true
 }
 
+fn _nt_dir_complete(any data) bool {
+   "True when every sfnt table record lies inside `data` (rejects truncated fonts before any fallback loader)."
+   if !is_str(data) || data.len < 12 { return false }
+   def ptr p = __any_to_cstr(data)
+   def int n = data.len
+   mut int off = 0
+   if _b32(p, 0) == 0x74746366 {
+      if n < 16 { return false }
+      off = _b32(p, 12)
+      if off < 0 || off + 12 > n { return false }
+   }
+   def int nt = _b16(p, off + 4)
+   if off + 12 + nt * 16 > n { return false }
+   mut int i = 0
+   while i < nt {
+      def int r = off + 12 + i * 16
+      def int o = _b32(p, r + 8)
+      def int l = _b32(p, r + 12)
+      if o < 0 || l < 0 || o + l > n { return false }
+      i += 1
+   }
+   true
+}
+
 fn load(any data, int index=0) any {
    "Loads a font face from in-memory font bytes."
    def mode = _c_lib_mode()
@@ -1321,6 +1352,8 @@ fn load(any data, int index=0) any {
    def native = _nt_load(data, index)
    if native { return native }
    ;; CFF/OTTO outlines and bitmap-only faces: use FreeType when installed.
+   ;; Truncated files never reach the foreign loader.
+   if !_nt_dir_complete(data) { return 0 }
    ft.set_hinting(true)
    ft.load(data, index)
 }

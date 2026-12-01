@@ -15,6 +15,7 @@ use core.math as math
 use core.math.hash as math_hash
 use core.math.parse.data.zlib as zlib
 use core.common as common
+use core.str as str
 
 mut _png_encode_level_cache = -2
 
@@ -125,7 +126,7 @@ fn _png_env_truthy(str name) bool {
    ;; depend on one.
    def raw = __env_get(name)
    if is_nil(raw) { return false }
-   def v = lower(raw)
+   def v = str.lower(raw)
    v == "1" || v == "true" || v == "on" || v == "yes"
 }
 
@@ -135,7 +136,7 @@ fn _png_disable_libpng() bool {
    ;; The read is uncached so a process can flip it between decodes.
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return true }
-   def v = lower(raw)
+   def v = str.lower(raw)
    !(v == "1" || v == "all" || v.contains("libpng"))
 }
 

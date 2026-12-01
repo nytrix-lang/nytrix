@@ -2810,9 +2810,6 @@ fn _ttf_draw_native_shape(int font_id, str text, f64 x, f64 baseline, f64 cr, f6
          ;; the first (matching the measurement path).
          if glyph_count > 0 { pen_x += letter_spacing }
          def glyph = _font_resolve_glyph(run_id, gi, false, true)
-         ;; Letter spacing separates glyphs, so it applies before drawing every glyph
-         ;; after the first (matching _ttf_measure_native_shape).
-         if glyph_count > 0 { pen_x += letter_spacing }
          if glyph {
             def bm = glyph.get("bitmap", 0)
             def adv = float(item.get(2, 0.0))

@@ -1,10 +1,10 @@
 ;; Keywords: crypt analysis crypto math
-;; Unix crypt compatibility (legacy DES, MD5-crypt, SHA-256-crypt, SHA-512-crypt).
+;; Unix crypt compatibility (legacy DES, BSDi extended DES, bigcrypt, NT, MD5-crypt, SHA-256-crypt, SHA-512-crypt).
 ;; References:
 ;; - core.math.analysis
 ;;
 ;; Use only for verifying existing hashes; prefer modern password hash schemes for new credentials.
-module core.math.password.crypt(crypt_decode6, crypt_encode6, crypt_des, crypt_md5, crypt_sha256, crypt_sha512, crypt_hash)
+module core.math.password.crypt(crypt_decode6, crypt_encode6, crypt_des, crypt_bsdi, crypt_bigcrypt, crypt_nt, crypt_md5, crypt_sha256, crypt_sha512, crypt_hash)
 use core
 use core.str as str
 use core.math.hash as hash
@@ -85,6 +85,17 @@ fn _digest(list data, int kind) list {
    hash.sha512(data).unhex
 }
 
+fn _mem_list(ptr m, int n) list {
+   mut out = list(n)
+   __list_set_len(out, n)
+   mut i = 0
+   while i < n {
+      out[i] = load8(m, i)
+      i += 1
+   }
+   out
+}
+
 fn _store_list(ptr dst, int off, list src) int {
    mut i = 0
    while i < src.len {
@@ -104,6 +115,7 @@ fn _salt(str setting, int kind) list {
       mut j = 7
       mut value = 0
       if j >= body.len || load8(body, j) < 48 || load8(body, j) > 57 { return ["", 0, false, false] }
+      if load8(body, j) == 48 && j + 1 < body.len && load8(body, j + 1) >= 48 && load8(body, j + 1) <= 57 { return ["", 0, false, false] }
       while j < body.len && load8(body, j) >= 48 && load8(body, j) <= 57 {
          def digit = load8(body, j) - 48
          if value > 999999999 / 10 { value = 999999999 }
@@ -115,7 +127,7 @@ fn _salt(str setting, int kind) list {
       }
       if j >= body.len || load8(body, j) != 36 { return ["", 0, false, false] }
       rounds = value
-      if rounds < 1000 { rounds = 1000 }
+      if rounds < 1000 { return ["", 0, false, false] }
       explicit = true
       body = str.str_slice(body, j + 1, body.len)
    }
@@ -123,6 +135,11 @@ fn _salt(str setting, int kind) list {
    mut n = 0
    while n < body.len && n < max_len && load8(body, n) != 36 { n += 1 }
    def salt = str.str_slice(body, 0, n)
+   mut vi = 0
+   while vi < n {
+      if crypt_decode6(str.str_slice(salt, vi, vi + 1)) < 0 { return ["", 0, false, false] }
+      vi += 1
+   }
    [salt, rounds, explicit, true]
 }
 
@@ -131,16 +148,22 @@ fn _digest_b64(list digest, list order) str {
    mut i = 0
    while i < order.len {
       def t = order[i]
-      mut value = 0
-      mut n = 0
+      mut int value = 0
+      mut int n = 0
       if t.len == 3 {
-         value = (digest[t[0]] << 16) | (digest[t[1]] << 8) | digest[t[2]]
+         def int b0 = digest[t[0]]
+         def int b1 = digest[t[1]]
+         def int b2 = digest[t[2]]
+         value = (b0 << 16) | (b1 << 8) | b2
          n = 4
       } elif t.len == 2 {
-         value = (digest[t[0]] << 8) | digest[t[1]]
+         def int b0 = digest[t[0]]
+         def int b1 = digest[t[1]]
+         value = (b0 << 8) | b1
          n = 3
       } else {
-         value = digest[t[0]]
+         def int b0 = digest[t[0]]
+         value = b0
          n = 2
       }
       out = str.builder_append(out, _b64(value, n))
@@ -219,18 +242,33 @@ fn _sha_crypt(str word, str setting, int kind) str {
    }
    def scratch = malloc(P.len * 2 + S.len + digest.len * 2 + 8)
    if !scratch { return "" }
+   def dlen = digest.len
+   def dmem = malloc(dlen + 1)
+   if !dmem { free(scratch) return "" }
+   def pmem = malloc(P.len + 1)
+   def smem = malloc(S.len + 1)
+   if !pmem || !smem { free(scratch, dmem) return "" }
+   _store_list(dmem, 0, digest)
+   _store_list(pmem, 0, P)
+   _store_list(smem, 0, S)
    mut i = 0
    while i < rounds {
       mut n = 0
-      if (i & 1) == 1 { n = _store_list(scratch, n, P) }
-      else { n = _store_list(scratch, n, digest) }
-      if i % 3 != 0 { n = _store_list(scratch, n, S) }
-      if i % 7 != 0 { n = _store_list(scratch, n, P) }
-      if (i & 1) == 1 { n = _store_list(scratch, n, digest) }
-      else { n = _store_list(scratch, n, P) }
-      digest = hash.digest_mem(kind, scratch, n)
+      if (i & 1) == 1 { memcpy(scratch + n, pmem, P.len) n += P.len }
+      else { memcpy(scratch + n, dmem, dlen) n += dlen }
+      if i % 3 != 0 { memcpy(scratch + n, smem, S.len) n += S.len }
+      if i % 7 != 0 { memcpy(scratch + n, pmem, P.len) n += P.len }
+      if (i & 1) == 1 { memcpy(scratch + n, dmem, dlen) n += dlen }
+      else { memcpy(scratch + n, pmem, P.len) n += P.len }
+      if kind == 6 { hash.sha512_into(scratch, n, dmem) }
+      else {
+         def d2 = hash.digest_mem(kind, scratch, n)
+         _store_list(dmem, 0, d2)
+      }
       i += 1
    }
+   digest = _mem_list(dmem, dlen)
+   free(dmem, pmem, smem)
    free(scratch)
    mut order = []
    if kind == 5 {
@@ -324,7 +362,7 @@ fn _des_key(list key) list {
    keys
 }
 
-fn _des_f(int right, int key, list expansion) int {
+fn _des_f(int right, int key, any expansion, any sbox, any ptab) int {
    def x = _des_permute(right, 32, expansion) ^ key
    mut s = 0
    mut box = 0
@@ -332,24 +370,24 @@ fn _des_f(int right, int key, list expansion) int {
       def chunk = (x >> (42 - box * 6)) & 63
       def row = ((chunk & 32) >> 4) | (chunk & 1)
       def column = (chunk >> 1) & 15
-      s = (s << 4) | _CDES_S[box][row * 16 + column]
+      s = (s << 4) | int(sbox[box][row * 16 + column])
       box += 1
    }
-   _des_permute(s, 32, _CDES_P)
+   _des_permute(s, 32, ptab)
 }
 
-fn _des_enc(list block, list keys, list expansion) list {
+fn _des_enc(list block, list keys, any expansion, any ip, any fp, any sbox, any ptab) list {
    mut l = 0
    mut r = 0
    mut i = 0
    while i < 32 {
-      l = (l << 1) | _des_bytebit(block, _CDES_IP[i])
-      r = (r << 1) | _des_bytebit(block, _CDES_IP[i + 32])
+      l = (l << 1) | _des_bytebit(block, int(ip[i]))
+      r = (r << 1) | _des_bytebit(block, int(ip[i + 32]))
       i += 1
    }
    i = 0
    while i < 16 {
-      def t = (l ^ _des_f(r, keys[i], expansion)) & 0xffffffff
+      def t = (l ^ _des_f(r, keys[i], expansion, sbox, ptab)) & 0xffffffff
       l = r
       r = t
       i += 1
@@ -360,7 +398,7 @@ fn _des_enc(list block, list keys, list expansion) list {
       mut byte = 0
       mut j = 0
       while j < 8 {
-         def bit = _CDES_FP[i * 8 + j]
+         def int bit = fp[i * 8 + j]
          byte = (byte << 1) | (bit <= 32 ? ((r >> (32 - bit)) & 1) : ((l >> (64 - bit)) & 1))
          j += 1
       }
@@ -370,19 +408,12 @@ fn _des_enc(list block, list keys, list expansion) list {
    out
 }
 
-fn crypt_des(str word, str setting) str {
-   "Hashes `word` with traditional DES crypt using the salt in `setting`."
-   if setting.len < 2 { return "" }
-   def salt = str.str_slice(setting, 0, 2)
-   def a = crypt_decode6(str.str_slice(salt, 0, 1))
-   def b = crypt_decode6(str.str_slice(salt, 1, 2))
-   if a < 0 || b < 0 { return "" }
-   def salt_bits = a | (b << 6)
+fn _des_expansion(int salt_bits, int nbits) list {
    mut expansion = []
    mut ei = 0
    while ei < _CDES_E.len { expansion = expansion.append(_CDES_E[ei]) ei += 1 }
    mut i = 0
-   while i < 12 {
+   while i < nbits {
       if ((salt_bits >> i) & 1) != 0 {
          def v = expansion[i]
          expansion[i] = expansion[i + 24]
@@ -390,22 +421,28 @@ fn crypt_des(str word, str setting) str {
       }
       i += 1
    }
-   mut key = [0,0,0,0,0,0,0,0]
-   i = 0
-   while i < 8 && i < word.len {
-      key[i] = (load8(word, i) & 127) << 1
-      i += 1
-   }
+   expansion
+}
+
+fn _des_run(list key, int salt_bits, int nbits, int iterations) list {
+   def expansion = _des_expansion(salt_bits, nbits)
    def keys = _des_key(key)
+   def ip = _CDES_IP
+   def fp = _CDES_FP
+   def sbox = _CDES_S
+   def ptab = _CDES_P
    mut block = [0,0,0,0,0,0,0,0]
-   i = 0
-   while i < 25 {
-      block = _des_enc(block, keys, expansion)
+   mut i = 0
+   while i < iterations {
+      block = _des_enc(block, keys, expansion, ip, fp, sbox, ptab)
       i += 1
    }
-   mut out = str.Builder(13)
-   out = str.builder_append(out, salt)
-   i = 0
+   block
+}
+
+fn _des_hash64(list block) str {
+   mut out = str.Builder(11)
+   mut i = 0
    while i < 11 {
       mut v = 0
       mut j = 0
@@ -422,11 +459,121 @@ fn crypt_des(str word, str setting) str {
    result
 }
 
+fn _des_key_chunk(str word, int off) list {
+   mut key = [0,0,0,0,0,0,0,0]
+   mut i = 0
+   while i < 8 && off + i < word.len {
+      key[i] = (load8(word, off + i) & 127) << 1
+      i += 1
+   }
+   key
+}
+
+fn _decode6_n(str text, int off, int n) int {
+   mut v = 0
+   mut i = 0
+   while i < n {
+      def d = crypt_decode6(str.str_slice(text, off + i, off + i + 1))
+      if d < 0 { return -1 }
+      v = v | (d << (6 * i))
+      i += 1
+   }
+   v
+}
+
+fn crypt_des(str word, str setting) str {
+   "Hashes `word` with traditional DES crypt using the salt in `setting`."
+   if setting.len < 2 { return "" }
+   def salt = str.str_slice(setting, 0, 2)
+   def salt_bits = _decode6_n(salt, 0, 2)
+   if salt_bits < 0 { return "" }
+   def block = _des_run(_des_key_chunk(word, 0), salt_bits, 12, 25)
+   salt + _des_hash64(block)
+}
+
+fn crypt_bsdi(str word, str setting) str {
+   "Hashes `word` with BSDi extended DES crypt; `setting` is `_` + 4 count chars + 4 salt chars."
+   if setting.len < 9 || load8(setting, 0) != 95 { return "" }
+   def count = _decode6_n(setting, 1, 4)
+   def salt_bits = _decode6_n(setting, 5, 4)
+   if count <= 0 || salt_bits < 0 { return "" }
+   mut key = _des_key_chunk(word, 0)
+   mut off = 8
+   while off < word.len {
+      key = _des_run(key, 0, 0, 1)
+      def chunk = _des_key_chunk(word, off)
+      mut i = 0
+      while i < 8 {
+         key[i] = key[i] ^ chunk[i]
+         i += 1
+      }
+      off += 8
+   }
+   def block = _des_run(key, salt_bits, 24, count)
+   str.str_slice(setting, 0, 9) + _des_hash64(block)
+}
+
+fn crypt_bigcrypt(str word, str setting) str {
+   "Hashes `word` with bigcrypt: DES over successive 8-byte chunks, each salted by the previous hash."
+   if setting.len < 2 { return "" }
+   mut salt = str.str_slice(setting, 0, 2)
+   mut out = salt
+   mut off = 0
+   mut chunks = 0
+   while (off < word.len || chunks == 0) && chunks < 16 {
+      def sb = _decode6_n(salt, 0, 2)
+      if sb < 0 { return "" }
+      def h = _des_hash64(_des_run(_des_key_chunk(word, off), sb, 12, 25))
+      out = out + h
+      salt = str.str_slice(h, 0, 2)
+      off += 8
+      chunks += 1
+   }
+   out
+}
+
+fn _utf16le(str word) list {
+   mut out = []
+   mut i = 0
+   while i < word.len {
+      def b = load8(word, i)
+      mut cp = b
+      mut n = 0
+      if b >= 240 { cp = b & 7 n = 3 }
+      else if b >= 224 { cp = b & 15 n = 2 }
+      else if b >= 192 { cp = b & 31 n = 1 }
+      i += 1
+      while n > 0 && i < word.len {
+         cp = (cp << 6) | (load8(word, i) & 63)
+         i += 1
+         n -= 1
+      }
+      if cp >= 65536 {
+         def v = cp - 65536
+         def hi = 55296 + (v >> 10)
+         def lo = 56320 + (v & 1023)
+         out = out.append(hi & 255).append(hi >> 8).append(lo & 255).append(lo >> 8)
+      } else {
+         out = out.append(cp & 255).append(cp >> 8)
+      }
+   }
+   out
+}
+
+fn crypt_nt(str word, str setting) str {
+   "Hashes `word` with the NT scheme (`$3$` + `$` + MD4 of UTF-16LE hex)."
+   if !str.startswith(setting, "$3$") { return "" }
+   "$3$$" + hash.md4_hex(_utf16le(word))
+}
+
 fn crypt_hash(str word, str setting) str {
    "Hashes `word` with the scheme named by the prefix of `setting`."
    if str.startswith(setting, "$1$") { return crypt_md5(word, setting) }
    if str.startswith(setting, "$5$") { return crypt_sha256(word, setting) }
    if str.startswith(setting, "$6$") { return crypt_sha512(word, setting) }
+   if str.startswith(setting, "$3$") { return crypt_nt(word, setting) }
    if setting.len > 0 && load8(setting, 0) == 36 { return "" }
+   if setting.len > 0 && load8(setting, 0) == 95 { return crypt_bsdi(word, setting) }
+   if setting.len > 13 { return crypt_bigcrypt(word, setting) }
    crypt_des(word, setting)
 }

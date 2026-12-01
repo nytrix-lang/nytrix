@@ -531,7 +531,8 @@ fn decode_bytes(any data, any ext="") any {
    }
    mut int chunk = 0
    mut int previous_chunk_pos = -1
-   mut chunk_rows_seen = []
+   def chunk_rows_seen = zalloc(chunk_count + 1)
+   if !chunk_rows_seen { return _set_error("EXR allocation failed") }
    while chunk < chunk_count {
       def chunk_pos = _u64(data, offset_table + chunk*8)
       if chunk_pos < chunks_start || chunk_pos > data.len - 8 { return _set_error("invalid EXR chunk offset") }
@@ -552,12 +553,8 @@ fn decode_bytes(any data, any ext="") any {
       ;; decreasing-Y order and their offsets therefore run backwards.
       def slot = (y - ymin) / lines
       if slot >= chunk_count { return _set_error("invalid EXR chunk scanline") }
-      mut int seen = 0
-      while seen < chunk_rows_seen.len {
-         if int(chunk_rows_seen[seen]) == slot { return _set_error("duplicate EXR scanline chunk") }
-         seen += 1
-      }
-      chunk_rows_seen = append(chunk_rows_seen, slot)
+      if load8(chunk_rows_seen, slot) != 0 { free(chunk_rows_seen) return _set_error("duplicate EXR scanline chunk") }
+      store8(chunk_rows_seen, 1, slot)
       def rows = min(lines, ymax - y + 1)
       def expected = row_bytes * rows
       def packed_start = chunk_pos + 8
@@ -604,6 +601,7 @@ fn decode_bytes(any data, any ext="") any {
    if !fresh_ptr {
       return _set_error("out of memory finalizing EXR RGBA8 pixels")
    }
+   free(chunk_rows_seen)
    def fresh = init_str(fresh_ptr, rgba_len)
    if !fresh {
       free(fresh_ptr)

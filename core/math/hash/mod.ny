@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, sha512_into, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -226,17 +226,35 @@ fn _sha512_rotlo(int hi, int lo, int n) int {
 def _SHA512_KHI = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298, 3391569614, 3515267271, 3940187606, 4118630271, 116418474, 174292421, 289380356, 460393269, 685471733, 852142971, 1017036298, 1126000580, 1288033470, 1501505948, 1607167915, 1816402316]
 def _SHA512_KLO = [3609767458, 602891725, 3964484399, 2173295548, 4081628472, 3053834265, 2937671579, 3664609560, 2734883394, 1164996542, 1323610764, 3590304994, 4068182383, 991336113, 633803317, 3479774868, 2666613458, 944711139, 2341262773, 2007800933, 1495990901, 1856431235, 3175218132, 2198950837, 3999719339, 766784016, 2566594879, 3203337956, 1034457026, 2466948901, 3758326383, 168717936, 1188179964, 1546045734, 1522805485, 2643833823, 2343527390, 1014477480, 1206759142, 344077627, 1290863460, 3158454273, 3505952657, 106217008, 3606008344, 1432725776, 1467031594, 851169720, 3100823752, 1363258195, 3750685593, 3785050280, 3318307427, 3812723403, 2003034995, 3602036899, 1575990012, 1125592928, 2716904306, 442776044, 593698344, 3733110249, 2999351573, 3815920427, 3928383900, 566280711, 3454069534, 4000239992, 1914138554, 2731055270, 3203993006, 320620315, 587496836, 1086792851, 365543100, 2618297676, 3409855158, 4234509866, 987167468, 1246189591]
 
-fn _sha512_digest_ptr(ptr data, int n) list {
-   if n < 0 || (!data && n > 0) || n > 9223372036854775680 { return [] }
+def _SHA512_IHI = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+def _SHA512_ILO = [4089235720, 2227873595, 4271175723, 1595750129, 2917565137, 725511199, 4215389547, 327033209]
+
+mut _sha512_k_mem = 0
+
+fn _sha512_ktab() int {
+   if _sha512_k_mem { return _sha512_k_mem }
+   def t = malloc(640)
+   mut i = 0
+   while i < 80 {
+      store32(t, int(_SHA512_KHI[i]), i * 8)
+      store32(t, int(_SHA512_KLO[i]), i * 8 + 4)
+      i += 1
+   }
+   _sha512_k_mem = t
+   t
+}
+
+fn _sha512_core(ptr data, int n, ptr out_mem) bool {
+   if n < 0 || (!data && n > 0) || n > 9223372036854775680 { return false }
    def size = ((n + 16) / 128 + 1) * 128
    def buf = zalloc(size)
    def w = malloc(640)
    def h = malloc(64)
    if !buf || !w || !h {
       free(buf, w, h)
-      return []
+      return false
    }
-   if n > 0 { __copy_mem(buf, data, n) }
+   if n > 0 { memcpy(buf, data, n) }
    store8(buf, 128, n)
    mut bits = n * 8
    mut i = 0
@@ -245,13 +263,17 @@ fn _sha512_digest_ptr(ptr data, int n) list {
       bits = bits >> 8
       i += 1
    }
-   def initial_hi = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-   def initial_lo = [4089235720, 2227873595, 4271175723, 1595750129, 2917565137, 725511199, 4215389547, 327033209]
    i = 0
    while i < 8 {
-      store32(h, int(initial_hi[i]), i * 8)
-      store32(h, int(initial_lo[i]), i * 8 + 4)
+      store32(h, int(_SHA512_IHI[i]), i * 8)
+      store32(h, int(_SHA512_ILO[i]), i * 8 + 4)
       i += 1
+   }
+   def ktab = _sha512_ktab()
+   def fin = malloc(128)
+   if !fin {
+      free(buf, w, h)
+      return false
    }
    mut off = 0
    while off < size {
@@ -300,9 +322,9 @@ fn _sha512_digest_ptr(ptr data, int n) list {
          def s1l = _sha512_rotlo(eh, el, 14) ^ _sha512_rotlo(eh, el, 18) ^ _sha512_rotlo(eh, el, 41)
          def chh = (eh & fh) ^ ((~eh) & gh)
          def chl = (el & fl) ^ ((~el) & gl)
-         def low1 = zl + s1l + chl + int(_SHA512_KLO[i]) + load32(w, i * 8 + 4)
+         def low1 = zl + s1l + chl + load32(ktab, i * 8 + 4) + load32(w, i * 8 + 4)
          def t1l = low1 & 0xFFFFFFFF
-         def t1h = (zh + s1h + chh + int(_SHA512_KHI[i]) + load32(w, i * 8) + (low1 >> 32)) & 0xFFFFFFFF
+         def t1h = (zh + s1h + chh + load32(ktab, i * 8) + load32(w, i * 8) + (low1 >> 32)) & 0xFFFFFFFF
          def s0h = _sha512_rothi(ah, al, 28) ^ _sha512_rothi(ah, al, 34) ^ _sha512_rothi(ah, al, 39)
          def s0l = _sha512_rotlo(ah, al, 28) ^ _sha512_rotlo(ah, al, 34) ^ _sha512_rotlo(ah, al, 39)
          def mah = (ah & bh) ^ (ah & ch) ^ (bh & ch)
@@ -324,33 +346,53 @@ fn _sha512_digest_ptr(ptr data, int n) list {
          al = newal & 0xFFFFFFFF
          i += 1
       }
-      def hi = [ah,bh,ch,dh,eh,fh,gh,zh]
-      def lo = [al,bl,cl,dl,el,fl,gl,zl]
+      store32(fin, ah, 0) store32(fin, al, 4)
+      store32(fin, bh, 8) store32(fin, bl, 12)
+      store32(fin, ch, 16) store32(fin, cl, 20)
+      store32(fin, dh, 24) store32(fin, dl, 28)
+      store32(fin, eh, 32) store32(fin, el, 36)
+      store32(fin, fh, 40) store32(fin, fl, 44)
+      store32(fin, gh, 48) store32(fin, gl, 52)
+      store32(fin, zh, 56) store32(fin, zl, 60)
       i = 0
       while i < 8 {
-         def low = load32(h, i * 8 + 4) + int(lo[i])
+         def low = load32(h, i * 8 + 4) + load32(fin, i * 8 + 4)
          store32(h, low & 0xFFFFFFFF, i * 8 + 4)
-         store32(h, (load32(h, i * 8) + int(hi[i]) + (low >> 32)) & 0xFFFFFFFF, i * 8)
+         store32(h, (load32(h, i * 8) + load32(fin, i * 8) + (low >> 32)) & 0xFFFFFFFF, i * 8)
          i += 1
       }
       off += 128
    }
-   mut out = list(0)
    i = 0
    while i < 8 {
       def top = load32(h, i * 8)
       def bottom = load32(h, i * 8 + 4)
-      out = out.append((top >> 24) & 255)
-      out = out.append((top >> 16) & 255)
-      out = out.append((top >> 8) & 255)
-      out = out.append(top & 255)
-      out = out.append((bottom >> 24) & 255)
-      out = out.append((bottom >> 16) & 255)
-      out = out.append((bottom >> 8) & 255)
-      out = out.append(bottom & 255)
+      def o = i * 8
+      store8(out_mem, (top >> 24) & 255, o)
+      store8(out_mem, (top >> 16) & 255, o + 1)
+      store8(out_mem, (top >> 8) & 255, o + 2)
+      store8(out_mem, top & 255, o + 3)
+      store8(out_mem, (bottom >> 24) & 255, o + 4)
+      store8(out_mem, (bottom >> 16) & 255, o + 5)
+      store8(out_mem, (bottom >> 8) & 255, o + 6)
+      store8(out_mem, bottom & 255, o + 7)
       i += 1
    }
-   free(buf, w, h)
+   free(buf, w, h, fin)
+   true
+}
+
+fn sha512_into(ptr data, int n, ptr out_mem) bool { _sha512_core(data, n, out_mem) }
+
+fn _sha512_digest_ptr(ptr data, int n) list {
+   def mem = malloc(64)
+   if !mem { return [] }
+   if !_sha512_core(data, n, mem) {
+      free(mem)
+      return []
+   }
+   def out = _mem_to_list(mem, 64)
+   free(mem)
    out
 }
 

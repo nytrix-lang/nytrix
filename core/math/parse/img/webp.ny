@@ -9,6 +9,7 @@
 ;; the system libwebpdemux instead, for byte-for-byte A/B comparisons.
 module core.math.parse.img.webp(decode, decode_frames, encode, encode_lossy)
 use core
+use core.str as str
 use core.os.ffi as ffi
 use core.math.parse.data.vp8 as vp8
 
@@ -358,7 +359,7 @@ fn _c_lib_requested() bool {
    "True when NYTRIX_C_LIB requests libwebp(or `all`)."
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return false }
-   def v = lower(raw)
+   def v = str.lower(raw)
    v == "1" || v == "all" || v.contains("libwebp")
 }
 
