@@ -14,7 +14,7 @@ use core.math.parse.img.svg as svg
 
 mut dict _cache = dict(32)
 mut dict _sprite_cache = dict(64)
-mut _atlas = 0
+mut any _atlas = 0
 
 fn _ensure_caches() int {
    if !is_dict(_cache) { _cache = dict(32) }

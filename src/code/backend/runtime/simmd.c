@@ -2414,8 +2414,9 @@ typedef struct {
   uint32_t n, p;
   uint64_t g;
   uint32_t pinv, r2, ninv_r2, ninv_r1; /* n^-1 * R^2 and n^-1 * R mod p */
-  uint32_t *tw, *itw;
-  uint32_t *swap_i, *swap_j;
+  uint32_t *tw, *tw_p, *itw, *itw_p;
+  uint32_t *swaps; /* packed (i, j) pairs for bit-reversal */
+  uint32_t *scratch_a, *scratch_b;
   uint32_t nswap;
   int valid;
 } rt_ntt_plan_t;
@@ -2423,12 +2424,31 @@ typedef struct {
 #define RT_NTT_PLAN_SLOTS 4
 static __thread rt_ntt_plan_t rt_ntt_plans[RT_NTT_PLAN_SLOTS];
 static __thread unsigned rt_ntt_plan_next;
+static int rt_ntt_avx2_cached = -1;
+
+static inline int rt_ntt_has_avx2(void) {
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  int v = rt_ntt_avx2_cached;
+  if (__builtin_expect(v < 0, 0)) {
+    __builtin_cpu_init();
+    v = __builtin_cpu_supports("avx2") ? 1 : 0;
+    rt_ntt_avx2_cached = v;
+  }
+  return v;
+#else
+  return 0;
+#endif
+}
 
 static void rt_ntt_plan_free(rt_ntt_plan_t *pl) {
   free(pl->tw);
+  free(pl->tw_p);
   free(pl->itw);
-  free(pl->swap_i);
-  free(pl->swap_j);
+  free(pl->itw_p);
+  free(pl->swaps);
+  free(pl->scratch_a);
+  free(pl->scratch_b);
   memset(pl, 0, sizeof(*pl));
 }
 
@@ -2453,10 +2473,11 @@ static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
   pl->ninv_r2 = rt_ntt_mulmod(ninv, pl->r2, p);
   pl->ninv_r1 = rt_ntt_mont(pl->ninv_r2, pl->pinv, p, 1);
   pl->tw = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
+  pl->tw_p = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
   pl->itw = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
-  pl->swap_i = (uint32_t *)malloc((size_t)(n / 2 + 1) * sizeof(uint32_t));
-  pl->swap_j = (uint32_t *)malloc((size_t)(n / 2 + 1) * sizeof(uint32_t));
-  if (!pl->tw || !pl->itw || !pl->swap_i || !pl->swap_j) {
+  pl->itw_p = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
+  pl->swaps = (uint32_t *)malloc((size_t)(n + 2) * sizeof(uint32_t));
+  if (!pl->tw || !pl->tw_p || !pl->itw || !pl->itw_p || !pl->swaps) {
     rt_ntt_plan_free(pl);
     return NULL;
   }
@@ -2467,8 +2488,12 @@ static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
     uint32_t wi = rt_ntt_powmod(gi, n / len, p);
     uint32_t c = 1, ci = 1;
     for (uint32_t j = 0; j < half; j++) {
-      pl->tw[half + j] = rt_ntt_mont(c, pl->pinv, p, pl->r2);
-      pl->itw[half + j] = rt_ntt_mont(ci, pl->pinv, p, pl->r2);
+      uint32_t tm = rt_ntt_mont(c, pl->pinv, p, pl->r2);
+      uint32_t itm = rt_ntt_mont(ci, pl->pinv, p, pl->r2);
+      pl->tw[half + j] = tm;
+      pl->tw_p[half + j] = tm * pl->pinv;
+      pl->itw[half + j] = itm;
+      pl->itw_p[half + j] = itm * pl->pinv;
       c = rt_ntt_mulmod(c, w, p);
       ci = rt_ntt_mulmod(ci, wi, p);
     }
@@ -2480,8 +2505,8 @@ static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
       j ^= bit;
     j ^= bit;
     if (i < j) {
-      pl->swap_i[pl->nswap] = i;
-      pl->swap_j[pl->nswap] = j;
+      pl->swaps[pl->nswap * 2] = i;
+      pl->swaps[pl->nswap * 2 + 1] = j;
       pl->nswap++;
     }
   }
@@ -2493,8 +2518,39 @@ static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
     (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2"))) static inline __m256i
 rt_ntt_cond_sub(__m256i x, __m256i vp) {
-  __m256i mx = _mm256_max_epu32(x, vp);
-  return _mm256_sub_epi32(x, _mm256_and_si256(_mm256_cmpeq_epi32(mx, x), vp));
+  return _mm256_min_epu32(x, _mm256_sub_epi32(x, vp));
+}
+
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_add8(__m256i u, __m256i v, __m256i vp) {
+  __m256i s = _mm256_add_epi32(u, v);
+  return _mm256_min_epu32(s, _mm256_sub_epi32(s, vp));
+}
+
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_sub8(__m256i u, __m256i v, __m256i vp) {
+  __m256i d = _mm256_sub_epi32(u, v);
+  return _mm256_min_epu32(d, _mm256_add_epi32(d, vp));
+}
+
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_mont8_pre_lazy(__m256i a, __m256i b, __m256i bp, __m256i vp) {
+  __m256i a_odd = _mm256_srli_epi64(a, 32);
+  __m256i b_odd = _mm256_srli_epi64(b, 32);
+  __m256i bp_odd = _mm256_srli_epi64(bp, 32);
+  __m256i t_even = _mm256_mul_epu32(a, b);
+  __m256i m_even = _mm256_mul_epu32(a, bp);
+  __m256i t_odd = _mm256_mul_epu32(a_odd, b_odd);
+  __m256i m_odd = _mm256_mul_epu32(a_odd, bp_odd);
+  __m256i u_even = _mm256_srli_epi64(
+      _mm256_add_epi64(t_even, _mm256_mul_epu32(m_even, vp)), 32);
+  __m256i u_odd = _mm256_add_epi64(t_odd, _mm256_mul_epu32(m_odd, vp));
+  return _mm256_blend_epi32(u_even, u_odd, 0xAA);
+}
+
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_mont8_pre(__m256i a, __m256i b, __m256i bp, __m256i vp) {
+  return rt_ntt_cond_sub(rt_ntt_mont8_pre_lazy(a, b, bp, vp), vp);
 }
 
 __attribute__((target("avx2"))) static inline __m256i
@@ -2511,23 +2567,137 @@ rt_ntt_mont8(__m256i a, __m256i b, __m256i vp, __m256i vpinv) {
   return rt_ntt_cond_sub(_mm256_blend_epi32(u_even, u_odd, 0xAA), vp);
 }
 
-/* Two layers (half = h and 2h) fused per pass over memory: radix-4 DIT. */
+/* Fused AVX2 small DIT layers (half = 1, 2, 4) in one register pass (n >= 8). */
+__attribute__((target("avx2"))) static void
+rt_ntt_dit_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
+                      const uint32_t *tw_p, uint32_t p) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i w2 = _mm256_setr_epi32((int)tw[2], (int)tw[3], (int)tw[2], (int)tw[3],
+                                 (int)tw[2], (int)tw[3], (int)tw[2], (int)tw[3]);
+  __m256i w2p = _mm256_setr_epi32((int)tw_p[2], (int)tw_p[3], (int)tw_p[2], (int)tw_p[3],
+                                  (int)tw_p[2], (int)tw_p[3], (int)tw_p[2], (int)tw_p[3]);
+  __m256i w4 = _mm256_setr_epi32((int)tw[4], (int)tw[5], (int)tw[6], (int)tw[7],
+                                 (int)tw[4], (int)tw[5], (int)tw[6], (int)tw[7]);
+  __m256i w4p = _mm256_setr_epi32((int)tw_p[4], (int)tw_p[5], (int)tw_p[6], (int)tw_p[7],
+                                  (int)tw_p[4], (int)tw_p[5], (int)tw_p[6], (int)tw_p[7]);
+  for (size_t i = 0; i < n; i += 8) {
+    __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(a + i));
+    /* half = 1 */
+    __m256i ev = _mm256_shuffle_epi32(x, 0xA0);
+    __m256i od = _mm256_shuffle_epi32(x, 0xF5);
+    x = _mm256_blend_epi32(rt_ntt_add8(ev, od, vp), rt_ntt_sub8(ev, od, vp), 0xAA);
+    /* half = 2 */
+    __m256i lo2 = _mm256_shuffle_epi32(x, 0x44);
+    __m256i hi2 = _mm256_shuffle_epi32(x, 0xEE);
+    __m256i v2 = rt_ntt_mont8_pre(hi2, w2, w2p, vp);
+    x = _mm256_blend_epi32(rt_ntt_add8(lo2, v2, vp), rt_ntt_sub8(lo2, v2, vp), 0xCC);
+    /* half = 4 */
+    __m256i lo4 = _mm256_permute2x128_si256(x, x, 0x00);
+    __m256i hi4 = _mm256_permute2x128_si256(x, x, 0x11);
+    __m256i v4 = rt_ntt_mont8_pre(hi4, w4, w4p, vp);
+    x = _mm256_blend_epi32(rt_ntt_add8(lo4, v4, vp), rt_ntt_sub8(lo4, v4, vp), 0xF0);
+    _mm256_storeu_si256((__m256i *)(void *)(a + i), x);
+  }
+}
+
+/* Fused AVX2 small DIF layers (half = 4, 2, 1) in one register pass (n >= 8). */
+__attribute__((target("avx2"))) static void
+rt_ntt_dif_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
+                      const uint32_t *tw_p, uint32_t p) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i w4 = _mm256_setr_epi32((int)tw[4], (int)tw[5], (int)tw[6], (int)tw[7],
+                                 (int)tw[4], (int)tw[5], (int)tw[6], (int)tw[7]);
+  __m256i w4p = _mm256_setr_epi32((int)tw_p[4], (int)tw_p[5], (int)tw_p[6], (int)tw_p[7],
+                                  (int)tw_p[4], (int)tw_p[5], (int)tw_p[6], (int)tw_p[7]);
+  __m256i w2 = _mm256_setr_epi32((int)tw[2], (int)tw[3], (int)tw[2], (int)tw[3],
+                                 (int)tw[2], (int)tw[3], (int)tw[2], (int)tw[3]);
+  __m256i w2p = _mm256_setr_epi32((int)tw_p[2], (int)tw_p[3], (int)tw_p[2], (int)tw_p[3],
+                                  (int)tw_p[2], (int)tw_p[3], (int)tw_p[2], (int)tw_p[3]);
+  for (size_t i = 0; i < n; i += 8) {
+    __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(a + i));
+    /* half = 4 */
+    __m256i lo4 = _mm256_permute2x128_si256(x, x, 0x00);
+    __m256i hi4 = _mm256_permute2x128_si256(x, x, 0x11);
+    __m256i d4 = rt_ntt_mont8_pre(rt_ntt_sub8(lo4, hi4, vp), w4, w4p, vp);
+    x = _mm256_blend_epi32(rt_ntt_add8(lo4, hi4, vp), d4, 0xF0);
+    /* half = 2 */
+    __m256i lo2 = _mm256_shuffle_epi32(x, 0x44);
+    __m256i hi2 = _mm256_shuffle_epi32(x, 0xEE);
+    __m256i d2 = rt_ntt_mont8_pre(rt_ntt_sub8(lo2, hi2, vp), w2, w2p, vp);
+    x = _mm256_blend_epi32(rt_ntt_add8(lo2, hi2, vp), d2, 0xCC);
+    /* half = 1 */
+    __m256i ev = _mm256_shuffle_epi32(x, 0xA0);
+    __m256i od = _mm256_shuffle_epi32(x, 0xF5);
+    x = _mm256_blend_epi32(rt_ntt_add8(ev, od, vp), rt_ntt_sub8(ev, od, vp), 0xAA);
+    _mm256_storeu_si256((__m256i *)(void *)(a + i), x);
+  }
+}
+
+/* Two layers (half = h and 2h) fused per pass over memory: radix-4 DIT.
+ * When p < 2^30, inputs/outputs stay in [0, 2p) (Harvey lazy Montgomery),
+ * eliminating 12 of 18 conditional reductions per radix-4 butterfly. */
 __attribute__((target("avx2"))) static void
 rt_ntt_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
-                   uint32_t p, uint32_t pinv, int two) {
+                   const uint32_t *tw_p, uint32_t p, int two, int lazy) {
   __m256i vp = _mm256_set1_epi32((int)p);
-  __m256i vpinv = _mm256_set1_epi32((int)pinv);
+  __m256i v2p = _mm256_set1_epi32((int)(p * 2u));
   if (!two) {
+    if (lazy) {
+      for (size_t i = 0; i < n; i += 2 * h)
+        for (size_t j = 0; j < h; j += 8) {
+          __m256i u = rt_ntt_cond_sub(
+              _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j)), v2p);
+          __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+          __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+          __m256i wp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+          __m256i v = rt_ntt_mont8_pre_lazy(v0, w, wp, vp);
+          _mm256_storeu_si256((__m256i *)(void *)(a + i + j), _mm256_add_epi32(u, v));
+          _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h),
+                              _mm256_sub_epi32(_mm256_add_epi32(u, v2p), v));
+        }
+      return;
+    }
     for (size_t i = 0; i < n; i += 2 * h)
       for (size_t j = 0; j < h; j += 8) {
         __m256i u = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
         __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
         __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
-        __m256i v = rt_ntt_mont8(v0, w, vp, vpinv);
-        __m256i s = rt_ntt_cond_sub(_mm256_add_epi32(u, v), vp);
-        __m256i d = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(u, v), vp), vp);
-        _mm256_storeu_si256((__m256i *)(void *)(a + i + j), s);
-        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), d);
+        __m256i wp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+        __m256i v = rt_ntt_mont8_pre(v0, w, wp, vp);
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_add8(u, v, vp));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), rt_ntt_sub8(u, v, vp));
+      }
+    return;
+  }
+  if (lazy) {
+    for (size_t i = 0; i < n; i += 4 * h)
+      for (size_t j = 0; j < h; j += 8) {
+        __m256i x0 = rt_ntt_cond_sub(
+            _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j)), v2p);
+        __m256i x1 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+        __m256i x2 = rt_ntt_cond_sub(
+            _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 2 * h)), v2p);
+        __m256i x3 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 3 * h));
+        __m256i w1 = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+        __m256i w1p = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+        __m256i v1 = rt_ntt_mont8_pre_lazy(x1, w1, w1p, vp);
+        __m256i v3 = rt_ntt_mont8_pre_lazy(x3, w1, w1p, vp);
+        __m256i y0 = rt_ntt_cond_sub(_mm256_add_epi32(x0, v1), v2p);
+        __m256i y1 = rt_ntt_cond_sub(_mm256_sub_epi32(_mm256_add_epi32(x0, v2p), v1), v2p);
+        __m256i y2 = _mm256_add_epi32(x2, v3);
+        __m256i y3 = _mm256_sub_epi32(_mm256_add_epi32(x2, v2p), v3);
+        __m256i wa = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 2 * h + j));
+        __m256i wap = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 2 * h + j));
+        __m256i wb = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 3 * h + j));
+        __m256i wbp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 3 * h + j));
+        __m256i va = rt_ntt_mont8_pre_lazy(y2, wa, wap, vp);
+        __m256i vb = rt_ntt_mont8_pre_lazy(y3, wb, wbp, vp);
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j), _mm256_add_epi32(y0, va));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 2 * h),
+                            _mm256_sub_epi32(_mm256_add_epi32(y0, v2p), va));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), _mm256_add_epi32(y1, vb));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 3 * h),
+                            _mm256_sub_epi32(_mm256_add_epi32(y1, v2p), vb));
       }
     return;
   }
@@ -2539,22 +2709,79 @@ rt_ntt_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
       __m256i x2 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 2 * h));
       __m256i x3 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 3 * h));
       __m256i w1 = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
-      /* layer h: pairs (x0,x1) and (x2,x3), same twiddle */
-      __m256i v1 = rt_ntt_mont8(x1, w1, vp, vpinv);
-      __m256i v3 = rt_ntt_mont8(x3, w1, vp, vpinv);
-      __m256i y0 = rt_ntt_cond_sub(_mm256_add_epi32(x0, v1), vp);
-      __m256i y1 = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(x0, v1), vp), vp);
-      __m256i y2 = rt_ntt_cond_sub(_mm256_add_epi32(x2, v3), vp);
-      __m256i y3 = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(x2, v3), vp), vp);
-      /* layer 2h: pairs (y0,y2) with tw[2h+j], (y1,y3) with tw[2h+h+j] */
+      __m256i w1p = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+      __m256i v1 = rt_ntt_mont8_pre(x1, w1, w1p, vp);
+      __m256i v3 = rt_ntt_mont8_pre(x3, w1, w1p, vp);
+      __m256i y0 = rt_ntt_add8(x0, v1, vp);
+      __m256i y1 = rt_ntt_sub8(x0, v1, vp);
+      __m256i y2 = rt_ntt_add8(x2, v3, vp);
+      __m256i y3 = rt_ntt_sub8(x2, v3, vp);
       __m256i wa = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 2 * h + j));
+      __m256i wap = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 2 * h + j));
       __m256i wb = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 3 * h + j));
-      __m256i va = rt_ntt_mont8(y2, wa, vp, vpinv);
-      __m256i vb = rt_ntt_mont8(y3, wb, vp, vpinv);
-      _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_cond_sub(_mm256_add_epi32(y0, va), vp));
-      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 2 * h), rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(y0, va), vp), vp));
-      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), rt_ntt_cond_sub(_mm256_add_epi32(y1, vb), vp));
-      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 3 * h), rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(y1, vb), vp), vp));
+      __m256i wbp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 3 * h + j));
+      __m256i va = rt_ntt_mont8_pre(y2, wa, wap, vp);
+      __m256i vb = rt_ntt_mont8_pre(y3, wb, wbp, vp);
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_add8(y0, va, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 2 * h), rt_ntt_sub8(y0, va, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), rt_ntt_add8(y1, vb, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 3 * h), rt_ntt_sub8(y1, vb, vp));
+    }
+}
+
+__attribute__((target("avx2"))) static void
+rt_ntt_reduce_avx2(uint32_t *x, size_t n, uint32_t p) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i v2p = _mm256_set1_epi32((int)(p * 2u));
+  for (size_t i = 0; i < n; i += 8) {
+    __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(x + i));
+    a = rt_ntt_cond_sub(a, v2p);
+    a = rt_ntt_cond_sub(a, vp);
+    _mm256_storeu_si256((__m256i *)(void *)(x + i), a);
+  }
+}
+
+/* Two layers (half = 2h then h) fused per pass over memory: radix-4 DIF. */
+__attribute__((target("avx2"))) static void
+rt_ntt_dif_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
+                       const uint32_t *tw_p, uint32_t p, int two) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  if (!two) {
+    for (size_t i = 0; i < n; i += 2 * h)
+      for (size_t j = 0; j < h; j += 8) {
+        __m256i u = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
+        __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+        __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+        __m256i wp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_add8(u, v, vp));
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h),
+                            rt_ntt_mont8_pre(rt_ntt_sub8(u, v, vp), w, wp, vp));
+      }
+    return;
+  }
+  /* layers 2h then h on blocks of 4h */
+  for (size_t i = 0; i < n; i += 4 * h)
+    for (size_t j = 0; j < h; j += 8) {
+      __m256i x0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
+      __m256i x1 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+      __m256i x2 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 2 * h));
+      __m256i x3 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 3 * h));
+      __m256i wa = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 2 * h + j));
+      __m256i wap = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 2 * h + j));
+      __m256i wb = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 3 * h + j));
+      __m256i wbp = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + 3 * h + j));
+      __m256i y0 = rt_ntt_add8(x0, x2, vp);
+      __m256i y2 = rt_ntt_mont8_pre(rt_ntt_sub8(x0, x2, vp), wa, wap, vp);
+      __m256i y1 = rt_ntt_add8(x1, x3, vp);
+      __m256i y3 = rt_ntt_mont8_pre(rt_ntt_sub8(x1, x3, vp), wb, wbp, vp);
+      __m256i w1 = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+      __m256i w1p = _mm256_loadu_si256((const __m256i *)(const void *)(tw_p + h + j));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_add8(y0, y1, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h),
+                          rt_ntt_mont8_pre(rt_ntt_sub8(y0, y1, vp), w1, w1p, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 2 * h), rt_ntt_add8(y2, y3, vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 3 * h),
+                          rt_ntt_mont8_pre(rt_ntt_sub8(y2, y3, vp), w1, w1p, vp));
     }
 }
 
@@ -2562,12 +2789,12 @@ __attribute__((target("avx2"))) static void
 rt_ntt_scale_avx2(uint32_t *x, size_t n, uint32_t p, uint32_t pinv,
                   uint32_t c) {
   __m256i vp = _mm256_set1_epi32((int)p);
-  __m256i vpinv = _mm256_set1_epi32((int)pinv);
   __m256i vc = _mm256_set1_epi32((int)c);
+  __m256i vcp = _mm256_set1_epi32((int)(c * pinv));
   size_t i = 0;
   for (; i + 8 <= n; i += 8) {
     __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(x + i));
-    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8(a, vc, vp, vpinv));
+    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8_pre(a, vc, vcp, vp));
   }
   for (; i < n; i++)
     x[i] = rt_ntt_mont(x[i], pinv, p, c);
@@ -2579,36 +2806,46 @@ rt_ntt_pointwise_avx2(uint32_t *x, const uint32_t *y, size_t n, uint32_t p,
   __m256i vp = _mm256_set1_epi32((int)p);
   __m256i vpinv = _mm256_set1_epi32((int)pinv);
   __m256i vc = _mm256_set1_epi32((int)c);
+  __m256i vcp = _mm256_set1_epi32((int)(c * pinv));
   size_t i = 0;
   for (; i + 8 <= n; i += 8) {
     __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(x + i));
     __m256i b = _mm256_loadu_si256((const __m256i *)(const void *)(y + i));
     __m256i u = rt_ntt_mont8(a, b, vp, vpinv);
-    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8(u, vc, vp, vpinv));
+    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8_pre(u, vc, vcp, vp));
   }
   for (; i < n; i++)
     x[i] = rt_ntt_mont(rt_ntt_mont(x[i], pinv, p, y[i]), pinv, p, c);
 }
 #endif
 
-static void rt_ntt_run(rt_ntt_plan_t *pl, uint32_t *a, int inverse) {
+static void rt_ntt_dit_nobitrev(rt_ntt_plan_t *pl, uint32_t *a, int inverse,
+                                int skip_final_reduce) {
   uint32_t n = pl->n, p = pl->p, pinv = pl->pinv;
   const uint32_t *tw = inverse ? pl->itw : pl->tw;
-  for (uint32_t k = 0; k < pl->nswap; k++) {
-    uint32_t t = a[pl->swap_i[k]];
-    a[pl->swap_i[k]] = a[pl->swap_j[k]];
-    a[pl->swap_j[k]] = t;
-  }
+  const uint32_t *tw_p = inverse ? pl->itw_p : pl->tw_p;
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
     (defined(__GNUC__) || defined(__clang__))
-  __builtin_cpu_init();
-  int have_avx2 = __builtin_cpu_supports("avx2");
-#else
-  int have_avx2 = 0;
+  if (rt_ntt_has_avx2() && n >= 8) {
+    int lazy = (p < (1u << 30)) ? 1 : 0;
+    rt_ntt_dit_small_avx2(a, n, tw, tw_p, p);
+    uint32_t half = 8;
+    while (half < n) {
+      if (half * 2 < n) {
+        rt_ntt_layers_avx2(a, n, half, tw, tw_p, p, 1, lazy);
+        half <<= 2;
+      } else {
+        rt_ntt_layers_avx2(a, n, half, tw, tw_p, p, 0, lazy);
+        half <<= 1;
+      }
+    }
+    if (lazy && !skip_final_reduce)
+      rt_ntt_reduce_avx2(a, n, p);
+    return;
+  }
 #endif
-  uint32_t half = 1;
-  /* scalar layers while the half-size is below the vector width */
-  for (; half < 8 && half < n; half <<= 1) {
+  (void)skip_final_reduce;
+  for (uint32_t half = 1; half < n; half <<= 1)
     for (uint32_t i = 0; i < n; i += 2 * half)
       for (uint32_t j = 0; j < half; j++) {
         uint32_t u = a[i + j];
@@ -2623,27 +2860,34 @@ static void rt_ntt_run(rt_ntt_plan_t *pl, uint32_t *a, int inverse) {
         a[i + j] = s;
         a[i + j + half] = d;
       }
-  }
+}
+
+static void rt_ntt_dif_nobitrev(rt_ntt_plan_t *pl, uint32_t *a, int inverse) {
+  uint32_t n = pl->n, p = pl->p, pinv = pl->pinv;
+  const uint32_t *tw = inverse ? pl->itw : pl->tw;
+  const uint32_t *tw_p = inverse ? pl->itw_p : pl->tw_p;
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
     (defined(__GNUC__) || defined(__clang__))
-  if (have_avx2) {
-    while (half < n) {
-      if (half * 2 < n) {
-        rt_ntt_layers_avx2(a, n, half, tw, p, pinv, 1);
-        half <<= 2;
+  if (rt_ntt_has_avx2() && n >= 8) {
+    uint32_t half = n >> 1;
+    while (half >= 8) {
+      if (half >= 16) {
+        rt_ntt_dif_layers_avx2(a, n, half >> 1, tw, tw_p, p, 1);
+        half >>= 2;
       } else {
-        rt_ntt_layers_avx2(a, n, half, tw, p, pinv, 0);
-        half <<= 1;
+        rt_ntt_dif_layers_avx2(a, n, half, tw, tw_p, p, 0);
+        half >>= 1;
       }
     }
+    rt_ntt_dif_small_avx2(a, n, tw, tw_p, p);
     return;
   }
 #endif
-  for (; half < n; half <<= 1)
+  for (uint32_t half = n >> 1; half >= 1; half >>= 1)
     for (uint32_t i = 0; i < n; i += 2 * half)
       for (uint32_t j = 0; j < half; j++) {
         uint32_t u = a[i + j];
-        uint32_t v = rt_ntt_mont(a[i + j + half], pinv, p, tw[half + j]);
+        uint32_t v = a[i + j + half];
         uint32_t s = u + v;
         if (s >= p)
           s -= p;
@@ -2651,8 +2895,21 @@ static void rt_ntt_run(rt_ntt_plan_t *pl, uint32_t *a, int inverse) {
         if (d >= p)
           d -= p;
         a[i + j] = s;
-        a[i + j + half] = d;
+        a[i + j + half] = half == 1 ? d : rt_ntt_mont(d, pinv, p, tw[half + j]);
       }
+}
+
+static void rt_ntt_run(rt_ntt_plan_t *pl, uint32_t *a, int inverse,
+                       int skip_final_reduce) {
+  const uint32_t *sw = pl->swaps;
+  uint32_t nsw = pl->nswap * 2;
+  for (uint32_t k = 0; k < nsw; k += 2) {
+    uint32_t si = sw[k], sj = sw[k + 1];
+    uint32_t t = a[si];
+    a[si] = a[sj];
+    a[sj] = t;
+  }
+  rt_ntt_dit_nobitrev(pl, a, inverse, skip_final_reduce);
 }
 
 static int rt_ntt_args_ok(uint32_t *a, size_t n, uint64_t p64) {
@@ -2673,19 +2930,16 @@ int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
   if (!rt_ntt_args_ok(a, n, p64))
     return rt_tag_v(0);
   uint32_t p = (uint32_t)p64;
-  /* The plan is keyed by the forward root; an inverse call passes g^-1 whose
-   * plan then holds the swapped twiddle roles, so key on whichever was given
-   * and always use the forward table of that key. */
   rt_ntt_plan_t *pl = rt_ntt_plan_get((uint32_t)n, p, g);
   if (!pl)
     return rt_tag_v(0);
-  rt_ntt_run(pl, a, 0);
+  /* When scaling by n^-1 right after, skip redundant final reduction because
+   * rt_ntt_scale_avx2 handles inputs in [0, 4p) and returns [0, p). */
+  rt_ntt_run(pl, a, 0, inverse && rt_ntt_has_avx2() && n >= 8 && p < (1u << 30));
   if (inverse) {
-    /* scale by 1/n: mont(x, n^-1 * R) = x * n^-1 */
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
     (defined(__GNUC__) || defined(__clang__))
-    __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2"))
+    if (rt_ntt_has_avx2())
       rt_ntt_scale_avx2(a, n, p, pl->pinv, pl->ninv_r1);
     else
 #endif
@@ -2697,8 +2951,9 @@ int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
 
 /* Fused polynomial multiplication mod p: out[0..na+nb-2] = a * b. g must be a
  * primitive n-th root of unity for n = next power of two >= na + nb - 1.
- * Two forward transforms, a Montgomery pointwise product with the 1/n factor
- * folded in, and one inverse transform, with no intermediate list traffic. */
+ * Uses DIF forward (natural -> bit-reversed), pointwise product with 1/n folded
+ * in, and DIT inverse (bit-reversed -> natural): zero bit-reversal passes and
+ * plan-cached scratch buffers. */
 int64_t rt_simmd_ntt_mul_u32_ptr(int64_t a_v, int64_t na_v, int64_t b_v,
                                  int64_t nb_v, int64_t out_v, int64_t p_v,
                                  int64_t g_v) {
@@ -2719,34 +2974,39 @@ int64_t rt_simmd_ntt_mul_u32_ptr(int64_t a_v, int64_t na_v, int64_t b_v,
   rt_ntt_plan_t *pl = rt_ntt_plan_get((uint32_t)n, p, g);
   if (!pl)
     return rt_tag_v(0);
-  uint32_t *fa = (uint32_t *)calloc(n, sizeof(uint32_t));
-  uint32_t *fb = (uint32_t *)calloc(n, sizeof(uint32_t));
-  if (!fa || !fb) {
-    free(fa);
-    free(fb);
+  if (!pl->scratch_a)
+    pl->scratch_a = (uint32_t *)malloc(n * sizeof(uint32_t));
+  if (!pl->scratch_b)
+    pl->scratch_b = (uint32_t *)malloc(n * sizeof(uint32_t));
+  if (!pl->scratch_a || !pl->scratch_b)
     return rt_tag_v(0);
+  uint32_t *fa = pl->scratch_a;
+  uint32_t *fb = pl->scratch_b;
+  for (size_t i = 0; i < na; i++) {
+    uint32_t v = a[i];
+    fa[i] = v < p ? v : v % p;
   }
-  for (size_t i = 0; i < na; i++)
-    fa[i] = a[i] % p;
-  for (size_t i = 0; i < nb; i++)
-    fb[i] = b[i] % p;
-  rt_ntt_run(pl, fa, 0);
-  rt_ntt_run(pl, fb, 0);
+  if (na < n)
+    memset(fa + na, 0, (n - na) * sizeof(uint32_t));
+  for (size_t i = 0; i < nb; i++) {
+    uint32_t v = b[i];
+    fb[i] = v < p ? v : v % p;
+  }
+  if (nb < n)
+    memset(fb + nb, 0, (n - nb) * sizeof(uint32_t));
+  rt_ntt_dif_nobitrev(pl, fa, 0);
+  rt_ntt_dif_nobitrev(pl, fb, 0);
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
     (defined(__GNUC__) || defined(__clang__))
-  __builtin_cpu_init();
-  if (__builtin_cpu_supports("avx2"))
+  if (rt_ntt_has_avx2())
     rt_ntt_pointwise_avx2(fa, fb, n, p, pl->pinv, pl->ninv_r2);
   else
 #endif
     for (size_t i = 0; i < n; i++)
       fa[i] = rt_ntt_mont(rt_ntt_mont(fa[i], pl->pinv, p, fb[i]), pl->pinv, p,
                           pl->ninv_r2);
-  /* inverse: transform with the inverse roots (1/n already applied above) */
-  rt_ntt_run(pl, fa, 1);
+  rt_ntt_dit_nobitrev(pl, fa, 1, 0);
   memcpy(out, fa, need * sizeof(uint32_t));
-  free(fa);
-  free(fb);
   return rt_tag_v(1);
 }
 

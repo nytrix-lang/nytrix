@@ -1,0 +1,19 @@
+shape tag_intrinsic_list_store {
+  family "runtime/language"
+  generator "regression"
+  features ["tagging", "list", "intrinsic"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_stdout "815035"
+  source ny <<'NY'
+use core
+fn make(int pid) any {
+   mut out = [0, 0, 0]
+   out[0] = __tag(pid)
+   out
+}
+def l = make(815035)
+print(to_str(l[0]))
+NY
+}

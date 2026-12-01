@@ -1,4 +1,5 @@
 shape powerpc64_portable_text_executes_control_flow_and_compares_i64 {
+  requires_tools "qemu-ppc64"
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "test", "powerpc64", "portable-text", "runtime",

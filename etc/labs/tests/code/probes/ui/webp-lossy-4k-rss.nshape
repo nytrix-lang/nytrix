@@ -1,0 +1,75 @@
+shape webp_lossy_4k_rss {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy 4k rss-budget]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-4K-RSS-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.math.parse.img.webp as webp
+
+fn proc_kb(str key) int {
+   def r = file_read("/proc/self/status")
+   if !is_ok(r) { return -1 }
+   def s = unwrap(r)
+   def kl = key.len
+   mut i = 0
+   while i + kl < s.len {
+      mut ok = true
+      mut j = 0
+      while j < kl {
+         if load8(s, i + j) != load8(key, j) { ok = false break }
+         j += 1
+      }
+      if ok {
+         mut p = i + kl
+         while p < s.len && (load8(s, p) < 48 || load8(s, p) > 57) { p += 1 }
+         mut val = 0
+         while p < s.len && load8(s, p) >= 48 && load8(s, p) <= 57 {
+            val = val * 10 + (load8(s, p) - 48)
+            p += 1
+         }
+         return val
+      }
+      while i < s.len && load8(s, i) != 10 { i += 1 }
+      i += 1
+   }
+   -1
+}
+
+def input = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-4k.webp")
+assert(is_ok(input), "4K VP8 fixture readable")
+def rss_before = proc_kb("VmRSS:")
+def img = webp.decode(unwrap(input))
+def hwm_after = proc_kb("VmHWM:")
+assert(is_dict(img), "native VP8 decodes 4K frame")
+assert(int(img.get("width")) == 3840 && int(img.get("height")) == 2160, "4K dimensions")
+def pixels = img.get("data")
+assert(is_str(pixels) && pixels.len == 3840 * 2160 * 4, "4K RGBA payload")
+
+fn check_pixel(str pixels, int x, int y, list expected) {
+   def offset = (y * 3840 + x) * 4
+   mut i = 0
+   while i < 4 {
+      def diff = int(load8(pixels, offset + i)) - int(expected[i])
+      assert(diff >= -2 && diff <= 2, "4K VP8 pixel matches Pillow reference")
+      i += 1
+   }
+}
+
+check_pixel(pixels, 0, 0, [0, 2, 141, 255])
+check_pixel(pixels, 1920, 1080, [120, 67, 139, 255])
+check_pixel(pixels, 3839, 2159, [240, 134, 140, 255])
+
+if rss_before > 0 && hwm_after > 0 {
+   def delta_mib = (hwm_after - rss_before) / 1024
+   assert(delta_mib <= 256, "4K VP8 decode RSS delta stays well under 512 MiB budget (got " + to_str(delta_mib) + " MiB)")
+}
+
+print("WEBP-LOSSY-4K-RSS-OK")
+NY
+}

@@ -1,0 +1,36 @@
+shape store64_raw_arithmetic {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "memory", "abi", "boxing"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "STORE64-RAW-OK"
+  source ny <<'NY'
+use core
+
+;; `def q = load64(...)` is semantically dynamic, but `q + 1` lowers to a raw
+;; add. store64 decoded that raw word again, so a counter kept at 0.
+fn bump(ptr p) {
+   def q = load64(p, 8)
+   store64(p, q + 1, 8)
+}
+
+fn advance(ptr p, int by) {
+   def at = load64(p, 0)
+   store64(p, at + by, 0)
+   store64(p, (load64(p, 16) << 8) | 7, 16)
+}
+
+def ptr p = zalloc(32)
+bump(p)
+bump(p)
+bump(p)
+assert(load64(p, 8) == 3, "store64 of an incremented load64 keeps the raw sum")
+advance(p, 5)
+advance(p, 5)
+assert(load64(p, 0) == 10 && load64(p, 16) == 0x0707, "store64 of raw arithmetic on loaded words")
+free(p)
+print("STORE64-RAW-OK")
+NY
+}

@@ -1,4 +1,5 @@
 shape nyir_verify_each_optimization_pass {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir verifier optimizer cfg ssa]

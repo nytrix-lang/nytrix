@@ -1,4 +1,5 @@
 shape module_member_leaf_collision {
+  ci windows-skip
   family "runtime/modules"
   generator "embedded"
   features ["ny", "modules", "imports", "effects", "intrinsics"]

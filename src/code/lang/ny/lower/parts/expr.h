@@ -313,6 +313,54 @@ static const char *nyr_callable_storage_marker(const nyr_builder_t *b,
                    : "rt_mark_dynamic_callable_tagged_args";
 }
 
+/* Call lowering with the int(...) provenance fast paths (raw bitwise
+ * values, raw memory reads, dynamic list slots). */
+static int nyr_lower_call_expr_value(nyr_builder_t *b, const expr_t *e) {
+    /* Preserve physical integer provenance for raw bitwise values and raw
+     * memory reads. Dynamic list index reads instead return tagged words even
+     * when inference has narrowed the element type to int. */
+    if (e->as.call.args.len == 1 && e->as.call.args.data[0].val &&
+        !e->as.call.args.data[0].name && e->as.call.callee &&
+        e->as.call.callee->kind == NY_E_IDENT &&
+        !nyr_user_defined_fn(b, e->as.call.callee->as.ident.name) &&
+        ny_native_call_leaf(e) && strcmp(ny_native_call_leaf(e), "int") == 0) {
+      const expr_t *arg_expr = e->as.call.args.data[0].val;
+      bool raw_dynamic_read = nyr_expr_is_raw_dynamic_read(b, arg_expr);
+      bool known_raw_int = nyr_raw_bitwise_value(b, arg_expr, 0);
+      const nyr_local_t *list_target = NULL;
+      if (arg_expr->kind == NY_E_INDEX && arg_expr->as.index.target &&
+          arg_expr->as.index.target->kind == NY_E_IDENT &&
+          arg_expr->as.index.target->as.ident.name)
+        list_target =
+            nyr_find_local_nearest(b, arg_expr->as.index.target->as.ident.name);
+      bool dynamic_list_index = list_target && list_target->type_name &&
+                                strcmp(list_target->type_name, "list") == 0;
+      if (known_raw_int || raw_dynamic_read || dynamic_list_index) {
+        int value = nyr_lower_expr(b, arg_expr);
+        if (value < 0)
+          return -1;
+        nyr_scalar_class_t cls = nyr_value_scalar_class(b, value);
+        if (cls == NYIR_SCALAR_F64)
+          return nyr_emit_f64_to_i64(b, value);
+        if (cls == NYIR_SCALAR_F32)
+          return nyr_emit_f32_to_i64(b, value);
+        if (cls == NYIR_SCALAR_I64_RAW && !dynamic_list_index)
+          return value;
+        /* Indexed scalar-list slots and raw memory reads already contain the
+         * payload word. rt_any_to_i64 guesses from the low bit and would halve
+         * odd raw integers as if they were tagged. */
+        if (raw_dynamic_read && !dynamic_list_index)
+          return value;
+        if (cls == NYIR_SCALAR_I64_TAGGED || nyr_expr_is_any(b, arg_expr) ||
+            dynamic_list_index)
+          return nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
+        return value;
+      }
+    }
+    return nyr_lower_call(b, e);
+}
+
 static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
   if (!e) {
     return nyr_fail(b, "native NYIR lower: missing expression"), -1;
@@ -1241,9 +1289,18 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       if (nyr_ubsan_signed_i64(b, e->as.unary.right))
         return nyr_emit_runtime_call(b, "rt_ubsan_sub_i64", zero, rv, -1, 2,
                                      NYIR_SCALAR_I64_RAW);
+      /* Negating a raw integer stays raw.  Leaving the class UNKNOWN made a
+       * join such as `a < 0 ? -a : a` (RAW vs UNKNOWN) fall back to the
+       * low-bit tag guess, which halved every odd result. */
       return nyr_ir_emit(
           &b->nyir,
-          (nyr_inst_t){.op = NYIR_SUB_I64, .dst = -1, .a = zero, .b = rv});
+          (nyr_inst_t){.op = NYIR_SUB_I64,
+                       .dst = -1,
+                       .a = zero,
+                       .b = rv,
+                       .scalar_class = operand_class == NYIR_SCALAR_I64_RAW
+                                           ? NYIR_SCALAR_I64_RAW
+                                           : NYIR_SCALAR_UNKNOWN});
     }
     if (strcmp(e->as.unary.op, "!") == 0) {
       if (nyr_expr_is_f64(b, e->as.unary.right)) {
@@ -1507,50 +1564,17 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
      * at their own boundary instead. */
     return b->last_value;
   }
-  case NY_E_CALL:
-    /* Preserve physical integer provenance for raw bitwise values and raw
-     * memory reads. Dynamic list index reads instead return tagged words even
-     * when inference has narrowed the element type to int. */
-    if (e->as.call.args.len == 1 && e->as.call.args.data[0].val &&
-        !e->as.call.args.data[0].name && e->as.call.callee &&
-        e->as.call.callee->kind == NY_E_IDENT &&
+  case NY_E_CALL: {
+    int call_value = nyr_lower_call_expr_value(b, e);
+    if (call_value >= 0 && e->as.call.args.len == 1 &&
+        e->as.call.args.data[0].val && !e->as.call.args.data[0].name &&
+        e->as.call.callee && e->as.call.callee->kind == NY_E_IDENT &&
         !nyr_user_defined_fn(b, e->as.call.callee->as.ident.name) &&
-        ny_native_call_leaf(e) && strcmp(ny_native_call_leaf(e), "int") == 0) {
-      const expr_t *arg_expr = e->as.call.args.data[0].val;
-      bool raw_dynamic_read = nyr_expr_is_raw_dynamic_read(b, arg_expr);
-      bool known_raw_int = nyr_raw_bitwise_value(b, arg_expr, 0);
-      const nyr_local_t *list_target = NULL;
-      if (arg_expr->kind == NY_E_INDEX && arg_expr->as.index.target &&
-          arg_expr->as.index.target->kind == NY_E_IDENT &&
-          arg_expr->as.index.target->as.ident.name)
-        list_target =
-            nyr_find_local_nearest(b, arg_expr->as.index.target->as.ident.name);
-      bool dynamic_list_index = list_target && list_target->type_name &&
-                                strcmp(list_target->type_name, "list") == 0;
-      if (known_raw_int || raw_dynamic_read || dynamic_list_index) {
-        int value = nyr_lower_expr(b, arg_expr);
-        if (value < 0)
-          return -1;
-        nyr_scalar_class_t cls = nyr_value_scalar_class(b, value);
-        if (cls == NYIR_SCALAR_F64)
-          return nyr_emit_f64_to_i64(b, value);
-        if (cls == NYIR_SCALAR_F32)
-          return nyr_emit_f32_to_i64(b, value);
-        if (cls == NYIR_SCALAR_I64_RAW && !dynamic_list_index)
-          return value;
-        /* Indexed scalar-list slots and raw memory reads already contain the
-         * payload word. rt_any_to_i64 guesses from the low bit and would halve
-         * odd raw integers as if they were tagged. */
-        if (raw_dynamic_read && !dynamic_list_index)
-          return value;
-        if (cls == NYIR_SCALAR_I64_TAGGED || nyr_expr_is_any(b, arg_expr) ||
-            dynamic_list_index)
-          return nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
-                                       NYIR_SCALAR_I64_RAW);
-        return value;
-      }
-    }
-    return nyr_lower_call(b, e);
+        ny_native_call_leaf(e) && strcmp(ny_native_call_leaf(e), "int") == 0 &&
+        nyr_value_scalar_class(b, call_value) == NYIR_SCALAR_I64_RAW)
+      nyr_note_int_conversion(b, call_value);
+    return call_value;
+  }
   case NY_E_SIZEOF: {
     const char *type_name = e->as.szof.is_type ? e->as.szof.type_name : NULL;
     if (!type_name)
@@ -4081,6 +4105,19 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       }
       if (!dynamic_get)
         return value;
+      /*
+       * The representation-aware accessor returns a tagged word, but when
+       * inference typed this read as `int` its direct consumers (print, int(),
+       * arithmetic in call arguments) use the raw-int path: `[10, 20].get(0)`
+       * printed 21. Normalize that producer to a raw int exactly once.
+       */
+      if (value >= 0 && !nil_default && !b->force_dynamic_get_any &&
+          !nyr_expr_is_dyn_list(b, e->as.memcall.target)) {
+        const char *rt = nyr_expr_type_name(b, e);
+        if (rt && strcmp(rt, "int") == 0)
+          return nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
+      }
       int tag = value < 0 ? -1
                           : nyr_emit_runtime_call(b, "rt_tbuf_tag", list, index,
                                                   -1, 2, 0);
@@ -6724,7 +6761,27 @@ static bool nyr_ternary_arm_is_raw_int(nyr_builder_t *b, int value) {
     const nyr_inst_t *in = &b->nyir.data[i - 1];
     if (in->dst != value)
       continue;
-    return in->op == NYIR_CONST_I64;
+    /* Integer arithmetic always yields a raw i64 (dynamic operands are
+     * unboxed first or go through rt_any_* calls). Treating such an arm as
+     * already tagged stored `(n + 1024) / 2048` raw under a tagged join, and
+     * the caller's unboxing halved odd results after inlining. */
+    switch (in->op) {
+    case NYIR_CONST_I64:
+    case NYIR_ADD_I64:
+    case NYIR_SUB_I64:
+    case NYIR_MUL_I64:
+    case NYIR_DIV_I64:
+    case NYIR_MOD_I64:
+    case NYIR_AND_I64:
+    case NYIR_OR_I64:
+    case NYIR_XOR_I64:
+    case NYIR_SHL_I64:
+    case NYIR_SAR_I64:
+    case NYIR_ROR_I64:
+      return true;
+    default:
+      return false;
+    }
   }
   return false;
 }

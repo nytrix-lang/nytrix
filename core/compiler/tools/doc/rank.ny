@@ -1,5 +1,8 @@
 ;; Keywords: documentation search ranking fuzzy matching
 ;; Pure Ny implementation of documentation search scoring.
+;; References:
+;; - core.compiler.tools.doc
+;;
 ;; All scans are byte-oriented (like the C ranker they mirror); only
 ;; load8/store8-style byte access is used so multibyte UTF-8 text scores
 ;; identically instead of going through codepoint-indexed slicing.

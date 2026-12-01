@@ -1,0 +1,114 @@
+shape exr_many_chunks {
+  family "probe-image/exr-many-chunks"
+  generator "regression"
+  features [image exr scanline chunks duplicate linear]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "EXR-MANY-CHUNKS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.exr as exr
+
+;; Duplicate scanline detection scanned a list of every chunk seen so far,
+;; quadratic in the chunk count. An uncompressed 1x32000 image has 32000
+;; one-line chunks; it must decode in linear time and still reject a
+;; duplicated chunk.
+
+mut _buf = 0
+mut _at = 0
+fn _w8(int v) {
+   store8(_buf, v & 255, _at)
+   _at += 1
+}
+fn _w32(int v) {
+   _w8(v) _w8(v >> 8) _w8(v >> 16) _w8(v >> 24)
+}
+fn _w64(int v) {
+   _w32(v & 0xffffffff)
+   _w32(v >> 32)
+}
+fn _wstr(str s) {
+   mut i = 0
+   while i < s.len {
+      _w8(load8(s, i))
+      i += 1
+   }
+   _w8(0)
+}
+fn _attr(str name, str typ, int size) {
+   _wstr(name)
+   _wstr(typ)
+   _w32(size)
+}
+
+;; RGB HALF, width 1, `height` uncompressed one-line chunks. With `dup`, the
+;; last chunk repeats the first chunk's Y.
+fn make_exr(int height, bool dup) str {
+   def total = 4096 + height * 8 + height * (8 + 6)
+   _buf = malloc(total)
+   assert(_buf, "EXR buffer")
+   __memset(_buf, 0, total)
+   _at = 0
+   _w32(0x01312f76)
+   _w32(2)
+   _attr("channels", "chlist", 3 * 18 + 1)
+   for ch in ["B", "G", "R"] {
+      _wstr(ch)
+      _w32(1)
+      _w8(0) _w8(0) _w8(0) _w8(0)
+      _w32(1)
+      _w32(1)
+   }
+   _w8(0)
+   _attr("compression", "compression", 1)
+   _w8(0)
+   _attr("dataWindow", "box2i", 16)
+   _w32(0) _w32(0) _w32(0) _w32(height - 1)
+   _attr("displayWindow", "box2i", 16)
+   _w32(0) _w32(0) _w32(0) _w32(height - 1)
+   _attr("lineOrder", "lineOrder", 1)
+   _w8(0)
+   _attr("pixelAspectRatio", "float", 4)
+   _w32(0x3f800000)
+   _attr("screenWindowCenter", "v2f", 8)
+   _w32(0) _w32(0)
+   _attr("screenWindowWidth", "float", 4)
+   _w32(0x3f800000)
+   _w8(0)
+   def table = _at
+   def first_chunk = table + height * 8
+   mut y = 0
+   while y < height {
+      _at = table + y * 8
+      _w64(first_chunk + y * 14)
+      _at = first_chunk + y * 14
+      _w32((dup && y == height - 1) ? 0 : y)
+      _w32(6)
+      ;; B, G, R halves: a small ramp keeps every row distinct.
+      _w8(0) _w8(0x38)
+      _w8(0) _w8(0x3c)
+      _w8(y & 255) _w8(0x30)
+      y += 1
+   }
+   def s = init_str(_buf, first_chunk + height * 14)
+   assert(s, "EXR string")
+   s
+}
+
+def height = 32000
+def good = make_exr(height, false)
+def t0 = ticks()
+def im = exr.decode(good)
+def ms = (ticks() - t0) / 1000000
+assert(is_dict(im), "32000-chunk EXR decodes: " + exr.last_error())
+assert(im.get("width") == 1 && im.get("height") == height, "dimensions")
+assert_eq(im.get("data").len, height * 4, "RGBA8 output size")
+assert(ms < 10000, "linear chunk bookkeeping, took " + to_str(ms) + " ms")
+
+def bad = make_exr(height, true)
+assert(!exr.decode(bad), "a duplicated scanline chunk is rejected")
+print("EXR-MANY-CHUNKS-OK")
+NY
+}

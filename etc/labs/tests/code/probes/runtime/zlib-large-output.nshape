@@ -1,0 +1,120 @@
+shape zlib_large_output {
+  family "runtime/compression"
+  generator "regression"
+  features [ny zlib inflate growth lz77 overlap bounded]
+  template ny-test-case
+  timeout 240
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_message "ZLIB-LARGE-OUTPUT-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.data.zlib as zlib
+
+;; decompress_zlib() without a limit re-inflated from byte zero on every
+;; doubling (O(n^2) on high-ratio streams) and gave up past 128 MiB with
+;; "output buffer too small". It now grows in place and keeps the prefix.
+
+;; Bit writer for a hand-built fixed-Huffman DEFLATE stream.
+mut _bw = 0
+mut _bwpos = 0
+fn _bit(int b) {
+   if b != 0 { store8(_bw, load8(_bw, _bwpos >> 3) | (1 << (_bwpos & 7)), _bwpos >> 3) }
+   _bwpos += 1
+}
+fn _bits_lsb(int v, int n) {
+   mut i = 0
+   while i < n {
+      _bit((v >> i) & 1)
+      i += 1
+   }
+}
+fn _code(int c, int n) {
+   mut i = n - 1
+   while i >= 0 {
+      _bit((c >> i) & 1)
+      i -= 1
+   }
+}
+
+;; zlib stream of `total` zero bytes: one literal 0, then length-258
+;; distance-1 matches, then literal zeros for the remainder.
+fn zeros_stream(int total) str {
+   def matches = (total - 1) / 258
+   def rest = total - 1 - matches * 258
+   def bits = 3 + 8 + matches * 13 + rest * 8 + 7
+   def nbytes = 2 + (bits + 7) / 8 + 4
+   ;; malloc, not zalloc: init_str only gives a length header to heap blocks.
+   _bw = malloc(nbytes + 8)
+   assert(_bw, "stream buffer")
+   __memset(_bw, 0, nbytes + 8)
+   store8(_bw, 0x78, 0)
+   store8(_bw, 0x01, 1)
+   _bwpos = 16
+   _bits_lsb(1, 1)
+   _bits_lsb(1, 2)
+   _code(0x30, 8)
+   mut m = 0
+   while m < matches {
+      _code(0xC5, 8)
+      _code(0, 5)
+      m += 1
+   }
+   mut k = 0
+   while k < rest {
+      _code(0x30, 8)
+      k += 1
+   }
+   _code(0, 7)
+   def end = (_bwpos + 7) >> 3
+   def adler = ((total % 65521) << 16) | 1
+   store8(_bw, (adler >> 24) & 255, end)
+   store8(_bw, (adler >> 16) & 255, end + 1)
+   store8(_bw, (adler >> 8) & 255, end + 2)
+   store8(_bw, adler & 255, end + 3)
+   def s = init_str(_bw, end + 4)
+   assert(s, "stream string")
+   s
+}
+
+def total = 300 * 1024 * 1024
+def stream = zeros_stream(total)
+assert(stream.len < 3 * 1024 * 1024, "high-ratio stream is small")
+def t0 = ticks()
+def out = zlib.decompress_zlib(stream)
+def ms = (ticks() - t0) / 1000000
+assert_eq(zlib.error(), "", "no error for the unbounded API")
+assert_eq(out.len, total, "full 300 MiB output")
+assert_eq(load8(out, 0), 0, "first byte")
+assert_eq(load8(out, total - 1), 0, "last byte")
+assert_eq(load8(out, total / 2 + 7), 0, "middle byte")
+print("inflate 300 MiB:", ms, "ms")
+
+;; The bounded API keeps its limit semantics.
+def small = zeros_stream(100000)
+assert_eq(zlib.decompress_zlib_limit(small, 4096).len, 0, "limit rejects larger output")
+assert_eq(zlib.error(), "output buffer too small", "limit error")
+assert_eq(zlib.decompress_zlib_limit(small, 100000).len, 100000, "exact limit fits")
+assert_eq(zlib.decompress_zlib(small, 100000).len, 100000, "explicit capacity fits")
+
+;; Malformed: corrupt the checksum and truncate the stream.
+mut bad = small.clone()
+store8(bad, load8(bad, bad.len - 1) ^ 1, bad.len - 1)
+assert_eq(zlib.decompress_zlib(bad).len, 0, "bad Adler-32 rejected")
+assert_eq(zlib.error(), "invalid zlib stream", "checksum error")
+def cut = str_slice(small, 0, small.len / 2)
+assert_eq(zlib.decompress_zlib(cut).len, 0, "truncated stream rejected")
+
+;; Overlapping and non-overlapping matches round-trip exactly.
+mut plain = ""
+mut i = 0
+while i < 4000 {
+   plain = plain + chr(97 + (i % 3)) + (i % 17 == 0 ? "xyzzy-xyzzy" : "")
+   i += 1
+}
+def packed = zlib.compress_zlib(plain)
+assert(packed.len < plain.len, "periodic text compresses")
+assert_eq(zlib.decompress_zlib(packed), plain, "match copies reproduce the input")
+print("ZLIB-LARGE-OUTPUT-OK")
+NY
+}

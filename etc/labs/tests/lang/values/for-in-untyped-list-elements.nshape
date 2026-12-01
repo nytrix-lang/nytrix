@@ -1,0 +1,90 @@
+shape for_in_untyped_list_elements {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "for", "list", "abi", "boxing"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-only; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "FOR-IN-UNTYPED-OK"
+  source ny <<'NY'
+use core
+
+;; A plain `list`/`any` parameter has the raw typed-buffer ABI. Iterating it
+;; with `for` used to bind raw ints to a dynamic loop variable, so int(x)
+;; decoded them twice (7 -> 3, 9 -> 4) and continue/def made it worse.
+
+fn plain(list ys) list {
+   mut out = []
+   for y in ys { out = out.append(int(y) + 100) }
+   out
+}
+
+fn dynamic(any ys) list {
+   mut out = []
+   for y in ys { out = out.append(int(y) + 100) }
+   out
+}
+
+fn typed(list<int> ys) list {
+   mut out = []
+   for y in ys { out = out.append(int(y) + 100) }
+   out
+}
+
+fn with_continue(list xs, list want) list {
+   mut out = []
+   for x in xs {
+      if int(x) >= 10 { continue }
+      def y = int(x) * 2
+      if !want.contains(y) { continue }
+      out = out.append(y + 1)
+   }
+   out
+}
+
+fn strings(list ys) list {
+   mut out = []
+   for y in ys { out = out.append(y + "!") }
+   out
+}
+
+fn local_literal() list {
+   def xs = [7, 8, 9]
+   mut out = []
+   for x in xs { out = out.append(int(x) + 100) }
+   out
+}
+
+mut store = dict(8)
+fn stored(str k) any { store.get(k, dict(0)) }
+
+fn dynamic_keys() list {
+   ;; .keys() of a dynamic dict used to yield raw string pointers.
+   mut out = []
+   for key in stored("h").keys() { out = out.append(to_str(key)) }
+   out
+}
+
+mut hunks = dict(8)
+hunks["12"] = "M"
+hunks["7"] = "A"
+store["h"] = hunks
+def keys = dynamic_keys()
+assert(keys.len == 2 && keys.contains("12") && keys.contains("7"), "dynamic dict keys are strings")
+assert(plain([7, 8, 9]) == [107, 108, 109], "plain list parameter")
+assert(dynamic([7, 8, 9]) == [107, 108, 109], "any parameter")
+assert(typed([7, 8, 9]) == [107, 108, 109], "element-typed parameter")
+assert(with_continue([1, 2, 3, 4, 20, 5], [2, 6, 10]) == [3, 7, 11], "continue with locals")
+assert(strings(["a", "b"]) == ["a!", "b!"], "string elements")
+assert(local_literal() == [107, 108, 109], "local literal list")
+;; A representation-aware list read returns a tagged word; consumers that
+;; trusted the inferred int type printed and converted it raw (10 -> 21).
+def q = [10, 20]
+assert(int(q.get(0)) == 10 && q.get(1) + 1 == 21, "list get feeds int() and arithmetic")
+assert(to_str(q.get(0)) == "10", "list get prints its value")
+fn bump(list p, int v) { p[0] = int(p.get(0)) + v }
+bump(q, 5)
+assert(int(q.get(0)) == 15 && q.get(0) == 15, "store through a list parameter")
+print("FOR-IN-UNTYPED-OK")
+NY
+}

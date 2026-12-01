@@ -1,5 +1,8 @@
 ;; Keywords: render gpu compute os ui
 ;; Backend-neutral compute shader sidecars for glTF materials, IBL, refraction, and GI probes.
+;; References:
+;; - core.os.ui.render
+;;
 ;; Provides stable shader strings and descriptors for renderer integration.
 ;; Documented subset: compute is NOT guaranteed on the shared
 ;; core.os.ui.render.portable_contract() (see its "not_guaranteed": ["compute"]) —

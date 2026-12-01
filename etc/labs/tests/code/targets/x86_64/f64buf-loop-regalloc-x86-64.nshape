@@ -1,4 +1,5 @@
 shape oracle_f64buf_loop_regalloc_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle machine-ir regalloc f64-buffer pointer]

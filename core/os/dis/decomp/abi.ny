@@ -1,5 +1,7 @@
 ;; Keywords: abi registers calling-convention stack immediates
 ;; ABI, register-alias, stack-slot, and immediate parsing primitives.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.abi *
 use core
 use core.str as str

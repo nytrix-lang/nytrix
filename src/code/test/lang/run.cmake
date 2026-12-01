@@ -316,13 +316,6 @@ function(nyc_compile_obj_run name source)
   endif()
 endfunction()
 
-# Function entry is also an incoming edge when the first block is a loop
-# header. Bound execution so a folded-away exit fails instead of hanging CI.
-nyc_compile_asm_run(loop-entry-range-asm "${NY_C_CORPUS_loop-entry-range.c}"
-  TIMEOUT 5 NYC_FLAGS -O1)
-nyc_compile_obj_run(loop-entry-range-obj "${NY_C_CORPUS_loop-entry-range.c}"
-  TIMEOUT 5 NYC_FLAGS -O2)
-
 # Loop vectorizer: invariant-load hoisting and boolean counting reductions.
 # Each fixture is self-checking against a barrier-carrying scalar reference and
 # runs at every optimization level with per-pass IR verification. The trace
@@ -356,162 +349,10 @@ function(nyc_vectorize_case probe hoist_expected)
     endif()
   endforeach()
 endfunction()
-nyc_vectorize_case(invariant-load-hoist TRUE)
-nyc_vectorize_case(invariant-load-store-alias FALSE)
-nyc_vectorize_case(invariant-load-no-speculation FALSE)
-nyc_vectorize_case(invariant-load-unproven-address FALSE)
-nyc_vectorize_case(bool-mask-reduction FALSE)
 
-# Frontend semantics, declarations, and aggregate layout.
-foreach(probe IN ITEMS small-copy-loop-residency declared-copy-definition
-                       unevaluated-metadata abstract-callback-parameters
-                       static-inline-boundaries driver-pthread
-                       void-pointer-increment cleanup-type-attribute
-                       atomic-memory-cmpxchg-small dead-inline-asm
-                       unreachable-asm asm-add-carry32 asm-add-carry64
-                       asm-repeat-stos-widths asm-mull-edx asm-delay-loop
-                       asm-mwaitx asm-mulq-positional asm-usercopy-movnti
-                       global-incomplete-char-array-rows
-                       global-incomplete-integer-array-rows
-                       typedef-row-pointer-difference
-                       typeof-cast-array-member asm-memory-address
-                       asm-memory-output asm-bit-string-rmw asm-fninit-status
-                       asm-cmpxchg16b asm-single-movs asm-repeat-cmpsb
-                       asm-divl-outputs asm-repeat-copy-tail asm-memory-const-local
-                       asm-ip-fast-csum
-                       asm-crc32
-                       futex-atomic-exception-table-asm
-                       aggregate-pointer-self-initializer
-                       volatile-pointer-increment
-                       aggregate-sizeof-global-scalar-array
-                       aggregate-block-tag-scope
-                       gnu-omitted-middle-array-extent
-                       object-alias-followed-by-external
-                       character-array-alias
-                       address-of-choose-expr-member
-                       typeof-pointer-qualifier-dereference
-                       typeof-prefixed-section
-                       typeof-aggregate-local
-                       automatic-array-designator-extent
-                       sizeof-empty-global-array
-                       sizeof-type-name-array
-                       function-pointer-byte-arithmetic
-                       generic-function-pointer-call
-                       generic-aggregate-pointer-call
-                       computed-goto-label-table
-                       computed-goto-trampoline
-                       aggregate-pointer-index-member-address
-                       aggregate-pointer-index-assignment
-                       empty-aggregate-assignment
-                       c23-auto-min
-                       statement-expression-trailing-control
-                       indirect-void-conditional
-                       typeof-builtin-conditional
-                       macro-argument-conditional-close
-                       aggregate-array-arrow-member
-                       function-pointer-array-null
-                       linux-local-static-function-pointer-array
-                       function-pointer-array-row-designators
-                       integer-cast-array-extent
-                       bitfield-log2-constant
-                       multidimensional-scalar-array-parameter
-                       address-of-multidimensional-array-element
-                       typeof-builtin-clz
-                       typeof-const-aggregate-pointer
-                       static-function-name
-                       typeof-cast-binary-precedence
-                       void-global-array-member-call
-                       aggregate-array-rank4
-                       static-pointer-array-range-designator
-                       local-aggregate-array-range
-                       aggregate-scalar-pointer-to-array
-                       local-pointer-to-array-stride
-                       aggregate-double-pointer-address
-                       compound-literal-zero-fields
-                       inline-aggregate-return-capture
-                       bool-pointer-call
-                       bool-scalar-return
-                       atomic-type-specifier
-                       static-local-label-address-range
-                       inline-asm-unlocked-add-condition
-                       runtime-constant-shift-inline-asm
-                       runtime-constant-pointer-clamp-inline-asm
-                       atomic-bts-condition
-                       aggregate-pointer-array-indirection
-                       aggregate-pointer-array-two-dimensional-store
-                       aggregate-anonymous-member-size
-                       global-aggregate-type-alignment
-                       aggregate-array-compound-elements
-                       function-call-pointer-array-address
-                       function-pointer-array-forward-declaration
-                       tentative-pointer-array
-                       nested-const-function-pointer-parameter
-                       transparent-union-pointer-argument
-                       parenthesized-global-address-store
-                       typedef-nested-pointer-array
-                       typedef-pointer-array-decay
-                       roundup-pow-two-array-extent
-                       static-array-range-string-rows
-                       auto-type-aggregate-copy
-                       builtin-object-size-array-member
-                       generic-container-of-const-mutable
-                       typeof-function-pointer-dereference
-                       preproc-multiline-comment-continuation
-                       address-of-multidimensional-global-aggregate
-                       static-self-address-initializer
-                       aggregate-pointer-field-decrement
-                       typeof-gnu-conditional
-                       pointer-array-element-assignment
-                       braced-narrow-string-array
-                       zero-length-aggregate-global
-                       file-scope-diagnostic-pragma
-                       global-aggregate-array-compound-literals
-                       static-compound-literal-pointer-array
-                       static-array-compound-subobject-pointer
-                       static-address-of-null-dereference
-                       static-null-base-subobject-pointer
-                       comma-expression-after-indexed-assignment
-                       aggregate-array-compound-literal-call
-                       aggregate-array-local-compound-literal
-                       array-compound-literal-null-pointer
-                       array-compound-literal-fixed-bound
-                       pointer-to-incomplete-aggregate-array-field
-                       aggregate-member-bitwise-condition
-                       inline-asm-endbr-constant
-                       static-local-data-dead-function
-                       int128-arithmetic
-                       int128-member-assignment
-                       global-incomplete-aggregate-matrix
-                       system-netinet-tcp
-                       int128-pointer-parameter
-                       int128-signedness-call
-                       generic-typedef-long-long
-                       aggregate-char-matrix-string-rows
-                       switch-aggregate-return
-                       conditional-in-function-macro-arguments
-                       local-aggregate-pointer-array pointer-attributes
-                       aligned-local-aggregate enum-wide-alias
-                       global-array-boundaries aggregate-large-array
-                       zero-bound-aggregate-global
-                       sizeof-member-array offsetof-dynamic-type
-                       typeof-incomplete-aggregate-pointer-sizeof
-                       pointer-to-bool-assignment
-                       aggregate-trailing-attribute
-                       prefix-section-placement
-                       post-inline-short-circuit
-                       aggregate-object-alias
-                       file-scope-local-label
-                       sectioned-helper-inline
-                       dominated-comparison
-                       discarded-lvalue-read
-                       private-stack-fields
-                       function-pointer-aggregate-return
-                       indirect-aggregate-return
-                       packed-bitfield-aggregate-argument
-                       typedef-function-signature
-                       driver-no-builtin mixed-void-conditional
-                       unused-inline-section noreturn-call
-                       noreturn-return-switch)
+# Frontend semantics, declarations, and aggregate layout: compile at -O3 to
+# assembly, link with the reference compiler, and run the self-checking probe.
+function(nyc_frontend_semantic_probe probe)
   set(probe_flags)
   set(probe_env)
   if(probe STREQUAL "aggregate-anonymous-member-size")
@@ -538,6 +379,189 @@ foreach(probe IN ITEMS small-copy-loop-residency declared-copy-definition
     [=[${probe} returned an incorrect result\n${stdout}${stderr}]=]
     COMMAND "${BINARY_DIR}/${probe}"
   )
+  if(probe STREQUAL "zero-bound-aggregate-global")
+    file(READ "${BINARY_DIR}/${probe}.s" zero_bound_aggregate_assembly)
+    if(NOT zero_bound_aggregate_assembly MATCHES
+       "\\.globl[ \t]+zero_bound_ranges" OR
+       NOT zero_bound_aggregate_assembly MATCHES
+       "\\.size[ \t]+zero_bound_ranges,0")
+      message(FATAL_ERROR
+        "zero-bound aggregate definition was not emitted as a zero-size object")
+    endif()
+  elseif(probe STREQUAL "aggregate-trailing-attribute")
+    file(READ "${BINARY_DIR}/${probe}.s" aggregate_trailing_attribute_assembly)
+    if(NOT aggregate_trailing_attribute_assembly MATCHES
+       "\\.section[ \t]+\"?\\.data\\.\\.read_mostly")
+      message(FATAL_ERROR
+        "file-scope aggregate section attribute was not preserved in assembly")
+    endif()
+  endif()
+endfunction()
+
+# Corpus inputs and host tools shared by more than one shard.
+set(static_assert_false_source "${NY_C_CORPUS_static-assert-false.c}")
+set(static_assert_source "${NY_C_CORPUS_static-assert.c}")
+set(variadic_source "${NY_C_CORPUS_variadic-va-args.c}")
+set(function_array_source "${NY_C_CORPUS_function-pointer-array.c}")
+set(omit_fp_source "${NY_C_CORPUS_omit-frame-pointer.c}")
+set(pic-lowercase-source "${NY_C_CORPUS_pic-lowercase.c}")
+set(target_source "${NY_C_CORPUS_target-link.c}")
+find_program(NYC_AS_EXECUTABLE as)
+
+# Parallel shards.  Everything above defines helpers; everything below is
+# split at "# @nyc-shard" lines into independent chunks.  CTest registers one
+# test per chunk (-DNYC_SHARD=<k>) so the corpus runs in parallel; without
+# NYC_SHARD the whole corpus runs serially as one script, as before.  Each
+# chunk writes into its own BINARY_DIR subdirectory, so a chunk that depends on
+# another chunk's artifacts fails instead of racing.
+if(DEFINED NYC_SHARD)
+  file(READ "${CMAKE_CURRENT_LIST_FILE}" _nyc_self)
+  string(FIND "${_nyc_self}" "\n# @nyc-shard-begin\n" _nyc_at)
+  if(_nyc_at EQUAL -1)
+    message(FATAL_ERROR "run.cmake: missing shard begin marker")
+  endif()
+  math(EXPR _nyc_at "${_nyc_at} + 20")
+  string(SUBSTRING "${_nyc_self}" ${_nyc_at} -1 _nyc_rest)
+  set(_nyc_index 0)
+  while(TRUE)
+    string(FIND "${_nyc_rest}" "\n# @nyc-shard\n" _nyc_cut)
+    if(_nyc_index EQUAL NYC_SHARD)
+      if(NOT _nyc_cut EQUAL -1)
+        string(SUBSTRING "${_nyc_rest}" 0 ${_nyc_cut} _nyc_rest)
+      endif()
+      break()
+    endif()
+    if(_nyc_cut EQUAL -1)
+      message(FATAL_ERROR "run.cmake: shard ${NYC_SHARD} does not exist")
+    endif()
+    math(EXPR _nyc_cut "${_nyc_cut} + 14")
+    string(SUBSTRING "${_nyc_rest}" ${_nyc_cut} -1 _nyc_rest)
+    math(EXPR _nyc_index "${_nyc_index} + 1")
+  endwhile()
+  set(BINARY_DIR "${BINARY_DIR}/shard-${NYC_SHARD}")
+  file(REMOVE_RECURSE "${BINARY_DIR}")
+  file(MAKE_DIRECTORY "${BINARY_DIR}")
+  file(WRITE "${BINARY_DIR}/chunk.cmake" "${_nyc_rest}")
+  unset(_nyc_self)
+  unset(_nyc_rest)
+  include("${BINARY_DIR}/chunk.cmake")
+  return()
+endif()
+# @nyc-shard-begin
+
+# Function entry is also an incoming edge when the first block is a loop
+# header. Bound execution so a folded-away exit fails instead of hanging CI.
+nyc_compile_asm_run(loop-entry-range-asm "${NY_C_CORPUS_loop-entry-range.c}"
+  TIMEOUT 5 NYC_FLAGS -O1)
+nyc_compile_obj_run(loop-entry-range-obj "${NY_C_CORPUS_loop-entry-range.c}"
+  TIMEOUT 5 NYC_FLAGS -O2)
+
+nyc_vectorize_case(invariant-load-hoist TRUE)
+nyc_vectorize_case(invariant-load-store-alias FALSE)
+nyc_vectorize_case(invariant-load-no-speculation FALSE)
+nyc_vectorize_case(invariant-load-unproven-address FALSE)
+nyc_vectorize_case(bool-mask-reduction FALSE)
+
+# @nyc-shard
+
+# Frontend semantics, declarations, and aggregate layout.
+foreach(probe IN ITEMS
+        small-copy-loop-residency declared-copy-definition
+        unevaluated-metadata abstract-callback-parameters
+        static-inline-boundaries driver-pthread void-pointer-increment
+        cleanup-type-attribute atomic-memory-cmpxchg-small dead-inline-asm
+        unreachable-asm asm-add-carry32 asm-add-carry64 asm-repeat-stos-widths
+        asm-mull-edx asm-delay-loop asm-mwaitx asm-mulq-positional
+        asm-usercopy-movnti global-incomplete-char-array-rows
+        global-incomplete-integer-array-rows typedef-row-pointer-difference
+        typeof-cast-array-member asm-memory-address asm-memory-output
+        asm-bit-string-rmw asm-fninit-status asm-cmpxchg16b asm-single-movs
+        asm-repeat-cmpsb asm-divl-outputs asm-repeat-copy-tail
+        asm-memory-const-local asm-ip-fast-csum asm-crc32
+        futex-atomic-exception-table-asm aggregate-pointer-self-initializer
+        volatile-pointer-increment aggregate-sizeof-global-scalar-array
+        aggregate-block-tag-scope gnu-omitted-middle-array-extent
+        object-alias-followed-by-external character-array-alias
+        address-of-choose-expr-member typeof-pointer-qualifier-dereference
+        typeof-prefixed-section typeof-aggregate-local
+        automatic-array-designator-extent sizeof-empty-global-array
+        sizeof-type-name-array function-pointer-byte-arithmetic
+        generic-function-pointer-call generic-aggregate-pointer-call
+        computed-goto-label-table computed-goto-trampoline
+        aggregate-pointer-index-member-address
+        aggregate-pointer-index-assignment)
+  nyc_frontend_semantic_probe("${probe}")
+endforeach()
+
+# @nyc-shard
+foreach(probe IN ITEMS
+        empty-aggregate-assignment c23-auto-min
+        statement-expression-trailing-control indirect-void-conditional
+        typeof-builtin-conditional macro-argument-conditional-close
+        aggregate-array-arrow-member function-pointer-array-null
+        linux-local-static-function-pointer-array
+        function-pointer-array-row-designators integer-cast-array-extent
+        bitfield-log2-constant multidimensional-scalar-array-parameter
+        address-of-multidimensional-array-element typeof-builtin-clz
+        typeof-const-aggregate-pointer static-function-name
+        typeof-cast-binary-precedence void-global-array-member-call
+        aggregate-array-rank4 static-pointer-array-range-designator
+        local-aggregate-array-range aggregate-scalar-pointer-to-array
+        local-pointer-to-array-stride aggregate-double-pointer-address
+        compound-literal-zero-fields inline-aggregate-return-capture
+        bool-pointer-call bool-scalar-return atomic-type-specifier
+        static-local-label-address-range inline-asm-unlocked-add-condition
+        runtime-constant-shift-inline-asm
+        runtime-constant-pointer-clamp-inline-asm atomic-bts-condition
+        aggregate-pointer-array-indirection
+        aggregate-pointer-array-two-dimensional-store
+        aggregate-anonymous-member-size global-aggregate-type-alignment
+        aggregate-array-compound-elements function-call-pointer-array-address
+        function-pointer-array-forward-declaration tentative-pointer-array
+        nested-const-function-pointer-parameter
+        transparent-union-pointer-argument parenthesized-global-address-store
+        typedef-nested-pointer-array typedef-pointer-array-decay
+        roundup-pow-two-array-extent static-array-range-string-rows
+        auto-type-aggregate-copy builtin-object-size-array-member
+        generic-container-of-const-mutable typeof-function-pointer-dereference
+        preproc-multiline-comment-continuation
+        address-of-multidimensional-global-aggregate
+        static-self-address-initializer aggregate-pointer-field-decrement)
+  nyc_frontend_semantic_probe("${probe}")
+endforeach()
+
+# @nyc-shard
+foreach(probe IN ITEMS
+        typeof-gnu-conditional pointer-array-element-assignment
+        braced-narrow-string-array zero-length-aggregate-global
+        file-scope-diagnostic-pragma global-aggregate-array-compound-literals
+        static-compound-literal-pointer-array
+        static-array-compound-subobject-pointer
+        static-address-of-null-dereference static-null-base-subobject-pointer
+        comma-expression-after-indexed-assignment
+        aggregate-array-compound-literal-call
+        aggregate-array-local-compound-literal
+        array-compound-literal-null-pointer array-compound-literal-fixed-bound
+        pointer-to-incomplete-aggregate-array-field
+        aggregate-member-bitwise-condition inline-asm-endbr-constant
+        static-local-data-dead-function int128-arithmetic
+        int128-member-assignment global-incomplete-aggregate-matrix
+        system-netinet-tcp int128-pointer-parameter int128-signedness-call
+        generic-typedef-long-long aggregate-char-matrix-string-rows
+        switch-aggregate-return conditional-in-function-macro-arguments
+        local-aggregate-pointer-array pointer-attributes
+        aligned-local-aggregate enum-wide-alias global-array-boundaries
+        aggregate-large-array zero-bound-aggregate-global sizeof-member-array
+        offsetof-dynamic-type typeof-incomplete-aggregate-pointer-sizeof
+        pointer-to-bool-assignment aggregate-trailing-attribute
+        prefix-section-placement post-inline-short-circuit
+        aggregate-object-alias file-scope-local-label sectioned-helper-inline
+        dominated-comparison discarded-lvalue-read private-stack-fields
+        function-pointer-aggregate-return indirect-aggregate-return
+        packed-bitfield-aggregate-argument typedef-function-signature
+        driver-no-builtin mixed-void-conditional unused-inline-section
+        noreturn-call noreturn-return-switch)
+  nyc_frontend_semantic_probe("${probe}")
 endforeach()
 foreach(probe IN ITEMS prefix-section-placement post-inline-short-circuit
                        aggregate-object-alias character-array-alias
@@ -608,6 +632,7 @@ foreach(route IN ITEMS -c -S)
   )
 endforeach()
 
+# @nyc-shard
 # Stack protection: execute actual corruption through assembly, the direct
 # encoder, and the physical machine encoder.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
@@ -1528,22 +1553,6 @@ if(NOT complex_status EQUAL 0 OR
     "expected: 16 8 8 4 16 8 24 32 16 32\n1.5 -2.5\nactual:\n${complex_stdout}${complex_stderr}")
 endif()
 
-file(READ "${BINARY_DIR}/zero-bound-aggregate-global.s"
-     zero_bound_aggregate_assembly)
-if(NOT zero_bound_aggregate_assembly MATCHES
-   "\\.globl[ \t]+zero_bound_ranges" OR
-   NOT zero_bound_aggregate_assembly MATCHES
-   "\\.size[ \t]+zero_bound_ranges,0")
-  message(FATAL_ERROR
-    "zero-bound aggregate definition was not emitted as a zero-size object")
-endif()
-file(READ "${BINARY_DIR}/aggregate-trailing-attribute.s"
-     aggregate_trailing_attribute_assembly)
-if(NOT aggregate_trailing_attribute_assembly MATCHES
-   "\\.section[ \t]+\"?\\.data\\.\\.read_mostly")
-  message(FATAL_ERROR
-    "file-scope aggregate section attribute was not preserved in assembly")
-endif()
 nyc_execute_ok(
   [=[nyc could not preprocess the Clang stdatomic system header\n${stdout}${stderr}]=]
   COMMAND "${NYC}" -E
@@ -1636,8 +1645,6 @@ if(READELF)
       "kernel export relocation did not identify one assembler record\n${stdout}${stderr}")
   endif()
 endif()
-set(static_assert_source "${NY_C_CORPUS_static-assert.c}")
-set(static_assert_false_source "${NY_C_CORPUS_static-assert-false.c}")
 
 set(ffs_source "${NY_C_CORPUS_builtin-ffs.c}")
 
@@ -1694,8 +1701,8 @@ nyc_compile_asm_run(linux-user-load-register-extable
 set(atomic_memory_orq_source "${NY_C_CORPUS_atomic-memory-orq-er.c}")
 nyc_compile_asm_run(atomic-memory-orq-er "${atomic_memory_orq_source}"
   NYC_FLAGS -O3)
-set(variadic_source "${NY_C_CORPUS_variadic-va-args.c}")
 
+# @nyc-shard
 # The integer conversion rules are shared by the x86-64 output routes and
 # i386. Compare both x86-64 routes with the host oracle at O2 and O3 too.
 foreach(opt IN ITEMS 2 3 s z)
@@ -1946,7 +1953,6 @@ nyc_execute_ok(
   COMMAND "${NYC}" -c "${large_aggregate_source}"
             -o "${BINARY_DIR}/large-aggregate-fields.o"
 )
-set(function_array_source "${NY_C_CORPUS_function-pointer-array.c}")
 
 nyc_execute_ok(
   [=[nyc failed to parse external function-pointer arrays\n${stdout}${stderr}]=]
@@ -1954,7 +1960,6 @@ nyc_execute_ok(
             "${function_array_source}"
             -o "${BINARY_DIR}/function-pointer-array.o"
 )
-set(omit_fp_source "${NY_C_CORPUS_omit-frame-pointer.c}")
 
 nyc_execute_ok(
   [=[nyc failed to compile -fomit-frame-pointer regression\n${stdout}${stderr}]=]
@@ -2016,7 +2021,7 @@ if(OBJDUMP)
         "omitted-frame-pointer callee-save regression did not push %${saved_gpr}\n${stdout}${stderr}")
     endif()
   endforeach()
-  if(NOT stdout MATCHES "subq?[ \t]+\\$0x3d0, %rsp" OR
+  if(NOT stdout MATCHES "subq?[ \t]+\\$0x3d0,[ \t]*%rsp" OR
      NOT stdout MATCHES "0x3b0\\(%rsp\\)" OR
      NOT stdout MATCHES "0x370\\(%rsp\\)" OR
      NOT stdout MATCHES "0x2b0\\(%rsp\\)")
@@ -2834,8 +2839,8 @@ foreach(concurrent_opt IN ITEMS 0 2)
     )
   endforeach()
 endforeach()
-set(pic-lowercase-source "${NY_C_CORPUS_pic-lowercase.c}")
 
+# @nyc-shard
 # Modern compare-exchange preserves the caller-owned *expected object on
 # success and writes the observed old value only on mismatch.  Exercise both
 # widths, signedness, weak/strong, legal memory-order pairs and emitters.
@@ -2929,7 +2934,6 @@ if(NOT status EQUAL 0 OR NOT stdout STREQUAL "plugin\n")
   message(FATAL_ERROR
     "nyc plugin lookup must fail closed as unavailable\n${stdout}${stderr}")
 endif()
-find_program(NYC_AS_EXECUTABLE as)
 if(NYC_AS_EXECUTABLE)
   execute_process(
     COMMAND "${NYC_AS_EXECUTABLE}" --version
@@ -3520,6 +3524,7 @@ nyc_execute_ok(
   COMMAND "${BINARY_DIR}/array-member-designator"
 )
 
+# @nyc-shard
 # Per-function C lowering and object compilation.
 set(cases
   "structs.c|c_point_after_three|point-after-three.o"
@@ -4929,10 +4934,10 @@ nyc_execute_ok(
 )
 message(STATUS "${stdout}")
 
+# @nyc-shard
 # Object-format acceptance uses external LLVM lld drivers only as optional
 # linker dependencies. The public `nyc` API remains linker-independent.
 # Cross-target ABI checks and unsupported-input diagnostics.
-set(target_source "${NY_C_CORPUS_target-link.c}")
 set(aarch64_object "${BINARY_DIR}/target-link-aarch64.o")
 nyc_execute_output("nyc AArch64 ELF emission failed" "${aarch64_object}"
   COMMAND "${NYC}" --target=aarch64-unknown-linux-gnu "${target_source}"
@@ -5016,6 +5021,7 @@ foreach(triple IN ITEMS aarch64-pc-windows-msvc)
   endif()
 endforeach()
 
+# @nyc-shard
 # Win64 uses positional GP/XMM registers and indirect by-value arguments for
 # aggregates larger than eight bytes. Exercise direct returns, sret returns,
 # register arguments, and arguments after the four positional slots.
@@ -5200,6 +5206,7 @@ if(found EQUAL -1)
   message(FATAL_ERROR "unclear diagnostic for a call beyond the NYIR argument limit\n${diagnostic}")
 endif()
 
+# @nyc-shard
 # Section, global-assembly, and Linux kernel inline-assembly forms.
 set(section_source "${NY_C_CORPUS_named-sections.c}")
 

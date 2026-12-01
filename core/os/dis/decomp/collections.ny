@@ -1,5 +1,7 @@
 ;; Keywords: collections lists symbols deduplication
 ;; Small immutable-list helpers shared by decompiler analysis passes.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.collections(_list_has, _append_unique, _append_all_unique, _symbols_intersect)
 use core
 

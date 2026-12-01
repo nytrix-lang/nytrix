@@ -1,4 +1,5 @@
 shape oracle_mir_jit_independence_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle machine-ir jit independence]

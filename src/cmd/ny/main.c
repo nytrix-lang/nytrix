@@ -4,6 +4,9 @@
  * loop, and the interactive REPL when no subcommand is given.
  */
 #include "base/args.h"
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "base/common.h"
 #include "base/debug.h"
 #include "base/intern.h"
@@ -2259,6 +2262,20 @@ static void ny_report_peak_rss(const ny_options *opt) {
 }
 
 int main(int argc, char **argv, char **envp) {
+#if defined(__GLIBC__)
+  /*
+   * A large compile allocates and frees gigabytes in many threads. glibc's
+   * defaults return freed heap to the kernel eagerly and serve big blocks with
+   * mmap, so the same pages are faulted in again and again (~25% of suite CPU
+   * was system time). Keep freed memory and pad heap growth. An explicit
+   * GLIBC_TUNABLES setting from the user wins.
+   */
+  if (!getenv("GLIBC_TUNABLES")) {
+    mallopt(M_TRIM_THRESHOLD, 1 << 30);
+    mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    mallopt(M_TOP_PAD, 256 << 20);
+  }
+#endif
 #ifndef _WIN32
   /*
    * increase stack for large frames in clang_import for complex headers

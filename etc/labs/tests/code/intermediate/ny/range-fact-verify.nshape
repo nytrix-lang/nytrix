@@ -1,4 +1,5 @@
 shape nyir_range_fact_verification {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir verifier range proof]

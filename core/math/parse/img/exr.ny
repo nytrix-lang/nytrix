@@ -1,5 +1,9 @@
-;; Keywords: image exr openexr hdr parse
-;; Native OpenEXR v2 single-part scanline reader. No external image codec is used.
+;; Keywords: image exr openexr hdr half float parse
+;; Native OpenEXR v2 single-part scanline reader.
+;; References:
+;; - OpenEXR file layout (openexr.com/en/latest/OpenEXRFileLayout.html)
+;; - core.math.parse.data.piz
+;; - core.math.parse.data.zlib
 module core.math.parse.img.exr(decode, decode_bytes, load_path, available, last_error, backend_name)
 use core
 use core.math
@@ -17,7 +21,9 @@ fn _set_error(any msg) int {
 }
 
 fn last_error() str { _exr_last_error }
+
 fn backend_name() str { "Nytrix" }
+
 fn available() bool { true }
 
 fn _u32(any p, int off) int {
@@ -252,7 +258,7 @@ fn _layer_for(list channels) str {
    ;; Prefer complete, unlayered RGB or Y. A partial default layer must
    ;; not hide a complete RGB layer stored with a named prefix.
    if _has_channel(channels, "Y") ||
-      (_has_channel(channels, "R") && _has_channel(channels, "G") && _has_channel(channels, "B")) {
+   (_has_channel(channels, "R") && _has_channel(channels, "G") && _has_channel(channels, "B")) {
       return ""
    }
    mut int i = 0
@@ -263,7 +269,7 @@ fn _layer_for(list channels) str {
          if end == 82 || end == 89 {
             def layer = slice(name, 0, name.len-1)
             if _has_channel(channels, layer + "Y") ||
-               (_has_channel(channels, layer + "R") && _has_channel(channels, layer + "G") && _has_channel(channels, layer + "B")) {
+            (_has_channel(channels, layer + "R") && _has_channel(channels, layer + "G") && _has_channel(channels, layer + "B")) {
                return layer
             }
          }
@@ -525,11 +531,7 @@ fn decode_bytes(any data, any ext="") any {
    }
    mut int chunk = 0
    mut int previous_chunk_pos = -1
-   ;; One byte per scanline block marks blocks already decoded; chunk_count
-   ;; is bounded by the offset table size checked above.
-   def chunk_seen = zalloc(chunk_count + 1)
-   if !chunk_seen { return _set_error("out of memory tracking EXR scanline chunks") }
-   defer { free(chunk_seen) }
+   mut chunk_rows_seen = []
    while chunk < chunk_count {
       def chunk_pos = _u64(data, offset_table + chunk*8)
       if chunk_pos < chunks_start || chunk_pos > data.len - 8 { return _set_error("invalid EXR chunk offset") }
@@ -550,8 +552,12 @@ fn decode_bytes(any data, any ext="") any {
       ;; decreasing-Y order and their offsets therefore run backwards.
       def slot = (y - ymin) / lines
       if slot >= chunk_count { return _set_error("invalid EXR chunk scanline") }
-      if load8(chunk_seen, slot) { return _set_error("duplicate EXR scanline chunk") }
-      store8(chunk_seen, 1, slot)
+      mut int seen = 0
+      while seen < chunk_rows_seen.len {
+         if int(chunk_rows_seen[seen]) == slot { return _set_error("duplicate EXR scanline chunk") }
+         seen += 1
+      }
+      chunk_rows_seen = append(chunk_rows_seen, slot)
       def rows = min(lines, ymax - y + 1)
       def expected = row_bytes * rows
       def packed_start = chunk_pos + 8
@@ -580,8 +586,8 @@ fn decode_bytes(any data, any ext="") any {
          return _set_error("invalid EXR chunk uncompressed length")
       }
       def painted = fast_half ?
-         _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) :
-         _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
+      _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) :
+      _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
       if !painted {
          if decoded_owned { free(decoded) }
          return _set_error("failed converting EXR pixels")
@@ -589,11 +595,25 @@ fn decode_bytes(any data, any ext="") any {
       if decoded_owned { free(decoded) }
       chunk += 1
    }
-   ;; The pixel buffer received its managed string header before any pixel
-   ;; was written, so it is returned as is: no second full-image buffer.
+   ;; A fresh managed string avoids a large-buffer classification issue across
+   ;; imported Ny module boundaries. Re-tagging the original buffer alone
+   ;; does not preserve the string type on both native backends.
+   ;; One bulk copy per image; no per-pixel allocation.
+   def int rgba_len = pixels_n * 4
+   def fresh_ptr = malloc(rgba_len + 32)
+   if !fresh_ptr {
+      return _set_error("out of memory finalizing EXR RGBA8 pixels")
+   }
+   def fresh = init_str(fresh_ptr, rgba_len)
+   if !fresh {
+      free(fresh_ptr)
+      return _set_error("failed initializing EXR RGBA8 output")
+   }
+   memcpy(fresh, rgba, rgba_len)
+   free(rgba)
    rgba_owned = 0
    mut any out = {}
-   out["data"] = rgba
+   out["data"] = fresh
    out["width"] = width
    out["height"] = height
    out["channels"] = 4

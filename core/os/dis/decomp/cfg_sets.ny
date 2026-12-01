@@ -1,5 +1,7 @@
 ;; Keywords: sets lists intersection difference dominance
 ;; Set-shaped list operations used by CFG dominance analysis.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.cfg_sets(_set_intersection, _same_set, _list_without, _set_difference)
 use core
 use core.os.dis.decomp.collections (_list_has, _append_unique)

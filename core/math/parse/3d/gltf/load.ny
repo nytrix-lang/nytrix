@@ -1,5 +1,7 @@
 ;; Keywords: 3d gltf glb parse
 ;; Submodule: load
+;; References:
+;; - core.math.parse.3d.gltf
 module core.math.parse.3d.gltf.load(_gltf_stage_binary_blob, _gltf_data_uri_decode, _gltf_load_buffer_uri, _gltf_parse_glb, _gltf_strip_top_level_key, _gltf_strip_asset_field, _gltf_parse_gltf_with_fallbacks, gltf_free_data, _gltf_sparse_accessor_meta, _gltf_sparse_buffer_ptr, _gltf_sparse_index_value, _gltf_sparse_materialize, _gltf_resolve_accessor_data, _gltf_release_accessor_data, _gltf_primary_data_ptr, load_gltf_file, parse_gltf_str)
 use core
 use core.math.bin

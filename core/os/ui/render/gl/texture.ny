@@ -1,5 +1,10 @@
 ;; Keywords: render opengl gl texture readback
-;; References: core.os.ui.render.gl.state core.os.ui.render.gl.constants
+;; OpenGL texture upload and framebuffer readback.
+;; References:
+;; - core.os.ui.render.gl.state
+;; - core.os.ui.render.gl.constants
+;;
+;; OpenGL texture upload and framebuffer readback.
 module core.os.ui.render.gl.texture(_read_pixels_buffer, _readback_detail_score, _readback_rgb_score, alt, alt_detail, alt_score, b0, bytes, cp, create_cubemap, create_texture, create_texture_ex, destroy_texture, dst, g0, i, id, last_created_texture_id, meta, off, out, pix, pixels, primary_buffer, primary_detail, primary_score, r0, raw, read_framebuffer, row_bytes, score, step, t, texture_count, texture_format, texture_size, tw, update_texture_rect, y)
 use core
 use core.math

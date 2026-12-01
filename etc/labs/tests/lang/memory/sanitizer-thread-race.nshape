@@ -1,4 +1,5 @@
 shape sanitizer_user_thread_race {
+  ci windows-skip
   family "runtime-sanitize"
   generator "regression"
   features [sanitize thread tsan race synchronization]

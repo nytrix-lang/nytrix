@@ -1,0 +1,176 @@
+shape font-stack-native {
+  family "runtime/ui"
+  generator "regression"
+  features [ny font truetype shaping lcd memory]
+  template ny-test-case
+  timeout 300
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "FONT-STACK-NATIVE-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_exists)
+use core.os.ui.font.shape as shaper
+use core.os.ui.font.truetype as ttf
+
+;; This is the mandatory native path: both optional oracle switches must be
+;; absent or explicitly disabled for this fixture.
+def shape_oracle_mode = shaper.oracle_mode()
+assert(shape_oracle_mode == "" || shape_oracle_mode == "0", "NY_SHAPE_ORACLE must be unset or 0")
+def font_oracle_mode = env("NY_FONT_ORACLE")
+assert(!is_str(font_oracle_mode) || to_str(font_oracle_mode) == "" || to_str(font_oracle_mode) == "0",
+   "NY_FONT_ORACLE must be unset or 0")
+assert(ttf.available(), "native TrueType reader is available")
+assert(shaper.available(), "native text shaper is available")
+assert(shaper.supports("office AV"), "Latin shaping is supported")
+assert(!shaper.supports("नमस्ते"), "unsupported Indic reordering fails closed")
+
+fn check_gray(dict info, int gi, int px, str path) {
+   def scale = ttf.scale_for_pixel_height(info, float(px))
+   def bitmap = ttf.get_glyph_bitmap(info, scale, scale, gi)
+   assert(is_dict(bitmap), path + " grayscale bitmap metadata at " + to_str(px) + "px")
+   def w = int(bitmap.get("width", 0))
+   def h = int(bitmap.get("height", 0))
+   def bpp = int(bitmap.get("bpp", 0))
+   def data = bitmap.get("data", 0)
+   assert(w > 0 && h > 0 && data && bpp == 4, path + " RGBA bitmap dimensions and storage")
+   ;; The public bitmap API exposes width, height and bpp, not a byte-length
+   ;; field. Read every RGBA pixel across the exact width*height*4-byte extent.
+   def byte_count = w * h * 4
+   assert(byte_count == w * h * bpp && byte_count > 0, path + " exact RGBA byte dimensions")
+   mut coverage = 0
+   mut i = 0
+   while i < w * h {
+      def at = i * 4
+      def r = load8(data, at) & 255
+      def g = load8(data, at + 1) & 255
+      def b = load8(data, at + 2) & 255
+      def a = load8(data, at + 3) & 255
+      assert(r == g && g == b && b == a, path + " grayscale pixel has equal RGBA channels")
+      coverage += a
+      i += 1
+   }
+   def final_byte = load8(data, byte_count - 1) & 255
+   assert(final_byte >= 0 && final_byte <= 255 && coverage > 0,
+      path + " final RGBA byte is in range and glyph coverage is nonzero")
+   free(data)
+}
+
+fn check_lcd(dict info, int gi, str path) bool {
+   def scale = ttf.scale_for_pixel_height(info, 18.0)
+   def bitmap = ttf.get_glyph_bitmap_lcd(info, scale, scale, gi)
+   assert(is_dict(bitmap) && bitmap.get("is_lcd", false), path + " LCD bitmap metadata")
+   def w = int(bitmap.get("width", 0))
+   def h = int(bitmap.get("height", 0))
+   def bpp = int(bitmap.get("bpp", 0))
+   def data = bitmap.get("data", 0)
+   assert(w > 0 && h > 0 && data && bpp == 4, path + " LCD RGBA dimensions and storage")
+   def byte_count = w * h * 4
+   assert(byte_count == w * h * bpp && byte_count > 0, path + " exact LCD RGBA byte dimensions")
+   mut visible = 0
+   mut different_channels = false
+   mut i = 0
+   while i < w * h {
+      def at = i * 4
+      def r = load8(data, at) & 255
+      def g = load8(data, at + 1) & 255
+      def b = load8(data, at + 2) & 255
+      def a = load8(data, at + 3) & 255
+      assert(a == (r + g + b + 1) / 3, path + " LCD alpha is the rounded RGB coverage average")
+      if a > 0 { visible += 1 }
+      if r != g || g != b { different_channels = true }
+      i += 1
+   }
+   def final_byte = load8(data, byte_count - 1) & 255
+   assert(final_byte >= 0 && final_byte <= 255 && visible > 0,
+      path + " LCD bitmap has visible coverage through its final RGBA byte")
+   free(data)
+   different_channels
+}
+
+fn check_font(str path) bool {
+   def info = ttf.load_path(path)
+   assert(is_dict(info), "bundled TrueType font loads: " + path)
+   def gi = ttf.get_glyph_index(info, 65)
+   assert(gi > 0, path + " contains glyph A")
+   def vertical = ttf.get_vmetrics(info)
+   assert(vertical.len >= 3 && float(vertical.get(0)) > float(vertical.get(1)), path + " vertical metrics")
+   def horizontal = ttf.get_hmetrics(info, gi, 18)
+   assert(float(horizontal.get(0)) > 0.0, path + " A has a positive horizontal advance")
+   def bounds = ttf.get_glyph_box(info, gi)
+   assert(is_list(bounds) && bounds.len >= 4 && float(bounds.get(2)) > float(bounds.get(0)) &&
+      float(bounds.get(3)) > float(bounds.get(1)), path + " A has a nonempty glyph box")
+
+   def latin_text = "office AV"
+   def shaped = shaper.shape(path, 18, latin_text)
+   assert(shaped.len > 0, path + " shapes Latin text")
+   mut advance_sum = 0.0
+   for glyph in shaped {
+      def glyph_id = int(glyph.get(0, 0))
+      def cluster = int(glyph.get(1, -1))
+      def advance = float(glyph.get(2, 0.0))
+      assert(glyph_id > 0 && cluster >= 0 && cluster < latin_text.len,
+         path + " Latin glyph IDs and byte clusters are valid")
+      assert(advance >= 0.0 && float(glyph.get(3, 0.0)) == 0.0,
+         path + " Latin advances are horizontal and nonnegative")
+      advance_sum += advance
+   }
+   assert(advance_sum > 0.0, path + " Latin run has a nonzero advance")
+
+   for px in [8, 12, 18, 24, 32] { check_gray(info, gi, px, path) }
+   def lcd_channels_differ = check_lcd(info, gi, path)
+   ttf.unload(info)
+   lcd_channels_differ
+}
+
+;; Arabic is checked against a known system font when one is installed. The
+;; bundled font set is intentionally not assumed to contain Arabic coverage.
+mut arabic_path = ""
+for candidate in [
+   "/usr/share/fonts/TTF/DejaVuSans.ttf",
+   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+   "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+   "C:/Windows/Fonts/arial.ttf"
+] {
+   if arabic_path == "" && file_exists(candidate) { arabic_path = candidate }
+}
+if arabic_path != "" {
+   def arabic_text = "مرحبا"
+   def arabic = shaper.shape(arabic_path, 20, arabic_text)
+   assert(arabic.len == 5, "Arabic word shapes into five positioned glyphs")
+   mut last_cluster = 999999
+   mut arabic_advance = 0.0
+   for glyph in arabic {
+      def glyph_id = int(glyph.get(0, 0))
+      def cluster = int(glyph.get(1, -1))
+      def advance = float(glyph.get(2, 0.0))
+      assert(glyph_id > 0, "Arabic output contains real glyph IDs")
+      assert(cluster >= 0 && cluster < arabic_text.len && cluster < last_cluster,
+         "Arabic clusters are valid UTF-8 byte offsets in visual order")
+      assert(advance > 0.0 && float(glyph.get(3, 0.0)) == 0.0,
+         "Arabic glyphs have positive horizontal advances")
+      last_cluster = cluster
+      arabic_advance += advance
+   }
+   assert(arabic_advance > 0.0, "Arabic run has a nonzero advance")
+} else {
+   print("FONT-STACK-NATIVE-ARABIC-SKIP")
+}
+
+;; Exercise every bundled face, including JetBrains, through the same public API.
+mut lcd_independent_channels = false
+for path in [
+   "etc/assets/fonts/quantico.ttf",
+   "etc/assets/fonts/monocraft.ttf",
+   "etc/assets/fonts/maplemono.ttf",
+   "etc/assets/fonts/profont.ttf",
+   "etc/assets/fonts/comicsans.ttf",
+   "etc/assets/fonts/jetbrains.ttf"
+] {
+   if check_font(path) { lcd_independent_channels = true }
+}
+assert(lcd_independent_channels, "LCD coverage has independent R, G and B samples")
+
+print("FONT-STACK-NATIVE-OK")
+NY
+}

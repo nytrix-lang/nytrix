@@ -1,0 +1,81 @@
+shape png_native_roundtrip {
+  family "runtime/ui"
+  generator "regression"
+  features [ny png native encode decode rgba rgb crc]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "PNG-NATIVE-ROUNDTRIP-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.img.png as png
+
+fn pixels(list values) str {
+   def p = malloc(values.len + 32)
+   assert(p, "pixel allocation")
+   mut i = 0
+   while i < values.len {
+      store8(p, values.get(i), i)
+      i += 1
+   }
+   init_str(p, values.len)
+}
+
+def rgba = pixels([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255])
+def compressed = png.encode({"width": 2, "height": 2, "channels": 4, "data": rgba})
+assert(is_str(compressed) && compressed.len > 50, "encode RGBA as a real PNG")
+def decoded = png.decode(compressed)
+assert(is_dict(decoded), "native decoder reads encoded RGBA")
+assert(int(decoded.get("width")) == 2 && int(decoded.get("height")) == 2, "dimensions round trip")
+def pixels4 = decoded.get("data")
+assert(is_str(pixels4) && pixels4.len == 16, "rgba length round trips")
+mut i = 0
+while i < 16 {
+   assert(load8(pixels4, i) == load8(rgba, i), "rgba pixel round trip")
+   i += 1
+}
+
+def rgb = pixels([20, 40, 60, 80, 100, 120])
+def opaque = png.encode({"width": 2, "height": 1, "channels": 3, "data": rgb})
+assert(is_str(opaque), "encode RGB")
+def decoded_rgb = png.decode(opaque)
+assert(is_dict(decoded_rgb), "decode RGB")
+def pixels3 = decoded_rgb.get("data")
+assert(is_str(pixels3) && pixels3.len == 8, "RGB becomes RGBA")
+assert(load8(pixels3, 0) == 20 && load8(pixels3, 1) == 40 && load8(pixels3, 2) == 60 && load8(pixels3, 3) == 255, "first RGB pixel")
+assert(load8(pixels3, 4) == 80 && load8(pixels3, 5) == 100 && load8(pixels3, 6) == 120 && load8(pixels3, 7) == 255, "second RGB pixel")
+
+def gray = pixels([0, 64, 128, 255])
+def gray_png = png.encode({"width": 2, "height": 2, "channels": 1, "data": gray})
+assert(is_str(gray_png), "encode grayscale PNG")
+def gray_decoded = png.decode(gray_png)
+assert(is_dict(gray_decoded), "decode grayscale PNG")
+def gray_rgba = gray_decoded.get("data")
+assert(load8(gray_rgba, 0) == 0 && load8(gray_rgba, 1) == 0 && load8(gray_rgba, 2) == 0 && load8(gray_rgba, 3) == 255, "grayscale expands to opaque black")
+assert(load8(gray_rgba, 4) == 64 && load8(gray_rgba, 8) == 128 && load8(gray_rgba, 12) == 255, "grayscale samples preserved")
+
+def gray_alpha = pixels([30, 0, 90, 128])
+def gray_alpha_png = png.encode({"width": 2, "height": 1, "channels": 2, "data": gray_alpha})
+assert(is_str(gray_alpha_png), "encode grayscale-alpha PNG")
+def gray_alpha_decoded = png.decode(gray_alpha_png)
+assert(is_dict(gray_alpha_decoded), "decode grayscale-alpha PNG")
+def gray_alpha_rgba = gray_alpha_decoded.get("data")
+assert(load8(gray_alpha_rgba, 0) == 30 && load8(gray_alpha_rgba, 1) == 30 && load8(gray_alpha_rgba, 2) == 30 && load8(gray_alpha_rgba, 3) == 0, "gray alpha pixel")
+assert(load8(gray_alpha_rgba, 4) == 90 && load8(gray_alpha_rgba, 7) == 128, "gray alpha second pixel")
+
+def gray16 = pixels([0x12, 0x34, 0xab, 0xcd])
+def gray16_png = png.encode({"width": 2, "height": 1, "channels": 1, "bit_depth": 16, "data": gray16})
+assert(is_str(gray16_png), "encode 16-bit grayscale PNG")
+def gray16_decoded = png.decode(gray16_png)
+assert(is_dict(gray16_decoded), "decode 16-bit grayscale PNG")
+def gray16_rgba = gray16_decoded.get("data")
+assert(load8(gray16_rgba, 0) == 0x12 && load8(gray16_rgba, 4) == 0xab, "16-bit grayscale high bytes preserved")
+
+;; Flip an IHDR byte without adjusting its CRC. The native decoder must reject it.
+store8(compressed, load8(compressed, 24) ^ 1, 24)
+assert(!png.decode(compressed), "reject corrupted PNG chunk CRC")
+assert(!png.decode("not a png"), "reject non-PNG bytes")
+print("PNG-NATIVE-ROUNDTRIP-OK")
+NY
+}

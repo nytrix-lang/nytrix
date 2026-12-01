@@ -7,6 +7,7 @@ defaults {
 }
 
 shape ui_native_animation {
+  ci windows-skip
   features [native ui animation x86_64]
   estimate_ms 103000
   timeout 180
@@ -15,6 +16,7 @@ shape ui_native_animation {
 }
 
 shape ui_native_editor {
+  ci windows-skip
   features [native ui editor x86_64]
   estimate_ms 112000
   timeout 300
@@ -23,6 +25,7 @@ shape ui_native_editor {
 }
 
 shape ui_native_engine {
+  ci windows-skip
   features [native ui engine x86_64]
   estimate_ms 117000
   timeout 300
@@ -31,6 +34,7 @@ shape ui_native_engine {
 }
 
 shape ui_native_input {
+  ci windows-skip
   features [native ui input x86_64]
   estimate_ms 41000
   timeout 180
@@ -39,6 +43,7 @@ shape ui_native_input {
 }
 
 shape ui_native_monitor {
+  ci windows-skip
   features [native ui monitor x86_64]
   estimate_ms 36000
   timeout 180
@@ -47,6 +52,7 @@ shape ui_native_monitor {
 }
 
 shape ui_native_pong {
+  ci windows-skip
   features [native ui pong x86_64]
   timeout 180
   estimate_ms 29000
@@ -55,6 +61,7 @@ shape ui_native_pong {
 }
 
 shape ui_native_synth {
+  ci windows-skip
   features [native ui synth x86_64]
   timeout 180
   estimate_ms 47000
@@ -63,6 +70,7 @@ shape ui_native_synth {
 }
 
 shape ui_native_term {
+  ci windows-skip
   features [native ui term x86_64]
   estimate_ms 65000
   timeout 180

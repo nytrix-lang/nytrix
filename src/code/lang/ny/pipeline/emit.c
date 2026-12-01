@@ -786,6 +786,24 @@ bool ny_pipeline_emit_program_object(const program_t *prog,
                   "native object emission: missing input or output path");
     return false;
   }
+#if defined(__APPLE__)
+  /*
+   * An object file for the macOS linker must be Mach-O.  Only this file
+   * route defaults the host triple: the in-memory JIT keeps the unprefixed
+   * symbol default (a Mach-O default there looked up `_`-prefixed runtime
+   * symbols that do not exist).
+   */
+  ny_options macho_opt;
+  if (!opt->host_triple || !*opt->host_triple) {
+    macho_opt = *opt;
+#if defined(__aarch64__)
+    macho_opt.host_triple = "arm64-apple-darwin";
+#else
+    macho_opt.host_triple = "x86_64-apple-darwin";
+#endif
+    opt = &macho_opt;
+  }
+#endif
   const nyr_target_request_t target_request = nyr_target_request_make(
       opt->native_backend, opt->native_abi, opt->host_triple, opt->opt_size);
   ny_native_target_info_t target;

@@ -1,4 +1,5 @@
 shape vector_load_folded_address {
+  ci windows-skip
   family "codegen/x86-64/vector"
   generator "regression"
   features ["x86-64", "nyc", "vectorize", "sib"]

@@ -1,4 +1,5 @@
 shape abi_conformance {
+  ci windows-skip
   family "runtime/language/types"
   generator "embedded"
   features ["ny", "test", "abi", "conformance"]

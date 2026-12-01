@@ -1,0 +1,110 @@
+shape fused_sum_keeps_multi_use_temp {
+  family "runtime/backend"
+  generator "regression"
+  features ["ny", "native", "regalloc", "x86_64", "peephole"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O1; --native-only -O2; --native-only -O3"
+  expect compile_and_run
+  expect_message "FUSED-SUM-OK 659775658449"
+  source ny <<'NY'
+;; The x86 encoder fused `t = spilled + x; dst = t + y` into one add chain
+;; and never computed t, even when t had another reader.  In libjpeg's ISLOW
+;; IDCT row pass `tmp10 + o3` fused while `tmp10 - o3` (after the inlined
+;; clamp blocks) then read tmp10's home, which was never written: every
+;; seventh output pixel was garbage at -O1 and above.
+use core
+fn _jd_clamp_idct(int v) int {
+   def t = v & 1023
+   if t < 128 { return t + 128 }
+   if t < 512 { return 255 }
+   if t < 896 { return 0 }
+   t - 896
+}
+fn rows(ptr ws, ptr out, int obase, int stride) any {
+   mut r = 0
+   while r < 8 {
+      def rb = r * 64
+      def w0 = load64_i(ws, rb)
+      def w1 = load64_i(ws, rb + 8)
+      def w2 = load64_i(ws, rb + 16)
+      def w3 = load64_i(ws, rb + 24)
+      def w4 = load64_i(ws, rb + 32)
+      def w5 = load64_i(ws, rb + 40)
+      def w6 = load64_i(ws, rb + 48)
+      def w7 = load64_i(ws, rb + 56)
+      def o = obase + r * stride
+      if w1 == 0 && w2 == 0 && w3 == 0 && w4 == 0 && w5 == 0 && w6 == 0 && w7 == 0 {
+         def dv = _jd_clamp_idct((w0 + 16) >> 5)
+         def d4 = dv | (dv << 8) | (dv << 16) | (dv << 24)
+         store32(out, d4, o)
+         store32(out, d4, o + 4)
+      } else {
+         mut z1 = (w2 + w6) * 4433
+         def tmp2 = z1 + w6 * -15137
+         def tmp3 = z1 + w2 * 6270
+         def tmp0 = (w0 + w4) << 13
+         def tmp1 = (w0 - w4) << 13
+         def tmp10 = tmp0 + tmp3
+         def tmp13 = tmp0 - tmp3
+         def tmp11 = tmp1 + tmp2
+         def tmp12 = tmp1 - tmp2
+         mut o0 = w7
+         mut o1 = w5
+         mut o2 = w3
+         mut o3 = w1
+         z1 = o0 + o3
+         mut z2 = o1 + o2
+         mut z3 = o0 + o2
+         mut z4 = o1 + o3
+         def z5 = (z3 + z4) * 9633
+         o0 = o0 * 2446
+         o1 = o1 * 16819
+         o2 = o2 * 25172
+         o3 = o3 * 12299
+         z1 = z1 * -7373
+         z2 = z2 * -20995
+         z3 = z3 * -16069 + z5
+         z4 = z4 * -3196 + z5
+         o0 += z1 + z3
+         o1 += z2 + z4
+         o2 += z2 + z3
+         o3 += z1 + z4
+         def half = 131072
+         store8(out, _jd_clamp_idct((tmp10 + o3 + half) >> 18), o)
+         store8(out, _jd_clamp_idct((tmp11 + o2 + half) >> 18), o + 1)
+         store8(out, _jd_clamp_idct((tmp12 + o1 + half) >> 18), o + 2)
+         store8(out, _jd_clamp_idct((tmp13 + o0 + half) >> 18), o + 3)
+         store8(out, _jd_clamp_idct((tmp13 - o0 + half) >> 18), o + 4)
+         store8(out, _jd_clamp_idct((tmp12 - o1 + half) >> 18), o + 5)
+         store8(out, _jd_clamp_idct((tmp11 - o2 + half) >> 18), o + 6)
+         store8(out, _jd_clamp_idct((tmp10 - o3 + half) >> 18), o + 7)
+      }
+      r += 1
+   }
+   0
+}
+def ptr ws = zalloc(64 * 8)
+def ptr out = zalloc(64)
+mut int seed = 777
+mut int hh = 0
+mut int t = 0
+while t < 300 {
+   mut int i = 0
+   while i < 64 {
+      seed = (seed * 1103515245 + 12345) & 2147483647
+      mut int v = ((seed >> 5) % 4000) - 2000
+      if (seed >> 3) % 3 == 0 { v = 0 }
+      store64_i(ws, v, i * 8)
+      i += 1
+   }
+   rows(ws, out, 0, 8)
+   i = 0
+   while i < 64 {
+      hh = (hh * 131 + load8(out, i)) & 1099511627775
+      i += 1
+   }
+   t += 1
+}
+print("FUSED-SUM-OK", hh)
+NY
+}

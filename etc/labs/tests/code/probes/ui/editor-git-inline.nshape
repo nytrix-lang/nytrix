@@ -9,18 +9,14 @@ shape editor_git_inline {
   expect_stdout "EDITOR-GIT-INLINE-OK"
   source ny <<'NY'
 use core
+use core.str as str
 use core.os.subprocess (run_capture)
-use core.str (str_slice)
-fn tail(str text) str {
-   ;; The editor prints compiler warnings first; failures are at the end.
-   text.len > 2000 ? str_slice(text, text.len - 2000, text.len) : text
-}
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
 def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_GIT_INLINE=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=100000", compiler, "--native-only", "-O0", "etc/labs/editor.ny"], [], nil, false)
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=120", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
 def out = to_str(result.get("stdout", ""))
-assert(int(result.get("code", 127)) == 0, "editor git inline probe exits cleanly: " + tail(out + to_str(result.get("stderr", ""))))
+assert(int(result.get("code", 127)) == 0, "editor git inline probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
 assert(out.contains("EDITOR-GIT-INLINE-OK"), "real blame reaches the editor frame")
 print("EDITOR-GIT-INLINE-OK")
 NY

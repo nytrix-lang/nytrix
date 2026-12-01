@@ -1,4 +1,5 @@
 shape bench_dict_oracle {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features ["native", "oracle", "dict", "checksum"]

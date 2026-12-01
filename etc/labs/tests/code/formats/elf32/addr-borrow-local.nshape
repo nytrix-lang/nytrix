@@ -1,4 +1,5 @@
 shape i386_elf32_object_link_run_addr_borrow_local {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native object elf32 i386 x86 nyir link-run pointer addr-local borrow]

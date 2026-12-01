@@ -8706,7 +8706,7 @@ static bool lib_smoke_hot_path(const char *path) {
   if (!path)
     return false;
   return strstr(path, "/core/mod.ny") || strstr(path, "/math/mod.ny") ||
-         strstr(path, "/math/crypto/mod.ny") || strstr(path, "/os/mod.ny") ||
+         strstr(path, "/math/hash/mod.ny") || strstr(path, "/os/mod.ny") ||
          strstr(path, "/parse/mod.ny") || strstr(path, "/parse/img/mod.ny") ||
          strstr(path, "/core/str.ny") || strstr(path, "/core/dict.ny") ||
          strstr(path, "/core/iter.ny") || strstr(path, "/os/path.ny") ||

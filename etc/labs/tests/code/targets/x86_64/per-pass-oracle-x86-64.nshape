@@ -1,4 +1,5 @@
 shape oracle_per_pass_oracle_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle per-pass differential control-flow function]

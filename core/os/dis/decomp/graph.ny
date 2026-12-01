@@ -1,5 +1,7 @@
 ;; Keywords: decompiler callgraph graph edges scc
 ;; Pure call-graph edge traversal and strongly connected component helpers.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.graph *
 use core
 use core.os.dis.decomp.collections (_append_unique)

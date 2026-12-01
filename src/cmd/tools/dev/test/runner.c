@@ -761,14 +761,40 @@ static int is_dir(const char *path) {
  * suite selection independent of that root so reorganizing etc/labs/tests does not
  * silently turn explicit fixtures into an unselected stdlib bucket.
  */
+/* Fixture paths come back from the Windows directory walk with a mix of '/'
+ * and '\\'; every fixed-path comparison below must not care which one it is. */
+static int test_path_char_eq(char a, char b) {
+  if (a == '\\')
+    a = '/';
+  if (b == '\\')
+    b = '/';
+  return a == b;
+}
+
+static int test_path_prefix(const char *path, const char *prefix) {
+  while (*prefix) {
+    if (!*path || !test_path_char_eq(*path, *prefix))
+      return 0;
+    path++;
+    prefix++;
+  }
+  return 1;
+}
+
+static int test_path_eq(const char *path, const char *lit) {
+  return path && lit && test_path_prefix(path, lit) &&
+         strlen(path) == strlen(lit);
+}
+
 static int test_path_in(const char *path, const char *root) {
   if (!path || !root)
     return 0;
-  const char *p = strstr(path, "etc/labs/tests/");
-  if (!p)
-    return 0;
-  p += strlen("etc/labs/tests/");
-  return strncmp(p, root, strlen(root)) == 0;
+  static const char marker[] = "etc/labs/tests/";
+  for (const char *p = path; *p; p++) {
+    if (test_path_prefix(p, marker))
+      return test_path_prefix(p + sizeof(marker) - 1, root);
+  }
+  return 0;
 }
 
 typedef enum {
@@ -7784,7 +7810,7 @@ static void print_test_help(void) {
   nyt_subheading("Runner");
   printf("  %s--bin BIN --jobs N --timeout SEC --pattern PAT%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
-  printf("  Default parallelism: a quarter of the logical CPUs (at most 12 from ny make), further limited by available memory.\n");
+  printf("  Default parallelism: three eighths of the logical CPUs (at most 36 from ny make), further limited by available memory.\n");
 #ifdef __linux__
   printf("  Default Linux fixture memory cap: up to %.0f GiB, based on available RAM.\n",
          NY_TEST_DEFAULT_FIXTURE_RSS_GIB);
@@ -8002,6 +8028,26 @@ int ny_test_main(int argc, char **argv) {
         nyt_err("ny-test", "%s", err);
         sv_free(&patterns);
         return 2;
+      }
+      /*
+       * Reject a missing/empty/non-bitcode file up front: every fixture
+       * would otherwise load it and fail (or crash) one by one.
+       */
+      {
+        FILE *bc = fopen(v, "rb");
+        unsigned char magic[4] = {0, 0, 0, 0};
+        size_t got = bc ? fread(magic, 1, sizeof(magic), bc) : 0;
+        if (bc)
+          fclose(bc);
+        if (got != sizeof(magic) ||
+            !((magic[0] == 'B' && magic[1] == 'C' && magic[2] == 0xC0 &&
+               magic[3] == 0xDE) ||
+              (magic[0] == 0xDE && magic[1] == 0xC0 && magic[2] == 0x17 &&
+               magic[3] == 0x0B))) {
+          nyt_err("ny-test", "--core-bc %s is missing or not LLVM bitcode", v);
+          sv_free(&patterns);
+          return 2;
+        }
       }
       std_bc = v;
     } else if (ny_arg_match_with_value(a, "--triple")) {
@@ -8493,31 +8539,24 @@ int ny_test_main(int argc, char **argv) {
      * standalone programs. The full make test gate runs their CMake checks.
      */
     if (!loopback_bind_available &&
-        (strcmp(p,
-                "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ==
-             0 ||
-         strcmp(p, "etc/labs/tests/code/probes/os/remote-socket.nshape") == 0)) {
+        (test_path_eq(p, "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ||
+         test_path_eq(p, "etc/labs/tests/code/probes/os/remote-socket.nshape"))) {
       skipped_loopback++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (!audio_service_available &&
-               (strcmp(
-                    p,
-                    "etc/labs/tests/code/probes/os/platform-audio-unavailable.ny") ==
-                    0 ||
-                strcmp(p,
-                       "etc/labs/tests/code/probes/os/platform-audio-playback.ny") ==
-                    0)) {
+               (test_path_eq(p, "etc/labs/tests/code/probes/os/platform-audio-unavailable.ny") ||
+                test_path_eq(p, "etc/labs/tests/code/probes/os/platform-audio-playback.ny"))) {
       skipped_audio++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/lang/comptime/reflection/"
-                         "semantic-effect-artifact.ny") == 0 ||
-               strcmp(p, "etc/labs/tests/code/formats/coff64/"
-                         "aggregate-call-probe.ny") == 0 ||
+    } else if (test_path_eq(p, "etc/labs/tests/lang/comptime/reflection/"
+                         "semantic-effect-artifact.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/formats/coff64/"
+                         "aggregate-call-probe.ny") ||
                /*
                 * Launched with file/ready paths by wayland-file-drop.nshape.
                 */
-               strcmp(p, "etc/labs/tests/code/probes/ui/"
-                         "wayland-file-drop-source.ny") == 0 ||
+               test_path_eq(p, "etc/labs/tests/code/probes/ui/"
+                         "wayland-file-drop-source.ny") ||
                /*
                 * Manual glTF gallery tools; they need a model manifest.
                 */
@@ -8531,8 +8570,8 @@ int ny_test_main(int argc, char **argv) {
       free(missing_tool);
       missing_tool = NULL;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/code/formats/coff64/"
-                         "win64-aggregate-runtime.nshape") == 0 &&
+    } else if (test_path_eq(p, "etc/labs/tests/code/formats/coff64/"
+                         "win64-aggregate-runtime.nshape") &&
                (!getenv("NYTRIX_TEST_WIN64_CC") ||
                 !*getenv("NYTRIX_TEST_WIN64_CC") ||
                 !getenv("NYTRIX_TEST_WIN64_RUNNER") ||
@@ -8542,8 +8581,8 @@ int ny_test_main(int argc, char **argv) {
        */
       skipped_optional_win64++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/code/probes/cache/"
-                         "core-bc-cache-selector.nshape") == 0 &&
+    } else if (test_path_eq(p, "etc/labs/tests/code/probes/cache/"
+                         "core-bc-cache-selector.nshape") &&
                (!getenv("NYTRIX_TEST_CORE_BC_CHECKER") ||
                 !*getenv("NYTRIX_TEST_CORE_BC_CHECKER"))) {
       /*
@@ -8852,13 +8891,16 @@ int ny_test_main(int argc, char **argv) {
     }
   }
 #endif
-  char t_suite[32];
-  format_duration_ms(t_suite, sizeof(t_suite), (long)(now_ms() - suite_started_ms));
-  printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %s\n",
-         nyt_clr(NYT_BOLD), passed + failed, nyt_clr(NYT_RESET),
-         nyt_clr(NYT_GRAY), passed, nyt_clr(NYT_RESET),
-         failed ? nyt_clr(NYT_RED) : nyt_clr(NYT_GRAY), failed,
-         nyt_clr(NYT_RESET), t_suite);
+  {
+    char t_suite[32];
+    format_duration_ms(t_suite, sizeof(t_suite),
+                       (long)(now_ms() - suite_started_ms));
+    printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %s\n",
+           nyt_clr(NYT_BOLD), passed + failed, nyt_clr(NYT_RESET),
+           nyt_clr(NYT_GRAY), passed, nyt_clr(NYT_RESET),
+           failed ? nyt_clr(NYT_RED) : nyt_clr(NYT_GRAY), failed,
+           nyt_clr(NYT_RESET), t_suite);
+  }
   if (failed)
     debug_replay_failed_tests(&failed_paths, bin, std_path, std_bc,
                               timeout_sec);
@@ -13758,9 +13800,11 @@ static int bench_native_llvm_comparable(const BenchRow *r) {
          bench_ratio_signal(r->ny_ms) && bench_ratio_signal(r->llvm_ms);
 }
 
-/* A validated isolated remeasurement adjudicates a parallel timing spike.
+/*
+ * A validated isolated remeasurement adjudicates a parallel timing spike.
  * Keep the original route samples in the report, but use the confirmed ratio
- * consistently for individual and class-level NYR/LLVM gates. */
+ * consistently for individual and class-level NYR/LLVM gates.
+ */
 static double bench_native_llvm_gate_ratio(double measured, int confirmed,
                                            double confirmation_ratio,
                                            int confirmation_passed) {

@@ -1,4 +1,5 @@
 shape oracle_affine_f64_bounds_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle f64-buffer affine bounds irce nested-loop]

@@ -1649,7 +1649,9 @@ static bool ny_native_emit_loaded_nirs(nyr_func_t *entry, nyr_func_t *funcs,
                        opt->debug_symbols, opt->gprof == 1, opt->sanitize)) {
     nyr_set_error(err, err_len, "native NYIR emission: executable link failed");
     if (getenv("NYTRIX_KEEP_NYR_OBJECTS")) {
-      /* Diagnostic aid: leave both objects for inspection with nm/objdump. */
+      /*
+       * Diagnostic aid: leave both objects for inspection with nm/objdump.
+       */
       fprintf(stderr, "[keep] program object: %s\n[keep] runtime object: %s\n",
               object_path, runtime_path);
       return false;
