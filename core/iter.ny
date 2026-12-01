@@ -2,10 +2,16 @@
 ;; Iterator and sequence operations for map, filter, reduce, chunking, and traversal.
 ;; References:
 ;; - core
-module core.iter(range, range2, enumerate, map, filter, repeat, take, drop, reverse, zip2, any, all, fold, reduce, sum, each, count, count_if, first, last, find_if, find_index_if, chain, flatten, filter_map, compact, zip_with, cycle, partition, chunk, windowed, mapcat)
+module core.iter(range, range2, enumerate, map, filter, repeat, take, drop, reverse, zip2, any, all, fold, reduce, sum, each, count, count_if, first, last, find_if, find_index_if, chain, flatten, filter_map, compact, zip_with, cycle, partition, chunk, windowed, mapcat, binary_search, lower_bound, upper_bound, binary_search_by)
 use core
 use core.primitives as core_prim
 use core.str as strmod
+use core.search as search
+
+fn binary_search(list xs, any value, fnptr cmp) int { search.binary_search(xs, value, cmp) }
+fn lower_bound(list xs, any value, fnptr cmp) int { search.lower_bound(xs, value, cmp) }
+fn upper_bound(list xs, any value, fnptr cmp) int { search.upper_bound(xs, value, cmp) }
+fn binary_search_by(list xs, any value, fnptr cmp) int { search.binary_search_by(xs, value, cmp) }
 
 ;; Keep the string path local to this module.  Calling the attached `str.*`
 ;; wrappers from a module that is also imported through `core` can resolve

@@ -14,16 +14,11 @@ use core.math.parse.img as img
 use core.math.parse.img.png as png
 use core.math.parse.img.jpeg as jpeg
 
-;; Both routes of a module decode the same bytes. The environment selects the
-;; route, so this fixture runs unchanged either way:
-;;   * PNG: libpng when present, the in-tree decoder otherwise
-;;     (`NY_PNG_DISABLE_LIBPNG=1` forces the in-tree route).
-;;   * JPEG: libjpeg-turbo when present; without it the module fails closed
-;;     with a diagnostic that names the turbojpeg route.
+;; PNG and JPEG use the in-tree implementations on every host.
 def png_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png")
 assert(is_ok(png_bytes), "png fixture readable")
 def png_img = png.decode(unwrap(png_bytes))
-assert(is_dict(png_img), "png decodes on the selected route")
+assert(is_dict(png_img), "png decodes with the native decoder")
 assert(int(png_img.get("width")) == 2 && int(png_img.get("height")) == 2, "png dimensions")
 def png_px = png_img.get("data")
 assert(len(png_px) == 16, "png RGBA buffer size")
@@ -36,15 +31,12 @@ assert(is_dict(loaded), "png image loader dispatches on disk")
 def jpeg_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-baseline.jpg")
 assert(is_ok(jpeg_bytes), "jpeg fixture readable")
 def jpeg_img = jpeg.decode(unwrap(jpeg_bytes))
-if is_dict(jpeg_img) {
-   assert(is_dict(jpeg_img), "jpeg decodes through the turbojpeg route")
-   assert(int(jpeg_img.get("width")) == 17 && int(jpeg_img.get("height")) == 11, "jpeg dimensions")
-   def jpeg_px = jpeg_img.get("data")
-   assert(len(jpeg_px) == 17 * 11 * 4, "jpeg RGBA buffer size")
-   assert(load8(jpeg_px, 3) == 255, "jpeg alpha")
-} else {
-   assert(!is_dict(jpeg_img) || !jpeg_img, "jpeg fails closed without a decode backend")
-}
+assert(is_dict(jpeg_img), "native jpeg decoder is required")
+assert(int(jpeg_img.get("width")) == 17 && int(jpeg_img.get("height")) == 11, "jpeg dimensions")
+def jpeg_px = jpeg_img.get("data")
+assert(len(jpeg_px) == 17 * 11 * 4, "jpeg RGBA buffer size")
+assert(load8(jpeg_px, 3) == 255, "jpeg alpha")
+assert(is_dict(img.load("etc/labs/tests/code/probes/ui/fixtures/ui-baseline.jpg")), "jpeg file dispatch")
 print("IMAGE-DECODE-ROUTES-OK")
 NY
 }

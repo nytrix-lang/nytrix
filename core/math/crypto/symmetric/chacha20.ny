@@ -11,7 +11,7 @@ use core.math.bin (zero_list, unpack_le32)
 fn _rotl32(int x, int n) int { ((x << n) | (x >> (32 - n))) & 0xffffffff }
 
 fn _quarter_round(list st, int a, int b, int c, int d) any {
-   mut va, vb, vc, vd = st[a], st[b], st[c], st[d]
+   mut int va, vb, vc, vd = int(st[a]), int(st[b]), int(st[c]), int(st[d])
    va = (va + vb) & 0xffffffff
    vd = _rotl32(vd ^ va, 16)
    vc = (vc + vd) & 0xffffffff
@@ -46,7 +46,7 @@ fn _chacha20_block_with_orig(list st, list st_orig) list {
       i += 1
    }
    mut j = 0 while j < 16 {
-      st[j] = (st[j] + st_orig[j]) & 0xffffffff
+      st[j] = (int(st[j]) + int(st_orig[j])) & 0xffffffff
       j += 1
    }
    st
@@ -68,11 +68,11 @@ fn _chacha20_xor_words(list out, list data, int offset, list st) list {
    mut j = 0
    def remaining = data.len - offset
    while wi < 16 && j < remaining {
-      def w = st[wi]
-      out[offset + j] = data[offset + j] ^ (w & 0xff)
-      if j + 1 < remaining { out[offset + j + 1] = data[offset + j + 1] ^ ((w >> 8) & 0xff) }
-      if j + 2 < remaining { out[offset + j + 2] = data[offset + j + 2] ^ ((w >> 16) & 0xff) }
-      if j + 3 < remaining { out[offset + j + 3] = data[offset + j + 3] ^ ((w >> 24) & 0xff) }
+      def int w = int(st[wi])
+      out[offset + j] = int(data[offset + j]) ^ (w & 0xff)
+      if j + 1 < remaining { out[offset + j + 1] = int(data[offset + j + 1]) ^ ((w >> 8) & 0xff) }
+      if j + 2 < remaining { out[offset + j + 2] = int(data[offset + j + 2]) ^ ((w >> 16) & 0xff) }
+      if j + 3 < remaining { out[offset + j + 3] = int(data[offset + j + 3]) ^ ((w >> 24) & 0xff) }
       wi += 1
       j += 4
    }
@@ -88,7 +88,7 @@ fn _chacha20_crypt_ctx(list ctx, int counter, list data, bool wide_counter) list
    while p < data.len {
       mut i = 0
       while i < 16 {
-         def v = ctx[i]
+         def int v = int(ctx[i])
          st[i] = v
          st_orig[i] = v
          i += 1

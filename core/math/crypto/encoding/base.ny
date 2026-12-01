@@ -8,8 +8,8 @@ module core.math.crypto.encoding.base(encode64, decode64, encode64_url, decode64
 use core
 use core.str as str
 use core.math.checked (checked_add, checked_mul)
+use core.encoding as codec
 
-def _BASE16_ALPHABET = "0123456789ABCDEF"
 
 fn _base_encode_capacity(int n, int input_chunk, int output_chunk) int {
    if n < 0 || input_chunk <= 0 || output_chunk <= 0 { return -1 }
@@ -28,119 +28,24 @@ fn _base_builder_take(ptr b) str {
    out
 }
 
-fn _b64_unmap(int c, bool url=false) int {
-   if url {
-      return match c {
-         65..90 -> c - 65
-         97..122 -> c - 71
-         48..57 -> c + 4
-         45 -> 62
-         95 -> 63
-         _ -> -1
-      }
-   }
-   return match c {
-      65..90 -> c - 65
-      97..122 -> c - 71
-      48..57 -> c + 4
-      43 -> 62
-      47 -> 63
-      _ -> -1
-   }
-}
-
-fn _base_hex_unmap(int c) int {
-   match c {
-      48..57 -> c - 48
-      65..70 -> c - 55
-      97..102 -> c - 87
-      _ -> -1
-   }
-}
-
-fn _encode64_internal(str data, str alphabet, bool padding=true) str {
-   if !is_str(data) { return "" }
-   def n = data.len
-   def capacity = _base_encode_capacity(n, 3, 4)
-   if capacity < 0 { return "" }
-   mut out = str.Builder(max(16, capacity))
-   mut i = 0
-   while i < n {
-      def b1, b2, b3 = load8(data, i) & 255, (i + 1 < n) ? (load8(data, i + 1) & 255) : 0, (i + 2 < n) ? (load8(data, i + 2) & 255) : 0
-      out = str.builder_append(out, chr(load8(alphabet, b1 >> 2)))
-      out = str.builder_append(out, chr(load8(alphabet, ((b1 & 3) << 4) | (b2 >> 4))))
-      if i + 1 < n { out = str.builder_append(out, chr(load8(alphabet, ((b2 & 15) << 2) | (b3 >> 6)))) } elif padding { out = str.builder_append(out, "=") }
-      if i + 2 < n { out = str.builder_append(out, chr(load8(alphabet, b3 & 63))) } elif padding { out = str.builder_append(out, "=") }
-      i += 3
-   }
-   _base_builder_take(out)
-}
-
-fn _decode64_internal(str s, bool url=false) str {
-   if !is_str(s) { return "" }
-   def n = s.len
-   mut out = malloc(n)
-   if !out { return "" }
-   mut p, i = 0, 0
-   while i < n {
-      def v1 = load8(s, i)
-      if v1 == 0 { break }
-      def c1 = _b64_unmap(v1, url)
-      if c1 == -1 {
-         if v1 == 61 { break }
-         i += 1
-         while i < n && _b64_unmap(load8(s, i), url) == -1 { i += 1 }
-         continue
-      }
-      if i + 1 >= n { break }
-      def c2 = _b64_unmap(load8(s, i + 1), url)
-      if c2 == -1 { break }
-      store8(out, (c1 << 2) | (c2 >> 4), p)
-      p += 1
-      if i + 2 < n {
-         def v3 = load8(s, i + 2)
-         if v3 != 61 {
-            def c3 = _b64_unmap(v3, url)
-            if c3 != -1 {
-               store8(out, ((c2 & 15) << 4) | (c3 >> 2), p)
-               p += 1
-               if i + 3 < n {
-                  def v4 = load8(s, i + 3)
-                  if v4 != 61 {
-                     def c4 = _b64_unmap(v4, url)
-                     if c4 != -1 {
-                        store8(out, ((c3 & 3) << 6) | c4, p)
-                        p += 1
-                     }
-                  }
-               }
-            }
-         }
-      }
-      i += 4
-   }
-   init_str(out, p)
-   out
-}
-
 fn encode64(str data) str {
    "Encodes a byte string into Base64(RFC 4648 Section 4)."
-   _encode64_internal(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+   codec.base64_encode(ptr_add(data, 0), data.len)
 }
 
 fn decode64(str s) str {
    "Decodes a Base64 string into bytes(RFC 4648 Section 4)."
-   _decode64_internal(s, false)
+   codec.base64_decode_text(s)
 }
 
 fn encode64_url(str data) str {
    "Encodes a byte string into Base64 URL and Filename Safe(RFC 4648 Section 5)."
-   _encode64_internal(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+   codec.base64url_encode(ptr_add(data, 0), data.len)
 }
 
 fn decode64_url(str s) str {
    "Decodes a Base64 URL and Filename Safe string into bytes(RFC 4648 Section 5)."
-   _decode64_internal(s, true)
+   codec.base64url_decode_text(s)
 }
 
 fn _b32_unmap(int c, bool hex=false) int {
@@ -252,39 +157,12 @@ fn decode32_hex(str s) str {
 
 fn encode16(str data) str {
    "Encodes a byte string into Base16(Hex) (RFC 4648 Section 8)."
-   if !is_str(data) { return "" }
-   def n = data.len
-   def capacity = _base_encode_capacity(n, 1, 2)
-   if capacity < 0 { return "" }
-   mut out = str.Builder(max(16, capacity))
-   mut i = 0
-   while i < n {
-      def b = load8(data, i) & 255
-      out = str.builder_append(out, chr(load8(_BASE16_ALPHABET, b >> 4)))
-      out = str.builder_append(out, chr(load8(_BASE16_ALPHABET, b & 15)))
-      i += 1
-   }
-   _base_builder_take(out)
+   str.upper(codec.hex_encode(ptr_add(data, 0), data.len))
 }
 
 fn decode16(str s) str {
    "Decodes a Base16(Hex) string into bytes(RFC 4648 Section 8)."
-   if !is_str(s) { return "" }
-   def n = s.len
-   mut out = malloc(n / 2)
-   if !out { return "" }
-   mut p, i = 0, 0
-   while i + 1 < n {
-      def c1, c2 = load8(s, i), load8(s, i + 1)
-      def v1, v2 = _base_hex_unmap(c1), _base_hex_unmap(c2)
-      if v1 != -1 && v2 != -1 {
-         store8(out, (v1 << 4) | v2, p)
-         p += 1
-      }
-      i += 2
-   }
-   init_str(out, p)
-   out
+   codec.hex_decode_text(s)
 }
 
 #main {
@@ -321,6 +199,6 @@ fn decode16(str s) str {
    assert(encode16("ABC") == "414243", "base16 encode uppercase hex")
    assert(decode16("414243") == "ABC", "base16 decode uppercase hex")
    assert(decode16("616263") == "abc", "base16 decode lowercase hex")
-   assert(decode16("41zz42") == "AB", "base16 skips invalid pairs")
+   assert(codec.hex_decode("41zz42") == 0, "base16 rejects invalid pairs")
    print("✓ core.math.crypto.encoding.base self-test passed")
 }

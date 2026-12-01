@@ -207,12 +207,53 @@ fn _pbkdf2_hmac_sha1_16(list password, list salt, int iterations) list {
 }
 
 fn _utf16le_bytes(str s) list {
-   def n = s.len * 2
-   mut out = zero_list(n)
+   "Encode UTF-8 text as UTF-16LE for the NTOWF password digest."
+   mut out = list(0)
    mut i = 0
    while i < s.len {
-      __store_item_fast(out, i * 2, load8(s, i))
-      i += 1
+      def c = load8(s, i)
+      mut value = c
+      mut length = 1
+      if c >= 0xC2 && c <= 0xDF && i + 1 < s.len {
+         def c1 = load8(s, i + 1)
+         if (c1 & 0xC0) == 0x80 {
+            value = ((c & 31) << 6) | (c1 & 63)
+            length = 2
+         }
+      } elif c >= 0xE0 && c <= 0xEF && i + 2 < s.len {
+         def c1 = load8(s, i + 1)
+         def c2 = load8(s, i + 2)
+         if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 &&
+            !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0) {
+            value = ((c & 15) << 12) | ((c1 & 63) << 6) | (c2 & 63)
+            length = 3
+         }
+      } elif c >= 0xF0 && c <= 0xF4 && i + 3 < s.len {
+         def c1 = load8(s, i + 1)
+         def c2 = load8(s, i + 2)
+         def c3 = load8(s, i + 3)
+         if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 &&
+            !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90) {
+            value = ((c & 7) << 18) | ((c1 & 63) << 12) | ((c2 & 63) << 6) | (c3 & 63)
+            length = 4
+         }
+      }
+      if value == c && c >= 0x80 {
+         value = 0xFFFD
+      }
+      if value <= 0xFFFF {
+         out = out.append(value & 255)
+         out = out.append((value >> 8) & 255)
+      } else {
+         def remainder = value - 0x10000
+         def hi = 0xD800 + (remainder >> 10)
+         def lo = 0xDC00 + (remainder & 1023)
+         out = out.append(hi & 255)
+         out = out.append((hi >> 8) & 255)
+         out = out.append(lo & 255)
+         out = out.append((lo >> 8) & 255)
+      }
+      i += length
    }
    out
 }
@@ -226,13 +267,13 @@ fn md4_bytes(list data) list {
    mut msg = zero_list(msg_len)
    mut i = 0
    while i < data_len {
-      __store_item_fast(msg, i, __load_item_fast(data, i))
+      msg[i] = data[i]
       i += 1
    }
-   __store_item_fast(msg, data_len, 0x80)
+   msg[data_len] = 0x80
    mut k = 0
    while k < 8 {
-      __store_item_fast(msg, msg_len - 8 + k, (bit_len / (1 << (8 * k))) % 256)
+      msg[msg_len - 8 + k] = (bit_len / (1 << (8 * k))) % 256
       k += 1
    }
    mut A, B = 0x67452301, 0xefcdab89
@@ -243,7 +284,7 @@ fn md4_bytes(list data) list {
       i = 0
       while i < 16 {
          def p = off + i * 4
-         __store_item_fast(X, i, __load_item_fast(msg, p) | (__load_item_fast(msg, p + 1) << 8) | (__load_item_fast(msg, p + 2) << 16) | (__load_item_fast(msg, p + 3) << 24))
+         X[i] = msg[p] | (msg[p + 1] << 8) | (msg[p + 2] << 16) | (msg[p + 3] << 24)
          i += 1
       }
       def AA = A
@@ -255,16 +296,16 @@ fn md4_bytes(list data) list {
          def r = i % 4
          if r == 0 {
             def f = ((B & C) | ((4294967295 - (B & 4294967295)) & D)) & 4294967295
-            A = _rotl32((A + f + __load_item_fast(X, i)) & 4294967295, 3)
+            A = _rotl32((A + f + X[i]) & 4294967295, 3)
          } elif r == 1 {
             def f = ((A & B) | ((4294967295 - (A & 4294967295)) & C)) & 4294967295
-            D = _rotl32((D + f + __load_item_fast(X, i)) & 4294967295, 7)
+            D = _rotl32((D + f + X[i]) & 4294967295, 7)
          } elif r == 2 {
             def f = ((D & A) | ((4294967295 - (D & 4294967295)) & B)) & 4294967295
-            C = _rotl32((C + f + __load_item_fast(X, i)) & 4294967295, 11)
+            C = _rotl32((C + f + X[i]) & 4294967295, 11)
          } else {
             def f = ((C & D) | ((4294967295 - (C & 4294967295)) & A)) & 4294967295
-            B = _rotl32((B + f + __load_item_fast(X, i)) & 4294967295, 19)
+            B = _rotl32((B + f + X[i]) & 4294967295, 19)
          }
          i += 1
       }
@@ -274,16 +315,16 @@ fn md4_bytes(list data) list {
          def xi = r * 4 + (i / 4)
          if r == 0 {
             def g = ((B & C) | (B & D) | (C & D)) & 4294967295
-            A = _rotl32((A + g + __load_item_fast(X, xi) + 0x5a827999) & 4294967295, 3)
+            A = _rotl32((A + g + X[xi] + 0x5a827999) & 4294967295, 3)
          } elif r == 1 {
             def g = ((A & B) | (A & C) | (B & C)) & 4294967295
-            D = _rotl32((D + g + __load_item_fast(X, xi) + 0x5a827999) & 4294967295, 5)
+            D = _rotl32((D + g + X[xi] + 0x5a827999) & 4294967295, 5)
          } elif r == 2 {
             def g = ((D & A) | (D & B) | (A & B)) & 4294967295
-            C = _rotl32((C + g + __load_item_fast(X, xi) + 0x5a827999) & 4294967295, 9)
+            C = _rotl32((C + g + X[xi] + 0x5a827999) & 4294967295, 9)
          } else {
             def g = ((C & D) | (C & A) | (D & A)) & 4294967295
-            B = _rotl32((B + g + __load_item_fast(X, xi) + 0x5a827999) & 4294967295, 13)
+            B = _rotl32((B + g + X[xi] + 0x5a827999) & 4294967295, 13)
          }
          i += 1
       }
@@ -303,16 +344,16 @@ fn md4_bytes(list data) list {
          }
          if r == 0 {
             def h = (B ^ C ^ D) & 4294967295
-            A = _rotl32((A + h + __load_item_fast(X, xi) + 0x6ed9eba1) & 4294967295, 3)
+            A = _rotl32((A + h + X[xi] + 0x6ed9eba1) & 4294967295, 3)
          } elif r == 1 {
             def h = (A ^ B ^ C) & 4294967295
-            D = _rotl32((D + h + __load_item_fast(X, xi) + 0x6ed9eba1) & 4294967295, 9)
+            D = _rotl32((D + h + X[xi] + 0x6ed9eba1) & 4294967295, 9)
          } elif r == 2 {
             def h = (D ^ A ^ B) & 4294967295
-            C = _rotl32((C + h + __load_item_fast(X, xi) + 0x6ed9eba1) & 4294967295, 11)
+            C = _rotl32((C + h + X[xi] + 0x6ed9eba1) & 4294967295, 11)
          } else {
             def h = (C ^ D ^ A) & 4294967295
-            B = _rotl32((B + h + __load_item_fast(X, xi) + 0x6ed9eba1) & 4294967295, 15)
+            B = _rotl32((B + h + X[xi] + 0x6ed9eba1) & 4294967295, 15)
          }
          i += 1
       }
@@ -321,22 +362,22 @@ fn md4_bytes(list data) list {
       off += 64
    }
    mut out = zero_list(16)
-   __store_item_fast(out, 0, A & 255)
-   __store_item_fast(out, 1, (A >> 8) & 255)
-   __store_item_fast(out, 2, (A >> 16) & 255)
-   __store_item_fast(out, 3, (A >> 24) & 255)
-   __store_item_fast(out, 4, B & 255)
-   __store_item_fast(out, 5, (B >> 8) & 255)
-   __store_item_fast(out, 6, (B >> 16) & 255)
-   __store_item_fast(out, 7, (B >> 24) & 255)
-   __store_item_fast(out, 8, C & 255)
-   __store_item_fast(out, 9, (C >> 8) & 255)
-   __store_item_fast(out, 10, (C >> 16) & 255)
-   __store_item_fast(out, 11, (C >> 24) & 255)
-   __store_item_fast(out, 12, D & 255)
-   __store_item_fast(out, 13, (D >> 8) & 255)
-   __store_item_fast(out, 14, (D >> 16) & 255)
-   __store_item_fast(out, 15, (D >> 24) & 255)
+   out[0] = A & 255
+   out[1] = (A >> 8) & 255
+   out[2] = (A >> 16) & 255
+   out[3] = (A >> 24) & 255
+   out[4] = B & 255
+   out[5] = (B >> 8) & 255
+   out[6] = (B >> 16) & 255
+   out[7] = (B >> 24) & 255
+   out[8] = C & 255
+   out[9] = (C >> 8) & 255
+   out[10] = (C >> 16) & 255
+   out[11] = (C >> 24) & 255
+   out[12] = D & 255
+   out[13] = (D >> 8) & 255
+   out[14] = (D >> 16) & 255
+   out[15] = (D >> 24) & 255
    out
 }
 

@@ -1,60 +1,25 @@
-;; Keywords: data compression lz4 binding
-;; LZ4 compression for Nytrix, bound to the system liblz4.
-;; Block format (fast and HC levels) and the LZ4 frame format (self-describing,
-;; interoperable with the `lz4` command-line tool).
-;; References:
-;; - https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
-;; - https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md
+;; Keywords: data compression lz4 native block frame
+;; Pure Ny implementation of the LZ4 block and frame formats.
+;; https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+;; https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md
 module core.math.parse.data.lz4(available, version, error, compress_bound, compress, compress_hc, decompress, frame_bound, compress_frame, decompress_frame, HC_DEFAULT, HC_MAX)
 use core
 
 def int HC_DEFAULT = 9
 def int HC_MAX = 12
-#linux {
-   #link "liblz4.so"
-   extern "lz4" {
-      fn LZ4_versionNumber() i32
-      fn LZ4_compressBound(i32 input_size) i32
-      fn LZ4_compress_fast(ptr src, ptr dst, i32 src_size, i32 dst_cap, i32 acceleration) i32
-      fn LZ4_compress_HC(ptr src, ptr dst, i32 src_size, i32 dst_cap, i32 level) i32
-      fn LZ4_decompress_safe(ptr src, ptr dst, i32 src_size, i32 dst_cap) i32
-      fn LZ4F_compressFrameBound(u64 src_size, ptr prefs) u64
-      fn LZ4F_compressFrame(ptr dst, u64 dst_cap, ptr src, u64 src_size, ptr prefs) u64
-      fn LZ4F_isError(u64 code) u32
-      fn LZ4F_getErrorName(u64 code) ptr
-      fn LZ4F_createDecompressionContext(ptr dctx_out, u32 version) u64
-      fn LZ4F_freeDecompressionContext(ptr dctx) u64
-      fn LZ4F_decompress(ptr dctx, ptr dst, ptr dst_size, ptr src, ptr src_size, ptr opts) u64
-   }
-   def bool _have_lz4 = true
-} #else {
-   def bool _have_lz4 = false
-   fn LZ4_versionNumber() int { 0 }
-   fn LZ4_compressBound(int n) int { 0 }
-   fn LZ4_compress_fast(..._args) int { 0 }
-   fn LZ4_compress_HC(..._args) int { 0 }
-   fn LZ4_decompress_safe(..._args) int { -1 }
-   fn LZ4F_compressFrameBound(..._args) int { 0 }
-   fn LZ4F_compressFrame(..._args) int { 0 }
-   fn LZ4F_isError(..._args) int { 1 }
-   fn LZ4F_getErrorName(..._args) int { 0 }
-   fn LZ4F_createDecompressionContext(..._args) int { 1 }
-   fn LZ4F_freeDecompressionContext(..._args) int { 0 }
-   fn LZ4F_decompress(..._args) int { 1 }
-}
-
-def int _LZ4F_VERSION = 100
 def int _MAX_INPUT = 0x7E000000
+def int _BLOCK_SIZE = 4194304
+def int _U32 = 4294967295
 mut _error = ""
 
 fn available() bool {
-   "Returns whether liblz4 is linked on this platform."
-   _have_lz4
+   "The LZ4 codec is implemented in Ny and is available on every supported platform."
+   true
 }
 
 fn version() int {
-   "Returns the liblz4 version number(major*10000 + minor*100 + release)."
-   int(LZ4_versionNumber())
+   "Returns the native codec implementation version (major*10000 + minor*100 + patch)."
+   10000
 }
 
 fn error() str {
@@ -69,172 +34,520 @@ fn _fail(str msg) str {
 
 fn _bytes_out(ptr buf, int n) str {
    def out = init_str(buf, n)
+   if !out {
+      free(buf)
+      return _fail("output string allocation failed")
+   }
    store8(out, 0, n)
    _error = ""
    out
 }
 
+fn _le32(any s, int p) int {
+   load8(s, p) | (load8(s, p + 1) << 8) | (load8(s, p + 2) << 16) | (load8(s, p + 3) << 24)
+}
+
+fn _put32(ptr out, int p, int v) int {
+   store8(out, v & 255, p)
+   store8(out, (v >> 8) & 255, p + 1)
+   store8(out, (v >> 16) & 255, p + 2)
+   store8(out, (v >> 24) & 255, p + 3)
+   p + 4
+}
+
+;; 32-bit multiplication without overflowing a signed 64-bit Ny integer.
+fn _mul32(int a, int b) int {
+   (((a & 65535) * (b & 65535)) +
+      ((((a >> 16) * (b & 65535)) + ((a & 65535) * (b >> 16))) << 16)) & _U32
+}
+
+fn _rot32(int v, int bits) int {
+   ((v << bits) | (v >> (32 - bits))) & _U32
+}
+
+fn _xxround(int acc, int word) int {
+   _mul32(_rot32((acc + _mul32(word, 2246822519)) & _U32, 13), 2654435761)
+}
+
+;; The frame format uses XXH32 for descriptor, block and content checksums.
+;; Operates directly on Ny byte strings or raw buffers without a C hash library.
+fn _xxh32(any s, int start, int count) int {
+   mut i = start
+   def end = start + count
+   mut h = 0
+   if count >= 16 {
+      mut v1 = (2654435761 + 2246822519) & _U32
+      mut v2 = 2246822519
+      mut v3 = 0
+      mut v4 = (0 - 2654435761) & _U32
+      while i <= end - 16 {
+         v1 = _xxround(v1, _le32(s, i))
+         v2 = _xxround(v2, _le32(s, i + 4))
+         v3 = _xxround(v3, _le32(s, i + 8))
+         v4 = _xxround(v4, _le32(s, i + 12))
+         i += 16
+      }
+      h = (_rot32(v1, 1) + _rot32(v2, 7) + _rot32(v3, 12) + _rot32(v4, 18)) & _U32
+   } else { h = 374761393 }
+   h = (h + count) & _U32
+   while i <= end - 4 {
+      h = _mul32(_rot32((h + _mul32(_le32(s, i), 3266489917)) & _U32, 17), 668265263)
+      i += 4
+   }
+   while i < end {
+      h = _mul32(_rot32((h + _mul32(load8(s, i), 374761393)) & _U32, 11), 2654435761)
+      i += 1
+   }
+   h = h ^ (h >> 15)
+   h = _mul32(h, 2246822519)
+   h = h ^ (h >> 13)
+   h = _mul32(h, 3266489917)
+   (h ^ (h >> 16)) & _U32
+}
+
 fn compress_bound(int n) int {
    "Returns the largest block-compressed size for an input of `n` bytes."
-   int(LZ4_compressBound(n))
+   if n < 0 || n > _MAX_INPUT { return 0 }
+   n + n / 255 + 16
+}
+
+fn _hash4(any s, int i) int {
+   (_mul32(_le32(s, i), 2654435761) >> 16) & 65535
+}
+
+;; Encodes an arbitrary input slice as an LZ4 block. HC searches prior matches
+;; through a bounded hash chain; the fast route uses a single candidate.
+fn _encode_block(any s, int begin, int n, int acceleration, int level) str {
+   def cap = compress_bound(n)
+   if cap <= 0 { return _fail("input too large for an LZ4 block") }
+   def out = malloc(cap + 1)
+   def table = zalloc(65536 * 8)
+   def chain = level > 0 ? zalloc(65536 * 8) : 0
+   if !out || !table || (level > 0 && !chain) {
+      if out { free(out) }
+      if table { free(table) }
+      if chain { free(chain) }
+      return _fail("output alloc failed")
+   }
+   mut i = 0
+   mut anchor = 0
+   mut w = 0
+   def search_end = n - 12
+   def match_end = n - 5
+   def step = acceleration < 1 ? 1 : acceleration
+   mut max_tries = 1
+   if level > 0 { max_tries = level * 8 }
+   while i <= search_end {
+      def at = begin + i
+      def slot = _hash4(s, at) * 8
+      def prev = load64(table, slot) - 1
+      store64(table, i + 1, slot)
+      if level > 0 { store64(chain, prev + 1, (i & 65535) * 8) }
+      mut candidate = prev
+      mut best_len = 3
+      mut best_pos = -1
+      mut tried = 0
+      while candidate >= 0 && candidate < i && i - candidate <= 65535 && tried < max_tries {
+         if load8(s, begin + candidate) == load8(s, at) &&
+            load8(s, begin + candidate + 1) == load8(s, at + 1) &&
+            load8(s, begin + candidate + 2) == load8(s, at + 2) &&
+            load8(s, begin + candidate + 3) == load8(s, at + 3) {
+            mut length = 4
+            while i + length < match_end && load8(s, at + length) == load8(s, begin + candidate + length) {
+               length += 1
+            }
+            if length > best_len {
+               best_len = length
+               best_pos = candidate
+               if i + length >= match_end { break }
+            }
+         }
+         if level == 0 { break }
+         def next = load64(chain, (candidate & 65535) * 8) - 1
+         if next >= candidate { break }
+         candidate = next
+         tried += 1
+      }
+      if best_pos < 0 { i += (level > 0 ? 1 : step) continue }
+      def literals = i - anchor
+      def match_len = best_len - 4
+      store8(out, ((literals < 15 ? literals : 15) << 4) | (match_len < 15 ? match_len : 15), w)
+      w += 1
+      if literals >= 15 {
+         mut extra = literals - 15
+         while extra >= 255 { store8(out, 255, w) w += 1 extra -= 255 }
+         store8(out, extra, w)
+         w += 1
+      }
+      mut k = 0
+      while k < literals {
+         store8(out, load8(s, begin + anchor + k), w + k)
+         k += 1
+      }
+      w += literals
+      def offset = i - best_pos
+      store8(out, offset & 255, w)
+      store8(out, (offset >> 8) & 255, w + 1)
+      w += 2
+      if match_len >= 15 {
+         mut extra = match_len - 15
+         while extra >= 255 { store8(out, 255, w) w += 1 extra -= 255 }
+         store8(out, extra, w)
+         w += 1
+      }
+      def old_i = i
+      i += best_len
+      anchor = i
+      ;; Populate intervening positions so subsequent sequences can refer to
+      ;; repetitions starting inside this match.
+      mut j = old_i + 1
+      while j < i && j <= search_end {
+         def h = _hash4(s, begin + j) * 8
+         def old = load64(table, h) - 1
+         store64(table, j + 1, h)
+         if level > 0 { store64(chain, old + 1, (j & 65535) * 8) }
+         j += 1
+      }
+   }
+   def tail = n - anchor
+   store8(out, (tail < 15 ? tail : 15) << 4, w)
+   w += 1
+   if tail >= 15 {
+      mut extra = tail - 15
+      while extra >= 255 { store8(out, 255, w) w += 1 extra -= 255 }
+      store8(out, extra, w)
+      w += 1
+   }
+   mut k = 0
+   while k < tail {
+      store8(out, load8(s, begin + anchor + k), w + k)
+      k += 1
+   }
+   w += tail
+   free(table)
+   if chain { free(chain) }
+   _bytes_out(out, w)
 }
 
 fn compress(any s, int acceleration=1) str {
-   "Compresses `s` into one LZ4 block. Higher `acceleration` is faster and compresses less.
-   The block holds no length: keep the original size for `decompress`."
-   def n = s.len
-   if n > _MAX_INPUT { return _fail("input too large for an LZ4 block") }
-   def cap = compress_bound(n)
-   if cap <= 0 && n > 0 { return _fail("lz4 unavailable") }
-   def buf = malloc(cap + 1)
-   if !buf { return _fail("output alloc failed") }
-   def wrote = int(LZ4_compress_fast(to_int(s), buf, n, cap, acceleration < 1 ? 1 : acceleration))
-   if wrote <= 0 && n > 0 {
-      free(buf)
-      return _fail("LZ4_compress_fast failed")
-   }
-   _bytes_out(buf, wrote)
+   "Compresses `s` into one LZ4 block. The caller must retain the original size."
+   if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
+   if s.len > _MAX_INPUT { return _fail("input too large for an LZ4 block") }
+   _encode_block(s, 0, s.len, acceleration, 0)
 }
 
 fn compress_hc(any s, int level=HC_DEFAULT) str {
-   "Compresses `s` into one LZ4 block with the high-compression encoder(`level` 3..12)."
-   def n = s.len
-   if n > _MAX_INPUT { return _fail("input too large for an LZ4 block") }
-   def cap = compress_bound(n)
-   if cap <= 0 { return _fail("lz4 unavailable") }
-   def buf = malloc(cap + 1)
-   if !buf { return _fail("output alloc failed") }
+   "Compresses `s` with a deeper hash-chain search (level 1..12)."
+   if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
+   if s.len > _MAX_INPUT { return _fail("input too large for an LZ4 block") }
    def lv = level < 1 ? HC_DEFAULT : (level > HC_MAX ? HC_MAX : level)
-   def wrote = int(LZ4_compress_HC(to_int(s), buf, n, cap, lv))
-   if wrote <= 0 && n > 0 {
-      free(buf)
-      return _fail("LZ4_compress_HC failed")
+   def hc = _encode_block(s, 0, s.len, 1, lv)
+   if error() != "" { return "" }
+   def fast = _encode_block(s, 0, s.len, 1, 0)
+   if error() != "" {
+      free(hc)
+      return ""
    }
-   _bytes_out(buf, wrote)
+   if hc.len <= fast.len {
+      free(fast)
+      return hc
+   }
+   free(hc)
+   fast
+}
+
+;; Returns the absolute next output index, or -1 on malformed input. The history
+;; start identifies the first byte allowed as a match reference; linked frames
+;; can refer to bytes decoded by previous blocks, independent blocks cannot.
+fn _decode_into(any s, int src_pos, int src_len, ptr out, int out_pos, int out_cap, int history_start) int {
+   mut i = src_pos
+   def end = src_pos + src_len
+   mut w = out_pos
+   while i < end {
+      def token = load8(s, i)
+      i += 1
+      mut lit = token >> 4
+      if lit == 15 {
+         mut b = 255
+         while b == 255 {
+            if i >= end { return -1 }
+            b = load8(s, i)
+            i += 1
+            if lit > out_cap - w - b { return -1 }
+            lit += b
+         }
+      }
+      if lit > end - i || lit > out_cap - w { return -1 }
+      mut k = 0
+      while k < lit {
+         store8(out, load8(s, i + k), w + k)
+         k += 1
+      }
+      i += lit
+      w += lit
+      if i == end { return w }
+      if end - i < 2 { return -1 }
+      def offset = load8(s, i) | (load8(s, i + 1) << 8)
+      i += 2
+      if offset == 0 || offset > w - history_start { return -1 }
+      mut match_len = (token & 15) + 4
+      if (token & 15) == 15 {
+         mut b = 255
+         while b == 255 {
+            if i >= end { return -1 }
+            b = load8(s, i)
+            i += 1
+            if match_len > out_cap - w - b { return -1 }
+            match_len += b
+         }
+      }
+      if match_len > out_cap - w { return -1 }
+      mut k = 0
+      while k < match_len {
+         store8(out, load8(out, w - offset), w)
+         w += 1
+         k += 1
+      }
+   }
+   -1
 }
 
 fn decompress(any s, int original_size) str {
-   "Decompresses one LZ4 block whose decompressed size is `original_size`."
+   "Decompresses one LZ4 block with the exact expected uncompressed byte count."
+   if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
    if original_size < 0 { return _fail("negative original size") }
    if original_size == 9223372036854775807 { return _fail("output size overflow") }
-   def buf = malloc(original_size + 1)
-   if !buf { return _fail("output alloc failed") }
-   def got = int(LZ4_decompress_safe(to_int(s), buf, s.len, original_size))
-   if got < 0 || got != original_size {
-      free(buf)
+   def out = malloc(original_size + 1)
+   if !out { return _fail("output alloc failed") }
+   def got = _decode_into(s, 0, s.len, out, 0, original_size, 0)
+   if got != original_size {
+      free(out)
       return _fail("malformed LZ4 block or wrong original size")
    }
-   _bytes_out(buf, got)
+   _bytes_out(out, got)
 }
 
 fn frame_bound(int n) int {
-   "Returns the largest frame-compressed size for an input of `n` bytes."
-   int(LZ4F_compressFrameBound(n, 0))
+   "Returns the largest frame size this encoder can produce for `n` input bytes."
+   if n < 0 { return 0 }
+   def blocks = n / _BLOCK_SIZE + (n % _BLOCK_SIZE != 0 ? 1 : 0)
+   if n > 9223372036854775807 - 11 - blocks * 4 { return 0 }
+   n + 11 + blocks * 4
 }
 
 fn compress_frame(any s) str {
-   "Compresses `s` into a self-describing LZ4 frame(readable by `lz4 -d`)."
+   "Compresses `s` into an interoperable, independent-block LZ4 frame."
+   if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
    def n = s.len
    def cap = frame_bound(n)
-   if cap <= 0 { return _fail("lz4 unavailable") }
-   def buf = malloc(cap + 1)
-   if !buf { return _fail("output alloc failed") }
-   def wrote = LZ4F_compressFrame(buf, cap, to_int(s), n, 0)
-   if LZ4F_isError(wrote) {
-      free(buf)
-      return _fail("LZ4F_compressFrame: " + cstr_to_str(LZ4F_getErrorName(wrote)))
+   if cap <= 0 { return _fail("frame size overflow") }
+   def out = malloc(cap + 1)
+   if !out { return _fail("output alloc failed") }
+   mut w = _put32(out, 0, 0x184D2204)
+   store8(out, 0x60, w)
+   store8(out, 0x70, w + 1)
+   store8(out, (_xxh32(out, w, 2) >> 8) & 255, w + 2)
+   w += 3
+   mut p = 0
+   while p < n {
+      def length = (n - p < _BLOCK_SIZE) ? n - p : _BLOCK_SIZE
+      def packed = _encode_block(s, p, length, 1, 0)
+      if error() != "" { free(out) return "" }
+      if packed.len >= length {
+         w = _put32(out, w, length | 0x80000000)
+         mut k = 0
+         while k < length {
+            store8(out, load8(s, p + k), w + k)
+            k += 1
+         }
+         w += length
+      } else {
+         w = _put32(out, w, packed.len)
+         mut k = 0
+         while k < packed.len {
+            store8(out, load8(packed, k), w + k)
+            k += 1
+         }
+         w += packed.len
+      }
+      free(packed)
+      p += length
    }
-   _bytes_out(buf, int(wrote))
+   w = _put32(out, w, 0)
+   _bytes_out(out, w)
+}
+
+fn _next_frame_capacity(int cap, int required, int max_out) int {
+   if required > max_out { return -1 }
+   mut next = cap
+   if next < 4096 { next = 4096 }
+   if next > max_out { next = max_out }
+   while next < required {
+      if next > max_out / 2 { next = max_out break }
+      next *= 2
+   }
+   next
 }
 
 fn decompress_frame(any s, int max_out=268435456) str {
-   "Decompresses a complete LZ4 frame. Output grows as needed up to `max_out` bytes."
+   "Decodes complete LZ4 frames, with header/block/content checksums and a hard output limit."
+   if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
    if max_out < 0 { return _fail("negative max_out") }
-   if s.len > 9223372036854775807 / 4 { return _fail("input size overflow") }
-   def ctx_slot = zalloc(8)
-   if !ctx_slot { return _fail("context alloc failed") }
-   if LZ4F_isError(LZ4F_createDecompressionContext(ctx_slot, _LZ4F_VERSION)) {
-      free(ctx_slot)
-      return _fail("LZ4F_createDecompressionContext failed")
-   }
-   def dctx = load64_h(ctx_slot, 0)
-   free(ctx_slot)
-   mut cap = s.len * 4
-   if cap < 4096 { cap = 4096 }
-   if cap > max_out { cap = max_out }
-   mut out = malloc(cap + 1)
-   def sizes = zalloc(16)
-   if !out || !sizes {
-      LZ4F_freeDecompressionContext(dctx)
-      if out { free(out) }
-      if sizes { free(sizes) }
-      return _fail("output alloc failed")
-   }
+   if max_out == 9223372036854775807 { return _fail("output size overflow") }
+   mut out = malloc(1)
+   if !out { return _fail("output alloc failed") }
+   mut cap = 0
    mut used = 0
-   mut consumed = 0
-   def int total = s.len
-   def base = to_int(s)
-   mut done = false
-   mut failed = ""
-   while !done {
-      if cap - used < 65536 {
-         if cap >= max_out { failed = "frame output exceeds max_out" break }
-         if cap > 9223372036854775807 / 2 {
-            failed = "output size overflow"
-            break
-         }
-         cap = cap * 2
-         if cap > max_out { cap = max_out }
-         def grown = realloc(out, cap + 1)
-         if !grown { failed = "output realloc failed" break }
-         out = grown
+   mut p = 0
+   mut frames = 0
+   def n = s.len
+   mut failure = ""
+   while p < n {
+      if n - p < 4 { failure = "truncated LZ4 frame magic" break }
+      def magic = _le32(s, p)
+      p += 4
+      if (magic & 0xFFFFFFF0) == 0x184D2A50 {
+         if n - p < 4 { failure = "truncated skippable LZ4 frame" break }
+         def skip = _le32(s, p)
+         p += 4
+         if skip > n - p { failure = "truncated skippable LZ4 frame" break }
+         p += skip
+         continue
       }
-      store64(sizes, cap - used, 0)
-      store64(sizes, total - consumed, 8)
-      def hint = LZ4F_decompress(dctx, out + used, sizes, base + consumed, sizes + 8, 0)
-      if LZ4F_isError(hint) {
-         failed = "LZ4F_decompress: " + cstr_to_str(LZ4F_getErrorName(hint))
+      if magic != 0x184D2204 { failure = "invalid LZ4 frame magic" break }
+      frames += 1
+      if n - p < 3 { failure = "truncated LZ4 frame header" break }
+      def descriptor_start = p
+      def flg = load8(s, p)
+      def bd = load8(s, p + 1)
+      p += 2
+      if (flg & 0xC0) != 0x40 || (flg & 0x02) != 0 || (bd & 0x8F) != 0 {
+         failure = "invalid LZ4 frame descriptor"
          break
       }
-      def int wrote = int(load64(sizes, 0))
-      def int read = int(load64(sizes, 8))
-      used += wrote
-      consumed += read
-      if int(hint) == 0 { done = true }
-      elif consumed >= total && wrote == 0 { failed = "truncated LZ4 frame" break }
+      def block_code = (bd >> 4) & 7
+      if block_code < 4 || block_code > 7 { failure = "invalid LZ4 block size" break }
+      mut block_limit = 65536
+      if block_code == 5 { block_limit = 262144 }
+      elif block_code == 6 { block_limit = 1048576 }
+      elif block_code == 7 { block_limit = _BLOCK_SIZE }
+      mut expected_size = -1
+      if (flg & 0x08) != 0 {
+         if n - p < 8 { failure = "truncated LZ4 content size" break }
+         def lo = _le32(s, p)
+         def hi = _le32(s, p + 4)
+         if hi > 2147483647 { failure = "LZ4 content size too large" break }
+         expected_size = lo | (hi << 32)
+         p += 8
+         if expected_size > max_out - used { failure = "frame output exceeds max_out" break }
+      }
+      if (flg & 1) != 0 {
+         if n - p < 4 { failure = "truncated LZ4 dictionary ID" break }
+         failure = "LZ4 external dictionaries are unsupported"
+         break
+      }
+      if p >= n { failure = "truncated LZ4 header checksum" break }
+      def header_check = (_xxh32(s, descriptor_start, p - descriptor_start) >> 8) & 255
+      if load8(s, p) != header_check { failure = "invalid LZ4 header checksum" break }
+      p += 1
+      def frame_start = used
+      mut done = false
+      while !done {
+         if n - p < 4 { failure = "truncated LZ4 block header" break }
+         def block_header = _le32(s, p)
+         p += 4
+         if block_header == 0 { done = true break }
+         def uncompressed = (block_header & 0x80000000) != 0
+         def block_len = block_header & 0x7FFFFFFF
+         if block_len == 0 || block_len > block_limit || block_len > n - p {
+            failure = "invalid or truncated LZ4 block"
+            break
+         }
+         def payload = p
+         p += block_len
+         if (flg & 0x10) != 0 {
+            if n - p < 4 { failure = "truncated LZ4 block checksum" break }
+            if _xxh32(s, payload, block_len) != _le32(s, p) {
+               failure = "invalid LZ4 block checksum"
+               break
+            }
+            p += 4
+         }
+         if uncompressed {
+            if block_len > max_out - used { failure = "frame output exceeds max_out" break }
+            if used + block_len > cap {
+               def next_cap = _next_frame_capacity(cap, used + block_len, max_out)
+               def grown = realloc(out, next_cap + 1)
+               if !grown { failure = "output alloc failed" break }
+               out = grown
+               cap = next_cap
+            }
+            mut k = 0
+            while k < block_len {
+               store8(out, load8(s, payload + k), used + k)
+               k += 1
+            }
+            used += block_len
+         } else {
+            def room = max_out - used < block_limit ? max_out - used : block_limit
+            if used + room > cap {
+               def next_cap = _next_frame_capacity(cap, used + room, max_out)
+               def grown = realloc(out, next_cap + 1)
+               if !grown { failure = "output alloc failed" break }
+               out = grown
+               cap = next_cap
+            }
+            def history_start = (flg & 0x20) != 0 ? used : frame_start
+            def decoded = _decode_into(s, payload, block_len, out, used, used + room, history_start)
+            if decoded < 0 {
+               failure = "malformed LZ4 block or frame output exceeds max_out"
+               break
+            }
+            used = decoded
+         }
+      }
+      if failure != "" { break }
+      if expected_size >= 0 && used - frame_start != expected_size {
+         failure = "incorrect LZ4 content size"
+         break
+      }
+      if (flg & 0x04) != 0 {
+         if n - p < 4 { failure = "truncated LZ4 content checksum" break }
+         if _xxh32(out, frame_start, used - frame_start) != _le32(s, p) {
+            failure = "invalid LZ4 content checksum"
+            break
+         }
+         p += 4
+      }
    }
-   free(sizes)
-   LZ4F_freeDecompressionContext(dctx)
-   if failed != "" {
+   if frames == 0 && failure == "" { failure = "missing LZ4 frame" }
+   if failure != "" {
       free(out)
-      return _fail(failed)
+      return _fail(failure)
    }
    _bytes_out(out, used)
 }
 
 #main {
-   if !available() {
-      print("lz4 unavailable on this platform; skipping self-test")
-   } else {
-      mut text = ""
-      mut i = 0
-      while i < 400 {
-         text = text + "nytrix lz4 round trip " + to_str(i % 17) + " "
-         i += 1
-      }
-      def packed = compress(text)
-      assert(packed.len > 0 && packed.len < text.len, "block compresses repetitive text")
-      assert_eq(decompress(packed, text.len), text, "block round trip")
-      def hc = compress_hc(text, HC_MAX)
-      assert(hc.len > 0 && hc.len <= packed.len, "HC is at least as small as fast")
-      assert_eq(decompress(hc, text.len), text, "HC round trip")
-      assert_eq(decompress(packed, text.len - 1), "", "wrong size is rejected")
-      assert(error() != "", "wrong size sets an error")
-      def frame = compress_frame(text)
-      assert(frame.len > 4 && load8(frame, 0) == 0x04 && load8(frame, 1) == 0x22, "frame magic")
-      assert_eq(decompress_frame(frame), text, "frame round trip")
-      assert_eq(decompress_frame("not a frame"), "", "garbage frame is rejected")
-      assert_eq(decompress(compress(""), 0), "", "empty block round trip")
-      print("✓ core.math.parse.data.lz4 self-test passed")
+   assert(available(), "native LZ4 is available")
+   mut text = ""
+   mut i = 0
+   while i < 400 {
+      text = text + "nytrix lz4 round trip " + to_str(i % 17) + " "
+      i += 1
    }
+   def packed = compress(text)
+   assert(packed.len > 0 && packed.len < text.len, "block compresses repetitive text")
+   assert_eq(decompress(packed, text.len), text, "block round trip")
+   def hc = compress_hc(text, HC_MAX)
+   assert(hc.len > 0 && hc.len <= packed.len, "HC is at least as small as fast")
+   assert_eq(decompress(hc, text.len), text, "HC round trip")
+   assert_eq(decompress(packed, text.len - 1), "", "wrong size is rejected")
+   assert(error() != "", "wrong size sets an error")
+   def frame = compress_frame(text)
+   assert(frame.len > 4 && load8(frame, 0) == 0x04 && load8(frame, 1) == 0x22, "frame magic")
+   assert_eq(decompress_frame(frame), text, "frame round trip")
+   assert_eq(decompress_frame("not a frame"), "", "garbage frame is rejected")
+   assert_eq(decompress(compress(""), 0), "", "empty block round trip")
+   print("✓ core.math.parse.data.lz4 self-test passed")
 }

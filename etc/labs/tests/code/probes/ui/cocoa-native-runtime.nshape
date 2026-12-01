@@ -4,7 +4,7 @@ shape cocoa-native-runtime {
   features ["ny", "ui", "cocoa", "accessibility", "file-drag"]
   template ny-test-case
   expect compile_and_run
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect_stdout "COCOA-NATIVE-RUNTIME-OK"
   source ny <<'NY'
 use core

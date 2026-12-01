@@ -1,0 +1,200 @@
+shape dsp_shared_modules {
+  family "runtime/system/dsp"
+  generator "embedded"
+  features ["math", "fft", "dct", "mdct", "window", "lpc", "checksum", "reed-solomon"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-only"
+  expect compile_and_run
+  expect_message "DSP-SHARED-MODULES-OK"
+  source ny <<'NY'
+use core
+use core.tbuf
+use core.math (sin, cos, sqrt, abs)
+use core.checksum as ck
+use core.math.window as win
+use core.math.transform.fft as fft
+use core.math.transform.dct as dct
+use core.math.transform.mdct as mdct
+use core.math.lpc as lpc
+use core.math.ecc.rs as rs
+
+def PI = 3.14159265358979323846
+
+fn near(float a, float b, float tol) bool { abs(a - b) <= tol }
+
+assert(ck.crc32("123456789") == 0xcbf43926, "crc32 vector")
+assert(ck.adler32("Wikipedia") == 0x11e60398, "adler32 vector")
+assert(ck.crc32_update(ck.crc32("1234"), "56789", 0, -1) == 0xcbf43926, "crc32 streaming")
+assert(ck.crc_msb("123456789", 0, 9, 8, 7, 0) == 0xf4, "crc8 msb vector")
+assert(ck.crc_msb("123456789", 0, 9, 16, 0x8005, 0) == 0xfee8, "crc16 msb vector")
+print("checksum ok")
+
+;; FFT vs DFT
+def n = 16
+def re = f64buf_new(n)
+def im = f64buf_new(n)
+def xr = f64buf_new(n)
+def xi = f64buf_new(n)
+mut i = 0
+while i < n { f64buf_store(re, i, sin(float(i) * 0.7) + 0.3 * float(i % 3)) f64buf_store(im, i, cos(float(i) * 1.3)) i += 1 }
+i = 0
+while i < n { f64buf_store(xr, i, f64buf_load(re, i)) f64buf_store(xi, i, f64buf_load(im, i)) i += 1 }
+def plan = fft.fft_plan(n)
+fft.fft(plan, re, im)
+mut worst = 0.0
+mut k = 0
+while k < n {
+   mut sr = 0.0
+   mut si = 0.0
+   mut j = 0
+   while j < n {
+      def a = -2.0 * PI * float(j * k) / float(n)
+      sr += f64buf_load(xr, j) * cos(a) - f64buf_load(xi, j) * sin(a)
+      si += f64buf_load(xr, j) * sin(a) + f64buf_load(xi, j) * cos(a)
+      j += 1
+   }
+   def e = abs(sr - f64buf_load(re, k)) + abs(si - f64buf_load(im, k))
+   if e > worst { worst = e }
+   k += 1
+}
+assert(worst < 1e-9, "fft matches dft")
+fft.ifft(plan, re, im)
+i = 0
+while i < n { assert(near(f64buf_load(re, i) / float(n), f64buf_load(xr, i), 1e-9), "ifft round trip") i += 1 }
+print("fft ok")
+
+;; DCT-IV
+def m = 16
+def x = f64buf_new(m)
+def u = f64buf_new(m)
+i = 0
+while i < m { f64buf_store(x, i, sin(float(i) * 0.9) + 0.1 * float(i)) i += 1 }
+def dp = dct.dct4_plan(m)
+dct.dct4(dp, x, u)
+worst = 0.0
+i = 0
+while i < m {
+   mut s = 0.0
+   mut j = 0
+   while j < m { s += f64buf_load(x, j) * cos(PI / float(m) * (float(i) + 0.5) * (float(j) + 0.5)) j += 1 }
+   def e = abs(s - f64buf_load(u, i))
+   if e > worst { worst = e }
+   i += 1
+}
+assert(worst < 1e-9, "dct4 matches definition")
+print("dct4 ok")
+
+;; MDCT / IMDCT
+def N = 32
+def M = 16
+def mp = mdct.mdct_plan(N)
+def sig = f64buf_new(N)
+def co = f64buf_new(M)
+def y = f64buf_new(N)
+i = 0
+while i < N { f64buf_store(sig, i, sin(float(i) * 0.37) * 0.5 + float(i % 5) * 0.1) i += 1 }
+mdct.mdct(mp, sig, co)
+worst = 0.0
+k = 0
+while k < M {
+   mut s = 0.0
+   mut j = 0
+   while j < N { s += f64buf_load(sig, j) * cos(2.0 * PI / float(N) * (float(j) + 0.5 + float(N) / 4.0) * (float(k) + 0.5)) j += 1 }
+   def e = abs(s - f64buf_load(co, k))
+   if e > worst { worst = e }
+   k += 1
+}
+assert(worst < 1e-9, "mdct matches definition")
+mdct.imdct(mp, co, y)
+worst = 0.0
+i = 0
+while i < N {
+   mut s = 0.0
+   mut kk = 0
+   while kk < M { s += f64buf_load(co, kk) * cos(2.0 * PI / float(N) * (float(i) + 0.5 + float(N) / 4.0) * (float(kk) + 0.5)) kk += 1 }
+   def e = abs(s - f64buf_load(y, i))
+   if e > worst { worst = e }
+   i += 1
+}
+assert(worst < 1e-9, "imdct matches definition")
+print("mdct ok")
+
+;; Windows
+def kw = win.window_kbd(64, 4.0)
+def vw = win.window_vorbis(64)
+def sw = win.window_sine(64)
+i = 0
+while i < 32 {
+   assert(near(f64buf_load(kw, i) * f64buf_load(kw, i) + f64buf_load(kw, i + 32) * f64buf_load(kw, i + 32), 1.0, 1e-9), "kbd princen-bradley")
+   assert(near(f64buf_load(vw, i) * f64buf_load(vw, i) + f64buf_load(vw, i + 32) * f64buf_load(vw, i + 32), 1.0, 1e-9), "vorbis princen-bradley")
+   assert(near(f64buf_load(sw, i) * f64buf_load(sw, i) + f64buf_load(sw, i + 32) * f64buf_load(sw, i + 32), 1.0, 1e-9), "sine princen-bradley")
+   i += 1
+}
+assert(near(win.bessel_i0(1.0), 1.2660658777520082, 1e-12), "bessel i0")
+print("window ok")
+
+;; LPC
+def L = 4096
+def sg = f64buf_new(L)
+def r = f64buf_new(5)
+def a = f64buf_new(4)
+def res = f64buf_new(L)
+def back = f64buf_new(L)
+f64buf_store(sg, 0, 1.0)
+f64buf_store(sg, 1, 0.5)
+mut seed = 12345
+i = 2
+while i < L {
+   seed = (seed * 1103515245 + 12345) & 0x7fffffff
+   def e = float(seed % 20001 - 10000) / 10000.0
+   f64buf_store(sg, i, 1.2 * f64buf_load(sg, i - 1) - 0.5 * f64buf_load(sg, i - 2) + e)
+   i += 1
+}
+lpc.lpc_autocorr(sg, L, 4, r)
+def err = lpc.lpc_levinson(r, 4, a)
+assert(err > 0.0 && near(f64buf_load(a, 0), 1.2, 0.08) && near(f64buf_load(a, 1), -0.5, 0.08) && near(f64buf_load(a, 2), 0.0, 0.08), "levinson recovers an AR(2) model")
+lpc.lpc_residual(a, 4, sg, L, res)
+lpc.lpc_synthesis(a, 4, res, L, back)
+i = 0
+while i < L { assert(near(f64buf_load(back, i), f64buf_load(sg, i), 1e-9), "lpc analysis/synthesis round trip") i += 1 }
+def si = i64buf_new(8)
+def ci = i64buf_new(2)
+i64buf_store(si, 0, 10)
+i64buf_store(si, 1, 20)
+i = 2
+while i < 8 { i64buf_store(si, i, 1) i += 1 }
+i64buf_store(ci, 0, 2)
+i64buf_store(ci, 1, -1)
+lpc.lpc_restore(si, 2, 8, ci, 2, 0)
+assert(i64buf_load(si, 2) == 1 + 2 * 20 - 10, "lpc_restore quantised")
+i64buf_store(si, 2, 5)
+lpc.lpc_fixed_restore(si, 2, 3, 2)
+assert(i64buf_load(si, 2) == 5 + 2 * 20 - 10, "lpc_fixed_restore order 2")
+print("lpc ok")
+
+;; Reed-Solomon
+def code = rs.rs_new(10)
+def msg = "Hello, Reed-Solomon over GF(256)!"
+def cw = rs.rs_encode(code, msg)
+assert(cw.len == msg.len + 10 && rs.rs_check(code, cw), "rs encode produces a valid codeword")
+mut bad = bytes(cw.len)
+memcpy(bad, cw, cw.len)
+store8(bad, load8(bad, 0) ^ 0x55, 0)
+store8(bad, load8(bad, 7) ^ 0xff, 7)
+store8(bad, load8(bad, 20) ^ 0x01, 20)
+store8(bad, load8(bad, cw.len - 1) ^ 0x80, cw.len - 1)
+store8(bad, load8(bad, cw.len - 5) ^ 0x33, cw.len - 5)
+assert(!rs.rs_check(code, bad), "corruption detected")
+def fixed = rs.rs_decode(code, bad)
+assert(fixed != 0 && memcmp(fixed, cw, cw.len) == 0, "rs corrects five errors")
+store8(bad, load8(bad, 3) ^ 0x12, 3)
+assert(rs.rs_decode(code, bad) == 0, "six errors exceed capacity")
+def code2 = rs.rs_new(8, 1)
+def cw2 = rs.rs_encode(code2, "fcr one")
+store8(cw2, load8(cw2, 2) ^ 9, 2)
+def fx2 = rs.rs_decode(code2, cw2)
+assert(fx2 != 0 && rs.rs_check(code2, fx2), "rs fcr=1")
+print("rs ok")
+print("DSP-SHARED-MODULES-OK")
+NY
+}

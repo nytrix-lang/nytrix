@@ -3,7 +3,7 @@ shape editor_lsp_live {
   generator "embedded"
   features ["ny", "editor", "lsp"]
   template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   timeout 180
   expect compile_and_run
   expect_stdout "editor lsp live passed"

@@ -3,6 +3,8 @@
 module core.os.sound.flac(open_bytes, read_range, decode_bytes)
 use core
 use core.tbuf
+use core.checksum as csum
+use core.math.lpc as lpc
 use core.os.sound.source
 
 fn _u(any d, int at, int n) int {
@@ -23,19 +25,7 @@ fn _tag(any d, int at, str tag) bool {
 }
 
 fn _crc(any d, int start, int end, int width, int polynomial) int {
-   mut value = 0
-   def mask = (1 << width) - 1
-   mut i = start
-   while i < end {
-      value = value ^ (load8(d, i) << (width - 8))
-      mut bit = 0
-      while bit < 8 {
-         value = ((value << 1) ^ ((value & (1 << (width - 1))) != 0 ? polynomial : 0)) & mask
-         bit += 1
-      }
-      i += 1
-   }
-   value
+   csum.crc_msb(d, start, end - start, width, polynomial, 0)
 }
 
 fn _ogg(any d) bytes {
@@ -56,21 +46,13 @@ fn _ogg(any d) bytes {
       while i < segments { size += load8(d, at + 27 + i) i += 1 }
       def end = at + 27 + segments + size
       if end > d.len { return bytes(0) }
-      mut checksum = 0
-      i = at
-      while i < end {
-         def byte = i >= at + 22 && i < at + 26 ? 0 : load8(d, i)
-         checksum = checksum ^ (byte << 24)
-         mut b = 0
-         while b < 8 {
-            checksum = ((checksum << 1) ^ (((checksum & 0x80000000) != 0) ? 0x04c11db7 : 0)) & 0xffffffff
-            b += 1
-         }
-         i += 1
-      }
+      ;; Page CRC covers the whole page with the checksum field zeroed.
+      mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
+      crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
+      crc = csum.crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
       def stored = load8(d, at + 22) | (load8(d, at + 23) << 8) |
       (load8(d, at + 24) << 16) | (load8(d, at + 25) << 24)
-      if stored != checksum { return bytes(0) }
+      if stored != crc { return bytes(0) }
       def page_serial = load8(d, at + 14) | (load8(d, at + 15) << 8) |
       (load8(d, at + 16) << 16) | (load8(d, at + 17) << 24)
       def payload = at + 27 + segments
@@ -231,23 +213,9 @@ fn _subframe(any d, any r, any samples, int n, int width) bool {
          while j < order { i64buf_store(coefficients, j, _signed(d, r, precision)) j += 1 }
       }
       if !_residual(d, r, samples, n, order) { return false }
-      while i < n {
-         mut prediction = 0
-         if kind >= 32 {
-            mut j = 0
-            while j < order {
-               prediction += i64buf_load(coefficients, j) * i64buf_load(samples, i - j - 1)
-               j += 1
-            }
-            if shift < 0 { prediction = prediction << (0 - shift) }
-            else { prediction = prediction >> shift }
-         } elif order == 1 { prediction = i64buf_load(samples, i - 1) }
-         elif order == 2 { prediction = 2 * i64buf_load(samples, i - 1) - i64buf_load(samples, i - 2) }
-         elif order == 3 { prediction = 3 * (i64buf_load(samples, i - 1) - i64buf_load(samples, i - 2)) + i64buf_load(samples, i - 3) }
-         elif order == 4 { prediction = 4 * (i64buf_load(samples, i - 1) + i64buf_load(samples, i - 3)) - 6 * i64buf_load(samples, i - 2) - i64buf_load(samples, i - 4) }
-         i64buf_store(samples, i, i64buf_load(samples, i) + prediction)
-         i += 1
-      }
+      if kind >= 32 { lpc.lpc_restore(samples, i, n, coefficients, order, shift) }
+      else { lpc.lpc_fixed_restore(samples, i, n, order) }
+      i = n
    }
    if wasted > 0 {
       i = 0

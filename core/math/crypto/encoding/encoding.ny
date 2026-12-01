@@ -38,7 +38,7 @@ fn hex_encode(list<int> b) str {
 
 fn hex_decode(str s) list {
    "Decode hex string to bytes list."
-   s.unhex
+   bin.hex_to_bytes(s)
 }
 
 fn _asn1_byte(any data, int pos) int {

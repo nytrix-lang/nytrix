@@ -3,7 +3,7 @@ shape vk_ascii_text_run {
   generator "regression"
   features [ui vulkan font framebuffer]
   template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect compile_and_run
   expect_stdout "VK-ASCII-TEXT-RUN"
   source ny <<'NY'

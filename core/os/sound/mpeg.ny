@@ -4,6 +4,7 @@ module core.os.sound.mpeg(open_bytes, read_range, decode_bytes)
 use core
 use core.tbuf
 use core.os.sound.source
+use core.math.transform.dct as dct
 
 ;; Numeric tables converted with c2ny from https://github.com/lieff/minimp3
 def list<list<int>> g_scf_long = [[6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0], [12, 12, 12, 12, 12, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 76, 90, 2, 2, 2, 2, 2, 0], [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0], [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 18, 22, 26, 32, 38, 46, 54, 62, 70, 76, 36, 0], [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0], [4, 4, 4, 4, 4, 4, 6, 6, 8, 8, 10, 12, 16, 20, 24, 28, 34, 42, 50, 54, 76, 158, 0], [4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 10, 12, 16, 18, 22, 28, 34, 40, 46, 54, 54, 192, 0], [4, 4, 4, 4, 4, 4, 6, 6, 8, 10, 12, 16, 20, 24, 30, 38, 46, 56, 68, 84, 102, 26, 0]]
@@ -153,7 +154,6 @@ def list<int> tab33 = [252, 236, 220, 204, 188, 172, 156, 140, 124, 108, 92, 76,
 def list<int> tabindex = [0, 32, 64, 98, 0, 132, 180, 218, 292, 364, 426, 538, 648, 746, 0, 1126, 1460, 1460, 1460, 1460, 1460, 1460, 1460, 1460, 1842, 1842, 1842, 1842, 1842, 1842, 1842, 1842]
 def list<int> g_linbits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13]
 def list<f64> g_win = [-1, 26, -31, 208, 218, 401, -519, 2063, 2000, 4788, -5517, 7134, 5959, 35640, -39336, 74992, -1, 24, -35, 202, 222, 347, -581, 2080, 1952, 4425, -5879, 7640, 5288, 33791, -41176, 74856, -1, 21, -38, 196, 225, 294, -645, 2087, 1893, 4063, -6237, 8092, 4561, 31947, -43006, 74630, -1, 19, -41, 190, 227, 244, -711, 2085, 1822, 3705, -6589, 8492, 3776, 30112, -44821, 74313, -1, 17, -45, 183, 228, 197, -779, 2075, 1739, 3351, -6935, 8840, 2935, 28289, -46617, 73908, -1, 16, -49, 176, 228, 153, -848, 2057, 1644, 3004, -7271, 9139, 2037, 26482, -48390, 73415, -2, 14, -53, 169, 227, 111, -919, 2032, 1535, 2663, -7597, 9389, 1082, 24694, -50137, 72835, -2, 13, -58, 161, 224, 72, -991, 2001, 1414, 2330, -7910, 9592, 70, 22929, -51853, 72169, -2, 11, -63, 154, 221, 36, -1064, 1962, 1280, 2006, -8209, 9750, -998, 21189, -53534, 71420, -2, 10, -68, 147, 215, 2, -1137, 1919, 1131, 1692, -8491, 9863, -2122, 19478, -55178, 70590, -3, 9, -73, 139, 208, -29, -1210, 1870, 970, 1388, -8755, 9935, -3300, 17799, -56778, 69679, -3, 8, -79, 132, 200, -57, -1283, 1817, 794, 1095, -8998, 9966, -4533, 16155, -58333, 68692, -4, 7, -85, 125, 189, -83, -1356, 1759, 605, 814, -9219, 9959, -5818, 14548, -59838, 67629, -4, 7, -91, 117, 177, -106, -1428, 1698, 402, 545, -9416, 9916, -7154, 12980, -61289, 66494, -5, 6, -97, 111, 163, -127, -1498, 1634, 185, 288, -9585, 9838, -8540, 11455, -62684, 65290]
-def list<f64> g_sec = [10.19000816, 0.50060302, 0.50241929, 3.40760851, 0.50547093, 0.52249861, 2.05778098, 0.51544732, 0.56694406, 1.48416460, 0.53104258, 0.64682180, 1.16943991, 0.55310392, 0.78815460, 0.97256821, 0.58293498, 1.06067765, 0.83934963, 0.62250412, 1.72244716, 0.74453628, 0.67480832, 5.10114861]
 def list<list<f64>> g_aa = [[0.85749293, 0.88174200, 0.94962865, 0.98331459, 0.99551782, 0.99916056, 0.99989920, 0.99999316], [0.51449576, 0.47173197, 0.31337745, 0.18191320, 0.09457419, 0.04096558, 0.01419856, 0.00369997]]
 def list<f64> g_twid9 = [0.73727734, 0.79335334, 0.84339145, 0.88701083, 0.92387953, 0.95371695, 0.97629601, 0.99144486, 0.99904822, 0.67559021, 0.60876143, 0.53729961, 0.46174861, 0.38268343, 0.30070580, 0.21643961, 0.13052619, 0.04361938]
 def list<f64> g_twid3 = [0.79335334, 0.92387953, 0.99144486, 0.60876143, 0.38268343, 0.13052619]
@@ -947,44 +947,6 @@ fn decode_bytes(any d) any {
    read_range(ctx,0,int(ctx.get("frames")))
 }
 
-fn _dct9(any y, int p) {
-   mut s0 = _fr(y,p)
-   mut s2 = _fr(y,p+2)
-   mut s4 = _fr(y,p+4)
-   mut s6 = _fr(y,p+6)
-   mut s8 = _fr(y,p+8)
-   mut t0 = s0+s6*0.5
-   s0 -= s6
-   mut t4 = (s4+s2)*0.93969262
-   mut t2 = (s8+s2)*0.76604444
-   s6 = (s4-s8)*0.17364818
-   s4 += s8-s2
-   s2 = s0-s4*0.5
-   _fw(y,p+4,s4+s0)
-   s8 = t0-t2+s6
-   s0 = t0-t4+t2
-   s4 = t0+t4-s6
-   mut s1 = _fr(y,p+1)
-   mut s3 = _fr(y,p+3)
-   mut s5 = _fr(y,p+5)
-   mut s7 = _fr(y,p+7)
-   s3 *= 0.86602540
-   t0 = (s5+s1)*0.98480775
-   t4 = (s5-s7)*0.34202014
-   t2 = (s1+s7)*0.64278761
-   s1 = (s1-s5-s7)*0.86602540
-   s5 = t0-s3-t2
-   s7 = t4-s3-t0
-   s3 = t4+s3-t2
-   _fw(y,p,s4-s7)
-   _fw(y,p+1,s2+s1)
-   _fw(y,p+2,s0-s3)
-   _fw(y,p+3,s8+s5)
-   _fw(y,p+5,s8-s5)
-   _fw(y,p+6,s0+s3)
-   _fw(y,p+7,s2-s1)
-   _fw(y,p+8,s4+s7)
-}
 
 fn _long(any g, int p, any overlap, int ov, list window, any scratch) {
    _fw(scratch,0,0.0-_fr(g,p))
@@ -997,8 +959,8 @@ fn _long(any g, int p, any overlap, int ov, list window, any scratch) {
       _fw(scratch,2+2*i,0.0-(_fr(g,p+4*i+3)+_fr(g,p+4*i+4)))
       i += 1
    }
-   _dct9(scratch,0)
-   _dct9(scratch,9)
+   dct.dct9(scratch,0)
+   dct.dct9(scratch,9)
    i = 1
    while i < 9 { _fw(scratch,9+i,0.0-_fr(scratch,9+i)) i += 2 }
    i = 0
@@ -1014,17 +976,10 @@ fn _long(any g, int p, any overlap, int ov, list window, any scratch) {
    }
 }
 
-fn _idct3(float x0, float x1, float x2, any scratch, int p) {
-   def m = x1*0.86602540
-   def a = x0-x2*0.5
-   _fw(scratch,p+1,x0+x2)
-   _fw(scratch,p,a+m)
-   _fw(scratch,p+2,a-m)
-}
 
 fn _short(any input, int p, any output, int dst, any overlap, int ov, any scratch) {
-   _idct3(0.0-_fr(input,p),_fr(input,p+6)+_fr(input,p+3),_fr(input,p+12)+_fr(input,p+9),scratch,18)
-   _idct3(_fr(input,p+15),_fr(input,p+12)-_fr(input,p+9),_fr(input,p+6)-_fr(input,p+3),scratch,21)
+   dct.idct3(0.0-_fr(input,p),_fr(input,p+6)+_fr(input,p+3),_fr(input,p+12)+_fr(input,p+9),scratch,18)
+   dct.idct3(_fr(input,p+15),_fr(input,p+12)-_fr(input,p+9),_fr(input,p+6)-_fr(input,p+3),scratch,21)
    _fw(scratch,22,0.0-_fr(scratch,22))
    mut i = 0
    while i < 3 {
@@ -1080,82 +1035,6 @@ fn hybrid(any g, int base, any overlap, int ov, int kind, int long_bands, any sc
    }
 }
 
-fn _dct32(any g, int base, int n, any s) {
-   mut k = 0
-   while k < n {
-      mut i = 0
-      while i < 8 {
-         def x0 = _fr(g,base+k+i*18)
-         def x1 = _fr(g,base+k+(15-i)*18)
-         def x2 = _fr(g,base+k+(16+i)*18)
-         def x3 = _fr(g,base+k+(31-i)*18)
-         def a = x0+x3
-         def b = x1+x2
-         def c = (x1-x2)*float(g_sec[3*i])
-         def d = (x0-x3)*float(g_sec[3*i+1])
-         _fw(s,i,a+b)
-         _fw(s,8+i,(a-b)*float(g_sec[3*i+2]))
-         _fw(s,16+i,d+c)
-         _fw(s,24+i,(d-c)*float(g_sec[3*i+2]))
-         i += 1
-      }
-      i = 0
-      while i < 4 {
-         def p = i*8
-         mut x0 = _fr(s,p)
-         mut x1 = _fr(s,p+1)
-         mut x2 = _fr(s,p+2)
-         mut x3 = _fr(s,p+3)
-         mut x4 = _fr(s,p+4)
-         mut x5 = _fr(s,p+5)
-         mut x6 = _fr(s,p+6)
-         mut x7 = _fr(s,p+7)
-         mut xt = x0-x7
-         x0 += x7
-         x7 = x1-x6
-         x1 += x6
-         x6 = x2-x5
-         x2 += x5
-         x5 = x3-x4
-         x3 += x4
-         x4 = x0-x3
-         x0 += x3
-         x3 = x1-x2
-         x1 += x2
-         _fw(s,p,x0+x1)
-         _fw(s,p+4,(x0-x1)*0.70710677)
-         x5 += x6
-         x6 = (x6+x7)*0.70710677
-         x7 += xt
-         x3 = (x3+x4)*0.70710677
-         x5 -= x7*0.198912367
-         x7 += x5*0.382683432
-         x5 -= x7*0.198912367
-         x0 = xt-x6
-         xt += x6
-         _fw(s,p+1,(xt+x7)*0.50979561)
-         _fw(s,p+2,(x4+x3)*0.54119611)
-         _fw(s,p+3,(x0-x5)*0.60134488)
-         _fw(s,p+5,(x0+x5)*0.89997619)
-         _fw(s,p+6,(x4-x3)*1.30656302)
-         _fw(s,p+7,(xt-x7)*2.56291556)
-         i += 1
-      }
-      i = 0
-      while i < 7 {
-         _fw(g,base+k+4*i*18,_fr(s,i))
-         _fw(g,base+k+(4*i+1)*18,_fr(s,16+i)+_fr(s,24+i)+_fr(s,25+i))
-         _fw(g,base+k+(4*i+2)*18,_fr(s,8+i)+_fr(s,9+i))
-         _fw(g,base+k+(4*i+3)*18,_fr(s,17+i)+_fr(s,24+i)+_fr(s,25+i))
-         i += 1
-      }
-      _fw(g,base+k+28*18,_fr(s,7))
-      _fw(g,base+k+29*18,_fr(s,23)+_fr(s,31))
-      _fw(g,base+k+30*18,_fr(s,15))
-      _fw(g,base+k+31*18,_fr(s,31))
-      k += 1
-   }
-}
 
 fn _pcm(float v) int {
    if v >= 32766.5 { return 32767 }
@@ -1183,7 +1062,7 @@ fn _pair(any z, int p, any out, int sample, int channels) {
 
 fn synthesize(any g, any qmf, int bands, int channels, any out, int out_sample, any scratch, any lins) {
    mut ch = 0
-   while ch < channels { _dct32(g,ch*576,bands,scratch) ch += 1 }
+   while ch < channels { dct.dct32_strided(g,ch*576,bands,scratch) ch += 1 }
    mut i = 0
    while i < 960 { _fw(lins,i,_fr(qmf,i)) i += 1 }
    mut time = 0

@@ -1,6 +1,7 @@
 ;; Helpers for constructing the CF_HDROP payload used by Win32 OLE file drag.
 module core.os.ui.window.platform.win32.ole_file_drag(uri_path, make_hdrop, start_file_drag, _data_qi, _data_addref, _data_release, _data_get, _data_get_here, _data_query, _data_canonical, _data_set, _data_enum, _data_advise, _data_unadvise, _data_enum_advise, _source_qi, _source_addref, _source_release, _source_continue, _source_feedback, _fmt_qi, _fmt_addref, _fmt_release, _fmt_next, _fmt_skip, _fmt_reset, _fmt_clone)
 use core
+use core.encoding as codec
 
 #windows {
    #link "kernel32"
@@ -21,13 +22,6 @@ use core
 fn _ascii_lower(int c) int {
    if c >= 65 && c <= 90 { return c + 32 }
    c
-}
-
-fn _hex(int c) int {
-   if c >= 48 && c <= 57 { return c - 48 }
-   if c >= 65 && c <= 70 { return c - 55 }
-   if c >= 97 && c <= 102 { return c - 87 }
-   -1
 }
 
 ;; The result is an owned NUL-terminated UTF-8 path, or null on invalid input.
@@ -79,20 +73,26 @@ fn uri_path(any line) ptr {
          if pos < n && load8(line, pos) == 47 { pos += 1 }
       }
    }
-   while pos < n {
-      mut c = load8(line, pos)
-      if c == 37 {
-         if pos + 2 >= n { free(out) return 0 }
-         def a = _hex(load8(line, pos + 1))
-         def b = _hex(load8(line, pos + 2))
-         if a < 0 || b < 0 { free(out) return 0 }
-         c = (a << 4) | b
-         if c == 0 { free(out) return 0 }
-         pos += 3
-      } else { pos += 1 }
+   def suffix_len = n - pos
+   def suffix_buf = malloc(suffix_len + 1)
+   if !suffix_buf { free(out) return 0 }
+   mut k = 0
+   while k < suffix_len {
+      store8(suffix_buf, load8(line, pos + k), k)
+      k += 1
+   }
+   store8(suffix_buf, 0, suffix_len)
+   def suffix = init_str(suffix_buf, suffix_len)
+   if !codec.percent_is_valid(suffix) { free(out) return 0 }
+   def decoded = codec.percent_decode(suffix)
+   pos = 0
+   while pos < decoded.len {
+      mut c = load8(decoded, pos)
+      if c == 0 { free(out) return 0 }
       if c == 47 { c = 92 }
       store8(out, c, used)
       used += 1
+      pos += 1
    }
    store8(out, 0, used)
    out

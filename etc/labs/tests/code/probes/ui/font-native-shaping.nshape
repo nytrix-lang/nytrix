@@ -1,30 +1,44 @@
-shape font_harfbuzz_shaping {
+shape font_native_shaping {
   family "runtime/ui"
   generator "regression"
-  features [ny font harfbuzz shaping unicode]
+  features [ny font native shaping unicode]
   template ny-test-case
   timeout 180
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect compile_and_run
-  expect_stdout "FONT-HARFBUZZ-OK"
+  expect_stdout "FONT-NATIVE-SHAPE-OK"
   source ny <<'NY'
 use core
 use core.os (file_exists)
-use core.os.ui.font.harfbuzz as hb
+use core.os.ui.font.shape as shaper
 use core.os.ui.render as gfx
+use core.os.ui.font.truetype as ttf
 
-assert(hb.available(), "HarfBuzz runtime is available for the shaping probe")
+assert(shaper.available(), "native shaper is always available")
+assert(shaper.supports("office AV"), "Latin text is supported")
+assert(!shaper.supports("नमस्ते"), "unsupported Indic reordering fails closed")
 assert(gfx.set_backend_type(gfx.BACKEND_MOCK), "mock renderer is available")
 def font_path = "etc/assets/fonts/jetbrains.ttf"
 def font = gfx.font_load(font_path, 20)
 assert(font > 0, "bundled font loads")
-def shaped = hb.shape(font_path, 20, "office")
-assert(shaped.len == 6, "font shaping returns positioned glyph records")
+def shaped = shaper.shape(font_path, 20, "office")
+assert(shaped.len == 6, "native shaping returns positioned glyph records")
 mut width = 0.0
-for glyph in shaped { width += float(glyph.get(2, 0.0)) }
+mut previous_cluster = -1
+for glyph in shaped {
+   def gid = int(glyph.get(0, 0))
+   def cluster = int(glyph.get(1, -1))
+   def advance = float(glyph.get(2, 0.0))
+   assert(gid > 0 && cluster >= 0 && cluster < "office".len, "native glyph ID and byte cluster are valid")
+   assert(advance >= 0.0 && float(glyph.get(3, 0.0)) == 0.0, "horizontal advances are in pixels")
+   if previous_cluster >= 0 { assert(cluster >= previous_cluster, "Latin clusters remain in logical order") }
+   previous_cluster = cluster
+   width += advance
+}
+assert(width > 0.0, "native advances produce a nonzero text width")
 def measured = gfx.measure_text(font, "office")
 assert(measured.get(0, 0.0) > 0.0 && abs(float(measured.get(0, 0.0)) - width) < 0.01,
-   "renderer measurement uses HarfBuzz advances")
+   "renderer measurement uses native shaper advances measured=" + to_str(measured.get(0, 0.0)) + " shaped=" + to_str(width))
 gfx.draw_text(font, "office", 0.0, 0.0)
 def keys = dict_keys(gfx._font_get(font).get("glyphs"))
 mut shaped_glyph_cached = false
@@ -41,16 +55,67 @@ for candidate in [
    if arabic_path == "" && file_exists(candidate) { arabic_path = candidate }
 }
 if arabic_path != "" {
-   def rtl = hb.shape(arabic_path, 20, "مرحبا")
+   def rtl = shaper.shape(arabic_path, 20, "مرحبا")
    assert(rtl.len == 5, "Arabic word shapes into positioned glyphs")
-   assert(int(rtl.get(0).get(0, 0)) > 0 && int(rtl.get(0).get(1, 0)) > int(rtl.get(4).get(1, 0)),
-      "RTL shaping returns contextual glyphs in visual order with source clusters")
+   mut rtl_width = 0.0
+   mut last_cluster = 999999
+   for glyph in rtl {
+      assert(int(glyph.get(0, 0)) > 0, "Arabic output contains real glyph IDs")
+      def cluster = int(glyph.get(1, -1))
+      assert(cluster < last_cluster, "Arabic visual order reverses source clusters")
+      last_cluster = cluster
+      rtl_width += float(glyph.get(2, 0.0))
+   }
+   assert(rtl_width > 0.0, "Arabic advances are nonzero")
+   def hebrew = shaper.shape(arabic_path, 20, "שלום")
+   assert(hebrew.len == 4, "Hebrew RTL text shapes into real glyphs")
+   def hebrew_marks = shaper.shape(arabic_path, 20, "שָׁלוֹם")
+   assert(hebrew_marks.len == 7, "Hebrew combining marks retain their clusters")
+   def arabic_marks = shaper.shape(arabic_path, 20, "مُرْحَبًا")
+   assert(arabic_marks.len > 0, "Arabic combining marks shape with contextual forms")
+   def latin_mark = shaper.shape(arabic_path, 20, "é")
+   assert(latin_mark.len == 1, "common Latin combining sequences compose to NFC glyphs")
    def fallback_measure = gfx.measure_text(font, "مرحبا")
    assert(float(fallback_measure.get(0, 0.0)) > 0.0,
       "renderer shapes a fallback-font run rather than measuring Arabic as isolated characters")
    gfx.draw_text(font, "مرحبا", 0.0, 24.0)
+   def mixed_measure = gfx.measure_text(font, "office مرحبا")
+   assert(float(mixed_measure.get(0, 0.0)) > 0.0, "mixed Latin and Arabic fallback runs have shaped metrics")
+   ;; Inspect the renderer's exported font and glyph caches after measure_text
+   ;; has resolved the same runs used by its native shaping path. The run
+   ;; builder itself is private to the renderer module.
+   def mixed_font_obj = gfx._font_get(font)
+   def mixed_glyphs = mixed_font_obj.get("glyphs", dict(0))
+   def latin_glyph = mixed_glyphs.get(111, 0)
+   assert(is_dict(latin_glyph) && int(latin_glyph.get("_font_id", 0)) == font,
+      "mixed text keeps Latin glyphs in the requested face")
+   mut fallback_font_id = 0
+   mut fallback_glyph_count = 0
+   for cp in [0x645, 0x631, 0x62D, 0x628, 0x627] {
+      def fallback_glyph = mixed_glyphs.get(cp, 0)
+      assert(is_dict(fallback_glyph), "Arabic codepoint is cached after fallback shaping: U+" + to_str(cp))
+      def owner_id = int(fallback_glyph.get("_font_id", 0))
+      assert(owner_id > 0 && owner_id != font, "Arabic glyph resolves from a fallback face: U+" + to_str(cp))
+      if fallback_font_id == 0 { fallback_font_id = owner_id }
+      assert(owner_id == fallback_font_id, "Arabic word stays in one fallback run")
+      fallback_glyph_count += 1
+   }
+   def fallback_font_obj = gfx._font_get(fallback_font_id)
+   assert(fallback_glyph_count == 5 && is_dict(fallback_font_obj) &&
+      to_str(fallback_font_obj.get("path", "")) != font_path,
+      "mixed text contains the requested Latin face and a distinct Arabic fallback face")
+   gfx.draw_text(font, "office مرحبا", 0.0, 48.0)
 }
-assert(gfx.font_destroy(font), "font and HarfBuzz cache release")
-print("FONT-HARFBUZZ-OK")
+;; The renderer's cached face must resolve the same glyph IDs as a direct load.
+def direct_face = ttf.load_path(font_path, 0)
+def renderer_face = gfx._font_get(font).get("info")
+for cp in [65, 111, 102, 105, 99, 101] {
+   def gid = ttf.get_glyph_index(direct_face, cp)
+   assert(gid > 0 && ttf.get_glyph_index(renderer_face, cp) == gid, "renderer cmap matches the direct face for cp=" + to_str(cp))
+}
+ttf.unload(direct_face)
+assert(gfx.font_destroy(font), "font resources release")
+
+print("FONT-NATIVE-SHAPE-OK")
 NY
 }

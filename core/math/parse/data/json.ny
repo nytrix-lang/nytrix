@@ -13,6 +13,7 @@ use core.dict
 use core.str as str
 use core.common as common
 use core.math.float as f
+use core.encoding as codec
 
 mut _json_error = ""
 
@@ -86,7 +87,7 @@ fn _json_hex4(str s, int start) int {
    mut int cp = 0
    mut int k = 0
    while k < 4 {
-      def hv = str.hex_val(load8(s, start + k))
+      def hv = codec.hex_digit_value(load8(s, start + k))
       if hv < 0 { return -1 }
       cp = cp * 16 + hv
       k += 1

@@ -21,23 +21,26 @@ fn _gf128_one() list { [128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }
 fn _gf128_zero() list { [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }
 
 fn _gcm_be32_at(list data, int off) int {
-   (__load_item_fast(data, off) << 24) |
-   (__load_item_fast(data, off + 1) << 16) |
-   (__load_item_fast(data, off + 2) << 8) |
-   __load_item_fast(data, off + 3)
+   ((int(data[off]) & 255) << 24) |
+   ((int(data[off + 1]) & 255) << 16) |
+   ((int(data[off + 2]) & 255) << 8) |
+   (int(data[off + 3]) & 255)
 }
 
 fn _gcm_be32_at_padded(list data, int off) int {
    def n = len(data)
-   ((off < n ? __load_item_fast(data, off) : 0) << 24) |
-   ((off + 1 < n ? __load_item_fast(data, off + 1) : 0) << 16) |
-   ((off + 2 < n ? __load_item_fast(data, off + 2) : 0) << 8) |
-   (off + 3 < n ? __load_item_fast(data, off + 3) : 0)
+   ((off < n ? int(data[off]) & 255 : 0) << 24) |
+   ((off + 1 < n ? int(data[off + 1]) & 255 : 0) << 16) |
+   ((off + 2 < n ? int(data[off + 2]) & 255 : 0) << 8) |
+   (off + 3 < n ? int(data[off + 3]) & 255 : 0)
 }
 
 fn _gf128_words(list x) list {
    [_gcm_be32_at(x, 0), _gcm_be32_at(x, 4), _gcm_be32_at(x, 8), _gcm_be32_at(x, 12)]
 }
+
+@inline
+fn _gf128_word_at(list words, int i) int { int(words[i]) & 0xffffffff }
 
 fn _gf128_words_to_bytes(int w0, int w1, int w2, int w3) list {
    [
@@ -61,14 +64,16 @@ fn _gf128_mult_words(int x0, int x1, int x2, int x3, int y0, int y1, int y2, int
    mut i = 0
    while i < 128 {
       def bit = _gf128_word_bit(x0, x1, x2, x3, i)
-      if bit != 0 {
-         z0, z1 = (z0 ^ v0) & 0xffffffff, (z1 ^ v1) & 0xffffffff
-         z2, z3 = (z2 ^ v2) & 0xffffffff, (z3 ^ v3) & 0xffffffff
-      }
+      ;; Mask-select instead of branching on the GHASH input bit.
+      def int bit_mask = -bit
+      z0, z1 = (z0 ^ (v0 & bit_mask)) & 0xffffffff, (z1 ^ (v1 & bit_mask)) & 0xffffffff
+      z2, z3 = (z2 ^ (v2 & bit_mask)) & 0xffffffff, (z3 ^ (v3 & bit_mask)) & 0xffffffff
       def reduce = v3 & 1
       v3, v2 = ((v3 >> 1) | ((v2 & 1) << 31)) & 0xffffffff, ((v2 >> 1) | ((v1 & 1) << 31)) & 0xffffffff
       v1, v0 = ((v1 >> 1) | ((v0 & 1) << 31)) & 0xffffffff, (v0 >> 1) & 0x7fffffff
-      if reduce != 0 { v0 = (v0 ^ 0xe1000000) & 0xffffffff }
+      ;; The reduction bit is derived from the authentication subkey; keep
+      ;; this selection branchless as well.
+      v0 = (v0 ^ (0xe1000000 & -reduce)) & 0xffffffff
       i += 1
    }
    [z0, z1, z2, z3]
@@ -79,10 +84,10 @@ fn gf128_mult(list x, list y) list {
    x, y: 16-byte lists(big-endian). Returns the 16-byte product."
    def xw, yw = _gf128_words(x), _gf128_words(y)
    def zw = _gf128_mult_words(
-      __load_item_fast(xw, 0), __load_item_fast(xw, 1), __load_item_fast(xw, 2), __load_item_fast(xw, 3),
-      __load_item_fast(yw, 0), __load_item_fast(yw, 1), __load_item_fast(yw, 2), __load_item_fast(yw, 3)
+      _gf128_word_at(xw, 0), _gf128_word_at(xw, 1), _gf128_word_at(xw, 2), _gf128_word_at(xw, 3),
+      _gf128_word_at(yw, 0), _gf128_word_at(yw, 1), _gf128_word_at(yw, 2), _gf128_word_at(yw, 3)
    )
-   _gf128_words_to_bytes(__load_item_fast(zw, 0), __load_item_fast(zw, 1), __load_item_fast(zw, 2), __load_item_fast(zw, 3))
+   _gf128_words_to_bytes(_gf128_word_at(zw, 0), _gf128_word_at(zw, 1), _gf128_word_at(zw, 2), _gf128_word_at(zw, 3))
 }
 
 fn _gf128_xor(list a, list b) list {
@@ -133,17 +138,17 @@ fn ghash(list h, list blocks) list {
    blocks: list of 16-byte data blocks(padded to 16 bytes each).
    Returns 16-byte GHASH output."
    def hw = _gf128_words(h)
-   def h0, h1 = __load_item_fast(hw, 0), __load_item_fast(hw, 1)
-   def h2, h3 = __load_item_fast(hw, 2), __load_item_fast(hw, 3)
+   def h0, h1 = _gf128_word_at(hw, 0), _gf128_word_at(hw, 1)
+   def h2, h3 = _gf128_word_at(hw, 2), _gf128_word_at(hw, 3)
    mut y0, y1, y2, y3 = 0, 0, 0, 0
    mut j = 0
    while j < blocks.len {
-      def block = __load_item_fast(blocks, j)
+      def block = blocks[j]
       y0, y1 = (y0 ^ _gcm_be32_at_padded(block, 0)) & 0xffffffff, (y1 ^ _gcm_be32_at_padded(block, 4)) & 0xffffffff
       y2, y3 = (y2 ^ _gcm_be32_at_padded(block, 8)) & 0xffffffff, (y3 ^ _gcm_be32_at_padded(block, 12)) & 0xffffffff
       def zw = _gf128_mult_words(y0, y1, y2, y3, h0, h1, h2, h3)
-      y0, y1 = __load_item_fast(zw, 0), __load_item_fast(zw, 1)
-      y2, y3 = __load_item_fast(zw, 2), __load_item_fast(zw, 3)
+      y0, y1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
+      y2, y3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
       j += 1
    }
    _gf128_words_to_bytes(y0, y1, y2, y3)
@@ -152,16 +157,16 @@ fn ghash(list h, list blocks) list {
 fn gcm_ghash(list h, list data) list {
    "Compute GHASH over already-padded 16-byte blocks with subkey h."
    def hw = _gf128_words(h)
-   def h0, h1 = __load_item_fast(hw, 0), __load_item_fast(hw, 1)
-   def h2, h3 = __load_item_fast(hw, 2), __load_item_fast(hw, 3)
+   def h0, h1 = _gf128_word_at(hw, 0), _gf128_word_at(hw, 1)
+   def h2, h3 = _gf128_word_at(hw, 2), _gf128_word_at(hw, 3)
    mut y0, y1, y2, y3 = 0, 0, 0, 0
    mut p = 0
    while p < data.len {
       y0, y1 = (y0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff, (y1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
       y2, y3 = (y2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff, (y3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
       def zw = _gf128_mult_words(y0, y1, y2, y3, h0, h1, h2, h3)
-      y0, y1 = __load_item_fast(zw, 0), __load_item_fast(zw, 1)
-      y2, y3 = __load_item_fast(zw, 2), __load_item_fast(zw, 3)
+      y0, y1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
+      y2, y3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
       p += 16
    }
    _gf128_words_to_bytes(y0, y1, y2, y3)
@@ -174,8 +179,8 @@ fn _gcm_ghash_update_data(int y0, int y1, int y2, int y3, int h0, int h1, int h2
       a0, a1 = (a0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff, (a1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
       a2, a3 = (a2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff, (a3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
       def zw = _gf128_mult_words(a0, a1, a2, a3, h0, h1, h2, h3)
-      a0, a1 = __load_item_fast(zw, 0), __load_item_fast(zw, 1)
-      a2, a3 = __load_item_fast(zw, 2), __load_item_fast(zw, 3)
+      a0, a1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
+      a2, a3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
       p += 16
    }
    [a0, a1, a2, a3]
@@ -217,13 +222,14 @@ fn _gcm_join(list a, list b) list {
 }
 
 fn _gcm_inc32(list block) list {
-   mut out = clone(block)
-   def ctr = (((out[12] << 24) | (out[13] << 16) | (out[14] << 8) | out[15]) + 1) & 0xffffffff
-   out[12] = (ctr >> 24) & 255
-   out[13] = (ctr >> 16) & 255
-   out[14] = (ctr >> 8) & 255
-   out[15] = ctr & 255
-   out
+   def int ctr = (((int(block[12]) << 24) | (int(block[13]) << 16) |
+      (int(block[14]) << 8) | int(block[15])) + 1) & 0xffffffff
+   [
+      int(block[0]), int(block[1]), int(block[2]), int(block[3]),
+      int(block[4]), int(block[5]), int(block[6]), int(block[7]),
+      int(block[8]), int(block[9]), int(block[10]), int(block[11]),
+      (ctr >> 24) & 255, (ctr >> 16) & 255, (ctr >> 8) & 255, ctr & 255
+   ]
 }
 
 fn _gcm_j0(list h, list nonce) list {
@@ -234,14 +240,20 @@ fn _gcm_j0(list h, list nonce) list {
 
 fn _gcm_ctr_crypt(any ctx, list j0, list data) list {
    mut ctr = _gcm_inc32(j0)
-   mut out = []
+   ;; Pre-size the output once. Repeated `_gcm_join(out, block)` copied the
+   ;; entire accumulated ciphertext for every 16-byte block (quadratic work).
+   mut list<int> out = list(data.len)
+   __list_set_len(out, data.len)
    mut p = 0
    while p < data.len {
       def stream = aes_encrypt_block(ctx, ctr)
-      def block = slice(data, p, p + 16)
-      out = _gcm_join(out, _gcm_xor(block, stream, block.len))
-      ctr = _gcm_inc32(ctr)
+      mut i = 0
+      while i < 16 && p + i < data.len {
+         out[p + i] = int(data[p + i]) ^ int(stream[i])
+         i += 1
+      }
       p += 16
+      if p < data.len { ctr = _gcm_inc32(ctr) }
    }
    out
 }
@@ -249,18 +261,18 @@ fn _gcm_ctr_crypt(any ctx, list j0, list data) list {
 fn gcm_auth_ghash(list h, list ad, list ciphertext) list {
    "Compute the GCM authentication GHASH over associated data and ciphertext."
    def hw = _gf128_words(h)
-   def h0, h1 = __load_item_fast(hw, 0), __load_item_fast(hw, 1)
-   def h2, h3 = __load_item_fast(hw, 2), __load_item_fast(hw, 3)
+   def h0, h1 = _gf128_word_at(hw, 0), _gf128_word_at(hw, 1)
+   def h2, h3 = _gf128_word_at(hw, 2), _gf128_word_at(hw, 3)
    def aw = _gcm_ghash_update_data(0, 0, 0, 0, h0, h1, h2, h3, ad)
-   def cw = _gcm_ghash_update_data(__load_item_fast(aw, 0), __load_item_fast(aw, 1), __load_item_fast(aw, 2), __load_item_fast(aw, 3), h0, h1, h2, h3, ciphertext)
+   def cw = _gcm_ghash_update_data(_gf128_word_at(aw, 0), _gf128_word_at(aw, 1), _gf128_word_at(aw, 2), _gf128_word_at(aw, 3), h0, h1, h2, h3, ciphertext)
    def ad_bits = ad.len * 8
    def ct_bits = ciphertext.len * 8
-   def y0 = (__load_item_fast(cw, 0) ^ ((ad_bits >> 32) & 0xffffffff)) & 0xffffffff
-   def y1 = (__load_item_fast(cw, 1) ^ (ad_bits & 0xffffffff)) & 0xffffffff
-   def y2 = (__load_item_fast(cw, 2) ^ ((ct_bits >> 32) & 0xffffffff)) & 0xffffffff
-   def y3 = (__load_item_fast(cw, 3) ^ (ct_bits & 0xffffffff)) & 0xffffffff
+   def y0 = (_gf128_word_at(cw, 0) ^ ((ad_bits >> 32) & 0xffffffff)) & 0xffffffff
+   def y1 = (_gf128_word_at(cw, 1) ^ (ad_bits & 0xffffffff)) & 0xffffffff
+   def y2 = (_gf128_word_at(cw, 2) ^ ((ct_bits >> 32) & 0xffffffff)) & 0xffffffff
+   def y3 = (_gf128_word_at(cw, 3) ^ (ct_bits & 0xffffffff)) & 0xffffffff
    def zw = _gf128_mult_words(y0, y1, y2, y3, h0, h1, h2, h3)
-   _gf128_words_to_bytes(__load_item_fast(zw, 0), __load_item_fast(zw, 1), __load_item_fast(zw, 2), __load_item_fast(zw, 3))
+   _gf128_words_to_bytes(_gf128_word_at(zw, 0), _gf128_word_at(zw, 1), _gf128_word_at(zw, 2), _gf128_word_at(zw, 3))
 }
 
 fn gcm_encrypt(list key, list nonce, list ad, list plaintext) list {
@@ -280,7 +292,7 @@ fn gcm_verify_tag(list a, list b) bool {
    mut diff = 0
    mut i = 0
    while i < a.len {
-      diff = diff | (a[i] ^ b[i])
+      diff = diff | (int(a[i]) ^ int(b[i]))
       i += 1
    }
    diff == 0
