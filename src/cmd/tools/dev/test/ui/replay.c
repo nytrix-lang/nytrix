@@ -221,7 +221,12 @@ static pid_t child_start(const char *compiler, const char *app,
     args[n++] = "--core-bc";
     args[n++] = (char *)core_bc;
   }
-  args[n++] = "--parallel=off";
+  /*
+   * Single-threaded compiles made each route take 35-60 s and the replay
+   * fixtures the suite's tail; a small per-route budget keeps three
+   * concurrent routes from oversubscribing the host.
+   */
+  args[n++] = "--threads=4";
   args[n++] = "--no-progress";
   args[n++] = project;
   args[n] = NULL;

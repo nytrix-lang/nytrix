@@ -1,4 +1,5 @@
 shape wasm32_executable_runtime {
+  requires_tools "wasmtime"
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "test", "wasm", "runtime", "nyir", "select", "ror32"]

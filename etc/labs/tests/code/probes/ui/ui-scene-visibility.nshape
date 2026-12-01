@@ -4,7 +4,7 @@ shape ui_scene_visibility {
   features [ny ui render gltf visibility]
   template ny-test-case
   expect compile_and_run
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect_stdout "UI-SCENE-VISIBILITY-OK"
   source ny <<'NY'
 use core

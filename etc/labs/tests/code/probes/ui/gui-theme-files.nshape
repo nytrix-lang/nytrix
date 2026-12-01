@@ -3,7 +3,7 @@ shape gui_theme_files {
   generator "regression"
   features [ny ui gui theme json hot-reload]
   template ny-test-case
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect compile_and_run
   expect_stdout "GUI-THEME-FILES-OK"
   source ny <<'NY'

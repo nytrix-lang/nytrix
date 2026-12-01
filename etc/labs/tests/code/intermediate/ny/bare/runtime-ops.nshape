@@ -1,4 +1,5 @@
 shape bare_runtime_operation_matrix {
+  requires_tools "qemu-aarch64"
   family "runtime/compiler"
   generator "embedded"
   features ["bare", "aot", "runtime-ops", "regression"]
