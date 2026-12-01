@@ -5,6 +5,7 @@
 ;; - core.math.nt
 module core.math.modform.mf(mf_dim, mf_cusp_dim, mf_cusp_dim_gamma0, mf_sigma, mf_series_mul, mf_series_add, mf_series_scale, mf_series_pow,
    mf_eisenstein_E4, mf_eisenstein_E6, mf_delta, mf_ramanujan_tau, mf_basis, mf_cusp_basis, mf_eisenstein_ek)
+use core.math.integer (igcd)
 use core
 use core.math.nt
 
@@ -27,12 +28,6 @@ fn _kron_m3(any p0) int { kronecker(Z(-3), Z(p0)) }
 fn _kron_m1(any p0) int { kronecker(Z(-1), Z(p0)) }
 
 ;; dim S_k(Gamma_0(N)) with trivial character (k even >= 2); plain-int arithmetic, N < 2^31
-fn _igcd(int a, int b) int {
-   mut x = a
-   mut y = b
-   while y != 0 { def t = x % y  x = y  y = t }
-   x
-}
 fn _iphi(int n) int {
    mut r = n
    mut m = n
@@ -68,7 +63,7 @@ fn mf_cusp_dim_gamma0(int n, int k) int {
    mut einf = 0
    mut d = 1
    while d <= n {
-      if n % d == 0 { einf = einf + _iphi(_igcd(d, n / d)) }
+      if n % d == 0 { einf = einf + _iphi(igcd(d, n / d)) }
       d = d + 1
    }
    def g = (12 + mu - 3 * e2 - 4 * e3 - 6 * einf) / 12
