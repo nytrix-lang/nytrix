@@ -28,6 +28,14 @@ static const char *g_intern_ptr_cache[NY_INTERN_PTR_CACHE_SLOTS];
 static const char **g_intern_ptr_map = NULL;
 static size_t g_intern_ptr_map_cap = 0;
 static size_t g_intern_ptr_map_len = 0;
+/*
+ * True while every interned pointer is present in g_intern_ptr_map.  Then a
+ * map miss is a definitive "not interned"; the O(n) table scan in
+ * ny_intern_contains_ptr is only needed after an index allocation failure.
+ * (Without this flag every negative lookup scanned the whole table, which was
+ * ~40% of a trivial compile.)
+ */
+static bool g_intern_ptr_map_complete = false;
 
 static size_t ny_intern_ptr_hash(const char *ptr) {
   uintptr_t x = (uintptr_t)ptr;
@@ -73,8 +81,11 @@ static void ny_intern_ptr_map_put(const char *ptr) {
     g_intern_ptr_map_cap = NY_INTERN_PTR_MAP_CAP_INIT;
     g_intern_ptr_map = calloc(g_intern_ptr_map_cap, sizeof(const char *));
     g_intern_ptr_map_len = 0;
-    if (!g_intern_ptr_map)
+    g_intern_ptr_map_complete = false;
+    if (!g_intern_ptr_map) {
+      g_intern_ptr_map_cap = 0;
       return;
+    }
   } else if (g_intern_ptr_map_len >= g_intern_ptr_map_cap * 7 / 10) {
     if (g_intern_ptr_map_cap <= SIZE_MAX / 2)
       ny_intern_ptr_map_resize(g_intern_ptr_map_cap * 2);
@@ -94,6 +105,7 @@ static void ny_intern_ptr_map_put(const char *ptr) {
   /*
    * The map is an index; exact membership remains recoverable by table scan.
    */
+  g_intern_ptr_map_complete = false;
 }
 
 void ny_intern_init(void) {
@@ -120,6 +132,7 @@ void ny_intern_init(void) {
   g_intern_ptr_map = calloc(g_intern_ptr_map_cap, sizeof(const char *));
   g_intern_ptr_map_len = 0;
   if (g_intern_ptr_map) {
+    g_intern_ptr_map_complete = true;
     ny_intern_ptr_map_put(g_intern_table[0].str);
   } else {
     /*
@@ -245,6 +258,8 @@ bool ny_intern_contains_ptr(const char *str) {
       idx = (idx + 1) & mask;
     }
   }
+  if (g_intern_ptr_map_complete)
+    return false;
   /*
    * Preserve exact answers if the optional pointer index could not grow.
    */
@@ -270,6 +285,7 @@ void ny_intern_cleanup_full(void) {
   g_intern_map = NULL;
   free(g_intern_ptr_map);
   g_intern_ptr_map = NULL;
+  g_intern_ptr_map_complete = false;
   memset(g_intern_ptr_cache, 0, sizeof(g_intern_ptr_cache));
 
   g_intern_count = 0;
