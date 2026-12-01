@@ -1,10 +1,12 @@
 ;; Keywords: cipher keyboard-shift math crypto keyboard
-;; Reference:
+;; Keyboard-shift substitution cipher: encode, decode and layout-aware cracking.
+;; References:
 ;; - https://netlab.cs.ucla.edu/wiki/files/shannon1949.pdf
 ;; - https://cacr.uwaterloo.ca/hac/about/chap1.pdf
-;; References:
 ;; - core.math.crypto.cipher
 ;; - core.math.crypto.analysis
+;;
+;; Keyboard-shift substitution cipher: encode, decode and layout-aware cracking.
 module core.math.crypto.cipher.keyboard_shift(keyboard_shift_transform, keyboard_shift_decrypt)
 use core
 use core.str

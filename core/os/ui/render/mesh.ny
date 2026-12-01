@@ -1,4 +1,7 @@
+;; Keywords: mesh render ui os
 ;; Focused mesh API sharing ownership and renderer state with the legacy facade.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.mesh(
    mesh_load, mesh_create, mesh_create_cpu, mesh_create_static,
    mesh_create_ex, mesh_create_indexed, mesh_create_cpu_part_from_raw,

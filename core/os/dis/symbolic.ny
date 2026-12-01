@@ -1,5 +1,8 @@
 ;; Keywords: symbolic reverse unicorn z3 smt
 ;; Symbolic execution tools for reversing. Z3 handles constraints, and Unicorn
+;; References:
+;; - core.os.dis
+;;
 ;; is loaded only when present so scripts can import this module everywhere.
 module core.os.dis.symbolic(
    sleep, msleep,

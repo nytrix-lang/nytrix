@@ -1,5 +1,7 @@
 ;; Keywords: sound aiff aifc decoder os
 ;; Pure Nytrix decoder for AIFF and AIFC containers.
+;; References:
+;; - core.os.sound
 module core.os.sound.aiff(decode_bytes)
 use core
 use core.os.sound.source

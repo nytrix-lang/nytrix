@@ -1,5 +1,7 @@
 ;; Keywords: linux syscalls abi arguments pseudocode
 ;; Linux syscall number, ABI, and argument-name decoding for pseudocode.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.syscalls *
 use core
 

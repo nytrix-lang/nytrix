@@ -1,5 +1,7 @@
 ;; Keywords: ui input touch gesture tap pan pinch rotate
 ;; Stateful touch gesture recognition over normalized contact events.
+;; References:
+;; - core.os.ui.window.input
 module core.os.ui.window.input.gestures(new_tracker, feed, active_count, reset)
 use core
 use core.math

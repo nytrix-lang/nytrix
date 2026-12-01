@@ -1,5 +1,7 @@
 ;; Keywords: decompiler elf disassembly lifting analysis pseudocode
 ;; Public decompiler facade: ELF inspection, lifting, analysis, and Ny pseudocode.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp(
    sleep, msleep,
    tool_status, plan, analyze, load, elf_header, sections, section, section_bytes,

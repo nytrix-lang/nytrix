@@ -1,5 +1,7 @@
 ;; Keywords: render env scene material lighting os ui
 ;; Backend-neutral scene/environment preference helpers.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.env(
    scene_prefers_studio_env, scene_prefers_neutral_env,
    scene_prefers_compare_reflect_env, scene_prefers_compare_visible_env,

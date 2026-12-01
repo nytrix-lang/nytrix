@@ -1,5 +1,8 @@
 ;; Keywords: ui debug environment logging
 ;; Lightweight window/backend diagnostics without importing the renderer.
+;; References:
+;; - core.os.ui
+;;
 ;; The full render dump module depends on the render facade, which in turn
 ;; pulls every graphics and image module into a window-only program.  Keep the
 ;; small logging contract used by window backends in this dependency-free

@@ -1,5 +1,7 @@
 ;; Keywords: elf sections symbols relocations imports disassembly flirt
 ;; ELF loading, recovery, symbols, imports, disassembly, and FLIRT signatures.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.elf *
 use core
 use core.primitives (band, bshr)

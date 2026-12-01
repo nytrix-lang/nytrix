@@ -1,4 +1,8 @@
+;; Keywords: crypt analysis crypto math
 ;; Unix crypt compatibility (legacy DES, MD5-crypt, SHA-256-crypt, SHA-512-crypt).
+;; References:
+;; - core.math.crypto.analysis
+;;
 ;; Use only for verifying existing hashes; prefer modern password hash schemes for new credentials.
 module core.math.crypto.analysis.crypt(crypt_decode6, crypt_encode6, crypt_des, crypt_md5, crypt_sha256, crypt_sha512, crypt_hash)
 use core

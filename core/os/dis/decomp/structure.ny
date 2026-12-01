@@ -1,5 +1,7 @@
 ;; Keywords: decompiler pseudocode structure braces switches formatting
 ;; Structural normalization for rendered Ny pseudocode blocks and delimiters.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.structure *
 use core
 use core.str as str

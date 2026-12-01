@@ -1,5 +1,9 @@
 ;; Keywords: core report diagnostic error warning format style terminal
 ;; Diagnostic report formatting for compiler tools and diagnostics.
+;; References:
+;; - core
+;;
+;;
 use core.str
 use core.term as term
 module core.report(format_error, format_warning, format_note, format_location, format_line, format_source_line, indent)

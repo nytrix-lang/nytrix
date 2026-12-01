@@ -1,5 +1,7 @@
 ;; Keywords: decompiler annotations names renames notes
 ;; Analysis rename overlays, notes, and safe rendering identifiers.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.annotations *
 use core
 use core.str as str
