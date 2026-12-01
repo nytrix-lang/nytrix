@@ -3,7 +3,7 @@
 module core.compiler.tools.core_bc_cache
 use core
 use core.os (args, file_exists, file_read, exit)
-use core.math.crypto.hash as hash
+use core.math.hash as hash
 use core.str as str
 
 def _CORE_BC_SIGNATURE_PREFIX =

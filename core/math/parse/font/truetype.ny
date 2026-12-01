@@ -44,13 +44,17 @@ fn _i32(str d, int off) int {
 }
 
 fn _tag(str d, int off) str {
-   mut s = ""
+   ;; Build the four-character tag from a byte buffer. Non-printable bytes (a
+   ;; version word such as 00 01 00 00) become '?': NUL terminates a C string, and
+   ;; concatenating per-character strings here crashed rt_cstr_concat.
+   def buf = bytes(4)
    mut i = 0
    while i < 4 {
-      s = s + chr(_u8(d, off + i))
+      def b = _u8(d, off + i)
+      store8(buf, (b >= 32 && b < 127) ? b : 63, i)
       i += 1
    }
-   s
+   to_str(buf)
 }
 
 fn _has(str d, int off, int size) bool {

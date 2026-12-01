@@ -5,7 +5,7 @@ shape stdlib_import_typecheck {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.math.crypto.gf as gf
+use core.math.algebra.gf as gf
 use core.os.net.requests as requests
 
 def solution = gf.solve_gf2([[1, 0], [0, 1]], [1, 0])

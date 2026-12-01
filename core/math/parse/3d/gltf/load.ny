@@ -9,10 +9,10 @@ use core.os (file_exists, file_read, file_write)
 use core.os.interact
 use core.math.parse.data.json
 use core.math.float (is_nan, is_inf)
-use core.math.crypto.hash as lib_hash
+use core.math.hash as lib_hash
 use core.os.path as ospath
 use core.str as str
-use core.math.crypto.encoding.base as str_base
+use core.math.encoding.base as str_base
 use core.common as common
 use core.cache as cache
 use core.math.parse.3d.gltf.math as gltf_math

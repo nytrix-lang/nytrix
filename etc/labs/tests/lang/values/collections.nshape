@@ -89,7 +89,7 @@ print("✓ comptime table tests passed")
 use core
 use core.error
 use core.str
-use core.math.crypto.encoding.bytes
+use core.math.encoding.bytes
 
 mut caught = ""
 

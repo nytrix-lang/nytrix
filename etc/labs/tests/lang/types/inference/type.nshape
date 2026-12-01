@@ -17,7 +17,7 @@ use core.math.nt
 use core.math.ring
 use core.os.ui.window.platform.contract as contract
 use core.str
-use core.math.crypto.encoding.bytes
+use core.math.encoding.bytes
 use core.tbuf
 
 assert(ty.normalize_type_name("num") == "number",

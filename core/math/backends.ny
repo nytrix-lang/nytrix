@@ -126,7 +126,7 @@ fn backend_dlopen_checked(any name, any lib="", any required_symbol="") any {
    "Open a backend library when native backends are enabled; returns a handle or 0."
    def n = _backend_norm(name)
    if _backend_removed_lattice_cli(n) {
-      _backend_set_error(n, "external lattice backend removed; use core.math.crypto.lattice")
+      _backend_set_error(n, "external lattice backend removed; use core.math.lattice")
       return 0
    }
    if !native_enabled(n) {
@@ -171,7 +171,7 @@ fn backend_cli_available(any name) bool {
    "Return true when a backend command is available."
    def n = _backend_norm(name)
    if _backend_removed_lattice_cli(n) {
-      _backend_set_error(n, "external lattice CLI backend removed; use core.math.crypto.lattice")
+      _backend_set_error(n, "external lattice CLI backend removed; use core.math.lattice")
       return false
    }
    def mode = backend_mode(n)

@@ -5,11 +5,11 @@
 ;; Not implemented (no kernel yet): CRT/Garner fusion for multi-prime products, fused ECM point
 ;; ladders, fused arb polynomial evaluation + root refinement.
 ;; References:
-;; - core.math.crypto.ntt, core.math.matrix
+;; - core.math.transform.ntt, core.math.matrix
 module core.math.simd_fused(ntt_mul_fused, mat_mul_fused, ntt_mul_crt, arb_poly_solve_fused)
 use core
 use core.math.nt
-use core.math.crypto.ntt
+use core.math.transform.ntt
 use core.math.matrix
 use core.math.arbpoly
 

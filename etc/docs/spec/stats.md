@@ -4593,7 +4593,7 @@ the ratios were NYR/C 1.05× and NYR/LLVM 1.14×. The full fixture tree passed
 The native reachability collector cannot type many stdlib operands, such as
 `count * 10` with `def count = load64_i(...)`, so it collects every impl
 body declaring that operator. `recursive-fibonacci` built 336 functions,
-mostly from `core.math.crypto`, `core.math.big`, and `core.math.ring`.
+mostly from the hash, cipher, and public-key namespaces under `core.math`, `core.math.big`, and `core.math.ring`.
 Typing int and f64 arithmetic, self-referential locals, and int-returning
 intrinsics in the collector cut that to 287. Lowering, however, compiles
 untyped arithmetic to dynamic dispatch, which reaches bigint operators at

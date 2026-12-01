@@ -8,7 +8,7 @@ shape simd_gemm_ntt {
 use core
 use core.math.nt
 use core.math.matrix
-use core.math.crypto.ntt
+use core.math.transform.ntt
 use core.math.simmd
 fn mk(int n, f64 s) any {
    mut rows = []

@@ -6,7 +6,7 @@ shape stdlib_ascii85_owned_builder {
   flags_matrix "--native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
   expect compile_and_run
   source ny <<'NY'
-use core.math.crypto.encoding.radix as radix
+use core.math.encoding.radix as radix
 assert(radix.ascii85_decode("87cURD_*#TDfTZ)+T") == "Hello, world!", "ascii85 builder ownership transfer")
 0
 NY

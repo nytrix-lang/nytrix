@@ -7,7 +7,7 @@ shape ecpp_small {
   source ny <<'NY'
 use core
 use core.math.nt
-use core.math.crypto.factorization.ecpp
+use core.math.factorization.ecpp
 fn main() {
    def n = next_prime(bigint_pow(Z(10), Z(60)))
    def c = ecpp_prove(n)
