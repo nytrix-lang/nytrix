@@ -7535,7 +7535,7 @@ static void print_test_help(void) {
   nyt_subheading("Runner");
   printf("  %s--bin BIN --jobs N --timeout SEC --pattern PAT%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
-  printf("  Default parallelism: a quarter of the logical CPUs (at most 12 from ny make), further limited by available memory.\n");
+  printf("  Default parallelism: three eighths of the logical CPUs (at most 36 from ny make), further limited by available memory.\n");
 #ifdef __linux__
   printf("  Default Linux fixture memory cap: up to %.0f GiB, based on available RAM.\n",
          NY_TEST_DEFAULT_FIXTURE_RSS_GIB);
