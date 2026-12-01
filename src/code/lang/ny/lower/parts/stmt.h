@@ -12392,6 +12392,19 @@ static bool ny_native_add_semantic_callee(ny_native_fn_collector_t *col,
     bool core_runtime_module =
         module && (strcmp(module, "core") == 0 ||
                    strncmp(module, "core.", sizeof("core.") - 1) == 0);
+    /* An `impl` method (`core.str.str.upper`) is called by its own symbol;
+     * only the free function of the same leaf is lowered inline. Skipping the
+     * body here left typed receivers (`fn f(str a) { a.upper() }`) calling a
+     * function that was never built. */
+    size_t module_len = module ? strlen(module) : 0;
+    const char *decl_name = fn->as.fn.name;
+    const char *decl_rest = decl_name;
+    if (decl_name && module && strncmp(decl_name, module, module_len) == 0 &&
+        decl_name[module_len] == '.')
+      decl_rest = decl_name + module_len + 1;
+    bool impl_method = decl_rest && strchr(decl_rest, '.') != NULL;
+    if (impl_method)
+      core_runtime_module = false;
     const char *runtime = name ? nyr_runtime_symbol(name) : NULL;
     if (runtime && core_runtime_module &&
         !ny_native_runtime_stub_yields_to_source(runtime))
@@ -13192,7 +13205,27 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
     }
     break;
   }
-  case NY_E_MEMCALL:
+  case NY_E_MEMCALL: {
+    /* Lowering binds a member call to the declaration type validation chose
+     * (an impl method such as core.str's `str.split`, emitted as
+     * core.str.str.split). The name lookups below resolve the same spelling
+     * to the free function of that leaf, so collect the selected declaration
+     * itself first. An impl declared in `core` (`impl set` -> core.set.sub)
+     * shares its emitted name with a sibling module's free function; calls
+     * there keep binding to that function, so do not build the impl body. */
+    const stmt_t *semantic_decl = e->semantic.canonical_callee_stmt;
+    if (semantic_decl && semantic_decl->kind == NY_S_FUNC) {
+      const char *emitted = ny_native_emitted_fn_name(
+          ny_native_fn_index_for(col->shared_cache), col->prog, col->opt,
+          semantic_decl);
+      const stmt_t *same_name =
+          emitted ? ny_native_fn_cache_lookup_exact_with_builder(
+                        col->shared_cache, emitted)
+                  : NULL;
+      if (!same_name || same_name == semantic_decl)
+        ny_native_add_semantic_callee(col, e);
+    }
+  }
     if (e->semantic.canonical_callee) {
       ny_native_add_reachable_fn(col, e->semantic.canonical_callee);
       if (strncmp(e->semantic.canonical_callee, "core.", sizeof("core.") - 1) ==
