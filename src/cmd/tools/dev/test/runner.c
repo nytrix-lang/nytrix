@@ -761,14 +761,40 @@ static int is_dir(const char *path) {
  * suite selection independent of that root so reorganizing etc/labs/tests does not
  * silently turn explicit fixtures into an unselected stdlib bucket.
  */
+/* Fixture paths come back from the Windows directory walk with a mix of '/'
+ * and '\\'; every fixed-path comparison below must not care which one it is. */
+static int test_path_char_eq(char a, char b) {
+  if (a == '\\')
+    a = '/';
+  if (b == '\\')
+    b = '/';
+  return a == b;
+}
+
+static int test_path_prefix(const char *path, const char *prefix) {
+  while (*prefix) {
+    if (!*path || !test_path_char_eq(*path, *prefix))
+      return 0;
+    path++;
+    prefix++;
+  }
+  return 1;
+}
+
+static int test_path_eq(const char *path, const char *lit) {
+  return path && lit && test_path_prefix(path, lit) &&
+         strlen(path) == strlen(lit);
+}
+
 static int test_path_in(const char *path, const char *root) {
   if (!path || !root)
     return 0;
-  const char *p = strstr(path, "etc/labs/tests/");
-  if (!p)
-    return 0;
-  p += strlen("etc/labs/tests/");
-  return strncmp(p, root, strlen(root)) == 0;
+  static const char marker[] = "etc/labs/tests/";
+  for (const char *p = path; *p; p++) {
+    if (test_path_prefix(p, marker))
+      return test_path_prefix(p + sizeof(marker) - 1, root);
+  }
+  return 0;
 }
 
 typedef enum {
@@ -8492,31 +8518,24 @@ int ny_test_main(int argc, char **argv) {
      * standalone programs. The full make test gate runs their CMake checks.
      */
     if (!loopback_bind_available &&
-        (strcmp(p,
-                "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ==
-             0 ||
-         strcmp(p, "etc/labs/tests/code/probes/os/remote-socket.nshape") == 0)) {
+        (test_path_eq(p, "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ||
+         test_path_eq(p, "etc/labs/tests/code/probes/os/remote-socket.nshape"))) {
       skipped_loopback++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (!audio_service_available &&
-               (strcmp(
-                    p,
-                    "etc/labs/tests/code/probes/os/platform-audio-unavailable.ny") ==
-                    0 ||
-                strcmp(p,
-                       "etc/labs/tests/code/probes/os/platform-audio-playback.ny") ==
-                    0)) {
+               (test_path_eq(p, "etc/labs/tests/code/probes/os/platform-audio-unavailable.ny") ||
+                test_path_eq(p, "etc/labs/tests/code/probes/os/platform-audio-playback.ny"))) {
       skipped_audio++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/lang/comptime/reflection/"
-                         "semantic-effect-artifact.ny") == 0 ||
-               strcmp(p, "etc/labs/tests/code/formats/coff64/"
-                         "aggregate-call-probe.ny") == 0 ||
+    } else if (test_path_eq(p, "etc/labs/tests/lang/comptime/reflection/"
+                         "semantic-effect-artifact.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/formats/coff64/"
+                         "aggregate-call-probe.ny") ||
                /*
                 * Launched with file/ready paths by wayland-file-drop.nshape.
                 */
-               strcmp(p, "etc/labs/tests/code/probes/ui/"
-                         "wayland-file-drop-source.ny") == 0 ||
+               test_path_eq(p, "etc/labs/tests/code/probes/ui/"
+                         "wayland-file-drop-source.ny") ||
                /*
                 * Manual glTF gallery tools; they need a model manifest.
                 */
@@ -8530,8 +8549,8 @@ int ny_test_main(int argc, char **argv) {
       free(missing_tool);
       missing_tool = NULL;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/code/formats/coff64/"
-                         "win64-aggregate-runtime.nshape") == 0 &&
+    } else if (test_path_eq(p, "etc/labs/tests/code/formats/coff64/"
+                         "win64-aggregate-runtime.nshape") &&
                (!getenv("NYTRIX_TEST_WIN64_CC") ||
                 !*getenv("NYTRIX_TEST_WIN64_CC") ||
                 !getenv("NYTRIX_TEST_WIN64_RUNNER") ||
@@ -8541,8 +8560,8 @@ int ny_test_main(int argc, char **argv) {
        */
       skipped_optional_win64++;
       timings_push(&timings, p, 0, "Skipped", "skip");
-    } else if (strcmp(p, "etc/labs/tests/code/probes/cache/"
-                         "core-bc-cache-selector.nshape") == 0 &&
+    } else if (test_path_eq(p, "etc/labs/tests/code/probes/cache/"
+                         "core-bc-cache-selector.nshape") &&
                (!getenv("NYTRIX_TEST_CORE_BC_CHECKER") ||
                 !*getenv("NYTRIX_TEST_CORE_BC_CHECKER"))) {
       /*
