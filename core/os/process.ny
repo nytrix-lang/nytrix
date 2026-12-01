@@ -149,9 +149,9 @@ fn popen(str path, list args) any {
       if stdin_write < 0 || stdout_read < 0 {
          return 0
       }
-      out[0] = __tag(pid)
-      out[1] = __tag(stdin_write)
-      out[2] = __tag(stdout_read)
+      out[0] = pid
+      out[1] = stdin_write
+      out[2] = stdout_read
       fds_cleanup[0] = -1
       fds_cleanup[1] = -1
       return out
@@ -177,9 +177,9 @@ fn popen(str path, list args) any {
    if stdin_write < 0 || stdout_read < 0 {
       return 0
    }
-   out[0] = __tag(pid)
-   out[1] = __tag(stdin_write)
-   out[2] = __tag(stdout_read)
+   out[0] = pid
+   out[1] = stdin_write
+   out[2] = stdout_read
    fds_cleanup[0] = -1
    fds_cleanup[1] = -1
    out
