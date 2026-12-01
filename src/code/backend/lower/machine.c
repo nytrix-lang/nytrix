@@ -4122,6 +4122,21 @@ void nyr_mach_dump_mixed(const nyr_func_t *nyir, const nyr_mach_func_t *mach,
   free(rows);
 }
 
+typedef struct {
+  uint32_t block;
+  size_t def_pc;
+  size_t vreg;
+} mach_home_member_t;
+
+static int mach_home_member_cmp(const void *lhs, const void *rhs) {
+  const mach_home_member_t *a = lhs, *b = rhs;
+  if (a->block != b->block)
+    return a->block < b->block ? -1 : 1;
+  if (a->def_pc != b->def_pc)
+    return a->def_pc < b->def_pc ? -1 : 1;
+  return a->vreg < b->vreg ? -1 : (a->vreg > b->vreg);
+}
+
 /*
  * Validate the canonical spill-home map after lowering has assigned it.
  * Local homes are reusable across distinct blocks (their live ranges are
@@ -4188,57 +4203,116 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
       }
     }
   }
-  for (size_t a = 0; a < nv; ++a) {
-    for (size_t b = a + 1; b < nv; ++b) {
-      if (func->home_slots[a] != func->home_slots[b])
-        continue;
-      if (def_pc[a] == SIZE_MAX || def_pc[b] == SIZE_MAX ||
-          local[a] != local[b]) {
-        free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
-        return nyr_err(err, err_len,
-                       "machine IR verify: incompatible vregs %zu and %zu share home slot %u",
-                       a, b, func->home_slots[a]);
+  /*
+   * Only vregs that share a home can conflict.  Bucket them by slot (counting
+   * sort keeps each bucket in ascending vreg order) instead of comparing all
+   * vreg pairs: the all-pairs scan was quadratic in the function's vreg count
+   * and dominated compile time for large UI programs.
+   */
+  size_t slot_count = func->home_slot_count;
+  size_t *slot_start = calloc(slot_count + 1, sizeof(*slot_start));
+  size_t *order = malloc((nv ? nv : 1) * sizeof(*order));
+  mach_home_member_t *members =
+      malloc((nv ? nv : 1) * sizeof(*members));
+  if (!slot_start || !order || !members) {
+    free(slot_start); free(order); free(members);
+    free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+    return nyr_err(err, err_len,
+                   "machine IR verify: out of memory checking vreg homes");
+  }
+  for (size_t v = 0; v < nv; ++v)
+    ++slot_start[func->home_slots[v] + 1];
+  for (size_t s = 0; s < slot_count; ++s)
+    slot_start[s + 1] += slot_start[s];
+  {
+    size_t *fill = malloc((slot_count ? slot_count : 1) * sizeof(*fill));
+    if (!fill) {
+      free(slot_start); free(order); free(members);
+      free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
+      return nyr_err(err, err_len,
+                     "machine IR verify: out of memory checking vreg homes");
+    }
+    memcpy(fill, slot_start, (slot_count ? slot_count : 1) * sizeof(*fill));
+    for (size_t v = 0; v < nv; ++v)
+      order[fill[func->home_slots[v]]++] = v;
+    free(fill);
+  }
+#define MACH_HOME_FAIL(...)                                                    \
+  do {                                                                         \
+    free(slot_start); free(order); free(members);                              \
+    free(def_pc); free(last_use); free(def_count); free(def_block);            \
+    free(local);                                                               \
+    return nyr_err(err, err_len, __VA_ARGS__);                                 \
+  } while (0)
+  for (size_t s = 0; s < slot_count; ++s) {
+    size_t lo = slot_start[s], hi = slot_start[s + 1];
+    if (hi - lo < 2)
+      continue;
+    size_t first = order[lo];
+    for (size_t i = lo; i < hi; ++i) {
+      size_t v = order[i];
+      if (def_pc[v] == SIZE_MAX || local[v] != local[first]) {
+        size_t other = v == first ? order[lo + 1] : v;
+        MACH_HOME_FAIL(
+            "machine IR verify: incompatible vregs %zu and %zu share home slot %u",
+            first, other, func->home_slots[first]);
       }
-      if (!local[a]) {
-        /*
-         * Cross-block alias homes are reserved for same-type single-def COPY
-         * chains. Resolve each chain to its root before accepting sharing.
-         */
-        size_t roots[2] = {a, b};
-        for (size_t r = 0; r < 2; ++r)
-          for (size_t depth = 0; depth < nv; ++depth) {
-            size_t v = roots[r];
-            if (def_count[v] != 1 || def_pc[v] == SIZE_MAX)
-              break;
-            const nyr_mach_inst_t *copy = &func->insts[def_pc[v]];
-            if (copy->opcode != NYR_MACH_COPY || copy->narrow32 ||
-                copy->src0.kind != NYR_MACH_OPERAND_VREG ||
-                copy->src0.as.reg >= nv)
-              break;
-            size_t src = copy->src0.as.reg;
-            if (func->home_slots[src] != func->home_slots[v] ||
-                func->vreg_types[src] != func->vreg_types[v])
-              break;
-            roots[r] = src;
-          }
-        if (roots[0] != roots[1]) {
-          free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
-          return nyr_err(err, err_len,
-                         "machine IR verify: nonlocal vregs %zu and %zu share a non-alias home slot %u",
-                         a, b, func->home_slots[a]);
+    }
+    if (!local[first]) {
+      /*
+       * Cross-block alias homes are reserved for same-type single-def COPY
+       * chains. Every sharer must resolve to the same chain root.
+       */
+      size_t first_root = SIZE_MAX;
+      for (size_t i = lo; i < hi; ++i) {
+        size_t root = order[i];
+        for (size_t depth = 0; depth < nv; ++depth) {
+          if (def_count[root] != 1 || def_pc[root] == SIZE_MAX)
+            break;
+          const nyr_mach_inst_t *copy = &func->insts[def_pc[root]];
+          if (copy->opcode != NYR_MACH_COPY || copy->narrow32 ||
+              copy->src0.kind != NYR_MACH_OPERAND_VREG ||
+              copy->src0.as.reg >= nv)
+            break;
+          size_t src = copy->src0.as.reg;
+          if (func->home_slots[src] != func->home_slots[root] ||
+              func->vreg_types[src] != func->vreg_types[root])
+            break;
+          root = src;
         }
-        continue;
+        if (i == lo)
+          first_root = root;
+        else if (root != first_root)
+          MACH_HOME_FAIL(
+              "machine IR verify: nonlocal vregs %zu and %zu share a non-alias home slot %u",
+              first, order[i], func->home_slots[first]);
       }
-      if (def_block[a] != def_block[b]) {
-        /*
-         * Local values are defined and consumed entirely in their own block.
-         * The home colorer intentionally reuses the same local slot numbers
-         * in separate blocks, whose live intervals cannot overlap.
-         */
-        continue;
-      }
-      bool overlap = def_pc[a] <= last_use[b] && def_pc[b] <= last_use[a];
-      if (overlap) {
+      continue;
+    }
+    /*
+     * Local values are defined and consumed entirely in their own block; the
+     * home colorer reuses local slot numbers across blocks.  Sort sharers by
+     * (block, definition) so each one is compared only with later sharers in
+     * the same block whose definitions fall inside its live interval.
+     */
+    size_t count = hi - lo;
+    for (size_t i = 0; i < count; ++i) {
+      size_t v = order[lo + i];
+      members[i] = (mach_home_member_t){
+          .block = def_block[v], .def_pc = def_pc[v], .vreg = v};
+    }
+    qsort(members, count, sizeof(*members), mach_home_member_cmp);
+    for (size_t i = 0; i < count; ++i) {
+      for (size_t j = i + 1; j < count; ++j) {
+        if (members[j].block != members[i].block ||
+            members[j].def_pc > last_use[members[i].vreg])
+          break;
+        size_t a = members[i].vreg < members[j].vreg ? members[i].vreg
+                                                     : members[j].vreg;
+        size_t b = a == members[i].vreg ? members[j].vreg : members[i].vreg;
+        bool overlap = def_pc[a] <= last_use[b] && def_pc[b] <= last_use[a];
+        if (!overlap)
+          continue;
         /*
          * A same-block COPY can transfer the canonical home at the exact
          * source-last-use/destination-definition instruction.
@@ -4252,15 +4326,15 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
                        copy->src0.kind == NYR_MACH_OPERAND_VREG &&
                        copy->src0.as.reg == src &&
                        func->vreg_types[src] == func->vreg_types[dst];
-        if (!handoff) {
-          free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
-          return nyr_err(err, err_len,
-                         "machine IR verify: live vregs %zu and %zu share home slot %u",
-                         a, b, func->home_slots[a]);
-        }
+        if (!handoff)
+          MACH_HOME_FAIL(
+              "machine IR verify: live vregs %zu and %zu share home slot %u",
+              a, b, func->home_slots[a]);
       }
     }
   }
+#undef MACH_HOME_FAIL
+  free(slot_start); free(order); free(members);
   free(def_pc); free(last_use); free(def_count); free(def_block); free(local);
   return true;
 }
