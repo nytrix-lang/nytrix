@@ -15,6 +15,7 @@ typedef struct ny_tp_json_t {
 typedef struct ny_tp_env_entry_t {
   const char *name;
   char *type;
+  uint32_t hash; /* tp_env_name_hash(name): skips strcmp on mismatches */
   bool is_mut;
 } ny_tp_env_entry_t;
 typedef VEC(ny_tp_env_entry_t) ny_tp_env_list;
@@ -1402,32 +1403,51 @@ static void tp_env_dispose(ny_tp_env_t *env) {
   vec_free(&env->vars);
 }
 
+/*
+ * Environment lookups scan innermost-first; with thousands of bindings in UI
+ * modules a plain strcmp per entry dominated type validation.  Compare a
+ * cached name hash first so mismatching entries cost one integer compare.
+ */
+static uint32_t tp_env_name_hash(const char *name) {
+  uint32_t h = 2166136261u;
+  for (; *name; ++name)
+    h = (h ^ (unsigned char)*name) * 16777619u;
+  return h;
+}
+
+static ny_tp_env_entry_t *tp_env_find(ny_tp_env_t *env, const char *name,
+                                      uint32_t hash) {
+  for (size_t i = env->vars.len; i > 0; --i) {
+    ny_tp_env_entry_t *e = &env->vars.data[i - 1];
+    if (e->hash == hash && e->name &&
+        (e->name == name || strcmp(e->name, name) == 0))
+      return e;
+  }
+  return NULL;
+}
+
 static const char *tp_env_get(ny_tp_env_t *env, const char *name) {
   if (!env || !name)
     return NULL;
-  for (size_t i = env->vars.len; i > 0; --i) {
-    ny_tp_env_entry_t *e = &env->vars.data[i - 1];
-    if (e->name && strcmp(e->name, name) == 0)
-      return e->type;
-  }
-  return NULL;
+  ny_tp_env_entry_t *e = tp_env_find(env, name, tp_env_name_hash(name));
+  return e ? e->type : NULL;
 }
 
 static void tp_env_set(ny_tp_env_t *env, const char *name, const char *type,
                        bool is_mut) {
   if (!env || !name || !*name)
     return;
-  for (size_t i = env->vars.len; i > 0; --i) {
-    ny_tp_env_entry_t *e = &env->vars.data[i - 1];
-    if (e->name && strcmp(e->name, name) == 0) {
-      free(e->type);
-      e->type = ny_strdup(type && *type ? type : "any");
-      e->is_mut = is_mut;
-      return;
-    }
+  uint32_t hash = tp_env_name_hash(name);
+  ny_tp_env_entry_t *e = tp_env_find(env, name, hash);
+  if (e) {
+    free(e->type);
+    e->type = ny_strdup(type && *type ? type : "any");
+    e->is_mut = is_mut;
+    return;
   }
   ny_tp_env_entry_t entry = {.name = name,
                              .type = ny_strdup(type && *type ? type : "any"),
+                             .hash = hash,
                              .is_mut = is_mut};
   vec_push(&env->vars, entry);
 }
