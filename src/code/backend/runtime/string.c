@@ -944,9 +944,11 @@ void rt_str_forget_pointer(int64_t v) {
   if (!g_intern_cap)
     return;
   size_t len = rt_tagged_str_len(v);
-  /* Only strings up to RT_INTERN_MAX_LEN are ever interned. Hashing a
+  /*
+   * Only strings up to RT_INTERN_MAX_LEN are ever interned. Hashing a
    * freed multi-megabyte buffer (a decoded image) cost a full pass over it
-   * on every free. */
+   * on every free.
+   */
   if (len > RT_INTERN_MAX_LEN)
     return;
   uint64_t hash = rt_intern_fnv((const unsigned char *)(uintptr_t)v, len);

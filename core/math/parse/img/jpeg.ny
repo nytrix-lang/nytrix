@@ -43,14 +43,11 @@ use core.os.ffi as ffi
 ;; libjpeg-turbo is never required.  Set NYTRIX_C_LIB=turbojpeg (or `all`)
 ;; to decode through the system library instead, for A/B comparisons.
 ;; ---------------------------------------------------------------------------
-
-
 ;; Huffman table layout (i32 cells): [0,512) 9-bit lookahead (len << 8 | sym,
 ;; 0 = miss), [512,530) maxcode + 1 per length, [530,548) valoffset + 65536,
 ;; [548,804) huffval.
 def _JD_HT_CELLS = 804
 def _JD_LOOK = 9
-
 mut ptr _jd_data = 0
 mut int _jd_len = 0
 mut int _jd_pos = 0
@@ -104,7 +101,7 @@ fn _jd_load_turbo() bool {
 }
 
 fn _jpeg_decode_turbo(any data) any {
-   "Decodes through the system libjpeg-turbo (NYTRIX_C_LIB route only)."
+   "Decodes through the system libjpeg-turbo(NYTRIX_C_LIB route only)."
    if !_jd_load_turbo() { return 0 }
    def handle = ffi.any0(_jd_fn_init)
    if !handle { return 0 }
@@ -148,7 +145,6 @@ fn _jd_u16(int off) int { (load8(_jd_data, off) << 8) | load8(_jd_data, off + 1)
 
 ;; ---- entropy bit reader (jdhuff.c semantics: stuffed 0xFF00, zero fill
 ;; after a marker or the end of the data) ----
-
 fn _jd_fill() {
    while _jd_cnt <= 48 {
       mut int b = 0
@@ -169,13 +165,11 @@ fn _jd_fill() {
       _jd_bits = (_jd_bits << 8) | b
       _jd_cnt += 8
    }
-
 }
 
 fn _jd_skip(int n) {
    _jd_cnt -= n
    _jd_bits = _jd_bits & ((1 << _jd_cnt) - 1)
-
 }
 
 fn _jd_get(int n) int {
@@ -196,7 +190,6 @@ fn _jd_extend(int v, int s) int {
 fn _jd_reset_bits() {
    _jd_bits = 0
    _jd_cnt = 0
-
 }
 
 fn _jd_huff(ptr t) int {
@@ -223,7 +216,7 @@ fn _jd_huff(ptr t) int {
 }
 
 fn _jd_build_huff(int counts_off, int vals_off, int total) any {
-   "Builds the derived decoding table (jpeg_make_d_derived_tbl) straight from
+   "Builds the derived decoding table(jpeg_make_d_derived_tbl) straight from
    the DHT segment: 16 code-length counts, then `total` symbol bytes."
    def ptr t = zalloc(_JD_HT_CELLS * 4)
    if !t { return 0 }
@@ -267,7 +260,6 @@ fn _jd_build_huff(int counts_off, int vals_off, int total) any {
 }
 
 ;; ---- coefficient storage: i16 per coefficient, natural order ----
-
 fn _jd_coef(ptr buf, int idx) int {
    def int v = load16(buf, idx * 2)
    v >= 32768 ? v - 65536 : v
@@ -276,7 +268,6 @@ fn _jd_coef(ptr buf, int idx) int {
 fn _jd_set_coef(ptr buf, int idx, int v) any { store16(buf, v & 65535, idx * 2) }
 
 ;; ---- IDCT (jidctint.c, CONST_BITS 13, PASS1_BITS 2) ----
-
 fn _jd_clamp_idct(int v) int {
    def t = v & 1023
    if t < 128 { return t + 128 }
@@ -426,9 +417,10 @@ mut ptr _jd_scan = 0
 mut int _jd_ns = 0
 
 fn _cg(int c, int f) int { load64_i(_jd_comp, (c * 16 + f) * 8) }
-fn _cs(int c, int f, int v) any { store64_i(_jd_comp, v, (c * 16 + f) * 8) }
-fn _tab(ptr t, int i) int { load64_i(t, i * 8) }
 
+fn _cs(int c, int f, int v) any { store64_i(_jd_comp, v, (c * 16 + f) * 8) }
+
+fn _tab(ptr t, int i) int { load64_i(t, i * 8) }
 def _C_ID = 0
 def _C_H = 1
 def _C_V = 2
@@ -717,15 +709,16 @@ fn _jd_decode_scan(int ss, int se, int ah, int al, bool progressive, int restart
 }
 
 ;; ---- arithmetic entropy decoding (ITU T.81 Annex D/F, libjpeg jdarith.c) ----
-
 ;; QM-coder state: C and A registers, bit counter (-16 forces two initial
 ;; bytes, -1 marks a decoding error), and the stop-at-marker flag.
 mut int _ja_c = 0
 mut int _ja_a = 0
 mut int _ja_ct = -16
 mut bool _ja_at_marker = false
+
 ;; jpeg_aritab: Qe << 16 | Next_Index_MPS << 8 | Switch_MPS << 7 | Next_Index_LPS.
 mut ptr _ja_tab = 0
+
 ;; Statistics: 16 DC tables x 64 bins, 16 AC tables x 256 bins, the fixed
 ;; bin, then per-component DC context; conditioning L/U/K per table.
 mut ptr _ja_dc = 0
@@ -1127,7 +1120,6 @@ fn _jd_skip_to_marker() any {
 }
 
 ;; ---- upsampling and color conversion ----
-
 fn _jd_up_row(int c, int y, int maxh, int maxv, int out_w, ptr row) any {
    "Produces upsampled output row `y` of component `c` into `row` (jdsample.c)."
    def int h = _cg(c, _C_H)
@@ -1530,7 +1522,7 @@ fn _jd_decode_native(any data) any {
          }
          _jd_pos = seg_end
          def bool scanned = arith ? _ja_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
-            : _jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
+         : _jd_decode_scan(ss, se, ah, al, progressive, restart, mcux, mcuy)
          if !scanned {
             ok = false
             break

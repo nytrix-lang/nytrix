@@ -21,7 +21,9 @@ fn _set_error(any msg) int {
 }
 
 fn last_error() str { _exr_last_error }
+
 fn backend_name() str { "Nytrix" }
+
 fn available() bool { true }
 
 fn _u32(any p, int off) int {
@@ -256,7 +258,7 @@ fn _layer_for(list channels) str {
    ;; Prefer complete, unlayered RGB or Y. A partial default layer must
    ;; not hide a complete RGB layer stored with a named prefix.
    if _has_channel(channels, "Y") ||
-      (_has_channel(channels, "R") && _has_channel(channels, "G") && _has_channel(channels, "B")) {
+   (_has_channel(channels, "R") && _has_channel(channels, "G") && _has_channel(channels, "B")) {
       return ""
    }
    mut int i = 0
@@ -267,7 +269,7 @@ fn _layer_for(list channels) str {
          if end == 82 || end == 89 {
             def layer = slice(name, 0, name.len-1)
             if _has_channel(channels, layer + "Y") ||
-               (_has_channel(channels, layer + "R") && _has_channel(channels, layer + "G") && _has_channel(channels, layer + "B")) {
+            (_has_channel(channels, layer + "R") && _has_channel(channels, layer + "G") && _has_channel(channels, layer + "B")) {
                return layer
             }
          }
@@ -584,8 +586,8 @@ fn decode_bytes(any data, any ext="") any {
          return _set_error("invalid EXR chunk uncompressed length")
       }
       def painted = fast_half ?
-         _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) :
-         _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
+      _paint_half_rgb(src, src_off, rows, y, ymin, width, row_bytes, fast_r, fast_g, fast_b, fast_a, rgba) :
+      _paint_chunk(src, src_off, rows, y, ymin, width, row_bytes, channels, map, rgba)
       if !painted {
          if decoded_owned { free(decoded) }
          return _set_error("failed converting EXR pixels")

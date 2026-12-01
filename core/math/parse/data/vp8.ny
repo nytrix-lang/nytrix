@@ -50,6 +50,7 @@ def _kf_bmode_prob = [
    101, 38, 60, 138, 55, 70, 43, 26, 142, 138, 45, 61, 62, 219, 1, 81, 188, 64, 32, 41, 20, 117, 151, 142,
    20, 21, 163, 112, 19, 12, 61, 195, 128, 48, 4, 24
 ]
+
 def _coeff_update_probs = [
    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
    255, 255, 255, 255, 255, 255, 255, 255, 255, 176, 246, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 241, 252, 255,
@@ -101,6 +102,7 @@ fn coeff_update_probs() list {
    "Returns the normative VP8 coefficient-probability update flag probabilities."
    _coeff_update_probs
 }
+
 def _default_coeff_probs = [
    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
    128, 128, 128, 128, 128, 128, 128, 128, 128, 253, 136, 254, 255, 228, 219, 128, 128, 128, 128, 128, 189, 129, 242, 255,
@@ -147,6 +149,7 @@ def _default_coeff_probs = [
    219, 128, 128, 128, 42, 80, 160, 240, 162, 185, 255, 205, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
    128, 128, 244, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 238, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128
 ]
+
 def _dc_qlookup = [
    4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22,
    23, 23, 24, 25, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43,
@@ -155,6 +158,7 @@ def _dc_qlookup = [
    91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118, 122, 124, 126, 128, 130, 132, 134, 136,
    138, 140, 143, 145, 148, 151, 154, 157
 ]
+
 def _ac_qlookup = [
    4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
@@ -169,7 +173,6 @@ def _ac_qlookup = [
 ;; path (bit reader, token contexts, border samples, predictors, transforms,
 ;; loop filter, fancy upsampler and fixed-point YUV->RGB), so the RGBA output
 ;; matches WebPDecodeRGBA byte for byte.
-
 ;; Constant tables, copied into one raw block on first use:
 ;; [0,1056) default coefficient probabilities, [1056,2112) update
 ;; probabilities, [2112,3012) 4x4 mode probabilities [above][left][9],
@@ -389,8 +392,8 @@ fn _nz_code(int bits, int nz, bool dc_nz) int {
 fn _clamp8(int v) int { v < 0 ? 0 : v > 255 ? 255 : v }
 
 ;; ------------------------------------------------------------- transforms ----
-
 fn _mul1(int a) int { ((a * 20091) >> 16) + a }
+
 fn _mul2(int a) int { (a * 35468) >> 16 }
 
 fn _idct_add(ptr c, int ci, ptr dst, int at) {
@@ -487,8 +490,8 @@ fn _iwht_into(ptr dc, ptr out) {
 
 ;; -------------------------------------------------------------- predictors ----
 ;; dst offsets point into the 32-byte-stride work buffer (libwebp's BPS).
-
 fn _avg3(int a, int b, int c) int { (a + 2 * b + c + 2) >> 2 }
+
 fn _avg2(int a, int b) int { (a + b + 1) >> 1 }
 
 fn _put4(ptr w, int at, int x, int y, int v) { store8(w, v, at + x + y * 32) }
@@ -716,9 +719,10 @@ fn _pred4(ptr w, int at, int mode) {
 }
 
 ;; ------------------------------------------------------------- loop filter ----
-
 fn _sclip1(int v) int { v < -128 ? -128 : v > 127 ? 127 : v }
+
 fn _sclip2(int v) int { v < -16 ? -16 : v > 15 ? 15 : v }
+
 fn _abs0(int v) int { v < 0 ? -v : v }
 
 fn _do_filter2(ptr p, int at, int step) {
@@ -794,7 +798,7 @@ fn _needs_filter2(ptr p, int at, int step, int t, int it) bool {
    def int q3 = load8(p, at + 3 * step)
    if 4 * _abs0(p0 - q0) + _abs0(p1 - q1) > t { return false }
    _abs0(p3 - p2) <= it && _abs0(p2 - p1) <= it && _abs0(p1 - p0) <= it &&
-      _abs0(q3 - q2) <= it && _abs0(q2 - q1) <= it && _abs0(q1 - q0) <= it
+   _abs0(q3 - q2) <= it && _abs0(q2 - q1) <= it && _abs0(q1 - q0) <= it
 }
 
 ;; Simple filter across `count` positions starting at `at`: hstep crosses the
@@ -824,10 +828,12 @@ fn _complex_edge(ptr p, int at, int hstep, int vstep, int size, int thresh, int 
 }
 
 ;; ---------------------------------------------------------------- output ----
-
 fn _yuv_r(int y, int v) int { _yuv_clip(((y * 19077) >> 8) + ((v * 26149) >> 8) - 14234) }
+
 fn _yuv_g(int y, int u, int v) int { _yuv_clip(((y * 19077) >> 8) - ((u * 6419) >> 8) - ((v * 13320) >> 8) + 8708) }
+
 fn _yuv_b(int y, int u) int { _yuv_clip(((y * 19077) >> 8) + ((u * 33050) >> 8) - 17685) }
+
 fn _yuv_clip(int v) int { (v & ~16383) == 0 ? v >> 6 : v < 0 ? 0 : 255 }
 
 fn _rgb_px(ptr out, int at, int y, int u, int v) {
@@ -839,7 +845,7 @@ fn _rgb_px(ptr out, int at, int y, int u, int v) {
 
 ;; libwebp's fancy upsampler for one pair of output rows (bottom optional).
 fn _upsample_pair(ptr yp, int ystride, int top_y, int bot_y, ptr up, ptr vp, int uvstride,
-      int top_uv, int cur_uv, ptr out, int top_out, int bot_out, int len) {
+   int top_uv, int cur_uv, ptr out, int top_out, int bot_out, int len) {
    def tu_row = top_uv * uvstride
    def cu_row = cur_uv * uvstride
    mut int tl_u = load8(up, tu_row)
@@ -887,10 +893,9 @@ fn _upsample_pair(ptr yp, int ystride, int top_y, int bot_y, ptr up, ptr vp, int
 }
 
 ;; ---------------------------------------------------------------- decoder ----
-
-def _W_Y = 40      ;; BPS + 8
-def _W_U = 584     ;; Y + 16 * BPS + BPS
-def _W_V = 600     ;; U + 16
+def _W_Y = 40 ;; BPS + 8
+def _W_U = 584 ;; Y + 16 * BPS + BPS
+def _W_V = 600 ;; U + 16
 
 fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any {
    if !_vt_init() { return 0 }
@@ -902,8 +907,8 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    if !br { return 0 }
    defer { free(br) }
    _br_init(br, d, first_start, first_end)
-   _br_bit(br, 128)   ;; color space
-   _br_bit(br, 128)   ;; clamping type
+   _br_bit(br, 128) ;; color space
+   _br_bit(br, 128) ;; clamping type
    ;; Segment header.
    def use_segment = _br_bit(br, 128)
    mut update_map = 0
@@ -1010,7 +1015,7 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
       store32(quant, load16(_vt, _VT_AC + _qclip(q + dq_uv_ac, 127) * 2), at + 20)
       s += 1
    }
-   _br_bit(br, 128)   ;; update_proba, unused for a single keyframe
+   _br_bit(br, 128) ;; update_proba, unused for a single keyframe
    def ptr probs = malloc(1056)
    if !probs { return 0 }
    defer { free(probs) }
@@ -1023,7 +1028,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    mut skip_p = 0
    if use_skip { skip_p = _br_value(br, 8) }
    if load64(br, 40) { return 0 }
-
    ;; Filter strengths per [segment][i4x4]: limit, ilevel, hev threshold.
    def ptr fstr = zalloc(8 * 3 * 4)
    if !fstr { return 0 }
@@ -1061,7 +1065,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
          s += 1
       }
    }
-
    def mbw = (w + 15) >> 4
    def mbh = (h + 15) >> 4
    def ystride = mbw * 16
@@ -1070,12 +1073,12 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    def ptr up = zalloc(uvstride * mbh * 8 + 32)
    def ptr vp = zalloc(uvstride * mbh * 8 + 32)
    def ptr wb = zalloc(32 * 26 + 32)
-   def ptr top_y = zalloc(mbw * 32 + 32)       ;; 16 y + 8 u + 8 v per MB column
+   def ptr top_y = zalloc(mbw * 32 + 32) ;; 16 y + 8 u + 8 v per MB column
    def ptr intra_t = zalloc(mbw * 4 + 8)
-   def ptr top_nz = zalloc(mbw * 2 + 8)        ;; nz bits, nz_dc per MB column
+   def ptr top_nz = zalloc(mbw * 2 + 8) ;; nz bits, nz_dc per MB column
    def ptr coeffs = zalloc(384 * 4)
    def ptr dcb = zalloc(64)
-   def ptr minfo = zalloc(mbw * mbh * 4 + 8)   ;; filter limit index, inner flag
+   def ptr minfo = zalloc(mbw * mbh * 4 + 8) ;; filter limit index, inner flag
    defer {
       free(wb) free(top_y) free(intra_t) free(top_nz) free(coeffs) free(dcb) free(minfo)
    }
@@ -1124,8 +1127,8 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
          mut segment = 0
          if update_map {
             segment = _br_bit(br, load32(seg, 32)) == 0
-               ? _br_bit(br, load32(seg, 36))
-               : _br_bit(br, load32(seg, 40)) + 2
+            ? _br_bit(br, load32(seg, 36))
+            : _br_bit(br, load32(seg, 40)) + 2
          }
          mut skip = use_skip ? _br_bit(br, skip_p) : 0
          def is_i4x4 = _br_bit(br, 145) == 0
@@ -1164,7 +1167,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
             }
          }
          def uvmode = _br_bit(br, 142) == 0 ? 0 : _br_bit(br, 114) == 0 ? 2 : _br_bit(br, 183) ? 1 : 3
-
          ;; Residuals from the token partition (libwebp ParseResiduals).
          memset(coeffs, 0, 384 * 4)
          def qa = segment * 24
@@ -1263,7 +1265,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
             store8(minfo, segment * 2 + (is_i4x4 ? 1 : 0), (mb_y * mbw + mb_x) * 4)
             store8(minfo, (is_i4x4 || !skip) ? 1 : 0, (mb_y * mbw + mb_x) * 4 + 1)
          }
-
          ;; Reconstruction (libwebp ReconstructRow).
          if mb_x > 0 {
             j = -1
@@ -1345,7 +1346,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
       free(yp) free(up) free(vp)
       return 0
    }
-
    ;; Loop filter in macroblock raster order (libwebp DoFilter).
    if filter_type > 0 {
       mb_y = 0
@@ -1406,7 +1406,6 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
          mb_y += 1
       }
    }
-
    ;; Fancy upsampling and YUV -> RGBA (libwebp EmitFancyRGB).
    def ptr raw = malloc(w * h * 4 + 32)
    if !raw {
@@ -1457,7 +1456,7 @@ fn _clip8(int v) int {
 fn decode_alpha(str data, int offset, int size, int width, int height) any {
    "Returns width*height alpha bytes for an ALPH chunk, or 0 on failure."
    if width < 1 || height < 1 || width > 16384 || height > 16384 || width * height > 16777216 ||
-      offset < 0 || size < 2 || offset > data.len || size > data.len - offset { return 0 }
+   offset < 0 || size < 2 || offset > data.len || size > data.len - offset { return 0 }
    def int flags = load8(data, offset)
    def compression = flags & 3
    def filter = (flags >> 2) & 3
@@ -1492,7 +1491,7 @@ fn decode_alpha(str data, int offset, int size, int width, int height) any {
       free(stream)
       if !is_dict(compressed_pixels) { return 0 }
       if int(compressed_pixels.get("width", 0)) != width ||
-         int(compressed_pixels.get("height", 0)) != height {
+      int(compressed_pixels.get("height", 0)) != height {
          def invalid_pixels = compressed_pixels.get("data", 0)
          if is_str(invalid_pixels) { free(invalid_pixels) }
          return 0
@@ -1525,7 +1524,7 @@ fn decode_alpha(str data, int offset, int size, int width, int height) any {
             elif filter == 2 { pred = load8(output, i - width) }
             else {
                pred = _clip8(load8(output, i - 1) + load8(output, i - width) -
-                             load8(output, i - width - 1))
+                  load8(output, i - width - 1))
             }
          }
       }
@@ -1609,12 +1608,12 @@ fn encode(any img, list coeff_update_probs) any {
    def ch = int(img.get("channels",0))
    def any pixels = img.get("data",0)
    if w < 1 || h < 1 || w > 16 || h > 16 || (ch != 3 && ch != 4) ||
-      !is_str(pixels) || pixels.len != w*h*ch { return 0 }
+   !is_str(pixels) || pixels.len != w*h*ch { return 0 }
    if coeff_update_probs.len != 1056 { return 0 }
    mut i = 0
    while i < w*h {
       if load8(pixels,i*ch) != 130 || load8(pixels,i*ch+1) != 130 ||
-         load8(pixels,i*ch+2) != 130 || (ch == 4 && load8(pixels,i*4+3) != 255) { return 0 }
+      load8(pixels,i*ch+2) != 130 || (ch == 4 && load8(pixels,i*4+3) != 255) { return 0 }
       i += 1
    }
    def first = zalloc(4096)
@@ -1688,7 +1687,6 @@ fn encode(any img, list coeff_update_probs) any {
 
 ;; ------------------------------------------------------------------ VP8L ----
 ;; WebP lossless bitstream decoder and encoder.
-
 fn _bits(ptr s, int n) int {
    def int p = load64(s, 8)
    def int limit = load64(s, 16)
@@ -1735,6 +1733,7 @@ fn _peek(ptr s, int n) int {
 }
 
 fn _failed(ptr s) bool { load64(s, 24) != 0 }
+
 fn _fail(ptr s) { store64(s, 1, 24) }
 
 ;; VP8L prefix codes are canonical Huffman codes built by the shared module.
@@ -1893,7 +1892,6 @@ fn _l_read_tree(ptr s, int n) ptr {
          j += 1
       }
       def ct = _tree(cl, 19)
-
       if !ct { return 0 }
       mut max_codes = n
       if _bits(s, 1) {
@@ -1913,7 +1911,7 @@ fn _l_read_tree(ptr s, int n) ptr {
             mut run = 0
             mut val = 0
             if v == 16 { run = 3 + _bits(s, 2)
-         val = prev }
+               val = prev }
             elif v == 17 { run = 3 + _bits(s, 3) }
             else { run = 11 + _bits(s, 7) }
             if i + run > n { return 0 }
@@ -1942,19 +1940,19 @@ fn _distance(int code, int w) int {
    if code > 120 { return code - 120 }
    if !_l_plane {
       def values = [
-      0x18,0x07,0x17,0x19,0x28,0x06,0x27,0x29,0x16,0x1a,
-      0x26,0x2a,0x38,0x05,0x37,0x39,0x15,0x1b,0x36,0x3a,
-      0x25,0x2b,0x48,0x04,0x47,0x49,0x14,0x1c,0x35,0x3b,
-      0x46,0x4a,0x24,0x2c,0x58,0x45,0x4b,0x34,0x3c,0x03,
-      0x57,0x59,0x13,0x1d,0x56,0x5a,0x23,0x2d,0x44,0x4c,
-      0x55,0x5b,0x33,0x3d,0x68,0x02,0x67,0x69,0x12,0x1e,
-      0x66,0x6a,0x22,0x2e,0x54,0x5c,0x43,0x4d,0x65,0x6b,
-      0x32,0x3e,0x78,0x01,0x77,0x79,0x53,0x5d,0x11,0x1f,
-      0x64,0x6c,0x42,0x4e,0x76,0x7a,0x21,0x2f,0x75,0x7b,
-      0x31,0x3f,0x63,0x6d,0x52,0x5e,0x00,0x74,0x7c,0x41,
-      0x4f,0x10,0x20,0x62,0x6e,0x30,0x73,0x7d,0x51,0x5f,
-      0x40,0x72,0x7e,0x61,0x6f,0x50,0x71,0x7f,0x60,0x70
-   ]
+         0x18,0x07,0x17,0x19,0x28,0x06,0x27,0x29,0x16,0x1a,
+         0x26,0x2a,0x38,0x05,0x37,0x39,0x15,0x1b,0x36,0x3a,
+         0x25,0x2b,0x48,0x04,0x47,0x49,0x14,0x1c,0x35,0x3b,
+         0x46,0x4a,0x24,0x2c,0x58,0x45,0x4b,0x34,0x3c,0x03,
+         0x57,0x59,0x13,0x1d,0x56,0x5a,0x23,0x2d,0x44,0x4c,
+         0x55,0x5b,0x33,0x3d,0x68,0x02,0x67,0x69,0x12,0x1e,
+         0x66,0x6a,0x22,0x2e,0x54,0x5c,0x43,0x4d,0x65,0x6b,
+         0x32,0x3e,0x78,0x01,0x77,0x79,0x53,0x5d,0x11,0x1f,
+         0x64,0x6c,0x42,0x4e,0x76,0x7a,0x21,0x2f,0x75,0x7b,
+         0x31,0x3f,0x63,0x6d,0x52,0x5e,0x00,0x74,0x7c,0x41,
+         0x4f,0x10,0x20,0x62,0x6e,0x30,0x73,0x7d,0x51,0x5f,
+         0x40,0x72,0x7e,0x61,0x6f,0x50,0x71,0x7f,0x60,0x70
+      ]
       def ptr t = zalloc(128)
       mut i = 0
       while i < 120 {
@@ -1982,7 +1980,7 @@ fn _stream(ptr s, int w, int h, bool top) any {
    def cn = cb ? (1 << cb) : 0
    mut ptr cache = 0
    if cn { cache = zalloc(cn * 4)
-         if !cache { return 0 } }
+      if !cache { return 0 } }
    defer { if cache { free(cache) } }
    mut ptr meta = 0
    mut mb = 0
@@ -2045,12 +2043,11 @@ fn _stream(ptr s, int w, int h, bool top) any {
          def dc = _symbol(s, load64(trees, tg + 32))
          def dp = _prefix(s, dc)
          distance = _distance(dp, w)
-
          if distance > i || distance < 1 || run > w * h - i { _fail(s)
-         break }
+            break }
       } else {
          if g - 280 >= cn { _fail(s)
-         break }
+            break }
          p = load32(cache, (g - 280) * 4)
       }
       while run > 0 {
@@ -2065,7 +2062,7 @@ fn _stream(ptr s, int w, int h, bool top) any {
       }
    }
    if _failed(s) { free(out)
-         return 0 }
+      return 0 }
    out
 }
 
@@ -2192,7 +2189,6 @@ fn decode_lossless(str data, int offset, int size) any {
    def h = 1 + _bits(s, 14)
    _bits(s, 1)
    def ver = _bits(s, 3)
-
    if ver || w * h > 16777216 { return 0 }
    def tree_mark = _l_tree_count
    defer { _l_release_trees(tree_mark) }
@@ -2244,7 +2240,6 @@ fn decode_lossless(str data, int offset, int size) any {
          tcount += 1
       }
    }
-
    mut ptr pix = _stream(s, cw, h, true)
    if !pix { return 0 }
    mut ti = tcount - 1
@@ -2256,15 +2251,13 @@ fn decode_lossless(str data, int offset, int size) any {
          def int tb = load64(transforms, ti * 40 + 24)
          def ptr expanded = malloc(tw * h * 4 + 32)
          if !expanded { free(pix)
-         return 0 }
+            return 0 }
          mut y = 0
          while y < h {
             mut x = 0
             while x < tw {
-
                def bits = 8 >> tb
                def idx = (load32(pix, (y*cw + (x >> tb))*4) >> (8 + (x & ((1 << tb)-1))*bits)) & ((1 << bits)-1)
-
                mut value = 0
                if idx < tn { value = load32(palette, idx*4) }
                store32(expanded, value, (y*tw+x)*4)
@@ -2272,7 +2265,6 @@ fn decode_lossless(str data, int offset, int size) any {
             }
             y += 1
          }
-
          free(pix)
          pix = expanded
          cw = tw
@@ -2300,16 +2292,13 @@ fn decode_lossless(str data, int offset, int size) any {
       }
       ti -= 1
    }
-
    mut j = 0
    while j < w*h {
       def int p = load32(pix, j*4)
       store32(pix, (p & 0xff00ff00) | ((p >> 16) & 255) | ((p & 255) << 16), j*4)
       j += 1
    }
-
    def str pixels = init_str(pix,w*h*4)
-
    return _image(pixels, w, h)
 }
 

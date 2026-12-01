@@ -51,9 +51,8 @@ fn scale_for_em(dict info, any pixels) float {
 ;; ===========================================================================
 ;; Route selection
 ;; ===========================================================================
-
 fn _c_lib_mode() int {
-   "0 = native, 1 = FreeType unhinted (byte comparison), 2 = FreeType hinted."
+   "0 = native, 1 = FreeType unhinted(byte comparison), 2 = FreeType hinted."
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return 0 }
    def v = lower(raw)
@@ -67,7 +66,6 @@ fn _is_native(any info) bool { is_dict(info) && info.get("_native", false) == tr
 ;; ===========================================================================
 ;; Big-endian readers and FreeType fixed-point arithmetic
 ;; ===========================================================================
-
 fn _b16(ptr p, int o) int { (load8(p, o) << 8) | load8(p, o + 1) }
 
 fn _s16(ptr p, int o) int {
@@ -78,7 +76,7 @@ fn _s16(ptr p, int o) int {
 fn _b32(ptr p, int o) int { (_b16(p, o) << 16) | _b16(p, o + 2) }
 
 fn _mulfix(int a, int b) int {
-   "FT_MulFix (64-bit inline variant)."
+   "FT_MulFix(64-bit inline variant)."
    def ab = a * b
    (ab + 32768 + (ab >> 63)) >> 16
 }
@@ -127,12 +125,11 @@ fn _pix_round(int x) int { (x + 32) & -64 }
 ;; ===========================================================================
 ;; Face loading (sfnt/ttc directory, head/hhea/maxp/OS2/cmap/kern)
 ;; ===========================================================================
-
 mut int _tab_off = -1
 mut int _tab_len = 0
 
 fn _nt_table(ptr p, int n, int off, int want) int {
-   "Finds table `want`; returns its offset (or -1) and sets _tab_len."
+   "Finds table `want`; returns its offset(or -1) and sets _tab_len."
    def int nt = _b16(p, off + 4)
    _tab_len = 0
    mut int i = 0
@@ -411,7 +408,6 @@ fn _nt_char_index(dict info, int cp) int {
 ;; ===========================================================================
 ;; Glyph loading (ttgload.c, unhinted)
 ;; ===========================================================================
-
 ;; Outline points live in raw i64 buffers (x, y in 26.6) plus a tag byte
 ;; buffer; contour end indices stay in a list.
 mut ptr _ox = 0
@@ -468,11 +464,14 @@ fn _cont_reserve(int extra) bool {
 }
 
 fn _px_at(int i) int { load64_i(_ox, i * 8) }
-fn _py_at(int i) int { load64_i(_oy, i * 8) }
-fn _px_set(int i, int v) any { store64_i(_ox, v, i * 8) }
-fn _py_set(int i, int v) any { store64_i(_oy, v, i * 8) }
-fn _ptag_at(int i) int { load8(_otag, i) }
 
+fn _py_at(int i) int { load64_i(_oy, i * 8) }
+
+fn _px_set(int i, int v) any { store64_i(_ox, v, i * 8) }
+
+fn _py_set(int i, int v) any { store64_i(_oy, v, i * 8) }
+
+fn _ptag_at(int i) int { load8(_otag, i) }
 mut int _hm_adv = 0
 mut int _hm_lsb = 0
 mut int _loc_off = 0
@@ -505,7 +504,7 @@ fn _nt_set_loc(int o, int l) any {
 }
 
 fn _nt_location(dict info, ptr p, int gi) any {
-   "tt_face_get_location: sets _loc_off (in glyf) and _loc_len."
+   "tt_face_get_location: sets _loc_off(in glyf) and _loc_len."
    def lo = int(info.get("_loca", 0))
    def ll = int(info.get("_loca_len", 0))
    def gl = int(info.get("_glyf_len", 0))
@@ -825,7 +824,6 @@ fn _nt_outline(dict info, int gi) bool {
 ;; Anti-aliased rasterizer (smooth/ftgrays.c, 64-bit path, PIXEL_BITS 8).
 ;; Cells live in a dense grid: column 0 is the clamp column min_ex - 1.
 ;; ===========================================================================
-
 mut ptr _r_cover = 0
 mut ptr _r_area = 0
 mut int _r_gw = 0
@@ -1002,8 +1000,8 @@ fn _r_conic(int cx, int cy, int tx, int ty) any {
 }
 
 fn _r_decompose(int ox, int oy, int xmul, int ymul) bool {
-   "FT_Outline_Decompose for TrueType (on/conic) outlines.  Points are the
-   26.6 outline translated by (-ox, -oy) and scaled by (xmul, ymul)."
+   "FT_Outline_Decompose for TrueType(on/conic) outlines.  Points are the
+   26.6 outline translated by(-ox, -oy) and scaled by(xmul, ymul)."
    mut int last = -1
    mut int ci = 0
    while ci < _onc {
@@ -1076,8 +1074,8 @@ fn _r_coverage(int area) int {
 }
 
 fn _nt_raster(int w, int h, int left, int bottom, bool overlap, int xmul, int lcd_pitch=0) any {
-   "Rasterizes the loaded outline into a w x h coverage buffer (row 0 = top).
-   `xmul` 3 renders FreeType's unfiltered LCD coverage (w is then 3 * pixels)."
+   "Rasterizes the loaded outline into a w x h coverage buffer(row 0 = top).
+   `xmul` 3 renders FreeType's unfiltered LCD coverage(w is then 3 * pixels)."
    def scale = overlap ? 4 : 1
    def gw = w * scale + 1
    def gh = h * scale
@@ -1308,9 +1306,8 @@ fn _nt_glyph_bitmap_lcd(dict info, any scale_y, int gi) any {
 ;; ===========================================================================
 ;; Public API
 ;; ===========================================================================
-
 fn available() bool {
-   "Returns whether TrueType loading is available (always, natively)."
+   "Returns whether TrueType loading is available(always, natively)."
    true
 }
 
@@ -1373,7 +1370,7 @@ fn get_glyph_index(any info, int cp) int {
 
 fn get_hmetrics(dict info, int gi, int px_hint=0) list {
    "Returns `[advance, left_bearing]` in pixels for glyph `gi` at `px_hint`.
-   The advance is grid-fitted (rounded phantom points), as FreeType reports
+   The advance is grid-fitted(rounded phantom points), as FreeType reports
    it for hinted loads, so monospace cells keep integral widths."
    if !_is_native(info) { return ft.get_hmetrics(info, gi, px_hint) }
    mut px = int(px_hint)

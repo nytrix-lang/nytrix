@@ -4369,8 +4369,7 @@ static bool mach_vreg_requires_home_after_def(nyr_x64_mach_enc_t *e,
    * after a call flush reloads it as well. susan's stencil store indexed
    * with a never-written loop-GPR home because this exemption returned
    * before the address feed was consulted.
-   */
-  /*
+   *
    * The exemption also needs the definition itself to land in that reserved
    * register. A constant copy can be materialized into a different colored
    * register (its def segment's color); the loop then seeds the reserved

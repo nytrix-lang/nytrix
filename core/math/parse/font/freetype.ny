@@ -17,15 +17,17 @@ use core.os.ffi (dlopen_checked, dlsym, RTLD_NOW, RTLD_GLOBAL)
 use core.os.ffi as calls
 
 mut _FT_library  = 0
+
 ;; FT_LOAD_NO_HINTING (2) renders exactly what the native path renders; 0 keeps
 ;; FreeType's own hinting.
 mut _ft_hint_flags = 2
 
 fn set_hinting(bool on) any {
-   "Selects FreeType's hinted (true) or unhinted (false) glyph loading."
+   "Selects FreeType's hinted(true) or unhinted(false) glyph loading."
    _ft_hint_flags = on ? 0 : 2
    0
 }
+
 mut _FT_dyn_lib  = 0
 mut _FT_ptr_init = 0
 mut _FT_ptr_new_memory_face = 0
@@ -482,8 +484,6 @@ fn _get_glyph_bitmap(dict info, any _scale_x, any scale_y, int gi, bool lcd) any
    bitmap_cleanup = 0
    res
 }
-
-
 
 fn get_glyph_bitmap(dict info, any scale_x, any scale_y, int gi) any {
    "Rasterizes a grayscale or color glyph into RGBA bitmap metadata."
