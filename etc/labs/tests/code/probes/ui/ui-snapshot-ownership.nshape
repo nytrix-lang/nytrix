@@ -10,7 +10,7 @@ shape ui_snapshot_ownership {
   source ny <<'NY'
 use core
 use core.os
-use core.math.crypto.hash as hash
+use core.math.hash as hash
 use core.math.parse.img.png as png
 use core.os.ui.render as gfx
 

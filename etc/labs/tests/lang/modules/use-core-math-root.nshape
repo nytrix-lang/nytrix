@@ -1,0 +1,20 @@
+shape use_core_math_root_namespaces {
+  family "lang/modules"
+  generator "embedded"
+  features ["ny", "test", "modules"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "USE-CORE-MATH-ROOT-OK"
+  timeout 120
+  source ny <<'NY'
+use core
+use core.math as m
+use core.math.hash
+use core.math.encoding
+
+assert(m.encoding.hex_encode([110, 121]) == "6e79", "math root alias reaches encoding")
+assert(hex_encode([110, 121]) == "6e79", "encoding functions stay reachable after flattening")
+assert(crc32("123456789") == 0xcbf43926, "hash facade reaches crc32 without a crypto namespace")
+print("USE-CORE-MATH-ROOT-OK")
+NY
+}

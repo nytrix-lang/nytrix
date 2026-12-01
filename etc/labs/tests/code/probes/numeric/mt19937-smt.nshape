@@ -5,8 +5,8 @@ shape mt19937_smt {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.math.crypto.prng.mt19937
-use core.math.crypto.prng.mt19937_smt
+use core.math.prng.mt19937
+use core.math.prng.mt19937_smt
 use core.math.smt
 if !z3_available() {
    print("mt19937_smt unavailable: optional Z3 backend not installed")

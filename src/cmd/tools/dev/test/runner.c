@@ -96,14 +96,19 @@
  */
 #define NY_TEST_WORKER_MEMORY_GIB 0.75
 #define NY_TEST_HEAVY_WORKER_MEMORY_GIB 2.5
-#define NY_TEST_MAX_HEAVY_JOBS 10
 #define NY_TEST_DEFAULT_FIXTURE_RSS_GIB 12.0
 #define NY_TEST_MAX_AUTO_JOBS 48
 #define NY_TEST_LOAD_SCALE 2
 #define NY_TEST_FAILURE_TAIL_LINES 24
 #define NY_TEST_MAX_FAILURE_REPLAYS 8
 #define NY_BENCH_WORKER_MEMORY_GIB 0.75
-#define NY_TEST_HOST_MEMORY_RESERVE_GIB 10.0
+/*
+ * Memory kept free for the host while fixtures run.  A fixed 10 GiB reserve
+ * serialized every fixture on 8-16 GiB machines; scale it with total RAM
+ * (15%, between 1.5 and 10 GiB).  NYTRIX_TEST_MEM_RESERVE_GIB overrides it.
+ */
+static double test_host_memory_reserve_gib(void);
+#define NY_TEST_HOST_MEMORY_RESERVE_GIB test_host_memory_reserve_gib()
 #define NY_TEST_TIMEOUT_RC 124
 
 #define NY_BENCH_MAX_RUNS 5
@@ -136,6 +141,47 @@ static void ny_test_kill_group(pid_t pid) {
   if (getpgid(pid) == pid)
     (void)kill(-pid, SIGKILL);
   (void)kill(pid, SIGKILL);
+}
+
+/*
+ * Process groups of running fixtures.  PR_SET_PDEATHSIG only reaches the
+ * direct child, so when ny-test itself is interrupted or terminated the
+ * fixture's own helpers (ui-replay, nested compilers, servers) used to keep
+ * running as orphans.  The handler kills every registered group, then
+ * re-raises the signal with its default action.
+ */
+#define NY_TEST_MAX_LIVE_GROUPS 1024
+static volatile sig_atomic_t ny_test_live_groups[NY_TEST_MAX_LIVE_GROUPS];
+
+static void ny_test_track_group(pid_t pid, bool live) {
+  if (pid <= 0)
+    return;
+  for (int i = 0; i < NY_TEST_MAX_LIVE_GROUPS; ++i) {
+    if (live ? ny_test_live_groups[i] == 0 : ny_test_live_groups[i] == pid) {
+      ny_test_live_groups[i] = live ? pid : 0;
+      return;
+    }
+  }
+}
+
+static void ny_test_terminate_groups(int sig) {
+  for (int i = 0; i < NY_TEST_MAX_LIVE_GROUPS; ++i) {
+    pid_t pid = (pid_t)ny_test_live_groups[i];
+    if (pid > 0)
+      (void)kill(-pid, SIGKILL);
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static void ny_test_install_group_cleanup(void) {
+  static bool installed = false;
+  if (installed)
+    return;
+  installed = true;
+  signal(SIGTERM, ny_test_terminate_groups);
+  signal(SIGINT, ny_test_terminate_groups);
+  signal(SIGHUP, ny_test_terminate_groups);
 }
 #endif
 
@@ -244,6 +290,18 @@ static double test_mem_limit_gib(void) {
 }
 
 static void apply_test_child_mem_limit(void) {
+#if defined(__linux__)
+  /*
+   * Fixture compilers allocate gigabytes; keep freed heap mapped and ask for
+   * transparent huge pages instead of re-faulting pages (measured ~15% faster
+   * UI compiles, a third fewer page faults). The user's own setting wins.
+   */
+  if (!getenv("GLIBC_TUNABLES"))
+    setenv("GLIBC_TUNABLES",
+           "glibc.malloc.hugetlb=1:glibc.malloc.trim_threshold=1073741824:"
+           "glibc.malloc.mmap_threshold=33554432:glibc.malloc.top_pad=268435456",
+           1);
+#endif
 #ifndef _WIN32
   double gib = test_mem_limit_gib();
   if (gib > 0.0) {
@@ -1434,13 +1492,30 @@ static void compact_debug_print_summary(const char *label, const char *path,
   }
 }
 
+/* Human duration: 640ms, 12.3s, 7m53s (never a raw millisecond count past 1s). */
+static void format_duration_ms(char *buf, size_t cap, long ms) {
+  if (!buf || cap == 0)
+    return;
+  if (ms < 0)
+    ms = 0;
+  if (ms < 1000)
+    snprintf(buf, cap, "%ldms", ms);
+  else if (ms < 60000)
+    snprintf(buf, cap, "%.1fs", (double)ms / 1000.0);
+  else if (ms < 3600000L)
+    snprintf(buf, cap, "%ldm%02lds", ms / 60000, (ms / 1000) % 60);
+  else
+    snprintf(buf, cap, "%ldh%02ldm%02lds", ms / 3600000L, (ms / 60000) % 60,
+             (ms / 1000) % 60);
+}
+
 static void format_test_time(char *buf, size_t cap, int dur_ms) {
   if (!buf || cap == 0)
     return;
   if (dur_ms < 0)
     snprintf(buf, cap, "cache");
   else
-    snprintf(buf, cap, "%dms", dur_ms);
+    format_duration_ms(buf, cap, dur_ms);
 }
 
 static void print_test_progress_line(int pct, const char *a,
@@ -3748,6 +3823,36 @@ static int test_command_available(const char *cmd) {
 #endif
 }
 
+/*
+ * `requires_tools "qemu-arm clang"` (space- or comma-separated commands)
+ * marks a fixture that drives optional host tools. Without one of them the
+ * fixture is skipped and counted instead of failing on hosts (CI images,
+ * minimal desktops) that do not install every emulator and cross toolchain.
+ * Returns the first missing tool (caller frees) or NULL.
+ */
+static char *test_missing_required_tool(const char *path) {
+  if (!path || !shape_path_is_nshape(path))
+    return NULL;
+  char *tools = shape_meta_string(path, "requires_tools");
+  if (!tools)
+    return NULL;
+  char *missing = NULL;
+  char *cursor = tools;
+  while (*cursor && !missing) {
+    while (*cursor == ' ' || *cursor == ',' || *cursor == '\t')
+      ++cursor;
+    char *tok = cursor;
+    while (*cursor && *cursor != ' ' && *cursor != ',' && *cursor != '\t')
+      ++cursor;
+    if (*cursor)
+      *cursor++ = '\0';
+    if (*tok && !test_command_available(tok))
+      missing = ny_strdup(tok);
+  }
+  free(tools);
+  return missing;
+}
+
 static const char *test_debugger_name(void) {
 #ifdef __APPLE__
   if (test_command_available("lldb"))
@@ -5851,6 +5956,24 @@ static double host_ram_gib(void) {
   return 0.0;
 }
 
+static double test_host_memory_reserve_gib(void) {
+  static double cached = -1.0;
+  if (cached >= 0.0)
+    return cached;
+  const char *raw = getenv("NYTRIX_TEST_MEM_RESERVE_GIB");
+  double value = raw && *raw ? atof(raw) : -1.0;
+  if (value < 0.0) {
+    double total = host_ram_gib();
+    value = total > 0.0 ? total * 0.15 : 10.0;
+    if (value < 1.5)
+      value = 1.5;
+    if (value > 10.0)
+      value = 10.0;
+  }
+  cached = value;
+  return cached;
+}
+
 static void print_host_line(int jobs) {
   char cpu[256];
   host_cpu_name(cpu, sizeof(cpu));
@@ -6100,11 +6223,19 @@ static int test_max_heavy_jobs(int jobs) {
   if (heavy < 1)
     heavy = 1;
   /*
-   * These compile and run the UI stack several times each, so they saturate
-   * CPU long before memory; more at once just pushes them past their timeouts.
+   * A heavy fixture compiles the UI stack with ~4 compiler threads and peaks
+   * at 2-3 GiB; allow one per six logical CPUs, at most 16, on top of the
+   * memory budget above (2.5 GiB each beyond the host reserve). The UI
+   * fixtures are a third of the suite, so this cap sets its wall time.
    */
-  if (heavy > NY_TEST_MAX_HEAVY_JOBS)
-    heavy = NY_TEST_MAX_HEAVY_JOBS;
+  long logical = ny_cpu_count();
+  int cpu_heavy = logical > 0 ? (int)(logical / 6) : 1;
+  if (cpu_heavy < 1)
+    cpu_heavy = 1;
+  if (cpu_heavy > 16)
+    cpu_heavy = 16;
+  if (heavy > cpu_heavy)
+    heavy = cpu_heavy;
   return heavy < jobs ? heavy : jobs;
 }
 
@@ -6252,14 +6383,18 @@ static void print_timing_suite_row(const char *name, const SuiteStats *stats,
   if (!name || !stats || stats->tests <= 0)
     return;
   int average = stats->sum_ms / stats->tests;
+  char t_total[32], t_avg[32], t_max[32];
+  format_duration_ms(t_total, sizeof(t_total), stats->sum_ms);
+  format_duration_ms(t_avg, sizeof(t_avg), average);
+  format_duration_ms(t_max, sizeof(t_max), stats->max_ms);
   if (compact) {
-    nyt_kv(name, "%d test%s · %d passed · %dms total · %dms avg · %dms max",
-           stats->tests, stats->tests == 1 ? "" : "s", stats->passed,
-           stats->sum_ms, average, stats->max_ms);
+    nyt_kv(name, "%d test%s · %d passed · %s total · %s avg · %s max",
+           stats->tests, stats->tests == 1 ? "" : "s", stats->passed, t_total,
+           t_avg, t_max);
     return;
   }
-  printf("%-9s %5d %5d %8dms %7dms %7dms\n", name, stats->tests, stats->passed,
-         stats->sum_ms, average, stats->max_ms);
+  printf("%-9s %5d %5d %9s %8s %8s\n", name, stats->tests, stats->passed,
+         t_total, t_avg, t_max);
 }
 
 static void record_repl_result(size_t completed, size_t total, const char *path,
@@ -6552,6 +6687,72 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
           fail_fast ? path_fail_fast_cmp : path_lex_cmp);
   }
 
+  /*
+   * A slow fixture with several flag-matrix rows used to run its rows one
+   * after another in one slot; the heaviest UI fixtures (3-4 rows, 60-90 s)
+   * then set the suite's tail. Split each such fixture into one queue entry
+   * per row so the rows run in parallel. variant_of[k] is the row an entry
+   * runs, or -1 to run every row in order. NYTRIX_TEST_SPLIT_VARIANTS=0
+   * keeps the old behavior.
+   */
+  int *variant_of = NULL;
+  int *variant_total = NULL;
+  {
+    const char *split_env = getenv("NYTRIX_TEST_SPLIT_VARIANTS");
+    bool split = jobs > 1 && !fail_fast &&
+                 !(split_env && (*split_env == '0' || *split_env == 'n'));
+    size_t extra = 0;
+    int *rows = calloc(selected.len ? selected.len : 1, sizeof(int));
+    for (size_t k = 0; rows && split && k < selected.len; ++k) {
+      const char *p = selected.items[k];
+      CacheRow *row = cache ? cache_find(cache, p) : NULL;
+      int count = p ? test_flag_matrix_count(p) : 1;
+      if (count > 1 && row && row->dur_ms >= 20000) {
+        rows[k] = count;
+        extra += (size_t)count - 1;
+      }
+    }
+    size_t n = selected.len + extra;
+    variant_of = malloc((n ? n : 1) * sizeof(int));
+    variant_total = malloc((n ? n : 1) * sizeof(int));
+    char **items = extra ? malloc(n * sizeof(char *)) : NULL;
+    if (!rows || !variant_of || !variant_total || (extra && !items)) {
+      free(items);
+      extra = 0;
+    }
+    if (extra) {
+      size_t at = 0;
+      for (size_t k = 0; k < selected.len; ++k) {
+        if (rows[k] > 1) {
+          for (int v = 0; v < rows[k]; ++v) {
+            items[at] = v == 0 ? selected.items[k] : ny_strdup(selected.items[k]);
+            variant_of[at] = v;
+            variant_total[at] = rows[k];
+            ++at;
+          }
+        } else {
+          items[at] = selected.items[k];
+          variant_of[at] = -1;
+          variant_total[at] = 1;
+          ++at;
+        }
+      }
+      free(selected.items);
+      selected.items = items;
+      selected.len = selected.cap = n;
+    } else if (variant_of && variant_total) {
+      for (size_t k = 0; k < selected.len; ++k) {
+        variant_of[k] = -1;
+        variant_total[k] = 1;
+      }
+    }
+    free(rows);
+  }
+  /*
+   * Split rows share one cache row: it passes only if every row passed.
+   */
+  StrVec split_seen = {0};
+
   print_section(suite_name);
   size_t total = selected.len;
   size_t completed = 0;
@@ -6602,6 +6803,7 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
     int accumulated_ms;
     int matrix_variant;
     int matrix_count;
+    int split_total;
     int active;
     int timed_out;
     bool memory_limited;
@@ -6617,6 +6819,9 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
   if (!run || !started) {
     free(run);
     free(started);
+    free(variant_of);
+    free(variant_total);
+    sv_free(&split_seen);
     sv_free(&selected);
     return 1;
   }
@@ -6719,6 +6924,12 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
                         strstr(shape_matrix, "--native-oracle-per-pass");
       run[i].matrix_count = test_flag_matrix_count(p);
       run[i].matrix_variant = 0;
+      run[i].split_total = 0;
+      if (variant_of && variant_of[candidate] >= 0) {
+        run[i].matrix_variant = variant_of[candidate];
+        run[i].matrix_count = variant_of[candidate] + 1;
+        run[i].split_total = variant_total[candidate];
+      }
       run[i].accumulated_ms = 0;
       free(shape_flags);
       free(shape_matrix);
@@ -6736,6 +6947,10 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
         continue;
       }
       run[i].pid = pid;
+#ifndef _WIN32
+      ny_test_install_group_cleanup();
+      ny_test_track_group(pid, true);
+#endif
       run[i].path = p;
       run[i].start_ms = now_ms();
       run[i].timed_out = 0;
@@ -6878,6 +7093,15 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
     for (int i = 0; i < jobs; i++) {
       if (!run[i].active || !ny_test_proc_eq(run[i].pid, done))
         continue;
+#ifndef _WIN32
+      /*
+       * The fixture is reaped; anything still in its process group is a
+       * leaked helper (server, nested compiler).  A group id cannot be reused
+       * while it has members, so this only reaches this fixture's leftovers.
+       */
+      (void)kill(-done, SIGKILL);
+      ny_test_track_group(done, false);
+#endif
       timed_out = run[i].timed_out;
       int rc = timed_out ? NY_TEST_TIMEOUT_RC : child_status_rc(st);
       int dur = (int)(now_ms() - run[i].start_ms);
@@ -6988,6 +7212,9 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
             run_one_start(bin, run[i].path, next_exec_path, std_path, std_bc,
                           next_capture_path, run[i].matrix_variant);
         if (ny_test_proc_valid(next)) {
+#ifndef _WIN32
+          ny_test_track_group(next, true);
+#endif
           run[i].pid = next;
           run[i].start_ms = now_ms();
           run[i].timed_out = 0;
@@ -7011,7 +7238,11 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
         char time_label[32];
         char matrix_suffix[48];
         const char *matrix_detail = NULL;
-        if (run[i].matrix_count > 1) {
+        if (run[i].split_total > 1) {
+          snprintf(matrix_suffix, sizeof(matrix_suffix), "(variant %d/%d)",
+                   run[i].matrix_variant + 1, run[i].split_total);
+          matrix_detail = matrix_suffix;
+        } else if (run[i].matrix_count > 1) {
           snprintf(matrix_suffix, sizeof(matrix_suffix), "(%d variants)",
                    run[i].matrix_count);
           matrix_detail = matrix_suffix;
@@ -7066,7 +7297,22 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
       }
       if (cache) {
         uint64_t sig = test_sig(run[i].path, bin, std_path, std_bc);
-        cache_set(cache, run[i].path, sig, rc == 0 ? 1 : 0, dur);
+        if (run[i].split_total > 1) {
+          int est = dur * run[i].split_total;
+          bool first = true;
+          for (size_t q = 0; q < split_seen.len; ++q)
+            if (strcmp(split_seen.items[q], run[i].path) == 0)
+              first = false;
+          CacheRow *prev = first ? NULL : cache_find(cache, run[i].path);
+          int ok = rc == 0 && (!prev || prev->ok == 1);
+          if (prev && prev->dur_ms > est)
+            est = prev->dur_ms;
+          cache_set(cache, run[i].path, sig, ok, est);
+          if (first)
+            sv_push(&split_seen, run[i].path);
+        } else {
+          cache_set(cache, run[i].path, sig, rc == 0 ? 1 : 0, dur);
+        }
         if (use_cache)
           cache_save(cache, cache_path);
       }
@@ -7087,6 +7333,9 @@ static int run_suite(const char *suite_name, StrVec *files, const char *bin,
   }
   free(run);
   free(started);
+  free(variant_of);
+  free(variant_total);
+  sv_free(&split_seen);
   sv_free(&selected);
   return 0;
 }
@@ -7712,6 +7961,32 @@ int ny_test_main(int argc, char **argv) {
         return 2;
       }
       sv_push(&patterns, v);
+    } else if (ny_arg_match_with_value(a, "--files-from")) {
+      /*
+       * One fixture path per line; avoids command-line length limits when
+       * `./make check` passes a budgeted selection.
+       */
+      const char *v = NULL;
+      if (!ny_arg_take_value(a, &i, argc, argv, &v, err, sizeof(err))) {
+        nyt_err("ny-test", "%s", err);
+        sv_free(&patterns);
+        return 2;
+      }
+      FILE *lf = fopen(v, "r");
+      if (!lf) {
+        nyt_err("ny-test", "cannot read --files-from list: %s", v);
+        sv_free(&patterns);
+        return 2;
+      }
+      char line[PATH_MAX];
+      while (fgets(line, sizeof(line), lf)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+          line[--n] = '\0';
+        if (n)
+          sv_push(&files, line);
+      }
+      fclose(lf);
     } else if (ny_arg_match_with_value(a, "--std")) {
       const char *v = NULL;
       if (!ny_arg_take_value(a, &i, argc, argv, &v, err, sizeof(err))) {
@@ -8180,6 +8455,9 @@ int ny_test_main(int argc, char **argv) {
   size_t skipped_web_browser = 0;
   size_t skipped_cmake_helper_sources = 0;
   size_t skipped_optional_win64 = 0;
+  size_t skipped_missing_tools = 0;
+  char first_missing_tool[64] = {0};
+  char *missing_tool = NULL;
   size_t skipped_optional_core_bc_checker = 0;
   size_t skipped_loopback = 0;
   size_t skipped_audio = 0;
@@ -8240,9 +8518,18 @@ int ny_test_main(int argc, char **argv) {
                 */
                strcmp(p, "etc/labs/tests/code/probes/ui/"
                          "wayland-file-drop-source.ny") == 0 ||
-               /* Manual glTF gallery tools; they need a model manifest. */
+               /*
+                * Manual glTF gallery tools; they need a model manifest.
+                */
                test_path_in(p, "visual/")) {
       skipped_cmake_helper_sources++;
+      timings_push(&timings, p, 0, "Skipped", "skip");
+    } else if ((missing_tool = test_missing_required_tool(p)) != NULL) {
+      if (skipped_missing_tools++ == 0)
+        snprintf(first_missing_tool, sizeof(first_missing_tool), "%s",
+                 missing_tool);
+      free(missing_tool);
+      missing_tool = NULL;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (strcmp(p, "etc/labs/tests/code/formats/coff64/"
                          "win64-aggregate-runtime.nshape") == 0 &&
@@ -8331,6 +8618,11 @@ int ny_test_main(int argc, char **argv) {
   if (skipped_cmake_helper_sources > 0)
     printf("%s[note]%s skipped %zu CMake-only fixture sources\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_cmake_helper_sources);
+  if (skipped_missing_tools > 0)
+    printf("%s[note]%s skipped %zu fixtures whose required host tools are "
+           "not installed (first missing: %s)\n",
+           nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_missing_tools,
+           first_missing_tool);
   if (skipped_optional_win64 > 0)
     printf("%s[note]%s skipped %zu Win64 runtime fixtures without the optional "
            "cross compiler and runner\n",
@@ -8415,8 +8707,12 @@ int ny_test_main(int argc, char **argv) {
            "NYTRIX_TEST_WITH_STDLIB=1)\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET));
 
-  if (use_cache)
-    cache_save(&cache, cache_path);
+  /*
+   * Always persist at the end: a cold run does not *read* cached verdicts,
+   * but the rows it records are real executions, and their durations drive
+   * scheduling and the budgeted `./make check` selection.
+   */
+  cache_save(&cache, cache_path);
 
   if (pj && *pj) {
     FILE *f = fopen(pj, "wb");
@@ -8528,7 +8824,9 @@ int ny_test_main(int argc, char **argv) {
       const TimingRow *row = &timings.items[i];
       if (row->status && strcmp(row->status, "skip") == 0)
         continue;
-      printf("  %zu. %6dms  %s [%s, %s]\n", ++shown, row->ms,
+      char t_row[32];
+      format_duration_ms(t_row, sizeof(t_row), row->ms);
+      printf("  %zu. %8s  %s [%s, %s]\n", ++shown, t_row,
              disp_path(row->path), row->suite ? row->suite : "Suite",
              row->status ? row->status : "pass");
     }
@@ -8554,11 +8852,13 @@ int ny_test_main(int argc, char **argv) {
     }
   }
 #endif
-  printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %dms\n",
+  char t_suite[32];
+  format_duration_ms(t_suite, sizeof(t_suite), (long)(now_ms() - suite_started_ms));
+  printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %s\n",
          nyt_clr(NYT_BOLD), passed + failed, nyt_clr(NYT_RESET),
          nyt_clr(NYT_GRAY), passed, nyt_clr(NYT_RESET),
          failed ? nyt_clr(NYT_RED) : nyt_clr(NYT_GRAY), failed,
-         nyt_clr(NYT_RESET), (int)(now_ms() - suite_started_ms));
+         nyt_clr(NYT_RESET), t_suite);
   if (failed)
     debug_replay_failed_tests(&failed_paths, bin, std_path, std_bc,
                               timeout_sec);
@@ -13458,6 +13758,17 @@ static int bench_native_llvm_comparable(const BenchRow *r) {
          bench_ratio_signal(r->ny_ms) && bench_ratio_signal(r->llvm_ms);
 }
 
+/* A validated isolated remeasurement adjudicates a parallel timing spike.
+ * Keep the original route samples in the report, but use the confirmed ratio
+ * consistently for individual and class-level NYR/LLVM gates. */
+static double bench_native_llvm_gate_ratio(double measured, int confirmed,
+                                           double confirmation_ratio,
+                                           int confirmation_passed) {
+  return confirmed && confirmation_passed && confirmation_ratio > 0.0
+             ? confirmation_ratio
+             : measured;
+}
+
 static int bench_nyc_c_comparable(const BenchRow *r) {
   return r && !bench_timer_floor_name(r->name) && r->checksum_ok &&
          r->c_runs > 0 && r->nyc_runs > 0 && !r->c_failures &&
@@ -14344,7 +14655,10 @@ static int bench_print_geomean(const BenchTable *t, bool enforce_budgets) {
       }
     }
     if (bench_native_llvm_comparable(r)) {
-      double ratio = r->ny_ms / r->llvm_ms;
+      double ratio = bench_native_llvm_gate_ratio(
+          r->ny_ms / r->llvm_ms, r->native_llvm_confirmation_seen,
+          r->native_llvm_confirmation_ratio,
+          r->native_llvm_confirmation_passed);
       if (ratio > 0.0) {
         c->native_llvm_log_all += log(ratio);
         c->native_llvm_n_all++;
@@ -14553,7 +14867,10 @@ static int bench_print_geomean(const BenchTable *t, bool enforce_budgets) {
       if (strcmp(budget->name, "overall") != 0 &&
           strcmp(bench_row_class(r, cls, sizeof(cls)), budget->name) != 0)
         continue;
-      double ratio = r->ny_ms / r->llvm_ms;
+      double ratio = bench_native_llvm_gate_ratio(
+          r->ny_ms / r->llvm_ms, r->native_llvm_confirmation_seen,
+          r->native_llvm_confirmation_ratio,
+          r->native_llvm_confirmation_passed);
       double ratio_limit = r->native_llvm_budget > 0.0
                                ? r->native_llvm_budget
                                : BENCH_MAX_NATIVE_LLVM_RATIO;
@@ -14562,10 +14879,6 @@ static int bench_print_geomean(const BenchTable *t, bool enforce_budgets) {
        * initial ratio as timing noise; gate (and report) the confirmed ratio,
        * matching the per-row budget check in bench_record_result.
        */
-      if (r->native_llvm_confirmation_seen &&
-          r->native_llvm_confirmation_passed &&
-          r->native_llvm_confirmation_ratio > 0.0)
-        ratio = r->native_llvm_confirmation_ratio;
       if (ratio > ratio_limit)
         max_nl_failed = true;
       /*
@@ -16534,7 +16847,10 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
         if (c_ms < 1.0 || ny <= 0.0 || llvm <= 0.0 ||
             !bench_ratio_signal(ny) || !bench_ratio_signal(llvm))
           continue;
-        double ratio = ny / llvm;
+        double ratio = bench_native_llvm_gate_ratio(
+            ny / llvm, job->native_llvm_confirmation_seen,
+            job->native_llvm_confirmation_ratio,
+            job->native_llvm_confirmation_passed);
         log_sum += log(ratio);
         ++count;
         if (ratio > worst_ratio) {
@@ -16555,8 +16871,27 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                               timeout_sec, NULL);
         double retry_ny = retry.result.ny.median;
         double retry_llvm = retry.result.llvm.median;
-        if (retry_ny > 0.0 && retry_llvm > 0.0)
-          printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)\n", job->name, retry_ny / retry_llvm, worst_ratio);
+        if (retry_ny > 0.0 && retry_llvm > 0.0) {
+          double retry_ratio = retry_ny / retry_llvm;
+          int confirmation_valid = bench_retry_result_valid(&retry.result) &&
+              bench_live_pair_comparable(&job->result.ny, &job->result.llvm) &&
+              bench_live_pair_comparable(&retry.result.ny, &retry.result.llvm) &&
+              strcmp(job->result.ny.checksum, retry.result.ny.checksum) == 0 &&
+              strcmp(job->result.llvm.checksum, retry.result.llvm.checksum) == 0;
+          printf("[bench] isolated confirmation %s: %.2fx (initial %.2fx)%s\n",
+                 job->name, retry_ratio, worst_ratio,
+                 confirmation_valid ? "; valid for class gate" : "; inconclusive");
+          if (confirmation_valid) {
+            double fixture_budget = bench_shape_budget(
+                job->shape, "max_native_llvm_ratio");
+            double fixture_limit = fixture_budget > 0.0
+                                       ? fixture_budget
+                                       : BENCH_MAX_NATIVE_LLVM_RATIO;
+            job->native_llvm_confirmation_seen = 1;
+            job->native_llvm_confirmation_ratio = retry_ratio;
+            job->native_llvm_confirmation_passed = retry_ratio <= fixture_limit;
+          }
+        }
       }
     }
   }

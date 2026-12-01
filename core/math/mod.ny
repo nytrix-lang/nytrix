@@ -16,11 +16,17 @@
 ;; - **Data formats and parsers:** `core.math.parse.data`
 ;; - **Images, fonts, and 3D assets:** `core.math.parse.img`,
 ;;   `core.math.parse.font`, and `core.math.parse.3d`
-;; - **Hashes, ciphers, and number theory:** `core.math.crypto`
+;; - **Hashes and checksums:** `core.math.hash`
+;; - **Classical, symmetric, and block ciphers:** `core.math.cipher`
+;; - **Public-key schemes:** `core.math.public_key`
+;; - **Number theory, factorization, and lattices:** `core.math.number`,
+;;   `core.math.factorization`, and `core.math.lattice`
+;; - **Algebra, transforms, and coding:** `core.math.algebra`,
+;;   `core.math.transform`, and `core.math.coding`
 ;;
 ;; ## Notes
-;; Crypto namespaces are focused tools. For example,
-;; `core.math.crypto.factorization.xor` searches factor pairs under an XOR
+;; The algorithm namespaces are focused tools. For example,
+;; `core.math.factorization.xor` searches factor pairs under an XOR
 ;; constraint; it is not a general factorization engine.
 module core.math(backends,
    PI, PHI, E, TAU, LN2, LN10,

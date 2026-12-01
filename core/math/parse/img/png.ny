@@ -12,7 +12,7 @@ use core.os
 use core.os.sys
 use core.os.path
 use core.math as math
-use core.math.crypto.hash as math_hash
+use core.math.hash as math_hash
 use core.math.parse.data.zlib as zlib
 use core.common as common
 
@@ -1324,7 +1324,7 @@ fn encode(any img) any {
    def w, h = img.get("width", 0), img.get("height", 0)
    def pixels = img.get("data", 0)
    if !is_int(w) || !is_int(h) { return 0 }
-   if w < 1 || h < 1 || w > 32768 || h > 32768 || w * h > 16777216 || !is_str(pixels) { return 0 }
+   if w < 1 || h < 1 || w > 32768 || h > 32768 || w * h > 16777216 || (!is_str(pixels) && !is_bytes(pixels)) { return 0 }
    def ch = img.get("channels", img.get("bpp", 4))
    def bit_depth = img.get("bit_depth", 8)
    def interlace = img.get("interlace", 0)

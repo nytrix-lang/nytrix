@@ -1,7 +1,7 @@
 ;; Exact crypt(3) compatibility vectors (not format-only checks).
-use core.math.crypto.analysis.crypt as crypt
-use core.math.crypto.hash as hash
-use core.math.crypto.analysis.dictionary (unix_crypt_hash)
+use core.math.password.crypt as crypt
+use core.math.hash as hash
+use core.math.analysis.dictionary (unix_crypt_hash)
 
 fn repeated_byte_buffer(int n) bytes {
    mut bytes out = bytes(n)
@@ -69,10 +69,44 @@ fn test_unix_crypt_vectors() {
    assert(crypt.crypt_des("password", "?") == "", "bad DES salt")
    assert(unix_crypt_hash("password", "ab") == "abJnggxhB/yWI", "dictionary DES")
    assert(unix_crypt_hash("password", "$1$salt") == "$1$salt$qJH7.N4xYta3aEG/dfqo/0", "dictionary MD5")
+   assert(crypt.crypt_bsdi("password", "_EQ0.jzhS") == "_EQ0.jzhSVeUyoSqLupI", "BSDi published password vector")
+   assert(crypt.crypt_bsdi("x", "_........") == "", "BSDi zero rounds rejected")
+   assert(crypt.crypt_bigcrypt("passphrase", "qiyh4XPJGsOZ2MEAyLkfWqeQ") == "qiyh4XPJGsOZ2MEAyLkfWqeQ", "bigcrypt published vector")
+   assert(crypt.crypt_bigcrypt("This is very long passwd", "f8.SVpL2fvwjkAnxn8/rgTkwvrif6bjYB5c") == "f8.SVpL2fvwjkAnxn8/rgTkwvrif6bjYB5c", "bigcrypt long password vector")
+   assert(crypt.crypt_hash("passphrase", "qiyh4XPJGsOZ2MEAyLkfWqeQ") == "qiyh4XPJGsOZ2MEAyLkfWqeQ", "bigcrypt full hash setting")
+   assert(crypt.crypt_nt("password", "$3$") == "$3$$8846f7eaee8fb117ad06bdd830b7586c", "NT hash password")
+   assert(crypt.crypt_hash("password", "$3$$8846f7eaee8fb117ad06bdd830b7586c") == "$3$$8846f7eaee8fb117ad06bdd830b7586c", "NT full setting")
+   assert(hash.md4_hex([97,98,99]) == "a448017aaf21d8525fc10ae87aa6729d", "MD4 abc")
+   assert(hash.md4_hex([]) == "31d6cfe0d16ae931b73c59d7e0c089c0", "MD4 empty")
+}
+
+;; Reference outputs from the host crypt(3), using fixed public test inputs.
+fn test_crypt_settings() {
+   assert(crypt.crypt_hash("123456789", "./") == "./qw5JW./79Vg", "DES eight-byte truncation")
+   assert(crypt.crypt_hash("password", "zz") == "zzXUHfURnGg8I", "DES maximum salt")
+   assert(crypt.crypt_hash("password", "abJnggxhB/yWI") == "abJnggxhB/yWI", "DES full hash setting")
+   assert(crypt.crypt_hash("password", "$1$") == "$1$$I2o9Z7NcvQAKp7wyCTlia0", "MD5 empty salt")
+   assert(crypt.crypt_hash("pässwörd", "$1$./Az09") == "$1$./Az09$gYkHfTLZrKEdTy6GAVvsY1", "MD5 UTF-8 bytes")
+   assert(crypt.crypt_hash("password", "$1$salt$qJH7.N4xYta3aEG/dfqo/0") == "$1$salt$qJH7.N4xYta3aEG/dfqo/0", "MD5 full hash setting")
+   assert(crypt.crypt_hash("password", "$5$rounds=1000$$") == "$5$rounds=1000$$YwQnHQDOPsCJlryuA75uU221CK6G/vNP6xF0y89gq18", "SHA256 empty salt")
+   assert(crypt.crypt_hash("password", "$5$rounds=1000$abcdefghijklmnopq") == "$5$rounds=1000$abcdefghijklmnop$0.i7pTkgRcrwt4JftU7Ve3MEMb/4W.rkuUQqGV6THd8", "SHA256 truncated salt")
+   assert(unix_crypt_hash("password", "$5$rounds=1000$salt$p.wiWs2zrZ7irikO2AL64QDIJo00A3KDq2xWHpLJGgB") == "$5$rounds=1000$salt$p.wiWs2zrZ7irikO2AL64QDIJo00A3KDq2xWHpLJGgB", "dictionary SHA256 full hash")
+   assert(crypt.crypt_hash("password", "$6$rounds=1000$") == "$6$rounds=1000$$6TFP.7u1vZP5A9fccvmUPteI8f29BLhgfqL1XEQqcrvqTSKKw5SBa2qw1sOwLEQ41Dhl1u/Jbi2hRHRYCdxuv0", "SHA512 empty salt")
+   assert(unix_crypt_hash("password", "$6$rounds=1000$salt$O0nhCLTaysO7YRx7RhswA9LUudDbe8n/29Fg0mCv48MlTSygeX82/gn5a5m7.zIERei.MTm0LX6AbQbQLYGS5.") == "$6$rounds=1000$salt$O0nhCLTaysO7YRx7RhswA9LUudDbe8n/29Fg0mCv48MlTSygeX82/gn5a5m7.zIERei.MTm0LX6AbQbQLYGS5.", "dictionary SHA512 full hash")
+   assert(crypt.crypt_hash("password", "") == "", "empty setting")
+   assert(crypt.crypt_hash("password", "a!") == "", "invalid DES alphabet")
+   assert(crypt.crypt_hash("password", "$5$rounds=x$salt") == "", "nondecimal rounds")
+   assert(crypt.crypt_hash("password", "$6$rounds=1000salt") == "", "missing rounds separator")
+   assert(crypt.crypt_hash("password", "$5$rounds=999$salt") == "", "rounds below minimum")
+   assert(crypt.crypt_hash("password", "$6$rounds=01000$salt") == "", "leading zero in rounds")
+   assert(crypt.crypt_hash("password", "$1$bad:salt") == "", "invalid MD5 salt")
+   assert(crypt.crypt_hash("password", "$5$rounds=1000$salt with space") == "", "invalid SHA salt")
+   assert(unix_crypt_hash("password", "$y$j9T$abcdefghijklmnop") == "", "unsupported yescrypt")
 }
 
 #main {
    test_sha256_digest_spans()
    test_unix_crypt_vectors()
+   test_crypt_settings()
    print("crypt vectors ok")
 }

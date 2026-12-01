@@ -23,7 +23,7 @@ module core.math.bin(u8, u16le, u16be, u32le, u32be, u64le, u64be, f32le,
 use core
 use core.error
 use core.str
-use core.math.crypto.encoding.base
+use core.math.encoding.base
 use core.math.big
 use core.math.checked (checked_add, checked_mul)
 use core.math.simmd as simmd
@@ -737,7 +737,7 @@ fn bytes_to_str(list<int> b) str { b.text }
 
 fn str_to_bytes(str s) list<int> { _str_to_bytes(s) }
 
-fn bytes_concat(list a, list b) list { a.concat(b) }
+fn bytes_concat(list a, list b) list { _bytes_concat(a, b) }
 
 fn bytes_xor(list a, list b) list { a.xor(b) }
 

@@ -8136,7 +8136,7 @@ ordinary_call:
      * and foreign-container classification probes on every operand. */
     return nyr_emit_runtime_call(b, "rt_is_bigint_raw", value, -1, -1, 1, 0);
   }
-  if (leaf_kind == NY_NATIVE_LEAF_IS_BOOL && !nyr_user_defined_fn(b, name)) {
+  if (leaf_kind == NY_NATIVE_LEAF_IS_BOOL && nyr_leaf_intrinsic_owns_call(b, name)) {
     if (e->as.call.args.len != 1 || e->as.call.args.data[0].name) {
       return nyr_fail(b, "native NYIR lower: is_bool expects one value"), -1;
     }
@@ -8997,6 +8997,17 @@ ordinary_call:
             is_f64_arg = true;
           else if (def->scalar_class == NYIR_SCALAR_F32)
             is_f32_arg = true;
+          else if (def->scalar_class == NYIR_SCALAR_I64_TAGGED &&
+                   !is_list_arg && !is_tuple_arg && !is_dict_arg &&
+                   !is_bigint_arg && !nyr_expr_is_cstr(b, arg)) {
+            /* The producer returned a tagged dynamic word (for example a
+             * representation-aware list read); its class outranks an
+             * inferred int type, or `print([10, 20].get(0))` showed 21. */
+            is_any_arg = true;
+            is_raw_int_arg = false;
+            arg_arith_raw = false;
+            bare_raw_integer_print = false;
+          }
           break;
         }
         if (is_f64_arg || is_f32_arg) {
@@ -10782,7 +10793,7 @@ ordinary_call:
   }
   /* Expanded stdlib calls can preserve the provider module in an attached
    * method's canonical name (for example
-   * `core.math.crypto.encoding.base.merge`) even though the receiver is a
+   * `core.math.encoding.base.merge`) even though the receiver is a
    * native dictionary.  Resolve this representation before ordinary function
    * lookup; otherwise the valid dictionary operation is reported as a missing
    * function in the provider module. */
@@ -10791,7 +10802,7 @@ ordinary_call:
         !e->as.call.args.data[1].name &&
         nyr_expr_is_dict(b, e->as.call.args.data[0].val)) ||
        (e->as.call.args.len == 1 && name &&
-        strcmp(name, "core.math.crypto.encoding.base.merge") == 0 &&
+        strcmp(name, "core.math.encoding.base.merge") == 0 &&
         !e->as.call.args.data[0].name && nyr_find_local(b, "base") != NULL))) {
     expr_t base_ident = {.kind = NY_E_IDENT, .tok = e->tok};
     base_ident.as.ident.name = "base";

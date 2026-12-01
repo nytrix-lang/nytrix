@@ -235,16 +235,16 @@ shape test_import_crypto {
   timeout 120
   source ny <<'NY'
 use core
-use core.math.crypto.encoding
-use core.math.crypto as cryptoroot
+use core.math.encoding
+use core.math as mathroot
 use core.math.bin as bin
-use core.math.crypto.hash
+use core.math.hash
 use core.math.nt
 
 assert(hex_encode([110, 121]) == "6e79", "package use exposes exported child functions without local use fanout")
 assert(encoding.hex_encode([110, 121]) == "6e79", "package use exposes exported child module function through namespace")
 assert(scream.scream_decode_marks([0x300]) == "V", "package use exposes exported child module alias")
-assert(cryptoroot.encoding.hex_encode([110, 121]) == "6e79", "root crypto alias exposes encoding namespace")
+assert(mathroot.encoding.hex_encode([110, 121]) == "6e79", "math root alias exposes encoding namespace")
 ;; REPL migration: import consistency
 fn main() {
    def digest = sha1("abc")

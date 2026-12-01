@@ -5,8 +5,8 @@
 module core.math.ring(Zmod, Integers, ZmodElem, zmod_ring, zmod_elem, is_zmod_ring, is_zmod, PolynomialRing, Poly, poly_ring, poly_elem, is_poly_ring, is_poly_elem)
 use core
 use core.math.nt
-use core.math.crypto.gf
-use core.math.crypto.poly as rawpoly
+use core.math.algebra.gf
+use core.math.algebra.poly as rawpoly
 
 impl zmod_ring {}
 
@@ -320,7 +320,7 @@ impl poly_elem {
          Poly(R, rawpoly.poly_mod_gcd(_poly_coeffs(f), _poly_coeffs(g), p))
       }
    }
-   ;; Exact integer-polynomial operations (ZZ[x]); see core.math.crypto.poly.
+   ;; Exact integer-polynomial operations (ZZ[x]); see core.math.algebra.poly.
    fn format(poly_elem f) str { rawpoly.poly_format(_poly_coeffs(f), to_str(_poly_ring(f).get("name", "x"))) }
    fn content(poly_elem f) bigint { rawpoly.poly_content(_poly_coeffs(f)) }
    fn squarefree(poly_elem f) list {

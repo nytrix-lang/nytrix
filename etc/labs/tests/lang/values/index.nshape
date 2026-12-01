@@ -8,7 +8,7 @@ shape test_index {
 use core
 use core.error
 use core.str
-use core.math.crypto.encoding.bytes
+use core.math.encoding.bytes
 use core.math.parse.data.json (json_decode)
 
 mut caught = ""

@@ -16,7 +16,7 @@ use core.math.transform.fft as fft
 use core.math.transform.dct as dct
 use core.math.transform.mdct as mdct
 use core.math.lpc as lpc
-use core.math.ecc.rs as rs
+use core.math.coding.rs as rs
 
 def PI = 3.14159265358979323846
 

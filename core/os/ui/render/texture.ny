@@ -19,7 +19,7 @@ use core
 use core.mem
 use core.math
 use core.os.ui.render.env as render_env
-use core.math.crypto.hash as hash
+use core.math.hash as hash
 use core.math.float (is_nan)
 
 fn rgba_mip_level_count(int w, int h) int {

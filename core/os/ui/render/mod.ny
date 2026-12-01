@@ -124,8 +124,8 @@ use core.os.ui.render.env as render_env
 use core.os.ui.font.truetype as lib_ttf
 use core.os.ui.font.shape as lib_shape
 use core.str as lib_str
-use core.math.crypto.encoding.base as str_base
-use core.math.crypto.encoding.bytes
+use core.math.encoding.base as str_base
+use core.math.encoding.bytes
 use core.os (file_exists, file_read, file_write)
 use core.os.sys as os_sys
 use core.os.fs as lib_fs
@@ -135,7 +135,7 @@ use core.os.time as ostime
 use core.math
 use core.os.ui.render.matrix
 use core.math.vector
-use core.math.crypto.hash as lib_hash
+use core.math.hash as lib_hash
 use core.math.parse.img as lib_img
 use core.math.parse.data.zlib as lib_zlib
 use core.math.parse.3d.obj as lib_obj
@@ -2807,6 +2807,9 @@ fn _ttf_draw_native_shape(int font_id, str text, f64 x, f64 baseline, f64 cr, f6
       for item in shaped {
          def gi = int(item.get(0, 0))
          def glyph = _font_resolve_glyph(run_id, gi, false, true)
+         ;; Letter spacing separates glyphs, so it applies before drawing every glyph
+         ;; after the first (matching _ttf_measure_native_shape).
+         if glyph_count > 0 { pen_x += letter_spacing }
          if glyph {
             def bm = glyph.get("bitmap", 0)
             def adv = float(item.get(2, 0.0))
@@ -2816,7 +2819,6 @@ fn _ttf_draw_native_shape(int font_id, str text, f64 x, f64 baseline, f64 cr, f6
                drew = _list_any_safe(draw_res, 1, false) || drew
             }
          }
-         if glyph_count > 0 { pen_x += letter_spacing }
          pen_x += float(item.get(2, 0.0))
          pen_y -= float(item.get(3, 0.0))
          glyph_count += 1

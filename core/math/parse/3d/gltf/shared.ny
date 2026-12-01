@@ -10,7 +10,7 @@ use core.common as common
 use core.cache as cache
 use core.os.path as ospath
 use core.math.parse.data.json
-use core.math.crypto.hash as lib_hash
+use core.math.hash as lib_hash
 use core.os (file_exists, file_read)
 use core.math.parse.3d.gltf.math as gltf_math
 use core.encoding as codec

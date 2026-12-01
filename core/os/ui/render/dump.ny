@@ -38,8 +38,8 @@ use core.str as str
 use core.common as common
 use core.term as cli_term
 use core.math (min)
-use core.math.crypto.encoding.bytes
-use core.math.crypto.hash as hash
+use core.math.encoding.bytes
+use core.math.hash as hash
 use core.os (file_read)
 use core.os.path as path
 use core.os.path as ospath
