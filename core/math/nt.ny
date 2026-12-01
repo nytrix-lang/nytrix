@@ -1836,5 +1836,13 @@ fn is_perfect_square(any n) bool {
    assert(power_mod(tonelli_shanks(Z(4), 17), 2, 17) == Z(4), "bigint impl sqrt_mod")
    assert(power_mod(tonelli_shanks(4, 17), 2, 17) == Z(4), "int impl sqrt_mod")
    assert(hex_to_bigint("ff") == Z(255), "str impl hex_bigint")
+   assert((Z(8) + Z(13)).str == "21", "bigint operator sum")
+   assert(bigint_mul(Z(3), Z(7)).str == "21", "bigint helper product")
+   def lr_a = Z("987654321098765432109876543210987654321098765432109876543210987654321")
+   def lr_b = Z("340282366920938463463374607431768211507")
+   def lr_base = Z("12345678901234567890123456789012345678901234567890")
+   assert(lr_a / lr_b == Z("2902455187542050919628316526708"), "large quotient")
+   assert(lr_a % lr_b == Z("51843648129446070542544857207629225365"), "large remainder")
+   assert(lr_base.powmod(12345, lr_b) == Z("245572545632298471332105618712617712884"), "large Barrett powmod")
    print("✓ core.math.nt self-test passed")
 }
