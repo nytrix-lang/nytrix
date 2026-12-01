@@ -5646,8 +5646,200 @@ def run_shapes_audit_cool(
     return proc.returncode
 
 
+def _lower_test_priority() -> None:
+    """Run fixtures at low CPU/IO priority so a full suite cannot starve the
+    desktop (input, compositor) even when every core is busy."""
+    if os.name != "posix" or _env_flag("NYTRIX_TEST_NO_NICE", False):
+        return
+    try:
+        if os.getpriority(os.PRIO_PROCESS, 0) < 10:
+            os.nice(10 - os.getpriority(os.PRIO_PROCESS, 0))
+    except (AttributeError, OSError):
+        pass
+    if sys.platform.startswith("linux") and shutil.which("ionice"):
+        subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+
+_CORE_BC_SIGNATURE_PREFIX = (
+    "artifact=core.bc\nselector=lib\nformat=nyir-bodies-v2\nentry=no\n"
+    "compiler-source="
+)
+
+
+def _core_bc_identity_matches(bitcode: Path, core_source: Path,
+                              signature_path: Path, inputs_path: Path) -> bool:
+    """Python twin of core.compiler.tools.core_bc_cache._matches."""
+    try:
+        if not (bitcode.is_file() and bitcode.stat().st_size > 0
+                and core_source.is_file() and signature_path.is_file()
+                and inputs_path.is_file()):
+            return False
+        signature = signature_path.read_bytes()
+        prefix = _CORE_BC_SIGNATURE_PREFIX.encode()
+        if (not signature.startswith(prefix)
+                or len(signature) != len(prefix) + 65
+                or not signature.endswith(b"\n")
+                or any(c not in b"0123456789abcdefABCDEF"
+                       for c in signature[len(prefix):-1])):
+            return False
+        expected = (hashlib.sha256(core_source.read_bytes()).hexdigest() + "\n"
+                    + hashlib.sha256(signature).hexdigest() + "\n")
+        return inputs_path.read_bytes() == expected.encode()
+    except OSError:
+        return False
+
+
+
+
+_SMART_GENERIC_TOKENS = {
+    "src", "code", "core", "lang", "test", "tests", "labs", "etc", "lib",
+    "init", "main", "util", "common", "parts", "include", "base", "shared",
+    "nshape", "make", "cmake", "docs", "spec", "learn", "github", "workflows",
+}
+
+
+def _smart_tokens(path: str) -> set[str]:
+    parts = re.split(r"[/_.\-]+", path.lower())
+    return {t for t in parts if len(t) >= 4 and t not in _SMART_GENERIC_TOKENS}
+
+
+
+def _smart_changed_paths() -> list[str]:
+    """Paths changed in the working tree and in commits not yet upstream."""
+    paths: set[str] = set()
+    status = _repo_git(["status", "--porcelain", "--untracked-files=all"])
+    if status.returncode == 0:
+        for line in status.stdout.splitlines():
+            entry = line[3:].strip()
+            if " -> " in entry:
+                entry = entry.split(" -> ", 1)[1]
+            if entry:
+                paths.add(entry.strip('"'))
+    upstream = _repo_git(["rev-parse", "--verify", "--quiet", "@{upstream}"])
+    if upstream.returncode == 0:
+        ahead = _repo_git(["diff", "--name-only", "@{upstream}...HEAD"])
+        if ahead.returncode == 0:
+            paths.update(p for p in ahead.stdout.splitlines() if p)
+    return sorted(paths)
+
+
+
+def _smart_fixture_durations() -> dict[str, int]:
+    """Measured per-fixture milliseconds (all cases summed), repo-relative."""
+    table = ROOT / "build" / "cache" / "nytrix" / "test-results.tsv"
+    out: dict[str, int] = {}
+    try:
+        lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    root_prefix = str(ROOT) + os.sep
+    for line in lines:
+        cols = line.split("\t")
+        if len(cols) < 4:
+            continue
+        path = cols[3].split(":", 1)[0]
+        if path.startswith(root_prefix):
+            path = path[len(root_prefix):]
+        path = path.replace(os.sep, "/")
+        try:
+            out[path] = out.get(path, 0) + max(0, int(cols[2]))
+        except ValueError:
+            continue
+    return out
+
+
+
+def _smart_check_selection(budget_s: float, jobs: int):
+    """Pick fixtures for the budgeted default `./make check`.
+
+    Order: fixtures changed in the tree, fixtures whose path shares a token
+    with a changed source path, the fastest fixture of every test directory
+    (breadth), then the least recently selected rest (rotation, so repeated
+    quick checks cover the whole suite over time). Selection stops when the
+    estimated CPU time would exceed budget_s * jobs.
+    """
+    test_root = ROOT / "etc" / "labs" / "tests"
+    universe = sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in test_root.rglob("*")
+        if p.is_file() and p.suffix in (".nshape", ".ny")
+    )
+    durations = _smart_fixture_durations()
+
+    def estimate(path: str) -> int:
+        if path in durations:
+            return durations[path]
+        return 20000 if "/ui/" in path or "/ui-" in path else 3000
+
+    changed = _smart_changed_paths()
+    universe_set = set(universe)
+    changed_fixtures = [p for p in changed if p in universe_set]
+    source_tokens: set[str] = set()
+    for path in changed:
+        if path in universe_set or path.startswith(("etc/docs/", "tmp/")):
+            continue
+        source_tokens |= _smart_tokens(path)
+    impacted = [
+        p for p in universe
+        if p not in changed_fixtures
+        and source_tokens & _smart_tokens(p[len("etc/labs/tests/"):])
+    ]
+    impacted.sort(key=estimate)
+    by_dir: dict[str, list[str]] = {}
+    for path in universe:
+        by_dir.setdefault(path.rsplit("/", 1)[0], []).append(path)
+    sentinels = sorted(
+        (min(items, key=estimate) for items in by_dir.values()), key=estimate)
+    rotation_path = ROOT / "build" / "cache" / "nytrix" / "check-rotation.json"
+    try:
+        last_seen = json.loads(rotation_path.read_text(encoding="utf-8"))
+        if not isinstance(last_seen, dict):
+            last_seen = {}
+    except (OSError, ValueError):
+        last_seen = {}
+    rotation = sorted(universe, key=lambda p: (last_seen.get(p, 0), estimate(p)))
+
+    capacity_ms = max(1.0, budget_s) * 1000.0 * max(1, jobs)
+    chosen: list[str] = []
+    chosen_set: set[str] = set()
+    counts = {"changed": 0, "impacted": 0, "breadth": 0, "rotation": 0}
+    used = 0.0
+    for tier, items, must in (("changed", changed_fixtures, True),
+                              ("impacted", impacted, False),
+                              ("breadth", sentinels, False),
+                              ("rotation", rotation, False)):
+        for path in items:
+            if path in chosen_set:
+                continue
+            cost = estimate(path)
+            if not must and used + cost > capacity_ms:
+                continue
+            chosen.append(path)
+            chosen_set.add(path)
+            counts[tier] += 1
+            used += cost
+    now = int(time.time())
+    for path in chosen:
+        last_seen[path] = now
+    try:
+        rotation_path.parent.mkdir(parents=True, exist_ok=True)
+        rotation_path.write_text(json.dumps(last_seen), encoding="utf-8")
+    except OSError:
+        pass
+    run_preflight = any(
+        path.startswith(("src/code/lang/c/", "src/code/backend/",
+                         "src/code/test/lang/", "src/code/lang/ny/pipeline/"))
+        or path == "CMakeLists.txt"
+        for path in changed
+    )
+    return chosen, counts, len(universe), used / 1000.0, run_preflight
+
+
 def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:
     started = time.perf_counter()
+    _lower_test_priority()
     # Help short-circuit: never run the suite, shapes audit, or benchmarks
     # for -h/--help. Just show ny-test help and return.
     if any(a in ("-h", "--help", "help") for a in extra):
@@ -5715,7 +5907,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         "--bench-target", "--bench-cache", "--bench-compiler",
         "--bench-compile-profile", "--bench-timeout", "--bench-out-csv",
         "--bench-out-json", "--bench-out-md", "--keep-artifacts",
-        "--list-bench", "--list-meta", "--reader-atoms",
+        "--list-bench", "--list-meta", "--reader-atoms", "--files-from",
     }
     test_root = (ROOT / "etc/labs/tests").resolve()
     explicit_test_path = False
@@ -5738,7 +5930,8 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         except (OSError, ValueError):
             pass
     bench_mode_run = "--bench" in extra or "--bench-is" in extra
-    focused_run = pattern_run or explicit_test_path or bench_mode_run
+    focused_run = (pattern_run or explicit_test_path or bench_mode_run
+                   or "--files-from" in extra)
     explicit_std_bc = any(
         arg in ("--core-bc", "--std-bc")
         or arg.startswith(("--core-bc=", "--std-bc=")) for arg in extra
@@ -5920,7 +6113,15 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         build_root, kind, ["ny-full", "ny"], build_jobs,
         snapshot_tools={"ny-full": suite_full_bin},
     )
-    if build_shared_std_bc:
+    if build_shared_std_bc and not (cmake_build_dir(build_root, kind) / (
+            "ny-core-bc-check.exe" if os.name == "nt" else "ny-core-bc-check")).is_file():
+        # Hosts without the Ny checker use its Python twin.
+        std_bc_is_current = _core_bc_identity_matches(
+            suite_core_bc, suite_core_ny, suite_core_signature, suite_core_inputs)
+        if not std_bc_is_current:
+            log("TEST", "core.bc identity check failed (python fallback); "
+                "fixtures will compile core from source")
+    elif build_shared_std_bc:
         try:
             checker_name = "ny-core-bc-check.exe" if os.name == "nt" else "ny-core-bc-check"
             checker = cmake_build_dir(build_root, kind) / checker_name
@@ -6205,10 +6406,24 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                     bench_jobs = v
             except Exception:
                 pass
+        bench_args = ["--bin", str(ny_bin), "--bench"]
+        parity_dir = (os.environ.get("NYTRIX_CHECK_BENCH_PARITY_DIR") or "").strip()
+        if parity_dir and not bench_env:
+            # The check gate verifies C/Ny/LLVM checksum parity; timings there
+            # are not measurements. One sample per engine, run in parallel,
+            # with the results table kept beside the check reports so
+            # build/bench-reports keeps the last real `./make bench` numbers.
+            # The serial pass took ~15 minutes of every check.
+            bench_jobs = max(1, test_jobs)
+            bench_args += ["--bench-run", "1", "--bench-warmup", "0"]
+            os.environ.setdefault(
+                "NYTRIX_BENCH_RESULTS_MD",
+                str(Path(parity_dir) / "bench-parity.md"))
+            log("TEST", f"benchmarks in parity mode: 1 sample, {bench_jobs} jobs; "
+                "use ./make bench for timings")
         bench_rc = run_tool(
             build_root, kind, "ny-test",
-            ["--bin", str(ny_bin), "--bench", "--jobs", str(bench_jobs),
-             *shared_std_args],
+            [*bench_args, "--jobs", str(bench_jobs), *shared_std_args],
             timeout=suite_timeout,
         )
     else:
@@ -9325,6 +9540,28 @@ def main() -> int:
             if rc == 0:
                 if "--no-test-suite" in extra:
                     step("skip full test suite (--no-test-suite)")
+                elif "--quick" in extra:
+                    # Budgeted local feedback; never a substitute for the full
+                    # gate. See _smart_check_selection for the order.
+                    os.environ["NYTRIX_TEST_COLD"] = "1"
+                    budget = float(os.environ.get("NYTRIX_CHECK_BUDGET", "60") or 60)
+                    quick_jobs = resolve_test_jobs(requested_jobs)
+                    chosen, counts, total, est_s, run_preflight = (
+                        _smart_check_selection(budget, quick_jobs))
+                    list_path = ROOT / "build" / "cache" / "nytrix" / "check-quick.list"
+                    list_path.parent.mkdir(parents=True, exist_ok=True)
+                    list_path.write_text("\n".join(chosen) + "\n", encoding="utf-8")
+                    log("TEST",
+                        f"quick check: {len(chosen)}/{total} fixtures "
+                        f"(changed {counts['changed']}, impacted {counts['impacted']}, "
+                        f"breadth {counts['breadth']}, rotation {counts['rotation']}); "
+                        f"~{est_s:.0f} CPU-s on {quick_jobs} jobs; "
+                        "./make check runs everything")
+                    quick_args = [a for a in extra if a != "--quick"]
+                    quick_args += ["--cold", "--files-from", str(list_path)]
+                    if run_preflight:
+                        quick_args.append("--with-preflight")
+                    rc = run_test(build_root, active_kind, requested_jobs, quick_args)
                 else:
                     # A warm result-cache run is not evidence that changed
                     # compiler code still works. Keep the default gate cold,
@@ -9332,6 +9569,9 @@ def main() -> int:
                     # results as part of the same live run.
                     os.environ["NYTRIX_TEST_COLD"] = "1"
                     os.environ.setdefault("NYTRIX_CHECK_COMPACT", "0")
+                    # Benchmarks in the gate check parity, not timings.
+                    os.environ.setdefault("NYTRIX_CHECK_BENCH_PARITY_DIR",
+                                          str(report_dir))
                     check_test_args = [
                         arg for arg in extra if arg != "--no-test-suite"
                     ]
