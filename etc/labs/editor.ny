@@ -6,7 +6,7 @@ use core
 use core.common as common
 use core.str as str
 use core.math (max, min, ceil)
-use core.math.crypto.encoding.base as b64
+use core.math.encoding.base as b64
 use core.os (exit, file_exists, file_read, file_write, ticks, msleep, getcwd)
 use core.os.args as cli
 use core.os.subprocess (run_capture)
@@ -4562,7 +4562,7 @@ fn _lsp_probe_step() int {
 @effects(all)
 fn _git_inline_probe(dict lay) int {
    def int phase = int(_editor_values.get("git_inline_probe_phase", 0))
-   if int(_editor_get("frame_count")) > 240 { panic("git inline probe timed out") }
+   if _probe_deadline_passed("git_inline", 300) { panic("git inline probe timed out") }
    if phase == 0 {
       _git_inline_toggle()
       assert(bool(_editor_get("blame_on")), "git blame loads from the repository")
@@ -4571,7 +4571,29 @@ fn _git_inline_probe(dict lay) int {
       def info = _editor_get("blame_lines").get("0", dict(0))
       assert(_editor_get("blame_lines").len > 0 && to_str(info.get("author", "")).len > 0, "porcelain blame parsed")
       assert(_editor_get("git_inline_runs").len > 0, "blame annotation rendered")
-      if _editor_get("blame_hunks").len > 0 { assert(int(_editor_get("git_hunk_bars")) > 0, "hunk bars rendered") }
+      ;; Uncommitted edits can sit anywhere in the file; bars are drawn only
+      ;; for visible rows, so scroll to the first changed line and check it on
+      ;; the next frame.
+      def hunks = _editor_get("blame_hunks")
+      def int line_count = ed.current_lines(_editor_get("st")).len
+      mut int first_hunk = -1
+      mut int li = 0
+      while hunks.len > 0 && first_hunk < 0 && li <= line_count {
+         if to_str(hunks.get(to_str(li), "")).len > 0 { first_hunk = li }
+         li += 1
+      }
+      if first_hunk >= 0 {
+         _editor_get("st")["cursor_line"] = int(first_hunk)
+         _editor_get("st")["scroll"] = int(max(0, first_hunk - 1))
+         _request_full_redraw(2)
+         _editor_values["git_inline_probe_phase"] = 3
+         return 0
+      }
+      print("EDITOR-GIT-INLINE-OK")
+      _editor_values["git_inline_probe_phase"] = 2
+      window.set_should_close(_editor_get("win"), true)
+   } elif phase == 3 {
+      assert(int(_editor_get("git_hunk_bars")) > 0, "hunk bars rendered")
       print("EDITOR-GIT-INLINE-OK")
       _editor_values["git_inline_probe_phase"] = 2
       window.set_should_close(_editor_get("win"), true)
@@ -4580,10 +4602,31 @@ fn _git_inline_probe(dict lay) int {
 }
 
 @effects(all)
+fn _probe_deadline_passed(str name, int seconds) bool {
+   ;; Probes wait on other processes (language server, git, debugger). A frame
+   ;; budget expires early when the host is busy, so bound them by wall time.
+   def key = "probe_started_" + name
+   if !_editor_values.get(key, 0) { _editor_values[key] = ticks() }
+   ticks() - int(_editor_values.get(key, 0)) > seconds * 1000000000
+}
+
+@effects(all)
 fn _inlay_live_probe(dict lay) int {
    def int phase = int(_editor_values.get("inlay_probe_phase", 0))
-   if int(_editor_get("frame_count")) > 1200 { panic("live inlay probe timed out") }
-   if phase == 1 && (_inlays_for_line(0).len == 0 || _editor_get("code_lens_rects").len == 0 || _editor_get("fold_ranges").len == 0 || _editor_get("fold_rects").len == 0) { msleep(5) return 0 }
+   if _probe_deadline_passed("inlay_live", 300) { panic("live inlay probe timed out") }
+   if phase == 1 && (_inlays_for_line(0).len == 0 || _editor_get("code_lens_rects").len == 0 || _editor_get("fold_ranges").len == 0 || _editor_get("fold_rects").len == 0) {
+      ;; Requests go out once per path; a busy server can answer the first one
+      ;; empty or with an error before it has analysed the file. Re-ask every
+      ;; two seconds instead of waiting for an answer that will never come.
+      if ticks() - int(_editor_values.get("inlay_probe_retry_at", 0)) > 2000000000 {
+         _editor_values["inlay_probe_retry_at"] = ticks()
+         _editor_values["inlay_requested_path"] = ""
+         _editor_values["code_lens_requested_path"] = ""
+         _editor_values["fold_requested_path"] = ""
+      }
+      msleep(5)
+      return 0
+   }
    def fb = gfx.read_framebuffer()
    def int width = int(fb.get("width", 0))
    def int height = int(fb.get("height", 0))
@@ -4664,7 +4707,7 @@ fn _dap_probe_step() int {
    ;; NY_EDITOR_PROBE_DAP=1 NY_EDITOR_PROBE_DAP_BP=<1-based line>: breakpoint,
    ;; start, report the stop, step once, continue to the end.
    def int phase = int(_editor_values.get("dap_probe_phase", 0))
-   if int(_editor_get("frame_count")) > 3000 { print("DAP_PROBE timeout phase=" + to_str(phase)) window.set_should_close(_editor_get("win"), true) return 0 }
+   if _probe_deadline_passed("dap", 300) { print("DAP_PROBE timeout phase=" + to_str(phase)) window.set_should_close(_editor_get("win"), true) return 0 }
    if phase == 99 { return 0 }
    if phase == 0 {
       _dap_toggle_breakpoint(int(max(0, str.atoi(common.env_trim("NY_EDITOR_PROBE_DAP_BP")) - 1)))

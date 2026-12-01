@@ -6,7 +6,7 @@ shape test_byte_codec_list_abi {
   flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
   expect compile_and_run
   source ny <<'NY'
-use core.math.crypto.encoding
+use core.math.encoding
 use core.math.bin as bin
 
 assert(hex_encode([110, 121]) == "6e79", "encoding exports consume typed byte lists")

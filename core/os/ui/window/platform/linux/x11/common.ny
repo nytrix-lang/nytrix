@@ -8,43 +8,11 @@ module core.os.ui.window.platform.linux.x11.common(encodeUTF8, encodeUTF8String,
 use core
 use core.str as str
 use core.math.checked (checked_add)
-
-fn _hex_value(int c) int {
-   match c {
-      48..57 -> c - 48
-      65..70 -> c - 55
-      97..102 -> c - 87
-      _ -> -1
-   }
-}
+use core.encoding as codec
 
 fn _percent_decode_uri(any line) any {
    if !is_str(line) { return "" }
-   def n = line.len
-   def size_result = checked_add(n, 1)
-   if !is_ok(size_result) { return 0 }
-   def out = malloc(int(unwrap(size_result)))
-   if !out { return 0 }
-   mut src = 0
-   mut dst = 0
-   while src < n {
-      if load8(line, src) == 37 && src + 2 < n {
-         def hi = _hex_value(load8(line, src + 1))
-         def lo = _hex_value(load8(line, src + 2))
-         if hi >= 0 && lo >= 0 {
-            store8(out, hi * 16 + lo, dst)
-            src += 3
-            dst += 1
-            continue
-         }
-      }
-      store8(out, load8(line, src), dst)
-      src += 1
-      dst += 1
-   }
-   store8(out, 0, dst)
-   init_str(out, dst)
-   out
+   codec.percent_decode(line)
 }
 
 fn encodeUTF8(any s, int codepoint) int {

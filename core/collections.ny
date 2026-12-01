@@ -2,9 +2,15 @@
 ;; Collection operations for queues, counters, grouping, filtering, and script-level data work.
 ;; References:
 ;; - core
-module core.collections(Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
+module core.collections(Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len, binary_search, lower_bound, upper_bound, binary_search_by)
 use core
 use core.counter as ctr
+use core.search as search
+
+fn binary_search(list xs, any value, fnptr cmp) int { search.binary_search(xs, value, cmp) }
+fn lower_bound(list xs, any value, fnptr cmp) int { search.lower_bound(xs, value, cmp) }
+fn upper_bound(list xs, any value, fnptr cmp) int { search.upper_bound(xs, value, cmp) }
+fn binary_search_by(list xs, any value, fnptr cmp) int { search.binary_search_by(xs, value, cmp) }
 
 fn _collection_missing(any xs) bool { xs == nil || xs == 0 }
 

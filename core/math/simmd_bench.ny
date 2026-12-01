@@ -7,7 +7,7 @@ module core.math.simmd_bench(simmd_bench_all)
 use core
 use core.math.nt
 use core.math.autotune
-use core.math.crypto.ntt
+use core.math.transform.ntt
 
 fn simmd_bench_all() any {
    "Print GEMM and NTT timings."

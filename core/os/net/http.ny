@@ -11,6 +11,7 @@ use core
 use core.dict as _d
 use core.str
 use core.common as common
+use core.encoding as codec
 
 def _HTTP_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
@@ -43,7 +44,7 @@ fn _http_atoi_hex(any s) int {
    mut i = 0
    mut out = 0
    while i < n {
-      def v = hex_val(load8(s, i))
+      def v = codec.hex_digit_value(load8(s, i))
       if v < 0 { break }
       out = out * 16 + v
       i += 1
@@ -106,30 +107,7 @@ fn _http_parse_dec_bounded(any s, int max_v) int {
 
 fn _http_url_decode_component(any s) str {
    if !is_str(s) { return "" }
-   def n = s.len
-   mut b, i = Builder(n + 8), 0
-   while i < n {
-      def c = load8(s, i)
-      if c == 37 && i + 2 < n {
-         def hi = hex_val(load8(s, i + 1))
-         def lo = hex_val(load8(s, i + 2))
-         if hi >= 0 && lo >= 0 {
-            b, i = builder_append(b, chr(hi * 16 + lo)), i + 3
-         } else {
-            b = builder_append(b, "%")
-            i += 1
-         }
-      } elif c == 43 {
-         b = builder_append(b, " ")
-         i += 1
-      } else {
-         b = builder_append(b, chr(c))
-         i += 1
-      }
-   }
-   def out = builder_to_str(b)
-   builder_free(b)
-   out
+   codec.url_decode(s)
 }
 
 fn _http_url_fields() dict {

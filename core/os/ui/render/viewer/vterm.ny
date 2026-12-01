@@ -11,7 +11,7 @@ use core.os.process as osproc
 use core.os.thread
 use core.os.clipboard as os_clipboard
 use core.str as str
-use core.math.crypto.encoding.base as str_base
+use core.math.encoding.base as str_base
 use core.math
 use core.math.parse.img.png as png_img
 use core.os.ui.window.consts

@@ -285,11 +285,29 @@ const API_NAMESPACE_SUMMARIES = new Map(
       "Core values, collections, strings, assertions, reflection, terminal helpers, queues, and channels.",
     "core.math":
       "Numbers, vectors, matrices, finite fields, number theory, and analysis helpers.",
-    "core.math.crypto":
-      "Encodings, hashes, symmetric ciphers, RSA/ECC helpers, number theory, and analysis utilities.",
-    "core.math.crypto.factorization":
+    "core.math.analysis":
+      "Dictionary, n-gram, word-frequency, and side-channel analysis helpers.",
+    "core.math.algebra":
+      "Polynomials, finite fields, Hensel lifting, rationals, and quaternions.",
+    "core.math.cipher":
+      "Classical, symmetric, and block ciphers with modes, streams, and attacks.",
+    "core.math.coding":
+      "Error-correcting codes such as Reed-Solomon.",
+    "core.math.encoding":
+      "Base, hex, and byte-level encodings.",
+    "core.math.hash":
+      "Hashes, HMAC, checksums, and digest helpers.",
+    "core.math.password":
+      "Password hashing and crypt(3) schemes: bcrypt, scrypt, yescrypt, SunMD5, and variants.",
+    "core.math.prng":
+      "Pseudo-random generators and state recovery.",
+    "core.math.public_key":
+      "RSA, elliptic-curve, discrete-log, and homomorphic public-key helpers.",
+    "core.math.transform":
+      "FFT, DCT, MDCT, and number-theoretic transforms.",
+    "core.math.factorization":
       "Fermat, Pollard, ECM, primality, and known-prime helpers.",
-    "core.math.crypto.lattice":
+    "core.math.lattice":
       "LLL, CVP, BKZ, basis matrices, and reduction reports.",
     "core.os":
       "Files, paths, processes, environment, time, threads, async work, networking, UI, and native boundaries.",
@@ -555,17 +573,16 @@ function moduleIconName(route) {
   if (r.includes(".parse.syntax")) return "code";
   if (r.includes(".parse.data.sql")) return "database";
   if (r.includes(".parse.data") || r.includes(".data")) return "database";
-  if (r.includes(".crypto.hash")) return "hash";
+  if (r.includes(".math.hash") || r.includes(".math.password")) return "hash";
   if (
-    r.includes(".crypto.rsa") ||
-    r.includes(".crypto.ecc") ||
-    r.includes(".public_key")
+    r.includes(".public_key") ||
+    r.includes(".math.analysis") ||
+    r.includes(".math.lattice")
   )
     return "key";
-  if (r.includes(".crypto.block") || r.includes(".crypto.cipher"))
-    return "lock";
-  if (r.includes(".crypto.prng") || r.includes(".random")) return "dice";
-  if (r.includes(".crypto")) return "shield";
+  if (r.includes(".math.cipher")) return "lock";
+  if (r.includes(".math.prng") || r.includes(".random")) return "dice";
+  if (r.includes(".math.encoding") || r.includes(".math.protocol")) return "shield";
   if (r.includes(".thread") || r.includes(".async") || r.includes(".time"))
     return "timer";
   if (r.includes(".ffi") || r.includes(".disasm")) return "cpu";

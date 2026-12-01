@@ -18,6 +18,7 @@ use core
 use core.dict as _d
 use core.str
 use core.math.parse.data.json as jsonlib
+use core.encoding as codec
 
 fn _requests_empty_response(any url, any method, str transport="requests", str error="") dict {
    mut out = _d.dict(12)
@@ -107,28 +108,12 @@ fn _merge_headers(any a, any b) dict {
    out
 }
 
-fn _hex2(int c) str {
-   def h = "0123456789ABCDEF"
-   slice(h, c / 16, c / 16 + 1) + slice(h, c % 16, c % 16 + 1)
-}
-
 fn _quote(any value, bool plus=false) str {
    mut s = ""
    if is_str(value) { s = str(value) }
    elif is_int(value) { s = to_str(int(value)) }
    else { s = to_str(value) }
-   mut b, i = Builder(s.len + 8), 0
-   while i < s.len {
-      def c = load8(s, i)
-      def ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126
-      if ok { b = builder_append(b, chr(c)) }
-      elif plus && c == 32 { b = builder_append(b, "+") }
-      else { b = builder_append(b, "%" + _hex2(c)) }
-      i += 1
-   }
-   def out = builder_to_str(b)
-   builder_free(b)
-   out
+   plus ? codec.url_encode(s) : codec.percent_encode(s)
 }
 
 fn _append_pair(any builder, any key, any value, bool plus, bool prepend) any {
@@ -219,24 +204,7 @@ fn _cookie_string(any cookies) str {
 }
 
 fn _b64(str s) str {
-   def alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-   mut b, i = Builder(((s.len + 2) / 3) * 4 + 4), 0
-   while i < s.len {
-      def b0 = load8(s, i)
-      def have1 = i + 1 < s.len
-      def have2 = i + 2 < s.len
-      def b1 = have1 ? load8(s, i + 1) : 0
-      def b2 = have2 ? load8(s, i + 2) : 0
-      def n = b0 * 65536 + b1 * 256 + b2
-      b = builder_append(b, slice(alphabet, (n / 262144) % 64, (n / 262144) % 64 + 1))
-      b = builder_append(b, slice(alphabet, (n / 4096) % 64, (n / 4096) % 64 + 1))
-      b = builder_append(b, have1 ? slice(alphabet, (n / 64) % 64, (n / 64) % 64 + 1) : "=")
-      b = builder_append(b, have2 ? slice(alphabet, n % 64, n % 64 + 1) : "=")
-      i += 3
-   }
-   def out = builder_to_str(b)
-   builder_free(b)
-   out
+   codec.base64_encode(ptr_add(s, 0), s.len)
 }
 
 fn _multipart_body(any fields, any files, str boundary) str {

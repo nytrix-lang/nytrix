@@ -8,7 +8,7 @@ shape representation_record_boundaries {
   expect_message "REPRESENTATION-BOUNDARIES-OK"
   source ny <<'NY'
 use core
-use core.math.crypto.encoding.base as base64_unit
+use core.math.encoding.base as base64_unit
 
 ;; A record chosen by a ternary keeps its dict representation when it is
 ;; updated and stored back.

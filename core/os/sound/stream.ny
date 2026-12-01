@@ -11,6 +11,8 @@ use core.os.sound.aiff as aiff
 use core.os.sound.au as au
 use core.os.sound.flac as flac
 use core.os.sound.mpeg as mpeg
+use core.os.sound.vorbis as vorbis
+use core.os.sound.opus as opus
 use core.os (file_read)
 use core.os.sound.source as source
 use core.os.ffi as ffi
@@ -243,7 +245,7 @@ fn open(str path) any {
          "cursor": 0, "channels": channels,
          "format": [channels, ctx.get("rate"), 16], "frame_size": channels*2}
    }
-   if ext == ".flac" || ext == ".oga" || ext == ".ogg" {
+   if ext == ".flac" || ext == ".oga" || ext == ".ogg" || ext == ".opus" {
       def raw = file_read(path)
       if !is_err(raw) {
          def ctx = flac.open_bytes(unwrap(raw))
@@ -255,9 +257,30 @@ fn open(str path) any {
                "format": [channels, ctx.get("rate"), bits], "frame_size": channels * bits / 8}
          }
       }
+      if !is_err(raw) && vorbis.probe(unwrap(raw)) {
+         def vctx = vorbis.open_bytes(unwrap(raw))
+         if vctx {
+            def channels = int(vctx.get("channels"))
+            return {"file": vctx, "kind": "vorbis", "frames": vctx.get("frames"),
+               "cursor": 0, "channels": channels,
+               "format": [channels, vctx.get("rate"), 16], "frame_size": channels * 2}
+         }
+         ;; Malformed Vorbis fails closed (vorbis.last_error()); libsndfile
+         ;; must not mask it.
+         return 0
+      }
+      if !is_err(raw) && opus.probe(unwrap(raw)) {
+         def octx = opus.open_bytes(unwrap(raw))
+         if octx {
+            def channels = int(octx.get("channels"))
+            return {"file": octx, "kind": "opus", "frames": octx.get("frames"),
+               "cursor": 0, "channels": channels,
+               "format": [channels, octx.get("rate"), 16], "frame_size": channels * 2}
+         }
+      }
       if ext == ".flac" || ext == ".oga" { return 0 }
    }
-   if ext == ".ogg" {
+   if ext == ".ogg" || ext == ".opus" {
       def snd = _sf_open(path)
       if snd { return snd }
    }
@@ -281,6 +304,8 @@ fn read_range(any st, int start, int count) any {
    if !is_dict(st) || !st.get("file", 0) || start < 0 || count < 0 { return 0 }
    if st.get("kind") == "flac" { return flac.read_range(st.get("file"), start, count) }
    if st.get("kind") == "mpeg" { return mpeg.read_range(st.get("file"), start, count) }
+   if st.get("kind") == "vorbis" { return vorbis.read_range(st.get("file"), start, count) }
+   if st.get("kind") == "opus" { return opus.read_range(st.get("file"), start, count) }
    if st.get("kind") == "sndfile" { return _sf_range(st, start, count) }
    def total = int(st.get("frames"))
    if start > total { start = total }
@@ -407,6 +432,11 @@ fn format(any st) any { is_dict(st) ? st.get("format", [0, 0, 0]) : [0, 0, 0] }
 
 fn close(any st) bool {
    if !is_dict(st) || !st.get("file", 0) { return false }
+   if st.get("kind") == "vorbis" || st.get("kind") == "opus" {
+      free(int(st.get("file").get("pcm")))
+      st.set("file", 0)
+      return true
+   }
    if st.get("kind") == "flac" || st.get("kind") == "mpeg" {
       st.set("file", 0)
       return true

@@ -7,7 +7,7 @@ shape sha256 {
   source ny <<'NY'
 use core
 use core.os.time
-use core.math.crypto.hash as hash
+use core.math.hash as hash
 mut u32 seed = 42
 mut u32 checksum = 0
 ;; Match C's fixed-size stack input/output; keep buffer allocation outside timing.

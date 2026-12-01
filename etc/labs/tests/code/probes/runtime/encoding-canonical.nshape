@@ -1,0 +1,90 @@
+shape encoding_canonical {
+  family "probe-suite"
+  generator "regression"
+  features ["ny", "core", "encoding", "binary"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.encoding as enc
+use core.math.bin as bin
+use core.math.encoding.base as base
+use core.math.encoding.encoding as crypto
+
+@effects(all)
+fn main() {
+   assert(enc.base64_encode(0, 0) == "", "base64 encode empty")
+   assert(enc.base64url_encode(0, 0) == "", "base64url encode empty")
+   assert(enc.hex_encode(0, 0) == "", "hex encode empty")
+   def empty_b64 = enc.base64_decode("")
+   def empty_url = enc.base64url_decode("")
+   def empty_hex = enc.hex_decode("")
+   assert(empty_b64 && empty_url && empty_hex, "empty decoders succeed")
+   free(empty_b64, empty_url, empty_hex)
+   assert(enc.base64_decode_text("") == "" && enc.hex_decode_text("") == "", "empty text")
+
+   def buf = malloc(4)
+   store8(buf, 102, 0)
+   store8(buf, 0, 1)
+   store8(buf, 255, 2)
+   store8(buf, 0, 3)
+   def raw = init_str(buf, 3)
+   assert(enc.base64_encode(ptr_add(raw, 0), raw.len) == "ZgD/", "base64 raw bytes")
+   assert(enc.base64url_encode(ptr_add(raw, 0), raw.len) == "ZgD_", "base64url raw bytes")
+   assert(enc.hex_encode(ptr_add(raw, 0), raw.len) == "6600ff", "hex raw bytes")
+   assert(enc.base64_decode_text("ZgD/") == raw, "base64 raw roundtrip")
+   assert(enc.base64url_decode_text("ZgD_") == raw, "url raw roundtrip")
+   assert(enc.hex_decode_text("6600FF") == raw, "hex raw roundtrip")
+   assert(enc.base64_decode_text("Zg==") == "f", "base64 padding2")
+   assert(enc.base64_decode_text("Zm8=") == "fo", "base64 padding1")
+   assert(enc.base64_decode_text("Zm9v") == "foo", "base64 full block")
+   assert(enc.base64url_decode_text("Zg") == "f", "url unpadded2")
+   assert(enc.base64url_decode_text("Zm8") == "fo", "url unpadded3")
+   assert(enc.base64_decoded_len("Zg==") == 1, "decoded length")
+   assert(enc.base64url_decoded_len("Zg") == 1, "url decoded length")
+
+   assert(enc.base64_decode("Zg=") == 0, "missing base64 padding")
+   assert(enc.base64_decode("Zg!!") == 0, "invalid base64 chars")
+   assert(enc.base64_decode("Zh==") == 0, "noncanonical base64 padding bits")
+   assert(enc.base64_decode("Zg==AAAA") == 0, "midstream padding")
+   assert(enc.base64url_decode("Zg+_") == 0, "mixed alphabet")
+   assert(enc.base64url_decode("Z") == 0, "url invalid length")
+   assert(enc.base64url_decode("Zh") == 0, "url invalid trailing bits")
+   assert(enc.hex_decode("F") == 0 && enc.hex_decode("gg") == 0, "invalid hex")
+   assert(enc.hex_digit_value(70) == 15 && enc.hex_digit_value(71) == -1, "strict nibble")
+
+   assert(enc.percent_encode("a b+c/~") == "a%20b%2Bc%2F~", "rfc3986 encoding")
+   assert(enc.url_encode("a b+c/~") == "a+b%2Bc%2F~", "url form encoding")
+   assert(enc.percent_decode("a%20b%2Bc%2F~") == "a b+c/~", "rfc3986 decoding")
+   assert(enc.url_decode("a+b%2Bc%2F~") == "a b+c/~", "url form decoding")
+   assert(enc.percent_decode("x+y") == "x+y", "literal plus")
+   assert(enc.percent_decode("%00").len == 1, "percent NUL length")
+   assert(load8(enc.percent_decode("%FF"), 0) == 255, "percent high byte")
+   assert(enc.percent_encode("é") == "%C3%A9", "utf8 encoding")
+   assert(enc.percent_decode("%C3%A9") == "é", "utf8 decoding")
+   assert(enc.url_encode("") == "" && enc.url_decode("") == "", "empty url")
+   assert(enc.percent_encode("") == "" && enc.percent_decode("") == "", "empty percent")
+   assert(!enc.percent_is_valid("%") && !enc.percent_is_valid("%G0") && !enc.percent_is_valid("%0G") && !enc.percent_is_valid("%1"), "invalid percent")
+   assert(enc.percent_is_valid("%25%2520%00"), "valid percent")
+   mut large = ""
+   mut i = 0
+   while i < 80 { large += "ab" i += 1 }
+   assert(enc.percent_decode(large) == large, "SIMD percent fast path")
+
+   assert(base.encode64(raw) == "ZgD/", "base wrapper")
+   assert(base.decode64("ZgD/") == raw, "base decoder wrapper")
+   assert(base.encode64_url(raw) == "ZgD_", "base URL wrapper")
+   assert(base.decode64_url("ZgD_") == raw, "base URL decoder wrapper")
+   assert(base.encode16(raw) == "6600FF", "base16 uppercase wrapper")
+   assert(base.decode16("6600ff") == raw, "base16 decoder wrapper")
+   assert(bin.bytes_to_base64([102, 0, 255]) == "ZgD/", "bin base64 wrapper")
+   assert(bin.bytes_to_hex([102, 0, 255]) == "6600ff", "bin hex wrapper")
+   assert(bin.hex_to_bytes("6600ff") == [102, 0, 255], "bin hex decoder")
+   assert(crypto.base64_encode([102, 0, 255]) == "ZgD/", "crypto encode wrapper")
+   assert(crypto.base64_decode("ZgD/") == [102, 0, 255], "crypto decode wrapper")
+   assert(crypto.hex_encode([102, 0, 255]) == "6600ff", "crypto hex wrapper")
+   assert(crypto.hex_decode("6600ff") == [102, 0, 255], "crypto hex decode")
+   print("encoding canonical ok")
+}
+NY
+}

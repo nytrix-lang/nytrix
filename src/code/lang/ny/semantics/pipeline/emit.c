@@ -4662,7 +4662,7 @@ static bool tp_type_compatible_for_decl(const char *want, const char *got) {
   /*
    * The same declared type may appear leaf-qualified at one site and fully
    * qualified at another (gf.ny operators declare gf2bv_bv while the
-   * impl methods carry core.math.crypto.gf.gf2bv_bv).
+   * impl methods carry core.math.algebra.gf.gf2bv_bv).
    */
   {
     const char *wl = strrchr(w, '.');

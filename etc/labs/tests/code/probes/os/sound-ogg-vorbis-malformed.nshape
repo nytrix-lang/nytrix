@@ -1,0 +1,157 @@
+shape ogg_vorbis_malformed {
+  family "runtime/system/sound"
+  generator "regression"
+  features ["sound", "vorbis", "ogg", "crc", "fail-closed", "allocation-caps"]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_message "OGG-VORBIS-MALFORMED-OK"
+  source ny <<'NY'
+use core
+use core.math.bin as bin
+use core.checksum as csum
+use core.os.sound.vorbis as vorbis
+
+;; A malformed Ogg Vorbis stream fails as a whole with a reason
+;; (vorbis.last_error()): no silence, no truncated PCM. Codebook sizes come
+;; from 16/24-bit header fields and are capped before any allocation.
+;; The base stream is the FFmpeg/libvorbis mono reference (3 pages: BOS id
+;; header; comment, setup and audio; EOS audio).
+def mono_ogg = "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"
+
+fn raw(str b64) bytes {
+   def octets = bin.base64_to_bytes(b64)
+   mut bytes data = bytes(octets.len)
+   mut i = 0
+   while i < octets.len { store8(data, int(octets[i]), i) i += 1 }
+   data
+}
+
+fn cut(bytes d, int n) bytes {
+   mut bytes out = bytes(n)
+   mut i = 0
+   while i < n { store8(out, load8(d, i), i) i += 1 }
+   out
+}
+
+fn le32(any d, int at) int {
+   load8(d, at) | (load8(d, at + 1) << 8) | (load8(d, at + 2) << 16) | (load8(d, at + 3) << 24)
+}
+
+fn page_at(any d, int index) int {
+   mut at = 0
+   mut i = 0
+   while i < index {
+      def n = load8(d, at + 26)
+      mut size = 0
+      mut k = 0
+      while k < n { size += load8(d, at + 27 + k) k += 1 }
+      at += 27 + n + size
+      i += 1
+   }
+   at
+}
+
+;; Recompute a page CRC after an intentional edit, so the structural checks
+;; (not the CRC) are what reject the stream.
+fn fix_crc(any d, int at) {
+   def n = load8(d, at + 26)
+   mut size = 0
+   mut k = 0
+   while k < n { size += load8(d, at + 27 + k) k += 1 }
+   def end = at + 27 + n + size
+   mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
+   crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
+   crc = csum.crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
+   store8(d, crc & 255, at + 22)
+   store8(d, (crc >> 8) & 255, at + 23)
+   store8(d, (crc >> 16) & 255, at + 24)
+   store8(d, (crc >> 24) & 255, at + 25)
+}
+
+fn rejects(bytes d, str why, str label) {
+   def t0 = ticks()
+   assert(vorbis.decode_bytes(d) == 0, label + " is rejected")
+   def err = vorbis.last_error()
+   assert(err.contains(why), label + ": expected '" + why + "', got '" + err + "'")
+   assert((ticks() - t0) / 1000000 < 5000, label + " fails fast")
+}
+
+def good = raw(mono_ogg)
+assert(vorbis.decode_bytes(good) != 0 && vorbis.last_error() == "", "reference stream decodes")
+def p1 = page_at(good, 1)
+def p2 = page_at(good, 2)
+
+;; Page CRC.
+mut bytes crc_bad = cut(good, good.len)
+store8(crc_bad, load8(crc_bad, p2 + 40) ^ 0x10, p2 + 40)
+rejects(crc_bad, "CRC mismatch", "corrupt page body")
+
+;; Truncation inside the last page, and inside a segment table.
+rejects(cut(good, p2 + 100), "truncated Ogg page", "truncated last page")
+rejects(cut(good, p2 + 30), "truncated Ogg segment table", "truncated segment table")
+
+;; Page sequence gap (EOS page numbered 3 instead of 2).
+mut bytes seq_bad = cut(good, good.len)
+store8(seq_bad, 3, p2 + 18)
+fix_crc(seq_bad, p2)
+rejects(seq_bad, "sequence gap", "out-of-sequence page")
+
+;; Continued flag on a page that does not continue a packet.
+mut bytes cont_bad = cut(good, good.len)
+store8(cont_bad, load8(cont_bad, p2 + 5) | 1, p2 + 5)
+fix_crc(cont_bad, p2)
+rejects(cont_bad, "continued-packet flag", "spurious continued flag")
+
+;; EOS page without its EOS flag still decodes (EOS is advisory), but a
+;; second BOS inside the stream is malformed.
+mut bytes bos_bad = cut(good, good.len)
+store8(bos_bad, load8(bos_bad, p2 + 5) | 2, p2 + 5)
+fix_crc(bos_bad, p2)
+rejects(bos_bad, "BOS flag", "BOS inside the stream")
+
+;; An audio packet in the middle of the last page with its packet-type bit
+;; set: the stream fails instead of decoding around it.
+mut bytes pkt_bad = cut(good, good.len)
+def payload = p2 + 27 + load8(pkt_bad, p2 + 26)
+def second_packet = payload + load8(pkt_bad, p2 + 27)
+store8(pkt_bad, load8(pkt_bad, second_packet) | 1, second_packet)
+fix_crc(pkt_bad, p2)
+rejects(pkt_bad, "malformed Vorbis audio packet", "non-audio packet mid-stream")
+
+;; Codebook caps. The setup header starts with 0x05 "vorbis", the codebook
+;; count, then the first codebook: "BCV", dims (16 bits), entries (24 bits).
+mut setup = -1
+mut si = p1
+while si + 7 < good.len && setup < 0 {
+   if load8(good, si) == 5 && load8(good, si + 1) == 0x76 && load8(good, si + 2) == 0x6f { setup = si }
+   si += 1
+}
+assert(setup > 0, "setup header found")
+def cb = setup + 8
+assert(load8(good, cb) == 0x42 && load8(good, cb + 1) == 0x43 && load8(good, cb + 2) == 0x56, "codebook sync")
+
+fn with_codebook(bytes base, int cb, int page, int dims, int entries) bytes {
+   mut bytes d = cut(base, base.len)
+   store8(d, dims & 255, cb + 3)
+   store8(d, (dims >> 8) & 255, cb + 4)
+   store8(d, entries & 255, cb + 5)
+   store8(d, (entries >> 8) & 255, cb + 6)
+   store8(d, (entries >> 16) & 255, cb + 7)
+   fix_crc(d, page)
+   d
+}
+;; 0xFFFF dimensions x 0xFFFFFF entries: past the entry cap.
+rejects(with_codebook(good, cb, p1, 0xFFFF, 0xFFFFFF), "invalid Vorbis headers", "maximum codebook header")
+;; At the entry cap: the length table is bounded by the bits left in the
+;; packet, so nothing near entries * dims is allocated.
+rejects(with_codebook(good, cb, p1, 0xFFFF, 1 << 20), "invalid Vorbis headers", "capped codebook header")
+;; Dense lengths need 5 bits per entry; 600000 entries cannot fit the packet.
+mut bytes dense = with_codebook(good, cb, p1, 1, 600000)
+store8(dense, load8(dense, cb + 8) & 0xFE, cb + 8)
+fix_crc(dense, p1)
+rejects(dense, "invalid Vorbis headers", "oversized length table")
+print("OGG-VORBIS-MALFORMED-OK")
+NY
+}

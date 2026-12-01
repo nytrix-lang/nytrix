@@ -7,7 +7,7 @@ shape test_polynomial_mixed_exact {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.crypto.poly
+use core.math.algebra.poly
 use core.math.nt
 def p = [-162, 486, -216, 48, -246, -462, -192, -24]
 def sq = poly_squarefree(p)

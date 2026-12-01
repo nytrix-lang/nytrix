@@ -13,6 +13,7 @@ use core.os as os
 use core.os.subprocess as sub
 use core.os.disasm as a
 use core.os.dis.decomp as d
+use core.os.dis.symbolic as sym
 use core.os.dis.decomp.symbols (_x86_register_slice, _x86_slice_overlap, _x86_write_intersects, _x86_result_slot, _x86_slice_covers, _x86_slice_read, _x86_slice_write)
 def ah = _x86_register_slice("ah")
 def al = _x86_register_slice("al")
@@ -247,10 +248,14 @@ for opt in ["-O0","-O2"] {
       }
    }
    assert(native_lane_phi,"native lane SSA retains both resolved predecessors " + opt)
-   def native_zero = d.emulate(native_bin,lane_addr,{"rdi":0},0,256)
-   def native_nonzero = d.emulate(native_bin,lane_addr,{"rdi":1},0,256)
-   assert(int(native_zero.get("regs",dict()).get("rax",-1)) == 305450360,"Unicorn branch-zero RAX matches native " + opt)
-   assert(int(native_nonzero.get("regs",dict()).get("rax",-1)) == 305441656,"Unicorn branch-one RAX matches native " + opt)
+   ;; Concrete emulation is an optional lane: libunicorn is loaded with dlopen
+   ;; and is absent on minimal hosts (CI images).
+   if sym.unicorn_available() {
+      def native_zero = d.emulate(native_bin,lane_addr,{"rdi":0},0,256)
+      def native_nonzero = d.emulate(native_bin,lane_addr,{"rdi":1},0,256)
+      assert(int(native_zero.get("regs",dict()).get("rax",-1)) == 305450360,"Unicorn branch-zero RAX matches native " + opt)
+      assert(int(native_nonzero.get("regs",dict()).get("rax",-1)) == 305441656,"Unicorn branch-one RAX matches native " + opt)
+   }
 }
 assert(int(sub.run_capture(["cmake","-E","rm","-rf",native_dir],[],nil,false).get("code",127)) == 0,"remove native lane corpus")
 print("division production semantics passed")

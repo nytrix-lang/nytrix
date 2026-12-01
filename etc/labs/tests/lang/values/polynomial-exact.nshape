@@ -7,7 +7,7 @@ shape test_polynomial_exact {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.crypto.poly
+use core.math.algebra.poly
 use core.math.nt
 fn check_root(list roots, int a, int b, int m) bool {
    mut int i = 0

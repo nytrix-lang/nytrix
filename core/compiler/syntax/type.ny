@@ -346,7 +346,7 @@ fn is_bigfloat(any x) bool {
 
 fn is_poly(any x) bool {
    "Check if x is a Polynomial(tag 302)."
-   def f = dict_get(globals(), "core.math.crypto.poly.is_poly", nil)
+   def f = dict_get(globals(), "core.math.algebra.poly.is_poly", nil)
    if f { return f(x) == true }
    type_tag(x) == TAG_POLY
 }

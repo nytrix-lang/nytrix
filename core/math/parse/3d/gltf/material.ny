@@ -12,7 +12,7 @@ use core.math.float (is_nan, is_inf)
 use core.str as str
 use core.common as common
 use core.cache as cache
-use core.math.crypto.hash as lib_hash
+use core.math.hash as lib_hash
 use core.math.parse.3d.gltf.math as gltf_math
 use core.math.parse.3d.gltf.shared as shr
 use core.math.parse.3d.gltf.load as ld

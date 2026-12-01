@@ -18,7 +18,7 @@ use core.math.checked (checked_mul)
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render.shared as render_shared
 use core.common as common
-use core.math.crypto.encoding.bytes
+use core.math.encoding.bytes
 
 def MAX_TEXTURES = render_shared.MAX_TEXTURES
 

@@ -7,7 +7,7 @@ shape broad_import_alias_collision {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.crypto.error
+use core.math.error
 
 assert(error.crypto_require(true, "alias", "explicit import wins"),
        "explicitly imported module wins over nested core.error")

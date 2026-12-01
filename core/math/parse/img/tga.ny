@@ -15,22 +15,30 @@ fn decode(str data) any {
    if data.len < 18 { return 0 }
    def id_len = load8(data, 0)
    def color_map_type = load8(data, 1)
-   load8(data, 2)
+   def image_type = load8(data, 2)
    def w, h = pbin.u16le(data, 12), pbin.u16le(data, 14)
    def bpp = load8(data, 16)
    def desc = load8(data, 17)
+   ;; This decoder implements only uncompressed true-color TGA (type 2).
+   ;; Do not silently interpret RLE (10/11), grayscale (3), or color-mapped
+   ;; data as raw BGR pixels.
+   if image_type != 2 || color_map_type != 0 { return 0 }
+   if w <= 0 || h <= 0 || w > 32768 || h > 32768 || w * h > 16777216 { return 0 }
+   if bpp != 24 && bpp != 32 { return 0 }
+   if (desc & 0xC0) != 0 { return 0 }
+   def attr_bits = desc & 15
+   if (bpp == 24 && attr_bits != 0) || (bpp == 32 && attr_bits != 0 && attr_bits != 8) { return 0 }
+   def has_alpha = bpp == 32 && attr_bits == 8
    def flip_x = (desc >> 4) & 1
    def flip_y = (desc >> 5) & 1
-   mut p = 18 + id_len
-   if color_map_type == 1 {
-      def map_len = pbin.u16le(data, 5)
-      def map_entry_size = load8(data, 7)
-      p += map_len * (map_entry_size / 8)
-   }
+   def p = 18 + id_len
    def tpx = w * h
+   def required = tpx * (bpp / 8)
+   if p > data.len || required > data.len - p { return 0 }
    def pix_raw = malloc(tpx * 4 + 1)
    if !pix_raw { return 0 }
    def pix = init_str(pix_raw, tpx * 4)
+   if !pix { free(pix_raw) return 0 }
    if bpp == 24 && !flip_x && !flip_y {
       mut y = 0
       while y < h {
@@ -71,7 +79,9 @@ fn decode(str data) any {
          while x < w {
             def src = p + (y * w + x) * 4
             def dst = (y * w + x) * 4
-            store32(pix, load8(data, src+2)|(load8(data, src+1)<<8)|(load8(data, src)<<16)|(load8(data, src+3)<<24), dst)
+            mut alpha = 255
+            if has_alpha { alpha = load8(data, src+3) }
+            store32(pix, load8(data, src+2)|(load8(data, src+1)<<8)|(load8(data, src)<<16)|(alpha<<24), dst)
             x += 1
          }
          y += 1
@@ -97,7 +107,9 @@ fn decode(str data) any {
                store8(pix, load8(data, src_off + 2), dst_off)
                store8(pix, load8(data, src_off + 1), dst_off + 1)
                store8(pix, load8(data, src_off), dst_off + 2)
-               store8(pix, load8(data, src_off + 3), dst_off + 3)
+               mut alpha = 255
+               if has_alpha { alpha = load8(data, src_off + 3) }
+               store8(pix, alpha, dst_off + 3)
             }
             x += 1
          }

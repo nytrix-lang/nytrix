@@ -27,6 +27,7 @@ use core.os.path as ospath
 use core.os.jsonrpc as rpc
 use core.os.ui.render.viewer.editor.tools as tools
 use core.math.parse.syntax as syntax
+use core.encoding as codec
 
 fn _as_list(any v) list { is_list(v) ? v : [] }
 
@@ -84,8 +85,8 @@ fn uri_of(str path) str {
    if str.startswith(path, "file://") { return path }
    mut p = ospath.normalize(path)
    if !str.startswith(p, "/") { p = ospath.normalize(getcwd() + "/" + p) }
-   p = str.str_replace(p, "%", "%25")
-   "file://" + str.str_replace(p, " ", "%20")
+   def encoded = codec.percent_encode(p)
+   "file://" + str.str_replace(str.str_replace(encoded, "%2F", "/"), "%3A", ":")
 }
 
 fn norm_path(str path) str {
@@ -97,7 +98,7 @@ fn path_of(str uri) str {
    "Filesystem path of a file:// URI."
    if !str.startswith(uri, "file://") { return uri }
    def p = str.str_slice(uri, 7, uri.len)
-   str.str_replace(str.str_replace(p, "%20", " "), "%25", "%")
+   codec.percent_decode(p)
 }
 
 fn _lang(str path) str {

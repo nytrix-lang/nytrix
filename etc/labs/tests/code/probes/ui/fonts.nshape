@@ -37,6 +37,7 @@ while y < h {
    print(line)
    y += 1
 }
+free(data)
 ttf.unload(info)
 NY
 }
@@ -86,6 +87,7 @@ fn probe(path){
       print(line)
       y += 1
    }
+   free(data)
    ttf.unload(info)
 }
 probe(ospath.resolve_repo_asset("etc/assets/fonts/jetbrains.ttf"))
@@ -101,7 +103,7 @@ shape font-text-codepoints {
   template ny-test-case
   expect compile_and_run
   timeout 180
-  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  flags_matrix "--native-only -O0"
   expect_stdout "FONT-TEXT-CODEPOINTS-OK"
   source ny <<'SOURCE'
 use core

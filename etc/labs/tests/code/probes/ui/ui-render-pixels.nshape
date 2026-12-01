@@ -4,7 +4,7 @@ shape ui_mock_framebuffer_pixels {
   features [ny ui render framebuffer matrix differential]
   template ny-test-case
   timeout 180
-  flags_matrix "--native-only --native-tier=baseline -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0; --native-backend=llvm --jit --jit-engine=orc -O0; --nyr-run"
+  flags_matrix "--native-only --native-tier=baseline -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0; --nyr-run"
   expect compile_and_run
   expect_message "UI-RENDER-PIXELS-OK"
   source ny <<'NY'

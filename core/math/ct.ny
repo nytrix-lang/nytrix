@@ -2,8 +2,8 @@
 ;; Constant-time cryptography primitives for Nytrix
 ;; These functions use branchless operations to prevent timing side-channel attacks
 ;; References:
-;; - core.math.crypto
-module core.math.crypto.ct(ct_select, ct_compare, ct_eq, ct_neq, ct_lt, ct_le, ct_gt, ct_ge, ct_min, ct_max, ct_abs, ct_swap, ct_cond_negate, CT_ZERO, CT_ONE)
+;; - core.math
+module core.math.ct(ct_select, ct_compare, ct_eq, ct_neq, ct_lt, ct_le, ct_gt, ct_ge, ct_min, ct_max, ct_abs, ct_swap, ct_cond_negate, CT_ZERO, CT_ONE)
 use core
 use core.error
 

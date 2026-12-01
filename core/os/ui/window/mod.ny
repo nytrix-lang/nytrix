@@ -47,6 +47,7 @@ use core.os (msleep)
 use core.os.time
 use core.math (abs)
 use core.str as str
+use core.encoding as codec
 use core.common as common
 use core.os.ui.debug as ui_debug
 use core.os.ui.window.platform as ui_backend
@@ -1629,31 +1630,8 @@ fn _normalize_mouse_event_data(any win, int typ, any data) any {
    out
 }
 
-fn _uri_hex_digit(int c) int {
-   if c >= 48 && c <= 57 { return c - 48 }
-   if c >= 65 && c <= 70 { return c - 55 }
-   if c >= 97 && c <= 102 { return c - 87 }
-   -1
-}
-
 fn _uri_decode(str text) str {
-   mut out = ""
-   mut i = 0
-   while i < text.len {
-      def c = load8(text, i)
-      if c == 37 && i + 2 < text.len {
-         def hi = _uri_hex_digit(load8(text, i + 1))
-         def lo = _uri_hex_digit(load8(text, i + 2))
-         if hi >= 0 && lo >= 0 {
-            out += chr(hi * 16 + lo)
-            i += 3
-            continue
-         }
-      }
-      out += chr(c)
-      i += 1
-   }
-   out
+   codec.percent_decode(text)
 }
 
 fn _drop_uri_to_path(str uri) str {

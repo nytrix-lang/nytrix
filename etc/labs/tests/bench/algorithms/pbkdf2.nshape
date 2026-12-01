@@ -7,7 +7,7 @@ shape pbkdf2 {
   source ny <<'NY'
 use core
 use core.os.time
-use core.math.crypto.hash as hash
+use core.math.hash as hash
 def password = "password".to_bytes
 def salt = "salt".to_bytes
 def int t0 = ticks()

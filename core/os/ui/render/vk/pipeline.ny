@@ -20,7 +20,7 @@ use core.os.ui.render.vk.renderer (_flush)
 use core.os.ui.render.vk.utils (_dbg_handle)
 use core.common as common
 use core.str (to_hex, strip)
-use core.math.crypto.hash as shader_hash
+use core.math.hash as shader_hash
 use core.os.subprocess as subprocess
 
 def _SHADER_PC_BYTES = 256
