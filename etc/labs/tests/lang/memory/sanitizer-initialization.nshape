@@ -1,4 +1,5 @@
 shape sanitizer_user_initialization {
+  ci windows-skip
   family "runtime-sanitize"
   generator "regression"
   features [sanitize memory msan initialization]

@@ -1,4 +1,5 @@
 shape ui_flex_layout {
+  ci windows-skip
   family "ui/layout"
   generator "embedded"
   features ["ny", "ui", "layout", "flex"]

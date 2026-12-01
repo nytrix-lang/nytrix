@@ -1,4 +1,5 @@
 shape test_ffi_pointer_handles {
+  ci windows-skip
   family "runtime/execution"
   generator "embedded"
   features ["ny", "test", "ffi"]

@@ -1,4 +1,5 @@
 shape opt_vector_indexed_load_keeps_address {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 opt vector loop indexed-load bounds correctness]

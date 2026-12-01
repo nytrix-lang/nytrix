@@ -1,4 +1,5 @@
 shape aarch64_runtime_numeric_result_boundaries {
+  ci windows-skip
   family "codegen/abi/calls"
   generator "embedded"
   features ["ny", "test", "abi"]

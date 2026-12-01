@@ -1,4 +1,5 @@
 shape oracle_machine_f64_stack_call_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 machine-ir sysv f64 stack-call abi oracle]

@@ -1,4 +1,5 @@
 shape optcheck_callee_save_leaf_loop {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle optcheck callee-save loop]

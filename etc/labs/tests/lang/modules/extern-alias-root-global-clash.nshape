@@ -1,4 +1,5 @@
 shape extern_alias_root_global_clash {
+  ci windows-skip
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "codegen"]

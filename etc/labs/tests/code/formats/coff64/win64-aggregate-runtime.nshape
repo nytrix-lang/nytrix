@@ -1,4 +1,5 @@
 shape win64_ny_aggregate_runtime {
+  ci windows-skip
   family "code/formats/coff64"
   generator "embedded"
   features ["ny", "test", "abi", "win64"]

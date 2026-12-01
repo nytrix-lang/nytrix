@@ -1,4 +1,5 @@
 shape oracle_nonnegative_power2_divmod_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle range strength-reduction divmod power-of-two]

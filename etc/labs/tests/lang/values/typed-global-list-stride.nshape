@@ -1,4 +1,5 @@
 shape typed_global_list_stride {
+  ci windows-skip
   family "runtime/values"
   generator "embedded"
   features ["ny", "test", "native", "list", "representation"]

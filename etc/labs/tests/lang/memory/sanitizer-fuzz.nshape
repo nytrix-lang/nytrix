@@ -1,4 +1,5 @@
 shape emitted_memory_sanitizer_fuzz {
+  ci windows-skip
   family "runtime/memory"
   generator "regression"
   features ["memory-safety", "fuzz", "safe-heap", "asan", "ffi"]

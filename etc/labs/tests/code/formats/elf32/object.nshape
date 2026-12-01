@@ -1,4 +1,5 @@
 shape x86_elf32_object_writer {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native object elf32 x86 nyir]

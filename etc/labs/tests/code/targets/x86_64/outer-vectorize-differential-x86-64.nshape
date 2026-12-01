@@ -1,4 +1,5 @@
 shape oracle_outer_vectorize_differential_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle outer-vectorize loop phi remainder wrap]

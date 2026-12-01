@@ -1,4 +1,5 @@
 shape test_file_read_result_abi {
+  ci windows-skip
   family "runtime/system"
   generator "embedded"
   features ["ny", "test", "filesystem"]

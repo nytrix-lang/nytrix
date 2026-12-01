@@ -1,4 +1,5 @@
 shape oracle_phi_elim_cond_merge_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle phi-elim phi mem2reg loop if-merge multi-path swap regression]

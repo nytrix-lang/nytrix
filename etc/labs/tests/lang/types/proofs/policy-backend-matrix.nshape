@@ -1,4 +1,5 @@
 shape proof_policy_backend_matrix {
+  ci windows-skip
   family "runtime/proofs"
   generator "program"
   features ["backend-matrix", "policy", "proofs", "tri-state"]

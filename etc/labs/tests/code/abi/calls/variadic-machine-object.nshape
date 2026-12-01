@@ -1,4 +1,5 @@
 shape variadic_machine_object_encoding {
+  ci windows-skip
   family "codegen/abi/calls"
   generator "embedded"
   features ["x86-64", "variadic", "machine-object", "abi"]

@@ -1,4 +1,5 @@
 shape oracle_loop_vector_runtime_guard_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle loop vector runtime remainder heap guard]

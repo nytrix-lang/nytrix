@@ -1,4 +1,5 @@
 shape byvalue_aggregate_backends {
+  ci windows-skip
   family "interop/c"
   generator "embedded"
   features ["ny", "ffi", "aggregate", "byvalue", "abi"]

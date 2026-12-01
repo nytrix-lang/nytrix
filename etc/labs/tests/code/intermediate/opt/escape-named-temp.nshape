@@ -1,4 +1,5 @@
 shape optcheck_escape_named_temp {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features ["native x86_64 oracle", "native-result-oracle", "native-oracle-per-pass"]

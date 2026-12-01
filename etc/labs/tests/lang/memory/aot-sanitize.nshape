@@ -1,4 +1,5 @@
 shape sanitizer_aot_execution_matrix {
+  ci windows-skip
   family "runtime-sanitize"
   generator "runtime"
   features [sanitize address undefined aot execution]

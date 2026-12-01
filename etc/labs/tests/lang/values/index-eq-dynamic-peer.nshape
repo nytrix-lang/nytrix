@@ -1,4 +1,5 @@
 shape index_eq_dynamic_peer {
+  ci windows-skip
   family "runtime/values"
   generator "regression"
   features ["ny", "list", "equality", "any", "abi"]

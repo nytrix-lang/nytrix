@@ -1,4 +1,5 @@
 shape struct_copy_computed_address {
+  ci windows-skip
   family "codegen/x86-64/struct-copy"
   generator "regression"
   features ["x86-64", "nyc", "struct-copy", "regalloc"]

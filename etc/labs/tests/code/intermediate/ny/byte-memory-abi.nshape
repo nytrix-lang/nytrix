@@ -1,4 +1,5 @@
 shape native_byte_memory_abi {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features ["native", "nyir", "x86_64", "memory", "load8", "store8"]

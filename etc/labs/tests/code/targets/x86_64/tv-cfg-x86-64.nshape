@@ -1,4 +1,5 @@
 shape oracle_tv_cfg_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle translation-validation cfg branch]

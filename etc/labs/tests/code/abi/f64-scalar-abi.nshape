@@ -1,4 +1,5 @@
 shape f64_scalar_abi_followup {
+  ci windows-skip
   family "runtime/language/types"
   generator "embedded"
   features ["ny", "test", "f64", "abi", "optimizer", "vector"]

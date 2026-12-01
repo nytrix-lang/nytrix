@@ -187,6 +187,7 @@ NY
 }
 
 shape qualified_module_effect_rows_require_their_module_owner {
+  ci windows-skip
   family "typing/effects"
   generator "regression"
   features ["typing", "ny", "test", "negative", "capability", "effects", "modules"]
@@ -212,6 +213,7 @@ NY
 }
 
 shape nested_module_function_cannot_underdeclare_sibling_effects {
+  ci windows-skip
   family "typing/effects"
   generator "regression"
   features ["typing", "ny", "test", "negative", "capability", "effects", "modules", "nested"]

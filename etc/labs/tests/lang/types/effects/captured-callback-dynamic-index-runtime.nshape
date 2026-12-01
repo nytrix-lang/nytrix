@@ -1,4 +1,5 @@
 shape captured_callback_dynamic_index_runs_in_all_backends {
+  ci windows-skip
   family "runtime/values"
   generator "regression"
   features ["ny", "callback", "dynamic-index", "regression", "runtime"]

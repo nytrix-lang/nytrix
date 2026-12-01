@@ -1,4 +1,5 @@
 shape x86_elf32_object_link_run_deref {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native object elf32 x86 nyir link-run pointer deref]

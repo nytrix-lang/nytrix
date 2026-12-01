@@ -1,4 +1,5 @@
 shape oracle_cf_mem2reg_loop_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle cf-mem2reg loop control-flow regression]

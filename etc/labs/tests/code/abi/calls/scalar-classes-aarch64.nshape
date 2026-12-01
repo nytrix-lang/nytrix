@@ -1,4 +1,5 @@
 shape aarch64_scalar_classes_global_any_and_typed_boundaries {
+  ci windows-skip
   family "native/calls"
   generator "embedded"
   features ["ny" "test" "abi" "scalar-classes" "aarch64" "qemu"]

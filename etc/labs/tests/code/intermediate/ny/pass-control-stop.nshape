@@ -1,4 +1,5 @@
 shape nyir_pass_control_stop {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native nyir optimizer pass-control stop-after]

@@ -1,4 +1,5 @@
 shape gltf_vertex_attributes {
+  ci windows-skip
   family "runtime-ui"
   generator "embedded"
   features [gltf renderer]

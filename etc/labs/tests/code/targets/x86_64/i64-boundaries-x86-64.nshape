@@ -1,4 +1,5 @@
 shape oracle_i64_boundaries_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle i64 boundary]

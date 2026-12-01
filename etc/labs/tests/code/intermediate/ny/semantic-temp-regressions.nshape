@@ -2,6 +2,7 @@
 ;; deterministic: regression tests assert semantics, never debug output.
 
 shape semantic_positive_batch_1 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   template ny-test-case

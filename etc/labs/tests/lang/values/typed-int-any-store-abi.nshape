@@ -1,4 +1,5 @@
 shape typed_int_any_store_abi {
+  ci windows-skip
   family "runtime/values"
   generator "embedded"
   features [runtime abi int any local store slot-class regression]

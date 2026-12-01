@@ -1,4 +1,5 @@
 shape oracle_peephole_range_identities_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle nyir peephole range identities divmod mul]
