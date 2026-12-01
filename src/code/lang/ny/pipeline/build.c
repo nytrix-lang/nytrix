@@ -389,7 +389,8 @@ static time_t ny_runtime_latest_dep_mtime(const char *root) {
 static void ny_runtime_cache_path(char *out, size_t out_len, const char *cc,
                                   const char *root, bool debug, int speed_level,
                                   bool native_tune,
-                                  const char *llvm_include_arg) {
+                                  const char *llvm_include_arg,
+                                  const char *sanitize_kind) {
   const char *tmp = ny_get_temp_dir();
   const char *host_flags = getenv("NYTRIX_HOST_CFLAGS");
   const char *host_triple = getenv("NYTRIX_HOST_TRIPLE");
@@ -406,18 +407,27 @@ static void ny_runtime_cache_path(char *out, size_t out_len, const char *cc,
   else
     snprintf(dwarf_key, sizeof(dwarf_key), "d0");
   char key[PATH_MAX * 2];
-  snprintf(key, sizeof(key), "%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s", cc ? cc : "",
-           root ? root : "", debug ? 1 : 0, speed_level, native_tune ? 1 : 0,
-           llvm_include_arg ? llvm_include_arg : "",
+  /*
+   * Sanitized runtimes are cached under their own key (the sanitizer kind is
+   * part of it), so an instrumented object can never be restored for an
+   * unsanitized link; rebuilding the runtime under ASan cost ~12 s per link.
+   */
+  const char *sanitize_key =
+      sanitize_kind && *sanitize_kind ? sanitize_kind : "";
+  snprintf(key, sizeof(key), "%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|san=%s",
+           cc ? cc : "", root ? root : "", debug ? 1 : 0, speed_level,
+           native_tune ? 1 : 0, llvm_include_arg ? llvm_include_arg : "",
            host_flags ? host_flags : "", host_triple ? host_triple : "",
-           arm_float_abi ? arm_float_abi : "", dwarf_key, cache_rev);
+           arm_float_abi ? arm_float_abi : "", dwarf_key, cache_rev,
+           sanitize_key);
   uint64_t h = ny_hash64(key, strlen(key));
 #ifdef _WIN32
   snprintf(out, out_len, "%s/ny_rt_cache_%016llx_%s.obj", tmp,
            (unsigned long long)h, debug ? "dbg" : "rel");
 #else
-  snprintf(out, out_len, "%s/ny_rt_cache_%016llx_%s.o", tmp,
-           (unsigned long long)h, debug ? "dbg" : "rel");
+  snprintf(out, out_len, "%s/ny_rt_cache_%016llx_%s%s%s.o", tmp,
+           (unsigned long long)h, debug ? "dbg" : "rel",
+           *sanitize_key ? "_" : "", sanitize_key);
 #endif
 }
 
@@ -1082,8 +1092,9 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
     else
       snprintf(llvm_include_arg, sizeof(llvm_include_arg), "%s", include_arg);
     ny_runtime_cache_path(cache_obj, sizeof(cache_obj), cc, root, debug,
-                          speed_level, native_tune, llvm_include_arg);
-    if (!out_ast && (!sanitize_kind || !*sanitize_kind) &&
+                          speed_level, native_tune, llvm_include_arg,
+                          sanitize_kind);
+    if (!out_ast &&
         ny_try_restore_runtime_cache(cache_obj, out_runtime, root))
       return true;
     static char out_arg[PATH_MAX + 8];
@@ -1117,7 +1128,7 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
       NY_LOG_ERR("Runtime compilation failed (exit=%d)\n", rc);
       return false;
     }
-    if (!out_ast && (!sanitize_kind || !*sanitize_kind))
+    if (!out_ast)
       ny_update_runtime_cache(cache_obj, out_runtime);
     if (out_ast) {
       static char out_ast_arg[PATH_MAX + 8];
@@ -1168,8 +1179,9 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
   }
 #endif
   ny_runtime_cache_path(cache_obj, sizeof(cache_obj), cc, root, debug,
-                        speed_level, native_tune, llvm_include_arg);
-  if (!out_ast && (!sanitize_kind || !*sanitize_kind) &&
+                        speed_level, native_tune, llvm_include_arg,
+                        sanitize_kind);
+  if (!out_ast &&
       ny_try_restore_runtime_cache(cache_obj, out_runtime, root))
     return true;
   bool has_ccache = ny_builder_ccache_usable();
@@ -1179,7 +1191,7 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
         cc, root, out_runtime, include_arg, public_include_arg,
         llvm_include_arg, dwarf_flag, debug, profile, speed_level, native_tune,
         target_windows, sanitize_kind, has_ccache);
-    if (ok && (!sanitize_kind || !*sanitize_kind))
+    if (ok)
       ny_update_runtime_cache(cache_obj, out_runtime);
     return ok;
   }
@@ -1305,7 +1317,7 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
     NY_LOG_ERR("Runtime compilation failed (exit=%d)\n", rc);
     return false;
   }
-  if (!out_ast && (!sanitize_kind || !*sanitize_kind))
+  if (!out_ast)
     ny_update_runtime_cache(cache_obj, out_runtime);
   if (out_ast) {
     const char *ast_args[128];
