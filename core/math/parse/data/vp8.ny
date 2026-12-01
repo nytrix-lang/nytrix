@@ -245,8 +245,10 @@ fn _vt_init() ptr {
    t
 }
 
-;; Boolean decoder state: [value, range - 1, bits, pos, end, eof] (i64 each).
-fn _br_init(ptr br, int start, int end) {
+;; Boolean decoder state: [value, range - 1, bits, pos, end, eof, input]
+;; (i64 each); the input address is cached so byte reads skip str checks.
+fn _br_init(ptr br, str d, int start, int end) {
+   store64(br, d, 48)
    store64(br, 0, 0)
    store64(br, 254, 8)
    store64(br, -8, 16)
@@ -255,10 +257,11 @@ fn _br_init(ptr br, int start, int end) {
    store64(br, 0, 40)
 }
 
-fn _br_load(str d, ptr br) {
-   def pos = load64(br, 24)
+fn _br_load(ptr br) {
+   def int pos = load64(br, 24)
    if pos < load64(br, 32) {
-      store64(br, (load64(br, 0) << 8) | load8(d, pos), 0)
+      def ptr base = load64(br, 48)
+      store64(br, (load64(br, 0) << 8) | load8(base, pos), 0)
       store64(br, pos + 1, 24)
       store64(br, load64(br, 16) + 8, 16)
    } elif load64(br, 40) == 0 {
@@ -270,10 +273,10 @@ fn _br_load(str d, ptr br) {
    }
 }
 
-fn _br_bit(str d, ptr br, int prob) int {
-   if load64(br, 16) < 0 { _br_load(d, br) }
-   def pos = load64(br, 16)
-   mut range = load64(br, 8)
+fn _br_bit(ptr br, int prob) int {
+   if load64(br, 16) < 0 { _br_load(br) }
+   def int pos = load64(br, 16)
+   mut int range = load64(br, 8)
    def split = (range * prob) >> 8
    mut bit = 0
    if (load64(br, 0) >> pos) > split {
@@ -293,26 +296,26 @@ fn _br_bit(str d, ptr br, int prob) int {
    bit
 }
 
-fn _br_value(str d, ptr br, int n) int {
+fn _br_value(ptr br, int n) int {
    mut v = 0
    mut k = n
    while k > 0 {
       k -= 1
-      v = v | (_br_bit(d, br, 128) << k)
+      v = v | (_br_bit(br, 128) << k)
    }
    v
 }
 
-fn _br_signed_value(str d, ptr br, int n) int {
-   def v = _br_value(d, br, n)
-   _br_bit(d, br, 128) ? -v : v
+fn _br_signed_value(ptr br, int n) int {
+   def v = _br_value(br, n)
+   _br_bit(br, 128) ? -v : v
 }
 
 ;; libwebp's VP8GetSigned: a prob-128 read with a fixed one-bit renormalize.
-fn _br_sign(str d, ptr br, int v) int {
-   if load64(br, 16) < 0 { _br_load(d, br) }
-   def pos = load64(br, 16)
-   def range = load64(br, 8)
+fn _br_sign(ptr br, int v) int {
+   if load64(br, 16) < 0 { _br_load(br) }
+   def int pos = load64(br, 16)
+   def int range = load64(br, 8)
    def split = range >> 1
    store64(br, pos - 1, 16)
    if (load64(br, 0) >> pos) > split {
@@ -328,23 +331,24 @@ fn _i16(int v) int { ((v & 0xffff) ^ 0x8000) - 0x8000 }
 
 fn _cf(ptr c, int i) int { _i16(load32(c, i * 4)) }
 
-fn _large_value(str d, ptr br, ptr probs, int p) int {
-   if _br_bit(d, br, load8(probs, p + 3)) == 0 {
-      if _br_bit(d, br, load8(probs, p + 4)) == 0 { return 2 }
-      return 3 + _br_bit(d, br, load8(probs, p + 5))
+fn _large_value(ptr br, ptr probs, int p) int {
+   def ptr vt = _vt
+   if _br_bit(br, load8(probs, p + 3)) == 0 {
+      if _br_bit(br, load8(probs, p + 4)) == 0 { return 2 }
+      return 3 + _br_bit(br, load8(probs, p + 5))
    }
-   if _br_bit(d, br, load8(probs, p + 6)) == 0 {
-      if _br_bit(d, br, load8(probs, p + 7)) == 0 { return 5 + _br_bit(d, br, 159) }
-      def hi = 7 + 2 * _br_bit(d, br, 165)
-      return hi + _br_bit(d, br, 145)
+   if _br_bit(br, load8(probs, p + 6)) == 0 {
+      if _br_bit(br, load8(probs, p + 7)) == 0 { return 5 + _br_bit(br, 159) }
+      def hi = 7 + 2 * _br_bit(br, 165)
+      return hi + _br_bit(br, 145)
    }
-   def bit1 = _br_bit(d, br, load8(probs, p + 8))
-   def bit0 = _br_bit(d, br, load8(probs, p + 9 + bit1))
+   def bit1 = _br_bit(br, load8(probs, p + 8))
+   def bit0 = _br_bit(br, load8(probs, p + 9 + bit1))
    def cat = 2 * bit1 + bit0
    mut tab = _VT_CATS + (cat == 0 ? 0 : cat == 1 ? 4 : cat == 2 ? 9 : 15)
    mut v = 0
-   while load8(_vt, tab) != 0 {
-      v = v + v + _br_bit(d, br, load8(_vt, tab))
+   while load8(vt, tab) != 0 {
+      v = v + v + _br_bit(br, load8(vt, tab))
       tab += 1
    }
    v + 3 + (8 << cat)
@@ -352,26 +356,27 @@ fn _large_value(str d, ptr br, ptr probs, int p) int {
 
 ;; Decodes one block's tokens into out[zigzag[n]] (i16 in i32 slots) and
 ;; returns the position after the last decoded coefficient.
-fn _coeffs(str d, ptr br, ptr probs, int type, int ctx, int dq_dc, int dq_ac, int first, ptr out) int {
+fn _coeffs(ptr br, ptr probs, int type, int ctx, int dq_dc, int dq_ac, int first, ptr out) int {
+   def ptr vt = _vt
    def base = type * 264
    mut n = first
-   mut p = base + load8(_vt, _VT_BANDS + n) * 33 + ctx * 11
+   mut p = base + load8(vt, _VT_BANDS + n) * 33 + ctx * 11
    while n < 16 {
-      if _br_bit(d, br, load8(probs, p)) == 0 { return n }
-      while _br_bit(d, br, load8(probs, p + 1)) == 0 {
+      if _br_bit(br, load8(probs, p)) == 0 { return n }
+      while _br_bit(br, load8(probs, p + 1)) == 0 {
          n += 1
          if n == 16 { return 16 }
-         p = base + load8(_vt, _VT_BANDS + n) * 33
+         p = base + load8(vt, _VT_BANDS + n) * 33
       }
       mut v = 1
       mut next_ctx = 1
-      if _br_bit(d, br, load8(probs, p + 2)) != 0 {
-         v = _large_value(d, br, probs, p)
+      if _br_bit(br, load8(probs, p + 2)) != 0 {
+         v = _large_value(br, probs, p)
          next_ctx = 2
       }
       def q = n > 0 ? dq_ac : dq_dc
-      store32(out, _i16(_br_sign(d, br, v) * q), load8(_vt, _VT_ZIGZAG + n) * 4)
-      p = base + load8(_vt, _VT_BANDS + n + 1) * 33 + next_ctx * 11
+      store32(out, _i16(_br_sign(br, v) * q), load8(vt, _VT_ZIGZAG + n) * 4)
+      p = base + load8(vt, _VT_BANDS + n + 1) * 33 + next_ctx * 11
       n += 1
    }
    16
@@ -389,42 +394,57 @@ fn _mul1(int a) int { ((a * 20091) >> 16) + a }
 fn _mul2(int a) int { (a * 35468) >> 16 }
 
 fn _idct_add(ptr c, int ci, ptr dst, int at) {
-   def tmp = zalloc(64)
-   mut i = 0
-   while i < 4 {
-      def i0 = _cf(c, ci + i)
-      def i4 = _cf(c, ci + 4 + i)
-      def i8 = _cf(c, ci + 8 + i)
-      def i12 = _cf(c, ci + 12 + i)
-      def a = i0 + i8
-      def b = i0 - i8
-      def cc = _mul2(i4) - _mul1(i12)
-      def dd = _mul1(i4) + _mul2(i12)
-      store32(tmp, a + dd, (i * 4) * 4)
-      store32(tmp, b + cc, (i * 4 + 1) * 4)
-      store32(tmp, b - cc, (i * 4 + 2) * 4)
-      store32(tmp, a - dd, (i * 4 + 3) * 4)
-      i += 1
-   }
-   i = 0
-   while i < 4 {
-      def t0 = _i32(load32(tmp, i * 4))
-      def t4 = _i32(load32(tmp, (4 + i) * 4))
-      def t8 = _i32(load32(tmp, (8 + i) * 4))
-      def t12 = _i32(load32(tmp, (12 + i) * 4))
-      def dc = t0 + 4
-      def a = dc + t8
-      def b = dc - t8
-      def cc = _mul2(t4) - _mul1(t12)
-      def dd = _mul1(t4) + _mul2(t12)
-      def row = at + i * 32
-      store8(dst, _clamp8(load8(dst, row) + ((a + dd) >> 3)), row)
-      store8(dst, _clamp8(load8(dst, row + 1) + ((b + cc) >> 3)), row + 1)
-      store8(dst, _clamp8(load8(dst, row + 2) + ((b - cc) >> 3)), row + 2)
-      store8(dst, _clamp8(load8(dst, row + 3) + ((a - dd) >> 3)), row + 3)
-      i += 1
-   }
-   free(tmp)
+   ;; Vertical pass per column i, kept in t<i><k> (libwebp TransformOne).
+   def a0 = _cf(c, ci + 0) + _cf(c, ci + 8 + 0)
+   def b0 = _cf(c, ci + 0) - _cf(c, ci + 8 + 0)
+   def c0 = _mul2(_cf(c, ci + 4 + 0)) - _mul1(_cf(c, ci + 12 + 0))
+   def d0 = _mul1(_cf(c, ci + 4 + 0)) + _mul2(_cf(c, ci + 12 + 0))
+   def t00 = a0 + d0
+   def t01 = b0 + c0
+   def t02 = b0 - c0
+   def t03 = a0 - d0
+   def a1 = _cf(c, ci + 1) + _cf(c, ci + 8 + 1)
+   def b1 = _cf(c, ci + 1) - _cf(c, ci + 8 + 1)
+   def c1 = _mul2(_cf(c, ci + 4 + 1)) - _mul1(_cf(c, ci + 12 + 1))
+   def d1 = _mul1(_cf(c, ci + 4 + 1)) + _mul2(_cf(c, ci + 12 + 1))
+   def t10 = a1 + d1
+   def t11 = b1 + c1
+   def t12 = b1 - c1
+   def t13 = a1 - d1
+   def a2 = _cf(c, ci + 2) + _cf(c, ci + 8 + 2)
+   def b2 = _cf(c, ci + 2) - _cf(c, ci + 8 + 2)
+   def c2 = _mul2(_cf(c, ci + 4 + 2)) - _mul1(_cf(c, ci + 12 + 2))
+   def d2 = _mul1(_cf(c, ci + 4 + 2)) + _mul2(_cf(c, ci + 12 + 2))
+   def t20 = a2 + d2
+   def t21 = b2 + c2
+   def t22 = b2 - c2
+   def t23 = a2 - d2
+   def a3 = _cf(c, ci + 3) + _cf(c, ci + 8 + 3)
+   def b3 = _cf(c, ci + 3) - _cf(c, ci + 8 + 3)
+   def c3 = _mul2(_cf(c, ci + 4 + 3)) - _mul1(_cf(c, ci + 12 + 3))
+   def d3 = _mul1(_cf(c, ci + 4 + 3)) + _mul2(_cf(c, ci + 12 + 3))
+   def t30 = a3 + d3
+   def t31 = b3 + c3
+   def t32 = b3 - c3
+   def t33 = a3 - d3
+   _idct_row(dst, at, t00, t10, t20, t30)
+   _idct_row(dst, at + 32, t01, t11, t21, t31)
+   _idct_row(dst, at + 64, t02, t12, t22, t32)
+   _idct_row(dst, at + 96, t03, t13, t23, t33)
+}
+
+;; Horizontal pass for one output row: inputs are the vertical outputs of
+;; columns 0..3 at that row position.
+fn _idct_row(ptr dst, int row, int v0, int v1, int v2, int v3) {
+   def dc = v0 + 4
+   def a = dc + v2
+   def b = dc - v2
+   def cc = _mul2(v1) - _mul1(v3)
+   def dd = _mul1(v1) + _mul2(v3)
+   store8(dst, _clamp8(load8(dst, row) + ((a + dd) >> 3)), row)
+   store8(dst, _clamp8(load8(dst, row + 1) + ((b + cc) >> 3)), row + 1)
+   store8(dst, _clamp8(load8(dst, row + 2) + ((b - cc) >> 3)), row + 2)
+   store8(dst, _clamp8(load8(dst, row + 3) + ((a - dd) >> 3)), row + 3)
 }
 
 fn _i32(int v) int { ((v & 0xffffffff) ^ 0x80000000) - 0x80000000 }
@@ -474,10 +494,10 @@ fn _avg2(int a, int b) int { (a + b + 1) >> 1 }
 fn _put4(ptr w, int at, int x, int y, int v) { store8(w, v, at + x + y * 32) }
 
 fn _tm(ptr w, int at, int size) {
-   def tl = load8(w, at - 33)
+   def int tl = load8(w, at - 33)
    mut y = 0
    while y < size {
-      def left = load8(w, at + y * 32 - 1)
+      def int left = load8(w, at + y * 32 - 1)
       mut x = 0
       while x < size {
          store8(w, _clamp8(load8(w, at - 32 + x) + left - tl), at + y * 32 + x)
@@ -513,7 +533,7 @@ fn _pred_block(ptr w, int at, int size, int mode, int mb_x, int mb_y) {
    } elif mode == 3 {
       mut y = 0
       while y < size {
-         def left = load8(w, at + y * 32 - 1)
+         def int left = load8(w, at + y * 32 - 1)
          mut x = 0
          while x < size {
             store8(w, left, at + y * 32 + x)
@@ -576,19 +596,19 @@ fn _pred4(ptr w, int at, int mode) {
       }
       return
    }
-   def ii = load8(w, at - 1)
-   def jj = load8(w, at + 31)
-   def kk = load8(w, at + 63)
-   def ll = load8(w, at + 95)
-   def xx = load8(w, top - 1)
-   def aa = load8(w, top)
-   def bb = load8(w, top + 1)
-   def cc = load8(w, top + 2)
-   def dd = load8(w, top + 3)
-   def ee = load8(w, top + 4)
-   def ff = load8(w, top + 5)
-   def gg = load8(w, top + 6)
-   def hh = load8(w, top + 7)
+   def int ii = load8(w, at - 1)
+   def int jj = load8(w, at + 31)
+   def int kk = load8(w, at + 63)
+   def int ll = load8(w, at + 95)
+   def int xx = load8(w, top - 1)
+   def int aa = load8(w, top)
+   def int bb = load8(w, top + 1)
+   def int cc = load8(w, top + 2)
+   def int dd = load8(w, top + 3)
+   def int ee = load8(w, top + 4)
+   def int ff = load8(w, top + 5)
+   def int gg = load8(w, top + 6)
+   def int hh = load8(w, top + 7)
    if mode == 3 {
       def r0 = _avg3(xx, ii, jj)
       def r1 = _avg3(ii, jj, kk)
@@ -702,10 +722,10 @@ fn _sclip2(int v) int { v < -16 ? -16 : v > 15 ? 15 : v }
 fn _abs0(int v) int { v < 0 ? -v : v }
 
 fn _do_filter2(ptr p, int at, int step) {
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
    def a = 3 * (q0 - p0) + _sclip1(p1 - q1)
    def a1 = _sclip2((a + 4) >> 3)
    def a2 = _sclip2((a + 3) >> 3)
@@ -714,10 +734,10 @@ fn _do_filter2(ptr p, int at, int step) {
 }
 
 fn _do_filter4(ptr p, int at, int step) {
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
    def a = 3 * (q0 - p0)
    def a1 = _sclip2((a + 4) >> 3)
    def a2 = _sclip2((a + 3) >> 3)
@@ -729,12 +749,12 @@ fn _do_filter4(ptr p, int at, int step) {
 }
 
 fn _do_filter6(ptr p, int at, int step) {
-   def p2 = load8(p, at - 3 * step)
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
-   def q2 = load8(p, at + 2 * step)
+   def int p2 = load8(p, at - 3 * step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
+   def int q2 = load8(p, at + 2 * step)
    def a = _sclip1(3 * (q0 - p0) + _sclip1(p1 - q1))
    def a1 = (27 * a + 63) >> 7
    def a2 = (18 * a + 63) >> 7
@@ -748,30 +768,30 @@ fn _do_filter6(ptr p, int at, int step) {
 }
 
 fn _hev(ptr p, int at, int step, int thresh) bool {
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
    _abs0(p1 - p0) > thresh || _abs0(q1 - q0) > thresh
 }
 
 fn _needs_filter(ptr p, int at, int step, int t) bool {
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
    4 * _abs0(p0 - q0) + _abs0(p1 - q1) <= t
 }
 
 fn _needs_filter2(ptr p, int at, int step, int t, int it) bool {
-   def p3 = load8(p, at - 4 * step)
-   def p2 = load8(p, at - 3 * step)
-   def p1 = load8(p, at - 2 * step)
-   def p0 = load8(p, at - step)
-   def q0 = load8(p, at)
-   def q1 = load8(p, at + step)
-   def q2 = load8(p, at + 2 * step)
-   def q3 = load8(p, at + 3 * step)
+   def int p3 = load8(p, at - 4 * step)
+   def int p2 = load8(p, at - 3 * step)
+   def int p1 = load8(p, at - 2 * step)
+   def int p0 = load8(p, at - step)
+   def int q0 = load8(p, at)
+   def int q1 = load8(p, at + step)
+   def int q2 = load8(p, at + 2 * step)
+   def int q3 = load8(p, at + 3 * step)
    if 4 * _abs0(p0 - q0) + _abs0(p1 - q1) > t { return false }
    _abs0(p3 - p2) <= it && _abs0(p2 - p1) <= it && _abs0(p1 - p0) <= it &&
       _abs0(q3 - q2) <= it && _abs0(q2 - q1) <= it && _abs0(q1 - q0) <= it
@@ -822,10 +842,10 @@ fn _upsample_pair(ptr yp, int ystride, int top_y, int bot_y, ptr up, ptr vp, int
       int top_uv, int cur_uv, ptr out, int top_out, int bot_out, int len) {
    def tu_row = top_uv * uvstride
    def cu_row = cur_uv * uvstride
-   mut tl_u = load8(up, tu_row)
-   mut tl_v = load8(vp, tu_row)
-   mut l_u = load8(up, cu_row)
-   mut l_v = load8(vp, cu_row)
+   mut int tl_u = load8(up, tu_row)
+   mut int tl_v = load8(vp, tu_row)
+   mut int l_u = load8(up, cu_row)
+   mut int l_v = load8(vp, cu_row)
    _rgb_px(out, top_out, load8(yp, top_y * ystride), (3 * tl_u + l_u + 2) >> 2, (3 * tl_v + l_v + 2) >> 2)
    if bot_y >= 0 {
       _rgb_px(out, bot_out, load8(yp, bot_y * ystride), (3 * l_u + tl_u + 2) >> 2, (3 * l_v + tl_v + 2) >> 2)
@@ -833,10 +853,10 @@ fn _upsample_pair(ptr yp, int ystride, int top_y, int bot_y, ptr up, ptr vp, int
    def last_pair = (len - 1) >> 1
    mut x = 1
    while x <= last_pair {
-      def t_u = load8(up, tu_row + x)
-      def t_v = load8(vp, tu_row + x)
-      def c_u = load8(up, cu_row + x)
-      def c_v = load8(vp, cu_row + x)
+      def int t_u = load8(up, tu_row + x)
+      def int t_v = load8(vp, tu_row + x)
+      def int c_u = load8(up, cu_row + x)
+      def int c_v = load8(vp, cu_row + x)
       def avg_u = tl_u + t_u + l_u + c_u + 8
       def avg_v = tl_v + t_v + l_v + c_v + 8
       def d12_u = (avg_u + 2 * (t_u + l_u)) >> 3
@@ -878,14 +898,14 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    def first_start = offset + 10
    def first_end = first_start + first_size
    if first_end > end { return 0 }
-   def ptr br = zalloc(48 * 9)
+   def ptr br = zalloc(56 * 9)
    if !br { return 0 }
    defer { free(br) }
-   _br_init(br, first_start, first_end)
-   _br_bit(d, br, 128)   ;; color space
-   _br_bit(d, br, 128)   ;; clamping type
+   _br_init(br, d, first_start, first_end)
+   _br_bit(br, 128)   ;; color space
+   _br_bit(br, 128)   ;; clamping type
    ;; Segment header.
-   def use_segment = _br_bit(d, br, 128)
+   def use_segment = _br_bit(br, 128)
    mut update_map = 0
    mut absolute = 0
    def ptr seg = zalloc(64)
@@ -896,48 +916,48 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    store32(seg, 255, 36)
    store32(seg, 255, 40)
    if use_segment {
-      update_map = _br_bit(d, br, 128)
-      if _br_bit(d, br, 128) {
-         absolute = _br_bit(d, br, 128)
+      update_map = _br_bit(br, 128)
+      if _br_bit(br, 128) {
+         absolute = _br_bit(br, 128)
          mut s = 0
          while s < 4 {
-            store32(seg, _br_bit(d, br, 128) ? _br_signed_value(d, br, 7) : 0, s * 4)
+            store32(seg, _br_bit(br, 128) ? _br_signed_value(br, 7) : 0, s * 4)
             s += 1
          }
          s = 0
          while s < 4 {
-            store32(seg, _br_bit(d, br, 128) ? _br_signed_value(d, br, 6) : 0, 16 + s * 4)
+            store32(seg, _br_bit(br, 128) ? _br_signed_value(br, 6) : 0, 16 + s * 4)
             s += 1
          }
       }
       if update_map {
          mut s = 0
          while s < 3 {
-            store32(seg, _br_bit(d, br, 128) ? _br_value(d, br, 8) : 255, 32 + s * 4)
+            store32(seg, _br_bit(br, 128) ? _br_value(br, 8) : 255, 32 + s * 4)
             s += 1
          }
       }
    }
    ;; Filter header.
-   def simple = _br_bit(d, br, 128)
-   def level = _br_value(d, br, 6)
-   def sharpness = _br_value(d, br, 3)
-   def use_lf_delta = _br_bit(d, br, 128)
+   def simple = _br_bit(br, 128)
+   def level = _br_value(br, 6)
+   def sharpness = _br_value(br, 3)
+   def use_lf_delta = _br_bit(br, 128)
    mut ref_delta0 = 0
    mut mode_delta0 = 0
-   if use_lf_delta && _br_bit(d, br, 128) {
+   if use_lf_delta && _br_bit(br, 128) {
       mut k = 0
       while k < 4 {
-         if _br_bit(d, br, 128) {
-            def v = _br_signed_value(d, br, 6)
+         if _br_bit(br, 128) {
+            def v = _br_signed_value(br, 6)
             if k == 0 { ref_delta0 = v }
          }
          k += 1
       }
       k = 0
       while k < 4 {
-         if _br_bit(d, br, 128) {
-            def v = _br_signed_value(d, br, 6)
+         if _br_bit(br, 128) {
+            def v = _br_signed_value(br, 6)
             if k == 0 { mode_delta0 = v }
          }
          k += 1
@@ -946,29 +966,29 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    def filter_type = level == 0 ? 0 : simple ? 1 : 2
    if load64(br, 40) { return 0 }
    ;; Partitions.
-   def last_part = (1 << _br_value(d, br, 2)) - 1
+   def last_part = (1 << _br_value(br, 2)) - 1
    if end - first_end < 3 * last_part { return 0 }
    mut part_start = first_end + 3 * last_part
    mut size_left = end - first_end - 3 * last_part
    mut pi = 0
    while pi < last_part {
       def sz = first_end + 3 * pi
-      mut psize = load8(d, sz) | (load8(d, sz + 1) << 8) | (load8(d, sz + 2) << 16)
+      mut int psize = load8(d, sz) | (load8(d, sz + 1) << 8) | (load8(d, sz + 2) << 16)
       if psize > size_left { psize = size_left }
-      _br_init(br + 48 * (pi + 1), part_start, part_start + psize)
+      _br_init(br + 56 * (pi + 1), d, part_start, part_start + psize)
       part_start += psize
       size_left -= psize
       pi += 1
    }
-   _br_init(br + 48 * (last_part + 1), part_start, part_start + size_left)
+   _br_init(br + 56 * (last_part + 1), d, part_start, part_start + size_left)
    if part_start >= end { return 0 }
    ;; Quantizers: per segment y1 dc/ac, y2 dc/ac, uv dc/ac (i32 each).
-   def base_q = _br_value(d, br, 7)
-   def dq_y1_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
-   def dq_y2_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
-   def dq_y2_ac = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
-   def dq_uv_dc = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
-   def dq_uv_ac = _br_bit(d, br, 128) ? _br_signed_value(d, br, 4) : 0
+   def base_q = _br_value(br, 7)
+   def dq_y1_dc = _br_bit(br, 128) ? _br_signed_value(br, 4) : 0
+   def dq_y2_dc = _br_bit(br, 128) ? _br_signed_value(br, 4) : 0
+   def dq_y2_ac = _br_bit(br, 128) ? _br_signed_value(br, 4) : 0
+   def dq_uv_dc = _br_bit(br, 128) ? _br_signed_value(br, 4) : 0
+   def dq_uv_ac = _br_bit(br, 128) ? _br_signed_value(br, 4) : 0
    def ptr quant = zalloc(4 * 6 * 4)
    if !quant { return 0 }
    defer { free(quant) }
@@ -990,18 +1010,18 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
       store32(quant, load16(_vt, _VT_AC + _qclip(q + dq_uv_ac, 127) * 2), at + 20)
       s += 1
    }
-   _br_bit(d, br, 128)   ;; update_proba, unused for a single keyframe
+   _br_bit(br, 128)   ;; update_proba, unused for a single keyframe
    def ptr probs = malloc(1056)
    if !probs { return 0 }
    defer { free(probs) }
    mut i = 0
    while i < 1056 {
-      store8(probs, _br_bit(d, br, load8(_vt, _VT_UPDATE + i)) ? _br_value(d, br, 8) : load8(_vt, _VT_COEFF + i), i)
+      store8(probs, _br_bit(br, load8(_vt, _VT_UPDATE + i)) ? _br_value(br, 8) : load8(_vt, _VT_COEFF + i), i)
       i += 1
    }
-   def use_skip = _br_bit(d, br, 128)
+   def use_skip = _br_bit(br, 128)
    mut skip_p = 0
-   if use_skip { skip_p = _br_value(d, br, 8) }
+   if use_skip { skip_p = _br_value(br, 8) }
    if load64(br, 40) { return 0 }
 
    ;; Filter strengths per [segment][i4x4]: limit, ilevel, hev threshold.
@@ -1070,7 +1090,7 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
    defer { free(modes) }
    mut mb_y = 0
    while mb_y < mbh && ok {
-      def ptr tbr = br + 48 * ((mb_y & last_part) + 1)
+      def ptr tbr = br + 56 * ((mb_y & last_part) + 1)
       mut intra_l0 = 0
       mut intra_l1 = 0
       mut intra_l2 = 0
@@ -1103,15 +1123,15 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
          ;; Intra modes from the first partition.
          mut segment = 0
          if update_map {
-            segment = _br_bit(d, br, load32(seg, 32)) == 0
-               ? _br_bit(d, br, load32(seg, 36))
-               : _br_bit(d, br, load32(seg, 40)) + 2
+            segment = _br_bit(br, load32(seg, 32)) == 0
+               ? _br_bit(br, load32(seg, 36))
+               : _br_bit(br, load32(seg, 40)) + 2
          }
-         mut skip = use_skip ? _br_bit(d, br, skip_p) : 0
-         def is_i4x4 = _br_bit(d, br, 145) == 0
+         mut skip = use_skip ? _br_bit(br, skip_p) : 0
+         def is_i4x4 = _br_bit(br, 145) == 0
          mut ymode = 0
          if !is_i4x4 {
-            ymode = _br_bit(d, br, 156) ? (_br_bit(d, br, 128) ? 1 : 3) : (_br_bit(d, br, 163) ? 2 : 0)
+            ymode = _br_bit(br, 156) ? (_br_bit(br, 128) ? 1 : 3) : (_br_bit(br, 163) ? 2 : 0)
             store32(intra_t, ymode * 0x01010101, mb_x * 4)
             intra_l0 = ymode
             intra_l1 = ymode
@@ -1123,12 +1143,12 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
                mut left = yy == 0 ? intra_l0 : yy == 1 ? intra_l1 : yy == 2 ? intra_l2 : intra_l3
                mut xx = 0
                while xx < 4 {
-                  def above = load8(intra_t, mb_x * 4 + xx)
+                  def int above = load8(intra_t, mb_x * 4 + xx)
                   def pbase = _VT_BMODE + (above * 10 + left) * 9
                   mut node = 0
                   mut leaf = -1
                   while leaf < 0 {
-                     def next = load8(_vt, _VT_BTREE + node + _br_bit(d, br, load8(_vt, pbase + (node >> 1))))
+                     def int next = load8(_vt, _VT_BTREE + node + _br_bit(br, load8(_vt, pbase + (node >> 1))))
                      if next >= 128 { leaf = next - 128 } else { node = next }
                   }
                   store8(intra_t, leaf, mb_x * 4 + xx)
@@ -1143,20 +1163,20 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
                yy += 1
             }
          }
-         def uvmode = _br_bit(d, br, 142) == 0 ? 0 : _br_bit(d, br, 114) == 0 ? 2 : _br_bit(d, br, 183) ? 1 : 3
+         def uvmode = _br_bit(br, 142) == 0 ? 0 : _br_bit(br, 114) == 0 ? 2 : _br_bit(br, 183) ? 1 : 3
 
          ;; Residuals from the token partition (libwebp ParseResiduals).
          memset(coeffs, 0, 384 * 4)
          def qa = segment * 24
-         mut nz_top = load8(top_nz, mb_x * 2)
-         mut nz_top_dc = load8(top_nz, mb_x * 2 + 1)
+         mut int nz_top = load8(top_nz, mb_x * 2)
+         mut int nz_top_dc = load8(top_nz, mb_x * 2 + 1)
          if !skip {
             mut non_zero = 0
             mut first = 0
             mut ac_type = 3
             if !is_i4x4 {
                memset(dcb, 0, 64)
-               def nz = _coeffs(d, tbr, probs, 1, nz_top_dc + left_nz_dc, load32(quant, qa + 8), load32(quant, qa + 12), 0, dcb)
+               def nz = _coeffs(tbr, probs, 1, nz_top_dc + left_nz_dc, load32(quant, qa + 8), load32(quant, qa + 12), 0, dcb)
                nz_top_dc = nz > 0 ? 1 : 0
                left_nz_dc = nz_top_dc
                if nz > 1 {
@@ -1183,7 +1203,7 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
                while xx < 4 {
                   def ctx = l + (tnz & 1)
                   def cbase = blk * 16
-                  def nz = _coeffs(d, tbr, probs, ac_type, ctx, load32(quant, qa), load32(quant, qa + 4), first, coeffs + cbase * 4)
+                  def nz = _coeffs(tbr, probs, ac_type, ctx, load32(quant, qa), load32(quant, qa + 4), first, coeffs + cbase * 4)
                   l = nz > first ? 1 : 0
                   tnz = (tnz >> 1) | (l << 7)
                   code = _nz_code(code, nz, _cf(coeffs, cbase) != 0)
@@ -1209,7 +1229,7 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
                   while cx < 2 {
                      def ctx = l + (ctnz & 1)
                      def cbase = blk * 16
-                     def nz = _coeffs(d, tbr, probs, 2, ctx, load32(quant, qa + 16), load32(quant, qa + 20), 0, coeffs + cbase * 4)
+                     def nz = _coeffs(tbr, probs, 2, ctx, load32(quant, qa + 16), load32(quant, qa + 20), 0, coeffs + cbase * 4)
                      l = nz > 0 ? 1 : 0
                      ctnz = (ctnz >> 1) | (l << 3)
                      code = _nz_code(code, nz, _cf(coeffs, cbase) != 0)
@@ -1333,12 +1353,12 @@ fn _decode_frame(str d, int offset, int size, int w, int h, int first_size) any 
          mut mb_x = 0
          while mb_x < mbw {
             def mi = (mb_y * mbw + mb_x) * 4
-            def fa = load8(minfo, mi) * 12
+            def int fa = load8(minfo, mi) * 12
             def limit = _i32(load32(fstr, fa))
             if limit > 0 {
-               def ilevel = load32(fstr, fa + 4)
-               def hev_t = load32(fstr, fa + 8)
-               def inner = load8(minfo, mi + 1) != 0
+               def int ilevel = load32(fstr, fa + 4)
+               def int hev_t = load32(fstr, fa + 8)
+               def bool inner = load8(minfo, mi + 1) != 0
                def ya = mb_y * 16 * ystride + mb_x * 16
                if filter_type == 1 {
                   if mb_x > 0 { _simple_edge(yp, ya, 1, ystride, limit + 4) }
@@ -1414,7 +1434,7 @@ fn _qclip(int v, int m) int { v < 0 ? 0 : v > m ? m : v }
 ;; Decodes a VP8 keyframe chunk (RFC 6386 frame header) to RGBA.
 fn decode(str data, int offset, int size) any {
    if offset < 0 || size < 10 || offset > data.len || size > data.len - offset { return 0 }
-   def tag = load8(data, offset) | (load8(data, offset + 1) << 8) | (load8(data, offset + 2) << 16)
+   def int tag = load8(data, offset) | (load8(data, offset + 1) << 8) | (load8(data, offset + 2) << 16)
    def key_frame = (tag & 1) == 0
    def profile = (tag >> 1) & 7
    def show = (tag >> 4) & 1
@@ -1438,7 +1458,7 @@ fn decode_alpha(str data, int offset, int size, int width, int height) any {
    "Returns width*height alpha bytes for an ALPH chunk, or 0 on failure."
    if width < 1 || height < 1 || width > 16384 || height > 16384 || width * height > 16777216 ||
       offset < 0 || size < 2 || offset > data.len || size > data.len - offset { return 0 }
-   def flags = load8(data, offset)
+   def int flags = load8(data, offset)
    def compression = flags & 3
    def filter = (flags >> 2) & 3
    ;; Bits 4-5 name the encoder's pre-processing (level reduction), which
@@ -1669,23 +1689,53 @@ fn encode(any img, list coeff_update_probs) any {
 ;; ------------------------------------------------------------------ VP8L ----
 ;; WebP lossless bitstream decoder and encoder.
 
-fn _bits(list s, int n) int {
-   if s[3] || s[1] + n > s[2] {
-      s[3] = true
+fn _bits(ptr s, int n) int {
+   def int p = load64(s, 8)
+   def int limit = load64(s, 16)
+   if load64(s, 24) != 0 || p + n > limit {
+      store64(s, 1, 24)
       return 0
    }
-   def str input = s[0]
-   mut int p = s[1]
-   mut int v = 0
-   mut i = 0
-   while i < n {
-      v = v | ((load8(input, p >> 3) >> (p & 7)) & 1) << i
-      p += 1
-      i += 1
+   store64(s, p + n, 8)
+   if n == 0 { return 0 }
+   def ptr base = load64(s, 0)
+   def at = p >> 3
+   mut v = 0
+   if p + 64 <= limit {
+      v = load64(base, at)
+   } else {
+      def end = (limit + 7) >> 3
+      mut k = 0
+      while k < 8 && at + k < end {
+         v = v | (load8(base, at + k) << (8 * k))
+         k += 1
+      }
    }
-   s[1] = p
-   v
+   (v >> (p & 7)) & ((1 << n) - 1)
 }
+
+;; Peeks up to `n` bits without consuming them; bits past the end read as 0.
+fn _peek(ptr s, int n) int {
+   def int p = load64(s, 8)
+   def int limit = load64(s, 16)
+   def ptr base = load64(s, 0)
+   def at = p >> 3
+   mut v = 0
+   if p + 64 <= limit {
+      v = load64(base, at)
+   } else {
+      def end = (limit + 7) >> 3
+      mut k = 0
+      while k < 8 && at + k < end {
+         v = v | (load8(base, at + k) << (8 * k))
+         k += 1
+      }
+   }
+   (v >> (p & 7)) & ((1 << n) - 1)
+}
+
+fn _failed(ptr s) bool { load64(s, 24) != 0 }
+fn _fail(ptr s) { store64(s, 1, 24) }
 
 ;; VP8L prefix codes are canonical Huffman codes built by the shared module.
 ;; A tree is the raw canonical_ptr block: [single, max_len] header, then per
@@ -1732,7 +1782,7 @@ fn _tree(ptr lengths, int n) ptr {
    mut max_len = 0
    mut i = 0
    while i < n {
-      def len = load8(lengths, i)
+      def int len = load8(lengths, i)
       if len > 0 {
          used += 1
          if len > max_len { max_len = len }
@@ -1747,33 +1797,77 @@ fn _tree(ptr lengths, int n) ptr {
       free(t)
       return 0
    }
-   t
-}
-
-fn _symbol(list s, ptr t) int {
-   if !t {
-      s[3] = true
+   ;; Lookup block: [canonical tree, single, max_len, width], then 2^width
+   ;; u32 entries (symbol << 4 | length) indexed by the next stream bits.
+   def width = max_len < 8 ? max_len : 8
+   def ptr lut = zalloc(32 + (4 << width))
+   if !lut || !_l_keep_tree(lut) {
+      if lut { free(lut) }
       return 0
    }
-   def single = load64(t, 0)
+   store64(lut, t, 0)
+   store64(lut, load64(t, 0), 8)
+   store64(lut, max_len, 16)
+   store64(lut, width, 24)
+   mut k = 1
+   while k <= width {
+      def int count = load64(t, _L_COUNTS + k * 8)
+      def int first = load64(t, _L_FIRST + k * 8)
+      def int start = load64(t, _L_OFFSETS + k * 8)
+      mut j = 0
+      while j < count {
+         def code = first + j
+         mut rev = 0
+         mut b = 0
+         while b < k {
+            rev = (rev << 1) | ((code >> b) & 1)
+            b += 1
+         }
+         def entry = (load32(t, _L_SYMBOLS + (start + j) * 4) << 4) | k
+         mut at = rev
+         while at < (1 << width) {
+            store32(lut, entry, 32 + at * 4)
+            at += 1 << k
+         }
+         j += 1
+      }
+      k += 1
+   }
+   lut
+}
+
+fn _symbol(ptr s, ptr lut) int {
+   if !lut {
+      _fail(s)
+      return 0
+   }
+   def int single = load64(lut, 8)
    if single >= 0 { return single }
-   def max_len = load64(t, 8)
+   def int width = load64(lut, 24)
+   def int entry = load32(lut, 32 + _peek(s, width) * 4)
+   if entry != 0 {
+      _bits(s, entry & 15)
+      return entry >> 4
+   }
+   ;; Codes longer than the table: canonical walk, one bit at a time.
+   def ptr t = load64(lut, 0)
+   def int max_len = load64(lut, 16)
    mut code = 0
    mut k = 1
    while k <= max_len {
       code = (code << 1) | _bits(s, 1)
-      if s[3] { return 0 }
+      if _failed(s) { return 0 }
       def d = code - load64(t, _L_FIRST + k * 8)
       if d >= 0 && d < load64(t, _L_COUNTS + k * 8) {
          return load32(t, _L_SYMBOLS + (load64(t, _L_OFFSETS + k * 8) + d) * 4)
       }
       k += 1
    }
-   s[3] = true
+   _fail(s)
    0
 }
 
-fn _l_read_tree(list s, int n) ptr {
+fn _l_read_tree(ptr s, int n) ptr {
    def lens = zalloc(n)
    if !lens { return 0 }
    defer { free(lens) }
@@ -1808,7 +1902,7 @@ fn _l_read_tree(list s, int n) ptr {
       }
       mut i = 0
       mut prev = 8
-      while i < n && max_codes > 0 && !s[3] {
+      while i < n && max_codes > 0 && !_failed(s) {
          max_codes -= 1
          def v = _symbol(s, ct)
          if v < 16 {
@@ -1831,20 +1925,23 @@ fn _l_read_tree(list s, int n) ptr {
          }
       }
    }
-   if s[3] { return 0 }
+   if _failed(s) { return 0 }
    _tree(lens, n)
 }
 
-fn _prefix(list s, int code) int {
+fn _prefix(ptr s, int code) int {
    if code < 4 { return code + 1 }
    def n = (code - 2) >> 1
    (((2 + (code & 1)) << n) + _bits(s, n) + 1)
 }
 
-;; Spatial distance codes ordered by the VP8L format.
+mut ptr _l_plane = 0
+
+;; Spatial distance codes ordered by the VP8L format (120 entries).
 fn _distance(int code, int w) int {
    if code > 120 { return code - 120 }
-   def plane = [
+   if !_l_plane {
+      def values = [
       0x18,0x07,0x17,0x19,0x28,0x06,0x27,0x29,0x16,0x1a,
       0x26,0x2a,0x38,0x05,0x37,0x39,0x15,0x1b,0x36,0x3a,
       0x25,0x2b,0x48,0x04,0x47,0x49,0x14,0x1c,0x35,0x3b,
@@ -1858,7 +1955,15 @@ fn _distance(int code, int w) int {
       0x4f,0x10,0x20,0x62,0x6e,0x30,0x73,0x7d,0x51,0x5f,
       0x40,0x72,0x7e,0x61,0x6f,0x50,0x71,0x7f,0x60,0x70
    ]
-   def p = plane[code - 1]
+      def ptr t = zalloc(128)
+      mut i = 0
+      while i < 120 {
+         store8(t, int(values[i]), i)
+         i += 1
+      }
+      _l_plane = t
+   }
+   def int p = load8(_l_plane, code - 1)
    def d = (p >> 4) * w + 8 - (p & 15)
    d < 1 ? 1 : d
 }
@@ -1868,18 +1973,18 @@ fn _l_add(int a, int b) int {
    (((a & 0xff00ff00) + (b & 0xff00ff00)) & 0xff00ff00)
 }
 
-fn _stream(list s, int w, int h, bool top) any {
+fn _stream(ptr s, int w, int h, bool top) any {
    mut cb = 0
    if _bits(s, 1) {
       cb = _bits(s, 4)
       if cb < 1 || cb > 11 { return 0 }
    }
    def cn = cb ? (1 << cb) : 0
-   mut cache = 0
+   mut ptr cache = 0
    if cn { cache = zalloc(cn * 4)
          if !cache { return 0 } }
    defer { if cache { free(cache) } }
-   mut meta = 0
+   mut ptr meta = 0
    mut mb = 0
    mut mw = 0
    mut groups = 1
@@ -1911,7 +2016,7 @@ fn _stream(list s, int w, int h, bool top) any {
       def ptr b = _l_read_tree(s, 256)
       def ptr a = _l_read_tree(s, 256)
       def ptr d = _l_read_tree(s, 40)
-      if !g || !r || !b || !a || !d || s[3] { return 0 }
+      if !g || !r || !b || !a || !d || _failed(s) { return 0 }
       store64(trees, g, i * 40)
       store64(trees, r, i * 40 + 8)
       store64(trees, b, i * 40 + 16)
@@ -1919,10 +2024,10 @@ fn _stream(list s, int w, int h, bool top) any {
       store64(trees, d, i * 40 + 32)
       i += 1
    }
-   def out = malloc(w * h * 4 + 32)
+   def ptr out = malloc(w * h * 4 + 32)
    if !out { return 0 }
    i = 0
-   while i < w * h && !s[3] {
+   while i < w * h && !_failed(s) {
       mut group = 0
       if meta { group = (load32(meta, (((i / w) >> mb) * mw + ((i % w) >> mb)) * 4) >> 8) & 65535 }
       def int tg = group * 40
@@ -1941,10 +2046,10 @@ fn _stream(list s, int w, int h, bool top) any {
          def dp = _prefix(s, dc)
          distance = _distance(dp, w)
 
-         if distance > i || distance < 1 || run > w * h - i { s[3] = true
+         if distance > i || distance < 1 || run > w * h - i { _fail(s)
          break }
       } else {
-         if g - 280 >= cn { s[3] = true
+         if g - 280 >= cn { _fail(s)
          break }
          p = load32(cache, (g - 280) * 4)
       }
@@ -1959,7 +2064,7 @@ fn _stream(list s, int w, int h, bool top) any {
          run -= 1
       }
    }
-   if s[3] { free(out)
+   if _failed(s) { free(out)
          return 0 }
    out
 }
@@ -2022,7 +2127,7 @@ fn _l_predict(int mode, int l, int t, int tl, int tr) int {
    p
 }
 
-fn _inverse_predict(any pix, int w, int h, any map, int bits, int mw) bool {
+fn _inverse_predict(ptr pix, int w, int h, ptr map, int bits, int mw) bool {
    mut y = 0
    while y < h {
       mut x = 0
@@ -2048,14 +2153,14 @@ fn _inverse_predict(any pix, int w, int h, any map, int bits, int mw) bool {
    true
 }
 
-fn _inverse_color(any pix, int w, int h, any map, int bits, int mw) any {
+fn _inverse_color(ptr pix, int w, int h, ptr map, int bits, int mw) {
    mut y = 0
    while y < h {
       mut x = 0
       while x < w {
          def i = (y*w+x)*4
-         def m = load32(map,((y >> bits)*mw+(x >> bits))*4)
-         def p = load32(pix,i)
+         def int m = load32(map,((y >> bits)*mw+(x >> bits))*4)
+         def int p = load32(pix,i)
          ;; RFC 9649 requires signed int8 channels as well as multipliers.
          def g = _signed8(p >> 8)
          def r = (((p >> 16) & 255) + ((_signed8(m)*g) >> 5)) & 255
@@ -2067,9 +2172,22 @@ fn _inverse_color(any pix, int w, int h, any map, int bits, int mw) any {
    }
 }
 
+fn _l_push_transform(ptr t, int i, int kind, int width, int count, int bits, ptr owned) {
+   store64(t, kind, i * 40)
+   store64(t, width, i * 40 + 8)
+   store64(t, count, i * 40 + 16)
+   store64(t, bits, i * 40 + 24)
+   store64(t, owned, i * 40 + 32)
+}
+
 fn decode_lossless(str data, int offset, int size) any {
    if offset < 0 || size < 5 || offset + size > data.len || load8(data, offset) != 0x2f { return 0 }
-   def s = [data, (offset + 1) * 8, (offset + size) * 8, false]
+   def ptr s = zalloc(32)
+   if !s { return 0 }
+   defer { free(s) }
+   store64(s, data, 0)
+   store64(s, (offset + 1) * 8, 8)
+   store64(s, (offset + size) * 8, 16)
    def w = 1 + _bits(s, 14)
    def h = 1 + _bits(s, 14)
    _bits(s, 1)
@@ -2079,20 +2197,24 @@ fn decode_lossless(str data, int offset, int size) any {
    def tree_mark = _l_tree_count
    defer { _l_release_trees(tree_mark) }
    mut cw = w
-   mut palette = 0
+   mut ptr palette = 0
    mut pack = 0
    mut seen = 0
-   mut transforms = []
+   ;; Up to four transforms, five i64 each: kind, width, count or map width,
+   ;; pack or bits, owned map/palette pointer.
+   def ptr transforms = zalloc(4 * 40)
+   if !transforms { return 0 }
+   mut tcount = 0
    defer {
       mut j = 0
-      while j < transforms.len {
-         def list t = transforms[j]
-         def any map = t[4]
+      while j < tcount {
+         def ptr map = load64(transforms, j * 40 + 32)
          if map { free(map) }
          j += 1
       }
+      free(transforms)
    }
-   while _bits(s, 1) && !s[3] {
+   while _bits(s, 1) && !_failed(s) {
       def kind = _bits(s, 2)
       if seen & (1 << kind) { return 0 }
       seen = seen | (1 << kind)
@@ -2106,33 +2228,33 @@ fn decode_lossless(str data, int offset, int size) any {
             j += 1
          }
          pack = n <= 2 ? 3 : (n <= 4 ? 2 : (n <= 16 ? 1 : 0))
-         transforms.append([kind, cw, n, pack, palette])
+         _l_push_transform(transforms, tcount, kind, cw, n, pack, palette)
+         tcount += 1
          cw = (cw + (1 << pack) - 1) >> pack
       } elif kind == 2 {
-         transforms.append([kind, cw, 0, 0, 0])
+         _l_push_transform(transforms, tcount, kind, cw, 0, 0, 0)
+         tcount += 1
       } else {
          def bits = 2 + _bits(s,3)
          def mw = (cw + (1 << bits)-1) >> bits
          def mh = (h + (1 << bits)-1) >> bits
-         def map = _stream(s,mw,mh,false)
+         def ptr map = _stream(s,mw,mh,false)
          if !map { return 0 }
-         transforms.append([kind,cw,mw,bits,map])
+         _l_push_transform(transforms, tcount, kind, cw, mw, bits, map)
+         tcount += 1
       }
    }
 
-   mut pix = _stream(s, cw, h, true)
+   mut ptr pix = _stream(s, cw, h, true)
    if !pix { return 0 }
-   mut ti = transforms.len - 1
+   mut ti = tcount - 1
    while ti >= 0 {
-      def list t = transforms[ti]
-
-      if t[0] == 3 {
-
-         def int tw = t[1]
-         def int tn = t[2]
-         def int tb = t[3]
-
-         def expanded = malloc(tw * h * 4 + 32)
+      def int tk = load64(transforms, ti * 40)
+      if tk == 3 {
+         def int tw = load64(transforms, ti * 40 + 8)
+         def int tn = load64(transforms, ti * 40 + 16)
+         def int tb = load64(transforms, ti * 40 + 24)
+         def ptr expanded = malloc(tw * h * 4 + 32)
          if !expanded { free(pix)
          return 0 }
          mut y = 0
@@ -2154,23 +2276,23 @@ fn decode_lossless(str data, int offset, int size) any {
          free(pix)
          pix = expanded
          cw = tw
-      } elif t[0] == 0 {
-         def int bits = t[3]
-         def int mw = t[2]
-         def any map = t[4]
+      } elif tk == 0 {
+         def int bits = load64(transforms, ti * 40 + 24)
+         def int mw = load64(transforms, ti * 40 + 16)
+         def ptr map = load64(transforms, ti * 40 + 32)
          if !_inverse_predict(pix,cw,h,map,bits,mw) {
             free(pix)
             return 0
          }
-      } elif t[0] == 1 {
-         def int bits = t[3]
-         def int mw = t[2]
-         def any map = t[4]
+      } elif tk == 1 {
+         def int bits = load64(transforms, ti * 40 + 24)
+         def int mw = load64(transforms, ti * 40 + 16)
+         def ptr map = load64(transforms, ti * 40 + 32)
          _inverse_color(pix,cw,h,map,bits,mw)
       } else {
          mut j = 0
          while j < cw*h {
-            def p = load32(pix, j*4)
+            def int p = load32(pix, j*4)
             def g = (p >> 8) & 255
             store32(pix, _l_add(p, (g << 16) | g), j*4)
             j += 1
@@ -2181,7 +2303,7 @@ fn decode_lossless(str data, int offset, int size) any {
 
    mut j = 0
    while j < w*h {
-      def p = load32(pix, j*4)
+      def int p = load32(pix, j*4)
       store32(pix, (p & 0xff00ff00) | ((p >> 16) & 255) | ((p & 255) << 16), j*4)
       j += 1
    }
