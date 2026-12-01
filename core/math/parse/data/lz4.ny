@@ -1,8 +1,7 @@
 ;; Keywords: data compression lz4 native block frame
-;; Native LZ4 block and frame formats.
-;; References:
-;; - https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
-;; - https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md
+;; Pure Ny implementation of the LZ4 block and frame formats.
+;; https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+;; https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md
 module core.math.parse.data.lz4(available, version, error, compress_bound, compress, compress_hc, decompress, frame_bound, compress_frame, decompress_frame, HC_DEFAULT, HC_MAX)
 use core
 
@@ -19,7 +18,7 @@ fn available() bool {
 }
 
 fn version() int {
-   "Returns the native codec implementation version(major*10000 + minor*100 + patch)."
+   "Returns the native codec implementation version (major*10000 + minor*100 + patch)."
    10000
 }
 
@@ -150,9 +149,9 @@ fn _encode_block(any s, int begin, int n, int acceleration, int level) str {
       mut tried = 0
       while candidate >= 0 && candidate < i && i - candidate <= 65535 && tried < max_tries {
          if load8(s, begin + candidate) == load8(s, at) &&
-         load8(s, begin + candidate + 1) == load8(s, at + 1) &&
-         load8(s, begin + candidate + 2) == load8(s, at + 2) &&
-         load8(s, begin + candidate + 3) == load8(s, at + 3) {
+            load8(s, begin + candidate + 1) == load8(s, at + 1) &&
+            load8(s, begin + candidate + 2) == load8(s, at + 2) &&
+            load8(s, begin + candidate + 3) == load8(s, at + 3) {
             mut length = 4
             while i + length < match_end && load8(s, at + length) == load8(s, begin + candidate + length) {
                length += 1
@@ -238,7 +237,7 @@ fn compress(any s, int acceleration=1) str {
 }
 
 fn compress_hc(any s, int level=HC_DEFAULT) str {
-   "Compresses `s` with a deeper hash-chain search(level 1..12)."
+   "Compresses `s` with a deeper hash-chain search (level 1..12)."
    if !is_str(s) && !is_bytes(s) { return _fail("expected byte string") }
    if s.len > _MAX_INPUT { return _fail("input too large for an LZ4 block") }
    def lv = level < 1 ? HC_DEFAULT : (level > HC_MAX ? HC_MAX : level)

@@ -68,7 +68,7 @@ shape sqlscan-sqlscan_simmd {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.simmd as simmd
+use core.math.simd as simmd
 fn main() int {
    def n = 32768
    def rounds = 2000

@@ -2,16 +2,16 @@
 ;; Micro-benchmarks and a persistent search for the SIMD kernel schedules. Results are cached in
 ;; ~/.ny/simmd_tune.cache (one "key=kc,mc" line per GEMM shape) and replayed on later runs.
 ;; References:
-;; - core.math.schedule, core.math.simmd
+;; - core.math.schedule, core.math.simd
 module core.math.autotune(bench_gemm, bench_ntt, autotune_gemm, autotune_gemm_shape, autotune_lookup_gemm, autotune_cache_path, autotune_clear)
 use core
 use core.os (home_dir, file_read, file_write, file_exists, make_dir)
 use core.os.time
 use core.str
-use core.math.simmd (f64_gemm_ex_ptr, ntt_u32_ptr)
+use core.math.simd (f64_gemm_ex_ptr, ntt_u32_ptr)
 use core.math.schedule
 
-mut _TUNE_CACHE = []  ;; list of [key, value] string pairs
+mut _TUNE_CACHE = [] ;; list of [key, value] string pairs
 mut _TUNE_LOADED = false
 
 fn autotune_cache_path() str { home_dir() + "/.ny/simmd_tune.cache" }
@@ -79,7 +79,7 @@ fn autotune_clear() any {
 }
 
 fn _median(list xs) int {
-   "Robust timing statistic: the minimum over trials (least noisy for short kernels)."
+   "Robust timing statistic: the minimum over trials(least noisy for short kernels)."
    mut best = xs.get(0)
    mut i = 1
    while i < xs.len {
@@ -120,7 +120,7 @@ fn bench_gemm(int m, int n, int k, int trials, int kc=256, int mc=96) int {
 }
 
 fn bench_ntt(int n, int p, int g, int trials) int {
-   "Best-of-trials microseconds of an in-place forward u32 NTT of length n (g: primitive n-th root mod p)."
+   "Best-of-trials microseconds of an in-place forward u32 NTT of length n(g: primitive n-th root mod p)."
    def buf = malloc(n * 4)
    mut i = 0
    while i < n { store32(buf, (i * 7919 + 13) % p, i * 4)  i += 1 }

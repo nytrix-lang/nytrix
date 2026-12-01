@@ -9,7 +9,7 @@ use core
 use core.math.nt
 use core.math.matrix
 use core.math.transform.ntt
-use core.math.simd_fused
+use core.math.simd
 use core.math.schedule
 mut seed = 12345
 fn rnd(int n) int {

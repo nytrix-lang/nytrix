@@ -1,7 +1,5 @@
 ;; Keywords: sound flac ogg rice lpc crc seek
 ;; FLAC bitstream reconstruction in Nytrix. Reference: RFC 9639 and dr_flac.
-;; References:
-;; - core.os.sound
 module core.os.sound.flac(open_bytes, read_range, decode_bytes)
 use core
 use core.tbuf

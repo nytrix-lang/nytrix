@@ -32,12 +32,12 @@ fn graph_node(any title, any x, any y, any inputs, any outputs, any selected=fal
 fn graph_nodes() list {
    "Runs the graph nodes operation."
    [
-      graph_node("Asset Source", 28.0, 28.0, [], ["Mesh", "Textures", "Anim"], true, 188.0),
-      graph_node("Scene Build", 286.0, 46.0, ["Mesh", "Textures", "Anim"], ["Drawables"], false, 198.0),
-      graph_node("Animation", 28.0, 184.0, ["Anim"], ["Skinned"], false, 176.0),
-      graph_node("Visibility", 548.0, 58.0, ["Drawables", "Skinned"], ["Visible"], false, 186.0),
-      graph_node("Lighting", 548.0, 212.0, ["Visible"], ["Lit Color"], false, 176.0),
-      graph_node("Post / Present", 806.0, 140.0, ["Lit Color"], ["Frame"], false, 194.0)
+      graph_node("Asset Source", 16.0, 20.0, [], ["Mesh", "Textures", "Anim"], true, 186.0),
+      graph_node("Scene Build", 236.0, 20.0, ["Mesh", "Textures", "Anim"], ["Drawables"], false, 198.0),
+      graph_node("Animation", 16.0, 162.0, ["Anim"], ["Skinned"], false, 186.0),
+      graph_node("Visibility", 236.0, 152.0, ["Drawables", "Skinned"], ["Visible"], false, 198.0),
+      graph_node("Lighting", 16.0, 282.0, ["Visible"], ["Lit Color"], false, 186.0),
+      graph_node("Post / Present", 236.0, 282.0, ["Lit Color"], ["Frame"], false, 198.0)
    ]
 }
 

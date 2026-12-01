@@ -1,8 +1,4 @@
-;; Keywords: ops img parse math
 ;; Operations on packed, 8-bit image dictionaries returned by img.decode.
-;; References:
-;; - core.math.parse.img
-;;
 ;; Results own a new Ny string and never modify their input.
 module core.math.parse.img.ops(create, crop, resize, dither, canvas, flip, rotate90, channel, invert, checked, grayscale, tint, brightness, contrast, replace_color, alpha_premultiply, alpha_mask, alpha_crop, alpha_clear, alpha_bounds, rgba_colors, palette, draw_pixel, draw_rect, draw_line, draw_circle, draw_rect_outline, draw_circle_outline, draw_triangle, draw_triangle_outline, draw_triangle_gradient, draw_rect_gradient, draw_circle_gradient, draw_image, draw_image_scaled, draw_image_ex, draw_text, gradient_linear, gradient_radial, gradient_square, rotate, convolve, blur, white_noise, perlin_noise, cellular, convert_channels, to_pot, mipmaps, pack16, unpack16)
 use core

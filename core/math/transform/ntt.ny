@@ -8,7 +8,7 @@
 module core.math.transform.ntt(ntt, intt, ntt_mul, ntt_is_power_of_2, ntt_get_root, ntt_simd, intt_simd, ntt_mul_simd)
 use core
 use core.math.nt
-use core.math.simmd (ntt_u32_ptr, ntt_mul_u32_ptr)
+use core.math.simd (ntt_u32_ptr, ntt_mul_u32_ptr)
 use core.math.bin as bin
 use core.os (env)
 
@@ -86,7 +86,7 @@ fn _ntt_get_root_i(int n, int p) int {
 }
 
 fn ntt_simd(ptr a, int n, int p, int g) int {
-   "In-place u32 NTT of a flat buffer (SIMD Montgomery butterflies). g is a primitive n-th root of unity mod p."
+   "In-place u32 NTT of a flat buffer(SIMD Montgomery butterflies). g is a primitive n-th root of unity mod p."
    ntt_u32_ptr(a, n, p, g, 0)
 }
 
@@ -167,7 +167,7 @@ fn _ipowmod(int b, int e, int m) int {
 }
 
 fn _ntt_scalar_i64(list a, int p, int g) list {
-   "Scalar reference NTT for p < 2^31 using plain int arithmetic (also the NY_SIMMD_DEBUG oracle)."
+   "Scalar reference NTT for p < 2^31 using plain int arithmetic(also the NY_SIMMD_DEBUG oracle)."
    def n = a.len
    mut v = list(n)
    __list_set_len(v, n)
@@ -259,7 +259,7 @@ fn intt(list a, any p, any g) list {
 }
 
 fn ntt_mul_simd(list a, list b, any p) any {
-   "Fused SIMD polynomial product mod p (two NTTs + pointwise + inverse in one kernel call). Returns the padded n-length list like ntt_mul, or nil when p does not fit the u32 kernel or no root exists."
+   "Fused SIMD polynomial product mod p(two NTTs + pointwise + inverse in one kernel call). Returns the padded n-length list like ntt_mul, or nil when p does not fit the u32 kernel or no root exists."
    def int na = a.len
    def int nb = b.len
    if na == 0 || nb == 0 { return nil }

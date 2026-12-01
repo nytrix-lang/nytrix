@@ -11,7 +11,7 @@ shape pbkdf2 {
 use core
 use core.os.time
 use core.tbuf
-use core.math.simmd (sha256_blocks)
+use core.math.simd (sha256_blocks)
 ;; PBKDF2-HMAC-SHA256 (RFC 2898): password "password", salt "salt", 1000
 ;; iterations, 32-byte derived key. SHA-256 compression uses the portable
 ;; block API; HMAC caches the inner and outer pad-block states.

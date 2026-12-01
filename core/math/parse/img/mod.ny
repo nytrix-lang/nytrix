@@ -241,6 +241,7 @@ fn encode(any img, str format="bmp") any {
    if eq(format, "jpg") || eq(format, "jpeg") { return jpeg.encode(img) }
    if eq(format, "gif") { return gif.encode(img) }
    if eq(format, "webp") { return webp.encode(img) }
+   if eq(format, "webp-lossy") { return webp.encode_lossy(img, int(img.get("quality", 75))) }
    0
 }
 

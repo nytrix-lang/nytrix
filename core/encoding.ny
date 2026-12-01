@@ -9,7 +9,7 @@ module core.encoding(base64_encode, base64_decode, base64url_encode,
    base64url_decoded_len, base64_decode_text, base64url_decode_text,
    hex_decode_text, hex_digit_value, percent_is_valid)
 use core
-use core.math.simmd as simmd
+use core.math.simd as simmd
 
 def _ENC_MAX = 9223372036854775807
 def _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -25,7 +25,7 @@ fn _b64_value(int c, bool url) int {
    def sym63 = int(c == (url ? 95 : 47))
    def valid = upper + lower + digit + sym62 + sym63
    def value = upper * (c - 65) + lower * (c - 71) +
-      digit * (c + 4) + sym62 * 62 + sym63 * 63
+   digit * (c + 4) + sym62 * 62 + sym63 * 63
    valid * (value + 1) - 1
 }
 

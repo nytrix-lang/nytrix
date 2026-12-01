@@ -169,7 +169,7 @@ fn encode(dict img) str {
    out
 }
 
-fn save(dict img, str path) Result {
+fn save(dict img, str path) any {
    "Writes a 32-bit top-left TGA through the native snapshot fast path."
    def w = int(img.get("width", 0))
    def h = int(img.get("height", 0))

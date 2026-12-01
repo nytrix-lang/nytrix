@@ -7,14 +7,13 @@
 ;; unroll/vectorize widths other than the fixed 4x f64 / 8x u32 lanes, prefetch, parallel,
 ;; avx512/neon/sve targets. lower() lists those under "ignored" instead of silently dropping them.
 ;; References:
-;; - core.math.simmd
+;; - core.math.simd
 module core.math.schedule(Schedule, tile, unroll, vectorize, parallel, prefetch, fuse, specialize, autotune, lower, schedule_target, schedule_get)
 use core
-use core.math.simmd (has_avx2, has_avx512f, has_fma, has_neon)
+use core.math.simd (has_avx2, has_avx512f, has_fma, has_neon)
 
 ;; A schedule is an association list of [key, value] pairs; tables such as "tiles" are nested
 ;; association lists. (Plain lists are used instead of dicts: nested dict writes are not value-stable.)
-
 fn schedule_get(any rec, str key, any default=nil) any {
    "Look up `key` in a schedule/association list."
    mut i = 0
@@ -101,7 +100,7 @@ fn lower(list S, str kernel) list {
    if target == "auto" { target = schedule_target() }
    mut effective = target
    if target == "avx512" {
-      ignored = ignored.append("target=avx512 (runtime has no AVX-512 kernels; using " + schedule_target() + ")")
+      ignored = ignored.append("target=avx512(runtime has no AVX-512 kernels; using " + schedule_target() + ")")
       effective = schedule_target()
    }
    if target == "sve" || target == "skylake" {

@@ -5,28 +5,19 @@
 ;; - core.math.parse
 module core.math.parse.img.png(decode, encode)
 use core
+use core.checksum as csum
 use core.dict
 use core.mem as core_mem
 use core.os
-use core.os.ffi as ffi
 use core.os.sys
 use core.os.path
 use core.math as math
 use core.math.hash as math_hash
 use core.math.parse.data.zlib as zlib
 use core.common as common
-use core.str as str
 
 mut _png_encode_level_cache = -2
-
-;; libpng is optional and only for A/B comparison (NYTRIX_C_LIB=libpng); it is bound
-;; through `dlopen` and never needed; every PNG decodes in-tree by default.
-mut _png_lib_checked = false
-mut _png_lib_ok = false
-mut _png_lib_handle = 0
-mut _png_fn_begin = 0
-mut _png_fn_finish = 0
-mut _png_fn_free = 0
+def _PNG_MAX_METADATA_BYTES = 64 * 1024 * 1024
 
 fn _png_paeth(int a, int b, int c) int {
    def p = a + b - c
@@ -61,11 +52,7 @@ fn _png_rgb_opaque32(any p, int o) int {
 }
 
 fn _copy_bytes_safe(any dst, int dst_off, any src, int src_off, int count) any {
-   mut i = 0
-   while i < count {
-      store8(dst, load8(src, src_off + i), dst_off + i)
-      i += 1
-   }
+   if count > 0 { memcpy(ptr_add(to_int(dst), dst_off), ptr_add(to_int(src), src_off), count) }
 }
 
 fn _png_chunk_is(any data, int chunk_pos, int a, int b, int c, int d) bool {
@@ -73,22 +60,6 @@ fn _png_chunk_is(any data, int chunk_pos, int a, int b, int c, int d) bool {
    load8(data, chunk_pos + 5) == b &&
    load8(data, chunk_pos + 6) == c &&
    load8(data, chunk_pos + 7) == d
-}
-
-fn _png_stop_early_enabled() bool {
-   _png_env_truthy("NY_PNG_STOP_EARLY")
-}
-
-fn _png_validate_crc_enabled() bool {
-   _png_env_truthy("NY_PNG_VALIDATE_CRC")
-}
-
-fn _png_no_decompress_enabled() bool {
-   _png_env_truthy("NY_PNG_NO_DECOMPRESS")
-}
-
-fn _png_stage_debug_enabled() bool {
-   _png_env_truthy("NY_PNG_STAGE_DEBUG")
 }
 
 fn _png_encode_level() int {
@@ -113,123 +84,10 @@ fn _png_decode_result(any pixels, int w, int h) dict {
    out
 }
 
-fn _raw_ptr(any p) any {
-   if !p { return 0 }
-   if is_int(p) { return to_int(p) }
-   p
+fn _png_free_tmp(any s) int {
+   if s { free(s) }
+   0
 }
-
-fn _png_env_truthy(str name) bool {
-   "Returns whether `name` is set to a common truthy textual value."
-   ;; `env_lower` keeps the read inside this module; a cross-module bool
-   ;; helper is not reliable on every route, and the route toggle must not
-   ;; depend on one.
-   def raw = __env_get(name)
-   if is_nil(raw) { return false }
-   def v = str.lower(raw)
-   v == "1" || v == "true" || v == "on" || v == "yes"
-}
-
-fn _png_disable_libpng() bool {
-   ;; The in-tree decoder is the default route.  libpng is for A/B comparison only:
-   ;; NYTRIX_C_LIB=libpng (or `all`) routes eligible images through it.
-   ;; The read is uncached so a process can flip it between decodes.
-   def raw = __env_get("NYTRIX_C_LIB")
-   if is_nil(raw) { return true }
-   def v = str.lower(raw)
-   !(v == "1" || v == "all" || v.contains("libpng"))
-}
-
-fn _png_has_sensitive_colorspace_chunks(any data) bool {
-   "Returns true when the PNG carries colorspace metadata that the simplified
-   libpng path would apply, but glTF sample tests expect raw texture samples."
-   if !is_str(data) || data.len < 16 { return false }
-   mut p = 8
-   while p + 8 <= data.len {
-      def length = _u32be(data, p)
-      def chunk_data = p + 8
-      def next_p = chunk_data + length + 4
-      if next_p > data.len { return false }
-      if _png_chunk_is(data, p, 105, 67, 67, 80) { return true }
-      if _png_chunk_is(data, p, 103, 65, 77, 65) {
-         if length < 4 { return true }
-         def gamma_100k = _u32be(data, chunk_data)
-         if gamma_100k != 45455 { return true }
-      }
-      if _png_chunk_is(data, p, 73, 69, 78, 68) { break }
-      p = next_p
-   }
-   false
-}
-
-fn _png_load_libpng() bool {
-   "Binds the libpng simplified API through `dlopen`, caching the result."
-   if _png_lib_checked { return _png_lib_ok }
-   _png_lib_checked = true
-   _png_lib_ok = false
-   mut lib = 0
-   if comptime { __os_name() == "linux" } {
-      lib = ffi.dlopen_checked("libpng16.so.16", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("libpng16.so", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-      if !lib { lib = ffi.dlopen_checked("libpng16", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   } elif comptime { __os_name() == "macos" } {
-      lib = ffi.dlopen_checked("libpng16.dylib", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("libpng16.16.dylib", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-      if !lib { lib = ffi.dlopen_checked("png16", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   } else {
-      lib = ffi.dlopen_checked("libpng16.dll", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
-      if !lib { lib = ffi.dlopen_checked("libpng16", "png_image_begin_read_from_memory", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()) }
-   }
-   if !lib { return false }
-   def begin_fn = ffi.dlsym(lib, "png_image_begin_read_from_memory")
-   def finish_fn = ffi.dlsym(lib, "png_image_finish_read")
-   def free_fn = ffi.dlsym(lib, "png_image_free")
-   if !begin_fn || !finish_fn || !free_fn { return false }
-   _png_lib_handle = lib
-   _png_fn_begin = begin_fn
-   _png_fn_finish = finish_fn
-   _png_fn_free = free_fn
-   _png_lib_ok = true
-   true
-}
-
-fn _png_decode_libpng(any data) any {
-   if !_png_load_libpng() { return 0 }
-   def img = zalloc(128)
-   if !img { return 0 }
-   store32(img, 1, 8)
-   def begin_ok = ffi.any3(_png_fn_begin, img, _raw_ptr(data), data.len)
-   if int(begin_ok) == 0 {
-      ffi.any1(_png_fn_free, img)
-      free(img)
-      return 0
-   }
-   def w, h = load32(img, 12), load32(img, 16)
-   if w <= 0 || h <= 0 || w > 32768 || h > 32768 {
-      ffi.any1(_png_fn_free, img)
-      free(img)
-      return 0
-   }
-   store32(img, 3, 20)
-   def pix_len = w * h * 4
-   def pix_raw = malloc(pix_len + 32)
-   if !pix_raw {
-      ffi.any1(_png_fn_free, img)
-      free(img)
-      return 0
-   }
-   def finish_ok = ffi.any5(_png_fn_finish, img, 0, pix_raw, 0, 0)
-   ffi.any1(_png_fn_free, img)
-   free(img)
-   if int(finish_ok) == 0 {
-      free(pix_raw)
-      return 0
-   }
-   def pix = init_str(pix_raw, pix_len)
-   _png_decode_result(pix, w, h)
-}
-
-fn _png_free_tmp(any s) int { 0 }
 
 fn _png_decode_result_clean(any pixels,
    int w,
@@ -263,6 +121,15 @@ fn _png_decode_fail(any msg,
    any prev_row=0,
    any cur_row=0,
    any pixels=0) any {
+   _png_free_tmp(raw)
+   _png_free_tmp(idat)
+   _png_free_tmp(palette)
+   _png_free_tmp(palette_alpha)
+   _png_free_tmp(gray_lut)
+   _png_free_tmp(palette_lut)
+   _png_free_tmp(prev_row)
+   _png_free_tmp(cur_row)
+   _png_free_tmp(pixels)
    _fail(msg)
 }
 
@@ -272,6 +139,7 @@ fn _png_build_gray_lut(int bit_depth, int trns_gray) any {
    def lut_raw = malloc(count * 4 + 32)
    if !lut_raw { return 0 }
    def lut = init_str(lut_raw, count * 4)
+   if !lut { free(lut_raw) return 0 }
    def maxv = count - 1
    mut i = 0
    while i < count {
@@ -289,6 +157,7 @@ fn _png_build_palette_lut(any palette, any palette_alpha) any {
    def lut_raw = malloc(count * 4 + 32)
    if !lut_raw { return 0 }
    def lut = init_str(lut_raw, count * 4)
+   if !lut { free(lut_raw) return 0 }
    mut i = 0
    while i < count {
       def r, g = load8(palette, i * 3), load8(palette, i * 3 + 1)
@@ -369,11 +238,7 @@ fn _png_bit_depth_error(int color_type, int bit_depth) str {
 
 fn _png_unfilter_row_8(any raw, int src_off, any cur, any prev, int stride, int bpp, int filter) bool {
    if filter == 0 {
-      mut ci = 0
-      while ci < stride {
-         store8(cur, load8(raw, src_off + ci), ci)
-         ci += 1
-      }
+      if stride > 0 { memcpy(cur, ptr_add(to_int(raw), src_off), stride) }
       return true
    }
    mut x = 0
@@ -495,16 +360,7 @@ fn _png_unfilter_raw_row_inplace(any raw, int raw_p, int stride, int bpp, int ro
 }
 
 fn _png_expand_row_rgba8(any dst, int dst_off, any src, int w) any {
-   mut i, d = 0, dst_off
-   while i < w {
-      def s = i * 4
-      store8(dst, load8(src, s), d)
-      store8(dst, load8(src, s + 1), d + 1)
-      store8(dst, load8(src, s + 2), d + 2)
-      store8(dst, load8(src, s + 3), d + 3)
-      i += 1
-      d += 4
-   }
+   if w > 0 { memcpy(ptr_add(to_int(dst), dst_off), to_int(src), w * 4) }
 }
 
 fn _png_expand_row_rgb8(any dst, int dst_off, any src, int w) any {
@@ -559,21 +415,28 @@ fn _png_expand_row_gray8_lut(any dst, int dst_off, any src, int w, any gray_lut)
    }
 }
 
-fn _png_expand_row_palette8_lut(any dst, int dst_off, any src, int w, any palette_lut) any {
+fn _png_expand_row_palette8_lut(any dst, int dst_off, any src, int w, any palette_lut) bool {
    mut i, d = 0, dst_off
    while i + 4 <= w {
-      store32(dst, load32(palette_lut, load8(src, i) * 4), d)
-      store32(dst, load32(palette_lut, load8(src, i + 1) * 4), d + 4)
-      store32(dst, load32(palette_lut, load8(src, i + 2) * 4), d + 8)
-      store32(dst, load32(palette_lut, load8(src, i + 3) * 4), d + 12)
+      def i0, i1 = load8(src, i), load8(src, i + 1)
+      def i2, i3 = load8(src, i + 2), load8(src, i + 3)
+      def count = palette_lut.len / 4
+      if i0 >= count || i1 >= count || i2 >= count || i3 >= count { return false }
+      store32(dst, load32(palette_lut, i0 * 4), d)
+      store32(dst, load32(palette_lut, i1 * 4), d + 4)
+      store32(dst, load32(palette_lut, i2 * 4), d + 8)
+      store32(dst, load32(palette_lut, i3 * 4), d + 12)
       i += 4
       d += 16
    }
    while i < w {
-      store32(dst, load32(palette_lut, load8(src, i) * 4), d)
+      def idx = load8(src, i)
+      if idx >= palette_lut.len / 4 { return false }
+      store32(dst, load32(palette_lut, idx * 4), d)
       i += 1
       d += 4
    }
+   true
 }
 
 fn _png_expand_row_gray_alpha8(any dst, int dst_off, any src, int w) any {
@@ -602,7 +465,11 @@ fn _png_decode_fast_rows8(
    }
    mut prev_row = init_str(prev_raw, stride)
    mut cur_row = init_str(cur_raw, stride)
-   if !prev_row || !cur_row { return [true, _png_decode_fail("row buffer alloc failed", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
+   if !prev_row || !cur_row {
+      if !prev_row { free(prev_raw) }
+      if !cur_row { free(cur_raw) }
+      return [true, _png_decode_fail("row buffer alloc failed", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)]
+   }
    memset(prev_row, 0, stride)
    mut y = 0
    mut raw_p = 0
@@ -623,7 +490,7 @@ fn _png_decode_fast_rows8(
          _png_expand_row_gray8_lut(pixels, dst_row, cur_row, w, gray_lut)
       } elif color_type == 3 {
          if !palette_lut { return [true, _png_decode_fail("missing palette_lut", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
-         _png_expand_row_palette8_lut(pixels, dst_row, cur_row, w, palette_lut)
+         if !_png_expand_row_palette8_lut(pixels, dst_row, cur_row, w, palette_lut) { return [true, _png_decode_fail("palette index out of range", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
       } elif color_type == 4 {
          _png_expand_row_gray_alpha8(pixels, dst_row, cur_row, w)
       } else {
@@ -654,7 +521,11 @@ fn _png_decode_packed_rows(
    }
    mut prev_row = init_str(prev_raw, stride)
    mut cur_row = init_str(cur_raw, stride)
-   if !prev_row || !cur_row { return [true, _png_decode_fail("row buffer alloc failed", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
+   if !prev_row || !cur_row {
+      if !prev_row { free(prev_raw) }
+      if !cur_row { free(cur_raw) }
+      return [true, _png_decode_fail("row buffer alloc failed", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)]
+   }
    memset(prev_row, 0, stride)
    mut y = 0
    mut raw_p = 0
@@ -675,7 +546,8 @@ fn _png_decode_packed_rows(
             if gray_lut { store32(pixels, load32(gray_lut, s * 4), dst_off) }
          } else {
             def idx = (load8(cur_row, packed_off) >> packed_shift) & packed_mask
-            if palette_lut { store32(pixels, load32(palette_lut, idx * 4), dst_off) }
+            if !palette_lut || idx >= palette_lut.len / 4 { return [true, _png_decode_fail("palette index out of range", raw, idat, palette, palette_alpha, gray_lut, palette_lut, prev_row, cur_row, pixels)] }
+            store32(pixels, load32(palette_lut, idx * 4), dst_off)
          }
          i += 1
       }
@@ -716,32 +588,62 @@ fn _join_chunks(any chunks) any {
 
 fn _png_scan_decode_chunks(any data) dict {
    mut p = 8
-   mut idat_list = list(4)
+   mut metadata = []
+   mut metadata_bytes = 0
+   mut idat_ranges = []
+   mut idat_total = 0
    mut w, h, bit_depth, color_type = 0, 0, 0, 0
    mut seen_ihdr = false
+   mut seen_plte = false
+   mut seen_trns = false
+   mut seen_idat = false
+   mut idat_ended = false
+   mut seen_iend = false
+   mut chunk_count = 0
    mut palette, palette_alpha = 0, 0
+   mut keep_palette = false
+   defer {
+      if !keep_palette {
+         _png_free_tmp(palette)
+         _png_free_tmp(palette_alpha)
+      }
+   }
    mut trns_gray, trns_r, trns_g, trns_b = -1, -1, -1, -1
    mut interlace_method = 0
    while p + 8 <= data.len {
-      def length = _u32be(data, p)
       def chunk_data = p + 8
-      def next_p = chunk_data + length + 4
-      if next_p > data.len { return {"ok": false, "error": "chunk overflow at " + to_str(p) + " len=" + to_str(length)} }
-      if _png_validate_crc_enabled() {
-         def cs_raw = malloc(length + 4 + 32)
-         if !cs_raw { return {"ok": false, "error": "out of memory validating PNG chunk"} }
-         def cs = init_str(cs_raw, length + 4)
-         store8(cs, load8(data, p + 4), 0)
-         store8(cs, load8(data, p + 5), 1)
-         store8(cs, load8(data, p + 6), 2)
-         store8(cs, load8(data, p + 7), 3)
-         if length > 0 { _copy_bytes_safe(cs, 4, data, chunk_data, length) }
-         def want_crc = math_hash.crc32(cs, 0, 0)
-         def got_crc = _u32be(data, next_p - 4)
-         if want_crc != got_crc { return {"ok": false, "error": "crc mismatch at " + to_str(p)} }
+      def length = _u32be(data, p)
+      if length < 0 || data.len - chunk_data < 4 || length > data.len - chunk_data - 4 {
+         return {"ok": false, "error": "chunk overflow at " + to_str(p) + " len=" + to_str(length)}
       }
-      if _png_chunk_is(data, p, 73, 72, 68, 82) {
-         if length < 13 { return {"ok": false, "error": "short IHDR"} }
+      def next_p = chunk_data + length + 4
+      mut type_i = 0
+      while type_i < 4 {
+         def ch = load8(data, p + 4 + type_i)
+         if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+            return {"ok": false, "error": "invalid PNG chunk type"}
+         }
+         type_i += 1
+      }
+      if (load8(data, p + 6) & 32) != 0 {
+         return {"ok": false, "error": "PNG chunk reserved bit is set"}
+      }
+      def is_ihdr = _png_chunk_is(data, p, 73, 72, 68, 82)
+      def is_plte = _png_chunk_is(data, p, 80, 76, 84, 69)
+      def is_trns = _png_chunk_is(data, p, 116, 82, 78, 83)
+      def is_idat = _png_chunk_is(data, p, 73, 68, 65, 84)
+      def is_iend = _png_chunk_is(data, p, 73, 69, 78, 68)
+      if chunk_count == 0 && !is_ihdr { return {"ok": false, "error": "IHDR must be the first chunk"} }
+      if !seen_ihdr && !is_ihdr { return {"ok": false, "error": "chunk before IHDR"} }
+      if seen_idat && !is_idat && !is_iend { idat_ended = true }
+      if is_idat && idat_ended { return {"ok": false, "error": "nonconsecutive IDAT chunks"} }
+      ;; CRC can be computed directly over the original input range; avoid
+      ;; allocating and copying every complete chunk just to validate it.
+      def want_crc = _png_chunk_crc(ptr_add(to_int(data), p + 4), length + 4)
+      def got_crc = _u32be(data, next_p - 4)
+      if want_crc != got_crc { return {"ok": false, "error": "crc mismatch at " + to_str(p)} }
+      if is_ihdr {
+         if chunk_count != 0 || seen_ihdr || length != 13 { return {"ok": false, "error": "invalid IHDR placement/length"} }
          seen_ihdr = true
          w = _u32be(data, chunk_data)
          h = _u32be(data, chunk_data + 4)
@@ -750,43 +652,80 @@ fn _png_scan_decode_chunks(any data) dict {
          def compression_method = load8(data, chunk_data + 10)
          def filter_method = load8(data, chunk_data + 11)
          interlace_method = load8(data, chunk_data + 12)
+         if w < 1 || h < 1 || w > 32768 || h > 32768 || w > 16777216 / h {
+            return {"ok": false, "error": "PNG dimensions exceed supported limits"}
+         }
          if compression_method != 0 || filter_method != 0 || (interlace_method != 0 && interlace_method != 1) { return {"ok": false, "error": "unsupported IHDR methods"} }
-         if bit_depth != 1 && bit_depth != 2 && bit_depth != 4 && bit_depth != 8 && bit_depth != 16 { return {"ok": false, "error": "unsupported bit depth " + to_str(bit_depth)} }
-      } elif _png_chunk_is(data, p, 80, 76, 84, 69) {
+         if !_png_bit_depth_ok(color_type, bit_depth) { return {"ok": false, "error": _png_bit_depth_error(color_type, bit_depth) } }
+      } elif is_plte {
+         if seen_plte || seen_trns || seen_idat || length < 3 || length > 768 || (length % 3) != 0 { return {"ok": false, "error": "invalid PLTE"} }
+         if color_type != 2 && color_type != 3 && color_type != 6 { return {"ok": false, "error": "PLTE is not valid for this color type"} }
          def palette_raw = malloc(length + 32)
          if !palette_raw { return {"ok": false, "error": "out of memory reading PNG palette"} }
          palette = init_str(palette_raw, length)
+         if !palette { free(palette_raw) return {"ok": false, "error": "out of memory reading PNG palette"} }
          if length > 0 { _copy_bytes_safe(palette, 0, data, chunk_data, length) }
-      } elif _png_chunk_is(data, p, 116, 82, 78, 83) {
+         seen_plte = true
+      } elif is_trns {
+         if seen_trns || seen_idat || (color_type == 3 && !seen_plte) { return {"ok": false, "error": "invalid tRNS placement"} }
+         seen_trns = true
          if color_type == 3 {
+            if length < 1 || length > palette.len / 3 { return {"ok": false, "error": "invalid palette tRNS length"} }
             def alpha_raw = malloc(length + 32)
             if !alpha_raw { return {"ok": false, "error": "out of memory reading PNG transparency"} }
             palette_alpha = init_str(alpha_raw, length)
+            if !palette_alpha { free(alpha_raw) return {"ok": false, "error": "out of memory reading PNG transparency"} }
             if length > 0 { _copy_bytes_safe(palette_alpha, 0, data, chunk_data, length) }
-         } elif color_type == 0 && length >= 2 {
+         } elif color_type == 0 && length == 2 {
             trns_gray = _u16be(data, chunk_data)
-         } elif color_type == 2 && length >= 6 {
+            if trns_gray >= (1 << bit_depth) { return {"ok": false, "error": "grayscale tRNS sample exceeds bit depth"} }
+         } elif color_type == 2 && length == 6 {
             trns_r, trns_g = _u16be(data, chunk_data), _u16be(data, chunk_data + 2)
             trns_b = _u16be(data, chunk_data + 4)
+            def max_sample = (1 << bit_depth) - 1
+            if trns_r > max_sample || trns_g > max_sample || trns_b > max_sample {
+               return {"ok": false, "error": "truecolor tRNS sample exceeds bit depth"}
+            }
+         } else {
+            return {"ok": false, "error": "invalid tRNS for color type"}
          }
-      } elif _png_chunk_is(data, p, 73, 68, 65, 84) {
-         def chunk_raw = malloc(length + 32)
-         if !chunk_raw { return {"ok": false, "error": "out of memory reading PNG image data"} }
-         def chunk = init_str(chunk_raw, length)
-         if length > 0 { _copy_bytes_safe(chunk, 0, data, chunk_data, length) }
-         idat_list = idat_list.append(chunk)
-      } elif _png_chunk_is(data, p, 73, 69, 78, 68) {
+      } elif is_idat {
+         if color_type == 3 && !seen_plte { return {"ok": false, "error": "missing PLTE before IDAT"} }
+         idat_ranges = idat_ranges.append([chunk_data, length])
+         if length > data.len - idat_total { return {"ok": false, "error": "PNG IDAT size overflow"} }
+         idat_total += length
+         seen_idat = true
+      } elif is_iend {
+         if !seen_idat || length != 0 || next_p != data.len { return {"ok": false, "error": "invalid IEND"} }
+         seen_iend = true
          break
+      } else {
+         ;; PNG critical chunk names have an uppercase first byte. Unknown
+         ;; critical chunks must be rejected rather than silently ignored.
+         if (load8(data, p + 4) & 32) == 0 { return {"ok": false, "error": "unknown critical PNG chunk"} }
+         def kind = _png_metadata_bytes(data,p+4,4)
+         if _png_metadata_supported(kind) {
+            if length > _PNG_MAX_METADATA_BYTES - metadata_bytes { return {"ok":false,"error":"PNG metadata exceeds 64 MiB safety limit"} }
+            def payload = _png_metadata_bytes(data,chunk_data,length)
+            if !is_str(payload) || !_png_metadata_valid(kind,payload) || _png_metadata_conflict(metadata,kind) { return {"ok":false,"error":"invalid or duplicate PNG metadata: " + kind} }
+            if (_png_metadata_early(kind) && (seen_plte || seen_idat)) || (kind=="pHYs" && seen_idat) { return {"ok":false,"error":"invalid metadata placement"} }
+            metadata = metadata.append([kind,payload])
+            metadata_bytes += length
+         }
       }
+      chunk_count += 1
       p = next_p
    }
    if !seen_ihdr { return {"ok": false, "error": "missing IHDR"} }
+   if !seen_idat || !seen_iend { return {"ok": false, "error": "missing IDAT or IEND"} }
+   if color_type == 3 && palette && palette.len / 3 > (1 << bit_depth) { return {"ok": false, "error": "PLTE exceeds indexed bit depth"} }
+   keep_palette = true
    {
-      "ok": true, "idat_list": idat_list, "width": w, "height": h,
+      "ok": true, "idat_ranges": idat_ranges, "idat_total": idat_total, "width": w, "height": h,
       "bit_depth": bit_depth, "color_type": color_type,
       "palette": palette, "palette_alpha": palette_alpha,
       "trns_gray": trns_gray, "trns_r": trns_r, "trns_g": trns_g, "trns_b": trns_b,
-      "interlace_method": interlace_method
+      "interlace_method": interlace_method, "metadata": metadata
    }
 }
 
@@ -805,6 +744,27 @@ fn _png_join_idat_list(any idat_list) any {
       ci += 1
    }
    idat
+}
+
+fn _png_join_idat_ranges(any data, any ranges, int total) any {
+   if total <= 0 { return "" }
+   def raw = malloc(total + 32)
+   if !raw { return 0 }
+   def out = init_str(raw, total)
+   if !out { free(raw) return 0 }
+   mut dst_off = 0
+   mut i = 0
+   while i < ranges.len {
+      def span = ranges[i]
+      def src_off, count = int(span[0]), int(span[1])
+      if count > 0 {
+         _copy_bytes_safe(out, dst_off, data, src_off, count)
+         dst_off += count
+      }
+      i += 1
+   }
+   if dst_off != total { free(out) return 0 }
+   out
 }
 
 fn _png_decode_stride(int w, int channels, int bit_depth, int bytes_per_sample) int {
@@ -831,19 +791,14 @@ fn _png_copy_raw(any raw_src, int raw_len) any {
 }
 
 fn _png_decode_raw_payload(any idat, int expect_raw, any palette=0, any palette_alpha=0) any {
-   if _png_no_decompress_enabled() { return 0 }
-   def raw_src = zlib.decompress_zlib_limit(idat, expect_raw)
+   def raw_src = zlib.decompress_zlib_exact(idat, expect_raw)
    if !raw_src { return _png_decode_fail("zlib decompress failed/empty", raw_src, idat, palette, palette_alpha) }
    def raw_len = raw_src.len
    if raw_len == 0 || len(zlib.error()) > 0 { return _png_decode_fail("zlib decompress failed/empty", raw_src, idat, palette, palette_alpha) }
-   if raw_len < expect_raw { return _png_decode_fail("zlib output too short", raw_src, idat, palette, palette_alpha) }
-   def raw = _png_copy_raw(raw_src, raw_len)
-   if !raw { return _png_decode_fail("raw buffer alloc failed", raw_src, idat, palette, palette_alpha) }
-   if _png_stage_debug_enabled() {
-      print("[png] stage: after decompress raw_len=" + to_str(raw_len) + " expect=" + to_str(expect_raw))
-      print("[png] stage: raw0=" + to_str(load8(raw, 0)) + " raw1=" + to_str(load8(raw, 1)) + " raw2=" + to_str(load8(raw, 2)) + " raw3=" + to_str(load8(raw, 3)))
-   }
-   raw
+   if raw_len != expect_raw { return _png_decode_fail("zlib output size mismatch", raw_src, idat, palette, palette_alpha) }
+   ;; zlib already returns an owned, NUL-terminated output buffer. Re-copying
+   ;; every inflated byte doubled peak raw-image memory and added a full pass.
+   raw_src
 }
 
 fn _png_decode_luts(int color_type,
@@ -888,12 +843,10 @@ fn _png_try_fast_decode_paths(any raw,
    any gray_lut,
    any palette_lut) list {
    if interlace_method == 0 && bit_depth == 8 {
-      if _png_stage_debug_enabled() { print("[png] stage: fast path") }
       def fast8 = _png_decode_fast_rows8(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, color_type, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut)
       if fast8.get(0, false) { return [true, fast8.get(1, 0)] }
    }
    if interlace_method == 0 && bit_depth < 8 && (color_type == 0 || color_type == 3) {
-      if _png_stage_debug_enabled() { print("[png] stage: packed fast path") }
       def packed = _png_decode_packed_rows(raw, raw_len, pixels, w, h, stride, bit_depth, color_type, idat, palette, palette_alpha, gray_lut, palette_lut)
       if packed.get(0, false) { return [true, packed.get(1, 0)] }
    }
@@ -913,18 +866,6 @@ fn _png_row_bytes_per_pixel(int channels, int bit_depth, int bytes_per_sample) i
    def bpp = channels * bytes_per_sample
    if bpp < 1 { return 1 }
    bpp
-}
-
-fn _png_is_16bit(any data) bool {
-   "Returns true when the IHDR declares 16-bit samples."
-   if !is_str(data) || data.len < 33 { return false }
-   if !_png_chunk_is(data, 8, 73, 72, 68, 82) { return false }
-   load8(data, 24) == 16
-}
-
-fn _png_route_note() str {
-   "Names the active decode route in fail-closed diagnostics."
-   " (pure-Ny PNG decoder; libpng route disabled or unavailable)"
 }
 
 fn _png_pixel_ctx(
@@ -953,12 +894,13 @@ fn _png_write_pixel(any pixels, int dst_off, any raw, int src_off, int packed_id
       if color_type == 0 {
          if gray_lut { store32(pixels, load32(gray_lut, packed_idx * 4), dst_off) }
       } elif color_type == 3 {
-         if palette_lut { store32(pixels, load32(palette_lut, packed_idx * 4), dst_off) }
+         if !palette_lut || packed_idx >= palette_lut.len / 4 { return -1 }
+         store32(pixels, load32(palette_lut, packed_idx * 4), dst_off)
       }
       return 0
    }
    if bit_depth == 16 {
-      ;; 16-bit samples keep their high byte so both routes agree on samples.
+      ;; 16-bit samples keep their high byte when reducing to RGBA8.
       if color_type == 2 {
          def r, g = load8(raw, src_off), load8(raw, src_off + 2)
          def b, a = load8(raw, src_off + 4), 255
@@ -998,8 +940,11 @@ fn _png_write_pixel(any pixels, int dst_off, any raw, int src_off, int packed_id
       def v = load8(raw, src_off)
       store32(pixels, v | (v << 8) | (v << 16) | (load8(raw, src_off + 1) << 24), dst_off)
    } elif color_type == 3 {
-      if palette_lut { store32(pixels, load32(palette_lut, load8(raw, src_off) * 4), dst_off) }
+      def idx = load8(raw, src_off)
+      if !palette_lut || idx >= palette_lut.len / 4 { return -1 }
+      store32(pixels, load32(palette_lut, idx * 4), dst_off)
    }
+   0
 }
 
 fn _png_write_row(any pixels, int w, int y, any raw, int raw_p, list ctx) any {
@@ -1017,13 +962,13 @@ fn _png_write_row(any pixels, int w, int y, any raw, int raw_p, list ctx) any {
       } else {
          src_off = raw_p + i * channels * bytes_per_sample
       }
-      _png_write_pixel(pixels, (y * w + i) * 4, raw, src_off, packed_idx, ctx)
+      if _png_write_pixel(pixels, (y * w + i) * 4, raw, src_off, packed_idx, ctx) != 0 { return false }
       i += 1
    }
+   true
 }
 
 fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha) any {
-   if _png_stage_debug_enabled() { print("[png] stage: interlace path") }
    def w = int(ctx.get(0, 0))
    def h = int(ctx.get(1, 0))
    def channels = int(ctx.get(2, 1))
@@ -1060,7 +1005,7 @@ fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, 
                }
                def dst_y = y0 + py * ystep
                def dst_x = x0 + px * xstep
-               _png_write_pixel(pixels, (dst_y * w + dst_x) * 4, raw, src_off, packed_idx, ctx)
+               if _png_write_pixel(pixels, (dst_y * w + dst_x) * 4, raw, src_off, packed_idx, ctx) != 0 { return _png_decode_fail("palette index out of range", raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
                px += 1
             }
             raw_p += pass_stride
@@ -1069,8 +1014,7 @@ fn _png_decode_adam7_rows(any raw, int raw_len, any pixels, list ctx, any idat, 
       }
       pi += 1
    }
-   if _png_stage_debug_enabled() { print("[png] stage: final return") }
-   _png_decode_result(pixels, w, h)
+   _png_decode_result_clean(pixels, w, h, raw, idat, gray_lut, palette_lut, palette, palette_alpha)
 }
 
 fn _png_decode_flat_rows(any raw, int raw_len, any pixels, list ctx, any idat, any palette, any palette_alpha) any {
@@ -1089,33 +1033,132 @@ fn _png_decode_flat_rows(any raw, int raw_len, any pixels, list ctx, any idat, a
    while y < h {
       if raw_p >= raw_len { return _png_decode_fail("raw underrun before row " + to_str(y), raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
       def filter = load8(raw, raw_p)
-      if _png_stage_debug_enabled() && bit_depth < 8 && color_type == 3 && y < 8 { print("[png] row=" + to_str(y) + " raw_p=" + to_str(raw_p) + " filter=" + to_str(filter) + " stride=" + to_str(stride)) }
       raw_p += 1
       if raw_p + stride > raw_len { return _png_decode_fail("raw underrun row payload " + to_str(y), raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
       if !_png_unfilter_raw_row_inplace(raw, raw_p, stride, bytes_per_pixel, y, filter) { return _png_decode_fail("unsupported filter " + to_str(filter), raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
-      _png_write_row(pixels, w, y, raw, raw_p, ctx)
+      if !_png_write_row(pixels, w, y, raw, raw_p, ctx) { return _png_decode_fail("palette index out of range", raw, idat, palette, palette_alpha, gray_lut, palette_lut, 0, 0, pixels) }
       raw_p += stride
       y += 1
    }
-   if _png_stage_debug_enabled() { print("[png] stage: final return") }
-   _png_decode_result(pixels, w, h)
+   _png_decode_result_clean(pixels, w, h, raw, idat, gray_lut, palette_lut, palette, palette_alpha)
+}
+
+;; Binary chunks may contain embedded NULs: do not use text slicing.
+fn _png_metadata_bytes(any data,int offset,int count) any {
+   if count < 0 || count > _PNG_MAX_METADATA_BYTES { return 0 }
+   def mem = malloc(count+32)
+   if !mem { return 0 }
+   def payload = init_str(mem,count)
+   _copy_bytes_safe(payload,0,data,offset,count)
+   payload
+}
+
+fn _png_metadata_inflate(any payload,int offset,bool profile) bool {
+   if offset>=payload.len { return false }
+   def compressed = _png_metadata_bytes(payload,offset,payload.len-offset)
+   if !compressed { return false }
+   defer { free(compressed) }
+   ;; Bound ancillary decompression separately from pixel storage.
+   def raw = zlib.decompress_zlib_exact(compressed,_PNG_MAX_METADATA_BYTES)
+   if zlib.error().len != 0 { return false }
+   if !is_str(raw) { return false }
+   defer { free(raw) }
+   if !profile { return true }
+   if raw.len<132 || _u32be(raw,0)!=raw.len { return false }
+   if _u32be(raw,36)!=1633907568 { return false } ;; acsp
+   def tags = _u32be(raw,128)
+   if tags>(raw.len-132)/12 { return false }
+   mut i=0
+   while i<tags {
+      def at=132+12*i
+      def off=_u32be(raw,at+4)
+      def size=_u32be(raw,at+8)
+      if size==0 || off<132+12*tags || (off&3)!=0 || off>raw.len || size>raw.len-off { return false }
+      mut j=0
+      while j<i {
+         def prior=132+12*j
+         def prior_off=_u32be(raw,prior+4)
+         def prior_size=_u32be(raw,prior+8)
+         ;; ICC permits exact shared tag data, but partial overlap makes
+         ;; independently addressable tag values ambiguous.
+         if off<prior_off+prior_size && prior_off<off+size && (off!=prior_off || size!=prior_size) { return false }
+         j+=1
+      }
+      i+=1
+   }
+   true
+}
+
+;; Validate the fixed-size metadata and the common keyword/compression prefix.
+fn _png_metadata_valid(any kind, any payload) bool {
+   def n = payload.len
+   if kind == "gAMA" { return n == 4 && _u32be(payload,0)>0 }
+   if kind == "cHRM" { return n == 32 }
+   if kind == "sRGB" { return n == 1 && load8(payload,0)<=3 }
+   if kind == "pHYs" { return n == 9 && load8(payload,8)<=1 }
+   if kind == "tIME" {
+      return n == 7 && load8(payload,2)>=1 && load8(payload,2)<=12 && load8(payload,3)>=1 && load8(payload,3)<=31 && load8(payload,4)<24 && load8(payload,5)<60 && load8(payload,6)<=60
+   }
+   mut k = 0
+   while k<n && k<80 && load8(payload,k)!=0 {
+      def ch=load8(payload,k)
+      if ch<32 || (ch>=127 && ch<161) { return false }
+      if ch==32 && (k==0 || load8(payload,k-1)==32) { return false }
+      k+=1
+   }
+   if k<1 || k>79 || k>=n || load8(payload,k)!=0 || load8(payload,k-1)==32 { return false }
+   if kind=="tEXt" { return true }
+   if kind=="iTXt" {
+      if k+4>=n || load8(payload,k+1)>1 || load8(payload,k+2)!=0 { return false }
+      mut pos=k+3
+      while pos<n && load8(payload,pos)!=0 { pos+=1 }
+      if pos>=n { return false }
+      pos+=1
+      while pos<n && load8(payload,pos)!=0 { pos+=1 }
+      if pos>=n { return false }
+      if load8(payload,k+1)==1 { return _png_metadata_inflate(payload,pos+1,false) }
+      return true
+   }
+   if k+2>=n || load8(payload,k+1)!=0 { return false }
+   _png_metadata_inflate(payload,k+2,kind=="iCCP")
+}
+
+fn _png_metadata_early(any kind) bool {
+   kind=="gAMA" || kind=="cHRM" || kind=="sRGB" || kind=="iCCP"
+}
+
+fn _png_metadata_unique(any kind) bool {
+   kind!="tEXt" && kind!="zTXt" && kind!="iTXt"
+}
+
+fn _png_metadata_conflict(list metadata, any kind) bool {
+   mut i=0
+   while i<metadata.len {
+      def old=metadata.get(i).get(0)
+      if (old==kind && _png_metadata_unique(kind)) || (old=="sRGB" && kind=="iCCP") || (old=="iCCP" && kind=="sRGB") { return true }
+      i+=1
+   }
+   false
+}
+
+fn _png_metadata_supported(any kind) bool {
+   kind == "tEXt" || kind == "zTXt" || kind == "iTXt" || kind == "pHYs" || kind == "gAMA" || kind == "cHRM" || kind == "sRGB" || kind == "iCCP" || kind == "tIME"
+}
+
+fn _png_attach_metadata(any result, any scan) any {
+   if is_dict(result) { result["metadata"] = scan.get("metadata",[]) }
+   result
 }
 
 fn decode(any data) any {
    "Decodes PNG bytes into an image dict with RGBA8 pixel data.
-   16-bit sources are always decoded by the in-tree path so both routes share
-   one sample convention: the high byte of each 16-bit channel. Every other
-   depth matches the libpng route byte for byte."
+   16-bit samples are reduced to their high byte; colorspace metadata does not alter samples."
    if !is_str(data) || data.len < 8 { return _fail("bad input type/size") }
    if !_png_signature_ok(data) { return _fail("bad signature") }
-   if _png_stop_early_enabled() { return 0 }
-   if !_png_disable_libpng() && !_png_has_sensitive_colorspace_chunks(data) && !_png_is_16bit(data) {
-      def fast = _png_decode_libpng(data)
-      if fast { return fast }
-   }
    def scan = _png_scan_decode_chunks(data)
    if !scan.get("ok", false) { return _fail(to_str(scan.get("error", "bad chunks"))) }
-   def idat_list = scan.get("idat_list", [])
+   def idat_ranges = scan.get("idat_ranges", [])
+   def idat_total = int(scan.get("idat_total", 0))
    def w = int(scan.get("width", 0))
    def h = int(scan.get("height", 0))
    def bit_depth = int(scan.get("bit_depth", 0))
@@ -1128,16 +1171,21 @@ fn decode(any data) any {
    def trns_b = int(scan.get("trns_b", -1))
    def interlace_method = int(scan.get("interlace_method", 0))
    if color_type == 3 && (!palette || palette.len == 0) { return _fail("missing PLTE for palette image") }
-   if _png_color_channels(color_type) > 0 && !_png_bit_depth_ok(color_type, bit_depth) { return _fail(_png_bit_depth_error(color_type, bit_depth) + _png_route_note()) }
-   mut idat = _png_join_idat_list(idat_list)
+   if _png_color_channels(color_type) > 0 && !_png_bit_depth_ok(color_type, bit_depth) { return _fail(_png_bit_depth_error(color_type, bit_depth)) }
+   mut idat = _png_join_idat_ranges(data, idat_ranges, idat_total)
+   if !idat {
+      _png_free_tmp(palette)
+      _png_free_tmp(palette_alpha)
+      return _fail("IDAT allocation failed")
+   }
    if idat.len == 0 {
       _png_free_tmp(palette)
       _png_free_tmp(palette_alpha)
       return _fail("missing IDAT")
    }
    def channels = _png_color_channels(color_type)
-   if channels == 0 { return _png_decode_fail("unsupported color type " + to_str(color_type) + _png_route_note(), 0, idat, palette, palette_alpha) }
-   if bit_depth < 8 && color_type != 0 && color_type != 3 { return _png_decode_fail("packed depth with unsupported color type" + _png_route_note(), 0, idat, palette, palette_alpha) }
+   if channels == 0 { return _png_decode_fail("unsupported color type " + to_str(color_type), 0, idat, palette, palette_alpha) }
+   if bit_depth < 8 && color_type != 0 && color_type != 3 { return _png_decode_fail("packed depth with unsupported color type", 0, idat, palette, palette_alpha) }
    def bytes_per_sample = (bit_depth == 16) ? 2 : 1
    mut bytes_per_pixel = channels * bytes_per_sample
    if bytes_per_pixel < 1 { bytes_per_pixel = 1 }
@@ -1150,7 +1198,10 @@ fn decode(any data) any {
    def pixels_raw = malloc(w * h * 4 + 32)
    if !pixels_raw { return _png_decode_fail("pixel buffer alloc failed", raw, idat, palette, palette_alpha) }
    def pixels = init_str(pixels_raw, w * h * 4)
-   if !pixels { return _png_decode_fail("pixel buffer alloc failed", raw, idat, palette, palette_alpha) }
+   if !pixels {
+      free(pixels_raw)
+      return _png_decode_fail("pixel buffer alloc failed", raw, idat, palette, palette_alpha)
+   }
    memset(pixels, 0, w * h * 4)
    def luts = _png_decode_luts(color_type, bit_depth, trns_gray, palette, palette_alpha, raw, idat, pixels)
    if !luts.get(0, false) { return luts.get(1, 0) }
@@ -1159,27 +1210,13 @@ fn decode(any data) any {
    palette = luts.get(4, 0)
    palette_alpha = luts.get(5, 0)
    def fast_decode = _png_try_fast_decode_paths(raw, raw_len, pixels, w, h, stride, bytes_per_pixel, bit_depth, color_type, interlace_method, trns_r, trns_g, trns_b, idat, palette, palette_alpha, gray_lut, palette_lut)
-   if fast_decode.get(0, false) { return fast_decode.get(1, 0) }
+   if fast_decode.get(0, false) { return _png_attach_metadata(fast_decode.get(1, 0),scan) }
    def ctx = _png_pixel_ctx(w, h, channels, bytes_per_sample, bytes_per_pixel, bit_depth, color_type, trns_gray, trns_r, trns_g, trns_b, gray_lut, palette_lut)
-   if interlace_method == 1 { return _png_decode_adam7_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha) }
-   _png_decode_flat_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha)
+   if interlace_method == 1 { return _png_attach_metadata(_png_decode_adam7_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha),scan) }
+   _png_attach_metadata(_png_decode_flat_rows(raw, raw_len, pixels, ctx, idat, palette, palette_alpha),scan)
 }
 
-fn _png_chunk_crc(ptr chunk, int count) int {
-   mut int crc = 4294967295
-   mut int i = 0
-   while i < count {
-      crc = crc ^ load8(chunk, i)
-      mut int bit = 0
-      while bit < 8 {
-         if (crc & 1) != 0 { crc = (crc >> 1) ^ 3988292384 }
-         else { crc = crc >> 1 }
-         bit += 1
-      }
-      i += 1
-   }
-   (crc ^ 4294967295) & 4294967295
-}
+fn _png_chunk_crc(ptr chunk, int count) int { csum.crc32_raw(0, int(chunk), count) }
 
 fn _make_chunk(any chunk_type, any data) any {
    def length = data.len
@@ -1198,42 +1235,152 @@ fn _make_chunk(any chunk_type, any data) any {
    res
 }
 
+fn _png_encode_rows(any pixels, any raw, int w, int h, int ch, int depth, int interlace, int filter) bool {
+   def sample_bytes = (depth == 16) ? 2 : 1
+   def bpp = ch * sample_bytes
+   def max_stride = _png_decode_stride(w, ch, depth, sample_bytes)
+   def cur = malloc(max_stride + 32)
+   def prev = malloc(max_stride + 32)
+   if !cur || !prev {
+      if cur { free(cur) }
+      if prev { free(prev) }
+      return false
+   }
+   defer { free(cur) free(prev) }
+   mut off = 0
+   mut pi = 0
+   while pi < ((interlace == 1) ? 7 : 1) {
+      def params = (interlace == 1) ? _png_adam7_pass_params(pi) : [0, 0, 1, 1]
+      def x0, y0 = int(params.get(0)), int(params.get(1))
+      def xs, ys = int(params.get(2)), int(params.get(3))
+      def pw = _png_adam7_pass_w(w, x0, xs)
+      def ph = _png_adam7_pass_h(h, y0, ys)
+      def stride = _png_decode_stride(pw, ch, depth, sample_bytes)
+      if pw > 0 && ph > 0 {
+         memset(prev, 0, stride)
+         mut y = 0
+         while y < ph {
+            memset(cur, 0, stride)
+            mut x = 0
+            while x < pw {
+               def src = ((y0 + y * ys) * w + x0 + x * xs) * bpp
+               if depth < 8 {
+                  def v = load8(pixels, src)
+                  if v >= (1 << depth) { return false }
+                  def bit = x * depth
+                  def at = bit / 8
+                  store8(cur, load8(cur, at) | (v << (8 - depth - (bit % 8))), at)
+               } else { _copy_bytes_safe(cur, x * bpp, pixels, src, bpp) }
+               x += 1
+            }
+            ;; Choose the filter with the smallest sum of signed residual magnitudes.
+            mut best = filter
+            if filter == -1 {
+               mut score_best = 2147483647
+               mut f = 0
+               while f <= 4 {
+                  mut score = 0
+                  mut i = 0
+                  while i < stride {
+                     def v = _png_encode_residual(cur, prev, i, bpp, f)
+                     score += (v < 128) ? v : 256 - v
+                     i += 1
+                  }
+                  if score < score_best { score_best = score best = f }
+                  f += 1
+               }
+            }
+            store8(raw, best, off)
+            mut i = 0
+            while i < stride {
+               store8(raw, _png_encode_residual(cur, prev, i, bpp, best), off + 1 + i)
+               i += 1
+            }
+            _copy_bytes_safe(prev, 0, cur, 0, stride)
+            off += stride + 1
+            y += 1
+         }
+      }
+      pi += 1
+   }
+   off == raw.len
+}
+
+fn _png_encode_residual(any cur, any prev, int i, int bpp, int filter) int {
+   def a = (i >= bpp) ? load8(cur, i - bpp) : 0
+   def b = load8(prev, i)
+   def c = (i >= bpp) ? load8(prev, i - bpp) : 0
+   mut pred = 0
+   if filter == 1 { pred = a }
+   elif filter == 2 { pred = b }
+   elif filter == 3 { pred = (a + b) / 2 }
+   elif filter == 4 { pred = _png_paeth(a, b, c) }
+   (load8(cur, i) - pred) & 255
+}
+
 fn encode(any img) any {
-   "Encodes encode."
-   if !img { return 0 }
-   def w, h = img.get("width"), img.get("height")
-   def pixels = img.get("data")
-   if !w || !h || !pixels { return 0 }
-   def int ch = int(img.get("channels", img.get("bpp", 4)))
-   if ch != 3 && ch != 4 { return 0 }
-   mut int color_type = 2
-   if ch == 4 { color_type = 6 }
+   "Encodes PNG; sub-byte input uses one unscaled sample/index per byte, 16-bit input is big-endian. Optional palette (RGB bytes), transparency (PNG tRNS bytes), interlace (0/1), filter (-1 adaptive or 0..4)."
+   if !is_dict(img) { return 0 }
+   def w, h = img.get("width", 0), img.get("height", 0)
+   def pixels = img.get("data", 0)
+   if !is_int(w) || !is_int(h) { return 0 }
+   if w < 1 || h < 1 || w > 32768 || h > 32768 || w * h > 16777216 || (!is_str(pixels) && !is_bytes(pixels)) { return 0 }
+   def ch = img.get("channels", img.get("bpp", 4))
+   def bit_depth = img.get("bit_depth", 8)
+   def interlace = img.get("interlace", 0)
+   def filter = img.get("filter", -1)
+   if !is_int(ch) || !is_int(bit_depth) || !is_int(interlace) || !is_int(filter) { return 0 }
+   if ch < 1 || ch > 4 || interlace < 0 || interlace > 1 || filter < -1 || filter > 4 { return 0 }
+   def palette = img.get("palette", 0)
+   def trns = img.get("transparency", 0)
+   mut color_type = 0
+   if ch == 2 { color_type = 4 }
+   elif ch == 3 { color_type = 2 }
+   elif ch == 4 { color_type = 6 }
+   if palette {
+      if ch != 1 || !is_str(palette) || palette.len < 3 || palette.len > 768 || palette.len % 3 != 0 { return 0 }
+      color_type = 3
+   }
+   if !_png_bit_depth_ok(color_type, bit_depth) { return 0 }
+   def bytes_per_sample = (bit_depth == 16) ? 2 : 1
+   if pixels.len != w * h * ch * bytes_per_sample { return 0 }
+   if color_type == 3 {
+      if palette.len / 3 > (1 << bit_depth) { return 0 }
+      mut i = 0
+      while i < pixels.len {
+         if load8(pixels, i) >= palette.len / 3 { return 0 }
+         i += 1
+      }
+   }
+   if trns {
+      if !is_str(trns) { return 0 }
+      if color_type == 3 {
+         if trns.len < 1 || trns.len > palette.len / 3 { return 0 }
+      } elif color_type == 0 || color_type == 2 {
+         if trns.len != ch * 2 { return 0 }
+         mut i = 0
+         while i < trns.len {
+            if _u16be(trns, i) >= (1 << bit_depth) { return 0 }
+            i += 2
+         }
+      } else { return 0 }
+   }
    def ihdr_p = malloc(13 + 32)
    if !ihdr_p { return 0 }
    def ihdr = init_str(ihdr_p, 13)
    _s32be(ihdr, w, 0)
    _s32be(ihdr, h, 4)
-   store8(ihdr, 8, 8)
+   store8(ihdr, bit_depth, 8)
    store8(ihdr, color_type, 9)
    store8(ihdr, 0, 10)
    store8(ihdr, 0, 11)
-   store8(ihdr, 0, 12)
-   def stride = w * ch
-   def raw_size = h * (stride + 1)
+   store8(ihdr, interlace, 12)
+   def stride = _png_decode_stride(w, ch, bit_depth, bytes_per_sample)
+   def raw_size = _png_expected_raw(w, h, ch, bytes_per_sample, stride, interlace, bit_depth)
    def raw_p = malloc(raw_size + 32)
-   if !raw_p {
-      _png_free_tmp(ihdr)
-      return 0
-   }
+   if !raw_p { free(ihdr) return 0 }
    def raw = init_str(raw_p, raw_size)
-   mut y = 0
-   while y < h {
-      def row_start = y * (stride + 1)
-      def src_off = y * stride
-      store8(raw, 0, row_start)
-      _copy_bytes_safe(raw, row_start + 1, pixels, src_off, stride)
-      y += 1
-   }
+   if !_png_encode_rows(pixels, raw, w, h, ch, bit_depth, interlace, filter) { free(raw) free(ihdr) return 0 }
    def compressed = zlib.compress_zlib(raw, _png_encode_level())
    if !compressed || compressed.len == 0 {
       _png_free_tmp(ihdr)
@@ -1241,39 +1388,47 @@ fn encode(any img) any {
       return 0
    }
    def ihdr_chunk = _make_chunk("IHDR", ihdr)
+   def plte_chunk = palette ? _make_chunk("PLTE", palette) : ""
+   def trns_chunk = trns ? _make_chunk("tRNS", trns) : ""
    def idat_chunk = _make_chunk("IDAT", compressed)
    def iend_chunk = _make_chunk("IEND", "")
-   if !ihdr_chunk || !idat_chunk || !iend_chunk {
-      _png_free_tmp(ihdr)
-      _png_free_tmp(raw)
-      _png_free_tmp(ihdr_chunk)
-      _png_free_tmp(idat_chunk)
-      _png_free_tmp(iend_chunk)
-      return 0
+   _png_free_tmp(ihdr)
+   _png_free_tmp(raw)
+   if !ihdr_chunk || !idat_chunk || !iend_chunk || (palette && !plte_chunk) || (trns && !trns_chunk) { return 0 }
+   mut chunks = [ihdr_chunk]
+   def metadata = img.get("metadata",[])
+   if !is_list(metadata) { return 0 }
+   mut accepted = []
+   mut mi = 0
+   while mi < metadata.len {
+      def entry = metadata.get(mi)
+      if !is_list(entry) || entry.len != 2 { return 0 }
+      def kind = entry.get(0)
+      def payload = entry.get(1)
+      if !is_str(kind) || !_png_metadata_supported(kind) || !is_str(payload) { return 0 }
+      if !_png_metadata_valid(kind,payload) || _png_metadata_conflict(accepted,kind) { return 0 }
+      accepted = accepted.append(entry)
+      def chunk = _make_chunk(kind,payload)
+      if !chunk { return 0 }
+      chunks = chunks.append(chunk)
+      mi += 1
    }
-   def total_file_len = 8 + ihdr_chunk.len + idat_chunk.len + iend_chunk.len
+   chunks = chunks.append(plte_chunk).append(trns_chunk).append(idat_chunk).append(iend_chunk)
+   mut total_file_len = 8
+   mut i = 0
+   while i < chunks.len { total_file_len += chunks.get(i).len i += 1 }
    def final_p = malloc(total_file_len + 32)
-   if !final_p {
-      _png_free_tmp(ihdr)
-      _png_free_tmp(raw)
-      _png_free_tmp(ihdr_chunk)
-      _png_free_tmp(idat_chunk)
-      _png_free_tmp(iend_chunk)
-      return 0
-   }
+   if !final_p { return 0 }
    def res = init_str(final_p, total_file_len)
    _copy_bytes_safe(res, 0, "\x89PNG\r\n\x1a\n", 0, 8)
    mut off = 8
-   _copy_bytes_safe(res, off, ihdr_chunk, 0, ihdr_chunk.len)
-   off += ihdr_chunk.len
-   _copy_bytes_safe(res, off, idat_chunk, 0, idat_chunk.len)
-   off += idat_chunk.len
-   _copy_bytes_safe(res, off, iend_chunk, 0, iend_chunk.len)
-   _png_free_tmp(ihdr)
-   _png_free_tmp(raw)
-   _png_free_tmp(ihdr_chunk)
-   _png_free_tmp(idat_chunk)
-   _png_free_tmp(iend_chunk)
+   i = 0
+   while i < chunks.len {
+      def chunk = chunks.get(i)
+      _copy_bytes_safe(res, off, chunk, 0, chunk.len)
+      off += chunk.len
+      i += 1
+   }
    res
 }
 

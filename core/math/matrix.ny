@@ -24,7 +24,7 @@ module core.math.matrix(Matrix, is_matrix, mat_new, mat_get, mat_set, mat_mul, m
    _matrix_rows, _matrix_cols, _matrix_data, _matrix_get, _matrix_set)
 use core
 use core.os (env)
-use core.math.simmd (f64_gemm_ex_ptr)
+use core.math.simd (f64_gemm_ex_ptr)
 use core.math.autotune (autotune_lookup_gemm, autotune_gemm_shape)
 use core.str as str
 use core.math.big
@@ -422,7 +422,7 @@ fn _mat_all_float(any m) bool {
 }
 
 fn _mat_to_f64(any m) any {
-   "Copy a float matrix into a contiguous row-major f64 buffer (caller frees)."
+   "Copy a float matrix into a contiguous row-major f64 buffer(caller frees)."
    def data = _matrix_data(m)
    def rows = _matrix_rows(m)
    def cols = _matrix_cols(m)
@@ -441,7 +441,7 @@ fn _mat_to_f64(any m) any {
 }
 
 fn _matmul_f64x2_ex(ptr a, ptr b, ptr c, int m, int n, int k, any bias, bool relu) ptr {
-   "Packed 6x8 AVX2/FMA GEMM on contiguous row-major buffers with the tuned (kc, mc) schedule and an optional fused bias/ReLU epilogue."
+   "Packed 6x8 AVX2/FMA GEMM on contiguous row-major buffers with the tuned(kc, mc) schedule and an optional fused bias/ReLU epilogue."
    if env("NY_SIMMD_AUTOTUNE") != nil && m * n * k >= 4096 { autotune_gemm_shape(m, n, k) }
    def sch = autotune_lookup_gemm(m, n, k)
    def cfg = malloc(32)
@@ -458,7 +458,7 @@ fn _matmul_f64x2_ex(ptr a, ptr b, ptr c, int m, int n, int k, any bias, bool rel
 }
 
 fn _matmul_f64x2(ptr a, ptr b, ptr c, int m, int n, int k) ptr {
-   "Row-major f64 GEMM C(m x n) = A(m x k) * B(k x n) on contiguous buffers (packed AVX2/FMA kernel, tuned schedule)."
+   "Row-major f64 GEMM C(m x n) = A(m x k) * B(k x n) on contiguous buffers(packed AVX2/FMA kernel, tuned schedule)."
    _matmul_f64x2_ex(a, b, c, m, n, k, nil, false)
 }
 

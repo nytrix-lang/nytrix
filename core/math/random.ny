@@ -8,7 +8,7 @@ use core.math
 use core.reflect
 use core.math.float
 use core.math.float as flt
-use core.math.simmd as simmd
+use core.math.simd as simmd
 
 fn rand() int {
    "Return a random 63-bit positive integer using the global system RNG."

@@ -101,8 +101,9 @@ fn format_model(item, any catalog=0) dict {
       display = ospath.basename(raw)
    }
    def low = str.lower(display)
-   if str.endswith(low, ".gltf") { display = str.str_slice(display, 0, display.len - 5) }
-   elif str.endswith(low, ".glb") { display = str.str_slice(display, 0, display.len - 4) }
+   def ulen = str.utf8_len(display)
+   if str.endswith(low, ".gltf") { display = str.str_slice(display, 0, ulen - 5) }
+   elif str.endswith(low, ".glb") { display = str.str_slice(display, 0, ulen - 4) }
    if str.strip(to_str(display)).len == 0 { display = raw }
    {"display": display, "spec": spec_path}
 }

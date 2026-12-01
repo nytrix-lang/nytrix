@@ -8,7 +8,7 @@
 module core.math.factorization.pollard(pollard_rho, pollard_brent, pollard_brent_report, pollard_rho_iter, pollard_pm1, pollard_pm1_report, pollard_pm1_stage2, pollard_pm1_stage2_report, pollard_p1, pollard_p1_report, williams_pp1, williams_pp1_report, squfof, squfof_report, lehman_factor, lehman_factor_report, pollard_strassen, pollard_strassen_report, batch_gcd_factor_report, batch_gcd_factor, batch_gcd_tree_factor_report, batch_gcd_tree_factor, full_factorization_rho)
 use core.math.integer (igcd)
 use core.math.nt
-use core.math.simmd as simmd
+use core.math.simd as simmd
 use core.math.number.lucas
 use core.math.factorization.fermat as fermat
 use core.os.clock (ticks)

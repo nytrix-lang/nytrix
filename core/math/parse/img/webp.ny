@@ -18,9 +18,9 @@ fn encode(any img) any {
    vp8.encode_lossless(img)
 }
 
-fn encode_lossy(any img) any {
-   "Encodes the currently supported baseline lossy VP8 keyframe subset."
-   vp8.encode(img,vp8.coeff_update_probs())
+fn encode_lossy(any img, int quality=75) any {
+   "Encodes RGBA8 images as lossy VP8(quality 0..100)."
+   vp8.encode(img,vp8.coeff_update_probs(),quality)
 }
 
 fn _u32le(str s, int i) int {

@@ -119,9 +119,19 @@ fn pack_bsdf0_u32(dict minfo) int {
 fn pack_bsdf1_u32(dict minfo) int {
    "Packs specular color RGB + IOR into u32."
    def spc = minfo.get("specular_color_factor", [1.0, 1.0, 1.0])
-   def r = int((clamp01(float(spc.get(0, 1.0))) * 255.0)) & 255
-   def g = int((clamp01(float(spc.get(1, 1.0))) * 255.0)) & 255
-   def b = int((clamp01(float(spc.get(2, 1.0))) * 255.0)) & 255
+   mut r_v = float(spc.get(0, 1.0))
+   mut g_v = float(spc.get(1, 1.0))
+   mut b_v = float(spc.get(2, 1.0))
+   def peak = max(r_v, max(g_v, b_v))
+   if peak > 1.001 {
+      def scale = min(peak, 25.0)
+      r_v /= scale
+      g_v /= scale
+      b_v /= scale
+   }
+   def r = int((clamp01(r_v) * 255.0)) & 255
+   def g = int((clamp01(g_v) * 255.0)) & 255
+   def b = int((clamp01(b_v) * 255.0)) & 255
    def ior_u8 = int((clamp01((float(minfo.get("ior", 1.5)) - 1.0) / 1.5) * 255.0)) & 255
    r | (g << 8) | (b << 16) | (ior_u8 << 24)
 }
@@ -145,7 +155,9 @@ fn pack_bsdf3_u32(dict minfo) int {
    mut att_r, att_g = clamp01(float(att.get(0, 1.0))), clamp01(float(att.get(1, 1.0)))
    mut att_b = clamp01(float(att.get(2, 1.0)))
    mut d_u8 = 255
-   def spec_hdr_scale = float(minfo.get("specular_hdr_scale", 1.0))
+   def spc = minfo.get("specular_color_factor", [1.0, 1.0, 1.0])
+   def spc_peak = max(float(spc.get(0, 1.0)), max(float(spc.get(1, 1.0)), float(spc.get(2, 1.0))))
+   def spec_hdr_scale = max(float(minfo.get("specular_hdr_scale", 1.0)), spc_peak)
    def has_att_dist = minfo.contains("attenuation_distance")
    def raw_d = has_att_dist ? float(minfo.get("attenuation_distance", 0.0)) : -1.0
    def use_iri_pack =
@@ -170,8 +182,8 @@ fn pack_bsdf3_u32(dict minfo) int {
    def r, g = int(att_r * 255.0) & 255, int(att_g * 255.0) & 255
    def b = int(att_b * 255.0) & 255
    if spec_hdr_scale > 1.001 {
-      def clipped = min(spec_hdr_scale, 16.0)
-      d_u8 = int((clamp01((clipped - 1.0) / 15.0) * 255.0 + 0.5)) & 255
+      def clipped = min(spec_hdr_scale, 25.0)
+      d_u8 = int((clamp01((clipped - 1.0) / 24.0) * 255.0 + 0.5)) & 255
    } else {
       if !has_att_dist { d_u8 = 255 } else {
          def finite_d = raw_d <= 0.0 ? 1.0 : raw_d

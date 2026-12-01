@@ -63,7 +63,7 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
    }
    if used == 0 {
       if !allow_single { free(base) return 0 }
-      return [base, counts, first, bases, offsets, symbols, -1, 0, 0, reverse]
+      return [base, counts, first, bases, offsets, symbols, -1, 0, 0, reverse, max_bits]
    }
    mut pos = 0
    mut k = 1
@@ -113,36 +113,37 @@ fn canonical_ptr(ptr lengths, int n, int max_bits, bool reverse, bool allow_sing
    }
    store64(base, used == 1 ? only : -1, 0)
    store64(base, max_len, 8)
-   [base, counts, first, bases, offsets, symbols, (used == 1 ? only : -1), max_len, used, reverse]
+   [base, counts, first, bases, offsets, symbols, (used == 1 ? only : -1), max_len, used, reverse, max_bits]
 }
 
 ;; List view of canonical_ptr, used by codecs with small alphabets.
 fn canonical(ptr lengths, int n, int max_bits, bool reverse, bool allow_single, bool require_complete) any {
    def p = canonical_ptr(lengths, n, max_bits, reverse, allow_single, require_complete)
    if !p { return 0 }
-   def base = p[0]
-   def counts_p = p[1]
-   def first_p = p[2]
-   def bases_p = p[3]
-   def offsets_p = p[4]
-   def symbols_p = p[5]
+   def ptr base = p[0]
+   def int words = max_bits + 1
+   def int counts_off = 16
+   def int first_off = 16 + words*8
+   def int bases_off = 16 + 2*words*8
+   def int offsets_off = 16 + 3*words*8
+   def int symbols_off = 16 + 4*words*8
    mut counts = []
    mut first = []
    mut bases = []
    mut offsets = []
    mut k = 0
    while k <= max_bits {
-      counts = counts.append(int(load64(counts_p, k*8)))
-      first = first.append(int(load64(first_p, k*8)))
-      bases = bases.append(int(load64(bases_p, k*8)))
-      offsets = offsets.append(int(load64(offsets_p, k*8)))
+      counts = counts.append(int(load64(base, counts_off + k*8)))
+      first = first.append(int(load64(base, first_off + k*8)))
+      bases = bases.append(int(load64(base, bases_off + k*8)))
+      offsets = offsets.append(int(load64(base, offsets_off + k*8)))
       k += 1
    }
    def used = int(p[8])
    mut symbols = []
    mut i = 0
    while i < used {
-      symbols = symbols.append(int(load32(symbols_p, i*4)))
+      symbols = symbols.append(int(load32(base, symbols_off + i*4)))
       i += 1
    }
    free(base)
@@ -185,22 +186,25 @@ fn decode(any t, any state, fnptr next_bit) any {
 ;; allocation failure or a duplicate code.
 fn build_fast(any t, int width) any {
    if !t || width < 1 || width > 16 { return 0 }
-   def counts = t[1]
-   def first = t[2]
-   def bases = t[3]
-   def offsets = t[4]
-   def symbols = t[5]
+   def ptr tbl = t[0]
+   def int max_bits = t.len > 10 ? int(t[10]) : width
+   def int words = max_bits + 1
+   def int counts_off = 16
+   def int first_off = 16 + words*8
+   def int bases_off = 16 + 2*words*8
+   def int offsets_off = 16 + 3*words*8
+   def int symbols_off = 16 + 4*words*8
    def reverse = bool(t[9])
    def out = zalloc((1 << width) * 4)
    if !out { return 0 }
    mut k = 1
-   while k <= width {
-      def count = int(load64(counts, k*8))
-      def base = reverse ? int(load64(bases, k*8)) : int(load64(first, k*8))
-      def start = int(load64(offsets, k*8))
+   while k <= width && k <= max_bits {
+      def count = int(load64(tbl, counts_off + k*8))
+      def base = reverse ? int(load64(tbl, bases_off + k*8)) : int(load64(tbl, first_off + k*8))
+      def start = int(load64(tbl, offsets_off + k*8))
       mut j = 0
       while j < count {
-         def sym = int(load32(symbols, (start + j)*4))
+         def sym = int(load32(tbl, symbols_off + (start + j)*4))
          mut idx = (base + j) << (width - k)
          def stop = idx + (1 << (width - k))
          while idx < stop {

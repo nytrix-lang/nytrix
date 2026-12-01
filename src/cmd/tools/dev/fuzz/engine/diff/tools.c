@@ -1129,7 +1129,7 @@ static int cmd_public_compiler_smoke(int argc, char **argv) {
   compiler_smoke_add_case(root, ny_bin, selector, "type",
                           "etc/labs/tests/lang/types/inference/type.nshape",
                           timeout_s, &rows, &failures);
-  compiler_smoke_add_case(root, ny_bin, selector, "simmd", "core/math/simmd.ny",
+  compiler_smoke_add_case(root, ny_bin, selector, "simmd", "core/math/simd.ny",
                           timeout_s, &rows, &failures);
   if (rows.count == 0) {
     (void)string_list_push_take(

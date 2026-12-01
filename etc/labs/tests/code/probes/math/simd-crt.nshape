@@ -8,7 +8,7 @@ shape simd_crt {
 use core
 use core.math.nt
 use core.math.arb
-use core.math.simd_fused
+use core.math.simd
 fn main() {
    mut a = []
    mut b = []

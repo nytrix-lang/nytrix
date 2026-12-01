@@ -1600,89 +1600,9 @@ fn _flush(any out, list s) int {
    int(s[3])
 }
 
-fn encode(any img, list coeff_update_probs) any {
-   "Encodes a restricted neutral-gray VP8 keyframe. This initial baseline emits one macroblock with zero residual coefficients."
-   if !is_dict(img) { return 0 }
-   def w = int(img.get("width",0))
-   def h = int(img.get("height",0))
-   def ch = int(img.get("channels",0))
-   def any pixels = img.get("data",0)
-   if w < 1 || h < 1 || w > 16 || h > 16 || (ch != 3 && ch != 4) ||
-   !is_str(pixels) || pixels.len != w*h*ch { return 0 }
-   if coeff_update_probs.len != 1056 { return 0 }
-   mut i = 0
-   while i < w*h {
-      if load8(pixels,i*ch) != 130 || load8(pixels,i*ch+1) != 130 ||
-      load8(pixels,i*ch+2) != 130 || (ch == 4 && load8(pixels,i*4+3) != 255) { return 0 }
-      i += 1
-   }
-   def first = zalloc(4096)
-   if !first { return 0 }
-   mut s = [255,0,24,0]
-   ;; Keyframe color space/clamping, segmentation, simple filter, no loop
-   ;; filter deltas, one token partition, qindex zero, no quantizer deltas.
-   _bool(first,s,128,0)
-   _bool(first,s,128,0)
-   _bool(first,s,128,0)
-   _bool(first,s,128,1)
-   _literal(first,s,0,6)
-   _literal(first,s,0,3)
-   _bool(first,s,128,0)
-   _literal(first,s,0,2)
-   _literal(first,s,0,7)
-   _enc_signed(first,s,0,4)
-   _enc_signed(first,s,0,4)
-   _enc_signed(first,s,0,4)
-   _enc_signed(first,s,0,4)
-   _enc_signed(first,s,0,4)
-   _bool(first,s,128,0)
-   ;; All 1056 coefficient probability updates are absent.
-   mut j = 0
-   while j < 1056 {
-      _bool(first,s,int(coeff_update_probs[j]),0)
-      j += 1
-   }
-   _bool(first,s,128,1) ;; mb_no_coeff_skip
-   _literal(first,s,128,8) ;; prob_skip_false
-   _bool(first,s,128,1) ;; skip this macroblock's coefficients
-   ;; DC_PRED in the keyframe luma tree: right, left, left.
-   _bool(first,s,145,1)
-   _bool(first,s,156,0)
-   _bool(first,s,163,0)
-   ;; DC_PRED in the chroma tree.
-   _bool(first,s,142,0)
-   def coded_first_size = _flush(first,s)
-   if coded_first_size < 2 || coded_first_size > 0x7ffff { free(first) return 0 }
-   ;; Keep the initial mode and token partitions at the conservative minimum
-   ;; used by deployed decoders, including their boolean-decoder lookahead.
-   def first_size = coded_first_size < 10 ? 10 : coded_first_size
-   def token_size = 4
-   def chunk_size = 10 + first_size + token_size
-   def total = 20 + chunk_size + (chunk_size & 1)
-   def out = malloc(total+32)
-   if !out { free(first) return 0 }
-   memset(out,0,total+32)
-   ;; RIFF/WEBP/VP8 chunk.
-   store8(out,82,0) store8(out,73,1) store8(out,70,2) store8(out,70,3)
-   def riff_size = total-8
-   store8(out,riff_size&255,4) store8(out,(riff_size>>8)&255,5)
-   store8(out,(riff_size>>16)&255,6) store8(out,(riff_size>>24)&255,7)
-   store8(out,87,8) store8(out,69,9) store8(out,66,10) store8(out,80,11)
-   store8(out,86,12) store8(out,80,13) store8(out,56,14) store8(out,32,15)
-   store8(out,chunk_size&255,16) store8(out,(chunk_size>>8)&255,17)
-   store8(out,(chunk_size>>16)&255,18) store8(out,(chunk_size>>24)&255,19)
-   def tag = (first_size<<5)|0x10
-   store8(out,tag&255,20) store8(out,(tag>>8)&255,21) store8(out,(tag>>16)&255,22)
-   store8(out,157,23) store8(out,1,24) store8(out,42,25)
-   store8(out,w&255,26) store8(out,(w>>8)&63,27)
-   store8(out,h&255,28) store8(out,(h>>8)&63,29)
-   mut k = 0
-   while k < coded_first_size { store8(out,load8(first,k),30+k) k += 1 }
-   ;; Remaining mode-partition and token-partition lookahead bytes are zero.
-   if chunk_size & 1 { store8(out,0,32+first_size) }
-   def str result = init_str(out,total)
-   free(first)
-   result
+fn encode(any img, list coeff_update_probs, int quality=75) any {
+   "Encodes RGBA8 images as a lossy VP8 keyframe (quality 0..100)."
+   _ve_encode(img, _ve_coeff_update_probs(), quality)
 }
 
 ;; ------------------------------------------------------------------ VP8L ----
@@ -2542,4 +2462,919 @@ fn encode_lossless(any img) any {
    free(hash_table)
    free(color_cache)
    init_str(result,total)
+}
+
+;; ---- lossy VP8 encoder (formerly vp8enc) ----
+
+def _ve_kf_bmode_prob = [
+   231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95, 175, 69, 143, 80, 85, 82,
+   72, 155, 103, 56, 58, 10, 171, 218, 189, 17, 13, 152, 144, 71, 10, 38, 171, 213, 144, 34, 26, 114, 26, 17,
+   163, 44, 195, 21, 10, 173, 121, 24, 80, 195, 26, 62, 44, 64, 85, 170, 46, 55, 19, 136, 160, 33, 206, 71,
+   63, 20, 8, 114, 114, 208, 12, 9, 226, 81, 40, 11, 96, 182, 84, 29, 16, 36, 134, 183, 89, 137, 98, 101,
+   106, 165, 148, 72, 187, 100, 130, 157, 111, 32, 75, 80, 66, 102, 167, 99, 74, 62, 40, 234, 128, 41, 53, 9,
+   178, 241, 141, 26, 8, 107, 104, 79, 12, 27, 217, 255, 87, 17, 7, 74, 43, 26, 146, 73, 166, 49, 23, 157,
+   65, 38, 105, 160, 51, 52, 31, 115, 128, 87, 68, 71, 44, 114, 51, 15, 186, 23, 47, 41, 14, 110, 182, 183,
+   21, 17, 194, 66, 45, 25, 102, 197, 189, 23, 18, 22, 88, 88, 147, 150, 42, 46, 45, 196, 205, 43, 97, 183,
+   117, 85, 38, 35, 179, 61, 39, 53, 200, 87, 26, 21, 43, 232, 171, 56, 34, 51, 104, 114, 102, 29, 93, 77,
+   107, 54, 32, 26, 51, 1, 81, 43, 31, 39, 28, 85, 171, 58, 165, 90, 98, 64, 34, 22, 116, 206, 23, 34,
+   43, 166, 73, 68, 25, 106, 22, 64, 171, 36, 225, 114, 34, 19, 21, 102, 132, 188, 16, 76, 124, 62, 18, 78,
+   95, 85, 57, 50, 48, 51, 193, 101, 35, 159, 215, 111, 89, 46, 111, 60, 148, 31, 172, 219, 228, 21, 18, 111,
+   112, 113, 77, 85, 179, 255, 38, 120, 114, 40, 42, 1, 196, 245, 209, 10, 25, 109, 100, 80, 8, 43, 154, 1,
+   51, 26, 71, 88, 43, 29, 140, 166, 213, 37, 43, 154, 61, 63, 30, 155, 67, 45, 68, 1, 209, 142, 78, 78,
+   16, 255, 128, 34, 197, 171, 41, 40, 5, 102, 211, 183, 4, 1, 221, 51, 50, 17, 168, 209, 192, 23, 25, 82,
+   125, 98, 42, 88, 104, 85, 117, 175, 82, 95, 84, 53, 89, 128, 100, 113, 101, 45, 75, 79, 123, 47, 51, 128,
+   81, 171, 1, 57, 17, 5, 71, 102, 57, 53, 41, 49, 115, 21, 2, 10, 102, 255, 166, 23, 6, 38, 33, 13,
+   121, 57, 73, 26, 1, 85, 41, 10, 67, 138, 77, 110, 90, 47, 114, 101, 29, 16, 10, 85, 128, 101, 196, 26,
+   57, 18, 10, 102, 102, 213, 34, 20, 43, 117, 20, 15, 36, 163, 128, 68, 1, 26, 138, 31, 36, 171, 27, 166,
+   38, 44, 229, 67, 87, 58, 169, 82, 115, 26, 59, 179, 63, 59, 90, 180, 59, 166, 93, 73, 154, 40, 40, 21,
+   116, 143, 209, 34, 39, 175, 57, 46, 22, 24, 128, 1, 54, 17, 37, 47, 15, 16, 183, 34, 223, 49, 45, 183,
+   46, 17, 33, 183, 6, 98, 15, 32, 183, 65, 32, 73, 115, 28, 128, 23, 128, 205, 40, 3, 9, 115, 51, 192,
+   18, 6, 223, 87, 37, 9, 115, 59, 77, 64, 21, 47, 104, 55, 44, 218, 9, 54, 53, 130, 226, 64, 90, 70,
+   205, 40, 41, 23, 26, 57, 54, 57, 112, 184, 5, 41, 38, 166, 213, 30, 34, 26, 133, 152, 116, 10, 32, 134,
+   75, 32, 12, 51, 192, 255, 160, 43, 51, 39, 19, 53, 221, 26, 114, 32, 73, 255, 31, 9, 65, 234, 2, 15,
+   1, 118, 73, 88, 31, 35, 67, 102, 85, 55, 186, 85, 56, 21, 23, 111, 59, 205, 45, 37, 192, 55, 38, 70,
+   124, 73, 102, 1, 34, 98, 102, 61, 71, 37, 34, 53, 31, 243, 192, 69, 60, 71, 38, 73, 119, 28, 222, 37,
+   68, 45, 128, 34, 1, 47, 11, 245, 171, 62, 17, 19, 70, 146, 85, 55, 62, 70, 75, 15, 9, 9, 64, 255,
+   184, 119, 16, 37, 43, 37, 154, 100, 163, 85, 160, 1, 63, 9, 92, 136, 28, 64, 32, 201, 85, 86, 6, 28,
+   5, 64, 255, 25, 248, 1, 56, 8, 17, 132, 137, 255, 55, 116, 128, 58, 15, 20, 82, 135, 57, 26, 121, 40,
+   164, 50, 31, 137, 154, 133, 25, 35, 218, 51, 103, 44, 131, 131, 123, 31, 6, 158, 86, 40, 64, 135, 148, 224,
+   45, 183, 128, 22, 26, 17, 131, 240, 154, 14, 1, 209, 83, 12, 13, 54, 192, 255, 68, 47, 28, 45, 16, 21,
+   91, 64, 222, 7, 1, 197, 56, 21, 39, 155, 60, 138, 23, 102, 213, 85, 26, 85, 85, 128, 128, 32, 146, 171,
+   18, 11, 7, 63, 144, 171, 4, 4, 246, 35, 27, 10, 146, 174, 171, 12, 26, 128, 190, 80, 35, 99, 180, 80,
+   126, 54, 45, 85, 126, 47, 87, 176, 51, 41, 20, 32, 101, 75, 128, 139, 118, 146, 116, 128, 85, 56, 41, 15,
+   176, 236, 85, 37, 9, 62, 146, 36, 19, 30, 171, 255, 97, 27, 20, 71, 30, 17, 119, 118, 255, 17, 18, 138,
+   101, 38, 60, 138, 55, 70, 43, 26, 142, 138, 45, 61, 62, 219, 1, 81, 188, 64, 32, 41, 20, 117, 151, 142,
+   20, 21, 163, 112, 19, 12, 61, 195, 128, 48, 4, 24
+]
+
+def _ve_coeff_update_probs = [
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 176, 246, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 241, 252, 255,
+   255, 255, 255, 255, 255, 255, 255, 249, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 244, 252, 255, 255, 255,
+   255, 255, 255, 255, 255, 234, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 246, 254, 255, 255, 255, 255, 255, 255, 255, 255, 239, 253, 254, 255, 255, 255, 255, 255, 255, 255,
+   255, 254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255, 251,
+   255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254,
+   255, 255, 255, 255, 255, 255, 255, 255, 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 254, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 254, 255, 255, 255, 255, 255, 255, 250, 255, 254, 255, 254, 255, 255,
+   255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   217, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 225, 252, 241, 253, 255, 255, 254, 255, 255, 255, 255, 234, 250,
+   241, 250, 253, 255, 253, 254, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 254, 254, 255,
+   255, 255, 255, 255, 255, 255, 255, 238, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 255, 255, 255,
+   255, 255, 255, 255, 255, 249, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 247, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 252,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254,
+   255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   186, 251, 250, 255, 255, 255, 255, 255, 255, 255, 255, 234, 251, 244, 254, 255, 255, 255, 255, 255, 255, 255, 251, 251,
+   243, 253, 254, 255, 254, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 236, 253, 254, 255,
+   255, 255, 255, 255, 255, 255, 255, 251, 253, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255,
+   255, 255, 255, 255, 255, 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   248, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 250, 254, 252, 254, 255, 255, 255, 255, 255, 255, 255, 248, 254,
+   249, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255, 246, 253, 253, 255,
+   255, 255, 255, 255, 255, 255, 255, 252, 254, 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 254, 252, 255, 255, 255,
+   255, 255, 255, 255, 255, 248, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 254, 254, 255, 255, 255, 255,
+   255, 255, 255, 255, 251, 254, 255, 255, 255, 255, 255, 255, 255, 255, 245, 251, 254, 255, 255, 255, 255, 255, 255, 255,
+   255, 253, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 251, 253, 255, 255, 255, 255, 255, 255, 255, 255, 252,
+   253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 252, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 249, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255, 255, 255, 255, 255, 255,
+   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+   255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+]
+
+fn _ve_coeff_update_probs() list {
+   "Returns the normative VP8 coefficient-probability update flag probabilities."
+   _ve_coeff_update_probs
+}
+
+def _ve_default_coeff_probs = [
+   128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+   128, 128, 128, 128, 128, 128, 128, 128, 128, 253, 136, 254, 255, 228, 219, 128, 128, 128, 128, 128, 189, 129, 242, 255,
+   227, 213, 255, 219, 128, 128, 128, 106, 126, 227, 252, 214, 209, 255, 255, 128, 128, 128, 1, 98, 248, 255, 236, 226,
+   255, 255, 128, 128, 128, 181, 133, 238, 254, 221, 234, 255, 154, 128, 128, 128, 78, 134, 202, 247, 198, 180, 255, 219,
+   128, 128, 128, 1, 185, 249, 255, 243, 255, 128, 128, 128, 128, 128, 184, 150, 247, 255, 236, 224, 128, 128, 128, 128,
+   128, 77, 110, 216, 255, 236, 230, 128, 128, 128, 128, 128, 1, 101, 251, 255, 241, 255, 128, 128, 128, 128, 128, 170,
+   139, 241, 252, 236, 209, 255, 255, 128, 128, 128, 37, 116, 196, 243, 228, 255, 255, 255, 128, 128, 128, 1, 204, 254,
+   255, 245, 255, 128, 128, 128, 128, 128, 207, 160, 250, 255, 238, 128, 128, 128, 128, 128, 128, 102, 103, 231, 255, 211,
+   171, 128, 128, 128, 128, 128, 1, 152, 252, 255, 240, 255, 128, 128, 128, 128, 128, 177, 135, 243, 255, 234, 225, 128,
+   128, 128, 128, 128, 80, 129, 211, 255, 194, 224, 128, 128, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
+   128, 128, 246, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+   198, 35, 237, 223, 193, 187, 162, 160, 145, 155, 62, 131, 45, 198, 221, 172, 176, 220, 157, 252, 221, 1, 68, 47,
+   146, 208, 149, 167, 221, 162, 255, 223, 128, 1, 149, 241, 255, 221, 224, 255, 255, 128, 128, 128, 184, 141, 234, 253,
+   222, 220, 255, 199, 128, 128, 128, 81, 99, 181, 242, 176, 190, 249, 202, 255, 255, 128, 1, 129, 232, 253, 214, 197,
+   242, 196, 255, 255, 128, 99, 121, 210, 250, 201, 198, 255, 202, 128, 128, 128, 23, 91, 163, 242, 170, 187, 247, 210,
+   255, 255, 128, 1, 200, 246, 255, 234, 255, 128, 128, 128, 128, 128, 109, 178, 241, 255, 231, 245, 255, 255, 128, 128,
+   128, 44, 130, 201, 253, 205, 192, 255, 255, 128, 128, 128, 1, 132, 239, 251, 219, 209, 255, 165, 128, 128, 128, 94,
+   136, 225, 251, 218, 190, 255, 255, 128, 128, 128, 22, 100, 174, 245, 186, 161, 255, 199, 128, 128, 128, 1, 182, 249,
+   255, 232, 235, 128, 128, 128, 128, 128, 124, 143, 241, 255, 227, 234, 128, 128, 128, 128, 128, 35, 77, 181, 251, 193,
+   211, 255, 205, 128, 128, 128, 1, 157, 247, 255, 236, 231, 255, 255, 128, 128, 128, 121, 141, 235, 255, 225, 227, 255,
+   255, 128, 128, 128, 45, 99, 188, 251, 195, 217, 255, 224, 128, 128, 128, 1, 1, 251, 255, 213, 255, 128, 128, 128,
+   128, 128, 203, 1, 248, 255, 255, 128, 128, 128, 128, 128, 128, 137, 1, 177, 255, 224, 255, 128, 128, 128, 128, 128,
+   253, 9, 248, 251, 207, 208, 255, 192, 128, 128, 128, 175, 13, 224, 243, 193, 185, 249, 198, 255, 255, 128, 73, 17,
+   171, 221, 161, 179, 236, 167, 255, 234, 128, 1, 95, 247, 253, 212, 183, 255, 255, 128, 128, 128, 239, 90, 244, 250,
+   211, 209, 255, 255, 128, 128, 128, 155, 77, 195, 248, 188, 195, 255, 255, 128, 128, 128, 1, 24, 239, 251, 218, 219,
+   255, 205, 128, 128, 128, 201, 51, 219, 255, 196, 186, 128, 128, 128, 128, 128, 69, 46, 190, 239, 201, 218, 255, 228,
+   128, 128, 128, 1, 191, 251, 255, 255, 128, 128, 128, 128, 128, 128, 223, 165, 249, 255, 213, 255, 128, 128, 128, 128,
+   128, 141, 124, 248, 255, 255, 128, 128, 128, 128, 128, 128, 1, 16, 248, 255, 255, 128, 128, 128, 128, 128, 128, 190,
+   36, 230, 255, 236, 255, 128, 128, 128, 128, 128, 149, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 1, 226, 255,
+   128, 128, 128, 128, 128, 128, 128, 128, 247, 192, 255, 128, 128, 128, 128, 128, 128, 128, 128, 240, 128, 255, 128, 128,
+   128, 128, 128, 128, 128, 128, 1, 134, 252, 255, 255, 128, 128, 128, 128, 128, 128, 213, 62, 250, 255, 255, 128, 128,
+   128, 128, 128, 128, 55, 93, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+   128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+   202, 24, 213, 235, 186, 191, 220, 160, 240, 175, 255, 126, 38, 182, 232, 169, 184, 228, 174, 255, 187, 128, 61, 46,
+   138, 219, 151, 178, 240, 170, 255, 216, 128, 1, 112, 230, 250, 199, 191, 247, 159, 255, 255, 128, 166, 109, 228, 252,
+   211, 215, 255, 174, 128, 128, 128, 39, 77, 162, 232, 172, 180, 245, 178, 255, 255, 128, 1, 52, 220, 246, 198, 199,
+   249, 220, 255, 255, 128, 124, 74, 191, 243, 183, 193, 250, 221, 255, 255, 128, 24, 71, 130, 219, 154, 170, 243, 182,
+   255, 255, 128, 1, 182, 225, 249, 219, 240, 255, 224, 128, 128, 128, 149, 150, 226, 252, 216, 205, 255, 171, 128, 128,
+   128, 28, 108, 170, 242, 183, 194, 254, 223, 255, 255, 128, 1, 81, 230, 252, 204, 203, 255, 192, 128, 128, 128, 123,
+   102, 209, 247, 188, 196, 255, 233, 128, 128, 128, 20, 95, 153, 243, 164, 173, 255, 203, 128, 128, 128, 1, 222, 248,
+   255, 216, 213, 128, 128, 128, 128, 128, 168, 175, 246, 252, 235, 205, 255, 255, 128, 128, 128, 47, 116, 215, 255, 211,
+   212, 255, 255, 128, 128, 128, 1, 121, 236, 253, 212, 214, 255, 255, 128, 128, 128, 141, 84, 213, 252, 201, 202, 255,
+   219, 128, 128, 128, 42, 80, 160, 240, 162, 185, 255, 205, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
+   128, 128, 244, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 238, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128
+]
+
+def _ve_dc_qlookup = [
+   4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22,
+   23, 23, 24, 25, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43,
+   44, 45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
+   67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+   91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118, 122, 124, 126, 128, 130, 132, 134, 136,
+   138, 140, 143, 145, 148, 151, 154, 157
+]
+
+def _ve_ac_qlookup = [
+   4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+   28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+   52, 53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92,
+   94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
+   155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 234, 239, 245,
+   249, 254, 259, 264, 269, 274, 279, 284
+]
+
+def _ve_bands = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
+
+def _ve_zig = [0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15]
+
+def _ve_btree = [0,2,-1,4,-2,6,8,12,-3,10,-5,-6,-4,14,-7,16,-8,-9]
+
+def _ve_segment_tree = [2,4,0,-1,-2,-3]
+
+def _ve_ytree = [-4,2,4,6,0,-1,-2,-3]
+
+def _ve_utree = [0,2,-1,4,-2,-3]
+
+def _ve_yp = [145,156,163,128]
+
+def _ve_up = [142,114,183]
+
+def _ve_catbase = [5,7,11,19,35,67]
+
+def _ve_cats = [[159],[165,145],[173,148,140],[176,155,140,135],[180,157,141,134,130],[254,254,243,230,196,177,153,140,133,130,129]]
+
+@inline
+
+fn _ve_ig(int p, int i) int { load64_i(p, i * 8) }
+
+@inline
+
+fn _ve_is(int p, int i, int v) { store64_i(p, v, i * 8) }
+
+mut any _ve_VP8_TREE_B = 0
+
+mut any _ve_VP8_BTREE_B = 0
+
+mut any _ve_VP8_SEGTREE_B = 0
+
+mut any _ve_VP8_YTREE_B = 0
+
+mut any _ve_VP8_UTREE_B = 0
+
+mut any _ve_VP8_BANDS_B = 0
+
+mut any _ve_VP8_ZIG_B = 0
+
+mut any _ve_VP8_YP_B = 0
+
+mut any _ve_VP8_UP_B = 0
+
+mut any _ve_VP8_CATBASE_B = 0
+
+mut any _ve_VP8_KFB_B = 0
+
+mut any _ve_VP8_CAT_OFF_B = 0
+
+mut any _ve_VP8_CAT_LEN_B = 0
+
+mut any _ve_VP8_CAT_PROB_B = 0
+
+mut any _ve_VP8_DCQ_B = 0
+
+mut any _ve_VP8_ACQ_B = 0
+
+mut any _ve_VP8_DEF_PROBS_B = 0
+
+mut any _ve_VP8_FDCT_B = 0
+
+mut any _ve_VP8_WHT_B = 0
+
+mut any _ve_VP8_TOK_BITS_B = 0
+
+mut any _ve_VP8_TOK_OFF_B = 0
+
+mut any _ve_VP8_TOK_LEN_B = 0
+
+mut any _ve_VP8_TOK_NODES_B = 0
+
+fn _ve_vp8_copy_list(list src) any {
+   def b = i64buf_new(src.len)
+   if !b { return 0 }
+   mut int i = 0
+   while i < src.len {
+      def int v = src.get(i)
+      i64buf_store(b, i, v)
+      i += 1
+   }
+   b
+}
+
+fn _ve_vp8_ensure_tables() bool {
+   if _ve_VP8_TREE_B != 0 { return true }
+   def t1 = _ve_vp8_copy_list(_ve_tree)
+   def t2 = _ve_vp8_copy_list(_ve_btree)
+   def t3 = _ve_vp8_copy_list(_ve_segment_tree)
+   def t4 = _ve_vp8_copy_list(_ve_ytree)
+   def t5 = _ve_vp8_copy_list(_ve_utree)
+   def t6 = _ve_vp8_copy_list(_ve_bands)
+   def t7 = _ve_vp8_copy_list(_ve_zig)
+   def t8 = _ve_vp8_copy_list(_ve_yp)
+   def t9 = _ve_vp8_copy_list(_ve_up)
+   def t10 = _ve_vp8_copy_list(_ve_catbase)
+   def t11 = _ve_vp8_copy_list(_ve_kf_bmode_prob)
+   def t12 = _ve_vp8_copy_list(_ve_dc_qlookup)
+   def t13 = _ve_vp8_copy_list(_ve_ac_qlookup)
+   def t14 = _ve_vp8_copy_list(_ve_default_coeff_probs)
+   def t15 = _ve_vp8_copy_list(_ve_fdct_matrix)
+   def t16 = _ve_vp8_copy_list(_ve_wht_matrix)
+   def t17 = _ve_vp8_copy_list(_ve_token_bits)
+   def co = i64buf_new(6)
+   def cl = i64buf_new(6)
+   def cp = i64buf_new(32)
+   def to = i64buf_new(12)
+   def tl = i64buf_new(12)
+   def tn = i64buf_new(96)
+   if !t1 || !t2 || !t3 || !t4 || !t5 || !t6 || !t7 || !t8 || !t9 || !t10 || !t11 || !t12 || !t13 || !t14 || !t15 || !t16 || !t17 || !co || !cl || !cp || !to || !tl || !tn { return false }
+   mut int off = 0
+   mut int ci = 0
+   while ci < 6 {
+      def list ps = _ve_cats[ci]
+      i64buf_store(co, ci, off)
+      def int plen = ps.len
+      i64buf_store(cl, ci, plen)
+      mut int j = 0
+      while j < plen {
+         def int pv = ps.get(j)
+         i64buf_store(cp, off + j, pv)
+         j += 1
+      }
+      off += plen
+      ci += 1
+   }
+   off = 0
+   ci = 0
+   while ci < 12 {
+      def list ns = _ve_token_nodes[ci]
+      i64buf_store(to, ci, off)
+      def int nlen = ns.len
+      i64buf_store(tl, ci, nlen)
+      mut int j = 0
+      while j < nlen {
+         def int nv = ns.get(j)
+         i64buf_store(tn, off + j, nv)
+         j += 1
+      }
+      off += nlen
+      ci += 1
+   }
+   _ve_VP8_TREE_B = t1
+   _ve_VP8_BTREE_B = t2
+   _ve_VP8_SEGTREE_B = t3
+   _ve_VP8_YTREE_B = t4
+   _ve_VP8_UTREE_B = t5
+   _ve_VP8_BANDS_B = t6
+   _ve_VP8_ZIG_B = t7
+   _ve_VP8_YP_B = t8
+   _ve_VP8_UP_B = t9
+   _ve_VP8_CATBASE_B = t10
+   _ve_VP8_KFB_B = t11
+   _ve_VP8_DCQ_B = t12
+   _ve_VP8_ACQ_B = t13
+   _ve_VP8_DEF_PROBS_B = t14
+   _ve_VP8_FDCT_B = t15
+   _ve_VP8_WHT_B = t16
+   _ve_VP8_TOK_BITS_B = t17
+   _ve_VP8_CAT_OFF_B = co
+   _ve_VP8_CAT_LEN_B = cl
+   _ve_VP8_CAT_PROB_B = cp
+   _ve_VP8_TOK_OFF_B = to
+   _ve_VP8_TOK_LEN_B = tl
+   _ve_VP8_TOK_NODES_B = tn
+   true
+}
+
+fn _ve_vp8_clip(int v,int hi) int {
+   if v < 0 { return 0 }
+   if v > hi { return hi }
+   v
+}
+
+fn _ve_idct_into(int c, int t, int o) {
+   mut int i = 0
+   while i < 4 {
+      def int c0 = _ve_ig(c, i)
+      def int c4 = _ve_ig(c, i + 4)
+      def int c8 = _ve_ig(c, i + 8)
+      def int c12 = _ve_ig(c, i + 12)
+      def int a = c0 + c8
+      def int b = c0 - c8
+      def int cc = ((c4 * 35468) >> 16) - c12 - ((c12 * 20091) >> 16)
+      def int d = c4 + ((c4 * 20091) >> 16) + ((c12 * 35468) >> 16)
+      _ve_is(t, i, a + d)
+      _ve_is(t, i + 4, b + cc)
+      _ve_is(t, i + 8, b - cc)
+      _ve_is(t, i + 12, a - d)
+      i += 1
+   }
+   i = 0
+   while i < 16 {
+      def int t0 = _ve_ig(t, i)
+      def int t1 = _ve_ig(t, i + 1)
+      def int t2 = _ve_ig(t, i + 2)
+      def int t3 = _ve_ig(t, i + 3)
+      def int a = t0 + t2
+      def int b = t0 - t2
+      def int cc = ((t1 * 35468) >> 16) - t3 - ((t3 * 20091) >> 16)
+      def int d = t1 + ((t1 * 20091) >> 16) + ((t3 * 35468) >> 16)
+      _ve_is(o, i, (a + d + 4) >> 3)
+      _ve_is(o, i + 1, (b + cc + 4) >> 3)
+      _ve_is(o, i + 2, (b - cc + 4) >> 3)
+      _ve_is(o, i + 3, (a - d + 4) >> 3)
+      i += 4
+   }
+}
+
+fn _ve_iwht_into(int c, int t, int o) {
+   mut int x = 0
+   while x < 4 {
+      def int c0 = _ve_ig(c, x)
+      def int c4 = _ve_ig(c, 4 + x)
+      def int c8 = _ve_ig(c, 8 + x)
+      def int c12 = _ve_ig(c, 12 + x)
+      def int a = c0 + c12
+      def int b = c4 + c8
+      def int cc = c4 - c8
+      def int d = c0 - c12
+      _ve_is(t, x, a + b)
+      _ve_is(t, 4 + x, cc + d)
+      _ve_is(t, 8 + x, a - b)
+      _ve_is(t, 12 + x, d - cc)
+      x += 1
+   }
+   mut int y = 0
+   while y < 4 {
+      def int i = y * 4
+      def int t0 = _ve_ig(t, i)
+      def int t1 = _ve_ig(t, i + 1)
+      def int t2 = _ve_ig(t, i + 2)
+      def int t3 = _ve_ig(t, i + 3)
+      def int a = t0 + t3
+      def int b = t1 + t2
+      def int cc = t1 - t2
+      def int d = t0 - t3
+      _ve_is(o, i, (a + b + 3) >> 3)
+      _ve_is(o, i + 1, (cc + d + 3) >> 3)
+      _ve_is(o, i + 2, (a - b + 3) >> 3)
+      _ve_is(o, i + 3, (d - cc + 3) >> 3)
+      y += 1
+   }
+}
+
+fn _ve_predict(int p,int stride,int x,int y,int n,int mode,bool small) bool {
+   mut int sum = 0
+   mut int i = 0
+   while i < n {
+      if y > 0 { sum += load8(p, (y-1)*stride+x+i) }
+      elif small { sum += 127 }
+      if x > 0 { sum += load8(p, (y+i)*stride+x-1) }
+      elif small { sum += 129 }
+      i += 1
+   }
+   mut int dc = 128
+   if small || (x>0 && y>0) { dc = (sum+n)/(2*n) }
+   elif x>0 || y>0 { dc = (sum+(n>>1))/n }
+   mut int corner = 127
+   if y>0 {
+      corner = 129
+      if x>0 { corner = load8(p, (y-1)*stride+x-1) }
+   }
+   if mode > 3 { return false }
+   mut int j = 0
+   while j < n {
+      def int row_off = (y+j)*stride + x
+      def int b_val = x > 0 ? load8(p, row_off - 1) : 129
+      mut int k = 0
+      while k < n {
+         mut int v = dc
+         if mode == 1 {
+            def int a_val = y > 0 ? load8(p, (y-1)*stride+x+k) : 127
+            v = _ve_vp8_clip(a_val + b_val - corner, 255)
+         } elif mode == 2 {
+            v = y > 0 ? load8(p, (y-1)*stride+x+k) : 127
+         } elif mode == 3 {
+            v = b_val
+         }
+         store8(p, v, row_off + k)
+         k += 1
+      }
+      j += 1
+   }
+   true
+}
+
+fn _ve_add(int p,int stride,int x,int y,int c,int t,int o) {
+   _ve_idct_into(c, t, o)
+   mut int i = 0
+   while i < 16 {
+      def int j = (y+(i>>2))*stride+x+(i&3)
+      store8(p, _ve_vp8_clip(load8(p, j) + _ve_ig(o, i), 255), j)
+      i += 1
+   }
+}
+
+fn _ve_abs(int v) int {
+   if v<0 { return -v }
+   v
+}
+
+fn _ve_carry(any out, int pos) {
+   mut p = pos-1
+   while p >= 0 && load8(out,p) == 255 {
+      store8(out,0,p)
+      p -= 1
+   }
+   if p >= 0 { store8(out,load8(out,p)+1,p) }
+}
+
+fn _ve_bool(any out, list s, int prob, int value) {
+   def split = 1 + (((int(s[0])-1)*prob)>>8)
+   if value {
+      s[1] = (int(s[1])+split)&0xffffffff
+      s[0] = int(s[0])-split
+   } else { s[0] = split }
+   while int(s[0]) < 128 {
+      s[0] = int(s[0])<<1
+      if int(s[1]) & 0x80000000 { _ve_carry(out,int(s[3])) }
+      s[1] = (int(s[1])<<1)&0xffffffff
+      s[2] = int(s[2])-1
+      if int(s[2]) == 0 {
+         store8(out,(int(s[1])>>24)&255,int(s[3]))
+         s[3] = int(s[3])+1
+         s[1] = int(s[1])&0xffffff
+         s[2] = 8
+      }
+   }
+}
+
+fn _ve_literal(any out, list s, int value, int n) {
+   mut i = n-1
+   while i >= 0 {
+      _ve_bool(out,s,128,(value>>i)&1)
+      i -= 1
+   }
+}
+
+fn _ve_enc_signed(any out, list s, int value, int n) {
+   _ve_bool(out,s,128,value != 0 ? 1 : 0)
+   if value != 0 {
+      _ve_literal(out,s,value,n)
+      _ve_bool(out,s,128,value < 0 ? 1 : 0)
+   }
+}
+
+fn _ve_flush(any out, list s) int {
+   mut c = int(s[2])
+   mut v = int(s[1])
+   if v & (1 << (32-c)) { _ve_carry(out,int(s[3])) }
+   v = (v << (c & 7))&0xffffffff
+   c = c >> 3
+   while c > 0 { v = (v << 8)&0xffffffff c -= 1 }
+   c = 4
+   while c > 0 {
+      store8(out,(v>>24)&255,int(s[3]))
+      s[3] = int(s[3])+1
+      v = (v << 8)&0xffffffff
+      c -= 1
+   }
+   int(s[3])
+}
+
+def _ve_fdct_matrix = [512,512,512,512,669,277,-277,-669,512,-512,-512,512,277,-669,669,-277]
+
+def _ve_wht_matrix = [1,1,1,1,1,1,-1,-1,1,-1,-1,1,1,-1,1,-1]
+
+def _ve_token_nodes = [[0,1],[0,1,2],[0,1,2,3,4],[0,1,2,3,4,5],[0,1,2,3,4,5],[0,1,2,3,6,7],[0,1,2,3,6,7],[0,1,2,3,6,8,9],[0,1,2,3,6,8,9],[0,1,2,3,6,8,10],[0,1,2,3,6,8,10],[0]]
+
+def _ve_token_bits = [2,6,28,58,59,60,61,124,125,126,127,0]
+
+fn _ve_round_div(int v,int d) int {
+   v < 0 ? -((-v+d/2)/d) : (v+d/2)/d
+}
+
+fn _ve_forward_into(int p,int source,int stride,int x,int y,int horizontal,int c,int fdct_m) {
+   mut int k = 0
+   while k < 16 {
+      mut int sum = 0
+      mut int j = 0
+      while j < 4 {
+         def int at = (y+(k>>2))*stride+x+j
+         sum += (load8(source, at)-load8(p, at))*_ve_ig(fdct_m, (k&3)*4+j)
+         j += 1
+      }
+      _ve_is(horizontal, k, sum)
+      k += 1
+   }
+   k = 0
+   while k < 16 {
+      mut int sum = 0
+      mut int j = 0
+      while j < 4 {
+         sum += _ve_ig(horizontal, j*4+(k&3))*_ve_ig(fdct_m, (k>>2)*4+j)
+         j += 1
+      }
+      _ve_is(c, k, _ve_round_div(sum,524288))
+      k += 1
+   }
+}
+
+fn _ve_fwht_into(int dc, int c, int wht_m) {
+   mut int k = 0
+   while k < 16 {
+      mut int sum = 0
+      mut int j = 0
+      while j < 16 {
+         sum += _ve_ig(dc, j)*_ve_ig(wht_m, (k>>2)*4+(j>>2))*_ve_ig(wht_m, (k&3)*4+(j&3))
+         j += 1
+      }
+      _ve_is(c, k, _ve_round_div(sum,2))
+      k += 1
+   }
+}
+
+fn _ve_write_token(any out,list s,int base,int token,int prevzero,int def_probs,int tok_bits,int tok_off,int tok_len,int tok_nodes) {
+   def int off = _ve_ig(tok_off, token)
+   def int nlen = _ve_ig(tok_len, token)
+   def int bits = _ve_ig(tok_bits, token)
+   mut int j = prevzero
+   while j < nlen {
+      _ve_bool(out,s,_ve_ig(def_probs, base+_ve_ig(tok_nodes, off+j)),(bits>>(nlen-1-j))&1)
+      j += 1
+   }
+}
+
+fn _ve_encode_coeff(any out,list s,int c,int plane,int ctx,int start,int dc,int ac,int zig,int bands,int catbase,int cat_off,int cat_len,int cat_prob,int def_probs,int tok_bits,int tok_off,int tok_len,int tok_nodes) int {
+   mut int last = -1
+   mut int i = start
+   while i < 16 {
+      def int k = _ve_ig(zig, i)
+      def int step = i==0 ? dc : ac
+      ;; VP8 category 6 has eleven magnitude-extension bits.
+      def int quantized = _ve_round_div(_ve_ig(c, k),step)
+      def int clamped = max(-2114,min(2114,quantized))
+      _ve_is(c, k, clamped)
+      if clamped != 0 { last = i }
+      i += 1
+   }
+   mut int prevzero = 0
+   i = start
+   while i < 16 {
+      def int base = ((plane*8+_ve_ig(bands, i))*3+ctx)*11
+      if i > last {
+         _ve_write_token(out,s,base,11,0,def_probs,tok_bits,tok_off,tok_len,tok_nodes)
+         break
+      }
+      def int k = _ve_ig(zig, i)
+      def int v = _ve_ig(c, k)
+      def int mag = _ve_abs(v)
+      mut int token = mag
+      if mag >= 5 {
+         token = 5
+         while token < 10 {
+            if mag < _ve_ig(catbase, token-4) { break }
+            token += 1
+         }
+      }
+      _ve_write_token(out,s,base,token,prevzero,def_probs,tok_bits,tok_off,tok_len,tok_nodes)
+      if token >= 5 {
+         def int coff = _ve_ig(cat_off, token-5)
+         def int clen = _ve_ig(cat_len, token-5)
+         def int extra = mag-_ve_ig(catbase, token-5)
+         mut int j = 0
+         while j < clen {
+            _ve_bool(out,s,_ve_ig(cat_prob, coff+j),(extra>>(clen-1-j))&1)
+            j += 1
+         }
+      }
+      prevzero = 0
+      if mag == 0 { ctx = 0 prevzero = 1 }
+      else {
+         _ve_bool(out,s,128,v<0?1:0)
+         ctx = mag==1?1:2
+      }
+      _ve_is(c, k, v*(i==0?dc:ac))
+      i += 1
+   }
+   last >= start ? 1 : 0
+}
+
+fn _ve_context(int marks,int stride,int x,int y) int {
+   (x>0?load8(marks, y*stride+x-1):0)+(y>0?load8(marks, (y-1)*stride+x):0)
+}
+
+fn _ve_encode(any img, list _ve_coeff_update_probs, int quality=75) any {
+   "Encodes RGB/RGBA8 as native VP8 with an exact uncompressed ALPH plane when needed."
+   if !is_dict(img) { return 0 }
+   def w = int(img.get("width",0))
+   def h = int(img.get("height",0))
+   def ch = int(img.get("channels",0))
+   def any data = img.get("data",0)
+   if w<1 || h<1 || w>16383 || h>16383 || w*h>16777216 || (ch!=3 && ch!=4) || !is_str(data) { return 0 }
+   if !_ve_vp8_ensure_tables() { return 0 }
+   def int zig_b = int(_ve_VP8_ZIG_B)
+   def int bands_b = int(_ve_VP8_BANDS_B)
+   def int catbase_b = int(_ve_VP8_CATBASE_B)
+   def int cat_off_b = int(_ve_VP8_CAT_OFF_B)
+   def int cat_len_b = int(_ve_VP8_CAT_LEN_B)
+   def int cat_prob_b = int(_ve_VP8_CAT_PROB_B)
+   def int def_probs_b = int(_ve_VP8_DEF_PROBS_B)
+   def int fdct_b = int(_ve_VP8_FDCT_B)
+   def int wht_b = int(_ve_VP8_WHT_B)
+   def int tok_bits_b = int(_ve_VP8_TOK_BITS_B)
+   def int tok_off_b = int(_ve_VP8_TOK_OFF_B)
+   def int tok_len_b = int(_ve_VP8_TOK_LEN_B)
+   def int tok_nodes_b = int(_ve_VP8_TOK_NODES_B)
+   def str pixels = data
+   if pixels.len!=w*h*ch || _ve_coeff_update_probs.len!=1056 || quality<0 || quality>100 { return 0 }
+   def mbw=(w+15)>>4
+   def mbh=(h+15)>>4
+   if mbw*mbh>65536 { return 0 }
+   def stride=mbw*16
+   def cs=mbw*8
+   def luma_sz = stride*mbh*16
+   def chroma_sz = cs*mbh*8
+   def ys_buf = zalloc(luma_sz)
+   def us_buf = zalloc(chroma_sz)
+   def vs_buf = zalloc(chroma_sz)
+   def y_buf = zalloc(luma_sz)
+   def u_buf = zalloc(chroma_sz)
+   def v_buf = zalloc(chroma_sz)
+   def nz_y_buf = zalloc(mbw*mbh*16)
+   def nz_y2_buf = zalloc(mbw*mbh)
+   def nz_u_buf = zalloc(mbw*mbh*4)
+   def nz_v_buf = zalloc(mbw*mbh*4)
+   defer {
+      if ys_buf { free(ys_buf) }
+      if us_buf { free(us_buf) }
+      if vs_buf { free(vs_buf) }
+      if y_buf { free(y_buf) }
+      if u_buf { free(u_buf) }
+      if v_buf { free(v_buf) }
+      if nz_y_buf { free(nz_y_buf) }
+      if nz_y2_buf { free(nz_y2_buf) }
+      if nz_u_buf { free(nz_u_buf) }
+      if nz_v_buf { free(nz_v_buf) }
+   }
+   def us_acc = i64buf_new(chroma_sz)
+   def vs_acc = i64buf_new(chroma_sz)
+   def sc_dc = i64buf_new(16)
+   def sc_y2 = i64buf_new(16)
+   def sc_rdc = i64buf_new(16)
+   def sc_hor = i64buf_new(16)
+   def sc_c = i64buf_new(16)
+   def sc_t = i64buf_new(16)
+   def sc_o = i64buf_new(16)
+   def sc_blks = i64buf_new(256)
+   if !ys_buf || !us_buf || !vs_buf || !y_buf || !u_buf || !v_buf || !nz_y_buf || !nz_y2_buf || !nz_u_buf || !nz_v_buf ||
+   !us_acc || !vs_acc || !sc_dc || !sc_y2 || !sc_rdc || !sc_hor || !sc_c || !sc_t || !sc_o || !sc_blks { return 0 }
+   def int ys = int(ys_buf)
+   def int us = int(us_buf)
+   def int vs = int(vs_buf)
+   def int y = int(y_buf)
+   def int u = int(u_buf)
+   def int v = int(v_buf)
+   def int nz_y = int(nz_y_buf)
+   def int nz_y2 = int(nz_y2_buf)
+   def int nz_u = int(nz_u_buf)
+   def int nz_v = int(nz_v_buf)
+   def int uacc = int(us_acc)
+   def int vacc = int(vs_acc)
+   def int dc_buf = int(sc_dc)
+   def int y2_buf = int(sc_y2)
+   def int rdc_buf = int(sc_rdc)
+   def int hor_buf = int(sc_hor)
+   def int c_buf = int(sc_c)
+   def int st = int(sc_t)
+   def int so = int(sc_o)
+   def int blks_buf = int(sc_blks)
+   mut int zi = 0
+   while zi < chroma_sz { _ve_is(uacc, zi, 0) _ve_is(vacc, zi, 0) zi += 1 }
+   mut alpha_used=false
+   mut yy=0
+   while yy<mbh*16 {
+      mut xx=0
+      while xx<stride {
+         def at=((yy<h?yy:h-1)*w+(xx<w?xx:w-1))*ch
+         if ch==4 && load8(pixels,at+3)!=255 { alpha_used=true }
+         def r=load8(pixels,at)
+         def g=load8(pixels,at+1)
+         def b=load8(pixels,at+2)
+         store8(ys, _ve_vp8_clip(((66*r+129*g+25*b+128)>>8)+16,255), yy*stride+xx)
+         def ci=(yy>>1)*cs+(xx>>1)
+         _ve_is(uacc, ci, _ve_ig(uacc, ci)+(-38*r-74*g+112*b))
+         _ve_is(vacc, ci, _ve_ig(vacc, ci)+(112*r-94*g-18*b))
+         xx+=1
+      }
+      yy+=1
+   }
+   mut i=0
+   while i<chroma_sz {
+      store8(us, _ve_vp8_clip(((_ve_ig(uacc, i)+512)>>10)+128,255), i)
+      store8(vs, _ve_vp8_clip(((_ve_ig(vacc, i)+512)>>10)+128,255), i)
+      i+=1
+   }
+   def q=100-quality
+   def dq=int(_ve_dc_qlookup[q])
+   def aq=int(_ve_ac_qlookup[q])
+   def y2dq=dq*2
+   def y2aq=aq*155/100<8?8:aq*155/100
+   def first=zalloc(4096+mbw*mbh*4)
+   def tokens=zalloc(4096+mbw*mbh*2048)
+   if !first || !tokens { free(first,tokens) return 0 }
+   mut s = [255,0,24,0]
+   ;; Keyframe color space/clamping, segmentation, simple filter, no loop
+   ;; filter deltas, one token partition, quality-derived qindex, no deltas.
+   _ve_bool(first,s,128,0)
+   _ve_bool(first,s,128,0)
+   _ve_bool(first,s,128,0)
+   _ve_bool(first,s,128,1)
+   _ve_literal(first,s,0,6)
+   _ve_literal(first,s,0,3)
+   _ve_bool(first,s,128,0)
+   _ve_literal(first,s,0,2)
+   _ve_literal(first,s,q,7)
+   _ve_enc_signed(first,s,0,4)
+   _ve_enc_signed(first,s,0,4)
+   _ve_enc_signed(first,s,0,4)
+   _ve_enc_signed(first,s,0,4)
+   _ve_enc_signed(first,s,0,4)
+   _ve_bool(first,s,128,0)
+   ;; All 1056 coefficient probability updates are absent.
+   mut j = 0
+   while j < 1056 {
+      _ve_bool(first,s,int(_ve_coeff_update_probs[j]),0)
+      j += 1
+   }
+   _ve_bool(first,s,128,0) ;; no skip flag
+   mut t=[255,0,24,0]
+   mut my=0
+   while my<mbh {
+      mut mx=0
+      while mx<mbw {
+         _ve_bool(first,s,145,1)
+         _ve_bool(first,s,156,0)
+         _ve_bool(first,s,163,0)
+         _ve_bool(first,s,142,0)
+         _ve_predict(y,stride,mx*16,my*16,16,0,false)
+         i=0
+         while i<16 {
+            _ve_forward_into(y,ys,stride,mx*16+(i&3)*4,my*16+(i>>2)*4,hor_buf,c_buf,fdct_b)
+            _ve_is(dc_buf, i, _ve_ig(c_buf, 0))
+            mut int k = 0
+            while k < 16 { _ve_is(blks_buf, i * 16 + k, _ve_ig(c_buf, k)) k += 1 }
+            i+=1
+         }
+         _ve_fwht_into(dc_buf, y2_buf, wht_b)
+         def m=my*mbw+mx
+         store8(nz_y2, _ve_encode_coeff(tokens,t,y2_buf,1,_ve_context(nz_y2,mbw,mx,my),0,y2dq,y2aq,zig_b,bands_b,catbase_b,cat_off_b,cat_len_b,cat_prob_b,def_probs_b,tok_bits_b,tok_off_b,tok_len_b,tok_nodes_b), m)
+         _ve_iwht_into(y2_buf, st, rdc_buf)
+         i=0
+         while i<16 {
+            def bx=mx*4+(i&3)
+            def by=my*4+(i>>2)
+            mut int k = 0
+            while k < 16 { _ve_is(c_buf, k, _ve_ig(blks_buf, i * 16 + k)) k += 1 }
+            store8(nz_y, _ve_encode_coeff(tokens,t,c_buf,0,_ve_context(nz_y,mbw*4,bx,by),1,dq,aq,zig_b,bands_b,catbase_b,cat_off_b,cat_len_b,cat_prob_b,def_probs_b,tok_bits_b,tok_off_b,tok_len_b,tok_nodes_b), by*mbw*4+bx)
+            _ve_is(c_buf, 0, _ve_ig(rdc_buf, i))
+            _ve_add(y,stride,bx*4,by*4,c_buf,st,so)
+            i+=1
+         }
+         mut plane=0
+         while plane<2 {
+            def int buf=plane==0?u:v
+            def int src=plane==0?us:vs
+            def int marks=plane==0?nz_u:nz_v
+            _ve_predict(buf,cs,mx*8,my*8,8,0,false)
+            i=0
+            while i<4 {
+               def bx=mx*2+(i&1)
+               def by=my*2+(i>>1)
+               _ve_forward_into(buf,src,cs,bx*4,by*4,hor_buf,c_buf,fdct_b)
+               store8(marks, _ve_encode_coeff(tokens,t,c_buf,2,_ve_context(marks,mbw*2,bx,by),0,dq,aq,zig_b,bands_b,catbase_b,cat_off_b,cat_len_b,cat_prob_b,def_probs_b,tok_bits_b,tok_off_b,tok_len_b,tok_nodes_b), by*mbw*2+bx)
+               _ve_add(buf,cs,bx*4,by*4,c_buf,st,so)
+               i+=1
+            }
+            plane+=1
+         }
+         mx+=1
+      }
+      my+=1
+   }
+   def coded_first_size=_ve_flush(first,s)
+   def first_size=coded_first_size+4
+   def token_size=_ve_flush(tokens,t)+4
+   if first_size>0x7ffff { free(first,tokens) return 0 }
+   def chunk_size = 10 + first_size + token_size
+   def alpha_size=1+w*h
+   def extra=alpha_used?18+8+alpha_size+(alpha_size&1):0
+   def vp8_offset=12+extra
+   def total = vp8_offset+8+chunk_size+(chunk_size&1)
+   def out = malloc(total+32)
+   if !out { free(first, tokens) return 0 }
+   memset(out,0,total+32)
+   ;; RIFF/WEBP header, optional extended header and raw alpha plane.
+   store8(out,82,0) store8(out,73,1) store8(out,70,2) store8(out,70,3)
+   def riff_size = total-8
+   store8(out,riff_size&255,4) store8(out,(riff_size>>8)&255,5)
+   store8(out,(riff_size>>16)&255,6) store8(out,(riff_size>>24)&255,7)
+   store8(out,87,8) store8(out,69,9) store8(out,66,10) store8(out,80,11)
+   if alpha_used {
+      store8(out,86,12) store8(out,80,13) store8(out,56,14) store8(out,88,15)
+      store8(out,10,16)
+      store8(out,16,20)
+      store8(out,(w-1)&255,24) store8(out,((w-1)>>8)&255,25) store8(out,((w-1)>>16)&255,26)
+      store8(out,(h-1)&255,27) store8(out,((h-1)>>8)&255,28) store8(out,((h-1)>>16)&255,29)
+      store8(out,65,30) store8(out,76,31) store8(out,80,32) store8(out,72,33)
+      store8(out,alpha_size&255,34) store8(out,(alpha_size>>8)&255,35)
+      store8(out,(alpha_size>>16)&255,36) store8(out,(alpha_size>>24)&255,37)
+      ;; ALPH header=0: no compression, filtering or preprocessing.
+      i=0
+      while i<w*h {
+         store8(out,load8(pixels,i*4+3),39+i)
+         i+=1
+      }
+   }
+   def payload=vp8_offset+8
+   store8(out,86,vp8_offset) store8(out,80,vp8_offset+1) store8(out,56,vp8_offset+2) store8(out,32,vp8_offset+3)
+   store8(out,chunk_size&255,vp8_offset+4) store8(out,(chunk_size>>8)&255,vp8_offset+5)
+   store8(out,(chunk_size>>16)&255,vp8_offset+6) store8(out,(chunk_size>>24)&255,vp8_offset+7)
+   def tag = (first_size<<5)|0x10
+   store8(out,tag&255,payload) store8(out,(tag>>8)&255,payload+1) store8(out,(tag>>16)&255,payload+2)
+   store8(out,157,payload+3) store8(out,1,payload+4) store8(out,42,payload+5)
+   store8(out,w&255,payload+6) store8(out,(w>>8)&63,payload+7)
+   store8(out,h&255,payload+8) store8(out,(h>>8)&63,payload+9)
+   mut k = 0
+   while k < coded_first_size { store8(out,load8(first,k),payload+10+k) k += 1 }
+   k=0
+   while k<token_size { store8(out,load8(tokens,k),payload+10+first_size+k) k+=1 }
+   def str result=init_str(out,total)
+   free(first,tokens)
+   result
+}
+
+fn _ve_tree(ptr lengths, int n) any {
+   if n < 1 { return 0 }
+   mut used = 0
+   mut max_len = 0
+   mut i = 0
+   while i < n {
+      def len = load8(lengths, i)
+      if len > 0 {
+         used += 1
+         if len > max_len { max_len = len }
+      }
+      i += 1
+   }
+   if used == 0 || (used == 1 && max_len != 1) { return 0 }
+   huffman.canonical(lengths, n, 15, false, true, true)
 }

@@ -4452,14 +4452,15 @@ fn progress_bar(any id, any value, any label="", any w=0.0, any style=nil) any {
       def clip = _clip_rect_inset(x, y, rw, float(rect.get(3, 0.0)), 0.0)
       def pct = f"{p * 100.0:.0f}%"
       def pct_w = float(_measure_text_ui(_font_small_id(), pct).get(0, 0.0))
+      def pct_draw_w = pct_w + _sx(6.0)
       def state = _disabled_on > 0 ? "disabled" : "active"
       def colors = _button_style(style, state, _panel_active_u32, _border_u32, _text_u32)
       def track, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       def default_fill = (p >= 1.0) ? _ok_u32 : _accent_u32
       def styled_fill = is_dict(state_style) && is_list(state_style.get("fill", nil)) ? int(colors.get(3, default_fill)) : default_fill
-      _draw_text_ui_small_clipped((label_s.len > 0) ? label_s : to_str(id), x, y, is_nil(style) ? _text_dim_u32 : text_col, max(1.0, rw - pct_w - _sx(8.0)), clip)
-      _draw_text_ui_small_clipped(pct, x + rw - pct_w, y, text_col, pct_w, clip)
+      _draw_text_ui_small_clipped((label_s.len > 0) ? label_s : to_str(id), x, y, is_nil(style) ? _text_dim_u32 : text_col, max(1.0, rw - pct_draw_w - _sx(6.0)), clip)
+      _draw_text_ui_small_clipped(pct, x + rw - pct_w, y, text_col, pct_draw_w, _clip_rect_inset(x, y, rw + _sx(6.0), float(rect.get(3, 0.0)), 0.0))
       def by, bh = y + _label_h() + _sx(2.0), _sx(4.0)
       _gui_rect_fast(x, by, rw, bh, track)
       if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(x, by, rw, bh, edge) }

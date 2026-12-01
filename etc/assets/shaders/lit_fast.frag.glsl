@@ -337,7 +337,7 @@ void main(){
     float litLum = dot(max(Lo, vec3(0.0)), vec3(0.299, 0.587, 0.114)) ;
     vec3 albedoTarget = baseColor * max(albedoFloor, litLum * 1.10) ;
     vec3 albedoLit = max(albedoTarget, baseColor * max(albedoFloor, 0.42)) ;
-    Lo = mix(Lo, albedoLit, clamp(0.54 + albedoChroma * 0.36, 0.54, 0.84)) ;
+    Lo = mix(Lo, max(Lo, albedoLit), clamp(0.54 + albedoChroma * 0.36, 0.54, 0.84)) ;
   }
 
   vec3 emissive = unpackEmissive(pc.emissivePacked) ;

@@ -9,7 +9,7 @@ shape render-matrix-product {
   source ny <<'SOURCE'
 use core
 use core.os.ui.render.matrix as matrix
-use core.math.simmd as simd
+use core.math.simd as simd
 use core.os.ui.render.vk.renderer as vk
 use core.os.ui.render.vk.state (_current_model, _current_mvp, _scratch_model_saved_a, _snapshot_model_matrix)
 def scale = matrix.mat4_scale(2.0, 3.0, 4.0)

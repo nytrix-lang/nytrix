@@ -105,6 +105,11 @@ comptime emit _vk_passthrough0_ret(vk_renderer, get_swapchain_width, int)
 comptime emit _vk_passthrough0_ret(vk_renderer, get_swapchain_height, int)
 comptime emit _vk_passthrough0_ret(vk_renderer, get_swapchain_image_count, int)
 
+fn frame_stats() dict {
+   "Returns live frame draw/vertex/flush/CPU timing counters for the Vulkan backend."
+   vk_renderer.frame_stats()
+}
+
 fn _get_device() any { vk_state._device }
 
 fn _get_vertex_stride() int { vk_state.VERTEX_STRIDE }

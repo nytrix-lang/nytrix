@@ -9,7 +9,7 @@
 module core.math.parse.img.bmp(decode, encode)
 use core
 use core.dict
-use core.math.simmd as simmd
+use core.math.simd as simmd
 use core.os.path as ospath
 
 fn _ctz32(int x) int {
