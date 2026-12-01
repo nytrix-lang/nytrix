@@ -1,0 +1,53 @@
+shape arb_basic {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "arb"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.arb
+def P = 256
+fn chk(str name, list x, str ref) {
+   def r = arb_set_str(ref, 400)
+   ;; reference is rounded at 60 digits: allow 1e-48 slack
+   def slack = arb_set_str("1e-48", 64)
+   def rr = arb_add(r, arb_rad_ball(slack), 400)
+   assert(arb_overlaps(x, rr), "arb mismatch " + name)
+   assert(arb_accuracy_bits(x) > 240, "arb accuracy " + name)
+}
+def one = arb_one()
+chk("pi", arb_const_pi(P), "3.14159265358979323846264338327950288419716939937510582097494")
+chk("e", arb_const_e(P), "2.71828182845904523536028747135266249775724709369995957496696")
+chk("ln2", arb_const_log2(P), "0.693147180559945309417232121458176568075500134360255254120680")
+chk("exp1", arb_exp(one, P), "2.71828182845904523536028747135266249775724709369995957496696")
+chk("sin1", arb_sin(one, P), "0.841470984807896506652502321630298999622563060798371065672751")
+chk("cos1", arb_cos(one, P), "0.540302305868139717400936607442976603732310420617922227670097")
+chk("atan1", arb_atan(one, P), "0.785398163397448309615660845819875721049292349843776455243736")
+chk("tan1", arb_tan(one, P), "1.55740772465490223050697480745836017308725077238152003838394")
+chk("sqrt2", arb_sqrt(arb_set_si(2), P), "1.41421356237309504880168872420969807856967187537694807317667")
+chk("sin100", arb_sin(arb_set_si(100), P), "-0.506365641109758793656557610459785432065032721290659")
+chk("exp-5", arb_exp(arb_set_si(-5), P), "0.00673794699908546709663604842314842424884958502734")
+chk("atan10", arb_atan(arb_set_si(10), P), "1.47112767430373459185287557176173085185530637718323")
+chk("asin.5", arb_asin(arb_set_str("0.5", P), P), "0.523598775598298873077107230546583814032861566562517636829157")
+chk("log10", arb_log(arb_set_si(10), P), "2.30258509299404568401799145468436420760110148862877297603333")
+chk("log.001", arb_log(arb_set_str("0.001", P), P), "-6.90775527898213705205397436405309262280330446588631892809999")
+chk("1/7", arb_div(one, arb_set_si(7), P), "0.142857142857142857142857142857142857142857142857142857142857")
+;; enclosure of exact identities
+def x = arb_set_str("0.7", P)
+def s = arb_sin(x, P)
+def c = arb_cos(x, P)
+def n = arb_add(arb_mul(s, s, P), arb_mul(c, c, P), P)
+assert(arb_contains_bigint(n, 1), "sin^2+cos^2 contains 1")
+assert(arb_contains(arb_exp(arb_log(arb_set_si(5), P), P), arb_set_si(5)), "exp(log 5) contains 5")
+assert(arb_contains_bigint(arb_mul(arb_sqrt(arb_set_si(7), P), arb_sqrt(arb_set_si(7), P), P), 7), "sqrt(7)^2")
+assert(arb_contains_bigint(arb_mul(arb_div(arb_set_si(22), arb_set_si(7), P), arb_set_si(7), P), 22), "22/7*7")
+;; radius propagation: ball input stays enclosing
+def wide = arb_add(arb_set_str("1", P), arb_set_mul_2exp(arb_set_si(1), -20), P)
+def ball = [wide.get(0), wide.get(1), arb_set_si(1).get(0), 0 - 20]
+assert(arb_contains(arb_exp(ball, P), arb_exp(arb_set_str("1.0000005", P), P)), "exp ball encloses")
+assert(arb_contains_zero(arb_sub(arb_pow_ui(arb_set_si(3), 40, P), arb_set_str("12157665459056928801", P), P)), "3^40")
+assert(arb_floor_bigint(arb_sqrt(arb_set_si(99), P)) == 9, "floor")
+print("arb ok")
+NY
+}

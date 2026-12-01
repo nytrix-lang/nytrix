@@ -1,0 +1,23 @@
+shape ecpp_small {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "ecpp"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.crypto.factorization.ecpp
+fn main() {
+   def n = next_prime(bigint_pow(Z(10), Z(60)))
+   def c = ecpp_prove(n)
+   assert(c.len >= 3, "certificate chain")
+   assert(ecpp_verify(c), "certificate verifies")
+   ;; tamper: wrong order must fail
+   def bad = [c.get(0).set(3, Z(c.get(0).get(3)) + Z(2))]
+   assert(!ecpp_verify(bad), "tampered m rejected")
+   assert(ecpp_prove(n + Z(2)).len == 0, "composite has no certificate")
+   print("ecpp ok")
+}
+NY
+}

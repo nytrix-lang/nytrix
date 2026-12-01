@@ -20,8 +20,12 @@ module core.math.matrix(Matrix, is_matrix, mat_new, mat_get, mat_set, mat_mul, m
    matrix_change_ring,
    matrix_solve, matrix_solve_mod, matrix_solve_right_mod, matrix_solve_left_mod,
    matrix_lu, matrix_gauss_eliminate,
+   matrix_mul_f64, _matmul_f64x2, _matmul_f64x2_ex, _mat_all_float, _mat_to_f64,
    _matrix_rows, _matrix_cols, _matrix_data, _matrix_get, _matrix_set)
 use core
+use core.os (env)
+use core.math.simmd (f64_gemm_ex_ptr)
+use core.math.autotune (autotune_lookup_gemm, autotune_gemm_shape)
 use core.str as str
 use core.math.big
 use core.math.integer (Z, gcd as bigint_gcd, mod, inverse_mod, xgcd)
@@ -400,6 +404,117 @@ fn mat_scale(any m, any c) any {
    matrix_scale(m, c)
 }
 
+fn _mat_all_float(any m) bool {
+   def data = _matrix_data(m)
+   def rows = _matrix_rows(m)
+   def cols = _matrix_cols(m)
+   mut i = 0
+   while i < rows {
+      def row = data.get(i)
+      mut j = 0
+      while j < cols {
+         if !is_float(row.get(j)) { return false }
+         j += 1
+      }
+      i += 1
+   }
+   rows > 0 && cols > 0
+}
+
+fn _mat_to_f64(any m) any {
+   "Copy a float matrix into a contiguous row-major f64 buffer (caller frees)."
+   def data = _matrix_data(m)
+   def rows = _matrix_rows(m)
+   def cols = _matrix_cols(m)
+   def buf = malloc(rows * cols * 8)
+   mut i = 0
+   while i < rows {
+      def row = data.get(i)
+      mut j = 0
+      while j < cols {
+         store64_f64(buf, row.get(j), (i * cols + j) * 8)
+         j += 1
+      }
+      i += 1
+   }
+   buf
+}
+
+fn _matmul_f64x2_ex(ptr a, ptr b, ptr c, int m, int n, int k, any bias, bool relu) ptr {
+   "Packed 6x8 AVX2/FMA GEMM on contiguous row-major buffers with the tuned (kc, mc) schedule and an optional fused bias/ReLU epilogue."
+   if env("NY_SIMMD_AUTOTUNE") != nil && m * n * k >= 4096 { autotune_gemm_shape(m, n, k) }
+   def sch = autotune_lookup_gemm(m, n, k)
+   def cfg = malloc(32)
+   store64(cfg, sch.get(0), 0)
+   store64(cfg, sch.get(1), 8)
+   mut flags = 0
+   if bias != nil && bias != 0 { flags = flags | 1 }
+   if relu { flags = flags | 2 }
+   store64(cfg, flags, 16)
+   store64(cfg, (bias == nil) ? 0 : bias, 24)
+   f64_gemm_ex_ptr(a, b, c, m, n, k, cfg)
+   free(cfg)
+   c
+}
+
+fn _matmul_f64x2(ptr a, ptr b, ptr c, int m, int n, int k) ptr {
+   "Row-major f64 GEMM C(m x n) = A(m x k) * B(k x n) on contiguous buffers (packed AVX2/FMA kernel, tuned schedule)."
+   _matmul_f64x2_ex(a, b, c, m, n, k, nil, false)
+}
+
+fn matrix_mul_f64(any a, any b) any {
+   "Multiply two float matrices with the SIMD GEMM kernel."
+   def m = _matrix_rows(a)
+   def k = _matrix_cols(a)
+   def n = _matrix_cols(b)
+   if k != _matrix_rows(b) { panic("matrix_mul: dimension mismatch") }
+   def pa = _mat_to_f64(a)
+   def pb = _mat_to_f64(b)
+   def pc = malloc(m * n * 8)
+   _matmul_f64x2(pa, pb, pc, m, n, k)
+   mut data = list(0)
+   mut i = 0
+   while i < m {
+      mut row = list(0)
+      mut j = 0
+      while j < n {
+         row = row.append(load64_f64(pc, (i * n + j) * 8))
+         j += 1
+      }
+      data = data.append(row)
+      i += 1
+   }
+   if env("NY_SIMMD_DEBUG") != nil {
+      ;; scalar oracle with a relative tolerance (FMA rounds once per term)
+      i = 0
+      while i < m {
+         mut j = 0
+         while j < n {
+            mut acc = 0.0
+            mut t = 0
+            mut mag = 0.0
+            while t < k {
+               def f64 x = load64_f64(pa, (i * k + t) * 8)
+               def f64 y = load64_f64(pb, (t * n + j) * 8)
+               acc = acc + x * y
+               mag = mag + (x < 0.0 ? 0.0 - x * y : x * y)
+               t += 1
+            }
+            def f64 got = load64_f64(pc, (i * n + j) * 8)
+            def f64 d = got - acc
+            def f64 ad = d < 0.0 ? 0.0 - d : d
+            if ad > 1.0e-9 * (mag + 1.0) { panic("NY_SIMMD_DEBUG: gemm simd/scalar mismatch at " + to_str(i) + "," + to_str(j)) }
+            j += 1
+         }
+         i += 1
+      }
+   }
+   free(pa)
+   free(pb)
+   free(pc)
+   _matrix_make(m, n, data)
+}
+
 fn matrix_mul(any a, any b) any {
    "Multiply two matrices."
    def rows_a = _matrix_rows(a)
@@ -407,6 +522,7 @@ fn matrix_mul(any a, any b) any {
    def rows_b = _matrix_rows(b)
    def cols_b = _matrix_cols(b)
    if cols_a != rows_b { panic("matrix_mul: dimension mismatch") }
+   if rows_a * cols_a * cols_b >= 512 && _mat_all_float(a) && _mat_all_float(b) { return matrix_mul_f64(a, b) }
    mut data = list(0)
    mut i = 0
    while i < rows_a {

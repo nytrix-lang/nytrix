@@ -1,0 +1,66 @@
+shape arb_special {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "arb"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.arb
+use core.math.acb
+use core.math.arbspecial
+def P = 192
+fn chk(str name, list x, str ref) {
+   def r = arb_set_str(ref, 300)
+   def slack = arb_set_str("1e-36", 64)
+   def rr = arb_add(r, arb_rad_ball(slack), 400)
+   assert(arb_overlaps(x, rr), "mismatch " + name)
+   assert(arb_accuracy_bits(x) > 150, "accuracy " + name)
+}
+def h = arb_set_str("0.5", P)
+def one = arb_one()
+def zero = arb_zero()
+chk("gamma(1/2)", arb_gamma(h, P), "1.77245385090551602729816748334114518279754945612238712821380")
+chk("gamma(-5/2)", arb_gamma(arb_set_str("-2.5", P), P), "-0.945308720482941881225689324448610764158")
+chk("lgamma(10.5)", arb_lgamma(arb_set_str("10.5", P), P), "13.9406252194037636331612378879718494797994")
+chk("psi(1)", arb_digamma(one, P), "-0.57721566490153286060651209008240243104215933593992")
+chk("euler", arb_const_euler(P), "0.57721566490153286060651209008240243104215933593992")
+chk("catalan", arb_const_catalan(P), "0.915965594177219015054603514932384110774149374281672134266498")
+chk("zeta(2)", arb_zeta(arb_set_si(2), P), "1.64493406684822643647241516664602518921894990120679843773556")
+chk("zeta(3)", arb_zeta(arb_set_si(3), P), "1.20205690315959428539973816151144999076498629234049888179227")
+chk("zeta(1/2)", arb_zeta(h, P), "-1.46035450880958681288949915251529801246722933101258149054289")
+chk("zeta(-1)", arb_zeta(arb_set_si(-1), P), "-0.083333333333333333333333333333333333333333333333333")
+chk("erf(1)", arb_erf(one, P), "0.842700792949714869341220635082609259296066997966302908459938")
+chk("J0(1)", arb_bessel_j(zero, one, P), "0.765197686557966551449717526102663220909274289715123104961")
+chk("J1(1)", arb_bessel_j(one, one, P), "0.440050585744933515959682203718914913127")
+chk("Y0(1)", arb_bessel_y(zero, one, P), "0.0882569642156769579829267660235151628278")
+chk("I0(1)", arb_bessel_i(zero, one, P), "1.26606587775200833559824462521471753760767")
+chk("K0(1)", arb_bessel_k(zero, one, P), "0.421024438240708333335627379212609036136")
+chk("K1(1)", arb_bessel_k(one, one, P), "0.601907230197234574737540001535617339261")
+chk("2F1", arb_hypgeom_2f1(one, one, arb_set_si(2), h, P), "1.38629436111989061883446424291635313615100026872051050824136")
+;; Wronskian J1 Y0 - J0 Y1 = 2/(pi x)
+def j0 = arb_bessel_j(zero, one, P)
+def j1 = arb_bessel_j(one, one, P)
+def y0 = arb_bessel_y(zero, one, P)
+def y1 = arb_bessel_y(one, one, P)
+def wr = arb_sub(arb_mul(j1, y0, P), arb_mul(j0, y1, P), P)
+def tw = arb_div(arb_set_si(2), arb_const_pi(P), P)
+assert(arb_overlaps(wr, tw), "bessel wronskian")
+;; Gamma functional equation, zeta(2)=pi^2/6
+def g3 = arb_gamma(arb_set_str("3.7", P), P)
+def g4 = arb_gamma(arb_set_str("4.7", P), P)
+assert(arb_overlaps(arb_mul(g3, arb_set_str("3.7", P), P), g4), "gamma recurrence")
+def pi = arb_const_pi(P)
+assert(arb_overlaps(arb_zeta(arb_set_si(2), P), arb_div(arb_mul(pi, pi, P), arb_set_si(6), P)), "zeta2")
+;; complex balls
+def z = acb_set_si_si(1, 2)
+def ez = acb_exp(z, P)
+assert(acb_overlaps(acb_log(ez, P), z), "acb log exp")
+def s = acb_sqrt(z, P)
+assert(acb_overlaps(acb_sqr(s, P), z), "acb sqrt")
+def e1 = acb_exp(acb_mul_si(acb_i(), 1, P), P)
+assert(acb_overlaps(acb_mul(acb_div(acb_one(), z, P), z, P), acb_one()), "acb div")
+chk("i^i", acb_re(acb_pow(acb_i(), acb_i(), P)), "0.207879576350761908546955619834978770033877841631769608075135")
+print("arb special ok")
+NY
+}

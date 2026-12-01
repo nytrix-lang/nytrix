@@ -5,10 +5,12 @@
 ;; - https://cacr.uwaterloo.ca/hac/about/chap14.pdf
 ;; References:
 ;; - core.math.crypto
-module core.math.crypto.ntt(ntt, intt, ntt_mul, ntt_is_power_of_2, ntt_get_root)
+module core.math.crypto.ntt(ntt, intt, ntt_mul, ntt_is_power_of_2, ntt_get_root, ntt_simd, intt_simd, ntt_mul_simd)
 use core
 use core.math.nt
+use core.math.simmd (ntt_u32_ptr, ntt_mul_u32_ptr)
 use core.math.bin as bin
+use core.os (env)
 
 fn ntt_is_power_of_2(int n) bool {
    "Returns true when n is a positive power of two."
@@ -47,10 +49,66 @@ fn _ntt_bit_reverse_copy(list a, int n) list {
    i = 0
    def bits = bit_length(n) - 1
    while i < n {
-      def rev = bin.bit_reverse(i) >> (32 - bits)
+      mut rev = 0
+      mut t = i
+      mut b = 0
+      while b < bits {
+         rev = (rev << 1) | (t & 1)
+         t = t >> 1
+         b += 1
+      }
       res[rev] = a.get(i)
       i += 1
    }
+   res
+}
+
+fn ntt_simd(ptr a, int n, int p, int g) int {
+   "In-place u32 NTT of a flat buffer (SIMD Montgomery butterflies). g is a primitive n-th root of unity mod p."
+   ntt_u32_ptr(a, n, p, g, 0)
+}
+
+fn intt_simd(ptr a, int n, int p, int g) int {
+   "In-place inverse u32 NTT of a flat buffer; g is the same primitive n-th root used forward."
+   ntt_u32_ptr(a, n, p, bigint_to_int(inverse_mod(Z(g), Z(p))), 1)
+}
+
+;; Flat-buffer fast path used by ntt() when the modulus fits the u32 kernel (odd p < 2^31).
+fn _ntt_try_simd(list a, any p, any g, bool inverse) any {
+   def n = a.len
+   def bigint q = Z(p)
+   if n < 8 || q >= Z(2147483648) || q < Z(3) || q % Z(2) == Z(0) { return nil }
+   def int pi = bigint_to_int(q)
+   def buf = malloc(n * 4)
+   if !buf { return nil }
+   mut i = 0
+   while i < n {
+      def any ev = a.get(i)
+      if is_int(ev) {
+         def int ei = ev
+         mut int er = ei % pi
+         if er < 0 { er = er + pi }
+         store32(buf, er, i * 4)
+      } else {
+         def bigint v = _ntt_mod(ev, q)
+         store32(buf, bigint_to_int(v), i * 4)
+      }
+      i += 1
+   }
+   def int gi = bigint_to_int(Z(g))
+   def ok = ntt_u32_ptr(buf, n, pi, gi, inverse ? 1 : 0)
+   if ok != 1 {
+      free(buf)
+      return nil
+   }
+   mut res = list(n)
+   __list_set_len(res, n)
+   i = 0
+   while i < n {
+      res[i] = load32(buf, i * 4)
+      i += 1
+   }
+   free(buf)
    res
 }
 
@@ -59,6 +117,83 @@ fn ntt(list a, any p, any g) list {
    n must be a power of 2 and a.len == n."
    def n = a.len
    if !ntt_is_power_of_2(n) { panic("NTT: length must be power of 2") }
+   def fast = _ntt_try_simd(a, p, g, false)
+   if fast != nil {
+      if env("NY_SIMMD_DEBUG") != nil {
+         def slow = _ntt_scalar_i64(a, bigint_to_int(Z(p)), bigint_to_int(Z(g)))
+         mut i = 0
+         while i < n {
+            if to_str(slow.get(i)) != to_str(fast.get(i)) { panic("NY_SIMMD_DEBUG: ntt simd/scalar mismatch at " + to_str(i) + " fast=" + to_str(fast.get(i)) + " slow=" + to_str(slow.get(i))) }
+            i += 1
+         }
+      }
+      return fast
+   }
+   _ntt_scalar(a, p, g)
+}
+
+fn _ipowmod(int b, int e, int m) int {
+   mut r = 1
+   mut x = b % m
+   mut k = e
+   while k > 0 {
+      if k % 2 == 1 { r = (r * x) % m }
+      x = (x * x) % m
+      k = k / 2
+   }
+   r
+}
+
+fn _ntt_scalar_i64(list a, int p, int g) list {
+   "Scalar reference NTT for p < 2^31 using plain int arithmetic (also the NY_SIMMD_DEBUG oracle)."
+   def n = a.len
+   mut v = list(n)
+   __list_set_len(v, n)
+   def bits = bit_length(n) - 1
+   mut i = 0
+   while i < n {
+      mut rev = 0
+      mut t = i
+      mut b = 0
+      while b < bits {
+         rev = (rev << 1) | (t & 1)
+         t = t >> 1
+         b += 1
+      }
+      def int ai = bigint_to_int(bigint_mod(Z(a.get(i)), Z(p)))
+      v[rev] = ai
+      i += 1
+   }
+   mut ln = 2
+   while ln <= n {
+      def half = ln / 2
+      def wl = _ipowmod(g, n / ln, p)
+      mut st = 0
+      while st < n {
+         mut w = 1
+         mut j = 0
+         while j < half {
+            def int u = v.get(st + j)
+            def int y0 = v.get(st + j + half)
+            def int x = (y0 * w) % p
+            mut s1 = u + x
+            if s1 >= p { s1 = s1 - p }
+            mut d1 = u - x
+            if d1 < 0 { d1 = d1 + p }
+            v[st + j] = s1
+            v[st + j + half] = d1
+            w = (w * wl) % p
+            j += 1
+         }
+         st += ln
+      }
+      ln = ln * 2
+   }
+   v
+}
+
+fn _ntt_scalar(list a, any p, any g) list {
+   def n = a.len
    def q = Z(p)
    def root = Z(g)
    mut A, s = _ntt_bit_reverse_copy(a, n), 1
@@ -87,6 +222,10 @@ fn intt(list a, any p, any g) list {
    "Inverse NTT: returns original polynomial coefficients mod p."
    def n, q = a.len, Z(p)
    def gi = inverse_mod(Z(g), q)
+   if ntt_is_power_of_2(n) {
+      def fast = _ntt_try_simd(a, q, gi, true)
+      if fast != nil { return fast }
+   }
    def res = ntt(a, q, gi)
    def ni = inverse_mod(Z(n), q)
    mut i = 0
@@ -97,9 +236,70 @@ fn intt(list a, any p, any g) list {
    res
 }
 
+fn ntt_mul_simd(list a, list b, any p) any {
+   "Fused SIMD polynomial product mod p (two NTTs + pointwise + inverse in one kernel call). Returns the padded n-length list like ntt_mul, or nil when p does not fit the u32 kernel or no root exists."
+   def na = a.len
+   def nb = b.len
+   def bigint q = Z(p)
+   if na == 0 || nb == 0 || q >= Z(2147483648) || q < Z(3) || q % Z(2) == Z(0) { return nil }
+   def need = na + nb - 1
+   mut n = 2
+   while n < need { n = n << 1 }
+   if (q - Z(1)) % Z(n) != Z(0) { return nil }
+   def root = ntt_get_root(n, q)
+   if root == nil { return nil }
+   def pi = bigint_to_int(q)
+   def pa = malloc(na * 4)
+   def pb = malloc(nb * 4)
+   def po = malloc(n * 4)
+   mut i = 0
+   while i < na {
+      def any ev = a.get(i)
+      mut int er = 0
+      if is_int(ev) {
+         def int ei = ev
+         er = ei % pi
+      } else {
+         er = bigint_to_int(_ntt_mod(ev, q))
+      }
+      if er < 0 { er = er + pi }
+      store32(pa, er, i * 4)
+      i += 1
+   }
+   i = 0
+   while i < nb {
+      def any ev = b.get(i)
+      mut int er = 0
+      if is_int(ev) {
+         def int ei = ev
+         er = ei % pi
+      } else {
+         er = bigint_to_int(_ntt_mod(ev, q))
+      }
+      if er < 0 { er = er + pi }
+      store32(pb, er, i * 4)
+      i += 1
+   }
+   def ok = ntt_mul_u32_ptr(pa, na, pb, nb, po, pi, bigint_to_int(Z(root)))
+   mut res = nil
+   if ok == 1 {
+      res = list(n)
+      __list_set_len(res, n)
+      i = 0
+      while i < need { res[i] = load32(po, i * 4)  i += 1 }
+      while i < n { res[i] = 0  i += 1 }
+   }
+   free(pa)
+   free(pb)
+   free(po)
+   res
+}
+
 fn ntt_mul(list a, list b, any p) list {
    "Fast polynomial multiplication mod p using NTT.
    Pads input to next power of 2."
+   def fused = ntt_mul_simd(a, b, p)
+   if fused != nil { return fused }
    def n1, n2 = a.len, b.len
    def min_n = n1 + n2 - 1
    mut n = 1
@@ -115,7 +315,9 @@ fn ntt_mul(list a, list b, any p) list {
    __list_set_len(fc, n)
    mut i = 0
    while i < n {
-      fc[i] = _ntt_mod(fa.get(i) * fb.get(i), q)
+      def bigint x1 = Z(fa.get(i))
+      def bigint x2 = Z(fb.get(i))
+      fc[i] = _ntt_mod(x1 * x2, q)
       i += 1
    }
    intt(fc, q, g)

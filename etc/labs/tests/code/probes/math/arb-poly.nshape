@@ -1,0 +1,30 @@
+shape arb_poly {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "arb"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.arb
+use core.math.arbpoly
+fn main() {
+   def P = 128
+   def r = arb_poly_real_roots(arb_poly_from_si([-2, 0, 1]), P)
+   assert(r.len == 2, "x^2-2 has two real roots")
+   def s2 = arb_sqrt(arb_set_si(2), P)
+   assert(arb_overlaps(r.get(1), s2), "+sqrt2")
+   assert(arb_overlaps(r.get(0), arb_neg(s2)), "-sqrt2")
+   assert(arb_accuracy_bits(r.get(1)) >= 100, "root accuracy")
+   def c = arb_poly_real_roots(arb_poly_from_si([-6, 11, -6, 1]), P)
+   assert(c.len == 3, "three roots")
+   assert(arb_contains_bigint(c.get(0), 1) && arb_contains_bigint(c.get(1), 2) && arb_contains_bigint(c.get(2), 3), "1 2 3")
+   assert(arb_poly_real_roots(arb_poly_from_si([1, 0, 1]), P).len == 0, "x^2+1 no real roots")
+   assert(arb_poly_real_roots(arb_poly_from_si([-1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), P).len == 2, "x^10+x^2-1")
+   ;; poly arithmetic
+   def p = arb_poly_mul(arb_poly_from_si([1, 1]), arb_poly_from_si([-1, 1]), P)
+   assert(arb_contains_bigint(arb_poly_eval(p, arb_set_si(3), P), 8), "(x+1)(x-1) at 3")
+   print("arb poly ok")
+}
+NY
+}
