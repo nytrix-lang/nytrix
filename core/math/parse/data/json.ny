@@ -542,8 +542,8 @@ fn json_encode(any obj) str {
    def within_limit = json_try_decode_bounded("[{}]", 2)
    def beyond_limit = json_try_decode_bounded("[[{}]]", 2)
    assert(bool(dict_get(within_limit, "ok", false)) &&
-          !bool(dict_get(beyond_limit, "ok", false)) &&
-          dict_get(beyond_limit, "error", "") == "JSON nesting limit exceeded",
-          "bounded JSON decode accepts the limit and rejects deeper containers")
+      !bool(dict_get(beyond_limit, "ok", false)) &&
+      dict_get(beyond_limit, "error", "") == "JSON nesting limit exceeded",
+      "bounded JSON decode accepts the limit and rejects deeper containers")
    print("✓ core.math.parse.data.json self-test passed")
 }
