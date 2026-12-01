@@ -4393,8 +4393,10 @@ typedef struct {
 
 struct nyr_builder_impl_t {
   nyr_func_t nyir;
-  /* Value ids produced by an explicit int(...) conversion: proven raw
-   * integers whatever class a later local copy carries. */
+  /*
+   * Value ids produced by an explicit int(...) conversion: proven raw
+   * integers whatever class a later local copy carries.
+   */
   int *int_conv_values;
   size_t int_conv_len;
   size_t int_conv_cap;
@@ -8200,16 +8202,20 @@ static bool nyr_value_proven_raw_int(nyr_builder_impl_t *b, int value,
   case NYIR_SHL_I64:
   case NYIR_SAR_I64:
   case NYIR_ROR_I64:
-    /* Only arithmetic labelled raw: unlabelled sequences also build tagged
-     * words (a boxed bool is `(v != 0) * 6 + 2`). */
+    /*
+     * Only arithmetic labelled raw: unlabelled sequences also build tagged
+     * words (a boxed bool is `(v != 0) * 6 + 2`).
+     */
     return def->scalar_class == NYIR_SCALAR_I64_RAW;
   case NYIR_COPY:
     return nyr_value_proven_raw_int(b, def->a, depth + 1);
   case NYIR_CALL: {
     if (!def->symbol)
       return false;
-    /* Decoding a boxed integer gives it back; decoding anything else (a
-     * dict word routed through a raw-classed local) proves nothing. */
+    /*
+     * Decoding a boxed integer gives it back; decoding anything else (a
+     * dict word routed through a raw-classed local) proves nothing.
+     */
     if (strcmp(def->symbol, "rt_any_to_i64") == 0) {
       const nyr_inst_t *boxed = NULL;
       for (size_t i = def_at; i > 0; --i)
@@ -8317,9 +8323,11 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
       if (b_arg < 0)
         return -1;
     } else if (nyr_value_proven_raw_int(b, b_arg, 0)) {
-      /* The tagged append stores its value verbatim: a raw integer (a
+      /*
+       * The tagged append stores its value verbatim: a raw integer (a
        * min()/max() result in a loop-carried local) was stored as the tagged
-       * word for v/2, or as false/a pointer for even values. */
+       * word for v/2, or as false/a pointer for even values.
+       */
       b_arg = nyr_emit_runtime_call(b, "rt_tag", b_arg, -1, -1, 1,
                                     NYIR_SCALAR_I64_TAGGED);
       if (b_arg < 0)
@@ -8328,8 +8336,10 @@ static int nyr_emit_runtime_call(nyr_builder_impl_t *b, const char *symbol,
   }
   if (strcmp(symbol, "rt_tbuf_set_tagged") == 0 && argc >= 3 && c >= 0 &&
       nyr_value_proven_raw_int(b, c, 0)) {
-    /* Same contract as the tagged append: list-literal slots filled from a
-     * raw local (`[gid, cluster]` after a min() loop) stored v as v/2. */
+    /*
+     * Same contract as the tagged append: list-literal slots filled from a
+     * raw local (`[gid, cluster]` after a min() loop) stored v as v/2.
+     */
     c = nyr_emit_runtime_call(b, "rt_tag", c, -1, -1, 1,
                               NYIR_SCALAR_I64_TAGGED);
     if (c < 0)

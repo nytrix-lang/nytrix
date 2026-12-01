@@ -7982,8 +7982,10 @@ int ny_test_main(int argc, char **argv) {
         sv_free(&patterns);
         return 2;
       }
-      /* Reject a missing/empty/non-bitcode file up front: every fixture
-       * would otherwise load it and fail (or crash) one by one. */
+      /*
+       * Reject a missing/empty/non-bitcode file up front: every fixture
+       * would otherwise load it and fail (or crash) one by one.
+       */
       {
         FILE *bc = fopen(v, "rb");
         unsigned char magic[4] = {0, 0, 0, 0};
@@ -13756,9 +13758,11 @@ static int bench_native_llvm_comparable(const BenchRow *r) {
          bench_ratio_signal(r->ny_ms) && bench_ratio_signal(r->llvm_ms);
 }
 
-/* A validated isolated remeasurement adjudicates a parallel timing spike.
+/*
+ * A validated isolated remeasurement adjudicates a parallel timing spike.
  * Keep the original route samples in the report, but use the confirmed ratio
- * consistently for individual and class-level NYR/LLVM gates. */
+ * consistently for individual and class-level NYR/LLVM gates.
+ */
 static double bench_native_llvm_gate_ratio(double measured, int confirmed,
                                            double confirmation_ratio,
                                            int confirmation_passed) {

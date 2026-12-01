@@ -83,14 +83,14 @@ fn _decode_still(any data) any {
          ;; Animated WebP requires compositing ANMF frames; reject it until the
          ;; frame decoder and canvas blending both support that representation.
          if (flags & 0xC1) != 0 || (flags & 0x02) != 0 ||
-            load8(data, payload+1) != 0 || load8(data, payload+2) != 0 ||
-            load8(data, payload+3) != 0 { return 0 }
+         load8(data, payload+1) != 0 || load8(data, payload+2) != 0 ||
+         load8(data, payload+3) != 0 { return 0 }
          canvas_w = 1 + _u24le(data, payload + 4)
          canvas_h = 1 + _u24le(data, payload + 7)
          if canvas_w < 1 || canvas_h < 1 || canvas_w > 16384 || canvas_h > 16384 || canvas_w * canvas_h > 16777216 { return 0 }
       } elif _tag_is(data, offset, "ALPH") {
          if !extended || image_seen || alpha_chunk || size < 2 ||
-            (extension_flags & 0x10) == 0 { return 0 }
+         (extension_flags & 0x10) == 0 { return 0 }
          alpha_chunk = true
          alpha_offset = payload
          alpha_size = size
@@ -222,7 +222,7 @@ fn _blend_pixel(str canvas, int dst, str pixels, int src, bool replace) {
 
 fn _is_animation(str data) bool {
    data.len >= 30 && _tag_is(data,12,"VP8X") &&
-      _u32le(data,16) == 10 && (load8(data,20) & 2) != 0
+   _u32le(data,16) == 10 && (load8(data,20) & 2) != 0
 }
 
 fn _decode_animation(str data, bool first_only) any {
@@ -299,7 +299,7 @@ fn _decode_animation(str data, bool first_only) any {
             if !snapshot { free(frame_raw) return 0 }
             memcpy(snapshot,canvas,n)
             frames.append({"data":snapshot,"delay":duration,"duration":duration,"timestamp":timestamp,
-               "x":x,"y":y,"w":fw,"h":fh,"blend":(ff&2)==0,"dispose":(ff&1)!=0})
+                  "x":x,"y":y,"w":fw,"h":fh,"blend":(ff&2)==0,"dispose":(ff&1)!=0})
          }
          frame_count += 1
          ;; Reference animation decoders clear to transparent black; ANIM's
@@ -316,7 +316,7 @@ fn _decode_animation(str data, bool first_only) any {
             }
          }
       } elif _tag_is(data,offset,"VP8X") || _tag_is(data,offset,"VP8 ") ||
-         _tag_is(data,offset,"VP8L") || _tag_is(data,offset,"ALPH") {
+      _tag_is(data,offset,"VP8L") || _tag_is(data,offset,"ALPH") {
          return 0
       }
       offset = payload+size+(size&1)
@@ -329,7 +329,7 @@ fn _decode_animation(str data, bool first_only) any {
 }
 
 fn decode_frames(any data) any {
-   "Returns composed RGBA frames with duration and cumulative timestamp in milliseconds, and animation loop count (0 means infinite)."
+   "Returns composed RGBA frames with duration and cumulative timestamp in milliseconds, and animation loop count(0 means infinite)."
    if !is_str(data) { return 0 }
    def str input = data
    if _is_animation(input) { return _decode_animation(input,false) }
@@ -355,7 +355,7 @@ def _C_DEMUX_ABI = 0x0107
 def _C_MODE_RGBA = 1
 
 fn _c_lib_requested() bool {
-   "True when NYTRIX_C_LIB requests libwebp (or `all`)."
+   "True when NYTRIX_C_LIB requests libwebp(or `all`)."
    def raw = __env_get("NYTRIX_C_LIB")
    if is_nil(raw) { return false }
    def v = lower(raw)
@@ -409,7 +409,7 @@ fn _decode_c_lib(str input) any {
       def dec = ffi.any3(_c_fn_new, webp_data, opts, _C_DEMUX_ABI)
       if dec {
          if (int(ffi.any2(_c_fn_info, dec, info)) & 4294967295) &&
-            (int(ffi.any3(_c_fn_next, dec, out_buf, out_ts)) & 4294967295) {
+         (int(ffi.any3(_c_fn_next, dec, out_buf, out_ts)) & 4294967295) {
             def w = load32(info, 0)
             def h = load32(info, 4)
             def frames = load32(info, 16)
