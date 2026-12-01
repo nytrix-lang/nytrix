@@ -8275,13 +8275,13 @@ fn _texture_stable_upload_id(any candidate) int {
 }
 
 fn _texture_cached_id_valid(int tex_id) bool {
-   "Reject the default 1x1 white fallback, but allow slot 0 if a backend legitimately reused it for a real upload."
+   "Reject invalid or destroyed texture slots and the default 1x1 white fallback."
    if tex_id < 0 || tex_id >= MAX_TEXTURES { return false }
-   if tex_id == 0 {
-      def sz = (_backend == BACKEND_GL) ? lib_glr.texture_size(tex_id) : lib_vkr.texture_size(tex_id)
-      if is_list(sz)&& sz.len >= 2 { return int(sz.get(0, 0)) > 1 || int(sz.get(1, 0)) > 1 }
-      return false
-   }
+   def sz = (_backend == BACKEND_GL) ? lib_glr.texture_size(tex_id) : lib_vkr.texture_size(tex_id)
+   if !is_list(sz) || sz.len < 2 { return false }
+   def tw, th = int(sz.get(0, 0)), int(sz.get(1, 0))
+   if tw <= 0 || th <= 0 { return false }
+   if tex_id == 0 { return tw > 1 || th > 1 }
    return true
 }
 
@@ -8845,8 +8845,8 @@ fn texture_destroy(int tex) bool {
    mut i = 0
    def cache_keys_n = cache_keys.len
    while i < cache_keys_n {
-      def k = cache_keys[i]
-      if _texture_cache.get(k, 0) == tex { _texture_cache = _texture_cache.delete(k) }
+      def str k = to_str(cache_keys[i])
+      if int(_texture_cache.get(k, -1)) == tex { _texture_cache = _texture_cache.delete(k) }
       i += 1
    }
    if _backend == BACKEND_GL { lib_glr.destroy_texture(tex) }

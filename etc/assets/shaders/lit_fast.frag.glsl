@@ -330,6 +330,16 @@ void main(){
     Lo += iriEnv * iriTint * iridescence * (0.055 + 0.46 * iriRim) * (1.0 - metallic * 0.40) ;
   }
 
+  if(anySceneLight < 0.5 && baseIndex < 1024u && metallic <= 0.05 && transmission <= 0.001 && diffuseTransmission <= 0.001 && iridescence <= 0.001){
+    float albedoLum = dot(baseColor, vec3(0.299, 0.587, 0.114)) ;
+    float albedoChroma = max3(abs(baseColor - vec3(albedoLum))) ;
+    float albedoFloor = clamp(0.18 + roughness * 0.38 + albedoChroma * 0.22, 0.22, 0.62) ;
+    float litLum = dot(max(Lo, vec3(0.0)), vec3(0.299, 0.587, 0.114)) ;
+    vec3 albedoTarget = baseColor * max(albedoFloor, litLum * 1.10) ;
+    vec3 albedoLit = max(albedoTarget, baseColor * max(albedoFloor, 0.42)) ;
+    Lo = mix(Lo, max(Lo, albedoLit), clamp(0.54 + albedoChroma * 0.36, 0.54, 0.84)) ;
+  }
+
   vec3 emissive = unpackEmissive(pc.emissivePacked) ;
   uint emissiveIndex = pc.emissiveTexIndex ;
   if((emissiveIndex & 0x80000000u) != 0u){ emissiveIndex = 0xFFFFFFFFu ; }
