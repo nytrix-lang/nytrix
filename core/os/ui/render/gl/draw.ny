@@ -1,5 +1,11 @@
 ;; Keywords: render opengl gl draw 2d 3d primitives
-;; References: core.os.ui.render.gl.state core.os.ui.render.gl.texture core.os.ui.render.matrix
+;; OpenGL 2D and 3D primitive drawing.
+;; References:
+;; - core.os.ui.render.gl.state
+;; - core.os.ui.render.gl.texture
+;; - core.os.ui.render.matrix
+;;
+;; OpenGL 2D and 3D primitive drawing.
 module core.os.ui.render.gl.draw(_store_line_quad, _store_rect, alpha8, ax, base_b, base_g, base_r, batch, bx, c, co, cx0, done, draw_glyph_bitmap_scaled, draw_line, draw_line_3d, draw_line_fast, draw_lines_2d_fast_ptr, draw_lines_raw, draw_points_raw, draw_quad_3d, draw_rect, draw_rect_fast, draw_rect_outline_fast, draw_rect_tex, draw_rect_tex_uv, draw_rect_tex_uv_rot, draw_rects_fast_ptr, draw_triangle_3d, draw_vertices, draw_vertices_indexed_raw, drew, dx, dxs, hs, hw, i, ibase, idx_ty, ix, j, last_x, len, max_batch, nl, nx, p, p2, px, px_off, pxw, rad, rec, rr, s, samples, si, steps, sum_a, sum_b, sum_g, sum_r, sx, sx0, sx1, sy, sy0, sy1, t, verts, x, x0, x1, xx, y, yy)
 use core
 use core.math

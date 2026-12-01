@@ -1,4 +1,7 @@
+;; Keywords: provider uia win32 platform window ui os
 ;; Win32 UI Automation provider and window-local semantic tree.
+;; References:
+;; - core.os.ui.window.platform.win32
 module core.os.ui.window.platform.win32.uia_provider(attach, detach, clear, notify, add_node, pop_action, _subclass, _qi_simple, _qi_fragment, _qi_root, _qi_invoke, _qi_toggle, _qi_value, _qi_range, _add_simple, _add_fragment, _add_root, _add_invoke, _add_toggle, _add_value, _add_range, _release_simple, _release_fragment, _release_root, _release_invoke, _release_toggle, _release_value, _release_range, _options, _pattern, _property, _host, _navigate, _runtime_id, _rect, _embedded, _set_focus, _get_root, _from_point, _get_focus, _invoke, _toggle, _toggle_state, _value_set, _value_get, _value_readonly, _range_set, _range_get, _range_readonly, _range_max, _range_min, _range_large, _range_small, _options_fragment, _pattern_fragment, _property_fragment, _host_fragment, _options_root, _pattern_root, _property_root, _host_root, _navigate_root, _runtime_id_root, _rect_root, _embedded_root, _set_focus_root, _get_root_root)
 use core
 use core.str as str

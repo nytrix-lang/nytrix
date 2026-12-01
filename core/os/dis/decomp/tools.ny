@@ -1,5 +1,7 @@
 ;; Keywords: tools demangle cxxfilt subprocess disassembly
 ;; External tool boundary for the Nytrix decompiler.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.tools(tool_status, demangle)
 use core
 use core.str as str

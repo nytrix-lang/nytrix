@@ -1,4 +1,7 @@
+;; Keywords: text render ui os
 ;; Focused text API; the render facade remains compatible with existing apps.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.text(
    FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST, FONT_FILTER_LINEAR,
    FONT_FILTER_BILINEAR, font_load, font_load_first, font_destroy,

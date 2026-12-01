@@ -1,5 +1,8 @@
 ;; Keywords: ui elm model update view messages application state
 ;; A compact Elm-style application loop over an explicit model and callbacks.
+;; References:
+;; - core.os.ui
+;;
 ;; Update callbacks use `fn(any model, any message) -> any`; view callbacks use
 ;; `fn(any model) -> any`. Passing callbacks explicitly keeps their dynamic
 ;; callable ABI intact instead of boxing function pointers inside the model.

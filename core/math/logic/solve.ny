@@ -1,5 +1,7 @@
 ;; Keywords: logic congruence arithmetic linear finite induction certificate budget
 ;; Bounded self-hosted decision procedures with replayable reports.
+;; References:
+;; - core.math.logic
 module core.math.logic.solve(
    congruence, arithmetic, linear, finite, induction)
 use core

@@ -1,5 +1,7 @@
 ;; Keywords: documentation source syntax highlighting
 ;; Renders source snippets for terminal documentation views.
+;; References:
+;; - core.compiler.tools.doc
 module core.compiler.tools.doc.source(highlight)
 use core
 use core.str as str

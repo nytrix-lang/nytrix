@@ -1,5 +1,7 @@
 ;; Keywords: decompiler text expressions delimiters parsing
 ;; Balanced-delimiter primitives used by safe pseudocode expression cleanup.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.text *
 use core
 use core.str as str

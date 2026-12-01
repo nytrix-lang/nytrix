@@ -1,5 +1,8 @@
 ;; Keywords: render contract backend portable os ui
 ;; Backend-neutral rendering contract metadata. Keep this module lightweight so
+;; References:
+;; - core.os.ui.render
+;;
 ;; compile-time contract probes do not need to load Vulkan/OpenGL/window stacks.
 module core.os.ui.render.contract(portable_contract, backend_name)
 use core

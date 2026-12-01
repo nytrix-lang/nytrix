@@ -1,5 +1,7 @@
 ;; Keywords: decompiler arithmetic expressions mba simplification
 ;; Arithmetic and mixed-boolean-arithmetic normalization for Ny pseudocode.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.arithmetic *
 use core
 use core.str as str
