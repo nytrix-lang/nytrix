@@ -1,0 +1,183 @@
+shape exr_native_decode {
+  family "runtime/ui"
+  generator "regression"
+  features [ny exr native scanline rle zip half float uint]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "EXR-NATIVE-DECODE-OK"
+  source ny <<'NY'
+use core
+use core.os
+use core.math.parse.img.exr as exr
+use core.math.parse.img as img
+
+def root = "etc/labs/tests/code/probes/ui/fixtures/"
+
+fn read_fixture(str name) str {
+   def result = file_read(root + name)
+   assert(is_ok(result), "fixture readable: " + name)
+   unwrap(result)
+}
+
+fn check_pixels(any decoded, str expected, int w, int h, str label) {
+   if !is_dict(decoded) { print(label, exr.last_error()) }
+   assert(is_dict(decoded), "EXR decode")
+   assert(int(decoded.get("width")) == w && int(decoded.get("height")) == h, "EXR dimensions")
+   assert(int(decoded.get("channels")) == 4 && decoded.get("source_format") == "exr", "EXR format")
+   def actual = decoded.get("data")
+   assert(is_str(actual) && actual.len == expected.len && actual.len == w*h*4, "EXR output length")
+   if memcmp(actual, expected, expected.len) != 0 {
+      print(label)
+      mut int i = 0
+      while i < expected.len {
+         if load8(actual, i) != load8(expected, i) {
+            print("byte", i, "actual", load8(actual, i), "expected", load8(expected, i))
+            break
+         }
+         i += 1
+      }
+      assert(false, "EXR output differs from OpenEXR reference")
+   }
+}
+
+fn check_file(str stem, int w, int h) {
+   def expected = read_fixture(stem + ".rgba")
+   def source = read_fixture(stem + ".exr")
+   check_pixels(exr.decode_bytes(source), expected, w, h, stem + " bytes")
+   check_pixels(exr.load_path(root + stem + ".exr"), expected, w, h, stem + " path")
+   check_pixels(img.decode(source), expected, w, h, stem + " dispatch bytes")
+   check_pixels(img.load(root + stem + ".exr"), expected, w, h, stem + " dispatch path")
+}
+
+fn reject(str bytes, str label) {
+   def decoded = exr.decode_bytes(bytes)
+   if decoded || exr.last_error() == "" { print(label) }
+   assert(!decoded, "malformed EXR rejected")
+   assert(exr.last_error() != "", "malformed EXR diagnostic")
+}
+
+;; Offsets are deliberately derived from the header rather than fixed to the
+;; exact metadata emitted by a particular version of the OpenEXR generator.
+fn end_name(str b, int pos) int {
+   mut int i = pos
+   while i < b.len && load8(b, i) != 0 { i += 1 }
+   i
+}
+fn read_u32(str b, int p) int {
+   load8(b,p) | (load8(b,p+1)<<8) | (load8(b,p+2)<<16) | (load8(b,p+3)<<24)
+}
+fn attr_offset(str b, str name) int {
+   mut int p = 8
+   while load8(b,p) != 0 {
+      def e = end_name(b,p)
+      def n = slice(b,p,e)
+      p = end_name(b,e+1)+1
+      if n == name { return p+4 }
+      p += 4 + read_u32(b,p)
+   }
+   p+1
+}
+fn copy_bytes(str b, int n) str {
+   def p = malloc(n+32)
+   assert(p, "fixture copy allocation")
+   memcpy(p,b,n)
+   assert(memcmp(p,b,n) == 0, "fixture copy matches input bytes")
+   init_str(p,n)
+}
+fn append_byte(str b, int value) str {
+   def p = malloc(b.len+33)
+   assert(p, "append fixture allocation")
+   memcpy(p,b,b.len)
+   def out = init_str(p,b.len+1)
+   store8(out,value,b.len)
+   out
+}
+fn with_u32(str b, int pos, int v) str {
+   def c = copy_bytes(b,b.len)
+   store32(c,v,pos)
+   c
+}
+
+fn check_reverse(str b, int chunks) {
+   assert(load8(b,attr_offset(b,"lineOrder")) == 1, "decreasing lineOrder header")
+   def table = attr_offset(b,"")
+   mut int i = 1
+   while i < chunks {
+      assert(read_u32(b,table+(i-1)*8) > read_u32(b,table+i*8), "decreasing physical chunk order")
+      i += 1
+   }
+}
+
+assert(exr.available(), "native EXR is available without a system library")
+check_file("ui-exr-none-half-rgb", 7, 5)
+check_file("ui-exr-rle-half-rgba", 19, 7)
+check_file("ui-exr-zips-float-rgb", 13, 9)
+check_file("ui-exr-zip-float-rgba", 17, 19)
+check_file("ui-exr-zip-half-rgb", 1, 17)
+check_file("ui-exr-rle-float-rgb", 1, 5)
+check_file("ui-exr-zips-half-rgba", 1, 5)
+check_file("ui-exr-none-uint-rgba", 5, 3)
+check_file("ui-exr-decreasing-zip-7x65", 7, 65)
+check_reverse(read_fixture("ui-exr-decreasing-zip-7x65.exr"), 5)
+
+def raw = read_fixture("ui-exr-none-half-rgb.exr")
+def table = attr_offset(raw,"")
+def first = read_u32(raw,table)
+reject("not an EXR", "magic")
+reject(copy_bytes(raw,7), "truncated version")
+reject(copy_bytes(raw,table-1), "missing header terminator")
+reject(copy_bytes(raw,table+7), "truncated offset table")
+reject(copy_bytes(raw,raw.len-1), "truncated payload")
+reject(with_u32(raw,4,0x202), "tiled flag")
+reject(with_u32(raw,4,0x1002), "multipart flag")
+reject(with_u32(raw,attr_offset(raw,"channels")-4,0xffffffff), "oversized attribute")
+def ch = attr_offset(raw,"channels")
+reject(with_u32(raw,end_name(raw,ch)+1+8,2), "channel subsampling")
+reject(with_u32(raw,end_name(raw,ch)+1,99), "unknown pixel type")
+def win = attr_offset(raw,"dataWindow")
+reject(with_u32(raw,win+8,0xffffffff), "inverted data window")
+reject(with_u32(raw,win+8,32768), "oversized data window")
+def bad_compression = copy_bytes(raw,raw.len)
+store8(bad_compression,255,attr_offset(raw,"compression"))
+reject(bad_compression,"unknown compression")
+def bad_order = copy_bytes(raw,raw.len)
+store8(bad_order,255,attr_offset(raw,"lineOrder"))
+reject(bad_order,"unknown line order")
+reject(with_u32(raw,table,0), "offset points to header")
+reject(with_u32(raw,table+4,0xffffffff), "offset outside file")
+reject(with_u32(raw,table+8,first), "duplicate chunk")
+reject(with_u32(raw,first,1), "incorrect chunk scanline")
+reject(with_u32(raw,first+4,0xffffffff), "negative chunk size")
+reject(with_u32(raw,first+4,1), "incorrect raw chunk size")
+
+def rle = read_fixture("ui-exr-rle-half-rgba.exr")
+check_reverse(rle,7)
+def rle_first = read_u32(rle,attr_offset(rle,""))
+def bad_rle = copy_bytes(rle,rle.len)
+store8(bad_rle,128,rle_first+8)
+reject(bad_rle,"truncated RLE literal")
+def zip = read_fixture("ui-exr-zip-float-rgba.exr")
+check_reverse(zip,2)
+def zip_first = read_u32(zip,attr_offset(zip,""))
+def bad_zip = copy_bytes(zip,zip.len)
+store8(bad_zip,0,zip_first+8)
+reject(bad_zip,"invalid zlib header")
+
+;; The first offset-table entry in this decreasing-Y compressed ZIP file
+;; points to the physically last chunk. Extend it after its Adler32.
+def dec_zip = read_fixture("ui-exr-zip-float-rgba.exr")
+def dec_table = attr_offset(dec_zip,"")
+def dec_first = read_u32(dec_zip,dec_table)
+def dec_size = read_u32(dec_zip,dec_first+4)
+def dec_trailing = append_byte(dec_zip,0x7f)
+store32(dec_trailing,dec_size+1,dec_first+4)
+reject(dec_trailing,"trailing bytes after EXR ZIP zlib stream")
+
+;; A prior error must not poison a subsequent valid decode.
+check_pixels(exr.decode(raw),read_fixture("ui-exr-none-half-rgb.rgba"),7,5,"recovery")
+assert(exr.last_error() == "", "successful decode clears the diagnostic")
+print("EXR-NATIVE-DECODE-OK")
+NY
+}

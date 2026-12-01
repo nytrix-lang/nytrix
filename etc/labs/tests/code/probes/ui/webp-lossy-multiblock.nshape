@@ -1,0 +1,60 @@
+shape webp_lossy_multiblock {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy macroblocks prediction segmentation filtering y2 yuv]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native --run -O0"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-MULTIBLOCK-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as img
+
+fn check_file(str stem, int width, int height, bool partial_corner) {
+   def prefix = "etc/labs/tests/code/probes/ui/fixtures/" + stem
+   def source = file_read(prefix + ".webp")
+   def golden = file_read(prefix + ".rgba")
+   assert(is_ok(source) && is_ok(golden), "VP8 fixture and independent golden output readable")
+   def expected = unwrap(golden)
+   assert(expected.len == width * height * 4, "RGBA reference size")
+   def decoded = webp.decode(unwrap(source))
+   assert(is_dict(decoded), "native VP8 decodes multiple macroblocks")
+   assert(int(decoded.get("width")) == width && int(decoded.get("height")) == height, "VP8 dimensions")
+   assert(int(decoded.get("channels")) == 4, "native VP8 emits RGBA")
+   def actual = decoded.get("data")
+   assert(is_str(actual) && actual.len == expected.len, "VP8 output byte length")
+   mut different = 0
+   mut corner = 0
+   mut i = 0
+   while i < expected.len {
+      def difference = int(load8(actual, i)) - int(load8(expected, i))
+      ;; Independent implementations can differ by one unit when rounding
+      ;; chroma upsampling. On a partial corner block some tail-padding bits
+      ;; affect the final edge pixel; the rest still must match closely.
+      if difference < -1 || difference > 1 {
+         assert(partial_corner && (i / 4) % width >= width - 2 &&
+                i / (width * 4) >= height - 2 &&
+                difference >= -30 && difference <= 30, "VP8 corner difference limited")
+         corner += 1
+      }
+      if difference != 0 { different += 1 }
+      i += 1
+   }
+   assert(corner <= 8 && different < width * height, "VP8 image matches reference")
+   def via_loader = img.load(prefix + ".webp")
+   assert(is_dict(via_loader), "image dispatcher decodes lossy WebP natively")
+}
+
+check_file("ui-vp8-solid", 32, 32, false)
+check_file("ui-vp8-gradient", 32, 32, false)
+check_file("ui-vp8-stripes", 32, 32, false)
+check_file("ui-vp8-segmented17", 17, 17, false)
+check_file("ui-vp8-segmented32", 32, 32, false)
+check_file("ui-vp8-segmented65", 65, 49, false)
+check_file("ui-vp8-segmented65-corner", 65, 49, true)
+print("WEBP-LOSSY-MULTIBLOCK-OK")
+NY
+}

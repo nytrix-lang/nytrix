@@ -22,6 +22,7 @@ if !exr.available() {
    def w = int(im.get("width", 0))
    assert(w == 4096 && int(im.get("height", 0)) == 2048, "default sky size")
    def d = im.get("data", 0)
+   assert(is_str(d) && d.len == w * 2048 * 4, "default sky returns owned RGBA8 bytes")
    def top = (50 * w + 1500) * 4
    def low = (350 * w + 1500) * 4
    assert(load8(d, top) == 110 && load8(d, top + 1) == 122 && load8(d, top + 2) == 131 && load8(d, top + 3) == 255,
