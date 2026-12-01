@@ -201,8 +201,6 @@ static const ny_autolink_entry_t ny_autolink_table[] = {
 
     {"curl/", "libcurl", "libcurl.so.4", "curl_"},
 
-    {"zlib", "zlib", "libz.so.1", NULL},
-    {"lz4", "liblz4", "liblz4.so.1", NULL},
     {"zstd", "libzstd", "libzstd.so.1", NULL},
 
     {"fftw3", "fftw3", "libfftw3.so.3", NULL},
@@ -213,15 +211,8 @@ static const ny_autolink_entry_t ny_autolink_table[] = {
     {"librsvg-2.0/", "librsvg-2.0", "librsvg-2.so.2", "rsvg_"},
     {"cairo/", "cairo", "libcairo.so.2", "cairo_"},
 
-    {"png.h", "libpng", "libpng16.so.16", "png_"},
-    {"turbojpeg.h", "libturbojpeg", "libturbojpeg.so.0", "tj"},
-    {"webp/", "libwebp", "libwebp.so.7", "WebP"},
-
     {"libinput", "libinput", "libinput.so.10", "libinput_"},
     {"evdev/", NULL, "libevdev.so.2", "libevdev_"},
-
-    {"openssl/", "openssl", "libcrypto.so", NULL},
-    {"crypt.h", NULL, "libcrypt.so.1", "crypt"},
 
     {NULL, NULL, NULL, NULL},
 };

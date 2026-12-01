@@ -95,7 +95,7 @@ fn ui_font(int size, any candidates=0, int font_filter=-1) int {
    ui_runtime.ui_font_from_candidates(size, candidates, EDITOR_FONT_CANDIDATES, font_filter)
 }
 
-mut _gltf_asset_catalog_cache = 0
+mut any _gltf_asset_catalog_cache = 0
 
 fn gltf_asset_root_envs() list {
    "Runs the asset root envs operation."

@@ -1,0 +1,37 @@
+shape bytes_clone {
+  family "runtime/values"
+  generator "regression"
+  features ["ny", "bytes", "clone", "aliasing"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --run=aot"
+  expect compile_and_run
+  expect_stdout "BYTES-CLONE-OK"
+  source ny <<'NY'
+use core
+
+;; clone() returned a bytes buffer unchanged, so writing to the "copy" also
+;; changed the original (rt_clone_raw handled lists, tuples and dicts only).
+mut bytes a = bytes(4)
+store8(a, 1, 0)
+store8(a, 2, 3)
+mut bytes b = a.clone()
+store8(b, 9, 0)
+assert(load8(a, 0) == 1 && load8(b, 0) == 9, "bytes clone is independent")
+assert(b.len == 4 && load8(b, 3) == 2, "bytes clone copies length and content")
+def e = bytes(0).clone()
+assert(is_bytes(e) && e.len == 0, "empty bytes clone")
+
+;; Other clone semantics are unchanged.
+mut xs = [1, 2, 3]
+mut ys = xs.clone()
+ys[0] = 7
+assert(xs[0] == 1 && ys[0] == 7, "list clone")
+mut d = {"k": 1}
+mut d2 = d.clone()
+d2["k"] = 2
+assert(d["k"] == 1 && d2["k"] == 2, "dict clone")
+def s = "text"
+assert(s.clone() == "text", "str clone")
+print("BYTES-CLONE-OK")
+NY
+}

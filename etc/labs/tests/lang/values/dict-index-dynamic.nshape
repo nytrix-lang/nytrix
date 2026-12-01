@@ -26,5 +26,15 @@ assert(has_key(runtime_dict, "handle") && !has_key(runtime_dict, "missing"),
 fn any_has_key(any value, str key) bool { value.contains(key) }
 assert(any_has_key(runtime_dict, "handle") && !any_has_key(runtime_dict, "missing"),
    "generic any dictionary contains returns boxed booleans")
+
+;; Integer keys (glyph caches use code points) read back through every
+;; accessor spelling.
+mut dict int_keys = dict(8)
+int_keys[65] = 4
+assert(int_keys.contains(65), "integer key exists")
+assert(int(int_keys.get(65, -1)) == 4, "typed dictionary get reads an integer key")
+assert(int(dict_get(int_keys, 65, -2)) == 4, "dict_get reads an integer key")
+def any any_keys = int_keys
+assert(int(any_keys.get(65, -3)) == 4, "dynamic dictionary get reads an integer key")
 NY
 }

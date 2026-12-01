@@ -1,5 +1,7 @@
 ;; Keywords: logic proof certificate persistent index cache stale digest
 ;; Persistent certificate index with strict version and dependency invalidation.
+;; References:
+;; - core.math.logic
 module core.math.logic.index(
    open, lookup, put, save, size)
 use core

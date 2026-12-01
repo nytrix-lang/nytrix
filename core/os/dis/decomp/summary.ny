@@ -1,5 +1,7 @@
 ;; Keywords: decompiler semantic summary findings analyst
 ;; Data-only summary helpers shared by the public decompiler facade.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.summary *
 use core
 use core.str as str

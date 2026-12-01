@@ -1,5 +1,7 @@
 ;; Keywords: sound au snd decoder os
 ;; Pure Nytrix decoder for Sun/NeXT AU audio data.
+;; References:
+;; - core.os.sound
 module core.os.sound.au(decode_bytes)
 use core
 use core.tbuf

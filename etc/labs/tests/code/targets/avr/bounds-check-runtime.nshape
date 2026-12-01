@@ -1,4 +1,5 @@
 shape avr_bounds_checks_execute_and_trap_under_qemu {
+  requires_tools "qemu-system-avr"
   family "runtime/compiler"
   generator "cross-runner"
   features [ny test avr portable-text bounds-check runtime qemu]

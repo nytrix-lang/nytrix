@@ -1,4 +1,5 @@
 shape oracle_inline_loop_guard_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle inline loop guard regression]

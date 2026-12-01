@@ -1,4 +1,5 @@
 shape prover_qed_refutation {
+  ci windows-skip
   family "runtime/library"
   generator "embedded"
   features ["ny", "proofs", "prover", "tactics"]

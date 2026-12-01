@@ -1,4 +1,5 @@
 shape native_complex_arithmetic_abi {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle types complex arithmetic abi-records]

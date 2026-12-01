@@ -1,0 +1,184 @@
+shape font-stack-oracle {
+  family "runtime/ui"
+  generator "oracle-regression"
+  features [ny font truetype harfbuzz freetype-oracle memory]
+  ci skip
+  template ny-test-case
+  timeout 420
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_stdout "FONT-STACK-ORACLE"
+  source ny <<'NY'
+use core
+use core.os (env, file_exists)
+use core.os.ui.font.harfbuzz as hb
+use core.os.ui.font.shape as shaper
+use core.os.ui.font.truetype as ttf
+use core.os.ui.font.freetype as ft
+
+;; Run this oracle-only fixture with NY_FONT_ORACLE=strict (or =1) in the
+;; environment of ny-test. The test never enables the oracle from inside Ny.
+;; The native rasterizer requires exact bitmap bounds/dimensions. Unhinted
+;; FreeType grayscale alpha differs by at most 64/255 per pixel and each LCD
+;; RGB sample by at most 112/255 per pixel. The native renderer does not execute
+;; bytecode hints; the oracle disables hinting and allows filter differences.
+def hb_ready = hb.available()
+def ft_ready = ft.available()
+def font_oracle_mode = env("NY_FONT_ORACLE")
+def font_oracle_enabled = is_str(font_oracle_mode) &&
+   (to_str(font_oracle_mode) == "1" || to_str(font_oracle_mode) == "strict")
+
+fn compare_shape(str path, int size, str text, str label) {
+   def native = shaper.shape_native(path, size, text)
+   def reference = hb.shape(path, size, text)
+   assert(native.len > 0 && reference.len > 0, label + " produces native and HarfBuzz glyph records")
+   def difference = shaper.compare(native, reference)
+   assert(difference == "", label + " matches every HarfBuzz glyph record: " + difference + " native=" + to_str(native) + " harfbuzz=" + to_str(reference))
+}
+
+fn check_oracle_font(str path) bool {
+   def info = ttf.load_path(path)
+   assert(is_dict(info), "native TrueType face loads with FreeType oracle: " + path)
+   def gi = ttf.get_glyph_index(info, 65)
+   assert(gi > 0, path + " contains glyph A")
+
+   def vertical = ttf.get_vmetrics(info)
+   assert(vertical.len >= 3 && float(vertical.get(0)) > float(vertical.get(1)),
+      path + " native vertical metrics are valid")
+   def horizontal = ttf.get_hmetrics(info, gi, 18)
+   assert(float(horizontal.get(0)) > 0.0, path + " native horizontal metrics are valid")
+   def bounds = ttf.get_glyph_box(info, gi)
+   assert(is_list(bounds) && bounds.len >= 4 && float(bounds.get(2)) > float(bounds.get(0)) &&
+      float(bounds.get(3)) > float(bounds.get(1)), path + " native glyph box is nonempty")
+
+   mut lcd_different_channels = false
+   mut int raster_sizes = 0
+   for px in [8, 12, 18, 24, 32] {
+      def scale = ttf.scale_for_pixel_height(info, float(px))
+      def gray = ttf.get_glyph_bitmap(info, scale, scale, gi)
+      assert(is_dict(gray), path + " native grayscale bitmap at " + to_str(px) + "px")
+      def gray_width = int(gray.get("width", 0))
+      def gray_height = int(gray.get("height", 0))
+      def gray_data = gray.get("data", 0)
+      assert(gray_width > 0 && gray_height > 0 && gray_data && int(gray.get("bpp", 0)) == 4,
+         path + " grayscale RGBA dimensions at " + to_str(px) + "px")
+      mut int gray_coverage = 0
+      mut int i = 0
+      while i < gray_width * gray_height {
+         def at = i * 4
+         def r = load8(gray_data, at) & 255
+         def g = load8(gray_data, at + 1) & 255
+         def b = load8(gray_data, at + 2) & 255
+         def a = load8(gray_data, at + 3) & 255
+         assert(r == g && g == b && b == a, path + " grayscale channels agree at " + to_str(px) + "px")
+         gray_coverage += a
+         i += 1
+      }
+      assert(gray_coverage > 0, path + " grayscale coverage at " + to_str(px) + "px")
+      free(gray_data)
+
+      def lcd = ttf.get_glyph_bitmap_lcd(info, scale, scale, gi)
+      assert(is_dict(lcd) && lcd.get("is_lcd", false), path + " native LCD bitmap at " + to_str(px) + "px")
+      def lcd_width = int(lcd.get("width", 0))
+      def lcd_height = int(lcd.get("height", 0))
+      def lcd_data = lcd.get("data", 0)
+      assert(lcd_width > 0 && lcd_height > 0 && lcd_data && int(lcd.get("bpp", 0)) == 4,
+         path + " LCD RGBA dimensions at " + to_str(px) + "px")
+      mut int lcd_visible = 0
+      i = 0
+      while i < lcd_width * lcd_height {
+         def at = i * 4
+         def r = load8(lcd_data, at) & 255
+         def g = load8(lcd_data, at + 1) & 255
+         def b = load8(lcd_data, at + 2) & 255
+         def a = load8(lcd_data, at + 3) & 255
+         assert(a == (r + g + b + 1) / 3, path + " LCD alpha is rounded RGB average at " + to_str(px) + "px")
+         if a > 0 { lcd_visible += 1 }
+         if r != g || g != b { lcd_different_channels = true }
+         i += 1
+      }
+      assert(lcd_visible > 0, path + " LCD coverage at " + to_str(px) + "px")
+      free(lcd_data)
+      raster_sizes += 1
+   }
+   assert(raster_sizes == 5, path + " oracle rasterizes all five required sizes")
+   ttf.unload(info)
+   lcd_different_channels
+}
+
+mut skip_reason = ""
+if !hb_ready || !ft_ready { skip_reason = "HarfBuzz or FreeType runtime is unavailable" }
+elif !font_oracle_enabled { skip_reason = "set NY_FONT_ORACLE=1 or NY_FONT_ORACLE=strict externally" }
+
+if skip_reason != "" {
+   ft.shutdown()
+   print("FONT-STACK-ORACLE-SKIP: " + skip_reason)
+} else {
+   ;; Compare all six fields exactly. Native and HarfBuzz positions are both
+   ;; represented as 26.6 fixed-point pixel values before conversion to float.
+   compare_shape("etc/assets/fonts/jetbrains.ttf", 20, "office AV", "Latin shaping")
+
+   mut dejavu_path = ""
+   for candidate in [
+      "/usr/share/fonts/TTF/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/local/share/fonts/DejaVuSans.ttf",
+      "/Library/Fonts/DejaVuSans.ttf",
+      "C:/Windows/Fonts/DejaVuSans.ttf"
+   ] {
+      if dejavu_path == "" && file_exists(candidate) { dejavu_path = candidate }
+   }
+   mut arabic_path = dejavu_path
+   for candidate in [
+      "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+      "C:/Windows/Fonts/arial.ttf"
+   ] {
+      if arabic_path == "" && file_exists(candidate) { arabic_path = candidate }
+   }
+   if arabic_path != "" {
+      compare_shape(arabic_path, 20, "مرحبا", "Arabic shaping")
+      compare_shape(arabic_path, 20, "مُرْحَبًا", "Arabic combining marks")
+      compare_shape(arabic_path, 20, "שלום", "Hebrew shaping")
+      compare_shape(arabic_path, 20, "שָׁלוֹם", "Hebrew combining marks")
+      compare_shape(arabic_path, 20, "é", "Latin combining marks")
+      compare_shape(arabic_path, 20, "office مرحبا", "mixed script shaping")
+   } else {
+      print("FONT-STACK-ORACLE-ARABIC-SKIP")
+   }
+
+   if dejavu_path != "" {
+      compare_shape(dejavu_path, 20, "office AV", "DejaVu Latin ligatures and kerning")
+      def office_ligature = shaper.shape_native(dejavu_path, 20, "office")
+      assert(office_ligature.len == 4, "DejaVu ffi ligature contracts office to four glyphs")
+      def av = shaper.shape_native(dejavu_path, 20, "AV")
+      def a = shaper.shape_native(dejavu_path, 20, "A")
+      def v = shaper.shape_native(dejavu_path, 20, "V")
+      mut float av_width = 0.0
+      mut float a_width = 0.0
+      mut float v_width = 0.0
+      for glyph in av { av_width += float(glyph.get(2, 0.0)) }
+      for glyph in a { a_width += float(glyph.get(2, 0.0)) }
+      for glyph in v { v_width += float(glyph.get(2, 0.0)) }
+      assert(av_width < a_width + v_width, "DejaVu A/V pair applies negative kerning")
+   } else {
+      print("FONT-STACK-ORACLE-DEJAVU-SKIP")
+   }
+
+   ;; Exercise the full bundled font set through the native parser and oracle.
+   mut lcd_independent_channels = false
+   for path in [
+      "etc/assets/fonts/quantico.ttf",
+      "etc/assets/fonts/monocraft.ttf",
+      "etc/assets/fonts/maplemono.ttf",
+      "etc/assets/fonts/profont.ttf",
+      "etc/assets/fonts/comicsans.ttf",
+      "etc/assets/fonts/jetbrains.ttf"
+   ] {
+      if check_oracle_font(path) { lcd_independent_channels = true }
+   }
+   assert(lcd_independent_channels, "oracle LCD fixtures retain independent RGB coverage")
+   ttf.shutdown()
+   print("FONT-STACK-ORACLE-OK")
+}
+NY
+}

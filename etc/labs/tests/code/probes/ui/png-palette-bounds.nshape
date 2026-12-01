@@ -1,0 +1,28 @@
+shape test_png_palette_bounds {
+  family "code/probes/ui"
+  generator "regression"
+  features ["ny", "test", "image", "png", "palette", "bounds"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  timeout 90
+  source ny <<'NY'
+use core
+use core.math.bin as bin
+use core.math.parse.img.png as png
+
+;; Every file has a valid signature, chunk CRCs, zlib stream, and one PLTE
+;; entry. The pixel selects a palette index outside that one-entry palette.
+def bad8 = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAMAAAAoyzS7AAAAA1BMVEUKFB5+TFI6AAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="))
+def bad1 = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEUKFB5+TFI6AAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg=="))
+def bad2 = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAgMAAABieywaAAAAA1BMVEUKFB5+TFI6AAAACklEQVR4nGM4AAAAwgDBUl5XUQAAAABJRU5ErkJggg=="))
+def bad4 = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABBAMAAADtO9m6AAAAA1BMVEUKFB5+TFI6AAAACklEQVR4nGP4AAAA8gDxnPEd5gAAAABJRU5ErkJggg=="))
+def bad_adam7 = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAMAAAFfzAQtAAAAA1BMVEUKFB5+TFI6AAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="))
+assert_eq(png.decode(bad8), 0, "8-bit palette index must be bounded")
+assert_eq(png.decode(bad1), 0, "1-bit palette index must be bounded")
+assert_eq(png.decode(bad2), 0, "2-bit palette index must be bounded")
+assert_eq(png.decode(bad4), 0, "4-bit palette index must be bounded")
+assert_eq(png.decode(bad_adam7), 0, "Adam7 palette index must be bounded")
+print("PNG palette bounds passed")
+NY
+}

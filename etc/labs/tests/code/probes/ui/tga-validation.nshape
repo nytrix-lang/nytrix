@@ -1,0 +1,46 @@
+shape test_tga_validation {
+  family "code/probes/ui"
+  generator "regression"
+  features ["ny", "test", "image", "tga", "bounds"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  timeout 90
+  source ny <<'NY'
+use core
+use core.math.bin as bin
+use core.math.parse.img as img
+use core.math.parse.img.tga as tga
+
+def valid = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,24,0,30,20,10])
+def valid_img = tga.decode(valid)
+assert(is_dict(valid_img), "uncompressed true-color TGA decodes")
+def px = valid_img.get("data")
+assert(load8(px,0)==10 && load8(px,1)==20 && load8(px,2)==30 && load8(px,3)==255, "TGA BGR to RGBA")
+
+def right_origin = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,2,0,1,0,24,16,30,20,10,60,50,40])
+def right_img = tga.decode(right_origin)
+assert(is_dict(right_img), "right-origin TGA decodes")
+def right_px = right_img.get("data")
+assert(load8(right_px,0)==40 && load8(right_px,1)==50 && load8(right_px,2)==60 && load8(right_px,3)==255, "right-origin pixels are flipped horizontally")
+assert(load8(right_px,4)==10 && load8(right_px,5)==20 && load8(right_px,6)==30 && load8(right_px,7)==255, "right-origin second pixel")
+
+def unused_alpha = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,0,30,20,10,0])
+def unused_alpha_img = tga.decode(unused_alpha)
+assert(is_dict(unused_alpha_img), "32-bit TGA with unused alpha decodes")
+assert(load8(unused_alpha_img.get("data"),3)==255, "unused 32-bit attribute byte is opaque")
+
+def bad_reserved = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,24,64,30,20,10])
+assert_eq(tga.decode(bad_reserved), 0, "unsupported interleave descriptor bits are rejected")
+def bad_attr = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,4,30,20,10,255])
+assert_eq(tga.decode(bad_attr), 0, "unsupported attribute-bit count is rejected")
+
+def rle = bin.from_list([0,0,10,0,0,0,0,0,0,0,0,0,1,0,1,0,24,0,0,30,20,10])
+assert_eq(tga.decode(rle), 0, "RLE TGA is rejected until implemented")
+assert_eq(img.decode(rle, ".tga"), 0, "RLE TGA dispatch is rejected")
+
+def truncated = bin.from_list([0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,0,1,2,3])
+assert_eq(tga.decode(truncated), 0, "truncated TGA pixels are rejected")
+print("TGA validation passed")
+NY
+}

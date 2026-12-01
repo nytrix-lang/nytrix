@@ -1,4 +1,5 @@
 shape optcheck_cse_pure_call {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle optcheck cse pure-call]

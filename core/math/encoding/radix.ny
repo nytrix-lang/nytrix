@@ -1,9 +1,11 @@
 ;; Keywords: encoding radix math crypto
-;; Reference:
+;; Arbitrary-radix encoding and decoding of byte strings and integers.
+;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc4648
 ;; - https://cacr.uwaterloo.ca/hac/about/chap1.pdf
-;; References:
 ;; - core.math.encoding
+;;
+;; Arbitrary-radix encoding and decoding of byte strings and integers.
 module core.math.encoding.radix(digit_value, parse_radix_int, parse_octal_int,
    decimal_chunks_to_text, octal_chunks_to_text, keyed_alpha_decode,
    base_n_encode_int, base_n_decode_int, base_n_encode_bytes, base_n_decode_bytes,

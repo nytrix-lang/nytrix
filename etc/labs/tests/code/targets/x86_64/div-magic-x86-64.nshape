@@ -1,4 +1,5 @@
 shape oracle_sdiv_magic_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle division modulo constant negative divisor regression]

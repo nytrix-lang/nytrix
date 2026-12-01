@@ -1,5 +1,7 @@
 ;; Keywords: render utils gltf material packing mesh os ui
 ;; Backend-neutral render utility routines for material packing and glTF CPU helpers.
+;; References:
+;; - core.os.ui.render
 module core.os.ui.render.utils(
    pack_emissive_u32, pack_normal_tex_word, pack_rgba_u32,
    pack_material_scalar_u32, pack_alpha_cutoff_u32,

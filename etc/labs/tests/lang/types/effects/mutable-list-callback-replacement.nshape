@@ -1,13 +1,14 @@
-shape mutable_list_slot_replacement_tracks_callback_effects {
+shape mutable_positive_batch_1 {
   family "typing/effects"
   generator "regression"
-  features ["typing", "ny", "test", "callback", "capture", "effects", "exact", "indexed", "list", "mutable", "positive", "replacement"]
   template ny-test-case
   flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
+  timeout 60
   expect compile_and_run
   source ny <<'NY'
 use core
 
+;; ---- case: mutable_list_slot_replacement_tracks_callback_effects ----
 @effects(io)
 fn io_callback() int {
   print("mutable callback slot\n")
@@ -26,6 +27,73 @@ fn invoke_replaced_callback() int {
 
 assert(invoke_replaced_callback() == 42,
        "a mutable exact-index store transfers the replacement callback row")
+
+;; ---- case: mutable_dictionary_slot_replacement_tracks_callback_effects ----
+@effects(io)
+fn io_callback_c1() int {
+  print("mutable callback key\n")
+  42
+}
+
+@effects(none)
+fn pure_callback_c1() int { 7 }
+
+@effects(io, alloc, read, write)
+fn invoke_replaced_callback_c1() int {
+  mut callbacks = {"run": pure_callback_c1}
+  callbacks["run"] = io_callback_c1
+  callbacks["run"]()
+}
+
+assert(invoke_replaced_callback_c1() == 42,
+       "a mutable exact-key store transfers the replacement callback row")
+
+;; ---- case: mutating_dictionary_preserves_disjoint_list_callback_summary ----
+@effects(io)
+fn io_callback_c2() int {
+  print("dictionary callback mutation\n")
+  42
+}
+
+@effects(none)
+fn pure_callback_c2() int { 7 }
+
+@effects(alloc, read, write)
+fn mutate_dictionary_and_call_list() int {
+  mut callbacks = [pure_callback_c2]
+  mut entries = {"run": pure_callback_c2}
+  entries["run"] = io_callback_c2
+  callbacks[0]()
+}
+
+assert(mutate_dictionary_and_call_list() == 7,
+       "dictionary mutation does not invalidate a statically distinct list")
+
+;; ---- case: mutable_callback_alias_join_survives_exact_container_store ----
+@effects(io)
+fn io_callback_c3() int {
+  print("joined mutable callback\n")
+  42
+}
+
+@effects(none)
+fn pure_callback_c3() int { 7 }
+
+@effects(io, alloc, read, write)
+fn invoke_joined_callback(bool choose_io) int {
+  mut selected = pure_callback_c3
+  if choose_io {
+    selected = io_callback_c3
+  } else {
+    selected = pure_callback_c3
+  }
+  mut callbacks = [pure_callback_c3]
+  callbacks[0] = selected
+  callbacks[0]()
+}
+
+assert(invoke_joined_callback(true) == 42,
+       "a branch-joined local callback alias transfers into an exact list slot")
 NY
 }
 
@@ -60,37 +128,6 @@ invoke_underdeclared()
 NY
 }
 
-shape mutable_dictionary_slot_replacement_tracks_callback_effects {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "callback", "capture", "dictionary", "effects", "exact", "indexed", "mutable", "positive", "replacement"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(io)
-fn io_callback() int {
-  print("mutable callback key\n")
-  42
-}
-
-@effects(none)
-fn pure_callback() int { 7 }
-
-@effects(io, alloc, read, write)
-fn invoke_replaced_callback() int {
-  mut callbacks = {"run": pure_callback}
-  callbacks["run"] = io_callback
-  callbacks["run"]()
-}
-
-assert(invoke_replaced_callback() == 42,
-       "a mutable exact-key store transfers the replacement callback row")
-NY
-}
-
 shape mutable_dictionary_slot_replacement_rejects_underdeclared_effects {
   family "typing/effects"
   generator "regression"
@@ -119,75 +156,6 @@ fn invoke_underdeclared() int {
 }
 
 invoke_underdeclared()
-NY
-}
-
-shape mutating_dictionary_preserves_disjoint_list_callback_summary {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "callback", "container-kind", "effects", "isolation", "positive"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(io)
-fn io_callback() int {
-  print("dictionary callback mutation\n")
-  42
-}
-
-@effects(none)
-fn pure_callback() int { 7 }
-
-@effects(alloc, read, write)
-fn mutate_dictionary_and_call_list() int {
-  mut callbacks = [pure_callback]
-  mut entries = {"run": pure_callback}
-  entries["run"] = io_callback
-  callbacks[0]()
-}
-
-assert(mutate_dictionary_and_call_list() == 7,
-       "dictionary mutation does not invalidate a statically distinct list")
-NY
-}
-
-shape mutable_callback_alias_join_survives_exact_container_store {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "branch", "callback", "container", "effects", "exact", "join", "mutation", "positive", "store"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(io)
-fn io_callback() int {
-  print("joined mutable callback\n")
-  42
-}
-
-@effects(none)
-fn pure_callback() int { 7 }
-
-@effects(io, alloc, read, write)
-fn invoke_joined_callback(bool choose_io) int {
-  mut selected = pure_callback
-  if choose_io {
-    selected = io_callback
-  } else {
-    selected = pure_callback
-  }
-  mut callbacks = [pure_callback]
-  callbacks[0] = selected
-  callbacks[0]()
-}
-
-assert(invoke_joined_callback(true) == 42,
-       "a branch-joined local callback alias transfers into an exact list slot")
 NY
 }
 

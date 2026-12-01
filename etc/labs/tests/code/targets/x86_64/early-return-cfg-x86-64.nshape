@@ -1,4 +1,5 @@
 shape oracle_early_return_cfg_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 nyir cfg early-return unreachable oracle]

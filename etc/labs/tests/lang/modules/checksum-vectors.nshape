@@ -1,0 +1,128 @@
+shape checksum_vectors {
+  family "runtime/crypto"
+  generator "regression"
+  features [ny checksum crc32 adler32 crc_msb slicing-by-8]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O0; --native-backend=llvm --jit --jit-engine=mcjit -O0"
+  expect compile_and_run
+  expect_message "CHECKSUM-VECTORS-OK"
+  source ny <<'NY'
+use core
+use core.checksum as csum
+
+fn ref_crc32(bytes b, int start, int n) int {
+   mut c = 0xffffffff
+   mut i = 0
+   while i < n {
+      c = c ^ load8(b, start + i)
+      mut k = 0
+      while k < 8 {
+         c = (c & 1) != 0 ? ((c >> 1) ^ 0xedb88320) : (c >> 1)
+         k += 1
+      }
+      i += 1
+   }
+   (c ^ 0xffffffff) & 0xffffffff
+}
+
+fn ref_msb(bytes b, int start, int n, int width, int poly) int {
+   def mask = (1 << width) - 1
+   def top = 1 << (width - 1)
+   mut c = 0
+   mut i = 0
+   while i < n {
+      c = c ^ (load8(b, start + i) << (width - 8))
+      mut k = 0
+      while k < 8 {
+         c = ((c << 1) ^ ((c & top) != 0 ? poly : 0)) & mask
+         k += 1
+      }
+      i += 1
+   }
+   c
+}
+
+fn ref_adler(bytes b, int start, int n) int {
+   mut a = 1
+   mut bb = 0
+   mut i = 0
+   while i < n {
+      a = (a + load8(b, start + i)) % 65521
+      bb = (bb + a) % 65521
+      i += 1
+   }
+   (bb << 16) | a
+}
+
+;; Standard check vectors
+assert(csum.crc32("") == 0, "empty crc32")
+assert(csum.crc32("123456789") == 0xcbf43926, "IEEE CRC-32 check vector")
+assert(csum.adler32("") == 1, "empty adler32")
+assert(csum.adler32("Wikipedia") == 0x11e60398, "Adler-32 Wikipedia vector")
+assert(csum.crc_msb("123456789", 0, 9, 32, 0x04c11db7) == 0x89a1897f, "Ogg MSB CRC-32 vector")
+assert(csum.crc_msb("123456789", 0, 9, 16, 0x8005) == 0xfee8, "FLAC MSB CRC-16 vector")
+assert(csum.crc_msb("123456789", 0, 9, 8, 7) == 0xf4, "FLAC MSB CRC-8 vector")
+
+;; Sweep all lengths 0..67 and offsets 0..7 to exercise slicing-by-8/4 and tail paths
+def buf = bytes(128)
+mut i = 0
+while i < 128 {
+   store8(buf, (i * 73 + 29) & 255, i)
+   i += 1
+}
+
+def raw_buf = malloc(128)
+assert(raw_buf, "raw scratch buffer")
+mut n = 0
+while n <= 67 {
+   def off = n & 7
+   mut ri = 0
+   while ri < n { store8(raw_buf, load8(buf, off + ri), ri) ri += 1 }
+   def p = int(raw_buf)
+   assert(csum.crc32(buf, off, n) == ref_crc32(buf, off, n), "crc32 len=" + to_str(n))
+   assert(csum.crc32_raw(0, p, n) == ref_crc32(buf, off, n), "crc32_raw len=" + to_str(n))
+   assert(csum.adler32(buf, off, n) == ref_adler(buf, off, n), "adler32 len=" + to_str(n))
+   assert(csum.adler32_raw(1, p, n) == ref_adler(buf, off, n), "adler32_raw len=" + to_str(n))
+   assert(csum.crc_msb(buf, off, n, 32, 0x04c11db7) == ref_msb(buf, off, n, 32, 0x04c11db7), "ogg crc32 len=" + to_str(n))
+   assert(csum.crc_msb_raw(0, p, n, 32, 0x04c11db7) == ref_msb(buf, off, n, 32, 0x04c11db7), "ogg raw len=" + to_str(n))
+   assert(csum.crc_msb(buf, off, n, 16, 0x8005) == ref_msb(buf, off, n, 16, 0x8005), "flac16 len=" + to_str(n))
+   assert(csum.crc_msb(buf, off, n, 8, 7) == ref_msb(buf, off, n, 8, 7), "flac8 len=" + to_str(n))
+   assert(csum.crc_msb(buf, off, n, 24, 0x864cfb) == ref_msb(buf, off, n, 24, 0x864cfb), "crc24 len=" + to_str(n))
+   n += 1
+}
+free(raw_buf)
+
+;; Chunked update and crc_msb_zeros equivalence
+def half = 31
+mut cc = csum.crc32_update(0, buf, 0, half)
+cc = csum.crc32_update(cc, buf, half, 67 - half)
+assert(cc == csum.crc32(buf, 0, 67), "chunked crc32_update")
+
+mut ca = csum.adler32_update(1, buf, 0, half)
+ca = csum.adler32_update(ca, buf, half, 67 - half)
+assert(ca == csum.adler32(buf, 0, 67), "chunked adler32_update")
+
+def zbuf = bytes(23)
+mut k = 0
+while k < 15 { store8(zbuf, (k * 19 + 5) & 255, k) k += 1 }
+while k < 23 { store8(zbuf, 0, k) k += 1 }
+for spec in [[32, 0x04c11db7], [16, 0x8005], [8, 7], [24, 0x864cfb]] {
+   def w = spec[0]
+   def poly = spec[1]
+   def direct = csum.crc_msb(zbuf, 0, 23, w, poly)
+   def split = csum.crc_msb_zeros(csum.crc_msb(zbuf, 0, 15, w, poly), 8, w, poly)
+   assert(direct == split, "crc_msb_zeros width=" + to_str(w))
+}
+
+;; Cross Adler-32 NMAX (5552 bytes)
+def big = bytes(12003)
+mut j = 0
+while j < 12003 { store8(big, (j * 41 + 3) & 255, j) j += 1 }
+assert(csum.adler32(big) == ref_adler(big, 0, 12003), "adler32 crosses NMAX")
+assert(csum.crc32(big) == ref_crc32(big, 0, 12003), "crc32 12003 bytes")
+assert(csum.crc_msb(big, 0, 12003, 32, 0x04c11db7) == ref_msb(big, 0, 12003, 32, 0x04c11db7), "ogg crc32 12003 bytes")
+
+print("CHECKSUM-VECTORS-OK")
+NY
+}

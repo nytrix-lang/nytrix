@@ -527,6 +527,8 @@ void ny_diag_warning(token_t tok, const char *fmt, ...);
 void ny_diag_error_code(token_t tok, int code, const char *fmt, ...);
 void ny_diag_warning_code(token_t tok, int code, const char *fmt, ...);
 void ny_diag_hint(const char *fmt, ...);
+/* True when the most recent error/warning was printed (not filtered). */
+bool ny_diag_last_primary_emitted(void);
 const char *ny_keyword_typo_suggestion(const char *name);
 void ny_diag_fix(const char *fmt, ...);
 void ny_diag_note_tok(token_t tok, const char *fmt, ...);

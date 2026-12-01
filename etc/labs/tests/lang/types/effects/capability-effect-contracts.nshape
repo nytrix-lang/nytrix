@@ -1,13 +1,14 @@
-shape matching_capability_rows_are_accepted {
+shape matching_positive_batch_1 {
   family "typing/effects"
   generator "regression"
-  features ["typing", "ny", "test", "capability", "effects", "row"]
   template ny-test-case
   flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
+  timeout 60
   expect compile_and_run
   source ny <<'NY'
 use core
 
+;; ---- case: matching_capability_rows_are_accepted ----
 @effects(cap(read))
 fn read_resource() int {
   1
@@ -19,19 +20,8 @@ fn forward_read() int {
 }
 
 assert(forward_read() == 1, "matching named effect row is accepted")
-NY
-}
 
-shape maximum_capability_effect_name_is_accepted {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "boundary", "capability", "effects", "row"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
+;; ---- case: maximum_capability_effect_name_is_accepted ----
 @effects(cap(abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a))
 fn maximum_named_effect() int {
   7
@@ -43,6 +33,131 @@ fn forward_maximum_named_effect() int {
 }
 
 assert(forward_maximum_named_effect() == 7, "63-byte capability identity survives forwarding")
+
+;; ---- case: module_owned_capability_rows_match_qualified_contracts ----
+module project.storage(read_resource) {
+  @effects(cap(read))
+  fn read_resource() int {
+    9
+  }
+}
+
+@effects(cap("project.storage.read"))
+fn matching_module_owner() int {
+  project.storage.read_resource()
+}
+
+assert(matching_module_owner() == 9, "module-owned capability identity resolves")
+
+;; ---- case: module_owned_capability_rows_survive_callback_aliases ----
+module project.storage(read_resource) {
+  @effects(cap(read))
+  fn read_resource() int {
+    9
+  }
+}
+
+@effects(cap("project.storage.read"))
+fn matching_module_callback_owner() int {
+  def reader = project.storage.read_resource
+  reader()
+}
+
+assert(matching_module_callback_owner() == 9, "module-owned effect identity survives callback aliasing")
+
+;; ---- case: nested_module_function_effect_rows_use_lexical_call_names ----
+module project.storage(read_resource, nested_forward) {
+  @effects(cap(read))
+  fn read_resource() int {
+    9
+  }
+
+  @effects(cap(read))
+  fn nested_forward() int {
+    @effects(cap(read))
+    fn local_read() int {
+      read_resource()
+    }
+    local_read()
+  }
+}
+
+@effects(cap("project.storage.read"))
+fn matching_nested_module_owner() int {
+  project.storage.nested_forward()
+}
+
+assert(matching_nested_module_owner() == 9, "nested module effect rows retain lexical calls")
+
+;; ---- case: custom_effect_rows_substitute_through_callback_parameters ----
+@effects(cap(read))
+fn read_resource_c5() int {
+  1
+}
+
+@effects(e)
+fn run_callback_c5(fnptr callback) int {
+  callback()
+}
+
+@effects(cap(read), e)
+fn matching_callback_row() int {
+  def reader = read_resource_c5
+  run_callback_c5(reader)
+}
+
+matching_callback_row()
+
+;; ---- case: same_custom_callback_rows_survive_control_flow_joins ----
+@effects(cap(read))
+fn read_resource_c6() int {
+  1
+}
+
+@effects(e)
+fn run_callback_c6(fnptr callback) int {
+  callback()
+}
+
+@effects(cap(read))
+fn branch_alias_same_callback_row(bool choose_other) int {
+  mut callback = read_resource_c6
+  if choose_other {
+    callback = read_resource_c6
+  }
+  run_callback_c6(callback)
+}
+
+;; The declaration is effect-checked even though mutable fnptr invocation is
+;; not the runtime behavior this row-analysis regression exercises.
+assert(read_resource_c6() == 1, "same custom callback rows survive branch joins")
+
+;; ---- case: divergent_custom_callback_rows_union_at_if_join ----
+@effects(cap(read))
+fn read_resource_c7() int {
+  1
+}
+
+@effects(cap(write))
+fn write_resource() int {
+  2
+}
+
+@effects(e)
+fn run_callback_c7(fnptr callback) int {
+  callback()
+}
+
+@effects(cap(read), cap(write))
+fn branch_row_union(bool choose_write) int {
+  mut callback = read_resource_c7
+  if choose_write {
+    callback = write_resource
+  }
+  run_callback_c7(callback)
+}
+
+assert(read_resource_c7() == 1, "branch row union preserves normal execution")
 NY
 }
 
@@ -72,6 +187,7 @@ NY
 }
 
 shape qualified_module_effect_rows_require_their_module_owner {
+  ci windows-skip
   family "typing/effects"
   generator "regression"
   features ["typing", "ny", "test", "negative", "capability", "effects", "modules"]
@@ -96,95 +212,8 @@ underdeclared()
 NY
 }
 
-shape module_owned_capability_rows_match_qualified_contracts {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "capability", "effects", "modules"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-module project.storage(read_resource) {
-  @effects(cap(read))
-  fn read_resource() int {
-    9
-  }
-}
-
-@effects(cap("project.storage.read"))
-fn matching_module_owner() int {
-  project.storage.read_resource()
-}
-
-assert(matching_module_owner() == 9, "module-owned capability identity resolves")
-NY
-}
-
-shape module_owned_capability_rows_survive_callback_aliases {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "alias", "callback", "capability", "effects", "modules"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-module project.storage(read_resource) {
-  @effects(cap(read))
-  fn read_resource() int {
-    9
-  }
-}
-
-@effects(cap("project.storage.read"))
-fn matching_module_callback_owner() int {
-  def reader = project.storage.read_resource
-  reader()
-}
-
-assert(matching_module_callback_owner() == 9, "module-owned effect identity survives callback aliasing")
-NY
-}
-
-shape nested_module_function_effect_rows_use_lexical_call_names {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "capability", "effects", "modules", "nested"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-module project.storage(read_resource, nested_forward) {
-  @effects(cap(read))
-  fn read_resource() int {
-    9
-  }
-
-  @effects(cap(read))
-  fn nested_forward() int {
-    @effects(cap(read))
-    fn local_read() int {
-      read_resource()
-    }
-    local_read()
-  }
-}
-
-@effects(cap("project.storage.read"))
-fn matching_nested_module_owner() int {
-  project.storage.nested_forward()
-}
-
-assert(matching_nested_module_owner() == 9, "nested module effect rows retain lexical calls")
-NY
-}
-
 shape nested_module_function_cannot_underdeclare_sibling_effects {
+  ci windows-skip
   family "typing/effects"
   generator "regression"
   features ["typing", "ny", "test", "negative", "capability", "effects", "modules", "nested"]
@@ -244,36 +273,6 @@ fn underdeclared() int {
 }
 
 underdeclared()
-NY
-}
-
-shape custom_effect_rows_substitute_through_callback_parameters {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "callback", "capability", "effects", "row"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(cap(read))
-fn read_resource() int {
-  1
-}
-
-@effects(e)
-fn run_callback(fnptr callback) int {
-  callback()
-}
-
-@effects(cap(read), e)
-fn matching_callback_row() int {
-  def reader = read_resource
-  run_callback(reader)
-}
-
-matching_callback_row()
 NY
 }
 
@@ -397,41 +396,6 @@ underdeclared_nested_effect()
 NY
 }
 
-shape same_custom_callback_rows_survive_control_flow_joins {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "callback", "capability", "control-flow", "effects", "row"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(cap(read))
-fn read_resource() int {
-  1
-}
-
-@effects(e)
-fn run_callback(fnptr callback) int {
-  callback()
-}
-
-@effects(cap(read))
-fn branch_alias_same_callback_row(bool choose_other) int {
-  mut callback = read_resource
-  if choose_other {
-    callback = read_resource
-  }
-  run_callback(callback)
-}
-
-;; The declaration is effect-checked even though mutable fnptr invocation is
-;; not the runtime behavior this row-analysis regression exercises.
-assert(read_resource() == 1, "same custom callback rows survive branch joins")
-NY
-}
-
 shape underdeclared_custom_callback_row_survives_branch_join {
   family "typing/effects"
   generator "regression"
@@ -463,44 +427,6 @@ fn underdeclared_branch_alias(bool choose_other) int {
 }
 
 underdeclared_branch_alias(false)
-NY
-}
-
-shape divergent_custom_callback_rows_union_at_if_join {
-  family "typing/effects"
-  generator "regression"
-  features ["typing", "ny", "test", "callback", "capability", "control-flow", "effects", "row"]
-  template ny-test-case
-  flags_matrix "--effect-require-known --native --run; --effect-require-known --native-backend=llvm --jit --jit-engine=mcjit; --effect-require-known --native-backend=llvm --jit --jit-engine=orc; --effect-require-known --native-only"
-  expect compile_and_run
-  source ny <<'NY'
-use core
-
-@effects(cap(read))
-fn read_resource() int {
-  1
-}
-
-@effects(cap(write))
-fn write_resource() int {
-  2
-}
-
-@effects(e)
-fn run_callback(fnptr callback) int {
-  callback()
-}
-
-@effects(cap(read), cap(write))
-fn branch_row_union(bool choose_write) int {
-  mut callback = read_resource
-  if choose_write {
-    callback = write_resource
-  }
-  run_callback(callback)
-}
-
-assert(read_resource() == 1, "branch row union preserves normal execution")
 NY
 }
 

@@ -1,5 +1,9 @@
-;; Keywords: data compression piz huffman wavelet exr
+;; Keywords: data compression piz huffman wavelet exr openexr
 ;; OpenEXR PIZ scanline decompression, with unit channel sampling.
+;; References:
+;; - OpenEXR technical introduction, "PIZ" compression
+;; - core.math.parse.data.huffman
+;; - core.math.parse.img.exr
 module core.math.parse.data.piz(decompress)
 use core
 use core.math.parse.data.huffman as huffman

@@ -1,4 +1,7 @@
+;; Keywords: drag file ole win32 platform window ui os
 ;; Helpers for constructing the CF_HDROP payload used by Win32 OLE file drag.
+;; References:
+;; - core.os.ui.window.platform.win32
 module core.os.ui.window.platform.win32.ole_file_drag(uri_path, make_hdrop, start_file_drag, _data_qi, _data_addref, _data_release, _data_get, _data_get_here, _data_query, _data_canonical, _data_set, _data_enum, _data_advise, _data_unadvise, _data_enum_advise, _source_qi, _source_addref, _source_release, _source_continue, _source_feedback, _fmt_qi, _fmt_addref, _fmt_release, _fmt_next, _fmt_skip, _fmt_reset, _fmt_clone)
 use core
 use core.encoding as codec

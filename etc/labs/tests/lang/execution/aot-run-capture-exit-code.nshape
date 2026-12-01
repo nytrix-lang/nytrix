@@ -1,0 +1,27 @@
+shape aot_run_capture_exit_code {
+  family "runtime/os"
+  generator "regression"
+  features ["aot", "subprocess", "tagging"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def stem = temp_dir() + "/ny-aot-run-capture-" + to_str(pid())
+def src = stem + ".ny"
+def app = stem + "-app"
+def program = "use core\nuse core.os.subprocess (run_capture)\ndef r = run_capture([\"true\"], [], nil, false)\nprint(\"code=\" + to_str(r.get(\"code\", -9)))\n"
+assert(is_ok(file_write(src, program)), "write probe program")
+defer { file_remove(src) }
+defer { file_remove(app) }
+def build = run_capture([ny, "-O0", "--run=none", "--output=" + app, src], [], nil, false)
+assert(build.get("code", 127) == 0, "AOT build: " + to_str(build.get("stdout", "")))
+def run = run_capture([app], [], nil, false)
+assert(to_str(run.get("stdout", "")).contains("code=0"), "AOT run_capture reaps the child by its real pid: " + to_str(run.get("stdout", "")))
+print("aot-run-capture-ok")
+NY
+}

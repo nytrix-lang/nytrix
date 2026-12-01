@@ -1,4 +1,5 @@
 shape riscv64_portable_text_executes_signed_comparisons_divmod_and_branches {
+  requires_tools "qemu-riscv64"
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "test", "riscv64", "portable-text", "runtime", "control-flow"]

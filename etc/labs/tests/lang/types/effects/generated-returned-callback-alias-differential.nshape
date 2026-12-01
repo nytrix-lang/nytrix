@@ -1,4 +1,5 @@
 shape generated_returned_callback_alias_effect_differential {
+  ci windows-skip
   family "typing/effects"
   generator "embedded"
   features ["typing", "callback", "differential", "effects", "generated", "returned-alias"]

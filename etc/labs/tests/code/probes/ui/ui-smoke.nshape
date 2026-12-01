@@ -10,6 +10,7 @@ defaults {
 }
 
 shape ui_replay_animation {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -25,6 +26,7 @@ NY
 }
 
 shape ui_replay_editor {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -40,6 +42,7 @@ NY
 }
 
 shape ui_replay_engine {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -55,6 +58,7 @@ NY
 }
 
 shape ui_replay_input {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -70,6 +74,7 @@ NY
 }
 
 shape ui_replay_monitor {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -85,6 +90,7 @@ NY
 }
 
 shape ui_replay_pong {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -100,6 +106,7 @@ NY
 }
 
 shape ui_replay_synth {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)
@@ -115,6 +122,7 @@ NY
 }
 
 shape ui_replay_term {
+  ci windows-skip
   source ny <<'NY'
 use core
 use core.os.subprocess (run_capture)

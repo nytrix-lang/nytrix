@@ -1,5 +1,7 @@
 ;; Keywords: cfg blocks edges dominance loops jump-tables
 ;; Basic-block, jump-table, and control-flow graph recovery.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.cfg *
 use core
 use core.str as str

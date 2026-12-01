@@ -1383,7 +1383,7 @@ fn _decode_root(any root, int raster_size=0) any {
    memset(ptr, 0, byte_count)
    mut defs = dict(32)
    _collect_defs(root, defs)
-   mut root_color = 0
+   mut any root_color = 0
    if defs.contains("__css__") {
       def css_rules = defs["__css__"]
       def root_sel = css_rules.get(":root", 0)

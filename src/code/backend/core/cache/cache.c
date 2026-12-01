@@ -983,8 +983,23 @@ bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
     remove(tmp_so);
     return false;
   }
+#ifdef __APPLE__
+  /*
+   * Apple ld has neither -shared nor --allow-shlib-undefined; link the cached
+   * dylib through the C driver and resolve runtime symbols at load time.
+   */
+  const char *cc = getenv("CC");
+  const char *ld_argv[] = {cc && *cc ? cc : "cc",
+                           "-shared",
+                           "-Wl,-undefined,dynamic_lookup",
+                           "-o",
+                           tmp_so,
+                           obj_path,
+                           NULL};
+#else
   const char *ld_argv[] = {
       "ld", "-shared", "--allow-shlib-undefined", "-o", tmp_so, obj_path, NULL};
+#endif
   int rc = ny_exec_spawn(ld_argv);
   remove(obj_path);
   if (rc != 0) {

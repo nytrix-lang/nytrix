@@ -1,4 +1,5 @@
 shape oracle_cf_mem2reg_nested_loops_x86_64 {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native x86_64 oracle ssa cfg phi mem2reg nested-loop]

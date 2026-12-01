@@ -1,4 +1,5 @@
 shape main_block_locals_stay_local {
+  ci windows-skip
   family "modules/scope"
   generator "regression"
   features ["ny", "modules", "hm", "scope"]

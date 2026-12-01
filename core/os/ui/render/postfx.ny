@@ -1,5 +1,8 @@
 ;; Keywords: render ui post process screen effects vignette tint invert scanlines grain fade letterbox glow
 ;; Screen-space effects drawn over a finished 2D or 3D frame.
+;; References:
+;; - core.os.ui.render
+;;
 ;;
 ;; Each effect is one or more full-screen passes built from vertex-colored
 ;; triangles and a blend state (set_blend_mode / set_blend_factors), so the

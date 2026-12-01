@@ -1,4 +1,5 @@
 shape avr_signed_divmod_executes_under_qemu {
+  requires_tools "qemu-system-avr"
   family "runtime/compiler"
   generator "regression"
   features ["ny", "test", "avr", "portable-text", "divmod", "qemu"]

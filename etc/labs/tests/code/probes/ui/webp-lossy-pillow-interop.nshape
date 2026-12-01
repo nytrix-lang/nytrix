@@ -1,0 +1,110 @@
+shape webp_lossy_pillow_interop {
+  family "runtime/ui"
+  generator "regression"
+  features [ny webp native vp8 lossy pillow libwebp rgb rgba alpha interoperability]
+  template ny-test-case
+  timeout 120
+  flags_matrix "--native-only -O3; --native --run -O3"
+  expect compile_and_run
+  expect_message "WEBP-LOSSY-PILLOW-INTEROP-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read,file_write)
+use core.math.parse.img.webp as webp
+use core.math.parse.img as image
+
+def dimensions=[[3,2],[15,17],[17,31],[31,16],[65,49]]
+def modes=["rgb","rgba"]
+def qualities=[25,60,90]
+mut cases=0
+mut maximum=0
+mut total_error=0
+mut compared=0
+mut di=0
+while di<dimensions.len {
+   def width=int(dimensions[di][0])
+   def height=int(dimensions[di][1])
+   mut mi=0
+   while mi<modes.len {
+      def mode=modes[mi]
+      mut qi=0
+      while qi<qualities.len {
+         def quality=int(qualities[qi])
+         def stem="etc/labs/tests/code/probes/ui/fixtures/ui-vp8-pillow-"+mode+"-"+
+            to_str(width)+"x"+to_str(height)+"-q"+to_str(quality)
+         def encoded=file_read(stem+".webp")
+         def golden=file_read(stem+".rgba")
+         assert(is_ok(encoded) && is_ok(golden),"Pillow fixture files available")
+         def bytes=unwrap(encoded)
+         def expected=unwrap(golden)
+         def decoded=webp.decode(bytes)
+         assert(is_dict(decoded),"native VP8 decodes independent libwebp stream")
+         assert(int(decoded.get("width"))==width && int(decoded.get("height"))==height,"native VP8 dimensions")
+         def actual=decoded.get("data")
+         assert(is_str(actual) && actual.len==expected.len,"native VP8 RGBA buffer")
+         mut i=0
+         while i<expected.len {
+            def delta=int(load8(actual,i))-int(load8(expected,i))
+            def absolute=delta<0 ? -delta : delta
+            if (i & 3)==3 {
+               assert(delta==0,"VP8 alpha is not chroma-subsampled")
+            }
+            if absolute>maximum { maximum=absolute }
+            ;; VP8 chroma is 4:2:0. Chroma upsampling/filter rounding can
+            ;; differ slightly from libwebp; larger deviations indicate a
+            ;; bitstream or predictor error, not subsampling.
+            assert(absolute<=3,"native/libwebp channel delta exceeds chroma-rounding allowance")
+            total_error+=absolute
+            compared+=1
+            i+=1
+         }
+         ;; Generic image dispatch must take the same native VP8 route.
+         def path_image=image.decode(bytes)
+         assert(is_dict(path_image),"generic image dispatcher decodes independent VP8")
+         assert(path_image.get("data")==actual,"generic dispatcher pixels equal WebP decoder")
+         cases+=1
+         qi+=1
+      }
+      mi+=1
+   }
+   di+=1
+}
+assert(cases==30,"all Pillow RGB/RGBA dimensions and qualities tested")
+;; Exercise malformed input boundaries with a valid independent fixture.
+def sample_result=file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-pillow-rgba-17x31-q60.webp")
+assert(is_ok(sample_result),"malformed stream source fixture")
+def sample=unwrap(sample_result)
+def truncated_raw=malloc(9+32)
+def truncated=init_str(truncated_raw,9)
+mut ti=0
+while ti<9 { store8(truncated,load8(sample,ti),ti) ti+=1 }
+assert(webp.decode(truncated)==0,"reject truncated RIFF header")
+def oversized_raw=malloc(sample.len+32)
+def oversized=init_str(oversized_raw,sample.len)
+memcpy(oversized,sample,sample.len)
+store8(oversized,255,4)
+store8(oversized,255,5)
+store8(oversized,255,6)
+store8(oversized,127,7)
+assert(webp.decode(oversized)==0,"reject RIFF size beyond available bytes")
+def wrong_tag_raw=malloc(sample.len+32)
+def wrong_tag=init_str(wrong_tag_raw,sample.len)
+memcpy(wrong_tag,sample,sample.len)
+store8(wrong_tag,88,12)
+store8(wrong_tag,88,13)
+store8(wrong_tag,88,14)
+store8(wrong_tag,88,15)
+assert(webp.decode(wrong_tag)==0,"reject stream without a VP8 image chunk")
+def chunk_raw=malloc(sample.len+32)
+def bad_chunk=init_str(chunk_raw,sample.len)
+memcpy(bad_chunk,sample,sample.len)
+store8(bad_chunk,255,16)
+store8(bad_chunk,255,17)
+store8(bad_chunk,255,18)
+store8(bad_chunk,127,19)
+assert(webp.decode(bad_chunk)==0,"reject oversized first chunk")
+print("Pillow interoperability: "+to_str(cases)+" fixtures, max delta="+to_str(maximum)+", absolute error sum="+to_str(total_error)+", samples="+to_str(compared))
+assert(file_write("/tmp/ny-webp-pillow-decode-metrics.txt",to_str(cases)+" fixtures; max delta="+to_str(maximum)+"; absolute error sum="+to_str(total_error)+"; samples="+to_str(compared)),"write interop metrics")
+print("WEBP-LOSSY-PILLOW-INTEROP-OK")
+NY
+}

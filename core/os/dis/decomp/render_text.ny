@@ -1,5 +1,7 @@
 ;; Keywords: decompiler pseudocode rendering tokens renames text
 ;; Quote-aware token replacement and symbol normalization for rendered Ny text.
+;; References:
+;; - core.os.dis.decomp
 module core.os.dis.decomp.render_text *
 use core
 use core.str as str

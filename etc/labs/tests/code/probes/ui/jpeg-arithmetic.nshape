@@ -1,0 +1,33 @@
+shape jpeg_arithmetic {
+  family "runtime/ui"
+  generator "regression"
+  features [ny jpeg arithmetic progressive restart byte-exact]
+  template ny-test-case
+  timeout 180
+  flags_matrix "--native-only -O2; --native-backend=llvm --jit --jit-engine=mcjit"
+  expect compile_and_run
+  expect_stdout "JPEG-ARITHMETIC-OK"
+  source ny <<'NY'
+use core
+use core.os (file_read)
+use core.math.parse.img.jpeg as jpeg
+
+;; Each *-seq / *-prog file is `jpegtran -arithmetic` (sequential, or
+;; progressive with restart interval 2) applied losslessly to the Huffman
+;; JPEG of the same name, so the decoded pixels must match it exactly.
+def dir = "etc/labs/tests/code/probes/ui/fixtures/ui-jpeg-arith-"
+for base in ["420", "444", "gray"] {
+   def any huffman = jpeg.decode(unwrap(file_read(dir + base + ".jpg")))
+   assert(is_dict(huffman), base + " Huffman reference decodes")
+   def str expected = huffman["data"]
+   for variant in ["-seq", "-prog"] {
+      def any img = jpeg.decode(unwrap(file_read(dir + base + variant + ".jpg")))
+      assert(is_dict(img), base + variant + " arithmetic JPEG decodes")
+      assert(int(img["width"]) == 97 && int(img["height"]) == 61, base + variant + " dimensions")
+      def str pixels = img["data"]
+      assert(pixels == expected, base + variant + " matches the Huffman decode byte for byte")
+   }
+}
+print("JPEG-ARITHMETIC-OK")
+NY
+}

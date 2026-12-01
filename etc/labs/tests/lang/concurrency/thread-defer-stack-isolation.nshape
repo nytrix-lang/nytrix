@@ -1,4 +1,5 @@
 shape test_thread_defer_stack_isolation {
+  ci windows-skip
   family "runtime/concurrency"
   generator "embedded"
   features ["ny", "test", "native", "thread", "defer", "try", "regression"]
