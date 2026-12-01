@@ -2040,6 +2040,716 @@ int64_t rt_simmd_f64x2_fma_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
   return out_v;
 }
 
+
+/* ---- u64x2 sub / mullo, u32x4 mullo (extension primitives) ---- */
+
+int64_t rt_simmd_u64x2_sub_ptr(int64_t a_v, int64_t b_v, int64_t out_v) {
+  const uint64_t *a = (const uint64_t *)rt_simmd_ptr(a_v);
+  const uint64_t *b = (const uint64_t *)rt_simmd_ptr(b_v);
+  uint64_t *out = (uint64_t *)rt_simmd_ptr(out_v);
+  if (!a || !b || !out)
+    return out_v;
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+  _mm_storeu_si128(
+      (__m128i *)(void *)out,
+      _mm_sub_epi64(_mm_loadu_si128((const __m128i *)(const void *)a),
+                    _mm_loadu_si128((const __m128i *)(const void *)b)));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  vst1q_u64(out, vsubq_u64(vld1q_u64(a), vld1q_u64(b)));
+#else
+  for (int i = 0; i < 2; i++)
+    out[i] = a[i] - b[i];
+#endif
+  return out_v;
+}
+
+int64_t rt_simmd_u64x2_mullo_ptr(int64_t a_v, int64_t b_v, int64_t out_v) {
+  const uint64_t *a = (const uint64_t *)rt_simmd_ptr(a_v);
+  const uint64_t *b = (const uint64_t *)rt_simmd_ptr(b_v);
+  uint64_t *out = (uint64_t *)rt_simmd_ptr(out_v);
+  if (!a || !b || !out)
+    return out_v;
+  uint64_t r0 = a[0] * b[0];
+  uint64_t r1 = a[1] * b[1];
+  out[0] = r0;
+  out[1] = r1;
+  return out_v;
+}
+
+#if (defined(__x86_64__) || defined(__i386__)) &&                              \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("sse4.1"))) static void
+rt_simmd_u32x4_mullo_x86(const uint32_t *a, const uint32_t *b, uint32_t *out) {
+  _mm_storeu_si128(
+      (__m128i *)(void *)out,
+      _mm_mullo_epi32(_mm_loadu_si128((const __m128i *)(const void *)a),
+                      _mm_loadu_si128((const __m128i *)(const void *)b)));
+}
+#endif
+
+int64_t rt_simmd_u32x4_mullo_ptr(int64_t a_v, int64_t b_v, int64_t out_v) {
+  const uint32_t *a = (const uint32_t *)rt_simmd_ptr(a_v);
+  const uint32_t *b = (const uint32_t *)rt_simmd_ptr(b_v);
+  uint32_t *out = (uint32_t *)rt_simmd_ptr(out_v);
+  if (!a || !b || !out)
+    return out_v;
+#if (defined(__x86_64__) || defined(__i386__)) &&                              \
+    (defined(__GNUC__) || defined(__clang__))
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("sse4.1")) {
+    rt_simmd_u32x4_mullo_x86(a, b, out);
+    return out_v;
+  }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  vst1q_u32(out, vmulq_u32(vld1q_u32(a), vld1q_u32(b)));
+  return out_v;
+#endif
+  uint32_t r[4];
+  for (int i = 0; i < 4; i++)
+    r[i] = a[i] * b[i];
+  for (int i = 0; i < 4; i++)
+    out[i] = r[i];
+  return out_v;
+}
+
+/* ---- f64 GEMM: row-major C(m x n) = A(m x k) * B(k x n) ---- */
+
+static void rt_simmd_gemm_scalar(const double *a, const double *b, double *c,
+                                 size_t m, size_t n, size_t k) {
+  for (size_t i = 0; i < m; i++) {
+    double *ci = c + i * n;
+    for (size_t j = 0; j < n; j++)
+      ci[j] = 0.0;
+    for (size_t p = 0; p < k; p++) {
+      double av = a[i * k + p];
+      const double *bp = b + p * n;
+      for (size_t j = 0; j < n; j++)
+        ci[j] += av * bp[j];
+    }
+  }
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx2,fma"))) static void
+rt_simmd_gemm_avx2(const double *a, const double *b, double *c, size_t m,
+                   size_t n, size_t k) {
+  const size_t KB = 128, JB = 256;
+  for (size_t i = 0; i < m; i++)
+    for (size_t j = 0; j < n; j++)
+      c[i * n + j] = 0.0;
+  for (size_t jj = 0; jj < n; jj += JB) {
+    size_t jend = jj + JB < n ? jj + JB : n;
+    for (size_t pp = 0; pp < k; pp += KB) {
+      size_t pend = pp + KB < k ? pp + KB : k;
+      size_t i = 0;
+      for (; i + 4 <= m; i += 4) {
+        size_t j = jj;
+        for (; j + 8 <= jend; j += 8) {
+          __m256d c00 = _mm256_loadu_pd(c + (i + 0) * n + j);
+          __m256d c01 = _mm256_loadu_pd(c + (i + 0) * n + j + 4);
+          __m256d c10 = _mm256_loadu_pd(c + (i + 1) * n + j);
+          __m256d c11 = _mm256_loadu_pd(c + (i + 1) * n + j + 4);
+          __m256d c20 = _mm256_loadu_pd(c + (i + 2) * n + j);
+          __m256d c21 = _mm256_loadu_pd(c + (i + 2) * n + j + 4);
+          __m256d c30 = _mm256_loadu_pd(c + (i + 3) * n + j);
+          __m256d c31 = _mm256_loadu_pd(c + (i + 3) * n + j + 4);
+          for (size_t p = pp; p < pend; p++) {
+            __m256d b0 = _mm256_loadu_pd(b + p * n + j);
+            __m256d b1 = _mm256_loadu_pd(b + p * n + j + 4);
+            __m256d a0 = _mm256_broadcast_sd(a + (i + 0) * k + p);
+            __m256d a1 = _mm256_broadcast_sd(a + (i + 1) * k + p);
+            __m256d a2 = _mm256_broadcast_sd(a + (i + 2) * k + p);
+            __m256d a3 = _mm256_broadcast_sd(a + (i + 3) * k + p);
+            c00 = _mm256_fmadd_pd(a0, b0, c00);
+            c01 = _mm256_fmadd_pd(a0, b1, c01);
+            c10 = _mm256_fmadd_pd(a1, b0, c10);
+            c11 = _mm256_fmadd_pd(a1, b1, c11);
+            c20 = _mm256_fmadd_pd(a2, b0, c20);
+            c21 = _mm256_fmadd_pd(a2, b1, c21);
+            c30 = _mm256_fmadd_pd(a3, b0, c30);
+            c31 = _mm256_fmadd_pd(a3, b1, c31);
+          }
+          _mm256_storeu_pd(c + (i + 0) * n + j, c00);
+          _mm256_storeu_pd(c + (i + 0) * n + j + 4, c01);
+          _mm256_storeu_pd(c + (i + 1) * n + j, c10);
+          _mm256_storeu_pd(c + (i + 1) * n + j + 4, c11);
+          _mm256_storeu_pd(c + (i + 2) * n + j, c20);
+          _mm256_storeu_pd(c + (i + 2) * n + j + 4, c21);
+          _mm256_storeu_pd(c + (i + 3) * n + j, c30);
+          _mm256_storeu_pd(c + (i + 3) * n + j + 4, c31);
+        }
+        for (; j < jend; j++) {
+          for (size_t r = 0; r < 4; r++) {
+            double acc = c[(i + r) * n + j];
+            for (size_t p = pp; p < pend; p++)
+              acc = __builtin_fma(a[(i + r) * k + p], b[p * n + j], acc);
+            c[(i + r) * n + j] = acc;
+          }
+        }
+      }
+      for (; i < m; i++)
+        for (size_t j = jj; j < jend; j++) {
+          double acc = c[i * n + j];
+          for (size_t p = pp; p < pend; p++)
+            acc = __builtin_fma(a[i * k + p], b[p * n + j], acc);
+          c[i * n + j] = acc;
+        }
+    }
+  }
+}
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+/* 6x8 register-tile microkernel over packed panels (A: kc x 6, B: kc x 8). */
+__attribute__((target("avx2,fma"))) static void
+rt_gemm_uk68(size_t kc, const double *pa, const double *pb, double *c,
+             size_t ldc) {
+  __m256d c00 = _mm256_loadu_pd(c), c01 = _mm256_loadu_pd(c + 4);
+  __m256d c10 = _mm256_loadu_pd(c + ldc), c11 = _mm256_loadu_pd(c + ldc + 4);
+  __m256d c20 = _mm256_loadu_pd(c + 2 * ldc),
+          c21 = _mm256_loadu_pd(c + 2 * ldc + 4);
+  __m256d c30 = _mm256_loadu_pd(c + 3 * ldc),
+          c31 = _mm256_loadu_pd(c + 3 * ldc + 4);
+  __m256d c40 = _mm256_loadu_pd(c + 4 * ldc),
+          c41 = _mm256_loadu_pd(c + 4 * ldc + 4);
+  __m256d c50 = _mm256_loadu_pd(c + 5 * ldc),
+          c51 = _mm256_loadu_pd(c + 5 * ldc + 4);
+  for (size_t p = 0; p < kc; p++) {
+    __m256d b0 = _mm256_loadu_pd(pb), b1 = _mm256_loadu_pd(pb + 4);
+    pb += 8;
+    __m256d a;
+    a = _mm256_broadcast_sd(pa + 0);
+    c00 = _mm256_fmadd_pd(a, b0, c00);
+    c01 = _mm256_fmadd_pd(a, b1, c01);
+    a = _mm256_broadcast_sd(pa + 1);
+    c10 = _mm256_fmadd_pd(a, b0, c10);
+    c11 = _mm256_fmadd_pd(a, b1, c11);
+    a = _mm256_broadcast_sd(pa + 2);
+    c20 = _mm256_fmadd_pd(a, b0, c20);
+    c21 = _mm256_fmadd_pd(a, b1, c21);
+    a = _mm256_broadcast_sd(pa + 3);
+    c30 = _mm256_fmadd_pd(a, b0, c30);
+    c31 = _mm256_fmadd_pd(a, b1, c31);
+    a = _mm256_broadcast_sd(pa + 4);
+    c40 = _mm256_fmadd_pd(a, b0, c40);
+    c41 = _mm256_fmadd_pd(a, b1, c41);
+    a = _mm256_broadcast_sd(pa + 5);
+    c50 = _mm256_fmadd_pd(a, b0, c50);
+    c51 = _mm256_fmadd_pd(a, b1, c51);
+    pa += 6;
+  }
+  _mm256_storeu_pd(c, c00);
+  _mm256_storeu_pd(c + 4, c01);
+  _mm256_storeu_pd(c + ldc, c10);
+  _mm256_storeu_pd(c + ldc + 4, c11);
+  _mm256_storeu_pd(c + 2 * ldc, c20);
+  _mm256_storeu_pd(c + 2 * ldc + 4, c21);
+  _mm256_storeu_pd(c + 3 * ldc, c30);
+  _mm256_storeu_pd(c + 3 * ldc + 4, c31);
+  _mm256_storeu_pd(c + 4 * ldc, c40);
+  _mm256_storeu_pd(c + 4 * ldc + 4, c41);
+  _mm256_storeu_pd(c + 5 * ldc, c50);
+  _mm256_storeu_pd(c + 5 * ldc + 4, c51);
+}
+
+/* Packed GEMM: C = A*B (row-major). Panels are copied into contiguous tiles
+ * (kc x 8 for B, 6 x kc for A) so the microkernel streams from L1/L2. Edge
+ * rows/columns that do not fill a 6x8 tile use a scalar FMA loop. */
+__attribute__((target("avx2,fma"))) static int
+rt_simmd_gemm_packed_avx2(const double *a, const double *b, double *c,
+                          size_t m, size_t n, size_t k, size_t KC, size_t MC) {
+  if (KC < 8)
+    KC = 8;
+  if (MC < 6)
+    MC = 6;
+  MC -= MC % 6;
+  size_t ns = n / 8;
+  double *pb = (double *)malloc((KC * ns * 8 + 8) * sizeof(double));
+  double *pa = (double *)malloc((MC * KC + 8) * sizeof(double));
+  if (!pb || !pa) {
+    free(pb);
+    free(pa);
+    return 0;
+  }
+  memset(c, 0, m * n * sizeof(double));
+  for (size_t pp = 0; pp < k; pp += KC) {
+    size_t kc = pp + KC < k ? KC : k - pp;
+    for (size_t s = 0; s < ns; s++)
+      for (size_t p = 0; p < kc; p++)
+        memcpy(pb + (s * kc + p) * 8, b + (pp + p) * n + s * 8,
+               8 * sizeof(double));
+    for (size_t ii = 0; ii < m; ii += MC) {
+      size_t mc = ii + MC < m ? MC : m - ii;
+      size_t ms = mc / 6;
+      for (size_t s = 0; s < ms; s++)
+        for (size_t p = 0; p < kc; p++)
+          for (size_t r = 0; r < 6; r++)
+            pa[(s * kc + p) * 6 + r] = a[(ii + s * 6 + r) * k + pp + p];
+      for (size_t js = 0; js < ns; js++)
+        for (size_t is = 0; is < ms; is++)
+          rt_gemm_uk68(kc, pa + is * kc * 6, pb + js * kc * 8,
+                       c + (ii + is * 6) * n + js * 8, n);
+      /* leftover rows (mc % 6) over the packed column range */
+      for (size_t i = ii + ms * 6; i < ii + mc; i++)
+        for (size_t p = 0; p < kc; p++) {
+          double av = a[i * k + pp + p];
+          for (size_t j = 0; j < ns * 8; j++)
+            c[i * n + j] = __builtin_fma(av, b[(pp + p) * n + j], c[i * n + j]);
+        }
+    }
+    /* leftover columns (n % 8) for the rows handled above */
+    if (ns * 8 < n)
+      for (size_t i = 0; i < m; i++)
+        for (size_t p = 0; p < kc; p++) {
+          double av = a[i * k + pp + p];
+          for (size_t j = ns * 8; j < n; j++)
+            c[i * n + j] = __builtin_fma(av, b[(pp + p) * n + j], c[i * n + j]);
+        }
+  }
+  free(pa);
+  free(pb);
+  return 1;
+}
+#endif
+
+/* GEMM with a schedule: cfg is a u64[4] = {kc, mc, flags, bias_ptr}.
+ * flags bit0 = add bias[j] to every row, bit1 = ReLU (fused epilogue over the
+ * result, applied while C is still hot). kc/mc = 0 selects the defaults. */
+int64_t rt_simmd_f64_gemm_ex_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
+                                 int64_t m_v, int64_t n_v, int64_t k_v,
+                                 int64_t cfg_v) {
+  const double *a = (const double *)rt_simmd_ptr(a_v);
+  const double *b = (const double *)rt_simmd_ptr(b_v);
+  double *c = (double *)rt_simmd_ptr(c_v);
+  const uint64_t *cfg = (const uint64_t *)rt_simmd_ptr(cfg_v);
+  size_t m = (size_t)rt_simmd_u64(m_v), n = (size_t)rt_simmd_u64(n_v),
+         k = (size_t)rt_simmd_u64(k_v);
+  if (!a || !b || !c || !m || !n)
+    return c_v;
+  size_t kc = cfg ? (size_t)cfg[0] : 0, mc = cfg ? (size_t)cfg[1] : 0;
+  uint64_t flags = cfg ? cfg[2] : 0;
+  const double *bias = cfg ? (const double *)(uintptr_t)cfg[3] : NULL;
+  if (!kc)
+    kc = 256;
+  if (!mc)
+    mc = 96;
+  int done = 0;
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  __builtin_cpu_init();
+  if (m >= 6 && n >= 8 && k >= 8 && __builtin_cpu_supports("avx2") &&
+      __builtin_cpu_supports("fma"))
+    done = rt_simmd_gemm_packed_avx2(a, b, c, m, n, k, kc, mc);
+  else if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+    rt_simmd_gemm_avx2(a, b, c, m, n, k);
+    done = 1;
+  }
+#endif
+  if (!done)
+    rt_simmd_gemm_scalar(a, b, c, m, n, k);
+  if (flags & 3u) {
+    for (size_t i = 0; i < m; i++)
+      for (size_t j = 0; j < n; j++) {
+        double v = c[i * n + j];
+        if ((flags & 1u) && bias)
+          v += bias[j];
+        if ((flags & 2u) && v < 0.0)
+          v = 0.0;
+        c[i * n + j] = v;
+      }
+  }
+  return c_v;
+}
+
+int64_t rt_simmd_f64_gemm_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
+                              int64_t m_v, int64_t n_v, int64_t k_v) {
+  const double *a = (const double *)rt_simmd_ptr(a_v);
+  const double *b = (const double *)rt_simmd_ptr(b_v);
+  double *c = (double *)rt_simmd_ptr(c_v);
+  size_t m = (size_t)rt_simmd_u64(m_v), n = (size_t)rt_simmd_u64(n_v),
+         k = (size_t)rt_simmd_u64(k_v);
+  if (!a || !b || !c || !m || !n)
+    return c_v;
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+    rt_simmd_gemm_avx2(a, b, c, m, n, k);
+    return c_v;
+  }
+#endif
+  rt_simmd_gemm_scalar(a, b, c, m, n, k);
+  return c_v;
+}
+
+/* ---- NTT over Z/p, p odd < 2^31, u32 coefficients, cached plans, AVX2 Montgomery ---- */
+
+static uint32_t rt_ntt_mulmod(uint32_t a, uint32_t b, uint32_t p) {
+  return (uint32_t)(((uint64_t)a * b) % p);
+}
+static uint32_t rt_ntt_powmod(uint32_t b, uint64_t e, uint32_t p) {
+  uint32_t r = 1;
+  while (e) {
+    if (e & 1)
+      r = rt_ntt_mulmod(r, b, p);
+    b = rt_ntt_mulmod(b, b, p);
+    e >>= 1;
+  }
+  return r;
+}
+static inline uint32_t rt_ntt_mont(uint32_t a, uint32_t pinv, uint32_t p,
+                                   uint32_t b) {
+  uint64_t t = (uint64_t)a * b;
+  uint32_t m = (uint32_t)t * pinv;
+  uint32_t r = (uint32_t)((t + (uint64_t)m * p) >> 32);
+  return r >= p ? r - p : r;
+}
+
+/* A plan owns, for one (n, p, g): Montgomery twiddles for every layer in both
+ * directions (layer with half-size h lives at [h, 2h)), the bit-reversal swap
+ * list and the Montgomery constants. Plans are cached per thread. */
+typedef struct {
+  uint32_t n, p;
+  uint64_t g;
+  uint32_t pinv, r2, ninv_r2, ninv_r1; /* n^-1 * R^2 and n^-1 * R mod p */
+  uint32_t *tw, *itw;
+  uint32_t *swap_i, *swap_j;
+  uint32_t nswap;
+  int valid;
+} rt_ntt_plan_t;
+
+#define RT_NTT_PLAN_SLOTS 4
+static __thread rt_ntt_plan_t rt_ntt_plans[RT_NTT_PLAN_SLOTS];
+static __thread unsigned rt_ntt_plan_next;
+
+static void rt_ntt_plan_free(rt_ntt_plan_t *pl) {
+  free(pl->tw);
+  free(pl->itw);
+  free(pl->swap_i);
+  free(pl->swap_j);
+  memset(pl, 0, sizeof(*pl));
+}
+
+static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
+  for (int i = 0; i < RT_NTT_PLAN_SLOTS; i++) {
+    rt_ntt_plan_t *pl = &rt_ntt_plans[i];
+    if (pl->valid && pl->n == n && pl->p == p && pl->g == g)
+      return pl;
+  }
+  rt_ntt_plan_t *pl = &rt_ntt_plans[rt_ntt_plan_next++ % RT_NTT_PLAN_SLOTS];
+  if (pl->valid)
+    rt_ntt_plan_free(pl);
+  uint32_t inv = p;
+  for (int i = 0; i < 5; i++)
+    inv *= 2 - p * inv;
+  pl->n = n;
+  pl->p = p;
+  pl->g = g;
+  pl->pinv = (uint32_t)(0u - inv);
+  pl->r2 = (uint32_t)((((unsigned __int128)1 << 64)) % p);
+  uint32_t ninv = rt_ntt_powmod(n % p, (uint64_t)p - 2, p);
+  pl->ninv_r2 = rt_ntt_mulmod(ninv, pl->r2, p);
+  pl->ninv_r1 = rt_ntt_mont(pl->ninv_r2, pl->pinv, p, 1);
+  pl->tw = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
+  pl->itw = (uint32_t *)malloc((size_t)(n + 8) * sizeof(uint32_t));
+  pl->swap_i = (uint32_t *)malloc((size_t)(n / 2 + 1) * sizeof(uint32_t));
+  pl->swap_j = (uint32_t *)malloc((size_t)(n / 2 + 1) * sizeof(uint32_t));
+  if (!pl->tw || !pl->itw || !pl->swap_i || !pl->swap_j) {
+    rt_ntt_plan_free(pl);
+    return NULL;
+  }
+  uint32_t gi = rt_ntt_powmod((uint32_t)(g % p), (uint64_t)p - 2, p);
+  for (uint32_t half = 1; half < n; half <<= 1) {
+    uint32_t len = half * 2;
+    uint32_t w = rt_ntt_powmod((uint32_t)(g % p), n / len, p);
+    uint32_t wi = rt_ntt_powmod(gi, n / len, p);
+    uint32_t c = 1, ci = 1;
+    for (uint32_t j = 0; j < half; j++) {
+      pl->tw[half + j] = rt_ntt_mont(c, pl->pinv, p, pl->r2);
+      pl->itw[half + j] = rt_ntt_mont(ci, pl->pinv, p, pl->r2);
+      c = rt_ntt_mulmod(c, w, p);
+      ci = rt_ntt_mulmod(ci, wi, p);
+    }
+  }
+  pl->nswap = 0;
+  for (uint32_t i = 1, j = 0; i < n; i++) {
+    uint32_t bit = n >> 1;
+    for (; j & bit; bit >>= 1)
+      j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      pl->swap_i[pl->nswap] = i;
+      pl->swap_j[pl->nswap] = j;
+      pl->nswap++;
+    }
+  }
+  pl->valid = 1;
+  return pl;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_cond_sub(__m256i x, __m256i vp) {
+  __m256i mx = _mm256_max_epu32(x, vp);
+  return _mm256_sub_epi32(x, _mm256_and_si256(_mm256_cmpeq_epi32(mx, x), vp));
+}
+
+__attribute__((target("avx2"))) static inline __m256i
+rt_ntt_mont8(__m256i a, __m256i b, __m256i vp, __m256i vpinv) {
+  __m256i a_odd = _mm256_srli_epi64(a, 32);
+  __m256i b_odd = _mm256_srli_epi64(b, 32);
+  __m256i t_even = _mm256_mul_epu32(a, b);
+  __m256i t_odd = _mm256_mul_epu32(a_odd, b_odd);
+  __m256i m_even = _mm256_mul_epu32(t_even, vpinv);
+  __m256i m_odd = _mm256_mul_epu32(t_odd, vpinv);
+  __m256i u_even = _mm256_srli_epi64(
+      _mm256_add_epi64(t_even, _mm256_mul_epu32(m_even, vp)), 32);
+  __m256i u_odd = _mm256_add_epi64(t_odd, _mm256_mul_epu32(m_odd, vp));
+  return rt_ntt_cond_sub(_mm256_blend_epi32(u_even, u_odd, 0xAA), vp);
+}
+
+/* Two layers (half = h and 2h) fused per pass over memory: radix-4 DIT. */
+__attribute__((target("avx2"))) static void
+rt_ntt_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
+                   uint32_t p, uint32_t pinv, int two) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i vpinv = _mm256_set1_epi32((int)pinv);
+  if (!two) {
+    for (size_t i = 0; i < n; i += 2 * h)
+      for (size_t j = 0; j < h; j += 8) {
+        __m256i u = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
+        __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+        __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+        __m256i v = rt_ntt_mont8(v0, w, vp, vpinv);
+        __m256i s = rt_ntt_cond_sub(_mm256_add_epi32(u, v), vp);
+        __m256i d = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(u, v), vp), vp);
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j), s);
+        _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), d);
+      }
+    return;
+  }
+  /* layers h then 2h on blocks of 4h */
+  for (size_t i = 0; i < n; i += 4 * h)
+    for (size_t j = 0; j < h; j += 8) {
+      __m256i x0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
+      __m256i x1 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + h));
+      __m256i x2 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 2 * h));
+      __m256i x3 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j + 3 * h));
+      __m256i w1 = _mm256_loadu_si256((const __m256i *)(const void *)(tw + h + j));
+      /* layer h: pairs (x0,x1) and (x2,x3), same twiddle */
+      __m256i v1 = rt_ntt_mont8(x1, w1, vp, vpinv);
+      __m256i v3 = rt_ntt_mont8(x3, w1, vp, vpinv);
+      __m256i y0 = rt_ntt_cond_sub(_mm256_add_epi32(x0, v1), vp);
+      __m256i y1 = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(x0, v1), vp), vp);
+      __m256i y2 = rt_ntt_cond_sub(_mm256_add_epi32(x2, v3), vp);
+      __m256i y3 = rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(x2, v3), vp), vp);
+      /* layer 2h: pairs (y0,y2) with tw[2h+j], (y1,y3) with tw[2h+h+j] */
+      __m256i wa = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 2 * h + j));
+      __m256i wb = _mm256_loadu_si256((const __m256i *)(const void *)(tw + 3 * h + j));
+      __m256i va = rt_ntt_mont8(y2, wa, vp, vpinv);
+      __m256i vb = rt_ntt_mont8(y3, wb, vp, vpinv);
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j), rt_ntt_cond_sub(_mm256_add_epi32(y0, va), vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 2 * h), rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(y0, va), vp), vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + h), rt_ntt_cond_sub(_mm256_add_epi32(y1, vb), vp));
+      _mm256_storeu_si256((__m256i *)(void *)(a + i + j + 3 * h), rt_ntt_cond_sub(_mm256_add_epi32(_mm256_sub_epi32(y1, vb), vp), vp));
+    }
+}
+
+__attribute__((target("avx2"))) static void
+rt_ntt_scale_avx2(uint32_t *x, size_t n, uint32_t p, uint32_t pinv,
+                  uint32_t c) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i vpinv = _mm256_set1_epi32((int)pinv);
+  __m256i vc = _mm256_set1_epi32((int)c);
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(x + i));
+    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8(a, vc, vp, vpinv));
+  }
+  for (; i < n; i++)
+    x[i] = rt_ntt_mont(x[i], pinv, p, c);
+}
+
+__attribute__((target("avx2"))) static void
+rt_ntt_pointwise_avx2(uint32_t *x, const uint32_t *y, size_t n, uint32_t p,
+                      uint32_t pinv, uint32_t c) {
+  __m256i vp = _mm256_set1_epi32((int)p);
+  __m256i vpinv = _mm256_set1_epi32((int)pinv);
+  __m256i vc = _mm256_set1_epi32((int)c);
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(x + i));
+    __m256i b = _mm256_loadu_si256((const __m256i *)(const void *)(y + i));
+    __m256i u = rt_ntt_mont8(a, b, vp, vpinv);
+    _mm256_storeu_si256((__m256i *)(void *)(x + i), rt_ntt_mont8(u, vc, vp, vpinv));
+  }
+  for (; i < n; i++)
+    x[i] = rt_ntt_mont(rt_ntt_mont(x[i], pinv, p, y[i]), pinv, p, c);
+}
+#endif
+
+static void rt_ntt_run(rt_ntt_plan_t *pl, uint32_t *a, int inverse) {
+  uint32_t n = pl->n, p = pl->p, pinv = pl->pinv;
+  const uint32_t *tw = inverse ? pl->itw : pl->tw;
+  for (uint32_t k = 0; k < pl->nswap; k++) {
+    uint32_t t = a[pl->swap_i[k]];
+    a[pl->swap_i[k]] = a[pl->swap_j[k]];
+    a[pl->swap_j[k]] = t;
+  }
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  __builtin_cpu_init();
+  int have_avx2 = __builtin_cpu_supports("avx2");
+#else
+  int have_avx2 = 0;
+#endif
+  uint32_t half = 1;
+  /* scalar layers while the half-size is below the vector width */
+  for (; half < 8 && half < n; half <<= 1) {
+    for (uint32_t i = 0; i < n; i += 2 * half)
+      for (uint32_t j = 0; j < half; j++) {
+        uint32_t u = a[i + j];
+        uint32_t v = half == 1 ? a[i + j + half]
+                               : rt_ntt_mont(a[i + j + half], pinv, p, tw[half + j]);
+        uint32_t s = u + v;
+        if (s >= p)
+          s -= p;
+        uint32_t d = u + p - v;
+        if (d >= p)
+          d -= p;
+        a[i + j] = s;
+        a[i + j + half] = d;
+      }
+  }
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  if (have_avx2) {
+    while (half < n) {
+      if (half * 2 < n) {
+        rt_ntt_layers_avx2(a, n, half, tw, p, pinv, 1);
+        half <<= 2;
+      } else {
+        rt_ntt_layers_avx2(a, n, half, tw, p, pinv, 0);
+        half <<= 1;
+      }
+    }
+    return;
+  }
+#endif
+  for (; half < n; half <<= 1)
+    for (uint32_t i = 0; i < n; i += 2 * half)
+      for (uint32_t j = 0; j < half; j++) {
+        uint32_t u = a[i + j];
+        uint32_t v = rt_ntt_mont(a[i + j + half], pinv, p, tw[half + j]);
+        uint32_t s = u + v;
+        if (s >= p)
+          s -= p;
+        uint32_t d = u + p - v;
+        if (d >= p)
+          d -= p;
+        a[i + j] = s;
+        a[i + j + half] = d;
+      }
+}
+
+static int rt_ntt_args_ok(uint32_t *a, size_t n, uint64_t p64) {
+  return a && n >= 2 && !(n & (n - 1)) && n <= (1u << 26) && p64 >= 3 &&
+         p64 < (1ull << 31) && (p64 & 1);
+}
+
+/* In-place natural-order NTT; g is a primitive n-th root of unity (pass its
+ * inverse root with inverse != 0 to apply the 1/n scaling after the
+ * transform). Returns 1 on success, 0 on invalid arguments. */
+int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
+                             int64_t inv_v) {
+  uint32_t *a = (uint32_t *)rt_simmd_ptr(a_v);
+  size_t n = (size_t)rt_simmd_u64(n_v);
+  uint64_t p64 = rt_simmd_u64(p_v);
+  uint64_t g = rt_simmd_u64(g_v);
+  int inverse = rt_simmd_u64(inv_v) != 0;
+  if (!rt_ntt_args_ok(a, n, p64))
+    return rt_tag_v(0);
+  uint32_t p = (uint32_t)p64;
+  /* The plan is keyed by the forward root; an inverse call passes g^-1 whose
+   * plan then holds the swapped twiddle roles, so key on whichever was given
+   * and always use the forward table of that key. */
+  rt_ntt_plan_t *pl = rt_ntt_plan_get((uint32_t)n, p, g);
+  if (!pl)
+    return rt_tag_v(0);
+  rt_ntt_run(pl, a, 0);
+  if (inverse) {
+    /* scale by 1/n: mont(x, n^-1 * R) = x * n^-1 */
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+    __builtin_cpu_init();
+    if (__builtin_cpu_supports("avx2"))
+      rt_ntt_scale_avx2(a, n, p, pl->pinv, pl->ninv_r1);
+    else
+#endif
+      for (size_t i = 0; i < n; i++)
+        a[i] = rt_ntt_mont(a[i], pl->pinv, p, pl->ninv_r1);
+  }
+  return rt_tag_v(1);
+}
+
+/* Fused polynomial multiplication mod p: out[0..na+nb-2] = a * b. g must be a
+ * primitive n-th root of unity for n = next power of two >= na + nb - 1.
+ * Two forward transforms, a Montgomery pointwise product with the 1/n factor
+ * folded in, and one inverse transform, with no intermediate list traffic. */
+int64_t rt_simmd_ntt_mul_u32_ptr(int64_t a_v, int64_t na_v, int64_t b_v,
+                                 int64_t nb_v, int64_t out_v, int64_t p_v,
+                                 int64_t g_v) {
+  const uint32_t *a = (const uint32_t *)rt_simmd_ptr(a_v);
+  const uint32_t *b = (const uint32_t *)rt_simmd_ptr(b_v);
+  uint32_t *out = (uint32_t *)rt_simmd_ptr(out_v);
+  size_t na = (size_t)rt_simmd_u64(na_v), nb = (size_t)rt_simmd_u64(nb_v);
+  uint64_t p64 = rt_simmd_u64(p_v), g = rt_simmd_u64(g_v);
+  if (!a || !b || !out || !na || !nb || p64 < 3 || p64 >= (1ull << 31) ||
+      !(p64 & 1))
+    return rt_tag_v(0);
+  size_t need = na + nb - 1, n = 2;
+  while (n < need)
+    n <<= 1;
+  if (n > (1u << 26))
+    return rt_tag_v(0);
+  uint32_t p = (uint32_t)p64;
+  rt_ntt_plan_t *pl = rt_ntt_plan_get((uint32_t)n, p, g);
+  if (!pl)
+    return rt_tag_v(0);
+  uint32_t *fa = (uint32_t *)calloc(n, sizeof(uint32_t));
+  uint32_t *fb = (uint32_t *)calloc(n, sizeof(uint32_t));
+  if (!fa || !fb) {
+    free(fa);
+    free(fb);
+    return rt_tag_v(0);
+  }
+  for (size_t i = 0; i < na; i++)
+    fa[i] = a[i] % p;
+  for (size_t i = 0; i < nb; i++)
+    fb[i] = b[i] % p;
+  rt_ntt_run(pl, fa, 0);
+  rt_ntt_run(pl, fb, 0);
+#if (defined(__x86_64__) || defined(_M_X64)) &&                                \
+    (defined(__GNUC__) || defined(__clang__))
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("avx2"))
+    rt_ntt_pointwise_avx2(fa, fb, n, p, pl->pinv, pl->ninv_r2);
+  else
+#endif
+    for (size_t i = 0; i < n; i++)
+      fa[i] = rt_ntt_mont(rt_ntt_mont(fa[i], pl->pinv, p, fb[i]), pl->pinv, p,
+                          pl->ninv_r2);
+  /* inverse: transform with the inverse roots (1/n already applied above) */
+  rt_ntt_run(pl, fa, 1);
+  memcpy(out, fa, need * sizeof(uint32_t));
+  free(fa);
+  free(fb);
+  return rt_tag_v(1);
+}
+
 static int64_t rt_simmd_byte_class_reduce_scalar_raw(
     const uint8_t *p, size_t n, uint64_t rounds, uint64_t class_lo,
     uint64_t class_hi, int64_t hit, int64_t miss) {

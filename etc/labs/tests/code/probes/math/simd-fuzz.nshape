@@ -1,0 +1,132 @@
+shape simd_fuzz {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "simmd"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.matrix
+use core.math.crypto.ntt
+use core.math.simd_fused
+use core.math.schedule
+mut seed = 12345
+fn rnd(int n) int {
+   seed = (seed * 1103515245 + 12345) % 2147483648
+   (seed / 65536) % n
+}
+fn fmat(int r, int c) any {
+   mut rows = []
+   mut i = 0
+   while i < r {
+      mut row = []
+      mut j = 0
+      while j < c {
+         row = row.append((0.0 + rnd(2001)) / 100.0 - 10.0)
+         j += 1
+      }
+      rows = rows.append(row)
+      i += 1
+   }
+   Matrix(rows)
+}
+fn check_gemm(int m, int k, int n) {
+   def a = fmat(m, k)
+   def b = fmat(k, n)
+   def c = mat_mul_fused(a, b)
+   mut i = 0
+   while i < m {
+      mut j = 0
+      while j < n {
+         mut acc = 0.0
+         mut mag = 0.0
+         mut t = 0
+         while t < k {
+            def f64 x = mat_get(a, i, t)
+            def f64 y = mat_get(b, t, j)
+            acc = acc + x * y
+            def f64 pr = x * y
+            mag = mag + (pr < 0.0 ? 0.0 - pr : pr)
+            t += 1
+         }
+         def f64 d = mat_get(c, i, j) - acc
+         def f64 ad = d < 0.0 ? 0.0 - d : d
+         assert(ad <= 1.0e-9 * (mag + 1.0), "gemm " + to_str(m) + "x" + to_str(k) + "x" + to_str(n))
+         j += 1
+      }
+      i += 1
+   }
+}
+fn find_prime(int k) int {
+   ;; a prime p = c * 2^k + 1 below 2^31
+   mut c = 1 + rnd(200)
+   while true {
+      def int p = c * (1 << k) + 1
+      if p < 2147483648 && is_prime(p) { return p }
+      c = c + 1
+      if c * (1 << k) + 1 >= 2147483648 { c = 1 }
+   }
+   3
+}
+fn check_ntt(int k, int len) {
+   def p = find_prime(k)
+   def n = 1 << k
+   def g = ntt_get_root(n, p)
+   mut a = list(n)
+   __list_set_len(a, n)
+   mut i = 0
+   while i < n { a[i] = rnd(p)  i += 1 }
+   def f = ntt(a, p, g)
+   def back = intt(f, p, g)
+   i = 0
+   while i < n {
+      assert(to_str(back.get(i)) == to_str(a.get(i)), "ntt roundtrip n=" + to_str(n) + " p=" + to_str(p))
+      i += 1
+   }
+   ;; product vs schoolbook on short operands
+   def la = 1 + rnd(len)
+   def lb = 1 + rnd(len)
+   mut x = []
+   mut y = []
+   i = 0
+   while i < la { x = x.append(rnd(p))  i += 1 }
+   i = 0
+   while i < lb { y = y.append(rnd(p))  i += 1 }
+   def prod = ntt_mul_fused(x, y, p)
+   mut kx = 0
+   while kx < la + lb - 1 {
+      mut acc = Z(0)
+      mut j = 0
+      while j < la {
+         def t = kx - j
+         if t >= 0 && t < lb { acc = (acc + Z(x.get(j)) * Z(y.get(t))) % Z(p) }
+         j += 1
+      }
+      assert(bigint_to_str(acc) == to_str(prod.get(kx)), "ntt_mul p=" + to_str(p))
+      kx += 1
+   }
+}
+fn main() {
+   mut it = 0
+   while it < 40 {
+      check_gemm(1 + rnd(40), 1 + rnd(40), 1 + rnd(40))
+      it += 1
+   }
+   check_gemm(97, 61, 83)
+   check_gemm(6, 8, 8)
+   it = 0
+   while it < 25 {
+      def kk = 4 + rnd(7)
+      check_ntt(kk, (1 << kk) / 2)
+      it += 1
+   }
+   ;; schedule lowering is explicit about what it ignores
+   def S = specialize(tile(tile(Schedule(), "k", 128, 4), "m", 96, 6), "avx512")
+   def L = lower(S, "gemm")
+   assert(schedule_get(L, "kc") == 128 && schedule_get(L, "mc") == 96, "schedule tiles")
+   assert(schedule_get(L, "ignored").len >= 1, "avx512 reported as ignored")
+   print("simd fuzz ok")
+}
+NY
+}

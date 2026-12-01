@@ -1,0 +1,49 @@
+shape antic_basic {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "antic"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.antic.nf
+use core.math.antic.ideal
+use core.math.antic.nzord
+use core.math.antic.classgrp
+use core.math.antic.unitgrp
+use core.math.antic.rayclass
+use core.math.antic.galois
+use core.math.antic.thue
+fn main() {
+   ;; imaginary quadratic class groups
+   assert(quad_class_number(-23) == 3 && quad_class_group_structure(-23) == [3], "Cl(-23)")
+   assert(quad_class_number(-84) == 4 && quad_class_group_structure(-84) == [2, 2], "Cl(-84)")
+   assert(quad_class_group_structure(-420) == [2, 2, 2], "Cl(-420)")
+   assert(quad_class_number(-71) == 7 && quad_class_number(-163) == 1, "h(-71) h(-163)")
+   ;; real quadratic: units and class numbers via the analytic formula
+   def e = quad_fundamental_unit(316)
+   assert(bigint_to_str(e.get(0)) == "160" && bigint_to_str(e.get(1)) == "9", "unit D=316")
+   assert(quad_class_number(229) == 3 && quad_class_number(401) == 5 && quad_class_number(136) == 2, "real h")
+   assert(quad_unit_norm(5) == -1 && quad_unit_norm(316) == 1, "unit norms")
+   ;; composition: order of a prime form
+   assert(qf_order(qf_prime_form(Z(3), Z(-23)), 100) == 3, "order of p3 in Cl(-23)")
+   ;; orders / fundamental discriminants
+   assert(quad_fundamental_disc(-12) == Z(-3) && quad_fundamental_disc(20) == Z(5) && quad_fundamental_disc(3) == Z(12), "fund disc")
+   assert(quad_conductor(-12) == Z(2) && quad_conductor(-27) == Z(3), "conductor")
+   ;; polynomial discriminants, signatures, Dedekind
+   assert(nf_poly_disc([-2, 0, 0, 1]) == Z(-108) && nf_poly_disc([1, -1, 0, 0, 0, 1]) == Z(2869), "poly disc")
+   assert(nf_signature([-2, 0, 0, 1]) == [1, 1] && nf_signature([1, 0, 1]) == [0, 1], "signature")
+   assert(nf_dedekind_pmaximal([-2, 0, 0, 1], 3) && !nf_dedekind_pmaximal([-19, 0, 0, 1], 3) && !nf_dedekind_pmaximal([-5, 0, 1], 2), "Dedekind")
+   ;; ray class numbers
+   assert(quad_ray_class_number(-23, 1) == Z(3) && quad_ray_class_number(-3, 7) == Z(6), "ray class")
+   ;; Galois groups
+   assert(galois_group([-2, 0, 0, 1]) == "S3" && galois_group([-1, -3, 0, 1]) == "C3", "deg3")
+   assert(galois_group([-2, 0, 0, 0, 1]) == "D4" && galois_group([1, 1, 1, 1, 1]) == "C4" && galois_group([-1, 1, 0, 0, 1]) == "S4" && galois_group([1, 0, -4, 0, 1]) == "V4", "deg4")
+   assert(galois_group([1, -1, 0, 0, 0, 1]) == "S5", "deg5")
+   ;; Thue: x^3 - 2xy^2 = 1
+   assert(thue_solve([1, 0, -2, 0], 1, 5).len == 3, "thue")
+   print("antic ok")
+}
+NY
+}

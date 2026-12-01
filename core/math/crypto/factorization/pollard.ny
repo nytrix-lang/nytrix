@@ -7,6 +7,7 @@
 ;; - core.math.crypto.factorization
 ;; - core.math.crypto
 module core.math.crypto.factorization.pollard(pollard_rho, pollard_brent, pollard_brent_report, pollard_rho_iter, pollard_pm1, pollard_pm1_report, pollard_pm1_stage2, pollard_pm1_stage2_report, pollard_p1, pollard_p1_report, williams_pp1, williams_pp1_report, squfof, squfof_report, lehman_factor, lehman_factor_report, pollard_strassen, pollard_strassen_report, batch_gcd_factor_report, batch_gcd_factor, batch_gcd_tree_factor_report, batch_gcd_tree_factor, full_factorization_rho)
+use core.math.integer (igcd)
 use core.math.nt
 use core.math.simmd as simmd
 use core.math.crypto.number.lucas
@@ -175,16 +176,6 @@ fn _abs_z(any x) any {
 
 fn _z(any x) any { is_bigint(x) ? x : Z(x) }
 
-@inline
-fn _gcd_int(int a0, int b0) int {
-   mut a, b = a0 < 0 ? -a0 : a0, b0 < 0 ? -b0 : b0
-   while b > 0 {
-      def r = a % b
-      a, b = b, r
-   }
-   a
-}
-
 fn _is_nontrivial_factor(any g, any n) bool {
    def gz, nz = _z(g), _z(n)
    gz > 1 && gz < nz && nz % gz == 0
@@ -249,7 +240,7 @@ fn _pollard_brent_factor_i31(int n, int y0=2, int c0=1, int m0=128, int max_gcds
             q = (q * _pollard_iabs(x - y)) % n
             i += 1
          }
-         g = _gcd_int(q, n)
+         g = igcd(q, n)
          gcds += 1
          k += m
       }
@@ -260,7 +251,7 @@ fn _pollard_brent_factor_i31(int n, int y0=2, int c0=1, int m0=128, int max_gcds
    if g == n {
       while fallback < max_gcds {
          ys = (ys * ys + c) % n
-         g = _gcd_int(_pollard_iabs(x - ys), n)
+         g = igcd(_pollard_iabs(x - ys), n)
          if g > 1 { break }
          fallback += 1
       }
@@ -831,7 +822,7 @@ fn _lehman_factor_report_int_kernel(any nz, dict out_in, int k_limit, any sixth_
                sqrt_checks += 1
                def b = _isqrt_int(b2)
                if b * b == b2 {
-                  def g = _gcd_int(a + b, n64)
+                  def g = igcd(a + b, n64)
                   if _is_nontrivial_factor(g, nz) {
                      out = out.merge({"factor": g, "success": true, "k": k, "a": Z(a), "residue_stride": stride})
                      out = out.merge(_lehman_report_metrics_kernel(probes, sqrt_checks, square_prefilter_rejects, residue_adjustments, skipped_by_stride, "int-residue-stepped-square-filter"))
@@ -1224,7 +1215,7 @@ fn _squfof_report_u62(any nz, any iter_mul, dict out_in, any t0) dict {
       mut list<int> saved_q = []
       mut Pprev, P, Qprev, Q = Po, Po, 1, D - (Po * Po)
       if Q == 0 {
-         def g0 = _gcd_int(P, n64)
+         def g0 = igcd(P, n64)
          if _is_nontrivial_factor(g0, nz) {
             def counters = _squfof_counter_snapshot(
                attempts, valid_multipliers, failed_multipliers, forward_iterations, reverse_iterations,
@@ -1250,7 +1241,7 @@ fn _squfof_report_u62(any nz, any iter_mul, dict out_in, any t0) dict {
          Q = Qprev + b * (Pprev - P)
          forward_iterations += 1
          if q > 0 && q < save_coarse_cutoff {
-            def norm_q = q / _gcd_int(q, save_multiplier)
+            def norm_q = q / igcd(q, save_multiplier)
             if norm_q < save_cutoff {
                if !_squfof_saved_q_contains_int(saved_q, norm_q) {
                   if saved_q.len < 50 {
@@ -1320,7 +1311,7 @@ fn _squfof_report_u62(any nz, any iter_mul, dict out_in, any t0) dict {
          if P >= Pold && P <= Pold { break }
          guard += 1
       }
-      def g = _gcd_int(n64, Qprev)
+      def g = igcd(n64, Qprev)
       if _is_nontrivial_factor(g, nz) {
          def counters = _squfof_counter_snapshot(
             attempts, valid_multipliers, failed_multipliers, forward_iterations, reverse_iterations,
@@ -1400,7 +1391,7 @@ fn _squfof_report_int_state(any nz, any iter_mul, dict out_in, any t0) dict {
          Q = Qprev + b * (Pprev - P)
          forward_iterations += 1
          if q > 0 && q < save_coarse_cutoff {
-            def norm_q = q / _gcd_int(q, save_multiplier)
+            def norm_q = q / igcd(q, save_multiplier)
             if norm_q < save_cutoff {
                if !_squfof_saved_q_contains_int(saved_q, norm_q) {
                   if saved_q.len < 50 {

@@ -2,7 +2,7 @@
 ;; Explicit SIMD and instruction-control operations for vectorized numeric code.
 ;; References:
 ;; - core.math
-module core.math.simmd(has_feature, has_sse2, has_sse3, has_ssse3, has_sse41, has_sse42, has_avx, has_avx2, has_avx512f, has_avx512bw, has_avx512vl, has_bmi1, has_bmi2, has_lzcnt, has_fma, has_popcnt, has_aes, has_pclmul, has_crc32, has_crc32c, has_sha, has_neon, popcnt32, ctz32, clz32, bswap32, rotl32, rotr32, popcnt64, ctz64, clz64, bswap64, rotl64, rotr64, pext64, pdep64, clmul64_lo, clmul64_hi, sha256_block, sha256_blocks, u8x16_xor_ptr, u8x16_and_ptr, u8x16_or_ptr, u8x16_add_ptr, u8x16_sub_ptr, u8x16_cmpeq_mask_ptr, u8x16_shuffle_ptr, u16x8_add_ptr, u16x8_sub_ptr, u16x8_mullo_ptr, i32x4_add_ptr, i32x4_sub_ptr, i32x4_mullo_ptr, i32x4_xor_ptr, i32x4_and_ptr, i32x4_or_ptr, u32x4_add_ptr, u32x4_sub_ptr, u32x4_xor_ptr, u32x4_and_ptr, u32x4_or_ptr, u64x2_add_ptr, u64x2_xor_ptr, u64x2_and_ptr, u64x2_or_ptr, f32x4_add_ptr, f32x4_sub_ptr, f32x4_mul_ptr, f32x4_div_ptr, f32x4_min_ptr, f32x4_max_ptr, f32x4_sqrt_ptr, f32x4_fma_ptr, f64x2_add_ptr, f64x2_sub_ptr, f64x2_mul_ptr, f64x2_div_ptr, f64x2_sqrt_ptr, f64x2_fma_ptr, prefetch_read, prefetch_write, pause, lfence, sfence, mfence, rdtsc, crc32c_u8, crc32_u8, crc32c_u64, ascii_class_mask, ascii_class_reduce_ptr, ascii_vowel_reduce_ptr, i32_hash_put_ptr, i32_hash_probe_sum_ptr, i32_sqlscan_sum_ptr, mat4_mul, mat4_mul_ptr)
+module core.math.simmd(has_feature, has_sse2, has_sse3, has_ssse3, has_sse41, has_sse42, has_avx, has_avx2, has_avx512f, has_avx512bw, has_avx512vl, has_bmi1, has_bmi2, has_lzcnt, has_fma, has_popcnt, has_aes, has_pclmul, has_crc32, has_crc32c, has_sha, has_neon, popcnt32, ctz32, clz32, bswap32, rotl32, rotr32, popcnt64, ctz64, clz64, bswap64, rotl64, rotr64, pext64, pdep64, clmul64_lo, clmul64_hi, sha256_block, sha256_blocks, u8x16_xor_ptr, u8x16_and_ptr, u8x16_or_ptr, u8x16_add_ptr, u8x16_sub_ptr, u8x16_cmpeq_mask_ptr, u8x16_shuffle_ptr, u16x8_add_ptr, u16x8_sub_ptr, u16x8_mullo_ptr, i32x4_add_ptr, i32x4_sub_ptr, i32x4_mullo_ptr, i32x4_xor_ptr, i32x4_and_ptr, i32x4_or_ptr, u32x4_add_ptr, u32x4_sub_ptr, u32x4_xor_ptr, u32x4_and_ptr, u32x4_or_ptr, u64x2_add_ptr, u64x2_sub_ptr, u64x2_mullo_ptr, u32x4_mullo_ptr, f64_gemm_ptr, f64_gemm_ex_ptr, ntt_u32_ptr, ntt_mul_u32_ptr, u64x2_xor_ptr, u64x2_and_ptr, u64x2_or_ptr, f32x4_add_ptr, f32x4_sub_ptr, f32x4_mul_ptr, f32x4_div_ptr, f32x4_min_ptr, f32x4_max_ptr, f32x4_sqrt_ptr, f32x4_fma_ptr, f64x2_add_ptr, f64x2_sub_ptr, f64x2_mul_ptr, f64x2_div_ptr, f64x2_sqrt_ptr, f64x2_fma_ptr, prefetch_read, prefetch_write, pause, lfence, sfence, mfence, rdtsc, crc32c_u8, crc32_u8, crc32c_u64, ascii_class_mask, ascii_class_reduce_ptr, ascii_vowel_reduce_ptr, i32_hash_put_ptr, i32_hash_probe_sum_ptr, i32_sqlscan_sum_ptr, mat4_mul, mat4_mul_ptr)
 use core
 
 def _ASCII_VOWEL_MASK = 9150281795239936
@@ -195,6 +195,41 @@ fn u32x4_or_ptr(ptr a, ptr b, ptr out) ptr { __simmd_u32x4_or_ptr(a, b, out) }
 fn u64x2_add_ptr(ptr a, ptr b, ptr out) ptr {
    "Unaligned 2-lane u64 wrapping add from raw pointers."
    __simmd_u64x2_add_ptr(a, b, out)
+}
+
+fn u64x2_sub_ptr(ptr a, ptr b, ptr out) ptr {
+   "Unaligned 2-lane u64 wrapping subtract from raw pointers."
+   __simmd_u64x2_sub_ptr(a, b, out)
+}
+
+fn u64x2_mullo_ptr(ptr a, ptr b, ptr out) ptr {
+   "Unaligned 2-lane u64 low-half multiply from raw pointers."
+   __simmd_u64x2_mullo_ptr(a, b, out)
+}
+
+fn u32x4_mullo_ptr(ptr a, ptr b, ptr out) ptr {
+   "Unaligned 4-lane u32 low-half multiply from raw pointers."
+   __simmd_u32x4_mullo_ptr(a, b, out)
+}
+
+fn f64_gemm_ptr(ptr a, ptr b, ptr c, any m, any n, any k) ptr {
+   "Row-major f64 GEMM: C(m x n) = A(m x k) * B(k x n), AVX2/FMA blocked with scalar fallback."
+   __simmd_f64_gemm_ptr(a, b, c, m, n, k)
+}
+
+fn f64_gemm_ex_ptr(ptr a, ptr b, ptr c, any m, any n, any k, ptr cfg) ptr {
+   "Packed 6x8 f64 GEMM with a schedule cfg = u64[4] {kc, mc, flags, bias_ptr}; flags bit0 adds bias[j], bit1 applies ReLU."
+   __simmd_f64_gemm_ex_ptr(a, b, c, m, n, k, cfg)
+}
+
+fn ntt_mul_u32_ptr(ptr a, any na, ptr b, any nb, ptr out, any p, any g) any {
+   "Fused u32 polynomial product mod p (odd p < 2^31); g is a primitive n-th root of unity, n = next pow2 >= na+nb-1."
+   __simmd_ntt_mul_u32_ptr(a, na, b, nb, out, p, g)
+}
+
+fn ntt_u32_ptr(ptr a, any n, any p, any g, any inverse) any {
+   "In-place u32 NTT over Z/p (odd p < 2^31); g is a primitive n-th root of unity. Returns 1 on success."
+   __simmd_ntt_u32_ptr(a, n, p, g, inverse)
 }
 
 fn u64x2_xor_ptr(ptr a, ptr b, ptr out) ptr {

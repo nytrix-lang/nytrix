@@ -1,0 +1,34 @@
+shape cm_hilbert {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "cm"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.big
+use core.math.cm.hilbert
+fn expect_poly(int d, list want) {
+   def got = cm_hilbert_poly(d)
+   assert(got.len == want.len, "degree D=" + to_str(d))
+   mut i = 0
+   while i < want.len {
+      assert(bigint_to_str(got.get(i)) == want.get(i), "coeff " + to_str(i) + " D=" + to_str(d))
+      i = i + 1
+   }
+}
+fn main() {
+   assert(cm_class_number(-23) == 3, "h(-23)")
+   assert(cm_class_number(-71) == 7, "h(-71)")
+   assert(cm_class_number(-163) == 1, "h(-163)")
+   expect_poly(-3, ["0", "1"])
+   expect_poly(-4, ["-1728", "1"])
+   expect_poly(-7, ["3375", "1"])
+   expect_poly(-8, ["-8000", "1"])
+   expect_poly(-15, ["-121287375", "191025", "1"])
+   expect_poly(-23, ["12771880859375", "-5151296875", "3491750", "1"])
+   expect_poly(-163, ["262537412640768000", "1"])
+   print("cm hilbert ok")
+}
+NY
+}

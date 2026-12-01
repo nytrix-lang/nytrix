@@ -32,6 +32,7 @@ module core.math.nt(Z, ZZ, Int, Integer, nt_bigint, is_bigint, bigint, bigint_fr
    mod_sub, mod_mul)
 use core
 use core.math.big
+use core.math.integer as zint
 use core.str
 use core.str as str_mod
 use core.os.net (requests_get_parsed)
@@ -84,25 +85,23 @@ fn nt_bigint(any x) bigint {
 }
 
 fn gcd(any a, any b) bigint {
-   "Greatest common divisor."
-   Z(__bigint_gcd(Z(a), Z(b)))
+   "Greatest common divisor (implemented in core.math.integer)."
+   zint.gcd(a, b)
 }
 
 fn lcm(any a, any b) bigint {
-   "Least common multiple."
-   def a_big, b_big = Z(a), Z(b)
-   if bigint_eq(a_big, Z(0)) || bigint_eq(b_big, Z(0)) { return Z(0) }
-   bigint_div(bigint_abs(bigint_mul(a_big, b_big)), gcd(a_big, b_big))
+   "Least common multiple (implemented in core.math.integer)."
+   zint.lcm(a, b)
 }
 
 fn xgcd(any a, any b) list {
-   "Extended GCD: returns [g, u, v] where a*u + b*v = g. Uses the native BigInt runtime."
-   __bigint_xgcd(Z(a), Z(b))
+   "Extended GCD [g, u, v] with a*u + b*v = g (implemented in core.math.integer)."
+   zint.xgcd(a, b)
 }
 
 fn egcd(any a, any b) list {
    "Extended GCD alias."
-   xgcd(a, b)
+   zint.xgcd(a, b)
 }
 
 fn mod(any a, any b) bigint {
@@ -1576,19 +1575,13 @@ impl str {
 }
 
 fn extended_gcd(int a, int b) list {
-   "Extended Euclidean(plain int). Returns [g, x, y] s.t. a*x + b*y = g = gcd(a,b)."
-   if b == 0 { return [a, 1, 0] }
-   def res = extended_gcd(b, a % b)
-   def g = res[0]
-   def x1 = res[1]
-   def y1 = res[2]
-   [g, y1, x1 - (a / b) * y1]
+   "Extended Euclid on machine ints (implemented in core.math.integer)."
+   zint.extended_gcd(a, b)
 }
 
 fn bezout_coefficients(int a, int b) list {
-   "Returns [x, y] such that a*x + b*y = gcd(a, b)."
-   def res = extended_gcd(a, b)
-   [res[1], res[2]]
+   "Returns [x, y] with a*x + b*y = gcd(a, b)."
+   zint.bezout_coefficients(a, b)
 }
 
 fn solve_linear_congruence(int a, int b, int m) list {

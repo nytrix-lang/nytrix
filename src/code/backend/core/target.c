@@ -226,14 +226,6 @@ bool nyr_target_info_init(ny_native_target_info_t *info,
    */
   if (!triple || !*triple)
     triple = "x86_64-pc-windows-host";
-#elif defined(__APPLE__)
-  /* Likewise a macOS host defaults to Mach-O, not the generic ELF object. */
-  if (!triple || !*triple)
-#if defined(__aarch64__)
-    triple = "arm64-apple-darwin";
-#else
-    triple = "x86_64-apple-darwin";
-#endif
 #endif
   nyr_backend_t backend = request->backend;
   if (backend == NY_NATIVE_BACKEND_LLVM) {

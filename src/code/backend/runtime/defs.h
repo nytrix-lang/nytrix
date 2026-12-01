@@ -1033,17 +1033,6 @@ RT_DEF("__dlclose", rt_dlclose, 1, "fn __dlclose(handle)",
        "Closes a dynamic library.")
 RT_DEF("__dlerror", rt_dlerror, 0, "fn __dlerror()",
        "Returns the last dynamic linking error.")
-RT_DEF("__zlib_uncompress", rt_zlib_uncompress, 4,
-       "fn __zlib_uncompress(dest, destLen_p, src, srcLen)",
-       "Decompresses zlib data.")
-RT_DEF("__zlib_compress", rt_zlib_compress, 5,
-       "fn __zlib_compress(dest, destLen_p, src, srcLen, level)",
-       "Compresses data to zlib format.")
-RT_DEF("__zlib_compress_str", rt_zlib_compress_str, 3,
-       "fn __zlib_compress_str(src, srcLen, level)",
-       "Compresses data to a Nytrix string.")
-RT_DEF("__zlib_bound", rt_zlib_bound, 1, "fn __zlib_bound(n)",
-       "Returns upper bound for compressed size.")
 RT_DEF("__tag_native", rt_tag_native, 1, "fn __tag_native(addr)",
        "Tags a raw function pointer as a native callable.")
 
@@ -1607,6 +1596,27 @@ RT_DEF("__simmd_f64x2_fma_ptr", rt_simmd_f64x2_fma_ptr, 4,
        "fn __simmd_f64x2_fma_ptr(a, b, c, out)",
        "Unaligned 2-lane f64 fused multiply-add from raw pointers where "
        "supported.")
+RT_DEF("__simmd_u64x2_sub_ptr", rt_simmd_u64x2_sub_ptr, 3,
+       "fn __simmd_u64x2_sub_ptr(a, b, out)",
+       "Unaligned 2-lane u64 vector subtract from raw pointers.")
+RT_DEF("__simmd_u64x2_mullo_ptr", rt_simmd_u64x2_mullo_ptr, 3,
+       "fn __simmd_u64x2_mullo_ptr(a, b, out)",
+       "Unaligned 2-lane u64 low-half multiply from raw pointers.")
+RT_DEF("__simmd_u32x4_mullo_ptr", rt_simmd_u32x4_mullo_ptr, 3,
+       "fn __simmd_u32x4_mullo_ptr(a, b, out)",
+       "Unaligned 4-lane u32 low-half multiply from raw pointers.")
+RT_DEF("__simmd_f64_gemm_ptr", rt_simmd_f64_gemm_ptr, 6,
+       "fn __simmd_f64_gemm_ptr(a, b, c, m, n, k)",
+       "Row-major f64 GEMM C(m x n) = A(m x k) * B(k x n) with AVX2/FMA blocking.")
+RT_DEF("__simmd_ntt_u32_ptr", rt_simmd_ntt_u32_ptr, 5,
+       "fn __simmd_ntt_u32_ptr(a, n, p, g, inverse)",
+       "In-place u32 NTT over Z/p (p < 2^31) with Montgomery AVX2 butterflies.")
+RT_DEF("__simmd_f64_gemm_ex_ptr", rt_simmd_f64_gemm_ex_ptr, 7,
+       "fn __simmd_f64_gemm_ex_ptr(a, b, c, m, n, k, cfg)",
+       "Packed 6x8 AVX2/FMA f64 GEMM with schedule cfg u64[4]={kc,mc,flags,bias} and fused bias/ReLU epilogue.")
+RT_DEF("__simmd_ntt_mul_u32_ptr", rt_simmd_ntt_mul_u32_ptr, 7,
+       "fn __simmd_ntt_mul_u32_ptr(a, na, b, nb, out, p, g)",
+       "Fused u32 polynomial multiply mod p: two NTTs, Montgomery pointwise with 1/n folded in, inverse NTT.")
 RT_DEF("__simmd_byte_class_reduce", rt_simmd_byte_class_reduce, 7,
        "fn __simmd_byte_class_reduce(ptr, len, rounds, class_lo, class_hi, "
        "hit, miss)",

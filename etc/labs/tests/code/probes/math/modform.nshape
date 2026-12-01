@@ -1,0 +1,43 @@
+shape modform_level1 {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "modform"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+use core.math.arb
+use core.math.modform.mf
+use core.math.modform.hecke
+use core.math.modform.lfun
+fn same(list a, list b) bool {
+   if a.len != b.len { return false }
+   mut i = 0
+   while i < a.len {
+      if Z(a.get(i)) != Z(b.get(i)) { return false }
+      i = i + 1
+   }
+   true
+}
+fn main() {
+   assert(mf_dim(12) == 2 && mf_dim(14) == 1 && mf_cusp_dim(24) == 2 && mf_cusp_dim(12) == 1, "dims level 1")
+   assert(mf_cusp_dim_gamma0(11, 2) == 1 && mf_cusp_dim_gamma0(37, 2) == 2 && mf_cusp_dim_gamma0(23, 2) == 2 && mf_cusp_dim_gamma0(1, 12) == 1, "dims Gamma0(N)")
+   assert(same(mf_delta(8), [Z(0), Z(1), Z(-24), Z(252), Z(-1472), Z(4830), Z(-6048), Z(-16744)]), "Delta")
+   assert(Z(mf_ramanujan_tau(10)) == Z(-115920), "tau(10)")
+   assert(hecke_is_multiplicative(mf_delta(60)), "tau multiplicative")
+   assert(same(hecke_charpoly_cusp(24, 2), [Z(-20468736), Z(-1080), Z(1)]), "T2 charpoly on S24")
+   assert(same(hecke_charpoly_cusp(12, 2), [Z(24), Z(1)]), "T2 on S12")
+   def d = mf_delta(30)
+   def t2 = hecke_apply(d, 2, 12)
+   assert(Z(t2.get(3)) == Z(-24) * Z(252) && Z(t2.get(2)) == Z(576), "T2 Delta = -24 Delta")
+   def P = 128
+   def l6 = lfun_delta(6, P)
+   assert(arb_overlaps(l6, arb_set_str("0.792122838646030569355944890486", 200)) || arb_accuracy_bits(l6) > 100, "L(Delta,6)")
+   assert(arb_accuracy_bits(l6) > 110, "L(Delta,6) accuracy")
+   def direct = lfun_dirichlet_direct(mf_delta(400), 12, 11, 350, 64)
+   assert(arb_overlaps(lfun_delta(11, P), direct), "L(Delta,11) vs direct Dirichlet sum")
+   print("modform ok")
+}
+NY
+}

@@ -33,6 +33,7 @@ module core.math(backends,
    PolynomialRing, Poly, poly_ring, poly_elem, is_poly_ring, is_poly_elem)
 use core
 use core.math.float
+use core.math.integer (igcd, ilcm)
 use core.math.ring
 use core.math.backends
 use core.math.complex as cmplx
@@ -118,25 +119,12 @@ fn sqrt(number x) f64 {
 
 fn gcd(int a, int b) int {
    "Greatest common divisor."
-   mut int x = a
-   mut int y = b
-   if x < 0 { x = 0 - x }
-   if y < 0 { y = 0 - y }
-   while y != 0 {
-      def t = x % y
-      x, y = y, t
-   }
-   return x
+   igcd(a, b)
 }
 
 fn lcm(int a, int b) int {
    "Least common multiple."
-   if a == 0 || b == 0 { return 0 }
-   def divisor = gcd(a, b)
-   def reduced = a / divisor
-   def product = reduced * b
-   if product < 0 { return 0 - product }
-   return product
+   ilcm(a, b)
 }
 
 fn factorial(number n) number {

@@ -1,0 +1,25 @@
+shape bigint_global_mut_arith {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "bigint"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.nt
+def r = Z("637078685031496112420096191175")
+mut g = r
+fn f() {
+   ;; an `any` operand next to a typed BigInt operand must not be reboxed as a raw int
+   def x = g * g
+   assert(bigint_to_str(x - Z(7)) == "405869250921460228767406103192134547302523233039742147880618", "any - bigint")
+   assert(bigint_to_str(Z(7) - x) == "-405869250921460228767406103192134547302523233039742147880618", "bigint - any")
+   def y = g * Z(3)
+   assert(bigint_to_str(y - 7) == "1911236055094488337260288573518", "bigint - small int")
+   assert(bigint_to_str(g * g - Z(7)) == "405869250921460228767406103192134547302523233039742147880618", "chained")
+}
+f()
+assert(bigint_to_str(g * g - Z(7)) == "405869250921460228767406103192134547302523233039742147880618", "top-level chained")
+print("bigint global mut ok")
+NY
+}
