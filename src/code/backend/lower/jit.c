@@ -42,6 +42,65 @@
 #endif
 
 /*
+ * Optional foreign libraries (FreeType, EGL, ...) are declared as
+ * plain externs. When such a library is not installed, refusing the whole JIT
+ * image made every program that merely imported the module fail, even when
+ * the program never called into the library. Like lazy dynamic binding,
+ * resolve an unresolved foreign *call* to a trap that names the missing
+ * symbols and aborts only if it is actually reached. Ny and runtime symbols
+ * (and every data reference) still fail at link time; set
+ * NYTRIX_JIT_STRICT_SYMBOLS=1 to fail on missing foreign calls too.
+ */
+#define NYR_JIT_MISSING_FOREIGN_MAX 64
+static char nyr_jit_missing_foreign[NYR_JIT_MISSING_FOREIGN_MAX][64];
+static size_t nyr_jit_missing_foreign_count;
+
+static void nyr_jit_missing_foreign_call(void) {
+  fprintf(stderr,
+          "JIT: called a foreign function whose library is not "
+          "available on this host:");
+  for (size_t i = 0; i < nyr_jit_missing_foreign_count; ++i)
+    fprintf(stderr, " %s", nyr_jit_missing_foreign[i]);
+  fputc('\n', stderr);
+  fflush(stderr);
+  abort();
+}
+
+static bool nyr_jit_symbol_is_foreign(const char *symbol) {
+  if (!symbol || !*symbol)
+    return false;
+  static const char *const internal_prefixes[] = {"ny_", "rt_", "__ny", "_ny",
+                                                  "core.", "__rt"};
+  for (size_t i = 0;
+       i < sizeof(internal_prefixes) / sizeof(internal_prefixes[0]); ++i)
+    if (strncmp(symbol, internal_prefixes[i], strlen(internal_prefixes[i])) ==
+        0)
+      return false;
+  return true;
+}
+
+void *nyr_jit_missing_trap_address(void) {
+  return (void *)(uintptr_t)nyr_jit_missing_foreign_call;
+}
+
+void *nyr_jit_missing_call_target(const char *symbol) {
+  if (!nyr_jit_symbol_is_foreign(symbol) ||
+      ny_env_enabled("NYTRIX_JIT_STRICT_SYMBOLS"))
+    return NULL;
+  bool seen = false;
+  for (size_t i = 0; i < nyr_jit_missing_foreign_count && !seen; ++i)
+    seen = strcmp(nyr_jit_missing_foreign[i], symbol) == 0;
+  if (!seen && nyr_jit_missing_foreign_count < NYR_JIT_MISSING_FOREIGN_MAX) {
+    snprintf(nyr_jit_missing_foreign[nyr_jit_missing_foreign_count],
+             sizeof(nyr_jit_missing_foreign[0]), "%s", symbol);
+    nyr_jit_missing_foreign_count++;
+  }
+  if (ny_env_enabled("NYTRIX_TRACE_JIT_SYMBOLS"))
+    fprintf(stderr, "native JIT: '%s' is unavailable; calls trap\n", symbol);
+  return (void *)(uintptr_t)nyr_jit_missing_foreign_call;
+}
+
+/*
  * Linux perf's JIT map format lets perf attribute anonymous executable pages
  * to generated Nytrix functions. Keep this best-effort and opt-in: profiling
  * metadata must never make compilation fail.
@@ -502,6 +561,8 @@ static bool nyr_native_jit_compile_aarch64_bundle(
       resolved = nyr_native_jit_symbol(memory, defs, def_count, index,
                                        relocs[i].symbol, services);
     }
+    if (!resolved && relocs[i].type == NY_RELOC_AARCH64_CALL26 && index < 0)
+      resolved = nyr_jit_missing_call_target(relocs[i].symbol);
     if (!resolved) {
       nyr_set_error(err, err_len, "native AArch64 JIT: unresolved symbol '%s'",
                     relocs[i].symbol);
@@ -827,6 +888,15 @@ static bool nyr_native_jit_materialize_x64(
       slot->plt = plt;
       slot->target = target_ptr;
     }
+    }
+    if (!target_ptr && relocs[i].type == NY_RELOC_PLT32 &&
+        nyr_x64_obj_def_index(defs, def_count, relocs[i].symbol) < 0) {
+      target_ptr = nyr_jit_missing_call_target(relocs[i].symbol);
+      if (slot && target_ptr) {
+        slot->symbol = relocs[i].symbol;
+        slot->plt = plt;
+        slot->target = target_ptr;
+      }
     }
     if (!target_ptr) {
       free(memo);
