@@ -117,6 +117,14 @@ jobs:
           echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
           echo "NYTRIX_LLVM_INCLUDE=$llvm_prefix/include" >> "$GITHUB_ENV"
+      # AOT links of UI programs resolve -lX11, -lwayland-client, -lEGL, ... at
+      # link time, so the development symlinks must exist even in headless runs.
+      - name: Install Ubuntu UI link libraries
+        if: matrix.platform == 'ubuntu'
+        run: |
+          sudo apt-get install -y libx11-dev libx11-xcb-dev libxi-dev libxext-dev \
+            libxcursor-dev libxrandr-dev libxfixes-dev libwayland-dev \
+            libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev
       - name: Install Ubuntu UI display dependencies
         if: matrix.platform == 'ubuntu' && inputs.mode == 'ui'
         run: sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev xvfb
