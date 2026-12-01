@@ -1655,6 +1655,17 @@ static bool ny_link_module_cache(LLVMContextRef ctx, LLVMModuleRef main_mod,
   if (ny_cache_path_is_ir(cache_path)) {
     parsed = (LLVMParseIRInContext(ctx, buf, &mod, &msg) == 0);
     buf_owned_by_module = parsed;
+  } else if (std_cache && !ny_env_enabled("NYTRIX_EAGER_CORE_BC")) {
+    /*
+     * Load the shared core.bc lazily. Its definitions are relinked as
+     * linkonce_odr below, and the IR linker only materializes linkonce
+     * bodies that the program references, so the ~20k stdlib bodies a
+     * program never calls are never parsed (core.bc carries no debug info
+     * for StripModuleDebugInfo to miss). NYTRIX_EAGER_CORE_BC=1 restores
+     * the full parse.
+     */
+    parsed = (LLVMGetBitcodeModuleInContext2(ctx, buf, &mod) == 0);
+    buf_owned_by_module = parsed;
   } else {
     parsed = (LLVMParseBitcodeInContext2(ctx, buf, &mod) == 0);
     buf_owned_by_module = parsed;
@@ -1674,7 +1685,16 @@ static bool ny_link_module_cache(LLVMContextRef ctx, LLVMModuleRef main_mod,
   LLVMStripModuleDebugInfo(mod);
 
   char *verify_msg = NULL;
-  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &verify_msg) != 0) {
+  /*
+   * The shared core.bc was verified when it was built and its identity is
+   * signature-checked; the combined module is verified again after linking.
+   * Re-verifying the whole stdlib here cost ~0.9 s per LLVM compile.
+   * NYTRIX_VERIFY_CORE_BC=1 restores the pre-link check.
+   */
+  bool verify_before_link =
+      !std_cache || ny_env_enabled("NYTRIX_VERIFY_CORE_BC");
+  if (verify_before_link &&
+      LLVMVerifyModule(mod, LLVMReturnStatusAction, &verify_msg) != 0) {
     if (verify_msg)
       LLVMDisposeMessage(verify_msg);
     LLVMDisposeModule(mod);
