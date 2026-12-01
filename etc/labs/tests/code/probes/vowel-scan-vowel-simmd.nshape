@@ -6,7 +6,7 @@ shape vowel-scan-vowel_simmd {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.simmd as simmd
+use core.math.simd as simmd
 fn main() int {
    def n = 65536
    def rounds = 2000

@@ -7,7 +7,7 @@ shape sha256 {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.simmd (sha256_block)
+use core.math.simd (sha256_block)
 use core.os.time
 ;; SHA-256 (FIPS 180-4) over 55-byte LCG messages.
 

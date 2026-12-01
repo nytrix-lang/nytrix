@@ -8710,7 +8710,7 @@ static bool lib_smoke_hot_path(const char *path) {
          strstr(path, "/parse/mod.ny") || strstr(path, "/parse/img/mod.ny") ||
          strstr(path, "/core/str.ny") || strstr(path, "/core/dict.ny") ||
          strstr(path, "/core/iter.ny") || strstr(path, "/os/path.ny") ||
-         strstr(path, "/parse/syntax.ny") || strstr(path, "/math/simmd.ny");
+         strstr(path, "/parse/syntax.ny") || strstr(path, "/math/simd.ny");
 }
 
 static bool lib_smoke_platform_path(const char *path) {

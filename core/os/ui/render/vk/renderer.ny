@@ -9,7 +9,7 @@ use core
 use core.mem
 use core.math
 use core.math.matrix
-use core.math.simmd as simmd
+use core.math.simd as simmd
 use core.os.ui.render.matrix (mat4_identity)
 use core.os.ui.window.native as native
 use core.os.ui.window as lib_uiw

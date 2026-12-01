@@ -8,7 +8,7 @@ module core.os.ui.render.vk.draw(set_blend_mode, draw_rect_fast, draw_rect_outli
 use core
 use core.mem
 use core.math
-use core.math.simmd as simmd
+use core.math.simd as simmd
 use core.os.ui.window.consts (WINDOW_TRANSPARENT)
 use core.os.ui.render.vk.state as vk_state
 use core.os.ui.render.vk.vulkan (

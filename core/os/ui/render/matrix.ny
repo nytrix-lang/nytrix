@@ -6,7 +6,7 @@ module core.os.ui.render.matrix(mat4_zero, mat4_identity, mat4_identity_into, ma
 use core
 use core.mem
 use core.math
-use core.math.simmd as simmd
+use core.math.simd as simmd
 
 fn _mat4_zero_raw() list {
    "Returns a zero-initialized 4x4 matrix."

@@ -7,7 +7,7 @@ shape simmd_raw_abi {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.math.simmd as simmd
+use core.math.simd as simmd
 
 assert(simmd.clz64(1) == 63, "simmd clz64 consumes raw odd integer one")
 assert(simmd.ctz64(1) == 0, "simmd ctz64 consumes raw odd integer one")
