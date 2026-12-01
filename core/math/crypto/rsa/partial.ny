@@ -20,15 +20,6 @@ fn partial_bit_length(any n) int {
    bl
 }
 
-fn gcd(any a, any b) any {
-   "Compute the greatest common divisor of a and b."
-   while b != 0 {
-      mut t = b
-      b, a = a % b, t
-   }
-   a
-}
-
 fn _factor_from_phi(any n, any phi) any {
    def sum_pq = n - phi + 1
    def diff_sq = sum_pq * sum_pq - 4 * n

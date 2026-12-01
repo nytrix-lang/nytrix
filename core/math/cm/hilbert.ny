@@ -7,18 +7,13 @@
 ;; - https://en.wikipedia.org/wiki/Hilbert_class_polynomial
 module core.math.cm.hilbert(cm_reduced_forms, cm_class_number, cm_is_discriminant, cm_form_tau, cm_j_invariant_acb, cm_hilbert_poly,
    cm_hilbert_poly_prec, cm_round_acb_poly, cm_poly_to_str, cm_hilbert_precision_bits, cm_eisenstein_acb)
+use core.math.integer (igcd)
 use core
 use core.math.big
 use core.math.arb
 use core.math.acb
 
 fn _iabs(int n) int { if n < 0 { return 0 - n } n }
-fn _igcd(int a, int b) int {
-   mut x = _iabs(a)
-   mut y = _iabs(b)
-   while y != 0 { def t = x % y  x = y  y = t }
-   x
-}
 fn _isqrt(int n) int {
    if n < 2 { return n }
    mut x = n
@@ -42,7 +37,7 @@ fn cm_reduced_forms(int d) list {
          def num = b * b - d
          if num % (4 * a) == 0 {
             def c = num / (4 * a)
-            if c >= a && _igcd(_igcd(a, b), c) == 1 {
+            if c >= a && igcd(igcd(a, b), c) == 1 {
                if !(a == c && b < 0) && !(b < 0 && 0 - b == a) {
                   out = out.append([a, b, c])
                }

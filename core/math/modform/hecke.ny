@@ -4,6 +4,7 @@
 ;; References:
 ;; - core.math.modform.mf
 module core.math.modform.hecke(hecke_apply, hecke_matrix_cusp, hecke_charpoly_cusp, hecke_eigenform_dim1, hecke_is_multiplicative)
+use core.math.integer (igcd)
 use core
 use core.math.nt
 use core.math.modform.mf
@@ -11,20 +12,13 @@ use core.math.modform.mf
 fn _gb(list l, int i) bigint { Z(l.get(i)) }
 
 ;; (T_n f)(m) = sum_{d | gcd(m, n)} d^(k-1) a(m n / d^2), returns coefficients 0..len/n-1 (exact where defined)
-fn _igcd(int a, int b) int {
-   mut x = a
-   mut y = b
-   while y != 0 { def t = x % y  x = y  y = t }
-   x
-}
-
 fn hecke_apply(list a, int n, int k) list {
    def len = a.len
    def lim = (len - 1) / n + 1
    mut r = []
    mut m = 0
    while m < lim {
-      def g = _igcd(m, n)
+      def g = igcd(m, n)
       mut bigint s = Z(0)
       mut d = 1
       while d <= (g == 0 ? n : g) {
