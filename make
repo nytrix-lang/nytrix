@@ -5981,6 +5981,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
             os.environ.pop("NYTRIX_STD_PREFER_PREBUILT", None)
     if build_shared_std_bc and not shared_std_args:
         log("TEST", "shared core bytecode unavailable; fixtures will compile core from source")
+    artifact_ctest_cmd = None
     if with_preflight and not focused_run:
         cache_text = (
             cmake_build_dir(build_root, kind) / "CMakeCache.txt"
@@ -5996,15 +5997,14 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
                     os.environ.pop("NYTRIX_CORE_BC_COMPILER", None)
                 else:
                     os.environ["NYTRIX_CORE_BC_COMPILER"] = previous_core_bc_compiler
-        step("run semantic artifact and legacy expansion checks")
-        artifact_run = subprocess.run(
-            ["ctest", "--test-dir", str(cmake_build_dir(build_root, kind)),
-             "--output-on-failure", "-C", "Release", "-R",
-             "^(semantic-effect-artifact|legacy-derive-expansion|nyr-c-frontend|ny-native-from-nyr)$"],
-            cwd=str(ROOT),
-        )
-        if artifact_run.returncode != 0:
-            return artifact_run.returncode
+        # These four ctest cases are independent of the fixture suite (about
+        # 80 s serial, 65 s of it nyr-c-frontend). Start them just before the
+        # suite and join them after it so they overlap; a failure still fails
+        # the gate.
+        artifact_ctest_cmd = [
+            "ctest", "--test-dir", str(cmake_build_dir(build_root, kind)),
+            "--output-on-failure", "-C", "Release", "-j4", "-R",
+            "^(semantic-effect-artifact|legacy-derive-expansion|nyr-c-frontend|ny-native-from-nyr)$"]
     os.environ["NYTRIX_TEST_TRACE_DIR"] = str(trace_dir)
     os.environ["NYTRIX_TEST_NY_FULL_BIN"] = str(suite_full_bin)
     suite_ny_bin = ny_bin.with_name(
@@ -6134,6 +6134,15 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         # default check run prints each fixture result so its coverage is
         # visible; complete logs are still retained by the runner.
         test_extra.append("--failures-only")
+    artifact_proc = None
+    artifact_log = None
+    artifact_rc = 0
+    if artifact_ctest_cmd:
+        step("run semantic artifact and legacy expansion checks (overlapped with the suite)")
+        artifact_log = tempfile.TemporaryFile()
+        artifact_proc = subprocess.Popen(
+            artifact_ctest_cmd, cwd=str(ROOT),
+            stdout=artifact_log, stderr=subprocess.STDOUT)
     try:
         rc = run_tool(
             build_root, kind, "ny-test",
@@ -6142,6 +6151,17 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         )
     finally:
         suite_ny_bin.unlink(missing_ok=True)
+        if artifact_proc is not None:
+            artifact_rc = artifact_proc.wait()
+            artifact_log.seek(0)
+            sys.stdout.flush()
+            sys.stdout.buffer.write(artifact_log.read())
+            sys.stdout.flush()
+            artifact_log.close()
+            if artifact_rc != 0:
+                err("semantic artifact and legacy expansion checks failed")
+    if artifact_rc != 0 and rc == 0:
+        rc = artifact_rc
     # validate-shapes is part of the unfiltered functional gate on every host;
     # focused fixture selections skip this full-tree audit to keep iteration scoped.
     # Printed cooler via run_shapes_audit_cool (human summary, raw JSON only
