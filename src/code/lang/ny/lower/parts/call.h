@@ -8851,6 +8851,15 @@ ordinary_call:
         is_raw_int_arg = true;
         is_any_arg = false;
       }
+      /* A root global whose cell is dynamic (`mut any`, or an untyped
+       * `mut g = 0` later assigned a dict or string) keeps the literal's int
+       * semantic rep; the cell holds a tagged value, so format it as any. */
+      if (is_raw_int_arg && arg->kind == NY_E_IDENT && arg->as.ident.name &&
+          !nyr_find_local_nearest(b, arg->as.ident.name) &&
+          nyr_global_declared_any(b, arg->as.ident.name)) {
+        is_raw_int_arg = false;
+        is_any_arg = true;
+      }
       if (!is_raw_int_arg && arg && arg->kind == NY_E_INDEX) {
         const expr_t *literal_target =
             nyr_resolve_list_literal(b, arg->as.index.target, 0);
@@ -9040,13 +9049,24 @@ ordinary_call:
         if (raw < 0)
           return -1;
         arg_rendered_cstr = true;
+        /* Rendered: no later branch may format the string pointer again
+         * (an untyped `mut q = 0` reassigned a dict kept is_raw_int_arg and
+         * printed the text's address). */
+        bare_raw_integer_print = false;
+        is_any_arg = false;
+        is_raw_int_arg = false;
+        is_list_arg = false;
+        is_tuple_arg = false;
+        is_f64_arg = false;
+        is_f32_arg = false;
+        is_bool = false;
       }
       /* The source classifier can miss a dispatched member/operator call
        * whose selected implementation has an f64 return ABI.  The defining
        * NYIR instruction is authoritative after lowering; use its scalar
        * class to keep print on the floating ABI instead of rendering IEEE
        * bits as an integer. */
-      if (!is_bool && !is_f64_arg && !is_f32_arg) {
+      if (!is_bool && !is_f64_arg && !is_f32_arg && !arg_rendered_cstr) {
         for (size_t ni = b->nyir.len; ni > 0; --ni) {
           const nyr_inst_t *def = &b->nyir.data[ni - 1];
           if (def->dst != raw)
@@ -9091,7 +9111,8 @@ ordinary_call:
         raw = nyr_emit_runtime_call(b, "rt_tbuf_to_cstr", raw, -1, -1, 1, 0);
         if (raw < 0)
           return -1;
-      } else if (arg_arith_raw && !is_f64_arg && !is_f32_arg) {
+      } else if (arg_arith_raw && !is_f64_arg && !is_f32_arg &&
+                 !arg_rendered_cstr) {
         if (!bare_raw_integer_print) {
           raw =
               nyr_emit_runtime_call(b, "rt_i64_to_cstr_raw", raw, -1, -1, 1, 0);
