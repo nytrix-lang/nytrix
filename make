@@ -6237,9 +6237,9 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         if fingerprint_error:
             log("TEST", f"source recheck failed: {fingerprint_error}")
     elif suite_rc == 0 and bench_rc == 0:
-        ok(f"test suite completed in {elapsed_ms}ms")
+        ok(f"test suite completed in {elapsed_ms}ms ({_hms(elapsed_ms)})")
     else:
-        log("TEST", f"test suite failed after {elapsed_ms}ms (suite={suite_rc}, bench={bench_rc})")
+        log("TEST", f"test suite failed after {elapsed_ms}ms ({_hms(elapsed_ms)}) (suite={suite_rc}, bench={bench_rc})")
     if bench_stale_note:
         log(
             "TEST",
@@ -6252,6 +6252,11 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         pass
     _remove_suite_files(_trace_snapshot_files(trace_dir))
     return 2 if sources_changed else suite_rc or bench_rc
+
+
+def _hms(ms: int) -> str:
+    seconds = int(ms) // 1000
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 def run_test(build_root: Path, kind: str, jobs: int, extra: list[str]) -> int:

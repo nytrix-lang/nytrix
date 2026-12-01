@@ -8556,11 +8556,16 @@ int ny_test_main(int argc, char **argv) {
     }
   }
 #endif
-  printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %dms\n",
-         nyt_clr(NYT_BOLD), passed + failed, nyt_clr(NYT_RESET),
-         nyt_clr(NYT_GRAY), passed, nyt_clr(NYT_RESET),
-         failed ? nyt_clr(NYT_RED) : nyt_clr(NYT_GRAY), failed,
-         nyt_clr(NYT_RESET), (int)(now_ms() - suite_started_ms));
+  {
+    long long total_ms = (long long)(now_ms() - suite_started_ms);
+    long long total_s = total_ms / 1000;
+    printf("%s%d total%s %s· %d passed%s · %s%d failed%s · %lldms (%lld:%02lld:%02lld)\n",
+           nyt_clr(NYT_BOLD), passed + failed, nyt_clr(NYT_RESET),
+           nyt_clr(NYT_GRAY), passed, nyt_clr(NYT_RESET),
+           failed ? nyt_clr(NYT_RED) : nyt_clr(NYT_GRAY), failed,
+           nyt_clr(NYT_RESET), total_ms, total_s / 3600, total_s / 60 % 60,
+           total_s % 60);
+  }
   if (failed)
     debug_replay_failed_tests(&failed_paths, bin, std_path, std_bc,
                               timeout_sec);
