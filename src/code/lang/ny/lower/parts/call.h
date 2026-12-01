@@ -9965,8 +9965,12 @@ ordinary_call:
      * but function values already contain their code address. Interpreting
      * an odd callback address as a tagged integer halves it, corrupting C
      * listener tables such as wl_registry_listener. */
+    /* Decode by the lowered value's class: `def q = load64(p, 8)` is
+     * semantically dynamic, but `q + 1` lowers to a raw add, and decoding
+     * that word again stored v/2 (an incremented 0 stayed 0). */
     if (value_expr && nyr_expr_is_any(b, value_expr) &&
-        !nyr_expr_is_callable_value(b, value_expr)) {
+        !nyr_expr_is_callable_value(b, value_expr) &&
+        nyr_value_scalar_class(b, value) != NYIR_SCALAR_I64_RAW) {
       value = nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1, 0);
       if (value < 0)
         return -1;
