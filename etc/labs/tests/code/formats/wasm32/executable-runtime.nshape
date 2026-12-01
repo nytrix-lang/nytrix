@@ -43,6 +43,8 @@ NY
 }
 
 shape wasm32_portable_text_runtime_and_checked_division {
+  ci windows-skip
+  requires_tools "wasmtime wat2wasm"
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "test", "wasm", "portable-text", "runtime", "checked-div"]
