@@ -66,7 +66,7 @@ assert(load8(bad_gce, gce) == 0x21 && load8(bad_gce, gce+1) == 0xF9, "fixture co
 store8(bad_gce, 3, gce+2)
 assert(!gif.decode(bad_gce), "GCE size must be four")
 def truncated_gce = copy_bytes(valid)
-store8(truncated_gce, 255, gce+6)
+store8(truncated_gce, 255, gce+7)
 assert(!gif.decode(truncated_gce), "GCE terminator must be present")
 
 print("GIF-SAFETY-OK")
