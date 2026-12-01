@@ -1,4 +1,5 @@
 shape multistatement_artifact_and_assembly_size {
+  requires_tools "qemu-aarch64"
   family "runtime/compiler"
   generator "embedded"
   features ["bare", "aot", "assembly", "artifact-size", "regression"]
