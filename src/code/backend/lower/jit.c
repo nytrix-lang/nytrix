@@ -169,17 +169,6 @@ static void *nyr_native_jit_alloc_data_near(const void *hint, size_t size) {
 #endif
 }
 
-static void *nyr_native_jit_alloc_data(size_t size) {
-#ifdef _WIN32
-  void *p = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-  void *p = mmap(NULL, size, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED)
-    p = NULL;
-#endif
-  return p;
-}
 #endif
 
 static void nyr_native_jit_release(void *memory, size_t size) {
@@ -1304,7 +1293,9 @@ static void *nyr_api_jit_resolve_symbol(void *userdata, const char *symbol) {
     return NULL;
   void *address = dlsym(RTLD_DEFAULT, symbol);
 #ifdef __APPLE__
-  /* Mach-O symbol names carry a leading underscore; dlsym() adds its own. */
+  /*
+   * Mach-O symbol names carry a leading underscore; dlsym() adds its own.
+   */
   if (!address && symbol[0] == '_' && symbol[1])
     address = dlsym(RTLD_DEFAULT, symbol + 1);
 #endif
