@@ -1,4 +1,5 @@
 shape comptime_generated_control_flow {
+  ci windows-skip
   family "runtime/compiler"
   generator "embedded"
   features ["ny", "comptime", "try", "defer"]

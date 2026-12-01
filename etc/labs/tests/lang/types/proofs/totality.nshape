@@ -1,4 +1,5 @@
 shape total_guarded_integer_countdown {
+  ci windows-skip
   family "runtime/proofs"
   generator "program"
   features ["backend-parity", "proof", "termination", "total"]

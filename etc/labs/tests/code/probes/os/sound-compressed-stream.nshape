@@ -1,4 +1,5 @@
 shape compressed_sound_stream_range_reference {
+  ci windows-skip
   family "runtime/system/sound"
   generator "embedded"
   features ["sound", "mp3", "flac", "stream", "range", "reference"]

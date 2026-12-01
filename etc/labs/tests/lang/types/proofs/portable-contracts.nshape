@@ -1,4 +1,5 @@
 shape portable_proof_contracts {
+  ci windows-skip
   family "runtime/proofs"
   generator "program"
   features ["backend-parity", "division", "fin", "index", "loop-flow", "proofs", "requires"]

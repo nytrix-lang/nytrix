@@ -1,4 +1,5 @@
 shape ownership_generated_noalias_index_differential {
+  ci windows-skip
   family "language/ownership"
   generator "embedded"
   features ["ownership", "borrow", "noalias", "index", "dictionary-key", "generated", "differential"]

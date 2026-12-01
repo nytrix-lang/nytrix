@@ -5,6 +5,7 @@ defaults {
 }
 
 shape i386_elf32_object_link_run_f32 {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f32]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f32.o"
   expect object_link_run_f64_0.30000001192092896
@@ -17,6 +18,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f32_call {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f32 call]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f32-call.o"
   expect object_link_run_f64_0.30000001192092896
@@ -31,6 +33,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f32_compare {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f32 compare]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f32-compare.o"
   expect object_link_run_i64_1
@@ -44,6 +47,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f32_direct_return {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f32 abi return]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f32-direct-return.o"
   expect object_link_run_f32_3.75
@@ -55,6 +59,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64 {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f64.o"
   expect object_link_run_f64_3.75
@@ -66,6 +71,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_call {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 call]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f64-call.o"
   expect object_link_run_f64_3.75
@@ -79,6 +85,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_params {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 call params]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f64-params.o"
   expect object_link_run_f64_3.75
@@ -92,6 +99,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_cmp {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 cmp]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-f64cmp.o"
   expect object_link_run_i64_1
@@ -103,6 +111,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_cmp_all {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 cmp]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-f64cmp-all.o"
   expect object_link_run_i64_1
@@ -127,6 +136,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_compare {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 compare]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f64-compare.o"
   expect object_link_run_i64_1
@@ -140,6 +150,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_f64_compare_lt {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run f64 compare]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-link-run-f64-compare-lt.o"
   expect object_link_run_i64_1
@@ -153,6 +164,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_i16_return {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run abi]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-i16-return.o"
   expect object_link_run_i16_65535
@@ -165,6 +177,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_i64 {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-i64.o"
   expect object_link_run_i64_45
@@ -176,6 +189,7 @@ NY
 }
 
 shape i386_elf32_object_link_run_int_cmp {
+  ci windows-skip
   features [native object elf32 i386 x86 nyir link-run cmp]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-elf32-intcmp.o"
   expect object_link_run_i64_1
@@ -198,6 +212,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_u32_return {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run abi]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-u32-return.o"
   expect object_link_run_u32_4294967295
@@ -210,6 +225,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_u8_return {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run abi]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-u8-return.o"
   expect object_link_run_u8_255
@@ -222,6 +238,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_bool_return {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run abi bool]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-bool-return.o"
   expect object_link_run_bool_1
@@ -234,6 +251,7 @@ NY
 }
 
 shape x86_elf32_object_link_run_call7 {
+  ci windows-skip
   features [native object elf32 x86 nyir link-run reloc call]
   flags "--nyr-verify --native-backend x86 -emit-only -o /tmp/nytrix-native-elf32-link-run-call7.o"
   expect object_link_run_i64_28

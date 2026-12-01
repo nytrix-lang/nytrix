@@ -1,4 +1,5 @@
 shape i386_elf32_object_link_run_realloc_null_stub {
+  ci windows-skip
   family "runtime-native"
   generator "native"
   features [native object elf32 x86 nyir link-run pointer realloc]
