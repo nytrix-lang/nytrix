@@ -488,7 +488,7 @@ static void tp_add_fallback_ex(ny_tp_ctx_t *ctx, token_t tok,
                     code ? code : "hm-any-fallback",
                     expr_kind ? expr_kind : "expr",
                     fb.reason ? fb.reason : "",
-                    origin ? origin->kind : -1);
+                    origin ? (int)origin->kind : -1);
   }
 }
 
