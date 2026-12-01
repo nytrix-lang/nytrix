@@ -9,6 +9,7 @@
 #include "base/util.h"
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1380,14 +1381,249 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
   return true;
 }
 
-bool ny_builder_link(const char *cc, const char *obj_path,
-                     const char *runtime_obj, const char *runtime_ast_obj,
-                     const char *const extra_objs[], size_t extra_count,
-                     const char *const link_dirs[], size_t link_dir_count,
-                     const char *const link_libs[], size_t link_lib_count,
-                     const char *output_path, bool link_strip,
-                     bool strip_unwind, bool debug, bool profile,
-                     const char *sanitize_kind) {
+#if !defined(_WIN32) && !defined(__APPLE__)
+/*
+ * Optional foreign libraries at AOT link time.
+ *
+ * A module binds its C libraries with `#link` (GL, Vulkan, X11, Wayland,
+ * FreeType, ...). On a host without one of them installed (a CI image, a
+ * headless server) the whole link used to fail, although most programs that
+ * import the UI stack never reach those calls. Like the JIT's missing-symbol
+ * trap, drop the libraries the linker cannot find and define every symbol
+ * left unresolved as a stub that names itself and aborts when called.
+ * NYTRIX_LINK_STRICT_LIBS=1 restores the hard failure.
+ */
+static char **ny_link_search_dirs;
+static size_t ny_link_search_dir_count;
+static bool ny_link_search_dirs_ready;
+
+static void ny_link_add_search_dir(const char *dir, size_t len) {
+  if (!dir || len == 0)
+    return;
+  char **grown = realloc(ny_link_search_dirs,
+                         (ny_link_search_dir_count + 1) * sizeof(*grown));
+  if (!grown)
+    return;
+  ny_link_search_dirs = grown;
+  char *copy = malloc(len + 1);
+  if (!copy)
+    return;
+  memcpy(copy, dir, len);
+  copy[len] = '\0';
+  ny_link_search_dirs[ny_link_search_dir_count++] = copy;
+}
+
+static void ny_link_add_search_path_list(const char *list) {
+  for (const char *p = list; p && *p;) {
+    const char *end = strchr(p, ':');
+    size_t len = end ? (size_t)(end - p) : strlen(p);
+    /* gcc prints "=/usr/lib" for sysroot-relative entries. */
+    if (len > 0 && p[0] == '=') {
+      ++p;
+      --len;
+    }
+    ny_link_add_search_dir(p, len);
+    p = end ? end + 1 : NULL;
+  }
+}
+
+static void ny_link_load_search_dirs(const char *cc) {
+  if (ny_link_search_dirs_ready)
+    return;
+  ny_link_search_dirs_ready = true;
+  const char *const argv[] = {cc, "-print-search-dirs", NULL};
+  char *out = NULL;
+  if (ny_process_capture(argv, &out, true) == 0 && out) {
+    for (char *line = out; line && *line;) {
+      char *next = strchr(line, '\n');
+      if (next)
+        *next++ = '\0';
+      if (strncmp(line, "libraries: ", 11) == 0)
+        ny_link_add_search_path_list(line + 11);
+      line = next;
+    }
+  }
+  free(out);
+  ny_link_add_search_path_list(getenv("LIBRARY_PATH"));
+  static const char *const fallback[] = {
+      "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib",
+      "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"};
+  for (size_t i = 0; i < sizeof(fallback) / sizeof(fallback[0]); ++i)
+    ny_link_add_search_dir(fallback[i], strlen(fallback[i]));
+}
+
+static bool ny_link_lib_in_dir(const char *dir, const char *name) {
+  char path[PATH_MAX];
+  static const char *const suffixes[] = {".so", ".a"};
+  for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
+    int n = snprintf(path, sizeof(path), "%s/lib%s%s", dir, name, suffixes[i]);
+    if (n > 0 && (size_t)n < sizeof(path) && ny_access(path, F_OK) == 0)
+      return true;
+  }
+  return false;
+}
+
+/* Library name of a `-lNAME`, bare `NAME` or `libNAME.so[.N]` entry, copied
+ * into `out`; false for anything else (paths, other flags), which is kept
+ * untouched. */
+static bool ny_link_entry_lib_name(const char *lib, char *out, size_t cap) {
+  if (!lib || !*lib || strchr(lib, '/') || strchr(lib, '\\') ||
+      strchr(lib, ' ') || strchr(lib, ':'))
+    return false;
+  const char *name = lib;
+  size_t len = 0;
+  if (strncmp(lib, "-l", 2) == 0) {
+    name = lib + 2;
+    len = strlen(name);
+    if (strchr(name, '.'))
+      return false;
+  } else if (lib[0] == '-') {
+    return false;
+  } else if (strncmp(lib, "lib", 3) == 0 && strstr(lib, ".so")) {
+    name = lib + 3;
+    len = (size_t)(strstr(lib, ".so") - name);
+  } else if (!strchr(lib, '.')) {
+    len = strlen(name);
+  } else {
+    return false;
+  }
+  if (len == 0 || len >= cap)
+    return false;
+  memcpy(out, name, len);
+  out[len] = '\0';
+  return true;
+}
+
+static bool ny_link_lib_available(const char *cc, const char *name,
+                                  const char *const link_dirs[],
+                                  size_t link_dir_count) {
+  /* The C runtime itself is never optional. */
+  static const char *const system_libs[] = {"c", "m", "dl", "pthread", "rt",
+                                            "util", "gcc", "gcc_s"};
+  for (size_t i = 0; i < sizeof(system_libs) / sizeof(system_libs[0]); ++i)
+    if (strcmp(name, system_libs[i]) == 0)
+      return true;
+  for (size_t i = 0; i < link_dir_count; ++i) {
+    const char *dir = link_dirs[i];
+    if (dir && strncmp(dir, "-L", 2) == 0)
+      dir += 2;
+    if (dir && *dir && ny_link_lib_in_dir(dir, name))
+      return true;
+  }
+  ny_link_load_search_dirs(cc);
+  for (size_t i = 0; i < ny_link_search_dir_count; ++i)
+    if (ny_link_lib_in_dir(ny_link_search_dirs[i], name))
+      return true;
+  return false;
+}
+
+/* A linker symbol the stub file can define through an asm label: letters,
+ * digits and `_ . $` (module-qualified externs look like `mod.fn`). */
+static bool ny_link_symbol_is_plain(const char *s, size_t len) {
+  if (len == 0 || len > 200)
+    return false;
+  for (size_t i = 0; i < len; ++i) {
+    char c = s[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$'))
+      return false;
+  }
+  return true;
+}
+
+static bool ny_link_symbol_is_internal(const char *s, size_t len) {
+  static const char *const prefixes[] = {"ny_", "rt_", "__ny", "_ny", "__rt",
+                                         "core."};
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+    size_t n = strlen(prefixes[i]);
+    if (len >= n && strncmp(s, prefixes[i], n) == 0)
+      return true;
+  }
+  return false;
+}
+
+/* Collect unresolved symbol names from GNU ld ("undefined reference to
+ * `sym'") and lld ("undefined symbol: sym") diagnostics, deduplicated. */
+static size_t ny_link_collect_undefined(const char *text, char ***out) {
+  char **names = NULL;
+  size_t count = 0;
+  for (const char *p = text; p && *p;) {
+    const char *start = NULL;
+    const char *end = NULL;
+    const char *gnu = strstr(p, "undefined reference to `");
+    const char *lld = strstr(p, "undefined symbol: ");
+    if (gnu && (!lld || gnu < lld)) {
+      start = gnu + strlen("undefined reference to `");
+      end = strchr(start, '\'');
+    } else if (lld) {
+      start = lld + strlen("undefined symbol: ");
+      end = start;
+      while (*end && *end != '\n' && *end != '\r' && *end != ' ')
+        ++end;
+    }
+    if (!start || !end) {
+      break;
+    }
+    size_t len = (size_t)(end - start);
+    if (ny_link_symbol_is_plain(start, len) &&
+        !ny_link_symbol_is_internal(start, len)) {
+      bool seen = false;
+      for (size_t i = 0; i < count && !seen; ++i)
+        seen = strlen(names[i]) == len && strncmp(names[i], start, len) == 0;
+      if (!seen) {
+        char **grown = realloc(names, (count + 1) * sizeof(*grown));
+        char *copy = grown ? malloc(len + 1) : NULL;
+        if (grown)
+          names = grown;
+        if (copy) {
+          memcpy(copy, start, len);
+          copy[len] = '\0';
+          names[count++] = copy;
+        }
+      }
+    }
+    p = *end ? end + 1 : end;
+  }
+  *out = names;
+  return count;
+}
+
+static char *ny_link_read_file(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return NULL;
+  size_t cap = 4096, len = 0;
+  char *buf = malloc(cap);
+  while (buf) {
+    if (len + 1024 > cap) {
+      char *grown = realloc(buf, cap * 2);
+      if (!grown) {
+        free(buf);
+        buf = NULL;
+        break;
+      }
+      buf = grown;
+      cap *= 2;
+    }
+    size_t n = fread(buf + len, 1, cap - len - 1, f);
+    if (n == 0)
+      break;
+    len += n;
+  }
+  fclose(f);
+  if (buf)
+    buf[len] = '\0';
+  return buf;
+}
+#endif
+
+static bool ny_builder_link_impl(
+    const char *cc, const char *obj_path, const char *runtime_obj,
+    const char *runtime_ast_obj, const char *const extra_objs[],
+    size_t extra_count, const char *const link_dirs[], size_t link_dir_count,
+    const char *const link_libs[], size_t link_lib_count,
+    const char *output_path, bool link_strip, bool strip_unwind, bool debug,
+    bool profile, const char *sanitize_kind) {
 #define NY_MAX_LINK_ARGS 128
   const char *argv[NY_MAX_LINK_ARGS];
   size_t idx = 0;
@@ -1872,6 +2108,173 @@ bool ny_builder_link(const char *cc, const char *obj_path,
   ny_win_copy_aot_runtime_dlls(output_path);
 #endif
   return true;
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+static bool ny_builder_link_optional(
+    const char *cc, const char *obj_path, const char *runtime_obj,
+    const char *runtime_ast_obj, const char *const extra_objs[],
+    size_t extra_count, const char *const link_dirs[], size_t link_dir_count,
+    const char *const kept_libs[], size_t kept_count, const char *dropped,
+    const char *output_path, bool link_strip, bool strip_unwind, bool debug,
+    bool profile, const char *sanitize_kind) {
+  char probe_out[PATH_MAX], log_path[PATH_MAX], stub_c[PATH_MAX],
+      stub_o[PATH_MAX];
+  if (snprintf(probe_out, sizeof(probe_out), "%s.nyprobe", output_path) >=
+          (int)sizeof(probe_out) ||
+      snprintf(log_path, sizeof(log_path), "%s.nyprobe.log", output_path) >=
+          (int)sizeof(log_path) ||
+      snprintf(stub_c, sizeof(stub_c), "%s.nystub.c", output_path) >=
+          (int)sizeof(stub_c) ||
+      snprintf(stub_o, sizeof(stub_o), "%s.nystub.o", output_path) >=
+          (int)sizeof(stub_o))
+    return false;
+
+  /* Probe link: the linker lists what the dropped libraries would have
+   * provided. Its diagnostics go to a log, not the user's terminal. */
+  const char **probe_libs = malloc((kept_count + 1) * sizeof(*probe_libs));
+  if (!probe_libs)
+    return false;
+  for (size_t i = 0; i < kept_count; ++i)
+    probe_libs[i] = kept_libs[i];
+  probe_libs[kept_count] = "-Wl,--warn-unresolved-symbols";
+  fflush(stderr);
+  int saved_stderr = dup(STDERR_FILENO);
+  int log_fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (saved_stderr >= 0 && log_fd >= 0)
+    dup2(log_fd, STDERR_FILENO);
+  if (log_fd >= 0)
+    close(log_fd);
+  bool probe_ok = ny_builder_link_impl(
+      cc, obj_path, runtime_obj, runtime_ast_obj, extra_objs, extra_count,
+      link_dirs, link_dir_count, probe_libs, kept_count + 1, probe_out, false,
+      false, false, false, sanitize_kind);
+  fflush(stderr);
+  if (saved_stderr >= 0) {
+    dup2(saved_stderr, STDERR_FILENO);
+    close(saved_stderr);
+  }
+  free(probe_libs);
+  remove(probe_out);
+  char *log = ny_link_read_file(log_path);
+  remove(log_path);
+  char **symbols = NULL;
+  size_t symbol_count = log ? ny_link_collect_undefined(log, &symbols) : 0;
+  if (symbol_count == 0) {
+    /* Nothing came from the dropped libraries: link as is, or report the
+     * probe's real failure. */
+    if (!probe_ok && log)
+      fputs(log, stderr);
+    free(log);
+    free(symbols);
+    return probe_ok && ny_builder_link_impl(
+                           cc, obj_path, runtime_obj, runtime_ast_obj,
+                           extra_objs, extra_count, link_dirs, link_dir_count,
+                           kept_libs, kept_count, output_path, link_strip,
+                           strip_unwind, debug, profile, sanitize_kind);
+  }
+  free(log);
+
+  bool ok = false;
+  FILE *stub = fopen(stub_c, "wb");
+  if (stub) {
+    fprintf(stub,
+            "#include <stdio.h>\n#include <stdlib.h>\n"
+            "static void ny_missing_foreign(const char *name) {\n"
+            "  fprintf(stderr, \"%%s: called %%s, but its library (%s) was "
+            "not installed when this program was built\\n\", "
+            "\"nytrix\", name);\n"
+            "  fflush(stderr);\n  abort();\n}\n",
+            dropped);
+    /* asm labels name each stub exactly as the linker spells it. */
+    for (size_t i = 0; i < symbol_count; ++i)
+      fprintf(stub,
+              "void ny_missing_stub_%zu(void) __asm__(\"%s\");\n"
+              "void ny_missing_stub_%zu(void) { "
+              "ny_missing_foreign(\"%s\"); }\n",
+              i, symbols[i], i, symbols[i]);
+    ok = fclose(stub) == 0;
+  }
+  if (ok) {
+    const char *const cc_argv[] = {cc,     "-c", "-fPIC", "-O1", "-w",
+                                   stub_c, "-o", stub_o,  NULL};
+    ok = ny_exec_spawn(cc_argv) == 0;
+  }
+  if (ok) {
+    const char **objs = malloc((extra_count + 1) * sizeof(*objs));
+    ok = objs != NULL;
+    if (ok) {
+      for (size_t i = 0; i < extra_count; ++i)
+        objs[i] = extra_objs[i];
+      objs[extra_count] = stub_o;
+      ok = ny_builder_link_impl(cc, obj_path, runtime_obj, runtime_ast_obj,
+                                objs, extra_count + 1, link_dirs,
+                                link_dir_count, kept_libs, kept_count,
+                                output_path, link_strip, strip_unwind, debug,
+                                profile, sanitize_kind);
+      free(objs);
+    }
+  }
+  if (ok && ny_env_enabled("NYTRIX_TRACE_LINK"))
+    fprintf(stderr,
+            "link: optional libraries not installed (%s); %zu foreign "
+            "symbols abort when called\n",
+            dropped, symbol_count);
+  remove(stub_c);
+  remove(stub_o);
+  for (size_t i = 0; i < symbol_count; ++i)
+    free(symbols[i]);
+  free(symbols);
+  return ok;
+}
+#endif
+
+bool ny_builder_link(const char *cc, const char *obj_path,
+                     const char *runtime_obj, const char *runtime_ast_obj,
+                     const char *const extra_objs[], size_t extra_count,
+                     const char *const link_dirs[], size_t link_dir_count,
+                     const char *const link_libs[], size_t link_lib_count,
+                     const char *output_path, bool link_strip,
+                     bool strip_unwind, bool debug, bool profile,
+                     const char *sanitize_kind) {
+#if !defined(_WIN32) && !defined(__APPLE__)
+  if (link_lib_count > 0 && cc && !ny_builder_target_is_windows() &&
+      !ny_env_enabled("NYTRIX_LINK_STRICT_LIBS")) {
+    const char **kept = malloc(link_lib_count * sizeof(*kept));
+    if (kept) {
+      size_t kept_count = 0;
+      char dropped[512] = {0};
+      size_t dropped_len = 0;
+      for (size_t i = 0; i < link_lib_count; ++i) {
+        char name[128];
+        if (ny_link_entry_lib_name(link_libs[i], name, sizeof(name)) &&
+            !ny_link_lib_available(cc, name, link_dirs, link_dir_count)) {
+          int n = snprintf(dropped + dropped_len, sizeof(dropped) - dropped_len,
+                           "%s%s", dropped_len ? " " : "", name);
+          if (n > 0 && (size_t)n < sizeof(dropped) - dropped_len)
+            dropped_len += (size_t)n;
+          continue;
+        }
+        kept[kept_count++] = link_libs[i];
+      }
+      if (dropped_len > 0) {
+        bool ok = ny_builder_link_optional(
+            cc, obj_path, runtime_obj, runtime_ast_obj, extra_objs,
+            extra_count, link_dirs, link_dir_count, kept, kept_count, dropped,
+            output_path, link_strip, strip_unwind, debug, profile,
+            sanitize_kind);
+        free(kept);
+        return ok;
+      }
+      free(kept);
+    }
+  }
+#endif
+  return ny_builder_link_impl(cc, obj_path, runtime_obj, runtime_ast_obj,
+                              extra_objs, extra_count, link_dirs,
+                              link_dir_count, link_libs, link_lib_count,
+                              output_path, link_strip, strip_unwind, debug,
+                              profile, sanitize_kind);
 }
 
 bool ny_builder_strip(const char *path) {
