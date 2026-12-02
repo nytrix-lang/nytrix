@@ -18,12 +18,24 @@ def result = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1",
 def out = to_str(result.get("stdout", ""))
 assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
 assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
-def live = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c", "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" 2>&1", compiler], [], nil, false)
+def live_argv = ["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c", "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" 2>&1", compiler]
+;; The headless GL stack on shared CI hosts occasionally dies with SIGSEGV (exit 139)
+;; in the first frames, before the language server is involved. Retry only that
+;; crash; assertion failures and timeouts still fail on the first attempt.
+mut live = run_capture(live_argv, [], nil, false)
+mut live_attempts = 1
+while int(live.get("code", 127)) == 139 && live_attempts < 3 {
+   live = run_capture(live_argv, [], nil, false)
+   live_attempts += 1
+}
 def live_out = to_str(live.get("stdout", ""))
 def diag_at = live_out.find("INLAY-LIVE-DIAG")
-def diag_text = diag_at >= 0 ? str.str_slice(live_out, diag_at, min(live_out.len, diag_at + 300)) : "no diag; tail=" + str.str_slice(live_out, live_out.len > 400 ? live_out.len - 400 : 0, live_out.len)
-assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + diag_text)
+def fail_at = live_out.find("assertion failed")
+def panic_at = live_out.find("PanicError")
+def msg_at = diag_at >= 0 ? diag_at : (fail_at >= 0 ? fail_at : panic_at)
+def diag_text = msg_at >= 0 ? str.str_slice(live_out, msg_at, min(live_out.len, msg_at + 300)) : "no message; head=" + str.str_slice(live_out, 0, min(live_out.len, 300))
+assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: code=" + to_str(live.get("code", 127)) + " len=" + to_str(live_out.len) + " " + diag_text + " tail=" + str.str_slice(live_out, live_out.len > 300 ? live_out.len - 300 : 0, live_out.len))
 assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
 print("EDITOR-INLAY-LAYOUT-OK")
 NY

@@ -8592,6 +8592,16 @@ int ny_test_main(int argc, char **argv) {
        */
       skipped_optional_core_bc_checker++;
       timings_push(&timings, p, 0, "Skipped", "skip");
+    } else if (test_path_eq(p, "etc/labs/tests/code/probes/cache/"
+                         "native-image-cache.nshape") &&
+               (!getenv("NYTRIX_TEST_HOST_CC") ||
+                !*getenv("NYTRIX_TEST_HOST_CC"))) {
+      /*
+       * CMake registers this fixture with its cache environment and host C
+       * compiler; the plain fixture runner has neither.
+       */
+      skipped_optional_core_bc_checker++;
+      timings_push(&timings, p, 0, "Skipped", "skip");
     } else if (test_path_in(p, "lang/interop/web/")) {
       skipped_web_browser++;
       timings_push(&timings, p, 0, "Skipped", "skip");
@@ -8669,8 +8679,8 @@ int ny_test_main(int argc, char **argv) {
            "cross compiler and runner\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_optional_win64);
   if (skipped_optional_core_bc_checker > 0)
-    printf("%s[note]%s skipped %zu core.bc cache fixtures without the optional "
-           "checker tool\n",
+    printf("%s[note]%s skipped %zu cache fixtures that CMake registers with "
+           "their own tools and environment\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET),
            skipped_optional_core_bc_checker);
   if (skipped_loopback > 0)
