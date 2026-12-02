@@ -1549,6 +1549,8 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
    mut subject_count = 0
    mut explicit_backdrop_count = 0
    mut heur_backdrop_count = 0
+   mut heur_parts = []
+   mut wall_state = _scene_bounds_accum_new()
    mut i = 0
    while i < parts.len {
       def part = parts.get(i, 0)
@@ -1557,7 +1559,11 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
          def pmax = part.get("max", 0)
          mut wmin = pmin
          mut wmax = pmax
-         def bounds_already_world = bool(part.get("bounds_world", false)) || bool(mesh.get("loader_bounds_ready", false))
+         ;; The part flag wins: _scene_refresh_bounds_from_parts rewrites part
+         ;; bounds as local (bounds_world=false) while the mesh keeps the
+         ;; loader's flag, and treating those local bounds as world dropped
+         ;; ancestor transforms (VirtualCity's 0.0254 root) from the refit.
+         def bounds_already_world = part.contains("bounds_world") ? bool(part.get("bounds_world", false)) : bool(mesh.get("loader_bounds_ready", false))
          def model_m = part.get("model", 0)
          if !bounds_already_world && is_list(model_m) && model_m.len >= 16 {
             def wb = _scene_transform_aabb(pmin, pmax, model_m)
@@ -1572,9 +1578,13 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
             def is_heur_bd = !is_label_part && !is_explicit_bd && (_scene_bounds_is_backdrop(wmin, wmax, scene_area_like) || _scene_bounds_is_backdrop(pmin, pmax, scene_area_like))
             if is_explicit_bd {
                explicit_backdrop_count += 1
+               wall_state = _scene_bounds_accum(wall_state, wmin, wmax)
+               heur_parts = heur_parts.append([wmin, wmax])
             } elif is_heur_bd {
                heur_backdrop_count += 1
                heur_state = _scene_bounds_accum(heur_state, wmin, wmax)
+               wall_state = _scene_bounds_accum(wall_state, wmin, wmax)
+               heur_parts = heur_parts.append([wmin, wmax])
             } else {
                state = _scene_bounds_accum(state, wmin, wmax)
                subject_count += 1
@@ -1606,7 +1616,53 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
          }
       }
    }
-   [subject_count, total_backdrop_count, smin, smax]
+   if common.env_truthy("NY_UI_FITCAM_TRACE") {
+      print("[gltf:fit-subject] subjects=" + to_str(subject_count) + " explicit_backdrops=" + to_str(explicit_backdrop_count) +
+         " heuristic_backdrops=" + to_str(heur_backdrop_count))
+   }
+   mut enclosed = false
+   mut hmin_out = 0
+   mut hmax_out = 0
+   if _scene_bounds_ok(smin, smax) {
+      def hb = _scene_bounds_accum_result(wall_state)
+      if _scene_bounds_ok(hb.get(0, 0), hb.get(1, 0)) && _scene_backdrop_encloses(heur_parts, smin, smax) {
+         enclosed = true
+         hmin_out, hmax_out = hb.get(0, 0), hb.get(1, 0)
+      }
+      if common.env_truthy("NY_UI_FITCAM_TRACE") {
+         print("[gltf:fit-enclosure] walls=" + to_str(heur_parts.len) + " enclosed=" + to_str(enclosed) + " shell=" + to_str(hb) + " subject=" + to_str([smin, smax]))
+      }
+   }
+   [subject_count, total_backdrop_count, smin, smax, enclosed, hmin_out, hmax_out]
+}
+
+;; True when backdrop wall parts surround the subject on all four horizontal
+;; sides (a skybox or room shell). A single curved backdrop or an open cloth
+;; cyclorama is not an enclosure, so its camera framing is left alone.
+fn _scene_backdrop_encloses(list walls, any smin, any smax) bool {
+   if walls.len < 3 { return false }
+   def sx0, sx1 = float(smin.get(0, 0)), float(smax.get(0, 0))
+   def sy0, sy1 = float(smin.get(1, 0)), float(smax.get(1, 0))
+   def sz0, sz1 = float(smin.get(2, 0)), float(smax.get(2, 0))
+   ;; Ground and props may run right up to the walls, so containment only
+   ;; needs to hold within a small tolerance.
+   def margin = 0.0 - max(sx1 - sx0, sz1 - sz0) * 0.02
+   def height = max(sy1 - sy0, 0.0001)
+   mut nx, px = false, false
+   mut nz, pz = false, false
+   mut i = 0
+   while i < walls.len {
+      def w = walls[i]
+      def wmin, wmax = w.get(0, 0), w.get(1, 0)
+      if float(wmax.get(1, 0)) - float(wmin.get(1, 0)) >= height {
+         if float(wmin.get(0, 0)) <= sx0 - margin { nx = true }
+         if float(wmax.get(0, 0)) >= sx1 + margin { px = true }
+         if float(wmin.get(2, 0)) <= sz0 - margin { nz = true }
+         if float(wmax.get(2, 0)) >= sz1 + margin { pz = true }
+      }
+      i += 1
+   }
+   nx && px && nz && pz
 }
 
 fn _scene_part_opts(dict part, f64 scene_area_like, any opts=0) dict {
@@ -2578,6 +2634,8 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
          mesh["fit_subject_bounds"] = true
       }
    }
+   def enclosure = bool(subject_bounds.get(4, false))
+   def encl_min, encl_max = subject_bounds.get(5, 0), subject_bounds.get(6, 0)
    def fit_raw_sx, fit_raw_sy = fit_mxx - fit_mnx, fit_mxy - fit_mny
    def fit_raw_sz = fit_mxz - fit_mnz
    def fit_raw_max = max(fit_raw_sx, max(fit_raw_sy, fit_raw_sz))
@@ -2593,6 +2651,14 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
    mesh["fit_tx"] = fit_tx
    mesh["fit_ty"] = fit_ty
    mesh["fit_tz"] = fit_tz
+   if enclosure && _scene_bounds_ok(encl_min, encl_max) {
+      ;; Fitted-space shell the camera must stay inside (see camera.fit_scene_state).
+      mesh["fit_enclosure_min"] = [_scene_vec_num(encl_min,0,0.0)*sp_sc+fit_tx, _scene_vec_num(encl_min,1,0.0)*sp_sc+fit_ty, _scene_vec_num(encl_min,2,0.0)*sp_sc+fit_tz]
+      mesh["fit_enclosure_max"] = [_scene_vec_num(encl_max,0,0.0)*sp_sc+fit_tx, _scene_vec_num(encl_max,1,0.0)*sp_sc+fit_ty, _scene_vec_num(encl_max,2,0.0)*sp_sc+fit_tz]
+   } else {
+      mesh["fit_enclosure_min"] = 0
+      mesh["fit_enclosure_max"] = 0
+   }
    mesh["fit_world_min"] = [fit_mnx*sp_sc+fit_tx, fit_mny*sp_sc+fit_ty, fit_mnz*sp_sc+fit_tz]
    mesh["fit_world_max"] = [fit_mxx*sp_sc+fit_tx, fit_mxy*sp_sc+fit_ty, fit_mxz*sp_sc+fit_tz]
    def wb_min = mesh.get("fit_world_min",[mnx,mny,mnz])
@@ -8391,6 +8457,30 @@ fn scene_fast_color_reuse_ready(any group) bool {
    state = _scene_bounds_accum(state, [-2.0, 3.0, -7.0], [2.0, 8.0, 1.0])
    def direct = _scene_bounds_accum_result(state)
    assert(direct.get(0).get(0) == -2.0 && direct.get(0).get(2) == -7.0 && direct.get(1).get(1) == 8.0, "scene direct bounds accum")
+   ;; Four tall walls enclose a subject; a single cloth backdrop does not.
+   def walls = [[[-10.0, 0.0, -10.0], [-9.0, 30.0, 10.0]], [[9.0, 0.0, -10.0], [10.0, 30.0, 10.0]],
+      [[-10.0, 0.0, -10.0], [10.0, 30.0, -9.0]], [[-10.0, 0.0, 9.0], [10.0, 30.0, 10.0]]]
+   assert(_scene_backdrop_encloses(walls, [-9.5, 0.0, -9.5], [9.5, 5.0, 9.5]), "scene backdrop enclosure")
+   assert(!_scene_backdrop_encloses([[[-10.0, 0.0, -10.0], [10.0, 30.0, 10.0]]], [-5.0, 0.0, -5.0], [5.0, 5.0, 5.0]), "scene single backdrop is open")
+   ;; Refreshed parts carry local bounds; the part flag must beat the mesh's
+   ;; loader flag or ancestor transforms are dropped from the subject fit.
+   def scaled_m = [4, 4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0]
+   def subj_mesh = {"loader_bounds_ready": true, "parts": [
+      {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0], "bounds_world": false, "model": scaled_m},
+      {"min": [0.0, 0.0, 0.0], "max": [100.0, 100.0, 0.1], "is_backdrop": true, "bounds_world": true}]}
+   def subj = _scene_subject_bounds_from_parts(subj_mesh, 10000.0)
+   assert(float(subj.get(3, [0.0]).get(0, 0.0)) == 5.0, "scene subject bounds honour part-local flag")
+   ;; Material keys identify slab state: same glTF material, different
+   ;; vertex-colour mode must not share a key (CompareBaseColor).
+   def mat_a = zalloc(116)
+   def mat_b = zalloc(116)
+   store32(mat_b, 4, 112)
+   assert(_scene_material_slab_key(mat_a) != _scene_material_slab_key(mat_b), "scene material key covers vc_mode")
+   store32(mat_b, 0, 112)
+   store32(mat_b, 1, 92)
+   assert(_scene_material_slab_key(mat_a) == _scene_material_slab_key(mat_b), "scene material key ignores visibility")
+   free(mat_a)
+   free(mat_b)
    def part = {"min": [10.0, 11.0, 12.0], "max": [13.0, 14.0, 15.0]}
    state = _scene_bounds_accum_new()
    state = _scene_bounds_accum_part(state, part)
