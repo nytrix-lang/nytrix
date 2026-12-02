@@ -6255,7 +6255,16 @@ bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
     }
     sites[site_count++] = i;
   }
-  if (!eligible || site_count == 0 || site_count > 4 || self_calls > 6 ||
+  /*
+   * Peel only a single non-tail self-call.  Dual-branch tree recursion
+   * (`fib(n-1) + fib(n-2)`, binary-trees) clones the whole body over both
+   * arms, and because the pass reruns per pipeline round the clone's copies
+   * are peeled again: fib reached ~1 MB of machine code with 11k direct
+   * calls and ran 100x slower than the interpreter path.  One site also
+   * converges by construction: after the splice the clone holds its own
+   * self call, so the next round sees two sites and stops.
+   */
+  if (!eligible || site_count != 1 || self_calls > 6 ||
       f->param_count > NYIR_CALL_MAX_ARGS) {
     free(sites);
     return true;
