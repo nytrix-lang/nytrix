@@ -215,6 +215,58 @@ fn angle_state(f64 sane_cam_x, f64 sane_cam_y, f64 sane_cam_z, f64 sane_target_x
    [fit_cam_yaw, fit_cam_pitch]
 }
 
+fn _axis_exit_t(f64 o, f64 d, f64 lo, f64 hi) f64 {
+   if d > 0.000001 { return (hi - o) / d }
+   if d < -0.000001 { return (lo - o) / d }
+   1.0e30
+}
+
+;; Keeps a fitted camera inside an enclosing backdrop shell (skybox / room
+;; walls recorded by scene.ny as fit_enclosure_min/max). Outside the shell
+;; the walls hide the subject. Flat, wide subjects are viewed from above.
+;; Returns [cam_x, cam_y, cam_z, changed].
+fn enclosure_clamp(any mesh, f64 cx, f64 cy, f64 cz, f64 tx, f64 ty, f64 tz, f64 span_x, f64 span_y, f64 span_z) list {
+   def emin = is_dict(mesh) ? mesh.get("fit_enclosure_min", 0) : 0
+   def emax = is_dict(mesh) ? mesh.get("fit_enclosure_max", 0) : 0
+   if !is_list(emin) || !is_list(emax) || emin.len < 3 || emax.len < 3 { return [cx, cy, cz, false] }
+   mut lo = [0.0, 0.0, 0.0]
+   mut hi = [0.0, 0.0, 0.0]
+   mut k = 0
+   ;; Shells are often domes or sloped roofs, so stay well inside the walls
+   ;; and below half the shell height.
+   while k < 3 {
+      def a, b = float(emin.get(k, 0.0)), float(emax.get(k, 0.0))
+      lo[k] = a + (b - a) * 0.15
+      hi[k] = k == 1 ? a + (b - a) * 0.45 : b - (b - a) * 0.15
+      k += 1
+   }
+   def inside_t = tx >= float(emin.get(0, 0.0)) && tx <= float(emax.get(0, 0.0)) &&
+   ty >= float(emin.get(1, 0.0)) && ty <= float(emax.get(1, 0.0)) &&
+   tz >= float(emin.get(2, 0.0)) && tz <= float(emax.get(2, 0.0))
+   if !inside_t { return [cx, cy, cz, false] }
+   def inside_c = cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1] && cz >= lo[2] && cz <= hi[2]
+   if inside_c { return [cx, cy, cz, false] }
+   mut dx, dy = cx - tx, cy - ty
+   mut dz = cz - tz
+   def flat = span_y < max(span_x, span_z) * 0.35
+   if flat {
+      def h = sqrt(dx * dx + dz * dz)
+      def hx, hz = h > 0.000001 ? dx / h : 0.0, h > 0.000001 ? dz / h : 1.0
+      def elev = 35.0 * PI / 180.0
+      dx, dy = hx * cos(elev), sin(elev)
+      dz = hz * cos(elev)
+   }
+   def len = sqrt(dx * dx + dy * dy + dz * dz)
+   if len <= 0.000001 { return [cx, cy, cz, false] }
+   dx, dy = dx / len, dy / len
+   dz = dz / len
+   ;; The target may sit below the inset floor; measure exits from the target
+   ;; only on axes the ray moves along toward the inset walls.
+   def t = min(_axis_exit_t(tx, dx, min(lo[0], tx), max(hi[0], tx)), min(_axis_exit_t(ty, dy, min(lo[1], ty), max(hi[1], ty)), _axis_exit_t(tz, dz, min(lo[2], tz), max(hi[2], tz))))
+   if t <= 0.0 || t > 1.0e29 { return [cx, cy, cz, false] }
+   [tx + dx * t, ty + dy * t, tz + dz * t, true]
+}
+
 fn _auto_bounds_shape(f64 span_x, f64 span_y, f64 span_z) dict {
    def max_span = max(0.001, max(span_x, max(span_y, span_z)))
    def thin_x = span_x <= max(0.01, max(span_y, span_z) * 0.04) && min(span_y, span_z) > max(0.01, span_x * 12.0)
@@ -342,6 +394,13 @@ fn fit_scene_state(any mesh, any opts=0) dict {
             branch = "stored-fit-expanded"
          }
       }
+      def encl = enclosure_clamp(mesh, cam_x, cam_y, cam_z, sane_target_x, sane_target_y, sane_target_z, span_x, span_y, span_z)
+      mut out_angles = angles
+      if bool(encl.get(3, false)) {
+         cam_x, cam_y, cam_z = float(encl.get(0, cam_x)), float(encl.get(1, cam_y)), float(encl.get(2, cam_z))
+         out_angles = angle_state(cam_x, cam_y, cam_z, sane_target_x, sane_target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
+         branch = branch + "-enclosed"
+      }
       return {
          "fit_cam_x": fit_cam_x, "fit_cam_y": fit_cam_y, "fit_cam_z": fit_cam_z,
          "cam_x": cam_x, "cam_y": cam_y, "cam_z": cam_z,
@@ -349,7 +408,7 @@ fn fit_scene_state(any mesh, any opts=0) dict {
          "min_x": min_x, "min_y": min_y, "min_z": min_z,
          "max_x": max_x, "max_y": max_y, "max_z": max_z,
          "force_dump_pose": false, "branch": branch,
-         "yaw": float(angles.get(0, fit_cam_yaw)), "pitch": float(angles.get(1, fit_cam_pitch)), "fov": safe_fov
+         "yaw": float(out_angles.get(0, fit_cam_yaw)), "pitch": float(out_angles.get(1, fit_cam_pitch)), "fov": safe_fov
       }
    }
    mut fit_branch = "auto-bounds"
@@ -364,6 +423,11 @@ fn fit_scene_state(any mesh, any opts=0) dict {
    fit_cam_yaw, fit_cam_pitch = float(fit_state.get(6, fit_cam_yaw)), float(fit_state.get(7, fit_cam_pitch))
    safe_fov, applied_fov = float(fit_state.get(8, safe_fov)), float(fit_state.get(9, applied_fov))
    fit_branch = to_str(fit_state.get(10, fit_branch))
+   def encl = enclosure_clamp(mesh, sane_cam_x, sane_cam_y, sane_cam_z, sane_target_x, sane_target_y, sane_target_z, span_x, span_y, span_z)
+   if bool(encl.get(3, false)) {
+      sane_cam_x, sane_cam_y, sane_cam_z = float(encl.get(0, sane_cam_x)), float(encl.get(1, sane_cam_y)), float(encl.get(2, sane_cam_z))
+      fit_branch = fit_branch + "-enclosed"
+   }
    def angles = angle_state(sane_cam_x, sane_cam_y, sane_cam_z, sane_target_x, sane_target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
    fit_cam_yaw, fit_cam_pitch = float(angles.get(0, fit_cam_yaw)), float(angles.get(1, fit_cam_pitch))
    {
@@ -764,5 +828,12 @@ fn camera_free_move(dict c, any win, f64 dt) dict {
    assert(float(sim.get("cam_z", 0.0)) < 0.0, "camera simulate")
    def c0 = camera_init([0.0, 0.0, 0.0], 0.0, 0.0, 90.0)
    assert(is_dict(c0) && camera_vectors(c0).len == 3, "camera helper")
+   ;; A fitted camera outside an enclosing shell (skybox) moves inside it and
+   ;; looks down on flat subjects; without a shell it is left untouched.
+   def shell = {"fit_enclosure_min": [-36.0, 0.0, -36.0], "fit_enclosure_max": [36.0, 60.0, 36.0]}
+   def inside = enclosure_clamp(shell, 60.0, 4.0, 85.0, 0.0, 4.0, 0.0, 72.0, 9.0, 64.0)
+   assert(bool(inside.get(3, false)), "camera enclosure clamps")
+   assert(abs(float(inside.get(0, 0.0))) <= 36.0 && abs(float(inside.get(2, 0.0))) <= 36.0 && float(inside.get(1, 0.0)) > 4.0, "camera enclosure inside and above")
+   assert(!bool(enclosure_clamp(fitted, 60.0, 4.0, 85.0, 0.0, 4.0, 0.0, 72.0, 9.0, 64.0).get(3, true)), "camera no enclosure")
    print("✓ core.os.ui.render.camera self-test passed")
 }
