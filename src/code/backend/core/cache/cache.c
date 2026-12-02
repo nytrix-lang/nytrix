@@ -14,6 +14,7 @@
 #include <llvm-c/BitReader.h>
 #include <llvm-c/BitWriter.h>
 #include <llvm-c/Core.h>
+#include <llvm-c/Comdat.h>
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/IRReader.h>
 #include <llvm-c/Transforms/PassBuilder.h>
@@ -904,11 +905,8 @@ bool ny_jit_native_cache_load(const char *so_path, void **out_handle,
 #include "code/backend/mach/emit/llvm/bridge.h"
 
 typedef struct ny_part_codegen_job_t {
-  const char *bc_data;
-  size_t bc_len;
+  LLVMMemoryBufferRef bitcode;
   size_t part_idx;
-  const uint8_t *part_of_fn;
-  size_t fn_count;
   int opt_level;
   int opt_loops;
   const char *opt_pipeline;
@@ -923,33 +921,13 @@ static void *ny_part_codegen_worker(void *arg) {
   LLVMContextRef ctx = LLVMContextCreate();
   if (!ctx)
     return NULL;
-  LLVMMemoryBufferRef view = LLVMCreateMemoryBufferWithMemoryRange(
-      job->bc_data, job->bc_len, "ny_part", 0);
-  if (!view) {
-    LLVMContextDispose(ctx);
-    return NULL;
-  }
   LLVMModuleRef mod = NULL;
-  LLVMBool parse_err = LLVMParseBitcodeInContext2(ctx, view, &mod);
-  LLVMDisposeMemoryBuffer(view);
+  LLVMBool parse_err = LLVMParseBitcodeInContext2(ctx, job->bitcode, &mod);
   if (parse_err || !mod) {
     if (mod)
       LLVMDisposeModule(mod);
     LLVMContextDispose(ctx);
     return NULL;
-  }
-
-  size_t def_idx = 0;
-  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f;
-       f = LLVMGetNextFunction(f)) {
-    if (!LLVMGetFirstBasicBlock(f))
-      continue;
-    if (def_idx >= job->fn_count || job->part_of_fn[def_idx] != job->part_idx) {
-      ny_llvm_clear_function(f);
-      if (LLVMGetLinkage(f) != LLVMExternalLinkage)
-        LLVMSetLinkage(f, LLVMExternalLinkage);
-    }
-    def_idx++;
   }
 
   if (job->part_idx > 0) {
@@ -1003,6 +981,97 @@ static int ny_cmp_fn_weight_desc(const void *a, const void *b) {
   if (wa > wb)
     return -1;
   return 0;
+}
+
+/*
+ * Keep the original module in one LLVM context. Write each partition with
+ * only its own bodies attached, then restore the original block order. The
+ * worker contexts never parse or destroy instructions owned by a peer.
+ */
+typedef struct {
+  LLVMValueRef fn;
+  size_t first_block;
+  unsigned block_count;
+} ny_part_body_t;
+
+static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
+                                size_t fn_count, size_t num_parts,
+                                ny_part_codegen_job_t *jobs, pthread_t *threads) {
+  size_t block_count = 0;
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    unsigned count = LLVMCountBasicBlocks(fn);
+    if (!count)
+      continue;
+    /*
+     * Address-taken blocks must stay attached when writing their users.
+     * Special definitions may carry properties invalid on declarations.
+     */
+    if (LLVMGetLinkage(fn) != LLVMExternalLinkage ||
+        LLVMHasPersonalityFn(fn) || LLVMGetComdat(fn) ||
+        count > SIZE_MAX - block_count)
+      return false;
+    for (LLVMUseRef use = LLVMGetFirstUse(fn); use; use = LLVMGetNextUse(use))
+      if (LLVMIsABlockAddress(LLVMGetUser(use)))
+        return false;
+    block_count += count;
+  }
+  ny_part_body_t *bodies = calloc(fn_count, sizeof(*bodies));
+  LLVMBasicBlockRef *blocks = calloc(block_count, sizeof(*blocks));
+  if (!bodies || !blocks) {
+    free(bodies);
+    free(blocks);
+    return false;
+  }
+  size_t index = 0, offset = 0;
+  for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn;
+       fn = LLVMGetNextFunction(fn)) {
+    unsigned count = LLVMCountBasicBlocks(fn);
+    if (!count)
+      continue;
+    bodies[index++] = (ny_part_body_t){fn, offset, count};
+    LLVMGetBasicBlocks(fn, blocks + offset);
+    for (unsigned j = 0; j < count; ++j)
+      LLVMRemoveBasicBlockFromParent(blocks[offset + j]);
+    offset += count;
+  }
+  size_t spawned = 0;
+  bool ok = true;
+  for (size_t part = 0; ok && part < num_parts; ++part) {
+    for (size_t i = 0; i < fn_count; ++i) {
+      if (part_of_fn[i] != part)
+        continue;
+      ny_part_body_t *body = &bodies[i];
+      for (unsigned j = 0; j < body->block_count; ++j)
+        LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+    }
+    jobs[part].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
+    ok = jobs[part].bitcode &&
+         pthread_create(&threads[part], NULL, ny_part_codegen_worker,
+                        &jobs[part]) == 0;
+    if (ok)
+      ++spawned;
+    for (size_t i = 0; i < fn_count; ++i) {
+      if (part_of_fn[i] != part)
+        continue;
+      ny_part_body_t *body = &bodies[i];
+      for (unsigned j = 0; j < body->block_count; ++j)
+        LLVMRemoveBasicBlockFromParent(blocks[body->first_block + j]);
+    }
+  }
+  for (size_t i = 0; i < fn_count; ++i) {
+    ny_part_body_t *body = &bodies[i];
+    for (unsigned j = 0; j < body->block_count; ++j)
+      LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
+  }
+  free(blocks);
+  free(bodies);
+  for (size_t i = 0; i < spawned; ++i) {
+    pthread_join(threads[i], NULL);
+    if (!jobs[i].ok)
+      ok = false;
+  }
+  return ok;
 }
 
 static bool ny_jit_native_cache_emit_parallel(
@@ -1092,7 +1161,9 @@ static bool ny_jit_native_cache_emit_parallel(
     }
   }
 
-  /* LPT greedy bin-packing: eliminates straggler threads on large functions. */
+  /*
+   * LPT greedy bin-packing: eliminates straggler threads on large functions.
+   */
   qsort(fweights, fn_count, sizeof(ny_fn_weight_t), ny_cmp_fn_weight_desc);
   for (size_t i = 0; i < fn_count; i++) {
     size_t best_p = 0;
@@ -1110,14 +1181,6 @@ static bool ny_jit_native_cache_emit_parallel(
   free(part_load);
 
   ny_llvm_init_native();
-  LLVMMemoryBufferRef bc_buf = LLVMWriteBitcodeToMemoryBuffer(emit_mod);
-  if (!bc_buf) {
-    free(part_of_fn);
-    return false;
-  }
-  const char *bc_data = LLVMGetBufferStart(bc_buf);
-  size_t bc_len = LLVMGetBufferSize(bc_buf);
-
   ny_part_codegen_job_t *jobs =
       (ny_part_codegen_job_t *)calloc(num_parts, sizeof(ny_part_codegen_job_t));
   pthread_t *threads = (pthread_t *)calloc(num_parts, sizeof(pthread_t));
@@ -1127,16 +1190,11 @@ static bool ny_jit_native_cache_emit_parallel(
     free(jobs);
     free(threads);
     free(obj_paths);
-    LLVMDisposeMemoryBuffer(bc_buf);
     return false;
   }
 
   for (size_t k = 0; k < num_parts; k++) {
-    jobs[k].bc_data = bc_data;
-    jobs[k].bc_len = bc_len;
     jobs[k].part_idx = k;
-    jobs[k].part_of_fn = part_of_fn;
-    jobs[k].fn_count = fn_count;
     jobs[k].opt_level = opt_level;
     jobs[k].opt_loops = opt_loops;
     jobs[k].opt_pipeline = opt_pipeline;
@@ -1146,23 +1204,11 @@ static bool ny_jit_native_cache_emit_parallel(
     snprintf(obj_paths[k], 4096, "%s", jobs[k].obj_path);
   }
 
-  bool all_ok = true;
-  size_t spawned = 0;
-  for (size_t k = 0; k < num_parts; k++) {
-    if (pthread_create(&threads[k], NULL, ny_part_codegen_worker, &jobs[k]) !=
-        0) {
-      all_ok = false;
-      break;
-    }
-    spawned++;
-  }
-  for (size_t k = 0; k < spawned; k++) {
-    pthread_join(threads[k], NULL);
-    if (!jobs[k].ok)
-      all_ok = false;
-  }
-
-  LLVMDisposeMemoryBuffer(bc_buf);
+  bool all_ok = ny_emit_partitions(emit_mod, part_of_fn, fn_count, num_parts,
+                                   jobs, threads);
+  for (size_t k = 0; k < num_parts; ++k)
+    if (jobs[k].bitcode)
+      LLVMDisposeMemoryBuffer(jobs[k].bitcode);
   free(part_of_fn);
   free(threads);
   free(jobs);
