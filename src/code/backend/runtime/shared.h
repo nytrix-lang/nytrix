@@ -1333,7 +1333,6 @@ int64_t rt_malloc(int64_t n);
 int64_t rt_malloc_i64(int64_t n);
 void rt_thread_stacks_release(void);
 int64_t rt_thread_live_count(void);
-extern _Atomic int g_rt_ever_multithreaded;
 int64_t rt_defer_len(void);
 int rt_defer_pop_raw(int64_t *fn_out, int64_t *env_out);
 bool rt_raw_ptr_registered(int64_t ptr);
