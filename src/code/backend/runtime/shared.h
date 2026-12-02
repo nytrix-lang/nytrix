@@ -309,6 +309,24 @@ static inline int rt_oracle_pages_contain(uintptr_t p, uintptr_t e) {
 }
 
 /*
+ * Fast-path oracle registration for small single-page allocations whose page
+ * bit is already set in the ground-truth bitmap (which guarantees bounds were
+ * expanded before the bit was set). Falls back to rt_map_oracle_add on any
+ * newly touched, forgotten, or multi-page range.
+ */
+static inline void rt_map_oracle_add_fast(uintptr_t start, size_t size) {
+  if (__builtin_expect(size > 0 && size <= 4096u && start != 0 &&
+                           size <= UINTPTR_MAX - start,
+                       1)) {
+    uintptr_t p0 = start >> 12;
+    uintptr_t p1 = (start + size - 1u) >> 12;
+    if (__builtin_expect(p0 == p1 && rt_oracle_page_known(p0), 1))
+      return;
+  }
+  rt_map_oracle_add(start, size);
+}
+
+/*
  * Per-thread cache of recently confirmed pages, for raw load/store only.  Those
  * hit the same few pages repeatedly; without this each one rescans the oracle's
  * range table, and memory mapped after its snapshot (Vulkan buffers, foreign
@@ -1315,6 +1333,7 @@ int64_t rt_malloc(int64_t n);
 int64_t rt_malloc_i64(int64_t n);
 void rt_thread_stacks_release(void);
 int64_t rt_thread_live_count(void);
+extern _Atomic int g_rt_ever_multithreaded;
 int64_t rt_defer_len(void);
 int rt_defer_pop_raw(int64_t *fn_out, int64_t *env_out);
 bool rt_raw_ptr_registered(int64_t ptr);

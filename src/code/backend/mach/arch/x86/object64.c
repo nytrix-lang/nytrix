@@ -395,6 +395,9 @@ typedef struct {
    */
   int64_t frame_rsp_bias;
   int64_t rsp_adjust;
+  bool *block_has_branch_target;
+  bool *skip_block;
+  int flags_sz_vreg;
 } nyr_x64_mach_enc_t;
 
 static bool mach_no_caller_save_loop_gpr(void) {
@@ -602,6 +605,10 @@ static void mach_enc_free_scratch(nyr_x64_mach_enc_t *e) {
   e->ymm_dirty_in = NULL;
   free(e->block_align);
   e->block_align = NULL;
+  free(e->block_has_branch_target);
+  e->block_has_branch_target = NULL;
+  free(e->skip_block);
+  e->skip_block = NULL;
   free(e->entry_gpr_off);
   free(e->entry_gpr_segs);
   free(e->fp_carry_off);
@@ -1152,6 +1159,39 @@ static inline void mach_set_clear_first(mach_set_t *s) {
     }
 }
 
+static bool mach_loop_gpr_touch_point_safe(const nyr_mach_func_t *m,
+                                           const nyr_mach_regalloc_t *ra,
+                                           size_t b, uint32_t pc,
+                                           uint32_t v_born, uint32_t v_dead) {
+  if (!m || !ra || pc >= m->inst_len || v_born == v_dead)
+    return false;
+  if (nyr_mach_regalloc_live_in(ra, b, v_born) ||
+      nyr_mach_regalloc_live_out(ra, b, v_dead))
+    return false;
+  const nyr_mach_inst_t *in = &m->insts[pc];
+  if (in->opcode == NYR_MACH_STORE || in->narrow32 ||
+      in->dst.kind != NYR_MACH_OPERAND_VREG || in->dst.as.reg != v_born)
+    return false;
+  switch (in->opcode) {
+  case NYR_MACH_COPY:
+    return in->src0.kind == NYR_MACH_OPERAND_VREG && in->src0.as.reg == v_dead;
+  case NYR_MACH_ADD:
+  case NYR_MACH_AND:
+  case NYR_MACH_OR:
+  case NYR_MACH_XOR:
+  case NYR_MACH_MUL:
+  case NYR_MACH_LOAD:
+    return true;
+  case NYR_MACH_SUB:
+    return in->src0.kind == NYR_MACH_OPERAND_VREG &&
+           in->src0.as.reg == v_dead &&
+           !(in->src1.kind == NYR_MACH_OPERAND_VREG &&
+             in->src1.as.reg == v_dead);
+  default:
+    return false;
+  }
+}
+
 /*
  * A candidate's colour is rejected by interference with an already coloured
  * range. Report which vreg owns it so the deep trace can show whether a hot
@@ -1159,7 +1199,9 @@ static inline void mach_set_clear_first(mach_set_t *s) {
  * MACH_LOOP_GPR_NO_INTERVAL means the value has no live range at all.
  */
 #define MACH_LOOP_GPR_NO_INTERVAL (SIZE_MAX - 1)
-static size_t mach_loop_gpr_color_blocker(const mach_loop_gpr_ranges_t *ranges,
+static size_t mach_loop_gpr_color_blocker(const nyr_mach_func_t *m,
+                                          const nyr_mach_regalloc_t *ra,
+                                          const mach_loop_gpr_ranges_t *ranges,
                                           const size_t *color_heads,
                                           const size_t *next_colored,
                                           const mach_set_t *present,
@@ -1185,8 +1227,17 @@ static size_t mach_loop_gpr_color_blocker(const mach_loop_gpr_ranges_t *ranges,
         size_t a = (size_t)vreg * ranges->block_len + b;
         size_t c = other * ranges->block_len + b;
         if (ranges->starts[a] <= ranges->ends[c] &&
-            ranges->starts[c] <= ranges->ends[a])
-          return other;
+            ranges->starts[c] <= ranges->ends[a]) {
+          bool safe_touch =
+              (ranges->starts[a] == ranges->ends[c] &&
+               mach_loop_gpr_touch_point_safe(m, ra, b, ranges->starts[a], vreg,
+                                              (uint32_t)other)) ||
+              (ranges->starts[c] == ranges->ends[a] &&
+               mach_loop_gpr_touch_point_safe(m, ra, b, ranges->starts[c],
+                                              (uint32_t)other, vreg));
+          if (!safe_touch)
+            return other;
+        }
         mach_set_clear_first(&common);
       }
     } else {
@@ -1196,22 +1247,33 @@ static size_t mach_loop_gpr_color_blocker(const mach_loop_gpr_ranges_t *ranges,
         if (ranges->starts[a] != UINT32_MAX &&
             ranges->starts[c] != UINT32_MAX &&
             ranges->starts[a] <= ranges->ends[c] &&
-            ranges->starts[c] <= ranges->ends[a])
-          return other;
+            ranges->starts[c] <= ranges->ends[a]) {
+          bool safe_touch =
+              (ranges->starts[a] == ranges->ends[c] &&
+               mach_loop_gpr_touch_point_safe(m, ra, b, ranges->starts[a], vreg,
+                                              (uint32_t)other)) ||
+              (ranges->starts[c] == ranges->ends[a] &&
+               mach_loop_gpr_touch_point_safe(m, ra, b, ranges->starts[c],
+                                              (uint32_t)other, vreg));
+          if (!safe_touch)
+            return other;
+        }
       }
     }
   }
   return SIZE_MAX;
 }
 
-static bool mach_loop_gpr_color_available(const mach_loop_gpr_ranges_t *ranges,
+static bool mach_loop_gpr_color_available(const nyr_mach_func_t *m,
+                                          const nyr_mach_regalloc_t *ra,
+                                          const mach_loop_gpr_ranges_t *ranges,
                                           const size_t *color_heads,
                                           const size_t *next_colored,
                                           const mach_set_t *present,
                                           uint32_t vreg, int color,
                                           size_t *work) {
-  return mach_loop_gpr_color_blocker(ranges, color_heads, next_colored, present,
-                                     vreg, color, work) == SIZE_MAX;
+  return mach_loop_gpr_color_blocker(m, ra, ranges, color_heads, next_colored,
+                                     present, vreg, color, work) == SIZE_MAX;
 }
 static size_t mach_inst_input_uses_vreg(const nyr_mach_inst_t *in,
                                         uint32_t vreg);
@@ -1285,6 +1347,18 @@ static bool mach_loop_gpr_call_safe(const nyr_mach_func_t *m,
  * Keep it out of the former live ranges. RSI and RDI are not scratch in scalar
  * or vector lowering; their loop homes still require a call-free range.
  */
+static bool mach_signed_const_magic_div(const nyr_mach_inst_t *in) {
+  if (!in || (in->opcode != NYR_MACH_DIV && in->opcode != NYR_MACH_MOD) ||
+      in->unsigned_arith || in->src1.kind != NYR_MACH_OPERAND_IMM)
+    return false;
+  int64_t d = in->src1.as.imm;
+  if (d == 0 || d == 1 || d == -1 ||
+      (in->opcode == NYR_MACH_MOD && d == INT64_C(2147483647)))
+    return false;
+  uint64_t ad = d > 0 ? (uint64_t)d : (uint64_t)(-(d + 1)) + 1;
+  return (ad & (ad - 1)) != 0;
+}
+
 static bool mach_loop_gpr_r8_safe(const nyr_mach_func_t *m,
                                   const mach_loop_gpr_ranges_t *ranges,
                                   uint32_t vreg) {
@@ -1298,12 +1372,12 @@ static bool mach_loop_gpr_r8_safe(const nyr_mach_func_t *m,
       const nyr_mach_inst_t *in = &m->insts[pc];
       if (in->opcode == NYR_MACH_DIV || in->opcode == NYR_MACH_MOD) {
         /*
-         * The immediate power-of-two path uses RAX/RDX (and RCX for
-         * remainder), not R8. Match the encoder's divisor check exactly;
-         * unknown and general divisors still exclude a dedicated R8 home.
+         * Immediate power-of-two and signed magic reciprocal sequences only
+         * touch RAX/RDX/R10/R11/RCX, never R8.
          */
         unsigned shift = 0;
-        if (!mach_pow2_divisor(&in->src1, NULL, NULL, 0, &shift))
+        if (!mach_pow2_divisor(&in->src1, NULL, NULL, 0, &shift) &&
+            !mach_signed_const_magic_div(in))
           return false;
       }
     }
@@ -1322,8 +1396,9 @@ static bool mach_loop_gpr_r8_safe(const nyr_mach_func_t *m,
  * flushes and reloads them; a dedicated home is assumed resident on every
  * edge, so it must not span any lowering that borrows R9/RCX/RDX. Admit only
  * opcodes whose x64 lowering is known to use no scratch beyond RAX/R10/R11:
- * the fixed-clobber mask then covers immediate DIV/MOD's RCX/RDX use. STORE
- * is excluded because its value scratch may select these registers.
+ * the fixed-clobber mask then covers immediate DIV/MOD's RCX/RDX use. Scalar
+ * STORE uses mach_store_value_preg which always finds a scratch among
+ * {RAX, R10, R11} (3 reserved registers vs at most 2 address registers).
  */
 static bool mach_loop_gpr_scratch_free_op(const nyr_mach_inst_t *in) {
   switch (in->opcode) {
@@ -1351,11 +1426,11 @@ static bool mach_loop_gpr_scratch_free_op(const nyr_mach_inst_t *in) {
   case NYR_MACH_DIV:
   case NYR_MACH_MOD: {
     unsigned shift = 0;
-    return mach_pow2_divisor(&in->src1, NULL, NULL, 0, &shift);
+    return mach_pow2_divisor(&in->src1, NULL, NULL, 0, &shift) ||
+           mach_signed_const_magic_div(in);
   }
   case NYR_MACH_STORE:
-    return in->dst.kind == NYR_MACH_OPERAND_FRAME &&
-           in->src0.kind == NYR_MACH_OPERAND_IMM;
+    return in->src0.reg_class != NYR_MACH_REGCLASS_VECTOR;
   default:
     return false;
   }
@@ -1738,7 +1813,8 @@ static bool mach_recolor_interval_safe(
         in->dst.kind == NYR_MACH_OPERAND_VREG && in->dst.as.reg == dst)
       safe = false;
     if (pc > producer_pc &&
-        (in->opcode == NYR_MACH_CALL || in->opcode == NYR_MACH_INLINE_ASM ||
+        ((in->opcode == NYR_MACH_CALL && color >= MIR_CALLEE_COLOR_N) ||
+         in->opcode == NYR_MACH_INLINE_ASM ||
          in->opcode == NYR_MACH_INTRINSIC || in->opcode == NYR_MACH_BR ||
          in->opcode == NYR_MACH_BR_IF || in->opcode == NYR_MACH_RET))
       safe = false;
@@ -2463,16 +2539,23 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
   if (cands) {
     for (uint32_t v = 0; v < m->vreg_len; ++v) {
       /*
-       * An address root returned by a call (a calloc'd buffer, say) is a
-       * perfectly good loop home: it is loop-invariant and read by every
-       * access. `other_def` normally excludes call results because the value
-       * arrives in rax rather than the reserved color, which costs a single
-       * move at the definition and saves a home load per access.
+       * A loop-invariant value returned by a call (a calloc'd buffer, string/
+       * list length, or precomputed bound) is a perfectly good loop home: it is
+       * defined outside the loop and read on every iteration. `other_def`
+       * normally excludes call results because the value arrives in rax rather
+       * than the reserved color, which costs a single move at the definition
+       * and saves a home load per access/iteration.
        */
       bool call_root = loop_root[v] && defs[v] == 1 &&
                        def_pc[v] < m->inst_len &&
                        m->insts[def_pc[v]].opcode == NYR_MACH_CALL;
-      if (!defs[v] || (other_def[v] && !call_root) ||
+      bool call_invariant =
+          call_root ||
+          (defs[v] == 1 && def_pc[v] < m->inst_len &&
+           m->insts[def_pc[v]].opcode == NYR_MACH_CALL &&
+           has_loop_activity[v] && def_depth[v] != UINT_MAX &&
+           def_depth[v] < max_use_depth[v]);
+      if (!defs[v] || (other_def[v] && !call_invariant) ||
           m->vreg_types[v] != NYR_MACH_TYPE_I64 || folded_known[v] ||
           !store_safe[v])
         continue;
@@ -2591,8 +2674,9 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
           ++pressure_blocked;
           continue;
         }
-        if (mach_loop_gpr_color_available(&ranges, color_heads, next_colored,
-                                          present, v, color, &work)) {
+        if (mach_loop_gpr_color_available(m, &e->regalloc, &ranges, color_heads,
+                                          next_colored, present, v, color,
+                                          &work)) {
           chosen = color;
           break;
         }
@@ -7309,8 +7393,13 @@ static bool mach_store_value_preg(nyr_x64_mach_enc_t *e,
                                   const ny_x64_mem_addr_t *addr,
                                   const nyr_mach_operand_t *value,
                                   unsigned *preg_out) {
-  static const unsigned candidates[] = {11, 8,  9,  1,  2,  6, 7,
-                                        3,  12, 13, 14, 15, 0, 10};
+  /*
+   * Prefer the three reserved non-loop-home scratch registers {rax, r10, r11}.
+   * Since addr uses at most two registers (base and index), one of these three
+   * is always free without touching any caller-saved loop_gpr (r8/r9/rcx/rdx).
+   */
+  static const unsigned candidates[] = {0, 10, 11, 8,  9,  1,  2,
+                                        6, 7,  3,  12, 13, 14, 15};
   if (!e || !addr || !value || !preg_out)
     return false;
   /*
@@ -16057,9 +16146,27 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   if (!mach_build_block_entry_tables(e))
     return false;
   e->block_off = calloc(mach->block_len ? mach->block_len : 1, sizeof(size_t));
-  if (!e->block_off && mach->block_len)
+  e->block_has_branch_target =
+      calloc(mach->block_len ? mach->block_len : 1, sizeof(bool));
+  e->skip_block = calloc(mach->block_len ? mach->block_len : 1, sizeof(bool));
+  if ((!e->block_off || !e->block_has_branch_target || !e->skip_block) &&
+      mach->block_len)
     return mach_err(e, "x64 machine form encode: OOM");
+  for (size_t i = 0; i < mach->inst_len; ++i) {
+    const nyr_mach_inst_t *ti = &mach->insts[i];
+    if ((ti->opcode == NYR_MACH_BR || ti->opcode == NYR_MACH_BR_IF) &&
+        ti->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+        ti->src1.as.block_index < mach->block_len)
+      e->block_has_branch_target[ti->src1.as.block_index] = true;
+  }
   for (size_t bi = 0; bi < mach->block_len; ++bi) {
+    const nyr_mach_block_t *blk = &mach->blocks[bi];
+    if (e->skip_block && e->skip_block[bi]) {
+      e->block_off[bi] = e->code.len;
+      for (size_t n = 0; n < blk->inst_count; ++n)
+        e->inst_offsets[blk->first_inst + n] = e->code.len;
+      continue;
+    }
     e->last_home_store_end = 0; /* A predecessor may bypass the prior store. */
     e->cur_block = bi;
     e->cur_block_valid = true;
@@ -16067,7 +16174,6 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         !mach_emit_align_nops(e, e->block_align[bi]))
       return false;
     e->block_off[bi] = e->code.len;
-    const nyr_mach_block_t *blk = &mach->blocks[bi];
     if (e->vreg_addr_feed_stamp && e->inst_feeds_block_addr) {
       size_t bend = blk->first_inst + blk->inst_count;
       if (bend > mach->inst_len)
@@ -16132,6 +16238,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     e->pending_frame_valid = false;
     mach_r10_index_invalidate(e);
     e->fused_jcc = 0; /* no flags-only CMP pending across a block edge */
+    e->flags_sz_vreg = -1;
     e->cur_inst = blk->first_inst;
     /*
      * Ordinary register residency is a runtime-predecessor property. Carried
@@ -16185,6 +16292,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       }
     }
     for (size_t n = 0; n < blk->inst_count; ++n) {
+      int prev_flags_sz_vreg = e->flags_sz_vreg;
+      e->flags_sz_vreg = -1;
       e->cur_inst = blk->first_inst + n;
       e->pending_rax_valid = false;
       e->inst_offsets[e->cur_inst] = e->code.len;
@@ -17417,23 +17526,43 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          ? mach_vreg_fpreg(e, in->dst.as.reg)
                          : -1;
           unsigned d = dreg >= 0 ? (unsigned)dreg : 0;
-          int preg = in->src0.kind == NYR_MACH_OPERAND_VREG
-                         ? mach_vreg_preg(e, in->src0.as.reg)
-                         : -1;
-          unsigned src = preg >= 0 ? (unsigned)preg : 0;
-          if (preg < 0 && !mach_load_op_rax(e, &in->src0))
-            return false;
-          if (e->vex) {
-            if (!mach_vex(e, 0, false, d, 0, d, d, 0x57) ||
-                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7))) ||
-                !mach_vex(e, 3, true, d, 0, src, d, 0x2a) ||
-                !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7))))
+          bool src_is_zero =
+              (in->src0.kind == NYR_MACH_OPERAND_IMM && in->src0.as.imm == 0) ||
+              (in->src0.kind == NYR_MACH_OPERAND_VREG && imm_fold &&
+               imm_fold_known && in->src0.as.reg < mach->vreg_len &&
+               imm_fold_known[in->src0.as.reg] &&
+               imm_fold[in->src0.as.reg] == 0);
+          if (src_is_zero) {
+            if (e->vex) {
+              if (!mach_vex(e, 0, false, d, 0, d, d, 0x57) ||
+                  !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7))))
+                return false;
+            } else if (!mach_rex(e, false, d >= 8, false, d >= 8) ||
+                       !mach_u8(e, 0x0f) || !mach_u8(e, 0x57) ||
+                       !mach_u8(e,
+                                (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7)))) {
               return false;
-          } else if (!mach_u8(e, 0xf2) ||
-                     !mach_rex(e, true, dreg >= 8, false, src >= 8) ||
-                     !mach_u8(e, 0x0f) || !mach_u8(e, 0x2a) ||
-                     !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7)))) {
-            return false;
+            }
+          } else {
+            int preg = in->src0.kind == NYR_MACH_OPERAND_VREG
+                           ? mach_vreg_preg(e, in->src0.as.reg)
+                           : -1;
+            unsigned src = preg >= 0 ? (unsigned)preg : 0;
+            if (preg < 0 && !mach_load_op_rax(e, &in->src0))
+              return false;
+            if (e->vex) {
+              if (!mach_vex(e, 0, false, d, 0, d, d, 0x57) ||
+                  !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (d & 7))) ||
+                  !mach_vex(e, 3, true, d, 0, src, d, 0x2a) ||
+                  !mach_u8(e, (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7))))
+                return false;
+            } else if (!mach_u8(e, 0xf2) ||
+                       !mach_rex(e, true, dreg >= 8, false, src >= 8) ||
+                       !mach_u8(e, 0x0f) || !mach_u8(e, 0x2a) ||
+                       !mach_u8(e,
+                                (unsigned)(0xc0 | ((d & 7) << 3) | (src & 7)))) {
+              return false;
+            }
           }
           if (dreg >= 0) {
             if (e->fp_color_seeded)
@@ -18377,6 +18506,13 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 if (!mach_mov_preg_preg(e, dp, ap) ||
                     !mach_alu_preg_imm(e, in->opcode, dp, fold))
                   return false;
+                if (((in->opcode == NYR_MACH_ADD ||
+                      in->opcode == NYR_MACH_SUB ||
+                      in->opcode == NYR_MACH_OR ||
+                      in->opcode == NYR_MACH_XOR) &&
+                     fold != 0) ||
+                    (in->opcode == NYR_MACH_AND && fold != -1))
+                  e->flags_sz_vreg = (int)in->dst.as.reg;
                 emitted = true;
               }
             } else if (in->src1.kind == NYR_MACH_OPERAND_VREG) {
@@ -18413,6 +18549,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   if (rhs >= 0) {
                     if (!mach_alu_preg_preg(e, in->opcode, dp, rhs))
                       return false;
+                    if (in->opcode == NYR_MACH_ADD ||
+                        in->opcode == NYR_MACH_SUB ||
+                        in->opcode == NYR_MACH_AND ||
+                        in->opcode == NYR_MACH_OR ||
+                        in->opcode == NYR_MACH_XOR)
+                      e->flags_sz_vreg = (int)in->dst.as.reg;
                     emitted = true;
                   }
                 }
@@ -19555,12 +19697,49 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * current stack home; reading its home as a memory divisor can alias
          * a reused slot and turn `i % 8` into `i % i`.  R10 is reserved as an
          * encoder scratch and is not an allocatable color.
+         *
+         * BypassSlowDivision: when both operands fit in uint32
+         * (((uint64_t)rax | (uint64_t)r10) >> 32 == 0), signed i64 div/mod
+         * equals unsigned u32 `div r10d` (2-3x faster than 64-bit `idiv r10`),
+         * zero-extends eax/edx to rax/rdx, and `shr rdx, 32` already leaves
+         * rdx == 0 on the fast path.
          */
         if (!mach_load_op_rax(e, &in->src1) || !mach_mov_reg_rax(e, 10) ||
             !mach_load_op_rax(e, &in->src0) ||
             !mach_flush_pregs_to_home(e, (1u << 0) | (1u << 1) | (1u << 2) |
                                              (1u << 8) | (1u << 9) |
                                              (1u << 10)) ||
+            /*
+             * mov rdx, rax
+             */
+            !mach_rex(e, true, false, false, false) || !mach_u8(e, 0x89) ||
+            !mach_u8(e, 0xc2) ||
+            /*
+             * or rdx, r10
+             */
+            !mach_rex(e, true, true, false, false) || !mach_u8(e, 0x09) ||
+            !mach_u8(e, 0xd2) ||
+            /*
+             * shr rdx, 32
+             */
+            !mach_rex(e, true, false, false, false) || !mach_u8(e, 0xc1) ||
+            !mach_u8(e, 0xea) || !mach_u8(e, 32) ||
+            /*
+             * jnz +5 (.slow64)
+             */
+            !mach_u8(e, 0x75) || !mach_u8(e, 0x05) ||
+            /*
+             * div r10d
+             */
+            !mach_rex(e, false, false, false, true) || !mach_u8(e, 0xf7) ||
+            !mach_u8(e, 0xf2) ||
+            /*
+             * jmp +5 (.done)
+             */
+            !mach_u8(e, 0xeb) || !mach_u8(e, 0x05) ||
+            /*
+             * .slow64: cqo; idiv r10
+             */
             !mach_rex(e, true, false, false, false) || !mach_u8(e, 0x99) ||
             !mach_rex(e, true, false, false, true) || !mach_u8(e, 0xf7) ||
             !mach_u8(e, 0xfa))
@@ -19741,7 +19920,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           const char *env = getenv("NYTRIX_NO_SELECT_REG");
           select_reg_disabled = env && *env && strcmp(env, "0") != 0;
         }
-        if (fused_test_src < 0 && !select_reg_disabled && true_preg >= 0 &&
+        int64_t select_true_imm = 0;
+        bool select_true_is_imm =
+            true_preg < 0 &&
+            mach_select_cmp_rhs_imm(e, &in->src1, &select_true_imm);
+        if (fused_test_src < 0 && !select_reg_disabled &&
+            (true_preg >= 0 || select_true_is_imm) &&
             in->src0.kind == NYR_MACH_OPERAND_VREG &&
             in->src2.kind == NYR_MACH_OPERAND_VREG &&
             in->dst.kind == NYR_MACH_OPERAND_VREG &&
@@ -19751,10 +19935,17 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           int cond_preg = mach_vreg_preg(e, in->src0.as.reg);
           int false_preg = mach_vreg_preg(e, in->src2.as.reg);
           int result_preg = mach_vreg_def_preg(e, in->dst.as.reg);
-          true_preg = mach_vreg_preg(e, in->src1.as.reg);
+          if (!select_true_is_imm)
+            true_preg = mach_vreg_preg(e, in->src1.as.reg);
           if (cond_preg >= 0 && false_preg >= 0 && result_preg >= 0 &&
-              true_preg >= 0 && cond_preg != 10 && false_preg != 10 &&
-              true_preg != 10) {
+              (true_preg >= 0 || select_true_is_imm) && cond_preg != 10 &&
+              false_preg != 10 && result_preg != 10 && true_preg != 10) {
+            if (select_true_is_imm) {
+              if (!mach_mov_preg_imm(e, 10, select_true_imm))
+                return false;
+              mach_r10_index_invalidate(e);
+              true_preg = 10;
+            }
             bool ne = true;
             int other_preg = true_preg;
             if (!mach_rex(e, true, cond_preg >= 8, false, cond_preg >= 8) ||
@@ -19974,6 +20165,22 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (!mach_is_i64(mach, &in->src0))
           return mach_err(e, "x64 machine form encode: unsupported cmp type");
+        if (fuse_branch && in->src0.kind == NYR_MACH_OPERAND_VREG &&
+            (int)in->src0.as.reg == prev_flags_sz_vreg) {
+          int64_t imm = 0;
+          if (mach_operand_const_i64(e, &in->src1, &imm) && imm == 0) {
+            unsigned char sz_jcc =
+                in->condition == NYR_MACH_COND_EQ   ? 0x84
+                : in->condition == NYR_MACH_COND_NE ? 0x85
+                : in->condition == NYR_MACH_COND_LT ? 0x88
+                : in->condition == NYR_MACH_COND_GE ? 0x89
+                                                    : 0;
+            if (sz_jcc) {
+              e->fused_jcc = sz_jcc;
+              break;
+            }
+          }
+        }
         bool direct_cmp = false;
         if (in->src0.kind == NYR_MACH_OPERAND_VREG) {
           int lhs = mach_vreg_preg(e, in->src0.as.reg);
@@ -20102,7 +20309,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         if (!mach_emit_branch_to(e, in->src1.as.block_index, 0))
           return false;
         break;
-      case NYR_MACH_BR_IF:
+      case NYR_MACH_BR_IF: {
         /*
          * XMM/vector values are caller-saved and must be materialized before
          * either branch edge. A resident GPR condition can be tested
@@ -20112,6 +20319,65 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             !mach_prepare_vector_branch(e))
           return false;
         mach_rax_invalidate(e);
+        /*
+         * Invert `jcc bi+1; jmp other` (or cross-block `jcc bi+2` over an
+         * unreferenced fallthrough block `bi+1` whose only instruction is
+         * `jmp other`) into `jncc other` falling through to the true target.
+         * Eliminates an unconditional jump and double-branch overhead on every
+         * loop header and single-arm `if` diamond.
+         */
+        bool invert_fallthrough = false;
+        bool skip_next_inst = false;
+        uint32_t branch_target = in->src1.as.block_index;
+        if (n + 2 == blk->inst_count &&
+            in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+            in->src1.as.block_index == bi + 1) {
+          const nyr_mach_inst_t *next_in =
+              &mach->insts[blk->first_inst + n + 1];
+          if (next_in->opcode == NYR_MACH_BR &&
+              next_in->src1.kind == NYR_MACH_OPERAND_BLOCK) {
+            invert_fallthrough = true;
+            skip_next_inst = true;
+            branch_target = next_in->src1.as.block_index;
+          }
+        } else if (n + 1 == blk->inst_count &&
+                   in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+                   bi + 2 < mach->block_len &&
+                   in->src1.as.block_index == bi + 2 &&
+                   e->block_has_branch_target &&
+                   !e->block_has_branch_target[bi + 1] && e->skip_block) {
+          const nyr_mach_block_t *fall_blk = &mach->blocks[bi + 1];
+          const nyr_mach_inst_t *fall_br = NULL;
+          bool only_br = true;
+          for (size_t fi = 0; fi < fall_blk->inst_count; ++fi) {
+            const nyr_mach_inst_t *fin =
+                &mach->insts[fall_blk->first_inst + fi];
+            if (fin->opcode == NYR_MACH_NOP)
+              continue;
+            if (!fall_br && fin->opcode == NYR_MACH_COPY && !fin->narrow32 &&
+                fin->dst.kind == NYR_MACH_OPERAND_VREG &&
+                fin->src0.kind == NYR_MACH_OPERAND_VREG &&
+                mach_is_i64(mach, &fin->dst) && mach_is_i64(mach, &fin->src0) &&
+                e->loop_gpr && fin->dst.as.reg < mach->vreg_len &&
+                fin->src0.as.reg < mach->vreg_len &&
+                e->loop_gpr[fin->dst.as.reg] >= 0 &&
+                e->loop_gpr[fin->dst.as.reg] == e->loop_gpr[fin->src0.as.reg] &&
+                !mach_vreg_requires_home_after_def(e, fin->dst.as.reg))
+              continue;
+            if (!fall_br && fin->opcode == NYR_MACH_BR &&
+                fin->src1.kind == NYR_MACH_OPERAND_BLOCK) {
+              fall_br = fin;
+            } else {
+              only_br = false;
+              break;
+            }
+          }
+          if (only_br && fall_br) {
+            invert_fallthrough = true;
+            branch_target = fall_br->src1.as.block_index;
+            e->skip_block[bi + 1] = true;
+          }
+        }
         if (e->fused_jcc) {
           /*
            * Flags-fused: the adjacent CMP left RFLAGS live, so branch on the
@@ -20120,7 +20386,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
            */
           unsigned char jcc = e->fused_jcc;
           e->fused_jcc = 0;
-          if (!mach_emit_branch_to(e, in->src1.as.block_index, jcc))
+          if (invert_fallthrough) {
+            jcc ^= 1u;
+            if (skip_next_inst)
+              ++n;
+          }
+          if (!mach_emit_branch_to(e, branch_target, jcc))
             return false;
           break;
         }
@@ -20136,26 +20407,30 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             return false;
           condition_reg = mach_vreg_preg(e, in->src0.as.reg);
         }
+        unsigned char nz_jcc = invert_fallthrough ? 0x84 : 0x85;
+        if (skip_next_inst)
+          ++n;
         if (condition_reg >= 0) {
           /*
-           * testq %reg, %reg; jne target
+           * testq %reg, %reg; jne/je target
            */
           unsigned reg = (unsigned)condition_reg;
           if (!mach_rex(e, true, reg >= 8, false, reg >= 8) ||
               !mach_u8(e, 0x85) ||
               !mach_u8(e, 0xc0 | ((reg & 7) << 3) | (reg & 7)) ||
-              !mach_emit_branch_to(e, in->src1.as.block_index, 0x85))
+              !mach_emit_branch_to(e, branch_target, nz_jcc))
             return false;
           break;
         }
         /*
-         * cmpq $0, mem; jne target
+         * cmpq $0, mem; jne/je target
          */
         if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0x83) ||
             !mach_rbp_disp(e, 7, a) || !mach_u8(e, 0x00) ||
-            !mach_emit_branch_to(e, in->src1.as.block_index, 0x85))
+            !mach_emit_branch_to(e, branch_target, nz_jcc))
           return false;
         break;
+      }
       case NYR_MACH_CALL: {
         bool direct_call =
             in->src0.kind == NYR_MACH_OPERAND_SYMBOL && in->src0.as.symbol;

@@ -1410,200 +1410,334 @@ int64_t rt_ptr_sub(int64_t ptr, int64_t offset) {
  */
 int64_t rt_ptr_add_i64(int64_t ptr, int64_t offset) { return ptr + offset; }
 int64_t rt_ptr_sub_i64(int64_t ptr, int64_t offset) { return ptr - offset; }
-typedef struct raw_ptr_node_slab raw_ptr_node_slab_t;
-
-typedef struct raw_ptr_node {
+/*
+ * Raw pointer registry:
+ *   Fast path (16-byte aligned allocations with 1 <= size <= 4096):
+ *     3-level radix tree indexed by 4 KiB page number, mapping each active
+ *     page to a 512-byte uint16_t[256] array (one exact byte-size slot per
+ *     16-byte aligned address), fronted by a 16-entry L1 direct-mapped page
+ *     cache. Adjacent malloc/calloc blocks hit the same cache line with zero
+ *     hashing, zero probing, zero rehashing, and zero linked lists.
+ *   Cold fallback (size == 0, size > 4096, unaligned, or >48-bit VA):
+ *     Compact open-addressed hash table with backward-shift deletion.
+ */
+typedef struct raw_ptr_slot {
   uintptr_t ptr;
   size_t size;
-  struct raw_ptr_node *next;
-  struct raw_ptr_node *range_prev;
-  struct raw_ptr_node *range_next;
-  raw_ptr_node_slab_t *slab;
-} raw_ptr_node_t;
+} raw_ptr_slot_t;
 
-/*
- * Keep lookup chains short for the several-hundred-thousand live raw blocks,
- * but keep the table itself cache-resident: at 1<<18 the bucket array spans
- * 2 MiB and every register/unregister pair missed the whole cache hierarchy,
- * which dominated allocation-heavy programs (gcbench spent 42% of its cycles
- * there). 1<<16 spans 512 KiB, stays in L2, and still averages about one node
- * per bucket for a few hundred thousand live blocks.
- */
-#define RAW_PTR_HASH_BUCKETS (1u << 16)
-#define RAW_PTR_SLAB_CAPACITY 256u
-struct raw_ptr_node_slab {
-  raw_ptr_node_slab_t *free_prev;
-  raw_ptr_node_slab_t *free_next;
-  raw_ptr_node_t *free_nodes;
-  size_t free_count;
-  bool in_arena;
-  raw_ptr_node_t nodes[RAW_PTR_SLAB_CAPACITY];
-};
+#define RAW_PTR_FAST_MAX_SIZE 4096u
+#define RAW_PTR_PAGE_SLOTS 256u
+#define RAW_PTR_RADIX_BITS 12u
+#define RAW_PTR_RADIX_SIZE (1u << RAW_PTR_RADIX_BITS)
+#define RAW_PTR_RADIX_MASK (RAW_PTR_RADIX_SIZE - 1u)
+#define RAW_PTR_PAGE_CACHE_SIZE 16u
+#define RAW_PTR_PAGE_ARENA_BYTES ((size_t)2u << 20)
+#define RAW_PTR_COLD_INITIAL_CAP 64u
 
-/*
- * Slabs are carved from 8 MiB anonymous mappings advised for transparent
- * huge pages. A program holding a few hundred thousand raw blocks keeps
- * about as many nodes; as separate malloc'd slabs they faulted in 4 KiB at a
- * time (gcbench: 3,300 of its 10,800 page faults). Arena slabs are never
- * returned to the system; an empty one stays on the free list.
- */
-#define RAW_PTR_ARENA_BYTES ((size_t)8 << 20)
-static unsigned char *g_raw_ptr_arena_cur = NULL;
-static unsigned char *g_raw_ptr_arena_end = NULL;
+typedef struct raw_ptr_l2 {
+  uint16_t *pages[RAW_PTR_RADIX_SIZE];
+} raw_ptr_l2_t;
+
+typedef struct raw_ptr_l1 {
+  raw_ptr_l2_t *l2[RAW_PTR_RADIX_SIZE];
+} raw_ptr_l1_t;
+
+typedef struct raw_ptr_page_cache_entry {
+  uintptr_t page;
+  uint16_t *sizes;
+} raw_ptr_page_cache_entry_t;
 
 static atomic_flag g_raw_ptr_lock = ATOMIC_FLAG_INIT;
-static raw_ptr_node_t *g_raw_ptr_table[RAW_PTR_HASH_BUCKETS] = {0};
-static raw_ptr_node_t *g_raw_ptr_ranges = NULL;
-static raw_ptr_node_slab_t *g_raw_ptr_free_slabs = NULL;
-static size_t g_raw_ptr_slab_count = 0;
+static raw_ptr_l1_t *g_raw_ptr_l0[RAW_PTR_RADIX_SIZE];
+static raw_ptr_page_cache_entry_t g_raw_ptr_page_cache[RAW_PTR_PAGE_CACHE_SIZE];
+static unsigned char *g_raw_ptr_page_arena_cur = NULL;
+static unsigned char *g_raw_ptr_page_arena_end = NULL;
 
-static inline void raw_ptr_lock(void) {
+static raw_ptr_slot_t *g_raw_cold_slots = NULL;
+static size_t g_raw_cold_cap = 0;
+static size_t g_raw_cold_count = 0;
+static uint32_t g_raw_cold_shift = 0;
+static uintptr_t g_raw_cold_range_min = UINTPTR_MAX;
+static uintptr_t g_raw_cold_range_max = 0;
+
+static inline bool raw_ptr_lock(void) {
+  if (__builtin_expect(
+          atomic_load_explicit(&g_rt_ever_multithreaded, memory_order_relaxed) ==
+              0,
+          1))
+    return false;
   while (atomic_flag_test_and_set_explicit(&g_raw_ptr_lock,
                                            memory_order_acquire)) {
   }
+  return true;
 }
 
-static inline void raw_ptr_unlock(void) {
-  atomic_flag_clear_explicit(&g_raw_ptr_lock, memory_order_release);
+static inline void raw_ptr_unlock(bool locked) {
+  if (__builtin_expect(locked, 0))
+    atomic_flag_clear_explicit(&g_raw_ptr_lock, memory_order_release);
 }
 
-static inline size_t raw_ptr_bucket(uintptr_t p) {
-  return ((p >> 4) ^ (p >> 12)) & (RAW_PTR_HASH_BUCKETS - 1);
+static inline bool raw_ptr_fast_eligible(uintptr_t p, size_t size) {
+  return (p & 15u) == 0 && size >= 1u && size <= RAW_PTR_FAST_MAX_SIZE &&
+         ((p >> 12) >> (RAW_PTR_RADIX_BITS * 3u)) == 0;
 }
 
-/*
- * Caller holds g_raw_ptr_lock.
- */
-static void raw_ptr_range_insert(raw_ptr_node_t *node) {
-  node->range_prev = NULL;
-  node->range_next = g_raw_ptr_ranges;
-  if (g_raw_ptr_ranges)
-    g_raw_ptr_ranges->range_prev = node;
-  g_raw_ptr_ranges = node;
-}
-
-/*
- * Caller holds g_raw_ptr_lock.
- */
-static void raw_ptr_range_remove(raw_ptr_node_t *node) {
-  if (node->range_prev)
-    node->range_prev->range_next = node->range_next;
-  else if (g_raw_ptr_ranges == node)
-    g_raw_ptr_ranges = node->range_next;
-  if (node->range_next)
-    node->range_next->range_prev = node->range_prev;
-  node->range_prev = NULL;
-  node->range_next = NULL;
-}
-
-/*
- * Caller holds g_raw_ptr_lock.
- */
-static void raw_ptr_slab_remove_free(raw_ptr_node_slab_t *slab) {
-  if (slab->free_prev)
-    slab->free_prev->free_next = slab->free_next;
-  else
-    g_raw_ptr_free_slabs = slab->free_next;
-  if (slab->free_next)
-    slab->free_next->free_prev = slab->free_prev;
-  slab->free_prev = NULL;
-  slab->free_next = NULL;
-}
-
-/*
- * Caller holds g_raw_ptr_lock.
- */
-static void raw_ptr_slab_add_free(raw_ptr_node_slab_t *slab) {
-  slab->free_prev = NULL;
-  slab->free_next = g_raw_ptr_free_slabs;
-  if (g_raw_ptr_free_slabs)
-    g_raw_ptr_free_slabs->free_prev = slab;
-  g_raw_ptr_free_slabs = slab;
-}
-
-/*
- * Caller holds g_raw_ptr_lock.
- */
-static raw_ptr_node_t *raw_ptr_node_acquire(void) {
-  raw_ptr_node_slab_t *slab = g_raw_ptr_free_slabs;
-  if (!slab) {
-    bool in_arena = false;
+static uint16_t *raw_ptr_page_alloc_sizes(void) {
+  size_t bytes = RAW_PTR_PAGE_SLOTS * sizeof(uint16_t);
 #if !defined(_WIN32) && defined(MAP_ANONYMOUS)
-    size_t slab_bytes = (sizeof(*slab) + 63u) & ~(size_t)63u;
-    if ((size_t)(g_raw_ptr_arena_end - g_raw_ptr_arena_cur) < slab_bytes) {
-      void *m = mmap(NULL, RAW_PTR_ARENA_BYTES, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (m != MAP_FAILED) {
+  if ((size_t)(g_raw_ptr_page_arena_end - g_raw_ptr_page_arena_cur) < bytes) {
+    void *m = mmap(NULL, RAW_PTR_PAGE_ARENA_BYTES, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m != MAP_FAILED) {
 #if defined(MADV_HUGEPAGE)
-        (void)madvise(m, RAW_PTR_ARENA_BYTES, MADV_HUGEPAGE);
+      (void)madvise(m, RAW_PTR_PAGE_ARENA_BYTES, MADV_HUGEPAGE);
 #endif
-        g_raw_ptr_arena_cur = (unsigned char *)m;
-        g_raw_ptr_arena_end = (unsigned char *)m + RAW_PTR_ARENA_BYTES;
-      }
+      g_raw_ptr_page_arena_cur = (unsigned char *)m;
+      g_raw_ptr_page_arena_end = (unsigned char *)m + RAW_PTR_PAGE_ARENA_BYTES;
     }
-    if ((size_t)(g_raw_ptr_arena_end - g_raw_ptr_arena_cur) >= slab_bytes) {
-      slab = (raw_ptr_node_slab_t *)(void *)g_raw_ptr_arena_cur;
-      g_raw_ptr_arena_cur += slab_bytes;
-      in_arena = true;
-    }
-#endif
-    if (!slab)
-      slab = (raw_ptr_node_slab_t *)malloc(sizeof(*slab));
-    if (!slab)
-      return NULL;
-    slab->in_arena = in_arena;
-    slab->free_prev = NULL;
-    slab->free_next = NULL;
-    slab->free_nodes = NULL;
-    slab->free_count = RAW_PTR_SLAB_CAPACITY;
-    for (size_t i = 0; i < RAW_PTR_SLAB_CAPACITY; ++i) {
-      raw_ptr_node_t *node = &slab->nodes[i];
-      node->slab = slab;
-      node->next = slab->free_nodes;
-      slab->free_nodes = node;
-    }
-    raw_ptr_slab_add_free(slab);
-    ++g_raw_ptr_slab_count;
   }
+  if ((size_t)(g_raw_ptr_page_arena_end - g_raw_ptr_page_arena_cur) >= bytes) {
+    uint16_t *res = (uint16_t *)(void *)g_raw_ptr_page_arena_cur;
+    g_raw_ptr_page_arena_cur += bytes;
+    return res;
+  }
+#endif
+  return (uint16_t *)calloc(RAW_PTR_PAGE_SLOTS, sizeof(uint16_t));
+}
 
-  raw_ptr_node_t *node = slab->free_nodes;
-  slab->free_nodes = node->next;
-  --slab->free_count;
-  if (slab->free_count == 0)
-    raw_ptr_slab_remove_free(slab);
-  return node;
+static inline uint16_t *raw_ptr_page_find(uintptr_t page) {
+  if (__builtin_expect((page >> (RAW_PTR_RADIX_BITS * 3u)) != 0, 0))
+    return NULL;
+  raw_ptr_page_cache_entry_t *ce =
+      &g_raw_ptr_page_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
+  if (__builtin_expect(ce->page == page && ce->sizes != NULL, 1))
+    return ce->sizes;
+  size_t i0 = (size_t)((page >> (RAW_PTR_RADIX_BITS * 2u)) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l1_t *l1 = g_raw_ptr_l0[i0];
+  if (!l1)
+    return NULL;
+  size_t i1 = (size_t)((page >> RAW_PTR_RADIX_BITS) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l2_t *l2 = l1->l2[i1];
+  if (!l2)
+    return NULL;
+  uint16_t *sizes = l2->pages[(size_t)(page & RAW_PTR_RADIX_MASK)];
+  if (sizes) {
+    ce->page = page;
+    ce->sizes = sizes;
+  }
+  return sizes;
+}
+
+static inline uint16_t *raw_ptr_page_get_or_alloc(uintptr_t page) {
+  raw_ptr_page_cache_entry_t *ce =
+      &g_raw_ptr_page_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
+  if (__builtin_expect(ce->page == page && ce->sizes != NULL, 1))
+    return ce->sizes;
+  size_t i0 = (size_t)((page >> (RAW_PTR_RADIX_BITS * 2u)) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l1_t *l1 = g_raw_ptr_l0[i0];
+  if (__builtin_expect(!l1, 0)) {
+    l1 = (raw_ptr_l1_t *)calloc(1, sizeof(*l1));
+    if (!l1)
+      return NULL;
+    g_raw_ptr_l0[i0] = l1;
+  }
+  size_t i1 = (size_t)((page >> RAW_PTR_RADIX_BITS) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l2_t *l2 = l1->l2[i1];
+  if (__builtin_expect(!l2, 0)) {
+    l2 = (raw_ptr_l2_t *)calloc(1, sizeof(*l2));
+    if (!l2)
+      return NULL;
+    l1->l2[i1] = l2;
+  }
+  size_t i2 = (size_t)(page & RAW_PTR_RADIX_MASK);
+  uint16_t *sizes = l2->pages[i2];
+  if (__builtin_expect(!sizes, 0)) {
+    sizes = raw_ptr_page_alloc_sizes();
+    if (!sizes)
+      return NULL;
+    l2->pages[i2] = sizes;
+  }
+  ce->page = page;
+  ce->sizes = sizes;
+  return sizes;
+}
+
+static inline size_t raw_cold_hash(uintptr_t p, uint32_t shift) {
+  uint64_t h = (uint64_t)p;
+  h ^= h >> 16;
+  return (size_t)((h * UINT64_C(11400714819323198485)) >> shift);
+}
+
+static uint32_t raw_cold_shift_for_cap(size_t cap) {
+  uint32_t bits = 0;
+  while (((size_t)1u << bits) < cap)
+    ++bits;
+  return 64u - bits;
+}
+
+static bool raw_cold_grow(void) {
+  size_t new_cap =
+      g_raw_cold_cap ? (g_raw_cold_cap << 1) : RAW_PTR_COLD_INITIAL_CAP;
+  if (new_cap < g_raw_cold_cap)
+    return false;
+  raw_ptr_slot_t *new_slots =
+      (raw_ptr_slot_t *)calloc(new_cap, sizeof(raw_ptr_slot_t));
+  if (!new_slots)
+    return false;
+  uint32_t new_shift = raw_cold_shift_for_cap(new_cap);
+  size_t new_mask = new_cap - 1u;
+  for (size_t i = 0; i < g_raw_cold_cap; ++i) {
+    uintptr_t p = g_raw_cold_slots[i].ptr;
+    if (!p)
+      continue;
+    size_t idx = raw_cold_hash(p, new_shift);
+    while (new_slots[idx].ptr)
+      idx = (idx + 1u) & new_mask;
+    new_slots[idx] = g_raw_cold_slots[i];
+  }
+  free(g_raw_cold_slots);
+  g_raw_cold_slots = new_slots;
+  g_raw_cold_cap = new_cap;
+  g_raw_cold_shift = new_shift;
+  return true;
+}
+
+static inline void raw_cold_note_range(uintptr_t p, size_t size) {
+  if (!size)
+    return;
+  if (p < g_raw_cold_range_min)
+    g_raw_cold_range_min = p;
+  uintptr_t end =
+      (uintptr_t)size <= UINTPTR_MAX - p ? p + (uintptr_t)size : UINTPTR_MAX;
+  if (end > g_raw_cold_range_max)
+    g_raw_cold_range_max = end;
+}
+
+static bool raw_cold_remove(uintptr_t p, size_t *out_size) {
+  raw_ptr_slot_t *slots = g_raw_cold_slots;
+  if (!slots || g_raw_cold_count == 0)
+    return false;
+  size_t mask = g_raw_cold_cap - 1u;
+  uint32_t shift = g_raw_cold_shift;
+  size_t idx = raw_cold_hash(p, shift);
+  for (;;) {
+    uintptr_t cur = slots[idx].ptr;
+    if (!cur)
+      return false;
+    if (cur == p)
+      break;
+    idx = (idx + 1u) & mask;
+  }
+  if (out_size)
+    *out_size = slots[idx].size;
+  size_t hole = idx;
+  for (;;) {
+    idx = (idx + 1u) & mask;
+    uintptr_t next_p = slots[idx].ptr;
+    if (!next_p) {
+      slots[hole].ptr = 0;
+      slots[hole].size = 0;
+      break;
+    }
+    size_t home = raw_cold_hash(next_p, shift);
+    if (((idx - home) & mask) >= ((idx - hole) & mask)) {
+      slots[hole] = slots[idx];
+      hole = idx;
+    }
+  }
+  --g_raw_cold_count;
+  return true;
+}
+
+static void raw_cold_upsert(uintptr_t p, size_t size, bool fresh) {
+  if ((g_raw_cold_count + 1u) * 10u >= g_raw_cold_cap * 7u) {
+    if (!raw_cold_grow())
+      return;
+  }
+  raw_ptr_slot_t *slots = g_raw_cold_slots;
+  size_t mask = g_raw_cold_cap - 1u;
+  size_t idx = raw_cold_hash(p, g_raw_cold_shift);
+  if (fresh) {
+    while (slots[idx].ptr)
+      idx = (idx + 1u) & mask;
+    slots[idx].ptr = p;
+    slots[idx].size = size;
+    ++g_raw_cold_count;
+    raw_cold_note_range(p, size);
+    return;
+  }
+  for (;;) {
+    uintptr_t cur = slots[idx].ptr;
+    if (!cur) {
+      slots[idx].ptr = p;
+      slots[idx].size = size;
+      ++g_raw_cold_count;
+      raw_cold_note_range(p, size);
+      return;
+    }
+    if (cur == p) {
+      if (size > slots[idx].size) {
+        slots[idx].size = size;
+        raw_cold_note_range(p, size);
+      }
+      return;
+    }
+    idx = (idx + 1u) & mask;
+  }
 }
 
 static void raw_ptr_register(uintptr_t p, size_t size, bool fresh) {
   if (!p)
     return;
-  size_t b = raw_ptr_bucket(p);
-  raw_ptr_lock();
-  if (!fresh) {
-    for (raw_ptr_node_t *old = g_raw_ptr_table[b]; old; old = old->next) {
-      if (old->ptr == p) {
-        if (size > old->size) {
-          if (!old->size)
-            raw_ptr_range_insert(old);
-          old->size = size;
+  bool locked = raw_ptr_lock();
+  if (__builtin_expect(raw_ptr_fast_eligible(p, size), 1)) {
+    if (!fresh && g_raw_cold_count > 0) {
+      /*
+       * Preserve larger existing cold-table range if already registered.
+       */
+      size_t mask = g_raw_cold_cap - 1u;
+      size_t idx = raw_cold_hash(p, g_raw_cold_shift);
+      for (;;) {
+        uintptr_t cur = g_raw_cold_slots[idx].ptr;
+        if (!cur)
+          break;
+        if (cur == p) {
+          if (size > g_raw_cold_slots[idx].size) {
+            g_raw_cold_slots[idx].size = size;
+            raw_cold_note_range(p, size);
+          }
+          raw_ptr_unlock(locked);
+          return;
         }
-        raw_ptr_unlock();
-        return;
+        idx = (idx + 1u) & mask;
+      }
+    }
+    uint16_t *sizes = raw_ptr_page_get_or_alloc(p >> 12);
+    if (__builtin_expect(sizes != NULL, 1)) {
+      size_t slot = (size_t)((p & 4095u) >> 4);
+      if (fresh || size > sizes[slot])
+        sizes[slot] = (uint16_t)size;
+      raw_ptr_unlock(locked);
+      return;
+    }
+  }
+  if (!fresh && (p & 15u) == 0) {
+    uint16_t *sizes = raw_ptr_page_find(p >> 12);
+    if (sizes) {
+      size_t slot = (size_t)((p & 4095u) >> 4);
+      uint16_t existing = sizes[slot];
+      if (existing) {
+        if (size <= existing) {
+          raw_ptr_unlock(locked);
+          return;
+        }
+        sizes[slot] = 0;
       }
     }
   }
-  raw_ptr_node_t *node = raw_ptr_node_acquire();
-  if (node) {
-    node->ptr = p;
-    node->size = size;
-    node->next = g_raw_ptr_table[b];
-    node->range_prev = NULL;
-    node->range_next = NULL;
-    g_raw_ptr_table[b] = node;
-    if (size)
-      raw_ptr_range_insert(node);
-  }
-  raw_ptr_unlock();
+  raw_cold_upsert(p, size, fresh);
+  raw_ptr_unlock(locked);
 }
 
 void rt_raw_ptr_register(int64_t ptr) {
@@ -1614,69 +1748,101 @@ void rt_raw_ptr_register_range(int64_t ptr, size_t size) {
   raw_ptr_register((uintptr_t)ptr, size, false);
 }
 
-static bool raw_ptr_unregister(uintptr_t p) {
+static bool raw_ptr_unregister_sized(uintptr_t p, size_t *out_size) {
   if (!p)
     return false;
-  size_t b = raw_ptr_bucket(p);
-  raw_ptr_lock();
-  raw_ptr_node_t **slot = &g_raw_ptr_table[b];
-  raw_ptr_node_t *match = NULL;
-  raw_ptr_node_slab_t *empty_slab = NULL;
-  while (*slot && (*slot)->ptr != p)
-    slot = &(*slot)->next;
-  if (*slot)
-    match = *slot;
-  if (match) {
-    *slot = match->next;
-    if (match->size)
-      raw_ptr_range_remove(match);
-    raw_ptr_node_slab_t *slab = match->slab;
-    if (slab->free_count == 0)
-      raw_ptr_slab_add_free(slab);
-    match->next = slab->free_nodes;
-    slab->free_nodes = match;
-    ++slab->free_count;
-    if (slab->free_count == RAW_PTR_SLAB_CAPACITY && g_raw_ptr_slab_count > 1 &&
-        !slab->in_arena) {
-      raw_ptr_slab_remove_free(slab);
-      --g_raw_ptr_slab_count;
-      empty_slab = slab;
+  bool locked = raw_ptr_lock();
+  if (__builtin_expect((p & 15u) == 0, 1)) {
+    uint16_t *sizes = raw_ptr_page_find(p >> 12);
+    if (__builtin_expect(sizes != NULL, 1)) {
+      size_t slot = (size_t)((p & 4095u) >> 4);
+      uint16_t sz = sizes[slot];
+      if (__builtin_expect(sz != 0, 1)) {
+        sizes[slot] = 0;
+        if (out_size)
+          *out_size = sz;
+        raw_ptr_unlock(locked);
+        return true;
+      }
     }
   }
-  bool found = match != NULL;
-  raw_ptr_unlock();
-  if (empty_slab)
-    free(empty_slab);
+  bool found = raw_cold_remove(p, out_size);
+  raw_ptr_unlock(locked);
   return found;
+}
+
+static inline bool raw_ptr_unregister(uintptr_t p) {
+  return raw_ptr_unregister_sized(p, NULL);
 }
 
 bool rt_raw_ptr_unregister(int64_t ptr) {
   return raw_ptr_unregister((uintptr_t)ptr);
 }
 
+static bool raw_ptr_page_contains_interior(uintptr_t page, uintptr_t p,
+                                           size_t max_slot) {
+  uint16_t *sizes = raw_ptr_page_find(page);
+  if (!sizes)
+    return false;
+  uintptr_t page_base = page << 12;
+  for (size_t i = max_slot + 1u; i-- > 0;) {
+    uint16_t sz = sizes[i];
+    if (!sz)
+      continue;
+    uintptr_t base = page_base + (i << 4);
+    if (p >= base && p - base < (uintptr_t)sz)
+      return true;
+  }
+  return false;
+}
+
 bool rt_raw_ptr_registered(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
-  bool found = false;
-  size_t b = raw_ptr_bucket(p);
-  raw_ptr_lock();
-  for (raw_ptr_node_t *node = g_raw_ptr_table[b]; node; node = node->next) {
-    if (p == node->ptr) {
-      found = true;
-      break;
+  bool locked = raw_ptr_lock();
+  uintptr_t page = p >> 12;
+  size_t slot = (size_t)((p & 4095u) >> 4);
+  if ((p & 15u) == 0) {
+    uint16_t *sizes = raw_ptr_page_find(page);
+    if (sizes && sizes[slot] != 0) {
+      raw_ptr_unlock(locked);
+      return true;
     }
   }
-  if (!found) {
-    for (raw_ptr_node_t *node = g_raw_ptr_ranges; node;
-         node = node->range_next) {
-      if (p >= node->ptr && p - node->ptr < node->size) {
+  if (raw_ptr_page_contains_interior(page, p, slot) ||
+      (page > 0 && raw_ptr_page_contains_interior(page - 1u, p,
+                                                  RAW_PTR_PAGE_SLOTS - 1u))) {
+    raw_ptr_unlock(locked);
+    return true;
+  }
+  bool found = false;
+  if (g_raw_cold_slots && g_raw_cold_count > 0) {
+    size_t cap = g_raw_cold_cap;
+    size_t mask = cap - 1u;
+    size_t idx = raw_cold_hash(p, g_raw_cold_shift);
+    for (;;) {
+      uintptr_t cur = g_raw_cold_slots[idx].ptr;
+      if (!cur)
+        break;
+      if (cur == p) {
         found = true;
         break;
       }
+      idx = (idx + 1u) & mask;
+    }
+    if (!found && p >= g_raw_cold_range_min && p < g_raw_cold_range_max) {
+      for (size_t i = 0; i < cap; ++i) {
+        uintptr_t sp = g_raw_cold_slots[i].ptr;
+        size_t sz = g_raw_cold_slots[i].size;
+        if (sp && sz && p >= sp && p - sp < sz) {
+          found = true;
+          break;
+        }
+      }
     }
   }
-  raw_ptr_unlock();
+  raw_ptr_unlock(locked);
   return found;
 }
 
@@ -1684,16 +1850,30 @@ static bool rt_raw_ptr_is_allocation_base(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
-  bool found = false;
-  size_t b = raw_ptr_bucket(p);
-  raw_ptr_lock();
-  for (raw_ptr_node_t *node = g_raw_ptr_table[b]; node; node = node->next) {
-    if (p == node->ptr) {
-      found = node->size != 0;
-      break;
+  bool locked = raw_ptr_lock();
+  if ((p & 15u) == 0) {
+    uint16_t *sizes = raw_ptr_page_find(p >> 12);
+    if (sizes && sizes[(size_t)((p & 4095u) >> 4)] != 0) {
+      raw_ptr_unlock(locked);
+      return true;
     }
   }
-  raw_ptr_unlock();
+  bool found = false;
+  if (g_raw_cold_slots && g_raw_cold_count > 0) {
+    size_t mask = g_raw_cold_cap - 1u;
+    size_t idx = raw_cold_hash(p, g_raw_cold_shift);
+    for (;;) {
+      uintptr_t cur = g_raw_cold_slots[idx].ptr;
+      if (!cur)
+        break;
+      if (cur == p) {
+        found = g_raw_cold_slots[idx].size != 0;
+        break;
+      }
+      idx = (idx + 1u) & mask;
+    }
+  }
+  raw_ptr_unlock(locked);
   return found;
 }
 
@@ -1746,7 +1926,7 @@ int64_t rt_malloc_raw_i64(int64_t size) {
   void *p = malloc((size_t)n);
   if (!p)
     return 0;
-  rt_map_oracle_add((uintptr_t)p, (size_t)n);
+  rt_map_oracle_add_fast((uintptr_t)p, (size_t)n);
   /*
    * malloc cannot return the base of any still-live allocation. Skip the
    * duplicate scan used by the public registration API; this path owns a
@@ -1772,7 +1952,7 @@ int64_t rt_calloc_raw_i64(int64_t size) {
   void *p = calloc(1, (size_t)n);
   if (!p)
     return 0;
-  rt_map_oracle_add((uintptr_t)p, (size_t)n);
+  rt_map_oracle_add_fast((uintptr_t)p, (size_t)n);
   raw_ptr_register((uintptr_t)p, (size_t)n, true);
   return (int64_t)(uintptr_t)p;
 }
@@ -2087,8 +2267,12 @@ int64_t rt_free_raw(int64_t ptr) {
       return sh_release((uintptr_t)ptr) > 0;
     }
   }
-  if (raw_ptr_unregister((uintptr_t)ptr)) {
-    rt_oracle_free((void *)(uintptr_t)ptr);
+  size_t raw_size = 0;
+  if (raw_ptr_unregister_sized((uintptr_t)ptr, &raw_size)) {
+    if (raw_size > 0 && raw_size <= (RT_ORACLE_FORGET_MIN >> 1))
+      free((void *)(uintptr_t)ptr);
+    else
+      rt_oracle_free((void *)(uintptr_t)ptr);
     return 1;
   }
   int tbuf_release = rt_tbuf_release_handle(ptr);

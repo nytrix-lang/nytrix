@@ -9889,6 +9889,31 @@ static bool idiom_memset_ssa_candidate(const nyr_func_t *f, const int *defs,
   return ok;
 }
 
+static bool idiom_loop_is_nested(const nyr_cfg_t *cfg, size_t header) {
+  if (!cfg || header >= cfg->block_count)
+    return false;
+  bool *outer = malloc(cfg->block_count * sizeof(*outer));
+  if (!outer)
+    return false;
+  bool nested = false;
+  for (size_t h2 = 0; h2 < cfg->block_count && !nested; ++h2) {
+    if (h2 == header)
+      continue;
+    for (size_t pi = cfg->pred_offsets[h2];
+         pi < cfg->pred_offsets[h2 + 1] && !nested; ++pi) {
+      size_t p2 = cfg->pred_blocks[pi];
+      if (!nyr_cfg_is_backedge(cfg, p2, h2))
+        continue;
+      memset(outer, 0, cfg->block_count * sizeof(*outer));
+      if (nyr_cfg_natural_loop_blocks(cfg, p2, h2, outer, cfg->block_count) &&
+          outer[header])
+        nested = true;
+    }
+  }
+  free(outer);
+  return nested;
+}
+
 bool nyr_loop_memset(nyr_func_t *f) {
   if (!f || f->len == 0 || f->next_value <= 0)
     return true;
@@ -9918,6 +9943,16 @@ bool nyr_loop_memset(nyr_func_t *f) {
       nir_loop_memset_cand_t cand;
       if (!idiom_memset_candidate(f, defs, &cfg, p, h, &cand) &&
           !idiom_memset_ssa_candidate(f, defs, &cfg, p, h, &cand))
+        continue;
+      /*
+       * A small constant zero-init loop nested inside an enclosing loop is
+       * much better left for loop_unroll_ssa + RLE/SROA than turned into a
+       * rt_memset_raw call: the call clobbers all caller-saved registers across
+       * the outer loop and blocks store-to-load forwarding (e.g. mont64's
+       * 6-limb tbuf clear).
+       */
+      if (cand.limit <= 16 && cand.limit * cand.elem <= 128 &&
+          idiom_loop_is_nested(&cfg, h))
         continue;
       if (cand_count == cand_cap) {
         size_t new_cap = cand_cap ? cand_cap * 2 : 8;

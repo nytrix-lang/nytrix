@@ -319,7 +319,9 @@ static bool rt_map_oracle_mark_pages(uintptr_t s, uintptr_t e) {
       uintptr_t take = stop - page < room ? stop - page : room;
       uint64_t mask = take == 64u ? ~UINT64_C(0)
                                   : ((UINT64_C(1) << take) - 1u) << (bit & 63u);
-      atomic_fetch_or_explicit(&leaf[bit >> 6], mask, memory_order_relaxed);
+      if ((atomic_load_explicit(&leaf[bit >> 6], memory_order_relaxed) &
+           mask) != mask)
+        atomic_fetch_or_explicit(&leaf[bit >> 6], mask, memory_order_relaxed);
       page += take;
     }
   }

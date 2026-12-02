@@ -3893,6 +3893,9 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
     }
     if (b->options && b->options->debug_locals > 0 && l->type_name)
       (void)nyr_ir_func_debug_var_type(&b->nyir, l->slot, l->type_name);
+    int pre_store_list_len =
+        (l->is_list && l->list_len_slot >= 0) ? nyr_peek_list_len_fact(b, val)
+                                              : -1;
     if (!nyr_store_local_value(b, l->slot, val))
       return false;
     /* A local list keeps its current logical length in a companion slot for
@@ -3902,7 +3905,9 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
      * returned pointer.  Seed it from a known fact when available, otherwise
      * read the length from the actual sequence value. */
     if (l->is_list && l->list_len_slot >= 0) {
-      int list_len = nyr_peek_list_len_fact(b, val);
+      int list_len =
+          pre_store_list_len >= 0 ? pre_store_list_len
+                                  : nyr_peek_list_len_fact(b, val);
       /* `append(xs, value)` mutates xs and the builtin call lowering updates
        * xs' companion length slot from the same proven post-append value.
        * Reuse that value when the assignment simply writes the returned
