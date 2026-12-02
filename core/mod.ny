@@ -21,7 +21,7 @@
 ;; Use aliases when a flat export surface would hide its owner, for example
 ;; `use core.str as str`. Recoverable failures are explicit values;
 ;; compiler diagnostics handle invalid Nytrix programs.
-module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
+module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, format_spec, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
 use core.primitives
 use core.reflect as core_ref
 use core.dict
@@ -1094,6 +1094,156 @@ fn from_int(int v) int {
 fn to_str(any v) str {
    "Converts `v` to a string."
    core_ref.to_str(v)
+}
+
+fn _fmt_spec_digits(int q, int width) str {
+   ;; Decimal digits of q >= 0, left-padded with zeros to `width`.
+   mut out = to_str(q)
+   while out.len < width { out = "0" + out }
+   out
+}
+
+fn _fmt_spec_group(str digits, str sep) str {
+   if sep.len == 0 || digits.len <= 3 { return digits }
+   mut out = ""
+   mut i = 0
+   def n = digits.len
+   while i < n {
+      if i > 0 && (n - i) % 3 == 0 { out = out + sep }
+      out = out + core_str.str_slice(digits, i, i + 1)
+      i += 1
+   }
+   out
+}
+
+fn _fmt_spec_radix(int v, int base, bool upper) str {
+   if v == 0 { return "0" }
+   def chars = upper ? "0123456789ABCDEF" : "0123456789abcdef"
+   mut out = ""
+   mut x = v
+   while x > 0 {
+      out = core_str.str_slice(chars, x % base, x % base + 1) + out
+      x = x / base
+   }
+   out
+}
+
+;; Fixed-point digits of |v| rounded half-up to `prec` places.
+fn _fmt_spec_fixed(f64 a, int prec, str group) str {
+   mut scale = 1.0
+   mut k = 0
+   while k < prec { scale = scale * 10.0  k += 1 }
+   def scaled = a * scale + 0.5
+   if scaled >= 4.0e18 { return core_str.to_fixed(a, prec) }
+   def q = int(scaled)
+   def ip = int(float(q) / scale)
+   mut out = _fmt_spec_group(to_str(ip), group)
+   if prec > 0 { out = out + "." + _fmt_spec_digits(q - int(float(ip) * scale + 0.5), prec) }
+   out
+}
+
+fn format_spec(any v, str spec) str {
+   "Formats `v` with a Python-style format spec (`[[fill]align][sign][0][width][,|_][.prec][type]`, types d f F % e x X o b s). F-strings lower `{x:spec}` to this."
+   def n = spec.len
+   mut i = 0
+   mut fill = " "
+   mut align = ""
+   if n >= 2 && core_str.find("<>^=", core_str.str_slice(spec, 1, 2)) >= 0 {
+      fill = core_str.str_slice(spec, 0, 1)
+      align = core_str.str_slice(spec, 1, 2)
+      i = 2
+   } elif n >= 1 && core_str.find("<>^=", core_str.str_slice(spec, 0, 1)) >= 0 {
+      align = core_str.str_slice(spec, 0, 1)
+      i = 1
+   }
+   mut sign = "-"
+   if i < n && core_str.find("+- ", core_str.str_slice(spec, i, i + 1)) >= 0 {
+      sign = core_str.str_slice(spec, i, i + 1)
+      i += 1
+   }
+   mut alt = false
+   if i < n && core_str.str_slice(spec, i, i + 1) == "#" { alt = true  i += 1 }
+   if i < n && core_str.str_slice(spec, i, i + 1) == "0" && align.len == 0 {
+      fill = "0"
+      align = "="
+      i += 1
+   }
+   mut width = 0
+   while i < n && core_str.ascii_is_digit(load8(spec, i)) { width = width * 10 + (load8(spec, i) - 48)  i += 1 }
+   mut group = ""
+   if i < n && (core_str.str_slice(spec, i, i + 1) == "," || core_str.str_slice(spec, i, i + 1) == "_") {
+      group = core_str.str_slice(spec, i, i + 1)
+      i += 1
+   }
+   mut prec = -1
+   if i < n && core_str.str_slice(spec, i, i + 1) == "." {
+      i += 1
+      prec = 0
+      while i < n && core_str.ascii_is_digit(load8(spec, i)) { prec = prec * 10 + (load8(spec, i) - 48)  i += 1 }
+   }
+   mut ty = i < n ? core_str.str_slice(spec, i, i + 1) : ""
+   mut body = ""
+   mut neg = false
+   mut numeric = true
+   if ty == "s" || (ty.len == 0 && !is_int(v) && !is_float(v)) {
+      numeric = false
+      body = is_str(v) ? v : to_str(v)
+      if prec >= 0 && body.len > prec { body = core_str.str_slice(body, 0, prec) }
+   } else {
+      if ty.len == 0 { ty = is_float(v) ? (prec >= 0 ? "f" : "") : "d" }
+      if ty == "" {
+         body = to_str(v)
+         neg = core_str.startswith(body, "-")
+         if neg { body = core_str.str_slice(body, 1, body.len) }
+      } elif ty == "d" || ty == "n" {
+         def iv = int(v)
+         neg = iv < 0
+         body = _fmt_spec_group(to_str(neg ? 0 - iv : iv), group)
+      } elif ty == "x" || ty == "X" || ty == "o" || ty == "b" {
+         def iv = int(v)
+         neg = iv < 0
+         def base = (ty == "o") ? 8 : ((ty == "b") ? 2 : 16)
+         body = _fmt_spec_radix(neg ? 0 - iv : iv, base, ty == "X")
+         if alt { body = "0" + ((ty == "X") ? "X" : ty) + body }
+      } elif ty == "f" || ty == "F" || ty == "%" {
+         mut fv = float(v)
+         if ty == "%" { fv = fv * 100.0 }
+         neg = fv < 0.0
+         body = _fmt_spec_fixed(neg ? 0.0 - fv : fv, prec < 0 ? 6 : prec, group)
+         if ty == "%" { body = body + "%" }
+      } elif ty == "e" || ty == "E" {
+         mut fv = float(v)
+         neg = fv < 0.0
+         mut a = neg ? 0.0 - fv : fv
+         mut e = 0
+         if a > 0.0 {
+            while a >= 10.0 { a = a / 10.0  e += 1 }
+            while a < 1.0 { a = a * 10.0  e -= 1 }
+         }
+         mut m = _fmt_spec_fixed(a, prec < 0 ? 6 : prec, "")
+         if core_str.startswith(m, "10") {
+            e += 1
+            m = _fmt_spec_fixed(a / 10.0, prec < 0 ? 6 : prec, "")
+         }
+         body = m + ty + (e < 0 ? "-" : "+") + _fmt_spec_digits(e < 0 ? 0 - e : e, 2)
+      } else {
+         body = to_str(v)
+      }
+   }
+   def sign_str = numeric ? (neg ? "-" : ((sign == "+") ? "+" : ((sign == " ") ? " " : ""))) : ""
+   def total = sign_str.len + body.len
+   if width <= total { return sign_str + body }
+   mut pad = ""
+   mut k = total
+   while k < width { pad = pad + fill  k += 1 }
+   if align.len == 0 { align = numeric ? ">" : "<" }
+   if align == "<" { return sign_str + body + pad }
+   if align == "=" { return sign_str + pad + body }
+   if align == "^" {
+      def left = core_str.str_slice(pad, 0, pad.len / 2)
+      return left + sign_str + body + core_str.str_slice(pad, pad.len / 2, pad.len)
+   }
+   pad + sign_str + body
 }
 
 @inline
