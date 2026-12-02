@@ -4588,7 +4588,7 @@ fn _git_inline_probe(dict lay) int {
 @effects(all)
 fn _inlay_live_probe(dict lay) int {
    def int phase = int(_editor_values.get("inlay_probe_phase", 0))
-   if int(_editor_get("frame_count")) > 40000 { panic("live inlay probe timed out") }
+   if int(_editor_get("frame_count")) > 6000 { panic("live inlay probe timed out") }
    if phase == 1 && (_inlays_for_line(0).len == 0 || _editor_get("code_lens_rects").len == 0 || _editor_get("fold_ranges").len == 0 || _editor_get("fold_rects").len == 0) { msleep(5) return 0 }
    def fb = gfx.read_framebuffer()
    def int width = int(fb.get("width", 0))
