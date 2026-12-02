@@ -8753,6 +8753,25 @@ ordinary_call:
           (void)nyr_emit_runtime_call(b, "rt_print_cstr", space_ptr, -1, -1, 1,
                                       0);
       }
+      /*
+       * A printed string literal only needs its bytes.  Lowering it as a
+       * `str` interns it into a managed string first, which allocates and
+       * lazily initializes the intern table for a pointer the printer
+       * immediately walks with strlen.  Emit the literal bytes directly when
+       * the literal has no interior NUL (the C-string printer's boundary).
+       */
+      if (arg && arg->kind == NY_E_LITERAL &&
+          arg->as.literal.kind == NY_LIT_STR &&
+          arg->as.literal.as.s.data &&
+          strlen(arg->as.literal.as.s.data) ==
+              (size_t)arg->as.literal.as.s.len) {
+        int lit = nyr_emit_cstr_const(b, arg->as.literal.as.s.data);
+        if (lit < 0)
+          return -1;
+        if (nyr_emit_runtime_call(b, "rt_print_cstr", lit, -1, -1, 1, 0) < 0)
+          return -1;
+        continue;
+      }
       bool is_f64_arg = !is_bool && nyr_expr_is_f64(b, arg);
       bool is_f32_arg = !is_bool && nyr_expr_is_f32(b, arg);
       /* A bare list/any index is a dynamic scalar/container boundary, not a
@@ -9043,6 +9062,18 @@ ordinary_call:
                                     0);
         if (raw < 0)
           return -1;
+        /* The conversion already produced the rendered text.  Keep the
+         * printer on the C-string entry point: `bare_raw_integer_print` is
+         * derived from the source argument's raw-int semantics and would
+         * otherwise print the text object's address (a bigint literal showed
+         * the heap pointer, not its digits). */
+        arg_rendered_cstr = true;
+        bare_raw_integer_print = false;
+        is_any_arg = false;
+        is_raw_int_arg = false;
+        is_f64_arg = false;
+        is_f32_arg = false;
+        is_bool = false;
       }
       if (is_dict_arg) {
         raw = nyr_emit_runtime_call(b, "rt_any_to_cstr", raw, -1, -1, 1, 0);

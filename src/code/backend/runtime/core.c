@@ -4655,6 +4655,7 @@ static int64_t ny_native_dict_set_i64_impl(ny_native_dict_t *dict,
 
 static int64_t rt_dict_find_off_table(int64_t t, int64_t cap, int64_t key,
                                       bool tagged);
+static int64_t ny_native_managed_dict_delete(int64_t value, int64_t key);
 
 static bool ny_native_managed_dict_ptr(int64_t v) {
   int64_t heap = rt_heap_object_ptr(v);
@@ -6927,12 +6928,37 @@ static int64_t ny_native_dict_delete_impl(int64_t value, int64_t key,
 int64_t rt_dict_delete_raw(int64_t value, int64_t key) {
   /*
    * Native table insertion and this raw-key bridge share the unboxed key
-   * domain. Tagging here changes odd keys and makes deletion miss.
+   * domain. Tagging here changes odd keys and makes deletion miss.  Probes
+   * must still use the same key representation as lookup: a lowered string
+   * key arrives as a managed string object, and hashing that object's
+   * address instead of its bytes removed nothing.
    */
-  return ny_native_dict_delete_impl(value, key, false);
+  uint8_t key_is_string = 0;
+  key = ny_native_dict_bridge_key(value, key, NY_DICT_KEY_DYNAMIC_VALUE,
+                                  &key_is_string);
+  if (ny_native_dict_ptr(value))
+    return ny_native_dict_delete_impl(value, key, key_is_string);
+  if (ny_native_managed_dict_ptr(value)) {
+    if (key_is_string == 1)
+      key = ny_native_managed_string_key(key);
+    else if (key_is_string == 0 && key && !is_int(key))
+      key = ny_native_managed_i64_key(key);
+    return ny_native_managed_dict_delete(value, key);
+  }
+  return value;
 }
 int64_t rt_dict_delete_str_raw(int64_t value, int64_t key) {
-  return ny_native_dict_delete_impl(value, key, true);
+  uint8_t key_is_string = 0;
+  key = ny_native_dict_bridge_key(value, key, NY_DICT_KEY_RAW_CSTR,
+                                  &key_is_string);
+  if (ny_native_dict_ptr(value))
+    return ny_native_dict_delete_impl(value, key, key_is_string);
+  if (ny_native_managed_dict_ptr(value)) {
+    if (key_is_string == 1)
+      key = ny_native_managed_string_key(key);
+    return ny_native_managed_dict_delete(value, key);
+  }
+  return value;
 }
 
 /*

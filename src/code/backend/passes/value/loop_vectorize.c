@@ -6739,8 +6739,11 @@ static bool fu_transform(fu_ctx_t *c) {
   int n = fu_i64(f, NYIR_SUB_I64, c->hi, c->lo, NYIR_CMP_EQ);
   /*
    * Streaming stores pay off only once the destination no longer fits in
-   * cache and its address is 32-byte aligned; vmovntpd faults otherwise.
-   * Elements are eight bytes, so 2 MiB is 262144 iterations.
+   * cache and starts on a cache-line boundary. vmovntpd faults below 32-byte
+   * alignment, but a 32-byte-aligned store that straddles a line offset
+   * measured about three times slower than the cached path; require 64 bytes
+   * so the whole 4-lane store covers one line. Elements are eight bytes, so
+   * 2 MiB is 262144 iterations.
    */
   int nt_cond = -1;
   if (c->store_write_only) {
@@ -6750,7 +6753,7 @@ static bool fu_transform(fu_ctx_t *c) {
         fu_i64(f, NYIR_SHL_I64, c->lo, fu_const_value(f, 3), NYIR_CMP_EQ);
     int first_addr = fu_i64(f, NYIR_ADD_I64, fu_resolve(c, c->store_base),
                             bytes_lo, NYIR_CMP_EQ);
-    int low_bits = fu_i64(f, NYIR_AND_I64, first_addr, fu_const_value(f, 31),
+    int low_bits = fu_i64(f, NYIR_AND_I64, first_addr, fu_const_value(f, 63),
                           NYIR_CMP_EQ);
     int aligned =
         fu_i64(f, NYIR_CMP_I64, low_bits, fu_const_value(f, 0), NYIR_CMP_EQ);

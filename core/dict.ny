@@ -149,7 +149,22 @@ fn _dict_find_off_raw(any t, int cap, any key) int {
    def h = _dict_hash(key)
    mut idx = h & mask
    mut first_tomb = -1
-   mut i = 0
+   ;; Home-slot fast path: a hit on the masked home slot answers without
+   ;; entering the probe loop, and an empty home slot terminates immediately.
+   def home_off = idx * 24
+   def home_state = __load64_idx(t, home_off + 16)
+   if home_state == 1 {
+      def home_stored = __load64_tagged_idx(t, home_off)
+      if is_int(key) {
+         if is_int(home_stored) && home_stored == key { return home_off }
+      } else if _dict_key_eq(home_stored, key) { return home_off }
+   } else if !home_state {
+      return home_off
+   } else {
+      first_tomb = home_off
+   }
+   mut i = 1
+   idx = (idx + 1) & mask
    while i < cap {
       def off = idx * 24
       def state = __load64_idx(t, off + 16)
