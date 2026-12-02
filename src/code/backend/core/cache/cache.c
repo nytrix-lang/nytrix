@@ -1035,6 +1035,16 @@ static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
       LLVMRemoveBasicBlockFromParent(blocks[offset + j]);
     offset += count;
   }
+  /*
+   * LLVM's bitcode reader and optimizer recurse deeply on large modules.
+   * Default thread stacks follow RLIMIT_STACK, and glibc falls back to
+   * 2 MiB when that limit is unlimited, which overflows; size them
+   * explicitly.
+   */
+  pthread_attr_t attr;
+  bool have_attr = pthread_attr_init(&attr) == 0;
+  if (have_attr)
+    (void)pthread_attr_setstacksize(&attr, (size_t)64 << 20);
   size_t spawned = 0;
   bool ok = true;
   for (size_t part = 0; ok && part < num_parts; ++part) {
@@ -1047,8 +1057,8 @@ static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
     }
     jobs[part].bitcode = LLVMWriteBitcodeToMemoryBuffer(mod);
     ok = jobs[part].bitcode &&
-         pthread_create(&threads[part], NULL, ny_part_codegen_worker,
-                        &jobs[part]) == 0;
+         pthread_create(&threads[part], have_attr ? &attr : NULL,
+                        ny_part_codegen_worker, &jobs[part]) == 0;
     if (ok)
       ++spawned;
     for (size_t i = 0; i < fn_count; ++i) {
@@ -1064,6 +1074,8 @@ static bool ny_emit_partitions(LLVMModuleRef mod, const uint8_t *part_of_fn,
     for (unsigned j = 0; j < body->block_count; ++j)
       LLVMAppendExistingBasicBlock(body->fn, blocks[body->first_block + j]);
   }
+  if (have_attr)
+    pthread_attr_destroy(&attr);
   free(blocks);
   free(bodies);
   for (size_t i = 0; i < spawned; ++i) {
