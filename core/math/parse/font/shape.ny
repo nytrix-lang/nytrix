@@ -268,6 +268,39 @@ def int MASK_ISOL = 2
 def int MASK_FINA = 4
 def int MASK_MEDI = 8
 def int MASK_INIT = 16
+def int MASK_FRAC = 32
+def int MASK_NUMR = 64
+def int MASK_DNOM = 128
+
+fn _is_ascii_digit(int cp) bool { cp >= 48 && cp <= 57 }
+
+fn _fraction_masks(list buf) list {
+   ;; HarfBuzz enables frac/numr/dnom only around U+2044 FRACTION SLASH: the
+   ;; digits before it are numerators, those after it denominators. Applying
+   ;; them globally turns every digit into a small raised numerator glyph.
+   mut out = buf
+   mut i = 0
+   while i < out.len {
+      if int(out.get(i).get(6)) == 0x2044 {
+         mut start = i
+         while start > 0 && _is_ascii_digit(int(out.get(start - 1).get(6))) { start -= 1 }
+         mut end = i + 1
+         while end < out.len && _is_ascii_digit(int(out.get(end).get(6))) { end += 1 }
+         mut j = start
+         while j < end {
+            def add = j < i ? (MASK_FRAC | MASK_NUMR) : (j == i ? MASK_FRAC : (MASK_FRAC | MASK_DNOM))
+            mut g = out.get(j)
+            g[G_MASK] = int(g.get(G_MASK)) | add
+            out[j] = g
+            j += 1
+         }
+         i = end
+         continue
+      }
+      i += 1
+   }
+   out
+}
 
 fn _mask_or(int a, int b) int { a | b }
 
@@ -1368,8 +1401,10 @@ fn _shape_script_run(str path, int size, str text, bool direction_rtl=false, boo
    [["rvrn"], ["stch"], ["ccmp", "locl"], ["isol"], ["fina"], ["fin2"], ["fin3"], ["medi"], ["med2"], ["init"],
       ["rlig"], ["calt"], ["liga", "clig", "rclt", "mset"]] :
    [["rvrn"], ["ccmp", "locl", "rlig", "calt", "clig", "liga", "rclt", "frac", "numr", "dnom"]]
+   if !arabic { buf = _fraction_masks(buf) }
    def feature_masks = {"isol": MASK_ISOL, "fina": MASK_FINA, "fin2": MASK_FINA, "fin3": MASK_FINA,
-      "medi": MASK_MEDI, "med2": MASK_MEDI, "init": MASK_INIT}
+      "medi": MASK_MEDI, "med2": MASK_MEDI, "init": MASK_INIT,
+      "frac": MASK_FRAC, "numr": MASK_NUMR, "dnom": MASK_DNOM}
    for stage in _lookup_masks(font, "gsub", script_tags, gsub_stages, feature_masks) {
       for pair in stage { buf = _apply_gsub_lookup(font, int(pair.get(0)), int(pair.get(1)), buf) }
    }
