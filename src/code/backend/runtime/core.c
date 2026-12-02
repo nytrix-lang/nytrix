@@ -9444,7 +9444,89 @@ static void rt_ensure_argv_snapshot(void) {
   (void)rt_build_argv_snapshot(rt_process_argv, rt_process_argc);
 }
 
+#if defined(__linux__) && defined(__GLIBC__)
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <ucontext.h>
+/*
+ * Opt-in fatal-signal report (NYTRIX_CRASH_BACKTRACE=1): prints the signal,
+ * the faulting address and each frame as module+offset, which `nm -n` or
+ * `addr2line -e MODULE` resolve even for stripped AOT binaries. The signal
+ * is re-raised with its default action so exit codes are unchanged.
+ */
+static void rt_crash_put(const char *s) {
+  size_t n = strlen(s);
+  while (n) {
+    ssize_t w = write(2, s, n);
+    if (w <= 0)
+      return;
+    s += w;
+    n -= (size_t)w;
+  }
+}
+
+static void rt_crash_report(int sig, siginfo_t *info, void *ctx) {
+  char line[512];
+  snprintf(line, sizeof(line), "NYTRIX-CRASH signal=%d addr=%p\n", sig,
+           info ? info->si_addr : NULL);
+  rt_crash_put(line);
+#if defined(__x86_64__) && defined(REG_RIP)
+  if (ctx) {
+    const ucontext_t *uc = ctx;
+    void *pc = (void *)uc->uc_mcontext.gregs[REG_RIP];
+    Dl_info di;
+    if (dladdr(pc, &di) && di.dli_fname)
+      snprintf(line, sizeof(line), "NYTRIX-CRASH pc %s+%#lx rbp=%#llx rsp=%#llx\n",
+               di.dli_fname, (unsigned long)((char *)pc - (char *)di.dli_fbase),
+               (unsigned long long)uc->uc_mcontext.gregs[REG_RBP],
+               (unsigned long long)uc->uc_mcontext.gregs[REG_RSP]);
+    else
+      snprintf(line, sizeof(line), "NYTRIX-CRASH pc %p\n", pc);
+    rt_crash_put(line);
+  }
+#endif
+  void *frames[64];
+  int n = backtrace(frames, 64);
+  for (int i = 0; i < n; ++i) {
+    Dl_info di;
+    if (dladdr(frames[i], &di) && di.dli_fname) {
+      snprintf(line, sizeof(line), "NYTRIX-CRASH #%d %s+%#lx %s\n", i,
+               di.dli_fname,
+               (unsigned long)((char *)frames[i] - (char *)di.dli_fbase),
+               di.dli_sname ? di.dli_sname : "?");
+    } else {
+      snprintf(line, sizeof(line), "NYTRIX-CRASH #%d %p\n", i, frames[i]);
+    }
+    rt_crash_put(line);
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static void rt_install_crash_report(void) {
+  static bool installed = false;
+  const char *env = getenv("NYTRIX_CRASH_BACKTRACE");
+  if (installed || !env || !*env || strcmp(env, "0") == 0)
+    return;
+  installed = true;
+  static char altstack[64 * 1024];
+  stack_t ss = {.ss_sp = altstack, .ss_size = sizeof(altstack), .ss_flags = 0};
+  sigaltstack(&ss, NULL);
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_sigaction = rt_crash_report;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+  sigemptyset(&sa.sa_mask);
+  int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+  for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); ++i)
+    sigaction(sigs[i], &sa, NULL);
+}
+#else
+static void rt_install_crash_report(void) {}
+#endif
+
 int64_t rt_set_args_raw(int argc, char **argv_ptr, char **envp_ptr) {
+  rt_install_crash_report();
   rt_cleanup_args();
   rt_argc_val = ((int64_t)argc << 1) | 1;
   rt_process_argc = argc;
@@ -9483,6 +9565,7 @@ int64_t rt_set_args(int64_t argc_v, int64_t argv_ptr_v, int64_t envp_ptr_v) {
 }
 
 int _ny_aot_set_args(int argc, char **argv_ptr, char **envp_ptr) {
+  rt_install_crash_report();
   if (rt_argv_ptr || rt_envp_ptr)
     rt_cleanup_args();
   rt_argc_val = ((int64_t)argc << 1) | 1;
