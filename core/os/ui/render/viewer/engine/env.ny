@@ -121,6 +121,7 @@ fn prefetch_skybox_image(any source="") bool {
    if ui_assets.skybox_source_is_off(source_arg) || ui_assets.skybox_source_is_generated(source_arg) { return false }
    def path = ui_assets.skybox_resolve_source_path(source_arg)
    if !str.endswith(str.lower(path), ".exr") || !osfs.is_file(path) { return false }
+   if texture_disk_cache_ready(path, 37, false, 1, 10497, 33071) { return true }
    def im = exr.load_path(path)
    if !is_dict(im) { return false }
    _sky_prefetch_img = im
@@ -150,10 +151,16 @@ fn _load_skybox_source_tex(path, verbose) {
       return -2
    }
    if str.endswith(str.lower(path), ".exr") {
+      def cached_tex = texture_try_load_cached_ex(path, 37, false, 1, 10497, 33071)
+      if cached_tex >= 0 {
+         def stale = _take_prefetched_skybox_image(to_str(path))
+         if is_dict(stale) { img.free(stale) }
+         return cached_tex
+      }
       mut exr_im = _take_prefetched_skybox_image(to_str(path))
       if !is_dict(exr_im) { exr_im = exr.load_path(path) }
       if exr_im && is_dict(exr_im) {
-         return texture_upload_image_ex(exr_im, path, 37, false, false, 1, 10497, 33071, "", true)
+         return texture_upload_image_ex(exr_im, path, 37, false, true, 1, 10497, 33071, "", true)
       }
       if verbose {
          terminal.log("skybox exr decode failed: " + to_str(exr.last_error()))
