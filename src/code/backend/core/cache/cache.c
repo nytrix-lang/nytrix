@@ -34,6 +34,7 @@
 #else
 #include <dirent.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -900,9 +901,283 @@ bool ny_jit_native_cache_load(const char *so_path, void **out_handle,
   return true;
 }
 
-bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
-                              int opt_level, const char *const *link_libs,
-                              size_t link_count) {
+#include "code/backend/mach/emit/llvm/bridge.h"
+
+typedef struct ny_part_codegen_job_t {
+  const char *bc_data;
+  size_t bc_len;
+  size_t part_idx;
+  const uint8_t *part_of_fn;
+  size_t fn_count;
+  int opt_level;
+  int opt_loops;
+  const char *opt_pipeline;
+  bool run_opt;
+  char obj_path[4096];
+  bool ok;
+} ny_part_codegen_job_t;
+
+static void *ny_part_codegen_worker(void *arg) {
+  ny_part_codegen_job_t *job = (ny_part_codegen_job_t *)arg;
+  job->ok = false;
+  LLVMContextRef ctx = LLVMContextCreate();
+  if (!ctx)
+    return NULL;
+  LLVMMemoryBufferRef view = LLVMCreateMemoryBufferWithMemoryRange(
+      job->bc_data, job->bc_len, "ny_part", 0);
+  if (!view) {
+    LLVMContextDispose(ctx);
+    return NULL;
+  }
+  LLVMModuleRef mod = NULL;
+  LLVMBool parse_err = LLVMParseBitcodeInContext2(ctx, view, &mod);
+  LLVMDisposeMemoryBuffer(view);
+  if (parse_err || !mod) {
+    if (mod)
+      LLVMDisposeModule(mod);
+    LLVMContextDispose(ctx);
+    return NULL;
+  }
+
+  size_t def_idx = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f;
+       f = LLVMGetNextFunction(f)) {
+    if (!LLVMGetFirstBasicBlock(f))
+      continue;
+    if (def_idx >= job->fn_count || job->part_of_fn[def_idx] != job->part_idx) {
+      ny_llvm_clear_function(f);
+      if (LLVMGetLinkage(f) != LLVMExternalLinkage)
+        LLVMSetLinkage(f, LLVMExternalLinkage);
+    }
+    def_idx++;
+  }
+
+  if (job->part_idx > 0) {
+    for (LLVMValueRef gv = LLVMGetFirstGlobal(mod); gv;) {
+      LLVMValueRef next_gv = LLVMGetNextGlobal(gv);
+      const char *gname = LLVMGetValueName(gv);
+      if (gname && strncmp(gname, "llvm.", 5) == 0) {
+        LLVMDeleteGlobal(gv);
+      } else if (!LLVMIsDeclaration(gv)) {
+        LLVMSetInitializer(gv, NULL);
+        LLVMSetLinkage(gv, LLVMExternalLinkage);
+      }
+      gv = next_gv;
+    }
+  }
+
+  if (job->run_opt &&
+      (job->opt_level > 0 || (job->opt_pipeline && *job->opt_pipeline))) {
+    ny_llvm_optimize_module(mod, job->opt_level, job->opt_loops,
+                            job->opt_pipeline);
+  }
+  job->ok = ny_llvm_emit_object(mod, job->obj_path, job->opt_level);
+  LLVMDisposeModule(mod);
+  LLVMContextDispose(ctx);
+  return NULL;
+}
+
+static const char *ny_choose_fast_shared_linker(void) {
+#ifdef __APPLE__
+  const char *cc = getenv("CC");
+  return (cc && *cc) ? cc : "cc";
+#else
+  if (access("/usr/bin/mold", X_OK) == 0)
+    return "/usr/bin/mold";
+  if (access("/usr/bin/ld.lld", X_OK) == 0)
+    return "/usr/bin/ld.lld";
+  return "ld";
+#endif
+}
+
+typedef struct ny_fn_weight_t {
+  size_t idx;
+  uint64_t weight;
+} ny_fn_weight_t;
+
+static int ny_cmp_fn_weight_desc(const void *a, const void *b) {
+  uint64_t wa = ((const ny_fn_weight_t *)a)->weight;
+  uint64_t wb = ((const ny_fn_weight_t *)b)->weight;
+  if (wa < wb)
+    return 1;
+  if (wa > wb)
+    return -1;
+  return 0;
+}
+
+static bool ny_jit_native_cache_emit_parallel(
+    LLVMModuleRef emit_mod, const char *tmp_so, int opt_level, int opt_loops,
+    const char *opt_pipeline, bool run_opt_in_partitions, size_t *out_parts,
+    char (**out_obj_paths)[4096]) {
+  *out_parts = 0;
+  *out_obj_paths = NULL;
+  if (!ny_env_enabled_default_on("NYTRIX_PARALLEL_CODEGEN"))
+    return false;
+  if (LLVMGetFirstGlobalAlias(emit_mod) != NULL)
+    return false;
+  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+  if (ncpu < 2)
+    return false;
+
+  size_t fn_count = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(emit_mod); f;
+       f = LLVMGetNextFunction(f)) {
+    if (LLVMGetFirstBasicBlock(f))
+      fn_count++;
+  }
+  if (fn_count < 64)
+    return false;
+
+  size_t max_parts = (size_t)ncpu;
+  if (max_parts > 48)
+    max_parts = 48;
+  size_t cap_by_fns = fn_count / 24;
+  if (cap_by_fns < 2)
+    return false;
+  size_t num_parts = max_parts < cap_by_fns ? max_parts : cap_by_fns;
+
+  ny_fn_weight_t *fweights =
+      (ny_fn_weight_t *)calloc(fn_count, sizeof(ny_fn_weight_t));
+  uint8_t *part_of_fn = (uint8_t *)calloc(fn_count, sizeof(uint8_t));
+  uint64_t *part_load = (uint64_t *)calloc(num_parts, sizeof(uint64_t));
+  if (!fweights || !part_of_fn || !part_load) {
+    free(fweights);
+    free(part_of_fn);
+    free(part_load);
+    return false;
+  }
+  size_t fi = 0;
+  unsigned long anon_id = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(emit_mod); f;
+       f = LLVMGetNextFunction(f)) {
+    if (!LLVMGetFirstBasicBlock(f))
+      continue;
+    uint64_t w = (uint64_t)LLVMCountBasicBlocks(f) + 1;
+    fweights[fi].idx = fi;
+    fweights[fi].weight = w;
+    fi++;
+    LLVMLinkage lnk = LLVMGetLinkage(f);
+    if (lnk == LLVMInternalLinkage || lnk == LLVMPrivateLinkage) {
+      size_t nlen = 0;
+      const char *nm = LLVMGetValueName2(f, &nlen);
+      if (!nm || nlen == 0) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "__ny_pf_%lu", anon_id++);
+        LLVMSetValueName2(f, buf, strlen(buf));
+      }
+      LLVMSetLinkage(f, LLVMExternalLinkage);
+      LLVMSetVisibility(f, LLVMHiddenVisibility);
+    }
+  }
+  for (LLVMValueRef gv = LLVMGetFirstGlobal(emit_mod); gv;
+       gv = LLVMGetNextGlobal(gv)) {
+    size_t nlen = 0;
+    const char *nm = LLVMGetValueName2(gv, &nlen);
+    if (nm && strncmp(nm, "llvm.", 5) == 0)
+      continue;
+    LLVMLinkage lnk = LLVMGetLinkage(gv);
+    if (lnk == LLVMInternalLinkage || lnk == LLVMPrivateLinkage) {
+      if (!nm || nlen == 0) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "__ny_pg_%lu", anon_id++);
+        LLVMSetValueName2(gv, buf, strlen(buf));
+      }
+      LLVMSetLinkage(gv, LLVMExternalLinkage);
+      LLVMSetVisibility(gv, LLVMHiddenVisibility);
+    }
+  }
+
+  /* LPT greedy bin-packing: eliminates straggler threads on large functions. */
+  qsort(fweights, fn_count, sizeof(ny_fn_weight_t), ny_cmp_fn_weight_desc);
+  for (size_t i = 0; i < fn_count; i++) {
+    size_t best_p = 0;
+    uint64_t best_load = part_load[0];
+    for (size_t p = 1; p < num_parts; p++) {
+      if (part_load[p] < best_load) {
+        best_load = part_load[p];
+        best_p = p;
+      }
+    }
+    part_of_fn[fweights[i].idx] = (uint8_t)best_p;
+    part_load[best_p] += fweights[i].weight;
+  }
+  free(fweights);
+  free(part_load);
+
+  ny_llvm_init_native();
+  LLVMMemoryBufferRef bc_buf = LLVMWriteBitcodeToMemoryBuffer(emit_mod);
+  if (!bc_buf) {
+    free(part_of_fn);
+    return false;
+  }
+  const char *bc_data = LLVMGetBufferStart(bc_buf);
+  size_t bc_len = LLVMGetBufferSize(bc_buf);
+
+  ny_part_codegen_job_t *jobs =
+      (ny_part_codegen_job_t *)calloc(num_parts, sizeof(ny_part_codegen_job_t));
+  pthread_t *threads = (pthread_t *)calloc(num_parts, sizeof(pthread_t));
+  char(*obj_paths)[4096] = (char(*)[4096])calloc(num_parts, 4096);
+  if (!jobs || !threads || !obj_paths) {
+    free(part_of_fn);
+    free(jobs);
+    free(threads);
+    free(obj_paths);
+    LLVMDisposeMemoryBuffer(bc_buf);
+    return false;
+  }
+
+  for (size_t k = 0; k < num_parts; k++) {
+    jobs[k].bc_data = bc_data;
+    jobs[k].bc_len = bc_len;
+    jobs[k].part_idx = k;
+    jobs[k].part_of_fn = part_of_fn;
+    jobs[k].fn_count = fn_count;
+    jobs[k].opt_level = opt_level;
+    jobs[k].opt_loops = opt_loops;
+    jobs[k].opt_pipeline = opt_pipeline;
+    jobs[k].run_opt = run_opt_in_partitions;
+    snprintf(jobs[k].obj_path, sizeof(jobs[k].obj_path), "%s.p%zu.o", tmp_so,
+             k);
+    snprintf(obj_paths[k], 4096, "%s", jobs[k].obj_path);
+  }
+
+  bool all_ok = true;
+  size_t spawned = 0;
+  for (size_t k = 0; k < num_parts; k++) {
+    if (pthread_create(&threads[k], NULL, ny_part_codegen_worker, &jobs[k]) !=
+        0) {
+      all_ok = false;
+      break;
+    }
+    spawned++;
+  }
+  for (size_t k = 0; k < spawned; k++) {
+    pthread_join(threads[k], NULL);
+    if (!jobs[k].ok)
+      all_ok = false;
+  }
+
+  LLVMDisposeMemoryBuffer(bc_buf);
+  free(part_of_fn);
+  free(threads);
+  free(jobs);
+  if (!all_ok) {
+    for (size_t k = 0; k < num_parts; k++)
+      remove(obj_paths[k]);
+    free(obj_paths);
+    return false;
+  }
+  *out_parts = num_parts;
+  *out_obj_paths = obj_paths;
+  return true;
+}
+
+bool ny_jit_native_cache_save_ex(const char *so_path, LLVMModuleRef module,
+                                 int opt_level, int opt_loops,
+                                 const char *opt_pipeline,
+                                 bool run_opt_in_partitions,
+                                 const char *const *link_libs,
+                                 size_t link_count) {
   if (!so_path || !module)
     return false;
   char obj_path[4096], tmp_so[4096];
@@ -919,9 +1194,8 @@ bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
     remove(tmp_so);
     return false;
   }
-  extern bool ny_llvm_emit_object(LLVMModuleRef module, const char *path,
-                                  int opt_level);
-  LLVMModuleRef emit_mod = LLVMCloneModule(module);
+  bool owns_emit_mod = !run_opt_in_partitions;
+  LLVMModuleRef emit_mod = owns_emit_mod ? LLVMCloneModule(module) : module;
   if (!emit_mod) {
     remove(tmp_so);
     return false;
@@ -976,32 +1250,72 @@ bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
       LLVMBuildRet(b, LLVMConstNull(rty));
     LLVMDisposeBuilder(b);
   }
-  bool ok = ny_llvm_emit_object(emit_mod, obj_path, opt_level);
-  LLVMDisposeModule(emit_mod);
-  if (!ok) {
-    remove(obj_path);
+
+  size_t num_parts = 0;
+  char(*part_objs)[4096] = NULL;
+  bool parallel_ok = ny_jit_native_cache_emit_parallel(
+      emit_mod, tmp_so, opt_level, opt_loops, opt_pipeline,
+      run_opt_in_partitions, &num_parts, &part_objs);
+  if (!parallel_ok) {
+    if (run_opt_in_partitions &&
+        (opt_level > 0 || (opt_pipeline && *opt_pipeline))) {
+      ny_llvm_optimize_module(emit_mod, opt_level, opt_loops, opt_pipeline);
+    }
+    bool ok = ny_llvm_emit_object(emit_mod, obj_path, opt_level);
+    if (owns_emit_mod)
+      LLVMDisposeModule(emit_mod);
+    if (!ok) {
+      remove(obj_path);
+      remove(tmp_so);
+      return false;
+    }
+  } else {
+    if (owns_emit_mod)
+      LLVMDisposeModule(emit_mod);
+  }
+
+  const char *linker = ny_choose_fast_shared_linker();
+  size_t obj_count = parallel_ok ? num_parts : 1;
+  const char **ld_argv =
+      (const char **)calloc(obj_count + 8, sizeof(const char *));
+  if (!ld_argv) {
+    if (parallel_ok) {
+      for (size_t k = 0; k < num_parts; k++)
+        remove(part_objs[k]);
+      free(part_objs);
+    } else {
+      remove(obj_path);
+    }
     remove(tmp_so);
     return false;
   }
+  size_t ai = 0;
+  ld_argv[ai++] = linker;
+  ld_argv[ai++] = "-shared";
 #ifdef __APPLE__
-  /*
-   * Apple ld has neither -shared nor --allow-shlib-undefined; link the cached
-   * dylib through the C driver and resolve runtime symbols at load time.
-   */
-  const char *cc = getenv("CC");
-  const char *ld_argv[] = {cc && *cc ? cc : "cc",
-                           "-shared",
-                           "-Wl,-undefined,dynamic_lookup",
-                           "-o",
-                           tmp_so,
-                           obj_path,
-                           NULL};
+  ld_argv[ai++] = "-Wl,-undefined,dynamic_lookup";
 #else
-  const char *ld_argv[] = {
-      "ld", "-shared", "--allow-shlib-undefined", "-o", tmp_so, obj_path, NULL};
+  ld_argv[ai++] = "--allow-shlib-undefined";
 #endif
+  ld_argv[ai++] = "-o";
+  ld_argv[ai++] = tmp_so;
+  if (parallel_ok) {
+    for (size_t k = 0; k < num_parts; k++)
+      ld_argv[ai++] = part_objs[k];
+  } else {
+    ld_argv[ai++] = obj_path;
+  }
+  ld_argv[ai] = NULL;
+
   int rc = ny_exec_spawn(ld_argv);
-  remove(obj_path);
+  free(ld_argv);
+  if (parallel_ok) {
+    for (size_t k = 0; k < num_parts; k++)
+      remove(part_objs[k]);
+    free(part_objs);
+  } else {
+    remove(obj_path);
+  }
   if (rc != 0) {
     remove(tmp_so);
     return false;
@@ -1030,6 +1344,13 @@ bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
     }
   }
   return true;
+}
+
+bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
+                              int opt_level, const char *const *link_libs,
+                              size_t link_count) {
+  return ny_jit_native_cache_save_ex(so_path, module, opt_level, 0, NULL, false,
+                                     link_libs, link_count);
 }
 
 bool ny_jit_native_cache_enabled(void) { return ny_jit_cache_use_native(); }
