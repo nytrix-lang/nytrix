@@ -2067,6 +2067,7 @@ static bool ny_a64_inline_bare_syscall(ny_a64_obj_ctx_t *c,
 
 static bool ny_a64_emit_inst(ny_a64_obj_ctx_t *c, const nyr_inst_t *in) {
   switch (in->op) {
+  case NYIR_SFENCE:
   case NYIR_NOP:
     return true;
   case NYIR_CONST_I64:

@@ -1036,13 +1036,9 @@ static struct {
 int64_t rt_to_str(int64_t v) {
   if (is_v_str(v))
     return v;
-  if (rt_is_nil_imm(v))
-    return (int64_t)(uintptr_t)_str_nil.s;
-
-  if (rt_is_true_imm(v))
-    return (int64_t)(uintptr_t)_str_true.s;
-  if (rt_is_false_imm(v))
-    return (int64_t)(uintptr_t)_str_false.s;
+  /* Integer conversion is a common print/interpolation path.  Test the
+   * tagged-integer representation before the other immediate values so an
+   * integer does not pay three predictable but unnecessary tag branches. */
   if (is_int(v)) {
     int64_t val = (int64_t)(v >> 1);
     if (val >= 0 && val < NY_INT_STR_CACHE_SIZE) {
@@ -1077,6 +1073,13 @@ int64_t rt_to_str(int64_t v) {
       s_cached_int_strs[val] = s;
     return s;
   }
+  if (rt_is_nil_imm(v))
+    return (int64_t)(uintptr_t)_str_nil.s;
+
+  if (rt_is_true_imm(v))
+    return (int64_t)(uintptr_t)_str_true.s;
+  if (rt_is_false_imm(v))
+    return (int64_t)(uintptr_t)_str_false.s;
   char buf[128];
   const char *s;
   int len;

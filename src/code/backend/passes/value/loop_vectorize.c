@@ -1714,6 +1714,10 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
         if (products[k] > hi)
           hi = products[k];
       }
+    } else if (in->op == NYIR_SAR_I64 && a.min >= 0 && b.min == b.max &&
+               b.min >= 0 && b.min <= 63) {
+      lo = (uint64_t)a.min >> (unsigned)b.min;
+      hi = (uint64_t)a.max >> (unsigned)b.min;
     } else if (in->op == NYIR_SHL_I64 && b.min == b.max && b.min >= 0 &&
                b.min <= 62) {
       ny_i128 scale = (ny_i128)1 << (unsigned)b.min;
@@ -1864,7 +1868,7 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
                         const int *defs, size_t val_count,
                         const bool *in_loop, const bool *vec_value,
                         const bool *mask_value, const bool *rewritten,
-                        const bool *broadcast_value, size_t user,
+                        const unsigned char *broadcast_value, size_t user,
                         size_t reduction_update_idx, size_t reduction_cmp_idx,
                         int reduction_kind, int reduction_term) {
   if (!f || !cfg || !in_loop || user >= f->len ||
@@ -1904,6 +1908,7 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
    */
   if ((in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64 ||
        in->op == NYIR_CMP_I64 || in->op == NYIR_SELECT_I64 ||
+       in->op == NYIR_I64_TO_F64 ||
        (in->op == NYIR_DIV_I64 && !lv_const_div_use_disabled())) &&
       rewritten && rewritten[user])
     return true;
@@ -2383,6 +2388,10 @@ static bool value_uses_pure_i64_arith(
         }
         ok = false;
         break;
+      }
+      if (uin->op == NYIR_I64_TO_F64 && uin->a == cur) {
+        saw_arith = true;
+        continue;
       }
       if (uin->op == NYIR_COPY || op_is_vec_i64_bin(uin->op) ||
           uin->op == NYIR_SHL_I64 || uin->op == NYIR_SAR_I64 ||
@@ -3916,6 +3925,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     int64_t fixed_trip = 0;
     uint64_t estimated_trip = 0;
     bool is_f64 = false;
+    bool converts_lanes = false;
+    bool has_integer_memory = false;
     bool is_i64 = false;
     /*
      * i64 multiply only exists in the four-lane VEC8 form, so a loop body
@@ -4174,7 +4185,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     bool *hoist_load = vec ? vec + scalar_value_count * 2 : NULL;
     bool *rewrite = calloc(f->len, sizeof(*rewrite));
     bool *use_iv_vec = calloc(f->len, sizeof(*use_iv_vec));
-    bool *broadcast_value =
+    unsigned char *broadcast_value =
         calloc(scalar_value_count, sizeof(*broadcast_value));
     int *broadcast_map = malloc(scalar_value_count * sizeof(*broadcast_map));
     if (!vec || !rewrite || !use_iv_vec || !broadcast_value ||
@@ -4326,6 +4337,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
       if (in->op == NYIR_LOAD_I64 && in->dst >= 0) {
         bool mem_f64 = in->scalar_class == NYIR_SCALAR_F64;
+        has_integer_memory |= !mem_f64;
         affine_t a = {0};
         bool dynamic_offset = false;
         const char *mem_why = NULL;
@@ -4604,6 +4616,27 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       /*
        * f64 vector arithmetic
        */
+      if (in->op == NYIR_I64_TO_F64 && in->dst >= 0 && in->a >= 0 &&
+          (size_t)in->a < scalar_value_count &&
+          (vec[in->a] ||
+           vec_resolve_copy(f, defs, scalar_value_count, in->a) == iv)) {
+        if (vf != 4 || !supports_vec8_i64_broadcast || vmask[in->a]) {
+          bad = true;
+          reject_pc = i;
+          reject_reason = "packed signed conversion requires four i64 lanes";
+          break;
+        }
+        vec[in->dst] = true;
+        rewrite[i] = true;
+        if (!vec[in->a]) {
+          need_iv_vec = true;
+          use_iv_vec[i] = true;
+        }
+        converts_lanes = true;
+        is_f64 = true;
+        vec_ops += 4;
+        continue;
+      }
       if (op_is_vec_f64_bin(in->op) && in->dst >= 0) {
         bool va =
             in->a >= 0 && (size_t)in->a < scalar_value_count && vec[in->a];
@@ -4619,7 +4652,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
               reject_pc = i;
               break;
             }
-            broadcast_value[in->a] = true;
+            broadcast_value[in->a] = 2;
           }
           if (!vb) {
             if (!broadcast_operand_hoistable(f, defs, &cfg, in_loop,
@@ -4630,7 +4663,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
               reject_pc = i;
               break;
             }
-            broadcast_value[in->b] = true;
+            broadcast_value[in->b] = 2;
           }
           vec[in->dst] = true;
           rewrite[i] = true;
@@ -4649,6 +4682,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           use_iv_vec[i] = true;
         }
         bool mem_f64 = in->scalar_class == NYIR_SCALAR_F64;
+        has_integer_memory |= !mem_f64;
         affine_t a = {0};
         bool dynamic_offset = false;
         const char *mem_why = NULL;
@@ -4709,7 +4743,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                            reduction_kind == VEC_RED_SMIN ||
                            vec_arith_count > 0 || need_iv_vec;
     if (!bad && needs_vec8_only &&
-        (is_f64 || vf != 4 || !supports_vec8_i64_broadcast)) {
+        ((is_f64 && !converts_lanes) || vf != 4 ||
+         !supports_vec8_i64_broadcast)) {
       bad = true;
       reject_reason = "min/max or vector-IV requires four-lane AVX2 i64";
       reject_pc = head_idx;
@@ -4718,9 +4753,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       has_i64_mul = true;
 
     if (!bad && is_f64) {
-      if (is_i64) {
+      if (is_i64 && (!converts_lanes || has_integer_memory)) {
         bad = true;
-        reject_reason = "mixed i64/f64 vector body";
+        reject_reason = "mixed i64/f64 vector body with incompatible lanes";
         reject_pc = head_idx;
       } else if (estimated_trip < 4) {
         bad = true;
@@ -5448,7 +5483,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
 
     bool *sar_logical = calloc(back - head_idx, sizeof(bool));
     bool *mul_u32 = vf == 4 ? calloc(back - head_idx, sizeof(bool)) : NULL;
-    if (sar_logical || mul_u32) {
+    bool *convert_u52 = converts_lanes ? calloc(back - head_idx, sizeof(bool))
+                                      : NULL;
+    if (sar_logical || mul_u32 || convert_u52) {
       for (size_t i = head_idx + 1; i < back; ++i) {
         if (!in_loop[cfg.inst_block[i]] || !rewrite[i])
           continue;
@@ -5461,6 +5498,16 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             lv_value_is_u32(f, defs, orig->a, 0) &&
             lv_value_is_u32(f, defs, orig->b, 0))
           mul_u32[i - head_idx] = true;
+        if (convert_u52 && orig->op == NYIR_I64_TO_F64) {
+          nyr_range_t r = {0};
+          if (value_range_under_guards(f, defs, &cfg, i, orig->a, iv, init,
+                                       !is_var_trip && !init_unknown ? fixed_trip
+                                                                  : 0,
+                                       0, &r) &&
+              r.has_min && r.has_max && r.min >= 0 &&
+              r.max < (INT64_C(1) << 52))
+            convert_u52[i - head_idx] = true;
+        }
       }
     }
 
@@ -5614,6 +5661,12 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         in->flags = 0;
         in->effects = nyr_inst_effects(in);
         nyr_clear_derived_facts(in);
+      } else if (in->op == NYIR_I64_TO_F64) {
+        in->op = NYIR_VEC4_I64_TO_F64;
+        in->imm = convert_u52 && convert_u52[i - head_idx];
+        in->flags = 0;
+        in->effects = nyr_inst_effects(in);
+        nyr_clear_derived_facts(in);
       } else if (in->op == NYIR_DIV_I64) {
         int64_t div_c = 0;
         (void)nyr_const_i64(f, defs, in->b, &div_c);
@@ -5648,7 +5701,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           in->op = NYIR_VEC8_SUB_I64;
         } else if (in->op == NYIR_SUB_I64 && mb && !ma) {
           in->op = NYIR_VEC8_ADD_I64;
-        } else if (is_f64) {
+        } else if (op_is_vec_f64_bin(in->op)) {
           in->op = vec_f64_bin(in->op);
         } else {
           in->op = vec_i64_bin(in->op, vf);
@@ -5662,6 +5715,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     }
     free(mul_u32);
     free(sar_logical);
+    free(convert_u52);
 
     /*
      * Materialize loop-invariant scalar splats once in the preheader, cloning
@@ -5816,7 +5870,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             splat_src = new_dst[chain_len - 1];
         }
         f->data[at + w] = (nyr_inst_t){
-            .op = is_f64 ? NYIR_VEC4_SET1_F64
+            .op = broadcast_value[v] == 2 ? NYIR_VEC4_SET1_F64
                          : (vf == 4 ? NYIR_VEC8_SET1_I64 : NYIR_VEC4_SET1_I64),
             .dst = broadcast_map[v],
             .a = splat_src,
@@ -6244,6 +6298,8 @@ typedef struct {
   size_t op_count;
   int inv[FU_MAX_OPS * 2];
   size_t inv_count;
+  /* The stored array is never loaded by the loop (write-only stream). */
+  bool store_write_only;
   const int64_t *done_headers;
   size_t done_count;
 } fu_ctx_t;
@@ -6512,6 +6568,15 @@ static bool fu_analyse(fu_ctx_t *c, size_t latch, size_t header) {
   }
   if (c->store_at == SIZE_MAX || c->load_count == 0)
     FU_REJECT("no load/store stream");
+  /*
+   * Streaming stores bypass the cache, so they only pay off when the result is
+   * never read back by this loop. A destination that is also loaded stays on
+   * the cached path.
+   */
+  c->store_write_only = true;
+  for (size_t k = 0; k < c->load_count; ++k)
+    if (fu_resolve(c, c->load_base[k]) == fu_resolve(c, c->store_base))
+      c->store_write_only = false;
   for (size_t i = 0; i < f->len; ++i) {
     size_t b = cfg->inst_block[i];
     if (b == c->latch)
@@ -6589,8 +6654,23 @@ static int fu_phi3(nyr_func_t *f, int64_t l0, int v0, int64_t l1, int v1,
   return nyr_ir_emit(f, phi);
 }
 
+static bool fu_emit_store(nyr_func_t *f, int addr, int value,
+                          bool nontemporal) {
+  nyr_inst_t st = {.op = NYIR_VEC4_STORE_F64, .dst = -1, .a = addr,
+                   .b = value, .c = -1, .d = -1, .e = -1, .f = -1,
+                   .flags = nontemporal ? NYIR_INST_F_MEM_NONTEMPORAL : 0u,
+                   .scalar_class = NYIR_SCALAR_F64};
+  size_t before = f->len;
+  nyr_ir_emit(f, st);
+  if (f->len != before + 1)
+    return false;
+  f->data[f->len - 1].dst = -1;
+  return true;
+}
+
 static bool fu_emit_vec4_step(fu_ctx_t *c, nyr_func_t *f, int orig_values,
-                              int *vmap, int bytes) {
+                              int *vmap, int bytes, int nt_cond,
+                              int64_t nt_label) {
   bool ok = bytes >= 0;
   for (size_t k = 0; ok && k < c->load_count; ++k) {
     int addr = fu_i64(f, NYIR_ADD_I64, c->load_base[k], bytes, NYIR_CMP_EQ);
@@ -6612,16 +6692,25 @@ static bool fu_emit_vec4_step(fu_ctx_t *c, nyr_func_t *f, int orig_values,
   if (ok) {
     int addr = fu_i64(f, NYIR_ADD_I64, c->store_base, bytes, NYIR_CMP_EQ);
     int value = c->store_value < orig_values ? vmap[c->store_value] : -1;
-    nyr_inst_t st = {.op = NYIR_VEC4_STORE_F64, .dst = -1, .a = addr,
-                     .b = value, .c = -1, .d = -1, .e = -1, .f = -1,
-                     .scalar_class = NYIR_SCALAR_F64};
-    size_t before = f->len;
     ok = addr >= 0 && value >= 0;
-    if (ok) {
-      nyr_ir_emit(f, st);
-      ok = f->len == before + 1;
-      if (ok)
-        f->data[f->len - 1].dst = -1;
+    if (ok && nt_cond >= 0) {
+      /*
+       * Both paths store the same value to the same address; the run-time
+       * guard only chooses whether the store allocates a cache line. The
+       * branch is perfectly predicted and amortized over eight lanes.
+       */
+      int64_t nt = nt_label;
+      ok = nt >= 0 && fu_ctl(f, NYIR_BR_IF, nt_cond, nt) &&
+           fu_ctl(f, NYIR_BR, -1, nt + 1) &&
+           fu_ctl(f, NYIR_LABEL, -1, nt) &&
+           fu_emit_store(f, addr, value, true) &&
+           fu_ctl(f, NYIR_BR, -1, nt + 2) &&
+           fu_ctl(f, NYIR_LABEL, -1, nt + 1) &&
+           fu_emit_store(f, addr, value, false) &&
+           fu_ctl(f, NYIR_BR, -1, nt + 2) &&
+           fu_ctl(f, NYIR_LABEL, -1, nt + 2);
+    } else if (ok) {
+      ok = fu_emit_store(f, addr, value, false);
     }
   }
   return ok;
@@ -6648,6 +6737,28 @@ static bool fu_transform(fu_ctx_t *c) {
 
   ok = fu_ctl(f, NYIR_LABEL, -1, vp);
   int n = fu_i64(f, NYIR_SUB_I64, c->hi, c->lo, NYIR_CMP_EQ);
+  /*
+   * Streaming stores pay off only once the destination no longer fits in
+   * cache and its address is 32-byte aligned; vmovntpd faults otherwise.
+   * Elements are eight bytes, so 2 MiB is 262144 iterations.
+   */
+  int nt_cond = -1;
+  if (c->store_write_only) {
+    int big =
+        fu_i64(f, NYIR_CMP_I64, n, fu_const_value(f, 262144), NYIR_CMP_GE);
+    int bytes_lo =
+        fu_i64(f, NYIR_SHL_I64, c->lo, fu_const_value(f, 3), NYIR_CMP_EQ);
+    int first_addr = fu_i64(f, NYIR_ADD_I64, fu_resolve(c, c->store_base),
+                            bytes_lo, NYIR_CMP_EQ);
+    int low_bits = fu_i64(f, NYIR_AND_I64, first_addr, fu_const_value(f, 31),
+                          NYIR_CMP_EQ);
+    int aligned =
+        fu_i64(f, NYIR_CMP_I64, low_bits, fu_const_value(f, 0), NYIR_CMP_EQ);
+    nt_cond = fu_i64(f, NYIR_AND_I64, big, aligned, NYIR_CMP_EQ);
+    if (big < 0 || bytes_lo < 0 || first_addr < 0 || low_bits < 0 ||
+        aligned < 0 || nt_cond < 0)
+      ok = false;
+  }
   int guard = fu_i64(f, NYIR_CMP_I64, n, fu_const_value(f, 3), NYIR_CMP_GT);
   int store_base = fu_resolve(c, c->store_base);
   for (size_t k = 0; ok && k < c->load_count; ++k) {
@@ -6699,13 +6810,20 @@ static bool fu_transform(fu_ctx_t *c) {
 
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, vb8);
   size_t viv8_at = SIZE_MAX;
-  int viv8 = ok ? fu_phi(f, vp_ok, c->lo, vb8, -1, &viv8_at) : -1;
+  /*
+   * The streaming-store branches end the body in a different block than the
+   * loop label, so the PHI's latch predecessor names that block (the join
+   * label reserved for the second store site) rather than vb8 itself.
+   */
+  int viv8 = ok ? fu_phi(f, vp_ok, c->lo, base + 15, -1, &viv8_at) : -1;
   int bytes0 =
       fu_i64(f, NYIR_SHL_I64, viv8, fu_const_value(f, 3), NYIR_CMP_EQ);
-  ok = ok && viv8 >= 0 && fu_emit_vec4_step(c, f, orig_values, vmap, bytes0);
+  ok = ok && viv8 >= 0 &&
+       fu_emit_vec4_step(c, f, orig_values, vmap, bytes0, nt_cond, base + 10);
   int bytes1 =
       fu_i64(f, NYIR_ADD_I64, bytes0, fu_const_value(f, 32), NYIR_CMP_EQ);
-  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes1);
+  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes1, nt_cond,
+                               base + 13);
   int viv8_next =
       fu_i64(f, NYIR_ADD_I64, viv8, fu_const_value(f, 8), NYIR_CMP_EQ);
   int vcond8 = fu_i64(f, NYIR_CMP_I64, viv8_next, vend8, NYIR_CMP_LT);
@@ -6725,14 +6843,26 @@ static bool fu_transform(fu_ctx_t *c) {
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_body);
   int bytes4 =
       fu_i64(f, NYIR_SHL_I64, v4_iv, fu_const_value(f, 3), NYIR_CMP_EQ);
-  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes4);
+  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes4, nt_cond,
+                               base + 16);
   int v4_next =
       fu_i64(f, NYIR_ADD_I64, v4_iv, fu_const_value(f, 4), NYIR_CMP_EQ);
   ok = ok && v4_next >= 0 && fu_ctl(f, NYIR_BR, -1, vx);
 
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, vx);
-  int resume = ok ? fu_phi3(f, vps, c->lo, v4_skip, v4_iv, v4_body, v4_next)
+  int resume = ok ? fu_phi3(f, vps, c->lo, v4_skip, v4_iv, base + 18, v4_next)
                   : -1;
+  if (ok && nt_cond >= 0) {
+    /* One fence after the vector loops drains the write-combining buffers. */
+    nyr_inst_t fence = {.op = NYIR_SFENCE, .dst = -1, .a = -1, .b = -1,
+                        .c = -1, .d = -1, .e = -1, .f = -1};
+    size_t before = f->len;
+    nyr_ir_emit(f, fence);
+    ok = f->len == before + 1;
+    if (ok)
+      f->data[f->len - 1].effects =
+          nyr_inst_effects(&f->data[f->len - 1]);
+  }
   ok = ok && resume >= 0 && fu_ctl(f, NYIR_BR, -1, header_label);
   free(vmap);
   if (!ok)

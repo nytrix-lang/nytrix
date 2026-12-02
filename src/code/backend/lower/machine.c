@@ -2805,8 +2805,10 @@ static bool mach_verify_opcode_shape(const nyr_mach_func_t *func,
            ((mach_is_scalar_value(func, &inst->dst) &&
              mach_is_scalar_value(func, &inst->src0)) ||
             (mach_is_value(&inst->dst) && mach_is_value(&inst->src0) &&
-             mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V128_F64 &&
-             mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V128_I64)) &&
+             ((mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V128_F64 &&
+               mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V128_I64) ||
+              (mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V256_F64 &&
+               mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V256_I64)))) &&
            mach_is_none(&inst->src1) && mach_is_none(&inst->src2) &&
            !mach_same_value_type(func, &inst->dst, &inst->src0);
   case NYR_MACH_SQRT:
@@ -5308,6 +5310,7 @@ bool nyr_mach_opcode_supported(nyr_op_t op) {
   case NYIR_VEC4_SUB_F64:
   case NYIR_VEC4_MUL_F64:
   case NYIR_VEC4_DIV_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_FMA_F64:
   case NYIR_VEC4_SET1_F64:
   case NYIR_VEC4_SHUFFLE_F64:
@@ -7081,6 +7084,15 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.src1 = mach_vreg(&lowered, values[in->b]);
       inst.src2 = mach_vreg(&lowered, values[in->c]);
+    } else if (in->op == NYIR_VEC4_I64_TO_F64) {
+      if (!(caps & NY_NATIVE_CAP_MACH_AVX2)) {
+        nyr_err(err, err_len, "machine lower: vec4 i64 to f64 requires AVX2");
+        goto done;
+      }
+      inst.opcode = NYR_MACH_CONVERT;
+      inst.dst = mach_vreg(&lowered, values[in->dst]);
+      inst.src0 = mach_vreg(&lowered, values[in->a]);
+      inst.unsigned_arith = in->imm == 1;
     } else if (in->op == NYIR_VEC4_REDUCE_ADD_F64 ||
                in->op == NYIR_VEC4_REDUCE_ADD_I64 ||
                in->op == NYIR_VEC8_REDUCE_ADD_I64) {

@@ -5688,7 +5688,8 @@ static nyr_scalar_class_t nyr_inline_value_class(const nyr_func_t *f,
 static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
                                     const nyr_func_t *callee,
                                     const int *arg_values, int arity,
-                                    int call_dst, int *out_ret_dst) {
+                                    int call_dst, int *out_ret_dst,
+                                    int *local_count_cache) {
   if (!caller || !callee || callee->len == 0 || call_idx >= caller->len ||
       arity < 0 || arity > NYIR_CALL_MAX_ARGS)
     return 0;
@@ -5716,8 +5717,10 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
   if (caller->param_count && !caller->param_types)
     goto done; /* the type map rejected such callers */
   caller_types.f = caller;
-  caller_types.local_count = (size_t)nyr_inline_local_count(caller);
-  caller_local_count = nyr_inline_local_count(caller);
+  if (*local_count_cache < 0)
+    *local_count_cache = nyr_inline_local_count(caller);
+  caller_local_count = *local_count_cache;
+  caller_types.local_count = (size_t)caller_local_count;
   callee_local_count = nyr_inline_local_count(&clone);
   for (int p = 0; p < NYIR_CALL_MAX_ARGS; ++p)
     formal_local[p] = -1;
@@ -6133,6 +6136,12 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
     }
   }
 
+  /*
+   * The splice replaces only a call, so existing caller slots survive.
+   */
+  int body_local_count = nyr_inline_local_count(&body);
+  if (body_local_count > *local_count_cache)
+    *local_count_cache = body_local_count;
   committed = body.len;
   free(body.data);
   body.data = NULL;
@@ -6157,6 +6166,154 @@ done:
   free(ret_values);
   free(ret_labels);
   return ok ? committed : 0;
+}
+
+/*
+ * Bounded self-recursive peeling.
+ *
+ * A small directly recursive function often spends most of its calls on the
+ * level that has already decided to recurse.  Clone the body once and splice
+ * that clone over every non-tail self-call: the base-case returns in the
+ * clone then reach the call's continuation without another call/return pair,
+ * and later constant folding can collapse the peeled arm.  Calls inside the
+ * clone stay out of line, so exactly one level is exposed per call site.
+ *
+ * This is deliberately narrower than general inlining.  It never clones a
+ * recursive callee into another function (the general inliner still rejects
+ * that), requires an explicit function name for self-call identity, and is
+ * bounded by a small instruction budget.  NYTRIX_NO_SELF_PEEL=1 disables it.
+ */
+static bool nyr_self_call_is_tail(const nyr_func_t *f, size_t call_idx) {
+  if (!f || call_idx >= f->len)
+    return false;
+  const nyr_inst_t *call = &f->data[call_idx];
+  if (call->op != NYIR_CALL)
+    return false;
+  for (size_t i = call_idx + 1; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_NOP)
+      continue;
+    if (in->op != NYIR_RET)
+      return false;
+    return call->dst >= 0 ? in->a == call->dst : in->a < 0;
+  }
+  return false;
+}
+
+static size_t nyr_self_peel_limit(void) {
+  const char *raw = getenv("NYTRIX_SELF_PEEL_LIMIT");
+  if (!raw || !*raw)
+    return 48;
+  char *end = NULL;
+  unsigned long value = strtoul(raw, &end, 10);
+  if (!end || *end || value == 0 || value > 256)
+    return 48;
+  return (size_t)value;
+}
+
+bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
+  if (!f || !func_name || !func_name[0] || !f->has_symbol_calls ||
+      f->len == 0 || f->len > nyr_self_peel_limit() ||
+      f->next_value > 2048 || f->return_aggregate_size != 0 ||
+      getenv("NYTRIX_NO_SELF_PEEL"))
+    return true;
+
+  /*
+   * Count self calls and remember only non-tail sites.  A true tail call is
+   * left for nyr_tail_call(); peeling it here would duplicate the body and
+   * hide the loop conversion instead of helping it.
+   */
+  size_t *sites = NULL;
+  size_t site_count = 0, site_cap = 0, self_calls = 0;
+  bool eligible = true;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_ALLOCA || in->op == NYIR_INLINE_ASM) {
+      eligible = false;
+      break;
+    }
+    if (in->op != NYIR_CALL || !in->symbol ||
+        strcmp(in->symbol, func_name) != 0)
+      continue;
+    ++self_calls;
+    if ((in->flags & (NYIR_INST_F_SRET | NYIR_INST_F_VARIADIC |
+                      NYIR_INST_F_INDIRECT)) != 0) {
+      eligible = false;
+      break;
+    }
+    if (nyr_self_call_is_tail(f, i))
+      continue;
+    if (site_count == site_cap) {
+      size_t next = site_cap ? site_cap * 2u : 4u;
+      size_t *grown = ny_realloc_array(sites, next, sizeof(*sites));
+      if (!grown) {
+        free(sites);
+        return false;
+      }
+      sites = grown;
+      site_cap = next;
+    }
+    sites[site_count++] = i;
+  }
+  if (!eligible || site_count == 0 || site_count > 4 || self_calls > 6 ||
+      f->param_count > NYIR_CALL_MAX_ARGS) {
+    free(sites);
+    return true;
+  }
+
+  /*
+   * Snapshot the original body before the first splice.  Every call site is
+   * peeled from this template, so later sites never clone an earlier clone.
+   */
+  nyr_func_t template = {0};
+  if (!nyr_ir_func_clone(f, &template)) {
+    free(sites);
+    return true;
+  }
+
+  int local_count_cache = -1;
+  bool changed = false;
+  /*
+   * Splices insert at the call index and shift only later instructions.
+   * Walking backwards keeps the remaining recorded indices valid, and keeps
+   * self calls inside an inserted clone out of this pass (they are future
+   * function calls, not new peel sites).
+   */
+  for (size_t s = site_count; s-- > 0;) {
+    size_t idx = sites[s];
+    if (idx >= f->len)
+      continue;
+    nyr_inst_t *call = &f->data[idx];
+    if (call->op != NYIR_CALL || !call->symbol ||
+        strcmp(call->symbol, func_name) != 0)
+      continue;
+    int args[NYIR_CALL_MAX_ARGS];
+    int arity = 0;
+    if (!nyr_call_args(call, f->next_value, args, NYIR_CALL_MAX_ARGS, &arity,
+                       NULL, 0) ||
+        arity < 0 || (size_t)arity != f->param_count)
+      continue;
+    int call_dst = call->dst;
+    int ret_dst = -1;
+    size_t inserted =
+        nyr_inline_clone_body(f, idx, &template, args, arity, call_dst,
+                              &ret_dst, &local_count_cache);
+    if (inserted == 0)
+      continue;
+    changed = true;
+  }
+  nyr_ir_func_free(&template);
+  free(sites);
+  if (!changed)
+    return true;
+
+  /*
+   * Fold the peeled base cases immediately.  The callers re-run the normal
+   * pipeline after this pass, but keeping the clone tidy here means the
+   * tail-call rewrite and verifier see the same canonical control flow they
+   * would have seen without peeling.
+   */
+  return nyr_const_fold(f) && nyr_cfg_simplify(f) && nyr_dce(f);
 }
 
 static bool nyr_inline_value_is_i64_const(const nyr_func_t *f, int value,
@@ -6256,6 +6413,7 @@ bool nyr_inline_general(nyr_func_t *f) {
    */
   const size_t initial_len = f->len;
   const size_t splice_budget = initial_len * 16u + 2048u;
+  int local_count_cache = -1;
   size_t spliced_total = 0;
   bool budget_closed = false;
   bool changed_any = false;
@@ -6372,7 +6530,8 @@ bool nyr_inline_general(nyr_func_t *f) {
       const char *symbol = call->symbol;
       int ret_dst = -1;
       size_t inserted =
-          nyr_inline_clone_body(f, i, callee, args, arity, call_dst, &ret_dst);
+          nyr_inline_clone_body(f, i, callee, args, arity, call_dst, &ret_dst,
+                                &local_count_cache);
       if (inserted > 0) {
         nyr_inline_expansion_splice(expansions, old_len, i, inserted, child);
         /*

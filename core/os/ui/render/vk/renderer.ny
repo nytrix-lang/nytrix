@@ -259,6 +259,7 @@ fn _record_scene_capture_mips(any cb, any image, int w, int h, int levels, ?ptr 
    cmd_pipeline_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, 0, 0, 0, 1, bar)
    0
 }
+
 mut _swapchain_image_views_count, _framebuffers_count, _command_buffers_count = 0, 0, 0
 mut _image_available_semaphores_count, _render_finished_semaphores_count, _in_flight_fences_count = 0, 0, 0
 mut _scene_light_frame_mask = 0
@@ -562,7 +563,6 @@ mut _vk_begin_false_logs = 0
 mut _vk_debug_stage = ""
 mut int _vk_stage_trace_gen = 0
 mut bool _vk_stage_trace_on = false
-
 mut int _vk_env_cache_gen = -1
 mut int _vk_frame_sleep_ms_cached = 0
 mut bool _vk_trace_proc_cached = false
@@ -3086,7 +3086,7 @@ fn set_scene_lights(any lights) any {
 }
 
 fn set_scene_unit_scale(f64 scale) any {
-   "Sets the viewer fit/edit scale (world units per authored unit) for lit shading."
+   "Sets the viewer fit/edit scale(world units per authored unit) for lit shading."
    def s = scale > 0.0 ? scale : 1.0
    if s == _scene_unit_scale { return 0 }
    _scene_unit_scale = s

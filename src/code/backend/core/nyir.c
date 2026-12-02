@@ -127,6 +127,7 @@ static const nyr_type_facts_t nyr_type_op_facts[NYIR_OP_COUNT] = {
     TYPE_TERNARY(NYIR_VEC4_FMA_F64, 64), TYPE_BINARY(NYIR_VEC4_SHUFFLE_F64, 64),
     [NYIR_VEC4_REDUCE_ADD_F64] = {.dst = 1, .a = 1, .b = 64},
     TYPE_STORE(NYIR_VEC4_STORE_F64, 64),
+    [NYIR_VEC4_I64_TO_F64] = {.dst = 64, .a = 36},
     TYPE_RESULT(NYIR_VEC8_LOAD_F32, 16), TYPE_RESULT(NYIR_VEC8_SET1_F32, 16),
     TYPE_BINARY(NYIR_VEC8_ADD_F32, 16), TYPE_BINARY(NYIR_VEC8_SUB_F32, 16),
     TYPE_BINARY(NYIR_VEC8_MUL_F32, 16), TYPE_BINARY(NYIR_VEC8_DIV_F32, 16),
@@ -1755,6 +1756,8 @@ const char *nyr_op_name(nyr_op_t op) {
     return "vec4.load.f64";
   case NYIR_VEC4_STORE_F64:
     return "vec4.store.f64";
+  case NYIR_SFENCE:
+    return "sfence";
   case NYIR_VEC4_ADD_F64:
     return "vec4.add.f64";
   case NYIR_VEC4_SUB_F64:
@@ -1763,6 +1766,8 @@ const char *nyr_op_name(nyr_op_t op) {
     return "vec4.mul.f64";
   case NYIR_VEC4_DIV_F64:
     return "vec4.div.f64";
+  case NYIR_VEC4_I64_TO_F64:
+    return "vec4.i64.to.f64";
   case NYIR_VEC4_FMA_F64:
     return "vec4.fma.f64";
   case NYIR_VEC4_SET1_F64:
@@ -1899,6 +1904,7 @@ unsigned nyr_inst_effects(const nyr_inst_t *inst) {
   case NYIR_VEC4_FMA_F64:
   case NYIR_VEC4_SET1_F64:
   case NYIR_VEC4_SHUFFLE_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC8_ADD_F32:
   case NYIR_VEC8_SUB_F32:
   case NYIR_VEC8_MUL_F32:
@@ -1967,6 +1973,8 @@ unsigned nyr_inst_effects(const nyr_inst_t *inst) {
   case NYIR_VEC4_STORE_F64:
   case NYIR_VEC8_STORE_F32:
     return NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP;
+  case NYIR_SFENCE:
+    return NYIR_EFFECT_CONTROL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   case NYIR_BOUNDS_CHECK:
     return NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP;
   case NYIR_DIV_I64:
@@ -2061,7 +2069,17 @@ static void nyr_normalize_operands(nyr_inst_t *inst) {
   case NYIR_VEC8_DIV_CONST_I64:
   case NYIR_VEC8_SET1_I64:
   case NYIR_VEC4_SHUFFLE_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC8_SHUFFLE_F32:
+    inst->b = -1;
+    inst->c = -1;
+    inst->d = -1;
+    inst->e = -1;
+    inst->f = -1;
+    break;
+  case NYIR_SFENCE:
+    inst->dst = -1;
+    inst->a = -1;
     inst->b = -1;
     inst->c = -1;
     inst->d = -1;

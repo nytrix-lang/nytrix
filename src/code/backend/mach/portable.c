@@ -1760,6 +1760,7 @@ static bool nyr_port_instruction_uses_value(const nyr_inst_t *in, int value) {
   case NYIR_LOAD_I64:
   case NYIR_VEC4_LOAD_F64:
   case NYIR_VEC4_SET1_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_SHUFFLE_F64:
   case NYIR_VEC8_LOAD_F32:
   case NYIR_VEC8_SET1_F32:
@@ -3276,6 +3277,7 @@ static bool nyr_port_emit_inst(nyr_port_ctx_t *c, const nyr_inst_t *in) {
     break;
   case NYIR_SIN_F64:
   case NYIR_COS_F64:
+  case NYIR_SFENCE:
   case NYIR_ALLOCA:
   case NYIR_PHI:
   case NYIR_VA_SAVE:
@@ -3289,6 +3291,7 @@ static bool nyr_port_emit_inst(nyr_port_ctx_t *c, const nyr_inst_t *in) {
   case NYIR_VEC4_DIV_F64:
   case NYIR_VEC4_FMA_F64:
   case NYIR_VEC4_SET1_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_SHUFFLE_F64:
   case NYIR_VEC4_REDUCE_ADD_F64:
   case NYIR_VEC8_LOAD_F32:
