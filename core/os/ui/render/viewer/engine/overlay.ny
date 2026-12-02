@@ -7,7 +7,6 @@ module core.os.ui.render.viewer.engine.overlay(init, prepare_pass, fps_skip_reus
 use core
 use core.os.ui.render as gfx
 use core.os.ui.render.matrix as rmat
-use core.format as fmt
 
 mut _cached_fps = -1
 mut _cached_fps_str = ""
@@ -55,9 +54,8 @@ fn draw_fps(int font, int fps_value, bool reuse_color=false) bool {
    def fv = int(fps_value)
    if fv != _cached_fps {
       _cached_fps = fv
-      ;; f-string format specs are not implemented by the compiler (the spec
-      ;; is dropped), so pad explicitly to keep the badge width stable.
-      _cached_fps_str = "FPS " + fmt.rpad(to_str(max(0, min(fv, 9999))), 4, "0")
+      ;; Zero-padded so the badge width stays stable.
+      _cached_fps_str = f"FPS {max(0, min(fv, 9999)):04}"
       _refresh_frames = 8
    }
    if reuse_color && _refresh_frames <= 0 { return true }
@@ -108,6 +106,6 @@ fn draw_crosshair(f64 ww, f64 wh, any mesh=0, any model_matrix=0, f64 last_x=-9e
 #main {
    assert(init(), "overlay init")
    assert(fps_skip_reuse(false, 60) == false, "overlay fps reuse")
-   assert(fmt.rpad(to_str(841), 4, "0") == "0841", "overlay fps padding")
+   assert(f"{841:04}" == "0841", "overlay fps padding")
    print("✓ viewer overlay self-test passed")
 }
