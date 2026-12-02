@@ -1235,6 +1235,7 @@ fn _finish_scene_load_path(gltf_path, want, auto_frame=true) {
       old_scene = 0
       old_name = ""
    }
+   _reset_camera_fov_for_load()
    def new_scene = scene_engine.load_scene_path(gltf_path, "", camthreed, M_SP, M_PT, M_PS)
    if !is_dict(new_scene) {
       terminal.log("Load failed: " + want)
@@ -2194,6 +2195,7 @@ fn _batch_dump_begin_current() {
       return false
    }
    def load_scene_t0 = ticks()
+   _reset_camera_fov_for_load()
    if ospath.has_sep(spec) {
       active_scene = scene_engine.load_scene_path(spec, display_name, camthreed, M_SP, M_PT, M_PS)
    } else {
@@ -2699,6 +2701,7 @@ fn _setup_camera() {
       }
    }
    camera.set_fov(camthreed, start_fov)
+   _cam_fov_user = start_fov
    camera.set_smoothing(camthreed, 25.0, 10.0)
    _cam_px = float(camthreed.get(0))
    _cam_py = float(camthreed.get(1))
@@ -2812,6 +2815,31 @@ fn _scene_clear_selection(str reason="scene selection clear") bool {
    _scene_selection_bounds_cache_clear()
    _sync_cursor_state(reason)
    true
+}
+
+;; The FOV a fit starts from when the scene has no glTF camera. A model's own
+;; camera FOV is applied to the live camera, so fits must not read the live
+;; value back: that carried one model's camera FOV into every later model.
+;; Only user actions (fov command, scroll zoom, inspector) change it.
+mut f64 _cam_fov_user = -1.0
+
+fn _reset_camera_fov_for_load() bool {
+   ;; The loader seeds a new model's fit from the live camera, which may still
+   ;; hold the previous model's glTF camera FOV.
+   if !camthreed { return false }
+   def f64 fov = _fit_base_fov()
+   if float(camthreed.get(16, fov)) != fov {
+      camthreed[16] = fov
+      camera.set_fov(camthreed, fov)
+      _cam_fov = fov
+      _proj_dirty = true
+   }
+   true
+}
+
+fn _fit_base_fov() f64 {
+   if _cam_fov_user < 15.0 || _cam_fov_user > 120.0 { _cam_fov_user = clamp(_cam_slot_num(16, _cam_fov), 15.0, 120.0) }
+   _cam_fov_user
 }
 
 fn _cam_slot_num(int idx, f64 fallback=0.0) f64 {
@@ -3047,7 +3075,7 @@ fn _apply_scene_fit_camera(mesh) {
    fit_opts["cam_z"] = _cam_slot_num(2, 0.0)
    fit_opts["cam_yaw"] = _cam_slot_num(6, 0.0)
    fit_opts["cam_pitch"] = _cam_slot_num(7, 0.0)
-   fit_opts["cam_fov"] = _cam_slot_num(16, _cam_fov)
+   fit_opts["cam_fov"] = _fit_base_fov()
    def st = camera.fit_scene_state(mesh, fit_opts)
    if !is_dict(st) || !st.contains("cam_x") { return false }
    _trace_fit_camera_apply(mesh, float(st.get("fit_cam_x", 0.0)), float(st.get("fit_cam_y", 0.0)), float(st.get("fit_cam_z", 0.0)),
@@ -3465,6 +3493,7 @@ fn _exec_projection_camera_cmd(cmd, parts) bool {
    if eq(cmd, "fov") {
       if parts.len > 1 {
          _cam_fov = clamp(str.atof(parts.get(1)), 15.0, 120.0)
+         _cam_fov_user = _cam_fov
          camera.set_fov(camthreed, _cam_fov)
          _proj_dirty = true
       }
@@ -4315,7 +4344,9 @@ fn _apply_inspector_result(st) any {
       _sync_cursor_state("inspect selection")
    }
    _cam_px, _cam_py, _cam_pz = float(st.get("cam_x", _cam_px)), float(st.get("cam_y", _cam_py)), float(st.get("cam_z", _cam_pz))
-   _h_yaw, _h_pch, _cam_fov = float(st.get("yaw", _h_yaw)), float(st.get("pitch", _h_pch)), float(st.get("fov", _cam_fov))
+   def f64 inspect_fov = float(st.get("fov", _cam_fov))
+   if inspect_fov != _cam_fov { _cam_fov_user = inspect_fov }
+   _h_yaw, _h_pch, _cam_fov = float(st.get("yaw", _h_yaw)), float(st.get("pitch", _h_pch)), inspect_fov
    _spd, _sens = float(st.get("speed", _spd)), float(st.get("sens", _sens))
    _rmb_look_sens_mul = float(st.get("rmb_sens", _rmb_look_sens_mul))
    _drag, _damp = float(st.get("drag", _drag)), float(st.get("damp", _damp))
@@ -6078,6 +6109,7 @@ fn _app_handle_scroll(data, gui_enabled_frame, gui_event_consumed=false) {
    }
    elif camera_scroll {
       _cam_fov = clamp(_cam_fov - dy * 5.0, 15.0, 120.0)
+      _cam_fov_user = _cam_fov
       _proj_dirty = true
    }
 }
