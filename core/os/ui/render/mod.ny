@@ -167,10 +167,10 @@ def FONT_FILTER_BILINEAR = 1
 @repr(c)
 @pack(8)
 struct MeshGpuDrawSlab {
-   ptr sbuf_handle,
-   ptr sbuf_offset,
-   ptr ibuf,
-   ptr ibuf_offset,
+   i64 sbuf_handle,
+   i64 sbuf_offset,
+   i64 ibuf,
+   i64 ibuf_offset,
    i32 draw_count,
    i32 idx_count,
    i32 flags,

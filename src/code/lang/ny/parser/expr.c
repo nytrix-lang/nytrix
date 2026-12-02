@@ -871,6 +871,65 @@ static bool fstring_debug_equal_pos(const char *s, size_t len, size_t *out_eq) {
   return false;
 }
 
+/* Finds a format spec in an f-string replacement field: the last ':' at
+ * bracket depth 0, outside string literals, that is not part of '::' and not
+ * the ':' of a '?:' conditional. The spec must use only format-spec
+ * characters, so other ':' uses are left to the expression parser. */
+static bool fstring_format_spec_pos(const char *s, size_t len, size_t *out) {
+  int depth = 0, pending_q = 0;
+  char quote = 0;
+  size_t found = (size_t)-1;
+  for (size_t i = 0; i < len; i++) {
+    char c = s[i];
+    if (quote) {
+      if (c == '\\' && i + 1 < len)
+        i++;
+      else if (c == quote)
+        quote = 0;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      quote = c;
+    } else if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if ((c == ')' || c == ']' || c == '}') && depth > 0) {
+      depth--;
+    } else if (depth == 0 && c == '?') {
+      if (i + 1 < len && (s[i + 1] == '.' || s[i + 1] == '?'))
+        i++;
+      else
+        pending_q++;
+    } else if (depth == 0 && c == ':') {
+      if (i + 1 < len && s[i + 1] == ':') {
+        i++;
+      } else if (pending_q > 0) {
+        pending_q--;
+      } else {
+        found = i;
+        break;
+      }
+    }
+  }
+  if (found == (size_t)-1 || found == 0)
+    return false;
+  size_t first = found + 1;
+  /* A fill character may be anything printable when an alignment follows;
+   * quotes and backslashes would break the generated string literal. */
+  if (first + 1 < len && strchr("<>^=", s[first + 1]) && s[first] != '"' &&
+      s[first] != '\\' && isprint((unsigned char)s[first]))
+    first++;
+  for (size_t i = first; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (!(isalnum(c) || c == '<' || c == '>' || c == '^' || c == '=' ||
+          c == '+' || c == '-' || c == ' ' || c == '#' || c == ',' ||
+          c == '_' || c == '.' || c == '%'))
+      return false;
+  }
+  if (out)
+    *out = found;
+  return true;
+}
+
 static expr_t *parse_fstring(parser_t *p, token_t tok) {
   parser_advance(p);
   expr_t *e = expr_new(p->arena, NY_E_FSTRING, tok);
@@ -898,17 +957,44 @@ static expr_t *parse_fstring(parser_t *p, token_t tok) {
       }
       if (depth == 0) {
         size_t expr_len = i - start;
+        /* Work on the decoded field so escaped quotes inside the expression
+         * cannot hide or fake a format-spec ':'. */
+        char *field = decode_fstring_expr(p, s + start, expr_len, quote);
+        size_t field_len = field ? strlen(field) : 0;
+        size_t spec_pos = 0;
+        bool has_spec =
+            field && fstring_format_spec_pos(field, field_len, &spec_pos);
+        const char *spec = has_spec ? field + spec_pos + 1 : NULL;
+        size_t spec_len = has_spec ? field_len - spec_pos - 1 : 0;
+        size_t field_expr_len = has_spec ? spec_pos : field_len;
         size_t debug_eq = 0;
-        if (fstring_debug_equal_pos(s + start, expr_len, &debug_eq)) {
-          char *debug_label =
-              decode_fstring_expr(p, s + start, expr_len, quote);
+        if (field && fstring_debug_equal_pos(field, field_expr_len, &debug_eq)) {
+          char *debug_label = arena_alloc(p->arena, field_expr_len + 1);
+          if (debug_label) {
+            memcpy(debug_label, field, field_expr_len);
+            debug_label[field_expr_len] = '\0';
+          }
           fstring_part_t label = {.kind = NY_FSP_STR};
           label.as.s.data = debug_label;
-          label.as.s.len = debug_label ? strlen(debug_label) : 0;
+          label.as.s.len = debug_label ? field_expr_len : 0;
           vec_push_arena(p->arena, &e->as.fstring.parts, label);
-          expr_len = debug_eq;
+          field_expr_len = debug_eq;
         }
-        char *expr_str = decode_fstring_expr(p, s + start, expr_len, quote);
+        char *expr_str = field;
+        if (field) {
+          /* {expr:spec} lowers to core's format_spec(expr, "spec"); the spec
+           * holds only format characters, so it needs no escaping. */
+          size_t cap = field_expr_len + spec_len + 32;
+          char *built = arena_alloc(p->arena, cap);
+          if (built) {
+            if (has_spec)
+              snprintf(built, cap, "format_spec((%.*s), \"%.*s\")",
+                       (int)field_expr_len, field, (int)spec_len, spec);
+            else
+              snprintf(built, cap, "%.*s", (int)field_expr_len, field);
+            expr_str = built;
+          }
+        }
         parser_t sub;
         if (p->quiet)
           parser_init_with_arena_quiet(&sub, expr_str, p->lex.filename,

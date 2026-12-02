@@ -4590,9 +4590,19 @@ fn _create_logical_device() bool {
    def enable_bindless_features = bindless_feature_supported && !common.env_truthy("NY_VK_BINDLESS_OFF")
    def want_bda = _physical_device_bda_supported()
    if want_bda { bda_feat = _renderer_alloc(32) }
-   store64_h(ext_ptrs, ext1, 0)
-   store64_h(ext_ptrs, ext2, 8)
-   store64_h(ext_ptrs, ext3, 16)
+   ;; VK_KHR_swapchain requires the VK_KHR_surface instance extension, which
+   ;; headless (offscreen) devices do not enable; they never create one.
+   def want_swapchain_ext = _has_valid_surface()
+   mut ext_count = 0
+   if want_swapchain_ext {
+      store64_h(ext_ptrs, ext1, 0)
+      ext_count = 1
+   }
+   if enable_bindless_features {
+      store64_h(ext_ptrs, ext2, ext_count * 8)
+      store64_h(ext_ptrs, ext3, (ext_count + 1) * 8)
+      ext_count += 2
+   }
    memset(create_info, 0, 72)
    store32(create_info, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 0)
    store32(create_info, 0, 8) store32(create_info, 0, 12)
@@ -4601,7 +4611,7 @@ fn _create_logical_device() bool {
    store64_h(create_info, queue_create_info, 24)
    store32(create_info, 0, 32)
    store32(create_info, 0, 40) store32(create_info, 0, 44)
-   store32(create_info, enable_bindless_features ? 3 : 1, 48)
+   store32(create_info, ext_count, 48)
    store64_h(create_info, ext_ptrs, 56)
    store32(create_info, 0, 64) store32(create_info, 0, 68)
    memset(dev_features, 0, 232)
