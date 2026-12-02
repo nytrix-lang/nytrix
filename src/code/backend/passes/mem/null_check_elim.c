@@ -38,12 +38,47 @@ static void nyr_nce_trace(const nyr_func_t *f, size_t at, const char *action,
                   at, in->dst, in->a, in->b, (long long)in->imm, reason);
 }
 
+static int nce_strip_copies(const nyr_func_t *f, const int *defs, int value) {
+  for (unsigned d = 0;
+       d < 16 && value >= 0 && value < f->next_value && defs[value] >= 0; ++d) {
+    const nyr_inst_t *def = &f->data[defs[value]];
+    if (def->op != NYIR_COPY)
+      break;
+    value = def->a;
+  }
+  return value;
+}
+
 static bool facts_is_const_zero(const nyr_func_t *f, const int *defs,
                                 int value) {
+  value = nce_strip_copies(f, defs, value);
   if (value < 0 || value >= f->next_value)
     return false;
   const nyr_inst_t *def = defs[value] >= 0 ? &f->data[defs[value]] : NULL;
-  return def && def->op == NYIR_CONST_I64 && def->imm == 0;
+  if (!def)
+    return false;
+  if (def->op == NYIR_CONST_I64 && def->imm == 0)
+    return true;
+  if (def->op == NYIR_CONST_F64 &&
+      ((uint64_t)def->imm == 0 || (uint64_t)def->imm == UINT64_C(0x8000000000000000)))
+    return true;
+  return false;
+}
+
+typedef struct {
+  int val;
+  size_t nonnull_block;
+} nce_dom_guard_t;
+
+static bool nce_dominated_nonzero(const nyr_cfg_t *cfg,
+                                  const nce_dom_guard_t *guards,
+                                  size_t guard_count, int val, size_t block) {
+  for (size_t i = 0; i < guard_count; ++i) {
+    if (guards[i].val == val && guards[i].nonnull_block < cfg->block_count &&
+        nyr_cfg_dominates(cfg, guards[i].nonnull_block, block))
+      return true;
+  }
+  return false;
 }
 
 /*
@@ -127,6 +162,72 @@ bool nyr_null_check_elim(nyr_func_t *f) {
   bool changed = false;
 
   /*
+   * Collect dominating non-zero guards: when block B branches on (x == 0) or
+   * (x != 0) and the non-zero successor S has B as its sole predecessor, every
+   * block dominated by S proves x != 0.
+   */
+  nce_dom_guard_t *dom_guards = NULL;
+  size_t dom_guard_count = 0, dom_guard_cap = 0;
+  for (size_t b = 0; b < cfg.block_count; ++b) {
+    size_t start = cfg.block_start[b];
+    size_t end = cfg.block_end[b];
+    while (end > start && f->data[end - 1].op == NYIR_NOP)
+      --end;
+    size_t br_idx = SIZE_MAX;
+    size_t fall_succ = SIZE_MAX;
+    if (end > start && f->data[end - 1].op == NYIR_BR) {
+      int64_t fall_lbl = f->data[end - 1].imm;
+      size_t prev = end - 1;
+      while (prev > start && f->data[prev - 1].op == NYIR_NOP)
+        --prev;
+      if (prev > start && f->data[prev - 1].op == NYIR_BR_IF) {
+        br_idx = prev - 1;
+        (void)nyr_cfg_block_for_label(&cfg, fall_lbl, &fall_succ);
+      }
+    } else if (end > start && f->data[end - 1].op == NYIR_BR_IF) {
+      br_idx = end - 1;
+      if (b + 1 < cfg.block_count)
+        fall_succ = b + 1;
+    }
+    if (br_idx == SIZE_MAX || fall_succ >= cfg.block_count)
+      continue;
+    const nyr_inst_t *br = &f->data[br_idx];
+    size_t true_succ = SIZE_MAX;
+    if (!nyr_cfg_block_for_label(&cfg, br->imm, &true_succ) ||
+        true_succ == fall_succ)
+      continue;
+    int cond_v = nce_strip_copies(f, defs, br->a);
+    if (cond_v < 0 || cond_v >= f->next_value || defs[cond_v] < 0)
+      continue;
+    const nyr_inst_t *cdef = &f->data[defs[cond_v]];
+    if ((cdef->op != NYIR_CMP_I64 && cdef->op != NYIR_CMP_F64) ||
+        (cdef->cmp != NYIR_CMP_EQ && cdef->cmp != NYIR_CMP_NE))
+      continue;
+    int checked = -1;
+    if (facts_is_const_zero(f, defs, cdef->b))
+      checked = nce_strip_copies(f, defs, cdef->a);
+    else if (facts_is_const_zero(f, defs, cdef->a))
+      checked = nce_strip_copies(f, defs, cdef->b);
+    if (checked < 0)
+      continue;
+    size_t nonzero_succ = cdef->cmp == NYIR_CMP_EQ ? fall_succ : true_succ;
+    if (cfg.pred_offsets[nonzero_succ + 1] - cfg.pred_offsets[nonzero_succ] !=
+            1 ||
+        cfg.pred_blocks[cfg.pred_offsets[nonzero_succ]] != b)
+      continue;
+    if (dom_guard_count == dom_guard_cap) {
+      size_t ncap = dom_guard_cap ? dom_guard_cap * 2 : 16;
+      nce_dom_guard_t *grown = realloc(dom_guards, ncap * sizeof(*grown));
+      if (!grown)
+        break;
+      dom_guards = grown;
+      dom_guard_cap = ncap;
+    }
+    dom_guards[dom_guard_count++] =
+        (nce_dom_guard_t){.val = checked, .nonnull_block = nonzero_succ};
+  }
+
+  /*
    * Simplify branch users before folding their compare definitions. If the
    * compare is replaced first, its BR_IF user can no longer see the proof
    * that justified taking or dropping the edge.
@@ -135,13 +236,34 @@ bool nyr_null_check_elim(nyr_func_t *f) {
     nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_BR_IF || in->a < 0 || in->a >= f->next_value)
       continue;
+    int cond_v = nce_strip_copies(f, defs, in->a);
     const nyr_inst_t *cond_def =
-        defs[in->a] >= 0 ? &f->data[defs[in->a]] : NULL;
-    if (!cond_def || cond_def->op != NYIR_CMP_I64 ||
-        !facts_is_const_zero(f, defs, cond_def->b))
+        cond_v >= 0 && cond_v < f->next_value && defs[cond_v] >= 0
+            ? &f->data[defs[cond_v]]
+            : NULL;
+    if (!cond_def ||
+        (cond_def->op != NYIR_CMP_I64 && cond_def->op != NYIR_CMP_F64))
       continue;
-    if ((cond_def->cmp == NYIR_CMP_NE || cond_def->cmp == NYIR_CMP_GT) &&
-        value_nonnull_at(f, defs, facts, &scev_info, cond_def->a, i)) {
+    int checked = -1;
+    if (facts_is_const_zero(f, defs, cond_def->b))
+      checked = nce_strip_copies(f, defs, cond_def->a);
+    else if ((cond_def->cmp == NYIR_CMP_EQ || cond_def->cmp == NYIR_CMP_NE) &&
+             facts_is_const_zero(f, defs, cond_def->a))
+      checked = nce_strip_copies(f, defs, cond_def->b);
+    if (checked < 0)
+      continue;
+    size_t cur_blk = cfg.inst_block[i];
+    bool is_i64_cmp = cond_def->op == NYIR_CMP_I64;
+    bool proven =
+        (is_i64_cmp &&
+         value_nonnull_at(f, defs, facts, &scev_info, checked, i)) ||
+        nce_dominated_nonzero(&cfg, dom_guards, dom_guard_count, checked,
+                              cur_blk);
+    if (!proven)
+      continue;
+    if (cond_def->cmp == NYIR_CMP_NE ||
+        (is_i64_cmp && cond_def->cmp == NYIR_CMP_GT &&
+         value_nonnull_at(f, defs, facts, &scev_info, checked, i))) {
       nyr_nce_trace(f, i, "eliminate br.if",
                      "null check condition proven always true");
       nyr_debug_loc_t debug = in->debug;
@@ -155,8 +277,9 @@ bool nyr_null_check_elim(nyr_func_t *f) {
                           .effects = NYIR_EFFECT_CONTROL,
                           .debug = debug};
       changed = true;
-    } else if ((cond_def->cmp == NYIR_CMP_EQ || cond_def->cmp == NYIR_CMP_LE) &&
-               value_nonnull_at(f, defs, facts, &scev_info, cond_def->a, i)) {
+    } else if (cond_def->cmp == NYIR_CMP_EQ ||
+               (is_i64_cmp && cond_def->cmp == NYIR_CMP_LE &&
+                value_nonnull_at(f, defs, facts, &scev_info, checked, i))) {
       nyr_nce_trace(f, i, "eliminate br.if",
                      "null check condition proven always false");
       nyr_debug_loc_t debug = in->debug;
@@ -184,6 +307,7 @@ bool nyr_null_check_elim(nyr_func_t *f) {
     }
   }
 
+  free(dom_guards);
   free(defs);
   free(facts);
   nyr_cfg_free(&cfg);

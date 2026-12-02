@@ -6842,8 +6842,19 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src1 = mach_vreg(&lowered, values[in->b]);
       inst.src2 = mach_vreg(&lowered, values[in->c]);
       inst.condition = NYR_MACH_COND_NE;
-    } else if (in->op == NYIR_SQRT_F64 || in->op == NYIR_SIN_F64 ||
-               in->op == NYIR_COS_F64) {
+    } else if (in->op == NYIR_SQRT_F64) {
+      /*
+       * Scalar square root lowers directly to SSE/AVX (v)sqrtsd on vregs;
+       * only x87 trig (sin/cos) below needs frame-slot staging.
+       */
+      inst.opcode = NYR_MACH_SQRT;
+      inst.dst = mach_vreg(&lowered, values[in->dst]);
+      inst.src0 = mach_vreg(&lowered, values[in->a]);
+      inst.effects = NYR_MACH_EFFECT_NONE;
+      if (!nyr_mach_emit(&lowered, inst))
+        goto oom;
+      continue;
+    } else if (in->op == NYIR_SIN_F64 || in->op == NYIR_COS_F64) {
       /*
        * x87 trig functions require memory operands; spill src to frame if
        * needed

@@ -243,7 +243,7 @@ typedef struct {
   ny_rle_edge_fact_t facts[NY_RLE_EDGE_CACHE];
 } ny_rle_edge_state_t;
 
-static bool ny_rle_single_pred_edges(nyr_func_t *f) {
+static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build_topology(f, &cfg))
     return false;
@@ -287,8 +287,12 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f) {
       bool matched = false;
       for (size_t i = 0; i < state.len; ++i) {
         const ny_rle_edge_fact_t *fact = &state.facts[i];
-        if (fact->address != in->a || fact->flags != flags ||
-            fact->scalar_class != in->scalar_class)
+        if (fact->flags != flags || fact->scalar_class != in->scalar_class)
+          continue;
+        if (fact->address != in->a &&
+            (!definition ||
+             !rle_same_address(f, definition, in->a, fact->address, 0,
+                               &(unsigned){128})))
           continue;
         nir_make_copy(in, fact->value);
         in->alias_class = 0;
@@ -1078,6 +1082,7 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
   free(available_epoch);
   free(escaped);
   free(value_alias);
+  bool edge_ok = ny_rle_single_pred_edges(f, definition);
   free(definition);
-  return ny_rle_single_pred_edges(f);
+  return edge_ok;
 }
