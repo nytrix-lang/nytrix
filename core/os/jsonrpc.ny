@@ -118,16 +118,17 @@ fn _readable(int fd, int timeout_ms) bool {
 
 fn take_frames(dict c) list {
    "Removes every complete message from the connection's buffer and returns
-   them decoded(undecodable bodies are skipped)."
+   them decoded(undecodable bodies are skipped). Content-Length counts bytes, so
+   the buffer is sliced by bytes, never by code points."
    mut out = []
    mut buf = to_str(c.get("buf", ""))
    while true {
       def h = st.find(buf, "\r\n\r\n")
       if h < 0 { break }
-      def header = st.lower(st.str_slice(buf, 0, h))
+      def header = st.lower(st._substr(buf, 0, h))
       def k = st.find(header, "content-length:")
       if k < 0 {
-         buf = st.str_slice(buf, h + 4, buf.len)
+         buf = st._substr(buf, h + 4, buf.len)
          continue
       }
       mut int p = k + 15
@@ -136,9 +137,9 @@ fn take_frames(dict c) list {
       while p < header.len && load8(header, p) >= 48 && load8(header, p) <= 57 { n = n * 10 + load8(header, p) - 48 p += 1 }
       def int body = h + 4
       if buf.len < body + n { break }
-      def res = json_try_decode(st.str_slice(buf, body, body + n))
+      def res = json_try_decode(st._substr(buf, body, body + n))
       if is_dict(res) && bool(res.get("ok", false)) { out = out.append(res.get("value")) }
-      buf = st.str_slice(buf, body + n, buf.len)
+      buf = st._substr(buf, body + n, buf.len)
    }
    c["buf"] = buf
    out
