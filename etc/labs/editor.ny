@@ -640,9 +640,7 @@ def probe_flags = {
 def bool MOCK_BENCH_FAST = probe_flags.get("BENCH", false) && common.env_truthy("NY_UI_HEADLESS") && !common.env_truthy("NYTRIX_AUTO_DUMP")
 def int BENCH_FRAME_LIMIT = int(common.env_int_clamped("NY_EDITOR_BENCH_FRAMES", 240, 1, 100000))
 def int BENCH_WARMUP_FRAMES = int(common.env_int_clamped("NY_EDITOR_BENCH_WARMUP_FRAMES", 1, 0, 10000))
-;; The live inlay probe validates rendered hints; performance tracing is unrelated
-;; and its advisor can add allocations and output during the multi-frame probe.
-def bool FRAME_TRACE = !probe_flags.get("INLAY_LIVE", false) && common.env_truthy("NY_EDITOR_FRAME_TRACE")
+def bool FRAME_TRACE = common.env_truthy("NY_EDITOR_FRAME_TRACE")
 def int FRAME_TRACE_LIMIT = int(common.env_int_clamped("NY_EDITOR_FRAME_TRACE_FRAMES", 5, 1, 100000))
 def bool FRAME_HASH = common.env_truthy("NY_EDITOR_FRAME_HASH") || common.env_truthy("NY_UI_FRAME_HASH_LOCK") || common.env_truthy("NYTRIX_UI_REPLAY")
 def int FRAME_HASH_FRAME = int(common.env_int_clamped("NY_EDITOR_FRAME_HASH_FRAME", 2, 0, 1000000))
