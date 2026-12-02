@@ -1102,6 +1102,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_unswitch, "loop_unswitch"},
     {nyr_loop_unroll_ssa, "loop_unroll_ssa"},
     {nyr_loop_unroll_partial, "loop_unroll_partial"},
+    {nyr_loop_periodic_unroll, "loop_periodic_unroll"},
     {nyr_iv_elim, "iv_elim"},
     {nyr_gvn_pre, "gvn_pre"},
     {nyr_loop_vectorize, "loop_vectorize"},
@@ -2214,6 +2215,16 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
        */
       nyr_run_seq(f, loop_opts, 16, stats, dump, &ok);
     }
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      size_t pre_per_len = f->len;
+      nyr_run_pass(f, nyr_loop_periodic_unroll, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && f->len != pre_per_len) {
+        static bool (*const post_per[])(nyr_func_t *) = {
+            nyr_const_fold, nyr_peephole,        nyr_copy_prop, nyr_dce,
+            nyr_licm,       nyr_ilp_reassociate, nyr_licm,      nyr_cse};
+        nyr_run_seq(f, post_per, 8, stats, dump, &ok);
+      }
+    }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_loop_unroll_ssa, stats, dump, &ok);
     /*
@@ -2388,6 +2399,17 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_pass(f, nyr_compact_if_sparse, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_loop_unswitch, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        size_t pre_per_len = f->len;
+        nyr_run_pass(f, nyr_loop_periodic_unroll, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped && f->len != pre_per_len) {
+          static bool (*const post_per_o3[])(nyr_func_t *) = {
+              nyr_const_fold, nyr_peephole,        nyr_copy_prop,
+              nyr_dce,        nyr_licm,            nyr_ilp_reassociate,
+              nyr_licm};
+          nyr_run_seq(f, post_per_o3, 7, stats, dump, &ok);
+        }
+      }
       /*
        * Run loop vectorization before SSA unrolling so fixed-trip vectorizable
        * inner loops (e.g., 32-element C/NY matrix rows) widen into vector loops

@@ -291,14 +291,7 @@ int64_t rt_cstr_builder_repeat_known(int64_t builder_ptr, int64_t suffix_ptr,
     return rt_cstr_builder_repeat_known_slow(builder_ptr, suffix_ptr,
                                              suffix_len, count);
   if (total) {
-    size_t start = b->len;
-    memcpy(b->buf + start, suffix, len);
-    size_t filled = len;
-    while (filled < total) {
-      size_t chunk = filled < total - filled ? filled : total - filled;
-      memcpy(b->buf + start + filled, b->buf + start, chunk);
-      filled += chunk;
-    }
+    rt_str_repeat_copy(b->buf + b->len, suffix, len, total);
     b->len = need;
     b->buf[need] = '\0';
   }
@@ -644,7 +637,22 @@ static int rt_str_builder_reserve(rt_string_builder_t *b, size_t need) {
     }
     next *= 2;
   }
-  char *nbuf = (char *)realloc(b->buf, next + 1);
+  char *nbuf = NULL;
+#if !defined(_WIN32) && defined(MADV_HUGEPAGE)
+  if (next >= ((size_t)2 << 20) && b->len <= 4096) {
+    void *aligned = NULL;
+    if (posix_memalign(&aligned, (size_t)2 << 20, next + 1) == 0 && aligned) {
+      (void)madvise(aligned, next + 1, MADV_HUGEPAGE);
+      nbuf = (char *)aligned;
+      if (b->buf && b->len > 0)
+        memcpy(nbuf, b->buf, b->len);
+      nbuf[b->len] = '\0';
+      free(b->buf);
+    }
+  }
+#endif
+  if (!nbuf)
+    nbuf = (char *)realloc(b->buf, next + 1);
   if (!nbuf)
     return 0;
   b->buf = nbuf;

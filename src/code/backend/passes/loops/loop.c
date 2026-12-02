@@ -8778,6 +8778,868 @@ bool nyr_loop_unroll_partial(nyr_func_t *f) {
   return ok;
 }
 
+static int lper_resolve_copy(const nyr_func_t *w, const int *defs,
+                             size_t value_count, int v) {
+  for (int hops = 0; hops < 4; ++hops) {
+    if (v < 0 || (size_t)v >= value_count || defs[v] < 0)
+      break;
+    const nyr_inst_t *in = &w->data[(size_t)defs[v]];
+    if (in->op != NYIR_COPY || in->a < 0)
+      break;
+    v = in->a;
+  }
+  return v;
+}
+
+static bool lper_const_imm(const nyr_func_t *w, const int *defs,
+                           size_t value_count, int v, int64_t *out) {
+  v = lper_resolve_copy(w, defs, value_count, v);
+  if (v < 0 || (size_t)v >= value_count || defs[v] < 0)
+    return false;
+  const nyr_inst_t *in = &w->data[(size_t)defs[v]];
+  if (in->op != NYIR_CONST_I64)
+    return false;
+  *out = in->imm;
+  return true;
+}
+
+static bool lper_periodic_mask(const nyr_func_t *w, const int *defs,
+                               size_t value_count, const nyr_inst_t *in,
+                               int iv, int64_t *mask_out) {
+  if (!in || in->op != NYIR_AND_I64 || in->dst < 0)
+    return false;
+  int a = lper_resolve_copy(w, defs, value_count, in->a);
+  int b = lper_resolve_copy(w, defs, value_count, in->b);
+  int64_t m = 0;
+  if (a == iv && lper_const_imm(w, defs, value_count, b, &m)) {
+    if (m == 1 || m == 3 || m == 7) {
+      *mask_out = m;
+      return true;
+    }
+  }
+  if (b == iv && lper_const_imm(w, defs, value_count, a, &m)) {
+    if (m == 1 || m == 3 || m == 7) {
+      *mask_out = m;
+      return true;
+    }
+  }
+  return false;
+}
+
+/*
+ * Unroll a read-only single-body counted loop by a small power-of-two period K
+ * (2, 4, or 8) when the body indexes by `iv & (K - 1)`. Folding each unrolled
+ * copy's `(iv + r) & M` to a compile-time constant lets LICM hoist periodic
+ * table loads and dependent arithmetic out of the hot loop.
+ */
+static bool lper_apply(nyr_func_t *w, const nyr_scev_loop_t *loop) {
+  if (!w || !loop || loop->step != 1 || loop->iv < 0)
+    return false;
+  if (loop->trip_count_known && loop->trip_count < 16)
+    return false;
+  if (loop->trip_bound_known && loop->trip_bound < 16)
+    return false;
+
+  nyr_cfg_t cfg = {0};
+  bool ok = false;
+  int *defs = NULL;
+  bool *members = NULL;
+  bool *inside = NULL;
+  int *phi_next = NULL;
+  int *phi_init = NULL;
+  size_t *phi_index = NULL;
+  int *peel_phi = NULL;
+  int *main_phi = NULL;
+  int *copy_map = NULL;
+  nyr_inst_t *out = NULL;
+  size_t out_len = 0, out_cap = 0;
+  size_t h = loop->header_block, l = loop->latch_block,
+         p = loop->preheader_block;
+  int64_t hl = -1, ll = -1, pl = -1;
+  size_t guard = SIZE_MAX, phi_count = 0;
+  size_t value_count = (size_t)(w->next_value > 0 ? w->next_value : 1);
+  int next_value = w->next_value;
+
+  if (!nyr_cfg_build(w, &cfg))
+    return false;
+  if (h >= cfg.block_count || l >= cfg.block_count || p >= cfg.block_count ||
+      h == l || value_count < 2)
+    goto done;
+  members = calloc(cfg.block_count, sizeof(*members));
+  if (!members ||
+      !nyr_cfg_natural_loop_blocks(&cfg, l, h, members, cfg.block_count))
+    goto done;
+  size_t member_count = 0;
+  for (size_t b = 0; b < cfg.block_count; ++b)
+    if (members[b])
+      ++member_count;
+  if (member_count != 2 || !members[h] || !members[l])
+    goto done;
+
+  hl = cfg.block_label[h];
+  ll = cfg.block_label[l];
+  pl = cfg.block_label[p];
+  if (hl < 0 || ll < 0 || pl < 0)
+    goto done;
+
+  /*
+   * Single preheader + single backedge into header; header branches to latch
+   * or a single exit; latch branches unconditionally back to header.
+   */
+  size_t preheader_preds = 0, exit_block = SIZE_MAX;
+  for (size_t e = cfg.pred_offsets[h]; e < cfg.pred_offsets[h + 1]; ++e) {
+    size_t pred = cfg.pred_blocks[e];
+    if (pred == p)
+      ++preheader_preds;
+    else if (pred != l)
+      goto done;
+  }
+  if (preheader_preds != 1 ||
+      cfg.succ_offsets[h + 1] - cfg.succ_offsets[h] != 2 ||
+      cfg.succ_offsets[l + 1] - cfg.succ_offsets[l] != 1 ||
+      cfg.succ_blocks[cfg.succ_offsets[l]] != h)
+    goto done;
+
+  for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+    if (w->data[i].op == NYIR_BR_IF) {
+      if (guard != SIZE_MAX)
+        goto done;
+      guard = i;
+    }
+  }
+  if (guard == SIZE_MAX)
+    goto done;
+  int gt = lup_block_by_label(&cfg, w->data[guard].imm);
+  if (gt < 0 || (size_t)gt != l)
+    goto done;
+  for (size_t e = cfg.succ_offsets[h]; e < cfg.succ_offsets[h + 1]; ++e) {
+    size_t to = cfg.succ_blocks[e];
+    if (to == l)
+      continue;
+    if (members[to] || exit_block != SIZE_MAX)
+      goto done;
+    exit_block = to;
+  }
+  if (exit_block == SIZE_MAX)
+    goto done;
+
+  defs = nyr_build_defs(w);
+  if (!defs)
+    goto done;
+  int cond = w->data[guard].a;
+  if (cond < 0 || (size_t)cond >= value_count || defs[cond] < 0)
+    goto done;
+  size_t cmp_pc = (size_t)defs[cond];
+  const nyr_inst_t *cmp = &w->data[cmp_pc];
+  if (cmp->op != NYIR_CMP_I64 || cmp->cmp != NYIR_CMP_LT ||
+      cmp->a != loop->iv || cmp->b < 0 || (size_t)cmp->b >= value_count)
+    goto done;
+  int bound_v = cmp->b;
+
+  /*
+   * Header must contain only labels, PHIs, the guard compare, and branches.
+   */
+  for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+    nyr_op_t op = w->data[i].op;
+    if (op == NYIR_LABEL || op == NYIR_NOP || op == NYIR_PHI ||
+        op == NYIR_BR || op == NYIR_BR_IF || i == cmp_pc)
+      continue;
+    goto done;
+  }
+
+  /*
+   * Latch must be a compact, read-only, call-free body containing at least one
+   * periodic `iv & mask` expression with mask in {1, 3, 7}.
+   */
+  size_t latch_insts = cfg.block_end[l] - cfg.block_start[l];
+  if (latch_insts == 0 || latch_insts > 48)
+    goto done;
+  int64_t period = 0;
+  for (size_t i = cfg.block_start[l]; i < cfg.block_end[l]; ++i) {
+    const nyr_inst_t *in = &w->data[i];
+    if (in->op == NYIR_LABEL || in->op == NYIR_NOP || in->op == NYIR_BR)
+      continue;
+    if (in->op == NYIR_PHI || in->op == NYIR_BR_IF || in->op == NYIR_CALL ||
+        in->op == NYIR_RET)
+      goto done;
+    if (!lu_scalar_pure_op(in) && !lu_clone_memory_read(in) &&
+        !lu_clone_ordered_division(in))
+      goto done;
+    if (in->symbol || in->extra_args_len)
+      goto done;
+    int64_t m = 0;
+    if (lper_periodic_mask(w, defs, value_count, in, loop->iv, &m)) {
+      if (m + 1 > period)
+        period = m + 1;
+    }
+  }
+  if (period != 2 && period != 4 && period != 8)
+    goto done;
+  const int K = (int)period;
+
+  /*
+   * Collect header PHIs (exactly preheader + latch inputs).
+   */
+  phi_next = malloc(value_count * sizeof(*phi_next));
+  phi_init = malloc(value_count * sizeof(*phi_init));
+  phi_index = malloc(value_count * sizeof(*phi_index));
+  if (!phi_next || !phi_init || !phi_index)
+    goto done;
+  for (size_t v = 0; v < value_count; ++v) {
+    phi_next[v] = -1;
+    phi_init[v] = -1;
+  }
+  size_t iv_phi_q = SIZE_MAX;
+  for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+    const nyr_inst_t *phi = &w->data[i];
+    if (phi->op != NYIR_PHI)
+      continue;
+    if (phi->dst < 0 || (size_t)phi->dst >= value_count ||
+        phi->phi_incoming_len != 2 || !phi->phi_incoming)
+      goto done;
+    int init = -1, next = -1;
+    for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
+      int64_t lbl = phi->phi_incoming[k].predecessor_label;
+      if (lbl == pl)
+        init = phi->phi_incoming[k].value;
+      else if (lbl == ll)
+        next = phi->phi_incoming[k].value;
+      else
+        goto done;
+    }
+    if (init < 0 || next < 0)
+      goto done;
+    if (phi->dst == loop->iv)
+      iv_phi_q = phi_count;
+    phi_init[phi->dst] = init;
+    phi_next[phi->dst] = next;
+    phi_index[phi_count++] = i;
+  }
+  if (!phi_count || iv_phi_q == SIZE_MAX)
+    goto done;
+
+  int iv_next_v = phi_next[loop->iv];
+  if (iv_next_v < 0 || (size_t)iv_next_v >= value_count ||
+      defs[iv_next_v] < 0)
+    goto done;
+  size_t iv_next_pc = (size_t)defs[iv_next_v];
+  if (iv_next_pc < cfg.block_start[l] || iv_next_pc >= cfg.block_end[l])
+    goto done;
+  {
+    const nyr_inst_t *step_in = &w->data[iv_next_pc];
+    if (step_in->op != NYIR_ADD_I64)
+      goto done;
+    int sa = lper_resolve_copy(w, defs, value_count, step_in->a);
+    int sb = lper_resolve_copy(w, defs, value_count, step_in->b);
+    int64_t step_imm = 0;
+    bool step_ok =
+        (sa == loop->iv && lper_const_imm(w, defs, value_count, sb, &step_imm) &&
+         step_imm == 1) ||
+        (sb == loop->iv && lper_const_imm(w, defs, value_count, sa, &step_imm) &&
+         step_imm == 1);
+    if (!step_ok)
+      goto done;
+  }
+
+  /*
+   * Ensure no value defined in the loop escapes except through header PHIs,
+   * and check whether `iv` or `iv_next_v` has other body uses.
+   */
+  inside = calloc(value_count, sizeof(*inside));
+  if (!inside)
+    goto done;
+  for (size_t b = 0; b < cfg.block_count; ++b) {
+    if (!members[b])
+      continue;
+    for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+      const nyr_inst_t *in = &w->data[i];
+      if (in->dst < 0 || (size_t)in->dst >= value_count)
+        continue;
+      if (in->op == NYIR_PHI && b == h)
+        continue;
+      inside[in->dst] = true;
+    }
+  }
+  if (inside[bound_v])
+    goto done;
+  for (size_t i = 0; i < w->len; ++i) {
+    size_t b = cfg.inst_block[i];
+    if (b < cfg.block_count && members[b])
+      continue;
+    const nyr_inst_t *in = &w->data[i];
+    const int ops[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+      if (ops[k] >= 0 && (size_t)ops[k] < value_count && inside[ops[k]])
+        goto done;
+    for (size_t k = 0; k < in->extra_args_len; ++k) {
+      int v = in->extra_args[k];
+      if (v >= 0 && (size_t)v < value_count && inside[v])
+        goto done;
+    }
+    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+      int v = in->phi_incoming[k].value;
+      if (in->phi_incoming[k].predecessor_label == ll)
+        goto done;
+      if (v >= 0 && (size_t)v < value_count && inside[v])
+        goto done;
+    }
+  }
+  for (size_t q = 0; q < phi_count; ++q) {
+    int pdst = w->data[phi_index[q]].dst;
+    if (pdst != loop->iv &&
+        (phi_next[pdst] == loop->iv || phi_next[pdst] == iv_next_v))
+      goto done;
+  }
+  bool uses_iv_other = false;
+  for (size_t i = cfg.block_start[l]; i < cfg.block_end[l]; ++i) {
+    if (i == iv_next_pc)
+      continue;
+    const nyr_inst_t *in = &w->data[i];
+    int64_t m = 0;
+    if (lper_periodic_mask(w, defs, value_count, in, loop->iv, &m))
+      continue;
+    const int ops[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k) {
+      if (ops[k] == iv_next_v)
+        goto done;
+      if (ops[k] == loop->iv ||
+          lper_resolve_copy(w, defs, value_count, ops[k]) == loop->iv)
+        uses_iv_other = true;
+    }
+  }
+
+  int64_t init_c = 0;
+  bool init_is_const =
+      lper_const_imm(w, defs, value_count, phi_init[loop->iv], &init_c);
+  int64_t base_phase =
+      init_is_const ? (int64_t)((uint64_t)init_c & (uint64_t)(K - 1)) : 0;
+
+  /*
+   * Allocate fresh labels and value maps.
+   */
+  int64_t next_label = 0;
+  for (size_t b = 0; b < cfg.block_count; ++b)
+    if (cfg.block_label[b] >= next_label)
+      next_label = cfg.block_label[b] + 1;
+  size_t preheader_term = SIZE_MAX;
+  for (size_t i = cfg.block_start[p]; i < cfg.block_end[p]; ++i)
+    if (w->data[i].op == NYIR_BR && w->data[i].imm == hl)
+      preheader_term = i;
+  int64_t entry_in = pl;
+  if (preheader_term == SIZE_MAX)
+    entry_in = next_label++;
+  int64_t peel_h = init_is_const ? -1 : next_label++;
+  int64_t peel_body = init_is_const ? -1 : next_label++;
+  int64_t main_pre = next_label++;
+  int64_t main_h = next_label++;
+  int64_t main_body = next_label++;
+  int64_t main_fall = next_label++;
+  if (next_label >= INT64_MAX - 16 || next_value >= INT_MAX - 64)
+    goto done;
+
+  peel_phi = malloc(phi_count * sizeof(*peel_phi));
+  main_phi = malloc(phi_count * sizeof(*main_phi));
+  copy_map = malloc(value_count * sizeof(*copy_map));
+  if (!peel_phi || !main_phi || !copy_map)
+    goto done;
+  for (size_t q = 0; q < phi_count; ++q) {
+    peel_phi[q] = init_is_const ? phi_init[w->data[phi_index[q]].dst]
+                                : next_value++;
+    main_phi[q] = next_value++;
+  }
+
+  out_cap = latch_insts * (size_t)(K + 2) + phi_count * 4 + 64;
+  out = calloc(out_cap, sizeof(*out));
+  if (!out)
+    goto done;
+
+  /*
+   * Dynamic-init peel loop: run 0..K-1 iterations until iv >= bound or
+   * (iv & (K - 1)) == 0, establishing base_phase = 0 for the main loop.
+   */
+  if (!init_is_const) {
+    for (size_t v = 0; v < value_count; ++v)
+      copy_map[v] = -1;
+    for (size_t q = 0; q < phi_count; ++q)
+      copy_map[w->data[phi_index[q]].dst] = peel_phi[q];
+    for (size_t i = cfg.block_start[l]; i < cfg.block_end[l]; ++i) {
+      const nyr_inst_t *in = &w->data[i];
+      if (in->dst >= 0 && (size_t)in->dst < value_count) {
+        if (next_value >= INT_MAX - 32)
+          goto done;
+        copy_map[in->dst] = next_value++;
+      }
+    }
+    nyr_inst_t lbl = lup_inst(NYIR_LABEL);
+    lbl.imm = peel_h;
+    if (!lup_append(out, out_cap, &out_len, lbl))
+      goto done;
+    for (size_t q = 0; q < phi_count; ++q) {
+      const nyr_inst_t *phi = &w->data[phi_index[q]];
+      nyr_inst_t pphi = lup_inst(NYIR_PHI);
+      pphi.dst = peel_phi[q];
+      pphi.scalar_class = phi->scalar_class;
+      pphi.phi_incoming = calloc(2, sizeof(*pphi.phi_incoming));
+      if (!pphi.phi_incoming)
+        goto done;
+      pphi.phi_incoming_len = 2;
+      pphi.phi_incoming[0].predecessor_label = entry_in;
+      pphi.phi_incoming[0].value = phi_init[phi->dst];
+      pphi.phi_incoming[1].predecessor_label = peel_body;
+      int nxt = phi_next[phi->dst];
+      pphi.phi_incoming[1].value =
+          nxt >= 0 && (size_t)nxt < value_count && copy_map[nxt] >= 0
+              ? copy_map[nxt]
+              : nxt;
+      if (!lup_append(out, out_cap, &out_len, pphi)) {
+        nyr_inst_discard(&pphi);
+        goto done;
+      }
+    }
+    int c_lt = next_value++;
+    int km1_v = next_value++;
+    int rem_v = next_value++;
+    int z_v = next_value++;
+    int c_ne = next_value++;
+    int c_go = next_value++;
+    nyr_inst_t g0 = lup_inst(NYIR_CMP_I64);
+    g0.dst = c_lt;
+    g0.a = peel_phi[iv_phi_q];
+    g0.b = bound_v;
+    g0.cmp = NYIR_CMP_LT;
+    g0.effects = NYIR_EFFECT_NONE;
+    g0.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g1 = lup_inst(NYIR_CONST_I64);
+    g1.dst = km1_v;
+    g1.imm = K - 1;
+    g1.effects = NYIR_EFFECT_NONE;
+    g1.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g2 = lup_inst(NYIR_AND_I64);
+    g2.dst = rem_v;
+    g2.a = peel_phi[iv_phi_q];
+    g2.b = km1_v;
+    g2.effects = NYIR_EFFECT_NONE;
+    g2.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g3 = lup_inst(NYIR_CONST_I64);
+    g3.dst = z_v;
+    g3.imm = 0;
+    g3.effects = NYIR_EFFECT_NONE;
+    g3.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g4 = lup_inst(NYIR_CMP_I64);
+    g4.dst = c_ne;
+    g4.a = rem_v;
+    g4.b = z_v;
+    g4.cmp = NYIR_CMP_NE;
+    g4.effects = NYIR_EFFECT_NONE;
+    g4.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g5 = lup_inst(NYIR_AND_I64);
+    g5.dst = c_go;
+    g5.a = c_lt;
+    g5.b = c_ne;
+    g5.effects = NYIR_EFFECT_NONE;
+    g5.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t g6 = lup_inst(NYIR_BR_IF);
+    g6.a = c_go;
+    g6.imm = peel_body;
+    g6.effects = NYIR_EFFECT_CONTROL;
+    nyr_inst_t g7 = lup_inst(NYIR_BR);
+    g7.imm = main_pre;
+    g7.effects = NYIR_EFFECT_CONTROL;
+    nyr_inst_t pb_lbl = lup_inst(NYIR_LABEL);
+    pb_lbl.imm = peel_body;
+    if (!lup_append(out, out_cap, &out_len, g0) ||
+        !lup_append(out, out_cap, &out_len, g1) ||
+        !lup_append(out, out_cap, &out_len, g2) ||
+        !lup_append(out, out_cap, &out_len, g3) ||
+        !lup_append(out, out_cap, &out_len, g4) ||
+        !lup_append(out, out_cap, &out_len, g5) ||
+        !lup_append(out, out_cap, &out_len, g6) ||
+        !lup_append(out, out_cap, &out_len, g7) ||
+        !lup_append(out, out_cap, &out_len, pb_lbl))
+      goto done;
+    for (size_t i = cfg.block_start[l]; i < cfg.block_end[l]; ++i) {
+      const nyr_inst_t *src = &w->data[i];
+      if (src->op == NYIR_LABEL || src->op == NYIR_NOP || src->op == NYIR_BR)
+        continue;
+      nyr_inst_t copy;
+      if (!unswitch_copy_inst(src, &copy))
+        goto done;
+      if (copy.dst >= 0)
+        copy.dst = copy_map[copy.dst];
+      int *ops[] = {&copy.a, &copy.b, &copy.c, &copy.d, &copy.e, &copy.f};
+      for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+        if (*ops[k] >= 0 && (size_t)*ops[k] < value_count &&
+            copy_map[*ops[k]] >= 0)
+          *ops[k] = copy_map[*ops[k]];
+      nyr_clear_derived_facts(&copy);
+      if (!lup_append(out, out_cap, &out_len, copy)) {
+        nyr_inst_discard(&copy);
+        goto done;
+      }
+    }
+    nyr_inst_t pback = lup_inst(NYIR_BR);
+    pback.imm = peel_h;
+    pback.effects = NYIR_EFFECT_CONTROL;
+    if (!lup_append(out, out_cap, &out_len, pback))
+      goto done;
+  }
+
+  /*
+   * Dedicated main-loop preheader: compute overflow-safe `limit_main` so
+   * `iv_main < limit_main` proves all K iterations `iv_main..iv_main+K-1` are
+   * strictly `< bound` without signed overflow or underflow.
+   */
+  int limit_main = -1;
+  {
+    nyr_inst_t pre_lbl = lup_inst(NYIR_LABEL);
+    pre_lbl.imm = main_pre;
+    if (!lup_append(out, out_cap, &out_len, pre_lbl))
+      goto done;
+    int64_t bound_c = 0;
+    if (lper_const_imm(w, defs, value_count, bound_v, &bound_c) &&
+        bound_c >= INT64_MIN + (K - 1)) {
+      limit_main = next_value++;
+      nyr_inst_t lc = lup_inst(NYIR_CONST_I64);
+      lc.dst = limit_main;
+      lc.imm = bound_c - (K - 1);
+      lc.effects = NYIR_EFFECT_NONE;
+      lc.scalar_class = NYIR_SCALAR_I64_RAW;
+      if (!lup_append(out, out_cap, &out_len, lc))
+        goto done;
+    } else {
+      int km1_v = next_value++;
+      int min_safe_v = next_value++;
+      int min_i64_v = next_value++;
+      int can_sub_v = next_value++;
+      int sub_b_v = next_value++;
+      limit_main = next_value++;
+      nyr_inst_t s0 = lup_inst(NYIR_CONST_I64);
+      s0.dst = km1_v;
+      s0.imm = K - 1;
+      s0.effects = NYIR_EFFECT_NONE;
+      s0.scalar_class = NYIR_SCALAR_I64_RAW;
+      nyr_inst_t s1 = lup_inst(NYIR_CONST_I64);
+      s1.dst = min_safe_v;
+      s1.imm = INT64_MIN + (K - 1);
+      s1.effects = NYIR_EFFECT_NONE;
+      s1.scalar_class = NYIR_SCALAR_I64_RAW;
+      nyr_inst_t s2 = lup_inst(NYIR_CONST_I64);
+      s2.dst = min_i64_v;
+      s2.imm = INT64_MIN;
+      s2.effects = NYIR_EFFECT_NONE;
+      s2.scalar_class = NYIR_SCALAR_I64_RAW;
+      nyr_inst_t s3 = lup_inst(NYIR_CMP_I64);
+      s3.dst = can_sub_v;
+      s3.a = bound_v;
+      s3.b = min_safe_v;
+      s3.cmp = NYIR_CMP_GE;
+      s3.effects = NYIR_EFFECT_NONE;
+      s3.scalar_class = NYIR_SCALAR_I64_RAW;
+      nyr_inst_t s4 = lup_inst(NYIR_SUB_I64);
+      s4.dst = sub_b_v;
+      s4.a = bound_v;
+      s4.b = km1_v;
+      s4.effects = NYIR_EFFECT_NONE;
+      s4.scalar_class = NYIR_SCALAR_I64_RAW;
+      nyr_inst_t s5 = lup_inst(NYIR_SELECT_I64);
+      s5.dst = limit_main;
+      s5.a = can_sub_v;
+      s5.b = sub_b_v;
+      s5.c = min_i64_v;
+      s5.effects = NYIR_EFFECT_NONE;
+      s5.scalar_class = NYIR_SCALAR_I64_RAW;
+      if (!lup_append(out, out_cap, &out_len, s0) ||
+          !lup_append(out, out_cap, &out_len, s1) ||
+          !lup_append(out, out_cap, &out_len, s2) ||
+          !lup_append(out, out_cap, &out_len, s3) ||
+          !lup_append(out, out_cap, &out_len, s4) ||
+          !lup_append(out, out_cap, &out_len, s5))
+        goto done;
+    }
+    nyr_inst_t pre_br = lup_inst(NYIR_BR);
+    pre_br.imm = main_h;
+    pre_br.effects = NYIR_EFFECT_CONTROL;
+    if (!lup_append(out, out_cap, &out_len, pre_br))
+      goto done;
+  }
+
+  /*
+   * Emit main header (PHI backedge values are patched after emitting the K
+   * unrolled copies in `main_body`).
+   */
+  size_t main_phi_out_start = 0;
+  {
+    nyr_inst_t mh_lbl = lup_inst(NYIR_LABEL);
+    mh_lbl.imm = main_h;
+    if (!lup_append(out, out_cap, &out_len, mh_lbl))
+      goto done;
+    main_phi_out_start = out_len;
+    for (size_t q = 0; q < phi_count; ++q) {
+      const nyr_inst_t *phi = &w->data[phi_index[q]];
+      nyr_inst_t m = lup_inst(NYIR_PHI);
+      m.dst = main_phi[q];
+      m.scalar_class = phi->scalar_class;
+      m.phi_incoming = calloc(2, sizeof(*m.phi_incoming));
+      if (!m.phi_incoming)
+        goto done;
+      m.phi_incoming_len = 2;
+      m.phi_incoming[0].predecessor_label = main_pre;
+      m.phi_incoming[0].value = peel_phi[q];
+      m.phi_incoming[1].predecessor_label = main_body;
+      m.phi_incoming[1].value = -1;
+      if (!lup_append(out, out_cap, &out_len, m)) {
+        nyr_inst_discard(&m);
+        goto done;
+      }
+    }
+    int cnd = next_value++;
+    nyr_inst_t mc = lup_inst(NYIR_CMP_I64);
+    mc.dst = cnd;
+    mc.a = main_phi[iv_phi_q];
+    mc.b = limit_main;
+    mc.cmp = NYIR_CMP_LT;
+    mc.effects = NYIR_EFFECT_NONE;
+    mc.scalar_class = cmp->scalar_class;
+    nyr_inst_t mb = lup_inst(NYIR_BR_IF);
+    mb.a = cnd;
+    mb.imm = main_body;
+    mb.effects = NYIR_EFFECT_CONTROL;
+    nyr_inst_t mf_br = lup_inst(NYIR_BR);
+    mf_br.imm = main_fall;
+    mf_br.effects = NYIR_EFFECT_CONTROL;
+    nyr_inst_t mf_lbl = lup_inst(NYIR_LABEL);
+    mf_lbl.imm = main_fall;
+    nyr_inst_t mf_to_rem = lup_inst(NYIR_BR);
+    mf_to_rem.imm = hl;
+    mf_to_rem.effects = NYIR_EFFECT_CONTROL;
+    if (!lup_append(out, out_cap, &out_len, mc) ||
+        !lup_append(out, out_cap, &out_len, mb) ||
+        !lup_append(out, out_cap, &out_len, mf_br) ||
+        !lup_append(out, out_cap, &out_len, mf_lbl) ||
+        !lup_append(out, out_cap, &out_len, mf_to_rem))
+      goto done;
+  }
+
+  /*
+   * Single-block main body containing K consecutive copies with every periodic
+   * `iv & M` folded to constant `(base_phase + r) & M`, followed by a single
+   * `iv_main + K` update.
+   */
+  {
+    nyr_inst_t body_lbl = lup_inst(NYIR_LABEL);
+    body_lbl.imm = main_body;
+    if (!lup_append(out, out_cap, &out_len, body_lbl))
+      goto done;
+
+    int cur_phi[64];
+    if (phi_count > 64)
+      goto done;
+    for (size_t q = 0; q < phi_count; ++q)
+      cur_phi[q] = main_phi[q];
+
+    for (int r = 0; r < K; ++r) {
+      for (size_t v = 0; v < value_count; ++v)
+        copy_map[v] = -1;
+      for (size_t q = 0; q < phi_count; ++q)
+        copy_map[w->data[phi_index[q]].dst] = cur_phi[q];
+
+      int iv_r = main_phi[iv_phi_q];
+      if (r > 0 && uses_iv_other) {
+        int rc = next_value++;
+        iv_r = next_value++;
+        nyr_inst_t rci = lup_inst(NYIR_CONST_I64);
+        rci.dst = rc;
+        rci.imm = r;
+        rci.effects = NYIR_EFFECT_NONE;
+        rci.scalar_class = NYIR_SCALAR_I64_RAW;
+        nyr_inst_t rai = lup_inst(NYIR_ADD_I64);
+        rai.dst = iv_r;
+        rai.a = main_phi[iv_phi_q];
+        rai.b = rc;
+        rai.effects = NYIR_EFFECT_NONE;
+        rai.scalar_class = NYIR_SCALAR_I64_RAW;
+        if (!lup_append(out, out_cap, &out_len, rci) ||
+            !lup_append(out, out_cap, &out_len, rai))
+          goto done;
+      }
+      copy_map[loop->iv] = iv_r;
+
+      for (size_t i = cfg.block_start[l]; i < cfg.block_end[l]; ++i) {
+        if (i == iv_next_pc)
+          continue;
+        const nyr_inst_t *src = &w->data[i];
+        if (src->op == NYIR_LABEL || src->op == NYIR_NOP || src->op == NYIR_BR)
+          continue;
+        if (next_value >= INT_MAX - 32)
+          goto done;
+        int64_t m = 0;
+        if (lper_periodic_mask(w, defs, value_count, src, loop->iv, &m) &&
+            (K % (int)(m + 1)) == 0) {
+          int dst = next_value++;
+          copy_map[src->dst] = dst;
+          nyr_inst_t folded = lup_inst(NYIR_CONST_I64);
+          folded.dst = dst;
+          folded.imm = (base_phase + r) & m;
+          folded.effects = NYIR_EFFECT_NONE;
+          folded.scalar_class = NYIR_SCALAR_I64_RAW;
+          if (!lup_append(out, out_cap, &out_len, folded))
+            goto done;
+          continue;
+        }
+        nyr_inst_t copy;
+        if (!unswitch_copy_inst(src, &copy))
+          goto done;
+        if (copy.dst >= 0) {
+          int dst = next_value++;
+          copy_map[copy.dst] = dst;
+          copy.dst = dst;
+        }
+        int *ops[] = {&copy.a, &copy.b, &copy.c, &copy.d, &copy.e, &copy.f};
+        for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+          if (*ops[k] >= 0 && (size_t)*ops[k] < value_count &&
+              copy_map[*ops[k]] >= 0)
+            *ops[k] = copy_map[*ops[k]];
+        nyr_clear_derived_facts(&copy);
+        if (!lup_append(out, out_cap, &out_len, copy)) {
+          nyr_inst_discard(&copy);
+          goto done;
+        }
+      }
+      for (size_t q = 0; q < phi_count; ++q) {
+        int pdst = w->data[phi_index[q]].dst;
+        if (pdst == loop->iv)
+          continue;
+        int nxt = phi_next[pdst];
+        cur_phi[q] =
+            nxt >= 0 && (size_t)nxt < value_count && copy_map[nxt] >= 0
+                ? copy_map[nxt]
+                : nxt;
+      }
+    }
+
+    int k_v = next_value++;
+    int iv_next_k = next_value++;
+    nyr_inst_t ki = lup_inst(NYIR_CONST_I64);
+    ki.dst = k_v;
+    ki.imm = K;
+    ki.effects = NYIR_EFFECT_NONE;
+    ki.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t addi = lup_inst(NYIR_ADD_I64);
+    addi.dst = iv_next_k;
+    addi.a = main_phi[iv_phi_q];
+    addi.b = k_v;
+    addi.effects = NYIR_EFFECT_NONE;
+    addi.scalar_class = NYIR_SCALAR_I64_RAW;
+    nyr_inst_t back = lup_inst(NYIR_BR);
+    back.imm = main_h;
+    back.effects = NYIR_EFFECT_CONTROL;
+    if (!lup_append(out, out_cap, &out_len, ki) ||
+        !lup_append(out, out_cap, &out_len, addi) ||
+        !lup_append(out, out_cap, &out_len, back))
+      goto done;
+
+    for (size_t q = 0; q < phi_count; ++q) {
+      int pdst = w->data[phi_index[q]].dst;
+      out[main_phi_out_start + q].phi_incoming[1].value =
+          pdst == loop->iv ? iv_next_k : cur_phi[q];
+    }
+  }
+
+  /*
+   * Wire preheader -> entry_target and main_fall -> original remainder header.
+   */
+  int64_t entry_target = init_is_const ? main_pre : peel_h;
+  for (size_t q = 0; q < phi_count; ++q) {
+    nyr_inst_t *phi = &w->data[phi_index[q]];
+    bool matched = false;
+    for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
+      if (phi->phi_incoming[k].predecessor_label != pl)
+        continue;
+      phi->phi_incoming[k].predecessor_label = main_fall;
+      phi->phi_incoming[k].value = main_phi[q];
+      matched = true;
+    }
+    if (!matched)
+      goto done;
+  }
+  if (preheader_term != SIZE_MAX) {
+    w->data[preheader_term].imm = entry_target;
+  } else {
+    nyr_inst_t edge[2];
+    edge[0] = lup_inst(NYIR_LABEL);
+    edge[0].imm = entry_in;
+    edge[1] = lup_inst(NYIR_BR);
+    edge[1].imm = entry_target;
+    edge[1].effects = NYIR_EFFECT_CONTROL;
+    if (!lup_insert_insts(w, cfg.block_end[p], edge, 2))
+      goto done;
+  }
+  if (!nir_ensure_inst_space(w, out_len))
+    goto done;
+  memcpy(&w->data[w->len], out, out_len * sizeof(*out));
+  w->len += out_len;
+  w->next_value = next_value;
+  out_len = 0;
+  ok = true;
+
+done:
+  if (out)
+    for (size_t i = 0; i < out_len; ++i)
+      nyr_inst_discard(&out[i]);
+  free(out);
+  free(defs);
+  free(members);
+  free(inside);
+  free(phi_next);
+  free(phi_init);
+  free(phi_index);
+  free(peel_phi);
+  free(main_phi);
+  free(copy_map);
+  nyr_cfg_free(&cfg);
+  return ok;
+}
+
+bool nyr_loop_periodic_unroll(nyr_func_t *f) {
+  if (!f || f->len < 8 || f->next_value <= 0 ||
+      getenv("NYTRIX_NO_PERIODIC_UNROLL"))
+    return true;
+  nyr_scev_info_t info = {0};
+  if (!nyr_scev_analyze(f, &info))
+    return false;
+  bool ok = true;
+  for (size_t i = 0; i < info.count; ++i) {
+    const nyr_scev_loop_t *loop = &info.loops[i];
+    if (loop->step != 1 || loop->iv < 0)
+      continue;
+    nyr_func_t candidate = {0};
+    if (!nyr_ir_func_clone(f, &candidate)) {
+      ok = false;
+      break;
+    }
+    char err[256] = {0};
+    bool applied = lper_apply(&candidate, loop);
+    bool verified = applied && nyr_ir_verify(&candidate, err, sizeof(err));
+    if (verified) {
+      if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+        ny_dbg_heuristic_event("LOOP_PERIODIC_UNROLL",
+                               "apply header=L%lld insts=%zu->%zu",
+                               (long long)loop->header_label, f->len,
+                               candidate.len);
+      nyr_func_replace(f, &candidate);
+      break;
+    }
+    nyr_ir_func_free(&candidate);
+    if (applied && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+      ny_dbg_heuristic_event("LOOP_PERIODIC_UNROLL",
+                             "reject header=L%lld reason=%s",
+                             (long long)loop->header_label,
+                             err[0] ? err : "verify");
+  }
+  nyr_scev_free(&info);
+  return ok;
+}
+
 /*
  * Put a loop-invariant relational guard in constant-left canonical form.  It
  * is a concrete, verifier-safe specialization of the existing loop version;
