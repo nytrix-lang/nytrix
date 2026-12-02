@@ -87,13 +87,10 @@ run_image("[12, 15]", true, [], [])
 run_image("[12, 15]", false, [], ["NYTRIX_COMPILER_ASSERTS=1"])
 run_image("[12, 15]", false, [], ["NYTRIX_JIT_CACHE=0"])
 
-;; CTest exports NYTRIX_TEST_HOST_CC; the fixture runner falls back to CC or cc.
-def cc_env = env("NYTRIX_TEST_HOST_CC")
-def cc_alt = env("CC")
-def cc = is_str(cc_env) && cc_env.len > 0 ? cc_env : (is_str(cc_alt) && cc_alt.len > 0 ? cc_alt : "cc")
+def cc = env("NYTRIX_TEST_HOST_CC")
 def ffi_source = dir + "/cache_ffi.c"
 def ffi_library = dir + "/cache_ffi.so"
-assert(is_str(cc) && cc.len > 0, "a host C compiler is available")
+assert(is_str(cc) && cc.len > 0, "CTest provides the host C compiler")
 assert(is_ok(file_write(ffi_source,
    "#include <stdio.h>\nvoid ny_cache_fixture_emit(void) { puts(\"ffi-ok\"); }\n")),
        "write foreign library source")
