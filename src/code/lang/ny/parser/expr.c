@@ -871,10 +871,12 @@ static bool fstring_debug_equal_pos(const char *s, size_t len, size_t *out_eq) {
   return false;
 }
 
-/* Finds a format spec in an f-string replacement field: the last ':' at
+/*
+ * Finds a format spec in an f-string replacement field: the last ':' at
  * bracket depth 0, outside string literals, that is not part of '::' and not
  * the ':' of a '?:' conditional. The spec must use only format-spec
- * characters, so other ':' uses are left to the expression parser. */
+ * characters, so other ':' uses are left to the expression parser.
+ */
 static bool fstring_format_spec_pos(const char *s, size_t len, size_t *out) {
   int depth = 0, pending_q = 0;
   char quote = 0;
@@ -913,8 +915,10 @@ static bool fstring_format_spec_pos(const char *s, size_t len, size_t *out) {
   if (found == (size_t)-1 || found == 0)
     return false;
   size_t first = found + 1;
-  /* A fill character may be anything printable when an alignment follows;
-   * quotes and backslashes would break the generated string literal. */
+  /*
+   * A fill character may be anything printable when an alignment follows;
+   * quotes and backslashes would break the generated string literal.
+   */
   if (first + 1 < len && strchr("<>^=", s[first + 1]) && s[first] != '"' &&
       s[first] != '\\' && isprint((unsigned char)s[first]))
     first++;
@@ -957,8 +961,10 @@ static expr_t *parse_fstring(parser_t *p, token_t tok) {
       }
       if (depth == 0) {
         size_t expr_len = i - start;
-        /* Work on the decoded field so escaped quotes inside the expression
-         * cannot hide or fake a format-spec ':'. */
+        /*
+         * Work on the decoded field so escaped quotes inside the expression
+         * cannot hide or fake a format-spec ':'.
+         */
         char *field = decode_fstring_expr(p, s + start, expr_len, quote);
         size_t field_len = field ? strlen(field) : 0;
         size_t spec_pos = 0;
@@ -982,8 +988,10 @@ static expr_t *parse_fstring(parser_t *p, token_t tok) {
         }
         char *expr_str = field;
         if (field) {
-          /* {expr:spec} lowers to core's format_spec(expr, "spec"); the spec
-           * holds only format characters, so it needs no escaping. */
+          /*
+           * {expr:spec} lowers to core's format_spec(expr, "spec"); the spec
+           * holds only format characters, so it needs no escaping.
+           */
           size_t cap = field_expr_len + spec_len + 32;
           char *built = arena_alloc(p->arena, cap);
           if (built) {
