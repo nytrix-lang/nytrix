@@ -3163,6 +3163,8 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   switch (in->op) {
   case NYIR_NOP:
     return true;
+  case NYIR_SFENCE:
+    return nyr_put(c->w, "\tsfence\n");
   case NYIR_READ_X86_RSP:
     if (in->dst < 0)
       return true;
@@ -3543,6 +3545,13 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   }
   case NYIR_VEC4_STORE_F64: {
     int src = ny_x64_nir_slot(c, in->b);
+    /*
+     * A non-temporal store needs a 32-byte aligned address; the vectorizer
+     * only sets the flag behind a run-time alignment guard.
+     */
+    const char *vmov = (in->flags & NYIR_INST_F_MEM_NONTEMPORAL)
+                           ? "vmovntpd"
+                           : "vmovupd";
     bool indexed = in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
                    c->indexed_base[in->a] >= 0 && c->indexed_index[in->a] >= 0;
     if (indexed && (!ny_x64_nir_load_value(c, c->indexed_base[in->a]) ||
@@ -3555,7 +3564,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
           return false;
         int reg = -1;
         if (!ny_x64_nir_vec4_f64_load(c, in->b, -1, &reg) ||
-            !nyr_printf(c->w, "\tvmovupd\t%%ymm%d, (%%rcx,%%rax,8)\n", reg))
+            !nyr_printf(c->w, "\t%s\t%%ymm%d, (%%rcx,%%rax,8)\n", vmov, reg))
           return false;
         ny_x64_nir_vec_release_single_use(c, in->b);
         return true;
@@ -3574,7 +3583,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
         return false;
       int reg = -1;
       if (!ny_x64_nir_vec4_f64_load(c, in->b, -1, &reg) ||
-          !nyr_printf(c->w, "\tvmovupd\t%%ymm%d, (%%rax)\n", reg))
+          !nyr_printf(c->w, "\t%s\t%%ymm%d, (%%rax)\n", vmov, reg))
         return false;
       ny_x64_nir_vec_release_single_use(c, in->b);
       return true;

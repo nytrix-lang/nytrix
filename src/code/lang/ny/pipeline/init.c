@@ -2626,8 +2626,10 @@ int ny_pipeline_run(ny_options *opt) {
   bool loaded_from_cache = false;
   char *jit_cache_file = NULL;
   char *type_errors_json = NULL;
-  /* Windows has no native JIT cache, but the save path below still tests the
-   * entry pointer, so it stays declared (always NULL there). */
+  /*
+   * Windows has no native JIT cache, but the save path below still tests the
+   * entry pointer, so it stays declared (always NULL there).
+   */
   void (*native_cache_entry)(void) = NULL;
 #ifndef _WIN32
   char *native_cache_file = NULL;

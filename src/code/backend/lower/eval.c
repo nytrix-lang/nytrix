@@ -1269,6 +1269,21 @@ static bool nyr_ir_eval_with_calls_profile_impl(
       nyr_eval_note_value(result, in->dst);
       break;
     }
+    case NYIR_VEC4_I64_TO_F64:
+      if (!nyr_eval_read_value(values, known, in->a, &a))
+        goto missing_value;
+      if (eval_slot.vector_width[in->a] != 4)
+        goto unsupported;
+      for (unsigned lane = 0; lane < 4; ++lane) {
+        double value = (double)eval_slot.vector_values[(size_t)in->a * 4 + lane];
+        memcpy(&eval_slot.vector_values[(size_t)in->dst * 4 + lane],
+               &value, sizeof(value));
+      }
+      eval_slot.vector_width[in->dst] = 4;
+      values[in->dst] = eval_slot.vector_values[(size_t)in->dst * 4];
+      known[in->dst] = true;
+      nyr_eval_note_value(result, in->dst);
+      break;
     case NYIR_VEC4_LOAD_F64:
     case NYIR_VEC4_STORE_F64:
     case NYIR_VEC4_ADD_F64:
@@ -1610,6 +1625,7 @@ bool nyr_is_pure_i64_straightline(const nyr_func_t *f) {
     const nyr_inst_t *in = &f->data[i];
     switch (in->op) {
     case NYIR_NOP:
+    case NYIR_SFENCE:
     case NYIR_BOUNDS_CHECK:
     case NYIR_CONST_I64:
     case NYIR_CONST_F64:
@@ -1639,6 +1655,7 @@ bool nyr_is_pure_i64_straightline(const nyr_func_t *f) {
     case NYIR_VEC8_OR_I64:
     case NYIR_VEC8_XOR_I64:
     case NYIR_VEC8_MUL_I64:
+    case NYIR_VEC4_I64_TO_F64:
     case NYIR_VEC4_LOAD_F64:
     case NYIR_VEC4_ADD_F64:
     case NYIR_VEC4_SUB_F64:
