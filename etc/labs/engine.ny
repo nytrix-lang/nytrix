@@ -2692,7 +2692,11 @@ fn _setup_camera() {
    def f64 start_yaw = atan2(fx, -fz) * 180.0 / PI
    def f64 start_pitch = atan2(fy, max(0.000001, fh)) * 180.0 / PI
    camthreed = camera.init(start_pos, start_yaw, start_pitch)
-   mut start_fov = 60.0
+   ;; Batch/proof dumps use the Khronos sample viewer's 45 degree lens: a
+   ;; wider one frames compact models by their bounding-box corners, which
+   ;; sit far closer to the camera than the model at a 3/4 view.
+   def dump_render = ui_profile.env_trim_cached("NY_UI_BATCH_DUMP_FILE").len > 0 || _proof_dump_active()
+   mut start_fov = dump_render ? 45.0 : 60.0
    def dump_fov_env = ui_profile.env_trim_cached("NY_UI_DUMP_FOV")
    if dump_fov_env.len > 0 {
       def raw = str.atof(dump_fov_env)
