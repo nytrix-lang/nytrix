@@ -16,7 +16,7 @@ fn _decode_const(str encoded, ptr destination, int byte_count) int {
    mut i = 0
    while i < byte_count {
       store8(destination, (_hex_value(load8(encoded, i * 2)) << 4) |
-          _hex_value(load8(encoded, i * 2 + 1)), i)
+         _hex_value(load8(encoded, i * 2 + 1)), i)
       i += 1
    }
    0
@@ -174,7 +174,7 @@ fn gost256_hex(any data) str { gost256_bytes(data).hex }
 fn gost256_hmac(any key, any message) list {
    "Compute HMAC-Streebog-256 using the native digest."
    if (!is_list(key) && !is_str(key) && !is_bytes(key)) ||
-      (!is_list(message) && !is_str(message) && !is_bytes(message)) { return [] }
+   (!is_list(message) && !is_str(message) && !is_bytes(message)) { return [] }
    mut k = list(0)
    if key.len > 64 { k = gost256_bytes(key) }
    else {

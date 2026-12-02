@@ -1152,7 +1152,7 @@ fn _png_attach_metadata(any result, any scan) any {
 
 fn decode(any data) any {
    "Decodes PNG bytes into an image dict with RGBA8 pixel data.
-   16-bit samples are reduced to their high byte; colorspace metadata does not alter samples."
+   16-bit samples are reduced to their high byte ; colorspace metadata does not alter samples."
    if !is_str(data) || data.len < 8 { return _fail("bad input type/size") }
    if !_png_signature_ok(data) { return _fail("bad signature") }
    def scan = _png_scan_decode_chunks(data)
@@ -1319,7 +1319,7 @@ fn _png_encode_residual(any cur, any prev, int i, int bpp, int filter) int {
 }
 
 fn encode(any img) any {
-   "Encodes PNG; sub-byte input uses one unscaled sample/index per byte, 16-bit input is big-endian. Optional palette (RGB bytes), transparency (PNG tRNS bytes), interlace (0/1), filter (-1 adaptive or 0..4)."
+   "Encodes PNG; sub-byte input uses one unscaled sample/index per byte, 16-bit input is big-endian. Optional palette(RGB bytes), transparency(PNG tRNS bytes), interlace(0/1), filter(-1 adaptive or 0..4)."
    if !is_dict(img) { return 0 }
    def w, h = img.get("width", 0), img.get("height", 0)
    def pixels = img.get("data", 0)

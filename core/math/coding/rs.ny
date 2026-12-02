@@ -7,7 +7,6 @@ use core
 use core.tbuf
 
 ;; A code is [nsym, fcr, exp table (512), log table (256), generator (nsym + 1)].
-
 fn _mul(int et, int lt, int a, int b) int {
    if a == 0 || b == 0 { return 0 }
    load64_i(et, (load64_i(lt, a * 8) + load64_i(lt, b * 8)) * 8)
@@ -19,8 +18,8 @@ fn _div(int et, int lt, int a, int b) int {
 }
 
 fn rs_new(int nsym, int fcr=0, int prim=0x11d) any {
-   "Creates a code with nsym parity bytes (1 to 254), first consecutive root " +
-   "alpha^fcr (0 to 254) and a primitive degree-8 polynomial; returns 0 for " +
+   "Creates a code with nsym parity bytes(1 to 254), first consecutive root " +
+   "alpha^fcr(0 to 254) and a primitive degree-8 polynomial; returns 0 for " +
    "invalid parameters or on allocation failure."
    if nsym < 1 || nsym > 254 || fcr < 0 || fcr > 254 { return 0 }
    if prim < 0x100 || prim > 0x1ff { return 0 }
@@ -152,7 +151,7 @@ fn rs_check(any code, any msg) bool {
 }
 
 fn rs_decode(any code, any msg) any {
-   "Corrects up to nsym / 2 byte errors; returns the repaired codeword (bytes) or 0."
+   "Corrects up to nsym / 2 byte errors; returns the repaired codeword(bytes) or 0."
    if !_codeword_ok(code, msg) { return 0 }
    def nsym = int(code[0])
    def fcr = int(code[1])

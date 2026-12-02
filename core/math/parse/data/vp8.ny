@@ -1601,7 +1601,7 @@ fn _flush(any out, list s) int {
 }
 
 fn encode(any img, list coeff_update_probs, int quality=75) any {
-   "Encodes RGBA8 images as a lossy VP8 keyframe (quality 0..100)."
+   "Encodes RGBA8 images as a lossy VP8 keyframe(quality 0..100)."
    _ve_encode(img, _ve_coeff_update_probs(), quality)
 }
 
@@ -2465,7 +2465,6 @@ fn encode_lossless(any img) any {
 }
 
 ;; ---- lossy VP8 encoder (formerly vp8enc) ----
-
 def _ve_kf_bmode_prob = [
    231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95, 175, 69, 143, 80, 85, 82,
    72, 155, 103, 56, 58, 10, 171, 218, 189, 17, 13, 152, 144, 71, 10, 38, 171, 213, 144, 34, 26, 114, 26, 17,
@@ -2625,77 +2624,43 @@ def _ve_ac_qlookup = [
 ]
 
 def _ve_bands = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
-
 def _ve_zig = [0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15]
-
 def _ve_btree = [0,2,-1,4,-2,6,8,12,-3,10,-5,-6,-4,14,-7,16,-8,-9]
-
 def _ve_segment_tree = [2,4,0,-1,-2,-3]
-
 def _ve_ytree = [-4,2,4,6,0,-1,-2,-3]
-
 def _ve_utree = [0,2,-1,4,-2,-3]
-
 def _ve_yp = [145,156,163,128]
-
 def _ve_up = [142,114,183]
-
 def _ve_catbase = [5,7,11,19,35,67]
-
 def _ve_cats = [[159],[165,145],[173,148,140],[176,155,140,135],[180,157,141,134,130],[254,254,243,230,196,177,153,140,133,130,129]]
 
 @inline
-
 fn _ve_ig(int p, int i) int { load64_i(p, i * 8) }
 
 @inline
-
 fn _ve_is(int p, int i, int v) { store64_i(p, v, i * 8) }
-
 mut any _ve_VP8_TREE_B = 0
-
 mut any _ve_VP8_BTREE_B = 0
-
 mut any _ve_VP8_SEGTREE_B = 0
-
 mut any _ve_VP8_YTREE_B = 0
-
 mut any _ve_VP8_UTREE_B = 0
-
 mut any _ve_VP8_BANDS_B = 0
-
 mut any _ve_VP8_ZIG_B = 0
-
 mut any _ve_VP8_YP_B = 0
-
 mut any _ve_VP8_UP_B = 0
-
 mut any _ve_VP8_CATBASE_B = 0
-
 mut any _ve_VP8_KFB_B = 0
-
 mut any _ve_VP8_CAT_OFF_B = 0
-
 mut any _ve_VP8_CAT_LEN_B = 0
-
 mut any _ve_VP8_CAT_PROB_B = 0
-
 mut any _ve_VP8_DCQ_B = 0
-
 mut any _ve_VP8_ACQ_B = 0
-
 mut any _ve_VP8_DEF_PROBS_B = 0
-
 mut any _ve_VP8_FDCT_B = 0
-
 mut any _ve_VP8_WHT_B = 0
-
 mut any _ve_VP8_TOK_BITS_B = 0
-
 mut any _ve_VP8_TOK_OFF_B = 0
-
 mut any _ve_VP8_TOK_LEN_B = 0
-
 mut any _ve_VP8_TOK_NODES_B = 0
 
 fn _ve_vp8_copy_list(list src) any {
@@ -2991,11 +2956,8 @@ fn _ve_flush(any out, list s) int {
 }
 
 def _ve_fdct_matrix = [512,512,512,512,669,277,-277,-669,512,-512,-512,512,277,-669,669,-277]
-
 def _ve_wht_matrix = [1,1,1,1,1,1,-1,-1,1,-1,-1,1,1,-1,1,-1]
-
 def _ve_token_nodes = [[0,1],[0,1,2],[0,1,2,3,4],[0,1,2,3,4,5],[0,1,2,3,4,5],[0,1,2,3,6,7],[0,1,2,3,6,7],[0,1,2,3,6,8,9],[0,1,2,3,6,8,9],[0,1,2,3,6,8,10],[0,1,2,3,6,8,10],[0]]
-
 def _ve_token_bits = [2,6,28,58,59,60,61,124,125,126,127,0]
 
 fn _ve_round_div(int v,int d) int {

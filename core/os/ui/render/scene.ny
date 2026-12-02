@@ -1533,6 +1533,7 @@ fn _scene_bounds_is_backdrop(any pmin, any pmax, f64 scene_area_like) bool {
 
 fn _scene_part_is_backdrop(any part, f64 scene_area_like) bool {
    if !is_dict(part) { return false }
+   if bool(part.get("is_label", false)) { return false }
    if bool(part.get("is_backdrop", false)) { return true }
    if scene_area_like <= 0.0001 { return false }
    _scene_bounds_is_backdrop(part.get("min", 0), part.get("max", 0), scene_area_like)
@@ -1566,8 +1567,9 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
          }
          if _scene_bounds_ok(wmin, wmax) {
             overall_state = _scene_bounds_accum(overall_state, wmin, wmax)
-            def is_explicit_bd = bool(part.get("is_backdrop", false))
-            def is_heur_bd = !is_explicit_bd && (_scene_bounds_is_backdrop(wmin, wmax, scene_area_like) || _scene_bounds_is_backdrop(pmin, pmax, scene_area_like))
+            def is_label_part = bool(part.get("is_label", false))
+            def is_explicit_bd = !is_label_part && bool(part.get("is_backdrop", false))
+            def is_heur_bd = !is_label_part && !is_explicit_bd && (_scene_bounds_is_backdrop(wmin, wmax, scene_area_like) || _scene_bounds_is_backdrop(pmin, pmax, scene_area_like))
             if is_explicit_bd {
                explicit_backdrop_count += 1
             } elif is_heur_bd {
@@ -1738,6 +1740,7 @@ fn _scene_sheet_foreground_axis_sign(any parts, f64 scene_area_like, bool use_z)
    if backdrop_weight <= 0.0001 { return 0 }
    def backdrop_ctr = backdrop_sum / backdrop_weight
    def axis_span = max(axis_max - axis_min, 0.0)
+   if axis_span > sqrt(scene_area_like) * 0.25 { return 0 }
    def side_eps = max(0.0025, axis_span * 0.08)
    mut fg_sum = 0.0
    mut fg_weight = 0.0

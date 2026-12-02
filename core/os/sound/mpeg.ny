@@ -947,7 +947,6 @@ fn decode_bytes(any d) any {
    read_range(ctx,0,int(ctx.get("frames")))
 }
 
-
 fn _long(any g, int p, any overlap, int ov, list window, any scratch) {
    _fw(scratch,0,0.0-_fr(g,p))
    _fw(scratch,9,_fr(g,p+17))
@@ -975,7 +974,6 @@ fn _long(any g, int p, any overlap, int ov, list window, any scratch) {
       i += 1
    }
 }
-
 
 fn _short(any input, int p, any output, int dst, any overlap, int ov, any scratch) {
    dct.idct3(0.0-_fr(input,p),_fr(input,p+6)+_fr(input,p+3),_fr(input,p+12)+_fr(input,p+9),scratch,18)
@@ -1034,7 +1032,6 @@ fn hybrid(any g, int base, any overlap, int ov, int kind, int long_bands, any sc
       band += 2
    }
 }
-
 
 fn _pcm(float v) int {
    if v >= 32766.5 { return 32767 }

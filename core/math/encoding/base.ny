@@ -9,7 +9,6 @@ use core.str as str
 use core.math.checked (checked_add, checked_mul)
 use core.encoding as codec
 
-
 fn _base_encode_capacity(int n, int input_chunk, int output_chunk) int {
    if n < 0 || input_chunk <= 0 || output_chunk <= 0 { return -1 }
    mut blocks = n / input_chunk

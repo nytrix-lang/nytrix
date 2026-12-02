@@ -4,13 +4,17 @@ module core.math.hash.sm3(sm3_bytes, sm3_hex, sm3_hmac)
 use core
 
 def int _MASK32 = 0xffffffff
+
 fn _sm3_rot(int x, int n) int {
    def bits = n & 31
    if bits == 0 { return x & _MASK32 }
    ((x << bits) | ((x & _MASK32) >> (32 - bits))) & _MASK32
 }
+
 fn _p0(int x) int { (x ^ _sm3_rot(x, 9) ^ _sm3_rot(x, 17)) & _MASK32 }
+
 fn _p1(int x) int { (x ^ _sm3_rot(x, 15) ^ _sm3_rot(x, 23)) & _MASK32 }
+
 fn _sm3_byte(any data, int index) int {
    if is_list(data) { return int(data[index]) & 255 }
    load8(data, index)
@@ -38,7 +42,7 @@ fn sm3_bytes(any data) list {
       i += 1
    }
    mut state = [0x7380166f,0x4914b2b9,0x172442d7,0xda8a0600,
-                0xa96f30bc,0x163138aa,0xe38dee4d,0xb0fb0e4e]
+      0xa96f30bc,0x163138aa,0xe38dee4d,0xb0fb0e4e]
    mut off = 0
    while off < total {
       mut W = list(68)
@@ -47,12 +51,12 @@ fn sm3_bytes(any data) list {
       while i < 16 {
          def pos = off + i * 4
          W[i] = (load8(buf, pos) << 24) | (load8(buf, pos + 1) << 16) |
-             (load8(buf, pos + 2) << 8) | load8(buf, pos + 3)
+         (load8(buf, pos + 2) << 8) | load8(buf, pos + 3)
          i += 1
       }
       while i < 68 {
          W[i] = (_p1(int(W[i - 16]) ^ int(W[i - 9]) ^ _sm3_rot(int(W[i - 3]), 15)) ^
-              _sm3_rot(int(W[i - 13]), 7) ^ int(W[i - 6])) & _MASK32
+            _sm3_rot(int(W[i - 13]), 7) ^ int(W[i - 6])) & _MASK32
          i += 1
       }
       mut A = int(state[0])
@@ -121,7 +125,7 @@ fn sm3_hex(any data) str { sm3_bytes(data).hex }
 fn sm3_hmac(any key, any message) list {
    "Compute HMAC-SM3 without external crypto libraries."
    if (!is_list(key) && !is_str(key) && !is_bytes(key)) ||
-      (!is_list(message) && !is_str(message) && !is_bytes(message)) { return [] }
+   (!is_list(message) && !is_str(message) && !is_bytes(message)) { return [] }
    mut k = list(0)
    if key.len > 64 { k = sm3_bytes(key) }
    else {

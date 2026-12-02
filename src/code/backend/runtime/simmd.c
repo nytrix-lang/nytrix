@@ -2040,8 +2040,9 @@ int64_t rt_simmd_f64x2_fma_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
   return out_v;
 }
 
-
-/* ---- u64x2 sub / mullo, u32x4 mullo (extension primitives) ---- */
+/*
+ * u64x2 sub / mullo, u32x4 mullo (extension primitives)
+ */
 
 int64_t rt_simmd_u64x2_sub_ptr(int64_t a_v, int64_t b_v, int64_t out_v) {
   const uint64_t *a = (const uint64_t *)rt_simmd_ptr(a_v);
@@ -2112,7 +2113,9 @@ int64_t rt_simmd_u32x4_mullo_ptr(int64_t a_v, int64_t b_v, int64_t out_v) {
   return out_v;
 }
 
-/* ---- f64 GEMM: row-major C(m x n) = A(m x k) * B(k x n) ---- */
+/*
+ * f64 GEMM: row-major C(m x n) = A(m x k) * B(k x n)
+ */
 
 static void rt_simmd_gemm_scalar(const double *a, const double *b, double *c,
                                  size_t m, size_t n, size_t k) {
@@ -2202,7 +2205,9 @@ rt_simmd_gemm_avx2(const double *a, const double *b, double *c, size_t m,
 
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
     (defined(__GNUC__) || defined(__clang__))
-/* 6x8 register-tile microkernel over packed panels (A: kc x 6, B: kc x 8). */
+/*
+ * 6x8 register-tile microkernel over packed panels (A: kc x 6, B: kc x 8).
+ */
 __attribute__((target("avx2,fma"))) static void
 rt_gemm_uk68(size_t kc, const double *pa, const double *pb, double *c,
              size_t ldc) {
@@ -2254,9 +2259,11 @@ rt_gemm_uk68(size_t kc, const double *pa, const double *pb, double *c,
   _mm256_storeu_pd(c + 5 * ldc + 4, c51);
 }
 
-/* Packed GEMM: C = A*B (row-major). Panels are copied into contiguous tiles
+/*
+ * Packed GEMM: C = A*B (row-major). Panels are copied into contiguous tiles
  * (kc x 8 for B, 6 x kc for A) so the microkernel streams from L1/L2. Edge
- * rows/columns that do not fill a 6x8 tile use a scalar FMA loop. */
+ * rows/columns that do not fill a 6x8 tile use a scalar FMA loop.
+ */
 __attribute__((target("avx2,fma"))) static int
 rt_simmd_gemm_packed_avx2(const double *a, const double *b, double *c,
                           size_t m, size_t n, size_t k, size_t KC, size_t MC) {
@@ -2291,7 +2298,9 @@ rt_simmd_gemm_packed_avx2(const double *a, const double *b, double *c,
         for (size_t is = 0; is < ms; is++)
           rt_gemm_uk68(kc, pa + is * kc * 6, pb + js * kc * 8,
                        c + (ii + is * 6) * n + js * 8, n);
-      /* leftover rows (mc % 6) over the packed column range */
+      /*
+       * leftover rows (mc % 6) over the packed column range
+       */
       for (size_t i = ii + ms * 6; i < ii + mc; i++)
         for (size_t p = 0; p < kc; p++) {
           double av = a[i * k + pp + p];
@@ -2299,7 +2308,9 @@ rt_simmd_gemm_packed_avx2(const double *a, const double *b, double *c,
             c[i * n + j] = __builtin_fma(av, b[(pp + p) * n + j], c[i * n + j]);
         }
     }
-    /* leftover columns (n % 8) for the rows handled above */
+    /*
+     * leftover columns (n % 8) for the rows handled above
+     */
     if (ns * 8 < n)
       for (size_t i = 0; i < m; i++)
         for (size_t p = 0; p < kc; p++) {
@@ -2314,9 +2325,11 @@ rt_simmd_gemm_packed_avx2(const double *a, const double *b, double *c,
 }
 #endif
 
-/* GEMM with a schedule: cfg is a u64[4] = {kc, mc, flags, bias_ptr}.
+/*
+ * GEMM with a schedule: cfg is a u64[4] = {kc, mc, flags, bias_ptr}.
  * flags bit0 = add bias[j] to every row, bit1 = ReLU (fused epilogue over the
- * result, applied while C is still hot). kc/mc = 0 selects the defaults. */
+ * result, applied while C is still hot). kc/mc = 0 selects the defaults.
+ */
 int64_t rt_simmd_f64_gemm_ex_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
                                  int64_t m_v, int64_t n_v, int64_t k_v,
                                  int64_t cfg_v) {
@@ -2384,7 +2397,9 @@ int64_t rt_simmd_f64_gemm_ptr(int64_t a_v, int64_t b_v, int64_t c_v,
   return c_v;
 }
 
-/* ---- NTT over Z/p, p odd < 2^31, u32 coefficients, cached plans, AVX2 Montgomery ---- */
+/*
+ * NTT over Z/p, p odd < 2^31, u32 coefficients, cached plans, AVX2 Montgomery
+ */
 
 static uint32_t rt_ntt_mulmod(uint32_t a, uint32_t b, uint32_t p) {
   return (uint32_t)(((uint64_t)a * b) % p);
@@ -2407,9 +2422,11 @@ static inline uint32_t rt_ntt_mont(uint32_t a, uint32_t pinv, uint32_t p,
   return r >= p ? r - p : r;
 }
 
-/* A plan owns, for one (n, p, g): Montgomery twiddles for every layer in both
+/*
+ * A plan owns, for one (n, p, g): Montgomery twiddles for every layer in both
  * directions (layer with half-size h lives at [h, 2h)), the bit-reversal swap
- * list and the Montgomery constants. Plans are cached per thread. */
+ * list and the Montgomery constants. Plans are cached per thread.
+ */
 typedef struct {
   uint32_t n, p;
   uint64_t g;
@@ -2567,7 +2584,9 @@ rt_ntt_mont8(__m256i a, __m256i b, __m256i vp, __m256i vpinv) {
   return rt_ntt_cond_sub(_mm256_blend_epi32(u_even, u_odd, 0xAA), vp);
 }
 
-/* Fused AVX2 small DIT layers (half = 1, 2, 4) in one register pass (n >= 8). */
+/*
+ * Fused AVX2 small DIT layers (half = 1, 2, 4) in one register pass (n >= 8).
+ */
 __attribute__((target("avx2"))) static void
 rt_ntt_dit_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
                       const uint32_t *tw_p, uint32_t p) {
@@ -2582,16 +2601,22 @@ rt_ntt_dit_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
                                   (int)tw_p[4], (int)tw_p[5], (int)tw_p[6], (int)tw_p[7]);
   for (size_t i = 0; i < n; i += 8) {
     __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(a + i));
-    /* half = 1 */
+    /*
+     * half = 1
+     */
     __m256i ev = _mm256_shuffle_epi32(x, 0xA0);
     __m256i od = _mm256_shuffle_epi32(x, 0xF5);
     x = _mm256_blend_epi32(rt_ntt_add8(ev, od, vp), rt_ntt_sub8(ev, od, vp), 0xAA);
-    /* half = 2 */
+    /*
+     * half = 2
+     */
     __m256i lo2 = _mm256_shuffle_epi32(x, 0x44);
     __m256i hi2 = _mm256_shuffle_epi32(x, 0xEE);
     __m256i v2 = rt_ntt_mont8_pre(hi2, w2, w2p, vp);
     x = _mm256_blend_epi32(rt_ntt_add8(lo2, v2, vp), rt_ntt_sub8(lo2, v2, vp), 0xCC);
-    /* half = 4 */
+    /*
+     * half = 4
+     */
     __m256i lo4 = _mm256_permute2x128_si256(x, x, 0x00);
     __m256i hi4 = _mm256_permute2x128_si256(x, x, 0x11);
     __m256i v4 = rt_ntt_mont8_pre(hi4, w4, w4p, vp);
@@ -2600,7 +2625,9 @@ rt_ntt_dit_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
   }
 }
 
-/* Fused AVX2 small DIF layers (half = 4, 2, 1) in one register pass (n >= 8). */
+/*
+ * Fused AVX2 small DIF layers (half = 4, 2, 1) in one register pass (n >= 8).
+ */
 __attribute__((target("avx2"))) static void
 rt_ntt_dif_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
                       const uint32_t *tw_p, uint32_t p) {
@@ -2615,17 +2642,23 @@ rt_ntt_dif_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
                                   (int)tw_p[2], (int)tw_p[3], (int)tw_p[2], (int)tw_p[3]);
   for (size_t i = 0; i < n; i += 8) {
     __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(a + i));
-    /* half = 4 */
+    /*
+     * half = 4
+     */
     __m256i lo4 = _mm256_permute2x128_si256(x, x, 0x00);
     __m256i hi4 = _mm256_permute2x128_si256(x, x, 0x11);
     __m256i d4 = rt_ntt_mont8_pre(rt_ntt_sub8(lo4, hi4, vp), w4, w4p, vp);
     x = _mm256_blend_epi32(rt_ntt_add8(lo4, hi4, vp), d4, 0xF0);
-    /* half = 2 */
+    /*
+     * half = 2
+     */
     __m256i lo2 = _mm256_shuffle_epi32(x, 0x44);
     __m256i hi2 = _mm256_shuffle_epi32(x, 0xEE);
     __m256i d2 = rt_ntt_mont8_pre(rt_ntt_sub8(lo2, hi2, vp), w2, w2p, vp);
     x = _mm256_blend_epi32(rt_ntt_add8(lo2, hi2, vp), d2, 0xCC);
-    /* half = 1 */
+    /*
+     * half = 1
+     */
     __m256i ev = _mm256_shuffle_epi32(x, 0xA0);
     __m256i od = _mm256_shuffle_epi32(x, 0xF5);
     x = _mm256_blend_epi32(rt_ntt_add8(ev, od, vp), rt_ntt_sub8(ev, od, vp), 0xAA);
@@ -2633,9 +2666,11 @@ rt_ntt_dif_small_avx2(uint32_t *a, size_t n, const uint32_t *tw,
   }
 }
 
-/* Two layers (half = h and 2h) fused per pass over memory: radix-4 DIT.
+/*
+ * Two layers (half = h and 2h) fused per pass over memory: radix-4 DIT.
  * When p < 2^30, inputs/outputs stay in [0, 2p) (Harvey lazy Montgomery),
- * eliminating 12 of 18 conditional reductions per radix-4 butterfly. */
+ * eliminating 12 of 18 conditional reductions per radix-4 butterfly.
+ */
 __attribute__((target("avx2"))) static void
 rt_ntt_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
                    const uint32_t *tw_p, uint32_t p, int two, int lazy) {
@@ -2701,7 +2736,9 @@ rt_ntt_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
       }
     return;
   }
-  /* layers h then 2h on blocks of 4h */
+  /*
+   * layers h then 2h on blocks of 4h
+   */
   for (size_t i = 0; i < n; i += 4 * h)
     for (size_t j = 0; j < h; j += 8) {
       __m256i x0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
@@ -2741,7 +2778,9 @@ rt_ntt_reduce_avx2(uint32_t *x, size_t n, uint32_t p) {
   }
 }
 
-/* Two layers (half = 2h then h) fused per pass over memory: radix-4 DIF. */
+/*
+ * Two layers (half = 2h then h) fused per pass over memory: radix-4 DIF.
+ */
 __attribute__((target("avx2"))) static void
 rt_ntt_dif_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
                        const uint32_t *tw_p, uint32_t p, int two) {
@@ -2759,7 +2798,9 @@ rt_ntt_dif_layers_avx2(uint32_t *a, size_t n, size_t h, const uint32_t *tw,
       }
     return;
   }
-  /* layers 2h then h on blocks of 4h */
+  /*
+   * layers 2h then h on blocks of 4h
+   */
   for (size_t i = 0; i < n; i += 4 * h)
     for (size_t j = 0; j < h; j += 8) {
       __m256i x0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + i + j));
@@ -2917,9 +2958,11 @@ static int rt_ntt_args_ok(uint32_t *a, size_t n, uint64_t p64) {
          p64 < (1ull << 31) && (p64 & 1);
 }
 
-/* In-place natural-order NTT; g is a primitive n-th root of unity (pass its
+/*
+ * In-place natural-order NTT; g is a primitive n-th root of unity (pass its
  * inverse root with inverse != 0 to apply the 1/n scaling after the
- * transform). Returns 1 on success, 0 on invalid arguments. */
+ * transform). Returns 1 on success, 0 on invalid arguments.
+ */
 int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
                              int64_t inv_v) {
   uint32_t *a = (uint32_t *)rt_simmd_ptr(a_v);
@@ -2933,8 +2976,10 @@ int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
   rt_ntt_plan_t *pl = rt_ntt_plan_get((uint32_t)n, p, g);
   if (!pl)
     return rt_tag_v(0);
-  /* When scaling by n^-1 right after, skip redundant final reduction because
-   * rt_ntt_scale_avx2 handles inputs in [0, 4p) and returns [0, p). */
+  /*
+   * When scaling by n^-1 right after, skip redundant final reduction because
+   * rt_ntt_scale_avx2 handles inputs in [0, 4p) and returns [0, p).
+   */
   rt_ntt_run(pl, a, 0, inverse && rt_ntt_has_avx2() && n >= 8 && p < (1u << 30));
   if (inverse) {
 #if (defined(__x86_64__) || defined(_M_X64)) &&                                \
@@ -2949,11 +2994,13 @@ int64_t rt_simmd_ntt_u32_ptr(int64_t a_v, int64_t n_v, int64_t p_v, int64_t g_v,
   return rt_tag_v(1);
 }
 
-/* Fused polynomial multiplication mod p: out[0..na+nb-2] = a * b. g must be a
+/*
+ * Fused polynomial multiplication mod p: out[0..na+nb-2] = a * b. g must be a
  * primitive n-th root of unity for n = next power of two >= na + nb - 1.
  * Uses DIF forward (natural -> bit-reversed), pointwise product with 1/n folded
  * in, and DIT inverse (bit-reversed -> natural): zero bit-reversal passes and
- * plan-cached scratch buffers. */
+ * plan-cached scratch buffers.
+ */
 int64_t rt_simmd_ntt_mul_u32_ptr(int64_t a_v, int64_t na_v, int64_t b_v,
                                  int64_t nb_v, int64_t out_v, int64_t p_v,
                                  int64_t g_v) {
