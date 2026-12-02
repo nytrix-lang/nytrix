@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, debug_stage)
+module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, debug_stage)
 use core
 use core.mem
 use core.math
@@ -89,11 +89,18 @@ fn _handle_ok(any h) bool {
 
 fn _frames_in_flight() int { 4 }
 
-fn _ubo_size_value() int { 384 }
+fn _ubo_size_value() int { 400 }
 
 fn _scene_light_max_value() int { 8 }
 
-fn _scene_light_ubo_size_value() int { 384 }
+fn _scene_light_ubo_size_value() int { 400 }
+
+;; Byte offset of the scene-parameter vec4 that follows the light arrays.
+fn _scene_params_ubo_offset() int { 384 }
+
+;; World units per authored glTF unit introduced by the viewer fit/edit scale.
+;; Volume absorption divides it out so attenuation distances stay authored.
+mut f64 _scene_unit_scale = 1.0
 
 fn _vk_stype_descriptor_set_allocate_info() int { 34 }
 
@@ -200,6 +207,51 @@ mut _depth_format, _render_pass_load, _render_pass_load_color_clear_depth = 126,
 mut _next_begin_load_color = false
 mut _scene_color_capture_tex_id, _active_scene_color_tex_id = -1, -1
 mut _scene_color_capture_w, _scene_color_capture_h = 0, 0
+mut int _scene_color_capture_levels = 1
+
+;; Two 72-byte image barriers, then one 88-byte VkImageCopy/VkImageBlit region.
+fn _scene_capture_slab_bytes() int { 72 + 72 + 88 }
+
+fn _capture_mip_levels(int w, int h) int {
+   mut n = 1
+   mut d = max(w, h)
+   while d > 1 {
+      d = d / 2
+      n += 1
+   }
+   n
+}
+
+;; Downsamples capture level i-1 into level i with linear blits, leaving every
+;; level in SHADER_READ_ONLY. Level 0 must be in TRANSFER_DST on entry.
+fn _record_scene_capture_mips(any cb, any image, int w, int h, int levels, ?ptr bar, ?ptr region) any {
+   mut sw, sh = w, h
+   mut i = 1
+   while i < levels {
+      def dw, dh = max(1, sw / 2), max(1, sh / 2)
+      VkImageMemoryBarrierColor(bar, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+      store32(bar, i - 1, 52)
+      cmd_pipeline_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, bar)
+      _store_present_blit_region(region, sw, sh, dw, dh)
+      store32(region, i - 1, 4)
+      store32(region, i, 44)
+      cmd_blit_image(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, region, VK_FILTER_LINEAR)
+      sw, sh = dw, dh
+      i += 1
+   }
+   ;; Levels 0..levels-2 are TRANSFER_SRC, the last one TRANSFER_DST.
+   if levels > 1 {
+      VkImageMemoryBarrierColor(bar, image, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, levels - 1)
+      cmd_pipeline_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, 0, 0, 0, 1, bar)
+   }
+   VkImageMemoryBarrierColor(bar, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+   store32(bar, levels - 1, 52)
+   cmd_pipeline_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, 0, 0, 0, 1, bar)
+   0
+}
 mut _swapchain_image_views_count, _framebuffers_count, _command_buffers_count = 0, 0, 0
 mut _image_available_semaphores_count, _render_finished_semaphores_count, _in_flight_fences_count = 0, 0, 0
 mut _scene_light_frame_mask = 0
@@ -622,11 +674,14 @@ fn _ensure_scene_color_capture_tex() bool {
       }
    }
    _destroy_scene_color_capture_tex()
-   def tex_id = create_texture_ex(_swapchain_extent_w, _swapchain_extent_h, 0, capture_format, 1, 33071, 33071, false)
+   ;; Full mip chain: rough transmission samples blurrier levels (built by
+   ;; _record_scene_capture_mips after each capture).
+   def tex_id = create_texture_ex(_swapchain_extent_w, _swapchain_extent_h, 0, capture_format, 1, 33071, 33071, true)
    if tex_id < 0 { return false }
    _scene_color_capture_tex_id = tex_id
    _scene_color_capture_w = _swapchain_extent_w
    _scene_color_capture_h = _swapchain_extent_h
+   _scene_color_capture_levels = _capture_mip_levels(_swapchain_extent_w, _swapchain_extent_h)
    bindless_sync_texture_slot(tex_id)
    true
 }
@@ -735,9 +790,9 @@ fn capture_scene_color_resume_pass() bool {
    _flush()
    cmd_end_render_pass(_current_frame_cb)
    if !_scene_capture_slab {
-      _scene_capture_slab = _renderer_alloc(212)
+      _scene_capture_slab = _renderer_alloc(_scene_capture_slab_bytes())
       if !_scene_capture_slab { return false }
-      memset(_scene_capture_slab, 0, 212)
+      memset(_scene_capture_slab, 0, _scene_capture_slab_bytes())
       _scene_capture_src_bar = _scene_capture_slab
       _scene_capture_dst_bar = _scene_capture_slab + 72
       _scene_capture_copy_region = _scene_capture_slab + 144
@@ -746,18 +801,24 @@ fn capture_scene_color_resume_pass() bool {
    def dst_bar = _scene_capture_dst_bar
    def copy_region = _scene_capture_copy_region
    if !src_bar || !dst_bar || !copy_region { return false }
+   ;; Colour writes of the opaque pass must be visible to the copy.
    VkImageMemoryBarrierColor(src_bar,
       src_image,
-      0,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
       VK_ACCESS_TRANSFER_READ_BIT,
       _frame_draw_image_pass_layout(),
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+   ;; Every level is rewritten, so the previous contents can be discarded.
+   def capture_levels = max(1, _scene_color_capture_levels)
    VkImageMemoryBarrierColor(dst_bar,
       dst_image,
       VK_ACCESS_SHADER_READ_BIT,
       VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      1,
+      capture_levels)
    cmd_pipeline_barrier(_current_frame_cb,
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -806,12 +867,6 @@ fn capture_scene_color_resume_pass() bool {
       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-   VkImageMemoryBarrierColor(dst_bar,
-      dst_image,
-      VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_ACCESS_SHADER_READ_BIT,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
    cmd_pipeline_barrier(_current_frame_cb,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -822,16 +877,7 @@ fn capture_scene_color_resume_pass() bool {
       0,
       1,
       src_bar)
-   cmd_pipeline_barrier(_current_frame_cb,
-      VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1,
-      dst_bar)
+   _record_scene_capture_mips(_current_frame_cb, dst_image, _swapchain_extent_w, _swapchain_extent_h, capture_levels, dst_bar, copy_region)
    _active_scene_color_tex_id = _scene_color_capture_tex_id
    _pc_dirty = true
    _begin_load_render_pass()
@@ -1221,9 +1267,9 @@ fn init(any win) bool {
    _static_vbo_ptr = _svbo_slab
    _static_off_ptr = _svbo_slab + 8
    store64_h(_static_off_ptr, 0, 0)
-   _scene_capture_slab = _renderer_alloc(212)
+   _scene_capture_slab = _renderer_alloc(_scene_capture_slab_bytes())
    if _scene_capture_slab {
-      memset(_scene_capture_slab, 0, 212)
+      memset(_scene_capture_slab, 0, _scene_capture_slab_bytes())
       _scene_capture_src_bar = _scene_capture_slab
       _scene_capture_dst_bar = _scene_capture_slab + 72
       _scene_capture_copy_region = _scene_capture_slab + 144
@@ -2839,6 +2885,11 @@ fn _pack_light_ubo_slab() any {
 
 fn _sync_scene_light_ubo() bool {
    def light_ubo_size = _scene_light_ubo_size_value()
+   ;; Scenes without punctual lights still need the scene-parameter vec4.
+   if !_scene_light_ubo_slab {
+      _scene_light_ubo_slab = _renderer_alloc(light_ubo_size)
+      if _scene_light_ubo_slab { memset(_scene_light_ubo_slab, 0, light_ubo_size) }
+   }
    if _trace_light_bind {
       print(
          "[vk:ubo-guard] map=" + to_str(_ubo_map) +
@@ -2855,6 +2906,7 @@ fn _sync_scene_light_ubo() bool {
    def bo = 0
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-bo] " + to_str(bo)) }
    if bo < 0 || bo + light_ubo_size > int(_ubo_map_size) { return false }
+   store32_f32(_scene_light_ubo_slab, _scene_unit_scale, _scene_params_ubo_offset())
    __copy_mem(_ubo_map, _scene_light_ubo_slab, light_ubo_size)
    if _trace_light_bind {
       print(
@@ -2997,6 +3049,16 @@ fn set_scene_lights(any lights) any {
    _pc_dirty = true
    _pack_light_ubo_slab()
    if _sync_scene_light_ubo() { _scene_lights_dirty = false }
+   0
+}
+
+fn set_scene_unit_scale(f64 scale) any {
+   "Sets the viewer fit/edit scale (world units per authored unit) for lit shading."
+   def s = scale > 0.0 ? scale : 1.0
+   if s == _scene_unit_scale { return 0 }
+   _scene_unit_scale = s
+   _scene_light_frame_mask = 0
+   if _sync_scene_light_ubo() { _scene_light_frame_mask = 1 << int(_current_frame) }
    0
 }
 

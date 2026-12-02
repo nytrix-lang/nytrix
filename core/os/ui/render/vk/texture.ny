@@ -679,7 +679,9 @@ fn create_texture_ex(int width,
    if format == 9 { bpp = 1 }
    if format == _vk_format_r16g16b16a16_sfloat() { bpp = 8 }
    mut use_mipmaps_live = use_mipmaps
-   if use_mipmaps_live && format != 9 {
+   ;; Render targets (pixels == 0) build their mips on the GPU, so the
+   ;; staging-size limit for CPU mip uploads does not apply to them.
+   if use_mipmaps_live && format != 9 && pixels {
       def base_bytes = width * height * bpp
       def mip_bytes = _mip_byte_count_rgba(width, height)
       if mip_bytes > _staging_capacity && base_bytes <= _staging_capacity {

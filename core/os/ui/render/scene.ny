@@ -3602,7 +3602,13 @@ fn _apply_mat_record_to_part(any part, any mat_records) any {
    def emissive_uv_xf1 = int(rec.get("emissive_uv_xf1", 0))
    def bsdf0_u32 = int(rec.get("bsdf0_u32", 0))
    def bsdf1_u32 = int(rec.get("bsdf1_u32", 0))
-   def bsdf2_u32 = int(rec.get("bsdf2_u32", 0))
+   mut bsdf2_u32 = int(rec.get("bsdf2_u32", 0))
+   ;; The loader scaled the volume thickness byte by this part's node scale
+   ;; (gltf/mesh.ny); the material record is per material and unscaled.
+   def part_bsdf2 = int(part.get("bsdf2_u32", 0))
+   if band(bsdf2_u32, 0xff000000) != 0 && band(part_bsdf2, 0xff000000) != 0 {
+      bsdf2_u32 = bor(band(bsdf2_u32, 0x00ffffff), band(part_bsdf2, 0xff000000))
+   }
    def bsdf3_u32 = int(rec.get("bsdf3_u32", 0))
    def bsdf4_u32 = int(rec.get("bsdf4_u32", 0))
    def bsdf5_u32 = int(rec.get("bsdf5_u32", 0))
@@ -4329,7 +4335,8 @@ fn _mat_resolve_ext2_slot(
    int clearcoat_roughness_id, int diffuse_transmission_id, int diffuse_transmission_color_id,
    int emissive_id, int emissive_texcoord, list emit_uv_xf,
    list transmission_uv_xf, list sheen_rough_uv_xf, list iri_thick_uv_xf, list anisotropy_uv_xf,
-   list clearcoat_rough_uv_xf, list diffuse_transmission_uv_xf, list diffuse_transmission_color_uv_xf
+   list clearcoat_rough_uv_xf, list diffuse_transmission_uv_xf, list diffuse_transmission_color_uv_xf,
+   int thickness_id=-1, list thick_uv_xf=[0, 0]
 ) list {
    mut ext2_kind = 0
    mut ext2_id = -1
@@ -4355,6 +4362,11 @@ fn _mat_resolve_ext2_slot(
    ext2_kind, ext2_id, ext2_uv_set, mr_xf = int(ext2_t4.get(0, ext2_kind)), int(ext2_t4.get(1, ext2_id)), int(ext2_t4.get(2, ext2_uv_set)), ext2_t4.get(3, mr_xf)
    def ext2_t5 = _mat_ext2_try_diffuse_transmission(ext2_kind, ext2_id, ext2_uv_set, mr_xf, diffuse_transmission_id, diffuse_transmission_color_id, spec, diffuse_transmission_uv_xf, diffuse_transmission_color_uv_xf, mr_has_real, met_rough_uv_set)
    ext2_kind, ext2_id, ext2_uv_set, mr_xf = int(ext2_t5.get(0, ext2_kind)), int(ext2_t5.get(1, ext2_id)), int(ext2_t5.get(2, ext2_uv_set)), ext2_t5.get(3, mr_xf)
+   ;; Kind 7: KHR_materials_volume thickness (G). It normally rides the
+   ;; occlusion slot; a material with a real AO map would otherwise lose it.
+   ;; The shader ignores this copy when the occlusion slot already carries it.
+   def ext2_t6 = _mat_ext2_try_tex(ext2_kind, ext2_id, ext2_uv_set, mr_xf, thickness_id, 7, spec, "thickness_texcoord", thick_uv_xf, mr_has_real, met_rough_uv_set)
+   ext2_kind, ext2_id, ext2_uv_set, mr_xf = int(ext2_t6.get(0, ext2_kind)), int(ext2_t6.get(1, ext2_id)), int(ext2_t6.get(2, ext2_uv_set)), ext2_t6.get(3, mr_xf)
    if ext2_id < 0 && emit_id < 0 && diffuse_transmission_id >= 0 {
       emit_id = diffuse_transmission_id
       emit_tc = int(spec.get("diffuse_transmission_texcoord", 0))
@@ -5003,7 +5015,9 @@ fn _mat_slow_apply_ext2(dict st) dict {
       out.get("anisotropy_uv_xf", [0, 0]),
       out.get("clearcoat_rough_uv_xf", [0, 0]),
       out.get("diffuse_transmission_uv_xf", [0, 0]),
-      out.get("diffuse_transmission_color_uv_xf", [0, 0]))
+      out.get("diffuse_transmission_color_uv_xf", [0, 0]),
+      int(out.get("thickness_id", -1)),
+      out.get("thick_uv_xf", [0, 0]))
    out["mr_uv_xf"] = ext2_state.get(0, out.get("mr_uv_xf", [0, 0]))
    out["emissive_id"] = int(ext2_state.get(1, out.get("emissive_id", -1)))
    out["emissive_texcoord"] = int(ext2_state.get(2, out.get("emissive_texcoord", 0)))
@@ -8043,6 +8057,7 @@ mut ptr _scene_fast_gpu_light_slab = 0
 mut _scene_fast_gpu_light_count = 0
 mut _scene_fast_gpu_ready = false
 mut _scene_fast_lights_bound = false
+mut f64 _scene_fast_unit_scale = 1.0
 mut _scene_fast_mask_bound = false
 mut _scene_fast_material_bound = false
 
@@ -8097,6 +8112,7 @@ fn _scene_fast_supported(group) bool {
 }
 
 fn _scene_fast_read_gpu_state(group) bool {
+   _scene_fast_unit_scale = float(group.get("fit_scale", 1.0)) * float(group.get("edit_scale", 1.0))
    def gpu_state = group.get("gpu_draw_state", 0)
    if is_list(gpu_state) && gpu_state.len >= 9 {
       _scene_fast_gpu_slab = _scene_slab_ptr(gpu_state.get(0, 0))
@@ -8212,6 +8228,7 @@ fn _scene_fast_refresh_cache(group, bool log_enabled=false) bool {
 fn _scene_fast_bind_state(any model_matrix) bool {
    if !_scene_fast_lights_bound {
       render.renderer_set_scene_lights_slab(_scene_fast_gpu_light_slab, _scene_fast_gpu_light_count)
+      render.renderer_set_scene_unit_scale(_scene_fast_unit_scale)
       _scene_fast_lights_bound = true
    }
    ;; gpu_model_baked only means the load-time fit is folded into the packed
