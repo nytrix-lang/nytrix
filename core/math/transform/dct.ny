@@ -13,11 +13,10 @@ def f64 _PI = 3.14159265358979323846
 fn _fr(any p, int i) float { f64buf_load(int(p),i) }
 
 fn _fw(any p, int i, float v) { f64buf_store(int(p),i,v) }
-
 def list<f64> _sec = [10.19000816, 0.50060302, 0.50241929, 3.40760851, 0.50547093, 0.52249861, 2.05778098, 0.51544732, 0.56694406, 1.48416460, 0.53104258, 0.64682180, 1.16943991, 0.55310392, 0.78815460, 0.97256821, 0.58293498, 1.06067765, 0.83934963, 0.62250412, 1.72244716, 0.74453628, 0.67480832, 5.10114861]
 
 fn dct4_plan(int m) any {
-   "Plan for an m-point DCT-IV (m a power of two, m >= 4)."
+   "Plan for an m-point DCT-IV(m a power of two, m >= 4)."
    def h = m / 2
    def t1c = f64buf_new(h)
    def t1s = f64buf_new(h)
@@ -52,7 +51,7 @@ fn _fr_i(int p, int i) f64 { load64_f64(p, i * 8) }
 fn _fw_i(int p, int i, f64 v) { store64_f64(p, v, i * 8) }
 
 fn dct4(any plan, any x, any u) {
-   "DCT-IV: u[n] = sum_k x[k] cos(pi/m (n + 1/2)(k + 1/2)). x and u may not alias."
+   "DCT-IV: u[n] = sum_k x[k] cos(pi/m(n + 1/2)(k + 1/2)). x and u may not alias."
    def int pq = int(plan)
    def int m = load64_i(pq, 0)
    def int h = m >> 1

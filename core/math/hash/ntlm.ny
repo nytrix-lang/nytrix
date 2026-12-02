@@ -223,7 +223,7 @@ fn _utf16le_bytes(str s) list {
          def c1 = load8(s, i + 1)
          def c2 = load8(s, i + 2)
          if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 &&
-            !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0) {
+         !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0) {
             value = ((c & 15) << 12) | ((c1 & 63) << 6) | (c2 & 63)
             length = 3
          }
@@ -232,7 +232,7 @@ fn _utf16le_bytes(str s) list {
          def c2 = load8(s, i + 2)
          def c3 = load8(s, i + 3)
          if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 &&
-            !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90) {
+         !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90) {
             value = ((c & 7) << 18) | ((c1 & 63) << 12) | ((c2 & 63) << 6) | (c3 & 63)
             length = 4
          }

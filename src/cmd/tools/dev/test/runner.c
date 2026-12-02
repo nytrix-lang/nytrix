@@ -760,9 +760,9 @@ static int is_dir(const char *path) {
  * Test paths are allowed to be materialized under a temporary root.  Keep
  * suite selection independent of that root so reorganizing etc/labs/tests does not
  * silently turn explicit fixtures into an unselected stdlib bucket.
+ * Fixture paths come back from the Windows directory walk with a mix of '/'
+ * and '\\'; every fixed-path comparison below must not care which one it is.
  */
-/* Fixture paths come back from the Windows directory walk with a mix of '/'
- * and '\\'; every fixed-path comparison below must not care which one it is. */
 static int test_path_char_eq(char a, char b) {
   if (a == '\\')
     a = '/';
@@ -1518,7 +1518,9 @@ static void compact_debug_print_summary(const char *label, const char *path,
   }
 }
 
-/* Human duration: 640ms, 12.3s, 7m53s (never a raw millisecond count past 1s). */
+/*
+ * Human duration: 640ms, 12.3s, 7m53s (never a raw millisecond count past 1s).
+ */
 static void format_duration_ms(char *buf, size_t cap, long ms) {
   if (!buf || cap == 0)
     return;

@@ -52,7 +52,6 @@ fn hecke_is_multiplicative(list a) bool {
 }
 
 ;; --- small rational linear algebra: numbers are [num, den] with den > 0 ---
-
 fn _rn(any a, any b) list {
    mut bigint n = Z(a)
    mut bigint d = Z(b)
@@ -61,9 +60,13 @@ fn _rn(any a, any b) list {
    if g > Z(1) { n = n / g  d = d / g }
    [n, d]
 }
+
 fn _radd(list x, list y) list { _rn(Z(x.get(0)) * Z(y.get(1)) + Z(y.get(0)) * Z(x.get(1)), Z(x.get(1)) * Z(y.get(1))) }
+
 fn _rsub(list x, list y) list { _rn(Z(x.get(0)) * Z(y.get(1)) - Z(y.get(0)) * Z(x.get(1)), Z(x.get(1)) * Z(y.get(1))) }
+
 fn _rmul(list x, list y) list { _rn(Z(x.get(0)) * Z(y.get(0)), Z(x.get(1)) * Z(y.get(1))) }
+
 fn _rdiv(list x, list y) list { _rn(Z(x.get(0)) * Z(y.get(1)), Z(x.get(1)) * Z(y.get(0))) }
 
 ;; matrix of T_p on S_k in the echelon basis (f_j = q^j + O(q^(d+1))), as rows of rationals:

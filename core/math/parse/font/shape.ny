@@ -31,7 +31,7 @@ mut _hb_checked = false
 mut _hb_ready = false
 
 fn oracle_mode() str {
-   "Returns the NY_SHAPE_ORACLE setting (empty when unset); the native shaper is mandatory unless it names an oracle."
+   "Returns the NY_SHAPE_ORACLE setting(empty when unset); the native shaper is mandatory unless it names an oracle."
    def v = env("NY_SHAPE_ORACLE")
    is_str(v) ? to_str(v) : ""
 }

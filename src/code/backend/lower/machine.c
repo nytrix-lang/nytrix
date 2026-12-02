@@ -4237,7 +4237,9 @@ static bool mach_verify_home_slots(const nyr_mach_func_t *func, char *err,
       order[fill[func->home_slots[v]]++] = v;
     free(fill);
   }
-/* Format the message first: its arguments read `order` and friends. */
+/*
+ * Format the message first: its arguments read `order` and friends.
+ */
 #define MACH_HOME_FAIL(...)                                                    \
   do {                                                                         \
     bool mach_home_result = nyr_err(err, err_len, __VA_ARGS__);                \

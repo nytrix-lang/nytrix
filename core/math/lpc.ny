@@ -8,7 +8,7 @@ use core
 use core.tbuf
 
 fn lpc_restore(any samples, int start, int n, any coefs, int order, int shift) {
-   "Adds the quantised-LPC prediction to samples[start..n) in place (residual in, signal out)."
+   "Adds the quantised-LPC prediction to samples[start..n) in place(residual in, signal out)."
    def p = int(samples)
    def c = int(coefs)
    mut i = start

@@ -19,12 +19,12 @@ fn _abs_z(any x) bigint {
 }
 
 fn gcd(any a, any b) bigint {
-   "Greatest common divisor (non-negative), computed by the native BigInt runtime."
+   "Greatest common divisor(non-negative), computed by the native BigInt runtime."
    Z(__bigint_gcd(Z(a), Z(b)))
 }
 
 fn lcm(any a, any b) bigint {
-   "Least common multiple (non-negative)."
+   "Least common multiple(non-negative)."
    def za = Z(a)
    def zb = Z(b)
    if za == Z(0) || zb == Z(0) { return Z(0) }
@@ -32,7 +32,7 @@ fn lcm(any a, any b) bigint {
 }
 
 fn igcd(int a, int b) int {
-   "Greatest common divisor of two machine integers (non-negative)."
+   "Greatest common divisor of two machine integers(non-negative)."
    mut int x = a
    mut int y = b
    if x < 0 { x = 0 - x }
@@ -46,7 +46,7 @@ fn igcd(int a, int b) int {
 }
 
 fn ilcm(int a, int b) int {
-   "Least common multiple of two machine integers (non-negative)."
+   "Least common multiple of two machine integers(non-negative)."
    if a == 0 || b == 0 { return 0 }
    def p = (a / igcd(a, b)) * b
    if p < 0 { return 0 - p }
@@ -63,7 +63,7 @@ fn mod(any a, any b) bigint {
 }
 
 fn xgcd(any a, any b) list {
-   "Extended GCD: returns [g, u, v] with a*u + b*v = g and g >= 0 (native BigInt runtime)."
+   "Extended GCD: returns [g, u, v] with a*u + b*v = g and g >= 0(native BigInt runtime)."
    __bigint_xgcd(Z(a), Z(b))
 }
 

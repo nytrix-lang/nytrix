@@ -1417,7 +1417,9 @@ static void ny_link_add_search_path_list(const char *list) {
   for (const char *p = list; p && *p;) {
     const char *end = strchr(p, ':');
     size_t len = end ? (size_t)(end - p) : strlen(p);
-    /* gcc prints "=/usr/lib" for sysroot-relative entries. */
+    /*
+     * gcc prints "=/usr/lib" for sysroot-relative entries.
+     */
     if (len > 0 && p[0] == '=') {
       ++p;
       --len;
@@ -1463,9 +1465,11 @@ static bool ny_link_lib_in_dir(const char *dir, const char *name) {
   return false;
 }
 
-/* Library name of a `-lNAME`, bare `NAME` or `libNAME.so[.N]` entry, copied
+/*
+ * Library name of a `-lNAME`, bare `NAME` or `libNAME.so[.N]` entry, copied
  * into `out`; false for anything else (paths, other flags), which is kept
- * untouched. */
+ * untouched.
+ */
 static bool ny_link_entry_lib_name(const char *lib, char *out, size_t cap) {
   if (!lib || !*lib || strchr(lib, '/') || strchr(lib, '\\') ||
       strchr(lib, ' ') || strchr(lib, ':'))
@@ -1497,7 +1501,9 @@ static bool ny_link_entry_lib_name(const char *lib, char *out, size_t cap) {
 static bool ny_link_lib_available(const char *cc, const char *name,
                                   const char *const link_dirs[],
                                   size_t link_dir_count) {
-  /* The C runtime itself is never optional. */
+  /*
+   * The C runtime itself is never optional.
+   */
   static const char *const system_libs[] = {"c", "m", "dl", "pthread", "rt",
                                             "util", "gcc", "gcc_s"};
   for (size_t i = 0; i < sizeof(system_libs) / sizeof(system_libs[0]); ++i)
@@ -1517,8 +1523,10 @@ static bool ny_link_lib_available(const char *cc, const char *name,
   return false;
 }
 
-/* A linker symbol the stub file can define through an asm label: letters,
- * digits and `_ . $` (module-qualified externs look like `mod.fn`). */
+/*
+ * A linker symbol the stub file can define through an asm label: letters,
+ * digits and `_ . $` (module-qualified externs look like `mod.fn`).
+ */
 static bool ny_link_symbol_is_plain(const char *s, size_t len) {
   if (len == 0 || len > 200)
     return false;
@@ -1542,8 +1550,10 @@ static bool ny_link_symbol_is_internal(const char *s, size_t len) {
   return false;
 }
 
-/* Collect unresolved symbol names from GNU ld ("undefined reference to
- * `sym'") and lld ("undefined symbol: sym") diagnostics, deduplicated. */
+/*
+ * Collect unresolved symbol names from GNU ld ("undefined reference to
+ * `sym'") and lld ("undefined symbol: sym") diagnostics, deduplicated.
+ */
 static size_t ny_link_collect_undefined(const char *text, char ***out) {
   char **names = NULL;
   size_t count = 0;
@@ -2130,8 +2140,10 @@ static bool ny_builder_link_optional(
           (int)sizeof(stub_o))
     return false;
 
-  /* Probe link: the linker lists what the dropped libraries would have
-   * provided. Its diagnostics go to a log, not the user's terminal. */
+  /*
+   * Probe link: the linker lists what the dropped libraries would have
+   * provided. Its diagnostics go to a log, not the user's terminal.
+   */
   const char **probe_libs = malloc((kept_count + 1) * sizeof(*probe_libs));
   if (!probe_libs)
     return false;
@@ -2161,8 +2173,10 @@ static bool ny_builder_link_optional(
   char **symbols = NULL;
   size_t symbol_count = log ? ny_link_collect_undefined(log, &symbols) : 0;
   if (symbol_count == 0) {
-    /* Nothing came from the dropped libraries: link as is, or report the
-     * probe's real failure. */
+    /*
+     * Nothing came from the dropped libraries: link as is, or report the
+     * probe's real failure.
+     */
     if (!probe_ok && log)
       fputs(log, stderr);
     free(log);
@@ -2186,7 +2200,9 @@ static bool ny_builder_link_optional(
             "\"nytrix\", name);\n"
             "  fflush(stderr);\n  abort();\n}\n",
             dropped);
-    /* asm labels name each stub exactly as the linker spells it. */
+    /*
+     * asm labels name each stub exactly as the linker spells it.
+     */
     for (size_t i = 0; i < symbol_count; ++i)
       fprintf(stub,
               "void ny_missing_stub_%zu(void) __asm__(\"%s\");\n"

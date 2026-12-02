@@ -7,8 +7,11 @@ use core
 use core.search as search
 
 fn binary_search(list xs, any value, fnptr cmp) int { search.binary_search(xs, value, cmp) }
+
 fn lower_bound(list xs, any value, fnptr cmp) int { search.lower_bound(xs, value, cmp) }
+
 fn upper_bound(list xs, any value, fnptr cmp) int { search.upper_bound(xs, value, cmp) }
+
 fn binary_search_by(list xs, any value, fnptr cmp) int { search.binary_search_by(xs, value, cmp) }
 
 ;; Merge sort is implemented in Ny and runs through the Ny runtime.

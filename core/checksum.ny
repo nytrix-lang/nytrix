@@ -73,13 +73,13 @@ fn _crc32_run_raw_off(int crc, int p, int start, int n) int {
       def int lo = (c ^ load32(p, pos)) & 0xffffffff
       def int hi = load32(p, pos + 4) & 0xffffffff
       c = load64_i(t, (1792 + (lo & 255)) * 8) ^
-          load64_i(t, (1536 + ((lo >> 8) & 255)) * 8) ^
-          load64_i(t, (1280 + ((lo >> 16) & 255)) * 8) ^
-          load64_i(t, (1024 + ((lo >> 24) & 255)) * 8) ^
-          load64_i(t, (768 + (hi & 255)) * 8) ^
-          load64_i(t, (512 + ((hi >> 8) & 255)) * 8) ^
-          load64_i(t, (256 + ((hi >> 16) & 255)) * 8) ^
-          load64_i(t, ((hi >> 24) & 255) * 8)
+      load64_i(t, (1536 + ((lo >> 8) & 255)) * 8) ^
+      load64_i(t, (1280 + ((lo >> 16) & 255)) * 8) ^
+      load64_i(t, (1024 + ((lo >> 24) & 255)) * 8) ^
+      load64_i(t, (768 + (hi & 255)) * 8) ^
+      load64_i(t, (512 + ((hi >> 8) & 255)) * 8) ^
+      load64_i(t, (256 + ((hi >> 16) & 255)) * 8) ^
+      load64_i(t, ((hi >> 24) & 255) * 8)
       i += 8
    }
    while i < n {
@@ -99,7 +99,7 @@ fn _crc32_run(int crc, any s, int start, int n) int {
 }
 
 fn crc32_update(int crc, any s, int start=0, int count=-1) int {
-   "Continues a CRC-32 (IEEE 802.3, reflected) over bytes/str; start with `crc = 0`."
+   "Continues a CRC-32(IEEE 802.3, reflected) over bytes/str; start with `crc = 0`."
    _crc32_run(crc, s, start, _ck_count(s, start, count))
 }
 
@@ -258,9 +258,9 @@ fn _msb_run_raw_off(int crc, int p, int start, int count, int width, int poly) i
          def int b2 = ((acc >> 8) ^ ((w >> 16) & 255)) & 255
          def int b3 = (acc ^ ((w >> 24) & 255)) & 255
          acc = load64_i(t, (768 + b0) * 8) ^
-               load64_i(t, (512 + b1) * 8) ^
-               load64_i(t, (256 + b2) * 8) ^
-               load64_i(t, b3 * 8)
+         load64_i(t, (512 + b1) * 8) ^
+         load64_i(t, (256 + b2) * 8) ^
+         load64_i(t, b3 * 8)
          idx += 4
       }
       while idx < count {
@@ -294,7 +294,7 @@ fn _msb_run(int crc, any s, int start, int count, int width, int poly) int {
 }
 
 fn crc_msb_update(int crc, any s, int start, int count, int width, int poly) int {
-   "Continues a non-reflected (MSB-first) CRC of `width` bits (8 to 32) over bytes/str."
+   "Continues a non-reflected(MSB-first) CRC of `width` bits(8 to 32) over bytes/str."
    _msb_run(crc, s, start, count, width, poly)
 }
 
@@ -322,9 +322,9 @@ fn crc_msb_zeros(int crc, int n, int width, int poly) int {
       def limit4 = n - 3
       while i < limit4 {
          c = load64_i(t, (768 + ((c >> 24) & 255)) * 8) ^
-             load64_i(t, (512 + ((c >> 16) & 255)) * 8) ^
-             load64_i(t, (256 + ((c >> 8) & 255)) * 8) ^
-             load64_i(t, (c & 255) * 8)
+         load64_i(t, (512 + ((c >> 16) & 255)) * 8) ^
+         load64_i(t, (256 + ((c >> 8) & 255)) * 8) ^
+         load64_i(t, (c & 255) * 8)
          i += 4
       }
       while i < n {
@@ -349,6 +349,6 @@ fn crc_msb_zeros(int crc, int n, int width, int poly) int {
 }
 
 fn crc_msb(any s, int start, int count, int width, int poly, int init=0) int {
-   "Returns an MSB-first CRC: Ogg is (32, 0x04c11db7), FLAC is (8, 7) and (16, 0x8005)."
+   "Returns an MSB-first CRC: Ogg is(32, 0x04c11db7), FLAC is(8, 7) and(16, 0x8005)."
    _msb_run(init, s, start, count, width, poly)
 }

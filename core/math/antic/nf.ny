@@ -119,7 +119,6 @@ fn nf_signature(list f) list {
 }
 
 ;; ---- polynomials over F_p with small p (ascending int lists) ------------------------
-
 fn _pnorm(list a) list {
    mut n = a.len
    while n > 1 && _gi(a, n - 1) == 0 { n = n - 1 }

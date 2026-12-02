@@ -222,7 +222,7 @@ fn _gcm_join(list a, list b) list {
 
 fn _gcm_inc32(list block) list {
    def int ctr = (((int(block[12]) << 24) | (int(block[13]) << 16) |
-      (int(block[14]) << 8) | int(block[15])) + 1) & 0xffffffff
+         (int(block[14]) << 8) | int(block[15])) + 1) & 0xffffffff
    [
       int(block[0]), int(block[1]), int(block[2]), int(block[3]),
       int(block[4]), int(block[5]), int(block[6]), int(block[7]),

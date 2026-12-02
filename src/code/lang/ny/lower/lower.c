@@ -4459,7 +4459,9 @@ struct nyr_builder_impl_t {
   const ny_options *options;
   const char *profile_name;
   const char *current_fn_name;
-  /* Body of the function being lowered (NULL for top-level code). */
+  /*
+   * Body of the function being lowered (NULL for top-level code).
+   */
   const stmt_t *current_fn_body;
   bool initializing_stdlib_globals;
   nyr_stdlib_init_span_t *stdlib_init_spans;
@@ -21681,12 +21683,16 @@ typedef struct {
   size_t len;
   size_t cap;
   size_t source_order;
-  /* The program's entry file: only its `#main` bodies declare globals. */
+  /*
+   * The program's entry file: only its `#main` bodies declare globals.
+   */
   const char *main_file;
 } ny_top_var_index_builder_t;
 
-/* Same source file, tolerating one spelling being relative ("t.ny") and
- * the other absolute ("/dir/t.ny"). */
+/*
+ * Same source file, tolerating one spelling being relative ("t.ny") and
+ * the other absolute ("/dir/t.ny").
+ */
 static bool ny_top_var_same_file(const char *a, const char *b) {
   if (strcmp(a, b) == 0)
     return true;
@@ -21740,10 +21746,12 @@ static bool ny_top_var_index_collect(ny_top_var_index_builder_t *builder,
       if (!ny_top_var_index_collect(builder, body->data[i], depth + 1))
         return false;
   } else if (stmt->kind == NY_S_IF) {
-    /* Another module's `#main { ... }` self-test never runs in this
+    /*
+     * Another module's `#main { ... }` self-test never runs in this
      * program. Indexing its locals let them shadow a user global of the
      * same name (`mut q` in core.collections' self-test made the user's
-     * `mut any q` look like an int cell and print as an address). */
+     * `mut any q` look like an int cell and print as an address).
+     */
     if (stmt->as.iff.test && ny_tlv_is_main_guard(stmt->as.iff.test) &&
         builder->main_file && stmt->tok.filename &&
         !ny_top_var_same_file(stmt->tok.filename, builder->main_file))

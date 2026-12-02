@@ -76,7 +76,7 @@ fn _vk_command_buffer_allocate_info_type() int { 40 }
 
 fn _vk_command_buffer_begin_info_type() int { 42 }
 
-fn _ubo_size_value() int { 384 }
+fn _ubo_size_value() int { 400 }
 
 fn _buffer_create_info(int size, int usage) ?ptr {
    def ci = zalloc(56)

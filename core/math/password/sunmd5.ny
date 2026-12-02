@@ -98,7 +98,7 @@ fn _sunmd5_parse(str setting) list {
 }
 
 fn sunmd5_rounds(str setting) int {
-   "Number of MD5 rounds a SunMD5 setting requests (4096 + rounds=N), or -1 if invalid."
+   "Number of MD5 rounds a SunMD5 setting requests(4096 + rounds=N), or -1 if invalid."
    def parsed = _sunmd5_parse(setting)
    int(parsed[0]) < 0 ? -1 : int(parsed[1])
 }
@@ -167,12 +167,12 @@ fn _sunmd5_hash(str password, str setting, int max_rounds) str {
    mut out = ""
    if ok {
       out = salt_setting + "$" +
-         _b64_3(load8(digest, 12), load8(digest, 6), load8(digest, 0), 4) +
-         _b64_3(load8(digest, 13), load8(digest, 7), load8(digest, 1), 4) +
-         _b64_3(load8(digest, 14), load8(digest, 8), load8(digest, 2), 4) +
-         _b64_3(load8(digest, 15), load8(digest, 9), load8(digest, 3), 4) +
-         _b64_3(load8(digest, 5), load8(digest, 10), load8(digest, 4), 4) +
-         _b64_3(load8(digest, 11), 0, 0, 2)
+      _b64_3(load8(digest, 12), load8(digest, 6), load8(digest, 0), 4) +
+      _b64_3(load8(digest, 13), load8(digest, 7), load8(digest, 1), 4) +
+      _b64_3(load8(digest, 14), load8(digest, 8), load8(digest, 2), 4) +
+      _b64_3(load8(digest, 15), load8(digest, 9), load8(digest, 3), 4) +
+      _b64_3(load8(digest, 5), load8(digest, 10), load8(digest, 4), 4) +
+      _b64_3(load8(digest, 11), 0, 0, 2)
    }
    free(with_q, without_q, digest)
    out
@@ -188,7 +188,7 @@ fn crypt_sunmd5(str password, str setting) str {
 
 fn crypt_sunmd5_bounded(str password, str setting, int max_rounds) str {
    "Like crypt_sunmd5, but returns \"\" when the setting requests more than " +
-   "`max_rounds` MD5 rounds (see sunmd5_rounds). The hash is unchanged."
+   "`max_rounds` MD5 rounds(see sunmd5_rounds). The hash is unchanged."
    if max_rounds < 0 { return "" }
    _sunmd5_hash(password, setting, max_rounds)
 }
@@ -200,8 +200,8 @@ fn crypt_sunmd5_salt(list entropy, int count=0) str {
    if count > 0xFFFFFFFF - 65536 { count = 0xFFFFFFFF - 65536 }
    count += (int(entropy[0]) << 8) | int(entropy[1])
    "$md5,rounds=" + to_str(count) + "$" +
-      _b64_3(int(entropy[2]), int(entropy[3]), int(entropy[4]), 4) +
-      _b64_3(int(entropy[5]), int(entropy[6]), int(entropy[7]), 4) + "$"
+   _b64_3(int(entropy[2]), int(entropy[3]), int(entropy[4]), 4) +
+   _b64_3(int(entropy[5]), int(entropy[6]), int(entropy[7]), 4) + "$"
 }
 
 fn sunmd5_checksalt(str setting) bool {

@@ -25,6 +25,7 @@ fn mf_cusp_dim(int k) int {
 }
 
 fn _kron_m3(any p0) int { kronecker(Z(-3), Z(p0)) }
+
 fn _kron_m1(any p0) int { kronecker(Z(-1), Z(p0)) }
 
 ;; dim S_k(Gamma_0(N)) with trivial character (k even >= 2); plain-int arithmetic, N < 2^31
@@ -42,6 +43,7 @@ fn _iphi(int n) int {
    if m > 1 { r = r / m * (m - 1) }
    r
 }
+
 fn mf_cusp_dim_gamma0(int n, int k) int {
    if k % 2 == 1 || k < 2 { return 0 }
    mut mu = n
@@ -137,6 +139,7 @@ fn mf_eisenstein_ek(int k, any c0, int n) list {
 }
 
 fn mf_eisenstein_E4(int n) list { mf_eisenstein_ek(4, 240, n) }
+
 fn mf_eisenstein_E6(int n) list { mf_eisenstein_ek(6, -504, n) }
 
 ;; Delta = (E4^3 - E6^2) / 1728 = q - 24 q^2 + 252 q^3 - ...

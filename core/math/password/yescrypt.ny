@@ -7,6 +7,7 @@ use core.math.hash as hash
 
 def int _YESCRYPT_WORD_MASK = 0xFFFFFFFF
 def _YESCRYPT_BASE64_ALPHABET = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
 fn _yescrypt_rot(int x, int n) int { ((x << n) | (x >> (32 - n))) & _YESCRYPT_WORD_MASK }
 
 fn _salsa(ptr buf, int rounds) int {
@@ -28,38 +29,38 @@ fn _salsa(ptr buf, int rounds) int {
    mut x11 = load32(buf, 60) & _YESCRYPT_WORD_MASK
    mut j = 0
    while j < rounds / 2 {
-   x4 = (x4 ^ _yescrypt_rot(((x0 + x12) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x8 = (x8 ^ _yescrypt_rot(((x4 + x0) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x12 = (x12 ^ _yescrypt_rot(((x8 + x4) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x0 = (x0 ^ _yescrypt_rot(((x12 + x8) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x9 = (x9 ^ _yescrypt_rot(((x5 + x1) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x13 = (x13 ^ _yescrypt_rot(((x9 + x5) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x1 = (x1 ^ _yescrypt_rot(((x13 + x9) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x5 = (x5 ^ _yescrypt_rot(((x1 + x13) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x14 = (x14 ^ _yescrypt_rot(((x10 + x6) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x2 = (x2 ^ _yescrypt_rot(((x14 + x10) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x6 = (x6 ^ _yescrypt_rot(((x2 + x14) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x10 = (x10 ^ _yescrypt_rot(((x6 + x2) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x3 = (x3 ^ _yescrypt_rot(((x15 + x11) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x7 = (x7 ^ _yescrypt_rot(((x3 + x15) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x11 = (x11 ^ _yescrypt_rot(((x7 + x3) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x15 = (x15 ^ _yescrypt_rot(((x11 + x7) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x1 = (x1 ^ _yescrypt_rot(((x0 + x3) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x2 = (x2 ^ _yescrypt_rot(((x1 + x0) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x3 = (x3 ^ _yescrypt_rot(((x2 + x1) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x0 = (x0 ^ _yescrypt_rot(((x3 + x2) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x6 = (x6 ^ _yescrypt_rot(((x5 + x4) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x7 = (x7 ^ _yescrypt_rot(((x6 + x5) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x4 = (x4 ^ _yescrypt_rot(((x7 + x6) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x5 = (x5 ^ _yescrypt_rot(((x4 + x7) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x11 = (x11 ^ _yescrypt_rot(((x10 + x9) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x8 = (x8 ^ _yescrypt_rot(((x11 + x10) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x9 = (x9 ^ _yescrypt_rot(((x8 + x11) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x10 = (x10 ^ _yescrypt_rot(((x9 + x8) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
-   x12 = (x12 ^ _yescrypt_rot(((x15 + x14) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
-   x13 = (x13 ^ _yescrypt_rot(((x12 + x15) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
-   x14 = (x14 ^ _yescrypt_rot(((x13 + x12) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
-   x15 = (x15 ^ _yescrypt_rot(((x14 + x13) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x4 = (x4 ^ _yescrypt_rot(((x0 + x12) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x8 = (x8 ^ _yescrypt_rot(((x4 + x0) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x12 = (x12 ^ _yescrypt_rot(((x8 + x4) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x0 = (x0 ^ _yescrypt_rot(((x12 + x8) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x9 = (x9 ^ _yescrypt_rot(((x5 + x1) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x13 = (x13 ^ _yescrypt_rot(((x9 + x5) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x1 = (x1 ^ _yescrypt_rot(((x13 + x9) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x5 = (x5 ^ _yescrypt_rot(((x1 + x13) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x14 = (x14 ^ _yescrypt_rot(((x10 + x6) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x2 = (x2 ^ _yescrypt_rot(((x14 + x10) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x6 = (x6 ^ _yescrypt_rot(((x2 + x14) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x10 = (x10 ^ _yescrypt_rot(((x6 + x2) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x3 = (x3 ^ _yescrypt_rot(((x15 + x11) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x7 = (x7 ^ _yescrypt_rot(((x3 + x15) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x11 = (x11 ^ _yescrypt_rot(((x7 + x3) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x15 = (x15 ^ _yescrypt_rot(((x11 + x7) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x1 = (x1 ^ _yescrypt_rot(((x0 + x3) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x2 = (x2 ^ _yescrypt_rot(((x1 + x0) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x3 = (x3 ^ _yescrypt_rot(((x2 + x1) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x0 = (x0 ^ _yescrypt_rot(((x3 + x2) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x6 = (x6 ^ _yescrypt_rot(((x5 + x4) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x7 = (x7 ^ _yescrypt_rot(((x6 + x5) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x4 = (x4 ^ _yescrypt_rot(((x7 + x6) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x5 = (x5 ^ _yescrypt_rot(((x4 + x7) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x11 = (x11 ^ _yescrypt_rot(((x10 + x9) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x8 = (x8 ^ _yescrypt_rot(((x11 + x10) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x9 = (x9 ^ _yescrypt_rot(((x8 + x11) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x10 = (x10 ^ _yescrypt_rot(((x9 + x8) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
+      x12 = (x12 ^ _yescrypt_rot(((x15 + x14) & _YESCRYPT_WORD_MASK), 7)) & _YESCRYPT_WORD_MASK
+      x13 = (x13 ^ _yescrypt_rot(((x12 + x15) & _YESCRYPT_WORD_MASK), 9)) & _YESCRYPT_WORD_MASK
+      x14 = (x14 ^ _yescrypt_rot(((x13 + x12) & _YESCRYPT_WORD_MASK), 13)) & _YESCRYPT_WORD_MASK
+      x15 = (x15 ^ _yescrypt_rot(((x14 + x13) & _YESCRYPT_WORD_MASK), 18)) & _YESCRYPT_WORD_MASK
       j += 1
    }
    store32(buf, (load32(buf, 0) + x0) & _YESCRYPT_WORD_MASK, 0)
@@ -287,6 +288,7 @@ fn _smix2(ptr B, int r, int N, int loops, bool rw, ptr V, ptr S, any ctx) bool {
    free(X, Y, z)
    true
 }
+
 ;; PBKDF2-HMAC-SHA256 with one iteration and arbitrary digest count.
 fn _yescrypt_pbkdf2_once(any password, any salt, int salt_length, int count) ptr {
    def output = malloc(count + 1)
@@ -379,7 +381,7 @@ fn _kdf_body(any password, list salt, int N, int r, bool prehash) list {
 
 fn _yescrypt_kdf(str password, list salt, int N, int r, int max_mem=134217728) list {
    if N < 4 || (N & (N - 1)) != 0 || r < 1 || r > max_mem / 128 ||
-      N > max_mem / (128 * r) { return [] }
+   N > max_mem / (128 * r) { return [] }
    if N >= 256 && N * r >= 131072 {
       def prehash = _kdf_body(password, salt, N / 64, r, true)
       if prehash.len != 32 { return [] }
@@ -481,7 +483,7 @@ fn yescrypt_decode64(str encoded) list {
 }
 
 fn crypt_yescrypt(str password, str setting) str {
-   "Hash a libxcrypt $y$ yescrypt setting (default RW flavor, p=1, t=0)."
+   "Hash a libxcrypt $y$ yescrypt setting(default RW flavor, p=1, t=0)."
    if !str.startswith(setting, "$y$") { return "" }
    def flavor = _decode_uint(setting, 3, 0)
    if int(flavor[0]) != 47 { return "" } ;; yescrypt RW default flavor 0xb6.

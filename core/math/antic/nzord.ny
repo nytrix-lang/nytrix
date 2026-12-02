@@ -47,7 +47,9 @@ fn quad_conductor(any d0) bigint {
 }
 
 fn quad_order_disc(any dk0, any f0) bigint { Z(dk0) * Z(f0) * Z(f0) }
+
 fn quad_order_index(any d0) bigint { quad_conductor(d0) }
+
 fn quad_maximal_order_disc(any d0) bigint { quad_fundamental_disc(d0) }
 
 ;; Z-basis of the order of discriminant d: [1, (d + sqrt d)/2] given as [[1,0],[d mod 2 stuff]] -> returns [d mod 2, "w=(b+sqrt d)/2"]

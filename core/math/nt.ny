@@ -85,17 +85,17 @@ fn nt_bigint(any x) bigint {
 }
 
 fn gcd(any a, any b) bigint {
-   "Greatest common divisor (implemented in core.math.integer)."
+   "Greatest common divisor(implemented in core.math.integer)."
    zint.gcd(a, b)
 }
 
 fn lcm(any a, any b) bigint {
-   "Least common multiple (implemented in core.math.integer)."
+   "Least common multiple(implemented in core.math.integer)."
    zint.lcm(a, b)
 }
 
 fn xgcd(any a, any b) list {
-   "Extended GCD [g, u, v] with a*u + b*v = g (implemented in core.math.integer)."
+   "Extended GCD [g, u, v] with a*u + b*v = g(implemented in core.math.integer)."
    zint.xgcd(a, b)
 }
 
@@ -1575,7 +1575,7 @@ impl str {
 }
 
 fn extended_gcd(int a, int b) list {
-   "Extended Euclid on machine ints (implemented in core.math.integer)."
+   "Extended Euclid on machine ints(implemented in core.math.integer)."
    zint.extended_gcd(a, b)
 }
 

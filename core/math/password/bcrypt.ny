@@ -12,6 +12,7 @@ def _P = [
    0x452821e6, 0x38d01377, 0xbe5466cf, 0x34e90c6c, 0xc0ac29b7, 0xc97c50dd, 0x3f84d5b5, 0xb5470917,
    0x9216d5d9, 0x8979fb1b
 ]
+
 def _S = [
    0xd1310ba6, 0x98dfb5ac, 0x2ffd72db, 0xd01adfb7, 0xb8e1afed, 0x6a267e96, 0xba7c9045, 0xf12c7f99,
    0x24a19947, 0xb3916cf7, 0x0801f2e2, 0x858efc16, 0x636920d8, 0x71574e69, 0xa458fea3, 0xf4933d7e,
@@ -228,7 +229,7 @@ fn _bcrypt_f(int x, ptr s) int {
    def c = (x >> 8) & 255
    def d = x & 255
    (((((load32(s, a * 4) + load32(s, (b + 256) * 4)) & _BCRYPT_WORD_MASK) ^
-       load32(s, (c + 512) * 4)) + load32(s, (d + 768) * 4)) & _BCRYPT_WORD_MASK)
+            load32(s, (c + 512) * 4)) + load32(s, (d + 768) * 4)) & _BCRYPT_WORD_MASK)
 }
 
 ;; The EksBlowfish expansion runs thousands of cipher blocks.  Keep its P/S
@@ -319,7 +320,7 @@ fn _password_bytes(str password) list {
 fn bcrypt_hash(str password, str setting) str {
    "Hash a bcrypt setting, including the legacy $2x$ sign-extension variant."
    if setting.len < 29 || load8(setting, 0) != 36 || load8(setting, 1) != 50 ||
-      load8(setting, 3) != 36 || load8(setting, 6) != 36 { return "" }
+   load8(setting, 3) != 36 || load8(setting, 6) != 36 { return "" }
    def version = load8(setting, 2)
    if version != 98 && version != 121 && version != 97 && version != 120 { return "" }
    def tens = load8(setting, 4)

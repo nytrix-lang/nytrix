@@ -10,7 +10,7 @@ use core.tbuf
 use core.math.transform.dct as dct
 
 fn mdct_plan(int n) any {
-   "Plan for window length n (power of two, n >= 8)."
+   "Plan for window length n(power of two, n >= 8)."
    def m = n / 2
    def plan = i64buf_new(8)
    i64buf_store(plan, 0, n)

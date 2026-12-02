@@ -125,24 +125,24 @@ fn _g_lzw_dec(any comp, int mcs, int olen) any {
       mut sp = 0
       mut xVal = cur
       while xVal >= clr && sp < 4096 {
-      if xVal >= nextcode || xVal < end_code + 1 || sp >= 4096 {
-         free(out_raw)
-         return 0
-      }
+         if xVal >= nextcode || xVal < end_code + 1 || sp >= 4096 {
+            free(out_raw)
+            return 0
+         }
          stk[sp] = suf.get(xVal)
          sp += 1
          xVal = pre.get(xVal)
       }
-   if xVal < 0 || xVal >= clr || sp >= 4096 {
-      free(out_raw)
-      return 0
-   }
+      if xVal < 0 || xVal >= clr || sp >= 4096 {
+         free(out_raw)
+         return 0
+      }
       def first = xVal
       def emit_n = sp + 1 + (extra_char == 1 ? 1 : 0)
-   if emit_n > olen - op {
-      free(out_raw)
-      return 0
-   }
+      if emit_n > olen - op {
+         free(out_raw)
+         return 0
+      }
       store8(out, first, op)
       op += 1
       while sp > 0 {

@@ -1023,6 +1023,7 @@ fn _gltf_indexed_append_instance_parts(
             world_bounds,
             packed_color)
          if bool(meta.get("is_backdrop", false)) { part["is_backdrop"] = true }
+         if bool(meta.get("is_label", false)) { part["is_label"] = true }
          parts = parts.append(part)
          smi += 1
       }
@@ -1121,10 +1122,12 @@ fn gltf_to_mesh_group_indexed(any gltf_data, any color=0, any material_tex_ids=0
             ;; automatic fit bounds just like explicitly detected backdrop
             ;; planes.
             def mesh_name = str.lower(to_str(mesh.get("name", "")))
-            meta["is_backdrop"] = mesh_name == "skbox" ||
-            str.find(mesh_name, "skybox") >= 0 ||
-            str.find(mesh_name, "skydome") >= 0 ||
-            str.find(mesh_name, "backdrop") >= 0
+            def is_label_mesh = str.find(mesh_name, "label") >= 0 || str.find(mesh_name, "text") >= 0
+            meta["is_label"] = is_label_mesh
+            meta["is_backdrop"] = !is_label_mesh && (mesh_name == "skbox" ||
+               str.find(mesh_name, "skybox") >= 0 ||
+               str.find(mesh_name, "skydome") >= 0 ||
+               str.find(mesh_name, "backdrop") >= 0)
             def targets = prim.get("targets", 0)
             def targets_n = is_list(targets) ? targets.len : 0
             if targets_n > 0 {

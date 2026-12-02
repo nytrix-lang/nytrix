@@ -16,13 +16,16 @@ fn arb_poly_from_si(list c) list {
    while i < c.len { r = r.append(arb_set_si(c.get(i)))  i = i + 1 }
    r
 }
+
 fn arb_poly_from_bigints(list c) list {
    mut r = []
    mut i = 0
    while i < c.len { r = r.append(arb_set_bigint(c.get(i)))  i = i + 1 }
    r
 }
+
 fn arb_poly_degree(list p) int { p.len - 1 }
+
 fn arb_poly_trim(list p) list {
    mut n = p.len
    while n > 1 && arb_is_zero(p.get(n - 1)) { n = n - 1 }
@@ -32,12 +35,14 @@ fn arb_poly_trim(list p) list {
    while i < n { r = r.append(p.get(i))  i = i + 1 }
    r
 }
+
 fn arb_poly_neg(list p) list {
    mut r = []
    mut i = 0
    while i < p.len { r = r.append(arb_neg(p.get(i)))  i = i + 1 }
    r
 }
+
 fn arb_poly_add(list a, list b, int prec) list {
    def n = (a.len > b.len) ? a.len : b.len
    mut r = []
@@ -52,13 +57,16 @@ fn arb_poly_add(list a, list b, int prec) list {
    }
    r
 }
+
 fn arb_poly_sub(list a, list b, int prec) list { arb_poly_add(a, arb_poly_neg(b), prec) }
+
 fn arb_poly_scale(list a, list c, int prec) list {
    mut r = []
    mut i = 0
    while i < a.len { r = r.append(arb_mul(a.get(i), c, prec))  i = i + 1 }
    r
 }
+
 fn arb_poly_mul(list a, list b, int prec) list {
    def n = a.len + b.len - 1
    mut r = []
@@ -75,6 +83,7 @@ fn arb_poly_mul(list a, list b, int prec) list {
    }
    r
 }
+
 fn arb_poly_derivative(list p, int prec) list {
    if p.len <= 1 { return [arb_zero()] }
    mut r = []
@@ -82,6 +91,7 @@ fn arb_poly_derivative(list p, int prec) list {
    while i < p.len { r = r.append(arb_mul_si(p.get(i), i, prec))  i = i + 1 }
    r
 }
+
 fn arb_poly_eval(list p, list x, int prec) list {
    mut r = arb_zero()
    mut i = p.len - 1
@@ -118,7 +128,7 @@ fn _sign_at(list p, list x, int prec) int {
       if s != 0 { return s }
       q = q * 2
       tries = tries + 1
-    }
+   }
    0
 }
 

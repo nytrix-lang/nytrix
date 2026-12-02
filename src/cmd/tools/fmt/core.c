@@ -882,8 +882,8 @@ static int fmt_word_ending_at_keeps_paren_space(const char *s, size_t end) {
   return n == 6 && strncmp(s + start, "return", 6) == 0;
 }
 
-static void short_forms(char *s) {
-  drop_control_condition_parens(s, 8192);
+static void short_forms(char *s, size_t cap) {
+  drop_control_condition_parens(s, cap);
   char *p = strstr(s, "comptime {");
   while (p) {
     memmove(p + 8, p + 9, strlen(p + 9) + 1);
@@ -900,7 +900,7 @@ static void short_forms(char *s) {
       i++;
     }
   }
-  drop_control_condition_parens(s, 8192);
+  drop_control_condition_parens(s, cap);
 }
 
 static void normalize_return_paren_space(char *s, size_t cap) {
@@ -2156,41 +2156,55 @@ static char *format_ny_text(const char *in) {
   int esc_state = 0;
   enum NyTopKind prev_top = NY_TOP_NONE;
 
+  char *code = NULL, *comment = NULL, *code_stripped = NULL, *merged = NULL;
+  size_t line_cap = 0;
   char *save = NULL;
   for (char *ln = strtok_r(work, "\n", &save); ln;
        ln = strtok_r(NULL, "\n", &save)) {
     int cidx = split_comment_index(ln);
-    char code[8192];
-    char comment[8192];
+    {
+      /*
+       * Lines are unbounded (generated tables, long string literals), so the
+       * scratch buffers grow with the longest line instead of truncating.
+       */
+      size_t need = strlen(ln) + 256;
+      if (need > line_cap) {
+        line_cap = need * 2;
+        code = realloc(code, line_cap);
+        comment = realloc(comment, line_cap);
+        code_stripped = realloc(code_stripped, line_cap);
+        merged = realloc(merged, line_cap * 2);
+        if (!code || !comment || !code_stripped || !merged)
+          abort();
+      }
+    }
     code[0] = '\0';
     comment[0] = '\0';
     if (cidx >= 0) {
-      snprintf(code, sizeof(code), "%.*s", cidx, ln);
-      snprintf(comment, sizeof(comment), "%s", ln + cidx);
+      snprintf(code, line_cap, "%.*s", cidx, ln);
+      snprintf(comment, line_cap, "%s", ln + cidx);
     } else {
-      snprintf(code, sizeof(code), "%s", ln);
+      snprintf(code, line_cap, "%s", ln);
     }
     trim_trailing_ws(code);
-    char code_stripped[8192];
-    snprintf(code_stripped, sizeof(code_stripped), "%s", lstrip_ws(code));
-    short_forms(code_stripped);
-    normalize_fn_scope_space(code_stripped, sizeof(code_stripped));
-    normalize_control_scope_space(code_stripped, sizeof(code_stripped));
-    normalize_return_paren_space(code_stripped, sizeof(code_stripped));
+    snprintf(code_stripped, line_cap, "%s", lstrip_ws(code));
+    short_forms(code_stripped, line_cap);
+    normalize_fn_scope_space(code_stripped, line_cap);
+    normalize_control_scope_space(code_stripped, line_cap);
+    normalize_return_paren_space(code_stripped, line_cap);
     normalize_use_import_star(code_stripped);
-    normalize_use_import_list_space(code_stripped, sizeof(code_stripped));
+    normalize_use_import_list_space(code_stripped, line_cap);
 
-    char merged[16384];
     if (comment[0]) {
       const char *cptr = comment;
       while (*cptr == ' ' || *cptr == '\t')
         cptr++;
       if (code_stripped[0])
-        snprintf(merged, sizeof(merged), "%s %s", code_stripped, cptr);
+        snprintf(merged, line_cap * 2, "%s %s", code_stripped, cptr);
       else
-        snprintf(merged, sizeof(merged), "%s", cptr);
+        snprintf(merged, line_cap * 2, "%s", cptr);
     } else {
-      snprintf(merged, sizeof(merged), "%s", code_stripped);
+      snprintf(merged, line_cap * 2, "%s", code_stripped);
     }
     trim_trailing_ws(merged);
 
@@ -2235,6 +2249,10 @@ static char *format_ny_text(const char *in) {
       indent = 0;
   }
 
+  free(code);
+  free(comment);
+  free(code_stripped);
+  free(merged);
   free(work);
   if (!out) {
     out = strdup("\n");

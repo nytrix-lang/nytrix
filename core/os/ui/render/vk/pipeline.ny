@@ -698,7 +698,8 @@ fn _ensure_shader_binaries() bool {
 
 fn _ensure_fast_frag_shader_binary() bool {
    def _t0 = _pipe_deep_trace_enabled() ? ticks() : 0
-   def fast_src = _shader_ui_source_text("lit_fast.frag.glsl")
+   ;; The fast variants are lit.frag with the extension paths compiled out.
+   def fast_src = replace(_shader_ui_source_text("lit.frag.glsl"), "#version 450", "#version 450\n#define NY_LIT_FAST 1")
    if fast_src.len <= 0 { return false }
    if !_shader_compile_cached(fast_src, "frag", _shader_fast_frag_spv()) { return false }
    _pipe_log_ms("compile_fast_frag", _t0)
@@ -707,7 +708,7 @@ fn _ensure_fast_frag_shader_binary() bool {
 
 fn _ensure_fast_env_frag_shader_binary() bool {
    def _t0 = _pipe_deep_trace_enabled() ? ticks() : 0
-   def fast_src = replace(_shader_ui_source_text("lit_fast.frag.glsl"), "#version 450", "#version 450\n#define NY_FAST_ENV_ONLY 1")
+   def fast_src = replace(_shader_ui_source_text("lit.frag.glsl"), "#version 450", "#version 450\n#define NY_LIT_FAST 1\n#define NY_FAST_ENV_ONLY 1")
    if fast_src.len <= 0 { return false }
    if !_shader_compile_cached(fast_src, "frag", _shader_fast_env_frag_spv()) { return false }
    _pipe_log_ms("compile_fast_env_frag", _t0)

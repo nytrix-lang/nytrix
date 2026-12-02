@@ -12,6 +12,7 @@ use core.math.big
 use core.math.arb
 
 fn _z(any n) any { bigint_from_int(n) }
+
 fn _two(int k) list { arb_set_mul_2exp(arb_one(), k) }
 
 fn arb_fac_ui(int n, int prec) list {
@@ -56,7 +57,6 @@ fn arb_harmonic(int n, int prec) list {
 }
 
 ;; ---- Bernoulli numbers via tangent numbers -------------------------------------
-
 ;; tangent numbers T_1..T_n (index 1-based; slot 0 unused)
 fn _tangent(int n) list {
    mut t = [_z(0)]
@@ -95,7 +95,6 @@ fn arb_bernoulli_2k(int k, int prec) list {
 }
 
 ;; ---- hypergeometric series ---------------------------------------------------
-
 ;; sum_{n} prod(a_i)_n / prod(b_j)_n * z^n / n!  for p <= q+1 (|z|<1 when p = q+1)
 fn arb_hypgeom_pfq(list avs, list bs, list z, int prec) list {
    def p = prec + 16
@@ -147,11 +146,12 @@ fn arb_hypgeom_pfq(list avs, list bs, list z, int prec) list {
 }
 
 fn arb_hypgeom_0f1(list b, list z, int prec) list { arb_hypgeom_pfq([], [b], z, prec) }
+
 fn arb_hypgeom_1f1(list a, list b, list z, int prec) list { arb_hypgeom_pfq([a], [b], z, prec) }
+
 fn arb_hypgeom_2f1(list a, list b, list c, list z, int prec) list { arb_hypgeom_pfq([a, b], [c], z, prec) }
 
 ;; ---- gamma / lgamma / digamma --------------------------------------------------
-
 fn _shift_target(int prec) int { prec / 4 + 12 }
 
 ;; Stirling series for lgamma at z (real, z >= shift target)
@@ -258,7 +258,6 @@ fn arb_digamma(list x, int prec) list {
 }
 
 ;; ---- zeta (real s > 0, s != 1; s < 0 by functional equation) -----------------------
-
 fn _zeta_em(list s, int prec) list {
    def p = prec + 24
    def sb = _bitsup(s)
@@ -323,7 +322,6 @@ fn arb_zeta(list s, int prec) list {
 }
 
 ;; ---- erf / erfc ----------------------------------------------------------------
-
 fn arb_erf(list x, int prec) list {
    def bu = _bitsup(x)
    mut extra = 8
@@ -347,7 +345,6 @@ fn arb_erfc(list x, int prec) list {
 }
 
 ;; ---- Euler gamma, Catalan ----------------------------------------------------------
-
 fn arb_const_euler(int prec) list {
    def p = prec + 32
    mut n = (prec * 7) / 40 + 4
@@ -407,7 +404,6 @@ fn arb_const_catalan(int prec) list {
 }
 
 ;; ---- Bessel functions -------------------------------------------------------------------
-
 fn _bessel_series(list nu, list x, int prec, int sgn) list {
    ;; (x/2)^nu / Gamma(nu+1) * 0F1(; nu+1; sgn * x^2/4)
    def p = prec + 16

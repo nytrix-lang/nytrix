@@ -24,22 +24,27 @@ use core
 use core.math.big
 
 fn _z(any n) any { bigint_from_int(n) }
+
 fn _sg(any x) int { bigint_cmp(x, _z(0)) }
+
 fn _bl(any x) int { bigint_bit_length(x) }
+
 fn _shl(any x, int k) any {
    if k >= 0 { return bigint_lshift(x, k) }
    bigint_rshift(x, 0 - k)
 }
+
 fn _shr_ceil(any x, int k) any {
    ;; ceil(x / 2^k) for x >= 0
    if k <= 0 { return bigint_lshift(x, 0 - k) }
    bigint_rshift(bigint_add(x, bigint_sub(bigint_lshift(_z(1), k), _z(1))), k)
 }
+
 fn _cmax(int a, int b) int { if a > b { return a } b }
+
 fn _cmin(int a, int b) int { if a < b { return a } b }
 
 ;; ---- radius helpers: rad pairs are [r, e] with r >= 0 -----------------------
-
 fn _rnorm(any r, int e) list {
    def b = _bl(r)
    if b > 30 {
@@ -58,14 +63,20 @@ fn _radd(any r1, int e1, any r2, int e2) list {
 }
 
 ;; ---- constructors ------------------------------------------------------------
-
 fn arb_zero() list { [_z(0), 0, _z(0), 0] }
+
 fn arb_one() list { [_z(1), 0, _z(0), 0] }
+
 fn arb_indeterminate() list { [_z(0), 0, _z(-1), 0] }
+
 fn arb_set_si(int n) list { [_z(n), 0, _z(0), 0] }
+
 fn arb_set_bigint(any n) list { [bigint(n), 0, _z(0), 0] }
+
 fn arb_is_finite(list x) bool { _sg(x.get(2)) >= 0 }
+
 fn arb_is_exact(list x) bool { _sg(x.get(2)) == 0 }
+
 fn arb_is_zero(list x) bool { _sg(x.get(0)) == 0 && _sg(x.get(2)) == 0 }
 
 ;; Round mid to `prec` bits (toward zero) and charge the error to rad.
@@ -83,7 +94,9 @@ fn _mk(any m, int me, any r, int re, int prec) list {
 }
 
 fn arb_set_mul_2exp(list x, int k) list { [x.get(0), x.get(1) + k, x.get(2), x.get(3) + k] }
+
 fn arb_neg(list x) list { [bigint_neg(x.get(0)), x.get(1), x.get(2), x.get(3)] }
+
 fn arb_abs(list x) list {
    if _sg(x.get(0)) < 0 { return arb_neg(x) }
    x
@@ -113,7 +126,6 @@ fn arb_sign(list x) int {
 }
 
 ;; ---- field operations --------------------------------------------------------
-
 fn arb_add(list a, list b, int prec) list {
    if !arb_is_finite(a) || !arb_is_finite(b) { return arb_indeterminate() }
    def e = _cmin(a.get(1), b.get(1))
@@ -216,7 +228,6 @@ fn arb_pow_ui(list a, int n, int prec) list {
 }
 
 ;; ---- comparison / inspection -------------------------------------------------
-
 ;; endpoints at a common exponent: [lo, hi, e]
 fn _ends(list x) list {
    def e = _cmin(x.get(1), x.get(3))
@@ -280,6 +291,7 @@ fn arb_lt(list a, list b) bool {
    def e = _cmin(ea.get(2), eb.get(2))
    bigint_cmp(_shl(ea.get(1), ea.get(2) - e), _shl(eb.get(0), eb.get(2) - e)) < 0
 }
+
 fn arb_gt(list a, list b) bool { arb_lt(b, a) }
 
 ;; floor of the ball's midpoint-agnostic value when all points share it, else null
@@ -291,6 +303,7 @@ fn arb_floor_bigint(list a) any {
    if bigint_cmp(lo, hi) == 0 { return lo }
    0
 }
+
 fn _fl_shift(any v, int e) any {
    if e >= 0 { return bigint_lshift(v, e) }
    def k = 0 - e
@@ -317,6 +330,7 @@ fn arb_get_mid_f64(list x) f64 {
    while e < 0 { f = f * 0.5  e = e + 1 }
    f
 }
+
 fn arb_rad_f64(list x) f64 {
    if !arb_is_finite(x) { return 1.0e300 }
    mut f = 0.0 + bigint_to_int(x.get(2))
@@ -327,7 +341,6 @@ fn arb_rad_f64(list x) f64 {
 }
 
 ;; ---- decimal I/O -------------------------------------------------------------
-
 fn _pow10(int n) any { bigint_pow(_z(10), _z(n)) }
 
 ;; mid * 10^d * 2^e truncated toward zero, as a signed BigInt
@@ -401,9 +414,10 @@ fn arb_set_str(str s, int prec) list {
 
 ;; ---- fixed-point kernels -----------------------------------------------------
 ;; Values are BigInts at scale 2^w. Kernels return [value, err_ulps].
-
 fn _fx_one(int w) any { bigint_lshift(_z(1), w) }
+
 fn _fx_mul(any a, any b, int w) any { bigint_rshift(bigint_mul(a, b), w) }
+
 fn _isqrt_int(int w) int {
    mut k = 1
    while k * k < w { k = k + 1 }
@@ -567,7 +581,7 @@ fn _fx_atan(any xf, int w) list {
       x = bigint_div(bigint_lshift(x, wp), bigint_add(one, rt))
       err = bigint_add(err, _z(8))
       j = j + 1
-    }
+   }
    def x2 = _fx_mul(x, x, wp)
    mut sum = x
    mut term = x
@@ -588,13 +602,12 @@ fn _fx_atan(any xf, int w) list {
       def pw = _fx_pi(wp)
       res = bigint_sub(bigint_rshift(pw.get(0), 1), res)
       rerr = bigint_add(rerr, pw.get(1))
-    }
+   }
    if _sg(xf) < 0 { res = bigint_neg(res) }
    [bigint_rshift(res, g), bigint_add(bigint_rshift(rerr, g), _z(2))]
 }
 
 ;; ---- transcendental drivers ------------------------------------------------
-
 ;; Midpoint as fixed point at scale w, plus conversion radius pair.
 fn _to_fixed(list x, int w) list {
    def sh = x.get(1) + w
@@ -736,10 +749,15 @@ fn arb_acos(list x, int prec) list {
 }
 
 fn arb_mul_si(list a, int n, int prec) list { arb_mul(a, arb_set_si(n), prec) }
+
 fn arb_div_si(list a, int n, int prec) list { arb_div(a, arb_set_si(n), prec) }
+
 fn arb_add_si(list a, int n, int prec) list { arb_add(a, arb_set_si(n), prec) }
+
 fn arb_mul_2exp_si(list a, int k) list { arb_set_mul_2exp(a, k) }
+
 fn arb_ldexp_exact(list a, int k) list { arb_set_mul_2exp(a, k) }
+
 fn arb_bits_mid(list a) int { _bl(a.get(0)) }
 
 ;; exact conversion of a finite f64 (via decimal-free binary decomposition)
@@ -774,6 +792,7 @@ fn arb_cosh(list x, int prec) list {
    def ex = arb_exp(x, p)
    arb_set_mul_2exp(arb_add(ex, arb_inv(ex, p), prec), -1)
 }
+
 fn arb_sinh(list x, int prec) list {
    def p = prec + 8
    ;; small |x|: avoid cancellation with extra precision proportional to -log|x|
@@ -783,6 +802,7 @@ fn arb_sinh(list x, int prec) list {
    def ex = arb_exp(x, q)
    arb_set_mul_2exp(arb_sub(ex, arb_inv(ex, q), q), -1)
 }
+
 fn arb_tanh(list x, int prec) list { arb_div(arb_sinh(x, prec + 8), arb_cosh(x, prec + 8), prec) }
 
 ;; atan2(y, x) with quadrant handling; wide [-pi, pi] when undecidable
@@ -814,16 +834,19 @@ fn arb_rad_ball(list x) list {
    def rn = _rnorm(en.get(1), en.get(2))
    [_z(0), 0, rn.get(0), rn.get(1)]
 }
+
 ;; exact ball at the upper endpoint of |x|
 fn arb_ub(list x) list {
    def en = _ends(arb_abs(x))
    [en.get(1), en.get(2), _z(0), 0]
 }
+
 ;; exact ball at a lower bound of |x| (0 if x contains 0)
 fn arb_lb_abs(list x) list {
    def l = _lower_abs(x)
    [l.get(0), l.get(1), _z(0), 0]
 }
+
 fn arb_add_err(list x, list ub, int prec) list { arb_add(x, arb_rad_ball(ub), prec) }
 
 ;; exact-endpoint ball [lo, hi] given as arbs (uses upper end of hi, lower end of lo)

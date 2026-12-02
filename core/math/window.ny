@@ -10,7 +10,7 @@ use core.math (sin, cos, exp, sqrt)
 def f64 _PI = 3.14159265358979323846
 
 fn window_sine(int n) any {
-   "Sine window, n points: sin(pi (i + 1/2) / n)."
+   "Sine window, n points: sin(pi(i + 1/2) / n)."
    def w = f64buf_new(n)
    mut i = 0
    while i < n { f64buf_store(w, i, sin(_PI * (float(i) + 0.5) / float(n))) i += 1 }
@@ -18,7 +18,7 @@ fn window_sine(int n) any {
 }
 
 fn window_vorbis_slope(int n) any {
-   "Rising Vorbis power-sine slope of n points: sin(pi/2 sin^2(pi (i + 1/2) / (2n)))."
+   "Rising Vorbis power-sine slope of n points: sin(pi/2 sin^2(pi(i + 1/2) / (2n)))."
    def w = f64buf_new(n)
    mut i = 0
    while i < n {
@@ -30,7 +30,7 @@ fn window_vorbis_slope(int n) any {
 }
 
 fn window_vorbis(int n) any {
-   "Full symmetric Vorbis window of n points (n even)."
+   "Full symmetric Vorbis window of n points(n even)."
    def half = n / 2
    def s = window_vorbis_slope(half)
    def w = f64buf_new(n)
@@ -59,7 +59,7 @@ fn bessel_i0(float x) float {
 }
 
 fn window_kbd(int n, float alpha) any {
-   "Kaiser-Bessel-derived window of n points (n even), as used by AAC."
+   "Kaiser-Bessel-derived window of n points(n even), as used by AAC."
    def half = n / 2
    def kaiser = f64buf_new(half + 1)
    mut i = 0

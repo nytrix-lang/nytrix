@@ -39,7 +39,6 @@ fn _fail_unsupported(str msg) any {
 
 ;; ---------------------------------------------------------------------------
 ;; Constant tables
-
 def list<int> celt_eband5ms = [
    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28,
    34, 40, 48, 60, 78, 100
@@ -186,12 +185,10 @@ def list<int> celt_bit_interleave = [
    0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3
 ]
 
-
 ;; ---------------------------------------------------------------------------
 ;; Range decoder (RFC 6716 section 4.1). State is an i64 tbuf: 0 rng, 1 val, 2 rem,
 ;; 3 offs, 4 end_offs, 5 end_window, 6 nend_bits, 7 nbits_total, 8 storage, 9 ext,
 ;; 10 base, 11 error.
-
 fn ec_new() any { i64buf_new(16) }
 
 fn _byte(int s, any buf) int {
@@ -392,7 +389,6 @@ fn ec_laplace(any st, any buf, int fs0, int decay) int {
 
 ;; ---------------------------------------------------------------------------
 ;; CELT layer
-
 def f64 _PI = 3.14159265358979323846
 def _NB = 21
 def _BUF = 2048
@@ -413,7 +409,6 @@ fn _fw(int p, int i, float v) { store64_f64(p, v, i * 8) }
 
 ;; ---------------------------------------------------------------------------
 ;; Tables: converted once into raw tbufs, addressed through _tb().
-
 mut _TB = 0
 mut _KEEP = []
 
@@ -510,7 +505,6 @@ fn _tb(int i) int {
 
 ;; ---------------------------------------------------------------------------
 ;; Small helpers
-
 fn _lcg(int seed) int { (1664525 * seed + 1013904223) & 0xffffffff }
 
 fn _udiv(int a, int b) int { a / b }
@@ -558,7 +552,6 @@ fn _renorm(int x, int n, float gain) {
 
 ;; ---------------------------------------------------------------------------
 ;; Energy
-
 fn _unquant_coarse(any est, any eb, int old, int intra, int c, int lm, int start, int end) {
    def pe = _tb(_T_EPROB) + (lm * 2 + intra) * 42 * 8
    mut coef = 0.0
@@ -641,7 +634,6 @@ fn _unquant_finalise(any est, any eb, int old, int fine, int prio, int bits_left
 
 ;; ---------------------------------------------------------------------------
 ;; Bit allocation
-
 fn _bits2pulses(int lm, int band, int bits) int {
    def cidx = _tb(_T_CIDX)
    def cb = _tb(_T_CBITS)
@@ -888,7 +880,6 @@ fn _alloc(any est, any eb, int start, int end, int offsets, int cap, int trim, i
 
 ;; ---------------------------------------------------------------------------
 ;; PVQ
-
 fn _pvq_v(int n, int k) int {
    def u = _tb(_T_PVQU)
    _g(u, n * _PVQ_COLS + k) + _g(u, n * _PVQ_COLS + k + 1)
@@ -1038,7 +1029,6 @@ fn _alg_unquant(any est, any eb, int x, int n, int k, int spread, int b, float g
 
 ;; ---------------------------------------------------------------------------
 ;; Band shape decoding
-
 fn _haar1(int x, int n0, int stride) {
    def h = n0 >> 1
    mut i = 0
@@ -1093,7 +1083,6 @@ fn _deinterleave_hadamard(int x, int n0, int stride, int hadamard, int tmp) {
 ;; 4 spread, 5 tf_change, 6 LM (frame), 7 disable_inv, 8 scratch address,
 ;; 9 scratch2 address, 10 pvq scratch, 11 theta out: imid, 12 iside, 13 delta,
 ;; 14 itheta, 15 qalloc, 16 inv.
-
 fn _compute_qn(int n, int b, int offset, int pulse_cap, int stereo) int {
    def e2 = _tb(_T_EXP2)
    mut n2 = 2 * n - 1
@@ -1465,7 +1454,6 @@ fn _quant_band_stereo(any est, any eb, int q, int x, int y, int n, int b, int bb
 
 ;; ---------------------------------------------------------------------------
 ;; All bands
-
 fn _quant_all_bands(any est, any eb, int q, int start, int end, int x, int y, int collapse, int pulses, int short_blocks, int spread, int dual0, int intensity, int tfres, int total_bits, int balance0, int lm, int coded, int c, int norm) {
    def eband = _tb(_T_EBAND)
    def m = 1 << lm
@@ -1618,7 +1606,6 @@ fn _denormalise(int x, int freq, int logE, int start, int end, int m, int n, int
 
 ;; ---------------------------------------------------------------------------
 ;; Synthesis, postfilter, de-emphasis
-
 fn _comb(int y, int x, int t0in, int t1in, int n, float g0, float g1, int tap0, int tap1, int overlap_in) {
    if g0 == 0.0 && g1 == 0.0 { return }
    def gains = _tb(_T_GAINS)
@@ -1667,7 +1654,7 @@ fn _synth_block(any plan, int freq, int fstride, int foff, int n2, int out, int 
 }
 
 fn celt_new(int channels) any {
-   "Creates decoder state (an i64 tbuf of buffer addresses) for 1 or 2 output channels."
+   "Creates decoder state(an i64 tbuf of buffer addresses) for 1 or 2 output channels."
    def si = i64buf_new(16)
    def sf = f64buf_new(8)
    if !si || !sf { return 0 }
@@ -2026,10 +2013,8 @@ fn celt_decode(any st, any buf, int base, int len, int lm, int c, int start, int
    n
 }
 
-
 ;; ---------------------------------------------------------------------------
 ;; Ogg Opus container and packet framing
-
 fn _otag(any d, int at, str s) bool {
    if at < 0 || s.len > d.len - at { return false }
    mut i = 0

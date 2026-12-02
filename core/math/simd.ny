@@ -16,6 +16,7 @@ use core.math.transform.ntt
 use core.math.matrix
 use core.math.arbpoly
 use core.math.autotune
+
 def _ASCII_VOWEL_MASK = 9150281795239936
 
 fn has_feature(str name) bool {
@@ -452,7 +453,6 @@ fn mat4_mul_ptr(ptr a, ptr b, ptr out) ptr {
 }
 
 ;; ---- fused kernels ----
-
 fn ntt_mul_fused(list a, list b, any p) list {
    "Polynomial product mod p via one fused kernel call; falls back to ntt_mul when the u32 kernel does not apply."
    ntt_mul(a, b, p)
@@ -555,7 +555,6 @@ fn arb_poly_solve_fused(list coeffs, int prec) list {
 }
 
 ;; ---- micro-benchmarks ----
-
 fn simmd_bench_all() any {
    "Print GEMM and NTT timings."
    def shapes = [[64, 64, 64], [128, 128, 128], [256, 256, 256], [512, 512, 512], [128, 512, 128]]

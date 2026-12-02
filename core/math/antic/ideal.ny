@@ -20,13 +20,17 @@ fn qf_fdiv(bigint x, bigint y) bigint {
 fn _f(list l, int i) bigint { Z(l.get(i)) }
 
 fn qf_new(any a, any b, any c) list { [Z(a), Z(b), Z(c)] }
+
 fn qf_disc(list f) bigint {
    def bigint b = _f(f, 1)
    def bigint ac = _f(f, 0) * _f(f, 2)
    b * b - Z(4) * ac
 }
+
 fn qf_is_primitive(list f) bool { gcd(gcd(_f(f, 0), _f(f, 1)), _f(f, 2)) == Z(1) }
+
 fn qf_eq(list f, list g) bool { _f(f, 0) == _f(g, 0) && _f(f, 1) == _f(g, 1) && _f(f, 2) == _f(g, 2) }
+
 fn qf_to_str(list f) str {
    "(" + bigint_to_str(_f(f, 0)) + ", " + bigint_to_str(_f(f, 1)) + ", " + bigint_to_str(_f(f, 2)) + ")"
 }
