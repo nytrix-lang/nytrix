@@ -121,7 +121,7 @@ jobs:
       # single fixture.
       - name: Build native compiler and run the full check gate
         id: checks
-        if: env.CI_MODE != 'ui'
+        if: env.CI_MODE != 'ui' && !(github.event_name == 'workflow_dispatch' && inputs.pattern != '')
         env:
           # Each fixture child runs under this address-space cap so one runaway
           # compile cannot exhaust a 16 GiB runner.
@@ -129,6 +129,13 @@ jobs:
         run: |
           mkdir -p build/ci
           ./make check 2>&1 | tee build/ci/checks.log
+
+      # Patterned manual runs should build the tools, then execute only the
+      # requested fixture. Running `make check` here would launch the full
+      # fixture suite before the filtered test step.
+      - name: Build compiler for focused test
+        if: github.event_name == 'workflow_dispatch' && inputs.pattern != '' && (inputs.mode == 'tests' || inputs.mode == 'full')
+        run: ./make bin
 
       - name: Verify native multi-window event delivery
         id: native_ui
