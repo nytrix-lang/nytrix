@@ -227,47 +227,35 @@ static bool nyr_cfg_build_impl(const nyr_func_t *f, nyr_cfg_t *cfg,
   nyr_cfg_free(cfg);
   size_t n = f->len;
   bool boundary_s[2049];
-  bool boundary_heap = n + 1 > sizeof(boundary_s);
+  bool boundary_heap = n > sizeof(boundary_s) / sizeof(*boundary_s);
   bool *boundary =
-      boundary_heap ? ny_calloc_array(n + 1, sizeof(*boundary)) : boundary_s;
+      boundary_heap ? ny_malloc_array(n, sizeof(*boundary)) : boundary_s;
   if (!boundary)
     return false;
-  if (!boundary_heap)
-    memset(boundary_s, 0, (n + 1) * sizeof(*boundary_s));
-  boundary[0] = true;
-  for (size_t i = 0; i < n; ++i) {
-    if (f->data[i].op == NYIR_LABEL)
-      boundary[i] = true;
-    if ((f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF ||
-         f->data[i].op == NYIR_BR_INDIRECT ||
-         f->data[i].op == NYIR_RET ||
-         (f->data[i].op == NYIR_INLINE_ASM &&
-          (f->data[i].imm == -14 || f->data[i].imm == -82 ||
-           f->data[i].imm == -83))) &&
-        i + 1 < n)
-      boundary[i + 1] = true;
-  }
   size_t blocks = 0;
-  for (size_t i = 0; i < n; ++i)
-    if (boundary[i])
-      ++blocks;
-  if (blocks == 0) {
-    if (boundary_heap)
-      free(boundary);
-    return true;
-  }
   /*
    * A computed goto has one edge to every address-taken label. Keep ordinary
    * CFGs in their two-edge representation, and expand only when needed.
    */
   size_t indirect_targets = 0;
   bool has_indirect_branch = false;
+  bool starts_block = true;
   for (size_t i = 0; i < n; ++i) {
-    has_indirect_branch |= f->data[i].op == NYIR_BR_INDIRECT;
-    if (f->data[i].op == NYIR_LABEL &&
-        (f->data[i].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+    const nyr_inst_t *inst = &f->data[i];
+    bool label = inst->op == NYIR_LABEL;
+    boundary[i] = starts_block || label;
+    blocks += boundary[i];
+    starts_block =
+        inst->op == NYIR_BR || inst->op == NYIR_BR_IF ||
+        inst->op == NYIR_BR_INDIRECT || inst->op == NYIR_RET ||
+        (inst->op == NYIR_INLINE_ASM &&
+         (inst->imm == -14 || inst->imm == -82 || inst->imm == -83));
+    has_indirect_branch |= inst->op == NYIR_BR_INDIRECT;
+    if (label && (inst->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
       ++indirect_targets;
   }
+  if (blocks == 0)
+    return true;
   size_t successor_stride = has_indirect_branch ? indirect_targets + 2 : 2;
   if (blocks > SIZE_MAX - 63 ||
       successor_stride < indirect_targets ||
