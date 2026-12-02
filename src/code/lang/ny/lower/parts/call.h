@@ -8753,6 +8753,25 @@ ordinary_call:
           (void)nyr_emit_runtime_call(b, "rt_print_cstr", space_ptr, -1, -1, 1,
                                       0);
       }
+      /*
+       * A printed string literal only needs its bytes.  Lowering it as a
+       * `str` interns it into a managed string first, which allocates and
+       * lazily initializes the intern table for a pointer the printer
+       * immediately walks with strlen.  Emit the literal bytes directly when
+       * the literal has no interior NUL (the C-string printer's boundary).
+       */
+      if (arg && arg->kind == NY_E_LITERAL &&
+          arg->as.literal.kind == NY_LIT_STR &&
+          arg->as.literal.as.s.data &&
+          strlen(arg->as.literal.as.s.data) ==
+              (size_t)arg->as.literal.as.s.len) {
+        int lit = nyr_emit_cstr_const(b, arg->as.literal.as.s.data);
+        if (lit < 0)
+          return -1;
+        if (nyr_emit_runtime_call(b, "rt_print_cstr", lit, -1, -1, 1, 0) < 0)
+          return -1;
+        continue;
+      }
       bool is_f64_arg = !is_bool && nyr_expr_is_f64(b, arg);
       bool is_f32_arg = !is_bool && nyr_expr_is_f32(b, arg);
       /* A bare list/any index is a dynamic scalar/container boundary, not a

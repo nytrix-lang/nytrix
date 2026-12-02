@@ -1421,9 +1421,12 @@ int64_t rt_ptr_sub_i64(int64_t ptr, int64_t offset) { return ptr - offset; }
  *   Fast path (16-byte aligned allocations with 1 <= size <= 4096):
  *     3-level radix tree indexed by 4 KiB page number, mapping each active
  *     page to a 512-byte uint16_t[256] array (one exact byte-size slot per
- *     16-byte aligned address), fronted by a 16-entry L1 direct-mapped page
- *     cache. Adjacent malloc/calloc blocks hit the same cache line with zero
- *     hashing, zero probing, zero rehashing, and zero linked lists.
+ *     16-byte aligned address).  Slot writes are atomic and pages are never
+ *     removed, so registration and release need no global lock once the page
+ *     metadata exists.  Each thread keeps a small direct-mapped page cache in
+ *     TLS; the shared radix nodes are published once under the cold lock.
+ *     Adjacent malloc/calloc blocks hit the same cache line with zero hashing,
+ *     zero probing, zero rehashing, and zero linked lists.
  *   Cold fallback (size == 0, size > 4096, unaligned, or >48-bit VA):
  *     Compact open-addressed hash table with backward-shift deletion.
  */
@@ -1440,13 +1443,14 @@ typedef struct raw_ptr_slot {
 #define RAW_PTR_PAGE_CACHE_SIZE 16u
 #define RAW_PTR_PAGE_ARENA_BYTES ((size_t)2u << 20)
 #define RAW_PTR_COLD_INITIAL_CAP 64u
+#define RAW_PTR_SLOT_CACHED 0x8000u
 
 typedef struct raw_ptr_l2 {
-  uint16_t *pages[RAW_PTR_RADIX_SIZE];
+  _Atomic(uint16_t *) pages[RAW_PTR_RADIX_SIZE];
 } raw_ptr_l2_t;
 
 typedef struct raw_ptr_l1 {
-  raw_ptr_l2_t *l2[RAW_PTR_RADIX_SIZE];
+  _Atomic(raw_ptr_l2_t *) l2[RAW_PTR_RADIX_SIZE];
 } raw_ptr_l1_t;
 
 typedef struct raw_ptr_page_cache_entry {
@@ -1455,8 +1459,13 @@ typedef struct raw_ptr_page_cache_entry {
 } raw_ptr_page_cache_entry_t;
 
 static atomic_flag g_raw_ptr_lock = ATOMIC_FLAG_INIT;
-static raw_ptr_l1_t *g_raw_ptr_l0[RAW_PTR_RADIX_SIZE];
-static raw_ptr_page_cache_entry_t g_raw_ptr_page_cache[RAW_PTR_PAGE_CACHE_SIZE];
+static _Atomic(raw_ptr_l1_t *) g_raw_ptr_l0[RAW_PTR_RADIX_SIZE];
+/*
+ * A thread-local page cache avoids the cross-thread cache line traffic a
+ * shared direct-mapped array would incur once the slot path is lock-free.
+ */
+static _Thread_local raw_ptr_page_cache_entry_t
+    g_raw_ptr_tls_cache[RAW_PTR_PAGE_CACHE_SIZE];
 static unsigned char *g_raw_ptr_page_arena_cur = NULL;
 static unsigned char *g_raw_ptr_page_arena_end = NULL;
 
@@ -1512,22 +1521,29 @@ static uint16_t *raw_ptr_page_alloc_sizes(void) {
   return (uint16_t *)calloc(RAW_PTR_PAGE_SLOTS, sizeof(uint16_t));
 }
 
+static inline uint16_t *raw_ptr_page_walk(uintptr_t page) {
+  size_t i0 = (size_t)((page >> (RAW_PTR_RADIX_BITS * 2u)) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l1_t *l1 =
+      atomic_load_explicit(&g_raw_ptr_l0[i0], memory_order_acquire);
+  if (!l1)
+    return NULL;
+  size_t i1 = (size_t)((page >> RAW_PTR_RADIX_BITS) & RAW_PTR_RADIX_MASK);
+  raw_ptr_l2_t *l2 =
+      atomic_load_explicit(&l1->l2[i1], memory_order_acquire);
+  if (!l2)
+    return NULL;
+  return atomic_load_explicit(&l2->pages[(size_t)(page & RAW_PTR_RADIX_MASK)],
+                              memory_order_acquire);
+}
+
 static inline uint16_t *raw_ptr_page_find(uintptr_t page) {
   if (__builtin_expect((page >> (RAW_PTR_RADIX_BITS * 3u)) != 0, 0))
     return NULL;
   raw_ptr_page_cache_entry_t *ce =
-      &g_raw_ptr_page_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
+      &g_raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
   if (__builtin_expect(ce->page == page && ce->sizes != NULL, 1))
     return ce->sizes;
-  size_t i0 = (size_t)((page >> (RAW_PTR_RADIX_BITS * 2u)) & RAW_PTR_RADIX_MASK);
-  raw_ptr_l1_t *l1 = g_raw_ptr_l0[i0];
-  if (!l1)
-    return NULL;
-  size_t i1 = (size_t)((page >> RAW_PTR_RADIX_BITS) & RAW_PTR_RADIX_MASK);
-  raw_ptr_l2_t *l2 = l1->l2[i1];
-  if (!l2)
-    return NULL;
-  uint16_t *sizes = l2->pages[(size_t)(page & RAW_PTR_RADIX_MASK)];
+  uint16_t *sizes = raw_ptr_page_walk(page);
   if (sizes) {
     ce->page = page;
     ce->sizes = sizes;
@@ -1536,34 +1552,36 @@ static inline uint16_t *raw_ptr_page_find(uintptr_t page) {
 }
 
 static inline uint16_t *raw_ptr_page_get_or_alloc(uintptr_t page) {
-  raw_ptr_page_cache_entry_t *ce =
-      &g_raw_ptr_page_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
-  if (__builtin_expect(ce->page == page && ce->sizes != NULL, 1))
-    return ce->sizes;
+  uint16_t *sizes = raw_ptr_page_find(page);
+  if (sizes)
+    return sizes;
   size_t i0 = (size_t)((page >> (RAW_PTR_RADIX_BITS * 2u)) & RAW_PTR_RADIX_MASK);
-  raw_ptr_l1_t *l1 = g_raw_ptr_l0[i0];
+  raw_ptr_l1_t *l1 =
+      atomic_load_explicit(&g_raw_ptr_l0[i0], memory_order_relaxed);
   if (__builtin_expect(!l1, 0)) {
     l1 = (raw_ptr_l1_t *)calloc(1, sizeof(*l1));
     if (!l1)
       return NULL;
-    g_raw_ptr_l0[i0] = l1;
+    atomic_store_explicit(&g_raw_ptr_l0[i0], l1, memory_order_release);
   }
   size_t i1 = (size_t)((page >> RAW_PTR_RADIX_BITS) & RAW_PTR_RADIX_MASK);
-  raw_ptr_l2_t *l2 = l1->l2[i1];
+  raw_ptr_l2_t *l2 = atomic_load_explicit(&l1->l2[i1], memory_order_relaxed);
   if (__builtin_expect(!l2, 0)) {
     l2 = (raw_ptr_l2_t *)calloc(1, sizeof(*l2));
     if (!l2)
       return NULL;
-    l1->l2[i1] = l2;
+    atomic_store_explicit(&l1->l2[i1], l2, memory_order_release);
   }
   size_t i2 = (size_t)(page & RAW_PTR_RADIX_MASK);
-  uint16_t *sizes = l2->pages[i2];
+  sizes = atomic_load_explicit(&l2->pages[i2], memory_order_relaxed);
   if (__builtin_expect(!sizes, 0)) {
     sizes = raw_ptr_page_alloc_sizes();
     if (!sizes)
       return NULL;
-    l2->pages[i2] = sizes;
+    atomic_store_explicit(&l2->pages[i2], sizes, memory_order_release);
   }
+  raw_ptr_page_cache_entry_t *ce =
+      &g_raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
   ce->page = page;
   ce->sizes = sizes;
   return sizes;
@@ -1696,6 +1714,32 @@ static void raw_cold_upsert(uintptr_t p, size_t size, bool fresh) {
 static void raw_ptr_register(uintptr_t p, size_t size, bool fresh) {
   if (!p)
     return;
+  if (__builtin_expect(fresh && raw_ptr_fast_eligible(p, size), 1)) {
+    size_t slot = (size_t)((p & 4095u) >> 4);
+    uint16_t *sizes = raw_ptr_page_find(p >> 12);
+    if (__builtin_expect(sizes != NULL, 1)) {
+      uint16_t existing =
+          __atomic_load_n(&sizes[slot], __ATOMIC_RELAXED);
+      if (fresh || size > existing)
+        __atomic_store_n(&sizes[slot], (uint16_t)size, __ATOMIC_RELAXED);
+      return;
+    }
+    /*
+     * The page metadata is immutable once published, so only its first use
+     * needs the lock.  Re-check under the lock because another thread may
+     * have installed it in the meantime.
+     */
+    raw_ptr_lock();
+    sizes = raw_ptr_page_get_or_alloc(p >> 12);
+    if (__builtin_expect(sizes != NULL, 1)) {
+      __atomic_store_n(&sizes[slot], (uint16_t)size, __ATOMIC_RELAXED);
+      raw_ptr_unlock(true);
+      return;
+    }
+    raw_cold_upsert(p, size, true);
+    raw_ptr_unlock(true);
+    return;
+  }
   bool locked = raw_ptr_lock();
   if (__builtin_expect(raw_ptr_fast_eligible(p, size), 1)) {
     if (!fresh && g_raw_cold_count > 0) {
@@ -1722,8 +1766,9 @@ static void raw_ptr_register(uintptr_t p, size_t size, bool fresh) {
     uint16_t *sizes = raw_ptr_page_get_or_alloc(p >> 12);
     if (__builtin_expect(sizes != NULL, 1)) {
       size_t slot = (size_t)((p & 4095u) >> 4);
-      if (fresh || size > sizes[slot])
-        sizes[slot] = (uint16_t)size;
+      uint16_t existing = __atomic_load_n(&sizes[slot], __ATOMIC_RELAXED);
+      if (fresh || size > existing)
+        __atomic_store_n(&sizes[slot], (uint16_t)size, __ATOMIC_RELAXED);
       raw_ptr_unlock(locked);
       return;
     }
@@ -1732,13 +1777,13 @@ static void raw_ptr_register(uintptr_t p, size_t size, bool fresh) {
     uint16_t *sizes = raw_ptr_page_find(p >> 12);
     if (sizes) {
       size_t slot = (size_t)((p & 4095u) >> 4);
-      uint16_t existing = sizes[slot];
+      uint16_t existing = __atomic_load_n(&sizes[slot], __ATOMIC_RELAXED);
       if (existing) {
         if (size <= existing) {
           raw_ptr_unlock(locked);
           return;
         }
-        sizes[slot] = 0;
+        __atomic_store_n(&sizes[slot], (uint16_t)0, __ATOMIC_RELAXED);
       }
     }
   }
@@ -1757,21 +1802,32 @@ void rt_raw_ptr_register_range(int64_t ptr, size_t size) {
 static bool raw_ptr_unregister_sized(uintptr_t p, size_t *out_size) {
   if (!p)
     return false;
-  bool locked = raw_ptr_lock();
   if (__builtin_expect((p & 15u) == 0, 1)) {
     uint16_t *sizes = raw_ptr_page_find(p >> 12);
     if (__builtin_expect(sizes != NULL, 1)) {
-      size_t slot = (size_t)((p & 4095u) >> 4);
-      uint16_t sz = sizes[slot];
-      if (__builtin_expect(sz != 0, 1)) {
-        sizes[slot] = 0;
-        if (out_size)
-          *out_size = sz;
-        raw_ptr_unlock(locked);
-        return true;
+      uint16_t *slot = &sizes[(size_t)((p & 4095u) >> 4)];
+      uint16_t cur = __atomic_load_n(slot, __ATOMIC_RELAXED);
+      for (;;) {
+        if (cur == 0)
+          break;
+        if (__builtin_expect((cur & RAW_PTR_SLOT_CACHED) != 0, 0)) {
+          /*
+           * The block sits in a thread-local free list.  Leave the cached
+           * bit set so a second free cannot hand it out twice.
+           */
+          return false;
+        }
+        if (__atomic_compare_exchange_n(slot, &cur, (uint16_t)0, false,
+                                        __ATOMIC_RELAXED,
+                                        __ATOMIC_RELAXED)) {
+          if (out_size)
+            *out_size = cur;
+          return true;
+        }
       }
     }
   }
+  bool locked = raw_ptr_lock();
   bool found = raw_cold_remove(p, out_size);
   raw_ptr_unlock(locked);
   return found;
@@ -1779,6 +1835,113 @@ static bool raw_ptr_unregister_sized(uintptr_t p, size_t *out_size) {
 
 static inline bool raw_ptr_unregister(uintptr_t p) {
   return raw_ptr_unregister_sized(p, NULL);
+}
+
+/*
+ * Small raw allocations churn through libc malloc/free plus one registry
+ * update per call, which dominates allocation-heavy code such as the tree
+ * benchmark.  Keep a per-thread free list of already-registered blocks:
+ * release marks the registry slot's high bit (so a double free is still
+ * detectable and `is_ptr` reports the block as dead), and reuse clears it
+ * without touching libc at all.  Blocks stay registered for their lifetime.
+ */
+#define RAW_ALLOC_CACHE_MAX 512u
+#define RAW_ALLOC_CACHE_MIN 16u
+#define RAW_ALLOC_CACHE_CLASSES ((RAW_ALLOC_CACHE_MAX >> 4) + 1u)
+#define RAW_ALLOC_CACHE_DEPTH 64u
+
+typedef struct raw_alloc_cache_node {
+  struct raw_alloc_cache_node *next;
+  uint32_t size;
+  uint32_t pad;
+} raw_alloc_cache_node_t;
+
+typedef struct raw_alloc_cache {
+  raw_alloc_cache_node_t *head[RAW_ALLOC_CACHE_CLASSES];
+  uint32_t depth[RAW_ALLOC_CACHE_CLASSES];
+} raw_alloc_cache_t;
+
+static _Thread_local raw_alloc_cache_t g_raw_alloc_cache;
+
+static inline int raw_alloc_cache_class(size_t size) {
+  if (size < RAW_ALLOC_CACHE_MIN || size > RAW_ALLOC_CACHE_MAX)
+    return -1;
+  return (int)((size + 15u) >> 4);
+}
+
+static void *raw_alloc_cache_pop(size_t size) {
+  int cls = raw_alloc_cache_class(size);
+  if (cls < 0)
+    return NULL;
+  raw_alloc_cache_node_t **link = &g_raw_alloc_cache.head[cls];
+  while (*link) {
+    raw_alloc_cache_node_t *node = *link;
+    if (node->size >= size) {
+      *link = node->next;
+      if (g_raw_alloc_cache.depth[cls] > 0)
+        g_raw_alloc_cache.depth[cls]--;
+      uintptr_t p = (uintptr_t)node;
+      uint16_t *sizes = raw_ptr_page_find(p >> 12);
+      if (__builtin_expect(sizes != NULL, 1)) {
+        size_t slot = (size_t)((p & 4095u) >> 4);
+        __atomic_store_n(&sizes[slot], (uint16_t)node->size,
+                         __ATOMIC_RELAXED);
+      }
+      memset(node, 0, size);
+      return node;
+    }
+    link = &node->next;
+  }
+  return NULL;
+}
+
+static bool raw_alloc_cache_push(void *block, size_t size) {
+  int cls = raw_alloc_cache_class(size);
+  if (cls < 0 || g_raw_alloc_cache.depth[cls] >= RAW_ALLOC_CACHE_DEPTH)
+    return false;
+  raw_alloc_cache_node_t *node = (raw_alloc_cache_node_t *)block;
+  node->size = (uint32_t)size;
+  node->next = g_raw_alloc_cache.head[cls];
+  g_raw_alloc_cache.head[cls] = node;
+  g_raw_alloc_cache.depth[cls]++;
+  return true;
+}
+
+/*
+ * Claim a live small block for the cache by setting the slot's cached bit.
+ * Returns 1 when claimed, 0 when the normal release path should run, and -1
+ * when the block was already released into a cache (double free).
+ */
+static int raw_ptr_claim_for_cache(uintptr_t p, size_t *out_size) {
+  if (__builtin_expect((p & 15u) != 0 || sh_enabled(), 0))
+    return 0;
+  uint16_t *sizes = raw_ptr_page_find(p >> 12);
+  if (!sizes)
+    return 0;
+  uint16_t *slot = &sizes[(size_t)((p & 4095u) >> 4)];
+  uint16_t cur = __atomic_load_n(slot, __ATOMIC_RELAXED);
+  for (;;) {
+    if (cur == 0)
+      return 0;
+    if (__builtin_expect((cur & RAW_PTR_SLOT_CACHED) != 0, 0))
+      return -1;
+    if (raw_alloc_cache_class(cur) < 0)
+      return 0;
+    uint16_t want = (uint16_t)(cur | RAW_PTR_SLOT_CACHED);
+    if (__atomic_compare_exchange_n(slot, &cur, want, false,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+      *out_size = cur;
+      return 1;
+    }
+  }
+}
+
+static void raw_ptr_uncache_slot(uintptr_t p, size_t size) {
+  uint16_t *sizes = raw_ptr_page_find(p >> 12);
+  if (sizes) {
+    size_t slot = (size_t)((p & 4095u) >> 4);
+    __atomic_store_n(&sizes[slot], (uint16_t)size, __ATOMIC_RELAXED);
+  }
 }
 
 bool rt_raw_ptr_unregister(int64_t ptr) {
@@ -1792,8 +1955,8 @@ static bool raw_ptr_page_contains_interior(uintptr_t page, uintptr_t p,
     return false;
   uintptr_t page_base = page << 12;
   for (size_t i = max_slot + 1u; i-- > 0;) {
-    uint16_t sz = sizes[i];
-    if (!sz)
+    uint16_t sz = __atomic_load_n(&sizes[i], __ATOMIC_RELAXED);
+    if (!sz || (sz & RAW_PTR_SLOT_CACHED))
       continue;
     uintptr_t base = page_base + (i << 4);
     if (p >= base && p - base < (uintptr_t)sz)
@@ -1806,22 +1969,22 @@ bool rt_raw_ptr_registered(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
-  bool locked = raw_ptr_lock();
   uintptr_t page = p >> 12;
   size_t slot = (size_t)((p & 4095u) >> 4);
   if ((p & 15u) == 0) {
     uint16_t *sizes = raw_ptr_page_find(page);
-    if (sizes && sizes[slot] != 0) {
-      raw_ptr_unlock(locked);
-      return true;
+    if (sizes) {
+      uint16_t sz = __atomic_load_n(&sizes[slot], __ATOMIC_RELAXED);
+      if (sz && !(sz & RAW_PTR_SLOT_CACHED))
+        return true;
     }
   }
   if (raw_ptr_page_contains_interior(page, p, slot) ||
       (page > 0 && raw_ptr_page_contains_interior(page - 1u, p,
                                                   RAW_PTR_PAGE_SLOTS - 1u))) {
-    raw_ptr_unlock(locked);
     return true;
   }
+  bool locked = raw_ptr_lock();
   bool found = false;
   if (g_raw_cold_slots && g_raw_cold_count > 0) {
     size_t cap = g_raw_cold_cap;
@@ -1856,14 +2019,17 @@ static bool rt_raw_ptr_is_allocation_base(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
-  bool locked = raw_ptr_lock();
   if ((p & 15u) == 0) {
     uint16_t *sizes = raw_ptr_page_find(p >> 12);
-    if (sizes && sizes[(size_t)((p & 4095u) >> 4)] != 0) {
-      raw_ptr_unlock(locked);
-      return true;
+    if (sizes) {
+      uint16_t sz =
+          __atomic_load_n(&sizes[(size_t)((p & 4095u) >> 4)],
+                          __ATOMIC_RELAXED);
+      if (sz && !(sz & RAW_PTR_SLOT_CACHED))
+        return true;
     }
   }
+  bool locked = raw_ptr_lock();
   bool found = false;
   if (g_raw_cold_slots && g_raw_cold_count > 0) {
     size_t mask = g_raw_cold_cap - 1u;
@@ -1936,7 +2102,7 @@ int64_t rt_malloc_raw_i64(int64_t size) {
   /*
    * malloc cannot return the base of any still-live allocation. Skip the
    * duplicate scan used by the public registration API; this path owns a
-   * freshly allocated base and inserts it under the registry lock.
+   * freshly allocated base.
    */
   raw_ptr_register((uintptr_t)p, (size_t)n, true);
   return (int64_t)(uintptr_t)p;
@@ -1955,6 +2121,9 @@ int64_t rt_calloc_raw_i64(int64_t size) {
     raw_ptr_register((uintptr_t)sp, (size_t)n, true);
     return (int64_t)(uintptr_t)sp;
   }
+  void *cached = raw_alloc_cache_pop((size_t)n);
+  if (__builtin_expect(cached != NULL, 0))
+    return (int64_t)(uintptr_t)cached;
   void *p = calloc(1, (size_t)n);
   if (!p)
     return 0;
@@ -2273,6 +2442,19 @@ int64_t rt_free_raw(int64_t ptr) {
       return sh_release((uintptr_t)ptr) > 0;
     }
   }
+  size_t cache_size = 0;
+  int cache_state = raw_ptr_claim_for_cache((uintptr_t)ptr, &cache_size);
+  if (__builtin_expect(cache_state > 0, 1)) {
+    if (__builtin_expect(raw_alloc_cache_push((void *)(uintptr_t)ptr,
+                                              cache_size),
+                         1))
+      return 1;
+    raw_ptr_uncache_slot((uintptr_t)ptr, cache_size);
+    free((void *)(uintptr_t)ptr);
+    return 1;
+  }
+  if (__builtin_expect(cache_state < 0, 0))
+    return 0; /* already in a thread-local free list */
   size_t raw_size = 0;
   if (raw_ptr_unregister_sized((uintptr_t)ptr, &raw_size)) {
     if (raw_size > 0 && raw_size <= (RT_ORACLE_FORGET_MIN >> 1))
