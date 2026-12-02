@@ -13549,6 +13549,13 @@ ordinary_call:
             ny_native_type_name_is_int(arg_local->type_name))) ||
           (arg_expr &&
            ny_native_type_name_is_int(nyr_expr_type_name(b, arg_expr)))));
+    /*
+     * This lane publishes a canonical tagged word. The final physical-ABI
+     * reconciliation below must not box it again: a dynamic arithmetic value
+     * (`dict_set(d, "k", 0 + 5)`) still carries the emitter's raw packing
+     * fact, and reusing it tagged the word twice (stored 23, read back 11).
+     */
+    bool dictionary_value_boxed = false;
     if (value_abi && i == 2 && dictionary_value_is_raw) {
       arg = nyr_emit_runtime_call(b, "rt_box_i64", arg, -1, -1, 1,
                                   NYIR_SCALAR_I64_TAGGED);
@@ -13556,6 +13563,7 @@ ordinary_call:
         return -1;
       producer_class = NYIR_SCALAR_I64_TAGGED;
       formal_class = NYIR_SCALAR_I64_TAGGED;
+      dictionary_value_boxed = true;
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event(
             "native-abi",
@@ -13719,7 +13727,7 @@ ordinary_call:
                 (final_arg_class == NYIR_SCALAR_UNKNOWN &&
                  raw_integer_argument) ||
                 (final_arg_class == NYIR_SCALAR_I64_TAGGED &&
-                 raw_integer_argument && arg_expr &&
+                 !dictionary_value_boxed && raw_integer_argument && arg_expr &&
                  b->last_arith_expr == arg_expr && b->last_arith_raw) ||
                 (final_arg_class == NYIR_SCALAR_I64_TAGGED &&
                  explicit_raw_ternary))) {
@@ -13727,7 +13735,8 @@ ordinary_call:
        * its temporary may inherit TAGGED even though the concrete producer
        * is a raw integer instruction. The emitter's expression-scoped ABI
        * result is authoritative here; stamp a raw copy before the one box. */
-      if (final_arg_class == NYIR_SCALAR_I64_TAGGED && raw_integer_argument &&
+      if (!dictionary_value_boxed &&
+          final_arg_class == NYIR_SCALAR_I64_TAGGED && raw_integer_argument &&
           arg_expr && b->last_arith_expr == arg_expr && b->last_arith_raw) {
         arg = nyr_ir_emit(&b->nyir,
                           (nyr_inst_t){.op = NYIR_COPY,
