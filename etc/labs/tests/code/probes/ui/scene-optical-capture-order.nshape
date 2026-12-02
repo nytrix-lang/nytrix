@@ -1,0 +1,29 @@
+shape scene_optical_capture_order {
+  family "runtime/ui"
+  generator "regression"
+  features [ny render transmission ordering]
+  template ny-test-case
+  flags_matrix "--native-only -O2"
+  expect compile_and_run
+  expect_stdout "SCENE-OPTICAL-ORDER-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render as gfx
+
+;; Opaque parts authored after a transmissive part (ChronographWatch: glass
+;; at 7, face and hands after it) must still be drawn before the scene-colour
+;; capture, or the glass refracts the sky and its depth hides them.
+def opaque = {"bsdf0_u32": 0, "alpha_u32": 0}
+def glass = {"bsdf0_u32": 255 << 16, "alpha_u32": 0}
+def blend = {"bsdf0_u32": 0, "alpha_u32": 2}
+assert(!gfx._cpu_part_after_capture(opaque), "opaque draws before capture")
+assert(gfx._cpu_part_after_capture(glass), "transmission draws after capture")
+assert(gfx._cpu_part_after_capture(blend), "blend draws after capture")
+def watch = [opaque, opaque, glass, opaque, opaque]
+assert(gfx._cpu_parts_optical_start(watch) == 2, "first optical part")
+assert(gfx._cpu_parts_optical_mixed(watch, 2), "opaque after glass needs the split")
+def sorted = [opaque, opaque, glass, blend]
+assert(!gfx._cpu_parts_optical_mixed(sorted, 2), "sorted parts keep the range path")
+print("SCENE-OPTICAL-ORDER-OK")
+NY
+}
