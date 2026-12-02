@@ -5206,15 +5206,22 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     bool unroll_fixed_body = !is_var_trip && fixed_trip >= (int64_t)(2 * vf) &&
                              reduction_phi_dst < 0 && extra_phi_count == 0 &&
                              !need_iv_vec;
+    bool unroll_var_body = is_var_trip && reduction_phi_dst < 0 &&
+                           extra_phi_count == 0 && !need_iv_vec &&
+                           vec_ops <= 4;
     bool unroll_accumulator = vector_accumulator_safe && extra_phi_count == 0 &&
                               !need_iv_vec && reduction_kind == VEC_RED_ADD &&
                               reduction_update_idx < update_idx &&
                               fixed_trip >= 8 * vf && vec_ops <= 4;
-    if ((unroll_fixed_body || unroll_reduction || unroll_accumulator) &&
+    if ((unroll_fixed_body || unroll_var_body || unroll_reduction ||
+         unroll_accumulator) &&
         body_target == latch &&
         vector_unroll_shape(f, &cfg, latch, update_idx)) {
-      uint64_t chunks = unroll_reduction ? estimated_trip / (uint64_t)vf
-                                         : (uint64_t)fixed_trip / (uint64_t)vf;
+      uint64_t chunks = unroll_var_body
+                            ? 4
+                            : (unroll_reduction
+                                   ? estimated_trip / (uint64_t)vf
+                                   : (uint64_t)fixed_trip / (uint64_t)vf);
       size_t body_inst_count = cfg.block_end[latch] - cfg.block_start[latch];
       if (chunks >= 2) {
         /*
@@ -5227,6 +5234,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
          * remain a power of two.
          */
         uint64_t factor = 2;
+        if (unroll_var_body && vf >= 4 && vec_ops <= 2 &&
+            body_inst_count <= 24)
+          factor = 4;
         /*
          * A short fixed-trip body (one 32-lane matrix row, say) unrolls
          * completely, as LLVM does: with displacement-folded addresses
@@ -5244,6 +5254,10 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             !unroll_accumulator && vec_ops <= 4 && chunks <= 8 &&
             (chunks & (chunks - 1)) == 0 && body_inst_count * chunks <= 256)
           factor = chunks;
+        else if (unroll_fixed_body && !unroll_reduction &&
+                 !unroll_accumulator && chunks >= 4 && vf >= 4 &&
+                 vec_ops <= 2 && body_inst_count <= 24)
+          factor = 4;
         if (unroll_accumulator) {
           /*
            * Keep the vector PHI live only in loops with no scalar tail.
@@ -5956,7 +5970,10 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         nyr_cfg_free(&cfg);
         return -1;
       }
-      update_idx += vector_clone_count;
+      lv_shift_tracked_indices(update_idx, vector_clone_count, &cmp_idx,
+                               &control_idx, &update_idx, &phi_idx,
+                               needs_scalar_tail ? &preheader_insert_at : NULL,
+                               extra_phis, extra_phi_count);
       nyr_vector_trace(f, head_idx, "unroll",
                        "unroll straight-line vector body",
                        vector_unroll_factor);

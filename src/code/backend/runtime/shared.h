@@ -1911,6 +1911,8 @@ int64_t rt_cstr_builder_append_known(int64_t builder, int64_t suffix,
                                      int64_t suffix_len);
 int64_t rt_cstr_builder_repeat_known(int64_t builder, int64_t suffix,
                                      int64_t suffix_len, int64_t count);
+void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
+                        size_t total_len);
 int64_t rt_cstr_builder_finalize(int64_t builder);
 int64_t rt_cstr_replace(int64_t s, int64_t old_s, int64_t new_s);
 int64_t rt_i64_min(int64_t a, int64_t b);

@@ -3576,8 +3576,8 @@ int64_t rt_cstr_len(int64_t value) {
  * Fill every output byte before publishing the string header. Reuse a
  * cache-sized pattern so short sources do not require one memcpy per copy.
  */
-static void rt_str_repeat_copy(char *destination, const char *bytes,
-                               size_t source_len, size_t total_len) {
+void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
+                        size_t total_len) {
   if (source_len == 1) {
     memset(destination, (unsigned char)bytes[0], total_len);
     return;
@@ -3611,6 +3611,41 @@ static void rt_str_repeat_copy(char *destination, const char *bytes,
     }
     if (rem > 0)
       memcpy(cur, tile + lead, rem);
+    return;
+  }
+  if (total_len >= 192 && (source_len == 3 || source_len == 6 ||
+                           source_len == 12 || source_len == 24)) {
+    unsigned char tile[128] __attribute__((aligned(32)));
+    for (size_t i = 0; i < sizeof(tile); ++i)
+      tile[i] = (unsigned char)bytes[i % source_len];
+    size_t lead = (32u - ((uintptr_t)destination & 31u)) & 31u;
+    if (lead > 0)
+      memcpy(destination, tile, lead);
+    char *cur = destination + lead;
+    size_t rem = total_len - lead;
+    const unsigned char *p = tile + (lead % source_len);
+    __m256i v0 = _mm256_loadu_si256((const __m256i *)p);
+    __m256i v1 = _mm256_loadu_si256((const __m256i *)(p + 32));
+    __m256i v2 = _mm256_loadu_si256((const __m256i *)(p + 64));
+    while (rem >= 192) {
+      _mm256_store_si256((__m256i *)cur, v0);
+      _mm256_store_si256((__m256i *)(cur + 32), v1);
+      _mm256_store_si256((__m256i *)(cur + 64), v2);
+      _mm256_store_si256((__m256i *)(cur + 96), v0);
+      _mm256_store_si256((__m256i *)(cur + 128), v1);
+      _mm256_store_si256((__m256i *)(cur + 160), v2);
+      cur += 192;
+      rem -= 192;
+    }
+    if (rem >= 96) {
+      _mm256_store_si256((__m256i *)cur, v0);
+      _mm256_store_si256((__m256i *)(cur + 32), v1);
+      _mm256_store_si256((__m256i *)(cur + 64), v2);
+      cur += 96;
+      rem -= 96;
+    }
+    if (rem > 0)
+      memcpy(cur, p, rem);
     return;
   }
 #endif
