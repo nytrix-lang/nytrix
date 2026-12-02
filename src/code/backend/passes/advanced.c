@@ -2308,20 +2308,15 @@ typedef struct {
   nyr_scalar_class_t scalar_class;
 } nyr_private_entry_global_t;
 
-static int nyr_private_entry_def(const nyr_func_t *f, int value) {
-  if (!f || value < 0 || value >= f->next_value)
-    return -1;
-  for (size_t i = f->len; i > 0; --i)
-    if (f->data[i - 1].dst == value)
-      return (int)(i - 1);
-  return -1;
+static int nyr_private_entry_def(const int *defs, size_t count, int value) {
+  return value >= 0 && (size_t)value < count ? defs[value] : -1;
 }
 
-static bool nyr_private_entry_raw_int(const nyr_func_t *f, int value,
+static bool nyr_private_entry_raw_int(const nyr_func_t *f, const int *defs, int value,
                                       unsigned depth) {
   if (!f || value < 0 || value >= f->next_value || depth > 12)
     return false;
-  int di = nyr_private_entry_def(f, value);
+  int di = nyr_private_entry_def(defs, (size_t)f->next_value, value);
   if (di < 0)
     return false;
   const nyr_inst_t *in = &f->data[di];
@@ -2342,20 +2337,20 @@ static bool nyr_private_entry_raw_int(const nyr_func_t *f, int value,
   case NYIR_SHL_I64:
   case NYIR_SAR_I64:
     return in->op == NYIR_CONST_I64 ||
-           (nyr_private_entry_raw_int(f, in->a, depth + 1) &&
-            nyr_private_entry_raw_int(f, in->b, depth + 1));
+           (nyr_private_entry_raw_int(f, defs, in->a, depth + 1) &&
+            nyr_private_entry_raw_int(f, defs, in->b, depth + 1));
   case NYIR_COPY:
-    return nyr_private_entry_raw_int(f, in->a, depth + 1);
+    return nyr_private_entry_raw_int(f, defs, in->a, depth + 1);
   default:
     return false;
   }
 }
 
-static bool nyr_private_entry_f64(const nyr_func_t *f, int value,
+static bool nyr_private_entry_f64(const nyr_func_t *f, const int *defs, int value,
                                   unsigned depth) {
   if (!f || value < 0 || value >= f->next_value || depth > 12)
     return false;
-  int di = nyr_private_entry_def(f, value);
+  int di = nyr_private_entry_def(defs, (size_t)f->next_value, value);
   if (di < 0)
     return false;
   const nyr_inst_t *in = &f->data[di];
@@ -2370,10 +2365,10 @@ static bool nyr_private_entry_f64(const nyr_func_t *f, int value,
   case NYIR_SUB_F64:
   case NYIR_MUL_F64:
   case NYIR_DIV_F64:
-    return nyr_private_entry_f64(f, in->a, depth + 1) &&
-           nyr_private_entry_f64(f, in->b, depth + 1);
+    return nyr_private_entry_f64(f, defs, in->a, depth + 1) &&
+           nyr_private_entry_f64(f, defs, in->b, depth + 1);
   case NYIR_COPY:
-    return nyr_private_entry_f64(f, in->a, depth + 1);
+    return nyr_private_entry_f64(f, defs, in->a, depth + 1);
   default:
     return false;
   }
@@ -2384,11 +2379,11 @@ static bool nyr_private_entry_f64(const nyr_func_t *f, int value,
  * loop iterations. Keep this check separate from raw integers: only values
  * already annotated by the front end or copies of such values may qualify.
  */
-static bool nyr_private_entry_typed_buffer(const nyr_func_t *f, int value,
+static bool nyr_private_entry_typed_buffer(const nyr_func_t *f, const int *defs, int value,
                                            unsigned depth) {
   if (!f || value < 0 || value >= f->next_value || depth > 12)
     return false;
-  int di = nyr_private_entry_def(f, value);
+  int di = nyr_private_entry_def(defs, (size_t)f->next_value, value);
   if (di < 0)
     return false;
   const nyr_inst_t *in = &f->data[di];
@@ -2396,20 +2391,20 @@ static bool nyr_private_entry_typed_buffer(const nyr_func_t *f, int value,
     return true;
   if (in->scalar_class != NYIR_SCALAR_UNKNOWN || in->op != NYIR_COPY)
     return false;
-  return nyr_private_entry_typed_buffer(f, in->a, depth + 1);
+  return nyr_private_entry_typed_buffer(f, defs, in->a, depth + 1);
 }
 
-static bool nyr_private_entry_tbuf_source_symbol(const nyr_func_t *f, int value,
+static bool nyr_private_entry_tbuf_source_symbol(const nyr_func_t *f, const int *defs, int value,
                                                  const char **symbol,
                                                  unsigned depth) {
   if (!f || !symbol || value < 0 || value >= f->next_value || depth > 12)
     return false;
-  int di = nyr_private_entry_def(f, value);
+  int di = nyr_private_entry_def(defs, (size_t)f->next_value, value);
   if (di < 0)
     return false;
   const nyr_inst_t *in = &f->data[di];
   if (in->op == NYIR_COPY)
-    return nyr_private_entry_tbuf_source_symbol(f, in->a, symbol, depth + 1);
+    return nyr_private_entry_tbuf_source_symbol(f, defs, in->a, symbol, depth + 1);
   if (in->op == NYIR_LOAD_LOCAL) {
     static int no_early = -1;
     if (no_early < 0) {
@@ -2418,11 +2413,11 @@ static bool nyr_private_entry_tbuf_source_symbol(const nyr_func_t *f, int value,
     }
     int stored = -1;
     if (!no_early && nyr_guard_unique_local_store(f, in->imm, &stored))
-      return nyr_private_entry_tbuf_source_symbol(f, stored, symbol, depth + 1);
+      return nyr_private_entry_tbuf_source_symbol(f, defs, stored, symbol, depth + 1);
   }
   if (in->op != NYIR_LOAD_I64 || in->a < 0)
     return false;
-  int ai = nyr_private_entry_def(f, in->a);
+  int ai = nyr_private_entry_def(defs, (size_t)f->next_value, in->a);
   if (ai < 0 || f->data[ai].op != NYIR_ADDR_SYMBOL || !f->data[ai].symbol)
     return false;
   *symbol = f->data[ai].symbol;
@@ -2436,7 +2431,7 @@ static bool nyr_private_entry_tbuf_source_symbol(const nyr_func_t *f, int value,
  * only when the connected component has at least one explicit typed-buffer
  * producer.
  */
-static bool nyr_private_entry_symbol_is_tbuf(const nyr_func_t *f,
+static bool nyr_private_entry_symbol_is_tbuf(const nyr_func_t *f, const int *defs,
                                              const nyr_use_def_t *uses,
                                              const char *symbol,
                                              const char **stack, unsigned depth,
@@ -2471,14 +2466,14 @@ static bool nyr_private_entry_symbol_is_tbuf(const nyr_func_t *f,
         saw_load = true;
       } else if (user->op == NYIR_STORE_I64 && user->c >= 0) {
         saw_store = true;
-        if (nyr_private_entry_typed_buffer(f, user->c, 0)) {
+        if (nyr_private_entry_typed_buffer(f, defs, user->c, 0)) {
           *has_seed = true;
           continue;
         }
         const char *source = NULL;
         bool source_seed = false;
-        if (!nyr_private_entry_tbuf_source_symbol(f, user->c, &source, 0) ||
-            !nyr_private_entry_symbol_is_tbuf(f, uses, source, stack, depth + 1,
+        if (!nyr_private_entry_tbuf_source_symbol(f, defs, user->c, &source, 0) ||
+            !nyr_private_entry_symbol_is_tbuf(f, defs, uses, source, stack, depth + 1,
                                               &source_seed)) {
           valid = false;
         } else {
@@ -2493,7 +2488,7 @@ static bool nyr_private_entry_symbol_is_tbuf(const nyr_func_t *f,
 }
 
 static bool nyr_private_entry_tbuf_initialized_before_loads(
-    const nyr_func_t *f, const nyr_use_def_t *uses, const char *symbol) {
+    const nyr_func_t *f, const int *defs, const nyr_use_def_t *uses, const char *symbol) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
     return false;
@@ -2516,10 +2511,10 @@ static bool nyr_private_entry_tbuf_initialized_before_loads(
       for (size_t si = 0; si < f->len && !initialized; ++si) {
         const nyr_inst_t *store = &f->data[si];
         if (store->op != NYIR_STORE_I64 || store->c < 0 ||
-            !nyr_private_entry_typed_buffer(f, store->c, 0) || store->a < 0 ||
+            !nyr_private_entry_typed_buffer(f, defs, store->c, 0) || store->a < 0 ||
             store->a >= f->next_value)
           continue;
-        int store_addr_def = nyr_private_entry_def(f, store->a);
+        int store_addr_def = nyr_private_entry_def(defs, (size_t)f->next_value, store->a);
         if (store_addr_def < 0 ||
             f->data[store_addr_def].op != NYIR_ADDR_SYMBOL ||
             !f->data[store_addr_def].symbol ||
@@ -2567,7 +2562,9 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
   nyr_private_entry_global_t *globals =
       cap ? calloc(cap, sizeof(*globals)) : NULL;
   const char **considered = cap ? calloc(cap, sizeof(*considered)) : NULL;
-  if (cap && (!globals || !considered)) {
+  int *defs = cap ? nyr_build_defs(f) : NULL;
+  if (cap && (!globals || !considered || !defs)) {
+    free(defs);
     free(globals);
     free(considered);
     nyr_use_def_free(&uses);
@@ -2600,10 +2597,10 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
     nyr_scalar_class_t binding_class = NYIR_SCALAR_UNKNOWN;
     const char *tbuf_stack[13] = {0};
     bool tbuf_seed = false;
-    if (nyr_private_entry_symbol_is_tbuf(f, &uses, addr->symbol, tbuf_stack, 0,
+    if (nyr_private_entry_symbol_is_tbuf(f, defs, &uses, addr->symbol, tbuf_stack, 0,
                                          &tbuf_seed) &&
         tbuf_seed &&
-        nyr_private_entry_tbuf_initialized_before_loads(f, &uses, addr->symbol))
+        nyr_private_entry_tbuf_initialized_before_loads(f, defs, &uses, addr->symbol))
       binding_class = NYIR_SCALAR_TYPED_BUFFER;
     const char *reject_reason = "none";
     for (size_t ai = 0; ai < f->len && safe; ++ai) {
@@ -2648,20 +2645,20 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
           reject_reason = "load-is-not-raw-int";
         } else if (user->op == NYIR_STORE_I64 && user->c >= 0) {
           nyr_scalar_class_t stored_class = NYIR_SCALAR_UNKNOWN;
-          if (nyr_private_entry_typed_buffer(f, user->c, 0)) {
+          if (nyr_private_entry_typed_buffer(f, defs, user->c, 0)) {
             stored_class = NYIR_SCALAR_TYPED_BUFFER;
-          } else if (nyr_private_entry_f64(f, user->c, 0)) {
+          } else if (nyr_private_entry_f64(f, defs, user->c, 0)) {
             stored_class = NYIR_SCALAR_F64;
           } else if (binding_class == NYIR_SCALAR_TYPED_BUFFER) {
             const char *source = NULL;
             const char *source_stack[13] = {0};
             bool source_seed = false;
-            if (nyr_private_entry_tbuf_source_symbol(f, user->c, &source, 0) &&
-                nyr_private_entry_symbol_is_tbuf(f, &uses, source, source_stack,
+            if (nyr_private_entry_tbuf_source_symbol(f, defs, user->c, &source, 0) &&
+                nyr_private_entry_symbol_is_tbuf(f, defs, &uses, source, source_stack,
                                                  0, &source_seed) &&
                 source_seed)
               stored_class = NYIR_SCALAR_TYPED_BUFFER;
-          } else if (nyr_private_entry_raw_int(f, user->c, 0)) {
+          } else if (nyr_private_entry_raw_int(f, defs, user->c, 0)) {
             stored_class = NYIR_SCALAR_I64_RAW;
           }
           if (stored_class == NYIR_SCALAR_UNKNOWN ||
@@ -2773,10 +2770,10 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
     for (size_t i = init_count; i < f->len; ++i) {
       nyr_inst_t *in = &f->data[i];
       if (in->op == NYIR_LOAD_I64 && in->a >= 0) {
-        int di = nyr_private_entry_def(f, in->a);
-        const char *symbol = di >= 0 ? f->data[di].symbol : NULL;
+        int di = nyr_private_entry_def(defs, uses.value_count, in->a);
+        const char *symbol = di >= 0 ? f->data[init_count + (size_t)di].symbol : NULL;
         int64_t slot = nyr_private_entry_slot_for(globals, count, symbol);
-        if (di >= 0 && f->data[di].op == NYIR_ADDR_SYMBOL && slot >= 0) {
+        if (di >= 0 && f->data[init_count + (size_t)di].op == NYIR_ADDR_SYMBOL && slot >= 0) {
           size_t gi = (size_t)(slot - (next_slot - (int64_t)count));
           in->op = NYIR_LOAD_LOCAL;
           in->imm = slot;
@@ -2790,10 +2787,10 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
           nyr_clear_derived_facts(in);
         }
       } else if (in->op == NYIR_STORE_I64 && in->a >= 0 && in->c >= 0) {
-        int di = nyr_private_entry_def(f, in->a);
-        const char *symbol = di >= 0 ? f->data[di].symbol : NULL;
+        int di = nyr_private_entry_def(defs, uses.value_count, in->a);
+        const char *symbol = di >= 0 ? f->data[init_count + (size_t)di].symbol : NULL;
         int64_t slot = nyr_private_entry_slot_for(globals, count, symbol);
-        if (di >= 0 && f->data[di].op == NYIR_ADDR_SYMBOL && slot >= 0) {
+        if (di >= 0 && f->data[init_count + (size_t)di].op == NYIR_ADDR_SYMBOL && slot >= 0) {
           in->op = NYIR_STORE_LOCAL;
           in->a = in->c;
           in->b = in->c = in->d = in->e = in->f = -1;
@@ -2824,11 +2821,13 @@ bool nyr_promote_private_entry_globals(nyr_func_t *f) {
                              "globals to entry locals; next_slot=%" PRId64,
                              count, next_slot);
   }
+  free(defs);
   free(globals);
   nyr_use_def_free(&uses);
   return true;
 fail:
   free(considered);
+  free(defs);
   free(globals);
   nyr_use_def_free(&uses);
   return false;
@@ -6266,6 +6265,7 @@ bool nyr_inline_general(nyr_func_t *f) {
     free(loop_depths);
     loop_depths = NULL;
     bool loop_depths_ready = false;
+    const size_t round_len = f->len;
     bool saw_symbol_call = false;
     if (ny_trace_enabled("NY_TRACE_LOWER") && ny_dbg_function_selected(NULL))
       if (ny_dbg_verbosity() >= 6)
@@ -6334,7 +6334,7 @@ bool nyr_inline_general(nyr_func_t *f) {
       }
       const nyr_inline_expansion_t expansion = expansions[i];
       const size_t static_loop_depth =
-          loop_depths ? loop_depths[i]
+          loop_depths ? loop_depths[i - (f->len - round_len)]
                       : nyr_inline_static_loop_depth_slow(f, i);
       if (!nyr_should_inline_general(f, call, callee, i, &chain, expansion,
                                      static_loop_depth, entry->name))
@@ -6375,9 +6375,10 @@ bool nyr_inline_general(nyr_func_t *f) {
           nyr_inline_clone_body(f, i, callee, args, arity, call_dst, &ret_dst);
       if (inserted > 0) {
         nyr_inline_expansion_splice(expansions, old_len, i, inserted, child);
-        free(loop_depths);
-        loop_depths = NULL;
-        (void)nyr_inline_compute_loop_depths(f, &loop_depths);
+        /*
+         * This scan skips the inserted body. Its branches target fresh local
+         * labels, so the remaining original instructions keep their depths.
+         */
         changed = true;
         changed_any = true;
         if (nyr_inline_trace_enabled()) {

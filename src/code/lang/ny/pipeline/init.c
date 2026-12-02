@@ -2742,34 +2742,21 @@ int ny_pipeline_run(ny_options *opt) {
         opt->opt_internalize, opt->debug_symbols,
         (unsigned long)ny_std_latest_mtime(),
         ny_stage_semantic_config_fingerprint(opt));
-    if (early_bc && ny_cache_artifact_manifest_valid(early_bc, source)) {
-      char *early_so = ny_jit_native_cache_path(early_bc);
-      if (early_so) {
-        if (ny_jit_native_cache_load(early_so, &native_cache_handle,
-                                     &native_cache_entry)) {
-          if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
-            fprintf(stderr, "JIT native cache hit (early): %s\n", early_so);
-          loaded_from_cache = true;
-          free(early_so);
-          free(early_bc);
-          goto skip_compilation;
-        }
-        if (ny_env_enabled("NYTRIX_JIT_NATIVE_CACHE"))
-          fprintf(stderr, "JIT native cache miss (early): native artifact is "
-                          "absent or invalid\n");
-        free(early_so);
-      } else {
-        fprintf(stderr, "JIT native cache miss (early): cannot derive native "
-                        "artifact path\n");
-      }
-    } else {
-      if (ny_env_enabled("NYTRIX_JIT_NATIVE_CACHE"))
-        fprintf(
-            stderr,
-            "JIT native cache miss (early): no validated bitcode manifest\n");
-    }
-    if (early_bc)
+    char *early_so = ny_jit_native_cache_path(early_bc);
+    if (early_so &&
+        (ny_cache_artifact_manifest_valid(early_bc, source) ||
+         ny_cache_artifact_manifest_valid(early_so, source)) &&
+        ny_jit_native_cache_load(early_so, &native_cache_handle,
+                                 &native_cache_entry)) {
+      if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
+        fprintf(stderr, "JIT native cache hit (early): %s\n", early_so);
+      loaded_from_cache = true;
+      free(early_so);
       free(early_bc);
+      goto skip_compilation;
+    }
+    free(early_so);
+    free(early_bc);
   }
 #endif
   if (ny_should_use_aot_cache(opt)) {
@@ -3544,7 +3531,8 @@ int ny_pipeline_run(ny_options *opt) {
     if (jit_cache_file && opt->run_jit && ny_jit_native_cache_enabled()) {
       native_cache_file = ny_jit_native_cache_path(jit_cache_file);
       if (native_cache_file &&
-          ny_cache_artifact_manifest_valid(jit_cache_file, source) &&
+          (ny_cache_artifact_manifest_valid(jit_cache_file, source) ||
+           ny_cache_artifact_manifest_valid(native_cache_file, source)) &&
           ny_jit_native_cache_load(native_cache_file, &native_cache_handle,
                                    &native_cache_entry)) {
         if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
@@ -4108,7 +4096,25 @@ int ny_pipeline_run(ny_options *opt) {
     }
     bool fused_parallel_native_done = false;
 #ifndef _WIN32
-    if (opt->run_jit && write_compile_caches && native_cache_file &&
+    /*
+     * The fused route links a host shared image. Cross targets such as
+     * --wasm emit foreign objects that the host linker cannot accept.
+     */
+    bool fused_host_target = true;
+    {
+      const char *module_triple = LLVMGetTarget(cg.module);
+      char *host_triple = LLVMGetDefaultTargetTriple();
+      if (module_triple && *module_triple && host_triple) {
+        size_t a = strcspn(module_triple, "-");
+        size_t b = strcspn(host_triple, "-");
+        fused_host_target =
+            a == b && strncmp(module_triple, host_triple, a) == 0;
+      }
+      if (host_triple)
+        LLVMDisposeMessage(host_triple);
+    }
+    if (fused_host_target && opt->run_jit && write_compile_caches &&
+        native_cache_file &&
         !native_cache_entry &&
         ny_env_enabled_default_on("NYTRIX_JIT_NATIVE_CACHE") &&
         ny_env_enabled_default_on("NYTRIX_PARALLEL_CODEGEN") &&
@@ -4127,6 +4133,11 @@ int ny_pipeline_run(ny_options *opt) {
       if (saved && ny_jit_native_cache_load(native_cache_file,
                                             &native_cache_handle,
                                             &native_cache_entry)) {
+        /*
+         * This route produces only a shared image. Publish its provenance
+         * after the linker and loader have both accepted it.
+         */
+        (void)ny_cache_artifact_manifest_save(native_cache_file, source);
         fused_parallel_native_done = true;
         if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
           fprintf(stderr, "JIT parallel native cache saved & loaded: %s\n",
