@@ -1251,14 +1251,17 @@ static int64_t rt_malloc_impl(int64_t size, int zero_fill) {
       bump = p != NULL;
     }
     if (__builtin_expect(!p, 0)) {
-      p = ny_aligned_alloc(16, fill_size);
 #if !defined(_WIN32) && defined(MADV_HUGEPAGE)
-      if (p && fill_size >= ((size_t)2 << 20)) {
-        uintptr_t base = (uintptr_t)p & ~(uintptr_t)4095u;
-        size_t span = fill_size + ((uintptr_t)p - base);
-        (void)madvise((void *)base, span, MADV_HUGEPAGE);
-      }
+      if (fill_size >= ((size_t)2 << 20)) {
+        const size_t huge = (size_t)2 << 20;
+        p = ny_aligned_alloc(huge, fill_size);
+        if (p)
+          (void)madvise(p, fill_size, MADV_HUGEPAGE);
+      } else
 #endif
+      {
+        p = ny_aligned_alloc(16, fill_size);
+      }
     }
   }
 
@@ -1341,14 +1344,17 @@ int64_t rt_malloc_i64(int64_t size) {
       bump = p != NULL;
     }
     if (__builtin_expect(!p, 0)) {
-      p = ny_aligned_alloc(16, fill_size);
 #if !defined(_WIN32) && defined(MADV_HUGEPAGE)
-      if (p && fill_size >= ((size_t)2 << 20)) {
-        uintptr_t base = (uintptr_t)p & ~(uintptr_t)4095u;
-        size_t span = fill_size + ((uintptr_t)p - base);
-        (void)madvise((void *)base, span, MADV_HUGEPAGE);
-      }
+      if (fill_size >= ((size_t)2 << 20)) {
+        const size_t huge = (size_t)2 << 20;
+        p = ny_aligned_alloc(huge, fill_size);
+        if (p)
+          (void)madvise(p, fill_size, MADV_HUGEPAGE);
+      } else
 #endif
+      {
+        p = ny_aligned_alloc(16, fill_size);
+      }
     }
   }
 
