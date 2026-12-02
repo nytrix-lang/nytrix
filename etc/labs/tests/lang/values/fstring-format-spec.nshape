@@ -1,0 +1,35 @@
+shape fstring_format_spec {
+  family "runtime/values"
+  generator "embedded"
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  features ["ny", "test", "strings"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+;; {expr:spec} applies a Python-style format spec instead of dropping it.
+def a = 1.23456
+def n = 7
+def xs = [10, 20, 30]
+def d = {"k": 2.5}
+assert(eq(f"{a:.2f}", "1.23"), "fixed precision")
+assert(eq(f"{1.999:.2f}", "2.00"), "fixed precision rounds")
+assert(eq(f"{841:04}", "0841"), "zero padded width")
+assert(eq(f"{n:>4}|{n:<4}|{n:^5}", "   7|7   |  7  "), "alignment")
+assert(eq(f"{'ab':*>5}", "***ab"), "fill character")
+assert(eq(f"{1234567:,}", "1,234,567"), "grouping")
+assert(eq(f"{-42:06d}", "-00042"), "sign-aware zero padding")
+assert(eq(f"{255:x}|{255:#X}|{5:08b}", "ff|0XFF|00000101"), "radix types")
+assert(eq(f"{0.256:.1%}", "25.6%"), "percent")
+assert(eq(f"{12345.678:.3e}", "1.235e+04"), "exponent")
+assert(eq(f"{n:+d}", "+7"), "explicit sign")
+;; ':' that belongs to the expression is not a spec.
+assert(eq(f"{n > 3 ? 1.5 : 2.5:.1f}", "1.5"), "conditional before spec")
+assert(eq(f"{n > 3 ? \"y\" : \"n\"}", "y"), "conditional without spec")
+assert(eq(f"{d.get(\"k\", 0.0):06.2f}", "002.50"), "escaped quotes inside the field")
+assert(eq(f"{xs[1]:x}", "14"), "indexing before spec")
+assert(eq(f"{a=:.3f}", "a=1.235"), "debug form with spec")
+assert(eq(format_spec(3, ">3"), "  3"), "format_spec is callable directly")
+NY
+}
