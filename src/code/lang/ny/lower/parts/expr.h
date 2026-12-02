@@ -3015,17 +3015,82 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
      * Read through the checked raw accessor so an element assigned to a
      * mutable index remains an i64 (a tagged read doubles its next index). */
     if (nyr_index_of_typed_global_int_list(b, e)) {
+      bool canonical_payload = literal_target &&
+                               literal_target->kind == NY_E_LIST &&
+                               !nyr_expr_is_dyn_list(b, literal_target);
+      int known_len = -1;
+      bool provably_nonneg_idx = false;
+      if (e->as.index.start) {
+        const expr_t *ix = e->as.index.start;
+        if (ix->kind == NY_E_LITERAL && ix->as.literal.kind == NY_LIT_INT &&
+            ix->as.literal.as.i >= 0) {
+          provably_nonneg_idx = true;
+        } else if (ix->kind == NY_E_BINARY && ix->as.binary.op &&
+                   strcmp(ix->as.binary.op, "&") == 0) {
+          const expr_t *l = ix->as.binary.left;
+          const expr_t *r = ix->as.binary.right;
+          if ((l && l->kind == NY_E_LITERAL &&
+               l->as.literal.kind == NY_LIT_INT && l->as.literal.as.i >= 0) ||
+              (r && r->kind == NY_E_LITERAL &&
+               r->as.literal.kind == NY_LIT_INT && r->as.literal.as.i >= 0))
+            provably_nonneg_idx = true;
+        }
+      }
+      if (canonical_payload && provably_nonneg_idx &&
+          literal_target->as.list_like.len > 0 && e->as.index.target &&
+          e->as.index.target->kind == NY_E_IDENT &&
+          e->as.index.target->as.ident.name) {
+        const char *gname = e->as.index.target->as.ident.name;
+        const nyr_local_t *glocal = nyr_find_local_nearest(b, gname);
+        if (glocal && glocal->is_list && !glocal->semantic_mutable &&
+            glocal->alias_count <= 1 && glocal->list_len_slot >= 0) {
+          int peeked = nyr_peek_list_len_fact(b, base);
+          if (peeked >= 0) {
+            bool used_in_fn = false;
+            for (size_t fi = 0; b->prog && fi < b->prog->body.len; ++fi) {
+              const stmt_t *st = b->prog->body.data[fi];
+              if (st && st->kind == NY_S_FUNC &&
+                  nyr_stmt_uses_ident(st, gname)) {
+                used_in_fn = true;
+                break;
+              }
+            }
+            if (!used_in_fn)
+              known_len = peeked;
+          }
+        }
+      }
       ((expr_t *)e)->semantic.resolved = true;
       ((expr_t *)e)->semantic.rep = NY_SEM_REP_RAW_INT;
+      if (known_len >= 0) {
+        int width = nyr_emit_const(b, 8);
+        int off =
+            width < 0 ? -1 : nyr_push_val(b, NYIR_MUL_I64, idx, width, 0, NULL);
+        int dyn_bytes = width < 0
+                            ? -1
+                            : nyr_push_val(b, NYIR_MUL_I64, known_len, width, 0,
+                                           NULL);
+        if (off < 0 || dyn_bytes < 0 ||
+            !nyr_emit_bounds_check_value(b, base, off, dyn_bytes, 0))
+          return -1;
+        int addr = nyr_emit_add_i64(b, base, off);
+        if (addr < 0)
+          return -1;
+        if (b->nyir.len > 0 && b->nyir.data[b->nyir.len - 1].dst == addr &&
+            b->nyir.data[b->nyir.len - 1].op == NYIR_ADD_I64)
+          b->nyir.data[b->nyir.len - 1].flags |= NYIR_INST_F_IN_BOUNDS_ADDR;
+        int loaded = nyr_emit_load_i64(b, addr);
+        if (loaded >= 0 && b->nyir.len > 0 &&
+            b->nyir.data[b->nyir.len - 1].dst == loaded)
+          b->nyir.data[b->nyir.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+        return loaded;
+      }
       /*
        * The declared type proves the elem-8 layout, so read the slot
        * directly instead of paying the accessor's per-read handle/magic/
        * stride validation (the append-built promotion below shares this
        * emitter for the same reason).
        */
-      bool canonical_payload = literal_target &&
-                               literal_target->kind == NY_E_LIST &&
-                               !nyr_expr_is_dyn_list(b, literal_target);
       int inline_read =
           nyr_emit_proven_elem8_read(b, base, idx, canonical_payload);
       return inline_read >= 0
