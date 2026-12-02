@@ -1550,6 +1550,9 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
    mut explicit_backdrop_count = 0
    mut heur_backdrop_count = 0
    mut heur_parts = []
+   mut hull_size = 0.0
+   mut any hull_min = 0
+   mut any hull_max = 0
    mut wall_state = _scene_bounds_accum_new()
    mut i = 0
    while i < parts.len {
@@ -1587,6 +1590,11 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
                heur_parts = heur_parts.append([wmin, wmax])
             } else {
                state = _scene_bounds_accum(state, wmin, wmax)
+               def pvol = max(0.0, float(wmax.get(0, 0)) - float(wmin.get(0, 0))) + max(0.0, float(wmax.get(1, 0)) - float(wmin.get(1, 0))) + max(0.0, float(wmax.get(2, 0)) - float(wmin.get(2, 0)))
+               if pvol > hull_size {
+                  hull_size = pvol
+                  hull_min, hull_max = wmin, wmax
+               }
                subject_count += 1
             }
          }
@@ -1594,6 +1602,14 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
       i += 1
    }
    def total_backdrop_count = explicit_backdrop_count + heur_backdrop_count
+   if subject_count > 0 && total_backdrop_count <= 0 {
+      ;; Architectural interior (Sponza): one building-scale part spans the
+      ;; whole subject, so the camera belongs inside that shell.
+      def sb = _scene_bounds_accum_result(state)
+      if _scene_hull_encloses(hull_min, hull_max, sb.get(0, 0), sb.get(1, 0), subject_count) {
+         return [subject_count, 0, sb.get(0, 0), sb.get(1, 0), true, hull_min, hull_max]
+      }
+   }
    if subject_count <= 0 || total_backdrop_count <= 0 { return [subject_count, total_backdrop_count, 0, 0] }
    def bounds = _scene_bounds_accum_result(state)
    def smin = bounds.get(0, 0)
@@ -1621,8 +1637,8 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
          " heuristic_backdrops=" + to_str(heur_backdrop_count))
    }
    mut enclosed = false
-   mut hmin_out = 0
-   mut hmax_out = 0
+   mut any hmin_out = 0
+   mut any hmax_out = 0
    if _scene_bounds_ok(smin, smax) {
       def hb = _scene_bounds_accum_result(wall_state)
       if _scene_bounds_ok(hb.get(0, 0), hb.get(1, 0)) && _scene_backdrop_encloses(heur_parts, smin, smax) {
@@ -1634,6 +1650,24 @@ fn _scene_subject_bounds_from_parts(any mesh, f64 scene_area_like) list {
       }
    }
    [subject_count, total_backdrop_count, smin, smax, enclosed, hmin_out, hmax_out]
+}
+
+;; A single part covering >= 90% of the subject on every axis, in a scene of
+;; many parts and at building scale (glTF units are metres), is an enclosing
+;; shell. The scale and part-count guards keep vehicle bodies and single
+;; meshes outside this rule.
+fn _scene_hull_encloses(any hmin, any hmax, any smin, any smax, int subject_count) bool {
+   if subject_count < 20 || !_scene_bounds_ok(hmin, hmax) || !_scene_bounds_ok(smin, smax) { return false }
+   mut k = 0
+   mut largest = 0.0
+   while k < 3 {
+      def h = float(hmax.get(k, 0)) - float(hmin.get(k, 0))
+      def sspan = float(smax.get(k, 0)) - float(smin.get(k, 0))
+      if sspan <= 0.0 || h < sspan * 0.90 { return false }
+      largest = max(largest, h)
+      k += 1
+   }
+   largest >= 15.0
 }
 
 ;; True when backdrop wall parts surround the subject on all four horizontal
@@ -2020,6 +2054,8 @@ fn _scene_refresh_orbit_from_parts(any mesh, bool has_motion) any {
    min(raw_sx, raw_sy) > 0.0001 &&
    raw_sz < min(raw_sx, raw_sy) * 0.55 &&
    abs(raw_sx - raw_sy) < orbit_raw_max * 0.22
+   def orbit_row_like = !has_motion && orbit_part_count >= 2 && orbit_horiz_max > 0.0001 &&
+   min(raw_sx, raw_sz) < orbit_horiz_max * 0.65 && raw_sy < orbit_horiz_max * 0.65
    if (orbit_has_backdrop
       || (orbit_sheet_like && !orbit_horiz_sheet)
       || orbit_grid_like
@@ -2043,10 +2079,15 @@ fn _scene_refresh_orbit_from_parts(any mesh, bool has_motion) any {
       || orbit_has_backdrop
       || orbit_sheet_like
       || orbit_grid_like
+      || orbit_row_like
       || orbit_tall_flat_motion)
    && !(orbit_column_like
       && !orbit_tall_flat_motion){
       fit_cam_pitch = 0.0
+   } elif abs(fit_cam_pitch) < 0.001 && !orbit_column_like {
+      ;; Standalone objects: a slightly raised view shows top surfaces
+      ;; (seats, roofs, dials) that an eye-level view hides.
+      fit_cam_pitch = -12.0
    }
    if has_motion
    && !orbit_has_blend
@@ -2651,10 +2692,18 @@ fn _scene_fit_transform_from_bounds(dict mesh) list {
    mesh["fit_tx"] = fit_tx
    mesh["fit_ty"] = fit_ty
    mesh["fit_tz"] = fit_tz
+   ;; The shell is a property of the scene geometry. Later refits may run on
+   ;; merged GPU parts that can no longer reveal it, so keep the authored
+   ;; shell from the first detection and re-derive the fitted one each pass.
    if enclosure && _scene_bounds_ok(encl_min, encl_max) {
+      mesh["enclosure_raw_min"] = encl_min
+      mesh["enclosure_raw_max"] = encl_max
+   }
+   def raw_emin, raw_emax = mesh.get("enclosure_raw_min", 0), mesh.get("enclosure_raw_max", 0)
+   if _scene_bounds_ok(raw_emin, raw_emax) {
       ;; Fitted-space shell the camera must stay inside (see camera.fit_scene_state).
-      mesh["fit_enclosure_min"] = [_scene_vec_num(encl_min,0,0.0)*sp_sc+fit_tx, _scene_vec_num(encl_min,1,0.0)*sp_sc+fit_ty, _scene_vec_num(encl_min,2,0.0)*sp_sc+fit_tz]
-      mesh["fit_enclosure_max"] = [_scene_vec_num(encl_max,0,0.0)*sp_sc+fit_tx, _scene_vec_num(encl_max,1,0.0)*sp_sc+fit_ty, _scene_vec_num(encl_max,2,0.0)*sp_sc+fit_tz]
+      mesh["fit_enclosure_min"] = [_scene_vec_num(raw_emin,0,0.0)*sp_sc+fit_tx, _scene_vec_num(raw_emin,1,0.0)*sp_sc+fit_ty, _scene_vec_num(raw_emin,2,0.0)*sp_sc+fit_tz]
+      mesh["fit_enclosure_max"] = [_scene_vec_num(raw_emax,0,0.0)*sp_sc+fit_tx, _scene_vec_num(raw_emax,1,0.0)*sp_sc+fit_ty, _scene_vec_num(raw_emax,2,0.0)*sp_sc+fit_tz]
    } else {
       mesh["fit_enclosure_min"] = 0
       mesh["fit_enclosure_max"] = 0
@@ -2799,7 +2848,11 @@ fn _scene_fit_pick_orbit(
    def sheet_like = raw_max > 0.0001 && raw_min < raw_max * 0.30
    def column_like = horiz_max > 0.0001 && raw_sy > horiz_max * 1.8
    def tall_flat_motion = has_motion && column_like && raw_max > 0.0001 && raw_min < raw_max * 0.55
-   def front_sheet_like = sheet_like || tall_flat_motion
+   ;; A row of separate objects (Compare* sphere lines) reads best head-on:
+   ;; an oblique view makes identical objects look different in size.
+   def row_like = !has_motion && part_count >= 2 && horiz_max > 0.0001 &&
+   min(raw_sx, raw_sz) < horiz_max * 0.65 && raw_sy < horiz_max * 0.65
+   def front_sheet_like = sheet_like || tall_flat_motion || row_like
    def grid_like = !has_motion && part_count >= 5 &&
    min(raw_sx, raw_sy) > 0.0001 &&
    raw_sz < min(raw_sx, raw_sy) * 0.55 &&
@@ -8462,6 +8515,11 @@ fn scene_fast_color_reuse_ready(any group) bool {
       [[-10.0, 0.0, -10.0], [10.0, 30.0, -9.0]], [[-10.0, 0.0, 9.0], [10.0, 30.0, 10.0]]]
    assert(_scene_backdrop_encloses(walls, [-9.5, 0.0, -9.5], [9.5, 5.0, 9.5]), "scene backdrop enclosure")
    assert(!_scene_backdrop_encloses([[[-10.0, 0.0, -10.0], [10.0, 30.0, 10.0]]], [-5.0, 0.0, -5.0], [5.0, 5.0, 5.0]), "scene single backdrop is open")
+   ;; One building-scale shell around many parts is an interior; a car-sized
+   ;; body or a scene with few parts is not.
+   assert(_scene_hull_encloses([-15.0, -1.0, -9.0], [14.0, 11.0, 9.0], [-15.0, -1.0, -9.0], [14.0, 11.0, 9.0], 103), "scene architectural hull")
+   assert(!_scene_hull_encloses([-2.2, 0.0, -1.0], [2.2, 1.4, 1.0], [-2.2, 0.0, -1.0], [2.2, 1.4, 1.0], 60), "scene vehicle body is not a hull")
+   assert(!_scene_hull_encloses([-15.0, -1.0, -9.0], [14.0, 11.0, 9.0], [-15.0, -1.0, -9.0], [14.0, 11.0, 9.0], 3), "scene few parts is not a hull")
    ;; Refreshed parts carry local bounds; the part flag must beat the mesh's
    ;; loader flag or ancestor transforms are dropped from the subject fit.
    def scaled_m = [4, 4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0]

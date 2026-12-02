@@ -21,7 +21,7 @@ assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
 def live = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
    "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
 def live_out = to_str(live.get("stdout", ""))
-assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + str.str_slice(live_out, live_out.len > 900 ? live_out.len - 900 : 0, live_out.len))
+assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: " + str.str_slice(live_out, live_out.len > 1800 ? live_out.len - 1800 : 0, live_out.len))
 assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
 print("EDITOR-INLAY-LAYOUT-OK")
 NY

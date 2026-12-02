@@ -131,10 +131,21 @@ fn fit_camera_space_pose_margin(f64 tcx, f64 tcy, f64 tcz, f64 span_x, f64 span_
    def fovy, fovx = safe_fov * PI / 180.0, 2.0 * atan(tan(fovy * 0.5) * safe_aspect)
    def tan_half_x, tan_half_y = max(tan(fovx * 0.5), 0.001), max(tan(fovy * 0.5), 0.001)
    def half_diag = sqrt(half_x * half_x + half_y * half_y + half_z * half_z)
-   def support_x = half_x * abs(rx) + half_y * abs(ryv) + half_z * abs(rz)
-   def support_y = half_x * abs(ux) + half_y * abs(uy) + half_z * abs(uz)
-   def support_z = half_x * abs(fx) + half_y * abs(fy) + half_z * abs(fz)
-   def axis_distance = max(support_x / tan_half_x, support_y / tan_half_y) + support_z
+   ;; Exact perspective fit of the 8 box corners: corner c (camera-space
+   ;; x, y and depth offset z along the view direction) is inside the frustum
+   ;; when d >= |x| / tan(fov_x / 2) - z and d >= |y| / tan(fov_y / 2) - z.
+   mut axis_distance = 0.0
+   mut ci = 0
+   while ci < 8 {
+      def cx = (ci & 1) != 0 ? half_x : 0.0 - half_x
+      def cy = (ci & 2) != 0 ? half_y : 0.0 - half_y
+      def cz = (ci & 4) != 0 ? half_z : 0.0 - half_z
+      def px = cx * rx + cy * ryv + cz * rz
+      def py = cx * ux + cy * uy + cz * uz
+      def pz = cx * fx + cy * fy + cz * fz
+      axis_distance = max(axis_distance, max(abs(px) / tan_half_x, abs(py) / tan_half_y) - pz)
+      ci += 1
+   }
    def fit_pad = max(half_diag * pad_diag_mul, half_max * pad_max_mul)
    mut frame_distance = axis_distance * margin_mul + fit_pad
    def min_distance = half_diag * min_diag_mul + fit_pad
@@ -224,7 +235,7 @@ fn _axis_exit_t(f64 o, f64 d, f64 lo, f64 hi) f64 {
 ;; Keeps a fitted camera inside an enclosing backdrop shell (skybox / room
 ;; walls recorded by scene.ny as fit_enclosure_min/max). Outside the shell
 ;; the walls hide the subject. Flat, wide subjects are viewed from above.
-;; Returns [cam_x, cam_y, cam_z, changed].
+;; Returns [cam_x, cam_y, cam_z, changed] plus an optional level target height.
 fn enclosure_clamp(any mesh, f64 cx, f64 cy, f64 cz, f64 tx, f64 ty, f64 tz, f64 span_x, f64 span_y, f64 span_z) list {
    def emin = is_dict(mesh) ? mesh.get("fit_enclosure_min", 0) : 0
    def emax = is_dict(mesh) ? mesh.get("fit_enclosure_max", 0) : 0
@@ -249,6 +260,25 @@ fn enclosure_clamp(any mesh, f64 cx, f64 cy, f64 cz, f64 tx, f64 ty, f64 tz, f64
    mut dx, dy = cx - tx, cy - ty
    mut dz = cz - tz
    def flat = span_y < max(span_x, span_z) * 0.35
+   if !flat {
+      ;; Architectural interior: stand near one end of the long horizontal
+      ;; axis (inside end galleries), near eye height, and look level down the
+      ;; length of the room (the returned target height levels the view).
+      def f64 ex0 = float(emin.get(0, 0.0))
+      def f64 ex1 = float(emax.get(0, 0.0))
+      def f64 ez0 = float(emin.get(2, 0.0))
+      def f64 ez1 = float(emax.get(2, 0.0))
+      def f64 ey0 = float(emin.get(1, 0.0))
+      def f64 ey = ey0 + (float(emax.get(1, 0.0)) - ey0) * 0.18
+      mut f64 px = tx
+      mut f64 pz = tz
+      if ex1 - ex0 >= ez1 - ez0 {
+         if dx >= 0.0 { px = tx + (ex1 - tx) * 0.60 } else { px = tx - (tx - ex0) * 0.60 }
+      } else {
+         if dz >= 0.0 { pz = tz + (ez1 - tz) * 0.60 } else { pz = tz - (tz - ez0) * 0.60 }
+      }
+      return [px, ey, pz, true, ey]
+   }
    if flat {
       def h = sqrt(dx * dx + dz * dz)
       def hx, hz = h > 0.000001 ? dx / h : 0.0, h > 0.000001 ? dz / h : 1.0
@@ -389,22 +419,26 @@ fn fit_scene_state(any mesh, any opts=0) dict {
          def sy = float(safe.get("y", fit_cam_y)) - sane_target_y
          def sz = float(safe.get("z", fit_cam_z)) - sane_target_z
          def required_dist = sqrt(sx * sx + sy * sy + sz * sz)
-         if current_dist < required_dist {
+         ;; Fit tightly in both directions: a stored distance solved for a
+         ;; different pose or FOV can be far too wide as well as too close.
+         if abs(current_dist - required_dist) > required_dist * 0.02 {
             cam_x, cam_y, cam_z = float(safe.get("x", fit_cam_x)), float(safe.get("y", fit_cam_y)), float(safe.get("z", fit_cam_z))
-            branch = "stored-fit-expanded"
+            branch = current_dist < required_dist ? "stored-fit-expanded" : "stored-fit-tightened"
          }
       }
       def encl = enclosure_clamp(mesh, cam_x, cam_y, cam_z, sane_target_x, sane_target_y, sane_target_z, span_x, span_y, span_z)
       mut out_angles = angles
+      mut target_y = sane_target_y
       if bool(encl.get(3, false)) {
          cam_x, cam_y, cam_z = float(encl.get(0, cam_x)), float(encl.get(1, cam_y)), float(encl.get(2, cam_z))
-         out_angles = angle_state(cam_x, cam_y, cam_z, sane_target_x, sane_target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
+         if encl.len > 4 { target_y = float(encl.get(4, target_y)) }
+         out_angles = angle_state(cam_x, cam_y, cam_z, sane_target_x, target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
          branch = branch + "-enclosed"
       }
       return {
          "fit_cam_x": fit_cam_x, "fit_cam_y": fit_cam_y, "fit_cam_z": fit_cam_z,
          "cam_x": cam_x, "cam_y": cam_y, "cam_z": cam_z,
-         "target_x": sane_target_x, "target_y": sane_target_y, "target_z": sane_target_z,
+         "target_x": sane_target_x, "target_y": target_y, "target_z": sane_target_z,
          "min_x": min_x, "min_y": min_y, "min_z": min_z,
          "max_x": max_x, "max_y": max_y, "max_z": max_z,
          "force_dump_pose": false, "branch": branch,
@@ -426,6 +460,7 @@ fn fit_scene_state(any mesh, any opts=0) dict {
    def encl = enclosure_clamp(mesh, sane_cam_x, sane_cam_y, sane_cam_z, sane_target_x, sane_target_y, sane_target_z, span_x, span_y, span_z)
    if bool(encl.get(3, false)) {
       sane_cam_x, sane_cam_y, sane_cam_z = float(encl.get(0, sane_cam_x)), float(encl.get(1, sane_cam_y)), float(encl.get(2, sane_cam_z))
+      if encl.len > 4 { sane_target_y = float(encl.get(4, sane_target_y)) }
       fit_branch = fit_branch + "-enclosed"
    }
    def angles = angle_state(sane_cam_x, sane_cam_y, sane_cam_z, sane_target_x, sane_target_y, sane_target_z, fit_cam_yaw, fit_cam_pitch)
