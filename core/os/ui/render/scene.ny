@@ -5735,7 +5735,23 @@ fn _scene_store_gpu_part_material(any base, list rec, bool unlit, bool is_points
    store32(base, int(rec.get(42, 0)), 240) ;; p+104 bsdf5_u32
    store32(base, int(rec.get(43, 0x80000000)), 244) ;; p+108 ext2_tex_word
    store32(base, int(rec.get(45, 0)), 248) ;; p+112 vc_mode
+   ;; The renderer skips material setup while the key repeats, so the key must
+   ;; identify the whole slab state, not just the glTF material index:
+   ;; primitives sharing a material can differ in vertex-colour mode.
+   if rec_mat_idx >= 0 { store32(base, _scene_material_slab_key(base + 136), 128) }
    true
+}
+
+;; FNV-1a over the 116-byte material slab, skipping the runtime visibility
+;; word at p+92. Never 0 (0 means "no key").
+fn _scene_material_slab_key(any p) int {
+   mut h = 0x811c9dc5
+   mut off = 0
+   while off < 116 {
+      if off != 92 { h = band(bxor(h, load32_h(p, off)) * 16777619, 0x7fffffff) }
+      off += 4
+   }
+   h == 0 ? 1 : h
 }
 
 fn _scene_trace_gpu_part_slab(any base, list rec, int i, bool trace_slab) bool {
@@ -5756,7 +5772,8 @@ fn _scene_trace_gpu_part_slab(any base, list rec, int i, bool trace_slab) bool {
       " slabMat=0x" + str.to_hex(load32_h(base, 140)) +
       " slabBsdf4=0x" + str.to_hex(load32_h(base, 232)) +
       " slabBsdf5=0x" + str.to_hex(load32_h(base, 240)) +
-      " slabNormal=0x" + str.to_hex(load32_h(base, 236)))
+      " slabNormal=0x" + str.to_hex(load32_h(base, 236)) +
+      " vc=" + to_str(int(rec.get(45, 0))))
    true
 }
 
