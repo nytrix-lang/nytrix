@@ -717,7 +717,7 @@ comptime emit _vk_passthrough1_any(vk_renderer, set_scene_lights, lights)
 comptime emit _vk_renderer_slab_count(set_scene_lights_slab)
 
 fn set_scene_unit_scale(f64 scale) any {
-   "Sets the viewer fit/edit scale (world units per authored unit) for lit shading."
+   "Sets the viewer fit/edit scale(world units per authored unit) for lit shading."
    vk_renderer.set_scene_unit_scale(scale)
 }
 

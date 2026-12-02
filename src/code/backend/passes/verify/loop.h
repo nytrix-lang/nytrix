@@ -119,6 +119,7 @@ bool nyr_loop_predication(nyr_func_t *f);
 bool nyr_loop_unswitch(nyr_func_t *f);
 bool nyr_loop_unroll_ssa(nyr_func_t *f);
 bool nyr_loop_unroll_partial(nyr_func_t *f);
+bool nyr_loop_periodic_unroll(nyr_func_t *f);
 bool nyr_loop_vectorize(nyr_func_t *f);
 
 /*

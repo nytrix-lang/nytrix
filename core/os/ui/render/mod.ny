@@ -231,6 +231,7 @@ mut _active_scene_gpu_ready = false
 mut _active_scene_force_cpu_anim = false
 mut _active_scene_skip_part_cull = false
 mut _active_scene_cpu_optical_start = -1
+
 ;; True when an opaque/mask part follows the first optical part, so the
 ;; parts must be split by bucket rather than drawn as two index ranges.
 mut _active_scene_cpu_optical_mixed = false
@@ -3858,7 +3859,7 @@ fn renderer_set_mask(int mask) bool {
 }
 
 fn renderer_set_scene_unit_scale(f64 scale) bool {
-   "Binds the viewer fit/edit scale (world units per authored unit) for lit shading."
+   "Binds the viewer fit/edit scale(world units per authored unit) for lit shading."
    if _backend == BACKEND_VK { lib_vkr.set_scene_unit_scale(scale) return true }
    false
 }

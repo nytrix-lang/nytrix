@@ -199,6 +199,11 @@ typedef enum {
    * Frontends must use this only when no scope cleanup is needed on the edge.
    * Targets belong to the same function (GNU labels-as-values contract). */
   NYIR_BR_INDIRECT,
+  /* Four signed i64 lanes converted independently to binary64. */
+  NYIR_VEC4_I64_TO_F64,
+  /* Store fence: orders preceding non-temporal stores before later memory
+   * accesses. Appended to keep previously serialized opcode numbers stable. */
+  NYIR_SFENCE,
   NYIR_OP_COUNT,
 } nyr_op_t;
 
@@ -322,6 +327,10 @@ typedef enum {
  * Absolute relocation avoids objtool's warning for RIP-relative C jump
  * tables, and matches the kernel's GCC relocation convention. */
 #define NYIR_INST_F_KERNEL_ABS32S (1u << 29)
+/* A NYIR_VEC4_STORE_F64 that bypasses the cache (x86 vmovntpd). The address
+ * must be 32-byte aligned at run time; emitters without an unaligned-safe
+ * streaming store treat it as an ordinary store. */
+#define NYIR_INST_F_MEM_NONTEMPORAL (1u << 30)
 /*
  * Set on integer ALU operations (add/sub/mul/shl) when range analysis proves
  * the operation cannot overflow. Allows codegen to emit non-checking variants.
@@ -1083,6 +1092,10 @@ bool nyr_egraph_local(nyr_func_t *f);
 bool nyr_apply_rules(nyr_func_t *f);
 bool nyr_inline_small(nyr_func_t *f);
 bool nyr_inline_general(nyr_func_t *f);
+/* Peel one level of a small directly recursive function at its non-tail
+ * self-call sites. `func_name` identifies this function's own calls; without
+ * a matching name the pass leaves the body unchanged. */
+bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name);
 /* Propagate constants through conservative local pure calls. */
 bool nyr_ipa_constprop(nyr_func_t *f);
 bool nyr_ipa_finite_specialize(nyr_func_t *f);

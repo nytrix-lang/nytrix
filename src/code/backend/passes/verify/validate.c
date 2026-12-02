@@ -383,6 +383,20 @@ static Z3_ast nyr_smt_shuffle_vec4_f32(Z3_context z3, Z3_ast value,
   return packed;
 }
 
+static Z3_ast nyr_smt_vec4_i64_to_f64(Z3_context z3, Z3_ast input) {
+  Z3_ast packed = NULL;
+  Z3_ast rounding = Z3_mk_fpa_round_nearest_ties_to_even(z3);
+  Z3_sort f64 = Z3_mk_fpa_sort_64(z3);
+  for (unsigned lane = 4; lane-- > 0;) {
+    unsigned low = lane * 64u;
+    Z3_ast integer = Z3_mk_extract(z3, low + 63u, low, input);
+    Z3_ast value = Z3_mk_fpa_to_fp_signed(z3, rounding, integer, f64);
+    Z3_ast bits = ny_z3_f64_to_bits(z3, value);
+    packed = packed ? Z3_mk_concat(z3, packed, bits) : bits;
+  }
+  return packed;
+}
+
 static Z3_ast nyr_smt_reduce_f64_lanes(Z3_context z3, Z3_ast scalar,
                                        Z3_ast packed) {
   /*
@@ -1884,6 +1898,9 @@ static bool nyr_smt_eval_straightline(Z3_context z3, Z3_sort bv,
                     Z3_mk_int64(z3, 0, bv));
       break;
     }
+    case NYIR_VEC4_I64_TO_F64:
+      r = nyr_smt_vec4_i64_to_f64(z3, a);
+      break;
     case NYIR_I64_TO_F64: {
       Z3_ast value =
           Z3_mk_fpa_to_fp_signed(z3, Z3_mk_fpa_round_nearest_ties_to_even(z3),
@@ -2507,6 +2524,9 @@ static bool nyr_smt_walk_cfg(Z3_context z3, Z3_sort bv, const nyr_func_t *f,
       r = Z3_mk_ite(z3, condition, one, zero);
       break;
     }
+    case NYIR_VEC4_I64_TO_F64:
+      r = nyr_smt_vec4_i64_to_f64(z3, a);
+      break;
     case NYIR_I64_TO_F64: {
       Z3_ast value =
           Z3_mk_fpa_to_fp_signed(z3, Z3_mk_fpa_round_nearest_ties_to_even(z3),
@@ -2676,6 +2696,7 @@ static bool nyr_smt_fp_opcode(nyr_op_t op) {
   case NYIR_SUB_F64:
   case NYIR_MUL_F64:
   case NYIR_DIV_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_I64_TO_F64:
   case NYIR_F64_TO_F32:
   case NYIR_F32_TO_F64:

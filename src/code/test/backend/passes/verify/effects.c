@@ -51,6 +51,7 @@ static unsigned expected_effects(nyr_op_t op) {
   case NYIR_VEC4_DIV_F64:
   case NYIR_VEC4_FMA_F64:
   case NYIR_VEC4_SET1_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_SHUFFLE_F64:
   case NYIR_VEC8_ADD_F32:
   case NYIR_VEC8_SUB_F32:
@@ -109,6 +110,8 @@ static unsigned expected_effects(nyr_op_t op) {
   case NYIR_DIV_I64:
   case NYIR_MOD_I64:
     return NYIR_EFFECT_MAY_TRAP;
+  case NYIR_SFENCE:
+    return NYIR_EFFECT_CONTROL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   case NYIR_BOUNDS_CHECK:
     return NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP;
   case NYIR_COPY_STRUCT:

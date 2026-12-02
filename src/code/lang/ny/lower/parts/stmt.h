@@ -8872,8 +8872,21 @@ static bool nyr_finalize_optimize(nyr_func_t *f, int opt_level,
     goto fail;
   }
   /* Self tail calls become loops, and the linear `f(n-1) + f(n-2)` shape
-   * becomes an accumulator loop; re-optimize when either rewrite fired. */
+   * becomes an accumulator loop; re-optimize when either rewrite fired.
+   * Peel one non-tail self-recursion level first: the base-case returns in
+   * the clone then reach the call's continuation directly, and preserving
+   * the source entry leaf path lets the x64 emitter shrink-wrap it. */
   if (opt_level >= 2) {
+    size_t before_self_peel = f->len;
+    int before_self_values = f->next_value;
+    if (!nyr_inline_self_recursive(f, fn_name) ||
+        !nyr_ir_verify(f, err, err_len))
+      goto fail;
+    if ((f->len != before_self_peel ||
+         f->next_value != before_self_values) &&
+        !nyr_optimize_with_stats_options(f, NULL, opt_level,
+                                         nyr_stmt_ir_opt_options(options)))
+      goto fail;
     size_t before_tail_calls = f->len;
     if (!nyr_tail_call(f, fn_name) || !nyr_ir_verify(f, err, err_len))
       goto fail;
@@ -15027,6 +15040,20 @@ static bool nyr_parallel_post_inline_task(size_t k, void *opaque) {
   bool ok = nyr_ir_optimize_with_options(f, ctx->opt_level,
                                          nyr_stmt_ir_opt_options(ctx->opt));
   if (ok && ctx->opt_level >= 2) {
+    size_t before_self_peel = f->len;
+    int before_self_values = f->next_value;
+    if (!nyr_inline_self_recursive(f, trace_fn) ||
+        !nyr_ir_verify(f, err, err_len)) {
+      nyr_set_error(err, err_len,
+                    "native NYIR: self-recursive peel failed verification");
+      ok = false;
+    } else if (f->len != before_self_peel ||
+               f->next_value != before_self_values) {
+      ok = nyr_optimize_with_stats_options(f, NULL, ctx->opt_level,
+                                           nyr_stmt_ir_opt_options(ctx->opt));
+    }
+  }
+  if (ok && ctx->opt_level >= 2) {
     size_t before_tail_calls = f->len;
     if (!nyr_tail_call(f, trace_fn) || !nyr_ir_verify(f, err, err_len)) {
       nyr_set_error(err, err_len,
@@ -17240,6 +17267,21 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       } else {
         opt_ok = nyr_ir_optimize_with_options(&funcs_out[i], opt_level,
                                               nyr_stmt_ir_opt_options(opt));
+      }
+      if (opt_ok && opt_level >= 2) {
+        size_t before_self_peel = funcs_out[i].len;
+        int before_self_values = funcs_out[i].next_value;
+        if (!nyr_inline_self_recursive(&funcs_out[i], trace_fn) ||
+            !nyr_ir_verify(&funcs_out[i], err, err_len)) {
+          nyr_set_error(
+              err, err_len,
+              "native NYIR: self-recursive peel failed verification");
+          opt_ok = false;
+        } else if (funcs_out[i].len != before_self_peel ||
+                   funcs_out[i].next_value != before_self_values) {
+          opt_ok = nyr_optimize_with_stats_options(
+              &funcs_out[i], NULL, opt_level, nyr_stmt_ir_opt_options(opt));
+        }
       }
       if (opt_ok && opt_level >= 2) {
         size_t before_tail_calls = funcs_out[i].len;

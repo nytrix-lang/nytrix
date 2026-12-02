@@ -8546,8 +8546,8 @@ fn scene_fast_color_reuse_ready(any group) bool {
    ;; loader flag or ancestor transforms are dropped from the subject fit.
    def scaled_m = [4, 4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0]
    def subj_mesh = {"loader_bounds_ready": true, "parts": [
-      {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0], "bounds_world": false, "model": scaled_m},
-      {"min": [0.0, 0.0, 0.0], "max": [100.0, 100.0, 0.1], "is_backdrop": true, "bounds_world": true}]}
+         {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0], "bounds_world": false, "model": scaled_m},
+         {"min": [0.0, 0.0, 0.0], "max": [100.0, 100.0, 0.1], "is_backdrop": true, "bounds_world": true}]}
    def subj = _scene_subject_bounds_from_parts(subj_mesh, 10000.0)
    assert(float(subj.get(3, [0.0]).get(0, 0.0)) == 5.0, "scene subject bounds honour part-local flag")
    ;; Material keys identify slab state: same glTF material, different

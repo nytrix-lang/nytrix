@@ -246,6 +246,10 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
     if (in->imm == -33 || in->imm == -77)
       allowed = NYIR_INST_F_ASM_UNLOCKED;
     break;
+  case NYIR_VEC4_STORE_F64:
+    /* Only the streaming-store marker is meaningful on a vector store. */
+    allowed = NYIR_INST_F_MEM_NONTEMPORAL;
+    break;
   case NYIR_LOAD_I64:
   case NYIR_STORE_I64:
     allowed = NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 | NYIR_INST_F_MEM_I32 |
@@ -1433,6 +1437,7 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
     case NYIR_VEC8_DIV_CONST_I64:
     case NYIR_VEC8_SET1_I64:
     case NYIR_VEC4_SHUFFLE_F64:
+    case NYIR_VEC4_I64_TO_F64:
     case NYIR_VEC8_SHUFFLE_F32:
     case NYIR_STORE_LOCAL:
     case NYIR_STACK_GUARD_STORE:
@@ -1477,6 +1482,7 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
       break;
     }
     case NYIR_NOP:
+    case NYIR_SFENCE:
     case NYIR_INLINE_ASM:
     case NYIR_READ_X86_RSP:
     case NYIR_CONST_I64:
@@ -3005,6 +3011,7 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
        */
     case NYIR_VEC8_SET1_I64:
     case NYIR_VEC4_SHUFFLE_F64:
+    case NYIR_VEC4_I64_TO_F64:
     case NYIR_VEC8_SHUFFLE_F32:
       if (in->dst < 0 || !nir_value_defined(f, defined, in->a)) {
         free(defined);
@@ -3176,6 +3183,8 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
         return nir_verify_inst_err(f, err, err_len, in, i,
                                    "invalid local store");
       }
+      break;
+    case NYIR_SFENCE:
       break;
     case NYIR_STORE_I64:
       if (!nir_value_defined(f, defined, in->a) ||

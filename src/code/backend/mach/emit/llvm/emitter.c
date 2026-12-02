@@ -248,7 +248,8 @@ static LLVMTypeRef ny_llvm_vector_type(ny_llvm_context_t *cg, nyr_op_t op) {
       op == NYIR_VEC4_ADD_F64 || op == NYIR_VEC4_SUB_F64 ||
       op == NYIR_VEC4_MUL_F64 || op == NYIR_VEC4_DIV_F64 ||
       op == NYIR_VEC4_FMA_F64 || op == NYIR_VEC4_SET1_F64 ||
-      op == NYIR_VEC4_SHUFFLE_F64 || op == NYIR_VEC4_REDUCE_ADD_F64)
+      op == NYIR_VEC4_SHUFFLE_F64 || op == NYIR_VEC4_REDUCE_ADD_F64 ||
+      op == NYIR_VEC4_I64_TO_F64)
     return LLVMVectorType(cg->type_f64, 4);
   if (op == NYIR_VEC8_LOAD_F32 || op == NYIR_VEC8_STORE_F32 ||
       op == NYIR_VEC8_ADD_F32 || op == NYIR_VEC8_SUB_F32 ||
@@ -353,6 +354,11 @@ static bool ny_llvm_infer_vector_value_types(ny_llvm_context_t *cg,
     case NYIR_VEC8_STORE_I64:
       valid = ny_llvm_vector_mark(types, parents, count,
                                   in->b >= 0 ? in->b : in->c, type);
+      break;
+    case NYIR_VEC4_I64_TO_F64:
+      valid = ny_llvm_vector_mark(types, parents, count, in->dst, type) &&
+              ny_llvm_vector_mark(types, parents, count, in->a,
+                                  LLVMVectorType(cg->type_i64, 4));
       break;
     case NYIR_VEC4_REDUCE_ADD_F64:
     case NYIR_VEC4_REDUCE_ADD_I64:
@@ -1920,6 +1926,18 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
       break;
     }
 
+    case NYIR_VEC4_I64_TO_F64: {
+      LLVMTypeRef input_type = LLVMVectorType(cg->type_i64, 4);
+      LLVMTypeRef result_type = LLVMVectorType(cg->type_f64, 4);
+      LLVMValueRef input =
+          ny_llvm_vector_slot(cg, vals, val_count, in->a, input_type);
+      if (in->dst >= 0 && (size_t)in->dst < val_count)
+        vals[in->dst] = LLVMBuildSIToFP(cg->builder, input, result_type, "");
+      break;
+    }
+
+    case NYIR_SFENCE:
+      break;
     case NYIR_VEC4_LOAD_F64:
     case NYIR_VEC4_STORE_F64:
     case NYIR_VEC4_ADD_F64:

@@ -1143,7 +1143,7 @@ fn _fmt_spec_fixed(f64 a, int prec, str group) str {
 }
 
 fn format_spec(any v, str spec) str {
-   "Formats `v` with a Python-style format spec (`[[fill]align][sign][0][width][,|_][.prec][type]`, types d f F % e x X o b s). F-strings lower `{x:spec}` to this."
+   "Formats `v` with a Python-style format spec(`[[fill]align][sign][0][width][,|_][.prec][type]`, types d f F % e x X o b s). F-strings lower `{x:spec}` to this."
    def n = spec.len
    mut i = 0
    mut fill = " "
