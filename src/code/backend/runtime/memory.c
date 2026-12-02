@@ -1461,12 +1461,12 @@ static uint32_t g_raw_cold_shift = 0;
 static uintptr_t g_raw_cold_range_min = UINTPTR_MAX;
 static uintptr_t g_raw_cold_range_max = 0;
 
+/*
+ * Always lock: threads created outside rt_thread_start (the in-process JIT
+ * compiler's workers, native library and FFI threads) also allocate, so a
+ * "never multithreaded" flag cannot prove the registry is single-threaded.
+ */
 static inline bool raw_ptr_lock(void) {
-  if (__builtin_expect(
-          atomic_load_explicit(&g_rt_ever_multithreaded, memory_order_relaxed) ==
-              0,
-          1))
-    return false;
   while (atomic_flag_test_and_set_explicit(&g_raw_ptr_lock,
                                            memory_order_acquire)) {
   }
@@ -1474,7 +1474,7 @@ static inline bool raw_ptr_lock(void) {
 }
 
 static inline void raw_ptr_unlock(bool locked) {
-  if (__builtin_expect(locked, 0))
+  if (locked)
     atomic_flag_clear_explicit(&g_raw_ptr_lock, memory_order_release);
 }
 
