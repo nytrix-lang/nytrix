@@ -231,6 +231,9 @@ mut _active_scene_gpu_ready = false
 mut _active_scene_force_cpu_anim = false
 mut _active_scene_skip_part_cull = false
 mut _active_scene_cpu_optical_start = -1
+;; True when an opaque/mask part follows the first optical part, so the
+;; parts must be split by bucket rather than drawn as two index ranges.
+mut _active_scene_cpu_optical_mixed = false
 mut _vk_cam_pos_valid = false
 mut _vk_cam_pos_x = 0.0
 mut _vk_cam_pos_y = 0.0
@@ -11617,6 +11620,21 @@ fn _cpu_part_is_optical(any part) bool {
    ((bshr(bsdf0, 16) & 255) > 0) || ((bsdf5 & 255) > 0) || ((bshr(bsdf5, 8) & 255) > 0)
 }
 
+fn _cpu_part_after_capture(any part) bool {
+   ;; Optical and alpha-blend parts draw after the scene-colour capture.
+   _cpu_part_is_optical(part) || (is_dict(part) && (int(part.get("alpha_u32", 0)) & 3) == 2)
+}
+
+fn _cpu_parts_optical_mixed(any parts, int optical_start) bool {
+   if !is_list(parts) { return false }
+   mut i = optical_start + 1
+   while i < parts.len {
+      if !_cpu_part_after_capture(parts[i]) { return true }
+      i += 1
+   }
+   false
+}
+
 fn _cpu_parts_optical_start(any parts) int {
    if !is_list(parts) { return 0 }
    def parts_n = parts.len
@@ -12011,6 +12029,7 @@ fn _scene_draw_group_cpu(
    if cpu_optical_start < 0 {
       cpu_optical_start = group_has_optical ? _cpu_parts_optical_start(render_parts) : render_count
       _active_scene_cpu_optical_start = cpu_optical_start
+      _active_scene_cpu_optical_mixed = group_has_optical && _cpu_parts_optical_mixed(render_parts, cpu_optical_start)
    }
    if cpu_optical_start < 0 { cpu_optical_start = 0 }
    if cpu_optical_start > render_count { cpu_optical_start = render_count }
@@ -12039,7 +12058,28 @@ fn _scene_draw_group_cpu(
          i += 1
       }
    }
-   if _backend == BACKEND_VK && group_has_optical && cpu_optical_start < render_count {
+   if _backend == BACKEND_VK && group_has_optical && cpu_optical_start < render_count && _active_scene_cpu_optical_mixed {
+      ;; Unsorted parts: every opaque/mask part must reach the capture, or
+      ;; glass shows the sky where it should refract them (and its depth
+      ;; then hides them). Optical and blend parts keep authored order.
+      mut i = cpu_optical_start
+      while i < render_count {
+         def part = render_parts[i]
+         if !_cpu_part_after_capture(part) {
+            last_unlit = _scene_draw_cpu_part(part, saved_model2, have_saved_model, cpu_parts_baked, last_unlit)
+         }
+         i += 1
+      }
+      lib_vkr.capture_scene_color_resume_pass()
+      i = cpu_optical_start
+      while i < render_count {
+         def part = render_parts[i]
+         if _cpu_part_after_capture(part) {
+            last_unlit = _scene_draw_cpu_part(part, saved_model2, have_saved_model, cpu_parts_baked, last_unlit)
+         }
+         i += 1
+      }
+   } elif _backend == BACKEND_VK && group_has_optical && cpu_optical_start < render_count {
       lib_vkr.capture_scene_color_resume_pass()
       mut i = cpu_optical_start
       while i < render_count {

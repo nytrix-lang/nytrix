@@ -8362,11 +8362,14 @@ fn _scene_fast_refresh_cache(group, bool log_enabled=false) bool {
 }
 
 fn _scene_fast_bind_state(any model_matrix) bool {
-   if !_scene_fast_lights_bound {
-      render.renderer_set_scene_lights_slab(_scene_fast_gpu_light_slab, _scene_fast_gpu_light_count)
-      render.renderer_set_scene_unit_scale(_scene_fast_unit_scale)
-      _scene_fast_lights_bound = true
-   }
+   ;; Bind every frame: each frame in flight has its own light/scene UBO and
+   ;; the renderer syncs only the current frame's copy (returning early once
+   ;; it is current). Binding once per group left the other frames with the
+   ;; previous model's lights and unit scale, so shading and transmission
+   ;; thickness depended on which frame slot was presented or captured.
+   render.renderer_set_scene_lights_slab(_scene_fast_gpu_light_slab, _scene_fast_gpu_light_count)
+   render.renderer_set_scene_unit_scale(_scene_fast_unit_scale)
+   _scene_fast_lights_bound = true
    ;; gpu_model_baked only means the load-time fit is folded into the packed
    ;; part model. Live edit/rotation still needs the normal/tangent matrix.
    ;; Leaving mask bit 2 set made sky edits update positions while lighting and
