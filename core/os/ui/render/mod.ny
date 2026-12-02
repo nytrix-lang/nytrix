@@ -12,7 +12,7 @@ module core.os.ui.render(
    backend_capabilities, portable_contract, get_active_backend_name, renderer_frame_stats,
    renderer_vertex_offset, renderer_capture_requested, renderer_frame_index,
    renderer_gpu_ready, renderer_wait_idle, renderer_packed_scene_supported, renderer_mesh_pipeline,
-   renderer_set_mask, renderer_set_scene_lights_slab, set_scene_lights,
+   renderer_set_mask, renderer_set_scene_lights_slab, renderer_set_scene_unit_scale, set_scene_lights,
    renderer_draw_part0_flat_no_restore, renderer_draw_part0_flat_state_no_restore,
    renderer_draw_parts_flat_range_no_restore, renderer_draw_parts_flat_range_state_no_restore,
    renderer_capture_scene_color_resume_pass, renderer_clear_scene_color_capture,
@@ -221,6 +221,7 @@ mut _active_scene_has_blend = true
 mut _active_scene_model_baked = false
 mut _active_scene_parts_baked = false
 mut ptr _active_scene_light_slab = 0
+mut f64 _active_scene_unit_scale = 1.0
 mut _active_scene_light_count = 0
 mut _active_scene_have_lights = false
 mut _active_scene_gpu_ready = false
@@ -3848,6 +3849,12 @@ fn renderer_set_mask(int mask) bool {
    "Sets the active backend render mask when supported."
    if _backend == BACKEND_VK { lib_vkr.set_mask(mask) }
    true
+}
+
+fn renderer_set_scene_unit_scale(f64 scale) bool {
+   "Binds the viewer fit/edit scale (world units per authored unit) for lit shading."
+   if _backend == BACKEND_VK { lib_vkr.set_scene_unit_scale(scale) return true }
+   false
 }
 
 fn renderer_set_scene_lights_slab(any slab, int count) bool {
@@ -11595,6 +11602,7 @@ fn _bind_scene_lights_for_draw(
    any light_list
 ) bool {
    if _backend != BACKEND_VK { return true }
+   lib_vkr.set_scene_unit_scale(_active_scene_unit_scale)
    if have_scene_lights {
       if light_slab {
          lib_vkr.set_scene_lights_slab(light_slab, light_count)
@@ -11667,6 +11675,7 @@ fn _scene_gpu_slab_ptr(any value) ptr {
 
 fn _scene_cache_group(dict group) bool {
    _active_scene_group = group
+   _active_scene_unit_scale = float(group.get("fit_scale", 1.0)) * float(group.get("edit_scale", 1.0))
    _active_scene_gpu_slab = 0
    _active_scene_render_parts = group.get("parts", 0)
    _active_scene_gpu_parts = group.get("gpu_parts", 0)
