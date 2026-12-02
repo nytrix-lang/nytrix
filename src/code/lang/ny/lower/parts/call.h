@@ -9062,6 +9062,18 @@ ordinary_call:
                                     0);
         if (raw < 0)
           return -1;
+        /* The conversion already produced the rendered text.  Keep the
+         * printer on the C-string entry point: `bare_raw_integer_print` is
+         * derived from the source argument's raw-int semantics and would
+         * otherwise print the text object's address (a bigint literal showed
+         * the heap pointer, not its digits). */
+        arg_rendered_cstr = true;
+        bare_raw_integer_print = false;
+        is_any_arg = false;
+        is_raw_int_arg = false;
+        is_f64_arg = false;
+        is_f32_arg = false;
+        is_bool = false;
       }
       if (is_dict_arg) {
         raw = nyr_emit_runtime_call(b, "rt_any_to_cstr", raw, -1, -1, 1, 0);
