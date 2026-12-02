@@ -16183,8 +16183,102 @@ static bool nyr_prune_mod_alias_matches(const char *cand, const char *fully) {
   return strcmp(munged, fully) == 0;
 }
 
+typedef struct nyr_prune_index_t {
+  const char **norm_names;
+  size_t *norm_lens;
+  size_t mask;
+  size_t *base_head;
+  size_t *base_next;
+  size_t *alias_head;
+  size_t *alias_next;
+} nyr_prune_index_t;
+
+static const char *nyr_prune_base_name(const char *s) {
+  const char *dot = strrchr(s, '.');
+  return dot ? (dot + 1) : s;
+}
+
+static bool nyr_prune_extract_mod_alias(const char *cand, char *out,
+                                        size_t out_cap) {
+  const char *last_dot = strrchr(cand, '.');
+  if (!last_dot || last_dot == cand)
+    return false;
+  const char *seg_start = last_dot;
+  while (seg_start > cand && seg_start[-1] != '.')
+    --seg_start;
+  size_t seg_len = (size_t)(last_dot - seg_start);
+  if (seg_len < 4 || strncmp(seg_start + seg_len - 4, "_mod", 4) != 0)
+    return false;
+  size_t prefix_len = (size_t)(seg_start - cand);
+  if (prefix_len < 1 || prefix_len >= out_cap)
+    return false;
+  size_t k = 0;
+  if (prefix_len > 1) {
+    memcpy(out, cand, prefix_len - 1);
+    k = prefix_len - 1;
+  }
+  out[k] = '\0';
+  return true;
+}
+
+static void nyr_prune_index_free(nyr_prune_index_t *pidx) {
+  if (!pidx)
+    return;
+  free(pidx->norm_names);
+  free(pidx->norm_lens);
+  free(pidx->base_head);
+  free(pidx->base_next);
+  free(pidx->alias_head);
+  free(pidx->alias_next);
+  memset(pidx, 0, sizeof(*pidx));
+}
+
+static bool nyr_prune_index_init(nyr_prune_index_t *pidx,
+                                 const char **func_names, size_t n) {
+  memset(pidx, 0, sizeof(*pidx));
+  size_t cap = 1024;
+  while (cap < n * 2u)
+    cap <<= 1;
+  pidx->mask = cap - 1u;
+  pidx->norm_names = calloc(n, sizeof(*pidx->norm_names));
+  pidx->norm_lens = calloc(n, sizeof(*pidx->norm_lens));
+  pidx->base_head = malloc(cap * sizeof(*pidx->base_head));
+  pidx->base_next = malloc(n * sizeof(*pidx->base_next));
+  pidx->alias_head = malloc(cap * sizeof(*pidx->alias_head));
+  pidx->alias_next = malloc(n * sizeof(*pidx->alias_next));
+  if (!pidx->norm_names || !pidx->norm_lens || !pidx->base_head ||
+      !pidx->base_next || !pidx->alias_head || !pidx->alias_next) {
+    nyr_prune_index_free(pidx);
+    return false;
+  }
+  for (size_t i = 0; i < cap; ++i) {
+    pidx->base_head[i] = SIZE_MAX;
+    pidx->alias_head[i] = SIZE_MAX;
+  }
+  char munged[256];
+  for (size_t z = 0; z < n; ++z) {
+    pidx->base_next[z] = SIZE_MAX;
+    pidx->alias_next[z] = SIZE_MAX;
+    const char *cand = nyr_build_name_normalize(func_names[z]);
+    if (!cand || !*cand)
+      continue;
+    pidx->norm_names[z] = cand;
+    pidx->norm_lens[z] = strlen(cand);
+    const char *base = nyr_prune_base_name(cand);
+    size_t bslot = (size_t)nyr_build_name_hash(base) & pidx->mask;
+    pidx->base_next[z] = pidx->base_head[bslot];
+    pidx->base_head[bslot] = z;
+    if (nyr_prune_extract_mod_alias(cand, munged, sizeof(munged))) {
+      size_t aslot = (size_t)nyr_build_name_hash(munged) & pidx->mask;
+      pidx->alias_next[z] = pidx->alias_head[aslot];
+      pidx->alias_head[aslot] = z;
+    }
+  }
+  return true;
+}
+
 static void nyr_prune_mark_symbol(const nyr_build_name_map_t *map,
-                                  const char **func_names, size_t n,
+                                  const nyr_prune_index_t *pidx,
                                   const char **miss_seen, size_t miss_mask,
                                   const char *symbol, unsigned char *keep,
                                   size_t *queue, size_t *tail) {
@@ -16222,21 +16316,28 @@ static void nyr_prune_mark_symbol(const nyr_build_name_map_t *map,
     }
   }
   size_t fully_len = strlen(fully);
-  for (size_t z = 0; z < n; ++z) {
-    const char *cand = nyr_build_name_normalize(func_names[z]);
-    if (!cand || !*cand)
+  const char *fbase = nyr_prune_base_name(fully);
+  size_t bslot = (size_t)nyr_build_name_hash(fbase) & pidx->mask;
+  for (size_t z = pidx->base_head[bslot]; z != SIZE_MAX;
+       z = pidx->base_next[z]) {
+    if (keep[z])
       continue;
-    if (nyr_prune_mod_alias_matches(cand, fully)) {
-      nyr_prune_mark_index(z, keep, queue, tail);
-      continue;
-    }
-    size_t cand_len = strlen(cand);
+    const char *cand = pidx->norm_names[z];
+    size_t cand_len = pidx->norm_lens[z];
     if ((cand_len > fully_len && cand[cand_len - fully_len - 1] == '.' &&
          strcmp(cand + cand_len - fully_len, fully) == 0) ||
         (fully_len > cand_len && fully[fully_len - cand_len - 1] == '.' &&
          strcmp(fully + fully_len - cand_len, cand) == 0)) {
       nyr_prune_mark_index(z, keep, queue, tail);
     }
+  }
+  size_t aslot = (size_t)nyr_build_name_hash(fully) & pidx->mask;
+  for (size_t z = pidx->alias_head[aslot]; z != SIZE_MAX;
+       z = pidx->alias_next[z]) {
+    if (keep[z])
+      continue;
+    if (nyr_prune_mod_alias_matches(pidx->norm_names[z], fully))
+      nyr_prune_mark_index(z, keep, queue, tail);
   }
 }
 
@@ -16277,14 +16378,17 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
     return;
   size_t n = *func_count_io;
   nyr_build_name_map_t map = {0};
+  nyr_prune_index_t pidx = {0};
   size_t miss_cap = 1024;
   while (miss_cap < n * 4u)
     miss_cap <<= 1;
   const char **miss_seen = calloc(miss_cap, sizeof(*miss_seen));
   unsigned char *keep = calloc(n, 1);
   size_t *queue = malloc(n * sizeof(*queue));
-  if (!keep || !queue || !nyr_build_name_map_init(&map, func_names, n)) {
+  if (!keep || !queue || !nyr_build_name_map_init(&map, func_names, n) ||
+      !nyr_prune_index_init(&pidx, func_names, n)) {
     free(map.slots);
+    nyr_prune_index_free(&pidx);
     free(miss_seen);
     free(keep);
     free(queue);
@@ -16293,7 +16397,7 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
   size_t miss_mask = miss_seen ? miss_cap - 1u : 0;
   size_t head = 0, tail = 0;
   for (size_t i = 0; i < n; ++i) {
-    const char *norm = nyr_build_name_normalize(func_names[i]);
+    const char *norm = pidx.norm_names[i];
     if (!norm)
       continue;
     if (strcmp(norm, "main") == 0 || strcmp(norm, "ny_main") == 0 ||
@@ -16303,12 +16407,12 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
     }
   }
   for (size_t k = 0; k < rt_main->len; ++k)
-    nyr_prune_mark_symbol(&map, func_names, n, miss_seen, miss_mask,
+    nyr_prune_mark_symbol(&map, &pidx, miss_seen, miss_mask,
                           rt_main->data[k].symbol, keep, queue, &tail);
   while (head < tail) {
     const nyr_func_t *f = &funcs[queue[head++]];
     for (size_t k = 0; k < f->len; ++k)
-      nyr_prune_mark_symbol(&map, func_names, n, miss_seen, miss_mask,
+      nyr_prune_mark_symbol(&map, &pidx, miss_seen, miss_mask,
                             f->data[k].symbol, keep, queue, &tail);
   }
   size_t kept = 0;
@@ -16333,6 +16437,7 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
             n - kept);
   }
   free(map.slots);
+  nyr_prune_index_free(&pidx);
   free(miss_seen);
   free(keep);
   free(queue);

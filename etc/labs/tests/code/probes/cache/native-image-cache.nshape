@@ -87,6 +87,23 @@ run_image("[12, 15]", true, [], [])
 run_image("[12, 15]", false, [], ["NYTRIX_COMPILER_ASSERTS=1"])
 run_image("[12, 15]", false, [], ["NYTRIX_JIT_CACHE=0"])
 
+def cc = env("NYTRIX_TEST_HOST_CC")
+def ffi_source = dir + "/cache_ffi.c"
+def ffi_library = dir + "/cache_ffi.so"
+assert(is_str(cc) && cc.len > 0, "CTest provides the host C compiler")
+assert(is_ok(file_write(ffi_source,
+   "#include <stdio.h>\nvoid ny_cache_fixture_emit(void) { puts(\"ffi-ok\"); }\n")),
+       "write foreign library source")
+def ffi_build = run_capture([cc, "-shared", "-fPIC", "-o", ffi_library,
+                             ffi_source], [], nil, false)
+assert(ffi_build.get("code", 127) == 0,
+       "build foreign library: " + ffi_build.get("stderr", ""))
+program = "use core\n#link \"" + ffi_library + "\"\n" +
+   "extern fn ny_cache_fixture_emit() none\nny_cache_fixture_emit()\n0\n"
+assert(is_ok(file_write(source, program)), "write native cache FFI program")
+run_image("ffi-ok", false, [], [])
+run_image("ffi-ok", true, [], [])
+
 program = "use core\nprint(73)\n"
 assert(is_ok(file_write(source, program)), "write small cache-budget program")
 def padding = "x"
