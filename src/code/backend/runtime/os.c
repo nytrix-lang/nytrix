@@ -4286,7 +4286,6 @@ int64_t rt_async_state_of(int64_t handle) {
  * generated code; see ny_exit_if_threads_outlive_program.
  */
 static _Atomic int64_t g_rt_live_threads;
-_Atomic int g_rt_ever_multithreaded = 0;
 
 int64_t rt_thread_live_count(void) {
   return atomic_load_explicit(&g_rt_live_threads, memory_order_acquire);
@@ -4352,7 +4351,6 @@ static DWORD WINAPI rt_thread_trampoline(LPVOID p) {
 }
 
 static HANDLE rt_thread_start(rt_thread_arg *ta) {
-  atomic_store_explicit(&g_rt_ever_multithreaded, 1, memory_order_release);
   atomic_fetch_add_explicit(&g_rt_live_threads, 1, memory_order_acq_rel);
   HANDLE h = CreateThread(NULL, 0, rt_thread_trampoline, ta, 0, NULL);
   if (!h)
@@ -4633,7 +4631,6 @@ static void *rt_thread_trampoline(void *p) {
 }
 
 static int rt_thread_start(pthread_t *tid, rt_thread_arg *ta) {
-  atomic_store_explicit(&g_rt_ever_multithreaded, 1, memory_order_release);
   atomic_fetch_add_explicit(&g_rt_live_threads, 1, memory_order_acq_rel);
   int r = pthread_create(tid, NULL, rt_thread_trampoline, ta);
   if (r)
