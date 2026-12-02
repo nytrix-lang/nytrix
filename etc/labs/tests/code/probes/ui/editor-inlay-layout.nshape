@@ -37,14 +37,22 @@ if int(live.get("code", 127)) == 139 {
    def lsp_stat = run_capture(["sh", "-c", "ls -la build/release/ny-lsp 2>&1; ulimit -s; uname -m; nproc"], [], nil, false)
    def nolsp = run_capture(["env", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1", "NYTRIX_UI_REPLAY_HASH=0",
       "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=300", "NY_EDITOR_LSP=0", "sh", "-c", "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" 2>&1", compiler], [], nil, false)
-   crash_report = " triage[lsp=" + str.str_replace(to_str(lsp_stat.get("stdout", "")), "\n", "|") + " nolsp_code=" + to_str(nolsp.get("code", 127)) + "]"
+   crash_report = " nolsp=" + to_str(nolsp.get("code", 127)) + " env=" + str.str_replace(to_str(lsp_stat.get("stdout", "")), "\n", "|")
+   ;; Where it crashed: rerun with the runtime's fatal-signal report and
+   ;; resolve the frames against the probe binary with nm.
+   def bt = run_capture(["env", "NYTRIX_CRASH_BACKTRACE=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
+      "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c",
+      "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" > /tmp/ny-inlay-crash.txt 2>&1; sh etc/labs/tests/ci/crash-symbolize.sh < /tmp/ny-inlay-crash.txt; echo '--- tail'; tail -n 12 /tmp/ny-inlay-crash.txt", compiler], [], nil, false)
+   print("INLAY-CRASH-BACKTRACE\n" + to_str(bt.get("stdout", "")))
 }
 def diag_at = live_out.find("INLAY-LIVE-DIAG")
 def fail_at = live_out.find("assertion failed")
 def panic_at = live_out.find("PanicError")
 def msg_at = diag_at >= 0 ? diag_at : (fail_at >= 0 ? fail_at : panic_at)
 def diag_text = msg_at >= 0 ? str.str_slice(live_out, msg_at, min(live_out.len, msg_at + 300)) : "no message; head=" + str.str_slice(live_out, 0, min(live_out.len, 300))
-assert(int(live.get("code", 127)) == 0, "live inlay probe exits cleanly: code=" + to_str(live.get("code", 127)) + " len=" + to_str(live_out.len) + " " + diag_text + crash_report + " tail=" + str.str_slice(live_out, live_out.len > 300 ? live_out.len - 300 : 0, live_out.len))
+if crash_report.len > 0 { print("INLAY-TRIAGE" + crash_report + " tail=" + str.str_slice(live_out, live_out.len > 600 ? live_out.len - 600 : 0, live_out.len)) }
+def short_report = crash_report.len > 200 ? str.str_slice(crash_report, 0, 200) : crash_report
+assert(int(live.get("code", 127)) == 0, "inlay crash code=" + to_str(live.get("code", 127)) + short_report + " :: " + diag_text)
 assert(live_out.contains("EDITOR-INLAY-LIVE-OK"), "live server hint reaches rendered editor frame")
 print("EDITOR-INLAY-LAYOUT-OK")
 NY
