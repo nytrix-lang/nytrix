@@ -53,16 +53,25 @@ static bool ifc_single_predecessor(const nyr_cfg_t *cfg, size_t block,
          cfg->pred_blocks[cfg->pred_offsets[block]] == predecessor;
 }
 
-static bool ifc_two_predecessors(const nyr_cfg_t *cfg, size_t block,
-                                 size_t first, size_t second) {
-  if (!cfg || block >= cfg->block_count ||
-      cfg->pred_offsets[block + 1] - cfg->pred_offsets[block] != 2)
+static bool ifc_has_predecessors(const nyr_cfg_t *cfg, size_t block,
+                                 size_t first, size_t second,
+                                 size_t *pred_count_out) {
+  if (!cfg || block >= cfg->block_count || first == second)
     return false;
   size_t begin = cfg->pred_offsets[block];
-  size_t left = cfg->pred_blocks[begin];
-  size_t right = cfg->pred_blocks[begin + 1];
-  return (left == first && right == second) ||
-         (left == second && right == first);
+  size_t end = cfg->pred_offsets[block + 1];
+  if (end - begin < 2)
+    return false;
+  bool seen_first = false, seen_second = false;
+  for (size_t i = begin; i < end; ++i) {
+    if (cfg->pred_blocks[i] == first)
+      seen_first = true;
+    else if (cfg->pred_blocks[i] == second)
+      seen_second = true;
+  }
+  if (pred_count_out)
+    *pred_count_out = end - begin;
+  return seen_first && seen_second;
 }
 
 static bool ifc_diamond_is_in_loop(const nyr_cfg_t *cfg, size_t header,
@@ -438,10 +447,13 @@ static bool ifc_arm_value_ok(const nyr_func_t *f, const nyr_cfg_t *cfg,
  */
 static bool ifc_join_phis(const nyr_func_t *f, const nyr_cfg_t *cfg,
                           size_t join, const ifc_arm_t *false_arm,
-                          const ifc_arm_t *true_arm, ifc_phi_pair_t *pairs,
+                          const ifc_arm_t *true_arm, int64_t header_label,
+                          bool multi_pred_join, ifc_phi_pair_t *pairs,
                           size_t *pair_count) {
   if (!f || !cfg || !false_arm || !true_arm || !pairs || !pair_count ||
       join >= cfg->block_count || cfg->block_label[join] < 0)
+    return false;
+  if (multi_pred_join && header_label < 0)
     return false;
   *pair_count = 0;
   for (size_t i = cfg->block_start[join]; i < cfg->block_end[join]; ++i) {
@@ -450,16 +462,24 @@ static bool ifc_join_phis(const nyr_func_t *f, const nyr_cfg_t *cfg,
       continue;
     if (*pair_count >= 8)
       return false;
-    if (phi->dst < 0 || phi->phi_incoming_len != 2 || !phi->phi_incoming)
+    if (phi->dst < 0 || !phi->phi_incoming ||
+        (multi_pred_join ? phi->phi_incoming_len < 2
+                         : phi->phi_incoming_len != 2))
       return false;
     int false_value = -1, true_value = -1;
     for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
-      if (phi->phi_incoming[k].predecessor_label == false_arm->label)
+      int64_t lbl = phi->phi_incoming[k].predecessor_label;
+      if (lbl == false_arm->label) {
+        if (false_value >= 0)
+          return false;
         false_value = phi->phi_incoming[k].value;
-      else if (phi->phi_incoming[k].predecessor_label == true_arm->label)
+      } else if (lbl == true_arm->label) {
+        if (true_value >= 0)
+          return false;
         true_value = phi->phi_incoming[k].value;
-      else
+      } else if (!multi_pred_join || lbl == header_label) {
         return false;
+      }
     }
     if (false_value < 0 || true_value < 0)
       return false;
@@ -524,11 +544,52 @@ static void ifc_erase_dead_arm_label(nyr_func_t *f, int64_t label) {
   (void)nyr_erase_instruction(f, at);
 }
 
+/*
+ * A multi-predecessor join keeps its PHIs, so every PHI must still name
+ * exactly the join's CFG predecessors after the arms are folded. An arm
+ * block that cannot be erased (its label is still referenced elsewhere)
+ * stays a predecessor, and the rewrite must then be undone.
+ */
+static bool ifc_join_phis_match_cfg(const nyr_func_t *f, int64_t join_label) {
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg))
+    return false;
+  bool ok = true, found = false;
+  for (size_t b = 0; ok && b < cfg.block_count; ++b) {
+    if (cfg.block_label[b] != join_label)
+      continue;
+    found = true;
+    size_t pb = cfg.pred_offsets[b], pe = cfg.pred_offsets[b + 1];
+    for (size_t i = cfg.block_start[b]; ok && i < cfg.block_end[b]; ++i) {
+      const nyr_inst_t *phi = &f->data[i];
+      if (phi->op != NYIR_PHI)
+        continue;
+      for (size_t q = pb; ok && q < pe; ++q) {
+        int64_t want = cfg.block_label[cfg.pred_blocks[q]];
+        bool seen = false;
+        for (size_t k = 0; k < phi->phi_incoming_len && !seen; ++k)
+          seen = phi->phi_incoming[k].predecessor_label == want;
+        ok = seen;
+      }
+      for (size_t k = 0; ok && k < phi->phi_incoming_len; ++k) {
+        bool seen = false;
+        for (size_t q = pb; q < pe && !seen; ++q)
+          seen = cfg.block_label[cfg.pred_blocks[q]] ==
+                 phi->phi_incoming[k].predecessor_label;
+        ok = seen;
+      }
+    }
+  }
+  nyr_cfg_free(&cfg);
+  return ok && found;
+}
+
 static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
                         const ifc_arm_t *false_arm, const ifc_arm_t *true_arm,
                         const ifc_phi_pair_t *phis, size_t phi_count,
                         const ifc_store_pair_t *store_pairs,
-                        size_t store_pair_count, int64_t join_label,
+                        size_t store_pair_count, int64_t header_label,
+                        int64_t join_label, bool multi_pred_join,
                         bool normalize_condition) {
   if (!f || !phis || phi_count == 0 || phi_count > 8)
     return false;
@@ -563,6 +624,9 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
   int selected_stores[8];
   for (size_t i = 0; i < store_pair_count; ++i)
     selected_stores[i] = f->next_value++;
+  int selected_phis[8];
+  for (size_t i = 0; i < phi_count; ++i)
+    selected_phis[i] = multi_pred_join ? f->next_value++ : old_phis[i].dst;
   if (!nir_ensure_inst_space(f, delta))
     return false;
   memmove(&f->data[branch + inserted], &f->data[branch + 1],
@@ -614,12 +678,14 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
   }
   for (size_t i = 0; i < phi_count; ++i) {
     /*
-     * The SELECT replaces the PHI result, so keep facts attached to that
-     * result.  The incoming-edge allocation remains owned by the old PHI and
-     * must not be copied to the scalar instruction.
+     * The SELECT replaces the PHI result (for a 2-predecessor join) or feeds
+     * the remaining multi-predecessor PHI from `header_label`. The incoming-
+     * edge allocation remains owned by the old PHI and must not be copied to
+     * the scalar instruction.
      */
     nyr_inst_t select = old_phis[i];
     select.op = NYIR_SELECT_I64;
+    select.dst = selected_phis[i];
     select.scalar_class = NYIR_SCALAR_I64_RAW;
     select.a = condition;
     select.b = phis[i].true_value;
@@ -665,10 +731,29 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
   for (size_t i = 0; i < phi_count; ++i) {
     size_t pidx = phis[i].phi_index > branch ? phis[i].phi_index + delta
                                              : phis[i].phi_index;
-    (void)nyr_erase_instruction(f, pidx);
+    if (!multi_pred_join) {
+      (void)nyr_erase_instruction(f, pidx);
+    } else {
+      nyr_inst_t *phi = &f->data[pidx];
+      size_t out_k = 0;
+      for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
+        int64_t lbl = phi->phi_incoming[k].predecessor_label;
+        if (lbl == true_arm->label)
+          continue;
+        if (lbl == false_arm->label) {
+          phi->phi_incoming[out_k++] = (nyr_phi_incoming_t){
+              .predecessor_label = header_label, .value = selected_phis[i]};
+        } else {
+          phi->phi_incoming[out_k++] = phi->phi_incoming[k];
+        }
+      }
+      phi->phi_incoming_len = out_k;
+    }
   }
-  ifc_erase_dead_arm_label(f, false_arm->label);
-  ifc_erase_dead_arm_label(f, true_arm->label);
+  if (false_arm->label != header_label)
+    ifc_erase_dead_arm_label(f, false_arm->label);
+  if (true_arm->label != header_label)
+    ifc_erase_dead_arm_label(f, true_arm->label);
   nyr_refresh_metadata(f);
   return true;
 }
@@ -1311,8 +1396,36 @@ static bool ifc_and_leaf_sets_exit_flag(const nyr_func_t *f,
   }
   if (incoming_v < 0)
     return false;
+  int incoming_base = incoming_v;
+  int64_t incoming_delta = 0;
+  if (incoming_v < f->next_value && defs[incoming_v] >= 0) {
+    const nyr_inst_t *inc = &f->data[(size_t)defs[incoming_v]];
+    if (inc->op == NYIR_ADD_I64 && inc->a >= 0 && inc->a < f->next_value &&
+        inc->b >= 0 && inc->b < f->next_value) {
+      if (defs[inc->b] >= 0 &&
+          f->data[(size_t)defs[inc->b]].op == NYIR_CONST_I64) {
+        incoming_base = inc->a;
+        incoming_delta = f->data[(size_t)defs[inc->b]].imm;
+      } else if (defs[inc->a] >= 0 &&
+                 f->data[(size_t)defs[inc->a]].op == NYIR_CONST_I64) {
+        incoming_base = inc->b;
+        incoming_delta = f->data[(size_t)defs[inc->a]].imm;
+      }
+    } else if (inc->op == NYIR_SUB_I64 && inc->a >= 0 &&
+               inc->a < f->next_value && inc->b >= 0 &&
+               inc->b < f->next_value && defs[inc->b] >= 0 &&
+               f->data[(size_t)defs[inc->b]].op == NYIR_CONST_I64) {
+      incoming_base = inc->a;
+      incoming_delta = -(int64_t)(uint64_t)f->data[(size_t)defs[inc->b]].imm;
+    }
+  }
   for (size_t i = 0; i < phi_count; ++i) {
-    if (tracked_vals[i] != incoming_v)
+    int64_t delta = 0;
+    if (tracked_vals[i] == incoming_v)
+      delta = 0;
+    else if (tracked_vals[i] == incoming_base)
+      delta = incoming_delta;
+    else
       continue;
     int vals[2] = {phis[i].false_value, phis[i].true_value};
     bool has_const_exit = false, has_non_exit = false;
@@ -1320,11 +1433,119 @@ static bool ifc_and_leaf_sets_exit_flag(const nyr_func_t *f,
       int v = vals[side];
       if (v >= 0 && v < f->next_value && defs[v] >= 0 &&
           f->data[(size_t)defs[v]].op == NYIR_CONST_I64) {
-        int64_t c = f->data[(size_t)defs[v]].imm;
+        int64_t c = (int64_t)((uint64_t)f->data[(size_t)defs[v]].imm +
+                              (uint64_t)delta);
         bool taken = has_cmp
                          ? (phi_on_right ? ifc_eval_flag_cmp(cmp_op, cmp_rhs, c)
                                          : ifc_eval_flag_cmp(cmp_op, c, cmp_rhs))
                          : (c != 0);
+        if (!taken)
+          has_const_exit = true;
+        else
+          has_non_exit = true;
+      } else {
+        has_non_exit = true;
+      }
+    }
+    if (has_const_exit && has_non_exit)
+      return true;
+  }
+  return false;
+}
+
+static bool ifc_store_pairs_set_loop_exit_flag(
+    const nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs, size_t join,
+    const ifc_store_pair_t *store_pairs, size_t store_pair_count) {
+  if (!f || !cfg || !defs || !store_pairs || store_pair_count == 0 ||
+      join >= cfg->block_count)
+    return false;
+  size_t cur = join, header = SIZE_MAX;
+  for (int hops = 0; hops < 6; ++hops) {
+    size_t s0 = cfg->succ_offsets[cur], s1 = cfg->succ_offsets[cur + 1];
+    if (s1 - s0 != 1)
+      return false;
+    size_t next = cfg->succ_blocks[s0];
+    if (next <= cur) {
+      header = next;
+      break;
+    }
+    cur = next;
+  }
+  if (header == SIZE_MAX || header >= cfg->block_count)
+    return false;
+  size_t hend = cfg->block_end[header];
+  while (hend > cfg->block_start[header] && f->data[hend - 1].op == NYIR_NOP)
+    --hend;
+  if (hend > cfg->block_start[header] && f->data[hend - 1].op == NYIR_BR) {
+    size_t prev_end = hend - 1;
+    while (prev_end > cfg->block_start[header] &&
+           f->data[prev_end - 1].op == NYIR_NOP)
+      --prev_end;
+    if (prev_end > cfg->block_start[header] &&
+        f->data[prev_end - 1].op == NYIR_BR_IF)
+      hend = prev_end;
+  }
+  if (hend == cfg->block_start[header] || f->data[hend - 1].op != NYIR_BR_IF)
+    return false;
+  int cond_v = f->data[hend - 1].a;
+  if (cond_v < 0 || cond_v >= f->next_value || defs[cond_v] < 0)
+    return false;
+  const nyr_inst_t *cinst = &f->data[(size_t)defs[cond_v]];
+  if (cinst->op != NYIR_CMP_I64 || cinst->a < 0 || cinst->a >= f->next_value ||
+      cinst->b < 0 || cinst->b >= f->next_value)
+    return false;
+  int lhs = cinst->a, rhs = cinst->b;
+  bool on_right = false;
+  int64_t cmp_rhs = 0;
+  if (defs[rhs] >= 0 && f->data[(size_t)defs[rhs]].op == NYIR_CONST_I64) {
+    cmp_rhs = f->data[(size_t)defs[rhs]].imm;
+  } else if (defs[lhs] >= 0 &&
+             f->data[(size_t)defs[lhs]].op == NYIR_CONST_I64) {
+    cmp_rhs = f->data[(size_t)defs[lhs]].imm;
+    lhs = rhs;
+    on_right = true;
+  } else {
+    return false;
+  }
+  if (defs[lhs] < 0 || f->data[(size_t)defs[lhs]].op != NYIR_LOAD_LOCAL)
+    return false;
+  int64_t slot = f->data[(size_t)defs[lhs]].imm;
+  int64_t delta = 0;
+  for (size_t i = cfg->block_start[join]; i < cfg->block_end[join]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_STORE_LOCAL || in->imm != slot || in->a < 0 ||
+        in->a >= f->next_value || defs[in->a] < 0)
+      continue;
+    const nyr_inst_t *upd = &f->data[(size_t)defs[in->a]];
+    if (upd->op == NYIR_ADD_I64 && upd->a >= 0 && upd->a < f->next_value &&
+        upd->b >= 0 && upd->b < f->next_value) {
+      if (defs[upd->a] >= 0 &&
+          f->data[(size_t)defs[upd->a]].op == NYIR_LOAD_LOCAL &&
+          f->data[(size_t)defs[upd->a]].imm == slot && defs[upd->b] >= 0 &&
+          f->data[(size_t)defs[upd->b]].op == NYIR_CONST_I64)
+        delta = f->data[(size_t)defs[upd->b]].imm;
+    } else if (upd->op == NYIR_SUB_I64 && upd->a >= 0 &&
+               upd->a < f->next_value && upd->b >= 0 &&
+               upd->b < f->next_value && defs[upd->a] >= 0 &&
+               f->data[(size_t)defs[upd->a]].op == NYIR_LOAD_LOCAL &&
+               f->data[(size_t)defs[upd->a]].imm == slot && defs[upd->b] >= 0 &&
+               f->data[(size_t)defs[upd->b]].op == NYIR_CONST_I64) {
+      delta = -(int64_t)(uint64_t)f->data[(size_t)defs[upd->b]].imm;
+    }
+  }
+  for (size_t i = 0; i < store_pair_count; ++i) {
+    if (store_pairs[i].slot != slot)
+      continue;
+    int vals[2] = {store_pairs[i].false_value, store_pairs[i].true_value};
+    bool has_const_exit = false, has_non_exit = false;
+    for (int side = 0; side < 2; ++side) {
+      int v = vals[side];
+      if (v >= 0 && v < f->next_value && defs[v] >= 0 &&
+          f->data[(size_t)defs[v]].op == NYIR_CONST_I64) {
+        int64_t c = (int64_t)((uint64_t)f->data[(size_t)defs[v]].imm +
+                              (uint64_t)delta);
+        bool taken = on_right ? ifc_eval_flag_cmp(cinst->cmp, cmp_rhs, c)
+                              : ifc_eval_flag_cmp(cinst->cmp, c, cmp_rhs);
         if (!taken)
           has_const_exit = true;
         else
@@ -2026,45 +2247,75 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       } else {
         continue;
       }
-      if (join >= cfg.block_count)
+      if (join >= cfg.block_count || join <= header)
         continue;
       if (false_empty) {
-        if (!ifc_exclusive_bridge(f, &cfg, header, false_entry, join,
-                                  &false_arm_block))
+        if (false_entry == join) {
+          false_arm_block = header;
+        } else if (!ifc_exclusive_bridge(f, &cfg, header, false_entry, join,
+                                         &false_arm_block)) {
           continue;
+        }
       } else if (!ifc_exclusive_edge(f, &cfg, header, false_entry,
                                      false_block)) {
         continue;
       }
       if (true_empty) {
-        if (!ifc_exclusive_bridge(f, &cfg, header, true_entry, join,
-                                  &true_arm_block))
+        if (true_entry == join) {
+          true_arm_block = header;
+        } else if (!ifc_exclusive_bridge(f, &cfg, header, true_entry, join,
+                                         &true_arm_block)) {
           continue;
+        }
       } else if (!ifc_exclusive_edge(f, &cfg, header, true_entry, true_block)) {
         continue;
       }
-      if (false_arm_block == join || true_arm_block == join)
+      if (false_arm_block == join || true_arm_block == join ||
+          nyr_cfg_is_backedge(&cfg, false_arm_block, join) ||
+          nyr_cfg_is_backedge(&cfg, true_arm_block, join))
         continue;
       int64_t join_label = cfg.block_label[join];
+      int64_t header_label = cfg.block_label[header];
+      size_t join_preds = 0;
       if (join_label < 0 ||
-          !ifc_two_predecessors(&cfg, join, false_arm_block, true_arm_block))
+          !ifc_has_predecessors(&cfg, join, false_arm_block, true_arm_block,
+                                &join_preds))
+        continue;
+      bool multi_pred_join = join_preds > 2;
+      if ((multi_pred_join || false_arm_block == header ||
+           true_arm_block == header) &&
+          header_label < 0)
         continue;
       ifc_arm_t false_arm, true_arm;
       ifc_store_pair_t store_pairs[8];
       size_t store_pair_count = 0;
       ifc_phi_pair_t phis[8];
       size_t phi_count = 0;
-      if (!ifc_parse_arm(f, &cfg, defs, false_arm_block, header, branch,
-                         join_label, &false_arm) ||
-          !ifc_parse_arm(f, &cfg, defs, true_arm_block, header, branch,
-                         join_label, &true_arm) ||
+      bool parsed_false =
+          false_arm_block == header
+              ? ((false_arm = (ifc_arm_t){.branch = SIZE_MAX,
+                                          .value = -1,
+                                          .label = header_label}),
+                 true)
+              : ifc_parse_arm(f, &cfg, defs, false_arm_block, header, branch,
+                              join_label, &false_arm);
+      bool parsed_true =
+          true_arm_block == header
+              ? ((true_arm = (ifc_arm_t){.branch = SIZE_MAX,
+                                         .value = -1,
+                                         .label = header_label}),
+                 true)
+              : ifc_parse_arm(f, &cfg, defs, true_arm_block, header, branch,
+                              join_label, &true_arm);
+      if (!parsed_false || !parsed_true ||
           !ifc_arm_store_pairs(f, &false_arm, &true_arm, store_pairs,
                                &store_pair_count) ||
           !ifc_arms_have_stable_local_loads(f, &cfg, header, branch, &false_arm,
                                             &true_arm))
         continue;
-      bool have_phi =
-          ifc_join_phis(f, &cfg, join, &false_arm, &true_arm, phis, &phi_count);
+      bool have_phi = ifc_join_phis(f, &cfg, join, &false_arm, &true_arm,
+                                    header_label, multi_pred_join, phis,
+                                    &phi_count);
       for (size_t i = 0; have_phi && i < phi_count; ++i) {
         if (!ifc_arm_value_ok(f, &cfg, defs, &false_arm, header, branch,
                               phis[i].false_value) ||
@@ -2109,6 +2360,10 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       if (have_phi &&
           ifc_sets_loop_exit_flag(f, &cfg, defs, join, phis, phi_count))
         continue;
+      if (store_only &&
+          ifc_store_pairs_set_loop_exit_flag(f, &cfg, defs, join, store_pairs,
+                                             store_pair_count))
+        continue;
       size_t cost = ifc_arm_cost(f, &false_arm) + ifc_arm_cost(f, &true_arm);
       size_t budget =
           cost > 4 && ifc_diamond_is_in_loop(&cfg, header, false_block,
@@ -2118,10 +2373,25 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       if (cost > budget)
         continue;
       bool rewritten = false;
-      if (have_phi) {
+      if (have_phi && multi_pred_join) {
+        nyr_func_t snapshot = {0};
+        if (!nyr_ir_func_clone(f, &snapshot))
+          continue;
         rewritten = ifc_rewrite(f, branch, trailing_br, &false_arm, &true_arm,
                                 phis, phi_count, store_pairs, store_pair_count,
-                                join_label, !condition_is_boolean);
+                                header_label, join_label, true,
+                                !condition_is_boolean);
+        if (!rewritten || !ifc_join_phis_match_cfg(f, join_label)) {
+          nyr_ir_func_free(f);
+          *f = snapshot;
+          continue;
+        }
+        nyr_ir_func_free(&snapshot);
+      } else if (have_phi) {
+        rewritten = ifc_rewrite(f, branch, trailing_br, &false_arm, &true_arm,
+                                phis, phi_count, store_pairs, store_pair_count,
+                                header_label, join_label, false,
+                                !condition_is_boolean);
       } else {
         rewritten = ifc_rewrite_store_only(
             f, branch, trailing_br, &false_arm, &true_arm, store_pairs,
