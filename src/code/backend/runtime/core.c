@@ -3582,9 +3582,41 @@ static void rt_str_repeat_copy(char *destination, const char *bytes,
     memset(destination, (unsigned char)bytes[0], total_len);
     return;
   }
+#if defined(__AVX2__)
+  if (total_len >= 128 && (source_len == 2 || source_len == 4 ||
+                           source_len == 8 || source_len == 16 ||
+                           source_len == 32)) {
+    unsigned char tile[64] __attribute__((aligned(32)));
+    for (size_t off = 0; off < 32; off += source_len)
+      memcpy(tile + off, bytes, source_len);
+    memcpy(tile + 32, tile, 32);
+    size_t lead = (32u - ((uintptr_t)destination & 31u)) & 31u;
+    if (lead > 0)
+      memcpy(destination, tile, lead);
+    char *cur = destination + lead;
+    size_t rem = total_len - lead;
+    __m256i v = _mm256_loadu_si256((const __m256i *)(tile + lead));
+    while (rem >= 128) {
+      _mm256_store_si256((__m256i *)cur, v);
+      _mm256_store_si256((__m256i *)(cur + 32), v);
+      _mm256_store_si256((__m256i *)(cur + 64), v);
+      _mm256_store_si256((__m256i *)(cur + 96), v);
+      cur += 128;
+      rem -= 128;
+    }
+    while (rem >= 32) {
+      _mm256_store_si256((__m256i *)cur, v);
+      cur += 32;
+      rem -= 32;
+    }
+    if (rem > 0)
+      memcpy(cur, tile + lead, rem);
+    return;
+  }
+#endif
   enum { REPEAT_PATTERN_SIZE = 32768 };
   if (source_len <= REPEAT_PATTERN_SIZE && total_len > REPEAT_PATTERN_SIZE) {
-    char pattern[REPEAT_PATTERN_SIZE];
+    char pattern[REPEAT_PATTERN_SIZE] __attribute__((aligned(32)));
     memcpy(pattern, bytes, source_len);
     size_t pattern_size = (sizeof(pattern) / source_len) * source_len;
     size_t pattern_len = source_len;
@@ -7883,6 +7915,8 @@ static int rt_image_seg_n;
 
 #if defined(__linux__)
 #include <link.h>
+extern char __executable_start[] __attribute__((weak));
+extern char _edata[] __attribute__((weak));
 static int rt_image_seg_phdr(struct dl_phdr_info *info, size_t size,
                             void *data) {
   (void)size;
@@ -7905,6 +7939,11 @@ static int rt_image_seg_phdr(struct dl_phdr_info *info, size_t size,
 #endif
 
 static bool rt_image_seg_contains(uintptr_t p) {
+#if defined(__linux__)
+  if (__executable_start && _edata && p >= (uintptr_t)__executable_start &&
+      p < (uintptr_t)_edata)
+    return true;
+#endif
   int state = atomic_load_explicit(&rt_image_seg_state, memory_order_acquire);
   if (state != 2) {
     int expected = 0;
