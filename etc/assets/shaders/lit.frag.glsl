@@ -493,7 +493,10 @@ void main(){
   if(pc.isUnlit != 0){
     vec3 unlitRgb = vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb ;
     vec3 baseRgb = (vertexColorPrimary || vertexCoverageMask || baseTextureLinear) ? unlitRgb : linearToSrgb(unlitRgb) ;
-    outColor = vec4(baseRgb, baseAlpha) ;
+    // UI draws (images, icons, glyphs) go through this path with alpha mode
+    // 0 and rely on texture alpha for blending; opaque glTF unlit materials
+    // use opaque pipelines, where the written alpha is not blended.
+    outColor = vec4(baseRgb, alphaMode == 0u ? clamp(rawAlpha, 0.0, 1.0) : baseAlpha) ;
     return ;
   }
 
