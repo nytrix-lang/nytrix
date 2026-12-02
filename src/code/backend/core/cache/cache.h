@@ -62,6 +62,12 @@ bool ny_jit_native_cache_load(const char *so_path, void **out_handle,
 bool ny_jit_native_cache_save(const char *so_path, LLVMModuleRef module,
                               int opt_level, const char *const *link_libs,
                               size_t link_count);
+bool ny_jit_native_cache_save_ex(const char *so_path, LLVMModuleRef module,
+                                 int opt_level, int opt_loops,
+                                 const char *opt_pipeline,
+                                 bool run_opt_in_partitions,
+                                 const char *const *link_libs,
+                                 size_t link_count);
 
 /* Stencil-native cache: persist in-memory JIT code as a minimal ELF .so.
  * The key includes source, optimization level, backend, and native tier so

@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, debug_stage)
+module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
 use core
 use core.mem
 use core.math
@@ -114,9 +114,16 @@ fn _allow_headless_surface() bool { common.env_truthy("NYTRIX_VK_ALLOW_HEADLESS"
 
 fn _same_int_value(int a, int b) bool { a == b }
 mut _vk_headless_bench_skip_default_mvp = -1
+mut bool _vk_skip_default_mvp_runtime = false
 mut _cfg_present_policy = ""
 
+fn set_skip_default_mvp(bool on) bool {
+   _vk_skip_default_mvp_runtime = on
+   on
+}
+
 fn _skip_default_mvp_this_frame() bool {
+   if _vk_skip_default_mvp_runtime { return true }
    if _vk_headless_bench_skip_default_mvp != -1 { return _vk_headless_bench_skip_default_mvp == 1 }
    _vk_headless_bench_skip_default_mvp = (common.env_truthy("NY_UI_BENCH") && common.env_truthy("NY_UI_HEADLESS")) ? 1 : 0
    _vk_headless_bench_skip_default_mvp == 1
@@ -556,14 +563,27 @@ mut _vk_debug_stage = ""
 mut int _vk_stage_trace_gen = 0
 mut bool _vk_stage_trace_on = false
 
-fn _vk_stage(str stage) bool {
-   _vk_debug_stage = stage
+mut int _vk_env_cache_gen = -1
+mut int _vk_frame_sleep_ms_cached = 0
+mut bool _vk_trace_proc_cached = false
+
+fn _vk_refresh_frame_env_cache() {
    def int gen = ui_profile.env_generation()
-   if _vk_stage_trace_gen != gen {
-      _vk_stage_trace_on = ui_profile.env_truthy_cached("NY_VK_STAGE_TRACE")
-      _vk_stage_trace_gen = gen
-   }
-   if _vk_stage_trace_on { ui_profile.print_text("[gfx:vulkan:stage] " + _vk_debug_stage) }
+   if _vk_env_cache_gen == gen { return }
+   _vk_env_cache_gen = gen
+   _vk_stage_trace_gen = gen
+   _vk_stage_trace_on = ui_profile.env_truthy_cached("NY_VK_STAGE_TRACE")
+   _vk_profile_gen = gen
+   _vk_profile_on = ui_profile.env_truthy_cached("NY_VK_PROFILE_TRACE")
+   _vk_frame_sleep_ms_cached = ui_profile.env_present_cached("NY_VK_FRAME_SLEEP_MS") ? ui_profile.env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) : 0
+   _vk_trace_proc_cached = ui_profile.trace_process_enabled()
+}
+
+@inline
+fn _vk_stage(str stage) bool {
+   if !_vk_stage_trace_on { return true }
+   _vk_debug_stage = stage
+   ui_profile.print_text("[gfx:vulkan:stage] " + _vk_debug_stage)
    true
 }
 
@@ -1660,6 +1680,18 @@ fn draw_part0_flat_state_no_restore(?ptr slab_ptr) int {
    drawn
 }
 
+mut int _direct_part0_last_slab = 0
+
+fn draw_part0_flat_direct(?ptr slab_ptr) int {
+   "Ultra-fast draw for a pre-bound static 1-part scene with zero matrix snapshot/restore."
+   if !slab_ptr { return 0 }
+   if int(slab_ptr) != _direct_part0_last_slab || _model_dirty {
+      _sync_flat_part_model_composed(slab_ptr, _current_model)
+      _direct_part0_last_slab = int(slab_ptr)
+   }
+   _draw_flat_part_buffers(slab_ptr)
+}
+
 fn _draw_part_flat_base_no_restore(?ptr base) int {
    if !_handle_ok(_current_frame_cb) || !_handle_ok(_pipeline_layout) || !_handle_ok(_current_model) { return 0 }
    if !_flat_part_active(base) { return 0 }
@@ -2050,8 +2082,9 @@ fn _vk_begin_frame_record_commands(bool _deep_on, bool has_surface) bool {
 
 fn begin_frame() bool {
    "Prepares the renderer for a new frame(sync, acquire image, begin recording)."
+   _vk_refresh_frame_env_cache()
    _vk_stage("begin.enter")
-   def _prof_on = _vk_profile_enabled()
+   def _prof_on = _vk_profile_on
    def _t_begin = _prof_on ? ticks() : 0
    def _profile_frame = _total_frames + 1
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
@@ -2098,7 +2131,7 @@ fn begin_frame() bool {
    if _command_buffers_count < 1 { ui_profile.print_text("[begin_frame] FAIL: no command buffers allocated") return false }
    if !_vk_frame_targets_ready(has_surface) { ui_profile.print_text("[begin_frame] FAIL: frame targets unavailable") return false }
    _vk_stage("begin.resize")
-   if !_vk_begin_frame_prepare_swapchain(has_surface) { return false }
+   if (_swapchain_recreate_pending || has_surface) && !_vk_begin_frame_prepare_swapchain(has_surface) { return false }
    _vk_stage("begin.reset")
    vk_state.set_frame_open(false)
    _active_scene_color_tex_id = -1
@@ -3536,7 +3569,7 @@ fn _vk_end_frame_present_image(bool backend_is_win32, bool _deep_on) bool {
 }
 
 fn _end_frame_internal(bool present) bool {
-   def _prof_on = _vk_profile_enabled()
+   def _prof_on = _vk_profile_on
    def _t_end = _prof_on ? ticks() : 0
    def _profile_frame = _total_frames
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
@@ -3544,14 +3577,14 @@ fn _end_frame_internal(bool present) bool {
    if !vk_state.frame_open() { return false }
    def has_surface = _has_valid_surface_fast()
    def backend_is_win32 = has_surface && _backend_is_win32_fast()
-   if !_vk_frame_targets_ready(has_surface) { return false }
+   if !_handles_valid && !_vk_frame_targets_ready(has_surface) { return false }
    def _t_flush = _deep_on ? ticks() : 0
-   _flush()
+   if _vertex_offset != _last_flush_offset { _flush() }
    if _deep_on { _vk_deep_end_flush_ms = ui_profile.elapsed_ms(_t_flush) }
    def cb = load64(_cmd_bufs_slab, _current_frame * 8)
    cmd_end_render_pass(cb)
    if _offscreen_draw_enabled() && !_record_draw_image_to_swapchain(cb, has_surface) { return false }
-   if !_vk_end_frame_record_capture(cb, has_surface) { return false }
+   if _capture_request && !_vk_end_frame_record_capture(cb, has_surface) { return false }
    if _vk_markers_enabled {
       vk_debug_marker_end(cb)
       vk_debug_marker_end(cb)
@@ -3604,13 +3637,11 @@ fn _end_frame_internal(bool present) bool {
    if _deep_on { _vk_deep_end_submit_ms = ui_profile.elapsed_ms(_t_submit) }
    if _vk_debug_basic == 1 { ui_profile.print_text("[gfx:vulkan] end_frame after submit result=" + to_str(sub_res)) }
    if sub_res != 0 { return false }
-   if !_vk_end_frame_download_capture(has_surface) { return false }
+   if _capture_request && !_vk_end_frame_download_capture(has_surface) { return false }
    if present && has_surface && _swapchain != 0 {
       if !_vk_end_frame_present_image(backend_is_win32, _deep_on) { return false }
    }
-   def frame_sleep_default = 0
-   def frame_sleep_ms = ui_profile.env_present_cached("NY_VK_FRAME_SLEEP_MS") ? ui_profile.env_int_cached("NY_VK_FRAME_SLEEP_MS", 0, 0, 64) : frame_sleep_default
-   if frame_sleep_ms > 0 { msleep(frame_sleep_ms) }
+   if _vk_frame_sleep_ms_cached > 0 { msleep(_vk_frame_sleep_ms_cached) }
    vk_state.publish_frame_draw_stats()
    _last_flush_total = _flush_total
    _last_pipeline_bind_count = _pipeline_bind_count
@@ -3629,7 +3660,7 @@ fn _end_frame_internal(bool present) bool {
    _last_frame_flush_cpu_us = _frame_flush_cpu_us
    _last_frame_sync_pc_cpu_us = _frame_sync_pc_cpu_us
    if _deep_on { _vk_deep_end_total_ms = ui_profile.elapsed_ms(_t_end_deep) }
-   if ui_profile.trace_process_enabled() {
+   if _vk_trace_proc_cached {
       mut proc_every_frames = ui_profile.env_int_cached("NY_TRACE_PROC_EVERY_FRAMES", 120, 1, 1000000)
       if !common.env_present("NY_TRACE_PROC_EVERY_FRAMES") && common.env_present("NY_TRACE") {
          def tm = common.env_lower("NY_TRACE")
@@ -4469,10 +4500,29 @@ fn _pick_physical_device() bool {
       free(c_ptr, p_ptr)
       return false
    }
-   _physical_device = load64(p_ptr, 0)
    mut props = _renderer_alloc(1024)
-   get_physical_device_properties(_physical_device, props)
-   def device_name = text.cstr_to_str(props, 20)
+   mut best_dev = load64(p_ptr, 0)
+   mut best_score = -1
+   mut best_name = ""
+   mut di = 0
+   while di < count {
+      def cand = load64(p_ptr, di * 8)
+      get_physical_device_properties(cand, props)
+      def dtype = load32(props, 16)
+      mut score = 1
+      if dtype == 2 { score = 4 }
+      elif dtype == 1 { score = 3 }
+      elif dtype == 3 { score = 2 }
+      elif dtype == 4 { score = 0 }
+      if score > best_score {
+         best_score = score
+         best_dev = cand
+         best_name = text.cstr_to_str(props, 20)
+      }
+      di += 1
+   }
+   _physical_device = best_dev
+   def device_name = best_name
    if vk_state._debug_gfx_enabled {
       def rawp = _renderer_alloc(8)
       store64(rawp, _physical_device, 0)
@@ -4901,10 +4951,11 @@ fn _vk_create_headless_swapchain(any win) bool {
    _swapchain_extent_w, _swapchain_extent_h = 400, 300
    if win { _swapchain_extent_w, _swapchain_extent_h = win.get("w", 400), win.get("h", 300) }
    _swapchain_format = 37
-   _swapchain_image_count = 3
+   def img_cnt = _frames_in_flight()
+   _swapchain_image_count = img_cnt
    _swapchain_images = []
    mut i = 0
-   while i < 3 {
+   while i < img_cnt {
       def img = _create_headless_image(_swapchain_extent_w, _swapchain_extent_h)
       if img == 0 {
          if vk_state._debug_gfx_enabled { ui_profile.print_text("[gfx:vulkan] headless image creation failed index=" + to_str(i)) }

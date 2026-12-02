@@ -690,12 +690,26 @@ fn gid() int {
    __getgid()
 }
 
+fn _fd_file_size_hint(int fd) int {
+   #linux {
+      mut int sys_lseek = 8
+      #aarch64 { sys_lseek = 62 } #elif arm { sys_lseek = 19 } #endif
+      def int end_pos = syscall(sys_lseek, fd, 0, 2, 0, 0, 0)
+      if end_pos > 0 {
+         def _ = syscall(sys_lseek, fd, 0, 0, 0, 0, 0)
+         return end_pos
+      }
+   } #endif
+   0
+}
+
 fn file_read(str path) Result<str, int> {
    "Reads the whole file at `path`; returns `ok(content_string)` or `err(errno_like_code)`."
    def p = ospath.normalize(path)
    def int fd = _open_raw_with_retry(p, 0, 0)
    if fd < 0 { return err(__tag(fd)) }
-   mut int cap = 4096
+   def int sz_hint = _fd_file_size_hint(fd)
+   mut int cap = (sz_hint > 0) ? (sz_hint + 1) : 65536
    ;; The returned value must own a Nytrix length sidecar. A raw malloc buffer
    ;; cannot become a string by __init_str_raw, which only retags managed data.
    mut any base = bytes_new_raw(cap)
@@ -704,38 +718,32 @@ fn file_read(str path) Result<str, int> {
       return err(__tag(-1))
    }
    mut ptr buf = base
-   def ptr tmp = malloc(4096)
-   if tmp == 0 {
-      sys_close_quiet(fd)
-      return err(__tag(-1))
-   }
    mut int tlen = 0
-   mut int count = __read_fd_raw(fd, tmp, 4096)
-   while count != 0 {
-      if count < 0 {
-         free(tmp)
-         sys_close_quiet(fd)
-         return err(__tag(count))
-      }
-      if count == 0 { break }
-      if tlen + count >= cap {
-         while tlen + count >= cap { cap = cap * 2 }
-         def any nbase = bytes_new_raw(cap)
+   while true {
+      if tlen + 1 >= cap {
+         mut int next_cap = cap * 2
+         if next_cap < tlen + 65536 { next_cap = tlen + 65536 }
+         def any nbase = bytes_new_raw(next_cap)
          if nbase == 0 {
-            free(tmp)
             sys_close_quiet(fd)
             return err(__tag(-1))
          }
          mut ptr nbuf = nbase
-         __copy_mem(nbuf, buf, tlen)
+         if tlen > 0 { __copy_mem(nbuf, buf, tlen) }
          base = nbase
          buf = nbuf
+         cap = next_cap
       }
-      __copy_mem(ptr_add(buf, tlen), tmp, count)
+      mut int want = cap - tlen - 1
+      if want > 4194304 { want = 4194304 }
+      def int count = __read_fd_raw(fd, ptr_add(buf, tlen), want)
+      if count < 0 {
+         sys_close_quiet(fd)
+         return err(__tag(count))
+      }
+      if count == 0 { break }
       tlen = tlen + count
-      count = __read_fd_raw(fd, tmp, 4096)
    }
-   free(tmp)
    store8(buf, 0, tlen)
    sys_close_quiet(fd)
    def str final = init_str(buf, tlen)

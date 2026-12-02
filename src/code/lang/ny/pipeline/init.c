@@ -2818,64 +2818,6 @@ int ny_pipeline_run(ny_options *opt) {
       }
     }
   }
-#ifndef _WIN32
-  /*
-   * Stencil cache early check: skip parse/semantic/lower when a cached
-   * self-contained .so already exists for this source+opt_level.
-   */
-  if (ny_env_enabled_default_on("NYTRIX_STENCIL_CACHE") && opt->native_only &&
-      !opt->strict_types && !opt->emit_ir_path && !opt->emit_only &&
-      !opt->dump_tokens && !opt->dump_ast && !opt->expand && !opt->dump_llvm &&
-      !opt->emit_bc_path && !opt->dump_on_error && !opt->dump_diagnose &&
-      !opt->vm_disasm && !opt->mixed_disasm && !opt->native_dump_ir) {
-    char *stencil_path = ny_pipeline_native_cache_path(source, opt);
-    if (stencil_path) {
-      nyr_jit_image_t cached_image = {0};
-      char cache_err[256] = {0};
-      if (nyr_jit_cache_load(stencil_path, ny_pipeline_runtime_services_get(),
-                             &cached_image, cache_err, sizeof(cache_err))) {
-        ny_tick_t t_run = opt->do_timing ? ny_ticks_now() : 0;
-        ny_native_jit_call_t call = {
-            .entry = __extension__ (int64_t (*)(void))cached_image.entry,
-        };
-        int rc =
-            ny_safe_run_requested(&opt->safe_run)
-                ? ny_safe_run_call(&opt->safe_run, ny_native_jit_safe_child,
-                                   &call, parse_name)
-                : ny_native_jit_safe_child(&call);
-        if (opt->do_timing) {
-          fprintf(stderr, "JIT Compile: 0.0000s (cached native image)\n");
-          fprintf(stderr, "JIT Run:     %.6fs\n", ny_ticks_elapsed_sec(t_run));
-        }
-        if (ny_env_enabled("NYTRIX_TRACE_CACHE"))
-          fprintf(stderr, "native image cache hit: %s.obj\n", stencil_path);
-        nyr_jit_image_free(&cached_image);
-        free(stencil_path);
-        exit_code = rc;
-        goto exit_success;
-      }
-      void *cached_handle = NULL;
-      void (*cached_entry)(void) = NULL;
-      if (ny_jit_stencil_cache_load(stencil_path, &cached_handle,
-                                    &cached_entry)) {
-        ny_native_jit_call_t call = {
-            .entry = (int64_t (*)(void))cached_entry,
-        };
-        int rc = ny_safe_run_requested(&opt->safe_run)
-                     ? ny_safe_run_call(&opt->safe_run,
-                                        ny_native_jit_safe_child, &call,
-                                        opt->input_file ? opt->input_file
-                                                        : "native JIT workload")
-                     : ny_native_jit_safe_child(&call);
-        dlclose(cached_handle);
-        free(stencil_path);
-        exit_code = rc;
-        goto exit_success;
-      }
-      free(stencil_path);
-    }
-  }
-#endif
   if (opt->dump_tokens) {
     /*
      * Compact one-flow token dump: `line:col kind 'lexeme'` packed per
@@ -3180,6 +3122,78 @@ int ny_pipeline_run(ny_options *opt) {
     exit_code = 1;
     goto exit_success;
   }
+#ifndef _WIN32
+  /*
+   * Restore cached native code after parsing so source and CLI link
+   * directives are available before resolving foreign call relocations.
+   */
+  if (ny_env_enabled_default_on("NYTRIX_STENCIL_CACHE") && opt->native_only &&
+      !opt->strict_types && !opt->emit_ir_path && !opt->emit_only &&
+      !opt->dump_tokens && !opt->dump_ast && !opt->expand && !opt->dump_llvm &&
+      !opt->emit_bc_path && !opt->dump_on_error && !opt->dump_diagnose &&
+      !opt->vm_disasm && !opt->mixed_disasm && !opt->native_dump_ir) {
+    char *stencil_path = ny_pipeline_native_cache_path(source, opt);
+    if (stencil_path) {
+      char object_path[4096];
+      int len =
+          snprintf(object_path, sizeof(object_path), "%s.obj", stencil_path);
+      bool have_object = len > 0 && (size_t)len < sizeof(object_path) &&
+                         ny_access(object_path, R_OK) == 0;
+      bool have_shared = ny_access(stencil_path, R_OK) == 0;
+      if (have_object || have_shared)
+        ny_pipeline_load_jit_links(&prog, opt);
+      nyr_jit_image_t cached_image = {0};
+      char cache_err[256] = {0};
+      if (have_object &&
+          nyr_jit_cache_load(stencil_path, ny_pipeline_runtime_services_get(),
+                             &cached_image, cache_err, sizeof(cache_err))) {
+        if (show_progress)
+          ny_progress_finish();
+        if (opt->do_timing)
+          fprintf(stderr, "JIT Compile: 0.0000s (cached native image)\n");
+        if (ny_env_enabled("NYTRIX_TRACE_CACHE"))
+          fprintf(stderr, "native image cache hit: %s.obj\n", stencil_path);
+        ny_tick_t t_run = opt->do_timing ? ny_ticks_now() : 0;
+        ny_native_jit_call_t call = {
+            .entry = __extension__ (int64_t (*)(void))cached_image.entry,
+        };
+        int rc =
+            ny_safe_run_requested(&opt->safe_run)
+                ? ny_safe_run_call(&opt->safe_run, ny_native_jit_safe_child,
+                                   &call, parse_name)
+                : ny_native_jit_safe_child(&call);
+        if (opt->do_timing)
+          fprintf(stderr, "JIT Run:     %.6fs\n", ny_ticks_elapsed_sec(t_run));
+        nyr_jit_image_free(&cached_image);
+        free(stencil_path);
+        exit_code = rc;
+        goto exit_success;
+      }
+      void *cached_handle = NULL;
+      void (*cached_entry)(void) = NULL;
+      if (have_shared &&
+          ny_jit_stencil_cache_load(stencil_path, &cached_handle,
+                                    &cached_entry)) {
+        if (show_progress)
+          ny_progress_finish();
+        ny_native_jit_call_t call = {
+            .entry = (int64_t (*)(void))cached_entry,
+        };
+        int rc = ny_safe_run_requested(&opt->safe_run)
+                     ? ny_safe_run_call(&opt->safe_run,
+                                        ny_native_jit_safe_child, &call,
+                                        opt->input_file ? opt->input_file
+                                                        : "native JIT workload")
+                     : ny_native_jit_safe_child(&call);
+        dlclose(cached_handle);
+        free(stencil_path);
+        exit_code = rc;
+        goto exit_success;
+      }
+      free(stencil_path);
+    }
+  }
+#endif
   if (ny_pipe_check_member_splices(&prog)) {
     ny_stage_maybe_emit_errors(opt, NY_STOP_AFTER_PARSE, parse_name,
                                "parse failed", 1);
@@ -4092,13 +4106,47 @@ int ny_pipeline_run(ny_options *opt) {
       exit_code = 1;
       goto exit_success;
     }
-    progress_node = ny_progress_task_begin("optimize", 1);
-    ny_llvm_optimize_module(cg.module, eff_opt, opt->opt_loops,
-                            opt->opt_pipeline);
-    ny_progress_task_end(progress_node);
-    ny_trace_ir_stats("post_opt", cg.module);
-    if (opt->do_timing && (opt->opt_level > 0 || opt->opt_pipeline))
-      fprintf(stderr, "Optimization: %.4fs\n", ny_ticks_elapsed_sec(t_opt));
+    bool fused_parallel_native_done = false;
+#ifndef _WIN32
+    if (opt->run_jit && write_compile_caches && native_cache_file &&
+        !native_cache_entry &&
+        ny_env_enabled_default_on("NYTRIX_JIT_NATIVE_CACHE") &&
+        ny_env_enabled_default_on("NYTRIX_PARALLEL_CODEGEN") &&
+        !opt->emit_ir_path && !opt->emit_bc_path && !opt->emit_asm_path &&
+        !opt->dump_llvm && !opt->dump_funcs &&
+        !(opt->sanitize && *opt->sanitize) &&
+        opt->stop_after == NY_STOP_AFTER_NONE &&
+        !(opt->emit_artifact_path || opt->emit_shapes)) {
+      progress_node = ny_progress_task_begin("parallel opt+emit", 1);
+      ny_tick_t t_fused = opt->do_timing ? ny_ticks_now() : 0;
+      ny_jit_canonicalize_internal_calls(cg.module);
+      bool saved = ny_jit_native_cache_save_ex(
+          native_cache_file, cg.module, eff_opt, opt->opt_loops,
+          opt->opt_pipeline, true, (const char *const *)cg.links.data,
+          cg.links.len);
+      if (saved && ny_jit_native_cache_load(native_cache_file,
+                                            &native_cache_handle,
+                                            &native_cache_entry)) {
+        fused_parallel_native_done = true;
+        if (opt->verbose || ny_env_enabled("NYTRIX_TRACE_CACHE"))
+          fprintf(stderr, "JIT parallel native cache saved & loaded: %s\n",
+                  native_cache_file);
+      }
+      ny_progress_task_end(progress_node);
+      if (fused_parallel_native_done) {
+        maybe_log_phase_time(opt->do_timing, "Parallel Opt+Emit:", t_fused);
+      }
+    }
+#endif
+    if (!fused_parallel_native_done) {
+      progress_node = ny_progress_task_begin("optimize", 1);
+      ny_llvm_optimize_module(cg.module, eff_opt, opt->opt_loops,
+                              opt->opt_pipeline);
+      ny_progress_task_end(progress_node);
+      ny_trace_ir_stats("post_opt", cg.module);
+      if (opt->do_timing && (opt->opt_level > 0 || opt->opt_pipeline))
+        fprintf(stderr, "Optimization: %.4fs\n", ny_ticks_elapsed_sec(t_opt));
+    }
     if (opt->sanitize && *opt->sanitize && !sanitize_before_opt) {
       NY_LOG_V2("Applying sanitizer instrumentation: %s\n", opt->sanitize);
       if (!ny_llvm_apply_sanitize(cg.module, opt->sanitize)) {
@@ -4133,7 +4181,7 @@ int ny_pipeline_run(ny_options *opt) {
       goto exit_success;
     }
   }
-  if (write_compile_caches && jit_cache_file) {
+  if (write_compile_caches && jit_cache_file && !native_cache_entry) {
 #ifndef _WIN32
     ny_pipeline_promote_jit_cache(opt, native_cache_file, &cg);
     if (native_cache_file && !native_cache_entry &&

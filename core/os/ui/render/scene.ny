@@ -11,7 +11,7 @@ module core.os.ui.render.scene(
    scene_edit_scale, scene_has_edit_transform, scene_edit_transform_matrix_into,
    scene_active_model_matrix_into, scene_fit_transform_into,
    scene_drag_begin_state, scene_drag_pixel_scale, scene_drag_camera_basis, scene_drag_apply,
-   scene_fast_draw, scene_fast_color_reuse_ready, scene_fast_reset,
+   scene_fast_draw, scene_fast_color_reuse_ready, scene_fast_single_opaque_slab, scene_fast_reset,
    first_ready, mode_flags, scene_material_info,
    base_pair, scene_fallbacks, apply_overrides, scene_override_pair, normalize_pair,
    generated_plan, background_requested,
@@ -8448,9 +8448,22 @@ fn _scene_fast_group_deform_active(any group) bool {
    ui_profile.env_toggle_cached("NY_GLTF_AUTOPLAY", true)
 }
 
+mut int _scene_fast_trace_gen = -1
+mut bool _scene_fast_trace_cached = false
+
+fn _scene_fast_trace_on() bool {
+   def int gen = ui_profile.env_generation()
+   if _scene_fast_trace_gen != gen {
+      _scene_fast_trace_gen = gen
+      _scene_fast_trace_cached = ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE")
+   }
+   _scene_fast_trace_cached
+}
+
 fn scene_fast_draw(any group, any model_matrix, bool log_enabled=false) bool {
    "Draws a cached static GPU scene when compatible."
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] enter") }
+   def bool trace_fast = _scene_fast_trace_on()
+   if trace_fast { ui_profile.print_text("[scene:fast] enter") }
    if !is_dict(group) { return false }
    if _scene_fast_group_deform_active(group) { return _scene_fast_draw_generic(group, model_matrix) }
    ;; Transform edits can move a fitted scene far from its cached packed/cull
@@ -8458,20 +8471,20 @@ fn scene_fast_draw(any group, any model_matrix, bool log_enabled=false) bool {
    ;; material state are refreshed together instead of reusing a stale slab.
    if scene_has_edit_transform(group) { return _scene_fast_draw_generic(group, model_matrix) }
    if !render.renderer_packed_scene_supported() {
-      if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] packed unsupported") }
+      if trace_fast { ui_profile.print_text("[scene:fast] packed unsupported") }
       return _scene_fast_draw_generic(group, model_matrix)
    }
    if !_scene_fast_group_has_packed_state(group) {
-      if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] no packed state") }
+      if trace_fast { ui_profile.print_text("[scene:fast] no packed state") }
       return _scene_fast_draw_generic(group, model_matrix)
    }
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] refresh") }
+   if trace_fast { ui_profile.print_text("[scene:fast] refresh") }
    if !_scene_fast_refresh_cache(group, log_enabled) {
       if log_enabled { ui_profile.print_text("[scene:fast] unsupported") }
-      if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] refresh unsupported -> generic") }
+      if trace_fast { ui_profile.print_text("[scene:fast] refresh unsupported -> generic") }
       return _scene_fast_draw_generic(group, model_matrix)
    }
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] ready=" + to_str(_scene_fast_gpu_ready) + " count=" + to_str(_scene_fast_gpu_count) + " slab=" + to_str(_scene_fast_gpu_slab)) }
+   if trace_fast { ui_profile.print_text("[scene:fast] ready=" + to_str(_scene_fast_gpu_ready) + " count=" + to_str(_scene_fast_gpu_count) + " slab=" + to_str(_scene_fast_gpu_slab)) }
    if !_scene_fast_gpu_ready {
       if log_enabled {
          ui_profile.print_text("[scene:fast] not-ready slab=" + to_str(_scene_fast_gpu_slab != 0) +
@@ -8479,13 +8492,19 @@ fn scene_fast_draw(any group, any model_matrix, bool log_enabled=false) bool {
       }
       return _scene_fast_draw_generic(group, model_matrix)
    }
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] bind") }
+   if trace_fast { ui_profile.print_text("[scene:fast] bind") }
    _scene_fast_bind_state(model_matrix)
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] packed draw") }
+   if trace_fast { ui_profile.print_text("[scene:fast] packed draw") }
    def ok = _scene_fast_gpu_single_opaque ? _scene_fast_draw_single_opaque() : _scene_fast_draw_multi_static_ranges()
    _scene_fast_restore_state_after_draw()
-   if ui_profile.env_truthy_cached("NY_SCENE_FAST_TRACE") { ui_profile.print_text("[scene:fast] packed ok=" + to_str(ok)) }
+   if trace_fast { ui_profile.print_text("[scene:fast] packed ok=" + to_str(ok)) }
    ok ? true : _scene_fast_draw_generic(group, model_matrix)
+}
+
+fn scene_fast_single_opaque_slab(any group) int {
+   "Returns the packed GPU part-0 slab pointer when the cached scene is a single static opaque part."
+   if !scene_fast_color_reuse_ready(group) || scene_has_edit_transform(group) { return 0 }
+   _scene_fast_gpu_ready ? int(_scene_fast_gpu_slab) : 0
 }
 
 fn scene_fast_color_reuse_ready(any group) bool {

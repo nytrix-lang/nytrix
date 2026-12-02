@@ -136,6 +136,14 @@ static void ny_pipeline_load_link(const char *library, void *ctx) {
   (void)ny_jit_load_library(library);
 }
 
+void ny_pipeline_load_jit_links(const program_t *program,
+                                const ny_options *options) {
+  for (size_t i = 0; i < options->link_libs.len; ++i)
+    (void)ny_jit_load_library(options->link_libs.data[i]);
+  ny_pipeline_visit_program_links_for_options(program, options,
+                                              ny_pipeline_load_link, NULL);
+}
+
 bool ny_pipeline_jit_compile(const program_t *program,
                              const ny_options *options, nyr_jit_image_t *image,
                              char *err, size_t err_len) {
@@ -160,10 +168,7 @@ bool ny_pipeline_jit_compile(const program_t *program,
     return false;
   }
 
-  for (size_t i = 0; i < options->link_libs.len; ++i)
-    (void)ny_jit_load_library(options->link_libs.data[i]);
-  ny_pipeline_visit_program_links_for_options(program, options,
-                                              ny_pipeline_load_link, NULL);
+  ny_pipeline_load_jit_links(program, options);
 
   char *cache_path = NULL;
 #ifndef _WIN32
