@@ -4590,7 +4590,7 @@ fn _prepare_static_world_visual_fast() bool {
       return false
    }
    def proof_sky = _proof_dump_active() && ui_profile.env_truthy_cached("NY_UI_PROOF_SKYBOX")
-   if (skybox_enabled || proof_sky) && skybox_tex_id < 0 && !_ensure_visible_skybox_ready() {
+   if (skybox_enabled || proof_sky) && skybox_tex_id < 0 && !_world_ensure_scene_env_ready() {
       return false
    }
    _static_world_draw_sky = (skybox_enabled || proof_sky) && skybox_tex_id >= 0
@@ -4801,10 +4801,12 @@ fn _idle_opts(gui_now_frame, want_auto_capture=false) dict {
 }
 
 fn note_full_draw(gui_now_frame, want_auto_capture=false) {
+   if !gui_now_frame { return }
    ui_idle.note_full_draw(_idle_opts(gui_now_frame, want_auto_capture))
 }
 
 fn try_present(gui_now_frame, want_auto_capture=false) bool {
+   if !gui_now_frame { return false }
    if !ui_idle.try_present(_idle_opts(gui_now_frame, want_auto_capture)) { return false }
    _last_world_ms = 0.0
    _last_ui_ms = 0.0
@@ -5127,7 +5129,7 @@ fn _startup_init_window_runtime() {
    mut stage_t0 = ticks()
    _setup_window()
    _startup_trace("window", stage_t0)
-   if _chrome_visible() {
+   if _chrome_visible() && (!ui_profile.headless_enabled() || _gui_enabled_now() || _term_open || APP_STATS) {
       _dbg_ui("[ui] startup: init fonts")
       stage_t0 = ticks()
       _init_fonts()
@@ -6374,14 +6376,33 @@ fn _sync_projection_from_camera() {
 }
 
 fn _app_update_simulation(dt, bench, prep_gui, gui_nav_blocking, trace, deep_trace) {
-   def prev_cam = _camera_state_snapshot()
+   def f64 p_px = _cam_px
+   def f64 p_py = _cam_py
+   def f64 p_pz = _cam_pz
+   def f64 p_vx = _vx
+   def f64 p_vy = _vy
+   def f64 p_vz = _vz
+   def f64 p_yaw = _h_yaw
+   def f64 p_pch = _h_pch
+   def f64 p_tyaw = _target_yaw
+   def f64 p_tpch = _target_pch
+   def f64 p_sdx = _spdx
+   def f64 p_sdy = _spdy
+   def f64 p_sdz = _spd_z
+   def f64 p_fov = _cam_fov
    def t_sim0 = (trace && deep_trace) ? ticks() : 0
    if !_term_open && !bench {
       _ui_set_update_stage("camera.sim")
       _app_simulate_camera_frame(dt, prep_gui, gui_nav_blocking)
    }
    _ui_set_update_stage("camera.changed")
-   def cam_dirty = _camera_state_changed(prev_cam)
+   def cam_dirty =
+      _cam_px != p_px || _cam_py != p_py || _cam_pz != p_pz ||
+      _vx != p_vx || _vy != p_vy || _vz != p_vz ||
+      _h_yaw != p_yaw || _h_pch != p_pch ||
+      _target_yaw != p_tyaw || _target_pch != p_tpch ||
+      _spdx != p_sdx || _spdy != p_sdy || _spd_z != p_sdz ||
+      _cam_fov != p_fov
    if cam_dirty {
       _ui_set_update_stage("camera.sync")
       _sync_camera_state_to_arrays()
@@ -6498,6 +6519,8 @@ fn _start_sky_prefetch() bool {
    ;; probes crashed intermittently with it running beside the boot load.
    if ui_profile.env_truthy_cached("NY_UI_DISABLE_ENV") || ui_profile.env_lower_cached("NY_UI_RENDER_BACKEND") == "mock" ||
       ui_profile.env_trim_cached("NY_UI_BOOT_SCENE").len > 0 { return false }
+   def sky_path = ui_assets.skybox_resolve_source_path("")
+   if sky_path.len > 0 && gfx.texture_disk_cache_ready(sky_path, 37, false, 1, 10497, 33071) { return false }
    _sky_prefetch_thread = int(thread_spawn(_sky_prefetch_worker))
    _sky_prefetch_thread != 0
 }
@@ -7099,15 +7122,15 @@ fn _fast_view_pump_events() bool {
 }
 
 fn _ui_fast_view_enabled() bool {
-   if !_app_win || ui_profile.headless_enabled() || ui_profile.nosurface_enabled() { return false }
-   if !ui_profile.ui_bench_enabled() || _timeout_ns <= 0 { return false }
+   if !_app_win { return false }
    if _auto_dump_enabled == 1 || _batch_dump_enabled() || _gui_dump_suite_active { return false }
+   if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") || ui_profile.trace_enabled() { return false }
    if _term_open || _gui_enabled_now() || _gui_probe_mode_enabled() { return false }
    if !is_dict(active_scene) || !show_scene || _scene_load_async_active() { return false }
-   if _anim_enabled { return false }
-   if (_anim_count > 0 || is_dict(_anim_gltf_data)) && !_scene_static_pose_gpu_ready() && !_scene_deform_idle_ready() { return false }
+   if _anim_enabled || _scene_deform_blocks_static() { return false }
    if !_ui_static_world_fast_enabled() { return false }
-   !_ui_view_input_active()
+   if total_frames > 0 && _ui_view_input_active() { return false }
+   true
 }
 
 fn _bench_reset_runtime(int t0) {
@@ -7381,10 +7404,14 @@ fn _run_fast_view_loop() bool {
    }
    _bench_reset_runtime(ticks())
    def view_start_t = start_t
+   def prep_t0 = ticks()
    mut static_visual_fast = _prepare_static_world_visual_fast()
+   def prep_ms = float(ticks() - prep_t0) / 1000000.0
    if _fps_log_enabled == 1 {
-      def _discard_95 = ui_profile.print_text("[fast-view] static_visual=" + to_str(static_visual_fast))
+      def _discard_95 = ui_profile.print_text("[fast-view] static_visual=" + to_str(static_visual_fast) + " prep_ms=" + to_str(prep_ms))
    }
+   def loop_start_t = ticks()
+   start_t = loop_start_t
    if !static_visual_fast {
       def _discard_96 = _ui_update_projection_fast()
       gfx.set_view_proj(M_VP)
@@ -7398,25 +7425,35 @@ fn _run_fast_view_loop() bool {
    _render_dt = dt
    _render_phase = phase
    _render_set_frame_time_sec(_frame_time_accum)
+   def is_headless = ui_profile.headless_enabled()
+   def show_overlay = APP_STATS && !is_headless
    mut static_reuse_latched = false
+   mut int direct_part0_slab = 0
+   mut int fv_begin_ns = 0
+   mut int fv_draw_ns = 0
+   mut int fv_end_ns = 0
+   gfx.set_skip_default_mvp(true)
    while true {
       if (frame_iter & 255) == 0 {
          def now = ticks()
-         def deadline = (_timeout_ns > 500000000) ? (_timeout_ns - 300000000) : _timeout_ns
-         if _timeout_ns > 0 && (now - start_t) >= deadline {
+         if _timeout_ns > 0 && (now - start_t) >= _timeout_ns {
             break
          }
       }
-      def fast_ok = _fast_view_pump_events()
-      if should_close(_app_win) {
-         break
-      }
-      if !fast_ok || !_ui_fast_view_enabled() {
-         return false
+      if !is_headless && (frame_iter & 31) == 0 {
+         def fast_ok = _fast_view_pump_events()
+         if should_close(_app_win) {
+            break
+         }
+         if !fast_ok || !_ui_fast_view_enabled() {
+            gfx.set_skip_default_mvp(false)
+            return false
+         }
       }
       def proj_was_dirty = _proj_dirty
       if proj_was_dirty {
          def _discard_97 = _ui_update_projection_fast()
+         direct_part0_slab = 0
       }
       if proj_was_dirty || frame_iter == 0 {
          gfx.set_view_proj(M_VP)
@@ -7438,35 +7475,56 @@ fn _run_fast_view_loop() bool {
          if load_color {
             _render_set_next_frame_load_color(true)
          }
+         def t0 = (_fps_log_enabled == 1) ? ticks() : 0
          if gfx.begin_frame() {
-            if !_static_world_skip_draw_now(load_color) {
+            def t1 = (_fps_log_enabled == 1) ? ticks() : 0
+            if direct_part0_slab != 0 {
+               def _discard_direct = gfx.renderer_draw_part0_flat_direct(direct_part0_slab)
+            } elif !_static_world_skip_draw_now(load_color) {
                _draw_static_world_visual_fast(load_color)
+               if !show_overlay && (!_static_world_draw_sky || load_color) {
+                  direct_part0_slab = scene_engine.scene_fast_single_opaque_slab(active_scene)
+               }
             }
-            if APP_STATS {
+            if show_overlay {
                def _discard_98 = _draw_runtime_overlay_after_world(load_color)
             }
+            def t2 = (_fps_log_enabled == 1) ? ticks() : 0
             def _discard_99 = gfx.end_frame()
+            def t3 = (_fps_log_enabled == 1) ? ticks() : 0
+            if _fps_log_enabled == 1 {
+               fv_begin_ns += (t1 - t0)
+               fv_draw_ns += (t2 - t1)
+               fv_end_ns += (t3 - t2)
+            }
             _static_world_color_reuse_note(load_color)
             rendered = true
          } elif load_color {
             _render_set_next_frame_load_color(false)
          }
       } else {
-         rendered = _render_thread_world_only_fast(APP_STATS)
+         rendered = _render_thread_world_only_fast(show_overlay)
       }
       if rendered {
          _did_first_frame = true
          total_frames += 1
          frame_num += 1
       }
-      if (APP_STATS || _fps_log_enabled == 1) && (frame_iter & 1023) == 0 {
+      if (show_overlay || _fps_log_enabled == 1) && (frame_iter & 1023) == 0 {
          def _discard_sample = _sample_fps_tick(ticks(), true)
       }
       frame_iter += 1
    }
+   gfx.set_skip_default_mvp(false)
+   if _fps_log_enabled == 1 && total_frames > 0 {
+      def fcnt = float(total_frames)
+      ui_profile.print_text("[fast-view:avg_us] begin=" + to_str(float(fv_begin_ns) / 1000.0 / fcnt) +
+         " draw=" + to_str(float(fv_draw_ns) / 1000.0 / fcnt) +
+         " end=" + to_str(float(fv_end_ns) / 1000.0 / fcnt))
+   }
    def rs = renderer_frame_stats()
-   ui_profile.bench_flush(ticks() - view_start_t, rs, ui_profile.profile_dump_enabled(ui_profile.trace_enabled()) ? ui_profile.profile_dump_file() : "")
-   _bench_print_summary("[fast-view] ", view_start_t, total_frames, rs, true, false, false)
+   ui_profile.bench_flush(ticks() - loop_start_t, rs, ui_profile.profile_dump_enabled(ui_profile.trace_enabled()) ? ui_profile.profile_dump_file() : "")
+   _bench_print_summary("[fast-view] ", loop_start_t, total_frames, rs, true, false, false)
    if _app_win && !should_close(_app_win) {
       set_cursor_mode(_app_win, CURSOR_NORMAL)
    }

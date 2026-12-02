@@ -13,11 +13,11 @@ module core.os.ui.render(
    renderer_vertex_offset, renderer_capture_requested, renderer_frame_index,
    renderer_gpu_ready, renderer_wait_idle, renderer_packed_scene_supported, renderer_mesh_pipeline,
    renderer_set_mask, renderer_set_scene_lights_slab, renderer_set_scene_unit_scale, set_scene_lights,
-   renderer_draw_part0_flat_no_restore, renderer_draw_part0_flat_state_no_restore,
+   renderer_draw_part0_flat_no_restore, renderer_draw_part0_flat_state_no_restore, renderer_draw_part0_flat_direct,
    renderer_draw_parts_flat_range_no_restore, renderer_draw_parts_flat_range_state_no_restore,
    renderer_capture_scene_color_resume_pass, renderer_clear_scene_color_capture,
    reset_overlay_state,
-   set_next_frame_load_color, set_frame_time_sec, set_skybox_view, draw_skybox, read_framebuffer,
+   set_next_frame_load_color, set_skip_default_mvp, set_frame_time_sec, set_skybox_view, draw_skybox, read_framebuffer,
    mock_framebuffer_hash_line,
    scene_prefers_studio_env, scene_prefers_neutral_env,
    scene_prefers_compare_reflect_env, scene_prefers_compare_visible_env,
@@ -58,7 +58,7 @@ module core.os.ui.render(
    clear_depth, request_frame_capture, set_backend_type, get_backend_type,
    apply_backend_name, apply_backend_env, apply_backend_argv, apply_verbose_argv, scissor_push,
    scissor_pop, texture_load, texture_load_ex, texture_load_gltf,
-   texture_try_load_cached_ex, texture_upload_image_ex, texture_create_rgba,
+   texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba,
    texture_destroy, texture_destroy_generation, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
    texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
@@ -164,6 +164,9 @@ def FONT_FILTER_NEAREST = 0
 def FONT_FILTER_LINEAR = 1
 def FONT_FILTER_BILINEAR = 1
 
+;; Vulkan non-dispatchable handles are opaque 64-bit integers, not pointers:
+;; a `ptr` field decodes them as tagged pointers and mangles id-style handles
+;; (validation layers, some drivers), binding an invalid index buffer.
 @repr(c)
 @pack(8)
 struct MeshGpuDrawSlab {
@@ -3884,6 +3887,12 @@ fn renderer_draw_part0_flat_state_no_restore(any slab) int {
    0
 }
 
+fn renderer_draw_part0_flat_direct(any slab) int {
+   "Ultra-fast draw for a pre-bound static 1-part scene."
+   if _backend == BACKEND_VK { return lib_vkr.draw_part0_flat_direct(slab) }
+   0
+}
+
 fn renderer_draw_parts_flat_range_no_restore(any slab, int start_idx, int end_idx, any pass_num) int {
    "Draws a packed scene part range without restoring material state."
    if _backend == BACKEND_VK { return lib_vkr.draw_parts_flat_range_no_restore(slab, start_idx, end_idx, pass_num) }
@@ -3912,6 +3921,12 @@ fn set_next_frame_load_color(any enabled) bool {
    "Requests load-color behavior for the next frame when the active backend supports it."
    if _backend == BACKEND_VK { lib_vkr.set_next_frame_load_color(enabled) return true }
    if _backend == BACKEND_GL { lib_glr.set_next_frame_load_color(enabled) return true }
+   false
+}
+
+fn set_skip_default_mvp(any enabled) bool {
+   "Skips resetting the default 2D ortho MVP inside begin_frame while a 3D loop owns projection."
+   if _backend == BACKEND_VK { lib_vkr.set_skip_default_mvp(bool(enabled)) return true }
    false
 }
 
@@ -8212,6 +8227,42 @@ fn _texture_cache_write_ntex(
    match file_write(path, blob) { ok(ignoredok) -> { ignoredok  true } err(ignorederr) -> { ignorederr  false } }
 }
 
+fn _ntex_mmap_open(str cache_path) list {
+   #linux {
+      def int fd = __open_raw(cache_path, 0, 0)
+      if fd < 0 { return [0, 0, -1] }
+      mut int sys_lseek = 8
+      mut int sys_mmap = 9
+      #aarch64 { sys_lseek = 62 sys_mmap = 222 } #elif arm { sys_lseek = 19 sys_mmap = 192 } #endif
+      def int sz = __syscall(sys_lseek, fd, 0, 2, 0, 0, 0)
+      if sz < 32 {
+         def _ = __close(fd)
+         return [0, 0, -1]
+      }
+      def int mapped = __syscall(sys_mmap, 0, sz, 1, 2, fd, 0)
+      if mapped == 0 || (mapped < 0 && mapped >= -4095) {
+         def _ = __close(fd)
+         return [0, 0, -1]
+      }
+      return [mapped, sz, fd]
+   } #else {
+      return [0, 0, -1]
+   } #endif
+}
+
+fn _ntex_mmap_close(int mapped, int sz, int fd) {
+   #linux {
+      if mapped != 0 && sz > 0 {
+         mut int sys_munmap = 11
+         #aarch64 { sys_munmap = 215 } #elif arm { sys_munmap = 91 } #endif
+         def _ = __syscall(sys_munmap, mapped, sz, 0, 0, 0, 0)
+      }
+      if fd >= 0 {
+         def _ = __close(fd)
+      }
+   } #endif
+}
+
 fn _texture_cache_try_upload_ntex(
    str cache_path,
    int format,
@@ -8225,25 +8276,53 @@ fn _texture_cache_try_upload_ntex(
    int t0=0
 )  int {
    if !_texture_gpu_ready() { return -2 }
-   if !cache_path || cache_path == "" || !file_exists(cache_path) { return -2 }
-   def rd = file_read(cache_path)
-   if !is_ok(rd) { return -2 }
-   def data = unwrap(rd)
-   if !data || data.len < 32 { return -2 }
-   if load8(data, 0) != 78 || load8(data, 1) != 84 || load8(data, 2) != 69 || load8(data, 3) != 88 { return -2 }
-   if load32(data, 4) != 1 { return -2 }
-   def w, h = load32(data, 8), load32(data, 12)
-   def fmt = load32(data, 16)
-   def levels = load32(data, 20)
-   def payload = load32(data, 24)
-   if w <= 0 || h <= 0 || payload <= 0 || fmt != format || data.len < 32 + payload { return -2 }
+   if !cache_path || cache_path == "" { return -2 }
+   mut ptr data_ptr = 0
+   mut int data_len = 0
+   mut int mmap_addr = 0
+   mut int mmap_sz = 0
+   mut int mmap_fd = -1
+   mut any owned_data = 0
+   def mm = _ntex_mmap_open(cache_path)
+   mmap_addr = int(mm.get(0, 0))
+   mmap_sz = int(mm.get(1, 0))
+   mmap_fd = int(mm.get(2, -1))
+   if mmap_addr != 0 && mmap_sz >= 32 {
+      data_ptr = mmap_addr
+      data_len = mmap_sz
+   } else {
+      if !file_exists(cache_path) { return -2 }
+      def rd = file_read(cache_path)
+      if !is_ok(rd) { return -2 }
+      owned_data = unwrap(rd)
+      if !owned_data || owned_data.len < 32 { return -2 }
+      data_ptr = owned_data
+      data_len = owned_data.len
+   }
+   if load8(data_ptr, 0) != 78 || load8(data_ptr, 1) != 84 || load8(data_ptr, 2) != 69 || load8(data_ptr, 3) != 88 {
+      _ntex_mmap_close(mmap_addr, mmap_sz, mmap_fd)
+      return -2
+   }
+   if load32(data_ptr, 4) != 1 {
+      _ntex_mmap_close(mmap_addr, mmap_sz, mmap_fd)
+      return -2
+   }
+   def w, h = load32(data_ptr, 8), load32(data_ptr, 12)
+   def fmt = load32(data_ptr, 16)
+   def levels = load32(data_ptr, 20)
+   def payload = load32(data_ptr, 24)
+   if w <= 0 || h <= 0 || payload <= 0 || fmt != format || data_len < 32 + payload {
+      _ntex_mmap_close(mmap_addr, mmap_sz, mmap_fd)
+      return -2
+   }
    def gt0 = deep_on ? ticks() : 0
    mut tex_id = -1
    if _backend == BACKEND_GL {
-      tex_id = lib_glr.create_texture_ex(w, h, data + 32, format, filter, wrap_s, wrap_t, levels > 1, payload)
+      tex_id = lib_glr.create_texture_ex(w, h, data_ptr + 32, format, filter, wrap_s, wrap_t, levels > 1, payload)
    } else {
-      tex_id = lib_vkr.create_texture_ex(w, h, data + 32, format, filter, wrap_s, wrap_t, levels > 1, payload)
+      tex_id = lib_vkr.create_texture_ex(w, h, data_ptr + 32, format, filter, wrap_s, wrap_t, levels > 1, payload)
    }
+   _ntex_mmap_close(mmap_addr, mmap_sz, mmap_fd)
    tex_id = _texture_recover_upload_id(tex_id, w, h)
    def upload_ms = deep_on ? (ui_profile.elapsed_ms(gt0)) : 0.0
    tex_id = _texture_trace_upload_result(cache_path, "ntex", trace_on, deep_on, tex_id, w, h, format, filter, 4, 0.0, 0.0, upload_ms, t0)
@@ -8363,6 +8442,22 @@ fn texture_load(str path) int {
 
 fn _texture_gpu_ready() bool {
    (_backend == BACKEND_VK && lib_vkr._get_device() != 0) || _backend == BACKEND_GL
+}
+
+fn texture_disk_cache_ready(
+   str path,
+   int format=37,
+   bool use_mipmaps=false,
+   int filter=-1,
+   int wrap_s=10497,
+   int wrap_t=10497
+)  bool {
+   "Returns true when a valid `.ntex` disk cache entry already exists for `path`."
+   _ensure_texture_caches()
+   if !is_str(path) || path.len == 0 || lib_str.startswith(path, "data:") { return false }
+   _tex_cache_init()
+   def disk_cache_path = _texture_disk_cache_path_maybe(path, format, use_mipmaps, filter, wrap_s, wrap_t)
+   disk_cache_path != "" && file_exists(disk_cache_path)
 }
 
 fn texture_try_load_cached_ex(
