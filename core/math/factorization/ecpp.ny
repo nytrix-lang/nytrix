@@ -16,11 +16,9 @@ use core.math.cm.hilbert
 fn _rand_mod(bigint n) bigint { Z(bigint_random_bits(bigint_bit_length(n) + 64)) % n }
 
 fn _g(list l, int i) bigint { Z(l.get(i)) }
-
 def _ECPP_SMALL = 18446744073709551616
 
 ;; ---- curve arithmetic over Z/N (affine). [] = infinity, [g] = factor g found ----
-
 fn _ec_add(list p, list q, bigint a, bigint n) list {
    if p.len == 0 { return q }
    if q.len == 0 { return p }
@@ -70,7 +68,6 @@ fn ecpp_ec_mul(any k, list p, bigint a, bigint n) list {
 }
 
 ;; ---- polynomials over Z/N (ascending lists of Z) ---------------------------------
-
 fn _pm_trim(list p) list {
    mut n = p.len
    while n > 1 && _g(p, n - 1) == Z(0) { n = n - 1 }
@@ -230,7 +227,6 @@ fn _pm_trim_mod(list h, bigint n) list {
 }
 
 ;; ---- discriminants ------------------------------------------------------------------
-
 fn _squarefree(int n) bool {
    mut p = 2
    while p * p <= n {
@@ -277,7 +273,6 @@ fn ecpp_fundamental_discriminants(int hmax, int dmax) list {
 }
 
 ;; ---- one ECPP step -------------------------------------------------------------------
-
 ;; Cornacchia: t with 4N = t^2 + |D| y^2, or -1
 fn _cornacchia4(int d, bigint n) bigint {
    def dm = Z(d) % n
@@ -317,7 +312,7 @@ fn _small_factor_split(bigint m, int bound) list {
          k = k * Z(p)
       }
       p = (p == 2) ? 3 : p + 2
-    }
+   }
    [k, q]
 }
 
@@ -426,9 +421,8 @@ fn ecpp_step(any n0, list discs, int start) list {
 }
 
 ;; ---- prove / verify ----------------------------------------------------------------------
-
 fn ecpp_prove(any n0) list {
-   "Prove n prime. Returns the certificate chain (list of [N,a,b,m,q,Qx,Qy]) or [] when n is composite, tiny or no step was found."
+   "Prove n prime. Returns the certificate chain(list of [N,a,b,m,q,Qx,Qy]) or [] when n is composite, tiny or no step was found."
    mut n = Z(n0)
    mut cert = []
    if !is_prime(n) { return [] }
@@ -478,7 +472,7 @@ fn ecpp_verify(list cert) bool {
 }
 
 fn ecpp_is_prime(any n) bool {
-   "Primality with proof: true only if an ECPP certificate (or deterministic MR for n < 2^64) verifies."
+   "Primality with proof: true only if an ECPP certificate(or deterministic MR for n < 2^64) verifies."
    def nn = Z(n)
    if nn < Z(2) { return false }
    if nn <= Z(_ECPP_SMALL) { return is_prime(nn) }

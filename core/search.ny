@@ -23,12 +23,12 @@ fn _search_bound(list xs, any value, fnptr cmp, bool upper) int {
 }
 
 fn lower_bound(list xs, any value, fnptr cmp) int {
-   "First insertion index whose element compares >= value (or xs.len)."
+   "First insertion index whose element compares >= value(or xs.len)."
    _search_bound(xs, value, cmp, false)
 }
 
 fn upper_bound(list xs, any value, fnptr cmp) int {
-   "First insertion index whose element compares > value (or xs.len)."
+   "First insertion index whose element compares > value(or xs.len)."
    _search_bound(xs, value, cmp, true)
 }
 

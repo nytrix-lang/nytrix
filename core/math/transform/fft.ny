@@ -13,7 +13,7 @@ use core.math (sin, cos)
 def f64 _PI = 3.14159265358979323846
 
 fn fft_plan(int n) any {
-   "Creates a plan for n points (any n >= 1; powers of two are fastest)."
+   "Creates a plan for n points(any n >= 1; powers of two are fastest)."
    def c = f64buf_new(n + 1)
    def sn = f64buf_new(n + 1)
    mut j = 0
@@ -78,7 +78,7 @@ fn fft_is_pow2(any plan) bool { load64_i(int(plan), 48) == 1 }
 fn fft_size(any plan) int { load64_i(int(plan), 0) }
 
 fn fft_rev(any plan) any {
-   "Bit-reversal table (i64buf); fused loaders can write inputs at rev[j] and call fft_butterflies."
+   "Bit-reversal table(i64buf); fused loaders can write inputs at rev[j] and call fft_butterflies."
    load64_i(int(plan), 24)
 }
 
@@ -111,7 +111,7 @@ fn _fr(int p, int i) f64 { load64_f64(p, i * 8) }
 fn _fw(int p, int i, f64 v) { store64_f64(p, v, i * 8) }
 
 fn fft_butterflies(any plan, any re, any im) {
-   "Radix-2 stages on bit-reversed input (forward kernel e^-2*pi*i*jk/n)."
+   "Radix-2 stages on bit-reversed input(forward kernel e^-2*pi*i*jk/n)."
    def int pp = int(plan)
    def int n = load64_i(pp, 0)
    def int pc = load64_i(pp, 8)
@@ -264,6 +264,6 @@ fn fft(any plan, any re, any im) {
 }
 
 fn ifft(any plan, any re, any im) {
-   "Unnormalised inverse FFT in place (divide by n for the true inverse)."
+   "Unnormalised inverse FFT in place(divide by n for the true inverse)."
    fft(plan, im, re)
 }

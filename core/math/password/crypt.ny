@@ -273,9 +273,10 @@ fn crypt_sha256(str word, str setting) str { _sha_crypt(word, setting, 5) }
 fn crypt_sha512(str word, str setting) str { _sha_crypt(word, setting, 6) }
 
 fn crypt_sm3(str word, str setting) str {
-   "Hash a Unix SM3-crypt ($sm3$) setting with native Ny SM3."
+   "Hash a Unix SM3-crypt($sm3$) setting with native Ny SM3."
    _sha_crypt(word, setting, 8)
 }
+
 def _CDES_IP = [
    58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,
    62,54,46,38,30,22,14,6,64,56,48,40,32,24,16,8,
@@ -602,7 +603,7 @@ fn crypt_bsdi(str word, str setting) str {
 }
 
 fn crypt_bigcrypt(str word, str setting) str {
-   "Hash a legacy long password using bigcrypt's chained DES blocks (up to 128 bytes)."
+   "Hash a legacy long password using bigcrypt's chained DES blocks(up to 128 bytes)."
    if setting.len < 2 { return "" }
    def first = crypt_des(word, setting)
    if first.len != 13 { return "" }
@@ -621,7 +622,7 @@ fn crypt_bigcrypt(str word, str setting) str {
 }
 
 fn crypt_nt(str word, str setting) str {
-   "Hash a legacy libxcrypt NT ($3$) setting using MD4 over byte-wise UCS-2LE."
+   "Hash a legacy libxcrypt NT($3$) setting using MD4 over byte-wise UCS-2LE."
    if !str.startswith(setting, "$3$") { return "" }
    ;; libxcrypt's NT format treats each passphrase byte as ISO-8859-1
    ;; (zero-extended), unlike Unicode NTLM implementations.
@@ -642,22 +643,22 @@ fn crypt_bcrypt(str word, str setting) str {
 }
 
 fn crypt_scrypt(str word, str setting) str {
-   "Hash a Unix scrypt ($7$) setting with native Ny ROMix and Salsa20/8."
+   "Hash a Unix scrypt($7$) setting with native Ny ROMix and Salsa20/8."
    sc.crypt_scrypt(word, setting)
 }
 
 fn crypt_yescrypt(str word, str setting) str {
-   "Hash a Unix yescrypt ($y$) setting with native Ny ROMix and PWXform."
+   "Hash a Unix yescrypt($y$) setting with native Ny ROMix and PWXform."
    yc.crypt_yescrypt(word, setting)
 }
 
 fn crypt_sm3_yescrypt(str word, str setting) str {
-   "Hash a Unix SM3-yescrypt ($sm3y$) setting with native Ny HMAC-SM3."
+   "Hash a Unix SM3-yescrypt($sm3y$) setting with native Ny HMAC-SM3."
    sm3yc.crypt_sm3_yescrypt(word, setting)
 }
 
 fn crypt_gost_yescrypt(str word, str setting) str {
-   "Hash a GOST-yescrypt ($gy$) setting with native Ny HMAC-Streebog."
+   "Hash a GOST-yescrypt($gy$) setting with native Ny HMAC-Streebog."
    gostyc.crypt_gost_yescrypt(word, setting)
 }
 
@@ -711,7 +712,7 @@ fn _hmac_sha1(str word, any message) bytes {
 }
 
 fn crypt_sha1(str word, str setting) str {
-   "Hash a NetBSD SHA1-crypt setting ($sha1$rounds$salt) with HMAC-SHA1."
+   "Hash a NetBSD SHA1-crypt setting($sha1$rounds$salt) with HMAC-SHA1."
    if !str.startswith(setting, "$sha1$") { return "" }
    mut pos = 6
    if pos >= setting.len { return "" }
@@ -781,7 +782,7 @@ fn crypt_hash(str word, str setting) str {
       return crypt_sunmd5(password, format)
    }
    if str.startswith(format, "$2a$") || str.startswith(format, "$2b$") ||
-      str.startswith(format, "$2x$") || str.startswith(format, "$2y$") {
+   str.startswith(format, "$2x$") || str.startswith(format, "$2y$") {
       return crypt_bcrypt(password, format)
    }
    if str.startswith(format, "_") { return crypt_bsdi(password, format) }
@@ -858,7 +859,7 @@ fn crypt_checksalt(str setting) bool {
          i += 1
       }
       if r < 1 || p < 1 || r > 134217728 / 128 ||
-         (1 << logn) > 134217728 / (128 * r) || p > 134217728 / (128 * r) { return false }
+      (1 << logn) > 134217728 / (128 * r) || p > 134217728 / (128 * r) { return false }
       i = 14
       while i < setting.len && load8(setting, i) != 36 {
          if i >= 100 || crypt_decode6(str.str_slice(setting, i, i + 1)) < 0 { return false }
@@ -867,7 +868,7 @@ fn crypt_checksalt(str setting) bool {
       return i > 14
    }
    if str.startswith(setting, "$2a$") || str.startswith(setting, "$2b$") ||
-      str.startswith(setting, "$2x$") || str.startswith(setting, "$2y$") {
+   str.startswith(setting, "$2x$") || str.startswith(setting, "$2y$") {
       if setting.len < 29 || load8(setting, 6) != 36 { return false }
       def a = load8(setting, 4)
       def b = load8(setting, 5)
@@ -878,7 +879,7 @@ fn crypt_checksalt(str setting) bool {
       while i < 29 {
          def c = load8(setting, i)
          if c != 46 && c != 47 && (c < 65 || c > 90) && (c < 97 || c > 122) &&
-            (c < 48 || c > 57) { return false }
+         (c < 48 || c > 57) { return false }
          i += 1
       }
       ;; bcrypt uses a different 64-character ordering from Unix crypt64.

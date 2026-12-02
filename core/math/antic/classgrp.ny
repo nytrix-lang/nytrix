@@ -45,6 +45,7 @@ fn quad_class_number(any d0) int {
    if Z(d0) < Z(0) { return quad_reduced_forms(d0).len }
    quad_real_class_number(d0)
 }
+
 fn quad_class_number_any(any d0) int { quad_class_number(d0) }
 
 fn _fidx(list forms, list f) int {
@@ -118,7 +119,7 @@ fn quad_class_group_structure(any d0) list {
       mut prod = Z(1)
       i = 0
       while i < parts.len {
-        ;; parts are sorted by decreasing exponent already (j increases => exponent non-increasing)
+         ;; parts are sorted by decreasing exponent already (j increases => exponent non-increasing)
          if j < parts.get(i).len { prod = prod * Z(parts.get(i).get(j)) }
          i = i + 1
       }

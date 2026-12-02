@@ -102,7 +102,6 @@ fn _rd(any d, any r, int n) int {
 ;; field zeroed, length); the Vorbis stream must start with BOS, number its
 ;; pages consecutively and set the continued flag exactly when a packet is
 ;; still open. Pages after its EOS (a chained stream) are ignored.
-
 fn _page_crc_ok(any d, int at, int end) bool {
    mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
    crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
@@ -148,7 +147,7 @@ fn _demux(any d) any {
       def flags = load8(d, at + 5)
       def page_serial = _le(d, at + 14, 4)
       if serial == -1 && (flags & 2) != 0 && size >= 7 &&
-         load8(d, payload) == 1 && _tag(d, payload + 1, "vorbis") {
+      load8(d, payload) == 1 && _tag(d, payload + 1, "vorbis") {
          serial = page_serial
          sequence = _le(d, at + 18, 4)
       }
@@ -192,7 +191,6 @@ fn _demux(any d) any {
 
 ;; ---------------------------------------------------------------------------
 ;; Codebooks. A codebook is [dims, entries, tree, vq, lookup_type].
-
 fn _unpack_float(int x) float {
    def mant = x & 0x1fffff
    def e = ((x & 0x7fe00000) >> 21) - 788
@@ -414,7 +412,6 @@ fn _scalar(any d, any r, any cb) int {
 
 ;; ---------------------------------------------------------------------------
 ;; Setup header.
-
 fn _floor_parse(any d, any r, int ncb) any {
    def kind = _rd(d, r, 16)
    if kind == 0 {
@@ -670,7 +667,6 @@ fn _setup_parse(any d, int start, int len, int channels, any cbsout) any {
 
 ;; ---------------------------------------------------------------------------
 ;; Floor decoding. Floor 1 writes a linear amplitude curve of n samples.
-
 fn _db_table() any {
    def t = f64buf_new(256)
    mut i = 0
@@ -904,7 +900,6 @@ fn _floor0(any d, any r, any cbs, any f, any fl, int n) int {
 
 ;; ---------------------------------------------------------------------------
 ;; Residue decoding. bufs: list of f64bufs; dnd: i64buf of do-not-decode flags.
-
 ;; Returns 0 (decoded; an end of packet leaves the remaining vectors zero, as
 ;; the spec requires) or -1 for a malformed packet.
 fn _residue(int dp, int r, int cbs_flat, any rs, int bufs_flat, int dnd, int nvec, int vlen, int ctmp) int {
@@ -1002,7 +997,6 @@ fn _residue(int dp, int r, int cbs_flat, any rs, int bufs_flat, int dnd, int nve
 
 ;; ---------------------------------------------------------------------------
 ;; Stream state and packet decoding.
-
 fn _headers(any dm) any {
    def d = dm.get("data")
    def ps = dm.get("pstart")
@@ -1266,9 +1260,9 @@ fn _work(any st) any {
    if !sc { return 0 }
    _w(sc, 0, 0)
    def w = [i64buf_new(6), specs, i64buf_new(channels + 1), i64buf_new(70), i64buf_new(70),
-    i64buf_new(70), _db_table(), fbuf, ctmp, i64buf_new(channels + 1),
-    f64buf_new(channels * (bs1 / 2) + 1), sc, mdct.mdct_plan(bs1), mdct.mdct_plan(bs0),
-    window.window_vorbis_slope(bs1 / 2), window.window_vorbis_slope(bs0 / 2), f64buf_new(bs1 + 1), prevs, i64buf_new(channels + 1), i64buf_new(channels + 1), i64buf_new(2)]
+      i64buf_new(70), _db_table(), fbuf, ctmp, i64buf_new(channels + 1),
+      f64buf_new(channels * (bs1 / 2) + 1), sc, mdct.mdct_plan(bs1), mdct.mdct_plan(bs0),
+      window.window_vorbis_slope(bs1 / 2), window.window_vorbis_slope(bs0 / 2), f64buf_new(bs1 + 1), prevs, i64buf_new(channels + 1), i64buf_new(channels + 1), i64buf_new(2)]
    ;; Every buffer must exist before decoding writes into it.
    mut k = 0
    while k < w.len {

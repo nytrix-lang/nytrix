@@ -30,38 +30,38 @@ fn _salsa8(ptr buf) int {
    mut x15 = load32(buf, 60) & _SCRYPT_WORD_MASK
    mut j = 0
    while j < 4 {
-   x4 = (x4 ^ _scrypt_rot(((x0 + x12) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x8 = (x8 ^ _scrypt_rot(((x4 + x0) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x12 = (x12 ^ _scrypt_rot(((x8 + x4) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x0 = (x0 ^ _scrypt_rot(((x12 + x8) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x9 = (x9 ^ _scrypt_rot(((x5 + x1) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x13 = (x13 ^ _scrypt_rot(((x9 + x5) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x1 = (x1 ^ _scrypt_rot(((x13 + x9) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x5 = (x5 ^ _scrypt_rot(((x1 + x13) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x14 = (x14 ^ _scrypt_rot(((x10 + x6) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x2 = (x2 ^ _scrypt_rot(((x14 + x10) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x6 = (x6 ^ _scrypt_rot(((x2 + x14) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x10 = (x10 ^ _scrypt_rot(((x6 + x2) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x3 = (x3 ^ _scrypt_rot(((x15 + x11) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x7 = (x7 ^ _scrypt_rot(((x3 + x15) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x11 = (x11 ^ _scrypt_rot(((x7 + x3) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x15 = (x15 ^ _scrypt_rot(((x11 + x7) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x1 = (x1 ^ _scrypt_rot(((x0 + x3) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x2 = (x2 ^ _scrypt_rot(((x1 + x0) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x3 = (x3 ^ _scrypt_rot(((x2 + x1) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x0 = (x0 ^ _scrypt_rot(((x3 + x2) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x6 = (x6 ^ _scrypt_rot(((x5 + x4) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x7 = (x7 ^ _scrypt_rot(((x6 + x5) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x4 = (x4 ^ _scrypt_rot(((x7 + x6) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x5 = (x5 ^ _scrypt_rot(((x4 + x7) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x11 = (x11 ^ _scrypt_rot(((x10 + x9) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x8 = (x8 ^ _scrypt_rot(((x11 + x10) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x9 = (x9 ^ _scrypt_rot(((x8 + x11) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x10 = (x10 ^ _scrypt_rot(((x9 + x8) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
-   x12 = (x12 ^ _scrypt_rot(((x15 + x14) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
-   x13 = (x13 ^ _scrypt_rot(((x12 + x15) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
-   x14 = (x14 ^ _scrypt_rot(((x13 + x12) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
-   x15 = (x15 ^ _scrypt_rot(((x14 + x13) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x4 = (x4 ^ _scrypt_rot(((x0 + x12) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x8 = (x8 ^ _scrypt_rot(((x4 + x0) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x12 = (x12 ^ _scrypt_rot(((x8 + x4) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x0 = (x0 ^ _scrypt_rot(((x12 + x8) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x9 = (x9 ^ _scrypt_rot(((x5 + x1) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x13 = (x13 ^ _scrypt_rot(((x9 + x5) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x1 = (x1 ^ _scrypt_rot(((x13 + x9) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x5 = (x5 ^ _scrypt_rot(((x1 + x13) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x14 = (x14 ^ _scrypt_rot(((x10 + x6) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x2 = (x2 ^ _scrypt_rot(((x14 + x10) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x6 = (x6 ^ _scrypt_rot(((x2 + x14) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x10 = (x10 ^ _scrypt_rot(((x6 + x2) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x3 = (x3 ^ _scrypt_rot(((x15 + x11) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x7 = (x7 ^ _scrypt_rot(((x3 + x15) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x11 = (x11 ^ _scrypt_rot(((x7 + x3) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x15 = (x15 ^ _scrypt_rot(((x11 + x7) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x1 = (x1 ^ _scrypt_rot(((x0 + x3) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x2 = (x2 ^ _scrypt_rot(((x1 + x0) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x3 = (x3 ^ _scrypt_rot(((x2 + x1) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x0 = (x0 ^ _scrypt_rot(((x3 + x2) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x6 = (x6 ^ _scrypt_rot(((x5 + x4) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x7 = (x7 ^ _scrypt_rot(((x6 + x5) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x4 = (x4 ^ _scrypt_rot(((x7 + x6) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x5 = (x5 ^ _scrypt_rot(((x4 + x7) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x11 = (x11 ^ _scrypt_rot(((x10 + x9) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x8 = (x8 ^ _scrypt_rot(((x11 + x10) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x9 = (x9 ^ _scrypt_rot(((x8 + x11) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x10 = (x10 ^ _scrypt_rot(((x9 + x8) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
+      x12 = (x12 ^ _scrypt_rot(((x15 + x14) & _SCRYPT_WORD_MASK), 7)) & _SCRYPT_WORD_MASK
+      x13 = (x13 ^ _scrypt_rot(((x12 + x15) & _SCRYPT_WORD_MASK), 9)) & _SCRYPT_WORD_MASK
+      x14 = (x14 ^ _scrypt_rot(((x13 + x12) & _SCRYPT_WORD_MASK), 13)) & _SCRYPT_WORD_MASK
+      x15 = (x15 ^ _scrypt_rot(((x14 + x13) & _SCRYPT_WORD_MASK), 18)) & _SCRYPT_WORD_MASK
       j += 1
    }
    store32(buf, (load32(buf, 0) + x0) & _SCRYPT_WORD_MASK, 0)
@@ -182,7 +182,7 @@ fn _scrypt_pbkdf2_once(str password, any salt, int salt_len, int count) ptr {
 fn scrypt_kdf(str password, any salt, int N, int r, int p, int out_len=32, int max_mem=134217728) list {
    "Derive scrypt key bytes using native Ny Salsa20/8 ROMix and PBKDF2."
    if N < 2 || (N & (N - 1)) != 0 || r < 1 || p < 1 || out_len < 1 || out_len > 4096 ||
-      max_mem <= 0 || r > max_mem / 128 || N > max_mem / (128 * r) || p > max_mem / (128 * r) {
+   max_mem <= 0 || r > max_mem / 128 || N > max_mem / (128 * r) || p > max_mem / (128 * r) {
       return []
    }
    def block_bytes = 128 * r
