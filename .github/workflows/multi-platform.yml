@@ -213,8 +213,8 @@ jobs:
         env:
           NYTRIX_TEST_USE_STD_BC: ${{ inputs.pattern != '' && '0' || 'auto' }}
         run: |
+          mkdir -p build/ci
           if [[ "$CI_MODE" == ui ]]; then
-            mkdir -p build/ci
             pattern="${CI_PATTERN:-elm-native-windows.nshape}"
             fixture="etc/labs/tests/code/probes/ui/${pattern##*/}"
             args=(--no-stdlib --cold --pattern "${pattern##*/}" "$fixture")
