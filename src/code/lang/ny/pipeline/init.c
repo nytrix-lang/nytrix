@@ -2495,6 +2495,26 @@ static bool ny_pipeline_skip_teardown(void) {
   return ny_pipeline_exit_after_run && !getenv("NYTRIX_FULL_TEARDOWN");
 }
 
+/*
+ * The JIT native image cache links and loads a host shared object. A cross
+ * target (--wasm, or a --target/--host-triple for another architecture)
+ * emits foreign objects the host linker and loader cannot accept.
+ */
+static bool ny_native_cache_targets_host(const ny_options *opt) {
+  if (!opt || opt->native_backend == NY_NATIVE_BACKEND_WASM)
+    return false;
+  if (!opt->host_triple || !*opt->host_triple)
+    return true;
+  char *host = LLVMGetDefaultTargetTriple();
+  if (!host)
+    return true;
+  size_t a = strcspn(opt->host_triple, "-");
+  size_t b = strcspn(host, "-");
+  bool same = a == b && strncmp(opt->host_triple, host, a) == 0;
+  LLVMDisposeMessage(host);
+  return same;
+}
+
 int ny_pipeline_run(ny_options *opt) {
   int exit_code = 0;
   bool debug_bundle_written = false;
@@ -2736,7 +2756,8 @@ int ny_pipeline_run(ny_options *opt) {
   }
 #ifndef _WIN32
   if (opt->run_jit && ny_should_use_jit_cache(opt) &&
-      ny_jit_native_cache_enabled() && !opt->dump_ast && !opt->expand &&
+      ny_jit_native_cache_enabled() && ny_native_cache_targets_host(opt) &&
+      !opt->dump_ast && !opt->expand &&
       !opt->dump_llvm && !opt->emit_ir_path && !opt->emit_bc_path &&
       !opt->dump_tokens && !opt->dump_on_error && !opt->dump_diagnose) {
     char *early_bc = ny_jit_cache_path(
@@ -3530,7 +3551,8 @@ int ny_pipeline_run(ny_options *opt) {
      * Loading remains gated by the bitcode manifest because both artifacts
      * represent the same source fingerprint.
      */
-    if (jit_cache_file && opt->run_jit && ny_jit_native_cache_enabled()) {
+    if (jit_cache_file && opt->run_jit && ny_jit_native_cache_enabled() &&
+        ny_native_cache_targets_host(opt)) {
       native_cache_file = ny_jit_native_cache_path(jit_cache_file);
       if (native_cache_file &&
           (ny_cache_artifact_manifest_valid(jit_cache_file, source) ||
@@ -4102,19 +4124,7 @@ int ny_pipeline_run(ny_options *opt) {
      * The fused route links a host shared image. Cross targets such as
      * --wasm emit foreign objects that the host linker cannot accept.
      */
-    bool fused_host_target = true;
-    {
-      const char *module_triple = LLVMGetTarget(cg.module);
-      char *host_triple = LLVMGetDefaultTargetTriple();
-      if (module_triple && *module_triple && host_triple) {
-        size_t a = strcspn(module_triple, "-");
-        size_t b = strcspn(host_triple, "-");
-        fused_host_target =
-            a == b && strncmp(module_triple, host_triple, a) == 0;
-      }
-      if (host_triple)
-        LLVMDisposeMessage(host_triple);
-    }
+    bool fused_host_target = ny_native_cache_targets_host(opt);
     if (fused_host_target && opt->run_jit && write_compile_caches &&
         native_cache_file &&
         !native_cache_entry &&
