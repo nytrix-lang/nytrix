@@ -20,6 +20,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static nyc_frontend_phases_t nyc_phases;
+
+static bool nyc_phase_enabled(void) {
+  static int enabled = -1;
+  if (enabled < 0)
+    enabled = getenv("NYC_TIME") != NULL;
+  return enabled != 0;
+}
+
+static unsigned long long nyc_phase_now_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return (unsigned long long)ts.tv_sec * 1000000000ull +
+         (unsigned long long)ts.tv_nsec;
+}
+
+void nyc_frontend_phases(nyc_frontend_phases_t *out) {
+  if (out)
+    *out = nyc_phases;
+}
 
 /*
  * Array helpers depend on type and array-shape declarations.
@@ -20959,8 +20982,15 @@ fail:
 
 static bool parser_prepare(c_parser_t *p, const nyc_source_t *source,
                            nyc_abi_t abi, char *err, size_t err_len) {
+  const bool timed = nyc_phase_enabled();
+  unsigned long long mark = timed ? nyc_phase_now_ns() : 0;
   if (!parser_preprocess(p, source, abi, err, err_len, NULL))
     return false;
+  if (timed) {
+    unsigned long long now = nyc_phase_now_ns();
+    nyc_phases.preprocess_ns += now - mark;
+    mark = now;
+  }
   if (p->token_count > SIZE_MAX / sizeof(*p->locals) ||
       p->token_count > SIZE_MAX / sizeof(*p->functions) ||
       p->token_count > SIZE_MAX / sizeof(*p->typedefs) ||
@@ -20981,7 +21011,10 @@ static bool parser_prepare(c_parser_t *p, const nyc_source_t *source,
   p->typedef_capacity = p->token_count;
   p->global_capacity = p->token_count;
   p->allow_raw_file_assembly = source->allow_raw_file_assembly;
-  if (collect_functions(p))
+  bool collected = collect_functions(p);
+  if (timed)
+    nyc_phases.parse_ns += nyc_phase_now_ns() - mark;
+  if (collected)
     return true;
   if (!err[0])
     fail(p, "unsupported or invalid file-scope declaration");
@@ -22229,7 +22262,13 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
         break;
       }
     }
-    ok = compile_function(&parser, fn, &out->funcs[output_index]);
+    if (nyc_phase_enabled()) {
+      unsigned long long mark = nyc_phase_now_ns();
+      ok = compile_function(&parser, fn, &out->funcs[output_index]);
+      nyc_phases.lower_ns += nyc_phase_now_ns() - mark;
+    } else {
+      ok = compile_function(&parser, fn, &out->funcs[output_index]);
+    }
     out->function_noinline[output_index] = fn->noinline;
     if (!ok && !err[0])
       snprintf(err, err_len, "failed to compile C function `%s`", name);

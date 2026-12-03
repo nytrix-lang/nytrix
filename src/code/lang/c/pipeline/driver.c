@@ -24,10 +24,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+/*
+ * NYC_TIME=1 prints one phase line per translation unit on stderr. Kbuild
+ * runs one compiler process per unit, so the line is complete when printed
+ * and no cross-process accounting is needed.
+ */
+static unsigned long long nyc_phase_now_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return (unsigned long long)ts.tv_sec * 1000000000ull +
+         (unsigned long long)ts.tv_nsec;
+}
+
+static double nyc_phase_ms(unsigned long long ns) {
+  return (double)ns / 1000000.0;
+}
 
 static char *read_source(const char *path, size_t *length) {
   if (strcmp(path, "-") == 0) {
@@ -2996,8 +3014,22 @@ static int compile_source(int argc, char **argv, int source_arg,
     usage(stderr);
     return 2;
   }
+  /*
+   * Phase clocks are read only when NYC_TIME is set; the environment is
+   * sampled once so the reported columns share one measurement policy.
+   */
+  const bool nyc_time = getenv("NYC_TIME") != NULL;
+  unsigned long long nyc_total_mark = nyc_time ? nyc_phase_now_ns() : 0;
+  unsigned long long nyc_mark = nyc_total_mark;
+  unsigned long long nyc_read_ns = 0, nyc_pp_ns = 0, nyc_front_ns = 0,
+                     nyc_opt_ns = 0, nyc_emit_ns = 0;
+  size_t nyc_funcs = 0, nyc_ir_insts = 0;
   size_t source_len = 0;
   char *source = read_source(argv[source_arg], &source_len);
+  if (nyc_time) {
+    nyc_read_ns = nyc_phase_now_ns() - nyc_mark;
+    nyc_mark = nyc_phase_now_ns();
+  }
   if (!source) {
     fprintf(stderr, "%s: cannot read C source\n", argv[source_arg]);
     return 1;
@@ -3127,11 +3159,14 @@ static int compile_source(int argc, char **argv, int source_arg,
   if (driver->preprocess) {
     FILE *output = output_path ? fopen(output_path, "wb") : stdout;
     if (output) {
+      nyc_mark = nyc_time ? nyc_phase_now_ns() : 0;
       ok =
           driver->dump_macros
               ? nyc_frontend_dump_macros(&input, abi, output, err, sizeof(err))
               : nyc_frontend_preprocess(&input, abi, output,
                                         driver->line_markers, err, sizeof(err));
+      if (nyc_time)
+        nyc_pp_ns = nyc_phase_now_ns() - nyc_mark;
       if ((output_path ? fclose(output) : fflush(output)) != 0) {
         snprintf(err, sizeof(err), "cannot finish preprocessed C output");
         ok = false;
@@ -3143,7 +3178,14 @@ static int compile_source(int argc, char **argv, int source_arg,
   } else if (compile_unit) {
     nyc_unit_t unit = {0};
     ny_native_target_info_t target_info = {0};
+    nyc_mark = nyc_time ? nyc_phase_now_ns() : 0;
     ok = nyc_frontend_compile_unit(&input, abi, &unit, err, sizeof(err));
+    if (nyc_time) {
+      nyc_front_ns = nyc_phase_now_ns() - nyc_mark;
+      nyc_funcs = unit.count;
+      for (size_t nyc_f = 0; nyc_f < unit.count; ++nyc_f)
+        nyc_ir_insts += unit.funcs[nyc_f].len;
+    }
     if (ok) {
       /*
        * The frontend has already removed data owned by unreferenced static
@@ -3255,6 +3297,8 @@ static int compile_source(int argc, char **argv, int source_arg,
      * through memory. Text assembly and fallback encoders still get them
      * destroyed further down.
      */
+    if (nyc_time)
+      nyc_mark = nyc_phase_now_ns();
     nyr_set_preserve_phis(true);
     unsigned opt_options =
         driver->disable_vectorization
@@ -3780,6 +3824,10 @@ static int compile_source(int argc, char **argv, int source_arg,
           if (unit.funcs[f].data[i].op == NYIR_ADDR_SYMBOL)
             unit.funcs[f].data[i].flags |= NYIR_INST_F_KERNEL_ABS32S;
     }
+    if (nyc_time) {
+      nyc_opt_ns = nyc_phase_now_ns() - nyc_mark;
+      nyc_mark = nyc_phase_now_ns();
+    }
     if (ok && driver->assembly_output)
       ok = write_c_unit_assembly(
           &unit, &target_info, output_path, driver->verbose_assembly,
@@ -3971,6 +4019,8 @@ static int compile_source(int argc, char **argv, int source_arg,
         free(data_relocs);
       }
     }
+    if (nyc_time)
+      nyc_emit_ns = nyc_phase_now_ns() - nyc_mark;
     /*
      * Verify the actual ELF bytes, including objects assembled by GNU as.
      * IR checks alone cannot detect malformed section headers, stale symbol
@@ -4048,6 +4098,21 @@ static int compile_source(int argc, char **argv, int source_arg,
   }
   nyr_set_mem2reg_phi_enabled(true);
   free(source);
+  if (nyc_time) {
+    nyc_frontend_phases_t frontend = {0};
+    nyc_frontend_phases(&frontend);
+    fprintf(stderr,
+            "NYC_TIME tu=%s funcs=%zu ir=%zu total_ms=%.1f read_ms=%.1f "
+            "pp_ms=%.1f parse_ms=%.1f lower_ms=%.1f opt_ms=%.1f "
+            "emit_ms=%.1f frontend_ms=%.1f\n",
+            input.path, nyc_funcs, nyc_ir_insts,
+            nyc_phase_ms(nyc_phase_now_ns() - nyc_total_mark),
+            nyc_phase_ms(nyc_read_ns),
+            nyc_phase_ms(frontend.preprocess_ns + nyc_pp_ns),
+            nyc_phase_ms(frontend.parse_ns), nyc_phase_ms(frontend.lower_ns),
+            nyc_phase_ms(nyc_opt_ns), nyc_phase_ms(nyc_emit_ns),
+            nyc_phase_ms(nyc_front_ns));
+  }
   return ok ? 0 : 1;
 }
 
