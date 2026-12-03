@@ -129,8 +129,10 @@ fn _gltf_accessor_local_bounds(any acc) any {
    if !is_dict(acc) { return 0 }
    def mn, mx = acc.get("min", 0), acc.get("max", 0)
    if is_list(mn) && is_list(mx) && mn.len >= 3 && mx.len >= 3 {
-      mut x1 = shr._gltf_num_or(mn.get(0, 0.0), 0.0) mut y1 = shr._gltf_num_or(mn.get(1, 0.0), 0.0) mut z1 = shr._gltf_num_or(mn.get(2, 0.0), 0.0)
-      mut x2 = shr._gltf_num_or(mx.get(0, 0.0), 0.0) mut y2 = shr._gltf_num_or(mx.get(1, 0.0), 0.0) mut z2 = shr._gltf_num_or(mx.get(2, 0.0), 0.0)
+      mut x1, y1, z1 = shr._gltf_num_or(mn.get(0, 0.0), 0.0),
+      shr._gltf_num_or(mn.get(1, 0.0), 0.0), shr._gltf_num_or(mn.get(2, 0.0), 0.0)
+      mut x2, y2, z2 = shr._gltf_num_or(mx.get(0, 0.0), 0.0),
+      shr._gltf_num_or(mx.get(1, 0.0), 0.0), shr._gltf_num_or(mx.get(2, 0.0), 0.0)
       if acc.get("normalized", false) ? true : false {
          def comp = int(acc.get("componentType", 0))
          x1 = _gltf_norm_bound_val(x1, comp) y1 = _gltf_norm_bound_val(y1, comp) z1 = _gltf_norm_bound_val(z1, comp)

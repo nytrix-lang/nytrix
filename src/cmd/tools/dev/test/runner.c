@@ -11966,7 +11966,7 @@ static void bench_norm_ops(char *dst, size_t cap, const char *src) {
         strncasecmp(p, "wordptr", 7) == 0 ||
         strncasecmp(p, "byte ptr", 8) == 0 ||
         strncasecmp(p, "byteptr", 7) == 0 || strncasecmp(p, "ptr", 3) == 0) {
-      while (*p && *p != ' ' && *p != '	' && *p != ',')
+      while (*p && *p != ' ' && *p != '\t' && *p != ',')
         p++;
       p--;
       continue;
