@@ -1872,6 +1872,7 @@ static bool nyr_port_instruction_uses_value(const nyr_inst_t *in, int value) {
   case NYIR_CAPTURE_RET:
   case NYIR_LOAD_LOCAL:
   case NYIR_STACK_GUARD_LOAD:
+  case NYIR_SFENCE:
   case NYIR_OP_COUNT:
     return false;
   }
