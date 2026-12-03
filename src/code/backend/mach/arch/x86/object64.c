@@ -10057,6 +10057,15 @@ static bool mach_ymm_broadcastsd_reg(nyr_x64_mach_enc_t *e, unsigned dst,
 }
 
 /*
+ * AVX broadcast that writes directly to an allocated YMM register.
+ */
+static bool mach_mov_rax_xmm(nyr_x64_mach_enc_t *e, unsigned dst);
+static bool mach_ymm_set1_i64_rax_avx2(nyr_x64_mach_enc_t *e, unsigned dst) {
+  return dst < 16 && mach_mov_rax_xmm(e, dst) &&
+         mach_ymm_broadcastsd_reg(e, dst, dst);
+}
+
+/*
  * AVX1 lacks the YMM vbroadcastsd form. Build four copies from one 64-bit
  * stack lane with a 128-bit shuffle and an AVX lane insert instead.
  */
@@ -10709,16 +10718,37 @@ static bool mach_vector_end_segments(nyr_x64_mach_enc_t *e) {
   return true;
 }
 
+static bool mach_ymm_uniform_i64(const nyr_x64_mach_enc_t *e,
+                                 const nyr_mach_operand_t *op, uint64_t *out);
+
 static bool mach_seed_vector_preg(nyr_x64_mach_enc_t *e, uint32_t vreg) {
   int preg = mach_vreg_vpreg(e, vreg);
   if (preg < 0 || (e->vec_color_seeded && e->vec_color_seeded[vreg]))
     return true;
   bool is_v256 = mach_vreg_is_v256(e->mach, vreg);
-  if (!(is_v256
-            ? mach_ymm_load_v256(e, mach_vreg_home_off(e, vreg), (unsigned)preg)
-            : mach_load_xmm_v128(e, mach_vreg_home_off(e, vreg),
-                                 (unsigned)preg)))
+  if (is_v256 && e->target &&
+      (e->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
+    nyr_mach_operand_t op = {.kind = NYR_MACH_OPERAND_VREG, .as.reg = vreg};
+    uint64_t uniform = 0;
+    if (mach_ymm_uniform_i64(e, &op, &uniform)) {
+      if (uniform == 0) {
+        if (!mach_ymm_op_reg(e, (unsigned)preg, (unsigned)preg, 0xef))
+          return false;
+      } else if (!mach_mov_rax_imm(e, (int64_t)uniform) ||
+                 !mach_ymm_set1_i64_rax_avx2(e, (unsigned)preg)) {
+        return false;
+      }
+    } else if (!mach_ymm_load_v256(e, mach_vreg_home_off(e, vreg),
+                                   (unsigned)preg)) {
+      return false;
+    }
+  } else if (!(is_v256
+                   ? mach_ymm_load_v256(e, mach_vreg_home_off(e, vreg),
+                                        (unsigned)preg)
+                   : mach_load_xmm_v128(e, mach_vreg_home_off(e, vreg),
+                                        (unsigned)preg))) {
     return false;
+  }
   if (e->vec_color_seeded)
     e->vec_color_seeded[vreg] = true;
   return true;
@@ -10747,8 +10777,21 @@ static bool mach_load_vector_operand(nyr_x64_mach_enc_t *e,
    */
   bool is_v256 = op->kind == NYR_MACH_OPERAND_VREG &&
                  mach_vreg_is_v256(e->mach, op->as.reg);
-  if (is_v256)
+  if (is_v256) {
+    uint64_t uniform = 0;
+    if (e->target && (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
+        mach_ymm_uniform_i64(e, op, &uniform)) {
+      if (uniform == 0) {
+        if (!mach_ymm_op_reg(e, scratch, scratch, 0xef))
+          return false;
+      } else if (!mach_mov_rax_imm(e, (int64_t)uniform) ||
+                 !mach_ymm_set1_i64_rax_avx2(e, scratch)) {
+        return false;
+      }
+      return true;
+    }
     return mach_ymm_load_v256(e, mach_slot_off(e, op), scratch);
+  }
   return mach_load_xmm_v128(e, mach_slot_off(e, op), scratch);
 }
 static bool mach_load_float_operand(nyr_x64_mach_enc_t *e,
