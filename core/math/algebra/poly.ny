@@ -145,6 +145,7 @@ fn poly_derivative_mod(list poly, any modulus) list {
 }
 
 fn poly_modulus(list a, list b) list {
+   "Returns the remainder of polynomial division over the integers."
    poly_divmod_zz(a, b).get(1)
 }
 

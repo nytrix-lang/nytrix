@@ -370,6 +370,77 @@ fn _line(str line, str route, int ul, int table) dict {
    {"html":html, "ul":0, "table":0}
 }
 
+fn _list_marker(str line) dict {
+   mut int marker = 0
+   mut int ordered = 0
+   if line.len >= 2 && (load8(line, 0) == 45 || load8(line, 0) == 42) && (load8(line, 1) == 32 || load8(line, 1) == 9) {
+      marker = 2
+   } else {
+      while marker < line.len && load8(line, marker) >= 48 && load8(line, marker) <= 57 { marker += 1 }
+      if marker > 0 && marker + 1 < line.len && (load8(line, marker) == 46 || load8(line, marker) == 41) && (load8(line, marker + 1) == 32 || load8(line, marker + 1) == 9) {
+         marker += 2
+         ordered = 1
+      } else { marker = 0 }
+   }
+   {"marker":marker, "ordered":ordered}
+}
+
+fn _render_quote(str line, str route, str markdown, int quote_block, int paragraph_start,
+   int paragraph_end, int list_item, int ul, int ordered) dict {
+   mut ptr out = str.Builder(128)
+   def str quote_text = _trim(str._substr(line, 1, line.len))
+   if quote_block == 0 {
+      if paragraph_start >= 0 {
+         out = str.builder_append(out, list_item != 0 ? "<li>" : "<p>")
+         out = str.builder_append(out, _inline(str._substr(markdown, paragraph_start, paragraph_end), route))
+         out = str.builder_append(out, list_item != 0 ? "</li>\n" : "</p>\n")
+         paragraph_start = -1
+         list_item = false
+      }
+      if ul != 0 {
+         out = str.builder_append(out, ordered != 0 ? "</ol>\n" : "</ul>\n")
+         ul = 0
+      }
+      mut int callout = 0
+      if str.startswith(quote_text, "**Warning:**") { callout = 1 }
+      elif str.startswith(quote_text, "**Note:**") { callout = 1 }
+      elif str.startswith(quote_text, "**Tip:**") { callout = 1 }
+      elif str.startswith(quote_text, "**Important:**") { callout = 1 }
+      if callout != 0 {
+         out = str.builder_append(out, "<blockquote class=\"callout\">\n")
+      } else {
+         out = str.builder_append(out, "<blockquote>\n")
+      }
+      quote_block = 1
+   }
+   out = str.builder_append(out, "<p>")
+   out = str.builder_append(out, _inline(quote_text, route))
+   out = str.builder_append(out, "</p>\n")
+   def str html = str.builder_to_str(out)
+   str.builder_free(out)
+   {"html":html, "quote_block":quote_block, "paragraph_start":paragraph_start, "list_item":list_item, "ul":ul}
+}
+
+fn _render_static_finish(ptr out, str markdown, str route, int code, int quote_block,
+   int paragraph_start, int paragraph_end, int list_item, int ul,
+   int ordered, int table) str {
+   if code != 0 { out = str.builder_append(out, "</code></pre>\n") }
+   if quote_block != 0 { out = str.builder_append(out, "</blockquote>\n") }
+   if paragraph_start >= 0 {
+      out = str.builder_append(out, list_item != 0 ? "<li>" : "<p>")
+      out = str.builder_append(out, _inline(str._substr(markdown, paragraph_start, paragraph_end), route))
+      out = str.builder_append(out, list_item != 0 ? "</li>\n" : "</p>\n")
+   }
+   if ul != 0 {
+      out = str.builder_append(out, ordered != 0 ? "</ol>\n" : "</ul>\n")
+      ul = 0
+   }
+   out = _close(out, ul, table)
+   def str result = str.builder_to_str(out)
+   str.builder_free(out)
+   result
+}
+
 fn render_static(str markdown, str route) str {
    "Renders trusted documentation Markdown, including div, img, details, and summary HTML blocks. Not an HTML sanitizer."
    mut ptr out = str.Builder(markdown.len + 128)
@@ -406,35 +477,13 @@ fn render_static(str markdown, str route) str {
             continue
          }
          if str.startswith(line, ">") {
-            def str quote_text = _trim(str._substr(line, 1, line.len))
-            if quote_block == 0 {
-               if paragraph_start >= 0 {
-                  out = str.builder_append(out, list_item != 0 ? "<li>" : "<p>")
-                  out = str.builder_append(
-                     out, _inline(str._substr(markdown, paragraph_start, paragraph_end), route))
-                  out = str.builder_append(out, list_item != 0 ? "</li>\n" : "</p>\n")
-                  paragraph_start = -1
-                  list_item = false
-               }
-               if ul != 0 {
-                  out = str.builder_append(out, ordered ? "</ol>\n" : "</ul>\n")
-                  ul = 0
-               }
-               mut int callout = 0
-               if str.startswith(quote_text, "**Warning:**") { callout = 1 }
-               elif str.startswith(quote_text, "**Note:**") { callout = 1 }
-               elif str.startswith(quote_text, "**Tip:**") { callout = 1 }
-               elif str.startswith(quote_text, "**Important:**") { callout = 1 }
-               if callout != 0 {
-                  out = str.builder_append(out, "<blockquote class=\"callout\">\n")
-               } else {
-                  out = str.builder_append(out, "<blockquote>\n")
-               }
-               quote_block = 1
-            }
-            out = str.builder_append(out, "<p>")
-            out = str.builder_append(out, _inline(quote_text, route))
-            out = str.builder_append(out, "</p>\n")
+            def dict quote = _render_quote(line, route, markdown, quote_block,
+               paragraph_start, paragraph_end, list_item, ul, ordered)
+            out = str.builder_append(out, str(quote.get("html")))
+            quote_block = int(quote.get("quote_block"))
+            paragraph_start = int(quote.get("paragraph_start"))
+            list_item = int(quote.get("list_item"))
+            ul = int(quote.get("ul"))
             start = i + 1
             i += 1
             continue
@@ -443,17 +492,9 @@ fn render_static(str markdown, str route) str {
             out = str.builder_append(out, "</blockquote>\n")
             quote_block = 0
          }
-         mut int marker = 0
-         mut int next_ordered = 0
-         if line.len >= 2 && (load8(line, 0) == 45 || load8(line, 0) == 42) && (load8(line, 1) == 32 || load8(line, 1) == 9) {
-            marker = 2
-         } else {
-            while marker < line.len && load8(line, marker) >= 48 && load8(line, marker) <= 57 { marker += 1 }
-            if marker > 0 && marker + 1 < line.len && (load8(line, marker) == 46 || load8(line, marker) == 41) && (load8(line, marker + 1) == 32 || load8(line, marker + 1) == 9) {
-               marker += 2
-               next_ordered = 1
-            } else { marker = 0 }
-         }
+         def dict item = _list_marker(line)
+         def int marker = item.get("marker")
+         def int next_ordered = item.get("ordered")
          def int raw = _raw_html(line)
          mut int boundary = 0
          if line.len == 0 { boundary = 1 }
@@ -514,21 +555,8 @@ fn render_static(str markdown, str route) str {
       start = i + 1
       i += 1
    }
-   if code != 0 { out = str.builder_append(out, "</code></pre>\n") }
-   if quote_block != 0 { out = str.builder_append(out, "</blockquote>\n") }
-   if paragraph_start >= 0 {
-      out = str.builder_append(out, list_item != 0 ? "<li>" : "<p>")
-      out = str.builder_append(out, _inline(str._substr(markdown, paragraph_start, paragraph_end), route))
-      out = str.builder_append(out, list_item != 0 ? "</li>\n" : "</p>\n")
-   }
-   if ul != 0 {
-      out = str.builder_append(out, ordered != 0 ? "</ol>\n" : "</ul>\n")
-      ul = 0
-   }
-   out = _close(out, ul, table)
-   def str result = str.builder_to_str(out)
-   str.builder_free(out)
-   result
+   _render_static_finish(out, markdown, route, code, quote_block, paragraph_start,
+      paragraph_end, list_item, ul, ordered, table)
 }
 
 fn render_static_batch(any markdowns, any routes) any {
