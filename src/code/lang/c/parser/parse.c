@@ -21659,6 +21659,80 @@ static const c_function_t *fn_name_index_lookup(const c_fn_name_index_t *idx,
   return NULL;
 }
 
+/*
+ * Symbol-to-unit-index index. The reference scans below ask "which functions
+ * does this symbol name?" once per relocation and once per call instruction;
+ * testing every candidate function each time was O(symbols x functions) and
+ * dominated the pruning pass on units with thousands of functions.
+ */
+typedef struct {
+  size_t *buckets; /* bucket -> index + 1, 0 when empty */
+  size_t *next;    /* index -> next index + 1 in the same bucket */
+  size_t mask;
+} c_unit_name_index_t;
+
+static void unit_name_index_free(c_unit_name_index_t *idx) {
+  if (!idx)
+    return;
+  free(idx->buckets);
+  free(idx->next);
+  idx->buckets = NULL;
+  idx->next = NULL;
+  idx->mask = 0;
+}
+
+static bool unit_name_index_build(const nyc_unit_t *unit, size_t count,
+                                  c_unit_name_index_t *idx) {
+  memset(idx, 0, sizeof(*idx));
+  if (!count)
+    return true;
+  size_t need = 1;
+  while (need < count * 2)
+    need <<= 1;
+  idx->buckets = calloc(need, sizeof(*idx->buckets));
+  idx->next = calloc(count, sizeof(*idx->next));
+  if (!idx->buckets || !idx->next) {
+    unit_name_index_free(idx);
+    return false;
+  }
+  idx->mask = need - 1;
+  /*
+   * Insert in descending order so each chain reads in ascending index order,
+   * which is the order the linear scans marked functions in.
+   */
+  for (size_t i = count; i-- > 0;) {
+    const char *name = unit->names[i];
+    if (!name)
+      continue;
+    size_t slot = fn_name_hash_bytes(name, strlen(name)) & idx->mask;
+    idx->next[i] = idx->buckets[slot];
+    idx->buckets[slot] = i + 1;
+  }
+  return true;
+}
+
+/*
+ * Next unit index whose symbol equals `symbol`, or SIZE_MAX. Passing SIZE_MAX
+ * as `from` starts at the bucket head.
+ */
+static size_t unit_name_index_seek(const c_unit_name_index_t *idx,
+                                   const nyc_unit_t *unit, size_t count,
+                                   const char *symbol, size_t from) {
+  if (!idx || !idx->buckets || !symbol)
+    return SIZE_MAX;
+  size_t len = strlen(symbol);
+  size_t at = from == SIZE_MAX
+                  ? idx->buckets[fn_name_hash_bytes(symbol, len) & idx->mask]
+                  : (from < count ? idx->next[from] : 0);
+  for (; at; at = idx->next[at - 1]) {
+    size_t i = at - 1;
+    if (i < count && unit->names[i] && strlen(unit->names[i]) == len &&
+        memcmp(unit->names[i], symbol, len) == 0)
+      return i;
+  }
+  return SIZE_MAX;
+}
+
 static const c_function_t *unit_function_declaration(const c_parser_t *parser,
                                                      const char *name) {
   if (!parser || !name)
@@ -21670,23 +21744,6 @@ static const c_function_t *unit_function_declaration(const c_parser_t *parser,
       return fn;
   }
   return NULL;
-}
-
-static bool unit_symbol_matches_function(const c_parser_t *parser,
-                                         const nyc_unit_t *unit, size_t index,
-                                         const char *symbol,
-                                         const c_fn_name_index_t *fnidx) {
-  if (!symbol || index >= unit->count)
-    return false;
-  if (strcmp(symbol, unit->names[index]) == 0)
-    return true;
-  const c_function_t *fn =
-      fnidx && fnidx->slots
-          ? fn_name_index_lookup(fnidx, unit->names[index],
-                                 strlen(unit->names[index]))
-          : unit_function_declaration(parser, unit->names[index]);
-  return fn && fn->asm_alias.len && strlen(symbol) == fn->asm_alias.len &&
-         memcmp(symbol, fn->asm_alias.start, fn->asm_alias.len) == 0;
 }
 
 static size_t unit_data_owner_index(const nyc_unit_t *unit,
@@ -21710,21 +21767,23 @@ static bool unit_symbol_matches_data(const nyc_data_t *data,
          strcmp(symbol + sizeof(prefix) - 1, data->name) == 0;
 }
 
-static void reference_functions_from_data(const c_parser_t *parser,
-                                          const nyc_unit_t *unit,
-                                          const c_fn_name_index_t *fnidx,
+static void reference_functions_from_data(const nyc_unit_t *unit,
+                                          const c_unit_name_index_t *nameidx,
                                           const nyc_data_t *data,
                                           const bool *candidate,
                                           bool *referenced, size_t *worklist,
                                           size_t *worklist_len, size_t count) {
-  for (size_t reloc = 0; reloc < data->reloc_count; ++reloc)
-    for (size_t fn = 0; fn < count; ++fn)
-      if (candidate[fn] && !referenced[fn] &&
-          unit_symbol_matches_function(parser, unit, fn,
-                                       data->relocs[reloc].symbol, fnidx)) {
+  for (size_t reloc = 0; reloc < data->reloc_count; ++reloc) {
+    const char *symbol = data->relocs[reloc].symbol;
+    for (size_t fn = unit_name_index_seek(nameidx, unit, count, symbol,
+                                          SIZE_MAX);
+         fn != SIZE_MAX;
+         fn = unit_name_index_seek(nameidx, unit, count, symbol, fn))
+      if (candidate[fn] && !referenced[fn]) {
         referenced[fn] = true;
         worklist[(*worklist_len)++] = fn;
       }
+  }
 }
 
 static bool unit_asm_mentions_function(const c_parser_t *parser,
@@ -21906,6 +21965,12 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
     snprintf(err, err_len, "out of memory indexing functions for pruning");
     return false;
   }
+  c_unit_name_index_t nameidx = {0};
+  if (!unit_name_index_build(unit, count, &nameidx)) {
+    fn_name_index_free(&fnidx);
+    snprintf(err, err_len, "out of memory indexing C unit symbols");
+    return false;
+  }
   bool *candidate = calloc(count, sizeof(*candidate));
   bool *referenced = calloc(count, sizeof(*referenced));
   size_t *worklist = calloc(count, sizeof(*worklist));
@@ -21920,6 +21985,7 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
     free(referenced);
     free(worklist);
     free(data_referenced);
+    unit_name_index_free(&nameidx);
     fn_name_index_free(&fnidx);
     snprintf(err, err_len, "out of memory pruning unused static functions");
     return false;
@@ -21955,20 +22021,23 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
     snprintf(err, err_len, "out of memory indexing C data references");
     return false;
   }
-  for (size_t alias = 0; alias < unit->alias_count; ++alias)
-    for (size_t fn = 0; fn < count; ++fn)
-      if (candidate[fn] && !referenced[fn] &&
-          unit_symbol_matches_function(parser, unit, fn,
-                                       unit->aliases[alias].target, &fnidx)) {
+  for (size_t alias = 0; alias < unit->alias_count; ++alias) {
+    const char *target = unit->aliases[alias].target;
+    for (size_t fn = unit_name_index_seek(&nameidx, unit, count, target,
+                                          SIZE_MAX);
+         fn != SIZE_MAX;
+         fn = unit_name_index_seek(&nameidx, unit, count, target, fn))
+      if (candidate[fn] && !referenced[fn]) {
         referenced[fn] = true;
         worklist[worklist_len++] = fn;
       }
+  }
   for (size_t data = 0; data < unit->data_count; ++data)
     if (data_referenced[data] ||
         (unit_data_owner_index(unit, &unit->data[data], count) == SIZE_MAX &&
          (!unit_data_is_discardable(&unit->data[data]) ||
           file_data_referenced[data])))
-      reference_functions_from_data(parser, unit, &fnidx, &unit->data[data],
+      reference_functions_from_data(unit, &nameidx, &unit->data[data],
                                     candidate, referenced, worklist,
                                     &worklist_len, count);
 
@@ -21981,7 +22050,7 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
     size_t from = worklist[queued];
     for (size_t data = 0; data < unit->data_count; ++data)
       if (unit_data_owner_index(unit, &unit->data[data], count) == from)
-        reference_functions_from_data(parser, unit, &fnidx, &unit->data[data],
+        reference_functions_from_data(unit, &nameidx, &unit->data[data],
                                       candidate, referenced, worklist,
                                       &worklist_len, count);
     for (size_t inst = 0; inst < unit->funcs[from].len; ++inst) {
@@ -21991,23 +22060,29 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
           if (!data_referenced[data] &&
               unit_symbol_matches_data(&unit->data[data], in->symbol)) {
             data_referenced[data] = true;
-            reference_functions_from_data(
-                parser, unit, &fnidx, &unit->data[data], candidate, referenced,
-                worklist, &worklist_len, count);
+            reference_functions_from_data(unit, &nameidx, &unit->data[data],
+                                          candidate, referenced, worklist,
+                                          &worklist_len, count);
           }
-      bool direct_reference = in->op == NYIR_CALL || in->op == NYIR_ADDR_SYMBOL;
-      if ((!direct_reference && in->op != NYIR_INLINE_ASM) || !in->symbol)
+      if (!in->symbol)
+        continue;
+      if (in->op == NYIR_CALL || in->op == NYIR_ADDR_SYMBOL) {
+        for (size_t to = unit_name_index_seek(&nameidx, unit, count, in->symbol,
+                                              SIZE_MAX);
+             to != SIZE_MAX;
+             to = unit_name_index_seek(&nameidx, unit, count, in->symbol, to))
+          if (candidate[to] && !referenced[to]) {
+            referenced[to] = true;
+            worklist[worklist_len++] = to;
+          }
+        continue;
+      }
+      if (in->op != NYIR_INLINE_ASM)
         continue;
       for (size_t to = 0; to < count; ++to) {
         if (!candidate[to] || referenced[to])
           continue;
-        bool use =
-            direct_reference &&
-            unit_symbol_matches_function(parser, unit, to, in->symbol, &fnidx);
-        if (!use && in->op == NYIR_INLINE_ASM)
-          use =
-              unit_asm_mentions_function(parser, unit, to, in->symbol, &fnidx);
-        if (use) {
+        if (unit_asm_mentions_function(parser, unit, to, in->symbol, &fnidx)) {
           referenced[to] = true;
           worklist[worklist_len++] = to;
         }
@@ -22073,6 +22148,7 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
   free(referenced);
   free(worklist);
   free(data_referenced);
+  unit_name_index_free(&nameidx);
   fn_name_index_free(&fnidx);
   return true;
 }

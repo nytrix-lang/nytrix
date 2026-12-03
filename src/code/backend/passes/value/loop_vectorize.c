@@ -5108,6 +5108,23 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
     }
     nyr_use_def_free(&uses);
+    /*
+     * Preserve scalar forwarding across short copies between stack objects.
+     * Full unrolling exposes each slot to memory SSA and machine lowering.
+     * A packed load/store pair would keep the slots materialized in memory.
+     */
+    if (!bad && !is_var_trip && fixed_trip <= 4 && vec_ops == 0 &&
+        vec_loads == 1 && vec_stores == 1 && seen_count == 2) {
+      int src = seen_roots[0].access.root;
+      int dst = seen_roots[1].access.root;
+      if (src >= 0 && dst >= 0 && defs[src] >= 0 && defs[dst] >= 0 &&
+          f->data[(size_t)defs[src]].op == NYIR_ALLOCA &&
+          f->data[(size_t)defs[dst]].op == NYIR_ALLOCA) {
+        bad = true;
+        reject_reason = "short stack copy can forward scalar slots after unrolling";
+        reject_pc = head_idx;
+      }
+    }
     bool pure_vec_reduction =
         vec_stores == 0 && vec_loads == 0 && reduction_kind != VEC_RED_NONE &&
         vector_accumulator_safe && vec_ops >= 3 &&

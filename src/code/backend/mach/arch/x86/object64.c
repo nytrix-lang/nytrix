@@ -176,6 +176,17 @@ typedef struct {
    */
   uint8_t *vreg_any_ref;
   /*
+   * Per-vreg instruction-use index in CSR form: vreg_use_inst holds, for each
+   * vreg, the ascending instructions whose operands mention it, delimited by
+   * vreg_use_off[v]..vreg_use_off[v+1]. The two home-safety scans ask "does
+   * this value have a later use in this block?" once per committed
+   * definition; walking the rest of the block each time cost 216M steps for
+   * big2's 89k queries (~890 ms of a 2.1 s emission), so they now jump to the
+   * real candidates instead. See mach_build_vreg_use_index.
+   */
+  uint32_t *vreg_use_off;
+  uint32_t *vreg_use_inst;
+  /*
    * Encoder decision counters for the audit: how symbol addresses were
    * materialized.  These are what an address-encoding change moves, so they
    * are the evidence a size delta is attributed to, rather than an inference
@@ -640,6 +651,10 @@ static void mach_enc_free_scratch(nyr_x64_mach_enc_t *e) {
   e->inst_feeds_block_addr = NULL;
   e->vreg_addr_feed_last = NULL;
   e->vreg_addr_feed_stamp = NULL;
+  free(e->vreg_use_off);
+  free(e->vreg_use_inst);
+  e->vreg_use_off = NULL;
+  e->vreg_use_inst = NULL;
   e->vreg_addr_feed_block = SIZE_MAX;
   free(e->patch_at);
   free(e->patch_short);
@@ -656,6 +671,10 @@ static void mach_enc_dispose(nyr_x64_mach_enc_t *e) {
   mach_free_remat_maps(e);
   free(e->code.data);
   free(e->relocs);
+  free(e->vreg_use_off);
+  free(e->vreg_use_inst);
+  e->vreg_use_off = NULL;
+  e->vreg_use_inst = NULL;
   e->code.data = NULL;
   e->relocs = NULL;
   mach_enc_free_scratch(e);
@@ -9125,6 +9144,77 @@ static bool mach_vreg_feeds_block_address(const nyr_x64_mach_enc_t *e,
 }
 
 /*
+ * Build the per-vreg instruction-use index described at its struct fields.
+ * Uses are recorded with the same predicate the scans test
+ * (mach_inst_uses_vreg: dst, src0..src2, then call args), so a query that
+ * hops candidate to candidate answers exactly what the linear walk did.
+ */
+static bool mach_build_vreg_use_index(nyr_x64_mach_enc_t *e) {
+  if (!e || !e->mach)
+    return false;
+  free(e->vreg_use_off);
+  free(e->vreg_use_inst);
+  e->vreg_use_off = NULL;
+  e->vreg_use_inst = NULL;
+  const nyr_mach_func_t *m = e->mach;
+  if (!m->vreg_len || !m->inst_len)
+    return true;
+  /*
+   * Entries are 32-bit instruction indices; a function beyond that range
+   * keeps the linear scan rather than a truncated index.
+   */
+  if (m->vreg_len >= UINT32_MAX || m->inst_len >= UINT32_MAX)
+    return true;
+  size_t *cursor = calloc((size_t)m->vreg_len + 1, sizeof(*cursor));
+  if (!cursor)
+    return mach_err(e, "x64 machine form encode: OOM (vreg use index)");
+  for (size_t i = 0; i < m->inst_len; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1,
+                                       &in->src2};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+      if (ops[k]->kind == NYR_MACH_OPERAND_VREG &&
+          ops[k]->as.reg < m->vreg_len)
+        ++cursor[ops[k]->as.reg + 1];
+    for (size_t k = 0; k < in->args_len; ++k)
+      if (in->args[k].kind == NYR_MACH_OPERAND_VREG &&
+          in->args[k].as.reg < m->vreg_len)
+        ++cursor[in->args[k].as.reg + 1];
+  }
+  for (size_t v = 0; v < m->vreg_len; ++v)
+    cursor[v + 1] += cursor[v];
+  size_t total = cursor[m->vreg_len];
+  uint32_t *off = malloc(((size_t)m->vreg_len + 1) * sizeof(*off));
+  uint32_t *inst = total ? malloc(total * sizeof(*inst)) : NULL;
+  if (!off || (total && !inst)) {
+    free(cursor);
+    free(off);
+    free(inst);
+    return mach_err(e, "x64 machine form encode: OOM (vreg use index)");
+  }
+  for (size_t v = 0; v <= m->vreg_len; ++v)
+    off[v] = (uint32_t)cursor[v];
+  /* cursor[v] is v's first slot; advance it as its uses are written. */
+  for (size_t i = 0; i < m->inst_len; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1,
+                                       &in->src2};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+      if (ops[k]->kind == NYR_MACH_OPERAND_VREG &&
+          ops[k]->as.reg < m->vreg_len)
+        inst[cursor[ops[k]->as.reg]++] = (uint32_t)i;
+    for (size_t k = 0; k < in->args_len; ++k)
+      if (in->args[k].kind == NYR_MACH_OPERAND_VREG &&
+          in->args[k].as.reg < m->vreg_len)
+        inst[cursor[in->args[k].as.reg]++] = (uint32_t)i;
+  }
+  free(cursor);
+  e->vreg_use_off = off;
+  e->vreg_use_inst = inst;
+  return true;
+}
+
+/*
  * Some machine calls keep their first argument in src0 while the remaining
  * arguments live in `args`.  Values used by those calls must have a canonical
  * home even when their defining segment and call share one basic block.
@@ -9132,6 +9222,7 @@ static bool mach_vreg_feeds_block_address(const nyr_x64_mach_enc_t *e,
 static bool
 mach_vreg_same_block_future_use_requires_home(const nyr_x64_mach_enc_t *e,
                                               uint32_t vreg) {
+  bool found = false;
   if (!e || !e->mach)
     return true;
   if (mach_vreg_can_feed_from_color(e, vreg) &&
@@ -9144,9 +9235,21 @@ mach_vreg_same_block_future_use_requires_home(const nyr_x64_mach_enc_t *e,
   size_t end = b->first_inst + b->inst_count;
   if (end > e->mach->inst_len)
     end = e->mach->inst_len;
+  bool use_index = e->vreg_use_off && vreg < e->mach->vreg_len;
+  size_t use_u = use_index ? e->vreg_use_off[vreg] : 0;
   for (size_t i = e->cur_inst + 1; i < end; ++i) {
+    if (use_index) {
+      while (use_u < e->vreg_use_off[vreg + 1] &&
+             (size_t)e->vreg_use_inst[use_u] < i)
+        ++use_u;
+      if (use_u >= e->vreg_use_off[vreg + 1])
+        break;
+      i = e->vreg_use_inst[use_u++];
+      if (i >= end)
+        break;
+    }
     const nyr_mach_inst_t *in = &e->mach->insts[i];
-    if (!mach_inst_uses_vreg(in, vreg))
+    if (!use_index && !mach_inst_uses_vreg(in, vreg))
       continue;
     /*
      * Address operands are read from the canonical home whenever the access
@@ -9168,9 +9271,10 @@ mach_vreg_same_block_future_use_requires_home(const nyr_x64_mach_enc_t *e,
       continue;
     if (!address_use && mach_same_block_alu_src1_uses_color(e, in, i, vreg))
       continue;
-    return true;
+    found = true;
+    break;
   }
-  return false;
+  return found;
 }
 
 /*
@@ -16052,6 +16156,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
     return mach_err(e, "x64 machine form encode: OOM (source map)");
   for (size_t i = 0; i < mach->inst_len; ++i)
     e->inst_offsets[i] = SIZE_MAX;
+  if (!mach_build_vreg_use_index(e))
+    return false;
   bool vector_fast_eligible = mach_configure_function_features(e);
   e->last_rax_valid = false;
   e->last_rax_off = 0;
