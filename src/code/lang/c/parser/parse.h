@@ -144,4 +144,17 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
                               nyc_unit_t *out, char *err, size_t err_len);
 void nyc_unit_destroy(nyc_unit_t *unit);
 
+/*
+ * NYC_TIME=1 phase accounting. The frontend reports where a translation unit
+ * spent its time, so a build can be profiled per unit without a sampling
+ * profiler. Values accumulate for the calling process.
+ */
+typedef struct {
+  unsigned long long preprocess_ns;
+  unsigned long long parse_ns;
+  unsigned long long lower_ns;
+} nyc_frontend_phases_t;
+
+void nyc_frontend_phases(nyc_frontend_phases_t *out);
+
 #endif
