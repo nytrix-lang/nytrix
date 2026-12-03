@@ -215,6 +215,17 @@ static uint64_t inst_fixed_clobbers(const nyr_mach_func_t *mach,
       return in->call_clobbers;
     return UINT64_MAX;
   }
+  if (reg_class == NYR_MACH_REGCLASS_VECTOR &&
+      in->opcode == NYR_MACH_COPY &&
+      in->dst.reg_class == NYR_MACH_REGCLASS_VECTOR) {
+    /*
+     * The AVX2 encoder uses YMM0 when a vector COPY result has no assigned
+     * color. Color 13 maps to YMM0 in the wide bank, so keep values live
+     * across such copies out of that color; a value defined by the copy may
+     * still be assigned there.
+     */
+    return UINT64_C(1) << 13;
+  }
   if (reg_class != NYR_MACH_REGCLASS_GPR)
     return 0;
   /*
