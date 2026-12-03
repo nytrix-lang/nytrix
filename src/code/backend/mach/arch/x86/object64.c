@@ -17121,6 +17121,30 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           }
           if (e->vec_fast_path &&
               (vt == NYR_MACH_TYPE_V256_I64 || vt == NYR_MACH_TYPE_V256_F64)) {
+            int64_t splat;
+            if (vt == NYR_MACH_TYPE_V256_I64 && e->target &&
+                (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
+                mach_operand_const_i64(e, &in->src0, &splat)) {
+              int color = in->dst.kind == NYR_MACH_OPERAND_VREG
+                              ? mach_vreg_vpreg(e, in->dst.as.reg)
+                              : -1;
+              unsigned reg = color >= 0 ? (unsigned)color : 0;
+              if (splat == 0 || splat == -1) {
+                if (!mach_ymm_op_reg(e, reg, reg, splat == 0 ? 0xef : 0x76))
+                  return false;
+              } else if (!mach_mov_rax_imm(e, splat) ||
+                         !mach_mov_rax_xmm(e, reg) ||
+                         !mach_ymm_broadcastsd_reg(e, reg, reg)) {
+                return false;
+              }
+              if (color < 0) {
+                if (!mach_ymm_store_v256(e, dst, reg))
+                  return false;
+              } else if (e->vec_color_seeded) {
+                e->vec_color_seeded[in->dst.as.reg] = true;
+              }
+              break;
+            }
             if (in->src0.kind == NYR_MACH_OPERAND_IMM) {
               /*
                * Broadcast an integer constant across the 256-bit value.
