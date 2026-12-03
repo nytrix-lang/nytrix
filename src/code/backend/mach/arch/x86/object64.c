@@ -13470,6 +13470,28 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   }
   if (!count)
     goto done;
+  /* Integer-to-float conversions in vector functions use XMM0 as scratch.
+   * Pin a live loop value in XMM1 when it crosses one of those conversions. */
+  unsigned loop_fpr_base = 0;
+  if (e->vec_fast_path) {
+    for (size_t b = 0; b < nb && loop_fpr_base == 0; ++b) {
+      const nyr_mach_block_t *block = &m->blocks[b];
+      for (size_t n = 0; n < block->inst_count; ++n) {
+        const nyr_mach_inst_t *in = &m->insts[block->first_inst + n];
+        if (!(mach_convert_loop_fpr_clobbers(e, in, regs) & 1u))
+          continue;
+        for (size_t v = 0; v < nv; ++v)
+          if (regs[v] == 0 &&
+              (nyr_mach_regalloc_live_in(&e->fp_regalloc, b, (uint32_t)v) ||
+               nyr_mach_regalloc_live_out(&e->fp_regalloc, b, (uint32_t)v))) {
+            loop_fpr_base = 1;
+            break;
+          }
+        if (loop_fpr_base)
+          break;
+      }
+    }
+  }
   /*
    * Destructive scalar operations may reuse a dying left operand. Only
    * coalesce complete classes whose allocator intervals never overlap,
@@ -13537,9 +13559,10 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
     if (regs[v] >= 0) {
       if (dense[regs[v]] < 0)
         dense[regs[v]] = (int)count++;
-      regs[v] = dense[regs[v]];
+      regs[v] = dense[regs[v]] + (int)loop_fpr_base;
     }
-  uint8_t full = (uint8_t)((1u << count) - 1);
+  unsigned reserved_color_count = loop_fpr_base + count;
+  uint8_t full = (uint8_t)(((1u << count) - 1) << loop_fpr_base);
   memset(entry, full, nb);
   memset(out, full, nb);
   bool changed;
@@ -13585,7 +13608,8 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
     for (size_t i = 0; i < seg_len && all_low; ++i) {
       const nyr_mach_live_segment_t *s = &segs[i];
       int c = regs[s->vreg];
-      if (c < 0 && !(s->color >= 0 && (unsigned)s->color < count))
+      if (c < 0 && !(s->color >= 0 &&
+                     (unsigned)s->color < loop_fpr_base + count))
         continue;
       if (c >= 0) {
         if ((unsigned)c >= MVEC_SHARED_FPR_COLOR_N)
@@ -13594,9 +13618,8 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       }
       if (!s->carried && !s->acyclic_carried) {
         int moved = -1;
-        for (unsigned cand = count;
-             cand < MVEC_SHARED_FPR_COLOR_N && moved < 0;
-             ++cand) {
+        for (unsigned cand = loop_fpr_base + count;
+             cand < MVEC_SHARED_FPR_COLOR_N && moved < 0; ++cand) {
           bool free_color = true;
           for (size_t j = 0; j < seg_len && free_color; ++j) {
             const nyr_mach_live_segment_t *o = &segs[j];
@@ -13642,11 +13665,13 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   for (size_t i = 0; i < seg_len; ++i) {
     nyr_mach_live_segment_t *s = &segs[i];
     int c = e->loop_fpr[s->vreg];
-    if (c < 0 && !(s->color >= 0 && (unsigned)s->color < count))
+    if (c < 0 && !(s->color >= 0 &&
+                   (unsigned)s->color < reserved_color_count))
       continue;
     int moved = -1;
     if (c < 0 && !s->carried && !s->acyclic_carried) {
-      for (unsigned cand = count; cand < move_limit && moved < 0; ++cand) {
+      for (unsigned cand = reserved_color_count; cand < move_limit && moved < 0;
+           ++cand) {
         bool free_color = true;
         for (size_t j = 0; j < seg_len && free_color; ++j) {
           const nyr_mach_live_segment_t *o = &segs[j];
