@@ -13,7 +13,9 @@ use core.math.arbpoly
 
 fn _gi(list l, int i) int { l.get(i) }
 
-fn nf_degree(list f) int { f.len - 1 }
+fn nf_degree(list f) int {
+   "Returns the degree of a polynomial defining a number field."
+   f.len - 1 }
 
 fn _bz(any n) bigint { Z(n) }
 
@@ -65,6 +67,7 @@ fn _det_bareiss(list m0) bigint {
 }
 
 fn nf_derivative(list f) list {
+   "Returns the formal derivative of an integer polynomial."
    mut r = []
    mut i = 1
    while i < f.len { r = r.append(Z(f.get(i)) * Z(i))  i = i + 1 }
@@ -108,10 +111,13 @@ fn nf_poly_disc(list f) bigint {
    d
 }
 
-fn nf_is_squarefree(list f) bool { nf_poly_disc(f) != Z(0) }
+fn nf_is_squarefree(list f) bool {
+   "Reports whether the polynomial has nonzero discriminant."
+   nf_poly_disc(f) != Z(0) }
 
 ;; [r1, r2] of the algebra Q[x]/(f), f squarefree
 fn nf_signature(list f) list {
+   "Returns the real and complex signature of the number field."
    def n = f.len - 1
    def roots = arb_poly_isolate_real_roots(arb_poly_from_bigints(f), 64)
    def r1 = roots.len
@@ -130,6 +136,7 @@ fn _pnorm(list a) list {
 }
 
 fn nf_poly_mod_p(list f, int p) list {
+   "Reduces an integer polynomial to coefficients modulo p."
    mut r = []
    mut i = 0
    while i < f.len {

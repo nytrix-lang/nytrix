@@ -11,6 +11,7 @@ use core.math.nt
 use core.math.antic.nf
 
 fn galois_disc_is_square(list f) bool {
+   "Reports whether the polynomial discriminant is a square."
    def bigint d = nf_poly_disc(f)
    if d < Z(0) { return false }
    def bigint r = isqrt(d)
