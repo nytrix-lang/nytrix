@@ -3411,10 +3411,11 @@ static bool mach_vreg_can_forward_to_next_rax(nyr_x64_mach_enc_t *e,
 #define MVEC_PREG_BASE 8
 /*
  * Functions without scalar float values (SysV, AVX2 vector fast path) also
- * allocate vector colors 6..11 to xmm2..xmm7, plus color 12 in xmm1. xmm0
- * remains free for fixed lane-construction scratch.
+ * allocate vector colors 6..11 to xmm2..xmm7, color 12 in xmm1, and color 13
+ * in xmm0. Vector COPY operations reserve xmm0 as fallback scratch through
+ * the allocator's fixed-clobber map.
  */
-#define MVEC_COLOR_WIDE_N 13
+#define MVEC_COLOR_WIDE_N 14
 #define MVEC_WIDE_PREG_BASE 2
 #define MVEC_SHARED_FPR_COLOR_N 1
 
@@ -3432,6 +3433,8 @@ static bool mach_vzeroupper(nyr_x64_mach_enc_t *e) {
 static unsigned mach_vec_color_preg(int color) {
   if (color == 12)
     return 1;
+  if (color == 13)
+    return 0;
   return color < MVEC_COLOR_N
              ? (unsigned)(MVEC_PREG_BASE + color)
              : (unsigned)(MVEC_WIDE_PREG_BASE + (color - MVEC_COLOR_N));
