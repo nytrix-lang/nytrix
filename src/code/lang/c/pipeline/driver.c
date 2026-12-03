@@ -47,6 +47,55 @@ static double nyc_phase_ms(unsigned long long ns) {
   return (double)ns / 1000000.0;
 }
 
+/*
+ * NYC_TIME=1 also attributes optimizer time per pass. The pass names come
+ * from the pipeline's own static control table, so the pointers stay valid
+ * for the life of the process.
+ */
+#define NYC_MAX_PASS_BUCKETS 128
+
+typedef struct {
+  const char *name;
+  double ms;
+  unsigned long long calls;
+  size_t insts_before;
+  size_t insts_after;
+} nyc_pass_bucket_t;
+
+static nyc_pass_bucket_t nyc_pass_buckets[NYC_MAX_PASS_BUCKETS];
+static size_t nyc_pass_bucket_count;
+
+static void nyc_pass_accumulate(const nyr_opt_stats_t *stats) {
+  for (size_t i = 0; stats && i < stats->pass_count; ++i) {
+    const nyr_pass_stat_t *pass = &stats->passes[i];
+    if (!pass->name)
+      continue;
+    size_t slot = 0;
+    while (slot < nyc_pass_bucket_count &&
+           strcmp(nyc_pass_buckets[slot].name, pass->name) != 0)
+      ++slot;
+    if (slot == nyc_pass_bucket_count) {
+      if (nyc_pass_bucket_count == NYC_MAX_PASS_BUCKETS)
+        continue;
+      nyc_pass_buckets[slot].name = pass->name;
+      ++nyc_pass_bucket_count;
+    }
+    nyc_pass_buckets[slot].ms += pass->time_ms;
+    nyc_pass_buckets[slot].calls += 1;
+    nyc_pass_buckets[slot].insts_before += pass->before_insts;
+    nyc_pass_buckets[slot].insts_after += pass->after_insts;
+  }
+}
+
+static int nyc_pass_bucket_compare(const void *a, const void *b) {
+  const nyc_pass_bucket_t *left = a, *right = b;
+  if (left->ms < right->ms)
+    return 1;
+  if (left->ms > right->ms)
+    return -1;
+  return 0;
+}
+
 static char *read_source(const char *path, size_t *length) {
   if (strcmp(path, "-") == 0) {
     size_t capacity = 4096, used = 0;
@@ -3019,6 +3068,7 @@ static int compile_source(int argc, char **argv, int source_arg,
    * sampled once so the reported columns share one measurement policy.
    */
   const bool nyc_time = getenv("NYC_TIME") != NULL;
+  nyc_pass_bucket_count = 0;
   unsigned long long nyc_total_mark = nyc_time ? nyc_phase_now_ns() : 0;
   unsigned long long nyc_mark = nyc_total_mark;
   unsigned long long nyc_read_ns = 0, nyc_pp_ns = 0, nyc_front_ns = 0,
@@ -3354,7 +3404,16 @@ static int compile_source(int argc, char **argv, int source_arg,
           ok = nyr_optimize_debug_with_options(&unit.funcs[i], stderr, NULL,
                                                driver->optimization,
                                                opt_options);
-        else
+        else if (nyc_time) {
+          nyr_opt_stats_t stats;
+          ok = nyr_optimize_with_stats_options(&unit.funcs[i], &stats,
+                                               driver->optimization,
+                                               opt_options);
+          nyc_pass_accumulate(&stats);
+          if (!ok && !err[0])
+            snprintf(err, sizeof(err),
+                     "optimization failed for function %s", unit.names[i]);
+        } else
           ok = nyr_optimize_with_options(&unit.funcs[i], driver->optimization,
                                          opt_options, err, sizeof(err));
         if (getenv("NYC_DUMP_FUNC") &&
@@ -4112,6 +4171,17 @@ static int compile_source(int argc, char **argv, int source_arg,
             nyc_phase_ms(frontend.parse_ns), nyc_phase_ms(frontend.lower_ns),
             nyc_phase_ms(nyc_opt_ns), nyc_phase_ms(nyc_emit_ns),
             nyc_phase_ms(nyc_front_ns));
+    if (nyc_pass_bucket_count) {
+      qsort(nyc_pass_buckets, nyc_pass_bucket_count,
+            sizeof(nyc_pass_buckets[0]), nyc_pass_bucket_compare);
+      for (size_t nyc_b = 0; nyc_b < nyc_pass_bucket_count; ++nyc_b)
+        fprintf(stderr,
+                "NYC_PASS name=%s ms=%.1f calls=%llu in=%zu out=%zu\n",
+                nyc_pass_buckets[nyc_b].name, nyc_pass_buckets[nyc_b].ms,
+                nyc_pass_buckets[nyc_b].calls,
+                nyc_pass_buckets[nyc_b].insts_before,
+                nyc_pass_buckets[nyc_b].insts_after);
+    }
   }
   return ok ? 0 : 1;
 }
