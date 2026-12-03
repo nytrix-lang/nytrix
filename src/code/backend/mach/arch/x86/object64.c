@@ -3411,12 +3411,11 @@ static bool mach_vreg_can_forward_to_next_rax(nyr_x64_mach_enc_t *e,
 #define MVEC_PREG_BASE 8
 /*
  * Functions without scalar float values (SysV, AVX2 vector fast path) also
- * allocate vector colors 6..9 to xmm4..xmm7. xmm0..xmm3 stay free: integer
- * reductions, the AVX1 lane expansion and the home-path shuffle use them as
- * scratch.
+ * allocate vector colors 6..11 to xmm2..xmm7. xmm0..xmm1 remain free for
+ * integer reductions, the AVX1 lane expansion and the home-path shuffle.
  */
-#define MVEC_COLOR_WIDE_N 10
-#define MVEC_WIDE_PREG_BASE 4
+#define MVEC_COLOR_WIDE_N 12
+#define MVEC_WIDE_PREG_BASE 2
 
 /*
  * vzeroupper (C5 F8 77). Legacy-SSE instructions executed while the upper
