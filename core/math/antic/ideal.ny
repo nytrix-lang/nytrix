@@ -11,6 +11,7 @@ use core
 use core.math.nt
 
 fn qf_fdiv(bigint x, bigint y) bigint {
+   "Returns the floor quotient of two integers."
    def bigint q = x / y
    def bigint r = x - q * y
    if r != Z(0) && ((r < Z(0)) != (y < Z(0))) { return q - Z(1) }
@@ -19,17 +20,24 @@ fn qf_fdiv(bigint x, bigint y) bigint {
 
 fn _f(list l, int i) bigint { Z(l.get(i)) }
 
-fn qf_new(any a, any b, any c) list { [Z(a), Z(b), Z(c)] }
+fn qf_new(any a, any b, any c) list {
+   "Constructs a binary quadratic form from its coefficients."
+   [Z(a), Z(b), Z(c)] }
 
 fn qf_disc(list f) bigint {
+   "Returns the discriminant of a binary quadratic form."
    def bigint b = _f(f, 1)
    def bigint ac = _f(f, 0) * _f(f, 2)
    b * b - Z(4) * ac
 }
 
-fn qf_is_primitive(list f) bool { gcd(gcd(_f(f, 0), _f(f, 1)), _f(f, 2)) == Z(1) }
+fn qf_is_primitive(list f) bool {
+   "Reports whether the form coefficients have gcd one."
+   gcd(gcd(_f(f, 0), _f(f, 1)), _f(f, 2)) == Z(1) }
 
-fn qf_eq(list f, list g) bool { _f(f, 0) == _f(g, 0) && _f(f, 1) == _f(g, 1) && _f(f, 2) == _f(g, 2) }
+fn qf_eq(list f, list g) bool {
+   "Reports whether two forms have identical coefficients."
+   _f(f, 0) == _f(g, 0) && _f(f, 1) == _f(g, 1) && _f(f, 2) == _f(g, 2) }
 
 fn qf_to_str(list f) str {
    "(" + bigint_to_str(_f(f, 0)) + ", " + bigint_to_str(_f(f, 1)) + ", " + bigint_to_str(_f(f, 2)) + ")"
@@ -42,7 +50,9 @@ fn qf_identity(any d0) list {
    [Z(1), Z(1), (Z(1) - d) / Z(4)]
 }
 
-fn qf_inverse(list f) list { [_f(f, 0), Z(0) - _f(f, 1), _f(f, 2)] }
+fn qf_inverse(list f) list {
+   "Returns the inverse form by negating its middle coefficient."
+   [_f(f, 0), Z(0) - _f(f, 1), _f(f, 2)] }
 
 ;; positive definite reduction (d < 0)
 fn qf_reduce(list f0) list {
@@ -154,6 +164,7 @@ fn qf_compose(list f1, list f2) list {
 fn qf_square(list f) list { qf_compose(f, f) }
 
 fn qf_pow(list f, any e0) list {
+   "Raises a form to an integer power in its class group."
    mut bigint e = Z(e0)
    def d = qf_disc(f)
    if e < Z(0) { return qf_pow(qf_inverse(f), Z(0) - e) }

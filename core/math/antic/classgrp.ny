@@ -42,6 +42,7 @@ fn quad_reduced_forms(any d0) list {
 fn quad_class_group(any d0) list { quad_reduced_forms(d0) }
 
 fn quad_class_number(any d0) int {
+   "Returns the class number of a quadratic field."
    if Z(d0) < Z(0) { return quad_reduced_forms(d0).len }
    quad_real_class_number(d0)
 }
