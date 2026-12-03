@@ -3411,11 +3411,12 @@ static bool mach_vreg_can_forward_to_next_rax(nyr_x64_mach_enc_t *e,
 #define MVEC_PREG_BASE 8
 /*
  * Functions without scalar float values (SysV, AVX2 vector fast path) also
- * allocate vector colors 6..11 to xmm2..xmm7. xmm0..xmm1 remain free for
- * integer reductions, the AVX1 lane expansion and the home-path shuffle.
+ * allocate vector colors 6..11 to xmm2..xmm7, plus color 12 in xmm1. xmm0
+ * remains free for fixed lane-construction scratch.
  */
-#define MVEC_COLOR_WIDE_N 12
+#define MVEC_COLOR_WIDE_N 13
 #define MVEC_WIDE_PREG_BASE 2
+#define MVEC_SHARED_FPR_COLOR_N 1
 
 /*
  * vzeroupper (C5 F8 77). Legacy-SSE instructions executed while the upper
@@ -3429,6 +3430,8 @@ static bool mach_vzeroupper(nyr_x64_mach_enc_t *e) {
 }
 
 static unsigned mach_vec_color_preg(int color) {
+  if (color == 12)
+    return 1;
   return color < MVEC_COLOR_N
              ? (unsigned)(MVEC_PREG_BASE + color)
              : (unsigned)(MVEC_WIDE_PREG_BASE + (color - MVEC_COLOR_N));
@@ -13337,7 +13340,7 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
       !getenv("NYTRIX_NO_SHARED_XMM4_7");
   for (size_t i = 0; keep_wide_vec && i < e->fp_regalloc.segment_len; ++i)
-    keep_wide_vec = e->fp_regalloc.segments[i].color < MVEC_WIDE_PREG_BASE;
+    keep_wide_vec = e->fp_regalloc.segments[i].color < MVEC_SHARED_FPR_COLOR_N;
   int *regs = malloc(nv * sizeof(*regs));
   size_t *score = calloc(nv, sizeof(*score));
   bool *eligible = malloc(nv * sizeof(*eligible));
@@ -13404,7 +13407,7 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   if (!loop)
     goto done;
   unsigned count = 0;
-  unsigned max_loop_fprs = e->vec_fast_path ? MVEC_WIDE_PREG_BASE : 6u;
+  unsigned max_loop_fprs = e->vec_fast_path ? MVEC_SHARED_FPR_COLOR_N : 6u;
   for (; count < max_loop_fprs && count < e->fp_color_limit; ++count) {
     size_t best = SIZE_MAX, weight = 0;
     for (size_t v = 0; v < nv; ++v)
@@ -13542,13 +13545,14 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       if (c < 0 && !(s->color >= 0 && (unsigned)s->color < count))
         continue;
       if (c >= 0) {
-        if ((unsigned)c >= MVEC_WIDE_PREG_BASE)
+        if ((unsigned)c >= MVEC_SHARED_FPR_COLOR_N)
           all_low = false;
         continue;
       }
       if (!s->carried && !s->acyclic_carried) {
         int moved = -1;
-        for (unsigned cand = count; cand < MVEC_WIDE_PREG_BASE && moved < 0;
+        for (unsigned cand = count;
+             cand < MVEC_SHARED_FPR_COLOR_N && moved < 0;
              ++cand) {
           bool free_color = true;
           for (size_t j = 0; j < seg_len && free_color; ++j) {
@@ -13577,10 +13581,10 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
      * If the narrow scalar bank cannot accommodate every segment, keep
      * the loop homes and use the ordinary scalar/vector register split.
      * The final vector-bank selection below independently checks whether
-     * all scalar colors remain below MVEC_WIDE_PREG_BASE.
+     * all scalar colors remain below MVEC_SHARED_FPR_COLOR_N.
      */
     if (all_low)
-      move_limit = MVEC_WIDE_PREG_BASE;
+      move_limit = MVEC_SHARED_FPR_COLOR_N;
   }
   e->loop_fpr = regs;
   e->loop_fpr_entry = entry;
@@ -16334,9 +16338,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       !getenv("NYTRIX_NO_SHARED_XMM4_7")) {
     bool low_fprs = true;
     for (size_t i = 0; low_fprs && i < e->fp_regalloc.segment_len; ++i)
-      low_fprs = e->fp_regalloc.segments[i].color < MVEC_WIDE_PREG_BASE;
+      low_fprs =
+          e->fp_regalloc.segments[i].color < MVEC_SHARED_FPR_COLOR_N;
     for (size_t v = 0; low_fprs && e->loop_fpr && v < e->fp_colors_len; ++v)
-      low_fprs = e->loop_fpr[v] < (int)MVEC_WIDE_PREG_BASE;
+      low_fprs = e->loop_fpr[v] < (int)MVEC_SHARED_FPR_COLOR_N;
     if (low_fprs)
       e->vec_color_n = MVEC_COLOR_WIDE_N;
   }
