@@ -640,6 +640,9 @@ static int ov_vec(ov_ctx_t *c, int v) {
   /*
    * Uniform: shadow, hoisted broadcast, or a broadcast at the use.
    */
+  int64_t literal;
+  if (v < c->value_cap && ov_const(c, v, &literal))
+    return ov_set1(f, ov_const_value(f, literal));
   if (v < c->value_cap && c->uvmap && c->uvmap[v] >= 0)
     return c->uvmap[v];
   if (!ov_in_loop(c, v) && v < c->value_cap && c->bcast[v] >= 0)
