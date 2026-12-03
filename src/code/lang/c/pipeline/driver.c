@@ -3316,7 +3316,14 @@ static int compile_source(int argc, char **argv, int source_arg,
     if (ok && driver->optimize_size) {
       static const char disabled[] =
           "loop_unroll,unroll_jam,loop_peel,loop_unswitch,loop_versioning,"
-          "loop_predication,softpipe_rewrite,loop_vectorize,slp_vectorize";
+          "loop_predication,softpipe_rewrite,loop_vectorize,slp_vectorize,"
+          /*
+           * Unrolling is a size pessimization even when the loop body is
+           * small: the SSA unroller replays the body once per trip and the
+           * periodic unroller doubles it, so a size build must keep both out
+           * of the schedule exactly like loop_unroll and unroll_jam above.
+           */
+          "loop_unroll_ssa,loop_periodic_unroll";
       /*
        * The i386 encoder keeps frame homes across branches. Setup can
        * promote locals that need no PHI copies, even within branching code.
