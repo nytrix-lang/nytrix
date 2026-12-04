@@ -16420,6 +16420,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   mach_try_build_fast_regalloc(mach, &e->vec_fast_path, &e->vec_color_seeded,
                                vec_color_seeded_stack, &e->vec_colors_len,
                                e->vec_color_n, &e->vec_regalloc, true);
+  if (e->vec_fast_path)
+    (void)nyr_mach_regalloc_extend_carried(mach, &e->vec_regalloc,
+                                           NYR_MACH_REGCLASS_VECTOR);
   e->vec_color_seeded_heap =
       e->vec_color_seeded && e->vec_color_seeded != vec_color_seeded_stack;
   if (wanted_vector_fast_path && !e->vec_fast_path && e->loop_fpr)

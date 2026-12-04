@@ -1600,11 +1600,26 @@ typedef struct {
   bool no_future_use;
   size_t next_use_distance;
   size_t use_count;
+  uint64_t weighted_use_cost;
   size_t loop_depth;
   uint64_t profile_heat;
   size_t end;
   uint32_t vreg;
 } eviction_score_t;
+
+/*
+ * Weight uses by execution frequency, with a saturating loop-nesting factor.
+ */
+static uint64_t regalloc_loop_cost(size_t depth) {
+  unsigned shift = depth >= 16 ? 48u : (unsigned)(depth * 3u);
+  return UINT64_C(1) << shift;
+}
+
+static uint64_t regalloc_weighted_use_cost(size_t uses, size_t depth) {
+  uint64_t multiplier = regalloc_loop_cost(depth);
+  return uses > UINT64_MAX / multiplier ? UINT64_MAX
+                                        : (uint64_t)uses * multiplier;
+}
 
 static bool regalloc_use_index_build(const nyr_mach_func_t *mach,
                                      size_t vreg_len,
@@ -1795,6 +1810,8 @@ static eviction_score_t eviction_score(const nyr_mach_func_t *mach,
   score.profile_heat = segment_profile_heat(mach, seg->block);
   segment_use_metrics(use_index, seg, at, &score.next_use_distance,
                       &score.use_count);
+  score.weighted_use_cost =
+      regalloc_weighted_use_cost(score.use_count, score.loop_depth);
   score.no_future_use = score.next_use_distance == SIZE_MAX;
   return score;
 }
@@ -1802,6 +1819,8 @@ static eviction_score_t eviction_score(const nyr_mach_func_t *mach,
 static bool eviction_score_better(eviction_score_t a, eviction_score_t b) {
   if (a.no_future_use != b.no_future_use)
     return a.no_future_use;
+  if (a.weighted_use_cost != b.weighted_use_cost)
+    return a.weighted_use_cost < b.weighted_use_cost;
   if (a.profile_heat != b.profile_heat)
     return a.profile_heat < b.profile_heat;
   if (a.loop_depth != b.loop_depth)
@@ -2053,6 +2072,8 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                                      ? SIZE_MAX
                                      : use_index.positions[next_use] - s->start,
             .use_count = active[j].use_end - next_use,
+            .weighted_use_cost = regalloc_weighted_use_cost(
+                active[j].use_end - next_use, active[j].loop_depth),
             .loop_depth = active[j].loop_depth,
             .profile_heat = active[j].profile_heat,
             .end = candidate->end,
@@ -4050,7 +4071,7 @@ static bool body_align_vector_color(
     const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a, const uint8_t *body,
     size_t nb, uint32_t v, int want, const size_vec_t *by_block,
     const uint8_t *locked_vreg, size_t nv, const size_vec_t *succ,
-    bool preserve_gpr_calls) {
+    bool preserve_gpr_calls, bool allow_uncolored) {
   if (!mach || !a || !body || !by_block || want < 0 ||
       (size_t)want >= a->color_count)
     return false;
@@ -4060,7 +4081,7 @@ static bool body_align_vector_color(
     bool unique = false;
     nyr_mach_live_segment_t *seg =
         segment_in_block_vreg(a, v, b, by_block, &unique);
-    if (!seg || !unique || seg->color < 0 || seg->color == want ||
+    if (!seg || !unique || (seg->color < 0 && !allow_uncolored) ||
         seg->carried ||
         !segment_accepts_color(mach, seg, a->color_count, want) ||
         !segment_color_survives_clobbers(mach, seg, NYR_MACH_REGCLASS_VECTOR,
@@ -4070,10 +4091,13 @@ static bool body_align_vector_color(
       const nyr_mach_live_segment_t *s = &a->segments[by_block[b].data[k]];
       if (s == seg || s->color != want)
         continue;
+      if (s->end < seg->start || seg->end < s->start)
+        continue;
       if (s->carried || s->acyclic_carried ||
           (locked_vreg && s->vreg < nv && locked_vreg[s->vreg]) ||
           has_carried_succ_for_vreg(a, succ, by_block, b, s->vreg) ||
           !block_vreg_is_unique(a, by_block, b, s) ||
+          seg->color < 0 ||
           !segment_accepts_color(mach, s, a->color_count, seg->color) ||
           !segment_color_survives_clobbers(mach, s, NYR_MACH_REGCLASS_VECTOR,
                                            seg->color, preserve_gpr_calls))
@@ -4086,9 +4110,12 @@ static bool body_align_vector_color(
     nyr_mach_live_segment_t *seg =
         segment_in_block_vreg(a, v, b, by_block, NULL);
     int old = seg->color;
+    if (old == want)
+      continue;
     for (size_t k = 0; k < by_block[b].len; ++k) {
       nyr_mach_live_segment_t *s = &a->segments[by_block[b].data[k]];
-      if (s != seg && s->color == want)
+      if (s != seg && s->color == want &&
+          !(s->end < seg->start || seg->end < s->start))
         s->color = old;
     }
     seg->color = want;
@@ -4201,7 +4228,6 @@ static void carry_loop_invariant_vectors(const nyr_mach_func_t *mach,
             seg->start != blk->first_inst || seg->end != last ||
             !nyr_mach_regalloc_live_in(a, b, v) ||
             seg->spill_reason == NYR_MACH_SPILL_FIXED_CLOBBER ||
-            (color >= 0 && seg->color != color) ||
             !segment_color_survives_clobbers(mach, seg,
                                              NYR_MACH_REGCLASS_VECTOR,
                                              seg->color, preserve_gpr_calls)) {
@@ -4212,6 +4238,30 @@ static void carry_loop_invariant_vectors(const nyr_mach_func_t *mach,
       }
       if (!ok || color < 0)
         continue;
+      bool body_color_matches = true;
+      for (size_t b = 0; b < nb && body_color_matches; ++b) {
+        if (!body[b])
+          continue;
+        nyr_mach_live_segment_t *seg =
+            segment_in_block_vreg(a, v, b, by_block, NULL);
+        body_color_matches = seg && seg->color == color;
+      }
+      if (!body_color_matches) {
+        bool aligned = false;
+        for (size_t candidate = 0; candidate < a->color_count && !aligned;
+             ++candidate) {
+          int want = (int)candidate;
+          if (want == color ||
+              !body_align_vector_color(mach, a, body, nb, v, want, by_block,
+                                       carried_vreg, nv, succ,
+                                       preserve_gpr_calls, false))
+            continue;
+          color = want;
+          aligned = true;
+        }
+        if (!aligned)
+          continue;
+      }
       if (!regalloc_inv_vec_swap_disabled()) {
         int want = -1;
         bool can_align_body = true;
@@ -4246,7 +4296,8 @@ static void carry_loop_invariant_vectors(const nyr_mach_func_t *mach,
         }
         if (has_outside && can_align_body && want >= 0 && want != color &&
             body_align_vector_color(mach, a, body, nb, v, want, by_block,
-                                    carried_vreg, nv, succ, preserve_gpr_calls))
+                                    carried_vreg, nv, succ, preserve_gpr_calls,
+                                    true))
           color = want;
       }
       const uint8_t *lock = !regalloc_inv_vec_swap_disabled() ? carried_vreg : used;
@@ -4974,6 +5025,123 @@ size_t nyr_mach_regalloc_repair_carried(const nyr_mach_func_t *mach,
   free(pred_offsets);
   free(preds);
   return repaired;
+}
+
+/*
+ * Extend a proven carried value through successor blocks when every live
+ * predecessor supplies the same physical register. This commonly carries a
+ * loop reduction accumulator into its exit block, avoiding a store on every
+ * loop test followed by an immediate reload for the reduction.
+ */
+size_t nyr_mach_regalloc_extend_carried(const nyr_mach_func_t *mach,
+                                        nyr_mach_regalloc_t *a,
+                                        nyr_mach_reg_class_t reg_class) {
+  if (!mach || !a || !a->segment_len || a->block_count != mach->block_len ||
+      !a->live_in || !a->live_out)
+    return 0;
+  size_vec_t *by_block = build_segment_by_block(mach, a);
+  size_t *pred_offsets = NULL;
+  uint32_t *preds = NULL;
+  if (!by_block || !verify_build_predecessors(mach, &pred_offsets, &preds)) {
+    free_segment_by_block(mach, by_block);
+    free(pred_offsets);
+    free(preds);
+    return 0;
+  }
+  size_t changed_count = 0;
+  bool changed;
+  do {
+    changed = false;
+    for (size_t block = 0; block < mach->block_len; ++block) {
+      if (!mach->blocks[block].inst_count)
+        continue;
+      for (uint32_t v = 0; v < a->vreg_len; ++v) {
+        if (!nyr_mach_regalloc_live_in(a, block, v))
+          continue;
+        bool unique = false;
+        nyr_mach_live_segment_t *to =
+            segment_in_block_vreg(a, v, block, by_block, &unique);
+        if (!unique || !to || to->start != mach->blocks[block].first_inst ||
+            to->carried || to->spill_reason == NYR_MACH_SPILL_FIXED_CLOBBER)
+          continue;
+        int color = -1;
+        bool supplied = false, valid = true;
+        for (size_t edge = pred_offsets[block]; edge < pred_offsets[block + 1];
+             ++edge) {
+          size_t pred = preds[edge];
+          if (!nyr_mach_regalloc_live_out(a, pred, v))
+            continue;
+          const nyr_mach_block_t *pb = &mach->blocks[pred];
+          if (!pb->inst_count) {
+            valid = false;
+            break;
+          }
+          size_t last = (size_t)pb->first_inst + pb->inst_count - 1;
+          const nyr_mach_live_segment_t *from =
+              nyr_mach_regalloc_segment_at(a, v, last);
+          if (!from || from->color < 0 || from->reload ||
+              (color >= 0 && color != from->color)) {
+            valid = false;
+            break;
+          }
+          color = from->color;
+          supplied = true;
+        }
+        if (!valid || !supplied ||
+            !segment_accepts_color(mach, to, a->color_count, color) ||
+            (to->color != color &&
+             block_has_color_conflict(a, to, color, by_block)) ||
+            !segment_color_survives_clobbers(mach, to, reg_class, color,
+                                             false))
+          continue;
+        to->color = color;
+        to->carried = true;
+        to->reload = false;
+        to->spill = false;
+        to->spill_reason = NYR_MACH_SPILL_NONE;
+        ++changed_count;
+        changed = true;
+      }
+    }
+  } while (changed);
+
+  /*
+   * A carried block only needs an exit home when a live successor cannot
+   * accept the same carried register. Preserve other spill reasons.
+   */
+  for (size_t i = 0; i < a->segment_len; ++i) {
+    nyr_mach_live_segment_t *from = &a->segments[i];
+    if (from->color < 0 || from->reload || from->block >= mach->block_len ||
+        (from->spill_reason != NYR_MACH_SPILL_NONE &&
+         from->spill_reason != NYR_MACH_SPILL_LIVE_OUT))
+      continue;
+    const nyr_mach_block_t *b = &mach->blocks[from->block];
+    if (!b->inst_count || from->end != (size_t)b->first_inst + b->inst_count - 1)
+      continue;
+    bool all_carried = true;
+    /*
+     * Successors are recovered from the predecessor lists.
+     */
+    for (size_t q = 0; q < mach->block_len && all_carried; ++q) {
+      bool edge = false;
+      for (size_t pi = pred_offsets[q]; pi < pred_offsets[q + 1]; ++pi)
+        edge |= preds[pi] == from->block;
+      if (!edge || !nyr_mach_regalloc_live_in(a, q, from->vreg))
+        continue;
+      bool q_unique = false;
+      nyr_mach_live_segment_t *to =
+          segment_in_block_vreg(a, from->vreg, q, by_block, &q_unique);
+      all_carried = q_unique && to && to->carried && to->color == from->color;
+    }
+    if (all_carried) {
+      from->spill = false;
+      from->spill_reason = NYR_MACH_SPILL_NONE;
+    }
+  }
+  free_segment_by_block(mach, by_block);
+  free(pred_offsets);
+  free(preds);
+  return changed_count;
 }
 
 bool nyr_mach_regalloc_build_x64_class(const nyr_mach_func_t *mach,
