@@ -268,7 +268,7 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
               NYIR_INST_F_DIVIDEND_U31;
     break;
   case NYIR_VEC8_DIV_CONST_I64:
-    allowed = NYIR_INST_F_DIVIDEND_U31;
+    allowed = NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_I31;
     break;
   case NYIR_SHL_I64:
   case NYIR_SAR_I64:
