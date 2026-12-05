@@ -5581,9 +5581,11 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
 
     bool *sar_logical = calloc(back - head_idx, sizeof(bool));
     uint8_t *mul_kind = vf == 4 ? calloc(back - head_idx, sizeof(uint8_t)) : NULL;
-    bool *convert_u52 = converts_lanes ? calloc(back - head_idx, sizeof(bool))
-                                      : NULL;
-    if (sar_logical || mul_kind || convert_u52) {
+    bool *convert_u52 =
+        converts_lanes ? calloc(back - head_idx, sizeof(bool)) : NULL;
+    bool *convert_i32 =
+        converts_lanes ? calloc(back - head_idx, sizeof(bool)) : NULL;
+    if (sar_logical || mul_kind || convert_u52 || convert_i32) {
       for (size_t i = head_idx + 1; i < back; ++i) {
         if (!in_loop[cfg.inst_block[i]] || !rewrite[i])
           continue;
@@ -5623,15 +5625,17 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             }
           }
         }
-        if (convert_u52 && orig->op == NYIR_I64_TO_F64) {
+        if ((convert_u52 || convert_i32) && orig->op == NYIR_I64_TO_F64) {
           nyr_range_t r = {0};
-          if (value_range_under_guards(f, defs, &cfg, i, orig->a, iv, init,
-                                       !is_var_trip && !init_unknown ? fixed_trip
-                                                                  : 0,
-                                       0, &r) &&
-              r.has_min && r.has_max && r.min >= 0 &&
-              r.max < (INT64_C(1) << 52))
-            convert_u52[i - head_idx] = true;
+          if (value_range_under_guards(
+                  f, defs, &cfg, i, orig->a, iv, init,
+                  !is_var_trip && !init_unknown ? fixed_trip : 0, 0, &r) &&
+              r.has_min && r.has_max) {
+            if (convert_i32 && r.min >= INT32_MIN && r.max <= INT32_MAX)
+              convert_i32[i - head_idx] = true;
+            else if (convert_u52 && r.min >= 0 && r.max < (INT64_C(1) << 52))
+              convert_u52[i - head_idx] = true;
+          }
         }
       }
     }
@@ -5790,7 +5794,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         nyr_clear_derived_facts(in);
       } else if (in->op == NYIR_I64_TO_F64) {
         in->op = NYIR_VEC4_I64_TO_F64;
-        in->imm = convert_u52 && convert_u52[i - head_idx];
+        in->imm = convert_i32 && convert_i32[i - head_idx]
+                      ? 2
+                      : (convert_u52 && convert_u52[i - head_idx]);
         in->flags = 0;
         in->effects = nyr_inst_effects(in);
         nyr_clear_derived_facts(in);
@@ -5843,6 +5849,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     free(mul_kind);
     free(sar_logical);
     free(convert_u52);
+    free(convert_i32);
 
     /*
      * Materialize loop-invariant scalar splats once in the preheader, cloning

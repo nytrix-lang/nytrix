@@ -4040,15 +4040,44 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   case NYIR_VEC4_I64_TO_F64: {
     /*
      * The direct NYIR emitter stores vector lanes in consecutive scalar
-     * homes.  AVX2 has no packed signed-qword-to-double conversion, so use
-     * the exact scalar conversion for each lane.  The `imm` proof flag from
-     * loop vectorization only narrows a nonnegative input range; that range
-     * is already representable by the same signed conversion.
+     * homes. AVX2 has no packed signed-qword-to-double conversion, so the
+     * general path uses exact scalar conversions. When loop analysis proves
+     * signed 32-bit lanes (imm == 2), pack the low dwords and convert pairs.
      */
     int src = ny_x64_nir_slot(c, in->a);
     int dst = ny_x64_nir_slot(c, in->dst);
-    if (src < 0 || dst < 0 || (in->imm != 0 && in->imm != 1))
+    if (src < 0 || dst < 0 || in->imm < 0 || in->imm > 2)
       return false;
+    if (in->imm == 2 && c->target &&
+        (c->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
+      int src_reg = -1;
+      if (!ny_x64_nir_vec4_f64_load(c, in->a, -1, &src_reg))
+        return false;
+      int dst_reg = ny_x64_nir_vec_alloc_reg(c, src_reg);
+      bool source_dead = c->use_count[in->a] == 1 && !c->phi_used[in->a];
+      int tmp_reg =
+          source_dead ? src_reg
+                      : ny_x64_nir_vec_alloc_reg_avoiding(c, src_reg, dst_reg);
+      if (dst_reg < 0 || tmp_reg < 0)
+        return false;
+      if (source_dead) {
+        c->vec_cached_value[src_reg] = -1;
+        c->vec_cache_dirty[src_reg] = false;
+      } else {
+        c->vec_cached_value[tmp_reg] = -1;
+        c->vec_cache_dirty[tmp_reg] = false;
+      }
+      if (!nyr_printf(c->w,
+                      "\tvpshufd\t$136, %%ymm%d, %%ymm%d\n"
+                      "\tvextracti128\t$1, %%ymm%d, %%xmm%d\n"
+                      "\tvcvtdq2pd\t%%xmm%d, %%ymm%d\n"
+                      "\tvcvtdq2pd\t%%xmm%d, %%ymm%d\n"
+                      "\tvinsertf128\t$1, %%xmm%d, %%ymm%d, %%ymm%d\n",
+                      src_reg, dst_reg, dst_reg, tmp_reg, dst_reg, dst_reg,
+                      tmp_reg, tmp_reg, tmp_reg, dst_reg, dst_reg))
+        return false;
+      return ny_x64_nir_vec4_f64_store(c, in->dst, dst_reg);
+    }
     for (unsigned lane = 0; lane < 4; ++lane)
       if (!ny_x64_nir_load(c, src + (int)lane) ||
           !nyr_put(c->w, "\tcvtsi2sdq\t%rax, %xmm0\n") ||
@@ -4437,7 +4466,10 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   }
   case NYIR_VEC8_SAR_I64:
   case NYIR_VEC8_SHR_I64: {
-    if (in->op == NYIR_VEC8_SAR_I64 && in->imm == 1 && c->target &&
+    bool packed_logical_shift =
+        in->op == NYIR_VEC8_SHR_I64 && in->imm >= 0 && in->imm <= 63;
+    bool packed_arithmetic_shift = in->op == NYIR_VEC8_SAR_I64 && in->imm == 1;
+    if ((packed_logical_shift || packed_arithmetic_shift) && c->target &&
         (c->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
       int a_reg = -1;
       if (!ny_x64_nir_vec4_f64_load(c, in->a, -1, &a_reg))
@@ -4452,15 +4484,19 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
         if (dst_reg < 0)
           return false;
       }
-      /*
-       * VPSRLQ + VPSRAD + VPBLENDD implement packed signed i64 >> 1.
-       */
-      if (!nyr_printf(c->w,
-                      "\tvpsrlq\t$1, %%ymm%d, %%ymm14\n"
-                      "\tvpsrad\t$1, %%ymm%d, %%ymm%d\n"
-                      "\tvpblendd\t$170, %%ymm%d, %%ymm14, %%ymm%d\n",
-                      a_reg, a_reg, dst_reg, dst_reg, dst_reg))
-        return false;
+      if (packed_logical_shift) {
+        if (!nyr_printf(c->w, "\tvpsrlq\t$%lld, %%ymm%d, %%ymm%d\n",
+                        (long long)in->imm, a_reg, dst_reg))
+          return false;
+      } else {
+        /* VPSRLQ + VPSRAD + VPBLENDD implement packed signed i64 >> 1. */
+        if (!nyr_printf(c->w,
+                        "\tvpsrlq\t$1, %%ymm%d, %%ymm14\n"
+                        "\tvpsrad\t$1, %%ymm%d, %%ymm%d\n"
+                        "\tvpblendd\t$170, %%ymm%d, %%ymm14, %%ymm%d\n",
+                        a_reg, a_reg, dst_reg, dst_reg, dst_reg))
+          return false;
+      }
       ny_x64_nir_vec_cache_set(c, dst_reg, in->dst, false);
       if (!ny_x64_nir_vec4_f64_store(c, in->dst, dst_reg))
         return false;
@@ -8612,12 +8648,21 @@ static bool ny_x64_nir_vec_cache_op(const ny_x64_nir_ctx_t *c,
   if (in->op == NYIR_VEC8_SHL_I64 &&
       !(c->target->caps & NY_NATIVE_CAP_MACH_AVX2))
     return false;
+  if ((in->op == NYIR_VEC4_I64_TO_F64 && in->imm != 2) ||
+      (in->op == NYIR_VEC8_SHR_I64 && (in->imm < 0 || in->imm > 63)) ||
+      (in->op == NYIR_VEC8_SAR_I64 && in->imm != 1))
+    return false;
+  if ((in->op == NYIR_VEC4_I64_TO_F64 || in->op == NYIR_VEC8_SHR_I64 ||
+       in->op == NYIR_VEC8_SAR_I64) &&
+      !(c->target->caps & NY_NATIVE_CAP_MACH_AVX2))
+    return false;
   switch (in->op) {
   case NYIR_VEC4_ADD_F64:
   case NYIR_VEC4_SUB_F64:
   case NYIR_VEC4_MUL_F64:
   case NYIR_VEC4_DIV_F64:
   case NYIR_VEC4_LOAD_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_STORE_F64:
   case NYIR_VEC4_SET1_F64:
   case NYIR_VEC4_ADD_I64:
@@ -8630,6 +8675,8 @@ static bool ny_x64_nir_vec_cache_op(const ny_x64_nir_ctx_t *c,
   case NYIR_VEC8_SUB_I64:
   case NYIR_VEC8_MUL_I64:
   case NYIR_VEC8_SHL_I64:
+  case NYIR_VEC8_SAR_I64:
+  case NYIR_VEC8_SHR_I64:
   case NYIR_VEC8_AND_I64:
   case NYIR_VEC8_OR_I64:
   case NYIR_VEC8_XOR_I64:
