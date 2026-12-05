@@ -83,6 +83,7 @@ static bool g_diag_compact_mode = false;
 static bool g_warn_as_error = false;
 static bool g_shadow_warnings = false;
 static int g_warn_error_count = 0;
+static int g_diag_warning_total = 0;
 
 static char *g_diag_cached_file = NULL;
 static char *g_diag_cached_src = NULL;
@@ -120,6 +121,7 @@ void ny_diag_set_warn_as_error(bool value) { g_warn_as_error = value; }
 void ny_diag_set_shadow_warnings(bool value) { g_shadow_warnings = value; }
 
 int ny_diag_warn_as_error_count(void) { return g_warn_error_count; }
+int ny_diag_warning_total_count(void) { return g_diag_warning_total; }
 
 static void ny_diag_count_warn_as_error(void) {
   if (g_warn_as_error)
@@ -336,6 +338,7 @@ void ny_diag_warning(token_t tok, const char *fmt, ...) {
     return;
   }
   ny_diag_count_warn_as_error();
+  g_diag_warning_total++;
   char code_buf[16];
   int code =
       ny_diag_code_for_fmt(g_diag_warn_fmt_codes, &g_diag_next_warn_code, fmt);
@@ -370,6 +373,7 @@ void ny_diag_warning_code(token_t tok, int code, const char *fmt, ...) {
     return;
   }
   ny_diag_count_warn_as_error();
+  g_diag_warning_total++;
   char code_buf[16];
   if (code <= 0)
     code = (int)W_UNUSED;
