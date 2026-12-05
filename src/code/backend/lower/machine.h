@@ -182,6 +182,8 @@ typedef struct {
   bool vector_mul_i32;
   /* Vector division dividend is proven non-negative and below 2^31. */
   bool vector_div_u31;
+  /* Vector division dividend is proven signed i32 with abs < 2^31. */
+  bool vector_div_i31;
   bool narrow32;
   /* DIV/MOD dividend is proven in [0, 2^31). */
   bool dividend_u31;

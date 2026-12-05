@@ -27,6 +27,7 @@
  * malformed transform leaves the function untouched.
  */
 #include "code/backend/passes/util.h"
+#include "code/backend/passes/value/packetize.h"
 #include "code/backend/passes/verify/loop.h"
 #include <limits.h>
 #include <stdio.h>

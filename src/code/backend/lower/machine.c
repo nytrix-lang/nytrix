@@ -7053,6 +7053,7 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src1 =
           (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_IMM, .as.imm = in->imm};
       inst.vector_div_u31 = (in->flags & NYIR_INST_F_DIVIDEND_U31) != 0;
+      inst.vector_div_i31 = (in->flags & NYIR_INST_F_DIVIDEND_I31) != 0;
     } else if (in->op == NYIR_VEC8_SAR_I64 || in->op == NYIR_VEC8_SHR_I64 ||
                in->op == NYIR_VEC8_SHL_I64) {
       if (!(caps & NY_NATIVE_CAP_MACH_AVX2)) {

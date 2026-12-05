@@ -39,6 +39,7 @@
 #include "code/backend/passes/verify/loop.h"
 #include "code/backend/passes/loops/polyhedral/poly.h"
 #include "code/backend/passes/util.h"
+#include "code/backend/passes/value/packetize.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -413,7 +414,6 @@ void nyr_reconcile_local_scalar_classes(nyr_func_t *f) {
 bool nyr_loop_unswitch(nyr_func_t *f);
 bool nyr_iv_elim(nyr_func_t *f);
 bool nyr_gvn_pre(nyr_func_t *f);
-bool nyr_packetize(nyr_func_t *f);
 bool nyr_loop_vectorize(nyr_func_t *f);
 bool nyr_loop_vectorize_avx2(nyr_func_t *f);
 bool nyr_slp_vectorize(nyr_func_t *f);

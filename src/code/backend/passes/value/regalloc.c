@@ -2476,6 +2476,23 @@ typedef struct {
   nyr_mach_live_segment_t *srcseg; /* src segment in the pred block (end) */
 } loop_copy_t;
 
+static bool loop_copy_source_can_share_color(const loop_copy_t *copy,
+                                             const nyr_mach_regalloc_t *alloc,
+                                             const size_vec_t *by_vreg,
+                                             uint32_t dst_vreg) {
+  if (!copy || !copy->src_dies_at_copy || !alloc || !by_vreg || !copy->srcseg)
+    return false;
+  const size_vec_t *dst_segments = &by_vreg[dst_vreg];
+  for (size_t i = 0; i < dst_segments->len; ++i) {
+    const nyr_mach_live_segment_t *dst =
+        &alloc->segments[dst_segments->data[i]];
+    if (dst->block == copy->srcseg->block && dst->start <= copy->srcseg->end &&
+        copy->srcseg->start <= dst->end)
+      return false;
+  }
+  return true;
+}
+
 static bool coalesce_preg_reaches_edge(const nyr_mach_func_t *mach,
                                        const nyr_mach_live_segment_t *x,
                                        bool preserve_gpr_calls);
@@ -3110,7 +3127,9 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
         for (size_t k = 0; k < copy_len; ++k) {
           loop_copy_t *c = &copies[k];
           bool preheader_copy = c->edge < h;
-          bool recolor_source = !preheader_copy || c->src_dies_at_copy;
+          bool source_disjoint =
+              loop_copy_source_can_share_color(c, a, by_vreg, v);
+          bool recolor_source = source_disjoint;
           if (!loop_edge_dest_accepts_color(mach, c->ev, a->color_count, C) ||
               (recolor_source &&
                (!segment_accepts_color(mach, c->eseg, a->color_count, C) ||
@@ -3121,7 +3140,7 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                                                  preserve_gpr_calls))) ||
               !segment_color_survives_clobbers(mach, c->ev, reg_class, C,
                                                preserve_gpr_calls) ||
-              (preheader_copy && c->eseg->color == C && !c->src_dies_at_copy)) {
+              (preheader_copy && c->eseg->color == C && !source_disjoint)) {
             if (carry_debug)
               fprintf(stderr,
                       "carry: h=%zu v=%u C=%d reject copy edge=%zu "
@@ -3133,11 +3152,11 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           }
           uint32_t excl[2] = {v, c->src};
           uint32_t dest_excl[1] = {v};
-          const bool dest_shares_src = preheader_copy && c->src_dies_at_copy;
+          const bool dest_shares_src = source_disjoint;
           if (!block_color_conflicts_evictable_excl(
                   a, c->ev, C, by_block, expensive_vreg,
-                  (preheader_copy && !dest_shares_src) ? dest_excl : excl,
-                  (preheader_copy && !dest_shares_src) ? 1 : 2) ||
+                  dest_shares_src ? excl : dest_excl,
+                  dest_shares_src ? 2 : 1) ||
               (recolor_source &&
                (!block_color_conflicts_evictable_excl(
                     a, c->eseg, C, by_block, expensive_vreg, excl, 2) ||
@@ -3204,9 +3223,13 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           for (size_t k = 0; k < copy_len; ++k) {
             const loop_copy_t *c = &copies[k];
             uint32_t excl[2] = {v, c->src};
-            evicted += block_color_eviction_count_excl(mach, a, c->ev, 0, C,
-                                                       by_block, excl, 2);
-            if (c->edge > h || c->src_dies_at_copy)
+            uint32_t dest_excl[1] = {v};
+            bool source_disjoint =
+                loop_copy_source_can_share_color(c, a, by_vreg, v);
+            evicted += block_color_eviction_count_excl(
+                mach, a, c->ev, 0, C, by_block,
+                source_disjoint ? excl : dest_excl, source_disjoint ? 2 : 1);
+            if (source_disjoint)
               evicted += block_color_eviction_count_excl(mach, a, c->eseg, 0, C,
                                                          by_block, excl, 2) +
                          block_color_eviction_count_excl(
@@ -3235,10 +3258,18 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       }
       for (size_t k = 0; k < copy_len; ++k) {
         loop_copy_t *c = &copies[k];
-        bool preheader_copy = c->edge < h;
+        bool source_disjoint =
+            loop_copy_source_can_share_color(c, a, by_vreg, v);
         uint32_t excl[2] = {v, c->src};
-        block_evict_color_conflicts_excl(a, c->ev, chosen, by_block, excl, 2);
-        bool recolor_source = !preheader_copy || c->src_dies_at_copy;
+        uint32_t dest_excl[1] = {v};
+        block_evict_color_conflicts_excl(a, c->ev, chosen, by_block,
+                                         source_disjoint ? excl : dest_excl,
+                                         source_disjoint ? 2 : 1);
+        /*
+         * Coalesce an edge copy into its source only when the source is dead
+         * at the copy and its live range does not overlap another PHI segment.
+         */
+        bool recolor_source = source_disjoint;
         if (recolor_source) {
           block_evict_color_conflicts_excl(a, c->eseg, chosen, by_block, excl,
                                            2);
@@ -3262,13 +3293,6 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       for (size_t k = 0; k < copy_len; ++k)
         if (copies[k].src < nv)
           expensive_vreg[copies[k].src] = 1;
-      for (size_t si = 0; si < by_vreg[v].len; ++si) {
-        nyr_mach_live_segment_t *s = &a->segments[by_vreg[v].data[si]];
-        if (s == hv || s->block >= nb || edge_block[s->block] ||
-            !reaches_h[s->block])
-          continue;
-        s->color = chosen;
-      }
       /*
        * Complete the carry contract.  Every phi edge now shares one physical
        * color; require each edge copy source to actually materialize that
@@ -3339,6 +3363,19 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           carry_chain_ok = false; /* returns keep the canonical home */
       }
       if (carry_chain_ok) {
+        /*
+         * Only a proven carry may recolor live-through loop segments. With
+         * home-backed boundaries, those segments remain independently
+         * allocated; forcing them to the PHI color can overlap values in
+         * nested-loop exits and makes the verifier reject the whole bank.
+         */
+        for (size_t si = 0; si < by_vreg[v].len; ++si) {
+          nyr_mach_live_segment_t *s = &a->segments[by_vreg[v].data[si]];
+          if (s == hv || s->block >= nb || edge_block[s->block] ||
+              !reaches_h[s->block])
+            continue;
+          s->color = chosen;
+        }
         uint8_t *carried_block = calloc(nb, sizeof(*carried_block));
         if (carried_block) {
           carried_block[h] = 1;
@@ -3428,15 +3465,6 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
         } else {
           carry_chain_ok = false;
         }
-      }
-      if (carry_debug) {
-        fprintf(stderr, "carry: h=%zu v=%u C=%d chain=%d nested=%d", h, v,
-                chosen, (int)carry_chain_ok, (int)nested_loop);
-        for (size_t k = 0; k < copy_len; ++k)
-          fprintf(stderr, " edge=%zu src=%u evc=%d esc=%d srcsc=%d",
-                  copies[k].edge, copies[k].src, copies[k].ev->color,
-                  copies[k].eseg->color, copies[k].srcseg->color);
-        fprintf(stderr, "\n");
       }
     }
 

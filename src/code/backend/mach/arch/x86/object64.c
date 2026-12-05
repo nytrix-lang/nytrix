@@ -11947,6 +11947,19 @@ static bool mach_ymm_broadcast_u32_ymm14(nyr_x64_mach_enc_t *e, uint32_t val) {
          mach_u8(e, 0x59u) && mach_u8(e, 0xf6u);
 }
 
+static bool mach_ymm_cmpgtq_reg(nyr_x64_mach_enc_t *e, unsigned dst,
+                                unsigned a, unsigned b) {
+  if (dst >= 16 || a >= 16 || b >= 16)
+    return mach_err(e, "x64: unsupported YMM register");
+  unsigned char vex2 = (unsigned char)(0x02u | 0x40u |
+                                       (dst < 8 ? 0x80u : 0u) |
+                                       (b < 8 ? 0x20u : 0u));
+  unsigned char vex3 = (unsigned char)(0x05u | ((~a & 0x0fu) << 3));
+  return mach_u8(e, 0xc4u) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
+         mach_u8(e, 0x37u) &&
+         mach_u8(e, 0xc0u | ((dst & 7u) << 3) | (b & 7u));
+}
+
 static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
                                           const nyr_mach_inst_t *in,
                                           int dst_off) {
@@ -12003,6 +12016,40 @@ static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
   int64_t magic = 0;
   unsigned mshift = 0;
   nyr_sdiv_magic_i64(ad, &magic, &mshift);
+  if (in->vector_div_i31 && assigned >= 0 && !negate &&
+      ad < (UINT64_C(1) << 32)) {
+    uint32_t umagic = 0;
+    unsigned ushift = 0;
+    bool add_shift = false;
+    mach_u32_div_magic(ad, &umagic, &ushift, &add_shift);
+    if (!add_shift) {
+      /*
+       * For a signed i31 dividend, use abs(n) / d with the unsigned
+       * reciprocal, then restore truncation-toward-zero's sign. ymm14 holds
+       * the per-lane sign mask and ymm15 the broadcast reciprocal; both are
+       * reserved encoder scratch, while the allocated destination may alias
+       * either source because VEX arithmetic reads all sources first.
+       */
+      unsigned a = 15u;
+      if (!mach_load_vector_operand(e, &in->src0, 15u, &a) ||
+          !mach_ymm_op_reg(e, 14u, 14u, 0xefu) ||
+          !mach_ymm_cmpgtq_reg(e, 14u, 14u, a) ||
+          !mach_ymm_op3_reg(e, d, a, 14u, 0xefu) ||
+          !mach_ymm_op3_reg(e, d, d, 14u, 0xfbu) ||
+          !mach_mov_rax_imm(e, (int64_t)umagic))
+        return false;
+      mach_rax_invalidate(e);
+      if (!mach_ymm_set1_i64_rax_avx2(e, 15u) ||
+          !mach_ymm_op3_reg(e, d, d, 15u, 0xf4u) ||
+          !mach_ymm_qword_shift_imm(e, d, d, 2u, ushift) ||
+          !mach_ymm_op3_reg(e, d, d, 14u, 0xefu) ||
+          !mach_ymm_op3_reg(e, d, d, 14u, 0xfbu))
+        return false;
+      if (e->vec_color_seeded)
+        e->vec_color_seeded[in->dst.as.reg] = true;
+      return true;
+    }
+  }
   if (in->vector_div_u31 && !negate && ad < (UINT64_C(1) << 32)) {
     uint32_t umagic = 0;
     unsigned ushift = 0;

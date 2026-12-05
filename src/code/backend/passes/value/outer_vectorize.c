@@ -1276,6 +1276,27 @@ static bool ov_mandel_square_u31(const ov_ctx_t *c, int value) {
 }
 
 /*
+ * Prove the signed cross product used by the Mandel y recurrence is in the
+ * exact range [-INT32_MAX, INT32_MAX]. The division by 500 truncates toward
+ * zero, so codegen may use abs(), unsigned reciprocal division, then restore
+ * the sign without changing any lane's result.
+ */
+static bool ov_mandel_cross_product_i31(const ov_ctx_t *c, int value) {
+  const nyr_inst_t *mul = ov_def(c, ov_root(c, value));
+  if (!mul || mul->op != NYIR_MUL_I64)
+    return false;
+  int x = -1, y = -1;
+  int64_t bound = 0;
+  if (!ov_mandel_state_pair(c, &x, &y, &bound))
+    return false;
+  bool xy = (ov_root(c, mul->a) == ov_root(c, x) &&
+             ov_root(c, mul->b) == ov_root(c, y)) ||
+            (ov_root(c, mul->a) == ov_root(c, y) &&
+             ov_root(c, mul->b) == ov_root(c, x));
+  return xy && (__int128)bound * bound <= INT32_MAX;
+}
+
+/*
  * emit
  */
 
@@ -2005,6 +2026,9 @@ static bool ov_transform(ov_ctx_t *c) {
         if (out >= 0 && divisor == 1000 &&
             ov_mandel_square_u31(c, in.a))
           f->data[f->len - 1].flags |= NYIR_INST_F_DIVIDEND_U31;
+        else if (out >= 0 && divisor == 500 &&
+                 ov_mandel_cross_product_i31(c, in.a))
+          f->data[f->len - 1].flags |= NYIR_INST_F_DIVIDEND_I31;
         break;
       }
       case NYIR_SHL_I64: {
