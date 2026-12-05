@@ -6,6 +6,31 @@
 #include <nyr/nyr.h>
 #include <stdio.h>
 
+static bool scalar_reduction_phi(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int one = nyr_opt_const(&f, 1);
+  int lanes = nyr_opt_emit_abc(&f, NYIR_VEC8_SET1_I64, one, -1, -1);
+  int sum = nyr_opt_emit_abc(&f, NYIR_VEC8_REDUCE_ADD_I64, one, lanes, -1);
+  nyr_opt_br(&f, 1);
+  nyr_opt_label(&f, 1);
+  nyr_opt_phi(&f, -1, sum, 3, one);
+  int dst = f.data[f.len - 1].dst;
+  nyr_opt_br_if(&f, one, 2);
+  nyr_opt_label(&f, 3);
+  nyr_opt_br(&f, 1);
+  nyr_opt_label(&f, 2);
+  nyr_opt_ret(&f, dst);
+
+  bool ok = nyr_opt_verify(&f, "reduction-phi-before") && nyr_phi_elim(&f) &&
+            nyr_opt_verify(&f, "reduction-phi-after");
+  bool scalar_home = false;
+  for (size_t i = 0; i < f.len; ++i)
+    scalar_home |= f.data[i].dst == dst && f.data[i].op == NYIR_LOAD_LOCAL;
+  nyr_func_destroy(&f);
+  return ok && scalar_home;
+}
+
 int main(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -40,5 +65,5 @@ int main(void) {
     ok = false;
   }
   nyr_func_destroy(&f);
-  return ok ? 0 : 1;
+  return ok && scalar_reduction_phi() ? 0 : 1;
 }

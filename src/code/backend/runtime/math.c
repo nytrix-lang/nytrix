@@ -961,6 +961,15 @@ int64_t rt_add(int64_t a, int64_t b) {
     MATH_STAT_INC(add_float);
     return rt_flt_add(a, b);
   }
+  /*
+   * Managed string pointers can have the low bit set, just like tagged
+   * integers. Recognize them before the immediate-integer fast path so a
+   * dynamic string addition cannot be reduced to pointer payload addition.
+   */
+  if (is_v_str(a) && is_v_str(b)) {
+    MATH_STAT_INC(add_str);
+    return rt_str_concat(a, b);
+  }
   if ((a & 1) && (b & 1)) {
     int64_t av = a >> 1;
     int64_t bv = b >> 1;
@@ -989,10 +998,6 @@ int64_t rt_add(int64_t a, int64_t b) {
     if (is_v_flt_mapped(b))
       return rt_flt_add(a, b);
     return b + (a >> 1);
-  }
-  if (is_v_str(a) && is_v_str(b)) {
-    MATH_STAT_INC(add_str);
-    return rt_str_concat(a, b);
   }
   int64_t a_tag = 0, b_tag = 0;
   if (rt_heap_tag_raw(a, &a_tag) && rt_heap_tag_raw(b, &b_tag) &&

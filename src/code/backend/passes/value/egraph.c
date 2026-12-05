@@ -597,7 +597,8 @@ static bool eg_inst_pure_scalar(const nyr_inst_t *in) {
     return false;
   return in->a >= 0 && in->b >= 0;
 }
-static int eg_op_cost(int op, size_t loop_depth, uint64_t trip_hint) {
+static int eg_op_cost(int op, size_t loop_depth, uint64_t trip_hint,
+                      int hot_edge_cost) {
   int cost = 0;
   switch (op) {
   case NYIR_COPY:
@@ -627,7 +628,33 @@ static int eg_op_cost(int op, size_t loop_depth, uint64_t trip_hint) {
     size_t bonus = loop_depth * (size_t)(1 + scaled / 256);
     cost += bonus > 8 ? 8 : (int)bonus;
   }
+  if (op == NYIR_MUL_I64 || op == NYIR_DIV_I64 || op == NYIR_MOD_I64)
+    cost += hot_edge_cost;
   return cost;
+}
+
+/*
+ * Use branch weights only for a block reached through one conditional edge.
+ * Profile PCs are advisory and never establish rewrite legality.
+ */
+static int eg_hot_edge_cost(const nyr_cfg_t *cfg, size_t block) {
+  size_t edge = cfg->pred_offsets[block];
+  if (cfg->pred_offsets[block + 1] - edge != 1)
+    return 0;
+  size_t pred = cfg->pred_blocks[edge];
+  if (cfg->succ_offsets[pred + 1] - cfg->succ_offsets[pred] != 2 ||
+      cfg->block_start[pred] == cfg->block_end[pred])
+    return 0;
+  size_t from = cfg->block_end[pred] - 1;
+  size_t first = cfg->succ_offsets[pred];
+  size_t other = cfg->succ_blocks[first] == block
+                     ? cfg->succ_blocks[first + 1]
+                     : cfg->succ_blocks[first];
+  uint64_t taken = ny_native_profile_edge_hot(from, cfg->block_start[block]);
+  uint64_t missed = ny_native_profile_edge_hot(from, cfg->block_start[other]);
+  if (taken < 64 || taken / 3 < missed)
+    return 0;
+  return 2;
 }
 
 static void eg_block_scev_hint(const nyr_cfg_t *cfg,
@@ -765,7 +792,8 @@ static int eg_resolve_child(const ny_egraph_t *g, const ny_eg_vm_t *vm,
 static int eg_extract(const ny_egraph_t *g, const ny_eg_vm_t *vm, int goal,
                       size_t next_value, const int *def_at, size_t cur_idx,
                       int gc, int orig_cost, size_t loop_depth,
-                      uint64_t trip_hint, int *best, int *best_cost) {
+                      uint64_t trip_hint, int hot_edge_cost, int *best,
+                      int *best_cost) {
   int target = eg_find((ny_egraph_t *)g, gc);
   int best_node = -1;
   int min_cost = INT_MAX;
@@ -803,7 +831,7 @@ static int eg_extract(const ny_egraph_t *g, const ny_eg_vm_t *vm, int goal,
           ok = false;
           break;
         }
-        cost = eg_op_cost(n->op, loop_depth, trip_hint) + vm[a0].cost;
+        cost = eg_op_cost(n->op, loop_depth, trip_hint, hot_edge_cost) + vm[a0].cost;
         if (n->nchild > 1) {
           if (c1 == target) {
             ok = false;
@@ -919,7 +947,11 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
    * The reuse map is dominance-aware, so the output remains in original CFG
    * order while parent materializations are still available to descendants.
    */
+  const char *profile = getenv("NY_PGO_SATURATE");
+  bool profile_costs = profile && strcmp(profile, "1") == 0 &&
+                       ny_native_profile_steps() > 0;
   for (size_t b = 0; b < cfg.block_count; ++b) {
+    int hot_edge_cost = profile_costs ? eg_hot_edge_cost(&cfg, b) : 0;
     size_t start = cfg.block_start[b], end = cfg.block_end[b];
     size_t loop_depth = 0;
     uint64_t trip_hint = 0;
@@ -1186,7 +1218,7 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
       }
       if (v < 0 || (size_t)v >= next_value || vm[v].class_id < 0) {
         vm[v].materialized = 1;
-        vm[v].cost = eg_op_cost(in->op, loop_depth, trip_hint);
+        vm[v].cost = eg_op_cost(in->op, loop_depth, trip_hint, hot_edge_cost);
         continue;
       }
       int64_t ignored_imm = 0;
@@ -1201,11 +1233,12 @@ bool nyr_egraph_rewrite(nyr_func_t *f) {
         vm[v].cost = vm[existing].cost;
         continue;
       }
-      int orig_cost = eg_op_cost(in->op, loop_depth, trip_hint);
+      int orig_cost = eg_op_cost(in->op, loop_depth, trip_hint, hot_edge_cost);
       int best = -1, best_cost = INT_MAX;
       int extract_rc =
           eg_extract(&g, vm, v, next_value, def_at, i, vm[v].class_id,
-                     orig_cost, loop_depth, trip_hint, &best, &best_cost);
+                     orig_cost, loop_depth, trip_hint, hot_edge_cost, &best,
+                     &best_cost);
       if (extract_rc != 0) {
         ny_dbg_heuristic_event("egraph",
                                "keep v%d op=%s cost=%d: no strictly cheaper "

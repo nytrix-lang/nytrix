@@ -247,7 +247,9 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
       allowed = NYIR_INST_F_ASM_UNLOCKED;
     break;
   case NYIR_VEC4_STORE_F64:
-    /* Only the streaming-store marker is meaningful on a vector store. */
+    /*
+     * Only the streaming-store marker is meaningful on a vector store.
+     */
     allowed = NYIR_INST_F_MEM_NONTEMPORAL;
     break;
   case NYIR_LOAD_I64:
@@ -264,6 +266,9 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
   case NYIR_MOD_I64:
     allowed = NYIR_INST_F_NARROW32 | NYIR_INST_F_NO_OVERFLOW |
               NYIR_INST_F_DIVIDEND_U31;
+    break;
+  case NYIR_VEC8_DIV_CONST_I64:
+    allowed = NYIR_INST_F_DIVIDEND_U31;
     break;
   case NYIR_SHL_I64:
   case NYIR_SAR_I64:

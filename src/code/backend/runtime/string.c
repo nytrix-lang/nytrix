@@ -1036,9 +1036,11 @@ static struct {
 int64_t rt_to_str(int64_t v) {
   if (is_v_str(v))
     return v;
-  /* Integer conversion is a common print/interpolation path.  Test the
+  /*
+   * Integer conversion is a common print/interpolation path.  Test the
    * tagged-integer representation before the other immediate values so an
-   * integer does not pay three predictable but unnecessary tag branches. */
+   * integer does not pay three predictable but unnecessary tag branches.
+   */
   if (is_int(v)) {
     int64_t val = (int64_t)(v >> 1);
     if (val >= 0 && val < NY_INT_STR_CACHE_SIZE) {

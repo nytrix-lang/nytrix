@@ -14,11 +14,22 @@ while x < 80 {
       mut zx = (x - 40) * 100
       mut zy = (y - 40) * 100
       mut n = 0
-      while n < 50 && zx * zx + zy * zy <= 4000000 {
+      mut step = 0
+      mut active = 1
+      while step < 50 {
+         def in_bounds = zx * zx + zy * zy <= 4000000
+         def keep = active * int(in_bounds)
          def nx = (zx * zx) / 1000 - (zy * zy) / 1000 + (x - 40) * 100
-         zy = (zx * zy) / 500 + (y - 40) * 100
-         zx = nx
-         n += 1
+         def ny = (zx * zy) / 500 + (y - 40) * 100
+         zx += (nx - zx) * keep
+         zy += (ny - zy) * keep
+         n += keep
+         active = keep
+         if active != 0 {
+            step += 1
+         } else {
+            break
+         }
       }
       checksum += n
       y += 1

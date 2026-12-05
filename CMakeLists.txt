@@ -3133,6 +3133,16 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     set(NYR_C_TEST_DIR "${NYTRIX_ROOT}/src/code/test/lang")
     set(NYR_C_TEST_OUTPUT_DIR "${CMAKE_BINARY_DIR}/nyr-c-tests")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_executable(nyr-packetize-test
+        "${NYTRIX_ROOT}/src/code/test/backend/passes/loops/packetize.c"
+        "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+      target_include_directories(nyr-packetize-test PRIVATE
+        "${NYTRIX_ROOT}/src"
+        "${NYTRIX_ROOT}/src/include"
+        "${NYTRIX_ROOT}/src/code/test/backend")
+      target_link_libraries(nyr-packetize-test PRIVATE nyr m)
+      add_test(NAME nyr-packetize COMMAND nyr-packetize-test)
+
       # Fault-injection coverage of the machine-level correctness contract.
       # Keep it as a runnable CTest, not an unbuilt source-only fixture.
       add_executable(nyr-mach-invariants-test

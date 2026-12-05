@@ -2,18 +2,12 @@
  * A counted search may encode its early exit by replacing the induction
  * variable with a constant on the hit edge of the latch diamond.
  */
-typedef struct {
-  int induction;
-  int advance;
-  int merge;
-  int64_t bound;
-  int64_t hit_predecessor;
-} lv_packet_counter_t;
+#include "code/backend/passes/value/loop_packetize.h"
+#include "code/backend/passes/util.h"
 
-static bool lv_packet_counter(const nyr_func_t *f, const int *defs,
-                              const nyr_inst_t *guard,
-                              const nyr_inst_t *phi, int64_t latch_label,
-                              lv_packet_counter_t *out) {
+bool nyr_lv_packet_counter(const nyr_func_t *f, const int *defs,
+                           const nyr_inst_t *guard, const nyr_inst_t *phi,
+                           int64_t latch_label, lv_packet_counter_t *out) {
   int64_t bound;
   if (guard->op != NYIR_CMP_I64 || guard->cmp != NYIR_CMP_LT ||
       guard->a != phi->dst || phi->op != NYIR_PHI ||
@@ -55,3 +49,7 @@ static bool lv_packet_counter(const nyr_func_t *f, const int *defs,
   }
   return false;
 }
+/*
+ * Counted early-exit loop recognition shared by loop packetization.
+ */
+#include "code/backend/passes/util.h"

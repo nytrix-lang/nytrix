@@ -3524,6 +3524,16 @@ static bool ny_native_x64_mach_lower_task(size_t i, void *opaque) {
   const nyr_func_t *func = i == ctx->func_count ? ctx->rt_main : &ctx->funcs[i];
   bool ok = nyr_mach_lower_nir(func, &ctx->mir[i], ctx->caps, ctx->errors[i],
                                sizeof(ctx->errors[i]));
+  if (ok && !nyr_mach_verify(&ctx->mir[i], 0, ctx->errors[i],
+                             sizeof(ctx->errors[i]))) {
+    char reason[256];
+    snprintf(reason, sizeof(reason), "%s",
+             ctx->errors[i][0] ? ctx->errors[i] : "verification failed");
+    snprintf(ctx->errors[i], sizeof(ctx->errors[i]),
+             "NYR_MACH_VERIFY_FAILURE: %s", reason);
+    nyr_mach_func_free(&ctx->mir[i]);
+    return false;
+  }
   /*
    * One function the machine lowerer rejects must not demote the whole
    * program to the serial encoder: leave its slot empty so the bundle skips
@@ -3741,6 +3751,8 @@ static bool ny_native_x64_build_mixed_bundle_debug(
           tag_return, bare_syscalls, code, defs, def_count, relocs, reloc_count,
           debug_lines, debug_line_count, debug_line_cap, err, err_len))
     return true;
+  if (err && strncmp(err, "NYR_MACH_VERIFY_FAILURE:", 24) == 0)
+    return false;
   for (size_t i = 0; i < func_count; ++i) {
     const char *name =
         func_names && func_names[i] ? func_names[i] : "unknown_fn";
@@ -3770,6 +3782,13 @@ static bool ny_native_x64_build_mixed_bundle_debug(
     bool machine =
         !win_aggregate && nyr_mach_lower_nir(&funcs[i], &mach, target->caps,
                                              reason, sizeof(reason));
+    if (machine && !nyr_mach_verify(&mach, 0, reason, sizeof(reason))) {
+      nyr_mach_func_free(&mach);
+      nyr_set_error(err, err_len,
+                    "NYR_MACH_VERIFY_FAILURE: function %s: %s", name,
+                    reason[0] ? reason : "verification failed");
+      return false;
+    }
     if (win_aggregate)
       snprintf(reason, sizeof(reason),
                "Win64 aggregate uses metadata-aware encoder");
@@ -3866,6 +3885,13 @@ static bool ny_native_x64_build_mixed_bundle_debug(
   bool machine =
       !win_aggregate && nyr_mach_lower_nir(rt_main, &top_mach, target->caps,
                                            reason, sizeof(reason));
+  if (machine && !nyr_mach_verify(&top_mach, 0, reason, sizeof(reason))) {
+    nyr_mach_func_free(&top_mach);
+    nyr_set_error(err, err_len,
+                  "NYR_MACH_VERIFY_FAILURE: entry %s: %s", entry_symbol,
+                  reason[0] ? reason : "verification failed");
+    return false;
+  }
   if (win_aggregate)
     snprintf(reason, sizeof(reason),
              "Win64 aggregate uses metadata-aware encoder");

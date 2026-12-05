@@ -163,7 +163,6 @@ static nyr_phi_vec_kind_t nyr_phi_value_vec_kind(const nyr_func_t *f, int value,
     case NYIR_VEC8_CMP_I64:
     case NYIR_VEC8_SELECT_I64:
     case NYIR_VEC8_DIV_CONST_I64:
-    case NYIR_VEC8_REDUCE_ADD_I64:
       return NYR_PHI_VEC8_I64;
     case NYIR_VEC4_LOAD_I64:
     case NYIR_VEC4_ADD_I64:
@@ -174,7 +173,6 @@ static nyr_phi_vec_kind_t nyr_phi_value_vec_kind(const nyr_func_t *f, int value,
     case NYIR_VEC4_SET1_I64:
     case NYIR_VEC4_SHL_I64:
     case NYIR_VEC4_SAR_I64:
-    case NYIR_VEC4_REDUCE_ADD_I64:
       return NYR_PHI_VEC4_I64;
     case NYIR_VEC4_LOAD_F64:
     case NYIR_VEC4_ADD_F64:
@@ -184,8 +182,14 @@ static nyr_phi_vec_kind_t nyr_phi_value_vec_kind(const nyr_func_t *f, int value,
     case NYIR_VEC4_FMA_F64:
     case NYIR_VEC4_SET1_F64:
     case NYIR_VEC4_SHUFFLE_F64:
-    case NYIR_VEC4_REDUCE_ADD_F64:
       return NYR_PHI_VEC4_F64;
+    /*
+     * Horizontal reductions produce a scalar, even on a PHI edge.
+     */
+    case NYIR_VEC8_REDUCE_ADD_I64:
+    case NYIR_VEC4_REDUCE_ADD_I64:
+    case NYIR_VEC4_REDUCE_ADD_F64:
+      break;
     case NYIR_COPY:
       if (def->a >= 0 && def->a < f->next_value && seen[def->a] != generation) {
         seen[def->a] = generation;

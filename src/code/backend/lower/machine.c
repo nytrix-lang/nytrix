@@ -5244,6 +5244,11 @@ bool nyr_mach_opcode_supported(nyr_op_t op) {
     return false;
   case NYIR_READ_X86_RSP:
     return false;
+  case NYIR_SFENCE:
+    /*
+     * Preserve the fence for the direct target emitter.
+     */
+    return false;
   case NYIR_STACK_GUARD_LOAD:
   case NYIR_STACK_GUARD_STORE:
     return true;
@@ -7047,6 +7052,7 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.src1 =
           (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_IMM, .as.imm = in->imm};
+      inst.vector_div_u31 = (in->flags & NYIR_INST_F_DIVIDEND_U31) != 0;
     } else if (in->op == NYIR_VEC8_SAR_I64 || in->op == NYIR_VEC8_SHR_I64 ||
                in->op == NYIR_VEC8_SHL_I64) {
       if (!(caps & NY_NATIVE_CAP_MACH_AVX2)) {
@@ -7136,6 +7142,7 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       else if (in->op == NYIR_VEC8_MUL_I64) {
         inst.opcode = NYR_MACH_MUL;
         inst.unsigned_arith = (in->imm == 1);
+        inst.vector_mul_i32 = (in->imm == 2);
       } else if (in->op == NYIR_VEC4_SHL_I64)
         inst.opcode = NYR_MACH_SHL;
       else if (in->op == NYIR_VEC4_SAR_I64)

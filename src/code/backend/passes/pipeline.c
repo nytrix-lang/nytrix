@@ -413,6 +413,7 @@ void nyr_reconcile_local_scalar_classes(nyr_func_t *f) {
 bool nyr_loop_unswitch(nyr_func_t *f);
 bool nyr_iv_elim(nyr_func_t *f);
 bool nyr_gvn_pre(nyr_func_t *f);
+bool nyr_packetize(nyr_func_t *f);
 bool nyr_loop_vectorize(nyr_func_t *f);
 bool nyr_loop_vectorize_avx2(nyr_func_t *f);
 bool nyr_slp_vectorize(nyr_func_t *f);
@@ -2348,8 +2349,9 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
       if (ok && !nyr_pass_stopped && !nyr_has_loop(f))
         nyr_run_pass(f, nyr_egraph_rewrite, stats, dump, &ok);
       static bool (*const mid_after_egraph[])(nyr_func_t *) = {
-          nyr_cfg_simplify,        nyr_if_convert, nyr_dce, nyr_null_check_elim,
-          nyr_overflow_check_elim, nyr_vrp,        nyr_cvp};
+          nyr_cfg_simplify,        nyr_if_convert, nyr_dce,
+          nyr_null_check_elim,     nyr_overflow_check_elim, nyr_vrp,
+          nyr_cvp};
       nyr_run_seq(f, mid_after_egraph, 7, stats, dump, &ok);
       static bool (*const chain_fold[])(nyr_func_t *) = {
           nyr_peephole,           nyr_select_chain_fold,
@@ -2625,9 +2627,9 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok && !nyr_pass_stopped && nyr_has_loop(f) &&
         (options & NYR_IR_OPT_AVX2_VECTORIZE) &&
         !(options & NYR_IR_OPT_DISABLE_VECTORIZATION)) {
-      static bool (*const widen[])(nyr_func_t *) = {nyr_outer_loop_vectorize,
-                                                    nyr_copy_prop, nyr_dce};
-      nyr_run_seq(f, widen, 3, stats, dump, &ok);
+      static bool (*const widened[])(nyr_func_t *) = {
+          nyr_outer_loop_vectorize, nyr_packetize, nyr_copy_prop, nyr_dce};
+      nyr_run_seq(f, widened, 4, stats, dump, &ok);
     }
   }
 

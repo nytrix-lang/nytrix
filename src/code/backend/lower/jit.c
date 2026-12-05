@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -54,6 +55,42 @@
 #define NYR_JIT_MISSING_FOREIGN_MAX 64
 static char nyr_jit_missing_foreign[NYR_JIT_MISSING_FOREIGN_MAX][64];
 static size_t nyr_jit_missing_foreign_count;
+
+#ifndef NYR_NO_EVAL
+typedef struct {
+  ny_tick_t wall;
+  clock_t cpu;
+} nyr_jit_phase_clock_t;
+
+static bool nyr_jit_phase_profile(void) {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char *value = getenv("NYTRIX_TRACE_NATIVE_JIT_TIMING");
+    enabled = value && value[0] && strcmp(value, "0") != 0 ? 1 : 0;
+  }
+  return enabled != 0;
+}
+
+static nyr_jit_phase_clock_t nyr_jit_phase_begin(bool enabled) {
+  return enabled ? (nyr_jit_phase_clock_t){ny_ticks_now(), clock()}
+                 : (nyr_jit_phase_clock_t){0};
+}
+
+static void nyr_jit_phase_end(bool enabled, const char *name,
+                              nyr_jit_phase_clock_t *phase) {
+  if (!enabled || !phase)
+    return;
+  double wall = ny_ticks_elapsed_sec(phase->wall);
+  clock_t cpu_end = clock();
+  double cpu = cpu_end >= phase->cpu
+                   ? (double)(cpu_end - phase->cpu) / CLOCKS_PER_SEC
+                   : 0.0;
+  fprintf(stderr,
+          "[native-jit-timing] stage=%s wall=%.6fs cpu=%.6fs workers=%.2f\n",
+          name, wall, cpu, wall > 0.0 ? cpu / wall : 0.0);
+  *phase = nyr_jit_phase_begin(true);
+}
+#endif
 
 static void nyr_jit_missing_foreign_call(void) {
   fprintf(stderr,
@@ -1071,6 +1108,8 @@ static nyr_abi_t nyr_native_jit_abi(nyr_abi_t abi, const char *triple) {
 bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                      const char *stencil_cache_path, nyr_jit_image_t *image,
                      char *err, size_t err_len) {
+  bool profile_phases = nyr_jit_phase_profile();
+  nyr_jit_phase_clock_t phase = nyr_jit_phase_begin(profile_phases);
   nyr_obj_buf_t code = {0};
   nyr_x64_obj_symbol_def_t *defs = NULL;
   nyr_x64_obj_reloc_t *relocs = NULL;
@@ -1106,6 +1145,7 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                   target.target_name ? target.target_name : "unknown");
     return false;
   }
+  nyr_jit_phase_end(profile_phases, "target-setup", &phase);
 #if defined(__aarch64__) || defined(_M_ARM64)
   if (target.target != NY_NATIVE_TARGET_AARCH64) {
     nyr_set_error(err, err_len,
@@ -1165,11 +1205,9 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
     }
   }
   /*
-   * Consume the shared machine form stream as a hard gate before the host
-   * in-memory encoder. The x86-64/AArch64 byte encoders still lower from the
-   * verified NYIR that produced this machine form; both forms must agree.
+   * The AArch64 emitter has no parallel mixed-bundle verifier yet.
    */
-  {
+  if (target.target != NY_NATIVE_TARGET_X86_64) {
     char mach_err[256] = {0};
     nyr_mach_func_t mach = {0};
     if (!nyr_mach_lower_nir(top, &mach, target.caps, mach_err,
@@ -1234,6 +1272,7 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
       nyr_mach_func_free(&mach);
     }
   }
+  nyr_jit_phase_end(profile_phases, "machine-form-precheck", &phase);
   defs = calloc(NY_NATIVE_MAX_DEFS, sizeof(*defs));
   relocs = calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
   size_t def_count = 0, reloc_count = 0;
@@ -1300,6 +1339,7 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
     nyr_obj_free(&code);
     goto fail_nir;
   }
+  nyr_jit_phase_end(profile_phases, "machine-code-encode-and-bundle", &phase);
   /*
    * A top-level mutable binding can survive optimization as an address
    * symbol even when the early global-registration walk did not see the
@@ -1338,9 +1378,13 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
     defs[i].is_data = nyr_native_jit_def_is_data(defs[i].name);
   nyr_native_jit_cache_save(stencil_cache_path, &code, defs, def_count, relocs,
                             reloc_count);
-  return nyr_native_jit_materialize_x64(code, defs, def_count, relocs,
-                                        reloc_count, module->runtime_services,
-                                        image, err, err_len);
+  nyr_jit_phase_end(profile_phases, "symbol-resolution-and-cache", &phase);
+  nyr_jit_phase_clock_t materialize_phase = phase;
+  bool materialized = nyr_native_jit_materialize_x64(
+      code, defs, def_count, relocs, reloc_count, module->runtime_services,
+      image, err, err_len);
+  nyr_jit_phase_end(profile_phases, "materialize", &materialize_phase);
+  return materialized;
 
 fail_nir:
   free(defs);

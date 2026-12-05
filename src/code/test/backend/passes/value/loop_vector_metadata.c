@@ -5,10 +5,61 @@
 #include "opt.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include "code/backend/core/internal.h"
+#include "code/backend/mach/object.h"
+#endif
 
 static int64_t values[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 static int64_t nested_values[128];
 static size_t nested_effect_calls;
+
+static bool check_outer_affine_native(nyr_func_t *f, int64_t expected) {
+#if defined(__linux__) && defined(__x86_64__)
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  if (!(target.caps & NY_NATIVE_CAP_MACH_AVX2))
+    return true;
+  nyr_mach_func_t mach = {0};
+  nyr_obj_buf_t code = {0};
+  nyr_x64_obj_symbol_def_t defs[2] = {0};
+  nyr_x64_obj_reloc_t relocs[2] = {0};
+  size_t def_count = 0, reloc_count = 0;
+  char err[256] = {0};
+  bool ok = nyr_mach_lower_nir(f, &mach, target.caps, err, sizeof(err)) &&
+      nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+          &reloc_count, &mach, &target, "outer_affine", false, err, sizeof(err));
+  int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "outer_affine") : -1;
+  void *mapping = MAP_FAILED;
+  if (symbol >= 0 && reloc_count == 0)
+    mapping = nyr_opt_execmem_alloc(code.len);
+  ok = ok && mapping != MAP_FAILED;
+  if (ok) {
+    memcpy(mapping, code.data, code.len);
+    ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+  }
+  if (ok) {
+    typedef int64_t (*fn_t)(void);
+    fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+    int64_t actual = fn();
+    ok = actual == expected;
+    if (!ok)
+      fprintf(stderr, "[outer-affine-native] actual=%lld expected=%lld\n",
+              (long long)actual, (long long)expected);
+  }
+  if (!ok && err[0]) fprintf(stderr, "[outer-affine-native] %s\n", err);
+  if (mapping != MAP_FAILED) nyr_opt_execmem_free(mapping, code.len);
+  nyr_obj_free(&code);
+  nyr_mach_func_free(&mach);
+  return ok;
+#else
+  (void)f; (void)expected;
+  return true;
+#endif
+}
 
 static bool check_vec8_set1_i64_semantics(void) {
   nyr_func_t f;
@@ -26,6 +77,132 @@ static bool check_vec8_set1_i64_semantics(void) {
   if (ok)
     puts("[vec8-set1-i64] four-lane broadcast and reduction semantics pass");
   return ok;
+}
+
+/*
+ * A bounded induction expression needs the dominating loop guard to prove
+ * both signs of the operands safe for VPMULDQ.
+ */
+static bool check_guarded_signed_mul(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int zero = nyr_opt_const(&f, 0), one = nyr_opt_const(&f, 1);
+  int bias = nyr_opt_const(&f, 16), limit = nyr_opt_const(&f, 32);
+  nyr_opt_label(&f, 9);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 10);
+  size_t iv_at = f.len;
+  int iv = f.next_value;
+  nyr_opt_phi(&f, 9, zero, 11, zero);
+  size_t sum_at = f.len;
+  int sum = f.next_value;
+  nyr_opt_phi(&f, 9, zero, 11, zero);
+  int cond = nyr_opt_cmp(&f, iv, limit, NYIR_CMP_LT);
+  nyr_opt_br_if(&f, cond, 11);
+  nyr_opt_br(&f, 12);
+  nyr_opt_label(&f, 11);
+  int x = nyr_opt_binop(&f, NYIR_SUB_I64, iv, bias);
+  int square = nyr_opt_binop(&f, NYIR_MUL_I64, x, x);
+  int next_sum = nyr_opt_binop(&f, NYIR_ADD_I64, sum, square);
+  int next_iv = nyr_opt_binop(&f, NYIR_ADD_I64, iv, one);
+  nyr_opt_br(&f, 10);
+  f.data[iv_at].phi_incoming[1].value = next_iv;
+  f.data[sum_at].phi_incoming[1].value = next_sum;
+  nyr_opt_label(&f, 12);
+  nyr_opt_ret(&f, sum);
+  int64_t before = nyr_opt_eval(&f, "guarded-i32-mul-before");
+  bool ok = nyr_loop_vectorize_avx2(&f) &&
+            nyr_opt_verify(&f, "guarded-i32-mul-after");
+  bool found = false;
+  for (size_t i = 0; i < f.len; ++i)
+    found |= f.data[i].op == NYIR_VEC8_MUL_I64 && f.data[i].imm == 2;
+  ok = ok && found && before == 2736 &&
+       nyr_opt_eval(&f, "guarded-i32-mul-after") == before;
+  if (!ok)
+    nyr_dump(stderr, &f, "guarded-i32-mul-failed");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool check_outer_affine_counters(void) {
+  const int trips[] = {0, 3, 4, 7, 8, 11};
+  for (int step = 1; step <= 3; step += 2)
+  for (int mode = 0; mode < 11; ++mode)
+  for (size_t t = 0; t < sizeof(trips) / sizeof(trips[0]); ++t) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int zero = nyr_opt_const(&f, 0), increment = nyr_opt_const(&f, step);
+    int lim = nyr_opt_const(&f, trips[t] * step);
+    int uniform_pred = nyr_opt_cmp(&f, zero, increment,
+                                   mode == 8 ? NYIR_CMP_LT : NYIR_CMP_GT);
+    int start = nyr_opt_const(&f, -9), stride = nyr_opt_const(&f, 5);
+    int start2 = nyr_opt_const(&f, 30), stride2 = nyr_opt_const(&f, -3);
+    nyr_opt_label(&f, 9); nyr_opt_br(&f, 10); nyr_opt_label(&f, 10);
+    size_t i_at = f.len; int i = f.next_value;
+    nyr_opt_phi(&f, 9, zero, 11, zero);
+    size_t a_at = f.len; int a = f.next_value;
+    nyr_opt_phi(&f, 9, start, 11, start);
+    size_t b_at = f.len; int b = f.next_value;
+    nyr_opt_phi(&f, 9, start2, 11, start2);
+    if (mode != 10) {
+      f.data[a_at].range = (nyr_range_t){.has_min = true, .has_max = true,
+                                        .min = -9, .max = 46};
+      f.data[b_at].range = (nyr_range_t){.has_min = true, .has_max = true,
+                                        .min = -3, .max = 30};
+    }
+    size_t s_at = f.len; int sum = f.next_value;
+    nyr_opt_phi(&f, 9, zero, 11, zero);
+    int cond = nyr_opt_cmp(&f, i, lim, NYIR_CMP_LT);
+    nyr_opt_br_if(&f, cond, 11); nyr_opt_br(&f, 12);
+    nyr_opt_label(&f, 11);
+    int term = nyr_opt_binop(&f, mode ? NYIR_MUL_I64 : NYIR_ADD_I64, a, b);
+    if (mode >= 2 && mode < 10) {
+      int alt = nyr_opt_binop(&f, NYIR_ADD_I64, a, b);
+      int pred = mode >= 8 ? uniform_pred
+                           : nyr_opt_cmp(&f, a, b, (nyr_cmp_t)(mode - 2));
+      term = nyr_opt_emit_abc(&f, NYIR_SELECT_I64, pred, term, alt);
+    }
+    int next_s = nyr_opt_binop(&f, NYIR_ADD_I64, sum, term);
+    int next_i = nyr_opt_binop(&f, NYIR_ADD_I64, i, increment);
+    int next_a = nyr_opt_binop(&f, NYIR_ADD_I64, a, stride);
+    int next_b = nyr_opt_binop(&f, NYIR_ADD_I64, b, stride2);
+    nyr_opt_br(&f, 10);
+    f.data[i_at].phi_incoming[1].value = next_i;
+    f.data[a_at].phi_incoming[1].value = next_a;
+    f.data[b_at].phi_incoming[1].value = next_b;
+    f.data[s_at].phi_incoming[1].value = next_s;
+    nyr_opt_label(&f, 12); nyr_opt_ret(&f, sum);
+    int64_t golden = 0;
+    for (int j = 0; j < trips[t]; ++j) {
+      int x = -9 + 5 * j, y = 30 - 3 * j;
+      bool take = mode == 1 || mode == 8 || mode == 10 ||
+          (mode == 2 && x == y) || (mode == 3 && x != y) ||
+          (mode == 4 && x < y) || (mode == 5 && x <= y) ||
+          (mode == 6 && x > y) || (mode == 7 && x >= y);
+      golden += take ? x * y : x + y;
+    }
+    int64_t before = nyr_opt_eval(&f, "outer-affine-before");
+    bool ok = nyr_opt_verify(&f, "outer-affine-before") &&
+              nyr_outer_loop_vectorize(&f) &&
+              nyr_opt_verify(&f, "outer-affine-after");
+    bool vector = false, signed_mul = false, vector_cmp = false;
+    for (size_t j = 0; j < f.len; ++j)
+      vector |= f.data[j].op == NYIR_VEC8_REDUCE_ADD_I64;
+    for (size_t j = 0; j < f.len; ++j)
+      signed_mul |= f.data[j].op == NYIR_VEC8_MUL_I64 && f.data[j].imm == 2;
+    for (size_t j = 0; j < f.len; ++j)
+      vector_cmp |= f.data[j].op == NYIR_VEC8_CMP_I64;
+    ok = ok && vector && (!mode || (mode == 10 ? !signed_mul : signed_mul)) &&
+         (mode < 2 || mode >= 8 || vector_cmp) &&
+         before == golden &&
+         nyr_opt_eval(&f, "outer-affine-after") == golden;
+    if (ok && trips[t] == 11)
+      ok = check_outer_affine_native(&f, golden);
+    if (!ok) nyr_dump(stderr, &f, "outer-affine-failed");
+    nyr_ir_func_free(&f);
+    if (!ok) return false;
+  }
+  return true;
 }
 
 static int emit_alloca(nyr_func_t *f, int64_t bytes) {
@@ -963,6 +1140,10 @@ static bool check_reduction_order_and_exit(void) {
 }
 
 int main(void) {
+  if (!check_outer_affine_counters())
+    return 1;
+  if (!check_guarded_signed_mul())
+    return 1;
   if (!check_disjoint_memory_streams())
     return 1;
   if (!check_reduction_order_and_exit())

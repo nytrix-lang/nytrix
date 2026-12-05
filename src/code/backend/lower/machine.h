@@ -178,6 +178,10 @@ typedef struct {
   bool sext_load;
   /* DIV/MOD treat both operands as unsigned 64-bit values. */
   bool unsigned_arith;
+  /* Vector i64 multiply operands are sign-extended signed 32-bit lanes. */
+  bool vector_mul_i32;
+  /* Vector division dividend is proven non-negative and below 2^31. */
+  bool vector_div_u31;
   bool narrow32;
   /* DIV/MOD dividend is proven in [0, 2^31). */
   bool dividend_u31;

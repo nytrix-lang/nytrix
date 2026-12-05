@@ -3401,6 +3401,16 @@ static bool jam_body_pure(const nyr_inst_t *in) {
   case NYIR_COPY:
   case NYIR_CONST_I64:
   case NYIR_SELECT_I64:
+  case NYIR_VEC8_SET1_I64:
+  case NYIR_VEC8_ADD_I64:
+  case NYIR_VEC8_SUB_I64:
+  case NYIR_VEC8_MUL_I64:
+  case NYIR_VEC8_AND_I64:
+  case NYIR_VEC8_OR_I64:
+  case NYIR_VEC8_XOR_I64:
+  case NYIR_VEC8_CMP_I64:
+  case NYIR_VEC8_SELECT_I64:
+  case NYIR_VEC8_REDUCE_ADD_I64:
     return true;
   default:
     return false;
@@ -6257,6 +6267,15 @@ static bool lu_scalar_pure_op(const nyr_inst_t *in) {
   case NYIR_MUL_F32:
   case NYIR_CMP_F32:
   case NYIR_SELECT_I64:
+  case NYIR_VEC8_SET1_I64:
+  case NYIR_VEC8_ADD_I64:
+  case NYIR_VEC8_SUB_I64:
+  case NYIR_VEC8_MUL_I64:
+  case NYIR_VEC8_AND_I64:
+  case NYIR_VEC8_OR_I64:
+  case NYIR_VEC8_XOR_I64:
+  case NYIR_VEC8_CMP_I64:
+  case NYIR_VEC8_SELECT_I64:
     return true;
   default:
     return false;
