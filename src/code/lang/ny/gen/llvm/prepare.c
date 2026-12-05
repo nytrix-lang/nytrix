@@ -2,6 +2,7 @@
  * LLVM compiler preparation: symbol, module, import, and link analysis used
  * before the unified NYIR-to-LLVM emitter.
  */
+#include "base/time.h"
 #include "base/util.h"
 #include "code/lang/c/gen/clang.h"
 #include "code/lang/ny/gen/context.h"
@@ -423,11 +424,22 @@ static void ny_register_impl_types_stmt(codegen_t *cg, stmt_t *s) {
   }
 }
 
+static void ny_prepare_phase(ny_tick_t *start, const char *name) {
+  if (!*start)
+    return;
+  fprintf(stderr, "[prepare-timing] stage=%s elapsed=%.6fs\n", name,
+          ny_ticks_elapsed_sec(*start));
+  *start = ny_ticks_now();
+}
+
 void codegen_prepare(codegen_t *cg) {
   if (!cg || !cg->prog || cg->is_preparing)
     return;
 
   cg->is_preparing = true;
+  ny_tick_t phase = ny_env_enabled("NYTRIX_TRACE_PREPARE_TIMING")
+                        ? ny_ticks_now()
+                        : 0;
   NY_COMPILER_ASSERT(cg->module != NULL, "codegen_prepare missing LLVM module");
   NY_COMPILER_ASSERT(cg->builder != NULL,
                      "codegen_prepare missing LLVM builder");
@@ -497,6 +509,7 @@ void codegen_prepare(codegen_t *cg) {
     collect_use_aliases(cg, s);
     collect_use_modules(cg, s);
   }
+  ny_prepare_phase(&phase, "collect-imports");
 
   for (size_t i = 0; i < cg->prog->body.len; i++) {
     stmt_t *s = cg->prog->body.data[i];
@@ -506,6 +519,7 @@ void codegen_prepare(codegen_t *cg) {
       continue;
     ny_register_impl_types_stmt(cg, s);
   }
+  ny_prepare_phase(&phase, "register-impl-types");
 
   {
     struct timespec ts;
@@ -524,8 +538,10 @@ void codegen_prepare(codegen_t *cg) {
     collect_sigs(cg, s);
   }
   ny_ffi_set_global_deadline(0);
+  ny_prepare_phase(&phase, "collect-signatures");
 
   process_default_core_imports(cg);
+  ny_prepare_phase(&phase, "default-core-imports");
 
   for (size_t i = 0; i < cg->prog->body.len; i++) {
     cg->current_module_name = NULL;
@@ -536,6 +552,7 @@ void codegen_prepare(codegen_t *cg) {
       continue;
     process_use_imports(cg, s);
   }
+  ny_prepare_phase(&phase, "process-use-imports");
 
   for (size_t i = 0; i < cg->prog->body.len; i++) {
     cg->current_module_name = NULL;
@@ -546,6 +563,7 @@ void codegen_prepare(codegen_t *cg) {
       continue;
     process_exports(cg, s);
   }
+  ny_prepare_phase(&phase, "process-exports");
 
   ny_build_link_allowed_modules(cg);
   for (size_t i = 0; i < cg->prog->body.len; i++) {
@@ -581,7 +599,9 @@ void codegen_prepare(codegen_t *cg) {
     }
   }
 
+  ny_prepare_phase(&phase, "collect-links-and-effects");
   infer_pure_functions(cg);
+  ny_prepare_phase(&phase, "infer-effects");
 
   cg->is_preparing = false;
 }
