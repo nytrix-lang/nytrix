@@ -5288,6 +5288,12 @@ def run_tool(build_root: Path, kind: str, name: str, args: list[str], timeout: f
     binp = resolve_tool_bin(build_root, kind, name)
     launch = tool_launch_path(binp)
     env = _vendor_env(build_root)
+    if name == "ny-test":
+        # Fixtures launch sibling tools such as ny-lsp from other working
+        # directories. Resolve them from the selected build's absolute path.
+        tool_dir = str(binp.parent.resolve())
+        path = env.get("PATH") or os.defpath
+        env["PATH"] = os.pathsep.join((tool_dir, path))
     interactive_repl = False
     if name == "ny":
         # Keep the pure REPL path minimal. Pointing interactive startup at the
