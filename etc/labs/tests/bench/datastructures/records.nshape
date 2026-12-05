@@ -7,6 +7,7 @@ shape mixed_record_stream {
   source ny <<'NY'
 use core
 use core.os.time
+use core.tbuf
 
 fn record_case(int n) int {
    def ptr records = i64buf_new(n * 3)

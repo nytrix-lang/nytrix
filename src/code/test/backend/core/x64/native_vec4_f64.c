@@ -88,16 +88,21 @@ static bool build_vectors(nyr_func_t *f) {
   int scalar = nyr_opt_const_f64(f, 2.5);
   int splat = emit(f, NYIR_VEC4_SET1_F64, scalar, -1, -1, 0);
   int start = nyr_opt_const_f64(f, 0.5);
+  int cached_across_reduction = emit(f, NYIR_VEC4_ADD_F64, add, sub, -1, 0);
   int reduction = emit(f, NYIR_VEC4_REDUCE_ADD_F64, start, a, -1, 0);
+  int after_reduction = emit(f, NYIR_VEC4_MUL_F64, cached_across_reduction, add,
+                             -1, 0);
   if (a_ptr < 0 || b_ptr < 0 || c_ptr < 0 || out_ptr < 0 || a < 0 || b < 0 ||
       c < 0 || add < 0 || sub < 0 || mul < 0 || div < 0 || fma_result < 0 ||
-      shuffled < 0 || scalar < 0 || splat < 0 || start < 0 || reduction < 0 ||
+      shuffled < 0 || scalar < 0 || splat < 0 || start < 0 ||
+      cached_across_reduction < 0 || reduction < 0 || after_reduction < 0 ||
       !store_vector(f, out_ptr, 0, add) || !store_vector(f, out_ptr, 32, sub) ||
       !store_vector(f, out_ptr, 64, mul) ||
       !store_vector(f, out_ptr, 96, div) ||
       !store_vector(f, out_ptr, 128, fma_result) ||
       !store_vector(f, out_ptr, 160, shuffled) ||
-      !store_vector(f, out_ptr, 192, splat))
+      !store_vector(f, out_ptr, 192, splat) ||
+      !store_vector(f, out_ptr, 224, after_reduction))
     return false;
   (void)nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_RET,
                                     .dst = -1,
@@ -158,7 +163,9 @@ static bool results_match(const double *a, const double *b, const double *c,
               out[8 + lane] == a[lane] * b[lane] &&
               out[12 + lane] == a[lane] / b[lane] &&
               out[16 + lane] == fma(a[lane], b[lane], c[lane]) &&
-              out[20 + lane] == a[3 - lane] && out[24 + lane] == 2.5;
+              out[20 + lane] == a[3 - lane] && out[24 + lane] == 2.5 &&
+              out[28 + lane] == (a[lane] + b[lane] + (a[lane] - b[lane])) *
+                                     (a[lane] + b[lane]);
     if (!ok) {
       fprintf(stderr,
               "lane %u add %.17g sub %.17g mul %.17g div %.17g fma %.17g "
@@ -268,10 +275,9 @@ static bool check_x64_machine_form(const nyr_func_t *f,
                   !strstr(listing, "\tvmovdqu\txmm0, xmmword ptr")) ||
                  (!strstr(listing, "\tmovq\txmm0, rax") &&
                   !strstr(listing, "\tvmovq\txmm0, rax")) ||
-                 (!strstr(listing, "\tmovhlps\txmm15, xmm14") &&
-                  !strstr(listing, "\tvmovhlps\txmm15, xmm15, xmm14")) ||
+                 !strstr(listing, "\tvmovhlps\t") ||
                  !strstr(listing, "\tvbroadcastsd\tymm0, qword ptr") ||
-                 !strstr(listing, "\tvextractf128\txmm14, ymm15, 0") ||
+                 !strstr(listing, "\tvextractf128\t") ||
                  !strstr(listing, "\tvfmadd213pd\tymm14, ymm15,") ||
                  !strstr(listing, "\tvaddpd\tymm0, ymm0,"))) {
         fprintf(stderr,
@@ -300,7 +306,7 @@ static bool check_x64_machine_form(const nyr_func_t *f,
     if (ok) {
       vec4_f64_fn run =
           (vec4_f64_fn)((unsigned char *)mapping + defs[symbol].off);
-      double out[28] = {0};
+      double out[32] = {0};
       double returned = run((double *)a, (double *)b, (double *)c, out);
       ok = results_match(a, b, c, out, returned);
       if (!ok) {
@@ -517,7 +523,7 @@ int main(void) {
   }
   bool emitter_ok = false;
   if (run) {
-    double out[28] = {0};
+    double out[32] = {0};
     double returned = run(a, b, c, out);
     emitter_ok = results_match(a, b, c, out, returned);
   }
