@@ -132,16 +132,19 @@ const nyr_runtime_services_t *ny_pipeline_runtime_services_get(void) {
 }
 
 static void ny_pipeline_load_link(const char *library, void *ctx) {
-  (void)ctx;
+  *(bool *)ctx = true;
   (void)ny_jit_load_library(library);
 }
 
-void ny_pipeline_load_jit_links(const program_t *program,
+bool ny_pipeline_load_jit_links(const program_t *program,
                                 const ny_options *options) {
+  bool needs_links = options->link_libs.len != 0;
   for (size_t i = 0; i < options->link_libs.len; ++i)
     (void)ny_jit_load_library(options->link_libs.data[i]);
   ny_pipeline_visit_program_links_for_options(program, options,
-                                              ny_pipeline_load_link, NULL);
+                                              ny_pipeline_load_link,
+                                              &needs_links);
+  return needs_links;
 }
 
 bool ny_pipeline_jit_compile(const program_t *program,
@@ -168,7 +171,7 @@ bool ny_pipeline_jit_compile(const program_t *program,
     return false;
   }
 
-  ny_pipeline_load_jit_links(program, options);
+  bool needs_links = ny_pipeline_load_jit_links(program, options);
 
   char *cache_path = NULL;
 #ifndef _WIN32
@@ -177,7 +180,13 @@ bool ny_pipeline_jit_compile(const program_t *program,
 #endif
   nyr_backend_module_t module = {&entry, functions, names, count,
                                  &ny_pipeline_runtime_services};
-  bool ok = nyr_jit_compile(&module, options, cache_path, image, err, err_len);
+  /*
+   * A cache hit must not skip link directives or compiler diagnostics.
+   */
+  bool load_before_parse = !needs_links && !ny_diag_warning_total_count() &&
+                           !ny_diag_error_total_count();
+  bool ok = nyr_jit_compile(&module, options, cache_path, load_before_parse,
+                            image, err, err_len);
   free(cache_path);
   nyr_ir_func_free(&entry);
   for (size_t i = 0; i < count; ++i)
