@@ -1090,6 +1090,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_scev_lite, "scev_lite"},
     {nyr_irce, "irce"},
     {nyr_loop_idiom, "loop_idiom"},
+    {nyr_loop_eq_step, "loop_eq_step"},
     {nyr_loop_memset, "loop_memset"},
     {nyr_loop_last_overwrite, "loop_last_overwrite"},
     {nyr_loop_rotate, "loop_rotate"},
@@ -2592,9 +2593,13 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
      * association once nothing else will refactor it.
      */
     if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      /*
+       * If-conversion can expose the select after the early idiom pass.
+       */
       static bool (*const loop_tail[])(nyr_func_t *) = {
-          nyr_loop_guard_hoist, nyr_loop_sub_iv, nyr_mem_dse, nyr_dce};
-      nyr_run_seq(f, loop_tail, 4, stats, dump, &ok);
+          nyr_loop_eq_step, nyr_loop_guard_hoist, nyr_loop_sub_iv,
+          nyr_mem_dse, nyr_dce};
+      nyr_run_seq(f, loop_tail, 5, stats, dump, &ok);
     }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_ilp_reassociate, stats, dump, &ok);
