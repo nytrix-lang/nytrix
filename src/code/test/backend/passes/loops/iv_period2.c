@@ -109,44 +109,55 @@ static bool build_periodic_sum_with_early_exit(nyr_func_t *f) {
   return nyr_opt_verify(f, "iv-period2/early-exit-before");
 }
 
+static int append_shift_strength_loop(nyr_func_t *f, int64_t preheader) {
+  int64_t header = preheader + 1;
+  int64_t latch = preheader + 2;
+  int64_t exit = preheader + 3;
+  nyr_opt_br(f, preheader);
+  nyr_opt_label(f, preheader);
+  int zero = nyr_opt_const(f, 0);
+  int one = nyr_opt_const(f, 1);
+  int bound = nyr_opt_const(f, 5);
+  int shift = nyr_opt_const(f, 3);
+  nyr_opt_br(f, header);
+  nyr_opt_label(f, header);
+  size_t iv_at = f->len;
+  int iv = f->next_value;
+  nyr_opt_phi(f, preheader, zero, latch, zero);
+  size_t sum_at = f->len;
+  int sum = f->next_value;
+  nyr_opt_phi(f, preheader, zero, latch, zero);
+  int keep_going = nyr_opt_cmp(f, iv, bound, NYIR_CMP_LT);
+  nyr_opt_br_if(f, keep_going, latch);
+  nyr_opt_br(f, exit);
+  nyr_opt_label(f, latch);
+  int scaled = nyr_opt_binop(f, NYIR_SHL_I64, iv, shift);
+  int next_sum = nyr_opt_binop(f, NYIR_ADD_I64, sum, scaled);
+  int next_iv = nyr_opt_binop(f, NYIR_ADD_I64, iv, one);
+  nyr_opt_br(f, header);
+  f->data[iv_at].phi_incoming[1].value = next_iv;
+  f->data[sum_at].phi_incoming[1].value = next_sum;
+  nyr_opt_label(f, exit);
+  return sum;
+}
+
 static bool run_shift_strength_case(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
-  int zero = nyr_opt_const(&f, 0);
-  int one = nyr_opt_const(&f, 1);
-  int bound = nyr_opt_const(&f, 5);
-  int shift = nyr_opt_const(&f, 3);
-  nyr_opt_br(&f, 10);
-  nyr_opt_label(&f, 10);
-  size_t iv_at = f.len;
-  int iv = f.next_value;
-  nyr_opt_phi(&f, -1, zero, 11, zero);
-  size_t sum_at = f.len;
-  int sum = f.next_value;
-  nyr_opt_phi(&f, -1, zero, 11, zero);
-  int keep_going = nyr_opt_cmp(&f, iv, bound, NYIR_CMP_LT);
-  nyr_opt_br_if(&f, keep_going, 11);
-  nyr_opt_br(&f, 12);
-  nyr_opt_label(&f, 11);
-  int scaled = nyr_opt_binop(&f, NYIR_SHL_I64, iv, shift);
-  int next_sum = nyr_opt_binop(&f, NYIR_ADD_I64, sum, scaled);
-  int next_iv = nyr_opt_binop(&f, NYIR_ADD_I64, iv, one);
-  nyr_opt_br(&f, 10);
-  f.data[iv_at].phi_incoming[1].value = next_iv;
-  f.data[sum_at].phi_incoming[1].value = next_sum;
-  nyr_opt_label(&f, 12);
-  nyr_opt_ret(&f, sum);
+  int first = append_shift_strength_loop(&f, 10);
+  int second = append_shift_strength_loop(&f, 20);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, first, second));
 
   bool ok = nyr_opt_verify(&f, "iv-shift-strength/before");
   int64_t before = ok ? nyr_opt_eval(&f, "iv-shift-strength/before") : 0;
-  ok = ok && before == 80 && nyr_iv_elim(&f) &&
+  ok = ok && before == 160 && nyr_iv_elim(&f) &&
        nyr_opt_verify(&f, "iv-shift-strength/after") &&
        nyr_opt_eval(&f, "iv-shift-strength/after") == before &&
        count_op(&f, NYIR_SHL_I64) == 0;
   if (!ok)
     nyr_dump(stderr, &f, "iv-shift-strength/failed");
   else
-    puts("[iv-shift-strength] recurrence preserves result and removes shift");
+    puts("[iv-shift-strength] both rewrites preserve the result");
   nyr_ir_func_free(&f);
   return ok;
 }

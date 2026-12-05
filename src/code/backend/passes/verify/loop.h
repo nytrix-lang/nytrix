@@ -107,6 +107,7 @@ bool nyr_scev_tbuf_bounds_check_safe_cfg(const nyr_func_t *f,
 bool nyr_scev_lite(nyr_func_t *f);
 bool nyr_irce(nyr_func_t *f);
 bool nyr_loop_idiom(nyr_func_t *f);
+bool nyr_loop_eq_step(nyr_func_t *f);
 bool nyr_loop_memset(nyr_func_t *f);
 bool nyr_loop_last_overwrite(nyr_func_t *f);
 bool nyr_loop_rotate(nyr_func_t *f);

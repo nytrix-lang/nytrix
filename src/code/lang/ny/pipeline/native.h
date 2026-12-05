@@ -54,7 +54,7 @@ bool ny_pipeline_write_tier_report(const program_t *program,
 bool ny_pipeline_result_oracle(const program_t *program,
                                const ny_options *options, char *err,
                                size_t err_len);
-void ny_pipeline_load_jit_links(const program_t *program,
+bool ny_pipeline_load_jit_links(const program_t *program,
                                 const ny_options *options);
 bool ny_pipeline_jit_compile(const program_t *program,
                              const ny_options *options, nyr_jit_image_t *image,

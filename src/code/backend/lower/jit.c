@@ -716,22 +716,26 @@ static bool nyr_native_jit_compile_aarch64_bundle(
  */
 #if !defined(_WIN32) && defined(__x86_64__)
 typedef struct {
-  uint64_t magic, code_len, def_count, reloc_count, checksum;
+  uint64_t magic, code_len, def_count, reloc_count, flags, checksum;
 } nyr_jit_cache_header_t;
+
+#define NYR_JIT_CACHE_MAGIC UINT64_C(0x4e594a49544f4232)
+#define NYR_JIT_CACHE_BEFORE_PARSE UINT64_C(1)
 
 static uint64_t nyr_native_jit_cache_checksum(
     const nyr_obj_buf_t *code, const nyr_x64_obj_symbol_def_t *defs,
-    size_t def_count, const nyr_x64_obj_reloc_t *relocs, size_t reloc_count) {
+    size_t def_count, const nyr_x64_obj_reloc_t *relocs, size_t reloc_count,
+    uint64_t flags) {
   uint64_t h = ny_hash64(code->data, code->len);
   h ^= ny_hash64(defs, def_count * sizeof(*defs));
   h ^= ny_hash64(relocs, reloc_count * sizeof(*relocs));
-  return h;
+  return ny_hash64_u64(h, flags);
 }
 
 #endif
 
 #ifndef NYR_NO_EVAL
-static void nyr_native_jit_cache_save(const char *path,
+static void nyr_native_jit_cache_save(const char *path, bool load_before_parse,
                                       const nyr_obj_buf_t *code,
                                       const nyr_x64_obj_symbol_def_t *defs,
                                       size_t def_count,
@@ -763,10 +767,11 @@ static void nyr_native_jit_cache_save(const char *path,
     unlink(tmp);
     return;
   }
+  uint64_t flags = load_before_parse ? NYR_JIT_CACHE_BEFORE_PARSE : 0;
   nyr_jit_cache_header_t header = {
-      UINT64_C(0x4e594a49544f4231), code->len, def_count, reloc_count,
+      NYR_JIT_CACHE_MAGIC, code->len, def_count, reloc_count, flags,
       nyr_native_jit_cache_checksum(code, defs, def_count, relocs,
-                                    reloc_count)};
+                                    reloc_count, flags)};
   bool ok = fwrite(&header, sizeof(header), 1, f) == 1 &&
             fwrite(code->data, 1, code->len, f) == code->len &&
             fwrite(defs, sizeof(*defs), def_count, f) == def_count &&
@@ -777,6 +782,7 @@ static void nyr_native_jit_cache_save(const char *path,
     unlink(tmp);
 #else
   (void)path;
+  (void)load_before_parse;
   (void)code;
   (void)defs;
   (void)def_count;
@@ -1019,7 +1025,7 @@ fail_nir:
   return false;
 }
 
-bool nyr_jit_cache_load(const char *path,
+bool nyr_jit_cache_load(const char *path, bool before_parse,
                         const nyr_runtime_services_t *runtime_services,
                         nyr_jit_image_t *image, char *err, size_t err_len) {
 #if !defined(_WIN32) && defined(__x86_64__)
@@ -1037,7 +1043,9 @@ bool nyr_jit_cache_load(const char *path,
   struct stat st;
   bool valid = fstat(fileno(f), &st) == 0 &&
                fread(&header, sizeof(header), 1, f) == 1 &&
-               header.magic == UINT64_C(0x4e594a49544f4231) &&
+               header.magic == NYR_JIT_CACHE_MAGIC &&
+               (header.flags & ~NYR_JIT_CACHE_BEFORE_PARSE) == 0 &&
+               (!before_parse || (header.flags & NYR_JIT_CACHE_BEFORE_PARSE)) &&
                header.code_len > 0 && header.code_len <= 64 * 1024 * 1024 &&
                header.def_count > 0 && header.def_count <= NY_NATIVE_MAX_DEFS &&
                header.reloc_count <= NY_X64_OBJ_MAX_RELOCS;
@@ -1063,7 +1071,8 @@ bool nyr_jit_cache_load(const char *path,
   fclose(f);
   if (valid)
     valid = nyr_native_jit_cache_checksum(&code, defs, def_count, relocs,
-                                          reloc_count) == header.checksum;
+                                          reloc_count, header.flags) ==
+            header.checksum;
   for (size_t i = 0; valid && i < def_count; ++i)
     valid = memchr(defs[i].name, '\0', sizeof(defs[i].name)) &&
             defs[i].off < code.len && defs[i].size <= code.len - defs[i].off;
@@ -1083,6 +1092,7 @@ bool nyr_jit_cache_load(const char *path,
                                         err, err_len);
 #else
   (void)path;
+  (void)before_parse;
   (void)runtime_services;
   (void)image;
   (void)err;
@@ -1106,8 +1116,8 @@ static nyr_abi_t nyr_native_jit_abi(nyr_abi_t abi, const char *triple) {
 
 #ifndef NYR_NO_EVAL
 bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
-                     const char *stencil_cache_path, nyr_jit_image_t *image,
-                     char *err, size_t err_len) {
+                     const char *stencil_cache_path, bool load_before_parse,
+                     nyr_jit_image_t *image, char *err, size_t err_len) {
   bool profile_phases = nyr_jit_phase_profile();
   nyr_jit_phase_clock_t phase = nyr_jit_phase_begin(profile_phases);
   nyr_obj_buf_t code = {0};
@@ -1376,8 +1386,8 @@ bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
      * floating constants can remain among executable code bytes.
      */
     defs[i].is_data = nyr_native_jit_def_is_data(defs[i].name);
-  nyr_native_jit_cache_save(stencil_cache_path, &code, defs, def_count, relocs,
-                            reloc_count);
+  nyr_native_jit_cache_save(stencil_cache_path, load_before_parse, &code, defs,
+                            def_count, relocs, reloc_count);
   nyr_jit_phase_end(profile_phases, "symbol-resolution-and-cache", &phase);
   nyr_jit_phase_clock_t materialize_phase = phase;
   bool materialized = nyr_native_jit_materialize_x64(

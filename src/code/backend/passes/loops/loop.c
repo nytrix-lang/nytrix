@@ -1112,6 +1112,13 @@ static bool loop_idiom_fold_eq_step_once(nyr_func_t *f) {
       } else if (x0_in->range.has_min && x0_in->range.has_max) {
         xmin = x0_in->range.min;
         xmax = x0_in->range.max;
+      } else if (x0_in->op == NYIR_MOD_I64 &&
+                 const_i64_val(f, defs, x0_in->b, &xmax) && xmax > 0) {
+        /*
+         * Signed remainder is bounded even when the dividend is unknown.
+         */
+        --xmax;
+        xmin = -xmax;
       } else {
         continue;
       }
@@ -1322,12 +1329,26 @@ static bool loop_idiom_fold_eq_step_once(nyr_func_t *f) {
   return applied;
 }
 
+bool nyr_loop_eq_step(nyr_func_t *f) {
+  if (!f)
+    return true;
+  /*
+   * Do not build loop analyses for functions without a candidate select.
+   */
+  size_t i = 0;
+  while (i < f->len && f->data[i].op != NYIR_SELECT_I64)
+    ++i;
+  if (i < f->len)
+    for (size_t round = 0; round < 4; ++round)
+      if (!loop_idiom_fold_eq_step_once(f))
+        break;
+  return true;
+}
+
 bool nyr_loop_idiom(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
-  for (size_t round = 0; round < 4; ++round)
-    if (!loop_idiom_fold_eq_step_once(f))
-      break;
+  nyr_loop_eq_step(f);
   nyr_cfg_t cfg = {0};
   nyr_scev_info_t info = {0};
   int *defs = nyr_build_defs(f);

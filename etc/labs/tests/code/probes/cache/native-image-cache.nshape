@@ -65,7 +65,10 @@ def program =
    "use core\nmut xs = [1, 2, 3]\nxs[0] = 9\nprint(xs.map(fn(i){ i * 2 }))\n"
 assert(is_ok(file_write(source, program)), "write cache test program")
 run_image("[18, 4, 6]", false, [], [])
-run_image("[18, 4, 6]", true, [], [])
+def early = run_image("[18, 4, 6]", true, [], [])
+assert(str.find(early, "(before parse)") >= 0 &&
+       str.find(early, "Parsing:") < 0,
+       "a verified native image without link directives skips parsing")
 run_image("[18, 4, 6]", true, [], [])
 
 def image = ""
@@ -102,7 +105,10 @@ program = "use core\n#link \"" + ffi_library + "\"\n" +
    "extern fn ny_cache_fixture_emit() none\nny_cache_fixture_emit()\n0\n"
 assert(is_ok(file_write(source, program)), "write native cache FFI program")
 run_image("ffi-ok", false, [], [])
-run_image("ffi-ok", true, [], [])
+def linked = run_image("ffi-ok", true, [], [])
+assert(str.find(linked, "(before parse)") < 0 &&
+       str.find(linked, "Parsing:") >= 0,
+       "native images with link directives preserve the parse and link path")
 
 program = "use core\nprint(73)\n"
 assert(is_ok(file_write(source, program)), "write small cache-budget program")

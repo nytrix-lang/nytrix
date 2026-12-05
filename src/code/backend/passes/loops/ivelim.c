@@ -1653,11 +1653,10 @@ static bool iv_uses_local_to_loop(const nyr_func_t *f, const nyr_cfg_t *cfg,
  * Eliminate one redundant recurrence.
  */
 static int eliminate_redundant_once(nyr_func_t *f, const nyr_cfg_t *cfg,
-                                    const iv_loop_t *lp) {
-  nyr_use_def_t uses = {0};
+                                    const iv_loop_t *lp,
+                                    const nyr_use_def_t *uses) {
   bool *member = calloc(cfg->block_count, sizeof(*member));
-  if (!member || !iv_loop_members(cfg, lp, member) ||
-      !nyr_build_use_def(f, &uses)) {
+  if (!member || !iv_loop_members(cfg, lp, member)) {
     free(member);
     return -1;
   }
@@ -1672,19 +1671,17 @@ static int eliminate_redundant_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (same_init) {
         if (!nyr_replace_all_uses(f, b->iv, a->iv) ||
             !nyr_replace_all_uses(f, b->update_v, a->update_v)) {
-          nyr_use_def_free(&uses);
           free(member);
           return -1;
         }
         nyr_erase_instruction(f, b->phi_idx);
         nyr_erase_instruction(f, b->update_idx);
-        nyr_use_def_free(&uses);
         free(member);
         return 1;
       }
       if (!a->init_is_const || !b->init_is_const ||
-          !value_only_used_by(&uses, b->update_v, b->phi_idx) ||
-          !iv_uses_local_to_loop(f, cfg, member, &uses, b->iv, lp,
+          !value_only_used_by(uses, b->update_v, b->phi_idx) ||
+          !iv_uses_local_to_loop(f, cfg, member, uses, b->iv, lp,
                                  b->update_idx))
         continue;
 
@@ -1693,7 +1690,7 @@ static int eliminate_redundant_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       int adjusted = f->next_value++;
       size_t at = header_phi_end(f, lp->header_idx);
       if (!nir_ensure_inst_space(f, 2)) {
-        nyr_use_def_free(&uses);
+        free(member);
         return -1;
       }
       nyr_inst_t c = {.op = NYIR_CONST_I64,
@@ -1724,17 +1721,15 @@ static int eliminate_redundant_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       size_t b_phi = b->phi_idx >= at ? b->phi_idx + 2 : b->phi_idx;
       size_t b_update = b->update_idx >= at ? b->update_idx + 2 : b->update_idx;
       if (!nyr_replace_all_uses(f, b->iv, adjusted)) {
-        nyr_use_def_free(&uses);
+        free(member);
         return -1;
       }
       nyr_erase_instruction(f, b_phi);
       nyr_erase_instruction(f, b_update);
-      nyr_use_def_free(&uses);
       free(member);
       return 1;
     }
   }
-  nyr_use_def_free(&uses);
   free(member);
   return 0;
 }
@@ -1757,11 +1752,10 @@ static bool find_block_by_label(const nyr_cfg_t *cfg, int64_t label,
  * d0 = init*K; d = phi(d0,d.next); d.next = d + step*K.
  */
 static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
-                                const int *defs, const iv_loop_t *lp) {
-  nyr_use_def_t uses = {0};
+                                const int *defs, const iv_loop_t *lp,
+                                const nyr_use_def_t *uses) {
   bool *member = calloc(cfg->block_count, sizeof(*member));
-  if (!member || !iv_loop_members(cfg, lp, member) ||
-      !nyr_build_use_def(f, &uses)) {
+  if (!member || !iv_loop_members(cfg, lp, member)) {
     free(member);
     return -1;
   }
@@ -1812,9 +1806,9 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
        * local makes the transform independent of exit-PHI conventions.
        */
       bool local = true;
-      for (size_t u = uses.offsets[old_dst]; u < uses.offsets[old_dst + 1];
+      for (size_t u = uses->offsets[old_dst]; u < uses->offsets[old_dst + 1];
            ++u) {
-        size_t user = uses.users[u];
+        size_t user = uses->users[u];
         if (user <= idx || user >= f->len || !member[cfg->inst_block[user]]) {
           local = false;
           break;
@@ -1840,7 +1834,6 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       int64_t d0 = wrap_mul64(iv->init, factor);
       int64_t ds = wrap_mul64(iv->step, factor);
       if (!nir_ensure_inst_space(f, 4)) {
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
@@ -1863,20 +1856,19 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
                        .f = -1,
                        .imm = ds};
       if (!insert_inst(f, pre_at, c0) || !insert_inst(f, pre_at + 1, cs)) {
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
 
       size_t hidx = find_label_idx(f, lp->header_label);
       if (hidx == SIZE_MAX) {
-        nyr_use_def_free(&uses);
+        free(member);
         return -1;
       }
       size_t phi_at = header_phi_end(f, hidx);
       nyr_phi_incoming_t *incoming = malloc(2 * sizeof(*incoming));
       if (!incoming) {
-        nyr_use_def_free(&uses);
+        free(member);
         return -1;
       }
       incoming[0] = (nyr_phi_incoming_t){.predecessor_label = iv->pre_label,
@@ -1895,7 +1887,6 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
                         .phi_incoming_len = 2};
       if (!insert_inst(f, phi_at, phi)) {
         free(incoming);
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
@@ -1910,7 +1901,6 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
           break;
         }
       if (mul_idx == SIZE_MAX || !nyr_replace_all_uses(f, old_dst, dphi)) {
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
@@ -1918,7 +1908,6 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
 
       size_t back = find_backedge_idx(f, lp->header_label, iv->latch_label);
       if (back == SIZE_MAX) {
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
@@ -1932,16 +1921,13 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
                          .f = -1,
                          .effects = NYIR_EFFECT_NONE};
       if (!insert_inst(f, back, next)) {
-        nyr_use_def_free(&uses);
         free(member);
         return -1;
       }
-      nyr_use_def_free(&uses);
       free(member);
       return 1;
     }
   }
-  nyr_use_def_free(&uses);
   free(member);
   return 0;
 }
@@ -2109,16 +2095,15 @@ static int iv_affine_emit(nyr_func_t *f, const iv_affine_plan_t *p, int iv,
 }
 
 static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
-                              const int *defs, const iv_loop_t *lp) {
+                              const int *defs, const iv_loop_t *lp,
+                              const nyr_use_def_t *uses) {
   static int disabled = -1;
   if (disabled < 0)
     disabled = getenv("NYTRIX_NO_AFFINE_SR") != NULL;
   if (disabled)
     return 0;
   bool *member = calloc(cfg->block_count, sizeof(*member));
-  nyr_use_def_t uses = {0};
-  if (!member || !iv_loop_members(cfg, lp, member) ||
-      !nyr_build_use_def(f, &uses)) {
+  if (!member || !iv_loop_members(cfg, lp, member)) {
     free(member);
     return -1;
   }
@@ -2147,7 +2132,7 @@ static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (!member[cfg->inst_block[idx]] || in->dst < 0 ||
           (in->op != NYIR_MUL_I64 && in->op != NYIR_SHL_I64))
         continue;
-      if (uses.offsets[in->dst] == uses.offsets[in->dst + 1])
+      if (uses->offsets[in->dst] == uses->offsets[in->dst + 1])
         continue;
       /*
        * `iv * C` with a constant init is the plain rewrite's job.
@@ -2160,9 +2145,9 @@ static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
         continue;
       int old_dst = in->dst;
       bool local = true;
-      for (size_t u = uses.offsets[old_dst]; u < uses.offsets[old_dst + 1];
+      for (size_t u = uses->offsets[old_dst]; u < uses->offsets[old_dst + 1];
            ++u) {
-        size_t user = uses.users[u];
+        size_t user = uses->users[u];
         if (user >= f->len || !member[cfg->inst_block[user]]) {
           local = false;
           break;
@@ -2271,7 +2256,6 @@ static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       break;
     }
   }
-  nyr_use_def_free(&uses);
   free(member);
   return rc;
 }
@@ -2283,28 +2267,25 @@ static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
  * onto the scaled IV and erase the dead primary IV to save a loop GPR.
  */
 static int eliminate_scaled_guard_iv_once(nyr_func_t *f, const nyr_cfg_t *cfg,
-                                          const int *defs,
-                                          const iv_loop_t *lp) {
+                                          const int *defs, const iv_loop_t *lp,
+                                          const nyr_use_def_t *uses) {
   if (!f || !cfg || !defs || !lp || lp->iv_count < 2)
     return 0;
-  nyr_use_def_t uses = {0};
-  if (!nyr_build_use_def(f, &uses))
-    return -1;
   size_t header_blk = cfg->inst_block[lp->header_idx];
   for (size_t i = 0; i < lp->iv_count; ++i) {
     const basic_iv_t *prim = &lp->ivs[i];
     if (!prim->init_is_const || prim->step <= 0 || prim->iv < 0 ||
-        (size_t)prim->iv >= uses.value_count)
+        (size_t)prim->iv >= uses->value_count)
       continue;
-    if (!value_only_used_by(&uses, prim->update_v, prim->phi_idx))
+    if (!value_only_used_by(uses, prim->update_v, prim->phi_idx))
       continue;
     size_t cmp_idx = SIZE_MAX;
     size_t copy_idx = SIZE_MAX;
     int cmp_val = prim->iv;
     bool ok_uses = true;
-    for (size_t u = uses.offsets[prim->iv]; u < uses.offsets[prim->iv + 1];
+    for (size_t u = uses->offsets[prim->iv]; u < uses->offsets[prim->iv + 1];
          ++u) {
-      size_t user = uses.users[u];
+      size_t user = uses->users[u];
       if (user == prim->update_idx)
         continue;
       if (user >= f->len) {
@@ -2317,15 +2298,15 @@ static int eliminate_scaled_guard_iv_once(nyr_func_t *f, const nyr_cfg_t *cfg,
         cmp_idx = user;
         cmp_val = prim->iv;
       } else if (f->data[user].op == NYIR_COPY && f->data[user].dst >= 0 &&
-                 (size_t)f->data[user].dst < uses.value_count &&
+                 (size_t)f->data[user].dst < uses->value_count &&
                  cfg->inst_block[user] == header_blk && cmp_idx == SIZE_MAX &&
                  copy_idx == SIZE_MAX) {
         int cv = f->data[user].dst;
-        if (uses.offsets[cv + 1] != uses.offsets[cv] + 1) {
+        if (uses->offsets[cv + 1] != uses->offsets[cv] + 1) {
           ok_uses = false;
           break;
         }
-        size_t cu = uses.users[uses.offsets[cv]];
+        size_t cu = uses->users[uses->offsets[cv]];
         if (cu >= f->len || f->data[cu].op != NYIR_CMP_I64 ||
             cfg->inst_block[cu] != header_blk) {
           ok_uses = false;
@@ -2371,7 +2352,6 @@ static int eliminate_scaled_guard_iv_once(nyr_func_t *f, const nyr_cfg_t *cfg,
         continue;
       int nb_v = f->next_value++;
       if (!nir_ensure_inst_space(f, 1)) {
-        nyr_use_def_free(&uses);
         return -1;
       }
       memmove(&f->data[cmp_idx + 1], &f->data[cmp_idx],
@@ -2407,11 +2387,9 @@ static int eliminate_scaled_guard_iv_once(nyr_func_t *f, const nyr_cfg_t *cfg,
         size_t p_cp = copy_idx >= cmp_idx ? copy_idx + 1 : copy_idx;
         nyr_erase_instruction(f, p_cp);
       }
-      nyr_use_def_free(&uses);
       return 1;
     }
   }
-  nyr_use_def_free(&uses);
   return 0;
 }
 
@@ -2448,49 +2426,47 @@ static int iv_transform_once(nyr_func_t *f) {
     }
   }
 
+  nyr_use_def_t uses = {0};
+  int result = 0;
+  if (loop_count && !nyr_build_use_def(f, &uses)) {
+    result = -1;
+    goto done;
+  }
+  /*
+   * A successful rewrite ends this round. Until then every loop and
+   * transform sees the same instruction stream and can share the use lists.
+   */
   for (size_t i = 0; i < loop_count; ++i) {
-    int rc = eliminate_redundant_once(f, &cfg, &loops[i]);
-    if (rc != 0) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return rc;
-    }
+    result = eliminate_redundant_once(f, &cfg, &loops[i], &uses);
+    if (result != 0)
+      goto done;
   }
   for (size_t i = 0; i < loop_count; ++i) {
-    int rc = strength_reduce_once(f, &cfg, defs, &loops[i]);
-    if (rc != 0) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return rc;
-    }
+    result = strength_reduce_once(f, &cfg, defs, &loops[i], &uses);
+    if (result != 0)
+      goto done;
   }
   for (size_t i = 0; i < loop_count; ++i) {
-    int rc = affine_reduce_once(f, &cfg, defs, &loops[i]);
-    if (rc != 0) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return rc;
-    }
+    result = affine_reduce_once(f, &cfg, defs, &loops[i], &uses);
+    if (result != 0)
+      goto done;
   }
   for (size_t i = 0; i < loop_count; ++i) {
-    int rc = eliminate_scaled_guard_iv_once(f, &cfg, defs, &loops[i]);
-    if (rc != 0) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return rc;
-    }
+    result = eliminate_scaled_guard_iv_once(f, &cfg, defs, &loops[i], &uses);
+    if (result != 0)
+      goto done;
   }
   for (size_t i = 0; i < loop_count; ++i) {
-    bool fired = closed_form_constant_sum(f, &cfg, &loops[i], defs);
-    if (fired) {
-      free(defs);
-      nyr_cfg_free(&cfg);
-      return 1;
+    if (closed_form_constant_sum(f, &cfg, &loops[i], defs)) {
+      result = 1;
+      break;
     }
   }
+done:
+  nyr_use_def_free(&uses);
   free(defs);
   nyr_cfg_free(&cfg);
-  return 0;
+  return result;
 }
 
 bool nyr_iv_elim(nyr_func_t *f) {
@@ -2498,12 +2474,10 @@ bool nyr_iv_elim(nyr_func_t *f) {
     return true;
 
   nyr_func_t work = {0};
-  if (!nyr_ir_func_clone(f, &work))
-    return false;
   bool changed = false;
   for (unsigned round = 0; round < 64; ++round) {
     nyr_func_t candidate = {0};
-    if (!nyr_ir_func_clone(&work, &candidate)) {
+    if (!nyr_ir_func_clone(changed ? &work : f, &candidate)) {
       nyr_ir_func_free(&work);
       return false;
     }
