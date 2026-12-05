@@ -47,6 +47,16 @@ fn sum_f64() int {
   int(sum * 100.0)
 }
 
-sum_heap() + sum_f64()
+fn sum_f64_wide() int {
+  mut i = 0
+  mut sum = 0.0
+  while i < 16 {
+    sum = sum + float(2147483648 + i) * 0.000000001
+    i = i + 1
+  }
+  int(sum * 100.0)
+}
+
+sum_heap() + sum_f64() + sum_f64_wide()
 NY
 }
