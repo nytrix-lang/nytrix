@@ -12495,12 +12495,26 @@ static bool mach_vector_ymm_cmp_i64(nyr_x64_mach_enc_t *e,
           !mach_u8(e, (unsigned char)(0xc0u | ((d & 7u) << 3) | (b & 7u))))
         return false;
     } else {
-      unsigned char vex2 = (unsigned char)(d >= 8 ? 0x62u : 0xe2u);
-      ny_x64_mem_addr_t mem = {
-          .base = 5, .index = -1, .scale = 1, .disp = mach_slot_off(e, op_b)};
-      if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
-          !mach_u8(e, opc) || !mach_emit_mem(e, &mem, d))
-        return false;
+      uint64_t uniform = 0;
+      if (mach_ymm_uniform_i64(e, op_b, &uniform)) {
+        /* Rematerialize uniform lanes instead of folding a spill-home read. */
+        unsigned b = a == 14u ? 15u : 14u;
+        if (!mach_load_vector_operand(e, op_b, b, &b))
+          return false;
+        unsigned char vex2 = (unsigned char)((d < 8 ? 0x80u : 0u) | 0x40u |
+                                             (b < 8 ? 0x20u : 0u) | 0x02u);
+        if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
+            !mach_u8(e, opc) ||
+            !mach_u8(e, (unsigned char)(0xc0u | ((d & 7u) << 3) | (b & 7u))))
+          return false;
+      } else {
+        unsigned char vex2 = (unsigned char)(d >= 8 ? 0x62u : 0xe2u);
+        ny_x64_mem_addr_t mem = {
+            .base = 5, .index = -1, .scale = 1, .disp = mach_slot_off(e, op_b)};
+        if (!mach_u8(e, 0xc4) || !mach_u8(e, vex2) || !mach_u8(e, vex3) ||
+            !mach_u8(e, opc) || !mach_emit_mem(e, &mem, d))
+          return false;
+      }
     }
   } else if (op_b->kind == NYR_MACH_OPERAND_FRAME) {
     unsigned char vex2 = (unsigned char)(d >= 8 ? 0x62u : 0xe2u);
