@@ -4029,6 +4029,25 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   case NYIR_VEC4_REDUCE_ADD_F64: {
     int vec = ny_x64_nir_slot(c, in->b);
     int dst = ny_x64_nir_slot(c, in->dst);
+    if (c->target && (c->target->caps & NY_NATIVE_CAP_MACH_AVX)) {
+      int reg = -1;
+      if (!ny_x64_nir_vec4_f64_load(c, in->b, -1, &reg) ||
+          !ny_x64_nir_load_xmm(c, ny_x64_nir_slot(c, in->a), 10) ||
+          !nyr_printf(c->w,
+                      "\tvmovapd\t%%xmm%d, %%xmm11\n"
+                      "\tvaddsd\t%%xmm11, %%xmm10, %%xmm10\n"
+                      "\tvshufpd\t$1, %%xmm%d, %%xmm%d, %%xmm11\n"
+                      "\tvaddsd\t%%xmm11, %%xmm10, %%xmm10\n"
+                      "\tvextractf128\t$1, %%ymm%d, %%xmm11\n"
+                      "\tvaddsd\t%%xmm11, %%xmm10, %%xmm10\n"
+                      "\tvshufpd\t$1, %%xmm11, %%xmm11, %%xmm11\n"
+                      "\tvaddsd\t%%xmm11, %%xmm10, %%xmm10\n",
+                      reg, reg, reg, reg) ||
+          !ny_x64_nir_store_xmm(c, dst, 10))
+        return false;
+      ny_x64_nir_vec_release_single_use(c, in->b);
+      return true;
+    }
     if (!ny_x64_nir_load_xmm(c, ny_x64_nir_slot(c, in->a), 0))
       return false;
     for (unsigned lane = 0; lane < 4; ++lane)
@@ -8665,6 +8684,7 @@ static bool ny_x64_nir_vec_cache_op(const ny_x64_nir_ctx_t *c,
   case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_STORE_F64:
   case NYIR_VEC4_SET1_F64:
+  case NYIR_VEC4_REDUCE_ADD_F64:
   case NYIR_VEC4_ADD_I64:
   case NYIR_VEC4_SUB_I64:
   case NYIR_VEC4_AND_I64:
