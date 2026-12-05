@@ -10625,8 +10625,9 @@ static bool mach_vector_home_stored_in_def_block(const nyr_x64_mach_enc_t *e,
          (dseg->color < 0 || dseg->spill);
 }
 
-static bool mach_vector_all_live_successors_carried(
-    const nyr_x64_mach_enc_t *e, size_t block, uint32_t vreg, int color);
+static bool mach_vector_all_live_successors_carried(const nyr_x64_mach_enc_t *e,
+                                                    size_t block, uint32_t vreg,
+                                                    int color);
 
 static void mach_vector_note_home_store(nyr_x64_mach_enc_t *e, uint32_t vreg) {
   if (!e || !e->vec_home_stored || !e->def_count || !e->def_inst ||
@@ -10700,9 +10701,8 @@ static bool mach_vector_end_segments(nyr_x64_mach_enc_t *e) {
     const nyr_mach_live_segment_t *next =
         mach_vsegment_at(e, v, e->cur_inst + 1);
     bool carried = e->vector_loop_carry_seeding && !seg->spill &&
-                   (seg->carried ||
-                    mach_vector_all_live_successors_carried(
-                        e, seg->block, v, seg->color));
+                   (seg->carried || mach_vector_all_live_successors_carried(
+                                        e, seg->block, v, seg->color));
     bool needs_home =
         !carried &&
         (seg->spill || (next && !mach_vsegment_carries(e, v, next)));
@@ -10725,8 +10725,7 @@ static bool mach_seed_vector_preg(nyr_x64_mach_enc_t *e, uint32_t vreg) {
   if (preg < 0 || (e->vec_color_seeded && e->vec_color_seeded[vreg]))
     return true;
   bool is_v256 = mach_vreg_is_v256(e->mach, vreg);
-  if (is_v256 && e->target &&
-      (e->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
+  if (is_v256 && e->target && (e->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
     nyr_mach_operand_t op = {.kind = NYR_MACH_OPERAND_VREG, .as.reg = vreg};
     uint64_t uniform = 0;
     if (mach_ymm_uniform_i64(e, &op, &uniform)) {
@@ -10741,11 +10740,10 @@ static bool mach_seed_vector_preg(nyr_x64_mach_enc_t *e, uint32_t vreg) {
                                    (unsigned)preg)) {
       return false;
     }
-  } else if (!(is_v256
-                   ? mach_ymm_load_v256(e, mach_vreg_home_off(e, vreg),
-                                        (unsigned)preg)
-                   : mach_load_xmm_v128(e, mach_vreg_home_off(e, vreg),
-                                        (unsigned)preg))) {
+  } else if (!(is_v256 ? mach_ymm_load_v256(e, mach_vreg_home_off(e, vreg),
+                                            (unsigned)preg)
+                       : mach_load_xmm_v128(e, mach_vreg_home_off(e, vreg),
+                                            (unsigned)preg))) {
     return false;
   }
   if (e->vec_color_seeded)
@@ -11947,17 +11945,15 @@ static bool mach_ymm_broadcast_u32_ymm14(nyr_x64_mach_enc_t *e, uint32_t val) {
          mach_u8(e, 0x59u) && mach_u8(e, 0xf6u);
 }
 
-static bool mach_ymm_cmpgtq_reg(nyr_x64_mach_enc_t *e, unsigned dst,
-                                unsigned a, unsigned b) {
+static bool mach_ymm_cmpgtq_reg(nyr_x64_mach_enc_t *e, unsigned dst, unsigned a,
+                                unsigned b) {
   if (dst >= 16 || a >= 16 || b >= 16)
     return mach_err(e, "x64: unsupported YMM register");
-  unsigned char vex2 = (unsigned char)(0x02u | 0x40u |
-                                       (dst < 8 ? 0x80u : 0u) |
+  unsigned char vex2 = (unsigned char)(0x02u | 0x40u | (dst < 8 ? 0x80u : 0u) |
                                        (b < 8 ? 0x20u : 0u));
   unsigned char vex3 = (unsigned char)(0x05u | ((~a & 0x0fu) << 3));
   return mach_u8(e, 0xc4u) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
-         mach_u8(e, 0x37u) &&
-         mach_u8(e, 0xc0u | ((dst & 7u) << 3) | (b & 7u));
+         mach_u8(e, 0x37u) && mach_u8(e, 0xc0u | ((dst & 7u) << 3) | (b & 7u));
 }
 
 static bool mach_vector_ymm_div_const_i64(nyr_x64_mach_enc_t *e,
@@ -12225,8 +12221,14 @@ static bool mach_vector_ymm_mul_i64(nyr_x64_mach_enc_t *e,
      */
     unsigned lhs = 14, rhs = 15;
     unsigned dst = assigned >= 0 ? (unsigned)assigned : 15;
-    if (!mach_load_vector_operand(e, a, 14, &lhs) ||
-        !mach_load_vector_operand(e, b, 15, &rhs))
+    if (!mach_load_vector_operand(e, a, 14, &lhs))
+      return false;
+    bool same_operand = a->kind == NYR_MACH_OPERAND_VREG &&
+                        b->kind == NYR_MACH_OPERAND_VREG &&
+                        a->as.reg == b->as.reg;
+    if (same_operand)
+      rhs = lhs;
+    else if (!mach_load_vector_operand(e, b, 15, &rhs))
       return false;
     unsigned char vex2 = (unsigned char)(0xe2u & ~(dst >= 8 ? 0x80u : 0u) &
                                          ~(rhs >= 8 ? 0x20u : 0u));
@@ -12497,7 +12499,9 @@ static bool mach_vector_ymm_cmp_i64(nyr_x64_mach_enc_t *e,
     } else {
       uint64_t uniform = 0;
       if (mach_ymm_uniform_i64(e, op_b, &uniform)) {
-        /* Rematerialize uniform lanes instead of folding a spill-home read. */
+        /*
+         * Rematerialize uniform lanes instead of folding a spill-home read.
+         */
         unsigned b = a == 14u ? 15u : 14u;
         if (!mach_load_vector_operand(e, op_b, b, &b))
           return false;
@@ -13055,8 +13059,9 @@ static bool mach_seed_vector_carried_successors(nyr_x64_mach_enc_t *e,
  * that reads the value accepts the same register. The later carried segment
  * publishes the value if it eventually leaves the carried chain.
  */
-static bool mach_vector_all_live_successors_carried(
-    const nyr_x64_mach_enc_t *e, size_t block, uint32_t vreg, int color) {
+static bool mach_vector_all_live_successors_carried(const nyr_x64_mach_enc_t *e,
+                                                    size_t block, uint32_t vreg,
+                                                    int color) {
   if (!e || !e->mach || block >= e->mach->block_len || color < 0)
     return false;
   const nyr_mach_block_t *b = &e->mach->blocks[block];
@@ -13071,8 +13076,8 @@ static bool mach_vector_all_live_successors_carried(
       succs[nsucc++] = term->src1.as.block_index;
     if (term->opcode == NYR_MACH_BR_IF && block + 1 < e->mach->block_len)
       succs[nsucc++] = block + 1;
-  } else if (term->opcode != NYR_MACH_RET &&
-             term->opcode != NYR_MACH_TRAP && block + 1 < e->mach->block_len) {
+  } else if (term->opcode != NYR_MACH_RET && term->opcode != NYR_MACH_TRAP &&
+             block + 1 < e->mach->block_len) {
     succs[nsucc++] = block + 1;
   }
   bool has_live_successor = false;
@@ -13192,8 +13197,7 @@ static bool mach_flush_vector_to_home_mode(nyr_x64_mach_enc_t *e,
       continue;
     if (branch_residency && e->vector_loop_carry_seeding && !seg->spill &&
         e->cur_block_valid &&
-        mach_vector_all_live_successors_carried(e, e->cur_block, v,
-                                                seg->color))
+        mach_vector_all_live_successors_carried(e, e->cur_block, v, seg->color))
       continue;
     /*
      * The allocator's carry proof guarantees a common physical color through
@@ -13810,8 +13814,8 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
     for (size_t i = 0; i < seg_len && all_low; ++i) {
       const nyr_mach_live_segment_t *s = &segs[i];
       int c = regs[s->vreg];
-      if (c < 0 && !(s->color >= 0 &&
-                     (unsigned)s->color < loop_fpr_base + count))
+      if (c < 0 &&
+          !(s->color >= 0 && (unsigned)s->color < loop_fpr_base + count))
         continue;
       if (c >= 0) {
         if ((unsigned)c >= MVEC_SHARED_FPR_COLOR_N)
@@ -13867,8 +13871,7 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   for (size_t i = 0; i < seg_len; ++i) {
     nyr_mach_live_segment_t *s = &segs[i];
     int c = e->loop_fpr[s->vreg];
-    if (c < 0 && !(s->color >= 0 &&
-                   (unsigned)s->color < reserved_color_count))
+    if (c < 0 && !(s->color >= 0 && (unsigned)s->color < reserved_color_count))
       continue;
     int moved = -1;
     if (c < 0 && !s->carried && !s->acyclic_carried) {
