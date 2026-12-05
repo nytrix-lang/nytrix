@@ -11,9 +11,10 @@ use core.str
 fn repeat_case(int repetitions) int {
    def str chunk = "0123456789abcdef0123456789abcdef"
    def str repeated = str.repeat(chunk, repetitions)
+   def int total_len = repeated.len
    mut int checksum = 0
    mut int i = 0
-   while i < repeated.len {
+   while i < total_len {
       checksum += load8(repeated, i)
       ;; Sample one byte per page so construction and copy dominate.
       i += 4096
