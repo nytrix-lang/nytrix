@@ -19,6 +19,7 @@ section is not stored here: `./make bench` writes it to
   gaps
 [Latest full benchmark run](#latest-full-benchmark-run)
 [Compile-time baseline](#compile-time-baseline-and-serial-fixes)
+[December 2026 cold and warm compilation measurements](#december-2026-cold-and-warm-compilation-measurements)
 [Reading the results](#reading-the-results)
 [Measurement log](#measurement-log): investigations, profiles, and rejected
   experiments
@@ -165,6 +166,81 @@ HM inferred imported modules' `#main` blocks in module scope, so `core.counter`'
 self-test `c` (a dict) typed an unrelated loop counter `c`
 (`lang/modules/main-block-locals-stay-local`). Fixing that exposed
 `core/os/ui/window/platform/win32/mod.ny` calling the nonexistent `common.max`.
+
+## December 2026 cold and warm compilation measurements
+
+110 fixtures ran at O3 peak on an AMD EPYC 7642, with one fixture worker, one
+warmup, and three measured runs. Both measured suites passed all 110 checksums
+and configured gates. The warm baseline uses `6e35f739`. The comparison build
+adds early native-image cache loading and use-def reuse in induction-variable
+elimination. A separate build overlapped part
+of the comparison warm run. The focused profiles used separate time windows.
+
+| Engine and cache | Total | Median | Geomean | P95 |
+| --- | ---: | ---: | ---: | ---: |
+| NYR warm baseline | 19.69 s | 180.03 ms | 178.89 ms | 183.75 ms |
+| NYR warm | 1.93 s | 6.94 ms | 8.57 ms | 158.05 ms |
+| LLVM warm | 0.80 s | 7.30 ms | 7.29 ms | 7.56 ms |
+| NYR cold | 56.47 s | 397.58 ms | 475.07 ms | 973.25 ms |
+| LLVM cold | 60.71 s | 433.29 ms | 513.59 ms | 1,008.36 ms |
+
+P95 is over fixture medians. Cold disables the JIT and AOT caches while the
+filesystem and standard-library source cache stay warm. NYR and LLVM compile
+time is the pipeline total minus JIT execution. At the same pinned settings,
+the warm NYR/LLVM runtime geomean was 1.05×, compared with 1.06× on the baseline.
+See [benchmark methodology](../learn/performance.md).
+
+### Where the time goes
+
+On a warm x86-64 NYR hit, the compiler validates an eligible native image
+against the resolved source and compiler configuration before allocating the
+AST. `linpack` dropped from 181.32 to 6.84 ms in a five-sample focused run. Its
+peak RSS fell from 281 to 70 MiB. Core source loading took 5.5 ms and image
+loading and relocation took 0.24 ms. Link directives and compiler diagnostics
+retain the parse path. A warm `spectral` compile still took 181.65 ms.
+
+| Cold NYR `linpack` phase | Median |
+| --- | ---: |
+| Parsing, including 93.9 ms of standard-library parsing | 175.7 ms |
+| Native preparation, including signatures and import/export resolution | 115.3 ms |
+| Native semantic validation | 32.1 ms |
+| Native JIT compilation | 129.9 ms |
+| Total excluding JIT execution | 472.1 ms |
+
+The matching C workload enters the same NYIR backend through NYC. Its frontend
+took 2.6 ms on `linpack`, whose NYR compilation includes Ny's standard-library
+and semantic work. An alternating five-sample measurement isolated use-def
+reuse in induction-variable elimination. NYC's `linpack` pass time fell from
+19.0 to 9.4 ms. NYR's JIT compile stage fell from 155.3 to 126.7 ms.
+
+### Remaining gaps
+
+The warm median meets the 10 ms milestone. The warm aggregate remains above
+1.1 s, and the cold median remains above 50 ms. The main cold costs are
+standard-library AST construction and copying, import resolution, semantic
+validation, and optimization. `spectral`, `dict-oracle`, `dgemm`, `linpack`,
+and `native-oracle` exceeded 2× against at least one runtime reference in the
+warm suite. The `binary` NYR/LLVM ratio was 1.65×, and its NYC/C ratio was 2.40×.
+
+An experimental single-arena AST path reduced cold time and memory but regressed
+warm `records` runtime from 20.2 to 48.3 ms with identical generated machine
+code. The allocation trace showed different glibc heap reuse. The experiment
+was reverted, and the retained build measured 20.5 ms in a seven-sample rerun.
+
+A separate pinned five-sample preparation profile measured 34.66 ms in signature
+collection, 62.31 ms in use-import processing, 6.52 ms in export processing,
+and 0.25 ms in default core imports. The remaining preparation phases were
+below 0.3 ms each. A hash-indexed alias-membership candidate changed the
+use-import median by only 0.17 ms and was reverted as noise. This profile narrows
+import processing as the largest native-preparation subphase; it is a separate
+sample set from the 115.3 ms preparation row above.
+
+A typed-buffer HM inference experiment removed dynamic-type warnings on
+`records` and `collatz`, but made the `records` warm benchmark runtime rise from
+20.48 to 43.0 ms over seven runs, with the checksum unchanged. The change was
+reverted. Standalone executable timings did not reproduce the slowdown, so the
+benchmark's in-process compile-and-run path remains the relevant regression
+check for this case.
 
 ## Reading the results
 
