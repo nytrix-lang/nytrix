@@ -343,6 +343,8 @@ typedef enum {
  * registers.
  */
 #define NYIR_INST_F_DIVIDEND_U31 (1u << 18)
+/* NYIR_VEC8_DIV_CONST_I64 dividend lies in [-2^31+1, 2^31-1]. */
+#define NYIR_INST_F_DIVIDEND_I31 (1u << 19)
 /* Address value produced by a compiler-lowered typed-buffer index after the
  * index has been checked/proved in bounds.  The proof survives later BCE so
  * escape/SROA passes can distinguish payload addressing from arbitrary raw
