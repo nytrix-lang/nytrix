@@ -49,7 +49,22 @@ outside the reported kernel time. `C` and `NYC` use the same source, timing
 wrapper, arguments, requested sample counts, fixture flags, and libraries.
 NYC uses its supported optimization flags; the host reference additionally
 uses `-march=native`. Both compiler identities and base flags are recorded.
-Compiler throughput is not a benchmark result.
+The compile-time table reports a separate measurement. For NYR and LLVM,
+it uses the compiler's total pipeline time minus its JIT execution time. It
+includes source loading, compiler-cache lookup and artifact preparation. It
+excludes process startup outside the timed pipeline. For the C toolchains the
+table uses elapsed build time, including the compiler process and any
+assembler and linker steps. Compare NYR and LLVM with the same cache setting.
+Use a separate end-to-end wall-clock test for comparisons with C toolchains.
+
+Run the same selection with `--jobs=1 --bench-cache cold` and
+`--jobs=1 --bench-cache warm`. Cold disables the JIT and AOT caches. Record
+whether the runner supplies a shared standard-library artifact. Filesystem
+caching remains under the operating system's control. On an eligible
+warm NYR hit for a single-file run, `-time` reports `Native image load` before
+parsing. Sources with external link directives or compiler diagnostics retain
+the parse path. Report median, geomean, p95, and sample spread separately for
+each cache state.
 
 NYC checksums participate in correctness checks. Build failures, execution
 errors, missing checksums, and mismatches remain visible and fail the run;
@@ -176,6 +191,13 @@ perf report --stdio --input build/compile-profile.data --sort=symbol --no-childr
 Check the exit status and emitted artifact. Keep cold/warm measurements distinct;
 record the standard-library inputs and source byte count. Deep verbosity can
 emit megabytes of logs and materially change compile time.
+
+With `-time`, `Core parse` breaks out standard-library parsing from `Parsing`.
+Native compilation also reports `Native prepare` and `Native semantics`.
+`NYTRIX_TRACE_PREPARE_TIMING=1` breaks out signature collection,
+use-import processing, and export processing. `NYTRIX_TRACE_NYIR_EMIT_TIMING=1` and
+`NYTRIX_TRACE_NATIVE_JIT_TIMING=1` add lowering and JIT emission details. Use
+`NYC_TIME=1` for the C frontend's translation-unit phase and pass timings.
 
 Pass statistics help attribute growth before a later expensive phase. Compare
 function instruction/value/block counts as well as time. Repeated name lookup,
