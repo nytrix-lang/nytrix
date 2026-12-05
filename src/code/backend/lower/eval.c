@@ -450,6 +450,7 @@ static bool nyr_ir_eval_with_calls_profile_impl(
     int64_t out = 0;
     switch (in->op) {
     case NYIR_NOP:
+    case NYIR_SFENCE:
       break;
     case NYIR_BOUNDS_CHECK:
       if (!nyr_eval_read_value(values, known, in->a, &a) ||

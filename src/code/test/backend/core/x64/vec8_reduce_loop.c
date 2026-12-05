@@ -660,8 +660,13 @@ static bool check_vec8_uniform_mul(void) {
   const uint64_t lanes[4] = {UINT64_MAX, UINT64_C(0x8000000000000001),
                              UINT64_C(0x123456789abcdef0), 7};
   const uint64_t other[4] = {3, 5, UINT64_MAX, UINT64_C(0x100000001)};
-  for (size_t k = 0; k <= sizeof(constants) / sizeof(constants[0]); ++k) {
+  const uint64_t signed_lanes[4] = {(uint64_t)(int64_t)INT32_MIN,
+                                    (uint64_t)(int64_t)-1, 0, INT32_MAX};
+  const uint64_t signed_other[4] = {(uint64_t)(int64_t)-1, INT32_MAX,
+                                    (uint64_t)(int64_t)INT32_MIN, INT32_MAX};
+  for (size_t k = 0; k <= sizeof(constants) / sizeof(constants[0]) + 1; ++k) {
     bool uniform = k < sizeof(constants) / sizeof(constants[0]);
+    bool signed_i32 = k == sizeof(constants) / sizeof(constants[0]) + 1;
     for (unsigned reverse = 0; reverse < 2; ++reverse) {
       nyr_func_t ir;
       nyr_opt_begin(&ir);
@@ -681,7 +686,7 @@ static bool check_vec8_uniform_mul(void) {
                              nyr_opt_const(&ir, constants[k]), -1, -1, 0)
                       : emit(&ir, NYIR_VEC8_LOAD_I64, rhs, -1, -1, 0);
       int product = emit(&ir, NYIR_VEC8_MUL_I64, reverse ? b : a,
-                         reverse ? a : b, -1, 0);
+                         reverse ? a : b, -1, signed_i32 ? 2 : 0);
       emit(&ir, NYIR_VEC8_STORE_I64, dst, product, -1, 0);
       nyr_opt_ret(&ir, nyr_opt_const(&ir, 0));
       nyr_mach_func_t mach = {0};
@@ -709,11 +714,13 @@ static bool check_vec8_uniform_mul(void) {
         uint64_t output[6] = {42, 0, 0, 0, 0, 43};
         typedef int64_t (*fn_t)(const uint64_t *, const uint64_t *, uint64_t *);
         fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
-        ok = fn(lanes, other, output + 1) == 0 &&
+        const uint64_t *lhs = signed_i32 ? signed_lanes : lanes;
+        const uint64_t *rhs_values = signed_i32 ? signed_other : other;
+        ok = fn(lhs, rhs_values, output + 1) == 0 &&
              output[0] == 42 && output[5] == 43;
         for (unsigned i = 0; i < 4; ++i) {
-          uint64_t expected = lanes[i] * (uniform ? (uint64_t)constants[k]
-                                                   : other[i]);
+          uint64_t expected = lhs[i] * (uniform ? (uint64_t)constants[k]
+                                                : rhs_values[i]);
           if (output[i + 1] != expected) {
             fprintf(stderr, "[vec8-uniform-mul] case=%zu reverse=%u lane=%u "
                     "actual=%llx expected=%llx\n", k, reverse, i,
