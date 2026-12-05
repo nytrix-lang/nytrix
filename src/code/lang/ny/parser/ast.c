@@ -86,9 +86,8 @@ static void ny_ast_verify_stmt(stmt_t *s, const char *phase);
  */
 static int g_ast_verify_trait_depth;
 
-static void ny_ast_require(bool cond, const char *phase, token_t tok,
-                           const char *fmt, ...) {
-  if (cond || !ny_compiler_asserts_enabled())
+static void ny_ast_fail(const char *phase, token_t tok, const char *fmt, ...) {
+  if (!ny_compiler_asserts_enabled())
     return;
   char detail[512];
   va_list ap;
@@ -96,9 +95,19 @@ static void ny_ast_require(bool cond, const char *phase, token_t tok,
   vsnprintf(detail, sizeof(detail), fmt, ap);
   va_end(ap);
   ny_compiler_invariant_fail(
-      __FILE__, __LINE__, __func__, "ast invariant", tok.filename, tok.line,
-      tok.col, phase ? phase : "parser/ast", "malformed ast", "%s", detail);
+      __FILE__, __LINE__, "ny_ast_require", "ast invariant", tok.filename,
+      tok.line, tok.col, phase ? phase : "parser/ast", "malformed ast", "%s",
+      detail);
 }
+
+/*
+ * Materialize the source token and diagnostic arguments only on failure.
+ */
+#define ny_ast_require(condition, ...)                                        \
+  do {                                                                        \
+    if (!(condition))                                                         \
+      ny_ast_fail(__VA_ARGS__);                                               \
+  } while (0)
 
 static void ny_ast_verify_vec_storage(const void *data, size_t len, size_t cap,
                                       const char *phase, token_t tok,
