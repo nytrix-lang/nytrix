@@ -5244,6 +5244,37 @@ static void nyr_inline_expansion_splice(nyr_inline_expansion_t *expansions,
 }
 
 /*
+ * Permit one recursive peel only when a small function has a single
+ * non-tail self-call. The cloned body keeps its own recursive calls out of
+ * line through the normal expansion-ancestry guard, so this cannot expand
+ * recursively without bound. Tail calls remain untouched for the later TCO
+ * lowering.
+ */
+static bool nyr_inline_bounded_self_peel(const nyr_func_t *fn,
+                                         const char *symbol,
+                                         size_t call_idx) {
+  if (!fn || !symbol || fn->len > 96)
+    return false;
+  size_t non_tail_calls = 0;
+  bool selected_non_tail = false;
+  for (size_t i = 0; i < fn->len; ++i) {
+    const nyr_inst_t *in = &fn->data[i];
+    if (in->op != NYIR_CALL || !in->symbol ||
+        strcmp(in->symbol, symbol) != 0)
+      continue;
+    size_t next = i + 1;
+    while (next < fn->len && fn->data[next].op == NYIR_NOP)
+      ++next;
+    bool tail = next < fn->len && fn->data[next].op == NYIR_RET;
+    if (!tail) {
+      ++non_tail_calls;
+      selected_non_tail |= i == call_idx;
+    }
+  }
+  return non_tail_calls == 1 && selected_non_tail;
+}
+
+/*
  * Cost model for inlining.  Profile heat raises the size budget, constants and
  * optimization-exposing operations add a bounded benefit credit, while a high
  * temporary-value count approximates post-inline register-pressure growth.
@@ -5256,7 +5287,7 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
                                       size_t static_loop_depth,
                                       const char *callee_symbol) {
   const char *symbol = call ? call->symbol : NULL;
-  if (!caller || !call || !callee || callee == caller || callee->len == 0 ||
+  if (!caller || !call || !callee || callee->len == 0 ||
       call->imm < 0 || call->imm > NYIR_CALL_MAX_ARGS ||
       (call->flags & NYIR_INST_F_SRET) ||
       ((call->flags & NYIR_INST_F_EXTERN) && !nyr_inline_c_unit_abi)) {
@@ -5266,6 +5297,9 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
   }
   const nyr_inline_callee_summary_t *summary =
       nyr_find_inline_callee_summary(callee_symbol);
+  bool bounded_self_peel =
+      callee == caller && summary && summary->direct_recursive &&
+      nyr_inline_bounded_self_peel(callee, symbol, call_idx);
 
   if (!nyr_inline_expansion_allows(chain, expansion, callee_symbol)) {
     nyr_inline_trace(caller, call_idx, symbol, "reject",
@@ -5274,14 +5308,13 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
   }
 
   /*
-   * Keep a directly recursive function out of callers.  Expansion ancestry
-   * prevents recursively cloning the same symbol, but allowing one clone of
-   * a recursive body still duplicates its local/return CFG at every call
-   * site.  That is both unprofitable and has caused incorrect values across
-   * cloned recursive control-flow paths.  The recursive function remains a
-   * normal call, preserving its established ABI and stack behavior.
+   * Keep recursive callees out of callers. A single self-peel is a narrower
+   * case: it applies only inside the function itself when exactly one small
+   * non-tail recursive call remains, and expansion ancestry leaves recursive
+   * calls in the cloned copy out of line. General recursive callees still
+   * retain their ABI and stack behavior.
    */
-  if (summary && summary->direct_recursive) {
+  if (summary && summary->direct_recursive && !bounded_self_peel) {
     nyr_inline_trace(caller, call_idx, symbol, "reject",
                      "directly recursive callee remains out of line");
     return false;

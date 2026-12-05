@@ -275,6 +275,19 @@ static bool lv_value_is_u32(const nyr_func_t *f, const int *defs, int v,
   return false;
 }
 
+static bool lv_value_is_i32(const nyr_func_t *f, const int *defs, int v,
+                            unsigned depth) {
+  if (!f || !defs || v < 0 || v >= f->next_value || depth > 16 || defs[v] < 0)
+    return false;
+  const nyr_inst_t *in = &f->data[(size_t)defs[v]];
+  if (in->op == NYIR_COPY)
+    return lv_value_is_i32(f, defs, in->a, depth + 1);
+  if (in->op == NYIR_CONST_I64)
+    return in->imm >= INT32_MIN && in->imm <= INT32_MAX;
+  return in->range.has_min && in->range.has_max &&
+         in->range.min >= INT32_MIN && in->range.max <= INT32_MAX;
+}
+
 static bool op_is_vec_f64_bin(nyr_op_t op) {
   return op == NYIR_ADD_F64 || op == NYIR_SUB_F64 || op == NYIR_MUL_F64 ||
          op == NYIR_DIV_F64;
@@ -5499,10 +5512,10 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     }
 
     bool *sar_logical = calloc(back - head_idx, sizeof(bool));
-    bool *mul_u32 = vf == 4 ? calloc(back - head_idx, sizeof(bool)) : NULL;
+    uint8_t *mul_kind = vf == 4 ? calloc(back - head_idx, sizeof(uint8_t)) : NULL;
     bool *convert_u52 = converts_lanes ? calloc(back - head_idx, sizeof(bool))
                                       : NULL;
-    if (sar_logical || mul_u32 || convert_u52) {
+    if (sar_logical || mul_kind || convert_u52) {
       for (size_t i = head_idx + 1; i < back; ++i) {
         if (!in_loop[cfg.inst_block[i]] || !rewrite[i])
           continue;
@@ -5511,10 +5524,36 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             vec_value_nonnegative(f, defs, scalar_value_count, orig->a, 0,
                                   NULL))
           sar_logical[i - head_idx] = true;
-        if (mul_u32 && orig->op == NYIR_MUL_I64 &&
-            lv_value_is_u32(f, defs, orig->a, 0) &&
-            lv_value_is_u32(f, defs, orig->b, 0))
-          mul_u32[i - head_idx] = true;
+        if (mul_kind && orig->op == NYIR_MUL_I64) {
+          if (lv_value_is_u32(f, defs, orig->a, 0) &&
+              lv_value_is_u32(f, defs, orig->b, 0))
+            mul_kind[i - head_idx] = 1;
+          else if (lv_value_is_i32(f, defs, orig->a, 0) &&
+                   lv_value_is_i32(f, defs, orig->b, 0))
+            mul_kind[i - head_idx] = 2;
+          else {
+            /*
+             * Range facts on the definition do not always include the
+             * dominating loop guard. Prove the original scalar operands at
+             * this use before rewriting any values into vector lanes.
+             */
+            nyr_range_t a = {0}, b = {0};
+            int64_t trip = !is_var_trip && !init_unknown ? fixed_trip : 0;
+            if (value_range_under_guards(f, defs, &cfg, i, orig->a, iv, init,
+                                         trip, 0, &a) &&
+                value_range_under_guards(f, defs, &cfg, i, orig->b, iv, init,
+                                         trip, 0, &b) &&
+                a.has_min && a.has_max && b.has_min && b.has_max) {
+              if (a.min >= 0 && b.min >= 0 &&
+                  (uint64_t)a.max <= UINT32_MAX &&
+                  (uint64_t)b.max <= UINT32_MAX)
+                mul_kind[i - head_idx] = 1;
+              else if (a.min >= INT32_MIN && a.max <= INT32_MAX &&
+                       b.min >= INT32_MIN && b.max <= INT32_MAX)
+                mul_kind[i - head_idx] = 2;
+            }
+          }
+        }
         if (convert_u52 && orig->op == NYIR_I64_TO_F64) {
           nyr_range_t r = {0};
           if (value_range_under_guards(f, defs, &cfg, i, orig->a, iv, init,
@@ -5726,11 +5765,11 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         in->flags = 0;
         in->effects = nyr_inst_effects(in);
         nyr_clear_derived_facts(in);
-        if (in->op == NYIR_VEC8_MUL_I64 && mul_u32 && mul_u32[i - head_idx])
-          in->imm = 1;
+        if (in->op == NYIR_VEC8_MUL_I64 && mul_kind)
+          in->imm = mul_kind[i - head_idx];
       }
     }
-    free(mul_u32);
+    free(mul_kind);
     free(sar_logical);
     free(convert_u52);
 
@@ -6315,7 +6354,9 @@ typedef struct {
   size_t op_count;
   int inv[FU_MAX_OPS * 2];
   size_t inv_count;
-  /* The stored array is never loaded by the loop (write-only stream). */
+  /*
+   * The stored array is never loaded by the loop (write-only stream).
+   */
   bool store_write_only;
   const int64_t *done_headers;
   size_t done_count;
@@ -6873,7 +6914,9 @@ static bool fu_transform(fu_ctx_t *c) {
   int resume = ok ? fu_phi3(f, vps, c->lo, v4_skip, v4_iv, base + 18, v4_next)
                   : -1;
   if (ok && nt_cond >= 0) {
-    /* One fence after the vector loops drains the write-combining buffers. */
+    /*
+     * One fence after the vector loops drains the write-combining buffers.
+     */
     nyr_inst_t fence = {.op = NYIR_SFENCE, .dst = -1, .a = -1, .b = -1,
                         .c = -1, .d = -1, .e = -1, .f = -1};
     size_t before = f->len;
