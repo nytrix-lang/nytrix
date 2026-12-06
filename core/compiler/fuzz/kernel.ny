@@ -212,12 +212,12 @@ fn crash_dedup(list crashes, str target, str signature, any input_data) list {
       i += 1
    }
    crashes.append({
-      "key": sig_key,
-      "target": target,
-      "signature": signature,
-      "input_len": input_data.len,
-      "sample_id": _input_id(input_data)
-   })
+         "key": sig_key,
+         "target": target,
+         "signature": signature,
+         "input_len": input_data.len,
+         "sample_id": _input_id(input_data)
+      })
 }
 
 fn _call_handler(any h, any input_data) dict {
@@ -300,10 +300,10 @@ fn run_nightly(list targets, dict opts={}) dict {
       total_execs += int(st.get("execs", 0))
       total_corpus += int(st.get("corpus_count", 0))
       target_stats = target_stats.append({
-         "target": st.get("target", ""),
-         "corpus": st.get("corpus_count", 0),
-         "execs": st.get("execs", 0)
-      })
+            "target": st.get("target", ""),
+            "corpus": st.get("corpus_count", 0),
+            "execs": st.get("execs", 0)
+         })
       i += 1
    }
    def dt = now_ms() - t0
@@ -461,7 +461,6 @@ fn fuzz_kernel_selftest() bool {
    assert(file_exists(sp), "corpus_save writes seed file")
    def loaded = corpus_load(cdir, ["hello-seed", "second-seed"])
    assert(loaded.len >= 2, "corpus_load deduplicates and loads seeds")
-
    mut cov = coverage_map(1024)
    cov = coverage_record(cov, 42, "abc")
    cov = coverage_record(cov, 42, "abc")
@@ -469,17 +468,14 @@ fn fuzz_kernel_selftest() bool {
    def csum = coverage_summary(cov)
    assert_eq(int(csum.get("unique_edges", 0)), 2, "coverage unique edges")
    assert_eq(int(csum.get("total_hits", 0)), 3, "coverage total hits")
-
    mut crashes = []
    crashes = crash_dedup(crashes, "demo", "oob", "123456")
    crashes = crash_dedup(crashes, "demo", "oob", "123")
    assert_eq(crashes.len, 1, "crash_dedup collapses identical signature")
    assert_eq(int(crashes[0].get("input_len", 0)), 3, "crash_dedup keeps shorter reproducer")
-
    def red = reduce_parallel(fn(any xs) int { (xs.len >= 2 && int(xs.get(0, 0)) + int(xs.get(xs.len - 1, 0)) == 9) ? 1 : 0 }, [4, 0, 2, 7, 1, 5], 8)
    assert(red.get("ok", false), "reduce_parallel succeeds")
    assert(int(red.get("final_len", 99)) == 2, "reduce_parallel minimizes to 2-element witness")
-
    def target = fuzz_target("demo_echo", fn(any s) dict { {"ok": true, "edge": fnv1a64(s) & 255} }, "raw", "demo", "selftest")
    target["seeds"] = ["alpha", "beta", "gamma"]
    target["mutator"] = fn(any s, int fuel) str { to_str(s) + "!" }

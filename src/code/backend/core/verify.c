@@ -4271,9 +4271,11 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
                    "@constant_time verifier: out of memory");
   }
 
-  /* Mark primary scalar parameters as secret; pointer/tbuf base parameters and
+  /*
+   * Mark primary scalar parameters as secret; pointer/tbuf base parameters and
    * expanded container length companion slots remain public addresses/metadata.
-   * Any payload loaded from those pointers is marked secret on load. */
+   * Any payload loaded from those pointers is marked secret on load.
+   */
   if (f->param_count > 0) {
     size_t pos = 0;
     if (f->source_param_widths && f->source_param_count > 0) {
@@ -4290,7 +4292,9 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
       for (size_t p = 0; p < f->param_count && p < nslots; ++p)
         slot_secret[p] = true;
     }
-    /* Refine parameter slots using lowered NYIR_LOAD_LOCAL scalar classes. */
+    /*
+     * Refine parameter slots using lowered NYIR_LOAD_LOCAL scalar classes.
+     */
     for (size_t i = 0; i < f->len; ++i) {
       const nyr_inst_t *in = &f->data[i];
       if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
@@ -4307,7 +4311,9 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
     }
   }
 
-  /* Fixpoint forward taint propagation across SSA values, PHIs, and slots. */
+  /*
+   * Fixpoint forward taint propagation across SSA values, PHIs, and slots.
+   */
   size_t max_iters = f->len + 16;
   bool changed = true;
   for (size_t iter = 0; iter < max_iters && changed; ++iter) {
@@ -4400,14 +4406,18 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
       case NYIR_VEC4_LOAD_I64:
       case NYIR_VEC8_LOAD_I64:
         if (in->a >= 0 && (size_t)in->a < nvals && val_tbuf_hdr[in->a]) {
-          /* Negative tbuf header offsets (-24, -16) carry buffer length metadata. */
+          /*
+           * Negative tbuf header offsets (-24, -16) carry buffer length metadata.
+           */
         } else {
           sec = true;
         }
         break;
       case NYIR_CALL:
         if (ct_call_is_meta_public(in->symbol)) {
-          /* Buffer length metadata query stays untainted. */
+          /*
+           * Buffer length metadata query stays untainted.
+           */
         } else if (ct_call_returns_fresh_ptr(in->symbol)) {
           ptr = true;
         } else if (ct_call_is_elem_load(in->symbol)) {
@@ -4451,7 +4461,9 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
     }
   }
 
-  /* Enforce constant-time discipline on control flow, memory ops, div, calls. */
+  /*
+   * Enforce constant-time discipline on control flow, memory ops, div, calls.
+   */
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
     bool sa = (in->a >= 0 && (size_t)in->a < nvals) ? val_secret[in->a] : false;

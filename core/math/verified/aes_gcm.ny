@@ -11,13 +11,15 @@ module core.math.verified.aes_gcm(
 use core
 use core.math.bin (bytes_to_hex, hex_to_bytes, str_to_bytes, zero_list)
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_ct_select_i(int a, int b, int cond) int {
    def m = 0 - (cond & 1)
    (a & m) | (b & (m ^ (-1)))
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_ct_eq_bytes(list<int> a, list<int> b, int n=0) int {
    _ = n
    if a.len != b.len { return 0 }
@@ -31,7 +33,8 @@ fn v_ct_eq_bytes(list<int> a, list<int> b, int n=0) int {
    1 - ((orv >> 63) & 1)
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_zeroize(list<int> buf, int n=0) list<int> {
    _ = n
    mut i = 0
@@ -42,7 +45,8 @@ fn v_zeroize(list<int> buf, int n=0) list<int> {
    buf
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_gf256_mul_ct(int a, int b) int {
    mut aa = a & 255
    mut bb = b & 255
@@ -61,12 +65,14 @@ fn v_gf256_mul_ct(int a, int b) int {
    p & 255
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn _gf256_sq_ct(int a) int {
    v_gf256_mul_ct(a, a)
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_aes_sbox_ct(int x) int {
    def x2 = _gf256_sq_ct(x & 255)
    def x3 = v_gf256_mul_ct(x2, x)
@@ -129,7 +135,8 @@ fn _aes_key_schedule(list<int> key) list<int> {
    rk
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn _xtime_ct(int b) int {
    def hi = (b >> 7) & 1
    ((b << 1) ^ (0x1b & (0 - hi))) & 255
@@ -203,7 +210,8 @@ fn _be32_at(list<int> data, int off) int {
    v
 }
 
-@verified @constant_time
+@verified
+@constant_time
 fn _gf128_mul_limbs_ct(int x0_in, int x1_in, int x2_in, int x3_in, int y0_in, int y1_in, int y2_in, int y3_in) list<int> {
    mut x0 = x0_in & 0xffffffff
    mut x1 = x1_in & 0xffffffff
