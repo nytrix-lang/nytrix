@@ -3080,7 +3080,8 @@ int ny_pipeline_run(ny_options *opt) {
 
   bool can_reuse_std_ast = std_src && !opt->no_std &&
                            std_mode != STD_MODE_NONE &&
-                           ny_env_enabled_default_on("NYTRIX_STD_AST_CACHE");
+                           ny_env_enabled_default_on("NYTRIX_STD_AST_CACHE") &&
+                           (!ny_pipeline_exit_after_run || g_std_ast_cache.valid);
 
   if (can_reuse_std_ast) {
     ny_tick_t t_core_parse = opt->do_timing ? ny_ticks_now() : 0;
@@ -3324,6 +3325,7 @@ int ny_pipeline_run(ny_options *opt) {
     cg.type_solver = opt->type_solver_raw ? opt->type_solver_raw : "auto";
     cg.proof_solver = opt->proof_solver_raw ? opt->proof_solver_raw : "auto";
     cg.strict_types = opt->strict_types;
+    cg.sema_only = true;
     if (opt->use_refinement_interface_path) {
       char interface_error[256] = {0};
       if (!ny_refinement_interface_import(

@@ -158,6 +158,7 @@ void codegen_dispose(codegen_t *cg) {
   cg->module_public_target_cache = NULL;
   free(cg->use_alias_lookup_cache);
   cg->use_alias_lookup_cache = NULL;
+  ny_module_import_caches_free(cg);
   for (size_t i = 0; i < cg->use_modules.len; i++)
     free(cg->use_modules.data[i]);
   vec_free(&cg->use_modules);
