@@ -1,8 +1,11 @@
 ;; Keywords: net http http1 framing chunked keep-alive pipeline
 ;; Strict HTTP/1.1 response framing and incremental Transfer-Encoding decoder.
-;; References: RFC 9110, RFC 9112.
 ;; Feed bounded fragments; keep body framing and pipelining state independent of
 ;; sockets so truncation, malformed headers, and persistent responses are testable.
+;; References:
+;; - core.os.net
+;; - RFC 9110
+;; - RFC 9112
 module core.os.net.h1(h1_parse_response_head, h1_chunked_new, h1_chunked_feed,
    h1_response_new, h1_response_feed, h1_pipeline_enqueue, h1_pipeline_pending,
    h1_pipeline_pop, h1_keep_alive)

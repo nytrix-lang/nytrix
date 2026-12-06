@@ -452,7 +452,7 @@ fn mat4_mul_ptr(ptr a, ptr b, ptr out) ptr {
    print("✓ core.math.simd self-test passed")
 }
 
-;; ---- fused kernels ----
+;; Fused kernels
 fn ntt_mul_fused(list a, list b, any p) list {
    "Polynomial product mod p via one fused kernel call; falls back to ntt_mul when the u32 kernel does not apply."
    ntt_mul(a, b, p)

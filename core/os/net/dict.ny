@@ -1,5 +1,8 @@
 ;; Keywords: net dict rfc2229 dictionary text protocol
 ;; RFC 2229 response parser and bounded synchronous client.
+;; References:
+;; - core.os.net
+;; - RFC 2229
 module core.os.net.dict(dict_parse_reply, dict_connect, dict_define, dict_match, dict_close)
 use core
 use core.str (strip, find)
