@@ -438,7 +438,7 @@ static inline const void *inline_asm_memmem(const void *haystack,
 }
 
 /* Match NUL-terminated assembly fragments without repeating literal lengths. */
-#define INLINE_ASM_HAS(text)                               \
+#define INLINE_ASM_HAS(text)                                                  \
   (inline_asm_memmem(assembly, assembly_len, text, sizeof(text) - 1) != NULL)
 
 #endif
