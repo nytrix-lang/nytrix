@@ -494,7 +494,8 @@ static bool effect_attr_name_mask(const char *name, size_t len,
     return true;
   }
   if ((len == 4 && strncmp(name, "none", 4) == 0) ||
-      (len == 4 && strncmp(name, "pure", 4) == 0)) {
+      (len == 4 && strncmp(name, "pure", 4) == 0) ||
+      (len == 13 && strncmp(name, "constant_time", 13) == 0)) {
     *mask_out = NY_FX_NONE;
     return true;
   }
@@ -1038,6 +1039,43 @@ void ny_resolve_fn_attrs(codegen_t *cg, stmt_t *fn_stmt) {
       decl->attr_constant_time = true;
       continue;
     }
+    if (attr_name_eq(attr, "verified")) {
+      decl->attr_verified = true;
+      continue;
+    }
+    if (attr_name_eq(attr, "fuzz_target")) {
+      decl->attr_fuzz_target = true;
+      for (size_t k = 0; k < attr->args.len; k++) {
+        expr_t *arg = attr->args.data[k];
+        if (!arg)
+          continue;
+        if (arg->kind == NY_E_BINARY && arg->as.binary.op &&
+            strcmp(arg->as.binary.op, "=") == 0 && arg->as.binary.left &&
+            arg->as.binary.left->kind == NY_E_IDENT &&
+            arg->as.binary.left->as.ident.name) {
+          const char *kname = arg->as.binary.left->as.ident.name;
+          const char *val = NULL;
+          size_t vlen = 0;
+          if (attr_arg_text_view(arg->as.binary.right, &val, &vlen) &&
+              vlen > 0) {
+            if (strcmp(kname, "grammar") == 0)
+              decl->attr_fuzz_grammar = ny_strndup(val, vlen);
+            else if (strcmp(kname, "corpus") == 0)
+              decl->attr_fuzz_corpus = ny_strndup(val, vlen);
+          }
+        } else {
+          const char *val = NULL;
+          size_t vlen = 0;
+          if (attr_arg_text_view(arg, &val, &vlen) && vlen > 0) {
+            if (k == 0 && !decl->attr_fuzz_grammar)
+              decl->attr_fuzz_grammar = ny_strndup(val, vlen);
+            else if (k == 1 && !decl->attr_fuzz_corpus)
+              decl->attr_fuzz_corpus = ny_strndup(val, vlen);
+          }
+        }
+      }
+      continue;
+    }
     if (attr_name_eq(attr, "optimize")) {
       if (decl->attr_optimize) {
         ny_diag_error(attr_diag_tok(fn_stmt, attr, 0),
@@ -1154,6 +1192,14 @@ void ny_resolve_fn_attrs(codegen_t *cg, stmt_t *fn_stmt) {
                       "duplicate attribute '@effects(...)'");
         cg->had_error = 1;
         continue;
+      }
+      for (size_t k = 0; k < attr->args.len; k++) {
+        const char *ename = NULL;
+        size_t elen = 0;
+        if (attr_arg_text_view(attr->args.data[k], &ename, &elen) &&
+            elen == 13 && strncmp(ename, "constant_time", 13) == 0) {
+          decl->attr_constant_time = true;
+        }
       }
       if (parse_effect_attr_args(cg, fn_stmt, attr, &effect_contract_mask,
                                  &effect_type))

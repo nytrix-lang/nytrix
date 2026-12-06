@@ -1255,6 +1255,7 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
   dst->return_aggregate_size = src->return_aggregate_size;
   dst->untagged_values = src->untagged_values;
   dst->no_builtin = src->no_builtin;
+  dst->is_constant_time = src->is_constant_time;
   dst->return_aggregate_classes[0] = src->return_aggregate_classes[0];
   dst->return_aggregate_classes[1] = src->return_aggregate_classes[1];
   dst->i386_regparm = src->i386_regparm;
@@ -1434,6 +1435,7 @@ void nyr_func_replace(nyr_func_t *dst, nyr_func_t *src) {
   size_t param_count = dst->param_count;
   uint8_t *source_widths = dst->source_param_widths;
   size_t source_count = dst->source_param_count;
+  bool is_ct = dst->is_constant_time;
   bool keep_param_types = !src->param_types || src->param_types == param_types;
   bool keep_param_abi = !src->param_abi || src->param_abi == param_abi;
   bool keep_return_abi = src->return_aggregate_size == 0 && return_size != 0;
@@ -1464,6 +1466,7 @@ void nyr_func_replace(nyr_func_t *dst, nyr_func_t *src) {
   }
   nyr_ir_func_free(dst);
   *dst = *src;
+  dst->is_constant_time = dst->is_constant_time || is_ct;
   dst->i386_regparm = i386_regparm;
   dst->i386_wide_params = i386_wide_params;
   if (keep_param_types) {

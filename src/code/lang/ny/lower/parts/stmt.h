@@ -8901,7 +8901,8 @@ static bool nyr_finalize_prepare(nyr_builder_t *b, char *err, size_t err_len) {
    * structure produced upstream.
    */
   if (!nyr_resolve_local_store_classes(&b->nyir, err, err_len) ||
-      !nyr_ir_verify(&b->nyir, err, err_len))
+      !nyr_ir_verify(&b->nyir, err, err_len) ||
+      !nyr_verify_constant_time(&b->nyir, err, err_len))
     return nyr_finalize_fail(&b->nyir, b->current_fn_name, err);
   return true;
 }
@@ -8964,7 +8965,8 @@ static bool nyr_finalize_optimize(nyr_func_t *f, int opt_level,
                                          nyr_stmt_ir_opt_options(options)))
       goto fail;
   }
-  if (!nyr_ir_verify(f, err, err_len))
+  if (!nyr_ir_verify(f, err, err_len) ||
+      !nyr_verify_constant_time(f, err, err_len))
     goto fail;
   if (verbose_enabled >= 1 && stats.total_time_ms > 0.001) {
     bool grew = stats.after_insts > stats.before_insts;
@@ -9315,6 +9317,7 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
           nyr_trace_requested(options) &&
           !(fn->tok.module_features & NY_MODULE_FEATURE_STDLIB),
       .opt_level = function_opt_level};
+  b.nyir.is_constant_time = nyr_fn_has_constant_time_attr(fn);
 
   /* An explicit source return type is
    * authoritative.  In particular,
@@ -15159,6 +15162,9 @@ static bool nyr_parallel_post_inline_task(size_t k, void *opaque) {
     }
   }
   nyr_inline_set_thread_snapshot(NULL, 0);
+  if (ok && !nyr_verify_constant_time(f, err, err_len)) {
+    return false;
+  }
   if (!ok) {
     nyr_set_error(err, err_len,
                   "native NYIR optimization failed "
@@ -17421,6 +17427,8 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
                  "before inline");
       if (trace_context)
         ny_dbg_exit_context(trace_fn);
+      if (opt_ok && !nyr_verify_constant_time(&funcs_out[i], err, err_len))
+        opt_ok = false;
       if (opt_ok) {
         nyr_refresh_metadata(&funcs_out[i]);
         continue;
@@ -17441,10 +17449,11 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       free(func_names);
       ny_native_profile_clear();
       ny_extern_table_free(&externs);
-      nyr_set_error(err, err_len,
-                    "native NYIR optimization failed "
-                    "in '%s'",
-                    failed_name);
+      if (!err || !err[0])
+        nyr_set_error(err, err_len,
+                      "native NYIR optimization failed "
+                      "in '%s'",
+                      failed_name);
       nyr_builder_dispose(&compilation_cache);
       return false;
     }

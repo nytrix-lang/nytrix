@@ -14530,6 +14530,8 @@ ordinary_call:
                        : 0;
   if (has_sret)
     flags |= NYIR_INST_F_SRET;
+  if (callee_fn && nyr_fn_has_constant_time_attr(callee_fn))
+    flags |= NYIR_INST_F_CONSTANT_TIME;
   const char *return_type = callee_fn ? callee_fn->as.fn.return_type
                             : callee_ext_decl
                                 ? callee_ext_decl->as.ext.return_type

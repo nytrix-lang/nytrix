@@ -628,6 +628,10 @@ typedef struct stmt_func_t {
   bool attr_nogc;
   bool attr_consteval;
   bool attr_constant_time;
+  bool attr_verified;
+  bool attr_fuzz_target;
+  const char *attr_fuzz_grammar;
+  const char *attr_fuzz_corpus;
   bool attr_optimize;
   int attr_optimize_level;
   expr_t *attr_proves; /* @proves(cond) post-condition */

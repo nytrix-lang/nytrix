@@ -4892,6 +4892,17 @@ static attribute_t parse_attr(parser_t *p) {
   if (parser_match(p, NY_T_LPAREN)) {
     while (p->cur.kind != NY_T_RPAREN && p->cur.kind != NY_T_EOF) {
       expr_t *e = p_parse_expr(p, 0);
+      if (e && e->kind == NY_E_IDENT && parser_match(p, NY_T_ASSIGN)) {
+        token_t eq_tok = p->prev;
+        expr_t *rhs = p_parse_expr(p, 0);
+        if (rhs) {
+          expr_t *kv = expr_new(p->arena, NY_E_BINARY, eq_tok);
+          kv->as.binary.op = "=";
+          kv->as.binary.left = e;
+          kv->as.binary.right = rhs;
+          e = kv;
+        }
+      }
       if (e)
         vec_push_arena(p->arena, &attr.args, e);
       if (!parser_match(p, NY_T_COMMA))

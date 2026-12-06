@@ -1,0 +1,70 @@
+shape rev-ct-verify {
+  suite "native"
+  family "compiler"
+  generator "deterministic"
+  features [constant-time nyir verifier attributes]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str (str_contains)
+use core.os (env, file_exists, run_capture)
+
+@verified @constant_time
+fn ct_eq_words(int a, int b) int {
+   def x = a ^ b
+   def orv = x | (0 - x)
+   1 - ((orv >> 63) & 1)
+}
+
+@constant_time
+fn ct_xor_loop(list<int> a, list<int> b) int {
+   mut acc = 0
+   mut i = 0
+   while i < 4 {
+      acc = acc ^ (a[i] ^ b[i])
+      i += 1
+   }
+   acc
+}
+
+@effects(constant_time)
+fn ct_mask_select(int a, int b, int flag) int {
+   def m = 0 - (flag & 1)
+   (a & m) | (b & (m ^ (-1)))
+}
+
+@fuzz_target(grammar="tls13_record", corpus="tls13")
+fn ct_dummy_target(int x) int { x ^ 1 }
+
+assert_eq(ct_eq_words(42, 42), 1, "ct_eq equal")
+assert_eq(ct_eq_words(42, 43), 0, "ct_eq unequal")
+assert_eq(ct_xor_loop([1, 2, 3, 4], [1, 2, 3, 4]), 0, "ct_xor_loop zero")
+assert_eq(ct_mask_select(11, 22, 1), 11, "ct_mask_select true")
+assert_eq(ct_mask_select(11, 22, 0), 22, "ct_mask_select false")
+assert_eq(ct_dummy_target(5), 4, "@fuzz_target callable")
+
+mut ny_bin = to_str(env("NYTRIX_NY_BIN"))
+if !file_exists(ny_bin) { ny_bin = "./build/release/ny" }
+if !file_exists(ny_bin) { ny_bin = "build/release/ny" }
+
+def bad_cases = [
+   "\n@constant_time fn bad_br(int a, int b) int {\n  if a < b { return 1 }\n  0\n}\nprint(bad_br(1, 2))",
+   "\n@constant_time fn bad_idx(list<int> t, int s) int {\n  t[s]\n}\nprint(bad_idx([1, 2, 3, 4], 1))",
+   "\n@constant_time fn bad_div(int a, int b) int {\n  a / b\n}\nprint(bad_div(9, 3))",
+   "\n@constant_time fn bad_call(int a) int {\n  print(a)\n  0\n}\nprint(bad_call(1))"
+]
+
+mut i = 0
+while i < bad_cases.len {
+   def res = run_capture(ny_bin, ["-e", bad_cases[i]], nil, false)
+   assert(int(res.get("code", 0)) != 0, "secret violation must fail compilation case " + to_str(i))
+   def txt = to_str(res.get("stderr", "")) + to_str(res.get("stdout", ""))
+   assert(str_contains(txt, "@constant_time violation"), "diagnostic mentions @constant_time violation case " + to_str(i))
+   i += 1
+}
+
+print("✓ @constant_time positive & negative verification checks passed")
+NY
+}
