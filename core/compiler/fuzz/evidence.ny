@@ -1,6 +1,5 @@
 ;; One entry point for deterministic fuzz selftests and network protocol fuzzing.
 module core.compiler.fuzz.evidence(evidence_run_all)
-
 use core
 use core.os (env)
 use core.compiler.fuzz.kernel (fuzz_kernel_selftest, emit_evidence)

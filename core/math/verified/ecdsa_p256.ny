@@ -182,7 +182,6 @@ fn v_ecdsa_p256_selftest() dict {
    def pub = v_ecdsa_p256_public_key(sk)
    total += 1
    if pub.len == 65 && int(pub[0]) == 0x04 { passed += 1 }
-
    def digest = sha256_bytes(str_to_bytes("sample"))
    def sig = v_ecdsa_p256_sign_rfc6979(sk, digest)
    total += 1
@@ -198,7 +197,6 @@ fn v_ecdsa_p256_selftest() dict {
    while i < 32 { comp[1 + i] = pub[1 + i]  i += 1 }
    total += 1
    if v_ecdsa_p256_verify_der(digest, sig.get("der", []), comp) { passed += 1 }
-
    ;; Wycheproof edge cases: tampered message, tampered DER sig, r=0, s=n, bad SEC1 point
    def bad_digest = sha256_bytes(str_to_bytes("tampered"))
    total += 1

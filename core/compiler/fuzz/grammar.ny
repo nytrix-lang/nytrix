@@ -456,15 +456,12 @@ fn fuzz_grammar_selftest() bool {
    }
    def mut_tls = mutate_tls13_record(tls_seed, 3, 17)
    assert(mut_tls.len >= 5, "mutate_tls13_record preserves record header")
-
    def h2_seed = [0x00, 0x00, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x01, 0xaa, 0xbb]
    def mut_h2 = mutate_h2_frame(h2_seed, 2, 19)
    assert(mut_h2.len >= 9, "mutate_h2_frame preserves header")
-
    def h3_seed = [0x04, 0x02, 0x01, 0x00]
    def mut_h3 = mutate_h3_frame(h3_seed, 2, 23)
    assert(mut_h3.len >= 2, "mutate_h3_frame produces frame")
-
    def gs = supported_grammars()
    assert_eq(gs.len, 16, "16 protocol grammars registered")
    mut i = 0
