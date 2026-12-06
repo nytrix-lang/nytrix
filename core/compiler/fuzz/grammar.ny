@@ -2,7 +2,7 @@
 ;; Parses wire structures into lightweight AST dicts, applies typed structural
 ;; mutations bounded by `fuel`, and re-serializes — with byte bitflip/havoc
 ;; fallback on malformed inputs.
-module core.fuzz.grammar(
+module core.compiler.fuzz.grammar(
    bitflip_mutate, havoc_mutate, splice_mutate,
    parse_tls13_record, serialize_tls13_record, mutate_tls13_record,
    parse_h2_frame, serialize_h2_frame, mutate_h2_frame,
@@ -13,7 +13,7 @@ module core.fuzz.grammar(
 use core
 use core.str (slice, split, join, str_contains)
 use core.math.bin (bytes_to_str)
-use core.fuzz.kernel (fnv1a64)
+use core.compiler.fuzz.kernel (fnv1a64)
 
 fn _u8_bytes(any data) list<int> {
    mut out = []
@@ -478,5 +478,5 @@ fn fuzz_grammar_selftest() bool {
 
 #main {
    assert(fuzz_grammar_selftest(), "fuzz_grammar_selftest")
-   print("✓ core.fuzz.grammar checks passed (" + to_str(supported_grammars().len) + " grammars)")
+   print("✓ core.compiler.fuzz.grammar checks passed (" + to_str(supported_grammars().len) + " grammars)")
 }
