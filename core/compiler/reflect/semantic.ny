@@ -107,10 +107,13 @@ fn _semantic_schema_known(str schema, any version) bool {
 fn _semantic_schemas_supported(any value, int depth) bool {
    if depth > 64 { return false }
    if is_dict(value) {
-      if value.contains("schema") && value.contains("version") &&
-      !_semantic_schema_known(str(value.get("schema")),
-         value.get("version")) {
-         return false
+      if value.contains("schema") {
+         def schema = value.get("schema")
+         if !is_str(schema) { return false }
+         if !(depth == 0 && schema == "typed_ast.v1") &&
+         !_semantic_schema_known(schema, value.get("version")) {
+            return false
+         }
       }
       def keys = dict_keys(value)
       mut i = 0
@@ -230,9 +233,7 @@ fn semantic_snapshot(str source) dict {
 
 fn semantic_get(any record, str key, any fallback=nil) any {
    "Reads a named field from a frozen semantic record."
-   if is_tuple(record) && record.len == 3 &&
-   str(record.get(0)) == "nytrix.reflect.record" &&
-   int(record.get(1)) == 1 {
+   if _semantic_tagged(record, "nytrix.reflect.record") {
       def pairs = record.get(2)
       mut i = 0
       while i < pairs.len {
@@ -249,12 +250,15 @@ fn _semantic_tagged(any value, str tag) bool {
    if !is_tuple(value) || value.len != 3 { return false }
    def actual_tag = value.get(0)
    def version = value.get(1)
-   str(actual_tag) == tag && str(version) == "1"
+   is_str(actual_tag) && actual_tag == tag &&
+   is_int(version) && int(version) == 1 && is_tuple(value.get(2))
 }
 
 fn _semantic_versioned(any value, str schema) bool {
-   str(semantic_get(value, "schema", "")) == schema &&
-   str(semantic_get(value, "version")) == "1"
+   def actual_schema = semantic_get(value, "schema")
+   def version = semantic_get(value, "version")
+   is_str(actual_schema) && actual_schema == schema &&
+   is_int(version) && int(version) == 1
 }
 
 fn _semantic_origin_matches(any origin, int line, int column, str file) bool {

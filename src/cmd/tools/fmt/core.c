@@ -3555,6 +3555,30 @@ static const char *find_outside_string(const char *line, const char *needle) {
   return NULL;
 }
 
+/* Match a complete C identifier followed by a call delimiter. In particular,
+ * allocation helpers such as asprintf are not calls to sprintf. */
+static const char *find_c_call_outside_string(const char *line,
+                                               const char *name) {
+  const char *cursor = line;
+  size_t length = strlen(name);
+  while (cursor && *cursor) {
+    const char *found = find_outside_string(cursor, name);
+    if (!found)
+      return NULL;
+    const char *after = found + length;
+    if ((found == line ||
+         (!isalnum((unsigned char)found[-1]) && found[-1] != '_')) &&
+        !isalnum((unsigned char)*after) && *after != '_') {
+      while (isspace((unsigned char)*after))
+        ++after;
+      if (*after == '(')
+        return found;
+    }
+    cursor = after;
+  }
+  return NULL;
+}
+
 static int parse_ny_fn_line(const char *line, char *name, size_t name_sz,
                             char *params, size_t params_sz) {
   const char *p = lstrip_ws(line);
@@ -4154,9 +4178,9 @@ static void analyze_file(const char *path, FnVec *fns, IssueVec *issues,
         }
         break;
       }
-      if (!stats->hygiene_from_ny && (find_outside_string(line, "strcpy(") ||
-                                      find_outside_string(line, "strcat(") ||
-                                      find_outside_string(line, "sprintf("))) {
+      if (!stats->hygiene_from_ny && (find_c_call_outside_string(line, "strcpy") ||
+                                      find_c_call_outside_string(line, "strcat") ||
+                                      find_c_call_outside_string(line, "sprintf"))) {
         stats->unsafe_c++;
         issue_push(issues, path, ln, 1, "NYFMT3200", "warning",
                    "unbounded C string helper",

@@ -1,0 +1,37 @@
+shape fmt_c_call_boundaries {
+  family "probe/tools"
+  generator "regression"
+  features ["formatter", "c", "security", "diagnostics"]
+  template ny-test-case
+  flags "--run=native -O2"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.math.parse.data.json (json_decode)
+
+def fmt = env("NYTRIX_TEST_FMT_BIN")
+def source = temp_dir() + "/fmt-c-call-boundaries-" + to_str(pid()) + ".c"
+defer { file_remove(source) }
+fn check(str text, int expected) {
+   assert(is_ok(file_write(source,text)), "write C call probe")
+   def run = run_capture([fmt,"--analyze","--json",source],[],nil,false)
+   assert(run["code"] == 0, "analyzer completes")
+   def report = json_decode(run["stdout"])
+   mut risks = 0
+   for issue in report["issues"] {
+      if issue["code"] == "NYFMT3200" { risks += 1 }
+   }
+   assert(risks == expected, "only exact unbounded C helper calls are flagged")
+}
+check("void f(void) { asprintf(&p, \"%s\", text); }\n",0)
+check("void f(void) { nytrix_asprintf(&p, \"%s\", text); my_strcpy(a,b); }\n",0)
+check("void f(void) { const char *s = \"sprintf(a,b)\"; } // strcpy(a,b)\n",0)
+check("void f(void) { sprintf(dst, \"%s\", text); }\n",1)
+check("void f(void) { strcpy (dst, text); }\n",1)
+check("void f(void) { strcat\t(dst, text); }\n",1)
+check("void f(void) { asprintf(&p, \"%s\", text); sprintf(dst, \"%s\", text); }\n",1)
+print("FMT_C_CALL_BOUNDARIES_OK")
+NY
+}

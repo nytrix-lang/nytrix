@@ -83,6 +83,9 @@ extern char **environ;
 #define NY_HAS_UBSAN 1
 #endif
 #endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(NY_HAS_ASAN)
+#define NY_HAS_ASAN 1
+#endif
 #if defined(__SANITIZE_UNDEFINED__)
 #define NY_HAS_UBSAN 1
 #endif
@@ -271,32 +274,43 @@ static void ny_sanitizer_death_callback(void) {
 #endif
 
 static void ny_install_signal_handlers(void) {
+  /* ASan owns its alternate stack and fatal-signal reporting. Replacing
+   * either hides the fault address/backtrace and confuses its stack tracking. */
+#ifdef NY_HAS_ASAN
+  const bool install_fatal_handlers = false;
+#else
+  const bool install_fatal_handlers = true;
+#endif
 #ifndef _WIN32
 
   (void)signal(SIGPIPE, SIG_IGN);
-  static char g_sigstack[65536];
-  stack_t ss = {
-      .ss_sp = g_sigstack, .ss_size = sizeof(g_sigstack), .ss_flags = 0};
-  (void)sigaltstack(&ss, NULL);
-
-  struct sigaction sa;
-  memset(&sa, 0, sizeof(sa));
-  sa.sa_handler = handle_segv;
-  sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
-  sigfillset(&sa.sa_mask);
-  (void)sigaction(SIGSEGV, &sa, NULL);
-  (void)sigaction(SIGABRT, &sa, NULL);
-  (void)sigaction(SIGFPE, &sa, NULL);
-#ifdef SIGBUS
-  (void)sigaction(SIGBUS, &sa, NULL);
-#endif
-  (void)sigaction(SIGILL, &sa, NULL);
   (void)signal(SIGALRM, handle_timeout);
+  if (install_fatal_handlers) {
+    static char g_sigstack[65536];
+    stack_t ss = {
+        .ss_sp = g_sigstack, .ss_size = sizeof(g_sigstack), .ss_flags = 0};
+    (void)sigaltstack(&ss, NULL);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_segv;
+    sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
+    sigfillset(&sa.sa_mask);
+    (void)sigaction(SIGSEGV, &sa, NULL);
+    (void)sigaction(SIGABRT, &sa, NULL);
+    (void)sigaction(SIGFPE, &sa, NULL);
+#ifdef SIGBUS
+    (void)sigaction(SIGBUS, &sa, NULL);
+#endif
+    (void)sigaction(SIGILL, &sa, NULL);
+  }
 #else
-  signal(SIGSEGV, handle_segv);
-  signal(SIGABRT, handle_segv);
-  signal(SIGFPE, handle_segv);
-  signal(SIGILL, handle_segv);
+  if (install_fatal_handlers) {
+    signal(SIGSEGV, handle_segv);
+    signal(SIGABRT, handle_segv);
+    signal(SIGFPE, handle_segv);
+    signal(SIGILL, handle_segv);
+  }
 #endif
 
 #if defined(NY_HAS_ASAN) || defined(NY_HAS_UBSAN)

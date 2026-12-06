@@ -1,0 +1,47 @@
+shape semantic_malformed_envelopes {
+  family "runtime/compiler"
+  generator "regression"
+  features ["semantic", "reflection", "immutable", "validation", "negative"]
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.compiler.reflect.semantic (semantic_get, semantic_items, semantic_functions, semantic_snapshot)
+use core.tuple (tuple)
+
+fn frozen(list values) tuple { tuple(values) }
+fn envelope(str tag, any version, any payload) tuple { frozen([tag,version,payload]) }
+
+def seed = semantic_snapshot("{\"schema\":\"typed_ast.v1\",\"stage\":\"hm\",\"typed\":{\"schema\":\"typed_ast.v1\",\"engine\":\"type-pipeline-v1\",\"layouts\":[],\"diagnostics\":[],\"functions\":[{\"name\":\"safe\"}]}}")
+assert(bool(seed["ok"]), "valid semantic artifact")
+def valid = semantic_functions(seed["value"]).get(0)
+def pairs = valid.get(2)
+def pair = pairs.get(0)
+assert(semantic_get(valid,"name","fallback") == "safe", "valid immutable record")
+for version in ["1",true,1.0,nil,"garbage",[],{}] {
+   def forged = envelope("nytrix.reflect.record",version,pairs)
+   assert(semantic_get(forged,"name","fallback") == "fallback", "versions require an integer, without coercion")
+   def sequence = envelope("nytrix.reflect.sequence",version,frozen([1,2]))
+   assert(semantic_items(sequence).len == 0, "sequence version cannot be coerced")
+}
+for payload in [nil,42,"not a tuple",[pair],{"name":"mutable"}] {
+   def forged = envelope("nytrix.reflect.record",1,payload)
+   assert(semantic_get(forged,"name","fallback") == "fallback", "mutable or malformed record payload rejected")
+   def sequence = envelope("nytrix.reflect.sequence",1,payload)
+   def items = semantic_items(sequence)
+   assert(is_tuple(items) && items.len == 0, "sequence accessor never returns a mutable or non-tuple payload")
+   assert(semantic_functions(envelope("nytrix.reflect.semantic",1,payload)).len == 0, "malformed snapshot stays empty")
+}
+def sequence = envelope("nytrix.reflect.sequence",1,frozen([1,2]))
+assert(is_tuple(semantic_items(sequence)) && semantic_items(sequence).len == 2, "valid immutable sequence")
+def prefix = "{\"schema\":\"typed_ast.v1\",\"stage\":\"hm\",\"typed\":{\"schema\":\"typed_ast.v1\",\"engine\":\"type-pipeline-v1\",\"layouts\":[],\"diagnostics\":[],\"functions\":["
+def suffix = "]}}"
+for schema in ["nytrix.semantic.signature","nytrix.semantic.future","typed_ast.v1"] {
+   def missing = semantic_snapshot(prefix + "{\"schema\":\"" + schema + "\"}" + suffix)
+   assert(!bool(missing["ok"]), "unversioned semantic facts cannot bypass schema validation")
+}
+print("SEMANTIC_MALFORMED_ENVELOPES_OK")
+NY
+}
