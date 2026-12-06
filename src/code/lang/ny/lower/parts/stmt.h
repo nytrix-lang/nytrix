@@ -15617,6 +15617,15 @@ static uint64_t nyr_fl_ru64(nyr_fl_rd_t *r) {
     memcpy(&v, q, 8);
   return v;
 }
+/* Frames contain byte strings between records, so typed fields need not be
+ * naturally aligned. Never dereference a typed pointer into the mapping. */
+static bool nyr_fl_copy(nyr_fl_rd_t *r, void *out, size_t size) {
+  const void *bytes = nyr_fl_get(r, size);
+  if (!bytes)
+    return false;
+  memcpy(out, bytes, size);
+  return true;
+}
 /* Returns a pointer into the buffer (not terminated) or NULL. */
 static const char *nyr_fl_rstr(nyr_fl_rd_t *r, size_t *len, bool *present) {
   uint64_t n = nyr_fl_ru64(r);
@@ -15761,10 +15770,10 @@ static const char *nyr_fl_get_symbol(nyr_fl_rd_t *r, nyr_func_t *f) {
 }
 
 static bool nyr_fl_get_func(nyr_fl_rd_t *r, nyr_func_t *out) {
-  const nyr_func_t *raw = nyr_fl_get(r, sizeof(*raw));
-  if (!raw)
+  nyr_func_t raw;
+  if (!nyr_fl_copy(r, &raw, sizeof(raw)))
     return false;
-  nyr_func_t f = *raw;
+  nyr_func_t f = raw;
   f.data = NULL;
   f.cap = 0;
   f.param_types = NULL;
@@ -15772,7 +15781,7 @@ static bool nyr_fl_get_func(nyr_fl_rd_t *r, nyr_func_t *out) {
   f.source_param_widths = NULL;
   f.owned_symbols = NULL;
   f.owned_symbols_len = f.owned_symbols_cap = 0;
-  size_t len = raw->len;
+  size_t len = raw.len;
   f.len = 0;
   bool ok = true;
   if (f.param_count) {
@@ -15805,8 +15814,10 @@ static bool nyr_fl_get_func(nyr_fl_rd_t *r, nyr_func_t *out) {
   }
   const char *prev_file = NULL;
   for (size_t i = 0; ok && i < len; ++i) {
-    const nyr_inst_t *rin = nyr_fl_get(r, sizeof(*rin));
-    const unsigned char *mask = rin ? nyr_fl_get(r, 1) : NULL;
+    nyr_inst_t raw_inst;
+    const nyr_inst_t *rin = &raw_inst;
+    const unsigned char *mask = nyr_fl_copy(r, &raw_inst, sizeof(raw_inst))
+                                    ? nyr_fl_get(r, 1) : NULL;
     if (!mask) {
       ok = false;
       break;
@@ -16105,21 +16116,22 @@ static bool nyr_fork_lower_functions(
     /* Index the records in O(1) per function using the length-prefixed frame. */
     nyr_fl_rd_t r = {maps[w], maps[w] + map_len[w], false};
     while (ok && r.p < r.end) {
-      const uint32_t *idx = nyr_fl_get(&r, 4);
-      const uint32_t *plen = nyr_fl_get(&r, 4);
-      if (!idx || !plen || *idx >= all_fn_count || have[*idx]) {
+      uint32_t idx = 0, plen = 0;
+      if (!nyr_fl_copy(&r, &idx, sizeof(idx)) ||
+          !nyr_fl_copy(&r, &plen, sizeof(plen)) ||
+          idx >= all_fn_count || have[idx]) {
         ok = false;
         break;
       }
-      const unsigned char *payload = nyr_fl_get(&r, *plen);
+      const unsigned char *payload = nyr_fl_get(&r, plen);
       if (!payload) {
         ok = false;
         break;
       }
-      recs[*idx].index = *idx;
-      recs[*idx].rec = payload;
-      recs[*idx].rec_end = payload + *plen;
-      have[*idx] = true;
+      recs[idx].index = idx;
+      recs[idx].rec = payload;
+      recs[idx].rec_end = payload + plen;
+      have[idx] = true;
     }
   }
   for (size_t i = 0; ok && i < all_fn_count; ++i)
@@ -16168,11 +16180,12 @@ static bool nyr_fork_lower_functions(
       continue;
     }
     nyr_fl_rd_t r = {recs[i].rec, recs[i].rec_end, false};
-    const nyr_deferred_finalize_t *d = nyr_fl_get(&r, sizeof(*d));
+    nyr_deferred_finalize_t d;
+    bool have_deferred = nyr_fl_copy(&r, &d, sizeof(d));
     size_t nlen = 0;
     bool present = false;
     const char *name = nyr_fl_rstr(&r, &nlen, &present);
-    if (!d || !name) {
+    if (!have_deferred || !name) {
       ok = false;
       break;
     }
@@ -16181,7 +16194,7 @@ static bool nyr_fork_lower_functions(
       break;
     }
     if (deferred)
-      deferred[count] = *d;
+      deferred[count] = d;
     char stack[1024];
     if (nlen >= sizeof(stack)) {
       nyr_ir_func_free(&funcs_out[count]);
