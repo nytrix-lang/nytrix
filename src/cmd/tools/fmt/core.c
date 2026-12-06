@@ -99,6 +99,7 @@ typedef struct {
   const char *py2ny_output;
   int align_macros;
   int legacy_operators;
+  int structure;
   StrVec paths;
 } FmtOpts;
 

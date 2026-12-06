@@ -161,6 +161,22 @@ comments and continued-macro backslashes that are not column-aligned;
 macro alignment pass to C and header files under `src`. See
 [Testing](testing.md).
 
+`ny fmt --structure [--json] PATH...` runs the Ny-owned lexical and delimiter
+analysis in `core/compiler/tools/fmt/`. It reports byte spans, one-based byte
+columns, expected and actual delimiters, and recovery hints. JSON output is
+one `ny-fmt.structure.v1` record per source file. Each result includes `ok`
+and `complete`; budget exhaustion and inputs requiring preprocessing cannot
+claim a pass. Without paths, it scans Ny sources under `core/` and
+`etc/labs/tests/`, excluding declared error fixtures.
+
+This checks delimiter structure, rather than the complete grammar or types.
+It protects literal and comment contents, handles Ny block comments, and
+recovers from conflicting delimiters without repeated derived errors. C
+sources containing directives or line splices require preprocessing with their
+compilation flags first. The command needs the sibling `ny-full` compiler;
+`./make bin` builds it. External analyzers are not required for this mode.
+
+
 ## Find API documentation
 
 Search before guessing a module or function name. `ny doc` indexes generated

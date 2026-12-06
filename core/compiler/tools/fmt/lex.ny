@@ -49,6 +49,26 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
          kind = "whitespace"
          i += 1
          while i < source.len && _space(_at(source, i)) { i += 1 }
+      } elif language == "ny" && c == 59 && next == 123 {
+         kind = "comment"
+         i += 2
+         mut closed = false
+         while i < source.len {
+            if _at(source, i) == 125 {
+               mut tail = i + 1
+               while _at(source, tail) == 32 || _at(source, tail) == 9 || _at(source, tail) == 13 { tail += 1 }
+               if _at(source, tail) == 59 {
+                  i = tail + 1
+                  closed = true
+                  break
+               }
+            }
+            i += 1
+         }
+         if !closed { error = "unterminated block comment; close with };" }
+      } elif language == "ny" && i == 0 && c == 35 && next == 33 {
+         kind = "comment"
+         while i < source.len && _at(source, i) != 10 { i += 1 }
       } elif (language == "ny" && c == 59) || (language == "c" && c == 47 && next == 47) {
          kind = "comment"
          i += 1
@@ -64,17 +84,17 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
          while i < source.len && !(_at(source, i) == 42 && _at(source, i + 1) == 47) { i += 1 }
          if i == source.len { error = "unterminated block comment" }
          else { i += 2 }
-      } elif c == 34 || c == 39 || (language == "ny" && c == 114 && (next == 34 || next == 39)) {
+      } elif c == 34 || c == 39 || (language == "ny" && c == 102 && (next == 34 || next == 39)) {
          kind = "literal"
-         def raw = c == 114
-         if raw { i += 1 }
+         def prefixed = c == 102
+         if prefixed { i += 1 }
          def quote = _at(source, i)
          def triple = language == "ny" && _at(source, i + 1) == quote && _at(source, i + 2) == quote
          i += triple ? 3 : 1
          mut closed = false
          while i < source.len {
             def ch = _at(source, i)
-            if !raw && ch == 92 {
+            if !triple && ch == 92 {
                i += 1
                if i < source.len { i += 1 }
             } elif ch == quote && (!triple || (_at(source, i + 1) == quote && _at(source, i + 2) == quote)) {
