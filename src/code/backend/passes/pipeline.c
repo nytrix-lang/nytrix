@@ -1041,6 +1041,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_outer_loop_vectorize, "outer_loop_vectorize"},
     {nyr_licm, "licm"},
     {nyr_licm_post_vectorize, "licm_post_vectorize"},
+    {nyr_vec_reg_tile, "vec_reg_tile"},
     {nyr_dce, "dce"},
     {nyr_dead_arg_elim, "dead_arg_elim"},
     {nyr_ipa_constprop, "ipa_constprop"},
@@ -2013,7 +2014,11 @@ static size_t nyr_count_vec_ops(const nyr_func_t *f) {
     if (op == NYIR_VEC4_LOAD_F64 || op == NYIR_VEC4_STORE_F64 ||
         op == NYIR_VEC4_SET1_F64 || op == NYIR_VEC4_LOAD_I64 ||
         op == NYIR_VEC4_STORE_I64 || op == NYIR_VEC8_LOAD_F32 ||
-        op == NYIR_VEC8_STORE_F32 || op == NYIR_VEC8_SET1_F32)
+        op == NYIR_VEC8_STORE_F32 || op == NYIR_VEC8_SET1_F32 ||
+        op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_STORE_I64 ||
+        op == NYIR_VEC8_SET1_I64 || op == NYIR_VEC8_ADD_I64 ||
+        op == NYIR_VEC8_MUL_I64 || op == NYIR_VEC8_CMP_I64 ||
+        op == NYIR_VEC8_SELECT_I64)
       ++n;
   }
   return n;
@@ -2601,6 +2606,16 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
           nyr_mem_dse, nyr_dce};
       nyr_run_seq(f, loop_tail, 5, stats, dump, &ok);
     }
+    if (ok && !nyr_pass_stopped && !(options & NYR_IR_OPT_DISABLE_VECTORIZATION) &&
+        nyr_has_loop(f)) {
+      size_t pre_vrt_len = f->len;
+      nyr_run_pass(f, nyr_vec_reg_tile, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && f->len != pre_vrt_len) {
+        static bool (*const vrt_cleanup[])(nyr_func_t *) = {
+            nyr_cse, nyr_copy_prop, nyr_dce};
+        nyr_run_seq(f, vrt_cleanup, 3, stats, dump, &ok);
+      }
+    }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_ilp_reassociate, stats, dump, &ok);
     /*
@@ -2632,9 +2647,22 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok && !nyr_pass_stopped && nyr_has_loop(f) &&
         (options & NYR_IR_OPT_AVX2_VECTORIZE) &&
         !(options & NYR_IR_OPT_DISABLE_VECTORIZATION)) {
+      size_t len_before = f->len;
+      int nv_before = f->next_value;
       static bool (*const widened[])(nyr_func_t *) = {
-          nyr_outer_loop_vectorize, nyr_packetize, nyr_copy_prop, nyr_dce};
-      nyr_run_seq(f, widened, 4, stats, dump, &ok);
+          nyr_outer_loop_vectorize, nyr_packetize};
+      nyr_run_seq(f, widened, 2, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        if (f->len != len_before || f->next_value != nv_before) {
+          static bool (*const wide_cleanup[])(nyr_func_t *) = {
+              nyr_cse, nyr_licm, nyr_copy_prop, nyr_dce};
+          nyr_run_seq(f, wide_cleanup, 4, stats, dump, &ok);
+        } else {
+          static bool (*const plain_cleanup[])(nyr_func_t *) = {
+              nyr_copy_prop, nyr_dce};
+          nyr_run_seq(f, plain_cleanup, 2, stats, dump, &ok);
+        }
+      }
     }
   }
 

@@ -3393,12 +3393,15 @@ static bool mach_vreg_can_forward_to_next_rax(nyr_x64_mach_enc_t *e,
 #define MVEC_PREG_BASE 8
 /*
  * Functions without scalar float values (SysV, AVX2 vector fast path) also
- * allocate vector colors 6..11 to xmm2..xmm7, color 12 in xmm1, and color 13
- * in xmm0. Vector COPY operations reserve xmm0 as fallback scratch through
- * the allocator's fixed-clobber map.
+ * allocate vector colors 6..11 downward from xmm7 to xmm2, color 12 in xmm1,
+ * and color 13 in xmm0. Mapping 6..11 downward from xmm7 lets functions with
+ * bounded low scalar float usage (e.g. xmm0..xmm5) claim the unused upper
+ * contiguous xmm7..xmmK registers without colliding with scalar floats. Vector
+ * COPY operations reserve xmm0 as fallback scratch through the allocator's
+ * fixed-clobber map.
  */
 #define MVEC_COLOR_WIDE_N 14
-#define MVEC_WIDE_PREG_BASE 2
+#define MVEC_WIDE_PREG_TOP 7
 #define MVEC_SHARED_FPR_COLOR_N 1
 
 /*
@@ -3419,7 +3422,7 @@ static unsigned mach_vec_color_preg(int color) {
     return 0;
   return color < MVEC_COLOR_N
              ? (unsigned)(MVEC_PREG_BASE + color)
-             : (unsigned)(MVEC_WIDE_PREG_BASE + (color - MVEC_COLOR_N));
+             : (unsigned)(MVEC_WIDE_PREG_TOP - (color - MVEC_COLOR_N));
 }
 #define MACH_SEEDED_STACK_MAX 64
 
@@ -10231,7 +10234,7 @@ static bool mach_xmm_movhlps(nyr_x64_mach_enc_t *e, unsigned dst,
   if (dst >= 16 || src >= 16)
     return mach_err(e, "x64: unsupported movhlps register");
   if (e->vex)
-    return mach_vex(e, 0, false, dst, 0, src, dst, 0x12) &&
+    return mach_vex(e, 0, false, dst, 0, src, src, 0x12) &&
            mach_u8(e, 0xc0u | ((dst & 7) << 3) | (src & 7));
   unsigned rex = 0x40u | (dst >= 8 ? 0x04u : 0u) | (src >= 8 ? 0x01u : 0u);
   return mach_u8(e, rex) && mach_u8(e, 0x0f) && mach_u8(e, 0x12) &&
@@ -11719,6 +11722,23 @@ static bool mach_vector_ymm_i64_to_f64(nyr_x64_mach_enc_t *e,
     if (!mach_ymm_op_literal(e, dst, src, 0xeb, MACH_LITERAL_I64_LOW_BIAS) ||
         !mach_ymm_op_literal(e, dst, dst, 0x5c, MACH_LITERAL_I64_LOW_BIAS))
       return false;
+  } else if (in->vector_cvt_i32) {
+    /*
+     * All 4 lanes are proven signed 32-bit values in [INT32_MIN, INT32_MAX].
+     * Pack the low dwords into xmm14 via vpshufd + vpermq and convert with
+     * vcvtdq2pd (3 instructions, zero memory loads).
+     */
+    unsigned char shuf_vex2 = src >= 8 ? 0x41u : 0x61u;
+    unsigned char shuf_modrm = (unsigned char)(0xf0u | (src & 7u));
+    unsigned char cvt_vex2 = dst >= 8 ? 0x41u : 0xc1u;
+    unsigned char cvt_modrm = (unsigned char)(0xc0u | ((dst & 7u) << 3) | 6u);
+    if (!mach_u8(e, 0xc4) || !mach_u8(e, shuf_vex2) || !mach_u8(e, 0x7d) ||
+        !mach_u8(e, 0x70) || !mach_u8(e, shuf_modrm) || !mach_u8(e, 0x88) ||
+        !mach_u8(e, 0xc4) || !mach_u8(e, 0x43) || !mach_u8(e, 0xfd) ||
+        !mach_u8(e, 0x00) || !mach_u8(e, 0xf6) || !mach_u8(e, 0xd8) ||
+        !mach_u8(e, 0xc4) || !mach_u8(e, cvt_vex2) || !mach_u8(e, 0x7e) ||
+        !mach_u8(e, 0xe6) || !mach_u8(e, cvt_modrm))
+      return false;
   } else {
     /*
      * Place the signed high half and unsigned low half in the mantissas of
@@ -13005,6 +13025,54 @@ static bool mach_save_float_live_out(nyr_x64_mach_enc_t *e, size_t block) {
   return true;
 }
 
+static size_t mach_collect_block_succs(const nyr_mach_func_t *m, size_t block,
+                                       size_t *succs, size_t cap,
+                                       bool *falls_through_out) {
+  bool falls = true;
+  size_t nsucc = 0;
+  if (!m || block >= m->block_len || !succs || !cap) {
+    if (falls_through_out)
+      *falls_through_out = false;
+    return 0;
+  }
+  const nyr_mach_block_t *b = &m->blocks[block];
+  for (size_t n = 0; n < b->inst_count; ++n) {
+    const nyr_mach_inst_t *in = &m->insts[b->first_inst + n];
+    if (in->opcode == NYR_MACH_BR || in->opcode == NYR_MACH_BR_IF) {
+      if (in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+          in->src1.as.block_index < m->block_len) {
+        size_t target = in->src1.as.block_index;
+        bool dup = false;
+        for (size_t k = 0; k < nsucc; ++k)
+          if (succs[k] == target) {
+            dup = true;
+            break;
+          }
+        if (!dup && nsucc < cap)
+          succs[nsucc++] = target;
+      }
+      if (in->opcode == NYR_MACH_BR)
+        falls = false;
+    } else if (in->opcode == NYR_MACH_RET || in->opcode == NYR_MACH_TRAP) {
+      falls = false;
+    }
+  }
+  if (falls && block + 1 < m->block_len) {
+    size_t target = block + 1;
+    bool dup = false;
+    for (size_t k = 0; k < nsucc; ++k)
+      if (succs[k] == target) {
+        dup = true;
+        break;
+      }
+    if (!dup && nsucc < cap)
+      succs[nsucc++] = target;
+  }
+  if (falls_through_out)
+    *falls_through_out = falls;
+  return nsucc;
+}
+
 static bool mach_seed_vector_carried_successors(nyr_x64_mach_enc_t *e,
                                                 size_t block) {
   if (!e || !e->vec_fast_path || !e->vector_loop_carry_seeding ||
@@ -13018,21 +13086,13 @@ static bool mach_seed_vector_carried_successors(nyr_x64_mach_enc_t *e,
                             &e->vec_seg_start_offsets, &e->vec_seg_start_vregs))
     return mach_err(e, "x64 machine form encode: OOM");
   size_t last = b->first_inst + b->inst_count - 1;
+  size_t succs[16];
+  bool falls_through = true;
+  size_t nsucc = mach_collect_block_succs(
+      e->mach, block, succs, sizeof(succs) / sizeof(succs[0]), &falls_through);
   const nyr_mach_inst_t *term = &e->mach->insts[last];
-  size_t succs[2] = {SIZE_MAX, SIZE_MAX};
-  size_t nsucc = 0;
-  if (term->opcode == NYR_MACH_BR) {
-    if (term->src1.kind == NYR_MACH_OPERAND_BLOCK)
-      succs[nsucc++] = term->src1.as.block_index;
-  } else if (term->opcode == NYR_MACH_BR_IF) {
-    if (term->src1.kind == NYR_MACH_OPERAND_BLOCK)
-      succs[nsucc++] = term->src1.as.block_index;
-    succs[nsucc++] = block + 1;
-  } else if (term->opcode != NYR_MACH_RET && term->opcode != NYR_MACH_TRAP) {
-    succs[nsucc++] = block + 1;
-  }
   bool branch_term =
-      term->opcode == NYR_MACH_BR || term->opcode == NYR_MACH_BR_IF;
+      !falls_through || term->opcode == NYR_MACH_BR_IF;
   uint32_t seeded_stack[32];
   size_t seeded_len = 0;
   size_t saved_inst = e->cur_inst;
@@ -13086,24 +13146,15 @@ static bool mach_vector_all_live_successors_carried(const nyr_x64_mach_enc_t *e,
   const nyr_mach_block_t *b = &e->mach->blocks[block];
   if (!b->inst_count)
     return false;
-  size_t last = (size_t)b->first_inst + b->inst_count - 1;
-  const nyr_mach_inst_t *term = &e->mach->insts[last];
-  size_t succs[2] = {SIZE_MAX, SIZE_MAX};
-  size_t nsucc = 0;
-  if (term->opcode == NYR_MACH_BR || term->opcode == NYR_MACH_BR_IF) {
-    if (term->src1.kind == NYR_MACH_OPERAND_BLOCK)
-      succs[nsucc++] = term->src1.as.block_index;
-    if (term->opcode == NYR_MACH_BR_IF && block + 1 < e->mach->block_len)
-      succs[nsucc++] = block + 1;
-  } else if (term->opcode != NYR_MACH_RET && term->opcode != NYR_MACH_TRAP &&
-             block + 1 < e->mach->block_len) {
-    succs[nsucc++] = block + 1;
-  }
+  if (!nyr_mach_regalloc_live_out(&e->vec_regalloc, block, vreg))
+    return false;
+  size_t succs[16];
+  size_t nsucc = mach_collect_block_succs(
+      e->mach, block, succs, sizeof(succs) / sizeof(succs[0]), NULL);
   bool has_live_successor = false;
   for (size_t i = 0; i < nsucc; ++i) {
     size_t q = succs[i];
     if (q >= e->mach->block_len || !e->mach->blocks[q].inst_count ||
-        !nyr_mach_regalloc_live_out(&e->vec_regalloc, block, vreg) ||
         !nyr_mach_regalloc_live_in(&e->vec_regalloc, q, vreg))
       continue;
     size_t first = e->mach->blocks[q].first_inst;
@@ -13214,6 +13265,18 @@ static bool mach_flush_vector_to_home_mode(nyr_x64_mach_enc_t *e,
     const nyr_mach_live_segment_t *seg = mach_vsegment_at(e, v, e->cur_inst);
     if (!seg || seg->color < 0)
       continue;
+    if (branch_residency && e->cur_block_valid &&
+        !nyr_mach_regalloc_live_out(&e->vec_regalloc, e->cur_block, v)) {
+      const nyr_mach_block_t *cb = &e->mach->blocks[e->cur_block];
+      size_t bend = (size_t)cb->first_inst + cb->inst_count;
+      bool used_later = false;
+      for (size_t k = e->cur_inst + 1; k < bend && !used_later; ++k)
+        used_later = mach_inst_uses_vreg(&e->mach->insts[k], v);
+      if (!used_later) {
+        e->vec_color_seeded[v] = false;
+        continue;
+      }
+    }
     if (branch_residency && e->vector_loop_carry_seeding && !seg->spill &&
         e->cur_block_valid &&
         mach_vector_all_live_successors_carried(e, e->cur_block, v, seg->color))
@@ -16619,21 +16682,44 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   }
   mach_allocate_loop_fprs(e, name);
   /*
-   * Scalar floats normally reserve xmm4..xmm7 (MVEC_COLOR_N). When the float
-   * allocation and the loop-pinned floats stayed in xmm0..xmm3, vectors may
-   * use xmm4..xmm7 as in a float-free function.
+   * Scalar floats normally reserve xmm0..xmm7 against vector colors 6..13.
+   * Since wide vector colors 6..11 map downward from ymm7..ymm2 (and 12..13
+   * to ymm1..ymm0), claim every contiguous upper register down from ymm7 that
+   * is completely untouched by scalar FP allocation, loop-pinned floats, or
+   * implicit xmm0/xmm1 scratch sequences.
    */
   if (e->vec_fast_path && e->vec_color_n == MVEC_COLOR_N && e->target &&
       e->target->abi == NY_NATIVE_ABI_SYSV &&
       (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) && e->fp_fast_path &&
       !getenv("NYTRIX_NO_SHARED_XMM4_7")) {
-    bool low_fprs = true;
-    for (size_t i = 0; low_fprs && i < e->fp_regalloc.segment_len; ++i)
-      low_fprs = e->fp_regalloc.segments[i].color < MVEC_SHARED_FPR_COLOR_N;
-    for (size_t v = 0; low_fprs && e->loop_fpr && v < e->fp_colors_len; ++v)
-      low_fprs = e->loop_fpr[v] < (int)MVEC_SHARED_FPR_COLOR_N;
-    if (low_fprs)
-      e->vec_color_n = MVEC_COLOR_WIDE_N;
+    uint8_t fp_used = 0;
+    for (size_t i = 0; i < e->fp_regalloc.segment_len; ++i) {
+      int c = e->fp_regalloc.segments[i].color;
+      if (c >= 0 && c < 8)
+        fp_used |= (uint8_t)(1u << (unsigned)c);
+    }
+    for (size_t v = 0; e->loop_fpr && v < e->fp_colors_len; ++v) {
+      int c = e->loop_fpr[v];
+      if (c >= 0 && c < 8)
+        fp_used |= (uint8_t)(1u << (unsigned)c);
+    }
+    if (mach_scalar_float_types_present(mach))
+      fp_used |= 0x01u;
+    for (size_t i = 0; i < mach->inst_len; ++i) {
+      const nyr_mach_inst_t *mi = &mach->insts[i];
+      if (mi->opcode == NYR_MACH_REDUCE_ADD && mach_is_i64(mach, &mi->dst))
+        fp_used |= 0x03u;
+      if (mi->opcode == NYR_MACH_VA_ARG)
+        fp_used |= 0x01u;
+    }
+    size_t extra = 0;
+    int min_r = fp_used == 0 ? 0 : 2;
+    for (int r = 7; r >= min_r; --r) {
+      if (fp_used & (uint8_t)(1u << (unsigned)r))
+        break;
+      ++extra;
+    }
+    e->vec_color_n = MVEC_COLOR_N + extra;
   }
   bool wanted_vector_fast_path = e->vec_fast_path;
   mach_try_build_fast_regalloc(mach, &e->vec_fast_path, &e->vec_color_seeded,
