@@ -47,6 +47,7 @@ fn _pack_out(any proto, list<int> b) any {
 }
 
 fn bitflip_mutate(any seed_data, int fuel=4, int rng_seed=0) any {
+   "Flips deterministic input bits while preserving the seed data representation."
    mut b = _u8_bytes(seed_data)
    if b.len == 0 { return _pack_out(seed_data, [0x16, 0x03, 0x03, 0x00, 0x01, 0x00]) }
    mut st = _rng_next(fnv1a64(seed_data) ^ rng_seed ^ (fuel * 0x27d4eb2d))
@@ -63,6 +64,7 @@ fn bitflip_mutate(any seed_data, int fuel=4, int rng_seed=0) any {
 }
 
 fn havoc_mutate(any seed_data, int fuel=4, int rng_seed=0) any {
+   "Applies deterministic byte-level havoc mutations to a seed input."
    mut b = _u8_bytes(seed_data)
    mut st = _rng_next(fnv1a64(seed_data) ^ rng_seed ^ (fuel * 0x165667b1))
    mut steps = fuel > 0 ? fuel : 1
@@ -91,6 +93,7 @@ fn havoc_mutate(any seed_data, int fuel=4, int rng_seed=0) any {
 }
 
 fn splice_mutate(any a, any b, int rng_seed=0) any {
+   "Combines two inputs at deterministic split points."
    def ba = _u8_bytes(a)
    def bb = _u8_bytes(b)
    if ba.len == 0 { return _pack_out(a, bb) }
@@ -107,6 +110,7 @@ fn splice_mutate(any a, any b, int rng_seed=0) any {
 }
 
 fn parse_tls13_record(any data) any {
+   "Parses a TLS 1.3 record header and payload into a record dictionary."
    def b = _u8_bytes(data)
    if b.len < 5 { return err("tls13_record too short") }
    def content_type = b[0]
@@ -123,6 +127,7 @@ fn parse_tls13_record(any data) any {
 }
 
 fn serialize_tls13_record(dict rec) list<int> {
+   "Serializes a TLS 1.3 record dictionary into bytes."
    def ct = int(rec.get("content_type", 23)) & 255
    def ver = int(rec.get("legacy_version", 0x0303)) & 0xffff
    def frag = rec.get("fragment", [])
@@ -163,6 +168,7 @@ fn _mutate_tls13_ast(dict rec, int fuel, int st0) dict {
 }
 
 fn mutate_tls13_record(any seed_data, int fuel=4, int rng_seed=0) any {
+   "Parses, mutates, and serializes a TLS 1.3 record seed."
    def st = fnv1a64(seed_data) ^ rng_seed ^ fuel
    match parse_tls13_record(seed_data) {
       ok(rec) -> {
@@ -176,6 +182,7 @@ fn mutate_tls13_record(any seed_data, int fuel=4, int rng_seed=0) any {
 }
 
 fn parse_h2_frame(any data) any {
+   "Parses an HTTP/2 frame header and payload into a frame dictionary."
    def b = _u8_bytes(data)
    if b.len < 9 { return err("h2_frame too short") }
    def length = (b[0] << 16) | (b[1] << 8) | b[2]
@@ -193,6 +200,7 @@ fn parse_h2_frame(any data) any {
 }
 
 fn serialize_h2_frame(dict frame) list<int> {
+   "Serializes an HTTP/2 frame dictionary into bytes."
    def ftype = int(frame.get("type", 0)) & 255
    def flags = int(frame.get("flags", 0)) & 255
    def sid = int(frame.get("stream_id", 1)) & 0x7fffffff
@@ -212,6 +220,7 @@ fn serialize_h2_frame(dict frame) list<int> {
 }
 
 fn mutate_h2_frame(any seed_data, int fuel=4, int rng_seed=0) any {
+   "Parses, mutates, and serializes an HTTP/2 frame seed."
    mut st = _rng_next(fnv1a64(seed_data) ^ rng_seed ^ fuel)
    match parse_h2_frame(seed_data) {
       ok(f) -> {
@@ -265,6 +274,7 @@ fn _varint_encode(int v) list<int> {
 }
 
 fn parse_h3_frame(any data) any {
+   "Parses an HTTP/3 frame type, length, and payload."
    def b = _u8_bytes(data)
    def tdec = _varint_decode(b, 0)
    if !tdec.get("ok", false) { return err("h3 invalid type varint") }
@@ -283,6 +293,7 @@ fn parse_h3_frame(any data) any {
 }
 
 fn serialize_h3_frame(dict frame) list<int> {
+   "Serializes an HTTP/3 frame dictionary using QUIC varints."
    def t = int(frame.get("type", 0))
    def p = frame.get("payload", [])
    mut out = _varint_encode(t)
@@ -295,6 +306,7 @@ fn serialize_h3_frame(dict frame) list<int> {
 }
 
 fn mutate_h3_frame(any seed_data, int fuel=4, int rng_seed=0) any {
+   "Parses, mutates, and serializes an HTTP/3 frame seed."
    def h3_types = [0, 1, 3, 4, 5, 7, 13]
    mut st = _rng_next(fnv1a64(seed_data) ^ rng_seed ^ fuel)
    match parse_h3_frame(seed_data) {
@@ -416,6 +428,7 @@ fn _mutate_ssh_bytes(any seed_data, int fuel, int st0) any {
 }
 
 fn supported_grammars() list<str> {
+   "Returns the protocol grammar names supported by this mutator."
    [
       "tls13_record", "h2_frame", "h3_frame", "dns_message",
       "hpack_block", "qpack_block", "quic_packet", "x509_der",
@@ -425,6 +438,7 @@ fn supported_grammars() list<str> {
 }
 
 fn mutate_grammar(str grammar, any seed_data, int fuel=4, int rng_seed=0) any {
+   "Applies the selected protocol-aware grammar mutator to a seed."
    def st = (fnv1a64(seed_data) ^ fnv1a64(grammar) ^ rng_seed ^ ((fuel * 0x13572468) & 0x7fffffff)) & 0x7fffffff
    if grammar == "tls13_record" { return mutate_tls13_record(seed_data, fuel, rng_seed) }
    if grammar == "h2_frame" { return mutate_h2_frame(seed_data, fuel, rng_seed) }
@@ -445,6 +459,7 @@ fn mutate_grammar(str grammar, any seed_data, int fuel=4, int rng_seed=0) any {
 }
 
 fn fuzz_grammar_selftest() bool {
+   "Runs deterministic parser, serializer, and grammar mutation selftests."
    def tls_seed = [0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00]
    match parse_tls13_record(tls_seed) {
       ok(r) -> {
