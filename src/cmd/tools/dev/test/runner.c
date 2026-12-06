@@ -8800,6 +8800,13 @@ int ny_test_main(int argc, char **argv) {
                test_path_eq(p, "etc/labs/tests/code/probes/ui/"
                          "wayland-file-drop-source.ny") ||
                /*
+                * Invoked with compiler/crash paths by editor probe fixtures.
+                */
+               test_path_eq(p, "etc/labs/tests/code/probes/ui/support/"
+                         "crash-symbolize.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/probes/ui/support/"
+                         "editor-probe-run.ny") ||
+               /*
                 * Manual benchmarks and fixture generators require explicit
                 * inputs or overwrite checked-in/generated artifacts.
                 */
