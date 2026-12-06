@@ -14,11 +14,15 @@ fn _digit(int c) bool { c >= 48 && c <= 57 }
 
 fn _at(str source, int i) int { i < source.len ? byte_at(source, i) : -1 }
 
-fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
+fn lex_source(str source, str language="ny", int max_tokens=1000000, int max_diagnostics=128) dict {
    "Return lossless tokens with byte offsets and one-based source locations.
    Tokens partition the original buffer, including comments and whitespace.
    Incomplete literals/comments retain their entire span and emit a diagnostic.
    This lexical layer does not infer types or rewrite source."
+   if max_diagnostics < 1 {
+      return {"ok":false,"tokens":[],"diagnostics":[{"code":"NYLEX0006","start":0,"end":0,
+               "line":1,"column":1,"message":"diagnostic budget must be positive"}],"consumed":0}
+   }
    if language != "c" && language != "ny" {
       return {"ok":false,"tokens":[],"diagnostics":[{"code":"NYLEX0001","start":0,"end":0,
                "line":1,"column":1,"message":"language must be c or ny"}],"consumed":0}
@@ -33,6 +37,7 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
             "line":1,"column":1,"message":"source is not valid UTF-8"})
    }
    while i < source.len {
+      if diagnostics.len >= max_diagnostics { break }
       if tokens.len >= max_tokens {
          diagnostics = diagnostics.append({"code":"NYLEX0003","start":i,"end":source.len,
                "line":line,"column":column,"message":"token budget exhausted"})
@@ -54,6 +59,7 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
          i += 2
          mut closed = false
          while i < source.len {
+      if diagnostics.len >= max_diagnostics { break }
             if _at(source, i) == 125 {
                mut tail = i + 1
                while _at(source, tail) == 32 || _at(source, tail) == 9 || _at(source, tail) == 13 { tail += 1 }
@@ -93,6 +99,7 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
          i += triple ? 3 : 1
          mut closed = false
          while i < source.len {
+      if diagnostics.len >= max_diagnostics { break }
             def ch = _at(source, i)
             if !triple && ch == 92 {
                i += 1
@@ -114,7 +121,6 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
          while i < source.len && (_word(_at(source, i)) || _digit(_at(source, i))) { i += 1 }
       } else {
          i += 1
-         if c == 0 { error = "NUL byte in source" }
       }
       tokens = tokens.append({"kind":kind,"start":start,"end":i,"line":first_line,"column":first_column})
       if error.len > 0 {
@@ -123,6 +129,10 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000) dict {
       }
       mut position = start
       while position < i {
+         if _at(source, position) == 0 && diagnostics.len < max_diagnostics {
+            diagnostics = diagnostics.append({"code":"NYLEX0005","start":position,"end":position + 1,
+                  "line":line,"column":column,"message":"NUL byte in source"})
+         }
          if _at(source, position) == 10 { line += 1 column = 1 }
          else { column += 1 }
          position += 1

@@ -27,13 +27,12 @@ fn _diagnostic(dict token, str code, str message, str expected, str actual, str 
       "expected":expected,"actual":actual,"hint":hint}
 }
 
-fn analyze_structure(str source, str language="ny", int max_depth=4096, int max_diagnostics=128) dict {
+fn _analyze_lexed(str source, str language, dict lexed, int max_depth, int max_diagnostics) dict {
    "Check (), [] and {} without interpreting comment or literal contents.
    Diagnostics use half-open byte spans and one-based byte columns. Each opener
    enters/leaves the stack once. Recovery discards conflicting openers and
    consumes their later closers without emitting a cascade of derived errors.
    C preprocessor inputs must be preprocessed before structural analysis."
-   def lexed = lex_source(source, language)
    if !bool(lexed["ok"]) {
       return {"ok":false,"complete":false,"diagnostics":lexed["diagnostics"],"pairs":[],"recovered":false}
    }
@@ -110,4 +109,12 @@ fn analyze_structure(str source, str language="ny", int max_depth=4096, int max_
       if stack.len > 0 { complete = false }
    }
    {"ok":complete && diagnostics.len == 0,"complete":complete,"diagnostics":diagnostics,"pairs":pairs,"recovered":recovered}
+}
+
+fn analyze_structure(str source, str language="ny", int max_depth=4096, int max_diagnostics=128, bool include_lexical=false) dict {
+   "Analyze delimiters once; optionally expose lexical facts to other analysis passes."
+   def lexed = lex_source(source, language, 1000000, max_diagnostics)
+   mut result = _analyze_lexed(source, language, lexed, max_depth, max_diagnostics)
+   if include_lexical { result["lexical"] = lexed }
+   result
 }

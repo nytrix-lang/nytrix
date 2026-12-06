@@ -1,0 +1,54 @@
+shape fmt_native_worker_cli {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "ny", "native-worker", "cli"]
+  requires_tools "cmake"
+  template ny-test-case
+  flags "--run=native -O2"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.math.parse.data.json (json_decode)
+use core.str (strip)
+
+def fmt = env("NYTRIX_TEST_FMT_BIN")
+def worker = env("NYTRIX_TEST_FMT_WORKER_BIN")
+assert(is_str(fmt) && is_str(worker), "CTest supplies formatter and native Ny artifact")
+def dir = temp_dir() + "/fmt-worker-isolated-" + to_str(pid())
+assert(run_capture(["cmake","-E","make_directory",dir],[],nil,false)["code"] == 0, "create isolated tool directory")
+defer { run_capture(["cmake","-E","rm","-rf",dir],[],nil,false) }
+mut suffix = ""
+#windows { suffix = ".exe" } #endif
+def isolated = dir + "/ny-fmt" + suffix
+assert(run_capture(["cmake","-E","copy",fmt,isolated],[],nil,false)["code"] == 0, "copy C launcher")
+assert(run_capture(["cmake","-E","copy",worker,dir + "/ny-fmt-structure" + suffix],[],nil,false)["code"] == 0, "copy Ny artifact")
+def source = dir + "/valid source.ny"
+assert(is_ok(file_write(source,"fn f() { return [1,2] }\n")), "write source")
+;; The isolated directory has no compiler; an empty PATH also rules out
+;; accidentally finding a compiler or external checker through executable lookup.
+mut command = ["cmake","-E","env","PATH=",isolated,"--structure","--json",source]
+#windows { command = [isolated,"--structure","--json",source] } #endif
+def result = run_capture(command,[],nil,false)
+assert(result["code"] == 0, "native artifact runs with no sibling compiler and empty PATH: " + to_str(result["stdout"]))
+def report = json_decode(strip(to_str(result["stdout"])))
+assert(bool(report["result"]["ok"]) && bool(report["result"]["complete"]), "native worker reports success")
+assert(is_ok(file_write(source,"([)]")), "write malformed source")
+def bad = run_capture(command,[],nil,false)
+assert(bad["code"] != 0, "native worker fails on malformed input")
+def rejected = json_decode(strip(to_str(bad["stdout"])))
+assert(rejected["result"]["diagnostics"].len == 1, "native recovery keeps its precise diagnostic")
+mut analysis_command = ["cmake","-E","env","PATH=",isolated,"--analyze-source","--json",source]
+#windows { analysis_command = [isolated,"--analyze-source","--json",source] } #endif
+assert(is_ok(file_write(source,"x  \n")), "write unsafe source hygiene")
+def unsafe = run_capture(analysis_command,[],nil,false)
+assert(unsafe["code"] != 0, "analysis findings fail the command")
+def analyzed = json_decode(strip(to_str(unsafe["stdout"])))
+assert(to_str(analyzed["schema"]) == "ny-fmt.analysis.v1", "analysis has its own schema")
+assert(to_str(analyzed["result"]["diagnostics"].get(0)["code"]) == "NYLINT1001", "Ny-owned source analysis runs without external tools")
+def conflict = run_capture([isolated,"--structure","--analyze-source",source],[],nil,false)
+assert(conflict["code"] != 0, "incompatible analysis modes rejected")
+print("FMT_NATIVE_WORKER_CLI_OK")
+NY
+}
