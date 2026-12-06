@@ -1,7 +1,7 @@
 ;; Native Fuzz Kernel — single source of truth for Nytrix fuzz targets,
 ;; corpus persistence, NYIR/edge coverage tracking, crash deduplication,
 ;; parallel minimization, and machine-readable evidence emission.
-module core.fuzz.kernel(
+module core.compiler.fuzz.kernel(
    fuzz_target, corpus_dir, ensure_dir_p, corpus_load, corpus_save,
    coverage_map, coverage_record, coverage_edge_from_bytes, coverage_summary,
    crash_dedup, run_nightly, run_pr, reduce_parallel, emit_evidence,
@@ -443,7 +443,7 @@ fn emit_evidence(str domain, dict stats, str out_path="") dict {
    def payload = {
       "domain": domain,
       "stats": stats,
-      "generator": "core.fuzz.kernel"
+      "generator": "core.compiler.fuzz.kernel"
    }
    def encoded = json_encode(payload) + "\n"
    mut ok = false
@@ -483,7 +483,7 @@ fn fuzz_kernel_selftest() bool {
    def target = fuzz_target("demo_echo", fn(any s) dict { {"ok": true, "edge": fnv1a64(s) & 255} }, "raw", "demo", "selftest")
    target["seeds"] = ["alpha", "beta", "gamma"]
    target["mutator"] = fn(any s, int fuel) str { to_str(s) + "!" }
-   def run = run_pr([target], ["core/fuzz/kernel.ny"], {"domain": "selftest", "iters": 12, "evidence": true})
+   def run = run_pr([target], ["core/compiler/fuzz/kernel.ny"], {"domain": "selftest", "iters": 12, "evidence": true})
    assert(run.get("ok", false), "run_pr completes with 0 crashes")
    assert(file_exists("build/fuzz/evidence/selftest.json"), "emit_evidence writes json")
    true
@@ -491,5 +491,5 @@ fn fuzz_kernel_selftest() bool {
 
 #main {
    assert(fuzz_kernel_selftest(), "fuzz_kernel_selftest")
-   print("✓ core.fuzz.kernel checks passed")
+   print("✓ core.compiler.fuzz.kernel checks passed")
 }

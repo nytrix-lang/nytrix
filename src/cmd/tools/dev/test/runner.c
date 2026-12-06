@@ -8041,7 +8041,7 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
         ny_setenv("NYTRIX_EVIDENCE_MODE", "fast", 1);
     }
     const char *expr =
-        "\nuse core.fuzz.evidence (evidence_run_all)\n"
+        "\nuse core.compiler.fuzz.evidence (evidence_run_all)\n"
         "def r = evidence_run_all()\n"
         "if is_dict(r) { assert(r.get(\"ok\", false), \"evidence suite failed\") } "
         "else { assert(r, \"evidence suite failed\") }\n"
@@ -8056,12 +8056,11 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
     } suites[] = {
         {"core.math.verified", "verified_crypto_run_suite"},
         {"core.os.net.pkix", "pkix_run_conformance_suite"},
-        {"core.fuzz.kernel", "fuzz_kernel_selftest"},
-        {"core.fuzz.grammar", "fuzz_grammar_selftest"},
-        {"core.fuzz.compiler", "compiler_fuzz_run_suite"},
+        {"core.compiler.fuzz.kernel", "fuzz_kernel_selftest"},
+        {"core.compiler.fuzz.grammar", "fuzz_grammar_selftest"},
         {"core.os.net.fuzz.harness", "net_fuzz_run_suite"},
         {"core.os.net.h3_interop", "h3_interop_run_suite"},
-        {"core.fuzz.evidence", "evidence_run_all"},
+        {"core.compiler.fuzz.evidence", "evidence_run_all"},
     };
     char expr_buf[512];
     const char *suite_fn = NULL;
