@@ -27,7 +27,6 @@ fn _report_write_failure(str path) {
       exit(_editor_jit(compiler))
    }
    def str trace_dir = raw_trace_dir
-
    if !fs.is_dir(trace_dir) {
       match fs.make_dir(trace_dir) {
          ok(_) -> { }
@@ -36,14 +35,12 @@ fn _report_write_failure(str path) {
          }
       }
    }
-
    def binary = trace_dir + "/editor-probe.bin"
    def temporary = binary + ".tmp"
    def lock = trace_dir + "/editor-probe.lock"
    def failed = trace_dir + "/editor-probe.failed"
    def build_log = trace_dir + "/editor-probe.log"
    mut waited = 0
-
    while !fs.is_file(binary) {
       if fs.is_file(failed) { exit(_editor_jit(compiler)) }
       match fs.make_dir(lock) {
@@ -54,17 +51,14 @@ fn _report_write_failure(str path) {
       if waited > 3000 { exit(_editor_jit(compiler)) }
       time.msleep(200)
    }
-
    if fs.is_file(binary) {
       exit(process.run(binary, [binary, _EDITOR_SOURCE]))
    }
-
    def build = run_capture([compiler, "--native-only", "-O0", "--run=none",
-      "--output=" + temporary, _EDITOR_SOURCE], [], nil, false)
+         "--output=" + temporary, _EDITOR_SOURCE], [], nil, false)
    if is_err(file_write(build_log, to_str(build.get("stdout", "")))) {
       _report_write_failure(build_log)
    }
-
    mut built = int(build.get("code", 127)) == 0 && fs.is_file(temporary)
    if built {
       match fs.rename(temporary, binary) {
@@ -72,18 +66,15 @@ fn _report_write_failure(str path) {
          err(_) -> { built = false }
       }
    }
-
    if !built {
       if is_err(file_write(failed, "editor probe AOT build failed\n")) {
          _report_write_failure(failed)
       }
    }
-
    match fs.remove_dir(lock) {
       ok(_) -> { }
       err(_) -> { eprint("editor probe: could not release build lock " + lock) }
    }
-
    if built { exit(process.run(binary, [binary, _EDITOR_SOURCE])) }
    exit(_editor_jit(compiler))
 }
