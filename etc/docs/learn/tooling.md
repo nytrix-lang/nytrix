@@ -161,6 +161,17 @@ comments and continued-macro backslashes that are not column-aligned;
 macro alignment pass to C and header files under `src`. See
 [Testing](testing.md).
 
+Optional C oracle adapters in `src/cmd/tools/fmt/` embed their tool profiles;
+no root-level Clang configuration files are required. Run
+`ny fmt --c-check` to verify C/H formatting or `ny fmt --c-format` to apply it.
+`ny fmt --c-lint` runs clang-tidy, cppcheck, and GCC `-fanalyzer` using
+`build/release/compile_commands.json`; `--c-build-dir DIR` selects another
+build. `ny fmt --c-tidy` runs only clang-tidy. These modes also work through
+`./make fmt`. These oracle modes require the corresponding external executables.
+The shared lossless lexer is implemented in Nytrix in
+`core/compiler/tools/fmt/lex.ny`; migration of the primary formatting and
+semantic analysis passes to that module stack is still in progress.
+
 `ny fmt --analyze-source [--json] PATH...` runs shared C/Ny source safety
 checks implemented in Ny. It diagnoses embedded NUL bytes, hidden Unicode bidi
 controls, delimiter errors, and trailing whitespace outside comments/literals.
@@ -181,9 +192,17 @@ This checks delimiter structure, rather than the complete grammar or types.
 It protects literal and comment contents, handles Ny block comments, and
 recovers from conflicting delimiters without repeated derived errors. C
 sources containing directives or line splices require preprocessing with their
-compilation flags first. The command needs the sibling `ny-full` compiler;
-`./make bin` builds it. External analyzers are not required for this mode.
+compilation flags first. The command uses the sibling native Ny worker, with
+`ny-full` as a development fallback. `./make bin` builds the tools. External
+analyzers are not required for this mode.
 
+Add C/H paths to select sources. GCC analyzes each matching compile entry;
+clang-tidy analyzes the selected translation units and their headers; cppcheck
+checks the complete database. GCC commands are decoded without invoking a
+shell and write their object output to the host null device. Unsupported
+command quoting or malformed databases fail the check. Findings return a
+nonzero status. These checks are available explicitly; the default `check`
+gate has not yet been extended to run the C analyzer stack.
 
 ## Find API documentation
 

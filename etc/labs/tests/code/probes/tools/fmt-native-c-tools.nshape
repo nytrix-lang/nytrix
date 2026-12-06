@@ -1,0 +1,63 @@
+shape fmt_native_c_tools {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "c", "static-analysis", "security"]
+  requires_tools "clang-format clang-tidy cppcheck gcc cmake"
+  template ny-test-case
+  flags "--native-only"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.math.parse.data.json (json_encode)
+use core.str as str
+
+def fmt = env("NYTRIX_TEST_FMT_BIN")
+assert(is_str(fmt), "CTest provides the native formatter")
+def dir = temp_dir() + "/fmt-native-tools-" + to_str(pid())
+assert(run_capture(["cmake", "-E", "make_directory", dir], [], nil, false)["code"] == 0, "create test directory")
+defer { run_capture(["cmake", "-E", "rm", "-rf", dir], [], nil, false) }
+def input = dir + "/source with spaces.c"
+def db = dir + "/compile_commands.json"
+def clean = "/* Native formatter probe. */\nint main(void) { return 0; }\n"
+assert(is_ok(file_write(input, clean)), "write C source")
+fn database(str source, bool arguments=true) {
+   mut entry = {"directory":dir,"file":input}
+   if arguments { entry["arguments"] = ["cc", "-std=c11", "-c", input, "-o", dir + "/unused.o"] }
+   else { entry["command"] = "cc -std=c11 -c '" + input + "' -o '" + dir + "/unused.o'" }
+   assert(is_ok(file_write(db, json_encode([entry]))), "write compilation database")
+   assert(is_ok(file_write(input, source)), "write probe source")
+}
+fn lint() dict { run_capture([fmt, "--c-lint", "--c-build-dir", dir, input], [], nil, false) }
+database(clean)
+def positive = lint()
+assert(positive["code"] == 0, "all three C analyzers accept clean code: " + positive["stdout"])
+database(clean, false)
+assert(lint()["code"] == 0, "quoted command field preserves paths with spaces")
+database("/* Deliberate invalid dereference. */\nint main(void) { int *p = 0; return *p; }\n")
+def negative = lint()
+assert(negative["code"] != 0 && str.str_contains(negative["stdout"], "null"), "analyzers reject a real null dereference")
+assert(str.str_contains(negative["stdout"], "analyzer-null-dereference"), "GCC analyzer performs code analysis")
+assert(is_ok(file_write(input, clean)), "restore valid source")
+for malformed in ["", "[", "[{", "[{\"directory\":", "[{\"directory\":\"x\",}]", "[] trailing"] {
+   assert(is_ok(file_write(db, malformed)), "write malformed database")
+   assert(lint()["code"] != 0, "malformed database fails closed")
+}
+assert(is_ok(file_write(db, json_encode([{"directory":dir,"file":input,"arguments":["cc","-c",input]}]) + str.chr(0) + " hidden")), "write NUL database")
+assert(lint()["code"] != 0, "NUL cannot hide a database suffix")
+def injected = [{"directory":dir,"file":input,"command":"cc -c '" + input + "'; touch '" + dir + "/injected'"}]
+assert(is_ok(file_write(db, json_encode(injected))), "write command syntax probe")
+assert(lint()["code"] != 0, "shell syntax is rejected")
+assert(!is_ok(file_read(dir + "/injected")), "compilation database never executes a shell")
+assert(is_ok(file_write(input, "/* Formatting probe. */\nint main(void){return 0;}\n")), "write unformatted source")
+assert(run_capture([fmt, "--c-check", input], [], nil, false)["code"] != 0, "style violations fail")
+assert(run_capture([fmt, "--c-format", input], [], nil, false)["code"] == 0, "apply native C style")
+def once = unwrap(file_read(input))
+assert(run_capture([fmt, "--c-format", input], [], nil, false)["code"] == 0, "second format succeeds")
+assert(once == unwrap(file_read(input)), "C formatting is idempotent")
+assert(run_capture([fmt, "--c-check", input], [], nil, false)["code"] == 0, "formatted source passes")
+assert(run_capture([fmt, "--c-check", "--c-format", input], [], nil, false)["code"] != 0, "conflicting modes rejected")
+print("FMT_NATIVE_C_TOOLS_OK")
+NY
+}

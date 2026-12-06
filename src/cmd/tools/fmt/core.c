@@ -101,6 +101,11 @@ typedef struct {
   int legacy_operators;
   int structure;
   int source_analysis;
+  int c_check;
+  int c_format;
+  int c_tidy;
+  int c_lint;
+  const char *c_build_dir;
   StrVec paths;
 } FmtOpts;
 
