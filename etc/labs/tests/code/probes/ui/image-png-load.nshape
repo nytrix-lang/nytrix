@@ -14,7 +14,7 @@ use core.math.parse.img as img
 use core.math.parse.img.png as png
 
 ;; Independent 2x2 RGBA PNG: red, half-alpha green, blue, transparent white.
-def path = "etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png"
+def path = "etc/assets/images/tests/ui-rgba.png"
 def data = file_read(path)
 assert(is_ok(data) && len(unwrap(data)) == 78, "file read preserves PNG bytes")
 def direct = png.decode(unwrap(data))

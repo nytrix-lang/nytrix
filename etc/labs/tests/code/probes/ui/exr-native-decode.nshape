@@ -13,7 +13,7 @@ use core.os
 use core.math.parse.img.exr as exr
 use core.math.parse.img as img
 
-def root = "etc/labs/tests/code/probes/ui/fixtures/"
+def root = "etc/assets/images/tests/"
 
 fn read_fixture(str name) str {
    def result = file_read(root + name)

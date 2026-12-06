@@ -12,7 +12,7 @@ use core.os.path as ospath
 use core.math.parse.img.jpeg as jpeg
 
 fn read_fixture(str name) any {
-   def res = os.file_read(ospath.resolve_repo_asset("etc/labs/tests/code/probes/ui/fixtures/" + name))
+   def res = os.file_read(ospath.resolve_repo_asset("etc/assets/images/tests/" + name))
    assert(is_ok(res), "read JPEG fixture: " + name)
    unwrap(res)
 }

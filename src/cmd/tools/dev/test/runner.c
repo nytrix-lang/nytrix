@@ -5706,8 +5706,10 @@ static uint64_t test_sig(const char *path, const char *bin,
     }
     uint64_t full_hash = file_content_hash(full);
     bin_hash = fnv1a_update(bin_hash, &full_hash, sizeof(full_hash));
-    /* Formatter fixtures execute both the C launcher and its Ny artifact.
-     * The compiler can remain byte-identical after a worker-only edit. */
+    /*
+     * Formatter fixtures execute both the C launcher and its Ny artifact.
+     * The compiler can remain byte-identical after a worker-only edit.
+     */
     const char *fmt = getenv("NYTRIX_TEST_FMT_BIN");
     uint64_t fmt_hash = file_content_hash(fmt);
     bin_hash = fnv1a_update(bin_hash, &fmt_hash, sizeof(fmt_hash));
@@ -8539,7 +8541,7 @@ int ny_test_main(int argc, char **argv) {
   size_t skipped_native_platform = 0;
   size_t skipped_ci = 0;
   size_t skipped_web_browser = 0;
-  size_t skipped_cmake_helper_sources = 0;
+  size_t skipped_helper_sources = 0;
   size_t skipped_optional_win64 = 0;
   size_t skipped_missing_tools = 0;
   char first_missing_tool[64] = {0};
@@ -8575,8 +8577,8 @@ int ny_test_main(int argc, char **argv) {
      * Browser fixtures belong to the dedicated web-test runner. Honour other
      * ci skip/optional probes only when explicitly requested; these require a
      * hosted display or device. Unmarked CPU-only probes remain in this suite.
-     * These are inputs to CMake artifact/expansion checks, rather than
-     * standalone programs. The full make test gate runs their CMake checks.
+     * These are inputs to dedicated checks or require generated benchmark
+     * data; they are not standalone probes for the default suite.
      */
     if (!loopback_bind_available &&
         (test_path_eq(p, "etc/labs/tests/lang/modules/http-server-request-reading.nshape") ||
@@ -8598,10 +8600,24 @@ int ny_test_main(int argc, char **argv) {
                test_path_eq(p, "etc/labs/tests/code/probes/ui/"
                          "wayland-file-drop-source.ny") ||
                /*
+                * Manual benchmarks and fixture generators require explicit
+                * inputs or overwrite checked-in/generated artifacts.
+                */
+               test_path_eq(p, "etc/labs/tests/code/probes/compiler/"
+                         "native-z3off-performance.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/probes/numeric/"
+                         "qfbv-z3-differential.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/probes/runtime/"
+                         "webp-bench-pillow.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/probes/runtime/"
+                         "webp-vp8-pillow-fixtures.ny") ||
+               test_path_eq(p, "etc/labs/tests/code/probes/runtime/"
+                         "webp-vp8-pillow.ny") ||
+               /*
                 * Manual glTF gallery tools; they need a model manifest.
                 */
-               test_path_in(p, "visual/")) {
-      skipped_cmake_helper_sources++;
+               test_path_in(p, "code/probes/ui/visual/")) {
+      skipped_helper_sources++;
       timings_push(&timings, p, 0, "Skipped", "skip");
     } else if ((missing_tool = test_missing_required_tool(p)) != NULL) {
       if (skipped_missing_tools++ == 0)
@@ -8704,9 +8720,9 @@ int ny_test_main(int argc, char **argv) {
     printf("%s[note]%s skipped %zu browser-only fixtures under "
            "etc/labs/tests/lang/interop/web (run via ./make web-test)\n",
            nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_web_browser);
-  if (skipped_cmake_helper_sources > 0)
-    printf("%s[note]%s skipped %zu CMake-only fixture sources\n",
-           nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_cmake_helper_sources);
+  if (skipped_helper_sources > 0)
+    printf("%s[note]%s skipped %zu standalone probe/helper sources\n",
+           nyt_clr(NYT_GRAY), nyt_clr(NYT_RESET), skipped_helper_sources);
   if (skipped_missing_tools > 0)
     printf("%s[note]%s skipped %zu fixtures whose required host tools are "
            "not installed (first missing: %s)\n",
