@@ -1,7 +1,11 @@
+;; Keywords: net tls tls13 rfc8446 handshake crypto
 ;; TLS 1.3 byte-level helpers: HKDF labels, nonce/record framing, ClientHello,
 ;; and bounded handshake-message reassembly. Socket orchestration is layered on top.
 ;; Handshake authentication uses the exact transcript; record sequence numbers and
 ;; traffic secrets belong to one session and are erased by tls13_close/error paths.
+;; References:
+;; - core.os.net
+;; - RFC 8446
 module core.os.net.tls13(tls13_hash_len, tls13_expand_label, tls13_derive_secret,
    tls13_nonce, tls13_encrypt_record, tls13_decrypt_record, tls13_client_hello,
    tls13_new_session, tls13_handshake_message, tls13_feed_bytes, tls13_zeroize,

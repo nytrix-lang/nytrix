@@ -1,5 +1,8 @@
 ;; Keywords: net gopher rfc1436 menu retrieval
 ;; Native Gopher TCP client and defensive menu parser.
+;; References:
+;; - core.os.net
+;; - RFC 1436
 module core.os.net.gopher(gopher_parse_menu, gopher_fetch, gopher_fetch_item,
    gopher_selector)
 use core

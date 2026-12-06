@@ -1,5 +1,8 @@
 ;; Keywords: net ftp rfc959 file-transfer passive
 ;; Minimal native RFC 959 control client with passive transfer support.
+;; References:
+;; - core.os.net
+;; - RFC 959
 module core.os.net.ftp(ftp_parse_reply, ftp_connect, ftp_command, ftp_login,
    ftp_starttls, ftp_pasv, ftp_active, ftp_port_argument, ftp_retr, ftp_stor, ftp_list, ftp_quit, ftp_close)
 use core

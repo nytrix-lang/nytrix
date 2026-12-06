@@ -1,4 +1,4 @@
-;; Deterministic parser mutation sweep for M4 native protocol codecs.
+;; Deterministic mutation tests for native network protocol parsers.
 ;; Every target receives every seed and each of the 10,000 mutations.
 use core
 use core.math.random (seed, rand)
@@ -105,5 +105,5 @@ fn _fuzz_target(str s) int {
       runs+=1
       i+=1
    }
-   print("fuzz_m4 completed "+to_str(runs)+" executions per parser target")
+   print("Network parser mutation sweep completed "+to_str(runs)+" executions per target")
 }

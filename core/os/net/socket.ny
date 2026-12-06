@@ -603,13 +603,11 @@ fn close_socket(int fd) int {
    return _net_close(fd)
 }
 
-;; ---------------------------------------------------------------------------
-;; M1: IPv6 literals, non-blocking connect, poll, TCP_NODELAY, UDP.
+;; IPv6 address handling, nonblocking connections, and UDP sockets.
 ;; References:
 ;; - RFC 4291 §2.2 (IPv6 text representation)
 ;; - RFC 8305 (Happy Eyeballs v2: interleave, 250 ms stagger, close losers)
 ;; - RFC 1122 §4.2.2.15 (TCP_NODELAY trade-off; enabled for handshakes)
-;; ---------------------------------------------------------------------------
 def SOCK_DGRAM = 2
 def IPPROTO_TCP = 6
 def TCP_NODELAY = 1

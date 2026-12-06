@@ -1,5 +1,8 @@
 ;; Keywords: net sftp rfc4254 file transfer packet codec
 ;; SFTP v3 packet framing and request/status codecs for an authenticated SSH channel.
+;; References:
+;; - core.os.net
+;; - core.os.net.ssh
 module core.os.net.sftp(sftp_parse_packet, sftp_init_packet, sftp_request_packet,
    sftp_open_request, sftp_read_request, sftp_write_request, sftp_close_request,
    sftp_parse_status, sftp_parse_handle, sftp_parse_data, sftp_string,

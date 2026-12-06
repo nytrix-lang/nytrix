@@ -1,11 +1,10 @@
 ;; Keywords: hash hkdf tls13 math crypto
 ;; HKDF (RFC 5869) and the TLS 1.3 HKDF-Expand-Label key schedule (RFC 8446 §7.1).
-;; Reference:
+;; References:
+;; - core.math.hash
 ;; - https://www.rfc-editor.org/rfc/rfc5869
 ;; - https://www.rfc-editor.org/rfc/rfc8446
 ;; - https://www.rfc-editor.org/rfc/rfc8448
-;; References:
-;; - core.math.hash
 module core.math.hash.hkdf(
    hkdf_hash_len, hkdf_extract, hkdf_expand, hkdf, hkdf_expand_label, tls13_derive_secret,
    hkdf_extract_sha256, hkdf_expand_sha256, hkdf_sha256,

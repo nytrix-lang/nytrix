@@ -111,13 +111,11 @@ fn twisted_edwards_scalar_mult(any k, any P, any a, any d, any p) any {
    print("✓ core.math.public_key.ecc.edwards self-test passed")
 }
 
-;; ---------------------------------------------------------------------------
 ;; RFC 8032 Ed25519 verification over edwards25519 (a = -1, d = -121665/121666).
 ;; Extended coordinates (X:Y:Z:T) avoid an inversion per point addition.
 ;; References:
 ;; - RFC 8032 §5.1.3 (encoding), §5.1.7 (verify), §7.1 (test vectors)
 ;; - RFC 8446 §4.2.3 (Ed25519 CertificateVerify)
-;; ---------------------------------------------------------------------------
 fn _ed_p() bigint {
    hex_to_bigint("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed")
 }

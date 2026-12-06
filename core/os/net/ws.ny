@@ -1,5 +1,8 @@
 ;; Keywords: net websocket rfc6455 framing upgrade
 ;; WebSocket HTTP/1.1 upgrade and strict frame codec.
+;; References:
+;; - core.os.net
+;; - RFC 6455
 module core.os.net.ws(ws_accept_value, ws_new_key, ws_upgrade_request, ws_verify_upgrade,
    ws_parse_frame, ws_encode_frame, ws_new_decoder, ws_accept_frame, ws_client_connect,
    ws_write_message, ws_read_frame, ws_ping, ws_pong, ws_close)

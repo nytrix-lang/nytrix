@@ -1,5 +1,7 @@
 ;; Keywords: net stream line tls text-protocol
 ;; Bounded CRLF line I/O adapter for TCP and established TLS 1.3 sessions.
+;; References:
+;; - core.os.net
 module core.os.net.line(netline_read, netline_write, netline_close)
 use core
 use core.str (find)

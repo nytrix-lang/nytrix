@@ -14,3 +14,5 @@ with the normal Nytrix executable, for example:
 The X.509 mutator also reads `x509_valid.pem` from the flat corpus directory.
 The DNS mutator reads its `.bin` packet seeds there. Do not move those seeds next
 to the scripts; preserve the corpus's flat layout.
+
+Run `protocols.ny` to exercise the combined network parser mutation sweep.

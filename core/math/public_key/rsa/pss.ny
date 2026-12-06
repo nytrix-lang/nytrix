@@ -1,11 +1,10 @@
 ;; Keywords: rsa pss signature pkcs1 math crypto
 ;; RSASSA-PSS verification (RFC 8017 §8.1, EMSA-PSS from §9.1).
 ;; TLS 1.3 requires PSS for handshake signatures (RFC 8446 §4.2.3).
-;; Reference:
-;; - https://www.rfc-editor.org/rfc/rfc8017
-;; - https://www.rfc-editor.org/rfc/rfc8446
 ;; References:
 ;; - core.math.public_key.rsa
+;; - https://www.rfc-editor.org/rfc/rfc8017
+;; - https://www.rfc-editor.org/rfc/rfc8446
 module core.math.public_key.rsa.pss(mgf1, emsa_pss_verify, rsa_pss_verify, pss_hash_len)
 use core
 use core.math.nt

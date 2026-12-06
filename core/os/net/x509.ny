@@ -1,7 +1,11 @@
+;; Keywords: net x509 rfc5280 der certificate pem
 ;; Strict DER reader and bounded X.509 v3 certificate decoder.
 ;; This module deliberately stores exact DER slices for names and TBS bytes.
 ;; Chain checks compare issuer/subject DER exactly, enforce CA/key-usage and time
 ;; constraints, then verify signatures; peer identity comes from SAN only.
+;; References:
+;; - core.os.net
+;; - RFC 5280
 module core.os.net.x509(x509_der_tlv, x509_parse_der, x509_match_host,
    x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots)
 use core

@@ -1,9 +1,12 @@
 ;; Keywords: net http2 h2 rfc9113 hpack rfc7541 frames flow-control client
 ;; Native HTTP/2 client: bounded frame codec, HPACK, stream/flow-control state machine and a TLS 1.3 driver.
-;; References: RFC 9113 (HTTP/2), RFC 7541 (HPACK).
 ;; HPACK state is connection-scoped; stream state and flow-control windows are
 ;; updated only after complete validated frames, with protocol errors terminating
 ;; the affected connection or stream as required by the frame layer.
+;; References:
+;; - core.os.net
+;; - RFC 9113 (HTTP/2)
+;; - RFC 7541 (HPACK)
 module core.os.net.h2(h2_frame_encode, h2_frame_parse, h2_settings_encode,
    h2_settings_parse, hpack_state_new, hpack_encode, hpack_decode,
    h2_connection_new, h2_client_preface, h2_request, h2_feed, h2_response,
@@ -108,7 +111,7 @@ fn _h2_sub(list b, int start, int end) list<int> {
    out
 }
 
-;; ---------------------------------------------------------------- frames
+;; Frames
 fn h2_frame_encode(int typ, int flags, int stream, list payload) list<int> {
    "Encode one HTTP/2 frame; empty list when a field is out of range."
    if typ < 0 || typ > 255 || flags < 0 || flags > 255 || stream < 0 || stream > H2_MAX_WINDOW { return [] }
@@ -166,7 +169,7 @@ fn h2_settings_parse(list payload) dict {
    {"ok": true, "error": NET_OK, "settings": values, "ids": ids}
 }
 
-;; ---------------------------------------------------------------- HPACK
+;; HPACK
 fn _hp_int_encode(int value, int prefix, int high) list<int> {
    def maxp = (1 << prefix) - 1
    if value < maxp { return [high | value] }
@@ -373,7 +376,7 @@ fn hpack_decode(dict st, list block, int max_list=65536) dict {
    {"ok": true, "error": NET_OK, "fields": fields, "state": st}
 }
 
-;; ---------------------------------------------------------------- connection
+;; Connection state
 fn h2_connection_new(int max_body=67108864, int max_header_list=65536, int initial_window=H2_DEFAULT_WINDOW) dict {
    "Client connection state. Feed server bytes with h2_feed; send every returned `out` byte list."
    {"role": "client", "enc": hpack_state_new(4096), "dec": hpack_state_new(4096),
@@ -1057,7 +1060,7 @@ fn h2_response(dict conn, int stream) dict {
       "overflow": bool(s["overflow"]), "state": s["state"]}
 }
 
-;; ---------------------------------------------------------------- driver
+;; TLS driver
 fn _h2_tls_send(int fd, dict session, list bytes) dict {
    mut s = session
    mut pos = 0

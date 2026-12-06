@@ -1,5 +1,8 @@
 ;; Keywords: net ldap rfc4511 ber directory bind
 ;; Strict definite-length LDAP BER message framing and simple-bind client.
+;; References:
+;; - core.os.net
+;; - RFC 4511
 module core.os.net.ldap(ldap_ber_tlv, ldap_parse_message, ldap_parse_result,
    ldap_parse_search_entry, ldap_bind_request, ldap_filter_encode, ldap_search_request,
    ldap_search_filter_request, ldap_connect, ldap_bind, ldap_search, ldap_search_filter,
