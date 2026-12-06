@@ -5,7 +5,7 @@ on:
   # Every push to a long-lived branch runs the full check gate on Ubuntu,
   # macOS, and Windows so the commit status reflects all three hosts.
   push:
-    branches: [main, next, dev]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
     inputs:
