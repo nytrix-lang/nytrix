@@ -9522,7 +9522,9 @@ static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
       return false;
   } else {
     int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
-    /* Address materialization can use RAX, R10 or R11. */
+    /*
+     * Address materialization can use RAX, R10 or R11.
+     */
     if (lhs <= 0 || lhs == 10 || lhs == 11)
       return true;
     if (!mach_resolve_mem_addr(e, &load->src0, &addr) ||
