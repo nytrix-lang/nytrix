@@ -24,6 +24,10 @@
  */
 #include "opt.h"
 #include <stdio.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include "code/backend/core/internal.h"
+#include "code/backend/mach/object.h"
+#endif
 
 extern bool nyr_packetize(nyr_func_t *f);
 
@@ -225,6 +229,221 @@ static int check_mismatched_stop_rejected(void) {
   return ok ? 0 : 1;
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+static bool check_shift_native(nyr_func_t *f, int64_t expected) {
+  ny_options opt;
+  ny_options_init(&opt);
+  opt.native_backend = NY_NATIVE_BACKEND_X86_64;
+  const nyr_target_request_t request = nyr_target_request_make(
+      opt.native_backend, opt.native_abi, opt.host_triple, opt.opt_size);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request) ||
+      !(target.caps & NY_NATIVE_CAP_MACH_AVX2))
+    return true;
+  char err[256] = {0};
+  nyr_mach_func_t mach = {0};
+  nyr_obj_buf_t code = {0};
+  nyr_x64_obj_symbol_def_t defs[2] = {0};
+  nyr_x64_obj_reloc_t relocs[2] = {0};
+  size_t def_count = 0, reloc_count = 0;
+  bool ok = nyr_mach_lower_nir(f, &mach, target.caps, err, sizeof(err)) &&
+            nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                                         &reloc_count, &mach, &target,
+                                         "shift_test", false, err, sizeof(err));
+  int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "shift_test") : -1;
+  ok = ok && symbol >= 0 && reloc_count == 0;
+  void *mapping = MAP_FAILED;
+  if (ok) {
+    mapping = nyr_opt_execmem_alloc(code.len);
+    ok = mapping != MAP_FAILED;
+  }
+  if (ok) {
+    memcpy(mapping, code.data, code.len);
+    ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+  }
+  int64_t got = 0;
+  if (ok) {
+    typedef int64_t (*fn_t)(void);
+    fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+    got = fn();
+    ok = got == expected;
+  }
+  if (!ok)
+    fprintf(stderr, "[packetize-shift-native] got=%lld expected=%lld %s\n",
+            (long long)got, (long long)expected, err);
+  if (mapping != MAP_FAILED)
+    nyr_opt_execmem_free(mapping, code.len);
+  nyr_obj_free(&code);
+  nyr_mach_func_free(&mach);
+  return ok;
+}
+#endif
+
+/*
+ * Exercise packet mismatch at every lane, short tails, and the offset guard.
+ * The result includes every array element as well as the final induction
+ * value so an incorrect speculative store cannot hide behind the index.
+ */
+static int check_shift(int initial, int lower, int mismatch, int destination_step,
+                       bool equal_continues, bool volatile_load,
+                       bool unsigned_values, bool swap_compare,
+                       bool strict_bound, bool extra_assume, bool pointer_iv,
+                       bool extended_index) {
+  enum { count = 32 };
+  int64_t reference[count];
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  nyr_opt_label(&f, 1);
+  int array = nyr_opt_emit_imm(&f, NYIR_ALLOCA, count * 8);
+  int one = nyr_opt_const(&f, 1);
+  int three = nyr_opt_const(&f, 3);
+  int64_t key_bits = unsigned_values ? INT64_MAX - 8 : 0;
+  int key = nyr_opt_const(&f, key_bits);
+  int sign = nyr_opt_const(&f, INT64_MIN);
+  int lower_value = nyr_opt_const(&f, lower * (pointer_iv ? 8 : 1));
+  int init = nyr_opt_const(&f, initial * (pointer_iv ? 8 : 1));
+  int step = nyr_opt_const(&f, pointer_iv ? 8 : 1);
+  int shift32 = nyr_opt_const(&f, 32);
+  if (pointer_iv) {
+    lower_value = nyr_opt_binop(&f, NYIR_ADD_I64, array, lower_value);
+    init = nyr_opt_binop(&f, NYIR_ADD_I64, array, init);
+  }
+  int offset = nyr_opt_const(&f, destination_step * 8);
+  int dest_base = nyr_opt_binop(&f, NYIR_ADD_I64, array, offset);
+  for (int i = 0; i < count; ++i) {
+    reference[i] = i == mismatch
+                       ? key_bits - (equal_continues ? 1 : 0)
+                   : equal_continues && i % 4 == 2 ? key_bits
+                   : unsigned_values
+                       ? (int64_t)((uint64_t)key_bits + (uint64_t)i + 1)
+                   : i % 5 == 0 ? INT64_MAX : i + 1;
+    int byte_offset = nyr_opt_const(&f, i * 8);
+    int address = nyr_opt_binop(&f, NYIR_ADD_I64, array, byte_offset);
+    int value = nyr_opt_const(&f, reference[i]);
+    nyr_opt_emit_abc(&f, NYIR_STORE_I64, address, -1, value);
+  }
+  nyr_opt_label(&f, 2);
+  size_t phi_at = f.len;
+  int iv = f.next_value;
+  nyr_opt_phi(&f, 1, init, 4, -1);
+  int bound = nyr_opt_cmp(&f, iv, lower_value,
+                          strict_bound ? NYIR_CMP_GT : NYIR_CMP_GE);
+  nyr_opt_br_if(&f, bound, 3);
+  nyr_opt_br(&f, 5);
+  nyr_opt_label(&f, 3);
+  int load_addr = iv;
+  if (!pointer_iv) {
+    int index = iv;
+    if (extended_index) {
+      index = nyr_opt_binop(&f, NYIR_SHL_I64, index, shift32);
+      index = nyr_opt_binop(&f, NYIR_SAR_I64, index, shift32);
+    }
+    int load_offset = nyr_opt_binop(&f, NYIR_SHL_I64, index, three);
+    load_addr = nyr_opt_binop(&f, NYIR_ADD_I64, array, load_offset);
+  }
+  int value = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, load_addr, -1, -1);
+  if (volatile_load) {
+    f.data[f.len - 1].flags |= NYIR_INST_F_MEM_VOLATILE;
+    f.data[f.len - 1].effects |= NYIR_EFFECT_VOLATILE;
+  }
+  if (extra_assume) {
+    nyr_opt_cmp(&f, value, value, NYIR_CMP_EQ);
+    f.data[f.len - 1].flags |= NYIR_INST_F_ASSUME;
+  }
+  int test_value = value, test_key = key;
+  if (unsigned_values) {
+    test_value = nyr_opt_binop(&f, NYIR_XOR_I64, value, sign);
+    test_key = nyr_opt_binop(&f, NYIR_XOR_I64, key, sign);
+  }
+  nyr_cmp_t stop_cmp = equal_continues ? NYIR_CMP_LT : NYIR_CMP_LE;
+  if (swap_compare)
+    stop_cmp = equal_continues ? NYIR_CMP_GT : NYIR_CMP_GE;
+  int stop = nyr_opt_cmp(&f, swap_compare ? test_key : test_value,
+                         swap_compare ? test_value : test_key, stop_cmp);
+  nyr_opt_br_if(&f, stop, 5);
+  nyr_opt_label(&f, 4);
+  int store_addr;
+  if (pointer_iv) {
+    store_addr = nyr_opt_binop(&f, NYIR_ADD_I64, iv, offset);
+  } else {
+    int index = iv, base = dest_base;
+    if (extended_index) {
+      index = nyr_opt_binop(&f, NYIR_ADD_I64, index, one);
+      index = nyr_opt_binop(&f, NYIR_SHL_I64, index, shift32);
+      index = nyr_opt_binop(&f, NYIR_SAR_I64, index, shift32);
+      base = array;
+    }
+    int store_offset = nyr_opt_binop(&f, NYIR_SHL_I64, index, three);
+    store_addr = nyr_opt_binop(&f, NYIR_ADD_I64, base, store_offset);
+  }
+  nyr_opt_emit_abc(&f, NYIR_STORE_I64, store_addr, -1, value);
+  int next = nyr_opt_binop(&f, NYIR_SUB_I64, iv, step);
+  nyr_opt_br(&f, 2);
+  f.data[phi_at].phi_incoming[1].value = next;
+  nyr_opt_label(&f, 5);
+  int hash = iv;
+  if (pointer_iv) {
+    int delta = nyr_opt_binop(&f, NYIR_SUB_I64, iv, array);
+    hash = nyr_opt_binop(&f, NYIR_SAR_I64, delta, three);
+  }
+  for (int i = 0; i < count; ++i) {
+    int byte_offset = nyr_opt_const(&f, i * 8);
+    int address = nyr_opt_binop(&f, NYIR_ADD_I64, array, byte_offset);
+    int read = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, address, -1, -1);
+    int weight = nyr_opt_const(&f, i + 1);
+    int weighted = nyr_opt_binop(&f, NYIR_MUL_I64, read, weight);
+    hash = nyr_opt_binop(&f, NYIR_ADD_I64, hash, weighted);
+  }
+  nyr_opt_ret(&f, hash);
+  int j = initial;
+  while ((strict_bound ? j > lower : j >= lower) &&
+         (unsigned_values
+              ? (equal_continues ? (uint64_t)reference[j] >= (uint64_t)key_bits
+                                 : (uint64_t)reference[j] > (uint64_t)key_bits)
+              : (equal_continues ? reference[j] >= key_bits
+                                 : reference[j] > key_bits))) {
+    reference[j + destination_step] = reference[j];
+    --j;
+  }
+  uint64_t expected_bits = (uint64_t)(int64_t)j;
+  for (int i = 0; i < count; ++i)
+    expected_bits += (uint64_t)reference[i] * (uint64_t)(i + 1);
+  int64_t expected = (int64_t)expected_bits;
+  char err[256] = {0};
+  nyr_eval_result_t before = {0}, after = {0};
+  bool ok = nyr_ir_verify(&f, err, sizeof(err)) &&
+            nyr_ir_eval(&f, NULL, 0, 100000, &before, err, sizeof(err)) &&
+            nyr_packetize(&f) && nyr_ir_verify(&f, err, sizeof(err)) &&
+            nyr_ir_eval(&f, NULL, 0, 100000, &after, err, sizeof(err));
+  int loads = 0, stores = 0, compares = 0;
+  for (size_t i = 0; i < f.len; ++i) {
+    loads += f.data[i].op == NYIR_VEC8_LOAD_I64;
+    stores += f.data[i].op == NYIR_VEC8_STORE_I64;
+    compares += f.data[i].op == NYIR_VEC8_CMP_I64;
+  }
+  bool rejected = volatile_load || extra_assume;
+  ok = ok && loads == (rejected ? 0 : 2) &&
+       stores == (rejected ? 0 : 2) && compares == (rejected ? 0 : 2) &&
+       before.result == expected && after.result == expected;
+#if defined(__linux__) && defined(__x86_64__)
+  if (ok && (initial == 31 || destination_step != 1 || volatile_load ||
+             (initial == 23 && (mismatch == -1 || mismatch == 3 ||
+                                mismatch == 7 || mismatch == 15 ||
+                                mismatch == 23))))
+    ok = check_shift_native(&f, expected);
+#endif
+  if (!ok)
+    fprintf(stderr, "[packetize-shift] j=%d mismatch=%d dest=%d before=%lld "
+                    "after=%lld expected=%lld vec=%d/%d/%d error=%s\n",
+            initial, mismatch, destination_step, (long long)before.result,
+            (long long)after.result, (long long)expected, loads, stores,
+            compares, err);
+  nyr_eval_result_free(&before);
+  nyr_eval_result_free(&after);
+  nyr_ir_func_free(&f);
+  return ok ? 0 : 1;
+}
+
 int main(void) {
   nyr_opt_setenv("NYTRIX_PACKETIZE", "1");
   int fail = 0;
@@ -242,6 +461,30 @@ int main(void) {
   fail |= check(0, 50);
   fail |= check_varying_stride_rejected();
   fail |= check_mismatched_stop_rejected();
+  for (int initial = 0; initial <= 24; ++initial)
+    for (int mismatch = -1; mismatch <= initial; ++mismatch)
+      fail |= check_shift(initial, 0, mismatch, 1, false, false, false, false,
+                          false, false, false, false);
+  for (int mismatch = -1; mismatch <= 23; ++mismatch)
+    fail |= check_shift(23, 5, mismatch, 1, true, false, false, false, false,
+                        false, false, false);
+  for (int mismatch = -1; mismatch <= 23; ++mismatch) {
+    fail |= check_shift(23, 0, mismatch, 1, false, false, true, false, false,
+                        false, false, false);
+    fail |= check_shift(23, 0, mismatch, 1, true, false, true, true, true,
+                        false, false, false);
+  }
+  fail |= check_shift(23, 0, 3, 2, false, false, false, false, false, false, false, false);
+  fail |= check_shift(23, -1, 0, 1, false, false, false, false, false, false, false, false);
+  fail |= check_shift(31, 0, 31, 1, false, false, false, false, false, false, false, false);
+  fail |= check_shift(23, 0, 3, 1, false, true, false, false, false, false, false, false);
+  fail |= check_shift(23, 0, 3, 1, false, false, false, false, false, true, false, false);
+  for (int mismatch = -1; mismatch <= 23; ++mismatch) {
+    fail |= check_shift(23, 0, mismatch, 1, false, false, false, false, false,
+                        false, true, false);
+    fail |= check_shift(23, 0, mismatch, 1, false, false, false, false, false,
+                        false, false, true);
+  }
   if (fail) {
     fputs("[packetize] FAIL\n", stderr);
     return 1;
