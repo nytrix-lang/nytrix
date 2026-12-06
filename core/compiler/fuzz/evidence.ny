@@ -7,6 +7,7 @@ use core.compiler.fuzz.grammar (fuzz_grammar_selftest)
 use core.os.net.fuzz.harness (net_fuzz_run_suite)
 
 fn evidence_run_all() dict {
+   "Runs the fuzz kernel, grammar, and network suites and writes combined evidence."
    def mode = to_str(env("NYTRIX_EVIDENCE_MODE"))
    def iters = mode == "fast" ? 8 : 64
    def kernel_ok = fuzz_kernel_selftest()

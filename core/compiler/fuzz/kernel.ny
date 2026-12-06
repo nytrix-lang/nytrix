@@ -18,6 +18,7 @@ use core.os (file_read, file_write, file_exists, is_dir, now_ms)
 use core.os.fs (make_dir, list_dir)
 
 fn fnv1a64(any data) int {
+   "Computes the FNV-1a 64-bit hash used to identify inputs and coverage edges."
    mut h = 0x811c9dc5
    mut i = 0
    if is_str(data) {
@@ -35,6 +36,7 @@ fn fnv1a64(any data) int {
 }
 
 fn ensure_dir_p(str dir) bool {
+   "Creates a directory and its parents when they do not already exist."
    if dir.len == 0 { return false }
    mut cur = ""
    mut parts = split(dir, "/")
@@ -54,6 +56,7 @@ fn ensure_dir_p(str dir) bool {
 }
 
 fn corpus_dir(str domain="net", str name="") str {
+   "Returns the persistent corpus path for a fuzz domain and target name."
    mut base = "build/fuzz/corpus/" + domain
    if name.len > 0 { base = base + "/" + name }
    _ = ensure_dir_p(base)
@@ -61,6 +64,7 @@ fn corpus_dir(str domain="net", str name="") str {
 }
 
 fn fuzz_target(str name, any handler, str grammar="raw", str corpus="", str domain="net") dict {
+   "Builds the target descriptor consumed by the fuzz execution engine."
    def cname = corpus.len > 0 ? corpus : name
    def cdir = corpus_dir(domain, cname)
    {
@@ -96,6 +100,7 @@ fn _input_id(any data) str {
 }
 
 fn corpus_save(str dir, any data, str prefix="id_") str {
+   "Persists an input under a content-derived corpus filename."
    _ = ensure_dir_p(dir)
    def hex = _input_id(data)
    def path = dir + "/" + prefix + slice(hex, 0, 16, 1) + ".seed"
@@ -107,6 +112,7 @@ fn corpus_save(str dir, any data, str prefix="id_") str {
 }
 
 fn corpus_load(str dir, list defaults=[]) list<dict> {
+   "Loads unique corpus files and appends any supplied default seeds."
    mut out = []
    mut seen = {}
    mut i = 0
@@ -143,6 +149,7 @@ fn corpus_load(str dir, list defaults=[]) list<dict> {
 }
 
 fn coverage_map(int buckets=65536) dict {
+   "Creates a bounded edge-coverage map with zeroed counters."
    def sz = buckets > 64 ? buckets : 64
    {
       "buckets": sz,
@@ -154,6 +161,7 @@ fn coverage_map(int buckets=65536) dict {
 }
 
 fn coverage_edge_from_bytes(any data, int prev_loc=0) list<int> {
+   "Maps input bytes and a previous location to a deterministic edge ID."
    def h = fnv1a64(data)
    def cur = (h ^ (h >> 17)) & 65535
    def edge = (cur ^ prev_loc) & 65535
@@ -161,6 +169,7 @@ fn coverage_edge_from_bytes(any data, int prev_loc=0) list<int> {
 }
 
 fn coverage_record(dict cov, int edge_id, any data="") dict {
+   "Records one edge hit and the associated input hash in a coverage map."
    def sz = int(cov.get("buckets", 65536))
    def b = (edge_id & 0x7fffffff) % (sz > 0 ? sz : 65536)
    def k = to_str(b)
@@ -182,6 +191,7 @@ fn coverage_record(dict cov, int edge_id, any data="") dict {
 }
 
 fn coverage_summary(dict cov) dict {
+   "Summarizes unique edges, total hits, and nonempty coverage buckets."
    def sz = int(cov.get("buckets", 65536))
    def uniq = int(cov.get("unique_edges", 0))
    def hits = int(cov.get("total_hits", 0))
@@ -195,6 +205,7 @@ fn coverage_summary(dict cov) dict {
 }
 
 fn crash_dedup(list crashes, str target, str signature, any input_data) list {
+   "Deduplicates crashes by target and signature while retaining the shortest input."
    def sig_key = target + ":" + signature
    mut i = 0
    while i < crashes.len {
@@ -283,6 +294,7 @@ fn _run_target_loop(dict target, dict opts, dict cov, list crashes) dict {
 }
 
 fn run_nightly(list targets, dict opts={}) dict {
+   "Runs all targets with deterministic mutations and optional evidence output."
    def t0 = now_ms()
    seed(int(opts.get("seed", 0x6e797431)))
    mut cov = coverage_map(int(opts.get("buckets", 65536)))
@@ -326,6 +338,7 @@ fn run_nightly(list targets, dict opts={}) dict {
 }
 
 fn run_pr(list targets, list changed_files=[], dict opts={}) dict {
+   "Runs the pull request fuzz profile and records changed-file count."
    mut pr_opts = opts
    if !pr_opts.has("iters") { pr_opts["iters"] = 64 }
    if !pr_opts.has("evidence") { pr_opts["evidence"] = false }
@@ -373,6 +386,7 @@ fn _oracle_hit(any oracle_fn, any x) int {
 }
 
 fn reduce_parallel(any oracle_fn, any input_data, int jobs=8) dict {
+   "Minimizes an input while preserving an oracle result across worker slots."
    def orig_len = input_data.len
    if _oracle_hit(oracle_fn, input_data) == 0 {
       return {"ok": false, "reduced": input_data, "orig_len": orig_len, "final_len": orig_len, "steps": 0, "jobs": jobs}
@@ -438,6 +452,7 @@ fn reduce_parallel(any oracle_fn, any input_data, int jobs=8) dict {
 }
 
 fn emit_evidence(str domain, dict stats, str out_path="") dict {
+   "Writes machine-readable fuzz statistics beneath the evidence directory."
    _ = ensure_dir_p("build/fuzz/evidence")
    def path = out_path.len > 0 ? out_path : ("build/fuzz/evidence/" + domain + ".json")
    def payload = {
@@ -455,6 +470,7 @@ fn emit_evidence(str domain, dict stats, str out_path="") dict {
 }
 
 fn fuzz_kernel_selftest() bool {
+   "Checks corpus persistence, coverage, crash deduplication, and reduction."
    def cdir = corpus_dir("selftest", "kernel")
    assert(is_dir(cdir), "corpus_dir creates target folder")
    def sp = corpus_save(cdir, "hello-seed")
