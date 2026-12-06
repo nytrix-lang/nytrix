@@ -30,6 +30,9 @@ if response["ok"] { print(response["status"], response["body"]) }
 
 The explicit `transport: "h2"` route uses the native TLS 1.3 client with ALPN
 `h2`, certificate verification, HPACK, bounded frames, and stream flow control.
+Server-certificate validation checks the hostname, chain, validity period,
+`serverAuth` EKU when EKU is present, and `digitalSignature` when leaf KeyUsage
+is present.
 It requires an HTTPS URL and returns `transport: "native-h2"` and
 `protocol: "HTTP/2"` on success. A rejected or failed request has `ok: false`
 and an `error_code` when the transport reports one. Raw HTTP/1.x response

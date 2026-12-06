@@ -344,6 +344,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
       def value = _x_tlv(b,q,ext["next"],4)
       if !value["ok"] || value["next"] != ext["next"] { return {"ok":false} }
       def known = _x_oid(b,oid,"551d13") || _x_oid(b,oid,"551d0f") || _x_oid(b,oid,"551d11") || _x_oid(b,oid,"551d0e")
+      || _x_oid(b,oid,"551d25")
       if critical && !known { return {"ok":false} }
       if _x_oid(b,oid,"551d13") {
          def bc = _x_tlv(b,value["off"],value["next"],48)
@@ -374,7 +375,25 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
          def ku = _x_tlv(b,value["off"],value["next"],3)
          if !ku["ok"] || ku["len"] < 2 { return {"ok":false} }
          cert["has_key_usage"]=true
+         cert["digital_signature"]=((_xbyte(b,ku["off"]+1) >> 7) & 1) == 1
          cert["key_cert_sign"]=((_xbyte(b,ku["off"]+1) >> 2) & 1) == 1
+      }
+      if _x_oid(b,oid,"551d25") {
+         def eku = _x_tlv(b,value["off"],value["next"],48)
+         if !eku["ok"] || eku["next"] != value["next"] || eku["len"] == 0 { return {"ok":false} }
+         mut q=eku["off"]
+         mut server_auth=false
+         mut any_eku=false
+         while q<eku["next"] {
+            def purpose=x509_der_tlv(b,q,eku["next"])
+            if !_x_oid_canonical(b,purpose) { return {"ok":false} }
+            if _x_oid(b,purpose,"2b06010505070301") { server_auth=true }
+            if _x_oid(b,purpose,"551d2500") { any_eku=true }
+            q=purpose["next"]
+         }
+         cert["extended_key_usage_present"]=true
+         cert["server_auth"]=server_auth
+         cert["any_extended_key_usage"]=any_eku
       }
       if _x_oid(b,oid,"551d11") {
          def names = _x_tlv(b,value["off"],value["next"],48)
@@ -483,6 +502,8 @@ fn x509_parse_der(any der) dict {
       "sig_alg":sig_alg,"sig":_x_copy(der,bit["off"]+1,bit["len"]-1),"pubkey_alg":pk["alg"],
       "pubkey":pk,"not_before":valid["not_before"],"not_after":valid["not_after"],
       "is_ca":false,"path_len":-1,"has_key_usage":false,"key_cert_sign":false,
+      "digital_signature":false,"extended_key_usage_present":false,"server_auth":false,
+      "any_extended_key_usage":false,
       "san_present":false,"san_dns":[],"san_ip":[]}
    if ext_wrapper["ok"] { cert = _x_extensions(der,ext_wrapper,cert) }
    if !cert["ok"] { return {"ok":false,"error":NET_EBADRESP} }
@@ -615,14 +636,21 @@ fn _x_same_public_key(dict a, dict b) bool {
    _x_list_equal(a["point"],b["point"])
 }
 
-fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0) dict {
+fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str purpose="any") dict {
    if chain.len == 0 || chain.len > X509_MAX_CHAIN { return {"ok":false,"error":NET_EINVAL} }
+   if purpose!="any" && purpose!="tls_server" { return {"ok":false,"error":NET_EINVAL} }
    if now == 0 { now = wallclock.unix() }
    mut i = 0
    while i < chain.len {
       def c = chain.get(i)
       if !c["ok"] || now < c["not_before"] || now > c["not_after"] { return {"ok":false,"error":NET_EPROTO} }
       if i == 0 && !x509_match_host(c,host) { return {"ok":false,"error":NET_EPROTO} }
+      if purpose=="tls_server" &&
+      ((i == 0 && bool(c.get("has_key_usage",false)) && !bool(c.get("digital_signature",false))) ||
+         (bool(c.get("extended_key_usage_present",false)) &&
+            !bool(c.get("server_auth",false)) && !bool(c.get("any_extended_key_usage",false)))) {
+         return {"ok":false,"error":NET_EPROTO}
+      }
       if i + 1 < chain.len {
          def parent = chain.get(i+1)
          if !_x_list_equal(c["issuer"],parent["subject"]) { return {"ok":false,"error":NET_EPROTO} }
@@ -633,10 +661,13 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0) dic
          mut trusted=false
          while r<roots.len {
             def root=roots.get(r)
-            if _x_list_equal(c["der"],root["der"]) && root["is_ca"] && now>=root["not_before"] && now<=root["not_after"] { trusted=true }
+            if _x_list_equal(c["der"],root["der"]) && root["is_ca"] &&
+            (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
+            now>=root["not_before"] && now<=root["not_after"] { trusted=true }
             ;; Cross-signed certificates can represent a trusted anchor when
             ;; the system store has the same subject and public key.
             if !trusted && _x_list_equal(c["subject"],root["subject"]) && root["is_ca"] &&
+            (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] &&
             (root["path_len"]<0 || chain.len-2<=root["path_len"]) &&
             _x_same_public_key(c["pubkey"],root["pubkey"]) { trusted=true }
