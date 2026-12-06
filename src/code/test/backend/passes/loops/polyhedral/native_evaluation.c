@@ -91,13 +91,14 @@ static int collect_cases(const char *dir) {
     snprintf(test->source, sizeof(test->source), "%s", path);
     char *slash = strrchr(path, '/');
     size_t parent_len = slash ? (size_t)(slash - path) : 0;
-    if (!parent_len || parent_len + sizeof("/driver.c") > sizeof(test->driver)) {
+    if (!parent_len ||
+        parent_len > sizeof(test->driver) - sizeof("/driver.c")) {
       fprintf(stderr, "cannot find evaluation driver for %s\n", path);
       closedir(stream);
       return -1;
     }
     memcpy(test->driver, path, parent_len);
-    strcpy(test->driver + parent_len, "/driver.c");
+    memcpy(test->driver + parent_len, "/driver.c", sizeof("/driver.c"));
   }
   closedir(stream);
   return 0;
