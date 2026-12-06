@@ -3025,7 +3025,12 @@ bool nyr_tv_smt_equiv(const nyr_func_t *before, const nyr_func_t *after,
 
   if (nyr_has_cfg_or_phi(before) || nyr_has_cfg_or_phi(after)) {
 #ifndef NYTRIX_HAS_Z3
-    return nyr_tv_equiv_straightline(before, after, 2048, err, err_len);
+    /*
+     * A finite sample cannot certify equivalence over all 64-bit inputs.
+     * The pass checkpoint owns a separate bounded differential fallback.
+     * Keep this SMT proof interface inconclusive when Z3 is disabled.
+     */
+    return false;
 #else
     /*
      * `to_ieee_bv` leaves a NaN's payload unspecified. Until return-type and
@@ -3096,7 +3101,11 @@ bool nyr_tv_smt_equiv(const nyr_func_t *before, const nyr_func_t *after,
   }
 
 #ifndef NYTRIX_HAS_Z3
-  return nyr_tv_equiv_straightline(before, after, 64, err, err_len);
+  /*
+   * The caller can run its explicit trial-based TV fallback.  Returning
+   * success here would misrepresent sampled agreement as an SMT proof.
+   */
+  return false;
 #else
   /*
    * Same NaN-payload discipline as the CFG path: `to_ieee_bv` leaves a NaN's

@@ -4654,8 +4654,17 @@ hm_refinement_guard_entry(ny_hm_state_t *hm, ny_hm_env_list *env, expr_t *test,
 static expr_t *hm_module_expr_root_ident(expr_t *e) {
   if (!e)
     return NULL;
-  while (e && e->kind == NY_E_MEMBER)
-    e = e->as.member.target;
+  while (e) {
+    if (e->kind == NY_E_MEMBER) {
+      e = e->as.member.target;
+      continue;
+    }
+    if (e->kind == NY_E_SPLICE) {
+      e = e->as.splice.expr;
+      continue;
+    }
+    break;
+  }
   return (e && e->kind == NY_E_IDENT) ? e : NULL;
 }
 
@@ -8081,6 +8090,38 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
     if (sig) {
       stmt_t *stmt = sig->stmt_t;
       if (stmt && stmt->kind == NY_S_FUNC) {
+        /*
+         * Imported/module-qualified functions may have a compiler signature
+         * but no indexed HM scheme.  Keep their implicit binders at the call
+         * boundary too, or the erased leading binder is checked as an
+         * ordinary argument (e.g. `Vec<int, 8>` against `int`).
+         */
+        if (!target && args)
+          hm_fill_implicit_binders(hm, env, stmt, args, tok, self_name);
+        hm_index_map_t call_indices = {0};
+        if (!target && args) {
+          size_t implicit_count = 0;
+          while (implicit_count < stmt->as.fn.params.len &&
+                 stmt->as.fn.params.data[implicit_count].implicit)
+            implicit_count++;
+          for (size_t k = 0; k < implicit_count && k < args->len; ++k) {
+            const char *binder = stmt->as.fn.params.data[k].name;
+            expr_t *value = args->data[k].val;
+            char literal[64];
+            const char *replacement = NULL;
+            if (value && value->kind == NY_E_LITERAL &&
+                value->as.literal.kind == NY_LIT_INT) {
+              snprintf(literal, sizeof(literal), "%lld",
+                       (long long)value->as.literal.as.i);
+              replacement = literal;
+            } else if (value && value->kind == NY_E_IDENT &&
+                       value->as.ident.name) {
+              replacement = value->as.ident.name;
+            }
+            if (binder && replacement)
+              (void)hm_index_map_put(&call_indices, binder, replacement);
+          }
+        }
         size_t offset = target ? 1u : 0u;
         ny_param_list *params = &stmt->as.fn.params;
         if (target && params->len > 0) {
@@ -8097,19 +8138,23 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
               hm, env, args->data[i].val, self_name,
               allow_dynamic_literal_args);
           if (param < params->len && params->data[param].type) {
+            char *instantiated = call_indices.len
+                                     ? hm_index_subst(params->data[param].type,
+                                                      &call_indices)
+                                     : NULL;
+            const char *param_text = instantiated ? instantiated
+                                                  : params->data[param].type;
             ny_hm_type_t *param_ty =
-                hm_parse_type_name(hm, params->data[param].type, self_name);
-            if (!hm_type_is_refined_instance(hm, arg_t,
-                                             params->data[param].type))
+                hm_parse_type_name(hm, param_text, self_name);
+            if (!hm_type_is_refined_instance(hm, arg_t, param_text))
               hm_check_indexed_initializer(
-                  hm, params->data[param].type, args->data[i].val,
+                  hm, param_text, args->data[i].val,
                   args->data[i].val ? args->data[i].val->tok : tok);
-            if (!hm_expr_has_refinement_type(hm, env, params->data[param].type,
+            if (!hm_expr_has_refinement_type(hm, env, param_text,
                                              args->data[i].val) &&
-                !hm_type_is_refined_instance(hm, arg_t,
-                                             params->data[param].type))
+                !hm_type_is_refined_instance(hm, arg_t, param_text))
               hm_check_refinement_initializer(
-                  hm, params->data[param].type, args->data[i].val,
+                  hm, param_text, args->data[i].val,
                   args->data[i].val ? args->data[i].val->tok : tok);
             hm_check_refinement_return(
                 hm, param_ty, arg_t, args->data[i].val,
@@ -8117,6 +8162,7 @@ static ny_hm_type_t *hm_call_named(ny_hm_state_t *hm, ny_hm_env_list *env,
             hm_unify(hm, param_ty, arg_t,
                      args->data[i].val ? args->data[i].val->tok : tok,
                      "function argument");
+            free(instantiated);
           }
         }
       } else {
@@ -8579,10 +8625,20 @@ static ny_hm_type_t *hm_try_checked_fin_call(ny_hm_state_t *hm,
     return NULL;
   if (hm->ctx && hm->ctx->cg) {
     fun_sig *sig = lookup_use_module_fun(hm->ctx->cg, leaf, 2);
-    ny_hm_scheme_t *scheme =
-        sig && sig->name ? hm_find_scheme(hm, sig->name) : NULL;
-    if (!sig || !scheme || !scheme->stmt ||
-        !ny_is_stdlib_tok(scheme->stmt->tok))
+    /*
+     * A bare `use core` places the stdlib function in the HM environment but
+     * does not necessarily create a module-use alias for lookup_use_module_fun.
+     * Resolve the already-inferred scheme as a fallback; the source-token
+     * guard below still prevents treating a user shadow as the builtin.
+     */
+    ny_hm_scheme_t *scheme = sig && sig->name ? hm_find_scheme(hm, sig->name)
+                                               : NULL;
+    if (!scheme)
+      scheme = hm_find_scheme(hm, callee->as.ident.name);
+    if (!scheme)
+      scheme = hm_find_scheme(hm, leaf);
+    stmt_t *builtin_stmt = scheme ? scheme->stmt : sig ? sig->stmt_t : NULL;
+    if (!builtin_stmt || !ny_is_stdlib_tok(builtin_stmt->tok))
       return NULL;
   } else {
     return NULL;

@@ -211,10 +211,10 @@ fn set(any obj=8, any key=nil, any val=nil) any {
    "Creates an empty/capacity set with set()/set(cap), a set from a list with
    set(list), or stores val with obj.set(key, val)."
    if key == nil && val == nil {
-      if is_int(obj) { return _set_new(obj) }
+      if is_int(obj) { return new_set(obj) }
       if is_list(obj) || is_tuple(obj) {
          def int capacity = obj.len * 2 + 8
-         mut s = _set_new(capacity)
+         mut s = new_set(capacity)
          mut i = 0
          while i < obj.len {
             s = _set_add(s, obj[i])
@@ -1256,10 +1256,13 @@ fn _core_bytes_like_len(any x) int {
 
 @returns_owned
 fn _core_bytes_like_to_list_len(any x, int n) list<int> {
-   mut out = []
+   ;; The result length is known exactly. Fill a typed list in place instead
+   ;; of crossing the generic `append(any, any)` boundary for each byte.
+   if n <= 0 { return [] }
+   mut list<int> out = list(n)
    mut i = 0
    while i < n {
-      out = append(out, load8(x, i) & 255)
+      out[i] = load8(x, i) & 255
       i += 1
    }
    out
@@ -1288,16 +1291,22 @@ fn _core_hex_nibble(int c) int {
 fn _core_unhex(str hex) list<int> {
    def n = _core_bytes_like_len(hex)
    if n <= 0 { return [] }
-   mut out = []
+   ;; Hex decoding also has a fixed result size; indexed writes keep the
+   ;; byte accumulator's list element type explicit in instrumented builds.
+   def count = (n + 1) / 2
+   mut list<int> out = list(count)
    mut i = 0
+   mut j = 0
    if (n % 2) == 1 {
-      out = append(out, _core_hex_nibble(load8(hex, 0)))
+      out[j] = _core_hex_nibble(load8(hex, 0))
       i = 1
+      j += 1
    }
    while i < n {
       def hi, lo = _core_hex_nibble(load8(hex, i)), _core_hex_nibble(load8(hex, i + 1))
-      out = append(out, (hi << 4) | lo)
+      out[j] = (hi << 4) | lo
       i += 2
+      j += 1
    }
    out
 }

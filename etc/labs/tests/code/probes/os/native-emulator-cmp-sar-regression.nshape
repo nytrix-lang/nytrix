@@ -1,0 +1,56 @@
+shape native_emulator_cmp_sar_regression {
+  family "probe-suite"
+  generator "deterministic"
+  features ["ny", "os", "dis", "emulator"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.big as big
+use core.os.dis.symbolic as sym
+
+;; 1. x86-32 CMP r/m32, r32 (0x39) operand order + INC preserving CF
+def o1 = sym.unicorn_open("x86", "32")
+assert(o1.get("ok", false), "open x86-32")
+mut e1 = sym.unicorn_mem_map(o1.get("engine", dict()), 4096, 4096).get("engine", dict())
+;; cmp eax, ebx (7 - 8 -> CF=1); je +5 (not taken); mov eax, 99; inc eax (CF preserved)
+e1 = sym.unicorn_mem_write(e1, 4096, [0x39, 0xD8, 0x74, 0x05, 0xB8, 99, 0, 0, 0, 0x40]).get("engine", dict())
+e1 = sym.unicorn_reg_write_u64(e1, "eax", 7).get("engine", dict())
+e1 = sym.unicorn_reg_write_u64(e1, "ebx", 8).get("engine", dict())
+def r1 = sym.unicorn_emu_start(e1, 4096, 4106, 0, 32)
+assert(r1.get("ok", false), "x32 cmp+inc ok")
+assert(int(sym.unicorn_reg_read_u64(r1.get("engine", dict()), "eax").get("value", -1)) == 100, "x32 eax=100")
+assert(r1.get("state", dict()).get("flags", dict()).get("cf", false) == true, "x32 cmp 7-8 sets CF and inc preserves CF")
+
+;; 2. x86-32 CMP r/m32, r32 (0x39) + SETL + CMOVL
+def o2 = sym.unicorn_open("x86", "32")
+mut e2 = sym.unicorn_mem_map(o2.get("engine", dict()), 4096, 4096).get("engine", dict())
+;; cmp eax, ebx (5 < 10); setl cl; cmovl eax, edx
+e2 = sym.unicorn_mem_write(e2, 4096, [0x39, 0xD8, 0x0F, 0x9C, 0xC1, 0x0F, 0x4C, 0xC2]).get("engine", dict())
+e2 = sym.unicorn_reg_write_u64(e2, "eax", 5).get("engine", dict())
+e2 = sym.unicorn_reg_write_u64(e2, "ebx", 10).get("engine", dict())
+e2 = sym.unicorn_reg_write_u64(e2, "ecx", 0).get("engine", dict())
+e2 = sym.unicorn_reg_write_u64(e2, "edx", 0x1234).get("engine", dict())
+def r2 = sym.unicorn_emu_start(e2, 4096, 4104, 0, 32)
+assert(r2.get("ok", false), "x32 setl+cmovl ok")
+assert(int(sym.unicorn_reg_read_u64(r2.get("engine", dict()), "eax").get("value", -1)) == 0x1234, "x32 cmovl taken")
+assert(int(sym.unicorn_reg_read_u64(r2.get("engine", dict()), "ecx").get("value", -1)) == 1, "x32 setl=1")
+
+;; 3. x86-64 full 64-bit unsigned register read/write + SAR RAX, 4
+def o3 = sym.unicorn_open("x86_64", "64")
+mut e3 = sym.unicorn_mem_map(o3.get("engine", dict()), 4096, 4096).get("engine", dict())
+e3 = sym.unicorn_mem_write(e3, 4096, [0x48, 0xC1, 0xF8, 0x04]).get("engine", dict())
+e3 = sym.unicorn_reg_write_u64(e3, "rax", big.bigint_from_str("9223372036854775808")).get("engine", dict())
+def r3 = sym.unicorn_emu_start(e3, 4096, 4100, 0, 16)
+assert(r3.get("ok", false), "x64 sar ok")
+def rax_out = sym.unicorn_reg_read_u64(r3.get("engine", dict()), "rax").get("value", 0)
+assert(to_str(rax_out) == "17870283321406128128", "x64 sar 0x8000000000000000 >> 4 == 0xf800000000000000")
+
+;; 4. Unsupported opcodes fail closed across all 4 ISAs
+assert(!sym.unicorn_run([0x0F, 0x0B], dict(), {"arch": "x86_64", "mode": "64", "base": 4096}).get("ok", true), "x64 ud2 rejected")
+assert(!sym.unicorn_run([0x0F, 0x0B], dict(), {"arch": "x86", "mode": "32", "base": 4096}).get("ok", true), "x32 ud2 rejected")
+assert(!sym.unicorn_run([0, 0, 0, 0], dict(), {"arch": "aarch64", "mode": "arm", "base": 4096}).get("ok", true), "aa64 udf rejected")
+assert(!sym.unicorn_run([0, 0, 0, 0], dict(), {"arch": "riscv32", "mode": "riscv32", "base": 4096}).get("ok", true), "rv32 illegal rejected")
+print("NATIVE_EMULATOR_CMP_SAR_REGRESSION_OK")
+NY
+}

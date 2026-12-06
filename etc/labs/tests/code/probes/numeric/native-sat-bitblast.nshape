@@ -1,0 +1,125 @@
+shape native_sat_bitblast {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as sat
+use core.math.smt as smt
+use core.math.nt as nt
+
+def original = sat.sat_solver_new(2)
+def first = sat.sat_solver_add_clause(original, [1])
+def second = sat.sat_solver_add_clause(first, [-1])
+assert(sat.sat_solver_clause_count(original) == 0, "adding clauses preserves earlier solvers")
+assert(sat.sat_solver_clause_count(first) == 1, "the first solver keeps its own clause list")
+assert(to_str(sat.sat_solver_check(first).get("status", "")) == "sat", "one unit clause is satisfiable")
+assert(to_str(sat.sat_solver_check(second).get("status", "")) == "unsat", "opposing units conflict")
+def bad_tautology = sat.sat_solver_add_clause(original, [1, -1, 3])
+assert(!bad_tautology.get("ok", true), "a tautology still validates all literals")
+
+mut backtrack = sat.sat_solver_new(2)
+backtrack = sat.sat_solver_add_clause(backtrack, [-1, 2])
+backtrack = sat.sat_solver_add_clause(backtrack, [-1, -2])
+def backtracked = sat.sat_solver_check(backtrack)
+assert(to_str(backtracked.get("status", "")) == "sat" && sat.sat_solver_value(backtracked, 1) == -1,
+   "a conflicting positive branch leaves the negative branch's assignments intact")
+assert(sat.sat_solver_clause_count(backtrack) == 2, "learned clauses stay private to the search")
+def unconstrained = sat.sat_solver_check(sat.sat_solver_new(2), 0)
+assert(to_str(unconstrained.get("status", "")) == "sat" && sat.sat_solver_value(unconstrained, 2) == -1,
+   "unused variables receive a default model value without consuming decisions")
+
+def eight = smt.expr_bv_const(4, 8)
+def seven = smt.expr_bv_const(4, 7)
+def minus_one = smt.expr_bv_const(4, -1)
+def bool_atom_a=smt.expr_bool_var("bool_atom_a")
+def bool_atom_b=smt.expr_bool_var("bool_atom_b")
+def bool_atom_result=sat.sat_solver_check_qfbv([smt.expr_bool_or(bool_atom_a,bool_atom_b)])
+def bool_atom_model=bool_atom_result.get("model",dict())
+assert(to_str(bool_atom_result.get("status",""))=="sat"&&
+   (int(bool_atom_model.get("bool_atom_a",0))==1||
+    int(bool_atom_model.get("bool_atom_b",0))==1),
+   "the QF_BV Boolean model satisfies its disjunction")
+def division_power_x=smt.expr_bv_var("division_power_x",64)
+def division_power_equiv=smt.expr_bool_not(smt.expr_eq(
+   smt.expr_udiv(division_power_x,smt.expr_bv_const(64,8)),
+   smt.expr_lshr(division_power_x,smt.expr_bv_const(64,3))))
+assert(to_str(sat.sat_solver_check_qfbv([division_power_equiv]).get("status",""))=="unsat",
+   "unsigned division by a power of two bit-blasts as logical shift")
+def remainder_power_equiv=smt.expr_bool_not(smt.expr_eq(
+   smt.expr_urem(division_power_x,smt.expr_bv_const(64,8)),
+   smt.expr_and(division_power_x,smt.expr_bv_const(64,7))))
+assert(to_str(sat.sat_solver_check_qfbv([remainder_power_equiv]).get("status",""))=="unsat",
+   "unsigned remainder by a power of two equals the low-bit mask")
+def nonnegative_power_guard=smt.expr_sge(division_power_x,smt.expr_bv_const(64,0))
+def signed_division_power_equiv=smt.expr_bool_not(smt.expr_eq(
+   smt.expr_sdiv(division_power_x,smt.expr_bv_const(64,8)),
+   smt.expr_ashr(division_power_x,smt.expr_bv_const(64,3))))
+assert(to_str(sat.sat_solver_check_qfbv([nonnegative_power_guard,
+   signed_division_power_equiv]).get("status",""))=="unsat",
+   "nonnegative signed division by a power of two equals arithmetic shift")
+assert(to_str(sat.sat_solver_check_qfbv([smt.expr_ult(eight, seven)]).get("status", "")) == "unsat",
+   "the most significant differing bit controls unsigned comparison")
+assert(to_str(sat.sat_solver_check_qfbv([smt.expr_slt(eight, minus_one)]).get("status", "")) == "sat",
+   "signed comparison orders the lower bits correctly when both operands are negative")
+def ranged = smt.expr_bv_var("ranged", 32)
+def lower = smt.expr_uge(ranged, smt.expr_bv_const(32, 10))
+def upper = smt.expr_ule(ranged, smt.expr_bv_const(32, 12))
+def range_result = sat.sat_solver_check_qfbv([lower, upper])
+assert(to_str(range_result.get("status", "")) == "sat", "the unsigned interval is satisfiable")
+def range_value = nt.Z(range_result.get("model", dict()).get("ranged", 0))
+assert(nt.bigint_cmp(range_value, nt.Z(10)) >= 0 && nt.bigint_cmp(range_value, nt.Z(12)) <= 0,
+   "the model respects both unsigned bounds")
+
+def low = smt.expr_bv_var("low", 4)
+def concat = smt.expr_concat(smt.expr_bv_const(4, 10), low)
+def concat_fixed = smt.expr_eq(concat, smt.expr_bv_const(8, 166))
+def low_fixed = smt.expr_eq(low, smt.expr_bv_const(4, 6))
+def concat_result = sat.sat_solver_check_qfbv([concat_fixed, low_fixed])
+assert(to_str(concat_result.get("status", "")) == "sat", "concatenation preserves the cached variable width")
+assert(nt.Z(concat_result.get("model", dict()).get("low", 0)) == nt.Z(6),
+   "the model keeps the original low operand")
+def concat_conflict = smt.expr_eq(low, smt.expr_bv_const(4, 7))
+assert(to_str(sat.sat_solver_check_qfbv([concat_fixed, concat_conflict]).get("status", "")) == "unsat",
+   "contradictory constraints on the reused operand are detected")
+
+def extended_source = smt.expr_bv_var("extended_source", 4)
+def extended_source_fixed = smt.expr_eq(extended_source, smt.expr_bv_const(4, 9))
+def zero_extended = smt.expr_zero_extend(extended_source, 4)
+def zero_extend_sat = sat.sat_solver_check_qfbv([
+   extended_source_fixed, smt.expr_eq(zero_extended, smt.expr_bv_const(8, 9))])
+assert(to_str(zero_extend_sat.get("status", "")) == "sat" &&
+   nt.Z(zero_extend_sat.get("model", dict()).get("extended_source", 0)) == nt.Z(9),
+   "zero extension encodes added high bits as a valid false SAT literal")
+assert(to_str(sat.sat_solver_check_qfbv([
+   extended_source_fixed, smt.expr_eq(zero_extended, smt.expr_bv_const(8, 249))]).get("status", "")) == "unsat",
+   "zero-extended high bits must remain zero in contradictory constraints")
+def sign_extended = smt.expr_sign_extend(extended_source, 4)
+assert(to_str(sat.sat_solver_check_qfbv([
+   extended_source_fixed, smt.expr_eq(sign_extended, smt.expr_bv_const(8, 249))]).get("status", "")) == "sat",
+   "sign extension continues to repeat the source sign bit")
+def extracted_source = smt.expr_bv_var("extracted_source", 8)
+def extracted_source_fixed = smt.expr_eq(extracted_source, smt.expr_bv_const(8, 171))
+def extracted_slice = smt.expr_extract(extracted_source, 5, 2)
+assert(to_str(sat.sat_solver_check_qfbv([
+   extracted_source_fixed, smt.expr_eq(extracted_slice, smt.expr_bv_const(4, 10))]).get("status", "")) == "sat",
+   "extracting bit slices preserves the original SAT literal indices")
+assert(to_str(sat.sat_solver_check_qfbv([
+   extracted_source_fixed, smt.expr_eq(extracted_slice, smt.expr_bv_const(4, 11))]).get("status", "")) == "unsat",
+   "inconsistent extracted bit slices are rejected")
+
+def x = smt.expr_bv_var("x", 12)
+def y = smt.expr_bv_var("y", 12)
+def x_fixed = smt.expr_eq(x, smt.expr_bv_const(12, 731))
+def y_fixed = smt.expr_eq(y, smt.expr_bv_const(12, 19))
+def product = smt.expr_mul(x, y)
+def correct_product = smt.expr_eq(product, smt.expr_bv_const(12, 1601))
+def incorrect_product = smt.expr_eq(product, smt.expr_bv_const(12, 1602))
+def product_result = sat.sat_solver_check_qfbv([x_fixed, y_fixed, correct_product])
+assert(to_str(product_result.get("status", "")) == "sat", "12-bit multiplication wraps modulo 4096")
+assert(nt.Z(product_result.get("model", dict()).get("x", 0)) == nt.Z(731), "the product model preserves x")
+assert(to_str(sat.sat_solver_check_qfbv([x_fixed, y_fixed, incorrect_product]).get("status", "")) == "unsat",
+   "a wrong product is unsatisfiable")
+NY
+}

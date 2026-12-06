@@ -5,7 +5,7 @@ shape unicorn_mem_read_rejects_negative_size {
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
-use core.os.dis.symbolic (unicorn_mem_map, unicorn_mem_read)
+use core.os.dis.symbolic (unicorn_open, unicorn_mem_map, unicorn_mem_read)
 
 def result = unicorn_mem_read(1, 0, -1)
 assert(!result.get("ok", true), "negative size is rejected")
@@ -13,6 +13,16 @@ assert(result.get("reason", "") == "invalid_size", "reports invalid size")
 def mapping = unicorn_mem_map(1, 0, -1)
 assert(!mapping.get("ok", true), "negative map size is rejected")
 assert(mapping.get("reason", "") == "invalid_size", "reports invalid map size")
+def opened = unicorn_open()
+assert(opened.get("ok", false), "native engine opens for range validation")
+def overflowing = unicorn_mem_map(opened.get("engine", dict()), int(0x7ffffffffffffffe), 4)
+assert(!overflowing.get("ok", true), "address range overflow is rejected")
+assert(overflowing.get("reason", "") == "invalid_address_range", "reports overflowing address range")
+def negative_address = unicorn_mem_map(opened.get("engine", dict()), -1, 4)
+assert(!negative_address.get("ok", true), "negative memory addresses are rejected")
+assert(negative_address.get("reason", "") == "invalid_address_range", "reports invalid memory address")
+def overflowing_read = unicorn_mem_read(opened.get("engine", dict()), int(0x7ffffffffffffffe), 4)
+assert(!overflowing_read.get("ok", true), "read range overflow is rejected before memory access")
 0
 NY
 }

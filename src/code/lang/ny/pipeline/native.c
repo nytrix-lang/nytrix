@@ -136,6 +136,71 @@ static void ny_pipeline_load_link(const char *library, void *ctx) {
   (void)ny_jit_load_library(library);
 }
 
+/*
+ * A native image is keyed by the complete bundled core source as well as the
+ * user source. Bundled stdlib #link directives (e.g. optional libcrypto)
+ * may be visited even when the native image uses no external symbols. They
+ * must not by themselves prohibit a verified pre-parse cache hit. User and
+ * local-module #link/#include directives, however, must always run through
+ * parsing and their ordinary library-loading path. The parser tags bundled
+ * standard-library AST nodes, including descendants, with STDLIB.
+ */
+static bool ny_pipeline_has_user_links(const stmt_t *stmt,
+                                       const ny_options *options) {
+  if (!stmt)
+    return false;
+  switch (stmt->kind) {
+  case NY_S_INCLUDE:
+    return stmt->as.inc.lib && stmt->as.inc.lib[0] &&
+           !(stmt->tok.module_features & NY_MODULE_FEATURE_STDLIB);
+  case NY_S_LINK:
+    return stmt->as.link.lib && stmt->as.link.lib[0] &&
+           !(stmt->tok.module_features & NY_MODULE_FEATURE_STDLIB);
+  case NY_S_MODULE:
+    for (size_t i = 0; i < stmt->as.module.body.len; ++i)
+      if (ny_pipeline_has_user_links(stmt->as.module.body.data[i], options))
+        return true;
+    return false;
+  case NY_S_BLOCK:
+    for (size_t i = 0; i < stmt->as.block.body.len; ++i)
+      if (ny_pipeline_has_user_links(stmt->as.block.body.data[i], options))
+        return true;
+    return false;
+  case NY_S_IF: {
+    bool selected = false;
+    if (ny_pipeline_has_user_links(stmt->as.iff.init, options))
+      return true;
+    if (stmt->as.iff.test && stmt->as.iff.test->kind == NY_E_COMPTIME &&
+        nyr_target_eval_bool(options, stmt->as.iff.test, &selected))
+      return ny_pipeline_has_user_links(
+          selected ? stmt->as.iff.conseq : stmt->as.iff.alt, options);
+    return ny_pipeline_has_user_links(stmt->as.iff.conseq, options) ||
+           ny_pipeline_has_user_links(stmt->as.iff.alt, options);
+  }
+  case NY_S_WHILE:
+    return ny_pipeline_has_user_links(stmt->as.whl.init, options) ||
+           ny_pipeline_has_user_links(stmt->as.whl.body, options) ||
+           ny_pipeline_has_user_links(stmt->as.whl.update, options);
+  case NY_S_FOR:
+    return ny_pipeline_has_user_links(stmt->as.fr.init, options) ||
+           ny_pipeline_has_user_links(stmt->as.fr.body, options) ||
+           ny_pipeline_has_user_links(stmt->as.fr.update, options);
+  case NY_S_TRY:
+    return ny_pipeline_has_user_links(stmt->as.tr.body, options) ||
+           ny_pipeline_has_user_links(stmt->as.tr.handler, options);
+  case NY_S_DEFER:
+    return ny_pipeline_has_user_links(stmt->as.de.body, options);
+  case NY_S_MATCH:
+    for (size_t i = 0; i < stmt->as.match.arms.len; ++i)
+      if (ny_pipeline_has_user_links(stmt->as.match.arms.data[i].conseq,
+                                     options))
+        return true;
+    return ny_pipeline_has_user_links(stmt->as.match.default_conseq, options);
+  default:
+    return false;
+  }
+}
+
 bool ny_pipeline_load_jit_links(const program_t *program,
                                 const ny_options *options) {
   bool needs_links = options->link_libs.len != 0;
@@ -144,7 +209,12 @@ bool ny_pipeline_load_jit_links(const program_t *program,
   ny_pipeline_visit_program_links_for_options(program, options,
                                               ny_pipeline_load_link,
                                               &needs_links);
-  return needs_links;
+  if (options->link_libs.len)
+    return true;
+  for (size_t i = 0; program && i < program->body.len; ++i)
+    if (ny_pipeline_has_user_links(program->body.data[i], options))
+      return true;
+  return false;
 }
 
 bool ny_pipeline_jit_compile(const program_t *program,
@@ -185,6 +255,11 @@ bool ny_pipeline_jit_compile(const program_t *program,
    */
   bool load_before_parse = !needs_links && !ny_diag_warning_total_count() &&
                            !ny_diag_error_total_count();
+  if (ny_env_enabled("NYTRIX_TRACE_CACHE"))
+    fprintf(stderr,
+            "native image preparse eligible=%d links=%d warnings=%d errors=%d\n",
+            (int)load_before_parse, (int)needs_links,
+            ny_diag_warning_total_count(), ny_diag_error_total_count());
   bool ok = nyr_jit_compile(&module, options, cache_path, load_before_parse,
                             image, err, err_len);
   free(cache_path);

@@ -1,0 +1,40 @@
+shape h2_large_response {
+  family "code/probes/net"
+  generator "regression"
+  features ["ny", "http2", "flow-control", "large-response"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net.h2 (h2_connection_new, h2_request, h2_feed, h2_response, h2_settings_encode, h2_frame_encode, hpack_state_new, hpack_encode)
+
+mut conn = h2_connection_new(100000,65536,1048576)
+def req = h2_request(conn, "GET", "example.com", "/large")
+assert(req["ok"],"open response stream")
+conn = req["conn"]
+def head = hpack_encode(hpack_state_new(), [[":status","200"],["content-length","90000"]])
+def first = h2_feed(conn, h2_settings_encode([]) + h2_frame_encode(1,4,1,head["block"]))
+assert(first["ok"],"read status headers")
+conn = first["conn"]
+mut payload = []
+mut j = 0
+while j < 4096 { payload=payload.append(120) j += 1 }
+mut sent = 0
+while sent < 90000 {
+   mut fragment = payload
+   if 90000 - sent < payload.len {
+      fragment = []
+      mut k = 0
+      while k < 90000 - sent { fragment = fragment.append(120) k += 1 }
+   }
+   def ending = sent + fragment.len == 90000
+   def frame = h2_frame_encode(0,ending ? 1 : 0,1,fragment)
+   def fed = h2_feed(conn,frame)
+   assert(fed["ok"],"large DATA frames accepted")
+   conn = fed["conn"]
+   sent += fragment.len
+}
+def resp = h2_response(conn,1)
+assert(resp["ended"] && resp["body"].len == 90000,"assembled 90KB response")
+NY
+}

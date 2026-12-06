@@ -57,6 +57,20 @@ interactive execution, and [Browser](browser.md) for browser capabilities.
 | UI, audio, and networking | Host capabilities differ between native and browser routes. | [UI](ui.md), [Networking](networking.md), [Browser](browser.md) |
 | Audio decoders | Native: WAV, AIFF/AIFC, AU, FLAC/Ogg FLAC, Ogg Vorbis, CELT-only Opus (5-20 ms), MP1/MP2/MP3. SILK and hybrid Opus need optional libsndfile; AAC, WMA, AMR, Speex are unsupported. `NY_SNDFILE_DISABLE=1` forces the native route. | `core/os/sound/res.ny` |
 
+## Native analysis tools
+
+Use `core.math.smt` for native SAT and SMT, including the supported
+quantifier-free bit-vector operations. Update imports from
+`core.math.sat` and `core.math.smt_native` to `core.math.smt`.
+Check solver outcomes before using a model. Unsupported or malformed input
+does not establish satisfiability.
+
+`core.os.dis` provides the decompiler and symbolic-analysis facade. The native
+emulator implements a tested subset of x86, AArch64, and RV32 instructions and
+emulator APIs. See the header of `core.os.dis.symbolic` for instruction and API
+coverage. Unsupported instructions return an error. The focused acceptance
+build ran without linking Z3, Unicorn, or libcrypto into the compiler tools.
+
 ## Evaluate a project
 
 1. List its required targets, ABI signatures, host services, and language features.

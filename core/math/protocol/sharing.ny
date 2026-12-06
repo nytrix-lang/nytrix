@@ -606,16 +606,49 @@ fn _sss_ascii_hex_bytes(any x, int byte_count) bool {
    true
 }
 
-fn _sss_smt_hex_byte(any ctx, any solver, str name) any {
-   def b = smt.z3_int_const(ctx, name)
-   def digit = smt.z3_mk_and(ctx, [smt.z3_int_ge(ctx, b, smt.z3_int_val(ctx, 48)), smt.z3_int_le(ctx, b, smt.z3_int_val(ctx, 57))])
-   def alpha = smt.z3_mk_and(ctx, [smt.z3_int_ge(ctx, b, smt.z3_int_val(ctx, 65)), smt.z3_int_le(ctx, b, smt.z3_int_val(ctx, 70))])
-   smt.z3_solver_assert(ctx, solver, smt.z3_mk_or(ctx, [digit, alpha]))
+fn _sss_ascii_hex_coeff_search(list shares,int degree,any p,
+   list<bigint> coefficients,int index,list<int> digits) any {
+   if index>degree {
+      return _sss_shares_match(shares,coefficients,p)?
+      [coefficients[0],coefficients]:nil
+   }
+   mut digit_index=0
+   while digit_index<digits.len {
+      mut list<bigint> candidate=[]
+      mut copy_index=0
+      while copy_index<coefficients.len {
+         candidate=candidate.append(coefficients[copy_index])
+         copy_index+=1
+      }
+      candidate=candidate.append(Z(digits[digit_index]))
+      def found=_sss_ascii_hex_coeff_search(shares,degree,p,candidate,
+         index+1,digits)
+      if found!=nil { return found }
+      digit_index+=1
+   }
+   nil
+}
+
+fn _sss_ascii_hex_single_byte_recover(list shares,int degree,any p) any {
+   if degree<0||degree>4 { return nil }
+   mut digits=[]
+   mut c=48
+   while c<=57 { digits=digits.append(c) c+=1 }
+   c=65
+   while c<=70 { digits=digits.append(c) c+=1 }
+   _sss_ascii_hex_coeff_search(shares,degree,p,[],0,digits)
+}
+
+fn _sss_native_hex_byte(any ctx, any solver, str name) any {
+   def b = smt.int_const(ctx, name)
+   def digit = smt.mk_and(ctx, [smt.int_ge(ctx, b, smt.int_val(ctx, 48)), smt.int_le(ctx, b, smt.int_val(ctx, 57))])
+   def alpha = smt.mk_and(ctx, [smt.int_ge(ctx, b, smt.int_val(ctx, 65)), smt.int_le(ctx, b, smt.int_val(ctx, 70))])
+   smt.solver_assert(ctx, solver, smt.mk_or(ctx, [digit, alpha]))
    b
 }
 
-fn _sss_ascii_hex_affine_smt_recover(list shares, list part, list kernel, int degree, any p, int byte_count) any {
-   if kernel.len == 0 || !smt.z3_available() { return nil }
+fn _sss_ascii_hex_affine_native_recover(list shares, list part, list kernel, int degree, any p, int byte_count) any {
+   if kernel.len == 0 { return nil }
    mut selected = nil
    mut ki = 0
    while ki < kernel.len && selected == nil {
@@ -623,7 +656,7 @@ fn _sss_ascii_hex_affine_smt_recover(list shares, list part, list kernel, int de
       ki += 1
    }
    if selected == nil { return nil }
-   _sss_trace("affine-smt:start", {"degree": degree, "kernel": kernel.len})
+   _sss_trace("affine-native:start", {"degree": degree, "kernel": kernel.len})
    def inv_top = inverse_mod(selected[degree], p)
    mut g = []
    mut base = []
@@ -637,29 +670,24 @@ fn _sss_ascii_hex_affine_smt_recover(list shares, list part, list kernel, int de
       base = base.append(mod(part[i] - part[degree] * g[i], p))
       i += 1
    }
-   smt.z3_global_timeout_ms(30000)
-   def ctx = smt.z3_ctx_new()
-   if !ctx { return nil }
-   def solver = smt.z3_solver_new(ctx)
-   if !solver {
-      smt.z3_ctx_del(ctx)
-      return nil
-   }
+   def ctx = smt.ctx_native()
+   def solver = smt.solver_new(ctx)
+   if !solver { return nil }
    mut t_terms = []
    mut pow = Z(1)
    mut k = 0
    while k < byte_count {
-      def b = _sss_smt_hex_byte(ctx, solver, "t_" + to_str(k))
-      t_terms = t_terms.append(smt.z3_int_mul(ctx, [b, smt.z3_int_val(ctx, pow)]))
+      def b = _sss_native_hex_byte(ctx, solver, "t_" + to_str(k))
+      t_terms = t_terms.append(smt.int_mul(ctx, [b, smt.int_val(ctx, pow)]))
       pow *= Z(256)
       k += 1
    }
-   def t = smt.z3_int_add(ctx, t_terms)
+   def t = smt.int_add(ctx, t_terms)
    def lo = _sss_ascii_hex_fill(byte_count, 48)
    def hi = _sss_ascii_hex_fill(byte_count, 70)
    _sss_trace("affine-smt:bounds", {"lo": lo, "hi": hi})
-   smt.z3_solver_assert(ctx, solver, smt.z3_int_ge(ctx, t, smt.z3_int_val(ctx, lo)))
-   smt.z3_solver_assert(ctx, solver, smt.z3_int_le(ctx, t, smt.z3_int_val(ctx, hi)))
+   smt.solver_assert(ctx, solver, smt.int_ge(ctx, t, smt.int_val(ctx, lo)))
+   smt.solver_assert(ctx, solver, smt.int_le(ctx, t, smt.int_val(ctx, hi)))
    mut coeffs = []
    i = 0
    while i <= degree {
@@ -667,48 +695,49 @@ fn _sss_ascii_hex_affine_smt_recover(list shares, list part, list kernel, int de
       pow = Z(1)
       k = 0
       while k < byte_count {
-         def b = _sss_smt_hex_byte(ctx, solver, "c" + to_str(i) + "_" + to_str(k))
-         c_terms = c_terms.append(smt.z3_int_mul(ctx, [b, smt.z3_int_val(ctx, pow)]))
+         def b = _sss_native_hex_byte(ctx, solver, "c" + to_str(i) + "_" + to_str(k))
+         c_terms = c_terms.append(smt.int_mul(ctx, [b, smt.int_val(ctx, pow)]))
          pow *= Z(256)
          k += 1
       }
-      def c = smt.z3_int_add(ctx, c_terms)
+      def c = smt.int_add(ctx, c_terms)
       coeffs = coeffs.append(c)
-      smt.z3_solver_assert(ctx, solver, smt.z3_int_ge(ctx, c, smt.z3_int_val(ctx, lo)))
-      smt.z3_solver_assert(ctx, solver, smt.z3_int_le(ctx, c, smt.z3_int_val(ctx, hi)))
-      def wrap = smt.z3_int_const(ctx, "w" + to_str(i))
+      smt.solver_assert(ctx, solver, smt.int_ge(ctx, c, smt.int_val(ctx, lo)))
+      smt.solver_assert(ctx, solver, smt.int_le(ctx, c, smt.int_val(ctx, hi)))
+      def wrap = smt.int_const(ctx, "w" + to_str(i))
       def wrap_min = bigint_div(Z(base[i]) + Z(g[i]) * lo - hi, p) - Z(1)
       def wrap_max = bigint_div(Z(base[i]) + Z(g[i]) * hi - lo, p) + Z(1)
       if i == 0 { _sss_trace("affine-smt:wrap0", {"min": wrap_min, "max": wrap_max}) }
-      smt.z3_solver_assert(ctx, solver, smt.z3_int_ge(ctx, wrap, smt.z3_int_val(ctx, wrap_min)))
-      smt.z3_solver_assert(ctx, solver, smt.z3_int_le(ctx, wrap, smt.z3_int_val(ctx, wrap_max)))
-      def rhs = smt.z3_int_sub(ctx, [
-            smt.z3_int_add(ctx, [smt.z3_int_val(ctx, base[i]), smt.z3_int_mul(ctx, [smt.z3_int_val(ctx, g[i]), t])]),
-            smt.z3_int_mul(ctx, [smt.z3_int_val(ctx, p), wrap])
+      smt.solver_assert(ctx, solver, smt.int_ge(ctx, wrap, smt.int_val(ctx, wrap_min)))
+      smt.solver_assert(ctx, solver, smt.int_le(ctx, wrap, smt.int_val(ctx, wrap_max)))
+      def rhs = smt.int_sub(ctx, [
+            smt.int_add(ctx, [smt.int_val(ctx, base[i]), smt.int_mul(ctx, [smt.int_val(ctx, g[i]), t])]),
+            smt.int_mul(ctx, [smt.int_val(ctx, p), wrap])
          ])
-      smt.z3_solver_assert(ctx, solver, smt.z3_eq(ctx, c, rhs))
+      smt.solver_assert(ctx, solver, smt.mk_eq(ctx, c, rhs))
       i += 1
    }
-   if !smt.z3_solver_check(ctx, solver) {
-      _sss_trace("ascii-affine-smt:miss", {"reason": "unsat-or-timeout"})
-      smt.z3_solver_del(ctx, solver)
-      smt.z3_ctx_del(ctx)
+   def native_solver_result=smt.solver_check_result(ctx,solver)
+   if native_solver_result!=smt.SAT {
+      _sss_trace("ascii-affine-native:miss", {"reason": "unsat-or-timeout"})
+      smt.solver_del(ctx, solver)
+      smt.ctx_del(ctx)
       return nil
    }
    mut out = []
    i = 0
    while i <= degree {
-      def v = smt.z3_model_eval_u64(ctx, solver, coeffs[i])
+      def v = smt.model_eval_int(ctx, solver, coeffs[i])
       if v == nil {
-         smt.z3_solver_del(ctx, solver)
-         smt.z3_ctx_del(ctx)
+         smt.solver_del(ctx, solver)
+         smt.ctx_del(ctx)
          return nil
       }
       out = out.append(Z(v))
       i += 1
    }
-   smt.z3_solver_del(ctx, solver)
-   smt.z3_ctx_del(ctx)
+   smt.solver_del(ctx, solver)
+   smt.ctx_del(ctx)
    _sss_shares_match(shares, out, p) ? [out[0], out] : nil
 }
 
@@ -938,7 +967,13 @@ fn shamir_recover_ascii_hex_coeffs(list shares, number prime, int degree, int by
    "Recover Shamir coefficients when every coefficient is an uppercase ASCII hex byte string.
    Returns [secret, coeffs] or nil. This models random bytes encoded as uppercase ASCII hex."
    _sss_trace("ascii:start", {"shares": shares.len, "degree": degree, "byte_count": byte_count})
-   def p = Z(prime)
+   ;; A `number` group parameter reaches generic bigint conversion boxed on
+   ;; this API boundary. Preserve native bigint inputs and explicitly unbox
+   ;; ordinary integer field primes before constructing the bigint.
+   def p = is_bigint(prime) ? Z(prime) : Z(int(prime))
+   if byte_count==1&&degree>=0&&degree<=4 {
+      return _sss_ascii_hex_single_byte_recover(shares,degree,p)
+   }
    mut mat = []
    mut rhs = []
    mut i = 0
@@ -949,10 +984,8 @@ fn shamir_recover_ascii_hex_coeffs(list shares, number prime, int degree, int by
    }
    def affine = _sss_linear_affine_basis(mat, rhs, p)
    def part = affine[0]
-   if _sss_env_enabled("NY_SHAMIR_SMT") {
-      def affine_smt = _sss_ascii_hex_affine_smt_recover(shares, part, affine[1], degree, p, byte_count)
-      if affine_smt != nil { return affine_smt }
-   }
+   def affine_native = _sss_ascii_hex_affine_native_recover(shares, part, affine[1], degree, p, byte_count)
+   if affine_native != nil { return affine_native }
    if _sss_env_enabled("NY_SHAMIR_CVP") {
       def free_cols = _sss_free_columns(degree, affine[2])
       def hom = _sss_full_homogeneous_lattice(affine[1], free_cols, degree, p)
@@ -1035,5 +1068,18 @@ fn shamir_recover_ascii_hex_coeffs(list shares, number prime, int degree, int by
    fn next_a(number a) number { a + Z(1) }
    def rec = deterministic_coefficients_recover(Z(101), 3, Z(7), next_a, Z(2), Z(51))
    assert(rec == Z(5), "deterministic coefficients recover")
+   def ascii_shares=[[Z(1),Z(198)],[Z(2),Z(208)]]
+   def ascii_recovered=shamir_recover_ascii_hex_coeffs(ascii_shares,257,2,1)
+   assert(is_list(ascii_recovered)&&ascii_recovered.len==2,
+      "native bounded ASCII-hex solver returns secret and coefficients")
+   def ascii_coeffs=ascii_recovered[1]
+   assert(ascii_coeffs.len==3&&_sss_shares_match(ascii_shares,ascii_coeffs,Z(257)),
+      "native bounded ASCII-hex model reproduces the observed shares")
+   mut ascii_index=0
+   while ascii_index<ascii_coeffs.len {
+      assert(_sss_ascii_hex_bytes(ascii_coeffs[ascii_index],1),
+         "native bounded solver keeps each coefficient in the hex alphabet")
+      ascii_index+=1
+   }
    print("✓ core.math.protocol.sharing self-test passed")
 }

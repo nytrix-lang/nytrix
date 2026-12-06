@@ -463,19 +463,11 @@ static inline int rt_map_oracle_check(uintptr_t p, size_t n) {
     if (lo2 >= cnt || p <= r->end || e >= g_rt_oracle_snapshot[lo2].start)
       return 0;
     /*
-     * A gap between snapshot ranges proves "unmapped" only while every later
-     * mapping is recorded in the extra table.  Once that table is full, heap
-     * growth and new mappings (the allocator's own typed lists among them)
-     * land in these gaps unrecorded, so the answer must be left to a real
-     * probe.  Trusting the gap made every list created after the table filled
-     * read as a plain integer.
+     * Glibc brk/mmap growth and unregistered C allocations can land inside
+     * an interior gap between snapshot ranges even before g_rt_oracle_full is
+     * set. Leave interior gaps unknown so the caller verifies with a real probe.
      */
-    if (atomic_load_explicit(&g_rt_oracle_full, memory_order_relaxed))
-      return 0;
-    uintptr_t gap_prev = p - r->end;
-    uintptr_t gap_next = g_rt_oracle_snapshot[lo2].start - e;
-    if (gap_prev > gap && gap_next > gap)
-      return -1;
+    return 0;
   }
   return 0;
 }

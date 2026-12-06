@@ -1,0 +1,389 @@
+shape rev-quic-protection {
+  suite "native"
+  family "network"
+  generator "deterministic"
+  features [quic rfc9001 aead header-protection ack]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_hex)
+use core.os.net (quic_initial_keys, quic_protect_initial,
+   quic_unprotect_initial, quic_derive_packet_keys, quic_protect_packet,
+   quic_unprotect_packet, quic_parse_long_header, quic_datagram_split, quic_crypto_frame_encode,
+   quic_retry_validate, quic_retry_packet, quic_retry_token_issue,
+   quic_retry_token_validate, quic_transport_parameters_parse,
+   quic_crypto_frame_parse, quic_stream_frame_encode, quic_stream_frame_parse,
+   quic_varint_encode_bytes, quic_varint_decode_bytes, quic_ack_encode,
+   quic_ack_parse, quic_recovery_new, quic_recovery_track,
+   quic_recovery_ack, quic_recovery_expired, quic_stream_store,
+   quic_tls_client_finished_packet, quic_tls_client_state_new, quic_tls_accept_retry,
+   quic_tls_accept_server_hello,
+   quic_client_initial, quic_server_initial_gate,
+   quic_stream_read, h3_qpack_encode_headers, h3_qpack_decode_headers,
+   h3_encode_frame, h3_response_new, h3_response_feed)
+use core.math.bin (bytes_to_str)
+use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key)
+use core.os.net.quic (quic_crypto_frames_parse, quic_crypto_reassemble)
+use core.os.net.quic (quic_tls_udp_handshake, quic_tls_accept_handshake_packet)
+use core.os.net.socket (udp_socket, close_socket)
+
+fn _test_cat(list a,list b) list<int> {
+   mut out=a
+   mut i=0
+   while i<b.len { out=out.append(int(b[i])&255) i+=1 }
+   out
+}
+
+def list<int> cid = "8394c8f03e515708".unhex
+def dict keys = quic_initial_keys(cid)
+assert(keys.get("ok",false),"derive client Initial keys")
+assert(bytes_to_hex(keys.get("secret",[])) == "c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea", "RFC 9001 client secret")
+assert(bytes_to_hex(keys.get("key",[])) == "1f369613dd76d5467730efcbe3b1a22d", "RFC 9001 client key")
+assert(bytes_to_hex(keys.get("iv",[])) == "fa044b2f42a3fd3b46fb255c", "RFC 9001 client IV")
+def server_initial_keys=quic_initial_keys(cid,true)
+assert(bytes_to_hex(server_initial_keys.get("key",[]))=="cf3a5331653c364c88f0f379b6067e37"&&
+   bytes_to_hex(server_initial_keys.get("iv",[]))=="0ac1493ca1905853b0bba03e"&&
+   bytes_to_hex(server_initial_keys.get("hp",[]))=="c206b8d9b9f0f37644430b490eeaa314",
+   "RFC 9001 server Initial keys")
+def server_initial_packet="cf000000010008f067a5502a4262b5004075c0d95a482cd0991cd25b0aac406a5816b6394100f37a1c69797554780bb38cc5a99f5ede4cf73c3ec2493a1839b3dbcba3f6ea46c5b7684df3548e7ddeb9c3bf9c73cc3f3bded74b562bfb19fb84022f8ef4cdd93795d77d06edbb7aaf2f58891850abbdca3d20398c276456cbc42158407dd074ee".unhex
+def server_initial_open=quic_unprotect_initial(cid,server_initial_packet,true)
+assert(server_initial_open.get("ok",false)&&
+   int(server_initial_open.get("packet_number",-1))==1&&
+   bytes_to_hex(server_initial_open.get("plaintext",[]))=="02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf73988cfc79825df566dc5430b9a045a1200130100002e00330024001d00209d3c940d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00020304",
+   "RFC 9001 protected server Initial decrypts")
+
+def list<int> plaintext = [1,2,3,4,5,6,7,8,9,10]
+def dict protected = quic_protect_initial(cid,[1,2,3],7,plaintext)
+def dict opened = quic_unprotect_initial(cid,protected.get("packet",[]))
+def list<int> opened_plaintext = opened.get("plaintext",[])
+assert(protected.get("ok",false) && opened.get("ok",false), "protect and authenticate Initial")
+assert(int(opened.get("packet_number",-1)) == 7 && opened_plaintext == plaintext, "Initial packet round trip")
+def dict long_header = quic_parse_long_header(protected.get("packet",[]))
+assert(long_header.get("ok",false) && int(long_header.get("packet_type",-1)) == 0, "parse Initial long header")
+def list<int> protected_two=quic_protect_initial(cid,[4,5,6],8,plaintext).get("packet",[])
+mut list<int> coalesced=[]
+mut int coalesce_i=0
+while coalesce_i<protected.get("packet",[]).len { coalesced=coalesced.append(protected.get("packet",[])[coalesce_i]) coalesce_i+=1 }
+coalesce_i=0
+while coalesce_i<protected_two.len { coalesced=coalesced.append(protected_two[coalesce_i]) coalesce_i+=1 }
+def dict split_coalesced=quic_datagram_split(coalesced)
+def packets=split_coalesced.get("packets",[])
+def list<int> split_first=packets[0]
+def list<int> split_second=packets[1]
+def list<int> protected_first=protected.get("packet",[])
+def split_first_header=quic_parse_long_header(split_first)
+def split_second_header=quic_parse_long_header(split_second)
+assert(split_coalesced.get("ok",false)&&packets.len==2&&
+   split_first.len==protected_first.len&&split_second.len==protected_two.len&&
+   int(split_first_header.get("packet_end",0))==split_first.len&&
+   int(split_second_header.get("packet_end",0))==split_second.len,
+   "split coalesced QUIC long-header packets")
+def list<int> retry_vector = "ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba".unhex
+def list<int> retry_odcid = "8394c8f03e515708".unhex
+def dict checked_retry = quic_retry_validate(retry_odcid,retry_vector)
+assert(checked_retry.get("ok",false)&&checked_retry.get("token",[])=="746f6b656e".unhex,"RFC 9001 Retry integrity vector")
+mut list<int> corrupt_retry = retry_vector
+corrupt_retry[corrupt_retry.len-1]=int(corrupt_retry[corrupt_retry.len-1])^1
+assert(!quic_retry_validate(retry_odcid,corrupt_retry).get("ok",false),"reject Retry tag corruption")
+def list<int> generated_retry=quic_retry_packet([1,2,3],[4,5,6],[9,8,7],retry_odcid)
+assert(quic_retry_validate(retry_odcid,generated_retry).get("ok",false),"generate valid Retry packet")
+def list<int> token_key=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]
+def list<int> address_token=quic_retry_token_issue(token_key,"192.0.2.1",443,retry_odcid,1000)
+def dict token_ok=quic_retry_token_validate(token_key,address_token,"192.0.2.1",443,1010)
+assert(token_ok.get("ok",false)&&token_ok.get("original_dcid",[])==retry_odcid,"address token validation")
+assert(!quic_retry_token_validate(token_key,address_token,"192.0.2.2",443,1010).get("ok",false),"bind address token to peer")
+def client_scid=[41,42,43,44,45,46,47,48]
+def retry_scid=[51,52,53,54,55,56,57,58]
+def client_initial=quic_client_initial("example.com",retry_odcid,client_scid)
+def first_gate=quic_server_initial_gate(token_key,"192.0.2.1",443,retry_scid,
+   client_initial.get("packet",[]),1000)
+assert(client_initial.get("ok",false)&&first_gate.get("ok",false)&&
+   to_str(first_gate.get("action",""))=="retry"&&
+   quic_retry_validate(retry_odcid,first_gate.get("packet",[])).get("ok",false),
+   "server issues an integrity-protected address-validation Retry for first Initial")
+mut dict retry_client_state=quic_tls_client_state_new("example.com",retry_odcid,client_scid)
+def client_retry=quic_retry_packet(client_scid,retry_scid,first_gate.get("token",[]),retry_odcid)
+def applied_retry=quic_tls_accept_retry(retry_client_state,client_retry)
+def rejected_duplicate_retry=quic_tls_accept_retry(applied_retry.get("state",dict()),client_retry)
+mut list<int> corrupted_client_retry=client_retry
+corrupted_client_retry[corrupted_client_retry.len-1]=
+   int(corrupted_client_retry[corrupted_client_retry.len-1])^1
+def rejected_corrupt_retry=quic_tls_accept_retry(retry_client_state,corrupted_client_retry)
+def retry_client=applied_retry.get("state",dict()).get("client",dict())
+def retry_header=quic_parse_long_header(retry_client.get("packet",[]))
+def retry_packet_open=quic_unprotect_initial(retry_scid,retry_client.get("packet",[]),false)
+assert(applied_retry.get("ok",false)&&applied_retry.get("state",dict()).get("retry_seen",false)&&
+   applied_retry.get("state",dict()).get("transcript",[])==retry_client_state.get("transcript",[])&&
+   retry_client.get("destination_cid",[])==retry_scid&&retry_header.get("token",[])==first_gate.get("token",[])&&
+   retry_packet_open.get("ok",false)&&
+   !rejected_duplicate_retry.get("ok",false)&&!rejected_corrupt_retry.get("ok",false),
+   "client validates one Retry, preserves TLS transcript, and rebuilds a token-bearing Initial")
+def retried_initial=quic_protect_initial(retry_scid,client_scid,0,
+   client_initial.get("crypto",[]),first_gate.get("token",[]))
+def accepted_initial=quic_server_initial_gate(token_key,"192.0.2.1",443,retry_scid,
+   retried_initial.get("packet",[]),1010)
+assert(accepted_initial.get("ok",false)&&to_str(accepted_initial.get("action",""))=="accept"&&
+   accepted_initial.get("original_dcid",[])==retry_odcid&&
+   accepted_initial.get("client_hello",[]).len>4,
+   "server validates Retry token and authenticates retried ClientHello")
+def wrong_peer_gate=quic_server_initial_gate(token_key,"192.0.2.2",443,retry_scid,
+   retried_initial.get("packet",[]),1010)
+assert(!wrong_peer_gate.get("ok",false)&&to_str(wrong_peer_gate.get("action",""))=="drop",
+   "server drops retried Initial from another address")
+def wrong_retry_cid=[61,62,63,64,65,66,67,68]
+def wrong_cid_gate=quic_server_initial_gate(token_key,"192.0.2.1",443,wrong_retry_cid,
+   retried_initial.get("packet",[]),1010)
+assert(!wrong_cid_gate.get("ok",false)&&to_str(wrong_cid_gate.get("action",""))=="drop",
+   "server binds address token to Retry Source CID and retried Initial Destination CID")
+assert(!quic_retry_token_validate(token_key,address_token,"192.0.2.1",443,1100,30).get("ok",false),
+   "reject expired Retry address token")
+def list<int> server_cid=[21,22,23,24,25,26,27,28]
+def list<int> valid_tp=[0,8,131,148,200,240,62,81,87,8,
+   3,2,68,176,15,8,21,22,23,24,25,26,27,28]
+def dict checked_tp=quic_transport_parameters_parse(valid_tp,retry_odcid,server_cid)
+assert(checked_tp.get("ok",false),"validate mandatory server QUIC transport parameters")
+assert(!quic_transport_parameters_parse([3,2,68,176,15,8,21,22,23,24,25,26,27,28],
+   retry_odcid,server_cid).get("ok",false),"require original_destination_connection_id without Retry")
+assert(!quic_transport_parameters_parse([15,8,1,2,3,4,5,6,7,8],retry_odcid,server_cid).get("ok",false),
+   "reject a mismatched server initial_source_connection_id")
+def list<int> retried_tp=[0,8,131,148,200,240,62,81,87,8,16,4,31,32,33,34,15,8,
+   21,22,23,24,25,26,27,28]
+assert(quic_transport_parameters_parse(retried_tp,retry_odcid,server_cid,[31,32,33,34],true).get("ok",false),
+   "validate Retry-bound server transport parameters")
+
+mut dict tls_quic=quic_tls_client_state_new("example.com",retry_odcid,[1,2,3,4,5,6,7,8])
+def list<int> server_private=x25519_clamp([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32])
+def list<int> server_public=x25519_public_key(server_private)
+mut list<int> sh_body=[3,3]
+mut int sh_i=0
+while sh_i<32 { sh_body=sh_body.append(0) sh_i+=1 }
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(19)
+sh_body=sh_body.append(1)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(46)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(43)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(2)
+sh_body=sh_body.append(3)
+sh_body=sh_body.append(4)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(51)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(36)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(29)
+sh_body=sh_body.append(0)
+sh_body=sh_body.append(32)
+sh_i=0
+while sh_i<server_public.len { sh_body=sh_body.append(server_public[sh_i]) sh_i+=1 }
+mut list<int> server_hello=[2,0,0,sh_body.len]
+sh_i=0
+while sh_i<sh_body.len { server_hello=server_hello.append(sh_body[sh_i]) sh_i+=1 }
+def fragment_at=server_hello.len/2
+mut list<int> hello_tail=[]
+mut list<int> hello_head=[]
+sh_i=fragment_at
+while sh_i<server_hello.len { hello_tail=hello_tail.append(server_hello[sh_i]) sh_i+=1 }
+sh_i=0
+while sh_i<fragment_at { hello_head=hello_head.append(server_hello[sh_i]) sh_i+=1 }
+mut list<int> server_crypto=quic_crypto_frame_encode(fragment_at,hello_tail)
+def list<int> first_fragment=quic_crypto_frame_encode(0,hello_head)
+sh_i=0
+while sh_i<first_fragment.len { server_crypto=server_crypto.append(first_fragment[sh_i]) sh_i+=1 }
+def dict parsed_crypto_frames=quic_crypto_frames_parse(server_crypto)
+assert(parsed_crypto_frames.get("ok",false),"parse all CRYPTO fragments from one payload")
+mut list<int> padding_payload=[]
+mut int padding_i=0
+while padding_i<2048 { padding_payload=padding_payload.append(0) padding_i+=1 }
+assert(quic_crypto_frames_parse(padding_payload).get("ok",false),
+   "coalesce long QUIC PADDING runs without hitting the frame-work bound")
+def dict assembled_crypto=quic_crypto_reassemble([],[],parsed_crypto_frames.get("frames",[]))
+assert(assembled_crypto.get("ok",false),"merge out-of-order CRYPTO offsets")
+assert(assembled_crypto.get("buffer",[]).len==server_hello.len,"reassembled CRYPTO buffer length")
+assert(assembled_crypto.get("present",[]).len==server_hello.len,"reassembled CRYPTO coverage length")
+assert(int(assembled_crypto.get("buffer",[])[0])==2,"reassembled CRYPTO first byte")
+assert(int(assembled_crypto.get("present",[])[0])==1,"reassembled CRYPTO coverage bit")
+assert(assembled_crypto.get("messages",[]).len==1,"extract complete TLS handshake message")
+assert(bytes_to_hex(assembled_crypto.get("messages",[])[0])==bytes_to_hex(server_hello),
+   "reassemble out-of-order CRYPTO fragments into the ServerHello")
+def dict hs_transition=quic_tls_accept_server_hello(tls_quic,server_hello)
+tls_quic=hs_transition.get("state",dict())
+assert(hs_transition.get("ok",false)&&to_str(tls_quic.get("stage",""))=="wait_encrypted_extensions"&&
+   tls_quic.get("handshake_keys",dict()).get("server_key",[]).len==16,
+   "QUIC CRYPTO ServerHello derives TLS handshake keys")
+def list<int> server_connection_id=[41,42,43,44,45,46,47,48]
+tls_quic["server_cid"]=server_connection_id
+mut list<int> ee_extensions=[0,16,0,5,0,3,2,104,51]
+mut list<int> ee_transport=[0,retry_odcid.len]
+mut int ee_i=0
+while ee_i<retry_odcid.len { ee_transport=ee_transport.append(retry_odcid[ee_i]) ee_i+=1 }
+ee_transport=ee_transport.append(15)
+ee_transport=ee_transport.append(server_connection_id.len)
+ee_i=0
+while ee_i<server_connection_id.len { ee_transport=ee_transport.append(server_connection_id[ee_i]) ee_i+=1 }
+ee_extensions=ee_extensions.append(0)
+ee_extensions=ee_extensions.append(57)
+ee_extensions=ee_extensions.append((ee_transport.len>>8)&255)
+ee_extensions=ee_extensions.append(ee_transport.len&255)
+ee_i=0
+while ee_i<ee_transport.len { ee_extensions=ee_extensions.append(ee_transport[ee_i]) ee_i+=1 }
+mut list<int> ee_body=[(ee_extensions.len>>8)&255,ee_extensions.len&255]
+ee_i=0
+while ee_i<ee_extensions.len { ee_body=ee_body.append(ee_extensions[ee_i]) ee_i+=1 }
+mut list<int> ee_message=[8,(ee_body.len>>16)&255,(ee_body.len>>8)&255,ee_body.len&255]
+ee_i=0
+while ee_i<ee_body.len { ee_message=ee_message.append(ee_body[ee_i]) ee_i+=1 }
+def list<int> ee_crypto=quic_crypto_frame_encode(0,ee_message)
+def list<int> client_connection_id=tls_quic.get("client",dict()).get("source_cid",[])
+mut list<int> ee_header=[0xe0,0,0,0,1,client_connection_id.len]
+ee_i=0
+while ee_i<client_connection_id.len { ee_header=ee_header.append(client_connection_id[ee_i]) ee_i+=1 }
+ee_header=ee_header.append(server_connection_id.len)
+ee_i=0
+while ee_i<server_connection_id.len { ee_header=ee_header.append(server_connection_id[ee_i]) ee_i+=1 }
+ee_header=_test_cat(ee_header,quic_varint_encode_bytes(1+ee_crypto.len+16))
+def ee_handshake_keys=tls_quic.get("handshake_keys",dict())
+def ee_packet=quic_protect_packet(ee_handshake_keys.get("server_key",[]),
+   ee_handshake_keys.get("server_iv",[]),ee_handshake_keys.get("server_hp",[]),
+   ee_header,0,1,ee_crypto,true,4865)
+def ee_accepted=quic_tls_accept_handshake_packet(tls_quic,ee_packet.get("packet",[]),[],"example.com")
+tls_quic=ee_accepted.get("state",tls_quic)
+assert(ee_packet.get("ok",false)&&ee_accepted.get("ok",false)&&
+   to_str(tls_quic.get("stage",""))=="wait_certificate_request_or_certificate",
+   "decrypt and accept a protected TLS-over-QUIC EncryptedExtensions packet")
+tls_quic["stage"]="connected"
+tls_quic["server_cid"]=[8,7,6,5,4,3,2,1]
+tls_quic["server_handshake_packet_number"]=11
+tls_quic["client_handshake_packet_number"]=0
+tls_quic["client_finished"]=[20,0,0,32]
+mut dict finish_packet=quic_tls_client_finished_packet(tls_quic)
+def dict finish_header=quic_parse_long_header(finish_packet.get("packet",[]))
+def finish_keys=tls_quic.get("handshake_keys",dict())
+def finish_open=quic_unprotect_packet(finish_keys.get("client_key",[]),
+   finish_keys.get("client_iv",[]),finish_keys.get("client_hp",[]),
+   finish_packet.get("packet",[]),int(finish_header.get("pn_offset",0)),true,4865)
+assert(finish_packet.get("ok",false)&&finish_header.get("ok",false)&&
+   int(finish_header.get("packet_type",-1))==2&&finish_header.get("dcid",[])==[8,7,6,5,4,3,2,1],
+   "protect TLS client Finished as QUIC Handshake CRYPTO packet")
+assert(finish_open.get("ok",false)&&finish_open.get("plaintext",[])[0]==2&&
+   finish_open.get("plaintext",[])[1]==11,
+   "client Finished packet acknowledges the authenticated server Handshake packet")
+
+def timeout_fd=udp_socket()
+assert(timeout_fd>=0,"create socket for QUIC handshake timeout regression")
+def timeout_result=quic_tls_udp_handshake(timeout_fd,"127.0.0.1",9,"localhost",
+   [1,2,3,4,5,6,7,8],[9,10,11,12,13,14,15,16],[{}],200)
+close_socket(timeout_fd)
+assert(!timeout_result.get("ok",false)&&to_str(timeout_result.get("stage",""))=="timeout"&&
+   int(timeout_result.get("sent",0))>=1&&
+   to_str(timeout_result.get("state",dict()).get("stage",""))=="closed",
+   "timeout retransmission returns a zeroized handshake state")
+
+def list<int> short_header = [64,1,2,3]
+def dict short_packet = quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),short_header,257,2,[10,20,30,40,50,60],false)
+def dict short_opened = quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),short_packet.get("packet",[]),4,false)
+def list<int> short_plaintext = short_opened.get("plaintext",[])
+assert(short_packet.get("ok",false) && short_opened.get("ok",false), "protect and authenticate short header")
+assert(int(short_opened.get("packet_number",-1)) == 257 && short_plaintext == [10,20,30,40,50,60], "short-header packet round trip")
+def wrapped_pn_packet=quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   short_header,258,1,[3,2,1],false)
+def wrapped_pn_open=quic_unprotect_packet(keys.get("key",[]),keys.get("iv",[]),keys.get("hp",[]),
+   wrapped_pn_packet.get("packet",[]),4,false,4865,257)
+assert(wrapped_pn_packet.get("ok",false)&&wrapped_pn_open.get("ok",false)&&
+   int(wrapped_pn_open.get("packet_number",-1))==258&&
+   int(wrapped_pn_open.get("truncated_packet_number",-1))==2,
+   "reconstruct a wrapped truncated QUIC packet number")
+mut list<int> with_short=[]
+coalesce_i=0
+while coalesce_i<protected.get("packet",[]).len { with_short=with_short.append(protected.get("packet",[])[coalesce_i]) coalesce_i+=1 }
+coalesce_i=0
+while coalesce_i<short_packet.get("packet",[]).len { with_short=with_short.append(short_packet.get("packet",[])[coalesce_i]) coalesce_i+=1 }
+def dict split_short=quic_datagram_split(with_short)
+def short_packets=split_short.get("packets",[])
+def list<int> short_remainder=short_packets[1]
+def list<int> expected_short=short_packet.get("packet",[])
+assert(split_short.get("ok",false)&&short_packets.len==2&&
+   short_remainder.len==expected_short.len&&(int(short_remainder[0])&128)==0,
+   "short-header packet terminates coalescing")
+
+def list<int> sha384_secret = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]
+def dict aes256 = quic_derive_packet_keys(4866,sha384_secret)
+def list<int> sha256_secret = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32]
+def dict chacha = quic_derive_packet_keys(4867,sha256_secret)
+assert(aes256.get("ok",false) && chacha.get("ok",false), "derive AES-256 and ChaCha20 packet keys")
+def dict aes256_packet = quic_protect_packet(aes256.get("key",[]),aes256.get("iv",[]),aes256.get("hp",[]),short_header,5,2,[7,6,5,4,3,2,1],false,4866)
+def dict aes256_opened = quic_unprotect_packet(aes256.get("key",[]),aes256.get("iv",[]),aes256.get("hp",[]),aes256_packet.get("packet",[]),4,false,4866)
+def list<int> aes256_plain = aes256_opened.get("plaintext",[])
+assert(aes256_packet.get("ok",false) && aes256_opened.get("ok",false) && aes256_plain == [7,6,5,4,3,2,1], "AES-256 packet round trip")
+def dict chacha_packet = quic_protect_packet(chacha.get("key",[]),chacha.get("iv",[]),chacha.get("hp",[]),short_header,8,2,[1,3,5,7,9,11],false,4867)
+def dict chacha_opened = quic_unprotect_packet(chacha.get("key",[]),chacha.get("iv",[]),chacha.get("hp",[]),chacha_packet.get("packet",[]),4,false,4867)
+def list<int> chacha_plain = chacha_opened.get("plaintext",[])
+assert(chacha_packet.get("ok",false) && chacha_opened.get("ok",false) && chacha_plain == [1,3,5,7,9,11], "ChaCha20 packet round trip")
+
+def list<int> crypto_frame = quic_crypto_frame_encode(128,[10,20,30])
+def dict crypto = quic_crypto_frame_parse(crypto_frame)
+def list<int> crypto_data = crypto.get("data",[])
+assert(crypto.get("ok",false) && int(crypto.get("offset",-1)) == 128 && crypto_data == [10,20,30], "CRYPTO frame round trip")
+def list<int> encoded_stream = quic_stream_frame_encode(4,9,[2,4,6],true)
+def dict parsed_stream = quic_stream_frame_parse(encoded_stream)
+def list<int> parsed_stream_data = parsed_stream.get("data",[])
+assert(parsed_stream.get("ok",false) && int(parsed_stream.get("stream_id",-1)) == 4 && int(parsed_stream.get("offset",-1)) == 9 && parsed_stream.get("fin",false) && parsed_stream_data == [2,4,6], "STREAM frame round trip")
+
+def str qpack = h3_qpack_encode_headers("GET","https","example.com","/",[{"name":"accept","value":"*/*"}])
+def dict decoded_headers = h3_qpack_decode_headers(qpack)
+def dict header_map = decoded_headers.get("headers",dict())
+assert(decoded_headers.get("ok",false) && header_map.get(":method","") == "GET" && header_map.get("accept","") == "*/*", "QPACK literal encode/decode")
+mut dict response = h3_response_new(1024)
+def str status_headers = bytes_to_str([0,0,217])
+def str response_frame = h3_encode_frame(1,status_headers)
+def dict response_result = h3_response_feed(response,response_frame,true)
+response = response_result.get("state",dict())
+def dict response_headers = response.get("headers",dict())
+assert(response_result.get("ok",false) && response_result.get("complete",false) && response_headers.get(":status","") == "200", "HTTP/3 response HEADERS semantics")
+
+def list<int> ack_bytes = quic_ack_encode(10,0,2,[{"gap":1,"range":1}])
+def dict ack = quic_ack_parse(ack_bytes)
+assert(ack.get("ok",false) && int(ack.get("largest",-1)) == 10, "ACK frame round trip")
+def list<int> varint128 = quic_varint_encode_bytes(128)
+def dict decoded128 = quic_varint_decode_bytes(varint128)
+assert(varint128 == [64,128] && int(decoded128.get("value",-1)) == 128, "binary-safe QUIC varint")
+def dict overlong2 = quic_varint_decode_bytes([64,24])
+def dict overlong4 = quic_varint_decode_bytes([128,0,0,1])
+def dict overlong8 = quic_varint_decode_bytes([192,0,0,0,0,0,0,1])
+assert(overlong2.get("ok",false) && int(overlong2.get("value",-1)) == 24 &&
+   overlong4.get("ok",false) && int(overlong4.get("value",-1)) == 1 &&
+   overlong8.get("ok",false) && int(overlong8.get("value",-1)) == 1,
+   "RFC 9000 accepts longer-than-shortest QUIC varint encodings")
+def dict overlong_stream = quic_stream_frame_parse([14,3,0,64,24,0,4,21,6,128,2,0,0,
+   223,89,165,246,250,126,59,51,237,125,197,1,1,1,1,1])
+assert(overlong_stream.get("ok",false) && int(overlong_stream.get("stream_id",-1)) == 3 &&
+   int(overlong_stream.get("data",[]).len) == 24,
+   "STREAM frame accepts overlong payload length varint")
+
+mut dict recovery = quic_recovery_new(10)
+def dict sent_one = quic_recovery_track(recovery,1,[1],0)
+recovery = sent_one.get("recovery",dict())
+def dict sent_two = quic_recovery_track(recovery,2,[2],0)
+recovery = sent_two.get("recovery",dict())
+def dict acked = quic_recovery_ack(recovery,[1])
+recovery = acked.get("recovery",dict())
+def dict pending = recovery.get("sent",dict())
+assert(pending.len == 1 && pending.has("2"), "ACK retires only acknowledged packets")
+def dict expired = quic_recovery_expired(recovery,10)
+def list<int> expired_numbers = expired.get("expired",[])
+assert(expired_numbers.len == 1 && expired_numbers[0] == 2, "PTO exposes retransmission packet number")
+
+mut dict connection = quic_recovery_new()
+def dict stored = quic_stream_store(connection,0,[1,2,3])
+connection = stored.get("connection",dict())
+def dict drained = quic_stream_read(connection,0,2)
+def list<int> stream_data = drained.get("data",[])
+assert(stream_data == [1,2], "stream buffer drains in order")
+0
+NY
+}

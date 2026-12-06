@@ -1124,6 +1124,7 @@ static void *rt_typed_tbuf_slab_alloc(size_t bytes) {
     chunk = (rt_typed_tbuf_slab_chunk_t *)calloc(1, sizeof(*chunk) + capacity);
     if (!chunk)
       return NULL;
+    rt_map_oracle_add((uintptr_t)chunk, sizeof(*chunk) + capacity);
     chunk->capacity = capacity;
     chunk->next = rt_typed_tbuf_slab;
     rt_typed_tbuf_slab = chunk;
@@ -1231,6 +1232,8 @@ int64_t rt_tbuf_append_raw(int64_t buffer, int64_t value, int64_t is_string) {
     }
     if (!grown)
       return 0;
+    if (!rt_fc_pool_owns(grown))
+      rt_map_oracle_add((uintptr_t)grown, new_bytes);
     memset(grown + old_bytes, 0, new_bytes - old_bytes);
     raw_base = grown;
     base = (int64_t *)grown;
@@ -1573,6 +1576,8 @@ int64_t rt_tbuf_append_i64_raw(int64_t buffer, int64_t value) {
   }
   if (!grown)
     return 0;
+  if (!rt_fc_pool_owns(grown))
+    rt_map_oracle_add((uintptr_t)grown, new_bytes);
   memset(grown + old_bytes, 0, new_bytes - old_bytes);
   base = (int64_t *)grown;
   data = grown + RT_NATIVE_TBUF_HEADER;
@@ -2136,6 +2141,8 @@ int64_t rt_tbuf_reserve(int64_t buffer, int64_t capacity) {
   }
   if (!grown)
     return buffer;
+  if (!rt_fc_pool_owns(grown))
+    rt_map_oracle_add((uintptr_t)grown, new_bytes);
   memset(grown + old_bytes, 0, new_bytes - old_bytes);
   int64_t *new_hdr = (int64_t *)grown;
   new_hdr[0] = (int64_t)NY_NATIVE_TBUF_MAGIC;
@@ -4121,11 +4128,15 @@ static void *ny_native_dict_table_alloc(size_t bytes) {
     if (posix_memalign(&buf, huge, rounded) == 0 && buf) {
       (void)madvise(buf, rounded, MADV_HUGEPAGE);
       memset(buf, 0, bytes);
+      rt_map_oracle_add((uintptr_t)buf, rounded);
       return buf;
     }
   }
 #endif
-  return calloc(1, bytes);
+  void *buf = calloc(1, bytes);
+  if (buf)
+    rt_map_oracle_add_fast((uintptr_t)buf, bytes);
+  return buf;
 }
 
 static bool ny_native_dict_resize(ny_native_dict_t *dict, int64_t capacity) {
@@ -4205,8 +4216,11 @@ static int64_t ny_native_dict_create(int64_t capacity, bool user_allocation) {
   while (actual < capacity && actual <= INT64_MAX / 2)
     actual *= 2;
   ny_native_dict_t *dict = (ny_native_dict_t *)rt_fc_block_alloc(sizeof(*dict));
-  if (!dict)
+  if (!dict) {
     dict = (ny_native_dict_t *)calloc(1, sizeof(*dict));
+    if (dict)
+      rt_map_oracle_add_fast((uintptr_t)dict, sizeof(*dict));
+  }
   if (dict)
     dict->user_allocation = user_allocation;
   if (!dict || !ny_native_dict_resize(dict, actual)) {

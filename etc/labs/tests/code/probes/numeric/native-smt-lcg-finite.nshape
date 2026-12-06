@@ -1,0 +1,44 @@
+shape native_smt_lcg_finite {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+use core.math.prng.lcg (lcg_next)
+
+def width=12
+def multiplier=109
+def increment=1021
+mut expected_state=0x5a3
+mut solver=smt.native_solver_new(100000)
+def seed=smt.expr_bv_var("seed",width)
+mut expr=seed
+mut int i=0
+while i<24 {
+   expected_state=lcg_next(expected_state,multiplier,increment,1<<width)
+   expr=smt.expr_add(smt.expr_mul(smt.expr_bv_const(width,multiplier),expr),
+      smt.expr_bv_const(width,increment))
+   def observed_bit=int((expected_state>>11)&1)
+   def actual_bit=smt.expr_extract(expr,11,11)
+   def expected_bit=smt.expr_bv_const(1,observed_bit)
+   solver=smt.solver_assert_expr(solver,smt.expr_eq(actual_bit,expected_bit))
+   i+=1
+}
+def result=smt.native_solver_check(solver)
+assert(to_str(result.get("result",""))=="sat" &&
+   int(result.get("model",dict()).get("seed",-1))==0x5a3,
+   "a direct finite-domain search recovers the 12-bit LCG seed")
+def constraints=solver.get("constraints",dict())
+i=0
+while i<24 {
+   def assertion=constraints.get("c"+to_str(i),dict()).get("expr",dict())
+   def evaluated=smt.expr_eval(assertion,result.get("model",dict()))
+   assert(evaluated.get("known",false) && int(evaluated.get("value",0))==1,
+      "the recovered seed satisfies every observed LCG bit")
+   i+=1
+}
+print("native finite-domain LCG recovery ok")
+NY
+}

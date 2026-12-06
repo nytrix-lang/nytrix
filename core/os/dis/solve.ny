@@ -35,6 +35,7 @@ fn status() dict {
       "module": "core.os.dis.solve",
       "role": "decompiled-input and byte-constraint solver",
       "z3": smt.z3_available(),
+      "native_finite_domain": true,
    }
 }
 
@@ -504,8 +505,13 @@ fn _bytes_to_ascii(list values) str {
    text
 }
 
-fn _backend_record() dict {
-   {"z3": smt.z3_available(), "z3_version": smt.z3_version_str()}
+fn _backend_record(any opts=dict()) dict {
+   def proof = to_str(opts.get("proof", ""))
+   if str.startswith(proof, "native-") {
+      return {"selected": "nytrix-native", "external_dependencies": [], "native_finite_domain": true}
+   }
+   {"z3": smt.z3_available(), "z3_version": smt.z3_version_str(),
+      "native_finite_domain": true}
 }
 
 fn _sat_result(str kind, str input, list constraints, any opts=dict()) dict {
@@ -515,7 +521,7 @@ fn _sat_result(str kind, str input, list constraints, any opts=dict()) dict {
       "input": input,
       "input_len": input.len,
       "constraints": constraints,
-      "backend": _backend_record(),
+      "backend": _backend_record(opts),
       "proof": opts.get("proof", "z3-qfbv"),
    }
 }
@@ -528,7 +534,7 @@ fn _fail_result(str kind, str status, str reason, list constraints=[], any opts=
       "input": "",
       "input_len": int(opts.get("input_len", 0)),
       "constraints": constraints,
-      "backend": _backend_record(),
+      "backend": _backend_record(opts),
       "proof": opts.get("proof", "z3-qfbv"),
    }
 }
@@ -2733,83 +2739,264 @@ fn _constraint_op(dict c) str {
    op == "byte_eq" ? "eq" : op
 }
 
-fn _assert_byte_constraint(any ctx, any solver, list xs, dict c) bool {
+fn _byte_constraint_holds(int value, dict c) bool {
    def op = _constraint_op(c)
-   def idx = _constraint_index(c)
+   def want = _byte_value(c.get("value", c.get("target", 0)))
    if op == "range" {
       def lo = int(c.get("lo", 32))
       def hi = int(c.get("hi", 126))
-      if c.contains("index") || c.contains("i") {
-         if idx < 0 || idx >= xs.len { return false }
-         smt.solver_assert(ctx, solver, smt.bvuge(ctx, xs[idx], smt.bv_u8(ctx, lo)))
-         smt.solver_assert(ctx, solver, smt.bvule(ctx, xs[idx], smt.bv_u8(ctx, hi)))
-      } else {
-         smt.solver_assert_bytes_ascii_range(ctx, solver, xs, lo, hi)
+      return value >= lo && value <= hi
+   }
+   if op == "eq" { return value == want }
+   if op == "xor_eq" { return ((value ^ int(c.get("key", 0))) & 255) == want }
+   if op == "add_eq" { return ((value + int(c.get("delta", c.get("add", 0)))) & 255) == want }
+   if op == "sub_eq" { return ((value - int(c.get("delta", c.get("sub", 0)))) & 255) == want }
+   if op == "rol_eq" {
+      mut shift = int(c.get("shift", 0)) % 8
+      if shift < 0 { shift += 8 }
+      def rotated = shift == 0 ? value : ((value << shift) | (value >> (8 - shift))) & 255
+      return rotated == want
+   }
+   if op == "ror_eq" {
+      mut shift = int(c.get("shift", 0)) % 8
+      if shift < 0 { shift += 8 }
+      def rotated = shift == 0 ? value : ((value >> shift) | (value << (8 - shift))) & 255
+      return rotated == want
+   }
+   if op == "and_eq" { return (value & int(c.get("mask", 255)) & 255) == want }
+   if op == "or_eq" { return ((value | int(c.get("mask", 0))) & 255) == want }
+   if op == "not_eq" { return ((~value) & 255) == want }
+   false
+}
+
+fn _solve_byte_constraints_exact(list constraints, dict opts, int n) dict {
+   def lo = opts.get("ascii", true) ? int(opts.get("lo", 32)) : 0
+   def hi = opts.get("ascii", true) ? int(opts.get("hi", 126)) : 255
+   if lo < 0 || hi > 255 || lo > hi {
+      return _fail_result("byte_constraints", "unknown", "invalid byte domain", constraints,
+         {"input_len": n, "proof": "native-exact-byte-domain"})
+   }
+   mut asserted = 0
+   mut ci = 0
+   while ci < constraints.len {
+      if is_dict(constraints[ci]) {
+         def c = constraints[ci]
+         def op = _constraint_op(c)
+         def supported = op == "range" || op == "eq" || op == "xor_eq" || op == "add_eq" || op == "sub_eq" || op == "rol_eq" || op == "ror_eq" || op == "and_eq" || op == "or_eq" || op == "not_eq"
+         if !supported { return _fail_result("byte_constraints", "unknown", "unsupported byte constraint", constraints,
+               {"input_len": n, "proof": "native-exact-byte-domain"}) }
+         if c.contains("index") || c.contains("i") {
+            def idx = _constraint_index(c)
+            if idx < 0 || idx >= n { return _fail_result("byte_constraints", "unknown", "constraint index out of range", constraints,
+                  {"input_len": n, "proof": "native-exact-byte-domain"}) }
+            asserted += 1
+         } else { asserted += n }
       }
-      return true
+      ci += 1
    }
-   if idx < 0 || idx >= xs.len { return false }
-   def want = smt.bv_u8(ctx, _byte_value(c.get("value", c.get("target", 0))))
-   def x = xs[idx]
-   def ast = match op {
-      "eq" -> smt.mk_eq(ctx, x, want)
-      "xor_eq" -> smt.mk_eq(ctx, smt.bvxor(ctx, x, smt.bv_u8(ctx, int(c.get("key", 0)))), want)
-      "add_eq" -> smt.mk_eq(ctx, smt.bvadd(ctx, x, smt.bv_u8(ctx, int(c.get("delta", c.get("add", 0))))), want)
-      "sub_eq" -> smt.mk_eq(ctx, smt.bvsub(ctx, x, smt.bv_u8(ctx, int(c.get("delta", c.get("sub", 0))))), want)
-      "rol_eq" -> smt.mk_eq(ctx, smt.bvrotl(ctx, x, int(c.get("shift", 0)), 8), want)
-      "ror_eq" -> smt.mk_eq(ctx, smt.bvrotr(ctx, x, int(c.get("shift", 0)), 8), want)
-      "and_eq" -> smt.mk_eq(ctx, smt.bvand(ctx, x, smt.bv_u8(ctx, int(c.get("mask", 255)))), want)
-      "or_eq" -> smt.mk_eq(ctx, smt.bvor(ctx, x, smt.bv_u8(ctx, int(c.get("mask", 0)))), want)
-      "not_eq" -> smt.mk_eq(ctx, smt.bvnot(ctx, x), want)
-      _ -> 0
+   mut bytes = []
+   mut j = 0
+   while j < n {
+      mut candidate = lo
+      mut found = false
+      while candidate <= hi && !found {
+         mut valid = true
+         mut k = 0
+         while k < constraints.len && valid {
+            if is_dict(constraints[k]) {
+               def c = constraints[k]
+               def has_index = c.contains("index") || c.contains("i")
+               if !has_index || _constraint_index(c) == j {
+                  valid = _byte_constraint_holds(candidate, c)
+               }
+            }
+            k += 1
+         }
+         if valid { found = true } else { candidate += 1 }
+      }
+      if !found { return _fail_result("byte_constraints", "unsat", "constraints are unsatisfiable", constraints, {"input_len": n, "proof": "native-exact-byte-domain"}) }
+      bytes = bytes.append(candidate)
+      j += 1
    }
-   if !ast { return false }
-   smt.solver_assert(ctx, solver, ast)
+   mut sat = _sat_result("byte_constraints", _bytes_to_ascii(bytes), constraints, {"proof": "native-exact-byte-domain"})
+   sat = sat.set("model_bytes", bytes)
+   return sat.set("asserted", asserted)
+}
+
+fn _byte_constraints_model_holds(list constraints, list model) bool {
+   "Independently verify a native byte-solver model against all original constraints."
+   mut ci = 0
+   while ci < constraints.len {
+      if is_dict(constraints[ci]) {
+         def c = constraints[ci]
+         def op = _constraint_op(c)
+         if op == "sum8" {
+            def count = int(c.get("count", c.get("n", model.len)))
+            if count < 0 || count > model.len { return false }
+            mut total = 0
+            mut i = 0
+            while i < count {
+               total += int(model[i]) & 255
+               i += 1
+            }
+            while total >= 256 { total -= 256 }
+            if total != _byte_value(c.get("value", c.get("target", 0))) { return false }
+         } elif op == "xor_reduce8" {
+            def count = int(c.get("count", c.get("n", model.len)))
+            if count < 0 || count > model.len { return false }
+            mut total = 0
+            mut i = 0
+            while i < count {
+               total = total ^ (int(model[i]) & 255)
+               i += 1
+            }
+            if total != _byte_value(c.get("value", c.get("target", 0))) { return false }
+         } else {
+            mut i = 0
+            while i < model.len {
+               if (!c.contains("index") && !c.contains("i")) || _constraint_index(c) == i {
+                  if !_byte_constraint_holds(int(model[i]) & 255, c) { return false }
+               }
+               i += 1
+            }
+         }
+      }
+      ci += 1
+   }
    true
 }
 
+fn _solve_byte_constraints_global(list constraints, dict opts, int n) dict {
+   "Solve byte-wise and cross-byte sum/XOR constraints with the native bit-vector engine."
+   def lo = opts.get("ascii", true) ? int(opts.get("lo", 32)) : 0
+   def hi = opts.get("ascii", true) ? int(opts.get("hi", 126)) : 255
+   if n <= 0 || n > 256 || lo < 0 || hi > 255 || lo > hi {
+      return _fail_result("byte_constraints", "unknown", "invalid native solver domain", constraints,
+         {"input_len": n, "proof": "native-smt-byte-domain"})
+   }
+   mut solver = smt.native_solver_new(int(opts.get("max_assignments", 1000000)))
+   mut i = 0
+   while i < n {
+      def name = "b" + to_str(i)
+      solver = smt.bv_var(solver, name, 8)
+      solver = smt.assert_range(solver, name, lo, hi)
+      i += 1
+   }
+   mut asserted = 0
+   mut ci = 0
+   while ci < constraints.len {
+      if is_dict(constraints[ci]) {
+         def c = constraints[ci]
+         def op = _constraint_op(c)
+         if op == "sum8" || op == "xor_reduce8" {
+            def count = int(c.get("count", c.get("n", n)))
+            def target = _byte_value(c.get("value", c.get("target", 0)))
+            if count < 0 || count > n {
+               return _fail_result("byte_constraints", "unknown", "global constraint width out of range", constraints,
+                  {"input_len": n, "proof": "native-smt-byte-domain"})
+            }
+            solver = op == "sum8" ? smt.assert_sum8(solver, "b", count, target) :
+            smt.assert_xor_reduce8(solver, "b", count, target)
+            asserted += 1
+         } else {
+            def supported = op == "range" || op == "eq" || op == "xor_eq" || op == "add_eq" ||
+            op == "sub_eq" || op == "rol_eq" || op == "ror_eq" || op == "and_eq" ||
+            op == "or_eq" || op == "not_eq"
+            if !supported {
+               return _fail_result("byte_constraints", "unknown", "unsupported byte constraint", constraints,
+                  {"input_len": n, "proof": "native-smt-byte-domain"})
+            }
+            mut first = 0
+            mut end = n
+            if c.contains("index") || c.contains("i") {
+               first = _constraint_index(c)
+               end = first + 1
+            }
+            if first < 0 || end > n {
+               return _fail_result("byte_constraints", "unknown", "constraint index out of range", constraints,
+                  {"input_len": n, "proof": "native-smt-byte-domain"})
+            }
+            mut j = first
+            while j < end {
+               def name = "b" + to_str(j)
+               def value = _byte_value(c.get("value", c.get("target", 0)))
+               if op == "range" {
+                  solver = smt.assert_range(solver, name, int(c.get("lo", 32)), int(c.get("hi", 126)))
+               } elif op == "eq" { solver = smt.assert_eq(solver, name, value) }
+               elif op == "xor_eq" { solver = smt.assert_xor_eq(solver, name, int(c.get("key", 0)), value) }
+               elif op == "add_eq" { solver = smt.assert_add_eq(solver, name, int(c.get("delta", c.get("add", 0))), value) }
+               elif op == "sub_eq" { solver = smt.assert_sub_eq(solver, name, int(c.get("delta", c.get("sub", 0))), value) }
+               elif op == "rol_eq" { solver = smt.assert_rol_eq(solver, name, int(c.get("shift", 0)), value) }
+               elif op == "ror_eq" { solver = smt.assert_ror_eq(solver, name, int(c.get("shift", 0)), value) }
+               elif op == "and_eq" { solver = smt.assert_and_eq(solver, name, int(c.get("mask", 255)), value) }
+               elif op == "or_eq" { solver = smt.assert_or_eq(solver, name, int(c.get("mask", 0)), value) }
+               elif op == "not_eq" { solver = smt.assert_not_eq(solver, name, value) }
+               j += 1
+            }
+            asserted += end - first
+         }
+      }
+      ci += 1
+   }
+   solver = smt.native_solver_check(solver)
+   def result = to_str(solver.get("result", "unknown"))
+   if result == "unsat" {
+      return _fail_result("byte_constraints", "unsat", "constraints are unsatisfiable", constraints,
+         {"input_len": n, "asserted": asserted, "proof": "native-smt-byte-domain"})
+   }
+   if result != "sat" {
+      return _fail_result("byte_constraints", "unknown", to_str(solver.get("reason", "native solver unknown")), constraints,
+         {"input_len": n, "asserted": asserted, "visited": int(solver.get("visited", 0)), "proof": "native-smt-byte-domain"})
+   }
+   def model = smt.solver_model(solver)
+   mut model_bytes = []
+   mut input = ""
+   mut b = str.Builder(n)
+   i = 0
+   while i < n {
+      def value = int(model.get("b" + to_str(i), -1))
+      if value < lo || value > hi || value < 0 || value > 255 {
+         str.builder_free(b)
+         return _fail_result("byte_constraints", "unknown", "native model failed domain verification", constraints,
+            {"input_len": n, "proof": "native-smt-byte-domain"})
+      }
+      model_bytes = model_bytes.append(value)
+      b = str.builder_append_byte(b, value)
+      i += 1
+   }
+   if !_byte_constraints_model_holds(constraints, model_bytes) {
+      str.builder_free(b)
+      return _fail_result("byte_constraints", "unknown", "native model failed constraint verification", constraints,
+         {"input_len": n, "proof": "native-smt-byte-domain"})
+   }
+   input = str.builder_to_str(b)
+   str.builder_free(b)
+   mut out = _sat_result("byte_constraints", input, constraints,
+      {"proof": "native-smt-byte-domain", "visited": int(solver.get("visited", 0))})
+   out = out.set("model_bytes", model_bytes)
+   out.set("asserted", asserted)
+}
+
 fn solve_byte_constraints(any raw_constraints, any opts=dict()) dict {
-   "Solve byte-level constraints emitted by the decompiler using Ny's Z3 backend.
+   "Solve byte-level constraints emitted by the decompiler with an exact native
+   per-byte domain search.
    Supported ops: eq, xor_eq, add_eq, sub_eq, rol_eq, ror_eq, and_eq, or_eq, not_eq, range."
    def constraints = is_list(raw_constraints) ? raw_constraints : []
    def o = _plan_opts(opts)
    def n = _constraints_len(constraints, o)
-   if n <= 0 { return _fail_result("byte_constraints", "unknown", "no byte variables", constraints, o) }
-   if !smt.z3_available() { return _fail_result("byte_constraints", "unavailable", "z3 backend unavailable", constraints, o) }
-   def ctx = smt.ctx_new()
-   if !ctx { return _fail_result("byte_constraints", "unavailable", "z3 context unavailable", constraints, o) }
-   def solver = smt.solver_new_qfbv(ctx)
-   if !solver {
-      smt.ctx_del(ctx)
-      return _fail_result("byte_constraints", "unavailable", "z3 solver unavailable", constraints, o)
-   }
-   def timeout_ms = int(o.get("timeout_ms", 3000))
-   if timeout_ms > 0 { smt.solver_set_timeout_ms(ctx, solver, timeout_ms) }
-   def xs = smt.bv_bytes(ctx, to_str(o.get("prefix", "input_")), n)
-   if o.get("ascii", true) {
-      smt.solver_assert_bytes_ascii_range(ctx, solver, xs, int(o.get("lo", 32)), int(o.get("hi", 126)))
-   }
-   mut ok_constraints = 0
+   if n <= 0 { return _fail_result("byte_constraints", "unknown", "no byte variables", constraints,
+         {"input_len": n, "proof": "native-exact-byte-domain"}) }
+   mut has_global = false
    mut i = 0
    while i < constraints.len {
-      if is_dict(constraints[i]) && _assert_byte_constraint(ctx, solver, xs, constraints[i]) { ok_constraints += 1 }
+      if is_dict(constraints[i]) {
+         def op = _constraint_op(constraints[i])
+         if op == "sum8" || op == "xor_reduce8" { has_global = true }
+      }
       i += 1
    }
-   def check = smt.solver_check_result(ctx, solver)
-   mut result = dict()
-   if check == smt.SAT {
-      def bytes = smt.model_eval_bytes(ctx, solver, xs)
-      def input = bytes == nil ? "" : _bytes_to_ascii(bytes)
-      result = _sat_result("byte_constraints", input, constraints, {"proof": "z3-qfbv"})
-      result = result.set("model_bytes", bytes == nil ? [] : bytes).set("asserted", ok_constraints)
-   } elif check == smt.UNSAT {
-      result = _fail_result("byte_constraints", "unsat", "constraints are unsatisfiable", constraints, o)
-   } else {
-      result = _fail_result("byte_constraints", "unknown", "z3 returned unknown", constraints, o)
-   }
-   smt.solver_del(ctx, solver)
-   smt.ctx_del(ctx)
-   result
+   if has_global { return _solve_byte_constraints_global(constraints, o, n) }
+   _solve_byte_constraints_exact(constraints, o, n)
 }
 
 fn _bytewise_transform_constraints(str op, any target, any arg) list {
@@ -3982,7 +4169,7 @@ fn _bit_sliced_new_solver(any ctx, any opts, int timeout_ms) any {
    } elif opts.get("solver", "") == "qfbv_tactic" || opts.get("solver", "") == "tactic" {
       solver = smt.solver_new_qfbv_tactic(ctx, timeout_ms)
    }
-   if !solver { solver = smt.solver_new(ctx) }
+   if !solver { solver = smt.native_solver_new(ctx) }
    if solver { smt.solver_set_timeout_ms(ctx, solver, timeout_ms) }
    solver
 }
@@ -4045,7 +4232,6 @@ fn _solve_bit_sliced_lifted_x86_qfbv(str target, int input_len, int output_len, 
    def o = _plan_opts(opts)
    def binary = o.get("binary", "")
    if binary.len == 0 { return bit_sliced_ascii_plan(target, input_len, output_len, opts) }
-   if !smt.z3_available() { return _fail_result("bit_sliced_ascii_transform", "unknown", "z3 unavailable", [], opts) }
    def bin = dc.load(binary)
    if !is_dict(bin) || !bin.get("ok", false) {
       return _fail_result("bit_sliced_ascii_transform", "unknown", "binary load failed", [], opts)
@@ -4055,7 +4241,7 @@ fn _solve_bit_sliced_lifted_x86_qfbv(str target, int input_len, int output_len, 
    if !is_list(rows) || rows.len == 0 {
       return _fail_result("bit_sliced_ascii_transform", "unknown", "no lifted rows", [], opts)
    }
-   def ctx = smt.ctx_new()
+   def ctx = smt.ctx_native()
    def timeout_ms = int(o.get("timeout_ms", 5000))
    def solver = _bit_sliced_new_solver(ctx, o, timeout_ms)
    def concrete_input = _bit_sliced_concrete_input(o)

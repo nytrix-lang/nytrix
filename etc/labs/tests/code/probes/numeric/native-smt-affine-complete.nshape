@@ -1,0 +1,106 @@
+shape native_smt_affine_complete {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "smt", "affine", "soundness"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+
+;; Exhaustive 6-bit oracle for the affine specialization. Each experiment
+;; includes at least eight independent observations and compares SAT/UNSAT.
+mut int variant=0
+while variant<24 {
+   def width=6
+   def mask=(1<<width)-1
+   def true_seed=(variant*17+7)&mask
+   def a=(variant*5+3)&mask
+   def c=(variant*11+19)&mask
+   def variable=smt.expr_bv_var("seed",width)
+   mut solver=smt.native_solver_new(100)
+   mut list<dict> tests=[]
+   mut int j=0
+   while j<8 {
+      def multiplier=(a+j*2)&mask
+      def increment=(c+j*7)&mask
+      def base=smt.expr_mul(smt.expr_bv_const(width,multiplier),variable)
+      def term=smt.expr_add(base,smt.expr_bv_const(width,increment))
+      def observed=(multiplier*true_seed+increment)&mask
+      def selected=j%width
+      def value=(observed>>selected)&1
+      def bit=smt.expr_extract(term,selected,selected)
+      def condition=j%2==0?
+         smt.expr_eq(bit,smt.expr_bv_const(1,value)):
+         smt.expr_eq(smt.expr_bv_const(1,value),bit)
+      solver=smt.solver_assert_expr(solver,condition)
+      tests=tests.append({"a":multiplier,"b":increment,"bit":selected,"want":value})
+      j+=1
+   }
+   ;; Odd variants contradict the first observation by repeating exactly
+   ;; the same affine expression and requiring the opposite bit.
+   def contradictory=(variant&1)!=0
+   if contradictory {
+      def first=tests[0]
+      def term=smt.expr_add(
+         smt.expr_mul(smt.expr_bv_const(width,int(first.get("a",0))),variable),
+         smt.expr_bv_const(width,int(first.get("b",0))))
+      def bit=smt.expr_extract(term,int(first.get("bit",0)),int(first.get("bit",0)))
+      solver=smt.solver_assert_expr(solver,smt.expr_eq(bit,
+         smt.expr_bv_const(1,1-int(first.get("want",0)))))
+   }
+   mut bool brute_sat=false
+   mut int candidate=0
+   while candidate<=mask {
+      mut bool matches=true
+      j=0
+      while j<tests.len {
+         def test=tests[j]
+         def observed=((int(test.get("a",0))*candidate+
+            int(test.get("b",0)))&mask)>>int(test.get("bit",0))
+         if (observed&1)!=int(test.get("want",0)) { matches=false }
+         j+=1
+      }
+      if matches && !contradictory { brute_sat=true }
+      candidate+=1
+   }
+   def checked=smt.native_solver_check(solver)
+   def status=to_str(checked.get("result","unknown"))
+   assert(status==(brute_sat?"sat":"unsat"),
+      "small affine BV exhaustive oracle agrees with solver")
+   if status=="sat" {
+      def model=checked.get("model",dict())
+      def selected=int(model.get("seed",-1))
+      assert(selected>=0 && selected<=mask,
+         "affine model contains an in-domain seed")
+      j=0
+      while j<8 {
+         def assertion=solver.get("constraints",dict()).get("c"+to_str(j),dict()).get("expr",dict())
+         def eval=smt.expr_eval(assertion,model)
+         assert(eval.get("known",false) && int(eval.get("value",0))==1,
+            "affine SAT model satisfies every original assertion")
+         j+=1
+      }
+   }
+   variant+=1
+}
+
+;; Search budget smaller than the model's first possible seed cannot be
+;; misreported as UNSAT. This also covers a nested subtraction expression.
+def budget_seed=smt.expr_bv_var("budget_seed",6)
+mut budget_solver=smt.native_solver_new(3)
+mut i=0
+while i<8 {
+   def nested=smt.expr_sub(smt.expr_add(budget_seed,smt.expr_bv_const(6,9)),
+      smt.expr_bv_const(6,9))
+   budget_solver=smt.solver_assert_expr(budget_solver,
+      smt.expr_eq(smt.expr_extract(nested,5,0),smt.expr_bv_const(6,47)))
+   i+=1
+}
+def exhausted=smt.native_solver_check(budget_solver)
+assert(to_str(exhausted.get("result",""))=="unknown" &&
+   to_str(exhausted.get("reason",""))=="assignment_limit",
+   "affine search budget returns UNKNOWN, never false UNSAT")
+
+print("native affine bounded SAT/UNSAT and UNKNOWN integrity ok")
+NY
+}

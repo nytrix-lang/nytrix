@@ -1,17 +1,56 @@
 ;; Keywords: symbolic reverse unicorn z3 smt
-;; Symbolic execution tools for reversing. Z3 handles constraints, and Unicorn
+;; Symbolic execution tools for reversing with standalone native execution and solving.
 ;; References:
 ;; - core.os.dis
 ;;
-;; is loaded only when present so scripts can import this module everywhere.
+;; No host Unicorn or Z3 runtime is loaded; compatibility APIs use Nytrix engines.
+;;
+;; Native emulator coverage (implemented encodings only; not full ISA or Unicorn parity):
+;; - x86 16-bit: selected MOV/ModR/M and memory widths; ADD/SUB/OR/AND/XOR/CMP/TEST
+;;   word forms; INC/DEC, PUSH/POP, immediate/near JMP/CALL/RET. Segment and privileged
+;;   behavior, full real-mode semantics, and unrelated encodings are outside this subset.
+;; - x86 32-bit: common integer MOV/LEA/arithmetic/logic/compare/test, stack/control flow,
+;;   short/near Jcc, SETcc, CMOVcc and LOOP. Supported ModR/M/SIB memory accesses enforce
+;;   mapping and permission checks. Vector, x87, system, and other missing forms fail.
+;; - x86-64: common integer and selected REX register/immediate/memory forms, wide arithmetic
+;;   and flags, stack/branches, selected conditional moves/writes. VEX/EVEX, x87, kernel ISA,
+;;   and complete vector register state are not claimed.
+;; - AArch64: NOP, ADR/ADRP, branches/calls/returns and conditional/test branches; wide moves;
+;;   ADD/SUB and flag-setting forms; bitwise/shifts, multiply/divide, bit/byte reverse, CLZ,
+;;   conditional select, integer LDR/STR and pairs. SIMD/FP, many system registers, atomics,
+;;   exception levels, and unknown encodings are unsupported; unknown NZCV is not guessed.
+;; - RV32I/RV32M: LUI/AUIPC, ALU and shifts, signed/unsigned compares/branches, JAL/JALR,
+;;   byte/half/word loads/stores, multiply/high-multiply and signed/unsigned div/rem, FENCE.
+;;   CSR, privileged, FP, atomic, page-translation, and full exception-environment behavior
+;;   are outside the subset.
+;; - RV32C: selected ADDI4SPN, LW/SW, ADDI/LI/LUI/ADDI16SP, branches/jumps, compressed
+;;   shifts/logic/ALU, SLLI/LWSP/SWSP, JR/JALR/MV/ADD. Reserved and RV64-only encodings fail.
+;; ARM32/Thumb and RV64 engine creation are rejected. Truncated instructions, inaccessible
+;; memory, unsupported opcodes, and unsupported symbolic branches return explicit failures;
+;; the wrapper must not commit a partial instruction. Add fixtures per encoding/flag/effect.
+;;
+;; API boundaries: mapped memory supports map/unmap/protect/read/write/region enumeration,
+;; including bounds/permissions and failed-write atomicity. Register aliases are partial:
+;; EAX/RAX and W0/X0 API writes preserve upper bits, while decoded x86 32-bit writes zero
+;; extend. Context snapshots are selected; cross-architecture restore fails. Execution is
+;; synchronous with bounded runs and a one-shot pending stop; external-thread stop and
+;; arbitrary native hook callbacks are not provided. Code hooks are synchronous pre-instruction
+;; stop/event records. Universal timeout, exception, hook, or ISA behavior is not established.
+;;
+;; Differential evidence is intentionally narrow: see native-emulator-architecture-matrix.nshape,
+;; native-emulator.nshape, native-emulator-api-contract.nshape, native-riscv32c.nshape, and
+;; `python3 etc/labs/tests/code/probes/os/unicorn-differential.py <ny-full>`. The recorded
+;; 7-stream + hook/API/memory sample passing is not an ISA coverage percentage or parity claim.
 module core.os.dis.symbolic(
    sleep, msleep,
-   unicorn_available, unicorn_version, unicorn_arch_supported, unicorn_constants,
+   unicorn_available, native_emulator_available, unicorn_version, unicorn_arch_supported, unicorn_constants,
    unicorn_open, unicorn_close, unicorn_error, unicorn_session, unicorn_plan,
-   unicorn_mem_map, unicorn_mem_write, unicorn_mem_read, unicorn_reg_id,
-   unicorn_reg_write_u64, unicorn_reg_read_u64, unicorn_emu_start,
+   unicorn_mem_map, unicorn_mem_unmap, unicorn_mem_regions, unicorn_mem_protect, unicorn_mem_write, unicorn_mem_read, unicorn_reg_id,
+   unicorn_reg_write_u64, unicorn_reg_read_u64, unicorn_emu_start, unicorn_emu_stop,
+   unicorn_context_save, unicorn_context_restore,
+   unicorn_hook_add, unicorn_hook_del,
    unicorn_run, unicorn_run_x86_64,
-   z3_available, symbolic_available, backend_status, arch_info,
+   z3_available, native_solver_available, symbolic_available, backend_status, arch_info,
    project, procedure, procedure_library, project_proc, project_hook, project_hooks, project_load, project_loads, blob_project, shellcode_project, blank_state, entry_state, call_state,
    simgr, simgr_step, simgr_lifted_step, simgr_stashes, simgr_stash, simgr_summary,
    state_solution, state_solutions, simgr_solution, simgr_solutions, simgr_solutions_all,
@@ -33,7 +72,7 @@ module core.os.dis.symbolic(
    state_eval_ascii, state_clone, state_step, state_successors, state_lifted_successors,
    state_fork, state_summary, state_snapshot, state_diff, state_diff_matches,
    watch_addr, watch_reg, watch_mem, watch_stdout, watch_stderr, watch_output,
-   solver, solver_free, solver_add, solver_check, solver_sat, solver_model,
+   solver, solver_native, solver_z3, solver_free, solver_add, solver_check, solver_sat, solver_model,
    solver_block_hex, enumerate_hex,
    bvs, bvv, bytes_symbolic, byte_constraints_ascii, byte_constraints_eq,
    byte_constraints_xor_eq, eval_u64, eval_hex, eval_bytes, eval_ascii,
@@ -52,10 +91,9 @@ module core.os.dis.symbolic(
 
 use core
 use core.str as str
-use core.os.ffi as ffi
-use core.os.ffi as calls
 use core.os.time as ostime
 use core.math.smt as smt
+use core.math.big as big
 use core.math.parse.data.zlib as zlib
 
 fn to_hex(int v, int width=0) str {
@@ -66,6 +104,11 @@ fn to_hex(int v, int width=0) str {
 def SAT = 1
 def UNSAT = -1
 def UNKNOWN = 0
+def _X86_U64_MODULUS = big.bigint_from_str("18446744073709551616")
+def _X86_U64_MASK = big.bigint_from_str("18446744073709551615")
+def _X86_U64_SIGN = big.bigint_from_str("9223372036854775808")
+def _X86_NATIVE_INT_LIMIT = big.bigint_from_str("4611686018427387904")
+def _RV32_U32_MASK = big.bigint_from_str("4294967295")
 
 fn sleep(any seconds) any {
    "Pause the current thread for `seconds`; useful for paced emulation/reversing scripts."
@@ -114,42 +157,6 @@ def UC_RISCV_REG_A5 = 16
 def UC_RISCV_REG_A6 = 17
 def UC_RISCV_REG_A7 = 18
 def UC_RISCV_REG_PC = 190
-mut _uc = 0
-mut _p_uc_version = 0
-mut _p_uc_arch_supported = 0
-mut _p_uc_open = 0
-mut _p_uc_close = 0
-mut _p_uc_strerror = 0
-mut _p_uc_mem_map = 0
-mut _p_uc_mem_write = 0
-mut _p_uc_mem_read = 0
-mut _p_uc_reg_write = 0
-mut _p_uc_reg_read = 0
-mut _p_uc_emu_start = 0
-
-fn _load_unicorn() bool {
-   if _uc { return true }
-   def flags = ffi.RTLD_NOW() | ffi.RTLD_GLOBAL()
-   mut h = ffi.dlopen_checked("unicorn", "uc_version", flags)
-   if !h { h = ffi.dlopen_checked("libunicorn.so.2", "uc_version", flags) }
-   if !h { h = ffi.dlopen_checked("libunicorn.so.1", "uc_version", flags) }
-   if !h { h = ffi.dlopen_checked("unicorn.dll", "uc_version", flags) }
-   if !h { h = ffi.dlopen_checked("libunicorn.dylib", "uc_version", flags) }
-   if !h { return false }
-   _uc = h
-   _p_uc_version = ffi.dlsym(h, "uc_version")
-   _p_uc_arch_supported = ffi.dlsym(h, "uc_arch_supported")
-   _p_uc_open = ffi.dlsym(h, "uc_open")
-   _p_uc_close = ffi.dlsym(h, "uc_close")
-   _p_uc_strerror = ffi.dlsym(h, "uc_strerror")
-   _p_uc_mem_map = ffi.dlsym(h, "uc_mem_map")
-   _p_uc_mem_write = ffi.dlsym(h, "uc_mem_write")
-   _p_uc_mem_read = ffi.dlsym(h, "uc_mem_read")
-   _p_uc_reg_write = ffi.dlsym(h, "uc_reg_write")
-   _p_uc_reg_read = ffi.dlsym(h, "uc_reg_read")
-   _p_uc_emu_start = ffi.dlsym(h, "uc_emu_start")
-   _p_uc_version != 0
-}
 
 fn _arch_id(any arch) int {
    def a = str.lower(str.strip(to_str(arch)))
@@ -195,7 +202,11 @@ fn _arch_name(any arch) str {
 }
 
 fn _default_bits(any arch, any mode) int {
+   if is_int(mode) && (int(mode) == 16 || int(mode) == 32 || int(mode) == 64) {
+      return int(mode)
+   }
    def m = _mode_id(mode)
+   if (m & UC_MODE_16) != 0 { return 16 }
    if (m & UC_MODE_64) != 0 { return 64 }
    if (m & UC_MODE_32) != 0 { return 32 }
    if _arch_id(arch) == UC_ARCH_ARM64 { return 64 }
@@ -203,33 +214,28 @@ fn _default_bits(any arch, any mode) int {
 }
 
 fn unicorn_available() bool {
-   "Returns true when the Unicorn shared library can be loaded."
-   _load_unicorn()
+   "Returns whether the native x86 engine can provide the Unicorn-compatible API."
+   native_emulator_available("x86_64", "64")
+}
+
+fn native_emulator_available(any arch="x86_64", any mode="64") bool {
+   "Return whether a built-in Nytrix instruction interpreter is available."
+   def name = _arch_name(arch)
+   def mode_bits=_mode_id(mode)
+   if name=="x86" { return mode_bits==UC_MODE_16||mode_bits==UC_MODE_32||mode_bits==UC_MODE_64 }
+   if name=="arm64" { return mode_bits==UC_MODE_ARM||mode_bits==UC_MODE_64 }
+   if name=="riscv" { return mode_bits==UC_MODE_RISCV32 }
+   false
 }
 
 fn unicorn_version() list {
-   "Returns [major, minor, combined] from Unicorn, or [] when unavailable."
-   if !_load_unicorn() || !_p_uc_version { return [] }
-   def maj = ffi.malloc(4)
-   def minp = ffi.malloc(4)
-   if !maj || !minp {
-      if maj { ffi.free(maj) }
-      if minp { ffi.free(minp) }
-      return []
-   }
-   store32(maj, 0, 0)
-   store32(minp, 0, 0)
-   def combined = calls.any2(_p_uc_version, maj, minp)
-   def out = [load32(maj, 0), load32(minp, 0), combined]
-   ffi.free(maj)
-   ffi.free(minp)
-   out
+   "Return the Nytrix native engine API version tuple."
+   [1, 0, 0]
 }
 
 fn unicorn_arch_supported(any arch) bool {
-   "Returns true if Unicorn reports support for `arch`."
-   if !_load_unicorn() || !_p_uc_arch_supported { return false }
-   calls.any1(_p_uc_arch_supported, _arch_id(arch)) != 0
+   "Returns true when the native interpreter implements the requested architecture."
+   native_emulator_available(arch, _default_unicorn_mode(arch))
 }
 
 fn unicorn_constants() dict {
@@ -242,34 +248,33 @@ fn unicorn_constants() dict {
 }
 
 fn unicorn_error(any code) str {
-   "Returns Unicorn error text for an error code when available."
-   if !_load_unicorn() || !_p_uc_strerror { return "unicorn error " + to_str(code) }
-   def p = calls.pointer1(_p_uc_strerror, int(code))
-   p ? str.cstr_to_str(p) : ("unicorn error " + to_str(code))
+   "Return a stable diagnostic for the native emulator status code."
+   match int(code) {
+      0 -> "ok"
+      -1 -> "native engine unavailable"
+      -2 -> "allocation failed"
+      -3 -> "invalid size"
+      -4 -> "mapping conflict or access violation"
+      _ -> "native emulator error " + to_str(code)
+   }
 }
 
 fn unicorn_open(any arch="x86_64", any mode="64") dict {
-   "Open a Unicorn engine when libunicorn is available.
-   Returns {ok, engine, code, arch, mode} ; callers should pass the result to
-   unicorn_close when ok is true. This is intentionally low-level and keeps the
-   native handle visible for advanced FFI work."
-   if !_load_unicorn() || !_p_uc_open { return {"ok": false, "engine": 0, "code": -1, "reason": "unicorn_unavailable"} }
-   def outp = ffi.malloc(8)
-   if !outp { return {"ok": false, "engine": 0, "code": -2, "reason": "alloc_failed"} }
-   store64_h(outp, 0, 0)
-   def a = _arch_id(arch)
-   mut m = _mode_id(mode)
-   if a == UC_ARCH_ARM64 && m == UC_MODE_64 { m = UC_MODE_ARM }
-   def code = ffi.ffi_call(_p_uc_open, [a, m, outp])
-   def engine = load64_h(outp, 0)
-   ffi.free(outp)
-   return {"ok": (code == 0 && engine != 0), "engine": engine, "code": code, "arch": _arch_name(arch), "arch_id": a, "mode": m}
+   "Open a stateful Nytrix native x86, AArch64, or RV32I/C engine session."
+   if !native_emulator_available(arch, mode) {
+      return {"ok": false, "engine": dict(), "code": -1, "reason": "native_architecture_unsupported"}
+   }
+   def engine={"kind":"nytrix_native_engine","arch":_arch_name(arch),
+      "mode":_mode_id(mode),"bits":_default_bits(arch,mode),"regs":dict(),
+      "flags":dict(),"memory":dict(),"maps":[],"closed":false,"stop_requested":false,
+      "hooks":[],"next_hook_id":1}
+   {"ok":true,"engine":engine,"code":0,"arch":_arch_name(arch),
+      "arch_id":_arch_id(arch),"mode":_mode_id(mode),"native":true}
 }
 
 fn unicorn_close(any engine) bool {
-   "Close a Unicorn engine handle."
-   if !_load_unicorn() || !_p_uc_close || !engine { return false }
-   ffi.ffi_call(_p_uc_close, [engine]) == 0
+   "Release a native emulator session; sessions own only Nytrix values."
+   is_dict(engine) && engine.get("kind","")=="nytrix_native_engine"
 }
 
 fn _bytestr(any data) str {
@@ -293,80 +298,287 @@ fn _data_len(any data) int {
    0
 }
 
-fn _copy_bytes(any data) any {
-   if is_list(data) {
-      def p = ffi.malloc(max(1, data.len))
-      if !p { return [0, 0] }
-      mut i = 0
-      while i < data.len {
-         store8(p, int(data[i]) & 255, i)
-         i += 1
+fn _native_engine_valid(any engine) bool {
+   is_dict(engine) && engine.get("kind","")=="nytrix_native_engine" &&
+   !engine.get("closed",false)
+}
+
+fn _native_address_range_valid(int addr,int size) bool {
+   addr>=0&&size>=0&&addr<=int(0x7fffffffffffffff)-size
+}
+
+fn _native_timeout_expired(int start_ns,int timeout_us) bool {
+   if timeout_us<=0 { return false }
+   def elapsed_ns=ostime.monotonic_ns()-start_ns
+   elapsed_ns>=0&&(elapsed_ns/1000)>=timeout_us
+}
+
+fn _native_engine_region(dict engine,int addr,int size,int permission) dict {
+   if !_native_engine_valid(engine)||!_native_address_range_valid(addr,size) { return dict() }
+   def maps=engine.get("maps",[])
+   mut i=0
+   while i<maps.len {
+      def region=maps[i]
+      def base=int(region.get("addr",0))
+      def length=int(region.get("size",0))
+      if !_native_address_range_valid(base,length) { i+=1 continue }
+      def end=addr+size
+      if addr>=base&&end<=base+length&&
+      (int(region.get("perms",0))&permission)==permission { return region }
+      i+=1
+   }
+   dict()
+}
+
+fn _native_engine_range_has_permission(dict engine,int addr,int size,int permission) bool {
+   if !_native_engine_valid(engine)||!_native_address_range_valid(addr,size) { return false }
+   def end=addr+size
+   if size==0 { return true }
+   def maps=engine.get("maps",[])
+   mut int cursor=addr
+   while cursor<end {
+      mut int covered_until=cursor
+      mut int i=0
+      while i<maps.len {
+         def region=maps[i]
+         def base=int(region.get("addr",0))
+         def length=int(region.get("size",0))
+         if !_native_address_range_valid(base,length) { i+=1 continue }
+         def limit=base+length
+         if cursor>=base&&cursor<limit&&
+         (int(region.get("perms",0))&permission)==permission {
+            covered_until=limit
+            break
+         }
+         i+=1
       }
-      return [p, data.len]
+      if covered_until==cursor { return false }
+      cursor=min(end,covered_until)
    }
-   def s = _bytestr(data)
-   def p = ffi.malloc(max(1, s.len))
-   if !p { return [0, 0] }
-   mut i = 0
-   while i < s.len {
-      store8(p, load8(s, i), i)
-      i += 1
-   }
-   [p, s.len]
-}
-
-fn _ptr_to_bytes(any p, int n) str {
-   mut out = str.Builder(max(1, n))
-   mut i = 0
-   while i < n {
-      out = str.builder_append_byte(out, load8(p, i) & 255)
-      i += 1
-   }
-   def text = str.builder_to_str(out)
-   str.builder_free(out)
-   text
-}
-
-fn _ptr_to_list(any p, int n) list {
-   mut out = []
-   mut i = 0
-   while i < n {
-      out = out.append(load8(p, i) & 255)
-      i += 1
-   }
-   out
+   true
 }
 
 fn unicorn_mem_map(any engine, int addr, int size, int perms=UC_PROT_READ | UC_PROT_WRITE | UC_PROT_EXEC) dict {
-   "Map memory in a Unicorn engine."
+   "Map a memory range in a native emulator session."
    if size <= 0 { return {"ok": false, "code": -3, "reason": "invalid_size"} }
-   if !_load_unicorn() || !_p_uc_mem_map || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable"} }
-   def code = ffi.ffi_call(_p_uc_mem_map, [engine, addr, size, perms])
-   {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "addr": addr, "size": size, "perms": perms}
+   if !_native_engine_valid(engine) {
+      return {"ok":false,"code":-1,"reason":"native_engine_unavailable"}
+   }
+   if !_native_address_range_valid(addr,size) {
+      return {"ok":false,"code":-3,"reason":"invalid_address_range"}
+   }
+   if perms<1||perms>7 { return {"ok":false,"code":-3,"reason":"invalid_permissions"} }
+   mut dict e=engine
+   mut list<dict> maps=e.get("maps",[])
+   mut i=0
+   while i<maps.len {
+      def region=maps[i]
+      def base=int(region.get("addr",0))
+      def length=int(region.get("size",0))
+      if !_native_address_range_valid(base,length) {
+         return {"ok":false,"code":-1,"reason":"invalid_engine_mapping","engine":e}
+      }
+      if addr<base+length&&base<addr+size {
+         return {"ok":false,"code":-4,"reason":"mapping_conflict","engine":e}
+      }
+      i+=1
+   }
+   e["maps"]=maps.append({"addr":addr,"size":size,"perms":perms})
+   {"ok":true,"code":0,"reason":"ok","addr":addr,"size":size,
+      "perms":perms,"engine":e}
+}
+
+fn unicorn_mem_protect(any engine,int addr,int size,int perms) dict {
+   "Change permissions across mapped subranges, splitting map records when needed."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   if size<=0||!_native_address_range_valid(addr,size)||perms<1||perms>7 {
+      return {"ok":false,"code":-3,"reason":"invalid_protection_range"}
+   }
+   if !_native_engine_range_has_permission(engine,addr,size,0) {
+      return {"ok":false,"code":-4,"reason":"unmapped_protection_range","engine":engine}
+   }
+   def maps=engine.get("maps",[])
+   def target_end=addr+size
+   mut list<dict> new_maps=[]
+   mut int i=0
+   while i<maps.len {
+      def region=maps[i]
+      def base=int(region.get("addr",0))
+      def length=int(region.get("size",0))
+      def limit=base+length
+      if base>=target_end||limit<=addr { new_maps=new_maps.append(region) }
+      else {
+         def first=max(base,addr)
+         def last=min(limit,target_end)
+         def previous_perms=int(region.get("perms",0))
+         if first>base { new_maps=new_maps.append({"addr":base,"size":first-base,"perms":previous_perms}) }
+         new_maps=new_maps.append({"addr":first,"size":last-first,"perms":perms})
+         if last<limit { new_maps=new_maps.append({"addr":last,"size":limit-last,"perms":previous_perms}) }
+      }
+      i+=1
+   }
+   mut dict out=engine
+   out["maps"]=new_maps
+   {"ok":true,"code":0,"reason":"ok","addr":addr,"size":size,"perms":perms,"engine":out}
+}
+
+fn unicorn_mem_regions(any engine) dict {
+   "Return mapped address ranges with inclusive ends and permission bits.
+   Regions are listed in the engine's map order and may be sub-page fragments."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable","regions":[]} }
+   mut regions=[]
+   def maps=engine.get("maps",[])
+   mut i=0
+   while i<maps.len {
+      def m=maps[i]
+      def base=int(m.get("addr",0))
+      def size=int(m.get("size",0))
+      if size>0&&_native_address_range_valid(base,size) {
+         regions=regions.append({"begin":base,"end":base+size-1,"perms":int(m.get("perms",0))})
+      }
+      i+=1
+   }
+   {"ok":true,"code":0,"reason":"ok","regions":regions}
+}
+
+fn unicorn_mem_unmap(any engine,int addr,int size) dict {
+   "Unmap a fully mapped address range; preserve neighboring fragments and remove their old bytes."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   if size<=0||!_native_address_range_valid(addr,size) {
+      return {"ok":false,"code":-3,"reason":"invalid_unmap_range","engine":engine}
+   }
+   if !_native_engine_range_has_permission(engine,addr,size,0) {
+      return {"ok":false,"code":-4,"reason":"unmapped_unmap_range","engine":engine}
+   }
+   def end=addr+size
+   def maps=engine.get("maps",[])
+   mut new_maps=[]
+   mut i=0
+   while i<maps.len {
+      def m=maps[i]
+      def base=int(m.get("addr",0))
+      def limit=base+int(m.get("size",0))
+      if base>=end||limit<=addr { new_maps=new_maps.append(m) }
+      else {
+         def perms=int(m.get("perms",0))
+         if base<addr { new_maps=new_maps.append({"addr":base,"size":addr-base,"perms":perms}) }
+         if limit>end { new_maps=new_maps.append({"addr":end,"size":limit-end,"perms":perms}) }
+      }
+      i+=1
+   }
+   mut memory=engine.get("memory",dict())
+   i=0
+   while i<size {
+      memory=memory.remove(addr+i)
+      i+=1
+   }
+   mut dict out=engine
+   out["maps"]=new_maps
+   out["memory"]=memory
+   {"ok":true,"code":0,"reason":"ok","addr":addr,"size":size,"engine":out}
+}
+
+fn unicorn_context_save(any engine) dict {
+   "Snapshot native CPU registers and flags, excluding memory mappings and bytes."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   {"ok":true,"code":0,"reason":"ok","context":{"kind":"nytrix_native_context",
+         "arch":engine.get("arch",""),"mode":engine.get("mode",0),"bits":engine.get("bits",0),
+         "regs":dict_clone(engine.get("regs",dict())),"flags":dict_clone(engine.get("flags",dict()))}}
+}
+
+fn unicorn_context_restore(any engine,any context) dict {
+   "Restore a matching native CPU snapshot; keep current memory and maps."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   if !is_dict(context)||context.get("kind","")!="nytrix_native_context"||
+   context.get("arch","")!=engine.get("arch","")||context.get("mode",-1)!=engine.get("mode",0)||
+   context.get("bits",-1)!=engine.get("bits",0)||
+   !is_dict(context.get("regs",nil))||!is_dict(context.get("flags",nil)) {
+      return {"ok":false,"code":-3,"reason":"invalid_or_mismatched_context","engine":engine}
+   }
+   mut dict out=engine
+   out["regs"]=dict_clone(context.get("regs",dict()))
+   out["flags"]=dict_clone(context.get("flags",dict()))
+   {"ok":true,"code":0,"reason":"ok","engine":out}
+}
+
+fn unicorn_emu_stop(any engine) dict {
+   "Request a cooperative stop for the next emu_start on this immutable engine value."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   mut dict out=engine
+   out["stop_requested"]=true
+   {"ok":true,"code":0,"reason":"ok","engine":out}
+}
+
+fn unicorn_hook_add(any engine,any kind,int begin=0,int end=0,bool stop=false) dict {
+   "Register a bounded, data-only code hook. 'code' records matching instruction PCs;
+   'stop' records and halts before the matching instruction. No native callbacks run."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   def hook_kind=str.lower(str.strip(to_str(kind)))
+   if hook_kind!="code"&&hook_kind!="stop" {
+      return {"ok":false,"code":-3,"reason":"unsupported_hook_kind","engine":engine}
+   }
+   if begin<0||end<0||(end>0&&end<begin)||
+   !_native_address_range_valid(begin,1)||!_native_address_range_valid(end,1) {
+      return {"ok":false,"code":-3,"reason":"invalid_hook_range","engine":engine}
+   }
+   mut dict out=engine
+   def id=int(engine.get("next_hook_id",1))
+   out["hooks"]=engine.get("hooks",[]).append({"id":id,"kind":hook_kind,
+         "begin":begin,"end":end,"stop":stop||hook_kind=="stop"})
+   out["next_hook_id"]=id+1
+   {"ok":true,"code":0,"reason":"ok","hook":id,"engine":out}
+}
+
+fn unicorn_hook_del(any engine,int hook) dict {
+   "Remove a registered data-only code hook from the returned immutable session."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   def old=engine.get("hooks",[])
+   mut hooks=[]
+   mut found=false
+   mut i=0
+   while i<old.len {
+      def h=old[i]
+      if int(h.get("id",-1))==hook { found=true }
+      else { hooks=hooks.append(h) }
+      i+=1
+   }
+   if !found { return {"ok":false,"code":-3,"reason":"unknown_hook","engine":engine} }
+   mut dict out=engine
+   out["hooks"]=hooks
+   {"ok":true,"code":0,"reason":"ok","engine":out}
 }
 
 fn unicorn_mem_write(any engine, int addr, any data) dict {
-   "Write concrete bytes into Unicorn memory."
-   if !_load_unicorn() || !_p_uc_mem_write || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable"} }
-   def cp = _copy_bytes(data)
-   def p = cp[0]
-   def n = cp[1]
-   if !p { return {"ok": false, "code": -2, "reason": "alloc_failed"} }
-   def code = ffi.ffi_call(_p_uc_mem_write, [engine, addr, p, n])
-   ffi.free(p)
-   return {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "addr": addr, "size": n}
+   "Write concrete bytes into native emulator memory."
+   def n=_data_len(data)
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   if !_native_engine_range_has_permission(engine,addr,n,UC_PROT_WRITE) {
+      return {"ok":false,"code":-4,"reason":"unmapped_or_readonly","engine":engine}
+   }
+   mut dict e=engine
+   mut memory=e.get("memory",dict())
+   mut i=0
+   while i<n {
+      def value=is_list(data)?int(data[i]):load8(data,i)
+      memory=memory.set(addr+i,value&255)
+      i+=1
+   }
+   e["memory"]=memory
+   {"ok":true,"code":0,"reason":"ok","addr":addr,"size":n,"engine":e}
 }
 
 fn unicorn_mem_read(any engine, int addr, int size) dict {
-   "Read concrete bytes from Unicorn memory."
-   if size < 0 { return {"ok": false, "code": -3, "reason": "invalid_size", "data": ""} }
-   if !_load_unicorn() || !_p_uc_mem_read || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable", "data": ""} }
-   def p = ffi.malloc(max(1, size))
-   if !p { return {"ok": false, "code": -2, "reason": "alloc_failed", "data": ""} }
-   def code = ffi.ffi_call(_p_uc_mem_read, [engine, addr, p, size])
-   def data = code == 0 ? _ptr_to_list(p, size) : []
-   ffi.free(p)
-   return {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "addr": addr, "size": size, "data": data}
+   "Read concrete bytes from native emulator memory."
+   if size<0 { return {"ok":false,"code":-3,"reason":"invalid_size","data":[]} }
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable","data":[]} }
+   if !_native_engine_range_has_permission(engine,addr,size,UC_PROT_READ) {
+      return {"ok":false,"code":-4,"reason":"unmapped_or_unreadable","data":[]}
+   }
+   def memory=engine.get("memory",dict())
+   mut data=[]
+   mut i=0
+   while i<size { data=data.append(int(memory.get(addr+i,0))&255) i+=1 }
+   {"ok":true,"code":0,"reason":"ok","addr":addr,"size":size,"data":data}
 }
 
 fn unicorn_reg_id(any reg) int {
@@ -396,40 +608,341 @@ fn unicorn_reg_id(any reg) int {
       "a6", "x16" -> UC_RISCV_REG_A6
       "a7", "x17" -> UC_RISCV_REG_A7
       "riscv_pc" -> UC_RISCV_REG_PC
-      _ -> 0
+      _ -> _rv32_reg_id(str.lower(str.strip(to_str(reg))))
    }
 }
 
 fn unicorn_reg_write_u64(any engine, any reg, any value) dict {
-   "Write a u64 register value into Unicorn."
-   if !_load_unicorn() || !_p_uc_reg_write || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable"} }
-   def p = ffi.malloc(8)
-   if !p { return {"ok": false, "code": -2, "reason": "alloc_failed"} }
-   store64_h(p, value, 0)
+   "Write a general-purpose register in a native emulator session."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
    def rid = unicorn_reg_id(reg)
-   def code = ffi.ffi_call(_p_uc_reg_write, [engine, rid, p])
-   ffi.free(p)
-   return {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "reg": rid, "value": value}
+   mut name=to_str(reg)
+   if is_int(reg) {
+      name=match rid {
+         UC_X86_REG_RAX -> "rax"
+         UC_X86_REG_RBX -> "rbx"
+         UC_X86_REG_RCX -> "rcx"
+         UC_X86_REG_RDX -> "rdx"
+         UC_X86_REG_RDI -> "rdi"
+         UC_X86_REG_RSI -> "rsi"
+         UC_X86_REG_RBP -> "rbp"
+         UC_X86_REG_RSP -> "rsp"
+         UC_X86_REG_RIP -> "rip"
+         UC_X86_REG_EAX -> "eax"
+         UC_X86_REG_EBX -> "ebx"
+         UC_X86_REG_ECX -> "ecx"
+         UC_X86_REG_EDX -> "edx"
+         UC_X86_REG_EIP -> "eip"
+         UC_RISCV_REG_A0 -> "a0"
+         UC_RISCV_REG_A1 -> "a1"
+         UC_RISCV_REG_A2 -> "a2"
+         UC_RISCV_REG_A3 -> "a3"
+         UC_RISCV_REG_A4 -> "a4"
+         UC_RISCV_REG_A5 -> "a5"
+         UC_RISCV_REG_A6 -> "a6"
+         UC_RISCV_REG_A7 -> "a7"
+         UC_RISCV_REG_PC -> "pc"
+         _ -> ""
+      }
+   }
+   name=str.lower(str.strip(name))
+   if name=="" { return {"ok":false,"code":-3,"reason":"unknown_register","reg":rid,"engine":engine} }
+   mut dict e=engine
+   mut regs=e.get("regs",dict())
+   if to_str(e.get("arch",""))=="x86" && int(e.get("bits",64))==16 && name=="ip" {
+      def ip=int(value)&0xffff
+      regs=regs.set("ip",ip)
+      e["regs"]=regs
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":ip,"engine":e}
+   }
+   if to_str(e.get("arch",""))=="arm64" {
+      def id=_a64_reg_id(name)
+      if id<0 { return {"ok":false,"code":-3,"reason":"unknown_register","reg":rid,"engine":engine} }
+      def n=int(value)
+      if id==31 {
+         mut stack_value=n
+         if name=="wsp" { stack_value=(int(regs.get("sp",0))&(~0xffffffff))|(stack_value&0xffffffff) }
+         regs=regs.set("sp",stack_value)
+      }
+      elif id==32 { regs=regs.set("pc",n) }
+      elif id==33 { }
+      else {
+         def full="x"+to_str(id)
+         def low="w"+to_str(id)
+         ;; Unicorn API register writes change the requested alias's bits;
+         ;; the architecture's instruction-level Wn zero extension is separate.
+         def stored=str.startswith(name,"w")?
+         ((int(regs.get(full,0))&(~0xffffffff))|(n&0xffffffff)):n
+         regs=regs.set(full,stored).set(low,stored&0xffffffff)
+      }
+      e["regs"]=regs
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":n,"engine":e}
+   }
+   def info=_x86_alias_info(name)
+   def is_big_val = big.is_bigint(value)
+   if is_big_val && info.len>0 && to_str(e.get("arch", ""))!="riscv" &&
+   name==to_str(info.get("full","")) && int(e.get("bits",64))==64 {
+      def full=to_str(info.get("full",""))
+      def u64 = big.bigint_and(_x86_u64_value(value), _X86_U64_MASK)
+      def lo32 = big.bigint_to_int(big.bigint_and(u64, big.bigint_from_int(0xffffffff)))
+      regs=regs.set(full,u64).set(to_str(info.get("d32","")),lo32)
+      regs=regs.set(to_str(info.get("w16","")),lo32&0xffff)
+      regs=regs.set(to_str(info.get("b8","")),lo32&255)
+      e["regs"]=regs
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":u64,"engine":e}
+   }
+   mut int n = is_big_val ? big.bigint_to_int(big.bigint_and(_x86_u64_value(value), big.bigint_from_int(0xffffffff))) : int(value)
+   if info.len>0 && to_str(e.get("arch", ""))!="riscv" {
+      def full=to_str(info.get("full",""))
+      if name==full||name==to_str(info.get("d32","")) {
+         if int(e.get("bits",64))==32 { n=n&0xffffffff }
+         ;; Unicorn's reg_write(EAX) preserves the upper RAX bytes; a CPU
+         ;; instruction writing EAX is still responsible for clearing them.
+         if name==to_str(info.get("d32","")) {
+            n=(int(e.get("bits",64))==64 ? int(regs.get(full,0))&(~0xffffffff) : 0)|(n&0xffffffff)
+         }
+         regs=regs.set(full,n).set(to_str(info.get("d32","")),n&0xffffffff)
+         regs=regs.set(to_str(info.get("w16","")),n&0xffff)
+         regs=regs.set(to_str(info.get("b8","")),n&255)
+      } else {
+         def old=int(regs.get(full,0))
+         def width=name==to_str(info.get("w16",""))?16:8
+         def mask=(1<<width)-1
+         def combined=(old&(~mask))|(n&mask)
+         regs=regs.set(full,combined).set(to_str(info.get("d32","")),combined&0xffffffff)
+         regs=regs.set(to_str(info.get("w16","")),combined&0xffff)
+         regs=regs.set(to_str(info.get("b8","")),combined&255)
+      }
+   } elif to_str(e.get("arch", "")) == "riscv" {
+      def id = _rv32_reg_id(name)
+      if id < 0 { return {"ok":false,"code":-3,"reason":"unknown_register","reg":rid,"engine":engine} }
+      if id == 32 { regs = regs.set("pc", n & 0xffffffff) }
+      elif id > 0 { regs = regs.set(_rv32_reg_name(id), n & 0xffffffff) }
+   } else { regs=regs.set(name,n) }
+   e["regs"]=regs
+   {"ok":true,"code":0,"reason":"ok","reg":rid,"value":n,"engine":e}
 }
 
 fn unicorn_reg_read_u64(any engine, any reg) dict {
-   "Read a u64 register value from Unicorn."
-   if !_load_unicorn() || !_p_uc_reg_read || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable", "value": 0} }
-   def p = ffi.malloc(8)
-   if !p { return {"ok": false, "code": -2, "reason": "alloc_failed", "value": 0} }
-   store64_h(p, 0, 0)
+   "Read a general-purpose register from a native emulator session."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable","value":0} }
    def rid = unicorn_reg_id(reg)
-   def code = ffi.ffi_call(_p_uc_reg_read, [engine, rid, p])
-   def value = load64_h(p, 0)
-   ffi.free(p)
-   return {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "reg": rid, "value": value}
+   mut name=to_str(reg)
+   if is_int(reg) {
+      name=match rid {
+         UC_X86_REG_RAX -> "rax"
+         UC_X86_REG_RBX -> "rbx"
+         UC_X86_REG_RCX -> "rcx"
+         UC_X86_REG_RDX -> "rdx"
+         UC_X86_REG_RDI -> "rdi"
+         UC_X86_REG_RSI -> "rsi"
+         UC_X86_REG_RBP -> "rbp"
+         UC_X86_REG_RSP -> "rsp"
+         UC_X86_REG_RIP -> "rip"
+         UC_X86_REG_EAX -> "eax"
+         UC_X86_REG_EBX -> "ebx"
+         UC_X86_REG_ECX -> "ecx"
+         UC_X86_REG_EDX -> "edx"
+         UC_X86_REG_EIP -> "eip"
+         UC_RISCV_REG_A0 -> "a0"
+         UC_RISCV_REG_A1 -> "a1"
+         UC_RISCV_REG_A2 -> "a2"
+         UC_RISCV_REG_A3 -> "a3"
+         UC_RISCV_REG_A4 -> "a4"
+         UC_RISCV_REG_A5 -> "a5"
+         UC_RISCV_REG_A6 -> "a6"
+         UC_RISCV_REG_A7 -> "a7"
+         UC_RISCV_REG_PC -> "pc"
+         _ -> ""
+      }
+   }
+   name=str.lower(str.strip(name))
+   if name=="" { return {"ok":false,"code":-3,"reason":"unknown_register","value":0,"reg":rid} }
+   def regs=engine.get("regs",dict())
+   if to_str(engine.get("arch",""))=="x86" && int(engine.get("bits",64))==16 && name=="ip" {
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":int(regs.get("ip",0))&0xffff}
+   }
+   if to_str(engine.get("arch",""))=="arm64" {
+      def id=_a64_reg_id(name)
+      if id<0 { return {"ok":false,"code":-3,"reason":"unknown_register","value":0,"reg":rid} }
+      mut value=0
+      if id==31 {
+         value=int(regs.get("sp",0))
+         if name=="wsp" { value=value&0xffffffff }
+      }
+      elif id==32 { value=int(regs.get("pc",0)) }
+      elif id==33 { value=0 }
+      else {
+         def full=int(regs.get("x"+to_str(id),regs.get("w"+to_str(id),0)))
+         value=str.startswith(name,"w")?full&0xffffffff:full
+      }
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":value}
+   }
+   def info=_x86_alias_info(name)
+   if info.len>0 && to_str(engine.get("arch", ""))!="riscv" {
+      def raw_full=regs.get(to_str(info.get("full","")),regs.get(to_str(info.get("d32","")),0))
+      if big.is_bigint(raw_full) {
+         def u64_full=big.bigint_and(_x86_u64_value(raw_full), _X86_U64_MASK)
+         def lo32=big.bigint_to_int(big.bigint_and(u64_full, big.bigint_from_int(0xffffffff)))
+         if name==to_str(info.get("full","")) && int(engine.get("bits",64))==64 {
+            return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":u64_full}
+         }
+         def int narrowed = name==to_str(info.get("w16","")) ? (lo32&0xffff) : (name==to_str(info.get("b8","")) ? (lo32&255) : lo32)
+         return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":narrowed}
+      }
+      def int full=int(raw_full)
+      if name==to_str(info.get("full","")) && int(engine.get("bits",64))==64 && full < 0 {
+         def u64_full=big.bigint_and(_x86_u64_value(full), _X86_U64_MASK)
+         return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":u64_full}
+      }
+      def int out_val = name==to_str(info.get("full","")) ? (int(engine.get("bits",64))==32 ? full&0xffffffff : full) :
+      (name==to_str(info.get("d32","")) ? full&0xffffffff :
+      (name==to_str(info.get("w16","")) ? full&0xffff : full&255))
+      return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":out_val}
+   }
+   mut int value=0
+   if to_str(engine.get("arch", "")) == "riscv" {
+      def id = _rv32_reg_id(name)
+      value = id == 32 ? int(regs.get("pc", 0)) & 0xffffffff :
+      (id <= 0 ? 0 : int(regs.get(_rv32_reg_name(id), 0)) & 0xffffffff)
+   } else { value=int(regs.get(name,0)) }
+   {"ok":true,"code":0,"reason":"ok","reg":rid,"value":value}
 }
 
 fn unicorn_emu_start(any engine, int begin, int until=0, int timeout=0, int count=0) dict {
-   "Run Unicorn emulation."
-   if !_load_unicorn() || !_p_uc_emu_start || !engine { return {"ok": false, "code": -1, "reason": "unicorn_unavailable"} }
-   def code = ffi.ffi_call(_p_uc_emu_start, [engine, begin, until, timeout, count])
-   {"ok": code == 0, "code": code, "reason": code == 0 ? "ok" : unicorn_error(code), "begin": begin, "until": until, "count": count}
+   "Execute a mapped x86, AArch64, or RV32 session using Nytrix interpreters."
+   if !_native_engine_valid(engine) { return {"ok":false,"code":-1,"reason":"native_engine_unavailable"} }
+   if count<0||timeout<0 { return {"ok":false,"code":-3,"reason":"invalid_run_limit"} }
+   if engine.get("stop_requested",false) {
+      mut dict out=engine
+      out["stop_requested"]=false
+      return {"ok":true,"code":0,"reason":"stopped","begin":begin,"until":until,
+         "count":0,"addr":begin,"engine":out}
+   }
+   if _native_engine_region(engine,begin,1,UC_PROT_EXEC).len==0 {
+      return {"ok":false,"code":-4,"reason":"entry_not_executable","begin":begin}
+   }
+   def maps=engine.get("maps",[])
+   mut list<dict> loads=[]
+   mut i=0
+   while i<maps.len {
+      def region=maps[i]
+      def size=int(region.get("size",0))
+      if size>16777216 { return {"ok":false,"code":-3,"reason":"native_mapping_too_large","size":size} }
+      mut bytes=[]
+      mut j=0
+      def base=int(region.get("addr",0))
+      def memory=engine.get("memory",dict())
+      while j<size { bytes=bytes.append(int(memory.get(base+j,0))&255) j+=1 }
+      def prot=int(region.get("perms",0))
+      def perm_text=((prot&UC_PROT_READ)!=0?"r":"-")
+      +((prot&UC_PROT_WRITE)!=0?"w":"-")
+      +((prot&UC_PROT_EXEC)!=0?"x":"-")
+      loads=loads.append({"addr":base,"size":size,"data":bytes,"perms":perm_text,"offset":0})
+      i+=1
+   }
+   def arch_name=to_str(engine.get("arch","x86"))
+   def bits=int(engine.get("bits",64))
+   def mode=bits==16?"16":(bits==32?"32":"64")
+   def ai={"arch":arch_name,"arch_id":_arch_id(arch_name),"mode":_mode_id(mode),"bits":bits,
+      "unicorn_supported":true}
+   def proj={"kind":"project","target":"<native-emulator>","arch":ai,
+      "options":dict(),"entry":begin,"base":begin,"loads":loads}
+   mut state=blank_state(proj,begin,{"solver_backend":"native"})
+   state=_state_map_project_loads(state,proj)
+   state=state.set("emulator_maps",maps)
+   def initial_regs=engine.get("regs",dict())
+   def reg_keys=initial_regs.keys()
+   i=0
+   while i<reg_keys.len {
+      def name = to_str(reg_keys[i])
+      if arch_name == "riscv" {
+         def id = _rv32_reg_id(name)
+         if id > 0 && id < 32 { state = state_set_reg(state, _rv32_reg_name(id), initial_regs.get(reg_keys[i], 0)) }
+      } else { state=state_set_reg(state,name,initial_regs.get(reg_keys[i],0)) }
+      i+=1
+   }
+   state=state.set("flags",engine.get("flags",dict()))
+   state=_state_set_pc(state,begin)
+   mut stop=until
+   if stop==0 {
+      def executable=_native_engine_region(engine,begin,1,UC_PROT_EXEC)
+      stop=int(executable.get("addr",begin))+int(executable.get("size",0))
+   }
+   def cap=count>0?count:10000
+   def started_ns=timeout>0?ostime.monotonic_ns():0
+   mut ran=0
+   mut ok=true
+   mut reason="ok"
+   mut events=[]
+   def hooks=engine.get("hooks",[])
+   while ran<cap&&state_addr(state)!=stop&&!state.get("deadended",false)&&
+   !_native_timeout_expired(started_ns,timeout) {
+      def pc=state_addr(state)
+      if _native_engine_region(engine,pc,1,UC_PROT_EXEC).len==0 {
+         ok=false
+         reason="fetch_protection"
+         break
+      }
+      mut requested_stop=false
+      mut hi=0
+      while hi<hooks.len {
+         def h=hooks[hi]
+         def start=int(h.get("begin",0))
+         def finish=int(h.get("end",0))
+         if (start==0&&finish==0)||(pc>=start&&(finish==0||pc<=finish)) {
+            events=events.append({"hook":int(h.get("id",0)),"kind":"code","addr":pc})
+            if h.get("stop",false) { requested_stop=true }
+         }
+         hi+=1
+      }
+      if requested_stop { reason="hook_stop" break }
+      state = arch_name == "riscv" ? _riscv32_step(state) :
+      (arch_name == "arm64" ? _aarch64_step(state) :
+         (bits == 16 ? _x86_16_step(state) : _x86_lite_step(state)))
+      if to_str(state.get("memory_fault",""))!="" {
+         ok=false
+         reason=to_str(state.get("memory_fault","write_protection"))
+         break
+      }
+      if !state.get("step_ok",false) { ok=false reason=to_str(state.get("step_reason","native_step_failed")) break }
+      ran+=1
+   }
+   if state_addr(state)!=stop&&_native_timeout_expired(started_ns,timeout) {
+      reason="timeout"
+   }
+   if reason=="ok"&&ran==cap&&count==0&&state_addr(state)!=stop&&!state.get("deadended",false) {
+      ok=false
+      reason="step_limit"
+   }
+   mut dict e=engine
+   e["regs"]=state.get("regs",dict())
+   e["flags"]=state.get("flags",dict())
+   mut memory=e.get("memory",dict())
+   i=0
+   while i<maps.len {
+      def region=maps[i]
+      def base=int(region.get("addr",0))
+      def size=int(region.get("size",0))
+      def raw_region_data=state.get("mem",dict()).get(base,[])
+      def region_data=is_list(raw_region_data)?raw_region_data:[]
+      mut j=0
+      while j<size {
+         mut int original=0
+         if j<region_data.len { original=int(region_data[j])&255 }
+         else {
+            mut any value=mem_read(state,base+j,0)
+            if is_list(value)&&value.len>0 { value=value[0] }
+            if is_int(value) { original=int(value)&255 }
+         }
+         memory=memory.set(base+j,original)
+         j+=1
+      }
+      i+=1
+   }
+   e["memory"]=memory
+   {"ok":ok,"code":ok?0:-4,"reason":reason,"begin":begin,"until":stop,
+      "count":ran,"engine":e,"addr":state_addr(state),"state":state,"events":events}
 }
 
 fn _page_base(int addr) int { addr & -4096 }
@@ -450,62 +963,108 @@ fn _default_read_regs(any arch) list {
    def a = str.lower(str.strip(to_str(arch)))
    if a == "x86_64" || a == "amd64" { return ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip"] }
    if a == "x86" || a == "i386" || a == "x86_32" { return ["eax", "ebx", "ecx", "edx", "eip"] }
+   if a == "arm64" || a == "aarch64" {
+      return ["x0","x1","x2","x3","x4","x5","x6","x7","x29","x30","sp"]
+   }
    if a == "riscv" || a == "riscv64" || a == "rv64" || a == "riscv32" || a == "rv32" { return ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"] }
    []
 }
 
+fn _native_unicorn_run(any code, dict regs, dict opts, str arch, str mode, int base, int count) dict {
+   if !native_emulator_available(arch, mode) {
+      return {"ok": false, "reason": "native_interpreter_unsupported_arch", "backend": "nytrix-native"}
+   }
+   def data_len = _data_len(code)
+   def arch_name = _arch_name(arch)
+   def bits = _default_bits(arch, mode)
+   def ai={"arch":arch_name,"arch_id":_arch_id(arch),
+      "mode":_mode_id(mode),"bits":_default_bits(arch,mode),"unicorn_supported":true}
+   def data=_list_from_data(code)
+   def proj={"kind":"project","target":"<native-shellcode>","arch":ai,
+      "options":dict(),"entry":base,"base":base,
+      "loads":[{"addr":base,"size":data.len,"data":data,"perms":"r-x","offset":0}]}
+   mut state = blank_state(proj, base, {"solver_backend":"native"})
+   state = _state_map_project_loads(state,proj)
+   def reg_keys = regs.keys()
+   mut ri = 0
+   while ri < reg_keys.len {
+      def name = to_str(reg_keys[ri])
+      if arch_name == "riscv" {
+         def id = _rv32_reg_id(name)
+         if id > 0 && id < 32 { state = state_set_reg(state, _rv32_reg_name(id), regs.get(reg_keys[ri], 0)) }
+      } elif arch_name == "x86" && bits == 16 {
+         state = _lift_set_reg(state,name,regs.get(reg_keys[ri],0))
+      } else { state = state_set_reg(state, name, regs.get(reg_keys[ri], 0)) }
+      ri += 1
+   }
+   state = state.set("flags",dict())
+   def until = int(opts.get("until", base + data_len))
+   def cap = count > 0 ? count : max(1, int(opts.get("max_steps", 10000)))
+   def timeout=int(opts.get("timeout",0))
+   if timeout<0 { return {"ok":false,"reason":"invalid_run_limit","backend":"nytrix-native"} }
+   def started_ns=timeout>0?ostime.monotonic_ns():0
+   mut ran = 0
+   mut ok = true
+   mut reason = "ok"
+   while ran < cap && state_addr(state) != until && !state.get("deadended", false) &&
+   !_native_timeout_expired(started_ns,timeout) {
+      state = arch_name == "riscv" ? _riscv32_step(state) :
+      (arch_name == "arm64" ? _aarch64_step(state) : state_step(state, 1, {"backend": "lite"}))
+      if !state.get("step_ok", false) {
+         ok = false
+         reason = to_str(state.get("step_reason", "native_step_failed"))
+         break
+      }
+      ran += 1
+   }
+   if state_addr(state)!=until&&_native_timeout_expired(started_ns,timeout) {
+      reason="timeout"
+   }
+   if reason=="ok"&&ran == cap && count <= 0 && state_addr(state) != until && !state.get("deadended", false) {
+      ok = false
+      reason = "step_limit"
+   }
+   mut out = dict(16)
+   def default_regs = bits == 16 ? ["ax","bx","cx","dx","si","di","bp","sp","ip"] : _default_read_regs(arch)
+   def reg_names = opts.get("read_regs", default_regs)
+   mut i = 0
+   while i < reg_names.len {
+      def name = to_str(reg_names[i])
+      out = out.set(name, state_get_reg(state, name, 0))
+      i += 1
+   }
+   def native_backend = arch_name == "riscv" ? "nytrix-native-riscv32" :
+   (arch_name=="arm64"?"nytrix-native-arm64":
+      (bits == 16 ? "nytrix-native-x86_16" :
+         (bits == 32 ? "nytrix-native-x86_32" : "nytrix-native-x86_64")))
+   {"ok": ok, "reason": reason, "backend": native_backend, "arch": _arch_name(arch),
+      "mode": _mode_id(mode), "base": base, "size": data_len, "count": ran,
+      "addr": state_addr(state), "regs": out, "state": state}
+}
+
 fn unicorn_run(any code, any regs=dict(), any opts=dict()) dict {
-   "Run raw machine code with Unicorn for any supported architecture.
-   Named registers are resolved when known ; numeric Unicorn register IDs work
-   for every ISA, which keeps this wrapper useful for ARM/AArch64/RISC-V style
-   reversing without baking every backend constant into Nytrix."
+   "Run raw machine code in the built-in Nytrix x86 or RV32I/C interpreter. The backend
+   option accepts native/auto/unicorn for compatibility ; all route to Nytrix."
    def arch = opts.get("arch", "x86_64")
    def mode = opts.get("mode", _default_unicorn_mode(arch))
    def base = int(opts.get("base", 0x400000))
    def count = int(opts.get("count", 0))
-   def opened = unicorn_open(arch, mode)
-   if !opened.get("ok", false) { return {"ok": false, "reason": opened.get("reason", "open_failed"), "open": opened} }
-   def uc = opened.get("engine", 0)
-   defer { unicorn_close(uc) }
-   def data_len = _data_len(code)
-   def map = unicorn_mem_map(uc, _page_base(base), _page_size(data_len), UC_PROT_READ | UC_PROT_WRITE | UC_PROT_EXEC)
-   if !map.get("ok", false) { return {"ok": false, "reason": "map_failed", "map": map} }
-   def wr = unicorn_mem_write(uc, base, code)
-   if !wr.get("ok", false) { return {"ok": false, "reason": "write_failed", "write": wr} }
-   def rkeys = regs.keys()
-   mut ri = 0
-   while ri < rkeys.len {
-      def k = rkeys[ri]
-      def rr = unicorn_reg_write_u64(uc, k, regs.get(k, 0))
-      if !rr.get("ok", false) { return {"ok": false, "reason": "reg_write_failed", "reg": k, "detail": rr} }
-      ri += 1
+   def backend = to_str(opts.get("backend", "native"))
+   if backend == "native" || backend == "auto" || backend == "unicorn" {
+      return _native_unicorn_run(code, is_dict(regs) ? regs : dict(), opts, to_str(arch), to_str(mode), base, count)
    }
-   def run = unicorn_emu_start(uc, base, int(opts.get("until", base + data_len)), int(opts.get("timeout", 0)), count)
-   mut out = dict(16)
-   def reg_names = opts.get("read_regs", _default_read_regs(arch))
-   mut oi = 0
-   while oi < reg_names.len {
-      def name = reg_names[oi]
-      def rv = unicorn_reg_read_u64(uc, name)
-      if rv.get("ok", false) { out = out.set(to_str(name), rv.get("value", 0)) }
-      oi += 1
-   }
-   {"ok": run.get("ok", false), "reason": run.get("reason", ""), "arch": _arch_name(arch), "mode": _mode_id(mode),
-      "base": base, "size": data_len, "run": run, "regs": out}
+   {"ok":false,"reason":"unknown_backend","backend":backend}
 }
 
-fn unicorn_run_x86_64(any code, any regs=dict(), int base=0x400000, int count=0) dict {
-   "Run raw x86_64 machine code with Unicorn when available. Returns final
-   common register values. This is the concrete-execution companion to the
-   symbolic solver helpers."
+fn unicorn_run_x86_64(any code, any regs=dict(), int base=0x400000, int count=0, str backend="native") dict {
+   "Run raw x86_64 machine code with the Nytrix instruction interpreter."
    unicorn_run(code, regs, {"arch": "x86_64", "mode": "64", "base": base, "count": count,
+         "backend": backend,
          "read_regs": ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip"]})
 }
 
 fn unicorn_session(any arch="x86_64", any mode="64", any opts=dict()) dict {
-   "Create an angr-style Unicorn session record. It includes a native engine
-   handle when available, otherwise a reasoned stub that can still drive docs
-   and planning code."
+   "Create an angr-style session record backed by the native emulator."
    def opened = unicorn_open(arch, mode)
    {"kind": "unicorn_session", "available": opened.get("ok", false), "engine": opened.get("engine", 0),
       "arch": _arch_name(arch), "mode": _mode_id(mode), "bits": _default_bits(arch, mode), "options": opts,
@@ -513,27 +1072,38 @@ fn unicorn_session(any arch="x86_64", any mode="64", any opts=dict()) dict {
 }
 
 fn unicorn_plan(any arch="x86_64", any mode="64", int base=0x400000, any code="", int count=0) dict {
-   "Returns an execution plan for Unicorn-backed emulation without requiring
-   Unicorn at import time."
-   {"engine": "unicorn", "available": unicorn_available(), "arch": _arch_name(arch), "mode": _mode_id(mode),
+   "Report native interpreter availability without probing any external library."
+   def native = native_emulator_available(arch, mode)
+   {"engine": "nytrix-native", "available": native,
+      "native": native, "external_available": false, "arch": _arch_name(arch), "mode": _mode_id(mode),
       "bits": _default_bits(arch, mode), "base": base, "code_len": (is_str(code) || is_bytes(code)) ? code.len : 0,
-      "count": count, "implemented": unicorn_available(), "missing": unicorn_available() ? [] : ["libunicorn"]}
+      "count": count, "implemented": native,
+      "missing": native ? [] : ["native_interpreter_architecture"]}
 }
 
 fn z3_available() bool {
-   "Returns true when native Z3 is available."
-   smt.z3_available()
+   "Reports whether the external Z3 library is present; native solving is independent."
+   false
+}
+
+fn native_solver_available() bool {
+   "Returns true when Nytrix's dependency-free finite-domain solver is available."
+   true
 }
 
 fn symbolic_available() bool {
-   "Returns true when the solving side is available. Unicorn is optional."
-   z3_available()
+   "Returns true when the dependency-free native solver is available."
+   native_solver_available()
 }
 
 fn backend_status() dict {
    "Returns symbolic backend availability and version metadata."
-   {"z3": z3_available(), "z3_version": smt.z3_version_str(), "unicorn": unicorn_available(),
-      "unicorn_version": unicorn_version(), "ready": symbolic_available()}
+   {"z3": false, "z3_version": "", "external_solver": false,
+      "unicorn": unicorn_available(),
+      "unicorn_version": unicorn_version(), "native_emulator": native_emulator_available(),
+      "native_solver_available": native_solver_available(),
+      "native_finite_domain_solver": native_solver_available(), "native_solver_kind": "bounded_finite_domain",
+      "ready": symbolic_available()}
 }
 
 fn arch_info(any arch="x86_64", any mode="64") dict {
@@ -643,6 +1213,7 @@ fn _abi_profile(any ai) dict {
    if a == "arm64" { return {"abi": "aapcs64", "args": ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"], "argc": "x0", "argv": "x1", "pc": "pc", "returns": ["x0"]} }
    if a == "arm" { return {"abi": "aapcs32", "args": ["r0", "r1", "r2", "r3"], "argc": "r0", "argv": "r1", "pc": "pc", "returns": ["r0"]} }
    if a == "riscv" { return {"abi": "riscv_elf", "args": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], "argc": "a0", "argv": "a1", "pc": "riscv_pc", "returns": ["a0"]} }
+   if a == "x86" && is_dict(ai) && int(ai.get("bits", 64)) == 16 { return {"abi": "x86_16", "args": [], "argc": "", "argv": "", "pc": "ip", "returns": ["ax"]} }
    if a == "x86" && is_dict(ai) && int(ai.get("bits", 64)) == 32 { return {"abi": "cdecl_i386", "args": [], "argc": "", "argv": "", "pc": "eip", "returns": ["eax"]} }
    {"abi": "sysv_x86_64", "args": ["rdi", "rsi", "rdx", "rcx", "r8", "r9"], "argc": "rdi", "argv": "rsi", "pc": "rip", "returns": ["rax"]}
 }
@@ -653,7 +1224,7 @@ fn blank_state(any proj=0, int addr=0, any opts=dict()) dict {
    "Create a blank symbolic state with registers, memory, constraints, and solver session."
    def ai = is_dict(proj) ? proj.get("arch", arch_info(opts.get("arch", "x86_64"), opts.get("mode", "64"))) : arch_info(opts.get("arch", "x86_64"), opts.get("mode", "64"))
    {"kind": "state", "project": proj, "addr": addr, "arch": ai, "regs": dict(16), "mem": dict(32),
-      "constraints": _new_constraints(), "symbolics": dict(16), "stdin": "", "argv": [], "env": dict(),
+      "constraints": _new_constraints(), "symbolics": dict(), "stdin": "", "argv": [], "env": dict(),
       "stdout": "", "stderr": "", "fs": dict(), "fd_table": dict(), "next_fd": 3,
       "maps": [], "brk": 0x91000000, "net": dict(), "net_tx": "",
       "auxv": is_dict(opts.get("auxv", dict())) ? opts.get("auxv", dict()) : dict(),
@@ -666,7 +1237,7 @@ fn blank_state(any proj=0, int addr=0, any opts=dict()) dict {
       "fork_pid": int(opts.get("fork_pid", 0)),
       "time": int(opts.get("time", 1700000000)), "time_nsec": int(opts.get("time_nsec", 123000000)),
       "random": opts.get("random", "NYTRIX_RANDOM_STREAM"), "random_pos": 0, "rand_seed": int(opts.get("rand_seed", 1)),
-      "options": opts, "solver": solver()}
+      "options": opts, "solver": opts.get("solver_backend", "z3") == "native" ? solver_native() : solver()}
 }
 
 fn entry_state(any proj, any opts=dict()) dict {
@@ -749,7 +1320,9 @@ fn state_set_stdin(dict st, any data) dict {
 fn state_symbolic_stdin(dict st, int n, str name="stdin", int lo=0, int hi=255) dict {
    "Attach symbolic stdin bytes to a state."
    mut out = state_symbolic_bytes(st, name, n, lo, hi)
-   out.set("stdin", out.get("symbolics", dict()).get(name, [])).set("stdin_symbolic", name)
+   def symbolics = out.get("symbolics", dict())
+   mut updated = out.set("stdin", symbolics.get(name, []))
+   updated.set("stdin_symbolic", name)
 }
 
 fn _byte_eq_constraints(dict sol, list xs, any bytes) list {
@@ -768,7 +1341,8 @@ fn state_constrain_stdin_eq(dict st, any bytes) dict {
    "Constrain symbolic stdin to concrete bytes."
    def nm = st.get("stdin_symbolic", "")
    if nm.len == 0 { return st }
-   def xs = st.get("symbolics", dict()).get(nm, [])
+   def symbolics = st.get("symbolics", dict())
+   def xs = symbolics.get(nm, [])
    def sol = state_solver(st)
    def cs = _byte_eq_constraints(sol, xs, bytes)
    _assert_all(sol, cs)
@@ -780,7 +1354,8 @@ fn state_constrain_stdin_range(dict st, int lo, int hi) dict {
    "Constrain symbolic stdin bytes to an inclusive unsigned range."
    def nm = st.get("stdin_symbolic", "")
    if nm.len == 0 { return st }
-   def xs = st.get("symbolics", dict()).get(nm, [])
+   def symbolics = st.get("symbolics", dict())
+   def xs = symbolics.get(nm, [])
    def sol = state_solver(st)
    def cs = _byte_range_constraints(sol, xs, lo, hi)
    _assert_all(sol, cs)
@@ -847,29 +1422,39 @@ fn _mem_write_i32(dict st, int addr, any value) dict {
    out
 }
 
+fn _mem_write_i16(dict st, int addr, int value) dict {
+   mut out = st
+   out = mem_write_byte(out, addr, value & 255)
+   mem_write_byte(out, addr + 1, (value >> 8) & 255)
+}
+
 fn _mem_write_i64(dict st, int addr, any value) dict {
    mut out = st
-   def v = int(value)
+   def v = _x86_u64_value(value)
    mut i = 0
    while i < 8 {
-      out = mem_write_byte(out, addr + i, (v >> (i * 8)) & 255)
+      def shifted = big.bigint_rshift(v, i * 8)
+      def byte_value = big.bigint_to_int(big.bigint_and(shifted, big.bigint_from_int(255)))
+      out = mem_write_byte(out, addr + i, byte_value)
       i += 1
    }
    out
 }
 
-fn _mem_read_i64(dict st, int addr, int default=0) int {
+fn _mem_read_i64(dict st, int addr, int default=0) any {
    def direct = mem_read(st, addr, nil)
    if is_int(direct) && !_mem_has_byte(st, addr + 1) { return int(direct) }
-   mut out = 0
+   mut out = big.bigint_from_int(0)
    mut i = 0
    while i < 8 {
-      def b = mem_read(st, addr + i, nil)
+      mut any b = mem_read(st, addr + i, nil)
+      if is_list(b) && b.len > 0 { b = b[0] }
       if !is_int(b) { return default }
-      out = out | ((int(b) & 255) << (i * 8))
+      def byte_value = big.bigint_from_int(int(b) & 255)
+      out = big.bigint_or(out, big.bigint_lshift(byte_value, i * 8))
       i += 1
    }
-   out
+   _x86_s64_value(out)
 }
 
 fn _mem_read_i32(dict st, int addr, int default=0) int {
@@ -878,12 +1463,24 @@ fn _mem_read_i32(dict st, int addr, int default=0) int {
    mut out = 0
    mut i = 0
    while i < 4 {
-      def b = mem_read(st, addr + i, nil)
+      mut any b = mem_read(st, addr + i, nil)
+      if is_list(b) && b.len > 0 { b = b[0] }
       if !is_int(b) { return default }
       out = out | ((int(b) & 255) << (i * 8))
       i += 1
    }
    out
+}
+
+fn _mem_read_i16(dict st, int addr, int default=0) int {
+   def direct = mem_read(st, addr, nil)
+   if is_int(direct) && !_mem_has_byte(st, addr + 1) { return int(direct) }
+   mut low = mem_read(st, addr, nil)
+   if is_list(low) && low.len > 0 { low = low[0] }
+   mut high = mem_read(st, addr + 1, nil)
+   if is_list(high) && high.len > 0 { high = high[0] }
+   if !is_int(low) || !is_int(high) { return default }
+   (int(low) & 255) | ((int(high) & 255) << 8)
 }
 
 fn _mem_read_ptr(dict st, int addr, int default=0) int {
@@ -1128,9 +1725,11 @@ fn mem_write(dict st, any addr, any data) dict {
 }
 
 fn _list_from_data(any data) list {
-   if is_list(data) { return _list_copy(data) }
    mut out = []
-   if is_str(data) || is_bytes(data) {
+   if is_list(data) {
+      mut i=0
+      while i<data.len { out=out.append(int(data[i])&255) i+=1 }
+   } elif is_str(data) || is_bytes(data) {
       mut i = 0
       while i < data.len { out = out.append(load8(data, i) & 255) i += 1 }
    }
@@ -1138,14 +1737,44 @@ fn _list_from_data(any data) list {
 }
 
 fn _items_from_data(any data) list {
-   if is_list(data) { return _list_copy(data) }
+   if is_list(data) { return _list_from_data(data) }
    if is_int(data) { return [int(data) & 255] }
    _list_from_data(data)
+}
+
+fn _state_memory_has_permission(dict st,int addr,int size,int permission) bool {
+   if !st.contains("emulator_maps") { return true }
+   if addr<0||size<0 { return false }
+   def end=addr+size
+   if end<addr { return false }
+   def maps=st.get("emulator_maps",[])
+   mut int cursor=addr
+   while cursor<end {
+      mut int covered_until=cursor
+      mut int i=0
+      while i<maps.len {
+         def region=maps[i]
+         def base=int(region.get("addr",0))
+         def limit=base+int(region.get("size",0))
+         if cursor>=base&&cursor<limit&&
+         (int(region.get("perms",0))&permission)==permission {
+            covered_until=limit
+            break
+         }
+         i+=1
+      }
+      if covered_until==cursor { return false }
+      cursor=min(end,covered_until)
+   }
+   true
 }
 
 fn mem_write_byte(dict st, any addr, any value) dict {
    "Return state with one byte/AST written at `addr`, patching mapped ranges when possible."
    def a = int(addr)
+   if !_state_memory_has_permission(st,a,1,UC_PROT_WRITE) {
+      return st.set("memory_fault","write_protection")
+   }
    def mem = _dict_copy(st.get("mem", dict()))
    if mem.contains(a) { return st.set("mem", mem.set(a, value)) }
    def ks = mem.keys()
@@ -1180,7 +1809,8 @@ fn mem_read(dict st, any addr, any default=0) any {
    "Read memory entry from state."
    def mem = st.get("mem", dict())
    def a = int(addr)
-   if mem.contains(a) { return mem.get(a, default) }
+   def direct = mem.get(a, nil)
+   if direct != nil { return direct }
    def ks = mem.keys()
    mut i = 0
    while i < ks.len {
@@ -1312,7 +1942,11 @@ fn state_symbolic_bytes(dict st, str name, int n, int lo=0, int hi=255) dict {
       _assert_all(sol, cs)
       constraints = _constraints_append_all(constraints, cs)
    }
-   st.set("solver", sol).set("constraints", constraints).set("symbolics", st.get("symbolics", dict()).set(name, xs))
+   mut symbolics = st.get("symbolics", dict())
+   symbolics = symbolics.set(name, xs)
+   mut updated = st.set("solver", sol)
+   updated = updated.set("constraints", constraints)
+   updated.set("symbolics", symbolics)
 }
 
 fn state_symbolic_mem(dict st, any addr, int n, str name="", int lo=0, int hi=255) dict {
@@ -1328,13 +1962,17 @@ fn state_symbolic_mem(dict st, any addr, int n, str name="", int lo=0, int hi=25
       constraints = _constraints_append_all(constraints, cs)
    }
    def rec = {"ast": xs, "bits": 8, "count": n, "kind": "mem", "addr": a, "name": nm}
-   mut sy = st.get("symbolics", dict()).set(nm, rec)
+   mut sy = st.get("symbolics", dict())
+   sy = sy.set(nm, rec)
    mut bi = 0
    while bi < n {
       sy = sy.set(to_str(a + bi), rec)
       bi += 1
    }
-   mem_write(st.set("solver", sol).set("constraints", constraints).set("symbolics", sy), a, xs)
+   mut updated = st.set("solver", sol)
+   updated = updated.set("constraints", constraints)
+   updated = updated.set("symbolics", sy)
+   mem_write(updated, a, xs)
 }
 
 fn _symbolic_mem_record(dict st, any addr) dict {
@@ -1378,6 +2016,16 @@ fn _mem_has_byte(dict st, int addr) bool {
    !(is_str(v) && v == missing)
 }
 
+fn _mem_range_has_bytes(dict st, int addr, int size) bool {
+   if addr < 0 || size < 0 { return false }
+   mut i = 0
+   while i < size {
+      if !_mem_has_byte(st, addr + i) { return false }
+      i += 1
+   }
+   true
+}
+
 fn _symbolic_compare_addr(dict st, int addr) int {
    if addr != 0 && _mem_has_byte(st, addr) { return addr }
    def last = int(st.get("last_input_dst", 0))
@@ -1400,7 +2048,53 @@ fn _memory_byte_ast(dict st, any addr) any {
    mut v = mem_read(st, int(addr), nil)
    if is_list(v) && v.len > 0 { v = v[0] }
    if _is_ast(v) { return v }
+   if v != nil { return nil }
    _symbolic_mem_byte_ast(st, addr)
+}
+
+fn _mem_read_bv(dict st, int addr, int bits) any {
+   "Read a little-endian concrete or symbolic bit-vector from mapped memory."
+   if bits != 8 && bits != 16 && bits != 32 && bits != 64 { return nil }
+   def sol = state_solver(st)
+   if !sol.get("ok", false) { return nil }
+   def ctx = sol.get("ctx", 0)
+   mut out = nil
+   mut i = bits / 8 - 1
+   while i >= 0 {
+      mut raw = mem_read(st, addr + i, nil)
+      if is_list(raw) && raw.len > 0 { raw = raw[0] }
+      mut byte_ast = _memory_byte_ast(st, addr + i)
+      if byte_ast == nil {
+         if !is_int(raw) && !is_bigint(raw) { return nil }
+         byte_ast = smt.bv_u8(ctx, int(raw) & 255)
+      }
+      out = out == nil ? byte_ast : smt.bvconcat(ctx, out, byte_ast)
+      i -= 1
+   }
+   out
+}
+
+fn _mem_write_bv_ast(dict st, int addr, int bits, any value) dict {
+   "Write a little-endian symbolic bit-vector as direct byte AST entries."
+   if (bits != 8 && bits != 16 && bits != 32 && bits != 64) || !_is_ast(value) { return st }
+   def ctx = state_solver(st).get("ctx", 0)
+   def mem = _dict_copy(st.get("mem", dict()))
+   mut updated = mem
+   mut i = 0
+   while i < bits / 8 {
+      updated = updated.set(addr + i, smt.bv_extract(ctx, i * 8 + 7, i * 8, value))
+      i += 1
+   }
+   st.set("mem", updated)
+}
+
+fn _mem_has_symbolic_bv(dict st, int addr, int bits) bool {
+   mut i = 0
+   while i < bits / 8 {
+      if _is_ast(_memory_byte_ast(st, addr + i)) { return true }
+      i += 1
+   }
+   false
 }
 
 fn state_constrain_mem_eq(dict st, any addr, any bytes) dict {
@@ -1519,13 +2213,18 @@ fn state_symbolic_reg(dict st, str reg, str name="", int bits=0) dict {
    def sol = state_solver(st)
    def nm = name.len > 0 ? name : r
    def ast = bvs(sol, nm, b)
-   state_set_reg(st.set("solver", sol).set("symbolics", st.get("symbolics", dict()).set(r, {"ast": ast, "bits": b, "kind": "reg", "name": nm})), r, ast)
+   mut symbolics = st.get("symbolics", dict())
+   symbolics = symbolics.set(r, {"ast": ast, "bits": b, "kind": "reg", "name": nm})
+   mut updated = st.set("solver", sol)
+   updated = updated.set("symbolics", symbolics)
+   state_set_reg(updated, r, ast)
 }
 
 fn state_constrain_reg_eq(dict st, str reg, any value) dict {
    "Constrain a symbolic register to one concrete value."
    def r = str.lower(reg)
-   def rec = st.get("symbolics", dict()).get(r, dict())
+   def symbolics = st.get("symbolics", dict())
+   def rec = symbolics.get(r, dict())
    if !is_dict(rec) || rec.get("kind", "") != "reg" { return st }
    def sol = state_solver(st)
    if !sol.get("ok", false) { return st }
@@ -1533,14 +2232,17 @@ fn state_constrain_reg_eq(dict st, str reg, any value) dict {
    def ctx = sol.get("ctx", 0)
    def c = smt.mk_eq(ctx, rec.get("ast", 0), smt.bv_u64(ctx, value, bits))
    _assert_all(sol, [c])
-   _constraint_note(st.set("solver", sol).set("constraints", _constraints_append_all(st.get("constraints", []), [c])),
+   mut updated = st.set("solver", sol)
+   updated = updated.set("constraints", _constraints_append_all(st.get("constraints", []), [c]))
+   _constraint_note(updated,
       _constraint_eq_note("reg", r, value, 1))
 }
 
 fn state_constrain_reg_range(dict st, str reg, int lo, int hi) dict {
    "Constrain a symbolic register to an inclusive unsigned range."
    def r = str.lower(reg)
-   def rec = st.get("symbolics", dict()).get(r, dict())
+   def symbolics = st.get("symbolics", dict())
+   def rec = symbolics.get(r, dict())
    if !is_dict(rec) || rec.get("kind", "") != "reg" { return st }
    def sol = state_solver(st)
    if !sol.get("ok", false) { return st }
@@ -1660,7 +2362,9 @@ fn state_eval_reg_hex(dict st, str reg) any {
    def r = str.lower(reg)
    def v = state_get_reg(st, r, nil)
    if v == nil { return nil }
-   def bits = is_dict(st.get("symbolics", dict()).get(r, dict())) ? int(st.get("symbolics", dict()).get(r, dict()).get("bits", _reg_bits(st, r))) : _reg_bits(st, r)
+   def symbolics = st.get("symbolics", dict())
+   def rec = symbolics.get(r, dict())
+   def bits = is_dict(rec) ? int(rec.get("bits", _reg_bits(st, r))) : _reg_bits(st, r)
    if is_int(v) { return smt.hex_width(to_hex(int(v), 0), bits) }
    eval_hex(state_solver(st), v, bits)
 }
@@ -1813,7 +2517,13 @@ fn _bytestr_slice(any data, int off, int n) str {
 }
 
 fn _state_set_pc(dict st, int addr) dict {
-   state_set_reg(state_set_addr(st, addr), _abi_profile(st.get("arch", dict())).get("pc", "rip"), addr)
+   def arch = st.get("arch",dict())
+   def project = st.get("project",dict())
+   if is_dict(arch) && arch.get("arch","")=="x86" && int(arch.get("bits",64))==16 {
+      def ip = (addr - int(project.get("base",0))) & 0xffff
+      return state_set_reg(state_set_addr(st,addr),"ip",ip)
+   }
+   state_set_reg(state_set_addr(st, addr), _abi_profile(arch).get("pc", "rip"), addr)
 }
 
 fn _i8(int v) int {
@@ -1881,6 +2591,180 @@ fn _reg32_to_64(str reg) str {
    }
 }
 
+fn _gpr_name(int id, bool wide=false) str {
+   def names64 = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"]
+   def names32 = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
+   if id < 0 || id >= 8 { return "" }
+   wide ? names64[id] : names32[id]
+}
+
+fn _x86_stack_gpr_name(int id, bool wide) str {
+   if id < 8 { return _gpr_name(id, wide) }
+   if id > 15 { return "" }
+   def names = wide ? ["r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"] :
+   ["r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"]
+   names[id - 8]
+}
+
+fn _gpr_value(dict st, int id, bool wide=false) any {
+   def name = _gpr_name(id, wide)
+   if name.len == 0 { return nil }
+   def value = state_get_reg(st, name, nil)
+   if value != nil || wide { return value == nil ? 0 : value }
+   def parent = state_get_reg(st, _reg32_to_64(name), 0)
+   if _is_ast(parent) {
+      def ctx = state_solver(st).get("ctx", 0)
+      return smt.bv_extract(ctx, 31, 0, parent)
+   }
+   if is_bigint(parent) {
+      return big.bigint_to_int(big.bigint_and(parent, big.bigint_from_str("4294967295")))
+   }
+   int(parent) & 0xffffffff
+}
+
+fn _gpr_write(dict st, int id, any value, bool wide=false) dict {
+   def name = _gpr_name(id, wide)
+   if name.len == 0 { return st }
+   if wide { return state_set_reg(st, name, value) }
+   def v = _is_ast(value) ? value : (int(value) & 0xffffffff)
+   mut out = state_set_reg(st, name, v)
+   out = state_set_reg(out, _reg32_to_64(name), _is_ast(v) ? v : int(v))
+   out
+}
+
+fn _x86_ext_gpr_value(dict st, int id, bool wide) any {
+   if id < 8 { return _gpr_value(st, id, wide) }
+   def name = _x86_stack_gpr_name(id, wide)
+   def direct = state_get_reg(st, name, nil)
+   if direct != nil || wide { return direct == nil ? 0 : direct }
+   def parent = state_get_reg(st, _x86_stack_gpr_name(id, true), 0)
+   if _is_ast(parent) {
+      return smt.bv_extract(state_solver(st).get("ctx", 0), 31, 0, parent)
+   }
+   if is_bigint(parent) { return big.bigint_to_int(big.bigint_and(parent, big.bigint_from_str("4294967295"))) }
+   int(parent) & 0xffffffff
+}
+
+fn _x86_ext_gpr_write(dict st, int id, any value, bool wide) dict {
+   if id < 8 { return _gpr_write(st, id, value, wide) }
+   def name = _x86_stack_gpr_name(id, wide)
+   if name.len == 0 { return st }
+   if wide { return state_set_reg(st, name, value) }
+   def v = _is_ast(value) ? value : (int(value) & 0xffffffff)
+   mut out = state_set_reg(st, name, v)
+   out = state_set_reg(out, _x86_stack_gpr_name(id, true), v)
+   out
+}
+
+fn _x86_divide(dict st, any divisor_raw, bool signed_division, int bits) dict {
+   "Execute x86 DIV/IDIV arithmetic from the implicit high:low dividend registers."
+   if (bits != 32 && bits != 64) || !_x86_is_concrete_integer(divisor_raw) {
+      return {"ok":false,"reason":"native_symbolic_instruction_unsupported"}
+   }
+   def radix = big.bigint_lshift(big.bigint_from_int(1),bits)
+   def modulus = big.bigint_lshift(big.bigint_from_int(1),bits*2)
+   def sign_bit = big.bigint_lshift(big.bigint_from_int(1),bits-1)
+   def low_name = bits==64 ? "rax" : "eax"
+   def high_name = bits==64 ? "rdx" : "edx"
+   def low_raw = state_get_reg(st,low_name,0)
+   def high_raw = state_get_reg(st,high_name,0)
+   if !_x86_is_concrete_integer(low_raw) || !_x86_is_concrete_integer(high_raw) {
+      return {"ok":false,"reason":"native_symbolic_instruction_unsupported"}
+   }
+   def low = bits==64 ? _x86_u64_value(low_raw) :
+   big.bigint_from_int(int(low_raw)&0xffffffff)
+   def high = bits==64 ? _x86_u64_value(high_raw) :
+   big.bigint_from_int(int(high_raw)&0xffffffff)
+   def divisor_unsigned = bits==64 ? _x86_u64_value(divisor_raw) :
+   big.bigint_from_int(int(divisor_raw)&0xffffffff)
+   if big.bigint_eq(divisor_unsigned,big.bigint_from_int(0)) {
+      return {"ok":false,"reason":"x86_divide_error"}
+   }
+   mut dividend = big.bigint_add(big.bigint_mul(high,radix),low)
+   mut divisor = divisor_unsigned
+   if signed_division {
+      if big.bigint_ge(high,sign_bit) { dividend=big.bigint_sub(dividend,modulus) }
+      if big.bigint_ge(divisor_unsigned,sign_bit) {
+         divisor=big.bigint_sub(divisor_unsigned,radix)
+      }
+   }
+   def quotient = big.bigint_div(dividend,divisor)
+   def remainder = big.bigint_sub(dividend,big.bigint_mul(quotient,divisor))
+   mut overflow = false
+   if signed_division {
+      def minimum = big.bigint_neg(sign_bit)
+      def maximum = big.bigint_sub(sign_bit,big.bigint_from_int(1))
+      overflow=big.bigint_lt(quotient,minimum)||big.bigint_gt(quotient,maximum)
+   } else {
+      overflow=big.bigint_lt(quotient,big.bigint_from_int(0))||
+      !big.bigint_lt(quotient,radix)
+   }
+   if overflow { return {"ok":false,"reason":"x86_divide_error"} }
+   mut out=st
+   if bits==64 {
+      out=state_set_reg(out,"rax",_x86_s64_value(quotient))
+      out=state_set_reg(out,"rdx",_x86_s64_value(remainder))
+   } else {
+      out=_gpr_write(out,0,big.bigint_to_int(quotient),false)
+      out=_gpr_write(out,2,big.bigint_to_int(remainder),false)
+   }
+   def flags=out.get("flags",dict())
+   flags=flags.set("cf","undefined").set("pf","undefined").set("af","undefined")
+   .set("zf","undefined").set("sf","undefined").set("of","undefined")
+   out=out.set("flags",flags)
+   {"ok":true,"state":out}
+}
+
+fn _x86_multiply(dict st, any source_raw, bool signed_multiply, int bits) dict {
+   "Execute one-operand x86 MUL/IMUL and split the double-width result."
+   if (bits!=32&&bits!=64)||!_x86_is_concrete_integer(source_raw) {
+      return {"ok":false,"reason":"native_symbolic_instruction_unsupported"}
+   }
+   def radix=big.bigint_lshift(big.bigint_from_int(1),bits)
+   def modulus=big.bigint_lshift(big.bigint_from_int(1),bits*2)
+   def sign_bit=big.bigint_lshift(big.bigint_from_int(1),bits-1)
+   def low_name=bits==64?"rax":"eax"
+   def low_raw=state_get_reg(st,low_name,0)
+   if !_x86_is_concrete_integer(low_raw) {
+      return {"ok":false,"reason":"native_symbolic_instruction_unsupported"}
+   }
+   def left_unsigned=bits==64?_x86_u64_value(low_raw):
+   big.bigint_from_int(int(low_raw)&0xffffffff)
+   def right_unsigned=bits==64?_x86_u64_value(source_raw):
+   big.bigint_from_int(int(source_raw)&0xffffffff)
+   mut left=left_unsigned
+   mut right=right_unsigned
+   if signed_multiply {
+      if big.bigint_ge(left_unsigned,sign_bit) { left=big.bigint_sub(left_unsigned,radix) }
+      if big.bigint_ge(right_unsigned,sign_bit) { right=big.bigint_sub(right_unsigned,radix) }
+   }
+   def product=big.bigint_mul(left,right)
+   mut wrapped=product
+   if big.bigint_lt(wrapped,big.bigint_from_int(0)) {
+      wrapped=big.bigint_add(wrapped,modulus)
+   }
+   def low=big.bigint_mod(wrapped,radix)
+   def high=big.bigint_rshift(wrapped,bits)
+   mut overflow=false
+   if signed_multiply {
+      def low_signed=big.bigint_ge(low,sign_bit)?big.bigint_sub(low,radix):low
+      overflow=!big.bigint_eq(product,low_signed)
+   } else { overflow=!big.bigint_eq(high,big.bigint_from_int(0)) }
+   mut out=st
+   if bits==64 {
+      out=state_set_reg(out,"rax",_x86_s64_value(low))
+      out=state_set_reg(out,"rdx",_x86_s64_value(high))
+   } else {
+      out=_gpr_write(out,0,big.bigint_to_int(low),false)
+      out=_gpr_write(out,2,big.bigint_to_int(high),false)
+   }
+   def flags=out.get("flags",dict())
+   flags=flags.set("cf",overflow).set("of",overflow).set("pf","undefined")
+   .set("af","undefined").set("zf","undefined").set("sf","undefined")
+   out=out.set("flags",flags)
+   {"ok":true,"state":out,"overflow":overflow}
+}
+
 fn _base_reg_for_byte_mem(int modrm) str {
    match modrm {
       0x06 -> "rsi"
@@ -1916,6 +2800,193 @@ fn _byte_reg_value(dict st, int reg_id) any {
       3 -> state_get_reg(st, "bl", state_get_reg(st, "rbx", state_get_reg(st, "ebx", 0)))
       _ -> 0
    }
+}
+
+fn _x86_byte_reg_value(dict st, int reg_id, bool rex_present=false) any {
+   if reg_id < 0 || reg_id > 7 { return nil }
+   if reg_id < 4 { return _byte_reg_value(st, reg_id) }
+   if rex_present { return _gpr_value(st, reg_id, false) }
+   def base = _gpr_value(st, reg_id - 4, true)
+   if !_x86_is_concrete_integer(base) { return base }
+   (base >> 8) & 255
+}
+
+fn _x86_byte_reg_bv(dict st, int reg_id, bool rex_present=false) any {
+   "Read an x86 byte register as an 8-bit concrete value or bit-vector AST."
+   if reg_id < 0 || reg_id > 7 { return nil }
+   def byte_name = _x86_byte_reg_name(reg_id, rex_present)
+   def direct = state_get_reg(st, byte_name, nil)
+   if _is_ast(direct) { return direct }
+   def target_id = reg_id >= 4 && !rex_present ? reg_id - 4 : reg_id
+   def shift = reg_id >= 4 && !rex_present ? 8 : 0
+   def raw = _gpr_value(st, target_id, false)
+   if _is_ast(raw) {
+      def ctx = state_solver(st).get("ctx", 0)
+      return smt.bv_extract(ctx, shift + 7, shift, raw)
+   }
+   if !_x86_is_concrete_integer(raw) { return nil }
+   (int(raw) >> shift) & 255
+}
+
+fn _x86_word_reg_bv(dict st, int reg_id) any {
+   "Read an x86 16-bit register as a 16-bit concrete value or bit-vector AST."
+   if reg_id < 0 || reg_id > 7 { return nil }
+   def word_name = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"][reg_id]
+   def direct = state_get_reg(st, word_name, nil)
+   if _is_ast(direct) { return direct }
+   def raw = _gpr_value(st, reg_id, false)
+   if _is_ast(raw) { return smt.bv_extract(state_solver(st).get("ctx", 0), 15, 0, raw) }
+   if !_x86_is_concrete_integer(raw) { return nil }
+   int(raw) & 0xffff
+}
+
+fn _x86_byte_reg_write_bv(dict st, int reg_id, any value, bool rex_present=false) dict {
+   "Write an 8-bit symbolic result while preserving the other GPR lanes."
+   if reg_id < 0 || reg_id > 7 || !_is_ast(value) { return st }
+   def target_id = reg_id >= 4 && !rex_present ? reg_id - 4 : reg_id
+   def shift = reg_id >= 4 && !rex_present ? 8 : 0
+   def bits = int(st.get("arch", dict()).get("bits", 64)) == 64 ? 64 : 32
+   def wide = bits == 64
+   def raw_parent = _gpr_value(st, target_id, wide)
+   def ctx = state_solver(st).get("ctx", 0)
+   def parent = _is_ast(raw_parent) ? raw_parent : smt.bv_u64(ctx, raw_parent, bits)
+   mut any result = value
+   if shift > 0 {
+      def low = smt.bv_extract(ctx, shift - 1, 0, parent)
+      result = smt.bvconcat(ctx, result, low)
+   }
+   if shift + 8 < bits {
+      def high = smt.bv_extract(ctx, bits - 1, shift + 8, parent)
+      result = smt.bvconcat(ctx, high, result)
+   }
+   _gpr_write(st, target_id, result, wide)
+}
+
+fn _x86_word_reg_write_bv(dict st, int reg_id, any value) dict {
+   "Write a 16-bit symbolic result while preserving the upper GPR lanes."
+   if reg_id < 0 || reg_id > 7 || !_is_ast(value) { return st }
+   def bits = int(st.get("arch", dict()).get("bits", 64)) == 64 ? 64 : 32
+   def wide = bits == 64
+   def raw_parent = _gpr_value(st, reg_id, wide)
+   def ctx = state_solver(st).get("ctx", 0)
+   def parent = _is_ast(raw_parent) ? raw_parent : smt.bv_u64(ctx, raw_parent, bits)
+   def high = smt.bv_extract(ctx, bits - 1, 16, parent)
+   _gpr_write(st, reg_id, smt.bvconcat(ctx, high, value), wide)
+}
+
+fn _x86_word_reg_write(dict st, int reg_id, int value) dict {
+   "Write a concrete 16-bit value while preserving the upper GPR lanes."
+   if reg_id < 0 || reg_id > 7 { return st }
+   def wide = int(st.get("arch", dict()).get("bits", 64)) == 64
+   def current = _gpr_value(st, reg_id, wide)
+   if !_x86_is_concrete_integer(current) { return st }
+   def low = value & 0xffff
+   if wide {
+      def raw = _x86_u64_value(current)
+      def upper_mask = big.bigint_from_str("18446744073709486080")
+      def upper = big.bigint_and(raw, upper_mask)
+      return _gpr_write(st, reg_id, _x86_s64_value(big.bigint_or(upper, big.bigint_from_int(low))), true)
+   }
+   _gpr_write(st, reg_id, (int(current) & 0xffff0000) | low)
+}
+
+fn _x86_ext_word_reg_value(dict st, int reg_id) any {
+   if reg_id < 8 { return _x86_word_reg_bv(st, reg_id) }
+   if reg_id > 15 { return nil }
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   if _is_ast(raw) { return smt.bv_extract(state_solver(st).get("ctx", 0), 15, 0, raw) }
+   if big.is_bigint(raw) {
+      return big.bigint_to_int(big.bigint_and(raw, big.bigint_from_int(65535)))
+   }
+   int(raw) & 0xffff
+}
+
+fn _x86_ext_word_reg_write_bv(dict st, int reg_id, any value) dict {
+   if reg_id < 8 { return _x86_word_reg_write_bv(st, reg_id, value) }
+   if reg_id > 15 || !_is_ast(value) { return st }
+   def ctx = state_solver(st).get("ctx", 0)
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   def parent = _is_ast(raw) ? raw : smt.bv_u64(ctx, raw, 64)
+   def high = smt.bv_extract(ctx, 63, 16, parent)
+   _x86_ext_gpr_write(st, reg_id, smt.bvconcat(ctx, high, value), true)
+}
+
+fn _x86_ext_word_reg_write(dict st, int reg_id, int value) dict {
+   if reg_id < 8 { return _x86_word_reg_write(st, reg_id, value) }
+   if reg_id > 15 { return st }
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   if _is_ast(raw) {
+      def ctx = state_solver(st).get("ctx", 0)
+      return _x86_ext_word_reg_write_bv(st, reg_id, smt.bv_u64(ctx, value & 0xffff, 16))
+   }
+   def unsigned = _x86_u64_value(raw)
+   def mask = big.bigint_sub(big.bigint_lshift(big.bigint_from_int(1), 64),
+      big.bigint_from_int(1))
+   def preserved = big.bigint_and(unsigned,
+      big.bigint_sub(mask, big.bigint_from_int(65535)))
+   def inserted = big.bigint_from_int(value & 0xffff)
+   _x86_ext_gpr_write(st, reg_id, _x86_s64_value(big.bigint_or(preserved, inserted)), true)
+}
+
+fn _x86_byte_reg_write(dict st, int reg_id, int value, bool rex_present=false) dict {
+   if reg_id < 0 || reg_id > 7 { return st }
+   def target_id = reg_id >= 4 && !rex_present ? reg_id - 4 : reg_id
+   def shift = reg_id >= 4 && !rex_present ? 8 : 0
+   def current = _gpr_value(st, target_id, true)
+   if !_x86_is_concrete_integer(current) { return st }
+   def unsigned = _x86_u64_value(current)
+   def lane = big.bigint_lshift(big.bigint_from_int(255), shift)
+   def preserved = big.bigint_sub(unsigned, big.bigint_and(unsigned, lane))
+   def inserted = big.bigint_lshift(big.bigint_from_int(value & 255), shift)
+   _gpr_write(st, target_id, _x86_s64_value(big.bigint_or(preserved, inserted)), true)
+}
+
+fn _x86_byte_reg_name(int reg_id, bool rex_present=false) str {
+   if reg_id < 0 || reg_id > 7 { return "" }
+   if reg_id < 4 { return ["al", "cl", "dl", "bl"][reg_id] }
+   rex_present ? ["spl", "bpl", "sil", "dil"][reg_id - 4] : ["ah", "ch", "dh", "bh"][reg_id - 4]
+}
+
+fn _x86_ext_byte_reg_name(int reg_id, bool rex_present=false) str {
+   if reg_id < 8 { return _x86_byte_reg_name(reg_id, rex_present) }
+   if reg_id > 15 { return "" }
+   ["r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"][reg_id - 8]
+}
+
+fn _x86_ext_byte_reg_value(dict st, int reg_id, bool rex_present=false) any {
+   if reg_id < 8 { return _x86_byte_reg_bv(st, reg_id, rex_present) }
+   if reg_id > 15 { return nil }
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   if _is_ast(raw) { return smt.bv_extract(state_solver(st).get("ctx", 0), 7, 0, raw) }
+   if big.is_bigint(raw) {
+      return big.bigint_to_int(big.bigint_and(raw, big.bigint_from_int(255)))
+   }
+   int(raw) & 255
+}
+
+fn _x86_ext_byte_reg_write_bv(dict st, int reg_id, any value, bool rex_present=false) dict {
+   if reg_id < 8 { return _x86_byte_reg_write_bv(st, reg_id, value, rex_present) }
+   if reg_id > 15 || !_is_ast(value) { return st }
+   def ctx = state_solver(st).get("ctx", 0)
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   def parent = _is_ast(raw) ? raw : smt.bv_u64(ctx, raw, 64)
+   def high = smt.bv_extract(ctx, 63, 8, parent)
+   _x86_ext_gpr_write(st, reg_id, smt.bvconcat(ctx, high, value), true)
+}
+
+fn _x86_ext_byte_reg_write(dict st, int reg_id, int value, bool rex_present=false) dict {
+   if reg_id < 8 { return _x86_byte_reg_write(st, reg_id, value, rex_present) }
+   if reg_id > 15 { return st }
+   def raw = _x86_ext_gpr_value(st, reg_id, true)
+   if _is_ast(raw) {
+      def ctx = state_solver(st).get("ctx", 0)
+      return _x86_ext_byte_reg_write_bv(st, reg_id, smt.bv_u64(ctx, value & 255, 8), rex_present)
+   }
+   def unsigned = _x86_u64_value(raw)
+   def preserved = big.bigint_sub(unsigned,
+      big.bigint_and(unsigned, big.bigint_from_int(255)))
+   def inserted = big.bigint_from_int(value & 255)
+   _x86_ext_gpr_write(st, reg_id, _x86_s64_value(big.bigint_or(preserved, inserted)), true)
 }
 
 fn _byte_reg_name(int reg_id) str {
@@ -2019,7 +3090,12 @@ fn _call_pop(dict st) dict {
 }
 
 fn _is_ast(any x) bool {
-   type(x) == "ffi_ptr" || type(x) == "fnptr"
+   type(x) == "ffi_ptr" || type(x) == "fnptr" ||
+   (is_dict(x) && x.contains("kind") && x.contains("bits"))
+}
+
+fn _x86_is_concrete_integer(any x) bool {
+   is_int(x) || is_bigint(x)
 }
 
 fn _solver_with_constraints(dict base, list constraints) dict {
@@ -2037,16 +3113,395 @@ fn _solver_with_constraints(dict base, list constraints) dict {
 }
 
 fn _set_zf(dict st, bool zf) dict {
-   st.set("flags", st.get("flags", dict()).set("zf", zf))
+   mut dict flags = st.get("flags", dict())
+   if !is_dict(flags) { flags = dict() }
+   flags = flags.set("zf", zf)
+   st.set("flags", flags)
 }
 
 fn _set_zf_cmp(dict st, bool zf, str expr) dict {
-   _set_zf(st, zf).set("flag_expr", st.get("flag_expr", dict()).set("zf", expr))
+   mut out = _set_zf(st, zf)
+   mut dict expressions = out.get("flag_expr", dict())
+   if !is_dict(expressions) { expressions = dict() }
+   expressions = expressions.set("zf", expr)
+   out.set("flag_expr", expressions)
+}
+
+fn _even_parity8(int value) bool {
+   mut x = value & 255
+   mut ones = 0
+   mut i = 0
+   while i < 8 { ones += x & 1 x = x >> 1 i += 1 }
+   (ones & 1) == 0
+}
+
+fn _set_x86_arith_flags(dict st, str op, int left, int right, int result, int bits) dict {
+   def mask = (1 << bits) - 1
+   def sign = 1 << (bits - 1)
+   def a = left & mask
+   def b = right & mask
+   def r = result & mask
+   def is_add = op == "add"
+   def carry = is_add ? a > mask - b : a < b
+   def overflow = is_add ? (((~(a ^ b)) & (a ^ r) & sign) != 0) : (((a ^ b) & (a ^ r) & sign) != 0)
+   mut dict flags = st.get("flags", dict())
+   flags = flags.set("zf", r == 0).set("sf", (r & sign) != 0)
+   .set("pf", _even_parity8(r)).set("cf", carry).set("of", overflow)
+   .set("af", ((a ^ b ^ r) & 0x10) != 0)
+   st.set("flags", flags)
+}
+
+fn _set_x86_logic_flags(dict st, int result, int bits) dict {
+   def mask = (1 << bits) - 1
+   def r = result & mask
+   def sign = 1 << (bits - 1)
+   mut dict flags = st.get("flags", dict())
+   flags = flags.set("zf", r == 0).set("sf", (r & sign) != 0)
+   .set("pf", _even_parity8(r)).set("cf", false).set("of", false).set("af", false)
+   st.set("flags", flags)
+}
+
+fn _set_x86_arith_flags64(dict st, str op, int left, int right, int result) dict {
+   def left_sign = left < 0
+   def right_sign = right < 0
+   def result_sign = result < 0
+   def is_add = op == "add"
+   def carry = is_add ?
+   (left_sign && right_sign) || (left_sign != right_sign && !result_sign) :
+   (left_sign != right_sign ? !left_sign : left < right)
+   def overflow = is_add ?
+   (left_sign == right_sign && result_sign != left_sign) :
+   (left_sign != right_sign && result_sign != left_sign)
+   mut dict flags = st.get("flags", dict())
+   flags = flags.set("zf", result == 0).set("sf", result_sign)
+   .set("pf", _even_parity8(result)).set("cf", carry).set("of", overflow)
+   .set("af", ((left ^ right ^ result) & 0x10) != 0)
+   st.set("flags", flags)
+}
+
+fn _set_x86_logic_flags64(dict st, int result) dict {
+   mut dict flags = st.get("flags", dict())
+   flags = flags.set("zf", result == 0).set("sf", result < 0)
+   .set("pf", _even_parity8(result)).set("cf", false).set("of", false).set("af", false)
+   st.set("flags", flags)
+}
+
+fn _x86_u64_value(any value) bigint {
+   def signed = big.is_bigint(value) ? value : big.bigint_from_int(int(value))
+   big.bigint_lt(signed, big.bigint_from_int(0)) ? big.bigint_add(signed, _X86_U64_MODULUS) : signed
+}
+
+fn _x86_s64_value(bigint value) any {
+   def signed = big.bigint_ge(value, _X86_U64_SIGN) ? big.bigint_sub(value, _X86_U64_MODULUS) : value
+   if big.bigint_lt(signed, _X86_NATIVE_INT_LIMIT) && big.bigint_gt(signed, big.bigint_neg(_X86_NATIVE_INT_LIMIT)) {
+      return big.bigint_to_int(signed)
+   }
+   signed
+}
+
+fn _x86_signed64_big(any value) bigint {
+   def unsigned = _x86_u64_value(value)
+   big.bigint_ge(unsigned, _X86_U64_SIGN) ? big.bigint_sub(unsigned, _X86_U64_MODULUS) : unsigned
+}
+
+fn _set_x86_carry_arith_flags(dict st, str op, any left, any right, any result, int bits, bool carry_in) dict {
+   def is_add = op == "adc"
+   mut carry = false
+   mut overflow = false
+   mut auxiliary = false
+   mut sign = false
+   mut zero = false
+   mut low_byte = 0
+   if bits == 64 {
+      def a_unsigned = _x86_u64_value(left)
+      def b_unsigned = _x86_u64_value(right)
+      def carry_value = big.bigint_from_int(carry_in ? 1 : 0)
+      if is_add {
+         def unsigned_sum = big.bigint_add(big.bigint_add(a_unsigned, b_unsigned), carry_value)
+         carry = big.bigint_gt(unsigned_sum, _X86_U64_MASK)
+      } else {
+         carry = big.bigint_lt(a_unsigned, big.bigint_add(b_unsigned, carry_value))
+      }
+      def a_signed = _x86_signed64_big(left)
+      def b_signed = _x86_signed64_big(right)
+      def signed_result = is_add ?
+      big.bigint_add(big.bigint_add(a_signed, b_signed), carry_value) :
+      big.bigint_sub(big.bigint_sub(a_signed, b_signed), carry_value)
+      def min_signed = big.bigint_neg(_X86_U64_SIGN)
+      def max_signed = big.bigint_sub(_X86_U64_SIGN, big.bigint_from_int(1))
+      overflow = big.bigint_lt(signed_result, min_signed) || big.bigint_gt(signed_result, max_signed)
+      def nibble_a = big.bigint_to_int(big.bigint_and(a_unsigned, big.bigint_from_int(15)))
+      def nibble_b = big.bigint_to_int(big.bigint_and(b_unsigned, big.bigint_from_int(15)))
+      auxiliary = is_add ? nibble_a + nibble_b + (carry_in ? 1 : 0) > 15 :
+      nibble_a < nibble_b + (carry_in ? 1 : 0)
+      sign = _x86_u64_bit(result, 63)
+      zero = big.is_bigint(result) ? big.bigint_eq(result, big.bigint_from_int(0)) : int(result) == 0
+      low_byte = big.bigint_to_int(big.bigint_and(_x86_u64_value(result), big.bigint_from_int(255)))
+   } else {
+      def mask = 0xffffffff
+      def sign_mask = 0x80000000
+      def a = int(left) & mask
+      def b = int(right) & mask
+      def r = int(result) & mask
+      def signed_a = (a & sign_mask) != 0 ? a - 0x100000000 : a
+      def signed_b = (b & sign_mask) != 0 ? b - 0x100000000 : b
+      def signed_result = is_add ? signed_a + signed_b + (carry_in ? 1 : 0) :
+      signed_a - signed_b - (carry_in ? 1 : 0)
+      carry = is_add ? a + b + (carry_in ? 1 : 0) > mask : a < b + (carry_in ? 1 : 0)
+      overflow = signed_result < -2147483648 || signed_result > 2147483647
+      auxiliary = is_add ? (a & 15) + (b & 15) + (carry_in ? 1 : 0) > 15 :
+      (a & 15) < (b & 15) + (carry_in ? 1 : 0)
+      sign = (r & sign_mask) != 0
+      zero = r == 0
+      low_byte = r & 255
+   }
+   mut flags = st.get("flags", dict())
+   flags = flags.set("zf", zero).set("sf", sign).set("pf", _even_parity8(low_byte))
+   .set("cf", carry).set("of", overflow).set("af", auxiliary)
+   st.set("flags", flags)
+}
+
+fn _x86_u64_bit(any value, int bit) bool {
+   if bit < 0 || bit >= 64 { return false }
+   def mask = big.bigint_lshift(big.bigint_from_int(1), bit)
+   big.bigint_neq(big.bigint_and(_x86_u64_value(value), mask), big.bigint_from_int(0))
+}
+
+fn _x86_lshr64(any value, int count) any {
+   if count <= 0 { return value }
+   if count >= 64 { return 0 }
+   def shifted = big.bigint_rshift(_x86_u64_value(value), count)
+   _x86_s64_value(shifted)
+}
+
+fn _x86_shl64(any value, int count) any {
+   if count <= 0 { return value }
+   if count >= 64 { return 0 }
+   def shifted = big.bigint_and(big.bigint_lshift(_x86_u64_value(value), count), _X86_U64_MASK)
+   _x86_s64_value(shifted)
+}
+
+fn _x86_rol64(any value, int count) any {
+   if count <= 0 || count >= 64 { return value }
+   def unsigned = _x86_u64_value(value)
+   def left = big.bigint_lshift(unsigned, count)
+   def right = big.bigint_rshift(unsigned, 64 - count)
+   _x86_s64_value(big.bigint_and(big.bigint_or(left, right), _X86_U64_MASK))
+}
+
+fn _x86_ror64(any value, int count) any {
+   if count <= 0 || count >= 64 { return value }
+   def unsigned = _x86_u64_value(value)
+   def right = big.bigint_rshift(unsigned, count)
+   def left = big.bigint_lshift(unsigned, 64 - count)
+   _x86_s64_value(big.bigint_and(big.bigint_or(left, right), _X86_U64_MASK))
+}
+
+fn _x86_sar64(any value, int count) any {
+   if count <= 0 { return value }
+   if count >= 64 { return _x86_u64_bit(value, 63) ? -1 : 0 }
+   def unsigned = _x86_u64_value(value)
+   def shifted = big.bigint_rshift(unsigned, count)
+   if !_x86_u64_bit(value, 63) { return big.bigint_to_int(shifted) }
+   def fill = big.bigint_sub(_X86_U64_MASK, big.bigint_sub(big.bigint_lshift(big.bigint_from_int(1), 64 - count), big.bigint_from_int(1)))
+   _x86_s64_value(big.bigint_or(shifted, fill))
+}
+
+fn _set_x86_shift_flags(dict st, any result, int bits, bool carry, int count, bool overflow) dict {
+   def sign = bits == 64 ? _x86_u64_bit(result, 63) : (int(result) & (1 << (bits - 1))) != 0
+   def zero = big.is_bigint(result) ? big.bigint_eq(result, big.bigint_from_int(0)) : int(result) == 0
+   def parity_value = bits == 64 ? big.bigint_to_int(big.bigint_and(_x86_u64_value(result), big.bigint_from_int(255))) : int(result)
+   mut flags = st.get("flags", dict())
+   flags = flags.set("zf", zero).set("sf", sign)
+   .set("pf", _even_parity8(parity_value)).set("cf", carry)
+   if count == 1 { flags = flags.set("of", overflow) }
+   st.set("flags", flags)
+}
+
+fn _x86_jcc_flags_known(dict flags, int condition) bool {
+   def need_cf = condition == 2 || condition == 3 || condition == 6 || condition == 7
+   def need_zf = condition == 4 || condition == 5 || condition == 6 || condition == 7 || condition == 14 || condition == 15
+   def need_sf = condition == 8 || condition == 9 || condition == 12 || condition == 13 || condition == 14 || condition == 15
+   def need_of = condition == 0 || condition == 1 || condition == 12 || condition == 13 || condition == 14 || condition == 15
+   def need_pf = condition == 10 || condition == 11
+   (!need_cf || (flags.contains("cf") && is_bool(flags.get("cf", false)))) &&
+   (!need_zf || (flags.contains("zf") && is_bool(flags.get("zf", false)))) &&
+   (!need_sf || (flags.contains("sf") && is_bool(flags.get("sf", false)))) &&
+   (!need_of || (flags.contains("of") && is_bool(flags.get("of", false)))) &&
+   (!need_pf || (flags.contains("pf") && is_bool(flags.get("pf", false))))
+}
+
+fn _x86_jcc_take(dict flags, int condition) bool {
+   def cf = flags.get("cf", false)
+   def zf = flags.get("zf", false)
+   def sf = flags.get("sf", false)
+   def of = flags.get("of", false)
+   def pf = flags.get("pf", false)
+   if condition == 0 { return of }
+   if condition == 1 { return of == false }
+   if condition == 2 { return cf }
+   if condition == 3 { return cf == false }
+   if condition == 4 { return zf }
+   if condition == 5 { return zf == false }
+   if condition == 6 { return cf || zf }
+   if condition == 7 { return cf == false && zf == false }
+   if condition == 8 { return sf }
+   if condition == 9 { return sf == false }
+   if condition == 10 { return pf }
+   if condition == 11 { return pf == false }
+   if condition == 12 { return sf != of }
+   if condition == 13 { return sf == of }
+   if condition == 14 { return zf || sf != of }
+   if condition == 15 { return zf == false && sf == of }
+   false
+}
+
+fn _x86_flag_predicate(dict st, str name) any {
+   def stored = st.get("flag_ast", dict()).get(name, 0)
+   if _is_ast(stored) { return stored }
+   def flag = st.get("flags", dict()).get(name, "unknown")
+   if !is_bool(flag) { return 0 }
+   def ctx = state_solver(st).get("ctx", 0)
+   def value = smt.bv_u64(ctx, flag ? 1 : 0, 1)
+   smt.mk_eq(ctx, value, smt.bv_u64(ctx, 1, 1))
+}
+
+fn _x86_jcc_predicate(dict st, int condition) any {
+   def cf = _x86_flag_predicate(st, "cf")
+   def zf = _x86_flag_predicate(st, "zf")
+   def sf = _x86_flag_predicate(st, "sf")
+   def of = _x86_flag_predicate(st, "of")
+   def pf = _x86_flag_predicate(st, "pf")
+   def ctx = state_solver(st).get("ctx", 0)
+   if condition == 0 { return of }
+   if condition == 1 { return _is_ast(of) ? smt.mk_not(ctx, of) : 0 }
+   if condition == 2 { return cf }
+   if condition == 3 { return _is_ast(cf) ? smt.mk_not(ctx, cf) : 0 }
+   if condition == 4 { return zf }
+   if condition == 5 { return _is_ast(zf) ? smt.mk_not(ctx, zf) : 0 }
+   if condition == 6 { return _is_ast(cf) && _is_ast(zf) ? smt.mk_or(ctx, [cf, zf]) : 0 }
+   if condition == 7 {
+      if !_is_ast(cf) || !_is_ast(zf) { return 0 }
+      return smt.mk_and(ctx, [smt.mk_not(ctx, cf), smt.mk_not(ctx, zf)])
+   }
+   if condition == 8 { return sf }
+   if condition == 9 { return _is_ast(sf) ? smt.mk_not(ctx, sf) : 0 }
+   if condition == 10 { return pf }
+   if condition == 11 { return _is_ast(pf) ? smt.mk_not(ctx, pf) : 0 }
+   if condition == 12 { return _is_ast(sf) && _is_ast(of) ? smt.mk_neq(ctx, sf, of) : 0 }
+   if condition == 13 { return _is_ast(sf) && _is_ast(of) ? smt.mk_eq(ctx, sf, of) : 0 }
+   if condition == 14 {
+      if !_is_ast(zf) || !_is_ast(sf) || !_is_ast(of) { return 0 }
+      return smt.mk_or(ctx, [zf, smt.mk_neq(ctx, sf, of)])
+   }
+   if condition == 15 {
+      if !_is_ast(zf) || !_is_ast(sf) || !_is_ast(of) { return 0 }
+      return smt.mk_and(ctx, [smt.mk_not(ctx, zf), smt.mk_eq(ctx, sf, of)])
+   }
+   0
+}
+
+fn _x86_jcc_name(int condition) str {
+   def names = ["jo", "jno", "jb", "jae", "je", "jne", "jbe", "ja",
+      "js", "jns", "jp", "jnp", "jl", "jge", "jle", "jg"]
+   condition >= 0 && condition < names.len ? names[condition] : "jcc"
 }
 
 fn _set_zf_ast(dict st, any ast, str expr) dict {
    st.set("flag_expr", st.get("flag_expr", dict()).set("zf", expr))
    .set("flag_ast", st.get("flag_ast", dict()).set("zf", ast))
+}
+
+fn _x86_symbolic_parity(dict sol, any value) any {
+   def ctx = sol.get("ctx", 0)
+   mut parity = smt.bv_extract(ctx, 0, 0, value)
+   mut bit = 1
+   while bit < 8 {
+      parity = smt.bvxor(ctx, parity, smt.bv_extract(ctx, bit, bit, value))
+      bit += 1
+   }
+   smt.mk_eq(ctx, parity, smt.bv_u64(ctx, 0, 1))
+}
+
+fn _x86_symbolic_status_flags(dict st, dict sol, str operation, any left, any right, any result, int bits) dict {
+   def ctx = sol.get("ctx", 0)
+   def zero = smt.bv_u64(ctx, 0, bits)
+   def one = smt.bv_u64(ctx, 1, 1)
+   def sign_a = smt.bv_extract(ctx, bits - 1, bits - 1, left)
+   def sign_b = smt.bv_extract(ctx, bits - 1, bits - 1, right)
+   def sign_r = smt.bv_extract(ctx, bits - 1, bits - 1, result)
+   def cf = operation == "add" ?
+   smt.mk_eq(ctx, smt.bv_extract(ctx, bits, bits,
+         smt.bvadd(ctx, smt.bvzext(ctx, left, 1), smt.bvzext(ctx, right, 1))), one) :
+   (operation == "sub" ? smt.bvult(ctx, left, right) : smt.mk_eq(ctx, one, smt.bv_u64(ctx, 0, 1)))
+   def of = operation == "add" ?
+   smt.mk_and(ctx, [smt.mk_eq(ctx, sign_a, sign_b), smt.mk_neq(ctx, sign_r, sign_a)]) :
+   (operation == "sub" ? smt.mk_and(ctx, [smt.mk_neq(ctx, sign_a, sign_b), smt.mk_neq(ctx, sign_r, sign_a)]) :
+      smt.mk_eq(ctx, one, smt.bv_u64(ctx, 0, 1)))
+   def sf = smt.mk_eq(ctx, sign_r, one)
+   def zf = smt.mk_eq(ctx, result, zero)
+   def pf = _x86_symbolic_parity(sol, result)
+   mut flags = st.get("flags", dict())
+   flags = flags.set("cf", cf).set("of", of).set("sf", sf).set("zf", zf).set("pf", pf)
+   mut flag_ast = st.get("flag_ast", dict())
+   flag_ast = flag_ast.set("cf", cf).set("of", of).set("sf", sf).set("zf", zf).set("pf", pf)
+   st.set("flags", flags).set("flag_ast", flag_ast)
+   .set("flag_expr", st.get("flag_expr", dict()).set("zf", "symbolic_result == 0"))
+}
+
+fn _x86_symbolic_mem_alu_step(dict st, int pc, int next, int op, int reg_id, int addr, int bits, any regv,
+   bool byte_operand=false, bool rex_present=false) dict {
+   "Execute a supported x86 register/memory ALU operation with bit-vector memory."
+   if !_mem_range_has_bytes(st, addr, bits / 8) {
+      return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+   }
+   def sol = state_solver(st)
+   if !sol.get("ok", false) { return st.set("step_ok", false).set("step_reason", "native_solver_unavailable") }
+   def ctx = sol.get("ctx", 0)
+   def memv = _mem_read_bv(st, addr, bits)
+   if !_is_ast(memv) { return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported") }
+   def reg_ast = _is_ast(regv) ? regv : smt.bv_u64(ctx, regv, bits)
+   def is_mem_dest = op == 0x00 || op == 0x01 || op == 0x08 || op == 0x09 || op == 0x20 || op == 0x21 ||
+   op == 0x28 || op == 0x29 || op == 0x30 || op == 0x31
+   def is_cmp = op == 0x38 || op == 0x39 || op == 0x3a || op == 0x3b
+   def is_test = op == 0x84 || op == 0x85
+   def left = is_test ? reg_ast : (is_mem_dest || op == 0x38 || op == 0x39 ? memv : reg_ast)
+   def right = is_test ? memv : (is_mem_dest || op == 0x38 || op == 0x39 ? reg_ast : memv)
+   mut operation = "logic"
+   mut any value = 0
+   if op == 0x00 || op == 0x01 || op == 0x02 || op == 0x03 || is_cmp {
+      operation = is_cmp ? "sub" : "add"
+      value = is_cmp ? smt.bvsub(ctx, left, right) : smt.bvadd(ctx, left, right)
+   } elif op == 0x28 || op == 0x29 || op == 0x2a || op == 0x2b {
+      operation = "sub"
+      value = smt.bvsub(ctx, left, right)
+   } elif op == 0x08 || op == 0x09 || op == 0x0a || op == 0x0b {
+      value = smt.bvor(ctx, left, right)
+   } elif op == 0x20 || op == 0x21 || op == 0x22 || op == 0x23 || is_test {
+      value = smt.bvand(ctx, left, right)
+   } elif op == 0x30 || op == 0x31 || op == 0x32 || op == 0x33 {
+      value = smt.bvxor(ctx, left, right)
+   } else {
+      return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+   }
+   mut out = _x86_symbolic_status_flags(st, sol, operation, left, right, value, bits)
+   if !is_cmp && !is_test {
+      if is_mem_dest { out = _mem_write_bv_ast(out, addr, bits, value) }
+      elif byte_operand { out = _x86_byte_reg_write_bv(out, reg_id, value, rex_present) }
+      elif bits == 16 { out = _x86_word_reg_write_bv(out, reg_id, value) }
+      else { out = _x86_ext_gpr_write(out, reg_id, value, bits == 64) }
+   }
+   def width_name = bits == 64 ? "qword" : (bits == 32 ? "dword" : (bits == 16 ? "word" : "byte"))
+   def mnemonic = is_test ? "test" : (is_cmp ? "cmp" :
+      ((op == 0x00 || op == 0x01 || op == 0x02 || op == 0x03) ? "add" :
+         ((op == 0x28 || op == 0x29 || op == 0x2a || op == 0x2b) ? "sub" :
+            ((op == 0x08 || op == 0x09 || op == 0x0a || op == 0x0b) ? "or" :
+               ((op == 0x20 || op == 0x21 || op == 0x22 || op == 0x23) ? "and" : "xor")))))
+   def desc = mnemonic + " " + width_name + " [" + to_hex(addr, 0) + "], " +
+   _x86_stack_gpr_name(reg_id, bits == 64)
+   out = _state_set_pc(out, next)
+   _history_append(out.set("step_ok", true).set("step_reason", "ok"),
+      {"addr": pc, "next": next, "backend": "lite_x86", "insn": desc})
 }
 
 fn _path_condition(dict st, str expr, bool value) dict {
@@ -2055,15 +3510,18 @@ fn _path_condition(dict st, str expr, bool value) dict {
       {"kind": "branch", "target": expr, "op": "path", "value": value, "count": 1, "text": rec.get("text", "")})
 }
 
-fn _branch_state(dict st, int pc, int next, str kind, bool taken) dict {
+fn _branch_state(dict st, int pc, int next, str kind, bool taken, any condition_ast=0) dict {
    def desc = kind + (taken ? " taken" : " fallthrough")
-   def expr = st.get("flag_expr", dict()).get("zf", "zf")
-   def want_zf = kind == "je" ? taken : !taken
-   mut out = _path_condition(_state_set_pc(state_clone(st), next), expr, want_zf)
-   def ast = st.get("flag_ast", dict()).get("zf", 0)
+   def simple_zf = kind == "je" || kind == "jne"
+   def expr = simple_zf ? st.get("flag_expr", dict()).get("zf", "zf") : kind + " condition"
+   mut condition_value = simple_zf ? (kind == "je" ? taken : !taken) : taken
+   mut out = _path_condition(_state_set_pc(state_clone(st), next), expr, condition_value)
+   def ast = _is_ast(condition_ast) ? condition_ast :
+   (simple_zf ? st.get("flag_ast", dict()).get("zf", 0) : 0)
+   if _is_ast(condition_ast) { condition_value = taken }
    if _is_ast(ast) {
       def sol = state_solver(st)
-      def constraint = want_zf ? ast : smt.mk_not(sol.get("ctx", 0), ast)
+      def constraint = condition_value ? ast : smt.mk_not(sol.get("ctx", 0), ast)
       def constraints = _list_copy(out.get("constraints", [])).append(constraint)
       out = out.set("constraints", constraints).set("solver", _solver_with_constraints(sol, constraints))
    }
@@ -2449,7 +3907,8 @@ fn _lift_operand_bits(dict st, str name) int {
    if str.find(s, "qword ptr") >= 0 { return 64 }
    if str.find(s, "dword ptr") >= 0 { return 32 }
    if str.find(s, "word ptr") >= 0 { return 16 }
-   def sy = st.get("symbolics", dict()).get(s, dict())
+   def symbolics = st.get("symbolics", dict())
+   def sy = symbolics.get(s, dict())
    if is_dict(sy) && sy.contains("bits") { return int(sy.get("bits", _reg_bits(st, s))) }
    _reg_bits(st, s)
 }
@@ -5452,7 +6911,7 @@ fn _x86_lite_successors(dict st) list {
       def fall = pc + 2
       def flags = st.get("flags", dict())
       def zast = st.get("flag_ast", dict()).get("zf", 0)
-      def zknown = flags.contains("zf") && !_is_ast(zast)
+      def zknown = flags.contains("zf") && is_bool(flags.get("zf", nil)) && !_is_ast(zast)
       def zf = flags.get("zf", false)
       def take = b0 == 0x74 ? zf : !zf
       if zknown {
@@ -5461,7 +6920,1742 @@ fn _x86_lite_successors(dict st) list {
       return [_branch_state(st, pc, target, b0 == 0x74 ? "je" : "jne", true),
          _branch_state(st, pc, fall, b0 == 0x74 ? "je" : "jne", false)]
    }
+   if b0 >= 0x70 && b0 <= 0x7f && _byte_at(blob, off + 1) >= 0 {
+      def condition = b0 & 15
+      def flags = st.get("flags", dict())
+      if !_x86_jcc_flags_known(flags, condition) {
+         def predicate = _x86_jcc_predicate(st, condition)
+         if _is_ast(predicate) {
+            def target = pc + 2 + _i8(_byte_at(blob, off + 1))
+            def fall = pc + 2
+            def name = _x86_jcc_name(condition)
+            return [_branch_state(st, pc, target, name, true, predicate),
+               _branch_state(st, pc, fall, name, false, predicate)]
+         }
+         return [st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")]
+      }
+      def target = pc + 2 + _i8(_byte_at(blob, off + 1))
+      def fall = pc + 2
+      def take = _x86_jcc_take(flags, condition)
+      return [_branch_state(st, pc, take ? target : fall, _x86_jcc_name(condition), take)]
+   }
+   if b0 == 0x0f && _byte_at(blob, off + 1) >= 0x80 && _byte_at(blob, off + 1) <= 0x8f &&
+   _byte_at(blob, off + 5) >= 0 {
+      def condition = _byte_at(blob, off + 1) & 15
+      def flags = st.get("flags", dict())
+      if !_x86_jcc_flags_known(flags, condition) {
+         def predicate = _x86_jcc_predicate(st, condition)
+         if _is_ast(predicate) {
+            def target = pc + 6 + _i32le(blob, off + 2)
+            def fall = pc + 6
+            def name = _x86_jcc_name(condition)
+            return [_branch_state(st, pc, target, name, true, predicate),
+               _branch_state(st, pc, fall, name, false, predicate)]
+         }
+         return [st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")]
+      }
+      def target = pc + 6 + _i32le(blob, off + 2)
+      def fall = pc + 6
+      def take = _x86_jcc_take(flags, condition)
+      return [_branch_state(st, pc, take ? target : fall, _x86_jcc_name(condition), take)]
+   }
    [_x86_lite_step(st)]
+}
+
+fn _x86_modrm_ea(dict st, any blob, int start_off, int modrm_off, int pc, int rex=0) dict {
+   "Decode the base, index, and displacement subset of a concrete x86 memory operand."
+   def modrm = _byte_at(blob, modrm_off)
+   if modrm < 0 { return {"ok": false, "reason": "truncated_modrm"} }
+   def mode = (modrm >> 6) & 3
+   if mode == 3 { return {"ok": false, "reason": "register_operand"} }
+   def rm_id = modrm & 7
+   mut pos = modrm_off + 1
+   mut base_id = rm_id
+   mut index_id = -1
+   mut scale = 1
+   mut no_base = false
+   mut rip_relative = false
+   if rm_id == 4 {
+      def sib = _byte_at(blob, pos)
+      if sib < 0 { return {"ok": false, "reason": "truncated_sib"} }
+      pos += 1
+      scale = 1 << ((sib >> 6) & 3)
+      index_id = (sib >> 3) & 7
+      base_id = sib & 7
+      if index_id == 4 && (rex & 2) == 0 { index_id = -1 }
+      elif (rex & 2) != 0 { index_id += 8 }
+      if mode == 0 && base_id == 5 { no_base = true }
+   } elif mode == 0 && rm_id == 5 {
+      rip_relative = true
+   }
+   mut disp = 0
+   if mode == 1 {
+      def raw = _byte_at(blob, pos)
+      if raw < 0 { return {"ok": false, "reason": "truncated_disp8"} }
+      disp = _i8(raw)
+      pos += 1
+   } elif mode == 2 || no_base || rip_relative {
+      if _byte_at(blob, pos + 3) < 0 { return {"ok": false, "reason": "truncated_disp32"} }
+      disp = _i32le(blob, pos)
+      pos += 4
+   }
+   def length = pos - start_off
+   def wide_address = int(st.get("arch", dict()).get("bits", 64)) == 64
+   mut base_value = 0
+   if !no_base && !rip_relative {
+      if (rex & 1) != 0 { base_id += 8 }
+      def raw_base = _x86_ext_gpr_value(st, base_id, wide_address)
+      if !is_int(raw_base) { return {"ok": false, "reason": "symbolic_base_register"} }
+      base_value = wide_address ? int(raw_base) : int(raw_base) & 0xffffffff
+   }
+   mut index_value = 0
+   if index_id >= 0 {
+      def raw_index = _x86_ext_gpr_value(st, index_id, wide_address)
+      if !is_int(raw_index) { return {"ok": false, "reason": "symbolic_index_register"} }
+      index_value = (wide_address ? int(raw_index) : int(raw_index) & 0xffffffff) * scale
+   }
+   def origin = rip_relative ? pc + length : base_value
+   def effective_addr = origin + index_value + disp
+   {"ok": true, "addr": wide_address ? effective_addr : effective_addr & 0xffffffff, "length": length}
+}
+
+fn _rv32_reg_name(int id) str {
+   match id {
+      0 -> "zero"
+      1 -> "ra"
+      2 -> "sp"
+      3 -> "gp"
+      4 -> "tp"
+      5 -> "t0"
+      6 -> "t1"
+      7 -> "t2"
+      8 -> "s0"
+      9 -> "s1"
+      10 -> "a0"
+      11 -> "a1"
+      12 -> "a2"
+      13 -> "a3"
+      14 -> "a4"
+      15 -> "a5"
+      16 -> "a6"
+      17 -> "a7"
+      18 -> "s2"
+      19 -> "s3"
+      20 -> "s4"
+      21 -> "s5"
+      22 -> "s6"
+      23 -> "s7"
+      24 -> "s8"
+      25 -> "s9"
+      26 -> "s10"
+      27 -> "s11"
+      28 -> "t3"
+      29 -> "t4"
+      30 -> "t5"
+      31 -> "t6"
+      _ -> ""
+   }
+}
+
+fn _rv32_reg_id(str name) int {
+   def n = str.lower(str.strip(name))
+   if n == "pc" || n == "riscv_pc" { return 32 }
+   if n.len >= 2 && load8(n, 0) == 120 {
+      def id = int(_slice_from(n, 1))
+      return id >= 0 && id < 32 ? id : -1
+   }
+   match n {
+      "zero" -> 0
+      "ra" -> 1
+      "sp" -> 2
+      "gp" -> 3
+      "tp" -> 4
+      "t0" -> 5
+      "t1" -> 6
+      "t2" -> 7
+      "s0", "fp" -> 8
+      "s1" -> 9
+      "a0" -> 10
+      "a1" -> 11
+      "a2" -> 12
+      "a3" -> 13
+      "a4" -> 14
+      "a5" -> 15
+      "a6" -> 16
+      "a7" -> 17
+      "s2" -> 18
+      "s3" -> 19
+      "s4" -> 20
+      "s5" -> 21
+      "s6" -> 22
+      "s7" -> 23
+      "s8" -> 24
+      "s9" -> 25
+      "s10" -> 26
+      "s11" -> 27
+      "t3" -> 28
+      "t4" -> 29
+      "t5" -> 30
+      "t6" -> 31
+      _ -> -1
+   }
+}
+
+fn _rv32_read_reg(dict st, int id) int {
+   if id <= 0 || id >= 32 { return 0 }
+   int(state_get_reg(st, _rv32_reg_name(id), 0)) & 0xffffffff
+}
+
+fn _rv32_write_reg(dict st, int id, int value) dict {
+   if id <= 0 || id >= 32 { return st }
+   state_set_reg(st, _rv32_reg_name(id), value & 0xffffffff)
+}
+
+fn _rv32_signed(int value) int {
+   def word = value & 0xffffffff
+   (word & 0x80000000) != 0 ? word - 0x100000000 : word
+}
+
+fn _rv32_sign_extend(int value, int bits) int {
+   def mask = (1 << bits) - 1
+   def word = value & mask
+   (word & (1 << (bits - 1))) != 0 ? word - (1 << bits) : word
+}
+
+fn _rv32_multiply_word(int a,int b,bool signed_a,bool signed_b) int {
+   def left_low = a & 0xffff
+   def left_high = (a >> 16) & 0xffff
+   def right_low = b & 0xffff
+   def right_high = (b >> 16) & 0xffff
+   def low_product = left_low * right_low
+   def cross_product = left_low * right_high + left_high * right_low
+   def carry = ((cross_product & 0xffff) + (low_product >> 16)) >> 16
+   mut high = left_high * right_high + (cross_product >> 16) + carry
+   if signed_a && (a & 0x80000000) != 0 { high -= b }
+   if signed_b && (b & 0x80000000) != 0 { high -= a }
+   high & 0xffffffff
+}
+
+fn _rv32_multiply_low(int a,int b) int {
+   def product=big.bigint_mul(big.bigint_from_int(a),big.bigint_from_int(b))
+   big.bigint_to_int(big.bigint_and(product,_RV32_U32_MASK))
+}
+
+fn _rv32_compressed_step(dict st,int pc,int half) dict {
+   "Execute a common RV32C compressed integer instruction."
+   def quadrant=half&3
+   def funct3=(half>>13)&7
+   def rd=(half>>7)&31
+   def rs2=(half>>2)&31
+   def rd_prime=8+((half>>2)&7)
+   def rs1_prime=8+((half>>7)&7)
+   def rs2_prime=8+((half>>2)&7)
+   mut next=(pc+2)&0xffffffff
+   mut out=st
+   mut desc=""
+   if quadrant==0 {
+      if funct3==0 {
+         def immediate=(((half>>11)&3)<<4)|(((half>>7)&15)<<6)|(((half>>6)&1)<<2)|(((half>>5)&1)<<3)
+         if immediate==0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_addi4spn") }
+         out=_rv32_write_reg(out,rs2_prime,_rv32_read_reg(st,2)+immediate)
+         desc="c.addi4spn "+_rv32_reg_name(rs2_prime)
+      } elif funct3==2 || funct3==6 {
+         def immediate=(((half>>10)&7)<<3)|(((half>>6)&1)<<2)|(((half>>5)&1)<<6)
+         def address=(_rv32_read_reg(st,rs1_prime)+immediate)&0xffffffff
+         def permission=funct3==2?UC_PROT_READ:UC_PROT_WRITE
+         if !_state_memory_has_permission(st,address,4,permission) {
+            return st.set("step_ok",false).set("step_reason",
+               permission==UC_PROT_READ?"read_protection":"write_protection")
+         }
+         if !_mem_range_has_bytes(st,address,4) {
+            return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+         }
+         if funct3==2 {
+            mut value=0
+            mut i=0
+            while i<4 {
+               value=value|((int(_mem_read_byteish(st,address+i,0))&255)<<(8*i))
+               i+=1
+            }
+            out=_rv32_write_reg(out,rd_prime,value)
+            desc="c.lw "+_rv32_reg_name(rd_prime)
+         } else {
+            def value=_rv32_read_reg(st,rs2_prime)
+            mut i=0
+            while i<4 {
+               out=mem_write_byte(out,address+i,(value>>(8*i))&255)
+               i+=1
+            }
+            desc="c.sw "+_rv32_reg_name(rs2_prime)
+         }
+      } else { return st.set("step_ok",false).set("step_reason","unsupported_riscv32c_quadrant0") }
+   } elif quadrant==1 {
+      def raw_imm=(((half>>12)&1)<<5)|((half>>2)&31)
+      def immediate=_rv32_sign_extend(raw_imm,6)
+      if funct3==0 {
+         if rd!=0 { out=_rv32_write_reg(out,rd,_rv32_read_reg(st,rd)+immediate) }
+         desc="c.addi "+_rv32_reg_name(rd)
+      } elif funct3==1 || funct3==5 {
+         def raw_jump=(((half>>12)&1)<<11)|(((half>>11)&1)<<4)|(((half>>9)&3)<<8)|
+         (((half>>8)&1)<<10)|(((half>>7)&1)<<6)|(((half>>6)&1)<<7)|
+         (((half>>3)&7)<<1)|(((half>>2)&1)<<5)
+         def jump=_rv32_sign_extend(raw_jump,12)
+         if funct3==1 { out=_rv32_write_reg(out,1,pc+2) }
+         next=(pc+jump)&0xffffffff
+         desc=funct3==1?"c.jal":"c.j"
+      } elif funct3==2 {
+         if rd!=0 { out=_rv32_write_reg(out,rd,immediate) }
+         desc="c.li "+_rv32_reg_name(rd)
+      } elif funct3==3 {
+         if rd==2 {
+            def raw_stack=(((half>>12)&1)<<9)|(((half>>6)&1)<<4)|(((half>>5)&1)<<6)|
+            (((half>>3)&3)<<7)|(((half>>2)&1)<<5)
+            def stack_imm=_rv32_sign_extend(raw_stack,10)
+            if stack_imm==0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_addi16sp") }
+            out=_rv32_write_reg(out,2,_rv32_read_reg(st,2)+stack_imm)
+            desc="c.addi16sp"
+         } elif rd!=0 {
+            def lui_imm=_rv32_sign_extend(raw_imm,6)<<12
+            if lui_imm==0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_lui") }
+            out=_rv32_write_reg(out,rd,lui_imm)
+            desc="c.lui "+_rv32_reg_name(rd)
+         } else { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_lui") }
+      } elif funct3==4 {
+         def subop=(half>>10)&3
+         if subop==0 || subop==1 {
+            def shift=raw_imm
+            if ((half>>12)&1)!=0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_shift") }
+            def value=_rv32_read_reg(st,rs1_prime)
+            out=_rv32_write_reg(out,rs1_prime,subop==0?(value>>shift):(_rv32_signed(value)>>shift))
+            desc=subop==0?"c.srli":"c.srai"
+         } elif subop==2 {
+            out=_rv32_write_reg(out,rs1_prime,_rv32_read_reg(st,rs1_prime)&immediate)
+            desc="c.andi"
+         } else {
+            if ((half>>12)&1)!=0 { return st.set("step_ok",false).set("step_reason","unsupported_riscv32c_rv64_alu") }
+            def op=(half>>5)&3
+            def left=_rv32_read_reg(st,rs1_prime)
+            def right=_rv32_read_reg(st,rs2_prime)
+            mut value=0
+            if op==0 { value=left-right }
+            elif op==1 { value=left^right }
+            elif op==2 { value=left|right }
+            else { value=left&right }
+            out=_rv32_write_reg(out,rs1_prime,value)
+            desc="c.alu "+_rv32_reg_name(rs1_prime)
+         }
+      } elif funct3==6 || funct3==7 {
+         def raw_branch=(((half>>12)&1)<<8)|(((half>>10)&3)<<3)|(((half>>5)&3)<<6)|
+         (((half>>3)&3)<<1)|(((half>>2)&1)<<5)
+         def branch=_rv32_sign_extend(raw_branch,9)
+         def zero=_rv32_read_reg(st,rs1_prime)==0
+         def take=funct3==6?zero:!zero
+         if take { next=(pc+branch)&0xffffffff }
+         desc=take?"c.branch taken":"c.branch not-taken"
+      } else { return st.set("step_ok",false).set("step_reason","unsupported_riscv32c_quadrant1") }
+   } elif quadrant==2 {
+      def shift=(((half>>12)&1)<<5)|((half>>2)&31)
+      if funct3==0 {
+         if ((half>>12)&1)!=0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_slli") }
+         if rd!=0 { out=_rv32_write_reg(out,rd,_rv32_read_reg(st,rd)<<shift) }
+         desc="c.slli "+_rv32_reg_name(rd)
+      } elif funct3==2 {
+         if rd==0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_lwsp") }
+         def immediate=(((half>>12)&1)<<5)|(((half>>4)&7)<<2)|(((half>>2)&3)<<6)
+         def address=(_rv32_read_reg(st,2)+immediate)&0xffffffff
+         if !_state_memory_has_permission(st,address,4,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","read_protection")
+         }
+         if !_mem_range_has_bytes(st,address,4) { return st.set("step_ok",false).set("step_reason","native_unmapped_memory") }
+         mut value=0
+         mut i=0
+         while i<4 {
+            value=value|((int(_mem_read_byteish(st,address+i,0))&255)<<(8*i))
+            i+=1
+         }
+         out=_rv32_write_reg(out,rd,value)
+         desc="c.lwsp "+_rv32_reg_name(rd)
+      } elif funct3==4 {
+         def high=((half>>12)&1)!=0
+         if !high && rs2==0 {
+            if rd==0 { return st.set("step_ok",false).set("step_reason","reserved_riscv32c_jr") }
+            next=_rv32_read_reg(st,rd)&0xfffffffe
+            desc="c.jr "+_rv32_reg_name(rd)
+         } elif !high {
+            if rd!=0 { out=_rv32_write_reg(out,rd,_rv32_read_reg(st,rs2)) }
+            desc="c.mv "+_rv32_reg_name(rd)
+         } elif rs2==0 {
+            if rd==0 {
+               return st.set("step_ok",false).set("step_reason","riscv32_breakpoint")
+            }
+            out=_rv32_write_reg(out,1,pc+2)
+            next=_rv32_read_reg(st,rd)&0xfffffffe
+            desc="c.jalr "+_rv32_reg_name(rd)
+         } else {
+            if rd!=0 { out=_rv32_write_reg(out,rd,_rv32_read_reg(st,rd)+_rv32_read_reg(st,rs2)) }
+            desc="c.add "+_rv32_reg_name(rd)
+         }
+      } elif funct3==6 {
+         def immediate=(((half>>9)&15)<<2)|(((half>>7)&3)<<6)
+         def address=(_rv32_read_reg(st,2)+immediate)&0xffffffff
+         if !_state_memory_has_permission(st,address,4,UC_PROT_WRITE) {
+            return st.set("step_ok",false).set("step_reason","write_protection")
+         }
+         if !_mem_range_has_bytes(st,address,4) { return st.set("step_ok",false).set("step_reason","native_unmapped_memory") }
+         def value=_rv32_read_reg(st,rs2)
+         mut i=0
+         while i<4 {
+            out=mem_write_byte(out,address+i,(value>>(8*i))&255)
+            i+=1
+         }
+         desc="c.swsp "+_rv32_reg_name(rs2)
+      } else { return st.set("step_ok",false).set("step_reason","unsupported_riscv32c_quadrant2") }
+   } else { return st.set("step_ok",false).set("step_reason","invalid_riscv32c_encoding") }
+   out=_state_set_pc(out,next)
+   _history_append(out.set("step_ok",true).set("step_reason","ok"),
+      {"addr":pc,"next":next,"backend":"native_riscv32c","insn":desc})
+}
+
+fn _riscv32_step(dict st) dict {
+   "Execute one RV32I/RV32M or RV32C instruction in the native interpreter."
+   def pc = state_addr(st) & 0xffffffff
+   def loaded = _project_blob_at(st.get("project", 0), pc)
+   def blob = loaded[0]
+   def off = pc - int(loaded[1])
+   if _byte_at(blob, off + 1) < 0 {
+      return st.set("step_ok", false).set("step_reason", "truncated_riscv32_instruction")
+   }
+   def half=(_byte_at(blob,off)&255)|((_byte_at(blob,off+1)&255)<<8)
+   if (half&3)!=3 { return _rv32_compressed_step(st,pc,half) }
+   if _byte_at(blob, off + 3) < 0 {
+      return st.set("step_ok", false).set("step_reason", "truncated_riscv32_instruction")
+   }
+   def word = (_byte_at(blob, off) & 255) |
+   ((_byte_at(blob, off + 1) & 255) << 8) |
+   ((_byte_at(blob, off + 2) & 255) << 16) |
+   ((_byte_at(blob, off + 3) & 255) << 24)
+   def opcode = word & 0x7f
+   def rd = (word >> 7) & 31
+   def funct3 = (word >> 12) & 7
+   def rs1 = (word >> 15) & 31
+   def rs2 = (word >> 20) & 31
+   def funct7 = (word >> 25) & 127
+   def a = _rv32_read_reg(st, rs1)
+   def b = _rv32_read_reg(st, rs2)
+   def immediate_i = _rv32_sign_extend(word >> 20, 12)
+   mut next = (pc + 4) & 0xffffffff
+   mut out = st
+   mut desc = ""
+   if opcode == 0x37 {
+      out = _rv32_write_reg(out, rd, word & 0xfffff000)
+      desc = "lui " + _rv32_reg_name(rd)
+   } elif opcode == 0x17 {
+      out = _rv32_write_reg(out, rd, pc + (word & 0xfffff000))
+      desc = "auipc " + _rv32_reg_name(rd)
+   } elif opcode == 0x13 {
+      mut int result = 0
+      if funct3 == 0 { result = a + immediate_i }
+      elif funct3 == 2 { result = _rv32_signed(a) < immediate_i ? 1 : 0 }
+      elif funct3 == 3 { result = a < (immediate_i & 0xffffffff) ? 1 : 0 }
+      elif funct3 == 4 { result = a ^ (immediate_i & 0xffffffff) }
+      elif funct3 == 6 { result = a | (immediate_i & 0xffffffff) }
+      elif funct3 == 7 { result = a & (immediate_i & 0xffffffff) }
+      elif funct3 == 1 && funct7 == 0 { result = a << (rs2 & 31) }
+      elif funct3 == 5 && funct7 == 0 { result = a >> (rs2 & 31) }
+      elif funct3 == 5 && funct7 == 32 { result = _rv32_signed(a) >> (rs2 & 31) }
+      else { return st.set("step_ok", false).set("step_reason", "unsupported_riscv32_alu_immediate") }
+      out = _rv32_write_reg(out, rd, result)
+      desc = "op-imm " + _rv32_reg_name(rd)
+   } elif opcode == 0x33 {
+      mut int result = 0
+      if funct7 == 1 {
+         if funct3==0 { result=_rv32_multiply_low(a,b) }
+         elif funct3==1 { result=_rv32_multiply_word(a,b,true,true) }
+         elif funct3==2 { result=_rv32_multiply_word(a,b,true,false) }
+         elif funct3==3 { result=_rv32_multiply_word(a,b,false,false) }
+         elif funct3==4 {
+            if b==0 { result=0xffffffff }
+            elif a==0x80000000&&b==0xffffffff { result=0x80000000 }
+            else {
+               def quotient=big.bigint_div(big.bigint_from_int(_rv32_signed(a)),
+                  big.bigint_from_int(_rv32_signed(b)))
+               result=big.bigint_to_int(quotient)&0xffffffff
+            }
+         } elif funct3==5 {
+            if b==0 { result=0xffffffff }
+            else {
+               def quotient=big.bigint_div(big.bigint_from_int(a),big.bigint_from_int(b))
+               result=big.bigint_to_int(quotient)&0xffffffff
+            }
+         } elif funct3==6 {
+            if b==0 { result=a }
+            elif a==0x80000000&&b==0xffffffff { result=0 }
+            else {
+               def left=big.bigint_from_int(_rv32_signed(a))
+               def right=big.bigint_from_int(_rv32_signed(b))
+               def quotient=big.bigint_div(left,right)
+               def remainder=big.bigint_sub(left,big.bigint_mul(quotient,right))
+               result=big.bigint_to_int(remainder)&0xffffffff
+            }
+         } elif funct3==7 {
+            if b==0 { result=a }
+            else {
+               def remainder=big.bigint_mod(big.bigint_from_int(a),big.bigint_from_int(b))
+               result=big.bigint_to_int(remainder)&0xffffffff
+            }
+         } else { return st.set("step_ok",false).set("step_reason","unsupported_riscv32_multiply") }
+      } elif funct3 == 0 && funct7 == 0 { result = a + b }
+      elif funct3 == 0 && funct7 == 32 { result = a - b }
+      elif funct3 == 1 && funct7 == 0 { result = a << (b & 31) }
+      elif funct3 == 2 && funct7 == 0 { result = _rv32_signed(a) < _rv32_signed(b) ? 1 : 0 }
+      elif funct3 == 3 && funct7 == 0 { result = a < b ? 1 : 0 }
+      elif funct3 == 4 && funct7 == 0 { result = a ^ b }
+      elif funct3 == 5 && funct7 == 0 { result = a >> (b & 31) }
+      elif funct3 == 5 && funct7 == 32 { result = _rv32_signed(a) >> (b & 31) }
+      elif funct3 == 6 && funct7 == 0 { result = a | b }
+      elif funct3 == 7 && funct7 == 0 { result = a & b }
+      else { return st.set("step_ok", false).set("step_reason", "unsupported_riscv32_alu_register") }
+      out = _rv32_write_reg(out, rd, result)
+      desc = "op " + _rv32_reg_name(rd)
+   } elif opcode == 0x63 {
+      def raw_imm = (((word >> 31) & 1) << 12) | (((word >> 7) & 1) << 11) |
+      (((word >> 25) & 63) << 5) | (((word >> 8) & 15) << 1)
+      def branch_imm = _rv32_sign_extend(raw_imm, 13)
+      mut take = false
+      if funct3 == 0 { take = a == b }
+      elif funct3 == 1 { take = a != b }
+      elif funct3 == 4 { take = _rv32_signed(a) < _rv32_signed(b) }
+      elif funct3 == 5 { take = _rv32_signed(a) >= _rv32_signed(b) }
+      elif funct3 == 6 { take = a < b }
+      elif funct3 == 7 { take = a >= b }
+      else { return st.set("step_ok", false).set("step_reason", "unsupported_riscv32_branch") }
+      if take { next = (pc + branch_imm) & 0xffffffff }
+      desc = "branch " + (take ? "taken" : "not-taken")
+   } elif opcode == 0x6f {
+      def raw_imm = (((word >> 31) & 1) << 20) | (((word >> 12) & 255) << 12) |
+      (((word >> 20) & 1) << 11) | (((word >> 21) & 1023) << 1)
+      def jump_imm = _rv32_sign_extend(raw_imm, 21)
+      out = _rv32_write_reg(out, rd, pc + 4)
+      next = (pc + jump_imm) & 0xffffffff
+      desc = "jal " + _rv32_reg_name(rd)
+   } elif opcode == 0x67 && funct3 == 0 {
+      out = _rv32_write_reg(out, rd, pc + 4)
+      next = (a + immediate_i) & 0xfffffffe
+      desc = "jalr " + _rv32_reg_name(rd)
+   } elif opcode == 0x03 || opcode == 0x23 {
+      mut int address = 0
+      mut int width = 0
+      if opcode == 0x03 { address = (a + immediate_i) & 0xffffffff }
+      else {
+         def raw_imm = (((word >> 25) & 127) << 5) | ((word >> 7) & 31)
+         address = (a + _rv32_sign_extend(raw_imm, 12)) & 0xffffffff
+      }
+      if funct3 == 0 { width = 1 }
+      elif funct3 == 1 { width = 2 }
+      elif funct3 == 2 { width = 4 }
+      elif opcode == 0x03 && (funct3 == 4 || funct3 == 5) { width = funct3 == 4 ? 1 : 2 }
+      else { return st.set("step_ok", false).set("step_reason", "unsupported_riscv32_memory_width") }
+      def permission=opcode==0x03?UC_PROT_READ:UC_PROT_WRITE
+      if !_state_memory_has_permission(out,address,width,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if !_mem_range_has_bytes(out, address, width) {
+         return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+      }
+      if opcode == 0x03 {
+         mut value = 0
+         mut i = 0
+         while i < width {
+            value = value | ((int(_mem_read_byteish(out, address + i, 0)) & 255) << (i * 8))
+            i += 1
+         }
+         if funct3 == 0 || funct3 == 1 || funct3 == 2 { value = _rv32_sign_extend(value, width * 8) }
+         out = _rv32_write_reg(out, rd, value)
+         desc = "load " + _rv32_reg_name(rd)
+      } else {
+         mut i = 0
+         while i < width {
+            out = mem_write_byte(out, address + i, (b >> (i * 8)) & 255)
+            i += 1
+         }
+         desc = "store " + _rv32_reg_name(rs2)
+      }
+   } elif opcode == 0x0f && (funct3 == 0 || funct3 == 1) {
+      desc = funct3 == 0 ? "fence" : "fence.i"
+   } else { return st.set("step_ok", false).set("step_reason", "unsupported_riscv32_opcode") }
+   out = _state_set_pc(out, next)
+   _history_append(out.set("step_ok", true).set("step_reason", "ok"),
+      {"addr": pc, "next": next, "backend": "native_riscv32", "insn": desc})
+}
+
+fn _a64_reg_id(str name) int {
+   def n=str.lower(str.strip(name))
+   if n=="sp"||n=="wsp" { return 31 }
+   if n=="pc" { return 32 }
+   if n=="xzr"||n=="wzr" { return 33 }
+   if n.len>=2&&(str.startswith(n,"x")||str.startswith(n,"w")) {
+      def id=int(_slice_from(n,1))
+      if id>=0&&id<31 { return id }
+   }
+   -1
+}
+
+fn _a64_read_reg(dict st,int id,int bits,bool sp_allowed=false) any {
+   if id==31 { return sp_allowed?state_get_reg(st,"sp",0):0 }
+   def value=state_get_reg(st,"x"+to_str(id),0)
+   bits==32 ? int(value)&0xffffffff : value
+}
+
+fn _a64_write_reg(dict st,int id,any value,int bits,bool sp_allowed=false) dict {
+   if id==31 { return sp_allowed?state_set_reg(st,"sp",bits==32?int(value)&0xffffffff:_x86_s64_value(_x86_u64_value(value))):st }
+   state_set_reg(st,"x"+to_str(id),bits==32?int(value)&0xffffffff:_x86_s64_value(_x86_u64_value(value)))
+}
+
+fn _a64_arithmetic(dict st,any left,any right,bool subtract,int bits) dict {
+   def radix=big.bigint_lshift(big.bigint_from_int(1),bits)
+   def mask=big.bigint_sub(radix,big.bigint_from_int(1))
+   def sign_bit=big.bigint_lshift(big.bigint_from_int(1),bits-1)
+   def a=bits==64?_x86_u64_value(left):big.bigint_from_int(int(left)&0xffffffff)
+   def b=bits==64?_x86_u64_value(right):big.bigint_from_int(int(right)&0xffffffff)
+   def wide=subtract?big.bigint_sub(a,b):big.bigint_add(a,b)
+   mut wrapped=wide
+   if big.bigint_lt(wrapped,big.bigint_from_int(0)) { wrapped=big.bigint_add(wrapped,radix) }
+   def result=big.bigint_and(wrapped,mask)
+   def sign_a=big.bigint_ge(a,sign_bit)
+   def sign_b=big.bigint_ge(b,sign_bit)
+   def sign_result=big.bigint_ge(result,sign_bit)
+   def carry=subtract?!big.bigint_lt(a,b):!big.bigint_lt(wide,radix)
+   def overflow=subtract?(sign_a!=sign_b&&sign_result!=sign_a):(sign_a==sign_b&&sign_result!=sign_a)
+   mut flags=st.get("flags",dict())
+   if !is_dict(flags) { flags=dict() }
+   flags=flags.set("n",sign_result)
+   .set("z",big.bigint_eq(result,big.bigint_from_int(0)))
+   .set("c",carry).set("v",overflow)
+   {"result":bits==64?_x86_s64_value(result):big.bigint_to_int(result),"flags":flags}
+}
+
+fn _a64_shifted_operand(any value,int shift_type,int amount,int bits) any {
+   if amount<0||amount>=bits { return nil }
+   if bits==64 {
+      if shift_type==0 { return _x86_shl64(value,amount) }
+      if shift_type==1 { return _x86_lshr64(value,amount) }
+      if shift_type==2 { return _x86_sar64(value,amount) }
+      if shift_type==3 { return _x86_ror64(value,amount) }
+      return nil
+   }
+   def mask=0xffffffff
+   def unsigned=int(value)&mask
+   if shift_type==0 { return (unsigned<<amount)&mask }
+   if shift_type==1 { return unsigned>>amount }
+   if shift_type==2 { return (_rv32_signed(unsigned)>>amount)&mask }
+   if shift_type==3 {
+      if amount==0 { return unsigned }
+      return ((unsigned>>amount)|(unsigned<<(32-amount)))&mask
+   }
+   nil
+}
+
+fn _a64_decode_logical_imm(int word,int bits) dict {
+   "Decode the ARM bitmask immediate shared by AND/ORR/EOR/ANDS."
+   def n=(word>>22)&1
+   def imms=(word>>10)&0x3f
+   def immr=(word>>16)&0x3f
+   def selector=(n<<6)|((~imms)&0x3f)
+   mut length=-1
+   mut bit=6
+   while bit>=0&&length<0 {
+      if ((selector>>bit)&1)!=0 { length=bit }
+      bit-=1
+   }
+   if length<1||length>6 { return {"ok":false} }
+   def element_bits=1<<length
+   def levels=element_bits-1
+   def s=imms&levels
+   def r=immr&levels
+   if s==levels||element_bits>bits { return {"ok":false} }
+   def element_modulus=big.bigint_lshift(big.bigint_from_int(1),element_bits)
+   def element_mask=big.bigint_sub(element_modulus,big.bigint_from_int(1))
+   def ones=big.bigint_sub(big.bigint_lshift(big.bigint_from_int(1),s+1),big.bigint_from_int(1))
+   mut rotated=ones
+   if r>0 {
+      def right=big.bigint_rshift(ones,r)
+      def left=big.bigint_lshift(ones,element_bits-r)
+      rotated=big.bigint_and(big.bigint_or(right,left),element_mask)
+   }
+   mut result=big.bigint_from_int(0)
+   mut position=0
+   while position<bits {
+      result=big.bigint_or(result,big.bigint_lshift(rotated,position))
+      position+=element_bits
+   }
+   {"ok":true,"mask":result,"element_bits":element_bits,"ones":s+1,"rotation":r}
+}
+
+fn _a64_condition(dict flags,int cond) dict {
+   if cond<0||cond>15 { return {"known":false,"take":false} }
+   if cond==14 { return {"known":true,"take":true} }
+   if cond==15 { return {"known":true,"take":false} }
+   if !flags.contains("n")||!flags.contains("z")||!flags.contains("c")||!flags.contains("v") {
+      return {"known":false,"take":false}
+   }
+   def n=flags.get("n",false)
+   def z=flags.get("z",false)
+   def c=flags.get("c",false)
+   def v=flags.get("v",false)
+   mut take=false
+   if cond==0 { take=z }
+   elif cond==1 { take=!z }
+   elif cond==2 { take=c }
+   elif cond==3 { take=!c }
+   elif cond==4 { take=n }
+   elif cond==5 { take=!n }
+   elif cond==6 { take=v }
+   elif cond==7 { take=!v }
+   elif cond==8 { take=c&&!z }
+   elif cond==9 { take=!c||z }
+   elif cond==10 { take=n==v }
+   elif cond==11 { take=n!=v }
+   elif cond==12 { take=!z&&n==v }
+   else { take=z||n!=v }
+   {"known":true,"take":take}
+}
+
+fn _aarch64_step(dict st) dict {
+   "Execute a concrete AArch64 instruction subset using native Nytrix state and memory."
+   def pc=state_addr(st)
+   def loaded=_project_blob_at(st.get("project",0),pc)
+   def blob=loaded[0]
+   def off=pc-int(loaded[1])
+   if _byte_at(blob,off+3)<0 { return st.set("step_ok",false).set("step_reason","truncated_aarch64_instruction") }
+   def word=(_byte_at(blob,off)&255)|((_byte_at(blob,off+1)&255)<<8)|
+   ((_byte_at(blob,off+2)&255)<<16)|((_byte_at(blob,off+3)&255)<<24)
+   def bits=(word>>31)!=0?64:32
+   mut next=pc+4
+   mut out=st
+   mut desc=""
+   if word==0xd503201f {
+      desc="nop"
+   } elif (word&0x3f000000)==0x18000000 {
+      def opc=(word>>30)&3
+      mut immediate=(word>>5)&0x7ffff
+      if (immediate&0x40000)!=0 { immediate-=0x80000 }
+      def address=pc+immediate*4
+      def rt=word&31
+      if opc==3 {
+         desc="prfm-literal"
+      } else {
+         def width=opc==1?8:4
+         if !_state_memory_has_permission(out,address,width,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","read_protection")
+         }
+         if !_mem_range_has_bytes(out,address,width) {
+            return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+         }
+         mut int value=0
+         if width==8 { value=int(_mem_read_i64(out,address,0)) }
+         else { value=_mem_read_i32(out,address,0) }
+         if opc==2&&(int(value)&0x80000000)!=0 { value=int(value)-0x100000000 }
+         def target_bits=opc==1||opc==2?64:32
+         out=_a64_write_reg(out,rt,value,target_bits,false)
+         desc=opc==2?"ldrsw-literal":(width==8?"ldr-literal-x":"ldr-literal-w")
+      }
+   } elif (word&0x1f000000)==0x10000000 {
+      mut immediate=(((word>>5)&0x7ffff)<<2)|((word>>29)&3)
+      if (immediate&0x100000)!=0 { immediate-=0x200000 }
+      def page_relative=(word&0x80000000)!=0
+      def rd=word&31
+      def target=page_relative?((pc&-4096)+immediate*4096):pc+immediate
+      out=_a64_write_reg(out,rd,target,64,false)
+      desc=page_relative?"adrp":"adr"
+   } elif (word&0x7c000000)==0x14000000 {
+      mut immediate=word&0x03ffffff
+      if (immediate&0x02000000)!=0 { immediate-=0x04000000 }
+      if (word&0x80000000)!=0 { out=state_set_reg(out,"x30",pc+4) }
+      next=pc+immediate*4
+      desc=(word&0x80000000)!=0?"bl":"b"
+   } elif (word&0xff000010)==0x54000000 {
+      def condition=_a64_condition(out.get("flags",dict()),word&15)
+      if !condition.get("known",false) { return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported") }
+      mut immediate=(word>>5)&0x7ffff
+      if (immediate&0x40000)!=0 { immediate-=0x80000 }
+      if condition.get("take",false) { next=pc+immediate*4 }
+      desc="b.cond"
+   } elif (word&0x7e000000)==0x34000000 {
+      def rt=word&31
+      def value=_a64_read_reg(out,rt,(word>>31)!=0?64:32,false)
+      if !is_int(value)&&!big.is_bigint(value) {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported")
+      }
+      def nonzero=(word&0x01000000)!=0
+      def zero=big.bigint_eq(_x86_u64_value(value),big.bigint_from_int(0))
+      def take=nonzero?!zero:zero
+      mut immediate=(word>>5)&0x7ffff
+      if (immediate&0x40000)!=0 { immediate-=0x80000 }
+      if take { next=pc+immediate*4 }
+      desc=nonzero?"cbnz":"cbz"
+   } elif (word&0x7e000000)==0x36000000 {
+      def rt=word&31
+      def bit=((word>>19)&0x1f)|(((word>>31)&1)<<5)
+      def value=_a64_read_reg(out,rt,64,false)
+      if (!is_int(value)&&!big.is_bigint(value))||bit>63 {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported")
+      }
+      def nonzero=(word&0x01000000)!=0
+      def bit_mask=big.bigint_lshift(big.bigint_from_int(1),bit)
+      def set_bit=!big.bigint_eq(big.bigint_and(_x86_u64_value(value),bit_mask),big.bigint_from_int(0))
+      def take=nonzero?set_bit:!set_bit
+      mut immediate=(word>>5)&0x3fff
+      if (immediate&0x2000)!=0 { immediate-=0x4000 }
+      if take { next=pc+immediate*4 }
+      desc=nonzero?"tbnz":"tbz"
+   } elif (word&0x1f000000)==0x1b000000 {
+      def op=(word>>21)&7
+      def subtract=(word&0x8000)!=0
+      def rd=word&31
+      def rn=(word>>5)&31
+      def ra=(word>>10)&31
+      def rm=(word>>16)&31
+      if op==0 {
+         def lhs=_a64_read_reg(out,rn,bits,false)
+         def rhs=_a64_read_reg(out,rm,bits,false)
+         def accumulator=_a64_read_reg(out,ra,bits,false)
+         if (!is_int(lhs)&&!big.is_bigint(lhs))||(!is_int(rhs)&&!big.is_bigint(rhs))||
+         (!is_int(accumulator)&&!big.is_bigint(accumulator)) {
+            return st.set("step_ok",false).set("step_reason","native_symbolic_instruction_unsupported")
+         }
+         def product=big.bigint_mul(_x86_u64_value(lhs),_x86_u64_value(rhs))
+         def arithmetic=_a64_arithmetic(out,product,accumulator,subtract,bits)
+         out=_a64_write_reg(out,rd,arithmetic.get("result",0),bits,false)
+         desc=subtract?"msub":"madd"
+      } elif op==1||op==5 {
+         def lhs_w=int(_a64_read_reg(out,rn,32,false))&0xffffffff
+         def rhs_w=int(_a64_read_reg(out,rm,32,false))&0xffffffff
+         def lhs=op==1&&(lhs_w&0x80000000)!=0?lhs_w-0x100000000:lhs_w
+         def rhs=op==1&&(rhs_w&0x80000000)!=0?rhs_w-0x100000000:rhs_w
+         def accumulator=_a64_read_reg(out,ra,64,false)
+         if !is_int(accumulator)&&!big.is_bigint(accumulator) {
+            return st.set("step_ok",false).set("step_reason","native_symbolic_instruction_unsupported")
+         }
+         def product=big.bigint_mul(big.bigint_from_int(lhs),big.bigint_from_int(rhs))
+         def arithmetic=_a64_arithmetic(out,product,accumulator,subtract,64)
+         out=_a64_write_reg(out,rd,arithmetic.get("result",0),64,false)
+         desc=op==1?(subtract?"smsubl":"smaddl"):(subtract?"umsubl":"umaddl")
+      } elif op==2||op==6 {
+         if ra!=31||subtract { return st.set("step_ok",false).set("step_reason","reserved_aarch64_multiply_high") }
+         def lhs=_a64_read_reg(out,rn,64,false)
+         def rhs=_a64_read_reg(out,rm,64,false)
+         if (!is_int(lhs)&&!big.is_bigint(lhs))||(!is_int(rhs)&&!big.is_bigint(rhs)) {
+            return st.set("step_ok",false).set("step_reason","native_symbolic_instruction_unsupported")
+         }
+         mut bigint wide=big.bigint_mul(_x86_u64_value(lhs),_x86_u64_value(rhs))
+         if op==2 {
+            def lhs_signed=big.bigint_ge(_x86_u64_value(lhs),_X86_U64_SIGN)?
+            big.bigint_sub(_x86_u64_value(lhs),_X86_U64_MODULUS):_x86_u64_value(lhs)
+            def rhs_signed=big.bigint_ge(_x86_u64_value(rhs),_X86_U64_SIGN)?
+            big.bigint_sub(_x86_u64_value(rhs),_X86_U64_MODULUS):_x86_u64_value(rhs)
+            wide=big.bigint_mul(lhs_signed,rhs_signed)
+            if big.bigint_lt(wide,big.bigint_from_int(0)) {
+               def modulus128=big.bigint_lshift(big.bigint_from_int(1),128)
+               wide=big.bigint_add(wide,modulus128)
+            }
+         }
+         def high=big.bigint_and(big.bigint_rshift(wide,64),_X86_U64_MASK)
+         out=_a64_write_reg(out,rd,_x86_s64_value(high),64,false)
+         desc=op==2?"smulh":"umulh"
+      } else { return st.set("step_ok",false).set("step_reason","unsupported_aarch64_multiply_opcode") }
+   } elif (word&0x7fe0fc00)==0x1ac00800||
+   (word&0x7fe0fc00)==0x1ac00c00||
+   (word&0x7fe0fc00)==0x1ac02000||
+   (word&0x7fe0fc00)==0x1ac02400||
+   (word&0x7fe0fc00)==0x1ac02800||
+   (word&0x7fe0fc00)==0x1ac02c00 {
+      def opcode=word&0x7fe0fc00
+      def rd=word&31
+      def rn=(word>>5)&31
+      def rm=(word>>16)&31
+      def lhs_raw=_a64_read_reg(out,rn,bits,false)
+      def rhs_raw=_a64_read_reg(out,rm,bits,false)
+      if (!is_int(lhs_raw)&&!big.is_bigint(lhs_raw))||
+      (!is_int(rhs_raw)&&!big.is_bigint(rhs_raw)) {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_instruction_unsupported")
+      }
+      mut value=0
+      if opcode==0x1ac00800||opcode==0x1ac00c00 {
+         def signed_division=opcode==0x1ac00c00
+         mut bigint dividend=bits==64?_x86_u64_value(lhs_raw):
+         big.bigint_from_int(int(lhs_raw)&0xffffffff)
+         mut bigint divisor=bits==64?_x86_u64_value(rhs_raw):
+         big.bigint_from_int(int(rhs_raw)&0xffffffff)
+         def radix=big.bigint_lshift(big.bigint_from_int(1),bits)
+         def sign_bit=big.bigint_lshift(big.bigint_from_int(1),bits-1)
+         if signed_division {
+            if big.bigint_ge(dividend,sign_bit) { dividend=big.bigint_sub(dividend,radix) }
+            if big.bigint_ge(divisor,sign_bit) { divisor=big.bigint_sub(divisor,radix) }
+         }
+         mut bigint quotient=big.bigint_from_int(0)
+         if !big.bigint_eq(divisor,big.bigint_from_int(0)) {
+            quotient=big.bigint_div(dividend,divisor)
+         }
+         value=bits==64?_x86_s64_value(quotient):big.bigint_to_int(quotient)
+         desc=signed_division?"sdiv":"udiv"
+      } else {
+         def amount_mask=big.bigint_from_int(bits-1)
+         def amount=big.bigint_to_int(big.bigint_and(_x86_u64_value(rhs_raw),amount_mask))
+         def shift_type=opcode==0x1ac02000?0:
+         (opcode==0x1ac02400?1:(opcode==0x1ac02800?2:3))
+         def shifted=_a64_shifted_operand(lhs_raw,shift_type,amount,bits)
+         if shifted==nil { return st.set("step_ok",false).set("step_reason","invalid_aarch64_variable_shift") }
+         value=shifted
+         desc=shift_type==0?"lslv":(shift_type==1?"lsrv":(shift_type==2?"asrv":"rorv"))
+      }
+      out=_a64_write_reg(out,rd,value,bits,false)
+   } elif (word&0x5fe0fc00)==0x5ac00000||
+   (word&0x5fe0fc00)==0x5ac00400||
+   (word&0x5fe0fc00)==0x5ac00800||
+   (word&0x5fe0fc00)==0x5ac00c00||
+   (word&0x5fe0fc00)==0x5ac01000||
+   (word&0x5fe0fc00)==0x5ac01400 {
+      def opcode=word&0x5fe0fc00
+      def rd=word&31
+      def rn=(word>>5)&31
+      def raw=_a64_read_reg(out,rn,bits,false)
+      if !is_int(raw)&&!big.is_bigint(raw) {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_instruction_unsupported")
+      }
+      mut bigint source=bits==64?_x86_u64_value(raw):
+      big.bigint_from_int(int(raw)&0xffffffff)
+      mut bigint value=big.bigint_from_int(0)
+      if opcode==0x5ac00000 {
+         mut i=0
+         while i<bits {
+            if big.bigint_neq(big.bigint_and(big.bigint_rshift(source,i),big.bigint_from_int(1)),
+               big.bigint_from_int(0)) {
+               def bit=big.bigint_lshift(big.bigint_from_int(1),bits-1-i)
+               value=big.bigint_or(value,bit)
+            }
+            i+=1
+         }
+         desc="rbit"
+      } elif opcode==0x5ac00400||opcode==0x5ac00800||opcode==0x5ac00c00 {
+         def group=opcode==0x5ac00400?2:(opcode==0x5ac00800&&bits==64?4:bits/8)
+         mut i=0
+         while i<bits/8 {
+            def byte=big.bigint_and(big.bigint_rshift(source,i*8),big.bigint_from_int(255))
+            def base=i-(i%group)
+            def target=base+group-1-(i-base)
+            value=big.bigint_or(value,big.bigint_lshift(byte,target*8))
+            i+=1
+         }
+         desc=group==2?"rev16":(group==4?"rev32":"rev")
+      } else {
+         def sign_bit=big.bigint_lshift(big.bigint_from_int(1),bits-1)
+         def sign=big.bigint_neq(big.bigint_and(source,sign_bit),big.bigint_from_int(0))
+         mut count=0
+         mut position=bits-1
+         if opcode==0x5ac01000 {
+            while position>=0&&
+            big.bigint_eq(big.bigint_and(source,big.bigint_lshift(big.bigint_from_int(1),position)),
+               big.bigint_from_int(0)) {
+               count+=1
+               position-=1
+            }
+            desc="clz"
+         } else {
+            position=bits-2
+            mut matching=true
+            while position>=0&&matching {
+               def set=big.bigint_neq(big.bigint_and(source,
+                     big.bigint_lshift(big.bigint_from_int(1),position)),big.bigint_from_int(0))
+               if set==sign { count+=1 } else { matching=false }
+               position-=1
+            }
+            desc="cls"
+         }
+         value=big.bigint_from_int(count)
+      }
+      out=_a64_write_reg(out,rd,bits==64?_x86_s64_value(value):big.bigint_to_int(value),bits,false)
+   } elif (word&0xfffffc1f)==0xd65f0000||
+   (word&0xfffffc1f)==0xd61f0000||(word&0xfffffc1f)==0xd63f0000 {
+      def rn=(word>>5)&31
+      def target=_a64_read_reg(out,rn,64,false)
+      if (word&0xfffffc1f)==0xd63f0000 { out=state_set_reg(out,"x30",pc+4) }
+      if !is_int(target)||int(target)<=0 { return st.set("step_ok",false).set("step_reason","native_invalid_branch_target") }
+      next=int(target)
+      desc=(word&0xfffffc1f)==0xd65f0000?"ret":((word&0xfffffc1f)==0xd63f0000?"blr":"br")
+   } elif (word&0x7f800000)==0x12800000||
+   (word&0x7f800000)==0x52800000||(word&0x7f800000)==0x72800000 {
+      def movn=(word&0x7f800000)==0x12800000
+      def keep=(word&0x7f800000)==0x72800000
+      def rd=word&31
+      def half=(word>>21)&3
+      if bits==32&&half>1 { return st.set("step_ok",false).set("step_reason","invalid_aarch64_move_wide_shift") }
+      def shift=half*16
+      def immediate=(word>>5)&0xffff
+      def lane=immediate<<shift
+      mut value=lane
+      if movn {
+         if bits==64 {
+            value=_x86_s64_value(big.bigint_xor(_X86_U64_MASK,big.bigint_from_int(lane)))
+         } else { value=(~lane)&0xffffffff }
+      }
+      if keep {
+         def previous=_a64_read_reg(out,rd,bits,false)
+         if bits==64 {
+            def lane_mask=big.bigint_lshift(big.bigint_from_int(65535),shift)
+            def preserved=big.bigint_and(_x86_u64_value(previous),big.bigint_xor(_X86_U64_MASK,lane_mask))
+            value=_x86_s64_value(big.bigint_or(preserved,big.bigint_from_int(lane)))
+         } else { value=(int(previous)&(~(65535<<shift)))|lane }
+      }
+      out=_a64_write_reg(out,rd,value,bits,false)
+      desc=movn?"movn":(keep?"movk":"movz")
+   } elif (word&0x1fe00000)==0x1a800000 {
+      def op=(word>>10)&3
+      if op>1 { return st.set("step_ok",false).set("step_reason","reserved_aarch64_conditional_select") }
+      def condition=_a64_condition(out.get("flags",dict()),(word>>12)&15)
+      if !condition.get("known",false) { return st.set("step_ok",false).set("step_reason","native_symbolic_condition_unsupported") }
+      def rm=(word>>16)&31
+      def rn=(word>>5)&31
+      def rd=word&31
+      def invert=((word>>30)&1)!=0
+      def choose_left=condition.get("take",false)
+      def source=choose_left?_a64_read_reg(out,rn,bits,false):_a64_read_reg(out,rm,bits,false)
+      mut value=source
+      if !choose_left {
+         if op==1 {
+            def arithmetic=invert?_a64_arithmetic(out,0,source,true,bits):_a64_arithmetic(out,source,1,false,bits)
+            value=arithmetic.get("result",0)
+         } elif invert {
+            def mask=big.bigint_sub(big.bigint_lshift(big.bigint_from_int(1),bits),big.bigint_from_int(1))
+            def unsigned=bits==64?_x86_u64_value(source):big.bigint_from_int(int(source)&0xffffffff)
+            def result=big.bigint_and(big.bigint_xor(unsigned,mask),mask)
+            value=bits==64?_x86_s64_value(result):big.bigint_to_int(result)
+         }
+      }
+      out=_a64_write_reg(out,rd,value,bits,false)
+      desc=op==0?(invert?"csinv":"csel"):(invert?"csneg":"csinc")
+   } elif (word&0x1f800000)==0x12000000 {
+      def opcode=(word>>29)&3
+      def rn=(word>>5)&31
+      def rd=word&31
+      def decoded=_a64_decode_logical_imm(word,bits)
+      if !decoded.get("ok",false) { return st.set("step_ok",false).set("step_reason","invalid_aarch64_logical_immediate") }
+      def source=_a64_read_reg(out,rn,bits,false)
+      def mask=decoded.get("mask",big.bigint_from_int(0))
+      def left=bits==64?_x86_u64_value(source):big.bigint_from_int(int(source)&0xffffffff)
+      mut result=big.bigint_from_int(0)
+      if opcode==0||opcode==3 { result=big.bigint_and(left,mask) }
+      elif opcode==1 { result=big.bigint_or(left,mask) }
+      else { result=big.bigint_xor(left,mask) }
+      out=_a64_write_reg(out,rd,bits==64?_x86_s64_value(result):big.bigint_to_int(result),bits,false)
+      if opcode==3 {
+         mut flags=out.get("flags",dict())
+         if !is_dict(flags) { flags=dict() }
+         flags=flags.set("n",big.bigint_ge(result,big.bigint_lshift(big.bigint_from_int(1),bits-1)))
+         .set("z",big.bigint_eq(result,big.bigint_from_int(0))).set("c",false).set("v",false)
+         out=out.set("flags",flags)
+      }
+      desc=opcode==0?"and-imm":(opcode==1?"orr-imm":(opcode==2?"eor-imm":"ands-imm"))
+   } elif (word&0x1f000000)==0x11000000 {
+      def subtract=((word>>30)&1)!=0
+      def set_flags=((word>>29)&1)!=0
+      def shift=((word>>22)&1)!=0?12:0
+      def immediate=((word>>10)&0xfff)<<shift
+      def rn=(word>>5)&31
+      def rd=word&31
+      def lhs=_a64_read_reg(out,rn,bits,true)
+      def arithmetic=_a64_arithmetic(out,lhs,immediate,subtract,bits)
+      if set_flags {
+         out=out.set("flags",arithmetic.get("flags",dict()))
+         out=_a64_write_reg(out,rd,arithmetic.get("result",0),bits,false)
+      } else { out=_a64_write_reg(out,rd,arithmetic.get("result",0),bits,true) }
+      desc=subtract?"sub":"add"
+   } elif (word&0x1f200000)==0x0b000000 {
+      def subtract=((word>>30)&1)!=0
+      def set_flags=((word>>29)&1)!=0
+      def shift_type=(word>>22)&3
+      def amount=(word>>10)&0x3f
+      if amount>=bits { return st.set("step_ok",false).set("step_reason","invalid_aarch64_shift_amount") }
+      def rm=(word>>16)&31
+      def rn=(word>>5)&31
+      def rd=word&31
+      def lhs=_a64_read_reg(out,rn,bits,false)
+      def source=_a64_read_reg(out,rm,bits,false)
+      def rhs=_a64_shifted_operand(source,shift_type,amount,bits)
+      if rhs==nil { return st.set("step_ok",false).set("step_reason","invalid_aarch64_shift_type") }
+      def arithmetic=_a64_arithmetic(out,lhs,rhs,subtract,bits)
+      if set_flags {
+         out=out.set("flags",arithmetic.get("flags",dict()))
+         out=_a64_write_reg(out,rd,arithmetic.get("result",0),bits,false)
+      } else { out=_a64_write_reg(out,rd,arithmetic.get("result",0),bits,false) }
+      desc=subtract?"sub-reg":"add-reg"
+   } elif (word&0x1f000000)==0x0a000000 {
+      def opcode=(word>>29)&3
+      def invert=((word>>21)&1)!=0
+      def shift_type=(word>>22)&3
+      def amount=(word>>10)&0x3f
+      if amount>=bits { return st.set("step_ok",false).set("step_reason","invalid_aarch64_shift_amount") }
+      def rm=(word>>16)&31
+      def rn=(word>>5)&31
+      def rd=word&31
+      def lhs=_a64_read_reg(out,rn,bits,false)
+      def source=_a64_read_reg(out,rm,bits,false)
+      def shifted=_a64_shifted_operand(source,shift_type,amount,bits)
+      if shifted==nil { return st.set("step_ok",false).set("step_reason","invalid_aarch64_shift_type") }
+      def mask=big.bigint_sub(big.bigint_lshift(big.bigint_from_int(1),bits),big.bigint_from_int(1))
+      def left=bits==64?_x86_u64_value(lhs):big.bigint_from_int(int(lhs)&0xffffffff)
+      mut right=bits==64?_x86_u64_value(shifted):big.bigint_from_int(int(shifted)&0xffffffff)
+      if invert { right=big.bigint_xor(right,mask) }
+      mut result=big.bigint_from_int(0)
+      if opcode==0||opcode==3 { result=big.bigint_and(left,right) }
+      elif opcode==1 { result=big.bigint_or(left,right) }
+      else { result=big.bigint_xor(left,right) }
+      result=big.bigint_and(result,mask)
+      out=_a64_write_reg(out,rd,bits==64?_x86_s64_value(result):big.bigint_to_int(result),bits,false)
+      if opcode==3 {
+         mut flags=out.get("flags",dict())
+         if !is_dict(flags) { flags=dict() }
+         flags=flags.set("n",big.bigint_ge(result,big.bigint_lshift(big.bigint_from_int(1),bits-1)))
+         .set("z",big.bigint_eq(result,big.bigint_from_int(0))).set("c",false).set("v",false)
+         out=out.set("flags",flags)
+      }
+      desc=opcode==0?(invert?"bic":"and"):(opcode==1?(invert?"orn":"orr"):(opcode==2?(invert?"eon":"eor"):(invert?"bics":"ands")))
+   } elif (word&0x3a000000)==0x28000000 {
+      ;; Integer LDP/STP/LDNP/STNP register pairs. SIMD pairs and LDPSW
+      ;; have different register/extension semantics and remain explicit.
+      if ((word>>26)&1)!=0 { return st.set("step_ok",false).set("step_reason","unsupported_aarch64_simd_pair") }
+      def opc=(word>>30)&3
+      if opc!=0&&opc!=2 { return st.set("step_ok",false).set("step_reason","unsupported_aarch64_pair_width") }
+      def bits=opc==2?64:32
+      def width=bits/8
+      def mode=(word>>23)&3
+      def is_load=((word>>22)&1)!=0
+      def rt2=(word>>10)&31
+      def rn=(word>>5)&31
+      def rt=word&31
+      mut immediate=(word>>15)&0x7f
+      if (immediate&0x40)!=0 { immediate-=0x80 }
+      def offset=immediate*width
+      def base=_a64_read_reg(out,rn,64,true)
+      if !is_int(base) { return st.set("step_ok",false).set("step_reason","native_symbolic_memory_unsupported") }
+      mut address=int(base)+offset
+      if mode==1 { address=int(base) }
+      def permission=is_load?UC_PROT_READ:UC_PROT_WRITE
+      if !_state_memory_has_permission(out,address,width*2,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if !_mem_range_has_bytes(out,address,width*2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      if is_load {
+         def first=bits==64?_mem_read_i64(out,address,0):_mem_read_i32(out,address,0)
+         def second=bits==64?_mem_read_i64(out,address+width,0):_mem_read_i32(out,address+width,0)
+         out=_a64_write_reg(out,rt,first,bits,false)
+         out=_a64_write_reg(out,rt2,second,bits,false)
+         desc="ldp"
+      } else {
+         def first=_a64_read_reg(out,rt,bits,false)
+         def second=_a64_read_reg(out,rt2,bits,false)
+         out=bits==64?_mem_write_i64(out,address,first):_mem_write_i32(out,address,first)
+         out=bits==64?_mem_write_i64(out,address+width,second):_mem_write_i32(out,address+width,second)
+         desc="stp"
+      }
+      if mode==1||mode==3 {
+         def updated=int(base)+offset
+         out=_a64_write_reg(out,rn,updated,64,true)
+      }
+   } elif (word&0x3b000000)==0x39000000 || (word&0x3b200000)==0x38000000 ||
+   (word&0x3b200c00)==0x38200800 {
+      def unscaled=(word&0x3b200000)==0x38000000
+      def register_offset=(word&0x3b200c00)==0x38200800
+      def opc=(word>>22)&3
+      def scale=(word>>30)&3
+      def width=1<<scale
+      def mode=unscaled?((word>>10)&3):2
+      if unscaled&&mode==2 {
+         return st.set("step_ok",false).set("step_reason","unsupported_aarch64_unprivileged_load")
+      }
+      if (opc==2&&width==8)||(opc==3&&width>=4) {
+         return st.set("step_ok",false).set("step_reason","reserved_aarch64_load_store_encoding")
+      }
+      def is_load=opc!=0
+      def rn=(word>>5)&31
+      def rt=word&31
+      def base=_a64_read_reg(out,rn,64,true)
+      if !is_int(base) { return st.set("step_ok",false).set("step_reason","native_symbolic_memory_unsupported") }
+      mut int immediate=0
+      if register_offset {
+         def option=(word>>13)&7
+         if option!=2&&option!=3&&option!=6&&option!=7 {
+            return st.set("step_ok",false).set("step_reason","unsupported_aarch64_register_offset_extension")
+         }
+         def rm=(word>>16)&31
+         mut int index=int(_a64_read_reg(out,rm,64,false))
+         if option==2||option==6 {
+            index=index&0xffffffff
+            if option==6&&(index&0x80000000)!=0 { index-=0x100000000 }
+         }
+         def shift=((word>>12)&1)!=0?scale:0
+         immediate=index<<shift
+      } elif unscaled {
+         immediate=(word>>12)&0x1ff
+         if (immediate&0x100)!=0 { immediate-=0x200 }
+      } else { immediate=((word>>10)&0xfff)*width }
+      mut address=int(base)+immediate
+      if unscaled&&mode==1 { address=int(base) }
+      def writeback=unscaled&&(mode==1||mode==3)
+      def permission=is_load?UC_PROT_READ:UC_PROT_WRITE
+      if !_state_memory_has_permission(out,address,width,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if !_mem_range_has_bytes(out,address,width) { return st.set("step_ok",false).set("step_reason","native_unmapped_memory") }
+      if is_load {
+         mut int value=0
+         if width==8 { value=int(_mem_read_i64(out,address,0)) }
+         elif width==4 { value=_mem_read_i32(out,address,0) }
+         elif width==2 { value=_mem_read_i16(out,address,0) }
+         else { value=int(mem_read(out,address,0))&255 }
+         def target_bits=opc==2?64:(opc==3?32:(width==8?64:32))
+         if opc==2||opc==3 {
+            def sign_bit=1<<(width*8-1)
+            if (int(value)&sign_bit)!=0 { value=int(value)-(1<<(width*8)) }
+         }
+         out=_a64_write_reg(out,rt,value,target_bits,false)
+         desc=opc==2?"ldrsigned-x":(opc==3?"ldrsigned-w":
+            (width==1?"ldrb":(width==2?"ldrh":"ldr")))
+      } else {
+         def value=_a64_read_reg(out,rt,width*8,false)
+         if width==8 { out=_mem_write_i64(out,address,value) }
+         elif width==4 { out=_mem_write_i32(out,address,value) }
+         elif width==2 { out=_mem_write_i16(out,address,int(value)) }
+         else { out=mem_write_byte(out,address,int(value)&255) }
+         desc=width==1?"strb":(width==2?"strh":"str")
+      }
+      if writeback { out=_a64_write_reg(out,rn,int(base)+immediate,64,true) }
+   } else { return st.set("step_ok",false).set("step_reason","native_unsupported_opcode") }
+   out=_state_set_pc(out,next)
+   _history_append(out.set("step_ok",true).set("step_reason","ok"),
+      {"addr":pc,"next":next,"backend":"native_aarch64","insn":desc})
+}
+
+fn _x86_16_alu_result(dict st, str operation, int left, int right) dict {
+   mut int result = 0
+   if operation == "add" { result = left + right }
+   elif operation == "sub" || operation == "cmp" { result = left - right }
+   elif operation == "or" { result = left | right }
+   elif operation == "and" { result = left & right }
+   elif operation == "xor" { result = left ^ right }
+   else { return {"state":st.set("step_ok",false).
+         set("step_reason","native_invalid_group_opcode"),"result":0} }
+   mut out = st
+   if operation == "add" || operation == "sub" || operation == "cmp" {
+      out = _set_x86_arith_flags(out,operation == "add" ? "add" : "sub",
+         left,right,result,16)
+   } else { out = _set_x86_logic_flags(out,result,16) }
+   {"state":out,"result":result & 0xffff}
+}
+
+fn _x86_16_alu(dict st, str operation, str destination, int left, int right,
+   bool store_result) dict {
+   def arithmetic = _x86_16_alu_result(st,operation,left,right)
+   mut out = arithmetic.get("state",st)
+   if store_result && operation != "cmp" && out.get("step_ok",true) {
+      out = _lift_set_reg(out,destination,int(arithmetic.get("result",0)))
+   }
+   out
+}
+
+fn _x86_16_byte_reg_value(dict st, int reg_id) int {
+   def names = ["ax","cx","dx","bx"]
+   def index = reg_id & 3
+   def value = int(_lift_get_reg(st,names[index],0)) & 0xffff
+   (reg_id >= 4 ? (value >> 8) : value) & 255
+}
+
+fn _x86_16_byte_reg_write(dict st, int reg_id, int value) dict {
+   def names = ["ax","cx","dx","bx"]
+   def index = reg_id & 3
+   def shift = reg_id >= 4 ? 8 : 0
+   def old = int(_lift_get_reg(st,names[index],0)) & 0xffff
+   def mask = 255 << shift
+   _lift_set_reg(st,names[index],(old & (0xffff ^ mask)) | ((value & 255) << shift))
+}
+
+fn _x86_16_modrm_address(dict st, any blob, int modrm_offset, int modrm) dict {
+   def mod = (modrm >> 6) & 3
+   def rm = modrm & 7
+   if mod == 3 { return {"ok":false,"reason":"register_operand"} }
+   mut int displacement = 0
+   mut int displacement_len = 0
+   if mod == 0 && rm == 6 {
+      if modrm_offset + 2 >= _data_len(blob) {
+         return {"ok":false,"reason":"truncated_displacement"}
+      }
+      displacement = _byte_at(blob,modrm_offset + 1) |
+      (_byte_at(blob,modrm_offset + 2) << 8)
+      displacement_len = 2
+   } elif mod == 1 {
+      if modrm_offset + 1 >= _data_len(blob) {
+         return {"ok":false,"reason":"truncated_displacement"}
+      }
+      displacement = _i8(_byte_at(blob,modrm_offset + 1))
+      displacement_len = 1
+   } elif mod == 2 {
+      if modrm_offset + 2 >= _data_len(blob) {
+         return {"ok":false,"reason":"truncated_displacement"}
+      }
+      def raw = _byte_at(blob,modrm_offset + 1) |
+      (_byte_at(blob,modrm_offset + 2) << 8)
+      displacement = raw >= 0x8000 ? raw - 0x10000 : raw
+      displacement_len = 2
+   }
+   def base_registers = ["bx","bx","bp","bp","si","di","bp","bx"]
+   def index_registers = ["si","di","si","di","","","",""]
+   mut int offset = 0
+   if mod == 0 && rm == 6 { offset = displacement & 0xffff }
+   else {
+      offset = int(_lift_get_reg(st,base_registers[rm],0)) & 0xffff
+      if index_registers[rm].len > 0 {
+         offset += int(_lift_get_reg(st,index_registers[rm],0)) & 0xffff
+      }
+      offset = (offset + displacement) & 0xffff
+   }
+   def uses_bp = (mod != 0 || rm != 6) && (rm == 2 || rm == 3 || rm == 6)
+   def segment = uses_bp ? "ss" : "ds"
+   def segment_base = (int(_lift_get_reg(st,segment,0)) & 0xffff) << 4
+   {"ok":true,"addr":segment_base + offset,
+      "next_offset":modrm_offset + 1 + displacement_len,"segment":segment}
+}
+
+fn _x86_16_push(dict st, int value) dict {
+   def old_sp = int(_lift_get_reg(st,"sp",0)) & 0xffff
+   def next_sp = (old_sp - 2) & 0xffff
+   if !_state_memory_has_permission(st,next_sp,2,UC_PROT_WRITE) {
+      return st.set("step_ok",false).set("step_reason","write_protection")
+   }
+   if !_mem_range_has_bytes(st,next_sp,2) {
+      return st.set("step_ok",false).set("step_reason","native_unmapped_stack")
+   }
+   _lift_set_reg(_mem_write_i16(st,next_sp,value),"sp",next_sp)
+}
+
+fn _x86_16_pop(dict st) dict {
+   def sp = int(_lift_get_reg(st,"sp",0)) & 0xffff
+   if !_state_memory_has_permission(st,sp,2,UC_PROT_READ) {
+      return {"ok":false,"reason":"read_protection","state":st,"value":0}
+   }
+   if !_mem_range_has_bytes(st,sp,2) {
+      return {"ok":false,"reason":"native_unmapped_stack","state":st,"value":0}
+   }
+   def value = _mem_read_i16(st,sp,0)
+   {"ok":true,"reason":"ok","state":_lift_set_reg(st,"sp",(sp + 2) & 0xffff),
+      "value":value}
+}
+
+fn _x86_16_step(dict st) dict {
+   "Execute the supported real-mode x86-16 integer subset with 16-bit register and flag semantics."
+   def proj = st.get("project",0)
+   def pc = state_addr(st)
+   def loaded = _project_blob_at(proj,pc)
+   def blob = loaded[0]
+   def base = int(loaded[1])
+   def off = pc - base
+   def opcode = _byte_at(blob,off)
+   if opcode < 0 { return st.set("step_ok",false).set("step_reason","pc_out_of_blob") }
+   mut out = st
+   mut next = pc + 1
+   mut desc = ""
+   if opcode == 0x90 {
+      desc = "nop"
+   } elif opcode >= 0xb8 && opcode <= 0xbf {
+      if off + 2 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def imm = _byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def name = names[opcode - 0xb8]
+      out = _lift_set_reg(out,name,imm)
+      next = pc + 3
+      desc = "mov " + name + ", " + to_str(imm)
+   } elif opcode >= 0x40 && opcode <= 0x4f {
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def name = names[opcode < 0x48 ? opcode - 0x40 : opcode - 0x48]
+      def old = int(_lift_get_reg(out,name,0)) & 0xffff
+      def carry = out.get("flags",dict()).get("cf",false)
+      if opcode < 0x48 {
+         def result = old + 1
+         out = _set_x86_arith_flags(out,"add",old,1,result,16)
+         mut dict flags = out.get("flags",dict())
+         flags = flags.set("cf",carry)
+         out = out.set("flags",flags)
+         out = _lift_set_reg(out,name,result)
+         desc = "inc " + name
+      } else {
+         def result = old - 1
+         out = _set_x86_arith_flags(out,"sub",old,1,result,16)
+         mut dict flags = out.get("flags",dict())
+         flags = flags.set("cf",carry)
+         out = out.set("flags",flags)
+         out = _lift_set_reg(out,name,result)
+         desc = "dec " + name
+      }
+   } elif opcode >= 0x50 && opcode <= 0x5f {
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def name = names[opcode & 7]
+      if opcode < 0x58 {
+         out = _x86_16_push(out,int(_lift_get_reg(out,name,0)) & 0xffff)
+         if !out.get("step_ok",true) { return out }
+         desc = "push " + name
+      } else {
+         def popped = _x86_16_pop(out)
+         if !popped.get("ok",false) {
+            return st.set("step_ok",false).set("step_reason",
+               to_str(popped.get("reason","native_unmapped_stack")))
+         }
+         out = popped.get("state",out)
+         out = _lift_set_reg(out,name,int(popped.get("value",0)))
+         desc = "pop " + name
+      }
+   } elif opcode == 0x68 || opcode == 0x6a {
+      def immediate_len = opcode == 0x68 ? 2 : 1
+      if off + immediate_len >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def raw = opcode == 0x68 ?
+      (_byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)) :
+      _i8(_byte_at(blob,off + 1))
+      def value = int(raw) & 0xffff
+      out = _x86_16_push(out,value)
+      if !out.get("step_ok",true) { return out }
+      next = pc + immediate_len + 1
+      desc = "push " + to_str(value)
+   } elif opcode == 0xc6 || opcode == 0x88 || opcode == 0x8a {
+      if off + 1 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_modrm")
+      }
+      def modrm = _byte_at(blob,off + 1)
+      def is_immediate = opcode == 0xc6
+      if is_immediate && ((modrm >> 3) & 7) != 0 {
+         return st.set("step_ok",false).set("step_reason","native_invalid_group_opcode")
+      }
+      def addressing = _x86_16_modrm_address(st,blob,off + 1,modrm)
+      def memory_operand = ((modrm >> 6) & 3) != 3
+      if memory_operand && !addressing.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(addressing.get("reason","native_addressing_mode_unsupported")))
+      }
+      def register_id = (modrm >> 3) & 7
+      def rm_id = modrm & 7
+      def address = int(addressing.get("addr",0))
+      def operand_offset = memory_operand ? int(addressing.get("next_offset",off + 2)) : off + 2
+      def permission=is_immediate||opcode==0x88?UC_PROT_WRITE:UC_PROT_READ
+      if memory_operand&&!_state_memory_has_permission(st,address,1,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if is_immediate {
+         if operand_offset >= _data_len(blob) {
+            return st.set("step_ok",false).set("step_reason","truncated_immediate")
+         }
+         def immediate = _byte_at(blob,operand_offset)
+         if memory_operand {
+            if !_mem_range_has_bytes(st,address,1) {
+               return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+            }
+            out = mem_write_byte(out,address,immediate)
+         } else { out = _x86_16_byte_reg_write(out,rm_id,immediate) }
+         next = base + operand_offset + 1
+         desc = "mov byte, " + to_str(immediate)
+      } elif opcode == 0x88 {
+         def value = _x86_16_byte_reg_value(st,register_id)
+         if memory_operand {
+            if !_mem_range_has_bytes(st,address,1) {
+               return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+            }
+            out = mem_write_byte(out,address,value)
+         } else { out = _x86_16_byte_reg_write(out,rm_id,value) }
+         next = base + operand_offset
+         desc = "mov byte destination, source"
+      } else {
+         def value = memory_operand ? int(mem_read(st,address,0)) & 255 :
+         _x86_16_byte_reg_value(st,rm_id)
+         if memory_operand && !_mem_range_has_bytes(st,address,1) {
+            return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+         }
+         out = _x86_16_byte_reg_write(out,register_id,value)
+         next = base + operand_offset
+         desc = "mov byte register, source"
+      }
+   } elif opcode == 0xc7 {
+      if off + 1 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_modrm")
+      }
+      def modrm = _byte_at(blob,off + 1)
+      if ((modrm >> 3) & 7) != 0 {
+         return st.set("step_ok",false).set("step_reason","native_invalid_group_opcode")
+      }
+      def addressing = _x86_16_modrm_address(st,blob,off + 1,modrm)
+      def memory_operand = ((modrm >> 6) & 3) != 3
+      if memory_operand && !addressing.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(addressing.get("reason","native_addressing_mode_unsupported")))
+      }
+      def immediate_offset = memory_operand ? int(addressing.get("next_offset",off + 2)) : off + 2
+      if immediate_offset + 2 > _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def immediate = _byte_at(blob,immediate_offset) |
+      (_byte_at(blob,immediate_offset + 1) << 8)
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def register_name = names[modrm & 7]
+      def address = int(addressing.get("addr",0))
+      if memory_operand&&!_state_memory_has_permission(st,address,2,UC_PROT_WRITE) {
+         return st.set("step_ok",false).set("step_reason","write_protection")
+      }
+      if memory_operand {
+         if !_mem_range_has_bytes(st,address,2) {
+            return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+         }
+         out = _mem_write_i16(out,address,immediate)
+      } else { out = _lift_set_reg(out,register_name,immediate) }
+      next = base + immediate_offset + 2
+      desc = "mov " + (memory_operand ? "[mem]" : register_name) + ", " + to_str(immediate)
+   } elif opcode == 0xa1 || opcode == 0xa3 {
+      if off + 2 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def offset = _byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)
+      def segment_base = (int(_lift_get_reg(st,"ds",0)) & 0xffff) << 4
+      def address = segment_base + offset
+      def permission=opcode==0xa1?UC_PROT_READ:UC_PROT_WRITE
+      if !_state_memory_has_permission(st,address,2,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if !_mem_range_has_bytes(st,address,2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      if opcode == 0xa1 {
+         out = _lift_set_reg(out,"ax",_mem_read_i16(st,address,0))
+         desc = "mov ax, [" + to_str(offset) + "]"
+      } else {
+         out = _mem_write_i16(out,address,int(_lift_get_reg(st,"ax",0)) & 0xffff)
+         desc = "mov [" + to_str(offset) + "], ax"
+      }
+      next = pc + 3
+   } elif opcode == 0x89 || opcode == 0x8b {
+      if off + 1 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_modrm")
+      }
+      def modrm = _byte_at(blob,off + 1)
+      def addressing = _x86_16_modrm_address(st,blob,off + 1,modrm)
+      def memory_operand = ((modrm >> 6) & 3) != 3
+      if memory_operand && !addressing.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(addressing.get("reason","native_addressing_mode_unsupported")))
+      }
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def register_name = names[(modrm >> 3) & 7]
+      def rm_name = names[modrm & 7]
+      def address = int(addressing.get("addr",0))
+      def permission=opcode==0x89?UC_PROT_WRITE:UC_PROT_READ
+      if memory_operand&&!_state_memory_has_permission(st,address,2,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if memory_operand && !_mem_range_has_bytes(st,address,2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      if opcode == 0x89 {
+         def value = int(_lift_get_reg(st,register_name,0)) & 0xffff
+         if memory_operand { out = _mem_write_i16(out,address,value) }
+         else { out = _lift_set_reg(out,rm_name,value) }
+      } else {
+         def value = memory_operand ? _mem_read_i16(st,address,0) :
+         int(_lift_get_reg(st,rm_name,0)) & 0xffff
+         out = _lift_set_reg(out,register_name,value)
+      }
+      next = base + (memory_operand ? int(addressing.get("next_offset",off + 2)) : off + 2)
+      desc = opcode == 0x89 ? "mov " + rm_name + ", " + register_name :
+      "mov " + register_name + ", " + rm_name
+   } elif opcode == 0x01 || opcode == 0x03 || opcode == 0x09 || opcode == 0x0b ||
+   opcode == 0x21 || opcode == 0x23 || opcode == 0x29 || opcode == 0x2b ||
+   opcode == 0x31 || opcode == 0x33 || opcode == 0x39 || opcode == 0x3b {
+      if off + 1 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_modrm")
+      }
+      def modrm = _byte_at(blob,off + 1)
+      def addressing = _x86_16_modrm_address(st,blob,off + 1,modrm)
+      def memory_operand = ((modrm >> 6) & 3) != 3
+      if memory_operand && !addressing.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(addressing.get("reason","native_addressing_mode_unsupported")))
+      }
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def reg_name = names[(modrm >> 3) & 7]
+      def rm_name = names[modrm & 7]
+      def reversed = (opcode & 2) != 0
+      def destination = reversed ? reg_name : rm_name
+      def next_offset = memory_operand ? int(addressing.get("next_offset",off + 2)) : off + 2
+      def memory_value = memory_operand ? _mem_read_i16(st,
+         int(addressing.get("addr",0)),0) : 0
+      def left = reversed ? int(_lift_get_reg(st,reg_name,0)) & 0xffff :
+      (memory_operand ? memory_value : int(_lift_get_reg(st,rm_name,0)) & 0xffff)
+      def right = reversed ?
+      (memory_operand ? memory_value : int(_lift_get_reg(st,rm_name,0)) & 0xffff) :
+      int(_lift_get_reg(st,reg_name,0)) & 0xffff
+      def group = opcode & 0xf8
+      def operation = group == 0x00 ? "add" :
+      (group == 0x08 ? "or" : (group == 0x20 ? "and" :
+            (group == 0x28 ? "sub" : (group == 0x30 ? "xor" : "cmp"))))
+      def permission=(!reversed&&operation!="cmp")?UC_PROT_WRITE:UC_PROT_READ
+      if memory_operand&&!_state_memory_has_permission(st,
+         int(addressing.get("addr",0)),2,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      if memory_operand && !reversed && !_mem_range_has_bytes(st,
+         int(addressing.get("addr",0)),2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      if memory_operand && reversed && !_mem_range_has_bytes(st,
+         int(addressing.get("addr",0)),2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      def arithmetic = _x86_16_alu_result(out,operation,left,right)
+      out = arithmetic.get("state",out)
+      if operation != "cmp" && out.get("step_ok",true) {
+         def result = int(arithmetic.get("result",0))
+         if memory_operand && !reversed {
+            out = _mem_write_i16(out,int(addressing.get("addr",0)),result)
+         } else { out = _lift_set_reg(out,destination,result) }
+      }
+      if !out.get("step_ok",true) { return out }
+      next = base + next_offset
+      desc = operation + " " + destination + ", " + (reversed ? rm_name : reg_name)
+   } elif opcode == 0x81 || opcode == 0x83 {
+      def immediate_len = opcode == 0x81 ? 2 : 1
+      if off + 1 + immediate_len >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def modrm = _byte_at(blob,off + 1)
+      def addressing = _x86_16_modrm_address(st,blob,off + 1,modrm)
+      def memory_operand = ((modrm >> 6) & 3) != 3
+      if memory_operand && !addressing.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(addressing.get("reason","native_addressing_mode_unsupported")))
+      }
+      def operand_offset = memory_operand ? int(addressing.get("next_offset",off + 2)) : off + 2
+      if operand_offset + immediate_len > _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def extension = (modrm >> 3) & 7
+      def operation = extension == 0 ? "add" :
+      (extension == 1 ? "or" : (extension == 4 ? "and" :
+            (extension == 5 ? "sub" : (extension == 6 ? "xor" :
+                  (extension == 7 ? "cmp" : "invalid")))))
+      if operation == "invalid" {
+         return st.set("step_ok",false).set("step_reason","native_invalid_group_opcode")
+      }
+      def permission=operation=="cmp"?UC_PROT_READ:UC_PROT_WRITE
+      if memory_operand&&!_state_memory_has_permission(st,
+         int(addressing.get("addr",0)),2,permission) {
+         return st.set("step_ok",false).set("step_reason",
+            permission==UC_PROT_READ?"read_protection":"write_protection")
+      }
+      def names = ["ax","cx","dx","bx","sp","bp","si","di"]
+      def name = names[modrm & 7]
+      def raw = opcode == 0x81 ?
+      (_byte_at(blob,operand_offset) |
+         (_byte_at(blob,operand_offset + 1) << 8)) :
+      _i8(_byte_at(blob,operand_offset))
+      def immediate = int(raw) & 0xffff
+      def operand_address = int(addressing.get("addr",0))
+      if memory_operand && !_mem_range_has_bytes(st,operand_address,2) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      def left = memory_operand ? _mem_read_i16(st,operand_address,0) :
+      int(_lift_get_reg(out,name,0)) & 0xffff
+      def arithmetic = _x86_16_alu_result(out,operation,left,immediate)
+      out = arithmetic.get("state",out)
+      if operation != "cmp" && out.get("step_ok",true) {
+         if memory_operand {
+            out = _mem_write_i16(out,operand_address,int(arithmetic.get("result",0)))
+         } else { out = _lift_set_reg(out,name,int(arithmetic.get("result",0))) }
+      }
+      if !out.get("step_ok",true) { return out }
+      next = base + operand_offset + immediate_len
+      desc = operation + " " + (memory_operand ? "[mem]" : name) + ", " + to_str(immediate)
+   } elif opcode == 0x05 || opcode == 0x0d || opcode == 0x25 ||
+   opcode == 0x2d || opcode == 0x3d || opcode == 0x35 || opcode == 0xa9 {
+      if off + 2 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def imm = _byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)
+      def left = int(_lift_get_reg(out,"ax",0)) & 0xffff
+      def operation = opcode == 0x05 ? "add" :
+      (opcode == 0x0d ? "or" : (opcode == 0x25 ? "and" :
+            ((opcode == 0x3d || opcode == 0xa9) ? "cmp" :
+               (opcode == 0x35 ? "xor" : "sub"))))
+      out = _x86_16_alu(out,operation,"ax",left,imm,opcode != 0x3d && opcode != 0xa9)
+      if !out.get("step_ok",true) { return out }
+      desc = operation + " ax, " + to_str(imm)
+      next = pc + 3
+   } elif opcode == 0xeb || opcode == 0xe9 || opcode == 0xe8 {
+      def immediate_len = opcode == 0xeb ? 1 : 2
+      if off + immediate_len >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      mut displacement = _i8(_byte_at(blob,off + 1))
+      if opcode == 0xe9 {
+         def raw = _byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)
+         displacement = raw >= 0x8000 ? raw - 0x10000 : raw
+      }
+      def return_addr = pc + immediate_len + 1
+      def return_ip = (return_addr - base) & 0xffff
+      next = base + ((return_ip + displacement) & 0xffff)
+      if opcode == 0xe8 {
+         out = _x86_16_push(out,return_ip)
+         if !out.get("step_ok",true) { return out }
+         desc = "call " + to_str(next)
+      } else { desc = "jmp " + to_str(next) }
+   } elif opcode == 0xc3 || opcode == 0xc2 {
+      def extra_len = opcode == 0xc2 ? 2 : 0
+      if off + extra_len >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def popped = _x86_16_pop(out)
+      if !popped.get("ok",false) {
+         return st.set("step_ok",false).set("step_reason",
+            to_str(popped.get("reason","native_unmapped_stack")))
+      }
+      out = popped.get("state",out)
+      next = base + (int(popped.get("value",0)) & 0xffff)
+      if opcode == 0xc2 {
+         def cleanup = _byte_at(blob,off + 1) | (_byte_at(blob,off + 2) << 8)
+         def sp = int(_lift_get_reg(out,"sp",0)) & 0xffff
+         out = _lift_set_reg(out,"sp",(sp + cleanup) & 0xffff)
+      }
+      desc = opcode == 0xc2 ? "ret " + to_str(next) : "ret"
+   } elif opcode >= 0x70 && opcode <= 0x7f {
+      if off + 1 >= _data_len(blob) {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def displacement = _i8(_byte_at(blob,off + 1))
+      def fallthrough_ip = (pc + 2 - base) & 0xffff
+      def target_ip = _x86_jcc_take(out.get("flags",dict()),opcode & 15) ?
+      ((fallthrough_ip + displacement) & 0xffff) : fallthrough_ip
+      next = base + target_ip
+      desc = "jcc " + to_str(opcode & 15)
+   } else {
+      return st.set("step_ok",false).set("step_reason","native_unsupported_opcode")
+   }
+   next = base + ((next - base) & 0xffff)
+   out = _state_set_pc(out,next)
+   _history_append(out.set("step_ok",true).set("step_reason","ok"),
+      {"addr":pc,"next":next,"backend":"native_x86_16","insn":desc})
 }
 
 fn _x86_lite_step(dict st) dict {
@@ -5476,8 +8670,492 @@ fn _x86_lite_step(dict st) dict {
    mut next = pc + 1
    mut out = st
    mut desc = "db 0x" + to_hex(b0, 0)
-   if b0 == 0x90 {
+   def rex_b = b0 == 0x41
+   def stack_opcode = rex_b ? _byte_at(blob, off + 1) : b0
+   if (stack_opcode >= 0x50 && stack_opcode <= 0x5f) && (!rex_b || int(st.get("arch", dict()).get("bits", 64)) == 64) {
+      def bits = int(st.get("arch", dict()).get("bits", 64))
+      def wide = bits == 64
+      def width = wide ? 8 : 4
+      def reg_id = (stack_opcode & 7) + (rex_b ? 8 : 0)
+      def reg_name = _x86_stack_gpr_name(reg_id, wide)
+      def stack_name = wide ? "rsp" : "esp"
+      def stack = int(state_get_reg(out, stack_name, 0))
+      def is_push = stack_opcode < 0x58
+      if reg_name.len == 0 || stack <= 0 {
+         return st.set("step_ok", false).set("step_reason", "native_invalid_stack_register")
+      }
+      if is_push {
+         def value = int(state_get_reg(out, reg_name, 0))
+         def next_stack = wide ? stack - width : (stack - width) & 0xffffffff
+         if !_state_memory_has_permission(out,next_stack,width,UC_PROT_WRITE) {
+            return st.set("step_ok",false).set("step_reason","native_write_protection")
+         }
+         if !_mem_range_has_bytes(out, next_stack, width) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+         out = wide ? _mem_write_i64(out, next_stack, value) : _mem_write_i32(out, next_stack, value)
+         out = state_set_reg(out, stack_name, next_stack)
+         desc = "push " + reg_name
+      } else {
+         if !_state_memory_has_permission(out,stack,width,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if !_mem_range_has_bytes(out, stack, width) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+         def value = wide ? _mem_read_i64(out, stack, 0) : _mem_read_i32(out, stack, 0)
+         def next_stack = wide ? stack + width : (stack + width) & 0xffffffff
+         if reg_name == stack_name {
+            out = state_set_reg(out, stack_name, value)
+         } elif reg_id < 8 && wide {
+            out = state_set_reg(out, reg_name, value)
+            out = state_set_reg(out, _gpr_name(reg_id, false), value & 0xffffffff)
+            out = state_set_reg(out, stack_name, next_stack)
+         } elif reg_id < 8 {
+            out = _gpr_write(out, reg_id, value, false)
+            out = state_set_reg(out, stack_name, next_stack)
+         } else {
+            out = state_set_reg(out, reg_name, wide ? value : value & 0xffffffff)
+            out = state_set_reg(out, stack_name, next_stack)
+         }
+         desc = "pop " + reg_name
+      }
+      next = pc + (rex_b ? 2 : 1)
+   } elif b0 == 0x68 || b0 == 0x6a {
+      def bits = int(st.get("arch", dict()).get("bits", 64))
+      def wide = bits == 64
+      def width = wide ? 8 : 4
+      def immediate_len = b0 == 0x6a ? 1 : 4
+      if _byte_at(blob, off + immediate_len) < 0 {
+         return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+      }
+      def immediate = b0 == 0x6a ? _i8(_byte_at(blob, off + 1)) : _i32le(blob, off + 1)
+      def stack_name = wide ? "rsp" : "esp"
+      def stack = int(state_get_reg(out, stack_name, 0))
+      def next_stack = wide ? stack - width : (stack - width) & 0xffffffff
+      if !_state_memory_has_permission(out,next_stack,width,UC_PROT_WRITE) {
+         return st.set("step_ok",false).set("step_reason","native_write_protection")
+      }
+      if !_mem_range_has_bytes(out, next_stack, width) {
+         return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+      }
+      out = wide ? _mem_write_i64(out, next_stack, immediate) :
+      _mem_write_i32(out, next_stack, immediate)
+      out = state_set_reg(out, stack_name, next_stack)
+      desc = "push " + to_str(immediate)
+      next = pc + immediate_len + 1
+   } elif (b0 >= 0x90 && b0 <= 0x97) ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+      b0 >= 0x40 && b0 <= 0x4f &&
+      _byte_at(blob, off + 1) >= 0x90 && _byte_at(blob, off + 1) <= 0x97) {
+      def rex_present = b0 >= 0x40 && b0 <= 0x4f
+      def opcode = rex_present ? _byte_at(blob, off + 1) : b0
+      def rex = rex_present ? b0 : 0x40
+      def wide = rex_present && (rex & 8) != 0
+      def reg_id = (opcode & 7) + ((rex & 1) != 0 ? 8 : 0)
+      if reg_id == 0 {
+         desc = "nop"
+      } else {
+         def accumulator = _x86_ext_gpr_value(out, 0, wide)
+         def register_value = _x86_ext_gpr_value(out, reg_id, wide)
+         out = _x86_ext_gpr_write(out, 0, register_value, wide)
+         out = _x86_ext_gpr_write(out, reg_id, accumulator, wide)
+         desc = "xchg " + _x86_stack_gpr_name(0, wide) + "," +
+         _x86_stack_gpr_name(reg_id, wide)
+      }
+      next = pc + (rex_present ? 2 : 1)
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f && (b0 & 8) == 0 &&
+   (_byte_at(blob, off + 1) == 0x01 || _byte_at(blob, off + 1) == 0x03 ||
+      _byte_at(blob, off + 1) == 0x11 || _byte_at(blob, off + 1) == 0x13 ||
+      _byte_at(blob, off + 1) == 0x09 || _byte_at(blob, off + 1) == 0x0b ||
+      _byte_at(blob, off + 1) == 0x21 || _byte_at(blob, off + 1) == 0x23 ||
+      _byte_at(blob, off + 1) == 0x29 || _byte_at(blob, off + 1) == 0x2b ||
+      _byte_at(blob, off + 1) == 0x19 || _byte_at(blob, off + 1) == 0x1b ||
+      _byte_at(blob, off + 1) == 0x31 || _byte_at(blob, off + 1) == 0x33 ||
+      _byte_at(blob, off + 1) == 0x39 || _byte_at(blob, off + 1) == 0x3b ||
+      _byte_at(blob, off + 1) == 0x85) && _byte_at(blob, off + 2) >= 0 &&
+   ((_byte_at(blob, off + 2) >> 6) & 3) == 3 {
+      def rex = b0
+      def op = _byte_at(blob, off + 1)
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+      def regv = _x86_ext_gpr_value(out, reg_id, false)
+      def rmv = _x86_ext_gpr_value(out, rm_id, false)
+      def is_carry_op = op == 0x11 || op == 0x13 || op == 0x19 || op == 0x1b
+      def is_rm_dest = op == 0x01 || op == 0x11 || op == 0x09 || op == 0x21 ||
+      op == 0x29 || op == 0x19 || op == 0x31
+      def is_cmp = op == 0x39 || op == 0x3b
+      def is_test = op == 0x85
+      def left_raw = is_cmp ? (op == 0x39 ? rmv : regv) :
+      (is_test ? regv : (is_rm_dest ? rmv : regv))
+      def right_raw = is_cmp ? (op == 0x39 ? regv : rmv) :
+      (is_test ? rmv : (is_rm_dest ? regv : rmv))
+      if !_x86_is_concrete_integer(left_raw) || !_x86_is_concrete_integer(right_raw) {
+         if is_carry_op {
+            return st.set("step_ok", false).set("step_reason", "native_symbolic_carry_flag_unsupported")
+         }
+         def solver_state = state_solver(out)
+         def ctx = solver_state.get("ctx", 0)
+         def left_ast = _is_ast(left_raw) ? left_raw : smt.bv_u64(ctx, left_raw, 32)
+         def right_ast = _is_ast(right_raw) ? right_raw : smt.bv_u64(ctx, right_raw, 32)
+         mut any result_ast = 0
+         if op == 0x01 || op == 0x03 { result_ast = smt.bvadd(ctx, left_ast, right_ast) }
+         elif op == 0x29 || op == 0x2b || is_cmp { result_ast = smt.bvsub(ctx, left_ast, right_ast) }
+         elif op == 0x09 || op == 0x0b { result_ast = smt.bvor(ctx, left_ast, right_ast) }
+         elif op == 0x21 || op == 0x23 || is_test { result_ast = smt.bvand(ctx, left_ast, right_ast) }
+         elif op == 0x31 || op == 0x33 { result_ast = smt.bvxor(ctx, left_ast, right_ast) }
+         else { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         if !is_cmp && !is_test {
+            def dst = is_rm_dest ? rm_id : reg_id
+            out = _x86_ext_gpr_write(out, dst, result_ast, false)
+         }
+         def flag_operation = op == 0x01 || op == 0x03 ? "add" :
+         (op == 0x29 || op == 0x2b || is_cmp ? "sub" : "logic")
+         out = _x86_symbolic_status_flags(out, solver_state, flag_operation,
+            left_ast, right_ast, result_ast, 32)
+      } else {
+         def left = int(left_raw) & 0xffffffff
+         def right = int(right_raw) & 0xffffffff
+         def carry_in = is_carry_op && out.get("flags", dict()).get("cf", false)
+         mut int value = 0
+         if op == 0x01 || op == 0x03 { value = (left + right) & 0xffffffff }
+         elif op == 0x11 || op == 0x13 { value = (left + right + (carry_in ? 1 : 0)) & 0xffffffff }
+         elif op == 0x29 || op == 0x2b || is_cmp { value = (left - right) & 0xffffffff }
+         elif op == 0x19 || op == 0x1b { value = (left - right - (carry_in ? 1 : 0)) & 0xffffffff }
+         elif op == 0x09 || op == 0x0b { value = left | right }
+         elif op == 0x21 || op == 0x23 || is_test { value = left & right }
+         elif op == 0x31 || op == 0x33 { value = left ^ right }
+         else { return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode") }
+         if !is_cmp && !is_test {
+            def dst = is_rm_dest ? rm_id : reg_id
+            out = _x86_ext_gpr_write(out, dst, value, false)
+         }
+         if op == 0x01 || op == 0x03 {
+            out = _set_x86_arith_flags(out, "add", left, right, value, 32)
+         } elif is_carry_op {
+            out = _set_x86_carry_arith_flags(out, op == 0x11 || op == 0x13 ? "adc" : "sbb",
+               left, right, value, 32, carry_in)
+         } elif op == 0x29 || op == 0x2b || is_cmp {
+            out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+         } else { out = _set_x86_logic_flags(out, value, 32) }
+      }
+      desc = (is_cmp ? "cmp " : (is_test ? "test " :
+            ((op == 0x01 || op == 0x03 || op == 0x11 || op == 0x13) ? "add " :
+               ((op == 0x29 || op == 0x2b || op == 0x19 || op == 0x1b) ? "sub " :
+                  ((op == 0x09 || op == 0x0b) ? "or " : ((op == 0x21 || op == 0x23) ? "and " : "xor ")))))) +
+      _x86_stack_gpr_name(is_rm_dest ? rm_id : reg_id, false) + ", " +
+      _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, false)
+      next = pc + 3
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f &&
+   ((_byte_at(blob, off + 1) >= 0xb8 && _byte_at(blob, off + 1) <= 0xbf) ||
+      ((_byte_at(blob, off + 1) == 0x89 || _byte_at(blob, off + 1) == 0x8b) &&
+         _byte_at(blob, off + 2) >= 0 && ((_byte_at(blob, off + 2) >> 6) & 3) == 3)) {
+      def rex = b0
+      def opcode = _byte_at(blob, off + 1)
+      def wide = (rex & 8) != 0
+      if opcode >= 0xb8 && opcode <= 0xbf {
+         def immediate_len = wide ? 8 : 4
+         if _byte_at(blob, off + 1 + immediate_len) < 0 {
+            return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+         }
+         def reg_id = (opcode - 0xb8) + ((rex & 1) != 0 ? 8 : 0)
+         def value = wide ? _u64le_any(blob, off + 2) : _u32le_any(blob, off + 2)
+         out = _x86_ext_gpr_write(out, reg_id, value, wide)
+         desc = "mov " + _x86_stack_gpr_name(reg_id, wide) + ", " + to_str(value)
+         next = pc + immediate_len + 2
+      } else {
+         def modrm = _byte_at(blob, off + 2)
+         def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+         def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+         def dest_id = opcode == 0x89 ? rm_id : reg_id
+         def source_id = opcode == 0x89 ? reg_id : rm_id
+         def value = _x86_ext_gpr_value(out, source_id, wide)
+         out = _x86_ext_gpr_write(out, dest_id, value, wide)
+         desc = "mov " + _x86_stack_gpr_name(dest_id, wide) + ", " +
+         _x86_stack_gpr_name(source_id, wide)
+         next = pc + 3
+      }
+   } elif b0 == 0x8d ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+      b0 >= 0x40 && b0 <= 0x4f && _byte_at(blob, off + 1) == 0x8d) {
+      def rex_present = b0 >= 0x40 && b0 <= 0x4f
+      def rex = rex_present ? b0 : 0
+      def modrm_off = off + (rex_present ? 2 : 1)
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      if ((modrm >> 6) & 3) == 3 {
+         return st.set("step_ok", false).set("step_reason", "native_invalid_lea_register_operand")
+      }
+      def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc, rex)
+      if !ea.get("ok", false) {
+         return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand"))
+      }
+      def dest_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def wide = (rex & 8) != 0
+      out = _x86_ext_gpr_write(out, dest_id, int(ea.get("addr", 0)), wide)
+      desc = "lea " + _x86_stack_gpr_name(dest_id, wide) + ", [" +
+      to_hex(int(ea.get("addr", 0)), 0) + "]"
+      next = pc + int(ea.get("length", 0))
+   } elif b0 == 0xc9 {
+      def wide = int(st.get("arch", dict()).get("bits", 64)) == 64
+      def width = wide ? 8 : 4
+      def bp = int(state_get_reg(out, wide ? "rbp" : "ebp", 0))
+      if !_state_memory_has_permission(out,bp,width,UC_PROT_READ) {
+         return st.set("step_ok",false).set("step_reason","native_read_protection")
+      }
+      if !_mem_range_has_bytes(out, bp, width) {
+         return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+      }
+      def restored_bp = wide ? _mem_read_i64(out, bp, 0) : _mem_read_i32(out, bp, 0)
+      def restored_sp = wide ? bp + width : (bp + width) & 0xffffffff
+      if wide {
+         out = state_set_reg(out, "rbp", restored_bp)
+         out = state_set_reg(out, "rsp", restored_sp)
+      } else {
+         out = _gpr_write(out, 5, restored_bp, false)
+         out = _gpr_write(out, 4, restored_sp, false)
+      }
+      desc = "leave"
+      next = pc + 1
+   } elif b0 >= 0xe0 && b0 <= 0xe3 {
+      if _byte_at(blob,off+1) < 0 {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def wide = int(st.get("arch",dict()).get("bits",64)) == 64
+      mut bool count_zero = false
+      mut bool count_nonzero = false
+      if wide {
+         def counter = _x86_u64_value(state_get_reg(out,"rcx",0))
+         count_zero = big.bigint_eq(counter,big.bigint_from_int(0))
+         if b0 != 0xe3 {
+            def decremented = big.bigint_sub(counter,big.bigint_from_int(1))
+            count_nonzero = !big.bigint_eq(decremented,big.bigint_from_int(0))
+            out = state_set_reg(out,"rcx",_x86_s64_value(decremented))
+         } else { count_nonzero = !count_zero }
+      } else {
+         def counter = int(state_get_reg(out,"ecx",0)) & 0xffffffff
+         count_zero = counter == 0
+         if b0 != 0xe3 {
+            def decremented = (counter-1)&0xffffffff
+            count_nonzero = decremented != 0
+            out = _gpr_write(out,1,decremented,false)
+         } else { count_nonzero = !count_zero }
+      }
+      mut bool take = false
+      if b0 == 0xe3 { take = count_zero }
+      elif b0 == 0xe2 { take = count_nonzero }
+      else {
+         def zf = out.get("flags",dict()).get("zf",nil)
+         if zf == nil || !is_bool(zf) {
+            return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported")
+         }
+         take = b0 == 0xe1 ? (count_nonzero && zf) : (count_nonzero && !zf)
+      }
+      def fallthrough = pc+2
+      next = take ? fallthrough+_i8(_byte_at(blob,off+1)) : fallthrough
+      if !wide { next = next&0xffffffff }
+      desc = b0 == 0xe0 ? "loopne " : (b0 == 0xe1 ? "loope " :
+         (b0 == 0xe2 ? "loop " : (wide ? "jrcxz " : "jecxz ")))
+      desc += to_hex(next,0)
+   } elif b0 >= 0x70 && b0 <= 0x7f {
+      if _byte_at(blob,off+1) < 0 {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def condition = b0 & 15
+      def flags = out.get("flags",dict())
+      if !_x86_jcc_flags_known(flags,condition) {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported")
+      }
+      def fallthrough = pc+2
+      next = _x86_jcc_take(flags,condition) ? fallthrough+_i8(_byte_at(blob,off+1)) : fallthrough
+      if int(st.get("arch",dict()).get("bits",64)) != 64 { next = next&0xffffffff }
+      desc = _x86_jcc_name(condition) + " " + to_hex(next,0)
+   } elif b0 == 0x0f && _byte_at(blob,off+1) >= 0x80 &&
+   _byte_at(blob,off+1) <= 0x8f {
+      if _byte_at(blob,off+5) < 0 {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def condition = _byte_at(blob,off+1) & 15
+      def flags = out.get("flags",dict())
+      if !_x86_jcc_flags_known(flags,condition) {
+         return st.set("step_ok",false).set("step_reason","native_symbolic_branch_unsupported")
+      }
+      def fallthrough = pc+6
+      next = _x86_jcc_take(flags,condition) ? fallthrough+_i32le(blob,off+2) : fallthrough
+      if int(st.get("arch",dict()).get("bits",64)) != 64 { next = next&0xffffffff }
+      desc = _x86_jcc_name(condition) + " " + to_hex(next,0)
+   } elif b0 == 0xe8 {
+      if _byte_at(blob,off+4) < 0 {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def wide = int(st.get("arch",dict()).get("bits",64)) == 64
+      def width = wide ? 8 : 4
+      def stack_name = wide ? "rsp" : "esp"
+      def stack = int(state_get_reg(out,stack_name,0))
+      def next_stack = wide ? stack-width : (stack-width)&0xffffffff
+      if !_state_memory_has_permission(out,next_stack,width,UC_PROT_WRITE) {
+         return st.set("step_ok",false).set("step_reason","native_write_protection")
+      }
+      if !_mem_range_has_bytes(out,next_stack,width) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      def return_addr = pc+5
+      out = wide ? _mem_write_i64(out,next_stack,return_addr) :
+      _mem_write_i32(out,next_stack,return_addr)
+      out = state_set_reg(out,stack_name,next_stack)
+      next = pc+5+_i32le(blob,off+1)
+      if !wide { next = next&0xffffffff }
+      desc = "call " + to_hex(next,0)
+   } elif b0 == 0xe9 && _byte_at(blob,off+4) >= 0 {
+      next = pc+5+_i32le(blob,off+1)
+      if int(st.get("arch",dict()).get("bits",64)) != 64 { next = next&0xffffffff }
+      desc = "jmp " + to_hex(next,0)
+   } elif b0 == 0xeb && _byte_at(blob,off+1) >= 0 {
+      next = pc+2+_i8(_byte_at(blob,off+1))
+      if int(st.get("arch",dict()).get("bits",64)) != 64 { next = next&0xffffffff }
+      desc = "jmp " + to_hex(next,0)
+   } elif b0 == 0xc3 || b0 == 0xc2 {
+      def wide = int(st.get("arch",dict()).get("bits",64)) == 64
+      def width = wide ? 8 : 4
+      def extra_len = b0 == 0xc2 ? 2 : 0
+      if extra_len > 0 && _byte_at(blob,off+2) < 0 {
+         return st.set("step_ok",false).set("step_reason","truncated_immediate")
+      }
+      def stack = int(state_get_reg(out,wide ? "rsp" : "esp",0))
+      if !_state_memory_has_permission(out,stack,width,UC_PROT_READ) {
+         return st.set("step_ok",false).set("step_reason","native_read_protection")
+      }
+      if !_mem_range_has_bytes(out,stack,width) {
+         return st.set("step_ok",false).set("step_reason","native_unmapped_memory")
+      }
+      def return_addr = wide ? _mem_read_i64(out,stack,0) : _mem_read_i32(out,stack,0)
+      def cleanup = b0 == 0xc2 ? _byte_at(blob,off+1) | (_byte_at(blob,off+2) << 8) : 0
+      def next_stack = wide ? stack + width + cleanup : (stack + width + cleanup) & 0xffffffff
+      if wide { out = state_set_reg(out,"rsp",next_stack) }
+      else { out = _gpr_write(out,4,next_stack,false) }
+      next = wide ? int(return_addr) : int(return_addr) & 0xffffffff
+      desc = b0 == 0xc2 ? "ret " + to_str(cleanup) : "ret"
+   } elif b0 == 0x90 {
       desc = "nop"
+   } elif (b0 == 0x0f &&
+      ((_byte_at(blob, off + 1) >= 0x40 && _byte_at(blob, off + 1) <= 0x4f) ||
+         (_byte_at(blob, off + 1) >= 0x90 && _byte_at(blob, off + 1) <= 0x9f))) ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 && b0 >= 0x40 && b0 <= 0x4f &&
+      _byte_at(blob, off + 1) == 0x0f &&
+      ((_byte_at(blob, off + 2) >= 0x40 && _byte_at(blob, off + 2) <= 0x4f) ||
+         (_byte_at(blob, off + 2) >= 0x90 && _byte_at(blob, off + 2) <= 0x9f))) {
+      def rex_present = b0 != 0x0f
+      def opcode_off = rex_present ? off + 1 : off
+      def opcode = _byte_at(blob, opcode_off + 1)
+      def is_setcc = opcode >= 0x90 && opcode <= 0x9f
+      def is_cmovcc = opcode >= 0x40 && opcode <= 0x4f
+      if !is_setcc && !is_cmovcc { return st.set("step_ok", false).set("step_reason", "native_unsupported_opcode") }
+      def modrm_off = opcode_off + 2
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      if is_setcc && ((modrm >> 3) & 7) != 0 {
+         return st.set("step_ok", false).set("step_reason", "native_invalid_group_opcode")
+      }
+      def mode = (modrm >> 6) & 3
+      def rex = rex_present ? b0 : 0
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+      def wide = rex_present && (rex & 8) != 0
+      def condition = opcode & 15
+      def flags = out.get("flags", dict())
+      def flags_known = _x86_jcc_flags_known(flags, condition)
+      mut bool take = false
+      mut any condition_ast = 0
+      if flags_known {
+         take = _x86_jcc_take(flags, condition)
+      } elif is_cmovcc || is_setcc {
+         condition_ast = _x86_jcc_predicate(out, condition)
+         if !_is_ast(condition_ast) {
+            return st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")
+         }
+      } else {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")
+      }
+      mut int instruction_len = 0
+      mut int memory_addr = 0
+      mut any source = 0
+      if mode == 3 {
+         instruction_len = modrm_off - off + 1
+         if is_cmovcc {
+            source = _x86_ext_gpr_value(out, rm_id, wide)
+         }
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc, rex)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         memory_addr = int(ea.get("addr", 0))
+         instruction_len = int(ea.get("length", 0))
+         def width = is_setcc ? 1 : (wide ? 8 : 4)
+         def permission = is_setcc ? UC_PROT_WRITE : UC_PROT_READ
+         if !_state_memory_has_permission(out,memory_addr,width,permission) {
+            return st.set("step_ok",false).set("step_reason",is_setcc ? "native_write_protection" : "native_read_protection")
+         }
+         if !_mem_range_has_bytes(out, memory_addr, width) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+         if is_cmovcc {
+            source = _mem_has_symbolic_bv(out, memory_addr, width * 8) ?
+            _mem_read_bv(out, memory_addr, width * 8) :
+            (width == 8 ? _mem_read_i64(out, memory_addr, 0) : _mem_read_i32(out, memory_addr, 0))
+         }
+      }
+      if is_setcc {
+         mut any value = take ? 1 : 0
+         if !flags_known {
+            def ctx = state_solver(out).get("ctx", 0)
+            value = smt.ite(ctx, condition_ast, smt.bv_u64(ctx, 1, 8), smt.bv_u64(ctx, 0, 8))
+         }
+         if mode == 3 {
+            out = _is_ast(value) ? _x86_ext_byte_reg_write_bv(out, rm_id, value, rex_present) :
+            _x86_ext_byte_reg_write(out, rm_id, int(value), rex_present)
+         } else {
+            out = _is_ast(value) ? _mem_write_bv_ast(out, memory_addr, 8, value) :
+            mem_write_byte(out, memory_addr, int(value))
+         }
+         desc = _x86_jcc_name(condition) + " set " +
+         (mode == 3 ? _x86_ext_byte_reg_name(rm_id, rex_present) : "byte [" + to_hex(memory_addr, 0) + "]")
+      } elif is_cmovcc && !flags_known {
+         def ctx = state_solver(out).get("ctx", 0)
+         def bits = wide ? 64 : 32
+         def source_ast = _is_ast(source) ? source : smt.bv_u64(ctx, source, bits)
+         def destination = _x86_ext_gpr_value(out, reg_id, wide)
+         def destination_ast = _is_ast(destination) ? destination : smt.bv_u64(ctx, destination, bits)
+         def result_ast = smt.ite(ctx, condition_ast, source_ast, destination_ast)
+         out = _x86_ext_gpr_write(out, reg_id, result_ast, wide)
+         desc = "cmov" + _x86_jcc_name(condition) + " " + _x86_stack_gpr_name(reg_id, wide) + ", " +
+         (mode == 3 ? _x86_stack_gpr_name(rm_id, wide) : "[" + to_hex(memory_addr, 0) + "]")
+      } elif take {
+         out = _x86_ext_gpr_write(out, reg_id, source, wide)
+         desc = "cmov" + _x86_jcc_name(condition) + " " + _x86_stack_gpr_name(reg_id, wide) + ", " +
+         (mode == 3 ? _x86_stack_gpr_name(rm_id, wide) : "[" + to_hex(memory_addr, 0) + "]")
+      } else {
+         desc = "cmov" + _x86_jcc_name(condition) + " " + _x86_stack_gpr_name(reg_id, wide) + ", " +
+         (mode == 3 ? _x86_stack_gpr_name(rm_id, wide) : "[" + to_hex(memory_addr, 0) + "]")
+      }
+      next = pc + instruction_len
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f &&
+   _byte_at(blob, off + 1) >= 0xb0 && _byte_at(blob, off + 1) <= 0xb7 &&
+   _byte_at(blob, off + 2) >= 0 {
+      def opcode = _byte_at(blob, off + 1)
+      def reg_id = (opcode - 0xb0) + ((b0 & 1) != 0 ? 8 : 0)
+      def immediate = _byte_at(blob, off + 2)
+      out = _x86_ext_byte_reg_write(out, reg_id, immediate, true)
+      desc = "mov " + _x86_ext_byte_reg_name(reg_id, true) + ", " + to_str(immediate)
+      next = pc + 3
+   } elif b0 >= 0xb0 && b0 <= 0xb7 && _byte_at(blob, off + 1) >= 0 {
+      def reg_id = b0 - 0xb0
+      def imm8 = _byte_at(blob, off + 1)
+      out = _x86_byte_reg_write(out, reg_id, imm8)
+      desc = "mov " + _x86_byte_reg_name(reg_id) + ", " + to_str(imm8)
+      next = pc + 2
    } elif b0 >= 0xb8 && b0 <= 0xbf && _byte_at(blob, off + 4) >= 0 {
       next = pc + 5
       def reg = _mov_imm_reg32(b0)
@@ -5491,43 +9169,1168 @@ fn _x86_lite_step(dict st) dict {
       def val64 = _u64le_any(blob, off + 2)
       out = state_set_reg(out, reg64, val64)
       desc = "mov " + reg64 + ", " + to_str(val64)
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f &&
+   (_byte_at(blob, off + 1) == 0x89 || _byte_at(blob, off + 1) == 0x8b) &&
+   _byte_at(blob, off + 2) >= 0 && ((_byte_at(blob, off + 2) >> 6) & 3) != 3 {
+      def op = _byte_at(blob, off + 1)
+      def rex = b0
+      def wide = (rex & 8) != 0
+      def width = wide ? 64 : 32
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def ea = _x86_modrm_ea(out, blob, off, off + 2, pc, rex)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def permission = op == 0x89 ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,width/8,permission) {
+         return st.set("step_ok",false).set("step_reason",op == 0x89 ? "native_write_protection" : "native_read_protection")
+      }
+      if op == 0x89 {
+         def value = _x86_ext_gpr_value(out, reg_id, wide)
+         if _is_ast(value) { out = _mem_write_bv_ast(out, addr, width, value) }
+         elif _x86_is_concrete_integer(value) {
+            out = wide ? _mem_write_i64(out, addr, value) : _mem_write_i32(out, addr, value)
+         }
+         else { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         desc = "mov [" + to_hex(addr, 0) + "], " + _x86_stack_gpr_name(reg_id, wide)
+      } else {
+         mut any value = 0
+         if _mem_has_symbolic_bv(out, addr, width) {
+            value = _mem_read_bv(out, addr, width)
+            if !_is_ast(value) { return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported") }
+         } else { value = wide ? _mem_read_i64(out, addr, -1) : _mem_read_i32(out, addr, -1) }
+         out = _x86_ext_gpr_write(out, reg_id, value, wide)
+         desc = "mov " + _x86_stack_gpr_name(reg_id, wide) + ", [" + to_hex(addr, 0) + "]"
+      }
+      next = pc + int(ea.get("length", 0))
+   } elif (b0 == 0x89 || b0 == 0x8b) && _byte_at(blob, off + 1) >= 0 &&
+   ((_byte_at(blob, off + 1) >> 6) & 3) != 3 {
+      def op = b0
+      def modrm = _byte_at(blob, off + 1)
+      def reg_id = (modrm >> 3) & 7
+      def ea = _x86_modrm_ea(out, blob, off, off + 1, pc)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr",0))
+      def permission = op == 0x89 ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,4,permission) {
+         return st.set("step_ok",false).set("step_reason",op == 0x89 ? "native_write_protection" : "native_read_protection")
+      }
+      if op == 0x89 {
+         def value = _gpr_value(out, reg_id)
+         if _is_ast(value) { out = _mem_write_bv_ast(out, addr, 32, value) }
+         elif _x86_is_concrete_integer(value) { out = _mem_write_i32(out, addr, value) }
+         else { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         desc = "mov dword [" + to_hex(addr, 0) + "], " + _gpr_name(reg_id)
+      } else {
+         mut any value = 0
+         if _mem_has_symbolic_bv(out, addr, 32) {
+            value = _mem_read_bv(out, addr, 32)
+            if !_is_ast(value) { return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported") }
+         } else { value = _mem_read_i32(out, addr, -1) }
+         out = _gpr_write(out, reg_id, value)
+         desc = "mov " + _gpr_name(reg_id) + ", dword [" + to_hex(int(ea.get("addr", 0)), 0) + "]"
+      }
+      next = pc + int(ea.get("length", 0))
+   } elif b0 == 0x66 && (_byte_at(blob, off + 1) == 0x89 || _byte_at(blob, off + 1) == 0x8b) &&
+   _byte_at(blob, off + 2) >= 0 && ((_byte_at(blob, off + 2) >> 6) & 3) != 3 {
+      def op = _byte_at(blob, off + 1)
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = (modrm >> 3) & 7
+      def ea = _x86_modrm_ea(out, blob, off, off + 2, pc)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def permission = op == 0x89 ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,2,permission) {
+         return st.set("step_ok",false).set("step_reason",op == 0x89 ? "native_write_protection" : "native_read_protection")
+      }
+      if op == 0x8b && !_mem_range_has_bytes(out, addr, 2) {
+         return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+      }
+      if op == 0x89 {
+         def value = _x86_word_reg_bv(out, reg_id)
+         if _is_ast(value) { out = _mem_write_bv_ast(out, addr, 16, value) }
+         elif _x86_is_concrete_integer(value) { out = _mem_write_i16(out, addr, int(value)) }
+         else { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         desc = "mov word [" + to_hex(addr, 0) + "], " + _gpr_name(reg_id)
+      } else {
+         if _mem_has_symbolic_bv(out, addr, 16) {
+            def value = _mem_read_bv(out, addr, 16)
+            if !_is_ast(value) { return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported") }
+            out = _x86_word_reg_write_bv(out, reg_id, value)
+         } else {
+            def value = _mem_read_i16(out, addr, -1)
+            out = _x86_word_reg_write(out, reg_id, value)
+         }
+         desc = "mov " + _gpr_name(reg_id) + ", word [" + to_hex(addr, 0) + "]"
+      }
+      next = pc + int(ea.get("length", 0))
+   } elif b0 == 0x66 && (_byte_at(blob, off + 1) == 0x01 || _byte_at(blob, off + 1) == 0x03 ||
+      _byte_at(blob, off + 1) == 0x09 || _byte_at(blob, off + 1) == 0x0b ||
+      _byte_at(blob, off + 1) == 0x21 || _byte_at(blob, off + 1) == 0x23 ||
+      _byte_at(blob, off + 1) == 0x29 || _byte_at(blob, off + 1) == 0x2b ||
+      _byte_at(blob, off + 1) == 0x31 || _byte_at(blob, off + 1) == 0x33 ||
+      _byte_at(blob, off + 1) == 0x39 || _byte_at(blob, off + 1) == 0x3b ||
+      _byte_at(blob, off + 1) == 0x85) && _byte_at(blob, off + 2) >= 0 &&
+   ((_byte_at(blob, off + 2) >> 6) & 3) != 3 {
+      def op = _byte_at(blob, off + 1)
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = (modrm >> 3) & 7
+      def ea = _x86_modrm_ea(out, blob, off, off + 2, pc)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def write_operand = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def permission = write_operand ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,2,permission) {
+         return st.set("step_ok",false).set("step_reason",write_operand ? "native_write_protection" : "native_read_protection")
+      }
+      if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+      def regv = _x86_word_reg_bv(out, reg_id)
+      if !_x86_is_concrete_integer(regv) || _mem_has_symbolic_bv(out, addr, 16) {
+         return _x86_symbolic_mem_alu_step(out, pc, pc + int(ea.get("length", 0)), op, reg_id, addr, 16, regv)
+      }
+      return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+   } elif (b0 == 0x00 || b0 == 0x02 || b0 == 0x08 || b0 == 0x0a ||
+      b0 == 0x20 || b0 == 0x22 || b0 == 0x28 || b0 == 0x2a ||
+      b0 == 0x30 || b0 == 0x32 || b0 == 0x38 || b0 == 0x3a || b0 == 0x84) &&
+   _byte_at(blob, off + 1) >= 0 && ((_byte_at(blob, off + 1) >> 6) & 3) != 3 {
+      def op = b0
+      def modrm = _byte_at(blob, off + 1)
+      def reg_id = (modrm >> 3) & 7
+      def ea = _x86_modrm_ea(out, blob, off, off + 1, pc)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def write_operand = op == 0x00 || op == 0x08 || op == 0x20 || op == 0x28 || op == 0x30
+      def permission = write_operand ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,1,permission) {
+         return st.set("step_ok",false).set("step_reason",write_operand ? "native_write_protection" : "native_read_protection")
+      }
+      if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+      def regv = _x86_byte_reg_bv(out, reg_id)
+      if !_x86_is_concrete_integer(regv) || _mem_has_symbolic_bv(out, addr, 8) {
+         return _x86_symbolic_mem_alu_step(out, pc, pc + int(ea.get("length", 0)),
+            op, reg_id, addr, 8, regv, true)
+      }
+      return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f && (b0 & 8) == 0 &&
+   (_byte_at(blob, off + 1) == 0x01 || _byte_at(blob, off + 1) == 0x03 ||
+      _byte_at(blob, off + 1) == 0x09 || _byte_at(blob, off + 1) == 0x0b ||
+      _byte_at(blob, off + 1) == 0x21 || _byte_at(blob, off + 1) == 0x23 ||
+      _byte_at(blob, off + 1) == 0x29 || _byte_at(blob, off + 1) == 0x2b ||
+      _byte_at(blob, off + 1) == 0x31 || _byte_at(blob, off + 1) == 0x33 ||
+      _byte_at(blob, off + 1) == 0x39 || _byte_at(blob, off + 1) == 0x3b ||
+      _byte_at(blob, off + 1) == 0x85) && _byte_at(blob, off + 2) >= 0 &&
+   ((_byte_at(blob, off + 2) >> 6) & 3) != 3 {
+      def rex = b0
+      def op = _byte_at(blob, off + 1)
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def ea = _x86_modrm_ea(out, blob, off, off + 2, pc, rex)
+      if !ea.get("ok", false) {
+         return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand"))
+      }
+      def addr = int(ea.get("addr", 0))
+      def write_operand = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def permission = write_operand ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,4,permission) {
+         return st.set("step_ok",false).set("step_reason",write_operand ? "native_write_protection" : "native_read_protection")
+      }
+      if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+      def regv = _x86_ext_gpr_value(out, reg_id, false)
+      if !_x86_is_concrete_integer(regv) || _mem_has_symbolic_bv(out, addr, 32) {
+         return _x86_symbolic_mem_alu_step(out, pc, pc + int(ea.get("length", 0)),
+            op, reg_id, addr, 32, regv)
+      }
+      def memv = _mem_read_i32(out, addr, -1)
+      def is_mem_dest = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def is_cmp = op == 0x39 || op == 0x3b
+      def is_test = op == 0x85
+      def left = is_cmp ? (op == 0x39 ? memv : int(regv)) :
+      (is_test ? int(regv) : (is_mem_dest ? memv : int(regv)))
+      def right = is_cmp ? (op == 0x39 ? int(regv) : memv) :
+      (is_test ? memv : (is_mem_dest ? int(regv) : memv))
+      mut int value = 0
+      if op == 0x01 || op == 0x03 { value = (left + right) & 0xffffffff }
+      elif op == 0x29 || op == 0x2b || is_cmp { value = (left - right) & 0xffffffff }
+      elif op == 0x09 || op == 0x0b { value = left | right }
+      elif op == 0x21 || op == 0x23 || is_test { value = left & right }
+      elif op == 0x31 || op == 0x33 { value = left ^ right }
+      else { return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode") }
+      if !is_cmp && !is_test {
+         if is_mem_dest { out = _mem_write_i32(out, addr, value) }
+         else { out = _x86_ext_gpr_write(out, reg_id, value, false) }
+      }
+      if op == 0x01 || op == 0x03 {
+         out = _set_x86_arith_flags(out, "add", left, right, value, 32)
+      } elif op == 0x29 || op == 0x2b || is_cmp {
+         out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+      } else { out = _set_x86_logic_flags(out, value, 32) }
+      def mnemonic = is_cmp ? "cmp" : (is_test ? "test" :
+         ((op == 0x01 || op == 0x03) ? "add" : ((op == 0x29 || op == 0x2b) ? "sub" :
+               ((op == 0x09 || op == 0x0b) ? "or" : ((op == 0x21 || op == 0x23) ? "and" : "xor")))))
+      def operand_text = is_mem_dest ?
+      ("dword [" + to_hex(addr, 0) + "], " + _x86_stack_gpr_name(reg_id, false)) :
+      (_x86_stack_gpr_name(reg_id, false) + ", dword [" + to_hex(addr, 0) + "]")
+      desc = mnemonic + " " + operand_text
+      next = pc + int(ea.get("length", 0))
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f && (b0 & 8) != 0 &&
+   (_byte_at(blob, off + 1) == 0x01 || _byte_at(blob, off + 1) == 0x03 ||
+      _byte_at(blob, off + 1) == 0x09 || _byte_at(blob, off + 1) == 0x0b ||
+      _byte_at(blob, off + 1) == 0x21 || _byte_at(blob, off + 1) == 0x23 ||
+      _byte_at(blob, off + 1) == 0x29 || _byte_at(blob, off + 1) == 0x2b ||
+      _byte_at(blob, off + 1) == 0x31 || _byte_at(blob, off + 1) == 0x33 ||
+      _byte_at(blob, off + 1) == 0x39 || _byte_at(blob, off + 1) == 0x3b ||
+      _byte_at(blob, off + 1) == 0x85) && _byte_at(blob, off + 2) >= 0 &&
+   ((_byte_at(blob, off + 2) >> 6) & 3) != 3 {
+      def op = _byte_at(blob, off + 1)
+      def rex = b0
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def ea = _x86_modrm_ea(out, blob, off, off + 2, pc, rex)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def write_operand = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def permission = write_operand ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,8,permission) {
+         return st.set("step_ok",false).set("step_reason",write_operand ? "native_write_protection" : "native_read_protection")
+      }
+      if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+      def regv = _x86_ext_gpr_value(out, reg_id, true)
+      if !_x86_is_concrete_integer(regv) || _mem_has_symbolic_bv(out, addr, 64) {
+         return _x86_symbolic_mem_alu_step(out, pc, pc + int(ea.get("length", 0)), op, reg_id, addr, 64, regv)
+      }
+      def memv = _mem_read_i64(out, addr, -1)
+      if !_x86_is_concrete_integer(regv) { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+      def is_mem_dest = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def left = is_mem_dest ? memv : int(regv)
+      def right = is_mem_dest ? int(regv) : memv
+      if op == 0x01 || op == 0x03 {
+         def value = left + right
+         out = is_mem_dest ? _mem_write_i64(out, addr, value) : _x86_ext_gpr_write(out, reg_id, value, true)
+         out = _set_x86_arith_flags64(out, "add", left, right, value)
+         desc = "add " + (is_mem_dest ? "[" + to_hex(addr, 0) + "]" : _x86_stack_gpr_name(reg_id, true))
+      } elif op == 0x29 || op == 0x2b {
+         def value = left - right
+         out = is_mem_dest ? _mem_write_i64(out, addr, value) : _x86_ext_gpr_write(out, reg_id, value, true)
+         out = _set_x86_arith_flags64(out, "sub", left, right, value)
+         desc = "sub " + (is_mem_dest ? "[" + to_hex(addr, 0) + "]" : _x86_stack_gpr_name(reg_id, true))
+      } elif op == 0x09 || op == 0x0b {
+         def value = left | right
+         out = is_mem_dest ? _mem_write_i64(out, addr, value) : _x86_ext_gpr_write(out, reg_id, value, true)
+         out = _set_x86_logic_flags64(out, value)
+         desc = "or " + (is_mem_dest ? "[" + to_hex(addr, 0) + "]" : _x86_stack_gpr_name(reg_id, true))
+      } elif op == 0x21 || op == 0x23 {
+         def value = left & right
+         out = is_mem_dest ? _mem_write_i64(out, addr, value) : _x86_ext_gpr_write(out, reg_id, value, true)
+         out = _set_x86_logic_flags64(out, value)
+         desc = "and " + (is_mem_dest ? "[" + to_hex(addr, 0) + "]" : _x86_stack_gpr_name(reg_id, true))
+      } elif op == 0x31 || op == 0x33 {
+         def value = left ^ right
+         out = is_mem_dest ? _mem_write_i64(out, addr, value) : _x86_ext_gpr_write(out, reg_id, value, true)
+         out = _set_x86_logic_flags64(out, value)
+         desc = "xor " + (is_mem_dest ? "[" + to_hex(addr, 0) + "]" : _x86_stack_gpr_name(reg_id, true))
+      } elif op == 0x39 || op == 0x3b {
+         out = _set_x86_arith_flags64(out, "sub", left, right, left - right)
+         out = _set_zf_cmp(out, left == right, "cmp [" + to_hex(addr, 0) + "]")
+         desc = "cmp [" + to_hex(addr, 0) + "], " + _x86_stack_gpr_name(reg_id, true)
+      } else {
+         def test_value = int(regv) & memv
+         out = _set_x86_logic_flags64(out, test_value)
+         out = _set_zf_cmp(out, test_value == 0, "test [" + to_hex(addr, 0) + "]")
+         desc = "test [" + to_hex(addr, 0) + "], " + _x86_stack_gpr_name(reg_id, true)
+      }
+      next = pc + int(ea.get("length", 0))
+   } elif (b0 == 0x01 || b0 == 0x03 || b0 == 0x09 || b0 == 0x0b ||
+      b0 == 0x21 || b0 == 0x23 || b0 == 0x29 || b0 == 0x2b || b0 == 0x31 ||
+      b0 == 0x33 || b0 == 0x39 || b0 == 0x3b || b0 == 0x85) &&
+   _byte_at(blob, off + 1) >= 0 && ((_byte_at(blob, off + 1) >> 6) & 3) != 3 {
+      def op = b0
+      def modrm = _byte_at(blob, off + 1)
+      def reg_id = (modrm >> 3) & 7
+      def ea = _x86_modrm_ea(out, blob, off, off + 1, pc)
+      if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+      def addr = int(ea.get("addr", 0))
+      def write_operand = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def permission = write_operand ? UC_PROT_WRITE : UC_PROT_READ
+      if !_state_memory_has_permission(out,addr,4,permission) {
+         return st.set("step_ok",false).set("step_reason",write_operand ? "native_write_protection" : "native_read_protection")
+      }
+      if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+      def regv = _gpr_value(out, reg_id)
+      if !_x86_is_concrete_integer(regv) || _mem_has_symbolic_bv(out, addr, 32) {
+         return _x86_symbolic_mem_alu_step(out, pc, pc + int(ea.get("length", 0)), op, reg_id, addr, 32, regv)
+      }
+      def memv = _mem_read_i32(out, addr, -1)
+      if !_x86_is_concrete_integer(regv) { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+      def reg32 = int(regv) & 0xffffffff
+      def word = memv & 0xffffffff
+      def is_mem_dest = op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31
+      def left = is_mem_dest ? word : reg32
+      def right = is_mem_dest ? reg32 : word
+      if op == 0x01 || op == 0x03 {
+         def value = (left + right) & 0xffffffff
+         out = is_mem_dest ? _mem_write_i32(out, addr, value) : _gpr_write(out, reg_id, value)
+         out = _set_x86_arith_flags(out, "add", left, right, value, 32)
+         desc = "add dword [" + to_hex(addr, 0) + "]"
+      } elif op == 0x29 || op == 0x2b {
+         def value = (left - right) & 0xffffffff
+         out = is_mem_dest ? _mem_write_i32(out, addr, value) : _gpr_write(out, reg_id, value)
+         out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+         desc = "sub dword [" + to_hex(addr, 0) + "]"
+      } elif op == 0x09 || op == 0x0b {
+         def value = (left | right) & 0xffffffff
+         out = is_mem_dest ? _mem_write_i32(out, addr, value) : _gpr_write(out, reg_id, value)
+         out = _set_x86_logic_flags(out, value, 32)
+         desc = "or dword [" + to_hex(addr, 0) + "]"
+      } elif op == 0x21 || op == 0x23 {
+         def value = (left & right) & 0xffffffff
+         out = is_mem_dest ? _mem_write_i32(out, addr, value) : _gpr_write(out, reg_id, value)
+         out = _set_x86_logic_flags(out, value, 32)
+         desc = "and dword [" + to_hex(addr, 0) + "]"
+      } elif op == 0x31 || op == 0x33 {
+         def value = (left ^ right) & 0xffffffff
+         out = is_mem_dest ? _mem_write_i32(out, addr, value) : _gpr_write(out, reg_id, value)
+         out = _set_x86_logic_flags(out, value, 32)
+         desc = "xor dword [" + to_hex(addr, 0) + "]"
+      } elif op == 0x39 || op == 0x3b {
+         def value = (left - right) & 0xffffffff
+         out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+         out = _set_zf_cmp(out, value == 0, "cmp dword [" + to_hex(addr, 0) + "]")
+         desc = "cmp dword [" + to_hex(addr, 0) + "], " + _gpr_name(reg_id)
+      } else {
+         def value = reg32 & word
+         out = _set_x86_logic_flags(out, value, 32)
+         out = _set_zf_cmp(out, value == 0, "test dword [" + to_hex(addr, 0) + "]")
+         desc = "test dword [" + to_hex(addr, 0) + "], " + _gpr_name(reg_id)
+      }
+      next = pc + int(ea.get("length", 0))
+   } elif int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+   b0 >= 0x40 && b0 <= 0x4f && (b0 & 8) != 0 &&
+   (_byte_at(blob, off + 1) == 0x89 || _byte_at(blob, off + 1) == 0x8b ||
+      _byte_at(blob, off + 1) == 0x01 || _byte_at(blob, off + 1) == 0x03 ||
+      _byte_at(blob, off + 1) == 0x11 || _byte_at(blob, off + 1) == 0x13 ||
+      _byte_at(blob, off + 1) == 0x09 || _byte_at(blob, off + 1) == 0x0b ||
+      _byte_at(blob, off + 1) == 0x21 || _byte_at(blob, off + 1) == 0x23 ||
+      _byte_at(blob, off + 1) == 0x29 || _byte_at(blob, off + 1) == 0x2b ||
+      _byte_at(blob, off + 1) == 0x19 || _byte_at(blob, off + 1) == 0x1b ||
+      _byte_at(blob, off + 1) == 0x31 || _byte_at(blob, off + 1) == 0x33 ||
+      _byte_at(blob, off + 1) == 0x39 || _byte_at(blob, off + 1) == 0x3b ||
+      _byte_at(blob, off + 1) == 0x85) &&
+   _byte_at(blob, off + 2) >= 0 && ((_byte_at(blob, off + 2) >> 6) & 3) == 3 {
+      def op = _byte_at(blob, off + 1)
+      def rex = b0
+      def modrm = _byte_at(blob, off + 2)
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+      def regv = _x86_ext_gpr_value(out, reg_id, true)
+      def rmv = _x86_ext_gpr_value(out, rm_id, true)
+      def is_rm_dest = op == 0x89 || op == 0x01 || op == 0x11 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x19 || op == 0x31 || op == 0x39
+      def is_carry_op = op == 0x11 || op == 0x13 || op == 0x19 || op == 0x1b
+      def dst = is_rm_dest ? rm_id : reg_id
+      if !_x86_is_concrete_integer(regv) || !_x86_is_concrete_integer(rmv) {
+         if is_carry_op { return st.set("step_ok", false).set("step_reason", "native_symbolic_carry_flag_unsupported") }
+         def supported = op == 0x89 || op == 0x8b || op == 0x01 || op == 0x03 ||
+         op == 0x29 || op == 0x2b || op == 0x09 || op == 0x0b || op == 0x21 || op == 0x23 ||
+         op == 0x31 || op == 0x33 || op == 0x39 || op == 0x3b || op == 0x85
+         if !supported { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def lhs_raw = is_rm_dest ? rmv : regv
+         def rhs_raw = is_rm_dest ? regv : rmv
+         def lhs = _is_ast(lhs_raw) ? lhs_raw : smt.bv_u64(ctx, lhs_raw, 64)
+         def rhs = _is_ast(rhs_raw) ? rhs_raw : smt.bv_u64(ctx, rhs_raw, 64)
+         mut result_ast = dict()
+         if op == 0x89 || op == 0x8b {
+            def source = op == 0x89 ? regv : rmv
+            out = _x86_ext_gpr_write(out, dst, source, true)
+            desc = "mov " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(op == 0x89 ? reg_id : rm_id, true)
+         } else {
+            if op == 0x01 || op == 0x03 { result_ast = smt.bvadd(ctx, lhs, rhs) }
+            elif op == 0x29 || op == 0x2b || op == 0x39 || op == 0x3b { result_ast = smt.bvsub(ctx, lhs, rhs) }
+            elif op == 0x09 || op == 0x0b { result_ast = smt.bvor(ctx, lhs, rhs) }
+            elif op == 0x21 || op == 0x23 || op == 0x85 { result_ast = smt.bvand(ctx, lhs, rhs) }
+            elif op == 0x31 || op == 0x33 { result_ast = smt.bvxor(ctx, lhs, rhs) }
+            if op != 0x39 && op != 0x3b && op != 0x85 {
+               out = _x86_ext_gpr_write(out, dst, result_ast, true)
+            }
+            def flag_operation = op == 0x01 || op == 0x03 ? "add" :
+            (op == 0x29 || op == 0x2b || op == 0x39 || op == 0x3b ? "sub" : "logic")
+            out = _x86_symbolic_status_flags(out, sol, flag_operation, lhs, rhs, result_ast, 64)
+            desc = (op == 0x01 || op == 0x03 ? "add " : (op == 0x29 || op == 0x2b ? "sub " :
+                  (op == 0x39 || op == 0x3b ? "cmp " : (op == 0x85 ? "test " :
+                        (op == 0x09 || op == 0x0b ? "or " : (op == 0x21 || op == 0x23 ? "and " : "xor ")))))) +
+            _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         }
+         next = pc + 3
+      } else {
+         def left = is_carry_op ? 0 : (is_rm_dest ? int(rmv) : int(regv))
+         def right = is_carry_op ? 0 : (is_rm_dest ? int(regv) : int(rmv))
+         if op == 0x89 || op == 0x8b {
+            out = _x86_ext_gpr_write(out, dst, is_rm_dest ? regv : rmv, true)
+            desc = "mov " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x01 || op == 0x03 {
+            def value = left + right
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_arith_flags64(out, "add", left, right, value)
+            desc = "add " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x11 || op == 0x13 {
+            def carry_in = out.get("flags", dict()).get("cf", false)
+            def raw_left = is_rm_dest ? rmv : regv
+            def raw_right = is_rm_dest ? regv : rmv
+            def signed_sum = big.bigint_add(big.bigint_add(_x86_signed64_big(raw_left), _x86_signed64_big(raw_right)),
+               big.bigint_from_int(carry_in ? 1 : 0))
+            def value = _x86_s64_value(_x86_u64_value(signed_sum))
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_carry_arith_flags(out, "adc", raw_left, raw_right, value, 64, carry_in)
+            desc = "adc " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x29 || op == 0x2b {
+            def value = left - right
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_arith_flags64(out, "sub", left, right, value)
+            desc = "sub " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x19 || op == 0x1b {
+            def borrow = out.get("flags", dict()).get("cf", false)
+            def raw_left = is_rm_dest ? rmv : regv
+            def raw_right = is_rm_dest ? regv : rmv
+            def signed_difference = big.bigint_sub(big.bigint_sub(_x86_signed64_big(raw_left), _x86_signed64_big(raw_right)),
+               big.bigint_from_int(borrow ? 1 : 0))
+            def value = _x86_s64_value(_x86_u64_value(signed_difference))
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_carry_arith_flags(out, "sbb", raw_left, raw_right, value, 64, borrow)
+            desc = "sbb " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x09 || op == 0x0b {
+            def value = left | right
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_logic_flags64(out, value)
+            desc = "or " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x21 || op == 0x23 {
+            def value = left & right
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_logic_flags64(out, value)
+            desc = "and " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x31 || op == 0x33 {
+            def value = left ^ right
+            out = _x86_ext_gpr_write(out, dst, value, true)
+            out = _set_x86_logic_flags64(out, value)
+            desc = "xor " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } elif op == 0x39 || op == 0x3b {
+            out = _set_x86_arith_flags64(out, "sub", left, right, left - right)
+            out = _set_zf_cmp(out, left == right, "cmp " + _x86_stack_gpr_name(dst, true))
+            desc = "cmp " + _x86_stack_gpr_name(dst, true) + ", " +
+            _x86_stack_gpr_name(is_rm_dest ? reg_id : rm_id, true)
+         } else {
+            def test_value = int(regv) & int(rmv)
+            out = _set_x86_logic_flags64(out, test_value)
+            out = _set_zf_cmp(out, test_value == 0, "test " + _x86_stack_gpr_name(reg_id, true))
+            desc = "test " + _x86_stack_gpr_name(reg_id, true) + ", " +
+            _x86_stack_gpr_name(rm_id, true)
+         }
+         next = pc + 3
+      }
+   } elif b0 == 0x89 || b0 == 0x8b || b0 == 0x01 || b0 == 0x03 || b0 == 0x11 || b0 == 0x13 ||
+   b0 == 0x09 || b0 == 0x0b || b0 == 0x21 || b0 == 0x23 || b0 == 0x29 || b0 == 0x2b ||
+   b0 == 0x19 || b0 == 0x1b || b0 == 0x31 || b0 == 0x33 || b0 == 0x39 || b0 == 0x3b || b0 == 0x85 {
+      def modrm = _byte_at(blob, off + 1)
+      if modrm < 0 || ((modrm >> 6) & 3) != 3 { return st.set("step_ok", false).set("step_reason", "native_addressing_mode_unsupported") }
+      def reg_id = (modrm >> 3) & 7
+      def rm_id = modrm & 7
+      def regv = _gpr_value(out, reg_id)
+      def rmv = _gpr_value(out, rm_id)
+      if !_x86_is_concrete_integer(regv) || !_x86_is_concrete_integer(rmv) {
+         def supported = b0 == 0x89 || b0 == 0x8b || b0 == 0x01 || b0 == 0x03 ||
+         b0 == 0x09 || b0 == 0x0b || b0 == 0x21 || b0 == 0x23 || b0 == 0x29 || b0 == 0x2b ||
+         b0 == 0x31 || b0 == 0x33 || b0 == 0x39 || b0 == 0x3b || b0 == 0x85
+         if !supported { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def is_rm_dest_symbolic = b0 == 0x89 || b0 == 0x01 || b0 == 0x09 ||
+         b0 == 0x21 || b0 == 0x29 || b0 == 0x31 || b0 == 0x39
+         def dst = is_rm_dest_symbolic ? rm_id : reg_id
+         if b0 == 0x89 || b0 == 0x8b {
+            out = _gpr_write(out, dst, b0 == 0x89 ? regv : rmv)
+            desc = "mov " + _gpr_name(dst) + ", " + _gpr_name(b0 == 0x89 ? reg_id : rm_id)
+         } else {
+            def lhs_raw = is_rm_dest_symbolic ? rmv : regv
+            def rhs_raw = is_rm_dest_symbolic ? regv : rmv
+            def lhs = _is_ast(lhs_raw) ? lhs_raw : smt.bv_u64(ctx, lhs_raw, 32)
+            def rhs = _is_ast(rhs_raw) ? rhs_raw : smt.bv_u64(ctx, rhs_raw, 32)
+            mut any result_ast = 0
+            if b0 == 0x01 || b0 == 0x03 { result_ast = smt.bvadd(ctx, lhs, rhs) }
+            elif b0 == 0x29 || b0 == 0x2b || b0 == 0x39 || b0 == 0x3b { result_ast = smt.bvsub(ctx, lhs, rhs) }
+            elif b0 == 0x09 || b0 == 0x0b { result_ast = smt.bvor(ctx, lhs, rhs) }
+            elif b0 == 0x21 || b0 == 0x23 || b0 == 0x85 { result_ast = smt.bvand(ctx, lhs, rhs) }
+            elif b0 == 0x31 || b0 == 0x33 { result_ast = smt.bvxor(ctx, lhs, rhs) }
+            if b0 != 0x39 && b0 != 0x3b && b0 != 0x85 {
+               out = _gpr_write(out, dst, result_ast)
+            }
+            def flag_operation = b0 == 0x01 || b0 == 0x03 ? "add" :
+            (b0 == 0x29 || b0 == 0x2b || b0 == 0x39 || b0 == 0x3b ? "sub" : "logic")
+            out = _x86_symbolic_status_flags(out, sol, flag_operation, lhs, rhs, result_ast, 32)
+            desc = (b0 == 0x01 || b0 == 0x03 ? "add " :
+               (b0 == 0x29 || b0 == 0x2b ? "sub " : (b0 == 0x39 || b0 == 0x3b ? "cmp " :
+                     (b0 == 0x85 ? "test " : (b0 == 0x09 || b0 == 0x0b ? "or " :
+                           (b0 == 0x21 || b0 == 0x23 ? "and " : "xor ")))))) +
+            _gpr_name(dst) + ", " + _gpr_name(is_rm_dest_symbolic ? reg_id : rm_id)
+         }
+         next = pc + 2
+      } else {
+         def reg32 = int(regv) & 0xffffffff
+         def rm32 = int(rmv) & 0xffffffff
+         def is_rm_dest = b0 == 0x89 || b0 == 0x01 || b0 == 0x11 || b0 == 0x09 || b0 == 0x21 || b0 == 0x29 || b0 == 0x19 || b0 == 0x31 || b0 == 0x39
+         def left = is_rm_dest ? rm32 : reg32
+         def right = is_rm_dest ? reg32 : rm32
+         if b0 == 0x89 || b0 == 0x8b {
+            out = _gpr_write(out, b0 == 0x89 ? rm_id : reg_id, b0 == 0x89 ? reg32 : rm32)
+            desc = "mov " + _gpr_name(b0 == 0x89 ? rm_id : reg_id) + ", " + _gpr_name(b0 == 0x89 ? reg_id : rm_id)
+         } elif b0 == 0x01 || b0 == 0x03 {
+            def value = (left + right) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_arith_flags(out, "add", left, right, value, 32)
+            desc = "add " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x11 || b0 == 0x13 {
+            def carry_in = out.get("flags", dict()).get("cf", false)
+            def value = (left + right + (carry_in ? 1 : 0)) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_carry_arith_flags(out, "adc", left, right, value, 32, carry_in)
+            desc = "adc " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x29 || b0 == 0x2b {
+            def value = (left - right) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+            desc = "sub " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x19 || b0 == 0x1b {
+            def borrow = out.get("flags", dict()).get("cf", false)
+            def value = (left - right - (borrow ? 1 : 0)) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_carry_arith_flags(out, "sbb", left, right, value, 32, borrow)
+            desc = "sbb " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x09 || b0 == 0x0b {
+            def value = (left | right) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_logic_flags(out, value, 32)
+            desc = "or " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x21 || b0 == 0x23 {
+            def value = (left & right) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_logic_flags(out, value, 32)
+            desc = "and " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x31 || b0 == 0x33 {
+            def value = (left ^ right) & 0xffffffff
+            out = _gpr_write(out, is_rm_dest ? rm_id : reg_id, value)
+            out = _set_x86_logic_flags(out, value, 32)
+            desc = "xor " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } elif b0 == 0x39 || b0 == 0x3b {
+            def value = (left - right) & 0xffffffff
+            out = _set_x86_arith_flags(out, "sub", left, right, value, 32)
+            out = _set_zf_cmp(out, value == 0, "cmp " + _gpr_name(is_rm_dest ? rm_id : reg_id))
+            desc = "cmp " + _gpr_name(is_rm_dest ? rm_id : reg_id) + ", " + _gpr_name(is_rm_dest ? reg_id : rm_id)
+         } else {
+            def value = reg32 & rm32
+            out = _set_x86_logic_flags(out, value, 32)
+            out = _set_zf_cmp(out, value == 0, "test " + _gpr_name(reg_id))
+            desc = "test " + _gpr_name(reg_id) + ", " + _gpr_name(rm_id)
+         }
+         next = pc + 2
+      }
    } elif b0 == 0x31 && _byte_at(blob, off + 1) == 0xc0 {
       next = pc + 2
       out = state_set_reg(out, "rax", 0)
       out = state_set_reg(out, "eax", 0)
       out = _set_zf(out, true)
       desc = "xor eax, eax"
-   } elif b0 == 0xff && _byte_at(blob, off + 1) == 0xc0 {
+   } elif int(st.get("arch",dict()).get("bits",64)) == 32 && b0 >= 0x40 && b0 <= 0x4f {
+      def inc=b0 < 0x48
+      def reg_id=b0 & 7
+      def before=int(_gpr_value(out,reg_id))&0xffffffff
+      def value=inc?(before+1)&0xffffffff:(before-1)&0xffffffff
+      def saved_cf=out.get("flags",dict()).get("cf",false)
+      out=_gpr_write(out,reg_id,value)
+      mut flags=out.get("flags",dict())
+      flags=flags.set("zf",value==0).set("sf",(value&0x80000000)!=0)
+      .set("pf",_even_parity8(value))
+      .set("of",inc?(before==0x7fffffff):(before==0x80000000))
+      .set("af",inc?((before&15)==15):((before&15)==0))
+      .set("cf",saved_cf)
+      out=out.set("flags",flags)
+      desc=(inc?"inc ":"dec ")+_gpr_name(reg_id)
+   } elif b0 == 0xff && _byte_at(blob, off + 1) >= 0 &&
+   ((_byte_at(blob, off + 1) >> 6) & 3) == 3 &&
+   (((_byte_at(blob, off + 1) >> 3) & 7) == 0 || ((_byte_at(blob, off + 1) >> 3) & 7) == 1) {
       next = pc + 2
-      def v = int(state_get_reg(out, "rax", state_get_reg(out, "eax", 0))) + 1
-      out = state_set_reg(out, "rax", v)
-      out = state_set_reg(out, "eax", v & 0xffffffff)
-      out = _set_zf(out, (v & 0xffffffff) == 0)
-      desc = "inc eax"
-   } elif b0 == 0x83 && _byte_at(blob, off + 1) == 0xf8 && _byte_at(blob, off + 2) >= 0 {
+      def modrm = _byte_at(blob, off + 1)
+      def inc = ((modrm >> 3) & 7) == 0
+      def reg_id = modrm & 7
+      def before = int(_gpr_value(out, reg_id)) & 0xffffffff
+      def v = inc ? (before + 1) & 0xffffffff : (before - 1) & 0xffffffff
+      def saved_cf = out.get("flags", dict()).get("cf", false)
+      out = _gpr_write(out, reg_id, v)
+      def inc_flags = out.get("flags", dict())
+      def sign_bit = 0x80000000
+      def overflow = inc ? (before == 0x7fffffff) : (before == 0x80000000)
+      def auxiliary = inc ? ((before & 15) == 15) : ((before & 15) == 0)
+      inc_flags = inc_flags.set("zf", v == 0).set("sf", (v & sign_bit) != 0)
+      .set("pf", _even_parity8(v)).set("of", overflow).set("af", auxiliary)
+      .set("cf", saved_cf)
+      out = out.set("flags", inc_flags)
+      desc = (inc ? "inc " : "dec ") + _gpr_name(reg_id)
+   } elif ((b0 == 0xc1 || b0 == 0xd1 || b0 == 0xd3) ||
+      (b0 == 0x48 && int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+         (_byte_at(blob, off + 1) == 0xc1 || _byte_at(blob, off + 1) == 0xd1 || _byte_at(blob, off + 1) == 0xd3))) {
+      def rex_w = b0 == 0x48
+      def opcode_off = rex_w ? off + 1 : off
+      def op = _byte_at(blob, opcode_off)
+      def modrm_off = opcode_off + 1
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      def ext = (modrm >> 3) & 7
+      if ext != 0 && ext != 1 && ext != 4 && ext != 5 && ext != 7 {
+         return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+      }
+      def mode = (modrm >> 6) & 3
+      def reg_id = modrm & 7
+      def bits = rex_w ? 64 : 32
+      def width = bits / 8
+      mut addr = 0
+      mut any operand = 0
+      mut instruction_len = 0
+      if mode == 3 {
+         def raw = _gpr_value(out, reg_id, rex_w)
+         if !_x86_is_concrete_integer(raw) { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         operand = rex_w ? raw : int(raw)
+         instruction_len = (modrm_off - off) + 1 + (op == 0xc1 ? 1 : 0)
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         def rip_relative = int(st.get("arch", dict()).get("bits", 64)) == 64 && mode == 0 && (modrm & 7) == 5
+         addr = int(ea.get("addr", 0)) + (rip_relative && op == 0xc1 ? 1 : 0)
+         instruction_len = int(ea.get("length", 0)) + (op == 0xc1 ? 1 : 0)
+         if !_state_memory_has_permission(out,addr,width,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if !_state_memory_has_permission(out,addr,width,UC_PROT_WRITE) {
+            return st.set("step_ok",false).set("step_reason","native_write_protection")
+         }
+         if !_mem_range_has_bytes(out, addr, width) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+         operand = rex_w ? _mem_read_i64(out, addr, 0) : _mem_read_i32(out, addr, 0)
+      }
+      if op == 0xc1 && _byte_at(blob, off + instruction_len - 1) < 0 {
+         return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+      }
+      def count_mask = rex_w ? 63 : 31
+      def raw_count = op == 0xd1 ? 1 : (op == 0xd3 ? int(_gpr_value(out, 1, false)) & 255 : _byte_at(blob, off + instruction_len - 1))
+      mut int count = int(raw_count) & count_mask
+      def is_rotate = ext == 0 || ext == 1
+      if is_rotate { count = count % bits }
+      if count > 0 {
+         def word = rex_w ? operand : int(operand) & 0xffffffff
+         mut any result = 0
+         mut carry = false
+         mut overflow = false
+         if ext == 0 {
+            result = rex_w ? _x86_rol64(word, count) :
+            ((int(word) << count) | ((int(word) & 0xffffffff) >> (bits - count))) & 0xffffffff
+            carry = rex_w ? _x86_u64_bit(result, 0) : (int(result) & 1) != 0
+            def result_sign = rex_w ? _x86_u64_bit(result, 63) : (int(result) & 0x80000000) != 0
+            overflow = result_sign != carry
+         } elif ext == 1 {
+            result = rex_w ? _x86_ror64(word, count) :
+            ((int(word) >> count) | ((int(word) & 0xffffffff) << (bits - count))) & 0xffffffff
+            carry = rex_w ? _x86_u64_bit(result, 63) : (int(result) & 0x80000000) != 0
+            def msb = rex_w ? _x86_u64_bit(result, 63) : (int(result) & 0x80000000) != 0
+            def next_msb = rex_w ? _x86_u64_bit(result, 62) : (int(result) & 0x40000000) != 0
+            overflow = msb != next_msb
+         } elif ext == 4 {
+            carry = rex_w ? _x86_u64_bit(word, bits - count) : ((int(word) >> (bits - count)) & 1) != 0
+            result = rex_w ? _x86_shl64(word, count) : (int(word) << count) & 0xffffffff
+            def result_sign = rex_w ? _x86_u64_bit(result, 63) : (int(result) & 0x80000000) != 0
+            overflow = result_sign != carry
+         } elif ext == 5 {
+            carry = rex_w ? _x86_u64_bit(word, count - 1) : ((int(word) >> (count - 1)) & 1) != 0
+            result = rex_w ? _x86_lshr64(word, count) : (int(word) >> count) & 0xffffffff
+            overflow = rex_w ? _x86_u64_bit(word, 63) : (int(word) & (1 << (bits - 1))) != 0
+         } else {
+            carry = rex_w ? _x86_u64_bit(word, count - 1) : ((int(word) >> (count - 1)) & 1) != 0
+            def signed_word = (int(word) & 0x80000000) != 0 ? int(word) - 0x100000000 : int(word)
+            def shifted = signed_word >> count
+            result = rex_w ? _x86_sar64(word, count) : int(shifted) & 0xffffffff
+            overflow = false
+         }
+         if mode == 3 {
+            out = _gpr_write(out, reg_id, result, rex_w)
+         } else {
+            out = rex_w ? _mem_write_i64(out, addr, result) : _mem_write_i32(out, addr, result)
+         }
+         if is_rotate {
+            mut rotate_flags = out.get("flags", dict())
+            rotate_flags = rotate_flags.set("cf", carry)
+            if count == 1 { rotate_flags = rotate_flags.set("of", overflow) }
+            out = out.set("flags", rotate_flags)
+         } else {
+            out = _set_x86_shift_flags(out, result, bits, carry, count, overflow)
+         }
+         desc = (ext == 0 ? "rol " : (ext == 1 ? "ror " : (ext == 4 ? "shl " : (ext == 5 ? "shr " : "sar ")))) +
+         (mode == 3 ? _gpr_name(reg_id, rex_w) : "[" + to_hex(addr, 0) + "]") + ", " + to_str(count)
+      }
+      next = pc + instruction_len
+   } elif b0 == 0x48 && (_byte_at(blob, off + 1) == 0x83 || _byte_at(blob, off + 1) == 0x81) &&
+   _byte_at(blob, off + 2) >= 0 && ((_byte_at(blob, off + 2) >> 6) & 3) == 3 &&
+   ((_byte_at(blob, off + 1) == 0x83 && _byte_at(blob, off + 3) >= 0) ||
+      (_byte_at(blob, off + 1) == 0x81 && _byte_at(blob, off + 6) >= 0)) {
+      def op = _byte_at(blob, off + 1)
+      def modrm = _byte_at(blob, off + 2)
+      def ext = (modrm >> 3) & 7
+      def reg_id = modrm & 7
+      def imm_raw = op == 0x83 ? _i8(_byte_at(blob, off + 3)) : _u32le_any(blob, off + 3)
+      def imm = op == 0x81 && imm_raw >= 0x80000000 ? imm_raw - 0x100000000 : imm_raw
+      def operand = _gpr_value(out, reg_id, true)
+      if !_x86_is_concrete_integer(operand) && !_is_ast(operand) {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+      }
+      if _is_ast(operand) {
+         if ext != 0 && ext != 1 && ext != 4 && ext != 5 && ext != 6 && ext != 7 {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def lhs = operand
+         def rhs = smt.bv_u64(ctx, imm, 64)
+         mut any result_ast = 0
+         if ext == 0 { result_ast = smt.bvadd(ctx, lhs, rhs) }
+         elif ext == 1 { result_ast = smt.bvor(ctx, lhs, rhs) }
+         elif ext == 4 { result_ast = smt.bvand(ctx, lhs, rhs) }
+         elif ext == 5 || ext == 7 { result_ast = smt.bvsub(ctx, lhs, rhs) }
+         else { result_ast = smt.bvxor(ctx, lhs, rhs) }
+         if ext != 7 { out = _gpr_write(out, reg_id, result_ast, true) }
+         def flag_operation = ext == 0 ? "add" : (ext == 5 || ext == 7 ? "sub" : "logic")
+         out = _x86_symbolic_status_flags(out, sol, flag_operation, lhs, rhs, result_ast, 64)
+         desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                  (ext == 5 ? "sub " : (ext == 6 ? "xor " : "cmp "))))) +
+         _gpr_name(reg_id, true) + ", " + to_str(imm)
+      } else {
+         def lhs = int(operand)
+         if ext == 0 || ext == 1 || ext == 4 || ext == 5 || ext == 6 {
+            def value = ext == 0 ? lhs + imm : (ext == 5 ? lhs - imm :
+               (ext == 6 ? lhs ^ imm : (ext == 1 ? lhs | imm : lhs & imm)))
+            out = _gpr_write(out, reg_id, value, true)
+            out = ext == 0 || ext == 5 ?
+            _set_x86_arith_flags64(out, ext == 0 ? "add" : "sub", lhs, imm, value)
+            : _set_x86_logic_flags64(out, value)
+            desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                     (ext == 5 ? "sub " : "xor ")))) + _gpr_name(reg_id, true) + ", " + to_str(imm)
+         } elif ext == 7 {
+            out = _set_x86_arith_flags64(out, "sub", lhs, imm, lhs - imm)
+            out = _set_zf_cmp(out, lhs == imm, "cmp " + _gpr_name(reg_id, true))
+            desc = "cmp " + _gpr_name(reg_id, true) + ", " + to_str(imm)
+         } else {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+      }
+      next = pc + (op == 0x83 ? 4 : 7)
+   } elif b0 == 0x48 && _byte_at(blob, off + 1) == 0xf7 && _byte_at(blob, off + 2) >= 0 {
+      def modrm = _byte_at(blob, off + 2)
+      def ext = (modrm >> 3) & 7
+      def is_test = ext == 0
+      def is_not = ext == 2
+      def is_neg = ext == 3
+      def is_mul = ext == 4 || ext == 5
+      def is_div = ext == 6 || ext == 7
+      if !is_test && !is_not && !is_neg && !is_mul && !is_div {
+         return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+      }
+      def mode = (modrm >> 6) & 3
+      mut operand = 0
+      mut addr = 0
+      mut length = 3
+      if mode == 3 {
+         def raw = _gpr_value(out, modrm & 7, true)
+         if !_x86_is_concrete_integer(raw) { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         operand = int(raw)
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, off + 2, pc)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         addr = int(ea.get("addr", 0))
+         length = int(ea.get("length", 0))
+         if !_state_memory_has_permission(out,addr,8,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if (is_not || is_neg) && !_state_memory_has_permission(out,addr,8,UC_PROT_WRITE) {
+            return st.set("step_ok",false).set("step_reason","native_write_protection")
+         }
+         if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+         operand = _mem_read_i64(out, addr, -1)
+      }
+      def imm = is_test ? _i32le(blob, off + length) : 0
+      if is_test && _byte_at(blob, off + length + 3) < 0 {
+         return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+      }
+      if is_mul {
+         def multiplied=_x86_multiply(out,operand,ext==5,64)
+         if !multiplied.get("ok",false) {
+            return st.set("step_ok",false).set("step_reason",to_str(multiplied.get("reason","native_symbolic_instruction_unsupported")))
+         }
+         out=multiplied.get("state",out)
+         desc=(ext==4 ? "mul " : "imul ")+
+         (mode==3 ? _gpr_name(modrm&7,true) : "qword ["+to_hex(addr,0)+"]")
+      } elif is_div {
+         def divided=_x86_divide(out,operand,ext==7,64)
+         if !divided.get("ok",false) {
+            return st.set("step_ok",false).set("step_reason",to_str(divided.get("reason","x86_divide_error")))
+         }
+         out=divided.get("state",out)
+         desc=(ext==6 ? "div " : "idiv ")+
+         (mode==3 ? _gpr_name(modrm&7,true) : "qword ["+to_hex(addr,0)+"]")
+      } elif is_test {
+         def result = operand & imm
+         out = _set_x86_logic_flags64(out, result)
+         length += 4
+         desc = "test " + (mode == 3 ? _gpr_name(modrm & 7, true) : "qword [" + to_hex(addr, 0) + "]") + ", " + to_str(imm)
+      } elif is_not {
+         def result = ~operand
+         if mode == 3 { out = _gpr_write(out, modrm & 7, result, true) }
+         else { out = _mem_write_i64(out, addr, result) }
+         desc = "not " + (mode == 3 ? _gpr_name(modrm & 7, true) : "qword [" + to_hex(addr, 0) + "]")
+      } else {
+         def result = 0 - operand
+         if mode == 3 { out = _gpr_write(out, modrm & 7, result, true) }
+         else { out = _mem_write_i64(out, addr, result) }
+         out = _set_x86_arith_flags64(out, "sub", 0, operand, result)
+         desc = "neg " + (mode == 3 ? _gpr_name(modrm & 7, true) : "qword [" + to_hex(addr, 0) + "]")
+      }
+      next = pc + length
+   } elif b0 == 0xf7 && _byte_at(blob, off + 1) >= 0 {
+      def modrm = _byte_at(blob, off + 1)
+      def ext = (modrm >> 3) & 7
+      def is_test = ext == 0
+      def is_not = ext == 2
+      def is_neg = ext == 3
+      def is_mul = ext == 4 || ext == 5
+      def is_div = ext == 6 || ext == 7
+      if !is_test && !is_not && !is_neg && !is_mul && !is_div {
+         return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+      }
+      def mode = (modrm >> 6) & 3
+      mut operand = 0
+      mut addr = 0
+      mut length = 2
+      if mode == 3 {
+         def reg_id = modrm & 7
+         def raw = _gpr_value(out, reg_id)
+         if !_x86_is_concrete_integer(raw) { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         operand = int(raw) & 0xffffffff
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, off + 1, pc)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         addr = int(ea.get("addr", 0))
+         length = int(ea.get("length", 0))
+         if !_state_memory_has_permission(out,addr,4,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if (is_not || is_neg) && !_state_memory_has_permission(out,addr,4,UC_PROT_WRITE) {
+            return st.set("step_ok",false).set("step_reason","native_write_protection")
+         }
+         if !_mem_has_byte(out, addr) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+         operand = _mem_read_i32(out, addr, -1) & 0xffffffff
+      }
+      def imm = is_test ? _u32le_any(blob, off + length) & 0xffffffff : 0
+      if is_test && _byte_at(blob, off + length + 3) < 0 {
+         return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+      }
+      if is_mul {
+         def multiplied=_x86_multiply(out,operand,ext==5,32)
+         if !multiplied.get("ok",false) {
+            return st.set("step_ok",false).set("step_reason",to_str(multiplied.get("reason","native_symbolic_instruction_unsupported")))
+         }
+         out=multiplied.get("state",out)
+         desc=(ext==4 ? "mul " : "imul ")+
+         (mode==3 ? _gpr_name(modrm&7) : "dword ["+to_hex(addr,0)+"]")
+      } elif is_div {
+         def divided=_x86_divide(out,operand,ext==7,32)
+         if !divided.get("ok",false) {
+            return st.set("step_ok",false).set("step_reason",to_str(divided.get("reason","x86_divide_error")))
+         }
+         out=divided.get("state",out)
+         desc=(ext==6 ? "div " : "idiv ")+
+         (mode==3 ? _gpr_name(modrm&7) : "dword ["+to_hex(addr,0)+"]")
+      } elif is_test {
+         def result = operand & imm
+         out = _set_x86_logic_flags(out, result, 32)
+         length += 4
+         desc = "test " + (mode == 3 ? _gpr_name(modrm & 7) : "dword [" + to_hex(addr, 0) + "]") + ", " + to_str(imm)
+      } elif is_not {
+         def result = (~operand) & 0xffffffff
+         if mode == 3 { out = _gpr_write(out, modrm & 7, result) }
+         else { out = _mem_write_i32(out, addr, result) }
+         desc = "not " + (mode == 3 ? _gpr_name(modrm & 7) : "dword [" + to_hex(addr, 0) + "]")
+      } else {
+         def result = (0 - operand) & 0xffffffff
+         if mode == 3 { out = _gpr_write(out, modrm & 7, result) }
+         else { out = _mem_write_i32(out, addr, result) }
+         out = _set_x86_arith_flags(out, "sub", 0, operand, result, 32)
+         desc = "neg " + (mode == 3 ? _gpr_name(modrm & 7) : "dword [" + to_hex(addr, 0) + "]")
+      }
+      next = pc + length
+   } elif b0 == 0x81 && _byte_at(blob, off + 1) >= 0 && ((_byte_at(blob, off + 1) >> 6) & 3) == 3 &&
+   _byte_at(blob, off + 5) >= 0 {
+      next = pc + 6
+      def modrm = _byte_at(blob, off + 1)
+      def ext = (modrm >> 3) & 7
+      def reg_id = modrm & 7
+      def imm = _u32le_any(blob, off + 2) & 0xffffffff
+      def operand = _gpr_value(out, reg_id)
+      if !_x86_is_concrete_integer(operand) && !_is_ast(operand) {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+      }
+      if _is_ast(operand) {
+         if ext != 0 && ext != 1 && ext != 4 && ext != 5 && ext != 6 && ext != 7 {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def lhs = operand
+         def rhs = smt.bv_u64(ctx, imm, 32)
+         mut any result_ast = 0
+         if ext == 0 { result_ast = smt.bvadd(ctx, lhs, rhs) }
+         elif ext == 1 { result_ast = smt.bvor(ctx, lhs, rhs) }
+         elif ext == 4 { result_ast = smt.bvand(ctx, lhs, rhs) }
+         elif ext == 5 || ext == 7 { result_ast = smt.bvsub(ctx, lhs, rhs) }
+         else { result_ast = smt.bvxor(ctx, lhs, rhs) }
+         if ext != 7 { out = _gpr_write(out, reg_id, result_ast) }
+         def flag_operation = ext == 0 ? "add" : (ext == 5 || ext == 7 ? "sub" : "logic")
+         out = _x86_symbolic_status_flags(out, sol, flag_operation, lhs, rhs, result_ast, 32)
+         desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                  (ext == 5 ? "sub " : (ext == 6 ? "xor " : "cmp "))))) +
+         _gpr_name(reg_id) + ", " + to_str(imm)
+      } else {
+         def lhs = int(operand) & 0xffffffff
+         if ext == 0 || ext == 1 || ext == 4 || ext == 5 || ext == 6 {
+            def value = ext == 0 ? (lhs + imm) & 0xffffffff : (ext == 5 ? (lhs - imm) & 0xffffffff :
+               (ext == 6 ? (lhs ^ imm) & 0xffffffff : (ext == 1 ? (lhs | imm) & 0xffffffff : (lhs & imm) & 0xffffffff)))
+            out = _gpr_write(out, reg_id, value)
+            out = ext == 0 || ext == 5 ?
+            _set_x86_arith_flags(out, ext == 0 ? "add" : "sub", lhs, imm, value, 32)
+            : _set_x86_logic_flags(out, value, 32)
+            desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                     (ext == 5 ? "sub " : "xor ")))) + _gpr_name(reg_id) + ", " + to_str(imm)
+         } elif ext == 7 {
+            def diff = (lhs - imm) & 0xffffffff
+            out = _set_x86_arith_flags(out, "sub", lhs, imm, diff, 32)
+            out = _set_zf_cmp(out, diff == 0, "cmp " + _gpr_name(reg_id) + " == " + to_str(imm))
+            desc = "cmp " + _gpr_name(reg_id) + ", " + to_str(imm)
+         } else {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+      }
+   } elif b0 == 0x83 && _byte_at(blob, off + 1) >= 0 && ((_byte_at(blob, off + 1) >> 6) & 3) == 3 && _byte_at(blob, off + 2) >= 0 {
       next = pc + 3
       def imm = _i8(_byte_at(blob, off + 2))
-      def eaxv = state_get_reg(out, "eax", state_get_reg(out, "rax", 0))
-      if _is_ast(eaxv) {
-         def sol = state_solver(out)
-         out = _set_zf_ast(out, smt.mk_eq(sol.get("ctx", 0), eaxv, smt.bv_u32(sol.get("ctx", 0), imm & 0xffffffff)), "eax == " + to_str(imm))
-      } else {
-         def eax = int(eaxv) & 0xffffffff
-         out = _set_zf_cmp(out, eax == (imm & 0xffffffff), "eax == " + to_str(imm))
+      def modrm = _byte_at(blob, off + 1)
+      def ext = (modrm >> 3) & 7
+      def reg_id = modrm & 7
+      def operand = _gpr_value(out, reg_id)
+      if !_x86_is_concrete_integer(operand) && !_is_ast(operand) {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
       }
-      desc = "cmp eax, " + to_str(imm)
-   } elif b0 == 0x0f && (_byte_at(blob, off + 1) == 0xb6 || _byte_at(blob, off + 1) == 0xbe) && _base_reg_for_byte_mem(_byte_at(blob, off + 2)).len > 0 {
-      def modrm = _byte_at(blob, off + 2)
-      def has_disp = _byte_mem_has_disp(modrm)
-      if !has_disp || _byte_at(blob, off + 3) >= 0 {
-         next = pc + (has_disp ? 4 : 3)
-         def disp = has_disp ? _i8(_byte_at(blob, off + 3)) : 0
-         def mem_base = _base_reg_for_byte_mem(modrm)
-         def ptr = _byte_mem_ptr(out, modrm, disp)
-         def bv = mem_read(out, ptr, 0)
-         def signed = _byte_at(blob, off + 1) == 0xbe
-         out = _set_eax_from_byte(out, bv, signed)
-         desc = (signed ? "movsx" : "movzx") + " eax, " + _describe_byte_mem(mem_base, disp)
+      if _is_ast(operand) {
+         if ext != 0 && ext != 1 && ext != 4 && ext != 5 && ext != 6 && ext != 7 {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def lhs = operand
+         def rhs = smt.bv_u64(ctx, imm, 32)
+         mut any result_ast = 0
+         if ext == 0 { result_ast = smt.bvadd(ctx, lhs, rhs) }
+         elif ext == 1 { result_ast = smt.bvor(ctx, lhs, rhs) }
+         elif ext == 4 { result_ast = smt.bvand(ctx, lhs, rhs) }
+         elif ext == 5 || ext == 7 { result_ast = smt.bvsub(ctx, lhs, rhs) }
+         else { result_ast = smt.bvxor(ctx, lhs, rhs) }
+         if ext != 7 { out = _gpr_write(out, reg_id, result_ast) }
+         def flag_operation = ext == 0 ? "add" : (ext == 5 || ext == 7 ? "sub" : "logic")
+         out = _x86_symbolic_status_flags(out, sol, flag_operation, lhs, rhs, result_ast, 32)
+         desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                  (ext == 5 ? "sub " : (ext == 6 ? "xor " : "cmp "))))) +
+         _gpr_name(reg_id) + ", " + to_str(imm)
+      } else {
+         def lhs = int(operand) & 0xffffffff
+         def rhs = imm & 0xffffffff
+         if ext == 0 || ext == 1 || ext == 4 || ext == 5 || ext == 6 {
+            def value = ext == 0 ? (lhs + rhs) & 0xffffffff : (ext == 5 ? (lhs - rhs) & 0xffffffff :
+               (ext == 6 ? (lhs ^ rhs) & 0xffffffff : (ext == 1 ? (lhs | rhs) & 0xffffffff : (lhs & rhs) & 0xffffffff)))
+            out = _gpr_write(out, reg_id, value)
+            out = ext == 0 || ext == 5 ?
+            _set_x86_arith_flags(out, ext == 0 ? "add" : "sub", lhs, rhs, value, 32)
+            : _set_x86_logic_flags(out, value, 32)
+            desc = (ext == 0 ? "add " : (ext == 1 ? "or " : (ext == 4 ? "and " :
+                     (ext == 5 ? "sub " : "xor ")))) + _gpr_name(reg_id) + ", " + to_str(imm)
+         } elif ext == 7 {
+            def diff = (lhs - rhs) & 0xffffffff
+            out = _set_x86_arith_flags(out, "sub", lhs, rhs, diff, 32)
+            out = _set_zf_cmp(out, diff == 0, "cmp " + _gpr_name(reg_id) + " == " + to_str(imm))
+            desc = "cmp " + _gpr_name(reg_id) + ", " + to_str(imm)
+         } else {
+            return st.set("step_ok", false).set("step_reason", "native_unsupported_group_opcode")
+         }
+      }
+   } elif ((b0 == 0x0f && _byte_at(blob, off + 1) == 0xaf) ||
+      (b0 == 0x48 && int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+         _byte_at(blob, off + 1) == 0x0f && _byte_at(blob, off + 2) == 0xaf)) {
+      def rex_w = b0 == 0x48
+      def opcode_off = rex_w ? off + 2 : off + 1
+      def modrm_off = opcode_off + 1
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      def mode = (modrm >> 6) & 3
+      def dst_id = (modrm >> 3) & 7
+      def src_id = modrm & 7
+      def bits = rex_w ? 64 : 32
+      mut any source_raw = 0
+      mut int instruction_len = 0
+      mut int memory_addr = 0
+      if mode == 3 {
+         source_raw = _gpr_value(out, src_id, rex_w)
+         instruction_len = (modrm_off - off) + 1
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         memory_addr = int(ea.get("addr", 0))
+         instruction_len = int(ea.get("length", 0))
+         def width = bits / 8
+         if !_state_memory_has_permission(out,memory_addr,width,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if !_mem_range_has_bytes(out, memory_addr, width) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+         source_raw = rex_w ? _mem_read_i64(out, memory_addr, 0) : _mem_read_i32(out, memory_addr, 0)
+      }
+      def dest_raw = _gpr_value(out, dst_id, rex_w)
+      if !_x86_is_concrete_integer(dest_raw) || !_x86_is_concrete_integer(source_raw) {
+         if mode != 3 { return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported") }
+         def sol = state_solver(out)
+         def ctx = sol.get("ctx", 0)
+         def left = _is_ast(dest_raw) ? dest_raw : smt.bv_u64(ctx, dest_raw, bits)
+         def right = _is_ast(source_raw) ? source_raw : smt.bv_u64(ctx, source_raw, bits)
+         def full_left = smt.bvsext(ctx, left, bits)
+         def full_right = smt.bvsext(ctx, right, bits)
+         def full_product = smt.bvmul(ctx, full_left, full_right)
+         def low_product = smt.bv_extract(ctx, bits - 1, 0, full_product)
+         def signed_low = smt.bvsext(ctx, low_product, bits)
+         def overflow = smt.mk_not(ctx, smt.mk_eq(ctx, full_product, signed_low))
+         out = _gpr_write(out, dst_id, low_product, rex_w)
+         mut symbolic_flags = out.get("flags", dict())
+         symbolic_flags = symbolic_flags.set("cf", overflow).set("of", overflow).set("zf", "unknown").set("sf", "unknown").set("pf", "unknown")
+         mut symbolic_flag_ast = out.get("flag_ast", dict())
+         symbolic_flag_ast = symbolic_flag_ast.set("cf", overflow).set("of", overflow).set("zf", "unknown")
+         out = out.set("flags", symbolic_flags).set("flag_ast", symbolic_flag_ast)
+         out = out.set("flag_expr", out.get("flag_expr", dict()).set("zf", "undefined after imul"))
+         desc = "imul " + _gpr_name(dst_id, rex_w) + ", " + _gpr_name(src_id, rex_w)
+         next = pc + instruction_len
+      } else {
+         mut any result = 0
+         mut overflow = false
+         if rex_w {
+            def lhs = _x86_signed64_big(dest_raw)
+            def rhs = _x86_signed64_big(source_raw)
+            def product = big.bigint_mul(lhs, rhs)
+            def min_signed = big.bigint_neg(_X86_U64_SIGN)
+            def max_signed = big.bigint_sub(_X86_U64_SIGN, big.bigint_from_int(1))
+            overflow = big.bigint_lt(product, min_signed) || big.bigint_gt(product, max_signed)
+            result = _x86_s64_value(big.bigint_and(product, _X86_U64_MASK))
+         } else {
+            mut int lhs = int(dest_raw) & 0xffffffff
+            mut int rhs = int(source_raw) & 0xffffffff
+            if (lhs & 0x80000000) != 0 { lhs -= 0x100000000 }
+            if (rhs & 0x80000000) != 0 { rhs -= 0x100000000 }
+            def product = big.bigint_mul(big.bigint_from_int(lhs), big.bigint_from_int(rhs))
+            def min_signed = big.bigint_from_int(-2147483648)
+            def max_signed = big.bigint_from_int(2147483647)
+            overflow = big.bigint_lt(product, min_signed) || big.bigint_gt(product, max_signed)
+            def low = big.bigint_and(product, big.bigint_from_str("4294967295"))
+            result = big.bigint_to_int(low)
+         }
+         out = _gpr_write(out, dst_id, result, rex_w)
+         mut flags = out.get("flags", dict())
+         flags = flags.set("cf", overflow).set("of", overflow)
+         out = out.set("flags", flags)
+         desc = "imul " + _gpr_name(dst_id, rex_w) + ", " +
+         (mode == 3 ? _gpr_name(src_id, rex_w) : "[" + to_hex(memory_addr, 0) + "]")
+         next = pc + instruction_len
+      }
+   } elif ((b0 == 0x0f && (_byte_at(blob, off + 1) == 0xb6 || _byte_at(blob, off + 1) == 0xb7 ||
+            _byte_at(blob, off + 1) == 0xbe || _byte_at(blob, off + 1) == 0xbf)) ||
+      (b0 == 0x48 && int(st.get("arch", dict()).get("bits", 64)) == 64 &&
+         _byte_at(blob, off + 1) == 0x0f && (_byte_at(blob, off + 2) == 0xb6 || _byte_at(blob, off + 2) == 0xb7 ||
+            _byte_at(blob, off + 2) == 0xbe || _byte_at(blob, off + 2) == 0xbf))) {
+      def rex_w = b0 == 0x48
+      def opcode_off = rex_w ? off + 2 : off + 1
+      def opcode = _byte_at(blob, opcode_off)
+      def modrm_off = opcode_off + 1
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      def mode = (modrm >> 6) & 3
+      def dst_id = (modrm >> 3) & 7
+      def src_id = modrm & 7
+      def source_bits = opcode == 0xb6 || opcode == 0xbe ? 8 : 16
+      def is_signed = opcode == 0xbe || opcode == 0xbf
+      mut any source = -1
+      mut operand_desc = ""
+      mut instruction_len = 0
+      if mode == 3 {
+         if source_bits == 8 {
+            source = _x86_byte_reg_bv(out, src_id, rex_w)
+         } else {
+            source = _x86_word_reg_bv(out, src_id)
+         }
+         if !_is_ast(source) && !_x86_is_concrete_integer(source) {
+            return st.set("step_ok", false).set("step_reason", "native_symbolic_instruction_unsupported")
+         }
+         operand_desc = _gpr_name(src_id)
+         instruction_len = (modrm_off - off) + 1
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc)
+         if !ea.get("ok", false) { return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand")) }
+         def addr = int(ea.get("addr", 0))
+         def read_width = source_bits / 8
+         if !_state_memory_has_permission(out,addr,read_width,UC_PROT_READ) {
+            return st.set("step_ok",false).set("step_reason","native_read_protection")
+         }
+         if _mem_has_symbolic_bv(out, addr, source_bits) {
+            source = _mem_read_bv(out, addr, source_bits)
+            if !_is_ast(source) { return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported") }
+         } else {
+            source = source_bits == 8 ? mem_read(out, addr, -1) : _mem_read_i16(out, addr, -1)
+            if !is_int(source) { return st.set("step_ok", false).set("step_reason", "native_unmapped_memory") }
+         }
+         operand_desc = source_bits == 8 ? "byte [" + to_hex(addr, 0) + "]" : "word [" + to_hex(addr, 0) + "]"
+         instruction_len = int(ea.get("length", 0))
+      }
+      def wide_dst = rex_w
+      def target_bits = wide_dst ? 64 : 32
+      if _is_ast(source) {
+         def ctx = state_solver(out).get("ctx", 0)
+         def extended = is_signed ? smt.bvsext(ctx, source, target_bits - source_bits) :
+         smt.bvzext(ctx, source, target_bits - source_bits)
+         out = _gpr_write(out, dst_id, extended, wide_dst)
+         desc = (is_signed ? "movsx " : "movzx ") + _gpr_name(dst_id, wide_dst) + ", " + operand_desc
+         next = pc + instruction_len
+      } else {
+         mut value = int(source) & (source_bits == 8 ? 255 : 0xffff)
+         if is_signed && (value & (1 << (source_bits - 1))) != 0 { value -= 1 << source_bits }
+         out = _gpr_write(out, dst_id, value, wide_dst)
+         desc = (is_signed ? "movsx " : "movzx ") + _gpr_name(dst_id, wide_dst) + ", " + operand_desc
+         next = pc + instruction_len
       }
    } elif (b0 == 0x34 || b0 == 0x04 || b0 == 0x2c) && _byte_at(blob, off + 1) >= 0 {
       next = pc + 2
@@ -5544,16 +10347,179 @@ fn _x86_lite_step(dict st) dict {
       next = pc + 2
       out = _apply_eax_zero_check(out)
       desc = "test eax, eax"
-   } elif b0 == 0xc6 && _base_reg_for_byte_mem(_byte_at(blob, off + 1)).len > 0 && _byte_at(blob, off + 2) >= 0 {
-      def modrm = _byte_at(blob, off + 1)
-      def has_disp = _byte_mem_has_disp(modrm)
-      next = pc + (has_disp ? 4 : 3)
-      def disp = has_disp ? _i8(_byte_at(blob, off + 2)) : 0
-      def imm8 = _byte_at(blob, off + (has_disp ? 3 : 2)) & 255
-      def mem_base = _base_reg_for_byte_mem(modrm)
-      def ptr = _byte_mem_ptr(out, modrm, disp)
-      out = mem_write_byte(out, ptr, imm8)
-      desc = "mov " + _describe_byte_mem(mem_base, disp) + ", " + to_str(imm8)
+   } elif b0 == 0x88 || b0 == 0x8a ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 && b0 >= 0x40 && b0 <= 0x4f &&
+      (_byte_at(blob, off + 1) == 0x88 || _byte_at(blob, off + 1) == 0x8a)) {
+      def rex_present = b0 != 0x88 && b0 != 0x8a
+      def rex = rex_present ? b0 : 0
+      def op = rex_present ? _byte_at(blob, off + 1) : b0
+      def modrm_off = off + (rex_present ? 2 : 1)
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      def mode = (modrm >> 6) & 3
+      def reg_id = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0)
+      def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+      mut int instruction_len = 0
+      mut int memory_addr = 0
+      mut any source = 0
+      if mode == 3 {
+         instruction_len = modrm_off - off + 1
+         source = op == 0x88 ? _x86_ext_byte_reg_value(out, reg_id, rex_present) :
+         _x86_ext_byte_reg_value(out, rm_id, rex_present)
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc, rex)
+         if !ea.get("ok", false) {
+            return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand"))
+         }
+         memory_addr = int(ea.get("addr", 0))
+         instruction_len = int(ea.get("length", 0))
+         def permission = op == 0x88 ? UC_PROT_WRITE : UC_PROT_READ
+         if !_state_memory_has_permission(out,memory_addr,1,permission) {
+            return st.set("step_ok",false).set("step_reason",op == 0x88 ? "native_write_protection" : "native_read_protection")
+         }
+         if !_mem_range_has_bytes(out, memory_addr, 1) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+         if op == 0x88 {
+            source = _x86_ext_byte_reg_value(out, reg_id, rex_present)
+         } elif _mem_has_symbolic_bv(out, memory_addr, 8) {
+            source = _mem_read_bv(out, memory_addr, 8)
+            if !_is_ast(source) {
+               return st.set("step_ok", false).set("step_reason", "native_symbolic_memory_unsupported")
+            }
+         } else {
+            source = mem_read(out, memory_addr, nil)
+            if !is_int(source) {
+               return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+            }
+         }
+      }
+      if op == 0x88 {
+         if mode == 3 {
+            out = _is_ast(source) ? _x86_ext_byte_reg_write_bv(out, rm_id, source, rex_present) :
+            _x86_ext_byte_reg_write(out, rm_id, int(source), rex_present)
+            desc = "mov " + _x86_ext_byte_reg_name(rm_id, rex_present) + ", " +
+            _x86_ext_byte_reg_name(reg_id, rex_present)
+         } else {
+            out = _is_ast(source) ? _mem_write_bv_ast(out, memory_addr, 8, source) :
+            mem_write_byte(out, memory_addr, int(source))
+            desc = "mov byte [" + to_hex(memory_addr, 0) + "], " + _x86_ext_byte_reg_name(reg_id, rex_present)
+         }
+      } else {
+         out = _is_ast(source) ? _x86_ext_byte_reg_write_bv(out, reg_id, source, rex_present) :
+         _x86_ext_byte_reg_write(out, reg_id, int(source), rex_present)
+         desc = "mov " + _x86_ext_byte_reg_name(reg_id, rex_present) + ", " +
+         (mode == 3 ? _x86_ext_byte_reg_name(rm_id, rex_present) :
+            "byte [" + to_hex(memory_addr, 0) + "]")
+      }
+      next = pc + instruction_len
+   } elif b0 == 0xc7 ||
+   (b0 == 0x66 && _byte_at(blob, off + 1) == 0xc7) ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 && b0 >= 0x40 && b0 <= 0x4f &&
+      _byte_at(blob, off + 1) == 0xc7) ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 && b0 == 0x66 &&
+      _byte_at(blob, off + 1) >= 0x40 && _byte_at(blob, off + 1) <= 0x4f &&
+      _byte_at(blob, off + 2) == 0xc7) {
+      def arch64 = int(st.get("arch", dict()).get("bits", 64)) == 64
+      mut bool operand16 = false
+      mut int opcode_off = off
+      if b0 == 0x66 {
+         operand16 = true
+         opcode_off += 1
+      }
+      mut int rex = 0
+      if arch64 && _byte_at(blob, opcode_off) >= 0x40 && _byte_at(blob, opcode_off) <= 0x4f {
+         rex = _byte_at(blob, opcode_off)
+         opcode_off += 1
+      }
+      def modrm_off = opcode_off + 1
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      if ((modrm >> 3) & 7) != 0 {
+         return st.set("step_ok", false).set("step_reason", "native_invalid_group_opcode")
+      }
+      def width = (rex & 8) != 0 ? 64 : (operand16 ? 16 : 32)
+      def immediate_len = width == 16 ? 2 : 4
+      def mode = (modrm >> 6) & 3
+      mut int immediate_off = 0
+      mut int memory_addr = 0
+      if mode == 3 {
+         immediate_off = modrm_off + 1
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc, rex)
+         if !ea.get("ok", false) {
+            return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand"))
+         }
+         memory_addr = int(ea.get("addr", 0))
+         immediate_off = off + int(ea.get("length", 0))
+         if !_mem_range_has_bytes(out, memory_addr, width / 8) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+      }
+      if _byte_at(blob, immediate_off + immediate_len - 1) < 0 {
+         return st.set("step_ok", false).set("step_reason", "truncated_immediate")
+      }
+      mut int immediate = 0
+      if immediate_len == 2 {
+         immediate = _byte_at(blob, immediate_off) | (_byte_at(blob, immediate_off + 1) << 8)
+      } else {
+         immediate = _u32le_any(blob, immediate_off)
+         if width == 64 && immediate >= 0x80000000 { immediate -= 0x100000000 }
+      }
+      if mode == 3 {
+         def reg_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+         if width == 16 { out = _x86_ext_word_reg_write(out, reg_id, immediate) }
+         elif width == 64 { out = _x86_ext_gpr_write(out, reg_id, immediate, true) }
+         else { out = _x86_ext_gpr_write(out, reg_id, immediate, false) }
+         desc = "mov " + (width == 16 ? _x86_stack_gpr_name(reg_id, false) :
+            _x86_stack_gpr_name(reg_id, width == 64)) + ", " + to_str(immediate)
+      } else {
+         if width == 16 { out = _mem_write_i16(out, memory_addr, immediate) }
+         elif width == 64 { out = _mem_write_i64(out, memory_addr, immediate) }
+         else { out = _mem_write_i32(out, memory_addr, immediate) }
+         desc = "mov " + to_str(width) + "-bit [" + to_hex(memory_addr, 0) + "], " + to_str(immediate)
+      }
+      next = pc + immediate_off - off + immediate_len
+   } elif b0 == 0xc6 ||
+   (int(st.get("arch", dict()).get("bits", 64)) == 64 && b0 >= 0x40 && b0 <= 0x4f &&
+      _byte_at(blob, off + 1) == 0xc6) {
+      def rex_present = b0 != 0xc6
+      def rex = rex_present ? b0 : 0
+      def opcode_off = off + (rex_present ? 1 : 0)
+      def modrm_off = opcode_off + 1
+      def modrm = _byte_at(blob, modrm_off)
+      if modrm < 0 { return st.set("step_ok", false).set("step_reason", "truncated_modrm") }
+      if ((modrm >> 3) & 7) != 0 {
+         return st.set("step_ok", false).set("step_reason", "native_invalid_group_opcode")
+      }
+      def mode = (modrm >> 6) & 3
+      mut int immediate_off = 0
+      mut int memory_addr = 0
+      if mode == 3 {
+         immediate_off = modrm_off + 1
+      } else {
+         def ea = _x86_modrm_ea(out, blob, off, modrm_off, pc, rex)
+         if !ea.get("ok", false) {
+            return st.set("step_ok", false).set("step_reason", ea.get("reason", "bad_memory_operand"))
+         }
+         memory_addr = int(ea.get("addr", 0))
+         immediate_off = off + int(ea.get("length", 0))
+         if !_mem_range_has_bytes(out, memory_addr, 1) {
+            return st.set("step_ok", false).set("step_reason", "native_unmapped_memory")
+         }
+      }
+      def imm8 = _byte_at(blob, immediate_off)
+      if imm8 < 0 { return st.set("step_ok", false).set("step_reason", "truncated_immediate") }
+      if mode == 3 {
+         def rm_id = (modrm & 7) + ((rex & 1) != 0 ? 8 : 0)
+         out = _x86_ext_byte_reg_write(out, rm_id, imm8, rex_present)
+         desc = "mov " + _x86_ext_byte_reg_name(rm_id, rex_present) + ", " + to_str(imm8)
+         next = pc + immediate_off - off + 1
+      } else {
+         out = mem_write_byte(out, memory_addr, imm8)
+         desc = "mov byte [" + to_hex(memory_addr, 0) + "], " + to_str(imm8)
+         next = pc + immediate_off - off + 1
+      }
    } elif b0 == 0x88 && _base_reg_for_byte_mem(_byte_at(blob, off + 1)).len > 0 {
       def modrm = _byte_at(blob, off + 1)
       def has_disp = _byte_mem_has_disp(modrm)
@@ -5594,6 +10560,35 @@ fn _x86_lite_step(dict st) dict {
          out = _set_zf_cmp(out, is_int(bv) && (int(bv) & 255) == imm8, "byte[" + to_hex(ptr, 0) + "] == " + to_str(imm8))
       }
       desc = "cmp " + _describe_byte_mem(mem_base, disp) + ", " + to_str(imm8)
+   } elif b0 >= 0x70 && b0 <= 0x7f && _byte_at(blob, off + 1) >= 0 {
+      def condition = b0 & 15
+      def flags = out.get("flags", dict())
+      def flags_known = _x86_jcc_flags_known(flags, condition)
+      if !flags_known {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")
+      }
+      def take = _x86_jcc_take(flags, condition)
+      def fall = pc + 2
+      next = take ? fall + _i8(_byte_at(blob, off + 1)) : fall
+      desc = _x86_jcc_name(condition) + " " + "0x" + to_hex(next, 0)
+   } elif b0 == 0xe9 && _byte_at(blob, off + 4) >= 0 {
+      next = pc + 5 + _i32le(blob, off + 1)
+      desc = "jmp " + "0x" + to_hex(next, 0)
+   } elif b0 == 0xeb && _byte_at(blob, off + 1) >= 0 {
+      next = pc + 2 + _i8(_byte_at(blob, off + 1))
+      desc = "jmp " + "0x" + to_hex(next, 0)
+   } elif b0 == 0x0f && _byte_at(blob, off + 1) >= 0x80 && _byte_at(blob, off + 1) <= 0x8f && _byte_at(blob, off + 5) >= 0 {
+      def condition = _byte_at(blob, off + 1)
+      def condition_code = condition & 15
+      def flags = out.get("flags", dict())
+      def flags_known = _x86_jcc_flags_known(flags, condition_code)
+      if !flags_known {
+         return st.set("step_ok", false).set("step_reason", "native_symbolic_branch_unsupported")
+      }
+      def take = _x86_jcc_take(flags, condition_code)
+      def fall = pc + 6
+      next = take ? fall + _i32le(blob, off + 2) : fall
+      desc = _x86_jcc_name(condition_code) + " " + "0x" + to_hex(next, 0)
    } elif b0 == 0xe8 && _byte_at(blob, off + 4) >= 0 {
       next = pc + 5
       def target = next + _i32le(blob, off + 1)
@@ -5619,6 +10614,9 @@ fn _x86_lite_step(dict st) dict {
          out = out.set("deadended", true)
       }
    }
+   if str.startswith(desc, "db 0x") {
+      return st.set("step_ok", false).set("step_reason", "native_unsupported_opcode")
+   }
    out = _state_set_pc(out, next)
    _history_append(out.set("step_ok", true).set("step_reason", "ok"), {"addr": pc, "next": next, "backend": "lite_x86", "insn": desc})
 }
@@ -5637,36 +10635,27 @@ fn _concrete_regs(dict st) dict {
 }
 
 fn state_step(dict st, int count=1, any opts=dict()) dict {
-   "Step one state. Uses Unicorn for concrete x86_64 blob states when available,
-   then falls back to a small built-in x86 shellcode stepper for deterministic
-   local analysis and no-Unicorn installs."
+   "Step a state with a built-in Nytrix architecture interpreter. The backend option
+   remains accepted for API compatibility and does not load an external engine."
    def proj = st.get("project", 0)
    def loaded = _project_blob_at(proj, state_addr(st))
    def blob = loaded[0]
    if _data_len(blob) <= 0 { return st.set("step_ok", false).set("step_reason", "no_blob") }
+   def project_arch = proj.get("arch", dict())
+   def arch_name=to_str(project_arch.get("arch",_project_arch(proj)))
+   def bits=int(project_arch.get("bits",64))
+   if !((arch_name=="x86"&&(bits==16||bits==32||bits==64))||(arch_name=="arm64"&&bits==64)||
+      (arch_name=="riscv"&&bits==32)) {
+      return st.set("step_ok", false).set("step_reason", "native_interpreter_unsupported_arch")
+   }
    def hook = _project_hook_at(proj, state_addr(st))
    if hook.len > 0 { return _apply_hook(st, hook) }
-   if opts.get("backend", "auto") != "lite" && unicorn_available() && _project_arch(proj) == "x86" {
-      def base = int(loaded[1])
-      def regs = _concrete_regs(_state_set_pc(st, state_addr(st)))
-      def run = unicorn_run_x86_64(blob, regs, base, count)
-      if run.get("ok", false) {
-         mut out = st
-         def r = run.get("regs", dict())
-         def ks = r.keys()
-         mut i = 0
-         while i < ks.len {
-            out = state_set_reg(out, ks[i], r.get(ks[i], 0))
-            i += 1
-         }
-         out = _state_set_pc(out, int(r.get("rip", state_addr(st))))
-         return _history_append(out.set("step_ok", true).set("step_reason", "ok"), {"addr": state_addr(st), "next": out.get("addr", 0), "backend": "unicorn", "count": count})
-      }
-   }
    mut cur = st
    mut i = 0
    while i < max(1, count) && !cur.get("deadended", false) {
-      cur = _x86_lite_step(cur)
+      cur = arch_name=="arm64" ? _aarch64_step(cur) :
+      (arch_name=="riscv" ? _riscv32_step(cur) :
+         (bits==16 ? _x86_16_step(cur) : _x86_lite_step(cur)))
       if !cur.get("step_ok", false) { break }
       i += 1
    }
@@ -5689,7 +10678,7 @@ fn state_successors(dict st, int count=1, any opts=dict()) list {
             next = next.append(cur)
          } elif hook.len > 0 {
             next = next.append(_apply_hook(cur, hook))
-         } elif opts.get("backend", "auto") == "lite" {
+         } elif opts.get("backend", "lite") != "unicorn" && _project_arch(cur.get("project", 0)) == "x86" {
             def succ = _x86_lite_successors(cur)
             mut sj = 0
             while sj < succ.len { next = next.append(succ[sj]) sj += 1 }
@@ -5914,7 +10903,8 @@ fn _solution_ascii_bytes(dict st, list xs) str {
 fn _solution_stdin(dict st) any {
    def nm = st.get("stdin_symbolic", "")
    if nm.len > 0 {
-      def xs = st.get("symbolics", dict()).get(nm, [])
+      def symbolics = st.get("symbolics", dict())
+      def xs = symbolics.get(nm, [])
       if is_list(xs) { return _solution_ascii_bytes(st, xs) }
    }
    state_eval_stdin_ascii(st)
@@ -6125,16 +11115,21 @@ fn state_solutions(dict st, int limit=8, any opts=dict()) list {
 }
 
 fn solver(any logic="QF_BV") dict {
-   "Create a symbolic solver record backed by Z3 when available."
-   if !z3_available() { return {"ok": false, "ctx": 0, "solver": 0, "logic": logic, "reason": "z3_unavailable"} }
-   def ctx = smt.ctx_new()
-   if !ctx { return {"ok": false, "ctx": 0, "solver": 0, "logic": logic, "reason": "ctx_failed"} }
+   "Create a dependency-free native bit-vector solver record."
+   solver_native(logic)
+}
+
+fn solver_z3(any logic="QF_BV") dict {
+   "Compatibility alias: create the native solver with the requested logic."
+   solver_native(logic)
+}
+
+fn solver_native(any logic="QF_BV") dict {
+   "Create a solver record backed by Nytrix's dependency-free bit-vector engine."
+   def ctx = {"backend": "nytrix-native"}
    def s = smt.solver_new_for_logic(ctx, to_str(logic))
-   if !s {
-      smt.ctx_del(ctx)
-      return {"ok": false, "ctx": 0, "solver": 0, "logic": logic, "reason": "solver_failed"}
-   }
-   {"ok": true, "ctx": ctx, "solver": s, "logic": logic, "vars": dict(16)}
+   if !s { return {"ok": false, "ctx": ctx, "solver": 0, "logic": logic, "reason": "native_solver_failed"} }
+   {"ok": true, "ctx": ctx, "solver": s, "logic": logic, "vars": dict(), "backend": "nytrix-native"}
 }
 
 fn solver_free(dict sol) any {
@@ -6197,6 +11192,7 @@ fn bvs(dict sol, str name, int bits) any {
    "Create a symbolic bitvector variable in a solver record."
    if !sol.get("ok", false) { return 0 }
    def ast = smt.bv_const(sol.get("ctx", 0), name, bits)
+   if sol.get("backend", "") == "nytrix-native" { return ast }
    sol.set("vars", sol.get("vars", dict()).set(name, {"ast": ast, "bits": bits, "kind": "bv"}))
    ast
 }
@@ -6215,6 +11211,7 @@ fn bytes_symbolic(dict sol, str prefix, int n) list {
    "Create symbolic bytes named prefix0..prefixN."
    if !sol.get("ok", false) { return [] }
    def xs = smt.bv_bytes(sol.get("ctx", 0), prefix, n)
+   if sol.get("backend", "") == "nytrix-native" { return xs }
    sol.set("vars", sol.get("vars", dict()).set(prefix, {"ast": xs, "bits": 8, "count": n, "kind": "bytes"}))
    xs
 }
@@ -6263,34 +11260,51 @@ fn eval_ascii(dict sol, list xs) any {
 }
 
 fn solve_bytes_xor_eq(any key, any cipher, int n=0, int lo=32, int hi=126) dict {
-   "Solve plaintext bytes where `(plain[i] xor key[i]) == cipher[i]`."
+   "Solve `(plain[i] xor key[i]) == cipher[i]` directly in Nytrix. The operation
+   is deterministic, so it does not allocate or require an SMT backend."
    mut count = n
-   if count <= 0 {
-      if is_str(cipher) || is_bytes(cipher) || is_list(cipher) { count = cipher.len }
+   if count <= 0 { count = _data_len(cipher) }
+   def available = is_int(key) || _data_len(key) > 0
+   mut low = min(lo, hi)
+   mut high = max(lo, hi)
+   mut valid = available && count >= 0 && _data_len(cipher) >= count
+   mut out = []
+   mut i = 0
+   while i < count && valid {
+      def key_byte = is_int(key) ? (int(key) & 255) : _byte_at(key, i % _data_len(key))
+      def plain = (_byte_at(cipher, i) ^ key_byte) & 255
+      if plain < low || plain > high { valid = false }
+      out = out.append(plain)
+      i += 1
    }
-   def sol = solver()
-   if !sol.get("ok", false) { return {"sat": false, "reason": sol.get("reason", "solver_unavailable")} }
-   def xs = bytes_symbolic(sol, "b", count)
-   byte_constraints_ascii(sol, xs, lo, hi)
-   byte_constraints_xor_eq(sol, xs, key, cipher)
-   def sat = solver_sat(sol)
-   def out = sat ? eval_ascii(sol, xs) : nil
-   def hex = sat ? eval_bytes(sol, xs) : nil
-   solver_free(sol)
-   return {"sat": sat, "ascii": out, "bytes": hex}
+   return {"sat": valid, "ascii": valid ? _bytestr(out) : nil, "bytes": valid ? out : []}
 }
 
 fn solve_ascii_sum8(int n, int sum8, int lo=32, int hi=126) dict {
-   "Find `n` ASCII bytes whose byte-wise sum equals `sum8` modulo 256."
-   def sol = solver()
-   if !sol.get("ok", false) { return {"sat": false, "reason": sol.get("reason", "solver_unavailable")} }
-   def xs = bytes_symbolic(sol, "b", n)
-   byte_constraints_ascii(sol, xs, lo, hi)
-   smt.solver_assert_bytes_add_sum8(sol.get("ctx", 0), sol.get("solver", 0), xs, sum8)
-   def sat = solver_sat(sol)
-   def out = sat ? eval_ascii(sol, xs) : nil
-   solver_free(sol)
-   return {"sat": sat, "ascii": out}
+   "Find `n` bytes whose sum is `sum8` modulo 256 using a bounded constructive
+   solver. It returns a concrete model without requiring Z3."
+   if n < 0 { return {"sat": false, "reason": "negative_length"} }
+   def low = max(0, min(min(lo, hi), 255))
+   def high = max(0, min(max(lo, hi), 255))
+   if high < low { return {"sat": false, "reason": "empty_byte_range"} }
+   mut target = sum8 % 256
+   if target < 0 { target += 256 }
+   def min_sum = n * low
+   def max_sum = n * high
+   mut remainder = (target - (min_sum % 256)) % 256
+   if remainder < 0 { remainder += 256 }
+   def total = min_sum + remainder
+   if total > max_sum { return {"sat": false, "reason": "sum_out_of_range"} }
+   mut remaining = remainder
+   mut values = []
+   mut i = 0
+   while i < n {
+      def add = min(high - low, remaining)
+      values = values.append(low + add)
+      remaining -= add
+      i += 1
+   }
+   {"sat": true, "ascii": _bytestr(values), "bytes": values, "sum": total}
 }
 
 fn simgr(any st) dict {

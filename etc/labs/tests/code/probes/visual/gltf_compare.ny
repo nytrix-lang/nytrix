@@ -1,5 +1,5 @@
 ;; Produce a Nytrix-vs-Khronos reference gallery using the native Ny runtime.
-;; Usage: ny etc/labs/tests/visual/gltf_compare.ny [manifest] [captures] [report.html]
+;; Usage: ny etc/labs/tests/code/probes/visual/gltf_compare.ny [manifest] [captures] [report.html]
 ;; Inputs are newline-separated absolute model paths from Models-testing.md.
 use core
 use core.str as str

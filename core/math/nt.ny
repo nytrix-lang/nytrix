@@ -250,7 +250,8 @@ fn mod_add(any a, any b, any p) bigint {
 fn mod_sub(any a, any b, any p) bigint {
    "a - b mod p(handles negative results)."
    def res = bigint_mod(bigint_sub(Z(a), Z(b)), Z(p))
-   if _big_sign(res) < 0 { return bigint_add(res, Z(p)) }
+   def m = Z(p)
+   if bigint_lt(res, Z(0)) { return bigint_add(res, m) }
    res
 }
 

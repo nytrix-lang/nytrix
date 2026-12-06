@@ -5,6 +5,32 @@ Each release starts with a short summary, followed by details when useful.
 Entries describe notable changes in that release; measurements and local
 artifacts, where mentioned, are not a fresh test of the current checkout.
 
+## Unreleased
+
+- **Compiler latency:** eligible native runs reuse a cached executable image
+  before parsing. Parser invariant checks are deferred until needed, and
+  induction-variable rewrites reuse use-def information across changes.
+- **Native code generation:** x86-64 lowering keeps more AVX2 values in
+  registers, removes repeated loads and broadcasts, and vectorizes eligible
+  integer-to-double reductions while preserving addition order.
+- **Runtime and C interop:** improve allocation tracking for fallback heap
+  buffers and native dictionaries. Fix sanitizer-reported leaks in compiler
+  profiling and make GNU inline-assembly template scanning safe for empty
+  inputs.
+- **Solver and decompiler:** import native SAT and SMT through
+  `core.math.smt`. Unsupported expressions cannot silently disappear from
+  solver assertions. The native decompiler and emulator have expanded
+  coverage with regression tests for instruction, memory, and API behavior.
+  See [Status and execution routes](learn/status.md#native-analysis-tools).
+- **Networking:** add protocol clients and parsing support, including native
+  TLS 1.3 and HTTP/2, plus local QUIC and QPACK coverage. Correct multiline
+  DICT replies, minimal tagged IMAP replies, TFTP transfer-port handling,
+  and connection state updates in FTP, SSH, and SFTP. See [Networking](learn/networking.md).
+- **Verification:** the serial 110-fixture benchmark matched every checksum
+  and passed all performance budgets. Isolated repeats resolved two noisy
+  results. The [recorded measurements](spec/stats.md#december-2026-native-and-c-runtime-comparison)
+  give the compiler comparisons and remaining gaps.
+
 ## [0.10] - 2026-10-13
 
 - **Native backend**: improved x86-64 code generation, register allocation,

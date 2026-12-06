@@ -2485,7 +2485,7 @@ static rt_ntt_plan_t *rt_ntt_plan_get(uint32_t n, uint32_t p, uint64_t g) {
   pl->p = p;
   pl->g = g;
   pl->pinv = (uint32_t)(0u - inv);
-  pl->r2 = (uint32_t)((((unsigned __int128)1 << 64)) % p);
+  pl->r2 = (uint32_t)(((__extension__ ((unsigned __int128)1 << 64))) % p);
   uint32_t ninv = rt_ntt_powmod(n % p, (uint64_t)p - 2, p);
   pl->ninv_r2 = rt_ntt_mulmod(ninv, pl->r2, p);
   pl->ninv_r1 = rt_ntt_mont(pl->ninv_r2, pl->pinv, p, 1);

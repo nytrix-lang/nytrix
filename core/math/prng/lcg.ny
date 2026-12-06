@@ -167,33 +167,28 @@ fn lcg_smt_recover_seed_from_bit_outputs(list bits, any a, any c, int modulus_bi
    pre-output state when satisfiable."
    if bits.len == 0 || modulus_bits <= 0 || modulus_bits > 63 { return _smt_unsat_result() }
    if bit_index < 0 || bit_index >= modulus_bits { return _smt_unsat_result() }
-   if !z3_available() { return _smt_unsat_result() }
-   def ctx = z3_ctx_new()
-   if !ctx { return _smt_unsat_result() }
-   def solver = z3_solver_new(ctx)
-   if !solver {
-      z3_ctx_del(ctx)
-      return _smt_unsat_result()
-   }
+   def ctx = ctx_native()
+   def solver = solver_new(ctx)
+   if !solver { return _smt_unsat_result() }
    def width = modulus_bits
-   def seed = z3_bv_const(ctx, "seed", width)
+   def seed = bv_const(ctx, "seed", width)
    mut state = seed
    mut i = 0
    while i < bits.len {
-      state = z3_bvadd(ctx, z3_bvmul(ctx, z3_bv_u64(ctx, a, width), state), z3_bv_u64(ctx, c, width))
-      def got = z3_bvextract(ctx, bit_index, bit_index, state)
-      def want = z3_bv_u64(ctx, int(bits[i]) & 1, 1)
-      z3_solver_assert(ctx, solver, z3_eq(ctx, got, want))
+      state = bvadd(ctx, bvmul(ctx, bv_u64(ctx, a, width), state), bv_u64(ctx, c, width))
+      def got = bv_extract(ctx, bit_index, bit_index, state)
+      def want = bv_u64(ctx, int(bits[i]) & 1, 1)
+      solver_assert(ctx, solver, mk_eq(ctx, got, want))
       i += 1
    }
-   def sat = z3_solver_check(ctx, solver)
+   def sat = solver_check(ctx, solver)
    mut result = dict().set("sat", sat)
    if sat {
-      def model_seed = z3_model_eval_u64(ctx, solver, seed)
+      def model_seed = model_eval_u64(ctx, solver, seed)
       result = result.set("seed", model_seed == nil ? Z(-1) : Z(model_seed))
    }
-   z3_solver_del(ctx, solver)
-   z3_ctx_del(ctx)
+   solver_del(ctx, solver)
+   ctx_del(ctx)
    result
 }
 

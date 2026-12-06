@@ -1,0 +1,144 @@
+shape native_emulator_api_contract {
+  family "code/probes/os"
+  generator "regression"
+  features ["emulator", "memory", "unmap", "context", "stop", "permissions"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.dis.symbolic as sym
+
+assert(!sym.native_emulator_available("arm","thumb") &&
+   !sym.native_emulator_available("riscv32","riscv64") &&
+   !sym.native_emulator_available("riscv64","riscv64") &&
+   !sym.native_emulator_available("x86","16|64") &&
+   !sym.native_emulator_available("aarch64","thumb"),
+   "unsupported or contradictory architecture modes are rejected")
+assert(!sym.unicorn_open("arm","thumb").get("ok",true) &&
+   !sym.unicorn_open("riscv32","riscv64").get("ok",true),
+   "unsupported modes fail engine creation")
+
+def open=sym.unicorn_open("x86","32")
+assert(open.get("ok",false),"x86-32 stateful engine opens")
+def first=sym.unicorn_mem_map(open.get("engine",dict()),0x1000,8)
+def second=sym.unicorn_mem_map(first.get("engine",dict()),0x1008,8)
+def engine=second.get("engine",dict())
+def seeded=sym.unicorn_mem_write(engine,0x1000,
+   [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])
+assert(seeded.get("ok",false),"contiguous mappings accept spanning writes")
+def protected=sym.unicorn_mem_protect(seeded.get("engine",dict()),0x1006,4,1)
+assert(protected.get("ok",false),"permission splits span adjacent maps")
+def split=protected.get("engine",dict())
+def regions=sym.unicorn_mem_regions(split)
+assert(regions.get("ok",false) && regions.get("regions",[]).len==4,
+   "regions describe both sides of split permissions")
+assert(regions.get("regions",[])[1].get("begin",-1)==0x1006 &&
+   regions.get("regions",[])[1].get("end",-1)==0x1007 &&
+   regions.get("regions",[])[1].get("perms",0)==1,
+   "region bounds use inclusive end and current perms")
+assert(!sym.unicorn_mem_write(split,0x1005,[0xaa,0xbb]).get("ok",true),
+   "spanning write is atomic when later byte is protected")
+assert(sym.unicorn_mem_read(split,0x1005,2).get("data",[])==[6,7],
+   "failed spanning write leaves bytes unchanged")
+def failed_unmap=sym.unicorn_mem_unmap(split,0x100f,2)
+assert(!failed_unmap.get("ok",true) &&
+   failed_unmap.get("reason","")=="unmapped_unmap_range",
+   "unmapping beyond last mapped byte fails atomically")
+def unmapped=sym.unicorn_mem_unmap(split,0x1007,2)
+assert(unmapped.get("ok",false),"unmap spans adjacent original maps")
+def hole=unmapped.get("engine",dict())
+assert(sym.unicorn_mem_regions(hole).get("regions",[]).len==4,
+   "unmap preserves four live fragments")
+assert(!sym.unicorn_mem_read(hole,0x1008,1).get("ok",true),
+   "read from unmapped hole fails")
+assert(!sym.unicorn_mem_protect(hole,0x1006,4,7).get("ok",true),
+   "protection across unmapped hole fails")
+assert(sym.unicorn_mem_read(hole,0x1006,1).get("data",[])==[7] &&
+   sym.unicorn_mem_read(hole,0x1009,1).get("data",[])==[10],
+   "unmap leaves neighboring memory intact")
+def remap=sym.unicorn_mem_map(hole,0x1007,2)
+assert(remap.get("ok",false),"unmapped range may be mapped again")
+assert(sym.unicorn_mem_read(remap.get("engine",dict()),0x1007,2).get("data",[])==[0,0],
+   "remapping clears previously stored bytes")
+assert(!sym.unicorn_mem_unmap(remap.get("engine",dict()),-1,4).get("ok",true),
+   "negative unmap address is rejected")
+assert(!sym.unicorn_mem_unmap(remap.get("engine",dict()),0x1000,0).get("ok",true),
+   "zero-length unmap is rejected")
+
+def map_code=sym.unicorn_mem_map(remap.get("engine",dict()),0x4000,16)
+def written=sym.unicorn_mem_write(map_code.get("engine",dict()),0x4000,
+   [0xb8,42,0,0,0,0x83,0xc0,1])
+def reg_seed=sym.unicorn_reg_write_u64(written.get("engine",dict()),"eax",11)
+def saved=sym.unicorn_context_save(reg_seed.get("engine",dict()))
+assert(saved.get("ok",false),"CPU context saves")
+def altered=sym.unicorn_reg_write_u64(reg_seed.get("engine",dict()),"eax",99)
+def restored=sym.unicorn_context_restore(altered.get("engine",dict()),saved.get("context",dict()))
+assert(restored.get("ok",false) &&
+   sym.unicorn_reg_read_u64(restored.get("engine",dict()),"eax").get("value",-1)==11,
+   "context restores register values")
+assert(!sym.unicorn_context_restore(restored.get("engine",dict()),dict()).get("ok",true),
+   "invalid context rejected")
+def other=sym.unicorn_open("riscv32","riscv32")
+assert(!sym.unicorn_context_restore(other.get("engine",dict()),saved.get("context",dict())).get("ok",true),
+   "contexts from a different architecture are rejected")
+def request_stop=sym.unicorn_emu_stop(restored.get("engine",dict()))
+def halted=sym.unicorn_emu_start(request_stop.get("engine",dict()),0x4000,0x4008)
+assert(halted.get("ok",false) && halted.get("reason","")=="stopped" &&
+   halted.get("count",-1)==0 &&
+   sym.unicorn_reg_read_u64(halted.get("engine",dict()),"eax").get("value",-1)==11,
+   "stop request prevents next run without changing CPU")
+def resumed=sym.unicorn_emu_start(halted.get("engine",dict()),0x4000,0x4008)
+assert(resumed.get("ok",false) && resumed.get("count",0)==2 &&
+   sym.unicorn_reg_read_u64(resumed.get("engine",dict()),"eax").get("value",-1)==43,
+   "stop is consumed once and emulation resumes on the returned engine")
+def after_restore=sym.unicorn_context_restore(resumed.get("engine",dict()),saved.get("context",dict()))
+assert(sym.unicorn_reg_read_u64(after_restore.get("engine",dict()),"eax").get("value",-1)==11 &&
+   sym.unicorn_mem_read(after_restore.get("engine",dict()),0x4000,5).get("data",[])==[0xb8,42,0,0,0],
+   "context restores CPU without overwriting mapped memory")
+
+def unsupported=sym.unicorn_hook_add(after_restore.get("engine",dict()),"memory_write")
+assert(!unsupported.get("ok",true) && unsupported.get("reason","")=="unsupported_hook_kind",
+   "callback and unimplemented memory hooks are rejected explicitly")
+def observe=sym.unicorn_hook_add(after_restore.get("engine",dict()),"code",0x4000,0x4008)
+def stop_hook=sym.unicorn_hook_add(observe.get("engine",dict()),"stop",0x4005,0x4005)
+def hooked=sym.unicorn_emu_start(stop_hook.get("engine",dict()),0x4000,0x4008)
+assert(hooked.get("ok",false) && hooked.get("reason","")=="hook_stop" &&
+   hooked.get("count",0)==1 && hooked.get("addr",-1)==0x4005 &&
+   hooked.get("events",[]).len==3,
+   "code event records both PCs and stop hook interrupts before second instruction")
+assert(sym.unicorn_reg_read_u64(hooked.get("engine",dict()),"eax").get("value",-1)==42,
+   "stop hook preserves instruction boundary register state")
+def without_hook=sym.unicorn_hook_del(hooked.get("engine",dict()),stop_hook.get("hook",0))
+assert(without_hook.get("ok",false) &&
+   !sym.unicorn_hook_del(without_hook.get("engine",dict()),stop_hook.get("hook",0)).get("ok",true),
+   "hook remove succeeds once and rejects unknown handles")
+def continued=sym.unicorn_emu_start(without_hook.get("engine",dict()),0x4005,0x4008)
+assert(continued.get("ok",false) && continued.get("count",0)==1 &&
+   sym.unicorn_reg_read_u64(continued.get("engine",dict()),"eax").get("value",-1)==43 &&
+   continued.get("events",[]).len==1,
+   "removing stop hook permits continuing at the stopped PC")
+
+def no_exec=sym.unicorn_mem_protect(continued.get("engine",dict()),0x4000,8,1)
+assert(!sym.unicorn_emu_start(no_exec.get("engine",dict()),0x4000,0x4008).get("ok",true),
+   "entry with no execute permission is rejected")
+def execute_once=sym.unicorn_mem_protect(continued.get("engine",dict()),0x4000,5,5)
+def fetch_fail=sym.unicorn_emu_start(execute_once.get("engine",dict()),0x4000,0x4008)
+assert(!fetch_fail.get("ok",true) && fetch_fail.get("reason","")=="fetch_protection" &&
+   fetch_fail.get("count",0)==1 && fetch_fail.get("addr",-1)==0x4005,
+   "execution fails when next PC enters non-executable bytes")
+
+;; Unknown instructions must preserve machine state and fail at the current PC.
+def unknown_map=sym.unicorn_mem_map(continued.get("engine",dict()),0x5000,16)
+def unknown_bytes=sym.unicorn_mem_write(unknown_map.get("engine",dict()),0x5000,[0x0f,0x0b])
+def unknown_seed=sym.unicorn_reg_write_u64(unknown_bytes.get("engine",dict()),"eax",123)
+def unknown_run=sym.unicorn_emu_start(unknown_seed.get("engine",dict()),0x5000,0x5002)
+assert(!unknown_run.get("ok",true) && unknown_run.get("reason","")!="" &&
+   unknown_run.get("count",-1)==0 && unknown_run.get("addr",0)==0x5000,
+   "unsupported UD2 encoding fails before executing any instruction")
+def unknown_result=unknown_run.get("engine",dict())
+assert(sym.unicorn_reg_read_u64(unknown_result,"eax").get("value",-1)==123 &&
+   sym.unicorn_mem_read(unknown_result,0x5000,2).get("data",[])==[0x0f,0x0b],
+   "unsupported instructions leave register and code bytes unchanged")
+
+print("native emulator API contract passed")
+NY
+}

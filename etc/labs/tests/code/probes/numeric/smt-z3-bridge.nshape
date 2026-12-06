@@ -1,0 +1,111 @@
+shape native_smt_standalone_bridge {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "standalone"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+
+assert(!smt.z3_available() && !smt.z3_library_available() &&
+   smt.z3_library_version().len == 0,
+   "the compatibility API does not load or require an external Z3 library")
+
+def wide_sat = smt.z3_solve_smtlib("(set-logic QF_BV)\n(declare-fun x () (_ BitVec 128))\n(assert (= x (_ bv340282366920938463463374607431768211455 128)))\n")
+assert(to_str(wide_sat.get("result", "")) == "sat" &&
+   to_str(wide_sat.get("model", "")).contains("x") &&
+   to_str(wide_sat.get("backend", "")) == "nytrix-native",
+   "native SMT-LIB solving handles wide bit-vector equality with a checked model")
+
+def contradictory = smt.z3_solve_smtlib("(set-logic QF_BV)\n(declare-fun x () (_ BitVec 8))\n(assert (= x #x01))\n(assert (= x #x02))\n")
+assert(to_str(contradictory.get("result", "")) == "unsat",
+   "native SMT-LIB solving proves contradictory finite bit-vector assertions")
+
+def integer_sat = smt.z3_solve_smtlib("(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (<= x 10))\n(assert (= (+ x 2) 7))\n")
+assert(to_str(integer_sat.get("result", "")) == "sat" &&
+   to_str(integer_sat.get("backend", "")) == "nytrix-native",
+   "native SMT-LIB solving handles bounded integer constraints")
+
+def malformed = smt.z3_solve_smtlib("(set-logic QF_BV)\n(assert (and true (_ bv1 8)))\n")
+assert(to_str(malformed.get("result", "")) == "error" &&
+   to_str(malformed.get("reason", "")).len > 0,
+   "native parser errors return diagnostics without aborting the Nytrix process")
+
+def unsupported_array = smt.z3_solve_smtlib("(set-logic QF_AUFLIA)\n(declare-const a (Array Int Int))\n(assert (= (select a 0) 1))\n")
+assert(to_str(unsupported_array.get("result", "")) == "error" &&
+   to_str(unsupported_array.get("reason", "")).contains("unsupported"),
+   "unsupported theories fail explicitly instead of silently claiming Z3 parity")
+
+def command_stream = smt.z3_eval_smtlib2("(set-logic QF_BV)\n(declare-fun x () (_ BitVec 8))\n(assert (= x #x01))\n(check-sat)\n(push 1)\n(assert (= x #x02))\n(check-sat)\n(pop 1)\n(check-sat-assuming ((= x #x03)))\n")
+assert(command_stream.get("ok", false) &&
+   to_str(command_stream.get("output", "")).contains("sat\nunsat\nunsat") &&
+   to_str(command_stream.get("backend", "")) == "nytrix-native",
+   "native SMT-LIB command execution preserves assertion scopes and assumptions: " +
+   to_str(command_stream))
+def nested_command_stream = smt.z3_eval_smtlib2(
+   "; nested scope coverage\n" +
+   "(declare-const y (_ BitVec 4)) (assert (= y #x1)) " +
+   "(push 1) (assert (= y #x2)) (push 1) (assert (= y #x3)) " +
+   "(check-sat) (pop 1) (check-sat) (pop 1) (check-sat)")
+assert(nested_command_stream.get("ok",false) &&
+   to_str(nested_command_stream.get("output","")) == "unsat\nunsat\nsat",
+   "native SMT-LIB evaluation handles nested scopes without parser failure")
+def nested_solve = smt.z3_solve_smtlib(
+   "(declare-const y (_ BitVec 4)) (assert (= y #x1)) " +
+   "(push 1) (assert (= y #x2)) (push 1) (assert (= y #x3)) " +
+   "(pop 1) (pop 1)")
+assert(to_str(nested_solve.get("result","")) == "sat" &&
+   to_str(nested_solve.get("model","")).contains("y"),
+   "native single-result SMT-LIB solving handles nested scopes")
+def metadata_command_stream = smt.z3_eval_smtlib2(
+   "; comment with unmatched delimiters ) (\n" +
+   "(set-info :source \"metadata with ) and ; inside\") " +
+   "(set-option :produce-models true) (check-sat)")
+assert(metadata_command_stream.get("ok",false) &&
+   to_str(metadata_command_stream.get("output","")) == "sat",
+   "native SMT-LIB evaluation preserves top-level boundaries across comments and metadata")
+def malformed_command_stream = smt.z3_eval_smtlib2("(check-sat) trailing")
+assert(!malformed_command_stream.get("ok",true) &&
+   to_str(malformed_command_stream.get("reason","")).contains("outside_command"),
+   "native SMT-LIB evaluation rejects trailing non-command text")
+def session = smt.z3_session_new(5000)
+assert(session != 0, "native persistent solver session allocates")
+def session_asserted = smt.z3_session_assert(session,
+   "(declare-const n Int)\n(assert (> n 0))\n")
+def session_sat = smt.z3_session_check(session)
+assert(session_asserted.get("ok", false) &&
+   to_str(session_sat.get("result", "")) == "sat" &&
+   to_str(session_sat.get("model", "")).contains("n"),
+   "native persistent session asserts constraints and returns a model")
+def session_value = smt.z3_session_eval_smtlib(session, "n")
+assert(session_value.get("ok", false) &&
+   to_str(session_value.get("output", "")).contains("sat") &&
+   to_str(session_value.get("output", "")).contains("n"),
+   "native persistent session evaluates terms from its current model")
+assert(smt.z3_session_push(session), "native session pushes a scope")
+def session_unsat_assert = smt.z3_session_assert(session, "(assert (< n 0))\n")
+assert(session_unsat_assert.get("ok", false) &&
+   to_str(smt.z3_session_check(session).get("result", "")) == "unsat",
+   "native session checks constraints across incremental scopes")
+assert(smt.z3_session_push(session), "native session pushes a nested scope")
+def nested_session_assert = smt.z3_session_assert(session, "(assert (= n 1))\n")
+assert(nested_session_assert.get("ok",false) &&
+   to_str(smt.z3_session_check(session).get("result","")) == "unsat",
+   "native session checks nested scoped assertions")
+assert(!smt.z3_session_pop(session, 3) &&
+   to_str(smt.z3_session_check(session).get("result", "")) == "unsat",
+   "native session rejects scope underflow without changing solver state")
+assert(smt.z3_session_pop(session) &&
+   to_str(smt.z3_session_check(session).get("result", "")) == "unsat",
+   "native session nested pop preserves the outer scope")
+assert(smt.z3_session_pop(session) &&
+   to_str(smt.z3_session_check(session).get("result", "")) == "sat",
+   "native session pop restores the parent assertion set")
+assert(smt.z3_session_reset(session) &&
+   to_str(smt.z3_session_check(session).get("result", "")) == "sat" &&
+   smt.z3_session_close(session) && !smt.z3_session_close(session),
+   "native session reset and close release their state exactly once")
+
+print("standalone native SMT compatibility bridge ok")
+NY
+}

@@ -1,0 +1,56 @@
+shape net_protocols_regression {
+  family "probe-suite"
+  generator "deterministic"
+  features ["ny", "net"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (hex_to_bytes, bytes_to_str)
+use core.os.net.dict (dict_parse_reply)
+use core.os.net.imap (imap_parse_line, imap_login)
+use core.os.net.tftp (tftp_parse_packet, tftp_request, tftp_download, tftp_upload)
+use core.os.net.ssh (ssh_ed25519_fingerprint, ssh_verify_ed25519_host_pin, ssh_verify_ed25519_host_signature, ssh_parse_identification, ssh_parse_packet)
+use core.os.net.sftp (sftp_init_packet, sftp_parse_packet, sftp_open_request)
+
+;; DICT RFC 2229 single-line and multiline text responses.
+def d_single = dict_parse_reply("220 dictd ready\r\n")
+assert(d_single.get("ok", false) && int(d_single.get("code", 0)) == 220, "DICT single-line 220")
+def d_multi = dict_parse_reply("150 1 definitions retrieved\r\n151 \"ny\" gcide \"GCIDE\"\r\n250 looks like text\r\nline 2\r\n.\r\n250 ok\r\n")
+assert(d_multi.get("ok", false) && int(d_multi.get("code", 0)) == 150 && int(d_multi.get("terminal_code", 0)) == 250, "DICT multiline 150/151/./250")
+assert(!dict_parse_reply("151 \"ny\" gcide \"GCIDE\"\r\nunterminated\r\n250 ok\r\n").get("ok", false), "DICT rejects unterminated text block")
+
+;; IMAP minimal tagged status and plaintext login fail-closed guard.
+def i_min = imap_parse_line("N000001 OK")
+assert(i_min.get("ok", false) && to_str(i_min.get("kind", "")) == "tagged" && to_str(i_min.get("status", "")) == "OK" && to_str(i_min.get("text", "")) == "", "IMAP minimal tagged OK")
+def i_txt = imap_parse_line("N000002 OK NOOP completed")
+assert(i_txt.get("ok", false) && to_str(i_txt.get("text", "")) == "NOOP completed", "IMAP tagged OK with text")
+assert(!imap_parse_line("N000003 BOGUS").get("ok", false), "IMAP rejects invalid status without text")
+def i_login = imap_login({"fd": 1, "secure": false, "tag": 0}, "user", "pass")
+assert(!i_login.get("ok", false), "IMAP rejects plaintext LOGIN without TLS")
+
+;; TFTP port validation and codec bounds.
+assert(!tftp_download("127.0.0.1", "a", 100, 1024, 0).get("ok", false), "TFTP rejects invalid port 0")
+assert(!tftp_upload("127.0.0.1", "a", "abc", 100, 70000).get("ok", false), "TFTP rejects port > 65535")
+assert(tftp_parse_packet(bytes_to_str([0, 3, 0, 1]) + "hi").get("ok", false), "TFTP DATA parse")
+assert(tftp_request(1, "boot") == bytes_to_str([0, 1]) + "boot" + bytes_to_str([0]) + "octet" + bytes_to_str([0]), "TFTP RRQ build")
+
+;; SSH Ed25519 host key pin and RFC 8032 TV1 signature check.
+def wire_str = fn(str s) str {
+   bytes_to_str([(s.len >> 24) & 255, (s.len >> 16) & 255, (s.len >> 8) & 255, s.len & 255]) + s
+}
+def pk_raw = bytes_to_str(hex_to_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+def sig_raw = bytes_to_str(hex_to_bytes("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+def host_blob = wire_str("ssh-ed25519") + wire_str(pk_raw)
+def sig_blob = wire_str("ssh-ed25519") + wire_str(sig_raw)
+def fp = ssh_ed25519_fingerprint(host_blob)
+assert(fp.len > 10 && ssh_verify_ed25519_host_pin(host_blob, fp), "SSH Ed25519 fingerprint pin match")
+assert(!ssh_verify_ed25519_host_pin(host_blob, "SHA256:wrong"), "SSH Ed25519 fingerprint pin mismatch")
+assert(ssh_verify_ed25519_host_signature(host_blob, sig_blob, []), "SSH Ed25519 RFC8032 empty-msg verify")
+assert(!ssh_verify_ed25519_host_signature(host_blob, sig_blob, [1]), "SSH Ed25519 rejects tampered message")
+assert(ssh_parse_identification("SSH-2.0-OpenSSH_9.9\r\n").get("ok", false), "SSH ident ok")
+assert(!ssh_parse_packet(bytes_to_str([0, 0, 0, 5, 0])).get("ok", false), "SSH rejects invalid padding")
+assert(sftp_parse_packet(sftp_open_request(7, "/tmp/x", 1)).get("ok", false), "SFTP open packet ok")
+print("NET_PROTOCOLS_REGRESSION_OK")
+NY
+}

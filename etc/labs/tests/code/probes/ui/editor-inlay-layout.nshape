@@ -14,12 +14,12 @@ use core.os.subprocess (run_capture)
 def compiler = env("NYTRIX_NY_FULL_BIN")
 assert(is_str(compiler) && compiler.len > 0, "runner provides compiler")
 def result = run_capture(["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_SYNTAX=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", "sh", "etc/labs/tests/ci/editor-probe-run.sh", compiler], [], nil, false)
+   "NYTRIX_UI_REPLAY_HASH=0", "NYTRIX_FIXTURE_FRAMES=3", "sh", "etc/labs/tests/code/probes/ui/support/editor-probe-run.sh", compiler], [], nil, false)
 def out = to_str(result.get("stdout", ""))
 assert(int(result.get("code", 127)) == 0, "editor inlay probe exits cleanly: " + str.str_slice(out, out.len > 900 ? out.len - 900 : 0, out.len))
 assert(out.contains("EDITOR-SYNTAX-PROBE-OK"), "editor inlay probe completed")
 def live_argv = ["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
-   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c", "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" 2>&1", compiler]
+   "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c", "sh etc/labs/tests/code/probes/ui/support/editor-probe-run.sh \"$0\" 2>&1", compiler]
 ;; The headless GL stack on shared CI hosts occasionally dies with SIGSEGV (exit 139)
 ;; in the first frames, before the language server is involved. Retry only that
 ;; crash; assertion failures and timeouts still fail on the first attempt.
@@ -36,13 +36,13 @@ if int(live.get("code", 127)) == 139 {
    ;; editor still crash with the language server disabled?
    def lsp_stat = run_capture(["sh", "-c", "ls -la build/release/ny-lsp 2>&1; ulimit -s; uname -m; nproc"], [], nil, false)
    def nolsp = run_capture(["env", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1", "NYTRIX_UI_REPLAY_HASH=0",
-      "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=300", "NY_EDITOR_LSP=0", "sh", "-c", "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" 2>&1", compiler], [], nil, false)
+      "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=300", "NY_EDITOR_LSP=0", "sh", "-c", "sh etc/labs/tests/code/probes/ui/support/editor-probe-run.sh \"$0\" 2>&1", compiler], [], nil, false)
    crash_report = " nolsp=" + to_str(nolsp.get("code", 127)) + " env=" + str.str_replace(to_str(lsp_stat.get("stdout", "")), "\n", "|")
    ;; Where it crashed: rerun with the runtime's fatal-signal report and
    ;; resolve the frames against the probe binary with nm.
    def bt = run_capture(["env", "NYTRIX_CRASH_BACKTRACE=1", "NY_TERM_NO_THEME=1", "NY_UI_HEADLESS=1", "NY_EDITOR_PROBE_INLAY_LIVE=1", "NYTRIX_UI_REPLAY=1",
       "NYTRIX_UI_REPLAY_HASH=0", "NY_EDITOR_FRAME_HASH_FRAME=100000", "NYTRIX_FIXTURE_FRAMES=6000", "sh", "-c",
-      "sh etc/labs/tests/ci/editor-probe-run.sh \"$0\" > /tmp/ny-inlay-crash.txt 2>&1; sh etc/labs/tests/ci/crash-symbolize.sh < /tmp/ny-inlay-crash.txt; echo '--- tail'; tail -n 12 /tmp/ny-inlay-crash.txt", compiler], [], nil, false)
+      "sh etc/labs/tests/code/probes/ui/support/editor-probe-run.sh \"$0\" > /tmp/ny-inlay-crash.txt 2>&1; sh etc/labs/tests/code/probes/ui/support/crash-symbolize.sh < /tmp/ny-inlay-crash.txt; echo '--- tail'; tail -n 12 /tmp/ny-inlay-crash.txt", compiler], [], nil, false)
    print("INLAY-CRASH-BACKTRACE\n" + to_str(bt.get("stdout", "")))
 }
 def diag_at = live_out.find("INLAY-LIVE-DIAG")

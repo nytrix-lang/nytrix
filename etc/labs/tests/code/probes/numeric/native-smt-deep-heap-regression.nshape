@@ -1,0 +1,54 @@
+shape native_smt_deep_heap_regression {
+  family "probe-suite"
+  generator "deterministic"
+  features ["ny", "math", "smt"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str (split)
+use core.math.smt as smt
+
+def ctx = smt.ctx_native()
+def s1 = smt.solver_new_qfbv(ctx)
+smt.solver_set_timeout_ms(ctx, s1, 10)
+def x = smt.bv_const(ctx, "x", 12)
+def a1 = smt.bvult(ctx, x, smt.bvnot(ctx, smt.bvsub(ctx, smt.bv_u64(ctx, 1702, 12), x)))
+def a2 = smt.bvuge(ctx, smt.bvxor(ctx, smt.bvnot(ctx, x), smt.bvxor(ctx, x, x)), smt.bvsub(ctx, smt.bvxor(ctx, x, x), smt.bvadd(ctx, smt.bv_u64(ctx, 4095, 12), x)))
+def a3 = smt.mk_neq(ctx, smt.bvneg(ctx, smt.bv_u64(ctx, 2048, 12)), smt.bvand(ctx, smt.bvor(ctx, x, x), smt.bvand(ctx, x, x)))
+smt.solver_assert(ctx, s1, a1)
+smt.solver_assert(ctx, s1, a2)
+smt.solver_assert(ctx, s1, a3)
+def r1 = smt.solver_check_result(ctx, s1)
+assert(r1 == smt.SAT || r1 == smt.UNKNOWN, "rand_12b_16 must not return false UNSAT")
+if r1 == smt.SAT {
+   def xv = int(smt.model_eval_u64(ctx, s1, x)) & 4095
+   def lhs1 = xv
+   def rhs1 = (~((1702 - xv) & 4095)) & 4095
+   def lhs2 = (~xv) & 4095
+   def rhs2 = (0 - ((4095 + xv) & 4095)) & 4095
+   def lhs3 = (-2048) & 4095
+   def rhs3 = xv
+   assert(lhs1 < rhs1 && lhs2 >= rhs2 && lhs3 != rhs3, "rand_12b_16 SAT model must verify")
+}
+smt.solver_del(ctx, s1)
+
+;; Fresh allocations and runtime type checks must remain intact after large heap growth.
+mut d = dict()
+assert(is_dict(d), "fresh dict after deep SAT search must pass is_dict")
+d = d.set("probe", 42)
+assert(int(d.get("probe", 0)) == 42, "fresh dict must store/retrieve keys")
+def parts = split("alpha\nbeta\ngamma", "\n")
+assert(parts.len == 3 && parts[1] == "beta", "split list operations must remain valid")
+
+def s2 = smt.solver_new_qfbv(ctx)
+def y = smt.bv_const(ctx, "y", 4)
+smt.solver_assert(ctx, s2, smt.mk_eq(ctx, y, smt.bv_u64(ctx, 3, 4)))
+def r2 = smt.solver_check_result(ctx, s2)
+assert(r2 == smt.SAT, "follow-up solver check must return SAT")
+assert(int(smt.model_eval_u64(ctx, s2, y)) == 3, "follow-up model must equal 3")
+smt.solver_del(ctx, s2)
+smt.ctx_del(ctx)
+print("NATIVE_SMT_DEEP_HEAP_REGRESSION_OK")
+NY
+}

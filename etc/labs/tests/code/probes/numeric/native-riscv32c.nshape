@@ -1,0 +1,89 @@
+shape native_riscv32c {
+  family "probe-suite"
+  generator "targeted"
+  features ["ny", "disassembly"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.dis.symbolic as sym
+
+assert(sym.native_emulator_available("riscv32", "riscv32"),
+   "RV32C execution uses the standalone RISC-V interpreter")
+
+def rv32c_arithmetic=sym.unicorn_run(
+   [0x15,0x45, 0x0d,0x05, 0xaa,0x85, 0xaa,0x95, 0x7d,0x56, 0x05,0x86],
+   dict(), {"arch":"riscv32","mode":"riscv32","base":0x520000})
+def rv32c_regs=rv32c_arithmetic.get("regs",dict())
+assert(rv32c_arithmetic.get("ok",false) && rv32c_arithmetic.get("count",0)==6 &&
+   int(rv32c_regs.get("a0",-1))==8 && int(rv32c_regs.get("a1",-1))==16 &&
+   int(rv32c_regs.get("a2",0))==0xffffffff &&
+   to_str(rv32c_arithmetic.get("backend",""))=="nytrix-native-riscv32",
+   "RV32C decodes add-immediate, move, add, and arithmetic shift")
+
+def rv32c_branch=sym.unicorn_run(
+   [0x01,0x45, 0x11,0xc1, 0x85,0x46, 0x89,0x46],
+   dict(), {"arch":"riscv32","mode":"riscv32","base":0x520100})
+assert(rv32c_branch.get("ok",false) && rv32c_branch.get("count",0)==3 &&
+   int(rv32c_branch.get("regs",dict()).get("a3",-1))==2,
+   "RV32C branch offsets use the compressed B-immediate layout")
+
+def rv32c_jump=sym.unicorn_run(
+   [0x11,0x20, 0x85,0x46, 0x89,0x46],
+   dict(), {"arch":"riscv32","mode":"riscv32","base":0x520200,
+      "read_regs":["ra","a3"]})
+assert(rv32c_jump.get("ok",false) && rv32c_jump.get("count",0)==2 &&
+   int(rv32c_jump.get("regs",dict()).get("a3",-1))==2 &&
+   int(rv32c_jump.get("regs",dict()).get("ra",-1))==0x520202,
+   "RV32C JAL uses the compressed J-immediate layout and writes the link register")
+
+def rv32c_mem_open=sym.unicorn_open("riscv32","riscv32")
+def rv32c_mem_engine=rv32c_mem_open.get("engine",dict())
+def rv32c_mem_code_map=sym.unicorn_mem_map(rv32c_mem_engine,0x523000,0x1000)
+rv32c_mem_engine=rv32c_mem_code_map.get("engine",dict())
+def rv32c_mem_data_map=sym.unicorn_mem_map(rv32c_mem_engine,0x524000,0x1000)
+rv32c_mem_engine=rv32c_mem_data_map.get("engine",dict())
+def rv32c_mem_code=sym.unicorn_mem_write(rv32c_mem_engine,0x523000,
+   [0x55,0x45, 0x06,0x05, 0x2a,0xc0, 0x82,0x45])
+rv32c_mem_engine=rv32c_mem_code.get("engine",dict())
+def rv32c_mem_sp=sym.unicorn_reg_write_u64(rv32c_mem_engine,"sp",0x524000)
+rv32c_mem_engine=rv32c_mem_sp.get("engine",dict())
+def rv32c_mem_run=sym.unicorn_emu_start(rv32c_mem_engine,0x523000,0x523008)
+def rv32c_mem_done=rv32c_mem_run.get("engine",dict())
+def rv32c_mem_a1=sym.unicorn_reg_read_u64(rv32c_mem_done,"a1")
+def rv32c_mem_data=sym.unicorn_mem_read(rv32c_mem_done,0x524000,4)
+assert(rv32c_mem_open.get("ok",false) && rv32c_mem_code_map.get("ok",false) &&
+   rv32c_mem_data_map.get("ok",false) && rv32c_mem_code.get("ok",false) &&
+   rv32c_mem_sp.get("ok",false) && rv32c_mem_run.get("ok",false) &&
+   int(rv32c_mem_a1.get("value",-1))==42 &&
+   rv32c_mem_data.get("data",[])[0]==42,
+   "RV32C stack word load/store preserves 32-bit data in mapped memory")
+
+def rv32c_compact_open=sym.unicorn_open("riscv32","riscv32")
+def rv32c_compact_engine=rv32c_compact_open.get("engine",dict())
+def rv32c_compact_code_map=sym.unicorn_mem_map(rv32c_compact_engine,0x525000,0x1000)
+rv32c_compact_engine=rv32c_compact_code_map.get("engine",dict())
+def rv32c_compact_data_map=sym.unicorn_mem_map(rv32c_compact_engine,0x526000,0x1000)
+rv32c_compact_engine=rv32c_compact_data_map.get("engine",dict())
+def rv32c_compact_code=sym.unicorn_mem_write(rv32c_compact_engine,0x525000,
+   [0x48,0x00, 0x55,0x46, 0x06,0x06, 0x10,0xc1, 0x14,0x41])
+rv32c_compact_engine=rv32c_compact_code.get("engine",dict())
+def rv32c_compact_sp=sym.unicorn_reg_write_u64(rv32c_compact_engine,"sp",0x526000)
+rv32c_compact_engine=rv32c_compact_sp.get("engine",dict())
+def rv32c_compact_run=sym.unicorn_emu_start(rv32c_compact_engine,0x525000,0x52500a)
+def rv32c_compact_done=rv32c_compact_run.get("engine",dict())
+def rv32c_compact_a3=sym.unicorn_reg_read_u64(rv32c_compact_done,"a3")
+def rv32c_compact_data=sym.unicorn_mem_read(rv32c_compact_done,0x526004,4)
+assert(rv32c_compact_open.get("ok",false) && rv32c_compact_code_map.get("ok",false) &&
+   rv32c_compact_data_map.get("ok",false) && rv32c_compact_code.get("ok",false) &&
+   rv32c_compact_sp.get("ok",false) && rv32c_compact_run.get("ok",false) &&
+   int(rv32c_compact_a3.get("value",-1))==42 &&
+   rv32c_compact_data.get("data",[])[0]==42,
+   "RV32C ADDI4SPN and compact word loads/stores use the encoded base and offset")
+
+def rv32c_truncated=sym.unicorn_run(
+   [0x01], dict(), {"arch":"riscv32","mode":"riscv32","base":0x520300})
+assert(!rv32c_truncated.get("ok",true) &&
+   to_str(rv32c_truncated.get("reason",""))=="truncated_riscv32_instruction",
+   "RV32 fetch rejects a truncated compressed instruction")
+NY
+}

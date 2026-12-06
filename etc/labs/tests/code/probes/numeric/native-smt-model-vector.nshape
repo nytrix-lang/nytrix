@@ -1,0 +1,36 @@
+shape native_smt_model_vector {
+  family "code/probes/numeric"
+  generator "regression"
+  features ["smt", "model", "bytes", "sat", "native"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+
+def ctx = smt.ctx_native()
+def solver = smt.solver_new_for_logic(ctx,"QF_BV")
+def x = smt.bv_const(ctx,"byte_x",8)
+def y = smt.bv_const(ctx,"byte_y",8)
+def a = smt.bv_u8(ctx,65)
+def b = smt.bv_u8(ctx,66)
+smt.solver_assert(ctx,solver,smt.mk_or(ctx,[smt.mk_eq(ctx,x,a),smt.mk_eq(ctx,x,b)]))
+smt.solver_assert(ctx,solver,smt.mk_eq(ctx,y,smt.bvxor(ctx,x,smt.bv_u8(ctx,3))))
+
+def bytes = smt.model_eval_bytes(ctx,solver,[x,y])
+assert(bytes != nil && bytes.len==2 &&
+   (bytes[0]==65 || bytes[0]==66) &&
+   bytes[1]==(bytes[0]^3),
+   "all byte values must come from the same satisfying model")
+def ascii = smt.model_eval_ascii(ctx,solver,[x,y])
+assert(ascii=="AB" || ascii=="BA", "ASCII conversion uses a full verified assignment")
+def hex = smt.model_eval_bytes_hex(ctx,solver,[x,y])
+assert(hex=="4142" || hex=="4241", "hex conversion preserves related model bytes")
+def bounded = smt.model_eval_ascii_checked(ctx,solver,[x,y],65,66)
+assert(bounded=="AB" || bounded=="BA", "bounded ASCII model reads remain consistent")
+assert(smt.model_eval_ascii_checked(ctx,solver,[x,y],67,90)==nil,
+   "out-of-domain model bytes are rejected")
+smt.solver_del(ctx,solver)
+smt.ctx_del(ctx)
+print("native SMT model vector passed")
+NY
+}

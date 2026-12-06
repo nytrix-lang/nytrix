@@ -1075,6 +1075,46 @@ static bool nyr_stmt_assigns_ident(const stmt_t *s, const char *name) {
   }
 }
 
+typedef struct {
+  const stmt_t *fn;
+  bool found;
+} nyr_proves_shadow_scan_t;
+
+/*
+ * Return-expression folding runs after the function's lowering scope has
+ * been restored. Do not resolve a parameter or local through the flattened
+ * program's top-level symbol table: a same-named global may have an
+ * unrelated constant value.
+ */
+static bool nyr_proves_shadow_expr_pre(ny_visitor_t *visitor, expr_t *expr) {
+  nyr_proves_shadow_scan_t *scan =
+      visitor ? (nyr_proves_shadow_scan_t *)visitor->ctx : NULL;
+  if (!scan || !scan->fn || scan->fn->kind != NY_S_FUNC || !expr ||
+      expr->kind != NY_E_IDENT || !expr->as.ident.name)
+    return true;
+  const char *name = expr->as.ident.name;
+  for (size_t i = 0; i < scan->fn->as.fn.params.len; ++i) {
+    const char *param = scan->fn->as.fn.params.data[i].name;
+    if (param && strcmp(param, name) == 0) {
+      scan->found = true;
+      return true;
+    }
+  }
+  scan->found = nyr_stmt_declares_ident(scan->fn->as.fn.body, name, 0);
+  return true;
+}
+
+static bool nyr_proves_return_has_local_name(const stmt_t *fn,
+                                             const expr_t *ret) {
+  if (!fn || fn->kind != NY_S_FUNC || !ret)
+    return false;
+  nyr_proves_shadow_scan_t scan = {.fn = fn};
+  ny_visitor_t visitor = {.ctx = &scan,
+                          .visit_expr_pre = nyr_proves_shadow_expr_pre};
+  ny_visit_expr(&visitor, (expr_t *)ret);
+  return scan.found;
+}
+
 #undef NY_NIR_SCAN_DESCEND
 
 static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
@@ -9411,7 +9451,8 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
       for (size_t r = 0; r < nret; ++r) {
         int64_t val = 0;
         int d = 0;
-        if (rets[r] && nyr_eval_proof_i64(&b, rets[r], 0, &val)) {
+        if (rets[r] && !nyr_proves_return_has_local_name(fn, rets[r]) &&
+            nyr_eval_proof_i64(&b, rets[r], 0, &val)) {
           char replaced[512] = {0};
           char *hit = strstr(canon, "name:result");
           if (hit) {
@@ -15835,8 +15876,9 @@ static bool nyr_fork_lower_functions(
     nyr_builder_impl_t *cache) {
   if (!nyr_fork_lower_wanted(opt, all_fn_count) || *count_io != 0)
     return false;
-  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-  size_t workers = ncpu > 2 ? (size_t)ncpu / 2 : 1;
+  size_t workers = (size_t)ny_parallel_physical_cores();
+  if (!workers)
+    workers = 1;
   /* Cap default fork fan-out so kernel page-table duplication and COW faults
    * across many workers do not outweigh lowering work. */
   size_t default_cap = all_fn_count < 4000 ? 8 : 12;

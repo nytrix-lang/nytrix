@@ -2,7 +2,7 @@
 ;; Set construction, membership, mutation, and set algebra operations.
 ;; References:
 ;; - core
-module core.set(set, _set_new, add, sub, contains, len, clear, values, is_empty, _set_add, _set_remove, _set_contains, _set_len, _set_values, _set_clear)
+module core.set(set, new_set, _set_new, add, sub, contains, len, clear, values, is_empty, _set_add, _set_remove, _set_contains, _set_len, _set_values, _set_clear)
 use core
 use core.reflect as core_ref
 
@@ -71,6 +71,13 @@ fn _set_new(int cap) set {
 @returns_owned
 fn set(int cap=8) set {
    "Creates a new empty set."
+   return _set_new(cap)
+}
+
+@inline
+@returns_owned
+fn new_set(int cap=8) set {
+   "Creates an empty set with an optional initial capacity."
    return _set_new(cap)
 }
 

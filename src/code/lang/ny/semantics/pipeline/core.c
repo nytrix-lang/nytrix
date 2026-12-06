@@ -1821,6 +1821,8 @@ static bool tp_resolve_module_expr_path(codegen_t *cg, expr_t *e, char *out,
                                         size_t out_cap) {
   if (!cg || !e || !out || out_cap == 0)
     return false;
+  if (e->kind == NY_E_SPLICE && e->as.splice.expr)
+    return tp_resolve_module_expr_path(cg, e->as.splice.expr, out, out_cap);
   /*
    * An alias the expression's own file declares wins: the codegen alias
    * table is scoped by the module being emitted, which is not the module

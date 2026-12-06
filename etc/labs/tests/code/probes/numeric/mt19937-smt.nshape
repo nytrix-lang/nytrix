@@ -8,9 +8,6 @@ shape mt19937_smt {
 use core.math.prng.mt19937
 use core.math.prng.mt19937_smt
 use core.math.smt
-if !z3_available() {
-   print("mt19937_smt unavailable: optional Z3 backend not installed")
-} else {
 ;; Probe 1: exact output constraint recovers a state word.
 ;; We don't model twist here; just check the temper relation.
 def known_state = 0x12345678
@@ -28,7 +25,12 @@ def hi = out2 >> 22
 def c2 = dict_set(dict_set(dict_set(dict_set(dict(), "index", 0), "kind", "hi"), "value", hi), "bits", 10)
 def res2 = mt19937_smt_recover_state_prefix([c2])
 assert(dict_get(res2, "sat", false), "sat hi")
+def ws2 = dict_get(res2, "model_words", [])
+assert((mt_temper(get(ws2, 0)) >> 22) == hi, "partial temper model matches high bits")
+def conflicting_hi = dict_set(dict_set(dict_set(dict_set(dict(), "index", 0), "kind", "hi"),
+   "value", hi ^ 1), "bits", 10)
+def inconsistent = mt19937_smt_recover_state_prefix([c2, conflicting_hi])
+assert(!dict_get(inconsistent, "sat", false), "contradictory high-bit constraints are unsat")
 print("mt19937_smt ok")
-}
 NY
 }

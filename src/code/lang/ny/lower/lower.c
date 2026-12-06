@@ -16284,11 +16284,12 @@ nyr_find_top_level_var_in_source_stmt(const stmt_t *s, const char *name,
  * The first declaration is not enough to prove that a list is immutable.
  */
 static bool nyr_has_mutable_top_var(const stmt_t *s, const char *name,
-                                    unsigned depth) {
+                                    const char *source_file, unsigned depth) {
   if (!s || !name || depth > 64)
     return false;
   if (s->kind == NY_S_VAR) {
-    if (!s->as.var.is_mut)
+    if (!s->as.var.is_mut ||
+        (source_file && !nyr_same_source_file(source_file, s->tok.filename)))
       return false;
     for (size_t i = 0; i < s->as.var.names.len; ++i)
       if (s->as.var.names.data[i] && strcmp(s->as.var.names.data[i], name) == 0)
@@ -16297,22 +16298,32 @@ static bool nyr_has_mutable_top_var(const stmt_t *s, const char *name,
   }
   if (s->kind == NY_S_MODULE) {
     for (size_t i = 0; i < s->as.module.body.len; ++i)
-      if (nyr_has_mutable_top_var(s->as.module.body.data[i], name, depth + 1))
+      if (nyr_has_mutable_top_var(s->as.module.body.data[i], name, source_file,
+                                 depth + 1))
         return true;
   } else if (s->kind == NY_S_BLOCK) {
     for (size_t i = 0; i < s->as.block.body.len; ++i)
-      if (nyr_has_mutable_top_var(s->as.block.body.data[i], name, depth + 1))
+      if (nyr_has_mutable_top_var(s->as.block.body.data[i], name, source_file,
+                                 depth + 1))
         return true;
   } else if (s->kind == NY_S_IF) {
-    return nyr_has_mutable_top_var(s->as.iff.conseq, name, depth + 1) ||
-           nyr_has_mutable_top_var(s->as.iff.alt, name, depth + 1);
+    return nyr_has_mutable_top_var(s->as.iff.conseq, name, source_file,
+                                   depth + 1) ||
+           nyr_has_mutable_top_var(s->as.iff.alt, name, source_file, depth + 1);
   }
   return false;
 }
 
-static bool nyr_has_mutable_top_var_in_prog(const nyr_builder_impl_t *b,
+static bool nyr_has_mutable_top_var_in_source(const nyr_builder_impl_t *b,
                                             const program_t *prog,
-                                            const char *name);
+                                            const char *name,
+                                            const char *source_file);
+
+static bool nyr_has_mutable_top_var_in_prog(const nyr_builder_impl_t *b,
+                                           const program_t *prog,
+                                           const char *name) {
+  return nyr_has_mutable_top_var_in_source(b, prog, name, NULL);
+}
 
 /*
  * Resolve a `use module as alias` declaration (recursively, so aliases
@@ -18564,6 +18575,26 @@ static bool nyr_expr_is_dict(const nyr_builder_impl_t *b, const expr_t *e) {
          !strcmp(e->as.ident.name, "TYPE_GROUPS")))
       return true;
     /*
+     * An explicit top-level container annotation is authoritative even when
+     * its initializer is a borrowed field expression that cannot be traced
+     * back to a dictionary literal. This matters in functions that access a
+     * global alias such as `mut dict values = borrow(state.data)`: treating
+     * that value as a typed buffer routes string keys through the numeric
+     * index ABI.
+     */
+    const stmt_t *decl = nyr_find_top_level_var_stmt(b, e->as.ident.name);
+    if (decl && decl->kind == NY_S_VAR) {
+      for (size_t i = 0; i < decl->as.var.names.len; ++i) {
+        const char *name = decl->as.var.names.data[i];
+        if (!name || strcmp(name, e->as.ident.name) != 0)
+          continue;
+        if (i < decl->as.var.types.len && decl->as.var.types.data[i] &&
+            strcmp(decl->as.var.types.data[i], "dict") == 0)
+          return true;
+        break;
+      }
+    }
+    /*
      * The type registry globals start as `nil` and are populated with
      * dictionaries by `_types_init`.  Their declaration therefore carries no
      * useful container representation, but all accesses are dictionary
@@ -18719,13 +18750,29 @@ static const expr_t *nyr_resolve_list_literal(const nyr_builder_impl_t *b,
     nyr_local_t *local = nyr_find_local((nyr_builder_t *)b, e->as.ident.name);
     if (local && !local->semantic_mutable && local->list_literal)
       return local->list_literal;
+    if (local && local->semantic_mutable)
+      return NULL;
+    const char *name = e->as.ident.name;
+    const expr_t *v = nyr_find_unshadowed_top_level_value(b, name);
+    /*
+     * A same-named global in an unrelated module cannot rebind the root
+     * variable. Only narrow the mutation check when the source-qualified
+     * lookup and ordinary lookup identify the same initializer.
+     */
+    const char *source_file = NULL;
+    if (local && b->current_fn_name &&
+        strcmp(b->current_fn_name, "rt_main") == 0 &&
+        e->tok.filename && v &&
+        v == nyr_find_top_level_value_in_source(b, name, e->tok.filename))
+      source_file = e->tok.filename;
     if (b->prog &&
-        nyr_has_mutable_top_var_in_prog(b, b->prog, e->as.ident.name))
+        nyr_has_mutable_top_var_in_source(b, b->prog, name, source_file))
       return NULL;
-    const stmt_t *top_stmt = nyr_find_top_level_var_stmt(b, e->as.ident.name);
-    if (top_stmt && top_stmt->kind == NY_S_VAR && top_stmt->as.var.is_mut)
-      return NULL;
-    const expr_t *v = nyr_find_unshadowed_top_level_value(b, e->as.ident.name);
+    if (!source_file) {
+      const stmt_t *top_stmt = nyr_find_top_level_var_stmt(b, name);
+      if (top_stmt && top_stmt->kind == NY_S_VAR && top_stmt->as.var.is_mut)
+        return NULL;
+    }
     if (v && v != e)
       return nyr_resolve_list_literal(b, v, depth + 1);
     return NULL;
@@ -22059,20 +22106,21 @@ static const stmt_t *nyr_find_extern_decl_in_prog(const nyr_builder_impl_t *b,
   return res;
 }
 
-static bool nyr_has_mutable_top_var_in_prog(const nyr_builder_impl_t *b,
+static bool nyr_has_mutable_top_var_in_source(const nyr_builder_impl_t *b,
                                             const program_t *prog,
-                                            const char *name) {
+                                            const char *name,
+                                            const char *source_file) {
   ny_prog_query_entry_t *hit =
-      ny_native_prog_query_slot(b, prog, name, 5, NULL);
+      ny_native_prog_query_slot(b, prog, name, 5, source_file);
   if (hit)
     return hit->result != NULL;
   const stmt_t *res = NULL;
   if (prog && name) {
     for (size_t i = 0; i < prog->body.len && !res; ++i)
-      if (nyr_has_mutable_top_var(prog->body.data[i], name, 0))
+      if (nyr_has_mutable_top_var(prog->body.data[i], name, source_file, 0))
         res = prog->body.data[i];
   }
-  ny_native_prog_query_store(b, prog, name, 5, NULL, res);
+  ny_native_prog_query_store(b, prog, name, 5, source_file, res);
   return res != NULL;
 }
 

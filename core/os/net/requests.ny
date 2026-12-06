@@ -1,5 +1,11 @@
 ;; Keywords: net socket requests http-client request os
 ;; High-level HTTP requests for Nytrix.
+;; This facade owns request policy and transport selection; framing, TLS identity,
+;; and connection protocol state remain in their respective net modules.
+;; If redirects or connection reuse are added, policy belongs here: key reuse by
+;; origin and TLS/ALPN configuration, and strip origin-bound credentials when a
+;; redirect crosses origins. These comments are design constraints, not a claim
+;; that redirect following or pooling is currently implemented.
 ;; References:
 ;; - core.os.net
 ;; - core.os
@@ -13,6 +19,8 @@ module core.os.net.requests(
 
 use core.os.net.http
 use core.os.net.curl as curl
+use core.os.net.h2 as h2
+use core.os.net.uri (uri_parse, uri_part)
 use core.os.net.context as netctx
 use core
 use core.dict as _d
@@ -441,6 +449,47 @@ fn _requests_is_http_url(any url) bool {
    startswith(u, "http://") || startswith(u, "https://")
 }
 
+fn _requests_native_h2(dict p) dict {
+   def url = to_str(p.get("url", ""))
+   def method = to_str(p.get("method", "GET"))
+   def u = uri_parse(url)
+   if !u["ok"] || u["scheme"] != "https" || !u["has_authority"] || u["host"].len == 0 ||
+   int(u["port"]) <= 0 || u["ipv6"] || int(u["userinfo_len"]) > 0 {
+      return _requests_empty_response(url, method, "native-h2", "HTTP/2 requires a valid HTTPS URL with a DNS or IPv4 host")
+   }
+   mut target = uri_part(url, u, "path")
+   if target.len == 0 { target = "/" }
+   if u["has_query"] { target += "?" + uri_part(url, u, "query") }
+   def hdr = p.get("headers", 0)
+   mut fields = []
+   if is_dict(hdr) {
+      def pairs = _d.dict_items(hdr)
+      mut i = 0
+      while i < pairs.len {
+         fields = fields.append([to_str(pairs[i][0]), to_str(pairs[i][1])])
+         i += 1
+      }
+   }
+   def opts = p.get("options", 0)
+   def body = p.get("has_body", false) ? to_str(p.get("body", "")) : ""
+   def roots = is_list(opts.get("roots", 0)) ? opts.get("roots") : []
+   def seconds = max(1, min(3600, int(p.get("timeout_sec", 60))))
+   def max_body = max(0, min(67108864, _int_opt(opts, "max_body", 67108864)))
+   def r = h2.h2_client_request(to_str(u["host"]), int(u["port"]), method, target, fields,
+      body, roots, seconds * 1000, max_body)
+   if !r.get("ok", false) {
+      mut failed = _requests_empty_response(url, method, "native-h2", "HTTP/2 request failed")
+      failed["error_code"] = r.get("error", 0)
+      failed["h2_error"] = r.get("h2_error", 0)
+      failed["stage"] = r.get("stage", "")
+      return failed
+   }
+   {"ok": true, "status": r.get("status", 0), "protocol": "HTTP/2", "reason": "",
+      "headers": r.get("headers", _d.dict(4)), "raw_headers": "", "body": r.get("body", ""),
+      "raw": "", "trailers": r.get("trailers", []), "stream": r.get("stream", 0),
+      "transport": "native-h2", "error": ""}
+}
+
 fn _finish(dict r, dict p, str transport) dict {
    r["method"] = p.get("method", "GET")
    r["url"] = p.get("url", "")
@@ -486,10 +535,18 @@ fn _send_prepared(dict p) any {
    def headers = p.get("headers", 0)
    def opts = p.get("options", 0)
    def parsed = p.get("parsed", true)
+   def native_h2 = lower(to_str(opts.get("transport", ""))) == "h2"
    def prefer_curl = _truthy(opts.get("curl", true), true) && lower(to_str(opts.get("transport", ""))) != "socket"
    _req_log(opts, "info", _request_label(method, url))
    if _log_enabled(opts, "debug") {
-      _log_prepared_debug(opts, p, prefer_curl)
+      _log_prepared_debug(opts, p, prefer_curl && !native_h2)
+   }
+   if native_h2 {
+      ;; Raw HTTP/1.x wire responses cannot represent HTTP/2 binary frames.
+      if !parsed { return "" }
+      def r = _finish(_requests_native_h2(p), p, "native-h2")
+      _log_parsed_result(opts, method, url, r)
+      return r
    }
    if _requests_is_http_url(url) && prefer_curl && curl.curl_available() {
       if parsed {

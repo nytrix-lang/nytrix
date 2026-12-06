@@ -841,6 +841,11 @@ scalar_multiply:
    * heap addresses as integers (or route `**` through floating power). */
   bool operator_left_bigint = nyr_expr_is_bigint(b, e->as.binary.left);
   bool operator_right_bigint = nyr_expr_is_bigint(b, e->as.binary.right);
+  bool operator_left_cstr = nyr_expr_is_cstr(b, e->as.binary.left);
+  bool operator_right_cstr = nyr_expr_is_cstr(b, e->as.binary.right);
+  bool operator_string_add =
+      e->as.binary.op && strcmp(e->as.binary.op, "+") == 0 &&
+      (operator_left_cstr || operator_right_cstr);
 
   /*
    * `any` describes the slot ABI, not the value's runtime category. Keep a
@@ -890,7 +895,8 @@ scalar_multiply:
    * boxing it makes the runtime interpret its bits as a pointer.  The bridge
    * below boxes only the operands not already known to be BigInt handles.
    */
-  if (operator_left_bigint || operator_right_bigint) {
+  if ((operator_left_bigint || operator_right_bigint) &&
+      !operator_string_add) {
     const char *big_symbol = NULL;
     if (e->as.binary.op && strcmp(e->as.binary.op, "+") == 0)
       big_symbol = "__bigint_add";

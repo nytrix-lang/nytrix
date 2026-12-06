@@ -2476,19 +2476,57 @@ typedef struct {
   nyr_mach_live_segment_t *srcseg; /* src segment in the pred block (end) */
 } loop_copy_t;
 
-static bool loop_copy_source_can_share_color(const loop_copy_t *copy,
+static bool loop_copy_source_can_share_color(const nyr_mach_func_t *mach,
+                                             const loop_copy_t *copy,
                                              const nyr_mach_regalloc_t *alloc,
                                              const size_vec_t *by_vreg,
-                                             uint32_t dst_vreg) {
-  if (!copy || !copy->src_dies_at_copy || !alloc || !by_vreg || !copy->srcseg)
+                                             uint32_t dst_vreg,
+                                             nyr_mach_reg_class_t reg_class) {
+  if (!mach || !copy || !copy->src_dies_at_copy || !alloc || !by_vreg ||
+      !copy->srcseg || !copy->eseg)
     return false;
   const size_vec_t *dst_segments = &by_vreg[dst_vreg];
-  for (size_t i = 0; i < dst_segments->len; ++i) {
-    const nyr_mach_live_segment_t *dst =
-        &alloc->segments[dst_segments->data[i]];
-    if (dst->block == copy->srcseg->block && dst->start <= copy->srcseg->end &&
-        copy->srcseg->start <= dst->end)
-      return false;
+  /*
+   * The source can have a nominal one-instruction overlap with the PHI at
+   * its defining instruction (e.g. next = phi + step), or at the edge copy.
+   * Both are safe only when the verifier recognizes the same dying-input tie.
+   * All other overlaps remain real interferences.
+   */
+  const nyr_mach_live_segment_t *sources[2] = {copy->srcseg, copy->eseg};
+  for (size_t si = 0; si < 2; ++si) {
+    const nyr_mach_live_segment_t *src = sources[si];
+    for (size_t i = 0; i < dst_segments->len; ++i) {
+      const nyr_mach_live_segment_t *dst =
+          &alloc->segments[dst_segments->data[i]];
+      if (dst->block != src->block || dst->end < src->start ||
+          src->end < dst->start)
+        continue;
+      /*
+       * Only scalar GPR ties are proved here. Keep the existing stricter
+       * non-overlap policy for FPR/vector carries and their own verifier.
+       */
+      if (reg_class != NYR_MACH_REGCLASS_GPR)
+        return false;
+      bool tied = false;
+      if (dst->end == src->start && src->start < mach->inst_len) {
+        const nyr_mach_inst_t *in = &mach->insts[src->start];
+        tied = in->dst.kind == NYR_MACH_OPERAND_VREG &&
+               in->dst.as.reg == copy->src &&
+               verify_tied_input(in, dst_vreg, reg_class,
+                                 alloc->x64_rhs_tie);
+      }
+      if (!tied && src->end == dst->start && dst->start == copy->copy_pc &&
+          dst->start < mach->inst_len) {
+        const nyr_mach_inst_t *in = &mach->insts[dst->start];
+        tied = in->opcode == NYR_MACH_COPY &&
+               in->dst.kind == NYR_MACH_OPERAND_VREG &&
+               in->dst.as.reg == dst_vreg &&
+               verify_tied_input(in, copy->src, reg_class,
+                                 alloc->x64_rhs_tie);
+      }
+      if (!tied)
+        return false;
+    }
   }
   return true;
 }
@@ -3128,7 +3166,8 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           loop_copy_t *c = &copies[k];
           bool preheader_copy = c->edge < h;
           bool source_disjoint =
-              loop_copy_source_can_share_color(c, a, by_vreg, v);
+              loop_copy_source_can_share_color(mach, c, a, by_vreg, v,
+                                               reg_class);
           bool recolor_source = source_disjoint;
           if (!loop_edge_dest_accepts_color(mach, c->ev, a->color_count, C) ||
               (recolor_source &&
@@ -3161,7 +3200,7 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                (!block_color_conflicts_evictable_excl(
                     a, c->eseg, C, by_block, expensive_vreg, excl, 2) ||
                 !block_color_conflicts_evictable_excl(
-                    a, c->srcseg, C, by_block, expensive_vreg, excl + 1, 1)))) {
+                    a, c->srcseg, C, by_block, expensive_vreg, excl, 2)))) {
             if (carry_debug)
               fprintf(stderr,
                       "carry: h=%zu v=%u C=%d reject copy conflict edge=%zu\n",
@@ -3225,7 +3264,8 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
             uint32_t excl[2] = {v, c->src};
             uint32_t dest_excl[1] = {v};
             bool source_disjoint =
-                loop_copy_source_can_share_color(c, a, by_vreg, v);
+                loop_copy_source_can_share_color(mach, c, a, by_vreg, v,
+                                                 reg_class);
             evicted += block_color_eviction_count_excl(
                 mach, a, c->ev, 0, C, by_block,
                 source_disjoint ? excl : dest_excl, source_disjoint ? 2 : 1);
@@ -3233,7 +3273,7 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
               evicted += block_color_eviction_count_excl(mach, a, c->eseg, 0, C,
                                                          by_block, excl, 2) +
                          block_color_eviction_count_excl(
-                             mach, a, c->srcseg, 0, C, by_block, excl + 1, 1);
+                             mach, a, c->srcseg, 0, C, by_block, excl, 2);
           }
           if (carry_debug && evicted)
             fprintf(stderr, "carry: h=%zu v=%u C=%d eviction cost %zu\n", h, v,
@@ -3259,7 +3299,8 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       for (size_t k = 0; k < copy_len; ++k) {
         loop_copy_t *c = &copies[k];
         bool source_disjoint =
-            loop_copy_source_can_share_color(c, a, by_vreg, v);
+            loop_copy_source_can_share_color(mach, c, a, by_vreg, v,
+                                             reg_class);
         uint32_t excl[2] = {v, c->src};
         uint32_t dest_excl[1] = {v};
         block_evict_color_conflicts_excl(a, c->ev, chosen, by_block,
@@ -3274,7 +3315,7 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           block_evict_color_conflicts_excl(a, c->eseg, chosen, by_block, excl,
                                            2);
           block_evict_color_conflicts_excl(a, c->srcseg, chosen, by_block,
-                                           excl + 1, 1);
+                                           excl, 2);
         }
         c->ev->color = chosen;
         if (recolor_source) {

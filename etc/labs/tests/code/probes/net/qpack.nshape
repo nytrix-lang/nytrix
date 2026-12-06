@@ -1,0 +1,108 @@
+shape rev-qpack {
+  suite "native"
+  family "network"
+  generator "deterministic"
+  features [http3 qpack huffman dynamic-table]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_hex, bytes_to_str)
+use core.os.net (qpack_static_entry, qpack_huffman_encode, qpack_huffman_decode,
+   qpack_string_encode, qpack_string_decode, qpack_state_new, qpack_set_capacity,
+   qpack_insert_literal, qpack_apply_encoder_stream, qpack_apply_decoder_stream,
+   qpack_drain_encoder_stream, qpack_drain_decoder_stream,
+   h3_qpack_encode_headers, h3_qpack_decode_headers,
+   h3_encode_request_qpack, h3_response_new, h3_encode_frame, h3_parse_frame,
+   h3_response_feed_qpack, h3_settings_encode, quic_h3_request_packets,
+   quic_h3_accept_server_settings,
+   quic_derive_packet_keys, quic_unprotect_packet, quic_stream_frame_parse)
+
+def encoded = qpack_huffman_encode("www.example.com")
+assert(bytes_to_hex(encoded)=="f1e3c2e5f23a6ba0ab90f4ff","RFC 7541 Huffman example")
+def decoded = qpack_huffman_decode(encoded)
+assert(decoded.get("ok",false)&&decoded.get("value","")=="www.example.com","Huffman decode round trip")
+assert(!qpack_huffman_decode([255]).get("ok",false),"reject invalid Huffman EOS/padding")
+def static25 = qpack_static_entry(25)
+assert(static25.get("name","")==":status"&&static25.get("value","")=="200","complete QPACK static table")
+def str h3block = h3_qpack_encode_headers("GET","https","www.example.com","/",[])
+def static_decoded = h3_qpack_decode_headers(h3block)
+assert(static_decoded.get("ok",false)&&static_decoded.get("headers",{}).get(":method","")=="GET","QPACK static and Huffman field encoding")
+
+mut dict encoder=qpack_state_new(128)
+def cap=qpack_set_capacity(encoder,128)
+encoder=cap.get("state",dict())
+def inserted=qpack_insert_literal(encoder,"x-test","dynamic-value")
+encoder=inserted.get("state",dict())
+def encoder_bytes=qpack_drain_encoder_stream(encoder)
+def list<int> instructions=encoder_bytes.get("data",[])
+mut dict decoder=qpack_state_new(128)
+def applied=qpack_apply_encoder_stream(decoder,instructions)
+assert(applied.get("ok",false),"dynamic table capacity and literal insertion decode")
+decoder=applied.get("state",dict())
+def list<int> feedback=qpack_drain_decoder_stream(decoder).get("data",[])
+def ack=qpack_apply_decoder_stream(encoder,feedback)
+assert(ack.get("ok",false),"decoder insert count feedback")
+encoder=ack.get("state",dict())
+def encoded_section=qpack_encode_field_section(encoder,4,[{"name":"x-test","value":"dynamic-value"}])
+assert(encoded_section.get("ok",false),"encode acknowledged dynamic reference")
+encoder=encoded_section.get("state",dict())
+def decoded_section=qpack_decode_field_section(decoder,4,encoded_section.get("block",[]))
+assert(decoded_section.get("ok",false),"decode dynamic field section")
+assert(decoded_section.get("fields",[])[0].get("name","")=="x-test"&&
+   decoded_section.get("fields",[])[0].get("value","")=="dynamic-value","dynamic field round trip")
+decoder=decoded_section.get("state",dict())
+def section_ack=qpack_drain_decoder_stream(decoder).get("data",[])
+def released=qpack_apply_decoder_stream(encoder,section_ack)
+assert(released.get("ok",false),"section acknowledgment releases dynamic references")
+assert(!qpack_apply_decoder_stream(encoder,[128]).get("ok",false),"reject acknowledgment for unknown stream")
+encoder=released.get("state",dict())
+def dynamic_request=h3_encode_request_qpack(encoder,8,"GET","example.com","/","",[{"name":"x-test","value":"dynamic-value"}])
+def request_head=h3_parse_frame(dynamic_request.get("request",""))
+assert(dynamic_request.get("ok",false)&&request_head.get("ok",false)&&int(request_head.get("type",-1))==1,
+   "HTTP/3 request uses stateful QPACK field section")
+def response_section=qpack_encode_field_section(encoder,12,[{"name":":status","value":"200"},{"name":"x-test","value":"dynamic-value"}])
+mut dict response_state=h3_response_new(1024)
+def response_wire=h3_encode_frame(1,bytes_to_str(response_section.get("block",[])))
+def dynamic_response=h3_response_feed_qpack(response_state,response_wire,true,decoder,12)
+assert(dynamic_response.get("ok",false)&&dynamic_response.get("complete",false)&&
+   dynamic_response.get("state",dict()).get("headers",dict()).get("x-test","")=="dynamic-value",
+   "HTTP/3 response decodes dynamic QPACK field section")
+mut dict tls_h3={"stage":"connected","alpn":"h3","suite":4865,
+   "server_cid":[8,7,6,5,4,3,2,1],"application_packet_number":0,
+   "application_keys":{"client_app_secret":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+      17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32]}}
+mut list<int> peer_control=[0]
+def peer_settings_wire=h3_settings_encode(128,65536,4)
+mut peer_i=0
+while peer_i<peer_settings_wire.len { peer_control=peer_control.append(load8(peer_settings_wire,peer_i)&255) peer_i+=1 }
+def peer_settings_result=quic_h3_accept_server_settings(tls_h3,peer_control)
+assert(peer_settings_result.get("ok",false)&&int(peer_settings_result.get("peer_qpack_capacity",0))==128,
+   "HTTP/3 peer SETTINGS negotiates outbound QPACK capacity")
+tls_h3=peer_settings_result.get("tls_state",tls_h3)
+mut dict request_encoder=qpack_state_new(128)
+request_encoder=qpack_set_capacity(request_encoder,128).get("state",dict())
+mut dict no_peer_qpack={"stage":"connected","alpn":"h3","suite":4865,
+   "server_cid":[8,7,6,5,4,3,2,1],"application_packet_number":0,
+   "application_keys":tls_h3.get("application_keys",dict())}
+def unnegotiated_request=quic_h3_request_packets(no_peer_qpack,request_encoder,0,"GET",
+   "example.com","/","",[{"name":"x-test","value":"dynamic-value"}])
+assert(!unnegotiated_request.get("ok",false)&&to_str(unnegotiated_request.get("reason",""))==
+   "qpack_capacity_not_negotiated","reject dynamic QPACK before peer capacity negotiation")
+def h3_packets=quic_h3_request_packets(tls_h3,request_encoder,0,"GET","example.com","/",
+   "",[{"name":"x-test","value":"dynamic-value"}])
+def app_protection=quic_derive_packet_keys(4865,tls_h3.get("application_keys",dict()).get("client_app_secret",[]))
+def control_open=quic_unprotect_packet(app_protection.get("key",[]),app_protection.get("iv",[]),
+   app_protection.get("hp",[]),h3_packets.get("packets",[])[0],9,false)
+def control_stream=quic_stream_frame_parse(control_open.get("plaintext",[]))
+def request_open=quic_unprotect_packet(app_protection.get("key",[]),app_protection.get("iv",[]),
+   app_protection.get("hp",[]),h3_packets.get("packets",[])[h3_packets.get("packets",[]).len-1],9,false)
+def request_stream=quic_stream_frame_parse(request_open.get("plaintext",[]))
+assert(h3_packets.get("ok",false)&&h3_packets.get("packets",[]).len>=3&&
+   control_open.get("ok",false)&&int(control_stream.get("stream_id",-1))==2&&
+   request_open.get("ok",false)&&int(request_stream.get("stream_id",-1))==0&&
+   request_stream.get("fin",false),"HTTP/3 SETTINGS, dynamic QPACK and request frames are packetized")
+0
+NY
+}

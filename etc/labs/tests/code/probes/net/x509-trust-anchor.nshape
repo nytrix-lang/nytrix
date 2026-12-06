@@ -1,0 +1,36 @@
+shape x509_rsa_trust_anchor_requires_same_key {
+  family "code/probes/net"
+  generator "regression"
+  features ["x509", "rsa", "trust-anchor", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.net.x509 (x509_verify_chain_with_roots)
+use core.os.net.err (NET_ENOTFOUND)
+
+;; Exercise the parsed-certificate contract of the trust-anchor matcher without
+;; depending on the host's CA bundle or any network service. The sole chain
+;; certificate and anchor have matching subjects but different DER encodings,
+;; as can happen with a cross-signed root.
+def key = {"alg":"rsa", "n":[0, 0x81, 0x23], "e":[1, 0, 1]}
+def name = [48, 3, 49, 1, 0]
+def leaf = {"ok":true, "der":[1], "issuer":name, "subject":name,
+   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
+   "is_ca":true, "path_len":-1, "san_present":true,
+   "san_dns":[[101,120,97,109,112,108,101,46,99,111,109]], "san_ip":[]}
+def root = {"ok":true, "der":[2], "issuer":name, "subject":name,
+   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
+   "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
+assert(x509_verify_chain_with_roots([leaf],[root],"example.com",1800000000)["ok"],
+   "same RSA subject and public key can match a trusted cross-sign anchor")
+
+def unrelated = root.set("pubkey",{"alg":"rsa", "n":[0, 0x81, 0x24], "e":[1, 0, 1]})
+def mismatched = x509_verify_chain_with_roots([leaf],[unrelated],"example.com",1800000000)
+assert(!mismatched["ok"] && mismatched["error"]==NET_ENOTFOUND,
+   "RSA subject match alone must not trust a different modulus")
+def different_exponent = root.set("pubkey",{"alg":"rsa", "n":[0, 0x81, 0x23], "e":[3]})
+assert(!x509_verify_chain_with_roots([leaf],[different_exponent],"example.com",1800000000)["ok"],
+   "RSA subject match must also check the public exponent")
+NY
+}

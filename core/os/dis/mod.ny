@@ -4,6 +4,8 @@
 ;; - core.os
 ;;
 ;; when scripts want one reverse stack instead of individual engine modules.
+;; Emulator opcode and Unicorn-API subset boundaries are documented in the header
+;; of core.os.dis.symbolic; this facade does not imply full ISA/API compatibility.
 module core.os.dis(
    status, backend_status,
    load, inspect, analyze, triage, report,
@@ -13,7 +15,7 @@ module core.os.dis(
    state_machines, type_recovery, pseudocode, decompile, decompile_all,
    solve_decompiled_input, solve_decompile, solve_binary_input,
    solve_bit_sliced_ascii_transform, solve_byte_constraints,
-   symbolic_backend_status, z3_available, unicorn_available,
+   symbolic_backend_status, z3_available, native_solver_available, unicorn_available, native_emulator_available,
 )
 
 use core
@@ -41,6 +43,8 @@ fn status() dict {
       "solver": {
          "module": "core.os.dis.solve",
          "z3": sym.z3_available(),
+         "native_finite_domain_module": "core.math.smt",
+         "native_finite_domain": true,
       },
    }
 }
@@ -60,9 +64,19 @@ fn z3_available() bool {
    sym.z3_available()
 }
 
+fn native_solver_available() bool {
+   "Returns whether the dependency-free Nytrix finite-domain solver can be used."
+   sym.native_solver_available()
+}
+
 fn unicorn_available() bool {
    "Returns whether the Unicorn emulator can be used."
    sym.unicorn_available()
+}
+
+fn native_emulator_available(any arch="x86_64", any mode="64") bool {
+   "Returns whether the built-in Nytrix x86-64 interpreter is available."
+   sym.native_emulator_available(arch, mode)
 }
 
 fn load(any source) dict {

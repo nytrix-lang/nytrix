@@ -1,5 +1,5 @@
 ;; Analyze per-model Vulkan frame timings produced by engine.ny.
-;; ny etc/labs/tests/visual/gltf_perf_report.ny [results.csv] [report.html]
+;; ny etc/labs/tests/code/probes/visual/gltf_perf_report.ny [results.csv] [report.html]
 use core
 use core.str as str
 use core.os (file_read, file_write)

@@ -1,0 +1,102 @@
+;; Keywords: net pop3 rfc1939 mail retrieval stls
+;; POP3 response parser, multiline dot unstuffing, and native STLS client.
+module core.os.net.pop3(pop3_parse_status, pop3_connect, pop3_command, pop3_starttls,
+   pop3_login, pop3_stat, pop3_retr, pop3_dele, pop3_quit, pop3_close)
+use core
+use core.str (strip, startswith, find)
+use core.os.net.line (netline_read, netline_write, netline_close)
+use core.os.net.socket (socket_connect, socket_set_timeout_ms)
+use core.os.net.tls13 (tls13_client_handshake)
+use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
+
+def POP3_MAX_RESPONSE=16777216
+
+fn pop3_parse_status(str line) dict {
+   if line.len<3 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
+   def status=slice(line,0,3,1)
+   if status!="+OK" && status!="-ER" { return {"ok":false,"error":NET_EPROTO} }
+   {"ok":true,"positive":status=="+OK","text":strip(slice(line,3,line.len,1))}
+}
+
+fn pop3_connect(str host,int port=110,int timeout_ms=10000) dict {
+   def fd=socket_connect(host,port)
+   if fd<0 { return {"ok":false,"error":NET_EIO,"fd":-1} }
+   _=socket_set_timeout_ms(fd,timeout_ms)
+   mut session={"fd":fd,"host":host,"port":port,"timeout_ms":timeout_ms,"secure":false,"tls":{},"rxbuf":"","closed":false}
+   def row=netline_read(session)
+   def parsed=pop3_parse_status(to_str(row.get("line","")))
+   if !row.get("ok",false)||!parsed.get("ok",false)||!parsed.get("positive",false) { _=netline_close(session) return {"ok":false,"error":NET_EPROTO,"fd":-1} }
+   session=row.get("session",session)
+   {"ok":true,"error":NET_OK,"session":session,"greeting":parsed}
+}
+
+fn pop3_command(dict session,str command) dict {
+   if command.len==0||find(command,"\r")>=0||find(command,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   def sent=netline_write(session,command)
+   if !sent.get("ok",false) { _=netline_close(session) return {"ok":false,"error":NET_EIO,"session":session} }
+   def row=netline_read(sent.get("session",session))
+   if !row.get("ok",false) { _=netline_close(session) return {"ok":false,"error":row.get("error",NET_EIO),"session":session} }
+   def parsed=pop3_parse_status(to_str(row.get("line","")))
+   if !parsed.get("ok",false) { _=netline_close(session) return {"ok":false,"error":NET_EPROTO,"session":session} }
+   {"ok":parsed.get("positive",false),"error":parsed.get("positive",false)?NET_OK:NET_EPROTO,
+      "status":parsed,"line":row.get("line",""),"session":row.get("session",session)}
+}
+
+fn pop3_starttls(dict session) dict {
+   def r=pop3_command(session,"STLS")
+   if !r.get("ok",false) { return r }
+   session=r.get("session",session)
+   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+   if !hs.get("ok",false) { return {"ok":false,"error":hs.get("error",NET_EPROTO),"session":session.set("fd",-1)} }
+   {"ok":true,"error":NET_OK,"session":session.set("secure",true).set("tls",hs.get("session",{})).set("rxbuf","")}
+}
+
+fn pop3_login(dict session,str user,str password) dict {
+   if !session.get("secure",false)||find(user,"\r")>=0||find(user,"\n")>=0||find(password,"\r")>=0||find(password,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   def u=pop3_command(session,"USER "+user)
+   if !u.get("ok",false) { return u }
+   pop3_command(u.get("session",session),"PASS "+password)
+}
+
+fn pop3_stat(dict session) dict { pop3_command(session,"STAT") }
+
+fn pop3_dele(dict session,int message_id) dict {
+   if message_id<1 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   pop3_command(session,"DELE "+to_str(message_id))
+}
+
+fn pop3_retr(dict session,int message_id,int max_bytes=POP3_MAX_RESPONSE) dict {
+   if message_id<1||max_bytes<1||max_bytes>POP3_MAX_RESPONSE { return {"ok":false,"error":NET_EINVAL,"session":session,"message":""} }
+   def r=pop3_command(session,"RETR "+to_str(message_id))
+   if !r.get("ok",false) { return r.set("message","") }
+   session=r.get("session",session)
+   mut body=""
+   mut done=false
+   while body.len<max_bytes {
+      def row=netline_read(session,8192)
+      if !row.get("ok",false) { _=netline_close(session) return {"ok":false,"error":row.get("error",NET_EIO),"session":session,"message":""} }
+      session=row.get("session",session)
+      def line=to_str(row.get("line",""))
+      if line=="." { done=true break }
+      if startswith(line,"..") { line=slice(line,1,line.len,1) }
+      body=body+line+"\r\n"
+   }
+   if !done { _=netline_close(session) return {"ok":false,"error":NET_EOVERFLOW,"session":session,"message":""} }
+   {"ok":true,"error":NET_OK,"session":session,"message":body}
+}
+
+fn pop3_quit(dict session) dict {
+   def r=pop3_command(session,"QUIT")
+   _=pop3_close(r.get("session",session))
+   r
+}
+
+fn pop3_close(dict session) dict { netline_close(session) }
+
+#main {
+   def ok=pop3_parse_status("+OK maildrop ready")
+   def bad=pop3_parse_status("-ERR no such user")
+   assert(ok.get("positive",false)&&!bad.get("positive",true),"POP3 status signs")
+   assert(!pop3_parse_status("+OK\r\n").get("ok",false),"POP3 line strictness")
+   print("✓ core.os.net.pop3 self-test passed")
+}

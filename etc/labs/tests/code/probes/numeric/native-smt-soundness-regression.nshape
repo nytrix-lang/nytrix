@@ -1,0 +1,61 @@
+shape native_smt_soundness_regression {
+  family "probe-suite"
+  generator "deterministic"
+  features ["ny", "math", "smt"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.smt as smt
+use core.math.smt as sn
+use core.math.smt as sat
+
+;; 1. Malformed/unknown operator kind must return UNKNOWN, never UNSAT or SAT.
+mut s_bad = sn.native_solver_new()
+def x4 = sn.expr_bv_var("x", 4)
+def bad_op = {"kind": "bogus_op", "sort": "bool", "bits": 1, "left": x4, "right": sn.expr_bv_const(4, 1)}
+s_bad = sn.solver_assert_expr(s_bad, bad_op)
+def r_bad = sn.native_solver_check(s_bad)
+assert(to_str(r_bad.get("result", "")) == "unknown", "unknown operator must return unknown, not unsat")
+assert(to_str(r_bad.get("reason", "")) == "unsupported_expression_operator", "unknown operator reason")
+
+;; 2. Depth-limit overflow on a satisfiable expression must return UNKNOWN, never UNSAT.
+mut e_deep = sn.expr_bv_var("x", 4)
+mut i = 0
+while i < 270 {
+   e_deep = sn.expr_add(e_deep, sn.expr_bv_const(4, 0))
+   i += 1
+}
+mut s_deep = sn.native_solver_new()
+s_deep = sn.solver_assert_expr(s_deep, sn.expr_eq(e_deep, sn.expr_bv_const(4, 1)))
+def r_deep = sn.native_solver_check(s_deep)
+assert(to_str(r_deep.get("result", "")) == "unknown", "depth limit must return unknown")
+
+;; 3. Power-of-two bvudiv/bvurem bit-blasting must return SAT with valid model (not false UNSAT).
+def ctx = smt.ctx_native()
+def x = smt.bv_const(ctx, "x", 4)
+for pair in [[1, 7], [2, 1], [2, 7], [4, 2]] {
+   def d = pair[0]
+   def t = pair[1]
+   def q = smt.mk_eq(ctx, smt.bvudiv(ctx, x, smt.bv_u64(ctx, d, 4)), smt.bv_u64(ctx, t, 4))
+   def res = sat.sat_solver_check_qfbv([q], 10000)
+   assert(to_str(res.get("status", "")) == "sat", "power-of-two bvudiv must be sat")
+   def xv = int(res.get("model", dict()).get("x", -1))
+   assert(xv >= 0 && xv < 16 && (xv / d) == t, "power-of-two bvudiv model must verify")
+}
+def q_rem = smt.mk_eq(ctx, smt.bvurem(ctx, x, smt.bv_u64(ctx, 4, 4)), smt.bv_u64(ctx, 3, 4))
+def res_rem = sat.sat_solver_check_qfbv([q_rem], 10000)
+assert(to_str(res_rem.get("status", "")) == "sat", "power-of-two bvurem must be sat")
+def xr = int(res_rem.get("model", dict()).get("x", -1))
+assert(xr >= 0 && xr < 16 && (xr % 4) == 3, "power-of-two bvurem model must verify")
+
+;; 4. Errored assertions must poison the solver and fail closed to UNKNOWN (never SAT/UNSAT).
+def s_err = smt.solver_new_qfbv(ctx)
+smt.solver_assert(ctx, s_err, smt.mk_eq(ctx, x, smt.bv_u64(ctx, 1, 4)))
+smt.solver_assert(ctx, s_err, smt.mk_eq(ctx, smt.bv_extract(ctx, 2, 7, x), smt.bv_u64(ctx, 0, 1)))
+assert(smt.solver_check_result(ctx, s_err) == smt.UNKNOWN, "errored assertion must return UNKNOWN, not SAT")
+smt.solver_del(ctx, s_err)
+smt.ctx_del(ctx)
+print("NATIVE_SMT_SOUNDNESS_REGRESSION_OK")
+NY
+}

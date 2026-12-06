@@ -1,0 +1,216 @@
+;; Keywords: rsa pss signature pkcs1 math crypto
+;; RSASSA-PSS verification (RFC 8017 §8.1, EMSA-PSS from §9.1).
+;; TLS 1.3 requires PSS for handshake signatures (RFC 8446 §4.2.3).
+;; Reference:
+;; - https://www.rfc-editor.org/rfc/rfc8017
+;; - https://www.rfc-editor.org/rfc/rfc8446
+;; References:
+;; - core.math.public_key.rsa
+module core.math.public_key.rsa.pss(mgf1, emsa_pss_verify, rsa_pss_verify, pss_hash_len)
+use core
+use core.math.nt
+use core.math.bin
+use core.math.hash
+
+fn _slice_u8(list src, int from, int to) list {
+   "Copy src[from..to) into a fresh byte list(module-codegen-safe)."
+   if from < 0 || to < from || to > src.len { return [] }
+   mut out = list(to - from)
+   mut i = from
+   while i < to {
+      out[i - from] = int(src.get(i, 0)) & 255
+      i += 1
+   }
+   out
+}
+
+fn _xor_u8(list a, list b, int n) list {
+   "XOR two equal-or-longer byte lists for n bytes."
+   if n < 0 || n > a.len || n > b.len { return [] }
+   mut out = list(n)
+   mut i = 0
+   while i < n {
+      out[i] = (int(a.get(i, 0)) & 255) ^ (int(b.get(i, 0)) & 255)
+      i += 1
+   }
+   out
+}
+
+fn _diff_u8(list a, list b, int n) int {
+   "Constant-shape byte difference accumulator; 0 means equal."
+   mut diff = 0
+   mut i = 0
+   while i < n {
+      diff = diff | ((int(a.get(i, 0)) & 255) ^ (int(b.get(i, 0)) & 255))
+      i += 1
+   }
+   diff
+}
+
+fn _cat3(list a, list b, list c) list {
+   "Concatenate three byte lists into a fresh list."
+   mut out = list(a.len + b.len + c.len)
+   mut i = 0
+   while i < a.len {
+      out[i] = int(a.get(i, 0)) & 255
+      i += 1
+   }
+   i = 0
+   while i < b.len {
+      out[a.len + i] = int(b.get(i, 0)) & 255
+      i += 1
+   }
+   i = 0
+   while i < c.len {
+      out[a.len + b.len + i] = int(c.get(i, 0)) & 255
+      i += 1
+   }
+   out
+}
+
+fn pss_hash_len(str alg) int {
+   "Digest length for the PSS hash algorithm identifiers used by TLS 1.3."
+   if alg == "sha384" { return 48 }
+   if alg == "sha512" { return 64 }
+   32
+}
+
+fn _pss_hash(str alg, any data) list {
+   if alg == "sha384" { return sha384_bytes(data) }
+   if alg == "sha512" { return sha512_bytes(data) }
+   sha256(data)
+}
+
+fn mgf1(any seed, int mask_len, str alg="sha256") list {
+   "MGF1(RFC 8017 §B.2.1) over SHA-256, SHA-384, or SHA-512."
+   if mask_len < 0 { return [] }
+   mut out = list(mask_len)
+   mut counter = 0
+   mut written = 0
+   while written < mask_len {
+      ;; MGF1 input is seed || I2OSP(counter, 4); copy explicitly so the
+      ;; loop stays within the compiler's effect-safe subset.
+      mut input = list(seed.len + 4)
+      mut j = 0
+      while j < seed.len {
+         input[j] = int(seed.get(j, 0)) & 255
+         j += 1
+      }
+      input[seed.len] = (counter >> 24) & 255
+      input[seed.len + 1] = (counter >> 16) & 255
+      input[seed.len + 2] = (counter >> 8) & 255
+      input[seed.len + 3] = counter & 255
+      def block = _pss_hash(alg, input)
+      mut i = 0
+      while i < block.len && written < mask_len {
+         out[written] = int(block.get(i)) & 255
+         written += 1
+         i += 1
+      }
+      counter += 1
+   }
+   out
+}
+
+fn emsa_pss_verify(any m_hash, list em, int em_bits, str alg="sha256", int s_len=-1) bool {
+   "EMSA-PSS-VERIFY(RFC 8017 §9.1.2). `m_hash` is Hash(M)."
+   def hlen = pss_hash_len(alg)
+   mut salt_len = s_len
+   if salt_len < 0 { salt_len = hlen }
+   def em_len = em.len
+   if em_len < hlen + salt_len + 2 {
+      return false
+   }
+   if (int(em.get(em_len - 1, 0)) & 255) != 0xbc {
+      return false
+   }
+   def db_len = em_len - hlen - 1
+   ;; Build each slice in its own helper. Accumulating two lists in one
+   ;; function body is not reliable in the module codegen path.
+   def masked_db = _slice_u8(em, 0, db_len)
+   def h = _slice_u8(em, db_len, em_len - 1)
+   ;; The unused high bits of maskedDB must be zero.
+   def unused_bits = 8 * em_len - em_bits
+   if unused_bits > 0 && unused_bits < 8 {
+      if ((int(masked_db.get(0, 0)) & 255) >> (8 - unused_bits)) != 0 {
+         return false
+      }
+   }
+   def db_mask = mgf1(h, db_len, alg)
+   mut db = _xor_u8(masked_db, db_mask, db_len)
+   if unused_bits > 0 && unused_bits < 8 {
+      db[0] = int(db[0]) & (255 >> unused_bits)
+   }
+   ;; DB = PS || 0x01 || salt, with PS all zero.
+   def ps_len = db_len - salt_len - 1
+   if ps_len < 0 { return false }
+   i = 0
+   while i < ps_len {
+      if (int(db.get(i, 0)) & 255) != 0 { return false }
+      i += 1
+   }
+   if (int(db.get(ps_len, 0)) & 255) != 0x01 { return false }
+   def salt = _slice_u8(db, ps_len + 1, db_len)
+   ;; M' = (0x)00 00 00 00 00 00 00 00 || mHash || salt.
+   def mprime = _cat3(bin.zero_list(8), m_hash, salt)
+   def hprime = _pss_hash(alg, mprime)
+   if hprime.len != h.len { return false }
+   _diff_u8(hprime, h, h.len) == 0
+}
+
+fn rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=-1) bool {
+   "RSASSA-PSS-VERIFY(RFC 8017 §8.1.2) for a public key(n, e)."
+   ;; Accept n and sig either as bigints or as big-endian byte lists, the two
+   ;; shapes produced by `unhex` and by the RSA key parsers.
+   mut nn = Z(0)
+   if is_list(n) || is_bytes(n) {
+      nn = bytes_to_bigint(n)
+   } else {
+      nn = Z(n)
+   }
+   def mod_bits = bit_length(nn)
+   if mod_bits < 2 { return false }
+   def em_bits = mod_bits - 1
+   def em_len = (em_bits + 7) / 8
+   mut s = Z(0)
+   if is_list(sig) || is_bytes(sig) {
+      s = bytes_to_bigint(sig)
+   } else {
+      s = Z(sig)
+   }
+   if s < Z(0) || s >= nn { return false }
+   def m = power_mod(s, e, nn)
+   def raw = bigint_to_bytes(m)
+   if raw.len > em_len { return false }
+   mut em = list(em_len)
+   mut i=0
+   while i<raw.len {
+      em[em_len-raw.len+i]=raw[i]
+      i+=1
+   }
+   def m_hash = _pss_hash(alg, msg)
+   def ok = emsa_pss_verify(m_hash, em, em_bits, alg, s_len)
+   ok
+}
+
+#main {
+   def mgf_seed = "0102030405060708090a0b0c0d0e0f10".unhex
+   assert(mgf1(mgf_seed, 32, "sha256").len == 32, "mgf1 length")
+   assert(mgf1(mgf_seed, 40, "sha256").len == 40, "mgf1 multi-block length")
+   assert(mgf1(mgf_seed, 40, "sha256") != mgf1(mgf_seed, 40, "sha384"), "mgf1 depends on hash")
+   ;; Cross-implementation RSASSA-PSS vector: OpenSSL 4.1.0, 2048-bit key,
+   ;; SHA-256, MGF1-SHA-256, salt length 32, message below. RFC 8017 contains
+   ;; no PSS example values, so this is a verified external vector rather than
+   ;; an RFC one; the signature was confirmed with `openssl dgst -verify`.
+   def n = bytes_to_bigint("b8714e1da77f10c1ffe310d75f152c2ec9b64f173ce7ee9ad72ef8775be8d40ef89349fa8d17071b5dfde072fccddf7a3a6e1347ff5ff7a5fe9b62d0ba0bdeca118d3220a5404ef82d1ba618b2bad82516959c938af50a79137320550223a16a922f77be1be3894a5109a33d2ee1e3ccde2b78ce8f71f71c7487c11fe9a555ffbf73fbf6a830fd5b5ddb30458be0cab9e3dde5a59bc1b767364d158f3adaf8c0d2333134a5e8f5d984f8982f3a4a1ae7df9d897868f68e60fe131237d7f37f137c93915c7a19aca2df69ee3d5980b6f274339a57526e0fd27ab82c489946422416279e939ca4046f74f89774cd5f98cf16bdbf265ac4bfc7ded6f3fe665b9405".unhex)
+   def sig = "0b123a86760defa4ad75b97ad9621e84db6161b05d54d45fe3ce0a9cb2bb947328eeb9e52841f399c96048859fc75ea8f41932bb6dd8cd8c7e63f44b2038760d66366070386083c006975fca6b0f2d482dd7b037ed676e1eaa19777792cfce11625c86f2c1fc8462c10356b753cda4adc5d10b4e018daa9e1b213f14f407ec8476808f9d8995b855870c948b8c368fc9e3b5f6dbc55bd938fa5a6f1a7252f6fbf2569428d28418314fa8c844877e927a255005542696a7656ff189b31df98b8737b097c21917aed1ebf65c423caee791ccf73fa2e8efbdae9818a1228bd3485674749b1c3501b10caa3e71699120a3d9d7e77f7623b03672ce365506fd15ea1e".unhex
+   def msg = "Nytrix TLS 1.3 RSASSA-PSS M0 vector"
+   assert(rsa_pss_verify(msg, sig, 65537, n, "sha256", 32), "rsassa-pss sha256 valid")
+   assert(!rsa_pss_verify(msg, sig, 65537, n, "sha256", 31), "salt length is enforced")
+   mut bad_sig = clone(sig)
+   bad_sig[0] = int(bad_sig[0]) ^ 1
+   assert(!rsa_pss_verify(msg, bad_sig, 65537, n, "sha256", 32), "tampered signature rejected")
+   assert(!rsa_pss_verify("Nytrix TLS 1.3 RSASSA-PSS M0 vectoR", sig, 65537, n, "sha256", 32), "wrong message rejected")
+   assert(!rsa_pss_verify(msg, sig, 3, n, "sha256", 32), "wrong exponent rejected")
+   print("✓ core.math.public_key.rsa.pss self-test passed")
+}

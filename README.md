@@ -158,6 +158,10 @@ Fields use `Type name`; colons are accepted where unambiguous.
 | `etc/docs/`       | Manual, guides, specification, and API documentation |
 | `etc/labs/tests/` | Tests, fixtures, and benchmarks                      |
 
+Start with the [Learn guide](etc/docs/learn/index.md), use the
+[specification](etc/docs/spec/index.md) for language contracts, and see
+[recorded measurements](etc/docs/spec/stats.md) for benchmark results.
+
 ## Status
 
 Nytrix is actively evolving. Check the [status and execution routes](etc/docs/learn/status.md) and [language quick reference](etc/docs/learn/quirks.md) for current backend support and capabilities.

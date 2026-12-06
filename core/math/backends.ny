@@ -125,6 +125,10 @@ fn _backend_set_error(any name, any msg) bool {
 fn backend_dlopen_checked(any name, any lib="", any required_symbol="") any {
    "Open a backend library when native backends are enabled; returns a handle or 0."
    def n = _backend_norm(name)
+   if n=="z3" {
+      _backend_set_error(n,"external Z3 backend removed; use core.math.smt")
+      return 0
+   }
    if _backend_removed_lattice_cli(n) {
       _backend_set_error(n, "external lattice backend removed; use core.math.lattice")
       return 0
@@ -170,6 +174,10 @@ fn backend_ffi_available(any name) bool {
 fn backend_cli_available(any name) bool {
    "Return true when a backend command is available."
    def n = _backend_norm(name)
+   if n=="z3" {
+      _backend_set_error(n,"external Z3 command backend removed; use core.math.smt")
+      return false
+   }
    if _backend_removed_lattice_cli(n) {
       _backend_set_error(n, "external lattice CLI backend removed; use core.math.lattice")
       return false
@@ -251,6 +259,6 @@ fn pari_available() bool {
 }
 
 fn z3_available() bool {
-   "Return true when Z3 is available."
-   backend_available("z3")
+   "Return false: Z3 has been replaced by core.math.smt."
+   false
 }

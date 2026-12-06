@@ -1,0 +1,65 @@
+shape native_emulator_executes_supported_x86_and_checks_memory {
+  family "code/probes/os"
+  generator "regression"
+  features ["emulator", "x86", "memory", "standalone"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.dis.symbolic (
+   native_emulator_available, unicorn_open, unicorn_close, unicorn_run_x86_64,
+   unicorn_mem_map, unicorn_mem_write, unicorn_mem_read, unicorn_mem_protect
+)
+
+assert(native_emulator_available("x86_64", "64"), "native x86_64 interpreter is available")
+def run = unicorn_run_x86_64([0xb8, 42, 0, 0, 0], dict(), 0x400000, 4)
+assert(run.get("ok", false), "supported x86_64 mov-immediate executes")
+assert(run.get("regs", dict()).get("rax", 0) == 42, "x86_64 register result matches")
+
+def opened = unicorn_open()
+assert(opened.get("ok", false), "stateful native engine opens")
+mut engine = opened.get("engine", dict())
+def mapped = unicorn_mem_map(engine, 0x1000, 4096)
+assert(mapped.get("ok", false), "native engine maps a memory region")
+engine = mapped.get("engine", dict())
+def written = unicorn_mem_write(engine, 0x1ffc, [0x12, 0x34, 0x56, 0x78])
+assert(written.get("ok", false), "native engine writes within a mapped region")
+engine = written.get("engine", dict())
+def read = unicorn_mem_read(engine, 0x1ffc, 4)
+assert(read.get("ok", false) && read.get("data", []) == [0x12, 0x34, 0x56, 0x78],
+   "native engine reads back written bytes")
+def edge = unicorn_mem_write(engine, 0x2000, [0x99])
+assert(!edge.get("ok", true), "native engine rejects the first byte past a mapping")
+def protected = unicorn_mem_protect(engine, 0x1000, 4096, 1)
+assert(protected.get("ok", false), "native engine changes memory permissions")
+def denied = unicorn_mem_write(protected.get("engine", dict()), 0x1000, [1])
+assert(!denied.get("ok", true), "read-only mapping rejects writes")
+assert(unicorn_close(opened.get("engine", dict())), "native engine closes")
+
+def joined_open = unicorn_open()
+assert(joined_open.get("ok", false), "cross-map protection engine opens")
+def first_map = unicorn_mem_map(joined_open.get("engine", dict()), 0x3000, 4096)
+assert(first_map.get("ok", false), "first contiguous map opens")
+def second_map = unicorn_mem_map(first_map.get("engine", dict()), 0x4000, 4096)
+assert(second_map.get("ok", false), "second contiguous map opens")
+def joined_engine = second_map.get("engine", dict())
+def joined_write = unicorn_mem_write(joined_engine, 0x3fff, [0x12, 0x34])
+assert(joined_write.get("ok", false), "write spans adjacent maps")
+def joined_protect = unicorn_mem_protect(joined_write.get("engine", dict()), 0x3fff, 2, 1)
+assert(joined_protect.get("ok", false), "protect spans adjacent maps")
+def joined_protected = joined_protect.get("engine", dict())
+def joined_read = unicorn_mem_read(joined_protected, 0x3fff, 2)
+assert(joined_read.get("ok", false) && joined_read.get("data", []) == [0x12, 0x34],
+   "protected bytes stay readable across map boundary")
+assert(!unicorn_mem_write(joined_protected, 0x3fff, [0xff]).get("ok", true),
+   "left protected byte rejects writes")
+assert(!unicorn_mem_write(joined_protected, 0x4000, [0xff]).get("ok", true),
+   "right protected byte rejects writes")
+assert(unicorn_mem_write(joined_protected, 0x3ffe, [0x56]).get("ok", false),
+   "left neighboring byte stays writable")
+assert(unicorn_mem_write(joined_protected, 0x4001, [0x78]).get("ok", false),
+   "right neighboring byte stays writable")
+assert(unicorn_close(joined_protected), "cross-map protection engine closes")
+
+print("native emulator x86 and memory checks passed")
+NY
+}

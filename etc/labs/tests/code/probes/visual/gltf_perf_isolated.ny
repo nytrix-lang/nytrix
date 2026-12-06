@@ -4,7 +4,7 @@
 ;; into the next model's frame-time results.
 ;;
 ;; Usage:
-;; ny etc/labs/tests/visual/gltf_perf_isolated.ny [manifest] [out-dir] [start] [end]
+;; ny etc/labs/tests/code/probes/visual/gltf_perf_isolated.ny [manifest] [out-dir] [start] [end]
 ;; Index range is one-based, inclusive. Default: every model.
 use core
 use core.str as str
@@ -26,7 +26,7 @@ fn runner_signature(str manifest, str ny_bin) str {
    def merge_sort = common.env_toggle("NY_UI_MERGE_SORT", true)
    def files = [
       ny_bin, path.join(ny_dir, "ny-full"), path.join(ny_dir, "nyc"),
-      "etc/labs/engine.ny", "etc/labs/tests/visual/gltf_perf_isolated.ny",
+      "etc/labs/engine.ny", "etc/labs/tests/code/probes/visual/gltf_perf_isolated.ny",
       "core/os/ui/render/viewer/gui.ny", "core/os/ui/render/mod.ny",
       "core/os/ui/render/dump.ny", "core/os/ui/render/viewer/runtime.ny",
       "core/os/ui/render/viewer/app.ny", "core/os/ui/render/viewer/engine/cli.ny",

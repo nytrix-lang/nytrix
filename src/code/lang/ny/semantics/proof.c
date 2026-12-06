@@ -2258,44 +2258,66 @@ static bool ny_polc_collect_names(expr_t *e, ny_smt_env_t *env, int depth) {
   return false;
 }
 
-static bool ny_polc_enum_prove(expr_t *e, ny_smt_env_t *env, int64_t *vals,
-                               int var, bool *evaluable) {
+/*
+ * A bounded search can certify a proof only after every assignment was
+ * evaluated.  One fully evaluated false assignment is enough to refute,
+ * provided its complete bindings fit in the returned counterexample.
+ */
+static int ny_polc_enum_check(expr_t *e, ny_smt_env_t *env, int64_t *vals,
+                               int var, char *cex, size_t cex_cap) {
   if (var == env->nvars) {
     int64_t result = 0;
-    if (!ny_polc_eval_expr(e, env, vals, &result, 0)) {
-      *evaluable = false;
-      return false;
+    if (!ny_polc_eval_expr(e, env, vals, &result, 0))
+      return NY_PROOF_VERDICT_UNKNOWN;
+    if (result != 0)
+      return NY_PROOF_VERDICT_PROVED;
+    if (!cex || cex_cap == 0)
+      return NY_PROOF_VERDICT_UNKNOWN;
+    size_t written = 0;
+    for (int i = 0; i < env->nvars; ++i) {
+      int n = snprintf(cex + written, cex_cap - written, "%s%s=%lld",
+                       i ? ";" : "", env->vars[i].name,
+                       (long long)vals[i]);
+      if (n < 0 || (size_t)n >= cex_cap - written) {
+        cex[0] = '\0';
+        return NY_PROOF_VERDICT_UNKNOWN;
+      }
+      written += (size_t)n;
     }
-    return result != 0;
+    return NY_PROOF_VERDICT_REFUTED;
   }
   const ny_smt_var_t *current = &env->vars[var];
+  bool incomplete = false;
   for (int64_t value = current->lo;; ++value) {
     vals[var] = value;
-    if (!ny_polc_enum_prove(e, env, vals, var + 1, evaluable))
-      return false;
+    int result = ny_polc_enum_check(e, env, vals, var + 1, cex, cex_cap);
+    if (result == NY_PROOF_VERDICT_REFUTED)
+      return result;
+    if (result == NY_PROOF_VERDICT_UNKNOWN)
+      incomplete = true;
     if (value == current->hi)
       break;
   }
-  return true;
+  return incomplete ? NY_PROOF_VERDICT_UNKNOWN : NY_PROOF_VERDICT_PROVED;
 }
 
-static bool ny_polc_bounded_enum_proves(expr_t *e, ny_smt_env_t *env) {
+static int ny_polc_bounded_enum_verdict(expr_t *e, ny_smt_env_t *env,
+                                        char *cex, size_t cex_cap) {
   int64_t vals[NY_SMT_MAX_VARS] = {0};
   if (!ny_polc_collect_names(e, env, 0))
-    return false;
+    return NY_PROOF_VERDICT_UNKNOWN;
   uint64_t assignments = 1;
   for (int i = 0; i < env->nvars; ++i) {
     const ny_smt_var_t *var = &env->vars[i];
     if (!var->has_range)
-      return false;
+      return NY_PROOF_VERDICT_UNKNOWN;
     ny_i128 width = (ny_i128)var->hi - (ny_i128)var->lo + 1;
     if (width <= 0 || width > NY_PROOF_MAX_ENUM_ASSIGNMENTS ||
         assignments > NY_PROOF_MAX_ENUM_ASSIGNMENTS / (uint64_t)width)
-      return false;
+      return NY_PROOF_VERDICT_UNKNOWN;
     assignments *= (uint64_t)width;
   }
-  bool evaluable = true;
-  return ny_polc_enum_prove(e, env, vals, 0, &evaluable) && evaluable;
+  return ny_polc_enum_check(e, env, vals, 0, cex, cex_cap);
 }
 
 int ny_proof_solver_check_canonical(const char *prop, const char *ranges,
@@ -2324,7 +2346,9 @@ int ny_proof_solver_check_canonical(const char *prop, const char *ranges,
   do {
     if (root < 0)
       break;
-    if (ny_polc_bounded_enum_proves(&cx.nodes[root], &env)) {
+    int bounded_verdict =
+        ny_polc_bounded_enum_verdict(&cx.nodes[root], &env, cex, cex_cap);
+    if (bounded_verdict == NY_PROOF_VERDICT_PROVED) {
       verdict = NY_PROOF_VERDICT_PROVED;
       break;
     }
@@ -2332,6 +2356,16 @@ int ny_proof_solver_check_canonical(const char *prop, const char *ranges,
     bool want_pres = strcmp(m, "presburger") == 0 || strcmp(m, "fm") == 0 ||
                      strcmp(m, "fourier-motzkin") == 0 ||
                      strcmp(m, "auto") == 0;
+    if (want_pres && bounded_verdict == NY_PROOF_VERDICT_REFUTED &&
+        !strstr(prop, "binary:*(")) {
+      /*
+       * Only return an explicit refutation backed by all name bindings.
+       * The independent certificate checker re-evaluates this witness.
+       * Keep nonlinear obligations on their established UNKNOWN policy.
+       */
+      verdict = NY_PROOF_VERDICT_REFUTED;
+      break;
+    }
 #ifdef NYTRIX_HAS_Z3
     bool want_z3 = strcmp(m, "z3") == 0 || strcmp(m, "auto") == 0;
 #else
