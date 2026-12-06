@@ -40,41 +40,51 @@ _The latest full benchmark run is inserted here when the documentation site is b
 
 ## Native and C runtime comparison
 
-The December 6 run used an AMD EPYC 7642, x86-64, `-O3`, the peak
-optimization profile, warm caches, 12 fixture workers, and five samples
-after one warm-up. All 110 fixture checksums matched, and all configured
-performance budgets passed. The timer control is excluded from the 109
-comparable runtime rows.
+The latest full run (`03eefdf7`) used an AMD EPYC 7642, x86-64, `-O3`, the peak
+optimization profile, warm caches, 24 fixture workers, and three samples
+after one warm-up (`clang 23.1.5`, `gcc 16.2.1`, NYC `head=03eefdf788d7`). All
+110 fixture checksums matched, 0 rows remained noisy after automatic
+confirmation, and all configured performance budgets passed (`0` misses). The
+timer control (`startup`) is excluded from the 109 comparable runtime rows.
 
-| Runtime ratio | Full run geomean | With over-2× rows remeasured |
+| Runtime ratio | Full run geomean | With `>=1.9×` rows isolated |
 | --- | ---: | ---: |
-| NYR/Clang | 0.80× | 0.80× |
-| NYR/GCC | 0.76× | 0.76× |
-| NYR/LLVM | 1.02× | 1.01× |
-| NYC/Clang | 0.97× | 0.94× |
+| NYR/Clang | 0.77× | 0.77× |
+| NYR/GCC | 0.75× | 0.74× |
+| NYR/LLVM | 0.98× | 1.00× |
+| NYC/Clang | 0.86× | 0.86× |
 
-The last column substitutes the single-worker result for each comparison that
-was at least 2× in the full report. Nine-sample runs pinned to one CPU put
-`mont64` at 1.18× LLVM, `native-oracle` at 1.81× Clang, and `stream` at
-1.80× GCC. The NYC comparisons for `sor`, `viterbi`, `jacobi-2d`, and `lbm`
-fell to 1.12×, 1.23×, 1.27×, and 1.05× Clang respectively.
+On workloads where Host C takes at least 1 ms (`n=60`), the full-run geomeans
+are `0.65×` NYR/Clang, `0.71×` NYR/GCC, `1.02×` NYR/LLVM, and `0.76×` NYC/Clang
+(`0.99×` NYR/LLVM overall with the `startup` floor subtracted). The right-hand
+column substitutes single-worker (`--jobs 1`) runs for all ten comparisons that
+reached at least `1.90×` in the 24-worker run. Five-sample isolated runs (one
+warm-up) put `fhourstones` NYC/Clang at `1.91×`, `graph-bfs` NYR/GCC at
+`1.46×` (was `3.46×`), `spectral` NYR/GCC at `1.82×` (`27 µs` GCC), `dict-set`
+NYR/Clang at `1.00×` (was `1.92×`), `iter` NYC/Clang at `1.82×`, `matrix`
+NYR/Clang at `1.85×` (`7.0 µs` Clang), `gcbench` NYR/GCC at `1.63×` (was
+`2.60×`), `native-oracle` NYR/GCC at `1.81×`, and `repeat` NYR/LLVM at `0.99×`
+(was `1.94×`). On `records`, a 5+1 isolated run showed allocator/page-fault
+variance (`42.2 ms`), while a 9-sample (2 warm-up) single-worker run measured
+`18.5 ms` NYR (`0.98×` vs LLVM `18.8 ms`, `1.45×` vs Clang `12.7 ms`, `1.33×` vs
+GCC `13.9 ms`, `13.8 ms` NYC / `1.09×` Clang, `5.8%` noise, 0 spills, 0
+reloads), matching the full-run `18.9 ms`. Zero comparisons remained `>= 2.0×` in
+isolated confirmation, and `ackermann` reached `1.9 µs` (`0.99×` NYR/LLVM).
 
-The same isolated measurements found two comparisons above the strict target.
-`cmov-sort` was 2.13× NYR/GCC, and `revcomp` was 2.10× NYC/Clang. The
-previous full run measured 0.99× NYR/LLVM with 24 workers and three samples.
-The two full runs use different sampling settings and do not establish an
-isolated runtime change.
-
-| Warm build measurement | Median | Geomean | P95 | Total |
+| Warm build measurement (`n=110`) | Median | Geomean | P95 | Total |
 | --- | ---: | ---: | ---: | ---: |
-| NYR | 7.62 ms | 8.96 ms | 15.64 ms | 2.93 s |
-| LLVM | 9.03 ms | 9.06 ms | 10.50 ms | 1.01 s |
-| NYC | 88.93 ms | 94.89 ms | 136.10 ms | 10.72 s |
+| NYR | 7.97 ms | 7.50 ms | 9.94 ms | 858 ms |
+| LLVM | 9.20 ms | 9.17 ms | 11.87 ms | 1.02 s |
+| NYC | 82.4 ms | 83.1 ms | 107.6 ms | 9.32 s |
 
-NYR and LLVM report pipeline time excluding execution. The NYC build boundary
-includes process and tool work described in the
-[measurement guide](../learn/performance.md). Raw rows and isolated reports
-are retained locally under `build/bench-reports/`.
+Replaying bounded compiler diagnostics from the `.so.obj` pre-parse native cache
+eliminated all five warm compile-time outliers (`collatz`, `dict`, `dict-oracle`,
+`list-dynamic`, and `mixed-static-island`: `247–660 ms` down to `6.48–8.68 ms`),
+bringing NYR's aggregate warm compile time below LLVM (`858 ms` vs `1.02 s`;
+slowest NYR `11.1 ms` on `expression-tree`, slowest LLVM `13.3 ms` on `hash`).
+NYR and LLVM report pipeline time excluding execution; NYC includes process and
+tool work described in the [measurement guide](../learn/performance.md). Raw rows
+are retained locally under `build/bench-reports/bench-20261206-195006-1394758.json`.
 
 ## Compile-time baseline and serial fixes
 
@@ -254,12 +264,20 @@ reuse in induction-variable elimination. NYC's `linpack` pass time fell from
 
 ### Remaining gaps
 
-The warm median meets the 10 ms milestone. The warm aggregate remains above
-1.1 s, and the cold median remains above 50 ms. The main cold costs are
-standard-library AST construction and copying, import resolution, semantic
-validation, and optimization. `spectral`, `dict-oracle`, `dgemm`, `linpack`,
-and `native-oracle` exceeded 2× against at least one runtime reference in the
-warm suite. The `binary` NYR/LLVM ratio was 1.65×, and its NYC/C ratio was 2.40×.
+The warm median (`7.97 ms`) and warm aggregate (`858 ms` across 110 fixtures,
+below LLVM's `1.02 s`) now meet the warm compile targets after pre-parse
+diagnostic replay (`2edeb353`). In single-worker (`--bench-cache cold`, 1 run)
+checks across `collatz`, `dict`, `dict-oracle`, `list-dynamic`, `linpack`, and
+`mixed-static-island`, cold NYR totaled `3.39 s` (`555 ms` median, `519 ms`
+geomean) versus `3.68 s` for LLVM (`609 ms` median, `573 ms` geomean). With
+`NYTRIX_JIT_CACHE=0` (`ny --native -O3 -time`), cold `linpack` completed in
+`537.8 ms` (`Core load 42.4 ms`, `Parsing 186.5 ms`, `Native prepare 95.5 ms`,
+`Native semantics 40.1 ms`, `JIT Compile 148.9 ms`) at `406.5 MiB` peak RSS (down
+from `~886 MB` prior to skipping single-shot `std_ast_cache` cloning and
+`sema_only` signature generation), and cold `dict-oracle` took `894.2 ms` at
+`503.4 MiB` peak RSS. Remaining cold bottlenecks are uncached core stdlib AST
+construction/parsing and `dict`-heavy post-inline optimization (`508.8 ms` JIT
+compile on `dict-oracle`).
 
 ### Small compilation jobs and repeated optimizer queries
 
@@ -5940,5 +5958,56 @@ complete vector allocation and qmul integration where justified, repair
 AOT exit semantics and layout sensitivity, and finish dependency/source
 security and native platform validation. The verifier, checksums, gates,
 benchmark fixtures and existing dirty work remain intact.
+
+### Audit & optimization pass (`2edeb353`..`03eefdf7`)
+
+- **Pre-parse native cache diagnostic replay (`2edeb353`)**: Cached bounded
+  compile diagnostics inside `.so.obj` (`NYR_JIT_CACHE_MAGIC`), eliminating the
+  five warm compile-time outliers (`collatz` `525 ms -> 6.48 ms`, `dict-oracle`
+  `486 ms -> 8.63 ms`, `dict` `478 ms -> 8.56 ms`, `list-dynamic`
+  `247 ms -> 8.53 ms`, `mixed-static-island` `660 ms -> 8.68 ms`) while
+  preserving exact stderr output; aggregate warm NYR compile time dropped from
+  `3.29 s` to `858 ms` (vs LLVM `1.02 s`).
+- **Frontend single-shot AST & native prepare (`8c03c41d`)**: Skipped redundant
+  `std_ast_cache` AST cloning on single-shot invocations, enabled `sema_only`
+  during `collect_sigs` under `--native`, and replaced linear module-alias /
+  public-surface scans with pointer-stable cached slots. Cold `linpack` peak
+  RSS fell from `885.7 MB` to `406.5 MiB` (`dict-oracle` to `503.4 MiB`), and
+  cold `Native prepare` fell from `~180 ms` to `95.5 ms`.
+- **NYR CFG slab, loop pre-filters, and op tables (`b0c643a7`)**: Coalesced
+  `nyr_cfg_t` allocations into a single slab, added a 1-block `ssa` fast path
+  and read-only `unswitch_has_invariant_candidate` / `lper_prefilter` guards
+  before `nyr_ir_func_clone`, table-drove `k_nyr_op_effects` and
+  `k_nyr_op_norm_class`, and added the missing `f->next_value <= 0` guard in
+  `packetize.c`.
+- **Verifier range soundness & extern affine folding (`d19ea0fd`)**: Removed the
+  latent `free(facts)` double-free and debug print in `verify.c`, corrected
+  `NYIR_OR_I64`/`NYIR_XOR_I64` upper-bit bounds (`UINT64_MAX >> clzll`),
+  relaxed non-negative `NYIR_AND_I64`, accounted for `in->c..f` use counts,
+  propagated `NYIR_SELECT_I64` union/constant ranges, and allowed
+  non-preemptible extern affine recursive folding on untagged callers in
+  `tail_call.c`. Isolated `ackermann` NYR runtime dropped from `4.1 µs` to
+  `1.9 µs` (`0.99×` NYR/LLVM).
+- **SysV scalar loop FPR pool (`dc22a39d`)**: Widened `mach_allocate_loop_fprs`
+  and `loop_fpr_entry` masks from `uint8_t` (using explicit loops instead of
+  `memset`) to `uint16_t` and increased SysV scalar loop FPR capacity from `6` to
+  `10` registers (leaving Win64 at `6` for callee-saved `xmm6..xmm15`).
+  Isolated `mandelbrot` NYC dropped from `416 µs` (`1.75×` vs C) to `248–261 µs`
+  (`1.06–1.08×` vs Clang).
+- **String builder finalization & large reserves (`03eefdf7`)**: Guarded
+  `sb_candidate` and `nyr_cstr_static_literal_len` against embedded NUL bytes,
+  computed finalized length algebraically (`pre_len + added_len`) for counted
+  literal repeats instead of scanning via `rt_cstr_len`, and exact-sized (64B
+  aligned) fresh reserves `>= 64 KiB` in `rt_str_builder_reserve`.
+- **Rejected or deferred**:
+  - Gating `nyr_licm_post_vectorize` when vectorization did not fire: rejected
+    because regular `nyr_licm` sets `licm_allow_address_hoist = false` and
+    defers scalar loop address hoists to the post-vectorize pass.
+  - Skipping post-inline `O3` when inlining makes no changes: rejected due to
+    documented `2–2.3×` regressions on `radix-tree` and `records`.
+  - Consuming `NYR_FACT_DYN_STR_LEN` in `expr.h:5560` (`NY_E_MEMBER` `.len`):
+    deferred after discovering `lower.c:20855` leaves `local->dyn_str_len_slot`
+    unupdated on mutable string reassignments whose RHS lacks
+    `NYR_FACT_DYN_STR_LEN`.
 
 </details>
