@@ -66,6 +66,18 @@ Set an explicit timeout for external services. Prefer a local server or fake
 peer in tests, and make the test assert the response status and body. Record the
 request metadata or tube transcript when reproducing failures.
 
+## Protocol coverage
+
+Controlled loopback tests cover DICT multiline replies, tagged IMAP replies,
+FTP commands, TFTP uploads and downloads with a server-selected transfer port,
+SSH negotiation and authentication, and SFTP multi-chunk transfers. Local
+HTTP/2 tests cover TLS, ALPN, connection errors, and large request and response
+bodies.
+
+QUIC packet protection and QPACK have local regression fixtures. Live external
+HTTP/3 interoperability remains unverified. Examples and protocol-specific
+limits live with the relevant modules under `core.os.net`.
+
 ## Portability
 
 Native sockets and process APIs are not automatically available in a browser
