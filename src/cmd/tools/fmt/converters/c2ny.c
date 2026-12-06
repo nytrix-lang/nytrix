@@ -2928,6 +2928,8 @@ static void cny_parse_function(cny_t *p, const cny_sb_t *spec, int is_void) {
           cny_sb_add(&params, "any");
           cny_warn_at(p, line, "unsupported", "unnamed parameter");
         }
+        free(pspec.data);
+        free(pname.data);
         /*
          * array/param suffix [N]
          */
@@ -3504,6 +3506,10 @@ static int cny_convert(const char *src, size_t n, cny_sb_t *out) {
   cny_parse_top(&p);
 
   cny_toks_free(&toks);
+  for (size_t i = 0; i < p.nmac; ++i) {
+    free(p.mac_name[i]);
+    free(p.mac_val[i]);
+  }
   free(p.mac_name);
   free(p.mac_val);
   free(p.td_name);
