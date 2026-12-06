@@ -5,7 +5,7 @@ Each release starts with a short summary, followed by details when useful.
 Entries describe notable changes in that release; measurements and local
 artifacts, where mentioned, are not a fresh test of the current checkout.
 
-## Unreleased
+## [0.10] - 2026-10-13
 
 - **Compiler latency:** eligible native runs reuse a cached executable image
   before parsing. Parser invariant checks are deferred until needed, and
@@ -28,10 +28,8 @@ artifacts, where mentioned, are not a fresh test of the current checkout.
   and connection state updates in FTP, SSH, and SFTP. See [Networking](learn/networking.md).
 - **Verification:** the serial 110-fixture benchmark matched every checksum
   and passed all performance budgets. Isolated repeats resolved two noisy
-  results. The [recorded measurements](spec/stats.md#december-2026-native-and-c-runtime-comparison)
+  results. The [recorded measurements](spec/stats.md#native-and-c-runtime-comparison)
   give the compiler comparisons and remaining gaps.
-
-## [0.10] - 2026-10-13
 
 - **Native backend**: improved x86-64 code generation, register allocation,
   ABI handling, and runtime lowering across compiled programs and benchmarks.
