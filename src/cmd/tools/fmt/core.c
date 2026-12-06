@@ -346,6 +346,7 @@ static int cscan_selftest(void) {
     fprintf(stderr, "ny-fmt C scanner selftest: failed\n");
     return 1;
   }
+  cscan_functions_free(&functions);
   char *comment_once =
       format_c_text("/* first */\n// second\n/*\n * third\n */\n");
   const char *comment_expected = "/*\n * first\n * second\n *\n * third\n */\n";
@@ -872,7 +873,7 @@ static void drop_control_condition_parens(char *s, size_t cap) {
 
 static int starts_with_use_line(const char *s);
 static int fmt_keyword_at(const char *s, size_t i, const char *kw);
-static int fmt_ensure_one_space_before(char *s, size_t cap, size_t idx);
+static size_t fmt_ensure_one_space_before(char *s, size_t cap, size_t idx);
 
 static int fmt_word_ending_at_is_control(const char *s, size_t end) {
   if (!s || end == (size_t)-1 ||
@@ -1107,25 +1108,25 @@ static size_t fmt_fn_body_brace(const char *s, size_t close) {
   return (size_t)-1;
 }
 
-static int fmt_ensure_one_space_before(char *s, size_t cap, size_t idx) {
+static size_t fmt_ensure_one_space_before(char *s, size_t cap, size_t idx) {
   if (!s || idx == 0 || s[idx] == '\0')
-    return 0;
+    return idx;
   size_t start = idx;
   while (start > 0 && (s[start - 1] == ' ' || s[start - 1] == '\t'))
     start--;
   if (idx - start == 1 && s[start] == ' ')
-    return 0;
+    return idx;
   size_t len = strlen(s);
   if (start == idx) {
     if (len + 2 > cap)
-      return 0;
+      return idx;
     memmove(s + idx + 1, s + idx, len - idx + 1);
     s[idx] = ' ';
-    return 1;
+    return idx + 1;
   }
   s[start] = ' ';
   memmove(s + start + 1, s + idx, len - idx + 1);
-  return 1;
+  return start + 1;
 }
 
 static void normalize_fn_scope_space(char *s, size_t cap) {
@@ -1154,8 +1155,7 @@ static void normalize_fn_scope_space(char *s, size_t cap) {
     size_t brace = fmt_fn_body_brace(s, close);
     if (brace == (size_t)-1)
       continue;
-    if (fmt_ensure_one_space_before(s, cap, brace))
-      brace++;
+    brace = fmt_ensure_one_space_before(s, cap, brace);
     i = brace;
   }
 }
@@ -1226,8 +1226,7 @@ static void normalize_control_scope_space(char *s, size_t cap) {
       size_t brace = fmt_control_body_brace(s, i + n);
       if (brace == (size_t)-1)
         continue;
-      if (fmt_ensure_one_space_before(s, cap, brace))
-        brace++;
+      brace = fmt_ensure_one_space_before(s, cap, brace);
       i = brace;
       break;
     }
