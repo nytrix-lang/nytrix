@@ -25,12 +25,12 @@ def data = blob.get("ptr", 0)
 assert(load8(data, 0) == 0 && load8(data, 1) == 1 && load8(data, 2) == 2 &&
    load8(data, 3) == 3 && load8(data, 4) == 255, "embedded binary preserves zero and high bytes")
 free(data)
-def external = gltf._gltf_load_buffer_uri("ui-buffer.bin", "etc/labs/tests/code/probes/ui/fixtures")
+def external = gltf._gltf_load_buffer_uri("ui-buffer.bin", "etc/assets/images/tests")
 assert(is_dict(external) && int(external.get("len", 0)) == 5, "loads external binary data")
 def external_data = external.get("ptr", 0)
 assert(load8(external_data, 0) == 0 && load8(external_data, 4) == 255, "external buffer preserves binary bytes")
 free(external_data)
-def model = gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/ui-triangle.gltf")
+def model = gltf.load_gltf_file("etc/assets/images/tests/ui-triangle.gltf")
 assert(is_dict(model) && !model.contains("error"), "loads a glTF file")
 assert(int(facade.gltf_mesh_count(model)) == 1, "loaded file contains its triangle mesh")
 def binary = model.get("buffer_data", []).get(0, {})
@@ -68,7 +68,7 @@ def bounds = material._gltf_scene_bounds_result(accumulated)
 assert(float(bounds[0][0]) == -0.5 && float(bounds[1][0]) == 0.5,
    "accumulated bounds preserve floating point values")
 gltf.gltf_free_data(model)
-def text = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-triangle.gltf"))
+def text = unwrap(file_read("etc/assets/images/tests/ui-triangle.gltf"))
 def parsed = facade.parse_gltf_str(text)
 assert(is_dict(parsed) && !parsed.contains("error"), "public parser returns a glTF dictionary")
 assert(int(facade.gltf_mesh_count(parsed)) == 1, "public parser preserves the mesh")
@@ -89,7 +89,7 @@ shape gltf_triangle_bounds {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-def model = gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/ui-triangle.gltf")
+def model = gltf.load_gltf_file("etc/assets/images/tests/ui-triangle.gltf")
 def group = gltf.gltf_to_mesh_group_indexed(model, 0, 0)
 def low = group.get("min", [])
 def high = group.get("max", [])
@@ -113,7 +113,7 @@ shape gltf_morph_instances {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-def model = gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/ui-triangle-instances.gltf")
+def model = gltf.load_gltf_file("etc/assets/images/tests/ui-triangle-instances.gltf")
 def group = gltf.gltf_to_mesh_group_indexed(model, 0, 0)
 def parts = group.get("parts", [])
 assert(parts.len == 2, "each scene node emits one morphable mesh part")
@@ -180,11 +180,11 @@ shape ui_gltf_catalog {
   source ny <<'NY'
 use core
 use core.os.ui.assets.catalog as catalog
-def rows = catalog.gltf_catalog_scan(["etc/labs/tests/code/probes/ui/fixtures/ui-triangle"])
+def rows = catalog.gltf_catalog_scan(["etc/assets/models/test"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
-assert(len(names) == 1 && names.get(0, "") == "ui-triangle", "catalog discovers glTF fixture")
-assert(paths.get("ui-triangle", "") == "etc/labs/tests/code/probes/ui/fixtures/ui-triangle/ui-triangle.gltf", "catalog retains model path")
+assert(len(names) == 1 && names.get(0, "") == "triangle", "catalog discovers glTF fixture")
+assert(paths.get("triangle", "") == "etc/assets/models/test/triangle.gltf", "catalog retains model path")
 print("UI-GLTF-CATALOG-OK")
 NY
 }

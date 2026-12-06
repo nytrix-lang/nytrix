@@ -14,7 +14,7 @@ use core.math.parse.img.webp as webp
 use core.math.parse.img as img
 
 fn check_file(str stem, int width, int height, bool partial_corner) {
-   def prefix = "etc/labs/tests/code/probes/ui/fixtures/" + stem
+   def prefix = "etc/assets/images/tests/" + stem
    def source = file_read(prefix + ".webp")
    def golden = file_read(prefix + ".rgba")
    assert(is_ok(source) && is_ok(golden), "VP8 fixture and independent golden output readable")

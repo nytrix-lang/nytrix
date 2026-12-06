@@ -24,7 +24,7 @@ fn checksum(str rgba) int {
 }
 
 fn check_file(str name, str reference_name, int width, int height, int expected) {
-   def filename = "etc/labs/tests/code/probes/ui/fixtures/" + name
+   def filename = "etc/assets/images/tests/" + name
    def r = file_read(filename)
    assert(is_ok(r), "lossless WebP fixture readable")
    def encoded = unwrap(r)
@@ -33,7 +33,7 @@ fn check_file(str name, str reference_name, int width, int height, int expected)
    assert(int(image.get("width")) == width && int(image.get("height")) == height, "VP8L sample dimensions")
    def bytes = image.get("data")
    assert(is_str(bytes) && bytes.len == width * height * 4, "VP8L sample output RGBA")
-   def reference_path = "etc/labs/tests/code/probes/ui/fixtures/" + reference_name
+   def reference_path = "etc/assets/images/tests/" + reference_name
    def reference_read = file_read(reference_path)
    assert(is_ok(reference_read), "independent Pillow RGBA reference readable")
    def reference = unwrap(reference_read)

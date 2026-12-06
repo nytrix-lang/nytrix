@@ -7710,6 +7710,7 @@ typedef struct {
 
 typedef struct {
   const char *name;
+  const char *corpus_dir;
   const char *dict;
   bool direct_mode;
 } fuzz_target_t;
@@ -7739,17 +7740,16 @@ static const fuzz_seed_t FUZZ_TEXT_SEEDS[] = {
      "\n"},
     {"str/min.txt", "../../a/b/../c/*.ny\n"},
     {"ny/min.ny", "use core *\nfn main(){ 0 }\nmain()\n"},
-    {"ny-core/min.ny", "use core *\nfn main(){ 0 }\nmain()\n"},
-    {"ny-core/raw-list.ny",
+    {"ny/raw-list.ny",
      "use core *\nmut xs = [1, 2, 3]\nmut int: i = 0\nwhile(i < 8){\n  xs "
      "= set_idx(xs, i % 3, get(xs, i % 3, 0) + i)\n  i += 1\n}\nget(xs, 0, "
      "0)\n"},
-    {"ny-core/redeclare.ny", "use core *\nmut int: i = 0\nwhile(i < 2){\n  "
-                             "i += 1\n}\nmut int: i = 0\ni\n"},
-    {"ny-core/branchy.ny", "use core *\nfn f(x){\n  if(x < 3){ x + 1 } "
-                           "else { x - 1 }\n}\nf(4)\n"},
-    {"ny-core/regress-use-dot.ny", "use .\nfn main(){ 0 }\nmain()\n"},
-    {"ny-core/regress-use-trailing-dot.ny",
+    {"ny/redeclare.ny", "use core *\nmut int: i = 0\nwhile(i < 2){\n  "
+                        "i += 1\n}\nmut int: i = 0\ni\n"},
+    {"ny/branchy.ny", "use core *\nfn f(x){\n  if(x < 3){ x + 1 } "
+                      "else { x - 1 }\n}\nf(4)\n"},
+    {"ny/regress-use-dot.ny", "use .\nfn main(){ 0 }\nmain()\n"},
+    {"ny/regress-use-trailing-dot.ny",
      "use core.\nfn main(){ 0 }\nmain()\n"},
     {"syntax/min.ny", "use core *\nfn sum(a, b){ a + b }\nsum(1, 2)\n"},
     {"syntax/regress-operator-quote.txt", "*/a\""},
@@ -7786,8 +7786,8 @@ static const unsigned char FUZZ_PNG_MIN[] = {
     0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
 
 static const fuzz_target_t FUZZ_TARGETS[] = {
-    {"ny-core", "ny.dict", true},
-    {"ny", "ny.dict", true},
+    {"ny-core", "ny", "ny.dict", true},
+    {"ny", "ny", "ny.dict", true},
 };
 
 static void append_rel_json_str(str_buf_t *b, const char *root,
@@ -8388,8 +8388,8 @@ static int cmd_public_fuzz_corpus_prepare(int argc, char **argv) {
   }
   const char *json_path = value_after_equals(argc, argv, 4, "--json", "");
   string_list_t rows = {0}, failures = {0};
-  const char *dirs[] = {"json", "xml", "csv",     "png",   "gltf",
-                        "str",  "ny",  "ny-core", "syntax"};
+  const char *dirs[] = {"json", "xml", "csv", "png", "gltf",
+                        "str",  "ny",  "syntax"};
   for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
     char *dir = NULL;
     (void)nytrix_asprintf(&dir, "etc/assets/dict/corpus/%s", dirs[i]);
@@ -8533,7 +8533,8 @@ static int cmd_public_fuzz_workspace_audit(int argc, char **argv) {
   for (size_t i = 0; i < sizeof(FUZZ_TARGETS) / sizeof(FUZZ_TARGETS[0]); ++i) {
     const fuzz_target_t *t = &FUZZ_TARGETS[i];
     char *corpus = NULL, *dict = NULL;
-    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s", t->name);
+    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s",
+                          t->corpus_dir);
     if (!corpus || !dir_has_any_entry(corpus))
       (void)string_list_push_take(
           &failures, make_fuzz_failure(root, t->name, "missing or empty corpus",
@@ -8605,7 +8606,8 @@ static int cmd_public_fuzz_harness_smoke(int argc, char **argv) {
   for (int i = 0; i < target_count; ++i) {
     const fuzz_target_t *t = targets[i];
     char *corpus = NULL;
-    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s", t->name);
+    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s",
+                          t->corpus_dir);
     string_list_t files = {0};
     if (!corpus || !collect_regular_files_recursive(corpus, &files)) {
       (void)string_list_push_take(
@@ -9639,7 +9641,8 @@ static int cmd_public_fuzz_afl_run(int argc, char **argv) {
          *script = NULL, *bin = NULL;
     char *instrumented_bin = NULL, *compiler_wrapper = NULL;
     char *source_bin = NULL, *pinned_bin = NULL;
-    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s", t->name);
+    (void)nytrix_asprintf(&corpus, "etc/assets/dict/corpus/%s",
+                          t->corpus_dir);
     if (dry_run || resume) {
       (void)nytrix_asprintf(&out, "build/fuzz/out/%s", t->name);
     } else {

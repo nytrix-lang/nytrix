@@ -16,7 +16,7 @@ use core.math.hash as hash
 
 ;; The fixture's VP8L meta-Huffman flag is active: prefix_bits=6, entropy map
 ;; 32x32, with 84 distinct prefix-code groups (verified in the decoder).
-def path = "etc/labs/tests/code/probes/ui/fixtures/ui-vp8l-meta-groups.webp"
+def path = "etc/assets/images/tests/ui-vp8l-meta-groups.webp"
 def encoded_read = file_read(path)
 assert(is_ok(encoded_read), "meta-Huffman WebP fixture readable")
 def encoded = unwrap(encoded_read)

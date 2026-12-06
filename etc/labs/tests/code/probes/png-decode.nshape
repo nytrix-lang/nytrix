@@ -10,7 +10,7 @@ use core.os
 use core.math.parse.data.zlib as zlib
 use core.math.parse.img.png as png
 use core.os.path as ospath
-def res = file_read(ospath.resolve_repo_asset("etc/assets/images/test.png"))
+def res = file_read(ospath.resolve_repo_asset("etc/assets/images/tests/test.png"))
 if(is_err(res)){
    print("READ_ERR")
 } else {
