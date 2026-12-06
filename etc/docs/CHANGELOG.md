@@ -10,6 +10,9 @@ artifacts, where mentioned, are not a fresh test of the current checkout.
 - **Compiler latency:** eligible native runs reuse a cached executable image
   before parsing. Parser invariant checks are deferred until needed, and
   induction-variable rewrites reuse use-def information across changes.
+  Compiler arenas clear used memory when reset, and NYIR passes reuse exact
+  runtime call effect lookups within each compiler thread. Small optimizer
+  jobs skip CPU topology discovery when their work cannot use two workers.
 - **Native code generation:** x86-64 lowering keeps more AVX2 values in
   registers, removes repeated loads and broadcasts, and vectorizes eligible
   integer-to-double reductions while preserving addition order.

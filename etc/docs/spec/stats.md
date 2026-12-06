@@ -40,37 +40,41 @@ _The latest full benchmark run is inserted here when the documentation site is b
 
 ## Native and C runtime comparison
 
-The December 6 full run used an AMD EPYC 7642, x86-64, `-O3`, the peak
-optimization profile, warm caches, and 24 fixture workers. It reported 110
-fixture statuses, 109 comparable runtime rows, matching checksums, and no
-performance-budget misses. Each row used three samples and one warm-up. These
-parallel results are a suite-level overview; isolated follow-ups below are the
-evidence for the former outliers.
+The December 6 run used an AMD EPYC 7642, x86-64, `-O3`, the peak
+optimization profile, warm caches, 12 fixture workers, and five samples
+after one warm-up. All 110 fixture checksums matched, and all configured
+performance budgets passed. The timer control is excluded from the 109
+comparable runtime rows.
 
-A ratio below 1.00× favors the compiler on the left. The full-run geomeans
-cover all 109 comparable fixtures:
+| Runtime ratio | Full run geomean | With over-2× rows remeasured |
+| --- | ---: | ---: |
+| NYR/Clang | 0.80× | 0.80× |
+| NYR/GCC | 0.76× | 0.76× |
+| NYR/LLVM | 1.02× | 1.01× |
+| NYC/Clang | 0.97× | 0.94× |
 
-| Runtime ratio | Full run geomean |
-| --- | ---: |
-| NYR/Clang | 0.86× |
-| NYR/GCC | 0.85× |
-| NYR/LLVM | 0.99× |
-| NYC/Clang | 0.91× |
+The last column substitutes the single-worker result for each comparison that
+was at least 2× in the full report. Nine-sample runs pinned to one CPU put
+`mont64` at 1.18× LLVM, `native-oracle` at 1.81× Clang, and `stream` at
+1.80× GCC. The NYC comparisons for `sor`, `viterbi`, `jacobi-2d`, and `lbm`
+fell to 1.12×, 1.23×, 1.27×, and 1.05× Clang respectively.
 
-Single-worker follow-ups confirmed these NYR/LLVM ratios: `graph-bfs` 1.17×,
-`iter` 1.37×, `native-oracle` 0.94×, `repeat` 1.03×, `thread-ring` 1.01×,
-and `dict-set` 1.11×. `radix-tree` measured 1.94× over 15 runs pinned to one
-CPU. These results put the previously flagged NYR cases below 2.00×.
+The same isolated measurements found two comparisons above the strict target.
+`cmov-sort` was 2.13× NYR/GCC, and `revcomp` was 2.10× NYC/Clang. The
+previous full run measured 0.99× NYR/LLVM with 24 workers and three samples.
+The two full runs use different sampling settings and do not establish an
+isolated runtime change.
 
-`cmov-sort` remains a narrow NYC gap: two pinned 15-run checks measured
-NYC/Clang at 2.09× and 2.13×. NYR/GCC straddled 2.00× (1.86× and 2.12×),
-so that comparison needs another stable measurement before calling it closed.
-The benchmark fixture is small enough that compiler and host timing variation
-matters; see the [measurement method](../learn/performance.md).
+| Warm build measurement | Median | Geomean | P95 | Total |
+| --- | ---: | ---: | ---: | ---: |
+| NYR | 7.62 ms | 8.96 ms | 15.64 ms | 2.93 s |
+| LLVM | 9.03 ms | 9.06 ms | 10.50 ms | 1.01 s |
+| NYC | 88.93 ms | 94.89 ms | 136.10 ms | 10.72 s |
 
-The C toolchain timings use the build-time boundary described in the
+NYR and LLVM report pipeline time excluding execution. The NYC build boundary
+includes process and tool work described in the
 [measurement guide](../learn/performance.md). Raw rows and isolated reports
-are retained under `build/bench-reports/` for the local checkout.
+are retained locally under `build/bench-reports/`.
 
 ## Compile-time baseline and serial fixes
 
@@ -256,6 +260,36 @@ standard-library AST construction and copying, import resolution, semantic
 validation, and optimization. `spectral`, `dict-oracle`, `dgemm`, `linpack`,
 and `native-oracle` exceeded 2× against at least one runtime reference in the
 warm suite. The `binary` NYR/LLVM ratio was 1.65×, and its NYC/C ratio was 2.40×.
+
+### Small compilation jobs and repeated optimizer queries
+
+On the 96-thread EPYC 7642, NYC's first small optimizer region opened 1,824
+CPU topology files before deciding the region could only use one worker.
+Checking the work threshold before topology discovery reduced that count to
+zero. On the C source from `list-any-append`, 25 alternating `-O3 -c`
+compiles reduced median process wall time from 21.55 to 9.06 ms and p95 from
+23.59 to 10.33 ms. The two builds emitted byte-identical objects. Team sizing
+for regions large enough to run in parallel is unchanged.
+
+The compiler also clears allocated arena slices at reset and reuses runtime
+call effect lookups within each optimizer thread. Six alternating cold NYR
+compiles per build, pinned to one CPU with the JIT cache disabled and the same
+bundled core snapshot, measured the following medians. Total excludes JIT
+execution and process startup.
+
+| Fixture | Total before | Total after | JIT compile before | JIT compile after |
+| --- | ---: | ---: | ---: | ---: |
+| `list-dynamic` | 1491 ms | 1477 ms | 1150 ms | 1115 ms |
+| `dict` | 1582 ms | 1543 ms | 1241 ms | 1201 ms |
+| `deltablue` | 1673 ms | 1618 ms | 1334 ms | 1283 ms |
+| `collatz` | 371 ms | 372 ms | 29 ms | 29 ms |
+| `linpack` | 495 ms | 495 ms | 149 ms | 147 ms |
+
+These cold NYR measurements cover the arena and call effect changes. Peak
+RSS on `collatz` was about 637 MiB in both builds. A separate `list-dynamic`
+phase trace spent 920 ms optimizing functions after inlining and about
+5 ms encoding machine code. Repeated CFG construction accounted for 9.8%
+of instructions in a Callgrind sample of that compilation.
 
 An experimental single-arena AST path reduced cold time and memory but regressed
 warm `records` runtime from 20.2 to 48.3 ms with identical generated machine
