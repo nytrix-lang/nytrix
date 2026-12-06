@@ -130,7 +130,11 @@ static bool sm_i386_spill_split(const sm_i386_spill_line_t *in, char a[192],
   ++comma;
   while (*comma == ' ' || *comma == '\t')
     ++comma;
-  strcpy(b, comma);
+  size_t right_len = strlen(comma);
+  if (right_len >= 192)
+    return false;
+  /* The full operand text is capped below 190 bytes above; include its NUL. */
+  memcpy(b, comma, right_len + 1);
   return true;
 }
 
@@ -719,7 +723,11 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
         if (source_reg == target_reg ||
             (source_reg < 0 && update_source[0] != '$'))
           continue;
-        strcpy(operand, update_source);
+        size_t operand_len = strlen(update_source);
+        if (operand_len >= sizeof(operand))
+          continue;
+        /* spill_split bounds the source operand to fewer than 190 bytes. */
+        memcpy(operand, update_source, operand_len + 1);
       }
       nyr_writer_t replacement = {0};
       bool formatted =
@@ -733,7 +741,12 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
       free(load->replacement);
       load->replacement = replacement.data;
       load->args = load->replacement + strlen("\t") + strlen(op) + 1;
-      strcpy(load->op, op);
+      size_t op_len = strlen(op);
+      if (op_len >= sizeof(load->op)) {
+        ok = false;
+        goto done;
+      }
+      memcpy(load->op, op, op_len + 1);
       update->removed = true;
       store->removed = true;
       load->reads = 1;
@@ -1029,13 +1042,13 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
         continue;
       if (signed_condition) {
         if (!strcmp(branch->op, "jl"))
-          strcpy(branch->op, "jb");
+          memcpy(branch->op, "jb", sizeof("jb"));
         else if (!strcmp(branch->op, "jle"))
-          strcpy(branch->op, "jbe");
+          memcpy(branch->op, "jbe", sizeof("jbe"));
         else if (!strcmp(branch->op, "jg"))
-          strcpy(branch->op, "ja");
+          memcpy(branch->op, "ja", sizeof("ja"));
         else
-          strcpy(branch->op, "jae");
+          memcpy(branch->op, "jae", sizeof("jae"));
       }
     } else if (!is_test) {
       if (immediate < -128 || immediate > 127 || i + 1 >= count ||
@@ -1061,7 +1074,7 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
     free(cmp->replacement);
     cmp->replacement = replacement.data;
     cmp->args = cmp->replacement + strlen("\tcmpb\t");
-    strcpy(cmp->op, "cmpb");
+    memcpy(cmp->op, "cmpb", sizeof("cmpb"));
     cmp->reg_read = (unsigned char)sm_i386_spill_register_mask(source);
     load->removed = true;
     if (first_load_at != load_at)
@@ -1124,7 +1137,7 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
     cmp->replacement = replacement.data;
     cmp->args = cmp->replacement + strlen("\tcmpl\t");
     if (zero_test)
-      strcpy(cmp->op, "cmpl");
+      memcpy(cmp->op, "cmpl", sizeof("cmpl"));
     if (code16_low_stack)
       cmp->reg_read = (unsigned char)sm_i386_spill_register_mask(cmp->args);
     if (slot >= 0) {
@@ -1233,7 +1246,12 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
     branch->replacement = branch_text.data;
     branch->args = branch->replacement + strlen("\t") + strlen(replacement) + 1;
     branch->text = branch->replacement;
-    strcpy(branch->op, replacement);
+    size_t replacement_len = strlen(replacement);
+    if (replacement_len >= sizeof(branch->op)) {
+      ok = false;
+      goto done;
+    }
+    memcpy(branch->op, replacement, replacement_len + 1);
     set->removed = true;
     extend->removed = true;
     test->removed = true;
