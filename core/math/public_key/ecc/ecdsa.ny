@@ -423,13 +423,11 @@ fn ecdsa_recover_key_from_nonce_msb(list sig, any msg, any n, any leak, any bits
    print("✓ core.math.public_key.ecc.ecdsa self-test passed")
 }
 
-;; ---------------------------------------------------------------------------
 ;; DER / SEC1 wire glue for TLS 1.3 and X.509.
 ;; References:
 ;; - RFC 3279 §2.2.3 (ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER })
 ;; - RFC 5480 §2.2 (ECPoint ::= octet string, 0x04 or 0x02/0x03 prefixes)
 ;; - SEC1 v2 §4.1 (DER), §2.3.3/§2.3.4 (uncompressed/compressed points)
-;; ---------------------------------------------------------------------------
 fn _ec_u8_at(any x, int i) int {
    ;; load8() truncates list<int> past a short inline window; index directly.
    if is_list(x) { return int(x[i]) & 255 }

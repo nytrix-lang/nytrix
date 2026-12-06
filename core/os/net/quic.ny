@@ -3,6 +3,10 @@
 ;; datagram packet splitting, and HTTP/3 request packetization.
 ;; UDP sockets supply datagrams; this module owns connection IDs, packet-number
 ;; spaces, CRYPTO reassembly, ACK/loss state, and packet protection per connection.
+;; References:
+;; - core.os.net
+;; - RFC 9000
+;; - RFC 9114
 module core.os.net.quic(quic_varint_decode, quic_varint_encode,
    quic_varint_decode_bytes, quic_varint_encode_bytes, quic_parse_header,
    quic_initial_keys, quic_protect_initial, quic_unprotect_initial,

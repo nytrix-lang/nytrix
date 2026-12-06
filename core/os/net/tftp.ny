@@ -1,5 +1,8 @@
 ;; Keywords: net tftp rfc1350 udp transfer
 ;; Bounded RFC 1350 packet codec and IPv4 stop-and-wait client.
+;; References:
+;; - core.os.net
+;; - RFC 1350
 module core.os.net.tftp(tftp_parse_packet, tftp_request, tftp_download, tftp_upload)
 use core
 use core.str (lower, find, chr)

@@ -1,5 +1,7 @@
 ;; Keywords: net mqtt mqtt311 iot publish subscribe qos
 ;; MQTT 3.1.1 packet framing and synchronous TCP client (QoS 0/1/2).
+;; References:
+;; - core.os.net
 module core.os.net.mqtt(mqtt_parse_packet, mqtt_encode_remaining, mqtt_connect_packet,
    mqtt_publish_packet, mqtt_connect, mqtt_publish, mqtt_subscribe, mqtt_ping, mqtt_close)
 use core
