@@ -355,6 +355,8 @@ typedef enum {
 /* Temporary affine-nest proof: this ADD is a loop-invariant address base.
  * LICM consumes and clears the marker after hoisting the instruction. */
 #define NYIR_INST_F_AFFINE_ADDR_BASE 16u
+/* Set on NYIR_CALL when the resolved callee is marked @constant_time. */
+#define NYIR_INST_F_CONSTANT_TIME (1u << 31)
 
 /* Packed NYIR_CALL aggregate-argument metadata. */
 #define NYIR_ARG_AGG_SIZE_MASK 0x00ffffffu
@@ -753,6 +755,8 @@ typedef struct {
   bool untagged_values;
   /* True when hosted C library allocator/memset builtins cannot be assumed. */
   bool no_builtin;
+  /* True when lowered from a @constant_time function; enforced by NYIR pass. */
+  bool is_constant_time;
   /* Native DWARF variable facts; names are owned by owned_symbols. */
   nyr_debug_var_t *debug_vars;
   size_t debug_var_count;
@@ -888,6 +892,7 @@ bool nyr_erase_instruction(nyr_func_t *f, size_t index);
 bool nyr_build_use_def(const nyr_func_t *f, nyr_use_def_t *out);
 void nyr_use_def_free(nyr_use_def_t *uses);
 bool nyr_ir_verify(const nyr_func_t *f, char *err, size_t err_len);
+bool nyr_verify_constant_time(const nyr_func_t *f, char *err, size_t err_len);
 /** Build CFG, dominators, immediate dominators, and dominance frontiers.
  * Reinitializes `cfg`; returns false without a partially usable analysis. */
 bool nyr_cfg_build(const nyr_func_t *f, nyr_cfg_t *cfg);
