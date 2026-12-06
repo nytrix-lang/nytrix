@@ -7914,6 +7914,202 @@ static void print_test_help(void) {
   nyt_kv("errors", "fixtures live under etc/labs/tests/errors");
 }
 
+static void ny_test_resolve_sibling_bin(const char *self_argv0, const char *name,
+                                        char *out, size_t out_len) {
+  if (!out || out_len == 0)
+    return;
+#ifdef _WIN32
+  const char *ext = ".exe";
+#else
+  const char *ext = "";
+#endif
+  if (self_argv0 && *self_argv0) {
+    char self_abs[PATH_MAX];
+    const char *src = self_argv0;
+#ifndef _WIN32
+    if (realpath(self_argv0, self_abs))
+      src = self_abs;
+#else
+    if (_fullpath(self_abs, self_argv0, sizeof(self_abs)))
+      src = self_abs;
+#endif
+    const char *slash = strrchr(src, '/');
+#ifdef _WIN32
+    const char *bslash = strrchr(src, '\\');
+    if (bslash && (!slash || bslash > slash))
+      slash = bslash;
+#endif
+    if (slash) {
+      size_t dir_len = (size_t)(slash - src);
+      int n = snprintf(out, out_len, "%.*s/%s%s", (int)dir_len, src, name, ext);
+      if (n > 0 && (size_t)n < out_len && ny_access(out, 0) == 0)
+        return;
+    }
+  }
+  int n = snprintf(out, out_len, "build/release/%s%s", name, ext);
+  if (n > 0 && (size_t)n < out_len && ny_access(out, 0) == 0)
+    return;
+  snprintf(out, out_len, "%s%s", name, ext);
+}
+
+static int ny_test_exec_live(char *const argv[]) {
+  fflush(NULL);
+#ifdef _WIN32
+  ny_test_proc_t proc = ny_test_spawn_argv(argv, NULL, 0, 0);
+  if (!ny_test_proc_valid(proc))
+    return 127;
+  int timed_out = 0;
+  int rc = ny_test_wait_rc(proc, 0, &timed_out);
+  ny_test_proc_close(proc);
+  return timed_out ? NY_TEST_TIMEOUT_RC : rc;
+#else
+  pid_t pid = fork();
+  if (pid == 0) {
+    execvp(argv[0], argv);
+    _exit(127);
+  }
+  if (pid < 0)
+    return 127;
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (WIFEXITED(status))
+    return WEXITSTATUS(status);
+  if (WIFSIGNALED(status))
+    return 128 + WTERMSIG(status);
+  return 1;
+#endif
+}
+
+static int ny_test_dispatch_subcmd(int argc, char **argv) {
+  if (argc <= 1 || !argv || !argv[1])
+    return -1;
+  const char *sub = argv[1];
+  if (strcmp(sub, "fuzz") == 0) {
+    char fuzz_bin[PATH_MAX];
+    ny_test_resolve_sibling_bin(argv[0], "ny-fuzz", fuzz_bin, sizeof(fuzz_bin));
+    char **child_argv = (char **)calloc((size_t)argc, sizeof(char *));
+    if (!child_argv)
+      return 1;
+    child_argv[0] = fuzz_bin;
+    for (int i = 2; i < argc; ++i)
+      child_argv[i - 1] = argv[i];
+    child_argv[argc - 1] = NULL;
+    int rc = ny_test_exec_live(child_argv);
+    free(child_argv);
+    return rc;
+  }
+
+  char ny_bin[PATH_MAX];
+  ny_test_resolve_sibling_bin(argv[0], "ny", ny_bin, sizeof(ny_bin));
+
+  if (strcmp(sub, "h3-server") == 0) {
+    for (int i = 2; i < argc; ++i) {
+      if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+        ny_setenv("NYTRIX_H3_PORT", argv[i + 1], 1);
+        ++i;
+      } else if (strncmp(argv[i], "--port=", 7) == 0) {
+        ny_setenv("NYTRIX_H3_PORT", argv[i] + 7, 1);
+      } else if (strcmp(argv[i], "--once") == 0) {
+        ny_setenv("NYTRIX_H3_ONCE", "1", 1);
+      }
+    }
+    const char *expr =
+        "\nuse core.os.net.h3_interop (h3_test_server_start)\n"
+        "def r = h3_test_server_start()\n"
+        "if is_dict(r) { assert(r.get(\"ok\", false), \"h3-server failed\") } "
+        "else { assert(r, \"h3-server failed\") }\n"
+        "print(r)\n";
+    char *child_argv[] = {ny_bin, (char *)"-e", (char *)expr, NULL};
+    return ny_test_exec_live(child_argv);
+  }
+  if (strcmp(sub, "h3-interop") == 0) {
+    const char *expr =
+        "\nuse core.os.net.h3_interop (h3_interop_run_suite)\n"
+        "def r = h3_interop_run_suite()\n"
+        "if is_dict(r) { assert(r.get(\"ok\", false), \"h3-interop failed\") } "
+        "else { assert(r, \"h3-interop failed\") }\n"
+        "print(r)\n";
+    char *child_argv[] = {ny_bin, (char *)"-e", (char *)expr, NULL};
+    return ny_test_exec_live(child_argv);
+  }
+  if (strcmp(sub, "evidence") == 0) {
+    for (int i = 2; i < argc; ++i) {
+      if (strcmp(argv[i], "--all") == 0)
+        ny_setenv("NYTRIX_EVIDENCE_MODE", "all", 1);
+      else if (strcmp(argv[i], "--fast") == 0)
+        ny_setenv("NYTRIX_EVIDENCE_MODE", "fast", 1);
+    }
+    const char *expr =
+        "\nuse core.fuzz.evidence (evidence_run_all)\n"
+        "def r = evidence_run_all()\n"
+        "if is_dict(r) { assert(r.get(\"ok\", false), \"evidence suite failed\") } "
+        "else { assert(r, \"evidence suite failed\") }\n"
+        "print(r)\n";
+    char *child_argv[] = {ny_bin, (char *)"-e", (char *)expr, NULL};
+    return ny_test_exec_live(child_argv);
+  }
+  if (strncmp(sub, "core.", 5) == 0 && argc == 2) {
+    static const struct {
+      const char *mod;
+      const char *fn;
+    } suites[] = {
+        {"core.math.verified", "verified_crypto_run_suite"},
+        {"core.os.net.pkix", "pkix_run_conformance_suite"},
+        {"core.fuzz.kernel", "fuzz_kernel_selftest"},
+        {"core.fuzz.grammar", "fuzz_grammar_selftest"},
+        {"core.fuzz.compiler", "compiler_fuzz_run_suite"},
+        {"core.os.net.fuzz.harness", "net_fuzz_run_suite"},
+        {"core.os.net.h3_interop", "h3_interop_run_suite"},
+        {"core.fuzz.evidence", "evidence_run_all"},
+    };
+    char expr_buf[512];
+    const char *suite_fn = NULL;
+    for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); ++i) {
+      if (strcmp(sub, suites[i].mod) == 0) {
+        suite_fn = suites[i].fn;
+        break;
+      }
+    }
+    if (suite_fn) {
+      snprintf(expr_buf, sizeof(expr_buf),
+               "\nuse %s (%s)\n"
+               "def r = %s()\n"
+               "if is_dict(r) { assert(r.get(\"ok\", false), \"%s failed\") } "
+               "else { assert(r, \"%s failed\") }\n"
+               "print(r)\n",
+               sub, suite_fn, suite_fn, sub, sub);
+      char *child_argv[] = {ny_bin, (char *)"-e", expr_buf, NULL};
+      return ny_test_exec_live(child_argv);
+    }
+    char path_mod[PATH_MAX];
+    size_t len = strlen(sub);
+    int mod_ok = (len > 5 && len + 16 < sizeof(path_mod) &&
+                  strstr(sub, "..") == NULL);
+    for (size_t i = 0; mod_ok && i < len; ++i) {
+      unsigned char ch = (unsigned char)sub[i];
+      if (!isalnum(ch) && ch != '_' && ch != '.')
+        mod_ok = 0;
+    }
+    if (mod_ok) {
+      for (size_t i = 0; i <= len; ++i)
+        path_mod[i] = (sub[i] == '.') ? '/' : sub[i];
+      char file_cand[PATH_MAX];
+      snprintf(file_cand, sizeof(file_cand), "%s.ny", path_mod);
+      if (ny_access(file_cand, 0) == 0) {
+        char *child_argv[] = {ny_bin, file_cand, NULL};
+        return ny_test_exec_live(child_argv);
+      }
+      snprintf(file_cand, sizeof(file_cand), "%s/mod.ny", path_mod);
+      if (ny_access(file_cand, 0) == 0) {
+        char *child_argv[] = {ny_bin, file_cand, NULL};
+        return ny_test_exec_live(child_argv);
+      }
+    }
+  }
+  return -1;
+}
+
 int ny_test_main(int argc, char **argv) {
   if (argc > 0 && argv && argv[0]) {
     char test_executable[PATH_MAX];
@@ -7929,6 +8125,11 @@ int ny_test_main(int argc, char **argv) {
     return ny_bench_compare_main(argc - 1, argv + 1);
   if (argc > 1 && strcmp(argv[1], "ui-replay") == 0)
     return ny_test_ui_replay_main(argc - 1, argv + 1);
+  {
+    int sub_rc = ny_test_dispatch_subcmd(argc, argv);
+    if (sub_rc >= 0)
+      return sub_rc;
+  }
   double suite_started_ms = now_ms();
   const char *bin = "build/release/ny";
   const char *std_path = NULL;
