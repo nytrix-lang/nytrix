@@ -18,7 +18,7 @@ use core.os.net.qpack (qpack_huffman_encode, qpack_huffman_decode, qpack_string_
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN, NET_EBADRESP, NET_EUNSUP, NET_ETIMEDOUT)
 use core.os.net.socket (gethostbyname, ipv4_format, socket_connect_ip, close_socket, socket_set_timeout_ms)
 use core.os.clock as sysclock
-use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application)
+use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
 
 def H2_DATA = 0
 def H2_HEADERS = 1
@@ -504,10 +504,43 @@ fn _h2_valid_method(str method) bool {
    true
 }
 
+fn _h2_valid_field_value(str value) bool {
+   mut i = 0
+   while i < value.len {
+      def c = load8(value, i) & 255
+      if (c < 32 && c != 9) || c == 127 { return false }
+      i += 1
+   }
+   true
+}
+
+fn _h2_valid_authority(str authority) bool {
+   if authority.len == 0 { return false }
+   mut i = 0
+   while i < authority.len {
+      def c = load8(authority, i) & 255
+      if c <= 32 || c == 127 || c == 35 || c == 47 || c == 63 || c == 64 { return false }
+      i += 1
+   }
+   true
+}
+
+fn _h2_valid_path(str path) bool {
+   if path.len == 0 || load8(path, 0) != 47 { return false }
+   mut i = 0
+   while i < path.len {
+      def c = load8(path, i) & 255
+      if c <= 32 || c == 127 || c == 35 { return false }
+      i += 1
+   }
+   true
+}
+
 fn h2_request(dict conn, str method, str authority, str path, list headers=[], str body="", str scheme="https") dict {
    "Open a request stream. Returns {ok, conn, stream, out}; `out` must be written to the transport."
    if bool(conn["goaway"]) || bool(conn["closed"]) { return {"ok": false, "error": NET_EPROTO, "conn": conn, "out": []} }
-   if !_h2_valid_method(method) || method == "CONNECT" || authority.len == 0 || path.len == 0 || load8(path, 0) != 47 {
+   if !_h2_valid_method(method) || method == "CONNECT" || !_h2_valid_authority(authority) ||
+   !_h2_valid_path(path) || (scheme != "http" && scheme != "https") {
       return {"ok": false, "error": NET_EINVAL, "conn": conn, "out": []}
    }
    def id = int(conn["next_stream"])
@@ -531,12 +564,7 @@ fn h2_request(dict conn, str method, str authority, str path, list headers=[], s
       ;; Connection-specific fields are forbidden (RFC 9113 8.2.2); `te` only as "trailers".
       if name == "connection" || name == "keep-alive" || name == "proxy-connection" || name == "transfer-encoding" || name == "upgrade" || name == "host" { i += 1 continue }
       if name == "te" && lower(value) != "trailers" { i += 1 continue }
-      mut k = 0
-      while k < value.len {
-         def c = load8(value, k) & 255
-         if c == 0 || c == 10 || c == 13 { return {"ok": false, "error": NET_EINVAL, "conn": conn, "out": []} }
-         k += 1
-      }
+      if !_h2_valid_field_value(value) { return {"ok": false, "error": NET_EINVAL, "conn": conn, "out": []} }
       if name == "content-length" {
          if value.len == 0 || value.len > 18 {
             return {"ok": false, "error": NET_EINVAL, "conn": conn, "out": []}
@@ -602,7 +630,7 @@ fn _h2_apply_headers(dict conn, dict s, list fields, bool end_stream) dict {
    while i < fields.len {
       def name = to_str(fields[i][0])
       def value = to_str(fields[i][1])
-      if !_h2_valid_name(name) { return {"ok": false} }
+      if !_h2_valid_name(name) || !_h2_valid_field_value(value) { return {"ok": false} }
       if load8(name, 0) == 58 {
          if pseudo_done || name != ":status" || status >= 0 || bool(s["headers_seen"]) && s["status"] >= 200 { return {"ok": false} }
          if value.len != 3 { return {"ok": false} }
@@ -619,12 +647,6 @@ fn _h2_apply_headers(dict conn, dict s, list fields, bool end_stream) dict {
          pseudo_done = true
          if name == "connection" || name == "keep-alive" || name == "proxy-connection" || name == "transfer-encoding" || name == "upgrade" { return {"ok": false} }
          if name == "te" { return {"ok": false} }
-         mut k = 0
-         while k < value.len {
-            def c = load8(value, k) & 255
-            if c == 0 || c == 10 || c == 13 { return {"ok": false} }
-            k += 1
-         }
          regular = regular.append([name, value])
       }
       i += 1
@@ -1087,18 +1109,18 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
    "Run one request over an established TLS 1.3 session that negotiated ALPN h2. Closes fd when done."
    if fd < 0 { return {"ok": false, "error": NET_EINVAL} }
    if session.get("alpn", "") != "h2" {
-      close_socket(fd)
+      _=tls13_close(fd, session)
       return {"ok": false, "error": NET_EUNSUP}
    }
    mut conn = h2_connection_new(max_body, 65536, 1048576)
    def req = h2_request(conn, method, host, path, headers, body, "https")
-   if !req["ok"] { close_socket(fd) return {"ok": false, "error": int(req["error"])} }
+   if !req["ok"] { _=tls13_close(fd, session) return {"ok": false, "error": int(req["error"])} }
    conn = req["conn"]
    def sid = int(req["stream"])
    if deadline_ns > 0 {
       def left = _h2_remaining_ms(deadline_ns)
-      if left <= 0 { close_socket(fd) return {"ok": false, "error": NET_ETIMEDOUT} }
-      if socket_set_timeout_ms(fd, left) < 0 { close_socket(fd) return {"ok": false, "error": NET_EPROTO} }
+      if left <= 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_ETIMEDOUT} }
+      if socket_set_timeout_ms(fd, left) < 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO} }
    }
    mut sent = _h2_tls_send(fd, session, _h2_cat(h2_client_preface(conn), req["out"]))
    ;; TLS application I/O closes the fd when its protected record operation fails.
@@ -1108,8 +1130,8 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
    while rounds < 1000000 {
       if deadline_ns > 0 {
          def left = _h2_remaining_ms(deadline_ns)
-         if left <= 0 { close_socket(fd) return {"ok": false, "error": NET_ETIMEDOUT} }
-         if socket_set_timeout_ms(fd, left) < 0 { close_socket(fd) return {"ok": false, "error": NET_EPROTO} }
+         if left <= 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_ETIMEDOUT} }
+         if socket_set_timeout_ms(fd, left) < 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO} }
       }
       def rec = tls13_read_application(fd, session)
       if !rec["ok"] {
@@ -1123,30 +1145,32 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
          def s = _h2_stream_of(conn, sid)
          if fed["out"].len > 0 {
             sent = _h2_tls_send(fd, session, fed["out"])
-            if !sent["ok"] && fed["ok"] {
+            if !sent["ok"] {
+               ;; TLS has already closed the socket on a write failure.
+               if !fed["ok"] { return {"ok": false, "error": int(fed["error"]), "h2_error": int(fed["h2_error"])} }
                return {"ok": false, "error": bool(s["overflow"]) ? NET_EOVERFLOW : deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(sent["error"])}
             }
             if sent["ok"] { session = sent["session"] }
          }
-         if !fed["ok"] { close_socket(fd) return {"ok": false, "error": int(fed["error"]), "h2_error": int(fed["h2_error"])} }
+         if !fed["ok"] { _=tls13_close(fd, session) return {"ok": false, "error": int(fed["error"]), "h2_error": int(fed["h2_error"])} }
          ;; A response snapshot concatenates body chunks; only materialize the
          ;; final body once, after END_STREAM or a terminal stream error.
-         if bool(s["refused"]) { close_socket(fd) return {"ok": false, "error": NET_EPROTO, "h2_error": H2_REFUSED_STREAM} }
-         if bool(s["overflow"]) { close_socket(fd) return {"ok": false, "error": NET_EOVERFLOW, "h2_error": H2_CANCEL} }
-         if int(s["reset"]) >= 0 { close_socket(fd) return {"ok": false, "error": NET_EPROTO, "h2_error": int(s["reset"])} }
+         if bool(s["refused"]) { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO, "h2_error": H2_REFUSED_STREAM} }
+         if bool(s["overflow"]) { _=tls13_close(fd, session) return {"ok": false, "error": NET_EOVERFLOW, "h2_error": H2_CANCEL} }
+         if int(s["reset"]) >= 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO, "h2_error": int(s["reset"])} }
          if bool(s["ended"]) {
-            close_socket(fd)
+            _=tls13_close(fd, session)
             def r = h2_response(conn, sid)
             r["ok"] = true
             return r
          }
       } elif typ == 21 {
-         close_socket(fd)
+         _=tls13_close(fd, session)
          return {"ok": false, "error": NET_EBADRESP}
       }
       rounds += 1
    }
-   close_socket(fd)
+   _=tls13_close(fd, session)
    {"ok": false, "error": NET_ETIMEDOUT}
 }
 
@@ -1167,8 +1191,8 @@ fn h2_client_request(str host, int port, str method, str path, list headers=[], 
    if socket_set_timeout_ms(fd, handshake_left) < 0 { close_socket(fd) return {"ok": false, "error": NET_EPROTO} }
    def hs = tls13_client_handshake(fd, host, roots, "h2", handshake_left)
    if !hs["ok"] { return {"ok": false, "error": int(hs["error"]), "stage": hs.get("stage", "tls_handshake")} }
-   if to_str(hs["alpn"]) != "h2" { close_socket(fd) return {"ok": false, "error": NET_EUNSUP} }
-   if _h2_remaining_ms(deadline_ns) <= 0 { close_socket(fd) return {"ok": false, "error": NET_ETIMEDOUT} }
+   if to_str(hs["alpn"]) != "h2" { _=tls13_close(fd, hs["session"]) return {"ok": false, "error": NET_EUNSUP} }
+   if _h2_remaining_ms(deadline_ns) <= 0 { _=tls13_close(fd, hs["session"]) return {"ok": false, "error": NET_ETIMEDOUT} }
    mut authority = host
    if port != 443 { authority = host + ":" + to_str(port) }
    h2_client_request_fd(fd, hs["session"], authority, method, path, headers, body, max_body, deadline_ns)

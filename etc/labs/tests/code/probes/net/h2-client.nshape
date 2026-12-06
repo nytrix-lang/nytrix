@@ -127,6 +127,10 @@ assert(!bad_length["ok"], "request Content-Length must match request data")
 assert(!h2_request(h2_connection_new(), "GET", "example.com", "/", [["bad(name", "x"]])["ok"],
    "HTTP/2 header names must satisfy token grammar")
 assert(!h2_request(h2_connection_new(), "GET now", "example.com", "/")["ok"], "invalid method rejected")
+assert(!h2_request(h2_connection_new(), "GET", "example.com", "/", [["x-test",bytes_to_str([65,1])]])["ok"],
+   "request field values reject control bytes")
+assert(!h2_request(h2_connection_new(), "GET", "example.com", bytes_to_str([47,97,13]))["ok"],
+   "request paths reject control bytes")
 
 ;; Response protocol errors remain stream-local where RFC 9113 permits it.
 def no_status_request = h2_request(h2_connection_new(), "GET", "example.com", "/")
@@ -134,6 +138,11 @@ def no_status_headers = hpack_encode(hpack_state_new(), [["content-type", "text/
 def no_status = h2_feed(no_status_request["conn"], h2_settings_encode([]) + h2_frame_encode(1, 5, 1, no_status_headers["block"]))
 assert(no_status["ok"] && h2_response(no_status["conn"], 1)["reset"] == 1,
    "response lacking status resets only its stream")
+def control_value_request = h2_request(h2_connection_new(), "GET", "example.com", "/")
+def control_value_headers = hpack_encode(hpack_state_new(), [[":status", "200"], ["x-test", bytes_to_str([65,1])]])
+def control_value = h2_feed(control_value_request["conn"], h2_settings_encode([]) + h2_frame_encode(1, 5, 1, control_value_headers["block"]))
+assert(control_value["ok"] && h2_response(control_value["conn"], 1)["reset"] == 1,
+   "response field values reject control bytes")
 def head_data_request = h2_request(h2_connection_new(), "HEAD", "example.com", "/")
 def head_data_hdr = hpack_encode(hpack_state_new(), [[":status", "200"]])
 def head_data = h2_feed(head_data_request["conn"], h2_settings_encode([]) + h2_frame_encode(1, 4, 1, head_data_hdr["block"]) + h2_frame_encode(0, 1, 1, [65]))
