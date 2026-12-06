@@ -1,0 +1,17 @@
+shape dynamic_nested_dictionary_index {
+  family "lang/values"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn nested(any record) int { int(record["related"]["start"]) }
+fn get_record(list records) any { records.get(0) }
+def record = {"related":{"start":7,"end":9},"message":"test"}
+assert(nested(record) == 7, "string keys on nested dynamic dictionaries do not use list accessors")
+def dynamic = get_record([record])
+assert(int(dynamic["related"]["end"]) == 9, "dynamic list result retains nested dictionary access")
+assert(int(dynamic["related"]["missing"]) == 0, "missing nested key keeps dictionary default")
+NY
+}
