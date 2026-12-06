@@ -1,0 +1,56 @@
+shape fmt_structure_recovery {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "syntax", "diagnostics", "recovery"]
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.compiler.tools.fmt.structure (analyze_structure)
+use core.compiler.tools.fmt.lex (lex_source)
+use core.str (repeat)
+
+fn valid(str source, str language="ny") {
+   def r = analyze_structure(source, language)
+   assert(bool(r["ok"]) && bool(r["complete"]) && r["diagnostics"].len == 0, "valid structural input")
+}
+valid("")
+valid("fn f(a, b) { return [a, (b + 1)] }")
+valid(";{ ignored [ ) }\nmore ( { text } \t;\nfn f() { 1 }")
+valid("#!/bin/ny ( ignored\nfn f() { 1 }")
+valid("def text = \"([)]\"\n;; [ } comment\n")
+valid("int main(void) { /* ( ] */ return 0; }", "c")
+valid(repeat("(",256) + "1" + repeat(")",256))
+def r = analyze_structure("([)]")
+assert(!bool(r["ok"]) && bool(r["complete"]) && bool(r["recovered"]), "mismatch recovers without panic")
+assert(r["diagnostics"].len == 1, "one primary mismatch without fake trailing closer error")
+def issue = r["diagnostics"].get(0)
+assert(to_str(issue["code"]) == "NYSTR0005" && int(issue["start"]) == 2 && int(issue["end"]) == 3, "exact offending span")
+assert(to_str(issue["expected"]) == "]" && to_str(issue["actual"]) == ")" && to_str(issue["hint"]).len > 0, "expected actual and actionable hint")
+assert(int(issue["related"]["start"]) == 1, "related opener source location")
+def eof = analyze_structure("fn f() {\n   [1,2")
+assert(!bool(eof["ok"]) && eof["diagnostics"].len == 2, "unclosed constructs diagnosed")
+def partial = analyze_structure("fn f() { \"partial")
+assert(!bool(partial["ok"]) && partial["diagnostics"].len == 1 && !bool(partial["complete"]), "lexical failure does not cascade into fake delimiter errors")
+def depth = analyze_structure("(((1)))", "ny", 2)
+assert(!bool(depth["ok"]) && !bool(depth["complete"]) && depth["diagnostics"].len == 1, "depth limit fails closed")
+def limited = analyze_structure("))))", "ny", 8, 1)
+assert(!bool(limited["ok"]) && !bool(limited["complete"]) && limited["diagnostics"].len == 1, "diagnostic budget stops bounded recovery")
+for src in ["#if X\n{\n#else\n}\n#endif", "int ma\\\nin(void) {}"] {
+   def c = analyze_structure(src, "c")
+   assert(!bool(c["ok"]) && !bool(c["complete"]) && to_str(c["diagnostics"].get(0)["code"]) == "NYSTR0002", "unpreprocessed C cannot claim a structural pass")
+}
+def block = lex_source(";{ [ ( \n } \t; x", "ny")
+assert(bool(block["ok"]) && to_str(block["tokens"].get(0)["kind"]) == "comment", "Ny block comment boundary matches frontend")
+def open_block = lex_source(";{ incomplete", "ny")
+assert(!bool(open_block["ok"]) && open_block["diagnostics"].len == 1, "partial Ny block comment")
+;; A backslash is literal inside a triple-quoted string in the frontend.
+def triple = lex_source("\"\"\"x\\\"\"\" tail", "ny")
+assert(bool(triple["ok"]) && int(triple["tokens"].get(0)["end"]) == 8, "triple closing delimiter is not escaped")
+def formatted = lex_source("f\"{value}\"", "ny")
+assert(bool(formatted["ok"]) && formatted["tokens"].len == 1, "f-string remains one protected span")
+print("FMT_STRUCTURE_RECOVERY_OK")
+NY
+}

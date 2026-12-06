@@ -1,0 +1,39 @@
+shape fmt_structure_cli {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "ny", "cli", "json", "diagnostics"]
+  requires_tools "cmake"
+  template ny-test-case
+  flags "--run=native -O2"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.math.parse.data.json (json_decode)
+use core.str (str_contains, strip)
+
+def fmt = env("NYTRIX_TEST_FMT_BIN")
+assert(is_str(fmt), "CTest supplies formatter")
+def dir = temp_dir() + "/fmt-structure-cli-" + to_str(pid())
+assert(run_capture(["cmake","-E","make_directory",dir],[],nil,false)["code"] == 0, "create fixture directory")
+defer { run_capture(["cmake","-E","rm","-rf",dir],[],nil,false) }
+def path = dir + "/input with spaces.ny"
+assert(is_ok(file_write(path,"fn f() { return [1,2] }\n")), "write valid source")
+def valid = run_capture([fmt,"--structure","--json",path],[],nil,false)
+assert(valid["code"] == 0, "Ny-owned CLI accepts balanced source: " + to_str(valid["stdout"]))
+def report = json_decode(strip(to_str(valid["stdout"])))
+assert(to_str(report["schema"]) == "ny-fmt.structure.v1" && to_str(report["path"]) == path, "stable machine-readable report envelope")
+assert(bool(report["result"]["ok"]) && bool(report["result"]["complete"]), "report records a complete structural pass")
+assert(is_ok(file_write(path,"([)]")), "write invalid source")
+def invalid = run_capture([fmt,"--structure","--json",path],[],nil,false)
+assert(invalid["code"] != 0, "Ny-owned CLI fails on a malformed construct")
+def bad = json_decode(strip(to_str(invalid["stdout"])))
+assert(!bool(bad["result"]["ok"]) && bad["result"]["diagnostics"].len == 1, "JSON keeps one primary diagnostic")
+def plain = run_capture([fmt,"--structure",path],[],nil,false)
+assert(plain["code"] != 0 && str_contains(to_str(plain["stdout"]), path + ":1:3: error [NYSTR0005]"), "human diagnostic has exact file, line, and column")
+assert(str_contains(to_str(plain["stdout"]), "hint:"), "human diagnostic contains a recovery hint")
+assert(run_capture([fmt,"--structure","--fix",path],[],nil,false)["code"] != 0, "read-only structural analysis rejects rewrite flags")
+print("FMT_STRUCTURE_CLI_OK")
+NY
+}

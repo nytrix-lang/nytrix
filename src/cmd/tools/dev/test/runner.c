@@ -837,6 +837,7 @@ static TestDomain test_metadata_domain(const char *path) {
              strncmp(value, "verification/errors/", 20) == 0)
       domain = TEST_DOMAIN_ERROR;
     else if (strcmp(value, "probe") == 0 || strcmp(value, "probe-suite") == 0 ||
+             strncmp(value, "probe/", 6) == 0 ||
              strncmp(value, "probe-", 6) == 0 ||
              strncmp(value, "verification/probes/", 20) == 0)
       domain = TEST_DOMAIN_PROBE;
@@ -1642,6 +1643,11 @@ static void export_ny_full_bin_for(const char *bin) {
 }
 
 static void export_shape_fixture_tools_for(const char *bin) {
+  if (!getenv("NYTRIX_TEST_RUNNER_BIN")) {
+    const char *self = ny_get_executable_path();
+    if (self && *self)
+      ny_setenv("NYTRIX_TEST_RUNNER_BIN", self, 0);
+  }
   if (!getenv("NYTRIX_CMAKE_COMMAND"))
     ny_setenv("NYTRIX_CMAKE_COMMAND", "cmake", 0);
   if (!bin || !*bin)
@@ -1706,6 +1712,13 @@ static void export_shape_fixture_tools_for(const char *bin) {
 #endif
   if (!getenv("NYTRIX_TEST_FMT_BIN") && ny_access(tool, 0) == 0)
     ny_setenv("NYTRIX_TEST_FMT_BIN", tool, 0);
+#ifdef _WIN32
+  snprintf(tool, sizeof(tool), "%s\\ny-fmt-structure.exe", dir);
+#else
+  snprintf(tool, sizeof(tool), "%s/ny-fmt-structure", dir);
+#endif
+  if (!getenv("NYTRIX_TEST_FMT_WORKER_BIN") && ny_access(tool, 0) == 0)
+    ny_setenv("NYTRIX_TEST_FMT_WORKER_BIN", tool, 0);
 #ifdef _WIN32
   snprintf(tool, sizeof(tool), "%s\\ny-doc.exe", dir);
 #else
@@ -5693,6 +5706,30 @@ static uint64_t test_sig(const char *path, const char *bin,
     }
     uint64_t full_hash = file_content_hash(full);
     bin_hash = fnv1a_update(bin_hash, &full_hash, sizeof(full_hash));
+    /* Formatter fixtures execute both the C launcher and its Ny artifact.
+     * The compiler can remain byte-identical after a worker-only edit. */
+    const char *fmt = getenv("NYTRIX_TEST_FMT_BIN");
+    uint64_t fmt_hash = file_content_hash(fmt);
+    bin_hash = fnv1a_update(bin_hash, &fmt_hash, sizeof(fmt_hash));
+    const char *worker = getenv("NYTRIX_TEST_FMT_WORKER_BIN");
+    char fmt_worker[PATH_MAX];
+    if ((!worker || !*worker) && fmt) {
+      const char *slash = strrchr(fmt, '/');
+#ifdef _WIN32
+      const char *backslash = strrchr(fmt, '\\');
+      if (!slash || (backslash && backslash > slash))
+        slash = backslash;
+      const char *worker_name = "ny-fmt-structure.exe";
+#else
+      const char *worker_name = "ny-fmt-structure";
+#endif
+      int dir_len = slash ? (int)(slash - fmt) + 1 : 0;
+      int n = snprintf(fmt_worker, sizeof(fmt_worker), "%.*s%s", dir_len,
+                        fmt, worker_name);
+      worker = n > 0 && (size_t)n < sizeof(fmt_worker) ? fmt_worker : NULL;
+    }
+    uint64_t worker_hash = file_content_hash(worker);
+    bin_hash = fnv1a_update(bin_hash, &worker_hash, sizeof(worker_hash));
     bin_hash_ready = true;
   }
   if (std_path_key != std_path) {
@@ -6120,6 +6157,7 @@ static int path_is_probe_test(const char *p) {
   if (shape_path_is_nshape(p)) {
     char *family = shape_meta_string(p, "family");
     int probe = family && (strcmp(family, "probe-suite") == 0 ||
+                           strncmp(family, "probe/", 6) == 0 ||
                            strncmp(family, "probe-", 6) == 0);
     free(family);
     if (probe)

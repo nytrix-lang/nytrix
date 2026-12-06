@@ -8384,7 +8384,7 @@ def _stage_static_tools(src_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     bin_dir = out_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    names = ["ny", "ny-fmt", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"]
+    names = ["ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"]
     copied = 0
     for name in names:
         src = src_dir / name
@@ -8443,7 +8443,7 @@ def _bundle_static_outputs(build_root: Path, src_dir: Path) -> None:
     for d in (static_dir, build_root / "release"):
         if not d.exists() or not d.is_dir():
             continue
-        for exe_name in ("ny", "ny-fmt", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
+        for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
             exe = d / exe_name
             if exe.exists():
                 all_copied.extend(_bundle_dir_for_binary(exe))
@@ -8605,7 +8605,7 @@ def run_make_static(build_root: Path, kind: str, jobs: int, args: list[str]) -> 
                 continue
             if not item.is_dir():
                 continue
-            for exe_name in ("ny", "ny-fmt", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
+            for exe_name in ("ny", "ny-fmt", "ny-fmt-structure", "ny-perf", "ny-test", "ny-doc", "ny-make", "ny-lsp", "ny-fuzz"):
                 exe_path = item / exe_name
                 if exe_path.exists():
                     total_copied.extend(_bundle_dir_for_binary(exe_path))

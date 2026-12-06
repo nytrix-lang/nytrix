@@ -37,6 +37,7 @@
 static int fmt_collect_via_library(const char *const *roots, size_t root_count,
                                    const char *mode, StrVec *out);
 #include "core.c"
+#include "c_tools.c"
 
 /*
  * Deterministic Nytrix formatter property smoke tests.  The formatter is used
@@ -200,7 +201,10 @@ static void usage(void) {
       "  Formatting is read-only by default; pass --fix to rewrite files.\n");
   printf("  --check reports missing C/H purpose comments and misaligned macro "
          "continuations.\n");
-  nyt_subheading("Source Conversion");
+  nyt_subheading("C Tooling");
+  printf("  --c-lint [--c-build-dir DIR]  clang-tidy, cppcheck, GCC -fanalyzer\n");
+  printf("  --c-check / --c-format  verify / apply the embedded C style\n");
+  printf("  --c-tidy [--c-build-dir DIR]  analyze C with exact compilation flags\n");
   printf("  %s--c2ny input.c -o output.ny%s  C to Nytrix\n", nyt_clr(NYT_GREEN),
          nyt_clr(NYT_RESET));
   printf("  %s--py2ny input.py -o output.ny%s Python to Nytrix\n",
@@ -215,6 +219,8 @@ static void usage(void) {
   printf("  %s--constants --specialize --metaprog --constfold%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   nyt_subheading("Options");
+  printf("  --analyze-source [--json]  Ny-owned C/Ny source safety and structure\n");
+  printf("  --structure [--json]  Ny-owned delimiter analysis and recovery\n");
   printf("  %s--json --tidy --optimize --apply --diff --color MODE%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s--limit N --threshold N --root DIR --dirs DIR%s\n",
@@ -589,6 +595,20 @@ static int parse_args_c(int argc, char **argv, FmtOpts *o) {
     if (audit_mode) {
       o->audit = 1;
       fmt_audit_mode_add(o, audit_mode);
+    } else if (strcmp(a, "--c-check") == 0) {
+      o->c_check = 1;
+    } else if (strcmp(a, "--analyze-source") == 0) {
+      o->source_analysis = 1;
+    } else if (strcmp(a, "--structure") == 0) {
+      o->structure = 1;
+    } else if (strcmp(a, "--c-format") == 0) {
+      o->c_format = 1;
+    } else if (strcmp(a, "--c-lint") == 0) {
+      o->c_lint = 1;
+    } else if (strcmp(a, "--c-tidy") == 0) {
+      o->c_tidy = 1;
+    } else if (strcmp(a, "--c-build-dir") == 0 && i + 1 < argc) {
+      o->c_build_dir = argv[++i];
     } else if (strcmp(a, "--selftest") == 0) {
       o->selftest = 1;
     } else if (strcmp(a, "--analyze") == 0) {
@@ -764,6 +784,27 @@ static int parse_args_c(int argc, char **argv, FmtOpts *o) {
   }
   if (o->legacy_operators && o->route != FMT_ROUTE_MIGRATE_OPERATORS) {
     nyt_err("ny-fmt", "--assume-legacy-operators requires --migrate-operators");
+    return 0;
+  }
+  if ((o->c_check && o->c_format) ||
+      ((o->c_check || o->c_format || o->c_tidy || o->c_lint) &&
+       (o->check || o->fix || o->selftest || o->analyze || o->audit ||
+        o->tidy || o->optimize || o->dupes || o->c2ny || o->py2ny ||
+        o->cloc || o->conv || o->align_macros || o->json ||
+        o->route != FMT_ROUTE_NORMAL)) ||
+      (o->c_build_dir && !o->c_tidy && !o->c_lint)) {
+    nyt_err("ny-fmt", "C tool modes require a separate invocation; "
+                      "--c-check and --c-format are mutually exclusive, "
+                      "and --c-build-dir requires --c-tidy or --c-lint");
+    return 0;
+  }
+  if ((o->structure && o->source_analysis) ||
+      ((o->structure || o->source_analysis) &&
+      (o->c_check || o->c_format || o->c_tidy || o->c_lint ||
+       o->check || o->fix || o->selftest || o->analyze || o->audit ||
+       o->tidy || o->optimize || o->dupes || o->c2ny || o->py2ny ||
+       o->cloc || o->conv || o->align_macros || o->route != FMT_ROUTE_NORMAL))) {
+    nyt_err("ny-fmt", "--structure is read-only and accepts only paths, --json and color options");
     return 0;
   }
   if (o->dupes) {
@@ -3642,6 +3683,91 @@ static int run_align_macros_mode(const FmtOpts *opts) {
   return failed != 0;
 }
 
+/*
+ * Process launch only: lexical analysis, recovery and rendering live in Ny.
+ */
+static int fmt_run_ny_structure(const FmtOpts *opts) {
+  StrVec files = {0};
+  const char *defaults[] = {"core", "etc/labs/tests"};
+  const char *const *roots = opts->paths.len
+                                ? (const char *const *)opts->paths.items
+                                : defaults;
+  size_t root_count = opts->paths.len ? opts->paths.len : 2;
+  if (!fmt_collect_via_library(roots, root_count, "ny", &files) ||
+      (opts->paths.len &&
+       !fmt_collect_via_library(roots, root_count, "c", &files))) {
+    nyt_err("ny-fmt", "source collection failed; structural analysis aborted");
+    sv_free(&files);
+    return 2;
+  }
+  const char *dir = ny_get_executable_dir();
+  char worker[PATH_MAX];
+  char compiler[PATH_MAX];
+#ifdef _WIN32
+  const char *name = "ny-full.exe";
+  const char *worker_name = "ny-fmt-structure.exe";
+#else
+  const char *name = "ny-full";
+  const char *worker_name = "ny-fmt-structure";
+#endif
+  struct stat st;
+  int worker_len = dir ? snprintf(worker, sizeof(worker), "%s/%s", dir,
+                                   worker_name) : -1;
+  bool have_worker = worker_len >= 0 && (size_t)worker_len < sizeof(worker) &&
+                     stat(worker, &st) == 0 && S_ISREG(st.st_mode);
+  int len = dir ? snprintf(compiler, sizeof(compiler), "%s/%s", dir, name) : -1;
+  if (len >= 0 && (size_t)len < sizeof(compiler) && stat(compiler, &st) != 0) {
+#ifdef _WIN32
+    name = "ny-full_debug.exe";
+#else
+    name = "ny-full_debug";
+#endif
+    len = snprintf(compiler, sizeof(compiler), "%s/%s", dir, name);
+  }
+  if (!have_worker &&
+      (len < 0 || (size_t)len >= sizeof(compiler) || stat(compiler, &st) != 0)) {
+    nyt_err("ny-fmt", "--structure requires the sibling ny-full compiler; "
+                      "build it with ./make bin");
+    sv_free(&files);
+    return 2;
+  }
+  int rc = 0;
+  size_t selected = 0;
+  for (size_t start = 0; start < files.len; start += 32) {
+    const char *args[42];
+    size_t n = 0;
+    args[n++] = have_worker ? worker : compiler;
+    if (!have_worker) {
+      args[n++] = "--run=native";
+      args[n++] = "-O2";
+      args[n++] = "src/cmd/tools/fmt/structure.ny";
+      args[n++] = "--";
+    }
+    if (opts->source_analysis)
+      args[n++] = "--analysis";
+    if (opts->json)
+      args[n++] = "--json";
+    size_t before = n;
+    for (size_t i = start; i < files.len && i < start + 32; ++i) {
+      if (!opts->paths.len && is_expected_error_fixture(files.items[i]))
+        continue;
+      args[n++] = files.items[i];
+      ++selected;
+    }
+    if (n == before)
+      continue;
+    args[n] = NULL;
+    if (ny_exec_spawn(args) != 0)
+      rc = 1;
+  }
+  if (!selected) {
+    nyt_err("ny-fmt", "no source files matched the structural analysis selection");
+    rc = 2;
+  }
+  sv_free(&files);
+  return rc;
+}
+
 int ny_fmt_main(int argc, char **argv) {
   char root[PATH_MAX];
   if (!ensure_repo_root(root, sizeof(root))) {
@@ -3673,6 +3799,17 @@ int ny_fmt_main(int argc, char **argv) {
     ny_setenv("NYTRIX_TOOL_COLOR", "auto", 1);
   if (opts.limit < 0)
     opts.limit = 0;
+
+  if (opts.structure || opts.source_analysis) {
+    int rc = fmt_run_ny_structure(&opts);
+    sv_free(&opts.paths);
+    return rc;
+  }
+  if (opts.c_check || opts.c_format || opts.c_tidy || opts.c_lint) {
+    int rc = fmt_run_c_tools(&opts);
+    sv_free(&opts.paths);
+    return rc;
+  }
 
   if (opts.route == FMT_ROUTE_SELFTEST) {
     sv_free(&opts.paths);
