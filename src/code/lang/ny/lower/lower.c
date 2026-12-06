@@ -20857,11 +20857,65 @@ static bool nyr_store_local_value(nyr_builder_impl_t *b, int slot, int value) {
         local->dyn_str_len_slot = b->next_local_slot++;
       if (!nyr_store_local_value(b, local->dyn_str_len_slot, dyn_str_len))
         return false;
+    } else if (local->dyn_str_len_slot >= 0) {
+      nyr_scalar_class_t value_class = nyr_value_scalar_class(b, value);
+      int refreshed_len = -1;
+      if (local->is_cstr && !local->is_any) {
+        refreshed_len =
+            nyr_emit_runtime_call(b, "rt_cstr_len", value, -1, -1, 1, 0);
+        if (refreshed_len >= 0 && b->nyir.len > 0)
+          b->nyir.data[b->nyir.len - 1].flags |= NYIR_INST_F_ABI_META;
+      } else if (local->is_list) {
+        refreshed_len =
+            list_len >= 0
+                ? list_len
+                : nyr_emit_runtime_call(b, "rt_tbuf_len_raw", value, -1, -1, 1,
+                                        0);
+      } else if (local->is_f64 || local->is_f32 || local->is_bool ||
+                 local->is_bigint || value_class == NYIR_SCALAR_F64 ||
+                 value_class == NYIR_SCALAR_F32 ||
+                 (!local->is_any && !local->is_cstr &&
+                  local->semantic_rep == NY_SEM_REP_RAW_INT)) {
+        refreshed_len = nyr_emit_const(b, 0);
+      } else {
+        refreshed_len = nyr_emit_runtime_call(b, "rt_len", value, -1, -1, 1, 0);
+        if (refreshed_len >= 0 && b->nyir.len > 0)
+          b->nyir.data[b->nyir.len - 1].flags |= NYIR_INST_F_ABI_META;
+      }
+      if (refreshed_len < 0 ||
+          !nyr_store_local_value(b, local->dyn_str_len_slot, refreshed_len))
+        return false;
     }
     if (dyn_tag >= 0) {
       if (local->dyn_tag_slot < 0)
         local->dyn_tag_slot = b->next_local_slot++;
       if (!nyr_store_local_value(b, local->dyn_tag_slot, dyn_tag))
+        return false;
+    } else if (local->dyn_tag_slot >= 0) {
+      nyr_scalar_class_t value_class = nyr_value_scalar_class(b, value);
+      int refreshed_tag = -1;
+      if (local->is_cstr && !local->is_any) {
+        refreshed_tag = nyr_emit_const(b, TAG_STR_CONST);
+      } else if (local->is_f64 || local->is_f32 ||
+                 value_class == NYIR_SCALAR_F64 ||
+                 value_class == NYIR_SCALAR_F32) {
+        refreshed_tag = nyr_emit_const(b, TAG_FLOAT);
+      } else if (local->is_bigint) {
+        refreshed_tag = nyr_emit_const(b, TAG_BIGINT);
+      } else if (local->is_list) {
+        refreshed_tag = nyr_emit_const(b, TAG_LIST);
+      } else if (!local->is_any && !local->is_cstr &&
+                 (local->semantic_rep == NY_SEM_REP_RAW_INT ||
+                  value_class == NYIR_SCALAR_I64_RAW)) {
+        refreshed_tag = nyr_emit_const(b, 3);
+      } else {
+        refreshed_tag =
+            nyr_emit_runtime_call(b, "rt_value_tag", value, -1, -1, 1, 0);
+        if (refreshed_tag >= 0 && b->nyir.len > 0)
+          b->nyir.data[b->nyir.len - 1].flags |= NYIR_INST_F_ABI_META;
+      }
+      if (refreshed_tag < 0 ||
+          !nyr_store_local_value(b, local->dyn_tag_slot, refreshed_tag))
         return false;
     }
     if (local->is_list) {

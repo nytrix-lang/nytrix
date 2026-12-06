@@ -236,6 +236,7 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
         !(in->flags & NYIR_INST_F_INDIRECT) && in->dst >= 0 && in->imm == 1 &&
         in->symbol &&
         (strcmp(in->symbol, "rt_len") == 0 ||
+         strcmp(in->symbol, "rt_cstr_len") == 0 ||
          strcmp(in->symbol, "rt_value_tag") == 0))
       allowed |= NYIR_INST_F_ABI_META;
     break;
