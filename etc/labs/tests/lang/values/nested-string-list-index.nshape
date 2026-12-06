@@ -1,0 +1,28 @@
+shape nested_string_list_index {
+  family "lang/values"
+  generator "regression"
+  features ["list", "string", "type-inference"]
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-only -O3; --nyr-run"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn check(list values) int {
+   assert(is_list(values) && values.len==5, "indexed nested list remains a list")
+   mut output=[]
+   mut i=0
+   while i<values.len { output=output.append(to_str(values[i])) i+=1 }
+   assert(output==["-O2","-std","none","--run=none","-c"], "string elements survive a function boundary")
+   0
+}
+
+#main {
+   def nested=[["-O2","-std","none","--run=none","-c"],["-O3","-c"]]
+   assert(is_list(nested[0]), "first nested list is not coerced to string")
+   _=check(nested[0])
+   def list<str> words=["alpha","beta"]
+   assert(is_str(words[0]) && words[0]=="alpha", "ordinary string list still indexes as string")
+}
+NY
+}

@@ -10653,7 +10653,7 @@ static bool nyr_expr_is_cstr_impl(nyr_builder_impl_t *b, const expr_t *e) {
     if (e->as.index.target->kind == NY_E_IDENT &&
         e->as.index.target->as.ident.name) {
       nyr_local_t *l = nyr_find_local(b, e->as.index.target->as.ident.name);
-      if (l && l->type_name && strstr(l->type_name, "list<str>"))
+      if (l && l->type_name && strcmp(l->type_name, "list<str>") == 0)
         return true;
     }
     return nyr_expr_is_cstr(b, e->as.index.target);

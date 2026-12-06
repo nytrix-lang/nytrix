@@ -2066,7 +2066,7 @@ int64_t rt_tbuf_len_raw(int64_t buffer) {
     const int64_t *hdr = (const int64_t *)(data_addr - RT_NATIVE_TBUF_HEADER);
     bool readable = true;
 #if NY_WITH_ASAN
-    readable = !__asan_region_is_poisoned(hdr, RT_NATIVE_TBUF_HEADER);
+    readable = !__asan_region_is_poisoned((void *)hdr, RT_NATIVE_TBUF_HEADER);
 #endif
     if (readable && (uint64_t)hdr[0] == NY_NATIVE_TBUF_MAGIC && hdr[1] >= 0 &&
         hdr[2] > 0 && rt_tbuf_capacity_word(hdr[3]) >= hdr[1])
@@ -6363,7 +6363,7 @@ int64_t rt_tbuf_direct_elem8_ptr_raw(int64_t buffer) {
         (const int64_t *)(data_addr - RT_NATIVE_TBUF_HEADER);
     bool readable = true;
 #if NY_WITH_ASAN
-    readable = !__asan_region_is_poisoned(fast_header, RT_NATIVE_TBUF_HEADER);
+    readable = !__asan_region_is_poisoned((void *)fast_header, RT_NATIVE_TBUF_HEADER);
 #endif
     if (readable && (uint64_t)fast_header[0] == NY_NATIVE_TBUF_MAGIC &&
         fast_header[1] >= 0 && fast_header[2] == 8 &&
