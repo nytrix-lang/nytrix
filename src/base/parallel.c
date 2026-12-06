@@ -345,10 +345,15 @@ static bool ny_parallel_forced_serial;
 void ny_parallel_force_serial(bool on) { ny_parallel_forced_serial = on; }
 
 static size_t ny_parallel_team(size_t count, size_t work_items) {
-  if (ny_parallel_forced_serial)
+  if (ny_parallel_forced_serial || count < 2)
+    return 1;
+  /* Work below two grains cannot form a team on any CPU. Avoid discovering
+   * the host topology when a translation unit contains only small regions. */
+  size_t by_work = work_items / ny_parallel_min_work();
+  if (by_work < 2 || !ny_parallel_mode_enabled())
     return 1;
   int threads = ny_parallel_threads();
-  if (!ny_parallel_mode_enabled() || threads < 2)
+  if (threads < 2)
     return 1;
   const ny_parallel_topology_t *topology = ny_parallel_topology();
   size_t team = count < (size_t)threads ? count : (size_t)threads;
@@ -370,7 +375,6 @@ static size_t ny_parallel_team(size_t count, size_t work_items) {
       team = physical;
     }
   }
-  size_t by_work = work_items / ny_parallel_min_work();
   if (team > by_work)
     team = by_work;
   return team ? team : 1;
