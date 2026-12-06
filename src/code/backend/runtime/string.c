@@ -629,13 +629,18 @@ static int rt_str_builder_reserve(rt_string_builder_t *b, size_t need) {
     return 0;
   if (need <= b->cap)
     return 1;
-  size_t next = b->cap ? b->cap : 64;
-  while (next < need) {
-    if (next > (SIZE_MAX - 1) / 2) {
-      next = need;
-      break;
+  size_t next;
+  if (b->len == 0 && need >= 65536u) {
+    next = need <= SIZE_MAX - 64u ? ((need + 63u) & ~(size_t)63u) : need;
+  } else {
+    next = b->cap ? b->cap : 64;
+    while (next < need) {
+      if (next > (SIZE_MAX - 1) / 2) {
+        next = need;
+        break;
+      }
+      next *= 2;
     }
-    next *= 2;
   }
   char *nbuf = NULL;
 #if !defined(_WIN32) && defined(MADV_HUGEPAGE)

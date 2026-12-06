@@ -1117,6 +1117,23 @@ static bool nyr_proves_return_has_local_name(const stmt_t *fn,
 
 #undef NY_NIR_SCAN_DESCEND
 
+/*
+ * Check that `e` is a string literal whose raw byte length matches C strlen()
+ * (no embedded NUL bytes) and fits in int64_t.
+ */
+static bool nyr_str_lit_cstr_len_ok(const expr_t *e, int64_t *len_out) {
+  if (!e || e->kind != NY_E_LITERAL || e->as.literal.kind != NY_LIT_STR ||
+      e->as.literal.as.s.len > INT64_MAX)
+    return false;
+  size_t len = e->as.literal.as.s.len;
+  const char *data = e->as.literal.as.s.data;
+  if (len > 0 && (!data || memchr(data, '\0', len) != NULL))
+    return false;
+  if (len_out)
+    *len_out = (int64_t)len;
+  return true;
+}
+
 static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
   const stmt_var_t *v = &s->as.var;
   if (v->is_destructure) {
@@ -3987,12 +4004,11 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
         return false;
     }
     /*
-     * A candidate has one owner: a mutable declaration from a string literal.
-     * Any subsequent ordinary identifier read clears this bit.
+     * A candidate has one owner: a mutable declaration from a NUL-free string
+     * literal. Any subsequent ordinary identifier read clears this bit.
      */
-    l->sb_candidate = v->is_decl && v->is_mut && init &&
-                      init->kind == NY_E_LITERAL &&
-                      init->as.literal.kind == NY_LIT_STR;
+    l->sb_candidate =
+        v->is_decl && v->is_mut && nyr_str_lit_cstr_len_ok(init, NULL);
     l->static_string_literal = v->is_decl && !v->is_mut && init &&
                                        init->kind == NY_E_LITERAL &&
                                        init->as.literal.kind == NY_LIT_STR
@@ -5466,12 +5482,8 @@ static bool nyr_cstr_static_literal_len(nyr_builder_t *b, const expr_t *e,
                                         int64_t *len_out) {
   if (!b || !e || !len_out)
     return false;
-  if (e->kind == NY_E_LITERAL && e->as.literal.kind == NY_LIT_STR) {
-    if (e->as.literal.as.s.len > INT64_MAX)
-      return false;
-    *len_out = (int64_t)e->as.literal.as.s.len;
-    return true;
-  }
+  if (e->kind == NY_E_LITERAL && e->as.literal.kind == NY_LIT_STR)
+    return nyr_str_lit_cstr_len_ok(e, len_out);
   if (e->kind != NY_E_IDENT || !e->as.ident.name || !b->prog)
     return false;
   /*
@@ -5481,13 +5493,8 @@ static bool nyr_cstr_static_literal_len(nyr_builder_t *b, const expr_t *e,
    * same-named top-level literal for a local.
    */
   const nyr_local_t *local = nyr_find_local(b, e->as.ident.name);
-  if (local) {
-    const expr_t *init = local->static_string_literal;
-    if (!init || init->as.literal.as.s.len > INT64_MAX)
-      return false;
-    *len_out = (int64_t)init->as.literal.as.s.len;
-    return true;
-  }
+  if (local)
+    return nyr_str_lit_cstr_len_ok(local->static_string_literal, len_out);
   for (size_t i = 0; i < b->prog->body.len; ++i) {
     const stmt_t *decl = b->prog->body.data[i];
     if (!decl || decl->kind != NY_S_VAR || !decl->as.var.is_decl ||
@@ -5496,12 +5503,7 @@ static bool nyr_cstr_static_literal_len(nyr_builder_t *b, const expr_t *e,
         strcmp(decl->as.var.names.data[0], e->as.ident.name) != 0 ||
         decl->as.var.exprs.len != 1 || !decl->as.var.exprs.data[0])
       continue;
-    const expr_t *init = decl->as.var.exprs.data[0];
-    if (init->kind != NY_E_LITERAL || init->as.literal.kind != NY_LIT_STR ||
-        init->as.literal.as.s.len > INT64_MAX)
-      return false;
-    *len_out = (int64_t)init->as.literal.as.s.len;
-    return true;
+    return nyr_str_lit_cstr_len_ok(decl->as.var.exprs.data[0], len_out);
   }
   return false;
 }
@@ -5746,10 +5748,34 @@ static bool nyr_lower_for_range(nyr_builder_t *b, const stmt_t *s) {
       ok = false;
     /*
      * C-string length metadata must describe the finalized buffer, not the
-     * literal initializer retained before promotion.
+     * literal initializer retained before promotion. For counted NUL-free
+     * literal repeats, add the exact repeated byte count onto the pre-loop
+     * length slot instead of scanning the buffer at finalization.
      */
     if (ok) {
-      int length = nyr_emit_runtime_call(b, "rt_cstr_len", value, -1, -1, 1, 0);
+      int length = -1;
+      if (repeat_append && known_suffix && known_suffix_len >= 0 &&
+          repeat_count >= 0 && promoted->dyn_str_len_slot >= 0 &&
+          (ny_i128)repeat_count * (ny_i128)known_suffix_len <=
+              (ny_i128)(INT64_MAX / 2)) {
+        int64_t added_len =
+            (int64_t)((ny_i128)repeat_count * (ny_i128)known_suffix_len);
+        int pre_len = nyr_load_local_value(b, promoted->dyn_str_len_slot);
+        if (added_len == 0) {
+          length = pre_len;
+        } else {
+          int delta = nyr_emit_const(b, added_len);
+          length = (pre_len >= 0 && delta >= 0)
+                       ? nyr_ir_emit(&b->nyir,
+                                     (nyr_inst_t){.op = NYIR_ADD_I64,
+                                                  .dst = -1,
+                                                  .a = pre_len,
+                                                  .b = delta})
+                       : -1;
+        }
+      } else {
+        length = nyr_emit_runtime_call(b, "rt_cstr_len", value, -1, -1, 1, 0);
+      }
       int tag = length < 0 ? -1 : nyr_emit_const(b, 121);
       if (length < 0 || tag < 0 ||
           !nyr_store_local_value(b, promoted->dyn_str_len_slot, length) ||
