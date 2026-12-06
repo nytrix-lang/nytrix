@@ -414,11 +414,14 @@ bool nyr_recursive_affine_base(nyr_func_t *f, const char *name) {
 size_t nyr_fold_recursive_affine_call(nyr_func_t *caller, size_t at,
                                       const nyr_func_t *callee) {
   const nyr_inst_t *call = &caller->data[at];
+  unsigned reject_flags =
+      NYIR_INST_F_SRET | NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC;
+  if (!(caller->untagged_values &&
+        (call->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE)))
+    reject_flags |= NYIR_INST_F_EXTERN;
   if (caller == callee || callee->param_count != 2 ||
       (!callee->has_affine_recursive_base && callee->len > 64) ||
-      call->dst < 0 || call->imm != 2 ||
-      (call->flags & (NYIR_INST_F_EXTERN | NYIR_INST_F_SRET |
-                      NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC)) ||
+      call->dst < 0 || call->imm != 2 || (call->flags & reject_flags) ||
       caller->next_value > INT_MAX - 8)
     return 0;
   int args[2], arity = 0;

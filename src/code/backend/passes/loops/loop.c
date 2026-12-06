@@ -6216,21 +6216,106 @@ done:
  * remapped exit PHIs; unsupported exits and noncanonical branch edges fail
  * closed.
  */
+static bool unswitch_has_invariant_candidate(
+    const nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
+    const nyr_scev_loop_t *loop, bool *members, bool *latch_members) {
+  if (!f || !cfg || !defs || !loop || !members || !latch_members ||
+      loop->iv < 0 || loop->header_block >= cfg->block_count ||
+      loop->latch_block >= cfg->block_count ||
+      loop->preheader_block >= cfg->block_count)
+    return false;
+  size_t header = loop->header_block;
+  size_t preheader = loop->preheader_block;
+  if (cfg->block_label[header] < 0 ||
+      cfg->succ_offsets[preheader + 1] - cfg->succ_offsets[preheader] != 1 ||
+      cfg->succ_blocks[cfg->succ_offsets[preheader]] != header)
+    return false;
+  memset(members, 0, cfg->block_count * sizeof(*members));
+  bool have_preheader_pred = false;
+  bool has_latch = false;
+  size_t latch_count = 0;
+  for (size_t e = cfg->pred_offsets[header]; e < cfg->pred_offsets[header + 1];
+       ++e) {
+    size_t pred = cfg->pred_blocks[e];
+    if (pred == preheader) {
+      have_preheader_pred = true;
+      continue;
+    }
+    memset(latch_members, 0, cfg->block_count * sizeof(*latch_members));
+    if (!nyr_cfg_is_backedge(cfg, pred, header) ||
+        !nyr_cfg_natural_loop_blocks(cfg, pred, header, latch_members,
+                                     cfg->block_count))
+      return false;
+    if (pred == loop->latch_block)
+      has_latch = true;
+    ++latch_count;
+    for (size_t b = 0; b < cfg->block_count; ++b)
+      members[b] |= latch_members[b];
+  }
+  if (!have_preheader_pred || latch_count == 0 ||
+      latch_count + 1 !=
+          cfg->pred_offsets[header + 1] - cfg->pred_offsets[header] ||
+      !has_latch || !members[header] || members[preheader])
+    return false;
+  size_t value_count = (size_t)f->next_value;
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (!members[b])
+      continue;
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op != NYIR_BR_IF || in->a < 0 || (size_t)in->a >= value_count)
+        continue;
+      int def_pc = defs[in->a];
+      if (def_pc < 0 || !members[cfg->inst_block[(size_t)def_pc]])
+        return true;
+    }
+  }
+  return false;
+}
+
 bool nyr_loop_unswitch(nyr_func_t *f) {
   if (!f || f->len < 8 || f->next_value <= 0)
     return true;
 
   nyr_scev_info_t info = {0};
+  if (!nyr_scev_analyze(f, &info)) {
+    nyr_scev_free(&info);
+    return false;
+  }
+  if (info.count == 0) {
+    nyr_scev_free(&info);
+    return true;
+  }
   nyr_cfg_t cfg = {0};
-  if (!nyr_scev_analyze(f, &info) || !nyr_cfg_build(f, &cfg)) {
+  if (!nyr_cfg_build(f, &cfg)) {
+    nyr_scev_free(&info);
+    nyr_cfg_free(&cfg);
+    return false;
+  }
+  int *defs = nyr_build_defs(f);
+  bool *members = cfg.block_count
+                      ? malloc(cfg.block_count * sizeof(*members))
+                      : NULL;
+  bool *latch_members =
+      cfg.block_count ? malloc(cfg.block_count * sizeof(*latch_members)) : NULL;
+  if (!defs || (cfg.block_count && (!members || !latch_members))) {
+    free(latch_members);
+    free(members);
+    free(defs);
     nyr_scev_free(&info);
     nyr_cfg_free(&cfg);
     return false;
   }
   for (size_t li = 0; li < info.count; ++li) {
     const nyr_scev_loop_t *loop = &info.loops[li];
+    if (!unswitch_has_invariant_candidate(f, &cfg, defs, loop, members,
+                                          latch_members))
+      continue;
     nyr_func_t candidate = {0};
     if (!nyr_ir_func_clone(f, &candidate)) {
+      free(latch_members);
+      free(members);
+      free(defs);
       nyr_scev_free(&info);
       nyr_cfg_free(&cfg);
       return false;
@@ -6247,6 +6332,9 @@ bool nyr_loop_unswitch(nyr_func_t *f) {
     if (changed && nyr_ir_verify(&candidate, err, sizeof(err))) {
       nyr_func_replace(f, &candidate);
       nyr_ir_func_free(&candidate);
+      free(latch_members);
+      free(members);
+      free(defs);
       nyr_scev_free(&info);
       nyr_cfg_free(&cfg);
       return true;
@@ -6256,6 +6344,9 @@ bool nyr_loop_unswitch(nyr_func_t *f) {
                              "decision=reject stage=verify error=%s", err);
     nyr_ir_func_free(&candidate);
   }
+  free(latch_members);
+  free(members);
+  free(defs);
   nyr_scev_free(&info);
   nyr_cfg_free(&cfg);
   return true;
@@ -9655,6 +9746,43 @@ done:
   return ok;
 }
 
+static bool lper_prefilter(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                           const nyr_scev_loop_t *loop) {
+  if (!f || !cfg || !loop || loop->step != 1 || loop->iv < 0)
+    return false;
+  if (loop->trip_count_known && loop->trip_count < 16)
+    return false;
+  if (loop->trip_bound_known && loop->trip_bound < 16)
+    return false;
+  size_t h = loop->header_block, l = loop->latch_block,
+         p = loop->preheader_block;
+  if (h >= cfg->block_count || l >= cfg->block_count || p >= cfg->block_count ||
+      h == l)
+    return false;
+  if (cfg->block_label[h] < 0 || cfg->block_label[l] < 0 ||
+      cfg->block_label[p] < 0)
+    return false;
+  if (cfg->succ_offsets[h + 1] - cfg->succ_offsets[h] != 2 ||
+      cfg->succ_offsets[l + 1] - cfg->succ_offsets[l] != 1 ||
+      cfg->succ_blocks[cfg->succ_offsets[l]] != h)
+    return false;
+  size_t latch_insts = cfg->block_end[l] - cfg->block_start[l];
+  if (latch_insts == 0 || latch_insts > 48)
+    return false;
+  bool has_and = false;
+  for (size_t i = cfg->block_start[l]; i < cfg->block_end[l]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL || in->op == NYIR_NOP || in->op == NYIR_BR)
+      continue;
+    if (in->op == NYIR_PHI || in->op == NYIR_BR_IF || in->op == NYIR_CALL ||
+        in->op == NYIR_RET || in->symbol || in->extra_args_len)
+      return false;
+    if (in->op == NYIR_AND_I64 && in->dst >= 0)
+      has_and = true;
+  }
+  return has_and;
+}
+
 bool nyr_loop_periodic_unroll(nyr_func_t *f) {
   if (!f || f->len < 8 || f->next_value <= 0 ||
       getenv("NYTRIX_NO_PERIODIC_UNROLL"))
@@ -9662,10 +9790,29 @@ bool nyr_loop_periodic_unroll(nyr_func_t *f) {
   nyr_scev_info_t info = {0};
   if (!nyr_scev_analyze(f, &info))
     return false;
+  if (info.count == 0) {
+    nyr_scev_free(&info);
+    return true;
+  }
+  nyr_cfg_t cfg = {0};
+  bool have_cfg = false;
   bool ok = true;
   for (size_t i = 0; i < info.count; ++i) {
     const nyr_scev_loop_t *loop = &info.loops[i];
     if (loop->step != 1 || loop->iv < 0)
+      continue;
+    if (loop->trip_count_known && loop->trip_count < 16)
+      continue;
+    if (loop->trip_bound_known && loop->trip_bound < 16)
+      continue;
+    if (!have_cfg) {
+      if (!nyr_cfg_build(f, &cfg)) {
+        ok = false;
+        break;
+      }
+      have_cfg = true;
+    }
+    if (!lper_prefilter(f, &cfg, loop))
       continue;
     nyr_func_t candidate = {0};
     if (!nyr_ir_func_clone(f, &candidate)) {
@@ -9691,6 +9838,7 @@ bool nyr_loop_periodic_unroll(nyr_func_t *f) {
                              (long long)loop->header_label,
                              err[0] ? err : "verify");
   }
+  nyr_cfg_free(&cfg);
   nyr_scev_free(&info);
   return ok;
 }

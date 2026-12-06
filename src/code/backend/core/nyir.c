@@ -1869,159 +1869,58 @@ const char *nyr_op_name(nyr_op_t op) {
   return "unknown";
 }
 
+static const uint32_t k_nyr_op_effects[NYIR_OP_COUNT] = {
+    [NYIR_VA_SAVE] = NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_WRITE_MEMORY,
+    [NYIR_VA_START] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                      NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VA_ARG] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                    NYIR_EFFECT_MAY_TRAP,
+    [NYIR_LOAD_LOCAL] = NYIR_EFFECT_READ_LOCAL,
+    [NYIR_STORE_LOCAL] = NYIR_EFFECT_WRITE_LOCAL,
+    [NYIR_STACK_GUARD_LOAD] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_VOLATILE,
+    [NYIR_STACK_GUARD_STORE] = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_VOLATILE,
+    [NYIR_VEC4_LOAD_I64] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC8_LOAD_I64] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC4_LOAD_F64] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC8_LOAD_F32] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC4_STORE_I64] = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC8_STORE_I64] = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC4_STORE_F64] = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_VEC8_STORE_F32] = NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_SFENCE] = NYIR_EFFECT_CONTROL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+    [NYIR_BOUNDS_CHECK] = NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP,
+    [NYIR_DIV_I64] = NYIR_EFFECT_MAY_TRAP,
+    [NYIR_MOD_I64] = NYIR_EFFECT_MAY_TRAP,
+    [NYIR_COPY_STRUCT] = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                         NYIR_EFFECT_MAY_TRAP,
+    [NYIR_ALLOCA] = NYIR_EFFECT_ALLOCATION,
+    [NYIR_CALL] = NYIR_EFFECT_CALL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT,
+    [NYIR_READ_X86_RSP] = NYIR_EFFECT_VOLATILE,
+    [NYIR_RET] = NYIR_EFFECT_CONTROL,
+    [NYIR_BR] = NYIR_EFFECT_CONTROL,
+    [NYIR_BR_IF] = NYIR_EFFECT_CONTROL,
+    [NYIR_BR_INDIRECT] = NYIR_EFFECT_CONTROL,
+};
+
 unsigned nyr_inst_effects(const nyr_inst_t *inst) {
   if (!inst)
     return NYIR_EFFECT_NONE;
-  switch (inst->op) {
-  case NYIR_NOP:
-  case NYIR_CONST_I64:
-  case NYIR_COPY:
-  case NYIR_PHI:
-  case NYIR_ADD_I64:
-  case NYIR_SUB_I64:
-  case NYIR_MUL_I64:
-  case NYIR_AND_I64:
-  case NYIR_OR_I64:
-  case NYIR_XOR_I64:
-  case NYIR_SHL_I64:
-  case NYIR_SAR_I64:
-  case NYIR_ROR_I64:
-  case NYIR_CMP_I64:
-  case NYIR_LABEL:
-  case NYIR_CONST_F64:
-  case NYIR_ADD_F64:
-  case NYIR_SUB_F64:
-  case NYIR_MUL_F64:
-  case NYIR_DIV_F64:
-  case NYIR_I64_TO_F64:
-  case NYIR_F64_TO_I64:
-  case NYIR_F32_TO_I64:
-  case NYIR_CMP_F64:
-  case NYIR_SQRT_F64:
-  case NYIR_CONST_F32:
-  case NYIR_ADD_F32:
-  case NYIR_SUB_F32:
-  case NYIR_MUL_F32:
-  case NYIR_DIV_F32:
-  case NYIR_I64_TO_F32:
-  case NYIR_F64_TO_F32:
-  case NYIR_F32_TO_F64:
-  case NYIR_CMP_F32:
-  case NYIR_ADDR_LOCAL:
-  case NYIR_ADDR_SYMBOL:
-  case NYIR_CAPTURE_RET:
-  case NYIR_VEC4_ADD_F64:
-  case NYIR_VEC4_SUB_F64:
-  case NYIR_VEC4_MUL_F64:
-  case NYIR_VEC4_DIV_F64:
-  case NYIR_VEC4_FMA_F64:
-  case NYIR_VEC4_SET1_F64:
-  case NYIR_VEC4_SHUFFLE_F64:
-  case NYIR_VEC4_I64_TO_F64:
-  case NYIR_VEC8_ADD_F32:
-  case NYIR_VEC8_SUB_F32:
-  case NYIR_VEC8_MUL_F32:
-  case NYIR_VEC8_DIV_F32:
-  case NYIR_VEC8_FMA_F32:
-  case NYIR_VEC8_SET1_F32:
-  case NYIR_VEC8_SHUFFLE_F32:
-  case NYIR_VEC4_ADD_I64:
-  case NYIR_VEC4_SUB_I64:
-  case NYIR_VEC4_AND_I64:
-  case NYIR_VEC4_OR_I64:
-  case NYIR_VEC4_XOR_I64:
-  case NYIR_VEC4_SHL_I64:
-  case NYIR_VEC4_SAR_I64:
-  case NYIR_VEC4_REDUCE_ADD_I64:
-  case NYIR_VEC8_ADD_I64:
-  case NYIR_VEC8_SUB_I64:
-  case NYIR_VEC8_AND_I64:
-  case NYIR_VEC8_OR_I64:
-  case NYIR_VEC8_XOR_I64:
-  case NYIR_VEC8_MUL_I64:
-  case NYIR_VEC8_REDUCE_ADD_I64:
-  case NYIR_SIN_F64:
-  case NYIR_COS_F64:
-  case NYIR_VEC4_REDUCE_ADD_F64:
-  case NYIR_VEC4_SET1_I64:
-  case NYIR_VEC8_SAR_I64:
-  case NYIR_VEC8_SHR_I64:
-  case NYIR_VEC8_SHL_I64:
-  case NYIR_VEC8_CMP_I64:
-  case NYIR_VEC8_SELECT_I64:
-  case NYIR_VEC8_DIV_CONST_I64:
-  case NYIR_VEC8_SET1_I64:
-  case NYIR_SELECT_I64:
-  case NYIR_ROR32_I64:
-  case NYIR_BSWAP_I64:
-  case NYIR_BSWAP32_I64:
-    return NYIR_EFFECT_NONE;
-  case NYIR_VA_SAVE:
-    return NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_WRITE_MEMORY;
-  case NYIR_VA_START:
-  case NYIR_VA_ARG:
-    return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
-           NYIR_EFFECT_MAY_TRAP;
-  case NYIR_LOAD_LOCAL:
-    return NYIR_EFFECT_READ_LOCAL;
-  case NYIR_STORE_LOCAL:
-    return NYIR_EFFECT_WRITE_LOCAL;
-  case NYIR_STACK_GUARD_LOAD:
-    return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_VOLATILE;
-  case NYIR_STACK_GUARD_STORE:
-    return NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_VOLATILE;
-  case NYIR_LOAD_I64:
+  if ((unsigned)inst->op >= (unsigned)NYIR_OP_COUNT)
+    return NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+  if (inst->op == NYIR_LOAD_I64)
     return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP |
            (inst->flags & NYIR_INST_F_MEM_VOLATILE ? NYIR_EFFECT_VOLATILE : 0);
-  case NYIR_STORE_I64:
+  if (inst->op == NYIR_STORE_I64)
     return NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP |
            (inst->flags & NYIR_INST_F_MEM_VOLATILE ? NYIR_EFFECT_VOLATILE : 0);
-  case NYIR_VEC4_LOAD_I64:
-  case NYIR_VEC8_LOAD_I64:
-  case NYIR_VEC4_LOAD_F64:
-  case NYIR_VEC8_LOAD_F32:
-    return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP;
-  case NYIR_VEC4_STORE_I64:
-  case NYIR_VEC8_STORE_I64:
-  case NYIR_VEC4_STORE_F64:
-  case NYIR_VEC8_STORE_F32:
-    return NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP;
-  case NYIR_SFENCE:
-    return NYIR_EFFECT_CONTROL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
-  case NYIR_BOUNDS_CHECK:
-    return NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP;
-  case NYIR_DIV_I64:
-  case NYIR_MOD_I64:
-    return NYIR_EFFECT_MAY_TRAP;
-  case NYIR_COPY_STRUCT:
-    return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
-           NYIR_EFFECT_MAY_TRAP;
-  case NYIR_ALLOCA:
-    return NYIR_EFFECT_ALLOCATION;
-  case NYIR_CALL:
-    return NYIR_EFFECT_CALL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
-  case NYIR_INLINE_ASM:
+  if (inst->op == NYIR_INLINE_ASM) {
     if (inst->imm == -196)
       return NYIR_EFFECT_NONE;
     return NYIR_EFFECT_CALL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT |
            NYIR_EFFECT_VOLATILE | (inst->imm == -186 ? NYIR_EFFECT_IO : 0) |
            (inst->imm > 0 ? NYIR_EFFECT_WRITE_LOCAL : NYIR_EFFECT_NONE);
-  case NYIR_READ_X86_RSP:
-    return NYIR_EFFECT_VOLATILE;
-  case NYIR_RET:
-  case NYIR_BR:
-  case NYIR_BR_IF:
-  case NYIR_BR_INDIRECT:
-    return NYIR_EFFECT_CONTROL;
-  case NYIR_OP_COUNT:
-    return NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   }
-  /*
-   * Keep newly added and invalid opcodes conservative until explicitly
-   * classified above. With no default switch arm, compilers also diagnose a
-   * new enum member omitted from the explicit classification.
-   */
-  return NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+  return k_nyr_op_effects[inst->op];
 }
 
 static void nyr_init_inst_metadata(nyr_inst_t *inst) {
@@ -2050,47 +1949,253 @@ static void nyr_init_inst_metadata(nyr_inst_t *inst) {
   }
 }
 
-static void nyr_normalize_operands(nyr_inst_t *inst) {
-  if (!inst)
+enum {
+  NYR_NORM_NONE = 0,
+  NYR_NORM_C_TO_F,
+  NYR_NORM_B_TO_F,
+  NYR_NORM_A_TO_F,
+  NYR_NORM_D_TO_F,
+  NYR_NORM_DST_B_TO_F,
+  NYR_NORM_DST_C_TO_F,
+  NYR_NORM_DST_A_TO_F,
+  NYR_NORM_STORE_I64,
+  NYR_NORM_COPY_STRUCT,
+  NYR_NORM_CALL,
+  NYR_NORM_INLINE_ASM,
+};
+
+static const uint8_t k_nyr_op_norm_class[NYIR_OP_COUNT] = {
+    [NYIR_NOP] = NYR_NORM_A_TO_F,
+    [NYIR_CONST_I64] = NYR_NORM_A_TO_F,
+    [NYIR_COPY] = NYR_NORM_B_TO_F,
+    [NYIR_PHI] = NYR_NORM_A_TO_F,
+    [NYIR_ADD_I64] = NYR_NORM_C_TO_F,
+    [NYIR_SUB_I64] = NYR_NORM_C_TO_F,
+    [NYIR_MUL_I64] = NYR_NORM_C_TO_F,
+    [NYIR_DIV_I64] = NYR_NORM_C_TO_F,
+    [NYIR_MOD_I64] = NYR_NORM_C_TO_F,
+    [NYIR_AND_I64] = NYR_NORM_C_TO_F,
+    [NYIR_OR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_XOR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_SHL_I64] = NYR_NORM_C_TO_F,
+    [NYIR_SAR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_ROR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_CMP_I64] = NYR_NORM_C_TO_F,
+    [NYIR_LABEL] = NYR_NORM_A_TO_F,
+    [NYIR_LOAD_LOCAL] = NYR_NORM_A_TO_F,
+    [NYIR_STORE_LOCAL] = NYR_NORM_DST_B_TO_F,
+    [NYIR_CALL] = NYR_NORM_CALL,
+    [NYIR_RET] = NYR_NORM_C_TO_F,
+    [NYIR_BR] = NYR_NORM_A_TO_F,
+    [NYIR_BR_IF] = NYR_NORM_B_TO_F,
+    [NYIR_CONST_F64] = NYR_NORM_A_TO_F,
+    [NYIR_ADD_F64] = NYR_NORM_C_TO_F,
+    [NYIR_SUB_F64] = NYR_NORM_C_TO_F,
+    [NYIR_MUL_F64] = NYR_NORM_C_TO_F,
+    [NYIR_DIV_F64] = NYR_NORM_C_TO_F,
+    [NYIR_I64_TO_F64] = NYR_NORM_B_TO_F,
+    [NYIR_F64_TO_I64] = NYR_NORM_B_TO_F,
+    [NYIR_F32_TO_I64] = NYR_NORM_B_TO_F,
+    [NYIR_CMP_F64] = NYR_NORM_C_TO_F,
+    [NYIR_SQRT_F64] = NYR_NORM_B_TO_F,
+    [NYIR_CONST_F32] = NYR_NORM_A_TO_F,
+    [NYIR_ADD_F32] = NYR_NORM_C_TO_F,
+    [NYIR_SUB_F32] = NYR_NORM_C_TO_F,
+    [NYIR_MUL_F32] = NYR_NORM_C_TO_F,
+    [NYIR_DIV_F32] = NYR_NORM_C_TO_F,
+    [NYIR_I64_TO_F32] = NYR_NORM_B_TO_F,
+    [NYIR_F64_TO_F32] = NYR_NORM_B_TO_F,
+    [NYIR_F32_TO_F64] = NYR_NORM_B_TO_F,
+    [NYIR_CMP_F32] = NYR_NORM_C_TO_F,
+    [NYIR_ADDR_LOCAL] = NYR_NORM_A_TO_F,
+    [NYIR_LOAD_I64] = NYR_NORM_B_TO_F,
+    [NYIR_STORE_I64] = NYR_NORM_STORE_I64,
+    [NYIR_ADDR_SYMBOL] = NYR_NORM_A_TO_F,
+    [NYIR_ALLOCA] = NYR_NORM_A_TO_F,
+    [NYIR_COPY_STRUCT] = NYR_NORM_COPY_STRUCT,
+    [NYIR_CAPTURE_RET] = NYR_NORM_A_TO_F,
+    [NYIR_VEC4_LOAD_F64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_STORE_F64] = NYR_NORM_DST_C_TO_F,
+    [NYIR_VEC4_ADD_F64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_SUB_F64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_MUL_F64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_DIV_F64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_FMA_F64] = NYR_NORM_D_TO_F,
+    [NYIR_VEC4_SET1_F64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_SHUFFLE_F64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_LOAD_F32] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_STORE_F32] = NYR_NORM_DST_C_TO_F,
+    [NYIR_VEC8_ADD_F32] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_SUB_F32] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_MUL_F32] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_DIV_F32] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_FMA_F32] = NYR_NORM_D_TO_F,
+    [NYIR_VEC8_SET1_F32] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_SHUFFLE_F32] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_LOAD_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_STORE_I64] = NYR_NORM_DST_C_TO_F,
+    [NYIR_VEC4_ADD_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_SUB_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_AND_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_OR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_XOR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_SHL_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_SAR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC4_REDUCE_ADD_I64] = NYR_NORM_NONE,
+    [NYIR_VEC8_LOAD_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_STORE_I64] = NYR_NORM_DST_C_TO_F,
+    [NYIR_VEC8_ADD_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_SUB_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_AND_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_OR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_XOR_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_MUL_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_REDUCE_ADD_I64] = NYR_NORM_NONE,
+    [NYIR_BOUNDS_CHECK] = NYR_NORM_NONE,
+    [NYIR_SIN_F64] = NYR_NORM_B_TO_F,
+    [NYIR_COS_F64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_REDUCE_ADD_F64] = NYR_NORM_NONE,
+    [NYIR_VEC4_SET1_I64] = NYR_NORM_B_TO_F,
+    [NYIR_SELECT_I64] = NYR_NORM_D_TO_F,
+    [NYIR_ROR32_I64] = NYR_NORM_C_TO_F,
+    [NYIR_BSWAP_I64] = NYR_NORM_B_TO_F,
+    [NYIR_BSWAP32_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VA_SAVE] = NYR_NORM_A_TO_F,
+    [NYIR_VA_START] = NYR_NORM_NONE,
+    [NYIR_VA_ARG] = NYR_NORM_B_TO_F,
+    [NYIR_INLINE_ASM] = NYR_NORM_INLINE_ASM,
+    [NYIR_READ_X86_RSP] = NYR_NORM_A_TO_F,
+    [NYIR_VEC8_SET1_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_SAR_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_SHR_I64] = NYR_NORM_B_TO_F,
+    [NYIR_STACK_GUARD_LOAD] = NYR_NORM_A_TO_F,
+    [NYIR_STACK_GUARD_STORE] = NYR_NORM_DST_B_TO_F,
+    [NYIR_VEC8_SHL_I64] = NYR_NORM_B_TO_F,
+    [NYIR_VEC8_CMP_I64] = NYR_NORM_C_TO_F,
+    [NYIR_VEC8_SELECT_I64] = NYR_NORM_D_TO_F,
+    [NYIR_VEC8_DIV_CONST_I64] = NYR_NORM_B_TO_F,
+    [NYIR_BR_INDIRECT] = NYR_NORM_B_TO_F,
+    [NYIR_VEC4_I64_TO_F64] = NYR_NORM_B_TO_F,
+    [NYIR_SFENCE] = NYR_NORM_DST_A_TO_F,
+};
+
+static void nyr_normalize_inline_asm(nyr_inst_t *inst) {
+  int64_t imm = inst->imm;
+  if (imm == -193) {
+    inst->c = inst->d = inst->e = inst->f = -1;
     return;
-  switch (inst->op) {
-  case NYIR_BOUNDS_CHECK:
-  case NYIR_VEC4_REDUCE_ADD_F64:
-  case NYIR_VEC4_REDUCE_ADD_I64:
-  case NYIR_VEC8_REDUCE_ADD_I64:
-  case NYIR_VA_START:
-    break;
-  case NYIR_RET:
-    /*
-     * Only .a and .b carry scalar/aggregate return values.
-     */
+  }
+  if (imm == -192 || imm == -194) {
+    inst->b = inst->c = inst->d = inst->e = inst->f = -1;
+    return;
+  }
+  if (imm == -191 || imm == -195)
+    return;
+  if (imm == -190) {
+    inst->f = -1;
+    return;
+  }
+  if (imm == -189)
+    return;
+  if (imm == -187 || imm == -188 || imm == -186) {
+    inst->d = inst->e = inst->f = -1;
+    return;
+  }
+  if (imm == -184 || imm == -185) {
+    inst->b = inst->c = inst->d = inst->e = inst->f = -1;
+    return;
+  }
+  if (imm == -182 || imm == -183) {
+    inst->e = -1;
+    inst->f = -1;
+    return;
+  }
+  if (imm == -140 || imm == -141 || imm == -142 || imm == -177 ||
+      imm == -178 || imm == -179 || imm == -180)
+    return;
+  if (imm != -3 && imm != -5 && imm != -6 && imm != -157 && imm != -181 &&
+      imm != -154 && imm != -7 && imm != -8 && imm != -10 && imm != -11 &&
+      imm != -12 && imm != -155 && imm != -146 && imm != -147 && imm != -14 &&
+      imm != -145 && imm != -16 && imm != -20 && imm != -21 && imm != -22 &&
+      imm != -23 && imm != -25 && imm != -106 && imm != -111 && imm != -153 &&
+      imm != -116 && imm != -118 && imm != -119 && imm != -125 && imm != -126 &&
+      imm != -127 && imm != -130 && imm != -131 && imm != -135 && imm != -136 &&
+      imm != -138 && imm != -27 && imm != -28 && imm != -29 && imm != -100 &&
+      imm != -30 && imm != -31 && imm != -33 && imm != -34 && imm != -47 &&
+      imm != -50 && imm != -77 && imm != -156 && imm != -160 && imm != -162 &&
+      imm != -164 && imm != -165 && imm != -166 && imm != -168 && imm != -81 &&
+      imm != -82 && imm != -84 && imm != -176 && imm != -180 &&
+      (imm < -46 || imm > -40))
+    inst->b = -1;
+  if (imm != -5 && imm != -11 && imm != -12 && imm != -145 && imm != -155 &&
+      imm != -160 && imm != -162 && imm != -164 && imm != -165 && imm != -166 &&
+      imm != -14 && imm != -16 && imm != -20 && imm != -29 && imm != -31 &&
+      imm != -82 && imm != -83 && imm != -84 && imm != -106 && imm != -111 &&
+      imm != -153 && imm != -116 && imm != -119 && imm != -125 && imm != -126 &&
+      imm != -127 && imm != -130 && imm != -131 && imm != -135 && imm != -136 &&
+      imm != -138 && imm != -100 && (imm < -54 || imm > -52))
+    inst->c = -1;
+  if (imm != -11 && imm != -12 && imm != -20 && imm != -24 && imm != -27 &&
+      imm != -28 && imm != -29 && imm != -30 && imm != -31 && imm != -100 &&
+      imm != -34 && imm != -116 && imm != -126 && imm != -153 && imm != -130 &&
+      imm != -131 && imm != -135 && imm != -136 && imm != -138 && imm != -162 &&
+      imm != -164 && imm != -165 && imm != -166)
+    inst->d = -1;
+  if (imm != -24 && imm != -27 && imm != -28 && imm != -30 && imm != -31 &&
+      imm != -135 && imm != -136 && imm != -138 && imm != -162)
+    inst->e = -1;
+  if (imm != -31 && imm != -135 && imm != -138)
+    inst->f = -1;
+}
+
+static void nyr_normalize_operands(nyr_inst_t *inst) {
+  if (!inst || (unsigned)inst->op >= (unsigned)NYIR_OP_COUNT)
+    return;
+  switch (k_nyr_op_norm_class[inst->op]) {
+  case NYR_NORM_NONE:
+    return;
+  case NYR_NORM_C_TO_F:
     inst->c = -1;
     inst->d = -1;
     inst->e = -1;
     inst->f = -1;
-    break;
-  case NYIR_VEC4_LOAD_F64:
-  case NYIR_VEC8_LOAD_F32:
-  case NYIR_VEC4_LOAD_I64:
-  case NYIR_VEC8_LOAD_I64:
-  case NYIR_VEC4_SET1_F64:
-  case NYIR_VEC8_SET1_F32:
-  case NYIR_VEC4_SET1_I64:
-  case NYIR_VEC8_SAR_I64:
-  case NYIR_VEC8_SHR_I64:
-  case NYIR_VEC8_SHL_I64:
-  case NYIR_VEC8_DIV_CONST_I64:
-  case NYIR_VEC8_SET1_I64:
-  case NYIR_VEC4_SHUFFLE_F64:
-  case NYIR_VEC4_I64_TO_F64:
-  case NYIR_VEC8_SHUFFLE_F32:
+    return;
+  case NYR_NORM_B_TO_F:
     inst->b = -1;
     inst->c = -1;
     inst->d = -1;
     inst->e = -1;
     inst->f = -1;
-    break;
-  case NYIR_SFENCE:
+    return;
+  case NYR_NORM_A_TO_F:
+    inst->a = -1;
+    inst->b = -1;
+    inst->c = -1;
+    inst->d = -1;
+    inst->e = -1;
+    inst->f = -1;
+    return;
+  case NYR_NORM_D_TO_F:
+    inst->d = -1;
+    inst->e = -1;
+    inst->f = -1;
+    return;
+  case NYR_NORM_DST_B_TO_F:
+    inst->dst = -1;
+    inst->b = -1;
+    inst->c = -1;
+    inst->d = -1;
+    inst->e = -1;
+    inst->f = -1;
+    return;
+  case NYR_NORM_DST_C_TO_F:
+    inst->dst = -1;
+    inst->c = -1;
+    inst->d = -1;
+    inst->e = -1;
+    inst->f = -1;
+    return;
+  case NYR_NORM_DST_A_TO_F:
     inst->dst = -1;
     inst->a = -1;
     inst->b = -1;
@@ -2098,114 +2203,23 @@ static void nyr_normalize_operands(nyr_inst_t *inst) {
     inst->d = -1;
     inst->e = -1;
     inst->f = -1;
-    break;
-  case NYIR_VEC4_STORE_F64:
-  case NYIR_VEC8_STORE_F32:
-  case NYIR_VEC4_STORE_I64:
-  case NYIR_VEC8_STORE_I64:
-    inst->dst = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_VEC4_FMA_F64:
-  case NYIR_VEC8_FMA_F32:
-  case NYIR_VEC8_SELECT_I64:
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_VEC4_ADD_F64:
-  case NYIR_VEC4_SUB_F64:
-  case NYIR_VEC4_MUL_F64:
-  case NYIR_VEC4_DIV_F64:
-  case NYIR_VEC8_ADD_F32:
-  case NYIR_VEC8_SUB_F32:
-  case NYIR_VEC8_MUL_F32:
-  case NYIR_VEC8_DIV_F32:
-  case NYIR_VEC4_ADD_I64:
-  case NYIR_VEC4_SUB_I64:
-  case NYIR_VEC4_AND_I64:
-  case NYIR_VEC4_OR_I64:
-  case NYIR_VEC4_XOR_I64:
-  case NYIR_VEC4_SHL_I64:
-  case NYIR_VEC4_SAR_I64:
-  case NYIR_VEC8_ADD_I64:
-  case NYIR_VEC8_SUB_I64:
-  case NYIR_VEC8_AND_I64:
-  case NYIR_VEC8_OR_I64:
-  case NYIR_VEC8_XOR_I64:
-  case NYIR_VEC8_MUL_I64:
-  case NYIR_VEC8_CMP_I64:
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_COPY:
-  case NYIR_I64_TO_F64:
-  case NYIR_F64_TO_I64:
-  case NYIR_F32_TO_I64:
-  case NYIR_I64_TO_F32:
-  case NYIR_F64_TO_F32:
-  case NYIR_F32_TO_F64:
-  case NYIR_SQRT_F64:
-  case NYIR_SIN_F64:
-  case NYIR_COS_F64:
-  case NYIR_BSWAP_I64:
-  case NYIR_BSWAP32_I64:
-  case NYIR_VA_ARG:
-  case NYIR_LOAD_I64:
-  case NYIR_BR_IF:
-  case NYIR_BR_INDIRECT:
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_ADDR_LOCAL:
-  case NYIR_ADDR_SYMBOL:
-  case NYIR_ALLOCA:
-  case NYIR_CAPTURE_RET:
-  case NYIR_VA_SAVE:
-    inst->a = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_PHI:
-    inst->a = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_STORE_LOCAL:
-  case NYIR_STACK_GUARD_STORE:
+    return;
+  case NYR_NORM_STORE_I64:
     inst->dst = -1;
     inst->b = -1;
-    inst->c = -1;
     inst->d = -1;
     inst->e = -1;
     inst->f = -1;
-    break;
-  case NYIR_STORE_I64:
-  case NYIR_COPY_STRUCT:
+    return;
+  case NYR_NORM_COPY_STRUCT:
     inst->dst = -1;
     inst->d = -1;
     inst->e = -1;
     inst->f = -1;
-    if (inst->op == NYIR_STORE_I64)
-      inst->b = -1;
-    else if (inst->imm >= 0)
+    if (inst->imm >= 0)
       inst->c = -1;
-    break;
-  case NYIR_CALL:
+    return;
+  case NYR_NORM_CALL:
     if (inst->imm <= 0)
       inst->a = -1;
     if (inst->imm <= 1)
@@ -2225,147 +2239,10 @@ static void nyr_normalize_operands(nyr_inst_t *inst) {
     } else {
       inst->extra_args_len = (size_t)(inst->imm - 6);
     }
-    break;
-  case NYIR_ADD_I64:
-  case NYIR_SUB_I64:
-  case NYIR_MUL_I64:
-  case NYIR_DIV_I64:
-  case NYIR_MOD_I64:
-  case NYIR_ADD_F64:
-  case NYIR_SUB_F64:
-  case NYIR_MUL_F64:
-  case NYIR_DIV_F64:
-  case NYIR_ADD_F32:
-  case NYIR_SUB_F32:
-  case NYIR_MUL_F32:
-  case NYIR_DIV_F32:
-  case NYIR_AND_I64:
-  case NYIR_OR_I64:
-  case NYIR_XOR_I64:
-  case NYIR_SHL_I64:
-  case NYIR_SAR_I64:
-  case NYIR_ROR_I64:
-  case NYIR_ROR32_I64:
-  case NYIR_CMP_I64:
-  case NYIR_CMP_F64:
-  case NYIR_CMP_F32:
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_SELECT_I64:
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_NOP:
-  case NYIR_READ_X86_RSP:
-  case NYIR_CONST_I64:
-  case NYIR_CONST_F64:
-  case NYIR_CONST_F32:
-  case NYIR_LABEL:
-  case NYIR_LOAD_LOCAL:
-  case NYIR_STACK_GUARD_LOAD:
-  case NYIR_BR:
-    inst->a = -1;
-    inst->b = -1;
-    inst->c = -1;
-    inst->d = -1;
-    inst->e = -1;
-    inst->f = -1;
-    break;
-  case NYIR_INLINE_ASM:
-    if (inst->imm == -193) {
-      inst->c = inst->d = inst->e = inst->f = -1;
-      break;
-    }
-    if (inst->imm == -192 || inst->imm == -194) {
-      inst->b = inst->c = inst->d = inst->e = inst->f = -1;
-      break;
-    }
-    if (inst->imm == -191 || inst->imm == -195)
-      break;
-    if (inst->imm == -190) {
-      inst->f = -1;
-      break;
-    }
-    if (inst->imm == -189)
-      break;
-    if (inst->imm == -187 || inst->imm == -188) {
-      inst->d = inst->e = inst->f = -1;
-      break;
-    }
-    if (inst->imm == -186) {
-      inst->d = inst->e = inst->f = -1;
-      break;
-    }
-    if (inst->imm == -184 || inst->imm == -185) {
-      inst->b = inst->c = inst->d = inst->e = inst->f = -1;
-      break;
-    }
-    if (inst->imm == -182 || inst->imm == -183) {
-      inst->e = -1;
-      inst->f = -1;
-      break;
-    }
-    if (inst->imm == -140 || inst->imm == -141 || inst->imm == -142 ||
-        inst->imm == -177 || inst->imm == -178 || inst->imm == -179 ||
-        inst->imm == -180)
-      break;
-    if (inst->imm != -3 && inst->imm != -5 && inst->imm != -6 &&
-        inst->imm != -157 && inst->imm != -181 && inst->imm != -154 &&
-        inst->imm != -7 && inst->imm != -8 && inst->imm != -10 &&
-        inst->imm != -11 && inst->imm != -12 && inst->imm != -155 &&
-        inst->imm != -146 && inst->imm != -147 && inst->imm != -14 &&
-        inst->imm != -145 && inst->imm != -16 && inst->imm != -20 &&
-        inst->imm != -21 && inst->imm != -22 && inst->imm != -23 &&
-        inst->imm != -25 && inst->imm != -106 && inst->imm != -111 &&
-        inst->imm != -153 && inst->imm != -116 && inst->imm != -118 &&
-        inst->imm != -119 && inst->imm != -125 && inst->imm != -126 &&
-        inst->imm != -127 && inst->imm != -130 && inst->imm != -131 &&
-        inst->imm != -135 && inst->imm != -136 && inst->imm != -138 &&
-        inst->imm != -27 && inst->imm != -28 && inst->imm != -29 &&
-        inst->imm != -100 && inst->imm != -30 && inst->imm != -31 &&
-        inst->imm != -33 && inst->imm != -34 && inst->imm != -47 &&
-        inst->imm != -50 && inst->imm != -77 && inst->imm != -156 &&
-        inst->imm != -160 && inst->imm != -162 && inst->imm != -164 &&
-        inst->imm != -165 && inst->imm != -166 && inst->imm != -168 &&
-        inst->imm != -81 && inst->imm != -82 && inst->imm != -84 &&
-        inst->imm != -176 && inst->imm != -180 &&
-        (inst->imm < -46 || inst->imm > -40))
-      inst->b = -1;
-    if (inst->imm != -5 && inst->imm != -11 && inst->imm != -12 &&
-        inst->imm != -145 && inst->imm != -155 && inst->imm != -160 &&
-        inst->imm != -162 && inst->imm != -164 && inst->imm != -165 &&
-        inst->imm != -166 && inst->imm != -14 && inst->imm != -16 &&
-        inst->imm != -20 && inst->imm != -29 && inst->imm != -31 &&
-        inst->imm != -82 && inst->imm != -83 && inst->imm != -84 &&
-        inst->imm != -106 && inst->imm != -111 && inst->imm != -153 &&
-        inst->imm != -116 && inst->imm != -119 && inst->imm != -125 &&
-        inst->imm != -126 && inst->imm != -127 && inst->imm != -130 &&
-        inst->imm != -131 && inst->imm != -135 && inst->imm != -136 &&
-        inst->imm != -138 && inst->imm != -100 &&
-        (inst->imm < -54 || inst->imm > -52))
-      inst->c = -1;
-    if (inst->imm != -11 && inst->imm != -12 && inst->imm != -20 &&
-        inst->imm != -24 && inst->imm != -27 && inst->imm != -28 &&
-        inst->imm != -29 && inst->imm != -30 && inst->imm != -31 &&
-        inst->imm != -100 && inst->imm != -34 && inst->imm != -116 &&
-        inst->imm != -126 && inst->imm != -153 && inst->imm != -130 &&
-        inst->imm != -131 && inst->imm != -135 && inst->imm != -136 &&
-        inst->imm != -138 && inst->imm != -162 && inst->imm != -164 &&
-        inst->imm != -165 && inst->imm != -166)
-      inst->d = -1;
-    if (inst->imm != -24 && inst->imm != -27 && inst->imm != -28 &&
-        inst->imm != -30 && inst->imm != -31 && inst->imm != -135 &&
-        inst->imm != -136 && inst->imm != -138 && inst->imm != -162)
-      inst->e = -1;
-    if (inst->imm != -31 && inst->imm != -135 && inst->imm != -138)
-      inst->f = -1;
-    break;
-  case NYIR_OP_COUNT:
-    break;
+    return;
+  case NYR_NORM_INLINE_ASM:
+    nyr_normalize_inline_asm(inst);
+    return;
   }
 }
 

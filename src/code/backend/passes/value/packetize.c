@@ -3052,7 +3052,7 @@ bool nyr_packetize(nyr_func_t *f) {
   if (on && (strcmp(on, "0") == 0 || strcmp(on, "off") == 0 ||
              strcmp(on, "false") == 0))
     return true;
-  if (!f || f->len == 0 || !nyr_has_loop(f))
+  if (!f || f->len == 0 || f->next_value <= 0 || !nyr_has_loop(f))
     return true;
   for (int n = 0; n < 4; ++n) {
     int shifted = pk_shift_try(f);

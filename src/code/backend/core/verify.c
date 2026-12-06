@@ -3812,32 +3812,35 @@ static bool nyr_fact_binary_range(nyr_op_t op, const nyr_value_fact_t *a,
     *out = (nyr_range_t){
         .has_min = true, .has_max = true, .min = 0, .max = 0xffffffffLL};
     return true;
-  case NYIR_AND_I64:
-    if (!a->range.has_min || !a->range.has_max || !b->range.has_min ||
-        !b->range.has_max)
+  case NYIR_AND_I64: {
+    bool a_nonneg = a->range.has_min && a->range.has_max && a->range.min >= 0;
+    bool b_nonneg = b->range.has_min && b->range.has_max && b->range.min >= 0;
+    if (!a_nonneg && !b_nonneg)
       return false;
     /*
-     * For non-negative operands, a & b cannot exceed either operand, so the
-     * tightest sound upper bound from the interval maxima is min(a.max,
-     * b.max) rather than the OR-based over-approximation.  This unlocks BCE
-     * on masked-index patterns (e.g. arr[i & (len-1)]) that the looser bound
-     * would have kept.
+     * For non-negative operands, a & b cannot exceed the bounded non-negative
+     * operand even when the maskee or mask is unbounded/negative, and cannot
+     * exceed min(a.max, b.max) when both are non-negative bounded.
      */
-    if (a->range.min < 0 || b->range.min < 0)
-      return false;
     lo = 0;
-    hi = a->range.max < b->range.max ? a->range.max : b->range.max;
+    if (a_nonneg && b_nonneg)
+      hi = a->range.max < b->range.max ? a->range.max : b->range.max;
+    else
+      hi = a_nonneg ? a->range.max : b->range.max;
     break;
+  }
   case NYIR_OR_I64:
-  case NYIR_XOR_I64:
+  case NYIR_XOR_I64: {
     if (!a->range.has_min || !a->range.has_max || !b->range.has_min ||
         !b->range.has_max)
       return false;
     if (a->range.min < 0 || b->range.min < 0)
       return false;
     lo = 0;
-    hi = a->range.max | b->range.max;
+    uint64_t u = (uint64_t)a->range.max | (uint64_t)b->range.max;
+    hi = u == 0 ? 0 : (int64_t)(UINT64_MAX >> __builtin_clzll(u));
     break;
+  }
   default:
     return false;
   }
@@ -3949,6 +3952,14 @@ bool nyr_analyze_values(const nyr_func_t *f, nyr_value_fact_t *facts,
       facts[in->a].use_count++;
     if (in->b >= 0 && facts && (size_t)in->b < fact_count)
       facts[in->b].use_count++;
+    if (in->c >= 0 && facts && (size_t)in->c < fact_count)
+      facts[in->c].use_count++;
+    if (in->d >= 0 && facts && (size_t)in->d < fact_count)
+      facts[in->d].use_count++;
+    if (in->e >= 0 && facts && (size_t)in->e < fact_count)
+      facts[in->e].use_count++;
+    if (in->f >= 0 && facts && (size_t)in->f < fact_count)
+      facts[in->f].use_count++;
     if (in->op == NYIR_CALL && in->extra_args && facts) {
       for (size_t k = 0; k < in->extra_args_len; ++k) {
         int v = in->extra_args[k];
@@ -4048,6 +4059,43 @@ bool nyr_analyze_values(const nyr_func_t *f, nyr_value_fact_t *facts,
           nyr_fact_set_const(dst, folded);
       }
       break;
+    case NYIR_SELECT_I64: {
+      bool has_b = in->b >= 0 && (size_t)in->b < fact_count;
+      bool has_c = in->c >= 0 && (size_t)in->c < fact_count;
+      if (in->a >= 0 && (size_t)in->a < fact_count &&
+          facts[in->a].known_const) {
+        int chosen = facts[in->a].const_value ? in->b : in->c;
+        if (chosen >= 0 && (size_t)chosen < fact_count) {
+          dst->known_const = facts[chosen].known_const;
+          dst->const_value = facts[chosen].const_value;
+          dst->range = facts[chosen].range;
+        }
+        break;
+      }
+      if (has_b && has_c) {
+        const nyr_value_fact_t *fb = &facts[in->b];
+        const nyr_value_fact_t *fc = &facts[in->c];
+        if (fb->known_const && fc->known_const &&
+            fb->const_value == fc->const_value) {
+          nyr_fact_set_const(dst, fb->const_value);
+          break;
+        }
+        bool have_min = fb->range.has_min && fc->range.has_min;
+        bool have_max = fb->range.has_max && fc->range.has_max;
+        if (have_min || have_max) {
+          dst->range = (nyr_range_t){
+              .has_min = have_min,
+              .has_max = have_max,
+              .min = have_min ? (fb->range.min < fc->range.min ? fb->range.min
+                                                               : fc->range.min)
+                              : 0,
+              .max = have_max ? (fb->range.max > fc->range.max ? fb->range.max
+                                                               : fc->range.max)
+                              : 0};
+        }
+      }
+      break;
+    }
     default:
       if (in->a >= 0 && in->b >= 0 && (size_t)in->a < fact_count &&
           (size_t)in->b < fact_count && facts[in->a].known_const &&
@@ -4065,13 +4113,6 @@ bool nyr_analyze_values(const nyr_func_t *f, nyr_value_fact_t *facts,
         if (nyr_fact_binary_range(in->op, &facts[in->a], &facts[in->b], &r)) {
           if (in->range.has_min && in->range.has_max && r.has_min &&
               r.has_max && (in->range.min > r.max || in->range.max < r.min)) {
-            fprintf(stderr,
-                    "DBG RANGE CONTRADICT op=%d inst=%zu dst=%d a=%d b=%d "
-                    "in_range=[%lld,%lld] derived=[%lld,%lld]\n",
-                    in->op, i, in->dst, in->a, in->b, (long long)in->range.min,
-                    (long long)in->range.max, (long long)r.min,
-                    (long long)r.max);
-            free(facts);
             return nir_verify_inst_err(
                 f, err, err_len, in, i,
                 "instruction range fact contradicts derived range");
