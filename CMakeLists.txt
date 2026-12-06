@@ -2095,6 +2095,14 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
     "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
   )
   nytrix_add_nshape_test(
+    ny-fmt-c-call-boundaries
+    etc/labs/tests/code/probes/tools/fmt-c-call-boundaries.nshape
+    120
+  )
+  set_property(TEST ny-fmt-c-call-boundaries APPEND PROPERTY ENVIRONMENT
+    "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
+  )
+  nytrix_add_nshape_test(
     ny-fmt-native-c-tools
     etc/labs/tests/code/probes/tools/fmt-native-c-tools.nshape
     180
