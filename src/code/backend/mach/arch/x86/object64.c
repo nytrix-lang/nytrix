@@ -142,7 +142,7 @@ typedef struct {
    */
   int *loop_gpr;
   int *loop_fpr;
-  uint8_t *loop_fpr_entry;
+  uint16_t *loop_fpr_entry;
   bool no_sticky;         /* disable sticky rax (multi-block safety) */
   bool force_stack_reads; /* vector CFG joins use canonical scalar homes */
   /*
@@ -13698,7 +13698,7 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   size_t *score = calloc(nv, sizeof(*score));
   bool *eligible = malloc(nv * sizeof(*eligible));
   bool *edges = calloc(nb * nb, sizeof(*edges));
-  uint8_t *entry = malloc(nb), *out = malloc(nb);
+  uint16_t *entry = malloc(nb * sizeof(*entry)), *out = malloc(nb * sizeof(*out));
   if (!regs || !score || !eligible || !edges || !entry || !out)
     goto done;
   for (size_t v = 0; v < nv; ++v) {
@@ -13760,7 +13760,9 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
   if (!loop)
     goto done;
   unsigned count = 0;
-  unsigned max_loop_fprs = e->vec_fast_path ? MVEC_SHARED_FPR_COLOR_N : 6u;
+  bool is_sysv = e->target && e->target->abi == NY_NATIVE_ABI_SYSV;
+  unsigned max_loop_fprs =
+      e->vec_fast_path ? MVEC_SHARED_FPR_COLOR_N : (is_sysv ? 10u : 6u);
   for (; count < max_loop_fprs && count < e->fp_color_limit; ++count) {
     size_t best = SIZE_MAX, weight = 0;
     for (size_t v = 0; v < nv; ++v)
@@ -13864,7 +13866,9 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       }
     }
   }
-  int dense[6] = {-1, -1, -1, -1, -1, -1};
+  int dense[MFP_COLOR_N];
+  for (size_t i = 0; i < MFP_COLOR_N; ++i)
+    dense[i] = -1;
   count = 0;
   for (size_t v = 0; v < nv; ++v)
     if (regs[v] >= 0) {
@@ -13873,14 +13877,16 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
       regs[v] = dense[regs[v]] + (int)loop_fpr_base;
     }
   unsigned reserved_color_count = loop_fpr_base + count;
-  uint8_t full = (uint8_t)(((1u << count) - 1) << loop_fpr_base);
-  memset(entry, full, nb);
-  memset(out, full, nb);
+  uint16_t full = (uint16_t)(((1u << count) - 1u) << loop_fpr_base);
+  for (size_t b = 0; b < nb; ++b) {
+    entry[b] = full;
+    out[b] = full;
+  }
   bool changed;
   do {
     changed = false;
     for (size_t b = 0; b < nb; ++b) {
-      uint8_t state = full;
+      uint16_t state = full;
       bool pred = false;
       for (size_t p = 0; p < nb; ++p)
         if (edges[p * nb + b]) {
@@ -13895,10 +13901,10 @@ static void mach_allocate_loop_fprs(nyr_x64_mach_enc_t *e, const char *name) {
         const nyr_mach_inst_t *in = &m->insts[block->first_inst + n];
         if (in->opcode == NYR_MACH_CALL)
           state = 0;
-        state &= (uint8_t)~mach_convert_loop_fpr_clobbers(e, in, regs);
+        state &= (uint16_t)~mach_convert_loop_fpr_clobbers(e, in, regs);
         if (in->dst.kind == NYR_MACH_OPERAND_VREG &&
             in->opcode != NYR_MACH_STORE && regs[in->dst.as.reg] >= 0)
-          state |= (uint8_t)(1u << regs[in->dst.as.reg]);
+          state |= (uint16_t)(1u << regs[in->dst.as.reg]);
       }
       changed |= state != out[b];
       out[b] = state;
