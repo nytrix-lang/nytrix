@@ -217,6 +217,21 @@ bool ny_pipeline_load_jit_links(const program_t *program,
   return false;
 }
 
+uint64_t ny_pipeline_diag_meta_hash(const ny_options *opt,
+                                    const char *parse_name) {
+  const char *name =
+      (parse_name && *parse_name)
+          ? parse_name
+          : (opt && opt->input_file ? opt->input_file : "<inline>");
+  uint64_t h = ny_hash64_cstr(name);
+  h = ny_hash64_u64(h, opt ? (uint64_t)(unsigned)opt->warn_level : 1u);
+  h = ny_hash64_u64(h, opt && opt->diag_compact ? 1u : 0u);
+  h = ny_hash64_u64(h, opt && opt->warn_shadow ? 1u : 0u);
+  h = ny_hash64_u64(h, opt && opt->warn_all_mode ? 1u : 0u);
+  h = ny_hash64_u64(h, clr(NY_CLR_RESET)[0] != '\0' ? 1u : 0u);
+  return h;
+}
+
 bool ny_pipeline_jit_compile(const program_t *program,
                              const ny_options *options, nyr_jit_image_t *image,
                              char *err, size_t err_len) {
@@ -250,18 +265,31 @@ bool ny_pipeline_jit_compile(const program_t *program,
 #endif
   nyr_backend_module_t module = {&entry, functions, names, count,
                                  &ny_pipeline_runtime_services};
+  const char *diag_data = NULL;
+  size_t diag_len = 0;
+  bool diag_overflow = false;
+  ny_diag_capture_get(&diag_data, &diag_len, &diag_overflow);
+  if (!diag_len)
+    diag_data = NULL;
+  uint64_t diag_meta_hash =
+      ny_pipeline_diag_meta_hash(options, options->input_file);
   /*
-   * A cache hit must not skip link directives or compiler diagnostics.
+   * A cache hit must not skip link directives, compiler errors, or
+   * warn-as-error failures; warnings within the bounded capture buffer are
+   * replayed on cache hit when formatting metadata matches.
    */
-  bool load_before_parse = !needs_links && !ny_diag_warning_total_count() &&
-                           !ny_diag_error_total_count();
+  bool load_before_parse = !needs_links && !ny_diag_error_total_count() &&
+                           !ny_diag_warn_as_error_count() && !diag_overflow;
   if (ny_env_enabled("NYTRIX_TRACE_CACHE"))
     fprintf(stderr,
-            "native image preparse eligible=%d links=%d warnings=%d errors=%d\n",
+            "native image preparse eligible=%d links=%d warnings=%d errors=%d "
+            "diag_bytes=%zu overflow=%d\n",
             (int)load_before_parse, (int)needs_links,
-            ny_diag_warning_total_count(), ny_diag_error_total_count());
+            ny_diag_warning_total_count(), ny_diag_error_total_count(),
+            diag_len, (int)diag_overflow);
   bool ok = nyr_jit_compile(&module, options, cache_path, load_before_parse,
-                            image, err, err_len);
+                            diag_data, diag_len, diag_meta_hash, image, err,
+                            err_len);
   free(cache_path);
   nyr_ir_func_free(&entry);
   for (size_t i = 0; i < count; ++i)

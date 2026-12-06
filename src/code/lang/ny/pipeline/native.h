@@ -5,6 +5,7 @@
 #include "base/options.h"
 #include "code/backend/core/module.h"
 #include "code/lang/ny/parser/ast.h"
+#include <stdint.h>
 
 struct codegen_t;
 typedef struct nyr_jit_image_impl_t nyr_jit_image_t;
@@ -13,6 +14,8 @@ typedef void (*nyr_link_visitor_t)(const char *library, void *ctx);
 
 const nyr_runtime_services_t *ny_pipeline_runtime_services_get(void);
 char *ny_pipeline_native_cache_path(const char *source, const ny_options *opt);
+uint64_t ny_pipeline_diag_meta_hash(const ny_options *opt,
+                                    const char *parse_name);
 
 /* Language-owned source adapter: lower a program to neutral NYIR, then hand
  * the module to the backend LLVM emitter. */
