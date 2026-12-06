@@ -172,6 +172,8 @@ typedef struct ny_lookup_stamp_cache_t {
   size_t user_import_alias_len;
   size_t use_modules_len;
   size_t user_use_modules_len;
+  size_t bare_core_modules_len;
+  uint8_t bare_core_root_flags;
   const char *current_module_name;
   uint64_t stamp;
   bool ready;
@@ -635,6 +637,8 @@ static uint64_t ny_lookup_stamp(const codegen_t *cg) {
       c->user_import_alias_len == cg->user_import_aliases.len &&
       c->use_modules_len == cg->use_modules.len &&
       c->user_use_modules_len == cg->user_use_modules.len &&
+      c->bare_core_modules_len == cg->bare_core_modules_len &&
+      c->bare_core_root_flags == cg->bare_core_root_flags &&
       c->current_module_name == cg->current_module_name) {
     return c->stamp;
   }
@@ -657,6 +661,8 @@ static uint64_t ny_lookup_stamp(const codegen_t *cg) {
   h = ny_mix64(h, (uint64_t)cg->user_import_aliases.len);
   h = ny_mix64(h, (uint64_t)cg->use_modules.len);
   h = ny_mix64(h, (uint64_t)cg->user_use_modules.len);
+  h = ny_mix64(h, (uint64_t)cg->bare_core_modules_len);
+  h = ny_mix64(h, (uint64_t)cg->bare_core_root_flags);
   h = ny_mix64(h, (uint64_t)(uintptr_t)cg->current_module_name);
 
   c->module = (const void *)cg->module;
@@ -675,6 +681,8 @@ static uint64_t ny_lookup_stamp(const codegen_t *cg) {
   c->user_import_alias_len = cg->user_import_aliases.len;
   c->use_modules_len = cg->use_modules.len;
   c->user_use_modules_len = cg->user_use_modules.len;
+  c->bare_core_modules_len = cg->bare_core_modules_len;
+  c->bare_core_root_flags = cg->bare_core_root_flags;
   c->current_module_name = cg->current_module_name;
   c->stamp = h;
   c->ready = true;

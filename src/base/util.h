@@ -384,6 +384,8 @@ void ny_cache_read_unlock(intptr_t token);
 const char *ny_get_executable_path(void);
 char *ny_get_executable_dir(void);
 
+char *ny_format_snippet(const char *src, int line, int col, int len,
+                        const char *color, size_t *out_len);
 void ny_print_snippet(const char *src, int line, int col, int len,
                       const char *color);
 

@@ -404,7 +404,14 @@ typedef struct codegen_imports_t {
   size_t module_stmt_index_len;
   void *module_stmt_lookup_cache;
   void *module_public_target_cache;
+  void *module_public_surface_cache;
   void *use_alias_lookup_cache;
+  void *bare_core_aliases;
+  void *bare_core_modules;
+  size_t bare_core_modules_len;
+  uint8_t bare_core_root_flags;
+  uint8_t bare_core_root_aliases_added;
+  bool bare_core_fallback;
   VEC(char *) use_modules;
   VEC(char *) user_use_modules;
   VEC(char *) link_allowed_modules;
@@ -480,6 +487,7 @@ typedef struct codegen_options_t {
   const char *emit_module_name;
   bool emit_module_decls_only;
   bool emit_script;
+  bool sema_only;
 } codegen_options_t;
 
 typedef struct ny_refine_memo_slot {
@@ -682,7 +690,14 @@ struct codegen_t {
       size_t module_stmt_index_len;
       void *module_stmt_lookup_cache;
       void *module_public_target_cache;
+      void *module_public_surface_cache;
       void *use_alias_lookup_cache;
+      void *bare_core_aliases;
+      void *bare_core_modules;
+      size_t bare_core_modules_len;
+      uint8_t bare_core_root_flags;
+      uint8_t bare_core_root_aliases_added;
+      bool bare_core_fallback;
       VEC(char *) use_modules;
       VEC(char *) user_use_modules;
       VEC(char *) link_allowed_modules;
@@ -762,6 +777,7 @@ struct codegen_t {
       const char *emit_module_name;
       bool emit_module_decls_only;
       bool emit_script;
+      bool sema_only;
     };
   };
   union {

@@ -199,6 +199,54 @@ for iteration in 0..1 {
           "Fannkuch cache warm/cold state mismatch: " + output)
 }
 
+program = "use core\ndef d = dict()\nd.set(\"k\", 40)\nprint(d.get(\"k\", 0) + 2)\n"
+assert(is_ok(file_write(source, program)), "write warning cache program")
+def warn_cold = run_image("42", false, [], [])
+assert(str.find(warn_cold, "W2101") >= 0 && str.find(warn_cold, "Parsing:") >= 0,
+       "first warning run emits W2101: " + warn_cold)
+def warn_hit = run_image("42", true, [], [])
+assert(str.find(warn_hit, "(before parse)") >= 0 &&
+       str.find(warn_hit, "Parsing:") < 0 &&
+       str.find(warn_hit, "W2101") >= 0 &&
+       str.find(warn_hit, source + ":") >= 0,
+       "warning cache hit skips parsing and replays exact warning: " + warn_hit)
+def source2 = dir + "/image_renamed.ny"
+assert(is_ok(file_write(source2, program)), "write renamed warning cache program")
+def renamed_cmd = [cmake, "-E", "env",
+   "--unset=NYTRIX_STD_PREBUILT",
+   "--unset=NYTRIX_BUILD_STD_PATH",
+   "--unset=NYTRIX_STD_PATH",
+   "--unset=NYTRIX_CORE_PATH",
+   "NYTRIX_CACHE_DIR=" + cache,
+   "NYTRIX_JIT_CACHE=1",
+   "NYTRIX_JIT_CACHE_RUN=1",
+   "NYTRIX_STENCIL_CACHE=1",
+   "NYTRIX_STD_CACHE=1",
+   "NYTRIX_STD_BC_CACHE_AUTO=0",
+   "NYTRIX_TRACE_CACHE=1",
+   ny, "--no-progress", "--native-only", "--native-backend", "x86_64",
+   "-time", source2]
+def renamed_res = run_capture(renamed_cmd, [], nil, false)
+def renamed_out = renamed_res.get("stdout", "")
+assert(renamed_res.get("code", 127) == 0 &&
+       str.find(renamed_out, "42\n") >= 0 &&
+       str.find(renamed_out, "W2101") >= 0 &&
+       str.find(renamed_out, source2 + ":") >= 0 &&
+       str.find(renamed_out, source + ":") < 0,
+       "renamed warning file refreshes filename metadata: " + renamed_out)
+run_image("42", false, ["--warn=0"], [])
+def warn0_hit = run_image("42", true, ["--warn=0"], [])
+assert(str.find(warn0_hit, "(before parse)") >= 0 &&
+       str.find(warn0_hit, "W2101") < 0,
+       "--warn=0 cache key suppresses W2101 cleanly: " + warn0_hit)
+def compact_miss = run_image("42", false, ["--diag-compact"], [])
+assert(str.find(compact_miss, "[W2101] warning:") >= 0,
+       "--diag-compact refreshes cached diagnostic format: " + compact_miss)
+def compact_hit = run_image("42", true, ["--diag-compact"], [])
+assert(str.find(compact_hit, "(before parse)") >= 0 &&
+       str.find(compact_hit, "[W2101] warning:") >= 0,
+       "--diag-compact replays compact format on hit: " + compact_hit)
+
 def cleanup = run_capture([cmake, "-E", "rm", "-rf", dir], [], nil, false)
 assert(cleanup.get("code", 127) == 0, "remove native image test directory")
 print("NATIVE_IMAGE_CACHE_OK")

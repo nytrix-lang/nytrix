@@ -88,6 +88,90 @@ static int g_diag_warning_total = 0;
 static char *g_diag_cached_file = NULL;
 static char *g_diag_cached_src = NULL;
 
+enum { NY_DIAG_CAPTURE_MAX = 64 * 1024 };
+static bool g_diag_capture_active = false;
+static bool g_diag_capture_overflow = false;
+static char *g_diag_capture_buf = NULL;
+static size_t g_diag_capture_len = 0;
+static size_t g_diag_capture_cap = 0;
+
+void ny_diag_capture_reset(void) {
+  g_diag_capture_active = false;
+  g_diag_capture_overflow = false;
+  g_diag_capture_len = 0;
+}
+
+void ny_diag_capture_set(bool active) { g_diag_capture_active = active; }
+
+void ny_diag_capture_get(const char **data, size_t *len, bool *overflow) {
+  if (data)
+    *data = g_diag_capture_buf;
+  if (len)
+    *len = g_diag_capture_len;
+  if (overflow)
+    *overflow = g_diag_capture_overflow;
+}
+
+static void diag_capture_append(const char *s, size_t n) {
+  if (!g_diag_capture_active || !s || n == 0 || g_diag_capture_overflow)
+    return;
+  if (n > (size_t)NY_DIAG_CAPTURE_MAX - g_diag_capture_len) {
+    g_diag_capture_overflow = true;
+    return;
+  }
+  size_t need = g_diag_capture_len + n;
+  if (need > g_diag_capture_cap) {
+    size_t next = g_diag_capture_cap ? g_diag_capture_cap : 2048u;
+    while (next < need)
+      next *= 2u;
+    if (next > (size_t)NY_DIAG_CAPTURE_MAX)
+      next = (size_t)NY_DIAG_CAPTURE_MAX;
+    char *nbuf = realloc(g_diag_capture_buf, next);
+    if (!nbuf) {
+      g_diag_capture_overflow = true;
+      return;
+    }
+    g_diag_capture_buf = nbuf;
+    g_diag_capture_cap = next;
+  }
+  memcpy(g_diag_capture_buf + g_diag_capture_len, s, n);
+  g_diag_capture_len = need;
+}
+
+static void diag_emit_formatted(const char *s, size_t n) {
+  if (!s || n == 0)
+    return;
+  fwrite(s, 1, n, stderr);
+  diag_capture_append(s, n);
+}
+
+static void diag_emit_printf(const char *fmt, ...) {
+  char stack_buf[2048];
+  va_list ap;
+  va_start(ap, fmt);
+  va_list cp;
+  va_copy(cp, ap);
+  int written = vsnprintf(stack_buf, sizeof(stack_buf), fmt, cp);
+  va_end(cp);
+  if (written <= 0) {
+    va_end(ap);
+    return;
+  }
+  size_t len = (size_t)written;
+  if (len < sizeof(stack_buf)) {
+    va_end(ap);
+    diag_emit_formatted(stack_buf, len);
+    return;
+  }
+  char *heap_buf = malloc(len + 1);
+  if (heap_buf) {
+    vsnprintf(heap_buf, len + 1, fmt, ap);
+    diag_emit_formatted(heap_buf, len);
+    free(heap_buf);
+  }
+  va_end(ap);
+}
+
 static const char *diag_token_filename(token_t tok) {
   const char *filename = tok.filename;
   if (!filename)
@@ -147,7 +231,13 @@ static void diag_print_snippet(token_t tok, const char *color) {
   const char *src = diag_load_source(filename);
   if (!src)
     return;
-  ny_print_snippet(src, tok.line, tok.col, tok.len, color);
+  size_t len = 0;
+  char *snippet =
+      ny_format_snippet(src, tok.line, tok.col, tok.len, color, &len);
+  if (!snippet)
+    return;
+  diag_emit_formatted(snippet, len);
+  free(snippet);
 }
 
 static uint64_t diag_hash(const char *s) { return ny_hash64_cstr(s); }
@@ -250,13 +340,13 @@ static void ny_diag_primary(const char *label, const char *code,
 
   ny_progress_stderr_lock();
   if (g_diag_compact_mode) {
-    fprintf(stderr, "%s:%d:%d: [%s] %s: %s\n", file, line, col, code, label,
-            rendered);
+    diag_emit_printf("%s:%d:%d: [%s] %s: %s\n", file, line, col, code, label,
+                     rendered);
   } else {
 
-    fprintf(stderr, "%s:%d:%d:  %s[%s]%s %s%s:%s %s\n", file, line, col,
-            clr(code_color), code, clr(NY_CLR_RESET), clr(label_color), label,
-            clr(NY_CLR_RESET), rendered);
+    diag_emit_printf("%s:%d:%d:  %s[%s]%s %s%s:%s %s\n", file, line, col,
+                     clr(code_color), code, clr(NY_CLR_RESET),
+                     clr(label_color), label, clr(NY_CLR_RESET), rendered);
     diag_print_snippet(tok, label_color);
   }
   ny_progress_stderr_unlock();
@@ -270,10 +360,10 @@ static void ny_secondary(const char *label, const char *label_color,
     return;
   ny_progress_stderr_lock();
   if (g_diag_compact_mode)
-    fprintf(stderr, "       %s %s\n", label, rendered);
+    diag_emit_printf("       %s %s\n", label, rendered);
   else
-    fprintf(stderr, "       %s%s%s  %s\n", clr(label_color), label,
-            clr(NY_CLR_RESET), rendered);
+    diag_emit_printf("       %s%s%s  %s\n", clr(label_color), label,
+                     clr(NY_CLR_RESET), rendered);
   ny_progress_stderr_unlock();
 }
 
@@ -430,8 +520,10 @@ void ny_diag_note_tok(token_t tok, const char *fmt, ...) {
   snprintf(key, sizeof(key), "note|%s|%d|%d|%s", file, line, col, rendered);
   if (!diag_mark_seen(key))
     return;
-  fprintf(stderr, "%s:%d:%d: %s[%s]%s %s\n", file, line, col, clr(NY_CLR_CYAN),
-          "note", clr(NY_CLR_RESET), rendered);
+  ny_progress_stderr_lock();
+  diag_emit_printf("%s:%d:%d: %s[%s]%s %s\n", file, line, col, clr(NY_CLR_CYAN),
+                   "note", clr(NY_CLR_RESET), rendered);
+  ny_progress_stderr_unlock();
 }
 
 void ny_diag_error_context(token_t tok, const char *primary_msg,

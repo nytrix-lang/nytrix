@@ -99,24 +99,27 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     }
     s->sema = (void *)sema_func;
     s->sema_kind = NY_STMT_SEMA_FUNC;
-    LLVMTypeRef *pt =
-        alloca(sizeof(LLVMTypeRef) * sema_func->resolved_param_types.len);
-    for (size_t j = 0; j < sema_func->resolved_param_types.len; j++)
-      pt[j] = sema_func->resolved_param_types.data[j];
-    LLVMTypeRef ft =
-        LLVMFunctionType(sema_func->resolved_return_type, pt,
-                         (unsigned)sema_func->resolved_param_types.len, 0);
     const char *final_name =
         codegen_qname(cg, s->as.fn.name, cg->current_module_name);
     ny_resolve_fn_attrs(cg, s);
-    const char *ln = s->as.fn.link_name ? s->as.fn.link_name : final_name;
-    LLVMValueRef f = ny_get_named_fn(cg, ln);
-    if (!f)
-      f = LLVMAddFunction(cg->module, ln, ft);
-    ny_apply_decl_fn_attrs(cg, f, s);
-    if (ny_stmt_func_body_has_try(s))
-      ny_apply_longjmp_fn_attrs(cg, f);
-    LLVMSetAlignment(f, 16);
+    LLVMTypeRef ft = NULL;
+    LLVMValueRef f = NULL;
+    if (!cg->sema_only) {
+      LLVMTypeRef *pt =
+          alloca(sizeof(LLVMTypeRef) * sema_func->resolved_param_types.len);
+      for (size_t j = 0; j < sema_func->resolved_param_types.len; j++)
+        pt[j] = sema_func->resolved_param_types.data[j];
+      ft = LLVMFunctionType(sema_func->resolved_return_type, pt,
+                            (unsigned)sema_func->resolved_param_types.len, 0);
+      const char *ln = s->as.fn.link_name ? s->as.fn.link_name : final_name;
+      f = ny_get_named_fn(cg, ln);
+      if (!f)
+        f = LLVMAddFunction(cg->module, ln, ft);
+      ny_apply_decl_fn_attrs(cg, f, s);
+      if (ny_stmt_func_body_has_try(s))
+        ny_apply_longjmp_fn_attrs(cg, f);
+      LLVMSetAlignment(f, 16);
+    }
     fun_sig sig;
     ny_fun_sig_init(&sig, final_name, ft, f, s, (int)s->as.fn.params.len,
                     s->as.fn.is_variadic, s->as.fn.is_extern);
@@ -183,22 +186,26 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
     const char *final_name =
         codegen_qname(cg, s->as.ext.name, cg->current_module_name);
     size_t param_count = s->as.ext.params.len;
-    LLVMTypeRef *pt = NULL;
-    if (param_count > 0)
-      pt = alloca(sizeof(LLVMTypeRef) * param_count);
-    for (size_t j = 0; j < param_count; j++)
-      pt[j] = sema_func->resolved_param_types.data[j];
-    LLVMTypeRef ft = LLVMFunctionType(sema_func->resolved_return_type, pt,
-                                      (unsigned)param_count, 0);
-    /*
-     * Keep the IR declaration distinct from the external linker symbol.
-     * A C symbol may legitimately be exposed through multiple typed extern
-     * declarations (notably objc_msgSend); LLVM cannot represent those as
-     * one declaration with incompatible function types.
-     */
-    LLVMValueRef f = ny_get_named_fn(cg, final_name);
-    if (!f)
-      f = LLVMAddFunction(cg->module, final_name, ft);
+    LLVMTypeRef ft = NULL;
+    LLVMValueRef f = NULL;
+    if (!cg->sema_only) {
+      LLVMTypeRef *pt = NULL;
+      if (param_count > 0)
+        pt = alloca(sizeof(LLVMTypeRef) * param_count);
+      for (size_t j = 0; j < param_count; j++)
+        pt[j] = sema_func->resolved_param_types.data[j];
+      ft = LLVMFunctionType(sema_func->resolved_return_type, pt,
+                            (unsigned)param_count, 0);
+      /*
+       * Keep the IR declaration distinct from the external linker symbol.
+       * A C symbol may legitimately be exposed through multiple typed extern
+       * declarations (notably objc_msgSend); LLVM cannot represent those as
+       * one declaration with incompatible function types.
+       */
+      f = ny_get_named_fn(cg, final_name);
+      if (!f)
+        f = LLVMAddFunction(cg->module, final_name, ft);
+    }
     fun_sig sig;
     ny_fun_sig_init(&sig, final_name, ft, f, s, (int)param_count,
                     s->as.ext.is_variadic, true);
@@ -231,45 +238,48 @@ void collect_sigs(codegen_t *cg, stmt_t *s) {
           global_type = cg->type_f64;
         else if (global_is_f32)
           global_type = cg->type_f32;
-        /*
-         * Root program globals are private; give them a reserved LLVM name
-         * so one named like a C function (`mut dup`) cannot claim the symbol
-         * an extern `as "dup"` is renamed to at emission.
-         */
-        bool private_root = (!cg->current_module_name ||
-                             !*cg->current_module_name) &&
-                            !ny_is_stdlib_tok(s->tok);
-        char cell_name[512];
-        const char *llvm_global_name = final_name;
-        if (private_root &&
-            snprintf(cell_name, sizeof(cell_name), "nyg.%s", final_name) <
-                (int)sizeof(cell_name))
-          llvm_global_name = cell_name;
-        LLVMValueRef g = LLVMGetNamedGlobal(cg->module, llvm_global_name);
-        if (!g) {
-          g = LLVMAddGlobal(cg->module, global_type, llvm_global_name);
-          if (s->tok.module_features & NY_MODULE_FEATURE_STDLIB)
-            LLVMSetSection(g, "ny.std");
-          else if (s->tok.module_features & NY_MODULE_FEATURE_USER)
-            LLVMSetSection(g, "ny.user");
-          if ((!cg->current_module_name || !*cg->current_module_name) &&
-              !ny_is_stdlib_tok(s->tok))
-            LLVMSetLinkage(g, LLVMPrivateLinkage);
-          bool define_here = true;
-          bool direct_source_global =
-              ny_codegen_stmt_is_source_file(cg, s) ||
-              ny_codegen_module_is_source_file(cg, cg->current_module_name);
-          if (cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
-              !direct_source_global)
-            define_here = false;
-          if (cg->emit_module_decls_only)
-            define_here = ny_emit_module_match(cg, cg->current_module_name);
-          if (define_here) {
-            if (!(cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
-                  !direct_source_global))
-              LLVMSetInitializer(g, LLVMConstNull(global_type));
-          } else {
-            LLVMSetLinkage(g, LLVMExternalLinkage);
+        LLVMValueRef g = NULL;
+        if (!cg->sema_only) {
+          /*
+           * Root program globals are private; give them a reserved LLVM name
+           * so one named like a C function (`mut dup`) cannot claim the symbol
+           * an extern `as "dup"` is renamed to at emission.
+           */
+          bool private_root = (!cg->current_module_name ||
+                               !*cg->current_module_name) &&
+                              !ny_is_stdlib_tok(s->tok);
+          char cell_name[512];
+          const char *llvm_global_name = final_name;
+          if (private_root &&
+              snprintf(cell_name, sizeof(cell_name), "nyg.%s", final_name) <
+                  (int)sizeof(cell_name))
+            llvm_global_name = cell_name;
+          g = LLVMGetNamedGlobal(cg->module, llvm_global_name);
+          if (!g) {
+            g = LLVMAddGlobal(cg->module, global_type, llvm_global_name);
+            if (s->tok.module_features & NY_MODULE_FEATURE_STDLIB)
+              LLVMSetSection(g, "ny.std");
+            else if (s->tok.module_features & NY_MODULE_FEATURE_USER)
+              LLVMSetSection(g, "ny.user");
+            if ((!cg->current_module_name || !*cg->current_module_name) &&
+                !ny_is_stdlib_tok(s->tok))
+              LLVMSetLinkage(g, LLVMPrivateLinkage);
+            bool define_here = true;
+            bool direct_source_global =
+                ny_codegen_stmt_is_source_file(cg, s) ||
+                ny_codegen_module_is_source_file(cg, cg->current_module_name);
+            if (cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
+                !direct_source_global)
+              define_here = false;
+            if (cg->emit_module_decls_only)
+              define_here = ny_emit_module_match(cg, cg->current_module_name);
+            if (define_here) {
+              if (!(cg->skip_stdlib && ny_is_stdlib_tok(s->tok) &&
+                    !direct_source_global))
+                LLVMSetInitializer(g, LLVMConstNull(global_type));
+            } else {
+              LLVMSetLinkage(g, LLVMExternalLinkage);
+            }
           }
         }
         binding b = {0};
