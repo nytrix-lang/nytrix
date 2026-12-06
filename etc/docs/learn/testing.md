@@ -92,6 +92,22 @@ A fixture pass proves only its declared source, flags, executor, and assertions.
 See [Implementation status](status.md) for current coverage limits and
 [Contributing](../CONTRIBUTE.md) for compiler change workflow.
 
+### Native analysis and protocol probes
+
+Use the native SMT, emulator, and protocol shapes to test the supported
+operations and their rejection paths:
+
+```bash
+./make test --cold --pattern native-smt-soundness-regression
+./make test --cold --pattern native-emulator-architecture-matrix
+./make test --cold --pattern protocols-regression
+```
+
+Protocol fixtures under `etc/labs/tests/code/probes/net/` cover local peers
+and parser inputs. Cross-engine parity and external service interoperability
+need separate checks. See [Networking](networking.md#protocol-coverage) for
+the current evidence.
+
 ### Native decoders
 
 Exercise each materially different stream layout with a small reference file.
