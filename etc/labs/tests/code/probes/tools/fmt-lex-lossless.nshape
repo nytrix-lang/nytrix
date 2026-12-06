@@ -1,0 +1,57 @@
+shape fmt_lex_lossless {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "lexer", "c", "ny", "spans"]
+  template ny-test-case
+  flags "--native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.compiler.tools.fmt.lex (lex_source)
+use core.str (str_slice, repeat)
+
+fn partition(str source, str language, bool valid=true) dict {
+   def result = lex_source(source, language)
+   assert(bool(result["ok"]) == valid, "lexical validity")
+   assert(int(result["consumed"]) == source.len, "consume every source byte")
+   mut cursor = 0
+   mut rebuilt = ""
+   for token in result["tokens"] {
+      def start = int(token["start"])
+      def end = int(token["end"])
+      assert(start == cursor && end > start && end <= source.len, "disjoint contiguous bounded spans")
+      rebuilt += str_slice(source, start, end)
+      cursor = end
+   }
+   assert(cursor == source.len && rebuilt == source, "lossless byte partition")
+   result
+}
+partition("int main(void) { return 0; }", "c")
+partition("// one\\\ncontinued\n/* block */\nchar *s=\"/* not a comment */\";", "c")
+partition(";; comment\ndef x = r\"raw\\n\"\ndef y = \"\"\"line\nλ🔒\"\"\"\n", "ny")
+partition("'\\'' \"escaped\\\"quote\"", "c")
+def protected = partition("\"/* literal */\" /* comment */ // tail", "c")
+assert(protected["tokens"].len == 5, "literal and comments each remain one token")
+assert(to_str(protected["tokens"].get(0)["kind"]) == "literal" &&
+       to_str(protected["tokens"].get(2)["kind"]) == "comment" &&
+       to_str(protected["tokens"].get(4)["kind"]) == "comment", "comment markers inside strings are inert")
+partition("/* incomplete", "c", false)
+partition("\"unterminated\\", "ny", false)
+partition("r\"partial", "ny", false)
+partition("", "ny")
+def positions = partition("a\r\n  b", "c")
+def last = positions["tokens"].get(2)
+assert(int(last["line"]) == 2 && int(last["column"]) == 3 && int(last["start"]) == 5, "CRLF source location")
+def limited = lex_source("a b c", "ny", 1)
+assert(!bool(limited["ok"]) && int(limited["consumed"]) == 1, "bounded token allocation reports incomplete scan")
+def invalid = lex_source("abc", "other")
+assert(!bool(invalid["ok"]) && int(invalid["consumed"]) == 0, "unknown language rejected")
+for n in 1..33 {
+   mut input = ""
+   for i in 0..n { input += "(x + 1) /* λ */ " }
+   partition(input, "c")
+}
+partition(repeat("(x + 1) /* λ */ ", 128), "c")
+print("FMT_LEX_LOSSLESS_OK")
+NY
+}
