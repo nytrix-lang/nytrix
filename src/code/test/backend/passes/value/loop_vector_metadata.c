@@ -448,12 +448,14 @@ static bool check_variable_reduction_tails(bool wide) {
   return ok;
 }
 
-static bool build_f64_memory_sum(nyr_func_t *f) {
+static bool build_f64_memory_sum(nyr_func_t *f, bool integer_input) {
   /*
    * Regrouping these additions changes the final bit pattern from 1.0.
    */
   static const double terms[8] = {1.0e16, 1.0, -1.0e16, 1.0,
                                   1.0e16, 1.0, -1.0e16, 1.0};
+  nyr_scalar_class_t lane =
+      integer_input ? NYIR_SCALAR_I64_RAW : NYIR_SCALAR_F64;
   nyr_opt_begin(f);
   int base = emit_alloca(f, 64);
   int limit = nyr_opt_const(f, 8);
@@ -467,7 +469,8 @@ static bool build_f64_memory_sum(nyr_func_t *f) {
     int offset = nyr_opt_const(f, (int64_t)i * 8);
     int address =
         offset < 0 ? -1 : nyr_opt_binop(f, NYIR_ADD_I64, base, offset);
-    int value = nyr_opt_const_f64(f, terms[i]);
+    int value = integer_input ? nyr_opt_const(f, (int64_t)terms[i])
+                              : nyr_opt_const_f64(f, terms[i]);
     if (address < 0 || value < 0)
       return false;
     nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_STORE_I64,
@@ -478,7 +481,7 @@ static bool build_f64_memory_sum(nyr_func_t *f) {
                                 .d = -1,
                                 .e = -1,
                                 .f = -1,
-                                .scalar_class = NYIR_SCALAR_F64});
+                                .scalar_class = lane});
   }
   nyr_opt_br(f, 20);
   nyr_opt_label(f, 20);
@@ -505,7 +508,9 @@ static bool build_f64_memory_sum(nyr_func_t *f) {
                                         .d = -1,
                                         .e = -1,
                                         .f = -1,
-                                        .scalar_class = NYIR_SCALAR_F64});
+                                        .scalar_class = lane});
+  if (loaded >= 0 && integer_input)
+    loaded = nyr_opt_emit_abc(f, NYIR_I64_TO_F64, loaded, -1, -1);
   int next_sum = loaded < 0 ? -1 : nyr_opt_binop(f, NYIR_ADD_F64, sum, loaded);
   int next_iv = nyr_opt_binop(f, NYIR_ADD_I64, iv, one);
   if (next_sum < 0 || next_iv < 0)
@@ -1155,7 +1160,7 @@ int main(void) {
       !check_boolean_guard_vectorizes())
     return 1;
   nyr_func_t f;
-  if (!build_f64_memory_sum(&f)) {
+  if (!build_f64_memory_sum(&f, false)) {
     nyr_ir_func_free(&f);
     return 1;
   }
@@ -1179,6 +1184,27 @@ int main(void) {
          "order");
   if (!ok)
     return 1;
+
+  for (int avx2 = 0; avx2 <= 1; ++avx2) {
+    ok = build_f64_memory_sum(&f, true) &&
+         nyr_opt_eval(&f, "loop-vector-mixed-memory-before") == 1 &&
+         (avx2 ? nyr_loop_vectorize_avx2(&f) : nyr_loop_vectorize(&f)) &&
+         nyr_opt_verify(&f, "loop-vector-mixed-memory-after") &&
+         nyr_opt_eval(&f, "loop-vector-mixed-memory-after") == 1;
+    bool packed_load = false;
+    bool packed_conversion = false;
+    for (size_t i = 0; ok && i < f.len; ++i) {
+      packed_load |= f.data[i].op == NYIR_VEC8_LOAD_I64;
+      packed_conversion |= f.data[i].op == NYIR_VEC4_I64_TO_F64;
+    }
+    ok = ok && packed_load == (avx2 != 0) &&
+         packed_conversion == (avx2 != 0);
+    if (!ok)
+      nyr_dump(stderr, &f, "loop-vector-mixed-memory-after");
+    nyr_ir_func_free(&f);
+    if (!ok)
+      return 1;
+  }
 
   if (!build_f64_elementwise(&f)) {
     nyr_ir_func_free(&f);

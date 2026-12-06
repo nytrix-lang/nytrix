@@ -3280,6 +3280,8 @@ bool ny_resolve_module_function_path(codegen_t *cg, const char *module_name,
 static bool ny_module_expr_spelled_path(expr_t *e, char *out, size_t out_cap) {
   if (!e || !out || out_cap == 0)
     return false;
+  if (e->kind == NY_E_SPLICE && e->as.splice.expr)
+    return ny_module_expr_spelled_path(e->as.splice.expr, out, out_cap);
   if (e->kind == NY_E_IDENT && e->as.ident.name) {
     int n = snprintf(out, out_cap, "%s", e->as.ident.name);
     return n > 0 && (size_t)n < out_cap;
@@ -3297,6 +3299,9 @@ bool ny_resolve_module_expr_path(codegen_t *cg, scope *scopes, size_t depth,
                                  expr_t *e, char *out, size_t out_cap) {
   if (!cg || !e || !out || out_cap == 0)
     return false;
+  if (e->kind == NY_E_SPLICE && e->as.splice.expr)
+    return ny_resolve_module_expr_path(cg, scopes, depth, e->as.splice.expr,
+                                       out, out_cap);
 
   if (e->kind == NY_E_IDENT && e->as.ident.name) {
     const char *name = e->as.ident.name;

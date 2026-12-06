@@ -2710,6 +2710,7 @@ static bool vector_unroll_body(nyr_func_t *f, int64_t body_label,
                                size_t update_idx, int iv, int vf, int factor,
                                int reduction_phi_dst, int reduction_update_dst,
                                int *pending_phi_update,
+                               int vector_iv_phi, int vector_iv_update,
                                size_t *inserted_count) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg))
@@ -2737,14 +2738,16 @@ static bool vector_unroll_body(nyr_func_t *f, int64_t body_label,
 
   size_t clone_count = 0;
   for (size_t i = begin; i < update_idx; ++i)
-    if (f->data[i].op != NYIR_LABEL && f->data[i].op != NYIR_NOP)
+    if (f->data[i].op != NYIR_LABEL && f->data[i].op != NYIR_NOP &&
+        !(vector_iv_phi >= 0 && f->data[i].dst == vector_iv_update))
       ++clone_count;
-  if (clone_count > SIZE_MAX - 2 ||
-      (size_t)(factor - 1) > SIZE_MAX / (clone_count + 2)) {
+  size_t chunk_setup = vector_iv_phi >= 0 ? 4u : 2u;
+  if (clone_count > SIZE_MAX - chunk_setup ||
+      (size_t)(factor - 1) > SIZE_MAX / (clone_count + chunk_setup)) {
     nyr_cfg_free(&cfg);
     return false;
   }
-  size_t per_chunk = clone_count + 2;
+  size_t per_chunk = clone_count + chunk_setup;
   size_t total_insert = (size_t)(factor - 1) * per_chunk;
   if (!nir_ensure_inst_space(f, total_insert)) {
     nyr_cfg_free(&cfg);
@@ -2760,6 +2763,46 @@ static bool vector_unroll_body(nyr_func_t *f, int64_t body_label,
     free(defs);
     nyr_cfg_free(&cfg);
     return false;
+  }
+  size_t vector_step_const_pc = SIZE_MAX;
+  int64_t vector_step_scaled = 0;
+  if (vector_iv_phi >= 0) {
+    if (vector_iv_phi >= original_value_count || vector_iv_update < 0 ||
+        vector_iv_update >= f->next_value ||
+        defs[vector_iv_update] < 0) {
+      free(clones);
+      free(remap);
+      free(defs);
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+    const nyr_inst_t *iv_update = &f->data[(size_t)defs[vector_iv_update]];
+    int step_vec = iv_update->op == NYIR_VEC8_ADD_I64 ? iv_update->b : -1;
+    int set1_pc = step_vec >= 0 && step_vec < f->next_value ? defs[step_vec] : -1;
+    int step_scalar = set1_pc >= 0 && f->data[(size_t)set1_pc].op == NYIR_VEC8_SET1_I64
+                          ? f->data[(size_t)set1_pc].a
+                          : -1;
+    int step_pc = step_scalar >= 0 && step_scalar < f->next_value
+                      ? defs[step_scalar]
+                      : -1;
+    if (step_pc < 0 || f->data[(size_t)step_pc].op != NYIR_CONST_I64 ||
+        (size_t)step_pc >= update_idx) {
+      free(clones);
+      free(remap);
+      free(defs);
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+    ny_i128 scaled = (ny_i128)f->data[(size_t)step_pc].imm * factor;
+    if (scaled < INT64_MIN || scaled > INT64_MAX) {
+      free(clones);
+      free(remap);
+      free(defs);
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+    vector_step_const_pc = (size_t)step_pc;
+    vector_step_scaled = (int64_t)scaled;
   }
   size_t out = 0;
   int previous_reduction = reduction_update_dst;
@@ -2807,10 +2850,26 @@ static bool vector_unroll_body(nyr_func_t *f, int64_t body_label,
     clones[out].effects = nyr_inst_effects(&clones[out]);
     ++out;
     remap[iv] = chunk_iv;
+    if (vector_iv_phi >= 0) {
+      int vector_offset = f->next_value++;
+      int chunk_vector_iv = f->next_value++;
+      clones[out] = lv_make_inst(NYIR_VEC8_SET1_I64, vector_offset, offset_v,
+                                 -1, -1, 0, NYIR_CMP_EQ,
+                                 NYIR_SCALAR_UNKNOWN);
+      clones[out].effects = nyr_inst_effects(&clones[out]);
+      ++out;
+      clones[out] = lv_make_inst(NYIR_VEC8_ADD_I64, chunk_vector_iv,
+                                 vector_iv_phi, vector_offset, -1, 0,
+                                 NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+      clones[out].effects = nyr_inst_effects(&clones[out]);
+      ++out;
+      remap[vector_iv_phi] = chunk_vector_iv;
+    }
 
     for (size_t i = begin; i < update_idx; ++i) {
       nyr_inst_t in = f->data[i];
-      if (in.op == NYIR_LABEL || in.op == NYIR_NOP)
+      if (in.op == NYIR_LABEL || in.op == NYIR_NOP ||
+          (vector_iv_phi >= 0 && in.dst == vector_iv_update))
         continue;
       if (in.dst >= 0) {
         if (in.dst >= original_value_count) {
@@ -2903,6 +2962,8 @@ static bool vector_unroll_body(nyr_func_t *f, int64_t body_label,
       return false;
     }
   }
+  if (vector_step_const_pc != SIZE_MAX)
+    f->data[vector_step_const_pc].imm = vector_step_scaled;
   memmove(&f->data[update_idx + total_insert], &f->data[update_idx],
           (f->len - update_idx) * sizeof(*f->data));
   memcpy(&f->data[update_idx], clones, total_insert * sizeof(*clones));
@@ -4766,7 +4827,14 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       has_i64_mul = true;
 
     if (!bad && is_f64) {
-      if (is_i64 && (!converts_lanes || has_integer_memory)) {
+      /*
+       * Read-only integer streams can feed signed i64-to-f64 conversions:
+       * both vector representations have four lanes on this target.
+       */
+      if (is_i64 &&
+          (!converts_lanes || (has_integer_memory &&
+                               (!read_only_loop ||
+                                !supports_vec8_i64_broadcast)))) {
         bad = true;
         reject_reason = "mixed i64/f64 vector body with incompatible lanes";
         reject_pc = head_idx;
@@ -5263,9 +5331,11 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     int vector_unroll_factor = 1;
     bool vector_accumulator = false;
     bool unroll_reduction = !vector_accumulator_safe && !is_var_trip &&
-                            reduction_phi_dst >= 0 && !reduction_f64 &&
+                            reduction_phi_dst >= 0 &&
                             reduction_kind == VEC_RED_ADD &&
-                            extra_phi_count == 0 && !need_iv_vec &&
+                            extra_phi_count == 0 &&
+                            (!need_iv_vec ||
+                             fixed_trip % (int64_t)(2 * vf) == 0) &&
                             reduction_update_idx < update_idx &&
                             fixed_trip >= (int64_t)(4 * vf);
     bool unroll_fixed_body = !is_var_trip && fixed_trip >= (int64_t)(2 * vf) &&
@@ -5298,10 +5368,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
          * The scalar-tail bound rounds by a bit mask, so vector_step must
          * remain a power of two.
          */
+        /* Variable-trip loops keep two chunks to limit register pressure. */
         uint64_t factor = 2;
-        if (unroll_var_body && vf >= 4 && vec_ops <= 2 &&
-            body_inst_count <= 24)
-          factor = 4;
         /*
          * A short fixed-trip body (one 32-lane matrix row, say) unrolls
          * completely, as LLVM does: with displacement-folded addresses
@@ -5525,12 +5593,12 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                                   NULL))
           sar_logical[i - head_idx] = true;
         if (mul_kind && orig->op == NYIR_MUL_I64) {
-          if (lv_value_is_u32(f, defs, orig->a, 0) &&
-              lv_value_is_u32(f, defs, orig->b, 0))
-            mul_kind[i - head_idx] = 1;
-          else if (lv_value_is_i32(f, defs, orig->a, 0) &&
-                   lv_value_is_i32(f, defs, orig->b, 0))
+          if (lv_value_is_i32(f, defs, orig->a, 0) &&
+              lv_value_is_i32(f, defs, orig->b, 0))
             mul_kind[i - head_idx] = 2;
+          else if (lv_value_is_u32(f, defs, orig->a, 0) &&
+                   lv_value_is_u32(f, defs, orig->b, 0))
+            mul_kind[i - head_idx] = 1;
           else {
             /*
              * Range facts on the definition do not always include the
@@ -5539,18 +5607,19 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
              */
             nyr_range_t a = {0}, b = {0};
             int64_t trip = !is_var_trip && !init_unknown ? fixed_trip : 0;
-            if (value_range_under_guards(f, defs, &cfg, i, orig->a, iv, init,
-                                         trip, 0, &a) &&
-                value_range_under_guards(f, defs, &cfg, i, orig->b, iv, init,
-                                         trip, 0, &b) &&
+            bool have_a = value_range_under_guards(
+                f, defs, &cfg, i, orig->a, iv, init, trip, 0, &a);
+            bool have_b = value_range_under_guards(
+                f, defs, &cfg, i, orig->b, iv, init, trip, 0, &b);
+            if (have_a && have_b &&
                 a.has_min && a.has_max && b.has_min && b.has_max) {
-              if (a.min >= 0 && b.min >= 0 &&
-                  (uint64_t)a.max <= UINT32_MAX &&
-                  (uint64_t)b.max <= UINT32_MAX)
-                mul_kind[i - head_idx] = 1;
-              else if (a.min >= INT32_MIN && a.max <= INT32_MAX &&
-                       b.min >= INT32_MIN && b.max <= INT32_MAX)
+              if (a.min >= INT32_MIN && a.max <= INT32_MAX &&
+                  b.min >= INT32_MIN && b.max <= INT32_MAX)
                 mul_kind[i - head_idx] = 2;
+              else if (a.min >= 0 && b.min >= 0 &&
+                       (uint64_t)a.max <= UINT32_MAX &&
+                       (uint64_t)b.max <= UINT32_MAX)
+                mul_kind[i - head_idx] = 1;
             }
           }
         }
@@ -5663,7 +5732,9 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       if (in->op == NYIR_BOUNDS_CHECK) {
         nyr_inst_discard(in);
       } else if (in->op == NYIR_LOAD_I64) {
-        in->op = vload_op;
+        in->op = is_f64 && in->scalar_class != NYIR_SCALAR_F64
+                     ? NYIR_VEC8_LOAD_I64
+                     : vload_op;
         in->effects = nyr_inst_effects(in);
         nyr_clear_derived_facts(in);
       } else if (in->op == NYIR_COPY) {
@@ -6065,6 +6136,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
               vector_accumulator ? vector_acc_phi : reduction_phi_dst,
               vector_accumulator ? vector_acc_update : reduction_update_value,
               vector_accumulator ? &vector_acc_update : NULL,
+              need_iv_vec ? iv_vec_phi : -1,
+              need_iv_vec ? iv_vec_next : -1,
               &vector_clone_count)) {
         if (nyr_vector_trace_enabled())
           ny_trace_line("VECTORIZE",

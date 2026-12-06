@@ -48,15 +48,25 @@ static void build_heap_offset_read(nyr_func_t *f, bool dynamic_offset) {
   nyr_opt_begin(f);
   int one = nyr_opt_const(f, 1);
   int zero = nyr_opt_const(f, 0);
+  int width = nyr_opt_const(f, 8);
+  int source = nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_CALL,
+                                           .dst = -1,
+                                           .a = one,
+                                           .b = width,
+                                           .c = -1,
+                                           .d = -1,
+                                           .e = -1,
+                                           .f = -1,
+                                           .symbol = "rt_tbuf_new_raw"});
   int heap = nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_CALL,
                                          .dst = -1,
-                                         .a = -1,
+                                         .a = source,
                                          .b = -1,
                                          .c = -1,
                                          .d = -1,
                                          .e = -1,
                                          .f = -1,
-                                         .symbol = "rt_malloc_raw"});
+                                         .symbol = "rt_tbuf_clone_raw"});
   nyr_opt_br(f, 30);
 
   nyr_opt_label(f, 30);

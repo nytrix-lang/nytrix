@@ -1,9 +1,11 @@
 ;; Keywords: net socket tcp udp os
 ;; Net Socket for Nytrix
+;; Transport owns descriptors, deadlines, address racing, and partial-I/O loops.
+;; Protocol parsers keep their state in bounded byte buffers and do not own sockets.
 ;; References:
 ;; - core.os.net
 ;; - core.os
-module core.os.net.socket(htons, ipv4_parse, ipv4_format, gethostbyname, _make_sockaddr, socket_connect, socket_bind, socket_bound_port, socket_accept, socket_accept_info, read_socket, write_socket, socket_connect_async, socket_accept_async, read_socket_async, write_socket_part_async, write_socket_all_async, read_socket_until_async, socket_set_timeout_ms, socket_set_recv_timeout_ms, socket_set_send_timeout_ms, read_socket_exact, write_socket_part, write_socket_all, write_socket_line, read_socket_until, close_socket)
+module core.os.net.socket(htons, ipv4_parse, ipv4_format, ipv6_parse, gethostbyname, _make_sockaddr, socket_connect, socket_bind, socket_bound_port, socket_accept, socket_accept_info, read_socket, write_socket, socket_connect_async, socket_accept_async, read_socket_async, write_socket_part_async, write_socket_all_async, read_socket_until_async, socket_set_timeout_ms, socket_set_recv_timeout_ms, socket_set_send_timeout_ms, read_socket_exact, write_socket_part, write_socket_all, write_socket_line, read_socket_until, close_socket, write_socket_bytes, socket_set_nonblocking, socket_set_nodelay, socket_so_error, socket_poll_fds, socket_connect_ip, socket_connect_happy, tcp_connect_host, udp_socket, udp_sendto, udp_recvfrom, udp_recvfrom_info)
 use core
 use core.str
 use core.reflect
@@ -12,6 +14,7 @@ use core.os.sys
 use core.os.path
 use core.os.path as ospath
 use core.mem as mem
+use core.os.clock as sysclock
 
 #windows {
    #link "ws2_32.lib"
@@ -529,6 +532,19 @@ fn write_socket_part_async(int fd, any data, any off, any size=-1) any {
    __async_write_socket_part(fd, data, off, count)
 }
 
+fn write_socket_bytes(int fd, any data) int {
+   "Write a str or native bytes buffer completely; DNS/TLS framing needs bytes."
+   if !(is_str(data) || is_bytes(data)) { return -1 }
+   mut off = 0
+   def n = data.len
+   while off < n {
+      def w = _c_send(fd, ptr_add(data, off), n - off, 0)
+      if w <= 0 { return off == 0 ? -1 : off }
+      off += w
+   }
+   off
+}
+
 fn write_socket_all(int fd, any data) int {
    "Writes all bytes in `data` unless the peer closes or send fails. Returns bytes written, or -1."
    if !is_str(data) { return -1 }
@@ -585,6 +601,497 @@ fn read_socket_until_async(int fd, any needle, any max_bytes=65536) any {
 fn close_socket(int fd) int {
    "Closes a socket file descriptor."
    return _net_close(fd)
+}
+
+;; ---------------------------------------------------------------------------
+;; M1: IPv6 literals, non-blocking connect, poll, TCP_NODELAY, UDP.
+;; References:
+;; - RFC 4291 §2.2 (IPv6 text representation)
+;; - RFC 8305 (Happy Eyeballs v2: interleave, 250 ms stagger, close losers)
+;; - RFC 1122 §4.2.2.15 (TCP_NODELAY trade-off; enabled for handshakes)
+;; ---------------------------------------------------------------------------
+def SOCK_DGRAM = 2
+def IPPROTO_TCP = 6
+def TCP_NODELAY = 1
+def POLLIN = 1
+def POLLOUT = 4
+#if windows {
+   def AF_INET6 = 23
+   def SO_ERROR = 0x1007
+   def FIONBIO = 0x8004667e
+   def _EINPROGRESS = 10036
+   def _EWOULDBLOCK = 10035
+   def _POLL_STRIDE = 16
+} #else {
+   #if macos {
+      def AF_INET6 = 30
+      def SO_ERROR = 0x1007
+      def _O_NONBLOCK = 4
+      def _EINPROGRESS = 36
+   } #else {
+      def AF_INET6 = 10
+      def SO_ERROR = 4
+      def _O_NONBLOCK = 0x800
+      def _EINPROGRESS = 115
+   } #endif
+   def _EWOULDBLOCK = 11
+   def _POLL_STRIDE = 8
+} #endif
+#windows {
+   extern "" {
+      fn _c_poll(ptr fds, u32 nfds, i32 timeout) i32 as "WSAPoll"
+      fn _c_getsockopt(i64 fd, i32 level, i32 optname, ptr optval, ptr optlen) i32 as "getsockopt"
+      fn _c_ioctlsocket(i64 fd, i32 cmd, ptr arg) i32 as "ioctlsocket"
+   }
+} #else {
+   extern "" {
+      fn _c_poll(ptr fds, u64 nfds, i32 timeout) i32 as "poll"
+      fn _c_getsockopt(i32 fd, i32 level, i32 optname, ptr optval, ptr optlen) i32 as "getsockopt"
+      fn _c_fcntl(i32 fd, i32 cmd, i32 arg) i32 as "fcntl"
+   }
+} #endif
+
+fn ipv6_parse(str s) list {
+   "Parse RFC 4291 hex-group IPv6(with '::'), returning 16 bytes or [] on error."
+   if !is_str(s) || s.len < 2 { return [] }
+   mut head = s
+   mut tail = ""
+   def dc = find(s, "::")
+   def has_dc = dc >= 0
+   if has_dc {
+      head = slice(s, 0, dc, 1)
+      tail = slice(s, dc + 2, s.len, 1)
+   }
+   mut hs = []
+   mut ts = []
+   if head.len > 0 { hs = split(head, ":") }
+   if tail.len > 0 { ts = split(tail, ":") }
+   if !has_dc && hs.len != 8 { return [] }
+   if has_dc && hs.len + ts.len > 7 { return [] }
+   mut groups = []
+   mut i = 0
+   while i < hs.len {
+      def g = _ipv6_group(to_str(hs.get(i)))
+      if g < 0 { return [] }
+      groups = groups.append(g)
+      i += 1
+   }
+   if has_dc {
+      mut z = 8 - hs.len - ts.len
+      while z > 0 { groups = groups.append(0)  z -= 1 }
+   }
+   i = 0
+   while i < ts.len {
+      def g2 = _ipv6_group(to_str(ts.get(i)))
+      if g2 < 0 { return [] }
+      groups = groups.append(g2)
+      i += 1
+   }
+   if groups.len != 8 { return [] }
+   mut out = []
+   i = 0
+   while i < 8 {
+      def v = int(groups.get(i))
+      out = out.append((v >> 8) & 255)
+      out = out.append(v & 255)
+      i += 1
+   }
+   out
+}
+
+fn _ipv6_group(str g) int {
+   if g.len == 0 || g.len > 4 { return -1 }
+   mut v = 0
+   mut i = 0
+   while i < g.len {
+      def c = load8(g, i) & 255
+      mut d = -1
+      if c >= 48 && c <= 57 { d = c - 48 }
+      elif c >= 97 && c <= 102 { d = c - 87 }
+      elif c >= 65 && c <= 70 { d = c - 55 }
+      if d < 0 { return -1 }
+      v = (v << 4) | d
+      i += 1
+   }
+   v
+}
+
+fn _make_sockaddr6(list addr16, int port) any {
+   if addr16.len != 16 { return 0 }
+   def sa = malloc(28)
+   if sa == 0 { return 0 }
+   #if macos {
+      store8(sa, 28, 0)
+      store8(sa, AF_INET6, 1)
+   } #else {
+      store16(sa, AF_INET6, 0)
+   } #endif
+   store16(sa, htons(port), 2)
+   store32(sa, 0, 4)
+   mut i = 0
+   while i < 16 {
+      store8(sa, int(addr16.get(i)) & 255, 8 + i)
+      i += 1
+   }
+   store32(sa, 0, 24)
+   sa
+}
+
+fn socket_set_nonblocking(int fd, bool on) int {
+   if fd < 0 { return -1 }
+   #windows {
+      mut cleanup = [0]
+      defer { if cleanup[0] { free(cleanup[0]) } }
+      def arg = malloc(4)
+      if arg == 0 { return -1 }
+      cleanup[0] = arg
+      store32(arg, on ? 1 : 0, 0)
+      return _c_ioctlsocket(fd, FIONBIO, arg)
+   } #else {
+      def flags = _c_fcntl(fd, 3, 0) ;; F_GETFL
+      if flags < 0 { return -1 }
+      def next = on ? (flags | _O_NONBLOCK) : (flags & (0xffffffff ^ _O_NONBLOCK))
+      _c_fcntl(fd, 4, next) ;; F_SETFL
+   } #endif
+}
+
+fn socket_set_nodelay(int fd) int {
+   if fd < 0 { return -1 }
+   mut cleanup = [0]
+   defer { if cleanup[0] { free(cleanup[0]) } }
+   def opt = malloc(4)
+   if opt == 0 { return -1 }
+   cleanup[0] = opt
+   store32(opt, 1, 0)
+   _c_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, opt, 4)
+}
+
+fn socket_so_error(int fd) int {
+   if fd < 0 { return -1 }
+   mut cleanup = [0, 0]
+   defer {
+      if cleanup[0] { free(cleanup[0]) }
+      if cleanup[1] { free(cleanup[1]) }
+   }
+   def val = malloc(4)
+   def len = malloc(4)
+   if val == 0 || len == 0 { return -1 }
+   cleanup[0] = val
+   cleanup[1] = len
+   store32(val, 0, 0)
+   store32(len, 4, 0)
+   if _c_getsockopt(fd, SOL_SOCKET, SO_ERROR, val, len) < 0 { return -1 }
+   load32(val, 0)
+}
+
+fn socket_poll_fds(list fds, int events, int timeout_ms) list {
+   "Wait on up to four descriptors; returns the indexes whose revents is non-zero."
+   def n = fds.len
+   if n <= 0 || n > 4 { return [] }
+   mut cleanup = [0]
+   defer { if cleanup[0] { free(cleanup[0]) } }
+   def buf = malloc(n * _POLL_STRIDE)
+   if buf == 0 { return [] }
+   cleanup[0] = buf
+   mut i = 0
+   while i < n {
+      #windows {
+         store64(buf, int(fds.get(i)), i * _POLL_STRIDE)
+         store16(buf, events, i * _POLL_STRIDE + 8)
+         store16(buf, 0, i * _POLL_STRIDE + 10)
+      } #else {
+         store32(buf, int(fds.get(i)), i * _POLL_STRIDE)
+         store16(buf, events, i * _POLL_STRIDE + 4)
+         store16(buf, 0, i * _POLL_STRIDE + 6)
+      } #endif
+      i += 1
+   }
+   def rc = _c_poll(buf, n, timeout_ms)
+   mut ready = []
+   if rc > 0 {
+      i = 0
+      while i < n {
+         mut rev = 0
+         #windows {
+            rev = load16(buf, i * _POLL_STRIDE + 10)
+         } #else {
+            rev = load16(buf, i * _POLL_STRIDE + 6)
+         } #endif
+         if rev != 0 { ready = ready.append(i) }
+         i += 1
+      }
+   }
+   ready
+}
+
+fn _connect_start(str ip, int port) int {
+   "Start a non-blocking TCP connect; returns the fd even while EINPROGRESS."
+   if !is_str(ip) || ip.len == 0 { return -1 }
+   mut fd = -1
+   mut sa = 0
+   mut salen = 16
+   if find(ip, ":") >= 0 {
+      def a6 = ipv6_parse(ip)
+      if a6.len != 16 { return -1 }
+      fd = _net_socket(AF_INET6, SOCK_STREAM, 0)
+      if fd < 0 { return -1 }
+      sa = _make_sockaddr6(a6, port)
+      salen = 28
+   } else {
+      def nip = ipv4_parse(ip)
+      if nip == 0 { return -1 }
+      fd = _net_socket(AF_INET, SOCK_STREAM, 0)
+      if fd < 0 { return -1 }
+      sa = _make_sockaddr(nip, port)
+   }
+   if sa == 0 {
+      _net_close(fd)
+      return -1
+   }
+   socket_set_nonblocking(fd, true)
+   socket_set_nodelay(fd)
+   def rc = _c_connect(fd, sa, salen)
+   free(sa)
+   if rc < 0 {
+      def e = __errno()
+      if e != _EINPROGRESS && e != _EWOULDBLOCK {
+         _net_close(fd)
+         return -1
+      }
+   }
+   fd
+}
+
+fn _wait_connect(int fd, int timeout_ms) int {
+   if fd < 0 { return -1 }
+   def ready = socket_poll_fds([fd], POLLOUT, timeout_ms)
+   if ready.len == 0 {
+      _net_close(fd)
+      return -1
+   }
+   def err = socket_so_error(fd)
+   if err != 0 {
+      _net_close(fd)
+      return -1
+   }
+   if socket_set_nonblocking(fd,false)<0 {
+      _net_close(fd)
+      return -1
+   }
+   fd
+}
+
+fn socket_connect_ip(str ip, int port, int timeout_ms=5000) int {
+   "Blocking-with-deadline connect to a literal IPv4/IPv6 address."
+   _wait_connect(_connect_start(ip, port), timeout_ms)
+}
+
+fn _fd_list(list fds, list slots) list {
+   mut out = []
+   mut i = 0
+   while i < slots.len {
+      out = out.append(int(fds.get(int(slots.get(i)))))
+      i += 1
+   }
+   out
+}
+
+fn socket_connect_happy(list ips, int port, int timeout_ms=5000) int {
+   "RFC 8305 §3: interleave address families, 250 ms stagger, at most 4 in flight."
+   mut v6 = []
+   mut v4 = []
+   mut i = 0
+   while i < ips.len {
+      def ip = to_str(ips.get(i))
+      if find(ip, ":") >= 0 { v6 = v6.append(ip) } else { v4 = v4.append(ip) }
+      i += 1
+   }
+   mut ordered = []
+   i = 0
+   while i < v6.len || i < v4.len {
+      if i < v6.len { ordered = ordered.append(v6.get(i)) }
+      if i < v4.len { ordered = ordered.append(v4.get(i)) }
+      i += 1
+   }
+   if ordered.len == 0 { return -1 }
+   def deadline = sysclock.monotonic_ns() + timeout_ms * 1000000
+   mut fds = [-1, -1, -1, -1]
+   mut next = 0
+   mut next_at = sysclock.monotonic_ns()
+   mut winner = -1
+   while winner < 0 {
+      def now = sysclock.monotonic_ns()
+      if now >= deadline { break }
+      if next < ordered.len && now >= next_at {
+         mut slot = -1
+         mut k = 0
+         while k < 4 {
+            if int(fds.get(k)) < 0 && slot < 0 { slot = k }
+            k += 1
+         }
+         if slot >= 0 {
+            def fd = _connect_start(to_str(ordered.get(next)), port)
+            if fd >= 0 { fds[slot] = fd }
+            next += 1
+            next_at = now + 250000000
+         }
+      }
+      mut slots = []
+      mut k2 = 0
+      while k2 < 4 {
+         if int(fds.get(k2)) >= 0 { slots = slots.append(k2) }
+         k2 += 1
+      }
+      if slots.len == 0 {
+         if next >= ordered.len { break }
+         next_at = now
+         continue
+      }
+      mut wait_ms = 250
+      def left = (deadline - now) / 1000000
+      if left < wait_ms { wait_ms = int(left) }
+      if wait_ms < 0 { wait_ms = 0 }
+      def ready = socket_poll_fds(_fd_list(fds, slots), POLLOUT, wait_ms)
+      mut r = 0
+      while r < ready.len {
+         def slot2 = int(slots.get(int(ready.get(r))))
+         def fd2 = int(fds.get(slot2))
+         if socket_so_error(fd2) == 0 {
+            winner = fd2
+            fds[slot2] = -1
+         } else {
+            _net_close(fd2)
+            fds[slot2] = -1
+            next_at = sysclock.monotonic_ns()
+         }
+         r += 1
+      }
+   }
+   ;; RFC 8305: unconditional close of every losing descriptor.
+   mut z = 0
+   while z < 4 {
+      if int(fds.get(z)) >= 0 {
+         _net_close(int(fds.get(z)))
+         fds[z] = -1
+      }
+      z += 1
+   }
+   if winner>=0 && socket_set_nonblocking(winner,false)<0 {
+      _net_close(winner)
+      winner=-1
+   }
+   winner
+}
+
+fn tcp_connect_host(str host, int port, int timeout_ms=5000) int {
+   "Connect by literal address only; name resolution belongs to dns.ny."
+   if !is_str(host) || host.len == 0 { return -1 }
+   if find(host, ":") >= 0 || ipv4_parse(host) != 0 {
+      return socket_connect_ip(host, port, timeout_ms)
+   }
+   #windows {
+      def ip = gethostbyname(host)
+      if ip == 0 { return -1 }
+      return socket_connect_ip(ipv4_format(ip), port, timeout_ms)
+   } #else {
+      def ip = gethostbyname(host)
+      if ip == 0 { return -1 }
+      socket_connect_ip(ipv4_format(ip), port, timeout_ms)
+   } #endif
+}
+
+fn udp_socket() int {
+   _net_socket(AF_INET, SOCK_DGRAM, 0)
+}
+
+fn _udp_wait_readable(int fd,int timeout_ms) bool {
+   if fd<0||timeout_ms<0 { return false }
+   def deadline=sysclock.monotonic_ns()+timeout_ms*1000000
+   mut first=true
+   while first||sysclock.monotonic_ns()<deadline {
+      first=false
+      mut left=int((deadline-sysclock.monotonic_ns())/1000000)
+      if left<0 { left=0 }
+      def ready=socket_poll_fds([fd],POLLIN,left)
+      if ready.len>0 { return true }
+      if left==0 { return false }
+   }
+   false
+}
+
+fn udp_sendto(int fd, str ip, int port, any data) int {
+   if fd < 0 || !is_str(ip) { return -1 }
+   def nip = ipv4_parse(ip)
+   if nip == 0 { return -1 }
+   def sa = _make_sockaddr(nip, port)
+   if sa == 0 { return -1 }
+   mut cleanup = [sa]
+   defer { if cleanup[0] { free(cleanup[0]) } }
+   def rc = _c_sendto(fd, data, data.len, 0, sa, 16)
+   cleanup[0] = 0
+   rc
+}
+
+fn udp_recvfrom(int fd, int max_len, int timeout_ms) str {
+   "Wait for a datagram and return its payload; empty string on timeout."
+   if fd < 0 || max_len <= 0 { return "" }
+   if max_len > 65535 { max_len = 65535 }
+   if !_udp_wait_readable(fd,timeout_ms) { return "" }
+   mut cleanup = [0, 0, 0]
+   defer {
+      if cleanup[0] { free(cleanup[0]) }
+      if cleanup[1] { free(cleanup[1]) }
+      if cleanup[2] { free(cleanup[2]) }
+   }
+   def buf = malloc(max_len + 1)
+   def addr = malloc(16)
+   def alen = malloc(4)
+   if buf == 0 || addr == 0 || alen == 0 { return "" }
+   cleanup[0] = buf
+   cleanup[1] = addr
+   cleanup[2] = alen
+   store32(alen, 16, 0)
+   def n = _c_recvfrom(fd, buf, max_len, 0, addr, alen)
+   if n <= 0 { return "" }
+   store8(buf, 0, n)
+   def out = init_str(buf, n)
+   cleanup[0] = 0
+   out
+}
+
+fn udp_recvfrom_info(int fd, int max_len, int timeout_ms) dict {
+   "Receive one IPv4 datagram with source address and port for transfer-ID validation."
+   if fd < 0 || max_len <= 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }
+   if max_len > 65535 { max_len = 65535 }
+   if !_udp_wait_readable(fd,timeout_ms) { return {"ok": false, "data": "", "ip": "", "port": 0} }
+   mut cleanup = [0, 0, 0]
+   defer {
+      if cleanup[0] { free(cleanup[0]) }
+      if cleanup[1] { free(cleanup[1]) }
+      if cleanup[2] { free(cleanup[2]) }
+   }
+   def buf = malloc(max_len + 1)
+   def addr = malloc(16)
+   def alen = malloc(4)
+   if buf == 0 || addr == 0 || alen == 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }
+   cleanup[0] = buf
+   cleanup[1] = addr
+   cleanup[2] = alen
+   store32(alen, 16, 0)
+   def n = _c_recvfrom(fd, buf, max_len, 0, addr, alen)
+   if n <= 0 { return {"ok": false, "data": "", "ip": "", "port": 0} }
+   store8(buf, 0, n)
+   def data = init_str(buf, n)
+   cleanup[0] = 0
+   mut ip = ""
+   mut i = 0
+   while i < 4 {
+      if i > 0 { ip = ip + "." }
+      ip = ip + to_str(load8(addr, 4 + i) & 255)
+      i += 1
+   }
+   def port = ((load8(addr, 2) & 255) << 8) | (load8(addr, 3) & 255)
+   {"ok": true, "data": data, "ip": ip, "port": port}
 }
 
 #main {

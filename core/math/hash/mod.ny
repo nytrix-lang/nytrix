@@ -3,7 +3,7 @@
 ;; References:
 ;; - https://www.rfc-editor.org/rfc/rfc1321
 ;; - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
-module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, sha512_into, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
+module core.math.hash(crc32, adler32, fnv1a, xxh32, sha1, md5, md5_bytes, md5_into, sha256, sha256_into, sha512, sha512_into, sha512_bytes, sha384, sha384_bytes, sha384_hex, sha384_into, sha384_hmac, digest_mem, ripemd160_bytes, ripemd160_hex, sha3_256, sha3_512, blake2s, sha256_hex, sha256_bytes, sha256_hmac, sha256_hmac_bytes, pbkdf2_sha256, md5_hmac, md4_bytes, md4_hex, ntlm_hash, dcc_hash, dcc2_hash, native_available, native_backend_name, native_last_error, md5_padding, sha1_padding, sha256_padding, birthday, rainbow, length_extension, hash_dict_crack, hash_brute_crack)
 use core
 use core.mem (zalloc, zalloc_size, malloc, free, memcpy, __copy_mem)
 use core.math.bin (
@@ -227,9 +227,11 @@ def _SHA512_KHI = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 15
 def _SHA512_KLO = [3609767458, 602891725, 3964484399, 2173295548, 4081628472, 3053834265, 2937671579, 3664609560, 2734883394, 1164996542, 1323610764, 3590304994, 4068182383, 991336113, 633803317, 3479774868, 2666613458, 944711139, 2341262773, 2007800933, 1495990901, 1856431235, 3175218132, 2198950837, 3999719339, 766784016, 2566594879, 3203337956, 1034457026, 2466948901, 3758326383, 168717936, 1188179964, 1546045734, 1522805485, 2643833823, 2343527390, 1014477480, 1206759142, 344077627, 1290863460, 3158454273, 3505952657, 106217008, 3606008344, 1432725776, 1467031594, 851169720, 3100823752, 1363258195, 3750685593, 3785050280, 3318307427, 3812723403, 2003034995, 3602036899, 1575990012, 1125592928, 2716904306, 442776044, 593698344, 3733110249, 2999351573, 3815920427, 3928383900, 566280711, 3454069534, 4000239992, 1914138554, 2731055270, 3203993006, 320620315, 587496836, 1086792851, 365543100, 2618297676, 3409855158, 4234509866, 987167468, 1246189591]
 def _SHA512_IHI = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
 def _SHA512_ILO = [4089235720, 2227873595, 4271175723, 1595750129, 2917565137, 725511199, 4215389547, 327033209]
+def _SHA384_IHI = [0xcbbb9d5d, 0x629a292a, 0x9159015a, 0x152fecd8, 0x67332667, 0x8eb44a87, 0xdb0c2e0d, 0x47b5481d]
+def _SHA384_ILO = [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4]
 mut _sha512_k_mem = 0
 
-fn _sha512_ktab() int {
+fn _sha512_ktab() any {
    if _sha512_k_mem { return _sha512_k_mem }
    def t = malloc(640)
    mut i = 0
@@ -243,6 +245,10 @@ fn _sha512_ktab() int {
 }
 
 fn _sha512_core(ptr data, int n, ptr out_mem) bool {
+   _sha512_core_iv(data, n, out_mem, _SHA512_IHI, _SHA512_ILO)
+}
+
+fn _sha512_core_iv(ptr data, int n, ptr out_mem, list iv_hi, list iv_lo) bool {
    if n < 0 || (!data && n > 0) || n > 9223372036854775680 { return false }
    def size = ((n + 16) / 128 + 1) * 128
    def buf = zalloc(size)
@@ -263,8 +269,8 @@ fn _sha512_core(ptr data, int n, ptr out_mem) bool {
    }
    i = 0
    while i < 8 {
-      store32(h, int(_SHA512_IHI[i]), i * 8)
-      store32(h, int(_SHA512_ILO[i]), i * 8 + 4)
+      store32(h, int(iv_hi[i]), i * 8)
+      store32(h, int(iv_lo[i]), i * 8 + 4)
       i += 1
    }
    def ktab = _sha512_ktab()
@@ -381,6 +387,140 @@ fn _sha512_core(ptr data, int n, ptr out_mem) bool {
 }
 
 fn sha512_into(ptr data, int n, ptr out_mem) bool { _sha512_core(data, n, out_mem) }
+
+fn _sha512_bytes_hex(any msg) list {
+   def data = _hash_data_bytes(msg)
+   def buf = malloc(data.len + 1)
+   if !buf { return [] }
+   mut i = 0
+   while i < data.len {
+      store8(buf, int(data[i]), i)
+      i += 1
+   }
+   def out = _sha512_digest_ptr(buf, data.len)
+   free(buf)
+   out
+}
+
+fn sha512_bytes(any msg) list {
+   "Compute SHA-512 and return a 64-byte list."
+   _sha512_bytes_hex(msg)
+}
+
+fn _sha384_digest_ptr(ptr data, int n) list {
+   def mem = malloc(64)
+   if !mem { return [] }
+   if !_sha512_core_iv(data, n, mem, _SHA384_IHI, _SHA384_ILO) {
+      free(mem)
+      return []
+   }
+   def out = _mem_to_list(mem, 48)
+   free(mem)
+   out
+}
+
+fn sha384_bytes(any msg) list {
+   "Compute SHA-384(FIPS 180-4) and return a 48-byte list."
+   def data = _hash_data_bytes(msg)
+   def buf = malloc(data.len + 1)
+   if !buf { return [] }
+   mut i = 0
+   while i < data.len {
+      store8(buf, int(data[i]), i)
+      i += 1
+   }
+   def out = _sha384_digest_ptr(buf, data.len)
+   free(buf)
+   out
+}
+
+fn sha384_into(ptr data, int n, ptr out_mem) bool {
+   "Write the 48-byte SHA-384 digest of `n` bytes at `data` into `out_mem`."
+   if !out_mem { return false }
+   def tmp = malloc(64)
+   if !tmp { return false }
+   def done = _sha512_core_iv(data, n, tmp, _SHA384_IHI, _SHA384_ILO)
+   if done {
+      mut i = 0
+      while i < 48 {
+         store8(out_mem, load8(tmp, i), i)
+         i += 1
+      }
+   }
+   free(tmp)
+   done
+}
+
+fn sha384(any msg, int start=0, int count=0) str {
+   "Compute the SHA-384 digest in Ny; returns 96 hexadecimal characters."
+   def data = _hash_input_bytes(msg, start, count)
+   def buf = malloc(data.len + 1)
+   if !buf { return "" }
+   mut i = 0
+   while i < data.len {
+      store8(buf, int(data[i]), i)
+      i += 1
+   }
+   def out = _sha384_digest_ptr(buf, data.len)
+   free(buf)
+   bin.bytes_to_hex(out)
+}
+
+fn sha384_hex(any msg) str {
+   "Compute the SHA-384 digest and return hexadecimal text."
+   sha384(msg)
+}
+
+fn sha384_hmac(any key, any data) list {
+   "HMAC-SHA384(RFC 2104) with a 128-byte block; returns a 48-byte list."
+   def block_size = 128
+   mut key_bytes = _hash_data_bytes(key)
+   if key_bytes.len > block_size { key_bytes = sha384_bytes(key_bytes) }
+   mut padded_key = list(block_size)
+   __list_set_len(padded_key,block_size)
+   mut i = 0
+   while i < block_size {
+      if i < key_bytes.len { padded_key[i] = int(key_bytes.get(i)) & 255 }
+      i += 1
+   }
+   mut o_key_pad = list(block_size)
+   mut i_key_pad = list(block_size)
+   __list_set_len(o_key_pad,block_size)
+   __list_set_len(i_key_pad,block_size)
+   i=0
+   while i<block_size {
+      o_key_pad[i] = int(padded_key[i]) ^ 0x5c
+      i_key_pad[i] = int(padded_key[i]) ^ 0x36
+      i+=1
+   }
+   def data_bytes = _hash_data_bytes(data)
+   mut inner = list(block_size + data_bytes.len)
+   __list_set_len(inner,block_size + data_bytes.len)
+   i=0
+   while i<block_size {
+      inner[i]=i_key_pad[i]
+      i+=1
+   }
+   i = 0
+   while i < data_bytes.len {
+      inner[block_size+i] = int(data_bytes.get(i)) & 255
+      i += 1
+   }
+   def inner_hash = sha384_bytes(inner)
+   mut outer = list(block_size + inner_hash.len)
+   __list_set_len(outer,block_size + inner_hash.len)
+   i=0
+   while i<block_size {
+      outer[i]=o_key_pad[i]
+      i+=1
+   }
+   i = 0
+   while i < inner_hash.len {
+      outer[block_size+i] = int(inner_hash.get(i)) & 255
+      i += 1
+   }
+   sha384_bytes(outer)
+}
 
 fn _sha512_digest_ptr(ptr data, int n) list {
    def mem = malloc(64)

@@ -5,8 +5,9 @@
 ;; - https://eprint.iacr.org/2019/023.pdf (HNP via lattice)
 ;; References:
 ;; - core.math.public_key.ecc
-module core.math.public_key.ecc.ecdsa(ecdsa_nonce_reuse, ecdsa_recover_key_from_two_sigs, ecdsa_forge_with_known_k, ecdsa_partial_nonce_leak, ecdsa_sign, ecdsa_verify, ecdsa_private_key_from_nonce, ecdsa_nonce_from_private_key, ecdsa_hnp_parse_signature_hex, ecdsa_hnp_parse_line, ecdsa_hnp_sample_residual, ecdsa_hnp_lsb_sample, ecdsa_hnp_msb_sample, ecdsa_hnp_lsb_samples, ecdsa_hnp_msb_samples, ecdsa_hnp_lsb_line, ecdsa_hnp_msb_line, ecdsa_hnp_lsb_lines, ecdsa_hnp_msb_lines, ecdsa_hnp_residuals, ecdsa_hnp_residual_width, ecdsa_hnp_count_valid_samples, ecdsa_hnp_check_samples, ecdsa_hnp_check_lsb_lines, ecdsa_hnp_check_msb_lines, ecdsa_hnp_recover, ecdsa_recover_key_from_lsb_lines, ecdsa_recover_key_from_msb_lines, ecdsa_recover_key_from_nonce_lsb, ecdsa_recover_key_from_nonce_msb)
+module core.math.public_key.ecc.ecdsa(ecdsa_nonce_reuse, ecdsa_recover_key_from_two_sigs, ecdsa_forge_with_known_k, ecdsa_partial_nonce_leak, ecdsa_sign, ecdsa_verify, ecdsa_private_key_from_nonce, ecdsa_nonce_from_private_key, ecdsa_hnp_parse_signature_hex, ecdsa_hnp_parse_line, ecdsa_hnp_sample_residual, ecdsa_hnp_lsb_sample, ecdsa_hnp_msb_sample, ecdsa_hnp_lsb_samples, ecdsa_hnp_msb_samples, ecdsa_hnp_lsb_line, ecdsa_hnp_msb_line, ecdsa_hnp_lsb_lines, ecdsa_hnp_msb_lines, ecdsa_hnp_residuals, ecdsa_hnp_residual_width, ecdsa_hnp_count_valid_samples, ecdsa_hnp_check_samples, ecdsa_hnp_check_lsb_lines, ecdsa_hnp_check_msb_lines, ecdsa_hnp_recover, ecdsa_recover_key_from_lsb_lines, ecdsa_recover_key_from_msb_lines, ecdsa_recover_key_from_nonce_lsb, ecdsa_recover_key_from_nonce_msb, ecdsa_parse_der_signature, ecdsa_sec1_decode_point, ecdsa_verify_der, ecdsa_verify_sec1)
 use core.math.nt
+use core.math.bin (bytes_to_long)
 use core.math.public_key.ecc.ecc
 use core.math.hnp.hnp as hnp
 use core.str as str
@@ -42,11 +43,14 @@ fn ecdsa_forge_with_known_k(any m, any k, list G, any d, any a, any p, any curve
    Returns [r, s] or nil if r or s is zero."
    def R = ecc_scalar_mult(k, G, a, p)
    if R == nil { return nil }
-   def r = R[0] % curve_n
-   if r == 0 { return nil }
-   def k_inv = inverse_mod(k, curve_n)
-   def s = k_inv * ((m + r * d) % curve_n) % curve_n
-   if s == 0 { return nil }
+   def nn = Z(curve_n)
+   ;; Keep every operand a bigint: `%` on `any` values lowers to int modulo.
+   def r = mod(Z(R[0]), nn)
+   if r == Z(0) { return nil }
+   def k_inv = inverse_mod(Z(k), nn)
+   def t = mod(bigint_add(Z(m), bigint_mul(r, Z(d))), nn)
+   def s = mod(bigint_mul(k_inv, t), nn)
+   if s == Z(0) { return nil }
    [r, s]
 }
 
@@ -60,17 +64,19 @@ fn ecdsa_verify(any m, list sig, list G, any Q, any a, any p, any curve_n) bool 
    "Verify ECDSA signature [r,s] for message hash m.
    G: base point. Q: public key = d*G. a,p: curve params. curve_n: order.
    Returns true if valid, false otherwise."
-   def r, s = sig[0], sig[1]
-   if r <= 0 || r >= curve_n { return false }
-   if s <= 0 || s >= curve_n { return false }
-   def s_inv = inverse_mod(s, curve_n)
-   def u1 = m * s_inv % curve_n
-   def u2 = r * s_inv % curve_n
+   def rr = Z(sig[0])
+   def ss = Z(sig[1])
+   def nn = Z(curve_n)
+   if rr <= Z(0) || rr >= nn { return false }
+   if ss <= Z(0) || ss >= nn { return false }
+   def s_inv = inverse_mod(ss, nn)
+   def u1 = mod(bigint_mul(Z(m), s_inv), nn)
+   def u2 = mod(bigint_mul(rr, s_inv), nn)
    def P1 = ecc_scalar_mult(u1, G, a, p)
    def P2 = ecc_scalar_mult(u2, Q, a, p)
    def R = ecc_point_add(P1, P2, a, p)
    if R == nil { return false }
-   R[0] % curve_n == r
+   mod(Z(R[0]), nn) == rr
 }
 
 fn ecdsa_private_key_from_nonce(list sig, any msg, any curve_n, any nonce) any {
@@ -415,4 +421,172 @@ fn ecdsa_recover_key_from_nonce_msb(list sig, any msg, any n, any leak, any bits
    assert(recovered == nil, "nonce reuse with distinct ks returns nil")
    assert(ecdsa_forge_with_known_k(h, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n) == sig, "forge with known k reproduces signature")
    print("✓ core.math.public_key.ecc.ecdsa self-test passed")
+}
+
+;; ---------------------------------------------------------------------------
+;; DER / SEC1 wire glue for TLS 1.3 and X.509.
+;; References:
+;; - RFC 3279 §2.2.3 (ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER })
+;; - RFC 5480 §2.2 (ECPoint ::= octet string, 0x04 or 0x02/0x03 prefixes)
+;; - SEC1 v2 §4.1 (DER), §2.3.3/§2.3.4 (uncompressed/compressed points)
+;; ---------------------------------------------------------------------------
+fn _ec_u8_at(any x, int i) int {
+   ;; load8() truncates list<int> past a short inline window; index directly.
+   if is_list(x) { return int(x[i]) & 255 }
+   load8(x, i) & 255
+}
+
+fn _ec_as_u8(any x) list {
+   mut out = []
+   if is_list(x) || is_bytes(x) || is_str(x) {
+      out = list(x.len)
+      mut i = 0
+      while i < x.len {
+         out[i] = _ec_u8_at(x, i)
+         i += 1
+      }
+   }
+   out
+}
+
+fn _ec_be_z(list b, int from, int to) bigint {
+   if from<0||to<from||to>b.len { return Z(0) }
+   def count=to-from
+   mut octets=list(count)
+   mut i=0
+   while i<count {
+      octets[i]=int(b[from+i])&255
+      i+=1
+   }
+   bytes_to_long(octets)
+}
+
+fn _ec_hash_z(any h) bigint {
+   ;; ECDSA consumes the hash as a big-endian integer; also accept raw bytes.
+   if is_list(h) || is_bytes(h) || is_str(h) {
+      def b = _ec_as_u8(h)
+      return _ec_be_z(b, 0, b.len)
+   }
+   Z(h)
+}
+
+fn _ec_curve(str name) any {
+   if name == "p256" { return ecc_curve_p256() }
+   if name == "p384" { return ecc_curve_p384() }
+   nil
+}
+
+fn _der_len(any d, int pos, int end) any {
+   "Strict DER length: short form, or 1-4 byte long form with no leading zero."
+   if pos >= end { return nil }
+   def b0 = _ec_u8_at(d, pos)
+   if b0 < 128 { return [b0, pos + 1] }
+   def n = b0 & 127
+   if n == 0 || n > 4 { return nil }
+   if pos + 1 + n > end { return nil }
+   if _ec_u8_at(d, pos + 1) == 0 { return nil }
+   mut v = 0
+   mut i = 0
+   while i < n {
+      v = v * 256 + _ec_u8_at(d, pos + 1 + i)
+      i += 1
+   }
+   if v < 128 { return nil }
+   [v, pos + 1 + n]
+}
+
+fn _der_int_at(any d, int pos, int end) any {
+   "Strict DER INTEGER: tag 02, positive, minimally encoded. Returns [value,next]."
+   if pos >= end { return nil }
+   if _ec_u8_at(d, pos) != 0x02 { return nil }
+   def lh = _der_len(d, pos + 1, end)
+   if lh == nil { return nil }
+   def ilen = int(lh[0])
+   def start = int(lh[1])
+   if ilen == 0 || start + ilen > end { return nil }
+   def first = _ec_u8_at(d, start)
+   if first >= 128 { return nil }
+   if ilen > 1 && first == 0 && _ec_u8_at(d, start + 1) < 128 { return nil }
+   mut v = Z(0)
+   mut i = 0
+   while i < ilen {
+      v = bigint_add(bigint_lshift(v, 8), Z(_ec_u8_at(d, start + i)))
+      i += 1
+   }
+   [v, start + ilen]
+}
+
+fn ecdsa_parse_der_signature(any der) list<bigint> {
+   "Parse DER SEQUENCE{INTEGER r, INTEGER s}; returns [r,s] or [] when malformed."
+   def b = _ec_as_u8(der)
+   def total = b.len
+   if total < 8 { return [] }
+   if (int(b[0]) & 255) != 0x30 { return [] }
+   def lh = _der_len(b, 1, total)
+   if lh == nil { return [] }
+   if int(lh[1]) + int(lh[0]) != total { return [] }
+   def endp = total
+   def ri = _der_int_at(b, int(lh[1]), endp)
+   if ri == nil { return [] }
+   def si = _der_int_at(b, int(ri[1]), endp)
+   if si == nil { return [] }
+   if int(si[1]) != endp { return [] }
+   def r = Z(ri[0])
+   def s = Z(si[0])
+   if r <= Z(0) || s <= Z(0) { return [] }
+   [r, s]
+}
+
+fn ecdsa_sec1_decode_point(any enc, str curve="p256") list<bigint> {
+   "Decode SEC1 0x04||x||y or 0x02/0x03||x. Returns [x,y] or [] on failure."
+   def b = _ec_as_u8(enc)
+   def prm = _ec_curve(curve)
+   if prm == nil || b.len < 1 { return [] }
+   def p = prm[0]
+   def a = prm[1]
+   def bc = prm[2]
+   def size = (bigint_bit_length(p) + 7) / 8
+   def pre = int(b[0]) & 255
+   if pre == 0x04 {
+      if b.len != 1 + 2 * size { return [] }
+      def x = _ec_be_z(b, 1, 1 + size)
+      def y = _ec_be_z(b, 1 + size, 1 + 2 * size)
+      if x >= p || y >= p { return [] }
+      if !ecc_is_on_curve([x, y], a, bc, p) { return [] }
+      return [x, y]
+   }
+   if pre == 0x02 || pre == 0x03 {
+      if b.len != 1 + size { return [] }
+      def x = _ec_be_z(b, 1, 1 + size)
+      if x >= p { return [] }
+      def rhs = mod_add(mod_add(bigint_pow(x, Z(3)), mod_mul(a, x, p), p), bc, p)
+      def y0 = tonelli_shanks(rhs, p)
+      if y0 == nil || bigint_lt(y0, Z(0)) { return [] }
+      def y = mod(y0, p)
+      mut out_y = y
+      if bigint_to_int(bigint_and(y, Z(1))) != (pre & 1) {
+         out_y = mod_sub(0, y, p)
+      }
+      if out_y == Z(0) && (pre & 1) == 1 { return [] }
+      return [x, out_y]
+   }
+   []
+}
+
+fn ecdsa_verify_der(any msg_hash, any der_sig, any point, str curve="p256") bool {
+   "Verify a DER ECDSA signature against an affine public key point."
+   def prm = _ec_curve(curve)
+   if prm == nil || point == nil { return false }
+   if point.len < 2 { return false }
+   def rs = ecdsa_parse_der_signature(der_sig)
+   if rs.len != 2 { return false }
+   def h = _ec_hash_z(msg_hash)
+   ecdsa_verify(h, [Z(rs[0]), Z(rs[1])], prm[3], [Z(point[0]), Z(point[1])], prm[1], prm[0], prm[4])
+}
+
+fn ecdsa_verify_sec1(any msg_hash, any der_sig, any sec1_point, str curve="p256") bool {
+   "Decode a SEC1 ECPoint then verify a DER ECDSA signature against it."
+   def P = ecdsa_sec1_decode_point(sec1_point, curve)
+   if P.len != 2 { return false }
+   ecdsa_verify_der(msg_hash, der_sig, P, curve)
 }

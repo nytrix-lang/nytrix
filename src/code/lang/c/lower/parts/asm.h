@@ -744,8 +744,8 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
     free(assembly);
     return false;
   }
-  if (p->function && (memmem(assembly, assembly_len, ".globl", 6) ||
-                      memmem(assembly, assembly_len, ".global", 7)))
+  if (p->function && (inline_asm_memmem(assembly, assembly_len, ".globl", 6) ||
+                      inline_asm_memmem(assembly, assembly_len, ".global", 7)))
     p->function->noinline = true;
   /* Single-register arithmetic, with no observable flags or memory output.
    * Do not intercept the existing +m arithmetic forms. */
@@ -1778,10 +1778,10 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
 
   if (!asm_goto &&
-      memmem(assembly, assembly_len, "pushq $1f", sizeof("pushq $1f") - 1) &&
-      memmem(assembly, assembly_len, "iretq", sizeof("iretq") - 1) &&
-      memmem(assembly, assembly_len, "pushfq", sizeof("pushfq") - 1) &&
-      memmem(assembly, assembly_len, "mov %%ss, %0",
+      inline_asm_memmem(assembly, assembly_len, "pushq $1f", sizeof("pushq $1f") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "iretq", sizeof("iretq") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "pushfq", sizeof("pushfq") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "mov %%ss, %0",
              sizeof("mov %%ss, %0") - 1)) {
     static const char *const constraints[] = {"=&r", "+r"};
     for (size_t i = 0; i < 2; ++i) {
@@ -3280,10 +3280,10 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
 
   if (assembly_len &&
-      memmem(assembly, assembly_len, "movw %0, %%fs",
+      inline_asm_memmem(assembly, assembly_len, "movw %0, %%fs",
              sizeof("movw %0, %%fs") - 1) &&
-      memmem(assembly, assembly_len, ".long 5", sizeof(".long 5") - 1) &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".long 5", sizeof(".long 5") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1)) {
     if (!expect(p, ":") || !expect(p, ":") ||
         !inline_asm_string_sequence_is(p, "rm", &p->pos) || !expect(p, "(")) {
@@ -3417,8 +3417,8 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
         snprintf(instruction, sizeof(instruction), "movl %%k0,%%%%%s",
                  checked_segment_loads[i]);
     if (instruction_len < 0 ||
-        !memmem(assembly, assembly_len, instruction, (size_t)instruction_len) ||
-        !memmem(assembly, assembly_len, ".macro extable_type_reg",
+        !inline_asm_memmem(assembly, assembly_len, instruction, (size_t)instruction_len) ||
+        !inline_asm_memmem(assembly, assembly_len, ".macro extable_type_reg",
                 sizeof(".macro extable_type_reg") - 1))
       continue;
     if (!expect(p, ":") || !inline_asm_string_sequence_is(p, "+r", &p->pos) ||
@@ -3677,15 +3677,15 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
 
   const char *software_hweight =
-      memmem(assembly, assembly_len, "call __sw_hweight64",
+      inline_asm_memmem(assembly, assembly_len, "call __sw_hweight64",
              sizeof("call __sw_hweight64") - 1)
           ? "__sw_hweight64"
-      : memmem(assembly, assembly_len, "call __sw_hweight32",
+      : inline_asm_memmem(assembly, assembly_len, "call __sw_hweight32",
                sizeof("call __sw_hweight32") - 1)
           ? "__sw_hweight32"
           : NULL;
   if (!asm_goto && software_hweight &&
-      memmem(assembly, assembly_len, ".altinstructions",
+      inline_asm_memmem(assembly, assembly_len, ".altinstructions",
              sizeof(".altinstructions") - 1)) {
     ny_ctok_t result_name, value_name;
     if (!expect(p, ":") || !parse_named_inline_asm_operand(p, &result_name) ||
@@ -4002,7 +4002,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
     char helper[48];
     char call_symbol[112];
     const char *helper_prefix =
-        memmem(assembly, assembly_len, "call __get_user_nocheck_%c[size]",
+        inline_asm_memmem(assembly, assembly_len, "call __get_user_nocheck_%c[size]",
                sizeof("call __get_user_nocheck_%c[size]") - 1)
             ? "call __get_user_nocheck_%lld"
             : "call __get_user_%lld";
@@ -4512,7 +4512,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
                 NULL);
   }
   if (fxrstor_user_template) {
-    bool frstor_template = memmem(assembly, assembly_len, "frstor %[fx]",
+    bool frstor_template = inline_asm_memmem(assembly, assembly_len, "frstor %[fx]",
                                   sizeof("frstor %[fx]") - 1) != NULL;
     ny_ctok_t error_name, result_local_name, input_name;
     if (!expect(p, ":") || !parse_named_inline_asm_operand(p, &error_name) ||
@@ -4567,7 +4567,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
     return result >= 0 && lower_local_store(p, result_local, result);
   }
   if (fxrstor_error_template) {
-    bool frstor_template = memmem(assembly, assembly_len, "frstor %[fx]",
+    bool frstor_template = inline_asm_memmem(assembly, assembly_len, "frstor %[fx]",
                                   sizeof("frstor %[fx]") - 1) != NULL;
     ny_ctok_t error_name, input_name;
     if (!expect(p, ":") || !parse_named_inline_asm_operand(p, &error_name) ||
@@ -4628,7 +4628,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
     return lower_local_store(p, result_local, result);
   }
   if (fxrstor_extable_template) {
-    bool frstor_template = memmem(assembly, assembly_len, "frstor %[fx]",
+    bool frstor_template = inline_asm_memmem(assembly, assembly_len, "frstor %[fx]",
                                   sizeof("frstor %[fx]") - 1) != NULL;
     ny_ctok_t input_name;
     if (!expect(p, ":") || !parse_inline_asm_operand_name(p) ||
@@ -5936,9 +5936,9 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
                            {"movl %[umem],%[output]", "=r", "l", 4},
                            {"movq %[umem],%[output]", "=r", "q", 8}};
     int faultable_load_width = -1;
-    if (memmem(assembly, assembly_len, ".pushsection __ex_table",
+    if (inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
                sizeof(".pushsection __ex_table") - 1) &&
-        memmem(assembly, assembly_len, "%l2", sizeof("%l2") - 1)) {
+        inline_asm_memmem(assembly, assembly_len, "%l2", sizeof("%l2") - 1)) {
       for (size_t i = 0; i < sizeof(faultable_loads) / sizeof(*faultable_loads);
            ++i) {
         size_t instruction_len = strlen(faultable_loads[i].instruction);
@@ -6079,10 +6079,10 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
           break;
         }
       if (has_instruction &&
-          memmem(assembly, assembly_len, ".pushsection __ex_table",
+          inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
                  sizeof(".pushsection __ex_table") - 1) &&
-          memmem(assembly, assembly_len, "%l2", sizeof("%l2") - 1) &&
-          memmem(assembly, assembly_len, ".long 3", sizeof(".long 3") - 1)) {
+          inline_asm_memmem(assembly, assembly_len, "%l2", sizeof("%l2") - 1) &&
+          inline_asm_memmem(assembly, assembly_len, ".long 3", sizeof(".long 3") - 1)) {
         faultable_store_width = (int)i;
         break;
       }
@@ -6334,7 +6334,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
 
   if (!asm_goto && assembly_len &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1)) {
     static const struct {
       const char *instruction;
@@ -6999,15 +6999,15 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
   bool futex_atomic_xchg_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, "xchgl %0, %2",
+      inline_asm_memmem(assembly, assembly_len, "xchgl %0, %2",
              sizeof("xchgl %0, %2") - 1) &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1);
   bool futex_atomic_xadd_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, "xaddl %0, %2",
+      inline_asm_memmem(assembly, assembly_len, "xaddl %0, %2",
              sizeof("xaddl %0, %2") - 1) &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1);
   if ((futex_atomic_xchg_asm || futex_atomic_xadd_asm) && accept(p, ":")) {
     if (!inline_asm_string_sequence_is(p, "=r", &p->pos) || !expect(p, "("))
@@ -7079,22 +7079,22 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
   bool futex_atomic_op2_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, "movl", sizeof("movl") - 1) &&
-      memmem(assembly, assembly_len, "%2, %0", sizeof("%2, %0") - 1) &&
-      memmem(assembly, assembly_len, "%0, %3", sizeof("%0, %3") - 1) &&
-      memmem(assembly, assembly_len, "cmpxchgl %3, %2",
+      inline_asm_memmem(assembly, assembly_len, "movl", sizeof("movl") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "%2, %0", sizeof("%2, %0") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "%0, %3", sizeof("%0, %3") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "cmpxchgl %3, %2",
              sizeof("cmpxchgl %3, %2") - 1) &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1);
   const char *futex_op2 = NULL;
   if (futex_atomic_op2_asm) {
-    if (memmem(assembly, assembly_len, "xorl %4, %3",
+    if (inline_asm_memmem(assembly, assembly_len, "xorl %4, %3",
                sizeof("xorl %4, %3") - 1))
       futex_op2 = "xor";
-    else if (memmem(assembly, assembly_len, "andl %4, %3",
+    else if (inline_asm_memmem(assembly, assembly_len, "andl %4, %3",
                     sizeof("andl %4, %3") - 1))
       futex_op2 = "and";
-    else if (memmem(assembly, assembly_len, "orl %4, %3",
+    else if (inline_asm_memmem(assembly, assembly_len, "orl %4, %3",
                     sizeof("orl %4, %3") - 1))
       futex_op2 = "or";
   }
@@ -7167,9 +7167,9 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
   bool futex_runtime_mask_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, "and $0x12345678, %k0",
+      inline_asm_memmem(assembly, assembly_len, "and $0x12345678, %k0",
              sizeof("and $0x12345678, %k0") - 1) &&
-      memmem(assembly, assembly_len, ".long 1b - 4 - .",
+      inline_asm_memmem(assembly, assembly_len, ".long 1b - 4 - .",
              sizeof(".long 1b - 4 - .") - 1);
   if (futex_runtime_mask_asm && accept(p, ":")) {
     if (!inline_asm_string_sequence_is(p, "+r", &p->pos) || !expect(p, "("))
@@ -7199,9 +7199,9 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   static const char futex_cmpxchg_asm[] = "lock cmpxchgl";
   bool futex_atomic_cmpxchg_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, "lock cmpxchgl %3, %2",
+      inline_asm_memmem(assembly, assembly_len, "lock cmpxchgl %3, %2",
              sizeof("lock cmpxchgl %3, %2") - 1) &&
-      memmem(assembly, assembly_len, ".pushsection __ex_table",
+      inline_asm_memmem(assembly, assembly_len, ".pushsection __ex_table",
              sizeof(".pushsection __ex_table") - 1);
   if (futex_atomic_cmpxchg_asm && accept(p, ":")) {
     if (!inline_asm_string_sequence_is(p, "+r", &p->pos) || !expect(p, "("))
@@ -7277,11 +7277,11 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
   bool futex_robust_unlock_asm =
       assembly_len &&
-      memmem(assembly, assembly_len, futex_cmpxchg_asm,
+      inline_asm_memmem(assembly, assembly_len, futex_cmpxchg_asm,
              sizeof(futex_cmpxchg_asm) - 1) &&
-      memmem(assembly, assembly_len, "jnz ", sizeof("jnz ") - 1) &&
-      (memmem(assembly, assembly_len, "movq", sizeof("movq") - 1) ||
-       memmem(assembly, assembly_len, "movl", sizeof("movl") - 1));
+      inline_asm_memmem(assembly, assembly_len, "jnz ", sizeof("jnz ") - 1) &&
+      (inline_asm_memmem(assembly, assembly_len, "movq", sizeof("movq") - 1) ||
+       inline_asm_memmem(assembly, assembly_len, "movl", sizeof("movl") - 1));
   if (futex_robust_unlock_asm && accept(p, ":")) {
     ny_ctok_t tid_operand, tid_name, lock_operand, pop_operand, zero_operand;
     if (!parse_named_inline_asm_operand(p, &tid_operand) ||
@@ -7375,8 +7375,8 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
    * instruction.  Runtime patching of the optional __kernel_vsyscall fast
    * path is not available in NYC-generated assembly.
    */
-  if (memmem(assembly, assembly_len, "int $0x80", sizeof("int $0x80") - 1) &&
-      memmem(assembly, assembly_len, "__kernel_vsyscall",
+  if (inline_asm_memmem(assembly, assembly_len, "int $0x80", sizeof("int $0x80") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "__kernel_vsyscall",
              sizeof("__kernel_vsyscall") - 1) &&
       accept(p, ":")) {
     if (!inline_asm_string_sequence_is(p, "+a", &p->pos) || !expect(p, "(")) {
@@ -7585,10 +7585,10 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   static const char lsl_cpunode_feature[] = ".4byte (16*32+22)";
   bool lsl_cpunode_alternative =
       assembly_len &&
-      memmem(assembly, assembly_len, lsl_cpunode_asm,
+      inline_asm_memmem(assembly, assembly_len, lsl_cpunode_asm,
              sizeof(lsl_cpunode_asm) - 1) &&
-      memmem(assembly, assembly_len, "rdpid %[p]", sizeof("rdpid %[p]") - 1) &&
-      memmem(assembly, assembly_len, lsl_cpunode_feature,
+      inline_asm_memmem(assembly, assembly_len, "rdpid %[p]", sizeof("rdpid %[p]") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, lsl_cpunode_feature,
              sizeof(lsl_cpunode_feature) - 1);
   if (lsl_cpunode_alternative && accept(p, ":")) {
     ny_ctok_t output_operand, output_name, input_operand;
@@ -7722,10 +7722,10 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
   }
   bool i386_pvclock_multiply =
       !asm_goto && assembly_len &&
-      memmem(assembly, assembly_len, "mul  %5", sizeof("mul  %5") - 1) &&
-      memmem(assembly, assembly_len, "mov  %4,%%eax",
+      inline_asm_memmem(assembly, assembly_len, "mul  %5", sizeof("mul  %5") - 1) &&
+      inline_asm_memmem(assembly, assembly_len, "mov  %4,%%eax",
              sizeof("mov  %4,%%eax") - 1) &&
-      memmem(assembly, assembly_len, "adc  %5,%%edx",
+      inline_asm_memmem(assembly, assembly_len, "adc  %5,%%edx",
              sizeof("adc  %5,%%edx") - 1);
   if (i386_pvclock_multiply && accept(p, ":")) {
     ny_ctok_t product_name, tmp1_name, tmp2_name;
@@ -10930,7 +10930,7 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
               inline_asm_has_named_operand(assembly, assembly_len) &&
               (inline_asm_string_sequence_is(&memory_probe, "+m",
                                              &memory_constraint_end) ||
-               (memmem(assembly, assembly_len, "%%gs:", sizeof("%%gs:") - 1) &&
+               (inline_asm_memmem(assembly, assembly_len, "%%gs:", sizeof("%%gs:") - 1) &&
                 inline_asm_string_sequence_is(&memory_probe, "=m",
                                               &memory_constraint_end)));
           size_t unnamed_memory_constraint_end = p->pos;

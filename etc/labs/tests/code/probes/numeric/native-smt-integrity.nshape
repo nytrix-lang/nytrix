@@ -1,0 +1,139 @@
+shape native_smt_integrity {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as sat
+use core.math.smt as smt
+use core.math.smt as api
+
+;; A Boolean and bit-vector symbol of the same name must not receive
+;; independent assignments that produce an invalid public model.
+def mixed_name = sat.sat_solver_check_qfbv([
+   smt.expr_bool_not(smt.expr_bool_var("shared")),
+   smt.expr_eq(smt.expr_bv_var("shared",4),smt.expr_bv_const(4,3))])
+assert(!mixed_name.get("supported",true) &&
+   to_str(mixed_name.get("status","")) == "unknown",
+   "a Boolean/BV name collision must not produce an invalid SAT model")
+
+def parsed_out_of_scope = smt.parse_smtlib(
+   "(push 1) (declare-const scoped (_ BitVec 4)) (pop 1) " +
+   "(assert (= scoped #x1))")
+assert(!parsed_out_of_scope.get("ok",true),
+   "a declaration popped out of scope cannot be used in a later assertion")
+
+def parsed_reuse = smt.parse_smtlib(
+   "(push 2) (declare-const scoped (_ BitVec 4)) " +
+   "(assert (= scoped #x1)) (pop 2) " +
+   "(declare-const scoped Bool) (assert (not scoped))")
+assert(parsed_reuse.get("ok",false) &&
+   to_str(parsed_reuse.get("declarations",dict()).get("scoped",dict()).get("sort","")) == "bool",
+   "a symbol can be redeclared with a different sort after leaving its scope")
+
+def scoped_solver = smt.native_solver_from_string(smt.native_solver_new(64),
+   "(push 2) (declare-const scoped (_ BitVec 4)) " +
+   "(assert (= scoped #x1)) (pop 2) " +
+   "(declare-const scoped Bool) (assert (not scoped))")
+assert(!scoped_solver.contains("error") &&
+   to_str(smt.native_solver_check(scoped_solver).get("result","")) == "sat",
+   "native solver respects multi-level push/pop and cleans scoped symbols")
+
+def ctx = api.ctx_native()
+def handle = api.solver_new(ctx)
+def imported=api.solver_from_string(ctx,handle,
+   "(declare-const stable (_ BitVec 4)) (push 2) " +
+   "(assert (= stable #x1)) (pop 2) (assert (= stable #x2))")
+def outcome=api.solver_check_result(ctx,handle)
+def actual=api.model_eval_u64(ctx,handle,api.bv_const(ctx,"stable",4))
+assert(imported && outcome==api.SAT && actual==2,
+   "native compatibility solver retains parent declarations after popping two scopes")
+api.solver_del(ctx,handle)
+def deleted_handle=api.solver_new(ctx)
+api.solver_del(ctx,deleted_handle)
+assert(api.solver_check_result(ctx,0)==api.UNKNOWN &&
+   api.solver_check_result(ctx,deleted_handle)==api.UNKNOWN &&
+   !api.solver_push(ctx,deleted_handle) &&
+   !api.solver_from_string(ctx,deleted_handle,"(check-sat)"),
+   "invalid and deleted solver handles must remain invalid")
+
+def declared_only=api.z3_solve_smtlib(
+   "(set-logic QF_BV) (declare-const idle (_ BitVec 8))")
+assert(to_str(declared_only.get("result",""))=="sat" &&
+   to_str(declared_only.get("model","")).contains("idle"),
+   "the SMT-LIB API reports a model for a declared, unconstrained variable")
+
+def budget_clause=sat.sat_solver_add_clause(sat.sat_solver_new(2),[1,2])
+def budget_result=sat.sat_solver_check(budget_clause,0)
+assert(to_str(budget_result.get("status",""))=="unknown" &&
+   sat.sat_solver_value(budget_result,1)==0,
+   "a search budget exhaustion is UNKNOWN and exposes no unverified model")
+
+;; For small CNFs, compare the solver's status with exhaustive truth tables
+;; and check that every reported SAT model satisfies every original clause.
+mut int seed=7
+mut int instance=0
+while instance<32 {
+   mut solver=sat.sat_solver_new(3)
+   mut list<list<int>> clauses=[]
+   mut int clause_index=0
+   while clause_index<6 {
+      seed=(seed*37+11)%997
+      def a=(seed%3)+1
+      def signed_a=(seed&8)==0?a:0-a
+      seed=(seed*37+11)%997
+      def b=(seed%3)+1
+      def signed_b=(seed&16)==0?b:0-b
+      def clause=[signed_a,signed_b]
+      clauses=clauses.append(clause)
+      solver=sat.sat_solver_add_clause(solver,clause)
+      clause_index+=1
+   }
+   mut bool brute_sat=false
+   mut int assignment=0
+   while assignment<8 {
+      mut bool all_hold=true
+      mut int ci=0
+      while ci<clauses.len {
+         def clause=clauses[ci]
+         mut bool holds=false
+         mut int li=0
+         while li<clause.len {
+            def literal=clause[li]
+            def mask=1<<(int(abs(literal))-1)
+            def positive=(assignment&mask)!=0
+            if (literal>0&&positive)||(literal<0&&!positive) { holds=true }
+            li+=1
+         }
+         if !holds { all_hold=false }
+         ci+=1
+      }
+      if all_hold { brute_sat=true }
+      assignment+=1
+   }
+   def checked=sat.sat_solver_check(solver,1024)
+   def status=to_str(checked.get("status",""))
+   assert(status==(brute_sat?"sat":"unsat"),
+      "CDCL status must agree with exhaustive three-variable CNF search")
+   if status=="sat" {
+      mut int ci=0
+      while ci<clauses.len {
+         def clause=clauses[ci]
+         mut bool satisfied=false
+         mut int li=0
+         while li<clause.len {
+            def literal=clause[li]
+            def value=sat.sat_solver_value(checked,int(abs(literal)))
+            if (literal>0&&value==1)||(literal<0&&value==-1) { satisfied=true }
+            li+=1
+         }
+         assert(satisfied,"a SAT model must satisfy every original CNF clause")
+         ci+=1
+      }
+   }
+   instance+=1
+}
+print("native SMT model and scope integrity ok")
+NY
+}

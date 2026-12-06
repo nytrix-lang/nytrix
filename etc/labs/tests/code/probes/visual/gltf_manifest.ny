@@ -1,5 +1,5 @@
 ;; Enumerate every entry in Khronos Models-testing.md using native Ny.
-;; ny etc/labs/tests/visual/gltf_manifest.ny [Models-testing.md] [asset-root] [output]
+;; ny etc/labs/tests/code/probes/visual/gltf_manifest.ny [Models-testing.md] [asset-root] [output]
 use core
 use core.str as str
 use core.os (file_read, file_write, getcwd)

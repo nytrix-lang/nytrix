@@ -428,10 +428,18 @@ fail:
   return false;
 }
 
+static inline const void *inline_asm_memmem(const void *haystack,
+                                            size_t haystack_len,
+                                            const void *needle,
+                                            size_t needle_len) {
+  if (!haystack || !needle || haystack_len < needle_len)
+    return NULL;
+  return memmem(haystack, haystack_len, needle, needle_len);
+}
+
 /* Match NUL-terminated assembly fragments without repeating literal lengths. */
 #define INLINE_ASM_HAS(text)                               \
-  (assembly_len >= sizeof(text) - 1 &&                     \
-   memmem(assembly, assembly_len, text, sizeof(text) - 1))
+  (inline_asm_memmem(assembly, assembly_len, text, sizeof(text) - 1) != NULL)
 
 #endif
 #endif

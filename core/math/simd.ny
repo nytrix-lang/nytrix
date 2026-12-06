@@ -9,7 +9,7 @@
 ;; ladders, fused arb polynomial evaluation + root refinement.
 ;; References:
 ;; - core.math, core.math.autotune, core.math.transform.ntt, core.math.matrix
-module core.math.simd(has_feature, has_sse2, has_sse3, has_ssse3, has_sse41, has_sse42, has_avx, has_avx2, has_avx512f, has_avx512bw, has_avx512vl, has_bmi1, has_bmi2, has_lzcnt, has_fma, has_popcnt, has_aes, has_pclmul, has_crc32, has_crc32c, has_sha, has_neon, popcnt32, ctz32, clz32, bswap32, rotl32, rotr32, popcnt64, ctz64, clz64, bswap64, rotl64, rotr64, pext64, pdep64, clmul64_lo, clmul64_hi, sha256_block, sha256_blocks, u8x16_xor_ptr, u8x16_and_ptr, u8x16_or_ptr, u8x16_add_ptr, u8x16_sub_ptr, u8x16_cmpeq_mask_ptr, u8x16_shuffle_ptr, u16x8_add_ptr, u16x8_sub_ptr, u16x8_mullo_ptr, i32x4_add_ptr, i32x4_sub_ptr, i32x4_mullo_ptr, i32x4_xor_ptr, i32x4_and_ptr, i32x4_or_ptr, u32x4_add_ptr, u32x4_sub_ptr, u32x4_xor_ptr, u32x4_and_ptr, u32x4_or_ptr, u64x2_add_ptr, u64x2_sub_ptr, u64x2_mullo_ptr, u32x4_mullo_ptr, f64_gemm_ptr, f64_gemm_ex_ptr, ntt_u32_ptr, ntt_mul_u32_ptr, u64x2_xor_ptr, u64x2_and_ptr, u64x2_or_ptr, f32x4_add_ptr, f32x4_sub_ptr, f32x4_mul_ptr, f32x4_div_ptr, f32x4_min_ptr, f32x4_max_ptr, f32x4_sqrt_ptr, f32x4_fma_ptr, f64x2_add_ptr, f64x2_sub_ptr, f64x2_mul_ptr, f64x2_div_ptr, f64x2_sqrt_ptr, f64x2_fma_ptr, prefetch_read, prefetch_write, pause, lfence, sfence, mfence, rdtsc, crc32c_u8, crc32_u8, crc32c_u64, ascii_class_mask, ascii_class_reduce_ptr, ascii_vowel_reduce_ptr, i32_hash_put_ptr, i32_hash_probe_sum_ptr, i32_sqlscan_sum_ptr, mat4_mul, mat4_mul_ptr, ntt_mul_fused, mat_mul_fused, ntt_mul_crt, arb_poly_solve_fused, simmd_bench_all)
+module core.math.simd(has_feature, has_sse2, has_sse3, has_ssse3, has_sse41, has_sse42, has_avx, has_avx2, has_avx512f, has_avx512bw, has_avx512vl, has_bmi1, has_bmi2, has_lzcnt, has_fma, has_popcnt, has_aes, has_pclmul, has_crc32, has_crc32c, has_sha, has_neon, popcnt32, ctz32, clz32, bswap32, rotl32, rotr32, popcnt64, ctz64, clz64, bswap64, rotl64, rotr64, pext64, pdep64, clmul64_lo, clmul64_hi, sha256_block, sha256_blocks, u8x16_xor_ptr, u8x16_and_ptr, u8x16_or_ptr, u8x16_add_ptr, u8x16_sub_ptr, u8x16_cmpeq_mask_ptr, u8x16_shuffle_ptr, u16x8_add_ptr, u16x8_sub_ptr, u16x8_mullo_ptr, i32x4_add_ptr, i32x4_sub_ptr, i32x4_mullo_ptr, i32x4_xor_ptr, i32x4_and_ptr, i32x4_or_ptr, u32x4_add_ptr, u32x4_sub_ptr, u32x4_xor_ptr, u32x4_and_ptr, u32x4_or_ptr, u64x2_add_ptr, u64x2_sub_ptr, u64x2_mullo_ptr, u32x4_mullo_ptr, f64_gemm_ptr, f64_gemm_ex_ptr, ntt_u32_ptr, ntt_mul_u32_ptr, u64x2_xor_ptr, u64x2_and_ptr, u64x2_or_ptr, f32x4_add_ptr, f32x4_sub_ptr, f32x4_mul_ptr, f32x4_div_ptr, f32x4_min_ptr, f32x4_max_ptr, f32x4_sqrt_ptr, f32x4_fma_ptr, f64x2_add_ptr, f64x2_sub_ptr, f64x2_mul_ptr, f64x2_div_ptr, f64x2_sqrt_ptr, f64x2_fma_ptr, prefetch_read, prefetch_write, pause, lfence, sfence, mfence, rdtsc, crc32c_u8, crc32_u8, crc32c_u64, ascii_class_mask, ascii_class_reduce_ptr, ascii_vowel_reduce_ptr, i32_hash_put_ptr, i32_hash_probe_sum_ptr, i32_sqlscan_sum_ptr, mat4_mul, mat4_mul_ptr, ntt_mul_fused, mat_mul_fused, ntt_mul_crt, arb_poly_solve_fused)
 use core
 use core.math.nt
 use core.math.transform.ntt
@@ -554,9 +554,8 @@ fn arb_poly_solve_fused(list coeffs, int prec) list {
    arb_poly_real_roots(arb_poly_from_bigints(coeffs), prec)
 }
 
-;; ---- micro-benchmarks ----
-fn simmd_bench_all() any {
-   "Print GEMM and NTT timings."
+#main {
+   ; Print GEMM and NTT timings.
    def shapes = [[64, 64, 64], [128, 128, 128], [256, 256, 256], [512, 512, 512], [128, 512, 128]]
    mut i = 0
    while i < shapes.len {
@@ -574,9 +573,4 @@ fn simmd_bench_all() any {
       print("ntt", n, "us", bench_ntt(n, p, g, 20))
       n = n * 4
    }
-   0
-}
-
-#main {
-   simmd_bench_all()
 }

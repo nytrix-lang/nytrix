@@ -16,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 #if defined(_OPENMP) && !defined(NYTRIX_NO_OPENMP)
 #include <omp.h>
@@ -47,6 +51,203 @@ static _Atomic uint64_t g_c11_regions;
 static _Atomic uint64_t g_pool_regions;
 static _Atomic bool g_report_registered;
 
+typedef struct {
+  int logical_threads;
+  int physical_cores;
+  int l3_core_count;
+} ny_parallel_topology_t;
+
+static ny_parallel_topology_t g_topology;
+static _Atomic int g_topology_state;
+
+#if defined(__linux__)
+static bool ny_parallel_read_int(const char *path, int *out) {
+  FILE *file = fopen(path, "r");
+  if (!file)
+    return false;
+  int value = 0;
+  bool ok = fscanf(file, "%d", &value) == 1;
+  fclose(file);
+  if (ok)
+    *out = value;
+  return ok;
+}
+
+static bool ny_parallel_cpu_in_list(const char *list, int cpu) {
+  const char *p = list;
+  while (p && *p) {
+    char *end = NULL;
+    long first = strtol(p, &end, 10);
+    if (end == p)
+      return false;
+    long last = first;
+    p = end;
+    if (*p == '-') {
+      last = strtol(p + 1, &end, 10);
+      if (end == p + 1)
+        return false;
+      p = end;
+    }
+    if (cpu >= first && cpu <= last)
+      return true;
+    if (*p != ',')
+      return false;
+    ++p;
+  }
+  return false;
+}
+
+static void ny_parallel_topology_linux(ny_parallel_topology_t *topology) {
+  cpu_set_t allowed;
+  CPU_ZERO(&allowed);
+  bool have_affinity = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
+  int cpu_limit = CPU_SETSIZE;
+  if (!have_affinity) {
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    cpu_limit = online > 0 && online < CPU_SETSIZE ? (int)online : CPU_SETSIZE;
+  }
+  int package[CPU_SETSIZE];
+  int core[CPU_SETSIZE];
+  unsigned char present[CPU_SETSIZE] = {0};
+  unsigned char have_ids[CPU_SETSIZE] = {0};
+  int allowed_count = 0;
+  int core_count = 0;
+  for (int cpu = 0; cpu < cpu_limit; ++cpu) {
+    if (have_affinity ? !CPU_ISSET(cpu, &allowed) : false)
+      continue;
+    ++allowed_count;
+    char path[160];
+    int n = snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
+    bool have_core = n > 0 && (size_t)n < sizeof(path) &&
+                     ny_parallel_read_int(path, &core[cpu]);
+    n = snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/topology/physical_package_id",
+                 cpu);
+    bool have_package = n > 0 && (size_t)n < sizeof(path) &&
+                        ny_parallel_read_int(path, &package[cpu]);
+    present[cpu] = 1;
+    if (!have_core || !have_package)
+      continue;
+    have_ids[cpu] = 1;
+    bool seen = false;
+    for (int prev = 0; prev < cpu; ++prev)
+      if (have_ids[prev] && core[prev] == core[cpu] &&
+          package[prev] == package[cpu]) {
+        seen = true;
+        break;
+      }
+    if (!seen)
+      ++core_count;
+  }
+  topology->logical_threads = allowed_count;
+  topology->physical_cores = core_count;
+  if (topology->logical_threads < 1) {
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    topology->logical_threads = online > 0 ? (int)online : 1;
+  }
+  if (topology->physical_cores < 1)
+    topology->physical_cores = topology->logical_threads;
+  topology->l3_core_count = topology->physical_cores;
+
+  int largest_l3 = 0;
+  for (int cpu = 0; cpu < cpu_limit; ++cpu) {
+    if (!present[cpu])
+      continue;
+    for (int index = 0; index < 16; ++index) {
+      char path[192];
+      int n = snprintf(path, sizeof(path),
+                       "/sys/devices/system/cpu/cpu%d/cache/index%d/level",
+                       cpu, index);
+      int level = 0;
+      if (n <= 0 || (size_t)n >= sizeof(path) ||
+          !ny_parallel_read_int(path, &level))
+        continue;
+      if (level != 3)
+        continue;
+      n = snprintf(path, sizeof(path),
+                   "/sys/devices/system/cpu/cpu%d/cache/index%d/"
+                   "shared_cpu_list",
+                   cpu, index);
+      if (n <= 0 || (size_t)n >= sizeof(path))
+        continue;
+      FILE *file = fopen(path, "r");
+      if (!file)
+        continue;
+      char list[4096];
+      bool read_ok = fgets(list, sizeof(list), file) != NULL;
+      fclose(file);
+      if (!read_ok)
+        continue;
+      int domain_cores = 0;
+      for (int candidate = 0; candidate < cpu_limit; ++candidate) {
+        if (!present[candidate] ||
+            !ny_parallel_cpu_in_list(list, candidate))
+          continue;
+        if (!have_ids[candidate])
+          continue;
+        bool seen = false;
+        for (int prev = 0; prev < candidate; ++prev)
+          if (have_ids[prev] && ny_parallel_cpu_in_list(list, prev) &&
+              package[prev] == package[candidate] &&
+              core[prev] == core[candidate]) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          ++domain_cores;
+      }
+      if (domain_cores > largest_l3)
+        largest_l3 = domain_cores;
+    }
+  }
+  if (largest_l3 > 0)
+    topology->l3_core_count = largest_l3;
+}
+#endif
+
+static const ny_parallel_topology_t *ny_parallel_topology(void) {
+  int state = atomic_load_explicit(&g_topology_state, memory_order_acquire);
+  if (state != 2) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(
+            &g_topology_state, &expected, 1, memory_order_acq_rel,
+            memory_order_acquire)) {
+      ny_parallel_topology_t topology = {0};
+#if defined(__linux__)
+      ny_parallel_topology_linux(&topology);
+#elif defined(_WIN32)
+      SYSTEM_INFO info;
+      GetSystemInfo(&info);
+      topology.logical_threads =
+          info.dwNumberOfProcessors ? (int)info.dwNumberOfProcessors : 1;
+      topology.physical_cores = topology.logical_threads;
+      topology.l3_core_count = topology.physical_cores;
+#elif defined(__APPLE__)
+      topology.logical_threads = (int)ny_cpu_count();
+      topology.physical_cores = topology.logical_threads;
+      topology.l3_core_count = topology.physical_cores;
+#else
+      topology.logical_threads = (int)ny_cpu_count();
+      topology.physical_cores = topology.logical_threads;
+      topology.l3_core_count = topology.physical_cores;
+#endif
+      if (topology.logical_threads < 1)
+        topology.logical_threads = 1;
+      if (topology.physical_cores < 1)
+        topology.physical_cores = topology.logical_threads;
+      if (topology.l3_core_count < 1)
+        topology.l3_core_count = topology.physical_cores;
+      g_topology = topology;
+      atomic_store_explicit(&g_topology_state, 2, memory_order_release);
+    } else {
+      while (atomic_load_explicit(&g_topology_state, memory_order_acquire) != 2)
+        ;
+    }
+  }
+  return &g_topology;
+}
+
 static void ny_parallel_report(void) {
   const char *s = getenv("NYTRIX_PARALLEL_REPORT");
   if (!s || !*s || strcmp(s, "0") == 0 || strcmp(s, "off") == 0)
@@ -54,11 +255,14 @@ static void ny_parallel_report(void) {
   ny_parallel_stats_t st;
   ny_parallel_stats(&st);
   fprintf(stderr,
-          "[parallel] threads=%d regions=%" PRIu64 " tasks=%" PRIu64
+          "[parallel] threads=%d physical=%d l3_domain_cores=%d "
+          "regions=%" PRIu64 " tasks=%" PRIu64
           " serial=%" PRIu64 " openmp=%" PRIu64 " c11=%" PRIu64
           " pool=%" PRIu64 "\n",
-          ny_parallel_threads(), st.regions, st.tasks, st.serial_regions,
-          st.openmp_regions, st.c11_regions, st.pool_regions);
+          ny_parallel_threads(), ny_parallel_physical_cores(),
+          ny_parallel_l3_core_count(), st.regions, st.tasks,
+          st.serial_regions, st.openmp_regions, st.c11_regions,
+          st.pool_regions);
 }
 
 static void ny_parallel_register_report(void) {
@@ -99,19 +303,22 @@ int ny_parallel_threads(void) {
   long requested = ny_parallel_parse_long(getenv("NYTRIX_PARALLEL_THREADS"), 0);
   if (requested <= 0)
     requested = ny_parallel_parse_long(getenv("OMP_NUM_THREADS"), 0);
-#if NY_PAR_HAVE_OPENMP
   if (requested <= 0)
-    requested = omp_get_max_threads();
-#else
-  if (requested <= 0)
-    requested = ny_cpu_count();
-#endif
+    requested = ny_parallel_topology()->logical_threads;
   if (requested < 1)
     requested = 1;
   if (requested > 256)
     requested = 256;
   atomic_store_explicit(&cached, (int)requested, memory_order_relaxed);
   return (int)requested;
+}
+
+int ny_parallel_physical_cores(void) {
+  return ny_parallel_topology()->physical_cores;
+}
+
+int ny_parallel_l3_core_count(void) {
+  return ny_parallel_topology()->l3_core_count;
 }
 
 size_t ny_parallel_min_work(void) {
@@ -143,7 +350,26 @@ static size_t ny_parallel_team(size_t count, size_t work_items) {
   int threads = ny_parallel_threads();
   if (!ny_parallel_mode_enabled() || threads < 2)
     return 1;
+  const ny_parallel_topology_t *topology = ny_parallel_topology();
   size_t team = count < (size_t)threads ? count : (size_t)threads;
+  size_t physical = (size_t)topology->physical_cores;
+  size_t logical = (size_t)topology->logical_threads;
+  if (work_items < 4000 || count <= 4) {
+    size_t local = (size_t)topology->l3_core_count;
+    if (local < team)
+      team = local;
+  } else {
+    bool use_smt = physical <= SIZE_MAX / 2 && count >= physical * 2 &&
+                   work_items >= 200000;
+    if (use_smt) {
+      size_t smt_team = count < (size_t)threads ? count : (size_t)threads;
+      if (logical < smt_team)
+        smt_team = logical;
+      team = smt_team;
+    } else if (physical < team) {
+      team = physical;
+    }
+  }
   size_t by_work = work_items / ny_parallel_min_work();
   if (team > by_work)
     team = by_work;
@@ -164,6 +390,7 @@ typedef struct {
   _Atomic size_t next;
   _Atomic int failed;
   size_t count;
+  size_t chunk_size;
   size_t active_workers;
   ny_parallel_task_fn fn;
   void *ctx;
@@ -191,13 +418,28 @@ static void ny_parallel_job_run(ny_parallel_job_t *job) {
   for (;;) {
     if (atomic_load_explicit(&job->failed, memory_order_relaxed))
       return;
-    size_t i =
-        atomic_fetch_add_explicit(&job->next, 1, memory_order_relaxed);
-    if (i >= job->count)
+    size_t first = atomic_load_explicit(&job->next, memory_order_relaxed);
+    size_t end = 0;
+    for (;;) {
+      if (first >= job->count)
+        return;
+      size_t remaining = job->count - first;
+      end = first + (job->chunk_size < remaining ? job->chunk_size
+                                                 : remaining);
+      if (atomic_compare_exchange_weak_explicit(
+              &job->next, &first, end, memory_order_relaxed,
+              memory_order_relaxed))
+        break;
+    }
+    if (end <= first)
       return;
-    if (!job->fn(i, job->ctx)) {
-      atomic_store_explicit(&job->failed, 1, memory_order_relaxed);
-      return;
+    for (size_t i = first; i < end; ++i) {
+      if (atomic_load_explicit(&job->failed, memory_order_relaxed))
+        return;
+      if (!job->fn(i, job->ctx)) {
+        atomic_store_explicit(&job->failed, 1, memory_order_relaxed);
+        return;
+      }
     }
   }
 }
@@ -373,9 +615,12 @@ bool ny_parallel_for(size_t count, size_t work_items, ny_parallel_task_fn fn,
       g_pool_job = (ny_parallel_job_t){.next = 0,
                                        .failed = 0,
                                        .count = count,
+                                       .chunk_size = count / ((size_t)threads * 8),
                                        .active_workers = active_workers,
                                        .fn = fn,
                                        .ctx = ctx};
+      if (g_pool_job.chunk_size == 0)
+        g_pool_job.chunk_size = 1;
       g_pool_done_count = 0;
       ++g_pool_epoch;
       pthread_cond_broadcast(&g_pool_work);
