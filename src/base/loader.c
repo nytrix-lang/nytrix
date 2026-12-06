@@ -66,6 +66,8 @@ static time_t ny_std_latest_src_mtime = 0;
 static int ny_std_latest_src_mtime_known = 0;
 static uint64_t ny_std_latest_src_fingerprint = 0;
 static int ny_std_latest_src_fingerprint_known = 0;
+static int ny_std_mods_init = 0;
+static uint64_t ny_std_tree_meta_hash = 0;
 
 static ny_module_id_t ny_loader_module_id(const char *name) {
   uint64_t hash = UINT64_C(1469598103934665603);
@@ -212,12 +214,18 @@ static void std_push_mod(const char *name, const char *path,
 }
 
 void ny_std_free_modules(void) {
+  ny_std_mods_init = 0;
+  ny_std_tree_meta_hash = 0;
   free(ny_std_mod_ht);
   ny_std_mod_ht = NULL;
   ny_std_mod_ht_cap = 0;
   free(ny_std_pkg_ht);
-  ny_std_pkg_ht = NULL;
   ny_std_pkg_ht_cap = 0;
+  ny_std_pkg_ht = NULL;
+  ny_std_latest_src_mtime = 0;
+  ny_std_latest_src_mtime_known = 0;
+  ny_std_latest_src_fingerprint = 0;
+  ny_std_latest_src_fingerprint_known = 0;
   if (!ny_std_mods)
     return;
   for (size_t i = 0; i < ny_std_mods_len; ++i) {
@@ -228,10 +236,6 @@ void ny_std_free_modules(void) {
   free(ny_std_mods);
   ny_std_mods = NULL;
   ny_std_mods_len = ny_std_mods_cap = 0;
-  ny_std_latest_src_mtime = 0;
-  ny_std_latest_src_mtime_known = 0;
-  ny_std_latest_src_fingerprint = 0;
-  ny_std_latest_src_fingerprint_known = 0;
 }
 
 static int is_ny_file(const char *name) {
@@ -296,6 +300,8 @@ static void add_module_from_path(const char *root, const char *full_path,
                   : ny_loader_xstrdup(module_name);
   if (!pkg)
     ny_loader_oom();
+  if (ny_access(full_path, R_OK) != 0)
+    return;
   std_push_mod(module_name, full_path, pkg);
   free(declared_name);
   free(fallback_name);
@@ -465,6 +471,29 @@ static bool ny_scan_recursive_if_dir(const char *root, const char *dir,
     scan_dir_recursive(root, dir, fallback_prefix);
     return true;
   }
+  return false;
+}
+
+static bool ny_dir_exists(const char *dir) {
+  struct stat st;
+  return dir && *dir && stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool ny_resolve_std_or_lib_root(const char *src_root, const char *pkg,
+                                       char *out, size_t out_len) {
+  if (!src_root || !pkg || !out || out_len < 16)
+    return false;
+  if (snprintf(out, out_len, "%s/src/%s", src_root, pkg) < (int)out_len &&
+      ny_dir_exists(out))
+    return true;
+  if (snprintf(out, out_len, "%s/%s", src_root, pkg) < (int)out_len &&
+      ny_dir_exists(out))
+    return true;
+  if (snprintf(out, out_len, "src/%s", pkg) < (int)out_len &&
+      ny_dir_exists(out))
+    return true;
+  if (snprintf(out, out_len, "%s", pkg) < (int)out_len && ny_dir_exists(out))
+    return true;
   return false;
 }
 
@@ -760,10 +789,6 @@ static bool ny_std_load_cache(long long current_mtime) {
     name[nl] = '\0';
     path[pl] = '\0';
     pkg[kl] = '\0';
-    if (ny_access(path, R_OK) != 0) {
-      ok = false;
-      break;
-    }
     std_push_mod(name, path, pkg);
   }
   free(name);
@@ -840,18 +865,24 @@ static void ny_std_save_cache(long long current_mtime) {
 }
 
 static void ny_std_init_modules(void) {
-  static int init = 0;
-  if (init)
+  if (ny_std_mods_init)
     return;
 
   const char *root = ny_src_root();
   long long m1 = ny_get_dir_mtime(root);
   char pstd[4096], plib[4096];
-  snprintf(pstd, sizeof(pstd), "%s/std", root);
-  snprintf(plib, sizeof(plib), "%s/core", root);
+  if (!ny_resolve_std_or_lib_root(root, "std", pstd, sizeof(pstd)))
+    snprintf(pstd, sizeof(pstd), "%s/std", root);
+  if (!ny_resolve_std_or_lib_root(root, "core", plib, sizeof(plib)))
+    snprintf(plib, sizeof(plib), "%s/core", root);
   long long m2 = ny_get_tree_mtime(pstd);
   long long m3 = ny_get_tree_mtime(plib);
-  long long total_mtime = m1 ^ m2 ^ m3 ^ ny_std_overlay_mtime();
+  uint64_t root_ctx = ny_hash64_cstr(root);
+#ifndef _WIN32
+  root_ctx = ny_hash64_u64(root_ctx, (uint64_t)geteuid());
+#endif
+  long long total_mtime =
+      m1 ^ m2 ^ m3 ^ ny_std_overlay_mtime() ^ (long long)root_ctx;
 
   if (ny_std_load_cache(total_mtime)) {
     if (!ny_std_latest_src_mtime_known) {
@@ -861,7 +892,8 @@ static void ny_std_init_modules(void) {
     ny_std_build_mod_lookup();
     if (ny_std_trace_enabled())
       fprintf(stderr, "STD_TRACE: loaded module index from cache\n");
-    init = 1;
+    ny_std_tree_meta_hash = (uint64_t)total_mtime;
+    ny_std_mods_init = 1;
     return;
   }
 
@@ -884,7 +916,8 @@ static void ny_std_init_modules(void) {
   }
 
   ny_std_save_cache(total_mtime);
-  init = 1;
+  ny_std_tree_meta_hash = (uint64_t)total_mtime;
+  ny_std_mods_init = 1;
 }
 
 static const char *ny_std_pkgs[64] = {0};
@@ -1164,6 +1197,22 @@ static uint64_t ny_std_compute_source_fingerprint(void) {
  * ctime detects edits that deliberately restore mtime.
  */
 static uint64_t ny_std_source_metadata_fingerprint(void) {
+  if (ny_std_tree_meta_hash != 0) {
+    /*
+     * ny_std_init_modules() already hashed stat identity for every source
+     * directory and .ny file in all scanned std/core/overlay roots plus
+     * effective user identity, so avoid redundant per-file stat() calls.
+     */
+    uint64_t h =
+        ny_loader_hash_cstr(1469598103934665603ULL, "ny.std.source-metadata.v2");
+    h = ny_loader_hash_u64(h, ny_std_tree_meta_hash);
+    h = ny_loader_hash_u64(h, ny_std_mods_len);
+    for (size_t i = 0; i < ny_std_mods_len; ++i) {
+      h = ny_loader_hash_cstr(h, ny_std_mods[i].name);
+      h = ny_loader_hash_cstr(h, ny_std_mods[i].path);
+    }
+    return h;
+  }
   uint64_t h =
       ny_loader_hash_cstr(1469598103934665603ULL, "ny.std.source-metadata.v1");
   h = ny_loader_hash_u64(h, ny_std_mods_len);

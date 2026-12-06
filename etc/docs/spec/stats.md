@@ -40,37 +40,37 @@ _The latest full benchmark run is inserted here when the documentation site is b
 
 ## Native and C runtime comparison
 
-The December 6 run used a frozen compiler and standard library on an AMD
-EPYC 7642, with x86-64, `-O3`, the peak profile, warm caches, and one fixture
-worker. The full run measured seven samples after two warm-ups. A single-core
-follow-up measured 15 samples after three warm-ups for 13 fixtures, including
-the two flagged for timing instability. The full run matched all 110 checksums
-and passed all seven performance budgets. Its exit status reflected the two
-unstable measurements, which both passed on repeat.
+The December 6 full run used an AMD EPYC 7642, x86-64, `-O3`, the peak
+optimization profile, warm caches, and 24 fixture workers. It reported 110
+fixture statuses, 109 comparable runtime rows, matching checksums, and no
+performance-budget misses. Each row used three samples and one warm-up. These
+parallel results are a suite-level overview; isolated follow-ups below are the
+evidence for the former outliers.
 
-The geomeans use the pinned follow-up rows for those 13 fixtures. A ratio below
-1.00× favors the compiler on the left. NYC/GCC is calculated from comparable
-per-fixture kernel timings.
+A ratio below 1.00× favors the compiler on the left. The full-run geomeans
+cover all 109 comparable fixtures:
 
-| Runtime ratio | All comparable (109 fixtures) | Clang runtime ≥ 1 ms (57 fixtures) |
-| --- | ---: | ---: |
-| NYR/Clang | 0.88× | 0.75× |
-| NYR/GCC | 0.86× | 0.87× |
-| NYR/LLVM | 1.01× | 1.06× |
-| NYC/Clang | 1.05× | 1.02× |
-| NYC/GCC | 1.03× | 1.17× |
+| Runtime ratio | Full run geomean |
+| --- | ---: |
+| NYR/Clang | 0.86× |
+| NYR/GCC | 0.85× |
+| NYR/LLVM | 0.99× |
+| NYC/Clang | 0.91× |
 
-`dgemm` was the only confirmed gap above 2.00× against Clang on either path
-at 2.17× for NYR and 2.81× for NYC. The largest NYC/GCC gaps were `knight`
-(9.02×), `povray` (4.77×), and `spectral` (3.13×). GCC took at least 1 ms
-on `povray` among those three. NYR stayed below 2.00× against both GCC and
-LLVM in the confirmed comparison.
+Single-worker follow-ups confirmed these NYR/LLVM ratios: `graph-bfs` 1.17×,
+`iter` 1.37×, `native-oracle` 0.94×, `repeat` 1.03×, `thread-ring` 1.01×,
+and `dict-set` 1.11×. `radix-tree` measured 1.94× over 15 runs pinned to one
+CPU. These results put the previously flagged NYR cases below 2.00×.
 
-In the full run, warm NYR compilation took 7.30 ms at the median and 1.70 s
-in aggregate. LLVM took 8.77 ms and 0.97 s at the same cache setting. NYC
-fresh builds took a median of 61.1 ms, compared with 105 ms for Clang and
-86.2 ms for GCC. The C toolchain times use the build-time boundary described
-in the [measurement guide](../learn/performance.md).
+`cmov-sort` remains a narrow NYC gap: two pinned 15-run checks measured
+NYC/Clang at 2.09× and 2.13×. NYR/GCC straddled 2.00× (1.86× and 2.12×),
+so that comparison needs another stable measurement before calling it closed.
+The benchmark fixture is small enough that compiler and host timing variation
+matters; see the [measurement method](../learn/performance.md).
+
+The C toolchain timings use the build-time boundary described in the
+[measurement guide](../learn/performance.md). Raw rows and isolated reports
+are retained under `build/bench-reports/` for the local checkout.
 
 ## Compile-time baseline and serial fixes
 

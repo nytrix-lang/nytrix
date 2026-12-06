@@ -1090,6 +1090,7 @@ int64_t rt_tbuf_new_raw(int64_t count, int64_t elem_size) {
  * previous allocation identity/lifetime.  Oversized or overflow-prone
  * requests continue through the ordinary calloc path.
  */
+#define RT_TYPED_TBUF_SLAB_INIT_BYTES (128u * 1024u)
 #define RT_TYPED_TBUF_SLAB_BYTES (1024u * 1024u)
 #define RT_TYPED_TBUF_SLAB_MAX_ALLOC (64u * 1024u)
 
@@ -1097,14 +1098,19 @@ typedef struct rt_typed_tbuf_slab_chunk {
   struct rt_typed_tbuf_slab_chunk *next;
   size_t used;
   size_t capacity;
-  max_align_t _align;
+  size_t block_cap;
   unsigned char data[];
 } rt_typed_tbuf_slab_chunk_t;
 
 static _Thread_local rt_typed_tbuf_slab_chunk_t *rt_typed_tbuf_slab;
 
 static void *rt_typed_tbuf_slab_alloc(size_t bytes) {
-  const size_t align = _Alignof(max_align_t);
+  /*
+   * Keep every returned buffer pointer 32-byte aligned for AVX2 loops
+   * (RT_NATIVE_TBUF_HEADER is 32 bytes, so aligning base to 32 aligns
+   * base + RT_NATIVE_TBUF_HEADER to 32 as well).
+   */
+  const size_t align = 32u;
   if (bytes == 0 || bytes > RT_TYPED_TBUF_SLAB_MAX_ALLOC)
     return NULL;
   if (bytes > SIZE_MAX - (align - 1u))
@@ -1112,20 +1118,28 @@ static void *rt_typed_tbuf_slab_alloc(size_t bytes) {
   bytes = (bytes + align - 1u) & ~(align - 1u);
   rt_typed_tbuf_slab_chunk_t *chunk = rt_typed_tbuf_slab;
   if (!chunk || chunk->capacity - chunk->used < bytes) {
-    size_t capacity = RT_TYPED_TBUF_SLAB_BYTES;
+    size_t capacity = chunk ? chunk->block_cap * 2u
+                            : RT_TYPED_TBUF_SLAB_INIT_BYTES;
+    if (capacity > RT_TYPED_TBUF_SLAB_BYTES)
+      capacity = RT_TYPED_TBUF_SLAB_BYTES;
     if (capacity < bytes)
       capacity = bytes;
-    if (capacity > SIZE_MAX - sizeof(*chunk))
+    if (capacity > SIZE_MAX - sizeof(*chunk) - align)
       return NULL;
     /*
      * calloc is intentional: every newly exposed typed-buffer byte must be
      * zero, matching i64buf_new/f64buf_new's public contract.
      */
-    chunk = (rt_typed_tbuf_slab_chunk_t *)calloc(1, sizeof(*chunk) + capacity);
+    size_t alloc_bytes = sizeof(*chunk) + capacity + align;
+    chunk = (rt_typed_tbuf_slab_chunk_t *)calloc(1, alloc_bytes);
     if (!chunk)
       return NULL;
-    rt_map_oracle_add((uintptr_t)chunk, sizeof(*chunk) + capacity);
-    chunk->capacity = capacity;
+    rt_map_oracle_add((uintptr_t)chunk, alloc_bytes);
+    size_t pad = (align - ((uintptr_t)chunk->data & (align - 1u))) &
+                 (align - 1u);
+    chunk->used = pad;
+    chunk->block_cap = capacity;
+    chunk->capacity = pad + capacity;
     chunk->next = rt_typed_tbuf_slab;
     rt_typed_tbuf_slab = chunk;
   }

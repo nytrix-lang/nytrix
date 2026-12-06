@@ -1881,6 +1881,7 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
                         const int *defs, size_t val_count,
                         const bool *in_loop, const bool *vec_value,
                         const bool *mask_value, const bool *rewritten,
+                        const bool *use_iv_vec,
                         const unsigned char *broadcast_value, size_t user,
                         size_t reduction_update_idx, size_t reduction_cmp_idx,
                         int reduction_kind, int reduction_term) {
@@ -1922,6 +1923,7 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
   if ((in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64 ||
        in->op == NYIR_CMP_I64 || in->op == NYIR_SELECT_I64 ||
        in->op == NYIR_I64_TO_F64 ||
+       (op_is_vec_i64_bin(in->op) && use_iv_vec && use_iv_vec[user]) ||
        (in->op == NYIR_DIV_I64 && !lv_const_div_use_disabled())) &&
       rewritten && rewritten[user])
     return true;
@@ -4312,6 +4314,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
     }
     bool need_iv_vec = false;
+    bool need_iv_vec_plus1 = false;
     size_t vec_loads = 0;
     size_t vec_stores = 0;
     size_t vec_ops = 0;
@@ -4580,22 +4583,28 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         bool vb =
             in->b >= 0 && (size_t)in->b < scalar_value_count && vec[in->b];
         bool ma = va && vmask[in->a], mb = vb && vmask[in->b];
-        if (!ma && !mb && vf == 4 && supports_vec8_i64_broadcast && !is_f64 &&
+        if (!ma && !mb && vf == 4 && supports_vec8_i64_broadcast &&
             (!va || !vb)) {
-          bool a_iv =
-              !va && in->a >= 0 &&
-              vec_resolve_copy(f, defs, scalar_value_count, in->a) == iv;
-          bool b_iv =
-              !vb && in->b >= 0 &&
-              vec_resolve_copy(f, defs, scalar_value_count, in->b) == iv;
-          if ((a_iv || b_iv) &&
+          int ra = !va && in->a >= 0
+                       ? vec_resolve_copy(f, defs, scalar_value_count, in->a)
+                       : -1;
+          int rb = !vb && in->b >= 0
+                       ? vec_resolve_copy(f, defs, scalar_value_count, in->b)
+                       : -1;
+          bool a_iv = ra == iv;
+          bool b_iv = rb == iv;
+          bool a_iv1 = !a_iv && update_v >= 0 && ra == update_v;
+          bool b_iv1 = !b_iv && update_v >= 0 && rb == update_v;
+          if ((a_iv || b_iv || a_iv1 || b_iv1) &&
               value_uses_pure_i64_arith(
                   f, &cfg, in_loop, &uses, scalar_value_count, in->dst,
                   SIZE_MAX, SIZE_MAX, reduction_update_idx, reduction_cmp_idx)) {
-            if (a_iv)
+            if (a_iv || a_iv1)
               va = true;
-            if (b_iv)
+            if (b_iv || b_iv1)
               vb = true;
+            if (a_iv1 || b_iv1)
+              need_iv_vec_plus1 = true;
             need_iv_vec = true;
             use_iv_vec[i] = true;
           }
@@ -4690,10 +4699,15 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       /*
        * f64 vector arithmetic
        */
+      int conv_root =
+          in->a >= 0 && (size_t)in->a < scalar_value_count && !vec[in->a]
+              ? vec_resolve_copy(f, defs, scalar_value_count, in->a)
+              : -1;
+      bool conv_iv = conv_root == iv;
+      bool conv_iv1 = !conv_iv && update_v >= 0 && conv_root == update_v;
       if (in->op == NYIR_I64_TO_F64 && in->dst >= 0 && in->a >= 0 &&
           (size_t)in->a < scalar_value_count &&
-          (vec[in->a] ||
-           vec_resolve_copy(f, defs, scalar_value_count, in->a) == iv)) {
+          (vec[in->a] || conv_iv || conv_iv1)) {
         if (vf != 4 || !supports_vec8_i64_broadcast || vmask[in->a]) {
           bad = true;
           reject_pc = i;
@@ -4704,6 +4718,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         rewrite[i] = true;
         if (!vec[in->a]) {
           need_iv_vec = true;
+          if (conv_iv1)
+            need_iv_vec_plus1 = true;
           use_iv_vec[i] = true;
         }
         converts_lanes = true;
@@ -5114,7 +5130,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           if (skip_vec_extra)
             continue;
           if (!use_allowed(f, &cfg, defs, scalar_value_count, in_loop, vec,
-                           vmask, rewrite, broadcast_value, user,
+                           vmask, rewrite, use_iv_vec, broadcast_value, user,
                            reduction_update_idx, reduction_cmp_idx,
                            reduction_kind, reduction_term)) {
             bad = true;
@@ -5572,11 +5588,14 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       extra_phis[e].step4_v = f->next_value++;
     }
     int iv_vec_phi = -1, iv_vec_next = -1, iv_vec_init = -1, iv_step4_v = -1;
+    int iv_vec_plus1 = -1;
     if (need_iv_vec) {
       iv_vec_phi = f->next_value++;
       iv_vec_next = f->next_value++;
       iv_vec_init = f->next_value++;
       iv_step4_v = f->next_value++;
+      if (need_iv_vec_plus1)
+        iv_vec_plus1 = f->next_value++;
     }
 
     bool *sar_logical = calloc(back - head_idx, sizeof(bool));
@@ -5723,15 +5742,27 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         continue;
       }
       if (use_iv_vec && use_iv_vec[i]) {
-        if (in->a >= 0 &&
-            vec_resolve_copy(f, defs, scalar_value_count, in->a) == iv)
+        int ra = in->a >= 0
+                     ? vec_resolve_copy(f, defs, scalar_value_count, in->a)
+                     : -1;
+        int rb = in->b >= 0
+                     ? vec_resolve_copy(f, defs, scalar_value_count, in->b)
+                     : -1;
+        if (ra == iv)
           in->a = iv_vec_phi;
-        if (in->b >= 0 &&
-            vec_resolve_copy(f, defs, scalar_value_count, in->b) == iv)
+        else if (update_v >= 0 && ra == update_v && iv_vec_plus1 >= 0)
+          in->a = iv_vec_plus1;
+        if (rb == iv)
           in->b = iv_vec_phi;
-        if (in->op == NYIR_STORE_I64 && in->c >= 0 &&
-            vec_resolve_copy(f, defs, scalar_value_count, in->c) == iv)
-          in->c = iv_vec_phi;
+        else if (update_v >= 0 && rb == update_v && iv_vec_plus1 >= 0)
+          in->b = iv_vec_plus1;
+        if (in->op == NYIR_STORE_I64 && in->c >= 0) {
+          int rc = vec_resolve_copy(f, defs, scalar_value_count, in->c);
+          if (rc == iv)
+            in->c = iv_vec_phi;
+          else if (update_v >= 0 && rc == update_v && iv_vec_plus1 >= 0)
+            in->c = iv_vec_plus1;
+        }
       }
       if (in->op == NYIR_BOUNDS_CHECK) {
         nyr_inst_discard(in);
@@ -6080,6 +6111,38 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                                extra_phis, extra_phi_count);
       ph_insert_at += ins;
 
+      int iv_step1_v = -1;
+      if (need_iv_vec_plus1 && iv_vec_plus1 >= 0) {
+        if (!nir_ensure_inst_space(f, 2)) {
+          free(saved_body);
+          free(vec);
+          free(rewrite);
+          free(use_iv_vec);
+          free(broadcast_value);
+          free(broadcast_map);
+          free(in_loop);
+          free(defs);
+          nyr_cfg_free(&cfg);
+          return -1;
+        }
+        int iv_one_v = f->next_value++;
+        iv_step1_v = f->next_value++;
+        memmove(&f->data[ph_insert_at + 2], &f->data[ph_insert_at],
+                (f->len - ph_insert_at) * sizeof(*f->data));
+        f->data[ph_insert_at] = lv_make_inst(
+            NYIR_CONST_I64, iv_one_v, -1, -1, -1, 1, NYIR_CMP_EQ,
+            NYIR_SCALAR_I64_RAW);
+        f->data[ph_insert_at + 1] = lv_make_inst(
+            NYIR_VEC8_SET1_I64, iv_step1_v, iv_one_v, -1, -1, 0, NYIR_CMP_EQ,
+            NYIR_SCALAR_UNKNOWN);
+        f->len += 2;
+        lv_shift_tracked_indices(ph_insert_at, 2, &cmp_idx, &control_idx,
+                                 &update_idx, &phi_idx,
+                                 needs_scalar_tail ? &preheader_insert_at : NULL,
+                                 extra_phis, extra_phi_count);
+        ph_insert_at += 2;
+      }
+
       size_t phi_at = phi_idx + 1;
       nyr_inst_t ivp = {.op = NYIR_PHI, .dst = iv_vec_phi};
       ivp.phi_incoming = calloc(2, sizeof(*ivp.phi_incoming));
@@ -6134,6 +6197,45 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                                &phi_idx,
                                needs_scalar_tail ? &preheader_insert_at : NULL,
                                extra_phis, extra_phi_count);
+
+      if (need_iv_vec_plus1 && iv_vec_plus1 >= 0 && iv_step1_v >= 0) {
+        size_t body_first = SIZE_MAX;
+        int64_t body_lbl = cfg.block_label[body_target];
+        for (size_t k = phi_at + 1; k < f->len; ++k) {
+          if (f->data[k].op == NYIR_LABEL && f->data[k].imm == body_lbl) {
+            body_first = k + 1;
+            while (body_first < f->len &&
+                   (f->data[body_first].op == NYIR_LABEL ||
+                    f->data[body_first].op == NYIR_PHI))
+              ++body_first;
+            break;
+          }
+        }
+        if (body_first == SIZE_MAX || !nir_ensure_inst_space(f, 1)) {
+          free(saved_body);
+          free(vec);
+          free(rewrite);
+          free(use_iv_vec);
+          free(broadcast_value);
+          free(broadcast_map);
+          free(in_loop);
+          free(defs);
+          nyr_cfg_free(&cfg);
+          return -1;
+        }
+        memmove(&f->data[body_first + 1], &f->data[body_first],
+                (f->len - body_first) * sizeof(*f->data));
+        f->data[body_first] = lv_make_inst(
+            NYIR_VEC8_ADD_I64, iv_vec_plus1, iv_vec_phi, iv_step1_v, -1, 0,
+            NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+        f->data[body_first].effects = nyr_inst_effects(&f->data[body_first]);
+        f->len++;
+        lv_shift_tracked_indices(body_first, 1, &cmp_idx, &control_idx,
+                                 &update_idx, &phi_idx,
+                                 needs_scalar_tail ? &preheader_insert_at
+                                                   : NULL,
+                                 extra_phis, extra_phi_count);
+      }
     }
 
     size_t vector_clone_count = 0;

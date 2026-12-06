@@ -7100,6 +7100,7 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.dst = mach_vreg(&lowered, values[in->dst]);
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.unsigned_arith = in->imm == 1;
+      inst.vector_cvt_i32 = in->imm == 2;
     } else if (in->op == NYIR_VEC4_REDUCE_ADD_F64 ||
                in->op == NYIR_VEC4_REDUCE_ADD_I64 ||
                in->op == NYIR_VEC8_REDUCE_ADD_I64) {

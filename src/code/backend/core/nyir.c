@@ -1251,6 +1251,7 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
   }
   dst->return_aggregate_size = src->return_aggregate_size;
   dst->untagged_values = src->untagged_values;
+  dst->no_builtin = src->no_builtin;
   dst->return_aggregate_classes[0] = src->return_aggregate_classes[0];
   dst->return_aggregate_classes[1] = src->return_aggregate_classes[1];
   dst->i386_regparm = src->i386_regparm;
@@ -1478,6 +1479,15 @@ void nyr_func_replace(nyr_func_t *dst, nyr_func_t *src) {
     dst->source_param_count = source_count;
   }
   memset(src, 0, sizeof(*src));
+}
+
+bool nyr_is_hosted_fresh_alloc_call(const nyr_func_t *f, const nyr_inst_t *in) {
+  if (!f || !in || in->op != NYIR_CALL || !in->symbol ||
+      !f->untagged_values || f->no_builtin)
+    return false;
+  return strcmp(in->symbol, "malloc") == 0 ||
+         strcmp(in->symbol, "calloc") == 0 ||
+         strcmp(in->symbol, "aligned_alloc") == 0;
 }
 
 void nyr_inst_discard(nyr_inst_t *in) {
