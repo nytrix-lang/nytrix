@@ -893,6 +893,105 @@ static bool check_vec8_byte_sum(void) {
   return true;
 }
 
+/*
+ * An OR of comparison masks may use VTEST for a zero-sum test. An OR of
+ * arbitrary vectors may not: nonzero positive and negative lanes can cancel.
+ */
+static bool check_combined_mask_zero_test(bool masks) {
+  ny_options opt;
+  ny_options_init(&opt);
+  opt.native_backend = NY_NATIVE_BACKEND_X86_64;
+  const nyr_target_request_t request = nyr_target_request_make(
+      opt.native_backend, opt.native_abi, opt.host_triple, opt.opt_size);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request) ||
+      !(target.caps & NY_NATIVE_CAP_MACH_AVX2))
+    return true;
+  nyr_func_t ir;
+  nyr_opt_begin(&ir);
+  ir.param_count = 1;
+  ir.param_types = malloc(sizeof(*ir.param_types));
+  if (!ir.param_types) {
+    nyr_ir_func_free(&ir);
+    return false;
+  }
+  ir.param_types[0] = NYIR_PARAM_I64;
+  int ptr = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+  int zero = nyr_opt_const(&ir, 0);
+  int stride = nyr_opt_const(&ir, 32);
+  int second = nyr_opt_binop(&ir, NYIR_ADD_I64, ptr, stride);
+  int a = emit(&ir, NYIR_VEC8_LOAD_I64, ptr, -1, -1, 0);
+  int b = emit(&ir, NYIR_VEC8_LOAD_I64, second, -1, -1, 0);
+  if (masks) {
+    int key = emit(&ir, NYIR_VEC8_SET1_I64, zero, -1, -1, 0);
+    nyr_inst_t cmp = nyr_opt_inst(NYIR_VEC8_CMP_I64);
+    cmp.a = a;
+    cmp.b = key;
+    cmp.cmp = NYIR_CMP_LT;
+    a = nyr_ir_emit(&ir, cmp);
+    cmp.a = b;
+    b = nyr_ir_emit(&ir, cmp);
+  }
+  int combined = emit(&ir, NYIR_VEC8_OR_I64, a, b, -1, 0);
+  int sum = emit(&ir, NYIR_VEC8_REDUCE_ADD_I64, zero, combined, -1, 0);
+  int nonzero = nyr_opt_cmp(&ir, sum, zero, NYIR_CMP_NE);
+  nyr_opt_ret(&ir, nonzero);
+  char err[256] = {0};
+  nyr_mach_func_t mach = {0};
+  nyr_obj_buf_t code = {0};
+  nyr_x64_obj_symbol_def_t defs[2] = {0};
+  nyr_x64_obj_reloc_t relocs[2] = {0};
+  size_t def_count = 0, reloc_count = 0;
+  bool ok = nyr_opt_verify(&ir, "combined-mask-zero-test") &&
+            nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+            nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                                         &reloc_count, &mach, &target,
+                                         "combined_mask", false, err,
+                                         sizeof(err));
+  bool has_vptest = false;
+  for (size_t i = 0; i + 4 < code.len; ++i)
+    if (code.data[i] == 0xc4 && (code.data[i + 1] & 0x1f) == 2 &&
+        code.data[i + 3] == 0x17)
+      has_vptest = true;
+  int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "combined_mask") : -1;
+  ok = ok && symbol >= 0 && reloc_count == 0 && has_vptest == masks;
+  void *mapping = MAP_FAILED;
+  if (ok) {
+    mapping = nyr_opt_execmem_alloc(code.len);
+    ok = mapping != MAP_FAILED;
+  }
+  if (ok) {
+    memcpy(mapping, code.data, code.len);
+    ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+  }
+  if (ok) {
+    typedef int64_t (*fn_t)(int64_t);
+    fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+    int64_t values[8] = {0};
+    if (masks) {
+      ok = fn((int64_t)(intptr_t)values) == 0;
+      for (int i = 0; i < 8 && ok; ++i) {
+        values[i] = -1;
+        ok = fn((int64_t)(intptr_t)values) == 1;
+        values[i] = 0;
+      }
+    } else {
+      values[0] = 1;
+      values[1] = -1;
+      ok = fn((int64_t)(intptr_t)values) == 0;
+    }
+  }
+  if (!ok)
+    fprintf(stderr, "[combined-mask-zero-test] masks=%d vptest=%d: %s\n",
+            masks, has_vptest, err);
+  if (mapping != MAP_FAILED)
+    nyr_opt_execmem_free(mapping, code.len);
+  nyr_obj_free(&code);
+  nyr_mach_func_free(&mach);
+  nyr_ir_func_free(&ir);
+  return ok;
+}
+
 int main(void) {
   if (!check_v256_f64_requires_avx() || !check_v256_fma_requires_fma() ||
       !check_vector_phi_carry())
@@ -910,6 +1009,9 @@ int main(void) {
       return 0;
     }
   }
+  if (!check_combined_mask_zero_test(true) ||
+      !check_combined_mask_zero_test(false))
+    return 1;
   if (!check_vec8_set1_machine() || !check_vec8_bitwise_avx_machine() ||
       !check_vec8_add_avx1_fallback() || !check_vec8_uniform_mul() ||
       !check_vec8_byte_sum())

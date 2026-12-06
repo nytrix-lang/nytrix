@@ -28,6 +28,7 @@
  */
 #include "base/debug.h"
 #include "code/backend/passes/util.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,393 @@ static bool is_true_tail_call(const nyr_func_t *f, size_t call_idx) {
     return in->a < 0;
   }
   return false;
+}
+
+static const nyr_inst_t *rec_def(const nyr_func_t *f, const int *defs, int v) {
+  return v >= 0 && v < f->next_value && defs[v] >= 0
+             ? &f->data[defs[v]]
+             : NULL;
+}
+
+static bool rec_param(const nyr_func_t *f, const int *defs, int v, int slot) {
+  const nyr_inst_t *in = rec_def(f, defs, v);
+  return in && in->op == NYIR_LOAD_LOCAL && in->imm == slot;
+}
+
+static bool rec_const(const nyr_func_t *f, const int *defs, int v, int64_t *k) {
+  const nyr_inst_t *in = rec_def(f, defs, v);
+  if (!in || in->op != NYIR_CONST_I64)
+    return false;
+  *k = in->imm;
+  return true;
+}
+
+static bool rec_decrement(const nyr_func_t *f, const int *defs, int v,
+                           int input) {
+  const nyr_inst_t *in = rec_def(f, defs, v);
+  int64_t k;
+  return in && in->a == input &&
+         rec_const(f, defs, in->b, &k) &&
+         ((in->op == NYIR_SUB_I64 && k == 1) ||
+          (in->op == NYIR_ADD_I64 && k == -1));
+}
+
+static bool rec_zero_branch(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             const int *defs, size_t block, int input,
+                             size_t *zero, size_t *other) {
+  if (block >= cfg->block_count || cfg->succ_offsets[block + 1] -
+                                      cfg->succ_offsets[block] != 2)
+    return false;
+  const nyr_inst_t *br = &f->data[cfg->block_end[block] - 1];
+  const nyr_inst_t *cmp = rec_def(f, defs, br->a);
+  int64_t k;
+  size_t taken;
+  if (br->op != NYIR_BR_IF || !cmp || cmp->op != NYIR_CMP_I64 ||
+      (cmp->cmp != NYIR_CMP_EQ && cmp->cmp != NYIR_CMP_NE) ||
+      !((cmp->a == input &&
+         rec_const(f, defs, cmp->b, &k)) ||
+        (cmp->b == input &&
+         rec_const(f, defs, cmp->a, &k))) ||
+      k != 0 || !nyr_cfg_block_for_label(cfg, br->imm, &taken) ||
+      block + 1 >= cfg->block_count)
+    return false;
+  *zero = cmp->cmp == NYIR_CMP_EQ ? taken : block + 1;
+  *other = cmp->cmp == NYIR_CMP_EQ ? block + 1 : taken;
+  return true;
+}
+
+static const nyr_inst_t *rec_result(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                                    const int *defs, size_t block) {
+  const nyr_inst_t *ret = &f->data[cfg->block_end[block] - 1];
+  return ret->op == NYIR_RET ? rec_def(f, defs, ret->a) : NULL;
+}
+
+static bool rec_args(const nyr_func_t *f, const nyr_inst_t *call,
+                      const char *name, int args[2]) {
+  int count = 0;
+  return call && call->op == NYIR_CALL && call->symbol &&
+         strcmp(call->symbol, name) == 0 &&
+         nyr_call_args(call, f->next_value, args, 2, &count, NULL, 0) &&
+         count == 2;
+}
+
+/*
+ * Specialize the first level of a pure nested recurrence. At level one,
+ * the inner recursion counts down to the seed and each continuation goes
+ * straight to level zero, which adds a fixed increment. Using an affine
+ * expression avoids materializing those identical continuations.
+ */
+typedef struct {
+  int m, n;
+  int64_t increment, seed, nested_label;
+  size_t at;
+} rec_affine_t;
+
+static bool rec_match_affine_base(const nyr_func_t *f, const char *name,
+                                  rec_affine_t *out) {
+  if (!f || !name || !*name || f->param_count != 2 || !f->param_types ||
+      f->param_types[0] != NYIR_PARAM_I64 ||
+      f->param_types[1] != NYIR_PARAM_I64 || f->return_aggregate_size ||
+      f->next_value < 0 || f->next_value > INT_MAX - 19 || f->len > 64)
+    return false;
+  size_t calls = 0, returns = 0, branches = 0, phis = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_ASSUME |
+                     NYIR_INST_F_SRET | NYIR_INST_F_INDIRECT |
+                     NYIR_INST_F_VARIADIC))
+      return false;
+    switch (in->op) {
+    case NYIR_NOP: case NYIR_LABEL: case NYIR_CONST_I64:
+    case NYIR_LOAD_LOCAL: case NYIR_CMP_I64: case NYIR_ADD_I64:
+    case NYIR_SUB_I64: case NYIR_BR:
+      break;
+    case NYIR_PHI:
+      ++phis;
+      break;
+    case NYIR_BR_IF:
+      ++branches;
+      break;
+    case NYIR_RET:
+      ++returns;
+      break;
+    case NYIR_CALL:
+      ++calls;
+      break;
+    default:
+      return false;
+    }
+  }
+  if (calls != 1 || branches != 2 || returns != 1 || phis != 2)
+    return false;
+  nyr_cfg_t cfg = {0};
+  int *defs = nyr_build_defs(f);
+  if (!defs || !nyr_cfg_build(f, &cfg)) {
+    free(defs);
+    return false;
+  }
+  int m = -1, n = -1;
+  int64_t increment = 0, seed = 0;
+  int64_t nested_label = -1;
+  size_t at = 0;
+  bool match = false;
+  if (cfg.block_count != 6 || cfg.pred_offsets[2] - cfg.pred_offsets[1] != 3 ||
+      cfg.succ_offsets[1] != 1 || cfg.succ_blocks[0] != 1 ||
+      cfg.block_label[0] < 0 || cfg.block_label[1] < 0)
+    goto done;
+  for (size_t i = cfg.block_start[1]; i < cfg.block_end[1]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_PHI) {
+      for (size_t j = 0; j < in->phi_incoming_len; ++j) {
+        nyr_phi_incoming_t edge = in->phi_incoming[j];
+        if (edge.predecessor_label != cfg.block_label[0])
+          continue;
+        if (rec_param(f, defs, edge.value, 0))
+          m = in->dst;
+        if (rec_param(f, defs, edge.value, 1))
+          n = in->dst;
+      }
+    }
+  }
+  size_t base, test, seed_block, nested;
+  if (m < 0 || n < 0 || m == n ||
+      !rec_zero_branch(f, &cfg, defs, 1, m, &base, &test) ||
+      !rec_zero_branch(f, &cfg, defs, test, n, &seed_block, &nested) ||
+      base < 2 || test < 2 || seed_block < 2 || nested < 2 ||
+      base == test || base == seed_block || base == nested ||
+      test == seed_block || test == nested || seed_block == nested)
+    goto done;
+  const nyr_inst_t *sum = rec_result(f, &cfg, defs, base);
+  if (!sum || sum->op != NYIR_ADD_I64 ||
+      !((sum->a == n && rec_const(f, defs, sum->b, &increment)) ||
+        (sum->b == n && rec_const(f, defs, sum->a, &increment))))
+    goto done;
+
+  const nyr_inst_t *mp = rec_def(f, defs, m);
+  const nyr_inst_t *np = rec_def(f, defs, n);
+  for (unsigned arm = 0; arm < 2; ++arm) {
+    size_t block = arm ? nested : seed_block;
+    int64_t label = cfg.block_label[block];
+    int next_m = -1, next_n = -1;
+    const nyr_inst_t *br = &f->data[cfg.block_end[block] - 1];
+    if (label < 0 || br->op != NYIR_BR || br->imm != cfg.block_label[1])
+      goto done;
+    for (size_t j = 0; j < mp->phi_incoming_len; ++j)
+      if (mp->phi_incoming[j].predecessor_label == label)
+        next_m = mp->phi_incoming[j].value;
+    for (size_t j = 0; j < np->phi_incoming_len; ++j)
+      if (np->phi_incoming[j].predecessor_label == label)
+        next_n = np->phi_incoming[j].value;
+    if (!rec_decrement(f, defs, next_m, m))
+      goto done;
+    if (arm == 0) {
+      if (!rec_const(f, defs, next_n, &seed))
+        goto done;
+    } else {
+      int args[2];
+      const nyr_inst_t *call = rec_def(f, defs, next_n);
+      if (!rec_args(f, call, name, args) ||
+          cfg.inst_block[call - f->data] != nested || args[0] != m ||
+          !rec_decrement(f, defs, args[1], n))
+        goto done;
+    }
+  }
+  at = cfg.block_start[nested] + 1;
+  nested_label = cfg.block_label[nested];
+  match = true;
+done:
+  nyr_cfg_free(&cfg);
+  free(defs);
+  if (match)
+    *out = (rec_affine_t){m, n, increment, seed, nested_label, at};
+  return match;
+}
+
+typedef struct {
+  int64_t factor, intercept, shift, divisor, limit;
+} rec_formula_t;
+
+/*
+ * For a power-of-two slope s, the next recurrence multiplies by s and
+ * adds b (the preceding affine intercept). After n steps from y0 the
+ * result is (((s-1)*y0+b) * s^n - b) / (s-1). Bound the input so every
+ * intermediate stays representable and the power is a single shift.
+ */
+static int rec_formulas(const rec_affine_t *p, rec_formula_t forms[3]) {
+  int64_t seed = p->seed;
+  forms[0] = (rec_formula_t){
+      .factor = p->increment, .limit = INT64_MAX,
+      .intercept = (int64_t)((uint64_t)seed + (uint64_t)p->increment)};
+  if (p->increment != 1 || seed < 0 || seed > (INT64_MAX - 1) / 2)
+    return 1;
+  int64_t slope = seed + 1, intercept = seed * 2 + 1;
+  forms[1] = (rec_formula_t){.factor = slope, .intercept = intercept,
+                            .limit = (INT64_MAX - intercept) / slope};
+  if (slope <= 1 || (slope & (slope - 1)) != 0)
+    return 2;
+  ny_i128 y0 = (ny_i128)slope * seed + intercept;
+  if (y0 > (INT64_MAX - intercept) / (slope - 1))
+    return 2;
+  int64_t numerator = (int64_t)y0 * (slope - 1) + intercept;
+  int64_t limit = 0, shift = 0;
+  for (int64_t s = slope; s > 1; s >>= 1)
+    ++shift;
+  for (int64_t term = numerator; term <= INT64_MAX / slope; term *= slope)
+    ++limit;
+  if (limit == 0)
+    return 2;
+  forms[2] = (rec_formula_t){.factor = numerator, .intercept = intercept,
+                            .shift = shift, .divisor = slope - 1,
+                            .limit = limit};
+  return 3;
+}
+
+#define REC_EMIT(op_, dst_, a_, b_, imm_, cmp_)                                \
+  (prefix[count++] = (nyr_inst_t){                                             \
+       .op = op_, .dst = dst_, .a = a_, .b = b_, .c = -1, .d = -1, .e = -1,    \
+       .f = -1, .imm = imm_, .cmp = cmp_, .debug = loc})
+
+static size_t rec_build_formula(nyr_func_t *f, const rec_formula_t *formula,
+                                int n, int result, nyr_debug_loc_t loc,
+                                nyr_inst_t prefix[8]) {
+  size_t count = 0;
+  int factor = f->next_value++, product = f->next_value++;
+  int intercept = f->next_value++;
+  if (formula->divisor) {
+    int exponent = f->next_value++, scale = f->next_value++;
+    int difference = f->next_value++, divisor = f->next_value++;
+    REC_EMIT(NYIR_CONST_I64, scale, -1, -1, formula->shift, 0);
+    REC_EMIT(NYIR_MUL_I64, exponent, n, scale, 0, 0);
+    REC_EMIT(NYIR_CONST_I64, factor, -1, -1, formula->factor, 0);
+    REC_EMIT(NYIR_SHL_I64, product, factor, exponent, 0, 0);
+    REC_EMIT(NYIR_CONST_I64, intercept, -1, -1, formula->intercept, 0);
+    REC_EMIT(NYIR_SUB_I64, difference, product, intercept, 0, 0);
+    REC_EMIT(NYIR_CONST_I64, divisor, -1, -1, formula->divisor, 0);
+    REC_EMIT(NYIR_DIV_I64, result, difference, divisor, 0, 0);
+  } else {
+    REC_EMIT(NYIR_CONST_I64, factor, -1, -1, formula->factor, 0);
+    REC_EMIT(NYIR_MUL_I64, product, n, factor, 0, 0);
+    REC_EMIT(NYIR_CONST_I64, intercept, -1, -1, formula->intercept, 0);
+    REC_EMIT(NYIR_ADD_I64, result, product, intercept, 0, 0);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    prefix[i].effects = nyr_inst_effects(&prefix[i]);
+    prefix[i].scalar_class = NYIR_SCALAR_I64_RAW;
+  }
+  return count;
+}
+
+bool nyr_recursive_affine_base(nyr_func_t *f, const char *name) {
+  rec_affine_t pat;
+  if (!rec_match_affine_base(f, name, &pat))
+    return true;
+  int m = pat.m, n = pat.n;
+  size_t at = pat.at;
+  int64_t current = nyr_fresh_label(f);
+  if (current < 0 || current > INT64_MAX - 9 ||
+      f->next_value > INT_MAX - 40 || !nir_ensure_inst_space(f, 56))
+    return false;
+  nyr_debug_loc_t loc = f->data[at].debug;
+  nyr_inst_t prefix[56];
+  size_t count = 0;
+  rec_formula_t forms[3];
+  int highest = rec_formulas(&pat, forms);
+  int zero = f->next_value++;
+  REC_EMIT(NYIR_CONST_I64, zero, -1, -1, 0, 0);
+  for (int level = highest; level >= 1; --level) {
+    int64_t next = current++;
+    int level_value = f->next_value++, wrong_level = f->next_value++;
+    int negative = f->next_value++;
+    REC_EMIT(NYIR_CONST_I64, level_value, -1, -1, level, 0);
+    REC_EMIT(NYIR_CMP_I64, wrong_level, m, level_value, 0, NYIR_CMP_NE);
+    REC_EMIT(NYIR_BR_IF, -1, wrong_level, -1, next, 0);
+    REC_EMIT(NYIR_CMP_I64, negative, n, zero, 0, NYIR_CMP_LT);
+    REC_EMIT(NYIR_BR_IF, -1, negative, -1, next, 0);
+    if (level >= 2) {
+      int64_t limit = forms[level - 1].limit;
+      int max_n = f->next_value++, too_large = f->next_value++;
+      REC_EMIT(NYIR_CONST_I64, max_n, -1, -1, limit, 0);
+      REC_EMIT(NYIR_CMP_I64, too_large, n, max_n, 0, NYIR_CMP_GT);
+      REC_EMIT(NYIR_BR_IF, -1, too_large, -1, next, 0);
+    }
+    int result = f->next_value++;
+    count += rec_build_formula(f, &forms[level - 1], n, result, loc,
+                               prefix + count);
+    REC_EMIT(NYIR_RET, -1, result, -1, 0, 0);
+    REC_EMIT(NYIR_LABEL, -1, -1, -1, next, 0);
+  }
+#undef REC_EMIT
+  int64_t resume = prefix[count - 1].imm;
+  for (size_t i = 0; i < at; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    for (size_t j = 0; j < in->phi_incoming_len; ++j)
+      if (in->phi_incoming[j].predecessor_label == pat.nested_label)
+        in->phi_incoming[j].predecessor_label = resume;
+  }
+  for (size_t i = 0; i < count; ++i)
+    prefix[i].effects = nyr_inst_effects(&prefix[i]);
+  memmove(f->data + at + count, f->data + at,
+          (f->len - at) * sizeof(*f->data));
+  memcpy(f->data + at, prefix, count * sizeof(*prefix));
+  f->len += count;
+  f->has_affine_recursive_base = true;
+  f->recursive_base_seed = pat.seed;
+  f->recursive_base_increment = pat.increment;
+  return true;
+}
+
+/*
+ * Replace a call when its level and argument range already prove a closed
+ * form. This avoids inlining the recursive fallback on hot caller paths.
+ */
+size_t nyr_fold_recursive_affine_call(nyr_func_t *caller, size_t at,
+                                      const nyr_func_t *callee) {
+  const nyr_inst_t *call = &caller->data[at];
+  if (caller == callee || callee->param_count != 2 ||
+      (!callee->has_affine_recursive_base && callee->len > 64) ||
+      call->dst < 0 || call->imm != 2 ||
+      (call->flags & (NYIR_INST_F_EXTERN | NYIR_INST_F_SRET |
+                      NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC)) ||
+      caller->next_value > INT_MAX - 8)
+    return 0;
+  int args[2], arity = 0;
+  if (!nyr_call_args(call, caller->next_value, args, 2, &arity, NULL, 0) ||
+      arity != 2)
+    return 0;
+  rec_affine_t pat;
+  rec_formula_t forms[3];
+  if (callee->has_affine_recursive_base) {
+    pat = (rec_affine_t){.seed = callee->recursive_base_seed,
+                         .increment = callee->recursive_base_increment};
+  } else if (!rec_match_affine_base(callee, call->symbol, &pat)) {
+    return 0;
+  }
+  int highest = rec_formulas(&pat, forms);
+  size_t count_values = (size_t)caller->next_value;
+  nyr_value_fact_t *facts = calloc(count_values, sizeof(*facts));
+  nyr_range_t level = {0}, n = {0};
+  bool known = facts &&
+               nyr_analyze_values(caller, facts, count_values, NULL, 0) &&
+               nir_value_range_at(caller, facts, args[0], at, &level) &&
+               nir_value_range_at(caller, facts, args[1], at, &n);
+  free(facts);
+  if (!known || !level.has_min || !level.has_max || level.min != level.max ||
+      level.min < 1 || level.max > highest || !n.has_min || !n.has_max ||
+      n.min < 0 || n.max > forms[level.max - 1].limit)
+    return 0;
+  if (!nir_ensure_inst_space(caller, 7))
+    return 0;
+  nyr_inst_t body[8];
+  call = &caller->data[at];
+  size_t count =
+      rec_build_formula(caller, &forms[level.max - 1], args[1], call->dst,
+                        call->debug, body);
+  nyr_inst_discard(&caller->data[at]);
+  memmove(caller->data + at + count, caller->data + at + 1,
+          (caller->len - at - 1) * sizeof(*body));
+  memcpy(caller->data + at, body, count * sizeof(*body));
+  caller->len += count - 1;
+  return count;
 }
 
 bool nyr_recursive_add_to_loop(nyr_func_t *f, const char *func_name) {
@@ -567,6 +955,8 @@ bool nyr_tail_call(nyr_func_t *f, const char *func_name) {
     return true;
 
   if (!nyr_recursive_add_to_loop(f, func_name))
+    return false;
+  if (!nyr_recursive_affine_base(f, func_name))
     return false;
 
   /*
