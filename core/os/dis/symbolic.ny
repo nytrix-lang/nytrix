@@ -797,7 +797,7 @@ fn unicorn_reg_read_u64(any engine, any reg) dict {
       }
       def int out_val = name==to_str(info.get("full","")) ? (int(engine.get("bits",64))==32 ? full&0xffffffff : full) :
       (name==to_str(info.get("d32","")) ? full&0xffffffff :
-      (name==to_str(info.get("w16","")) ? full&0xffff : full&255))
+         (name==to_str(info.get("w16","")) ? full&0xffff : full&255))
       return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":out_val}
    }
    mut int value=0

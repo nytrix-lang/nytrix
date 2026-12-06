@@ -308,6 +308,7 @@ static int c_tidy_separator_only(const char *s);
 static int c_tidy_heading(const char *line, char **title_out);
 static int audit_patterns_selftest(void);
 static char *format_c_text(const char *in);
+static void short_forms(char *s, size_t cap);
 
 static int cscan_selftest(void) {
   static const char probe[] =
@@ -448,6 +449,21 @@ static int cscan_selftest(void) {
   }
   free(hdr_once);
   free(hdr_twice);
+  char literal_probe[] = "\"before (after) and if (x) { text }\"";
+  short_forms(literal_probe, sizeof(literal_probe));
+  char comptime_literal_probe[] = "\"keep comptime { as text\"";
+  short_forms(comptime_literal_probe, sizeof(comptime_literal_probe));
+  char comptime_code_probe[] = "comptime { run() }";
+  short_forms(comptime_code_probe, sizeof(comptime_code_probe));
+  char expression_probe[] = "if (ready) { call (x) }";
+  short_forms(expression_probe, sizeof(expression_probe));
+  if (strcmp(literal_probe, "\"before (after) and if (x) { text }\"") != 0 ||
+      strcmp(comptime_literal_probe, "\"keep comptime { as text\"") != 0 ||
+      strcmp(comptime_code_probe, "comptime{ run() }") != 0 ||
+      strcmp(expression_probe, "if ready { call(x) }") != 0) {
+    fprintf(stderr, "ny-fmt short-form string preservation selftest: failed\n");
+    return 1;
+  }
   if (audit_patterns_selftest() != 0)
     return 1;
   printf("ny-fmt selftest: C scanner, comments, and semantic pattern checks: "
@@ -812,7 +828,15 @@ static void fmt_set_one_space_after(char *s, size_t cap, size_t pos) {
 
 static void drop_kw_condition_parens(char *s, size_t cap, const char *kw) {
   size_t k = strlen(kw);
+  int quote = 0, esc = 0;
   for (size_t i = 0; s && s[i]; i++) {
+    char ch = s[i];
+    if (ny_scan_ctx_step(&quote, &esc, ch))
+      continue;
+    if (ch == '"' || ch == '\'') {
+      quote = ch;
+      continue;
+    }
     if (!fmt_keyword_at(s, i, kw))
       continue;
     size_t open = i + k;
@@ -884,14 +908,32 @@ static int fmt_word_ending_at_keeps_paren_space(const char *s, size_t end) {
 
 static void short_forms(char *s, size_t cap) {
   drop_control_condition_parens(s, cap);
-  char *p = strstr(s, "comptime {");
-  while (p) {
-    memmove(p + 8, p + 9, strlen(p + 9) + 1);
-    p = strstr(p + 1, "comptime {");
+  int quote = 0, esc = 0;
+  for (size_t i = 0; s[i]; i++) {
+    char ch = s[i];
+    if (ny_scan_ctx_step(&quote, &esc, ch))
+      continue;
+    if (ch == '"' || ch == '\'') {
+      quote = ch;
+      continue;
+    }
+    if (strncmp(s + i, "comptime {", 10) == 0) {
+      memmove(s + i + 8, s + i + 9, strlen(s + i + 9) + 1);
+      i += 7;
+    }
   }
   if (starts_with_use_line(s))
     return;
+  quote = 0;
+  esc = 0;
   for (size_t i = 0; s[i]; i++) {
+    char ch = s[i];
+    if (ny_scan_ctx_step(&quote, &esc, ch))
+      continue;
+    if (ch == '"' || ch == '\'') {
+      quote = ch;
+      continue;
+    }
     if ((isalnum((unsigned char)s[i]) || s[i] == '_') && s[i + 1] == ' ' &&
         s[i + 2] == '(') {
       if (fmt_word_ending_at_keeps_paren_space(s, i))

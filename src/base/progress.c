@@ -14,6 +14,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -196,16 +197,22 @@ static void ny_progress_append_str(char *out, size_t out_len, size_t *pos,
  * Truncate a line to a visible width while preserving ANSI CSI sequences.
  * Avoids cutting inside escapes or UTF-8 sequences.
  */
-static void ny_progress_trim_visible(char *line, int max_visible) {
-  if (!line || max_visible <= 0) {
-    if (line)
+static void ny_progress_trim_visible(char *line, size_t line_capacity,
+                                     int max_visible) {
+  if (!line || line_capacity == 0 || max_visible <= 0) {
+    if (line && line_capacity > 0)
       line[0] = '\0';
     return;
   }
   const unsigned char *s = (const unsigned char *)line;
   unsigned char *out = (unsigned char *)line;
+  unsigned char *end = (unsigned char *)line + line_capacity;
+  const size_t reset_size = sizeof("\033[0m");
   int visible = 0;
   bool truncated = false;
+  bool capacity_limited = false;
+  size_t last_glyph = SIZE_MAX;
+  size_t last_glyph_size = 0;
   while (*s) {
     if (*s == '\033' && s[1] == '[') {
       const unsigned char *seq = s;
@@ -214,11 +221,22 @@ static void ny_progress_trim_visible(char *line, int max_visible) {
         s++;
       if (*s)
         s++;
+      size_t seq_size = (size_t)(s - seq);
+      if ((size_t)(end - out) < seq_size + reset_size) {
+        truncated = true;
+        capacity_limited = true;
+        break;
+      }
       while (seq < s)
         *out++ = *seq++;
       continue;
     }
     if (*s == '\033') {
+      if ((size_t)(end - out) < 1 + reset_size) {
+        truncated = true;
+        capacity_limited = true;
+        break;
+      }
       *out++ = *s++;
       continue;
     }
@@ -244,18 +262,31 @@ static void ny_progress_trim_visible(char *line, int max_visible) {
       truncated = true;
       break;
     }
+    if ((size_t)(end - out) < clen + reset_size) {
+      truncated = true;
+      capacity_limited = true;
+      break;
+    }
+    last_glyph = (size_t)(out - (unsigned char *)line);
+    last_glyph_size = clen;
     for (size_t i = 0; i < clen; ++i)
       *out++ = *s++;
     visible += char_cells;
   }
 
   if (truncated) {
-    if (visible < max_visible)
-      *out++ = '~';
-    else if (out != (unsigned char *)line)
-      out[-1] = '~';
+    if (!capacity_limited && last_glyph != SIZE_MAX) {
+      size_t used = (size_t)(out - (unsigned char *)line);
+      size_t tail_start = last_glyph + last_glyph_size;
+      size_t tail_size = used - tail_start;
+      memmove((unsigned char *)line + last_glyph + 1,
+              (unsigned char *)line + tail_start, tail_size);
+      ((unsigned char *)line)[last_glyph] = '~';
+      out = (unsigned char *)line + used - last_glyph_size + 1;
+    }
     *out = '\0';
-    strcat((char *)out, "\033[0m");
+    if ((size_t)(end - out) >= reset_size)
+      memcpy(out, "\033[0m", reset_size);
     return;
   }
   *out = '\0';
@@ -484,7 +515,7 @@ static void ny_progress_render_node(ny_progress_render_t *r,
       snprintf(line, sizeof(line), "%s%s%s %s%s%s %s%s%s",
                c_cyan, spin, c_rst, c_bold, name, c_rst, c_dim, dur, c_rst);
 
-    ny_progress_trim_visible(line, r->width);
+    ny_progress_trim_visible(line, sizeof(line), r->width);
     snprintf(r->lines[r->count], sizeof(r->lines[r->count]), "%s", line);
     r->count++;
     ny_progress_render_children(r, node, "");
@@ -527,7 +558,7 @@ static void ny_progress_render_node(ny_progress_render_t *r,
              c_rst);
   }
 
-  ny_progress_trim_visible(line, r->width);
+  ny_progress_trim_visible(line, sizeof(line), r->width);
   snprintf(r->lines[r->count], sizeof(r->lines[r->count]), "%s", line);
   r->count++;
 
