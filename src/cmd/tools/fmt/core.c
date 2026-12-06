@@ -3811,7 +3811,9 @@ static void ny_params_signature(const char *params, char *out, size_t out_sz) {
           a[2] == '.') {
         ny_param_sig_append(out, out_sz, "...", 3);
       } else {
-        /* Drop a default value so `int x = 0` compares as `int`. */
+        /*
+         * Drop a default value so `int x = 0` compares as `int`.
+         */
         int q2 = 0, e2 = 0, d2 = 0;
         for (const char *q = a; q < b; ++q) {
           char c = *q;

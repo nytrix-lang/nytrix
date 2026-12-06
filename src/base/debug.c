@@ -27,8 +27,7 @@ bool nyr_diff_is_empty(const nyr_func_t *before, const nyr_func_t *after) {
   return 1;
 }
 
-void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
-                   const char *tag) {
+void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after, const char *tag) {
   (void)out;
   (void)before;
   (void)after;
@@ -94,8 +93,7 @@ static ny_dbg_flag_t dbg_forced_off = 0;
 static const char *dbg_flag_name(ny_dbg_flag_t flag);
 static void dbg_flush_heuristic_repeat(void);
 int ny_dbg_msg_names_module_fn(const char *msg);
-static void dbg_json_emit(ny_dbg_flag_t flag, const char *event,
-                          const char *detail);
+static void dbg_json_emit(ny_dbg_flag_t flag, const char *event, const char *detail);
 
 void ny_dbg_set_filter(const char *filter) {
   if (!filter || !*filter) {
@@ -131,16 +129,18 @@ void ny_dbg_logv(const char *marker, const char *fmt, va_list ap) {
 
 static void dbg_json_string(const char *s) {
   fputc('"', stderr);
-  for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
+  if (!s)
+    s = "";
+  size_t len = strlen(s);
+  for (size_t i = 0; i < len; ++i) {
     char escaped[7];
-    size_t n = ny_json_escape_byte(*p, escaped);
+    size_t n = ny_json_escape_byte((unsigned char)s[i], escaped);
     (void)fwrite(escaped, 1, n, stderr);
   }
   fputc('"', stderr);
 }
 
-static void dbg_json_emit(ny_dbg_flag_t flag, const char *event,
-                          const char *detail) {
+static void dbg_json_emit(ny_dbg_flag_t flag, const char *event, const char *detail) {
   char timebuf[32];
   time_t t = time(NULL);
   struct tm tm;
@@ -162,8 +162,7 @@ static void dbg_json_emit(ny_dbg_flag_t flag, const char *event,
   fputs("}\n", stderr);
 }
 
-static void dbg_json_printf(ny_dbg_flag_t flag, const char *event,
-                            const char *fmt, ...) {
+static void dbg_json_printf(ny_dbg_flag_t flag, const char *event, const char *fmt, ...) {
   char detail[2048];
   va_list ap;
   va_start(ap, fmt);
@@ -172,8 +171,7 @@ static void dbg_json_printf(ny_dbg_flag_t flag, const char *event,
   dbg_json_emit(flag, event, detail);
 }
 
-static void dbg_json_emit_file(ny_dbg_flag_t flag, const char *event,
-                               FILE *stream) {
+static void dbg_json_emit_file(ny_dbg_flag_t flag, const char *event, FILE *stream) {
   if (!stream)
     return;
   long end = ftell(stream);
@@ -222,13 +220,11 @@ static bool dbg_filter_value_matches(const char *needle, const char *message) {
   const char *p = message;
   while ((p = strstr(p, token)) != NULL) {
     bool left = p == message ||
-                !(p[-1] == '0' || p[-1] == '1' || p[-1] == '2' ||
-                  p[-1] == '3' || p[-1] == '4' || p[-1] == '5' ||
-                  p[-1] == '6' || p[-1] == '7' || p[-1] == '8' || p[-1] == '9');
+                !(p[-1] == '0' || p[-1] == '1' || p[-1] == '2' || p[-1] == '3' || p[-1] == '4' ||
+                  p[-1] == '5' || p[-1] == '6' || p[-1] == '7' || p[-1] == '8' || p[-1] == '9');
     char next = p[len];
-    bool right = !(next == '0' || next == '1' || next == '2' || next == '3' ||
-                   next == '4' || next == '5' || next == '6' || next == '7' ||
-                   next == '8' || next == '9');
+    bool right = !(next == '0' || next == '1' || next == '2' || next == '3' || next == '4' ||
+                   next == '5' || next == '6' || next == '7' || next == '8' || next == '9');
     if (left && right)
       return true;
     p += len;
@@ -240,8 +236,7 @@ static bool dbg_filter_value_matches(const char *needle, const char *message) {
  * Filters are ORed clauses separated by ';'. The category list itself may
  * contain commas: --dbg-filter='cat:PASS,IR_DIFF;func:main'.
  */
-static bool dbg_filter_allows(ny_dbg_flag_t flag, const char *message,
-                              const char *pass) {
+static bool dbg_filter_allows(ny_dbg_flag_t flag, const char *message, const char *pass) {
   if (!dbg_filter_active)
     return true;
   char clauses[sizeof(dbg_filter_value)];
@@ -256,25 +251,20 @@ static bool dbg_filter_allows(ny_dbg_flag_t flag, const char *message,
     char *tail = clause + strlen(clause);
     while (tail > clause && (tail[-1] == ' ' || tail[-1] == '\t'))
       *--tail = '\0';
-    if (strncmp(clause, "cat:", 4) == 0 &&
-        dbg_filter_category_matches(clause + 4, flag))
+    if (strncmp(clause, "cat:", 4) == 0 && dbg_filter_category_matches(clause + 4, flag))
       return true;
-    if (strncmp(clause, "pass:", 5) == 0 && pass &&
-        strcmp(clause + 5, pass) == 0)
+    if (strncmp(clause, "pass:", 5) == 0 && pass && strcmp(clause + 5, pass) == 0)
       return true;
     if (strncmp(clause, "func:", 5) == 0 && clause[5]) {
       const char *ctx =
           dbg_indent_level > 0
-              ? dbg_context_stack[(dbg_indent_level - 1) < DBG_CONTEXT_MAX
-                                      ? dbg_indent_level - 1
-                                      : DBG_CONTEXT_MAX - 1]
+              ? dbg_context_stack[(dbg_indent_level - 1) < DBG_CONTEXT_MAX ? dbg_indent_level - 1
+                                                                           : DBG_CONTEXT_MAX - 1]
               : NULL;
-      if ((ctx && strstr(ctx, clause + 5)) ||
-          (message && strstr(message, clause + 5)))
+      if ((ctx && strstr(ctx, clause + 5)) || (message && strstr(message, clause + 5)))
         return true;
     }
-    if (strncmp(clause, "value:", 6) == 0 &&
-        dbg_filter_value_matches(clause + 6, message))
+    if (strncmp(clause, "value:", 6) == 0 && dbg_filter_value_matches(clause + 6, message))
       return true;
     clause = next;
   }
@@ -302,9 +292,8 @@ bool ny_dbg_function_selected(const char *function) {
       has_func_clause = true;
       const char *ctx =
           dbg_indent_level > 0
-              ? dbg_context_stack[(dbg_indent_level - 1) < DBG_CONTEXT_MAX
-                                      ? dbg_indent_level - 1
-                                      : DBG_CONTEXT_MAX - 1]
+              ? dbg_context_stack[(dbg_indent_level - 1) < DBG_CONTEXT_MAX ? dbg_indent_level - 1
+                                                                           : DBG_CONTEXT_MAX - 1]
               : NULL;
       if ((function && strstr(function, clause + 5)) ||
           (!function && ctx && strstr(ctx, clause + 5)))
@@ -322,6 +311,29 @@ bool ny_dbg_function_selected(const char *function) {
   return !has_func_clause || selected;
 }
 
+static bool dbg_parse_transition(const char *number, long *before, long *after) {
+  if (!number || !before || !after)
+    return false;
+  int saved_errno = errno;
+  char *end = NULL;
+  errno = 0;
+  long first = strtol(number, &end, 10);
+  bool first_invalid = end == number || errno == ERANGE || strncmp(end, "->", 2) != 0;
+  errno = saved_errno;
+  if (first_invalid)
+    return false;
+  const char *second_start = end + 2;
+  errno = 0;
+  long second = strtol(second_start, &end, 10);
+  bool second_invalid = end == second_start || errno == ERANGE;
+  errno = saved_errno;
+  if (second_invalid)
+    return false;
+  *before = first;
+  *after = second;
+  return true;
+}
+
 static bool dbg_pass_has_delta(const char *message) {
   if (!message)
     return true;
@@ -329,17 +341,10 @@ static bool dbg_pass_has_delta(const char *message) {
   const char *values = strstr(message, "values=");
   if (!insts || !values)
     return true;
-  char *end = NULL;
-  long before_i = strtol(insts + 6, &end, 10);
-  if (end == insts + 6 || strncmp(end, "->", 2) != 0)
+  long before_i = 0, after_i = 0, before_v = 0, after_v = 0;
+  if (!dbg_parse_transition(insts + sizeof("insts=") - 1, &before_i, &after_i) ||
+      !dbg_parse_transition(values + sizeof("values=") - 1, &before_v, &after_v))
     return true;
-  long after_i = strtol(end + 2, &end, 10);
-  if (end == NULL)
-    return true;
-  long before_v = strtol(values + 7, &end, 10);
-  if (end == values + 7 || strncmp(end, "->", 2) != 0)
-    return true;
-  long after_v = strtol(end + 2, NULL, 10);
   return before_i != after_i || before_v != after_v;
 }
 
@@ -377,7 +382,7 @@ static const char *dbg_flag_icon(ny_dbg_flag_t flag) {
   case NY_DBG_VERIFY:
     return "\xe2\x9a\x91"; /* flag */
   case NY_DBG_TRAIT:
-    return "\xe2\x9a\x91"; /* flag */
+    return "\xe2\x97\x87"; /* diamond */
   case NY_DBG_ELF:
     return "\xe2\x96\xa3"; /* box */
   default:
@@ -499,9 +504,7 @@ static const char *dbg_flag_color(ny_dbg_flag_t flag) {
   }
 }
 
-static const char *dbg_reset_color(void) {
-  return dbg_color_enabled ? "\x1b[0m" : "";
-}
+static const char *dbg_reset_color(void) { return dbg_color_enabled ? "\x1b[0m" : ""; }
 
 /*
  * Give the action word a second visual cue while keeping every diagnostic
@@ -544,11 +547,9 @@ int ny_dbg_scope_is_stdlib(void) { return dbg_scope_stdlib; }
 /*
  * Stdlib-scoped detail is reserved for the deepest tier (-vvvvvv).
  */
-int ny_dbg_suppressed_by_scope(void) {
-  return dbg_scope_stdlib && dbg_verbosity < 6;
-}
+int ny_dbg_suppressed_by_scope(void) { return dbg_scope_stdlib && dbg_verbosity < 6; }
 
-#define NY_DBG_RING_LINES 256
+#define NY_DBG_RING_LINES    256
 #define NY_DBG_RING_LINE_MAX 240
 static char dbg_ring[NY_DBG_RING_LINES][NY_DBG_RING_LINE_MAX];
 static unsigned dbg_ring_head;
@@ -565,8 +566,7 @@ static void ny_dbg_crash_sink(int sig) {
     return;
   const char *header = "nytrix debug crash sink\n";
   size_t header_len = 25;
-  if (write(fd, header, header_len) < 0) {
-  }
+  if (write(fd, header, header_len) < 0) {}
   unsigned i = dbg_ring_head;
   do {
     if (dbg_ring[i][0]) {
@@ -574,8 +574,7 @@ static void ny_dbg_crash_sink(int sig) {
       while (len < NY_DBG_RING_LINE_MAX - 1 && dbg_ring[i][len])
         len++;
       dbg_ring[i][len] = '\n';
-      if (write(fd, dbg_ring[i], len + 1) < 0) {
-      }
+      if (write(fd, dbg_ring[i], len + 1) < 0) {}
       dbg_ring[i][len] = '\0';
     }
     i = (i + 1) % NY_DBG_RING_LINES;
@@ -612,19 +611,16 @@ void ny_dbg_init_from_verbosity(int verbosity) {
   if (verbosity >= 1)
     ny_dbg_enabled |= NY_DBG_PASS;
   if (verbosity >= 2)
-    ny_dbg_enabled |= NY_DBG_IR_DIFF | NY_DBG_CFG | NY_DBG_VALUE |
-                      NY_DBG_VERIFY | NY_DBG_ROLLBACK | NY_DBG_TYPE |
-                      NY_DBG_EFFECT;
+    ny_dbg_enabled |= NY_DBG_IR_DIFF | NY_DBG_CFG | NY_DBG_VALUE | NY_DBG_VERIFY | NY_DBG_ROLLBACK |
+                      NY_DBG_TYPE | NY_DBG_EFFECT;
   if (verbosity >= 3)
-    ny_dbg_enabled |= NY_DBG_INST | NY_DBG_LOWER | NY_DBG_ABI | NY_DBG_ESCAPE |
-                      NY_DBG_LEX | NY_DBG_PARSE;
-  if (verbosity >= 4)
-    ny_dbg_enabled |= NY_DBG_REGALLOC | NY_DBG_ELF | NY_DBG_IR_FULL |
-                      NY_DBG_VALUE_TRACE | NY_DBG_LOWER_DETAILED |
-                      NY_DBG_TYPE_DETAIL | NY_DBG_HEURISTIC;
-  if (verbosity >= 5)
     ny_dbg_enabled |=
-        NY_DBG_OPT_MISS | NY_DBG_MEM | NY_DBG_REGALLOC | NY_DBG_ELF;
+        NY_DBG_INST | NY_DBG_LOWER | NY_DBG_ABI | NY_DBG_ESCAPE | NY_DBG_LEX | NY_DBG_PARSE;
+  if (verbosity >= 4)
+    ny_dbg_enabled |= NY_DBG_REGALLOC | NY_DBG_ELF | NY_DBG_IR_FULL | NY_DBG_VALUE_TRACE |
+                      NY_DBG_LOWER_DETAILED | NY_DBG_TYPE_DETAIL | NY_DBG_HEURISTIC;
+  if (verbosity >= 5)
+    ny_dbg_enabled |= NY_DBG_OPT_MISS | NY_DBG_MEM | NY_DBG_REGALLOC | NY_DBG_ELF;
   if (verbosity >= 6)
     ny_dbg_enabled |= NY_DBG_DEEP;
   ny_dbg_enabled |= dbg_forced_on;
@@ -674,9 +670,7 @@ void ny_dbg_set_flag(ny_dbg_flag_t flag, bool on) {
   }
 }
 
-bool ny_dbg_is_enabled(ny_dbg_flag_t flag) {
-  return (ny_dbg_enabled & flag) != 0;
-}
+bool ny_dbg_is_enabled(ny_dbg_flag_t flag) { return (ny_dbg_enabled & flag) != 0; }
 
 static void dbg_print_prefix(ny_dbg_flag_t flag) {
   char timebuf[32];
@@ -694,11 +688,10 @@ static void dbg_print_prefix(ny_dbg_flag_t flag) {
    */
   const char *icon = ny_ui_ascii() ? "" : dbg_flag_icon(flag);
   if (dbg_color_enabled) {
-    fprintf(stderr, "\x1b[90m[%s]\x1b[0m %s%s%s%-12s\x1b[0m ", timebuf, icon,
-            icon[0] ? " " : "", color, dbg_flag_name(flag));
+    fprintf(stderr, "\x1b[90m[%s]\x1b[0m %s%s%s%-12s\x1b[0m ", timebuf, icon, icon[0] ? " " : "",
+            color, dbg_flag_name(flag));
   } else {
-    fprintf(stderr, "[%s] %s%s%-12s ", timebuf, icon, icon[0] ? " " : "",
-            dbg_flag_name(flag));
+    fprintf(stderr, "[%s] %s%s%-12s ", timebuf, icon, icon[0] ? " " : "", dbg_flag_name(flag));
   }
 }
 
@@ -711,8 +704,7 @@ static void dbg_flush_heuristic_repeat(void) {
       continue;
     if (dbg_json_enabled) {
       char detail[896];
-      snprintf(detail, sizeof(detail), "%s (repeated=%u)", seen->detail,
-               seen->repeats);
+      snprintf(detail, sizeof(detail), "%s (repeated=%u)", seen->detail, seen->repeats);
       dbg_json_emit(NY_DBG_HEURISTIC, seen->algorithm, detail);
     } else {
       dbg_print_prefix(NY_DBG_HEURISTIC);
@@ -728,8 +720,7 @@ static void dbg_flush_heuristic_repeat(void) {
         size_t bl = strlen(brief);
         if (bl >= sizeof(brief) - 1 && strcmp(brief + (bl - 3), "...") != 0)
           snprintf(brief + (sizeof(brief) - 4), 4, "...");
-        fprintf(stderr, "%-12s ×%u: %s\n", seen->algorithm, seen->repeats,
-                brief);
+        fprintf(stderr, "%-12s ×%u: %s\n", seen->algorithm, seen->repeats, brief);
       }
     }
   }
@@ -761,18 +752,16 @@ void ny_dbg_enter_context(const char *context) {
     return;
   if (ny_dbg_suppressed_by_scope())
     return;
-  fprintf(stderr, "%*s%s%s%s %s\n", dbg_indent_level * 2, "",
-          dbg_flag_color(NY_DBG_PASS), ny_ui_glyph("▶", ">"), dbg_reset_color(),
-          context ? context : "(unnamed)");
+  fprintf(stderr, "%*s%s%s%s %s\n", dbg_indent_level * 2, "", dbg_flag_color(NY_DBG_PASS),
+          ny_ui_glyph("▶", ">"), dbg_reset_color(), context ? context : "(unnamed)");
 }
 
 static void dbg_flush_ir_unchanged_strikes(void) {
   if (dbg_ir_unchanged_strikes <= 0)
     return;
   dbg_print_prefix(NY_DBG_IR_FULL);
-  fprintf(stderr, "%s%d pass dump%s unchanged since last print%s\n",
-          dbg_flag_color(NY_DBG_IR_FULL), dbg_ir_unchanged_strikes,
-          dbg_ir_unchanged_strikes == 1 ? "" : "s", dbg_reset_color());
+  fprintf(stderr, "%s%d pass dump%s unchanged since last print%s\n", dbg_flag_color(NY_DBG_IR_FULL),
+          dbg_ir_unchanged_strikes, dbg_ir_unchanged_strikes == 1 ? "" : "s", dbg_reset_color());
   dbg_ir_unchanged_strikes = 0;
 }
 
@@ -797,13 +786,12 @@ void ny_dbg_exit_context(const char *context) {
     return;
   if (ny_dbg_suppressed_by_scope())
     return;
-  fprintf(stderr, "%*s%s%s%s %s\n", dbg_indent_level * 2, "",
-          dbg_flag_color(NY_DBG_PASS), ny_ui_glyph("◀", "<"), dbg_reset_color(),
-          context ? context : "(unnamed)");
+  fprintf(stderr, "%*s%s%s%s %s\n", dbg_indent_level * 2, "", dbg_flag_color(NY_DBG_PASS),
+          ny_ui_glyph("◀", "<"), dbg_reset_color(), context ? context : "(unnamed)");
 }
 
-void ny_dbg_print(ny_dbg_flag_t flag, const char *file, int line,
-                  const char *fn, const char *fmt, ...) {
+void ny_dbg_print(ny_dbg_flag_t flag, const char *file, int line, const char *fn, const char *fmt,
+                  ...) {
   if (!(ny_dbg_enabled & flag))
     return;
   va_list ap;
@@ -813,8 +801,7 @@ void ny_dbg_print(ny_dbg_flag_t flag, const char *file, int line,
   va_end(ap);
   ny_dbg_ring_capture(dbg_flag_name(flag), message);
   if (flag == NY_DBG_PASS && dbg_scope_stdlib &&
-      (strncmp(message, "PHASE ", 6) == 0 ||
-       strncmp(message, "ROUTE ", 6) == 0 ||
+      (strncmp(message, "PHASE ", 6) == 0 || strncmp(message, "ROUTE ", 6) == 0 ||
        strncmp(message, "PIPELINE ", 9) == 0))
     dbg_scope_stdlib = 0;
   if (ny_dbg_suppressed_by_scope())
@@ -835,8 +822,8 @@ void ny_dbg_print(ny_dbg_flag_t flag, const char *file, int line,
   }
   if (!dbg_filter_allows(flag, message, pass))
     return;
-  if (dbg_delta_only && flag == NY_DBG_PASS &&
-      strncmp(message, "pass=", 5) == 0 && !dbg_pass_has_delta(message))
+  if (dbg_delta_only && flag == NY_DBG_PASS && strncmp(message, "pass=", 5) == 0 &&
+      !dbg_pass_has_delta(message))
     return;
   if (dbg_json_enabled) {
     const char *end = strpbrk(message, " \t");
@@ -853,23 +840,22 @@ void ny_dbg_print(ny_dbg_flag_t flag, const char *file, int line,
   const char *event_color = dbg_event_color(message);
   if (event_color) {
     size_t word_len = strcspn(message, " \t");
-    fprintf(stderr, "%s%.*s%s%s", event_color, (int)word_len, message,
-            dbg_reset_color(), message + word_len);
+    fprintf(stderr, "%s%.*s%s%s", event_color, (int)word_len, message, dbg_reset_color(),
+            message + word_len);
   } else {
     fputs(message, stderr);
   }
   if (dbg_show_location && file && fn) {
     const char *base = strrchr(file, '/');
     base = base ? base + 1 : file;
-    fprintf(stderr, "  %s%s:%d %s%s()\n", dbg_reset_color(), base, line,
-            dbg_flag_color(flag), fn);
+    fprintf(stderr, "  %s%s:%d %s%s()\n", dbg_reset_color(), base, line, dbg_flag_color(flag), fn);
   } else {
     fputc('\n', stderr);
   }
 }
 
-void ny_dbg_ir_diff(ny_dbg_flag_t flag, const void *func, const char *tag,
-                    const void *before, const void *after) {
+void ny_dbg_ir_diff(ny_dbg_flag_t flag, const void *func, const char *tag, const void *before,
+                    const void *after) {
   if (!(ny_dbg_enabled & flag))
     return;
   if (ny_dbg_suppressed_by_scope())
@@ -908,8 +894,7 @@ void ny_dbg_ir_diff(ny_dbg_flag_t flag, const void *func, const char *tag,
   nyr_dump_diff(stderr, b, a, tag);
 }
 
-void ny_dbg_inst_rewrite(const void *before, const void *after,
-                         const char *reason) {
+void ny_dbg_inst_rewrite(const void *before, const void *after, const char *reason) {
   if (!dbg_filter_allows(NY_DBG_INST, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_INST))
@@ -987,8 +972,8 @@ static void dbg_module_prefix_add(const char *name) {
             break;
           }
         if (!known && dbg_module_prefix_count < DBG_MODULE_PREFIX_CAP)
-          snprintf(dbg_module_prefixes[dbg_module_prefix_count++],
-                   DBG_MODULE_PREFIX_MAX, "%s", prefix);
+          snprintf(dbg_module_prefixes[dbg_module_prefix_count++], DBG_MODULE_PREFIX_MAX, "%s",
+                   prefix);
       }
       if (*scan == '\0')
         break;
@@ -1016,8 +1001,7 @@ void ny_dbg_register_module_prefix(const char *module_name) {
     if (strcmp(dbg_module_leaves[i], leaf) == 0)
       return;
   if (dbg_module_leaf_count < DBG_MODULE_PREFIX_CAP)
-    snprintf(dbg_module_leaves[dbg_module_leaf_count++], DBG_MODULE_PREFIX_MAX,
-             "%s", leaf);
+    snprintf(dbg_module_leaves[dbg_module_leaf_count++], DBG_MODULE_PREFIX_MAX, "%s", leaf);
 }
 
 /*
@@ -1030,8 +1014,8 @@ int ny_dbg_msg_names_module_fn(const char *msg) {
     return 0;
   const char *p = msg;
   while (*p) {
-    while (*p == ' ' || *p == '[' || *p == ']' || *p == '(' || *p == ')' ||
-           *p == '=' || *p == ':' || *p == ',')
+    while (*p == ' ' || *p == '[' || *p == ']' || *p == '(' || *p == ')' || *p == '=' ||
+           *p == ':' || *p == ',')
       p++;
     if (!*p)
       break;
@@ -1051,8 +1035,7 @@ int ny_dbg_msg_names_module_fn(const char *msg) {
     for (size_t i = 0; i < dbg_module_leaf_count; ++i) {
       size_t llen = strlen(dbg_module_leaves[i]);
       size_t tlen = (size_t)(p - start);
-      if (tlen > llen && strncmp(start, dbg_module_leaves[i], llen) == 0 &&
-          start[llen] == '.')
+      if (tlen > llen && strncmp(start, dbg_module_leaves[i], llen) == 0 && start[llen] == '.')
         return 1;
     }
   }
@@ -1064,8 +1047,7 @@ void ny_dbg_lower_fn(const char *name) {
   if (name)
     ny_dbg_register_module_prefix(name);
   dbg_lower_flow_flush();
-  snprintf(dbg_lower_fn, sizeof(dbg_lower_fn), "%s",
-           name && *name ? name : "<fn>");
+  snprintf(dbg_lower_fn, sizeof(dbg_lower_fn), "%s", name && *name ? name : "<fn>");
 }
 
 static void dbg_lower_flow_flush(void) {
@@ -1086,8 +1068,8 @@ static void dbg_lower_flow_flush(void) {
   dbg_print_prefix(NY_DBG_LOWER);
   const char *color = dbg_flag_color(NY_DBG_LOWER);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%s%s  %zu insts: ", color,
-          dbg_lower_fn[0] ? dbg_lower_fn : "<fn>", reset, dbg_lower_inst_count);
+  fprintf(stderr, "%s%s%s  %zu insts: ", color, dbg_lower_fn[0] ? dbg_lower_fn : "<fn>", reset,
+          dbg_lower_inst_count);
   size_t off = 0;
   while (off < dbg_lower_flow_len) {
     if (dbg_lower_flow[off] == '\n') {
@@ -1135,8 +1117,8 @@ void ny_dbg_lower_step(const char *stage, const void *input, const void *output,
   fprintf(stderr, "%s%s%s  %s\n", color, stage, reset, detail);
 }
 
-void ny_dbg_lower_instruction(size_t index, const char *op, int dst, int a,
-                              int b, int c, int64_t imm, const char *symbol) {
+void ny_dbg_lower_instruction(size_t index, const char *op, int dst, int a, int b, int c,
+                              int64_t imm, const char *symbol) {
   if (!dbg_filter_allows(NY_DBG_LOWER, NULL, NULL))
     return;
   /*
@@ -1146,9 +1128,8 @@ void ny_dbg_lower_instruction(size_t index, const char *op, int dst, int a,
     return;
   if (dbg_json_enabled) {
     dbg_json_printf(NY_DBG_LOWER, "instruction",
-                    "index=%zu op=%s dst=%d args=%d,%d,%d imm=%lld symbol=%s",
-                    index, op ? op : "?", dst, a, b, c, (long long)imm,
-                    symbol ? symbol : "");
+                    "index=%zu op=%s dst=%d args=%d,%d,%d imm=%lld symbol=%s", index, op ? op : "?",
+                    dst, a, b, c, (long long)imm, symbol ? symbol : "");
     return;
   }
   /*
@@ -1158,18 +1139,13 @@ void ny_dbg_lower_instruction(size_t index, const char *op, int dst, int a,
   char token[192];
   size_t used = 0;
   used += (size_t)snprintf(token + used, sizeof(token) - used, "i%zu ", index);
-  used += (size_t)snprintf(token + used, sizeof(token) - used, "%s ",
-                           op ? op : "<unknown>");
+  used += (size_t)snprintf(token + used, sizeof(token) - used, "%s ", op ? op : "<unknown>");
   if (symbol && *symbol)
-    used +=
-        (size_t)snprintf(token + used, sizeof(token) - used, "@%s ", symbol);
+    used += (size_t)snprintf(token + used, sizeof(token) - used, "@%s ", symbol);
   else if (op && strncmp(op, "const.", 6) == 0)
-    used += (size_t)snprintf(token + used, sizeof(token) - used, "#%lld ",
-                             (long long)imm);
-  else if (op &&
-           (strcmp(op, "load.local") == 0 || strcmp(op, "store.local") == 0))
-    used += (size_t)snprintf(token + used, sizeof(token) - used, "slot=%lld ",
-                             (long long)imm);
+    used += (size_t)snprintf(token + used, sizeof(token) - used, "#%lld ", (long long)imm);
+  else if (op && (strcmp(op, "load.local") == 0 || strcmp(op, "store.local") == 0))
+    used += (size_t)snprintf(token + used, sizeof(token) - used, "slot=%lld ", (long long)imm);
   if (dst >= 0)
     used += (size_t)snprintf(token + used, sizeof(token) - used, "v%d", dst);
   int inputs[] = {a, b, c};
@@ -1177,8 +1153,8 @@ void ny_dbg_lower_instruction(size_t index, const char *op, int dst, int a,
   for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
     if (inputs[i] < 0)
       continue;
-    used += (size_t)snprintf(token + used, sizeof(token) - used, "%sv%d",
-                             first ? " [" : ",", inputs[i]);
+    used += (size_t)snprintf(token + used, sizeof(token) - used, "%sv%d", first ? " [" : ",",
+                             inputs[i]);
     first = false;
   }
   if (!first)
@@ -1209,8 +1185,7 @@ bool ny_dbg_lower_sequence_duplicate(size_t length, uint64_t fingerprint) {
 }
 
 void ny_dbg_regalloc_batch_begin(void) {
-  if (!ny_dbg_is_enabled(NY_DBG_REGALLOC) ||
-      !dbg_filter_allows(NY_DBG_REGALLOC, NULL, NULL))
+  if (!ny_dbg_is_enabled(NY_DBG_REGALLOC) || !dbg_filter_allows(NY_DBG_REGALLOC, NULL, NULL))
     return;
   dbg_regalloc_count = 0;
 }
@@ -1219,10 +1194,7 @@ static const char *dbg_regalloc_class(const char *reason, const char **choice) {
   static const struct {
     const char *name;
     const char *short_name;
-  } classes[] = {{"class=GPR ", "G"},
-                 {"class=FPR ", "F"},
-                 {"class=VEC ", "V"},
-                 {"class=", "?"}};
+  } classes[] = {{"class=GPR ", "G"}, {"class=FPR ", "F"}, {"class=VEC ", "V"}, {"class=", "?"}};
   if (choice)
     *choice = reason ? reason : "";
   if (!reason)
@@ -1260,8 +1232,8 @@ void ny_dbg_regalloc_batch_end(void) {
     const dbg_regalloc_entry_t *entry = &dbg_regalloc_entries[i];
     if (dbg_json_enabled) {
       dbg_json_printf(NY_DBG_REGALLOC, "allocation_summary",
-                      "vreg=%d preg=%d reason=%s segments=%u", entry->vreg,
-                      entry->preg, entry->reason, entry->count);
+                      "vreg=%d preg=%d reason=%s segments=%u", entry->vreg, entry->preg,
+                      entry->reason, entry->count);
       continue;
     }
   }
@@ -1310,8 +1282,7 @@ void ny_dbg_regalloc_decision(int vreg, int preg, const char *reason) {
   const char *why = reason ? reason : "";
   for (size_t i = 0; i < dbg_regalloc_count; ++i) {
     dbg_regalloc_entry_t *entry = &dbg_regalloc_entries[i];
-    if (entry->vreg == vreg && entry->preg == preg &&
-        strcmp(entry->reason, why) == 0) {
+    if (entry->vreg == vreg && entry->preg == preg && strcmp(entry->reason, why) == 0) {
       if (entry->count < UINT_MAX)
         ++entry->count;
       return;
@@ -1319,15 +1290,14 @@ void ny_dbg_regalloc_decision(int vreg, int preg, const char *reason) {
   }
   if (dbg_regalloc_count == dbg_regalloc_capacity) {
     size_t capacity = dbg_regalloc_capacity ? dbg_regalloc_capacity * 2 : 32;
-    dbg_regalloc_entry_t *entries =
-        realloc(dbg_regalloc_entries, capacity * sizeof(*entries));
+    dbg_regalloc_entry_t *entries = realloc(dbg_regalloc_entries, capacity * sizeof(*entries));
     if (!entries) {
       /*
        * Debug output must never make allocation fail.
        */
       if (dbg_json_enabled)
-        dbg_json_printf(NY_DBG_REGALLOC, "allocation",
-                        "vreg=%d preg=%d reason=%s", vreg, preg, why);
+        dbg_json_printf(NY_DBG_REGALLOC, "allocation", "vreg=%d preg=%d reason=%s", vreg, preg,
+                        why);
       else {
         dbg_print_prefix(NY_DBG_REGALLOC);
         if (ny_dbg_suppressed_by_scope())
@@ -1347,8 +1317,8 @@ void ny_dbg_regalloc_decision(int vreg, int preg, const char *reason) {
   entry->count = 1;
 }
 
-void ny_dbg_regalloc_block(size_t block, size_t peak_live, size_t live_in,
-                           size_t live_out, size_t spills, size_t reloads) {
+void ny_dbg_regalloc_block(size_t block, size_t peak_live, size_t live_in, size_t live_out,
+                           size_t spills, size_t reloads) {
   if (!dbg_filter_allows(NY_DBG_REGALLOC, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_REGALLOC))
@@ -1363,14 +1333,11 @@ void ny_dbg_regalloc_block(size_t block, size_t peak_live, size_t live_in,
     return;
   }
   dbg_print_prefix(NY_DBG_REGALLOC);
-  fprintf(
-      stderr,
-      "B%-4zu peak_live=%zu live=%zu→%zu home_stores=%zu home_reloads=%zu\n",
-      block, peak_live, live_in, live_out, spills, reloads);
+  fprintf(stderr, "B%-4zu peak_live=%zu live=%zu→%zu home_stores=%zu home_reloads=%zu\n", block,
+          peak_live, live_in, live_out, spills, reloads);
 }
 
-void ny_dbg_abi_classify(const char *name, const char *cls,
-                         const char *detail) {
+void ny_dbg_abi_classify(const char *name, const char *cls, const char *detail) {
   if (!dbg_filter_allows(NY_DBG_ABI, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_ABI))
@@ -1382,8 +1349,7 @@ void ny_dbg_abi_classify(const char *name, const char *cls,
     return;
   if (dbg_json_enabled) {
     char payload[1024];
-    snprintf(payload, sizeof(payload), "%s: %s", cls ? cls : "?",
-             detail ? detail : "");
+    snprintf(payload, sizeof(payload), "%s: %s", cls ? cls : "?", detail ? detail : "");
     dbg_json_emit(NY_DBG_ABI, name ? name : "classification", payload);
     return;
   }
@@ -1393,24 +1359,21 @@ void ny_dbg_abi_classify(const char *name, const char *cls,
   fprintf(stderr, "%s%-20s%s  %s  %s\n", color, name, reset, cls, detail);
 }
 
-void ny_dbg_elf_section(const char *name, size_t offset, size_t size,
-                        int flags) {
+void ny_dbg_elf_section(const char *name, size_t offset, size_t size, int flags) {
   if (!dbg_filter_allows(NY_DBG_ELF, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_ELF))
     return;
   if (dbg_json_enabled) {
     char payload[256];
-    snprintf(payload, sizeof(payload), "offset=%#zx size=%#zx flags=%#x",
-             offset, size, flags);
+    snprintf(payload, sizeof(payload), "offset=%#zx size=%#zx flags=%#x", offset, size, flags);
     dbg_json_emit(NY_DBG_ELF, name ? name : "section", payload);
     return;
   }
   dbg_print_prefix(NY_DBG_ELF);
   const char *color = dbg_flag_color(NY_DBG_ELF);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%-10s%s  off=%#zx sz=%#zx flg=%#x\n", color, name, reset,
-          offset, size, flags);
+  fprintf(stderr, "%s%-10s%s  off=%#zx sz=%#zx flg=%#x\n", color, name, reset, offset, size, flags);
 }
 
 void ny_dbg_elf_reloc(size_t offset, const char *symbol, const char *type) {
@@ -1420,32 +1383,31 @@ void ny_dbg_elf_reloc(size_t offset, const char *symbol, const char *type) {
     return;
   if (dbg_json_enabled) {
     char payload[512];
-    snprintf(payload, sizeof(payload), "offset=%#zx type=%s symbol=%s", offset,
-             type ? type : "?", symbol ? symbol : "?");
+    snprintf(payload, sizeof(payload), "offset=%#zx type=%s symbol=%s", offset, type ? type : "?",
+             symbol ? symbol : "?");
     dbg_json_emit(NY_DBG_ELF, "relocation", payload);
     return;
   }
   dbg_print_prefix(NY_DBG_ELF);
-  fprintf(stderr, "reloc off=%#zx type=%s symbol=%s\n", offset,
-          type ? type : "?", symbol ? symbol : "?");
+  fprintf(stderr, "reloc off=%#zx type=%s symbol=%s\n", offset, type ? type : "?",
+          symbol ? symbol : "?");
 }
 
-void ny_dbg_elf_symbol(const char *name, const char *section, size_t value,
-                       size_t size) {
+void ny_dbg_elf_symbol(const char *name, const char *section, size_t value, size_t size) {
   if (!dbg_filter_allows(NY_DBG_ELF, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_ELF))
     return;
   if (dbg_json_enabled) {
     char payload[512];
-    snprintf(payload, sizeof(payload), "section=%s value=%#zx size=%#zx",
-             section ? section : "?", value, size);
+    snprintf(payload, sizeof(payload), "section=%s value=%#zx size=%#zx", section ? section : "?",
+             value, size);
     dbg_json_emit(NY_DBG_ELF, name ? name : "symbol", payload);
     return;
   }
   dbg_print_prefix(NY_DBG_ELF);
-  fprintf(stderr, "symbol %-28s section=%s value=%#zx size=%#zx\n",
-          name ? name : "?", section ? section : "?", value, size);
+  fprintf(stderr, "symbol %-28s section=%s value=%#zx size=%#zx\n", name ? name : "?",
+          section ? section : "?", value, size);
 }
 
 void ny_dbg_type_unify(const char *a, const char *b, const char *result) {
@@ -1454,34 +1416,31 @@ void ny_dbg_type_unify(const char *a, const char *b, const char *result) {
   if (!(ny_dbg_enabled & NY_DBG_TYPE))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_TYPE, "unify", "%s ~ %s => %s", a ? a : "?",
-                    b ? b : "?", result ? result : "?");
+    dbg_json_printf(NY_DBG_TYPE, "unify", "%s ~ %s => %s", a ? a : "?", b ? b : "?",
+                    result ? result : "?");
     return;
   }
   dbg_print_prefix(NY_DBG_TYPE);
   const char *color = dbg_flag_color(NY_DBG_TYPE);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%s%s ~ %s%s%s → %s%s%s\n", color, a, reset, color, b,
-          reset, color, result, reset);
+  fprintf(stderr, "%s%s%s ~ %s%s%s → %s%s%s\n", color, a, reset, color, b, reset, color, result,
+          reset);
 }
 
-void ny_dbg_effect_row(const char *fn, const char *reads, const char *writes,
-                       int alloc) {
+void ny_dbg_effect_row(const char *fn, const char *reads, const char *writes, int alloc) {
   if (!dbg_filter_allows(NY_DBG_EFFECT, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_EFFECT))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_EFFECT, "effect_row",
-                    "fn=%s reads=%s writes=%s alloc=%d", fn ? fn : "?",
+    dbg_json_printf(NY_DBG_EFFECT, "effect_row", "fn=%s reads=%s writes=%s alloc=%d", fn ? fn : "?",
                     reads ? reads : "", writes ? writes : "", alloc);
     return;
   }
   dbg_print_prefix(NY_DBG_EFFECT);
   const char *color = dbg_flag_color(NY_DBG_EFFECT);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%-25s%s  R:{%s} W:{%s} A:%d\n", color, fn, reset, reads,
-          writes, alloc);
+  fprintf(stderr, "%s%-25s%s  R:{%s} W:{%s} A:%d\n", color, fn, reset, reads, writes, alloc);
 }
 
 void ny_dbg_verify_fail(const char *pass, const char *err) {
@@ -1490,8 +1449,8 @@ void ny_dbg_verify_fail(const char *pass, const char *err) {
   if (!(ny_dbg_enabled & NY_DBG_VERIFY))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_VERIFY, "verify_fail", "pass=%s error=%s",
-                    pass ? pass : "?", err ? err : "?");
+    dbg_json_printf(NY_DBG_VERIFY, "verify_fail", "pass=%s error=%s", pass ? pass : "?",
+                    err ? err : "?");
     return;
   }
   dbg_print_prefix(NY_DBG_VERIFY);
@@ -1521,15 +1480,14 @@ void ny_dbg_cfg_mutate(const char *mutate, int from_block, int to_block) {
   if (!(ny_dbg_enabled & NY_DBG_CFG))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_CFG, "cfg_mutation", "%s from=B%d to=B%d",
-                    mutate ? mutate : "?", from_block, to_block);
+    dbg_json_printf(NY_DBG_CFG, "cfg_mutation", "%s from=B%d to=B%d", mutate ? mutate : "?",
+                    from_block, to_block);
     return;
   }
   dbg_print_prefix(NY_DBG_CFG);
   const char *color = dbg_flag_color(NY_DBG_CFG);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%s%s  B%d → B%d\n", color, mutate, reset, from_block,
-          to_block);
+  fprintf(stderr, "%s%s%s  B%d → B%d\n", color, mutate, reset, from_block, to_block);
 }
 
 void ny_dbg_escape_mark(int slot, const char *reason) {
@@ -1538,8 +1496,7 @@ void ny_dbg_escape_mark(int slot, const char *reason) {
   if (!(ny_dbg_enabled & NY_DBG_ESCAPE))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_ESCAPE, "escape", "slot=%d reason=%s", slot,
-                    reason ? reason : "");
+    dbg_json_printf(NY_DBG_ESCAPE, "escape", "slot=%d reason=%s", slot, reason ? reason : "");
     return;
   }
   dbg_print_prefix(NY_DBG_ESCAPE);
@@ -1554,8 +1511,7 @@ void ny_dbg_sroa_promote(int slot, const char *detail) {
   if (!(ny_dbg_enabled & NY_DBG_ESCAPE))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_ESCAPE, "sroa_promote", "slot=%d %s", slot,
-                    detail ? detail : "");
+    dbg_json_printf(NY_DBG_ESCAPE, "sroa_promote", "slot=%d %s", slot, detail ? detail : "");
     return;
   }
   dbg_print_prefix(NY_DBG_ESCAPE);
@@ -1570,8 +1526,7 @@ void ny_dbg_sccp_overdefined(int value, const char *reason) {
   if (!(ny_dbg_enabled & NY_DBG_VALUE))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_VALUE, "overdefined", "value=%d reason=%s", value,
-                    reason ? reason : "");
+    dbg_json_printf(NY_DBG_VALUE, "overdefined", "value=%d reason=%s", value, reason ? reason : "");
     return;
   }
   dbg_print_prefix(NY_DBG_VALUE);
@@ -1586,8 +1541,7 @@ void ny_dbg_licm_hoist(int inst_idx, const char *detail) {
   if (!(ny_dbg_enabled & NY_DBG_INST))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_INST, "licm_hoist", "inst=%d %s", inst_idx,
-                    detail ? detail : "");
+    dbg_json_printf(NY_DBG_INST, "licm_hoist", "inst=%d %s", inst_idx, detail ? detail : "");
     return;
   }
   dbg_print_prefix(NY_DBG_INST);
@@ -1602,8 +1556,7 @@ void ny_dbg_value_trace(int value, const char *event, const char *detail) {
   if (!(ny_dbg_enabled & NY_DBG_VALUE_TRACE))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_VALUE_TRACE, event, "value=%d %s", value,
-                    detail ? detail : "");
+    dbg_json_printf(NY_DBG_VALUE_TRACE, event, "value=%d %s", value, detail ? detail : "");
     return;
   }
   dbg_print_prefix(NY_DBG_VALUE_TRACE);
@@ -1612,8 +1565,8 @@ void ny_dbg_value_trace(int value, const char *event, const char *detail) {
   fprintf(stderr, "%sv%-4d %s%s  %s\n", color, value, event, reset, detail);
 }
 
-void ny_dbg_lower_detailed(const char *stage, const void *input,
-                           const void *output, const char *detail) {
+void ny_dbg_lower_detailed(const char *stage, const void *input, const void *output,
+                           const char *detail) {
   if (!dbg_filter_allows(NY_DBG_LOWER_DETAILED, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_LOWER_DETAILED))
@@ -1658,23 +1611,20 @@ void ny_dbg_trait_detail(const char *detail) {
   fprintf(stderr, "%s\n", detail ? detail : "trait resolution");
 }
 
-void ny_dbg_opt_missed(const char *pass, const char *pattern,
-                       const char *detail) {
+void ny_dbg_opt_missed(const char *pass, const char *pattern, const char *detail) {
   if (!dbg_filter_allows(NY_DBG_OPT_MISS, NULL, NULL))
     return;
   if (!(ny_dbg_enabled & NY_DBG_OPT_MISS))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_OPT_MISS, "missed_optimization",
-                    "pass=%s pattern=%s %s", pass ? pass : "?",
-                    pattern ? pattern : "?", detail ? detail : "");
+    dbg_json_printf(NY_DBG_OPT_MISS, "missed_optimization", "pass=%s pattern=%s %s",
+                    pass ? pass : "?", pattern ? pattern : "?", detail ? detail : "");
     return;
   }
   dbg_print_prefix(NY_DBG_OPT_MISS);
   const char *color = "\x1b[33m"; // yellow
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%sMISSED %s%s  %s: %s\n", color, pass, reset, pattern,
-          detail);
+  fprintf(stderr, "%sMISSED %s%s  %s: %s\n", color, pass, reset, pattern, detail);
 }
 
 void ny_dbg_mem_layout(const char *name, size_t offset, size_t size, int align,
@@ -1686,16 +1636,15 @@ void ny_dbg_mem_layout(const char *name, size_t offset, size_t size, int align,
   if (ny_dbg_suppressed_by_scope())
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(
-        NY_DBG_MEM, "memory_layout", "name=%s offset=%zu size=%zu align=%d %s",
-        name ? name : "?", offset, size, align, detail ? detail : "");
+    dbg_json_printf(NY_DBG_MEM, "memory_layout", "name=%s offset=%zu size=%zu align=%d %s",
+                    name ? name : "?", offset, size, align, detail ? detail : "");
     return;
   }
   dbg_print_prefix(NY_DBG_MEM);
   const char *color = dbg_flag_color(NY_DBG_MEM);
   const char *reset = dbg_reset_color();
-  fprintf(stderr, "%s%s%s  off=%#zx sz=%#zx al=%d  %s\n", color, name, reset,
-          offset, size, align, detail);
+  fprintf(stderr, "%s%s%s  off=%#zx sz=%#zx al=%d  %s\n", color, name, reset, offset, size, align,
+          detail);
 }
 
 void ny_dbg_opt_profile(const char *name, const char *metric, double value) {
@@ -1704,8 +1653,8 @@ void ny_dbg_opt_profile(const char *name, const char *metric, double value) {
   if (!(ny_dbg_enabled & NY_DBG_PASS))
     return;
   if (dbg_json_enabled) {
-    dbg_json_printf(NY_DBG_PASS, "profile", "name=%s metric=%s value=%.9g",
-                    name ? name : "", metric ? metric : "?", value);
+    dbg_json_printf(NY_DBG_PASS, "profile", "name=%s metric=%s value=%.9g", name ? name : "",
+                    metric ? metric : "?", value);
     return;
   }
   (void)name;
@@ -1725,15 +1674,13 @@ void ny_dbg_ir_full_dump(const void *func, const char *phase) {
   const nyr_func_t *f = (const nyr_func_t *)func;
   if (f) {
     uint64_t fingerprint = nyr_debug_fingerprint(f);
-    const char *context =
-        dbg_indent_level > 0 && dbg_indent_level <= DBG_CONTEXT_MAX
-            ? dbg_context_stack[dbg_indent_level - 1]
-            : NULL;
+    const char *context = dbg_indent_level > 0 && dbg_indent_level <= DBG_CONTEXT_MAX
+                              ? dbg_context_stack[dbg_indent_level - 1]
+                              : NULL;
     if (dbg_have_last_ir_full && fingerprint == dbg_last_ir_full_fingerprint &&
         strcmp(context ? context : "", dbg_last_ir_full_context) == 0) {
       if (dbg_json_enabled)
-        dbg_json_printf(NY_DBG_IR_FULL, "ir_unchanged",
-                        "%s fingerprint=%016llx dump=omitted",
+        dbg_json_printf(NY_DBG_IR_FULL, "ir_unchanged", "%s fingerprint=%016llx dump=omitted",
                         phase ? phase : "IR", (unsigned long long)fingerprint);
       else
         dbg_ir_unchanged_strikes++; /* flushed when the IR actually moves */
@@ -1742,9 +1689,9 @@ void ny_dbg_ir_full_dump(const void *func, const char *phase) {
     if (!dbg_json_enabled && dbg_ir_unchanged_strikes > 0) {
       dbg_print_prefix(NY_DBG_IR_FULL);
       fprintf(stderr, "%s%s: %d pass dump%s unchanged since last print%s\n",
-              dbg_flag_color(NY_DBG_IR_FULL),
-              context && *context ? context : "IR", dbg_ir_unchanged_strikes,
-              dbg_ir_unchanged_strikes == 1 ? "" : "s", dbg_reset_color());
+              dbg_flag_color(NY_DBG_IR_FULL), context && *context ? context : "IR",
+              dbg_ir_unchanged_strikes, dbg_ir_unchanged_strikes == 1 ? "" : "s",
+              dbg_reset_color());
       dbg_ir_unchanged_strikes = 0;
     }
     dbg_last_ir_full_fingerprint = fingerprint;
@@ -1818,15 +1765,13 @@ static void ny_crash_write_uint(int fd, unsigned v) {
 
 static void ny_crash_record(const char *algorithm, const char *detail) {
   if (g_ny_crash_ring_at) {
-    ny_crash_ent_t *prev =
-        &g_ny_crash_ring[(g_ny_crash_ring_at - 1) % NY_CRASH_RING_CAP];
+    ny_crash_ent_t *prev = &g_ny_crash_ring[(g_ny_crash_ring_at - 1) % NY_CRASH_RING_CAP];
     if (strncmp(prev->text, detail, sizeof(prev->text)) == 0) {
       prev->repeats++;
       return;
     }
   }
-  ny_crash_ent_t *ent =
-      &g_ny_crash_ring[g_ny_crash_ring_at % NY_CRASH_RING_CAP];
+  ny_crash_ent_t *ent = &g_ny_crash_ring[g_ny_crash_ring_at % NY_CRASH_RING_CAP];
   ent->repeats = 0;
   size_t at = 0;
   size_t cap = sizeof(ent->text) - 1;
@@ -1910,8 +1855,7 @@ void ny_dbg_heuristic_event(const char *algorithm, const char *fmt, ...) {
   const char *name = algorithm && *algorithm ? algorithm : "compiler";
   for (size_t i = 0; i < dbg_heuristic_seen_count; ++i) {
     dbg_heuristic_seen_t *seen = &dbg_heuristic_seen[i];
-    if (strcmp(name, seen->algorithm) == 0 &&
-        strcmp(detail, seen->detail) == 0) {
+    if (strcmp(name, seen->algorithm) == 0 && strcmp(detail, seen->detail) == 0) {
       ++seen->repeats;
       ny_crash_record(name, detail);
       return;
@@ -1932,8 +1876,8 @@ void ny_dbg_heuristic_event(const char *algorithm, const char *fmt, ...) {
   const char *reset = dbg_reset_color();
   fprintf(stderr, "%s%-12s%s ", color, name, reset);
   int context_index = dbg_indent_level - 1;
-  if (context_index >= 0 && context_index < DBG_CONTEXT_MAX &&
-      dbg_context_stack[context_index] && *dbg_context_stack[context_index])
+  if (context_index >= 0 && context_index < DBG_CONTEXT_MAX && dbg_context_stack[context_index] &&
+      *dbg_context_stack[context_index])
     fprintf(stderr, "{%s} ", dbg_context_stack[context_index]);
   fputs(detail, stderr);
   fputc('\n', stderr);

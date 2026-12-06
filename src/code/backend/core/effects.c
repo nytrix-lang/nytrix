@@ -379,8 +379,10 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_print_newline", NYIR_EFFECT_CALL | NYIR_EFFECT_IO},
 };
 
-/* Passes query the same small set of runtime helpers repeatedly. Store names
- * by value because an instruction's symbol can be freed or replaced. */
+/*
+ * Passes query the same small set of runtime helpers repeatedly. Store names
+ * by value because an instruction's symbol can be freed or replaced.
+ */
 static _Thread_local struct {
   char name[64];
   unsigned effects;

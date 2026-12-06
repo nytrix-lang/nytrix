@@ -274,8 +274,10 @@ static void ny_sanitizer_death_callback(void) {
 #endif
 
 static void ny_install_signal_handlers(void) {
-  /* ASan owns its alternate stack and fatal-signal reporting. Replacing
-   * either hides the fault address/backtrace and confuses its stack tracking. */
+  /*
+   * ASan owns its alternate stack and fatal-signal reporting. Replacing
+   * either hides the fault address/backtrace and confuses its stack tracking.
+   */
 #ifdef NY_HAS_ASAN
   const bool install_fatal_handlers = false;
 #else
