@@ -5367,8 +5367,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
          * horizontal reduction at the exit when using a vector accumulator.
          * The scalar-tail bound rounds by a bit mask, so vector_step must
          * remain a power of two.
+         * Variable-trip loops keep two chunks to limit register pressure.
          */
-        /* Variable-trip loops keep two chunks to limit register pressure. */
         uint64_t factor = 2;
         /*
          * A short fixed-trip body (one 32-lane matrix row, say) unrolls
