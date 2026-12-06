@@ -2103,6 +2103,11 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
     "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
   )
   nytrix_add_nshape_test(
+    semantic-malformed-envelopes
+    etc/labs/tests/lang/comptime/reflection/semantic-malformed-envelopes.nshape
+    180
+  )
+  nytrix_add_nshape_test(
     ny-fmt-source-analysis
     etc/labs/tests/code/probes/tools/fmt-source-analysis.nshape
     180
