@@ -28,7 +28,7 @@ fn bytes_sum(any px, int n) int {
    h
 }
 
-def png_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png")
+def png_bytes = file_read("etc/assets/images/tests/ui-rgba.png")
 assert(is_ok(png_bytes), "png fixture readable")
 def png_img = png.decode(unwrap(png_bytes))
 assert(is_dict(png_img), "png decodes on the selected route")
@@ -38,11 +38,11 @@ assert(len(png_px) == 16, "png RGBA buffer size")
 assert(load8(png_px, 0) == 255 && load8(png_px, 1) == 0 && load8(png_px, 3) == 255, "png red pixel")
 assert(load8(png_px, 5) == 255 && load8(png_px, 7) == 128, "png half-alpha green pixel")
 assert(load8(png_px, 10) == 255 && load8(png_px, 15) == 0, "png blue and transparent pixels")
-def loaded = img.load("etc/labs/tests/code/probes/ui/fixtures/ui-rgba.png")
+def loaded = img.load("etc/assets/images/tests/ui-rgba.png")
 assert(is_dict(loaded), "png image loader dispatches on disk")
 
 fn check_jpeg(str name, int want) any {
-   def jpeg_bytes = file_read("etc/labs/tests/code/probes/ui/fixtures/" + name)
+   def jpeg_bytes = file_read("etc/assets/images/tests/" + name)
    assert(is_ok(jpeg_bytes), "jpeg fixture readable")
    def jpeg_img = jpeg.decode(unwrap(jpeg_bytes))
    assert(is_dict(jpeg_img), "jpeg decodes natively: " + name)

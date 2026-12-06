@@ -10,7 +10,7 @@ use core.os
 use core.math.parse.data.zlib as zlib
 use core.math.parse.img.png as png
 use core.os.path as ospath
-def res = file_read(ospath.resolve_repo_asset("etc/assets/images/test.png"))
+def res = file_read(ospath.resolve_repo_asset("etc/assets/images/tests/test.png"))
 if(is_err(res)){
    print("READ_ERR")
 } else {
@@ -109,7 +109,7 @@ shape png-idat_extract {
 use core.os
 use core.math.parse.data.zlib as zlib
 use core.os.path as ospath
-def res = file_read(ospath.resolve_repo_asset("etc/assets/images/test.png"))
+def res = file_read(ospath.resolve_repo_asset("etc/assets/images/tests/test.png"))
 if(is_err(res)){
    print("READ_ERR")
 } else {
@@ -121,7 +121,7 @@ if(is_err(res)){
       def typ = (load8(data, off + 4) << 24) | (load8(data, off + 5) << 16) | (load8(data, off + 6) << 8) | load8(data, off + 7)
       def ch_off = off + 8
       if(typ == 1229209940){
-         idat = idat + file_read(ospath.resolve_repo_asset("etc/assets/images/test.png"))
+         idat = idat + file_read(ospath.resolve_repo_asset("etc/assets/images/tests/test.png"))
       }
       off = ch_off + ln + 4
       if(typ == 1229278788){ break }
@@ -148,7 +148,7 @@ shape png-info {
   source ny <<'NY'
 use core.os
 use core.os.path as ospath
-def res = file_read(ospath.resolve_repo_asset("etc/assets/images/test.png"))
+def res = file_read(ospath.resolve_repo_asset("etc/assets/images/tests/test.png"))
 if(is_err(res)){ print("READ_ERR") } else { def data = unwrap(res) print("LEN", len(data)) def p = 8 def length = (load8(data,p) << 24) | (load8(data,p+1) << 16) | (load8(data,p+2) << 8) | load8(data,p+3) def typ = (load8(data,p+4) << 24) | (load8(data,p+5) << 16) | (load8(data,p+6) << 8) | load8(data,p+7) print("IHDR_LEN", length, "TYPE", typ) def c = p + 8 print("W", (load8(data,c) << 24) | (load8(data,c+1) << 16) | (load8(data,c+2) << 8) | load8(data,c+3)) print("H", (load8(data,c+4) << 24) | (load8(data,c+5) << 16) | (load8(data,c+6) << 8) | load8(data,c+7)) print("BD", load8(data,c+8), "CT", load8(data,c+9), "CM", load8(data,c+10), "FM", load8(data,c+11), "IM", load8(data,c+12)) }
 NY
 }

@@ -30,7 +30,7 @@ while di<dimensions.len {
       mut qi=0
       while qi<qualities.len {
          def quality=int(qualities[qi])
-         def stem="etc/labs/tests/code/probes/ui/fixtures/ui-vp8-pillow-"+mode+"-"+
+         def stem="etc/assets/images/tests/ui-vp8-pillow-"+mode+"-"+
             to_str(width)+"x"+to_str(height)+"-q"+to_str(quality)
          def encoded=file_read(stem+".webp")
          def golden=file_read(stem+".rgba")
@@ -71,7 +71,7 @@ while di<dimensions.len {
 }
 assert(cases==30,"all Pillow RGB/RGBA dimensions and qualities tested")
 ;; Exercise malformed input boundaries with a valid independent fixture.
-def sample_result=file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-pillow-rgba-17x31-q60.webp")
+def sample_result=file_read("etc/assets/images/tests/ui-vp8-pillow-rgba-17x31-q60.webp")
 assert(is_ok(sample_result),"malformed stream source fixture")
 def sample=unwrap(sample_result)
 def truncated_raw=malloc(9+32)

@@ -15,7 +15,7 @@ use core.math.parse.3d.gltf as facade
 ;; NORMAL and TEXCOORD_0 live at non-zero buffer offsets. Both used to pack
 ;; as zeros (only an attribute at offset 0 survived), so textured scenes such
 ;; as BarramundiFish loaded but drew nothing.
-def model = gltf.load_gltf_file("etc/labs/tests/code/probes/ui/fixtures/ui-triangle-attrs.gltf")
+def model = gltf.load_gltf_file("etc/assets/images/tests/ui-triangle-attrs.gltf")
 assert(is_dict(model) && !model.contains("error"), "loads the attribute fixture")
 def group = facade.gltf_to_mesh_group_indexed(model, 0, 0)
 def parts = group.get("parts", [])

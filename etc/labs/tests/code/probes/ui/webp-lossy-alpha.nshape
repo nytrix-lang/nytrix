@@ -14,7 +14,7 @@ use core.math.parse.img.webp as webp
 use core.math.parse.img as img
 
 fn check_file(str name) {
-   def prefix = "etc/labs/tests/code/probes/ui/fixtures/" + name
+   def prefix = "etc/assets/images/tests/" + name
    def compressed = file_read(prefix + ".webp")
    def reference = file_read(prefix + ".rgba")
    assert(is_ok(compressed) && is_ok(reference), "lossy-alpha fixture readable")
@@ -45,7 +45,7 @@ check_file("ui-vp8-alpha-raw0")
 check_file("ui-vp8-alpha-raw1")
 check_file("ui-vp8-alpha-raw2")
 check_file("ui-vp8-alpha-raw3")
-def malformed = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-alpha-85.webp")
+def malformed = file_read("etc/assets/images/tests/ui-vp8-alpha-85.webp")
 assert(is_ok(malformed), "invalid ALPH fixture available")
 def invalid = unwrap(malformed)
 ;; ALPH payload begins after RIFF(12) and VP8X(18) plus the ALPH header(8).

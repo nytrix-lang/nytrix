@@ -93,7 +93,7 @@ fn _h2_u32_bytes(int value) list {
 fn _u32_at(list bytes, int pos) int {
    if pos < 0 || pos + 4 > bytes.len { return -1 }
    ((int(bytes[pos]) & 255) << 24) | ((int(bytes[pos + 1]) & 255) << 16) |
-      ((int(bytes[pos + 2]) & 255) << 8) | (int(bytes[pos + 3]) & 255)
+   ((int(bytes[pos + 2]) & 255) << 8) | (int(bytes[pos + 3]) & 255)
 }
 
 fn _ssl_write(ptr ssl, str data) bool {
@@ -339,7 +339,7 @@ fn _serve_response(ptr ssl, str scenario, dict request, int body_bytes) bool {
       if !_ssl_write_bytes(ssl, h2.h2_frame_encode(0, 0, stream, str_to_bytes("hello"))) { return false }
       def trailers = h2.hpack_encode(state, [["x-finish", "yes"]])
       return trailers.get("ok", false) &&
-         _ssl_write_bytes(ssl, h2.h2_frame_encode(1, 5, stream, trailers["block"]))
+      _ssl_write_bytes(ssl, h2.h2_frame_encode(1, 5, stream, trailers["block"]))
    }
    mut response = "hello"
    if scenario == "post" { response = "received:" + to_str(to_str(request["body"]).len) }
@@ -358,8 +358,8 @@ fn _tls_context(str cert, str key, bool retry_group) ptr {
    def context = _ssl_ctx_new(_ssl_tls_server_method())
    if context == 0 { return 0 }
    if _ssl_ctx_use_certificate_file(context, cert, _SSL_FILETYPE_PEM) != 1 ||
-      _ssl_ctx_use_private_key_file(context, key, _SSL_FILETYPE_PEM) != 1 ||
-      _ssl_ctx_check_private_key(context) != 1 {
+   _ssl_ctx_use_private_key_file(context, key, _SSL_FILETYPE_PEM) != 1 ||
+   _ssl_ctx_check_private_key(context) != 1 {
       _ssl_ctx_free(context)
       return 0
    }
@@ -379,7 +379,6 @@ fn _client_call(str cert, str scenario, int port, int timeout, int post_bytes, i
    if ders.len != 1 { return {"ok": false, "error": "local certificate parse count"} }
    def anchor = x509_parse_der(ders.get(0))
    if !anchor.get("ok", false) { return {"ok": false, "error": "local trust anchor parse"} }
-
    mut host = "localhost"
    if scenario == "wrong-host" { host = "127.0.0.1" }
    mut method = "GET"
@@ -396,8 +395,8 @@ fn _client_call(str cert, str scenario, int port, int timeout, int post_bytes, i
       data, 0, options)
    mut passed = false
    if scenario == "wrong-host" || scenario == "wrong-purpose" || scenario == "reset" ||
-      scenario == "goaway" || scenario == "bad-length" || scenario == "bad-compression" ||
-      scenario == "limit" || scenario == "no-reply" {
+   scenario == "goaway" || scenario == "bad-length" || scenario == "bad-compression" ||
+   scenario == "limit" || scenario == "no-reply" {
       passed = !response.get("ok", false)
       if scenario == "limit" { passed = passed && int(response.get("error_code", 0)) == 13 }
       if scenario == "no-reply" { passed = passed && int(response.get("error_code", 0)) == 3 }
@@ -408,16 +407,16 @@ fn _client_call(str cert, str scenario, int port, int timeout, int post_bytes, i
       elif scenario == "post" { expected = 10 }
       elif scenario == "post-large" { expected = ("received:" + to_str(post_bytes)).len }
       passed = response.get("ok", false) && int(response.get("status", 0)) == 200 &&
-         to_str(response.get("body", "")).len == expected
+      to_str(response.get("body", "")).len == expected
       if scenario == "trailers" { passed = passed && response.get("trailers", []).len == 1 }
    }
    {"ok": passed, "response": response, "body": is_str(data) ? data : "",
       "summary": "H2_RESULT ok=" + to_str(response.get("ok", false)) +
-         " status=" + to_str(response.get("status", 0)) +
-         " protocol=" + to_str(response.get("protocol", "")) +
-         " body_len=" + to_str(to_str(response.get("body", "")).len) +
-         " code=" + to_str(response.get("error_code", 0)) +
-         " stage=" + to_str(response.get("stage", ""))}
+      " status=" + to_str(response.get("status", 0)) +
+      " protocol=" + to_str(response.get("protocol", "")) +
+      " body_len=" + to_str(to_str(response.get("body", "")).len) +
+      " code=" + to_str(response.get("error_code", 0)) +
+      " stage=" + to_str(response.get("stage", ""))}
 }
 
 @effects(all)
@@ -540,7 +539,7 @@ fn _run_case(str cert, str key, str scenario, int timeout, int post_bytes, int b
       peer_ok = true
    }
    if scenario == "limit" && peer.get("handshake", false) &&
-      peer.get("request", {}).get("body", "") == "" {
+   peer.get("request", {}).get("body", "") == "" {
       peer_ok = true
    }
    {"ok": peer_ok && client.get("ok", false), "peer": peer,
@@ -668,7 +667,7 @@ fn _cleanup_files(str folder, str cert, str key, str purpose_folder, str purpose
          mut timeout = 5
          if scenario == "no-reply" { timeout = 2 }
          elif (scenario == "large" && body_bytes > 262144) ||
-            (scenario == "post-large" && post_bytes > 262144) { timeout = 20 }
+         (scenario == "post-large" && post_bytes > 262144) { timeout = 20 }
          elif scenario == "post-large" { timeout = 15 }
          result = _run_case(case_cert, case_key, scenario, timeout, post_bytes, body_bytes)
       }

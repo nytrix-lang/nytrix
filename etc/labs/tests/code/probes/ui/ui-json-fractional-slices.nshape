@@ -14,7 +14,7 @@ use core.math.parse.data.json as json
 assert(text.str_slice("[-0.5,0.5]", 1, 5) == "-0.5", "ASCII slice preserves odd characters")
 assert(text.utf8_slice("AéB", 1, 2) == "é", "Unicode slice preserves a multibyte character")
 assert(text.utf8_slice("AéB", 2, -4, -1) == "BéA", "reverse slice preserves Unicode characters")
-def fixture = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-triangle.gltf"))
+def fixture = unwrap(file_read("etc/assets/images/tests/ui-triangle.gltf"))
 assert(text.str_slice(fixture, 539, 543) == "-0.5", "slice preserves a number at a large offset")
 def array = json.json_decode("[-0.5,0.5]")
 assert(is_list(array) && float(array[0]) == -0.5 && float(array[1]) == 0.5,

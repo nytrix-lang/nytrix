@@ -13,8 +13,8 @@ use core.os (file_read)
 use core.math.parse.img.png as png
 
 fn check(str stem) {
-   def source = file_read("etc/labs/tests/code/probes/ui/fixtures/" + stem + ".png")
-   def expected = file_read("etc/labs/tests/code/probes/ui/fixtures/" + stem + ".rgba")
+   def source = file_read("etc/assets/images/tests/" + stem + ".png")
+   def expected = file_read("etc/assets/images/tests/" + stem + ".rgba")
    assert(is_ok(source) && is_ok(expected), "PNG fixture and independent RGBA oracle available")
    def decoded = png.decode(unwrap(source))
    assert(is_dict(decoded), "native PNG feature decode")

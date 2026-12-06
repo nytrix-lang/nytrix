@@ -21,12 +21,12 @@ def split_idat_valid = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUg
 def reserved_chunk_bit = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAklEYVR4nMKWPhUAAAALSURBVGNgZGL+DwABFAEGcUW2iQAAAABJRU5ErkJggg=="))
 def excessive_dimensions = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAgAAAAIAACAYAAADEfKN/AAAAAklEQVR4nGKkkSsAAAALSURBVGNgZGL+DwABFAEGcUW2iQAAAABJRU5ErkJggg=="))
 def excessive_trns_sample = bin.from_list(bin.base64_to_bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAAnRSTlMBAG+I/HkAAAAKSURBVHicY6gHAACBAIDTlFNKAAAAAElFTkSuQmCC"))
-def trailing_idat = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-idat-trailing-zlib.png"))
-def icc_shared = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-icc-shared.png"))
-def icc_overlap = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-icc-overlap.png"))
-def metadata_over_16m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-over-16m.png"))
-def ztxt_over_16m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-ztxt-over-16m.png"))
-def metadata_expand_over_64m = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-expand-over-64m.png"))
+def trailing_idat = unwrap(file_read("etc/assets/images/tests/ui-png-idat-trailing-zlib.png"))
+def icc_shared = unwrap(file_read("etc/assets/images/tests/ui-png-icc-shared.png"))
+def icc_overlap = unwrap(file_read("etc/assets/images/tests/ui-png-icc-overlap.png"))
+def metadata_over_16m = unwrap(file_read("etc/assets/images/tests/ui-png-metadata-over-16m.png"))
+def ztxt_over_16m = unwrap(file_read("etc/assets/images/tests/ui-png-ztxt-over-16m.png"))
+def metadata_expand_over_64m = unwrap(file_read("etc/assets/images/tests/ui-png-metadata-expand-over-64m.png"))
 assert_eq(png.decode(late_ihdr), 0, "IHDR must be first")
 assert_eq(png.decode(duplicate_ihdr), 0, "duplicate IHDR rejected")
 assert_eq(png.decode(missing_iend), 0, "missing IEND rejected")
@@ -43,7 +43,7 @@ assert_eq(png.decode(icc_overlap), 0, "partially overlapping ICC tag ranges reje
 def large_metadata = png.decode(metadata_over_16m)
 assert(is_dict(large_metadata), "valid ancillary metadata above the former 16 MiB limit is accepted")
 def large_payload = large_metadata.get("metadata").get(0).get(1)
-def large_expected = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-metadata-over-16m.payload"))
+def large_expected = unwrap(file_read("etc/assets/images/tests/ui-png-metadata-over-16m.payload"))
 assert(large_payload.len == large_expected.len, "large metadata payload length is preserved")
 mut metadata_i = 0
 while metadata_i < large_payload.len {
@@ -53,7 +53,7 @@ while metadata_i < large_payload.len {
 def large_ztxt = png.decode(ztxt_over_16m)
 assert(is_dict(large_ztxt), "valid compressed ancillary metadata inflating above 16 MiB is accepted within the 64 MiB bound")
 def ztxt_payload = large_ztxt.get("metadata").get(0).get(1)
-def ztxt_expected = unwrap(file_read("etc/labs/tests/code/probes/ui/fixtures/ui-png-ztxt-over-16m.payload"))
+def ztxt_expected = unwrap(file_read("etc/assets/images/tests/ui-png-ztxt-over-16m.payload"))
 assert(ztxt_payload.len == ztxt_expected.len, "compressed metadata payload length is preserved")
 mut ztxt_i = 0
 while ztxt_i < ztxt_payload.len {

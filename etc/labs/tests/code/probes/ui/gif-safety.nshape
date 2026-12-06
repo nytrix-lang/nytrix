@@ -11,7 +11,7 @@ shape gif_safety {
 use core
 use core.math.parse.img.gif as gif
 
-def root = "etc/labs/tests/code/probes/ui/fixtures/"
+def root = "etc/assets/images/tests/"
 fn fixture(str name) str {
    def r = file_read(root + name)
    assert(is_ok(r), "fixture read")

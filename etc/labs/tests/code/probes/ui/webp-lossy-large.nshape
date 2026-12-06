@@ -12,7 +12,7 @@ use core
 use core.os
 use core.math.parse.img.webp as webp
 
-def input = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-large.webp")
+def input = file_read("etc/assets/images/tests/ui-vp8-large.webp")
 assert(is_ok(input), "large native WebP fixture readable")
 def img = webp.decode(unwrap(input))
 assert(is_dict(img), "native VP8 decodes beyond one megapixel")

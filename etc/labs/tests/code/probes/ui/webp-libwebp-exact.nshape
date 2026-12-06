@@ -16,7 +16,7 @@ use core.math.parse.img.webp as webp
 ;; frame) for files encoded by Pillow: low and high quality, method 0 and 6,
 ;; compressed and raw alpha, and lossy/mixed animations. The native decoder
 ;; must reproduce every byte, including the fancy chroma upsampler.
-def dir = "etc/labs/tests/code/probes/ui/fixtures/ui-libwebp-"
+def dir = "etc/assets/images/tests/ui-libwebp-"
 for name in ["ly-q5-37x29-k2", "ly-q90-37x29-k1", "ly-m6-37x29-k0", "ly-q100-37x29-k0",
       "ly-alpha-aq50-37x29-k1", "ly-alpha-aq100-37x29-k2", "anim-ly-37x29", "anim-mixed-37x29"] {
    def encoded = unwrap(file_read(dir + name + ".webp"))

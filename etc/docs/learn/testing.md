@@ -111,7 +111,7 @@ the current evidence.
 ### Native decoders
 
 Exercise each materially different stream layout with a small reference file.
-For example, the JPEG fixtures under `etc/labs/tests/code/probes/ui/fixtures`
+For example, the JPEG fixtures under `etc/assets/images/tests`
 include both noninterleaved scans and restart markers. Compare decoded samples
 or pixels with the reference output. Add bounded malformed-input fixtures for
 changes to framing, length validation, or allocation limits. An ordinary file

@@ -15,7 +15,7 @@ use core.math.parse.img.jpeg as jpeg
 ;; Each *-seq / *-prog file is `jpegtran -arithmetic` (sequential, or
 ;; progressive with restart interval 2) applied losslessly to the Huffman
 ;; JPEG of the same name, so the decoded pixels must match it exactly.
-def dir = "etc/labs/tests/code/probes/ui/fixtures/ui-jpeg-arith-"
+def dir = "etc/assets/images/tests/ui-jpeg-arith-"
 for base in ["420", "444", "gray"] {
    def any huffman = jpeg.decode(unwrap(file_read(dir + base + ".jpg")))
    assert(is_dict(huffman), base + " Huffman reference decodes")

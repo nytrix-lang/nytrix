@@ -41,7 +41,7 @@ fn proc_kb(str key) int {
    -1
 }
 
-def input = file_read("etc/labs/tests/code/probes/ui/fixtures/ui-vp8-4k.webp")
+def input = file_read("etc/assets/images/tests/ui-vp8-4k.webp")
 assert(is_ok(input), "4K VP8 fixture readable")
 def rss_before = proc_kb("VmRSS:")
 def img = webp.decode(unwrap(input))
