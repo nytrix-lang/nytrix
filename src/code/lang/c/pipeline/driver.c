@@ -259,6 +259,108 @@ static bool nyc_func_uses_va_list(const nyr_func_t *func) {
   return false;
 }
 
+static bool nyc_ipa_finite_specialize_unit(nyc_unit_t *unit,
+                                           bool position_independent,
+                                           char *err, size_t err_len) {
+  if (!unit || !unit->count)
+    return true;
+  bool *pure_fn = calloc(unit->count, sizeof(*pure_fn));
+  if (!pure_fn)
+    return false;
+  size_t pure_count = 0;
+  for (size_t fn = 0; fn < unit->count; ++fn) {
+    bool binds_locally =
+        unit->function_local[fn] ||
+        (!position_independent && !unit->function_weak[fn]);
+    const nyr_func_t *func = &unit->funcs[fn];
+    if (!binds_locally || !unit->names[fn] || !unit->names[fn][0] ||
+        func->return_aggregate_size || nyc_func_uses_va_list(func) ||
+        nyc_func_uses_fp_or_simd(func))
+      continue;
+    bool pure = true, recursive = false;
+    for (size_t i = 0; i < func->len; ++i) {
+      const nyr_inst_t *in = &func->data[i];
+      if (in->op == NYIR_CALL) {
+        if (!in->symbol || strcmp(in->symbol, unit->names[fn]) != 0) {
+          pure = false;
+          break;
+        }
+        recursive = true;
+      } else if (in->op == NYIR_INLINE_ASM ||
+                 (nyr_effective_effects(in) &
+                  ~(NYIR_EFFECT_READ_LOCAL | NYIR_EFFECT_WRITE_LOCAL |
+                    NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP))) {
+        pure = false;
+        break;
+      }
+    }
+    if (pure && recursive) {
+      pure_fn[fn] = true;
+      ++pure_count;
+    }
+  }
+  if (!pure_count) {
+    free(pure_fn);
+    return true;
+  }
+  for (size_t c = 0; c < unit->count; ++c) {
+    nyr_func_t *caller = &unit->funcs[c];
+    if (nyc_func_uses_va_list(caller) || !caller->has_symbol_calls)
+      continue;
+    for (size_t i = 0; i < caller->len; ++i) {
+      nyr_inst_t *in = &caller->data[i];
+      if (in->op != NYIR_CALL || !in->symbol || in->arg_sizes ||
+          in->ret_aggregate_size ||
+          (in->flags & ~(NYIR_INST_F_EXTERN | NYIR_INST_F_EFFECTS_KNOWN |
+                         NYIR_INST_F_SYMBOL_NONPREEMPTIBLE)))
+        continue;
+      for (size_t fn = 0; fn < unit->count; ++fn) {
+        if (pure_fn[fn] && strcmp(in->symbol, unit->names[fn]) == 0) {
+          in->flags |=
+              NYIR_INST_F_EFFECTS_KNOWN | NYIR_INST_F_SYMBOL_NONPREEMPTIBLE;
+          in->effects = NYIR_EFFECT_CALL;
+          break;
+        }
+      }
+    }
+  }
+  nyr_inline_callee_t *all_local = calloc(pure_count, sizeof(*all_local));
+  if (!all_local) {
+    free(pure_fn);
+    return false;
+  }
+  size_t idx = 0;
+  for (size_t fn = 0; fn < unit->count; ++fn) {
+    if (pure_fn[fn])
+      all_local[idx++] = (nyr_inline_callee_t){.name = unit->names[fn],
+                                               .func = &unit->funcs[fn]};
+  }
+  nyr_inline_set_c_unit_abi(true);
+  nyr_set_inline_callees(all_local, pure_count);
+  bool ok = true;
+  for (size_t c = 0; ok && c < unit->count; ++c) {
+    nyr_func_t *func = &unit->funcs[c];
+    if (nyc_func_uses_va_list(func) || !func->has_symbol_calls)
+      continue;
+    size_t len_before = func->len;
+    int nv_before = func->next_value;
+    ok = nyr_ipa_finite_specialize(func);
+    if (ok && (func->len != len_before || func->next_value != nv_before)) {
+      ok = nyr_const_fold(func) && nyr_copy_prop(func) && nyr_dce(func) &&
+           nyr_cfg_simplify(func) && nyr_dce(func) && nyr_compact(func);
+      if (ok) {
+        nyr_refresh_metadata(func);
+        ok = nyr_verify(func, err, err_len);
+      }
+    }
+  }
+  nyr_set_inline_callees(NULL, 0);
+  nyr_inline_set_c_unit_abi(false);
+  free(all_local);
+  free(pure_fn);
+  return ok;
+}
+
 /*
  * Keep the SysV va_list layout, but expose no vector argument slots when the
  * target disables SSE. Early kernel callers can execute with CR4.OSFXSR=0.
@@ -3364,6 +3466,16 @@ static int compile_source(int argc, char **argv, int source_arg,
                 (target_info.caps & NY_NATIVE_CAP_MACH_AVX2))
                    ? NYR_OPT_AVX2_VECTORIZE
                    : 0u);
+    bool unit_defines_alloc_builtin = false;
+    for (size_t i = 0; i < unit.count && !unit_defines_alloc_builtin; ++i) {
+      const char *fn = unit.names[i];
+      if (!fn)
+        continue;
+      if (strcmp(fn, "malloc") == 0 || strcmp(fn, "calloc") == 0 ||
+          strcmp(fn, "aligned_alloc") == 0 || strcmp(fn, "memset") == 0 ||
+          strcmp(fn, "free") == 0)
+        unit_defines_alloc_builtin = true;
+    }
     for (size_t i = 0; ok && i < unit.count; i++) {
       const char *stage = "before optimization";
       if (abi != NYC_ABI_I386 && driver->disable_sse)
@@ -3385,6 +3497,7 @@ static int compile_source(int argc, char **argv, int source_arg,
        * C values are never tagged, so raw-class copies are plain aliases.
        */
       unit.funcs[i].untagged_values = true;
+      unit.funcs[i].no_builtin = driver->no_builtin || unit_defines_alloc_builtin;
       if (ok && driver->optimization >= 2 &&
           nyc_func_can_rebind_tail_args(&unit.funcs[i])) {
         stage = "during tail-call optimization";
@@ -3426,6 +3539,24 @@ static int compile_source(int argc, char **argv, int source_arg,
         if (getenv("NYC_DUMP_FUNC") &&
             strcmp(getenv("NYC_DUMP_FUNC"), unit.names[i]) == 0)
           nyr_dump(stderr, &unit.funcs[i], "post-opt");
+      }
+      for (unsigned peel_round = 0;
+           ok && peel_round < 4 && driver->optimization >= 2 &&
+           !driver->optimize_size && !driver->conserve_stack &&
+           !nyc_func_initializes_va_list(&unit.funcs[i]) &&
+           unit.function_local[i] && unit.names[i] && unit.names[i][0];
+           ++peel_round) {
+        stage = "during self-recursive call peeling";
+        size_t before_peel_len = unit.funcs[i].len;
+        int before_peel_values = unit.funcs[i].next_value;
+        ok = nyr_inline_self_recursive(&unit.funcs[i], unit.names[i]);
+        if (!ok || (unit.funcs[i].len == before_peel_len &&
+                    unit.funcs[i].next_value == before_peel_values))
+          break;
+        stage = "during self-recursive peel cleanup";
+        unit.funcs[i].untagged_values = true;
+        ok = nyr_optimize_with_options(&unit.funcs[i], driver->optimization,
+                                       opt_options, err, sizeof(err));
       }
       /*
        * Keep NYC's whole-unit pipeline aligned with the native language
@@ -3743,6 +3874,13 @@ static int compile_source(int argc, char **argv, int source_arg,
       nyr_inline_set_c_unit_abi(false);
     }
     free(inline_callees);
+    if (ok && driver->optimization >= 2 &&
+        !nyc_ipa_finite_specialize_unit(&unit, driver->position_independent,
+                                        err, sizeof(err))) {
+      if (!err[0])
+        snprintf(err, sizeof(err), "finite-domain IPA specialization failed");
+      ok = false;
+    }
     if (ok && driver->optimization >= 2 &&
         !nyc_eliminate_pure_self_calls(&unit)) {
       snprintf(err, sizeof(err), "pure recursive call CSE failed");

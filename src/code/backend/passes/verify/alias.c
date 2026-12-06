@@ -86,6 +86,12 @@ static void uf_union(uf_t *uf, int a, int b) {
     uf->rank[a]++;
 }
 
+static void uf_union_ptr(uf_t *uf, bool *uf_ptr, int a, int b) {
+  bool ptr = uf_ptr[uf_find(uf, a)] || uf_ptr[uf_find(uf, b)];
+  uf_union(uf, a, b);
+  uf_ptr[uf_find(uf, a)] = ptr;
+}
+
 /*
  * Alias class assignment:
  * 0            = unknown / may-alias-anything
@@ -161,10 +167,15 @@ bool nyr_alias_analysis(nyr_func_t *f) {
     return false;
 
   /*
-   * Map: value -> initial alias_class seed before union-find.
+   * Map: value -> initial alias_class seed before union-find, plus UF-root
+   * pointer flag so pointer-rooted unions retain provenance even when rank
+   * promotes a derived node.
    */
   uint32_t *seed = (uint32_t *)calloc((size_t)nvals, sizeof(uint32_t));
-  if (!seed) {
+  bool *uf_ptr = (bool *)calloc((size_t)total, sizeof(bool));
+  if (!seed || !uf_ptr) {
+    free(seed);
+    free(uf_ptr);
     uf_free(&uf);
     return false;
   }
@@ -182,6 +193,7 @@ bool nyr_alias_analysis(nyr_func_t *f) {
       free(escaped);
       free(escape_values);
       free(seed);
+      free(uf_ptr);
       uf_free(&uf);
       return false;
     }
@@ -300,7 +312,9 @@ bool nyr_alias_analysis(nyr_func_t *f) {
          * Merge this SSA value with the local-slot anchor.
          */
         int anchor = nvals + (int)in->imm;
-        uf_union(&uf, in->dst, anchor);
+        uf_ptr[in->dst] = true;
+        uf_ptr[anchor] = true;
+        uf_union_ptr(&uf, uf_ptr, in->dst, anchor);
         seed[in->dst] = (uint32_t)(in->imm + 1); /* 1-based local class */
       }
       /*
@@ -313,6 +327,7 @@ bool nyr_alias_analysis(nyr_func_t *f) {
        * Each allocation site is its own class root.
        */
       seed[in->dst] = (uint32_t)(++next_unique);
+      uf_ptr[in->dst] = true;
       break;
 
     case NYIR_ADDR_SYMBOL: {
@@ -334,38 +349,45 @@ bool nyr_alias_analysis(nyr_func_t *f) {
           }
         }
       }
+      uf_ptr[in->dst] = true;
       if (same >= 0)
-        uf_union(&uf, in->dst, same);
+        uf_union_ptr(&uf, uf_ptr, in->dst, same);
       seed[in->dst] = (uint32_t)(++next_unique);
       break;
     }
 
     case NYIR_CALL:
       /*
-       * A typed-buffer constructor returns a pointer to freshly allocated
-       * storage, so two such results (and pointers derived from them by the
-       * ADD/SUB rule below) never overlap. Pointers that were loaded from
-       * memory stay in the unknown class, so this only separates provably
-       * distinct allocations from each other.
+       * Fresh allocator constructors return disjoint storage, so two such
+       * results (and pointers derived from them by the ADD/SUB rule below)
+       * never overlap. Pointers loaded from memory stay unknown (class 0).
        */
       if (in->dst >= 0 && in->dst < nvals && in->symbol &&
-          strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0)
+          (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+           nyr_is_hosted_fresh_alloc_call(f, in))) {
         seed[in->dst] = (uint32_t)(++next_unique);
+        uf_ptr[in->dst] = true;
+      }
       break;
 
     case NYIR_COPY:
       if (in->a >= 0 && in->a < nvals)
-        uf_union(&uf, in->dst, in->a);
+        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
       break;
 
     case NYIR_ADD_I64:
     case NYIR_SUB_I64:
       /*
-       * Pointer arithmetic inherits the class of the base pointer
-       * operand. Heuristic: use operand 'a' as the base.
+       * Pointer arithmetic inherits the class of the base pointer operand,
+       * including commutative (offset + base) integer-to-pointer adds.
        */
-      if (in->a >= 0 && in->a < nvals)
-        uf_union(&uf, in->dst, in->a);
+      if (in->a >= 0 && in->a < nvals && uf_ptr[uf_find(&uf, in->a)])
+        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
+      else if (in->op == NYIR_ADD_I64 && in->b >= 0 && in->b < nvals &&
+               uf_ptr[uf_find(&uf, in->b)])
+        uf_union_ptr(&uf, uf_ptr, in->dst, in->b);
+      else if (in->a >= 0 && in->a < nvals)
+        uf_union_ptr(&uf, uf_ptr, in->dst, in->a);
       break;
 
     default:
@@ -385,6 +407,7 @@ bool nyr_alias_analysis(nyr_func_t *f) {
   int *root_to_class = (int *)calloc((size_t)total, sizeof(int));
   if (!root_to_class) {
     free(seed);
+    free(uf_ptr);
     free(escaped);
     uf_free(&uf);
     return false;
@@ -396,31 +419,11 @@ bool nyr_alias_analysis(nyr_func_t *f) {
     if (in->dst < 0 || in->dst >= nvals)
       continue;
 
-    /*
-     * Pointer-class values have a non-zero seed or are in the same
-     * UF set as a local anchor.
-     */
     int root = uf_find(&uf, in->dst);
-    bool is_local_anchor = (root >= nvals && root < nvals + nslots);
-    bool has_seed = (in->dst < nvals && seed[in->dst] != 0);
-
-    /*
-     * Check if any value in the same class as this one is a pointer.
-     * Simple heuristic: if root is an anchor or the value itself has
-     * a non-zero seed, assign a stable class.
-     */
-    if (!is_local_anchor && !has_seed) {
-      /*
-       * Check root's class from a local anchor member.
-       */
-      for (int s = 0; s < nslots && !is_local_anchor; ++s) {
-        if (uf_find(&uf, nvals + s) == root)
-          is_local_anchor = true;
-      }
-    }
-
+    bool is_ptr = uf_ptr[root] || (in->dst < nvals && seed[in->dst] != 0) ||
+                  (root < nvals && seed[root] != 0);
     uint32_t cls = 0;
-    if (is_local_anchor || has_seed || seed[root < nvals ? root : 0] != 0) {
+    if (is_ptr) {
       if (root_to_class[root] == 0)
         root_to_class[root] = next_class++;
       cls = (uint32_t)root_to_class[root];
@@ -454,6 +457,7 @@ bool nyr_alias_analysis(nyr_func_t *f) {
 
   free(root_to_class);
   free(seed);
+  free(uf_ptr);
   free(escaped);
   uf_free(&uf);
   return true;

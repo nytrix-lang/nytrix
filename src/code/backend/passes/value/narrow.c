@@ -87,7 +87,8 @@ static unsigned bits_of_const(int64_t value) {
   return value ? 64u - (unsigned)__builtin_clzll((uint64_t)value) : 0u;
 }
 
-static unsigned bits_width_of(const nyr_func_t *f, const nyr_inst_t *in,
+static unsigned bits_width_of(const nyr_func_t *f, const int *defs,
+                              const nyr_inst_t *in,
                               const unsigned char *w, const int64_t *constants,
                               const unsigned char *is_constant,
                               const unsigned char *iv_bits,
@@ -122,6 +123,45 @@ static unsigned bits_width_of(const nyr_func_t *f, const nyr_inst_t *in,
     unsigned m = a > b ? a : b;
     return m >= 63 ? 64u : m + 1;
   }
+  case NYIR_SUB_I64:
+    if (a <= 63 && in->a >= 0) {
+      int bv = in->b;
+      for (int hop = 0; hop < 4 && bv >= 0 && (size_t)bv < nv && defs[bv] >= 0;
+           ++hop) {
+        const nyr_inst_t *bd = &f->data[defs[bv]];
+        if (bd->op == NYIR_COPY) {
+          bv = bd->a;
+        } else if (a <= 31 && bd->op == NYIR_SAR_I64 && BITS_K(bd->b) &&
+                   constants[bd->b] == 32 && bd->a >= 0 &&
+                   (size_t)bd->a < nv && defs[bd->a] >= 0) {
+          const nyr_inst_t *shl = &f->data[defs[bd->a]];
+          if (shl->op == NYIR_SHL_I64 && BITS_K(shl->b) &&
+              constants[shl->b] == 32)
+            bv = shl->a;
+          else
+            break;
+        } else {
+          break;
+        }
+      }
+      if (bv >= 0 && (size_t)bv < nv && defs[bv] >= 0) {
+        const nyr_inst_t *bd = &f->data[defs[bv]];
+        if (bd->op == NYIR_AND_I64) {
+          for (int side = 0; side < 2; ++side) {
+            int xop = side ? bd->b : bd->a;
+            int neg = side ? bd->a : bd->b;
+            if (xop == in->a && neg >= 0 && (size_t)neg < nv &&
+                defs[neg] >= 0) {
+              const nyr_inst_t *sub0 = &f->data[defs[neg]];
+              if (sub0->op == NYIR_SUB_I64 && BITS_K(sub0->a) &&
+                  constants[sub0->a] == 0 && sub0->b == in->a)
+                return a;
+            }
+          }
+        }
+      }
+    }
+    return 64;
   case NYIR_MUL_I64:
     return a + b >= 64 ? 64u : a + b;
   case NYIR_SHL_I64:
@@ -130,6 +170,16 @@ static unsigned bits_width_of(const nyr_func_t *f, const nyr_inst_t *in,
       return a + (unsigned)constants[in->b];
     return 64;
   case NYIR_SAR_I64:
+    if (BITS_K(in->b) && constants[in->b] == 32 && in->a >= 0 &&
+        (size_t)in->a < nv && defs[in->a] >= 0) {
+      const nyr_inst_t *shl = &f->data[defs[in->a]];
+      if (shl->op == NYIR_SHL_I64 && BITS_K(shl->b) &&
+          constants[shl->b] == 32) {
+        unsigned sx = BITS_W(shl->a);
+        if (sx <= 31)
+          return sx;
+      }
+    }
     if (a < 64 && BITS_K(in->b) && constants[in->b] >= 0 &&
         constants[in->b] < 64)
       return a > (unsigned)constants[in->b] ? a - (unsigned)constants[in->b]
@@ -369,8 +419,8 @@ void nyr_bits_simplify(nyr_func_t *f) {
       const nyr_inst_t *in = &f->data[i];
       if (in->dst < 0 || (size_t)in->dst >= nv)
         continue;
-      unsigned value =
-          bits_width_of(f, in, w, constants, is_constant, iv_bits, iv_init);
+      unsigned value = bits_width_of(f, defs, in, w, constants, is_constant,
+                                     iv_bits, iv_init);
       if (value > w[in->dst]) {
         w[in->dst] = (unsigned char)(round >= 3 ? 64u : value);
         converged = false;
@@ -412,12 +462,27 @@ void nyr_bits_simplify(nyr_func_t *f) {
           int v = in->phi_incoming[k].value;
           value = v >= 0 && (size_t)v < nv && in32[v];
         }
-      } else if (!value && in->op == NYIR_ADD_I64 && have_cfg)
-        value =
-            bits_guarded_iv_add(f, &cfg, defs, in32, is_constant, constants, i);
-      else if (!value && in->op == NYIR_SUB_I64 && have_cfg && in->a >= 0 &&
-               (size_t)in->a < nv && in32[in->a])
-        value = bits_guarded_iv_sub(f, &cfg, defs, is_constant, constants, i);
+      } else if (!value &&
+                 (in->op == NYIR_AND_I64 || in->op == NYIR_OR_I64 ||
+                  in->op == NYIR_XOR_I64))
+        value = in->a >= 0 && (size_t)in->a < nv && in->b >= 0 &&
+                (size_t)in->b < nv && in32[in->a] && in32[in->b];
+      else if (!value && in->op == NYIR_SAR_I64)
+        value = in->a >= 0 && (size_t)in->a < nv && in32[in->a] &&
+                in->b >= 0 && (size_t)in->b < nv && is_constant[in->b] &&
+                constants[in->b] >= 0 && constants[in->b] <= 31;
+      else if (!value && in->op == NYIR_ADD_I64)
+        value = (in->a >= 0 && (size_t)in->a < nv && in->b >= 0 &&
+                 (size_t)in->b < nv && w[in->a] <= 30 && w[in->b] <= 30) ||
+                (have_cfg &&
+                 bits_guarded_iv_add(f, &cfg, defs, in32, is_constant,
+                                     constants, i));
+      else if (!value && in->op == NYIR_SUB_I64)
+        value = (in->a >= 0 && (size_t)in->a < nv && in->b >= 0 &&
+                 (size_t)in->b < nv && w[in->a] <= 31 && w[in->b] <= 31) ||
+                (have_cfg && in->a >= 0 && (size_t)in->a < nv && in32[in->a] &&
+                 bits_guarded_iv_sub(f, &cfg, defs, is_constant,
+                                     constants, i));
       if (!value) {
         in32[in->dst] = 0;
         in32_changed = true;

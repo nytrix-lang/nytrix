@@ -2222,10 +2222,12 @@ static int interchange_fresh_alloc_root(const nyr_func_t *f, const int *defs,
         *is_tbuf_out = false;
       return v;
     }
-    if (in->op == NYIR_CALL && in->symbol &&
-        strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0) {
+    if ((in->op == NYIR_CALL && in->symbol &&
+         strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0) ||
+        nyr_is_hosted_fresh_alloc_call(f, in)) {
       if (is_tbuf_out)
-        *is_tbuf_out = true;
+        *is_tbuf_out = (in->symbol &&
+                        strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0);
       return v;
     }
     return -1;
@@ -2237,7 +2239,10 @@ static int interchange_fresh_alloc_root(const nyr_func_t *f, const int *defs,
  * Verify a fresh root never escapes via calls, PHIs, stores, or non-ptr ops.
  */
 static bool interchange_fresh_root_non_escaping(const nyr_func_t *f,
-                                                const int *defs, int root) {
+                                                const int *defs,
+                                                const nyr_cfg_t *cfg,
+                                                const bool *outer_blocks,
+                                                int root) {
   if (!f || !defs || root < 0 || root >= f->next_value)
     return false;
   size_t nv = (size_t)f->next_value;
@@ -2304,6 +2309,13 @@ static bool interchange_fresh_root_non_escaping(const nyr_func_t *f,
         continue;
       if (in->op == NYIR_CALL && in->symbol &&
           strcmp(in->symbol, "rt_memset") == 0 && k == 0)
+        continue;
+      if (!f->no_builtin && in->op == NYIR_CALL && in->symbol && k == 0 &&
+          (strcmp(in->symbol, "free") == 0 ||
+           strcmp(in->symbol, "memset") == 0) &&
+          cfg && outer_blocks && i < f->len &&
+          cfg->inst_block[i] < cfg->block_count &&
+          !outer_blocks[cfg->inst_block[i]])
         continue;
       ok = false;
     }
@@ -2828,7 +2840,8 @@ static bool interchange_try_reduction_nest(
           (in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
                         NYIR_INST_F_MEM_I32 | NYIR_INST_F_MEM_VOLATILE |
                         NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS)) ||
-          in->scalar_class != NYIR_SCALAR_I64_RAW ||
+          !(in->scalar_class == NYIR_SCALAR_I64_RAW ||
+            (f->untagged_values && in->scalar_class == NYIR_SCALAR_UNKNOWN)) ||
           interchange_root_copy(f, defs, in->c) != red_phi_dst)
         RED_REJECT("st-c-shape");
       st_c_idx = i;
@@ -2850,7 +2863,7 @@ static bool interchange_try_reduction_nest(
                                     outer->iv, inner->iv, &c_root, &c_so,
                                     &c_si) ||
       c_so == 0 || c_si != 0 ||
-      !interchange_fresh_root_non_escaping(f, defs, c_root))
+      !interchange_fresh_root_non_escaping(f, defs, cfg, outer_blocks, c_root))
     RED_REJECT("c-root");
 
   /*
@@ -2875,7 +2888,8 @@ static bool interchange_try_reduction_nest(
             (in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
                           NYIR_INST_F_MEM_I32 | NYIR_INST_F_MEM_VOLATILE |
                           NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS)) ||
-            in->scalar_class != NYIR_SCALAR_I64_RAW)
+            !(in->scalar_class == NYIR_SCALAR_I64_RAW ||
+              (f->untagged_values && in->scalar_class == NYIR_SCALAR_UNKNOWN)))
           RED_REJECT("inner-ld-shape");
         int ld_root = -1;
         int64_t l_so = 0, l_si = 0;
@@ -2883,7 +2897,8 @@ static bool interchange_try_reduction_nest(
                                           outer->iv, inner->iv, &ld_root,
                                           &l_so, &l_si) ||
             ld_root == c_root ||
-            !interchange_fresh_root_non_escaping(f, defs, ld_root))
+            !interchange_fresh_root_non_escaping(f, defs, cfg, outer_blocks,
+                                                 ld_root))
           RED_REJECT("ld-root");
         if (l_so == 0 && inv_ld_idx == SIZE_MAX && b == inner->latch_block)
           inv_ld_idx = i;

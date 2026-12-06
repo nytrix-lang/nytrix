@@ -746,6 +746,8 @@ typedef struct {
   size_t owned_symbols_cap;
   /* C translation units: no value ever carries a runtime tag. */
   bool untagged_values;
+  /* True when hosted C library allocator/memset builtins cannot be assumed. */
+  bool no_builtin;
   /* Native DWARF variable facts; names are owned by owned_symbols. */
   nyr_debug_var_t *debug_vars;
   size_t debug_var_count;
@@ -986,8 +988,13 @@ bool nyr_addr_const_sink(nyr_func_t *f);
 bool nyr_addr_disp_split(nyr_func_t *f);
 /* Late: sink a single-use compare next to its select (NYTRIX_CMP_SINK=1). */
 bool nyr_cmp_sink_to_select(nyr_func_t *f);
+/* True when `in` is a call to a hosted C allocator (malloc/calloc/aligned_alloc)
+ * returning fresh storage with no active -fno-builtin / unit override. */
+bool nyr_is_hosted_fresh_alloc_call(const nyr_func_t *f, const nyr_inst_t *in);
 /* Versioned register promotion of a loop-invariant cell (runtime overlap check). */
 bool nyr_loop_store_promote(nyr_func_t *f);
+/* Vector register tiling: hoist inner-loop invariant row stores to tile accumulators. */
+bool nyr_vec_reg_tile(nyr_func_t *f);
 /* Split `br.if (c1 & c2)` loop tests into two compare-and-branch pairs. */
 bool nyr_and_branch_split(nyr_func_t *f);
 /* Hoist loop-invariant exit guards from loop headers into a new preheader. */

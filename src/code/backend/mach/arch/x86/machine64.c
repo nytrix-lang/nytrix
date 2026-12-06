@@ -4508,7 +4508,9 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
                         (long long)in->imm, a_reg, dst_reg))
           return false;
       } else {
-        /* VPSRLQ + VPSRAD + VPBLENDD implement packed signed i64 >> 1. */
+        /*
+         * VPSRLQ + VPSRAD + VPBLENDD implement packed signed i64 >> 1.
+         */
         if (!nyr_printf(c->w,
                         "\tvpsrlq\t$1, %%ymm%d, %%ymm14\n"
                         "\tvpsrad\t$1, %%ymm%d, %%ymm%d\n"

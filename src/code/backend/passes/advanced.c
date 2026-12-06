@@ -3538,6 +3538,12 @@ static bool nyr_ipa_eval_callee(const nyr_func_t *callee, const int64_t *args,
 
 typedef struct { int64_t lo, hi; } nyr_ipa_interval_t;
 
+static bool nyr_ipa_scalar_i64_ok(const nyr_func_t *f, const nyr_inst_t *in) {
+  return in && (in->scalar_class == NYIR_SCALAR_I64_RAW ||
+                (f && f->untagged_values &&
+                 in->scalar_class == NYIR_SCALAR_UNKNOWN));
+}
+
 static const nyr_inst_t *nyr_ipa_finite_def(const nyr_func_t *f,
                                             const int *defs, int v,
                                             size_t before) {
@@ -3601,14 +3607,16 @@ static bool nyr_ipa_finite_range(const nyr_func_t *f, const int *defs,
 
 static bool nyr_ipa_finite_call(const nyr_func_t *caller,
                                  const nyr_inst_t *in) {
+  uint32_t allowed_flags = NYIR_INST_F_EFFECTS_KNOWN |
+                           NYIR_INST_F_SYMBOL_NONPREEMPTIBLE |
+                           (nyr_inline_c_unit_abi ? NYIR_INST_F_EXTERN : 0u);
   if (in->op != NYIR_CALL || in->dst < 0 || !in->symbol || in->imm < 1 ||
       in->imm > NYR_IPA_FINITE_ARGS || in->arg_sizes ||
       in->ret_aggregate_size || in->extra_args_len ||
       in->scalar_class != NYIR_SCALAR_I64_RAW ||
       !(in->flags & NYIR_INST_F_EFFECTS_KNOWN) ||
       nyr_effective_effects(in) != NYIR_EFFECT_CALL ||
-      (in->flags & ~(NYIR_INST_F_EFFECTS_KNOWN |
-                     NYIR_INST_F_SYMBOL_NONPREEMPTIBLE)) ||
+      (in->flags & ~allowed_flags) ||
       (caller->untagged_values &&
        !(in->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE)))
     return false;
@@ -3661,7 +3669,7 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
       }
       for (int k = 0; k < argc; ++k) {
         const nyr_inst_t *arg = nyr_ipa_finite_def(f, defs, args[k], i);
-        if (!arg || arg->scalar_class != NYIR_SCALAR_I64_RAW) {
+        if (!nyr_ipa_scalar_i64_ok(f, arg)) {
           ok = false;
           break;
         }
@@ -3715,7 +3723,7 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
     }
     if (in->op == NYIR_RET) {
       const nyr_inst_t *ret = nyr_ipa_finite_def(f, defs, in->a, i);
-      if (!ret || ret->scalar_class != NYIR_SCALAR_I64_RAW)
+      if (!nyr_ipa_scalar_i64_ok(f, ret))
         ok = false;
     }
   }
@@ -3775,7 +3783,7 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     for (int k = 0; k < argc; ++k) {
       nyr_ipa_interval_t r;
       const nyr_inst_t *arg = nyr_ipa_finite_def(f, defs, args[k], i);
-      if (!arg || arg->scalar_class != NYIR_SCALAR_I64_RAW ||
+      if (!nyr_ipa_scalar_i64_ok(f, arg) ||
           !nyr_ipa_finite_range(f, defs, args[k], i, 0, &fuel, &r) ||
           r.hi < r.lo) {
         eligible = false;
@@ -6245,8 +6253,16 @@ static size_t nyr_self_peel_limit(void) {
 }
 
 bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
+  size_t peel_limit = nyr_self_peel_limit();
+  bool has_env_limit = getenv("NYTRIX_SELF_PEEL_LIMIT") != NULL;
+  if (f && f->untagged_values && !has_env_limit && peel_limit < 80u)
+    peel_limit = 80u;
+  size_t scan_limit =
+      (!has_env_limit && f && f->param_count <= 2 && peel_limit < 112u)
+          ? 112u
+          : peel_limit;
   if (!f || !func_name || !func_name[0] || !f->has_symbol_calls ||
-      f->len == 0 || f->len > nyr_self_peel_limit() ||
+      f->len == 0 || f->len > scan_limit ||
       f->next_value > 2048 || f->return_aggregate_size != 0 ||
       getenv("NYTRIX_NO_SELF_PEEL"))
     return true;
@@ -6259,15 +6275,24 @@ bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
   size_t *sites = NULL;
   size_t site_count = 0, site_cap = 0, self_calls = 0;
   bool eligible = true;
+  bool pure_scalar_single = true;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
     if (in->op == NYIR_ALLOCA || in->op == NYIR_INLINE_ASM) {
       eligible = false;
       break;
     }
-    if (in->op != NYIR_CALL || !in->symbol ||
-        strcmp(in->symbol, func_name) != 0)
+    if (in->op != NYIR_CALL) {
+      if (nyr_effective_effects(in) &
+          ~(NYIR_EFFECT_READ_LOCAL | NYIR_EFFECT_WRITE_LOCAL |
+            NYIR_EFFECT_CONTROL | NYIR_EFFECT_MAY_TRAP))
+        pure_scalar_single = false;
       continue;
+    }
+    if (!in->symbol || strcmp(in->symbol, func_name) != 0) {
+      pure_scalar_single = false;
+      continue;
+    }
     ++self_calls;
     if ((in->flags & (NYIR_INST_F_SRET | NYIR_INST_F_VARIADIC |
                       NYIR_INST_F_INDIRECT)) != 0) {
@@ -6297,8 +6322,13 @@ bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
    * converges by construction: after the splice the clone holds its own
    * self call, so the next round sees two sites and stops.
    */
+  size_t effective_limit =
+      (pure_scalar_single && self_calls == 1 && site_count == 1 &&
+       f->param_count <= 2)
+          ? scan_limit
+          : peel_limit;
   if (!eligible || site_count != 1 || self_calls > 6 ||
-      f->param_count > NYIR_CALL_MAX_ARGS) {
+      f->len > effective_limit || f->param_count > NYIR_CALL_MAX_ARGS) {
     free(sites);
     return true;
   }

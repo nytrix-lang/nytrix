@@ -48,16 +48,20 @@ typedef struct {
   nyr_cfg_t cfg;
   int *defs;
   size_t h, l, body, exit; /* header, latch, body, and continuation blocks */
-  size_t retired[5];
+  size_t retired[8];
   size_t retired_count;
   int64_t hl, ll;   /* their labels */
   int64_t xl;       /* loop exit label */
   bool exit_needs_label;
   int iv;           /* induction phi */
   int64_t iv_init;
+  int64_t iv_step;
   int bound;        /* bound operand of the header compare */
   int pred;         /* i64 value that decides the early exit */
   int hit;          /* monotone search predicate carried by the loop */
+  bool early_break_exit;
+  int exit_hit_phi;
+  size_t exit_hit_phi_idx;
   bool invert;      /* hit fires on !pred rather than pred */
   bool quadratic_distance;
   int quad_state[3];
@@ -249,6 +253,31 @@ static bool pk_header_pred(pk_t *p, int cond, int *cmp_out, int *sel_pred,
   return false;
 }
 
+static bool pk_block_is_pure_bridge(const pk_t *p, size_t block, size_t *target) {
+  if (!p || block >= p->cfg.block_count)
+    return false;
+  if (p->cfg.succ_offsets[block + 1] - p->cfg.succ_offsets[block] != 1)
+    return false;
+  const nyr_inst_t *term = pk_term(p, block);
+  if (!term || term->op != NYIR_BR)
+    return false;
+  for (size_t i = p->cfg.block_start[block]; i < p->cfg.block_end[block]; ++i) {
+    const nyr_inst_t *in = &p->f->data[i];
+    if (in->op != NYIR_LABEL && in->op != NYIR_NOP && in->op != NYIR_BR)
+      return false;
+  }
+  if (target)
+    *target = p->cfg.succ_blocks[p->cfg.succ_offsets[block]];
+  return true;
+}
+
+static bool pk_block_is_retired(const pk_t *p, size_t block) {
+  for (size_t k = 0; k < p->retired_count; ++k)
+    if (p->retired[k] == block)
+      return true;
+  return false;
+}
+
 static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
   p->h = header;
   p->l = latch;
@@ -287,6 +316,8 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
   bool split_hit = s0 != p->l && s1 != p->l;
   const nyr_inst_t *bt = NULL;
   size_t branch0 = (size_t)-1, branch1 = (size_t)-1;
+  size_t miss_bridge = SIZE_MAX, hit_bridge = SIZE_MAX;
+  bool early_invert = false;
   if (!split_hit) {
     body = p->l;
     exit_block = s0 == p->l ? s1 : s0;
@@ -305,18 +336,102 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
     branch1 = p->cfg.succ_blocks[p->cfg.succ_offsets[body] + 1];
     const nyr_inst_t *b0t = pk_term(p, branch0);
     const nyr_inst_t *b1t = pk_term(p, branch1);
-    if (!b0t || !b1t || b0t->op != NYIR_BR || b1t->op != NYIR_BR ||
-        b0t->imm != p->ll || b1t->imm != p->ll)
-      PK_REJECT("hit branches do not rejoin at the latch");
-    const size_t branch_blocks[] = {branch0, branch1};
-    for (size_t branch = 0; branch < 2; ++branch)
-      for (size_t i = p->cfg.block_start[branch_blocks[branch]];
-           i < p->cfg.block_end[branch_blocks[branch]]; ++i) {
-        const nyr_inst_t *in = &p->f->data[i];
-        if (in->op != NYIR_LABEL && in->op != NYIR_NOP &&
-            in->op != NYIR_PHI && in->op != NYIR_BR)
-          PK_REJECT("conditional hit branches have side effects");
+    bool merge_at_latch = b0t && b1t && b0t->op == NYIR_BR &&
+                          b1t->op == NYIR_BR && b0t->imm == p->ll &&
+                          b1t->imm == p->ll;
+    if (merge_at_latch) {
+      const size_t branch_blocks[] = {branch0, branch1};
+      for (size_t branch = 0; branch < 2; ++branch)
+        for (size_t i = p->cfg.block_start[branch_blocks[branch]];
+             i < p->cfg.block_end[branch_blocks[branch]]; ++i) {
+          const nyr_inst_t *in = &p->f->data[i];
+          if (in->op != NYIR_LABEL && in->op != NYIR_NOP &&
+              in->op != NYIR_PHI && in->op != NYIR_BR)
+            PK_REJECT("conditional hit branches have side effects");
+        }
+    } else if ((branch0 == p->l || branch1 == p->l) &&
+               pk_block_is_pure_bridge(p, p->l, NULL)) {
+      /*
+       * Support structured two-exit early-break loops where header miss and
+       * body hit jump (directly or through empty bridge blocks) to an exit
+       * block holding `hit = phi(miss: 0, hit: 1)`.
+       */
+      size_t miss_arm = exit_block;
+      size_t hit_arm = branch0 == p->l ? branch1 : branch0;
+      size_t miss_to = SIZE_MAX, hit_to = SIZE_MAX;
+      bool miss_pure = miss_arm != p->h && miss_arm != body &&
+                       miss_arm != p->l &&
+                       pk_block_is_pure_bridge(p, miss_arm, &miss_to);
+      bool hit_pure = hit_arm != p->h && hit_arm != body &&
+                      hit_arm != p->l &&
+                      pk_block_is_pure_bridge(p, hit_arm, &hit_to);
+      size_t resolved_exit = SIZE_MAX;
+      int64_t miss_src_lbl = -1, hit_src_lbl = -1;
+      if (miss_pure && hit_pure && miss_to == hit_to) {
+        resolved_exit = miss_to;
+        miss_bridge = miss_arm;
+        hit_bridge = hit_arm;
+        miss_src_lbl = p->cfg.block_label[miss_arm];
+        hit_src_lbl = p->cfg.block_label[hit_arm];
+      } else if (miss_pure && miss_to == hit_arm) {
+        resolved_exit = hit_arm;
+        miss_bridge = miss_arm;
+        miss_src_lbl = p->cfg.block_label[miss_arm];
+        hit_src_lbl = p->cfg.block_label[body];
+      } else if (hit_pure && hit_to == miss_arm) {
+        resolved_exit = miss_arm;
+        hit_bridge = hit_arm;
+        miss_src_lbl = p->hl;
+        hit_src_lbl = p->cfg.block_label[hit_arm];
+      } else if (miss_arm == hit_arm) {
+        resolved_exit = miss_arm;
+        miss_src_lbl = p->hl;
+        hit_src_lbl = p->cfg.block_label[body];
       }
+      if (resolved_exit >= p->cfg.block_count || resolved_exit == p->h ||
+          resolved_exit == body || resolved_exit == p->l ||
+          miss_src_lbl < 0 || hit_src_lbl < 0 ||
+          miss_src_lbl == hit_src_lbl)
+        PK_REJECT("early-break exits do not converge at a common block");
+      if (p->cfg.pred_offsets[resolved_exit + 1] -
+              p->cfg.pred_offsets[resolved_exit] != 2)
+        PK_REJECT("early-break exit has unexpected predecessors");
+      int ephi = -1;
+      size_t ephi_idx = SIZE_MAX;
+      size_t phi_cnt = 0;
+      for (size_t i = p->cfg.block_start[resolved_exit];
+           i < p->cfg.block_end[resolved_exit]; ++i) {
+        const nyr_inst_t *in = &p->f->data[i];
+        if (in->op != NYIR_PHI)
+          continue;
+        ++phi_cnt;
+        if (in->phi_incoming_len == 2) {
+          int64_t mval = -1, hval = -1;
+          for (size_t k = 0; k < 2; ++k) {
+            int64_t cv = -1;
+            if (!pk_const(p, in->phi_incoming[k].value, &cv))
+              continue;
+            if (in->phi_incoming[k].predecessor_label == miss_src_lbl)
+              mval = cv;
+            else if (in->phi_incoming[k].predecessor_label == hit_src_lbl)
+              hval = cv;
+          }
+          if (mval == 0 && hval == 1) {
+            ephi = in->dst;
+            ephi_idx = i;
+          }
+        }
+      }
+      if (phi_cnt != 1 || ephi < 0)
+        PK_REJECT("early-break exit phi must be hit=phi(miss:0, hit:1)");
+      exit_block = resolved_exit;
+      p->early_break_exit = true;
+      p->exit_hit_phi = ephi;
+      p->exit_hit_phi_idx = ephi_idx;
+      early_invert = p->cfg.block_label[hit_arm] != bt->imm;
+    } else {
+      PK_REJECT("hit branches do not rejoin at the latch");
+    }
   }
 
   /*
@@ -328,24 +443,33 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
   p->body = body;
   p->exit = exit_block;
   p->retired[p->retired_count++] = p->h;
-  if (split_hit) {
+  if (split_hit && !p->early_break_exit) {
     p->retired[p->retired_count++] = body;
     p->retired[p->retired_count++] = branch0;
     p->retired[p->retired_count++] = branch1;
     p->retired[p->retired_count++] = p->l;
+  } else if (split_hit && p->early_break_exit) {
+    p->retired[p->retired_count++] = body;
+    p->retired[p->retired_count++] = p->l;
+    if (miss_bridge != SIZE_MAX)
+      p->retired[p->retired_count++] = miss_bridge;
+    if (hit_bridge != SIZE_MAX)
+      p->retired[p->retired_count++] = hit_bridge;
   } else {
     p->retired[p->retired_count++] = body;
   }
   p->xl = p->cfg.block_label[exit_block];
   p->exit_needs_label = p->xl < 0;
-  if (p->cfg.pred_offsets[exit_block + 1] -
-          p->cfg.pred_offsets[exit_block] !=
-      1 || p->cfg.pred_blocks[p->cfg.pred_offsets[exit_block]] != p->h)
-    PK_REJECT("exit continuation must have only the loop-header predecessor");
-  for (size_t i = p->cfg.block_start[exit_block];
-       i < p->cfg.block_end[exit_block]; ++i)
-    if (p->f->data[i].op == NYIR_PHI)
-      PK_REJECT("exit continuation with existing phis is unsupported");
+  if (!p->early_break_exit) {
+    if (p->cfg.pred_offsets[exit_block + 1] -
+            p->cfg.pred_offsets[exit_block] !=
+        1 || p->cfg.pred_blocks[p->cfg.pred_offsets[exit_block]] != p->h)
+      PK_REJECT("exit continuation must have only the loop-header predecessor");
+    for (size_t i = p->cfg.block_start[exit_block];
+         i < p->cfg.block_end[exit_block]; ++i)
+      if (p->f->data[i].op == NYIR_PHI)
+        PK_REJECT("exit continuation with existing phis is unsupported");
+  }
 
   int cmp_value = -1, sel_pred = -1;
   if (!pk_header_pred(p, ht->a, &cmp_value, &sel_pred, &(int64_t){0}))
@@ -355,7 +479,7 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
    * Match the induction update, including a branch-merged stop value.
    */
   int iv = -1, pred = -1;
-  int64_t init = 0;
+  int64_t init = 0, iv_step = 1;
   bool have_init = false;
   int64_t stop_label = -1;
   int stop_pred = -1;
@@ -390,10 +514,11 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
       if (up && up->op == NYIR_ADD_I64 &&
           (up->a == in->dst || up->b == in->dst)) {
         int other = up->a == in->dst ? up->b : up->a;
-        if (pk_const(p, other, &c0) && c0 == 1 && in->dst == cmp->a) {
+        if (pk_const(p, other, &c0) && c0 > 0 && in->dst == cmp->a) {
           iv = in->dst;
+          iv_step = c0;
           bound = cmp->b;
-          pred = sel_pred;
+          pred = p->early_break_exit && bt ? bt->a : sel_pred;
         }
       } else if (up && up->op == NYIR_SELECT_I64) {
         int arms[2] = {up->b, up->c};
@@ -403,7 +528,7 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
               (ad->a != in->dst && ad->b != in->dst))
             continue;
           int other = ad->a == in->dst ? ad->b : ad->a;
-          if (!pk_const(p, other, &c0) || c0 != 1)
+          if (!pk_const(p, other, &c0) || c0 <= 0)
             continue;
           if (in->dst != cmp->a)
             continue;
@@ -413,6 +538,7 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
               !pk_const(p, cmp->b, &bound_value) || k0 < bound_value)
             continue;
           iv = in->dst;
+          iv_step = c0;
           bound = cmp->b;
           pred = up->a;
           stop_pred = up->a;
@@ -445,6 +571,7 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
         if (has_iv && has_stop && pk_const(p, cmp->b, &bound_value) &&
             stop >= bound_value && stop < INT64_MAX && init <= bound_value) {
           iv = in->dst;
+          iv_step = 1;
           bound = cmp->b;
           pred = bt ? bt->a : sel_pred;
           stop_label = candidate_label;
@@ -454,11 +581,13 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
   }
   if (p->cfg.block_label[body] < 0 || ht->imm != p->cfg.block_label[body])
     PK_REJECT("the true header edge does not enter the search body");
-  if (iv < 0 || bound < 0 || !have_init || pred < 0)
+  if (iv < 0 || bound < 0 || !have_init || pred < 0 || iv_step <= 0)
     PK_REJECT("induction is not a counted search");
   int64_t bound_constant = 0;
   if (!pk_const(p, bound, &bound_constant) || init < 0 ||
-      bound_constant < init || bound_constant > INT64_MAX - PK_LANES)
+      bound_constant < init ||
+      (bound_constant - init) % iv_step != 0 ||
+      (bound_constant - init) / iv_step > INT64_MAX - PK_LANES)
     PK_REJECT("packet trip count can overflow");
   if (sel_pred >= 0 && sel_pred != pred)
     PK_REJECT("header guard and induction use different predicates");
@@ -466,9 +595,10 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
    * A constant bound is the ideal case; only a bound computed inside the
    * loop disqualifies the transform.
    */
-  if (bound == iv || (bound >= 0 && p->defs[bound] >= 0)) {
+  if (!pk_const(p, bound, &(int64_t){0}) &&
+      (bound == iv || (bound >= 0 && p->defs[bound] >= 0))) {
     size_t bb = pk_block_of_inst(p, (size_t)p->defs[bound]);
-    if (bb == p->h || bb == p->l || bb == p->body)
+    if (pk_block_is_retired(p, bb) || bb == p->body)
       PK_REJECT("bound is not loop-invariant");
   }
   if (pk_def(p, pred) &&
@@ -476,6 +606,7 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
     PK_REJECT("early-exit predicate is not computed in the body");
   p->iv = iv;
   p->iv_init = init;
+  p->iv_step = iv_step;
   p->bound = bound;
   p->pred = pred;
 
@@ -487,11 +618,36 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
   if (!p->state)
     return false;
   p->nstate = 0;
-  int hit = -1;
+  int hit = p->early_break_exit ? p->exit_hit_phi : -1;
+  if (p->early_break_exit) {
+    p->hit = hit;
+    p->invert = early_invert;
+  }
   for (size_t i = p->cfg.block_start[p->h]; i < p->cfg.block_end[p->h]; ++i) {
     const nyr_inst_t *in = &p->f->data[i];
-    if (in->op != NYIR_PHI || in->dst == iv)
+    if (in->op != NYIR_PHI)
       continue;
+    if (in->dst == iv) {
+      int iv_upd = -1;
+      for (size_t k = 0; k < in->phi_incoming_len; ++k)
+        if (in->phi_incoming[k].predecessor_label == p->ll)
+          iv_upd = in->phi_incoming[k].value;
+      bool body_uses_iv = false;
+      for (size_t j = p->cfg.block_start[p->body];
+           j < p->cfg.block_end[p->body]; ++j) {
+        const nyr_inst_t *bi = &p->f->data[j];
+        if ((iv_upd >= 0 && (int)j == p->defs[iv_upd]) || pk_is_term(bi))
+          continue;
+        if (bi->a == iv || bi->b == iv || bi->c == iv ||
+            bi->d == iv || bi->e == iv || bi->f == iv) {
+          body_uses_iv = true;
+          break;
+        }
+      }
+      if (body_uses_iv)
+        p->state[p->nstate++] = in->dst;
+      continue;
+    }
     int val = -1;
     for (size_t k = 0; k < in->phi_incoming_len; ++k)
       if (in->phi_incoming[k].predecessor_label == p->ll)
@@ -601,22 +757,24 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
       if (v == hit)
         continue;
       size_t db = pk_block_of_inst(p, (size_t)p->defs[v]);
-      if (db != p->h && db != p->l && db != p->body)
+      if (!pk_block_is_retired(p, db) && db != p->body)
         continue;
       size_t ub = pk_block_of_inst(p, i);
-      if (ub != p->h && ub != p->l && ub != p->body)
+      if (!pk_block_is_retired(p, ub) && ub != p->body)
         PK_REJECT("loop value escapes to the exit");
     }
     if (in->op == NYIR_PHI) {
+      if (p->early_break_exit && i == p->exit_hit_phi_idx)
+        continue;
       size_t pb = pk_block_of_inst(p, i);
-      if (pb == p->h || pb == p->l || pb == p->body)
+      if (pk_block_is_retired(p, pb) || pb == p->body)
         continue; /* the loop's own phis are expected to be fed from it */
       for (size_t k = 0; k < in->phi_incoming_len; ++k) {
         int v = in->phi_incoming[k].value;
         if (v < 0 || v >= p->f->next_value || p->defs[v] < 0)
           continue;
         size_t db = pk_block_of_inst(p, (size_t)p->defs[v]);
-        if (db == p->h || db == p->l || db == p->body)
+        if (pk_block_is_retired(p, db) || db == p->body)
           PK_REJECT("exit phi is fed from inside the loop");
       }
     }
@@ -642,6 +800,10 @@ static bool pk_match(pk_t *p) {
       p->exit_needs_label = false;
       p->iv = p->bound = p->pred = p->hit = -1;
       p->iv_init = 0;
+      p->iv_step = 1;
+      p->early_break_exit = false;
+      p->exit_hit_phi = -1;
+      p->exit_hit_phi_idx = SIZE_MAX;
       p->invert = false;
       if (pk_match_candidate(p, p->cfg.succ_blocks[e], b))
         return true;
@@ -685,10 +847,11 @@ static bool pk_range_phi(pk_t *p, int value, size_t use_pc, unsigned depth,
                          nyr_range_t *out) {
   if (value == p->iv) {
     int64_t bound = 0;
-    if (!pk_const(p, p->bound, &bound) || bound <= p->iv_init)
+    if (!pk_const(p, p->bound, &bound) || bound <= p->iv_init ||
+        p->iv_step <= 0)
       return false;
     *out = (nyr_range_t){.has_min = true, .has_max = true,
-                         .min = p->iv_init, .max = bound - 1};
+                         .min = p->iv_init, .max = bound - p->iv_step};
     return true;
   }
   for (size_t k = 0; k < p->nstate; ++k) {
@@ -721,12 +884,12 @@ static bool pk_range_phi(pk_t *p, int value, size_t use_pc, unsigned depth,
         !pk_range(p, stride, depth + 1, &delta) ||
         !first.has_min || !first.has_max || !delta.has_min ||
         !delta.has_max || !pk_const(p, p->bound, &bound) ||
-        bound < p->iv_init)
+        bound < p->iv_init || p->iv_step <= 0)
       return false;
     /*
      * Include the final body update and a conservative packet boundary.
      */
-    ny_i128 count = (ny_i128)bound - p->iv_init + 2;
+    ny_i128 count = ((ny_i128)bound - p->iv_init) / p->iv_step + 2;
     ny_i128 lo = (ny_i128)first.min +
                  (delta.min < 0 ? count * delta.min : 0);
     ny_i128 hi = (ny_i128)first.max +
@@ -988,7 +1151,9 @@ static bool pk_quadratic_match(pk_t *p) {
     fprintf(stderr, "packetize: quadratic probe pred=%d states=%zu op=%d cmp=%d\n",
             p->pred, p->nstate, cmp ? (int)cmp->op : -1,
             cmp ? (int)cmp->cmp : -1);
-  if (!cmp || cmp->op != NYIR_CMP_I64 || cmp->cmp != NYIR_CMP_LT ||
+  if (!cmp || cmp->op != NYIR_CMP_I64 ||
+      !((cmp->cmp == NYIR_CMP_LT && !p->invert) ||
+        (cmp->cmp == NYIR_CMP_GE && p->invert)) ||
       !pk_const(p, cmp->b, &limit) || limit < 0)
     return false;
 
@@ -1336,7 +1501,10 @@ static bool pk_transform(pk_t *p) {
   int init_c = pk_emit(p, NYIR_CONST_I64, -1, -1, -1, p->iv_init, NYIR_CMP_EQ);
   int64_t bound_init = 0;
   bool have_bound = pk_const(p, p->bound, &bound_init);
-  ny_i128 trip_count = have_bound ? (ny_i128)bound_init - p->iv_init : -1;
+  ny_i128 span = have_bound ? (ny_i128)bound_init - p->iv_init : -1;
+  ny_i128 trip_count = span >= 0 && p->iv_step > 0 && span % p->iv_step == 0
+                           ? span / p->iv_step
+                           : -1;
   bool exact_packets = trip_count >= 0 && trip_count <= INT64_MAX &&
                        trip_count % PK_LANES == 0;
   ok = ok && (exact_packets || iota_vec >= 0);
@@ -1426,8 +1594,12 @@ static bool pk_transform(pk_t *p) {
      * the packet loop recomputes their effect (trip count, OR accumulation)
      * and must not broadcast a value defined in the retired header.
      */
-    if (in->a == p->iv || in->b == p->iv || in->c == p->iv ||
-        in->a == p->hit || in->b == p->hit || in->c == p->hit)
+    bool skip_iv = (p->iv >= 0 && p->iv < (int)p->value_cap &&
+                    p->vmap[p->iv] < 0) &&
+                   (in->a == p->iv || in->b == p->iv || in->c == p->iv);
+    bool skip_hit = !p->early_break_exit &&
+                    (in->a == p->hit || in->b == p->hit || in->c == p->hit);
+    if (skip_iv || skip_hit)
       continue;
     if (!pk_ready(p, in->a) || !pk_ready(p, in->b) || !pk_ready(p, in->c))
       continue;
@@ -1484,7 +1656,7 @@ static bool pk_transform(pk_t *p) {
   } else if (ok) {
     mask = p->vmap[p->pred];
   }
-  if (ok && p->invert) {
+  if (ok && p->invert && !p->quadratic_distance) {
     int all = pk_emit(p, NYIR_CONST_I64, -1, -1, -1, -1, NYIR_CMP_EQ);
     int ones = all >= 0 ? pk_emit(p, NYIR_VEC8_SET1_I64, all, -1, -1, 0,
                                   NYIR_CMP_EQ)
@@ -1611,7 +1783,7 @@ static bool pk_transform(pk_t *p) {
   bool rewired = false;
   size_t fallthrough_at = (size_t)-1;
   for (size_t b = 0; b < p->cfg.block_count && !rewired; ++b) {
-    if (b == p->h || b == p->l)
+    if (pk_block_is_retired(p, b))
       continue;
     nyr_inst_t *t = &p->f->data[p->cfg.block_end[b] - 1];
     if (t->op == NYIR_BR && t->imm == p->hl) {
@@ -1640,7 +1812,9 @@ static bool pk_transform(pk_t *p) {
   for (size_t i = 0; i < p->f->len; ++i) {
     nyr_inst_t *in = &p->f->data[i];
     size_t b = pk_block_of_inst(p, i);
-    if (b == p->h || b == p->l)
+    if (b < p->cfg.block_count && pk_block_is_retired(p, b))
+      continue;
+    if (p->early_break_exit && i == p->exit_hit_phi_idx)
       continue;
     if (in->a == p->hit)
       in->a = hitv;
@@ -1660,9 +1834,19 @@ static bool pk_transform(pk_t *p) {
           in->phi_incoming[k].value = hitv;
     }
   }
+  if (p->early_break_exit && p->exit_hit_phi_idx < p->f->len) {
+    nyr_inst_t *ehp = &p->f->data[p->exit_hit_phi_idx];
+    free(ehp->phi_incoming);
+    ehp->phi_incoming = NULL;
+    ehp->phi_incoming_len = 0;
+    ehp->op = NYIR_NOP;
+    ehp->dst = -1;
+    ehp->a = ehp->b = ehp->c = ehp->d = ehp->e = ehp->f = -1;
+    ehp->effects = NYIR_EFFECT_NONE;
+  }
 
   size_t exit_at = p->cfg.block_start[p->exit];
-  size_t retired_order[5];
+  size_t retired_order[8];
   for (size_t i = 0; i < p->retired_count; ++i)
     retired_order[i] = p->retired[i];
   for (size_t i = 0; i < p->retired_count; ++i)

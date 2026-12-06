@@ -2314,17 +2314,17 @@ fn _expr_register_vars(dict solver, dict expression, int depth=0) dict {
    kind == "int_to_bv" || kind == "bv_to_uint" || kind == "bv_to_sint" {
       _expr_register_vars(solver, expression.get("value", dict()), depth + 1)
    } elif (kind == "bool_and" || kind == "bool_or" || kind == "bool_xor" ||
-   kind == "bool_implies" || kind == "bool_iff" || kind == "concat" ||
-   kind == "eq" || kind == "ne" || kind == "bvcomp" ||
-   kind == "ult" || kind == "ule" || kind == "ugt" || kind == "uge" ||
-   kind == "slt" || kind == "sle" || kind == "sgt" || kind == "sge" ||
-   kind == "add" || kind == "sub" || kind == "mul" || kind == "xor" ||
-   kind == "and" || kind == "or" || kind == "shl" || kind == "lshr" ||
-   kind == "ashr" || kind == "rol" || kind == "ror" ||
-   kind == "udiv" || kind == "urem" || kind == "sdiv" || kind == "srem" || kind == "smod" ||
-   kind == "int_add" || kind == "int_sub" || kind == "int_mul" ||
-   kind == "int_div" || kind == "int_mod" ||
-   kind == "int_le" || kind == "int_lt" || kind == "int_ge" || kind == "int_gt") &&
+      kind == "bool_implies" || kind == "bool_iff" || kind == "concat" ||
+      kind == "eq" || kind == "ne" || kind == "bvcomp" ||
+      kind == "ult" || kind == "ule" || kind == "ugt" || kind == "uge" ||
+      kind == "slt" || kind == "sle" || kind == "sgt" || kind == "sge" ||
+      kind == "add" || kind == "sub" || kind == "mul" || kind == "xor" ||
+      kind == "and" || kind == "or" || kind == "shl" || kind == "lshr" ||
+      kind == "ashr" || kind == "rol" || kind == "ror" ||
+      kind == "udiv" || kind == "urem" || kind == "sdiv" || kind == "srem" || kind == "smod" ||
+      kind == "int_add" || kind == "int_sub" || kind == "int_mul" ||
+      kind == "int_div" || kind == "int_mod" ||
+      kind == "int_le" || kind == "int_lt" || kind == "int_ge" || kind == "int_gt") &&
    expression.contains("left") && expression.contains("right") {
       def with_left = _expr_register_vars(solver, expression.get("left", dict()), depth + 1)
       if with_left.contains("error") { return with_left }

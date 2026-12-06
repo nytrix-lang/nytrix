@@ -25,12 +25,14 @@ fn _fuzz_bytes(str s) bytes {
    while i<s.len { b=bytes_set(b,i,load8(s,i)&255) i+=1 }
    b
 }
+
 fn _fuzz_text(any b) str {
    mut out=[]
    mut i=0
    while i<b.len { out=out.append(int(b.get(i,0))&255) i+=1 }
    bytes_to_str(out)
 }
+
 fn _fuzz_target(str s) int {
    _=h1_parse_response_head(s)
    _=h1_chunked_feed(h1_chunked_new(65536),s,true)

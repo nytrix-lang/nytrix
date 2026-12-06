@@ -6,6 +6,7 @@
 #include "pureexpr.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,11 @@
 #endif
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <libgen.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #else
 #include <process.h>
@@ -226,27 +231,176 @@ static int ny_exec_native_tool(int argc, char **argv) {
  * --version-id report "unknown" and warn once. Returns 0 to proceed,
  * nonzero to refuse.
  */
+#ifndef _WIN32
+static uint64_t ny_fnv1a64_bytes(uint64_t h, const void *data, size_t len) {
+  const unsigned char *p = (const unsigned char *)data;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= p[i];
+    h *= UINT64_C(1099511628211);
+  }
+  return h;
+}
+
+static uint64_t ny_fnv1a64_u64(uint64_t h, uint64_t v) {
+  return ny_fnv1a64_bytes(h, &v, sizeof(v));
+}
+
+static int ny_read_target_id(const char *target, char *out, size_t out_len) {
+  if (!target || !target[0] || !out || out_len < 8)
+    return -1;
+  int fds[2];
+  if (pipe(fds) != 0)
+    return -1;
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
+  if (pid == 0) {
+    close(fds[0]);
+    if (dup2(fds[1], STDOUT_FILENO) < 0)
+      _exit(127);
+    close(fds[1]);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+      dup2(devnull, STDERR_FILENO);
+      close(devnull);
+    }
+    char arg0[PATH_MAX];
+    char arg1[] = "--version-id";
+    snprintf(arg0, sizeof(arg0), "%s", target);
+    char *const argv_probe[] = {arg0, arg1, NULL};
+    execvp(target, argv_probe);
+    _exit(127);
+  }
+  close(fds[1]);
+  size_t used = 0;
+  char buf[1024];
+  ssize_t n;
+  while ((n = read(fds[0], buf, sizeof(buf))) > 0 ||
+         (n < 0 && errno == EINTR)) {
+    if (n < 0)
+      continue;
+    for (ssize_t i = 0; i < n; ++i) {
+      if (buf[i] == '\n' || buf[i] == '\r') {
+        n = 0;
+        break;
+      }
+      if (used + 1 < out_len)
+        out[used++] = buf[i];
+    }
+    if (n == 0)
+      break;
+  }
+  close(fds[0]);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  out[used] = '\0';
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !used)
+    return -1;
+  return 0;
+}
+
+static uint64_t ny_target_stat_identity(const char *target,
+                                        const struct stat *st) {
+  uint64_t h = UINT64_C(1469598103934665603);
+  h = ny_fnv1a64_bytes(h, target, strlen(target));
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_dev);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_ino);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_size);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_mtime);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_ctime);
+#ifdef __APPLE__
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_mtimespec.tv_nsec);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_ctimespec.tv_nsec);
+#else
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_mtim.tv_nsec);
+  h = ny_fnv1a64_u64(h, (uint64_t)st->st_ctim.tv_nsec);
+#endif
+  return h ? h : 1;
+}
+
+static bool ny_fresh_cache_path(const char *target, char *out, size_t out_len,
+                                uint64_t *id_out) {
+  struct stat st;
+  if (stat(target, &st) != 0 || !S_ISREG(st.st_mode))
+    return false;
+  *id_out = ny_target_stat_identity(target, &st);
+  const char *tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp)
+    tmp = "/tmp";
+  uint64_t ph = ny_fnv1a64_bytes(UINT64_C(1469598103934665603), target,
+                                  strlen(target));
+  int n = snprintf(out, out_len, "%s/ny-fresh-%lu-%016llx.cache", tmp,
+                   (unsigned long)geteuid(), (unsigned long long)ph);
+  return n > 0 && (size_t)n < out_len;
+}
+
+static bool ny_fresh_cache_read(const char *cache_path, uint64_t expect_id,
+                                char *out, size_t out_len) {
+  int fd = open(cache_path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+      st.st_size <= 0 || st.st_size > 2048) {
+    close(fd);
+    return false;
+  }
+  char buf[2049];
+  ssize_t nr = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (nr <= 0)
+    return false;
+  buf[nr] = '\0';
+  char expect_hex[32];
+  snprintf(expect_hex, sizeof(expect_hex), "%016llx",
+           (unsigned long long)expect_id);
+  char *nl = strchr(buf, '\n');
+  if (!nl || (size_t)(nl - buf) != 16 || strncmp(buf, expect_hex, 16) != 0)
+    return false;
+  const char *val = nl + 1;
+  const char *nl2 = strchr(val, '\n');
+  size_t len = nl2 ? (size_t)(nl2 - val) : strlen(val);
+  while (len > 0 && val[len - 1] == '\r')
+    --len;
+  if (len == 0 || len >= out_len)
+    return false;
+  memcpy(out, val, len);
+  out[len] = '\0';
+  return true;
+}
+
+static void ny_fresh_cache_write(const char *cache_path, uint64_t id,
+                                 const char *val) {
+  char tmppath[PATH_MAX];
+  int n = snprintf(tmppath, sizeof(tmppath), "%s.XXXXXX", cache_path);
+  if (n <= 0 || (size_t)n >= sizeof(tmppath))
+    return;
+  int fd = mkstemp(tmppath);
+  if (fd < 0)
+    return;
+  char body[1100];
+  int bn = snprintf(body, sizeof(body), "%016llx\n%s\n",
+                    (unsigned long long)id, val);
+  bool ok = bn > 0 && (size_t)bn < sizeof(body) &&
+            write(fd, body, (size_t)bn) == (ssize_t)bn;
+  if (close(fd) != 0)
+    ok = false;
+  if (!ok || rename(tmppath, cache_path) != 0)
+    unlink(tmppath);
+}
+#else
 static int ny_read_target_id(const char *target, char *out, size_t out_len) {
   if (!target || !target[0] || !out || out_len < 8)
     return -1;
   char cmd[PATH_MAX + 48];
-  /*
-   * Usage errors go to stderr; keep the probe quiet and parse stdout only.
-   */
-#ifdef _WIN32
   if (snprintf(cmd, sizeof(cmd), "\"%s\" --version-id 2>NUL", target) >=
       (int)sizeof(cmd))
     return -1;
-#else
-  if (snprintf(cmd, sizeof(cmd), "\"%s\" --version-id 2>/dev/null", target) >=
-      (int)sizeof(cmd))
-    return -1;
-#endif
-#ifdef _WIN32
   FILE *pipe = _popen(cmd, "r");
-#else
-  FILE *pipe = popen(cmd, "r");
-#endif
   if (!pipe)
     return -1;
   size_t used = 0;
@@ -255,15 +409,12 @@ static int ny_read_target_id(const char *target, char *out, size_t out_len) {
          ch != '\r')
     out[used++] = (char)ch;
   out[used] = '\0';
-#ifdef _WIN32
   int rc = _pclose(pipe);
-#else
-  int rc = pclose(pipe);
-#endif
   if (rc != 0 || !used)
     return -1;
   return 0;
 }
+#endif
 
 static int ny_check_fresh(const char *target) {
   const char *skip = getenv("NYTRIX_NO_FRESH_CHECK");
@@ -275,7 +426,24 @@ static int ny_check_fresh(const char *target) {
   const char *strict = getenv("NYTRIX_REQUIRE_FRESH");
   int refuse = strict && *strict && strcmp(strict, "0") != 0;
   char theirs[1024];
-  if (ny_read_target_id(target, theirs, sizeof(theirs)) != 0) {
+  int id_rc = -1;
+#ifndef _WIN32
+  char cache_path[PATH_MAX];
+  uint64_t stat_id = 0;
+  bool have_cache =
+      ny_fresh_cache_path(target, cache_path, sizeof(cache_path), &stat_id);
+  if (have_cache &&
+      ny_fresh_cache_read(cache_path, stat_id, theirs, sizeof(theirs))) {
+    id_rc = 0;
+  } else {
+    id_rc = ny_read_target_id(target, theirs, sizeof(theirs));
+    if (id_rc == 0 && have_cache)
+      ny_fresh_cache_write(cache_path, stat_id, theirs);
+  }
+#else
+  id_rc = ny_read_target_id(target, theirs, sizeof(theirs));
+#endif
+  if (id_rc != 0) {
     fprintf(stderr,
             "ny: warning: cannot verify build identity of '%s' "
             "(predates --version-id); continuing\n",

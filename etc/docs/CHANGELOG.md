@@ -13,6 +13,13 @@ artifacts, where mentioned, are not a fresh test of the current checkout.
 - **Native code generation:** x86-64 lowering keeps more AVX2 values in
   registers, removes repeated loads and broadcasts, and vectorizes eligible
   integer-to-double reductions while preserving addition order.
+- **Compiler throughput:** carry-aware vector register assignment, bounded
+  loop tiling, and improved narrowing extend the optimizer to more control-flow
+  shapes. C finite-domain analysis now proves more eligible loop bounds. The
+  launcher avoids a shell for compiler identity probes, and standard-library
+  source metadata is reused instead of restatting the tree. See the latest
+  [runtime measurements](spec/stats.md#native-and-c-runtime-comparison) for
+  confirmed wins and the remaining NYC sorting gap.
 - **Runtime and C interop:** improve allocation tracking for fallback heap
   buffers and native dictionaries. Fix sanitizer-reported leaks in compiler
   profiling and make GNU inline-assembly template scanning safe for empty

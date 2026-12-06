@@ -76,7 +76,6 @@ fn fuzz_target(any pkt) int {
    if corpus.len == 0 {
       corpus = [dns_build_query("example.com", 1, 0x1234)]
    }
-
    mut runs = 0
    i = 0
    while i < corpus.len {
@@ -84,7 +83,6 @@ fn fuzz_target(any pkt) int {
       runs += 1
       i += 1
    }
-
    seed(0xC0FFEE)
    def base = corpus.get(0)
    mut iter = 0
