@@ -20,6 +20,7 @@ section is not stored here: `./make bench` writes it to
 [Latest full benchmark run](#latest-full-benchmark-run)
 [Compile-time baseline](#compile-time-baseline-and-serial-fixes)
 [December 2026 cold and warm compilation measurements](#december-2026-cold-and-warm-compilation-measurements)
+[December 2026 native and C runtime comparison](#december-2026-native-and-c-runtime-comparison)
 [Reading the results](#reading-the-results)
 [Measurement log](#measurement-log): investigations, profiles, and rejected
   experiments
@@ -36,6 +37,40 @@ _The benchmark dashboard is inserted here when the documentation site is built (
 _The latest full benchmark run is inserted here when the documentation site is built (`./make bench` writes it to `build/bench-reports/latest-results.md`; it is not stored in the repository)._
 
 <!-- AUTO_BENCHMARK_RESULTS_END -->
+
+## December 2026 native and C runtime comparison
+
+The December 6 run used a frozen compiler and standard library on an AMD
+EPYC 7642, with x86-64, `-O3`, the peak profile, warm caches, and one fixture
+worker. The full run measured seven samples after two warm-ups. A single-core
+follow-up measured 15 samples after three warm-ups for 13 fixtures, including
+the two flagged for timing instability. The full run matched all 110 checksums
+and passed all seven performance budgets. Its exit status reflected the two
+unstable measurements, which both passed on repeat.
+
+The geomeans use the pinned follow-up rows for those 13 fixtures. A ratio below
+1.00× favors the compiler on the left. NYC/GCC is calculated from comparable
+per-fixture kernel timings.
+
+| Runtime ratio | All comparable (109 fixtures) | Clang runtime ≥ 1 ms (57 fixtures) |
+| --- | ---: | ---: |
+| NYR/Clang | 0.88× | 0.75× |
+| NYR/GCC | 0.86× | 0.87× |
+| NYR/LLVM | 1.01× | 1.06× |
+| NYC/Clang | 1.05× | 1.02× |
+| NYC/GCC | 1.03× | 1.17× |
+
+`dgemm` was the only confirmed gap above 2.00× against Clang on either path
+at 2.17× for NYR and 2.81× for NYC. The largest NYC/GCC gaps were `knight`
+(9.02×), `povray` (4.77×), and `spectral` (3.13×). GCC took at least 1 ms
+on `povray` among those three. NYR stayed below 2.00× against both GCC and
+LLVM in the confirmed comparison.
+
+In the full run, warm NYR compilation took 7.30 ms at the median and 1.70 s
+in aggregate. LLVM took 8.77 ms and 0.97 s at the same cache setting. NYC
+fresh builds took a median of 61.1 ms, compared with 105 ms for Clang and
+86.2 ms for GCC. The C toolchain times use the build-time boundary described
+in the [measurement guide](../learn/performance.md).
 
 ## Compile-time baseline and serial fixes
 
