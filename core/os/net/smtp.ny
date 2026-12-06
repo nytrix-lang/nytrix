@@ -1,5 +1,8 @@
 ;; Keywords: net smtp rfc5321 starttls auth mail submission
 ;; SMTP reply codec and native client with STARTTLS through the TLS 1.3 transport.
+;; References:
+;; - core.os.net
+;; - RFC 5321
 module core.os.net.smtp(smtp_parse_reply, smtp_connect, smtp_command, smtp_starttls,
    smtp_auth_plain, smtp_auth_login, smtp_send_mail, smtp_quit, smtp_close)
 use core

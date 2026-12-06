@@ -1,5 +1,8 @@
 ;; Keywords: net ssh rfc4253 identification packet framing
 ;; SSH-2 identification, Curve25519 key exchange and AES-GCM transport helpers.
+;; References:
+;; - core.os.net
+;; - RFC 4253
 module core.os.net.ssh(ssh_parse_identification, ssh_parse_packet, ssh_parse_kexinit,
    ssh_mpint, ssh_curve25519_shared, ssh_curve25519_exchange_hash, ssh_kdf_sha256,
    ssh_gcm_encrypt_packet, ssh_gcm_decrypt_packet, ssh_ed25519_fingerprint,

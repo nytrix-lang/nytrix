@@ -1,7 +1,11 @@
+;; Keywords: net qpack rfc9204 http3 huffman headers
 ;; RFC 9204 QPACK primitives: static table, HPACK Huffman string coding,
 ;; prefixed integers, and bounded dynamic-table state.
 ;; Callers must preserve encoder/decoder stream ordering and respect blocked-stream
 ;; and table-capacity limits; field sections are parsed with explicit byte bounds.
+;; References:
+;; - core.os.net
+;; - RFC 9204
 module core.os.net.qpack(qpack_static_entry, qpack_huffman_encode,
    qpack_huffman_decode, qpack_string_encode, qpack_string_decode,
    qpack_state_new, qpack_set_capacity, qpack_insert_literal,

@@ -2,6 +2,10 @@
 ;; Bounded HTTP/3 frames with static and stateful dynamic QPACK support.
 ;; Keep HTTP/3 stream framing separate from QUIC packet recovery and TLS key state;
 ;; QPACK encoder/decoder stream instructions update connection-scoped table state.
+;; References:
+;; - core.os.net
+;; - RFC 9114
+;; - RFC 9204
 module core.os.net.h3(h3_encode_frame, h3_parse_frame, h3_settings_encode,
    h3_settings_parse, h3_qpack_encode_headers, h3_qpack_decode_headers,
    h3_encode_request, h3_response_new, h3_response_feed,

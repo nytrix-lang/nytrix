@@ -1,5 +1,8 @@
 ;; Keywords: net imap rfc9051 mailbox mail secure
 ;; Tagged IMAP command sequencing and STARTTLS-capable native client.
+;; References:
+;; - core.os.net
+;; - RFC 9051
 module core.os.net.imap(imap_parse_line, imap_connect, imap_starttls, imap_command,
    imap_login, imap_select, imap_fetch, imap_store, imap_close)
 use core

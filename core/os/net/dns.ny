@@ -281,13 +281,11 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
    out.set("count", count)
 }
 
-;; ---------------------------------------------------------------------------
-;; M1 resolver: /etc/hosts, /etc/resolv.conf, TTL LRU, UDP with TCP fallback.
+;; Host configuration, TTL caching, and UDP resolution with TCP fallback.
 ;; References:
 ;; - RFC 1035 §4.2.1 (UDP), §4.2.2 (TCP two-byte length prefix), §6.1.1 (resolv.conf)
 ;; - RFC 8305 §3 (Happy Eyeballs is used for the TCP fallback and callers' connects)
 ;; - RFC 2181 §8, RFC 2308 §8 (TTL clamping for positive/negative reuse)
-;; ---------------------------------------------------------------------------
 mut _dns_cache = []
 mut _dns_servers = []
 def DNS_MAX_CACHE = 64

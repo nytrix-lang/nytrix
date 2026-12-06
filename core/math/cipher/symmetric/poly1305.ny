@@ -1,8 +1,8 @@
 ;; Keywords: poly1305 mac aead chacha20 math crypto
 ;; Poly1305 one-time authenticator and the ChaCha20-Poly1305 AEAD construction.
-;; Reference: RFC 8439 (https://www.rfc-editor.org/rfc/rfc8439)
 ;; References:
 ;; - core.math.cipher.symmetric
+;; - RFC 8439 (https://www.rfc-editor.org/rfc/rfc8439)
 module core.math.cipher.symmetric.poly1305(poly1305, poly1305_verify,
    chacha20_poly1305_tag, chacha20_poly1305_encrypt, chacha20_poly1305_decrypt)
 use core

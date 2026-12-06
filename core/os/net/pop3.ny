@@ -1,5 +1,8 @@
 ;; Keywords: net pop3 rfc1939 mail retrieval stls
 ;; POP3 response parser, multiline dot unstuffing, and native STLS client.
+;; References:
+;; - core.os.net
+;; - RFC 1939
 module core.os.net.pop3(pop3_parse_status, pop3_connect, pop3_command, pop3_starttls,
    pop3_login, pop3_stat, pop3_retr, pop3_dele, pop3_quit, pop3_close)
 use core
