@@ -344,6 +344,13 @@ static int nyr_lower_call_expr_value(nyr_builder_t *b, const expr_t *e) {
           return nyr_emit_f64_to_i64(b, value);
         if (cls == NYIR_SCALAR_F32)
           return nyr_emit_f32_to_i64(b, value);
+        /* Loop-carried scalar lists can use the dynamic index accessor after
+         * a store invalidates their layout fact. Its tagged producer contract
+         * outranks the earlier AST-level raw-read guess. Decode it before
+         * returning an int result to arithmetic or a raw buffer store. */
+        if (cls == NYIR_SCALAR_I64_TAGGED)
+          return nyr_emit_runtime_call(b, "rt_any_to_i64", value, -1, -1, 1,
+                                       NYIR_SCALAR_I64_RAW);
         if (cls == NYIR_SCALAR_I64_RAW && !dynamic_list_index)
           return value;
         /* Indexed scalar-list slots and raw memory reads already contain the
@@ -2713,7 +2720,8 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
      * typed list.  Reusing the outer dynamic stride (24-byte value/len/tag)
      * for the inner access reads the wrong slot; lower the outer expression
      * first and let the typed-buffer accessor use its actual 8-byte stride. */
-    if (e->as.index.target && e->as.index.target->kind == NY_E_INDEX &&
+    if (!non_int_index && !target_is_dict && e->as.index.target &&
+        e->as.index.target->kind == NY_E_INDEX &&
         e->as.index.target->as.index.target &&
         (nyr_expr_is_list(b, e->as.index.target->as.index.target) ||
          nyr_expr_is_dyn_list(b, e->as.index.target->as.index.target) ||

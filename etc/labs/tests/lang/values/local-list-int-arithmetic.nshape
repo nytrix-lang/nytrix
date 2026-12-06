@@ -1,0 +1,27 @@
+shape local_list_int_arithmetic {
+  family "lang/values"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn update() {
+   mut values = [0,1,-1,7,-9]
+   def expected = [1,2,0,8,-8]
+   for index in [0,1,2,3,4] {
+      values[index] = int(values[index]) + 1
+      assert(int(values[index]) == int(expected[index]), "int(list[index]) arithmetic decodes exactly once")
+   }
+   for index in [4,3,2,1,0] {
+      values[index] = int(values[index]) - 1
+   }
+   assert(int(values[0]) == 0 && int(values[1]) == 1 && int(values[2]) == -1 &&
+          int(values[3]) == 7 && int(values[4]) == -9, "inverse updates preserve raw values")
+   mut zeros = [0,0,0]
+   for index in [0,1] { zeros[index] = int(zeros[index]) + 1 }
+   assert(int(zeros[0]) == 1 && int(zeros[1]) == 1 && int(zeros[2]) == 0, "loop-carried layout fallback")
+}
+update()
+NY
+}
