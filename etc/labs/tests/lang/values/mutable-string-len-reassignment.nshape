@@ -1,0 +1,95 @@
+shape mutable_string_len_reassignment {
+  family "lang/values"
+  generator "regression"
+  features ["string", "builder", "mutation", "any", "type-tags"]
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-only -O3; --nyr-run"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+
+fn make_str(int reps) str {
+   mut out = ""
+   for i in 0..reps {
+      if i > 0 {
+         out = out + "abc"
+      }
+   }
+   out
+}
+
+fn check_straight_line() int {
+   mut s = "hello"
+   assert(s.len == 5, "initial literal len")
+   s = make_str(3)
+   assert(s.len == 9, "reassigned runtime string len")
+   s = "z"
+   assert(s.len == 1, "reassigned literal len")
+   0
+}
+
+fn check_branch(bool take) int {
+   mut s = "hello"
+   if take {
+      s = make_str(4)
+   }
+   if take {
+      assert(s.len == 12, "branch-reassigned string len")
+   } else {
+      assert(s.len == 5, "untaken branch preserves literal len")
+   }
+   0
+}
+
+fn check_loop_backedge() int {
+   mut s = "hello"
+   mut total = 0
+   for i in 0..3 {
+      total += s.len
+      s = make_str(i + 1)
+   }
+   ; lengths seen: 5 (init), 3 (i=0), 6 (i=1), 9 (i=2) => 23
+   assert(total == 23, "loop-carried reassigned string len sum")
+   assert(s.len == 12, "post-loop reassigned string len")
+   0
+}
+
+fn check_promoted_builder_reassigned() int {
+   mut s = "xy"
+   for i in 0..999 {
+      s = s + "abc"
+   }
+   assert(s.len == 3002, "promoted local repeat builder len")
+   s = make_str(2)
+   assert(s.len == 6, "post-builder reassigned string len")
+   0
+}
+
+fn check_any_tag_reassignment(bool to_nil) int {
+   mut any x = "hello"
+   assert(is_str(x), "initial any is str")
+   assert(!is_int(x) && !is_nil(x), "initial any not int or nil")
+   x = 42
+   assert(is_int(x) && !is_nil(x) && !is_str(x), "reassigned any is int")
+   if to_nil {
+      x = nil
+   }
+   if to_nil {
+      assert(is_nil(x) && !is_int(x), "branch-reassigned any is nil")
+   } else {
+      assert(is_int(x) && !is_nil(x), "untaken branch preserves int tag")
+   }
+   0
+}
+
+#main {
+   _ = check_straight_line()
+   _ = check_branch(true)
+   _ = check_branch(false)
+   _ = check_loop_backedge()
+   _ = check_promoted_builder_reassigned()
+   _ = check_any_tag_reassignment(true)
+   _ = check_any_tag_reassignment(false)
+}
+NY
+}
