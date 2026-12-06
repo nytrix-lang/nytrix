@@ -208,6 +208,40 @@ static const char *ny_lookup_module_alias_linear(codegen_t *cg,
   return NULL;
 }
 
+static import_alias_slot *
+ny_module_alias_index_find_slot(codegen_t *cg, const char *name,
+                                size_t name_len, uint64_t name_hash) {
+  if (!cg || !name || !*name)
+    return NULL;
+  if (!cg->module_alias_index ||
+      cg->module_alias_index_len != cg->aliases.len) {
+    ny_module_alias_index_rebuild(cg);
+  }
+  import_alias_slot *slots = cg->module_alias_index;
+  size_t cap = cg->module_alias_index_cap;
+  if (!slots || cap == 0)
+    return NULL;
+
+  size_t mask = cap - 1u;
+  size_t pos = name_hash & mask;
+  for (;;) {
+    import_alias_slot *slot = &slots[pos];
+    if (!slot->occupied)
+      return slot;
+    if (slot->hash == name_hash && slot->index < cg->aliases.len) {
+      binding *al = &cg->aliases.data[slot->index];
+      if (al->name) {
+        size_t alias_len = al->name_len ? al->name_len : strlen(al->name);
+        if (alias_len == name_len &&
+            memcmp(al->name, name, name_len) == 0 &&
+            al->name[alias_len] == '\0')
+          return slot;
+      }
+    }
+    pos = (pos + 1u) & mask;
+  }
+}
+
 static const char *ny_lookup_module_alias_indexed(codegen_t *cg,
                                                   const char *name,
                                                   size_t name_len,
@@ -218,33 +252,15 @@ static const char *ny_lookup_module_alias_indexed(codegen_t *cg,
     name_len = strlen(name);
   if (!name_hash)
     name_hash = ny_hash_name(name, name_len);
-  if (!cg->module_alias_index ||
-      cg->module_alias_index_len != cg->aliases.len) {
-    ny_module_alias_index_rebuild(cg);
-  }
-  import_alias_slot *slots = cg->module_alias_index;
-  size_t cap = cg->module_alias_index_cap;
-  if (!slots || cap == 0)
+  import_alias_slot *slot =
+      ny_module_alias_index_find_slot(cg, name, name_len, name_hash);
+  if (!slot)
     return ny_lookup_module_alias_linear(cg, name, name_len);
-
-  size_t mask = cap - 1u;
-  size_t pos = name_hash & mask;
-  for (;;) {
-    import_alias_slot *slot = &slots[pos];
-    if (!slot->occupied)
-      return NULL;
-    if (slot->hash == name_hash && slot->index < cg->aliases.len) {
-      binding *al = &cg->aliases.data[slot->index];
-      if (al->name) {
-        size_t alias_len = al->name_len ? al->name_len : strlen(al->name);
-        if (alias_len == name_len && strncmp(al->name, name, name_len) == 0) {
-          al->is_used = true;
-          return (const char *)al->stmt_t;
-        }
-      }
-    }
-    pos = (pos + 1u) & mask;
-  }
+  if (!slot->occupied)
+    return NULL;
+  binding *al = &cg->aliases.data[slot->index];
+  al->is_used = true;
+  return (const char *)al->stmt_t;
 }
 
 static long ny_alias_index_find(codegen_t *cg, bool user_only,
@@ -403,6 +419,11 @@ void ny_mark_import_alias_used(codegen_t *cg, const char *alias,
     ny_mark_import_alias_used(cg->parent, alias, target);
 }
 
+static const char *ny_lookup_bare_core_alias(codegen_t *cg, bool user_only,
+                                              const char *alias,
+                                              size_t alias_len,
+                                              uint64_t alias_hash);
+
 const char *ny_lookup_import_alias_indexed(codegen_t *cg, bool user_only,
                                            const char *alias, size_t alias_len,
                                            uint64_t alias_hash) {
@@ -421,7 +442,8 @@ const char *ny_lookup_import_alias_indexed(codegen_t *cg, bool user_only,
       user_only ? cg->user_import_alias_bloom : cg->import_alias_bloom;
   bool can_use_bloom = hashes && hashes->len == len;
   if (can_use_bloom && !ny_alias_bloom_maybe_has(bloom, alias_hash))
-    return NULL;
+    return ny_lookup_bare_core_alias(cg, user_only, alias, alias_len,
+                                     alias_hash);
 
   long found = ny_alias_index_find(cg, user_only, alias, alias_len, alias_hash);
   if (found >= 0 && (size_t)found < len && data && data[found].name) {
@@ -432,10 +454,12 @@ const char *ny_lookup_import_alias_indexed(codegen_t *cg, bool user_only,
   import_alias_slot **slot_ptr = ny_alias_index_slots(cg, user_only);
   size_t *cap_ptr = ny_alias_index_cap_ptr(cg, user_only);
   if (slot_ptr && *slot_ptr && cap_ptr && *cap_ptr)
-    return NULL;
+    return ny_lookup_bare_core_alias(cg, user_only, alias, alias_len,
+                                     alias_hash);
 
   if (!data)
-    return NULL;
+    return ny_lookup_bare_core_alias(cg, user_only, alias, alias_len,
+                                     alias_hash);
   for (size_t i = 0; i < len; ++i) {
     if (!data[i].name)
       continue;
@@ -461,7 +485,7 @@ const char *ny_lookup_import_alias_indexed(codegen_t *cg, bool user_only,
       return (const char *)data[i].stmt_t;
     }
   }
-  return NULL;
+  return ny_lookup_bare_core_alias(cg, user_only, alias, alias_len, alias_hash);
 }
 
 static void ny_push_import_alias_unique(codegen_t *cg, bool user_only,
@@ -614,6 +638,8 @@ static void ny_module_stmt_index_build(codegen_t *cg) {
   cg->module_stmt_index_len = n;
 }
 
+static void ny_module_public_surface_cache_clear(codegen_t *cg);
+
 void codegen_module_graph_changed(codegen_t *cg) {
   if (!cg)
     return;
@@ -623,6 +649,7 @@ void codegen_module_graph_changed(codegen_t *cg) {
   cg->module_stmt_index_len = 0;
   free(cg->module_stmt_lookup_cache);
   cg->module_stmt_lookup_cache = NULL;
+  ny_module_public_surface_cache_clear(cg);
 }
 
 stmt_t *ny_module_lookup_stmt_by_name(codegen_t *cg, const char *name) {
@@ -1395,19 +1422,55 @@ static void ny_add_module_alias_binding_unique(codegen_t *cg, const char *alias,
                                                const char *target) {
   if (!cg || !alias || !*alias || !target || !*target)
     return;
-  for (size_t i = 0; i < cg->aliases.len; ++i) {
-    binding *al = &cg->aliases.data[i];
-    if (!al->name || !al->stmt_t)
-      continue;
-    if (strcmp(al->name, alias) == 0 &&
-        strcmp((const char *)al->stmt_t, target) == 0)
-      return;
+  size_t alias_len = strlen(alias);
+  uint64_t alias_hash = ny_hash_name(alias, alias_len);
+  import_alias_slot *slot =
+      ny_module_alias_index_find_slot(cg, alias, alias_len, alias_hash);
+  if (slot) {
+    if (slot->occupied && slot->index < cg->aliases.len) {
+      binding *latest = &cg->aliases.data[slot->index];
+      if (latest->stmt_t && strcmp((const char *)latest->stmt_t, target) == 0)
+        return;
+      for (size_t i = slot->index; i > 0; --i) {
+        binding *al = &cg->aliases.data[i - 1u];
+        if (!al->name || !al->stmt_t)
+          continue;
+        size_t cur_len = al->name_len ? al->name_len : strlen(al->name);
+        if (cur_len == alias_len && memcmp(al->name, alias, alias_len) == 0 &&
+            al->name[alias_len] == '\0' &&
+            strcmp((const char *)al->stmt_t, target) == 0)
+          return;
+      }
+    }
+  } else {
+    for (size_t i = 0; i < cg->aliases.len; ++i) {
+      binding *al = &cg->aliases.data[i];
+      if (!al->name || !al->stmt_t)
+        continue;
+      if (strcmp(al->name, alias) == 0 &&
+          strcmp((const char *)al->stmt_t, target) == 0)
+        return;
+    }
   }
   binding alias_bind = {0};
   alias_bind.name = ny_strdup(alias);
+  alias_bind.name_len = (uint32_t)alias_len;
+  alias_bind.name_hash = alias_hash;
   alias_bind.stmt_t = (stmt_t *)ny_strdup(target);
   alias_bind.owned = true;
   vec_push(&cg->aliases, alias_bind);
+  if (cg->module_alias_index && cg->module_alias_index_cap > 0 &&
+      cg->module_alias_index_len + 1u == cg->aliases.len) {
+    if (cg->aliases.len * 10u < cg->module_alias_index_cap * 7u && slot) {
+      size_t new_idx = cg->aliases.len - 1u;
+      slot->occupied = true;
+      slot->hash = alias_hash;
+      slot->index = new_idx;
+      cg->module_alias_index_len = cg->aliases.len;
+    } else {
+      ny_module_alias_index_rebuild(cg);
+    }
+  }
 }
 
 /*
@@ -1450,6 +1513,12 @@ static void ny_add_scoped_module_alias(codegen_t *cg, const char *alias,
 static bool ny_module_alias_name_exists(codegen_t *cg, const char *alias) {
   if (!cg || !alias || !*alias)
     return false;
+  size_t alias_len = strlen(alias);
+  uint64_t alias_hash = ny_hash_name(alias, alias_len);
+  import_alias_slot *slot =
+      ny_module_alias_index_find_slot(cg, alias, alias_len, alias_hash);
+  if (slot)
+    return slot->occupied;
   for (size_t i = cg->aliases.len; i > 0; --i) {
     binding *al = &cg->aliases.data[i - 1];
     if (al->name && strcmp(al->name, alias) == 0)
@@ -1588,12 +1657,203 @@ static void ny_collect_module_public_surface_inner(codegen_t *cg, stmt_t *mod,
   }
 }
 
-static void ny_collect_module_public_surface(codegen_t *cg, stmt_t *mod,
-                                             str_list *exports,
-                                             const char *profile,
-                                             bool include_child_uses) {
-  ny_collect_module_public_surface_inner(cg, mod, exports, profile,
+typedef struct ny_module_public_surface_entry_t {
+  const stmt_t *mod;
+  const void *body_data;
+  size_t body_len;
+  uint64_t hash;
+  bool include_child_uses;
+  char *profile;
+  str_list exports;
+  struct ny_module_public_surface_entry_t *next;
+} ny_module_public_surface_entry_t;
+
+typedef struct ny_module_public_surface_cache_t {
+  ny_module_public_surface_entry_t **buckets;
+  size_t cap;
+  size_t len;
+} ny_module_public_surface_cache_t;
+
+typedef struct ny_bare_core_alias_slot_t {
+  uint64_t hash;
+  uint32_t leaf_len;
+  const char *leaf;
+  char *target;
+} ny_bare_core_alias_slot_t;
+
+typedef struct ny_bare_core_alias_table_t {
+  ny_bare_core_alias_slot_t *slots;
+  size_t cap;
+  size_t len;
+  bool initialized;
+} ny_bare_core_alias_table_t;
+
+typedef struct ny_bare_core_mod_slot_t {
+  uint64_t hash;
+  uint32_t mod_len;
+  uint8_t flags;
+  char *mod_name;
+} ny_bare_core_mod_slot_t;
+
+typedef struct ny_bare_core_mod_table_t {
+  ny_bare_core_mod_slot_t *slots;
+  size_t cap;
+  size_t len;
+} ny_bare_core_mod_table_t;
+
+static uint64_t ny_surface_cache_hash(const stmt_t *mod, const char *profile,
+                                      bool include_child_uses) {
+  uint64_t h = 0x9e3779b97f4a7c15ULL;
+  h = ny_module_mix64(h, (uint64_t)(uintptr_t)mod);
+  h = ny_module_mix64(h, include_child_uses ? 1u : 0u);
+  if (profile && *profile)
+    h = ny_module_mix64(h, ny_hash_name(profile, strlen(profile)));
+  return h;
+}
+
+static void ny_module_public_surface_cache_clear(codegen_t *cg) {
+  if (!cg)
+    return;
+  ny_module_public_surface_cache_t *cache =
+      (ny_module_public_surface_cache_t *)cg->module_public_surface_cache;
+  if (cache && cache->buckets) {
+    for (size_t i = 0; i < cache->cap; ++i) {
+      ny_module_public_surface_entry_t *e = cache->buckets[i];
+      while (e) {
+        ny_module_public_surface_entry_t *next = e->next;
+        ny_str_list_free_owned(&e->exports);
+        free(e->profile);
+        free(e);
+        e = next;
+      }
+      cache->buckets[i] = NULL;
+    }
+    cache->len = 0;
+  }
+  ny_bare_core_alias_table_t *aliases =
+      (ny_bare_core_alias_table_t *)cg->bare_core_aliases;
+  if (aliases && aliases->initialized) {
+    if (aliases->slots) {
+      for (size_t i = 0; i < aliases->cap; ++i)
+        free(aliases->slots[i].target);
+      memset(aliases->slots, 0, aliases->cap * sizeof(aliases->slots[0]));
+    }
+    aliases->len = 0;
+    aliases->initialized = false;
+  }
+}
+
+void ny_module_import_caches_free(codegen_t *cg) {
+  if (!cg)
+    return;
+  ny_module_public_surface_cache_clear(cg);
+  ny_module_public_surface_cache_t *cache =
+      (ny_module_public_surface_cache_t *)cg->module_public_surface_cache;
+  if (cache) {
+    free(cache->buckets);
+    free(cache);
+    cg->module_public_surface_cache = NULL;
+  }
+  ny_bare_core_alias_table_t *aliases =
+      (ny_bare_core_alias_table_t *)cg->bare_core_aliases;
+  if (aliases) {
+    if (aliases->slots) {
+      for (size_t i = 0; i < aliases->cap; ++i)
+        free(aliases->slots[i].target);
+      free(aliases->slots);
+    }
+    free(aliases);
+    cg->bare_core_aliases = NULL;
+  }
+  ny_bare_core_mod_table_t *mods =
+      (ny_bare_core_mod_table_t *)cg->bare_core_modules;
+  if (mods) {
+    if (mods->slots) {
+      for (size_t i = 0; i < mods->cap; ++i)
+        free(mods->slots[i].mod_name);
+      free(mods->slots);
+    }
+    free(mods);
+    cg->bare_core_modules = NULL;
+  }
+  cg->bare_core_modules_len = 0;
+  cg->bare_core_root_flags = 0;
+  cg->bare_core_root_aliases_added = 0;
+  cg->bare_core_fallback = false;
+}
+
+static const str_list *
+ny_collect_module_public_surface_cached(codegen_t *cg, stmt_t *mod,
+                                        const char *profile,
+                                        bool include_child_uses) {
+  if (!cg || !mod || mod->kind != NY_S_MODULE)
+    return NULL;
+  ny_module_public_surface_cache_t *cache =
+      (ny_module_public_surface_cache_t *)cg->module_public_surface_cache;
+  if (!cache) {
+    cache = calloc(1, sizeof(*cache));
+    if (!cache)
+      return NULL;
+    cache->cap = 256u;
+    cache->buckets = calloc(cache->cap, sizeof(cache->buckets[0]));
+    if (!cache->buckets) {
+      free(cache);
+      return NULL;
+    }
+    cg->module_public_surface_cache = cache;
+  }
+  const void *body_data = mod->as.module.body.data;
+  size_t body_len = mod->as.module.body.len;
+  uint64_t hash = ny_surface_cache_hash(mod, profile, include_child_uses);
+  size_t mask = cache->cap - 1u;
+  for (ny_module_public_surface_entry_t *e = cache->buckets[hash & mask]; e;
+       e = e->next) {
+    if (e->hash == hash && e->mod == mod && e->body_data == body_data &&
+        e->body_len == body_len &&
+        e->include_child_uses == include_child_uses &&
+        ((!profile && !e->profile) ||
+         (profile && e->profile && strcmp(profile, e->profile) == 0))) {
+      return &e->exports;
+    }
+  }
+  if ((cache->len + 1u) * 10u >= cache->cap * 7u) {
+    size_t new_cap = cache->cap * 2u;
+    ny_module_public_surface_entry_t **new_buckets =
+        calloc(new_cap, sizeof(new_buckets[0]));
+    if (new_buckets) {
+      size_t new_mask = new_cap - 1u;
+      for (size_t i = 0; i < cache->cap; ++i) {
+        ny_module_public_surface_entry_t *e = cache->buckets[i];
+        while (e) {
+          ny_module_public_surface_entry_t *next = e->next;
+          size_t pos = (size_t)(e->hash & new_mask);
+          e->next = new_buckets[pos];
+          new_buckets[pos] = e;
+          e = next;
+        }
+      }
+      free(cache->buckets);
+      cache->buckets = new_buckets;
+      cache->cap = new_cap;
+      mask = new_cap - 1u;
+    }
+  }
+  ny_module_public_surface_entry_t *entry = calloc(1, sizeof(*entry));
+  if (!entry)
+    return NULL;
+  entry->mod = mod;
+  entry->body_data = body_data;
+  entry->body_len = body_len;
+  entry->hash = hash;
+  entry->include_child_uses = include_child_uses;
+  entry->profile = profile ? ny_strdup(profile) : NULL;
+  ny_collect_module_public_surface_inner(cg, mod, &entry->exports, profile,
                                          include_child_uses, 0);
+  size_t pos = (size_t)(hash & mask);
+  entry->next = cache->buckets[pos];
+  cache->buckets[pos] = entry;
+  cache->len++;
+  return &entry->exports;
 }
 
 typedef struct {
@@ -1616,6 +1876,244 @@ static const char *const k_core_root_use_modules[] = {
     "core.math.bin", "core.os",      "core.str",
 };
 
+static void ny_bare_core_alias_insert(ny_bare_core_alias_table_t *tbl,
+                                      const char *full_name) {
+  if (!tbl || !full_name || !*full_name)
+    return;
+  const char *leaf = ny_name_leaf(full_name);
+  if (!leaf || !*leaf)
+    return;
+  size_t leaf_len = strlen(leaf);
+  uint64_t hash = ny_hash_name(leaf, leaf_len);
+  if ((tbl->len + 1u) * 10u >= tbl->cap * 7u) {
+    size_t new_cap = tbl->cap ? tbl->cap * 2u : 1024u;
+    ny_bare_core_alias_slot_t *new_slots =
+        calloc(new_cap, sizeof(new_slots[0]));
+    if (!new_slots)
+      return;
+    size_t new_mask = new_cap - 1u;
+    for (size_t i = 0; i < tbl->cap; ++i) {
+      if (!tbl->slots[i].target)
+        continue;
+      size_t pos = (size_t)(tbl->slots[i].hash & new_mask);
+      while (new_slots[pos].target)
+        pos = (pos + 1u) & new_mask;
+      new_slots[pos] = tbl->slots[i];
+    }
+    free(tbl->slots);
+    tbl->slots = new_slots;
+    tbl->cap = new_cap;
+  }
+  size_t mask = tbl->cap - 1u;
+  size_t pos = (size_t)(hash & mask);
+  for (;;) {
+    ny_bare_core_alias_slot_t *slot = &tbl->slots[pos];
+    if (!slot->target) {
+      char *target_copy = ny_strdup(full_name);
+      if (!target_copy)
+        return;
+      slot->hash = hash;
+      slot->leaf_len = (uint32_t)leaf_len;
+      slot->target = target_copy;
+      slot->leaf = target_copy + (size_t)(leaf - full_name);
+      tbl->len++;
+      return;
+    }
+    if (slot->hash == hash && (size_t)slot->leaf_len == leaf_len &&
+        memcmp(slot->leaf, leaf, leaf_len) == 0)
+      return;
+    pos = (pos + 1u) & mask;
+  }
+}
+
+static bool ny_bare_core_aliases_ensure(codegen_t *cg) {
+  ny_bare_core_alias_table_t *tbl =
+      (ny_bare_core_alias_table_t *)cg->bare_core_aliases;
+  if (tbl && tbl->initialized)
+    return !cg->bare_core_fallback;
+  if (!tbl) {
+    tbl = calloc(1, sizeof(*tbl));
+    if (!tbl)
+      return false;
+    tbl->cap = 1024u;
+    tbl->slots = calloc(tbl->cap, sizeof(tbl->slots[0]));
+    if (!tbl->slots) {
+      free(tbl);
+      return false;
+    }
+    cg->bare_core_aliases = tbl;
+  }
+  for (size_t mi = 0; mi < sizeof(k_core_bare_surface_modules) /
+                               sizeof(k_core_bare_surface_modules[0]);
+       ++mi) {
+    const char *mod = k_core_bare_surface_modules[mi];
+    stmt_t *mod_stmt = ny_module_lookup_stmt_by_name(cg, mod);
+    const str_list *exports =
+        mod_stmt ? ny_collect_module_public_surface_cached(cg, mod_stmt, NULL,
+                                                           false)
+                 : NULL;
+    if (!mod_stmt || !exports || exports->len == 0) {
+      cg->bare_core_fallback = true;
+      return false;
+    }
+  }
+  for (size_t mi = 0; mi < sizeof(k_core_bare_surface_modules) /
+                               sizeof(k_core_bare_surface_modules[0]);
+       ++mi) {
+    const char *mod = k_core_bare_surface_modules[mi];
+    stmt_t *mod_stmt = ny_module_lookup_stmt_by_name(cg, mod);
+    const str_list *exports =
+        ny_collect_module_public_surface_cached(cg, mod_stmt, NULL, false);
+    if (!exports)
+      continue;
+    for (size_t i = 0; i < exports->len; ++i)
+      ny_bare_core_alias_insert(tbl, exports->data[i]);
+  }
+  tbl->initialized = true;
+  return true;
+}
+
+static void ny_bare_core_record_module(codegen_t *cg, const char *mod_name,
+                                       uint8_t add_flags) {
+  if (!mod_name || !*mod_name) {
+    if ((cg->bare_core_root_flags & add_flags) != add_flags) {
+      cg->bare_core_root_flags |= add_flags;
+      ny_alias_lookup_cache_clear(cg);
+    }
+    return;
+  }
+  ny_bare_core_mod_table_t *mods =
+      (ny_bare_core_mod_table_t *)cg->bare_core_modules;
+  if (!mods) {
+    mods = calloc(1, sizeof(*mods));
+    if (!mods)
+      return;
+    mods->cap = 128u;
+    mods->slots = calloc(mods->cap, sizeof(mods->slots[0]));
+    if (!mods->slots) {
+      free(mods);
+      return;
+    }
+    cg->bare_core_modules = mods;
+  }
+  size_t mod_len = strlen(mod_name);
+  uint64_t hash = ny_hash_name(mod_name, mod_len);
+  if ((mods->len + 1u) * 10u >= mods->cap * 7u) {
+    size_t new_cap = mods->cap * 2u;
+    ny_bare_core_mod_slot_t *new_slots = calloc(new_cap, sizeof(new_slots[0]));
+    if (new_slots) {
+      size_t new_mask = new_cap - 1u;
+      for (size_t i = 0; i < mods->cap; ++i) {
+        if (!mods->slots[i].mod_name)
+          continue;
+        size_t pos = (size_t)(mods->slots[i].hash & new_mask);
+        while (new_slots[pos].mod_name)
+          pos = (pos + 1u) & new_mask;
+        new_slots[pos] = mods->slots[i];
+      }
+      free(mods->slots);
+      mods->slots = new_slots;
+      mods->cap = new_cap;
+    }
+  }
+  size_t mask = mods->cap - 1u;
+  size_t pos = (size_t)(hash & mask);
+  for (;;) {
+    ny_bare_core_mod_slot_t *slot = &mods->slots[pos];
+    if (!slot->mod_name) {
+      slot->hash = hash;
+      slot->mod_len = (uint32_t)mod_len;
+      slot->flags = add_flags;
+      slot->mod_name = ny_strdup(mod_name);
+      mods->len++;
+      cg->bare_core_modules_len++;
+      ny_alias_lookup_cache_clear(cg);
+      return;
+    }
+    if (slot->hash == hash && (size_t)slot->mod_len == mod_len &&
+        memcmp(slot->mod_name, mod_name, mod_len) == 0) {
+      if ((slot->flags & add_flags) != add_flags) {
+        slot->flags |= add_flags;
+        cg->bare_core_modules_len++;
+        ny_alias_lookup_cache_clear(cg);
+      }
+      return;
+    }
+    pos = (pos + 1u) & mask;
+  }
+}
+
+static uint8_t ny_bare_core_mod_flags(const codegen_t *cg, const char *mod_name,
+                                      size_t mod_len) {
+  const ny_bare_core_mod_table_t *mods =
+      (const ny_bare_core_mod_table_t *)cg->bare_core_modules;
+  if (!mods || !mods->slots || mods->cap == 0)
+    return 0;
+  uint64_t hash = ny_hash_name(mod_name, mod_len);
+  size_t mask = mods->cap - 1u;
+  size_t pos = (size_t)(hash & mask);
+  for (;;) {
+    const ny_bare_core_mod_slot_t *slot = &mods->slots[pos];
+    if (!slot->mod_name)
+      return 0;
+    if (slot->hash == hash && (size_t)slot->mod_len == mod_len &&
+        memcmp(slot->mod_name, mod_name, mod_len) == 0)
+      return slot->flags;
+    pos = (pos + 1u) & mask;
+  }
+}
+
+static const char *ny_lookup_bare_core_alias(codegen_t *cg, bool user_only,
+                                              const char *alias,
+                                              size_t alias_len,
+                                              uint64_t alias_hash) {
+  if (!cg || cg->bare_core_fallback ||
+      (!cg->bare_core_root_flags && cg->bare_core_modules_len == 0))
+    return NULL;
+  const ny_bare_core_alias_table_t *tbl =
+      (const ny_bare_core_alias_table_t *)cg->bare_core_aliases;
+  if (!tbl || !tbl->initialized || !tbl->slots || tbl->cap == 0)
+    return NULL;
+  uint8_t need_flag = user_only ? 2u : 1u;
+  const char *leaf = alias;
+  size_t leaf_len = alias_len;
+  uint64_t leaf_hash = alias_hash;
+  size_t dot_pos = (size_t)-1;
+  for (size_t i = alias_len; i > 0; --i) {
+    if (alias[i - 1u] == '.') {
+      dot_pos = i - 1u;
+      break;
+    }
+  }
+  if (dot_pos != (size_t)-1) {
+    if (dot_pos == 0 || dot_pos + 1u >= alias_len)
+      return NULL;
+    if ((ny_bare_core_mod_flags(cg, alias, dot_pos) & need_flag) == 0)
+      return NULL;
+    leaf = alias + dot_pos + 1u;
+    leaf_len = alias_len - dot_pos - 1u;
+    leaf_hash = ny_hash_name(leaf, leaf_len);
+  } else {
+    if ((cg->bare_core_root_flags & need_flag) == 0)
+      return NULL;
+  }
+  size_t mask = tbl->cap - 1u;
+  size_t pos = (size_t)(leaf_hash & mask);
+  for (;;) {
+    const ny_bare_core_alias_slot_t *slot = &tbl->slots[pos];
+    if (!slot->target)
+      return NULL;
+    if (slot->hash == leaf_hash && (size_t)slot->leaf_len == leaf_len &&
+        memcmp(slot->leaf, leaf, leaf_len) == 0) {
+      if (alias[alias_len] == '\0' &&
+          (lookup_fun_exact(cg, alias) || lookup_global_exact(cg, alias)))
+        return NULL;
+      return slot->target;
+    }
+    pos = (pos + 1u) & mask;
+  }
+}
+
 static bool ny_bare_use_keeps_shallow_surface(const char *mod) {
   if (!mod)
     return false;
@@ -1623,28 +2121,38 @@ static bool ny_bare_use_keeps_shallow_surface(const char *mod) {
 }
 
 static void ny_process_bare_core_use_imports(codegen_t *cg, bool user_use) {
-  for (size_t i = 0;
-       i < sizeof(k_core_root_aliases) / sizeof(k_core_root_aliases[0]); ++i)
-    ny_add_import_aliases(cg, user_use, k_core_root_aliases[i].alias,
-                          k_core_root_aliases[i].module);
+  uint8_t add_flags = user_use ? 3u : 1u;
+  uint8_t need_bit = user_use ? 2u : 1u;
+  if ((cg->bare_core_root_aliases_added & need_bit) != need_bit) {
+    for (size_t i = 0;
+         i < sizeof(k_core_root_aliases) / sizeof(k_core_root_aliases[0]); ++i)
+      ny_add_import_aliases(cg, user_use, k_core_root_aliases[i].alias,
+                            k_core_root_aliases[i].module);
+    cg->bare_core_root_aliases_added |= add_flags;
+  }
+
+  if (!cg->bare_core_fallback && ny_bare_core_aliases_ensure(cg)) {
+    ny_bare_core_record_module(cg, cg->current_module_name, add_flags);
+    return;
+  }
 
   for (size_t mi = 0; mi < sizeof(k_core_bare_surface_modules) /
                                sizeof(k_core_bare_surface_modules[0]);
        ++mi) {
     const char *mod = k_core_bare_surface_modules[mi];
-    str_list exports = {0};
     stmt_t *mod_stmt = ny_module_lookup_stmt_by_name(cg, mod);
-    if (mod_stmt)
-      ny_collect_module_public_surface(cg, mod_stmt, &exports, NULL, false);
-    if (!mod_stmt || exports.len == 0) {
+    const str_list *exports =
+        mod_stmt ? ny_collect_module_public_surface_cached(cg, mod_stmt, NULL,
+                                                           false)
+                 : NULL;
+    if (!mod_stmt || !exports || exports->len == 0) {
       add_imports_from_prefix(cg, user_use, mod);
     } else {
-      for (size_t i = 0; i < exports.len; ++i) {
+      for (size_t i = 0; i < exports->len; ++i) {
         ny_add_import_aliases_from_full_scoped_weak(cg, user_use,
-                                                    exports.data[i]);
+                                                    exports->data[i]);
       }
     }
-    ny_str_list_free_owned(&exports);
   }
 }
 
@@ -1767,20 +2275,19 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
     char *mod =
         normalize_use_module_name_at(cg, s->as.use.module, s->tok.filename);
     if (alias_only) {
-      str_list exports = {0};
       stmt_t *mod_stmt = ny_module_lookup_stmt_by_name(cg, mod);
-      if (mod_stmt)
-        ny_collect_module_public_surface(cg, mod_stmt, &exports,
-                                         s->as.use.profile, false);
-      if (!mod_stmt || exports.len == 0) {
+      const str_list *exports =
+          mod_stmt ? ny_collect_module_public_surface_cached(
+                         cg, mod_stmt, s->as.use.profile, false)
+                   : NULL;
+      if (!mod_stmt || !exports || exports->len == 0) {
         add_imports_from_prefix(cg, user_use, mod);
       } else {
-        for (size_t i = 0; i < exports.len; ++i) {
+        for (size_t i = 0; i < exports->len; ++i) {
           ny_add_import_aliases_from_full_scoped_weak(cg, user_use,
-                                                      exports.data[i]);
+                                                      exports->data[i]);
         }
       }
-      ny_str_list_free_owned(&exports);
       free(mod);
       return;
     }
@@ -1826,11 +2333,11 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
       return;
     }
     if (s->as.use.import_all || bare_use) {
-      str_list exports = {0};
       stmt_t *mod_stmt = ny_module_lookup_stmt_by_name(cg, mod);
       if (bare_use && user_use && !s->as.use.profile &&
           ny_bare_use_keeps_shallow_surface(mod) && mod_stmt &&
           module_has_export_list(mod_stmt)) {
+        str_list exports = {0};
         collect_module_exports(mod_stmt, &exports, s->as.use.profile);
         for (size_t i = 0; i < exports.len; ++i)
           ny_add_module_alias_from_full_if_module(cg, exports.data[i]);
@@ -1838,38 +2345,39 @@ void process_use_imports(codegen_t *cg, stmt_t *s) {
         free(mod);
         return;
       }
-      if (mod_stmt)
-        ny_collect_module_public_surface(cg, mod_stmt, &exports,
-                                         s->as.use.profile, true);
+      const str_list *exports =
+          mod_stmt ? ny_collect_module_public_surface_cached(
+                         cg, mod_stmt, s->as.use.profile, true)
+                   : NULL;
       if (ny_trace_imports_enabled()) {
         ny_module_trace_event(
             "IMPORTS", "use %s%s%s%s mod_stmt=%s export_list=%d exports=%zu\n",
             mod, s->as.use.profile ? ":" : "",
             s->as.use.profile ? s->as.use.profile : "",
             s->as.use.import_all ? " *" : "", mod_stmt ? "yes" : "no",
-            mod_stmt && module_has_export_list(mod_stmt) ? 1 : 0, exports.len);
+            mod_stmt && module_has_export_list(mod_stmt) ? 1 : 0,
+            exports ? exports->len : 0u);
       }
-      if (!mod_stmt || exports.len == 0) {
+      if (!mod_stmt || !exports || exports->len == 0) {
         if (ny_trace_imports_enabled())
           ny_module_trace_event("IMPORTS", "fallback prefix %s\n", mod);
         add_imports_from_prefix(cg, user_use, mod);
       } else {
         const char *module_leaf = ny_name_leaf(mod);
-        for (size_t i = 0; i < exports.len; ++i) {
+        for (size_t i = 0; i < exports->len; ++i) {
           if (ny_trace_imports_enabled())
-            ny_module_trace_event("IMPORTS", "alias %s\n", exports.data[i]);
+            ny_module_trace_event("IMPORTS", "alias %s\n", exports->data[i]);
           char resolved_export[1024];
           const char *export_target = ny_resolve_export_source(
-              cg, exports.data[i], resolved_export, sizeof(resolved_export), 0);
-          const char *export_leaf = ny_name_leaf(exports.data[i]);
+              cg, exports->data[i], resolved_export, sizeof(resolved_export), 0);
+          const char *export_leaf = ny_name_leaf(exports->data[i]);
           if (!module_leaf || !export_leaf ||
               strcmp(module_leaf, export_leaf) != 0)
-            ny_add_module_alias_from_full_if_module(cg, exports.data[i]);
+            ny_add_module_alias_from_full_if_module(cg, exports->data[i]);
           ny_add_import_aliases_from_full_scoped_weak(cg, user_use,
                                                       export_target);
         }
       }
-      ny_str_list_free_owned(&exports);
       free(mod);
       return;
     }

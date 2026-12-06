@@ -808,6 +808,7 @@ const char *ny_lookup_import_alias_indexed(codegen_t *cg, bool user_only,
                                            const char *alias, size_t alias_len,
                                            uint64_t alias_hash);
 void ny_alias_lookup_cache_clear(codegen_t *cg);
+void ny_module_import_caches_free(codegen_t *cg);
 stmt_t *find_module_stmt(stmt_t *s, const char *name);
 bool module_has_export_list(const stmt_t *mod);
 void collect_module_exports(stmt_t *mod, str_list *exports,
