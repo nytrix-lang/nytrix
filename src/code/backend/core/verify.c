@@ -227,11 +227,11 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
     break;
   case NYIR_CALL:
     allowed = NYIR_INST_F_EXTERN | NYIR_INST_F_SYMBOL_NONPREEMPTIBLE |
-              NYIR_INST_F_SRET |
-              NYIR_INST_F_EFFECTS_KNOWN | NYIR_INST_F_NOALIAS |
-              NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC |
-              NYIR_INST_F_I386_REGPARM_MASK | NYIR_INST_F_I386_C_ABI |
-              NYIR_INST_F_PV_TEMPLATE | NYIR_INST_F_LIBC_ALLOC;
+              NYIR_INST_F_SRET | NYIR_INST_F_EFFECTS_KNOWN |
+              NYIR_INST_F_NOALIAS | NYIR_INST_F_INDIRECT |
+              NYIR_INST_F_VARIADIC | NYIR_INST_F_I386_REGPARM_MASK |
+              NYIR_INST_F_I386_C_ABI | NYIR_INST_F_PV_TEMPLATE |
+              NYIR_INST_F_LIBC_ALLOC | NYIR_INST_F_CONSTANT_TIME;
     if ((in->flags & NYIR_INST_F_EXTERN) &&
         !(in->flags & NYIR_INST_F_INDIRECT) && in->dst >= 0 && in->imm == 1 &&
         in->symbol &&
@@ -4186,6 +4186,401 @@ bool nyr_validate_constraints(const nyr_func_t *f, char *err, size_t err_len) {
   }
   free(known);
   free(value);
+  if (err && err_len > 0)
+    err[0] = '\0';
+  return true;
+}
+
+static bool ct_symbol_in_list(const char *sym, const char *const *list,
+                              size_t count) {
+  if (!sym)
+    return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (strcmp(sym, list[i]) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool ct_call_is_meta_public(const char *sym) {
+  static const char *const kMeta[] = {"rt_tbuf_len_raw", "rt_len"};
+  return ct_symbol_in_list(sym, kMeta, sizeof(kMeta) / sizeof(kMeta[0]));
+}
+
+static bool ct_call_returns_fresh_ptr(const char *sym) {
+  static const char *const kFresh[] = {
+      "rt_tbuf_register_static_handle", "rt_tbuf_clone_raw",
+      "rt_tbuf_new_i64_raw", "rt_tbuf_new_raw", "rt_list_new",
+      "rt_tbuf_set_i64_raw", "rt_tbuf_set_tagged"};
+  return ct_symbol_in_list(sym, kFresh, sizeof(kFresh) / sizeof(kFresh[0]));
+}
+
+static bool ct_call_is_elem_load(const char *sym) {
+  static const char *const kElem[] = {"rt_tbuf_index_any_raw",
+                                      "rt_tbuf_get_i64_raw", "rt_load_item"};
+  return ct_symbol_in_list(sym, kElem, sizeof(kElem) / sizeof(kElem[0]));
+}
+
+static bool ct_call_is_elem_store(const char *sym) {
+  static const char *const kStore[] = {"rt_tbuf_set_i64_raw",
+                                       "rt_tbuf_set_tagged", "rt_store_item"};
+  return ct_symbol_in_list(sym, kStore, sizeof(kStore) / sizeof(kStore[0]));
+}
+
+static bool ct_call_is_value_intrinsic(const char *sym) {
+  static const char *const kIntrinsics[] = {
+      "rt_ct_select", "rt_ct_compare", "rt_tag", "rt_untag",
+      "rt_box_i64", "rt_unbox_i64", "rt_any_to_i64"};
+  return ct_symbol_in_list(sym, kIntrinsics,
+                           sizeof(kIntrinsics) / sizeof(kIntrinsics[0]));
+}
+
+bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
+                              size_t err_len) {
+  if (!f || !f->is_constant_time) {
+    if (err && err_len > 0)
+      err[0] = '\0';
+    return true;
+  }
+
+  size_t nvals = f->next_value > 0 ? (size_t)f->next_value : 1;
+  int64_t max_slot = (int64_t)f->param_count;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) &&
+        in->imm > max_slot && in->imm < 1048576)
+      max_slot = in->imm;
+  }
+  size_t nslots = (size_t)(max_slot + 1);
+
+  bool *val_secret = (bool *)calloc(nvals, sizeof(bool));
+  bool *val_ptr = (bool *)calloc(nvals, sizeof(bool));
+  bool *val_neg_const = (bool *)calloc(nvals, sizeof(bool));
+  bool *val_tbuf_hdr = (bool *)calloc(nvals, sizeof(bool));
+  bool *slot_secret = (bool *)calloc(nslots, sizeof(bool));
+  bool *slot_ptr = (bool *)calloc(nslots, sizeof(bool));
+  if (!val_secret || !val_ptr || !val_neg_const || !val_tbuf_hdr ||
+      !slot_secret || !slot_ptr) {
+    free(val_secret);
+    free(val_ptr);
+    free(val_neg_const);
+    free(val_tbuf_hdr);
+    free(slot_secret);
+    free(slot_ptr);
+    return nyr_err(err, err_len,
+                   "@constant_time verifier: out of memory");
+  }
+
+  /* Mark primary scalar parameters as secret; pointer/tbuf base parameters and
+   * expanded container length companion slots remain public addresses/metadata.
+   * Any payload loaded from those pointers is marked secret on load. */
+  if (f->param_count > 0) {
+    size_t pos = 0;
+    if (f->source_param_widths && f->source_param_count > 0) {
+      for (size_t sp = 0;
+           sp < f->source_param_count && pos < f->param_count && pos < nslots;
+           ++sp) {
+        uint8_t w = f->source_param_widths[sp];
+        if (w == 0)
+          w = 1;
+        slot_secret[pos] = true;
+        pos += w;
+      }
+    } else {
+      for (size_t p = 0; p < f->param_count && p < nslots; ++p)
+        slot_secret[p] = true;
+    }
+    /* Refine parameter slots using lowered NYIR_LOAD_LOCAL scalar classes. */
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
+          (size_t)in->imm < f->param_count && (size_t)in->imm < nslots) {
+        size_t s = (size_t)in->imm;
+        if (in->scalar_class == NYIR_SCALAR_TYPED_BUFFER ||
+            in->scalar_class == NYIR_SCALAR_POINTER ||
+            in->scalar_class == NYIR_SCALAR_OBJECT ||
+            in->scalar_class == NYIR_SCALAR_STRING) {
+          slot_secret[s] = false;
+          slot_ptr[s] = true;
+        }
+      }
+    }
+  }
+
+  /* Fixpoint forward taint propagation across SSA values, PHIs, and slots. */
+  size_t max_iters = f->len + 16;
+  bool changed = true;
+  for (size_t iter = 0; iter < max_iters && changed; ++iter) {
+    changed = false;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      int dst = in->dst;
+      if (in->op == NYIR_STORE_LOCAL && in->imm >= 0 &&
+          (size_t)in->imm < nslots && in->a >= 0 && (size_t)in->a < nvals) {
+        size_t slot = (size_t)in->imm;
+        if (val_secret[in->a] && !slot_secret[slot]) {
+          slot_secret[slot] = true;
+          changed = true;
+        }
+        if (val_ptr[in->a] && !slot_ptr[slot]) {
+          slot_ptr[slot] = true;
+          changed = true;
+        }
+        continue;
+      }
+      if (dst < 0 || (size_t)dst >= nvals)
+        continue;
+
+      bool sec = val_secret[dst];
+      bool ptr = val_ptr[dst];
+      bool negc = val_neg_const[dst];
+      bool hdr = val_tbuf_hdr[dst];
+
+      bool sa = (in->a >= 0 && (size_t)in->a < nvals) ? val_secret[in->a] : false;
+      bool sb = (in->b >= 0 && (size_t)in->b < nvals) ? val_secret[in->b] : false;
+      bool sc = (in->c >= 0 && (size_t)in->c < nvals) ? val_secret[in->c] : false;
+      bool pa = (in->a >= 0 && (size_t)in->a < nvals) ? val_ptr[in->a] : false;
+      bool pb = (in->b >= 0 && (size_t)in->b < nvals) ? val_ptr[in->b] : false;
+      bool na =
+          (in->a >= 0 && (size_t)in->a < nvals) ? val_neg_const[in->a] : false;
+      bool nb =
+          (in->b >= 0 && (size_t)in->b < nvals) ? val_neg_const[in->b] : false;
+
+      switch (in->op) {
+      case NYIR_CONST_I64:
+        if (in->imm < 0)
+          negc = true;
+        break;
+      case NYIR_CONST_F64:
+      case NYIR_CONST_F32:
+        break;
+      case NYIR_ADDR_LOCAL:
+      case NYIR_ALLOCA:
+      case NYIR_ADDR_SYMBOL:
+        ptr = true;
+        break;
+      case NYIR_COPY:
+        sec |= sa;
+        ptr |= pa;
+        negc |= na;
+        if (in->a >= 0 && (size_t)in->a < nvals)
+          hdr |= val_tbuf_hdr[in->a];
+        break;
+      case NYIR_LOAD_LOCAL:
+        if (in->imm >= 0 && (size_t)in->imm < nslots) {
+          sec |= slot_secret[in->imm];
+          ptr |= slot_ptr[in->imm];
+        }
+        break;
+      case NYIR_PHI:
+        for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+          int v = in->phi_incoming[k].value;
+          if (v >= 0 && (size_t)v < nvals) {
+            sec |= val_secret[v];
+            ptr |= val_ptr[v];
+          }
+        }
+        break;
+      case NYIR_ADD_I64:
+        if (pa && !sa && !sb && !pb) {
+          ptr = true;
+          if (nb)
+            hdr = true;
+        } else if (pb && !sb && !sa && !pa) {
+          ptr = true;
+          if (na)
+            hdr = true;
+        } else {
+          sec |= sa | sb;
+        }
+        break;
+      case NYIR_LOAD_I64:
+      case NYIR_VEC4_LOAD_F64:
+      case NYIR_VEC8_LOAD_F32:
+      case NYIR_VEC4_LOAD_I64:
+      case NYIR_VEC8_LOAD_I64:
+        if (in->a >= 0 && (size_t)in->a < nvals && val_tbuf_hdr[in->a]) {
+          /* Negative tbuf header offsets (-24, -16) carry buffer length metadata. */
+        } else {
+          sec = true;
+        }
+        break;
+      case NYIR_CALL:
+        if (ct_call_is_meta_public(in->symbol)) {
+          /* Buffer length metadata query stays untainted. */
+        } else if (ct_call_returns_fresh_ptr(in->symbol)) {
+          ptr = true;
+        } else if (ct_call_is_elem_load(in->symbol)) {
+          sec = true;
+        } else {
+          if (sa || sb || sc)
+            sec = true;
+          if (in->d >= 0 && (size_t)in->d < nvals && val_secret[in->d])
+            sec = true;
+          if (in->e >= 0 && (size_t)in->e < nvals && val_secret[in->e])
+            sec = true;
+          if (in->f >= 0 && (size_t)in->f < nvals && val_secret[in->f])
+            sec = true;
+          for (size_t k = 0; k < in->extra_args_len; ++k) {
+            int ev = in->extra_args[k];
+            if (ev >= 0 && (size_t)ev < nvals && val_secret[ev])
+              sec = true;
+          }
+        }
+        break;
+      default:
+        if (sa || sb || sc)
+          sec = true;
+        if (in->d >= 0 && (size_t)in->d < nvals && val_secret[in->d])
+          sec = true;
+        if (in->e >= 0 && (size_t)in->e < nvals && val_secret[in->e])
+          sec = true;
+        if (in->f >= 0 && (size_t)in->f < nvals && val_secret[in->f])
+          sec = true;
+        break;
+      }
+
+      if (sec != val_secret[dst] || ptr != val_ptr[dst] ||
+          negc != val_neg_const[dst] || hdr != val_tbuf_hdr[dst]) {
+        val_secret[dst] = sec;
+        val_ptr[dst] = ptr;
+        val_neg_const[dst] = negc;
+        val_tbuf_hdr[dst] = hdr;
+        changed = true;
+      }
+    }
+  }
+
+  /* Enforce constant-time discipline on control flow, memory ops, div, calls. */
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    bool sa = (in->a >= 0 && (size_t)in->a < nvals) ? val_secret[in->a] : false;
+    bool sb = (in->b >= 0 && (size_t)in->b < nvals) ? val_secret[in->b] : false;
+    switch (in->op) {
+    case NYIR_BR_IF:
+      if (sa) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: branch condition depends on secret");
+      }
+      break;
+    case NYIR_BR_INDIRECT:
+      if (sa) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: indirect branch depends on secret");
+      }
+      break;
+    case NYIR_LOAD_I64:
+    case NYIR_STORE_I64:
+    case NYIR_VEC4_LOAD_F64:
+    case NYIR_VEC8_LOAD_F32:
+    case NYIR_VEC4_LOAD_I64:
+    case NYIR_VEC8_LOAD_I64:
+    case NYIR_VEC4_STORE_F64:
+    case NYIR_VEC8_STORE_F32:
+    case NYIR_VEC4_STORE_I64:
+    case NYIR_VEC8_STORE_I64:
+      if (sa) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: memory address depends on secret");
+      }
+      break;
+    case NYIR_BOUNDS_CHECK:
+      if (sa || sb) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: bounds index depends on secret");
+      }
+      break;
+    case NYIR_DIV_I64:
+    case NYIR_MOD_I64:
+    case NYIR_DIV_F64:
+    case NYIR_DIV_F32:
+    case NYIR_SQRT_F64:
+    case NYIR_VEC4_DIV_F64:
+    case NYIR_VEC8_DIV_F32:
+    case NYIR_VEC8_DIV_CONST_I64:
+      if (sa || sb) {
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "@constant_time violation: variable-time division on secret");
+      }
+      break;
+    case NYIR_CALL:
+      if (ct_call_is_elem_store(in->symbol) ||
+          ct_call_is_elem_load(in->symbol)) {
+        if (sa || sb) {
+          free(val_secret);
+          free(val_ptr);
+          free(val_neg_const);
+          free(val_tbuf_hdr);
+          free(slot_secret);
+          free(slot_ptr);
+          return nir_verify_inst_err(
+              f, err, err_len, in, i,
+              "@constant_time violation: indexed buffer access on secret");
+        }
+      } else if (!(in->flags & NYIR_INST_F_CONSTANT_TIME) &&
+                 !ct_call_is_meta_public(in->symbol) &&
+                 !ct_call_returns_fresh_ptr(in->symbol) &&
+                 !ct_call_is_value_intrinsic(in->symbol)) {
+        char msg[160];
+        snprintf(
+            msg, sizeof(msg),
+            "@constant_time violation: call to non-constant-time function '%s'",
+            in->symbol ? in->symbol : "<indirect>");
+        free(val_secret);
+        free(val_ptr);
+        free(val_neg_const);
+        free(val_tbuf_hdr);
+        free(slot_secret);
+        free(slot_ptr);
+        return nir_verify_inst_err(f, err, err_len, in, i, msg);
+      }
+      break;
+    default:
+      break;
+    }
+  }
+
+  free(val_secret);
+  free(val_ptr);
+  free(val_neg_const);
+  free(val_tbuf_hdr);
+  free(slot_secret);
+  free(slot_ptr);
   if (err && err_len > 0)
     err[0] = '\0';
   return true;

@@ -5163,6 +5163,35 @@ static int64_t ny_native_resolve_fin_bound(const nyr_builder_impl_t *b,
   return strcmp(leaf, "Fin") == 0 ? bound : -1;
 }
 
+static bool nyr_fn_has_constant_time_attr(const stmt_t *fn) {
+  if (!fn || fn->kind != NY_S_FUNC)
+    return false;
+  if (fn->as.fn.attr_constant_time)
+    return true;
+  for (size_t i = 0; i < fn->attributes.len; ++i) {
+    const attribute_t *attr = &fn->attributes.data[i];
+    if (!attr->name)
+      continue;
+    if (strcmp(attr->name, "constant_time") == 0)
+      return true;
+    if (strcmp(attr->name, "effects") == 0 ||
+        strcmp(attr->name, "effect") == 0) {
+      for (size_t k = 0; k < attr->args.len; ++k) {
+        const expr_t *arg = attr->args.data[k];
+        if (arg && arg->kind == NY_E_IDENT && arg->as.ident.name &&
+            strcmp(arg->as.ident.name, "constant_time") == 0)
+          return true;
+        if (arg && arg->kind == NY_E_LITERAL &&
+            arg->as.literal.kind == NY_LIT_STR &&
+            arg->as.literal.as.s.data &&
+            strcmp(arg->as.literal.as.s.data, "constant_time") == 0)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 #include "parts/fin.h"
 
 static bool nyr_fail(nyr_builder_impl_t *b, const char *fmt, ...)
