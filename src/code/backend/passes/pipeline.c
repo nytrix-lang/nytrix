@@ -2847,17 +2847,19 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     const int runs = 200;
     double before_ms = 0.0, after_ms = 0.0;
     bool before_ok = true, after_ok = true;
-    nyr_eval_result_t rb, ra;
+    nyr_eval_result_t rb = {0}, ra = {0};
     char verr[192];
     for (int r = 0; r < runs && before_ok; ++r) {
       ny_tick_t t0 = ny_ticks_now();
       before_ok = nyr_ir_eval(&profile_before, NULL, 0, 4000000, &rb, verr,
                               sizeof(verr));
+      nyr_eval_result_free(&rb);
       before_ms += ny_ticks_elapsed_ms(t0);
     }
     for (int r = 0; r < runs && after_ok; ++r) {
       ny_tick_t t0 = ny_ticks_now();
       after_ok = nyr_ir_eval(f, NULL, 0, 4000000, &ra, verr, sizeof(verr));
+      nyr_eval_result_free(&ra);
       after_ms += ny_ticks_elapsed_ms(t0);
     }
     if (before_ok && after_ok && before_ms > 0.0) {

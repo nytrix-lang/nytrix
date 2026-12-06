@@ -1,0 +1,24 @@
+shape x509_pem_without_core_import {
+  family "code/probes/net"
+  generator "regression"
+  features ["x509", "pem", "import", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+;; Import the public networking facade without importing `core` at the call site.
+;; This caught trust-root loading that silently yielded zero decoded certs.
+use core.os.net (requests_request)
+use core.os.net.x509 (x509_pem_certificates)
+
+def one = x509_pem_certificates("-----BEGIN CERTIFICATE-----\nTQ==\n-----END CERTIFICATE-----\n")
+assert(one == [[77]], "one-byte PEM Base64 payload with == padding")
+def two = x509_pem_certificates("-----BEGIN CERTIFICATE-----\nTWE=\n-----END CERTIFICATE-----\n")
+assert(two == [[77,97]], "two-byte PEM Base64 payload with = padding")
+def three = x509_pem_certificates("-----BEGIN CERTIFICATE-----\nTWFu\n-----END CERTIFICATE-----\n")
+assert(three == [[77,97,110]], "unpadded PEM Base64 payload")
+assert(x509_pem_certificates("-----BEGIN CERTIFICATE-----\nTWF=\n-----END CERTIFICATE-----\n").len == 0,
+   "nonzero unused Base64 padding bits rejected")
+assert(x509_pem_certificates("-----BEGIN CERTIFICATE-----\nTQ=A\n-----END CERTIFICATE-----\n").len == 0,
+   "invalid Base64 padding rejected")
+NY
+}

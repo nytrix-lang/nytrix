@@ -9490,10 +9490,17 @@ static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
     return true;
   const nyr_mach_inst_t *cmp = &e->mach->insts[cmp_idx];
   uint32_t loaded = load->dst.as.reg;
-  if (cmp->opcode != NYR_MACH_CMP || cmp->src0.kind != NYR_MACH_OPERAND_VREG ||
-      cmp->src0.as.reg == loaded || !mach_op_is_vreg(&cmp->src1, loaded) ||
-      !mach_is_i64(e->mach, &cmp->src0) ||
+  if (cmp->opcode != NYR_MACH_CMP ||
       e->mach->insts[cmp_idx + 1].opcode != NYR_MACH_BR_IF)
+    return true;
+  int64_t imm = 0;
+  bool compare_immediate = mach_op_is_vreg(&cmp->src0, loaded) &&
+                           mach_operand_const_i64(e, &cmp->src1, &imm) &&
+                           imm >= INT32_MIN && imm <= INT32_MAX;
+  if (!compare_immediate &&
+      (cmp->src0.kind != NYR_MACH_OPERAND_VREG ||
+       cmp->src0.as.reg == loaded || !mach_op_is_vreg(&cmp->src1, loaded) ||
+       !mach_is_i64(e->mach, &cmp->src0)))
     return true;
   const nyr_mach_live_segment_t *seg = mach_segment_at(e, loaded, e->cur_inst);
   if (!seg || seg->end != cmp_idx ||
@@ -9501,18 +9508,28 @@ static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
       !mach_cmp_branch_fusable(e, block, cmp_idx, cmp, true, NULL, NULL, NULL,
                                NULL))
     return true;
-  int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
   unsigned char jcc = mach_cond_jcc(cmp->condition, false);
-  /*
-   * Address materialization can use RAX, R10 or R11.
-   */
-  if (!jcc || lhs <= 0 || lhs == 10 || lhs == 11)
+  if (!jcc)
     return true;
   ny_x64_mem_addr_t addr;
-  if (!mach_resolve_mem_addr(e, &load->src0, &addr) ||
-      !mach_rex_for_addr(e, &addr, true, lhs >= 8) || !mach_u8(e, 0x3b) ||
-      !mach_emit_mem(e, &addr, (unsigned)lhs))
-    return false;
+  if (compare_immediate) {
+    bool short_imm = imm >= INT8_MIN && imm <= INT8_MAX;
+    if (!mach_resolve_mem_addr(e, &load->src0, &addr) ||
+        !mach_rex_for_addr(e, &addr, true, false) ||
+        !mach_u8(e, short_imm ? 0x83 : 0x81) ||
+        !mach_emit_mem(e, &addr, 7) ||
+        !(short_imm ? mach_u8(e, (uint8_t)imm) : mach_u32(e, (uint32_t)imm)))
+      return false;
+  } else {
+    int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
+    /* Address materialization can use RAX, R10 or R11. */
+    if (lhs <= 0 || lhs == 10 || lhs == 11)
+      return true;
+    if (!mach_resolve_mem_addr(e, &load->src0, &addr) ||
+        !mach_rex_for_addr(e, &addr, true, lhs >= 8) || !mach_u8(e, 0x3b) ||
+        !mach_emit_mem(e, &addr, (unsigned)lhs))
+      return false;
+  }
   e->fused_jcc = jcc;
   e->cur_inst = cmp_idx;
   *applied = true;

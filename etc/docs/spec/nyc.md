@@ -448,16 +448,16 @@ State as the kernel session left it; nothing below is in progress.
 - **Gate recipe.** `cmake -DNYC_KERNEL_CLONE=ON` and the
   `nyc-kernel-boot-latest` test (`src/code/test/lang/kernel.cmake`, helper
   scripts embedded) clone the newest non-rc tag. The local
-  `tmp/lab/benchmarks/linux-7.3` tree carries four `CONFIG_CC_IS_NYC` patches
+  `tmp/scratch/lab/benchmarks/linux-7.3` tree carries four `CONFIG_CC_IS_NYC` patches
   and is not a pristine gate. A pristine tag identifies NYC as GCC 12, which
   turns on `X86_KERNEL_IBT`, `USE_X86_SEG_SUPPORT` and CET; the patched tree
   hides defects that only those paths show.
 - **Bisecting a kernel miscompile.** A wrapper compiler that sends chosen
   path prefixes to NYC and the rest to GCC (`hybrid.sh`/`hyb.sh` under
-  `tmp/lab/nyc32/nyc-kernel-latest`) narrows a failure to a directory, then a
+  `tmp/scratch/lab/nyc32/nyc-kernel-latest`) narrows a failure to a directory, then a
   file (`NYC_ONLY=<file>`). Match prefixes against `readlink -f` paths;
   relative or symlinked paths miss silently. To find the compiler commit,
-  bisect in a separate worktree (`tmp/lab/head-wt`, build with
+  bisect in a separate worktree (`tmp/scratch/lab/head-wt`, build with
   `-Wno-error=unused-function`) with the same hybrid wrapper.
 - **Boot marker.** With `-smp 4` the console interleaves CPUs, and
   `NYC_KERNEL_INIT_REACHED` can arrive split in two; a gate that greps for
@@ -2778,12 +2778,12 @@ run directory under `/tmp`.
   are ignored, as GCC ignores unknown pragmas. The `"+r"` inline-asm
   constraint already worked. The `mixed-arithmetic-conditional` fixture
   covers the first and last, and the C frontend suite passed in a private
-  build under `tmp/lab/nyc32`.
+  build under `tmp/scratch/lab/nyc32`.
 
 - Fresh protected-style kernel retry (2026-11-22, Linux 7.3 from
-  `tmp/lab/benchmarks/linux-7.3`, `x86_64_defconfig` plus `olddefconfig`,
+  `tmp/scratch/lab/benchmarks/linux-7.3`, `x86_64_defconfig` plus `olddefconfig`,
   `KCFLAGS=-O2`, `NYC_KERNEL_COMPAT=1`, `-j32`, output tree
-  `tmp/lab/kbuild-20261122/out`, strict NYC-then-`as` wrapper). The first
+  `tmp/scratch/lab/kbuild-20261122/out`, strict NYC-then-`as` wrapper). The first
   pass found three defects, each now fixed and exercised by a replay of the
   failing unit:
   - Inline-asm templates that write C locals through `nyc_slots=` (the
@@ -2811,7 +2811,7 @@ run directory under `/tmp`.
   diagnostics were not reviewed.
 
 - Setup size follow-up (2026-11-22). A per-unit harness
-  (`tmp/lab/kbuild-20261122/setupsize.sh`) compiles the 17 real-mode setup
+  (`tmp/scratch/lab/kbuild-20261122/setupsize.sh`) compiles the 17 real-mode setup
   units with NYC, GCC, and Clang from the recorded Kbuild commands and
   compares `.text`; `relink.sh` rebuilds only `arch/x86/boot` and relinks
   `setup.elf`. Totals went from 28,841 bytes (NYC), 13,318 (GCC), and 13,606
@@ -2848,7 +2848,7 @@ run directory under `/tmp`.
 - Kernel boot progress (2026-11-22). A fresh `x86_64_defconfig` build with the
   strict NYC-then-`as` wrapper compiles all 3,005 target C units, links
   `vmlinux`, and produces a `bzImage` whose setup passes the upstream limits.
-  Booting that image in QEMU (`tmp/lab/kbuild-20261122/boot.sh`) now reaches
+  Booting that image in QEMU (`tmp/scratch/lab/kbuild-20261122/boot.sh`) now reaches
   PID 1 and the async SCSI probe at about 1.3 s of guest time. Five defects
   were found and fixed on the way, each by tracing a hang or fault to a
   replayed unit:
@@ -2882,7 +2882,7 @@ run directory under `/tmp`.
   below, the default-config `bzImage` boots in QEMU past the SCSI probe,
   starts a freestanding static `/init` from an initramfs, and that program
   writes `NYC_KERNEL_INIT_REACHED` to `/dev/console` and powers off
-  (`tmp/lab/kbuild-20261122/boot.sh` with `INITRD=initrd3.gz`). A static glibc
+  (`tmp/scratch/lab/kbuild-20261122/boot.sh` with `INITRD=initrd3.gz`). A static glibc
   `/init` still fails: `exec` returns `-EFAULT` before the `clear_user`
   fix and, after it, the kernel faults zeroing an anonymous page whose
   direct-map alias lies in `.rodata` (`memset_orig` from `prep_new_page`). The

@@ -19,7 +19,7 @@ while i < N {
    f64buf_store(u, i, 1.0)
    i += 1
 }
-fn a_ij(int i, int j) number {
+fn a_ij(int i, int j) f64 {
    def ij = i + j
    return 1.0 / float(((ij * (ij + 1)) >> 1) + i + 1)
 }
@@ -75,7 +75,7 @@ while i < N {
    }
    i += 1
 }
-def res = __flt_sqrt(float(vbv / vv))
+def f64 res = __flt_sqrt(float(vbv / vv))
 checksum += int(res * 1000000.0)
 def int end = ticks()
 print("checksum=", checksum)

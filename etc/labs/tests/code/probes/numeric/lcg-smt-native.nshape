@@ -1,0 +1,40 @@
+shape lcg_smt_native {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.prng.lcg (lcg_next, lcg_smt_recover_seed_from_bit_outputs)
+
+def seed=0x5a3
+def multiplier=109
+def increment=1021
+def bits_width=12
+def observed_bit=11
+mut state=seed
+mut bits=[]
+mut i=0
+while i<24 {
+   state=lcg_next(state,multiplier,increment,1<<bits_width)
+   bits=bits.append((state>>observed_bit)&1)
+   i+=1
+}
+def recovered=lcg_smt_recover_seed_from_bit_outputs(bits,multiplier,increment,bits_width,observed_bit)
+assert(recovered.get("sat",false),"native LCG bit constraints are satisfiable")
+def candidate=int(recovered.get("seed",-1))
+assert(candidate>=0&&candidate<(1<<bits_width),"native model returns in-range seed")
+state=candidate
+i=0
+while i<bits.len {
+   state=lcg_next(state,multiplier,increment,1<<bits_width)
+   assert(((state>>observed_bit)&1)==int(bits[i]),"recovered seed matches every observed bit")
+   i+=1
+}
+mut inconsistent=bits
+inconsistent[inconsistent.len-1]=1-int(inconsistent[inconsistent.len-1])
+def rejected=lcg_smt_recover_seed_from_bit_outputs(inconsistent,multiplier,increment,bits_width,observed_bit)
+assert(!rejected.get("sat",false),"contradictory output history is unsatisfiable")
+print("native LCG bit recovery passed")
+NY
+}

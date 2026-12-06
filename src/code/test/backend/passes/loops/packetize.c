@@ -106,22 +106,20 @@ static int check(int64_t bound, int64_t r2) {
     nyr_ir_func_free(&f);
     return 1;
   }
+  int rc = 1;
   int64_t locals[8] = {0};
   nyr_eval_result_t before = {0}, after = {0};
   if (!nyr_ir_eval(&f, locals, 8, 10000, &before, err, sizeof(err))) {
     fprintf(stderr, "[packetize] eval before failed: %s\n", err);
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   if (!nyr_packetize(&f) || !nyr_ir_verify(&f, err, sizeof(err))) {
     fprintf(stderr, "[packetize] transform/verify failed: %s\n", err);
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   if (!nyr_ir_eval(&f, locals, 8, 10000, &after, err, sizeof(err))) {
     fprintf(stderr, "[packetize] eval after failed: %s\n", err);
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   size_t vec8 = 0;
   bool early_exit = false;
@@ -136,15 +134,13 @@ static int check(int64_t bound, int64_t r2) {
     fprintf(stderr,
             "[packetize] bound=%lld: the pass did not packetize the loop\n",
             (long long)bound);
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   if (!early_exit) {
     fprintf(stderr,
             "[packetize] bound=%lld: the packet loop has no early-stop state\n",
             (long long)bound);
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   int64_t golden = hits_in(bound, r2) + 1;
   if (before.result != golden || after.result != golden) {
@@ -154,13 +150,16 @@ static int check(int64_t bound, int64_t r2) {
             (long long)bound, (long long)r2, (long long)before.result,
             (long long)after.result, (long long)golden);
     nyr_dump(stderr, &f, "packetize-mismatch");
-    nyr_ir_func_free(&f);
-    return 1;
+    goto done;
   }
   printf("[packetize] bound=%lld r2=%lld -> %lld (continuation preserved)\n",
          (long long)bound, (long long)r2, (long long)golden);
+  rc = 0;
+done:
+  nyr_eval_result_free(&before);
+  nyr_eval_result_free(&after);
   nyr_ir_func_free(&f);
-  return 0;
+  return rc;
 }
 
 /*

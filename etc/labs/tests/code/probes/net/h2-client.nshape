@@ -1,0 +1,148 @@
+shape h2_client {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "http2", "hpack"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_hex, bytes_to_str)
+use core.os.net.h2 (h2_frame_encode, h2_frame_parse, h2_settings_encode, h2_settings_parse, hpack_state_new, hpack_encode, hpack_decode, h2_connection_new, h2_client_preface, h2_request, h2_feed, h2_response, h2_ping, h2_goaway)
+use core.os.net.requests (requests_request)
+
+;; RFC 7541 C.4 request examples (Huffman)
+mut e = hpack_state_new(4096)
+def r1 = hpack_encode(e, [[":method","GET"],[":scheme","http"],[":path","/"],[":authority","www.example.com"]])
+assert(bytes_to_hex(r1["block"])=="828684418cf1e3c2e5f23a6ba0ab90f4ff","RFC 7541 C.4.1")
+e = r1["state"]
+def r2 = hpack_encode(e, [[":method","GET"],[":scheme","http"],[":path","/"],[":authority","www.example.com"],["cache-control","no-cache"]])
+assert(bytes_to_hex(r2["block"])=="828684be5886a8eb10649cbf","RFC 7541 C.4.2")
+mut d = hpack_state_new(4096)
+def d1 = hpack_decode(d, r1["block"])
+assert(d1["ok"] && d1["fields"].len==4 && d1["fields"][3][1]=="www.example.com","decode C.4.1")
+def d2 = hpack_decode(d1["state"], r2["block"])
+assert(d2["ok"] && d2["fields"][4][0]=="cache-control" && d2["fields"][3][1]=="www.example.com","decode C.4.2 uses dynamic table")
+;; RFC 7541 C.3.1 plain literal request
+def raw = [130,134,132,65,15,119,119,119,46,101,120,97,109,112,108,101,46,99,111,109]
+def d3 = hpack_decode(hpack_state_new(4096), raw)
+assert(d3["ok"] && d3["fields"][3][1]=="www.example.com","decode C.3.1 raw literal")
+assert(!hpack_decode(hpack_state_new(4096),[128])["ok"],"index 0 rejected")
+assert(!hpack_decode(hpack_state_new(4096),[190])["ok"],"missing dynamic index rejected")
+assert(!hpack_decode(hpack_state_new(4096),[63,255,255,255,255,255])["ok"],"overlong integer rejected")
+assert(!hpack_decode(hpack_state_new(4096),[130,63,225,31])["ok"],"late table size update rejected")
+assert(!hpack_decode(hpack_state_new(100),[63,224,31])["ok"],"table size update above limit rejected")
+;; eviction
+mut small = hpack_state_new(60)
+def s1 = hpack_encode(small, [["x-a","1"],["x-b","2"]])
+assert(s1["state"]["table"].len==1 && s1["state"]["size"]<=60,"dynamic table eviction")
+
+;; frames
+def fr = h2_frame_encode(1, 5, 3, [1,2,3])
+assert(bytes_to_hex(fr)=="000003010500000003010203","frame encode")
+def pf = h2_frame_parse(fr)
+assert(pf["ok"] && pf["type"]==1 && pf["flags"]==5 && pf["stream"]==3 && pf["payload"]==[1,2,3] && pf["consumed"]==12,"frame parse")
+assert(h2_frame_parse([0,0,3,1,5])["error"]==12,"incomplete frame is EAGAIN")
+assert(!h2_frame_parse([0,64,1,0,0,0,0,0,0])["ok"],"oversize frame rejected")
+assert(!h2_settings_parse([0,2,0,0,0,2])["ok"],"ENABLE_PUSH 2 rejected")
+assert(!h2_settings_parse([0,5,0,0,0,1])["ok"],"MAX_FRAME_SIZE too small rejected")
+assert(!h2_settings_parse([0,4,128,0,0,0])["ok"],"window overflow rejected")
+assert(!h2_settings_parse([0,4,0])["ok"],"bad settings length")
+
+;; connection simulation
+mut conn = h2_connection_new()
+def pre = h2_client_preface(conn)
+assert(pre.len>24 && pre[0]==80 && pre[23]==10 && pre[11]==50,"preface magic")
+def q = h2_request(conn, "GET", "example.com", "/x", [["accept","*/*"],["Connection","close"]])
+assert(q["ok"] && q["stream"]==1,"request opens stream 1")
+conn = q["conn"]
+assert(conn["order"] == [1], "the stream order retains the numeric stream ID")
+def reqframe = h2_frame_parse(q["out"])
+assert(reqframe["type"]==1 && (reqframe["flags"] & 5)==5,"HEADERS with END_HEADERS|END_STREAM")
+def dq = hpack_decode(hpack_state_new(4096), reqframe["payload"])
+assert(dq["fields"][0][1]=="GET" && dq["fields"][3][1]=="/x" && dq["fields"].len==5,"request pseudo headers and connection header dropped")
+;; server side
+mut srv = hpack_state_new(4096)
+def sh = hpack_encode(srv, [[":status","200"],["content-type","text/plain"],["content-length","5"]])
+mut wire = h2_settings_encode([[3,100]])
+wire = wire + h2_frame_encode(1, 4, 1, sh["block"])
+wire = wire + h2_frame_encode(0, 1, 1, [104,101,108,108,111])
+mut got = []
+mut i = 0
+while i < wire.len {
+   def fed = h2_feed(conn, [wire[i]])
+   assert(fed["ok"],"byte-wise feed")
+   conn = fed["conn"]
+   got = got + fed["out"]
+   if fed["completed"].len>0 { assert(i==wire.len-1,"completes at last byte") }
+   i += 1
+}
+def resp = h2_response(conn, 1)
+assert(resp["status"]==200 && resp["body"]=="hello" && resp["ended"] && resp["headers"]["content-type"]=="text/plain","response assembled")
+assert(bytes_to_hex(got)=="000000040100000000","SETTINGS ACK emitted")
+
+;; PING echo, GOAWAY, errors
+def pg = h2_feed(conn, h2_frame_encode(6,0,0,[1,2,3,4,5,6,7,8]))
+assert(pg["ok"] && h2_frame_parse(pg["out"])["flags"]==1,"PING answered with ACK")
+conn = pg["conn"]
+def bad = h2_feed(h2_connection_new(), h2_frame_encode(0,0,1,[1]))
+def goaway = h2_frame_parse(bad["out"])
+assert(!bad["ok"] && bad["h2_error"]==1 && goaway["type"]==7,
+   "a non-SETTINGS first frame causes a connection error")
+def list<int> error_output = bad["out"]
+assert(int(goaway["consumed"]) == error_output.len, "send exactly one GOAWAY for the error")
+def early_ack = h2_feed(h2_connection_new(), h2_settings_encode([], true))
+assert(!early_ack["ok"] && early_ack["h2_error"]==1, "an ACK cannot be the server's first SETTINGS")
+def bad2 = h2_feed(h2_connection_new(), h2_settings_encode([]) + h2_frame_encode(5,4,1,[0,0,0,2]))
+assert(!bad2["ok"],"PUSH_PROMISE rejected")
+
+;; HEAD responses may advertise the GET representation length without DATA.
+mut head_conn = h2_connection_new()
+def hq = h2_request(head_conn, "HEAD", "example.com", "/meta")
+assert(hq["ok"], "HEAD request starts")
+head_conn = hq["conn"]
+def head_fields = hpack_encode(hpack_state_new(), [[":status", "200"], ["content-length", "123"]])
+def hd = h2_feed(head_conn, h2_settings_encode([]) + h2_frame_encode(1, 5, 1, head_fields["block"]))
+assert(hd["ok"], "valid HEAD response has no framing error")
+def hr = h2_response(hd["conn"], 1)
+assert(hr["ended"] && hr["body"] == "" && hr["reset"] == -1, "HEAD length describes representation, not response body")
+
+;; A reset stream must never send queued DATA after a later window update.
+mut reset_conn = h2_connection_new()
+reset_conn["send_window"] = 0
+def pq = h2_request(reset_conn, "POST", "example.com", "/upload", [], "queued")
+assert(pq["ok"], "POST request starts")
+def ps = pq["conn"]["streams"].get("1", {})
+assert(ps.len > 0 && ps.get("pending", []).len == 6, "POST body waits for send credit")
+def reset_wire = h2_settings_encode([]) + h2_frame_encode(3, 0, 1, [0,0,0,8]) + h2_frame_encode(8, 0, 0, [0,1,0,0])
+def reset_done = h2_feed(pq["conn"], reset_wire)
+assert(reset_done["ok"] && reset_done["out"] == h2_settings_encode([], true), "RST cancels queued DATA despite restored window")
+assert(h2_response(reset_done["conn"], 1)["reset"] == 8, "RST error remains visible")
+def reset_update = h2_feed(reset_done["conn"], h2_frame_encode(8, 0, 1, [0,0,0,0]))
+assert(reset_update["ok"] && reset_update["out"].len == 0,
+   "WINDOW_UPDATE on a closed stream is ignored without a second reset")
+
+;; Reject malformed request fields before mutating compression state or opening a stream.
+def bad_length = h2_request(h2_connection_new(), "POST", "example.com", "/", [["content-length","2"]], "a")
+assert(!bad_length["ok"], "request Content-Length must match request data")
+assert(!h2_request(h2_connection_new(), "GET", "example.com", "/", [["bad(name", "x"]])["ok"],
+   "HTTP/2 header names must satisfy token grammar")
+assert(!h2_request(h2_connection_new(), "GET now", "example.com", "/")["ok"], "invalid method rejected")
+
+;; Response protocol errors remain stream-local where RFC 9113 permits it.
+def no_status_request = h2_request(h2_connection_new(), "GET", "example.com", "/")
+def no_status_headers = hpack_encode(hpack_state_new(), [["content-type", "text/plain"]])
+def no_status = h2_feed(no_status_request["conn"], h2_settings_encode([]) + h2_frame_encode(1, 5, 1, no_status_headers["block"]))
+assert(no_status["ok"] && h2_response(no_status["conn"], 1)["reset"] == 1,
+   "response lacking status resets only its stream")
+def head_data_request = h2_request(h2_connection_new(), "HEAD", "example.com", "/")
+def head_data_hdr = hpack_encode(hpack_state_new(), [[":status", "200"]])
+def head_data = h2_feed(head_data_request["conn"], h2_settings_encode([]) + h2_frame_encode(1, 4, 1, head_data_hdr["block"]) + h2_frame_encode(0, 1, 1, [65]))
+assert(head_data["ok"] && h2_response(head_data["conn"], 1)["reset"] == 1,
+   "HEAD responses reject nonempty DATA")
+
+;; Native HTTP/2 is an explicit parsed HTTPS transport; reject other schemes offline.
+def invalid_h2 = requests_request("GET", "http://example.test/", 0, 0, {"transport": "h2"})
+assert(!invalid_h2["ok"] && invalid_h2["transport"] == "native-h2" && invalid_h2["status"] == 0,
+   "native HTTP/2 must reject plaintext URLs without accessing the network")
+NY
+}

@@ -3768,6 +3768,7 @@ static void layout_emit_default_constructor(layout_gen_buf_t *b,
                                             const char *owner,
                                             ny_layout_field_list *fields,
                                             bool params) {
+  layout_gen_append(b, "@returns_owned\n");
   layout_gen_append(b, "fn %s(", owner);
   if (params) {
     for (size_t i = 0; i < fields->len; ++i) {
@@ -3802,6 +3803,7 @@ static void layout_emit_default_constructor(layout_gen_buf_t *b,
 
 static void layout_emit_shape_from(layout_gen_buf_t *b, const char *owner,
                                    ny_layout_field_list *fields) {
+  layout_gen_append(b, "@returns_owned\n");
   layout_gen_append(b, "fn %s_from(value) ptr {\n", owner);
   layout_gen_append(b,
                     "   if(!is_dict(value) && !is_list(value)){ return 0 }\n");
@@ -3857,6 +3859,7 @@ static void layout_emit_store_derive(layout_gen_buf_t *b, const char *owner,
 }
 
 static void layout_emit_zero_derive(layout_gen_buf_t *b, const char *owner) {
+  layout_gen_append(b, "@returns_owned\n");
   layout_gen_append(b, "fn %s_zero() ptr {\n", owner);
   layout_gen_append(b, "   def ptr out = malloc(__layout_size(");
   layout_gen_append_str_lit(b, owner);

@@ -1,0 +1,121 @@
+shape native_sat_mul_differential {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "sat", "bitvector", "differential"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+use core.math.smt as sat
+
+;; Compare the bit-blasted multiplier's SAT/UNSAT result with a complete
+;; truth table (up to 32 x 32 pairs). The fixture exercises free operands,
+;; one fixed operand, both fixed operands, contradictory fixed assertions,
+;; and low-bit parity restrictions; every SAT model is independently checked
+;; against all original assertions.
+mut int trial=0
+while trial<48 {
+   def width=4+(trial%2)
+   def mask=(1<<width)-1
+   def lhs=(trial*7+3)&mask
+   def rhs=(trial*11+5)&mask
+   def variant=trial%6
+   mut int target=(lhs*rhs)&mask
+   if variant==1 { target=(target+1)&mask }
+   if variant==3 { target=target|1 }
+   def x=smt.expr_bv_var("x",width)
+   def y=smt.expr_bv_var("y",width)
+   def product=smt.expr_mul(x,y)
+   mut list<dict> conditions=[smt.expr_eq(product,smt.expr_bv_const(width,target))]
+   if variant==0 || variant==1 || variant==2 || variant==5 {
+      def operand=variant==0?smt.expr_bv_const(width,lhs-(mask+1)):
+         smt.expr_bv_const(width,lhs)
+      conditions=conditions.append(smt.expr_eq(x,operand))
+   }
+   if variant==0 || variant==1 {
+      conditions=conditions.append(smt.expr_eq(smt.expr_bv_const(width,rhs),y))
+   }
+   if variant==3 {
+      conditions=conditions.append(smt.expr_eq(
+         smt.expr_and(x,smt.expr_bv_const(width,1)),smt.expr_bv_const(width,0)))
+   }
+   if variant==4 {
+      ;; This tautological second conjunct deliberately forces the full
+      ;; symbolic multiplier CNF, rather than the direct SAT witness path.
+      conditions=conditions.append(smt.expr_uge(x,smt.expr_bv_const(width,0)))
+   }
+   if variant==5 {
+      conditions=conditions.append(smt.expr_eq(x,smt.expr_bv_const(width,(lhs+1)&mask)))
+   }
+
+   mut bool brute_sat=false
+   mut int bx=0
+   while bx<=mask && !brute_sat {
+      mut int by=0
+      while by<=mask && !brute_sat {
+         mut bool matches=((bx*by)&mask)==target
+         if variant==0 || variant==1 || variant==2 || variant==5 {
+            if bx!=lhs { matches=false }
+         }
+         if variant==0 || variant==1 {
+            if by!=rhs { matches=false }
+         }
+         if variant==3 && (bx&1)!=0 { matches=false }
+         if variant==5 && bx!=((lhs+1)&mask) { matches=false }
+         if matches { brute_sat=true }
+         by+=1
+      }
+      bx+=1
+   }
+
+   def result=sat.sat_solver_check_qfbv(conditions,100000)
+   def status=to_str(result.get("status","unknown"))
+   assert(result.get("supported",false) &&
+      status==(brute_sat?"sat":"unsat"),
+      "BV multiplier SAT/UNSAT agrees with exhaustive assignments")
+   if status=="sat" {
+      def model=result.get("model",dict())
+      assert(model.contains("x") && model.contains("y") &&
+         int(model.get("x",-1))>=0 && int(model.get("x",-1))<=mask &&
+         int(model.get("y",-1))>=0 && int(model.get("y",-1))<=mask,
+         "BV multiplier reports complete in-range model")
+      mut int ci=0
+      while ci<conditions.len {
+         def check=smt.expr_eval(conditions[ci],model)
+         assert(check.get("known",false) && !check.contains("error") &&
+            int(check.get("value",0))==1,
+            "BV multiplier model satisfies each original assertion")
+         ci+=1
+      }
+   }
+   trial+=1
+}
+
+;; With no fixed inputs, zero permitted decisions cannot be interpreted as
+;; a proof of UNSAT; the multiplier still has possible satisfying inputs.
+def open_x=smt.expr_bv_var("open_x",12)
+def open_y=smt.expr_bv_var("open_y",12)
+def no_budget=sat.sat_solver_check_qfbv([
+   smt.expr_eq(smt.expr_mul(open_x,open_y),smt.expr_bv_const(12,1601))],0)
+assert(to_str(no_budget.get("status",""))=="unknown",
+   "a decision budget is UNKNOWN, not a false UNSAT claim")
+
+def open_product=sat.sat_solver_check_qfbv([
+   smt.expr_eq(smt.expr_mul(open_x,open_y),smt.expr_bv_const(12,1601))],100000)
+def open_model=open_product.get("model",dict())
+assert(to_str(open_product.get("status",""))=="sat" &&
+   open_product.get("strategy","")=="verified_product_witness" &&
+   ((int(open_model.get("open_x",0))*int(open_model.get("open_y",0)))&4095)==1601,
+   "a direct symbolic 12-bit multiplication has a verified SAT witness")
+
+def square=smt.expr_bv_var("square",4)
+def square_result=sat.sat_solver_check_qfbv([
+   smt.expr_eq(smt.expr_mul(square,square),smt.expr_bv_const(4,4))],100000)
+def square_model=square_result.get("model",dict())
+assert(to_str(square_result.get("status",""))=="sat" &&
+   ((int(square_model.get("square",0))*int(square_model.get("square",0)))&15)==4,
+   "a repeated BV symbol cannot receive two incompatible witness values")
+
+print("native QF_BV multiplication exhaustive differential passed")
+NY
+}

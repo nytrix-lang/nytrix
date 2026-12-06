@@ -21,6 +21,8 @@ typedef struct {
 } ny_parallel_stats_t;
 
 int ny_parallel_threads(void);
+int ny_parallel_physical_cores(void);
+int ny_parallel_l3_core_count(void);
 size_t ny_parallel_min_work(void);
 bool ny_parallel_enabled(size_t count, size_t work_items);
 bool ny_parallel_for(size_t count, size_t work_items, ny_parallel_task_fn fn,

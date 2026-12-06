@@ -146,7 +146,7 @@ typedef enum {
   NYIR_VEC8_AND_I64,
   NYIR_VEC8_OR_I64,
   NYIR_VEC8_XOR_I64,
-  NYIR_VEC8_MUL_I64,        /* four-lane wrapping i64 multiply */
+  NYIR_VEC8_MUL_I64,        /* wrapping i64 multiply; imm 1: u32, 2: i32 */
   NYIR_VEC8_REDUCE_ADD_I64, /* dst = scalar a + sum of four i64 lanes in b */
   /* Bounds check: verifies addr + offset within [base, base+len).
    * .a = base pointer, .b = offset, .imm = byte length.
@@ -1002,6 +1002,8 @@ bool nyr_loop_global_promote(nyr_func_t *f);
 bool nyr_float_zero_guard_fold(nyr_func_t *f);
 /* Widen loops over independent register-only iterations to 4 AVX2 lanes. */
 bool nyr_outer_loop_vectorize(nyr_func_t *f);
+/* NYTRIX_PACKETIZE: masked four-lane packetization of pure search loops. */
+bool nyr_packetize(nyr_func_t *f);
 /* Fold boolean PHIs in proven-constant, side-effect-free diamonds. */
 bool nyr_phiopt(nyr_func_t *f);
 bool nyr_compact(nyr_func_t *f);

@@ -5910,9 +5910,67 @@ static void report_costs(void) {
  * Run every semantics group. Shared by the standalone CLI (no selector)
  * and the generated registry build, which calls the test entry with no
  * arguments.
+ * A bounded differential test can miss a single 64-bit input.  The SMT
+ * interface must never turn that observed agreement into a proof, even when
+ * the binary was configured without libZ3.
  */
+static bool checks_smt_inconclusive_without_proof(void) {
+  const int64_t rare_value = INT64_C(0x13579bdface24680);
+  nyr_func_t original = {0}, changed = {0};
+  nyr_opt_begin(&original);
+  int original_zero = nyr_opt_const(&original, 0);
+  bool built = original_zero >= 0;
+  if (built) {
+    nyr_opt_ret(&original, original_zero);
+    built = nyr_opt_verify(&original, "tv-smt-rare-original");
+  }
+  nyr_opt_begin(&changed);
+  int input = load_local(&changed, 0);
+  int needle = nyr_opt_const(&changed, rare_value);
+  int equals = input < 0 || needle < 0
+                   ? -1
+                   : nyr_opt_cmp(&changed, input, needle, NYIR_CMP_EQ);
+  if (equals < 0)
+    built = false;
+  else {
+    nyr_opt_ret(&changed, equals);
+    built = built && nyr_opt_verify(&changed, "tv-smt-rare-changed");
+  }
+
+  char sampled_err[256] = {0}, smt_err[256] = {0};
+  bool sample_agrees =
+      built && nyr_tv_equiv_straightline(&original, &changed, 64, sampled_err,
+                                         sizeof(sampled_err));
+  bool smt_proved =
+      built && nyr_tv_smt_equiv(&original, &changed, smt_err, sizeof(smt_err));
+  int64_t local_original[1] = {rare_value}, local_changed[1] = {rare_value};
+  nyr_eval_result_t original_result = {0}, changed_result = {0};
+  char err[256] = {0};
+  bool witness =
+      built && nyr_ir_eval(&original, local_original, 1, 1000, &original_result,
+                            err, sizeof(err)) &&
+      nyr_ir_eval(&changed, local_changed, 1, 1000, &changed_result, err,
+                  sizeof(err)) &&
+      original_result.returned && changed_result.returned &&
+      original_result.result == 0 && changed_result.result == 1;
+  bool ok = built && sample_agrees && witness && !smt_proved;
+  if (!ok)
+    fprintf(stderr,
+            "[tv-smt-soundness] built=%s 64-trial-agreement=%s "
+            "counterexample=%s smt-claimed-proof=%s (%s)\n",
+            built ? "yes" : "no", sample_agrees ? "yes" : "no",
+            witness ? "yes" : "no", smt_proved ? "yes" : "no",
+            smt_err[0] ? smt_err : "no diagnostic");
+  nyr_eval_result_free(&original_result);
+  nyr_eval_result_free(&changed_result);
+  nyr_ir_func_free(&original);
+  nyr_ir_func_free(&changed);
+  return ok;
+}
+
 static int tv_smt_run_all(void) {
   bool ok =
+      checks_smt_inconclusive_without_proof() &&
       checks_alloca_extent_and_offsets() && checks_alloca_vec8_extent() &&
       checks_cfg_alloca_extent() && checks_bounded_cfg_allocations() &&
       checks_copy_struct_memory_model() && checks_symbol_address_model() &&
@@ -6002,6 +6060,13 @@ static int tv_smt_run_all(void) {
 int main(void) { return tv_smt_run_all(); }
 #else
 int main(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "--smt-soundness") == 0) {
+    bool ok = checks_smt_inconclusive_without_proof();
+    if (ok)
+      puts("[tv-smt-soundness] a rare counterexample invalidates sampled "
+           "agreement on every Z3 configuration");
+    return ok ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--alloca-cfg") == 0) {
     bool ok = checks_alloca_extent_and_offsets() &&
               checks_alloca_vec8_extent() && checks_cfg_alloca_extent() &&
@@ -6120,7 +6185,7 @@ int main(int argc, char **argv) {
   }
   if (argc != 1) {
     fprintf(stderr, "usage: tv_smt_semantics "
-                    "[--alloca-cfg|--external-memory|--call-effects|"
+                    "[--smt-soundness|--alloca-cfg|--external-memory|--call-effects|"
                     "--write-trap|--volatile|--scalar-opcodes|"
                     "--fp-compare|--f64-cfg|--f64-memory|"
                     "--f64-binary-memory-tv|"
