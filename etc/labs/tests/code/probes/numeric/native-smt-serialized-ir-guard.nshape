@@ -1,0 +1,142 @@
+shape native_smt_serialized_ir_guard {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "smt", "proof", "soundness"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.dis.decomp.smt_proofs as proofs
+use core.math.smt as smt
+
+def x8={"op":"var","name":"x","bits":8}
+def y8={"op":"var","name":"y","bits":8}
+def x12={"op":"var","name":"x12","bits":12}
+def c8={"op":"const","value":17,"bits":8}
+
+;; Previously `_ -> a` converted an unsupported operator to its first
+;; operand. A proof of x==x then incorrectly certified that unknown(x,y)==x.
+def unsupported={"op":"unknown_binary","args":[x8,y8],"bits":8}
+def bad_root=proofs.prove_equal_ir("unknown_binary",8,unsupported,x8)
+assert(!bad_root.get("proved",true) &&
+   int(bad_root.get("result",99))==smt.UNKNOWN &&
+   to_str(bad_root.get("reason",""))=="unsupported_or_malformed_ir",
+   "unrecognized root IR operator must be UNKNOWN, not a proof")
+
+;; Reject unsupported operators recursively, not only the top-level node.
+def nested={"op":"add","args":[c8,unsupported],"bits":8}
+def nested_result=proofs.prove_equal_ir("unknown_nested",8,nested,c8)
+assert(!nested_result.get("proved",true) &&
+   int(nested_result.get("result",99))==smt.UNKNOWN,
+   "unsupported nested arithmetic IR cannot be silently discarded")
+def nested_unary={"op":"zext","from":8,"to":16,"expr":unsupported}
+def nested_unary_result=proofs.prove_equal_ir("unknown_nested_extend",16,
+   nested_unary,{"op":"const","value":0,"bits":16})
+assert(!nested_unary_result.get("proved",true) &&
+   int(nested_unary_result.get("result",99))==smt.UNKNOWN,
+   "unsupported nested extension must fail closed")
+def nested_concat={"op":"concat","args":[x8,unsupported],"bits":16}
+def nested_concat_result=proofs.prove_equal_ir("unknown_concat",16,
+   nested_concat,{"op":"concat","args":[x8,y8],"bits":16})
+assert(!nested_concat_result.get("proved",true) &&
+   int(nested_concat_result.get("result",99))==smt.UNKNOWN,
+   "unsupported concat child cannot be replaced by its first operand")
+
+;; Malformed serialized IR must not be changed into the old implicit zero,
+;; a default variable, a truncated decimal prefix, or a zero rotation.
+mut list<dict> malformed=[]
+malformed=malformed.append({"op":"add","args":[x8],"bits":8})
+malformed=malformed.append({"op":"sub","lhs":x8,"bits":8})
+malformed=malformed.append({"op":"var","bits":8})
+malformed=malformed.append({"op":"const","bits":8})
+malformed=malformed.append({"op":"const","value":"17oops","bits":8})
+malformed=malformed.append({"op":"const","value":"0xgh","bits":8})
+malformed=malformed.append({"op":"concat","args":[],"bits":8})
+malformed=malformed.append({"op":"extract","hi":8,"lo":1,"expr":x8})
+malformed=malformed.append({"op":"extract","hi":3,"lo":0,"expr":x8})
+malformed=malformed.append({"op":"zext","from":16,"to":8,"expr":x8})
+malformed=malformed.append({"op":"rol","args":[x8],"shift":"wrong","bits":8})
+malformed=malformed.append({"op":"ror","args":[x8,dict()],"bits":8})
+malformed=malformed.append({"op":"const","value":3,"bits":16})
+malformed=malformed.append({"op":"mystery","bits":8})
+malformed=malformed.append({"op":"mul","args":[
+   {"op":"var","name":"too_wide","bits":16},c8],"bits":8})
+malformed=malformed.append({"op":"add","args":[x8,c8,unsupported],"bits":8})
+malformed=malformed.append({"op":"add","args":[x8,c8],"lhs":unsupported,"bits":8})
+malformed=malformed.append({"op":"rol","args":[x8,5],"shift":2,"bits":8})
+malformed=malformed.append({"op":"const","value":17,"lhs":unsupported,"bits":8})
+mut int i=0
+while i<malformed.len {
+   def res=proofs.prove_equal_ir("malformed_"+to_str(i),8,malformed[i],x8)
+   assert(!res.get("proved",true) &&
+      int(res.get("result",99))==smt.UNKNOWN &&
+      to_str(res.get("translation",""))=="rejected_serialized_ir",
+      "malformed serialized IR must remain unproved and UNKNOWN")
+   i+=1
+}
+def invalid_scalar=proofs.prove_equal_ir("nil_ir",8,nil,x8)
+assert(!invalid_scalar.get("proved",true) &&
+   int(invalid_scalar.get("result",99))==smt.UNKNOWN,
+   "nil input must not be translated to a constant zero")
+def invalid_width=proofs.prove_equal_ir("zero_bits",0,x8,x8)
+assert(!invalid_width.get("proved",true) &&
+   int(invalid_width.get("result",99))==smt.UNKNOWN,
+   "zero width must remain UNKNOWN")
+def invalid_bswap=proofs.prove_equal_ir("misaligned_bswap",12,
+   {"op":"bswap","bits":12,"expr":x12},x12)
+assert(!invalid_bswap.get("proved",true) &&
+   int(invalid_bswap.get("result",99))==smt.UNKNOWN,
+   "non-byte-aligned swap must not silently become identity")
+
+;; Known valid operator/shape translations remain accepted. For some wide
+;; formulas the backend may legitimately return UNKNOWN; this checks the IR
+;; translation boundary without forcing 30 expensive div/rem proofs in a row.
+mut list<str> binary_ops=["add","+","sub","-","mul","*","and","&",
+   "or","|","xor","^","shl","<<","lshr",">>","ashr",
+   "udiv","sdiv","urem","srem"]
+i=0
+while i<binary_ops.len {
+   def ast={"op":binary_ops[i],"args":[x8,c8],"bits":8}
+   assert(proofs._smt_ir_valid(ast,8),
+      "known binary bitvector operator retains its translation")
+   i+=1
+}
+mut list<dict> unary_ops=[
+   {"op":"not","expr":x8,"bits":8},
+   {"op":"neg","args":[x8],"bits":8},
+   {"op":"rol","args":[x8],"shift":3,"bits":8},
+   {"op":"ror","args":[x8,3],"bits":8},
+   {"op":"extract","hi":7,"lo":0,"expr":x8},
+   {"op":"zext","from":8,"to":16,"expr":x8},
+   {"op":"sext","from":8,"to":16,"expr":x8},
+   {"op":"concat","args":[x8,y8],"bits":16},
+   {"op":"bswap","expr":{"op":"var","name":"w","bits":32},"bits":32}
+]
+i=0
+while i<unary_ops.len {
+   def ast=unary_ops[i]
+   def w=proofs._smt_ir_width(ast,8)
+   assert(proofs._smt_ir_valid(ast,w),
+      "known unary, rotate, extend, concat and byte swap IR stays accepted")
+   i+=1
+}
+def byte_identity=proofs.prove_equal_ir("byte_identity",8,
+   {"op":"and","args":[x8,{"op":"const","value":"0xff","bits":8}],"bits":8},x8)
+assert(byte_identity.get("proved",false) &&
+   int(byte_identity.get("result",0))==smt.UNSAT,
+   "valid 8-bit bitmask equivalence still has a justified UNSAT proof")
+
+;; A nested 16-bit intermediate must retain its width when extracting an
+;; 8-bit result. Truncating the unsized 256 literal to 8 bits would change
+;; this actual high byte from 1 to 0.
+def high_byte={"op":"extract","hi":15,"lo":8,"expr":
+   {"op":"add","bits":16,"args":[
+      {"op":"const","value":0,"bits":16},256]}}
+def exact_high_byte=proofs.prove_equal_ir("wider_nested_literal",8,high_byte,
+   {"op":"const","value":1,"bits":8})
+assert(exact_high_byte.get("proved",false) &&
+   int(exact_high_byte.get("result",0))==smt.UNSAT,
+   "valid 16-bit intermediate preserves full literal width before extraction")
+
+print("serialized SMT IR unsupported/malformed -> UNKNOWN; valid operators retained")
+NY
+}

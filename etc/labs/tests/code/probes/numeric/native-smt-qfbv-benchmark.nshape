@@ -1,0 +1,83 @@
+shape native_smt_qfbv_benchmark {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "smt", "benchmark"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.math.smt as smt
+use core.math.smt as sat
+use core.os.time (monotonic_ns)
+
+def begin=monotonic_ns()
+def x=smt.expr_bv_var("x",12)
+def y=smt.expr_bv_var("y",12)
+def x_fixed=smt.expr_eq(x,smt.expr_bv_const(12,731))
+def y_fixed=smt.expr_eq(y,smt.expr_bv_const(12,19))
+def product=smt.expr_mul(x,y)
+def sat_formula=[x_fixed,y_fixed,smt.expr_eq(product,smt.expr_bv_const(12,1601))]
+def setup_end=monotonic_ns()
+def sat_result=sat.sat_solver_check_qfbv(sat_formula,100000,true)
+def sat_end=monotonic_ns()
+assert(to_str(sat_result.get("status",""))=="sat" &&
+   int(sat_result.get("model",dict()).get("x",0))==731 &&
+   int(sat_result.get("model",dict()).get("y",0))==19,
+   "bit-blasted 12-bit multiplication has a valid model")
+def unsat_formula=[x_fixed,y_fixed,smt.expr_eq(product,smt.expr_bv_const(12,1602))]
+def unsat_setup_end=monotonic_ns()
+def unsat_result=sat.sat_solver_check_qfbv(unsat_formula,100000,true)
+def unsat_end=monotonic_ns()
+assert(to_str(unsat_result.get("status",""))=="unsat",
+   "a wrong 12-bit multiplication result is unsatisfiable")
+print("QFBV_BENCH native sat_setup_ms="+to_str((setup_end-begin)/1000000)+
+   " sat_check_ms="+to_str((sat_end-setup_end)/1000000)+
+   " sat_check_ns="+to_str(sat_end-setup_end)+
+   " unsat_setup_ms="+to_str((unsat_setup_end-sat_end)/1000000)+
+   " unsat_check_ms="+to_str((unsat_end-unsat_setup_end)/1000000)+
+   " unsat_check_ns="+to_str(unsat_end-unsat_setup_end)+
+   " sat_encode_ms="+to_str(int(sat_result.get("profile",dict()).get("encode_ns",0))/1000000)+
+   " sat_solve_ms="+to_str(int(sat_result.get("profile",dict()).get("solve_ns",0))/1000000)+
+   " unsat_encode_ms="+to_str(int(unsat_result.get("profile",dict()).get("encode_ns",0))/1000000)+
+   " unsat_solve_ms="+to_str(int(unsat_result.get("profile",dict()).get("solve_ns",0))/1000000)+
+   " cnf_vars="+to_str(sat_result.get("profile",dict()).get("variables",0))+
+   " cnf_clauses="+to_str(sat_result.get("profile",dict()).get("clauses",0))+
+   " fixed_symbols="+to_str(sat_result.get("profile",dict()).get("fixed_symbols",0))+
+   " fixed_hits="+to_str(sat_result.get("profile",dict()).get("fixed_hits",0))+
+   " decisions="+to_str(sat_result.get("decisions",0))+
+   " conflicts="+to_str(sat_result.get("conflicts",0)))
+
+;; Matched genuinely symbolic 12-bit cases: the SAT query is solved by an
+;; independently verified model witness; the UNSAT query is discharged by
+;; the complete bit-blasted CNF solver, not by the candidate shortcut.
+def open_start=monotonic_ns()
+def free_x=smt.expr_bv_var("free_x",12)
+def free_y=smt.expr_bv_var("free_y",12)
+def free_product=smt.expr_mul(free_x,free_y)
+def free_sat_conditions=[smt.expr_eq(free_product,smt.expr_bv_const(12,1601))]
+def open_setup_end=monotonic_ns()
+def free_sat=sat.sat_solver_check_qfbv(free_sat_conditions,100000,true)
+def open_sat_end=monotonic_ns()
+def free_model=free_sat.get("model",dict())
+assert(to_str(free_sat.get("status",""))=="sat" &&
+   int(free_model.get("free_x",0))*int(free_model.get("free_y",0))%4096==1601,
+   "a symbolic multiplier SAT witness satisfies the original equation")
+def free_unsat_conditions=[smt.expr_eq(free_product,smt.expr_bv_const(12,1601)),
+   smt.expr_eq(smt.expr_and(free_x,smt.expr_bv_const(12,1)),smt.expr_bv_const(12,0))]
+def open_unsat_setup_end=monotonic_ns()
+def free_unsat=sat.sat_solver_check_qfbv(free_unsat_conditions,100000,true)
+def open_unsat_end=monotonic_ns()
+assert(to_str(free_unsat.get("status",""))=="unsat",
+   "odd product with even first factor is UNSAT by complete bit-blasting")
+print("QFBV_FREE_BENCH native sat_setup_ms="+to_str((open_setup_end-open_start)/1000000)+
+   " sat_check_ms="+to_str((open_sat_end-open_setup_end)/1000000)+
+   " sat_check_ns="+to_str(open_sat_end-open_setup_end)+
+   " unsat_setup_ms="+to_str((open_unsat_setup_end-open_sat_end)/1000000)+
+   " unsat_check_ms="+to_str((open_unsat_end-open_unsat_setup_end)/1000000)+
+   " unsat_check_ns="+to_str(open_unsat_end-open_unsat_setup_end)+
+   " sat_strategy="+to_str(free_sat.get("strategy","bitblast"))+
+   " unsat_cnf_vars="+to_str(free_unsat.get("profile",dict()).get("variables",0))+
+   " unsat_cnf_clauses="+to_str(free_unsat.get("profile",dict()).get("clauses",0))+
+   " unsat_encode_ms="+to_str(int(free_unsat.get("profile",dict()).get("encode_ns",0))/1000000)+
+   " unsat_solve_ms="+to_str(int(free_unsat.get("profile",dict()).get("solve_ns",0))/1000000))
+NY
+}

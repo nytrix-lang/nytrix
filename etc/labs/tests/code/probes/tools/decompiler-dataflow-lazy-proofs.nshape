@@ -1,0 +1,71 @@
+shape rev-decompiler-dataflow-lazy-proofs {
+  suite "native"
+  family "reverse-engineering"
+  generator "regression"
+  features [decompiler ssa facts jit-size lazy-proofs]
+  timeout 60
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.disasm as a
+use core.os.dis.decomp as d
+
+def division = a.unhex("f6f1f6f966f7f166f7f9f7f1f7f948f7f148f7f9c3")
+def db = {"ok": true, "header": {"machine": "x86_64", "bits": 64, "entry": 4096},
+   "data": division, "sections": [],
+   "segments": [{"index": 0, "type": 1, "flags": 5, "offset": 0,
+      "vaddr": 4096, "filesz": division.len, "memsz": division.len, "load": true}],
+   "functions": [{"name": "divide", "value": 4096, "size": division.len}]}
+def direct = d.ssa(db,4096)
+def facts = d.facts(db,4096)
+def bundled = facts.get("ssa",dict())
+assert(facts.get("row_count",0)==9 && direct.get("scope","")=="global_cfg",
+   "division semantics stay available from direct SSA and facts")
+assert(direct.get("def_count",-1)==bundled.get("def_count",-2) &&
+   direct.get("use_count",-1)==bundled.get("use_count",-2) &&
+   direct.get("dep_count",-1)==bundled.get("dep_count",-2) &&
+   direct.get("phi_count",-1)==bundled.get("phi_count",-2),
+   "direct SSA agrees with facts-backed SSA on division values and edges")
+mut q = false
+mut r = false
+for value in direct.get("defs",[]) {
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rax$0_8" {
+      q = value.get("output_role","")=="quotient" && value.get("may_trap",false)
+   }
+   if int(value.get("row",-1)) == 0 && value.get("symbol","") == "rax$8_16" {
+      r = value.get("output_role","")=="remainder" && value.get("may_trap",false)
+   }
+}
+assert(q && r,"wide division output ownership remains intact")
+def proofs = facts.get("smt_expression_proofs",dict())
+def simplifications = facts.get("semantic_simplifications",dict())
+assert(proofs.get("ok",false) && !proofs.get("deferred",false) &&
+   proofs.get("proof_count",0)>0 && proofs.get("proofs",[]).len==proofs.get("proof_count",-1),
+   "facts API preserves eagerly computed SMT proof results")
+assert(!simplifications.get("deferred",false) && simplifications.get("ok",false) &&
+   simplifications.get("proof_count",-1)==proofs.get("proof_count",-2) &&
+   facts.get("semantic_simplification_count",-1)==simplifications.get("rewrite_count",-2) &&
+   facts.get("rewrite_candidates",dict()).contains("dead_defs"),
+   "proof-backed simplification API and counts remain compatible")
+def explicit = d.semantic_simplifications(facts)
+assert(explicit.get("proof_count",-1)==simplifications.get("proof_count",-2) &&
+   explicit.get("rewrite_count",-1)==simplifications.get("rewrite_count",-2),
+   "explicit simplification requests retain same proof-backed results")
+
+def vector = a.unhex("c5f057c2c5dc57dd62d14548eff062c12d29efcb62c115caefe662117540efd762c10c8958fd62f164595810c5f877c5fc77")
+def vb = db.clone().set("data",vector).set("segments",[{
+   "index":0,"type":1,"flags":5,"offset":0,"vaddr":4096,
+   "filesz":vector.len,"memsz":vector.len,"load":true}])
+   .set("functions",[{"name":"vec_encoding","value":4096,"size":vector.len}])
+def vdirect = d.ssa(vb,4096)
+def vfacts = d.facts(vb,4096).get("ssa",dict())
+assert(vdirect.get("rows",[]).len==10 && vfacts.get("rows",[]).len==10,
+   "compare complete VEX/EVEX function extent, not the shorter division extent")
+assert(vdirect.get("def_count",-1)==vfacts.get("def_count",-2) &&
+   vdirect.get("use_count",-1)==vfacts.get("use_count",-2) &&
+   vdirect.get("phi_count",-1)==vfacts.get("phi_count",-2),
+   "direct vector SSA keeps the physical register-lane uses and definitions")
+print("decompiler dataflow without eager proofs passed")
+NY
+}

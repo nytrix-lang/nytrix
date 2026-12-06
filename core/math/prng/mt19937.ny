@@ -10,7 +10,6 @@ module core.math.prng.mt19937(mt_untemper, mt_temper, mt_clone, mt_predict, mt_g
 use core
 use core.math.nt
 use core.math.scalar (pow)
-use core.math.smt
 
 fn _untemper_right(any y, int shift) any {
    mut r, i = y & 0xFFFFFFFF, 0
@@ -137,21 +136,103 @@ fn mt19937_next(list state_orig, int idx_in) list {
    [out, state, new_index]
 }
 
-fn _mt_smt_bv32(any ctx, str name) any { z3_bv_const(ctx, name, 32) }
+fn _mt_parity32(int value) int {
+   mut parity = 0
+   mut bit = 0
+   while bit < 32 {
+      parity = parity ^ ((value >> bit) & 1)
+      bit += 1
+   }
+   parity
+}
 
-fn _mt_smt_bv32u(any ctx, any v) any { z3_bv_u64(ctx, v & 0xFFFFFFFF, 32) }
+fn _mt_temper_equation_row(int output_bit) int {
+   mut row = 0
+   mut input_bit = 0
+   while input_bit < 32 {
+      def int basis = int(mt_temper(1 << input_bit))
+      if ((basis >> output_bit) & 1) != 0 {
+         row = row | (1 << input_bit)
+      }
+      input_bit += 1
+   }
+   row
+}
 
-fn _mt_smt_shr(any ctx, any a, int s) any { z3_bvlshr(ctx, a, z3_bv_u64(ctx, s, 32)) }
-
-fn _mt_smt_shl(any ctx, any a, int s) any { z3_bvshl(ctx, a, z3_bv_u64(ctx, s, 32)) }
-
-fn _mt_smt_temper(any ctx, any x) any {
-   mut y = x
-   y = z3_bvxor(ctx, y, _mt_smt_shr(ctx, y, 11))
-   y = z3_bvxor(ctx, y, z3_bvand(ctx, _mt_smt_shl(ctx, y, 7), _mt_smt_bv32u(ctx, 0x9D2C5680)))
-   y = z3_bvxor(ctx, y, z3_bvand(ctx, _mt_smt_shl(ctx, y, 15), _mt_smt_bv32u(ctx, 0xEFC60000)))
-   y = z3_bvxor(ctx, y, _mt_smt_shr(ctx, y, 18))
-   y
+fn _mt_solve_temper_constraints(list constraints, int target_index) dict {
+   mut rows = list(32)
+   mut rhs = list(32)
+   mut occupied = list(32)
+   __list_set_len(rows, 32)
+   __list_set_len(rhs, 32)
+   __list_set_len(occupied, 32)
+   mut bit = 0
+   while bit < 32 {
+      rows[bit] = 0
+      rhs[bit] = 0
+      occupied[bit] = 0
+      bit += 1
+   }
+   mut i = 0
+   while i < constraints.len {
+      def c = constraints[i]
+      if int(c.get("index", 0)) == target_index {
+         def kind = to_str(c.get("kind", ""))
+         def value = int(c.get("value", 0))
+         mut low_bit = 0
+         mut bit_count = 32
+         if kind == "hi" {
+            bit_count = int(c.get("bits", 0))
+            if bit_count < 1 || bit_count > 32 || value < 0 || value >= (1 << bit_count) {
+               return {"sat": false, "error": "invalid_high_bit_constraint"}
+            }
+            low_bit = 32 - bit_count
+         } elif kind != "eq" {
+            return {"sat": false, "error": "unsupported_constraint_kind"}
+         }
+         if kind == "eq" && (value < 0 || value > 0xFFFFFFFF) {
+            return {"sat": false, "error": "invalid_u32_constraint"}
+         }
+         mut equation = 0
+         while equation < bit_count {
+            def output_bit = low_bit + equation
+            mut row = _mt_temper_equation_row(output_bit)
+            mut wanted = (value >> equation) & 1
+            mut pivot = 31
+            mut inserted = false
+            while pivot >= 0 && !inserted {
+               if ((row >> pivot) & 1) != 0 {
+                  if int(occupied[pivot]) != 0 {
+                     row = row ^ int(rows[pivot])
+                     wanted = wanted ^ int(rhs[pivot])
+                  } else {
+                     rows[pivot] = row
+                     rhs[pivot] = wanted
+                     occupied[pivot] = 1
+                     inserted = true
+                  }
+               }
+               pivot -= 1
+            }
+            if !inserted && row == 0 && wanted != 0 {
+               return {"sat": false, "error": "inconsistent_temper_constraints",
+                  "index": target_index, "equation": equation, "wanted": wanted}
+            }
+            equation += 1
+         }
+      }
+      i += 1
+   }
+   mut state = 0
+   bit = 0
+   while bit < 32 {
+      if int(occupied[bit]) != 0 {
+         def value = int(rhs[bit]) ^ _mt_parity32(int(rows[bit]) & state)
+         if value != 0 { state = state | (1 << bit) }
+      }
+      bit += 1
+   }
+   {"sat": true, "state": state & 0xFFFFFFFF}
 }
 
 fn mt19937_smt_recover_state_prefix(any constraints) dict {
@@ -165,19 +246,12 @@ fn mt19937_smt_recover_state_prefix(any constraints) dict {
    - sat: bool
    - model_words: list of u32 state words(length max_index+1) when sat."
    if constraints == nil || constraints.len == 0 { return dict().set("sat", false) }
-   if !z3_available() { return dict().set("sat", false) }
-   def ctx = z3_ctx_new()
-   if !ctx { return dict().set("sat", false) }
-   def s = z3_solver_new(ctx)
-   if !s {
-      z3_ctx_del(ctx)
-      return dict().set("sat", false)
-   }
    mut max_idx = 0
    mut i = 0
    while i < constraints.len {
       def c = constraints.get(i)
       def idx = int(c.get("index", 0))
+      if idx < 0 || idx > 4096 { return dict().set("sat", false) }
       if idx > max_idx { max_idx = idx }
       i += 1
    }
@@ -185,45 +259,12 @@ fn mt19937_smt_recover_state_prefix(any constraints) dict {
    mut words = []
    i = 0
    while i < nwords {
-      words = words.append(_mt_smt_bv32(ctx, "s" + to_str(i)))
+      def solved = _mt_solve_temper_constraints(constraints, i)
+      if !solved.get("sat", false) { return solved }
+      words = words.append(int(solved.get("state", 0)) & 0xFFFFFFFF)
       i += 1
    }
-   i = 0
-   while i < constraints.len {
-      def c = constraints.get(i)
-      def idx = int(c.get("index", 0))
-      def str kind = str(c.get("kind", ""))
-      def v = int(c.get("value", 0))
-      def out = _mt_smt_temper(ctx, words.get(idx))
-      if kind == "eq" {
-         z3_solver_assert(ctx, s, z3_eq(ctx, out, _mt_smt_bv32u(ctx, v)))
-      } elif kind == "hi" {
-         def bits = int(c.get("bits", 0))
-         def sh = 32 - bits
-         def out_hi = _mt_smt_shr(ctx, out, sh)
-         z3_solver_assert(ctx, s, z3_eq(ctx, out_hi, z3_bv_u64(ctx, v, 32)))
-      }
-      i += 1
-   }
-   def sat = z3_solver_check(ctx, s)
-   mut result = dict()
-   result = result.set("sat", sat)
-   if !sat {
-      z3_solver_del(ctx, s)
-      z3_ctx_del(ctx)
-      return result
-   }
-   mut model_words = []
-   i = 0
-   while i < nwords {
-      def mv = z3_model_eval_u64(ctx, s, words.get(i))
-      model_words = model_words.append((mv == nil) ? 0 : (int(mv) & 0xFFFFFFFF))
-      i += 1
-   }
-   result = result.set("model_words", model_words)
-   z3_solver_del(ctx, s)
-   z3_ctx_del(ctx)
-   result
+   dict().set("sat", true).set("model_words", words)
 }
 
 fn _mt_init_genrand(any seed32) list {

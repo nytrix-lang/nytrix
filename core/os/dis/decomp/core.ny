@@ -44,7 +44,7 @@ use core.os.dis.decomp.elf (
    section_bytes, sections, segments, sleep, strings, symbols,
 )
 
-use core.os.dis.decomp.cfg (basic_blocks, cfg, cfg_control_dependence, cfg_dominators, cfg_loops, cfg_postdominators, jump_tables)
+use core.os.dis.decomp.cfg (basic_blocks, cfg, cfg_control_dependence, cfg_dominators, cfg_loops, cfg_postdominators, jump_tables, _cfg_from_rows)
 use core.os.dis.decomp.abi
 use core.os.dis.decomp.smt_proofs
 use core.os.dis.decomp.syscalls
@@ -3117,15 +3117,49 @@ fn _ssa_from_rows(list rows, any target=0) dict {
       "def_count": defs.len, "use_count": uses.len, "dep_count": deps.len}
 }
 
+fn _ssa_input_from_rows(list rows0, any target, dict graph) dict {
+   "Build the CFG/definition/use input required by SSA without running VSA,
+   rewrite candidate discovery, or the independent SMT proof suite."
+   def du = _def_use_rows(rows0, target)
+   def rows = du.get("rows", rows0)
+   mut facts0 = []
+   mut i = 0
+   while i < rows.len {
+      def row = rows[i]
+      def addr = int(row.get("addr", 0))
+      def defs = row.get("state_defs", [])
+      def uses = row.get("state_uses", [])
+      mut j = 0
+      while j < defs.len {
+         facts0 = facts0.append({"kind": "defines", "row": i,
+               "addr": addr, "symbol": to_str(defs[j])})
+         j += 1
+      }
+      j = 0
+      while j < uses.len {
+         facts0 = facts0.append({"kind": "uses", "row": i,
+               "addr": addr, "symbol": to_str(uses[j])})
+         j += 1
+      }
+      i += 1
+   }
+   {"kind": "facts", "target": target, "rows": rows, "facts": facts0,
+      "cfg": graph, "def_use": du}
+}
+
 fn ssa(any source, any target=0, any opts=dict()) dict {
-   "Return CFG-aware SSA over facts(...).
-   `facts(...)` is the single input surface: rows, CFG edges, defs, and uses are
-   read from the fact bundle, then dominance-frontier phi records are added at
-   join blocks."
+   "Return CFG-aware SSA from a facts bundle or directly from lifted rows.
+   Direct binary inputs construct only the CFG, physical definitions, and uses
+   needed for dominance-frontier phi placement ; no SMT proof work is required."
    if is_dict(source) && source.get("kind", "") == "facts" { return _ssa_from_facts(source) }
-   def f = facts(source, target, opts)
-   if f.contains("ssa") { return f.get("ssa", dict()) }
-   _ssa_from_facts(f)
+   def max_bytes = int(is_dict(opts) ? opts.get("max_bytes", 1024) : (is_int(opts) ? opts : 1024))
+   def bin = analyze(source)
+   ;; `lift(bin, ...)` and `cfg(bin, ...)` both disassemble the same extent.
+   ;; Reuse the exact decoder rows for physical SSA and CFG construction;
+   ;; `_cfg_from_rows` is the row-taking implementation of public `cfg`.
+   def decoded = disassemble(bin, target, max_bytes)
+   def rows = _lift_rows(bin, decoded)
+   _ssa_from_facts(_ssa_input_from_rows(rows, target, _cfg_from_rows(bin, decoded)))
 }
 
 fn _vsa_shape_class(dict sh) str {
@@ -3597,7 +3631,9 @@ fn _semantic_simplifications_from_facts(dict bundle, any opts=dict()) dict {
    def opt = is_dict(opts) ? opts : dict()
    def rows = bundle.get("rows", [])
    mut proof_bundle = dict()
-   if is_dict(bundle.get("smt_expression_proofs", dict())) && bundle.get("smt_expression_proofs", dict()).len > 0 {
+   if is_dict(bundle.get("smt_expression_proofs", dict())) &&
+   bundle.get("smt_expression_proofs", dict()).len > 0 &&
+   !bundle.get("smt_expression_proofs", dict()).get("deferred", false) {
       proof_bundle = bundle.get("smt_expression_proofs", dict())
    } else {
       proof_bundle = _smt_expression_proofs_from_facts(bundle, opt)
@@ -9382,9 +9418,10 @@ fn emulate(any source, any target=0, any regs=dict(), int count=0, int max_bytes
    if !tb.get("ok", false) { return {"ok": false, "reason": "target_bytes_unavailable"} }
    def bin = tb.get("analysis", dict())
    def ap = arch_profile(bin)
+   def backend = sym.unicorn_available() ? "unicorn" : "native"
    sym.unicorn_run(tb.get("bytes", ""), regs, {"arch": ap.get("arch", arch(bin)),
          "mode": ap.get("bits", 64) == 64 ? "64" : (ap.get("family", "") == "arm" ? "arm" : "32"),
-         "base": int(tb.get("addr", 0)), "count": count})
+         "base": int(tb.get("addr", 0)), "count": count, "backend": backend})
 }
 
 fn _loop_header_map(list rows) dict {

@@ -92,6 +92,16 @@ A fixture pass proves only its declared source, flags, executor, and assertions.
 See [Implementation status](status.md) for current coverage limits and
 [Contributing](../CONTRIBUTE.md) for compiler change workflow.
 
+### Native decoders
+
+Exercise each materially different stream layout with a small reference file.
+For example, the JPEG fixtures under `etc/labs/tests/code/probes/ui/fixtures`
+include both noninterleaved scans and restart markers. Compare decoded samples
+or pixels with the reference output. Add bounded malformed-input fixtures for
+changes to framing, length validation, or allocation limits. An ordinary file
+exercises the decoding path it uses, while each malformed input checks a
+specific rejection boundary.
+
 ## Run one fixture directly
 
 The built test runner accepts a file or directory path:

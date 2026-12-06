@@ -12,7 +12,12 @@
 #define NY_DESUGAR_OUTPUT_MAX_BYTES (1u << 20)
 #define NY_DESUGAR_CPU_SECONDS 30
 #define NY_DESUGAR_WALL_SECONDS 30
-#define NY_DESUGAR_MAX_MEMORY_BYTES (1024ULL * 1024ULL * 1024ULL)
+/*
+ * The Ny desugar worker compiles core.compiler.desugar itself; its native
+ * lowering needs more than 1 GiB of virtual address space even for tiny
+ * inputs. Keep the worker bounded while leaving room for that compiler pass.
+ */
+#define NY_DESUGAR_MAX_MEMORY_BYTES (2ULL * 1024ULL * 1024ULL * 1024ULL)
 #define NY_DESUGAR_MAX_OUTPUT_BYTES (1ULL << 20)
 
 static _Thread_local bool ny_desugar_session_active;

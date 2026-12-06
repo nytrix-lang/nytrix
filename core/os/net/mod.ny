@@ -1,5 +1,9 @@
 ;; Keywords: net network socket tcp udp http https server client requests curl remote tube process ssh tls transcript context os
 ;; Networking facade for HTTP requests, servers, sockets, tubes, remotes, and shared transport context.
+;; Boundary: this module presents stable public operations. URI/DNS, socket I/O,
+;; TLS/X.509, and HTTP codecs keep independent state and expose bounded helpers.
+;; Keep parser fixtures deterministic; live-peer tests separately cover negotiation,
+;; trust decisions, partial I/O, deadlines, and orderly teardown.
 ;; References:
 ;; - core.os
 module core.os.net(
@@ -31,6 +35,67 @@ module core.os.net(
    requests_put_raw, requests_delete_raw, requests_request, requests_request_raw,
    requests, requests_parse_url, requests_parse_url_ex, requests_parse_query,
    requests_parse_response,
+   h1_parse_response_head, h1_chunked_new, h1_chunked_feed, h1_response_new,
+   h1_response_feed, h1_pipeline_enqueue, h1_pipeline_pending, h1_pipeline_pop, h1_keep_alive,
+   ftp_parse_reply, ftp_connect, ftp_command, ftp_login, ftp_starttls, ftp_pasv, ftp_active, ftp_port_argument,
+   ftp_retr, ftp_stor, ftp_list, ftp_quit, ftp_close,
+   gopher_parse_menu, gopher_fetch, gopher_fetch_item, gopher_selector,
+   tftp_parse_packet, tftp_request, tftp_download, tftp_upload,
+   mqtt_parse_packet, mqtt_encode_remaining, mqtt_connect_packet, mqtt_publish_packet,
+   mqtt_connect, mqtt_publish, mqtt_subscribe, mqtt_ping, mqtt_close,
+   smtp_parse_reply, smtp_connect, smtp_command, smtp_starttls, smtp_auth_plain,
+   smtp_auth_login, smtp_send_mail, smtp_quit, smtp_close,
+   imap_parse_line, imap_connect, imap_starttls, imap_command, imap_login,
+   imap_select, imap_fetch, imap_store, imap_close,
+   pop3_parse_status, pop3_connect, pop3_command, pop3_starttls, pop3_login,
+   pop3_stat, pop3_retr, pop3_dele, pop3_quit, pop3_close,
+   dict_parse_reply, dict_connect, dict_define, dict_match, dict_close,
+   ldap_ber_tlv, ldap_parse_message, ldap_parse_result, ldap_parse_search_entry, ldap_bind_request, ldap_filter_encode, ldap_search_request, ldap_search_filter_request,
+   ldap_connect, ldap_bind, ldap_search, ldap_search_filter, ldap_starttls, ldap_close,
+   ws_accept_value, ws_new_key, ws_upgrade_request, ws_verify_upgrade,
+   ws_parse_frame, ws_encode_frame, ws_new_decoder, ws_accept_frame, ws_client_connect,
+   ws_write_message, ws_read_frame, ws_ping, ws_pong, ws_close,
+   quic_varint_decode, quic_varint_encode, quic_varint_decode_bytes,
+   quic_varint_encode_bytes, quic_parse_header,
+   quic_initial_keys, quic_protect_initial, quic_unprotect_initial,
+   quic_derive_packet_keys, quic_protect_packet, quic_unprotect_packet,
+   quic_parse_long_header, quic_datagram_split, quic_crypto_frame_encode, quic_crypto_frame_parse,
+   quic_retry_integrity_tag, quic_retry_validate, quic_retry_packet,
+   quic_retry_token_issue, quic_retry_token_validate,
+   quic_server_initial_gate,
+   quic_transport_parameters_parse,
+   quic_tls_client_state_new, quic_tls_accept_server_initial, quic_tls_accept_retry,
+   quic_tls_accept_server_hello, quic_tls_accept_handshake_packet,
+   quic_tls_accept_handshake_message, quic_tls_client_finished_packet,
+   quic_tls_udp_handshake,
+   quic_stream_frame_encode, quic_stream_frame_parse, quic_client_initial,
+   quic_udp_initial_exchange,
+   quic_ack_encode, quic_ack_parse,
+   quic_recovery_new, quic_recovery_track, quic_recovery_ack,
+   quic_recovery_expired, quic_stream_store, quic_stream_read,
+   quic_h3_accept_server_settings,
+   qpack_static_entry, qpack_huffman_encode, qpack_huffman_decode,
+   qpack_string_encode, qpack_string_decode, qpack_state_new,
+   qpack_set_capacity, qpack_insert_literal, qpack_apply_encoder_stream,
+   qpack_encode_field_section, qpack_decode_field_section,
+   qpack_apply_decoder_stream, qpack_drain_encoder_stream,
+   qpack_drain_decoder_stream,
+   h3_parse_frame, h3_encode_frame,
+   h3_settings_encode, h3_settings_parse, h3_qpack_encode_headers,
+   h3_qpack_decode_headers, h3_encode_request, h3_response_new, h3_response_feed,
+   h3_encode_request_qpack, h3_response_feed_qpack,
+   h3_qpack_encoder_stream, h3_qpack_decoder_stream,
+   quic_h3_request_packets,
+   ssh_parse_identification, ssh_parse_packet, ssh_parse_kexinit, ssh_mpint,
+   ssh_curve25519_shared, ssh_curve25519_exchange_hash, ssh_kdf_sha256,
+   ssh_gcm_encrypt_packet, ssh_gcm_decrypt_packet,
+   ssh_ed25519_fingerprint, ssh_verify_ed25519_host_signature, ssh_verify_ed25519_host_pin,
+   ssh_handshake, ssh_connect, ssh_send, ssh_receive, ssh_close,
+   ssh_channel_open_session, ssh_channel_request, ssh_channel_write, ssh_channel_read, ssh_channel_close,
+   sftp_parse_packet, sftp_init_packet, sftp_request_packet, sftp_open_request, sftp_read_request,
+   sftp_write_request, sftp_close_request, sftp_parse_status, sftp_parse_handle, sftp_parse_data, sftp_string,
+   sftp_start, sftp_client_open, sftp_client_read, sftp_client_write, sftp_client_close,
+   sftp_download_file, sftp_upload_file, sftp_shutdown,
    curl_available, curl_request, curl_request_raw, curl_get, curl_fetch
 )
 
@@ -40,6 +105,24 @@ use core.os.net.remote as rem
 use core.os.net.http as http
 use core.os.net.requests as req
 use core.os.net.curl as curl
+use core.os.net.h1 as h1
+use core.os.net.ftp as ftp
+use core.os.net.gopher as gopher
+use core.os.net.tftp as tftp
+use core.os.net.mqtt as mqtt
+use core.os.net.smtp as smtp
+use core.os.net.imap as imap
+use core.os.net.pop3 as pop3
+use core.os.net.dict as dictproto
+use core.os.net.ldap as ldap
+use core.os.net.ws as ws
+use core.os.net.quic as quic
+use core.os.net.h3 as h3
+use core.os.net.qpack as qpackmod
+use core.os.net.ssh as ssh
+use core.os.net.sftp as sftp
+use core.math.bin (bytes_to_str)
+use core.os.net.err (NET_EINVAL, NET_EPROTO, NET_EOVERFLOW)
 use core
 use core.os.net.server as server
 
@@ -242,6 +325,693 @@ fn http_parse_url_ex(str url) { return http.http_parse_url_ex(url) }
 fn http_parse_query(str q) { return http.http_parse_query(q) }
 
 fn http_parse_response(str raw) { return http.http_parse_response(raw) }
+
+fn h1_parse_response_head(str raw) dict { return h1.h1_parse_response_head(raw) }
+
+fn h1_chunked_new(int max_body=67108864) dict { return h1.h1_chunked_new(max_body) }
+
+fn h1_chunked_feed(dict decoder, str data, bool eof=false) dict { return h1.h1_chunked_feed(decoder, data, eof) }
+
+fn h1_response_new(str method="GET", int max_header=65536, int max_body=67108864) dict {
+   return h1.h1_response_new(method, max_header, max_body)
+}
+
+fn h1_response_feed(dict state, str data, bool eof=false) dict { return h1.h1_response_feed(state, data, eof) }
+
+fn h1_pipeline_enqueue(dict state, str method) dict { return h1.h1_pipeline_enqueue(state, method) }
+
+fn h1_pipeline_pending(dict state) int { return h1.h1_pipeline_pending(state) }
+
+fn h1_pipeline_pop(dict state) dict { return h1.h1_pipeline_pop(state) }
+
+fn h1_keep_alive(str protocol, str connection="") bool { return h1.h1_keep_alive(protocol, connection) }
+
+fn ftp_parse_reply(str raw) dict { return ftp.ftp_parse_reply(raw) }
+
+fn ftp_connect(str host, int port=21, int timeout_ms=10000, bool implicit_tls=false) dict { return ftp.ftp_connect(host, port, timeout_ms, implicit_tls) }
+
+fn ftp_command(dict session, str command, str argument="") dict { return ftp.ftp_command(session, command, argument) }
+
+fn ftp_login(dict session, str user, str password) dict { return ftp.ftp_login(session, user, password) }
+
+fn ftp_starttls(dict session) dict { return ftp.ftp_starttls(session) }
+
+fn ftp_pasv(dict session) dict { return ftp.ftp_pasv(session) }
+
+fn ftp_active(dict session, str local_ipv4, int port=0) dict { return ftp.ftp_active(session, local_ipv4, port) }
+
+fn ftp_port_argument(str ipv4, int port) str { return ftp.ftp_port_argument(ipv4, port) }
+
+fn ftp_retr(dict session, str path, int max_bytes=67108864) dict { return ftp.ftp_retr(session, path, max_bytes) }
+
+fn ftp_stor(dict session, str path, str data, int max_bytes=67108864) dict { return ftp.ftp_stor(session, path, data, max_bytes) }
+
+fn ftp_list(dict session, str path="", int max_bytes=67108864) dict { return ftp.ftp_list(session, path, max_bytes) }
+
+fn ftp_quit(dict session) dict { return ftp.ftp_quit(session) }
+
+fn ftp_close(dict session) dict { return ftp.ftp_close(session) }
+
+fn gopher_parse_menu(str raw, int max_items=10000) dict { return gopher.gopher_parse_menu(raw, max_items) }
+
+fn gopher_fetch(str host, str selector="", int port=70, int timeout_ms=10000, int max_bytes=8388608) dict {
+   return gopher.gopher_fetch(host, selector, port, timeout_ms, max_bytes)
+}
+
+fn gopher_fetch_item(dict item, int timeout_ms=10000, int max_bytes=8388608) dict {
+   return gopher.gopher_fetch_item(item, timeout_ms, max_bytes)
+}
+
+fn gopher_selector(str selector) str { return gopher.gopher_selector(selector) }
+
+fn tftp_parse_packet(str packet) dict { return tftp.tftp_parse_packet(packet) }
+
+fn tftp_request(int opcode, str filename, str mode="octet") str { return tftp.tftp_request(opcode, filename, mode) }
+
+fn tftp_download(str host, str filename, int timeout_ms=3000, int max_bytes=16777216, int port=69) dict { return tftp.tftp_download(host, filename, timeout_ms, max_bytes, port) }
+
+fn tftp_upload(str host, str filename, str data, int timeout_ms=3000, int port=69) dict { return tftp.tftp_upload(host, filename, data, timeout_ms, port) }
+
+fn mqtt_parse_packet(str packet) dict { return mqtt.mqtt_parse_packet(packet) }
+
+fn mqtt_encode_remaining(int n) str { return mqtt.mqtt_encode_remaining(n) }
+
+fn mqtt_connect_packet(str client_id, int keepalive=60, bool clean=true) str { return mqtt.mqtt_connect_packet(client_id, keepalive, clean) }
+
+fn mqtt_publish_packet(str topic, str payload, int qos=0, int packet_id=1, bool retain=false, bool dup=false) str { return mqtt.mqtt_publish_packet(topic, payload, qos, packet_id, retain, dup) }
+
+fn mqtt_connect(str host, int port, str client_id, int keepalive=60, int timeout_ms=10000, bool secure=false) dict { return mqtt.mqtt_connect(host, port, client_id, keepalive, timeout_ms, secure) }
+
+fn mqtt_publish(dict session, str topic, str payload, int qos=0, bool retain=false) dict { return mqtt.mqtt_publish(session, topic, payload, qos, retain) }
+
+fn mqtt_subscribe(dict session, str topic, int qos=0) dict { return mqtt.mqtt_subscribe(session, topic, qos) }
+
+fn mqtt_ping(dict session) dict { return mqtt.mqtt_ping(session) }
+
+fn mqtt_close(dict session) dict { return mqtt.mqtt_close(session) }
+
+fn smtp_parse_reply(str raw) dict { return smtp.smtp_parse_reply(raw) }
+
+fn smtp_connect(str host, int port=25, int timeout_ms=10000) dict { return smtp.smtp_connect(host, port, timeout_ms) }
+
+fn smtp_command(dict session, str command) dict { return smtp.smtp_command(session, command) }
+
+fn smtp_starttls(dict session) dict { return smtp.smtp_starttls(session) }
+
+fn smtp_auth_plain(dict session, str user, str password) dict { return smtp.smtp_auth_plain(session, user, password) }
+
+fn smtp_auth_login(dict session, str user, str password) dict { return smtp.smtp_auth_login(session, user, password) }
+
+fn smtp_send_mail(dict session, str from, str recipient, str body) dict { return smtp.smtp_send_mail(session, from, recipient, body) }
+
+fn smtp_quit(dict session) dict { return smtp.smtp_quit(session) }
+
+fn smtp_close(dict session) dict { return smtp.smtp_close(session) }
+
+fn imap_parse_line(str line) dict { return imap.imap_parse_line(line) }
+
+fn imap_connect(str host, int port=143, int timeout_ms=10000) dict { return imap.imap_connect(host, port, timeout_ms) }
+
+fn imap_starttls(dict session) dict { return imap.imap_starttls(session) }
+
+fn imap_command(dict session, str command, int max_lines=4096) dict { return imap.imap_command(session, command, max_lines) }
+
+fn imap_login(dict session, str user, str password) dict { return imap.imap_login(session, user, password) }
+
+fn imap_select(dict session, str mailbox="INBOX") dict { return imap.imap_select(session, mailbox) }
+
+fn imap_fetch(dict session, str sequence="1:*", str items="(BODY.PEEK[])") dict { return imap.imap_fetch(session, sequence, items) }
+
+fn imap_store(dict session, str sequence, str flags) dict { return imap.imap_store(session, sequence, flags) }
+
+fn imap_close(dict session) dict { return imap.imap_close(session) }
+
+fn pop3_parse_status(str line) dict { return pop3.pop3_parse_status(line) }
+
+fn pop3_connect(str host, int port=110, int timeout_ms=10000) dict { return pop3.pop3_connect(host, port, timeout_ms) }
+
+fn pop3_command(dict session, str command) dict { return pop3.pop3_command(session, command) }
+
+fn pop3_starttls(dict session) dict { return pop3.pop3_starttls(session) }
+
+fn pop3_login(dict session, str user, str password) dict { return pop3.pop3_login(session, user, password) }
+
+fn pop3_stat(dict session) dict { return pop3.pop3_stat(session) }
+
+fn pop3_retr(dict session, int message_id, int max_bytes=16777216) dict { return pop3.pop3_retr(session, message_id, max_bytes) }
+
+fn pop3_dele(dict session, int message_id) dict { return pop3.pop3_dele(session, message_id) }
+
+fn pop3_quit(dict session) dict { return pop3.pop3_quit(session) }
+
+fn pop3_close(dict session) dict { return pop3.pop3_close(session) }
+
+fn dict_parse_reply(str raw) dict { return dictproto.dict_parse_reply(raw) }
+
+fn dict_connect(str host, int port=2628, int timeout_ms=10000) dict { return dictproto.dict_connect(host, port, timeout_ms) }
+
+fn dict_define(dict session, str word, str database="*") dict { return dictproto.dict_define(session, word, database) }
+
+fn dict_match(dict session, str word, str database="*", str strategy="exact") dict { return dictproto.dict_match(session, word, database, strategy) }
+
+fn dict_close(dict session) dict { return dictproto.dict_close(session) }
+
+fn ldap_ber_tlv(str data, int pos=0, int end=-1) dict { return ldap.ldap_ber_tlv(data, pos, end) }
+
+fn ldap_parse_message(str data) dict { return ldap.ldap_parse_message(data) }
+
+fn ldap_parse_result(dict message) dict { return ldap.ldap_parse_result(message) }
+
+fn ldap_parse_search_entry(dict message) dict { return ldap.ldap_parse_search_entry(message) }
+
+fn ldap_bind_request(int message_id, str dn, str password) str { return ldap.ldap_bind_request(message_id, dn, password) }
+
+fn ldap_filter_encode(str filter) str { return ldap.ldap_filter_encode(filter) }
+
+fn ldap_search_request(int message_id, str base, int scope, str attribute, str value, list attributes=[]) str { return ldap.ldap_search_request(message_id, base, scope, attribute, value, attributes) }
+
+fn ldap_search_filter_request(int message_id, str base, int scope, str filter, list attributes=[]) str { return ldap.ldap_search_filter_request(message_id, base, scope, filter, attributes) }
+
+fn ldap_connect(str host, int port=389, int timeout_ms=10000) dict { return ldap.ldap_connect(host, port, timeout_ms) }
+
+fn ldap_bind(dict session, str dn, str password) dict { return ldap.ldap_bind(session, dn, password) }
+
+fn ldap_search(dict session, str base, str attribute, str value, list attributes=[], int scope=2) dict { return ldap.ldap_search(session, base, attribute, value, attributes, scope) }
+
+fn ldap_search_filter(dict session, str base, str filter, list attributes=[], int scope=2) dict { return ldap.ldap_search_filter(session, base, filter, attributes, scope) }
+
+fn ldap_starttls(dict session) dict { return ldap.ldap_starttls(session) }
+
+fn ldap_close(dict session) dict { return ldap.ldap_close(session) }
+
+fn ws_accept_value(str key) str { return ws.ws_accept_value(key) }
+
+fn ws_new_key() str { return ws.ws_new_key() }
+
+fn ws_upgrade_request(str host, str path, str key) str { return ws.ws_upgrade_request(host, path, key) }
+
+fn ws_verify_upgrade(str response, str key) dict { return ws.ws_verify_upgrade(response, key) }
+
+fn ws_parse_frame(str input, bool from_server=true, int max_frame=16777216) dict { return ws.ws_parse_frame(input, from_server, max_frame) }
+
+fn ws_encode_frame(int opcode, str payload, bool mask=true, list mask_key=[]) str { return ws.ws_encode_frame(opcode, payload, mask, mask_key) }
+
+fn ws_new_decoder(int max_message=16777216) dict { return ws.ws_new_decoder(max_message) }
+
+fn ws_accept_frame(dict state, dict frame) dict { return ws.ws_accept_frame(state, frame) }
+
+fn ws_client_connect(str host, str path="/", int port=80, int timeout_ms=10000, bool secure=false) dict { return ws.ws_client_connect(host, path, port, timeout_ms, secure) }
+
+fn ws_write_message(dict session, str payload, int opcode=1) dict { return ws.ws_write_message(session, payload, opcode) }
+
+fn ws_read_frame(dict session, int max_frame=16777216) dict { return ws.ws_read_frame(session, max_frame) }
+
+fn ws_ping(dict session, str payload="") dict { return ws.ws_ping(session, payload) }
+
+fn ws_pong(dict session, str payload="") dict { return ws.ws_pong(session, payload) }
+
+fn ws_close(dict session) dict { return ws.ws_close(session) }
+
+fn quic_varint_decode(str data, int pos=0) dict { return quic.quic_varint_decode(data, pos) }
+
+fn quic_varint_encode(int value) str { return quic.quic_varint_encode(value) }
+
+fn quic_varint_decode_bytes(list data, int pos=0) dict {
+   return quic.quic_varint_decode_bytes(data, pos)
+}
+
+fn quic_varint_encode_bytes(int value) list<int> {
+   return quic.quic_varint_encode_bytes(value)
+}
+
+fn quic_parse_header(str packet) dict { return quic.quic_parse_header(packet) }
+
+fn quic_parse_long_header(list packet) dict { return quic.quic_parse_long_header(packet) }
+
+fn quic_retry_integrity_tag(list original_dcid, list retry_without_tag) list<int> {
+   return quic.quic_retry_integrity_tag(original_dcid, retry_without_tag)
+}
+
+fn quic_retry_validate(list original_dcid, list packet) dict {
+   return quic.quic_retry_validate(original_dcid, packet)
+}
+
+fn quic_retry_packet(list destination_cid, list source_cid, list token, list original_dcid) list<int> {
+   return quic.quic_retry_packet(destination_cid, source_cid, token, original_dcid)
+}
+
+fn quic_retry_token_issue(list secret, str peer_ip, int peer_port, list original_dcid,
+   int now_seconds,list retry_source_cid=[]) list<int> {
+   return quic.quic_retry_token_issue(secret, peer_ip, peer_port, original_dcid,
+      now_seconds,retry_source_cid)
+}
+
+fn quic_retry_token_validate(list secret, list token, str peer_ip, int peer_port,
+   int now_seconds, int max_age_seconds=30) dict {
+   return quic.quic_retry_token_validate(secret, token, peer_ip, peer_port, now_seconds, max_age_seconds)
+}
+
+fn quic_server_initial_gate(list secret,str peer_ip,int peer_port,list retry_scid,
+   list packet,int now_seconds,int max_age_seconds=30) dict {
+   return quic.quic_server_initial_gate(secret,peer_ip,peer_port,retry_scid,
+      packet,now_seconds,max_age_seconds)
+}
+
+fn quic_transport_parameters_parse(list encoded,list original_dcid,
+   list initial_source_cid,list retry_source_cid=[],bool retry_seen=false) dict {
+   return quic.quic_transport_parameters_parse(encoded,original_dcid,
+      initial_source_cid,retry_source_cid,retry_seen)
+}
+
+fn quic_tls_client_state_new(str host, list destination_cid, list source_cid) dict {
+   return quic.quic_tls_client_state_new(host, destination_cid, source_cid)
+}
+
+fn quic_tls_accept_server_initial(dict state, list datagram) dict {
+   return quic.quic_tls_accept_server_initial(state, datagram)
+}
+
+fn quic_tls_accept_retry(dict state, list packet) dict {
+   return quic.quic_tls_accept_retry(state, packet)
+}
+
+fn quic_tls_accept_server_hello(dict state, list message) dict {
+   return quic.quic_tls_accept_server_hello(state, message)
+}
+
+fn quic_tls_accept_handshake_message(dict state, list message, list roots=[], str host="") dict {
+   return quic.quic_tls_accept_handshake_message(state, message, roots, host)
+}
+
+fn quic_tls_accept_handshake_packet(dict state, list datagram, list roots=[], str host="") dict {
+   return quic.quic_tls_accept_handshake_packet(state, datagram, roots, host)
+}
+
+fn quic_tls_client_finished_packet(dict state) dict {
+   return quic.quic_tls_client_finished_packet(state)
+}
+
+fn quic_tls_udp_handshake(int fd, str ip, int port, str host, list destination_cid,
+   list source_cid, list roots=[], int timeout_ms=10000) dict {
+   return quic.quic_tls_udp_handshake(fd, ip, port, host, destination_cid,
+      source_cid, roots, timeout_ms)
+}
+
+fn quic_initial_keys(list destination_cid, bool server=false) dict {
+   return quic.quic_initial_keys(destination_cid, server)
+}
+
+fn quic_protect_initial(list destination_cid, list source_cid, int packet_number,
+   list plaintext, list token=[], bool server=false) dict {
+   return quic.quic_protect_initial(destination_cid, source_cid, packet_number,
+      plaintext, token, server)
+}
+
+fn quic_unprotect_initial(list destination_cid, list packet, bool server=false) dict {
+   return quic.quic_unprotect_initial(destination_cid, packet, server)
+}
+
+fn quic_derive_packet_keys(int suite, list traffic_secret) dict {
+   return quic.quic_derive_packet_keys(suite, traffic_secret)
+}
+
+fn quic_protect_packet(list key, list iv, list hp, list header, int packet_number,
+   int packet_number_length, list plaintext,
+   bool long_header=true, int suite=4865) dict {
+   return quic.quic_protect_packet(key, iv, hp, header, packet_number,
+      packet_number_length, plaintext, long_header, suite)
+}
+
+fn quic_unprotect_packet(list key, list iv, list hp, list packet, int pn_offset,
+   bool long_header=true, int suite=4865, int largest_received=-1) dict {
+   return quic.quic_unprotect_packet(key, iv, hp, packet, pn_offset, long_header,
+      suite, largest_received)
+}
+
+fn quic_crypto_frame_encode(int offset, list data) list<int> {
+   return quic.quic_crypto_frame_encode(offset, data)
+}
+
+fn quic_datagram_split(list datagram, int max_packets=16) dict {
+   return quic.quic_datagram_split(datagram, max_packets)
+}
+
+fn quic_crypto_frame_parse(list payload, int pos=0) dict {
+   return quic.quic_crypto_frame_parse(payload, pos)
+}
+
+fn quic_client_initial(str host, list destination_cid, list source_cid, int packet_number=0) dict {
+   return quic.quic_client_initial(host, destination_cid, source_cid, packet_number)
+}
+
+fn quic_udp_initial_exchange(int fd, str ip, int port, str host, list destination_cid,
+   list source_cid, int timeout_ms=3000) dict {
+   return quic.quic_udp_initial_exchange(fd, ip, port, host, destination_cid, source_cid, timeout_ms)
+}
+
+fn quic_stream_frame_encode(int stream_id, int offset, list data, bool fin=false) list<int> {
+   return quic.quic_stream_frame_encode(stream_id, offset, data, fin)
+}
+
+fn quic_stream_frame_parse(list payload, int pos=0) dict {
+   return quic.quic_stream_frame_parse(payload, pos)
+}
+
+fn quic_ack_encode(int largest, int delay, int first_range, list ranges=[]) list<int> {
+   return quic.quic_ack_encode(largest, delay, first_range, ranges)
+}
+
+fn quic_ack_parse(list frame) dict { return quic.quic_ack_parse(frame) }
+
+fn quic_recovery_new(int pto_ms=1000) dict { return quic.quic_recovery_new(pto_ms) }
+
+fn quic_recovery_track(dict recovery, int pn, list payload, int sent_at) dict {
+   return quic.quic_recovery_track(recovery, pn, payload, sent_at)
+}
+
+fn quic_recovery_ack(dict recovery, list acked_packet_numbers, int ack_delay_ms=0) dict {
+   return quic.quic_recovery_ack(recovery, acked_packet_numbers, ack_delay_ms)
+}
+
+fn quic_recovery_expired(dict recovery, int now_ms) dict {
+   return quic.quic_recovery_expired(recovery, now_ms)
+}
+
+fn quic_stream_store(dict connection, int stream_id, list bytes) dict {
+   return quic.quic_stream_store(connection, stream_id, bytes)
+}
+
+fn quic_stream_read(dict connection, int stream_id, int max_bytes=65536) dict {
+   return quic.quic_stream_read(connection, stream_id, max_bytes)
+}
+
+fn qpack_static_entry(int index) dict { return qpackmod.qpack_static_entry(index) }
+
+fn qpack_huffman_encode(str value) list<int> { return qpackmod.qpack_huffman_encode(value) }
+
+fn qpack_huffman_decode(list input, int max_output=65536) dict {
+   return qpackmod.qpack_huffman_decode(input, max_output)
+}
+
+fn qpack_string_encode(str value, bool use_huffman=true) list<int> {
+   return qpackmod.qpack_string_encode(value, use_huffman)
+}
+
+fn qpack_string_decode(list input, int pos=0, int max_output=65536) dict {
+   return qpackmod.qpack_string_decode(input, pos, max_output)
+}
+
+fn qpack_state_new(int max_capacity=0) dict { return qpackmod.qpack_state_new(max_capacity) }
+
+fn qpack_set_capacity(dict state, int capacity) dict {
+   return qpackmod.qpack_set_capacity(state, capacity)
+}
+
+fn qpack_insert_literal(dict state, str name, str value) dict {
+   return qpackmod.qpack_insert_literal(state, name, value)
+}
+
+fn qpack_encode_field_section(dict state, int stream_id, list fields) dict {
+   return qpackmod.qpack_encode_field_section(state, stream_id, fields)
+}
+
+fn qpack_decode_field_section(dict state, int stream_id, list block, int max_fields=256) dict {
+   return qpackmod.qpack_decode_field_section(state, stream_id, block, max_fields)
+}
+
+fn qpack_apply_encoder_stream(dict state, list instructions) dict {
+   return qpackmod.qpack_apply_encoder_stream(state, instructions)
+}
+
+fn qpack_apply_decoder_stream(dict state, list instructions) dict {
+   return qpackmod.qpack_apply_decoder_stream(state, instructions)
+}
+
+fn qpack_drain_encoder_stream(dict state) dict {
+   return qpackmod.qpack_drain_encoder_stream(state)
+}
+
+fn qpack_drain_decoder_stream(dict state) dict {
+   return qpackmod.qpack_drain_decoder_stream(state)
+}
+
+fn h3_parse_frame(str stream, int pos=0, int max_frame=16777216) dict { return quic.h3_parse_frame(stream, pos, max_frame) }
+
+fn h3_encode_frame(int typ, str payload) str { return quic.h3_encode_frame(typ, payload) }
+
+fn h3_settings_encode(int qpack_capacity=0, int max_field_section=65536, int blocked_streams=0) str { return h3.h3_settings_encode(qpack_capacity, max_field_section, blocked_streams) }
+
+fn h3_settings_parse(str payload) dict { return h3.h3_settings_parse(payload) }
+
+fn h3_qpack_encode_headers(str method, str scheme, str authority, str path, list headers=[]) str { return h3.h3_qpack_encode_headers(method, scheme, authority, path, headers) }
+
+fn h3_qpack_decode_headers(str block) dict { return h3.h3_qpack_decode_headers(block) }
+
+fn h3_encode_request(str method, str authority, str path, str body="", list headers=[]) str { return h3.h3_encode_request(method, authority, path, body, headers) }
+
+fn h3_response_new(int max_body=67108864) dict { return h3.h3_response_new(max_body) }
+
+fn h3_response_feed(dict state, str data, bool fin=false) dict {
+   return h3.h3_response_feed(state, data, fin)
+}
+
+fn h3_encode_request_qpack(dict qpack_state, int stream_id, str method, str authority,
+   str path, str body="", list headers=[], bool include_encoder_stream_type=true) dict {
+   return h3.h3_encode_request_qpack(qpack_state, stream_id, method, authority, path,
+      body, headers, include_encoder_stream_type)
+}
+
+fn h3_response_feed_qpack(dict state, str data, bool fin, dict qpack_state, int stream_id) dict {
+   return h3.h3_response_feed_qpack(state, data, fin, qpack_state, stream_id)
+}
+
+fn h3_qpack_encoder_stream(list instructions, bool include_stream_type=true) list<int> {
+   return h3.h3_qpack_encoder_stream(instructions, include_stream_type)
+}
+
+fn h3_qpack_decoder_stream(list instructions, bool include_stream_type=true) list<int> {
+   return h3.h3_qpack_decoder_stream(instructions, include_stream_type)
+}
+
+fn _net_h3_bytes(str value) list<int> {
+   mut out=list(value.len)
+   __list_set_len(out,value.len)
+   mut i=0
+   while i<value.len { out[i]=load8(value,i)&255 i+=1 }
+   out
+}
+
+fn _net_quic_app_stream_packets(dict tls_state,dict keys,int stream_id,
+   list data,bool fin,int first_packet_number) dict {
+   def dcid=tls_state.get("server_cid",[])
+   def suite=int(tls_state.get("suite",0))
+   if dcid.len>20||stream_id<0||stream_id>4611686018427387903||
+   first_packet_number<0||first_packet_number>65535 { return {"ok":false,"error":NET_EINVAL} }
+   mut packets=[]
+   mut offset=0
+   mut pn=first_packet_number
+   while offset<data.len {
+      if pn>65535||packets.len>=4096 { return {"ok":false,"error":NET_EOVERFLOW} }
+      mut count=data.len-offset
+      if count>900 { count=900 }
+      mut chunk=[]
+      mut i=0
+      while i<count { chunk=chunk.append(int(data[offset+i])&255) i+=1 }
+      def final_chunk=offset+count==data.len
+      def frame=quic.quic_stream_frame_encode(stream_id,offset,chunk,fin&&final_chunk)
+      mut header=[0x40]
+      header=_net_append_ints(header,dcid)
+      def protected=quic.quic_protect_packet(keys.get("key",[]),keys.get("iv",[]),
+         keys.get("hp",[]),header,pn,2,frame,false,suite)
+      if !protected.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"packets":packets} }
+      packets=packets.append(protected.get("packet",[]))
+      pn+=1
+      offset+=count
+   }
+   {"ok":true,"packets":packets,"next_packet_number":pn}
+}
+
+fn _net_append_ints(list<int> left,list<int> right) list<int> {
+   mut out=left
+   mut i=0
+   while i<right.len { out=out.append(int(right[i])&255) i+=1 }
+   out
+}
+
+fn quic_h3_accept_server_settings(dict tls_state,list stream_data,int stream_id=3) dict {
+   "Validate the peer's HTTP/3 control stream and record QPACK encoder limits for later requests."
+   if to_str(tls_state.get("stage",""))!="connected"||to_str(tls_state.get("alpn",""))!="h3"||
+   stream_id!=3||stream_data.len>65536 { return {"ok":false,"error":NET_EINVAL,"tls_state":tls_state} }
+   def stream_type=quic.quic_varint_decode_bytes(stream_data,0)
+   if !stream_type.get("ok",false)||int(stream_type.get("value",-1))!=0 {
+      return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state}
+   }
+   def frame_type=quic.quic_varint_decode_bytes(stream_data,int(stream_type.get("next",0)))
+   if !frame_type.get("ok",false)||int(frame_type.get("value",-1))!=4 {
+      return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state}
+   }
+   def frame_length=quic.quic_varint_decode_bytes(stream_data,int(frame_type.get("next",0)))
+   if !frame_length.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state} }
+   def start=int(frame_length.get("next",0))
+   def size=int(frame_length.get("value",-1))
+   if size<0||start+size>stream_data.len { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state} }
+   mut payload=[]
+   mut i=start
+   while i<start+size { payload=payload.append(int(stream_data[i])&255) i+=1 }
+   def parsed=h3.h3_settings_parse(bytes_to_str(payload))
+   if !parsed.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state} }
+   def settings=parsed.get("settings",dict())
+   def capacity=int(settings.get("1",0))
+   def blocked=int(settings.get("7",0))
+   if capacity<0||capacity>1073741823||blocked<0||blocked>1073741823 {
+      return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state}
+   }
+   tls_state["peer_qpack_capacity"]=capacity
+   tls_state["peer_qpack_blocked_streams"]=blocked
+   tls_state["peer_settings_seen"]=true
+   {"ok":true,"error":NET_OK,"tls_state":tls_state,"settings":settings,
+      "peer_qpack_capacity":capacity,"peer_qpack_blocked_streams":blocked}
+}
+
+fn quic_h3_request_packets(dict tls_state,dict qpack_state,int stream_id,str method,
+   str authority,str path,str body="",list headers=[]) dict {
+   "Encode client SETTINGS, QPACK encoder instructions, and an HTTP/3 request into 1-RTT QUIC packets."
+   if to_str(tls_state.get("stage",""))!="connected"||to_str(tls_state.get("alpn",""))!="h3"||
+   stream_id<0||(stream_id&3)!=0 { return {"ok":false,"error":NET_EINVAL,"tls_state":tls_state,"qpack_state":qpack_state} }
+   def app=tls_state.get("application_keys",dict())
+   def secret=app.get("client_app_secret",[])
+   if secret.len==0 { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state,"qpack_state":qpack_state} }
+   def peer_qpack_capacity=int(tls_state.get("peer_qpack_capacity",0))
+   def encoder_capacity=int(qpack_state.get("capacity",0))
+   if peer_qpack_capacity<0||encoder_capacity<0||encoder_capacity>peer_qpack_capacity {
+      return {"ok":false,"error":NET_EPROTO,"reason":"qpack_capacity_not_negotiated",
+         "tls_state":tls_state,"qpack_state":qpack_state}
+   }
+   def suite=int(tls_state.get("suite",0))
+   def keys=quic.quic_derive_packet_keys(suite,secret)
+   if !keys.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state,"qpack_state":qpack_state} }
+   def include_encoder=!tls_state.get("qpack_encoder_started",false)
+   def encoded=h3.h3_encode_request_qpack(qpack_state,stream_id,method,authority,path,
+      body,headers,include_encoder)
+   if !encoded.get("ok",false) { return {"ok":false,"error":encoded.get("error",NET_EPROTO),"tls_state":tls_state,"qpack_state":qpack_state} }
+   mut packets=[]
+   mut pn=int(tls_state.get("application_packet_number",0))
+   if !tls_state.get("h3_control_sent",false) {
+      def local_capacity=int(tls_state.get("local_qpack_capacity",0))
+      def local_blocked=int(tls_state.get("local_qpack_blocked_streams",0))
+      def settings=_net_h3_bytes(h3.h3_settings_encode(local_capacity,65536,local_blocked))
+      mut control=[0]
+      control=_net_append_ints(control,settings)
+      def sent_control=_net_quic_app_stream_packets(tls_state,keys,2,control,false,pn)
+      if !sent_control.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state,"qpack_state":qpack_state} }
+      mut control_packets=sent_control.get("packets",[])
+      mut i=0
+      while i<control_packets.len { packets=packets.append(control_packets[i]) i+=1 }
+      pn=int(sent_control.get("next_packet_number",pn))
+      tls_state["h3_control_sent"]=true
+   }
+   def encoder=_net_h3_bytes(to_str(encoded.get("encoder_stream","")))
+   if encoder.len>0 {
+      def sent_encoder=_net_quic_app_stream_packets(tls_state,keys,6,encoder,false,pn)
+      if !sent_encoder.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state,"qpack_state":encoded.get("state",qpack_state)} }
+      mut encoder_packets=sent_encoder.get("packets",[])
+      mut i=0
+      while i<encoder_packets.len { packets=packets.append(encoder_packets[i]) i+=1 }
+      pn=int(sent_encoder.get("next_packet_number",pn))
+      tls_state["qpack_encoder_started"]=true
+   }
+   def request=_net_h3_bytes(to_str(encoded.get("request","")))
+   def sent_request=_net_quic_app_stream_packets(tls_state,keys,stream_id,request,true,pn)
+   if !sent_request.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"tls_state":tls_state,"qpack_state":encoded.get("state",qpack_state)} }
+   mut request_packets=sent_request.get("packets",[])
+   mut i=0
+   while i<request_packets.len { packets=packets.append(request_packets[i]) i+=1 }
+   tls_state["application_packet_number"]=sent_request.get("next_packet_number",pn)
+   {"ok":true,"packets":packets,"tls_state":tls_state,
+      "qpack_state":encoded.get("state",qpack_state),"stream_id":stream_id}
+}
+
+fn ssh_parse_identification(str line) dict { return ssh.ssh_parse_identification(line) }
+
+fn ssh_parse_packet(str packet, int block_size=8) dict { return ssh.ssh_parse_packet(packet, block_size) }
+
+fn ssh_parse_kexinit(str payload) dict { return ssh.ssh_parse_kexinit(payload) }
+
+fn ssh_mpint(list little_endian) list<int> { return ssh.ssh_mpint(little_endian) }
+
+fn ssh_curve25519_shared(list private_key, list peer_public) list<int> { return ssh.ssh_curve25519_shared(private_key, peer_public) }
+
+fn ssh_curve25519_exchange_hash(str client_version, str server_version, list client_kexinit, list server_kexinit, str server_host_key, list client_ephemeral, list server_ephemeral, list shared_secret) list<int> { return ssh.ssh_curve25519_exchange_hash(client_version, server_version, client_kexinit, server_kexinit, server_host_key, client_ephemeral, server_ephemeral, shared_secret) }
+
+fn ssh_kdf_sha256(list k_mpint, list exchange_hash, list session_id, int letter, int out_len) list<int> { return ssh.ssh_kdf_sha256(k_mpint, exchange_hash, session_id, letter, out_len) }
+
+fn ssh_gcm_encrypt_packet(list key, list iv, int sequence, list payload) list<int> { return ssh.ssh_gcm_encrypt_packet(key, iv, sequence, payload) }
+
+fn ssh_gcm_decrypt_packet(list key, list iv, int sequence, list packet) dict { return ssh.ssh_gcm_decrypt_packet(key, iv, sequence, packet) }
+
+fn ssh_ed25519_fingerprint(str host_key_blob) str { return ssh.ssh_ed25519_fingerprint(host_key_blob) }
+
+fn ssh_verify_ed25519_host_signature(str host_key_blob, str signature_blob, list message) bool { return ssh.ssh_verify_ed25519_host_signature(host_key_blob, signature_blob, message) }
+
+fn ssh_verify_ed25519_host_pin(str host_key_blob, str expected_fingerprint) bool { return ssh.ssh_verify_ed25519_host_pin(host_key_blob, expected_fingerprint) }
+
+fn ssh_connect(str host, str user, str password, str expected_fingerprint, int port=22, int timeout_ms=10000) dict { return ssh.ssh_connect(host, user, password, expected_fingerprint, port, timeout_ms) }
+
+fn ssh_handshake(str host, str expected_fingerprint, int port=22, int timeout_ms=10000) dict { return ssh.ssh_handshake(host, expected_fingerprint, port, timeout_ms) }
+
+fn ssh_send(dict session, list payload) dict { return ssh.ssh_send(session, payload) }
+
+fn ssh_receive(dict session) dict { return ssh.ssh_receive(session) }
+
+fn ssh_close(dict session) dict { return ssh.ssh_close(session) }
+
+fn ssh_channel_open_session(dict session, int channel_id=0, int window=2097152, int max_packet=32768) dict { return ssh.ssh_channel_open_session(session, channel_id, window, max_packet) }
+
+fn ssh_channel_request(dict session, str request, bool want_reply=true, list request_data=[]) dict { return ssh.ssh_channel_request(session, request, want_reply, request_data) }
+
+fn ssh_channel_write(dict session, list data) dict { return ssh.ssh_channel_write(session, data) }
+
+fn ssh_channel_read(dict session, int max_bytes=32768) dict { return ssh.ssh_channel_read(session, max_bytes) }
+
+fn ssh_channel_close(dict session) dict { return ssh.ssh_channel_close(session) }
+
+fn sftp_parse_packet(str packet) dict { return sftp.sftp_parse_packet(packet) }
+
+fn sftp_init_packet(int version=3) str { return sftp.sftp_init_packet(version) }
+
+fn sftp_request_packet(int typ, int request_id, str body="") str { return sftp.sftp_request_packet(typ, request_id, body) }
+
+fn sftp_open_request(int request_id, str path, int flags=1) str { return sftp.sftp_open_request(request_id, path, flags) }
+
+fn sftp_read_request(int request_id, str handle, int offset, int length) str { return sftp.sftp_read_request(request_id, handle, offset, length) }
+
+fn sftp_write_request(int request_id, str handle, int offset, str data) str { return sftp.sftp_write_request(request_id, handle, offset, data) }
+
+fn sftp_close_request(int request_id, str handle) str { return sftp.sftp_close_request(request_id, handle) }
+
+fn sftp_parse_status(dict packet) dict { return sftp.sftp_parse_status(packet) }
+
+fn sftp_parse_handle(dict packet) dict { return sftp.sftp_parse_handle(packet) }
+
+fn sftp_parse_data(dict packet) dict { return sftp.sftp_parse_data(packet) }
+
+fn sftp_string(str value) str { return sftp.sftp_string(value) }
+
+fn sftp_start(dict session) dict { return sftp.sftp_start(session) }
+
+fn sftp_client_open(dict session, str path, int flags=1) dict { return sftp.sftp_client_open(session, path, flags) }
+
+fn sftp_client_read(dict session, str handle, int offset, int length=32768) dict { return sftp.sftp_client_read(session, handle, offset, length) }
+
+fn sftp_client_write(dict session, str handle, int offset, str data) dict { return sftp.sftp_client_write(session, handle, offset, data) }
+
+fn sftp_client_close(dict session, str handle) dict { return sftp.sftp_client_close(session, handle) }
+
+fn sftp_download_file(dict session, str path, int max_bytes=67108864) dict { return sftp.sftp_download_file(session, path, max_bytes) }
+
+fn sftp_upload_file(dict session, str path, str data) dict { return sftp.sftp_upload_file(session, path, data) }
+
+fn sftp_shutdown(dict session) dict { return sftp.sftp_shutdown(session) }
 
 fn requests_get(str url) { return req.requests_get(url) }
 

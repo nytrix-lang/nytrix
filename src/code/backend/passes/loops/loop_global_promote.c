@@ -320,7 +320,8 @@ static bool lgp_private_heap_addr(const nyr_func_t *f, const int *defs,
   if (def->op != NYIR_CALL || !def->symbol)
     return false;
   if (strcmp(def->symbol, "rt_tbuf_new_raw") == 0 ||
-      strcmp(def->symbol, "rt_tbuf_new_typed_raw") == 0)
+      strcmp(def->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+      strcmp(def->symbol, "rt_tbuf_clone_raw") == 0)
     return true;
   static const char *const fresh[] = {
       "rt_malloc",     "rt_malloc_i64",     "rt_malloc_raw", "rt_malloc_raw_i64",

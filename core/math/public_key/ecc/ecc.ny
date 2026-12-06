@@ -127,12 +127,28 @@ fn ecc_sub(any P, any Q, any a, any p) any {
    ecc_point_add(P, ecc_negate(Q, p), a, p)
 }
 
+fn _ecc_big(any value) bigint {
+   if is_int(value) { return Z(value) }
+   bigint_clone(value)
+}
+
 fn ecc_is_on_curve(any P, any a, any b, any p) bool {
    "Return true when affine point P lies on y^2 = x^3 + ax + b over Fp."
    if P == nil { return true }
-   def x = P[0] def y = P[1]
-   def lhs, rhs = mod_mul(y, y, p), mod_add(mod_add(bigint_pow(Z(x), Z(3)), mod_mul(a, x, p), p), b, p)
-   lhs == rhs
+   def x=_ecc_big(P[0])
+   def y=_ecc_big(P[1])
+   def pp=_ecc_big(p)
+   def xx=bigint_clone(x)
+   def yy=bigint_clone(y)
+   def aa=_ecc_big(a)
+   def bb=_ecc_big(b)
+   def lhs=mod_mul(yy,yy,pp)
+   def x2=mod_mul(xx,xx,pp)
+   def x3=mod_mul(x2,xx,pp)
+   def ax=mod_mul(aa,xx,pp)
+   def x_plus_ax=mod_add(x3,ax,pp)
+   def rhs=mod_add(x_plus_ax,bb,pp)
+   bigint_eq(lhs, rhs)
 }
 
 fn ecc_parameter_recovery(list pts, any p) any {

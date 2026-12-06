@@ -1,0 +1,59 @@
+shape native_emulator_architecture_matrix {
+  family "code/probes/os"
+  generator "regression"
+  features ["emulator", "x86", "aarch64", "riscv32", "riscv32c"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core.os.dis.symbolic as sym
+
+def x16 = sym.unicorn_run([0xb8,0x34,0x12,0x40], dict(),
+   {"arch":"x86","mode":"16","base":0x600000})
+assert(x16.get("ok",false) && int(x16.get("regs",dict()).get("ax",-1)) == 0x1235,
+   "x86 16-bit MOV and INC execute")
+def x32 = sym.unicorn_run([0xb8,42,0,0,0,0x83,0xc0,1],dict(),
+   {"arch":"x86","mode":"32","base":0x610000})
+assert(x32.get("ok",false) && int(x32.get("regs",dict()).get("eax",-1)) == 43,
+   "x86 32-bit MOV and ADD execute")
+def x32_legacy = sym.unicorn_run([0xb8,42,0,0,0,0x40,0x48],dict(),
+   {"arch":"x86","mode":"32","base":0x610100})
+assert(x32_legacy.get("ok",false) && int(x32_legacy.get("regs",dict()).get("eax",-1)) == 42,
+   "x86 32-bit single-byte INC and DEC execute")
+def x32_wrap = sym.unicorn_run([0xb8,255,255,255,255,0x40,0x48],dict(),
+   {"arch":"x86","mode":"32","base":0x610200})
+assert(x32_wrap.get("ok",false) && int(x32_wrap.get("regs",dict()).get("eax",-1)) == 0xffffffff &&
+   x32_wrap.get("state",dict()).get("flags",dict()).get("cf",false) == false,
+   "x86 32-bit INC and DEC wrap without changing carry")
+def x64 = sym.unicorn_run([0xb8,42,0,0,0,0x48,0x83,0xc0,1],dict(),
+   {"arch":"x86_64","mode":"64","base":0x620000})
+assert(x64.get("ok",false) && int(x64.get("regs",dict()).get("rax",-1)) == 43,
+   "x86 64-bit MOV and ADD execute")
+def arm = sym.unicorn_run([0x40,0x05,0x80,0xd2, 0x00,0x04,0x00,0x91],dict(),
+   {"arch":"aarch64","mode":"arm","base":0x630000})
+assert(arm.get("ok",false) && int(arm.get("regs",dict()).get("x0",-1)) == 43,
+   "AArch64 MOVZ and ADD execute")
+def rv32 = sym.unicorn_run([0x13,0x05,0xa0,0x02, 0x13,0x05,0x15,0x00],dict(),
+   {"arch":"riscv32","mode":"riscv32","base":0x640000})
+assert(rv32.get("ok",false) && int(rv32.get("regs",dict()).get("a0",-1)) == 43,
+   "RV32I ADDI executes")
+def rv32c = sym.unicorn_run([0x15,0x45, 0x05,0x05],dict(),
+   {"arch":"riscv32","mode":"riscv32","base":0x650000})
+assert(rv32c.get("ok",false) && int(rv32c.get("regs",dict()).get("a0",-1)) == 6,
+   "RV32C compressed LI and ADDI execute")
+
+def opened = sym.unicorn_open("x86","16")
+def mapped = sym.unicorn_mem_map(opened.get("engine",dict()),0x660000,4096)
+def written = sym.unicorn_mem_write(mapped.get("engine",dict()),0x660000,[0x40])
+def seeded = sym.unicorn_reg_write_u64(written.get("engine",dict()),"ax",0x1234)
+def seeded_ip = sym.unicorn_reg_write_u64(seeded.get("engine",dict()),"ip",0x123456)
+assert(seeded_ip.get("ok",false) &&
+   sym.unicorn_reg_read_u64(seeded_ip.get("engine",dict()),"ip").get("value",-1) == 0x3456,
+   "x86-16 IP register reads and writes truncate to 16 bits")
+def executed = sym.unicorn_emu_start(seeded_ip.get("engine",dict()),0x660000,0x660001)
+def ax = sym.unicorn_reg_read_u64(executed.get("engine",dict()),"ax")
+assert(executed.get("ok",false) && ax.get("value",-1) == 0x1235,
+   "stateful x86-16 initial AX aliases and INC are consistent")
+
+print("native emulator architecture matrix passed")
+NY
+}
