@@ -8,6 +8,7 @@
 #include <nyr/target.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct nyr_tier_plan_impl_t {
   size_t compile_budget;
@@ -57,12 +58,16 @@ bool nyr_write_tier_report_for_module(nyr_backend_module_t *module,
  */
 bool nyr_jit_compile(nyr_backend_module_t *module, const ny_options *opt,
                      const char *stencil_cache_path, bool load_before_parse,
-                     nyr_jit_image_t *image, char *err, size_t err_len);
+                     const char *diag_bytes, size_t diag_len,
+                     uint64_t diag_meta_hash, nyr_jit_image_t *image, char *err,
+                     size_t err_len);
 void nyr_jit_image_free(nyr_jit_image_t *image);
 /* Load an unrelocated native image, resolving symbols in this process. */
 bool nyr_jit_cache_load(const char *path, bool before_parse,
                         const nyr_runtime_services_t *runtime_services,
-                        nyr_jit_image_t *image, char *err, size_t err_len);
+                        uint64_t expected_diag_meta_hash, char **out_diag,
+                        size_t *out_diag_len, nyr_jit_image_t *image, char *err,
+                        size_t err_len);
 bool nyr_oracle_fuzz(const ny_options *opt, int count,
                      const nyr_runtime_services_t *runtime_services, char *err,
                      size_t err_len);

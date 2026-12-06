@@ -1309,22 +1309,24 @@ static bool ny_log_should_emit_locked(const char *fmt) {
   return true;
 }
 
-void ny_print_snippet(const char *src, int line, int col, int len,
-                      const char *color) {
+char *ny_format_snippet(const char *src, int line, int col, int len,
+                        const char *color, size_t *out_len) {
+  if (out_len)
+    *out_len = 0;
   if (!src || line <= 0 || col <= 0)
-    return;
+    return NULL;
   const char *line_start = NULL;
   size_t line_len = 0;
   if (!ny_extract_line(src, line, &line_start, &line_len))
-    return;
+    return NULL;
   if (line_len == 0)
-    return;
+    return NULL;
   size_t caret_col = (size_t)(col - 1);
   if (caret_col > line_len)
     caret_col = line_len;
-  size_t caret_len = len ? len : 1;
+  size_t caret_len = len > 0 ? (size_t)len : 1u;
   if (caret_col + caret_len > line_len)
-    caret_len = line_len > caret_col ? (line_len - caret_col) : 1;
+    caret_len = line_len > caret_col ? (line_len - caret_col) : 1u;
   const size_t max_len = 200;
   size_t start = 0;
   size_t end = line_len;
@@ -1342,7 +1344,7 @@ void ny_print_snippet(const char *src, int line, int col, int len,
   size_t show_len = end - start;
   char *buf = malloc(show_len + 1);
   if (!buf)
-    return;
+    return NULL;
   for (size_t i = 0; i < show_len; i++) {
     char c = line_start[start + i];
     buf[i] = (c == '\t') ? ' ' : c;
@@ -1354,18 +1356,61 @@ void ny_print_snippet(const char *src, int line, int col, int len,
   const char *gray = clr(NY_CLR_GRAY);
   const char *reset = clr(NY_CLR_RESET);
   const char *mark = clr(color);
-  fprintf(stderr, "  %s%*d%s | %s%s%s\n", gray, width, line, reset,
-          prefix ? "..." : "", buf, suffix ? "..." : "");
-  size_t caret_pad = caret_col - start + (prefix ? 3 : 0);
-  fprintf(stderr, "  %s%*s%s | ", gray, width, "", reset);
-  for (size_t i = 0; i < caret_pad; i++)
-    fputc(' ', stderr);
-  fputs(mark, stderr);
-  for (size_t i = 0; i < caret_len; i++)
-    fputc('^', stderr);
-  fputs(reset, stderr);
-  fputc('\n', stderr);
+  size_t caret_pad = caret_col - start + (prefix ? 3u : 0u);
+  size_t gray_len = strlen(gray);
+  size_t reset_len = strlen(reset);
+  size_t mark_len = strlen(mark);
+  size_t out_cap = gray_len * 2u + reset_len * 3u + mark_len +
+                   (size_t)width * 2u + show_len + caret_pad + caret_len + 32u;
+  char *out = malloc(out_cap);
+  if (!out) {
+    free(buf);
+    return NULL;
+  }
+  size_t pos = 0;
+  int n1 = snprintf(out + pos, out_cap - pos, "  %s%*d%s | %s%s%s\n", gray,
+                    width, line, reset, prefix ? "..." : "", buf,
+                    suffix ? "..." : "");
   free(buf);
+  if (n1 < 0 || (size_t)n1 >= out_cap - pos) {
+    free(out);
+    return NULL;
+  }
+  pos += (size_t)n1;
+  int n2 = snprintf(out + pos, out_cap - pos, "  %s%*s%s | ", gray, width, "",
+                    reset);
+  if (n2 < 0 || (size_t)n2 >= out_cap - pos) {
+    free(out);
+    return NULL;
+  }
+  pos += (size_t)n2;
+  if (pos + caret_pad + mark_len + caret_len + reset_len + 2u > out_cap) {
+    free(out);
+    return NULL;
+  }
+  memset(out + pos, ' ', caret_pad);
+  pos += caret_pad;
+  memcpy(out + pos, mark, mark_len);
+  pos += mark_len;
+  memset(out + pos, '^', caret_len);
+  pos += caret_len;
+  memcpy(out + pos, reset, reset_len);
+  pos += reset_len;
+  out[pos++] = '\n';
+  out[pos] = '\0';
+  if (out_len)
+    *out_len = pos;
+  return out;
+}
+
+void ny_print_snippet(const char *src, int line, int col, int len,
+                      const char *color) {
+  size_t text_len = 0;
+  char *text = ny_format_snippet(src, line, col, len, color, &text_len);
+  if (!text)
+    return;
+  fwrite(text, 1, text_len, stderr);
+  free(text);
 }
 
 static int g_complexity_enabled = -1;

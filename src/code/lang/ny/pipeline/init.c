@@ -793,19 +793,31 @@ char *ny_pipeline_native_cache_path(const char *source, const ny_options *opt) {
 
 #ifndef _WIN32
 static bool ny_pipeline_run_cached_native(const char *path,
-                                           const ny_options *opt,
-                                           const char *parse_name,
-                                           bool show_progress,
-                                           bool before_parse, int *exit_code) {
+                                          const ny_options *opt,
+                                          const char *parse_name,
+                                          bool show_progress,
+                                          bool before_parse, int *exit_code) {
   nyr_jit_image_t image = {0};
   char err[256] = {0};
+  char *cached_diag = NULL;
+  size_t cached_diag_len = 0;
+  bool replay_diag = before_parse || ny_diag_warning_total_count() == 0;
   ny_tick_t load_start = opt->do_timing ? ny_ticks_now() : 0;
   if (!nyr_jit_cache_load(path, before_parse,
-                          ny_pipeline_runtime_services_get(), &image, err,
+                          ny_pipeline_runtime_services_get(),
+                          ny_pipeline_diag_meta_hash(opt, parse_name),
+                          replay_diag ? &cached_diag : NULL,
+                          replay_diag ? &cached_diag_len : NULL, &image, err,
                           sizeof(err)))
     return false;
   if (show_progress)
     ny_progress_finish();
+  if (cached_diag && cached_diag_len > 0) {
+    ny_progress_stderr_lock();
+    fwrite(cached_diag, 1, cached_diag_len, stderr);
+    ny_progress_stderr_unlock();
+  }
+  free(cached_diag);
   maybe_log_phase_time(opt->do_timing, "Native image load:", load_start);
   if (opt->do_timing)
     fprintf(stderr, "JIT Compile: 0.0000s (cached native image)\n");
@@ -2796,12 +2808,18 @@ int ny_pipeline_run(ny_options *opt) {
     char *stencil_path = ny_pipeline_native_cache_path(source, opt);
     bool cached = stencil_path &&
                   ny_pipeline_run_cached_native(stencil_path, opt, parse_name,
-                                                 show_progress, true,
-                                                 &exit_code);
+                                                show_progress, true,
+                                                &exit_code);
     free(stencil_path);
     if (cached)
       goto exit_success;
   }
+#endif
+  if (opt->native_only) {
+    ny_diag_capture_reset();
+    ny_diag_capture_set(true);
+  }
+#ifndef _WIN32
   if (opt->run_jit && ny_should_use_jit_cache(opt) &&
       ny_jit_native_cache_enabled() && ny_native_cache_targets_host(opt) &&
       !opt->dump_ast && !opt->expand &&
@@ -4865,6 +4883,7 @@ exit_success:
   if (exit_code != 0 && opt && opt->dump_on_error && !debug_bundle_written)
     dump_debug_bundle(opt, user_src, cg.module, "pipeline",
                       "compilation or execution returned a failure status");
+  ny_diag_capture_reset();
   if (exit_code != 0)
     ny_dump_diagnose_failure(opt, user_src, exit_code);
   if (show_progress)
