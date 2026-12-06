@@ -379,6 +379,13 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_print_newline", NYIR_EFFECT_CALL | NYIR_EFFECT_IO},
 };
 
+/* Passes query the same small set of runtime helpers repeatedly. Store names
+ * by value because an instruction's symbol can be freed or replaced. */
+static _Thread_local struct {
+  char name[64];
+  unsigned effects;
+} nyr_runtime_effect_cache[64];
+
 unsigned nyr_call_effect_summary(const nyr_inst_t *inst) {
   if (!inst || inst->op != NYIR_CALL)
     return NYIR_EFFECT_NONE;
@@ -390,13 +397,33 @@ unsigned nyr_call_effect_summary(const nyr_inst_t *inst) {
     return NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION;
   if (strncmp(name, "rt_", 3) != 0)
     return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+  uint32_t hash = UINT32_C(2166136261);
+  size_t len = 3;
+  for (; len < sizeof(nyr_runtime_effect_cache[0].name) && name[len]; ++len)
+    hash = (hash ^ (unsigned char)name[len]) * UINT32_C(16777619);
+  size_t slot = hash % (sizeof(nyr_runtime_effect_cache) /
+                        sizeof(nyr_runtime_effect_cache[0]));
+  bool cacheable = len < sizeof(nyr_runtime_effect_cache[slot].name);
+  if (cacheable &&
+      memcmp(nyr_runtime_effect_cache[slot].name, name, len + 1) == 0)
+    return nyr_runtime_effect_cache[slot].effects;
+
+  unsigned effects =
+      NYIR_EFFECT_CALL | NYIR_EFFECT_FFI | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
   char family = name[3];
   for (size_t i = 0;
-       i < sizeof(nyr_runtime_effects) / sizeof(nyr_runtime_effects[0]); ++i)
+       i < sizeof(nyr_runtime_effects) / sizeof(nyr_runtime_effects[0]); ++i) {
     if (family == nyr_runtime_effects[i].name[3] &&
-        strcmp(name, nyr_runtime_effects[i].name) == 0)
-      return nyr_runtime_effects[i].effects;
-  return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+        strcmp(name, nyr_runtime_effects[i].name) == 0) {
+      effects = nyr_runtime_effects[i].effects;
+      break;
+    }
+  }
+  if (cacheable) {
+    memcpy(nyr_runtime_effect_cache[slot].name, name, len + 1);
+    nyr_runtime_effect_cache[slot].effects = effects;
+  }
+  return effects;
 }
 
 unsigned nyr_effective_effects(const nyr_inst_t *inst) {

@@ -920,6 +920,23 @@ int main(void) {
   }
   nyr_func_destroy(&clone);
 
+  char runtime_name[] = "rt_tag";
+  nyr_inst_t runtime_call = nyr_inst_init(NYIR_CALL);
+  runtime_call.symbol = runtime_name;
+  for (int i = 0; i < 3; ++i) {
+    runtime_name[3] = 't';
+    if (nyr_call_effect_summary(&runtime_call) != NYIR_EFFECT_CALL) {
+      fprintf(stderr, "backend lost a known runtime call summary\n");
+      return 1;
+    }
+    runtime_name[3] = 'x';
+    if (!(nyr_call_effect_summary(&runtime_call) &
+          NYIR_EFFECT_UNKNOWN_SIDE_EFFECT)) {
+      fprintf(stderr, "backend reused a summary after a symbol changed\n");
+      return 1;
+    }
+  }
+
   nyr_func_init(&function);
   nyr_inst_t known_effect_call = nyr_inst_init(NYIR_CALL);
   known_effect_call.imm = 0;
