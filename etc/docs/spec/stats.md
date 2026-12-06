@@ -19,8 +19,8 @@ section is not stored here: `./make bench` writes it to
   gaps
 [Latest full benchmark run](#latest-full-benchmark-run)
 [Compile-time baseline](#compile-time-baseline-and-serial-fixes)
-[December 2026 cold and warm compilation measurements](#december-2026-cold-and-warm-compilation-measurements)
-[December 2026 native and C runtime comparison](#december-2026-native-and-c-runtime-comparison)
+[Cold and warm compilation measurements](#cold-and-warm-compilation-measurements)
+[Native and C runtime comparison](#native-and-c-runtime-comparison)
 [Reading the results](#reading-the-results)
 [Measurement log](#measurement-log): investigations, profiles, and rejected
   experiments
@@ -38,7 +38,7 @@ _The latest full benchmark run is inserted here when the documentation site is b
 
 <!-- AUTO_BENCHMARK_RESULTS_END -->
 
-## December 2026 native and C runtime comparison
+## Native and C runtime comparison
 
 The December 6 run used a frozen compiler and standard library on an AMD
 EPYC 7642, with x86-64, `-O3`, the peak profile, warm caches, and one fixture
@@ -202,7 +202,7 @@ self-test `c` (a dict) typed an unrelated loop counter `c`
 (`lang/modules/main-block-locals-stay-local`). Fixing that exposed
 `core/os/ui/window/platform/win32/mod.ny` calling the nonexistent `common.max`.
 
-## December 2026 cold and warm compilation measurements
+## Cold and warm compilation measurements
 
 110 fixtures ran at O3 peak on an AMD EPYC 7642, with one fixture worker, one
 warmup, and three measured runs. Both measured suites passed all 110 checksums
