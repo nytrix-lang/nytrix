@@ -1,0 +1,43 @@
+shape fmt_source_analysis {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "analysis", "security", "c", "ny"]
+  template ny-test-case
+  flags_matrix "--run=native -O0; --run=native -O3; --native-backend=llvm --run=jit -O0; --native-backend=llvm --run=jit -O3"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.compiler.tools.fmt.analysis (analyze_source)
+use core.compiler.tools.fmt.lex (lex_source)
+use core.str (chr)
+for lang in ["ny", "c"] {
+   def r = analyze_source("f(x, [1,2])\n", lang)
+   assert(bool(r["ok"]) && bool(r["complete"]), "clean C/Ny source")
+   assert(!bool(r["coverage"]["types"]) && !bool(r["coverage"]["dataflow"]), "coverage stays explicit")
+   def ws = analyze_source("x  \n", lang)
+   def issue = ws["diagnostics"].get(0)
+   assert(!bool(ws["ok"]) && int(issue["start"]) == 1 && int(issue["end"]) == 3, "trailing space exact span")
+   assert(int(issue["line"]) == 1 && int(issue["column"]) == 2, "trailing space exact location")
+   assert(bool(analyze_source("\"literal  \"\n",lang)["ok"]), "literal whitespace protected")
+   def bidi = analyze_source("x" + chr(8238) + "y",lang)
+   def hidden = bidi["diagnostics"].get(0)
+   assert(to_str(hidden["code"]) == "NYLINT2001" && to_str(hidden["severity"]) == "error", "bidi code rejected")
+   assert(int(hidden["start"]) == 1 && int(hidden["end"]) == 4, "UTF8 byte span")
+   def quoted = analyze_source("\"" + chr(8238) + "\"",lang)
+   assert(to_str(quoted["diagnostics"].get(0)["severity"]) == "warning", "bidi literal visible to reviewer")
+   for source in ["\"a" + chr(0) + "b\"", lang == "c" ? "/*a" + chr(0) + "b*/" : ";;a" + chr(0) + "b"] {
+      def nul = lex_source(source,lang)
+      assert(!bool(nul["ok"]) && to_str(nul["diagnostics"].get(0)["code"]) == "NYLEX0005", "embedded NUL rejected even in protected spans")
+   }
+}
+assert(bool(analyze_source(";; comment  \n")["ok"]), "Ny comment whitespace protected")
+assert(bool(analyze_source("// comment  \n", "c")["ok"]), "C comment whitespace protected")
+def budget = analyze_source("x  \ny  \nz  \n", "ny", 1)
+assert(!bool(budget["ok"]) && !bool(budget["complete"]) && budget["diagnostics"].len == 1, "bounded diagnostics fail closed")
+assert(!bool(analyze_source("#define X 1\n", "c")["complete"]), "preprocessor coverage explicit")
+def nul_budget = analyze_source("\"" + chr(0) + chr(0) + chr(0) + "\"", "ny", 1)
+assert(nul_budget["diagnostics"].len == 1 && !bool(nul_budget["complete"]), "lexical diagnostics obey analysis budget")
+print("FMT_SOURCE_ANALYSIS_OK")
+NY
+}

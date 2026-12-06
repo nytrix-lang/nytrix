@@ -100,6 +100,7 @@ typedef struct {
   int align_macros;
   int legacy_operators;
   int structure;
+  int source_analysis;
   StrVec paths;
 } FmtOpts;
 

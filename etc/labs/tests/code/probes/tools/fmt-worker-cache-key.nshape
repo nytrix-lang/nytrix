@@ -1,0 +1,49 @@
+shape fmt_worker_cache_key {
+  family "probe/tools"
+  generator "embedded"
+  features ["formatter", "native-worker", "result-cache"]
+  requires_tools "cmake"
+  template ny-test-case
+  flags "--run=native -O2"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.str (str_contains)
+
+def runner = env("NYTRIX_TEST_RUNNER_BIN")
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(runner) && is_str(compiler), "CTest supplies fixture runner and compiler")
+def dir = temp_dir() + "/fmt-worker-cache-" + to_str(pid())
+assert(run_capture(["cmake","-E","make_directory",dir],[],nil,false)["code"] == 0, "create isolated cache")
+defer { run_capture(["cmake","-E","rm","-rf",dir],[],nil,false) }
+def worker = dir + "/worker-fingerprint"
+def fixture = dir + "/probe.nshape"
+def source = """shape worker_fingerprint_probe {
+  family "probe/tools"
+  generator "embedded"
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'CHILD'
+use core
+assert(env("NYTRIX_CACHE_PROBE_RESULT") == "pass", "probe must actually execute after artifact change")
+CHILD
+}
+"""
+assert(is_ok(file_write(fixture,source)) && is_ok(file_write(worker,"first_artifact")), "write fixed fixture and first artifact fingerprint")
+fn run_probe(str expected) dict {
+   run_capture(["cmake","-E","env","NYTRIX_CACHE_DIR=" + dir,"NYTRIX_TEST_CACHE=1",
+      "NYTRIX_TEST_COLD=0","NO_COLOR=1","NYTRIX_TOOL_COLOR=never","NYTRIX_TEST_FMT_WORKER_BIN=" + worker,
+      "NYTRIX_CACHE_PROBE_RESULT=" + expected,runner,"--bin",compiler,fixture],[],nil,false)
+}
+def first = run_probe("pass")
+assert(first["code"] == 0 && !str_contains(to_str(first["stdout"]), " cache ") && str_contains(to_str(first["stdout"]), "1 total"), "first invocation executes")
+def hit = run_probe("fail")
+assert(hit["code"] == 0 && str_contains(to_str(hit["stdout"]), " cache "), "unchanged artifact reuses the established cached verdict: " + to_str(hit["stdout"]))
+assert(is_ok(file_write(worker,"other_artifact")), "change only artifact bytes, preserving its size")
+def changed = run_probe("fail")
+assert(changed["code"] != 0 && !str_contains(to_str(changed["stdout"]), " cache "), "artifact content invalidates cached verdict and executes the failing probe")
+print("FMT_WORKER_CACHE_KEY_OK")
+NY
+}

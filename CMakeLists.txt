@@ -2095,6 +2095,11 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
     "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
   )
   nytrix_add_nshape_test(
+    ny-fmt-source-analysis
+    etc/labs/tests/code/probes/tools/fmt-source-analysis.nshape
+    180
+  )
+  nytrix_add_nshape_test(
     ny-fmt-lex-lossless
     etc/labs/tests/code/probes/tools/fmt-lex-lossless.nshape
     120
@@ -2265,6 +2270,61 @@ function(nytrix_add_tool tool_target tool_name)
 endfunction()
 
 nytrix_add_tool(ny-fmt "fmt")
+# Bootstrap the Ny-owned analysis worker once per build. Its source and core
+# dependencies invalidate the artifact; normal formatter runs execute it
+# directly instead of starting the compiler for each batch of source paths.
+# A cross build cannot execute its target compiler on the build host.
+option(NYTRIX_FMT_NATIVE_WORKER "Build the Ny formatter analysis worker" ON)
+if (NYTRIX_FMT_NATIVE_WORKER AND NOT CMAKE_CROSSCOMPILING)
+  if (TARGET ny-full)
+    set(_fmt_bootstrap_compiler ny-full)
+  else()
+    set(_fmt_bootstrap_compiler ny)
+  endif()
+  set(NYTRIX_FMT_STRUCTURE_WORKER
+    "${CMAKE_BINARY_DIR}/ny-fmt-structure${CMAKE_EXECUTABLE_SUFFIX}")
+  set(_fmt_worker_sanitize_args)
+  if (NOT MSVC AND (NYTRIX_USE_ASAN OR
+      CMAKE_C_FLAGS MATCHES "fsanitize=[^ ]*(address|undefined)"))
+    list(APPEND _fmt_worker_sanitize_args
+      "--host-cflags=-fsanitize=address,undefined -fno-omit-frame-pointer"
+      "--host-ldflags=-fsanitize=address,undefined")
+  endif()
+  add_custom_command(
+    OUTPUT "${NYTRIX_FMT_STRUCTURE_WORKER}"
+    COMMAND "$<TARGET_FILE:${_fmt_bootstrap_compiler}>" --run=none -O2
+      ${_fmt_worker_sanitize_args}
+      "--output=${NYTRIX_FMT_STRUCTURE_WORKER}"
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/structure.ny"
+    DEPENDS ${_fmt_bootstrap_compiler} ${STD_SOURCES_LIB}
+      "${NYTRIX_ROOT}/src/cmd/tools/fmt/structure.ny"
+    WORKING_DIRECTORY "${NYTRIX_ROOT}"
+    COMMENT "Compiling Ny formatter analysis worker"
+    VERBATIM
+  )
+  add_custom_target(ny-fmt-structure-worker
+    DEPENDS "${NYTRIX_FMT_STRUCTURE_WORKER}")
+  add_dependencies(ny-fmt ny-fmt-structure-worker)
+  if (BUILD_TESTING AND NYTRIX_USE_LLVM)
+    nytrix_add_nshape_test(
+      ny-fmt-native-worker-cli
+      etc/labs/tests/code/probes/tools/fmt-native-worker-cli.nshape
+      180
+    )
+    set_property(TEST ny-fmt-native-worker-cli APPEND PROPERTY ENVIRONMENT
+      "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
+      "NYTRIX_TEST_FMT_WORKER_BIN=${NYTRIX_FMT_STRUCTURE_WORKER}"
+    )
+    nytrix_add_nshape_test(
+      ny-fmt-worker-cache-key
+      etc/labs/tests/code/probes/tools/fmt-worker-cache-key.nshape
+      180
+    )
+    set_property(TEST ny-fmt-worker-cache-key APPEND PROPERTY ENVIRONMENT
+      "NYTRIX_TEST_RUNNER_BIN=$<TARGET_FILE:ny-test>"
+    )
+  endif()
+endif()
 nytrix_add_tool(ny-perf "perf")
 nytrix_add_tool(ny-test "test")
 if (UNIX)

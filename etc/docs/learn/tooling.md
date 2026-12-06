@@ -161,6 +161,14 @@ comments and continued-macro backslashes that are not column-aligned;
 macro alignment pass to C and header files under `src`. See
 [Testing](testing.md).
 
+`ny fmt --analyze-source [--json] PATH...` runs shared C/Ny source safety
+checks implemented in Ny. It diagnoses embedded NUL bytes, hidden Unicode bidi
+controls, delimiter errors, and trailing whitespace outside comments/literals.
+JSON uses `ny-fmt.analysis.v1`, exact byte spans, and explicit coverage fields;
+`types` and `dataflow` remain false. C preprocessing requires a separate compiler
+pass. Findings and incomplete analysis return a failing exit status. The native
+worker is built alongside `ny-fmt`; external analyzer tools are optional oracles.
+
 `ny fmt --structure [--json] PATH...` runs the Ny-owned lexical and delimiter
 analysis in `core/compiler/tools/fmt/`. It reports byte spans, one-based byte
 columns, expected and actual delimiters, and recovery hints. JSON output is
