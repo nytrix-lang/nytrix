@@ -143,6 +143,7 @@ static void slp_journal_commit(slp_journal_t *j, const nyr_func_t *f) {
 typedef struct {
   bool ok;
   int root;
+  int root2;
   int64_t offset;
 } addr_form_t;
 
@@ -215,11 +216,11 @@ static addr_form_t slp_addr(const nyr_func_t *f, const int *defs, int value,
     return bad;
   int di = defs[value];
   if (di < 0 || (size_t)di >= f->len)
-    return (addr_form_t){.ok = true, .root = value, .offset = 0};
+    return (addr_form_t){.ok = true, .root = value, .root2 = -1, .offset = 0};
   const nyr_inst_t *in = &f->data[(size_t)di];
   if (in->op == NYIR_ADDR_LOCAL || in->op == NYIR_ADDR_SYMBOL ||
       in->op == NYIR_ALLOCA)
-    return (addr_form_t){.ok = true, .root = value, .offset = 0};
+    return (addr_form_t){.ok = true, .root = value, .root2 = -1, .offset = 0};
   if (in->op == NYIR_COPY)
     return slp_addr(f, defs, in->a, block_start, depth + 1);
   if (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64) {
@@ -235,8 +236,25 @@ static addr_form_t slp_addr(const nyr_func_t *f, const int *defs, int value,
       }
     } else if (!subtract && nyr_const_i64(f, defs, in->a, &k)) {
       base = in->b;
-    } else {
-      return (addr_form_t){.ok = true, .root = value, .offset = 0};
+    } else if (!subtract) {
+      addr_form_t a = slp_addr(f, defs, in->a, block_start, depth + 1);
+      addr_form_t b = slp_addr(f, defs, in->b, block_start, depth + 1);
+      if (!a.ok || !b.ok || a.root2 >= 0 || b.root2 >= 0)
+        return (addr_form_t){.ok = true, .root = value, .root2 = -1, .offset = 0};
+      if (a.root == b.root) {
+        if ((ny_i128)a.offset + b.offset < INT64_MIN ||
+            (ny_i128)a.offset + b.offset > INT64_MAX)
+          return bad;
+        return (addr_form_t){.ok = true, .root = a.root, .root2 = -1,
+                             .offset = a.offset + b.offset};
+      }
+      if ((ny_i128)a.offset + b.offset < INT64_MIN ||
+          (ny_i128)a.offset + b.offset > INT64_MAX)
+        return bad;
+      int r0 = a.root < b.root ? a.root : b.root;
+      int r1 = a.root < b.root ? b.root : a.root;
+      return (addr_form_t){.ok = true, .root = r0, .root2 = r1,
+                           .offset = a.offset + b.offset};
     }
     addr_form_t a = slp_addr(f, defs, base, block_start, depth + 1);
     if (!a.ok || (ny_i128)a.offset + k < INT64_MIN ||
@@ -245,7 +263,7 @@ static addr_form_t slp_addr(const nyr_func_t *f, const int *defs, int value,
     a.offset += k;
     return a;
   }
-  return (addr_form_t){.ok = true, .root = value, .offset = 0};
+  return (addr_form_t){.ok = true, .root = value, .root2 = -1, .offset = 0};
 }
 
 static bool slp_reduce_quad_disabled(void) {
@@ -296,7 +314,10 @@ static bool slp_contiguous(const nyr_func_t *f, const int *defs, int a0, int a1,
                            size_t block_start) {
   addr_form_t x = slp_addr(f, defs, a0, block_start, 0);
   addr_form_t y = slp_addr(f, defs, a1, block_start, 0);
-  return x.ok && y.ok && slp_same_root(f, defs, x.root, y.root) &&
+  bool same = x.root2 < 0 && y.root2 < 0
+                  ? slp_same_root(f, defs, x.root, y.root)
+                  : x.root == y.root && x.root2 == y.root2;
+  return x.ok && y.ok && same &&
          (ny_i128)y.offset - (ny_i128)x.offset == 8;
 }
 
@@ -305,7 +326,11 @@ static bool slp_contiguous4(const nyr_func_t *f, const int *defs,
   addr_form_t a[4];
   for (size_t lane = 0; lane < 4; ++lane) {
     a[lane] = slp_addr(f, defs, addr[lane], block_start, 0);
-    if (!a[lane].ok || !slp_same_root(f, defs, a[lane].root, a[0].root))
+    bool same = a[lane].root2 < 0 && a[0].root2 < 0
+                    ? slp_same_root(f, defs, a[lane].root, a[0].root)
+                    : a[lane].root == a[0].root &&
+                          a[lane].root2 == a[0].root2;
+    if (!a[lane].ok || !same)
       return false;
   }
   for (size_t lane = 1; lane < 4; ++lane)
@@ -1340,6 +1365,183 @@ static bool slp_try_reduce_quad_i64(nyr_func_t *f, size_t root_pc,
   return true;
 }
 
+enum { SLP_REDUCE16_LANES = 16, SLP_REDUCE16_QUADS = 4 };
+
+typedef struct {
+  int value;
+  size_t user;
+  size_t pc;
+  addr_form_t address;
+} slp_reduce16_leaf_t;
+
+typedef struct {
+  slp_reduce16_leaf_t leaves[SLP_REDUCE16_LANES];
+  size_t leaf_len;
+  size_t adds[SLP_REDUCE16_LANES - 1];
+  size_t add_len;
+} slp_reduce16_tree_t;
+
+static bool slp_reduce16_collect(const nyr_func_t *f,
+                                 const nyr_use_def_t *uses, const int *defs,
+                                 int value, size_t expected, bool root,
+                                 size_t block_start, slp_reduce16_tree_t *tree,
+                                 unsigned depth) {
+  if (!f || !uses || !defs || !tree || depth > 16 || value < 0 ||
+      value >= f->next_value || defs[value] < 0)
+    return false;
+  if (!root && !slp_value_only_used_at(uses, value, expected))
+    return false;
+  size_t pc = (size_t)defs[value];
+  if (pc < block_start || pc >= f->len)
+    return false;
+  const nyr_inst_t *in = &f->data[pc];
+  if (in->scalar_class == NYIR_SCALAR_F64)
+    return false;
+  if (in->op == NYIR_LOAD_I64) {
+    if (tree->leaf_len == SLP_REDUCE16_LANES || in->a < 0 ||
+        (in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
+                      NYIR_INST_F_MEM_I32)) ||
+        (in->effects & NYIR_EFFECT_VOLATILE))
+      return false;
+    tree->leaves[tree->leaf_len++] = (slp_reduce16_leaf_t){
+        .value = value,
+        .user = expected,
+        .pc = pc,
+    };
+    return true;
+  }
+  if (in->op != NYIR_ADD_I64 || in->a < 0 || in->b < 0 || in->a == in->b ||
+      tree->add_len == SLP_REDUCE16_LANES - 1)
+    return false;
+  tree->adds[tree->add_len++] = pc;
+  return slp_reduce16_collect(f, uses, defs, in->a, pc, false, block_start,
+                              tree, depth + 1) &&
+         slp_reduce16_collect(f, uses, defs, in->b, pc, false, block_start,
+                              tree, depth + 1);
+}
+
+/*
+ * Pack a 16-load associative add tree as four contiguous AVX2 loads.  This
+ * handles interleaved scalar accumulators after loop unrolling: reassociation
+ * is legal for wrapping i64 addition, and the complete read footprint remains
+ * exactly the sixteen original words.
+ */
+static bool slp_try_reduce16_i64(nyr_func_t *f, size_t root_pc,
+                                 size_t block_start, const int *defs,
+                                 const nyr_use_def_t *uses) {
+  if (!f || !defs || !uses || root_pc < block_start || root_pc >= f->len ||
+      f->data[root_pc].op != NYIR_ADD_I64)
+    return false;
+  nyr_inst_t root_inst = f->data[root_pc];
+  int root_value = root_inst.dst;
+  slp_reduce16_tree_t tree = {0};
+  if (!slp_reduce16_collect(f, uses, defs, f->data[root_pc].dst, SIZE_MAX,
+                            true, block_start, &tree, 0) ||
+      tree.leaf_len != SLP_REDUCE16_LANES ||
+      tree.add_len != SLP_REDUCE16_LANES - 1)
+    return false;
+
+  size_t latest_load = 0;
+  for (size_t i = 0; i < tree.leaf_len; ++i) {
+    slp_reduce16_leaf_t *leaf = &tree.leaves[i];
+    leaf->address = slp_addr(f, defs, f->data[leaf->pc].a, block_start, 0);
+    if (!leaf->address.ok || leaf->address.root2 < 0)
+      return false;
+    if (leaf->pc > latest_load)
+      latest_load = leaf->pc;
+    for (size_t j = 0; j < i; ++j)
+      if (tree.leaves[j].value == leaf->value)
+        return false;
+  }
+  /*
+   * Sort by byte offset and require one exact 16-word contiguous footprint.
+   */
+  for (size_t i = 1; i < tree.leaf_len; ++i) {
+    slp_reduce16_leaf_t item = tree.leaves[i];
+    size_t j = i;
+    while (j > 0 && tree.leaves[j - 1].address.offset > item.address.offset) {
+      tree.leaves[j] = tree.leaves[j - 1];
+      --j;
+    }
+    tree.leaves[j] = item;
+  }
+  for (size_t i = 1; i < tree.leaf_len; ++i) {
+    const addr_form_t *a = &tree.leaves[0].address;
+    const addr_form_t *b = &tree.leaves[i].address;
+    if (a->root != b->root || a->root2 != b->root2 ||
+        (ny_i128)b->offset - (ny_i128)a->offset != (ny_i128)i * 8)
+      return false;
+  }
+
+  size_t add_slots[3], add_len = 0;
+  for (size_t i = 0; i < tree.add_len && add_len < 3; ++i) {
+    size_t pc = tree.adds[i];
+    if (pc > latest_load && pc < root_pc)
+      add_slots[add_len++] = pc;
+  }
+  if (add_len != 3)
+    return false;
+  for (size_t i = 1; i < 3; ++i) {
+    size_t pc = add_slots[i];
+    size_t j = i;
+    while (j > 0 && add_slots[j - 1] > pc) {
+      add_slots[j] = add_slots[j - 1];
+      --j;
+    }
+    add_slots[j] = pc;
+  }
+  int zero = -1;
+  for (int v = 0; v < f->next_value; ++v) {
+    int64_t k = 0;
+    if (nyr_const_i64(f, defs, v, &k) && k == 0) {
+      zero = v;
+      break;
+    }
+  }
+  if (zero < 0)
+    return false;
+
+  int vectors[SLP_REDUCE16_QUADS];
+  for (size_t q = 0; q < SLP_REDUCE16_QUADS; ++q) {
+    int values[4];
+    size_t users[4];
+    for (size_t lane = 0; lane < 4; ++lane) {
+      const slp_reduce16_leaf_t *leaf = &tree.leaves[q * 4 + lane];
+      values[lane] = leaf->value;
+      users[lane] = leaf->user;
+    }
+    if (!slp_pack_quad_load_i64(f, defs, uses, values, users, block_start,
+                                &vectors[q]))
+      return false;
+  }
+
+  int sum01 = f->data[add_slots[0]].dst;
+  int sum23 = f->data[add_slots[1]].dst;
+  int sum = f->data[add_slots[2]].dst;
+  nyr_debug_loc_t debug = f->data[root_pc].debug;
+  for (size_t i = 0; i < tree.add_len; ++i)
+    slp_discard(f, tree.adds[i]);
+  slp_assign(f, add_slots[0],
+             (nyr_inst_t){.op = NYIR_VEC8_ADD_I64, .dst = sum01,
+                          .a = vectors[0], .b = vectors[1], .c = -1,
+                          .d = -1, .e = -1, .f = -1, .debug = debug});
+  slp_assign(f, add_slots[1],
+             (nyr_inst_t){.op = NYIR_VEC8_ADD_I64, .dst = sum23,
+                          .a = vectors[2], .b = vectors[3], .c = -1,
+                          .d = -1, .e = -1, .f = -1, .debug = debug});
+  slp_assign(f, add_slots[2],
+             (nyr_inst_t){.op = NYIR_VEC8_ADD_I64, .dst = sum,
+                          .a = sum01, .b = sum23, .c = -1,
+                          .d = -1, .e = -1, .f = -1, .debug = debug});
+  slp_assign(f, root_pc,
+             (nyr_inst_t){.op = NYIR_VEC8_REDUCE_ADD_I64,
+                          .dst = root_value, .a = zero, .b = sum,
+                          .c = -1, .d = -1, .e = -1, .f = -1,
+                          .scalar_class = root_inst.scalar_class,
+                          .debug = debug});
+  return true;
+}
+
 /*
  * Every transform below starts with two stores in one basic block.
  */
@@ -1516,6 +1718,47 @@ bool nyr_slp_vectorize(nyr_func_t *f) {
               "decision=reject kind=pair block=%zu reason=tree-or-use-legality",
               b);
           slp_journal_rollback(&journal, &work);
+        }
+      }
+      if (!transformed && !slp_reduce_quad_disabled()) {
+        for (size_t i = end; i-- > start && !transformed;) {
+          if (work.data[i].op != NYIR_ADD_I64)
+            continue;
+          slp_journal_begin(&journal, &work);
+          bool red16_ok = slp_try_reduce16_i64(&work, i, start, defs, &uses);
+          if (journal.failed) {
+            slp_journal = NULL;
+            free(journal.items);
+            nyr_use_def_free(&uses);
+            free(defs);
+            nyr_cfg_free(&cfg);
+            nyr_ir_func_free(&work);
+            return false;
+          }
+          if (red16_ok) {
+            char err[256] = {0};
+            if (nyr_ir_verify(&work, err, sizeof(err))) {
+              ny_dbg_heuristic_event(
+                  "SLP", "decision=accept kind=reduce16_i64 block=%zu lanes=16",
+                  b);
+              if (!slp_accept(&journal, &work)) {
+                free(journal.items);
+                nyr_use_def_free(&uses);
+                free(defs);
+                nyr_cfg_free(&cfg);
+                return false;
+              }
+              transformed = true;
+              changed = true;
+            } else {
+              ny_dbg_heuristic_event(
+                  "SLP", "decision=reject kind=reduce16_i64 block=%zu reason=%s",
+                  b, err[0] ? err : "verification");
+              slp_journal_rollback(&journal, &work);
+            }
+          } else {
+            slp_journal_rollback(&journal, &work);
+          }
         }
       }
       if (!transformed && !slp_reduce_quad_disabled()) {

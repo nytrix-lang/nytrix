@@ -11937,6 +11937,33 @@ static bool mach_reduced_mask_zero_tests_only(const nyr_x64_mach_enc_t *e,
 }
 
 /*
+ * AND/OR of comparison masks still has only zero and -1 lanes.  Restrict the
+ * proof to uniquely defined vector values, with each input defined before
+ * its consumer; an arbitrary vector can contain positive and negative lanes
+ * whose sum cancels even though VTEST would observe a nonzero bit.
+ */
+static bool mach_is_comparison_mask(const nyr_x64_mach_enc_t *e,
+                                    const nyr_mach_operand_t *value,
+                                    size_t before, unsigned depth) {
+  const nyr_mach_func_t *m = e->mach;
+  if (!value || value->kind != NYR_MACH_OPERAND_VREG || depth > 4 ||
+      value->as.reg >= m->vreg_len ||
+      mach_v128_type(m, value) != NYR_MACH_TYPE_V256_I64)
+    return false;
+  uint32_t vreg = value->as.reg;
+  if (e->def_count[vreg] != 1 || e->def_inst[vreg] >= before)
+    return false;
+  size_t def_at = e->def_inst[vreg];
+  const nyr_mach_inst_t *def = &m->insts[def_at];
+  if (def->opcode == NYR_MACH_CMP)
+    return true;
+  if (def->opcode != NYR_MACH_AND && def->opcode != NYR_MACH_OR)
+    return false;
+  return mach_is_comparison_mask(e, &def->src0, def_at, depth + 1) &&
+         mach_is_comparison_mask(e, &def->src1, def_at, depth + 1);
+}
+
+/*
  * A sum of four comparison masks is zero exactly when all lanes are zero.
  * If its only consumer tests for zero, emit the equivalent truth value.
  */
@@ -11956,11 +11983,7 @@ static bool mach_can_test_reduced_mask(const nyr_x64_mach_enc_t *e,
   uint32_t sum = reduce->dst.as.reg, mask = reduce->src1.as.reg;
   if (sum >= m->vreg_len || mask >= m->vreg_len ||
       !mach_reduced_mask_zero_tests_only(e, sum) || e->def_count[sum] != 1 ||
-      e->def_count[mask] != 1 || e->def_inst[mask] >= e->cur_inst)
-    return false;
-  const nyr_mach_inst_t *def = &m->insts[e->def_inst[mask]];
-  if (def->opcode != NYR_MACH_CMP ||
-      mach_v128_type(m, &def->dst) != NYR_MACH_TYPE_V256_I64)
+      !mach_is_comparison_mask(e, &reduce->src1, e->cur_inst, 0))
     return false;
   int64_t zero;
   if (!mach_operand_const_i64(e, &reduce->src0, &zero) || zero != 0)

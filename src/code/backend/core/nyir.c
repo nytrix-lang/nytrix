@@ -1223,6 +1223,9 @@ bool nyr_ir_func_clone(const nyr_func_t *src, nyr_func_t *dst) {
   memset(dst, 0, sizeof(*dst));
   dst->next_value = src->next_value;
   dst->has_symbol_calls = src->has_symbol_calls;
+  dst->has_affine_recursive_base = src->has_affine_recursive_base;
+  dst->recursive_base_seed = src->recursive_base_seed;
+  dst->recursive_base_increment = src->recursive_base_increment;
   dst->vectorize_attempted_loops = src->vectorize_attempted_loops;
   dst->vectorize_rejected_loops = src->vectorize_rejected_loops;
   dst->vectorized_loops = src->vectorized_loops;

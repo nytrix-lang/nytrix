@@ -711,6 +711,11 @@ typedef struct {
    * true it may stay true after calls are removed, but it must never miss a
    * symbol-backed call. Lets the inliner skip call-free functions entirely. */
   bool has_symbol_calls;
+  /* Proven closed forms for a pure nested recurrence. This analysis hint
+   * is retained across optimization and omitted from serialized NYIR. */
+  bool has_affine_recursive_base;
+  int64_t recursive_base_seed;
+  int64_t recursive_base_increment;
   /* Optimization diagnostics retained with the function so tier/performance
    * reports can distinguish loops that remained scalar from loops that were
    * successfully widened. These counters are non-semantic and are not part

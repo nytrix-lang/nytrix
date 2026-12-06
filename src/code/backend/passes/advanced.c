@@ -6253,6 +6253,15 @@ static size_t nyr_self_peel_limit(void) {
 }
 
 bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name) {
+  if (f && f->has_affine_recursive_base)
+    return true;
+  if (f && f->has_symbol_calls) {
+    size_t before = f->len;
+    if (!nyr_recursive_affine_base(f, func_name))
+      return false;
+    if (f->len != before)
+      return true;
+  }
   size_t peel_limit = nyr_self_peel_limit();
   bool has_env_limit = getenv("NYTRIX_SELF_PEEL_LIMIT") != NULL;
   if (f && f->untagged_values && !has_env_limit && peel_limit < 80u)
@@ -6566,6 +6575,20 @@ bool nyr_inline_general(nyr_func_t *f) {
       const size_t static_loop_depth =
           loop_depths ? loop_depths[i - (f->len - round_len)]
                       : nyr_inline_static_loop_depth_slow(f, i);
+      if (callee != f && callee->param_count == 2 &&
+          (callee->has_affine_recursive_base || callee->len <= 64) &&
+          nyr_inline_expansion_reserve(&expansions, &expansion_capacity,
+                                       f->len + 7)) {
+        size_t old_len = f->len;
+        size_t inserted = nyr_fold_recursive_affine_call(f, i, callee);
+        if (inserted > 0) {
+          nyr_inline_expansion_splice(expansions, old_len, i, inserted,
+                                      expansion);
+          changed = changed_any = true;
+          i += inserted - 1;
+          continue;
+        }
+      }
       if (!nyr_should_inline_general(f, call, callee, i, &chain, expansion,
                                      static_loop_depth, entry->name))
         continue;

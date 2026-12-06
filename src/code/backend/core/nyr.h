@@ -14,6 +14,9 @@ bool nyr_prune_phis(nyr_func_t *f);
 bool nyr_temp_recycle(nyr_func_t *f);
 bool nyr_promote_private_entry_globals(nyr_func_t *f);
 bool nyr_recursive_add_to_loop(nyr_func_t *f, const char *func_name);
+bool nyr_recursive_affine_base(nyr_func_t *f, const char *func_name);
+size_t nyr_fold_recursive_affine_call(nyr_func_t *caller, size_t at,
+                                      const nyr_func_t *callee);
 const char *nyr_scalar_class_name(nyr_scalar_class_t scalar_class);
 
 int64_t nyr_f64_to_bits(double value);
