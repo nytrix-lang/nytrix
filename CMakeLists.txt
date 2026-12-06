@@ -2099,6 +2099,28 @@ if (BUILD_TESTING AND NYTRIX_USE_LLVM)
     etc/labs/tests/code/probes/tools/fmt-lex-lossless.nshape
     120
   )
+  nytrix_add_nshape_test(
+    ny-fmt-structure-recovery
+    etc/labs/tests/code/probes/tools/fmt-structure-recovery.nshape
+    180
+  )
+  nytrix_add_nshape_test(
+    ny-fmt-structure-cli
+    etc/labs/tests/code/probes/tools/fmt-structure-cli.nshape
+    180
+  )
+  set_property(TEST ny-fmt-structure-cli APPEND PROPERTY ENVIRONMENT
+    "NYTRIX_TEST_FMT_BIN=$<TARGET_FILE:ny-fmt>"
+  )
+  nytrix_add_nshape_test(
+    ny-fmt-structure-fork-transport
+    etc/labs/tests/code/probes/tools/fmt-structure-recovery.nshape
+    180
+  )
+  set_property(TEST ny-fmt-structure-fork-transport APPEND PROPERTY ENVIRONMENT
+    "NYTRIX_FORK_LOWER=1"
+    "NYTRIX_FORK_LOWER_MIN=2"
+  )
   foreach(_fmt_test IN ITEMS
       c-analysis c-unsafe-audit c-battery-audit audit-corpus)
     nytrix_add_nshape_test(

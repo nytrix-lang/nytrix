@@ -215,6 +215,7 @@ static void usage(void) {
   printf("  %s--constants --specialize --metaprog --constfold%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   nyt_subheading("Options");
+  printf("  --structure [--json]  Ny-owned delimiter analysis and recovery\n");
   printf("  %s--json --tidy --optimize --apply --diff --color MODE%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s--limit N --threshold N --root DIR --dirs DIR%s\n",
@@ -589,6 +590,8 @@ static int parse_args_c(int argc, char **argv, FmtOpts *o) {
     if (audit_mode) {
       o->audit = 1;
       fmt_audit_mode_add(o, audit_mode);
+    } else if (strcmp(a, "--structure") == 0) {
+      o->structure = 1;
     } else if (strcmp(a, "--selftest") == 0) {
       o->selftest = 1;
     } else if (strcmp(a, "--analyze") == 0) {
@@ -764,6 +767,13 @@ static int parse_args_c(int argc, char **argv, FmtOpts *o) {
   }
   if (o->legacy_operators && o->route != FMT_ROUTE_MIGRATE_OPERATORS) {
     nyt_err("ny-fmt", "--assume-legacy-operators requires --migrate-operators");
+    return 0;
+  }
+  if (o->structure &&
+      (o->check || o->fix || o->selftest || o->analyze || o->audit ||
+       o->tidy || o->optimize || o->dupes || o->c2ny || o->py2ny ||
+       o->cloc || o->conv || o->align_macros || o->route != FMT_ROUTE_NORMAL)) {
+    nyt_err("ny-fmt", "--structure is read-only and accepts only paths, --json and color options");
     return 0;
   }
   if (o->dupes) {
@@ -3642,6 +3652,77 @@ static int run_align_macros_mode(const FmtOpts *opts) {
   return failed != 0;
 }
 
+/* Process launch only: lexical analysis, recovery and rendering live in Ny. */
+static int fmt_run_ny_structure(const FmtOpts *opts) {
+  StrVec files = {0};
+  const char *defaults[] = {"core", "etc/labs/tests"};
+  const char *const *roots = opts->paths.len
+                                ? (const char *const *)opts->paths.items
+                                : defaults;
+  size_t root_count = opts->paths.len ? opts->paths.len : 2;
+  if (!fmt_collect_via_library(roots, root_count, "ny", &files) ||
+      (opts->paths.len &&
+       !fmt_collect_via_library(roots, root_count, "c", &files))) {
+    nyt_err("ny-fmt", "source collection failed; structural analysis aborted");
+    sv_free(&files);
+    return 2;
+  }
+  const char *dir = ny_get_executable_dir();
+  char compiler[PATH_MAX];
+#ifdef _WIN32
+  const char *name = "ny-full.exe";
+#else
+  const char *name = "ny-full";
+#endif
+  int len = dir ? snprintf(compiler, sizeof(compiler), "%s/%s", dir, name) : -1;
+  struct stat st;
+  if (len >= 0 && (size_t)len < sizeof(compiler) && stat(compiler, &st) != 0) {
+#ifdef _WIN32
+    name = "ny-full_debug.exe";
+#else
+    name = "ny-full_debug";
+#endif
+    len = snprintf(compiler, sizeof(compiler), "%s/%s", dir, name);
+  }
+  if (len < 0 || (size_t)len >= sizeof(compiler) || stat(compiler, &st) != 0) {
+    nyt_err("ny-fmt", "--structure requires the sibling ny-full compiler; "
+                      "build it with ./make bin");
+    sv_free(&files);
+    return 2;
+  }
+  int rc = 0;
+  size_t selected = 0;
+  for (size_t start = 0; start < files.len; start += 32) {
+    const char *args[41];
+    size_t n = 0;
+    args[n++] = compiler;
+    args[n++] = "--run=native";
+    args[n++] = "-O2";
+    args[n++] = "src/cmd/tools/fmt/structure.ny";
+    args[n++] = "--";
+    if (opts->json)
+      args[n++] = "--json";
+    size_t before = n;
+    for (size_t i = start; i < files.len && i < start + 32; ++i) {
+      if (!opts->paths.len && is_expected_error_fixture(files.items[i]))
+        continue;
+      args[n++] = files.items[i];
+      ++selected;
+    }
+    if (n == before)
+      continue;
+    args[n] = NULL;
+    if (ny_exec_spawn(args) != 0)
+      rc = 1;
+  }
+  if (!selected) {
+    nyt_err("ny-fmt", "no source files matched the structural analysis selection");
+    rc = 2;
+  }
+  sv_free(&files);
+  return rc;
+}
+
 int ny_fmt_main(int argc, char **argv) {
   char root[PATH_MAX];
   if (!ensure_repo_root(root, sizeof(root))) {
@@ -3674,6 +3755,11 @@ int ny_fmt_main(int argc, char **argv) {
   if (opts.limit < 0)
     opts.limit = 0;
 
+  if (opts.structure) {
+    int rc = fmt_run_ny_structure(&opts);
+    sv_free(&opts.paths);
+    return rc;
+  }
   if (opts.route == FMT_ROUTE_SELFTEST) {
     sv_free(&opts.paths);
     int rc = cscan_selftest();
