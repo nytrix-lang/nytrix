@@ -90,7 +90,7 @@ fn _t_p256_keypair() dict {
       if raw.len!=32 { return {"ok":false} }
       def scalar=bytes_to_long(raw)
       if !bigint_eq(scalar,Z(0)) && bigint_lt(scalar,n) { private=raw }
-      else { raw=zero_list(raw.len) }
+      else { _=_t_wipe(raw) }
       attempt+=1
    }
    if private.len!=32 { return {"ok":false} }
@@ -98,13 +98,13 @@ fn _t_p256_keypair() dict {
    def point=ecc_scalar_mult(scalar,curve[3],curve[1],curve[0],n)
    scalar=Z(0)
    if point==nil {
-      private=zero_list(private.len)
+      _=_t_wipe(private)
       return {"ok":false,"private":private}
    }
    mut public=[4]
    public=_t_cat(public,long_to_bytes(point[0],32))
    public=_t_cat(public,long_to_bytes(point[1],32))
-   if public.len!=65 { private=zero_list(private.len) }
+   if public.len!=65 { _=_t_wipe(private) }
    {"ok":public.len==65,"private":private,"public":public}
 }
 
@@ -763,18 +763,28 @@ fn tls13_feed_bytes(dict session, list data) dict {
    {"ok":true,"messages":messages,"session":session}
 }
 
+fn _t_wipe(any secret) any {
+   if !is_list(secret) { return secret }
+   mut i=0
+   while i<secret.len {
+      secret[i]=0
+      i+=1
+   }
+   secret
+}
+
 fn tls13_zeroize(dict session) dict {
-   session["ephem_priv"]=zero_list(32)
-   session["hs_secret"]=zero_list(session["hs_secret"].len)
-   session["c_hs_secret"]=zero_list(session["c_hs_secret"].len)
-   session["s_hs_secret"]=zero_list(session["s_hs_secret"].len)
-   session["master_secret"]=zero_list(session["master_secret"].len)
-   session["client_app_secret"]=zero_list(session.get("client_app_secret",[]).len)
-   session["server_app_secret"]=zero_list(session.get("server_app_secret",[]).len)
-   session["client_key"]=zero_list(session.get("client_key",[]).len)
-   session["server_key"]=zero_list(session.get("server_key",[]).len)
-   session["client_iv"]=zero_list(session.get("client_iv",[]).len)
-   session["server_iv"]=zero_list(session.get("server_iv",[]).len)
+   _=_t_wipe(session.get("ephem_priv",[]))
+   _=_t_wipe(session.get("hs_secret",[]))
+   _=_t_wipe(session.get("c_hs_secret",[]))
+   _=_t_wipe(session.get("s_hs_secret",[]))
+   _=_t_wipe(session.get("master_secret",[]))
+   _=_t_wipe(session.get("client_app_secret",[]))
+   _=_t_wipe(session.get("server_app_secret",[]))
+   _=_t_wipe(session.get("client_key",[]))
+   _=_t_wipe(session.get("server_key",[]))
+   _=_t_wipe(session.get("client_iv",[]))
+   _=_t_wipe(session.get("server_iv",[]))
    session["transcript"]=[]
    session["hs_frag"]=[]
    session["plain_in"]=[]
@@ -855,14 +865,15 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    def random=tls13_random_bytes(32)
    mut raw_priv=tls13_random_bytes(32)
    if random.len!=32 || raw_priv.len!=32 {
-      raw_priv=zero_list(raw_priv.len)
+      _=_t_wipe(raw_priv)
       return _t_handshake_error(fd,session,NET_EPROTO)
    }
    mut priv=x25519_clamp(raw_priv)
+   _=_t_wipe(raw_priv)
    def pub=x25519_public_key(priv)
    if priv.len!=32 || pub.len!=32 {
-      priv=zero_list(priv.len)
-      raw_priv=zero_list(raw_priv.len)
+      _=_t_wipe(priv)
+      _=_t_wipe(raw_priv)
       return _t_handshake_error(fd,session,NET_EPROTO)
    }
    def ch=tls13_client_hello(host,random,pub,[],alpn_preference)
@@ -896,8 +907,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    mut retry_suite=0
    if shv["hrr"] {
       if session["hrr_seen"] || int(shv["group"])!=23 { return _t_handshake_error(fd,session,NET_EPROTO) }
-      priv=zero_list(priv.len)
-      raw_priv=zero_list(raw_priv.len)
+      _=_t_wipe(priv)
       retry_suite=int(shv["suite"])
       session["hrr_seen"]=true
       session["transcript"]=tls13_hrr_transcript(int(shv["suite"]),ch,shmsg)
@@ -905,7 +915,6 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
       if !kp["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
       session["ephem_priv"]=kp["private"]
       def ch2=tls13_client_hello(host,random,kp["public"],[],alpn_preference,23)
-      kp["private"]=zero_list(kp["private"].len)
       if ch2.len==0 || !_t_send_record(fd,22,ch2) { return _t_handshake_error(fd,session,NET_EBADRESP) }
       session=_t_append_transcript(session,ch2)
       mut retry_msg=[]
@@ -937,15 +946,14 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    if shv["hrr"] { return _t_handshake_error(fd,session,NET_EPROTO) }
    session["stage"]="derive_shared_secret"
    def shared=p256_retry ? _t_p256_shared(session["ephem_priv"],shv["key_share"]) : x25519_derive_shared(priv,shv["key_share"])
-   priv=zero_list(priv.len)
-   raw_priv=zero_list(raw_priv.len)
-   session["ephem_priv"]=zero_list(session["ephem_priv"].len)
+   _=_t_wipe(priv)
+   _=_t_wipe(session["ephem_priv"])
    if shared.len!=32 { return _t_handshake_error(fd,session,NET_EPROTO) }
    session["suite"]=suite
    session=_t_append_transcript(session,shmsg)
    session["stage"]="derive_handshake_keys"
    def hskeys=tls13_derive_handshake_keys(suite,shared,_t_hash(suite,session["transcript"]))
-   shared=zero_list(shared.len)
+   _=_t_wipe(shared)
    if !hskeys["ok"] { return _t_handshake_error(fd,session,NET_EPROTO) }
    session["hs_secret"]=hskeys["handshake_secret"]
    session["c_hs_secret"]=hskeys["client_hs_secret"]
@@ -1013,7 +1021,7 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
             session["stage"]="verify_chain"
             mut trust_roots=roots
             if trust_roots.len == 0 { trust_roots = x509_load_system_roots() }
-            def verified=x509_verify_chain_with_roots(chain,trust_roots,host)
+            def verified=x509_verify_chain_with_roots(chain,trust_roots,host,0,"tls_server")
             if !verified["ok"] { return _t_handshake_error(fd,session,int(verified["error"])) }
             got_cert=true
          } elif mt==15 && got_cert && !got_cv {
@@ -1066,9 +1074,9 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    session["seq_in"]=0
    session["seq_out"]=0
    session["master_secret"]=app["master_secret"]
-   session["hs_secret"]=zero_list(session["hs_secret"].len)
-   session["c_hs_secret"]=zero_list(session["c_hs_secret"].len)
-   session["s_hs_secret"]=zero_list(session["s_hs_secret"].len)
+   _=_t_wipe(session["hs_secret"])
+   _=_t_wipe(session["c_hs_secret"])
+   _=_t_wipe(session["s_hs_secret"])
    session["state"]=7
    session["alpn"]=alpn
    session["stage"]="connected"

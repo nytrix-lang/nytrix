@@ -84,7 +84,7 @@ fn montgomery_base_point(any x, any A, any B, any p) any {
 ;; RFC 7748 X25519 byte API.
 ;; References:
 ;; - RFC 7748 §5 (Montgomery ladder, decode/encode), §6 (clamping, low order)
-;; - RFC 8446 §4.2.8.2 (TLS 1.3 key_share uses X25519 with all-zero rejection)
+;; - RFC 8446 §4.2.8 (TLS 1.3 key_share uses X25519 with all-zero rejection)
 fn _x_u8_at(any x, int i) int {
    ;; load8() truncates list<int> past a short inline window; index directly.
    if is_list(x) { return int(x[i]) & 255 }
