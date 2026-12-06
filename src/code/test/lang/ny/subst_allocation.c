@@ -1,6 +1,7 @@
 /*
- * Exercise failure after each independently moving substitution-table grow.
+ * Check compiler arena reuse and failure during substitution-table growth.
  */
+#include "base/common.h"
 #include "code/lang/ny/semantics/typeinfer.h"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -36,7 +37,23 @@ void *__wrap_realloc(void *ptr, size_t bytes) {
   return replacement;
 }
 
+static void check_arena_reset(void) {
+  arena_t arena = {.region_size = 128};
+  for (int pass = 0; pass < 3; ++pass) {
+    for (int region = 0; region < 3; ++region) {
+      unsigned char *data = arena_alloc_aligned(&arena, 97, 32);
+      assert((uintptr_t)data % 32 == 0);
+      for (size_t i = 0; i < 97; ++i)
+        assert(data[i] == 0);
+      memset(data, 0xa5, 97);
+    }
+    arena_reset(&arena);
+  }
+  arena_free(&arena);
+}
+
 int main(void) {
+  check_arena_reset();
   typeinfer_ctx_t ctx;
   typeinfer_ctx_init(&ctx, SIZE_MAX, NULL, NULL);
   assert(!ctx.formal_hm_enabled && !ctx.vars && !ctx.hash_table &&

@@ -668,7 +668,6 @@ static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
       *out = r->data + aligned_off;
       r->off = aligned_off + rounded;
       a->current = r;
-      memset(*out, 0, rounded);
       return true;
     }
     a->current = r->next;
@@ -696,7 +695,6 @@ static inline bool ny_arena_alloc_aligned_try(arena_t *a, size_t size,
   arena_push_region(a, r);
   *out = r->data + aligned_off;
   r->off = aligned_off + rounded;
-  /* arena_region_new() calloced the full region, including this allocation. */
   return true;
 }
 
@@ -766,8 +764,12 @@ static inline char *arena_strndup(arena_t *a, const char *s, size_t n) {
 static inline void arena_reset(arena_t *a) {
   if (!a)
     return;
-  for (arena_region_t *r = a->regions; r; r = r->next)
+  /* Regions start zeroed. Clear used bytes only when recycling a region, so
+   * the first allocation of each slice does not repeat calloc's work. */
+  for (arena_region_t *r = a->regions; r; r = r->next) {
+    memset(r->data, 0, r->off);
     r->off = 0;
+  }
   a->current = a->regions;
   a->expr_pool = NULL;
   a->expr_pool_left = 0;
