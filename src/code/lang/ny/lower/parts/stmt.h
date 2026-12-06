@@ -3819,7 +3819,10 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
      * even when HM labels the expression as `str` (for example, joining a
      * string loaded from an `any` list). Preserve the local's raw string ABI
      * based on the emitted carrier, not only the AST annotation. */
-    if (l->is_cstr && init && val >= 0 &&
+    if (!v->is_decl && l->is_any && l->is_cstr && assignment_rhs &&
+        !nyr_expr_is_cstr(b, assignment_rhs))
+      l->is_cstr = false;
+    if (l->is_cstr && !l->is_any && init && val >= 0 &&
         nyr_value_scalar_class(b, val) == NYIR_SCALAR_I64_TAGGED) {
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event(
@@ -5744,15 +5747,14 @@ static bool nyr_lower_for_range(nyr_builder_t *b, const stmt_t *s) {
                     ? -1
                     : nyr_emit_runtime_call(b, "rt_cstr_builder_finalize",
                                             builder, -1, -1, 1, 0);
-    if (value < 0 || !nyr_store_local_value(b, promoted->slot, value))
-      ok = false;
     /*
-     * C-string length metadata must describe the finalized buffer, not the
-     * literal initializer retained before promotion. For counted NUL-free
-     * literal repeats, add the exact repeated byte count onto the pre-loop
-     * length slot instead of scanning the buffer at finalization.
+     * Compute finalized C-string length and tag BEFORE storing `value` into
+     * `promoted->slot` so `pre_len` reads the pre-loop literal length and
+     * `nyr_store_local_value` records the exact companion metadata in one step.
      */
-    if (ok) {
+    if (value < 0) {
+      ok = false;
+    } else {
       int length = -1;
       if (repeat_append && known_suffix && known_suffix_len >= 0 &&
           repeat_count >= 0 && promoted->dyn_str_len_slot >= 0 &&
@@ -5776,10 +5778,11 @@ static bool nyr_lower_for_range(nyr_builder_t *b, const stmt_t *s) {
       } else {
         length = nyr_emit_runtime_call(b, "rt_cstr_len", value, -1, -1, 1, 0);
       }
-      int tag = length < 0 ? -1 : nyr_emit_const(b, 121);
+      int tag = length < 0 ? -1 : nyr_emit_const(b, TAG_STR_CONST);
       if (length < 0 || tag < 0 ||
-          !nyr_store_local_value(b, promoted->dyn_str_len_slot, length) ||
-          !nyr_store_local_value(b, promoted->dyn_tag_slot, tag))
+          !nyr_record_dyn_fact(b, value, NYR_FACT_DYN_STR_LEN, length) ||
+          !nyr_record_dyn_fact(b, value, NYR_FACT_DYN_TAG, tag) ||
+          !nyr_store_local_value(b, promoted->slot, value))
         ok = false;
     }
     promoted->is_sb = false;
@@ -9721,10 +9724,34 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
             nyr_builder_dispose(&b);
             return false;
           }
-        } else if (!nyr_store_local_value(&b, param->slot, arg_val)) {
-          nyr_ir_func_free(&b.nyir);
-          nyr_builder_dispose(&b);
-          return false;
+        } else {
+          if ((param->is_cstr || param->is_any) &&
+              param->dyn_str_len_arg_slot >= 0) {
+            int len_val = nyr_ir_emit(
+                &b.nyir, (nyr_inst_t){.op = NYIR_LOAD_LOCAL,
+                                      .dst = -1,
+                                      .a = -1,
+                                      .b = -1,
+                                      .imm = param->dyn_str_len_arg_slot,
+                                      .scalar_class = NYIR_SCALAR_I64_RAW});
+            int tag_val = nyr_ir_emit(
+                &b.nyir, (nyr_inst_t){.op = NYIR_LOAD_LOCAL,
+                                      .dst = -1,
+                                      .a = -1,
+                                      .b = -1,
+                                      .imm = param->dyn_tag_arg_slot,
+                                      .scalar_class = NYIR_SCALAR_I64_RAW});
+            if (len_val >= 0)
+              (void)nyr_record_dyn_fact(&b, arg_val, NYR_FACT_DYN_STR_LEN,
+                                        len_val);
+            if (tag_val >= 0)
+              (void)nyr_record_dyn_fact(&b, arg_val, NYR_FACT_DYN_TAG, tag_val);
+          }
+          if (!nyr_store_local_value(&b, param->slot, arg_val)) {
+            nyr_ir_func_free(&b.nyir);
+            nyr_builder_dispose(&b);
+            return false;
+          }
         }
       }
     }
@@ -9738,7 +9765,7 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
                                 .scalar_class = NYIR_SCALAR_I64_RAW});
       if (len_val >= 0)
         nyr_store_local_value(&b, param->list_len_slot, len_val);
-    } else if ((param->is_cstr || param->is_any) &&
+    } else if (param->arg_slot < 0 && (param->is_cstr || param->is_any) &&
                param->dyn_str_len_arg_slot >= 0) {
       int len_val = nyr_ir_emit(
           &b.nyir, (nyr_inst_t){.op = NYIR_LOAD_LOCAL,

@@ -59,7 +59,7 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000, int max_dia
          i += 2
          mut closed = false
          while i < source.len {
-      if diagnostics.len >= max_diagnostics { break }
+            if diagnostics.len >= max_diagnostics { break }
             if _at(source, i) == 125 {
                mut tail = i + 1
                while _at(source, tail) == 32 || _at(source, tail) == 9 || _at(source, tail) == 13 { tail += 1 }
@@ -99,7 +99,7 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000, int max_dia
          i += triple ? 3 : 1
          mut closed = false
          while i < source.len {
-      if diagnostics.len >= max_diagnostics { break }
+            if diagnostics.len >= max_diagnostics { break }
             def ch = _at(source, i)
             if !triple && ch == 92 {
                i += 1

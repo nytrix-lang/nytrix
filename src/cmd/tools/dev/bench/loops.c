@@ -68,6 +68,8 @@ static int disassemble(const char *path) {
   pid_t pid = fork();
   if (pid < 0) {
     perror("fork");
+    close(fds[0]);
+    close(fds[1]);
     return -1;
   }
   if (!pid) {
@@ -156,8 +158,9 @@ static void add_mnemonic(Loop *l, const char *m, bool vector) {
       l->vec[n++] = ',';
       l->vec[n] = 0;
     }
-    if (n + strlen(m) < sizeof(l->vec))
-      strcat(l->vec, m);
+    size_t m_len = strlen(m);
+    if (n < sizeof(l->vec) && m_len < sizeof(l->vec) - n)
+      memcpy(l->vec + n, m, m_len + 1);
   }
 }
 static void analyze(void) {
@@ -246,8 +249,9 @@ static void print_loop(Loop *l) {
     char part[48];
     snprintf(part, sizeof(part), "%s%s:%u", i ? ", " : "",
              l->mnemonics[order[i]], l->counts[order[i]]);
-    if (strlen(mix) + strlen(part) < sizeof(mix))
-      strcat(mix, part);
+    size_t mix_len = strlen(mix), part_len = strlen(part);
+    if (mix_len < sizeof(mix) && part_len < sizeof(mix) - mix_len)
+      memcpy(mix + mix_len, part, part_len + 1);
   }
   printf("%-40.40s %llx..%llx  insns=%-4zu mem=%-3zu frame=%-3zu copy=%-3zu "
          "vec=%s\n",

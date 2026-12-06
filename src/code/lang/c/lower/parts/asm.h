@@ -396,7 +396,9 @@ static bool paravirt_member_address(const c_parser_t *p, int value,
   const char *name = base->symbol + sizeof(extern_prefix) - 1;
   if (!*name || strlen(name) >= symbol_size)
     return false;
-  strcpy(symbol, name);
+  size_t name_len = strlen(name);
+  /* The caller supplied symbol_size and the check above includes the NUL. */
+  memcpy(symbol, name, name_len + 1);
   *offset = total;
   return true;
 }
@@ -5195,12 +5197,19 @@ static bool lower_inline_asm_statement(c_parser_t *p) {
         else
           snprintf(operand, sizeof(operand), "%s(%%rip)", member);
         size_t head = (size_t)(at - (const char *)assembly);
-        size_t tail = strlen(at + sizeof(placeholder) - 1);
-        pv_text = malloc(head + strlen(operand) + tail + 1);
+        const char *tail_text = at + sizeof(placeholder) - 1;
+        size_t operand_len = strlen(operand), tail = strlen(tail_text);
+        size_t capacity = 1;
+        if (head <= SIZE_MAX - operand_len &&
+            head + operand_len <= SIZE_MAX - tail &&
+            head + operand_len + tail < SIZE_MAX)
+          capacity = head + operand_len + tail + 1;
+        if (capacity > 1)
+          pv_text = malloc(capacity);
         if (pv_text) {
           memcpy(pv_text, assembly, head);
-          strcpy(pv_text + head, operand);
-          strcpy(pv_text + head + strlen(operand), at + sizeof(placeholder) - 1);
+          memcpy(pv_text + head, operand, operand_len);
+          memcpy(pv_text + head + operand_len, tail_text, tail + 1);
           if (strchr(pv_text, '%') && strstr(pv_text, "%[")) {
             free(pv_text);
             pv_text = NULL;

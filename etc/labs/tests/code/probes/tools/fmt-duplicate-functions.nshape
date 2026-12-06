@@ -1,0 +1,37 @@
+shape fmt_duplicate_functions {
+  family "probe/tools"
+  generator "regression"
+  features ["formatter", "analysis", "diagnostics", "duplicates", "ny"]
+  template ny-test-case
+  flags "--run=native -O2"
+  timeout 120
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.math.parse.data.json (json_decode)
+
+def fmt=env("NYTRIX_TEST_FMT_BIN")
+def source=temp_dir()+"/fmt-duplicates-"+to_str(pid())+".ny"
+defer { file_remove(source) }
+fn report(str text) list {
+   assert(is_ok(file_write(source,text)),"write fixture")
+   def run=run_capture([fmt,"--analyze","--json",source],[],nil,false)
+   assert(run["code"]==0,"analysis succeeds")
+   json_decode(run["stdout"])["issues"]
+}
+def lemma=report("fn lemma first() { 1 }\nfn lemma second() { 2 }\n")
+mut duplicates=0
+for issue in lemma { if issue["code"]=="NYFMT2100" { duplicates+=1 } }
+assert(duplicates==0,"lemma declaration keyword is not the function name")
+def repeated=report("fn repeated(int x) int { x }\nfn repeated(str x) str { x }\n")
+duplicates=0
+for issue in repeated { if issue["code"]=="NYFMT2100" { duplicates+=1 } }
+assert(duplicates==0,"valid overloads do not count as duplicate declarations")
+def actual=report("fn repeated(int x) int { x }\nfn repeated(int y) int { y }\n")
+duplicates=0
+for issue in actual { if issue["code"]=="NYFMT2100" { duplicates+=1 } }
+assert(duplicates==1,"same-signature duplicate is still reported")
+print("FMT_DUPLICATE_FUNCTIONS_OK")
+NY
+}

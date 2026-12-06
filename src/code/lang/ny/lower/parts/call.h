@@ -1774,13 +1774,13 @@ static bool nyr_proves_requires_bound(const char *canon, const char *name,
       /* Normalize to `name OP c`. */
       if (name_right) {
         if (strcmp(op, "<") == 0)
-          strcpy(op, ">");
+          memcpy(op, ">", sizeof(">"));
         else if (strcmp(op, "<=") == 0)
-          strcpy(op, ">=");
+          memcpy(op, ">=", sizeof(">="));
         else if (strcmp(op, ">") == 0)
-          strcpy(op, "<");
+          memcpy(op, "<", sizeof("<"));
         else if (strcmp(op, ">=") == 0)
-          strcpy(op, "<=");
+          memcpy(op, "<=", sizeof("<="));
       }
       found = true;
       if (strcmp(op, ">") == 0 && c < INT64_MAX && c + 1 > *lo)

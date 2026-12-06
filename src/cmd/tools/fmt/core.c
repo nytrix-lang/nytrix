@@ -3340,6 +3340,7 @@ typedef struct {
   int missing_return;
   int type_inferred_intent;
   char params[NY_PARAM_BUF_SZ];
+  char sig[NY_PARAM_BUF_SZ];
 } Fn;
 
 typedef struct {
@@ -3390,6 +3391,9 @@ static int cmp_fn_file_name_line(const void *a, const void *b) {
   if (c)
     return c;
   c = strcmp(fa->name, fb->name);
+  if (c)
+    return c;
+  c = strcmp(fa->sig, fb->sig);
   if (c)
     return c;
   return fa < fb ? -1 : fa > fb;
@@ -3555,8 +3559,10 @@ static const char *find_outside_string(const char *line, const char *needle) {
   return NULL;
 }
 
-/* Match a complete C identifier followed by a call delimiter. In particular,
- * allocation helpers such as asprintf are not calls to sprintf. */
+/*
+ * Match a complete C identifier followed by a call delimiter. In particular,
+ * allocation helpers such as asprintf are not calls to sprintf.
+ */
 static const char *find_c_call_outside_string(const char *line,
                                                const char *name) {
   const char *cursor = line;
@@ -3593,6 +3599,15 @@ static int parse_ny_fn_line(const char *line, char *name, size_t name_sz,
   p += 2;
   while (*p == ' ' || *p == '\t')
     p++;
+  /*
+   * `fn lemma name(...)` declares `name`; lemma is a modifier.
+   */
+  if (strncmp(p, "lemma", 5) == 0 &&
+      (p[5] == ' ' || p[5] == '\t')) {
+    p += 5;
+    while (*p == ' ' || *p == '\t')
+      p++;
+  }
   if (!(isalpha((unsigned char)*p) || *p == '_'))
     return 0;
   size_t n = 0;
@@ -3729,6 +3744,152 @@ static int ny_params_untyped_count(const char *params) {
     start = p + 1;
   }
   return count;
+}
+
+/*
+ * Parameter names are not part of an overload's identity: `int x` and
+ * `int y` are the same signature, while `int x` and `str x` are distinct.
+ * Keep a normalized type sequence for duplicate detection.
+ */
+static void ny_param_sig_append(char *out, size_t out_sz, const char *text,
+                                size_t text_len) {
+  size_t used = strlen(out);
+  if (used > 0 && used + 1 < out_sz)
+    out[used++] = ',';
+  int pending_space = 0;
+  for (size_t i = 0; i < text_len && used + 1 < out_sz; ++i) {
+    unsigned char ch = (unsigned char)text[i];
+    if (isspace(ch)) {
+      pending_space = 1;
+      continue;
+    }
+    if (pending_space && used > 0 && out[used - 1] != ',')
+      out[used++] = ' ';
+    pending_space = 0;
+    out[used++] = (char)ch;
+  }
+  out[used] = '\0';
+}
+
+static void ny_params_signature(const char *params, char *out, size_t out_sz) {
+  if (!out || out_sz == 0)
+    return;
+  out[0] = '\0';
+  if (!params || !*params)
+    return;
+  const char *start = params;
+  int quote = 0, esc = 0, depth = 0;
+  for (const char *p = params;; ++p) {
+    char ch = *p;
+    int at_end = ch == '\0';
+    if (!at_end && ny_scan_ctx_step(&quote, &esc, ch))
+      continue;
+    if (!at_end && (ch == '"' || ch == '\'')) {
+      quote = ch;
+      continue;
+    }
+    if (!at_end && (ch == '(' || ch == '[' || ch == '{' || ch == '<')) {
+      depth++;
+      continue;
+    }
+    if (!at_end && (ch == ')' || ch == ']' || ch == '}' || ch == '>')) {
+      if (depth > 0)
+        depth--;
+      continue;
+    }
+    if (!at_end && !(ch == ',' && depth == 0))
+      continue;
+
+    const char *a = start;
+    const char *b = p;
+    while (a < b && isspace((unsigned char)*a))
+      a++;
+    while (b > a && isspace((unsigned char)b[-1]))
+      b--;
+    if (b > a) {
+      if ((size_t)(b - a) >= 3 && a[0] == '.' && a[1] == '.' &&
+          a[2] == '.') {
+        ny_param_sig_append(out, out_sz, "...", 3);
+      } else {
+        /* Drop a default value so `int x = 0` compares as `int`. */
+        int q2 = 0, e2 = 0, d2 = 0;
+        for (const char *q = a; q < b; ++q) {
+          char c = *q;
+          if (ny_scan_ctx_step(&q2, &e2, c))
+            continue;
+          if (c == '"' || c == '\'') {
+            q2 = c;
+            continue;
+          }
+          if (c == '(' || c == '[' || c == '{' || c == '<') {
+            d2++;
+            continue;
+          }
+          if (c == ')' || c == ']' || c == '}' || c == '>') {
+            if (d2 > 0)
+              d2--;
+            continue;
+          }
+          if (c == '=' && d2 == 0) {
+            b = q;
+            break;
+          }
+        }
+        while (b > a && isspace((unsigned char)b[-1]))
+          b--;
+        if (!ny_param_piece_typed(a, b)) {
+          ny_param_sig_append(out, out_sz, "?", 1);
+        } else {
+          const char *type_a = a;
+          const char *type_b = b;
+          int q3 = 0, e3 = 0, d3 = 0;
+          const char *colon = NULL;
+          const char *last_ws = NULL;
+          for (const char *q = a; q < b; ++q) {
+            char c = *q;
+            if (ny_scan_ctx_step(&q3, &e3, c))
+              continue;
+            if (c == '"' || c == '\'') {
+              q3 = c;
+              continue;
+            }
+            if (c == '(' || c == '[' || c == '{' || c == '<') {
+              d3++;
+              continue;
+            }
+            if (c == ')' || c == ']' || c == '}' || c == '>') {
+              if (d3 > 0)
+                d3--;
+              continue;
+            }
+            if (d3 == 0 && c == ':')
+              colon = q;
+            else if (d3 == 0 && isspace((unsigned char)c))
+              last_ws = q;
+          }
+          if (colon) {
+            type_a = colon + 1;
+            while (type_a < b && isspace((unsigned char)*type_a))
+              type_a++;
+          } else if (last_ws) {
+            type_b = last_ws;
+            while (type_b > type_a && isspace((unsigned char)type_b[-1]))
+              type_b--;
+          } else {
+            type_b = type_a; /* only a name: untyped */
+          }
+          if (type_b > type_a)
+            ny_param_sig_append(out, out_sz, type_a,
+                                (size_t)(type_b - type_a));
+          else
+            ny_param_sig_append(out, out_sz, "?", 1);
+        }
+      }
+    }
+    if (at_end)
+      break;
+    start = p + 1;
+  }
 }
 
 static int ny_fn_missing_return_type(const char *line) {
@@ -4119,6 +4280,7 @@ static void analyze_file(const char *path, FnVec *fns, IssueVec *issues,
         memset(&fn, 0, sizeof(fn));
         snprintf(fn.name, sizeof(fn.name), "%s", name);
         snprintf(fn.params, sizeof(fn.params), "%s", params);
+        ny_params_signature(params, fn.sig, sizeof(fn.sig));
         snprintf(fn.file, sizeof(fn.file), "%s", path);
         fn.line = ln;
         fn.end_line = find_end_line(&lines, i);
@@ -4235,7 +4397,8 @@ static void analyze_duplicates(FnVec *fns, IssueVec *issues,
     for (size_t i = 0; i < count;) {
       size_t j = i + 1;
       while (j < count && strcmp(ordered[i]->file, ordered[j]->file) == 0 &&
-             strcmp(ordered[i]->name, ordered[j]->name) == 0)
+             strcmp(ordered[i]->name, ordered[j]->name) == 0 &&
+             strcmp(ordered[i]->sig, ordered[j]->sig) == 0)
         ++j;
       for (size_t k = i; k + 1 < j; ++k) {
         size_t source_index = (size_t)(ordered[k] - fns->items);
@@ -4273,7 +4436,8 @@ static void analyze_duplicates(FnVec *fns, IssueVec *issues,
       if (fns->items[j].is_private)
         continue;
       if (strcmp(fns->items[i].file, fns->items[j].file) == 0 &&
-          strcmp(fns->items[i].name, fns->items[j].name) == 0) {
+          strcmp(fns->items[i].name, fns->items[j].name) == 0 &&
+          strcmp(fns->items[i].sig, fns->items[j].sig) == 0) {
         duplicate = 1;
         if (!stats->hygiene_from_ny || fns->items[j].is_c)
           issue_push(issues, fns->items[j].file, fns->items[j].line, 1,
