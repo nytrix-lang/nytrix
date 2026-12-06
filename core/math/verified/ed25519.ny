@@ -173,7 +173,6 @@ fn v_ed25519_selftest() dict {
    if s1.get("ok", false) && bytes_to_hex(s1.get("public", [])) == pk1_exp && bytes_to_hex(s1.get("sig", [])) == sig1_exp { passed += 1 }
    total += 1
    if v_ed25519_verify(hex_to_bytes(pk1_exp), [], hex_to_bytes(sig1_exp)) { passed += 1 }
-
    ;; RFC 8032 §7.1 TEST 2 (1-byte msg 0x72)
    def sk2 = hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
    def pk2_exp = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
@@ -183,7 +182,6 @@ fn v_ed25519_selftest() dict {
    if s2.get("ok", false) && bytes_to_hex(s2.get("public", [])) == pk2_exp && bytes_to_hex(s2.get("sig", [])) == sig2_exp { passed += 1 }
    total += 1
    if v_ed25519_verify(hex_to_bytes(pk2_exp), [0x72], hex_to_bytes(sig2_exp)) { passed += 1 }
-
    ;; Wycheproof edge cases: S >= L malleability rejected, corrupted byte rejected, non-empty msg vs test 1 rejected
    def L = _ed_l()
    mut sig_bytes = hex_to_bytes(sig1_exp)

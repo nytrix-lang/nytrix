@@ -11,7 +11,8 @@ use core.math.cipher.symmetric.chacha20 (chacha20_block, chacha20_encrypt)
 use core.math.cipher.symmetric.poly1305 (poly1305)
 use core.math.verified.aes_gcm (v_ct_eq_bytes, v_zeroize)
 
-@verified @constant_time
+@verified
+@constant_time
 fn v_chacha_rotl32_ct(int x, int n) int {
    ((x << n) | (x >> (32 - n))) & 0xffffffff
 }
