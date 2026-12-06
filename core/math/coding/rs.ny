@@ -189,16 +189,14 @@ fn rs_decode(any code, any msg) any {
       else {
          def scale = _div(et, lt, d, bb)
          if 2 * l <= step {
-            i = 0
-            while i < nsym + 2 { i64buf_store(t, i, load64_i(c, i * 8)) i += 1 }
+            tbuf_copy(int(t), 0, int(c), 0, nsym + 2, 8)
             i = 0
             while i + m < nsym + 2 {
                i64buf_store(c, i + m, load64_i(c, (i + m) * 8) ^ _mul(et, lt, scale, load64_i(b, i * 8)))
                i += 1
             }
             l = step + 1 - l
-            i = 0
-            while i < nsym + 2 { i64buf_store(b, i, load64_i(t, i * 8)) i += 1 }
+            tbuf_copy(int(b), 0, int(t), 0, nsym + 2, 8)
             bb = d
             m = 1
          } else {
