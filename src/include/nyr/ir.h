@@ -817,6 +817,7 @@ typedef struct {
    * Computed by nyr_cfg_build_topology when needed. */
   uint32_t *dom_tin;
   uint32_t *dom_tout;
+  void *slab;
 } nyr_cfg_t;
 
 /*
