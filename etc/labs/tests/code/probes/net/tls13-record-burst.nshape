@@ -9,7 +9,7 @@ shape rev-tls13-record-burst {
   expect compile_and_run
   source ny <<'NY'
 use core
-use core.os.net.tls13 (tls13_encrypt_record, tls13_decrypt_record)
+use core.os.net.tls13 (tls13_encrypt_record, tls13_decrypt_record, tls13_new_session, tls13_zeroize)
 use core.math.bin (bytes_to_hex)
 use core.math.cipher.block.mode.gcm (gcm_verify_tag)
 
@@ -83,6 +83,14 @@ def int elapsed=ticks()-started
 assert(elapsed>=0,"monotonic time")
 assert(checksum==488350,"16 sequential records match independent AES-GCM oracle checksum")
 assert(!gcm_verify_tag([1],[1]),"short equal authentication tags are rejected")
+mut wipe_session=tls13_new_session()
+wipe_session["ephem_priv"]=[9,8,7]
+wipe_session["client_key"]=[6,5,4]
+def private_alias=wipe_session["ephem_priv"]
+def key_alias=wipe_session["client_key"]
+_=tls13_zeroize(wipe_session)
+assert(private_alias==[0,0,0] && key_alias==[0,0,0],
+   "TLS zeroization overwrites secret list storage visible through aliases")
 ;; Exercise the EVP AES-256-GCM branch independently of the AES-128 burst.
 def key256=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
    16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]
