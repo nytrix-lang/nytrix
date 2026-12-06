@@ -32,5 +32,28 @@ assert(!mismatched["ok"] && mismatched["error"]==NET_ENOTFOUND,
 def different_exponent = root.set("pubkey",{"alg":"rsa", "n":[0, 0x81, 0x23], "e":[3]})
 assert(!x509_verify_chain_with_roots([leaf],[different_exponent],"example.com",1800000000)["ok"],
    "RSA subject match must also check the public exponent")
+
+;; TLS server authentication must honor leaf KeyUsage and EKU restrictions.
+def client_only = leaf.set("extended_key_usage_present",true)
+   .set("server_auth",false).set("any_extended_key_usage",false)
+assert(!x509_verify_chain_with_roots([client_only],[root],"example.com",1800000000,"tls_server")["ok"],
+   "a clientAuth-only certificate cannot authenticate a TLS server")
+def no_signing = leaf.set("has_key_usage",true).set("digital_signature",false)
+assert(!x509_verify_chain_with_roots([no_signing],[root],"example.com",1800000000,"tls_server")["ok"],
+   "TLS server certificates with KeyUsage must allow digital signatures")
+def server_cert = leaf.set("has_key_usage",true).set("digital_signature",true)
+   .set("extended_key_usage_present",true).set("server_auth",true)
+def valid_root = {"ok":true, "der":[2], "issuer":name, "subject":name,
+   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
+   "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
+assert(x509_verify_chain_with_roots([server_cert],[valid_root],"example.com",1800000000,"tls_server")["ok"],
+   "serverAuth and digitalSignature permit TLS server authentication")
+
+def signing_forbidden = valid_root.set("key_cert_sign",false)
+assert(!x509_verify_chain_with_roots([leaf],[signing_forbidden],"example.com",1800000000)["ok"],
+   "a trusted root's KeyUsage must allow certificate signing")
+def exact_signing_forbidden = signing_forbidden.set("der",leaf["der"])
+assert(!x509_verify_chain_with_roots([leaf],[exact_signing_forbidden],"example.com",1800000000)["ok"],
+   "an exact-DER trust anchor cannot bypass its KeyUsage")
 NY
 }
