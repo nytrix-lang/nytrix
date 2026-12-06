@@ -828,8 +828,8 @@ static bool vn_symbol_equal(const char *a, const char *b) {
 /*
  * Initialize VN table.
  */
-static void vn_table_init(vn_entry_t *table) {
-  for (size_t i = 0; i < VN_TABLE_SIZE; ++i) {
+static void vn_table_init(vn_entry_t *table, size_t capacity) {
+  for (size_t i = 0; i < capacity; ++i) {
     table[i].valid = false;
     table[i].vn = -1;
     table[i].dst = -1;
@@ -842,7 +842,7 @@ static void vn_table_init(vn_entry_t *table) {
  * ABI flags (for example float return class on a pure helper call), because
  * they affect the produced machine value representation.
  */
-static size_t vn_hash(const nyr_inst_t *in) {
+static size_t vn_hash(const nyr_inst_t *in, size_t capacity) {
   uint64_t h = (uint64_t)in->op + UINT64_C(0x9e3779b97f4a7c15);
 #define VN_MIX(v)                                                              \
   do {                                                                         \
@@ -878,7 +878,7 @@ static size_t vn_hash(const nyr_inst_t *in) {
     }
   }
 #undef VN_MIX
-  return (size_t)(h % VN_TABLE_SIZE);
+  return (size_t)h & (capacity - 1);
 }
 
 static bool vn_same_key(const vn_entry_t *e, const nyr_inst_t *in) {
@@ -914,15 +914,15 @@ static bool vn_same_key(const vn_entry_t *e, const nyr_inst_t *in) {
 /*
  * Lookup value number in table.
  */
-static int vn_lookup(vn_entry_t *table, const nyr_inst_t *in) {
-  size_t idx = vn_hash(in);
-  for (size_t probe = 0; probe < VN_TABLE_SIZE; ++probe) {
+static int vn_lookup(vn_entry_t *table, size_t capacity, const nyr_inst_t *in) {
+  size_t idx = vn_hash(in, capacity);
+  for (size_t probe = 0; probe < capacity; ++probe) {
     const vn_entry_t *e = &table[idx];
     if (!e->valid)
       return -1;
     if (vn_same_key(e, in))
       return e->vn;
-    idx = (idx + 1) % VN_TABLE_SIZE;
+    idx = (idx + 1) & (capacity - 1);
   }
   return -1;
 }
@@ -930,10 +930,10 @@ static int vn_lookup(vn_entry_t *table, const nyr_inst_t *in) {
 /*
  * Insert or update value number.
  */
-static void vn_insert(vn_entry_t *table, const nyr_inst_t *in, int vn,
-                      int dst) {
-  size_t idx = vn_hash(in);
-  for (size_t probe = 0; probe < VN_TABLE_SIZE; ++probe) {
+static void vn_insert(vn_entry_t *table, size_t capacity, const nyr_inst_t *in,
+                      int vn, int dst) {
+  size_t idx = vn_hash(in, capacity);
+  for (size_t probe = 0; probe < capacity; ++probe) {
     vn_entry_t *e = &table[idx];
     if (!e->valid || vn_same_key(e, in)) {
       if (!e->valid) {
@@ -966,7 +966,7 @@ static void vn_insert(vn_entry_t *table, const nyr_inst_t *in, int vn,
       e->valid = true;
       return;
     }
-    idx = (idx + 1) % VN_TABLE_SIZE;
+    idx = (idx + 1) & (capacity - 1);
   }
 }
 
@@ -1086,8 +1086,15 @@ static bool gvn_pass(nyr_func_t *f, int *vn_of_val, nyr_cfg_t *cfg) {
   if (!f || f->next_value <= 0)
     return true;
 
+  /*
+   * At most one key is inserted per instruction. Keep the table sparse for
+   * small functions without touching thousands of unused stack entries.
+   */
+  size_t capacity = 16;
+  while (capacity < VN_TABLE_SIZE && capacity / 2 < f->len)
+    capacity *= 2;
   vn_entry_t table[VN_TABLE_SIZE];
-  vn_table_init(table);
+  vn_table_init(table, capacity);
 
   /*
    * Direct local-slot stores cannot change an arbitrary memory load unless
@@ -1174,19 +1181,19 @@ static bool gvn_pass(nyr_func_t *f, int *vn_of_val, nyr_cfg_t *cfg) {
    * this does not merge or rewrite the literal definitions themselves.
    */
   vn_entry_t constant_table[VN_TABLE_SIZE];
-  vn_table_init(constant_table);
+  vn_table_init(constant_table, capacity);
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_CONST_I64 || in->dst < 0 || in->dst >= f->next_value)
       continue;
     nyr_inst_t key = *in;
     key.scalar_class = in->scalar_class;
-    int existing = vn_lookup(constant_table, &key);
+    int existing = vn_lookup(constant_table, capacity, &key);
     if (existing >= 0) {
       constant_of[in->dst] = existing;
     } else {
       int canonical = in->dst;
-      vn_insert(constant_table, &key, canonical, canonical);
+      vn_insert(constant_table, capacity, &key, canonical, canonical);
       constant_of[in->dst] = canonical;
     }
   }
@@ -1339,7 +1346,7 @@ static bool gvn_pass(nyr_func_t *f, int *vn_of_val, nyr_cfg_t *cfg) {
       key.semantic_ownership = NY_SEM_OWN_UNKNOWN;
       key.semantic_mutable = false;
     }
-    int vn = vn_lookup(table, &key);
+    int vn = vn_lookup(table, capacity, &key);
     if (trace_misses && in->op == NYIR_LOAD_I64 &&
         (in->flags & NYIR_INST_F_MEM_BYTE))
       ny_dbg_heuristic_event(
@@ -1364,7 +1371,7 @@ static bool gvn_pass(nyr_func_t *f, int *vn_of_val, nyr_cfg_t *cfg) {
           key.scalar_class = in->scalar_class;
           key.semantic_ownership = in->semantic_ownership;
           key.semantic_mutable = in->semantic_mutable;
-          vn = vn_lookup(table, &key);
+          vn = vn_lookup(table, capacity, &key);
         }
       }
     }
@@ -1498,14 +1505,14 @@ static bool gvn_pass(nyr_func_t *f, int *vn_of_val, nyr_cfg_t *cfg) {
        * later uses still prove dominance and memory stability before rewrite.
        */
       int new_vn = next_vn++;
-      vn_insert(table, &key, new_vn, in->dst);
+      vn_insert(table, capacity, &key, new_vn, in->dst);
       if (new_vn < (int)f->len + 1)
         vn_dst[new_vn] = in->dst;
       if (in->dst >= 0)
         vn_of_val[in->dst] = new_vn;
     } else {
       int new_vn = next_vn++;
-      vn_insert(table, &key, new_vn, in->dst);
+      vn_insert(table, capacity, &key, new_vn, in->dst);
       if (new_vn < (int)f->len + 1)
         vn_dst[new_vn] = in->dst;
       if (in->dst >= 0)
