@@ -45,7 +45,9 @@ fn _repeat(str value, int count) str {
 
 def _SSL_FILETYPE_PEM = 1
 def _H2_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-mut _client_result = dict()
+mut _client_ok = false
+mut _client_fd_before = 0
+mut _client_fd_after = 0
 
 fn _h2_alpn_select(ptr _ssl, ptr out, ptr out_len, ptr protocols, u32 protocols_len, ptr _arg) i32 {
    mut pos = 0
@@ -428,17 +430,16 @@ fn _client_worker(any arg) int {
    def post_bytes = int(arg[4])
    def body_bytes = int(arg[5])
    if scenario != "cleanup" {
-      _client_result = _client_call(cert, scenario, port, timeout, post_bytes, body_bytes)
+      def result = _client_call(cert, scenario, port, timeout, post_bytes, body_bytes)
+      _client_ok = result.get("ok", false)
       return 0
    }
    def initial_fds = fs.list_dir("/proc/self/fd").len
    mut okay = true
-   mut output = ""
    mut i = 0
    while i < 4 {
       def got = _client_call(cert, "get", port, 8, post_bytes, body_bytes)
       okay = okay && got.get("ok", false)
-      output = to_str(got.get("summary", ""))
       i += 1
    }
    i = 0
@@ -449,8 +450,9 @@ fn _client_worker(any arg) int {
    }
    def final_fds = fs.list_dir("/proc/self/fd").len
    okay = okay && final_fds <= initial_fds + 1
-   _client_result = {"ok": okay, "summary": "H2_FDS before=" + to_str(initial_fds) +
-      " after=" + to_str(final_fds), "initial_fds": initial_fds, "final_fds": final_fds}
+   _client_ok = okay
+   _client_fd_before = initial_fds
+   _client_fd_after = final_fds
    0
 }
 
@@ -459,8 +461,7 @@ fn _tls_serve(ptr context, int fd, str scenario, int body_bytes) dict {
    if net.socket_set_timeout_ms(fd, 10000) < 0 { return {"ok": false, "error": "could not set socket timeout"} }
    def ssl = _ssl_new(context)
    if ssl == 0 { return {"ok": false, "error": "SSL_new failed"} }
-   mut ssl_cleanup = [ssl]
-   defer { if ssl_cleanup[0] { _ssl_free(ssl_cleanup[0]) } }
+   defer { _ssl_free(ssl) }
    if _ssl_set_fd(ssl, fd) != 1 { return {"ok": false, "error": "SSL_set_fd failed"} }
    if _ssl_accept(ssl) != 1 { return {"ok": false, "handshake": false, "error": "TLS handshake rejected"} }
    def request = _receive_request(ssl)
@@ -512,28 +513,21 @@ fn _run_case(str cert, str key, str scenario, int timeout, int post_bytes, int b
    }
    def context = _tls_context(cert, key, scenario == "hrr")
    if context == 0 { net.close_socket(listener) return {"ok": false, "error": "could not initialize TLS server"} }
-   mut context_cleanup = [context]
    defer {
-      if context_cleanup[0] {
-         _ssl_ctx_free(context_cleanup[0])
-         context_cleanup[0] = 0
-      }
+      _ssl_ctx_free(context)
       net.close_socket(listener)
    }
-   _client_result = dict()
+   _client_ok = false
    def worker = thread.thread_spawn(_client_worker, [scenario, cert, port, timeout, post_bytes, body_bytes])
    if !worker { return {"ok": false, "error": "could not start Nytrix client thread"} }
    def fd = net.socket_accept(listener)
    if fd < 0 {
       def joined = thread.thread_join(worker)
-      joined
-      return {"ok": false, "error": "loopback accept failed", "client": _client_result}
+      return {"ok": false, "error": "loopback accept failed", "client_ok": _client_ok}
    }
    def peer = _tls_serve(context, fd, scenario, body_bytes)
    net.close_socket(fd)
    def joined = thread.thread_join(worker)
-   joined
-   def client = _client_result
    mut peer_ok = peer.get("ok", false)
    if (scenario == "wrong-host" || scenario == "wrong-purpose") && !peer.get("handshake", false) {
       peer_ok = true
@@ -542,9 +536,14 @@ fn _run_case(str cert, str key, str scenario, int timeout, int post_bytes, int b
    peer.get("request", {}).get("body", "") == "" {
       peer_ok = true
    }
-   {"ok": peer_ok && client.get("ok", false), "peer": peer,
-      "output": client.get("summary", client.get("error", "")),
-      "client_code": client.get("ok", false) ? 0 : 1, "port": port}
+   def peer_request = peer.get("request", {})
+   {"ok": peer_ok && _client_ok,
+      "handshake": peer.get("handshake", false),
+      "request_body": to_str(peer_request.get("body", "")),
+      "request_path": to_str(peer_request.get("headers", {}).get(":path", "")),
+      "error": to_str(peer.get("error", "")),
+      "output": "H2_RESULT scenario=" + scenario,
+      "client_code": _client_ok ? 0 : 1, "port": port}
 }
 
 @effects(all)
@@ -559,12 +558,11 @@ fn _run_cleanup(str cert, str key, int post_bytes, int body_bytes) dict {
    }
    def context = _tls_context(cert, key, false)
    if context == 0 { net.close_socket(listener) return {"ok": false, "error": "could not initialize cleanup TLS"} }
-   mut context_cleanup = [context]
    defer {
-      if context_cleanup[0] { _ssl_ctx_free(context_cleanup[0]) }
+      _ssl_ctx_free(context)
       net.close_socket(listener)
    }
-   _client_result = dict()
+   _client_ok = false
    def worker = thread.thread_spawn(_client_worker, ["cleanup", cert, port, 8, post_bytes, body_bytes])
    if !worker { return {"ok": false, "error": "could not start cleanup client thread"} }
    mut served = 0
@@ -580,11 +578,10 @@ fn _run_cleanup(str cert, str key, int post_bytes, int body_bytes) dict {
       served += 1
    }
    def joined = thread.thread_join(worker)
-   joined
-   def client = _client_result
-   {"ok": served == 6 && errors.len == 0 && client.get("ok", false),
-      "output": client.get("summary", client.get("error", "")),
-      "client_code": client.get("ok", false) ? 0 : 1, "served": served, "errors": errors}
+   {"ok": served == 6 && errors.len == 0 && _client_ok,
+      "output": "H2_FDS before=" + to_str(_client_fd_before) +
+      " after=" + to_str(_client_fd_after),
+      "client_code": _client_ok ? 0 : 1, "served": served, "errors": errors}
 }
 
 fn _env_int(str name, int fallback, int maximum) int {
@@ -674,24 +671,24 @@ fn _cleanup_files(str folder, str cert, str key, str purpose_folder, str purpose
       def elapsed = (time.monotonic_ns() - start) / 1000000
       def output = to_str(result.get("output", ""))
       if !result.get("ok", false) || int(result.get("client_code", result.get("status", 0))) != 0 {
-         eprint("FAIL " + scenario + ": " + to_str(result.get("error", result.get("peer", {}))) +
+         eprint("FAIL " + scenario + ": " + to_str(result.get("error", "")) +
             " output=" + str.str_slice(output, output.len > 1200 ? output.len - 1200 : 0, output.len))
          _cleanup_files(folder, cert, key, purpose_folder, purpose_cert, purpose_key)
          exit(1)
       }
-      if scenario == "post" && result.get("peer", {}).get("request", {}).get("body", "") != "payload" {
-         eprint("FAIL post: received body=" + to_str(result["peer"]["request"]["body"]))
+      if scenario == "post" && result.get("request_body", "") != "payload" {
+         eprint("FAIL post: received body=" + to_str(result.get("request_body", "")))
          _cleanup_files(folder, cert, key, purpose_folder, purpose_cert, purpose_key)
          exit(1)
       }
-      if scenario == "post-large" && result.get("peer", {}).get("request", {}).get("body", "").len != post_bytes {
+      if scenario == "post-large" && result.get("request_body", "").len != post_bytes {
          eprint("FAIL post-large: received " +
-            to_str(result.get("peer", {}).get("request", {}).get("body", "").len) + " bytes")
+            to_str(result.get("request_body", "").len) + " bytes")
          _cleanup_files(folder, cert, key, purpose_folder, purpose_cert, purpose_key)
          exit(1)
       }
-      if scenario == "get" && result.get("peer", {}).get("request", {}).get("headers", {}).get(":path", "") != "/check?x=1" {
-         eprint("FAIL get: target=" + to_str(result.get("peer", {}).get("request", {}).get("headers", {})))
+      if scenario == "get" && result.get("request_path", "") != "/check?x=1" {
+         eprint("FAIL get: target=" + to_str(result.get("request_path", "")))
          _cleanup_files(folder, cert, key, purpose_folder, purpose_cert, purpose_key)
          exit(1)
       }
