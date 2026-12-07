@@ -7188,6 +7188,24 @@ static int audit_expr_mentions_name(const char *expr, const char *name) {
   return count_word_occurrences(expr, name) > 0;
 }
 
+static int audit_is_overwritten_assignment(const NySimpleAssign *previous,
+                                           int previous_is_decl,
+                                           int previous_line,
+                                           const NySimpleAssign *current,
+                                           int current_is_decl,
+                                           int current_line,
+                                           int ny_source) {
+  if (!previous || !current)
+    return 0;
+  if (ny_source && strcmp(current->name, "_") == 0)
+    return 0;
+  return previous_line == current_line - 1 && !previous_is_decl &&
+         !current_is_decl && previous->indent == current->indent &&
+         strcmp(previous->name, current->name) == 0 &&
+         !audit_expr_has_unclosed_delim(current->rhs) &&
+         !audit_expr_mentions_name(current->rhs, current->name);
+}
+
 static int audit_ident_start(unsigned char ch) {
   return isalpha(ch) || ch == '_';
 }
@@ -7280,6 +7298,13 @@ static int audit_patterns_selftest(void) {
   char receiver[64] = {0};
   char method[16] = {0};
   char dict_name[64] = {0};
+  NySimpleAssign discard_before = {0}, discard_after = {0};
+  NySimpleAssign value_before = {0}, value_after = {0};
+  snprintf(discard_before.name, sizeof(discard_before.name), "_");
+  snprintf(discard_after.name, sizeof(discard_after.name), "_");
+  snprintf(value_before.name, sizeof(value_before.name), "value");
+  snprintf(value_after.name, sizeof(value_after.name), "value");
+  snprintf(value_after.rhs, sizeof(value_after.rhs), "next_value()");
   int ok =
       audit_ny_discarded_list_update("xs.append(2)", receiver, sizeof(receiver),
                                      method, sizeof(method)) &&
@@ -7292,7 +7317,11 @@ static int audit_patterns_selftest(void) {
       strcmp(dict_name, "out") == 0 &&
       audit_ny_receiver_set_call("out.set(\"ok\", true)", dict_name) &&
       !audit_ny_empty_dict_binding("mut out = dict()", dict_name,
-                                   sizeof(dict_name));
+                                   sizeof(dict_name)) &&
+      !audit_is_overwritten_assignment(&discard_before, 0, 1,
+                                       &discard_after, 0, 2, 1) &&
+      audit_is_overwritten_assignment(&value_before, 0, 1, &value_after, 0, 2,
+                                      1);
   if (!ok)
     fprintf(stderr, "ny-fmt semantic pattern selftest: failed\n");
   return ok ? 0 : 1;
@@ -7412,11 +7441,9 @@ static void audit_add_bug_findings(const char *path, StrVec *lines,
           audit_simple_write_from_line(code, &write, &write_is_decl);
       if (simple_write) {
         if (last_write_live && last_write_line == previous_code_line &&
-            !last_write_decl && !write_is_decl &&
-            last_write.indent == write.indent &&
-            strcmp(last_write.name, write.name) == 0 &&
-            !audit_expr_has_unclosed_delim(write.rhs) &&
-            !audit_expr_mentions_name(write.rhs, write.name)) {
+            audit_is_overwritten_assignment(&last_write, last_write_decl,
+                                            last_write_line, &write,
+                                            write_is_decl, ln, is_ny_file)) {
           char msg[320];
           snprintf(msg, sizeof(msg),
                    "'%s' is assigned again before any intervening read",
