@@ -8050,15 +8050,16 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
     return ny_test_exec_live(child_argv);
   }
   if (strncmp(sub, "core.", 5) == 0 && argc == 2) {
-    if (strcmp(sub, "core.math.verified") == 0) {
+    if (strcmp(sub, "core.math.crypto") == 0) {
       static const char *const modules[] = {
-          "core/math/verified/aes_gcm.ny",
-          "core/math/verified/chacha20_poly1305.ny",
-          "core/math/verified/x25519.ny",
-          "core/math/verified/ecdsa_p256.ny",
-          "core/math/verified/ed25519.ny",
-          "core/math/verified/rsa_pss.ny",
-          "core/math/verified/hkdf.ny",
+          "core/math/cipher/symmetric/aes.ny",
+          "core/math/cipher/block/mode/gcm.ny",
+          "core/math/cipher/symmetric/poly1305.ny",
+          "core/math/public_key/ecc/montgomery.ny",
+          "core/math/public_key/ecc/ecdsa.ny",
+          "core/math/public_key/ecc/edwards.ny",
+          "core/math/public_key/rsa/pss.ny",
+          "core/math/hash/hkdf.ny",
       };
       for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); ++i) {
         char *child_argv[] = {ny_bin, (char *)modules[i], NULL};
