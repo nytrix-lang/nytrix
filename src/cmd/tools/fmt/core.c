@@ -7199,6 +7199,13 @@ static int audit_is_overwritten_assignment(const NySimpleAssign *previous,
     return 0;
   if (ny_source && strcmp(current->name, "_") == 0)
     return 0;
+  size_t rhs_len = strlen(current->rhs);
+  while (rhs_len > 0 &&
+         (current->rhs[rhs_len - 1] == ' ' ||
+          current->rhs[rhs_len - 1] == '\t'))
+    rhs_len--;
+  if (rhs_len > 0 && current->rhs[rhs_len - 1] == '?')
+    return 0;
   return previous_line == current_line - 1 && !previous_is_decl &&
          !current_is_decl && previous->indent == current->indent &&
          strcmp(previous->name, current->name) == 0 &&
@@ -7305,6 +7312,8 @@ static int audit_patterns_selftest(void) {
   snprintf(value_before.name, sizeof(value_before.name), "value");
   snprintf(value_after.name, sizeof(value_after.name), "value");
   snprintf(value_after.rhs, sizeof(value_after.rhs), "next_value()");
+  NySimpleAssign continued_value = value_after;
+  snprintf(continued_value.rhs, sizeof(continued_value.rhs), "condition ?");
   int ok =
       audit_ny_discarded_list_update("xs.append(2)", receiver, sizeof(receiver),
                                      method, sizeof(method)) &&
@@ -7321,7 +7330,9 @@ static int audit_patterns_selftest(void) {
       !audit_is_overwritten_assignment(&discard_before, 0, 1,
                                        &discard_after, 0, 2, 1) &&
       audit_is_overwritten_assignment(&value_before, 0, 1, &value_after, 0, 2,
-                                      1);
+                                      1) &&
+      !audit_is_overwritten_assignment(&value_before, 0, 1, &continued_value,
+                                       0, 2, 1);
   if (!ok)
     fprintf(stderr, "ny-fmt semantic pattern selftest: failed\n");
   return ok ? 0 : 1;
