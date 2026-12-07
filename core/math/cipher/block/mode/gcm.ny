@@ -9,11 +9,14 @@ module core.math.cipher.block.mode.gcm(gcm_nonce_reuse_decrypt, gcm_recover_keys
    ghash, gcm_forge_tag, recover_e0, forge_tag_from_known,
    gcm_recover_ectr0_from_sample, gcm_forge_tag_from_known_message,
    gcm_recover_auth_key_one_block, gf128_mult, gf128_inv, gf128_sqrt,
-   gcm_ghash, gcm_auth_ghash, gcm_encrypt, gcm_decrypt, gcm_verify_tag)
+   gcm_ghash, gcm_auth_ghash, gcm_encrypt, gcm_decrypt, gcm_verify_tag,
+   v_gf128_mul_ct, v_aes_gcm_encrypt, v_aes_gcm_decrypt
+)
 use core
 use core.math.nt
 use core.math.bin
 use core.math.cipher.symmetric.aes
+use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize, v_aes_key_schedule, v_aes_encrypt_block_rk)
 
 ;; On Linux, offload whole-record AES-GCM to the system libcrypto. The TLS
 ;; record path otherwise performs AES rounds and GHASH in Nytrix for every
@@ -521,6 +524,219 @@ fn gcm_recover_auth_key_one_block(list a1, list c1, list t1, list a2, list c2, l
    gf128_sqrt(gf128_mult(dt, inv_dc))
 }
 
+fn _be32_at(list<int> data, int off) int {
+   mut v = 0
+   mut j = 0
+   while j < 4 {
+      def idx = off + j
+      def byte = idx < data.len ? (int(data[idx]) & 255) : 0
+      v = ((v << 8) | byte) & 0xffffffff
+      j += 1
+   }
+   v
+}
+
+@verified
+@constant_time
+fn _gf128_mul_limbs_ct(int x0_in, int x1_in, int x2_in, int x3_in, int y0_in, int y1_in, int y2_in, int y3_in) list<int> {
+   mut x0 = x0_in & 0xffffffff
+   mut x1 = x1_in & 0xffffffff
+   mut x2 = x2_in & 0xffffffff
+   mut x3 = x3_in & 0xffffffff
+   mut v0 = y0_in & 0xffffffff
+   mut v1 = y1_in & 0xffffffff
+   mut v2 = y2_in & 0xffffffff
+   mut v3 = y3_in & 0xffffffff
+   mut z0 = 0
+   mut z1 = 0
+   mut z2 = 0
+   mut z3 = 0
+   mut w = 0
+   while w < 4 {
+      def m0 = w == 0 ? (-1) : 0
+      def m1 = w == 1 ? (-1) : 0
+      def m2 = w == 2 ? (-1) : 0
+      def m3 = w == 3 ? (-1) : 0
+      def xw = (x0 & m0) | (x1 & m1) | (x2 & m2) | (x3 & m3)
+      mut b = 31
+      while b >= 0 {
+         def bit = (xw >> b) & 1
+         def bmask = (0 - bit) & 0xffffffff
+         z0 = z0 ^ (v0 & bmask)
+         z1 = z1 ^ (v1 & bmask)
+         z2 = z2 ^ (v2 & bmask)
+         z3 = z3 ^ (v3 & bmask)
+         def lsb = v3 & 1
+         def rmask = (0 - lsb) & 0xffffffff
+         v3 = ((v3 >> 1) | ((v2 & 1) << 31)) & 0xffffffff
+         v2 = ((v2 >> 1) | ((v1 & 1) << 31)) & 0xffffffff
+         v1 = ((v1 >> 1) | ((v0 & 1) << 31)) & 0xffffffff
+         v0 = ((v0 >> 1) ^ (0xe1000000 & rmask)) & 0xffffffff
+         b -= 1
+      }
+      w += 1
+   }
+   [z0, z1, z2, z3]
+}
+
+fn v_gf128_mul_ct(list<int> x, list<int> y) list<int> {
+   if x.len != 16 || y.len != 16 { return [] }
+   def z = _gf128_mul_limbs_ct(
+      _be32_at(x, 0), _be32_at(x, 4), _be32_at(x, 8), _be32_at(x, 12),
+      _be32_at(y, 0), _be32_at(y, 4), _be32_at(y, 8), _be32_at(y, 12)
+   )
+   mut out = zero_list(16)
+   mut w = 0
+   while w < 4 {
+      def val = int(z[w]) & 0xffffffff
+      out[w * 4] = (val >> 24) & 255
+      out[w * 4 + 1] = (val >> 16) & 255
+      out[w * 4 + 2] = (val >> 8) & 255
+      out[w * 4 + 3] = val & 255
+      w += 1
+   }
+   out
+}
+
+fn _gcm_xor_block_16(list<int> y, list<int> data, int off) list<int> {
+   mut out = zero_list(16)
+   mut j = 0
+   while j < 16 {
+      def idx = off + j
+      def b = idx < data.len ? (int(data[idx]) & 255) : 0
+      out[j] = (int(y[j]) & 255) ^ b
+      j += 1
+   }
+   out
+}
+
+fn _gcm_ghash(list<int> h, list<int> aad, list<int> ct) list<int> {
+   mut y = zero_list(16)
+   mut off = 0
+   while off < aad.len {
+      y = v_gf128_mul_ct(_gcm_xor_block_16(y, aad, off), h)
+      off += 16
+   }
+   off = 0
+   while off < ct.len {
+      y = v_gf128_mul_ct(_gcm_xor_block_16(y, ct, off), h)
+      off += 16
+   }
+   mut abits = aad.len * 8
+   mut cbits = ct.len * 8
+   mut len_blk = zero_list(16)
+   mut k = 7
+   while k >= 0 {
+      len_blk[k] = abits & 255
+      abits = abits >> 8
+      len_blk[8 + k] = cbits & 255
+      cbits = cbits >> 8
+      k -= 1
+   }
+   v_gf128_mul_ct(_gcm_xor_block_16(y, len_blk, 0), h)
+}
+
+fn _inc32(list<int> cb) list<int> {
+   mut out = zero_list(16)
+   mut i = 0
+   while i < 12 {
+      out[i] = int(cb[i]) & 255
+      i += 1
+   }
+   def c = (((int(cb[12]) << 24) | (int(cb[13]) << 16) | (int(cb[14]) << 8) | int(cb[15])) + 1) & 0xffffffff
+   out[12] = (c >> 24) & 255
+   out[13] = (c >> 16) & 255
+   out[14] = (c >> 8) & 255
+   out[15] = c & 255
+   out
+}
+
+fn _j0_compute(list<int> h, list<int> iv) list<int> {
+   if iv.len == 12 {
+      mut j0 = zero_list(16)
+      mut i = 0
+      while i < 12 { j0[i] = int(iv[i]) & 255  i += 1 }
+      j0[12] = 0  j0[13] = 0  j0[14] = 0  j0[15] = 1
+      return j0
+   }
+   _gcm_ghash(h, [], iv)
+}
+
+fn _gctr(list<int> rk, int nr, list<int> icb, list<int> data) list<int> {
+   mut out = zero_list(data.len)
+   mut cb = icb
+   mut pos = 0
+   while pos < data.len {
+      def ks = v_aes_encrypt_block_rk(rk, nr, cb)
+      mut j = 0
+      while j < 16 && (pos + j) < data.len {
+         out[pos + j] = (int(data[pos + j]) & 255) ^ int(ks[j])
+         j += 1
+      }
+      cb = _inc32(cb)
+      pos += 16
+   }
+   out
+}
+
+fn _to_u8_list(any x) list<int> {
+   if is_str(x) { return str_to_bytes(x) }
+   mut out = zero_list(x.len)
+   mut i = 0
+   while i < x.len {
+      out[i] = int(x[i]) & 255
+      i += 1
+   }
+   out
+}
+
+fn v_aes_gcm_encrypt(any key, any iv, any aad, any pt) dict {
+   def kb = _to_u8_list(key)
+   def ivb = _to_u8_list(iv)
+   def aadb = _to_u8_list(aad)
+   def ptb = _to_u8_list(pt)
+   if (kb.len != 16 && kb.len != 32) || ivb.len == 0 {
+      return {"ok": false, "ct": [], "tag": []}
+   }
+   def nr = (kb.len / 4) + 6
+   def rk = v_aes_key_schedule(kb)
+   def h = v_aes_encrypt_block_rk(rk, nr, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+   def j0 = _j0_compute(h, ivb)
+   def ct = _gctr(rk, nr, _inc32(j0), ptb)
+   def s = _gcm_ghash(h, aadb, ct)
+   def s_enc = _gctr(rk, nr, j0, s)
+   _ = v_zeroize(rk, rk.len)
+   _ = v_zeroize(h, h.len)
+   {"ok": true, "ct": ct, "tag": s_enc}
+}
+
+fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
+   def kb = _to_u8_list(key)
+   def ivb = _to_u8_list(iv)
+   def aadb = _to_u8_list(aad)
+   def ctb = _to_u8_list(ct)
+   def tagb = _to_u8_list(tag)
+   if (kb.len != 16 && kb.len != 32) || ivb.len == 0 || tagb.len != 16 {
+      return {"ok": false, "pt": []}
+   }
+   def nr = (kb.len / 4) + 6
+   def rk = v_aes_key_schedule(kb)
+   def h = v_aes_encrypt_block_rk(rk, nr, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+   def j0 = _j0_compute(h, ivb)
+   def s = _gcm_ghash(h, aadb, ctb)
+   def expected = _gctr(rk, nr, j0, s)
+   def eq_ok = v_ct_eq_bytes(expected, tagb, 16)
+   if eq_ok != 1 {
+      _ = v_zeroize(rk, rk.len)
+      _ = v_zeroize(h, h.len)
+      return {"ok": false, "pt": []}
+   }
+   def pt = _gctr(rk, nr, _inc32(j0), ctb)
+   _ = v_zeroize(rk, rk.len)
+   _ = v_zeroize(h, h.len)
+   {"ok": true, "pt": pt}
+}
+
 #main {
    def h = [102,233,75,212,239,138,44,59,136,76,250,89,202,52,43,46]
    def c1 = [3,136,218,206,96,182,163,146,243,40,194,185,113,178,254,120]
@@ -561,4 +777,51 @@ fn gcm_recover_auth_key_one_block(list a1, list c1, list t1, list a2, list c2, l
    bad_tag[0] = bad_tag[0] ^ 1
    assert(gcm_decrypt(key, nonce, [], empty[0], bad_tag) == nil, "bad tag rejected")
    print("✓ core.math.cipher.block.mode.gcm self-test passed")
+
+   if true {
+      mut total = 0
+      mut passed = 0
+      ;; NIST SP 800-38D AES-128-GCM Test Case 1 (empty pt & aad)
+      def tc1 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], [])
+      total += 1
+      if tc1.get("ok", false) && bytes_to_hex(tc1.get("tag", [])) == "58e2fccefa7e3061367f1d57a4e7455a" { passed += 1 }
+      ;; NIST SP 800-38D AES-128-GCM Test Case 2 (16B zero pt)
+      def tc2 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
+      total += 1
+      if tc2.get("ok", false) && bytes_to_hex(tc2.get("ct", [])) == "0388dace60b6a392f328c2b971b2fe78" && bytes_to_hex(tc2.get("tag", [])) == "ab6e47d42cec13bdf53a67b21257bddf" { passed += 1 }
+      ;; NIST SP 800-38D AES-128-GCM Test Case 3 (64B pt, no aad)
+      def k3 = hex_to_bytes("feffe9928665731c6d6a8f9467308308")
+      def iv3 = hex_to_bytes("cafebabefacedbaddecaf888")
+      def p3 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+      def tc3 = v_aes_gcm_encrypt(k3, iv3, [], p3)
+      total += 1
+      if tc3.get("ok", false) && bytes_to_hex(tc3.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985" && bytes_to_hex(tc3.get("tag", [])) == "4d5c2af327cd64a62cf35abd2ba6fab4" { passed += 1 }
+      ;; NIST SP 800-38D AES-128-GCM Test Case 4 (60B pt + 20B AAD)
+      def p4 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+      def aad4 = hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+      def tc4 = v_aes_gcm_encrypt(k3, iv3, aad4, p4)
+      total += 1
+      if tc4.get("ok", false) && bytes_to_hex(tc4.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091" && bytes_to_hex(tc4.get("tag", [])) == "5bc94fbc3221a5db94fae95ae7121a47" { passed += 1 }
+      def tc4_dec = v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), tc4.get("tag", []))
+      total += 1
+      if tc4_dec.get("ok", false) && bytes_to_hex(tc4_dec.get("pt", [])) == bytes_to_hex(p4) { passed += 1 }
+      ;; NIST SP 800-38D AES-256-GCM Test Case 14 (zero key, zero 16B pt)
+      def k256 = hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000000")
+      def tc14 = v_aes_gcm_encrypt(k256, hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
+      total += 1
+      if tc14.get("ok", false) && bytes_to_hex(tc14.get("ct", [])) == "cea7403d4d606b6e074ec5d3baf39d18" && bytes_to_hex(tc14.get("tag", [])) == "d0d1c8a799996bf0265b98b5d48ab919" { passed += 1 }
+      ;; Wycheproof edge cases: forged tag bit, tampered AAD, zero IV, invalid key length
+      mut bad_tag = tc4.get("tag", [])
+      bad_tag[0] = int(bad_tag[0]) ^ 1
+      total += 1
+      if !v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), bad_tag).get("ok", false) { passed += 1 }
+      total += 1
+      if !v_aes_gcm_decrypt(k3, iv3, [1, 2, 3], tc4.get("ct", []), tc4.get("tag", [])).get("ok", false) { passed += 1 }
+      total += 1
+      if !v_aes_gcm_encrypt(k3, [], [], p4).get("ok", false) { passed += 1 }
+      total += 1
+      if !v_aes_gcm_encrypt([1, 2, 3], iv3, [], p4).get("ok", false) { passed += 1 }
+      assert(total == passed, "aes_gcm verified vectors")
+      print("✓ core.math.cipher.block.mode.gcm passed " + to_str(passed) + "/" + to_str(total))
+   }
 }

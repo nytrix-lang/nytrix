@@ -8,9 +8,11 @@
 module core.math.cipher.symmetric.aes(aes_encrypt_block, aes_decrypt_block, aes_init,
    aes_encrypt_ecb, aes_decrypt_ecb, aes_encrypt_cbc, aes_decrypt_cbc, aes_encrypt_ctr,
    aes_sbox, aes_inv_sbox, aes_matrix_to_bytes, aes_add_round_key_matrix,
-   aes_sub_bytes_matrix, aes_inv_shift_rows_matrix, aes_inv_mix_columns_matrix)
+   aes_sub_bytes_matrix, aes_inv_shift_rows_matrix, aes_inv_mix_columns_matrix,
+   v_ct_eq_bytes, v_zeroize, v_gf256_mul_ct, v_aes_sbox_ct, v_aes_encrypt_block, v_aes_key_schedule, v_aes_encrypt_block_rk
+)
 use core
-use core.math.bin (unpack_be32)
+use core.math.bin (unpack_be32, bytes_to_hex, hex_to_bytes)
 use core.math.simd as simmd
 
 fn _build_aes_sbox() list {
@@ -429,4 +431,204 @@ fn aes_encrypt_ctr(list key, list nonce_counter, list data) list {
       p += 16
    }
    out
+}
+
+@verified
+@constant_time
+fn v_ct_select_i(int a, int b, int cond) int {
+   def m = 0 - (cond & 1)
+   (a & m) | (b & (m ^ (-1)))
+}
+
+@verified
+@constant_time
+fn v_ct_eq_bytes(list<int> a, list<int> b, int n=0) int {
+   _ = n
+   if a.len != b.len { return 0 }
+   mut diff = 0
+   mut i = 0
+   while i < a.len {
+      diff = diff | ((a[i] & 255) ^ (b[i] & 255))
+      i += 1
+   }
+   def orv = diff | (0 - diff)
+   1 - ((orv >> 63) & 1)
+}
+
+@verified
+@constant_time
+fn v_zeroize(list<int> buf, int n=0) list<int> {
+   _ = n
+   mut i = 0
+   while i < buf.len {
+      buf[i] = 0
+      i += 1
+   }
+   buf
+}
+
+@verified
+@constant_time
+fn v_gf256_mul_ct(int a, int b) int {
+   mut aa = a & 255
+   mut bb = b & 255
+   mut p = 0
+   mut i = 0
+   while i < 8 {
+      def bit = bb & 1
+      def mask = 0 - bit
+      p = p ^ (aa & mask)
+      def hi = (aa >> 7) & 1
+      def hmask = 0 - hi
+      aa = ((aa << 1) ^ (0x1b & hmask)) & 255
+      bb = bb >> 1
+      i += 1
+   }
+   p & 255
+}
+
+@verified
+@constant_time
+fn _gf256_sq_ct(int a) int {
+   v_gf256_mul_ct(a, a)
+}
+
+@verified
+@constant_time
+fn v_aes_sbox_ct(int x) int {
+   def x2 = _gf256_sq_ct(x & 255)
+   def x3 = v_gf256_mul_ct(x2, x)
+   def x6 = _gf256_sq_ct(x3)
+   def x12 = _gf256_sq_ct(x6)
+   def x15 = v_gf256_mul_ct(x12, x3)
+   def x30 = _gf256_sq_ct(x15)
+   def x60 = _gf256_sq_ct(x30)
+   def x120 = _gf256_sq_ct(x60)
+   def x240 = _gf256_sq_ct(x120)
+   def x254 = v_gf256_mul_ct(v_gf256_mul_ct(x240, x12), x2)
+   def s0 = x254 & 255
+   def s1 = ((s0 << 1) | (s0 >> 7)) & 255
+   def s2 = ((s0 << 2) | (s0 >> 6)) & 255
+   def s3 = ((s0 << 3) | (s0 >> 5)) & 255
+   def s4 = ((s0 << 4) | (s0 >> 4)) & 255
+   (s0 ^ s1 ^ s2 ^ s3 ^ s4 ^ 0x63) & 255
+}
+
+fn _aes_key_schedule(list<int> key) list<int> {
+   def nk = key.len / 4
+   def nr = nk + 6
+   def total_words = 4 * (nr + 1)
+   def rcon = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]
+   mut rk = zero_list(total_words * 4)
+   mut i = 0
+   while i < key.len {
+      rk[i] = int(key[i]) & 255
+      i += 1
+   }
+   mut w = nk
+   while w < total_words {
+      mut t0 = int(rk[(w - 1) * 4])
+      mut t1 = int(rk[(w - 1) * 4 + 1])
+      mut t2 = int(rk[(w - 1) * 4 + 2])
+      mut t3 = int(rk[(w - 1) * 4 + 3])
+      if (w % nk) == 0 {
+         def rot0 = v_aes_sbox_ct(t1)
+         def rot1 = v_aes_sbox_ct(t2)
+         def rot2 = v_aes_sbox_ct(t3)
+         def rot3 = v_aes_sbox_ct(t0)
+         t0 = rot0 ^ int(rcon[(w / nk) - 1])
+         t1 = rot1
+         t2 = rot2
+         t3 = rot3
+      } elif nk > 6 && (w % nk) == 4 {
+         t0 = v_aes_sbox_ct(t0)
+         t1 = v_aes_sbox_ct(t1)
+         t2 = v_aes_sbox_ct(t2)
+         t3 = v_aes_sbox_ct(t3)
+      }
+      def base = (w - nk) * 4
+      def dst = w * 4
+      rk[dst] = int(rk[base]) ^ t0
+      rk[dst + 1] = int(rk[base + 1]) ^ t1
+      rk[dst + 2] = int(rk[base + 2]) ^ t2
+      rk[dst + 3] = int(rk[base + 3]) ^ t3
+      w += 1
+   }
+   rk
+}
+
+@verified
+@constant_time
+fn _xtime_ct(int b) int {
+   def hi = (b >> 7) & 1
+   ((b << 1) ^ (0x1b & (0 - hi))) & 255
+}
+
+fn _aes_encrypt_block_rk(list<int> rk, int nr, list<int> block) list<int> {
+   mut st = zero_list(16)
+   mut i = 0
+   while i < 16 {
+      st[i] = (int(block[i]) & 255) ^ int(rk[i])
+      i += 1
+   }
+   mut round = 1
+   while round <= nr {
+      mut sb = zero_list(16)
+      i = 0
+      while i < 16 {
+         sb[i] = v_aes_sbox_ct(int(st[i]))
+         i += 1
+      }
+      ;; ShiftRows
+      mut sr = [
+         sb[0], sb[5], sb[10], sb[15],
+         sb[4], sb[9], sb[14], sb[3],
+         sb[8], sb[13], sb[2], sb[7],
+         sb[12], sb[1], sb[6], sb[11]
+      ]
+      if round < nr {
+         mut col = 0
+         while col < 4 {
+            def off = col * 4
+            def a0 = int(sr[off])
+            def a1 = int(sr[off + 1])
+            def a2 = int(sr[off + 2])
+            def a3 = int(sr[off + 3])
+            def tmp = a0 ^ a1 ^ a2 ^ a3
+            sr[off] = a0 ^ tmp ^ _xtime_ct(a0 ^ a1)
+            sr[off + 1] = a1 ^ tmp ^ _xtime_ct(a1 ^ a2)
+            sr[off + 2] = a2 ^ tmp ^ _xtime_ct(a2 ^ a3)
+            sr[off + 3] = a3 ^ tmp ^ _xtime_ct(a3 ^ a0)
+            col += 1
+         }
+      }
+      def rk_off = round * 16
+      i = 0
+      while i < 16 {
+         st[i] = int(sr[i]) ^ int(rk[rk_off + i])
+         i += 1
+      }
+      round += 1
+   }
+   st
+}
+
+fn v_aes_encrypt_block(list<int> key, list<int> block) list<int> {
+   if (key.len != 16 && key.len != 24 && key.len != 32) || block.len != 16 { return [] }
+   def rk = _aes_key_schedule(key)
+   def nr = (key.len / 4) + 6
+   _aes_encrypt_block_rk(rk, nr, block)
+}
+
+fn v_aes_key_schedule(list<int> key) list<int> { _aes_key_schedule(key) }
+fn v_aes_encrypt_block_rk(list<int> rk, int nr, list<int> block) list<int> { _aes_encrypt_block_rk(rk, nr, block) }
+
+#main {
+   def key128 = hex_to_bytes("000102030405060708090a0b0c0d0e0f")
+   def pt = hex_to_bytes("00112233445566778899aabbccddeeff")
+   assert(bytes_to_hex(v_aes_encrypt_block(key128, pt)) == "69c4e0d86a7b0430d8cdb78070b4c55a", "FIPS 197 AES-128 block vector")
+   def key256 = hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+   assert(bytes_to_hex(v_aes_encrypt_block(key256, pt)) == "8ea2b7ca516745bfeafc49904b496089", "FIPS 197 AES-256 block vector")
+   assert(v_aes_encrypt_block(key128, []) == [], "AES rejects malformed block")
+   print("✓ core.math.cipher.symmetric.aes constant-time self-test passed")
 }
