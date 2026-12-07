@@ -408,6 +408,7 @@ fn _decode_uint(str setting, int pos, int minvalue) list {
    pos += 1
    if c < 0 { return [-1, pos] }
    mut value = minvalue
+   ;; ny-fmt: accept NYAUD1107 reason end grows monotonically and chars bounds this loop to six passes.
    while c > end {
       value += (end + 1 - start) << bits
       start = end + 1

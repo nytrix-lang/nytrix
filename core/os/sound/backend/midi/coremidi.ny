@@ -242,6 +242,7 @@ fn read_bytes(any stream, int timeout_ms=0) list {
    if !is_dict(stream) || !bool(stream.get("open", false)) || _ring == 0 { return [] }
    def want = int(stream.get("tag", 0))
    mut waited = 0
+   ;; ny-fmt: accept NYAUD1107 reason waited advances each millisecond; nonpositive timeout intentionally waits until data arrives.
    while timeout_ms != 0 && __atomic_load64(_ring, _RING_HEAD) == __atomic_load64(_ring, _RING_TAIL) {
       if timeout_ms > 0 && waited >= timeout_ms { break }
       usleep(1000)
