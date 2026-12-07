@@ -65,12 +65,12 @@ fn _ima4(any d, int at, int size, int frames, int channels, int rate) any {
    def out = malloc(total * channels * 2)
    if !out { return 0 }
    ;; A header that agrees with the running state keeps its full precision.
-   def state_value = list()
-   def state_index = list()
+   mut state_value = list()
+   mut state_index = list()
    mut init = 0
    while init < channels {
-      state_value.append(0)
-      state_index.append(0)
+      state_value = state_value.append(0)
+      state_index = state_index.append(0)
       init += 1
    }
    mut packet = 0
