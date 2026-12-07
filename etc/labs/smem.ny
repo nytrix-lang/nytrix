@@ -1277,6 +1277,7 @@ fn cli_shell(int start_pid) int {
          def int ad = _cli_addr(a1)
          def int every = a3.len > 0 ? max(1, _parse_pid(a3)) : 100
          mut int k = 0
+         ;; ny-fmt: accept NYAUD1107 reason t is an immutable type id; k bounds and counts the writes.
          while t >= 0 && ad >= 0 && k < 100 {
             if !ms.write_value(ad, a2, t) { print("error: " + ms.last_error()) break }
             msleep(every)
@@ -1404,6 +1405,7 @@ fn cli_main(list av) int {
    def int dur = _parse_pid(_cli_opt(av, a, "--for", "0"))
    print("freezing 0x" + str.to_hex(addr, 0) + " at " + value + " every " + to_str(every) + " ms" + (dur > 0 ? " for " + to_str(dur) + " ms" : " (Ctrl+C stops)"))
    def int t0 = ticks_ms()
+   ;; ny-fmt: accept NYAUD1107 reason elapsed monotonic time bounds positive durations; nonpositive duration intentionally runs until interruption.
    while dur <= 0 || ticks_ms() - t0 < dur {
       if !ms.write_value(addr, value, t) { print("smem: " + ms.last_error()) return 1 }
       msleep(every)

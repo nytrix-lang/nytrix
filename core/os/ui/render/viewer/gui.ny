@@ -8122,6 +8122,7 @@ fn _dk_parse(str s) any {
       _dk_parse_pos += 1
       def active = str.atof(_dk_token(s))
       mut ids = []
+      ;; ny-fmt: accept NYAUD1107 reason _dk_token advances the shared parse position or returns an empty token to break.
       while _dk_parse_pos < n {
          def w = _dk_token(s)
          if w.len == 0 { break }

@@ -359,6 +359,7 @@ fn _symbols_from_section(str b, dict h, list ss, dict symsec) list {
    if !_file_range(b, off, size) { return [] }
    def end = off + size
    mut idx = 0
+   ;; ny-fmt: accept NYAUD1107 reason off advances by the validated entry size on each pass.
    while ent <= end - off {
       def name_off = _u32(b, off, le)
       def nm = tab_base >= 0 && name_off >= 0 && name_off < tab_size ? _cstring(b, tab_base + name_off, min(4096, tab_size - name_off)) : ""
@@ -1163,6 +1164,7 @@ fn _relocations_from_section(str b, dict h, list ss, any syms, dict relsec) list
    if !_file_range(b, off, size) { return [] }
    def end = off + size
    mut idx = 0
+   ;; ny-fmt: accept NYAUD1107 reason off advances by the validated relocation size on each pass.
    while ent <= end - off {
       def r_off = bits == 64 ? _u64(b, off, le) : _u32(b, off, le)
       def packed_info = _relocation_info(b, off, bits, le)
