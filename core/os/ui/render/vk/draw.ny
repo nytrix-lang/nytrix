@@ -1901,7 +1901,7 @@ fn draw_rounded_rect_shadow_sdf(f64 x, f64 y, f64 w, f64 h, f64 radius, f64 blur
    def u0, v0 = -pad_x, -pad_y
    def u1, v1 = w + pad_x, h + pad_y
    def c = _pack_color(r, g, b, a)
-   ;; Odd texture indices select the shadow branch in rounded_rect.frag.glsl;
+   ;; Odd texture indices select the shadow branch in rounded.glsl;
    ;; upper bits store blur in sixteenths of a pixel. This SDF pipeline does
    ;; not sample a texture.
    def tag = int(ceil(blur * 16.0)) * 2 + 1
