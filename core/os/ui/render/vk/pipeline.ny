@@ -857,7 +857,7 @@ fn _ensure_rounded_rect_pipeline() bool {
    if !_device || !_pipeline_layout || !_render_pass { return false }
    if !_ensure_sdf_shader_binary() { return false }
    def _t0 = _pipe_deep_trace_enabled() ? ticks() : 0
-   def frag_src = _shader_ui_source_text("rounded_rect.frag.glsl")
+   def frag_src = _shader_ui_source_text("rounded.glsl")
    if frag_src.len <= 0 { return false }
    if !_shader_compile_cached(frag_src, "frag", _shader_rounded_rect_spv()) { return false }
    def vert_sdf_mod = _create_shader_module(_shader_sdf_spv())

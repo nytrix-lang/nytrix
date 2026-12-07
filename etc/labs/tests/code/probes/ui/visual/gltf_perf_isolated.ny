@@ -42,7 +42,7 @@ fn runner_signature(str manifest, str ny_bin) str {
       "etc/assets/shaders/circle.frag.glsl", "etc/assets/shaders/line.frag.glsl",
       "etc/assets/shaders/lit.frag.glsl", "etc/assets/shaders/lit.vert.glsl",
       "etc/assets/shaders/ring.frag.glsl",
-      "etc/assets/shaders/rounded_rect.frag.glsl", "etc/assets/shaders/sdf.vert.glsl",
+      "etc/assets/shaders/rounded.glsl", "etc/assets/shaders/sdf.vert.glsl",
       "etc/assets/shaders/sky.frag.glsl", "etc/assets/shaders/sky.vert.glsl",
       manifest
    ]
