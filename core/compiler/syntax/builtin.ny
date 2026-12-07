@@ -10,7 +10,7 @@ use core.dict
 use core.reflect as core_ref
 use core.compiler.syntax.syntax as syntax_impl
 
-fn _ensure_argc(name, args, want) {
+fn _ensure_argc(str name, list args, int want) int {
    if args.len != want { panic("@" + name + " expects " + to_str(want) + " argument(s)") }
    0
 }
@@ -20,7 +20,7 @@ fn _set_flag(any node, str key, any value=true) any {
    node.set(key, value)
 }
 
-fn attr_extern(node, args) {
+fn attr_extern(any node, list args) any {
    "Builtin @extern metadata transform."
    _ensure_argc("extern", args, 1)
    if !core_is_str(args[0]) { panic("@extern argument must be string") }
@@ -29,37 +29,37 @@ fn attr_extern(node, args) {
    node
 }
 
-fn attr_naked(node, args) {
+fn attr_naked(any node, list args) any {
    "Builtin @naked metadata transform."
    _ensure_argc("naked", args, 0)
    _set_flag(node, "attr_naked", true)
 }
 
-fn attr_jit(node, args) {
+fn attr_jit(any node, list args) any {
    "Builtin @jit metadata transform."
    _ensure_argc("jit", args, 0)
    _set_flag(node, "attr_jit", true)
 }
 
-fn attr_thread(node, args) {
+fn attr_thread(any node, list args) any {
    "Builtin @thread metadata transform."
    _ensure_argc("thread", args, 0)
    _set_flag(node, "attr_thread", true)
 }
 
-fn attr_pure(node, args) {
+fn attr_pure(any node, list args) any {
    "Builtin @pure metadata transform."
    _ensure_argc("pure", args, 0)
    _set_flag(node, "attr_pure", true)
 }
 
-fn attr_cache(node, args) {
+fn attr_cache(any node, list args) any {
    "Builtin @cache metadata transform."
    _ensure_argc("cache", args, 0)
    _set_flag(node, "attr_cache", true)
 }
 
-fn attr_effects(node, args) {
+fn attr_effects(any node, list args) any {
    "Builtin @effects metadata transform."
    if args.len == 0 { panic("@effects expects at least one argument") }
    node = _set_flag(node, "effect_contract_known", true)
@@ -67,7 +67,7 @@ fn attr_effects(node, args) {
    node
 }
 
-fn attr_backend(node, args) {
+fn attr_backend(any node, list args) any {
    "Builtin backend metadata transform."
    if args.len < 1 || args.len > 2 { panic("@backend expects 1 or 2 argument(s)") }
    node = _set_flag(node, "backend_attr", args[0])
