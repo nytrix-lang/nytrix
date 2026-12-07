@@ -1,7 +1,7 @@
 ;; Pure Nytrix Verified RSASSA-PSS Sign & Verify (RFC 8017 §8.1 / §9.1).
 module core.math.verified.rsa_pss(
    v_mgf1, v_emsa_pss_encode, v_emsa_pss_verify, v_rsa_pss_sign,
-   v_rsa_pss_verify, v_rsa_pss_selftest
+   v_rsa_pss_verify
 )
 
 use core
@@ -135,7 +135,7 @@ fn v_rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=
    emsa_pss_verify(m_hash, em, em_bits, alg, s_len)
 }
 
-fn v_rsa_pss_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; Deterministic 1024-bit RSA test modulus from two 512-bit primes with e=65537
@@ -174,11 +174,6 @@ fn v_rsa_pss_selftest() dict {
    if !v_emsa_pss_verify(sha256(msg), bad_em, 1023, "sha256", 32) { passed += 1 }
    total += 1
    if v_ct_eq_bytes(em, em, em.len) == 1 && v_ct_eq_bytes(em, bad_em, em.len) == 0 { passed += 1 }
-   {"primitive": "rsa_pss", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_rsa_pss_selftest()
-   assert(r.get("ok", false), "rsa_pss verified vectors")
-   print("✓ core.math.verified.rsa_pss passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "rsa_pss verified vectors")
+   print("✓ core.math.verified.rsa_pss passed " + to_str(passed) + "/" + to_str(total))
 }

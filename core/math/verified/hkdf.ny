@@ -1,6 +1,6 @@
 ;; Pure Nytrix Verified HKDF-SHA256/SHA384 (RFC 5869 + TLS 1.3 Expand-Label).
 module core.math.verified.hkdf(
-   v_hkdf_extract, v_hkdf_expand, v_hkdf, v_hkdf_expand_label, v_hkdf_selftest
+   v_hkdf_extract, v_hkdf_expand, v_hkdf, v_hkdf_expand_label
 )
 
 use core
@@ -97,7 +97,7 @@ fn v_hkdf_expand_label(str alg, any secret, str label, any context, int length) 
    v_hkdf_expand(alg, secret, info, length)
 }
 
-fn v_hkdf_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; RFC 5869 Appendix A.1 (SHA-256)
@@ -139,11 +139,6 @@ fn v_hkdf_selftest() dict {
    if !v_hkdf("sha256", [], [1, 2, 3], [], -1).get("ok", false) { passed += 1 }
    total += 1
    if !v_hkdf("md5", [], [1, 2, 3], [], 16).get("ok", false) { passed += 1 }
-   {"primitive": "hkdf", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_hkdf_selftest()
-   assert(r.get("ok", false), "hkdf verified vectors")
-   print("✓ core.math.verified.hkdf passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "hkdf verified vectors")
+   print("✓ core.math.verified.hkdf passed " + to_str(passed) + "/" + to_str(total))
 }

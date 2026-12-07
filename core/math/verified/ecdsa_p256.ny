@@ -2,8 +2,7 @@
 ;; Enforces strict canonical DER decoding, r,s in [1, n-1], and on-curve validation.
 module core.math.verified.ecdsa_p256(
    v_p256_params, v_ecdsa_p256_public_key, v_ecdsa_p256_encode_der,
-   v_ecdsa_p256_sign_rfc6979, v_ecdsa_p256_verify, v_ecdsa_p256_verify_der,
-   v_ecdsa_p256_selftest
+   v_ecdsa_p256_sign_rfc6979, v_ecdsa_p256_verify, v_ecdsa_p256_verify_der
 )
 
 use core
@@ -175,7 +174,7 @@ fn v_ecdsa_p256_verify_der(any msg_hash32, list<int> der_sig, list<int> sec1_pub
    ecdsa_verify_sec1(msg_hash32, der_sig, sec1_pub, "p256")
 }
 
-fn v_ecdsa_p256_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    def sk = hex_to_bytes("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
@@ -213,11 +212,6 @@ fn v_ecdsa_p256_selftest() dict {
    off_curve[64] = int(off_curve[64]) ^ 1
    total += 1
    if !v_ecdsa_p256_verify_der(digest, sig.get("der", []), off_curve) { passed += 1 }
-   {"primitive": "ecdsa_p256", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_ecdsa_p256_selftest()
-   assert(r.get("ok", false), "ecdsa_p256 verified vectors")
-   print("✓ core.math.verified.ecdsa_p256 passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "ecdsa_p256 verified vectors")
+   print("✓ core.math.verified.ecdsa_p256 passed " + to_str(passed) + "/" + to_str(total))
 }

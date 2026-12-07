@@ -5,7 +5,7 @@
 module core.math.verified.aes_gcm(
    v_ct_eq_bytes, v_zeroize, v_gf256_mul_ct, v_aes_sbox_ct,
    v_gf128_mul_ct, v_aes_encrypt_block, v_aes_gcm_encrypt,
-   v_aes_gcm_decrypt, v_aes_gcm_selftest
+   v_aes_gcm_decrypt
 )
 
 use core
@@ -411,7 +411,7 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    {"ok": true, "pt": pt}
 }
 
-fn v_aes_gcm_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; NIST SP 800-38D AES-128-GCM Test Case 1 (empty pt & aad)
@@ -454,11 +454,6 @@ fn v_aes_gcm_selftest() dict {
    if !v_aes_gcm_encrypt(k3, [], [], p4).get("ok", false) { passed += 1 }
    total += 1
    if !v_aes_gcm_encrypt([1, 2, 3], iv3, [], p4).get("ok", false) { passed += 1 }
-   {"primitive": "aes_gcm", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_aes_gcm_selftest()
-   assert(r.get("ok", false), "aes_gcm verified vectors")
-   print("✓ core.math.verified.aes_gcm passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "aes_gcm verified vectors")
+   print("✓ core.math.verified.aes_gcm passed " + to_str(passed) + "/" + to_str(total))
 }
