@@ -8050,11 +8050,28 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
     return ny_test_exec_live(child_argv);
   }
   if (strncmp(sub, "core.", 5) == 0 && argc == 2) {
+    if (strcmp(sub, "core.math.verified") == 0) {
+      static const char *const modules[] = {
+          "core/math/verified/aes_gcm.ny",
+          "core/math/verified/chacha20_poly1305.ny",
+          "core/math/verified/x25519.ny",
+          "core/math/verified/ecdsa_p256.ny",
+          "core/math/verified/ed25519.ny",
+          "core/math/verified/rsa_pss.ny",
+          "core/math/verified/hkdf.ny",
+      };
+      for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); ++i) {
+        char *child_argv[] = {ny_bin, (char *)modules[i], NULL};
+        int rc = ny_test_exec_live(child_argv);
+        if (rc != 0)
+          return rc;
+      }
+      return 0;
+    }
     static const struct {
       const char *mod;
       const char *fn;
     } suites[] = {
-        {"core.math.verified", "verified_crypto_run_suite"},
         {"core.os.net.pkix", "pkix_run_conformance_suite"},
         {"core.compiler.fuzz.kernel", "fuzz_kernel_selftest"},
         {"core.compiler.fuzz.grammar", "fuzz_grammar_selftest"},

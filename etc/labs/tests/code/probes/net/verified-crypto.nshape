@@ -14,13 +14,8 @@ use core.math.verified (
   x25519_public_key, x25519_shared_secret,
   ecdsa_p256_public_key, ecdsa_p256_sign, ecdsa_p256_verify,
   ed25519_public_key, ed25519_sign, ed25519_verify,
-  hkdf_extract, hkdf_expand, hkdf_expand_label,
-  verified_crypto_run_suite
+  hkdf_extract, hkdf_expand, hkdf_expand_label
 )
-
-def suite_res = verified_crypto_run_suite()
-assert(suite_res.get("ok", false), "verified_crypto_run_suite failed")
-assert(int(suite_res.get("vectors_total", 0)) >= 20, "verified crypto vector count")
 
 def key16 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 def iv12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]

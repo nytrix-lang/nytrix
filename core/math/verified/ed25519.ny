@@ -1,7 +1,7 @@
 ;; Pure Nytrix Verified Ed25519 Signatures (RFC 8032 §5.1).
 ;; Strict canonical R/A point decoding and strict S < L scalar check.
 module core.math.verified.ed25519(
-   v_ed25519_public_key, v_ed25519_sign, v_ed25519_verify, v_ed25519_selftest
+   v_ed25519_public_key, v_ed25519_sign, v_ed25519_verify
 )
 
 use core
@@ -161,7 +161,7 @@ fn v_ed25519_verify(any pubkey, any msg, any sig) bool {
    ed25519_verify(pubkey, msg, sig)
 }
 
-fn v_ed25519_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; RFC 8032 §7.1 TEST 1 (empty message)
@@ -200,11 +200,6 @@ fn v_ed25519_selftest() dict {
    if !v_ed25519_verify(hex_to_bytes(pk1_exp), [], flip) { passed += 1 }
    total += 1
    if !v_ed25519_verify(hex_to_bytes(pk1_exp), [0x00], hex_to_bytes(sig1_exp)) { passed += 1 }
-   {"primitive": "ed25519", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_ed25519_selftest()
-   assert(r.get("ok", false), "ed25519 verified vectors")
-   print("✓ core.math.verified.ed25519 passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "ed25519 verified vectors")
+   print("✓ core.math.verified.ed25519 passed " + to_str(passed) + "/" + to_str(total))
 }

@@ -1,7 +1,7 @@
 ;; Pure Nytrix Verified Constant-Time X25519 Key Agreement (RFC 7748).
 module core.math.verified.x25519(
    v_x25519_clamp_ct, v_x25519_scalarmult, v_x25519_public_key,
-   v_x25519_shared_secret, v_x25519_selftest
+   v_x25519_shared_secret
 )
 
 use core
@@ -63,7 +63,7 @@ fn v_x25519_shared_secret(any priv, any peer_pub) dict {
    {"ok": ss.len == 32, "shared": ss}
 }
 
-fn v_x25519_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; RFC 7748 §6.1 Key Exchange Vector
@@ -104,11 +104,6 @@ fn v_x25519_selftest() dict {
    if s_hi.get("ok", false) && bytes_to_hex(s_hi.get("shared", [])) == shared_exp { passed += 1 }
    total += 1
    if !v_x25519_shared_secret([1, 2], bp).get("ok", false) { passed += 1 }
-   {"primitive": "x25519", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_x25519_selftest()
-   assert(r.get("ok", false), "x25519 verified vectors")
-   print("✓ core.math.verified.x25519 passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "x25519 verified vectors")
+   print("✓ core.math.verified.x25519 passed " + to_str(passed) + "/" + to_str(total))
 }

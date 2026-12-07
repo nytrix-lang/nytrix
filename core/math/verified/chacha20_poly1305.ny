@@ -1,8 +1,7 @@
 ;; Pure Nytrix Verified Constant-Time ChaCha20-Poly1305 (RFC 8439).
 ;; Uses @verified @constant_time quarter-round, XOR accumulation, and 16-byte tag compare.
 module core.math.verified.chacha20_poly1305(
-   v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt,
-   v_chacha20_poly1305_selftest
+   v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt
 )
 
 use core
@@ -103,7 +102,7 @@ fn v_chacha20_poly1305_decrypt(any key, any nonce, any aad, any ct, any tag) dic
    {"ok": true, "pt": pt}
 }
 
-fn v_chacha20_poly1305_selftest() dict {
+#main {
    mut total = 0
    mut passed = 0
    ;; RFC 8439 §2.8.2 AEAD test vector
@@ -142,11 +141,6 @@ fn v_chacha20_poly1305_selftest() dict {
    total += 1
    if !v_chacha20_poly1305_encrypt([1, 2, 3], nonce, aad, pt).get("ok", false) { passed += 1 }
    assert_eq(v_chacha_rotl32_ct(0x12345678, 8), 0x34567812, "rotl32_ct")
-   {"primitive": "chacha20_poly1305", "total": total, "passed": passed, "ok": total == passed}
-}
-
-#main {
-   def r = v_chacha20_poly1305_selftest()
-   assert(r.get("ok", false), "chacha20_poly1305 verified vectors")
-   print("✓ core.math.verified.chacha20_poly1305 passed " + to_str(r.get("passed", 0)) + "/" + to_str(r.get("total", 0)))
+   assert(total == passed, "chacha20_poly1305 verified vectors")
+   print("✓ core.math.verified.chacha20_poly1305 passed " + to_str(passed) + "/" + to_str(total))
 }
