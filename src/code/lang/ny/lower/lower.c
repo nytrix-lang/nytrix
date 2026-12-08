@@ -7617,8 +7617,16 @@ static bool nyr_value_is_canonical_bool(const nyr_builder_impl_t *b,
     return nyr_value_is_canonical_bool(b, def->a);
   if (nyr_is_boxed_bool_value(b, value))
     return true;
-  if (def->op != NYIR_CALL || !def->symbol ||
-      def->scalar_class != NYIR_SCALAR_I64_TAGGED)
+  if (def->op != NYIR_CALL || !def->symbol)
+    return false;
+  /*
+   * Runtime predicates under a canonical-bool contract return exactly
+   * NY_IMM_TRUE or NY_IMM_FALSE, so the tagged-immediate exclusions (nil,
+   * tagged integer zero, tagged false) cannot apply to them.
+   */
+  if (ny_builtin_canonical_bool_result(def->symbol))
+    return true;
+  if (def->scalar_class != NYIR_SCALAR_I64_TAGGED)
     return false;
   const stmt_t *callee = nyr_find_user_function(b, def->symbol);
   return callee && callee->kind == NY_S_FUNC && callee->as.fn.return_type &&

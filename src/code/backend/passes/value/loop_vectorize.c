@@ -6537,6 +6537,15 @@ typedef struct {
   int inv[FU_MAX_OPS * 2];
   size_t inv_count;
   /*
+   * Distinct loop-invariant address bases, in load-then-store order, plus the
+   * slot each load/store stream uses. The widened loop keeps one pointer-form
+   * induction value per slot so a stream addresses memory as base + disp
+   * instead of recomputing base + i * 8 on every step.
+   */
+  int addr_base[FU_MAX_LOADS + 1];
+  size_t addr_base_count;
+  int load_slot[FU_MAX_LOADS], store_slot;
+  /*
    * The stored array is never loaded by the loop (write-only stream).
    */
   bool store_write_only;
@@ -6817,6 +6826,24 @@ static bool fu_analyse(fu_ctx_t *c, size_t latch, size_t header) {
   for (size_t k = 0; k < c->load_count; ++k)
     if (fu_resolve(c, c->load_base[k]) == fu_resolve(c, c->store_base))
       c->store_write_only = false;
+  c->addr_base_count = 0;
+  for (size_t k = 0; k < c->load_count; ++k) {
+    int q = fu_resolve(c, c->load_base[k]);
+    int slot = -1;
+    for (size_t j = 0; j < c->addr_base_count; ++j)
+      if (c->addr_base[j] == q)
+        slot = (int)j;
+    if (slot < 0)
+      c->addr_base[c->addr_base_count++] = q;
+    c->load_slot[k] = slot < 0 ? (int)c->addr_base_count - 1 : slot;
+  }
+  c->store_slot = -1;
+  for (size_t j = 0; j < c->addr_base_count; ++j)
+    if (c->addr_base[j] == fu_resolve(c, c->store_base))
+      c->store_slot = (int)j;
+  if (c->store_slot < 0)
+    c->store_slot = (int)c->addr_base_count++;
+  c->addr_base[c->store_slot] = fu_resolve(c, c->store_base);
   for (size_t i = 0; i < f->len; ++i) {
     size_t b = cfg->inst_block[i];
     if (b == c->latch)
@@ -6908,12 +6935,19 @@ static bool fu_emit_store(nyr_func_t *f, int addr, int value,
   return true;
 }
 
+/*
+ * Emit one 4-lane step.  `addrs` holds one address value per distinct
+ * loop-invariant base (c->addr_base order); the caller keeps those in
+ * pointer form, so a load and a store that share a base also share the address
+ * value and the emitter can use a single base register with a small
+ * displacement.
+ */
 static bool fu_emit_vec4_step(fu_ctx_t *c, nyr_func_t *f, int orig_values,
-                              int *vmap, int bytes, int nt_cond,
+                              int *vmap, const int *addrs, int nt_cond,
                               int64_t nt_label) {
-  bool ok = bytes >= 0;
+  bool ok = addrs != NULL;
   for (size_t k = 0; ok && k < c->load_count; ++k) {
-    int addr = fu_i64(f, NYIR_ADD_I64, c->load_base[k], bytes, NYIR_CMP_EQ);
+    int addr = addrs[c->load_slot[k]];
     vmap[c->load_dst[k]] = fu_emit(f, NYIR_VEC4_LOAD_F64, addr, -1, -1, 0,
                                    NYIR_CMP_EQ, NYIR_SCALAR_F64);
     ok = addr >= 0 && vmap[c->load_dst[k]] >= 0;
@@ -6930,7 +6964,7 @@ static bool fu_emit_vec4_step(fu_ctx_t *c, nyr_func_t *f, int orig_values,
     ok = vmap[in.dst] >= 0;
   }
   if (ok) {
-    int addr = fu_i64(f, NYIR_ADD_I64, c->store_base, bytes, NYIR_CMP_EQ);
+    int addr = addrs[c->store_slot];
     int value = c->store_value < orig_values ? vmap[c->store_value] : -1;
     ok = addr >= 0 && value >= 0;
     if (ok && nt_cond >= 0) {
@@ -7046,6 +7080,19 @@ static bool fu_transform(fu_ctx_t *c) {
                       NYIR_SCALAR_UNKNOWN);
     ok = vmap[v] >= 0;
   }
+  /*
+   * Prime the pointer-form induction values: one base + lo * 8 address per
+   * distinct stream base. These dominate both the 8-lane and the 4-lane loop
+   * entry, and the 4-lane loop can resume directly from the 8-lane pointers.
+   */
+  int lo_bytes =
+      fu_i64(f, NYIR_SHL_I64, c->lo, fu_const_value(f, 3), NYIR_CMP_EQ);
+  int init_addr[FU_MAX_LOADS + 1];
+  for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
+    init_addr[j] =
+        fu_i64(f, NYIR_ADD_I64, c->addr_base[j], lo_bytes, NYIR_CMP_EQ);
+    ok = lo_bytes >= 0 && init_addr[j] >= 0;
+  }
   ok = ok && fu_ctl(f, NYIR_BR_IF, guard8, vb8) &&
        fu_ctl(f, NYIR_BR, -1, v4_entry);
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_entry) &&
@@ -7059,35 +7106,55 @@ static bool fu_transform(fu_ctx_t *c) {
    * label reserved for the second store site) rather than vb8 itself.
    */
   int viv8 = ok ? fu_phi(f, vp_ok, c->lo, base + 15, -1, &viv8_at) : -1;
-  int bytes0 =
-      fu_i64(f, NYIR_SHL_I64, viv8, fu_const_value(f, 3), NYIR_CMP_EQ);
+  int p8[FU_MAX_LOADS + 1];
+  size_t p8_at[FU_MAX_LOADS + 1];
+  int addr0[FU_MAX_LOADS + 1], addr1[FU_MAX_LOADS + 1];
+  for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
+    p8[j] = fu_phi(f, vp_ok, init_addr[j], base + 15, -1, &p8_at[j]);
+    ok = p8[j] >= 0;
+  }
+  for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
+    addr0[j] = p8[j];
+    addr1[j] =
+        fu_i64(f, NYIR_ADD_I64, p8[j], fu_const_value(f, 32), NYIR_CMP_EQ);
+    ok = addr1[j] >= 0;
+  }
   ok = ok && viv8 >= 0 &&
-       fu_emit_vec4_step(c, f, orig_values, vmap, bytes0, nt_cond, base + 10);
-  int bytes1 =
-      fu_i64(f, NYIR_ADD_I64, bytes0, fu_const_value(f, 32), NYIR_CMP_EQ);
-  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes1, nt_cond,
+       fu_emit_vec4_step(c, f, orig_values, vmap, addr0, nt_cond, base + 10);
+  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, addr1, nt_cond,
                                base + 13);
+  int p8_next[FU_MAX_LOADS + 1];
+  for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
+    p8_next[j] =
+        fu_i64(f, NYIR_ADD_I64, p8[j], fu_const_value(f, 64), NYIR_CMP_EQ);
+    ok = p8_next[j] >= 0;
+  }
   int viv8_next =
       fu_i64(f, NYIR_ADD_I64, viv8, fu_const_value(f, 8), NYIR_CMP_EQ);
   int vcond8 = fu_i64(f, NYIR_CMP_I64, viv8_next, vend8, NYIR_CMP_LT);
   ok = ok && viv8_next >= 0 && vcond8 >= 0 &&
        fu_ctl(f, NYIR_BR_IF, vcond8, vb8) && fu_ctl(f, NYIR_BR, -1, v8x);
-  if (ok)
+  if (ok) {
     f->data[viv8_at].phi_incoming[1].value = viv8_next;
+    for (size_t j = 0; j < c->addr_base_count; ++j)
+      f->data[p8_at[j]].phi_incoming[1].value = p8_next[j];
+  }
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v8x) && fu_ctl(f, NYIR_BR, -1, v4_chk);
 
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_chk);
   int v4_iv = ok ? fu_phi(f, v4_entry, c->lo, v8x, viv8_next, NULL) : -1;
+  int p4[FU_MAX_LOADS + 1];
+  for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
+    p4[j] = fu_phi(f, v4_entry, init_addr[j], v8x, p8_next[j], NULL);
+    ok = p4[j] >= 0;
+  }
   int has4 = fu_i64(f, NYIR_CMP_I64, v4_iv, vend4, NYIR_CMP_LT);
   ok = ok && v4_iv >= 0 && has4 >= 0 && fu_ctl(f, NYIR_BR_IF, has4, v4_body) &&
        fu_ctl(f, NYIR_BR, -1, v4_skip);
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_skip) && fu_ctl(f, NYIR_BR, -1, vx);
 
   ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_body);
-  int bytes4 =
-      fu_i64(f, NYIR_SHL_I64, v4_iv, fu_const_value(f, 3), NYIR_CMP_EQ);
-  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, bytes4, nt_cond,
-                               base + 16);
+  ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, p4, nt_cond, base + 16);
   int v4_next =
       fu_i64(f, NYIR_ADD_I64, v4_iv, fu_const_value(f, 4), NYIR_CMP_EQ);
   ok = ok && v4_next >= 0 && fu_ctl(f, NYIR_BR, -1, vx);

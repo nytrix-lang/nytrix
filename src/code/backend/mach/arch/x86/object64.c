@@ -337,10 +337,18 @@ typedef struct {
    */
   uint8_t *vreg_carried_copy_cache;
   /*
-   * AND(v, 1) ==/!= 0 feeding a single SELECT can be tested at the select.
+   * AND(v, mask) ==/!= 0 feeding a single SELECT can be tested at the select.
+   * The mask is re-tested there, so the AND itself becomes dead.
    */
   int32_t *select_test_src;
+  int32_t *select_test_mask;
   uint8_t *select_test_equal;
+  /*
+   * CMP of `(x & mask)` against zero, tested as `test $mask, x`; the AND is
+   * dropped when the compare is its only reader.
+   */
+  int32_t *cmp_and_mask;
+  int32_t *cmp_and_src;
   /*
    * CMP feeding only a SELECT in its block: its index, re-emitted there.
    */
@@ -556,7 +564,10 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   free(e->loop_gpr);
   e->loop_gpr = NULL;
   free(e->select_test_src);
+  free(e->select_test_mask);
   free(e->select_test_equal);
+  free(e->cmp_and_mask);
+  free(e->cmp_and_src);
   free(e->select_cmp_inst);
   free(e->cmp_elision_action);
   free(e->select_skip_alu);
@@ -567,7 +578,10 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   e->vreg_literal_rhs_only = NULL;
   e->vreg_carried_copy_cache = NULL;
   e->select_test_src = NULL;
+  e->select_test_mask = NULL;
   e->select_test_equal = NULL;
+  e->cmp_and_mask = NULL;
+  e->cmp_and_src = NULL;
   e->select_cmp_inst = NULL;
   e->cmp_elision_action = NULL;
   e->select_skip_alu = NULL;
@@ -6170,6 +6184,14 @@ static bool mach_bare_str_chr(nyr_x64_mach_enc_t *e,
 #include "code/backend/mach/arch/x86/payload.h"
 
 /*
+ * Largest cold loop-exit block the block layout pass sinks past its loop
+ * latch. Bounded only to keep a loop body from being pushed arbitrarily far
+ * from its header; the exit block always runs once per loop entry, so moving
+ * it out of the hot path is profitable well beyond this size.
+ */
+#define MACH_COLD_LOOP_SINK_MAX 64
+
+/*
  * One self-contained PIC payload per function, skipped on normal fallthrough.
  * Its SysV callee preserves the allocator's callee-saved homes and owns its
  * scratch frame. Calls use the same aligned stack as ordinary native calls.
@@ -8165,6 +8187,99 @@ static void mach_note_single_use(uint8_t *counts, size_t *sole_user,
   }
 }
 
+/*
+ * `(x & mask) ==/!= 0` is `test $mask, x`: the AND exists only to hand its
+ * low bits to a zero compare, and test establishes the same flags from the
+ * source. Claim such a compare so the emitter can drop both the AND and the
+ * register staging it forced ("ands" were 3 instructions per hot-loop
+ * iteration in branch-heavy benchmarks). A compare already owned by the
+ * select fusion keeps that fusion, which is strictly better.
+ */
+static bool mach_prepare_and_mask_test(nyr_x64_mach_enc_t *e,
+                                       const char *name) {
+  (void)name;
+  if (!e || !e->mach || !e->mach->vreg_len || !e->cmp_and_mask ||
+      !e->cmp_and_src || !e->def_inst || !e->cmp_elision_action ||
+      !e->select_skip_alu || !e->def_count)
+    return true;
+  const nyr_mach_func_t *m = e->mach;
+  size_t n = m->vreg_len;
+  uint8_t *use_count = calloc(n, sizeof(*use_count));
+  size_t *sole_user = malloc(n * sizeof(*sole_user));
+  if (!use_count || !sole_user) {
+    free(use_count);
+    free(sole_user);
+    return false;
+  }
+  for (size_t pc = 0; pc < m->inst_len; ++pc) {
+    const nyr_mach_inst_t *in = &m->insts[pc];
+    mach_note_single_use(use_count, sole_user, n, &in->src0, pc);
+    mach_note_single_use(use_count, sole_user, n, &in->src1, pc);
+    mach_note_single_use(use_count, sole_user, n, &in->src2, pc);
+    for (size_t a = 0; a < in->args_len; ++a)
+      mach_note_single_use(use_count, sole_user, n, &in->args[a], pc);
+  }
+  bool ok = true;
+  for (size_t i = 0; i < m->inst_len && ok; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    if (in->opcode != NYR_MACH_CMP ||
+        (in->condition != NYR_MACH_COND_EQ &&
+         in->condition != NYR_MACH_COND_NE) ||
+        in->dst.kind != NYR_MACH_OPERAND_VREG || in->dst.as.reg >= n)
+      continue;
+    uint32_t t = in->dst.as.reg;
+    if (e->cmp_elision_action[t] != 0)
+      continue;
+    if (use_count[t] != 1 || sole_user[t] != i || e->def_count[t] != 1)
+      continue;
+    int64_t rhs = 1;
+    bool rhs_const = false;
+    if (in->src1.kind == NYR_MACH_OPERAND_IMM) {
+      rhs = in->src1.as.imm;
+      rhs_const = true;
+    } else if (in->src1.kind == NYR_MACH_OPERAND_VREG && e->imm_fold_known &&
+               in->src1.as.reg < n && e->imm_fold_known[in->src1.as.reg]) {
+      rhs = e->imm_fold[in->src1.as.reg];
+      rhs_const = true;
+    }
+    if (!rhs_const || rhs != 0 || in->src0.kind != NYR_MACH_OPERAND_VREG ||
+        in->src0.as.reg != t)
+      continue;
+    size_t ti = e->def_inst[t];
+    if (ti == SIZE_MAX || ti >= i ||
+        mach_block_for_inst(e, ti) != mach_block_for_inst(e, i))
+      continue;
+    const nyr_mach_inst_t *and = &m->insts[ti];
+    if (and->opcode != NYR_MACH_AND)
+      continue;
+    int64_t mask = 0;
+    uint32_t x = UINT32_MAX;
+    if (and->src0.kind == NYR_MACH_OPERAND_VREG &&
+        mach_operand_const_i64(e, &and->src1, &mask))
+      x = and->src0.as.reg;
+    else if (and->src1.kind == NYR_MACH_OPERAND_VREG &&
+             mach_operand_const_i64(e, &and->src0, &mask))
+      x = and->src1.as.reg;
+    if (x >= n || mask == 0 ||
+        (!and->narrow32 && (int64_t)(int32_t)mask != mask))
+      continue;
+    if (mach_inst_input_uses_vreg(and, x) != 1)
+      continue;
+    /*
+     * The test reads x where the AND did, so x must still occupy the same
+     * home across the window; a recycled register or home reads a new value.
+     */
+    if (!mach_select_operand_unclobbered(e, x, ti, i))
+      continue;
+    e->cmp_and_mask[t] = (int32_t)mask;
+    e->cmp_and_src[t] = (int32_t)x;
+    e->select_skip_alu[t] = 1;
+  }
+  free(use_count);
+  free(sole_user);
+  return ok;
+}
+
 static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
                                          const char *name) {
   if (!e || !e->mach || !e->select_test_src || !e->select_test_equal ||
@@ -8315,7 +8430,55 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       }
       multi_select_ok = all_ok;
     }
-    if (e->select_cmp_inst && !getenv("NYTRIX_NO_SELECT_CMP_FUSE") &&
+    /*
+     * `(x & mask) ==/!= 0` with an encodable mask is tested from x itself at
+     * the select, which also deletes the AND. Claim the pattern before the
+     * generic compare re-emission below, which would otherwise keep the AND
+     * and re-test its result.
+     */
+    bool mask_test_ok = false;
+    if (cmp->opcode == NYR_MACH_CMP &&
+        (cmp->condition == NYR_MACH_COND_EQ ||
+         cmp->condition == NYR_MACH_COND_NE) &&
+        mach_block_for_inst(e, ci) == mach_block_for_inst(e, si) &&
+        cmp->src0.kind == NYR_MACH_OPERAND_VREG &&
+        cmp->src0.as.reg < m->vreg_len && use_count[cond] == 1 &&
+        sole_user[cond] == si) {
+      int64_t zero_rhs = 1;
+      bool rhs_const = false;
+      if (cmp->src1.kind == NYR_MACH_OPERAND_IMM) {
+        zero_rhs = cmp->src1.as.imm;
+        rhs_const = true;
+      } else if (cmp->src1.kind == NYR_MACH_OPERAND_VREG &&
+                 cmp->src1.as.reg < m->vreg_len && e->imm_fold_known &&
+                 e->imm_fold_known[cmp->src1.as.reg]) {
+        zero_rhs = e->imm_fold[cmp->src1.as.reg];
+        rhs_const = true;
+      }
+      uint32_t and_v = cmp->src0.as.reg;
+      size_t ai = e->def_inst[and_v];
+      if (rhs_const && zero_rhs == 0 && ai != SIZE_MAX && ai < ci &&
+          mach_inst_input_uses_vreg(cmp, and_v) == 1 &&
+          mach_block_for_inst(e, ai) == mach_block_for_inst(e, si)) {
+        const nyr_mach_inst_t *and = &m->insts[ai];
+        int64_t mask = 0;
+        uint32_t source = UINT32_MAX;
+        if (and->opcode == NYR_MACH_AND &&
+            and->src0.kind == NYR_MACH_OPERAND_VREG &&
+            mach_operand_const_i64(e, &and->src1, &mask))
+          source = and->src0.as.reg;
+        else if (and->opcode == NYR_MACH_AND &&
+                 and->src1.kind == NYR_MACH_OPERAND_VREG &&
+                 mach_operand_const_i64(e, &and->src0, &mask))
+          source = and->src1.as.reg;
+        bool encodable = and->narrow32 || (int64_t)(int32_t)mask == mask;
+        if (source < m->vreg_len && mask != 0 && encodable &&
+            mach_inst_input_uses_vreg(and, source) == 1)
+          mask_test_ok = true;
+      }
+    }
+    if (e->select_cmp_inst && !mask_test_ok &&
+        !getenv("NYTRIX_NO_SELECT_CMP_FUSE") &&
         cmp->opcode == NYR_MACH_CMP && mach_cmov_cc(cmp->condition) >= 0 &&
         cmp->src0.kind == NYR_MACH_OPERAND_VREG &&
         cmp->src0.reg_class == NYR_MACH_REGCLASS_GPR &&
@@ -8324,8 +8487,13 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
         select->dst.kind == NYR_MACH_OPERAND_VREG &&
         mach_block_for_inst(e, ci) == mach_block_for_inst(e, si) &&
         ((use_count[cond] == 1 && sole_user[cond] == si) || multi_select_ok) &&
+        /*
+         * The allocator keeps a compare's operands live to its select so this
+         * fusion can reuse their registers (regalloc_select_cmp_uses), which
+         * makes "colored at the select" the complete residency proof: a value
+         * that dies at the compare still has no color here.
+         */
         mach_vreg_colored_at(e, cmp->src0.as.reg, si) &&
-        mach_select_cmp_operand_live(e, select, cmp->src0.as.reg, si) &&
         mach_select_operand_unclobbered(e, cmp->src0.as.reg, ci, si) &&
         mach_select_vregs_distinct_preg(e, cmp->src0.as.reg, &select->src1,
                                         si) &&
@@ -8333,7 +8501,7 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
                                         si) &&
         (cmp->src1.kind != NYR_MACH_OPERAND_VREG ||
          mach_select_cmp_rhs_imm(e, &cmp->src1, &(int64_t){0}) ||
-         (mach_select_cmp_operand_live(e, select, cmp->src1.as.reg, si) &&
+         (mach_vreg_colored_at(e, cmp->src1.as.reg, si) &&
           mach_select_operand_unclobbered(e, cmp->src1.as.reg, ci, si) &&
           mach_select_vregs_distinct_preg(e, cmp->src1.as.reg, &cmp->src0,
                                           si) &&
@@ -8405,9 +8573,16 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       SELECT_FUSE_TRACE("and-not-constant-mask");
       continue;
     }
-    if (mask != 1 || source >= m->vreg_len ||
+    /*
+     * `test r/m64, imm32` sign-extends its immediate, so any mask that fits
+     * in a signed 32-bit immediate is testable in one instruction; a narrow
+     * 32-bit AND is always testable. Everything else keeps its AND.
+     */
+    bool narrow32 = (and->narrow32) != 0;
+    if (mask == 0 || source >= m->vreg_len ||
+        (!narrow32 && (int64_t)(int32_t)mask != mask) ||
         mach_inst_input_uses_vreg(and, source) != 1) {
-      SELECT_FUSE_TRACE("mask-not-one-or-source-use-count");
+      SELECT_FUSE_TRACE("mask-not-encodable-or-source-use-count");
       continue;
     }
     if (use_count[and_v] != 1 || sole_user[and_v] != ci ||
@@ -8429,10 +8604,13 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
      * letting a later definition share its register before the select: a
      * loop increment scheduled ahead of the select then got overwritten by
      * the reloaded test source (gcbench ran past its retained buffer).
-     * Require an actual use at or after the select.
+     * regalloc_select_cmp_uses extends the mask source's live range to the
+     * select (its only machine use is the AND), so the allocator's segment
+     * ending at or after the select is the residency proof here; the
+     * unclobbered check below covers register reuse inside the window.
      */
-    if (!mach_select_cmp_operand_live(e, select, source, si)) {
-      SELECT_FUSE_TRACE("source-dead-before-select");
+    if (!mach_select_operand_unclobbered(e, source, ai, si)) {
+      SELECT_FUSE_TRACE("source-clobbered-in-window");
       continue;
     }
     if (mach_vreg_preg_at(e, source, si) >= 0) {
@@ -8459,6 +8637,7 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       }
     }
     e->select_test_src[cond] = (int32_t)source;
+    e->select_test_mask[cond] = (int32_t)mask;
     e->select_test_equal[cond] = (cmp->condition == NYR_MACH_COND_EQ) !=
                                  (select->condition == NYR_MACH_COND_EQ);
     e->cmp_elision_action[cond] = MACH_CMP_SKIP_FOR_SELECT;
@@ -12699,10 +12878,12 @@ static bool mach_vector_fma(nyr_x64_mach_enc_t *e, const nyr_mach_inst_t *in,
  * Describe a directly encodable YMM load that its next arithmetic consumer
  * can use as a memory operand.
  */
-static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
-                                     size_t consumer_index,
-                                     const nyr_mach_operand_t *rhs,
-                                     nyr_mach_type_t vector_type) {
+static bool mach_vector_ymm_rhs_load_ex(nyr_x64_mach_enc_t *e,
+                                       size_t load_index,
+                                       size_t consumer_index,
+                                       const nyr_mach_operand_t *rhs,
+                                       nyr_mach_type_t vector_type,
+                                       bool pointer_addr_ok) {
   if (!e || !e->mach || !rhs || load_index >= e->mach->inst_len ||
       consumer_index >= e->mach->inst_len || consumer_index != load_index + 1 ||
       mach_block_for_inst(e, load_index) !=
@@ -12737,8 +12918,38 @@ static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
     return true;
   if (load->src0.kind != NYR_MACH_OPERAND_VREG)
     return false;
-  return mach_v256_sib_or_frame_addr(e, load_index, load->src0.as.reg, false,
-                                     NULL);
+  if (mach_v256_sib_or_frame_addr(e, load_index, load->src0.as.reg, false,
+                                  NULL))
+    return true;
+  if (!pointer_addr_ok)
+    return false;
+  /*
+   * Pointer-form induction address: the address vreg is already the base
+   * register, so the access needs no SIB composition. Only the f64 consumer
+   * asks for this; the i64 loop form keeps its existing shape. Mirror
+   * mach_ymm_direct_addr's eligibility test without mutating encoder state.
+   */
+  uint32_t av = load->src0.as.reg;
+  if (av >= e->mach->vreg_len)
+    return false;
+  if (e->pending_disp_valid && e->pending_disp_vreg == av)
+    return true;
+  if ((e->addr_fold && e->addr_fold_known && e->addr_fold_known[av]) ||
+      (e->imm_fold && e->imm_fold_known && e->imm_fold_known[av]))
+    return false;
+  int apreg = mach_vreg_preg(e, av);
+  if (apreg < 0 || apreg == 4 || apreg == 5 || apreg == 0 || apreg == 10)
+    return false;
+  return e->mach->vreg_classes[av] == NYR_MACH_REGCLASS_GPR &&
+         e->mach->vreg_types[av] == NYR_MACH_TYPE_I64;
+}
+
+static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
+                                     size_t consumer_index,
+                                     const nyr_mach_operand_t *rhs,
+                                     nyr_mach_type_t vector_type) {
+  return mach_vector_ymm_rhs_load_ex(e, load_index, consumer_index, rhs,
+                                     vector_type, false);
 }
 
 static bool mach_vector_ymm_fp_binop(nyr_x64_mach_enc_t *e,
@@ -12769,22 +12980,33 @@ static bool mach_vector_ymm_fp_binop(nyr_x64_mach_enc_t *e,
   unsigned char vex3 = (unsigned char)((((~a_reg) & 0xfu) << 3) | 0x05u);
   const nyr_mach_inst_t *folded_load = NULL;
   if (e->cur_inst > 0 &&
-      mach_vector_ymm_rhs_load(e, e->cur_inst - 1, e->cur_inst, &in->src1,
-                               NYR_MACH_TYPE_V256_F64))
+      mach_vector_ymm_rhs_load_ex(e, e->cur_inst - 1, e->cur_inst, &in->src1,
+                                  NYR_MACH_TYPE_V256_F64, true))
     folded_load = &e->mach->insts[e->cur_inst - 1];
-  if (folded_load && folded_load->src0.kind == NYR_MACH_OPERAND_FRAME) {
-    ny_x64_mem_addr_t mem = {.base = 5,
-                             .index = -1,
-                             .scale = 1,
-                             .disp = mach_slot_off(e, &folded_load->src0)};
-    if (!mach_ymm_op3_mem_addr(e, d, a_reg, &mem, opc))
-      return false;
-  } else if (folded_load) {
-    ny_x64_mem_addr_t mem = {0};
-    if (!mach_v256_sib_or_frame_addr(e, e->cur_inst - 1,
-                                     folded_load->src0.as.reg, true, &mem))
-      return mach_err(e, "x64: lost resident ymm rhs address");
-    if (!mach_ymm_op3_mem_addr(e, d, a_reg, &mem, opc))
+  ny_x64_mem_addr_t fold_mem = {0};
+  bool fold_ok = false;
+  if (folded_load) {
+    if (folded_load->src0.kind == NYR_MACH_OPERAND_FRAME) {
+      fold_mem.base = 5;
+      fold_mem.index = -1;
+      fold_mem.scale = 1;
+      fold_mem.disp = mach_slot_off(e, &folded_load->src0);
+      fold_ok = true;
+    } else if (mach_ymm_direct_addr(e, &folded_load->src0, &fold_mem)) {
+      /*
+       * A pointer-form induction address needs no SIB composition: the base
+       * register serves the access directly, or an adjacent `base + C` left a
+       * pending displacement for it.
+       */
+      fold_ok = true;
+    } else if (mach_v256_sib_or_frame_addr(e, e->cur_inst - 1,
+                                           folded_load->src0.as.reg, true,
+                                           &fold_mem)) {
+      fold_ok = true;
+    }
+  }
+  if (fold_ok) {
+    if (!mach_ymm_op3_mem_addr(e, d, a_reg, &fold_mem, opc))
       return false;
   } else if (in->src1.kind == NYR_MACH_OPERAND_VREG) {
     int breg = mach_vreg_vpreg(e, in->src1.as.reg);
@@ -17110,12 +17332,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   if (mach->vreg_len) {
     e->def_inst = malloc(mach->vreg_len * sizeof(*e->def_inst));
     e->select_test_src = malloc(mach->vreg_len * sizeof(*e->select_test_src));
+    e->select_test_mask = calloc(mach->vreg_len, sizeof(*e->select_test_mask));
     e->select_test_equal =
         calloc(mach->vreg_len, sizeof(*e->select_test_equal));
+    e->cmp_and_mask = calloc(mach->vreg_len, sizeof(*e->cmp_and_mask));
+    e->cmp_and_src = malloc(mach->vreg_len * sizeof(*e->cmp_and_src));
+    if (!e->cmp_and_mask || !e->cmp_and_src)
+      return mach_err(e, "x64 machine form encode: OOM");
+    for (size_t v = 0; v < mach->vreg_len; ++v)
+      e->cmp_and_src[v] = -1;
     e->select_skip_alu = calloc(mach->vreg_len, sizeof(*e->select_skip_alu));
     e->select_cmp_inst = malloc(mach->vreg_len * sizeof(*e->select_cmp_inst));
-    if (!e->def_inst || !e->select_test_src || !e->select_test_equal ||
-        !e->cmp_elision_action || !e->select_skip_alu || !e->select_cmp_inst)
+    if (!e->def_inst || !e->select_test_src || !e->select_test_mask ||
+        !e->select_test_equal || !e->cmp_elision_action ||
+        !e->select_skip_alu || !e->select_cmp_inst)
       return mach_err(e, "x64 machine form encode: OOM");
     for (size_t v = 0; v < mach->vreg_len; ++v) {
       e->def_inst[v] = SIZE_MAX;
@@ -17151,6 +17381,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       return mach_err(e, "x64 machine form encode: OOM (addr fold)");
     if (!mach_prepare_select_bit_test(e, name))
       return mach_err(e, "x64 machine form encode: select fusion failed");
+    if (!mach_prepare_and_mask_test(e, name))
+      return mach_err(e, "x64 machine form encode: mask test failed");
   }
   if (!mach_build_vreg_block_use(e))
     return false;
@@ -17193,9 +17425,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       !e->block_has_branch_target[1])
     e->skip_block[1] = true;
   /*
-   * Sink small cold loop-internal blocks past their loop latch so the hot
-   * loop body falls straight through into the latch (1 taken branch/iter
-   * instead of 2).
+   * Sink cold loop-internal blocks past their loop latch so the hot loop
+   * body falls straight through into the latch (1 taken branch/iter instead
+   * of 2). A loop exit runs once per loop entry while the body runs once per
+   * iteration, so the exit block belongs after the latch no matter how many
+   * instructions it needs: the cost of skipping it is paid once, the cost of
+   * jumping over it would be paid every iteration.
    */
   for (size_t i = 0; i + 2 < mach->block_len; ++i) {
     const nyr_mach_block_t *b0 = &mach->blocks[i];
@@ -17243,8 +17478,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       }
       const nyr_mach_block_t *cold = &mach->blocks[i + 2];
       const nyr_mach_block_t *latch = &mach->blocks[i + 3];
-      bool cold_ok =
-          b1_only_br && b1_br && cold->inst_count >= 1 && cold->inst_count <= 8;
+      bool cold_ok = b1_only_br && b1_br && cold->inst_count >= 1 &&
+                     cold->inst_count <= MACH_COLD_LOOP_SINK_MAX;
       for (size_t ci = 0; cold_ok && ci < cold->inst_count; ++ci) {
         const nyr_mach_inst_t *cin = &mach->insts[cold->first_inst + ci];
         if (cin->opcode == NYR_MACH_CALL || cin->opcode == NYR_MACH_BR_IF ||
@@ -17275,7 +17510,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       }
     }
     /*
-     * Shape 1: i (br_if i+2) -> i+1 (cold -> i+2) -> i+2 (latch)
+     * Shape 1: i (br_if i+2, fallthrough i+1) -> i+1 (cold, ends `br` to any
+     * block) -> i+2 (latch, ends `br` back into the loop).
+     *
+     * The exit path of a loop is the header's fallthrough, so the body is
+     * only reachable through the taken branch and the latch pays a second
+     * taken branch to get back. Sinking the exit past the latch makes the
+     * body the header's fallthrough (the br_if is inverted at emission) and
+     * leaves the latch's backedge as the loop's only taken branch.
+     *
+     * Sound only when both moved blocks end in an unconditional branch: the
+     * swap changes what each one falls through into, and an unconditional
+     * `br` has no fallthrough to lose. The cold block's destination is
+     * unconstrained -- it is common for the exit path to jump straight to a
+     * scalar tail loop rather than to the latch itself.
      */
     if (b0_last->src1.as.block_index == i + 2 &&
         !e->block_has_branch_target[i + 1] && !e->skip_block[i + 1] &&
@@ -17283,8 +17531,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         !(e->block_align && (e->block_align[i + 1] || e->block_align[i + 2]))) {
       const nyr_mach_block_t *cold = &mach->blocks[i + 1];
       const nyr_mach_block_t *latch = &mach->blocks[i + 2];
-      bool cold_ok = cold->inst_count >= 1 && cold->inst_count <= 8;
+      bool cold_ok = cold->inst_count >= 1 &&
+                     cold->inst_count <= MACH_COLD_LOOP_SINK_MAX;
       bool cold_has_work = false;
+      bool cold_ends_br = false;
       for (size_t ci = 0; cold_ok && ci < cold->inst_count; ++ci) {
         const nyr_mach_inst_t *cin = &mach->insts[cold->first_inst + ci];
         if (cin->opcode == NYR_MACH_CALL || cin->opcode == NYR_MACH_BR_IF ||
@@ -17292,25 +17542,26 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           cold_ok = false;
         if (cin->opcode == NYR_MACH_BR) {
           if (ci + 1 != cold->inst_count ||
-              cin->src1.kind != NYR_MACH_OPERAND_BLOCK ||
-              cin->src1.as.block_index != i + 2)
+              cin->src1.kind != NYR_MACH_OPERAND_BLOCK)
             cold_ok = false;
+          cold_ends_br = true;
         } else if (cin->opcode != NYR_MACH_NOP) {
           cold_has_work = true;
+          cold_ends_br = false;
         }
       }
-      bool latch_has_backedge = false;
-      for (size_t li = 0; cold_ok && cold_has_work && li < latch->inst_count;
-           ++li) {
-        const nyr_mach_inst_t *lin = &mach->insts[latch->first_inst + li];
-        if ((lin->opcode == NYR_MACH_BR_IF || lin->opcode == NYR_MACH_BR) &&
+      bool latch_backedge_br = false;
+      for (size_t li = latch->inst_count; cold_ok && li > 0; --li) {
+        const nyr_mach_inst_t *lin = &mach->insts[latch->first_inst + li - 1];
+        if (lin->opcode == NYR_MACH_NOP)
+          continue;
+        latch_backedge_br =
+            lin->opcode == NYR_MACH_BR &&
             lin->src1.kind == NYR_MACH_OPERAND_BLOCK &&
-            lin->src1.as.block_index <= i) {
-          latch_has_backedge = true;
-          break;
-        }
+            lin->src1.as.block_index <= i;
+        break;
       }
-      if (cold_ok && cold_has_work && latch_has_backedge) {
+      if (cold_ok && cold_has_work && cold_ends_br && latch_backedge_br) {
         e->block_order[i + 1] = i + 2;
         e->block_order[i + 2] = i + 1;
         i += 2;
@@ -18052,9 +18303,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                                 (vt == NYR_MACH_TYPE_V256_I64 && e->target &&
                                  (e->target->caps & NY_NATIVE_CAP_MACH_AVX2));
             if (can_fold_rhs && e->cur_inst + 1 < mach->inst_len &&
-                mach_vector_ymm_rhs_load(e, e->cur_inst, e->cur_inst + 1,
-                                         &mach->insts[e->cur_inst + 1].src1,
-                                         vt)) {
+                mach_vector_ymm_rhs_load_ex(
+                    e, e->cur_inst, e->cur_inst + 1,
+                    &mach->insts[e->cur_inst + 1].src1, vt,
+                    vt == NYR_MACH_TYPE_V256_F64)) {
               if (e->pending_sib_valid &&
                   mach_op_is_vreg(&in->src0, e->pending_sib_vreg))
                 e->pending_sib_valid = false;
@@ -18420,12 +18672,26 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             in->dst.kind == NYR_MACH_OPERAND_VREG &&
             in->src0.kind == NYR_MACH_OPERAND_VREG &&
             in->src1.kind == NYR_MACH_OPERAND_VREG && adj_sib;
+        /*
+         * A base that is a folded frame address needs no register at the
+         * access: the emitted memory operand rebuilds it as disp(%rbp,%idx,
+         * scale) straight from addr_fold. Only the index has to be resident.
+         * Without this, a hoisted `lea v,[fp+off]` base fails the residency
+         * gate below and the LEA is materialized even though its only reader
+         * folds the address anyway, leaving a pointer no one consumes.
+         */
+        bool frame_fold_base =
+            in->src0.kind == NYR_MACH_OPERAND_VREG && e->addr_fold &&
+            e->addr_fold_known && e->mach &&
+            in->src0.as.reg < e->mach->vreg_len &&
+            e->addr_fold_known[in->src0.as.reg] &&
+            e->addr_fold[in->src0.as.reg].kind == NYR_MACH_OPERAND_FRAME;
         if (float_use_folds) {
           if (!mach_sib_elided_lea_preg_disabled() && adj_sib) {
             int base_at_load = mach_vreg_preg(e, in->src0.as.reg);
             int index_at_load = mach_vreg_preg(e, in->src1.as.reg);
-            float_use_folds =
-                base_at_load >= 0 && index_at_load >= 0 && index_at_load != 4;
+            float_use_folds = (base_at_load >= 0 || frame_fold_base) &&
+                              index_at_load >= 0 && index_at_load != 4;
           } else {
             /*
              * Residency is asked where the load will read it: an input whose
@@ -18475,9 +18741,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             int bp = mach_vreg_preg(e, lea_base->as.reg);
             int ip = mach_vreg_preg(e, lea_index->as.reg);
             if (use_frame_fold) {
+              if ((ip < 0 || ip == 4) && !mach_seed_colored_preg(e, lea_index->as.reg))
+                return false;
+              ip = mach_vreg_preg(e, lea_index->as.reg);
               if (ip >= 0 && ip != 4) {
-                if (!mach_seed_colored_preg(e, lea_index->as.reg))
-                  return false;
                 e->pending_frame_vreg = in->dst.as.reg;
                 e->pending_frame_index = (unsigned)ip;
                 e->pending_frame_scale = lea_scale;
@@ -21102,7 +21369,47 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             !mach_load_op_rax(e, &in->src0) ||
             !mach_flush_pregs_to_home(e, (1u << 0) | (1u << 1) | (1u << 2) |
                                              (1u << 8) | (1u << 9) |
-                                             (1u << 10)) ||
+                                             (1u << 10)))
+          return false;
+        /*
+         * Division by one returns the dividend, which is already in RAX.
+         * This is common for `str.repeat(ch, n)` with a one-byte pattern and
+         * for the `max_cap / elem_size` overflow guard; skip the divide.
+         * Remainders still need the general path because x % 1 == 0.
+         */
+        size_t unit_divisor_branch = SIZE_MAX;
+        if (in->opcode == NYR_MACH_DIV) {
+          /*
+           * cmp r10, 1 ; je .done
+           */
+          if (!mach_rex(e, true, false, false, true) || !mach_u8(e, 0x83) ||
+              !mach_u8(e, 0xfa) || !mach_u8(e, 0x01) || !mach_u8(e, 0x74))
+            return false;
+          unit_divisor_branch = e->code.len;
+          if (!mach_u8(e, 0))
+            return false;
+        }
+        /*
+         * A constant operand with set high 32 bits makes the u32 probe
+         * statically true; emitting it only to take the slow edge on every
+         * execution wastes the probe and its branch. Go straight to the
+         * 64-bit divide in that case.
+         */
+        int64_t dividend_const = 0, divisor_const = 0;
+        bool force_slow64 =
+            ((mach_operand_const_i64(e, &in->src0, &dividend_const) &&
+              (uint64_t)dividend_const > UINT32_MAX) ||
+             (mach_operand_const_i64(e, &in->src1, &divisor_const) &&
+              (uint64_t)divisor_const > UINT32_MAX));
+        if (force_slow64) {
+          /*
+           * .slow64: cqo; idiv r10
+           */
+          if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0x99) ||
+              !mach_rex(e, true, false, false, true) || !mach_u8(e, 0xf7) ||
+              !mach_u8(e, 0xfa))
+            return false;
+        } else if (
             /*
              * mov rdx, rax
              */
@@ -21137,6 +21444,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             !mach_rex(e, true, false, false, false) || !mach_u8(e, 0x99) ||
             !mach_rex(e, true, false, false, true) || !mach_u8(e, 0xf7) ||
             !mach_u8(e, 0xfa))
+          return false;
+        if (unit_divisor_branch != SIZE_MAX &&
+            !mach_patch_rel8(e, unit_divisor_branch, e->code.len))
           return false;
         if (in->opcode == NYR_MACH_MOD) {
           /*
@@ -21417,7 +21727,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               if (!mach_rex(e, true, false, false, test_preg >= 8) ||
                   !mach_u8(e, 0xf7) ||
                   !mach_u8(e, (unsigned char)(0xc0 | (test_preg & 7))) ||
-                  !mach_i32(e, 1))
+                  !mach_i32(e, e->select_test_mask[in->src0.as.reg]))
                 return false;
               if (result_preg == true_preg) {
                 equal = !equal;
@@ -21440,18 +21750,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               !mach_seed_colored_preg(e, (uint32_t)fused_test_src))
             return false;
           int test_preg = mach_vreg_preg(e, (uint32_t)fused_test_src);
+          int32_t test_mask = e->select_test_mask[in->src0.as.reg];
           if (test_preg == 0) {
             if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0xa9) ||
-                !mach_i32(e, 1))
+                !mach_i32(e, test_mask))
               return false;
           } else if (test_preg > 0) {
             /*
-             * Test the already-resident low bit without staging it in RAX.
+             * Test the already-resident masked bits without staging them in
+             * RAX.
              */
             if (!mach_rex(e, true, false, false, test_preg >= 8) ||
                 !mach_u8(e, 0xf7) ||
                 !mach_u8(e, (unsigned char)(0xc0 | (test_preg & 7))) ||
-                !mach_i32(e, 1))
+                !mach_i32(e, test_mask))
               return false;
           } else {
             if (!mach_load_op_rax(e,
@@ -21460,7 +21772,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                                       .reg_class = NYR_MACH_REGCLASS_GPR,
                                       .as.reg = (uint32_t)fused_test_src}) ||
                 !mach_rex(e, true, false, false, false) || !mach_u8(e, 0xa9) ||
-                !mach_i32(e, 1))
+                !mach_i32(e, test_mask))
               return false;
           }
           if (!mach_rex(e, true, true, false, false) || !mach_u8(e, 0x89) ||
@@ -21610,6 +21922,56 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (!mach_is_i64(mach, &in->src0))
           return mach_err(e, "x64 machine form encode: unsupported cmp type");
+        /*
+         * `(x & mask) ==/!= 0`: test the masked source directly. The AND was
+         * claimed by mach_prepare_and_mask_test and is skipped, so this
+         * compare owns the flags the AND would have produced.
+         */
+        if (e->cmp_and_mask && in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->dst.as.reg < e->colors_len &&
+            e->cmp_and_mask[in->dst.as.reg] != 0) {
+          int32_t mask = e->cmp_and_mask[in->dst.as.reg];
+          int32_t src_v = e->cmp_and_src[in->dst.as.reg];
+          if (src_v < 0)
+            return mach_err(e, "x64 machine form encode: bad mask test");
+          nyr_mach_operand_t src = {.kind = NYR_MACH_OPERAND_VREG,
+                                    .reg_class = NYR_MACH_REGCLASS_GPR,
+                                    .as.reg = (uint32_t)src_v};
+          int mp = mach_vreg_preg(e, (uint32_t)src_v);
+          if (mp < 0) {
+            if (!mach_load_op_rax(e, &src))
+              return false;
+            mp = 0;
+          }
+          if (mp == 0) {
+            if (!mach_rex(e, true, false, false, false) || !mach_u8(e, 0xa9) ||
+                !mach_i32(e, mask))
+              return false;
+          } else if (!mach_rex(e, true, false, false, mp >= 8) ||
+                     !mach_u8(e, 0xf7) ||
+                     !mach_u8(e, (unsigned char)(0xc0 | (mp & 7))) ||
+                     !mach_i32(e, mask)) {
+            return false;
+          }
+          if (fuse_branch) {
+            e->fused_jcc = mach_cond_jcc(in->condition, false);
+            break;
+          }
+          unsigned char msetcc = mach_cond_setcc(in->condition, false);
+          if (!msetcc)
+            return mach_err(e, "x64 machine form encode: bad cmp cond");
+          int mdirect = mach_setcc_into_def_preg(e, &in->dst, dst, msetcc);
+          if (mdirect < 0)
+            return false;
+          if (mdirect > 0)
+            break;
+          if (!mach_u8(e, 0x0f) || !mach_u8(e, msetcc) || !mach_u8(e, 0xc0) ||
+              !mach_rex(e, true, false, false, false) || !mach_u8(e, 0x0f) ||
+              !mach_u8(e, 0xb6) || !mach_u8(e, 0xc0) ||
+              !mach_commit_vreg(e, &in->dst, dst))
+            return false;
+          break;
+        }
         if (fuse_branch && in->src0.kind == NYR_MACH_OPERAND_VREG &&
             (int)in->src0.as.reg == prev_flags_sz_vreg) {
           int64_t imm = 0;
@@ -22705,6 +23067,22 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         if (!mach_loop_gprs_call_home(e, true, true))
           return false;
         mach_rax_invalidate(e);
+        /*
+         * A discarded result needs no commit: no operand reads it, so moving
+         * it into its color or home is a dead instruction. Keep the value
+         * when the loop-home allocator reserved a register for it, because
+         * that reservation is part of the loop contract.
+         */
+        bool dead_call_result =
+            in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->dst.as.reg < e->mach->vreg_len && e->vreg_any_ref &&
+            e->vreg_any_ref[in->dst.as.reg] == 0 &&
+            (!e->def_count || e->def_count[in->dst.as.reg] == 1) &&
+            !(e->loop_gpr && e->loop_gpr[in->dst.as.reg] >= 0);
+        if (dead_call_result) {
+          mach_rax_invalidate(e);
+          break;
+        }
         if (in->dst.kind == NYR_MACH_OPERAND_VREG) {
           if (mach_is_float(mach, &in->dst)) {
             bool f32 = mach_is_f32(mach, &in->dst);

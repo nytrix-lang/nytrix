@@ -365,6 +365,43 @@ int main(void) {
             listing);
     return 1;
   }
+  /*
+   * Alignment padding must decode one instruction at a time, including the
+   * 0F 1F /0 multi-byte NOP forms with ModR/M, SIB, and disp8/disp32.  A
+   * greedy run-skip would undercount instructions relative to the oracle.
+   */
+  static const unsigned char nop_padding_forms[] = {
+      0x90,                                           /* nop */
+      0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, /* nop [rax+rax] */
+      0x0f, 0x1f, 0x40, 0x00,                         /* nop [rax] */
+      0x0f, 0x1f, 0x00,                               /* nop [rax] */
+      0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00,             /* nop [rax+rax] */
+      0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00,       /* nop [rax] */
+      0x0f, 0x1f, 0x05, 0x00, 0x00, 0x00, 0x00,       /* nop [rip] */
+  };
+  listing = nyr_internal_x64_disasm(nop_padding_forms,
+                                    (int64_t)sizeof(nop_padding_forms), 0xa000);
+  static const char *const nop_padding_expected[] = {
+      "40960\tnop\t\t1\t90 ",
+      "40961\tnop\t\t9\t66 0f 1f 84 00 00 00 00 00 ",
+      "40970\tnop\t\t4\t0f 1f 40 00 ",
+      "40974\tnop\t\t3\t0f 1f 00 ",
+      "40977\tnop\t\t6\t66 0f 1f 44 00 00 ",
+      "40983\tnop\t\t7\t0f 1f 80 00 00 00 00 ",
+      "40990\tnop\t\t7\t0f 1f 05 00 00 00 00 ",
+  };
+  for (size_t i = 0;
+       i < sizeof(nop_padding_expected) / sizeof(nop_padding_expected[0]); ++i) {
+    if (!strstr(listing, nop_padding_expected[i])) {
+      fprintf(stderr, "[x64-disasm-scalar] NOP padding length mismatch:\n%s",
+              listing);
+      return 1;
+    }
+  }
+  if (strstr(listing, "\tunsupported\t")) {
+    fprintf(stderr, "[x64-disasm-scalar] NOP padding rejected:\n%s", listing);
+    return 1;
+  }
   puts("[x64-disasm-scalar] scalar C-function forms decode exactly");
   return 0;
 }

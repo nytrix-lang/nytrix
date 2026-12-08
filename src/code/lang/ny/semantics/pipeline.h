@@ -18,6 +18,10 @@ void ny_analyze_function_call_effect_facts(codegen_t *cg, stmt_t *fn_stmt);
  * builtin contract exists; false leaves `effects` untouched. */
 bool ny_sig_callable_effect_facts(const fun_sig *sig, uint32_t *effects);
 
+/* True when a runtime predicate is declared to return only the canonical
+ * NY_IMM_TRUE / NY_IMM_FALSE words (see runtime/contracts.h). */
+bool ny_builtin_canonical_bool_result(const char *name);
+
 typedef enum ny_type_pipeline_stage_t {
   NY_TYPE_PIPELINE_STAGE_OK = 0,
   NY_TYPE_PIPELINE_STAGE_HM = 1,

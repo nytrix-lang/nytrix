@@ -1475,6 +1475,35 @@ bool nyr_peephole(nyr_func_t *f) {
         nir_make_copy(in, in->a);
       else if (ak && av == -1)
         nir_make_copy(in, in->b);
+      else if (defs) {
+        /*
+         * `and(and(x, M), M)` is `and(x, M)`: the inner mask already clears
+         * every bit the outer one would.  Lowering that re-masks a value
+         * already reduced modulo a power of two (count walks, bucket indices,
+         * bit assembly) otherwise keeps a duplicate AND and its two-address
+         * copy in the loop.  Require the same word width and scalar class so a
+         * narrow 32-bit mask is never replaced by a full-width one.
+         */
+        int mask_operand = (bk && kind[in->b] == 1)
+                               ? in->b
+                               : ((ak && kind[in->a] == 1) ? in->a : -1);
+        int value_operand =
+            mask_operand == in->a ? in->b : (mask_operand >= 0 ? in->a : -1);
+        const nyr_inst_t *inner = nir_def_inst(f, defs, value_operand);
+        if (mask_operand >= 0 && inner && inner->op == NYIR_AND_I64 &&
+            (inner->flags & NYIR_INST_F_NARROW32) ==
+                (in->flags & NYIR_INST_F_NARROW32) &&
+            (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+             inner->scalar_class == in->scalar_class)) {
+          bool same_mask =
+              (nir_is_const_value(f, defs, inner->a, value[mask_operand]) ||
+               nir_is_const_value(f, defs, inner->b, value[mask_operand]));
+          if (same_mask) {
+            nir_make_copy(in, value_operand);
+            break;
+          }
+        }
+      }
       break;
     case NYIR_OR_I64:
     case NYIR_XOR_I64:
