@@ -10,6 +10,7 @@
 module core.math.public_key.ecc.edwards(edwards_point_add, edwards_scalar_mult, edwards_is_on_curve, twisted_edwards_add, twisted_edwards_scalar_mult, ed25519_verify, ed25519_point_decode, ed25519_is_on_curve,
    v_ed25519_public_key, v_ed25519_sign, v_ed25519_verify
 )
+
 use core.math.bin (bytes_to_hex, hex_to_bytes, str_to_bytes, zero_list)
 use core.math.nt
 use core.math.hash (sha512_bytes)
@@ -232,69 +233,6 @@ fn v_ed25519_verify(any pubkey, any msg, any sig) bool {
    ed25519_verify(pubkey, msg, sig)
 }
 
-#main {
-   def d1, p1 = 123456789, 1000000007
-   assert(edwards_is_on_curve(0, 1, d1, p1), "(0,1) on Edwards")
-   assert(edwards_is_on_curve(1, 0, d1, p1), "(1,0) on Edwards")
-   def P1, P2 = [0, 1], [1, 0]
-   assert(edwards_point_add(P1, nil, d1, p1) == P1, "add identity")
-   assert(edwards_point_add(P1, P2, d1, p1) == P2, "add identity exact")
-   def Q1 = edwards_scalar_mult(1, P1, d1, p1)
-   assert(Q1[0] == 0 && Q1[1] == 1, "scalar mult by 1")
-   def Q2 = edwards_scalar_mult(2, P1, d1, p1)
-   assert(Q2 == P1, "scalar mult 2 identity")
-   assert(edwards_is_on_curve(Q2[0], Q2[1], d1, p1), "result on curve")
-   def a2, d2, p2 = 2, 3, 1000000007
-   def TE_P = [0, 1]
-   def TE_Q1 = twisted_edwards_scalar_mult(1, TE_P, a2, d2, p2)
-   assert(TE_Q1[0] == 0 && TE_Q1[1] == 1, "twisted mult 1")
-   def TE_Q2 = twisted_edwards_scalar_mult(2, TE_P, a2, d2, p2)
-   assert(TE_Q2 == TE_P, "twisted mult 2 identity")
-   print("✓ core.math.public_key.ecc.edwards self-test passed")
-
-   if true {
-   mut total = 0
-      mut passed = 0
-      ;; RFC 8032 §7.1 TEST 1 (empty message)
-      def sk1 = hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-      def pk1_exp = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-      def sig1_exp = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-      def s1 = v_ed25519_sign(sk1, [])
-      total += 1
-      if s1.get("ok", false) && bytes_to_hex(s1.get("public", [])) == pk1_exp && bytes_to_hex(s1.get("sig", [])) == sig1_exp { passed += 1 }
-      total += 1
-      if v_ed25519_verify(hex_to_bytes(pk1_exp), [], hex_to_bytes(sig1_exp)) { passed += 1 }
-      ;; RFC 8032 §7.1 TEST 2 (1-byte msg 0x72)
-      def sk2 = hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
-      def pk2_exp = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
-      def sig2_exp = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
-      def s2 = v_ed25519_sign(sk2, [0x72])
-      total += 1
-      if s2.get("ok", false) && bytes_to_hex(s2.get("public", [])) == pk2_exp && bytes_to_hex(s2.get("sig", [])) == sig2_exp { passed += 1 }
-      total += 1
-      if v_ed25519_verify(hex_to_bytes(pk2_exp), [0x72], hex_to_bytes(sig2_exp)) { passed += 1 }
-      ;; Wycheproof edge cases: S >= L malleability rejected, corrupted byte rejected, non-empty msg vs test 1 rejected
-      def L = _ed_l()
-      mut sig_bytes = hex_to_bytes(sig1_exp)
-      mut s_hi = zero_list(32)
-      mut i = 0
-      while i < 32 { s_hi[i] = sig_bytes[32 + i]  i += 1 }
-      def s_mal = _z_to_le32(_le_to_z(s_hi) + L)
-      mut mal_sig = zero_list(64)
-      i = 0
-      while i < 32 { mal_sig[i] = sig_bytes[i]  mal_sig[32 + i] = s_mal[i]  i += 1 }
-      total += 1
-      if !v_ed25519_verify(hex_to_bytes(pk1_exp), [], mal_sig) { passed += 1 }
-      mut flip = hex_to_bytes(sig1_exp)
-      flip[0] = int(flip[0]) ^ 1
-      total += 1
-      if !v_ed25519_verify(hex_to_bytes(pk1_exp), [], flip) { passed += 1 }
-      total += 1
-      if !v_ed25519_verify(hex_to_bytes(pk1_exp), [0x00], hex_to_bytes(sig1_exp)) { passed += 1 }
-      assert(total == passed, "ed25519 verified vectors")
-      print("✓ core.math.public_key.ecc.edwards passed " + to_str(passed) + "/" + to_str(total))
-   }
-}
 
 ;; RFC 8032 Ed25519 verification over edwards25519 (a = -1, d = -121665/121666).
 ;; Extended coordinates (X:Y:Z:T) avoid an inversion per point addition.
@@ -474,4 +412,64 @@ fn ed25519_verify(any pubkey, any msg, any sig) bool {
    def left = _ed_mul(S, B, p, d)
    def right = _ed_add(R, _ed_mul(k, A, p, d), p, d)
    _ed_equal(left, right, p)
+}
+
+#main {
+   def d1, p1 = 123456789, 1000000007
+   assert(edwards_is_on_curve(0, 1, d1, p1), "(0,1) on Edwards")
+   assert(edwards_is_on_curve(1, 0, d1, p1), "(1,0) on Edwards")
+   def P1, P2 = [0, 1], [1, 0]
+   assert(edwards_point_add(P1, nil, d1, p1) == P1, "add identity")
+   assert(edwards_point_add(P1, P2, d1, p1) == P2, "add identity exact")
+   def Q1 = edwards_scalar_mult(1, P1, d1, p1)
+   assert(Q1[0] == 0 && Q1[1] == 1, "scalar mult by 1")
+   def Q2 = edwards_scalar_mult(2, P1, d1, p1)
+   assert(Q2 == P1, "scalar mult 2 identity")
+   assert(edwards_is_on_curve(Q2[0], Q2[1], d1, p1), "result on curve")
+   def a2, d2, p2 = 2, 3, 1000000007
+   def TE_P = [0, 1]
+   def TE_Q1 = twisted_edwards_scalar_mult(1, TE_P, a2, d2, p2)
+   assert(TE_Q1[0] == 0 && TE_Q1[1] == 1, "twisted mult 1")
+   def TE_Q2 = twisted_edwards_scalar_mult(2, TE_P, a2, d2, p2)
+   assert(TE_Q2 == TE_P, "twisted mult 2 identity")
+   mut total = 0
+   mut passed = 0
+   ;; RFC 8032 §7.1 TEST 1 (empty message)
+   def sk1 = hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+   def pk1_exp = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+   def sig1_exp = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+   def s1 = v_ed25519_sign(sk1, [])
+   total += 1
+   if s1.get("ok", false) && bytes_to_hex(s1.get("public", [])) == pk1_exp && bytes_to_hex(s1.get("sig", [])) == sig1_exp { passed += 1 }
+   total += 1
+   if v_ed25519_verify(hex_to_bytes(pk1_exp), [], hex_to_bytes(sig1_exp)) { passed += 1 }
+   ;; RFC 8032 §7.1 TEST 2 (1-byte msg 0x72)
+   def sk2 = hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+   def pk2_exp = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+   def sig2_exp = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+   def s2 = v_ed25519_sign(sk2, [0x72])
+   total += 1
+   if s2.get("ok", false) && bytes_to_hex(s2.get("public", [])) == pk2_exp && bytes_to_hex(s2.get("sig", [])) == sig2_exp { passed += 1 }
+   total += 1
+   if v_ed25519_verify(hex_to_bytes(pk2_exp), [0x72], hex_to_bytes(sig2_exp)) { passed += 1 }
+   ;; Wycheproof edge cases: S >= L malleability rejected, corrupted byte rejected, non-empty msg vs test 1 rejected
+   def L = _ed_l()
+   mut sig_bytes = hex_to_bytes(sig1_exp)
+   mut s_hi = zero_list(32)
+   mut i = 0
+   while i < 32 { s_hi[i] = sig_bytes[32 + i]  i += 1 }
+   def s_mal = _z_to_le32(_le_to_z(s_hi) + L)
+   mut mal_sig = zero_list(64)
+   i = 0
+   while i < 32 { mal_sig[i] = sig_bytes[i]  mal_sig[32 + i] = s_mal[i]  i += 1 }
+   total += 1
+   if !v_ed25519_verify(hex_to_bytes(pk1_exp), [], mal_sig) { passed += 1 }
+   mut flip = hex_to_bytes(sig1_exp)
+   flip[0] = int(flip[0]) ^ 1
+   total += 1
+   if !v_ed25519_verify(hex_to_bytes(pk1_exp), [], flip) { passed += 1 }
+   total += 1
+   if !v_ed25519_verify(hex_to_bytes(pk1_exp), [0x00], hex_to_bytes(sig1_exp)) { passed += 1 }
+   assert(total == passed, "ed25519 verified vectors")
+   print("✓ core.math.public_key.ecc.edwards passed " + to_str(passed) + "/" + to_str(total))
 }

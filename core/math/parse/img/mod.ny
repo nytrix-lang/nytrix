@@ -280,3 +280,19 @@ fn get_info(any img) any {
    info = info.set("bpp",    img.get("bpp", 0))
    info
 }
+
+#main {
+   def raw = malloc(4 * 6 + 32)
+   def pixels = init_str(raw, 24)
+   mut i = 0
+   while i < 6 {
+      store8(pixels, 23, i * 4)
+      store8(pixels, 91, i * 4 + 1)
+      store8(pixels, 177, i * 4 + 2)
+      store8(pixels, 129, i * 4 + 3)
+      i += 1
+   }
+   def img = {"data":pixels,"width":3,"height":2,"channels":4}
+   assert(encode(img, "webp") == webp.encode(img), "image facade selects WebP encoder")
+   print("✓ core.math.parse.img facade self-test passed")
+}

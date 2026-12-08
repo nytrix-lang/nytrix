@@ -444,3 +444,138 @@ fn decode(any data) any {
    def any frame = frames[0]
    {"data":frame["data"],"width":anim["width"],"height":anim["height"],"channels":4,"frame_count":anim["frame_count"]}
 }
+
+fn _selftest_rgba(int width, int height, int mode) str {
+   def n = width * height
+   def raw = malloc(n * 4 + 32)
+   def pixels = init_str(raw, n * 4)
+   mut i = 0
+   mut seed = 1
+   while i < n {
+      if mode == 0 {
+         store8(pixels, 23, i * 4)
+         store8(pixels, 91, i * 4 + 1)
+         store8(pixels, 177, i * 4 + 2)
+         store8(pixels, 129, i * 4 + 3)
+      } elif mode == 1 {
+         def v = (i & 1) ? 24 : 23
+         store8(pixels, v, i * 4)
+         store8(pixels, v + 68, i * 4 + 1)
+         store8(pixels, v + 154, i * 4 + 2)
+         store8(pixels, v + 106, i * 4 + 3)
+      } elif mode == 2 {
+         store8(pixels, (i * 37 + 11) & 255, i * 4)
+         store8(pixels, (i * 73 + 19) & 255, i * 4 + 1)
+         store8(pixels, (i * 109 + 29) & 255, i * 4 + 2)
+         store8(pixels, (i * 151 + 47) & 255, i * 4 + 3)
+      } elif mode == 3 {
+         store8(pixels, i, i * 4)
+         store8(pixels, (i * 73 + 19) & 255, i * 4 + 1)
+         store8(pixels, (i * 109 + 29) & 255, i * 4 + 2)
+         store8(pixels, (i * 151 + 47) & 255, i * 4 + 3)
+      } elif mode == 4 {
+         def c = i & 3
+         store8(pixels, c * 31 + 7, i * 4)
+         store8(pixels, c * 47 + 13, i * 4 + 1)
+         store8(pixels, c * 59 + 17, i * 4 + 2)
+         store8(pixels, 255 - c * 23, i * 4 + 3)
+      } else {
+         seed = (seed * 1664525 + 1013904223) & 0xffffffff
+         def c = seed >> 29
+         store8(pixels, c * 23 + 3, i * 4)
+         store8(pixels, c * 37 + 7, i * 4 + 1)
+         store8(pixels, c * 51 + 11, i * 4 + 2)
+         store8(pixels, 255 - c * 17, i * 4 + 3)
+      }
+      i += 1
+   }
+   pixels
+}
+
+fn _selftest_webp_fixture(str hex) str {
+   def bytes = hex.unhex
+   def ptr = malloc(bytes.len + 32)
+   mut i = 0
+   while i < bytes.len {
+      store8(ptr, bytes[i], i)
+      i += 1
+   }
+   init_str(ptr, bytes.len)
+}
+
+fn _selftest_webp_decode_vectors() {
+   assert(!decode("not a WebP image"), "reject non-WebP data")
+   def lossless = _selftest_webp_fixture("524946463c000000574542505650384c300000002f024000102f201048da1f7a0d02491bd7fccd3fff049236361f4ffe80b913742628641b014eed1e8333bb88fec77a00")
+   def lossless_img = decode(lossless)
+   assert(lossless_img && lossless_img["width"] == 3 && lossless_img["height"] == 2, "independent VP8L dimensions")
+   assert(lossless_img["channels"] == 4 && lossless_img["data"].len == 24, "independent VP8L RGBA output")
+   assert(load8(lossless_img["data"], 0) == 255 && load8(lossless_img["data"], 1) == 0, "independent VP8L pixels")
+   def lossy = _selftest_webp_fixture("52494646700000005745425056503820640000009002009d012a0300020000c01225a80274470064807e8002dd9f393a8000fefe2e7ff886fffed7ff8eb1ffbfce9f7fddfa2d32ffd6121fbc4a8898225deffeaf4ffc53cae91d3fffc80ffffabd3ff14f2ba474ffc5d1fe78e213bb507e78e21388c00000")
+   def lossy_img = decode(lossy)
+   assert(lossy_img && lossy_img["width"] == 3 && lossy_img["height"] == 2, "independent VP8 dimensions")
+   assert(lossy_img["channels"] == 4 && lossy_img["data"].len == 24, "independent VP8 RGBA output")
+   def animation = _selftest_webp_fixture("52494646e800000057454250565038580a00000012000000070000050000414e494d0600000037424dc80300414e4d462a0000000000000000000300000300000c0000025650384c110000002f03c0001007509e9295a2b48188e87f0000414e4d462a000000010000010000030000030000220000015650384c110000002f03c000100750852257b0648188e87f0000414e4d462a000000020000000000030000010000380000005650384c110000002f034000100750ee2a54a1788188e87f0000414e4d4626000000000000000000010000010000000000025650384c0d0000002f01400010071011118888fe0700")
+   def anim = decode_frames(animation)
+   assert(anim && anim["width"] == 8 && anim["height"] == 6, "animation dimensions")
+   assert(anim["loop_count"] == 3 && anim["duration"] == 102 && anim["frame_count"] == 4, "animation metadata")
+   def frames = anim["frames"]
+   assert(frames.len == 4, "animation frame count")
+   def first = frames[0]
+   assert(first["duration"] == 12 && first["timestamp"] == 12 && first["data"].len == 192, "first animation frame")
+   assert(decode_frames(_selftest_webp_fixture("52494646e800000057454250565038580a00000012000000070000050000414e494d0600000037424dc80300414e4d462a0000000000000000000300000300000c0000025650384c110000002f03c0001007509e9295a2b48188e87f0000414e4d462a000000010000010000030000030000220000015650384c110000002f03c000100750852257b0648188e87f0000414e4d462a000000020000000000030000010000380000005650384c110000002f034000100750ee2a54a1788188e87f0000414e4d4626000000000000000000010000010000000000025650384c0d0000002f01400010071011118888fe07")), "truncated animation rejected")
+}
+
+#main {
+   _selftest_webp_decode_vectors()
+   def img = {"data":_selftest_rgba(3, 2, 0),"width":3,"height":2,"channels":4}
+   def encoded = encode(img)
+   assert(is_str(encoded) && encoded.len > 20, "lossless WebP encoded")
+   assert(load8(encoded, 0) == 82 && load8(encoded, 8) == 87, "RIFF/WEBP container markers")
+   def decoded = decode(encoded)
+   assert(decoded && decoded["width"] == 3 && decoded["height"] == 2, "lossless dimensions")
+   assert(decoded["data"] == img["data"], "solid RGBA round trip")
+
+   def varied = {"data":_selftest_rgba(3, 2, 1),"width":3,"height":2,"channels":4}
+   def varied_decoded = decode(encode(varied))
+   assert(varied_decoded && varied_decoded["data"] == varied["data"], "two-color RGBA round trip")
+   store8(varied["data"], 25, 8)
+   def changed_decoded = decode(encode(varied))
+   assert(changed_decoded && changed_decoded["data"] == varied["data"], "changed pixel round trip")
+
+   def complex = {"data":_selftest_rgba(8, 8, 2),"width":8,"height":8,"channels":4}
+   def complex_decoded = decode(encode(complex))
+   assert(complex_decoded && complex_decoded["data"] == complex["data"], "complex RGBA round trip")
+   def alphabet = {"data":_selftest_rgba(16, 16, 3),"width":16,"height":16,"channels":4}
+   def alphabet_decoded = decode(encode(alphabet))
+   assert(alphabet_decoded && alphabet_decoded["data"] == alphabet["data"], "alphabet RGBA round trip")
+   def repeated = {"data":_selftest_rgba(16, 8, 4),"width":16,"height":8,"channels":4}
+   def repeated_encoded = encode(repeated)
+   assert(is_str(repeated_encoded) && repeated_encoded.len < 512, "repeated pixels compress")
+   def repeated_decoded = decode(repeated_encoded)
+   assert(repeated_decoded && repeated_decoded["data"] == repeated["data"], "repeated RGBA round trip")
+   def cached = {"data":_selftest_rgba(16, 8, 5),"width":16,"height":8,"channels":4}
+   def cached_encoded = encode(cached)
+   assert(is_str(cached_encoded) && cached_encoded.len < 512, "cached-color pixels compress")
+   def cached_decoded = decode(cached_encoded)
+   assert(cached_decoded && cached_decoded["data"] == cached["data"], "cached-color RGBA round trip")
+
+   def gray_raw = malloc(4 + 32)
+   def gray_pixels = init_str(gray_raw, 4)
+   store8(gray_pixels, 130, 0)
+   store8(gray_pixels, 130, 1)
+   store8(gray_pixels, 130, 2)
+   store8(gray_pixels, 255, 3)
+   def gray = {"data":gray_pixels,"width":1,"height":1,"channels":4}
+   def lossy = encode_lossy(gray)
+   assert(is_str(lossy) && _tag_is(lossy, 12, "VP8 "), "lossy VP8 chunk")
+   def gray_decoded = decode(lossy)
+   assert(gray_decoded && gray_decoded["data"] == gray["data"], "constant RGBA lossy round trip")
+   def gray_rgb_raw = malloc(3 + 32)
+   def gray_rgb_pixels = init_str(gray_rgb_raw, 3)
+   def gray_rgb = {"data":gray_rgb_pixels,"width":1,"height":1,"channels":3}
+   store8(gray_rgb["data"], 130, 0)
+   store8(gray_rgb["data"], 130, 1)
+   store8(gray_rgb["data"], 130, 2)
+   assert(is_str(encode_lossy(gray_rgb)), "RGB lossy encode")
+   print("✓ core.math.parse.img.webp self-test passed")
+}

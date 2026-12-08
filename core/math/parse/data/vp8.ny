@@ -3340,3 +3340,26 @@ fn _ve_tree(ptr lengths, int n) any {
    if used == 0 || (used == 1 && max_len != 1) { return 0 }
    huffman.canonical(lengths, n, 15, false, true, true)
 }
+
+#main {
+   def data = "9002009d012a0300020000c01225a80274470064807e8002dd9f393a8000fefe2e7ff886fffed7ff8eb1ffbfce9f7fddfa2d32ffd6121fbc4a8898225deffeaf4ffc53cae91d3fffc80ffffabd3ff14f2ba474ffc5d1fe78e213bb507e78e21388c00000".unhex
+   def ptr = malloc(data.len + 32)
+   mut i = 0
+   while i < data.len {
+      store8(ptr, data[i], i)
+      i += 1
+   }
+   def input = init_str(ptr, data.len)
+   def img = decode(input, 0, input.len)
+   assert(img, "native VP8 keyframe")
+   assert(img["width"] == 3 && img["height"] == 2, "VP8 dimensions")
+   assert(img["channels"] == 4 && img["data"].len == 24, "VP8 RGBA output")
+   def expected = [108,73,5,255,171,145,122,255,31,25,88,255,255,223,155,255,89,64,40,255,0,0,53,255]
+   i = 0
+   while i < 24 {
+      assert(load8(img["data"], i) == int(expected[i]), "VP8 RGBA channel " + to_str(i))
+      i += 1
+   }
+   assert(!decode(input, 0, 9), "truncated VP8 keyframe rejected")
+   print("✓ core.math.parse.data.vp8 self-test passed")
+}

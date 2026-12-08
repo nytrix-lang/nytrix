@@ -12,6 +12,7 @@ module core.math.parse.img.jpeg(encode, decode)
 use core
 use core.dict
 use core.math
+use core.os (file_read)
 use core.math.bin as pbin
 use core.str as str
 use core.common as common
@@ -2018,4 +2019,26 @@ fn encode(any img, int qual=90) any {
    }
    out = _jpeg_append_entropy_payload(out, eb)
    _jpeg_bytes_from_list(out)
+}
+
+#main {
+   def cmyk = decode(unwrap(file_read("etc/assets/images/tests/ui-jpeg-cmyk.jpg")))
+   assert(cmyk && cmyk["width"] == 32 && cmyk["height"] == 24, "CMYK JPEG dimensions")
+   def ycck = decode(unwrap(file_read("etc/assets/images/tests/ui-jpeg-ycck.jpg")))
+   assert(ycck && ycck["width"] == 32 && ycck["height"] == 24, "YCCK JPEG dimensions")
+   def progressive = decode(unwrap(file_read("etc/assets/images/tests/ui-jpeg-cmyk-progressive.jpg")))
+   def expected = unwrap(file_read("etc/assets/images/tests/ui-jpeg-cmyk-progressive.rgba"))
+   assert(progressive && progressive["width"] == 32 && progressive["height"] == 24, "progressive CMYK dimensions")
+   def actual = progressive["data"]
+   assert(actual.len == expected.len, "progressive CMYK output size")
+   mut max_error = 0
+   mut i = 0
+   while i < expected.len {
+      mut delta = load8(actual, i) - load8(expected, i)
+      if delta < 0 { delta = 0 - delta }
+      if delta > max_error { max_error = delta }
+      i += 1
+   }
+   assert(max_error <= 3, "progressive CMYK maximum channel error")
+   print("✓ core.math.parse.img.jpeg self-test passed")
 }

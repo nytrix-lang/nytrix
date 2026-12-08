@@ -267,3 +267,56 @@ fn rs_decode(any code, any msg) any {
    if !rs_check(code, out) { return 0 }
    out
 }
+
+#main {
+   assert(!rs_new(0), "nsym 0 rejected")
+   assert(!rs_new(-1), "negative nsym rejected")
+   assert(!rs_new(100000000), "huge nsym rejected without allocating")
+   assert(!rs_new(255), "nsym 255 rejected")
+   assert(rs_new(254), "nsym 254 accepted")
+   assert(rs_new(1), "nsym 1 accepted")
+   assert(!rs_new(10, -1), "negative fcr rejected")
+   assert(!rs_new(10, 255), "fcr 255 rejected")
+   assert(rs_new(10, 254), "fcr 254 accepted")
+   assert(!rs_new(10, 0, 0x11b), "0x11b is irreducible but not primitive for alpha = x")
+   assert(!rs_new(10, 0, 0x100), "reducible polynomial rejected")
+   assert(!rs_new(10, 0, 0x3ff), "polynomial above degree 8 rejected")
+   assert(rs_new(10, 0, 0x12d), "0x12d is primitive")
+
+   ;; QR code example (Wikiversity, Reed-Solomon codes for coders).
+   def code = rs_new(10)
+   def data = bytes(16)
+   def data_vals = [0x40, 0xd2, 0x75, 0x47, 0x76, 0x17, 0x32, 0x06, 0x27, 0x26, 0x96, 0xc6, 0xc6, 0x96, 0x70, 0xec]
+   mut i = 0
+   while i < 16 {
+      store8(data, int(data_vals[i]), i)
+      i += 1
+   }
+   def cw = rs_encode(code, data)
+   def parity = [0xbc, 0x2a, 0x90, 0x13, 0x6b, 0xaf, 0xef, 0xfd, 0x4b, 0xe0]
+   assert(cw.len == 26, "codeword length")
+   i = 0
+   while i < 10 {
+      assert(load8(cw, 16 + i) == int(parity[i]), "parity byte " + to_str(i))
+      i += 1
+   }
+   assert(rs_check(code, cw), "known codeword checks")
+   store8(cw, load8(cw, 3) ^ 0x5a, 3)
+   store8(cw, load8(cw, 20) ^ 0x01, 20)
+   def fixed = rs_decode(code, cw)
+   assert(fixed && rs_check(code, fixed) && load8(fixed, 3) == 0x47, "two errors corrected")
+
+   def long = bytes(256)
+   assert(!rs_syndromes(code, long), "syndromes reject 256 bytes")
+   assert(!rs_check(code, long), "check rejects 256 bytes")
+   assert(!rs_decode(code, long), "decode rejects 256 bytes")
+   def short = bytes(10)
+   assert(!rs_syndromes(code, short), "syndromes reject len <= nsym")
+   assert(!rs_check(code, short), "check rejects len <= nsym")
+   assert(!rs_decode(code, short), "decode rejects len <= nsym")
+   assert(!rs_encode(code, bytes(246)), "encode rejects codewords over 255 bytes")
+   assert(rs_encode(code, bytes(245)), "encode accepts exactly 255 bytes")
+   assert(!rs_check(0, cw), "check rejects an invalid code")
+   assert(!rs_decode([300, 0, 0, 0, 0], cw), "decode rejects a forged nsym")
+   print("✓ core.math.coding.rs self-test passed")
+}

@@ -225,3 +225,38 @@ fn sunmd5_checksalt(str setting) bool {
    while pos < setting.len && _sunmd5_decode6(load8(setting, pos)) >= 0 { pos += 1 }
    pos >= setting.len || load8(setting, pos) == 36
 }
+
+#main {
+   ;; Passlib 1.7.4 sun_md5_crypt reference vectors.
+   def list<str> passwords = ["passwd", "hunter2", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "", "pässwörd", "passwd"]
+   def list<str> settings = ["$md5$GUBv0xjJ$", "$md5,rounds=1$abcdefgh$", "$md5,rounds=777$Zz0.$", "$md5$q$",
+      "$md5,rounds=4095$./09AZaz$", "$md5,rounds=5000$GUBv0xjJ$"]
+   def list<str> hashes = ["$md5$GUBv0xjJ$$83LgGrGxpe0xOF4BWbN3F/", "$md5,rounds=1$abcdefgh$$.0231LX.JCMT9SQWtq9hk/",
+      "$md5,rounds=777$Zz0.$$CMQYI12LaDrFSkyEY8IMZ.", "$md5$q$$LGQ9E59IBIyL7Rq5t6W.m1",
+      "$md5,rounds=4095$./09AZaz$$Il9hzSsH9UuhYXbNMGrLd/", "$md5,rounds=5000$GUBv0xjJ$$.CELi7blTxp3uq3U/gb171"]
+   mut i = 0
+   while i < passwords.len {
+      assert(crypt_sunmd5(passwords[i], settings[i]) == hashes[i], "Passlib vector " + settings[i])
+      i += 1
+   }
+   assert(crypt_sunmd5("a", "$md5$abc$x") == "$md5$abc$CurtyKoEJ1fvv8kenVx90.", "bare salt")
+   assert(crypt_sunmd5("a", "$md5,rounds=10$") == "$md5,rounds=10$$ggbJnFHBNbjmrQIuzlUWj/", "empty salt")
+   assert(crypt_sunmd5("a", "$md5,rounds=0$x$") == "", "rounds=0 is invalid")
+
+   assert(sunmd5_rounds("$md5$x$") == 4096, "default rounds")
+   assert(sunmd5_rounds("$md5,rounds=5000$GUBv0xjJ$") == 9096, "rounds=N adds to 4096")
+   assert(sunmd5_rounds("$md5,rounds=4294963199$x$") == 4294967295, "maximum rounds")
+   assert(sunmd5_rounds("$nope") == -1, "invalid setting")
+   def t0 = ticks()
+   assert(crypt_sunmd5_bounded("passwd", "$md5,rounds=4000000000$x$", 100000) == "",
+      "over the cap is refused")
+   assert((ticks() - t0) / 1000000 < 1000, "refusal does not run the rounds")
+   assert(crypt_sunmd5_bounded("passwd", "$md5,rounds=5000$GUBv0xjJ$", 9096) ==
+      "$md5,rounds=5000$GUBv0xjJ$$.CELi7blTxp3uq3U/gb171", "within the cap hash is unchanged")
+   assert(crypt_sunmd5_bounded("passwd", "$md5$x$", -1) == "", "negative cap refuses")
+   assert(sunmd5_checksalt("$md5,rounds=5000$GUBv0xjJ$"), "valid setting accepted")
+   assert(!sunmd5_checksalt("$md5,rounds=0$x$"), "zero rounds rejected")
+   assert(crypt_sunmd5_salt([0,1,2,3,4,5,6,7]).len > 0, "salt generated from entropy")
+   assert(crypt_sunmd5_salt([0,1,2,3,4,5,6]).len == 0, "short entropy rejected")
+   print("✓ core.math.password.sunmd5 self-test passed")
+}

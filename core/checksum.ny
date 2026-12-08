@@ -352,3 +352,112 @@ fn crc_msb(any s, int start, int count, int width, int poly, int init=0) int {
    "Returns an MSB-first CRC: Ogg is(32, 0x04c11db7), FLAC is(8, 7) and(16, 0x8005)."
    _msb_run(init, s, start, count, width, poly)
 }
+
+fn _selftest_ref_crc32(any b, int start, int n) int {
+   mut c = 0xffffffff
+   mut i = 0
+   while i < n {
+      c = c ^ load8(b, start + i)
+      mut k = 0
+      while k < 8 {
+         c = (c & 1) != 0 ? ((c >> 1) ^ 0xedb88320) : (c >> 1)
+         k += 1
+      }
+      i += 1
+   }
+   (c ^ 0xffffffff) & 0xffffffff
+}
+
+fn _selftest_ref_msb(any b, int start, int n, int width, int poly) int {
+   def mask = (1 << width) - 1
+   def top = 1 << (width - 1)
+   mut c = 0
+   mut i = 0
+   while i < n {
+      c = c ^ (load8(b, start + i) << (width - 8))
+      mut k = 0
+      while k < 8 {
+         c = ((c << 1) ^ ((c & top) != 0 ? poly : 0)) & mask
+         k += 1
+      }
+      i += 1
+   }
+   c
+}
+
+fn _selftest_ref_adler(any b, int start, int n) int {
+   mut a = 1
+   mut bb = 0
+   mut i = 0
+   while i < n {
+      a = (a + load8(b, start + i)) % 65521
+      bb = (bb + a) % 65521
+      i += 1
+   }
+   (bb << 16) | a
+}
+
+#main {
+   assert(crc32("") == 0, "empty crc32")
+   assert(crc32("123456789") == 0xcbf43926, "IEEE CRC-32 check vector")
+   assert(adler32("") == 1, "empty adler32")
+   assert(adler32("Wikipedia") == 0x11e60398, "Adler-32 Wikipedia vector")
+   assert(crc_msb("123456789", 0, 9, 32, 0x04c11db7) == 0x89a1897f, "Ogg MSB CRC-32 vector")
+   assert(crc_msb("123456789", 0, 9, 16, 0x8005) == 0xfee8, "FLAC MSB CRC-16 vector")
+   assert(crc_msb("123456789", 0, 9, 8, 7) == 0xf4, "FLAC MSB CRC-8 vector")
+
+   def buf = bytes(128)
+   mut i = 0
+   while i < 128 {
+      store8(buf, (i * 73 + 29) & 255, i)
+      i += 1
+   }
+   def raw_buf = malloc(128)
+   assert(raw_buf, "raw scratch buffer")
+   mut n = 0
+   while n <= 67 {
+      def off = n & 7
+      mut ri = 0
+      while ri < n { store8(raw_buf, load8(buf, off + ri), ri) ri += 1 }
+      def p = int(raw_buf)
+      assert(crc32(buf, off, n) == _selftest_ref_crc32(buf, off, n), "crc32 len=" + to_str(n))
+      assert(crc32_raw(0, p, n) == _selftest_ref_crc32(raw_buf, 0, n), "crc32_raw len=" + to_str(n))
+      assert(adler32(buf, off, n) == _selftest_ref_adler(buf, off, n), "adler32 len=" + to_str(n))
+      assert(adler32_raw(1, p, n) == _selftest_ref_adler(raw_buf, 0, n), "adler32_raw len=" + to_str(n))
+      assert(crc_msb(buf, off, n, 32, 0x04c11db7) == _selftest_ref_msb(buf, off, n, 32, 0x04c11db7), "ogg crc32 len=" + to_str(n))
+      assert(crc_msb_raw(0, p, n, 32, 0x04c11db7) == _selftest_ref_msb(raw_buf, 0, n, 32, 0x04c11db7), "ogg raw len=" + to_str(n))
+      assert(crc_msb(buf, off, n, 16, 0x8005) == _selftest_ref_msb(buf, off, n, 16, 0x8005), "flac16 len=" + to_str(n))
+      assert(crc_msb(buf, off, n, 8, 7) == _selftest_ref_msb(buf, off, n, 8, 7), "flac8 len=" + to_str(n))
+      assert(crc_msb(buf, off, n, 24, 0x864cfb) == _selftest_ref_msb(buf, off, n, 24, 0x864cfb), "crc24 len=" + to_str(n))
+      n += 1
+   }
+   free(raw_buf)
+
+   def half = 31
+   mut cc = crc32_update(0, buf, 0, half)
+   cc = crc32_update(cc, buf, half, 67 - half)
+   assert(cc == crc32(buf, 0, 67), "chunked crc32_update")
+   mut ca = adler32_update(1, buf, 0, half)
+   ca = adler32_update(ca, buf, half, 67 - half)
+   assert(ca == adler32(buf, 0, 67), "chunked adler32_update")
+
+   def zbuf = bytes(23)
+   mut k = 0
+   while k < 15 { store8(zbuf, (k * 19 + 5) & 255, k) k += 1 }
+   while k < 23 { store8(zbuf, 0, k) k += 1 }
+   for spec in [[32, 0x04c11db7], [16, 0x8005], [8, 7], [24, 0x864cfb]] {
+      def w = spec[0]
+      def poly = spec[1]
+      def direct = crc_msb(zbuf, 0, 23, w, poly)
+      def split = crc_msb_zeros(crc_msb(zbuf, 0, 15, w, poly), 8, w, poly)
+      assert(direct == split, "crc_msb_zeros width=" + to_str(w))
+   }
+
+   def big = bytes(12003)
+   mut j = 0
+   while j < 12003 { store8(big, (j * 41 + 3) & 255, j) j += 1 }
+   assert(adler32(big) == _selftest_ref_adler(big, 0, 12003), "adler32 crosses NMAX")
+   assert(crc32(big) == _selftest_ref_crc32(big, 0, 12003), "crc32 12003 bytes")
+   assert(crc_msb(big, 0, 12003, 32, 0x04c11db7) == _selftest_ref_msb(big, 0, 12003, 32, 0x04c11db7), "ogg crc32 12003 bytes")
+   print("✓ core.checksum self-test passed")
+}
