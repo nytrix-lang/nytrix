@@ -315,7 +315,6 @@ fn _selftest_expected_valid(ptr lens, int n, int max_bits, bool allow_single, bo
    assert(load16(table, 4) == 66, "two prefix maps to symbol 4")
    assert(load16(table, 6) == 275, "three prefix maps to symbol 17")
    free(table, lens_storage)
-
    def integration_lens = zalloc(3)
    assert(integration_lens, "integration length buffer allocated")
    store8(integration_lens, 1, 0)
@@ -331,7 +330,6 @@ fn _selftest_expected_valid(ptr lens, int n, int max_bits, bool allow_single, bo
    assert(load16(integration_table, 4) == 1, "third LSB prefix maps to symbol 0")
    assert(load16(integration_table, 6) == 34, "fourth LSB prefix maps to symbol 2")
    free(integration_table, integration_lens)
-
    ;; A reverse-canonical tree must be accepted when its Kraft sum is full.
    def exhaustive_lens = zalloc(8)
    assert(exhaustive_lens, "length buffer")
@@ -343,7 +341,6 @@ fn _selftest_expected_valid(ptr lens, int n, int max_bits, bool allow_single, bo
       assert(is_list(complete), "complete [1,2,2] table is valid, reverse=" + to_str(rev))
       free(complete[0])
    }
-
    mut checked = 0
    mut max_bits = 1
    while max_bits <= 4 {

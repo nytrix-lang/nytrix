@@ -405,7 +405,6 @@ fn _selftest_ref_adler(any b, int start, int n) int {
    assert(crc_msb("123456789", 0, 9, 32, 0x04c11db7) == 0x89a1897f, "Ogg MSB CRC-32 vector")
    assert(crc_msb("123456789", 0, 9, 16, 0x8005) == 0xfee8, "FLAC MSB CRC-16 vector")
    assert(crc_msb("123456789", 0, 9, 8, 7) == 0xf4, "FLAC MSB CRC-8 vector")
-
    def buf = bytes(128)
    mut i = 0
    while i < 128 {
@@ -432,7 +431,6 @@ fn _selftest_ref_adler(any b, int start, int n) int {
       n += 1
    }
    free(raw_buf)
-
    def half = 31
    mut cc = crc32_update(0, buf, 0, half)
    cc = crc32_update(cc, buf, half, 67 - half)
@@ -440,7 +438,6 @@ fn _selftest_ref_adler(any b, int start, int n) int {
    mut ca = adler32_update(1, buf, 0, half)
    ca = adler32_update(ca, buf, half, 67 - half)
    assert(ca == adler32(buf, 0, 67), "chunked adler32_update")
-
    def zbuf = bytes(23)
    mut k = 0
    while k < 15 { store8(zbuf, (k * 19 + 5) & 255, k) k += 1 }
@@ -452,7 +449,6 @@ fn _selftest_ref_adler(any b, int start, int n) int {
       def split = crc_msb_zeros(crc_msb(zbuf, 0, 15, w, poly), 8, w, poly)
       assert(direct == split, "crc_msb_zeros width=" + to_str(w))
    }
-
    def big = bytes(12003)
    mut j = 0
    while j < 12003 { store8(big, (j * 41 + 3) & 255, j) j += 1 }

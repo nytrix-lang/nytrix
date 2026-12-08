@@ -233,7 +233,6 @@ fn v_ed25519_verify(any pubkey, any msg, any sig) bool {
    ed25519_verify(pubkey, msg, sig)
 }
 
-
 ;; RFC 8032 Ed25519 verification over edwards25519 (a = -1, d = -121665/121666).
 ;; Extended coordinates (X:Y:Z:T) avoid an inversion per point addition.
 ;; References:

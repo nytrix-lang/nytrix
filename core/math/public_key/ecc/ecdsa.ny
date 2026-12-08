@@ -541,7 +541,6 @@ fn v_ecdsa_p256_verify_der(any msg_hash32, list<int> der_sig, list<int> sec1_pub
    ecdsa_verify_sec1(msg_hash32, der_sig, sec1_pub, "p256")
 }
 
-
 ;; DER / SEC1 wire glue for TLS 1.3 and X.509.
 ;; References:
 ;; - RFC 3279 §2.2.3 (ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER })
