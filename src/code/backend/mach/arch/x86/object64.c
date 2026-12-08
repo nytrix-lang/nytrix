@@ -1184,17 +1184,32 @@ static void mach_decolor_literals(nyr_x64_mach_enc_t *e,
                                   const nyr_mach_func_t *m) {
   if (!m->vreg_len)
     return;
-  int64_t *value = calloc(m->vreg_len, sizeof(*value));
-  bool *known = calloc(m->vreg_len, sizeof(*known));
-  if (value && known && mach_build_imm_fold(m, value, known)) {
+  int64_t *owned_value = NULL;
+  bool *owned_known = NULL;
+  const int64_t *value = e->imm_fold;
+  const bool *known = e->imm_fold_known;
+  bool owned_maps = false;
+  if (!value || !known) {
+    owned_value = calloc(m->vreg_len, sizeof(*owned_value));
+    owned_known = calloc(m->vreg_len, sizeof(*owned_known));
+    if (owned_value && owned_known &&
+        mach_build_imm_fold(m, owned_value, owned_known)) {
+      value = owned_value;
+      known = owned_known;
+      owned_maps = true;
+    } else {
+      free(owned_value);
+      free(owned_known);
+      owned_value = NULL;
+      owned_known = NULL;
+    }
+  }
+  if (value && known) {
     /*
      * Only immediates that fit in x86-64 signed imm32 can be folded directly
      * into ALU/cmp/imul operands; 64-bit constants (e.g. division magic
      * multipliers) need a register home to avoid stack reloads inside loops.
      */
-    for (size_t v = 0; v < m->vreg_len; ++v)
-      if (known[v] && (value[v] < INT32_MIN || value[v] > INT32_MAX))
-        known[v] = false;
     /*
      * Remember the decolored literals for the encoder: a definition whose
      * only consumer rematerializes the immediate need not publish it.
@@ -1202,10 +1217,17 @@ static void mach_decolor_literals(nyr_x64_mach_enc_t *e,
     free(e->decolored_literal);
     e->decolored_literal = calloc(m->vreg_len, sizeof(bool));
     if (e->decolored_literal)
-      memcpy(e->decolored_literal, known, m->vreg_len * sizeof(bool));
+      for (size_t v = 0; v < m->vreg_len; ++v)
+        e->decolored_literal[v] =
+            known[v] && value[v] >= INT32_MIN && value[v] <= INT32_MAX;
     for (size_t i = 0; i < e->regalloc.segment_len; ++i) {
       nyr_mach_live_segment_t *s = &e->regalloc.segments[i];
-      if (s->vreg >= m->vreg_len || !known[s->vreg] || s->color < 0)
+      if (s->vreg >= m->vreg_len || !known[s->vreg] ||
+          value[s->vreg] < INT32_MIN || value[s->vreg] > INT32_MAX ||
+          s->color < 0)
+        continue;
+      if (!getenv("NYTRIX_NO_KEEP_LOOP_LITERALS") &&
+          (s->carried || s->acyclic_carried))
         continue;
       s->color = -1;
       s->reload = s->spill = true;
@@ -1214,8 +1236,10 @@ static void mach_decolor_literals(nyr_x64_mach_enc_t *e,
         s->spill_reason = NYR_MACH_SPILL_REGISTER_PRESSURE;
     }
   }
-  free(value);
-  free(known);
+  if (owned_maps) {
+    free(owned_value);
+    free(owned_known);
+  }
 }
 
 static void mach_recolor_local_spills(nyr_x64_mach_enc_t *e,
@@ -2399,8 +2423,11 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
   size_t color_heads[MIR_COLOR_N];
   for (size_t c = 0; c < MIR_COLOR_N; ++c)
     color_heads[c] = SIZE_MAX;
-  int64_t *folded_value = calloc(m->vreg_len, sizeof(*folded_value));
+  const int64_t *folded_value = e->imm_fold;
   bool *folded_known = calloc(m->vreg_len, sizeof(*folded_known));
+  if (folded_known && e->imm_fold_known)
+    memcpy(folded_known, e->imm_fold_known,
+           m->vreg_len * sizeof(*folded_known));
   nyr_mach_operand_t *frame_addr = calloc(m->vreg_len, sizeof(*frame_addr));
   bool *frame_addr_known = calloc(m->vreg_len, sizeof(*frame_addr_known));
   mach_loop_gpr_ranges_t ranges = {0};
@@ -2410,8 +2437,7 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
       !address_feed || !loop_root || !def_depth || !depth || !loop_stamp ||
       !loop_work || !colors || !next_colored || !call_safe_callee ||
       !call_safe_caller || !fixed_safe_cache || !folded_value ||
-      !folded_known || !frame_addr || !frame_addr_known ||
-      !mach_build_imm_fold(m, folded_value, folded_known) ||
+      !e->imm_fold_known || !folded_known || !frame_addr || !frame_addr_known ||
       !mach_build_addr_fold(m, folded_value, folded_known, frame_addr,
                             frame_addr_known, true) ||
       !mach_loop_gpr_ranges_build(e, &ranges)) {
@@ -2441,7 +2467,6 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
     free(call_safe_callee);
     free(call_safe_caller);
     free(fixed_safe_cache);
-    free(folded_value);
     free(folded_known);
     free(frame_addr);
     free(frame_addr_known);
@@ -2878,8 +2903,11 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
           for (size_t b = 0; b < ranges.block_len; ++b) {
             if (ranges.starts[(size_t)v * ranges.block_len + b] == UINT32_MAX)
               continue;
-            unsigned home_limit = block_local_defs[b] >= 32 ? 5u : 9u;
-            if (block_local_defs[b] >= 16 && !(block_color_mask[b] & cbit) &&
+            unsigned home_limit =
+                block_local_defs[b] >= 64
+                    ? (unsigned)(gp_limit > 3 ? gp_limit - 3 : 2)
+                    : (unsigned)(gp_limit > 2 ? gp_limit - 2 : 2);
+            if (block_local_defs[b] >= 24 && !(block_color_mask[b] & cbit) &&
                 (unsigned)__builtin_popcount(block_color_mask[b]) >=
                     home_limit) {
               color_pressure_blocked = true;
@@ -3195,7 +3223,6 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
   free(call_safe_callee);
   free(call_safe_caller);
   free(fixed_safe_cache);
-  free(folded_value);
   free(folded_known);
   free(frame_addr);
   free(frame_addr_known);
@@ -4693,6 +4720,12 @@ static bool mach_vreg_requires_home_after_def(nyr_x64_mach_enc_t *e,
    */
   if (mach_vreg_can_forward_to_next_rax(e, vreg) &&
       !mach_vreg_same_block_future_use_requires_home(e, vreg))
+    return false;
+  bool loop_home_direct =
+      e && e->loop_gpr && vreg < e->colors_len && e->loop_gpr[vreg] >= 0 &&
+      mach_vreg_def_preg(e, vreg) == e->loop_gpr[vreg] &&
+      !getenv("NYTRIX_STRICT_ADDR_HOME");
+  if (loop_home_direct && !mach_vreg_future_use_requires_home(e, vreg))
     return false;
   /*
    * Dedicated loop GPRs have one reserved physical register for every
@@ -16814,6 +16847,29 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   bool dump_this_function =
       dump_regalloc && (strcmp(dump_regalloc, "1") == 0 ||
                         (name && strcmp(dump_regalloc, name) == 0));
+  /*
+   * Build the constant map before register allocation so literal decoloring
+   * and loop-GPR selection share the same SSA facts. The allocator keeps a
+   * filtered copy of the known-bit mask because its immediate-folding rules
+   * intentionally exclude values that do not fit signed imm32.
+   */
+  if (mach->vreg_len) {
+    imm_fold = calloc(mach->vreg_len, sizeof(*imm_fold));
+    imm_fold_known = calloc(mach->vreg_len, sizeof(*imm_fold_known));
+    if (!imm_fold || !imm_fold_known) {
+      free(imm_fold);
+      free(imm_fold_known);
+      return mach_err(e,
+                      "x64 machine form encode: OOM (constant rematerialization map)");
+    }
+    if (!mach_build_imm_fold(mach, imm_fold, imm_fold_known)) {
+      free(imm_fold);
+      free(imm_fold_known);
+      return mach_err(e, "x64 machine form encode: OOM (constant map)");
+    }
+    e->imm_fold = imm_fold;
+    e->imm_fold_known = imm_fold_known;
+  }
   if (mach->vreg_len) {
     if (mach->vreg_len <= MACH_SEEDED_STACK_MAX) {
       e->color_seeded = color_seeded_stack;
@@ -17102,29 +17158,18 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
   e->vector_loop_carry_seeding = true;
 
   /*
-   * One-time constant map: NYIR CONST_I64 lowers to COPY vreg <- IMM. COPY
-   * chains preserve that value identity across block layout and compaction,
-   * so integer consumers can fold the final vreg without reading its home.
+   * The immediate map was built before register allocation so literal
+   * decoloring and loop-GPR selection can reuse it. Build the dependent
+   * address-rematerialization map now, after loop-GPR allocation.
    */
   if (mach->vreg_len) {
-    imm_fold = calloc(mach->vreg_len, sizeof(*imm_fold));
-    imm_fold_known = calloc(mach->vreg_len, sizeof(*imm_fold_known));
     addr_fold = calloc(mach->vreg_len, sizeof(*addr_fold));
     addr_fold_known = calloc(mach->vreg_len, sizeof(*addr_fold_known));
-    if (!imm_fold || !imm_fold_known || !addr_fold || !addr_fold_known) {
-      free(imm_fold);
-      free(imm_fold_known);
+    if (!addr_fold || !addr_fold_known) {
       free(addr_fold);
       free(addr_fold_known);
       return mach_err(e,
-                      "x64 machine form encode: OOM (rematerialization map)");
-    }
-    if (!mach_build_imm_fold(mach, imm_fold, imm_fold_known)) {
-      free(imm_fold);
-      free(imm_fold_known);
-      free(addr_fold);
-      free(addr_fold_known);
-      return mach_err(e, "x64 machine form encode: OOM (constant map)");
+                      "x64 machine form encode: OOM (address rematerialization map)");
     }
   }
   e->imm_fold = imm_fold;
