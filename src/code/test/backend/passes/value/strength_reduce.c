@@ -212,6 +212,48 @@ static bool test_power_of_two_rewrite_preserves_dividend(void) {
   return ok;
 }
 
+static bool test_in_place_rewrite_reanalyzes_following_ops(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int dividend = nyr_opt_const(&f, 9);
+  int divisor = nyr_opt_const(&f, 1);
+  int two = nyr_opt_const(&f, 2);
+  int quotient = f.next_value;
+  int emitted = nyr_ir_emit(
+      &f, (nyr_inst_t){.op = NYIR_INLINE_ASM,
+                       .dst = quotient,
+                       .a = dividend,
+                       .b = divisor,
+                       .c = -1,
+                       .d = -1,
+                       .e = -1,
+                       .f = -1,
+                       .imm = -21,
+                       .symbol = nyr_func_own_symbol_copy(&f, "unsigned-div"),
+                       .effects = NYIR_EFFECT_NONE});
+  if (emitted != quotient) {
+    nyr_ir_func_free(&f);
+    return false;
+  }
+  f.next_value = quotient + 1;
+  int result = nyr_opt_binop(&f, NYIR_MUL_I64, quotient, two);
+  nyr_opt_ret(&f, result);
+
+  bool ok = nyr_strength_reduce(&f) &&
+            nyr_opt_verify(&f, "strength-reduce/in-place-rerun");
+  const nyr_inst_t *result_def = find_def(&f, result);
+  ok = ok && result_def && result_def->op == NYIR_SHL_I64 &&
+       eval_input(&f, 0) == 18;
+  if (!ok) {
+    fprintf(stderr,
+            "[strength-reduce] in-place div-by-one rewrite did not trigger "
+            "a fresh value analysis\n");
+    nyr_dump(stderr, &f, "strength-reduce/in-place-rerun");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 static bool test_clamped_signed_division(void) {
   const int64_t inputs[] = {INT64_MIN, -17, -8, -7, -1, 0, 7, 8, INT64_MAX};
   for (int live_predicate = 0; live_predicate <= 1; ++live_predicate) {
@@ -253,6 +295,7 @@ int main(void) {
       !test_shared_intermediate_is_not_rewritten() ||
       !test_signed_power_of_two_division_without_nonnegative_proof() ||
       !test_power_of_two_rewrite_preserves_dividend() ||
+      !test_in_place_rewrite_reanalyzes_following_ops() ||
       !test_clamped_signed_division())
     return 1;
   puts("[strength-reduce] wrapping reassociation, use checks, and signed "

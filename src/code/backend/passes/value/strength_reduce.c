@@ -359,6 +359,12 @@ static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b, int64_t imm) 
 bool nyr_strength_reduce(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  int sr_pass = 0;
+  size_t prev_len = f->len;
+  int prev_next_value = f->next_value;
+  bool progress_in_place = false;
+strength_reduce_pass:
+  progress_in_place = false;
   if (!nyr_strength_combine_scaled_add(f))
     return false;
   int fact_count = f->next_value;
@@ -619,6 +625,7 @@ bool nyr_strength_reduce(nyr_func_t *f) {
           in->symbol = NULL;
           in->effects = NYIR_EFFECT_NONE;
         }
+        progress_in_place = true;
         nyr_clear_derived_facts(in);
         continue;
       }
@@ -688,6 +695,7 @@ bool nyr_strength_reduce(nyr_func_t *f) {
       in->symbol = NULL;
       in->imm = 0;
       in->effects = nyr_inst_effects(in);
+      progress_in_place = true;
     }
     if (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) {
       if (in->a < 0 || in->a >= fact_count || in->b < 0 || in->b >= fact_count)
@@ -985,5 +993,12 @@ bool nyr_strength_reduce(nyr_func_t *f) {
   }
   free(facts);
   free(uses);
+  bool changed = f->len != prev_len || f->next_value != prev_next_value ||
+                 progress_in_place;
+  if (changed && ++sr_pass < 2) {
+    prev_len = f->len;
+    prev_next_value = f->next_value;
+    goto strength_reduce_pass;
+  }
   return true;
 }
