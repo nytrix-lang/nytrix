@@ -7386,7 +7386,7 @@ static bool lu_try_one(nyr_func_t *work, const nyr_scev_loop_t *loop) {
   const size_t ls = cfg.block_start[l], le = cfg.block_end[l];
   reject_stage = "header-and-latch-shape";
   size_t guard = SIZE_MAX, preheader_term = SIZE_MAX, latch_term = SIZE_MAX;
-  size_t phi_count = 0, body_count = 0;
+  size_t phi_count = 0, body_count = 0, heavy_arith_count = 0;
   for (size_t i = hs; i < he; ++i) {
     const nyr_inst_t *in = &work->data[i];
     if (in->op == NYIR_BR_IF)
@@ -7415,18 +7415,31 @@ static bool lu_try_one(nyr_func_t *work, const nyr_scev_loop_t *loop) {
          (!lu_clone_memory_write(in) || getenv("NYTRIX_NO_UNROLL_STORES"))))
       goto done;
     ++body_count;
+    if (in->op == NYIR_MUL_I64 || in->op == NYIR_DIV_I64 ||
+        in->op == NYIR_MOD_I64)
+      ++heavy_arith_count;
   }
   reject_stage = "loop-size";
   /*
    * The preheader may fall through to the header instead of ending in an
    * explicit branch. The retained header label keeps that edge valid after
    * the body is replaced by clones.
+   *
+   * Keep unrolled straight-line blocks compact so live ranges don't spill
+   * heavily on medium/large bodies (such as inlined branch_mix loops).
    */
   bool preheader_ok = preheader_term != SIZE_MAX ||
                       (cfg.block_end[p] == hs && cfg.block_start[h] == hs);
+  bool heavy_arith = heavy_arith_count >= 4;
+  size_t max_body = heavy_arith ? 14u : 24u;
+  size_t max_total = heavy_arith ? 128u : 192u;
+  size_t trips = (size_t)loop->trip_count;
+  size_t total_unrolled =
+      body_count > SIZE_MAX / trips ? SIZE_MAX : body_count * trips;
+  bool too_large = body_count > max_body || total_unrolled > max_total ||
+                   (body_count > 12 && loop->trip_count > 4);
   if (guard == SIZE_MAX || !preheader_ok || latch_term == SIZE_MAX ||
-      !phi_count || !body_count || body_count > 128 ||
-      body_count * (size_t)loop->trip_count > 1024)
+      !phi_count || !body_count || too_large)
     goto done;
 
   /*
