@@ -1748,6 +1748,251 @@ static bool find_block_by_label(const nyr_cfg_t *cfg, int64_t label,
 }
 
 /*
+ * Pointer-form induction fold.
+ *
+ * An offset induction `d` (a header PHI stepping by a constant) whose every
+ * in-loop use is an address `base + d` for one common loop-invariant `base`
+ * can carry the address itself instead of the offset:
+ *
+ *   preheader: d0' = base + d0
+ *   header:    d'  = phi(pre: d0', latch: d' + step)
+ *
+ * The latch step is unchanged because both forms advance by the same amount,
+ * so memory operands name the induction register directly instead of
+ * recomposing `base + index` on every iteration. The transformation rewrites
+ * the existing PHI in place (no new loop-carried value), and it preserves
+ * wrapping arithmetic because both sides add the same offsets modulo 2^64.
+ *
+ * Returns the common base value, or -1 when the uses do not fit the shape.
+ * The folded address destinations are recorded in add_dst.
+ */
+static int iv_pointer_base(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                           const int *defs, const bool *member,
+                           const nyr_use_def_t *uses, int induction,
+                           size_t update_idx, int *add_dst, size_t add_cap,
+                           size_t *add_n) {
+  *add_n = 0;
+  if (!f || !cfg || !defs || !member || !uses || induction < 0 ||
+      induction >= f->next_value ||
+      uses->offsets[induction] == uses->offsets[induction + 1])
+    return -1;
+  int base = -1;
+  for (size_t u = uses->offsets[induction]; u < uses->offsets[induction + 1];
+       ++u) {
+    size_t user = uses->users[u];
+    if (user >= f->len)
+      return -1;
+    const nyr_inst_t *in = &f->data[user];
+    if (!member[cfg->inst_block[user]] || in->op != NYIR_ADD_I64 ||
+        in->dst < 0 ||
+        (in->flags & (NYIR_INST_F_AFFINE_ADDR_BASE |
+                      NYIR_INST_F_NARROW32 | NYIR_INST_F_NO_OVERFLOW)))
+      return -1;
+    if (in->a != induction && in->b != induction)
+      return -1;
+    /*
+     * The recurrence itself stays: `d' = d' + step` advances the address by
+     * exactly the same amount the offset form did.
+     */
+    if (user == update_idx)
+      continue;
+    int other = in->a == induction ? in->b : in->a;
+    int64_t konst = 0;
+    if (other < 0 || other == induction ||
+        nyr_const_i64(f, defs, other, &konst))
+      return -1; /* the base must be a real pointer value, not a literal */
+    if (other < f->next_value && defs[other] >= 0 &&
+        (size_t)defs[other] < f->len &&
+        member[cfg->inst_block[(size_t)defs[other]]])
+      return -1; /* the base must be loop-invariant */
+    if (base < 0)
+      base = other;
+    else if (base != other)
+      return -1;
+    if (*add_n >= add_cap)
+      return -1;
+    add_dst[(*add_n)++] = in->dst;
+  }
+  return base;
+}
+
+/*
+ * Replace the induction's offset uses by the induction itself. The address
+ * ADDs are redundant once the induction holds the address, so they collapse
+ * to copies (kept only to carry the in-bounds marker) or disappear entirely.
+ */
+static bool iv_pointer_redirect(nyr_func_t *f, const int *add_dst,
+                                size_t add_n, int induction, int zero_c) {
+  for (size_t k = 0; k < add_n; ++k) {
+    size_t at = SIZE_MAX;
+    for (size_t m = f->len; m-- > 0;)
+      if (f->data[m].dst == add_dst[k]) {
+        at = m;
+        break;
+      }
+    if (at == SIZE_MAX)
+      return false;
+    if (f->data[at].flags & NYIR_INST_F_IN_BOUNDS_ADDR) {
+      /*
+       * Later tbuf analyses read the in-bounds marker from an ADD, which is
+       * the only opcode allowed to carry it. `induction + 0` is the same
+       * address and the emitter folds a zero displacement into the memory
+       * operand, so the add itself costs nothing when the address feeds the
+       * very next access.
+       */
+      if (zero_c < 0)
+        return false;
+      nyr_inst_t *add = &f->data[at];
+      add->a = induction;
+      add->b = zero_c;
+      add->c = -1;
+      add->d = -1;
+      add->e = -1;
+      add->f = -1;
+      add->effects = nyr_inst_effects(add);
+      nyr_clear_derived_facts(add);
+      continue;
+    }
+    if (!nyr_replace_all_uses(f, add_dst[k], induction))
+      return false;
+    nyr_erase_instruction(f, at);
+  }
+  return true;
+}
+
+/*
+ * Convert one loop's offset inductions into pointer-form ones. Only
+ * inductions whose sole remaining role is addressing through a single
+ * invariant base are converted, so offset arithmetic that other expressions
+ * still consume keeps its original meaning.
+ */
+static int pointer_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
+                               const int *defs, const iv_loop_t *lp,
+                               const nyr_use_def_t *uses) {
+  bool *member = calloc(cfg->block_count, sizeof(*member));
+  if (!member || !iv_loop_members(cfg, lp, member)) {
+    free(member);
+    return -1;
+  }
+  int rc = 0;
+  for (size_t v = 0; v < lp->iv_count && rc == 0; ++v) {
+    const basic_iv_t *iv = &lp->ivs[v];
+    if (iv->iv < 0 || iv->init_v < 0 || iv->phi_idx >= f->len ||
+        iv->step == 0 || iv->pre_label < 0)
+      continue;
+    const nyr_inst_t *phi = &f->data[iv->phi_idx];
+    if (phi->op != NYIR_PHI || phi->dst != iv->iv ||
+        phi->phi_incoming_len != 2)
+      continue;
+    /*
+     * The initializer must dominate the loop preheader, so an initializer
+     * computed inside the loop is not foldable.
+     */
+    if (iv->init_v < f->next_value && defs[iv->init_v] >= 0 &&
+        (size_t)defs[iv->init_v] < f->len &&
+        member[cfg->inst_block[(size_t)defs[iv->init_v]]])
+      continue;
+    int add_dst[8];
+    size_t add_n = 0;
+    int base = iv_pointer_base(f, cfg, defs, member, uses, iv->iv,
+                               iv->update_idx, add_dst, 8, &add_n);
+    if (base < 0 || add_n == 0)
+      continue;
+    size_t pre_block = SIZE_MAX;
+    if (!find_block_by_label(cfg, iv->pre_label, &pre_block) ||
+        member[pre_block])
+      continue;
+    size_t pre_at = nyr_block_last_non_nop(f, cfg, pre_block);
+    while (pre_at > cfg->block_start[pre_block] &&
+           (f->data[pre_at - 1].op == NYIR_BR ||
+            f->data[pre_at - 1].op == NYIR_BR_IF ||
+            f->data[pre_at - 1].op == NYIR_RET ||
+            f->data[pre_at - 1].op == NYIR_NOP))
+      pre_at--;
+    int init_p = f->next_value++;
+    int zero_c = -1;
+    for (size_t k = 0; k < add_n; ++k)
+      for (size_t m = f->len; m-- > 0;)
+        if (f->data[m].dst == add_dst[k] &&
+            (f->data[m].flags & NYIR_INST_F_IN_BOUNDS_ADDR)) {
+          zero_c = f->next_value++;
+          k = add_n;
+          break;
+        }
+    nyr_inst_t prime = {.op = NYIR_ADD_I64,
+                        .dst = init_p,
+                        .a = base,
+                        .b = iv->init_v,
+                        .c = -1,
+                        .d = -1,
+                        .e = -1,
+                        .f = -1,
+                        .scalar_class = NYIR_SCALAR_I64_RAW,
+                        .effects = NYIR_EFFECT_NONE};
+    if (!insert_inst(f, pre_at, prime)) {
+      rc = -1;
+      break;
+    }
+    if (zero_c >= 0) {
+      nyr_inst_t z = {.op = NYIR_CONST_I64,
+                      .dst = zero_c,
+                      .a = -1,
+                      .b = -1,
+                      .c = -1,
+                      .d = -1,
+                      .e = -1,
+                      .f = -1,
+                      .imm = 0};
+      if (!insert_inst(f, pre_at + 1, z)) {
+        rc = -1;
+        break;
+      }
+    }
+    /*
+     * Re-find the PHI after the insertion shifted instruction indices.
+     */
+    size_t phi_at = SIZE_MAX;
+    for (size_t k = 0; k < f->len; ++k)
+      if (f->data[k].dst == iv->iv && f->data[k].op == NYIR_PHI) {
+        phi_at = k;
+        break;
+      }
+    if (phi_at == SIZE_MAX) {
+      rc = -1;
+      break;
+    }
+    bool primed = false;
+    for (size_t k = 0; k < f->data[phi_at].phi_incoming_len; ++k) {
+      nyr_phi_incoming_t *in = &f->data[phi_at].phi_incoming[k];
+      if (in->predecessor_label != iv->pre_label)
+        continue;
+      if (in->value != iv->init_v)
+        break;
+      in->value = init_p;
+      primed = true;
+      break;
+    }
+    nyr_clear_derived_facts(&f->data[phi_at]);
+    if (!primed) {
+      rc = -1;
+      break;
+    }
+    if (!iv_pointer_redirect(f, add_dst, add_n, iv->iv, zero_c)) {
+      rc = -1;
+      break;
+    }
+    if (iv_trace_enabled())
+      fprintf(stderr,
+              "[iv-elim] pointer IV loop L%lld v%d base v%d adds=%zu\n",
+              (long long)lp->header_label, iv->iv, base, add_n);
+    rc = 1;
+    break;
+  }
+  free(member);
+  return rc;
+}
+
+/*
  * Strength-reduce one d = iv * K into a derived PHI recurrence:
  * d0 = init*K; d = phi(d0,d.next); d.next = d + step*K.
  */
@@ -2469,6 +2714,38 @@ done:
   return result;
 }
 
+/*
+ * One pointer-form promotion across all loops. Runs after the strength
+ * reduction fixpoint settles: the promoted PHIs are ordinary loop-carried
+ * values, and strength reduction must not see them as fresh offsets to
+ * reduce again.
+ */
+static int pointer_promote_once(nyr_func_t *f) {
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg))
+    return -1;
+  int *defs = nyr_build_defs(f);
+  if (!defs) {
+    nyr_cfg_free(&cfg);
+    return -1;
+  }
+  iv_loop_t loops[32];
+  size_t loop_count = 0;
+  nyr_use_def_t uses = {0};
+  int result = -1;
+  if (!find_loops(f, &cfg, defs, loops, &loop_count) ||
+      (loop_count && !nyr_build_use_def(f, &uses)))
+    goto done;
+  result = 0;
+  for (size_t i = 0; i < loop_count && result == 0; ++i)
+    result = pointer_reduce_once(f, &cfg, defs, &loops[i], &uses);
+done:
+  nyr_use_def_free(&uses);
+  free(defs);
+  nyr_cfg_free(&cfg);
+  return result;
+}
+
 bool nyr_iv_elim(nyr_func_t *f) {
   if (!f || f->len < 8 || f->next_value <= 0)
     return true;
@@ -2511,10 +2788,43 @@ bool nyr_iv_elim(nyr_func_t *f) {
     changed = true;
   }
 
+  for (unsigned round = 0; round < 32; ++round) {
+    nyr_func_t candidate = {0};
+    if (!nyr_ir_func_clone(changed ? &work : f, &candidate)) {
+      nyr_ir_func_free(&work);
+      return false;
+    }
+    int rc = pointer_promote_once(&candidate);
+    if (rc < 0) {
+      nyr_ir_func_free(&candidate);
+      nyr_ir_func_free(&work);
+      return false;
+    }
+    if (rc == 0) {
+      nyr_ir_func_free(&candidate);
+      break;
+    }
+    char err[256] = {0};
+    if (!nyr_ir_verify(&candidate, err, sizeof(err))) {
+      if (iv_trace_enabled() && ny_dbg_function_selected(NULL))
+        fprintf(stderr,
+                "[iv-elim] pointer candidate rejected: verifier: %s\n",
+                err[0] ? err : "unknown invariant failure");
+      nyr_ir_func_free(&candidate);
+      break;
+    }
+    (void)nyr_dce(&candidate);
+    nyr_ir_func_free(&work);
+    work = candidate;
+    changed = true;
+  }
+
   if (!changed) {
     nyr_ir_func_free(&work);
     return true;
   }
+  if (getenv("NYTRIX_DUMP_IV_ELIM"))
+    nyr_dump(stderr, &work, "post-iv-elim");
   nyr_func_replace(f, &work);
   return true;
 }

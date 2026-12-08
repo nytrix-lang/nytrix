@@ -12118,6 +12118,120 @@ static char *bench_disasm_elf_internal(const char *obj_path,
 #endif
 
 /*
+ * Address ranges covered by the symbols `bench_disasm_elf_internal` decodes.
+ * The oracle disassembles the whole executable section, which can include
+ * trailing literal/padding bytes after the last function symbol.  Restrict
+ * the oracle to the same ranges so padding is not counted as instructions.
+ */
+typedef struct {
+  uint64_t start;
+  uint64_t end;
+} bench_code_span;
+
+#if defined(__linux__) || defined(__ELF__)
+static size_t bench_elf_code_spans(const char *obj_path,
+                                   bench_code_span **out_spans) {
+  *out_spans = NULL;
+  FILE *f = fopen(obj_path, "rb");
+  if (!f)
+    return 0;
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    return 0;
+  }
+  long fsize = ftell(f);
+  if (fsize < (long)sizeof(Elf64_Ehdr) || fseek(f, 0, SEEK_SET) != 0) {
+    fclose(f);
+    return 0;
+  }
+  unsigned char *bytes = (unsigned char *)malloc((size_t)fsize);
+  if (!bytes || fread(bytes, 1, (size_t)fsize, f) != (size_t)fsize) {
+    fclose(f);
+    free(bytes);
+    return 0;
+  }
+  fclose(f);
+
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)bytes;
+  if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+      eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64 ||
+      eh->e_shentsize != sizeof(Elf64_Shdr) ||
+      eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) >
+          (size_t)fsize) {
+    free(bytes);
+    return 0;
+  }
+
+  const Elf64_Shdr *sections = (const Elf64_Shdr *)(bytes + eh->e_shoff);
+  size_t symtab_idx = (size_t)-1;
+  for (size_t i = 0; i < eh->e_shnum; i++) {
+    if (sections[i].sh_type == SHT_SYMTAB) {
+      symtab_idx = i;
+      break;
+    }
+  }
+  if (symtab_idx == (size_t)-1 || sections[symtab_idx].sh_link >= eh->e_shnum) {
+    free(bytes);
+    return 0;
+  }
+  const Elf64_Shdr *strtab_sec = &sections[sections[symtab_idx].sh_link];
+  if (strtab_sec->sh_offset + strtab_sec->sh_size > (size_t)fsize) {
+    free(bytes);
+    return 0;
+  }
+  const char *strtab = (const char *)(bytes + strtab_sec->sh_offset);
+  const Elf64_Sym *symbols =
+      (const Elf64_Sym *)(bytes + sections[symtab_idx].sh_offset);
+  size_t sym_count = sections[symtab_idx].sh_size / sizeof(Elf64_Sym);
+
+  bench_code_span *spans = NULL;
+  size_t count = 0, cap = 0;
+  for (size_t i = 0; i < sym_count; i++) {
+    const Elf64_Sym *sym = &symbols[i];
+    if (sym->st_shndx >= eh->e_shnum || sym->st_size == 0)
+      continue;
+    unsigned char stype = ELF64_ST_TYPE(sym->st_info);
+    if (stype != STT_FUNC && stype != STT_NOTYPE)
+      continue;
+    const char *name =
+        (sym->st_name < strtab_sec->sh_size) ? (strtab + sym->st_name) : "";
+    if (!name || !*name)
+      continue;
+    const Elf64_Shdr *sec = &sections[sym->st_shndx];
+    if (!(sec->sh_flags & SHF_EXECINSTR))
+      continue;
+    if (strncmp(name, "ny_fn_", 6) != 0 && strcmp(name, "main") != 0 &&
+        strstr(name, "ny_") == NULL) {
+      continue;
+    }
+    if (count == cap) {
+      size_t next = cap ? cap * 2 : 8;
+      bench_code_span *ns =
+          (bench_code_span *)realloc(spans, next * sizeof(*ns));
+      if (!ns)
+        break;
+      spans = ns;
+      cap = next;
+    }
+    spans[count].start = (uint64_t)sym->st_value;
+    spans[count].end = (uint64_t)sym->st_value + (uint64_t)sym->st_size;
+    count++;
+  }
+
+  free(bytes);
+  *out_spans = spans;
+  return count;
+}
+#else
+static size_t bench_elf_code_spans(const char *obj_path,
+                                   bench_code_span **out_spans) {
+  (void)obj_path;
+  *out_spans = NULL;
+  return 0;
+}
+#endif
+
+/*
  * ------------------------------------------------------------------ *
  * Small helper: flat list of "mnemonic\topernands" strings used to
  * compare two disassembly listings instruction-by-instruction.
@@ -12151,9 +12265,13 @@ static void bench_sl_free(bench_strlist *sl) {
 /*
  * Parse a disassembly listing into a flat mnemonic/operands list.
  * Handles both `addr:\tmnem\topts` (objdump) and `addr\tmnem\topts`
- * (internal decoder) instruction lines.
+ * (internal decoder) instruction lines.  When `spans` is non-NULL, rows
+ * outside those address ranges are skipped (used to keep the oracle limited
+ * to the same function symbols the internal decoder walks).
  */
-static bench_strlist bench_sl_parse_listing(const char *text) {
+static bench_strlist bench_sl_parse_listing(const char *text,
+                                            const bench_code_span *spans,
+                                            size_t span_count) {
   bench_strlist sl = {NULL, 0, 0};
   if (!text)
     return sl;
@@ -12184,6 +12302,24 @@ static bench_strlist bench_sl_parse_listing(const char *text) {
      */
     if (*hexend != ':' && *hexend != ' ' && *hexend != '\t' && *hexend != '\0')
       goto next_line;
+    if (spans && span_count) {
+      uint64_t addr = 0;
+      for (const char *q = s; q < hexend; q++) {
+        unsigned digit = (unsigned)(*q - '0');
+        if (digit > 9)
+          digit = (unsigned)((*q | 0x20) - 'a') + 10;
+        addr = (addr << 4) | digit;
+      }
+      bool in_code = false;
+      for (size_t k = 0; k < span_count; k++) {
+        if (addr >= spans[k].start && addr < spans[k].end) {
+          in_code = true;
+          break;
+        }
+      }
+      if (!in_code)
+        goto next_line;
+    }
     /*
      * Optional colon after the address (objdump), then whitespace/tab.
      */
@@ -12377,9 +12513,13 @@ static void bench_decoder_oracle_check(const char *obj_path,
   }
   pclose(oracle);
 
-  bench_strlist oracle_sl = bench_sl_parse_listing(out);
+  bench_code_span *code_spans = NULL;
+  size_t code_span_count = bench_elf_code_spans(obj_path, &code_spans);
+  bench_strlist oracle_sl =
+      bench_sl_parse_listing(out, code_spans, code_span_count);
   bench_strlist internal_sl =
-      internal ? bench_sl_parse_listing(internal) : (bench_strlist){NULL, 0, 0};
+      internal ? bench_sl_parse_listing(internal, NULL, 0)
+               : (bench_strlist){NULL, 0, 0};
 
   size_t n_oracle = oracle_sl.count;
   size_t n_internal = internal_sl.count;
@@ -12470,7 +12610,7 @@ static void bench_decoder_oracle_check(const char *obj_path,
     printf("  (internal decoder produced unsupported rows, skipped)\n");
   } else if (nonnop_internal == nonnop_oracle && agree == nonnop_oracle &&
              leftover_oracle == 0 && leftover_internal == 0) {
-    printf("  OK (NOP padding ignored)\n");
+    printf("  OK (NOPs excluded; oracle matches function spans)\n");
   } else {
     printf("  DIVERGENCE");
     if (first_div != (size_t)-1)
@@ -12483,6 +12623,7 @@ static void bench_decoder_oracle_check(const char *obj_path,
 
   bench_sl_free(&oracle_sl);
   bench_sl_free(&internal_sl);
+  free(code_spans);
   free(out);
   free(internal);
 }

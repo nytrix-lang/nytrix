@@ -46,6 +46,12 @@ typedef struct {
 } ny_builtin_effect_contract_t;
 
 static const ny_builtin_effect_contract_t ny_builtin_effect_contracts[] = {
+/*
+ * Canonical-bool runtime predicates are pure as far as the effect analysis is
+ * concerned; their result representation is tracked separately by
+ * ny_builtin_canonical_bool_result().
+ */
+#define NY_BUILTIN_CANONICAL_BOOL(name) {name, NY_FX_NONE, NY_BUILTIN_EFFECT_DIRECT},
 #define NY_BUILTIN_PURE(name) {name, NY_FX_NONE, NY_BUILTIN_EFFECT_DIRECT},
 #define NY_BUILTIN_EFFECT(name, effects)     \
   {name, effects, NY_BUILTIN_EFFECT_DIRECT},
@@ -72,8 +78,50 @@ static const ny_builtin_effect_contract_t ny_builtin_effect_contracts[] = {
 #undef NY_BUILTIN_QUERY_FROM
 #undef NY_BUILTIN_CALLABLE_FACTORY
 #undef NY_BUILTIN_EFFECT
+#undef NY_BUILTIN_CANONICAL_BOOL
 #undef NY_BUILTIN_PURE
 };
+
+/*
+ * True when a runtime predicate is declared to return only the canonical
+ * NY_IMM_TRUE / NY_IMM_FALSE words. Callers may then test truthiness with one
+ * comparison against NY_IMM_FALSE.
+ */
+static const char *const ny_builtin_canonical_bool_results[] = {
+#define NY_BUILTIN_PURE(name)
+#define NY_BUILTIN_EFFECT(name, effects)
+#define NY_BUILTIN_CALLABLE_FACTORY(name, effects)
+#define NY_BUILTIN_QUERY_FROM(name, effects)
+#define NY_BUILTIN_QUERY_STEP(name, effects)
+#define NY_BUILTIN_QUERY_PREDICATE_STEP(name, effects)
+#define NY_BUILTIN_QUERY_PIPE(name, effects)
+#define NY_BUILTIN_QUERY_RUN(name, effects)
+#define NY_BUILTIN_OPTIONAL_HOF(name, effects)
+#define NY_BUILTIN_CANONICAL_BOOL(name) name,
+#include "code/backend/runtime/contracts.h"
+#undef NY_BUILTIN_CANONICAL_BOOL
+#undef NY_BUILTIN_OPTIONAL_HOF
+#undef NY_BUILTIN_QUERY_RUN
+#undef NY_BUILTIN_QUERY_PIPE
+#undef NY_BUILTIN_QUERY_PREDICATE_STEP
+#undef NY_BUILTIN_QUERY_STEP
+#undef NY_BUILTIN_QUERY_FROM
+#undef NY_BUILTIN_CALLABLE_FACTORY
+#undef NY_BUILTIN_EFFECT
+#undef NY_BUILTIN_PURE
+};
+
+bool ny_builtin_canonical_bool_result(const char *name) {
+  if (!name || !*name)
+    return false;
+  for (size_t i = 0;
+       i < sizeof(ny_builtin_canonical_bool_results) /
+               sizeof(ny_builtin_canonical_bool_results[0]);
+       ++i)
+    if (strcmp(ny_builtin_canonical_bool_results[i], name) == 0)
+      return true;
+  return false;
+}
 
 static bool ny_builtin_contract(const char *name, uint32_t *effects) {
   if (!name || !*name)

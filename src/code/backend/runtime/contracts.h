@@ -12,6 +12,31 @@ NY_BUILTIN_PURE("__is_bigint")
 NY_BUILTIN_PURE("__is_ny_obj")
 NY_BUILTIN_PURE("__is_str_obj")
 NY_BUILTIN_PURE("__is_float_obj")
+/*
+ * Runtime predicates whose body returns only the canonical NY_IMM_TRUE /
+ * NY_IMM_FALSE words. A caller's truthiness test may therefore be a single
+ * compare against NY_IMM_FALSE instead of excluding the tagged-immediate
+ * words (nil, tagged integer zero, tagged false) one by one.
+ */
+/* Both the source-level builtin name and the runtime symbol it lowers to. */
+NY_BUILTIN_CANONICAL_BOOL("__is_nil")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_nil")
+NY_BUILTIN_CANONICAL_BOOL("__is_int")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_int")
+NY_BUILTIN_CANONICAL_BOOL("__is_ptr")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_ptr")
+NY_BUILTIN_CANONICAL_BOOL("__is_ny_obj")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_ny_obj")
+NY_BUILTIN_CANONICAL_BOOL("__is_bool_obj")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_bool_obj")
+NY_BUILTIN_CANONICAL_BOOL("__is_str_obj")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_str_obj")
+NY_BUILTIN_CANONICAL_BOOL("__is_float_obj")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_float_obj")
+NY_BUILTIN_CANONICAL_BOOL("__is_complex_obj")
+NY_BUILTIN_CANONICAL_BOOL("rt_is_complex_obj")
+NY_BUILTIN_CANONICAL_BOOL("__has_tag")
+NY_BUILTIN_CANONICAL_BOOL("rt_has_tag")
 NY_BUILTIN_PURE("__add")
 NY_BUILTIN_PURE("__and")
 NY_BUILTIN_PURE("__sub")
