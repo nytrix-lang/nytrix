@@ -1870,7 +1870,7 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                            bool preserve_gpr_calls, bool allow_rhs_tie,
                            const size_vec_t *clobber_sites,
                            size_t clobber_color_count) {
-  if (!a->segment_len || !a->color_count)
+  if (!a->segment_len || !a->color_count || !mach->inst_len)
     return true;
   regalloc_use_index_t use_index = {0};
   if (!regalloc_use_index_build(mach, a->vreg_len, &use_index))
@@ -3381,8 +3381,11 @@ coalesce_loop_edges(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
               }
             }
           }
-          for (size_t b = 0; b < nb && !nested_loop; ++b)
-            nested_loop = body[b] && loop_depth[b] > loop_depth[h];
+          size_t max_body_depth = loop_depth[h];
+          for (size_t b = 0; b < nb; ++b)
+            if (body[b] && loop_depth[b] > max_body_depth)
+              max_body_depth = loop_depth[b];
+          nested_loop = max_body_depth > loop_depth[h];
         }
         free(body);
         free(body_work);
