@@ -5287,6 +5287,15 @@ static bool nyr_inline_bounded_self_peel(const nyr_func_t *fn,
  * optimization-exposing operations add a bounded benefit credit, while a high
  * temporary-value count approximates post-inline register-pressure growth.
  */
+static size_t nyr_inline_count_calls(const nyr_func_t *callee) {
+  size_t calls = 0;
+  if (!callee)
+    return 0;
+  for (size_t i = 0; i < callee->len; ++i)
+    calls += callee->data[i].op == NYIR_CALL;
+  return calls;
+}
+
 static bool nyr_should_inline_general(const nyr_func_t *caller,
                                       const nyr_inst_t *call,
                                       const nyr_func_t *callee, size_t call_idx,
@@ -5355,9 +5364,19 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
   uint64_t block_heat = ny_native_profile_block_hot(call_idx);
   uint64_t loop_heat = ny_native_profile_loop_hot(call_idx);
   uint64_t edge_heat = ny_native_profile_edge_hot(call_idx, call_idx + 1);
-  bool hot = (ny_native_profile_steps() > 10000 && edge_heat > 100) ||
-             (ny_native_profile_steps() > 1000 && block_heat > 50) ||
-             loop_heat >= 32;
+  bool profile_hot = (ny_native_profile_steps() > 10000 && edge_heat > 100) ||
+                     (ny_native_profile_steps() > 1000 && block_heat > 50) ||
+                     loop_heat >= 32;
+  size_t callee_call_count = nyr_inline_count_calls(callee);
+  bool tiny_loop_leaf = static_loop_depth > 0 && callee->len <= 10 &&
+                        callee_call_count == 0;
+  /*
+   * Tiny leaf helpers in a statically recognized loop are repeated work even
+   * when profile data is cold or unavailable (for example, warm AOT builds).
+   * Their bounded body cannot introduce another call chain, so do not let the
+   * cold-profile size/CFG penalty alone preserve a per-iteration call.
+   */
+  bool hot = profile_hot || tiny_loop_leaf;
   size_t max_callee_size = hot ? 256 : 192;
 
   int args[NYIR_CALL_MAX_ARGS];
@@ -5535,19 +5554,30 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
   if (optimization_credit <= SIZE_MAX - budget)
     budget += optimization_credit;
 
-  if (nyr_inline_trace_enabled())
-    nyr_inline_trace(caller, call_idx, symbol, "cost-model",
-                     hot ? "profile says hot" : "profile says cold");
+  if (nyr_inline_trace_enabled()) {
+    char cost_reason[128];
+    if (tiny_loop_leaf && !profile_hot)
+      snprintf(cost_reason, sizeof(cost_reason),
+               "tiny leaf loop override; loop_depth=%zu calls=%zu",
+               static_loop_depth, callee_call_count);
+    else
+      snprintf(cost_reason, sizeof(cost_reason),
+               "%s; loop_depth=%zu calls=%zu",
+               profile_hot ? "profile says hot" : "profile says cold",
+               static_loop_depth, callee_call_count);
+    nyr_inline_trace(caller, call_idx, symbol, "cost-model", cost_reason);
+  }
   if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event(
         "INLINE_COST",
-        "callee=%s pc=%zu hot=%d block_heat=%" PRIu64 " loop_heat=%" PRIu64
-        " edge_heat=%" PRIu64
+        "callee=%s pc=%zu hot=%d profile_hot=%d tiny_loop_leaf=%d calls=%zu"
+        " block_heat=%" PRIu64 " loop_heat=%" PRIu64 " edge_heat=%" PRIu64
         " loops=%zu constants=%zu size=%zu pressure_penalty=%zu"
         " credit=%zu budget=%zu effective_size=%zu",
-        symbol ? symbol : "<unknown>", call_idx, hot, block_heat, loop_heat,
-        edge_heat, static_loop_depth, constant_args, callee->len,
-        pressure_penalty, optimization_credit, budget, effective_size);
+        symbol ? symbol : "<unknown>", call_idx, hot, profile_hot,
+        tiny_loop_leaf, callee_call_count, block_heat, loop_heat, edge_heat,
+        static_loop_depth, constant_args, callee->len, pressure_penalty,
+        optimization_credit, budget, effective_size);
 
   const nyr_inline_callee_t *forced_entry =
       nyr_find_inline_callee_entry(callee_symbol);
@@ -5559,11 +5589,15 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
 
   nyr_inline_trace(
       caller, call_idx, symbol, "cost-approved",
-      hot ? "hot call is legal and profitable"
-          : (static_loop_depth
-                 ? "loop nesting raises repeated-call benefit"
-                 : (constant_args ? "constant exposure offsets inline cost"
-                                  : "legal callee fits inline budget")));
+      tiny_loop_leaf && !profile_hot
+          ? "tiny leaf helper repeated in loop"
+          : (profile_hot
+                 ? "hot call is legal and profitable"
+                 : (static_loop_depth
+                        ? "loop nesting raises repeated-call benefit"
+                        : (constant_args
+                               ? "constant exposure offsets inline cost"
+                               : "legal callee fits inline budget"))));
   return true;
 }
 
