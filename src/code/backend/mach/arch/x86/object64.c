@@ -2903,11 +2903,8 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
           for (size_t b = 0; b < ranges.block_len; ++b) {
             if (ranges.starts[(size_t)v * ranges.block_len + b] == UINT32_MAX)
               continue;
-            unsigned home_limit =
-                block_local_defs[b] >= 64
-                    ? (unsigned)(gp_limit > 3 ? gp_limit - 3 : 2)
-                    : (unsigned)(gp_limit > 2 ? gp_limit - 2 : 2);
-            if (block_local_defs[b] >= 24 && !(block_color_mask[b] & cbit) &&
+            unsigned home_limit = block_local_defs[b] >= 32 ? 5u : 9u;
+            if (block_local_defs[b] >= 16 && !(block_color_mask[b] & cbit) &&
                 (unsigned)__builtin_popcount(block_color_mask[b]) >=
                     home_limit) {
               color_pressure_blocked = true;

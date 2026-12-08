@@ -96,7 +96,7 @@ jobs:
         if: matrix.platform == 'ubuntu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev wget software-properties-common gnupg lsb-release
+          sudo apt-get install -y libcurl4-openssl-dev libunicorn-dev wget software-properties-common gnupg lsb-release
           wget -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
           sudo bash "$RUNNER_TEMP/llvm.sh" 22
           sudo apt-get install -y clang-22 llvm-22 llvm-22-dev libclang-22-dev lld-22

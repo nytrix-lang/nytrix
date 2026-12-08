@@ -3740,6 +3740,9 @@ static int fmt_run_ny_structure(const FmtOpts *opts) {
     if (!have_worker) {
       args[n++] = "--run=native";
       args[n++] = "-O2";
+#ifdef NYTRIX_FMT_USE_LLVM_BACKEND
+      args[n++] = "--native-backend=llvm";
+#endif
       args[n++] = "src/cmd/tools/fmt/structure.ny";
       args[n++] = "--";
     }
