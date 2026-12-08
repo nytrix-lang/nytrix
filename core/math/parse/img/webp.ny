@@ -534,14 +534,12 @@ fn _selftest_webp_decode_vectors() {
    def decoded = decode(encoded)
    assert(decoded && decoded["width"] == 3 && decoded["height"] == 2, "lossless dimensions")
    assert(decoded["data"] == img["data"], "solid RGBA round trip")
-
    def varied = {"data":_selftest_rgba(3, 2, 1),"width":3,"height":2,"channels":4}
    def varied_decoded = decode(encode(varied))
    assert(varied_decoded && varied_decoded["data"] == varied["data"], "two-color RGBA round trip")
    store8(varied["data"], 25, 8)
    def changed_decoded = decode(encode(varied))
    assert(changed_decoded && changed_decoded["data"] == varied["data"], "changed pixel round trip")
-
    def complex = {"data":_selftest_rgba(8, 8, 2),"width":8,"height":8,"channels":4}
    def complex_decoded = decode(encode(complex))
    assert(complex_decoded && complex_decoded["data"] == complex["data"], "complex RGBA round trip")
@@ -558,7 +556,6 @@ fn _selftest_webp_decode_vectors() {
    assert(is_str(cached_encoded) && cached_encoded.len < 512, "cached-color pixels compress")
    def cached_decoded = decode(cached_encoded)
    assert(cached_decoded && cached_decoded["data"] == cached["data"], "cached-color RGBA round trip")
-
    def gray_raw = malloc(4 + 32)
    def gray_pixels = init_str(gray_raw, 4)
    store8(gray_pixels, 130, 0)

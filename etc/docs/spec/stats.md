@@ -6011,3 +6011,51 @@ benchmark fixtures and existing dirty work remain intact.
     `NYR_FACT_DYN_STR_LEN`.
 
 </details>
+
+### Uncommitted-tree audit on 0648c3f1: six experiments, all rejected (2026-12-08)
+
+Context: benchmark banners read `head=0648c3f18c0a dirty=1 build=744` because the
+working tree carried nine uncommitted files that were never logged. The
+"reproducible gaps" list (mont64 1.60-1.65x etc.) had been measured on that dirty
+tree, not on `0648c3f1`.
+
+Method: clean `git worktree` of `0648c3f1` (control) vs the dirty tree, both built
+with `./make bin`, identical vendored LLVM, serial isolated `./make bench
+--bench-run 3 --bench-warmup 1 --bench-correctness --bench-hw-counters`, 106
+fixtures. Metric is `ny_hw_instructions` (user-mode retired instructions);
+wall-clock is not evidence here. ctest `^(nyr-|packetize)` was 39/39 on the dirty
+tree. Every checksum matched on both trees (gcbench's `regression` status is a
+time-budget flag, not a mismatch). Whole-tree result: 98 fixtures within ±0.6%,
+transpose 0.885x, mont64 1.140x, binary 1.379x, fhourstones 1.073x, stream 1.041x.
+
+Each file group was then applied alone to the control and measured on mont64,
+binary, fhourstones, stream, transpose, fannkuch, xz, queen (instruction ratio
+vs control, checksums ok in all):
+
+| group | change | mont64 | binary | fhourstones | stream | transpose |
+|---|---|---|---|---|---|---|
+| A | `loop.c` unroll caps (`max_body`/`max_total`/`heavy_arith`) | 1.000 | **1.380** | 1.000 | 1.000 | 0.899 |
+| B | `strength_reduce.c` second fixpoint round | 1.000 | 1.000 | 1.000 | **1.041** | 1.000 |
+| C | `advanced.c` `tiny_loop_leaf` inline override | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| D | `licm.c` no-backedge early-out, env hook | 1.000 | 1.001 | 1.000 | 1.000 | 1.000 |
+| E | `regalloc.c` empty-func guard, nested-depth recompute | 1.000 | 1.001 | 1.000 | 1.000 | 1.000 |
+| F | `object64.c` loop-GPR home/literal policy | **1.140** | 1.001 | **1.073** | 1.000 | **1.090** |
+
+Findings:
+
+- **F is the cause of the mont64 "1.6x gap"**: control mont64 is 1.20-1.21x NYR/LLVM
+  (3-run), already inside the 1.25x target; the dirty tree is 1.61-1.63x. F changes
+  `home_limit` thresholds, keeps carried literals in homes, and adds
+  `loop_home_direct`. Rejected.
+- **A** trades transpose -10% for binary +38% with arbitrary caps (violates
+  the no-unjustified-thresholds rule). Rejected.
+- **B** has no win anywhere and costs stream +4.1%. Rejected.
+- **C** is exactly neutral and does not change fannkuch (instructions
+  1480989093 vs 1480989030), so the `raw_load`/`raw_store` residue is not
+  explained by the inline cost model. Not pushed (no demonstrated benefit).
+- **D, E** are neutral within +0.1%. Not pushed.
+- xz (14737038 vs 14737745), fannkuch, queen, dijkstra and towers are
+  unchanged by every group: they remain open and were never affected by
+  these edits.
+
+The patches are preserved outside the repo in `~/nytrix-rejected-0648c3f1/`.

@@ -785,11 +785,11 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    def integration_sealed = gcm_encrypt(integration_key, integration_nonce, integration_aad, integration_plaintext)
    assert(integration_sealed[0].len == integration_plaintext.len, "GCM preserves plaintext length")
    assert(gcm_decrypt(integration_key, integration_nonce, integration_aad,
-      integration_sealed[0], integration_sealed[1]) == integration_plaintext, "GCM encryption round trip")
+         integration_sealed[0], integration_sealed[1]) == integration_plaintext, "GCM encryption round trip")
    mut integration_bad_tag = clone(integration_sealed[1])
    integration_bad_tag[0] = int(integration_bad_tag[0]) ^ 1
    assert(gcm_decrypt(integration_key, integration_nonce, integration_aad,
-      integration_sealed[0], integration_bad_tag) == nil, "GCM rejects modified tag")
+         integration_sealed[0], integration_bad_tag) == nil, "GCM rejects modified tag")
    mut total = 0
    mut passed = 0
    ;; NIST SP 800-38D AES-128-GCM Test Case 1 (empty pt & aad)

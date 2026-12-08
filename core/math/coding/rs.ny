@@ -282,7 +282,6 @@ fn rs_decode(any code, any msg) any {
    assert(!rs_new(10, 0, 0x100), "reducible polynomial rejected")
    assert(!rs_new(10, 0, 0x3ff), "polynomial above degree 8 rejected")
    assert(rs_new(10, 0, 0x12d), "0x12d is primitive")
-
    ;; QR code example (Wikiversity, Reed-Solomon codes for coders).
    def code = rs_new(10)
    def data = bytes(16)
@@ -305,7 +304,6 @@ fn rs_decode(any code, any msg) any {
    store8(cw, load8(cw, 20) ^ 0x01, 20)
    def fixed = rs_decode(code, cw)
    assert(fixed && rs_check(code, fixed) && load8(fixed, 3) == 0x47, "two errors corrected")
-
    def long = bytes(256)
    assert(!rs_syndromes(code, long), "syndromes reject 256 bytes")
    assert(!rs_check(code, long), "check rejects 256 bytes")

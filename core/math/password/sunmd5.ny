@@ -242,7 +242,6 @@ fn sunmd5_checksalt(str setting) bool {
    assert(crypt_sunmd5("a", "$md5$abc$x") == "$md5$abc$CurtyKoEJ1fvv8kenVx90.", "bare salt")
    assert(crypt_sunmd5("a", "$md5,rounds=10$") == "$md5,rounds=10$$ggbJnFHBNbjmrQIuzlUWj/", "empty salt")
    assert(crypt_sunmd5("a", "$md5,rounds=0$x$") == "", "rounds=0 is invalid")
-
    assert(sunmd5_rounds("$md5$x$") == 4096, "default rounds")
    assert(sunmd5_rounds("$md5,rounds=5000$GUBv0xjJ$") == 9096, "rounds=N adds to 4096")
    assert(sunmd5_rounds("$md5,rounds=4294963199$x$") == 4294967295, "maximum rounds")
