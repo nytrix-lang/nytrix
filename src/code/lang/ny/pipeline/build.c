@@ -1915,6 +1915,36 @@ static bool ny_builder_link_impl(
         lib = resolved;
       }
     }
+    bool use_gnu_link_names = target_windows;
+#ifdef _WIN32
+    use_gnu_link_names = !is_msvc_cc(cc);
+#endif
+    if (use_gnu_link_names && lib && !strchr(lib, '/') &&
+        !strchr(lib, '\\') &&
+        !(isalpha((unsigned char)lib[0]) && lib[1] == ':')) {
+      const char *name = lib;
+      if (name[0] == '-' && name[1] == 'l')
+        name += 2;
+      size_t full_name_len = strlen(name);
+      if (full_name_len >= 4 && name[full_name_len - 4] == '.' &&
+          tolower((unsigned char)name[full_name_len - 3]) == 'l' &&
+          tolower((unsigned char)name[full_name_len - 2]) == 'i' &&
+          tolower((unsigned char)name[full_name_len - 1]) == 'b') {
+        size_t name_len = full_name_len - 4;
+        if (name_len >= 3 && strncmp(name, "lib", 3) == 0) {
+          name += 3;
+          name_len -= 3;
+        }
+        if (name_len > 0 && name_len < 64 &&
+            link_buf_idx <
+                sizeof(link_buf_storage) / sizeof(link_buf_storage[0])) {
+          snprintf(link_buf_storage[link_buf_idx], 64, "-l%.*s",
+                   (int)name_len, name);
+          argv[idx++] = link_buf_storage[link_buf_idx++];
+          continue;
+        }
+      }
+    }
     if (lib && strncmp(lib, "-llib", 5) == 0) {
       const char *base = lib + 5;
       size_t blen = strlen(base);
