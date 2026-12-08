@@ -350,6 +350,12 @@ static time_t ny_runtime_latest_dep_mtime(const char *root) {
       "src/code/lang/ny/parser/lexer.h",
       "src/code/lang/ny/parser/ast.c",
       "src/code/lang/ny/parser/lexer.c",
+      "src/code/lang/ny/parser/unicode.c",
+      "src/code/lang/ny/parser/unicode.h",
+      "src/code/lang/ny/parser/visitor.c",
+      "src/code/lang/ny/parser/visitor.h",
+      "src/code/lang/ny/parser/diagnostics.c",
+      "src/code/lang/ny/parser/internal.h",
       "src/code/lang/ny/parser/amalgam.c",
       "src/code/lang/ny/parser/core.c",
       "src/code/lang/ny/parser/expr.c",
@@ -401,7 +407,7 @@ static void ny_runtime_cache_path(char *out, size_t out_len, const char *cc,
    * isolated from the ordinary cache.  Such objects carry unresolved ASan or
    * UBSan symbols and must never be restored for an unsanitized link.
    */
-  const char *cache_rev = "rtcache-v17-runtime-proof-context";
+  const char *cache_rev = "rtcache-v18-runtime-archive";
   char dwarf_key[16];
   if (debug)
     snprintf(dwarf_key, sizeof(dwarf_key), "d%d", ny_builder_dwarf_version());
@@ -853,7 +859,6 @@ const char *ny_builder_choose_cc(void) {
   return cc;
 }
 
-#if !defined(_WIN32)
 typedef struct {
   const char *cc;
   const char *include_arg;
@@ -891,6 +896,7 @@ static bool ny_runtime_compile_unit(size_t u, void *opaque) {
   args[n++] = ctx->debug ? "-fno-omit-frame-pointer" : "-fomit-frame-pointer";
   args[n++] =
       ctx->debug ? "-fno-optimize-sibling-calls" : "-foptimize-sibling-calls";
+#if !defined(_WIN32)
   if (!ctx->debug && ctx->native_tune && !ctx->target_windows)
     args[n++] = "-march=native";
 #if defined(__arm__) && !defined(__aarch64__)
@@ -903,10 +909,15 @@ static bool ny_runtime_compile_unit(size_t u, void *opaque) {
   if (!ctx->target_windows)
     args[n++] = ny_env_enabled("NYTRIX_NO_PIE") ? "-fno-pie" : "-fPIE";
 #endif
+#endif
   args[n++] = "-fvisibility=hidden";
   args[n++] = "-ffunction-sections";
   args[n++] = "-fdata-sections";
   args[n++] = "-DNYTRIX_RUNTIME_ONLY";
+#ifdef _WIN32
+  args[n++] = "-D_CRT_SECURE_NO_WARNINGS";
+  args[n++] = "-D_CRT_NONSTDC_NO_WARNINGS";
+#endif
   if (!ctx->debug)
     args[n++] = "-DNDEBUG";
   args[n++] = ctx->include_arg;
@@ -944,7 +955,8 @@ static bool ny_builder_compile_runtime_archive(
       "lazym",        "ffi",           "ffigates",     "gc",
       "math",         "bigfloat",      "memory",       "os",
       "proof",        "string",        "parse_ast",    "parse_lexer",
-      "parse_shared", "base_util",     "base_debug",   "base_intern",
+      "parse_shared", "parse_unicode", "parse_visitor",
+      "parse_diagnostics", "base_util", "base_debug", "base_intern",
       "base_loader",  "base_progress", "base_options", "type_proof",
       "type_policy",  "policy_check",
   };
@@ -967,6 +979,15 @@ static bool ny_builder_compile_runtime_archive(
     else if (strcmp(unit_path, "parse_shared") == 0)
       snprintf(src[u], sizeof(src[u]), "%s/src/code/lang/ny/parser/amalgam.c",
                root);
+    else if (strcmp(unit_path, "parse_unicode") == 0)
+      snprintf(src[u], sizeof(src[u]), "%s/src/code/lang/ny/parser/unicode.c",
+               root);
+    else if (strcmp(unit_path, "parse_visitor") == 0)
+      snprintf(src[u], sizeof(src[u]), "%s/src/code/lang/ny/parser/visitor.c",
+               root);
+    else if (strcmp(unit_path, "parse_diagnostics") == 0)
+      snprintf(src[u], sizeof(src[u]),
+               "%s/src/code/lang/ny/parser/diagnostics.c", root);
     else if (strcmp(unit_path, "base_util") == 0)
       snprintf(src[u], sizeof(src[u]), "%s/src/base/util.c", root);
     else if (strcmp(unit_path, "base_debug") == 0)
@@ -1036,7 +1057,7 @@ static bool ny_builder_compile_runtime_archive(
     free(statuses);
   }
   if (ok) {
-    const char *ar_args[32];
+    const char *ar_args[64];
     size_t n = 0;
     ar_args[n++] = ny_tool_in_path("llvm-ar") ? "llvm-ar" : "ar";
     ar_args[n++] = "rcs";
@@ -1050,10 +1071,13 @@ static bool ny_builder_compile_runtime_archive(
   }
   for (size_t u = 0; u < sizeof(units) / sizeof(units[0]); ++u)
     remove(obj[u]);
+#ifdef _WIN32
+  _rmdir(dir);
+#else
   rmdir(dir);
+#endif
   return ok;
 }
-#endif
 
 bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
                                 const char *out_ast, bool debug, bool profile,
@@ -1188,6 +1212,9 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
   bool has_ccache = ny_builder_ccache_usable();
 #if !defined(_WIN32)
   if (!out_ast) {
+#else
+  if (!msvc && !out_ast) {
+#endif
     bool ok = ny_builder_compile_runtime_archive(
         cc, root, out_runtime, include_arg, public_include_arg,
         llvm_include_arg, dwarf_flag, debug, profile, speed_level, native_tune,
@@ -1196,7 +1223,6 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
       ny_update_runtime_cache(cache_obj, out_runtime);
     return ok;
   }
-#endif
 #if defined(__APPLE__) || defined(_WIN32)
   const char *runtime_args[128];
   size_t ra_i = 0;
