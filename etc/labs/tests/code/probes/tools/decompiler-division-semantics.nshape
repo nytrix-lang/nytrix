@@ -208,6 +208,12 @@ for phi in loop_ssa.get("phis",[]) {
    }
 }
 assert(loop_phi,"loop-carried EAX parent (RAX) phi has entry and backedge values")
+def endbr64 = sym.unicorn_run([0xf3,0x0f,0x1e,0xfa,0xb8,0x78,0x56,0x34,0x12,
+   0x85,0xff,0x74,0x04,0xb4,0xab,0xeb,0x02,0xb4,0xcd,0xc3], {"rdi":0},
+   {"arch":"x86_64","mode":"64","base":0x400000,"count":256})
+assert(int(endbr64.get("count",0)) > 0 &&
+   int(endbr64.get("regs",dict()).get("rax",-1)) == 305450360,
+   "native x86-64 emulator executes through ENDBR64 landing pad")
 ;; Compile and execute the same divergent partial-register sequence as a real
 ;; ELF function. Compare native results with Unicorn's architectural RAX state
 ;; and require the production SSA graph to retain the two branch definitions.
