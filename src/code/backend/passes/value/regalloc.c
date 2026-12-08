@@ -1205,7 +1205,8 @@ static int x64_call_arg_hint_color(const nyr_mach_func_t *mach,
                                    const nyr_mach_live_segment_t *seg) {
   static const int gp_arg_color[6] = {6, 5, 11, 10, 8, 9};
   if (no_caller_save_loop_gpr() || !mach || !seg || !mach->vreg_types ||
-      seg->end >= mach->inst_len || seg->spill_reason == NYR_MACH_SPILL_LIVE_OUT)
+      seg->end >= mach->inst_len ||
+      seg->spill_reason == NYR_MACH_SPILL_LIVE_OUT)
     return -1;
   const nyr_mach_inst_t *in = &mach->insts[seg->end];
   if (in->opcode != NYR_MACH_CALL ||
@@ -4522,6 +4523,63 @@ static void recolor_evicted_locals(const nyr_mach_func_t *mach,
  */
 static _Thread_local bool regalloc_retry_without_coalescing;
 
+/*
+ * A compare whose consumer is a select is re-emitted at the select (`cmp;
+ * cmovcc`) so the predicate is tested from live RFLAGS instead of a
+ * materialized 0/1 value plus `test`. That reuse is only legal while the
+ * compare operands still hold their registers at the select, so the select
+ * reads them implicitly: keeping them live to the select is what lets the
+ * allocator color them there. The x86 encoder re-checks residency and
+ * clobbering before it actually fuses; this only widens the interval.
+ */
+static size_t regalloc_select_cmp_uses(const nyr_mach_func_t *mach,
+                                       const nyr_mach_block_t *blk,
+                                       size_t pos, uint32_t *out,
+                                       size_t cap) {
+  const nyr_mach_inst_t *sel = &mach->insts[pos];
+  if (sel->opcode != NYR_MACH_SELECT ||
+      sel->src0.kind != NYR_MACH_OPERAND_VREG ||
+      sel->src0.as.reg >= mach->vreg_len || pos <= blk->first_inst)
+    return 0;
+  uint32_t cond = sel->src0.as.reg;
+  for (size_t k = pos; k-- > blk->first_inst;) {
+    const nyr_mach_inst_t *def = &mach->insts[k];
+    if (!dst_is_def(def) || def->dst.as.reg != cond)
+      continue;
+    if (def->opcode != NYR_MACH_CMP)
+      return 0;
+    size_t n = 0;
+    if (def->src0.kind == NYR_MACH_OPERAND_VREG && n < cap)
+      out[n++] = def->src0.as.reg;
+    if (def->src1.kind == NYR_MACH_OPERAND_VREG && n < cap)
+      out[n++] = def->src1.as.reg;
+    /*
+     * `(x & mask) ==/!= 0` is re-tested at the select from x itself, so x
+     * must stay resident until then even when its only machine use is the
+     * AND. Without this the select's test would read a recycled register.
+     */
+    if (def->src0.kind == NYR_MACH_OPERAND_VREG) {
+      uint32_t masked = def->src0.as.reg;
+      for (size_t m = k; m-- > blk->first_inst;) {
+        const nyr_mach_inst_t *and = &mach->insts[m];
+        if (!dst_is_def(and) || and->dst.as.reg != masked)
+          continue;
+        if (and->opcode == NYR_MACH_AND) {
+          if (and->src0.kind == NYR_MACH_OPERAND_VREG &&
+              and->src1.kind == NYR_MACH_OPERAND_IMM && n < cap)
+            out[n++] = and->src0.as.reg;
+          else if (and->src1.kind == NYR_MACH_OPERAND_VREG &&
+                   and->src0.kind == NYR_MACH_OPERAND_IMM && n < cap)
+            out[n++] = and->src1.as.reg;
+        }
+        break;
+      }
+    }
+    return n;
+  }
+  return 0;
+}
+
 static bool nyr_mach_regalloc_build_class_mode_once(
     const nyr_mach_func_t *mach, nyr_mach_reg_class_t reg_class,
     size_t color_count, bool preserve_gpr_calls, bool allow_rhs_tie,
@@ -4578,6 +4636,9 @@ static bool nyr_mach_regalloc_build_class_mode_once(
       const nyr_mach_inst_t *in = &mach->insts[b->first_inst + n];
       uint32_t uses[3 + NYIR_CALL_MAX_ARGS];
       size_t un = inst_uses(in, uses, sizeof(uses) / sizeof(*uses));
+      un += regalloc_select_cmp_uses(
+          mach, b, b->first_inst + n, uses + un,
+          sizeof(uses) / sizeof(*uses) - un);
       for (size_t k = 0; k < un; ++k) {
         uint32_t v = uses[k];
         if (v < nv && !bit_get(def + bi * words, v))
@@ -4644,6 +4705,8 @@ static bool nyr_mach_regalloc_build_class_mode_once(
       const nyr_mach_inst_t *in = &mach->insts[pos];
       uint32_t uses[3 + NYIR_CALL_MAX_ARGS];
       size_t un = inst_uses(in, uses, sizeof(uses) / sizeof(*uses));
+      un += regalloc_select_cmp_uses(mach, b, pos, uses + un,
+                                     sizeof(uses) / sizeof(*uses) - un);
       for (size_t k = 0; k < un; ++k) {
         uint32_t v = uses[k];
         if (v >= nv || !is_alloc_type(mach->vreg_types[v], reg_class))

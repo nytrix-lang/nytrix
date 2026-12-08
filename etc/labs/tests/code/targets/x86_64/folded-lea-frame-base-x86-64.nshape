@@ -1,0 +1,53 @@
+shape oracle_folded_lea_frame_base_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle folded-address lea frame-base f64-buffer pointer]
+  template ny-test-case
+  flags_matrix "-O2 --native-result-oracle=43; -O3 --native-result-oracle=43"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; A hoisted `[fp+off]` base with a runtime index folds into the memory
+;; operand, so the address LEA must not be materialized for it. Every reader
+;; of the address here is a folded f64 access.
+fn folded_f64(i64 n) i64 {
+  def b = f64buf_new(16)
+  mut i = 0
+  while i < 16 {
+    f64buf_store(b, i, float(i) * 0.5)
+    i += 1
+  }
+  mut s = 0.0
+  mut c = 1
+  while c < n {
+    s -= f64buf_load(b, c) * 2.0
+    c += 1
+  }
+  int(0.0 - s)
+}
+
+@noinline
+fn peek(ptr p) i64 {
+  load64_i(p)
+}
+
+;; Same address shape, but the pointer escapes to a call after the folded read,
+;; so the LEA must stay materialized and hold the exact element address.
+fn addr_escapes(i64 count) i64 {
+  mut i64 left = 5
+  mut i64 right = 9
+  mut ptr p = addr_of(left)
+  mut i = 0
+  while i < count {
+    p = addr_of(right)
+    i += 1
+  }
+  load64_i(p) + peek(p)
+}
+
+folded_f64(6) + addr_escapes(0) + addr_escapes(1)
+NY
+}

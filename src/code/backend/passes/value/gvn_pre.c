@@ -1073,6 +1073,22 @@ static bool gvn_same_integer_operands(const nyr_func_t *f, const int *defs,
       (a->op != NYIR_MUL_I64 && a->op != NYIR_ADD_I64 &&
        a->op != NYIR_SUB_I64 && !(bitops && (shift || logic))))
     return false;
+  /*
+   * A loop-carried (PHI-backed) operand only holds its value along paths that
+   * reached the defining block in the current iteration. Folding such an
+   * expression into a later block can reuse the previous iteration's operand
+   * (a stale pointer-form induction value), so keep the recomputation and let
+   * the block-local table share it instead.
+   */
+  int operands[4] = {a->a, a->b, b->a, b->b};
+  for (size_t k = 0; k < sizeof(operands) / sizeof(operands[0]); ++k) {
+    int value = operands[k];
+    if (value < 0 || value >= f->next_value)
+      continue;
+    int at = defs[value];
+    if (at >= 0 && f->data[at].op == NYIR_PHI)
+      return false;
+  }
   int a0 = gvn_unique_copy_root(f, defs, unique, a->a);
   int a1 = gvn_unique_copy_root(f, defs, unique, a->b);
   int b0 = gvn_unique_copy_root(f, defs, unique, b->a);

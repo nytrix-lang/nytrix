@@ -1,0 +1,61 @@
+shape oracle_pointer_iv_address_x86_64 {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features [native x86_64 oracle pointer-iv address f64-buffer i64-buffer vector]
+  template ny-test-case
+  flags_matrix "-O0 --native-result-oracle=414; -O2 --native-result-oracle=414; -O3 --native-result-oracle=414"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+def N = 24
+
+;; Daxpy-shaped f64 update: the byte offset only ever feeds an address, so the
+;; induction is promoted to a pointer and the vectorized accesses become plain
+;; base+disp. Every element ends at 0.5*k.
+fn daxpy(f64 m) f64 {
+  def dst = f64buf_new(N)
+  def src = f64buf_new(N)
+  mut i = 0
+  while i < N {
+    f64buf_store(dst, i, float(i))
+    f64buf_store(src, i, float(i) * 2.0)
+    i += 1
+  }
+  mut k = 0
+  while k < N {
+    f64buf_store(dst, k, f64buf_load(dst, k) - m * f64buf_load(src, k))
+    k += 1
+  }
+  mut sum = 0.0
+  mut j = 0
+  while j < N {
+    sum += f64buf_load(dst, j)
+    j += 1
+  }
+  sum
+}
+
+;; Integer reduction: the i64 loop keeps its integer offset form, so a
+;; pointer-form address must never leak into the vector vpaddq path.
+fn isum() int {
+  def b = i64buf_new(N)
+  mut i = 0
+  while i < N {
+    i64buf_store(b, i, i)
+    i += 1
+  }
+  mut total = 0
+  mut k = 0
+  while k < N {
+    total += i64buf_load(b, k)
+    k += 1
+  }
+  total
+}
+
+int(daxpy(0.25)) + isum()
+NY
+}
