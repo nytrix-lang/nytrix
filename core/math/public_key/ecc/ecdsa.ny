@@ -8,6 +8,7 @@
 module core.math.public_key.ecc.ecdsa(ecdsa_nonce_reuse, ecdsa_recover_key_from_two_sigs, ecdsa_forge_with_known_k, ecdsa_partial_nonce_leak, ecdsa_sign, ecdsa_verify, ecdsa_private_key_from_nonce, ecdsa_nonce_from_private_key, ecdsa_hnp_parse_signature_hex, ecdsa_hnp_parse_line, ecdsa_hnp_sample_residual, ecdsa_hnp_lsb_sample, ecdsa_hnp_msb_sample, ecdsa_hnp_lsb_samples, ecdsa_hnp_msb_samples, ecdsa_hnp_lsb_line, ecdsa_hnp_msb_line, ecdsa_hnp_lsb_lines, ecdsa_hnp_msb_lines, ecdsa_hnp_residuals, ecdsa_hnp_residual_width, ecdsa_hnp_count_valid_samples, ecdsa_hnp_check_samples, ecdsa_hnp_check_lsb_lines, ecdsa_hnp_check_msb_lines, ecdsa_hnp_recover, ecdsa_recover_key_from_lsb_lines, ecdsa_recover_key_from_msb_lines, ecdsa_recover_key_from_nonce_lsb, ecdsa_recover_key_from_nonce_msb, ecdsa_parse_der_signature, ecdsa_sec1_decode_point, ecdsa_verify_der, ecdsa_verify_sec1,
    v_p256_params, v_ecdsa_p256_public_key, v_ecdsa_p256_encode_der, v_ecdsa_p256_sign_rfc6979, v_ecdsa_p256_verify, v_ecdsa_p256_verify_der
 )
+
 use core.math.hash (sha256_bytes, sha256_hmac)
 use core.math.bin (bytes_to_hex, hex_to_bytes, str_to_bytes, zero_list)
 use core.math.nt
@@ -540,96 +541,6 @@ fn v_ecdsa_p256_verify_der(any msg_hash32, list<int> der_sig, list<int> sec1_pub
    ecdsa_verify_sec1(msg_hash32, der_sig, sec1_pub, "p256")
 }
 
-#main {
-   def curve = ecc_curve_p256()
-   def ecc_p256_p = curve[0]
-   def ecc_p256_a = curve[1]
-   def ecc_p256_b = curve[2]
-   def ecc_p256_G = curve[3]
-   def ecc_p256_n = curve[4]
-   def ecc_p256_gx = ecc_p256_G[0]
-   def ecc_p256_gy = ecc_p256_G[1]
-   def h = Z(12345)
-   def d = Z(67890)
-   def k = Z(98765)
-   def sig = ecdsa_sign(h, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
-   assert(sig != nil, "ecdsa sign returns sig")
-   def Q = ecc_scalar_mult(d, ecc_p256_G, ecc_p256_a, ecc_p256_p)
-   assert(ecdsa_verify(h, sig, ecc_p256_G, Q, ecc_p256_a, ecc_p256_p, ecc_p256_n), "ecdsa verify passes")
-   def pk = ecdsa_private_key_from_nonce(sig, h, ecc_p256_n, k)
-   assert(pk == d, "ecdsa private key from nonce")
-   def parsed = ecdsa_hnp_parse_line("0xdeadbeef cafebabedeadbeef")
-   assert(parsed != nil, "hnp parse line succeeds")
-   assert(parsed[0] == Z(3735928559), "hnp parse line hash")
-   assert(parsed[1][0] == Z(3405691582), "hnp parse line r")
-   assert(parsed[1][1] == Z(3735928559), "hnp parse line s")
-   def leaked_bits = 8
-   def leaked_lsb = k % (Z(1) << leaked_bits)
-   def sample = ecdsa_hnp_lsb_sample(sig, h, leaked_lsb, leaked_bits, ecc_p256_n)
-   assert(sample != nil, "hnp lsb sample built")
-   def residual = ecdsa_hnp_sample_residual(sample, d, ecc_p256_n)
-   def expected_residual = ((k - leaked_lsb) * inverse_mod(Z(1) << leaked_bits, ecc_p256_n)) % ecc_p256_n
-   assert(residual == ((expected_residual % ecc_p256_n) + ecc_p256_n) % ecc_p256_n, "hnp residual matches expected relation")
-   assert(ecdsa_hnp_check_samples([sample], d, ecc_p256_n, leaked_bits) == true, "hnp check samples")
-   def samples = ecdsa_hnp_lsb_samples([sig], [h], [leaked_lsb], leaked_bits, ecc_p256_n)
-   assert(samples.len == 1, "hnp lsb samples count")
-   assert(samples[0] == sample, "hnp lsb samples matches single sample")
-   def h3 = Z(54321)
-   def sig3 = ecdsa_sign(h3, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
-   def reused = ecdsa_nonce_reuse(sig, sig3, h, h3, ecc_p256_n)
-   assert(reused != nil, "nonce reuse detection")
-   assert(reused[0] == k, "nonce reuse recovers k")
-   assert(reused[1] == d, "nonce reuse recovers d")
-   def k2 = Z(123456)
-   def sig2 = ecdsa_sign(h, k2, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
-   assert(sig2 != nil, "second ecdsa sign")
-   def recovered = ecdsa_recover_key_from_two_sigs(sig[0], sig[1], h, sig2[0], sig2[1], h, ecc_p256_n)
-   assert(recovered == nil, "nonce reuse with distinct ks returns nil")
-   assert(ecdsa_forge_with_known_k(h, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n) == sig, "forge with known k reproduces signature")
-   print("✓ core.math.public_key.ecc.ecdsa self-test passed")
-
-   if true {
-   mut total = 0
-      mut passed = 0
-      def sk = hex_to_bytes("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
-      def pub = v_ecdsa_p256_public_key(sk)
-      total += 1
-      if pub.len == 65 && int(pub[0]) == 0x04 { passed += 1 }
-      def digest = sha256_bytes(str_to_bytes("sample"))
-      def sig = v_ecdsa_p256_sign_rfc6979(sk, digest)
-      total += 1
-      if sig.get("ok", false) && v_ecdsa_p256_verify_der(digest, sig.get("der", []), pub) { passed += 1 }
-      ;; Deterministic RFC 6979 check (twice yields identical DER)
-      def sig2 = v_ecdsa_p256_sign_rfc6979(sk, digest)
-      total += 1
-      if bytes_to_hex(sig.get("der", [])) == bytes_to_hex(sig2.get("der", [])) { passed += 1 }
-      ;; Compressed SEC1 point decode + verify
-      mut comp = zero_list(33)
-      comp[0] = ((int(pub[64]) & 1) == 1) ? 0x03 : 0x02
-      mut i = 0
-      while i < 32 { comp[1 + i] = pub[1 + i]  i += 1 }
-      total += 1
-      if v_ecdsa_p256_verify_der(digest, sig.get("der", []), comp) { passed += 1 }
-      ;; Wycheproof edge cases: tampered message, tampered DER sig, r=0, s=n, bad SEC1 point
-      def bad_digest = sha256_bytes(str_to_bytes("tampered"))
-      total += 1
-      if !v_ecdsa_p256_verify_der(bad_digest, sig.get("der", []), pub) { passed += 1 }
-      mut bad_der = sig.get("der", [])
-      bad_der[bad_der.len - 1] = int(bad_der[bad_der.len - 1]) ^ 1
-      total += 1
-      if !v_ecdsa_p256_verify_der(digest, bad_der, pub) { passed += 1 }
-      total += 1
-      if !v_ecdsa_p256_verify(digest, Z(0), sig.get("s"), pub) { passed += 1 }
-      total += 1
-      if !v_ecdsa_p256_verify(digest, sig.get("r"), v_p256_params().get("n"), pub) { passed += 1 }
-      mut off_curve = pub
-      off_curve[64] = int(off_curve[64]) ^ 1
-      total += 1
-      if !v_ecdsa_p256_verify_der(digest, sig.get("der", []), off_curve) { passed += 1 }
-      assert(total == passed, "ecdsa_p256 verified vectors")
-      print("✓ core.math.public_key.ecc.ecdsa passed " + to_str(passed) + "/" + to_str(total))
-   }
-}
 
 ;; DER / SEC1 wire glue for TLS 1.3 and X.509.
 ;; References:
@@ -795,4 +706,91 @@ fn ecdsa_verify_sec1(any msg_hash, any der_sig, any sec1_point, str curve="p256"
    def P = ecdsa_sec1_decode_point(sec1_point, curve)
    if P.len != 2 { return false }
    ecdsa_verify_der(msg_hash, der_sig, P, curve)
+}
+
+#main {
+   def curve = ecc_curve_p256()
+   def ecc_p256_p = curve[0]
+   def ecc_p256_a = curve[1]
+   def ecc_p256_b = curve[2]
+   def ecc_p256_G = curve[3]
+   def ecc_p256_n = curve[4]
+   def ecc_p256_gx = ecc_p256_G[0]
+   def ecc_p256_gy = ecc_p256_G[1]
+   def h = Z(12345)
+   def d = Z(67890)
+   def k = Z(98765)
+   def sig = ecdsa_sign(h, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
+   assert(sig != nil, "ecdsa sign returns sig")
+   def Q = ecc_scalar_mult(d, ecc_p256_G, ecc_p256_a, ecc_p256_p)
+   assert(ecdsa_verify(h, sig, ecc_p256_G, Q, ecc_p256_a, ecc_p256_p, ecc_p256_n), "ecdsa verify passes")
+   def pk = ecdsa_private_key_from_nonce(sig, h, ecc_p256_n, k)
+   assert(pk == d, "ecdsa private key from nonce")
+   def parsed = ecdsa_hnp_parse_line("0xdeadbeef cafebabedeadbeef")
+   assert(parsed != nil, "hnp parse line succeeds")
+   assert(parsed[0] == Z(3735928559), "hnp parse line hash")
+   assert(parsed[1][0] == Z(3405691582), "hnp parse line r")
+   assert(parsed[1][1] == Z(3735928559), "hnp parse line s")
+   def leaked_bits = 8
+   def leaked_lsb = k % (Z(1) << leaked_bits)
+   def sample = ecdsa_hnp_lsb_sample(sig, h, leaked_lsb, leaked_bits, ecc_p256_n)
+   assert(sample != nil, "hnp lsb sample built")
+   def residual = ecdsa_hnp_sample_residual(sample, d, ecc_p256_n)
+   def expected_residual = ((k - leaked_lsb) * inverse_mod(Z(1) << leaked_bits, ecc_p256_n)) % ecc_p256_n
+   assert(residual == ((expected_residual % ecc_p256_n) + ecc_p256_n) % ecc_p256_n, "hnp residual matches expected relation")
+   assert(ecdsa_hnp_check_samples([sample], d, ecc_p256_n, leaked_bits) == true, "hnp check samples")
+   def samples = ecdsa_hnp_lsb_samples([sig], [h], [leaked_lsb], leaked_bits, ecc_p256_n)
+   assert(samples.len == 1, "hnp lsb samples count")
+   assert(samples[0] == sample, "hnp lsb samples matches single sample")
+   def h3 = Z(54321)
+   def sig3 = ecdsa_sign(h3, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
+   def reused = ecdsa_nonce_reuse(sig, sig3, h, h3, ecc_p256_n)
+   assert(reused != nil, "nonce reuse detection")
+   assert(reused[0] == k, "nonce reuse recovers k")
+   assert(reused[1] == d, "nonce reuse recovers d")
+   def k2 = Z(123456)
+   def sig2 = ecdsa_sign(h, k2, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n)
+   assert(sig2 != nil, "second ecdsa sign")
+   def recovered = ecdsa_recover_key_from_two_sigs(sig[0], sig[1], h, sig2[0], sig2[1], h, ecc_p256_n)
+   assert(recovered == nil, "nonce reuse with distinct ks returns nil")
+   assert(ecdsa_forge_with_known_k(h, k, ecc_p256_G, d, ecc_p256_a, ecc_p256_p, ecc_p256_n) == sig, "forge with known k reproduces signature")
+   mut total = 0
+   mut passed = 0
+   def sk = hex_to_bytes("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+   def pub = v_ecdsa_p256_public_key(sk)
+   total += 1
+   if pub.len == 65 && int(pub[0]) == 0x04 { passed += 1 }
+   def digest = sha256_bytes(str_to_bytes("sample"))
+   def p256_sig = v_ecdsa_p256_sign_rfc6979(sk, digest)
+   total += 1
+   if p256_sig.get("ok", false) && v_ecdsa_p256_verify_der(digest, p256_sig.get("der", []), pub) { passed += 1 }
+   ;; Deterministic RFC 6979 check (twice yields identical DER)
+   def p256_sig2 = v_ecdsa_p256_sign_rfc6979(sk, digest)
+   total += 1
+   if bytes_to_hex(p256_sig.get("der", [])) == bytes_to_hex(p256_sig2.get("der", [])) { passed += 1 }
+   ;; Compressed SEC1 point decode + verify
+   mut comp = zero_list(33)
+   comp[0] = ((int(pub[64]) & 1) == 1) ? 0x03 : 0x02
+   mut i = 0
+   while i < 32 { comp[1 + i] = pub[1 + i]  i += 1 }
+   total += 1
+   if v_ecdsa_p256_verify_der(digest, p256_sig.get("der", []), comp) { passed += 1 }
+   ;; Wycheproof edge cases: tampered message, tampered DER signature, r=0, s=n, bad SEC1 point
+   def bad_digest = sha256_bytes(str_to_bytes("tampered"))
+   total += 1
+   if !v_ecdsa_p256_verify_der(bad_digest, p256_sig.get("der", []), pub) { passed += 1 }
+   mut bad_der = p256_sig.get("der", [])
+   bad_der[bad_der.len - 1] = int(bad_der[bad_der.len - 1]) ^ 1
+   total += 1
+   if !v_ecdsa_p256_verify_der(digest, bad_der, pub) { passed += 1 }
+   total += 1
+   if !v_ecdsa_p256_verify(digest, Z(0), p256_sig.get("s"), pub) { passed += 1 }
+   total += 1
+   if !v_ecdsa_p256_verify(digest, p256_sig.get("r"), v_p256_params().get("n"), pub) { passed += 1 }
+   mut off_curve = pub
+   off_curve[64] = int(off_curve[64]) ^ 1
+   total += 1
+   if !v_ecdsa_p256_verify_der(digest, p256_sig.get("der", []), off_curve) { passed += 1 }
+   assert(total == passed, "ecdsa_p256 verified vectors")
+   print("✓ core.math.public_key.ecc.ecdsa passed " + to_str(passed) + "/" + to_str(total))
 }

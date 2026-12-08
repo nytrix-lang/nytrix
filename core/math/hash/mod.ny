@@ -1722,6 +1722,16 @@ fn hash_brute_crack(any target_hash, str charset, int max_len, fnptr hash_fn) an
    nil
 }
 
+fn _selftest_repeat_a(int n) bytes {
+   def out = bytes(n)
+   mut i = 0
+   while i < n {
+      store8(out, 97, i)
+      i += 1
+   }
+   out
+}
+
 #main {
    def msg = "abc"
    def sha_expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -1767,5 +1777,98 @@ fn hash_brute_crack(any target_hash, str charset, int max_len, fnptr hash_fn) an
    assert(adler32(abc_list) == adler32("abc"), "list adler32")
    assert(fnv1a(abc_list) == fnv1a("abc"), "list fnv1a")
    assert(xxh32(abc_list) == xxh32("abc"), "list xxh32")
+   assert(native_available(), "native Ny hashes available without OpenSSL")
+   assert(native_backend_name() == "ny", "native Ny hash backend")
+   assert(native_last_error() == "", "no OpenSSL initialization needed")
+   assert(md5("") == "d41d8cd98f00b204e9800998ecf8427e", "MD5 empty")
+   assert(sha1("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709", "SHA1 empty")
+   assert(sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA256 empty")
+   assert(sha512("") == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", "SHA512 empty")
+   assert(sha3_256("") == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", "SHA3-256 empty")
+   assert(sha3_512("") == "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26", "SHA3-512 empty")
+   assert(blake2s("") == "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9", "BLAKE2s empty")
+   assert(ripemd160_hex("") == "9c1185a5c5e9fc54612808977ee8f548b2258d31", "RIPEMD160 empty")
+   def self_md5_abc = "900150983cd24fb0d6963f7d28e17f72"
+   def self_sha256_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+   def self_sha512_abc = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+   assert(md5("!abc!", 1, 3) == self_md5_abc, "MD5 slice")
+   assert(md5_bytes([97,98,99]).hex == self_md5_abc, "MD5 list to bytes")
+   assert(sha1("!abc!", 1, 3) == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA1 slice")
+   assert(sha512("!abc!", 1, 3) == self_sha512_abc, "SHA512 slice")
+   assert(sha256_bytes([97,98,99]).hex == self_sha256_abc, "SHA256 byte list")
+   assert(sha3_256("abc") == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "SHA3-256 abc")
+   assert(sha3_512("abc") == "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", "SHA3-512 abc")
+   assert(blake2s("abc") == "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982", "BLAKE2s abc")
+   assert(blake2s("abc", [107,101,121], 16) == "94fdf6f35b9999920dcdcaee361ad435", "BLAKE2s keyed 16 bytes")
+   assert(ripemd160_bytes([97,98,99]).hex == "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc", "RIPEMD160 abc")
+   def binary_msg = bytes(160)
+   def binary_key = bytes(80)
+   mut binary_i = 0
+   while binary_i < 160 {
+      store8(binary_msg, binary_i, binary_i)
+      if binary_i < 80 { store8(binary_key, binary_i, binary_i) }
+      binary_i += 1
+   }
+   assert(md5(binary_msg) == "d548e64706a1ef6f712c4691224ae0c2", "MD5 binary multiblock")
+   assert(sha1(binary_msg) == "aca27247604a6960e513b1eea56146bb4e443c47", "SHA1 binary multiblock")
+   def sha256_binary = "448ebbc9e1a31220a2f3830c18eef61b9bd070e5084b7fa2a359fe729184c719"
+   assert(sha256_hex(binary_msg) == sha256_binary, "SHA256 binary multiblock")
+   assert(sha512(binary_msg) == "e09cbbfd3ddbb24755cbe8e51c8bff1bff36e571ee72e6c99dda6d507afe3c562d437e8612b50859ad5cd608424dbe625e0162e6cb7b838f20e7b2f93f40ed91", "SHA512 binary multiblock")
+   assert(sha3_256(binary_msg) == "3bdee46e603bc40a719e84a9913468d790ee33157195217c1a723596a9708a9b", "SHA3-256 binary multiblock")
+   assert(sha3_512(binary_msg) == "f03a59a37e516f64a6f7fe28b9670d039e6376085735777876ea55e97bf2102f61438d66242ce0c84c1f39aed71de9aa9416cb373f4c102bac11db994c708696", "SHA3-512 binary multiblock")
+   assert(blake2s(binary_msg) == "a244f927f3b40b8f6c391570c765418f2f6e708eac9006c51a7feff4af3b2b9e", "BLAKE2s binary multiblock")
+   assert(ripemd160_hex(binary_msg) == "c6c4d18d68aee3f16b3950a26e77195a1f590aef", "RIPEMD160 binary multiblock")
+   def output = bytes(32)
+   assert(sha256_into(binary_msg, output), "SHA256 reusable output")
+   assert(output.hex == sha256_binary, "SHA256 reusable output bytes")
+   assert(!sha256_into(binary_msg, bytes(31)), "SHA256 rejects short output")
+   def raw_digest = malloc(3)
+   store8(raw_digest, 97, 0)
+   store8(raw_digest, 98, 1)
+   store8(raw_digest, 99, 2)
+   assert(digest_mem(1, raw_digest, 3).hex == self_md5_abc, "MD5 raw memory")
+   assert(digest_mem(5, raw_digest, 3).hex == self_sha256_abc, "SHA256 raw memory")
+   assert(digest_mem(6, raw_digest, 3).hex == self_sha512_abc, "SHA512 raw memory")
+   free(raw_digest)
+   assert(md5_hmac(binary_key, "abc") == "fdc577a1ab671a4ad0f7e793140cd50e", "HMAC-MD5 long binary key")
+   def hmac_sha256 = "cbd94e852d73d88f1d08335aaa2881626a1904154c74bb53a8289c7a7b2fed06"
+   assert(sha256_hmac(binary_key, "abc").hex == hmac_sha256, "HMAC-SHA256 long binary key")
+   assert(sha256_hmac_bytes(binary_key, "abc").hex == hmac_sha256, "HMAC-SHA256 bytes")
+   assert(pbkdf2_sha256("password", "salt", 1).hex == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b", "PBKDF2 one iteration")
+   assert(pbkdf2_sha256("password", "salt", 100).hex == "07e6997180cf7f12904f04100d405d34888fdf62af6d506a0ecc23b196fe99d8", "PBKDF2 100 iterations")
+   assert(sha3_256(bytes(135)) == "7d080d7ba978a75c8a7d1f9be566c859084509c9c2b4928435c225d5777d98e3", "sha3_256 zero buffer 135 bytes")
+   assert(sha3_256(bytes(136)) == "e772c9cf9eb9c991cdfcf125001b454fdbc0a95f188d1b4c844aa032ad6e075e", "sha3_256 zero buffer 136 bytes")
+   assert(sha3_256(bytes(137)) == "9ed57188470a83b758cd71c00c6cc3beb984b36a6c35864b4e53017b24cf5699", "sha3_256 zero buffer 137 bytes")
+   assert(sha3_512(bytes(71)) == "cd87417194c917561a59c7f2eb4b95145971e32e8e4ef3b23b0f190bfd29e3692cc7975275750a27df95d5c6a99b7a341e1b8a38a750a51aca5b77bae41fbbfc", "sha3_512 zero buffer 71 bytes")
+   assert(sha3_512(bytes(72)) == "f8d76fdd8a082a67eaab47b5518ac486cb9a90dcb9f3c9efcfd86d5c8b3f1831601d3c8435f84b9e56da91283d5b98040e6e7b2c8dd9aa5bd4ebdf1823a7cf29", "sha3_512 zero buffer 72 bytes")
+   assert(sha3_512(bytes(73)) == "4ed8ba5741d94caef309c190bc13d18eb0f16942ebea76dcf0c6db1a35311fc04611313ea7d0ff2228a131cd68a84b3872c93d75700601107b6addeaffaa7a90", "sha3_512 zero buffer 73 bytes")
+   assert(blake2s(bytes(63)) == "d962856f3fcfaac80a84722012c38da68cce6b924a397d5a3db009babefdee61", "blake2s zero buffer 63 bytes")
+   assert(blake2s(bytes(64)) == "ae09db7cd54f42b490ef09b6bc541af688e4959bb8c53f359a6f56e38ab454a3", "blake2s zero buffer 64 bytes")
+   assert(blake2s(bytes(65)) == "857328bf990b00922782d3e81c6054c25d3375d386c7424abe3e01d79041046c", "blake2s zero buffer 65 bytes")
+   assert(ripemd160_hex(bytes(63)) == "898ce0102e6090a253edde87bd6e025b7a6dad70", "ripemd160_hex zero buffer 63 bytes")
+   assert(ripemd160_hex(bytes(64)) == "9b8ccc2f374ae313a914763cc9cdfb47bfe1c229", "ripemd160_hex zero buffer 64 bytes")
+   assert(ripemd160_hex(bytes(65)) == "ab3c66cd0a3f12b4f4faeb548a55160794fad706", "ripemd160_hex zero buffer 65 bytes")
+   assert(sha256_hex(str.repeat("a", 55)) == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318", "SHA256 55-byte boundary")
+   assert(sha256_hex(str.repeat("a", 56)) == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a", "SHA256 56-byte boundary")
+   assert(sha256_hex(str.repeat("a", 64)) == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb", "SHA256 block boundary")
+   assert(sha256_hex(str.repeat("a", 65)) == "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0", "SHA256 multiblock")
+   assert(sha256_into(_selftest_repeat_a(55), output) && output.hex == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318", "SHA256 output 55-byte boundary")
+   assert(sha256_into(_selftest_repeat_a(56), output) && output.hex == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a", "SHA256 output 56-byte boundary")
+   assert(sha256_into(_selftest_repeat_a(64), output) && output.hex == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb", "SHA256 output block boundary")
+   assert(sha256_into(_selftest_repeat_a(65), output) && output.hex == "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0", "SHA256 output multiblock")
+   assert(sha256_hmac("key", "The quick brown fox jumps over the lazy dog").hex == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", "HMAC-SHA256 short input")
+   assert(sha256_hmac_bytes("key", "The quick brown fox jumps over the lazy dog").hex == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", "HMAC-SHA256 byte result")
+   assert(sha256_hmac("", "").hex == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad", "HMAC-SHA256 empty")
+   assert(sha256_hmac([107,101,121], [84,104,101]).hex == "c42933273b78944b2aab3e7bafa21d5da976d162d69904ded282c6c540f26b2e", "HMAC-SHA256 integer lists")
+   mut hmac_long_key = bytes(131)
+   mut hmac_i = 0
+   while hmac_i < 131 {
+      store8(hmac_long_key, 170, hmac_i)
+      hmac_i += 1
+   }
+   assert(sha256_hmac(hmac_long_key, "Test Using Larger Than Block-Size Key - Hash Key First").hex == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "HMAC-SHA256 long key")
+   assert(pbkdf2_sha256("password".to_bytes, "salt".to_bytes, 2).hex == "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43", "PBKDF2-SHA256 two iterations")
+   assert(blake2s("", [107,101,121], 32) == "a65f92611fdc3722a305edf1ed575947aa86209290344f817e45c3a4edfddad9", "BLAKE2s keyed empty")
+   assert(blake2s("", nil, 0) == "", "BLAKE2s rejects invalid digest length")
    print("✓ core.math.hash.mod self-test passed")
 }

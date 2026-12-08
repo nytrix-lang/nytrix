@@ -273,3 +273,128 @@ fn fill_fast_lsb_code(any table, int width, int code, int cl, int sym) bool {
    }
    true
 }
+
+fn _selftest_expected_valid(ptr lens, int n, int max_bits, bool allow_single, bool require_complete) bool {
+   mut used = 0
+   mut kraft = 0
+   mut i = 0
+   while i < n {
+      def k = load8(lens, i)
+      if k > 0 {
+         used += 1
+         kraft += 1 << (max_bits - k)
+      }
+      i += 1
+   }
+   if used == 0 { return allow_single }
+   if kraft > (1 << max_bits) { return false }
+   if require_complete && !(allow_single && used == 1) && kraft != (1 << max_bits) { return false }
+   true
+}
+
+#main {
+   ;; A complete code-length tree with three 2-bit, one 3-bit and two 4-bit
+   ;; symbols. Exercise the canonical ordering and LSB-first decode table.
+   def lens_storage = zalloc(24)
+   def lens = ptr_add(lens_storage, 5)
+   assert(lens_storage, "length buffer allocated")
+   store8(lens, 2, 1)
+   store8(lens, 4, 3)
+   store8(lens, 2, 4)
+   store8(lens, 4, 16)
+   store8(lens, 3, 17)
+   store8(lens, 2, 18)
+   def tree = canonical(lens, 19, 15, false, false, true)
+   assert(is_list(tree), "canonical tree built")
+   def list<int> symbols = tree[4]
+   assert(symbols == [1, 4, 18, 17, 3, 16], "canonical symbols ordered by length")
+   def table = malloc(32)
+   assert(table && build_fast_lsb(tree, table, 4), "LSB fast table built")
+   assert(load16(table, 0) == 18, "zero prefix maps to symbol 1")
+   assert(load16(table, 2) == 290, "one prefix maps to symbol 18")
+   assert(load16(table, 4) == 66, "two prefix maps to symbol 4")
+   assert(load16(table, 6) == 275, "three prefix maps to symbol 17")
+   free(table, lens_storage)
+
+   def integration_lens = zalloc(3)
+   assert(integration_lens, "integration length buffer allocated")
+   store8(integration_lens, 1, 0)
+   store8(integration_lens, 2, 1)
+   store8(integration_lens, 2, 2)
+   def integration_tree = canonical(integration_lens, 3, 2, false, false, true)
+   assert(is_list(integration_tree), "three-symbol canonical tree built")
+   def integration_table = malloc(8)
+   assert(integration_table && build_fast_lsb(integration_tree, integration_table, 2),
+      "three-symbol LSB fast table built")
+   assert(load16(integration_table, 0) == 1, "LSB prefix maps to symbol 0")
+   assert(load16(integration_table, 2) == 18, "LSB prefix maps to symbol 1")
+   assert(load16(integration_table, 4) == 1, "third LSB prefix maps to symbol 0")
+   assert(load16(integration_table, 6) == 34, "fourth LSB prefix maps to symbol 2")
+   free(integration_table, integration_lens)
+
+   ;; A reverse-canonical tree must be accepted when its Kraft sum is full.
+   def exhaustive_lens = zalloc(8)
+   assert(exhaustive_lens, "length buffer")
+   store8(exhaustive_lens, 1, 0)
+   store8(exhaustive_lens, 2, 1)
+   store8(exhaustive_lens, 2, 2)
+   for rev in [false, true] {
+      def complete = canonical_ptr(exhaustive_lens, 3, 2, rev, true, true)
+      assert(is_list(complete), "complete [1,2,2] table is valid, reverse=" + to_str(rev))
+      free(complete[0])
+   }
+
+   mut checked = 0
+   mut max_bits = 1
+   while max_bits <= 4 {
+      mut n = 1
+      while n <= 5 {
+         mut total = 1
+         mut j = 0
+         while j < n { total *= max_bits + 1  j += 1 }
+         mut v = 0
+         while v < total {
+            mut x = v
+            mut s = 0
+            while s < n {
+               store8(exhaustive_lens, x % (max_bits + 1), s)
+               x = x / (max_bits + 1)
+               s += 1
+            }
+            for allow_single in [false, true] {
+               for require_complete in [false, true] {
+                  def want = _selftest_expected_valid(exhaustive_lens, n, max_bits, allow_single, require_complete)
+                  for rev in [false, true] {
+                     def candidate = canonical_ptr(exhaustive_lens, n, max_bits, rev, allow_single, require_complete)
+                     def got = is_list(candidate)
+                     if got != want {
+                        mut desc = []
+                        mut d = 0
+                        while d < n {
+                           desc = desc.append(load8(exhaustive_lens, d))
+                           d += 1
+                        }
+                        assert(false, "lengths " + to_str(desc) + " max_bits=" + to_str(max_bits) +
+                           " rev=" + to_str(rev) + " single=" + to_str(allow_single) +
+                           " complete=" + to_str(require_complete) + " want=" + to_str(want))
+                     }
+                     if got { free(candidate[0]) }
+                     checked += 1
+                  }
+               }
+            }
+            v += 1
+         }
+         n += 1
+      }
+      max_bits += 1
+   }
+   assert(checked > 10000, "exhaustive sweep ran")
+   store8(exhaustive_lens, 1, 0)
+   store8(exhaustive_lens, 0, 1)
+   store8(exhaustive_lens, 0, 2)
+   def partial = canonical_ptr(exhaustive_lens, 3, 2, true, false, false)
+   assert(is_list(partial), "incomplete reverse table allowed without require_complete")
+   free(partial[0], exhaustive_lens)
+   print("✓ core.math.parse.data.huffman self-test passed")
+}

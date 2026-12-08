@@ -12,6 +12,7 @@ module core.math.cipher.block.mode.gcm(gcm_nonce_reuse_decrypt, gcm_recover_keys
    gcm_ghash, gcm_auth_ghash, gcm_encrypt, gcm_decrypt, gcm_verify_tag,
    v_gf128_mul_ct, v_aes_gcm_encrypt, v_aes_gcm_decrypt
 )
+
 use core
 use core.math.nt
 use core.math.bin
@@ -776,52 +777,61 @@ fn v_aes_gcm_decrypt(any key, any iv, any aad, any ct, any tag) dict {
    mut bad_tag = empty[1]
    bad_tag[0] = bad_tag[0] ^ 1
    assert(gcm_decrypt(key, nonce, [], empty[0], bad_tag) == nil, "bad tag rejected")
-   print("✓ core.math.cipher.block.mode.gcm self-test passed")
-
-   if true {
-      mut total = 0
-      mut passed = 0
-      ;; NIST SP 800-38D AES-128-GCM Test Case 1 (empty pt & aad)
-      def tc1 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], [])
-      total += 1
-      if tc1.get("ok", false) && bytes_to_hex(tc1.get("tag", [])) == "58e2fccefa7e3061367f1d57a4e7455a" { passed += 1 }
-      ;; NIST SP 800-38D AES-128-GCM Test Case 2 (16B zero pt)
-      def tc2 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
-      total += 1
-      if tc2.get("ok", false) && bytes_to_hex(tc2.get("ct", [])) == "0388dace60b6a392f328c2b971b2fe78" && bytes_to_hex(tc2.get("tag", [])) == "ab6e47d42cec13bdf53a67b21257bddf" { passed += 1 }
-      ;; NIST SP 800-38D AES-128-GCM Test Case 3 (64B pt, no aad)
-      def k3 = hex_to_bytes("feffe9928665731c6d6a8f9467308308")
-      def iv3 = hex_to_bytes("cafebabefacedbaddecaf888")
-      def p3 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
-      def tc3 = v_aes_gcm_encrypt(k3, iv3, [], p3)
-      total += 1
-      if tc3.get("ok", false) && bytes_to_hex(tc3.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985" && bytes_to_hex(tc3.get("tag", [])) == "4d5c2af327cd64a62cf35abd2ba6fab4" { passed += 1 }
-      ;; NIST SP 800-38D AES-128-GCM Test Case 4 (60B pt + 20B AAD)
-      def p4 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
-      def aad4 = hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
-      def tc4 = v_aes_gcm_encrypt(k3, iv3, aad4, p4)
-      total += 1
-      if tc4.get("ok", false) && bytes_to_hex(tc4.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091" && bytes_to_hex(tc4.get("tag", [])) == "5bc94fbc3221a5db94fae95ae7121a47" { passed += 1 }
-      def tc4_dec = v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), tc4.get("tag", []))
-      total += 1
-      if tc4_dec.get("ok", false) && bytes_to_hex(tc4_dec.get("pt", [])) == bytes_to_hex(p4) { passed += 1 }
-      ;; NIST SP 800-38D AES-256-GCM Test Case 14 (zero key, zero 16B pt)
-      def k256 = hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000000")
-      def tc14 = v_aes_gcm_encrypt(k256, hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
-      total += 1
-      if tc14.get("ok", false) && bytes_to_hex(tc14.get("ct", [])) == "cea7403d4d606b6e074ec5d3baf39d18" && bytes_to_hex(tc14.get("tag", [])) == "d0d1c8a799996bf0265b98b5d48ab919" { passed += 1 }
-      ;; Wycheproof edge cases: forged tag bit, tampered AAD, zero IV, invalid key length
-      mut bad_tag = tc4.get("tag", [])
-      bad_tag[0] = int(bad_tag[0]) ^ 1
-      total += 1
-      if !v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), bad_tag).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_aes_gcm_decrypt(k3, iv3, [1, 2, 3], tc4.get("ct", []), tc4.get("tag", [])).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_aes_gcm_encrypt(k3, [], [], p4).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_aes_gcm_encrypt([1, 2, 3], iv3, [], p4).get("ok", false) { passed += 1 }
-      assert(total == passed, "aes_gcm verified vectors")
-      print("✓ core.math.cipher.block.mode.gcm passed " + to_str(passed) + "/" + to_str(total))
-   }
+   def integration_key = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+   def integration_nonce = [0,0,0,0,0,0,0,0,0,0,0,0]
+   def integration_aad = [3,16,29,42]
+   def integration_plaintext = [11,48,85,122,159,196,233,14,51,88,125,162,199,236,17,54,
+      91,128,165,202,239,20,57,94,131,168,205,242,23,60,97,134,171]
+   def integration_sealed = gcm_encrypt(integration_key, integration_nonce, integration_aad, integration_plaintext)
+   assert(integration_sealed[0].len == integration_plaintext.len, "GCM preserves plaintext length")
+   assert(gcm_decrypt(integration_key, integration_nonce, integration_aad,
+      integration_sealed[0], integration_sealed[1]) == integration_plaintext, "GCM encryption round trip")
+   mut integration_bad_tag = clone(integration_sealed[1])
+   integration_bad_tag[0] = int(integration_bad_tag[0]) ^ 1
+   assert(gcm_decrypt(integration_key, integration_nonce, integration_aad,
+      integration_sealed[0], integration_bad_tag) == nil, "GCM rejects modified tag")
+   mut total = 0
+   mut passed = 0
+   ;; NIST SP 800-38D AES-128-GCM Test Case 1 (empty pt & aad)
+   def tc1 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], [])
+   total += 1
+   if tc1.get("ok", false) && bytes_to_hex(tc1.get("tag", [])) == "58e2fccefa7e3061367f1d57a4e7455a" { passed += 1 }
+   ;; NIST SP 800-38D AES-128-GCM Test Case 2 (16B zero pt)
+   def tc2 = v_aes_gcm_encrypt(hex_to_bytes("00000000000000000000000000000000"), hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
+   total += 1
+   if tc2.get("ok", false) && bytes_to_hex(tc2.get("ct", [])) == "0388dace60b6a392f328c2b971b2fe78" && bytes_to_hex(tc2.get("tag", [])) == "ab6e47d42cec13bdf53a67b21257bddf" { passed += 1 }
+   ;; NIST SP 800-38D AES-128-GCM Test Case 3 (64B pt, no aad)
+   def k3 = hex_to_bytes("feffe9928665731c6d6a8f9467308308")
+   def iv3 = hex_to_bytes("cafebabefacedbaddecaf888")
+   def p3 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+   def tc3 = v_aes_gcm_encrypt(k3, iv3, [], p3)
+   total += 1
+   if tc3.get("ok", false) && bytes_to_hex(tc3.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985" && bytes_to_hex(tc3.get("tag", [])) == "4d5c2af327cd64a62cf35abd2ba6fab4" { passed += 1 }
+   ;; NIST SP 800-38D AES-128-GCM Test Case 4 (60B pt + 20B AAD)
+   def p4 = hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+   def aad4 = hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+   def tc4 = v_aes_gcm_encrypt(k3, iv3, aad4, p4)
+   total += 1
+   if tc4.get("ok", false) && bytes_to_hex(tc4.get("ct", [])) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091" && bytes_to_hex(tc4.get("tag", [])) == "5bc94fbc3221a5db94fae95ae7121a47" { passed += 1 }
+   def tc4_dec = v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), tc4.get("tag", []))
+   total += 1
+   if tc4_dec.get("ok", false) && bytes_to_hex(tc4_dec.get("pt", [])) == bytes_to_hex(p4) { passed += 1 }
+   ;; NIST SP 800-38D AES-256-GCM Test Case 14 (zero key, zero 16B pt)
+   def k256 = hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000000")
+   def tc14 = v_aes_gcm_encrypt(k256, hex_to_bytes("000000000000000000000000"), [], hex_to_bytes("00000000000000000000000000000000"))
+   total += 1
+   if tc14.get("ok", false) && bytes_to_hex(tc14.get("ct", [])) == "cea7403d4d606b6e074ec5d3baf39d18" && bytes_to_hex(tc14.get("tag", [])) == "d0d1c8a799996bf0265b98b5d48ab919" { passed += 1 }
+   ;; Wycheproof edge cases: forged tag bit, tampered AAD, zero IV, invalid key length
+   mut test_bad_tag = tc4.get("tag", [])
+   test_bad_tag[0] = int(test_bad_tag[0]) ^ 1
+   total += 1
+   if !v_aes_gcm_decrypt(k3, iv3, aad4, tc4.get("ct", []), test_bad_tag).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_aes_gcm_decrypt(k3, iv3, [1, 2, 3], tc4.get("ct", []), tc4.get("tag", [])).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_aes_gcm_encrypt(k3, [], [], p4).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_aes_gcm_encrypt([1, 2, 3], iv3, [], p4).get("ok", false) { passed += 1 }
+   assert(total == passed, "aes_gcm verified vectors")
+   print("✓ core.math.cipher.block.mode.gcm passed " + to_str(passed) + "/" + to_str(total))
 }
