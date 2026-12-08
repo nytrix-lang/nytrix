@@ -11,9 +11,9 @@ use core.str
 use core.reflect
 use core.os.path as ospath
 
-fn _path_exists(any path) bool {
+fn _path_executable(any path) bool {
    if !is_str(path) || path.len == 0 { return false }
-   __access(path, 0) == 0
+   __access(path, __tag(1)) == 0
 }
 
 fn _resolve_cmd(str cmd) str {
@@ -24,7 +24,7 @@ fn _resolve_cmd(str cmd) str {
       #windows {
          if ospath.extname(norm) == "" {
             def exe = norm + ".exe"
-            if _path_exists(exe) { return exe }
+            if _path_executable(exe) { return exe }
          }
       }
       #endif
@@ -51,7 +51,7 @@ fn _resolve_cmd(str cmd) str {
       def d = dirs.get(i, "")
       if d.len > 0 {
          def c = ospath.join(d, cmd)
-         if _path_exists(c) { return ospath.normalize(c) }
+         if _path_executable(c) { return ospath.normalize(c) }
          #windows {
             if !has_dot {
                mut j = 0
@@ -59,7 +59,7 @@ fn _resolve_cmd(str cmd) str {
                   def e = exts.get(j, "")
                   if e.len > 0 {
                      def c1 = c + e
-                     if _path_exists(c1) { return ospath.normalize(c1) }
+                     if _path_executable(c1) { return ospath.normalize(c1) }
                   }
                   j += 1
                }

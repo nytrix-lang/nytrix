@@ -138,6 +138,44 @@ static void build_ssa_counted_sum(nyr_func_t *f, int64_t trip,
   f->data[sum_phi].phi_incoming[1].value = next_sum;
 }
 
+static void build_ssa_heavy_counted_sum(nyr_func_t *f, int64_t trip) {
+  nyr_opt_begin(f);
+  int zero = nyr_opt_const(f, 0);
+  int one = nyr_opt_const(f, 1);
+  int limit = nyr_opt_const(f, trip);
+  int initial = nyr_opt_const(f, 10);
+  int two = nyr_opt_const(f, 2);
+  int three = nyr_opt_const(f, 3);
+  int four = nyr_opt_const(f, 4);
+  int five = nyr_opt_const(f, 5);
+  nyr_opt_br(f, 10);
+  nyr_opt_label(f, 10);
+  size_t iv_phi = f->len;
+  int iv = f->next_value;
+  nyr_opt_phi(f, -1, zero, 11, zero);
+  size_t sum_phi = f->len;
+  int sum = f->next_value;
+  nyr_opt_phi(f, -1, initial, 11, initial);
+  int cond = nyr_opt_cmp(f, iv, limit, NYIR_CMP_LT);
+  nyr_opt_br_if(f, cond, 11);
+  nyr_opt_br(f, 20);
+  nyr_opt_label(f, 20);
+  nyr_opt_ret(f, sum);
+  nyr_opt_label(f, 11);
+  int m2 = nyr_opt_binop(f, NYIR_MUL_I64, iv, two);
+  int m3 = nyr_opt_binop(f, NYIR_MUL_I64, iv, three);
+  int m4 = nyr_opt_binop(f, NYIR_MUL_I64, iv, four);
+  int m5 = nyr_opt_binop(f, NYIR_MUL_I64, iv, five);
+  int sum2 = nyr_opt_binop(f, NYIR_ADD_I64, sum, m2);
+  int sum3 = nyr_opt_binop(f, NYIR_ADD_I64, sum2, m3);
+  int sum4 = nyr_opt_binop(f, NYIR_ADD_I64, sum3, m4);
+  int next_sum = nyr_opt_binop(f, NYIR_ADD_I64, sum4, m5);
+  int next_iv = nyr_opt_binop(f, NYIR_ADD_I64, iv, one);
+  nyr_opt_br(f, 10);
+  f->data[iv_phi].phi_incoming[1].value = next_iv;
+  f->data[sum_phi].phi_incoming[1].value = next_sum;
+}
+
 static void build_ssa_strided_sum(nyr_func_t *f) {
   nyr_opt_begin(f);
   int start = nyr_opt_const(f, 1);
@@ -398,6 +436,26 @@ static bool eval_ordered_call_loop(nyr_func_t *f, int64_t *result) {
   *result = evaluated.result;
   nyr_eval_result_free(&evaluated);
   return true;
+}
+
+static bool check_ssa_unroll_heavy_body_budget(void) {
+  nyr_func_t f;
+  build_ssa_heavy_counted_sum(&f, 16);
+  long long before = nyr_opt_eval(&f, "loop-unroll-ssa-heavy-before");
+  size_t original_len = f.len;
+  bool ok = nyr_loop_unroll_ssa(&f) &&
+            nyr_opt_verify(&f, "loop-unroll-ssa-heavy-after");
+  long long after = ok ? nyr_opt_eval(&f, "loop-unroll-ssa-heavy-after") : -1;
+  bool expanded = f.len > original_len;
+  if (!ok || before != after || expanded) {
+    fprintf(stderr,
+            "[loop-unroll-ssa] heavy arithmetic body should stay rolled "
+            "(before=%lld after=%lld expanded=%s)\n",
+            before, after, expanded ? "yes" : "no");
+    nyr_dump(stderr, &f, "loop-unroll-ssa-heavy-after");
+  }
+  nyr_ir_func_free(&f);
+  return ok && before == after && !expanded;
 }
 
 static bool check_ssa_unroll_budget(int64_t trip, bool expect_expanded) {
@@ -707,8 +765,10 @@ int main(void) {
       "[loop-unroll-ssa] multi-block call order and stack arguments preserved");
 
   if (!check_ssa_unroll_budget(0, false) ||
-      !check_ssa_unroll_budget(16, true) || !check_ssa_unroll_budget(17, false))
+      !check_ssa_unroll_budget(16, true) || !check_ssa_unroll_budget(17, false) ||
+      !check_ssa_unroll_heavy_body_budget())
     return 1;
-  puts("[loop-unroll-ssa] zero-trip and 16-trip budget boundary preserved");
+  puts("[loop-unroll-ssa] trip-count and heavy-arithmetic expansion budgets "
+       "preserved");
   return 0;
 }

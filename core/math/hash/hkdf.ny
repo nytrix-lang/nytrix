@@ -310,51 +310,47 @@ fn v_hkdf_expand_label(str alg, any secret, str label, any context, int length) 
    assert(bytes_to_hex(hkdf_expand_label_sha384(early384, "derived", sha384_bytes([]), 48)) == "1591dac5cbbf0330a4a84de9c753330e92d01f0a88214b4464972fd668049e93e52f2b16fad922fdc0584478428f282b", "hkdf sha384 derived")
    assert(bytes_to_hex(hkdf_expand_label_sha384(early384, "finished", [], 48)) == "67821fe38fe191a64add771cd551ebe7ca5d291ff5bdaca60c86428d6f7338948611d7b79a4e4cd7999abdf215b02a66", "hkdf sha384 finished")
    assert(hkdf_expand_label_sha256(early, "x", [], 0) == [], "zero-length expand label")
-   print("✓ core.math.hash.hkdf self-test passed")
-
-   if true {
    mut total = 0
-      mut passed = 0
-      ;; RFC 5869 Appendix A.1 (SHA-256)
-      def r1 = v_hkdf(
-         "sha256",
-         hex_to_bytes("000102030405060708090a0b0c"),
-         hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"),
-         hex_to_bytes("f0f1f2f3f4f5f6f7f8f9"),
-         42
-      )
-      total += 1
-      if r1.get("ok", false) &&
-      bytes_to_hex(r1.get("prk", [])) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5" &&
-      bytes_to_hex(r1.get("okm", [])) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865" {
-         passed += 1
-      }
-      ;; RFC 5869 Appendix A.3 (SHA-256 zero salt & empty info)
-      def r3 = v_hkdf(
-         "sha256",
-         [],
-         hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"),
-         [],
-         42
-      )
-      total += 1
-      if r3.get("ok", false) &&
-      bytes_to_hex(r3.get("prk", [])) == "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04" &&
-      bytes_to_hex(r3.get("okm", [])) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8" {
-         passed += 1
-      }
-      ;; TLS 1.3 Derive-Secret / Expand-Label check (non-empty deterministic SHA-256)
-      def lbl = v_hkdf_expand_label("sha256", hex_to_bytes("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"), "key", [], 16)
-      total += 1
-      if lbl.len == 16 { passed += 1 }
-      ;; Wycheproof edge cases: oversize L > 255*HashLen rejected, negative L rejected, unknown alg rejected
-      total += 1
-      if !v_hkdf("sha256", [], [1, 2, 3], [], 255 * 32 + 1).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_hkdf("sha256", [], [1, 2, 3], [], -1).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_hkdf("md5", [], [1, 2, 3], [], 16).get("ok", false) { passed += 1 }
-      assert(total == passed, "hkdf verified vectors")
-      print("✓ core.math.hash.hkdf passed " + to_str(passed) + "/" + to_str(total))
+   mut passed = 0
+   ;; RFC 5869 Appendix A.1 (SHA-256)
+   def r1 = v_hkdf(
+      "sha256",
+      hex_to_bytes("000102030405060708090a0b0c"),
+      hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"),
+      hex_to_bytes("f0f1f2f3f4f5f6f7f8f9"),
+      42
+   )
+   total += 1
+   if r1.get("ok", false) &&
+   bytes_to_hex(r1.get("prk", [])) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5" &&
+   bytes_to_hex(r1.get("okm", [])) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865" {
+      passed += 1
    }
+   ;; RFC 5869 Appendix A.3 (SHA-256 zero salt & empty info)
+   def r3 = v_hkdf(
+      "sha256",
+      [],
+      hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"),
+      [],
+      42
+   )
+   total += 1
+   if r3.get("ok", false) &&
+   bytes_to_hex(r3.get("prk", [])) == "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04" &&
+   bytes_to_hex(r3.get("okm", [])) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8" {
+      passed += 1
+   }
+   ;; TLS 1.3 Derive-Secret / Expand-Label check (non-empty deterministic SHA-256)
+   def lbl = v_hkdf_expand_label("sha256", hex_to_bytes("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"), "key", [], 16)
+   total += 1
+   if lbl.len == 16 { passed += 1 }
+   ;; Wycheproof edge cases: oversize L > 255*HashLen rejected, negative L rejected, unknown alg rejected
+   total += 1
+   if !v_hkdf("sha256", [], [1, 2, 3], [], 255 * 32 + 1).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_hkdf("sha256", [], [1, 2, 3], [], -1).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_hkdf("md5", [], [1, 2, 3], [], 16).get("ok", false) { passed += 1 }
+   assert(total == passed, "hkdf verified vectors")
+   print("✓ core.math.hash.hkdf passed " + to_str(passed) + "/" + to_str(total))
 }

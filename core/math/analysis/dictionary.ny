@@ -972,3 +972,15 @@ fn _load_wordlist(str filename) list {
       err(ignorederr) -> { ignorederr list(0) }
    }
 }
+
+#main {
+   assert(unix_crypt_available(), "native Unix crypt adapter available")
+   assert(unix_crypt_hash("password", "ab") == "abJnggxhB/yWI", "dictionary DES adapter")
+   assert(unix_crypt_hash("password", "$1$salt") == "$1$salt$qJH7.N4xYta3aEG/dfqo/0", "dictionary MD5 adapter")
+   assert(unix_crypt_hash("password", "$5$rounds=1000$salt$p.wiWs2zrZ7irikO2AL64QDIJo00A3KDq2xWHpLJGgB") ==
+      "$5$rounds=1000$salt$p.wiWs2zrZ7irikO2AL64QDIJo00A3KDq2xWHpLJGgB", "dictionary SHA256 full hash")
+   assert(unix_crypt_hash("password", "$6$rounds=1000$salt$O0nhCLTaysO7YRx7RhswA9LUudDbe8n/29Fg0mCv48MlTSygeX82/gn5a5m7.zIERei.MTm0LX6AbQbQLYGS5.") ==
+      "$6$rounds=1000$salt$O0nhCLTaysO7YRx7RhswA9LUudDbe8n/29Fg0mCv48MlTSygeX82/gn5a5m7.zIERei.MTm0LX6AbQbQLYGS5.", "dictionary SHA512 full hash")
+   assert(unix_crypt_hash("password", "$z$j9T$abcdefghijklmnop") == "", "dictionary rejects unsupported scheme")
+   print("✓ core.math.analysis.dictionary self-test passed")
+}

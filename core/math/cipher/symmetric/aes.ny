@@ -11,6 +11,7 @@ module core.math.cipher.symmetric.aes(aes_encrypt_block, aes_decrypt_block, aes_
    aes_sub_bytes_matrix, aes_inv_shift_rows_matrix, aes_inv_mix_columns_matrix,
    v_ct_eq_bytes, v_zeroize, v_gf256_mul_ct, v_aes_sbox_ct, v_aes_encrypt_block, v_aes_key_schedule, v_aes_encrypt_block_rk
 )
+
 use core
 use core.math.bin (unpack_be32, bytes_to_hex, hex_to_bytes)
 use core.math.simd as simmd
@@ -621,6 +622,7 @@ fn v_aes_encrypt_block(list<int> key, list<int> block) list<int> {
 }
 
 fn v_aes_key_schedule(list<int> key) list<int> { _aes_key_schedule(key) }
+
 fn v_aes_encrypt_block_rk(list<int> rk, int nr, list<int> block) list<int> { _aes_encrypt_block_rk(rk, nr, block) }
 
 #main {

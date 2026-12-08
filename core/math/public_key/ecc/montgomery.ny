@@ -7,6 +7,7 @@
 module core.math.public_key.ecc.montgomery(montgomery_is_on_curve, montgomery_negate, montgomery_point_add, montgomery_point_double, montgomery_scalar_mult, montgomery_base_point, x25519_clamp, x25519_scalarmult, x25519_derive_shared, x25519_public_key, x25519_keypair, x25519_is_low_order,
    v_x25519_cswap_word_ct, v_x25519_clamp_ct, v_x25519_public_key, v_x25519_scalarmult, v_x25519_shared_secret
 )
+
 use core.math.nt
 use core.math.random (rand)
 use core.math.bin (bytes_to_hex, hex_to_bytes, zero_list)
@@ -302,7 +303,7 @@ fn v_x25519_shared_secret(any priv, any peer_pub) dict {
 }
 
 #main {
-mut total = 0
+   mut total = 0
    mut passed = 0
    ;; RFC 7748 §6.1 Key Exchange Vector
    def alice_sk = hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")

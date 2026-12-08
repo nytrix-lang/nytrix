@@ -85,6 +85,44 @@ assert(is_ok(remove_dir(relative_directory)),
    "remove isolated relative-executable working directory")
 } #endif
 }
+
+fn test_path_lookup_skips_non_executable() {
+#windows {
+   return
+} #else {
+   def directory = temp_dir() + "/nytrix-process-path-" + to_str(pid())
+   def shadow = directory + "/env"
+   def probe = directory + "/probe.ny"
+   def compiler = env("NYTRIX_NY_FULL_BIN")
+   assert(is_str(compiler) && compiler.len > 0, "runner supplies compiler path")
+   assert(is_ok(make_dir(directory)), "create PATH shadow directory")
+   defer {
+      file_remove(shadow)
+      file_remove(probe)
+      remove_dir(directory)
+   }
+   assert(is_ok(file_write(shadow, "not executable\n")),
+      "write a non-executable PATH candidate")
+   assert(is_ok(file_write(probe,
+      "use core.os.subprocess (run_capture)\n" +
+      "def child = run_capture([\"env\"], [], nil, false)\n" +
+      "assert(child.get(\"code\", 127) == 0 && " +
+      "to_str(child.get(\"stdout\", \"\")).contains(\"PATH=\"), " +
+      "\"PATH skips non-executable candidates\")\n" +
+      "print(\"PATH_EXECUTABLE_OK\")\n")),
+      "write nested PATH lookup probe")
+   def chmod = run_capture(["chmod", "644", shadow], [], nil, false)
+   assert(chmod.get("code", 127) == 0, "make shadow candidate non-executable")
+   def path = directory + ":" + to_str(env("PATH"))
+   def run = run_capture(
+      ["/usr/bin/env", "PATH=" + path, compiler, probe], [], nil, false)
+   assert(run.get("code", 127) == 0 &&
+      to_str(run.get("stdout", "")).contains("PATH_EXECUTABLE_OK"),
+      "PATH lookup skips non-executable earlier candidates: " +
+      to_str(run.get("stdout", "")) + to_str(run.get("stderr", "")))
+} #endif
+}
 test_explicit_relative_executable()
+test_path_lookup_skips_non_executable()
 NY
 }

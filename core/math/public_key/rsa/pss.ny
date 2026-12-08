@@ -8,6 +8,7 @@
 module core.math.public_key.rsa.pss(mgf1, emsa_pss_verify, rsa_pss_verify, pss_hash_len,
    v_mgf1, v_emsa_pss_encode, v_emsa_pss_verify, v_rsa_pss_sign, v_rsa_pss_verify
 )
+
 use core.math.cipher.symmetric.aes (v_ct_eq_bytes)
 use core
 use core.math.nt
@@ -332,48 +333,44 @@ fn v_rsa_pss_verify(any msg, any sig, any e, any n, str alg="sha256", int s_len=
    assert(!rsa_pss_verify(msg, bad_sig, 65537, n, "sha256", 32), "tampered signature rejected")
    assert(!rsa_pss_verify("Nytrix TLS 1.3 RSASSA-PSS M0 vectoR", sig, 65537, n, "sha256", 32), "wrong message rejected")
    assert(!rsa_pss_verify(msg, sig, 3, n, "sha256", 32), "wrong exponent rejected")
-   print("✓ core.math.public_key.rsa.pss self-test passed")
-
-   if true {
    mut total = 0
-      mut passed = 0
-      ;; Deterministic 1024-bit RSA test modulus from two 512-bit primes with e=65537
-      def p = Z("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006083527")
-      def q = Z("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006083467")
-      def n = p * q
-      def e = Z(65537)
-      def phi = (p - Z(1)) * (q - Z(1))
-      def d = inverse_mod(e, phi)
-      def msg = str_to_bytes("Nytrix verified RSA-PSS message")
-      def salt = zero_list(32)
-      def sig = v_rsa_pss_sign(msg, d, n, "sha256", salt)
-      total += 1
-      if sig.len == 128 && v_rsa_pss_verify(msg, sig, e, n, "sha256", 32) { passed += 1 }
-      ;; SHA-384 salt_len=48 roundtrip
-      def sig384 = v_rsa_pss_sign(msg, d, n, "sha384", zero_list(48))
-      total += 1
-      if sig384.len == 128 && v_rsa_pss_verify(msg, sig384, e, n, "sha384", 48) { passed += 1 }
-      ;; Wycheproof edge cases: wrong message, flipped sig byte, wrong salt length, bad EM trailer, bitmask check
-      total += 1
-      if !v_rsa_pss_verify(str_to_bytes("wrong message"), sig, e, n, "sha256", 32) { passed += 1 }
-      mut bad_sig = zero_list(sig.len)
-      mut i = 0
-      while i < sig.len { bad_sig[i] = sig[i]  i += 1 }
-      bad_sig[0] = int(bad_sig[0]) ^ 1
-      total += 1
-      if !v_rsa_pss_verify(msg, bad_sig, e, n, "sha256", 32) { passed += 1 }
-      total += 1
-      if !v_rsa_pss_verify(msg, sig, e, n, "sha256", 16) { passed += 1 }
-      def em = v_emsa_pss_encode(sha256(msg), 1023, salt, "sha256")
-      mut bad_em = zero_list(em.len)
-      i = 0
-      while i < em.len { bad_em[i] = em[i]  i += 1 }
-      bad_em[em.len - 1] = 0xbd
-      total += 1
-      if !v_emsa_pss_verify(sha256(msg), bad_em, 1023, "sha256", 32) { passed += 1 }
-      total += 1
-      if v_ct_eq_bytes(em, em, em.len) == 1 && v_ct_eq_bytes(em, bad_em, em.len) == 0 { passed += 1 }
-      assert(total == passed, "rsa_pss verified vectors")
-      print("✓ core.math.public_key.rsa.pss passed " + to_str(passed) + "/" + to_str(total))
-   }
+   mut passed = 0
+   ;; Deterministic 1024-bit RSA test modulus from two 512-bit primes with e=65537
+   def p = Z("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006083527")
+   def q = Z("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006083467")
+   def test_n = p * q
+   def e = Z(65537)
+   def phi = (p - Z(1)) * (q - Z(1))
+   def d = inverse_mod(e, phi)
+   def test_msg = str_to_bytes("Nytrix verified RSA-PSS message")
+   def salt = zero_list(32)
+   def test_sig = v_rsa_pss_sign(test_msg, d, test_n, "sha256", salt)
+   total += 1
+   if test_sig.len == 128 && v_rsa_pss_verify(test_msg, test_sig, e, test_n, "sha256", 32) { passed += 1 }
+   ;; SHA-384 salt_len=48 roundtrip
+   def sig384 = v_rsa_pss_sign(test_msg, d, test_n, "sha384", zero_list(48))
+   total += 1
+   if sig384.len == 128 && v_rsa_pss_verify(test_msg, sig384, e, test_n, "sha384", 48) { passed += 1 }
+   ;; Wycheproof edge cases: wrong message, flipped signature byte, wrong salt length, bad EM trailer, bitmask check
+   total += 1
+   if !v_rsa_pss_verify(str_to_bytes("wrong message"), test_sig, e, test_n, "sha256", 32) { passed += 1 }
+   mut test_bad_sig = zero_list(test_sig.len)
+   mut i = 0
+   while i < test_sig.len { test_bad_sig[i] = test_sig[i]  i += 1 }
+   test_bad_sig[0] = int(test_bad_sig[0]) ^ 1
+   total += 1
+   if !v_rsa_pss_verify(test_msg, test_bad_sig, e, test_n, "sha256", 32) { passed += 1 }
+   total += 1
+   if !v_rsa_pss_verify(test_msg, test_sig, e, test_n, "sha256", 16) { passed += 1 }
+   def em = v_emsa_pss_encode(sha256(test_msg), 1023, salt, "sha256")
+   mut bad_em = zero_list(em.len)
+   i = 0
+   while i < em.len { bad_em[i] = em[i]  i += 1 }
+   bad_em[em.len - 1] = 0xbd
+   total += 1
+   if !v_emsa_pss_verify(sha256(test_msg), bad_em, 1023, "sha256", 32) { passed += 1 }
+   total += 1
+   if v_ct_eq_bytes(em, em, em.len) == 1 && v_ct_eq_bytes(em, bad_em, em.len) == 0 { passed += 1 }
+   assert(total == passed, "rsa_pss verified vectors")
+   print("✓ core.math.public_key.rsa.pss passed " + to_str(passed) + "/" + to_str(total))
 }

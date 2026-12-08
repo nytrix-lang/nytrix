@@ -5,7 +5,7 @@
 ;; - core.math.cipher.symmetric
 module core.math.cipher.symmetric.chacha20(chacha20_encrypt, chacha20_decrypt, chacha20_encrypt_64nonce, chacha20_decrypt_64nonce, chacha20_block)
 use core
-use core.math.bin (zero_list, unpack_le32)
+use core.math.bin (zero_list, unpack_le32, hex_to_bytes, bytes_to_hex)
 
 fn _rotl32(int x, int n) int { ((x << n) | (x >> (32 - n))) & 0xffffffff }
 
@@ -165,5 +165,16 @@ fn chacha20_decrypt_64nonce(list key, list nonce, int counter, list ciphertext) 
    def enc64 = chacha20_encrypt_64nonce(key, nonce64, 0, msg)
    assert(enc64 != msg, "64 nonce ciphertext differs")
    assert(chacha20_decrypt_64nonce(key, nonce64, 0, enc64) == msg, "64 nonce roundtrip")
+   def rfc_key = hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+   def rfc_nonce = hex_to_bytes("000000000000004a00000000")
+   def rfc_msg = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".to_bytes
+   def rfc_ciphertext = chacha20_encrypt(rfc_key, rfc_nonce, 1, rfc_msg)
+   assert(bytes_to_hex(rfc_ciphertext) == "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d", "rfc8439 encryption vector")
+   assert(chacha20_decrypt(rfc_key, rfc_nonce, 1, rfc_ciphertext) == rfc_msg, "rfc8439 decryption vector")
+   def integration_msg = "module integration check".to_bytes
+   def integration_ciphertext = chacha20_encrypt(rfc_key, rfc_nonce, 1, integration_msg)
+   assert(integration_ciphertext.len == integration_msg.len, "module round trip preserves length")
+   assert(chacha20_decrypt(rfc_key, rfc_nonce, 1, integration_ciphertext) == integration_msg,
+      "module round trip")
    print("✓ core.math.cipher.symmetric.chacha20 self-test passed")
 }

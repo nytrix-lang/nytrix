@@ -7,6 +7,7 @@ module core.math.cipher.symmetric.poly1305(poly1305, poly1305_verify,
    chacha20_poly1305_tag, chacha20_poly1305_encrypt, chacha20_poly1305_decrypt,
    v_chacha_rotl32_ct, v_chacha20_poly1305_encrypt, v_chacha20_poly1305_decrypt
 )
+
 use core
 use core.math.bin (bytes_to_hex, zero_list, hex_to_bytes, str_to_bytes)
 use core.math.cipher.symmetric.chacha20 (chacha20_block, chacha20_encrypt)
@@ -383,48 +384,44 @@ fn v_chacha20_poly1305_decrypt(any key, any nonce, any aad, any ct, any tag) dic
    mut bad_tag = clone(sealed.get(1))
    bad_tag[0] = int(bad_tag[0]) ^ 1
    assert(chacha20_poly1305_decrypt(aead_key, aead_nonce, aead_aad, sealed.get(0), bad_tag) == nil, "aead bad tag rejected")
-   print("✓ core.math.cipher.symmetric.poly1305 self-test passed")
-
-   if true {
-      mut total = 0
-      mut passed = 0
-      ;; RFC 8439 §2.8.2 AEAD test vector
-      def key = hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-      def nonce = hex_to_bytes("070000004041424344454647")
-      def aad = hex_to_bytes("50515253c0c1c2c3c4c5c6c7")
-      def pt = str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
-      def exp_ct = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
-      def exp_tag = "1ae10b594f09e26a7e902ecbd0600691"
-      def res = v_chacha20_poly1305_encrypt(key, nonce, aad, pt)
-      total += 1
-      if res.get("ok", false) && bytes_to_hex(res.get("ct", [])) == exp_ct && bytes_to_hex(res.get("tag", [])) == exp_tag { passed += 1 }
-      def dec = v_chacha20_poly1305_decrypt(key, nonce, aad, res.get("ct", []), res.get("tag", []))
-      total += 1
-      if dec.get("ok", false) && bytes_to_hex(dec.get("pt", [])) == bytes_to_hex(pt) { passed += 1 }
-      ;; RFC 8439 §A.5 test vector
-      def k2 = hex_to_bytes("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0")
-      def n2 = hex_to_bytes("000000000102030405060708")
-      def a2 = hex_to_bytes("f33388860000000000004e91")
-      def p2 = str_to_bytes("Internet-Draft: draft-irtf-cfrg-chacha20-poly1305-03")
-      def r2 = v_chacha20_poly1305_encrypt(k2, n2, a2, p2)
-      def d2 = v_chacha20_poly1305_decrypt(k2, n2, a2, r2.get("ct", []), r2.get("tag", []))
-      total += 1
-      if r2.get("ok", false) && d2.get("ok", false) && bytes_to_hex(d2.get("pt", [])) == bytes_to_hex(p2) { passed += 1 }
-      ;; Wycheproof edge cases: flipped tag byte, empty plaintext roundtrip, bad nonce len, bad key len
-      mut bad_tag = res.get("tag", [])
-      bad_tag[15] = int(bad_tag[15]) ^ 1
-      total += 1
-      if !v_chacha20_poly1305_decrypt(key, nonce, aad, res.get("ct", []), bad_tag).get("ok", false) { passed += 1 }
-      def empty_r = v_chacha20_poly1305_encrypt(key, nonce, aad, [])
-      def empty_d = v_chacha20_poly1305_decrypt(key, nonce, aad, [], empty_r.get("tag", []))
-      total += 1
-      if empty_r.get("ok", false) && empty_d.get("ok", false) && empty_d.get("pt", []).len == 0 { passed += 1 }
-      total += 1
-      if !v_chacha20_poly1305_encrypt(key, [1, 2, 3], aad, pt).get("ok", false) { passed += 1 }
-      total += 1
-      if !v_chacha20_poly1305_encrypt([1, 2, 3], nonce, aad, pt).get("ok", false) { passed += 1 }
-      assert_eq(v_chacha_rotl32_ct(0x12345678, 8), 0x34567812, "rotl32_ct")
-      assert(total == passed, "chacha20_poly1305 verified vectors")
-      print("✓ core.math.cipher.symmetric.poly1305 passed " + to_str(passed) + "/" + to_str(total))
-   }
+   mut total = 0
+   mut passed = 0
+   ;; RFC 8439 §2.8.2 AEAD test vector
+   def test_key = hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+   def nonce = hex_to_bytes("070000004041424344454647")
+   def aad = hex_to_bytes("50515253c0c1c2c3c4c5c6c7")
+   def test_pt = str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+   def exp_ct = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
+   def exp_tag = "1ae10b594f09e26a7e902ecbd0600691"
+   def res = v_chacha20_poly1305_encrypt(test_key, nonce, aad, test_pt)
+   total += 1
+   if res.get("ok", false) && bytes_to_hex(res.get("ct", [])) == exp_ct && bytes_to_hex(res.get("tag", [])) == exp_tag { passed += 1 }
+   def dec = v_chacha20_poly1305_decrypt(test_key, nonce, aad, res.get("ct", []), res.get("tag", []))
+   total += 1
+   if dec.get("ok", false) && bytes_to_hex(dec.get("pt", [])) == bytes_to_hex(test_pt) { passed += 1 }
+   ;; RFC 8439 §A.5 test vector
+   def k2 = hex_to_bytes("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0")
+   def n2 = hex_to_bytes("000000000102030405060708")
+   def a2 = hex_to_bytes("f33388860000000000004e91")
+   def p2 = str_to_bytes("Internet-Draft: draft-irtf-cfrg-chacha20-poly1305-03")
+   def r2 = v_chacha20_poly1305_encrypt(k2, n2, a2, p2)
+   def d2 = v_chacha20_poly1305_decrypt(k2, n2, a2, r2.get("ct", []), r2.get("tag", []))
+   total += 1
+   if r2.get("ok", false) && d2.get("ok", false) && bytes_to_hex(d2.get("pt", [])) == bytes_to_hex(p2) { passed += 1 }
+   ;; Wycheproof edge cases: flipped tag byte, empty plaintext roundtrip, bad nonce len, bad key len
+   mut test_bad_tag = res.get("tag", [])
+   test_bad_tag[15] = int(test_bad_tag[15]) ^ 1
+   total += 1
+   if !v_chacha20_poly1305_decrypt(test_key, nonce, aad, res.get("ct", []), test_bad_tag).get("ok", false) { passed += 1 }
+   def empty_r = v_chacha20_poly1305_encrypt(test_key, nonce, aad, [])
+   def empty_d = v_chacha20_poly1305_decrypt(test_key, nonce, aad, [], empty_r.get("tag", []))
+   total += 1
+   if empty_r.get("ok", false) && empty_d.get("ok", false) && empty_d.get("pt", []).len == 0 { passed += 1 }
+   total += 1
+   if !v_chacha20_poly1305_encrypt(test_key, [1, 2, 3], aad, test_pt).get("ok", false) { passed += 1 }
+   total += 1
+   if !v_chacha20_poly1305_encrypt([1, 2, 3], nonce, aad, test_pt).get("ok", false) { passed += 1 }
+   assert_eq(v_chacha_rotl32_ct(0x12345678, 8), 0x34567812, "rotl32_ct")
+   assert(total == passed, "chacha20_poly1305 verified vectors")
+   print("✓ core.math.cipher.symmetric.poly1305 passed " + to_str(passed) + "/" + to_str(total))
 }

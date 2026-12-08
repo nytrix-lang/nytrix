@@ -1954,11 +1954,12 @@ static bool pk_transform(pk_t *p) {
  * otherwise it immediately resumes the original scalar loop.
  */
 typedef struct {
-  size_t header, latch, pre, body, phi_at;
-  int iv, init, lower, source_base, dest_base, key, allocation;
+  size_t header, latch, pre, body, phi_at, ptr_phi_at;
+  int iv, init, ptr_iv, ptr_init, lower, source_base, dest_base, key, allocation;
   nyr_cmp_t stop_cmp;
   bool bias_source, bias_key;
   bool strict_bound, heap, pointer_iv, narrow_iv, shifted_index;
+  bool has_ptr_phi, ptr_is_dest;
   int64_t allocation_size;
 } pk_shift_t;
 
@@ -2110,6 +2111,26 @@ static const nyr_inst_t *pk_shift_test_load(const pk_t *p, int value,
   return NULL;
 }
 
+static bool pk_shift_step_const(const pk_t *p, int value, int base,
+                                int64_t *delta_out) {
+  const nyr_inst_t *in = pk_def(p, value);
+  int64_t k = 0;
+  if (!in || (in->flags & NYIR_INST_F_NARROW32))
+    return false;
+  if (in->op == NYIR_SUB_I64 && in->a == base && pk_const(p, in->b, &k) &&
+      k != INT64_MIN) {
+    *delta_out = -k;
+    return true;
+  }
+  if (in->op == NYIR_ADD_I64 &&
+      ((in->a == base && pk_const(p, in->b, &k)) ||
+       (in->b == base && pk_const(p, in->a, &k)))) {
+    *delta_out = k;
+    return true;
+  }
+  return false;
+}
+
 static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
                                      pk_shift_t *m) {
   const nyr_cfg_t *cfg = &p->cfg;
@@ -2148,16 +2169,37 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     if (p->f->data[i].op != NYIR_BR && p->f->data[i].op != NYIR_NOP &&
         p->f->data[i].op != NYIR_LABEL)
       return false;
-  const nyr_inst_t *phi = NULL;
-  size_t phi_at = SIZE_MAX;
+  const nyr_inst_t *phis[2] = {NULL, NULL};
+  size_t phi_ats[2] = {SIZE_MAX, SIZE_MAX};
+  size_t phi_count = 0;
   for (size_t i = cfg->block_start[h]; i < cfg->block_end[h]; ++i)
     if (p->f->data[i].op == NYIR_PHI) {
-      if (phi)
+      if (phi_count >= 2)
         return false;
-      phi = &p->f->data[i];
-      phi_at = i;
+      phis[phi_count] = &p->f->data[i];
+      phi_ats[phi_count] = i;
+      ++phi_count;
     }
-  if (!phi || phi->phi_incoming_len != 2)
+  if (phi_count == 0)
+    return false;
+  const nyr_inst_t *bound = pk_def(p, ht->a);
+  if (!bound || bound->op != NYIR_CMP_I64 ||
+      (bound->cmp != NYIR_CMP_GE && bound->cmp != NYIR_CMP_GT) ||
+      !pk_shift_invariant(p, pre, bound->b) ||
+      (bound->flags & NYIR_INST_F_ASSUME))
+    return false;
+  size_t iv_slot = SIZE_MAX;
+  for (size_t i = 0; i < phi_count; ++i)
+    if (phis[i]->dst == bound->a)
+      iv_slot = i;
+  if (iv_slot == SIZE_MAX)
+    return false;
+  const nyr_inst_t *phi = phis[iv_slot];
+  size_t phi_at = phi_ats[iv_slot];
+  const nyr_inst_t *ptr_phi = phi_count == 2 ? phis[1 - iv_slot] : NULL;
+  size_t ptr_phi_at = phi_count == 2 ? phi_ats[1 - iv_slot] : SIZE_MAX;
+  if (phi->phi_incoming_len != 2 ||
+      (ptr_phi && ptr_phi->phi_incoming_len != 2))
     return false;
   int init = -1, next = -1;
   for (size_t i = 0; i < 2; ++i) {
@@ -2166,20 +2208,26 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     if (phi->phi_incoming[i].predecessor_label == cfg->block_label[l])
       next = phi->phi_incoming[i].value;
   }
-  int64_t k = 0;
-  const nyr_inst_t *step = pk_def(p, next);
-  const nyr_inst_t *bound = pk_def(p, ht->a);
-  if (init < 0 || !step || step->op != NYIR_SUB_I64 || step->a != phi->dst ||
-      !pk_const(p, step->b, &k) || (k != 1 && k != 8) || !bound ||
-      bound->op != NYIR_CMP_I64 ||
-      (bound->cmp != NYIR_CMP_GE && bound->cmp != NYIR_CMP_GT) ||
-      bound->a != phi->dst || !pk_shift_invariant(p, pre, bound->b) ||
-      (bound->flags & NYIR_INST_F_ASSUME))
+  int64_t delta = 0;
+  if (init < 0 || !pk_shift_step_const(p, next, phi->dst, &delta) ||
+      (ptr_phi ? delta != -1 : (delta != -1 && delta != -8)))
     return false;
-  bool pointer_iv = k == 8;
+  int ptr_init = -1, ptr_next = -1;
+  if (ptr_phi) {
+    for (size_t i = 0; i < 2; ++i) {
+      if (ptr_phi->phi_incoming[i].predecessor_label == cfg->block_label[pre])
+        ptr_init = ptr_phi->phi_incoming[i].value;
+      if (ptr_phi->phi_incoming[i].predecessor_label == cfg->block_label[l])
+        ptr_next = ptr_phi->phi_incoming[i].value;
+    }
+    int64_t ptr_delta = 0;
+    if (ptr_init < 0 || !pk_shift_invariant(p, pre, ptr_init) ||
+        !pk_shift_step_const(p, ptr_next, ptr_phi->dst, &ptr_delta) ||
+        ptr_delta != -8)
+      return false;
+  }
+  bool pointer_iv = !ptr_phi && delta == -8;
   bool narrow_iv = false;
-  if (step->flags & NYIR_INST_F_NARROW32)
-    return false;
   const nyr_inst_t *test = pk_def(p, bt->a);
   if (!test || test->op != NYIR_CMP_I64 ||
       (test->flags & NYIR_INST_F_ASSUME))
@@ -2258,13 +2306,25 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     return false;
   int sb = bound->b, db = -1;
   int source_delta = 0, dest_delta = 0;
-  if (pointer_iv) {
-    const nyr_inst_t *dest = pk_def(p, store->a);
+  bool ptr_is_dest = false;
+  if (ptr_phi) {
     int64_t offset = 0;
-    if (load->a != phi->dst || !dest || dest->op != NYIR_ADD_I64 ||
-        !((dest->a == phi->dst && pk_const(p, dest->b, &offset)) ||
-          (dest->b == phi->dst && pk_const(p, dest->a, &offset))) ||
-        offset != 8)
+    if (store->a == ptr_phi->dst &&
+        pk_shift_step_const(p, load->a, ptr_phi->dst, &offset) &&
+        offset == -8) {
+      ptr_is_dest = true;
+    } else if (load->a == ptr_phi->dst &&
+               pk_shift_step_const(p, store->a, ptr_phi->dst, &offset) &&
+               offset == 8) {
+      ptr_is_dest = false;
+    } else {
+      return false;
+    }
+    sb = ptr_init;
+  } else if (pointer_iv) {
+    int64_t offset = 0;
+    if (load->a != phi->dst ||
+        !pk_shift_step_const(p, store->a, phi->dst, &offset) || offset != 8)
       return false;
   } else {
     sb = pk_shift_address_base(p, load->a, phi->dst, &narrow_iv, &source_delta);
@@ -2274,7 +2334,7 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
       return false;
   }
   /*
-   * Values besides the induction phi cannot escape the skipped iterations.
+   * Values besides the induction phis cannot escape the skipped iterations.
    */
   for (size_t i = 0; i < p->f->len; ++i) {
     size_t use_block = cfg->inst_block[i];
@@ -2284,7 +2344,8 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     int args[] = {in->a, in->b, in->c, in->d, in->e, in->f};
     for (size_t j = 0; j < sizeof(args) / sizeof(args[0]); ++j) {
       int v = args[j];
-      if (v < 0 || v == phi->dst || v >= p->f->next_value || p->defs[v] < 0)
+      if (v < 0 || v == phi->dst || (ptr_phi && v == ptr_phi->dst) ||
+          v >= p->f->next_value || p->defs[v] < 0)
         continue;
       size_t def_block = cfg->inst_block[(size_t)p->defs[v]];
       if (def_block == h || def_block == body || def_block == l)
@@ -2292,7 +2353,8 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     }
     for (size_t j = 0; j < in->phi_incoming_len; ++j) {
       int v = in->phi_incoming[j].value;
-      if (v < 0 || v == phi->dst || v >= p->f->next_value || p->defs[v] < 0)
+      if (v < 0 || v == phi->dst || (ptr_phi && v == ptr_phi->dst) ||
+          v >= p->f->next_value || p->defs[v] < 0)
         continue;
       size_t def_block = cfg->inst_block[(size_t)p->defs[v]];
       if (def_block == h || def_block == body || def_block == l)
@@ -2300,7 +2362,8 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
     }
     for (size_t j = 0; j < in->extra_args_len; ++j) {
       int v = in->extra_args[j];
-      if (v < 0 || v == phi->dst || v >= p->f->next_value || p->defs[v] < 0)
+      if (v < 0 || v == phi->dst || (ptr_phi && v == ptr_phi->dst) ||
+          v >= p->f->next_value || p->defs[v] < 0)
         continue;
       size_t def_block = cfg->inst_block[(size_t)p->defs[v]];
       if (def_block == h || def_block == body || def_block == l)
@@ -2340,7 +2403,10 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
   if (allocation < 0)
     return false;
   *m = (pk_shift_t){.header = h, .latch = l, .pre = pre, .body = body,
-                    .phi_at = phi_at, .iv = phi->dst, .init = init,
+                    .phi_at = phi_at, .ptr_phi_at = ptr_phi_at,
+                    .iv = phi->dst, .init = init,
+                    .ptr_iv = ptr_phi ? ptr_phi->dst : -1,
+                    .ptr_init = ptr_init,
                     .lower = bound->b, .source_base = sb, .dest_base = db,
                     .key = key, .allocation = allocation,
                     .stop_cmp = stop_cmp, .bias_source = bias_source,
@@ -2349,6 +2415,8 @@ static bool pk_shift_match_candidate(pk_t *p, size_t h, size_t l,
                     .heap = heap,
                     .pointer_iv = pointer_iv, .narrow_iv = narrow_iv,
                     .shifted_index = dest_delta == 1,
+                    .has_ptr_phi = ptr_phi != NULL,
+                    .ptr_is_dest = ptr_is_dest,
                     .allocation_size = allocation_size};
   return true;
 }
@@ -2395,8 +2463,20 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
                        m->allocation_size - 72, NYIR_CMP_EQ);
   int last = pk_emit(p, NYIR_ADD_I64, m->allocation, extent, -1, 0,
                      NYIR_CMP_EQ);
+  int minimum = pk_emit(p, NYIR_ADD_I64, m->lower, bound_delta, -1, 0,
+                        NYIR_CMP_EQ);
+  int ptr_first_delta = m->has_ptr_phi
+                        ? pk_emit(p, NYIR_CONST_I64, -1, -1, -1,
+                                  m->ptr_is_dest ? 64 : 56, NYIR_CMP_EQ)
+                        : -1;
+  int ptr_step = (m->has_ptr_phi && !m->ptr_is_dest)
+                 ? pk_emit(p, NYIR_CONST_I64, -1, -1, -1, 64, NYIR_CMP_EQ)
+                 : -1;
   int same;
-  if (m->pointer_iv) {
+  if (m->has_ptr_phi) {
+    same = pk_emit(p, NYIR_CMP_I64, m->init, minimum, -1, NYIR_CMP_GE,
+                   NYIR_CMP_GE);
+  } else if (m->pointer_iv) {
     same = pk_emit(p, NYIR_CMP_I64, m->init, zero, -1, NYIR_CMP_GE,
                     NYIR_CMP_GE);
   } else {
@@ -2420,21 +2500,44 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
                                   NYIR_CMP_GE, NYIR_CMP_GE);
   int index_ok = pk_emit(p, NYIR_CMP_I64, m->init, max_index, -1,
                          NYIR_CMP_LE, NYIR_CMP_LE);
-  int base_ok = pk_emit(p, NYIR_CMP_I64, m->source_base, m->allocation, -1,
-                        NYIR_CMP_GE, NYIR_CMP_GE);
-  int initial_first = pk_emit(p, NYIR_SUB_I64, m->init, first_delta, -1, 0,
-                              NYIR_CMP_EQ);
-  int initial_address = initial_first;
-  if (!m->pointer_iv) {
-    int initial_offset = pk_emit(p, NYIR_SHL_I64, initial_first, three, -1, 0,
-                                 NYIR_CMP_EQ);
-    if (initial_offset < 0)
+  int base_ok, initial_first = 0, initial_address, initial_low;
+  if (m->has_ptr_phi) {
+    int ptr_ge_alloc = pk_emit(p, NYIR_CMP_I64, m->ptr_init, m->allocation, -1,
+                               NYIR_CMP_GE, NYIR_CMP_GE);
+    initial_address = pk_emit(p, NYIR_SUB_I64, m->ptr_init, ptr_first_delta, -1,
+                              0, NYIR_CMP_EQ);
+    int span_iters = pk_emit(p, NYIR_SUB_I64, m->init, minimum, -1, 0,
+                             NYIR_CMP_EQ);
+    int span_bytes = pk_emit(p, NYIR_SHL_I64, span_iters, three, -1, 0,
+                             NYIR_CMP_EQ);
+    int min_address = pk_emit(p, NYIR_SUB_I64, initial_address, span_bytes, -1,
+                              0, NYIR_CMP_EQ);
+    int min_ok = pk_emit(p, NYIR_CMP_I64, min_address, m->allocation, -1,
+                         NYIR_CMP_GE, NYIR_CMP_GE);
+    if (ptr_ge_alloc < 0 || span_iters < 0 || span_bytes < 0 ||
+        min_address < 0 || min_ok < 0)
       return false;
-    initial_address = pk_emit(p, NYIR_ADD_I64, m->source_base, initial_offset,
-                              -1, 0, NYIR_CMP_EQ);
+    base_ok = pk_emit(p, NYIR_AND_I64, ptr_ge_alloc, min_ok, -1, 0,
+                      NYIR_CMP_EQ);
+    initial_low = pk_emit(p, NYIR_CMP_I64, initial_address, m->allocation, -1,
+                          NYIR_CMP_GE, NYIR_CMP_GE);
+  } else {
+    base_ok = pk_emit(p, NYIR_CMP_I64, m->source_base, m->allocation, -1,
+                      NYIR_CMP_GE, NYIR_CMP_GE);
+    initial_first = pk_emit(p, NYIR_SUB_I64, m->init, first_delta, -1, 0,
+                            NYIR_CMP_EQ);
+    initial_address = initial_first;
+    if (!m->pointer_iv) {
+      int initial_offset = pk_emit(p, NYIR_SHL_I64, initial_first, three, -1, 0,
+                                   NYIR_CMP_EQ);
+      if (initial_offset < 0)
+        return false;
+      initial_address = pk_emit(p, NYIR_ADD_I64, m->source_base, initial_offset,
+                                -1, 0, NYIR_CMP_EQ);
+    }
+    initial_low = pk_emit(p, NYIR_CMP_I64, initial_address, m->source_base,
+                          -1, NYIR_CMP_GE, NYIR_CMP_GE);
   }
-  int initial_low = pk_emit(p, NYIR_CMP_I64, initial_address, m->source_base,
-                            -1, NYIR_CMP_GE, NYIR_CMP_GE);
   int initial_high = pk_emit(p, NYIR_CMP_I64, initial_address, last, -1,
                              NYIR_CMP_LE, NYIR_CMP_LE);
   int safe_lower = pk_emit(p, NYIR_AND_I64, safe, lower_ok, -1, 0,
@@ -2449,8 +2552,6 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
                         NYIR_CMP_EQ);
   int enabled = pk_emit(p, NYIR_AND_I64, safe_lower, same, -1, 0, NYIR_CMP_EQ);
   enabled = pk_emit(p, NYIR_AND_I64, enabled, safe_source, -1, 0, NYIR_CMP_EQ);
-  int minimum = pk_emit(p, NYIR_ADD_I64, m->lower, bound_delta, -1, 0,
-                         NYIR_CMP_EQ);
   int sign = -1, vector_sign = -1, key_value = m->key;
   if (m->bias_source) {
     sign = pk_emit(p, NYIR_CONST_I64, -1, -1, -1, INT64_MIN, NYIR_CMP_EQ);
@@ -2469,6 +2570,8 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
       safe_lower < 0 || limit < 0 ||
       extent < 0 || last < 0 || same < 0 || low_ok < 0 ||
       high_ok < 0 || safe < 0 || enabled < 0 || key_value < 0 || key < 0 ||
+      (m->has_ptr_phi &&
+       (ptr_first_delta < 0 || (!m->ptr_is_dest && ptr_step < 0))) ||
       (m->bias_source && (sign < 0 || vector_sign < 0)) || !pk_br(p, header) ||
       !pk_label(p, header))
     return false;
@@ -2476,20 +2579,33 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
   if (phi_at < 0)
     return false;
   int iv = f->data[phi_at].dst;
+  int ptr_phi_new_at = -1, ptr_iv = -1;
+  if (m->has_ptr_phi) {
+    ptr_phi_new_at = pk_phi2(p, prep, m->ptr_init);
+    if (ptr_phi_new_at < 0)
+      return false;
+    ptr_iv = f->data[ptr_phi_new_at].dst;
+  }
   int enough = pk_emit(p, NYIR_CMP_I64, iv, minimum, -1, NYIR_CMP_GE,
                        NYIR_CMP_GE);
   int run = pk_emit(p, NYIR_AND_I64, enabled, enough, -1, 0, NYIR_CMP_EQ);
   if (enough < 0 || run < 0 || !pk_br_if(p, run, window) ||
       !pk_br(p, fallback) || !pk_label(p, window))
     return false;
-  int first = pk_emit(p, NYIR_SUB_I64, iv, first_delta, -1, 0, NYIR_CMP_EQ);
-  int source = first;
-  if (!m->pointer_iv) {
-    int offset = pk_emit(p, NYIR_SHL_I64, first, three, -1, 0, NYIR_CMP_EQ);
-    if (offset < 0)
-      return false;
-    source = pk_emit(p, NYIR_ADD_I64, m->source_base, offset, -1, 0,
+  int first = 0, source = -1;
+  if (m->has_ptr_phi) {
+    source = pk_emit(p, NYIR_SUB_I64, ptr_iv, ptr_first_delta, -1, 0,
                      NYIR_CMP_EQ);
+  } else {
+    first = pk_emit(p, NYIR_SUB_I64, iv, first_delta, -1, 0, NYIR_CMP_EQ);
+    source = first;
+    if (!m->pointer_iv) {
+      int offset = pk_emit(p, NYIR_SHL_I64, first, three, -1, 0, NYIR_CMP_EQ);
+      if (offset < 0)
+        return false;
+      source = pk_emit(p, NYIR_ADD_I64, m->source_base, offset, -1, 0,
+                       NYIR_CMP_EQ);
+    }
   }
   /*
    * The first packet is in the allocation, source_base is at or above its
@@ -2542,10 +2658,20 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
   if (f->len != before_store + 1)
     return false;
   int next = pk_emit(p, NYIR_SUB_I64, iv, packet_step, -1, 0, NYIR_CMP_EQ);
-  if (destination < 0 || high_destination < 0 || next < 0 || !pk_br(p, header) ||
+  int ptr_next = m->has_ptr_phi
+                 ? (m->ptr_is_dest
+                    ? source
+                    : pk_emit(p, NYIR_SUB_I64, ptr_iv, ptr_step, -1, 0,
+                              NYIR_CMP_EQ))
+                 : -1;
+  if (destination < 0 || high_destination < 0 || next < 0 ||
+      (m->has_ptr_phi && ptr_next < 0) || !pk_br(p, header) ||
       !pk_label(p, fallback) || !pk_br(p, p->cfg.block_label[m->header]))
     return false;
   f->data[phi_at].phi_incoming[1] = (nyr_phi_incoming_t){store, next};
+  if (m->has_ptr_phi)
+    f->data[ptr_phi_new_at].phi_incoming[1] =
+        (nyr_phi_incoming_t){store, ptr_next};
   nyr_inst_t *scalar_phi = &f->data[m->phi_at];
   bool changed = false;
   for (size_t i = 0; i < scalar_phi->phi_incoming_len; ++i)
@@ -2556,6 +2682,19 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
     }
   if (!changed)
     return false;
+  if (m->has_ptr_phi) {
+    nyr_inst_t *scalar_ptr_phi = &f->data[m->ptr_phi_at];
+    bool ptr_changed = false;
+    for (size_t i = 0; i < scalar_ptr_phi->phi_incoming_len; ++i)
+      if (scalar_ptr_phi->phi_incoming[i].predecessor_label ==
+          p->cfg.block_label[m->pre]) {
+        scalar_ptr_phi->phi_incoming[i] =
+            (nyr_phi_incoming_t){fallback, ptr_iv};
+        ptr_changed = true;
+      }
+    if (!ptr_changed)
+      return false;
+  }
   const nyr_inst_t *preterm = pk_term(p, m->pre);
   if (preterm && preterm->op == NYIR_BR)
     f->data[(size_t)(preterm - f->data)].imm = prep;
