@@ -228,6 +228,41 @@ static bool ny_check_deep_acyclic_chain(void) {
   return ok;
 }
 
+static void ny_build_tiny_branch_leaf(nyr_func_t *f) {
+  nyr_opt_begin(f);
+  ny_set_i64_param(f);
+  int arg = ny_load_local(f, 0);
+  int zero = nyr_opt_const(f, 0);
+  int is_negative = nyr_opt_cmp(f, arg, zero, NYIR_CMP_LT);
+  nyr_opt_br_if(f, is_negative, 10);
+  nyr_opt_label(f, 11);
+  nyr_opt_ret(f, arg);
+  nyr_opt_label(f, 10);
+  nyr_opt_ret(f, zero);
+}
+
+static bool ny_check_tiny_leaf_loop_overrides_cold_pressure(void) {
+  nyr_func_t caller, callee;
+  ny_build_loop_caller(&caller);
+  ny_build_tiny_branch_leaf(&callee);
+  /* Model a sparse/high-water SSA body without adding live instructions. */
+  callee.next_value = 400;
+  const nyr_inline_callee_t callees[] = {{"branching_leaf", &callee}};
+  nyr_set_inline_callees(callees, 1);
+  bool ok = nyr_opt_verify(&callee, "inline-tiny-loop-leaf/callee") &&
+            nyr_opt_verify(&caller, "inline-tiny-loop-leaf/before") &&
+            nyr_inline_general(&caller) &&
+            nyr_opt_verify(&caller, "inline-tiny-loop-leaf/after") &&
+            ny_count_calls(&caller) == 0 &&
+            nyr_opt_eval(&caller, "inline-tiny-loop-leaf") == 6;
+  if (!ok)
+    nyr_dump(stderr, &caller, "inline-tiny-loop-leaf/after");
+  nyr_set_inline_callees(NULL, 0);
+  nyr_ir_func_free(&caller);
+  nyr_ir_func_free(&callee);
+  return ok;
+}
+
 static bool ny_check_cfg_inline_preserves_loop_phis(void) {
   nyr_func_t caller, callee;
   ny_build_loop_caller(&caller);
@@ -725,6 +760,7 @@ static bool ny_check_small_inline_preserves_nontermination(void) {
 int main(void) {
   return ny_check_small_inline_distinguishes_constant_from_parameter() &&
                  ny_check_wrapper_chain() && ny_check_deep_acyclic_chain() &&
+                 ny_check_tiny_leaf_loop_overrides_cold_pressure() &&
                  ny_check_cfg_inline_preserves_loop_phis() &&
                  ny_check_growth_budget_stops_rounds() &&
                  ny_check_mutual_recursion() &&
