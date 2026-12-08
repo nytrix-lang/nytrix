@@ -8666,6 +8666,7 @@ fn _x86_lite_step(dict st) dict {
    def base = int(loaded[1])
    def off = pc - base
    def b0 = _byte_at(blob, off)
+   def mode_bits = int(st.get("arch", dict()).get("bits", 64))
    if b0 < 0 { return st.set("step_ok", false).set("step_reason", "pc_out_of_blob") }
    mut next = pc + 1
    mut out = st
@@ -9038,6 +9039,12 @@ fn _x86_lite_step(dict st) dict {
       else { out = _gpr_write(out,4,next_stack,false) }
       next = wide ? int(return_addr) : int(return_addr) & 0xffffffff
       desc = b0 == 0xc2 ? "ret " + to_str(cleanup) : "ret"
+   } elif b0 == 0xf3 && _byte_at(blob, off + 1) == 0x0f &&
+      _byte_at(blob, off + 2) == 0x1e &&
+      ((mode_bits == 64 && _byte_at(blob, off + 3) == 0xfa) ||
+         (mode_bits == 32 && _byte_at(blob, off + 3) == 0xfb)) {
+      next = pc + 4
+      desc = mode_bits == 64 ? "endbr64" : "endbr32"
    } elif b0 == 0x90 {
       desc = "nop"
    } elif (b0 == 0x0f &&
