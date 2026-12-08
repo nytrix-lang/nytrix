@@ -5364,7 +5364,12 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                               !need_iv_vec && reduction_kind == VEC_RED_ADD &&
                               reduction_update_idx < update_idx &&
                               fixed_trip >= 8 * vf && vec_ops <= 4;
-    if ((unroll_fixed_body || unroll_var_body || unroll_reduction ||
+    /*
+     * Keep multi-store vector bodies looped: cloning currently drops later
+     * store streams, which changes program data.
+     */
+    if (vec_stores <= 1 &&
+        (unroll_fixed_body || unroll_var_body || unroll_reduction ||
          unroll_accumulator) &&
         body_target == latch &&
         vector_unroll_shape(f, &cfg, latch, update_idx)) {

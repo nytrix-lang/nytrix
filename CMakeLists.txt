@@ -2304,6 +2304,13 @@ nytrix_add_tool(ny-fmt "fmt")
 # directly instead of starting the compiler for each batch of source paths.
 # A cross build cannot execute its target compiler on the build host.
 option(NYTRIX_FMT_NATIVE_WORKER "Build the Ny formatter analysis worker" ON)
+set(_fmt_worker_backend_args)
+if (APPLE AND NYTRIX_USE_LLVM AND
+    (CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" OR
+     CMAKE_OSX_ARCHITECTURES MATCHES "(^|;)(arm64|aarch64)(;|$)"))
+  list(APPEND _fmt_worker_backend_args "--native-backend=llvm")
+  target_compile_definitions(ny-fmt PRIVATE NYTRIX_FMT_USE_LLVM_BACKEND=1)
+endif()
 if (NYTRIX_FMT_NATIVE_WORKER AND NOT CMAKE_CROSSCOMPILING)
   if (TARGET ny-full)
     set(_fmt_bootstrap_compiler ny-full)
@@ -2322,6 +2329,7 @@ if (NYTRIX_FMT_NATIVE_WORKER AND NOT CMAKE_CROSSCOMPILING)
   add_custom_command(
     OUTPUT "${NYTRIX_FMT_STRUCTURE_WORKER}"
     COMMAND "$<TARGET_FILE:${_fmt_bootstrap_compiler}>" --run=none -O2
+      ${_fmt_worker_backend_args}
       ${_fmt_worker_sanitize_args}
       "--output=${NYTRIX_FMT_STRUCTURE_WORKER}"
       "${NYTRIX_ROOT}/src/cmd/tools/fmt/structure.ny"

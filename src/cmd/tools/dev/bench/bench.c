@@ -466,9 +466,9 @@ static int assemble_fixture(const char *fixtures_dir,
         char key_input[2048];
         long compiler_mtime = (long)compiler_st.st_mtime;
         int key_len = snprintf(key_input, sizeof(key_input),
-                               "%s %s %ld %ld %s %s",
+                               "%s %s %lld %ld %s %s",
                                specs[i].route, specs[i].flags,
-                               compiler_st.st_size, compiler_mtime,
+                               (long long)compiler_st.st_size, compiler_mtime,
                                source_hash ? source_hash : "", objdump ? objdump : "");
         free(source_hash);
 
