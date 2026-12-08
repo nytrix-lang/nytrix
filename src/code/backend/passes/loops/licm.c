@@ -633,7 +633,7 @@ static bool licm_candidate(
       ((stored_local && stored_local[in->imm]) ||
        (addr_taken_local && addr_taken_local[in->imm])))
     return false;
-  if (!licm_allow_address_hoist &&
+  if (!licm_allow_address_hoist && !getenv("NYTRIX_LICM_HOLD_ADDR") &&
       ((in->op == NYIR_ADD_I64 && in->dst >= 0 &&
         licm_memory_address_component(f, in->dst, 0) &&
         !(in->flags & NYIR_INST_F_AFFINE_ADDR_BASE)) ||
@@ -1448,6 +1448,21 @@ bool nyr_licm(nyr_func_t *f) {
     }
   }
   if (!has_loop_branches) {
+    licm_clear_affine_address_markers(f);
+    return true;
+  }
+  int64_t cur_label = -1;
+  bool has_backedge_hint = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_LABEL)
+      cur_label = f->data[i].imm;
+    else if ((f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF) &&
+             cur_label >= 0 && f->data[i].imm <= cur_label) {
+      has_backedge_hint = true;
+      break;
+    }
+  }
+  if (!has_backedge_hint) {
     licm_clear_affine_address_markers(f);
     return true;
   }
