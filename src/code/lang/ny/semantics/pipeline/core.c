@@ -3543,7 +3543,8 @@ typedef struct ny_hm_state_t {
   ny_hm_expr_type_fact_list expr_type_facts;
   bool trace_type_detail;
   bool trace_deep;
-  size_t debug_std_default_constraints_suppressed;
+  bool trace_stdlib;
+  size_t debug_std_constraints_suppressed;
   /*
    * Statement-mode partial-application bookkeeping: the statement call being
    * inferred and the required arguments its desugared residual still needs.

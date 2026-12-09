@@ -65,7 +65,9 @@ static bool finish(nyr_func_t *f, bool ok) {
   return verified;
 }
 
-/* Four-lane f64 arithmetic, shuffle, splat, and reduction. */
+/*
+ * Four-lane f64 arithmetic, shuffle, splat, and reduction.
+ */
 static bool build_f64(nyr_func_t *f) {
   if (!begin(f))
     return false;
@@ -92,8 +94,10 @@ static bool build_f64(nyr_func_t *f) {
   return finish(f, ok);
 }
 
-/* Four-lane i64 arithmetic: add/sub/and/or/xor, the AVX2 multiply and shift
- * sequences, divide by a power of two, compare plus select, splat, reduce. */
+/*
+ * Four-lane i64 arithmetic: add/sub/and/or/xor, the AVX2 multiply and shift
+ * sequences, divide by a power of two, compare plus select, splat, reduce.
+ */
 static bool build_i64(nyr_func_t *f) {
   if (!begin(f))
     return false;
@@ -138,7 +142,9 @@ static bool build_i64(nyr_func_t *f) {
   return finish(f, ok);
 }
 
-/* Eight-lane f32 arithmetic plus the i64 -> f64 conversion (VPERMQ). */
+/*
+ * Eight-lane f32 arithmetic plus the i64 -> f64 conversion (VPERMQ).
+ */
 static bool build_f32_and_convert(nyr_func_t *f) {
   if (!begin(f))
     return false;

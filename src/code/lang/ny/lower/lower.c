@@ -18,6 +18,7 @@
 #include "code/backend/core/abi.h"
 #include "code/backend/core/internal.h"
 #include "code/backend/core/nyr.h"
+#include "code/backend/passes/util.h"
 #include "code/backend/mach/fallback.h"
 #include "code/backend/runtime/aliases.h"
 #include "code/backend/runtime/shared.h"

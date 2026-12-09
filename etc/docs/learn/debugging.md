@@ -99,11 +99,14 @@ AST inspection is not a timing run.
 | `-vvvvv` | Deep optimizer detail for source code; imported-library internals stay hidden |
 | `-vvvvvv` | Includes imported-library debug, phase timing, process resources, and failure artifacts |
 
-Level five keeps imported-library internals out of the trace. Level six
-includes them and can produce very large output; filter the relevant function
-or category before capturing a large program:
+Imported-library type constraints are summarized by default, even at `-vvvv`.
+Set `NYTRIX_TRACE_STDLIB=1` to include their full HM trace. Level five keeps
+other imported-library internals out of the trace; level six includes them and
+can produce very large output. Filter the relevant function or category before
+capturing a large program:
 
 ```bash
+NYTRIX_TRACE_STDLIB=1 build/release/ny-full -vvvv case.ny
 build/release/ny-full -vvvvvv --dbg-filter=func:my_function case.ny
 build/release/ny-full -vvvvvv --dbg-filter=cat:PASS,LOWER case.ny
 build/release/ny-full -vvvvvv --delta-only case.ny

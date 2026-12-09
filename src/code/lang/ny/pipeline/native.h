@@ -5,10 +5,20 @@
 #include "base/options.h"
 #include "code/backend/core/module.h"
 #include "code/lang/ny/parser/ast.h"
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct codegen_t;
 typedef struct nyr_jit_image_impl_t nyr_jit_image_t;
+
+typedef struct {
+  nyr_func_t entry;
+  nyr_func_t *functions;
+  const char **names;
+  size_t count;
+  bool valid;
+} ny_pipeline_nir_program_t;
 
 typedef void (*nyr_link_visitor_t)(const char *library, void *ctx);
 
@@ -16,6 +26,10 @@ const nyr_runtime_services_t *ny_pipeline_runtime_services_get(void);
 char *ny_pipeline_native_cache_path(const char *source, const ny_options *opt);
 uint64_t ny_pipeline_diag_meta_hash(const ny_options *opt,
                                     const char *parse_name);
+void ny_pipeline_nir_program_free(ny_pipeline_nir_program_t *program);
+bool ny_pipeline_dump_built_nir(const ny_options *options,
+                                const ny_pipeline_nir_program_t *program,
+                                char *err, size_t err_len);
 
 /* Language-owned source adapter: lower a program to neutral NYIR, then hand
  * the module to the backend LLVM emitter. */
@@ -23,9 +37,16 @@ bool ny_pipeline_emit_llvm_program(struct codegen_t *cg,
                                    const program_t *program,
                                    const ny_options *options, char *err,
                                    size_t err_len);
+bool ny_pipeline_emit_llvm_program_with_nir(
+    struct codegen_t *cg, const program_t *program, const ny_options *options,
+    ny_pipeline_nir_program_t *built_nir, char *err, size_t err_len);
 
 bool ny_pipeline_emit_asm(const program_t *program, const ny_options *options,
                           const char *path, char *err, size_t err_len);
+bool ny_pipeline_emit_asm_with_nir(
+    const program_t *program, const ny_options *options,
+    const ny_pipeline_nir_program_t *built_nir, const char *path, char *err,
+    size_t err_len);
 bool ny_pipeline_emit_asm_entry(const program_t *program,
                                 const ny_options *options, const char *path,
                                 const char *entry_name, bool tag_return,

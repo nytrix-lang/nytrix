@@ -1315,6 +1315,110 @@ uint64_t nyr_debug_fingerprint(const nyr_func_t *f) {
   return hash;
 }
 
+static int nyr_debug_value_id(const int *value_map, size_t value_count,
+                              int value) {
+  return value >= 0 && (size_t)value < value_count &&
+                 value_map[value] >= 0
+             ? value_map[value]
+             : value;
+}
+
+static int64_t nyr_debug_label_id(const int64_t *old_labels,
+                                  const int64_t *new_labels,
+                                  size_t label_count, int64_t label) {
+  for (size_t i = 0; i < label_count; ++i)
+    if (old_labels[i] == label)
+      return new_labels[i];
+  return label;
+}
+
+uint64_t nyr_debug_semantic_fingerprint(const nyr_func_t *f) {
+  if (!f)
+    return nyr_debug_fingerprint(NULL);
+  nyr_func_t normalized = {0};
+  if (!nyr_ir_func_clone(f, &normalized))
+    return nyr_debug_fingerprint(f);
+
+  size_t value_count = f->next_value > 0 ? (size_t)f->next_value : 0;
+  int *value_map =
+      value_count ? ny_malloc_array(value_count, sizeof(*value_map)) : NULL;
+  size_t label_count = 0;
+  for (size_t i = 0; i < f->len; ++i)
+    label_count += f->data[i].op == NYIR_LABEL;
+  int64_t *old_labels =
+      label_count ? ny_malloc_array(label_count, sizeof(*old_labels)) : NULL;
+  int64_t *new_labels =
+      label_count ? ny_malloc_array(label_count, sizeof(*new_labels)) : NULL;
+  if ((value_count && !value_map) ||
+      (label_count && (!old_labels || !new_labels))) {
+    free(value_map);
+    free(old_labels);
+    free(new_labels);
+    nyr_ir_func_free(&normalized);
+    return nyr_debug_fingerprint(f);
+  }
+
+  for (size_t i = 0; i < value_count; ++i)
+    value_map[i] = -1;
+  size_t next_value = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    int dst = f->data[i].dst;
+    if (dst >= 0 && (size_t)dst < value_count && value_map[dst] < 0)
+      value_map[dst] = (int)next_value++;
+  }
+  size_t next_label = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op != NYIR_LABEL)
+      continue;
+    int64_t label = f->data[i].imm;
+    bool seen = false;
+    for (size_t j = 0; j < next_label; ++j)
+      seen |= old_labels[j] == label;
+    if (!seen) {
+      old_labels[next_label] = label;
+      new_labels[next_label] = (int64_t)next_label;
+      ++next_label;
+    }
+  }
+
+  for (size_t i = 0; i < normalized.len; ++i) {
+    nyr_inst_t *in = &normalized.data[i];
+    in->dst = nyr_debug_value_id(value_map, value_count, in->dst);
+    in->a = nyr_debug_value_id(value_map, value_count, in->a);
+    in->b = nyr_debug_value_id(value_map, value_count, in->b);
+    if (in->op == NYIR_INLINE_ASM &&
+        (in->imm == -14 || in->imm == -82 || in->imm == -83))
+      in->c = (int)nyr_debug_label_id(old_labels, new_labels, next_label,
+                                      in->c);
+    else
+      in->c = nyr_debug_value_id(value_map, value_count, in->c);
+    in->d = nyr_debug_value_id(value_map, value_count, in->d);
+    in->e = nyr_debug_value_id(value_map, value_count, in->e);
+    in->f = nyr_debug_value_id(value_map, value_count, in->f);
+    if (in->op == NYIR_LABEL || in->op == NYIR_BR ||
+        in->op == NYIR_BR_IF)
+      in->imm = nyr_debug_label_id(old_labels, new_labels, next_label,
+                                   in->imm);
+    for (size_t j = 0; j < in->extra_args_len; ++j)
+      in->extra_args[j] =
+          nyr_debug_value_id(value_map, value_count, in->extra_args[j]);
+    for (size_t j = 0; j < in->phi_incoming_len; ++j) {
+      in->phi_incoming[j].predecessor_label = nyr_debug_label_id(
+          old_labels, new_labels, next_label,
+          in->phi_incoming[j].predecessor_label);
+      in->phi_incoming[j].value = nyr_debug_value_id(
+          value_map, value_count, in->phi_incoming[j].value);
+    }
+  }
+  normalized.next_value = (int)next_value;
+  uint64_t hash = nyr_debug_fingerprint(&normalized);
+  free(value_map);
+  free(old_labels);
+  free(new_labels);
+  nyr_ir_func_free(&normalized);
+  return hash;
+}
+
 void nyr_pass_tag(char *buf, size_t n, const char *pass_name) {
   if (!buf || n < 4) {
     if (buf && n)

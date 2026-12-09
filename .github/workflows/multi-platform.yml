@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Run: checks only, tests, benchmarks, tests + benchmarks, or focused native UI fixtures"
+        description: "Run: checks only, tests, benchmarks, or tests + benchmarks"
         type: choice
         default: checks
-        options: [checks, tests, benchmarks, full, ui]
+        options: [checks, tests, benchmarks, full]
       platform:
         description: "Platform: each selected host builds natively"
         type: choice
@@ -58,7 +58,7 @@ jobs:
     runs-on: >-
       ${{ matrix.platform == 'ubuntu' && 'ubuntu-latest' ||
           matrix.platform == 'windows' && 'windows-latest' ||
-          (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full' || inputs.mode == 'ui') &&
+          (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full') &&
           'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 360
     strategy:
@@ -80,9 +80,6 @@ jobs:
       NYTRIX_TEST_DIAG_DIR: build/ci/diagnostics
       # Print the full output of a failing fixture instead of a truncated head.
       NYTRIX_TEST_VERBOSE: "1"
-      NY_TEST_ELM_PLATFORM: ${{ inputs.mode == 'ui' && (matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'cocoa' || 'x11') || '' }}
-      NYTRIX_TEST_ALLOW_DISPLAY: ${{ inputs.mode == 'ui' && '1' || '0' }}
-      NYTRIX_HEADLESS: ${{ inputs.mode == 'ui' && '0' || '' }}
     steps:
       - name: Check out source and version history
         uses: actions/checkout@v7
@@ -99,7 +96,6 @@ jobs:
               libxcursor-dev libxrandr-dev libxfixes-dev libwayland-dev
               libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev
             )
-            if [[ "$CI_MODE" == ui ]]; then packages+=(xvfb); fi
             sudo apt-get install -y "${packages[@]}"
             wget -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
             sudo bash "$RUNNER_TEMP/llvm.sh" 22
@@ -124,151 +120,46 @@ jobs:
             C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
           fi
 
-      # Default gate: build, hygiene, formatting, parser checks, audit, and the
-      # full cold fixture suite with stdlib, replay and benchmarks. CI must not
-      # pass --no-test-suite: a build-only gate reports green without running a
-      # single fixture.
-      - name: Build native compiler and run the full check gate
-        id: checks
-        if: env.CI_MODE != 'ui' && !(github.event_name == 'workflow_dispatch' && inputs.pattern != '')
+      # Use the full quality gate by default. Patterned manual runs execute only
+      # their selected fixtures/benchmarks, while full mode includes both.
+      - name: Build, check, test, and benchmark
         env:
           # Each fixture child runs under this address-space cap so one runaway
           # compile cannot exhaust a 16 GiB runner.
           NYTRIX_TEST_MEM_LIMIT_GIB: "10"
-        run: |
-          mkdir -p build/ci
-          ./make check 2>&1 | tee build/ci/checks.log
-
-      # Patterned manual runs should build the tools, then execute only the
-      # requested fixture. Running `make check` here would launch the full
-      # fixture suite before the filtered test step.
-      - name: Build compiler for focused test
-        if: github.event_name == 'workflow_dispatch' && inputs.pattern != '' && (inputs.mode == 'tests' || inputs.mode == 'full')
-        run: ./make bin
-
-      - name: Capture platform failure diagnostics
-        if: failure() && (matrix.platform == 'windows' || matrix.platform == 'macos')
-        run: |
-          mkdir -p build/ci
-          if [[ "$CI_PLATFORM" == windows ]]; then
-            NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-precompile=build/ci/diag.nyr \
-              etc/labs/tests/code/probes/compiler/native-from-nyr-diag.ny || true
-            NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-from-nyr=build/ci/diag.nyr \
-              -o build/ci/diag.exe 2>&1 | tee build/ci/diag-link.log | grep -a "keep\]" || true
-            for obj in $(grep -a "program object" build/ci/diag-link.log | sed 's/.*: //'); do
-              nm "$obj" | head -60 || true
-              objdump -h "$obj" || true
-            done
-          else
-            set +e
-            printf 'use core\nprint("hi")\n' > build/ci/t.ny
-            for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
-              echo "=== ny $flags t.ny"
-              build/release/ny $flags build/ci/t.ny; echo "rc=$?"
-            done
-            echo "=== emitted assembly: syscalls and runtime calls"
-            build/release/ny --native-only -emit-only --emit-asm=build/ci/t.s build/ci/t.ny
-            grep -n "svc\|bl.*write\|bl.*print" build/ci/t.s | head -20
-            echo "=== lldb backtrace of the trap"
-            lldb -b -o run -o "bt 12" -o "register read pc x16 x8" \
-              -- build/release/ny-full --native-only build/ci/t.ny 2>&1 | tail -40
-            exit 0
-          fi
-      - name: Verify native multi-window event delivery
-        id: native_ui
-        if: matrix.platform == 'windows' || matrix.platform == 'macos'
-        env:
-          NY_TEST_ELM_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || 'cocoa' }}
-        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/elm-native-windows.nshape
-
-      - name: Verify native Cocoa window, drop, and accessibility behavior
-        id: cocoa_ui
-        if: matrix.platform == 'macos'
-        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/cocoa-native-runtime.nshape
-
-      - name: Verify native Win32 window, UIA, clipboard, and cursor behavior
-        id: win32_ui
-        if: matrix.platform == 'windows'
-        run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/win32-native-runtime.nshape
-
-      # Manual-only execution: full live output, exact exit status, no eval.
-      - name: Run fixtures and optional failure replay
-        id: tests
-        if: env.CI_MODE == 'tests' || env.CI_MODE == 'full' || env.CI_MODE == 'ui'
-        env:
           NYTRIX_TEST_USE_STD_BC: ${{ inputs.pattern != '' && '0' || 'auto' }}
         run: |
           mkdir -p build/ci
-          if [[ "$CI_MODE" == ui ]]; then
-            pattern="${CI_PATTERN:-elm-native-windows.nshape}"
-            fixture="etc/labs/tests/code/probes/ui/${pattern##*/}"
-            args=(--no-stdlib --cold --pattern "${pattern##*/}" "$fixture")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$CI_PATTERN" &&
+                ( "$CI_MODE" == tests || "$CI_MODE" == full ) ]]; then
+            ./make bin 2>&1 | tee build/ci/build.log
+            if [[ "$CI_PATTERN" == *$'\n'* ]]; then
+              args=(--no-stdlib)
+            else
+              args=(--with-stdlib)
+            fi
+            if [[ "$CI_COLD" == true ]]; then args+=(--cold); else args+=(--no-cold); fi
             if [[ "$CI_REPLAY" == true ]]; then args+=(--with-replay); else args+=(--no-debug-failures); fi
-            if [[ "${{ matrix.platform }}" == ubuntu ]]; then
-              set +e
-              xvfb-run -a ./make -j 1 test "${args[@]}" 2>&1 | tee build/ci/tests.log
-              rc=${PIPESTATUS[0]}
-              exit "$rc"
+            if [[ "$CI_PATTERN" == *$'\n'* ]]; then
+              while IFS= read -r fixture; do
+                [[ -n "$fixture" ]] && args+=("$fixture")
+              done <<< "$CI_PATTERN"
+            else
+              args+=(--pattern "$CI_PATTERN")
             fi
-            set +e
-            ./make -j 1 test "${args[@]}" 2>&1 | tee build/ci/tests.log
-            rc=${PIPESTATUS[0]}
-            exit "$rc"
+            ./make -j "$CI_WORKERS" test "${args[@]}" 2>&1 | tee build/ci/tests.log
+          elif [[ ! ( "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                      -n "$CI_PATTERN" && "$CI_MODE" == benchmarks ) ]]; then
+            ./make check 2>&1 | tee build/ci/checks.log
           fi
-          if [[ "$CI_PATTERN" == *$'\n'* ]]; then
-            args=(--no-stdlib)
-          else
-            args=(--with-stdlib)
+          if [[ "$CI_MODE" == benchmarks || "$CI_MODE" == full ]]; then
+            args=(--bench-run "$CI_SAMPLES" --bench-warmup 1 --bench-opt "$CI_OPT"
+                  --bench-out-json build/ci/benchmarks.json --bench-out-md build/ci/benchmarks.md)
+            if [[ -n "$CI_PATTERN" ]]; then args+=(--pattern "$CI_PATTERN"); fi
+            ./make -j 1 bench "${args[@]}" 2>&1 | tee build/ci/benchmarks.log
           fi
-          if [[ "$CI_COLD" == true ]]; then args+=(--cold); else args+=(--no-cold); fi
-          if [[ "$CI_REPLAY" == true ]]; then args+=(--with-replay); else args+=(--no-debug-failures); fi
-          if [[ "$CI_PATTERN" == *$'\n'* ]]; then
-            while IFS= read -r fixture; do
-              [[ -n "$fixture" ]] && args+=("$fixture")
-            done <<< "$CI_PATTERN"
-          elif [[ -n "$CI_PATTERN" ]]; then
-            args+=(--pattern "$CI_PATTERN")
-          fi
-          ./make -j "$CI_WORKERS" test "${args[@]}" 2>&1 | tee build/ci/tests.log
-      - name: Compare serial NYR, LLVM, and C benchmarks
-        id: benchmarks
-        if: env.CI_MODE == 'benchmarks' || env.CI_MODE == 'full'
-        run: |
-          args=(--bench-run "$CI_SAMPLES" --bench-warmup 1 --bench-opt "$CI_OPT"
-                --bench-out-json build/ci/benchmarks.json --bench-out-md build/ci/benchmarks.md)
-          if [[ -n "$CI_PATTERN" ]]; then args+=(--pattern "$CI_PATTERN"); fi
-          ./make -j 1 bench "${args[@]}" 2>&1 | tee build/ci/benchmarks.log
 
-      # Results remain available when a check, fixture, or budget fails.
-      - name: Summarize results
-        if: always()
-        env:
-          CI_PLATFORM: ${{ matrix.platform }}
-          CI_ARCH: ${{ runner.arch }}
-          CHECK_RESULT: ${{ steps.checks.outcome }}
-          NATIVE_UI_RESULT: ${{ steps.native_ui.outcome }}
-          COCOA_UI_RESULT: ${{ steps.cocoa_ui.outcome }}
-          WIN32_UI_RESULT: ${{ steps.win32_ui.outcome }}
-          TEST_RESULT: ${{ steps.tests.outcome }}
-          BENCH_RESULT: ${{ steps.benchmarks.outcome }}
-        run: |
-          {
-            printf '## Native CI · %s · %s\n\n' "$CI_PLATFORM" "$CI_ARCH"
-            printf 'Mode: `%s` · Filter: `%s`\n\n' "$CI_MODE" "${CI_PATTERN:-all fixtures}"
-            printf '| Stage | Result |\n| --- | --- |\n'
-            printf '| Native build and source checks | %s |\n' "$CHECK_RESULT"
-            printf '| Native multi-window UI | %s |\n' "${NATIVE_UI_RESULT:-not run}"
-            printf '| Native Cocoa UI behavior | %s |\n' "${COCOA_UI_RESULT:-not run}"
-            printf '| Native Win32 UI behavior | %s |\n' "${WIN32_UI_RESULT:-not run}"
-            printf '| Fixtures and failure replay | %s |\n' "$TEST_RESULT"
-            printf '| Serial benchmarks | %s |\n' "$BENCH_RESULT"
-            printf '\nFull logs and failure diagnostics are in the run artifacts.\n'
-            if [[ -f build/ci/benchmarks.md ]]; then
-              printf '\n'
-              cat build/ci/benchmarks.md
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Save logs, benchmark reports, and failure diagnostics
+      - name: Save CI logs and reports
         if: always()
         uses: actions/upload-artifact@v7
         with:

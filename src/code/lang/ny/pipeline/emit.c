@@ -30,6 +30,50 @@ static bool ny_native_target_has(const ny_native_target_info_t *target,
   return target && (target->caps & (unsigned)cap) != 0;
 }
 
+static bool ny_pipeline_dump_built_nyr(const ny_options *opt,
+                                      const nyr_func_t *entry,
+                                      const nyr_func_t *functions,
+                                      const char **names, size_t count,
+                                      char *err, size_t err_len) {
+  if (!opt || !opt->nyr_dump_text)
+    return true;
+  FILE *out = stderr;
+  if (opt->native_dump_ir_path && opt->native_dump_ir_path[0]) {
+    nyr_ensure_parent_dir_for_path(opt->native_dump_ir_path);
+    out = fopen(opt->native_dump_ir_path, "wb");
+    if (!out) {
+      nyr_set_error(err, err_len, "native NYIR dump: failed to open %s: %s",
+                    opt->native_dump_ir_path, strerror(errno));
+      return false;
+    }
+  }
+  nyr_dump(out, entry, "rt_main");
+  for (size_t i = 0; i < count; ++i)
+    nyr_dump(out, &functions[i],
+             names && names[i] && names[i][0] ? names[i] : "<fn>");
+  bool ok = ferror(out) == 0;
+  if (out != stderr && fclose(out) != 0)
+    ok = false;
+  if (!ok) {
+    if (opt->native_dump_ir_path && opt->native_dump_ir_path[0])
+      remove(opt->native_dump_ir_path);
+    nyr_set_error(err, err_len, "native NYIR dump: write failed");
+  }
+  return ok;
+}
+
+bool ny_pipeline_dump_built_nir(const ny_options *options,
+                                const ny_pipeline_nir_program_t *program,
+                                char *err, size_t err_len) {
+  if (!options || !program || !program->valid) {
+    nyr_set_error(err, err_len, "native NYIR dump: missing compiled program");
+    return false;
+  }
+  return ny_pipeline_dump_built_nyr(
+      options, &program->entry, program->functions, program->names,
+      program->count, err, err_len);
+}
+
 static bool ny_wasm_func_uses_runtime_helpers(const nyr_func_t *func) {
   for (size_t i = 0; func && i < func->len; ++i) {
     const nyr_inst_t *in = &func->data[i];
@@ -532,9 +576,22 @@ static bool ny_wasm_emit_runtime_helpers(nyr_writer_t *w, char *err,
                  "    unreachable)\n");
 }
 
-bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
-                                const char *path, const char *entry_name,
-                                bool tag_return, char *err, size_t err_len) {
+static void ny_pipeline_free_local_nir(bool owns_ir, nyr_func_t *entry,
+                                       nyr_func_t *functions,
+                                       const char **names, size_t count) {
+  if (!owns_ir)
+    return;
+  nyr_ir_func_free(entry);
+  for (size_t i = 0; i < count; ++i)
+    nyr_ir_func_free(&functions[i]);
+  free(functions);
+  free(names);
+}
+
+static bool ny_pipeline_emit_asm_entry_cached(
+    const program_t *prog, const ny_options *opt,
+    const ny_pipeline_nir_program_t *built_nir, const char *path,
+    const char *entry_name, bool tag_return, char *err, size_t err_len) {
   nyr_set_cf_mem2reg_enabled(!opt || opt->native_enable_cf_mem2reg);
   nyr_set_preserve_phis(true);
   nyr_set_pass_controls(opt ? opt->nyr_disable_pass : NULL,
@@ -572,18 +629,32 @@ bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
    */
   nyr_func_t rt_main_nir = {0};
   size_t func_cap = NYR_BUNDLE_MAX_FUNCS;
-  nyr_func_t *func_nirs = calloc(func_cap, sizeof(*func_nirs));
-  const char **func_names = calloc(func_cap, sizeof(*func_names));
-  if (!func_nirs || !func_names) {
-    free(func_nirs);
-    free(func_names);
-    nyr_set_error(err, err_len, "native function pool allocation failed");
-    return false;
-  }
-  size_t func_count = 0;
-  char nir_err[512] = {0};
-  bool nir_ok = nyr_build_ir(prog, opt, &rt_main_nir, func_nirs, &func_count,
-                             func_names, func_cap, nir_err, sizeof(nir_err));
+   bool owns_ir = built_nir == NULL;
+   nyr_func_t *func_nirs = built_nir ? built_nir->functions : NULL;
+   const char **func_names = built_nir ? built_nir->names : NULL;
+   size_t func_count = built_nir ? built_nir->count : 0;
+   bool nir_ok = built_nir != NULL;
+   if (built_nir) {
+     if (!built_nir->valid) {
+       nyr_set_error(err, err_len,
+                     "native assembly emission: cached NYIR is not valid");
+       return false;
+     }
+     rt_main_nir = built_nir->entry;
+   } else {
+     func_nirs = calloc(func_cap, sizeof(*func_nirs));
+     func_names = calloc(func_cap, sizeof(*func_names));
+     if (!func_nirs || !func_names) {
+       free(func_nirs);
+       free(func_names);
+       nyr_set_error(err, err_len, "native function pool allocation failed");
+       return false;
+     }
+   }
+   char nir_err[512] = {0};
+   if (owns_ir)
+     nir_ok = nyr_build_ir(prog, opt, &rt_main_nir, func_nirs, &func_count,
+                           func_names, func_cap, nir_err, sizeof(nir_err));
   if (nir_ok && opt->native_only && opt->callgraph) {
     char callgraph_err[512] = {0};
     ny_dbg_enter_context("callgraph from compiled NYIR");
@@ -600,10 +671,23 @@ bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
       nir_ok = false;
     }
   }
-  if (nir_ok && !ny_pipeline_dump_ir_for_program(prog, opt, err, err_len)) {
-    free(func_nirs);
-    free(func_names);
-    return false;
+  if (nir_ok && opt->native_dump_ir) {
+    if (!ny_pipeline_dump_built_nyr(opt, &rt_main_nir, func_nirs, func_names,
+                                    func_count, err, err_len)) {
+      ny_pipeline_free_local_nir(owns_ir, &rt_main_nir, func_nirs, func_names,
+                                 func_count);
+      return false;
+    }
+    if (opt->nyr_dump_bin || opt->nyr_metadata_report || opt->nyr_run) {
+      ny_options auxiliary_dump = *opt;
+      auxiliary_dump.nyr_dump_text = false;
+      if (!ny_pipeline_dump_ir_for_program(prog, &auxiliary_dump, err,
+                                           err_len)) {
+        ny_pipeline_free_local_nir(owns_ir, &rt_main_nir, func_nirs,
+                                   func_names, func_count);
+        return false;
+      }
+    }
   }
 
   /*
@@ -712,15 +796,9 @@ bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
               rt_main_nir.len, path ? path : "(stdout)", w.len);
     }
 
-    /*
-     * Clean up NYIR.
-     */
-    nyr_ir_func_free(&rt_main_nir);
-    for (size_t i = 0; i < func_count; ++i)
-      nyr_ir_func_free(&func_nirs[i]);
   }
-  free(func_nirs);
-  free(func_names);
+  ny_pipeline_free_local_nir(owns_ir, &rt_main_nir, func_nirs, func_names,
+                             func_count);
 
   if (!nir_ok || !ok) {
     /*
@@ -766,10 +844,25 @@ bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
   return ok;
 }
 
+bool ny_pipeline_emit_asm_entry(const program_t *prog, const ny_options *opt,
+                                const char *path, const char *entry_name,
+                                bool tag_return, char *err, size_t err_len) {
+  return ny_pipeline_emit_asm_entry_cached(prog, opt, NULL, path, entry_name,
+                                           tag_return, err, err_len);
+}
+
 bool ny_pipeline_emit_asm(const program_t *prog, const ny_options *opt,
                           const char *path, char *err, size_t err_len) {
   return ny_pipeline_emit_asm_entry(prog, opt, path, "rt_main", true, err,
                                     err_len);
+}
+
+bool ny_pipeline_emit_asm_with_nir(
+    const program_t *prog, const ny_options *opt,
+    const ny_pipeline_nir_program_t *built_nir, const char *path, char *err,
+    size_t err_len) {
+  return ny_pipeline_emit_asm_entry_cached(prog, opt, built_nir, path,
+                                           "rt_main", true, err, err_len);
 }
 
 bool ny_pipeline_emit_program_object(const program_t *prog,

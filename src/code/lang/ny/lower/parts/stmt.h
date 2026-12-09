@@ -16589,6 +16589,156 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
   free(queue);
 }
 
+static void nyr_module_export_policy(const stmt_t *stmt,
+                                     const char *module_name,
+                                     size_t module_name_len,
+                                     const char *symbol, const char *leaf,
+                                     bool *found, bool *exported) {
+  if (!stmt || stmt->kind != NY_S_MODULE)
+    return;
+  const char *name = stmt->as.module.name;
+  if (name && strlen(name) == module_name_len &&
+      memcmp(name, module_name, module_name_len) == 0) {
+    bool internal = false;
+    bool public = stmt->as.module.export_all;
+    for (size_t i = 0; i < stmt->as.module.body.len; ++i) {
+      const stmt_t *child = stmt->as.module.body.data[i];
+      if (!child || child->kind != NY_S_EXPORT)
+        continue;
+      for (size_t j = 0; j < child->as.exprt.names.len; ++j) {
+        const char *export_name = child->as.exprt.names.data[j];
+        if (!export_name ||
+            (strcmp(export_name, leaf) != 0 &&
+             strcmp(export_name, symbol) != 0))
+          continue;
+        if (child->as.exprt.is_internal)
+          internal = true;
+        else
+          public = true;
+      }
+    }
+    *found = true;
+    *exported = public && !internal;
+    return;
+  }
+  for (size_t i = 0; i < stmt->as.module.body.len; ++i)
+    nyr_module_export_policy(stmt->as.module.body.data[i], module_name,
+                             module_name_len, symbol, leaf, found, exported);
+}
+
+static bool nyr_program_symbol_is_private_global(const program_t *prog,
+                                                 const char *symbol) {
+  if (!prog || !symbol)
+    return false;
+  const char *dot = strrchr(symbol, '.');
+  if (!dot || dot == symbol || !dot[1])
+    return false;
+  const char *leaf = dot + 1;
+  bool found = false;
+  bool exported = false;
+  for (size_t i = 0; i < prog->body.len; ++i)
+    nyr_module_export_policy(prog->body.data[i], symbol,
+                             (size_t)(dot - symbol), symbol, leaf, &found,
+                             &exported);
+  return found && !exported;
+}
+
+static bool nyr_prune_unreferenced_entry_global_stores(
+    const program_t *prog, nyr_func_t *entry, const nyr_func_t *functions,
+    size_t function_count) {
+  if (!prog || !entry || !entry->len)
+    return true;
+  nyr_use_def_t uses = {0};
+  if (!nyr_build_use_def(entry, &uses))
+    return false;
+  bool *remove = calloc(entry->len, sizeof(*remove));
+  if (!remove) {
+    nyr_use_def_free(&uses);
+    return false;
+  }
+  for (size_t i = 0; i < entry->len; ++i) {
+    const nyr_inst_t *addr = &entry->data[i];
+    if (addr->op != NYIR_ADDR_SYMBOL || !addr->symbol || addr->dst < 0 ||
+        (size_t)addr->dst >= uses.value_count ||
+        !nyr_program_symbol_is_private_global(prog, addr->symbol))
+      continue;
+    bool referenced = false;
+    for (size_t fi = 0; fi < function_count && !referenced; ++fi) {
+      for (size_t ii = 0; ii < functions[fi].len; ++ii) {
+        const nyr_inst_t *in = &functions[fi].data[ii];
+        if (in->symbol && strcmp(in->symbol, addr->symbol) == 0) {
+          referenced = true;
+          break;
+        }
+      }
+    }
+    if (referenced)
+      continue;
+    size_t addr_count = 0;
+    size_t store_index = SIZE_MAX;
+    bool only_initializer_store = true;
+    for (size_t ai = 0; ai < entry->len && only_initializer_store; ++ai) {
+      const nyr_inst_t *candidate = &entry->data[ai];
+      if (candidate->symbol && strcmp(candidate->symbol, addr->symbol) == 0 &&
+          candidate->op != NYIR_ADDR_SYMBOL) {
+        only_initializer_store = false;
+        break;
+      }
+      if (candidate->op != NYIR_ADDR_SYMBOL || !candidate->symbol ||
+          strcmp(candidate->symbol, addr->symbol) != 0)
+        continue;
+      ++addr_count;
+      if (candidate->dst < 0 ||
+          (size_t)candidate->dst >= uses.value_count) {
+        only_initializer_store = false;
+        break;
+      }
+      size_t begin = uses.offsets[candidate->dst];
+      size_t end = uses.offsets[candidate->dst + 1];
+      if (end - begin != 1) {
+        only_initializer_store = false;
+        break;
+      }
+      size_t user_index = uses.users[begin];
+      const nyr_inst_t *user = &entry->data[user_index];
+      if (user->op != NYIR_STORE_I64 || user->a != candidate->dst ||
+          user->c < 0 || store_index != SIZE_MAX) {
+        only_initializer_store = false;
+        break;
+      }
+      store_index = user_index;
+    }
+    if (only_initializer_store && addr_count == 1 &&
+        store_index != SIZE_MAX) {
+      remove[i] = true;
+      remove[store_index] = true;
+    }
+  }
+  size_t removed = 0;
+  for (size_t i = 0; i < entry->len; ++i) {
+    if (!remove[i])
+      continue;
+    nyr_inst_discard(&entry->data[i]);
+    ++removed;
+  }
+  if (removed) {
+    if (!nyr_dce(entry) || !nyr_compact(entry)) {
+      free(remove);
+      nyr_use_def_free(&uses);
+      return false;
+    }
+    nyr_refresh_metadata(entry);
+    if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+      ny_dbg_heuristic_event("ENTRY_GLOBAL_PRUNE",
+                             "removed %zu dead private global initializer "
+                             "instructions",
+                             removed);
+  }
+  free(remove);
+  nyr_use_def_free(&uses);
+  return true;
+}
+
 bool nyr_build_ir(const program_t *prog, const ny_options *opt,
                   nyr_func_t *rt_main_out, nyr_func_t *funcs_out,
                   size_t *func_count, const char **func_names_out,
@@ -16599,6 +16749,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   ny_tick_t native_stage_start = trace_stage_timing ? ny_ticks_now() : 0;
 #define NY_NATIVE_STAGE(label)                          \
   do {                                                  \
+    ny_dbg_flush_scope();                               \
     if (ny_trace_enabled("NY_NATIVE_TRACE"))            \
       ny_trace_line("STAGE", "%s", label);              \
     if (ny_trace_enabled("NY_TRACE_PHASE_MEMORY")) {    \
@@ -16935,10 +17086,14 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
             ny_semantic_rep_for_type(s->as.fn.return_type));
         bool ret_fp =
             ret_class == NYIR_SCALAR_F32 || ret_class == NYIR_SCALAR_F64;
-        const char *ret_reg = have_abi_target
-                                  ? (ret_fp ? abi_target.fp_arg_regs[0]
-                                            : abi_target.gp_arg_regs[0])
-                                  : NULL;
+        const char *ret_reg = NULL;
+        if (have_abi_target) {
+          if (abi_target.target == NY_NATIVE_TARGET_X86_64)
+            ret_reg = ret_fp ? "%xmm0" : "%rax";
+          else
+            ret_reg = ret_fp ? abi_target.fp_arg_regs[0]
+                             : abi_target.gp_arg_regs[0];
+        }
         char ret_abi[64], ret_location[64];
         snprintf(ret_location, sizeof(ret_location), "%s",
                  ret_reg ? ret_reg
@@ -17581,6 +17736,8 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     nyr_set_error(err, err_len, "failed to localize private rt_main globals");
     ok = false;
   }
+  uint64_t rt_main_registry_opt_fingerprint = 0;
+  bool rt_main_registry_opt_fingerprint_valid = false;
   /*
    * Run the full optimization pipeline on
    * rt_main to enable vectorization, loop
@@ -17603,6 +17760,10 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
     } else {
       ok = nyr_ir_optimize_with_options(rt_main_out, opt_level,
                                         nyr_stmt_ir_opt_options(opt));
+    }
+    if (ok) {
+      rt_main_registry_opt_fingerprint = nyr_debug_fingerprint(rt_main_out);
+      rt_main_registry_opt_fingerprint_valid = true;
     }
     if (ok && opt && opt->nyr_pass_stats && !opt->nyr_ir_verify &&
         (ny_dbg_verbosity() >= 6 ||
@@ -17643,27 +17804,32 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
       nyr_dump(stderr, rt_main_out,
                "rt_main before "
                "post-inline optimize");
-    bool trace_context = ny_dbg_is_enabled(NY_DBG_PASS);
-    if (trace_context)
-      ny_dbg_enter_context("rt_main post-inline optimize");
     char class_err[256] = {0};
     if (!nyr_resolve_local_store_classes(rt_main_out, class_err,
                                          sizeof(class_err))) {
       nyr_set_error(err, err_len, "%s", class_err);
       ok = false;
     }
+    nyr_refresh_metadata(rt_main_out);
+    bool needs_post_inline_opt =
+        !rt_main_registry_opt_fingerprint_valid ||
+        nyr_debug_fingerprint(rt_main_out) !=
+            rt_main_registry_opt_fingerprint;
     nyr_opt_stats_t post_inline_stats = {0};
-    bool optimized = false;
+    bool optimized = ok && !needs_post_inline_opt;
     bool function_selected = ny_dbg_function_selected("rt_main");
-    if (ok && opt && opt->nyr_ir_verify) {
+    bool trace_context = ny_dbg_is_enabled(NY_DBG_PASS);
+    if (trace_context && needs_post_inline_opt)
+      ny_dbg_enter_context("rt_main post-inline optimize");
+    if (ok && needs_post_inline_opt && opt && opt->nyr_ir_verify) {
       optimized = nyr_optimize_debug_with_options(
           rt_main_out, function_selected ? stderr : NULL, &post_inline_stats,
           opt_level, nyr_stmt_ir_opt_options(opt));
-    } else if (ok && opt && opt->nyr_pass_stats) {
+    } else if (ok && needs_post_inline_opt && opt && opt->nyr_pass_stats) {
       optimized = nyr_optimize_with_stats_options(rt_main_out,
                                                   &post_inline_stats, opt_level,
                                                   nyr_stmt_ir_opt_options(opt));
-    } else if (ok) {
+    } else if (ok && needs_post_inline_opt) {
       optimized = nyr_ir_optimize_with_options(rt_main_out, opt_level,
                                                nyr_stmt_ir_opt_options(opt));
     }
@@ -17672,7 +17838,7 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
          post_inline_stats.before_insts != post_inline_stats.after_insts) &&
         function_selected)
       nyr_dump_stats(stderr, &post_inline_stats);
-    if (trace_context)
+    if (trace_context && needs_post_inline_opt)
       ny_dbg_exit_context("rt_main post-inline optimize");
     if (!optimized) {
       if (dump_rt_main)
@@ -17684,30 +17850,24 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
                     "rt_main optimization failed");
       ok = false;
     } else {
-      /*
-       * rt_main is optimized once before
-       * this explicit wrapper sweep.  A
-       * second full pipeline is
-       * intentional: inlining can expose
-       * entire counted loops and
-       * managed-buffer accesses that the
-       * first pass could not see through a
-       * call boundary.  Scalar-only cleanup
-       * left those hot regions unvectorized
-       * and with stale BCE/LICM
-       * opportunities.
-       */
       nyr_refresh_metadata(rt_main_out);
       if (dump_rt_main)
         nyr_dump(stderr, rt_main_out,
-                 "rt_main after "
-                 "post-inline optimize");
+                 needs_post_inline_opt
+                     ? "rt_main after post-inline optimize"
+                     : "rt_main unchanged; skipped post-inline optimize");
     }
   }
   NY_NATIVE_STAGE_TIMED("rt-main-post-inline-opt");
   if (ok) {
     nyr_prune_unreachable_funcs(opt, rt_main_out, funcs_out, func_names,
                                 func_count, trace_stage_timing);
+    if (!nyr_prune_unreferenced_entry_global_stores(
+            prog, rt_main_out, funcs_out, func_count ? *func_count : 0)) {
+      nyr_set_error(err, err_len,
+                    "failed to prune dead private entry global initializers");
+      ok = false;
+    }
   }
   NY_NATIVE_STAGE_TIMED("dead-fn-prune");
   if (ok && opt_level >= 2) {
