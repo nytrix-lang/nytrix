@@ -68,6 +68,10 @@ static unsigned nyr_target_mach_fma_cap(nyr_backend_target_t target) {
 #endif
 }
 
+bool nyr_native_host_has_fma(void) {
+  return nyr_target_mach_fma_cap(NY_NATIVE_TARGET_X86_64) != 0;
+}
+
 static unsigned nyr_target_mach_avx_cap(nyr_backend_target_t target) {
 #if defined(__x86_64__) || defined(__i386__)
   (void)target;

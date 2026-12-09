@@ -7162,6 +7162,7 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
         goto done;
       }
       inst.opcode = NYR_MACH_FMA;
+      inst.fma_negate = in->imm == 1;
       inst.dst = mach_vreg(&lowered, values[in->dst]);
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.src1 = mach_vreg(&lowered, values[in->b]);
@@ -8184,6 +8185,7 @@ static bool mach_outline_shape(const nyr_mach_func_t *func,
     hash = mach_outline_mix(hash, inst->sext32);
     hash = mach_outline_mix(hash, inst->sext_load);
     hash = mach_outline_mix(hash, inst->unsigned_arith);
+    hash = mach_outline_mix(hash, inst->fma_negate);
     const nyr_mach_operand_t *operands[] = {&inst->dst, &inst->src0,
                                             &inst->src1, &inst->src2};
     for (size_t j = 0; j < 4; ++j)
@@ -8252,7 +8254,8 @@ static bool mach_outline_equal(const nyr_mach_func_t *left,
         a->dividend_u31 != b->dividend_u31 || a->condition != b->condition ||
         a->byte_width != b->byte_width || a->mem_size != b->mem_size ||
         a->sext32 != b->sext32 || a->sext_load != b->sext_load ||
-        a->unsigned_arith != b->unsigned_arith)
+        a->unsigned_arith != b->unsigned_arith ||
+        a->fma_negate != b->fma_negate)
       equal = false;
     const nyr_mach_operand_t *ao[] = {&a->dst, &a->src0, &a->src1, &a->src2};
     const nyr_mach_operand_t *bo[] = {&b->dst, &b->src0, &b->src1, &b->src2};

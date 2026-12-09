@@ -2163,6 +2163,9 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
       case NYIR_VEC8_FMA_F32: {
         LLVMValueRef addend =
             ny_llvm_vector_slot(cg, vals, val_count, in->c, vector_type);
+        /* imm == 1 selects `c - a * b`, i.e. fma(-a, b, c). */
+        if (in->op == NYIR_VEC4_FMA_F64 && in->imm == 1)
+          lhs = LLVMBuildFNeg(cg->builder, lhs, "");
         result = ny_llvm_vector_fma(cg, lhs, rhs, addend, vector_type);
         break;
       }

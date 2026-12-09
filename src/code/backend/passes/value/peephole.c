@@ -19,6 +19,7 @@
 #include "base/parallel.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include "nyr/target.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -996,6 +997,52 @@ static bool nir_fold_mul_cmp_select(nyr_func_t *f) {
   return true;
 }
 
+/*
+ * `(x & M) | K` with `(M & K) == 0` sets bits that x provably cannot hold, so
+ * the OR is an addition. Address selection folds additive constants into a
+ * displacement but keeps a second value live for an OR, so the additive form
+ * is what lets `table[(i & 0xfffff) | 0x100000]` become base + i*8 + disp with
+ * no extra index register.
+ */
+static void nir_disjoint_or_to_add(nyr_func_t *f, const int *defs) {
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_OR_I64 || in->dst < 0 || in->a < 0 || in->b < 0 ||
+        in->c >= 0 || in->flags != 0)
+      continue;
+    const nyr_inst_t *ad = nir_def_inst(f, defs, in->a);
+    const nyr_inst_t *bd = nir_def_inst(f, defs, in->b);
+    int x = -1, k_value = -1;
+    if (bd && bd->op == NYIR_CONST_I64) {
+      x = in->a;
+      k_value = in->b;
+    } else if (ad && ad->op == NYIR_CONST_I64) {
+      x = in->b;
+      k_value = in->a;
+    }
+    if (x < 0 || k_value < 0)
+      continue;
+    const nyr_inst_t *mask_def = nir_def_inst(f, defs, x);
+    if (!mask_def || mask_def->op != NYIR_AND_I64 || mask_def->dst != x ||
+        mask_def->a < 0 || mask_def->b < 0)
+      continue;
+    const nyr_inst_t *ma = nir_def_inst(f, defs, mask_def->a);
+    const nyr_inst_t *mb = nir_def_inst(f, defs, mask_def->b);
+    int64_t mask = 0;
+    if (ma && ma->op == NYIR_CONST_I64)
+      mask = ma->imm;
+    else if (mb && mb->op == NYIR_CONST_I64)
+      mask = mb->imm;
+    else
+      continue;
+    if ((mask & (int64_t)f->data[(size_t)defs[k_value]].imm) != 0)
+      continue;
+    in->op = NYIR_ADD_I64;
+    in->a = x;
+    in->b = k_value;
+  }
+}
+
 bool nyr_peephole(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
@@ -1032,6 +1079,8 @@ bool nyr_peephole(nyr_func_t *f) {
     return false;
   }
   int *defs = nyr_build_defs(f);
+  if (defs)
+    nir_disjoint_or_to_add(f, defs);
   nir_range_query_cache_t range_cache = {.manual_invalidation = true};
   const char *skip_integer = getenv("NYTRIX_PEEPHOLE_SKIP_SERIAL_INTEGER");
   bool skip_integer_ops =

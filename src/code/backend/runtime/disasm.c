@@ -1249,11 +1249,22 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         } else {
           snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
         }
-      } else if (map == 2 && pp == 1 && (vex3 & 0x80) && opcode == 0xa8) {
+      } else if (map == 2 && pp == 1 && (vex3 & 0x80) &&
+                 (opcode == 0xa8 || opcode == 0xac)) {
         char vvvv_name[16];
         snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
                  vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
-        DIS_SET(m, "vfmadd213pd");
+        /* 0xac is the negated accumulate form: `-dst*vvvv + rm`. */
+        DIS_SET(m, opcode == 0xac ? "vfnmadd213pd" : "vfmadd213pd");
+      } else if (map == 2 && pp == 1 && (vex3 & 0x80) &&
+                 (opcode == 0xb8 || opcode == 0xbc)) {
+        char vvvv_name[16];
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        /* 0xbc negates: `dst +- vvvv*rm`, accumulating into dst. */
+        DIS_SET(m, opcode == 0xbc ? "vfnmadd231pd" : "vfmadd231pd");
+        snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
+                 rm_name);
         snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
                  rm_name);
       } else if (map == 1 && opcode >= 0x58 && opcode <= 0x5e &&

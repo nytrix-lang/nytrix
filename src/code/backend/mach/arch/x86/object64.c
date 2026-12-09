@@ -10307,7 +10307,7 @@ static bool mach_ymm_set1_i64_avx_rax(nyr_x64_mach_enc_t *e) {
  * destination register needs no extra move.
  */
 static bool mach_ymm_vfmadd213_reg(nyr_x64_mach_enc_t *e, unsigned dst,
-                                   unsigned mul, unsigned add) {
+                                   unsigned mul, unsigned add, bool neg) {
   if (dst >= 16 || mul >= 16 || add >= 16)
     return mach_err(e, "x64: unsupported YMM register");
   unsigned vex2 = 0xe2; /* ~R=1, ~X=1, ~B=1, map 0F38 */
@@ -10318,14 +10318,51 @@ static bool mach_ymm_vfmadd213_reg(nyr_x64_mach_enc_t *e, unsigned dst,
   unsigned char vex3 =
       (unsigned char)(0x80u | (((~mul) & 0xfu) << 3) | 0x04u | 0x01u);
   return mach_u8(e, 0xc4) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
-         mach_u8(e, 0xa8) && mach_u8(e, 0xc0u | ((dst & 7) << 3) | (add & 7));
+         mach_u8(e, neg ? 0xac : 0xa8) &&
+         mach_u8(e, 0xc0u | ((dst & 7) << 3) | (add & 7));
 }
 
 /*
- * vfmadd213pd ymmD, ymmH, [rbp+off] — memory addend form.
+ * vfmadd231pd / vfnmadd231pd ymmD, ymmS1, ymmS2 — accumulating form
+ * (`D = D +- S1*S2`), which keeps the addend in D and lets S2 stay a memory
+ * operand.
+ */
+static bool mach_ymm_vfmadd231_reg(nyr_x64_mach_enc_t *e, unsigned dst,
+                                   unsigned lhs, unsigned rhs, bool neg) {
+  if (dst >= 16 || lhs >= 16 || rhs >= 16)
+    return mach_err(e, "x64: unsupported YMM register");
+  unsigned vex2 = 0xe2; /* map 0F38; R=X=B=1 */
+  if (dst >= 8)
+    vex2 &= ~0x80u;
+  if (rhs >= 8)
+    vex2 &= ~0x20u;
+  unsigned char vex3 =
+      (unsigned char)(0x80u | (((~lhs) & 0xfu) << 3) | 0x04u | 0x01u);
+  return mach_u8(e, 0xc4) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
+         mach_u8(e, neg ? 0xbc : 0xb8) &&
+         mach_u8(e, 0xc0u | ((dst & 7) << 3) | (rhs & 7));
+}
+
+static bool mach_ymm_vfmadd231_mem(nyr_x64_mach_enc_t *e, unsigned dst,
+                                   unsigned lhs, int off, bool neg) {
+  if (dst >= 16 || lhs >= 16)
+    return mach_err(e, "x64: unsupported YMM register");
+  unsigned vex2 = 0xe2;
+  if (dst >= 8)
+    vex2 &= ~0x80u;
+  unsigned char vex3 =
+      (unsigned char)(0x80u | (((~lhs) & 0xfu) << 3) | 0x04u | 0x01u);
+  ny_x64_mem_addr_t mem = {.base = 5, .index = -1, .scale = 1, .disp = off};
+  return mach_u8(e, 0xc4) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
+         mach_u8(e, neg ? 0xbc : 0xb8) && mach_emit_mem(e, &mem, dst);
+}
+
+/*
+ * vfmadd213pd / vfnmadd213pd ymmD, ymmH, [rbp+off] — memory addend form.
+ * The negation bit selects `-D*H + rm` instead of `D*H + rm`.
  */
 static bool mach_ymm_vfmadd213_mem(nyr_x64_mach_enc_t *e, unsigned dst,
-                                   unsigned mul, int off) {
+                                   unsigned mul, int off, bool neg) {
   if (dst >= 16 || mul >= 16)
     return mach_err(e, "x64: unsupported YMM register");
   unsigned vex2 = 0xe2; /* map 0F38; R=X=B=1 */
@@ -10335,7 +10372,7 @@ static bool mach_ymm_vfmadd213_mem(nyr_x64_mach_enc_t *e, unsigned dst,
       (unsigned char)(0x80u | (((~mul) & 0xfu) << 3) | 0x04u | 0x01u);
   ny_x64_mem_addr_t mem = {.base = 5, .index = -1, .scale = 1, .disp = off};
   return mach_u8(e, 0xc4) && mach_u8(e, vex2) && mach_u8(e, vex3) &&
-         mach_u8(e, 0xa8) && mach_emit_mem(e, &mem, dst);
+         mach_u8(e, neg ? 0xac : 0xa8) && mach_emit_mem(e, &mem, dst);
 }
 
 /*
@@ -12885,6 +12922,27 @@ static bool mach_vector_fma(nyr_x64_mach_enc_t *e, const nyr_mach_inst_t *in,
                      : -1;
   unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
   const nyr_mach_operand_t *src2 = &in->src2;
+  if (in->fma_negate) {
+    /*
+     * `c - a*b`: the product already sits in d, so stage the addend in the
+     * spare reserved register, subtract there, and land the result. The
+     * rounding matches the unfused mul+sub pair exactly.
+     */
+    unsigned s = d == 14 ? 15 : 14;
+    unsigned got = s;
+    if (!mach_load_vector_operand(e, src2, s, &got))
+      return false;
+    if (got != s && !mach_vec_mov_reg(e, s, got))
+      return false;
+    if (!mach_vec_op_reg(e, s, d, prefix, 0x5c) || !mach_vec_mov_reg(e, d, s))
+      return false;
+    if (assigned >= 0) {
+      if (e->vec_color_seeded)
+        e->vec_color_seeded[in->dst.as.reg] = true;
+      return true;
+    }
+    return mach_store_xmm_v128(e, dst_off, d);
+  }
   if (src2->kind == NYR_MACH_OPERAND_VREG) {
     int creg = mach_vreg_vpreg(e, src2->as.reg);
     if (creg >= 0) {
@@ -13100,6 +13158,62 @@ static bool mach_vector_ymm_fma(nyr_x64_mach_enc_t *e,
                      ? mach_vreg_vpreg(e, in->dst.as.reg)
                      : -1;
   unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
+  /*
+   * vfmadd231pd accumulates into the destination, so it needs no staging copy
+   * of the multiply source when the destination already holds the addend (the
+   * `sum += a*b` reduction shape) or the addend can be reloaded straight into
+   * the destination from its spill home while the other factor stays a memory
+   * operand. The 213 form has to materialize both factors.
+   */
+  if (in->src0.kind == NYR_MACH_OPERAND_VREG) {
+    int areg = mach_vreg_vpreg(e, in->src0.as.reg);
+    if (areg >= 0) {
+      bool addend_ready = false;
+      if (in->src2.kind == NYR_MACH_OPERAND_VREG) {
+        int creg = mach_vreg_vpreg(e, in->src2.as.reg);
+        if (creg >= 0) {
+          if ((unsigned)creg == d) {
+            if (!mach_seed_vector_preg(e, in->src2.as.reg))
+              return false;
+            addend_ready = true;
+          }
+        } else if (mach_ymm_load_v256(e, mach_slot_off(e, &in->src2), d))
+          addend_ready = true;
+      } else if (in->src2.kind == NYR_MACH_OPERAND_FRAME &&
+                 mach_ymm_load_v256(e, mach_slot_off(e, &in->src2), d))
+        addend_ready = true;
+      if (addend_ready) {
+        bool emitted = false, ok = false;
+        if (in->src1.kind == NYR_MACH_OPERAND_VREG) {
+          int breg = mach_vreg_vpreg(e, in->src1.as.reg);
+          if (breg >= 0)
+            ok = mach_seed_vector_preg(e, in->src1.as.reg) &&
+                 mach_ymm_vfmadd231_reg(e, d, (unsigned)areg, (unsigned)breg,
+                                        in->fma_negate);
+          else
+            ok = mach_ymm_vfmadd231_mem(e, d, (unsigned)areg,
+                                        mach_slot_off(e, &in->src1),
+                                        in->fma_negate);
+          emitted = true;
+        } else if (in->src1.kind == NYR_MACH_OPERAND_FRAME) {
+          ok = mach_ymm_vfmadd231_mem(e, d, (unsigned)areg,
+                                      mach_slot_off(e, &in->src1),
+                                      in->fma_negate);
+          emitted = true;
+        }
+        if (emitted) {
+          if (!ok)
+            return false;
+          if (assigned >= 0) {
+            if (e->vec_color_seeded)
+              e->vec_color_seeded[in->dst.as.reg] = true;
+            return true;
+          }
+          return mach_ymm_store_v256(e, dst_off, d);
+        }
+      }
+    }
+  }
   if (in->src0.kind == NYR_MACH_OPERAND_VREG) {
     int preg = mach_vreg_vpreg(e, in->src0.as.reg);
     if (preg >= 0) {
@@ -13138,12 +13252,14 @@ static bool mach_vector_ymm_fma(nyr_x64_mach_enc_t *e,
     int creg = mach_vreg_vpreg(e, in->src2.as.reg);
     if (creg >= 0) {
       if (!mach_seed_vector_preg(e, in->src2.as.reg) ||
-          !mach_ymm_vfmadd213_reg(e, d, mul, (unsigned)creg))
+          !mach_ymm_vfmadd213_reg(e, d, mul, (unsigned)creg, in->fma_negate))
         return false;
-    } else if (!mach_ymm_vfmadd213_mem(e, d, mul, mach_slot_off(e, &in->src2)))
+    } else if (!mach_ymm_vfmadd213_mem(e, d, mul, mach_slot_off(e, &in->src2),
+                                       in->fma_negate))
       return false;
   } else if (in->src2.kind == NYR_MACH_OPERAND_FRAME) {
-    if (!mach_ymm_vfmadd213_mem(e, d, mul, mach_slot_off(e, &in->src2)))
+    if (!mach_ymm_vfmadd213_mem(e, d, mul, mach_slot_off(e, &in->src2),
+                                in->fma_negate))
       return false;
   } else {
     return mach_err(e, "x64: unsupported ymm f64 fma src2");
@@ -20664,22 +20780,30 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (vt == NYR_MACH_TYPE_V256_F64) {
             if (!mach_ymm_load_v256(e, a, 14) ||
                 !mach_ymm_load_v256(e, b, 15) ||
-                !mach_ymm_vfmadd213_mem(e, 14, 15, c_off) ||
+                !mach_ymm_vfmadd213_mem(e, 14, 15, c_off, in->fma_negate) ||
                 !mach_ymm_store_v256(e, dst, 14))
               return false;
             break;
           }
           if (!mach_load_xmm0_v128(e, a))
             return false;
-          if (vt == NYR_MACH_TYPE_V128_F64) {
-            if (!mach_vec_op_mem_reg(e, 0, b, 0x66, 0x59) ||
-                !mach_vec_op_mem_reg(e, 0, c_off, 0x66, 0x58) ||
-                !mach_store_xmm0_v128(e, dst))
-              return false;
-          } else if (vt == NYR_MACH_TYPE_V128_F32) {
-            if (!mach_vec_op_mem_reg(e, 0, b, 0, 0x59) ||
-                !mach_vec_op_mem_reg(e, 0, c_off, 0, 0x58) ||
-                !mach_store_xmm0_v128(e, dst))
+          unsigned vprefix =
+              vt == NYR_MACH_TYPE_V128_F64 ? 0x66u : 0u;
+          if (vt == NYR_MACH_TYPE_V128_F64 || vt == NYR_MACH_TYPE_V128_F32) {
+            bool fused;
+            if (in->fma_negate)
+              /*
+               * xmm0 = a*b, then xmm1 = c - xmm0 (imm == 1).
+               */
+              fused = mach_vec_op_mem_reg(e, 0, b, vprefix, 0x59) &&
+                      mach_load_xmm_v128(e, c_off, 1) &&
+                      mach_vec_op_reg(e, 1, 0, vprefix, 0x5c) &&
+                      mach_store_xmm_v128(e, dst, 1);
+            else
+              fused = mach_vec_op_mem_reg(e, 0, b, vprefix, 0x59) &&
+                      mach_vec_op_mem_reg(e, 0, c_off, vprefix, 0x58) &&
+                      mach_store_xmm0_v128(e, dst);
+            if (!fused)
               return false;
           } else
             return mach_err(e,
@@ -20688,6 +20812,13 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (mach_is_float(mach, &in->dst)) {
           bool f32 = mach_is_f32(mach, &in->dst);
+          /*
+           * Only the packed forms produce the negated variant; a scalar
+           * request fails closed instead of silently dropping the sign.
+           */
+          if (in->fma_negate)
+            return mach_err(
+                e, "x64 machine form encode: negated scalar fma unsupported");
           if (e->fp_fast_path) {
             int dreg = in->dst.kind == NYR_MACH_OPERAND_VREG
                            ? mach_vreg_fpreg(e, in->dst.as.reg)

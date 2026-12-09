@@ -1391,7 +1391,12 @@ static bool nyr_ir_eval_with_calls_profile_impl(
           dout = da / db;
           break;
         case NYIR_VEC4_FMA_F64:
-          dout = fma(da, db, nyr_bits_to_f64(addend[lane]));
+          /*
+           * imm == 1 selects `c - a * b`; negating one factor is exact.
+           */
+          dout = in->imm == 1
+                     ? fma(-da, db, nyr_bits_to_f64(addend[lane]))
+                     : fma(da, db, nyr_bits_to_f64(addend[lane]));
           break;
         default:
           goto unsupported;

@@ -277,7 +277,7 @@ static Z3_ast nyr_smt_vector_i64_select(Z3_context z3, Z3_ast mask, Z3_ast tval,
 }
 
 static Z3_ast nyr_smt_vector_f64_binop(Z3_context z3, nyr_op_t op, Z3_ast lhs,
-                                       Z3_ast rhs, Z3_ast addend) {
+                                       Z3_ast rhs, Z3_ast addend, int64_t imm) {
   Z3_ast packed = NULL;
   Z3_ast rounding = Z3_mk_fpa_round_nearest_ties_to_even(z3);
   for (unsigned lane = 4; lane-- > 0;) {
@@ -304,6 +304,12 @@ static Z3_ast nyr_smt_vector_f64_binop(Z3_context z3, nyr_op_t op, Z3_ast lhs,
       Z3_ast c_bits =
           Z3_simplify(z3, Z3_mk_extract(z3, low + 63u, low, addend));
       Z3_ast c = ny_z3_f64_from_bits(z3, c_bits);
+      /*
+       * imm == 1 selects `c - a * b`, i.e. fma(-a, b, c); negating one
+       * factor is exact.
+       */
+      if (imm == 1)
+        a = Z3_mk_fpa_neg(z3, a);
       value = Z3_mk_fpa_fma(z3, rounding, a, b, c);
       break;
     }
@@ -1730,7 +1736,7 @@ static bool nyr_smt_eval_straightline(Z3_context z3, Z3_sort bv,
     case NYIR_VEC4_MUL_F64:
     case NYIR_VEC4_DIV_F64:
     case NYIR_VEC4_FMA_F64:
-      r = nyr_smt_vector_f64_binop(z3, in->op, a, b, select_false);
+      r = nyr_smt_vector_f64_binop(z3, in->op, a, b, select_false, in->imm);
       break;
     case NYIR_VEC8_LOAD_F32:
       NYIR_SMT_ADD_MEMORY_VALID(16);
@@ -2362,7 +2368,7 @@ static bool nyr_smt_walk_cfg(Z3_context z3, Z3_sort bv, const nyr_func_t *f,
     case NYIR_VEC4_MUL_F64:
     case NYIR_VEC4_DIV_F64:
     case NYIR_VEC4_FMA_F64:
-      r = nyr_smt_vector_f64_binop(z3, in->op, a, b, select_false);
+      r = nyr_smt_vector_f64_binop(z3, in->op, a, b, select_false, in->imm);
       break;
     case NYIR_VEC8_LOAD_F32:
       NYIR_SMT_CFG_MEMORY_VALID(16);

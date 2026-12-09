@@ -381,17 +381,19 @@ static bool ny_a64_vec4_binop(ny_a64_obj_ctx_t *c, const nyr_inst_t *in,
 
 /*
  * Four-lane f64 FMA: c + a*b per lane as two fused fmla operations
- * (NEON fmla is always single-rounding).
+ * (NEON fmla is always single-rounding). imm == 1 selects `c - a*b`, which is
+ * the fmls form of the same accumulate (bit 12 of the encoding).
  */
 static bool ny_a64_vec4_fma(ny_a64_obj_ctx_t *c, const nyr_inst_t *in) {
+  uint32_t op = in->imm == 1 ? 0x4e60dc00u : 0x4e60cc00u;
   return ny_a64_load_vec4_half(c, 0, in->a, 0) &&
          ny_a64_load_vec4_half(c, 1, in->a, 1) &&
          ny_a64_load_vec4_half(c, 2, in->b, 0) &&
          ny_a64_load_vec4_half(c, 3, in->b, 1) &&
          ny_a64_load_vec4_half(c, 4, in->c, 0) &&
          ny_a64_load_vec4_half(c, 5, in->c, 1) &&
-         ny_a64_u32(c, 0x4e60cc00u | (4u << 16) | (2u << 5) | 0u) &&
-         ny_a64_u32(c, 0x4e60cc00u | (5u << 16) | (3u << 5) | 1u) &&
+         ny_a64_u32(c, op | (4u << 16) | (2u << 5) | 0u) &&
+         ny_a64_u32(c, op | (5u << 16) | (3u << 5) | 1u) &&
          ny_a64_store_vec4_half(c, in->dst, 0, 0) &&
          ny_a64_store_vec4_half(c, in->dst, 1, 1);
 }
