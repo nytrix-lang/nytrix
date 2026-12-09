@@ -1243,7 +1243,9 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
       } else if (map == 2 && pp == 1 && !(vex3 & 0x80) &&
                  (opcode == 0x18 || opcode == 0x19) && (vex3 & 0x78) == 0x78 &&
                  vector_width == 256) {
-        /* VEX.66.0F38 18/19: splat a scalar dword/qword into every lane. */
+        /*
+         * VEX.66.0F38 18/19: splat a scalar dword/qword into every lane.
+         */
         DIS_SET(m, opcode == 0x19 ? "vbroadcastsd" : "vbroadcastss");
         if ((mr >> 6) == 3) {
           unsigned rm = (mr & 7) + ((vex_rex & 1) ? 8 : 0);
@@ -1268,14 +1270,18 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         char vvvv_name[16];
         snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
                  vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
-        /* 0xac is the negated accumulate form: `-dst*vvvv + rm`. */
+        /*
+         * 0xac is the negated accumulate form: `-dst*vvvv + rm`.
+         */
         DIS_SET(m, opcode == 0xac ? "vfnmadd213pd" : "vfmadd213pd");
       } else if (map == 2 && pp == 1 && (vex3 & 0x80) &&
                  (opcode == 0xb8 || opcode == 0xbc)) {
         char vvvv_name[16];
         snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
                  vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
-        /* 0xbc negates: `dst +- vvvv*rm`, accumulating into dst. */
+        /*
+         * 0xbc negates: `dst +- vvvv*rm`, accumulating into dst.
+         */
         DIS_SET(m, opcode == 0xbc ? "vfnmadd231pd" : "vfmadd231pd");
         snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
                  rm_name);

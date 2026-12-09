@@ -245,7 +245,9 @@ static bool ny_check_tiny_leaf_loop_overrides_cold_pressure(void) {
   nyr_func_t caller, callee;
   ny_build_loop_caller(&caller);
   ny_build_tiny_branch_leaf(&callee);
-  /* Model a sparse/high-water SSA body without adding live instructions. */
+  /*
+   * Model a sparse/high-water SSA body without adding live instructions.
+   */
   callee.next_value = 400;
   const nyr_inline_callee_t callees[] = {{"branching_leaf", &callee}};
   nyr_set_inline_callees(callees, 1);

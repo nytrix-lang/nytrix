@@ -68,6 +68,7 @@ void ny_dbg_set_flag(ny_dbg_flag_t flag, bool on);
 void ny_dbg_set_color(bool enable);
 void ny_dbg_enter_context(const char *context);
 void ny_dbg_exit_context(const char *context);
+void ny_dbg_flush_scope(void);
 bool ny_dbg_is_enabled(ny_dbg_flag_t flag);
 
 /* Write the crash-forensics log (last compiler decision records) from a

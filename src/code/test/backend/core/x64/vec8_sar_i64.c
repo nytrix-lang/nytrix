@@ -164,7 +164,9 @@ static bool run_shift(const nyr_func_t *f,
           (vec_sar_fn)((unsigned char *)mapping + defs[symbol].off);
       for (size_t set = 0; ok && set < 2; ++set) {
         int64_t in[4];
-        /* out[4..5] are canaries: one 256-bit store must not touch them. */
+        /*
+         * out[4..5] are canaries: one 256-bit store must not touch them.
+         */
         int64_t out[6] = {0, 0, 0, 0, INT64_C(0x5a5a5a5a5a5a5a5a),
                           INT64_C(0x123456789abcdef)};
         memcpy(in, kLaneSets[set], sizeof(in));

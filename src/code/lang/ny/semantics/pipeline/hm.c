@@ -1058,20 +1058,26 @@ static bool hm_unify(ny_hm_state_t *hm, ny_hm_type_t *want, ny_hm_type_t *got,
    * that actually say something (different shapes, any ~ T).
    */
   bool trace_type_detail = hm->trace_type_detail;
+  bool stdlib_constraint =
+      (tok.module_features & NY_MODULE_FEATURE_STDLIB) != 0;
+  bool suppress_stdlib =
+      trace_type_detail && stdlib_constraint && !hm->trace_stdlib;
   bool routine_std_default =
       trace_type_detail && hm->trace_deep &&
-      (tok.module_features & NY_MODULE_FEATURE_STDLIB) != 0 && context &&
+      stdlib_constraint && !hm->trace_stdlib && context &&
       strcmp(context, "default parameter") == 0;
-  if (routine_std_default)
-    hm->debug_std_default_constraints_suppressed++;
+  if (suppress_stdlib)
+    hm->debug_std_constraints_suppressed++;
   char *lhs_s = trace_type_detail ? hm_type_string(want) : NULL;
   char *rhs_s = trace_type_detail ? hm_type_string(got) : NULL;
-  bool trivial = trace_type_detail && lhs_s && rhs_s &&
+  bool trivial = trace_type_detail && stdlib_constraint &&
+                 !hm->trace_stdlib && lhs_s && rhs_s &&
                  strcmp(lhs_s, rhs_s) == 0 &&
                  strcmp(context ? context : "", "default parameter") == 0;
-  if (trivial)
-    hm->debug_std_default_constraints_suppressed++;
-  if (trace_type_detail && !routine_std_default && !trivial) {
+  if (trivial && !suppress_stdlib)
+    hm->debug_std_constraints_suppressed++;
+  if (trace_type_detail && !suppress_stdlib && !routine_std_default &&
+      !trivial) {
     char detail[768];
     snprintf(detail, sizeof(detail), "%s~%s@%u:%u %s", lhs_s ? lhs_s : "?",
              rhs_s ? rhs_s : "?", tok.line, tok.col,
@@ -1099,7 +1105,7 @@ static bool hm_unify(ny_hm_state_t *hm, ny_hm_type_t *want, ny_hm_type_t *got,
       hm_unify_diag(hm, tok, "hm-occurs-check", context, want, got);
       return false;
     }
-    if (trace_type_detail && !routine_std_default) {
+    if (trace_type_detail && !suppress_stdlib && !routine_std_default) {
       char *rhs = hm_type_string(got);
       char detail[512];
       snprintf(detail, sizeof(detail), "bind 'a%d := %s (%s)", want->id,
@@ -12135,6 +12141,7 @@ static void hm_run(ny_hm_state_t *hm, ny_tp_ctx_t *ctx) {
   hm->ctx = ctx;
   hm->trace_type_detail = ny_dbg_is_enabled(NY_DBG_TYPE_DETAIL);
   hm->trace_deep = ny_dbg_is_enabled(NY_DBG_DEEP);
+  hm->trace_stdlib = ny_env_enabled("NYTRIX_TRACE_STDLIB");
   vec_init(&hm->schemes);
   hm_collect_function_schemes(hm);
   NY_HM_STAGE_TIMED("scheme-collection");
@@ -12238,11 +12245,11 @@ static void hm_run(ny_hm_state_t *hm, ny_tp_ctx_t *ctx) {
   vec_free(&function_env_scratch);
   vec_free(&env);
   hm_report_holes(hm);
-  if (hm->debug_std_default_constraints_suppressed > 0) {
+  if (hm->debug_std_constraints_suppressed > 0) {
     char summary[192];
     snprintf(summary, sizeof(summary),
-             "stdlib default-parameter constraints summarized=%zu",
-             hm->debug_std_default_constraints_suppressed);
+             "stdlib HM constraints summarized=%zu",
+             hm->debug_std_constraints_suppressed);
     ny_dbg_type_detail("HM_SUMMARY", summary);
   }
 #undef NY_HM_STAGE_TIMED
@@ -12254,6 +12261,7 @@ static void hm_run_reachable(ny_hm_state_t *hm, ny_tp_ctx_t *ctx,
   hm->ctx = ctx;
   hm->trace_type_detail = ny_dbg_is_enabled(NY_DBG_TYPE_DETAIL);
   hm->trace_deep = ny_dbg_is_enabled(NY_DBG_DEEP);
+  hm->trace_stdlib = ny_env_enabled("NYTRIX_TRACE_STDLIB");
   if (ny_env_enabled("NY_TRACE_NATIVE_REACHABLE")) {
     size_t resolved = 0, typed_signatures = 0;
     for (size_t i = 0; i < target_count; ++i)

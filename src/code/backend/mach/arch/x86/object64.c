@@ -1209,8 +1209,7 @@ static void mach_decolor_literals(nyr_x64_mach_enc_t *e,
      * Only immediates that fit in x86-64 signed imm32 can be folded directly
      * into ALU/cmp/imul operands; 64-bit constants (e.g. division magic
      * multipliers) need a register home to avoid stack reloads inside loops.
-     */
-    /*
+     *
      * Remember the decolored literals for the encoder: a definition whose
      * only consumer rematerializes the immediate need not publish it.
      */

@@ -44,6 +44,11 @@ uint64_t nyr_debug_fingerprint(const nyr_func_t *func) {
   (void)func;
   return 0;
 }
+
+uint64_t nyr_debug_semantic_fingerprint(const nyr_func_t *func) {
+  (void)func;
+  return 0;
+}
 #endif
 
 ny_dbg_flag_t ny_dbg_enabled = 0;
@@ -698,7 +703,7 @@ static void dbg_print_prefix(ny_dbg_flag_t flag) {
 static void dbg_flush_heuristic_repeat(void) {
   for (size_t i = 0; i < dbg_heuristic_seen_count; ++i) {
     dbg_heuristic_seen_t *seen = &dbg_heuristic_seen[i];
-    if (!seen->repeats)
+    if (seen->repeats < 2)
       continue;
     if (dbg_verbosity < 6 && ny_dbg_msg_names_module_fn(seen->detail))
       continue;
@@ -738,7 +743,7 @@ void ny_dbg_enter_context(const char *context) {
    * func: filter.
    */
   bool show_context = dbg_filter_allows(NY_DBG_PASS, context, NULL);
-  dbg_flush_heuristic_repeat();
+  ny_dbg_flush_scope();
   if (dbg_indent_level < DBG_CONTEXT_MAX)
     dbg_context_stack[dbg_indent_level] = context;
   dbg_indent_level++;
@@ -765,9 +770,13 @@ static void dbg_flush_ir_unchanged_strikes(void) {
   dbg_ir_unchanged_strikes = 0;
 }
 
-void ny_dbg_exit_context(const char *context) {
+void ny_dbg_flush_scope(void) {
   dbg_flush_heuristic_repeat();
   dbg_flush_ir_unchanged_strikes();
+}
+
+void ny_dbg_exit_context(const char *context) {
+  ny_dbg_flush_scope();
   if (!ny_dbg_enabled)
     return;
   bool show_context = dbg_filter_allows(NY_DBG_PASS, context, NULL);
@@ -1673,7 +1682,7 @@ void ny_dbg_ir_full_dump(const void *func, const char *phase) {
     return;
   const nyr_func_t *f = (const nyr_func_t *)func;
   if (f) {
-    uint64_t fingerprint = nyr_debug_fingerprint(f);
+    uint64_t fingerprint = nyr_debug_semantic_fingerprint(f);
     const char *context = dbg_indent_level > 0 && dbg_indent_level <= DBG_CONTEXT_MAX
                               ? dbg_context_stack[dbg_indent_level - 1]
                               : NULL;

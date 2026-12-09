@@ -548,11 +548,16 @@ static LLVMValueRef ny_pipeline_llvm_global_symbol(void *userdata,
   return symbol;
 }
 
-bool ny_pipeline_emit_llvm_program(codegen_t *cg, const program_t *program,
-                                   const ny_options *options, char *err,
-                                   size_t err_len) {
+bool ny_pipeline_emit_llvm_program_with_nir(
+    codegen_t *cg, const program_t *program, const ny_options *options,
+    ny_pipeline_nir_program_t *built_nir, char *err, size_t err_len) {
   if (!cg || !program)
     return false;
+  if (built_nir && built_nir->valid) {
+    nyr_set_error(err, err_len,
+                  "NYIR output cache must be empty before LLVM emission");
+    return false;
+  }
   size_t function_cap = options && options->emit_module && *options->emit_module
                             ? NY_NATIVE_PRECOMPILE_MAX_FUNCS
                             : NY_NATIVE_LIVE_MAX_FUNCS;
@@ -638,6 +643,45 @@ bool ny_pipeline_emit_llvm_program(codegen_t *cg, const program_t *program,
         nyr_build_ir(ir_program, options, &entry, functions, &function_count,
                      names, function_cap, build_error, sizeof(build_error));
   free(module_body);
+  nyr_func_t cached_entry = {0};
+  nyr_func_t *cached_functions = NULL;
+  const char **cached_names = NULL;
+  bool cached_ir_ready = false;
+  if (built && built_nir) {
+    bool cloned = nyr_ir_func_clone(&entry, &cached_entry);
+    if (cloned && function_count > 0) {
+      cached_functions = calloc(function_count, sizeof(*cached_functions));
+      cached_names = calloc(function_count, sizeof(*cached_names));
+      cloned = cached_functions != NULL && cached_names != NULL;
+    }
+    for (size_t i = 0; cloned && i < function_count; ++i) {
+      cloned = nyr_ir_func_clone(&functions[i], &cached_functions[i]);
+      if (cloned && names[i]) {
+        cached_names[i] = strdup(names[i]);
+        cloned = cached_names[i] != NULL;
+      }
+    }
+    if (cloned) {
+      cached_ir_ready = true;
+    } else {
+      nyr_ir_func_free(&cached_entry);
+      if (cached_functions) {
+        for (size_t i = 0; i < function_count; ++i)
+          nyr_ir_func_free(&cached_functions[i]);
+      }
+      if (cached_names) {
+        for (size_t i = 0; i < function_count; ++i)
+          free((void *)cached_names[i]);
+      }
+      free(cached_functions);
+      free(cached_names);
+      cached_functions = NULL;
+      cached_names = NULL;
+      if (err && err_len)
+        snprintf(err, err_len, "NYIR cache clone failed");
+      built = false;
+    }
+  }
   ny_tick_t t_ir_emit = trace_emit_timing ? ny_ticks_now() : 0;
   nyr_set_preserve_phis(previous_preserve_phis);
   bool ok = false;
@@ -717,12 +761,53 @@ bool ny_pipeline_emit_llvm_program(codegen_t *cg, const program_t *program,
             ny_ticks_delta_sec(t_ir_build, t_done));
   }
 
+  if (ok && built_nir && cached_ir_ready) {
+    built_nir->entry = cached_entry;
+    built_nir->functions = cached_functions;
+    built_nir->names = cached_names;
+    built_nir->count = function_count;
+    built_nir->valid = true;
+    memset(&cached_entry, 0, sizeof(cached_entry));
+    cached_functions = NULL;
+    cached_names = NULL;
+  }
+  nyr_ir_func_free(&cached_entry);
+  if (cached_functions) {
+    for (size_t i = 0; i < function_count; ++i)
+      nyr_ir_func_free(&cached_functions[i]);
+  }
+  if (cached_names) {
+    for (size_t i = 0; i < function_count; ++i)
+      free((void *)cached_names[i]);
+  }
+  free(cached_functions);
+  free(cached_names);
   nyr_ir_func_free(&entry);
   for (size_t i = 0; i < function_count; ++i)
     nyr_ir_func_free(&functions[i]);
   free(functions);
   free(names);
   return ok;
+}
+
+void ny_pipeline_nir_program_free(ny_pipeline_nir_program_t *program) {
+  if (!program)
+    return;
+  nyr_ir_func_free(&program->entry);
+  for (size_t i = 0; i < program->count; ++i)
+    nyr_ir_func_free(&program->functions[i]);
+  for (size_t i = 0; i < program->count; ++i)
+    free((void *)program->names[i]);
+  free(program->functions);
+  free(program->names);
+  memset(program, 0, sizeof(*program));
+}
+
+bool ny_pipeline_emit_llvm_program(codegen_t *cg, const program_t *program,
+                                   const ny_options *options, char *err,
+                                   size_t err_len) {
+  return ny_pipeline_emit_llvm_program_with_nir(cg, program, options, NULL,
+                                                err, err_len);
 }
 
 /*

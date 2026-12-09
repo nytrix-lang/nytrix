@@ -159,6 +159,7 @@ size_t nyr_block_last_non_nop(const nyr_func_t *f, const nyr_cfg_t *cfg,
                               size_t block);
 int64_t nyr_fresh_label(const nyr_func_t *f);
 uint64_t nyr_debug_fingerprint(const nyr_func_t *f);
+uint64_t nyr_debug_semantic_fingerprint(const nyr_func_t *f);
 void nyr_pass_tag(char *buf, size_t n, const char *pass_name);
 bool nyr_sroa_unified(nyr_func_t *f);
 

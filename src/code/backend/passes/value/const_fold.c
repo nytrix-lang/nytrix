@@ -219,6 +219,12 @@ static bool nir_constfold_parallel_pure(nyr_func_t *f) {
       const nyr_inst_t *in = &f->data[i];
       if (in->dst < 0 || in->a < 0 || in->b < 0)
         continue;
+      int64_t diagnostic_probe = 0;
+      if (in->op != NYIR_CMP_I64 &&
+          !(in->op == NYIR_INLINE_ASM && in->imm == -23 && in->symbol &&
+            strcmp(in->symbol, "unsigned-shift-right") == 0) &&
+          !nyr_analyze_binary_fold(in->op, 0, 1, &diagnostic_probe))
+        continue;
       if (known[in->a] && known[in->b]) {
         int64_t folded = 0;
         bool can_fold =

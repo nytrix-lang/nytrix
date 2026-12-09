@@ -9040,9 +9040,9 @@ fn _x86_lite_step(dict st) dict {
       next = wide ? int(return_addr) : int(return_addr) & 0xffffffff
       desc = b0 == 0xc2 ? "ret " + to_str(cleanup) : "ret"
    } elif b0 == 0xf3 && _byte_at(blob, off + 1) == 0x0f &&
-      _byte_at(blob, off + 2) == 0x1e &&
-      ((mode_bits == 64 && _byte_at(blob, off + 3) == 0xfa) ||
-         (mode_bits == 32 && _byte_at(blob, off + 3) == 0xfb)) {
+   _byte_at(blob, off + 2) == 0x1e &&
+   ((mode_bits == 64 && _byte_at(blob, off + 3) == 0xfa) ||
+      (mode_bits == 32 && _byte_at(blob, off + 3) == 0xfb)) {
       next = pc + 4
       desc = mode_bits == 64 ? "endbr64" : "endbr32"
    } elif b0 == 0x90 {

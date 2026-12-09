@@ -2,6 +2,7 @@
  * A branch that does not overwrite a parameter must retain its incoming value.
  */
 #include "opt.h"
+#include "code/backend/passes/util.h"
 
 static bool evaluate(nyr_func_t *f, int64_t expected) {
   int64_t locals[1] = {7};
@@ -77,11 +78,20 @@ int main(void) {
                                        .f = -1,
                                        .imm = 0});
   nyr_opt_ret(&read_only, value);
+  uint64_t read_only_fingerprint = nyr_debug_fingerprint(&read_only);
+  size_t read_only_len = read_only.len;
+  int read_only_next_value = read_only.next_value;
   bool read_only_ok =
       nyr_opt_verify(&read_only, "parameter-read-only/before") &&
       evaluate(&read_only, 7) && nyr_mem2reg(&read_only) &&
       nyr_opt_verify(&read_only, "parameter-read-only/after") &&
-      evaluate(&read_only, 7);
+      evaluate(&read_only, 7) && read_only.len == read_only_len &&
+      read_only.next_value == read_only_next_value &&
+      nyr_debug_fingerprint(&read_only) == read_only_fingerprint &&
+      nyr_memory_ssa_forward(&read_only) &&
+      read_only.len == read_only_len &&
+      read_only.next_value == read_only_next_value &&
+      nyr_debug_fingerprint(&read_only) == read_only_fingerprint;
   size_t parameter_loads = 0;
   for (size_t i = 0; i < read_only.len; ++i) {
     parameter_loads += read_only.data[i].op == NYIR_LOAD_LOCAL;

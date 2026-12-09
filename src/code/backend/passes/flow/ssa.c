@@ -1237,24 +1237,30 @@ bool nyr_mem2reg(nyr_func_t *f) {
   }
   if (!local_count)
     return true;
-  bool *address_taken = ny_calloc_array(local_count, sizeof(*address_taken));
-  if (!address_taken)
+  unsigned char *local_flags =
+      ny_calloc_array(local_count, sizeof(*local_flags));
+  if (!local_flags)
     return false;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
-    if (in->op == NYIR_ADDR_LOCAL && in->imm >= 0 &&
-        (size_t)in->imm < local_count)
-      address_taken[in->imm] = true;
+    if (in->imm < 0 || (size_t)in->imm >= local_count)
+      continue;
+    if (in->op == NYIR_ADDR_LOCAL)
+      local_flags[in->imm] |= 1u;
+    else if (in->op == NYIR_LOAD_LOCAL)
+      local_flags[in->imm] |= 2u;
+    else if (in->op == NYIR_STORE_LOCAL)
+      local_flags[in->imm] |= 4u;
   }
   bool has_candidate = false;
-  for (size_t i = 0; i < f->len && !has_candidate; ++i) {
-    const nyr_inst_t *in = &f->data[i];
-    if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) &&
-        in->imm >= 0 && (size_t)in->imm < local_count &&
-        !address_taken[in->imm])
+  for (size_t local = 0; local < local_count && !has_candidate; ++local) {
+    unsigned char flags = local_flags[local];
+    bool read_only_parameter =
+        local < f->param_count && (flags & 2u) && !(flags & 4u);
+    if (!(flags & 1u) && !read_only_parameter && (flags & 6u))
       has_candidate = true;
   }
-  free(address_taken);
+  free(local_flags);
   if (!has_candidate)
     return true;
   nyr_func_t backup = {0};
@@ -1317,7 +1323,7 @@ bool nyr_mem2reg(nyr_func_t *f) {
    * load's representation rather than guessing it from the source type.
    */
   for (size_t local = 0; local < f->param_count; ++local) {
-    bool addressed = false, loaded = false;
+    bool addressed = false, loaded = false, stored = false;
     nyr_inst_t seed = {0};
     for (size_t i = 0; i < f->len; ++i) {
       const nyr_inst_t *in = &f->data[i];
@@ -1328,9 +1334,10 @@ bool nyr_mem2reg(nyr_func_t *f) {
       else if (in->op == NYIR_LOAD_LOCAL && !loaded) {
         seed = *in;
         loaded = true;
-      }
+      } else if (in->op == NYIR_STORE_LOCAL)
+        stored = true;
     }
-    if (addressed || !loaded)
+    if (addressed || !loaded || !stored)
       continue;
     seed.dst = f->next_value++;
     size_t at = (f->len && f->data[0].op == NYIR_LABEL) ? 1 : 0;
@@ -1406,7 +1413,10 @@ bool nyr_mem2reg(nyr_func_t *f) {
    * into this cost, and only for slots the frontend actually described.
    */
   for (size_t l = 0; l < locals; ++l) {
-    if (!addr[l] && (has_load[l] || has_store[l]) &&
+    bool read_only_parameter =
+        l < f->param_count && has_load[l] && !has_store[l];
+    if (!addr[l] && !read_only_parameter &&
+        (has_load[l] || has_store[l]) &&
         !nyr_ir_func_debug_slot(f, (int)l)) {
       promote[l] = true;
       requested_promotions++;
@@ -1750,6 +1760,19 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         (size_t)f->data[i].imm < local_n)
       addr_taken[f->data[i].imm] = true;
   }
+  bool has_unaddressed_load = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
+        (size_t)in->imm < local_n && !addr_taken[in->imm]) {
+      has_unaddressed_load = true;
+      break;
+    }
+  }
+  if (!has_unaddressed_load) {
+    free(addr_taken);
+    return true;
+  }
 
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg) || cfg.block_count == 0) {
@@ -1804,33 +1827,6 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         return true;
       }
     }
-  }
-
-  /*
-   * Local-memory PHIs need a predecessor label for every incoming edge.
-   * Some CFG blocks begin by falling through and have no explicit label in
-   * the instruction stream; give those blocks stable labels before building
-   * the incoming lists.
-   */
-  for (size_t b = cfg.block_count; b-- > 0;) {
-    if (cfg.block_label[b] >= 0)
-      continue;
-    int64_t label_id = next_label(f);
-    nyr_inst_t label = {
-        .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = label_id};
-    size_t at = cfg.block_start[b];
-    if (!insert_inst(f, at, label)) {
-      nyr_cfg_free(&cfg);
-      free(addr_taken);
-      return false;
-    }
-    for (size_t bb = 0; bb < cfg.block_count; ++bb) {
-      if (bb != b && cfg.block_start[bb] >= at)
-        cfg.block_start[bb]++;
-      if (bb == b || cfg.block_end[bb] > at)
-        cfg.block_end[bb]++;
-    }
-    cfg.block_label[b] = label_id;
   }
 
   /*
@@ -1923,6 +1919,87 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
       exit_def[b * local_n + l] = cur[l];
   }
 
+  bool needs_labels = false;
+  bool needs_phi = false;
+  for (size_t bi = 0; bi < cfg.block_count && !needs_labels; ++bi) {
+    size_t pc = cfg.pred_offsets[bi + 1] - cfg.pred_offsets[bi];
+    if (pc < 2)
+      continue;
+    for (size_t l = 0; l < local_n && !needs_labels; ++l) {
+      bool all_def = true;
+      bool disagree = false;
+      int first = -2;
+      size_t reachable_pred_count = 0;
+      for (size_t e = cfg.pred_offsets[bi]; e < cfg.pred_offsets[bi + 1]; ++e) {
+        size_t pred = cfg.pred_blocks[e];
+        if (!reachable[pred])
+          continue;
+        ++reachable_pred_count;
+        int value = exit_def[pred * local_n + l];
+        if (value < 0) {
+          all_def = false;
+          break;
+        }
+        if (first == -2)
+          first = value;
+        else if (first != value)
+          disagree = true;
+      }
+      if (!all_def || !disagree || reachable_pred_count < 2)
+        continue;
+      needs_phi = true;
+      bool labels_ok = cfg.block_label[bi] >= 0;
+      for (size_t e = cfg.pred_offsets[bi];
+           labels_ok && e < cfg.pred_offsets[bi + 1]; ++e)
+        labels_ok = cfg.block_label[cfg.pred_blocks[e]] >= 0;
+      needs_labels = !labels_ok;
+    }
+  }
+  nyr_func_t backup = {0};
+  if (needs_phi && !nyr_ir_func_clone(f, &backup)) {
+    free(exit_def);
+    free(cur);
+    free(local_phis);
+    free(rpo);
+    free(reachable);
+    free(addr_taken);
+    nyr_cfg_free(&cfg);
+    nyr_ir_func_free(&backup);
+    return false;
+  }
+  if (needs_labels) {
+    /*
+     * Materialize labels only when a real local-memory PHI needs them.
+     * Straight-line/equal-definition forwarding does not require labels.
+     */
+    for (size_t b = cfg.block_count; b-- > 0;) {
+      if (cfg.block_label[b] >= 0)
+        continue;
+      int64_t label_id = next_label(f);
+      nyr_inst_t label = {
+          .op = NYIR_LABEL, .dst = -1, .a = -1, .b = -1, .imm = label_id};
+      size_t at = cfg.block_start[b];
+      if (!insert_inst(f, at, label)) {
+        free(exit_def);
+        free(cur);
+        free(local_phis);
+        free(rpo);
+        free(reachable);
+        free(addr_taken);
+        nyr_cfg_free(&cfg);
+        nyr_ir_func_free(&backup);
+        return false;
+      }
+      for (size_t bb = 0; bb < cfg.block_count; ++bb) {
+        if (bb != b && cfg.block_start[bb] >= at)
+          cfg.block_start[bb]++;
+        if (bb == b || cfg.block_end[bb] > at)
+          cfg.block_end[bb]++;
+      }
+      cfg.block_label[b] = label_id;
+    }
+  }
+
   /*
    * Pass 2: insert real PHIs when every pred has a concrete def, all pred
    * labels are known, and values disagree. Recognize only local-memory PHIs
@@ -1988,6 +2065,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(reachable);
         free(addr_taken);
         nyr_cfg_free(&cfg);
+        nyr_ir_func_free(&backup);
         return false;
       }
       size_t pi = 0;
@@ -2007,6 +2085,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(reachable);
         free(addr_taken);
         nyr_cfg_free(&cfg);
+        nyr_ir_func_free(&backup);
         return false;
       }
       if (local_phi_count >= exit_def_count) {
@@ -2017,6 +2096,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         free(reachable);
         free(addr_taken);
         nyr_cfg_free(&cfg);
+        nyr_ir_func_free(&backup);
         return false;
       }
       local_phis[local_phi_count++] =
@@ -2046,11 +2126,11 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
     free(exit_def);
     free(cur);
     free(local_phis);
-    free(local_phi_for_value);
     free(rpo);
     free(reachable);
     free(addr_taken);
     nyr_cfg_free(&cfg);
+    nyr_ir_func_free(&backup);
     return false;
   }
   for (size_t i = 0; i < value_count; ++i)
@@ -2062,6 +2142,7 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
   }
   free(local_phis);
 
+  bool forwarded_load = false;
   for (size_t ri = 0; ri < rpo_n; ++ri) {
     size_t b = rpo[ri];
     size_t pc = cfg.pred_offsets[b + 1] - cfg.pred_offsets[b];
@@ -2104,8 +2185,9 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
         cur[in->imm] = in->a;
       } else if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
                  (size_t)in->imm < local_n && cur[in->imm] >= 0 &&
-                 in->dst >= 0) {
+                 in->dst >= 0 && in->dst != cur[in->imm]) {
         nir_make_copy(in, cur[in->imm]);
+        forwarded_load = true;
       }
     }
     for (size_t l = 0; l < local_n; ++l)
@@ -2119,5 +2201,11 @@ bool nyr_memory_ssa_forward(nyr_func_t *f) {
   free(reachable);
   free(addr_taken);
   nyr_cfg_free(&cfg);
+  if (needs_phi && !forwarded_load) {
+    nyr_ir_func_free(f);
+    *f = backup;
+    return true;
+  }
+  nyr_ir_func_free(&backup);
   return true;
 }

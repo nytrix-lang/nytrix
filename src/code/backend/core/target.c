@@ -7,6 +7,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 static bool nyr_triple_is_windows(const char *triple) {
   return triple && (strstr(triple, "windows") || strstr(triple, "mingw") ||
@@ -120,10 +121,57 @@ static unsigned nyr_target_mach_bmi_caps(nyr_backend_target_t target) {
 #endif
 }
 
+static atomic_uint_fast64_t nyr_last_target_trace;
+
+static uint64_t nyr_target_trace_hash_string(uint64_t hash,
+                                             const char *value) {
+  for (const unsigned char *p = (const unsigned char *)(value ? value : "");
+       *p; ++p) {
+    hash ^= *p;
+    hash *= UINT64_C(1099511628211);
+  }
+  hash ^= 0xffu;
+  return hash * UINT64_C(1099511628211);
+}
+
+static uint64_t nyr_target_trace_hash(const nyr_target_request_t *request,
+                                     const ny_native_target_info_t *info,
+                                     const char *decision) {
+  uint64_t hash = UINT64_C(1469598103934665603);
+#define NYR_TARGET_HASH(value)                                                \
+  do {                                                                        \
+    hash ^= (uint64_t)(value);                                                \
+    hash *= UINT64_C(1099511628211);                                          \
+  } while (0)
+  hash = nyr_target_trace_hash_string(hash, decision);
+  NYR_TARGET_HASH(request ? request->backend : -1);
+  NYR_TARGET_HASH(request ? request->abi : NY_NATIVE_ABI_AUTO);
+  hash = nyr_target_trace_hash_string(hash,
+                                      request ? request->target_triple : NULL);
+  NYR_TARGET_HASH(info ? info->target : NY_NATIVE_TARGET_UNKNOWN);
+  NYR_TARGET_HASH(info ? info->abi : NY_NATIVE_ABI_AUTO);
+  hash = nyr_target_trace_hash_string(hash, info ? info->target_name : NULL);
+  hash = nyr_target_trace_hash_string(hash, info ? info->abi_name : NULL);
+  hash = nyr_target_trace_hash_string(hash, info ? info->object_format : NULL);
+  NYR_TARGET_HASH(info ? info->pointer_bits : 0);
+  NYR_TARGET_HASH(info ? info->gp_arg_reg_count : 0);
+  NYR_TARGET_HASH(info ? info->fp_arg_reg_count : 0);
+  NYR_TARGET_HASH(info ? info->stack_align : 0);
+  NYR_TARGET_HASH(info ? info->shadow_space_bytes : 0);
+  NYR_TARGET_HASH(info ? info->red_zone : false);
+  NYR_TARGET_HASH(info ? info->caps : 0);
+#undef NYR_TARGET_HASH
+  return hash ? hash : 1;
+}
+
 static void nyr_target_trace(const nyr_target_request_t *request,
                              const ny_native_target_info_t *info,
                              const char *decision) {
   if (!ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+    return;
+  uint64_t signature = nyr_target_trace_hash(request, info, decision);
+  if (atomic_exchange_explicit(&nyr_last_target_trace, signature,
+                               memory_order_relaxed) == signature)
     return;
   ny_dbg_heuristic_event(
       "NATIVE_TARGET",

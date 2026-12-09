@@ -40,20 +40,17 @@ Statically typed for native performance, comptime generation, and low-level cont
 ## First program
 
 ```ny
-use core
-
 fn greet(str name) str {
     "Hello, " + name + "!"
 }
 
 print(greet("Nytrix"))
-assert(greet("Nytrix") == "Hello, Nytrix!", "greet")
 ```
 
 Run it:
 
 ```bash
-./make ny -run hello.ny
+./make ny hello.ny
 ```
 
 Or build a native executable:
@@ -63,11 +60,7 @@ Or build a native executable:
 ./hello
 ```
 
-Source can also be run directly from a URL:
-
-```bash
-./make ny https://raw.githubusercontent.com/nytrix-lang/nytrix/refs/heads/main/etc/labs/ytool.ny
-```
+Source can also be a URL
 
 ## Install
 
@@ -114,9 +107,9 @@ and destructuring patterns. Matches are exhaustive expressions.
 ### Compile-time
 
 ```ny
-assert(str(comptime{
-    range(4).map(fn(i){ i + 2**5 })
-}) == "[32, 33, 34, 35]", "comptime list")
+assert(comptime{
+  str(range(4).map(fn(i){ i + 2**5 }))
+} == "[32, 33, 34, 35]", "comptime list")
 ```
 
 `comptime` evaluates ordinary expressions during compilation,

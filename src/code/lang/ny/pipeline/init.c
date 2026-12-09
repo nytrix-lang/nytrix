@@ -1107,7 +1107,7 @@ static bool handle_non_compile_modes(ny_options *opt, int *exit_code) {
          sanitize_active)) {
       ny_options run_opt = *opt;
       run_opt.mode = NY_MODE_RUN;
-      if (opt->native_only) {
+      if (opt->native_only && !opt->emit_ir_path) {
         /*
          * -c is represented as a one-shot REPL command by option parsing.
          * Native-only redirects it through the ordinary run pipeline, where
@@ -2662,6 +2662,7 @@ int ny_pipeline_run(ny_options *opt) {
   char aot_cache_path[4096] = {0};
   char std_cache_path[4096] = {0};
   program_t prog = {0};
+  ny_pipeline_nir_program_t compiled_nir = {0};
   codegen_t cg;
   memset(&cg, 0, sizeof(cg));
   const char *parse_name = opt->input_file ? opt->input_file : "<inline>";
@@ -2815,7 +2816,7 @@ int ny_pipeline_run(ny_options *opt) {
       goto exit_success;
   }
 #endif
-  if (opt->native_only) {
+  if (opt->native_only && !opt->emit_ir_path) {
     ny_diag_capture_reset();
     ny_diag_capture_set(true);
   }
@@ -3318,7 +3319,7 @@ int ny_pipeline_run(ny_options *opt) {
    * Run shared type and trait checks before selecting the native backend so
    * strict types, operator declarations, and trait laws have the same contract.
    */
-  if (opt->native_only) {
+  if (opt->native_only && !opt->emit_ir_path) {
     ny_tick_t t_native_prepare = opt->do_timing ? ny_ticks_now() : 0;
     codegen_init(&cg, &prog, arena, "nytrix-native-semantics");
     cg.source_main_file = parse_name;
@@ -3441,7 +3442,7 @@ int ny_pipeline_run(ny_options *opt) {
       ny_trace_file_size("emit_asm", opt->emit_asm_path);
       ny_log_saved_assembly_artifact(opt->emit_asm_path);
     }
-    if (opt->native_dump_ir) {
+    if (opt->native_dump_ir && !opt->emit_asm_path) {
       char native_dump_err[512] = {0};
       if (!ny_pipeline_dump_ir_for_program(&prog, opt, native_dump_err,
                                            sizeof(native_dump_err))) {
@@ -3970,9 +3971,17 @@ int ny_pipeline_run(ny_options *opt) {
       !opt->dump_diagnose && !opt->emit_artifact_path && !opt->emit_shapes &&
       !cg.emit_module_decls_only && !ny_env_enabled("NY_IR_DUMP");
   ny_pipe_trace_phase_memory("nyir-to-llvm.begin");
-  llvm_emit_ok = skip_llvm_module ||
-                 ny_pipeline_emit_llvm_program(&cg, &prog, opt, nyr_llvm_err,
-                                               sizeof(nyr_llvm_err));
+  bool retain_compiled_nir =
+      opt->native_backend != NY_NATIVE_BACKEND_LLVM && !opt->emit_module &&
+      (opt->emit_asm_path || opt->native_dump_ir);
+  llvm_emit_ok =
+      skip_llvm_module ||
+      (retain_compiled_nir
+           ? ny_pipeline_emit_llvm_program_with_nir(
+                 &cg, &prog, opt, &compiled_nir, nyr_llvm_err,
+                 sizeof(nyr_llvm_err))
+           : ny_pipeline_emit_llvm_program(&cg, &prog, opt, nyr_llvm_err,
+                                           sizeof(nyr_llvm_err)));
   ny_pipe_trace_phase_memory("nyir-to-llvm.complete");
   if (!llvm_emit_ok) {
     ny_progress_task_end(progress_node);
@@ -4336,12 +4345,29 @@ skip_compilation:
     }
   }
   if (opt->native_dump_ir &&
+      !(opt->native_backend != NY_NATIVE_BACKEND_LLVM &&
+        opt->emit_asm_path) &&
       (opt->native_backend != NY_NATIVE_BACKEND_LLVM || opt->nyr_run ||
        opt->nyr_metadata_report || opt->nyr_dump_bin)) {
     char native_dump_err[512] = {0};
     ny_pipe_trace_phase_memory("native-ir-dump.begin");
-    if (!ny_pipeline_dump_ir_for_program(&prog, opt, native_dump_err,
-                                         sizeof(native_dump_err))) {
+    bool native_dump_ok = false;
+    if (compiled_nir.valid) {
+      native_dump_ok = ny_pipeline_dump_built_nir(
+          opt, &compiled_nir, native_dump_err, sizeof(native_dump_err));
+      if (native_dump_ok &&
+          (opt->nyr_dump_bin || opt->nyr_metadata_report || opt->nyr_run)) {
+        ny_options auxiliary_dump = *opt;
+        auxiliary_dump.nyr_dump_text = false;
+        native_dump_ok = ny_pipeline_dump_ir_for_program(
+            &prog, &auxiliary_dump, native_dump_err,
+            sizeof(native_dump_err));
+      }
+    } else {
+      native_dump_ok = ny_pipeline_dump_ir_for_program(
+          &prog, opt, native_dump_err, sizeof(native_dump_err));
+    }
+    if (!native_dump_ok) {
       const char *detail =
           native_dump_err[0] ? native_dump_err : "unknown error";
       /*
@@ -4451,8 +4477,14 @@ skip_compilation:
     ny_pipe_trace_phase_memory("assembly-emission.begin");
     if (opt->native_backend != NY_NATIVE_BACKEND_LLVM) {
       char native_err[512] = {0};
-      if (!ny_pipeline_emit_asm(&prog, opt, opt->emit_asm_path, native_err,
-                                sizeof(native_err))) {
+      bool asm_ok = compiled_nir.valid
+                        ? ny_pipeline_emit_asm_with_nir(
+                              &prog, opt, &compiled_nir, opt->emit_asm_path,
+                              native_err, sizeof(native_err))
+                        : ny_pipeline_emit_asm(
+                              &prog, opt, opt->emit_asm_path, native_err,
+                              sizeof(native_err));
+      if (!asm_ok) {
         NY_LOG_ERR("Failed to write native assembly to %s: %s\n",
                    opt->emit_asm_path,
                    native_err[0] ? native_err : "unknown error");
@@ -4908,6 +4940,7 @@ exit_success:
     ny_str_list_free(uses, use_count);
   free(jit_cache_file);
   free(auto_std_bc_cache);
+  ny_pipeline_nir_program_free(&compiled_nir);
   if (!ny_pipeline_skip_teardown()) {
     codegen_dispose(&cg);
     program_free(&prog, arena);
