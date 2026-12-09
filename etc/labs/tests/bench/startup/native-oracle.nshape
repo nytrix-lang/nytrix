@@ -28,8 +28,13 @@ NY
 #include <stdio.h>
 
 int main(void) {
-  int64_t a = 0;
-  int64_t b = 1;
+  /*
+   * volatile keeps the compiler from folding fib(30) into a constant, which
+   * made the C side measure only process startup. The result is unchanged,
+   * but the loop now actually runs, so the NYR/C ratio reflects codegen.
+   */
+  volatile int64_t a = 0;
+  volatile int64_t b = 1;
   for (int i = 2; i <= 30; i++) {
     int64_t next = a + b;
     a = b;
