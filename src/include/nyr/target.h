@@ -114,5 +114,11 @@ typedef struct nyr_target_info_impl_t {
 bool nyr_target_info_init(ny_native_target_info_t *info,
                           const nyr_target_request_t *request);
 bool nyr_target_is_host_executable(const nyr_target_request_t *request);
+/*
+ * The executing CPU decodes a fused multiply-add. Passes that would introduce
+ * NYIR_VEC4_FMA_F64 ask first: a contracted multiply-add is only worth the op
+ * when the machine lowering below it can emit a single-rounding instruction.
+ */
+bool nyr_native_host_has_fma(void);
 
 #endif

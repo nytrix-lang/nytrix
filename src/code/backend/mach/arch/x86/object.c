@@ -4176,15 +4176,24 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
       int dc = ny_x64_obj_value_off(c, in->c) - (int)(lane * 8u);
       int dd = ny_x64_obj_value_off(c, in->dst) - (int)(lane * 8u);
       /*
-       * xmm0=a, xmm1=b, xmm2=c; mulsd xmm0,xmm1; addsd xmm0,xmm2
+       * xmm0=a, xmm1=b, xmm2=c; mulsd xmm0,xmm1, then either
+       * addsd xmm0,xmm2 (`a*b + c`) or subsd xmm2,xmm0 (`c - a*b`, imm == 1).
        */
       if (!ny_x64_obj_load_xmm(c, da, 0) || !ny_x64_obj_load_xmm(c, db, 1) ||
           !ny_x64_obj_load_xmm(c, dc, 2) ||
           !ny_x64_obj_bytes(c, (const unsigned char[]){0xf2, 0x0f, 0x59, 0xc1},
-                            4) ||
-          !ny_x64_obj_bytes(c, (const unsigned char[]){0xf2, 0x0f, 0x58, 0xc2},
-                            4) ||
-          !ny_x64_obj_store_xmm(c, dd, 0))
+                            4))
+        return false;
+      if (in->imm == 1) {
+        if (!ny_x64_obj_bytes(c,
+                              (const unsigned char[]){0xf2, 0x0f, 0x5c, 0xd0},
+                              4) ||
+            !ny_x64_obj_store_xmm(c, dd, 2))
+          return false;
+      } else if (!ny_x64_obj_bytes(c,
+                                   (const unsigned char[]){0xf2, 0x0f, 0x58, 0xc2},
+                                   4) ||
+                 !ny_x64_obj_store_xmm(c, dd, 0))
         return false;
     }
     return true;
