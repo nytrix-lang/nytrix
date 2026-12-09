@@ -16,7 +16,7 @@ on:
         default: all
         options: [all, ubuntu, macos, windows]
       pattern:
-        description: "Filter: test path or benchmark filename (empty = all)"
+        description: "Filter: test/benchmark pattern, or newline-separated exact test paths"
         type: string
         default: ''
       workers:
@@ -46,10 +46,10 @@ on:
 permissions:
   contents: read
 
-# A new dispatch replaces a stale run; an in-flight one is left alone.
+# Keep one current run per ref and replace stale runs automatically.
 concurrency:
-  group: native-${{ github.ref }}-${{ github.event_name }}-${{ inputs.mode || 'checks' }}-${{ inputs.platform || 'all' }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   native:
@@ -60,7 +60,7 @@ jobs:
           matrix.platform == 'windows' && 'windows-latest' ||
           (inputs.mode == 'tests' || inputs.mode == 'benchmarks' || inputs.mode == 'full' || inputs.mode == 'ui') &&
           'macos-26-intel' || 'macos-latest' }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'checks' && 360 || 360 }}
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -226,10 +226,20 @@ jobs:
             rc=${PIPESTATUS[0]}
             exit "$rc"
           fi
-          args=(--with-stdlib)
+          if [[ "$CI_PATTERN" == *$'\n'* ]]; then
+            args=(--no-stdlib)
+          else
+            args=(--with-stdlib)
+          fi
           if [[ "$CI_COLD" == true ]]; then args+=(--cold); else args+=(--no-cold); fi
           if [[ "$CI_REPLAY" == true ]]; then args+=(--with-replay); else args+=(--no-debug-failures); fi
-          if [[ -n "$CI_PATTERN" ]]; then args+=(--pattern "$CI_PATTERN"); fi
+          if [[ "$CI_PATTERN" == *$'\n'* ]]; then
+            while IFS= read -r fixture; do
+              [[ -n "$fixture" ]] && args+=("$fixture")
+            done <<< "$CI_PATTERN"
+          elif [[ -n "$CI_PATTERN" ]]; then
+            args+=(--pattern "$CI_PATTERN")
+          fi
           ./make -j "$CI_WORKERS" test "${args[@]}" 2>&1 | tee build/ci/tests.log
       - name: Compare serial NYR, LLVM, and C benchmarks
         id: benchmarks

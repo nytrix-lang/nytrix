@@ -27281,8 +27281,8 @@ fn decompile(any source, any target=0, any opts=dict()) dict {
       op == "stack" || op == "call" || op == "syscall" || op == "branch" ||
       op == "return" || op == "nop"
       if !renderable {
-         def diagnostic = "no Ny semantic lift for " + str(row.get("mnemonic", "instruction")) +
-         " at " + to_str(row.get("addr", 0))
+         def diagnostic = "no Ny semantic lift in " + to_str(target) + " for " +
+         str(row.get("mnemonic", "instruction")) + " at " + to_str(row.get("addr", 0))
          if !opts.get("allow_partial", false) || li == 0 {
             return {"ok": false, "language": "ny", "text": "", "diagnostic": diagnostic, "analysis": bin}
          }

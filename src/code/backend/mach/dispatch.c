@@ -101,6 +101,150 @@ static bool nyr_nir_has_vec4_f64(const nyr_func_t *nyir) {
   }
   return false;
 }
+/*
+ * Real-code assembly rendering.
+ *
+ * The machine-form text renderer (machine64.c) is an independent, simpler
+ * lowering: it runs no register allocation, compare/branch fusion, or
+ * addressing-mode folding, so its output does not describe what the object
+ * writer actually emits.  For x86-64 the assembly artifact is therefore
+ * produced by encoding with the object encoder and printing those bytes.
+ * Relocations are expressed as `.long`/`.quad` directives so the artifact
+ * stays assemblable and linkable, and the same bytes are repeated as a
+ * disassembly comment for readability.
+ */
+extern const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
+                                          int64_t base);
+
+static bool nyr_x64_asm_reloc_at(const nyr_x64_obj_reloc_t *relocs,
+                                 size_t reloc_count, size_t off, size_t *index) {
+  for (size_t r = 0; r < reloc_count; ++r) {
+    if (relocs[r].disp_off != off)
+      continue;
+    if (index)
+      *index = r;
+    return true;
+  }
+  return false;
+}
+
+static bool nyr_x64_asm_emit_bytes(nyr_writer_t *w, const nyr_obj_buf_t *code,
+                                   size_t off, size_t size,
+                                   const nyr_x64_obj_reloc_t *relocs,
+                                   size_t reloc_count) {
+  if (!w || !code || !code->data || off > code->len ||
+      size > code->len - off)
+    return false;
+  const unsigned char *base = code->data + off;
+  size_t i = 0;
+  while (i < size) {
+    size_t ri = 0;
+    if (nyr_x64_asm_reloc_at(relocs, reloc_count, off + i, &ri)) {
+      const nyr_x64_obj_reloc_t *rl = &relocs[ri];
+      /*
+       * PC32/PLT32 displacements are relative to the address after their
+       * four-byte field; absolute-width forms use the place-independent
+       * addend.
+       */
+      if (rl->type == NY_RELOC_X86_64_64) {
+        if (!nyr_printf(w, "\t.quad\t%s + %lld\n", rl->symbol,
+                        (long long)rl->addend))
+          return false;
+        i += 8;
+      } else if (rl->type == NY_RELOC_PC32 || rl->type == NY_RELOC_PLT32) {
+        if (!nyr_printf(w, "\t.long\t%s + %lld - . - 4\n", rl->symbol,
+                        (long long)rl->addend))
+          return false;
+        i += 4;
+      } else {
+        if (!nyr_printf(w, "\t.long\t%s + %lld\n", rl->symbol,
+                        (long long)rl->addend))
+          return false;
+        i += 4;
+      }
+      if (i > size)
+        return false;
+      continue;
+    }
+    /*
+     * Batch fixed bytes on one line, stopping at the next relocation.
+     */
+    size_t n = 0;
+    while (i < size && n < 12 &&
+           !nyr_x64_asm_reloc_at(relocs, reloc_count, off + i, NULL)) {
+      if (!nyr_printf(w, n ? ",0x%02x" : "\t.byte\t0x%02x", base[i]))
+        return false;
+      ++i;
+      ++n;
+    }
+    if (!n || !nyr_put(w, "\n"))
+      return false;
+  }
+  return true;
+}
+
+static bool nyr_emit_func_x64_real(nyr_writer_t *w,
+                                   const ny_native_target_info_t *target,
+                                   const nyr_func_t *nyir, const char *label,
+                                   bool tag_return, char *err,
+                                   size_t err_len) {
+  if (!w || !target || !nyir || !label)
+    return false;
+  nyr_mach_func_t mach = {0};
+  char why[256] = {0};
+  if (!nyr_mach_lower_nir(nyir, &mach, target->caps, why, sizeof(why)))
+    return false;
+  if (!nyr_mach_verify(&mach, 0, why, sizeof(why))) {
+    nyr_mach_func_free(&mach);
+    return false;
+  }
+  nyr_obj_buf_t code = {0};
+  nyr_x64_obj_symbol_def_t *defs = calloc(4, sizeof(*defs));
+  nyr_x64_obj_reloc_t *relocs =
+      calloc(NY_X64_OBJ_MAX_RELOCS, sizeof(*relocs));
+  size_t def_count = 0;
+  size_t reloc_count = 0;
+  bool ok = defs && relocs &&
+            nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                                         &reloc_count, &mach, target, label,
+                                         tag_return, why, sizeof(why));
+  if (ok && def_count > 0) {
+    const nyr_x64_obj_symbol_def_t *def = &defs[0];
+    ok = nyr_printf(w,
+                    "\t.type\t%s,@function\n\t.globl\t%s\n%s:\n", label,
+                    label, label) &&
+         nyr_x64_asm_emit_bytes(w, &code, def->off, def->size, relocs,
+                                reloc_count) &&
+         nyr_printf(w, "\t.size\t%s, .-%s\n", label, label);
+  } else {
+    ok = false;
+  }
+  if (ok) {
+    const char *listing =
+        nyr_internal_x64_disasm(code.data + defs[0].off,
+                                (int64_t)defs[0].size, (int64_t)0);
+    if (listing && *listing) {
+      ok = nyr_put(w, "# --- encoder disassembly ---\n");
+      for (const char *p = listing; ok && *p;) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        ok = len ? nyr_printf(w, "# %.*s\n", (int)len, p) && nyr_put(w, "")
+                 : nyr_put(w, "");
+        if (!eol)
+          break;
+        p = eol + 1;
+      }
+    }
+  }
+  free(defs);
+  free(relocs);
+  nyr_obj_free(&code);
+  nyr_mach_func_free(&mach);
+  if (!ok && err && err_len > 0)
+    nyr_set_error(err, err_len, "%s",
+                  why[0] ? why : "x86-64 assembly encoding failed");
+  return ok;
+}
 bool nyr_emit_func(nyr_writer_t *w, const ny_native_target_info_t *target,
                    const nyr_func_t *nyir, const char *label, bool tag_return,
                    char *err, size_t err_len) {
