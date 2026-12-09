@@ -70,6 +70,7 @@ jobs:
         shell: bash
     env:
       CI_MODE: ${{ inputs.mode || 'checks' }}
+      CI_PLATFORM: ${{ matrix.platform }}
       CI_PATTERN: ${{ inputs.pattern }}
       CI_WORKERS: ${{ inputs.workers || '2' }}
       CI_COLD: ${{ inputs.cold }}
@@ -83,47 +84,45 @@ jobs:
       NYTRIX_TEST_ALLOW_DISPLAY: ${{ inputs.mode == 'ui' && '1' || '0' }}
       NYTRIX_HEADLESS: ${{ inputs.mode == 'ui' && '0' || '' }}
     steps:
-      # Toolchain: no emulators or cross-compiler packages.
       - name: Check out source and version history
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Install Ubuntu LLVM
-        if: matrix.platform == 'ubuntu'
+      # UI development libraries are needed for headless AOT link checks too.
+      - name: Install platform build, UI, and replay dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev libunicorn-dev wget software-properties-common gnupg lsb-release
-          wget -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
-          sudo bash "$RUNNER_TEMP/llvm.sh" 22
-          sudo apt-get install -y clang-22 llvm-22 llvm-22-dev libclang-22-dev lld-22
-          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
-          echo "CC=clang-22" >> "$GITHUB_ENV"
-          echo "CXX=clang++-22" >> "$GITHUB_ENV"
-          echo "LLVM_CONFIG=/usr/lib/llvm-22/bin/llvm-config" >> "$GITHUB_ENV"
-          echo "NYTRIX_LLVM_INCLUDE=$(/usr/lib/llvm-22/bin/llvm-config --includedir)" >> "$GITHUB_ENV"
-      - name: Install macOS LLVM
-        if: matrix.platform == 'macos'
-        run: |
-          brew install lld@22 llvm@22
-          llvm_prefix="$(brew --prefix llvm@22)"
-          lld_prefix="$(brew --prefix lld@22)"
-          echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
-          echo "$lld_prefix/bin" >> "$GITHUB_PATH"
-          echo "CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
-          echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
-          echo "LLVM_CONFIG=$llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
-          echo "NYTRIX_LLVM_INCLUDE=$llvm_prefix/include" >> "$GITHUB_ENV"
-      # AOT links of UI programs resolve -lX11, -lwayland-client, -lEGL, ... at
-      # link time, so the development symlinks must exist even in headless runs.
-      - name: Install Ubuntu UI link libraries
-        if: matrix.platform == 'ubuntu'
-        run: |
-          sudo apt-get install -y libx11-dev libx11-xcb-dev libxi-dev libxext-dev \
-            libxcursor-dev libxrandr-dev libxfixes-dev libwayland-dev \
-            libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev
-      - name: Install Ubuntu UI display dependencies
-        if: matrix.platform == 'ubuntu' && inputs.mode == 'ui'
-        run: sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev xvfb
+          if [[ "$CI_PLATFORM" == ubuntu ]]; then
+            sudo apt-get update
+            packages=(
+              libcurl4-openssl-dev libunicorn-dev wget software-properties-common
+              gnupg lsb-release libx11-dev libx11-xcb-dev libxi-dev libxext-dev
+              libxcursor-dev libxrandr-dev libxfixes-dev libwayland-dev
+              libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev
+            )
+            if [[ "$CI_MODE" == ui ]]; then packages+=(xvfb); fi
+            sudo apt-get install -y "${packages[@]}"
+            wget -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+            sudo bash "$RUNNER_TEMP/llvm.sh" 22
+            sudo apt-get install -y clang-22 llvm-22 llvm-22-dev libclang-22-dev lld-22
+            echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+            echo "CC=clang-22" >> "$GITHUB_ENV"
+            echo "CXX=clang++-22" >> "$GITHUB_ENV"
+            echo "LLVM_CONFIG=/usr/lib/llvm-22/bin/llvm-config" >> "$GITHUB_ENV"
+            echo "NYTRIX_LLVM_INCLUDE=$(/usr/lib/llvm-22/bin/llvm-config --includedir)" >> "$GITHUB_ENV"
+          elif [[ "$CI_PLATFORM" == macos ]]; then
+            brew install lld@22 llvm@22
+            llvm_prefix="$(brew --prefix llvm@22)"
+            lld_prefix="$(brew --prefix lld@22)"
+            echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
+            echo "$lld_prefix/bin" >> "$GITHUB_PATH"
+            echo "CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
+            echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
+            echo "LLVM_CONFIG=$llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
+            echo "NYTRIX_LLVM_INCLUDE=$llvm_prefix/include" >> "$GITHUB_ENV"
+          elif [[ "$CI_PLATFORM" == windows && "$CI_REPLAY" == true &&
+                  ( "$CI_MODE" == tests || "$CI_MODE" == full ) ]]; then
+            C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
+          fi
 
       # Default gate: build, hygiene, formatting, parser checks, audit, and the
       # full cold fixture suite with stdlib, replay and benchmarks. CI must not
@@ -147,35 +146,34 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.pattern != '' && (inputs.mode == 'tests' || inputs.mode == 'full')
         run: ./make bin
 
-      - name: Diagnose a failed NYR native link
-        if: failure() && matrix.platform == 'windows'
+      - name: Capture platform failure diagnostics
+        if: failure() && (matrix.platform == 'windows' || matrix.platform == 'macos')
         run: |
           mkdir -p build/ci
-          NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-precompile=build/ci/diag.nyr \
-            etc/labs/tests/code/probes/compiler/native-from-nyr-diag.ny || true
-          NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-from-nyr=build/ci/diag.nyr \
-            -o build/ci/diag.exe 2>&1 | tee build/ci/diag-link.log | grep -a "keep\]" || true
-          for obj in $(grep -a "program object" build/ci/diag-link.log | sed 's/.*: //'); do
-            nm "$obj" | head -60 || true
-            objdump -h "$obj" || true
-          done
-      - name: Diagnose macOS JIT behavior
-        if: failure() && matrix.platform == 'macos'
-        run: |
-          set +e
-          mkdir -p build/ci
-          printf 'use core\nprint("hi")\n' > build/ci/t.ny
-          for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
-            echo "=== ny $flags t.ny"
-            build/release/ny $flags build/ci/t.ny; echo "rc=$?"
-          done
-          echo "=== emitted assembly: syscalls and runtime calls"
-          build/release/ny --native-only -emit-only --emit-asm=build/ci/t.s build/ci/t.ny
-          grep -n "svc\|bl.*write\|bl.*print" build/ci/t.s | head -20
-          echo "=== lldb backtrace of the trap"
-          lldb -b -o run -o "bt 12" -o "register read pc x16 x8" \
-            -- build/release/ny-full --native-only build/ci/t.ny 2>&1 | tail -40
-          exit 0
+          if [[ "$CI_PLATFORM" == windows ]]; then
+            NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-precompile=build/ci/diag.nyr \
+              etc/labs/tests/code/probes/compiler/native-from-nyr-diag.ny || true
+            NYTRIX_KEEP_NYR_OBJECTS=1 build/release/ny-full --native-from-nyr=build/ci/diag.nyr \
+              -o build/ci/diag.exe 2>&1 | tee build/ci/diag-link.log | grep -a "keep\]" || true
+            for obj in $(grep -a "program object" build/ci/diag-link.log | sed 's/.*: //'); do
+              nm "$obj" | head -60 || true
+              objdump -h "$obj" || true
+            done
+          else
+            set +e
+            printf 'use core\nprint("hi")\n' > build/ci/t.ny
+            for flags in "" "--native-only" "--native-only -O0" "--run=aot"; do
+              echo "=== ny $flags t.ny"
+              build/release/ny $flags build/ci/t.ny; echo "rc=$?"
+            done
+            echo "=== emitted assembly: syscalls and runtime calls"
+            build/release/ny --native-only -emit-only --emit-asm=build/ci/t.s build/ci/t.ny
+            grep -n "svc\|bl.*write\|bl.*print" build/ci/t.s | head -20
+            echo "=== lldb backtrace of the trap"
+            lldb -b -o run -o "bt 12" -o "register read pc x16 x8" \
+              -- build/release/ny-full --native-only build/ci/t.ny 2>&1 | tail -40
+            exit 0
+          fi
       - name: Verify native multi-window event delivery
         id: native_ui
         if: matrix.platform == 'windows' || matrix.platform == 'macos'
@@ -193,16 +191,7 @@ jobs:
         if: matrix.platform == 'windows'
         run: build/release/ny-test --cold etc/labs/tests/code/probes/ui/win32-native-runtime.nshape
 
-      - name: Run test suite on pull requests
-        id: pr_tests
-        if: github.event_name == 'pull_request' && matrix.platform == 'ubuntu'
-        run: |
-          ./make -j 2 test --cold --with-stdlib --no-debug-failures 2>&1 | tee build/ci/pr-tests.log
-
       # Manual-only execution: full live output, exact exit status, no eval.
-      - name: Install native Windows replay debugger
-        if: matrix.platform == 'windows' && env.CI_REPLAY == 'true' && (env.CI_MODE == 'tests' || env.CI_MODE == 'full')
-        run: C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
       - name: Run fixtures and optional failure replay
         id: tests
         if: env.CI_MODE == 'tests' || env.CI_MODE == 'full' || env.CI_MODE == 'ui'
@@ -260,7 +249,6 @@ jobs:
           NATIVE_UI_RESULT: ${{ steps.native_ui.outcome }}
           COCOA_UI_RESULT: ${{ steps.cocoa_ui.outcome }}
           WIN32_UI_RESULT: ${{ steps.win32_ui.outcome }}
-          PR_TEST_RESULT: ${{ steps.pr_tests.outcome }}
           TEST_RESULT: ${{ steps.tests.outcome }}
           BENCH_RESULT: ${{ steps.benchmarks.outcome }}
         run: |
@@ -272,7 +260,6 @@ jobs:
             printf '| Native multi-window UI | %s |\n' "${NATIVE_UI_RESULT:-not run}"
             printf '| Native Cocoa UI behavior | %s |\n' "${COCOA_UI_RESULT:-not run}"
             printf '| Native Win32 UI behavior | %s |\n' "${WIN32_UI_RESULT:-not run}"
-            printf '| Pull request full test suite | %s |\n' "$PR_TEST_RESULT"
             printf '| Fixtures and failure replay | %s |\n' "$TEST_RESULT"
             printf '| Serial benchmarks | %s |\n' "$BENCH_RESULT"
             printf '\nFull logs and failure diagnostics are in the run artifacts.\n'
