@@ -11786,10 +11786,12 @@ static bool mach_vector_ymm_i64_sse2_binop(nyr_x64_mach_enc_t *e,
   return mach_ymm_store_v256(e, dst_off, dst);
 }
 
-static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
-                                     size_t consumer_index,
-                                     const nyr_mach_operand_t *rhs,
-                                     nyr_mach_type_t vector_type);
+static bool mach_vector_ymm_rhs_load_ex(nyr_x64_mach_enc_t *e,
+                                        size_t load_index,
+                                        size_t consumer_index,
+                                        const nyr_mach_operand_t *rhs,
+                                        nyr_mach_type_t vector_type,
+                                        bool pointer_addr_ok);
 
 /*
  * Binary op for V256_I64: vpaddq/vpsubq/vpand/vpor/vpxor ymm
@@ -11832,8 +11834,8 @@ static bool mach_vector_ymm_binop(nyr_x64_mach_enc_t *e,
       (in->opcode == NYR_MACH_ADD ||
        (!mach_v256_frame_rhs_fold_disabled() && in->opcode == NYR_MACH_SUB)) &&
       e->cur_inst > 0 &&
-      mach_vector_ymm_rhs_load(e, e->cur_inst - 1, e->cur_inst, &in->src1,
-                               NYR_MACH_TYPE_V256_I64))
+      mach_vector_ymm_rhs_load_ex(e, e->cur_inst - 1, e->cur_inst, &in->src1,
+                                  NYR_MACH_TYPE_V256_I64, true))
     folded_load = &e->mach->insts[e->cur_inst - 1];
   /*
    * Apply src1 with the non-destructive three-operand form: no copy of src0
@@ -11844,8 +11846,16 @@ static bool mach_vector_ymm_binop(nyr_x64_mach_enc_t *e,
     if (!mach_ymm_op3_mem(e, d, a, mach_slot_off(e, &folded_load->src0), opc))
       return false;
   } else if (folded_load) {
+    /*
+     * A pointer-form induction address needs no SIB composition: the address
+     * vreg serves as the base directly, or an adjacent `base + C` left a
+     * pending displacement for it. Stencil loops keep one pointer per
+     * neighbour, so without this the load is materialized into a ymm register
+     * that the add could have read from memory.
+     */
     ny_x64_mem_addr_t mem = {0};
-    if (!mach_v256_sib_or_frame_addr(e, e->cur_inst - 1,
+    if (!mach_ymm_direct_addr(e, &folded_load->src0, &mem) &&
+        !mach_v256_sib_or_frame_addr(e, e->cur_inst - 1,
                                      folded_load->src0.as.reg, true, &mem))
       return mach_err(e, "x64: lost resident ymm i64 rhs address");
     if (!mach_ymm_op3_mem_addr(e, d, a, &mem, opc))
@@ -11925,6 +11935,17 @@ static bool mach_ymm_dword_sar1(nyr_x64_mach_enc_t *e, unsigned dst,
   return mach_u8(e, 0xc4) && mach_u8(e, src >= 8 ? 0xc1 : 0xe1) &&
          mach_u8(e, 0x05 | ((~dst & 15) << 3)) && mach_u8(e, 0x72) &&
          mach_u8(e, 0xe0 | (src & 7)) && mach_u8(e, 1);
+}
+
+/*
+ * vpsrad ymmD, ymmS, imm8. AVX2 has no VPSRAQ, so the qword shift group
+ * (0x73) cannot carry an arithmetic form; the dword opcode is 0x72 /4.
+ */
+static bool mach_ymm_dword_sar_imm(nyr_x64_mach_enc_t *e, unsigned dst,
+                                   unsigned src, unsigned count) {
+  return mach_u8(e, 0xc4) && mach_u8(e, src >= 8 ? 0xc1 : 0xe1) &&
+         mach_u8(e, 0x05 | ((~dst & 15) << 3)) && mach_u8(e, 0x72) &&
+         mach_u8(e, 0xe0 | (src & 7)) && mach_u8(e, count);
 }
 
 static bool mach_ymm_blendd_sar1(nyr_x64_mach_enc_t *e, unsigned dst,
@@ -12040,6 +12061,25 @@ static bool mach_vector_ymm_sar(nyr_x64_mach_enc_t *e,
     if (!mach_ymm_op_reg(e, 15, 15, 0xef) || !mach_u8(e, 0xc4) ||
         !mach_u8(e, vex2) || !mach_u8(e, 0x05) || !mach_u8(e, 0x37) ||
         !mach_u8(e, (unsigned char)(0xc0u | ((d & 7u) << 3) | (a & 7u))))
+      return false;
+  } else if (a != 15 && count <= 32) {
+    /*
+     * Same dword trick for a general count: VPSRAD sign-extends within each
+     * dword, so floor(t/2^k) / 2^32 equals floor(t / 2^(k+32)) and its high
+     * dwords are exact; VPSRLQ supplies the exact low dwords. VPBLENDD then
+     * assembles the full 64-bit arithmetic shift, replacing the
+     * five-instruction sign fill (zero, compare, two shifts, or).
+     *
+     * This only holds while the logical shift still fills the whole low
+     * dword, i.e. count <= 32. For count > 32 VPSRLQ leaves the top count-32
+     * bits of that dword zero and the sign fill lands in the high dwords
+     * only, so a negative lane would keep zeros where it needs sign bits
+     * (INT64_MIN >>a 33 must be 0xffffffffc0000000, not 0xffffffff40000000).
+     * Larger counts keep the general sign-fill form below.
+     */
+    if (!mach_ymm_qword_shift_imm(e, 15, a, 2, count) ||
+        !mach_ymm_dword_sar_imm(e, d, a, count) ||
+        !mach_ymm_blendd_sar1(e, d, 15, d))
       return false;
   } else {
     /*
@@ -13030,14 +13070,6 @@ static bool mach_vector_ymm_rhs_load_ex(nyr_x64_mach_enc_t *e,
     return false;
   return e->mach->vreg_classes[av] == NYR_MACH_REGCLASS_GPR &&
          e->mach->vreg_types[av] == NYR_MACH_TYPE_I64;
-}
-
-static bool mach_vector_ymm_rhs_load(nyr_x64_mach_enc_t *e, size_t load_index,
-                                     size_t consumer_index,
-                                     const nyr_mach_operand_t *rhs,
-                                     nyr_mach_type_t vector_type) {
-  return mach_vector_ymm_rhs_load_ex(e, load_index, consumer_index, rhs,
-                                     vector_type, false);
 }
 
 static bool mach_vector_ymm_fp_binop(nyr_x64_mach_enc_t *e,
@@ -18463,8 +18495,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             if (can_fold_rhs && e->cur_inst + 1 < mach->inst_len &&
                 mach_vector_ymm_rhs_load_ex(
                     e, e->cur_inst, e->cur_inst + 1,
-                    &mach->insts[e->cur_inst + 1].src1, vt,
-                    vt == NYR_MACH_TYPE_V256_F64)) {
+                    &mach->insts[e->cur_inst + 1].src1, vt, true)) {
               if (e->pending_sib_valid &&
                   mach_op_is_vreg(&in->src0, e->pending_sib_vreg))
                 e->pending_sib_valid = false;
