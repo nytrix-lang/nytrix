@@ -12062,13 +12062,20 @@ static bool mach_vector_ymm_sar(nyr_x64_mach_enc_t *e,
         !mach_u8(e, vex2) || !mach_u8(e, 0x05) || !mach_u8(e, 0x37) ||
         !mach_u8(e, (unsigned char)(0xc0u | ((d & 7u) << 3) | (a & 7u))))
       return false;
-  } else if (a != 15) {
+  } else if (a != 15 && count <= 32) {
     /*
      * Same dword trick for a general count: VPSRAD sign-extends within each
      * dword, so floor(t/2^k) / 2^32 equals floor(t / 2^(k+32)) and its high
      * dwords are exact; VPSRLQ supplies the exact low dwords. VPBLENDD then
      * assembles the full 64-bit arithmetic shift, replacing the
      * five-instruction sign fill (zero, compare, two shifts, or).
+     *
+     * This only holds while the logical shift still fills the whole low
+     * dword, i.e. count <= 32. For count > 32 VPSRLQ leaves the top count-32
+     * bits of that dword zero and the sign fill lands in the high dwords
+     * only, so a negative lane would keep zeros where it needs sign bits
+     * (INT64_MIN >>a 33 must be 0xffffffffc0000000, not 0xffffffff40000000).
+     * Larger counts keep the general sign-fill form below.
      */
     if (!mach_ymm_qword_shift_imm(e, 15, a, 2, count) ||
         !mach_ymm_dword_sar_imm(e, d, a, count) ||

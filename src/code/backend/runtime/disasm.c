@@ -1249,6 +1249,18 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         } else {
           snprintf(args, sizeof(args), "%s, %s", reg_name, rm_name);
         }
+      } else if (map == 2 && pp == 1 && !(vex3 & 0x80) &&
+                 (opcode == 0x29 || opcode == 0x37)) {
+        /*
+         * VEX.66.0F38 29/37: packed qword equality and signed compare. The
+         * 0x37 form is how the signed i64 shift recovers its sign mask.
+         */
+        char vvvv_name[16];
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        DIS_SET(m, opcode == 0x37 ? "vpcmpgtq" : "vpcmpeqq");
+        snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
+                 rm_name);
       } else if (map == 2 && pp == 1 && (vex3 & 0x80) &&
                  (opcode == 0xa8 || opcode == 0xac)) {
         char vvvv_name[16];
@@ -1343,6 +1355,19 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           goto unsupported;
         DIS_SET(m, "vextractf128");
         snprintf(args, sizeof(args), "xmm%u, %s, %u", xmm_dest, reg_name, half);
+      } else if (map == 3 && pp == 1 && !(vex3 & 0x80) && opcode == 0x02 &&
+                 i < n) {
+        /*
+         * VEX.66.0F3A 02: VPBLENDD picks dwords from the vvvv source for a
+         * clear imm8 bit and from the rm source for a set bit. The signed
+         * qword shift uses imm8 = 0xaa to take its high dwords from VPSRAD.
+         */
+        char vvvv_name[16];
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        DIS_SET(m, "vpblendd");
+        snprintf(args, sizeof(args), "%s, %s, %s, 0x%x", reg_name, vvvv_name,
+                 rm_name, b[i++]);
       } else {
         goto unsupported;
       }
