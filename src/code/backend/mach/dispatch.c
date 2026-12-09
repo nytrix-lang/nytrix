@@ -142,9 +142,9 @@ static bool nyr_x64_asm_emit_bytes(nyr_writer_t *w, const nyr_obj_buf_t *code,
     if (nyr_x64_asm_reloc_at(relocs, reloc_count, off + i, &ri)) {
       const nyr_x64_obj_reloc_t *rl = &relocs[ri];
       /*
-       * PC-relative and absolute-width forms differ: a PC32/PLT32
-       * displacement is resolved against the field's own address, while
-       * R_X86_64_64/32S add the place-independent addend.
+       * PC32/PLT32 displacements are relative to the address after their
+       * four-byte field; absolute-width forms use the place-independent
+       * addend.
        */
       if (rl->type == NY_RELOC_X86_64_64) {
         if (!nyr_printf(w, "\t.quad\t%s + %lld\n", rl->symbol,
@@ -152,7 +152,7 @@ static bool nyr_x64_asm_emit_bytes(nyr_writer_t *w, const nyr_obj_buf_t *code,
           return false;
         i += 8;
       } else if (rl->type == NY_RELOC_PC32 || rl->type == NY_RELOC_PLT32) {
-        if (!nyr_printf(w, "\t.long\t%s + %lld - .\n", rl->symbol,
+        if (!nyr_printf(w, "\t.long\t%s + %lld - . - 4\n", rl->symbol,
                         (long long)rl->addend))
           return false;
         i += 4;
