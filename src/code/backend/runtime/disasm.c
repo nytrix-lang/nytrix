@@ -1240,9 +1240,11 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
           snprintf(args, sizeof(args), "%s, %s", store ? rm_name : reg_name,
                    store ? reg_name : rm_name);
         }
-      } else if (map == 2 && pp == 1 && !(vex3 & 0x80) && opcode == 0x19 &&
-                 (vex3 & 0x78) == 0x78 && vector_width == 256) {
-        DIS_SET(m, "vbroadcastsd");
+      } else if (map == 2 && pp == 1 && !(vex3 & 0x80) &&
+                 (opcode == 0x18 || opcode == 0x19) && (vex3 & 0x78) == 0x78 &&
+                 vector_width == 256) {
+        /* VEX.66.0F38 18/19: splat a scalar dword/qword into every lane. */
+        DIS_SET(m, opcode == 0x19 ? "vbroadcastsd" : "vbroadcastss");
         if ((mr >> 6) == 3) {
           unsigned rm = (mr & 7) + ((vex_rex & 1) ? 8 : 0);
           snprintf(args, sizeof(args), "%s, xmm%u", reg_name, rm);
@@ -1368,8 +1370,59 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
         DIS_SET(m, "vpblendd");
         snprintf(args, sizeof(args), "%s, %s, %s, 0x%x", reg_name, vvvv_name,
                  rm_name, b[i++]);
+      } else if (map == 1 && pp == 1 && !(vex3 & 0x80) &&
+                 (opcode == 0xf4 || opcode == 0x40)) {
+        /*
+         * VEX.66.0F F4/40: packed qword/dword multiply. AVX2 has no VPMULLQ,
+         * so the four-lane i64 product is built from VPMULUDQ lanes.
+         */
+        char vvvv_name[16];
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        DIS_SET(m, opcode == 0xf4 ? "vpmuludq" : "vpmulld");
+        snprintf(args, sizeof(args), "%s, %s, %s", reg_name, vvvv_name,
+                 rm_name);
+      } else if (map == 3 && pp == 1 && !(vex3 & 0x80) &&
+                 (opcode == 0x4b || opcode == 0x4a) && i < n) {
+        /*
+         * VEX.66.0F3A 4A/4B: four-operand variable blend selected by the is4
+         * byte, which names the mask register in its high nibble.
+         */
+        char vvvv_name[16];
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        unsigned is4 = b[i++];
+        DIS_SET(m, opcode == 0x4b ? "vblendvpd" : "vblendvps");
+        snprintf(args, sizeof(args), "%s, %s, %s, %s%u", reg_name, vvvv_name,
+                 rm_name, vector_width == 256 ? "ymm" : "xmm", is4 >> 4);
+      } else if (map == 3 && pp == 1 && (vex3 & 0x80) && vector_width == 256 &&
+                 opcode == 0x00 && i < n) {
+        /*
+         * VEX.256.66.0F3A.W1 00: VPERMQ permutes qword lanes by immediate.
+         */
+        DIS_SET(m, "vpermq");
+        snprintf(args, sizeof(args), "%s, %s, 0x%x", reg_name, rm_name,
+                 b[i++]);
       } else {
-        goto unsupported;
+        /*
+         * Unknown VEX encoding. Consume the standard ModRM form (plus the
+         * 0F3A immediate) so the listing stays byte-aligned, and mark the
+         * mnemonic so coverage tests report the remaining gap instead of a
+         * resync that would misdescribe every following instruction.
+         */
+        char vvvv_name[16];
+        if (map == 3 && i >= n)
+          goto unsupported;
+        snprintf(vvvv_name, sizeof(vvvv_name), "%s%u",
+                 vector_width == 256 ? "ymm" : "xmm", vector_vvvv);
+        DIS_SET(m, "vex-unknown");
+        if (map == 3)
+          snprintf(args, sizeof(args),
+                   "map%u opcode 0x%02x, %s, %s, %s, 0x%x", map, opcode,
+                   reg_name, vvvv_name, rm_name, b[i++]);
+        else
+          snprintf(args, sizeof(args), "map%u opcode 0x%02x, %s, %s, %s", map,
+                   opcode, reg_name, vvvv_name, rm_name);
       }
     } else if (op == 0xe8 || op == 0xe9) {
       if (i + 4 > n)
