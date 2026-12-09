@@ -11937,6 +11937,17 @@ static bool mach_ymm_dword_sar1(nyr_x64_mach_enc_t *e, unsigned dst,
          mach_u8(e, 0xe0 | (src & 7)) && mach_u8(e, 1);
 }
 
+/*
+ * vpsrad ymmD, ymmS, imm8. AVX2 has no VPSRAQ, so the qword shift group
+ * (0x73) cannot carry an arithmetic form; the dword opcode is 0x72 /4.
+ */
+static bool mach_ymm_dword_sar_imm(nyr_x64_mach_enc_t *e, unsigned dst,
+                                   unsigned src, unsigned count) {
+  return mach_u8(e, 0xc4) && mach_u8(e, src >= 8 ? 0xc1 : 0xe1) &&
+         mach_u8(e, 0x05 | ((~dst & 15) << 3)) && mach_u8(e, 0x72) &&
+         mach_u8(e, 0xe0 | (src & 7)) && mach_u8(e, count);
+}
+
 static bool mach_ymm_blendd_sar1(nyr_x64_mach_enc_t *e, unsigned dst,
                                  unsigned logical, unsigned arithmetic) {
   /*
@@ -12050,6 +12061,18 @@ static bool mach_vector_ymm_sar(nyr_x64_mach_enc_t *e,
     if (!mach_ymm_op_reg(e, 15, 15, 0xef) || !mach_u8(e, 0xc4) ||
         !mach_u8(e, vex2) || !mach_u8(e, 0x05) || !mach_u8(e, 0x37) ||
         !mach_u8(e, (unsigned char)(0xc0u | ((d & 7u) << 3) | (a & 7u))))
+      return false;
+  } else if (a != 15) {
+    /*
+     * Same dword trick for a general count: VPSRAD sign-extends within each
+     * dword, so floor(t/2^k) / 2^32 equals floor(t / 2^(k+32)) and its high
+     * dwords are exact; VPSRLQ supplies the exact low dwords. VPBLENDD then
+     * assembles the full 64-bit arithmetic shift, replacing the
+     * five-instruction sign fill (zero, compare, two shifts, or).
+     */
+    if (!mach_ymm_qword_shift_imm(e, 15, a, 2, count) ||
+        !mach_ymm_dword_sar_imm(e, d, a, count) ||
+        !mach_ymm_blendd_sar1(e, d, 15, d))
       return false;
   } else {
     /*
