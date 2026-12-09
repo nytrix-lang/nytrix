@@ -1,8 +1,6 @@
 <!-- nytrix-doc: {"audience":"user","featured":false,"group":"overview","order":0,"summary":"A statically typed native language with explicit machine boundaries."} -->
 <div align="center">
 
-<img src="etc/assets/website/logo.svg" alt="Nytrix" width="150">
-
 # Nytrix
 
 [![Version](https://img.shields.io/badge/version-0.10.0-2f6fed)](etc/docs/CHANGELOG.md)
@@ -116,15 +114,9 @@ and destructuring patterns. Matches are exhaustive expressions.
 ### Compile-time
 
 ```ny
-use core
-
-def base = comptime{ 2 ** 5 }
-def shifted = comptime{
-    range(4).map(fn(i){ i + base })
-}
-
-assert(base == 32, "comptime value")
-assert(to_str(shifted) == "[32, 33, 34, 35]", "comptime list")
+assert(str(comptime{
+    range(4).map(fn(i){ i + 2**5 })
+}) == "[32, 33, 34, 35]", "comptime list")
 ```
 
 `comptime` evaluates ordinary expressions during compilation,
