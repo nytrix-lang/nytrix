@@ -13,7 +13,7 @@ use core
 #include <math.h> as "cos"
 #include <math.h> as "c"
 #windows {
-   #include <windows.h> as "GetCurrentProcess"
+   #include <windows.h> as "GetCurrentProcessId"
 } #else {
    #include <sys/types.h>
    #include <unistd.h> as "get"

@@ -226,6 +226,17 @@ static uint64_t inst_fixed_clobbers(const nyr_mach_func_t *mach,
      */
     return UINT64_C(1) << 13;
   }
+  if (reg_class == NYR_MACH_REGCLASS_VECTOR &&
+      in->opcode == NYR_MACH_GATHER_I64) {
+    /*
+     * AVX2 VSIB needs distinct index, result, and mask YMM registers.
+     * The gather encoder reserves YMM13 for the index, YMM14 for the result,
+     * and YMM15 for the mask. Only YMM13 is allocatable (vector color 5).
+     * Split live ranges across that clobber and publish their homes before
+     * any physical YMM13 overwrite.
+     */
+    return UINT64_C(1) << 5;
+  }
   if (reg_class != NYR_MACH_REGCLASS_GPR)
     return 0;
   /*
@@ -2503,10 +2514,13 @@ static bool loop_copy_source_can_share_color(const nyr_mach_func_t *mach,
           src->end < dst->start)
         continue;
       /*
-       * Only scalar GPR ties are proved here. Keep the existing stricter
-       * non-overlap policy for FPR/vector carries and their own verifier.
+       * A scalar FPR COPY or ADD also consumes its dying src0 before writing
+       * its result. Permit only those same-type boundaries; more complex FPR
+       * operations can expand into multiple instructions, and vector carries
+       * have their own distinct backedge proof.
        */
-      if (reg_class != NYR_MACH_REGCLASS_GPR)
+      if (reg_class != NYR_MACH_REGCLASS_GPR &&
+          reg_class != NYR_MACH_REGCLASS_FPR)
         return false;
       bool tied = false;
       if (dst->end == src->start && src->start < mach->inst_len) {
@@ -2515,6 +2529,12 @@ static bool loop_copy_source_can_share_color(const nyr_mach_func_t *mach,
                in->dst.as.reg == copy->src &&
                verify_tied_input(in, dst_vreg, reg_class,
                                  alloc->x64_rhs_tie);
+        if (reg_class == NYR_MACH_REGCLASS_FPR)
+          tied = tied && (in->opcode == NYR_MACH_COPY ||
+                          in->opcode == NYR_MACH_ADD) &&
+                 in->src0.kind == NYR_MACH_OPERAND_VREG &&
+                 in->src0.as.reg == dst_vreg &&
+                 mach->vreg_types[dst_vreg] == mach->vreg_types[copy->src];
       }
       if (!tied && src->end == dst->start && dst->start == copy->copy_pc &&
           dst->start < mach->inst_len) {
@@ -2524,6 +2544,9 @@ static bool loop_copy_source_can_share_color(const nyr_mach_func_t *mach,
                in->dst.as.reg == dst_vreg &&
                verify_tied_input(in, copy->src, reg_class,
                                  alloc->x64_rhs_tie);
+        if (reg_class == NYR_MACH_REGCLASS_FPR)
+          tied = tied && mach->vreg_types[dst_vreg] ==
+                               mach->vreg_types[copy->src];
       }
       if (!tied)
         return false;

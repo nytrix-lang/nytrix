@@ -119,6 +119,11 @@ static double test_host_memory_reserve_gib(void);
  * Shared across the benchmark worker processes created with fork().
  */
 static const char *bench_core_bc_path;
+/*
+ * Non-empty only for a single-fixture hardware-counter/assembly audit.
+ */
+static char bench_isolate_dir[PATH_MAX];
+static int bench_isolate_perf_runs = 7;
 
 #ifndef _WIN32
 /*
@@ -3974,21 +3979,38 @@ static int test_is_optional_system_stdlib(const char *path) {
 static int test_is_unsupported_native_host(const char *path) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
   /*
-   * Result-oracle execution is host-native.  AArch64 optcheck fixtures
-   * intentionally remain compile/link coverage here; executing their raw
-   * code requires an AArch64 runner and cannot be emulated by the x86 JIT.
+   * The raw AArch64 object emitter is not available in the Windows build.
+   * The native result oracle emits ELF/GNU assembly and links with Unix flags,
+   * so it cannot be used by the Win64 test runner either. Keep those checks on
+   * the Linux/macOS jobs instead of reporting toolchain incompatibilities as
+   * compiler failures.
    */
   if (path && shape_path_is_nshape(path)) {
     char *flags = shape_meta_string(path, "flags");
     char *matrix = shape_meta_string(path, "flags_matrix");
-    int aarch64 = (flags && strstr(flags, "--native-backend aarch64")) ||
-                  (matrix && strstr(matrix, "--native-backend aarch64"));
-    int oracle = (flags && strstr(flags, "--native-result-oracle")) ||
-                 (matrix && strstr(matrix, "--native-result-oracle"));
+    int aarch64 =
+        (flags && (strstr(flags, "--native-backend aarch64") ||
+                   strstr(flags, "--native-backend=aarch64"))) ||
+        (matrix && (strstr(matrix, "--native-backend aarch64") ||
+                    strstr(matrix, "--native-backend=aarch64")));
+    int oracle =
+        (flags && (strstr(flags, "--native-result-oracle") ||
+                   strstr(flags, "--native-oracle-per-pass"))) ||
+        (matrix && (strstr(matrix, "--native-result-oracle") ||
+                    strstr(matrix, "--native-oracle-per-pass")));
     free(flags);
     free(matrix);
+#ifdef _WIN32
+    if (aarch64)
+      return 1;
+#endif
+#ifdef _WIN32
+    if (oracle)
+      return 1;
+#else
     if (aarch64 && oracle)
       return 1;
+#endif
   }
   (void)path;
   return 0;
@@ -7877,6 +7899,9 @@ static void print_test_help(void) {
   printf("  %s--bench [--bench-run N --bench-warmup N --bench-opt LVL "
          "--bench-tier TIER%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %s--bench-isolate --pattern FIXTURE%s  One fixture, 7 runs + 2 warm-ups, "
+         "AOT perf and linked assembly\n", nyt_clr(NYT_GREEN),
+         nyt_clr(NYT_RESET));
   printf("  %s        --bench-engine aot|mcjit|orc|native|all (default "
          "native) --bench-target TARGET%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -8174,6 +8199,7 @@ int ny_test_main(int argc, char **argv) {
    * Benchmark mode options
    */
   int bench_mode = 0;
+  int bench_isolate = 0;
   const char *bench_opt_level = "O3";
   const char *bench_tier = "opt";
   /*
@@ -8185,6 +8211,8 @@ int ny_test_main(int argc, char **argv) {
   const char *bench_cache = NULL;
   int bench_runs = 3;
   int bench_warmup = 1;
+  int bench_runs_explicit = 0;
+  int bench_warmup_explicit = 0;
   /*
    * Keep benchmark and regular fixtures on the same short fail-fast budget;
    * callers can raise it explicitly with --bench-timeout when a long-running
@@ -8387,7 +8415,10 @@ int ny_test_main(int argc, char **argv) {
       ny_setenv("NYTRIX_TEST_DEBUG_FAILURES", "0", 1);
     else if (!strcmp(a, "--debugger-all"))
       ny_setenv("NYTRIX_TEST_DEBUGGER_ALL", "1", 1);
-    else if (!strcmp(a, "--bench") || !strcmp(a, "--bench-is")) {
+    else if (!strcmp(a, "--bench-isolate")) {
+      bench_mode = 1;
+      bench_isolate = 1;
+    } else if (!strcmp(a, "--bench") || !strcmp(a, "--bench-is")) {
       bench_mode = 1;
     } else if (ny_arg_match_with_value(a, "--bench-run")) {
       int v = 0;
@@ -8395,12 +8426,14 @@ int ny_test_main(int argc, char **argv) {
                            sizeof(err)))
         return 2;
       bench_runs = v;
+      bench_runs_explicit = 1;
     } else if (ny_arg_match_with_value(a, "--bench-warmup")) {
       int v = 0;
       if (!ny_arg_take_int(a, &i, argc, argv, 0, 16, &v, "bench-warmup", err,
                            sizeof(err)))
         return 2;
       bench_warmup = v;
+      bench_warmup_explicit = 1;
     } else if (ny_arg_match_with_value(a, "--bench-opt")) {
       const char *v = NULL;
       if (!ny_arg_take_value(a, &i, argc, argv, &v, err, sizeof(err)))
@@ -8563,6 +8596,51 @@ int ny_test_main(int argc, char **argv) {
     }
   }
 
+  if (bench_isolate) {
+#ifndef __linux__
+    nyt_err("ny-test", "--bench-isolate needs Linux perf counters");
+    sv_free(&patterns);
+    sv_free(&files);
+    return 2;
+#endif
+    if (!test_command_available("perf") ||
+        !test_command_available("objdump")) {
+      nyt_err("ny-test", "--bench-isolate requires perf and objdump");
+      sv_free(&patterns);
+      sv_free(&files);
+      return 2;
+    }
+    if (!test_command_available("clang")) {
+      nyt_err("ny-test", "--bench-isolate requires Clang for its C reference");
+      sv_free(&patterns);
+      sv_free(&files);
+      return 2;
+    }
+    ny_setenv("NYTRIX_BENCH_CC", "clang", 1);
+    if (!bench_runs_explicit)
+      bench_runs = 7;
+    if (!bench_warmup_explicit)
+      bench_warmup = 2;
+    if (bench_engine && strcmp(bench_engine, "native") != 0) {
+      nyt_err("ny-test", "--bench-isolate requires the native benchmark engine");
+      sv_free(&patterns);
+      sv_free(&files);
+      return 2;
+    }
+    if (bench_target && strcmp(bench_target, "x86_64") != 0) {
+      nyt_err("ny-test", "--bench-isolate requires the x86_64 NYR backend");
+      sv_free(&patterns);
+      sv_free(&files);
+      return 2;
+    }
+    jobs = 1;
+    jobs_explicit = 1;
+    bench_compare_llvm = 1;
+    bench_isolate_perf_runs = bench_runs;
+    ny_setenv("NYTRIX_BENCH_HW_COUNTERS", "1", 1);
+    ny_setenv("NYTRIX_BENCH_ISOLATE", "1", 1);
+    ny_setenv("NYTRIX_BENCH_NO_ASM", "1", 1);
+  }
   if (triple && *triple)
     ny_setenv("NYTRIX_HOST_TRIPLE", triple, 1);
   if (emulator && *emulator)
@@ -9273,13 +9351,21 @@ typedef struct {
   uint64_t ny_hw_branches;
   uint64_t ny_hw_branch_misses;
   uint64_t ny_hw_cache_misses;
+  uint64_t ny_hw_l1_dcache_load_misses;
   int ny_hw_counters_seen;
   uint64_t llvm_hw_cycles;
   uint64_t llvm_hw_instructions;
   uint64_t llvm_hw_branches;
   uint64_t llvm_hw_branch_misses;
   uint64_t llvm_hw_cache_misses;
+  uint64_t llvm_hw_l1_dcache_load_misses;
   int llvm_hw_counters_seen;
+  uint64_t c_hw_cycles;
+  uint64_t c_hw_instructions;
+  uint64_t c_hw_branches;
+  uint64_t c_hw_branch_misses;
+  uint64_t c_hw_l1_dcache_load_misses;
+  int c_hw_counters_seen;
   size_t ny_runtime_alloc_count;
   size_t ny_runtime_realloc_count;
   int ny_runtime_counters_seen;
@@ -9933,6 +10019,7 @@ typedef struct {
   uint64_t hw_branches;
   uint64_t hw_branch_misses;
   uint64_t hw_cache_misses;
+  uint64_t hw_l1_dcache_load_misses;
   int hw_counters_seen;
   size_t runtime_alloc_count;
   size_t runtime_realloc_count;
@@ -11158,6 +11245,33 @@ static bool bench_counter_checksum_matches(const char *out,
   return true;
 }
 
+/*
+ * `perf stat -r` runs a binary repeatedly. Validate each execution, rather
+ * than accepting only the first checksum as the regular one-run path does.
+ */
+static bool bench_isolate_checksums_match(const char *out,
+                                         const bench_stats_t *stats) {
+  if (!out || !stats || !stats->checksum_seen)
+    return false;
+  size_t checks = 0;
+  const char *cursor = out;
+  while ((cursor = strstr(cursor, "checksum=")) != NULL) {
+    cursor += strlen("checksum=");
+    while (*cursor == ' ' || *cursor == '\t')
+      ++cursor;
+    const char *end = cursor;
+    while (*end && !isspace((unsigned char)*end))
+      ++end;
+    size_t len = (size_t)(end - cursor);
+    if (len == 0 || len != strlen(stats->checksum) ||
+        memcmp(cursor, stats->checksum, len) != 0)
+      return false;
+    ++checks;
+    cursor = end;
+  }
+  return checks == (size_t)bench_isolate_perf_runs;
+}
+
 static void bench_measure_runtime_counters(const char *exe_path,
                                            int timeout_sec,
                                            bench_stats_t *stats) {
@@ -11205,6 +11319,34 @@ static int bench_hw_counters_requested(void) {
          strcmp(v, "off") != 0;
 }
 
+/*
+ * Preserve the disassembly of the exact linked executable measured by perf.
+ * The ordinary benchmark path does not generate these potentially large files.
+ */
+static void bench_isolate_linked_asm(const char *exe_path,
+                                    const char *route, int timeout_sec) {
+  if (!bench_isolate_dir[0] || !exe_path || !route ||
+      !test_command_available("objdump"))
+    return;
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof(path), "%s/%s-linked.asm",
+               bench_isolate_dir, route) >= (int)sizeof(path))
+    return;
+  char *argv[] = {"objdump", "-d", "-M", "intel", "--no-show-raw-insn",
+                  (char *)exe_path, NULL};
+  if (bench_run_capture(argv, timeout_sec, path) != 0)
+    remove(path);
+}
+
+static void bench_isolate_source(const char *name, const char *source) {
+  if (!bench_isolate_dir[0] || !name || !source)
+    return;
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof(path), "%s/%s", bench_isolate_dir, name) <
+      (int)sizeof(path))
+    (void)shape_write_tree_file(path, source);
+}
+
 static int bench_parse_perf_counter(const char *text, const char *event,
                                     uint64_t *out) {
   if (!text || !event || !*event || !out)
@@ -11245,46 +11387,67 @@ static int bench_parse_perf_counter(const char *text, const char *event,
 }
 
 static void bench_measure_hw_counters(const char *exe_path, int timeout_sec,
-                                      bench_stats_t *stats) {
+                                      bench_stats_t *stats,
+                                      const char *route) {
 #if defined(__linux__)
   if (!exe_path || !stats || !bench_hw_counters_requested() ||
       !test_command_available("perf"))
     return;
   char capture_path[PATH_MAX];
-  if (make_test_capture_path(capture_path, sizeof(capture_path),
-                             "bench-perf-stat") < 0)
+  const bool isolate = bench_isolate_dir[0] && route && *route;
+  if (isolate) {
+    if (snprintf(capture_path, sizeof(capture_path), "%s/%s-perf.log",
+                 bench_isolate_dir, route) >= (int)sizeof(capture_path))
+      return;
+  } else if (make_test_capture_path(capture_path, sizeof(capture_path),
+                                    "bench-perf-stat") < 0) {
     return;
-  char *argv[] = {"perf",
-                  "stat",
-                  "--no-big-num",
-                  "-x,",
-                  "-e",
-                  "cycles,instructions,branches,branch-misses,cache-misses",
-                  "--",
-                  (char *)exe_path,
-                  NULL};
-  int rc = bench_run_capture(argv, timeout_sec, capture_path);
+  }
+  char repeat_arg[16];
+  snprintf(repeat_arg, sizeof(repeat_arg), "%d",
+           isolate ? bench_isolate_perf_runs : 1);
+  char *argv[] = {"perf", "stat", "--no-big-num", "-x,", "-r",
+                  repeat_arg, "-e",
+                  isolate ? "cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u"
+                          : "cycles,instructions,branches,branch-misses,cache-misses",
+                  "--", (char *)exe_path, NULL};
+  int perf_timeout = isolate
+                         ? (timeout_sec > 3600 / bench_isolate_perf_runs
+                                ? 3600
+                                : timeout_sec * bench_isolate_perf_runs)
+                         : timeout_sec;
+  int rc = bench_run_capture(argv, perf_timeout, capture_path);
   char *out = read_small_file(capture_path);
-  remove(capture_path);
-  if (rc != 0 || !out || !bench_counter_checksum_matches(out, stats)) {
+  if (!isolate)
+    remove(capture_path);
+  if (rc != 0 || !out || !bench_counter_checksum_matches(out, stats) ||
+      (isolate && !bench_isolate_checksums_match(out, stats))) {
     free(out);
     return;
   }
   int seen = 0;
-  seen |= bench_parse_perf_counter(out, ",cycles,", &stats->hw_cycles);
+  seen |= bench_parse_perf_counter(out, isolate ? ",cycles:u," : ",cycles,",
+                                   &stats->hw_cycles);
   seen |=
-      bench_parse_perf_counter(out, ",instructions,", &stats->hw_instructions);
-  seen |= bench_parse_perf_counter(out, ",branches,", &stats->hw_branches);
-  seen |= bench_parse_perf_counter(out, ",branch-misses,",
+      bench_parse_perf_counter(out, isolate ? ",instructions:u," : ",instructions,",
+                               &stats->hw_instructions);
+  seen |= bench_parse_perf_counter(out, isolate ? ",branches:u," : ",branches,",
+                                   &stats->hw_branches);
+  seen |= bench_parse_perf_counter(out, isolate ? ",branch-misses:u," : ",branch-misses,",
                                    &stats->hw_branch_misses);
-  seen |=
-      bench_parse_perf_counter(out, ",cache-misses,", &stats->hw_cache_misses);
+  if (isolate)
+    seen |= bench_parse_perf_counter(out, ",L1-dcache-load-misses:u,",
+                                     &stats->hw_l1_dcache_load_misses);
+  else
+    seen |= bench_parse_perf_counter(out, ",cache-misses,",
+                                     &stats->hw_cache_misses);
   stats->hw_counters_seen = seen;
   free(out);
 #else
   (void)exe_path;
   (void)timeout_sec;
   (void)stats;
+  (void)route;
 #endif
 }
 
@@ -11382,6 +11545,17 @@ static void bench_measure_ny_code_size(const char *bin, const char *ny_path,
   size_t peak_rss_kb = 0;
   int rc =
       bench_run_capture_usage(argv, timeout_sec, capture_path, &peak_rss_kb);
+  if (bench_isolate_dir[0]) {
+    char *build_output = read_whole_file(capture_path);
+    const char *route = target && strcmp(target, "llvm") == 0 ? "llvm" : "nyr";
+    char filename[64];
+    snprintf(filename, sizeof(filename), "%s-compile.log", route);
+    bench_isolate_source(filename, build_output);
+    free(build_output);
+    if (rc != 0)
+      nyt_warn("ny-test", "%s isolated AOT counter build failed (exit %d)",
+               route, rc);
+  }
   if (peak_rss_kb > 0) {
     stats->peak_compiler_rss_kb = peak_rss_kb;
     stats->peak_compiler_rss_seen = 1;
@@ -11457,7 +11631,11 @@ static void bench_measure_ny_code_size(const char *bin, const char *ny_path,
   }
   if (rc == 0) {
     bench_measure_runtime_counters(output_path, timeout_sec, stats);
-    bench_measure_hw_counters(output_path, timeout_sec, stats);
+    bench_measure_hw_counters(output_path, timeout_sec, stats,
+                              target && strcmp(target, "llvm") == 0 ? "llvm" : "nyr");
+    bench_isolate_linked_asm(output_path,
+                             target && strcmp(target, "llvm") == 0 ? "llvm" : "nyr",
+                             timeout_sec);
   }
   remove(report_path);
   remove(output_path);
@@ -11500,6 +11678,11 @@ static bench_stats_t bench_measure_ny(const char *bin, const char *shape_path,
   char *ny_path = bench_materialize_ny(shape_path);
   if (!ny_path)
     return (bench_stats_t){.checksum_consistent = 1, .last_rc = 127};
+  if (bench_isolate_dir[0]) {
+    char *source_text = read_whole_file(ny_path);
+    bench_isolate_source("fixture.ny", source_text);
+    free(source_text);
+  }
   char *argv[24];
   char jit_arg[32];
   int k = 0;
@@ -13157,6 +13340,12 @@ static bench_stats_t bench_measure_c(const char *shape_path,
     return (bench_stats_t){
         .checksum_consistent = 1, .last_rc = 127, .failure_count = 1};
   }
+  if (kind == BENCH_C_COMPILER_HOST && bench_isolate_dir[0]) {
+    bench_isolate_source("fixture.c", c_src);
+    char *wrapped = bench_wrap_c_source(c_src);
+    bench_isolate_source("clang-compiled.c", wrapped);
+    free(wrapped);
+  }
   free(cflags);
   free(ldflags);
   free(optional_ldflags);
@@ -13174,6 +13363,11 @@ static bench_stats_t bench_measure_c(const char *shape_path,
   if (note && note_cap && s.failure_count && !note[0])
     snprintf(note, note_cap, "%s execution failed (exit %d, failures %d)",
              bench_c_kind_label(kind), s.last_rc, s.failure_count);
+  if (kind == BENCH_C_COMPILER_HOST && bench_isolate_dir[0] &&
+      s.last_rc == 0 && s.failure_count == 0) {
+    bench_measure_hw_counters(exe, timeout_sec, &s, "clang");
+    bench_isolate_linked_asm(exe, "clang", timeout_sec);
+  }
   remove(exe);
   return s;
 }
@@ -13895,13 +14089,21 @@ static void bench_record_result(
   row.ny_hw_branches = result->ny.hw_branches;
   row.ny_hw_branch_misses = result->ny.hw_branch_misses;
   row.ny_hw_cache_misses = result->ny.hw_cache_misses;
+  row.ny_hw_l1_dcache_load_misses = result->ny.hw_l1_dcache_load_misses;
   row.ny_hw_counters_seen = result->ny.hw_counters_seen;
   row.llvm_hw_cycles = result->llvm.hw_cycles;
   row.llvm_hw_instructions = result->llvm.hw_instructions;
   row.llvm_hw_branches = result->llvm.hw_branches;
   row.llvm_hw_branch_misses = result->llvm.hw_branch_misses;
   row.llvm_hw_cache_misses = result->llvm.hw_cache_misses;
+  row.llvm_hw_l1_dcache_load_misses = result->llvm.hw_l1_dcache_load_misses;
   row.llvm_hw_counters_seen = result->llvm.hw_counters_seen;
+  row.c_hw_cycles = result->c.hw_cycles;
+  row.c_hw_instructions = result->c.hw_instructions;
+  row.c_hw_branches = result->c.hw_branches;
+  row.c_hw_branch_misses = result->c.hw_branch_misses;
+  row.c_hw_l1_dcache_load_misses = result->c.hw_l1_dcache_load_misses;
+  row.c_hw_counters_seen = result->c.hw_counters_seen;
   row.ny_runtime_alloc_count = result->ny.runtime_alloc_count;
   row.ny_runtime_realloc_count = result->ny.runtime_realloc_count;
   row.ny_runtime_counters_seen = result->ny.runtime_counters_seen;
@@ -15560,6 +15762,48 @@ static void bench_print_floor_adjusted_geomean(const BenchTable *t) {
 static void bench_print_hw_counters(const BenchTable *t) {
   if (!t || !bench_hw_counters_requested())
     return;
+  if (bench_isolate_dir[0]) {
+    char heading[96];
+    snprintf(heading, sizeof(heading),
+             "Isolated AOT hardware counters · perf stat -r %d",
+             bench_isolate_perf_runs);
+    nyt_subheading(heading);
+    printf("  %-7s %13s %13s %13s %13s %9s %13s\n", "route",
+           "instructions", "branches", "branch-misses", "cycles", "IPC",
+           "L1D-misses");
+    for (size_t i = 0; i < t->len; ++i) {
+      const BenchRow *r = &t->items[i];
+      const char *names[] = {"NYR", "LLVM", "Clang"};
+      const int seen[] = {r->ny_hw_counters_seen, r->llvm_hw_counters_seen,
+                          r->c_hw_counters_seen};
+      const uint64_t cycles[] = {r->ny_hw_cycles, r->llvm_hw_cycles,
+                                  r->c_hw_cycles};
+      const uint64_t insns[] = {r->ny_hw_instructions,
+                                 r->llvm_hw_instructions, r->c_hw_instructions};
+      const uint64_t branches[] = {r->ny_hw_branches, r->llvm_hw_branches,
+                                    r->c_hw_branches};
+      const uint64_t misses[] = {r->ny_hw_branch_misses,
+                                  r->llvm_hw_branch_misses,
+                                  r->c_hw_branch_misses};
+      const uint64_t l1[] = {r->ny_hw_l1_dcache_load_misses,
+                              r->llvm_hw_l1_dcache_load_misses,
+                              r->c_hw_l1_dcache_load_misses};
+      for (size_t k = 0; k < 3; ++k) {
+        if (!seen[k]) {
+          printf("  %-7s unavailable (see the linked perf log)\n", names[k]);
+          continue;
+        }
+        printf("  %-7s %13" PRIu64 " %13" PRIu64 " %13" PRIu64
+               " %13" PRIu64 " %9.2f %13" PRIu64 "\n",
+               names[k], insns[k], branches[k], misses[k], cycles[k],
+               cycles[k] ? (double)insns[k] / (double)cycles[k] : 0.0,
+               l1[k]);
+      }
+    }
+    printf("  Counters include process startup; elapsed benchmark timings "
+           "cover the fixture kernel.\n");
+    return;
+  }
   bool any = false;
   for (size_t i = 0; i < t->len; ++i)
     any |= t->items[i].ny_hw_counters_seen || t->items[i].llvm_hw_counters_seen;
@@ -15948,6 +16192,23 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         llvm_ratio, native_llvm_ratio, native_ratio_valid ? "true" : "false",
         llvm_ratio_valid ? "true" : "false",
         native_llvm_ratio_valid ? "true" : "false");
+    /*
+     * AOT counters from the optional isolated audit. L1D misses are distinct
+     * from the legacy aggregate cache-miss event; do not conflate them.
+     */
+    fprintf(f,
+            "\"ny_hw_l1_dcache_load_misses\":%" PRIu64 ","
+            "\"llvm_hw_l1_dcache_load_misses\":%" PRIu64 ","
+            "\"c_hw_counters_seen\":%s,\"c_hw_cycles\":%" PRIu64 ","
+            "\"c_hw_instructions\":%" PRIu64 ","
+            "\"c_hw_branches\":%" PRIu64 ","
+            "\"c_hw_branch_misses\":%" PRIu64 ","
+            "\"c_hw_l1_dcache_load_misses\":%" PRIu64 ",",
+            r->ny_hw_l1_dcache_load_misses,
+            r->llvm_hw_l1_dcache_load_misses,
+            r->c_hw_counters_seen ? "true" : "false", r->c_hw_cycles,
+            r->c_hw_instructions, r->c_hw_branches,
+            r->c_hw_branch_misses, r->c_hw_l1_dcache_load_misses);
     fprintf(f, "\"nyc_ms\":%.6f,\"nyc_available\":%s,", r->nyc_ms,
             r->nyc_available ? "true" : "false");
     bench_json_string_field(f, "nyc_note", r->nyc_note);
@@ -17132,6 +17393,35 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       job->name[dot - 1] = '\0';
   }
 
+  bench_isolate_dir[0] = '\0';
+  if (test_env_truthy("NYTRIX_BENCH_ISOLATE")) {
+    if (bench_count != 1) {
+      nyt_err("ny-test", "--bench-isolate requires exactly one fixture; use "
+                         "--pattern FIXTURE (selected %zu)", bench_count);
+      free(bench_jobs);
+      sv_free(&shapes);
+      return 2;
+    }
+    const unsigned long long stamp = (unsigned long long)now_ms();
+    int n = snprintf(bench_isolate_dir, sizeof(bench_isolate_dir),
+                     "%s/build/bench-reports/isolate/%s/%llu-%ld",
+                     root, bench_jobs[0].name, stamp, (long)getpid());
+    char manifest_path[PATH_MAX];
+    if (n < 0 || n >= (int)sizeof(bench_isolate_dir) ||
+        snprintf(manifest_path, sizeof(manifest_path), "%s/README.txt",
+                 bench_isolate_dir) >= (int)sizeof(manifest_path) ||
+        !shape_write_tree_file(manifest_path,
+            "Native, LLVM and Clang linked disassembly and perf stat evidence.\n"
+            "Perf counts cover the complete executable, including startup; "
+            "benchmark table timings cover the fixture kernel.\n")) {
+      nyt_err("ny-test", "cannot create isolated benchmark evidence directory");
+      free(bench_jobs);
+      sv_free(&shapes);
+      return 2;
+    }
+    nyt_msg("EVIDENCE", NYT_CYAN, "%s", bench_isolate_dir);
+  }
+
   BenchTable table = {0};
   int measured = 0;
 
@@ -17209,6 +17499,15 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       .fixture_workers = fixture_workers,
   };
   bench_execute_jobs(bench_jobs, bench_count, &execution, &bench_env);
+  if (bench_isolate_dir[0] && bench_count == 1) {
+    const bench_worker_result_t *r = &bench_jobs[0].result;
+    if (!r->ny.hw_counters_seen || !r->llvm.hw_counters_seen ||
+        !r->c.hw_counters_seen) {
+      nyt_err("ny-test", "isolated perf counters missing on one or more "
+                         "routes; inspect %s/*-perf.log", bench_isolate_dir);
+      bench_jobs[0].result.ny.failure_count++;
+    }
+  }
   /*
    * Workloads dominated by page faults can land far from their usual time in
    * one process. Confirm a ratio failure before reporting it.
@@ -17443,6 +17742,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       failed = 1;
     bench_print_floor_adjusted_geomean(&table);
   } else if (table.len == 1) {
+    bench_print_hw_counters(&table);
     bench_print_singular_stats(&table.items[0], &bench_env);
   }
   if (out_csv) {
@@ -17457,6 +17757,20 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     if (f) {
       bench_write_json(f, &table, &bench_env);
       fclose(f);
+    }
+  }
+  if (bench_isolate_dir[0]) {
+    char summary_path[PATH_MAX];
+    if (snprintf(summary_path, sizeof(summary_path), "%s/summary.json",
+                 bench_isolate_dir) < (int)sizeof(summary_path)) {
+      FILE *f = fopen(summary_path, "w");
+      if (f) {
+        bench_write_json(f, &table, &bench_env);
+        fclose(f);
+      } else {
+        nyt_warn("ny-test", "could not save isolated benchmark summary: %s",
+                 summary_path);
+      }
     }
   }
   if (out_md) {

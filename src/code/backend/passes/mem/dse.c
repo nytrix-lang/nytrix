@@ -259,7 +259,8 @@ bool nyr_dead_store_elim(nyr_func_t *f) {
         }
         bool vec_load =
             in->op == NYIR_VEC4_LOAD_F64 || in->op == NYIR_VEC8_LOAD_F32 ||
-            in->op == NYIR_VEC4_LOAD_I64 || in->op == NYIR_VEC8_LOAD_I64;
+            in->op == NYIR_VEC4_LOAD_I64 || in->op == NYIR_VEC8_LOAD_I64 ||
+            in->op == NYIR_VEC8_GATHER_I64;
         if (in->op == NYIR_LOAD_I64 || vec_load) {
           int root = find_alloc_root(f, defs, in->a);
           if (root >= 0 && root < f->next_value)

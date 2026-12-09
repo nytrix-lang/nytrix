@@ -126,6 +126,7 @@ static bool build(nyr_text_module_t *m, int level, const char *output) {
   const char *cc = getenv("CC");
   argv[nargv++] = (char *)(cc && *cc ? cc : "cc");
   argv[nargv++] = "-no-pie"; /* NYIR objects use absolute relocations */
+  argv[nargv++] = "-Wl,--gc-sections"; /* uncalled source helpers may need libraries */
   argv[nargv++] = "-o";
   argv[nargv++] = (char *)output;
   for (size_t i = 0; ok && i < n; ++i) {

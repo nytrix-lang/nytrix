@@ -134,14 +134,18 @@ int64_t rt_cstr_concat(int64_t a_ptr, int64_t b_ptr) {
    * Native string concatenation returns a managed Ny string so language
    * operations such as len() and dynamic addition can consume the result.
    * Nested native concatenations can therefore feed that managed value back
-   * into this C-string entry point. Normalize that mixed representation before
-   * using strlen; interpreting the tagged word itself as a byte address
-   * corrupts the pointer and can crash in strlen.
+   * into this C-string entry point. Skip conversion for operands already known
+   * to be managed strings: conversion would just return the same pointer,
+   * after probing its metadata and the literal cache again. Raw operands
+   * still need the checked C-string conversion before rt_str_concat.
    */
-  if ((is_heap_ptr(a_ptr) && is_v_str(a_ptr)) || rt_is_sso_string(a_ptr) ||
-      (is_heap_ptr(b_ptr) && is_v_str(b_ptr)) || rt_is_sso_string(b_ptr)) {
-    int64_t a = rt_cstr_to_str(a_ptr);
-    int64_t b = rt_cstr_to_str(b_ptr);
+  bool a_managed =
+      (is_heap_ptr(a_ptr) && is_v_str(a_ptr)) || rt_is_sso_string(a_ptr);
+  bool b_managed =
+      (is_heap_ptr(b_ptr) && is_v_str(b_ptr)) || rt_is_sso_string(b_ptr);
+  if (a_managed || b_managed) {
+    int64_t a = a_managed ? a_ptr : rt_cstr_to_str(a_ptr);
+    int64_t b = b_managed ? b_ptr : rt_cstr_to_str(b_ptr);
     if (!a || !b)
       return 0;
     return rt_str_concat(a, b);

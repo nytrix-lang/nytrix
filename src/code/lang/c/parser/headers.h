@@ -182,6 +182,7 @@ static const nyc_header_t nyc_headers[] = {
                "unsigned long strtoul(const char *, char **, int);\n"
                "long long strtoll(const char *, char **, int);\n"
                "unsigned long long strtoull(const char *, char **, int);\n"
+               "int mkstemp(char *);\n"
                "double strtod(const char *, char **);\n"
                "float strtof(const char *, char **);\n"
                "int system(const char *);\n"
@@ -202,6 +203,9 @@ static const nyc_header_t nyc_headers[] = {
         "int scanf(const char *, ...);\nint fscanf(FILE *, const char *, "
         "...);\n"
         "int sscanf(const char *, const char *, ...);\n"
+        "FILE *fdopen(int, const char *);\n"
+        "long getline(char **, size_t *, FILE *);\n"
+        "FILE *open_memstream(char **, size_t *);\n"
         "void perror(const char *);\n"
         "int sprintf(char *, const char *, ...);\n"
         "int snprintf(char *, size_t, const char *, ...);\n"
@@ -302,7 +306,11 @@ static const nyc_header_t nyc_headers[] = {
                "int isspace(int);\nint isupper(int);\nint isxdigit(int);\n"
                "int tolower(int);\nint toupper(int);\n"),
     NYC_HEADER("float.h", false, "#pragma once\n"),
-    NYC_HEADER("inttypes.h", false, "#pragma once\n"),
+    NYC_HEADER("inttypes.h", false,
+               "#pragma once\n"
+               "#define PRId64 \"ld\"\n#define PRIu64 \"lu\"\n"
+               "#define PRIx64 \"lx\"\n"
+               "#define SCNd64 \"ld\"\n#define SCNu64 \"lu\"\n"),
     NYC_HEADER("limits.h", false,
                "#pragma once\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n"
                "#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n"

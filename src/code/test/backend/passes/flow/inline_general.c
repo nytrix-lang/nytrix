@@ -295,7 +295,7 @@ static void ny_build_large_leaf(nyr_func_t *f) {
   nyr_opt_ret(f, value);
 }
 
-static bool ny_check_growth_budget_stops_rounds(void) {
+static bool ny_check_growth_budget_stops_rounds(bool force, bool c_unit) {
   enum { CALLS = 100, CALLEES = 128 };
   nyr_func_t caller = {0};
   nyr_func_t callee = {0};
@@ -308,19 +308,23 @@ static bool ny_check_growth_budget_stops_rounds(void) {
   ny_build_large_leaf(&callee);
 
   nyr_inline_callee_t callees[CALLEES] = {0};
-  callees[0] = (nyr_inline_callee_t){"large_leaf", &callee};
+  callees[0] = (nyr_inline_callee_t){
+      .name = "large_leaf", .func = &callee, .force = force};
   for (size_t i = 1; i < CALLEES; ++i)
     callees[i] = (nyr_inline_callee_t){"unused", &callee};
   nyr_set_inline_callees(callees, CALLEES);
+  nyr_inline_set_c_unit_abi(c_unit);
   bool ok = ny_verify_after_inline(&caller, "inline-growth-budget");
   size_t remaining_calls = ny_count_calls(&caller);
-  ok = ok && remaining_calls > 0 && remaining_calls < CALLS;
+  ok = ok && (force && c_unit ? remaining_calls == 0
+                              : remaining_calls > 0 &&
+                                    remaining_calls < CALLS);
   if (!ok)
     fprintf(stderr,
-            "[inline-growth-budget] expected bounded partial inlining, "
-            "remaining calls=%zu\n",
-            remaining_calls);
+            "[inline-growth-budget] force=%d c_unit=%d remaining calls=%zu\n",
+            force, c_unit, remaining_calls);
 
+  nyr_inline_set_c_unit_abi(false);
   nyr_set_inline_callees(NULL, 0);
   nyr_ir_func_free(&caller);
   nyr_ir_func_free(&callee);
@@ -764,7 +768,9 @@ int main(void) {
                  ny_check_wrapper_chain() && ny_check_deep_acyclic_chain() &&
                  ny_check_tiny_leaf_loop_overrides_cold_pressure() &&
                  ny_check_cfg_inline_preserves_loop_phis() &&
-                 ny_check_growth_budget_stops_rounds() &&
+                 ny_check_growth_budget_stops_rounds(false, false) &&
+                 ny_check_growth_budget_stops_rounds(true, false) &&
+                 ny_check_growth_budget_stops_rounds(true, true) &&
                  ny_check_mutual_recursion() &&
                  ny_check_inlining_rebuilds_alias_classes() &&
                  ny_check_inlining_preserves_pointer_write() &&

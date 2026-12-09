@@ -1,0 +1,34 @@
+shape test_string_concat_mixed_runtime {
+  family "runtime/execution/native"
+  generator "embedded"
+  features ["ny", "test", "string", "concat"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.str
+
+extern fn runtime_concat(str left, str right) str as "rt_cstr_concat"
+
+def str left = str.repeat("abc", 9)
+def str right = str.repeat("XY", 13)
+def str joined = runtime_concat(left, right)
+assert(joined == left + right, "two managed strings preserve all bytes")
+assert(joined.len == 53, "two managed strings preserve their lengths")
+
+def str nested = runtime_concat(joined, ":tail")
+assert(nested == left + right + ":tail",
+       "a managed result can feed a concatenation with a literal")
+assert(nested.len == 58, "mixed representation length stays correct")
+
+def str prefixed = runtime_concat("head:", joined)
+assert(prefixed == "head:" + left + right,
+       "a literal can precede a managed result")
+assert(prefixed.len == 58, "literal prefix preserves the managed length")
+
+assert(runtime_concat("", "") == "", "empty concatenation")
+assert(runtime_concat("short", "tail") == "shorttail",
+       "short strings stay compatible")
+NY
+}

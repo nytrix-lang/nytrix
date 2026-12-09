@@ -41,6 +41,18 @@ explicit fixture workers prioritize throughput and can contaminate latency
 comparisons. Keep unrelated builds, tests, and benchmarks out of the
 measurement interval.
 
+For an isolated NYR/LLVM/Clang comparison with repeated hardware counters,
+use the integrated C benchmark runner through the usual build command:
+
+```bash
+./make bench --bench-isolate --pattern radix-tree
+```
+
+The isolated preset runs one fixture with warm-ups and repeated samples, then
+captures linked executable instruction, branch, cache and cycle counters.
+Read the self-timed kernel numbers separately from whole-process `perf stat`
+events, which also include executable startup and reporting.
+
 The default `NYC` column measures execution of the fixture's C workload
 compiled by NYC. NYC emits assembly; the selected host C driver assembles and
 links that assembly without compiling the workload's C source. Source

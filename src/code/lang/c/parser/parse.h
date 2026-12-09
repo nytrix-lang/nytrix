@@ -59,6 +59,9 @@ typedef struct {
 typedef struct {
   nyr_func_t *funcs;
   char **names;
+  /* Exact C widths for NYR signature re-emission; populated only on request. */
+  char **function_signatures;
+  bool *function_from_source;
   char **function_sections;
   bool *function_local;
   bool *function_inline;
@@ -117,6 +120,7 @@ typedef struct {
   bool plan9_extensions;
   bool system_includes;
   bool allow_raw_file_assembly;
+  bool keep_unused_static;
   /* Preprocessing assembly (.S) keeps horizontal whitespace significant. */
   bool assembly_input;
   unsigned i386_regparm;

@@ -17,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(NY_TOOL_ENTRY)
+#if defined(NY_TOOL_ENTRY) && !defined(NYR_BACKEND_LINKED)
 /*
  * Small tools use the shared logger without linking the NYIR implementation.
  */

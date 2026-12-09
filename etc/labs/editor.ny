@@ -71,6 +71,17 @@ fn _editor_print_help() any {
    _editor_help_line("-auto", "auto-select renderer")
    _editor_help_line("-mock, -cpu", "software/headless mock renderer")
    print("")
+   print(_editor_color("1;33", "Editing shortcuts (one unified keymap)"))
+   _editor_help_line("Ctrl+P / Ctrl+G", "open a file / go to line")
+   _editor_help_line("Ctrl+C/X/V/Z/Y", "copy / cut / paste / undo / redo")
+   _editor_help_line("Ctrl+Space", "show grouped actions: f files, x buffers/windows, e edit, h help")
+   _editor_help_line("Ctrl+Shift+Space", "set a mark, then move to expand the region")
+   _editor_help_line("Alt+B / Alt+F", "move back / forward by whole word")
+   _editor_help_line("Alt+Backspace / Alt+D", "cut previous / next word")
+   _editor_help_line("Ctrl+Alt+G", "cancel region or unfinished command chord")
+   _editor_help_line("Alt+X / Ctrl+Shift+P", "search all commands by name")
+   _editor_help_line("Ctrl+Space h k", "describe any shortcut; no Emacs mode to enable")
+   print("")
    print(_editor_color("1;33", "Debug"))
    _editor_help_line("-v, --verbose", "bounded startup/input/render diagnostics")
    _editor_help_line("-vv", "compact deep diagnostics/profiler summaries")
@@ -78,13 +89,25 @@ fn _editor_print_help() any {
    print("")
    print(_editor_color("1;33", "Useful env"))
    _editor_help_line("NY_EDITOR_FONT_SIZE=n", "body font size")
+   _editor_help_line("NY_EDITOR_TERM_FONT_SIZE=n", "embedded terminal font size (defaults to editor font metrics)")
+   _editor_help_line("NY_EDITOR_TERM_FONT_REG/BOLD/ITAL/EMOJI=path", "embedded terminal font overrides")
+   _editor_help_line("NY_EDITOR_TERM_FONT=path", "legacy alias for NY_EDITOR_TERM_FONT_REG")
+   _editor_help_line("NY_EDITOR_TERM_FONT_FILTER=nearest|linear", "embedded terminal font filtering")
+   _editor_help_line("NY_EDITOR_TERM_EMOJI_FONT_FILTER=nearest|linear", "embedded terminal emoji font filtering")
+   _editor_help_line("NY_EDITOR_TERM_EMOJI=0|1", "toggle embedded terminal emoji font fallback")
    _editor_help_line("NY_EDITOR_DENSITY=x", "scale editor chrome density")
    _editor_help_line("NY_EDITOR_PROJECT_ROOT=path", "root project tree and fallback README.md")
    _editor_help_line("NY_EDITOR_INPUT_TRACE=1", "editor input trace")
    _editor_help_line("NY_EDITOR_OMNI=1", "print compact WM/renderer/editor state for early frames")
    _editor_help_line("NY_EDITOR_FRAME_TRACE=1", "print per-frame update/draw/present timings")
+   _editor_help_line("NY_EDITOR_PERF_MONITOR=1", "start with live FPS/p95 and CPU-stage monitor visible")
+   _editor_help_line("NY_EDITOR_PERF_LOG=1", "print rolling frame-pacing stats at exit")
+   _editor_help_line("NY_EDITOR_PERF_ADVISOR=1", "print bounded slow-frame advice without full frame trace")
+   _editor_help_line("NY_EDITOR_BENCH_LEAN=1", "opt into reduced mock benchmark; default is full UI")
+   _editor_help_line("NY_EDITOR_DISABLE_RAIL_CACHE=1", "diagnostic: rebuild sidebar draw groups every frame")
    _editor_help_line("NY_EDITOR_FRAME_HASH=1", "print framebuffer hash for render lock tests")
-   _editor_help_line("NY_EDITOR_FAST_PRESENT=1", "use immediate present instead of the default stable vsync")
+   _editor_help_line("NY_EDITOR_FAST_PRESENT=1", "force low-latency immediate presentation")
+   _editor_help_line("NY_EDITOR_VSYNC=1", "limit rendering to the monitor refresh rate for tear-free output")
    _editor_help_line("NY_UI_EDITOR_IDLE_REUSE=1", "enable present-only idle reuse for bench/debug")
    _editor_help_line("NY_UI_HEADLESS=1", "headless/mock mode")
    _editor_help_line("NY_VK_SAFE_TEXT=1", "force slow Vulkan text fallback for driver debugging")
@@ -100,7 +123,12 @@ fn _editor_print_help() any {
 def int START_W = common.env_int_clamped("NY_EDITOR_START_W", 1220, 240, 8192)
 def int START_H = common.env_int_clamped("NY_EDITOR_START_H", 760, 180, 8192)
 def START_FLAGS = key.WINDOW_CENTER | key.WINDOW_FOCUS_ON_SHOW | key.WINDOW_ALLOW_DND
-def EDITOR_PRESENT_MODE = common.env_truthy("NY_EDITOR_FAST_PRESENT") ? "immediate" : "fifo"
+;; A FIFO swapchain caps the entire editor loop to display refresh (often
+;; 60-144Hz), even when drawing is much cheaper. Immediate presentation
+;; removes that artificial limit on both GL and Vulkan. Vsync remains opt-in
+;; for users prioritizing tear-free output/power draw over throughput.
+def EDITOR_PRESENT_MODE = common.env_truthy("NY_EDITOR_FAST_PRESENT") ? "immediate" :
+   (common.env_truthy("NY_EDITOR_VSYNC") ? "fifo" : "immediate")
 def UI_FONT_CANDIDATES = borrow([
    "etc/assets/fonts/jetbrains.ttf",
    "etc/assets/fonts/maplemono.ttf",
@@ -170,6 +198,12 @@ mut _render_last_result = 0
 mut _render_thread_handle = 0
 mut _render_started = false
 mut _render_start_ok = false
+;; These immutable packets own their packed geometry. A frame only borrows
+;; them; replacing or freeing one requires draining the render worker first.
+mut _tree_draw_key = ""
+mut _tree_draw_group = []
+mut _outline_draw_key = ""
+mut _outline_draw_group = []
 
 fn _editor_render_worker(any win) int {
    def started_ok = gfx.get_active_backend_name() != "opengl" || !!window.make_current(win)
@@ -531,6 +565,7 @@ _editor_get("project_drag")["entry"] = dict(8)
 _editor_get("project_drag")["x"] = 0.0
 _editor_get("project_drag")["y"] = 0.0
 _editor_values["project_selection"] = borrow([])
+_editor_values["project_selection_rev"] = 0
 _editor_values["project_selection_anchor"] = ""
 _editor_values["section_drag"] = dict(4)
 _editor_get("section_drag")["active"] = false
@@ -548,6 +583,9 @@ _editor_values["nav_prev_idx"] = -1
 _editor_values["nav_next_idx"] = -1
 _editor_values["nav_probe_phase"] = 0
 _editor_values["content_rev"] = 0
+_editor_values["fold_view_cache_rev"] = -1
+_editor_values["fold_view_cache_len"] = -1
+_editor_values["fold_view_cache"] = borrow([])
 _editor_values["syntax_cache_rev"] = -1
 _editor_values["syntax_run_cache"] = borrow(dict(256))
 _editor_values["syntax_flat_cache"] = borrow(dict(256))
@@ -555,6 +593,7 @@ _editor_values["syntax_lang_cache"] = borrow(dict(32))
 _editor_values["visible_runs_cache_key"] = ""
 _editor_values["visible_line_runs_cache"] = borrow([])
 _editor_values["visible_text_runs_cache"] = borrow([])
+_editor_values["visible_color_runs_cache"] = borrow([])
 _editor_values["width_cache_rev"] = -1
 _editor_values["width_cache"] = borrow(dict(512))
 _editor_values["ui_measure_cache"] = borrow(dict(512))
@@ -584,6 +623,26 @@ _editor_values["last_escape_ns"] = 0
 _editor_values["auto_dump_done"] = false
 _editor_values["cursor_kind"] = ""
 _editor_values["perf_advisor_reports"] = 0
+_editor_values["perf_visible"] = common.env_truthy("NY_EDITOR_PERF_MONITOR")
+_editor_values["perf_last_start_ns"] = 0
+_editor_values["perf_samples"] = borrow([])
+_editor_values["perf_next_slot"] = 0
+_editor_values["perf_sample_count"] = 0
+_editor_values["perf_avg_ms"] = 0.0
+_editor_values["perf_p95_ms"] = 0.0
+_editor_values["perf_worst_ms"] = 0.0
+_editor_values["perf_pacing_fps"] = 0
+_editor_values["perf_hitches"] = 0
+_editor_values["perf_update_ms"] = 0.0
+_editor_values["perf_events_ms"] = 0.0
+_editor_values["perf_draw_ms"] = 0.0
+_editor_values["perf_submit_ms"] = 0.0
+_editor_values["perf_total_ms"] = 0.0
+_editor_values["perf_top_ms"] = 0.0
+_editor_values["perf_rail_ms"] = 0.0
+_editor_values["perf_editor_ms"] = 0.0
+_editor_values["perf_status_ms"] = 0.0
+_editor_values["perf_hotspot"] = borrow([])
 _editor_values["frame_hash_done"] = false
 _editor_values["edit_scroll_accum"] = 0.0
 _editor_values["palette_scroll_accum"] = 0.0
@@ -620,8 +679,12 @@ def probe_flags = {
    "ESCAPE": _editor_probe("ESCAPE"),
    "MODELINE": _editor_probe("MODELINE"),
    "CHORD": _editor_probe("CHORD"),
+   "UNIFIED_KEYS": _editor_probe("UNIFIED_KEYS"),
    "FIND": _editor_probe("FIND"),
    "BUFFER_SEARCH": _editor_probe("BUFFER_SEARCH"),
+   "QUICK_OPEN": _editor_probe("QUICK_OPEN"),
+   "COLUMN": _editor_probe("COLUMN"),
+   "GOTO_LINE": _editor_probe("GOTO_LINE"),
    "PALETTE": _editor_probe("PALETTE"),
    "WHICH_KEY": _editor_probe("WHICH_KEY"),
    "MULTICURSOR": _editor_probe("MULTICURSOR"),
@@ -635,20 +698,28 @@ def probe_flags = {
    "TEXTGRID": _editor_probe("TEXTGRID"),
    "IMAGE": _editor_probe("IMAGE"),
    "BENCH": _editor_probe("BENCH"),
+   "PERF": _editor_probe("PERF"),
    "POPUPS": _editor_probe("POPUPS")
 }
-def bool MOCK_BENCH_FAST = probe_flags.get("BENCH", false) && common.env_truthy("NY_UI_HEADLESS") && !common.env_truthy("NYTRIX_AUTO_DUMP")
+def bool MOCK_BENCH_FAST = probe_flags.get("BENCH", false) && common.env_truthy("NY_UI_HEADLESS") && common.env_truthy("NY_EDITOR_BENCH_LEAN") && !common.env_truthy("NYTRIX_AUTO_DUMP")
+def bool RAIL_CACHE = !common.env_truthy("NY_EDITOR_DISABLE_RAIL_CACHE")
 def int BENCH_FRAME_LIMIT = int(common.env_int_clamped("NY_EDITOR_BENCH_FRAMES", 240, 1, 100000))
 def int BENCH_WARMUP_FRAMES = int(common.env_int_clamped("NY_EDITOR_BENCH_WARMUP_FRAMES", 1, 0, 10000))
 def bool FRAME_TRACE = common.env_truthy("NY_EDITOR_FRAME_TRACE")
 def int FRAME_TRACE_LIMIT = int(common.env_int_clamped("NY_EDITOR_FRAME_TRACE_FRAMES", 5, 1, 100000))
-def bool FRAME_HASH = common.env_truthy("NY_EDITOR_FRAME_HASH") || common.env_truthy("NY_UI_FRAME_HASH_LOCK") || common.env_truthy("NYTRIX_UI_REPLAY")
+;; Replay without hash is a timing/interaction fixture, not a capture test.
+;; Forcing the framebuffer hash in that mode introduces a GPU readback and
+;; a render-worker barrier on every frame, obscuring real frame throughput.
+def bool FRAME_HASH = common.env_truthy("NY_EDITOR_FRAME_HASH") || common.env_truthy("NY_UI_FRAME_HASH_LOCK") ||
+   (common.env_truthy("NYTRIX_UI_REPLAY") && common.env_trim("NYTRIX_UI_REPLAY_HASH") != "0")
 def int FRAME_HASH_FRAME = int(common.env_int_clamped("NY_EDITOR_FRAME_HASH_FRAME", 2, 0, 1000000))
 def str FRAME_HASH_EXPECT = common.env_trim("NY_EDITOR_FRAME_HASH_EXPECT")
 def bool OMNI_TRACE = common.env_truthy("NY_EDITOR_OMNI") || common.env_truthy("NY_EDITOR_STATE_DUMP")
 def int OMNI_TRACE_FRAMES = int(common.env_int_clamped("NY_EDITOR_OMNI_FRAMES", 8, 1, 100000))
 def int OMNI_TRACE_EVERY = int(common.env_int_clamped("NY_EDITOR_OMNI_EVERY", 1, 1, 100000))
 def bool PERF_ADVISOR = FRAME_TRACE || common.env_truthy("NY_EDITOR_PERF_ADVISOR")
+def bool PERF_LOG = common.env_truthy("NY_EDITOR_PERF_LOG")
+def int PERF_HISTORY_LIMIT = 120
 def int PERF_ADVISOR_MIN_MS = int(common.env_int_clamped("NY_EDITOR_PERF_ADVISOR_MIN_MS", 18, 1, 1000))
 def int PERF_ADVISOR_LIMIT = int(common.env_int_clamped("NY_EDITOR_PERF_ADVISOR_FRAMES", 12, 1, 10000))
 def int CACHE_SAVE_SECONDS = int(common.env_int_clamped("NY_EDITOR_CACHE_SAVE_SECONDS", 5, 1, 300))
@@ -666,6 +737,113 @@ fn _trace_ms(int a, int b) str {
    def int delta = b - a
    def int us = delta > 0 ? delta / 1000 : 0
    to_str(us / 1000) + "." + to_str((us / 100) % 10) + to_str((us / 10) % 10) + "ms"
+}
+
+fn _perf_ms_label(f64 ms) str {
+   def f64 nonnegative = ms > 0.0 ? ms : 0.0
+   def int t = int(nonnegative * 10.0 + 0.5)
+   to_str(t / 10) + "." + to_str(t % 10)
+}
+
+fn _perf_analyze_pacing() int {
+   def history = _editor_get("perf_samples")
+   if history.len <= 0 { return 0 }
+   def ranked = sorted(history)
+   mut f64 sum_ms = 0.0
+   mut int hitches = 0
+   mut int i = 0
+   while i < history.len {
+      def ms = float(history.get(i, 0.0))
+      sum_ms += ms
+      if ms > 33.3 { hitches += 1 }
+      i += 1
+   }
+   def f64 avg = sum_ms / float(history.len)
+   _editor_values["perf_avg_ms"] = avg
+   _editor_values["perf_pacing_fps"] = avg > 0.0001 ? int(1000.0 / avg + 0.5) : 0
+   _editor_values["perf_p95_ms"] = float(ranked.get(int(max(0, ceil(float(history.len) * 0.95) - 1)), 0.0))
+   _editor_values["perf_worst_ms"] = float(ranked.get(history.len - 1, 0.0))
+   _editor_values["perf_hitches"] = hitches
+   0
+}
+
+fn _perf_add_pacing_sample(f64 ms) int {
+   if ms <= 0.0 { return 0 }
+   mut samples = _editor_get("perf_samples")
+   def int slot = int(_editor_get("perf_next_slot"))
+   if samples.len < PERF_HISTORY_LIMIT { samples = samples.append(ms) }
+   else { samples[slot] = ms }
+   _editor_values["perf_samples"] = samples
+   _editor_values["perf_next_slot"] = (slot + 1) % PERF_HISTORY_LIMIT
+   _editor_values["perf_sample_count"] = int(_editor_get("perf_sample_count")) + 1
+   if int(_editor_get("perf_sample_count")) % 16 == 0 || samples.len <= 2 { _perf_analyze_pacing() }
+   0
+}
+
+fn _perf_reset() int {
+   _editor_values["perf_last_start_ns"] = 0
+   _editor_values["perf_samples"] = borrow([])
+   _editor_values["perf_next_slot"] = 0
+   _editor_values["perf_sample_count"] = 0
+   _editor_values["perf_avg_ms"] = 0.0
+   _editor_values["perf_p95_ms"] = 0.0
+   _editor_values["perf_worst_ms"] = 0.0
+   _editor_values["perf_pacing_fps"] = 0
+   _editor_values["perf_hitches"] = 0
+   0
+}
+
+fn _perf_toggle() int {
+   def on = !bool(_editor_get("perf_visible"))
+   _editor_values["perf_visible"] = on
+   if on { _perf_reset() }
+   _request_full_redraw(2)
+   _status(on ? "performance monitor on (Ctrl+Alt+P to hide)" : "performance monitor off")
+   0
+}
+
+fn _perf_smooth_stage(str name, int a, int b) int {
+   _editor_values[name] = float(_editor_get(name)) * 0.75 + float(max(0, b - a)) / 4000000.0
+   0
+}
+
+fn _perf_record(int t_start, int t_update, int t_events, int t_begin, int t_top, int t_rail,
+   int t_editor, int t_terminal, int t_status, int t_draw, int t_flush, int t_end) int {
+   if t_start <= 0 { return 0 }
+   def last = int(_editor_get("perf_last_start_ns"))
+   if last > 0 && t_start > last { _perf_add_pacing_sample(float(t_start - last) / 1000000.0) }
+   _editor_values["perf_last_start_ns"] = t_start
+   ;; Stage values are exponentially smoothed to avoid a flickering UI. The
+   ;; submission stage includes render-thread waiting, not necessarily GPU time.
+   _editor_values["perf_update_ms"] = float(_editor_get("perf_update_ms")) * 0.75 + float(max(0, t_update - t_start)) / 4000000.0
+   _editor_values["perf_events_ms"] = float(_editor_get("perf_events_ms")) * 0.75 + float(max(0, t_events - t_update)) / 4000000.0
+   _editor_values["perf_draw_ms"] = float(_editor_get("perf_draw_ms")) * 0.75 + float(max(0, t_draw - t_begin)) / 4000000.0
+   _editor_values["perf_submit_ms"] = float(_editor_get("perf_submit_ms")) * 0.75 + float(max(0, t_end - t_flush)) / 4000000.0
+   _editor_values["perf_total_ms"] = float(_editor_get("perf_total_ms")) * 0.75 + float(max(0, t_end - t_start)) / 4000000.0
+   _perf_smooth_stage("perf_top_ms", t_begin, t_top)
+   _perf_smooth_stage("perf_rail_ms", t_top, t_rail)
+   _perf_smooth_stage("perf_editor_ms", t_rail, t_editor)
+   _perf_smooth_stage("perf_status_ms", t_terminal, t_status)
+   0
+}
+
+fn _perf_log_summary() int {
+   if !PERF_LOG { return 0 }
+   _perf_analyze_pacing()
+   print("[editor:profile] samples=" + to_str(_editor_get("perf_samples").len) +
+      " fps=" + to_str(int(_editor_get("perf_pacing_fps"))) +
+      " avg=" + _perf_ms_label(float(_editor_get("perf_avg_ms"))) + "ms" +
+      " p95=" + _perf_ms_label(float(_editor_get("perf_p95_ms"))) + "ms" +
+      " max=" + _perf_ms_label(float(_editor_get("perf_worst_ms"))) + "ms" +
+      " hitches_gt33ms=" + to_str(int(_editor_get("perf_hitches"))) +
+      " cpu=" + _perf_ms_label(float(_editor_get("perf_total_ms"))) + "ms" +
+      " draw=" + _perf_ms_label(float(_editor_get("perf_draw_ms"))) + "ms" +
+      " submit_wait=" + _perf_ms_label(float(_editor_get("perf_submit_ms"))) + "ms" +
+      " top=" + _perf_ms_label(float(_editor_get("perf_top_ms"))) + "ms" +
+      " rail=" + _perf_ms_label(float(_editor_get("perf_rail_ms"))) + "ms" +
+      " editor=" + _perf_ms_label(float(_editor_get("perf_editor_ms"))) + "ms" +
+      " status=" + _perf_ms_label(float(_editor_get("perf_status_ms"))) + "ms")
+   0
 }
 
 fn _measure_ui(int font, str text, f64 fallback=0.0) f64 {
@@ -687,13 +865,13 @@ fn _perf_advisor_frame(int frame, int t0, int t_update, int t_events, int t_begi
    _editor_values["perf_advisor_reports"] = int(_editor_get("perf_advisor_reports")) + (1)
    def draw_ms = (t_draw - t_begin) / 1000000
    def event_ms = (t_events - t_update) / 1000000
-   def flush_ms = (t_end - t_flush) / 1000000
+   def submit_ms = (t_end - t_flush) / 1000000
    mut hint = ""
    if event_ms > draw_ms && event_ms >= 4 { hint = "input queue: lower NY_EDITOR_MAX_EVENTS_PER_FRAME or check terminal paste/mouse spam" }
-   elif flush_ms >= 4 { hint = "present/driver: try -vk/-gl switch, disable vsync, or inspect renderer stats" }
+   elif submit_ms >= 4 { hint = "render submit/wait: check worker scheduling, backend, and present mode" }
    elif draw_ms >= 4 { hint = "draw path: enable idle reuse, shrink visible rows, or inspect text/rect batches" }
    else { hint = "mixed frame: run NY_EDITOR_FRAME_TRACE=1 NY_EDITOR_PERF_ADVISOR=1" }
-   ui_trace.emit("editor.perf", frame, "[editor:perf] frame=" + to_str(frame) + " total=" + to_str(total_ms) + "ms update=" + _trace_ms(t0, t_update) + " events=" + _trace_ms(t_update, t_events) + " draw=" + _trace_ms(t_begin, t_draw) + " flush=" + _trace_ms(t_flush, t_end) + " hint=" + hint)
+   ui_trace.emit("editor.perf", frame, "[editor:perf] frame=" + to_str(frame) + " total=" + to_str(total_ms) + "ms update=" + _trace_ms(t0, t_update) + " events=" + _trace_ms(t_update, t_events) + " draw=" + _trace_ms(t_begin, t_draw) + " submit_wait=" + _trace_ms(t_flush, t_end) + " hint=" + hint)
    0
 }
 
@@ -720,7 +898,6 @@ fn _trace_frame(
       " vk.draws=" + to_str(int(rs.get("draws", 0))) +
       " vk.flush=" + to_str(int(rs.get("flush_total", 0))) +
    " text=" + to_str(int(rs.get("prim_text_calls", 0))) + "/" + to_str(int(rs.get("prim_text_glyphs", 0))))
-   _perf_advisor_frame(frame, t0, t_update, t_events, t_begin, t_draw, t_flush, t_end)
    0
 }
 
@@ -829,7 +1006,7 @@ fn _editor_overlay_active() bool {
 fn _editor_drag_active() bool {
    _editor_get("st").get("drag_terminal", false) || _editor_get("st").get("drag_divider", false) || _editor_get("st").get("drag_select", false) ||
    _editor_get("st").get("drag_scrollbar", false) || _editor_get("project_drag").get("active", false) || _editor_get("project_drag").get("armed", false) ||
-   _editor_get("section_drag").get("active", false)
+   _editor_get("section_drag").get("active", false) || termpane.pointer_dragging(_editor_get("term_state"))
 }
 
 fn _editor_dynamic_ui_active() bool {
@@ -851,7 +1028,7 @@ fn _editor_reuse_opts(f64 sw, f64 sh) dict {
    opts["input_active"] = bool(_editor_get("frame_events_seen"))
    ;; Dynamic state probing is unnecessary when present-only reuse is disabled.
    if reuse_enabled {
-      opts["dynamic_active"] = _editor_dynamic_ui_active()
+      opts["dynamic_active"] = bool(_editor_get("perf_visible")) || _editor_dynamic_ui_active()
    } else {
       opts["dynamic_active"] = false
    }
@@ -870,9 +1047,21 @@ fn _bench_finish() int {
    def int avg = int(float(total) / elapsed)
    print("[editor:bench] avg_fps=" + to_str(avg) +
       " frames=" + to_str(total) +
+      " workload=" + (MOCK_BENCH_FAST ? "lean-mock" : "full-ui") +
+      " backend=" + gfx.get_active_backend_name() +
       " reused=" + to_str(int(_editor_get("reuse_present_count"))) +
       " reused_streak=" + to_str(ui_reuse.reused_frames(_editor_get("reuse_state"))) +
    " full_ready=" + to_str(ui_reuse.ready_frames(_editor_get("reuse_state"))))
+   if gfx.get_active_backend_name() != "mock" {
+      def rs = gfx.renderer_frame_stats()
+      print("[editor:bench:renderer] backend=" + to_str(rs.get("backend", "")) +
+         " draws=" + to_str(rs.get("draws", 0)) +
+         " glyphs=" + to_str(rs.get("prim_text_glyphs", 0)) +
+         " begin_ms=" + to_str(rs.get("begin_ms", 0.0)) +
+         " end_ms=" + to_str(rs.get("end_ms", 0.0)) +
+         " flush_ms=" + to_str(rs.get("flush_ms", 0.0)) +
+         " syncpc_ms=" + to_str(rs.get("syncpc_ms", 0.0)))
+   }
    0
 }
 
@@ -2354,6 +2543,45 @@ fn _multi_selection_update() int {
    0
 }
 
+;; A rectangular selection is represented as one independent range per row.
+;; This plugs directly into copy, cut, replace, undo and multi-cursor editing.
+fn _column_update(int anchor_row, int anchor_col, int end_row, int end_col) int {
+   def lines = ed.current_lines(_editor_get("st"))
+   if lines.len == 0 { return 0 }
+   def int first = int(min(max(0, min(anchor_row, end_row)), lines.len - 1))
+   def int last = int(min(max(0, max(anchor_row, end_row)), lines.len - 1))
+   def int left = int(max(0, min(anchor_col, end_col)))
+   def int right = int(max(0, max(anchor_col, end_col)))
+   mut ranges = []
+   mut extras = []
+   mut int row = first
+   while row <= last {
+      def int len = str.utf8_len(to_str(lines.get(row, "")))
+      def int a = int(min(left, len))
+      def int b = int(min(right, len))
+      if row != end_row { extras = extras.append([row, b]) }
+      if b > a { ranges = ranges.append(_range_make(row, a, row, b, row == end_row)) }
+      row += 1
+   }
+   _editor_get("st")["extra_cursors"] = extras
+   _editor_get("st")["multi_selects"] = ranges
+   _editor_get("st")["sel_active"] = false
+   _editor_get("st")["cursor_line"] = end_row
+   _editor_get("st")["cursor_col"] = min(end_col, str.utf8_len(to_str(lines.get(end_row, ""))))
+   _request_full_redraw(2)
+   0
+}
+
+fn _column_begin(int row, int col) int {
+   _editor_get("st")["column_anchor_row"] = row
+   _editor_get("st")["column_anchor_col"] = col
+   _editor_get("st")["drag_column"] = true
+   _clear_selections()
+   _editor_get("st")["drag_column"] = true
+   _editor_get("st")["extra_cursors"] = []
+   0
+}
+
 ;; Emacs mark/region (transient-mark-mode): `set-mark` drops the mark at
 ;; point; while it is active the region is mark..point and follows every
 ;; cursor motion; C-g, copy, cut, and typing deactivate it.
@@ -2735,6 +2963,7 @@ fn _project_selection_status() int {
 @forgets(xs)
 fn _project_selection_replace(list xs) int {
    _editor_values["project_selection"] = borrow(xs)
+   _editor_values["project_selection_rev"] = int(_editor_get("project_selection_rev")) + 1
    forget(xs)
    0
 }
@@ -2930,6 +3159,77 @@ fn _start_rename(dict entry) int {
    0
 }
 
+fn _save_as_open() int {
+   def b = ed.current_buffer(_editor_get("st"))
+   if bool(b.get("readonly", false)) { _status("read-only preview") return 0 }
+   def path = to_str(b.get("path", ""))
+   def name = to_str(b.get("name", "untitled.ny"))
+   def suggested = path.len > 0 ? path : (str.startswith(name, "*scratch") || name.len == 0 ? "untitled.ny" : name)
+   mut dict entry = dict(4)
+   entry["action"] = "save-as"
+   entry["name"] = suggested
+   _editor_values["rename_state"] = prompt.rename_start(_editor_get("rename_state"), entry)
+   _editor_get("rename_state")["save_as_confirm_path"] = ""
+   _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state"))
+   _editor_values["context_state"] = prompt.context_close(_editor_get("context_state"))
+   _editor_values["find_state"] = find.dismiss(_editor_get("find_state"))
+   _status("Save As: enter path, then Enter")
+   0
+}
+
+fn _save_as_submit(str raw_path) int {
+   def entered = str.strip(raw_path)
+   if entered.len <= 0 { _status("Save As: enter a file path") return 0 }
+   def root = project.root(_editor_get("project_state"))
+   def base = ospath.is_abs(root) ? root : ospath.join(getcwd(), root)
+   def path = ospath.normalize(ospath.is_abs(entered) ? entered : ospath.join(base, entered))
+   if path.len <= 0 || osfs.is_dir(path) { _status("Save As: choose a file path") return 0 }
+   def st = _editor_get("st")
+   def active = int(st.get("active", 0))
+   def b = ed.current_buffer(st)
+   if bool(b.get("readonly", false)) { _status("read-only preview") return 0 }
+   def old_path = to_str(b.get("path", ""))
+   def buffers = st.get("buffers", [])
+   mut i = 0
+   while i < buffers.len {
+      if i != active && ospath.normalize(to_str(buffers.get(i, {}).get("path", ""))) == path {
+         _status("Save As: file already open in another buffer")
+         return 0
+      }
+      i += 1
+   }
+   if file_exists(path) && ospath.normalize(old_path) != path {
+      if to_str(_editor_get("rename_state").get("save_as_confirm_path", "")) != path {
+         _editor_get("rename_state")["save_as_confirm_path"] = path
+         _status("File exists: Enter again to overwrite")
+         return 0
+      }
+   }
+   if !session.write_text(path, ed.join_lines(ed.current_lines(st))) {
+      _status("Save As: write failed")
+      return 0
+   }
+   mut bs = st.get("buffers", [])
+   mut saved = bs.get(active, {})
+   saved["path"] = path
+   saved["source_path"] = path
+   saved["name"] = ospath.basename(path)
+   saved["kind"] = session.file_kind(path)
+   saved["dirty"] = false
+   saved["readonly"] = false
+   bs[active] = saved
+   st["buffers"] = bs
+   _editor_values["rename_state"] = prompt.rename_close(_editor_get("rename_state"))
+   _editor_values["project_state"] = project.refresh_git(_editor_get("project_state"))
+   _invalidate_project_definitions()
+   _buffer_changed(true)
+   if _editor_get("lsp_state").get("active", false) {
+      _editor_values["lsp_state"] = lsp.did_save(_editor_get("lsp_state"), path)
+   }
+   _status("saved " + ospath.basename(path))
+   0
+}
+
 fn _finish_rename() int {
    if !prompt.rename_is_open(_editor_get("rename_state")) { return 0 }
    def entry = prompt.rename_entry(_editor_get("rename_state"))
@@ -2940,6 +3240,7 @@ fn _finish_rename() int {
       if text.len > 0 && text != to_str(entry.get("name", "")) { _lsp_rename(text) }
       return 0
    }
+   if action == "save-as" { return _save_as_submit(text) }
    def created_path = action == "new-file" ? _new_file_path(entry, text) : ""
    if action == "new-file" {
       _editor_values["project_state"] = project.create_file(_editor_get("project_state"), prompt.rename_rel(_editor_get("rename_state")), text)
@@ -2955,6 +3256,29 @@ fn _finish_rename() int {
       _status(action == "new-file" ? "created file" : "renamed")
    }
    0
+}
+
+fn _run_terminal_action(str id) bool {
+   if id == "toggle-terminal" {
+      _editor_values["term_state"] = termpane.toggle_shell(_editor_get("term_state"))
+      _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor")
+      return true
+   }
+   if id == "toggle-repl" {
+      _editor_values["term_state"] = termpane.toggle_repl(_editor_get("term_state"))
+      _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor")
+      return true
+   }
+   if id == "terminal-shell" { _editor_values["term_state"] = termpane.show_shell(_editor_get("term_state")) _set_focus("terminal") return true }
+   if id == "terminal-repl" { _editor_values["term_state"] = termpane.show_repl(_editor_get("term_state")) _set_focus("terminal") return true }
+   if id == "terminal-next" { _editor_values["term_state"] = termpane.next_tab(_editor_get("term_state")) _set_focus("terminal") return true }
+   if id == "terminal-prev" { _editor_values["term_state"] = termpane.prev_tab(_editor_get("term_state")) _set_focus("terminal") return true }
+   if id == "terminal-close" {
+      _editor_values["term_state"] = termpane.close_tab(_editor_get("term_state"))
+      _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor")
+      return true
+   }
+   false
 }
 
 fn _context_action(str id) int {
@@ -3046,11 +3370,7 @@ fn _context_action(str id) int {
    elif id == "go-definition" { _goto_definition() }
    elif id == "lsp-hover" { _lsp_request("hover") }
    elif id == "lsp-diagnostics" { _lsp_diagnostics() }
-   elif id == "terminal-shell" { _editor_values["term_state"] = termpane.show_shell(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-repl" { _editor_values["term_state"] = termpane.show_repl(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-next" { _editor_values["term_state"] = termpane.next_tab(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-prev" { _editor_values["term_state"] = termpane.prev_tab(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-close" { _editor_values["term_state"] = termpane.close_tab(_editor_get("term_state")) _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor") }
+   elif _run_terminal_action(id) { }
    elif id == "pane-editor" { _set_focus("editor") }
    0
 }
@@ -3248,6 +3568,8 @@ fn _debug_breakpoint() int {
 }
 
 fn _save() int {
+   def b = ed.current_buffer(_editor_get("st"))
+   if !bool(b.get("readonly", false)) && to_str(b.get("path", "")).len <= 0 { return _save_as_open() }
    def path = _current_path()
    def was_dirty = bool(ed.current_buffer(_editor_get("st")).get("dirty", false))
    _editor_values["st"] = session.save(_editor_get("st"))
@@ -3321,15 +3643,21 @@ fn _kill_line() int {
    _cut_selection()
 }
 
+fn _kill_word(bool backwards) int {
+   if bool(ed.current_buffer(_editor_get("st")).get("readonly", false)) { _status("read-only preview") return 0 }
+   if _selection_any_valid() { _cut_selection() return 0 }
+   ;; Reuse the same transient region, clipboard and undo pipeline as C-k.
+   ;; The word boundary is shared with M-b/M-f and Ctrl+arrow navigation.
+   _set_mark()
+   _move_cursor(backwards ? "left" : "right", true)
+   if _selection_any_valid() { _cut_selection() }
+   else { _clear_selections() }
+   _deactivate_mark()
+   0
+}
+
 fn _kill_buffer() int {
    mut bs = _editor_get("st").get("buffers", [])
-   if bs.len <= 1 {
-      _editor_values["st"] = ed.state([ed.buffer("untitled.ny", "", "")])
-      _buffer_changed(true)
-      _nav_record_current()
-      _status("new empty buffer")
-      return 0
-   }
    def active = int(_editor_get("st").get("active", 0))
    ;; Guard against accidentally discarding unsaved edits: require a second
    ;; kill-buffer invocation within a short window when the active buffer is
@@ -3344,6 +3672,13 @@ fn _kill_buffer() int {
       }
       _editor_get("st")["kill_confirm"] = false
       _editor_get("st")["kill_confirm_buf"] = -1
+   }
+   if bs.len <= 1 {
+      _editor_values["st"] = ed.state([ed.buffer("untitled.ny", "", "")])
+      _buffer_changed(true)
+      _nav_record_current()
+      _status("new empty buffer")
+      return 0
    }
    mut out = []
    mut i = 0
@@ -4011,6 +4346,39 @@ fn _toggle_comment() int {
    _mutate_lines(out, all_commented ? "uncommented" : "commented")
 }
 
+fn _indent_lines(bool outdent=false) int {
+   def lines = ed.current_lines(_editor_get("st"))
+   if lines.len == 0 { return 0 }
+   def span = _selection_line_span()
+   def int first = int(min(max(0, int(span.get(0, 0))), lines.len - 1))
+   def int last = int(min(max(first, int(span.get(1, first))), lines.len - 1))
+   mut updated = lines
+   mut int row = first
+   mut int caret_shift = 0
+   mut changed = false
+   while row <= last {
+      def line = to_str(updated.get(row, ""))
+      mut int remove = 0
+      if outdent {
+         if line.len > 0 && load8(line, 0) == 9 { remove = 1 }
+         else {
+            while remove < 3 && remove < line.len && load8(line, remove) == 32 { remove += 1 }
+         }
+         if remove > 0 { updated[row] = str.str_slice(line, remove, line.len) changed = true }
+         if row == int(_editor_get("st").get("cursor_line", 0)) { caret_shift = -remove }
+      } else {
+         updated[row] = "   " + line
+         changed = true
+         if row == int(_editor_get("st").get("cursor_line", 0)) { caret_shift = 3 }
+      }
+      row += 1
+   }
+   if !changed { return 0 }
+   _editor_get("st")["cursor_col"] = max(0, int(_editor_get("st").get("cursor_col", 0)) + caret_shift)
+   _clear_selections()
+   _mutate_lines(updated, outdent ? "outdented" : "indented")
+}
+
 fn _insert_pair(str open, str close) int {
    _apply_hist(history.insert_pair(_editor_get("hist"), _editor_get("st"), open, close))
 }
@@ -4352,6 +4720,113 @@ fn _palette_open() int {
    _editor_values["rename_state"] = prompt.rename_close(_editor_get("rename_state"))
    _request_full_redraw(3)
    _status("command palette")
+   0
+}
+
+;; Quick-open keeps its bounded file index while the picker is open. Searching
+;; only runs after a query edit; draw frames consume the already ranked rows.
+fn _quick_file_index() list {
+   def root = project.root(_editor_get("project_state"))
+   mut queue = [[root, "", 0]]
+   mut files = []
+   mut at = 0
+   while at < queue.len && at < 900 && files.len < 6000 {
+      def item = queue.get(at)
+      at += 1
+      def dir = to_str(item.get(0, ""))
+      def rel = to_str(item.get(1, ""))
+      def depth = int(item.get(2, 0))
+      def names = sort(osfs.list_dir(dir))
+      mut i = 0
+      while i < names.len && files.len < 6000 {
+         def name = to_str(names.get(i, ""))
+         i += 1
+         if name.len <= 0 || str.startswith(name, ".") { continue }
+         def child = ospath.join(dir, name)
+         def relative = rel.len > 0 ? rel + "/" + name : name
+         if osfs.is_dir(child) {
+            if depth < 8 && queue.len < 900 && name != "build" && name != "node_modules" && name != "target" && name != "__pycache__" && name != "vendor" && name != "dist" {
+               queue = queue.append([child, relative, depth + 1])
+            }
+         } else { files = files.append([name, child, relative]) }
+      }
+   }
+   files
+}
+
+fn _quick_file_score(str query, str name, str relative) int {
+   if query.len == 0 { return 3 }
+   def n = str.lower(name)
+   def rel = str.lower(relative)
+   if str.startswith(n, query) { return 0 }
+   if str.startswith(rel, query) || str.str_contains(n, query) { return 1 }
+   if str.str_contains(rel, query) { return 2 }
+   ;; Subsequence matching handles abbreviated paths such as coed for core/editor.
+   mut qi = 0
+   mut i = 0
+   while qi < query.len && i < rel.len {
+      if load8(query, qi) == load8(rel, i) { qi += 1 }
+      i += 1
+   }
+   qi == query.len ? 4 : -1
+}
+
+fn _quick_file_refresh() int {
+   def ps = _editor_get("palette_state")
+   def query = str.lower(str.strip(pal.query(ps)))
+   def items = _editor_get("quick_file_index")
+   mut rows = []
+   mut score = 0
+   while score <= 4 && rows.len < 160 {
+      mut i = 0
+      while i < items.len && rows.len < 160 {
+         def item = items.get(i)
+         def name = to_str(item.get(0, ""))
+         def rel = to_str(item.get(2, ""))
+         if _quick_file_score(query, name, rel) == score {
+            rows = rows.append([rel, "file:" + to_str(i), "", rel, "file"])
+         }
+         i += 1
+      }
+      score += 1
+   }
+   _editor_values["palette_state"] = pal.replace_results(ps, rows)
+   0
+}
+
+fn _quick_file_open() int {
+   _editor_values["quick_file_index"] = _quick_file_index()
+   _editor_values["palette_state"] = pal.open_items(_editor_get("palette_state"), [], "files")
+   _editor_values["context_state"] = prompt.context_close(_editor_get("context_state"))
+   _editor_values["find_state"] = find.dismiss(_editor_get("find_state"))
+   _completion_close()
+   _quick_file_refresh()
+   _request_full_redraw(3)
+   _status("quick open project file")
+   0
+}
+
+fn _goto_line_refresh() int {
+   def ps = _editor_get("palette_state")
+   def input = str.strip(pal.query(ps))
+   mut int i = 0
+   while i < input.len {
+      def c = load8(input, i)
+      if c < 48 || c > 57 { _editor_values["palette_state"] = pal.replace_results(ps, []) return 0 }
+      i += 1
+   }
+   if input.len == 0 { _editor_values["palette_state"] = pal.replace_results(ps, []) return 0 }
+   def lines = ed.current_lines(_editor_get("st"))
+   def line = min(max(1, int(str.atof(input))), max(1, lines.len))
+   _editor_values["palette_state"] = pal.replace_results(ps, [["Line " + to_str(line), "line:" + to_str(line), "", "of " + to_str(lines.len) + " lines", "cursor"]])
+   0
+}
+
+fn _goto_line_open() int {
+   _editor_values["palette_state"] = pal.open_items(_editor_get("palette_state"), [], "goto-line")
+   _editor_values["find_state"] = find.dismiss(_editor_get("find_state"))
+   _request_full_redraw(3)
+   _status("go to line")
    0
 }
 
@@ -4801,6 +5276,7 @@ fn _lsp_event(dict e) int {
          _editor_values["fold_path"] = path
          _editor_values["fold_ranges"] = ranges
          _editor_values["fold_collapsed"] = keep
+         _editor_values["fold_view_cache_rev"] = -1
          _request_full_redraw(1)
       }
    }
@@ -5575,12 +6051,14 @@ fn _run_command(str id) int {
       _editor_values["last_escape_ns"] = 0
    }
    if id == "save" { _save() }
+   elif id == "save-as" { _save_as_open() }
    elif id == "save-all" { _save_all() }
    elif id == "reload" { _reload_from_disk() }
    elif id == "copy-path" { _copy_file_path() }
    elif id == "copy-relative-path" { _copy_relative_path(_current_path()) }
    elif id == "copy-line-info" { _copy_line_info() }
-   elif id == "open-file" { _status("use project tree or drag-drop to open") }
+   elif id == "open-file" { _quick_file_open() }
+   elif id == "goto-line" { _goto_line_open() }
    elif id == "new-file" { _start_new_file(session.project_entry_for_path(_editor_get("project_state"), _current_path())) }
    elif id == "delete-file" { _delete_project_entry(session.project_entry_for_path(_editor_get("project_state"), _current_path())) }
    elif id == "undo-file-op" { _undo_file_op() }
@@ -5633,12 +6111,7 @@ fn _run_command(str id) int {
       _status("Describe key: press a key or chord")
    }
    elif id == "describe-bindings" { _palette_open() }
-   elif id == "describe-prefix" { _open_chord_prefix("C-h") }
-   elif id == "toggle-keymap" {
-      def next_map = cmd.keymap() == "emacs" ? "default" : "emacs"
-      cmd.set_keymap(next_map)
-      _status("keymap: " + next_map)
-   }
+   elif id == "describe-prefix" { _open_chord_prefix("C-SPC h") }
    elif id == "quit" {
       if _editor_get("st").get("quit_prompt", false) { window.set_should_close(_editor_get("win"), true) }
       else { _editor_get("st")["quit_prompt"] = true _status("quit? run quit again") }
@@ -5659,6 +6132,8 @@ fn _run_command(str id) int {
    elif id == "exchange-mark" { _exchange_mark() }
    elif id == "select-line" { _select_line() }
    elif id == "kill-line" { _kill_line() }
+   elif id == "kill-next-word" { _kill_word(false) }
+   elif id == "kill-prev-word" { _kill_word(true) }
    elif id == "duplicate-line" { _duplicate_line() }
    elif id == "delete-line" { _delete_line() }
    elif id == "move-line-up" { _move_line(-1) }
@@ -5726,15 +6201,10 @@ fn _run_command(str id) int {
    elif id == "toggle-project" { _status(_set_ui_toggle("project") ? "project tree on" : "project tree off") }
    elif id == "toggle-outline" { _status(_set_ui_toggle("outline") ? "outline on" : "outline off") }
    elif id == "toggle-status" { _status(_set_ui_toggle("status") ? "status on" : "status off") }
+   elif id == "toggle-perf" { _perf_toggle() }
    elif id == "toggle-line-numbers" { _status(_set_ui_toggle("line_numbers") ? "line numbers on" : "line numbers off") }
    elif id == "toggle-indent-guides" { _status(_set_ui_toggle("indent_guides") ? "indent guides on" : "indent guides off") }
-   elif id == "toggle-terminal" { _editor_values["term_state"] = termpane.toggle_shell(_editor_get("term_state")) _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor") }
-   elif id == "toggle-repl" { _editor_values["term_state"] = termpane.toggle_repl(_editor_get("term_state")) _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor") }
-   elif id == "terminal-shell" { _editor_values["term_state"] = termpane.show_shell(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-repl" { _editor_values["term_state"] = termpane.show_repl(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-next" { _editor_values["term_state"] = termpane.next_tab(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-prev" { _editor_values["term_state"] = termpane.prev_tab(_editor_get("term_state")) _set_focus("terminal") }
-   elif id == "terminal-close" { _editor_values["term_state"] = termpane.close_tab(_editor_get("term_state")) _set_focus(termpane.is_open(_editor_get("term_state")) ? "terminal" : "editor") }
+   elif _run_terminal_action(id) { }
    elif id == "toggle-lsp-popups" { _editor_values["lsp_state"] = lsp.toggle_popups(_editor_get("lsp_state")) _status(to_str(_editor_get("lsp_state").get("last", "lsp"))) }
    elif id == "lsp-status" { _lsp_output("LSP status", lsp.status(_editor_get("lsp_state")) + "\n\n" + lsp.diagnostics_text(_editor_get("lsp_state"))) _status("lsp status") }
    elif id == "lsp-start" { _lsp_start() }
@@ -5755,7 +6225,7 @@ fn _run_command(str id) int {
       else { _editor_values["rename_state"] = prompt.rename_start(_editor_get("rename_state"), {"name": word, "action": "symbol", "rel": word}) }
    }
    else { _status("unknown command " + id) }
-   if id != "palette" && id != "switch-buffer" && id != "find-buffers" { _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state")) }
+   if id != "palette" && id != "switch-buffer" && id != "find-buffers" && id != "open-file" && id != "goto-line" { _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state")) }
    0
 }
 
@@ -5912,9 +6382,31 @@ fn _palette_choose() int {
    def ps = _editor_get("palette_state")
    def mode = pal.items_mode(ps)
    def row = pal.selected(ps)
-   if row.len <= 0 { _status(mode == "find-buffers" ? "no matches in open buffers" : "no command") return 0 }
+   if row.len <= 0 { _status(mode == "find-buffers" ? "no matches in open buffers" : mode == "files" ? "no matching files" : "no command") return 0 }
    if mode == "find-buffers" { return _find_buffers_choose(row) }
    def id = to_str(row.get(1, ""))
+   if mode == "goto-line" && str.startswith(id, "line:") {
+      _nav_push_current()
+      _editor_get("st")["cursor_line"] = max(0, int(str.atof(str.str_slice(id, 5, id.len))) - 1)
+      _editor_get("st")["cursor_col"] = 0
+      _editor_values["st"] = ed.clamp_cursor(_editor_get("st"))
+      _editor_values["palette_state"] = pal.dismiss(ps)
+      _follow_cursor()
+      _nav_record_current()
+      _status("line " + to_str(int(_editor_get("st").get("cursor_line", 0)) + 1))
+      return 0
+   }
+   if mode == "files" && str.startswith(id, "file:") {
+      def idx = int(str.atof(str.str_slice(id, 5, id.len)))
+      def files = _editor_get("quick_file_index")
+      if idx >= 0 && idx < files.len {
+         def path = to_str(files.get(idx).get(1, ""))
+         _editor_values["palette_state"] = pal.dismiss(ps)
+         _open_file(path)
+         _set_focus("editor", false)
+      }
+      return 0
+   }
    if mode == "buffers" && str.startswith(id, "buffer:") {
       _editor_values["palette_state"] = pal.dismiss(_editor_get("palette_state"))
       _select_top_tab(int(str.atof(str.str_slice(id, 7, id.len))))
@@ -5927,10 +6419,14 @@ fn _palette_choose() int {
 fn _handle_palette_key(any data) int {
    def ps = _editor_get("palette_state")
    def searching = pal.items_mode(ps) == "find-buffers"
-   def previous = searching ? pal.query(ps) : ""
+   def files_mode = pal.items_mode(ps) == "files"
+   def line_mode = pal.items_mode(ps) == "goto-line"
+   def previous = searching || files_mode || line_mode ? pal.query(ps) : ""
    def next = pal.handle_key(ps, data)
    _editor_values["palette_state"] = next
    if searching && pal.query(next) != previous { _find_buffers_refresh() }
+   if files_mode && pal.query(next) != previous { _quick_file_refresh() }
+   if line_mode && pal.query(next) != previous { _goto_line_refresh() }
    if pal.wants_choose(next) { _palette_choose() }
    0
 }
@@ -5938,10 +6434,14 @@ fn _handle_palette_key(any data) int {
 fn _handle_palette_char(any data) int {
    def ps = _editor_get("palette_state")
    def searching = pal.items_mode(ps) == "find-buffers"
-   def previous = searching ? pal.query(ps) : ""
+   def files_mode = pal.items_mode(ps) == "files"
+   def line_mode = pal.items_mode(ps) == "goto-line"
+   def previous = searching || files_mode || line_mode ? pal.query(ps) : ""
    def next = pal.handle_char(ps, data)
    _editor_values["palette_state"] = next
    if searching && pal.query(next) != previous { _find_buffers_refresh() }
+   if files_mode && pal.query(next) != previous { _quick_file_refresh() }
+   if line_mode && pal.query(next) != previous { _goto_line_refresh() }
    0
 }
 
@@ -6010,6 +6510,48 @@ fn _selection_anchor_if_needed() int {
    0
 }
 
+fn _cursor_word_char(str line, int col) bool {
+   if col < 0 || col >= str.utf8_len(line) { return false }
+   def cp = str.ord_at(line, col)
+   if cp < 128 { return _word_byte(cp) }
+   ;; Treat non-ASCII letters/marks as word constituents. Handle common
+   ;; Unicode separators distinctly without indexing in the middle of UTF-8.
+   cp != 0xa0 && cp != 0x1680 && (cp < 0x2000 || cp > 0x200b) &&
+   cp != 0x2028 && cp != 0x2029 && cp != 0x202f && cp != 0x205f && cp != 0x3000
+}
+
+fn _word_target(list lines, int initial_row, int initial_col, bool backwards) list {
+   if lines.len == 0 { return [0, 0] }
+   mut int row = int(min(max(0, initial_row), lines.len - 1))
+   mut int col = int(min(max(0, initial_col), str.utf8_len(to_str(lines.get(row, "")))))
+   if backwards {
+      while true {
+         def line = to_str(lines.get(row, ""))
+         while col > 0 && !_cursor_word_char(line, col - 1) { col -= 1 }
+         if col > 0 {
+            while col > 0 && _cursor_word_char(line, col - 1) { col -= 1 }
+            return [row, col]
+         }
+         if row == 0 { return [0, 0] }
+         row -= 1
+         col = str.utf8_len(to_str(lines.get(row, "")))
+      }
+   }
+   while true {
+      def line = to_str(lines.get(row, ""))
+      def int n = str.utf8_len(line)
+      while col < n && !_cursor_word_char(line, col) { col += 1 }
+      if col < n {
+         while col < n && _cursor_word_char(line, col) { col += 1 }
+         return [row, col]
+      }
+      if row + 1 >= lines.len { return [row, n] }
+      row += 1
+      col = 0
+   }
+   [row, col]
+}
+
 fn _move_cursor_ext(str dir, bool jump, bool extend=false) int {
    _follow_cursor()
    if extend { _selection_anchor_if_needed() }
@@ -6018,8 +6560,12 @@ fn _move_cursor_ext(str dir, bool jump, bool extend=false) int {
    def lines = ed.current_lines(_editor_get("st"))
    mut row = int(_editor_get("st").get("cursor_line", 0))
    mut col = int(_editor_get("st").get("cursor_col", 0))
-   if dir == "left" {
-      mut steps = jump ? 4 : 1
+   if jump && (dir == "left" || dir == "right") {
+      def target = _word_target(lines, row, col, dir == "left")
+      _editor_get("st")["cursor_line"] = int(target.get(0, row))
+      _editor_get("st")["cursor_col"] = int(target.get(1, col))
+   } elif dir == "left" {
+      mut steps = 1
       while steps > 0 {
          if col > 0 { col = ed.char_prev(to_str(lines.get(row, "")), col) }
          elif row > 0 {
@@ -6031,7 +6577,7 @@ fn _move_cursor_ext(str dir, bool jump, bool extend=false) int {
       _editor_get("st")["cursor_line"] = row
       _editor_get("st")["cursor_col"] = col
    } elif dir == "right" {
-      mut steps2 = jump ? 4 : 1
+      mut steps2 = 1
       while steps2 > 0 {
          def line = to_str(lines.get(row, ""))
          if col < str.utf8_len(line) { col = ed.char_next(line, col) }
@@ -6147,7 +6693,8 @@ fn _open_chord_prefix(str prefix) int {
 }
 
 fn _is_ctrl_space_event(any data) bool {
-   if !_ctrl(data) { return false }
+   ;; Ctrl+Shift+Space is the region mark. Never swallow it as the leader.
+   if !_ctrl(data) || _shift(data) || _alt(data) { return false }
    if window.event_key_is(data, key.KEY_SPACE) { return true }
    def k = int(data.get("key", key.KEY_NULL))
    if k == key.KEY_SPACE { return true }
@@ -6159,12 +6706,6 @@ fn _is_ctrl_space_event(any data) bool {
 
 fn _handle_ctrl_space(any data) bool {
    if !_is_ctrl_space_event(data) { return false }
-   ;; Emacs profile: C-SPC sets the mark; the leader chords live on C-c.
-   if cmd.keymap() == "emacs" {
-      _run_command("set-mark")
-      _suppress_char_from_key(data)
-      return true
-   }
    if chord.pending(_editor_get("chord_state")) && chord.describe(_editor_get("chord_state")) == "C-SPC" {
       _editor_values["chord_state"] = chord.clear(_editor_get("chord_state"))
       _run_command("palette")
@@ -6176,17 +6717,37 @@ fn _handle_ctrl_space(any data) bool {
 }
 
 fn _direct_key_fallback(any data) bool {
-   if _ctrl(data) && _shift(data) && window.event_key_is(data, key.KEY_P) { _run_command("palette") return true }
+   if _ctrl(data) && _alt(data) && _shift(data) {
+      mut dr = 0
+      mut dc = 0
+      if window.event_key_is(data, key.KEY_UP) { dr = -1 }
+      elif window.event_key_is(data, key.KEY_DOWN) { dr = 1 }
+      elif window.event_key_is(data, key.KEY_LEFT) { dc = -1 }
+      elif window.event_key_is(data, key.KEY_RIGHT) { dc = 1 }
+      if dr != 0 || dc != 0 {
+         if !_editor_get("st").get("column_keyboard", false) {
+            _editor_get("st")["column_anchor_row"] = int(_editor_get("st").get("cursor_line", 0))
+            _editor_get("st")["column_anchor_col"] = int(_editor_get("st").get("cursor_col", 0))
+            _editor_get("st")["column_keyboard"] = true
+         }
+         def lines = ed.current_lines(_editor_get("st"))
+         def row = min(max(0, int(_editor_get("st").get("cursor_line", 0)) + dr), max(0, lines.len - 1))
+         def col = min(max(0, int(_editor_get("st").get("cursor_col", 0)) + dc), str.utf8_len(to_str(lines.get(row, ""))))
+         _column_update(int(_editor_get("st").get("column_anchor_row", 0)), int(_editor_get("st").get("column_anchor_col", 0)), row, col)
+         return true
+      }
+   }
    if _alt(data) && _shift(data) && window.event_key_is(data, key.KEY_UP) { _run_command("cursor-add-above") return true }
    if _alt(data) && _shift(data) && window.event_key_is(data, key.KEY_DOWN) { _run_command("cursor-add-below") return true }
-   if _ctrl(data) && window.event_key_is(data, key.KEY_Z) {
-      _run_command(_shift(data) ? "redo" : "undo")
+   ;; Text actions, navigation and common Ctrl shortcuts are handled by the
+   ;; command registry above, not a second implicit keymap here. This keeps
+   ;; custom rebinding/unbinding and command help aligned with actual input.
+   if !_ctrl(data) && !_alt(data) && window.event_key_is(data, key.KEY_TAB) {
+      if _shift(data) { _indent_lines(true) }
+      elif _selection_any_valid() { _indent_lines(false) }
+      else { _edit_insert("   ") }
       return true
    }
-   if _ctrl(data) && window.event_key_is(data, key.KEY_Y) { _run_command("redo") return true }
-   if _ctrl(data) && window.event_key_is(data, key.KEY_C) { _run_command("copy") return true }
-   if _ctrl(data) && window.event_key_is(data, key.KEY_X) { _run_command("cut") return true }
-   if _ctrl(data) && window.event_key_is(data, key.KEY_V) { _run_command("paste") return true }
    if _ctrl(data) && (window.event_key_is(data, key.KEY_EQUAL) || window.event_key_is(data, key.KEY_KP_EQUAL) || window.event_key_is(data, key.KEY_KP_ADD)) {
       _run_command("zoom-in")
       return true
@@ -6210,20 +6771,11 @@ fn _direct_key_fallback(any data) bool {
    if window.event_key_is(data, key.KEY_BACKSPACE) { _run_command("backspace") return true }
    if window.event_key_is(data, key.KEY_DELETE) { _run_command("delete-char") return true }
    if window.event_key_is(data, key.KEY_ENTER) { _run_command("newline") return true }
-   if _ctrl(data) {
-      if window.event_key_is(data, key.KEY_A) { _run_command("mark-whole") return true }
-      if window.event_key_is(data, key.KEY_E) { _run_command("line-end") return true }
-      if window.event_key_is(data, key.KEY_B) { _run_command("toggle-sidebar") return true }
-      if window.event_key_is(data, key.KEY_F) { _run_command("find") return true }
-      if window.event_key_is(data, key.KEY_P) { _run_command("move-up") return true }
-      if window.event_key_is(data, key.KEY_N) { _run_command("move-down") return true }
-      if window.event_key_is(data, key.KEY_D) { _run_command("delete-char") return true }
-      if window.event_key_is(data, key.KEY_K) { _run_command("kill-line") return true }
-   }
    false
 }
 
 fn _handle_key(any data) int {
+   if !_ctrl(data) || !_alt(data) || !_shift(data) { _editor_get("st")["column_keyboard"] = false }
    if int(_editor_get("suppress_char_cp")) > 0 { _editor_values["suppress_char_cp"] = 0 }
    if INPUT_TRACE {
       print("[editor:key] enter rename=" + to_str(prompt.rename_is_open(_editor_get("rename_state"))) + " palette=" + to_str(pal.is_open(_editor_get("palette_state"))))
@@ -6232,11 +6784,6 @@ fn _handle_key(any data) int {
    if prompt.rename_is_open(_editor_get("rename_state")) { _handle_rename_key(data) return 0 }
    if pal.is_open(_editor_get("palette_state")) { _handle_palette_key(data) return 0 }
    if find.is_open(_editor_get("find_state")) { _handle_find_key(data) return 0 }
-   if _ctrl(data) && _shift(data) && window.event_key_is(data, key.KEY_P) {
-      _run_command("palette")
-      _suppress_char_from_key(data)
-      return 0
-   }
    if _handle_ctrl_space(data) { return 0 }
    if _completion_handle_key(data) { return 0 }
    def key_chord = chord.event_chord(data)
@@ -6246,11 +6793,9 @@ fn _handle_key(any data) int {
    def had_prefix = chord.pending(_editor_get("chord_state"))
    def context = _keymap_context()
    if SHOW_LAST_KEY || had_prefix { _editor_values["ui_state"] = interact.key_seen(_editor_get("ui_state"), key_chord) }
-   ;; In the default keymap C-c copies at once; in Emacs it is a prefix.
    def res = chord.command_chord(_editor_get("chord_state"), data, context)
    _editor_values["chord_state"] = res.get(0)
    def resolved = to_str(res.get(1, ""))
-   if resolved == "" && key_chord == "C-c" && !had_prefix && cmd.keymap() != "emacs" && cmd.id_for_chord(key_chord, context) == "copy" { _copy_selection_or_buffer() }
    ;; C-h k: the next complete chord is described instead of run.
    if resolved.len > 0 && resolved != "cancel" && bool(_editor_values.get("describe_key", false)) {
       _editor_values["describe_key"] = false
@@ -6330,6 +6875,11 @@ fn _handle_escape_key(any data) bool {
    if bool(_editor_get("peek_state").get("open", false)) { _editor_get("peek_state")["open"] = false cleared = true }
    if chord.pending(_editor_get("chord_state")) { _editor_values["chord_state"] = chord.empty_state() cleared = true }
    if _extra_cursor_count() > 0 { _clear_extra_cursors(false) cleared = true }
+   if _editor_get("st").get("drag_column", false) || _editor_get("st").get("column_keyboard", false) {
+      _editor_get("st")["drag_column"] = false
+      _editor_get("st")["column_keyboard"] = false
+      cleared = true
+   }
    if _selection_any_valid() || bool(_editor_get("st").get("sel_active", false)) { _clear_selections() cleared = true }
    if _editor_get("project_selection").len > 0 { _project_selection_replace([]) _editor_values["project_selection_anchor"] = "" cleared = true }
    _editor_get("st")["drag_select"] = false
@@ -6366,6 +6916,13 @@ fn _handle_mouse_press(dict lay, any data) int {
       return 0
    }
    if _context_contains(lay, mx, my) { return 0 }
+   if button == 0 && bool(_editor_get("st").get("show_status", true)) {
+      def hot = _editor_get("perf_hotspot")
+      if is_list(hot) && hot.len >= 4 && widgets.hit(mx, my, float(hot.get(0)), float(hot.get(1)), float(hot.get(2)), float(hot.get(3))) {
+         _perf_toggle()
+         return 0
+      }
+   }
    if button == 0 && _activate_inlay_hit(_inlay_hit_at(mx, my)) { return 0 }
    if _gui_overlay_live && gui.window_rect("ed_find").len >= 4 && find.is_open(_editor_get("find_state")) {
       def fr = gui.window_rect("ed_find")
@@ -6451,7 +7008,9 @@ fn _handle_mouse_press(dict lay, any data) int {
          if lines_alt.len > 0 {
             def row_alt = min(max(ed.row_at(lay, my, int(_editor_get("st").get("scroll", 0))), 0), lines_alt.len - 1)
             def line_alt = to_str(lines_alt.get(row_alt, ""))
-            _add_extra_cursor_at(row_alt, _visual_col_at(line_alt, row_alt, mx - _line_text_x(lay)))
+            def col_alt = _visual_col_at(line_alt, row_alt, mx - _line_text_x(lay))
+            _place_cursor(lay, mx, my)
+            _column_begin(row_alt, col_alt)
          }
          _editor_get("st")["drag_select"] = false
          return 0
@@ -6570,6 +7129,11 @@ fn _handle_mouse_move(dict lay, any data) int {
    def p = window.mouse_pos(_editor_get("win"))
    def mx = float(data.get("x", p.get(0, 0.0)))
    def my = float(data.get("y", p.get(1, 0.0)))
+   if _editor_get("st").get("drag_column", false) {
+      _place_cursor(lay, mx, my)
+      _column_update(int(_editor_get("st").get("column_anchor_row", 0)), int(_editor_get("st").get("column_anchor_col", 0)), int(_editor_get("st").get("cursor_line", 0)), int(_editor_get("st").get("cursor_col", 0)))
+      return 0
+   }
    if _editor_get("project_drag").get("armed", false) {
       def dx = mx - float(_editor_get("project_drag").get("x", mx))
       def dy = my - float(_editor_get("project_drag").get("y", my))
@@ -6789,6 +7353,7 @@ fn _handle_mouse_release(dict lay, any data) int {
    _editor_get("st")["drag_divider"] = false
    _editor_get("st")["drag_terminal"] = false
    _editor_get("st")["drag_select"] = false
+   _editor_get("st")["drag_column"] = false
    _editor_get("st")["drag_scrollbar"] = false
    _editor_get("st")["scrollbar_target"] = dict(0)
    0
@@ -7034,13 +7599,13 @@ fn _process_events(dict lay) int {
          if INPUT_TRACE { print("[editor:event] dispatch-key") }
          if is_dict(data) {
             if _handle_escape_key(data) {
-               e = _next_event()
+               e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
                continue
             }
             mut handled_terminal = false
             if termpane.is_open(_editor_get("term_state")) && to_str(_editor_get("st").get("focus", "editor")) == "terminal" {
                def ch = chord.event_chord(data)
-               if ch != "F6" && ch != "F7" && ch != "C-g" {
+               if ch != "F6" && ch != "F7" && ch != "C-g" && ch != "C-M-p" {
                   def tres = termpane.handle_event(_editor_get("term_state"), typ, data)
                   _editor_values["term_state"] = tres.get(0, _editor_get("term_state"))
                   handled_terminal = bool(tres.get(1, false))
@@ -7051,11 +7616,11 @@ fn _process_events(dict lay) int {
                _handle_key(data)
             }
          }
-         e = _next_event()
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
       if is_key_char && is_dict(data) && _consume_suppressed_char(data) {
-         e = _next_event()
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
       if is_mouse_move {
@@ -7063,7 +7628,7 @@ fn _process_events(dict lay) int {
             motion_data = data
             have_motion = true
             motion_count += 1
-            e = _next_event()
+            e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
             continue
          }
       }
@@ -7095,17 +7660,17 @@ fn _process_events(dict lay) int {
                _handle_scroll(lay, scroll_ev)
             }
          }
-         e = _next_event()
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
       if is_mouse_press && _handle_mouse_nav_button(data) {
-         e = _next_event()
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
       if is_mouse_release && is_dict(data) {
          def button = int(data.get("button", -1))
          if button == MOUSE_BACK || button == MOUSE_FORWARD {
-            e = _next_event()
+            e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
             continue
          }
       }
@@ -7115,18 +7680,20 @@ fn _process_events(dict lay) int {
          target["path"] = ""
          target["dir"] = false
          _open_context(float(data.get("x", 0.0)), float(data.get("y", 0.0)), target, "terminal")
-         e = _next_event()
+         e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
          continue
       }
       if termpane.is_open(_editor_get("term_state")) {
          def mouse_ev = is_mouse_press || is_mouse_release || is_mouse_move
-         def term_mouse = mouse_ev && is_dict(data) && termpane.point_contains(_editor_get("term_state"), float(data.get("x", -1.0)), float(data.get("y", -1.0)))
+         def term_drag = termpane.pointer_dragging(_editor_get("term_state"))
+         def term_mouse = mouse_ev && is_dict(data) &&
+            (termpane.point_contains(_editor_get("term_state"), float(data.get("x", -1.0)), float(data.get("y", -1.0))) || ((is_mouse_release || is_mouse_move) && term_drag))
          if term_mouse || (!mouse_ev && to_str(_editor_get("st").get("focus", "editor")) == "terminal") {
             def tres = termpane.handle_event(_editor_get("term_state"), typ, data)
             _editor_values["term_state"] = tres.get(0, _editor_get("term_state"))
             if tres.get(1, false) {
                if is_mouse_press && term_mouse { _set_focus("terminal", false) }
-               e = _next_event()
+               e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
                continue
             }
          }
@@ -7140,9 +7707,9 @@ fn _process_events(dict lay) int {
       } elif is_drop {
          _handle_drop(lay, data)
       }
-      e = _next_event()
+      e = ev_count < EVENT_FRAME_LIMIT ? _next_event() : nil
    }
-   if e {
+   if ev_count >= EVENT_FRAME_LIMIT {
       _editor_values["frame_events_seen"] = true
       _editor_values["force_full_redraw"] = max(int(_editor_get("force_full_redraw")), 1)
       _status("input queue throttled; continuing next frame")
@@ -7775,18 +8342,31 @@ fn _append_highlight_runs(list out, str filename, str line, int li, f64 x, f64 y
 }
 
 fn _draw_editor_body_runs(int font, list runs) int {
-   mut int drew = 0
+   ;; A syntax-colored viewport may contain hundreds of text fragments.
+   ;; queue_text() makes a separate frame action and flush for every token,
+   ;; multiplying packet allocations and GPU draw setup. Preserve the same
+   ;; per-run colors and positions in one batched draw action instead.
+   if runs.len < 4 { return 0 }
+   def flat = _colored_editor_runs(runs)
+   if flat.len == 0 { return 0 }
+   ui_batch.queue_text_runs_flat_colors(font, flat)
+   1
+}
+
+fn _colored_editor_runs(list runs) list {
+   mut flat = []
    mut int i = 0
    while i + 3 < runs.len {
       def str text = to_str(runs.get(i, ""))
       def f64 x = float(runs.get(int(i + 1), 0.0))
       def f64 y = float(runs.get(int(i + 2), 0.0))
       def int kind = int(runs.get(int(i + 3), syntax.TOK_TEXT))
-      def color = _body_run_color(kind)
-      if ui_batch.queue_text(font, text, x, y, color) { drew = 1 }
+      if text.len > 0 {
+         flat = flat.append(text).append(x).append(y).append(_pack(_body_run_color(kind)))
+      }
       i += 4
    }
-   drew
+   flat
 }
 
 fn _visible_runs_key(
@@ -7842,6 +8422,7 @@ fn _prepare_visible_runs(
    _editor_values["visible_runs_cache_key"] = key
    _editor_values["visible_line_runs_cache"] = borrow(line_runs)
    _editor_values["visible_text_runs_cache"] = borrow(text_runs)
+   _editor_values["visible_color_runs_cache"] = borrow(_colored_editor_runs(text_runs))
    forget(line_runs)
    forget(text_runs)
    0
@@ -8016,14 +8597,19 @@ fn _color_picker_open() int {
 }
 
 fn _draw_color_swatches_visible(list lines, list view, int start, int rows, f64 text_x, f64 y, int draw_limit) int {
-   def scroll = int(view.get(start, 0))
-   def swatches = colorpicker.swatches_visible(lines, scroll, max(rows, view.len - start), draw_limit)
-   mut i = 0
-   while i < swatches.len {
-      def hit = swatches.get(i, {})
-      def li = int(hit.get("line", -1))
-      def int sr = _fold_visible_index(view, li) - start
-      if sr >= 0 && sr < rows && li < lines.len {
+   ;; Scan the rendered viewport only; the old call searched every remaining
+   ;; line below scroll on *every frame*, even when no swatches were visible.
+   mut int sr = 0
+   while sr < rows && start + sr < view.len {
+      def int li = int(view.get(start + sr, -1))
+      if li < 0 || li >= lines.len { break }
+      ;; Most source lines have no hex literal; avoid a swatch scan and
+      ;; temporary allocations altogether in that common case.
+      if str.find(to_str(lines.get(li, "")), "#") < 0 { sr += 1 continue }
+      def swatches = colorpicker.swatches_visible(lines, li, 1, draw_limit)
+      mut i = 0
+      while i < swatches.len {
+         def hit = swatches.get(i, {})
          def line = _draw_line_text(to_str(lines.get(li, "")), draw_limit)
          def int start = int(min(max(int(hit.get("start", 0)), 0), line.len))
          def int stop = int(min(max(int(hit.get("end", start)), start), line.len))
@@ -8037,8 +8623,9 @@ fn _draw_color_swatches_visible(list lines, list view, int start, int rows, f64 
             _fill_rect(sx - 13.0, yy + 3.0, 8.0, 8.0, col)
             _stroke_rect(sx - 13.0, yy + 3.0, 8.0, 8.0, C_LINE_2, 1.0)
          }
+         i += 1
       }
-      i += 1
+      sr += 1
    }
    0
 }
@@ -8115,10 +8702,23 @@ fn _draw_find_visible(list lines, list view, int start, int rows, f64 text_x, f6
    if !find.is_open(_editor_get("find_state")) || find.count(_editor_get("find_state")) <= 0 { return 0 }
    def rs = find.results(_editor_get("find_state"))
    def active_idx = find.index(_editor_get("find_state"))
-   mut i = 0
+   if start >= view.len || rows <= 0 { return 0 }
+   ;; Find results are sorted by document row. Skip matches before the
+   ;; viewport in O(log N), then stop once rows pass its last visible line.
+   def first_row = int(view.get(start, 0))
+   def last_row = int(view.get(min(view.len - 1, start + rows - 1), first_row))
+   mut int lo = 0
+   mut int hi = rs.len
+   while lo < hi {
+      def int mid = (lo + hi) / 2
+      if int(rs.get(mid, dict(0)).get("line", -1)) < first_row { lo = mid + 1 }
+      else { hi = mid }
+   }
+   mut i = lo
    while i < rs.len {
       def r = rs.get(i)
       def row = int(r.get("line", -1))
+      if row > last_row { break }
       def int sr = _fold_visible_index(view, row) - start
       if sr >= 0 && sr < rows && row < lines.len {
          def line = to_str(lines.get(row, ""))
@@ -8133,6 +8733,52 @@ fn _draw_find_visible(list lines, list view, int start, int rows, f64 text_x, f6
       }
       i += 1
    }
+   0
+}
+
+fn _draw_perf_overlay(dict lay, f64 sw, f64 sh) int {
+   if !bool(_editor_get("perf_visible")) || sw < 250.0 || sh < 240.0 { return 0 }
+   def f64 w = min(320.0, sw - 24.0)
+   def f64 h = 188.0
+   def f64 x = sw - w - 12.0
+   def f64 y = float(lay.get("top", 0.0)) + 12.0
+   if y + h > sh - 24.0 { return 0 }
+   _fill_rect(x, y, w, h, gfx.color_alpha(C_RAIL, 0.97))
+   _stroke_rect(x, y, w, h, C_LINE_2)
+   _fill_rect(x, y, w, 2.0, C_ACCENT)
+   def int font = int(_editor_get("font_modeline"))
+   def f64 left = x + 12.0
+   mut text_runs = []
+   text_runs = _append_text_run(text_runs, "PERFORMANCE  |  Ctrl+Alt+P", left, y + 9.0, U_ACCENT)
+   text_runs = _append_text_run(text_runs, "FPS " + to_str(int(_editor_get("perf_pacing_fps"))) +
+      "    p95 " + _perf_ms_label(float(_editor_get("perf_p95_ms"))) + " ms", left, y + 32.0, U_TEXT)
+   text_runs = _append_text_run(text_runs, "Frame " + _perf_ms_label(float(_editor_get("perf_avg_ms"))) +
+      " ms avg  /  " + _perf_ms_label(float(_editor_get("perf_worst_ms"))) + " max", left, y + 54.0, U_MUTED)
+   text_runs = _append_text_run(text_runs, "Update " + _perf_ms_label(float(_editor_get("perf_update_ms"))) +
+      "  Input " + _perf_ms_label(float(_editor_get("perf_events_ms"))) + " ms", left, y + 76.0, U_MUTED)
+   text_runs = _append_text_run(text_runs, "Draw " + _perf_ms_label(float(_editor_get("perf_draw_ms"))) +
+      "  Submit/wait " + _perf_ms_label(float(_editor_get("perf_submit_ms"))) + " ms", left, y + 98.0, U_MUTED)
+   text_runs = _append_text_run(text_runs, "Spikes >33ms: " + to_str(int(_editor_get("perf_hitches"))) +
+      "  /  " + to_str(_editor_get("perf_samples").len) + " frames", left, y + 120.0, U_MUTED)
+   ;; Bounded pacing strip (up to 70 recent frame intervals, 50ms ceiling).
+   ;; Do not profile from within this draw routine: it would self-inflate.
+   def history = _editor_get("perf_samples")
+   def n = min(70, history.len)
+   def f64 graph_x = x + 12.0
+   def f64 graph_y = y + 147.0
+   def f64 graph_h = 27.0
+   _fill_rect(graph_x, graph_y + graph_h - 1.0, w - 24.0, 1.0, C_LINE_2)
+   def int slot = int(_editor_get("perf_next_slot"))
+   mut int i = 0
+   while i < n {
+      def j = history.len >= PERF_HISTORY_LIMIT ? (slot + history.len - n + i) % history.len : history.len - n + i
+      def ms = float(history.get(j, 0.0))
+      def bh = min(graph_h, max(1.0, graph_h * ms / 50.0))
+      _fill_rect(graph_x + float(i) * ((w - 24.0) / 70.0), graph_y + graph_h - bh, 2.4, bh, ms > 33.3 ? C_WARN : C_ACCENT_2)
+      i += 1
+   }
+   _flush_rects()
+   if text_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(font, text_runs) }
    0
 }
 
@@ -8440,7 +9086,7 @@ fn _draw_tree_disclosure(bool open, f64 x, f64 y, any tint) int {
    _draw_icon(open ? "collapse" : "chevron", x, y, 12.0, tint)
 }
 
-fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
+fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
    _ensure_project_tree()
    def counts = project.counts(_editor_get("project_state"))
    def dirty = int(counts.get("modified", 0)) + int(counts.get("added", 0)) + int(counts.get("deleted", 0)) + int(counts.get("untracked", 0))
@@ -8494,7 +9140,7 @@ fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
    i
 }
 
-fn _draw_outline(f64 x, f64 y, f64 w, f64 h) int {
+fn _draw_outline_uncached(f64 x, f64 y, f64 w, f64 h) int {
    def syms = _outline_symbols()
    _draw_section_title("tree", "OUTLINE", x, y, w, to_str(syms.len))
    def visible = _outline_visible(h)
@@ -8527,6 +9173,56 @@ fn _draw_outline(f64 x, f64 y, f64 w, f64 h) int {
    if syms.len == 0 { runs = _append_text_run(runs, "no symbols", x + 12.0, y + 34.0, U_MUTED) }
    _flush_rects()
    if runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), runs) }
+   0
+}
+
+fn _rail_geometry_key(f64 x, f64 y, f64 w, f64 h, int scroll) str {
+   to_str(x) + ":" + to_str(y) + ":" + to_str(w) + ":" + to_str(h) + ":" +
+      to_str(scroll) + ":" + to_str(int(_editor_get("font_small")))
+}
+
+fn _draw_project_tree(f64 x, f64 y, f64 w, f64 h) int {
+   if !RAIL_CACHE || !ui_batch.packet_recording() { return _draw_project_tree_uncached(x, y, w, h) }
+   _ensure_project_tree()
+   def model = _editor_get("project_state")
+   def scroll = project.clamp_scroll(int(_editor_get("st").get("tree_scroll", 0)), project.tree(model).len, project.visible_count(h))
+   _editor_get("st")["tree_scroll"] = scroll
+   def key = _rail_geometry_key(x, y, w, h, scroll) + ":" +
+      to_str(int(model.get("visual_rev", 0))) + ":" + to_str(int(_editor_get("project_selection_rev"))) + ":" +
+      project.root(model) + "\n" + _buffer_source_path(ed.current_buffer(_editor_get("st")))
+   if key != _tree_draw_key {
+      if _tree_draw_group.len > 0 {
+         if _render_thread_handle { _editor_render_wait() }
+         ui_batch.release_frame(_tree_draw_group)
+      }
+      def outer = ui_batch.begin_retained_group()
+      _draw_project_tree_uncached(x, y, w, h)
+      _tree_draw_group = ui_batch.end_retained_group(outer)
+      _tree_draw_key = key
+   }
+   ui_batch.queue_retained_group(_tree_draw_group)
+   0
+}
+
+fn _draw_outline(f64 x, f64 y, f64 w, f64 h) int {
+   if !RAIL_CACHE || !ui_batch.packet_recording() { return _draw_outline_uncached(x, y, w, h) }
+   def syms = _outline_symbols()
+   def scroll = _outline_clamp(int(_editor_get("st").get("outline_scroll", 0)), syms.len, _outline_visible(h))
+   _editor_get("st")["outline_scroll"] = scroll
+   def key = _rail_geometry_key(x, y, w, h, scroll) + ":" +
+      to_str(int(_editor_get("outline_cache_rev"))) + ":" + to_str(int(_editor_get("st").get("cursor_line", 0))) + ":" +
+      to_str(_editor_get("outline_cache_name"))
+   if key != _outline_draw_key {
+      if _outline_draw_group.len > 0 {
+         if _render_thread_handle { _editor_render_wait() }
+         ui_batch.release_frame(_outline_draw_group)
+      }
+      def outer = ui_batch.begin_retained_group()
+      _draw_outline_uncached(x, y, w, h)
+      _outline_draw_group = ui_batch.end_retained_group(outer)
+      _outline_draw_key = key
+   }
+   ui_batch.queue_retained_group(_outline_draw_group)
    0
 }
 
@@ -8586,6 +9282,9 @@ fn _fold_hidden_start(int line) int {
 }
 
 fn _fold_visible_indices(list lines) list {
+   if int(_editor_get("fold_view_cache_rev")) == int(_editor_get("content_rev")) && int(_editor_get("fold_view_cache_len")) == lines.len {
+      return _editor_get("fold_view_cache")
+   }
    mut out = []
    mut int i = 0
    while i < lines.len {
@@ -8593,26 +9292,28 @@ fn _fold_visible_indices(list lines) list {
       def int end = _fold_collapsed_end(i)
       i = end > i ? end + 1 : i + 1
    }
+   _editor_values["fold_view_cache"] = borrow(out)
+   _editor_values["fold_view_cache_rev"] = int(_editor_get("content_rev"))
+   _editor_values["fold_view_cache_len"] = lines.len
    out
 }
 
 fn _fold_visible_index(list view, int doc_line) int {
-   mut int i = 0
-   while i < view.len {
-      if int(view.get(i, -1)) == doc_line { return i }
-      if int(view.get(i, -1)) > doc_line { return -1 }
-      i += 1
-   }
-   -1
+   def at = _fold_first_visible_at_or_after(view, doc_line)
+   at < view.len && int(view.get(at, -1)) == doc_line ? at : -1
 }
 
 fn _fold_first_visible_at_or_after(list view, int doc_line) int {
-   mut int i = 0
-   while i < view.len {
-      if int(view.get(i, 0)) >= doc_line { return i }
-      i += 1
+   ;; Visible document rows are strictly increasing. A lower-bound lookup
+   ;; avoids scanning thousands of rows for the caret and every search hit.
+   mut int lo = 0
+   mut int hi = view.len
+   while lo < hi {
+      def int mid = lo + (hi - lo) / 2
+      if int(view.get(mid, 0)) < doc_line { lo = mid + 1 }
+      else { hi = mid }
    }
-   view.len
+   lo
 }
 
 fn _fold_range_at(int line) dict {
@@ -8628,6 +9329,7 @@ fn _fold_range_at(int line) dict {
 }
 
 fn _fold_apply(int start, bool collapse) int {
+   _editor_values["fold_view_cache_rev"] = -1
    def key = to_str(start)
    if collapse {
       _editor_get("fold_collapsed")[key] = true
@@ -8662,6 +9364,7 @@ fn _fold_close_at_cursor() int {
 }
 
 fn _fold_open_all() int {
+   _editor_values["fold_view_cache_rev"] = -1
    _editor_values["fold_collapsed"] = dict(0)
    _editor_values["visible_runs_cache_key"] = ""
    _request_full_redraw(2)
@@ -8968,23 +9671,21 @@ fn _draw_editor(dict lay, bool caret) int {
    def draw_limit = _line_limit(lay)
    def big_file = _buffer_is_big(lines)
    def selection_ranges = _selection_ranges_active()
+   def bool folded_view = view.len != lines.len
    def cursor_row = int(_editor_get("st").get("cursor_line", 0))
    def int cursor_screen = _fold_visible_index(view, cursor_row) - start_vis
    if cursor_screen >= 0 && cursor_screen < rows {
       def cy0 = _editor_row_y(y, cursor_screen)
       _fill_rect(x + 1.0, cy0, w - 2.0, ed.LINE_H, gfx.color_alpha(C_ACCENT, 0.10))
    }
-   if show_guides || selection_ranges.len > 0 || view.len != lines.len {
+   if show_guides || selection_ranges.len > 0 || folded_view {
       mut i = 0
       while i < rows && start_vis + i < view.len {
          def li = int(view.get(start_vis + i, -1))
          if li < 0 { break }
          def yy = _editor_row_y(y, i)
-         def baseline_y = _editor_row_baseline_y(yy)
-         def text_y = _row_text_y_from_baseline(int(_editor_get("font_body")), baseline_y, ed.LINE_H)
-         def num_y = _row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, ed.LINE_H)
          def line = to_str(lines.get(li, ""))
-         def draw_line = _draw_line_text(line, draw_limit)
+         def draw_line = (show_guides || folded_view) ? _draw_line_text(line, draw_limit) : ""
          if show_guides {
             mut g = 0
             while g < draw_line.len && load8(draw_line, g) == 32 {
@@ -8997,15 +9698,20 @@ fn _draw_editor(dict lay, bool caret) int {
             _draw_selection_for_line(line, li, text_x, yy, selection_ranges.get(si, []))
             si += 1
          }
-         if show_numbers {
-            line_runs = line_runs.append(to_str(li + 1))
-            line_runs = line_runs.append(x + 16.0)
-            line_runs = line_runs.append(num_y)
+         if folded_view {
+            def baseline_y = _editor_row_baseline_y(yy)
+            if show_numbers {
+               line_runs = line_runs.append(to_str(li + 1))
+               line_runs = line_runs.append(x + 16.0)
+               line_runs = line_runs.append(_row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, ed.LINE_H))
+            }
+            text_runs = _append_highlight_runs(text_runs, filename, draw_line, li, text_x,
+               _row_text_y_from_baseline(int(_editor_get("font_body")), baseline_y, ed.LINE_H), _highlight_on(draw_line))
          }
-         text_runs = _append_highlight_runs(text_runs, filename, draw_line, li, text_x, text_y, _highlight_on(draw_line))
          i += 1
       }
-   } else {
+   }
+   if !folded_view {
       _prepare_visible_runs(lines, filename, scroll, rows, text_x, y, x + 16.0, draw_limit, show_numbers, big_file)
       line_runs = _editor_get("visible_line_runs_cache")
       text_runs = _editor_get("visible_text_runs_cache")
@@ -9017,7 +9723,12 @@ fn _draw_editor(dict lay, bool caret) int {
    _queue_fold_markers(lay, view, start_vis, rows)
    _flush_rects()
    if line_runs.len > 0 { ui_batch.queue_text_runs_flat(int(_editor_get("font_small")), line_runs, C_MUTED) }
-   if text_runs.len > 0 { _draw_editor_body_runs(int(_editor_get("font_body")), text_runs) }
+   if text_runs.len > 0 {
+      if folded_view { _draw_editor_body_runs(int(_editor_get("font_body")), text_runs) }
+      elif _editor_get("visible_color_runs_cache").len > 0 {
+         ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_body")), _editor_get("visible_color_runs_cache"))
+      }
+   }
    _draw_inlay_tooltip(lay)
    if lens_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), lens_runs) }
    if blame_runs.len > 0 { ui_batch.queue_text_runs_flat_colors(int(_editor_get("font_small")), blame_runs) }
@@ -9212,9 +9923,11 @@ fn _draw_palette(f64 sw, f64 sh) int {
    _gui_overlay_window("ed_palette", x, y, w, h)
    def q = pal.query(ps)
    def searching = pal.items_mode(ps) == "find-buffers"
+   def files_mode = pal.items_mode(ps) == "files"
+   def line_mode = pal.items_mode(ps) == "goto-line"
    def pos_label = matches.len > 0 ? to_str(min(matches.len, sel_idx + 1)) + "/" + to_str(matches.len) : "0/0"
    gui.layout_row([w - 110.0, 70.0], 8.0)
-   gui.text_colored("> " + (q.len > 0 ? q : (searching ? "search open buffers" : "type a command")), q.len > 0 ? "text" : "text_dim")
+   gui.text_colored("> " + (q.len > 0 ? q : (searching ? "search open buffers" : files_mode ? "find project file" : line_mode ? "go to line number" : "type a command")), q.len > 0 ? "text" : "text_dim")
    gui.text_colored(pos_label, "text_dim")
    gui.separator()
    mut int chosen = -1
@@ -9229,14 +9942,14 @@ fn _draw_palette(f64 sw, f64 sh) int {
       _probe_note_rect("pal_" + to_str(i))
       i += 1
    }
-   if matches.len == 0 && (!searching || q.len > 0) { gui.text_colored(searching ? "No matches" : "No commands", "warn") }
+   if matches.len == 0 && q.len > 0 { gui.text_colored(searching || files_mode || line_mode ? "No matches" : "No commands", "warn") }
    if matches.len > 0 {
       def sel = matches.get(min(max(sel_idx, 0), matches.len - 1), [])
       gui.separator()
       gui.layout_row([w - 230.0, 190.0], 8.0)
-      def detail = searching ? to_str(sel.get(3, "")) : to_str(sel.get(1, "")) + "  " + to_str(sel.get(4, "")) + "   " + to_str(sel.get(3, ""))
+      def detail = searching || files_mode ? to_str(sel.get(3, "")) : to_str(sel.get(1, "")) + "  " + to_str(sel.get(4, "")) + "   " + to_str(sel.get(3, ""))
       gui.text_colored(widgets.preview(detail, int((w - 230.0) / 9.0)), "accent")
-      gui.text_colored(searching ? "Enter jump  Tab next" : "Enter run  Tab next", "text_dim")
+      gui.text_colored(searching || files_mode ? "Enter open  Tab next" : "Enter run  Tab next", "text_dim")
    }
    gui.end_window()
    if chosen >= 0 {
@@ -9605,7 +10318,9 @@ fn _draw_rename_prompt(f64 sw, f64 sh) int {
    def h = float(fit.get(3, h0))
    _fill_rect(x, y, w, h, gfx.color_alpha(C_RAIL, 0.98))
    _stroke_rect(x, y, w, h, C_ACCENT, 2.0)
-   _text(int(_editor_get("font_small")), (to_str(prompt.rename_entry(_editor_get("rename_state")).get("action", "")) == "symbol" ? "rename symbol " + to_str(prompt.rename_entry(_editor_get("rename_state")).get("name", "")) : "rename " + prompt.rename_rel(_editor_get("rename_state"))), x + 16.0, y + 14.0, C_MUTED)
+   def action = to_str(prompt.rename_entry(_editor_get("rename_state")).get("action", ""))
+   def label = action == "save-as" ? "Save As (project-relative or absolute path)" : (action == "symbol" ? "rename symbol " + to_str(prompt.rename_entry(_editor_get("rename_state")).get("name", "")) : "rename " + prompt.rename_rel(_editor_get("rename_state")))
+   _text(int(_editor_get("font_small")), label, x + 16.0, y + 14.0, C_MUTED)
    _fill_rect(x + 14.0, y + 42.0, w - 28.0, 30.0, C_PANE)
    _stroke_rect(x + 14.0, y + 42.0, w - 28.0, 30.0, C_LINE, 1.0)
    def text = prompt.rename_text(_editor_get("rename_state"))
@@ -9727,6 +10442,15 @@ fn _preview_modeline(str text, f64 px) str {
    _preview_utf8(text, int(max(4.0, px / float(max(1.0, float(_editor_get("FONT_MODELINE_CLIP_ADV")))))))
 }
 
+fn _fit_modeline_fast(str text, f64 width) str {
+   ;; Modeline uses a monospace font. A length/advance bound avoids repeated
+   ;; graphics font measurement and binary-search truncation on each frame.
+   if width <= 0.0 { return "" }
+   def f64 adv = float(max(1.0, float(_editor_get("FONT_MODELINE_CLIP_ADV"))))
+   def int cells = int(max(0.0, width / adv - 0.5))
+   _preview_utf8(text, cells)
+}
+
 fn _draw_status(dict lay) int {
    def pad = float(lay.get("chrome_pad", 8.0))
    def y = float(lay.get("status_y", 0.0))
@@ -9789,9 +10513,15 @@ fn _draw_status(dict lay) int {
    def text_y = _text_center_y_for(int(_editor_get("font_modeline")), y, h)
    _fill_rect(0.0, y, 4.0, h, mode == "MOD" ? C_WARN : (mode == "RO" ? C_CYAN : C_ACCENT))
    mut runs = []
-   runs = _append_text_run(runs, _fit_chrome_text(int(_editor_get("font_modeline")), left, left_w - 20.0), left_text_x, text_y, mode == "MOD" ? U_WARN : (mode == "RO" ? U_CYAN : U_ACCENT))
-   runs = _append_text_run(runs, _fit_chrome_text(int(_editor_get("font_modeline")), mid, mid_w), mid_x, text_y, chord.pending(_editor_get("chord_state")) ? U_ACCENT : (dirty > 0 ? U_ACCENT_2 : U_DIM))
-   runs = _append_right_run(runs, int(_editor_get("font_modeline")), _fit_chrome_text(int(_editor_get("font_modeline")), right, right_w), right_x, text_y, live_status != "ready" ? U_ACCENT : U_MUTED)
+   runs = _append_text_run(runs, _fit_modeline_fast(left, left_w - 20.0), left_text_x, text_y, mode == "MOD" ? U_WARN : (mode == "RO" ? U_CYAN : U_ACCENT))
+   runs = _append_text_run(runs, _fit_modeline_fast(mid, mid_w), mid_x, text_y, chord.pending(_editor_get("chord_state")) ? U_ACCENT : (dirty > 0 ? U_ACCENT_2 : U_DIM))
+   def right_text = _fit_modeline_fast(right, right_w)
+   runs = _append_text_run(runs, right_text, right_x - float(str.utf8_len(right_text)) * clip_adv, text_y, live_status != "ready" ? U_ACCENT : U_MUTED)
+   if str.startswith(right_text, fps) {
+      def width = float(str.utf8_len(right_text)) * clip_adv
+      def fps_w = float(str.utf8_len(fps)) * clip_adv
+      _editor_values["perf_hotspot"] = [right_x - width - 4.0, y, fps_w + 8.0, h]
+   } else { _editor_values["perf_hotspot"] = [] }
    _flush_rects()
    def icon_y = _center_y(y, h, 14.0)
    _draw_icon(left_icon, left_x, icon_y, 14.0, mode == "MOD" ? C_WARN : (mode == "RO" ? C_CYAN : C_ACCENT))
@@ -9824,9 +10554,10 @@ fn _initial_buffers() list {
    if probe_flags.get("BENCH", false) || probe_flags.get("SCROLLBAR", false) { return [ed.buffer(probe_flags.get("BENCH", false) ? "bench.ny" : "scrollbar.ny", "", _bench_text())] }
    if probe_flags.get("ZOOM", false) { return [ed.buffer("zoom-test.ny", "", "use core\n")] }
    if probe_flags.get("GOTO", false) { return [ed.buffer("goto-test.ny", "", "use core\nfn local_target() int { return 1 }\nfn main() int {\n   local_target()\n   project_target()\n}\n")] }
-   if probe_flags.get("MULTICURSOR", false) { return [ed.buffer("multi-cursor.ny", "", "aaa\nbbb\nccc")] }
+   if probe_flags.get("MULTICURSOR", false) || probe_flags.get("COLUMN", false) { return [ed.buffer("multi-cursor.ny", "", "aaa\nbbb\nccc")] }
    if probe_flags.get("BUFFER_SEARCH", false) { return [ed.buffer("first.ny", "", "alpha"), ed.buffer("second.ny", "", "warmup\nα ALPHA alpha")] }
-   if probe_flags.get("FIND", false) || probe_flags.get("PALETTE", false) || probe_flags.get("POPUPS", false) || probe_flags.get("WHICH_KEY", false) { return [ed.buffer("ui-probe.ny", "", PROBE_TEXT)] }
+   if probe_flags.get("FIND", false) || probe_flags.get("PALETTE", false) || probe_flags.get("POPUPS", false) || probe_flags.get("WHICH_KEY", false) || probe_flags.get("GOTO_LINE", false) { return [ed.buffer("ui-probe.ny", "", PROBE_TEXT)] }
+   if probe_flags.get("UNIFIED_KEYS", false) { return [ed.buffer("unified-keys.ny", "", "alpha\nbravo\ncharlie")] }
    if probe_flags.get("ESCAPE", false) { return [ed.buffer("escape-test.ny", "", "use core\n")] }
    if probe_flags.get("NAV", false) || probe_flags.get("TAB", false) { return [ed.buffer("nav-a.ny", "", "alpha"), ed.buffer("nav-b.ny", "", "beta")] }
    if probe_flags.get("SELECT", false) { return [ed.buffer("select-all.ny", "", "one\ntwo\nthree")] }
@@ -9864,7 +10595,7 @@ _editor_get("st")["rail_split"] = 0.0
 _editor_get("st")["term_h"] = 220.0
 _load_ui_cache()
 if bool(_editor_get("st").get("show_project", true)) && bool(_editor_get("st").get("show_hierarchy", true)) { _ensure_project_tree() }
-if probe_flags.get("BENCH", false) && common.env_truthy("NY_UI_HEADLESS") {
+if MOCK_BENCH_FAST {
    _editor_get("st")["show_hierarchy"] = false
    _editor_get("st")["show_project"] = false
    _editor_get("st")["show_outline"] = false
@@ -9882,6 +10613,25 @@ if probe_flags.get("NAV", false) {
 }
 
 _lsp_sync_current(true)
+
+if probe_flags.get("PERF", false) {
+   _editor_get("st")["show_status"] = true
+   _editor_values["perf_visible"] = false
+   _perf_toggle()
+   assert(bool(_editor_get("perf_visible")), "monitor toggles on")
+   mut int pi = 0
+   while pi < 120 {
+      _perf_add_pacing_sample(pi < 108 ? 16.0 : 50.0)
+      pi += 1
+   }
+   _perf_analyze_pacing()
+   assert(_editor_get("perf_samples").len == PERF_HISTORY_LIMIT, "bounded pacing history")
+   assert(int(_editor_get("perf_hitches")) == 12 && float(_editor_get("perf_p95_ms")) >= 50.0, "p95/hitch tracking")
+   _perf_add_pacing_sample(8.0)
+   assert(_editor_get("perf_samples").len == PERF_HISTORY_LIMIT, "bounded ring replacement")
+   _perf_reset()
+   print("EDITOR-PERF-OK")
+}
 
 if probe_flags.get("GOTO", false) {
    def root = common.env_trim("NY_EDITOR_PROBE_GOTO_ROOT")
@@ -9976,6 +10726,71 @@ if probe_flags.get("BUFFER_SEARCH", false) {
    window.set_should_close(_editor_get("win"), true)
 }
 
+if probe_flags.get("QUICK_OPEN", false) {
+   _run_command("open-file")
+   assert(pal.is_open(_editor_get("palette_state")) && pal.items_mode(_editor_get("palette_state")) == "files", "quick open shows project files")
+   def target = "editor.ny"
+   mut k = 0
+   while k < target.len {
+      _handle_palette_char({"char": load8(target, k), "mods": 0})
+      k += 1
+   }
+   def matches = _palette_matches()
+   mut found = false
+   mut i = 0
+   while i < matches.len {
+      if to_str(matches.get(i).get(3, "")) == "etc/labs/editor.ny" {
+         _editor_values["palette_state"] = pal.set_index(_editor_get("palette_state"), i)
+         found = true
+         break
+      }
+      i += 1
+   }
+   assert(found, "quick open finds nested editor source")
+   _palette_choose()
+   assert(!pal.is_open(_editor_get("palette_state")) && str.str_contains(_current_path(), "etc/labs/editor.ny"), "quick open selects file and closes picker")
+   print("EDITOR-QUICK-OPEN-OK")
+   window.set_should_close(_editor_get("win"), true)
+}
+
+if probe_flags.get("COLUMN", false) {
+   _editor_values["st"] = ed.state([ed.buffer("column.ny", "", "abc\nabc\nabc")])
+   _column_update(0, 1, 2, 2)
+   assert(_selection_ranges_active().len == 3 && _selected_text_all() == "b\nb\nb", "column selection selects independent character ranges")
+   _edit_insert("Z")
+   assert(_current_text() == "aZc\naZc\naZc", "column typing replaces each row")
+   _undo()
+   assert(_current_text() == "abc\nabc\nabc", "column edit undoes as one operation")
+   _column_update(0, 1, 2, 1)
+   _edit_insert("!")
+   assert(_current_text() == "a!bc\na!bc\na!bc", "zero-width column adds aligned cursors")
+   _editor_values["st"] = ed.state([ed.buffer("indent.ny", "", "one\ntwo")])
+   _editor_get("st")["cursor_line"] = 1
+   _direct_key_fallback({"key": key.KEY_TAB, "mods": 0})
+   assert(_current_text() == "one\n   two", "Tab indents at cursor")
+   _direct_key_fallback({"key": key.KEY_TAB, "mods": key.MOD_SHIFT})
+   assert(_current_text() == "one\ntwo", "Shift-Tab outdents line")
+   _editor_values["fold_ranges"] = [{"start": 0, "end": 1}]
+   _fold_apply(0, true)
+   assert(_fold_visible_indices(ed.current_lines(_editor_get("st"))).len == 1, "collapsed fold updates the cached visible rows")
+   _fold_open_all()
+   assert(_fold_visible_indices(ed.current_lines(_editor_get("st"))).len == 2, "opening folds invalidates the visible row cache")
+   print("EDITOR-COLUMN-OK")
+   window.set_should_close(_editor_get("win"), true)
+}
+
+if probe_flags.get("GOTO_LINE", false) {
+   _run_command("goto-line")
+   assert(pal.is_open(_editor_get("palette_state")) && pal.items_mode(_editor_get("palette_state")) == "goto-line", "go to line opens")
+   _handle_palette_char({"char": 49, "mods": 0})
+   _handle_palette_char({"char": 50, "mods": 0})
+   assert(_palette_matches().len == 1, "go to line accepts number")
+   _palette_choose()
+   assert(!pal.is_open(_editor_get("palette_state")) && int(_editor_get("st").get("cursor_line", -1)) == 11, "go to line navigates to requested row")
+   print("EDITOR-GOTO-LINE-OK")
+   window.set_should_close(_editor_get("win"), true)
+}
+
 if probe_flags.get("CONTEXT", false) {
    _open_context(9999.0, 9999.0, _editor_context_entry(), "editor")
    assert(prompt.context_is_open(_editor_get("context_state")), "editor context opens")
@@ -10003,10 +10818,56 @@ if probe_flags.get("WHICH_KEY", false) {
    window.set_should_close(_editor_get("win"), true)
 }
 
+if probe_flags.get("UNIFIED_KEYS", false) {
+   assert(cmd.keymap() == "unified" && cmd.id_for_chord("C-c") == "copy" &&
+      cmd.id_for_chord("C-x") == "cut" && cmd.id_for_chord("C-y") == "redo", "unified modern keys")
+   _editor_get("st")["cursor_line"] = 0
+   _editor_get("st")["cursor_col"] = 0
+   _handle_key({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL | key.MOD_SHIFT})
+   assert(bool(_editor_get("st").get("mark_active", false)) &&
+      !chord.pending(_editor_get("chord_state")), "Ctrl+Shift+Space sets region mark, not leader")
+   _handle_key({"key": key.KEY_DOWN, "mods": 0})
+   assert(_selection_any_valid() && int(_editor_get("st").get("cursor_line", -1)) == 1,
+      "movement extends the active mark into a region")
+   _handle_key({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL})
+   _handle_key({"key": key.KEY_E, "mods": 0})
+   _handle_key({"key": key.KEY_X, "mods": 0})
+   assert(int(_editor_get("st").get("cursor_line", -1)) == 0 &&
+      int(_editor_get("st").get("mark_line", -1)) == 1 &&
+      _selection_any_valid(), "leader exchange swaps point and mark")
+   _handle_key({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL})
+   _handle_key({"key": key.KEY_E, "mods": 0})
+   _handle_key({"key": key.KEY_Q, "mods": 0})
+   assert(!_selection_any_valid() && !bool(_editor_get("st").get("mark_active", false)),
+      "leader cancel clears the transient region")
+   _editor_get("st")["cursor_line"] = 0
+   _editor_get("st")["cursor_col"] = 0
+   _handle_key({"key": key.KEY_F, "mods": key.MOD_ALT})
+   assert(int(_editor_get("st").get("cursor_line", -1)) == 0 &&
+      int(_editor_get("st").get("cursor_col", -1)) == 5, "Alt+F moves by whole word, not four characters")
+   _handle_key({"key": key.KEY_F, "mods": key.MOD_ALT})
+   assert(int(_editor_get("st").get("cursor_line", -1)) == 1 &&
+      int(_editor_get("st").get("cursor_col", -1)) == 5, "word movement crosses newline")
+   _handle_key({"key": key.KEY_B, "mods": key.MOD_ALT})
+   assert(int(_editor_get("st").get("cursor_line", -1)) == 1 &&
+      int(_editor_get("st").get("cursor_col", -1)) == 0, "Alt+B moves to word start")
+   _editor_values["st"] = ed.state([ed.buffer("kill-word.ny", "", "alpha beta")])
+   _editor_get("st")["cursor_col"] = 0
+   _run_command("kill-next-word")
+   assert(_current_text() == " beta", "Alt+D cuts next word using selection/clipboard pipeline")
+   _editor_get("st")["cursor_col"] = 5
+   _run_command("kill-prev-word")
+   assert(_current_text() == " ", "Alt+Backspace cuts previous word")
+   assert(cmd.id_for_chord("C-SPC x b") == "switch-buffer" && cmd.id_for_chord("C-SPC h k") == "describe-key",
+      "buffer and help commands available without mode")
+   print("EDITOR-UNIFIED-KEYS-OK")
+   window.set_should_close(_editor_get("win"), true)
+}
+
 if probe_flags.get("SELECT", false) {
    _editor_get("st")["cursor_line"] = 1
    _editor_get("st")["cursor_col"] = 1
-   _direct_key_fallback({"key": key.KEY_A, "mods": key.MOD_CONTROL})
+   _handle_key({"key": key.KEY_A, "mods": key.MOD_CONTROL})
    assert(_selection_any_valid() && _selected_text_all() == "one\ntwo\nthree", "ctrl-a selects whole buffer")
    _handle_escape_key({"key": key.KEY_ESCAPE, "mods": 0})
    assert(!_selection_any_valid() && !bool(_editor_get("st").get("quit_prompt", false)), "escape clears select all")
@@ -10197,7 +11058,6 @@ if probe_flags.get("IMAGE", false) {
 
 if probe_flags.get("TERMINAL", false) && common.env_truthy("NY_UI_HEADLESS") {
    assert(termpane.is_open(_editor_get("term_state")), "terminal pane open")
-   window.set_should_close(_editor_get("win"), true)
 }
 
 if gfx.get_active_backend_name() != "mock" {
@@ -10235,7 +11095,8 @@ if common.env_truthy("NY_EDITOR_RENDER_THREAD_REQUIRED") {
 }
 ui_batch.set_packet_recording(true)
 while !gfx.window_should_close(_editor_get("win")) {
-   def t_frame0 = FRAME_TRACE ? ticks() : 0
+   def bool profile_timing = FRAME_TRACE || PERF_ADVISOR || PERF_LOG || bool(_editor_get("perf_visible"))
+   def t_frame0 = profile_timing ? ticks() : 0
    def dt = gfx.get_delta_time()
    _editor_values["chord_state"] = chord.tick(_editor_get("chord_state"), dt)
    _editor_values["ui_state"] = interact.tick(_editor_get("ui_state"), dt)
@@ -10272,7 +11133,7 @@ while !gfx.window_should_close(_editor_get("win")) {
          " outline=" + to_str(bool(_editor_get("st").get("show_outline", true))) +
          " terminal=" + to_str(termpane.is_open(_editor_get("term_state"))))
    }
-   def t_update = FRAME_TRACE ? ticks() : 0
+   def t_update = profile_timing ? ticks() : 0
    if probe_flags.get("TERMINAL_DUMP", false) && int(_editor_get("frame_count")) == 0 {
       assert(termpane.visible_cell_count(_editor_get("term_state")) > 0, "terminal visual text survived layout")
       print("[terminal:dump]\n" + termpane.debug_text(_editor_get("term_state"), 3, 100))
@@ -10281,6 +11142,12 @@ while !gfx.window_should_close(_editor_get("win")) {
       window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_RIGHT, "mods": 0})
       window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_DOWN, "mods": 0})
       window.push_event(_editor_get("win"), window.EVENT_MOUSE_SCROLL, {"dy": -2.0, "x": float(lay.get("edit_x", 0.0)) + 40.0, "y": float(lay.get("edit_y", 0.0)) + 40.0})
+   }
+   if probe_flags.get("PERF", false) && int(_editor_get("frame_count")) == 1 {
+      def hot = _editor_get("perf_hotspot")
+      assert(is_list(hot) && hot.len >= 4, "FPS status hotspot exists")
+      window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_PRESSED,
+         {"button": 0, "x": float(hot.get(0)) + 5.0, "y": float(hot.get(1)) + 5.0})
    }
    if probe_flags.get("CONTEXT", false) && int(_editor_get("frame_count")) == 0 {
       def f64 click_x = float(lay.get("edit_x", 0.0)) + float(max(8.0, float(lay.get("edit_w", 0.0)) * 0.5))
@@ -10322,11 +11189,9 @@ while !gfx.window_should_close(_editor_get("win")) {
       window.push_event(_editor_get("win"), window.EVENT_KEY_CHAR, {"char": 114, "mods": 0})
       window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_R, "mods": 0})
       window.push_event(_editor_get("win"), window.EVENT_KEY_CHAR, {"char": 114, "mods": 0})
+      ;; Ctrl+C is copy, not a second run prefix. It must not swallow the
+      ;; following characters or perform the run action again.
       window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_C, "mods": key.MOD_CONTROL})
-      window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_R, "mods": 0})
-      window.push_event(_editor_get("win"), window.EVENT_KEY_CHAR, {"char": 114, "mods": 0})
-      window.push_event(_editor_get("win"), window.EVENT_KEY_PRESSED, {"key": key.KEY_R, "mods": 0})
-      window.push_event(_editor_get("win"), window.EVENT_KEY_CHAR, {"char": 114, "mods": 0})
    }
    if probe_flags.get("SCROLLBAR", false) && int(_editor_get("frame_count")) == 0 {
       def sx = float(lay.get("edit_x", 0.0)) + float(lay.get("edit_w", 0.0)) - 8.0
@@ -10335,9 +11200,37 @@ while !gfx.window_should_close(_editor_get("win")) {
       window.push_event(_editor_get("win"), window.EVENT_MOUSE_POS_CHANGED, {"x": sx, "y": sy1})
       window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_RELEASED, {"button": 0, "x": sx, "y": sy1})
    }
+   if probe_flags.get("TERMINAL", false) && int(_editor_get("frame_count")) == 0 {
+      def ts = _editor_get("term_state")
+      def px = float(ts.get("x", 0.0)) + 20.0
+      def py = float(ts.get("y", 0.0)) + 20.0
+      window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": px, "y": py})
+      window.push_event(_editor_get("win"), window.EVENT_MOUSE_POS_CHANGED, {"x": float(ts.get("x", 0.0)) + float(ts.get("w", 0.0)) + 80.0, "y": py + float(ts.get("h", 0.0)) + 80.0})
+   }
+   if probe_flags.get("TERMINAL", false) && int(_editor_get("frame_count")) == 1 {
+      assert(termpane.pointer_dragging(_editor_get("term_state")), "terminal pointer drag survives motion outside pane")
+      def ts = _editor_get("term_state")
+      window.push_event(_editor_get("win"), window.EVENT_MOUSE_BUTTON_RELEASED, {
+         "button": 0,
+         "x": float(ts.get("x", 0.0)) + float(ts.get("w", 0.0)) + 80.0,
+         "y": float(ts.get("y", 0.0)) + float(ts.get("h", 0.0)) + 80.0
+      })
+   }
    _process_events(lay)
+   if probe_flags.get("TERMINAL", false) && int(_editor_get("frame_count")) == 0 {
+      assert(termpane.pointer_dragging(_editor_get("term_state")), "terminal drag remains active after outside motion")
+   }
+   if probe_flags.get("TERMINAL", false) && int(_editor_get("frame_count")) == 1 {
+      assert(!termpane.pointer_dragging(_editor_get("term_state")), "terminal drag releases outside pane")
+      print("EDITOR-TERMINAL-DRAG-OK")
+      window.set_should_close(_editor_get("win"), true)
+   }
+   if probe_flags.get("PERF", false) && int(_editor_get("frame_count")) == 1 {
+      assert(!bool(_editor_get("perf_visible")), "status FPS click toggles monitor")
+      print("EDITOR-PERF-CLICK-OK")
+   }
    _sync_mark_region()
-   def t_events = FRAME_TRACE ? ticks() : 0
+   def t_events = profile_timing ? ticks() : 0
    _editor_omni_dump(lay, sw, sh)
    if probe_flags.get("INPUT", false) && !probe_flags.get("TERMINAL", false) && int(_editor_get("frame_count")) == 0 {
       if INPUT_TRACE {
@@ -10387,7 +11280,7 @@ while !gfx.window_should_close(_editor_get("win")) {
    }
    if probe_flags.get("POPUPS", false) { _probe_popups_step(int(_editor_get("frame_count"))) }
    if probe_flags.get("CHORD", false) && int(_editor_get("frame_count")) == 0 {
-      assert(_current_text() == "", "command chord chars do not insert")
+      assert(_current_text() == "" && !chord.pending(_editor_get("chord_state")), "leader run does not insert characters and Ctrl+C is not a prefix")
       window.set_should_close(_editor_get("win"), true)
    }
    if probe_flags.get("SCROLLBAR", false) && int(_editor_get("frame_count")) == 0 {
@@ -10424,22 +11317,23 @@ while !gfx.window_should_close(_editor_get("win")) {
       continue
    }
    ui_batch.queue_begin_frame(C_BG)
-   def t_begin = FRAME_TRACE ? ticks() : 0
+   def t_begin = profile_timing ? ticks() : 0
    _editor_values["begin_fail_count"] = 0
    ui_batch.queue_ortho(0.0, sw, 0.0, sh)
    def caret = int(gfx.get_time() / CARET_BLINK_SEC) % 2 == 0
    if bool(_editor_get("st").get("show_titlebar", true)) { _draw_top(lay, fps) }
-   def t_top = FRAME_TRACE ? ticks() : 0
+   def t_top = profile_timing ? ticks() : 0
    if bool(_editor_get("st").get("show_hierarchy", true)) { _draw_rail(lay) }
-   def t_rail = FRAME_TRACE ? ticks() : 0
+   def t_rail = profile_timing ? ticks() : 0
    _draw_editor(lay, caret)
    _draw_debug_gutter(lay)
    _draw_diagnostics(lay)
-   def t_editor = FRAME_TRACE ? ticks() : 0
+   def t_editor = profile_timing ? ticks() : 0
    _draw_terminal(lay)
-   def t_terminal = FRAME_TRACE ? ticks() : 0
+   def t_terminal = profile_timing ? ticks() : 0
    if bool(_editor_get("st").get("show_status", true)) { _draw_status(lay) }
-   def t_status = FRAME_TRACE ? ticks() : 0
+   _draw_perf_overlay(lay, sw, sh)
+   def t_status = profile_timing ? ticks() : 0
    if _editor_get("st").get("quit_prompt", false) {
       def f64 pw = 240.0
       def f64 ph = 72.0
@@ -10455,12 +11349,12 @@ while !gfx.window_should_close(_editor_get("win")) {
    _draw_debug_panel(lay, sw, sh)
    _draw_which_key(sw, sh)
    _draw_gui_overlays(lay, sw, sh)
-   def t_draw = FRAME_TRACE ? ticks() : 0
+   def t_draw = profile_timing ? ticks() : 0
    _trace_draw(int(_editor_get("frame_count")), t_begin, t_top, t_rail, t_editor, t_terminal, t_status, t_draw)
    _flush_rects()
-   def t_flush = FRAME_TRACE ? ticks() : 0
+   def t_flush = profile_timing ? ticks() : 0
    if ui_dump.auto_dump_enabled() && !bool(_editor_get("auto_dump_done")) && int(_editor_get("frame_count")) + 1 >= auto_dump_delay { ui_batch.queue_frame_capture() }
-   if FRAME_HASH && int(_editor_get("frame_count")) + 1 >= FRAME_HASH_FRAME { ui_batch.queue_frame_capture() }
+   if FRAME_HASH && (!bool(_editor_get("frame_hash_done")) || common.env_truthy("NY_EDITOR_FRAME_HASH_EVERY")) && int(_editor_get("frame_count")) + 1 >= FRAME_HASH_FRAME { ui_batch.queue_frame_capture() }
    if probe_flags.get("INLAY_LIVE", false) { ui_batch.queue_frame_capture() }
    ui_batch.queue_end_frame()
    def render_packet = ui_batch.take_frame()
@@ -10472,7 +11366,7 @@ while !gfx.window_should_close(_editor_get("win")) {
    } else { _editor_values["begin_fail_count"] = 0 }
    if probe_flags.get("INLAY_LIVE", false) { _inlay_live_probe(lay) }
    if probe_flags.get("GIT_INLINE", false) { _git_inline_probe(lay) }
-   def t_end = FRAME_TRACE ? ticks() : 0
+   def t_end = profile_timing ? ticks() : 0
    if FRAME_HASH && !bool(_editor_get("frame_hash_done")) && int(_editor_get("frame_count")) >= FRAME_HASH_FRAME {
       def hash_line = ui_dump.framebuffer_hash_line()
       if hash_line.len > 0 {
@@ -10491,10 +11385,16 @@ while !gfx.window_should_close(_editor_get("win")) {
    }
    _editor_values["reuse_state"] = ui_reuse.note_full_draw(_editor_get("reuse_state"), reuse_opts)
    if int(_editor_get("force_full_redraw")) > 0 { _editor_values["force_full_redraw"] = int(_editor_get("force_full_redraw")) - (1) }
+   if bool(_editor_get("perf_visible")) || PERF_LOG {
+      _perf_record(t_frame0, t_update, t_events, t_begin, t_top, t_rail,
+         t_editor, t_terminal, t_status, t_draw, t_flush, t_end)
+   }
+   if PERF_ADVISOR { _perf_advisor_frame(int(_editor_get("frame_count")), t_frame0, t_update, t_events, t_begin, t_draw, t_flush, t_end) }
    _trace_frame(int(_editor_get("frame_count")), t_frame0, t_update, t_events, t_begin, t_draw, t_flush, t_end)
    _editor_values["frame_count"] = int(_editor_get("frame_count")) + (1)
    if probe_flags.get("BENCH", false) && BENCH_WARMUP_FRAMES > 0 && int(_editor_get("frame_count")) == BENCH_WARMUP_FRAMES {
       _editor_values["fps_state"] = ui_runtime.fps_begin()
+      _perf_reset()
    }
    if probe_flags.get("IMAGE", false) && int(_editor_get("frame_count")) >= 2 { window.set_should_close(_editor_get("win"), true) }
    if probe_flags.get("BENCH", false) && int(_editor_get("frame_count")) >= BENCH_FRAME_LIMIT { window.set_should_close(_editor_get("win"), true) }
@@ -10509,8 +11409,13 @@ while !gfx.window_should_close(_editor_get("win")) {
    ui_runtime.close_on_timeout(_editor_get("win"), int(_editor_get("fps_state").get("start", 0)), timeout_limit)
 }
 
-_bench_finish()
 _editor_render_stop()
+ui_batch.release_frame(_tree_draw_group)
+ui_batch.release_frame(_outline_draw_group)
+_tree_draw_group = []
+_outline_draw_group = []
+_bench_finish()
+_perf_log_summary()
 ui_batch.set_packet_recording(false)
 if common.env_truthy("NY_EDITOR_RENDER_THREAD_REQUIRED") { print("EDITOR-RENDER-THREAD-OK") }
 ui_runtime.fps_finish("editor", _editor_get("fps_state"))

@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, set_packet_recording, take_frame, draw_frame, release_frame, queue_text, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv)
+module core.os.ui.render.viewer.batch(reset, shutdown, queued_count, flush, set_packet_recording, packet_recording, take_frame, begin_retained_group, end_retained_group, queue_retained_group, draw_frame, release_frame, queue_text, queue_text_center, queue_text_runs, queue_text_runs_flat_colors, queue_text_runs_flat, queue_begin_frame, queue_ortho, queue_end_frame, queue_frame_capture, queue_line_2d, queue_rect_rounded, queue_rect_rounded_lines_ex, queue_scissor_push, queue_scissor_pop, queue_rect, queue_outline, checker, static_checker, release_static_checker, rgba_mesh, release_mesh, draw_mesh, draw_tex_uv, queue_rect_tex, queue_rect_tex_uv)
 use core
 use core.math as math
 use core.os.ui.render as gfx
@@ -57,6 +57,11 @@ fn shutdown() any {
 fn set_packet_recording(bool enabled) any {
    "When enabled, queue overflow never falls back to drawing on the producer thread; callers must handle a false queue result."
    _packet_recording = enabled
+}
+
+fn packet_recording() bool {
+   "Reports whether drawing commands are currently being recorded into owned frame packets."
+   _packet_recording
 }
 
 fn queued_count() int {
@@ -194,6 +199,26 @@ fn take_frame() list {
    packet
 }
 
+fn begin_retained_group() list {
+   "Suspends the current packet while recording an independent group of drawing actions. Requires packet recording."
+   take_frame()
+}
+
+fn end_retained_group(list outer) list {
+   "Returns the newly recorded group and restores the enclosing frame packet. The caller owns the group."
+   def group = take_frame()
+   _frame_actions = outer
+   group
+}
+
+fn queue_retained_group(list group) bool {
+   "Queues an immutable caller-owned group. The caller must keep it alive until every referencing frame has finished."
+   if !_packet_recording { return false }
+   flush()
+   if group.len > 0 { _frame_actions = _frame_actions.append([15, group]) }
+   true
+}
+
 fn _draw_segment(list segment) int {
    def rects, rect_count = segment.get(0, 0), int(segment.get(1, 0))
    def textures, texture_count = segment.get(2, 0), int(segment.get(3, 0))
@@ -258,13 +283,17 @@ fn draw_frame(list packet) int {
          gfx.scissor_push(float(action.get(1, 0.0)), float(action.get(2, 0.0)), float(action.get(3, 0.0)), float(action.get(4, 0.0)))
       } elif kind == 14 {
          gfx.scissor_pop()
+      } elif kind == 15 {
+         def result = draw_frame(action.get(1, []))
+         if result < 0 { return result }
+         drawn += result
       }
    }
    drawn
 }
 
 fn release_frame(list packet) any {
-   "Releases the owned buffers returned by take_frame after the consumer is done."
+   "Releases owned packet buffers after consumption. Retained groups are released separately by their owner."
    for action in packet {
       if int(action.get(0, -1)) != 0 { continue }
       def segment = action.get(1, [])

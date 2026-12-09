@@ -264,7 +264,8 @@ static LLVMTypeRef ny_llvm_vector_type(ny_llvm_context_t *cg, nyr_op_t op) {
       op == NYIR_VEC4_SHL_I64 || op == NYIR_VEC4_SAR_I64 ||
       op == NYIR_VEC4_REDUCE_ADD_I64)
     return LLVMVectorType(cg->type_i64, 2);
-  if (op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_STORE_I64 ||
+  if (op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_GATHER_I64 ||
+      op == NYIR_VEC8_STORE_I64 ||
       op == NYIR_VEC8_ADD_I64 || op == NYIR_VEC8_SUB_I64 ||
       op == NYIR_VEC8_AND_I64 || op == NYIR_VEC8_OR_I64 ||
       op == NYIR_VEC8_XOR_I64 || op == NYIR_VEC8_MUL_I64 ||
@@ -347,6 +348,13 @@ static bool ny_llvm_infer_vector_value_types(ny_llvm_context_t *cg,
     case NYIR_VEC4_SET1_I64:
     case NYIR_VEC8_SET1_I64:
       valid = ny_llvm_vector_mark(types, parents, count, in->dst, type);
+      break;
+    case NYIR_VEC8_GATHER_I64:
+      /*
+       * Scalar base address in a; b and dst are four-lane i64 vectors.
+       */
+      valid = ny_llvm_vector_mark(types, parents, count, in->dst, type) &&
+              ny_llvm_vector_mark(types, parents, count, in->b, type);
       break;
     case NYIR_VEC4_STORE_F64:
     case NYIR_VEC8_STORE_F32:
@@ -1969,6 +1977,7 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
     case NYIR_VEC4_SAR_I64:
     case NYIR_VEC4_REDUCE_ADD_I64:
     case NYIR_VEC8_LOAD_I64:
+    case NYIR_VEC8_GATHER_I64:
     case NYIR_VEC8_STORE_I64:
     case NYIR_VEC8_ADD_I64:
     case NYIR_VEC8_SUB_I64:
@@ -1989,6 +1998,37 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
       bool is_float =
           element_type == cg->type_f64 || element_type == cg->type_f32;
       unsigned lanes = LLVMGetVectorSize(vector_type);
+      if (in->op == NYIR_VEC8_GATHER_I64) {
+        /*
+         * Byte offsets are vector values, while the base stays scalar. Use
+         * integer address addition (with wrapping semantics and no inbounds
+         * promise), as for NYIR_LOAD_I64's ordinary address fallback.
+         */
+        if (in->dst >= 0 && (size_t)in->dst < val_count) {
+          LLVMValueRef base = ny_as_i64(
+              cg, in->a >= 0 && (size_t)in->a < val_count ? vals[in->a] : NULL);
+          LLVMValueRef offsets =
+              ny_llvm_vector_slot(cg, vals, val_count, in->b, vector_type);
+          LLVMTypeRef index_type = LLVMInt32TypeInContext(cg->context);
+          LLVMTypeRef lane_ptr_type = LLVMPointerType(cg->type_i64, 0);
+          LLVMValueRef gathered = LLVMGetUndef(vector_type);
+          for (unsigned lane = 0; lane < lanes; ++lane) {
+            LLVMValueRef index = LLVMConstInt(index_type, lane, false);
+            LLVMValueRef offset =
+                LLVMBuildExtractElement(cg->builder, offsets, index, "");
+            LLVMValueRef addr = LLVMBuildAdd(cg->builder, base, offset, "");
+            LLVMValueRef ptr =
+                LLVMBuildIntToPtr(cg->builder, addr, lane_ptr_type, "");
+            LLVMValueRef loaded =
+                LLVMBuildLoad2(cg->builder, cg->type_i64, ptr, "");
+            LLVMSetAlignment(loaded, 1);
+            gathered = LLVMBuildInsertElement(cg->builder, gathered, loaded,
+                                              index, "");
+          }
+          vals[in->dst] = gathered;
+        }
+        break;
+      }
       if (in->op == NYIR_VEC4_LOAD_F64 || in->op == NYIR_VEC8_LOAD_F32 ||
           in->op == NYIR_VEC4_LOAD_I64 || in->op == NYIR_VEC8_LOAD_I64) {
         LLVMValueRef ptr =

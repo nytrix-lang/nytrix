@@ -12794,6 +12794,20 @@ static bool init_aggregate(c_parser_t *p, c_global_t *global,
     return false;
   if (global)
     bytes = global->bytes;
+  if (address >= 0 && !tok_is(p, p->pos, "{") &&
+      !tok_is(p, p->pos, ".") && !tok_is(p, p->pos, "(")) {
+    c_value_t value = parse_expr(p, 1);
+    if (value.value < 0)
+      return false;
+    if (value.type != C_AGG || value.agg != agg) {
+      fail(p, "aggregate initializer expression must match its destination type");
+      return false;
+    }
+    int dst = lower_add_const(p, address, base);
+    if (dst < 0 || !lower_copy_struct(p, dst, value.value, agg->size))
+      return false;
+    return true;
+  }
   bool compound_literal = false;
   bool wrapped_compound_literal = false;
   bool bare_designator = false;
@@ -22117,6 +22131,8 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
         (candidate[i] && !referenced[i])) {
       nyr_func_destroy(&unit->funcs[i]);
       free(unit->names[i]);
+      if (unit->function_signatures)
+        free(unit->function_signatures[i]);
       free(unit->function_sections[i]);
       unit->names[i] = NULL;
       unit->function_sections[i] = NULL;
@@ -22127,6 +22143,12 @@ static bool prune_unreferenced_static_functions(c_parser_t *parser,
       memset(&unit->funcs[i], 0, sizeof(unit->funcs[i]));
       unit->names[output] = unit->names[i];
       unit->names[i] = NULL;
+      if (unit->function_signatures) {
+        unit->function_signatures[output] = unit->function_signatures[i];
+        unit->function_signatures[i] = NULL;
+      }
+      if (unit->function_from_source)
+        unit->function_from_source[output] = unit->function_from_source[i];
       unit->function_sections[output] = unit->function_sections[i];
       unit->function_sections[i] = NULL;
       unit->function_local[output] = unit->function_local[i];
@@ -22219,6 +22241,8 @@ void nyc_unit_destroy(nyc_unit_t *unit) {
     nyr_func_destroy(&unit->funcs[i]);
   for (size_t i = 0; unit->names && i < unit->count; ++i)
     free(unit->names[i]);
+  for (size_t i = 0; unit->function_signatures && i < unit->count; ++i)
+    free(unit->function_signatures[i]);
   for (size_t i = 0; unit->data && i < unit->data_count; ++i)
     free_exported_data(&unit->data[i]);
   for (size_t i = 0; i < unit->alias_count; ++i) {
@@ -22233,6 +22257,8 @@ void nyc_unit_destroy(nyc_unit_t *unit) {
   free(unit->variable_aliases);
   free(unit->funcs);
   free(unit->names);
+  free(unit->function_signatures);
+  free(unit->function_from_source);
   for (size_t i = 0; unit->function_sections && i < unit->count; ++i)
     free(unit->function_sections[i]);
   free(unit->function_sections);
@@ -22250,6 +22276,84 @@ void nyc_unit_destroy(nyc_unit_t *unit) {
   memset(unit, 0, sizeof(*unit));
 }
 
+/*
+ * Preserve the source ABI types when printing a lowered function as NYR.
+ * NYIR alone stores integer arguments as 64-bit registers, so inspecting
+ * param_types after lowering cannot distinguish i32, u32, i64 and u64.
+ */
+static const char *nyc_nyr_c_type(c_type_t type, bool is_bool,
+                                   bool unsigned_char) {
+  if (is_bool)
+    return "u8";
+  if (c_type_is_pointer(type))
+    return "ptr";
+  switch (type) {
+  case C_BAD: return "void";
+  case C_I64: return "i64";
+  case C_U64: return "u64";
+  case C_I32: return "i32";
+  case C_U32: return "u32";
+  case C_I16: return "i16";
+  case C_U16: return "u16";
+  case C_U8: return "u8";
+  case C_CHAR: return unsigned_char ? "u8" : "i8";
+  case C_F32: return "f32";
+  case C_F64: return "f64";
+  default: return NULL;
+  }
+}
+
+static char *nyc_nyr_function_signature(const c_function_t *fn,
+                                         const nyr_func_t *ir,
+                                         bool unsigned_char) {
+  if (fn->variadic || fn->result_agg || fn->result == C_AGG ||
+      fn->param_count != ir->param_count ||
+      fn->param_count > (SIZE_MAX - fn->name.len - 128) / 48)
+    return NULL;
+  const char *ret = nyc_nyr_c_type(fn->result, fn->result_is_bool,
+                                   unsigned_char);
+  if (!ret)
+    return NULL;
+  size_t cap = fn->name.len + fn->param_count * 48 + 128;
+  char *header = malloc(cap);
+  if (!header)
+    return NULL;
+  int n = snprintf(header, cap, "fn %.*s(",
+                   (int)fn->name.len, fn->name.start);
+  if (n < 0 || (size_t)n >= cap)
+    goto error;
+  size_t len = (size_t)n;
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    const c_param_t *param = &fn->params[i];
+    const char *type = nyc_nyr_c_type(param->type, param->is_bool,
+                                      unsigned_char);
+    if (!type || !strcmp(type, "void") || param->type == C_AGG)
+      goto error;
+    n = snprintf(header + len, cap - len, "%s%s p%zu",
+                 i ? ", " : "", type, i);
+    if (n < 0 || (size_t)n >= cap - len)
+      goto error;
+    len += (size_t)n;
+  }
+  n = snprintf(header + len, cap - len, ") %s {\n", ret);
+  if (n < 0 || (size_t)n >= cap - len)
+    goto error;
+  return header;
+error:
+  free(header);
+  return NULL;
+}
+
+static bool nyc_token_is_from_source(const c_parser_t *p, size_t index) {
+  size_t file = 0;
+  for (size_t i = 0; i < p->source_run_count; ++i) {
+    if (p->source_runs[i].token > index)
+      break;
+    file = p->source_runs[i].file;
+  }
+  return file == 0;
+}
+
 int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
                               nyc_unit_t *out, char *err, size_t err_len) {
   if (!source || !source->text || !out || !err || err_len == 0)
@@ -22260,6 +22364,21 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
   if (!parser_prepare(&parser, source, abi, err, err_len))
     return 0;
   size_t count = 0;
+  if (source->keep_unused_static) {
+    /*
+     * A conversion should preserve every function from the requested C
+     * file, even unused static helpers. Included headers often contribute
+     * hundreds of inline definitions that must still be pruned unless used.
+     * Token source runs give us the provenance without a second C parser.
+     */
+    for (size_t i = 0; i < parser.function_count; ++i) {
+      c_function_t *fn = &parser.functions[i];
+      if (!fn->defined)
+        continue;
+      if (nyc_token_is_from_source(&parser, fn->body_start))
+        fn->is_used = true;
+    }
+  }
   for (size_t i = 0; i < parser.function_count; ++i)
     count += parser.functions[i].defined;
   if (count > SIZE_MAX / sizeof(*out->funcs) ||
@@ -22271,6 +22390,10 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
   if (count) {
     out->funcs = calloc(count, sizeof(*out->funcs));
     out->names = calloc(count, sizeof(*out->names));
+    if (source->keep_unused_static) {
+      out->function_signatures = calloc(count, sizeof(*out->function_signatures));
+      out->function_from_source = calloc(count, sizeof(*out->function_from_source));
+    }
     out->function_sections = calloc(count, sizeof(*out->function_sections));
     out->function_local = calloc(count, sizeof(*out->function_local));
     out->function_inline = calloc(count, sizeof(*out->function_inline));
@@ -22285,7 +22408,10 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
     out->function_no_emit = calloc(count, sizeof(*out->function_no_emit));
     out->function_discardable =
         calloc(count, sizeof(*out->function_discardable));
-    if (!out->funcs || !out->names || !out->function_sections ||
+    if (!out->funcs || !out->names ||
+        (source->keep_unused_static &&
+         (!out->function_signatures || !out->function_from_source)) ||
+        !out->function_sections ||
         !out->function_local || !out->function_inline ||
         !out->function_always_inline || !out->function_noinline ||
         !out->function_no_stack_protector ||
@@ -22318,6 +22444,9 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
     memcpy(name, fn->name.start, fn->name.len);
     name[fn->name.len] = '\0';
     out->names[output_index] = name;
+    if (out->function_from_source)
+      out->function_from_source[output_index] =
+          nyc_token_is_from_source(&parser, fn->body_start);
     out->function_local[output_index] = fn->is_static;
     out->function_inline[output_index] = fn->is_inline;
     out->function_always_inline[output_index] = fn->always_inline;
@@ -22483,6 +22612,15 @@ int nyc_frontend_compile_unit(const nyc_source_t *source, nyc_abi_t abi,
   }
   if (ok)
     ok = prune_unreferenced_static_functions(&parser, out, err, err_len);
+  if (ok && out->function_signatures) {
+    for (size_t i = 0; i < out->count; ++i) {
+      const c_function_t *fn =
+          unit_function_declaration(&parser, out->names[i]);
+      out->function_signatures[i] =
+          fn ? nyc_nyr_function_signature(fn, &out->funcs[i],
+                                          source->unsigned_char) : NULL;
+    }
+  }
   if (ok && parser.has_hidden_visibility && abi == NYC_ABI_SYSV_X86_64) {
     for (size_t i = 0; ok && i < parser.global_count; ++i) {
       const c_global_t *global = &parser.globals[i];

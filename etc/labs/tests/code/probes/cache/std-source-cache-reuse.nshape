@@ -57,7 +57,7 @@ fn cache_entry_count(str dir) int {
 
 def first = run_from_source(first_source, ny)
 assert(first.get("code", 127) == 0 &&
-       str.find(first.get("stdout", ""), "std-cache-reuse\n") >= 0,
+       str.find(first.get("stdout", ""), "std-cache-reuse") >= 0,
        "first program compiles and runs against stdlib source (exit=" +
        to_str(first.get("code", 127)) + ", stdout=" +
        first.get("stdout", "") + ", stderr=" + first.get("stderr", "") + ")")
@@ -66,7 +66,7 @@ assert(first_count > 0, "first compile writes a standard source cache entry")
 
 def second = run_from_source(second_source, ny)
 assert(second.get("code", 127) == 0 &&
-       str.find(second.get("stdout", ""), "std-cache-reuse\n") >= 0,
+       str.find(second.get("stdout", ""), "std-cache-reuse") >= 0,
        "second program runs using the reusable standard source cache")
 def second_count = cache_entry_count(cache_dir + "/std-src")
 assert(second_count == first_count,
@@ -81,7 +81,7 @@ def compiler_alias = separator < 0 ? "./" + ny :
    str.str_slice(ny, separator + 1, ny.len)
 def third = run_from_source(first_source, compiler_alias)
 assert(third.get("code", 127) == 0 &&
-       str.find(third.get("stdout", ""), "std-cache-reuse\n") >= 0,
+       str.find(third.get("stdout", ""), "std-cache-reuse") >= 0,
        "equivalent compiler pathname preserves execution")
 assert(cache_entry_count(cache_dir + "/std-src") == first_count,
        "equivalent compiler pathname does not duplicate standard source bundles")

@@ -1,0 +1,80 @@
+shape test_direct_byte_i64buf_scan_boundary {
+  family "runtime/execution/native"
+  generator "embedded"
+  features ["ny", "test", "scan", "bounds", "string", "tbuf"]
+  template ny-test-case
+  flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=orc; --native-only"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+fn scan_equal(str text, int start, int end, int byte) int {
+   mut int pos = start
+   while pos < end && load8(text, pos) == byte { pos += 1 }
+   pos
+}
+
+fn scan_different(str text, int start, int end, int byte) int {
+   mut int pos = start
+   while pos < end && load8(text, pos) != byte { pos += 1 }
+   pos
+}
+
+def str words = "  alpha beta  "
+assert(scan_equal(words, 0, words.len, 32) == 2,
+       "equal-byte scan stops on first non-space")
+assert(scan_different(words, 2, words.len, 32) == 7,
+       "different-byte scan stops at first space")
+assert(scan_different(words, 8, words.len, 32) == 12,
+       "different-byte scan finds trailing delimiter")
+assert(scan_equal(words, 12, words.len, 32) == words.len,
+       "equal-byte scan stops at byte length")
+assert(scan_equal(words, 5, 5, 32) == 5,
+       "empty interval never reads its buffer")
+assert(scan_different("", 0, 0, 32) == 0,
+       "empty string never reads its buffer")
+assert(scan_different("no delimiter", 0, 2, 32) == 2,
+       "different-byte scan honors a shortened upper bound")
+
+fn count_nonoverlapping(ptr text, ptr pattern, ptr skip, int n, int m) int {
+   mut int count = 0
+   mut int pos = 0
+   while pos + m <= n {
+      mut int j = m - 1
+      while j >= 0 && i64buf_load(text, pos + j) == i64buf_load(pattern, j) {
+         j -= 1
+      }
+      if j < 0 {
+         count += 1
+         pos += m
+      } else {
+         pos += i64buf_load(skip, i64buf_load(text, pos + m - 1))
+      }
+   }
+   count
+}
+
+def text = i64buf_new(15)
+for i in 0..14 {
+   i64buf_store(text, i, i % 4)
+}
+def pattern = i64buf_new(3)
+i64buf_store(pattern, 0, 1)
+i64buf_store(pattern, 1, 2)
+i64buf_store(pattern, 2, 3)
+def skip = i64buf_new(4)
+for i in 0..3 { i64buf_store(skip, i, 3) }
+i64buf_store(skip, 1, 2)
+i64buf_store(skip, 2, 1)
+assert(count_nonoverlapping(text, pattern, skip, 15, 3) == 3,
+       "backward typed-buffer scan counts nonoverlapping matches")
+i64buf_store(text, 12, 1)
+i64buf_store(text, 13, 2)
+i64buf_store(text, 14, 3)
+assert(count_nonoverlapping(text, pattern, skip, 15, 3) == 4,
+       "backward typed-buffer scan includes the final complete window")
+assert(count_nonoverlapping(text, pattern, skip, 2, 3) == 0,
+       "search skips reads when the input is shorter than the pattern")
+NY
+}

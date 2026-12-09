@@ -574,6 +574,28 @@ void *ny_jit_load_library(const char *path) {
       free(ensured);
       return (void *)h;
     }
+    /*
+     * OpenSSL's Windows packages expose versioned DLL names rather than
+     * ssl.dll/libssl.dll. Resolve the common ABI names used by `#link ssl`.
+     */
+    const char *const *versioned = NULL;
+    static const char *const ssl_dlls[] = {
+        "libssl-3-x64.dll", "libssl-3.dll", "libssl-1_1-x64.dll", NULL};
+    static const char *const crypto_dlls[] = {
+        "libcrypto-3-x64.dll", "libcrypto-3.dll", "libcrypto-1_1-x64.dll",
+        NULL};
+    if (_stricmp(path, "ssl") == 0 || _stricmp(path, "libssl") == 0)
+      versioned = ssl_dlls;
+    else if (_stricmp(path, "crypto") == 0 ||
+             _stricmp(path, "libcrypto") == 0)
+      versioned = crypto_dlls;
+    for (size_t i = 0; versioned && versioned[i]; ++i) {
+      h = LoadLibraryA(versioned[i]);
+      if (h) {
+        free(ensured);
+        return (void *)h;
+      }
+    }
   }
   free(ensured);
   return NULL;

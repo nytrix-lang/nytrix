@@ -7,7 +7,7 @@ module core.os.ui.render.viewer(
    new_text_context, set_font, begin_text, flush_text, text_run_count, text_char_count,
    FONT_CANDIDATES, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_CANDIDATES,
    default_override, default_font_size, font_filter_mode, default_font_filter,
-   font_from_candidates, terminal_font_map, terminal_cell_size, normalize_mod,
+   font_from_candidates, terminal_font_map, terminal_cell_size, terminal_grid_size, normalize_mod,
    framebuffer_size, mouse_view, hit,
    text_w, queue_text, fit_text, draw_text_fit, draw_text_right_fit, line_h,
    rect, panel, draw_axis_meter, draw_button_chip, draw_stage_frame,
@@ -19,15 +19,14 @@ module core.os.ui.render.viewer(
 )
 
 use core
-use core.common as common
 use core.math (clamp, max)
-use core.os.path as ospath
 use core.os.ui.window.consts
 use core.os.ui.render
 use core.os.ui.window as ui_window
 use core.os.ui.window.native as win_native
 use core.os.ui.render.viewer.term
 use core.os.ui.render.viewer.vterm
+use core.os.ui.render.viewer.terminal as terminal_api
 use core.os.ui.render.viewer.gamepad
 use core.os.ui.render.viewer.dock
 use core.os.ui.render.viewer.keyboard
@@ -469,11 +468,7 @@ fn normalize_mod(any mods) int {
 
 ;; Returns the result of the `default_override` operation.
 fn default_override(any tag, any suffix) str {
-   def key_tag = "NY_" + str.upper(to_str(tag)) + "_" + str.upper(to_str(suffix))
-   def key_shared = "NY_UI_" + str.upper(to_str(suffix))
-   def tag_value = common.env_trim(key_tag)
-   if tag_value.len > 0 { return tag_value }
-   common.env_trim(key_shared)
+   terminal_api.default_override(tag, suffix)
 }
 
 ;; Returns the result of the `default_font_size` operation.
@@ -486,83 +481,33 @@ fn default_font_size(any tag, f64 fallback, str suffix="FONT_SIZE") f64 {
 
 ;; Returns the result of the `font_filter_mode` operation.
 fn font_filter_mode(any mode, int fallback) int {
-   match mode {
-      "nearest", "point", "pixel" -> { return FONT_FILTER_NEAREST }
-      "linear", "bilinear", "smooth" -> { return FONT_FILTER_LINEAR }
-      _ -> fallback
-   }
+   terminal_api.font_filter_mode(mode, fallback)
 }
 
 ;; Returns the result of the `default_font_filter` operation.
 fn default_font_filter(any tag, int fallback=FONT_FILTER_DEFAULT, str suffix="FONT_FILTER") int {
-   def raw = default_override(tag, suffix)
-   raw.len == 0 ? fallback : font_filter_mode(str.lower(str.strip(raw)), fallback)
+   terminal_api.default_font_filter(tag, fallback, suffix)
 }
 
 ;; Returns the result of the `font_from_candidates` operation.
 fn font_from_candidates(int size, list candidates=FONT_CANDIDATES, int font_filter=-1) int {
-   mut i = 0
-   while i < candidates.len {
-      def raw = candidates.get(i, "")
-      def resolved = ospath.resolve_repo_asset(raw)
-      def path = resolved.len > 0 ? resolved : raw
-      def filter = str.find(str.lower(raw), "monocraft") >= 0 ? FONT_FILTER_NEAREST : font_filter
-      def f = font_load(path, size, filter)
-      if f { return f }
-      i += 1
-   }
-   0
+   terminal_api.font_from_candidates(size, candidates, font_filter)
 }
 
 ;; Returns the result of the `terminal_font_map` operation.
-fn terminal_font_map(any size, int font_filter=FONT_FILTER_NEAREST, int emoji_filter=FONT_FILTER_LINEAR, str reg_path="", str bold_path="", str ital_path="", str emoji_path="", bool emoji_on=true) dict {
-   mut f = 0
-   def font_size = int(size)
-   if reg_path.len > 0 {
-      f = font_load(reg_path, font_size, font_filter)
-   } else {
-      f = font_from_candidates(font_size, TERMINAL_FONT_CANDIDATES, font_filter)
-   }
-   if !f { f = font_load(TERMINAL_FONT_DEFAULT, font_size, font_filter) }
-   mut bold = f
-   mut italic = f
-   mut emoji = f
-   if bold_path.len > 0 { bold = common.value_or(font_load(bold_path, font_size, font_filter), f) }
-   if ital_path.len > 0 { italic = common.value_or(font_load(ital_path, font_size, font_filter), f) }
-   if emoji_on {
-      def ep = (emoji_path.len > 0) ? emoji_path : "/usr/share/fonts/noto/NotoColorEmoji.ttf"
-      emoji = common.value_or(font_load(ep, font_size, emoji_filter), f)
-   }
-   {"regular": f, "bold": bold, "italic": italic, "emoji": emoji}
+fn terminal_font_map(any size, int font_filter=FONT_FILTER_NEAREST, int emoji_filter=FONT_FILTER_LINEAR, str reg_path="", str bold_path="", str ital_path="", str emoji_path="", bool emoji_on=true, any fallback_font=0) dict {
+   terminal_api.terminal_font_map(size, font_filter, emoji_filter, reg_path, bold_path, ital_path, emoji_path, emoji_on, fallback_font)
 }
 
 ;; Returns the result of the `terminal_cell_size` operation.
 fn terminal_cell_size(any font_id, any font_size) list {
-   def fs = float(font_size)
-   if !font_id { return [max(1.0, fs * 0.6), max(1.0, max(fs, 20.0))] }
-   def f = _font_get(font_id)
-   def ascent = f ? float(f.get("ascent", fs * 0.80)) : (fs * 0.80)
-   def descent = f ? float(f.get("descent", 0.0 - fs * 0.20)) : (0.0 - fs * 0.20)
-   ;; Terminal grids use mono advance, but keep enough row height for real
-   ;; terminal glyph overhang.  Box drawing fonts rely on this to connect rows.
-   def zero = measure_text_fast(font_id, "0")
-   mut cw = float(zero.get(0, 0.0))
-   if cw <= 1.0 { cw = float(measure_text_fast(font_id, "M").get(0, 0.0)) }
-   if cw <= 1.0 { cw = fs * 0.6 }
-   mut ch = (ascent - descent) * 1.18
-   if ch <= 1.0 { ch = float(measure_text_fast(font_id, "Mg").get(1, 0.0)) }
-   if ch <= 1.0 { ch = fs }
-   def ch_min = fs * 1.05
-   def ch_max = fs * 1.45
-   if ch < ch_min { ch = ch_min }
-   if ch > ch_max { ch = ch_max }
-   def env_lh = common.env_trim("NY_TERM_LINE_HEIGHT")
-   if env_lh.len > 0 {
-      def scale = str.atof(env_lh)
-      if scale > 0.50 && scale < 3.00 { ch = fs * scale }
-      elif scale >= 4.0 && scale <= 256.0 { ch = scale }
-   }
-   [max(1.0, float(int(cw + 0.5))), max(1.0, float(int(ch + 0.5)))]
+   terminal_api.terminal_cell_size(font_id, font_size)
+}
+
+fn terminal_grid_size(any pixel_w, any pixel_h, any cell_w, any cell_h,
+   int max_cols=320, int max_rows=160, int min_cols=0, int min_rows=0) list {
+   "Converts a pixel viewport into terminal cells using the same limits as vterm."
+   terminal_api.terminal_grid_size(pixel_w, pixel_h, cell_w, cell_h, max_cols, max_rows, min_cols, min_rows)
 }
 
 fn set_font(any f, any context=nil) int {
@@ -600,5 +545,6 @@ fn text_char_count(any context=nil) int {
    assert(hit(0.0, 0.0, 4.0, 4.0, 2.0, 2.0) && !hit(0.0, 0.0, 4.0, 4.0, 5.0, 2.0), "viewer hit")
    assert(normalize_mod(MOD_CONTROL | 0x100000) == MOD_CONTROL, "viewer mod mask")
    assert(terminal_cell_size(0, 16.0).get(1) >= 16.0, "viewer terminal cell size")
+   assert(terminal_grid_size(801.0, 601.0, 10.0, 20.0, 320, 160, 1, 1).get(0) == 80, "viewer terminal grid size")
    print("✓ core.os.ui.render.viewer self-test passed")
 }

@@ -135,7 +135,9 @@ fn command_chord(dict st, any data, any context=nil) list {
    "Returns [next_state, command] where command can be a complete chord or empty while waiting for a suffix."
    def ch = event_chord(data)
    def prefix = to_str(st.get("prefix", ""))
-   if ch == "C-g" {
+   ;; Any explicitly bound keyboard-quit key can cancel an unfinished chord.
+   ;; Ctrl+G stays Go to Line; Ctrl+Alt+G is the default cancel alias.
+   if commands.id_for_chord(ch, context) == "cancel" {
       return [clear(st), "cancel"]
    }
    def full = prefix.len > 0 ? prefix + " " + ch : ch
@@ -163,10 +165,16 @@ fn command_chord(dict st, any data, any context=nil) list {
    assert(event_chord({"key": key.KEY_EQUAL, "mods": key.MOD_SHIFT | key.MOD_CONTROL}) == "C-+", "keychord shifted punctuation")
    assert(event_chord({"key": key.KEY_KP_ADD, "mods": key.MOD_CONTROL}) == "C-+", "keychord keypad add")
    assert(event_chord({"key": key.KEY_P, "mods": key.MOD_SHIFT | key.MOD_CONTROL}) == "C-Shift-p", "keychord shifted letter")
+   assert(commands.keymap() == "unified", "one keymap")
+   assert(to_str(command_chord(empty_state(), {"key": key.KEY_G, "mods": key.MOD_CONTROL}).get(1, "")) == "C-g", "Ctrl+G opens Go to Line")
+   assert(commands.id_for_chord(event_chord({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL | key.MOD_SHIFT})) == "set-mark", "Ctrl+Shift+Space sets mark")
    def r0 = command_chord(empty_state(), {"key": key.KEY_C, "mods": key.MOD_CONTROL})
-   assert(pending(r0.get(0)) && to_str(r0.get(1, "")) == "", "keychord ctrl-c prefix")
-   def r1 = command_chord(r0.get(0), {"key": key.KEY_R, "mods": 0})
-   def r2 = command_chord(r1.get(0), {"key": key.KEY_R, "mods": 0})
-   assert(to_str(r2.get(1, "")) == "C-c r r", "keychord ctrl-c run")
+   assert(!pending(r0.get(0)) && commands.id_for_chord(to_str(r0.get(1, ""))) == "copy", "Ctrl+C copies immediately")
+   def xr = command_chord(empty_state(), {"key": key.KEY_SPACE, "mods": key.MOD_CONTROL})
+   def xs = command_chord(xr.get(0), {"key": key.KEY_X, "mods": 0})
+   def xb = command_chord(xs.get(0), {"key": key.KEY_B, "mods": 0})
+   assert(to_str(xb.get(1, "")) == "C-SPC x b" && commands.id_for_chord("C-SPC x b") == "switch-buffer", "unified buffer prefix")
+   def cancelled = command_chord(xs.get(0), {"key": key.KEY_G, "mods": key.MOD_CONTROL | key.MOD_ALT})
+   assert(to_str(cancelled.get(1, "")) == "cancel" && !pending(cancelled.get(0)), "keyboard quit interrupts an unfinished leader chord")
    print("✓ viewer editor keychord test passed")
 }

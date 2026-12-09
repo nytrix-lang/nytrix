@@ -1825,6 +1825,7 @@ static bool nyr_port_instruction_uses_value(const nyr_inst_t *in, int value) {
   case NYIR_VEC4_SHL_I64:
   case NYIR_VEC4_SAR_I64:
   case NYIR_VEC8_STORE_I64:
+  case NYIR_VEC8_GATHER_I64:
   case NYIR_VEC8_ADD_I64:
   case NYIR_VEC8_SUB_I64:
   case NYIR_VEC8_AND_I64:
@@ -3322,6 +3323,7 @@ static bool nyr_port_emit_inst(nyr_port_ctx_t *c, const nyr_inst_t *in) {
   case NYIR_VEC4_SHL_I64:
   case NYIR_VEC4_SAR_I64:
   case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_GATHER_I64:
   case NYIR_VEC8_STORE_I64:
   case NYIR_VEC8_ADD_I64:
   case NYIR_VEC8_SUB_I64:

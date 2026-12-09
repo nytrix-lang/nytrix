@@ -943,6 +943,105 @@ static size_t tr_alias_set(const nyr_func_t *f, int p, int *set, size_t cap) {
  * the result into p's storage when it fits, saving the allocation and the
  * free. NYTRIX_NO_TEMP_INTO=1 disables it.
  */
+/*
+ * Fold div(mul(a, b), d) into rt_bigint_mul_div(a, b, d): the product is
+ * computed into stack scratch instead of becoming a heap temporary. The
+ * multiply's result and the copy feeding the divide must be adjacent and
+ * single-use, so no other effect can observe the product.
+ */
+static size_t tr_fuse_mul_div(nyr_func_t *f, int *defs) {
+  size_t fused = 0;
+  for (size_t j = 0; j < f->len; ++j) {
+    nyr_inst_t *dv = &f->data[j];
+    if (dv->op != NYIR_CALL || !dv->symbol ||
+        strcmp(dv->symbol, "rt_bigint_div") != 0)
+      continue;
+    if ((dv->flags & NYIR_INST_F_INDIRECT) || dv->imm != 2 ||
+        dv->a < 0 || dv->b < 0 || dv->extra_args || dv->arg_sizes)
+      continue;
+    int root = nyr_strip_copy_chain(f, defs, dv->a, 0);
+    if (root < 0 || root == dv->a || root >= f->next_value ||
+        defs[root] < 0 || (size_t)defs[root] >= j)
+      continue;
+    nyr_inst_t *mul = &f->data[defs[root]];
+    if (mul->op != NYIR_CALL || !mul->symbol || !mul->symbol[0] ||
+        (mul->flags & NYIR_INST_F_INDIRECT) || mul->imm != 2 ||
+        mul->a < 0 || mul->b < 0 || mul->extra_args || mul->arg_sizes ||
+        mul->dst != root || strcmp(mul->symbol, "rt_bigint_mul") != 0)
+      continue;
+    if (root == dv->b || mul->a == dv->b || mul->b == dv->b)
+      continue;
+    int head = dv->a;
+    int copy_idx = defs[head];
+    if (copy_idx < 0 || (size_t)copy_idx >= j)
+      continue;
+    nyr_inst_t *cp = &f->data[copy_idx];
+    if (cp->dst != head || cp->a != root || cp->op == NYIR_CALL ||
+        (cp->flags & NYIR_INST_F_INDIRECT))
+      continue;
+    size_t uses_head = 0, uses_root = 0;
+    size_t free_idx = (size_t)-1;
+    for (size_t i = 0; i < f->len; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (tr_inst_uses(in, head))
+        ++uses_head;
+      if (!tr_inst_uses(in, root))
+        continue;
+      /*
+       * The free of the product is not a semantic use: the fold removes it.
+       * It must be the victim (first argument) and not a guard.
+       */
+      if (free_idx == (size_t)-1 && i > j && in->op == NYIR_CALL &&
+          in->symbol && in->imm >= 2 &&
+          strncmp(in->symbol, "rt_free_temp", 12) == 0 && in->a == root &&
+          in->b != root && in->c != root && in->d != root && in->e != root &&
+          in->f != root) {
+        free_idx = i;
+        continue;
+      }
+      ++uses_root;
+    }
+    if (uses_head != 1 || uses_root != 1)
+      continue;
+    bool clean = true;
+    for (size_t i = (size_t)defs[root] + 1; i < j && clean; ++i) {
+      if (i == (size_t)copy_idx)
+        continue;
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_LABEL || in->op == NYIR_PHI ||
+          in->op == NYIR_CALL || tr_is_terminator(in->op) ||
+          (nyr_inst_effects(in) &
+           (NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY)))
+        clean = false;
+    }
+    if (!clean)
+      continue;
+    int ra = mul->a, rb = mul->b, rd = dv->b;
+    nyr_scalar_class_t ac = nyr_call_arg_class_get(mul, 0);
+    nyr_scalar_class_t bc = nyr_call_arg_class_get(mul, 1);
+    nyr_scalar_class_t dc = nyr_call_arg_class_get(dv, 1);
+    const char *sym = nyr_func_own_symbol_copy(f, "rt_bigint_mul_div");
+    if (!sym)
+      continue;
+    dv->symbol = sym;
+    dv->imm = 3;
+    dv->a = ra;
+    dv->b = rb;
+    dv->c = rd;
+    nyr_call_arg_class_set(dv->arg_scalar_classes, 0, ac);
+    nyr_call_arg_class_set(dv->arg_scalar_classes, 1, bc);
+    nyr_call_arg_class_set(dv->arg_scalar_classes, 2, dc);
+    memset(dv->arg_contracts, 0, sizeof(dv->arg_contracts));
+    dv->effects = nyr_inst_effects(dv);
+    *cp = tr_make_base(NYIR_NOP, -1);
+    *mul = tr_make_base(NYIR_NOP, -1);
+    if (free_idx != (size_t)-1)
+      f->data[free_idx] = tr_make_base(NYIR_NOP, -1);
+    fused++;
+  }
+  return fused;
+}
+
 static size_t tr_fuse_into(nyr_func_t *f) {
   if (tr_into_disabled())
     return 0;
@@ -950,7 +1049,7 @@ static size_t tr_fuse_into(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
   if (!defs)
     return 0;
-  size_t fused = 0;
+  size_t fused = tr_fuse_mul_div(f, defs);
   for (size_t j = 0; j < f->len; ++j) {
     nyr_inst_t *fr = &f->data[j];
     if (fr->op != NYIR_CALL || !fr->symbol ||
@@ -1134,25 +1233,34 @@ bool nyr_temp_recycle(nyr_func_t *f) {
     tr_edits_free(&edits, true);
     goto fail;
   }
+  size_t fused = 0;
   if (edits.len == 0) {
+    /*
+     * No free site to recycle, but div(mul(a, b), d) may still fold.
+     */
+    fused = tr_fuse_into(&work);
     tr_edits_free(&edits, false);
-    goto fail;
-  }
-  nyr_use_def_free(&ud);
-  free(defs);
-  defs = NULL;
-  nyr_cfg_free(&cfg);
+    nyr_use_def_free(&ud);
+    free(defs);
+    defs = NULL;
+    nyr_cfg_free(&cfg);
+    if (!fused)
+      return false;
+  } else {
+    nyr_use_def_free(&ud);
+    free(defs);
+    defs = NULL;
+    nyr_cfg_free(&cfg);
 
-  if (!tr_apply_edits(&work, &edits)) {
-    tr_edits_free(&edits, true);
-    goto fail;
+    if (!tr_apply_edits(&work, &edits)) {
+      tr_edits_free(&edits, true);
+      goto fail;
+    }
+    tr_edits_free(&edits, false);
+    fused = tr_fuse_into(&work);
   }
-  tr_edits_free(&edits, false);
-  {
-    size_t fused = tr_fuse_into(&work);
-    if (fused && tr_trace_enabled())
-      fprintf(stderr, "[temp-recycle] into=%zu\n", fused);
-  }
+  if (fused && tr_trace_enabled())
+    fprintf(stderr, "[temp-recycle] into=%zu\n", fused);
 
   char verr[256] = {0};
   if (!nyr_ir_verify(&work, verr, sizeof(verr))) {

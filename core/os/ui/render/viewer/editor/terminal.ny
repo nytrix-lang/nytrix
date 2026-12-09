@@ -5,7 +5,7 @@
 module core.os.ui.render.viewer.editor.terminal(
    new, is_open, is_focused, title, mode, toggle_shell, toggle_repl,
    open_shell, open_repl, show_shell, show_repl, open_command, dismiss, close_tab, select_tab, next_tab, prev_tab,
-   tab_count, active_tab, tab_title, set_font, update, resize, draw, point_contains, handle_event,
+   tab_count, active_tab, tab_title, set_font, update, resize, draw, point_contains, pointer_dragging, handle_event,
    send_text, write_text, visible_cell_count, debug_text
 )
 
@@ -15,18 +15,24 @@ use core.math (max, min)
 use core.os (ticks)
 use core.os.ui.render.viewer.editor.tools as tools
 use core.os.ui.render.viewer.vterm as vterm
+use core.os.ui.render.viewer.terminal as terminal_api
 use core.os.ui.window.consts
-use core.os.ui.render (font_load, FONT_FILTER_NEAREST, FONT_FILTER_LINEAR)
+use core.os.ui.render (_font_get, FONT_FILTER_LINEAR)
 
 fn _fonts(any font) dict {
-   def path = common.env_trim("NY_EDITOR_TERM_FONT")
-   if path.len > 0 {
-      def mode = common.env_trim("NY_EDITOR_TERM_FONT_FILTER")
-      def filter = (mode == "nearest") ? FONT_FILTER_NEAREST : FONT_FILTER_LINEAR
-      def f = font_load(path, 15, filter)
-      if f { return {"regular": f, "bold": f, "italic": f, "emoji": f} }
-   }
-   {"regular": font, "bold": font, "italic": font, "emoji": font}
+   "Builds the same regular/bold/italic/emoji font map used by standalone terminals."
+   def font_info = font ? _font_get(int(font)) : 0
+   def fallback_size = font_info ? int(font_info.get("size", 15)) : 15
+   def size = common.env_int_clamped("NY_EDITOR_TERM_FONT_SIZE", fallback_size, 8, 96)
+   mut reg_path = common.env_trim("NY_EDITOR_TERM_FONT_REG")
+   if reg_path.len <= 0 { reg_path = common.env_trim("NY_EDITOR_TERM_FONT") }
+   def bold_path = common.env_trim("NY_EDITOR_TERM_FONT_BOLD")
+   def ital_path = common.env_trim("NY_EDITOR_TERM_FONT_ITAL")
+   def emoji_path = common.env_trim("NY_EDITOR_TERM_FONT_EMOJI")
+   def filter = terminal_api.default_font_filter("editor_term", FONT_FILTER_LINEAR)
+   def emoji_filter = terminal_api.default_font_filter("editor_term", FONT_FILTER_LINEAR, "EMOJI_FONT_FILTER")
+   def emoji_on = common.env_present("NY_EDITOR_TERM_EMOJI") ? common.env_enabled("NY_EDITOR_TERM_EMOJI") : true
+   terminal_api.terminal_font_map(size, filter, emoji_filter, reg_path, bold_path, ital_path, emoji_path, emoji_on, font)
 }
 
 ;; Creates a new module state with the supplied configuration.
@@ -34,7 +40,7 @@ fn new(any font, int bg=0xff070707, int fg=0xfff0f0f0) dict {
    {
       "open": false, "focus": false, "mode": "shell", "font": font,
       "bg": bg, "fg": fg, "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0,
-      "cols": 80, "rows": 18, "active": 0, "update_tick": 0, "tabs": [],
+      "cols": 80, "rows": 18, "active": 0, "update_tick": 0, "inactive_cursor": 0, "tabs": [],
       "vt": 0
    }
 }
@@ -136,11 +142,20 @@ fn _replace_active(dict st, any vt) dict {
    _sync_active(st)
 }
 
-fn _update_tab_vt_budget(list tabs, int idx, int max_updates, int deadline_ns) list {
+fn _update_tab_vt_budget(list tabs, int idx, int max_updates, int deadline_ns, bool track_visual=true) list {
    if idx < 0 || idx >= tabs.len { return tabs }
    mut tab = _tab_at(tabs, idx)
    mut vt = tab.get("vt", 0)
-   if !(is_dict(vt) && int(vt.get("master_fd", -1)) >= 0) { return tabs }
+   if !is_dict(vt) { return tabs }
+   def now = ticks()
+   def last_blink = int(tab.get("last_blink_phase", -1))
+   if int(vt.get("master_fd", -1)) < 0 {
+      tab["last_update_bytes"] = 0
+      tab["hot"] = track_visual && vterm.needs_visual_refresh(vt, now, last_blink)
+      tab["last_blink_phase"] = vterm.cursor_blink_phase(vt, now)
+      tabs[idx] = tab
+      return tabs
+   }
    mut updates = 0
    mut drained = 0
    while updates < max(1, max_updates) {
@@ -153,9 +168,20 @@ fn _update_tab_vt_budget(list tabs, int idx, int max_updates, int deadline_ns) l
    }
    tab["vt"] = vt
    tab["last_update_bytes"] = drained
-   tab["hot"] = drained > 0 || vterm.needs_visual_refresh(vt)
+   def blink_now = ticks()
+   def blink_phase = vterm.cursor_blink_phase(vt, blink_now)
+   tab["hot"] = drained > 0 || (track_visual && vterm.needs_visual_refresh(vt, blink_now, last_blink))
+   tab["last_blink_phase"] = blink_phase
    tabs[idx] = tab
    tabs
+}
+
+fn _next_inactive_tab(int count, int active, int cursor) int {
+   if count <= 1 { return -1 }
+   mut idx = cursor % count
+   if idx < 0 { idx += count }
+   if idx == active { idx = (idx + 1) % count }
+   idx
 }
 
 fn _tab_label(str m, any vt) str {
@@ -327,27 +353,28 @@ fn write_text(dict st, str text) dict {
    st
 }
 
-fn _set_vt_font(any vt, any font) any {
+fn _set_vt_font(any vt, dict fonts) any {
    if !is_dict(vt) { return vt }
-   _tune_vt(vterm.set_fonts(vt, _fonts(font)))
+   _tune_vt(vterm.set_fonts(vt, fonts))
 }
 
 fn set_font(dict st, any font) dict {
    "Updates the shared terminal font and all existing tabs without clearing terminal contents."
    st["font"] = font
+   def fonts = _fonts(font)
    mut tabs = _tabs(st)
    mut i = 0
    while i < tabs.len {
       mut tab = _tab_at(tabs, i)
       def vt = tab.get("vt", 0)
       if is_dict(vt) {
-         tab["vt"] = _set_vt_font(vt, font)
+         tab["vt"] = _set_vt_font(vt, fonts)
          tabs[i] = tab
       }
       i += 1
    }
    st["tabs"] = tabs
-   if tabs.len <= 0 && is_dict(st.get("vt", 0)) { st["vt"] = _set_vt_font(st.get("vt"), font) }
+   if tabs.len <= 0 && is_dict(st.get("vt", 0)) { st["vt"] = _set_vt_font(st.get("vt"), fonts) }
    st = _sync_active(st)
    resize(st, float(st.get("x", 0.0)), float(st.get("y", 0.0)), float(st.get("w", 1.0)), float(st.get("h", 1.0)))
 }
@@ -454,9 +481,10 @@ fn update(dict st) dict {
    def budget_ms = common.env_int_clamped("NY_EDITOR_TERM_UPDATE_BUDGET_MS", 3, 1, 16)
    def deadline = ticks() + budget_ms * 1000000
    tabs = _update_tab_vt_budget(tabs, active, active_max, deadline)
-   def inactive = tick % n
-   if n > 1 && inactive != active && (tick % inactive_every) == 0 && ticks() < deadline {
-      tabs = _update_tab_vt_budget(tabs, inactive, 1, deadline)
+   def inactive = _next_inactive_tab(n, active, int(st.get("inactive_cursor", (active + 1) % n)))
+   if inactive >= 0 && (tick % inactive_every) == 0 && ticks() < deadline {
+      tabs = _update_tab_vt_budget(tabs, inactive, 1, deadline, false)
+      st["inactive_cursor"] = (inactive + 1) % n
    }
    mut hot = false
    mut bytes = 0
@@ -485,8 +513,8 @@ fn resize(dict st, f64 x, f64 y, f64 w, f64 h) dict {
    def vt = st.get("vt")
    def cw = max(1.0, float(vt.get("char_w", 9.0)))
    def ch = max(1.0, float(vt.get("char_h", 18.0)))
-   def cols = max(2, int(max(1.0, w - 12.0) / cw))
-   def rows = max(2, int(max(1.0, h - 10.0) / ch))
+   def grid = terminal_api.terminal_grid_size(max(1.0, w - 12.0), max(1.0, h - 10.0), cw, ch, 320, 160, 2, 2)
+   def cols, rows = int(grid.get(0, 2)), int(grid.get(1, 2))
    def old_cols = int(st.get("cols", 0))
    def old_rows = int(st.get("rows", 0))
    st["cols"] = cols
@@ -524,6 +552,10 @@ fn point_contains(dict st, f64 x, f64 y) bool {
    y >= float(st.get("y", 0.0)) && y <= float(st.get("y", 0.0)) + float(st.get("h", 0.0))
 }
 
+fn pointer_dragging(dict st) bool {
+   is_open(st) && vterm.pointer_dragging(st.get("vt", 0))
+}
+
 fn _event_data(dict st, any data) dict {
    mut d = is_dict(data) ? data : dict(8)
    d["mod"] = int(d.get("mod", d.get("mods", 0)))
@@ -536,12 +568,14 @@ fn _event_data(dict st, any data) dict {
 fn handle_event(dict st, int typ, any data) list {
    if !is_open(st) { return [st, false] }
    st = _ensure_vt(st)
+   vterm.set_viewport(float(st.get("x", 0.0)), float(st.get("y", 0.0)))
    def d = _event_data(st, data)
    def mouse_event = typ == EVENT_MOUSE_BUTTON_PRESSED || typ == EVENT_MOUSE_BUTTON_RELEASED || typ == EVENT_MOUSE_POS_CHANGED || typ == EVENT_MOUSE_SCROLL
    if mouse_event {
       def inside = point_contains(st, float(d.get("x", -1.0)), float(d.get("y", -1.0)))
       if typ == EVENT_MOUSE_BUTTON_PRESSED { st["focus"] = inside }
-      if !inside { return [st, false] }
+      def continuing_drag = pointer_dragging(st) && (typ == EVENT_MOUSE_POS_CHANGED || typ == EVENT_MOUSE_BUTTON_RELEASED)
+      if !inside && !continuing_drag { return [st, false] }
    } elif !is_focused(st) {
       return [st, false]
    }
@@ -559,6 +593,9 @@ fn draw(dict st) dict {
 }
 
 #main {
+   assert(_next_inactive_tab(2, 0, 0) == 1 && _next_inactive_tab(2, 0, 1) == 1, "inactive terminal tab scheduling never selects the active tab")
+   assert(_next_inactive_tab(3, 0, 1) == 1 && _next_inactive_tab(3, 0, 2) == 2 && _next_inactive_tab(3, 1, 1) == 2,
+      "inactive terminal tabs advance round-robin")
    mut st = new(0)
    st = resize(st, 10.0, 20.0, 400.0, 200.0)
    assert(point_contains(st.set("open", true), 12.0, 24.0), "editor terminal hit")
@@ -574,6 +611,28 @@ fn draw(dict st) dict {
    assert(tab_count(st) == 2 && active_tab(st) == 1 && mode(st) == "repl", "terminal show repl reuses tab")
    st = prev_tab(st)
    assert(active_tab(st) == 0 && tab_title(st, 0).len > 0, "terminal tab previous")
+   def pressed = handle_event(st, EVENT_MOUSE_BUTTON_PRESSED, {"button": 0, "x": 20.0, "y": 30.0, "mod": 0})
+   st = pressed.get(0, st)
+   assert(pointer_dragging(st), "embedded terminal begins pointer selection")
+   def moved = handle_event(st, EVENT_MOUSE_POS_CHANGED, {"x": -20.0, "y": 500.0, "mod": 0})
+   st = moved.get(0, st)
+   assert(pointer_dragging(st), "embedded terminal continues pointer drag outside pane")
+   def released = handle_event(st, EVENT_MOUSE_BUTTON_RELEASED, {"button": 0, "x": -20.0, "y": 500.0, "mod": 0})
+   st = released.get(0, st)
+   assert(!pointer_dragging(st), "embedded terminal releases pointer drag outside pane")
+   def blink_vt = st.get("vt")
+   def blink_phase = vterm.cursor_blink_phase(blink_vt)
+   if blink_phase >= 0 {
+      mut blink_tabs = _tabs(st)
+      mut blink_tab = _tab_at(blink_tabs, active_tab(st))
+      blink_tab["last_blink_phase"] = 1 - blink_phase
+      blink_tabs[active_tab(st)] = blink_tab
+      st["tabs"] = blink_tabs
+      st = update(st)
+      assert(bool(st.get("hot", false)), "embedded terminal cursor blink requests a redraw")
+      st = update(st)
+      assert(!bool(st.get("hot", false)), "embedded terminal cursor blink redraw is bounded")
+   }
    st = close_tab(st, 0)
    assert(tab_count(st) == 1 && active_tab(st) == 0, "terminal tab close")
    st = dismiss(st)

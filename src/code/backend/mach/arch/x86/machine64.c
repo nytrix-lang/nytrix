@@ -492,6 +492,7 @@ static void ny_x64_nir_compute_frame(ny_x64_nir_ctx_t *c) {
         in->op == NYIR_STACK_GUARD_LOAD || in->op == NYIR_STACK_GUARD_STORE;
     bool i64_vector_result =
         in->op == NYIR_VEC4_LOAD_I64 || in->op == NYIR_VEC8_LOAD_I64 ||
+        in->op == NYIR_VEC8_GATHER_I64 ||
         in->op == NYIR_VEC4_SET1_I64 || in->op == NYIR_VEC8_SET1_I64 ||
         in->op == NYIR_VEC4_ADD_I64 || in->op == NYIR_VEC8_ADD_I64 ||
         in->op == NYIR_VEC4_SUB_I64 || in->op == NYIR_VEC8_SUB_I64 ||
@@ -1396,7 +1397,8 @@ static void ny_x64_nir_compute_frame(ny_x64_nir_ctx_t *c) {
         op == NYIR_VEC4_SUB_F64 || op == NYIR_VEC4_MUL_F64 ||
         op == NYIR_VEC4_DIV_F64 || op == NYIR_VEC4_FMA_F64 ||
         op == NYIR_VEC4_SET1_F64 || op == NYIR_VEC4_SHUFFLE_F64 ||
-        op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_STORE_I64 ||
+        op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_GATHER_I64 ||
+        op == NYIR_VEC8_STORE_I64 ||
         op == NYIR_VEC8_SET1_I64 || op == NYIR_VEC8_ADD_I64 ||
         op == NYIR_VEC8_SUB_I64 || op == NYIR_VEC8_AND_I64 ||
         op == NYIR_VEC8_OR_I64 || op == NYIR_VEC8_XOR_I64 ||
@@ -4599,6 +4601,41 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
         !ny_x64_nir_store_i64v2(c, dst, 0) ||
         !ny_x64_nir_store_i64v2(c, dst + 2, 1))
       return false;
+    return true;
+  }
+  case NYIR_VEC8_GATHER_I64: {
+    if (!c->target || !(c->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
+      nyr_set_error(c->err, c->err_len,
+                    "nyir x86-64: vec8 i64 gather requires AVX2");
+      return false;
+    }
+    int offsets = ny_x64_nir_slot(c, in->b);
+    int dst = ny_x64_nir_slot(c, in->dst);
+    if (offsets < 0 || offsets + 3 >= NY_X64_NIR_MAX_SLOTS ||
+        dst < 0 || dst + 3 >= NY_X64_NIR_MAX_SLOTS ||
+        !ny_x64_nir_vec_cache_clear(c) ||
+        !ny_x64_nir_load_i64v2(c, offsets, 0) ||
+        !ny_x64_nir_load_i64v2(c, offsets + 2, 1) ||
+        !ny_x64_nir_load_value(c, in->a) ||
+        !nyr_put(c->w, "\tmovq\t%rax, %r11\n"))
+      return false;
+    /*
+     * Snapshot all byte offsets before writing any destination lane. XMM0/1
+     * hold the four signed offsets; R11 keeps the scalar base. This avoids
+     * changing a live input when the destination home aliases its source.
+     */
+    for (int lane = 0; lane < 4; ++lane) {
+      int xmm = lane >> 1;
+      if ((lane & 1) &&
+          !nyr_printf(c->w, "\tpsrldq\t$8, %%xmm%d\n", xmm))
+        return false;
+      if (!nyr_printf(c->w,
+                      "\tmovq\t%%xmm%d, %%r10\n"
+                      "\tmovq\t(%%r11,%%r10), %%rax\n",
+                      xmm) ||
+          !ny_x64_nir_store(c, dst + lane))
+        return false;
+    }
     return true;
   }
   case NYIR_VEC8_STORE_I64: {

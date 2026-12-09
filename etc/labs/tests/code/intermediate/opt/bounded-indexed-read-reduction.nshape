@@ -1,0 +1,85 @@
+shape optcheck_bounded_indexed_read_reduction {
+  ci windows-skip
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 llvm vectorize indexed-load gather reduction bounds tail]
+  template ny-test-test_index
+  flags_matrix "--native-only --native-backend=x86_64 -O0 --nyr-verify --native-result-oracle=0 --no-progress; --native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0 --no-progress; --native-backend=llvm --jit --jit-engine=orc -O3 --no-progress"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+;; Run this fixture with NYTRIX_VEC_INDEXED_READS=1 while gather lowering is
+;; opt-in. The reduction reads non-contiguous positions, including repeated
+;; first/last positions; no vector lane may read past the selected tail.
+fn indexed_sum(ptr values, ptr positions, int start, int stop) int {
+  mut int total = 0
+  mut int i = start
+  while i < stop {
+    total += i64buf_load(values, i64buf_load(positions, i))
+    i += 1
+  }
+  total
+}
+
+fn guarded_sum(ptr values, ptr positions, int count) int {
+  mut int total = 0
+  mut int i = 0
+  while i < count {
+    def int index = i64buf_load(positions, i)
+    if index >= 0 && index < 64 {
+      total += i64buf_load(values, index)
+    }
+    i += 1
+  }
+  total
+}
+
+def values = i64buf_new(64)
+def positions = i64buf_new(67)
+def prefix = i64buf_new(68)
+mut int i = 0
+while i < 64 {
+  i64buf_store(values, i, i * 37 - 71)
+  i += 1
+}
+i64buf_store(prefix, 0, 0)
+i = 0
+while i < 67 {
+  mut int index = (i * 19 + 3) % 64
+  if i % 9 == 0 { index = 63 }
+  if i % 7 == 0 { index = 0 }
+  i64buf_store(positions, i, index)
+  ;; Compute the oracle directly from the index arithmetic, without a gather.
+  i64buf_store(prefix, i + 1, i64buf_load(prefix, i) + index * 37 - 71)
+  i += 1
+}
+
+def starts = [0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 5, 6, 9, 13, 31, 63, 64]
+def stops  = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65, 67]
+mut int test_index = 0
+while test_index < starts.len() {
+  def int start = starts[test_index]
+  def int stop = stops[test_index]
+  def int expected = i64buf_load(prefix, stop) - i64buf_load(prefix, start)
+  assert(indexed_sum(values, positions, start, stop) == expected,
+         "bounded indexed reduction and tail match scalar oracle")
+  test_index += 1
+}
+
+;; Negative and upper-bound sentinel positions must never reach the load.
+def guarded = i64buf_new(8)
+i64buf_store(guarded, 0, -1)
+i64buf_store(guarded, 1, 0)
+i64buf_store(guarded, 2, 64)
+i64buf_store(guarded, 3, 63)
+i64buf_store(guarded, 4, -4)
+i64buf_store(guarded, 5, 1)
+i64buf_store(guarded, 6, 71)
+i64buf_store(guarded, 7, 0)
+assert(guarded_sum(values, guarded, 8) == 2084,
+       "negative/out-of-range positions are skipped before reading")
+0
+NY
+}

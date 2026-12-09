@@ -571,6 +571,132 @@ static bool nir_verify_select_types(const nyr_func_t *f,
 }
 
 /*
+ * A gather's offsets must already be a real four-lane vector. The type map
+ * records an operand's required class, so it alone cannot distinguish a
+ * scalar value incorrectly supplied as a vector operand. Follow producer
+ * kinds, COPYs and fully-vector PHIs to establish the representation.
+ */
+static bool nir_gather_vec8_producer(nyr_op_t op) {
+  switch (op) {
+  case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_GATHER_I64:
+  case NYIR_VEC8_SET1_I64:
+  case NYIR_VEC8_ADD_I64:
+  case NYIR_VEC8_SUB_I64:
+  case NYIR_VEC8_AND_I64:
+  case NYIR_VEC8_OR_I64:
+  case NYIR_VEC8_XOR_I64:
+  case NYIR_VEC8_MUL_I64:
+  case NYIR_VEC8_SAR_I64:
+  case NYIR_VEC8_SHR_I64:
+  case NYIR_VEC8_SHL_I64:
+  case NYIR_VEC8_CMP_I64:
+  case NYIR_VEC8_SELECT_I64:
+  case NYIR_VEC8_DIV_CONST_I64:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool nir_gather_vec8_offsets(const nyr_func_t *f, const int *defs,
+                                    int root, unsigned char *seen,
+                                    int *pending) {
+  size_t count = (size_t)f->next_value;
+  memset(seen, 0, count * sizeof(*seen));
+  seen[root] = 1;
+  pending[0] = root;
+  size_t pending_count = 1;
+  bool has_vector_source = false;
+  while (pending_count) {
+    int value = pending[--pending_count];
+    if (defs[value] < 0)
+      return false;
+    const nyr_inst_t *def = &f->data[(size_t)defs[value]];
+    if (nir_gather_vec8_producer(def->op)) {
+      has_vector_source = true;
+      continue;
+    }
+    if (def->op == NYIR_COPY) {
+      int source = def->a;
+      if (source < 0 || (size_t)source >= count)
+        return false;
+      if (!seen[source]) {
+        seen[source] = 1;
+        pending[pending_count++] = source;
+      }
+    } else if (def->op == NYIR_PHI && def->phi_incoming_len) {
+      for (size_t k = 0; k < def->phi_incoming_len; ++k) {
+        int source = def->phi_incoming[k].value;
+        if (source < 0 || (size_t)source >= count)
+          return false;
+        if (!seen[source]) {
+          seen[source] = 1;
+          pending[pending_count++] = source;
+        }
+      }
+    } else {
+      return false;
+    }
+  }
+  /*
+   * A graph containing only cyclic COPY/PHI values has no concrete lanes.
+   */
+  return has_vector_source;
+}
+
+static bool nir_verify_gather_types(const nyr_func_t *f,
+                                    nir_verify_types_t *shared, char *err,
+                                    size_t err_len) {
+  bool has_gather = false;
+  for (size_t i = 0; i < f->len && !has_gather; ++i)
+    has_gather = f->data[i].op == NYIR_VEC8_GATHER_I64;
+  if (!has_gather)
+    return true;
+  if (!nir_verify_types_get(shared, f))
+    return nyr_err(err, err_len, "native NYIR verify: cannot build gather type map");
+  const nyr_type_map_t *types = &shared->types;
+  int *defs = nyr_build_defs(f);
+  unsigned char *seen = calloc((size_t)f->next_value, sizeof(*seen));
+  int *pending = malloc((size_t)f->next_value * sizeof(*pending));
+  if (!defs || !seen || !pending) {
+    free(defs);
+    free(seen);
+    free(pending);
+    return nyr_err(err, err_len, "native NYIR verify: out of memory");
+  }
+
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_VEC8_GATHER_I64)
+      continue;
+    int a = in->a, b = in->b;
+    if (a < 0 || b < 0 || (size_t)a >= types->value_count ||
+        (size_t)b >= types->value_count ||
+        types->value_f64[a] || types->value_f32[a] ||
+        types->value_v128_i64[a] || types->value_v256_i64[a] ||
+        types->value_v128_f64[a] || types->value_v256_f64[a] ||
+        types->value_v128_f32[a] ||
+        !types->value_v256_i64[b] ||
+        types->value_f64[b] || types->value_f32[b] ||
+        types->value_v128_f64[b] || types->value_v256_f64[b] ||
+        types->value_v128_f32[b] ||
+        !nir_gather_vec8_offsets(f, defs, b, seen, pending)) {
+      free(defs);
+      free(seen);
+      free(pending);
+      return nir_verify_inst_err(f, err, err_len, in, i,
+                                 "vec8.gather.i64 requires a scalar address "
+                                 "and four i64 byte-offset lanes");
+    }
+  }
+  free(defs);
+  free(seen);
+  free(pending);
+  return true;
+}
+
+/*
  * Resolve only representation facts carried by NYIR itself. Copies preserve
  * their input class, and a PHI preserves a class only when every incoming
  * value is known and agrees. Do not infer raw/tagged or pointer classes from
@@ -1465,6 +1591,10 @@ static bool nir_verify_dominance(const nyr_func_t *f, char *err,
     case NYIR_VEC8_STORE_F32:
       CHECK_DOMINATES(in->a);
       CHECK_DOMINATES(in->b >= 0 ? in->b : in->c);
+      break;
+    case NYIR_VEC8_GATHER_I64:
+      CHECK_DOMINATES(in->a);
+      CHECK_DOMINATES(in->b);
       break;
     case NYIR_VEC4_FMA_F64:
     case NYIR_VEC8_SELECT_I64:
@@ -3025,6 +3155,23 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
                                    "invalid unary value operand");
       }
       break;
+    case NYIR_VEC8_GATHER_I64:
+      if (in->dst < 0 || !nir_value_defined(f, defined, in->a) ||
+          !nir_value_defined(f, defined, in->b) || in->c != -1 ||
+          in->d != -1 || in->e != -1 || in->f != -1 || in->imm != 0 ||
+          in->flags != 0 || in->symbol || in->extra_args ||
+          in->extra_args_len != 0 || in->phi_incoming ||
+          in->phi_incoming_len != 0 ||
+          (in->scalar_class != NYIR_SCALAR_UNKNOWN &&
+           in->scalar_class != NYIR_SCALAR_I64_RAW) ||
+          in->effects != (NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP)) {
+        free(defined);
+        return nir_verify_inst_err(
+            f, err, err_len, in, i,
+            "vec8.gather.i64 requires dst, scalar base a, vec8 offsets b, "
+            "and non-volatile 8-byte loads with no extra operands");
+      }
+      break;
     case NYIR_VA_ARG:
       if (in->dst < 0 || !nir_value_defined(f, defined, in->a) ||
           (in->imm != 0 && in->imm != 1) ||
@@ -3439,6 +3586,7 @@ static bool nir_verify_impl(const nyr_func_t *f, char *err, size_t err_len) {
   nir_verify_types_t shared_types = {0};
   bool scalar_ok =
       nir_verify_select_types(f, &shared_types, err, err_len) &&
+      nir_verify_gather_types(f, &shared_types, err, err_len) &&
       nir_verify_call_scalar_classes(f, &shared_types, err, err_len) &&
       nir_verify_store_scalar_classes(f, &shared_types, err, err_len) &&
       nir_verify_local_store_scalar_classes(f, &shared_types, err, err_len) &&
@@ -4413,6 +4561,13 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
           sec = true;
         }
         break;
+      case NYIR_VEC8_GATHER_I64:
+        /*
+         * Arbitrary per-lane offsets cannot inherit the scalar metadata
+         * header exemption: a lane can target any readable address.
+         */
+        sec = true;
+        break;
       case NYIR_CALL:
         if (ct_call_is_meta_public(in->symbol)) {
           /*
@@ -4501,11 +4656,12 @@ bool nyr_verify_constant_time(const nyr_func_t *f, char *err,
     case NYIR_VEC8_LOAD_F32:
     case NYIR_VEC4_LOAD_I64:
     case NYIR_VEC8_LOAD_I64:
+    case NYIR_VEC8_GATHER_I64:
     case NYIR_VEC4_STORE_F64:
     case NYIR_VEC8_STORE_F32:
     case NYIR_VEC4_STORE_I64:
     case NYIR_VEC8_STORE_I64:
-      if (sa) {
+      if (sa || (in->op == NYIR_VEC8_GATHER_I64 && sb)) {
         free(val_secret);
         free(val_ptr);
         free(val_neg_const);

@@ -1,0 +1,62 @@
+shape dijkstra_source_inline_reaches_native_force_flag {
+  ci windows-skip
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 source-inline native-inliner force-flag]
+  template ny-test-case
+  flags "--native --run --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os (file_exists, file_remove, run_capture, temp_dir, pid)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the native compiler path")
+
+;; Make both callees larger than the normal native inline budget and give
+;; them control flow inside a caller loop. The ordinary helper is the control:
+;; only the source-level @inline force bit should get the other one through.
+mut helper_body = "  mut int value = x\n"
+helper_body += "  try { value += 1 } catch e { value += 2 }\n"
+for i in range(160) {
+  helper_body += "  value = value * 3 + x\n"
+}
+helper_body += "  if x < 0 { value += 7 } else { value -= 3 }\n"
+helper_body += "  value\n"
+mut source = "@inline\n@effects(all)\nfn forced_helper(int x) int {\n" +
+             helper_body + "}\n"
+source += "@effects(all)\nfn unforced_helper(int x) int {\n" +
+          helper_body + "}\n"
+source += "fn caller(int x) int {\n  mut int i = 0\n  mut int total = 0\n"
+source += "  while i < 2 {\n    total += unforced_helper(x + i)\n"
+source += "    total += forced_helper(x + i)\n    i += 1\n  }\n"
+source += "  total\n}\ncaller(5)\n"
+
+def assembly = temp_dir() + "/ny-inline-force-" + to_str(pid()) + ".s"
+def compiled = run_capture(
+    ["env", "NY_TRACE_INLINE=1", compiler, "--color=never",
+     "--native-only", "--native-backend=x86_64", "-O3",
+     "--emit-asm=" + assembly, "-emit-only", "-e", source],
+    [], nil, false)
+def trace = compiled.get("stdout", "") + compiled.get("stderr", "")
+def removed = if file_exists(assembly) { file_remove(assembly) } else { nil }
+def forced_applied = trace.contains("inline: applied callee=forced_helper")
+def unforced_rejected = trace.contains("callee=unforced_helper") &&
+                        trace.contains("reason=loop CFG exceeds native pressure budget")
+def unforced_applied = trace.contains("applied callee=unforced_helper")
+print("inline force trace: forced_applied=", forced_applied,
+      " unforced_rejected=", unforced_rejected,
+      " unforced_applied=", unforced_applied)
+assert(compiled.get("code", 127) == 0,
+       "native compilation succeeds: " + trace)
+assert(forced_applied,
+       "@inline forces the oversized loop callee through native inlining: " +
+       trace)
+assert(unforced_rejected,
+       "equally large unannotated helper is rejected by native inline pressure: " +
+       trace)
+assert(!unforced_applied,
+       "only the source @inline function receives the force behavior")
+NY
+}

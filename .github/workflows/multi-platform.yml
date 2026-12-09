@@ -115,9 +115,12 @@ jobs:
             echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
             echo "LLVM_CONFIG=$llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
             echo "NYTRIX_LLVM_INCLUDE=$llvm_prefix/include" >> "$GITHUB_ENV"
-          elif [[ "$CI_PLATFORM" == windows && "$CI_REPLAY" == true &&
-                  ( "$CI_MODE" == tests || "$CI_MODE" == full ) ]]; then
-            C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
+          elif [[ "$CI_PLATFORM" == windows ]]; then
+            C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-cppcheck mingw-w64-ucrt-x86_64-unicorn mingw-w64-ucrt-x86_64-openssl'
+            echo 'C:/msys64/ucrt64/bin' >> "$GITHUB_PATH"
+            if [[ "$CI_REPLAY" == true && ( "$CI_MODE" == tests || "$CI_MODE" == full ) ]]; then
+              C:/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-gdb'
+            fi
           fi
 
       # Use the full quality gate by default. Patterned manual runs execute only

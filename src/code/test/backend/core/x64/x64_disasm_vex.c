@@ -75,6 +75,27 @@ int main(void) {
             listing);
     return 1;
   }
+  /*
+   * The 213 FMA forms encode their destination in ModRM.reg, multiplier in
+   * VEX.vvvv, and the final addend in ModRM.r/m. Check high-register memory
+   * addressing as well as both positive and negated forms: decoding only the
+   * mnemonic silently hid the operands in the native vec4 f64 listing.
+   */
+  static const unsigned char fma213_memory[] = {
+      0xc4, 0x62, 0x85, 0xa8, 0xb5, 0x58, 0xff, 0xff, 0xff,
+      0xc4, 0x62, 0x85, 0xac, 0xb5, 0x58, 0xff, 0xff, 0xff,
+  };
+  listing = nyr_internal_x64_disasm(fma213_memory,
+                                    (int64_t)sizeof(fma213_memory), 0x3000);
+  if (!strstr(listing,
+              "12288\tvfmadd213pd\tymm14, ymm15, ymmword ptr [rbp-168]\t9\t") ||
+      !strstr(listing,
+              "12297\tvfnmadd213pd\tymm14, ymm15, ymmword ptr [rbp-168]\t9\t") ||
+      strstr(listing, "\tunsupported\t")) {
+    fprintf(stderr, "[x64-disasm-vex] FMA213 memory decode mismatch:\n%s",
+            listing);
+    return 1;
+  }
   static const unsigned char scalar_shuffle_forms[] = {
       0xc4, 0x41, 0x00, 0x12, 0xfe, /* vmovhlps xmm15,xmm0,xmm14 */
       0xc5, 0xf8, 0x15, 0xc0,       /* vunpckhps xmm0,xmm0,xmm0 */
@@ -100,9 +121,13 @@ int main(void) {
   static const unsigned char unsupported[] = {0xc4, 0xe1, 0x7d, 0x77, 0xc0};
   listing = nyr_internal_x64_disasm(unsupported, (int64_t)sizeof(unsupported),
                                     0x2000);
-  if (!strstr(listing, "\tunsupported\t")) {
+  /*
+   * Unknown but length-decodable VEX forms use the explicit vex-unknown
+   * marker so subsequent instruction boundaries remain synchronized.
+   */
+  if (!strstr(listing, "\tvex-unknown\tmap1 opcode 0x77,")) {
     fprintf(stderr,
-            "[x64-disasm-vex] unsupported VEX encoding was not rejected:\n%s",
+            "[x64-disasm-vex] unknown VEX encoding was not marked:\n%s",
             listing);
     return 1;
   }

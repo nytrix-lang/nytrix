@@ -115,11 +115,21 @@ fn _match_level(str q, any row) int {
    _fuzzy(q, _blob(row)) ? 2 : -1
 }
 
-fn _append_level(list out, list rows, str q, int level, int limit) list {
+fn _append_level(list out, list rows, str q, int level, int limit, any seen=nil) list {
    mut i = 0
    while i < rows.len && out.len < limit {
       def row = rows.get(i)
-      if _match_level(q, row) == level { out = out.append(row) }
+      if _match_level(q, row) == level {
+         ;; A command has multiple keyboard aliases, not multiple palette
+         ;; entries. Search every alias, then display each action only once.
+         def id = to_str(row.get(1, ""))
+         if is_dict(seen) && id.len > 0 {
+            if !seen.contains(id) {
+               seen[id] = true
+               out = out.append(row)
+            }
+         } else { out = out.append(row) }
+      }
       i += 1
    }
    out
@@ -130,9 +140,10 @@ fn matches(str query, int limit=1000000) list {
    def q = str.lower(str.strip(query))
    def rows = cmd.enabled(cmd.config())
    mut out = []
-   out = _append_level(out, rows, q, 0, limit)
-   out = _append_level(out, rows, q, 1, limit)
-   out = _append_level(out, rows, q, 2, limit)
+   def seen = dict(128)
+   out = _append_level(out, rows, q, 0, limit, seen)
+   out = _append_level(out, rows, q, 1, limit, seen)
+   out = _append_level(out, rows, q, 2, limit, seen)
    out
 }
 
@@ -153,9 +164,11 @@ fn state_matches(any st, int limit=1000000) list {
       return out
    }
    def q = str.lower(str.strip(query(st)))
-   out = _append_level(out, rows, q, 0, limit)
-   out = _append_level(out, rows, q, 1, limit)
-   out = _append_level(out, rows, q, 2, limit)
+   mut any seen = nil
+   if items_mode(st).len == 0 { seen = dict(128) }
+   out = _append_level(out, rows, q, 0, limit, seen)
+   out = _append_level(out, rows, q, 1, limit, seen)
+   out = _append_level(out, rows, q, 2, limit, seen)
    out
 }
 
@@ -287,5 +300,12 @@ fn which_key(str prefix) list {
    st = set_visible(st, 3)
    st = scroll_by(st, 2)
    assert(commands().len > 0 && selected(st).len > 0 && which_key("C-SPC").len > 0 && visible_matches(st).len <= 3, "editor palette")
+   mut ids = dict(128)
+   for row in matches("") {
+      def id = to_str(row.get(1, ""))
+      assert(!ids.contains(id), "command palette shows one row per action")
+      ids[id] = true
+   }
+   assert(matches("C-SPC x b").len > 0 && to_str(matches("C-SPC x b").get(0).get(1, "")) == "switch-buffer", "aliases remain fuzzy-searchable")
    print("✓ viewer editor palette test passed")
 }

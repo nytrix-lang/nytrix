@@ -1,0 +1,47 @@
+shape test_string_literal_concat_fold {
+  family "native/values"
+  generator "embedded"
+  features ["ny", "test", "string", "optimizer"]
+  template ny-test-case
+  flags "--native-only --nyr-verify -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.error
+
+; Run with NYTRIX_LITERAL_CONCAT_FOLD=1 and a cold compiler cache to exercise
+; the opt-in fold. Every leaf of these trees is a literal. Preserve the final
+; managed string, including the correct UTF-8 byte length and fresh identity.
+fn literal_tree() str { ("ab" + ("C" + "d")) + "é" }
+assert_eq(literal_tree(), "abCdé")
+assert_eq(literal_tree().len, 6)
+assert_eq(("" + ("" + "ready")), "ready")
+assert_eq((("a" + "b") + ("c" + "d")), "abcd")
+assert_eq(to_str("a" + "b"), "ab")
+
+; Only literal subtrees are foldable; a dynamic argument keeps the original
+; concat/conversion behavior and evaluation order.
+fn with_arg(str s) str { ("pre" + "fix") + s + ("!" + "!") }
+assert_eq(with_arg("middle"), "prefixmiddle!!")
+assert_eq(with_arg(""), "prefix!!")
+
+; Compare against an ordinary dynamic concatenation: both paths must yield
+; the same bytes and independent allocations for strings longer than SSO.
+fn as_ptr(any value) ptr { value }
+fn long_concat() str { ("abcdefghijkl" + "mnopqrst") + "uvwxyz" }
+fn ordinary_concat(str a, str b) str { a + b }
+def first = long_concat()
+def second = long_concat()
+def ordinary = ordinary_concat("abcdefghijklmnopqrst", "uvwxyz")
+assert_eq(first, ordinary)
+assert(as_ptr(first) != as_ptr(second),
+       "long concat must allocate a fresh managed result")
+assert(as_ptr(first) != as_ptr(ordinary),
+       "folded concat and ordinary concat keep independent results")
+
+; String transformation bodies must continue to observe the same contents.
+assert_eq(upper("a" + "b"), "AB")
+assert_eq(lower("C" + "D"), "cd")
+print("literal concat folding ok")
+NY
+}

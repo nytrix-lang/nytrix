@@ -2,6 +2,7 @@ shape x11_client_close {
   family "runtime/input"
   generator "embedded"
   features ["ny", "window", "x11", "native-events"]
+  ci windows-skip
   template ny-test-case
   expect compile_and_run
   flags_matrix "--native-only -O0"

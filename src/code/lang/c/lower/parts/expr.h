@@ -1524,6 +1524,30 @@ static int lower_logical_shift_right(c_parser_t *p, int value, unsigned count) {
                                      UINT64_MAX >> count);
 }
 
+/* NYIR has an arithmetic word shift but no scalar logical shift opcode.
+ * Split off the high sign bit so all operations remain ordinary, typed NYIR
+ * and unsigned C shifts can round-trip through textual NYR without an inline
+ * assembler pseudo-instruction. Hardware shift counts are masked modulo 64;
+ * C shifts of 64 or more are undefined, so the valid-count semantics match. */
+static int lower_logical_shift_right_value(c_parser_t *p, int value,
+                                            int amount) {
+  int mask = emit_i64_constant(p, INT64_MAX);
+  int sixty_three = emit_i64_constant(p, 63);
+  int one = emit_i64_constant(p, 1);
+  if (mask < 0 || sixty_three < 0 || one < 0)
+    return -1;
+  int lower = emit_i64_binary(p, NYIR_AND_I64, value, mask);
+  int shifted = lower < 0 ? -1 : emit_i64_binary(p, NYIR_SAR_I64,
+                                                 lower, amount);
+  int sign = emit_i64_binary(p, NYIR_SAR_I64, value, sixty_three);
+  sign = sign < 0 ? -1 : emit_i64_binary(p, NYIR_AND_I64, sign, one);
+  int high_shift = emit_i64_binary(p, NYIR_SUB_I64, sixty_three, amount);
+  int high = sign < 0 || high_shift < 0 ? -1 :
+             emit_i64_binary(p, NYIR_SHL_I64, sign, high_shift);
+  return shifted < 0 || high < 0 ? -1 :
+         emit_i64_binary(p, NYIR_OR_I64, shifted, high);
+}
+
 /* __builtin_popcount{,l,ll}: the classic SWAR sequence over 64 bits. */
 static c_value_t parse_popcount_builtin(c_parser_t *p, bool is_32bit) {
   c_value_t value = parse_expr(p, 1);
@@ -10990,14 +11014,8 @@ static c_value_t parse_expr(c_parser_t *p, int min_precedence) {
         if (left.value < 0)
           return (c_value_t){-1, C_BAD, NULL};
       } else {
-        int result =
-            emit_value(p, (nyr_inst_t){.op = NYIR_INLINE_ASM,
-                                       .dst = -1,
-                                       .a = left.value,
-                                       .b = right.value,
-                                       .imm = -23,
-                                       .effects = NYIR_EFFECT_NONE,
-                                       .symbol = "unsigned-shift-right"});
+        int result = lower_logical_shift_right_value(p, left.value,
+                                                      right.value);
         if (result < 0)
           return (c_value_t){-1, C_BAD, NULL};
         left = (c_value_t){result, C_U64, NULL};

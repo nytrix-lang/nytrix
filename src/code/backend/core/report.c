@@ -391,7 +391,7 @@ static void nyr_native_print_optimization_reasons(FILE *out, const char *name,
         in->op == NYIR_VEC4_STORE_F64 || in->op == NYIR_VEC8_LOAD_F32 ||
         in->op == NYIR_VEC8_STORE_F32 || in->op == NYIR_VEC4_LOAD_I64 ||
         in->op == NYIR_VEC4_STORE_I64 || in->op == NYIR_VEC8_LOAD_I64 ||
-        in->op == NYIR_VEC8_STORE_I64 ||
+        in->op == NYIR_VEC8_GATHER_I64 || in->op == NYIR_VEC8_STORE_I64 ||
         (in->op == NYIR_CALL &&
          (effects & (NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
                      NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_FFI))))
@@ -519,7 +519,7 @@ static void nyr_native_tier_facts_add(nyr_native_tier_facts_t *facts,
         in->op == NYIR_VEC4_STORE_F64 || in->op == NYIR_VEC8_LOAD_F32 ||
         in->op == NYIR_VEC8_STORE_F32 || in->op == NYIR_VEC4_LOAD_I64 ||
         in->op == NYIR_VEC4_STORE_I64 || in->op == NYIR_VEC8_LOAD_I64 ||
-        in->op == NYIR_VEC8_STORE_I64 ||
+        in->op == NYIR_VEC8_GATHER_I64 || in->op == NYIR_VEC8_STORE_I64 ||
         (in->op == NYIR_CALL &&
          (effects & ((unsigned)NYIR_EFFECT_READ_MEMORY |
                      (unsigned)NYIR_EFFECT_WRITE_MEMORY |

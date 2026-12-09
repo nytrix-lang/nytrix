@@ -139,6 +139,7 @@ fn _git_refresh(dict model) dict {
    model["branch"] = br
    model["counts"] = tally
    model["changes"] = _git_change_rows(model, status)
+   model["visual_rev"] = int(model.get("visual_rev", 0)) + 1
    model
 }
 
@@ -213,7 +214,7 @@ fn _project_scan_tree(dict model, str dir, int depth, int max_depth, int limit) 
 ;; Creates a new module state with the supplied configuration.
 fn new(str project_root="") dict {
    def r = project_root.len > 0 ? ospath.normalize(project_root) : getcwd()
-   {"root": r, "open": dict(32), "tree": [], "git": dict(64), "git_dirs": dict(64), "changes": [], "branch": "", "counts": dict(8), "ops_undo": [], "ops_redo": []}
+   {"root": r, "open": dict(32), "tree": [], "git": dict(64), "git_dirs": dict(64), "changes": [], "branch": "", "counts": dict(8), "ops_undo": [], "ops_redo": [], "visual_rev": 0}
 }
 
 ;; Returns the result of the `refresh` operation.
@@ -233,6 +234,7 @@ fn refresh(dict model, int max_depth=4, int limit=0) dict {
       i += 1
    }
    model["tree"] = rows
+   model["visual_rev"] = int(model.get("visual_rev", 0)) + 1
    model
 }
 

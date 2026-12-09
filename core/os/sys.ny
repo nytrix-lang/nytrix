@@ -2,7 +2,7 @@
 ;; Os Sys for Nytrix
 ;; References:
 ;; - core.os
-module core.os.sys(syscall, sys_open, sys_read, sys_write, sys_close, sys_close_quiet, sys_getdents64, sys_ioctl, sys_openpty, STDIN_FD, STDOUT_FD, STDERR_FD)
+module core.os.sys(syscall, sys_kill, sys_open, sys_read, sys_write, sys_close, sys_close_quiet, sys_getdents64, sys_ioctl, sys_openpty, STDIN_FD, STDOUT_FD, STDERR_FD)
 use core
 use core.error
 
@@ -20,6 +20,7 @@ fn syscall(any num, any a=0, any b=0, any c=0, any d=0, any e=0, any f=0) int {
             0 -> 63
             1 -> 64
             3 -> 57
+            62 -> 129
             217 -> 61
             _ -> int(num)
          }
@@ -29,6 +30,7 @@ fn syscall(any num, any a=0, any b=0, any c=0, any d=0, any e=0, any f=0) int {
             0 -> 3
             1 -> 4
             3 -> 6
+            62 -> 37
             217 -> 217
             _ -> int(num)
          }
@@ -37,6 +39,13 @@ fn syscall(any num, any a=0, any b=0, any c=0, any d=0, any e=0, any f=0) int {
    } #else {
       return -1
    } #endif
+}
+
+fn sys_kill(int pid, int signal) int {
+   "Sends a POSIX signal to a process or process group; returns zero or a negative errno."
+   #linux { return syscall(62, pid, signal) }
+   #else { return -1 }
+   #endif
 }
 
 fn sys_open(str path, int flags, int mode) Result<int, int> {

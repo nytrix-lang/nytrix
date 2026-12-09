@@ -2016,6 +2016,7 @@ static size_t nyr_count_vec_ops(const nyr_func_t *f) {
         op == NYIR_VEC4_STORE_I64 || op == NYIR_VEC8_LOAD_F32 ||
         op == NYIR_VEC8_STORE_F32 || op == NYIR_VEC8_SET1_F32 ||
         op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_STORE_I64 ||
+        op == NYIR_VEC8_GATHER_I64 ||
         op == NYIR_VEC8_SET1_I64 || op == NYIR_VEC8_ADD_I64 ||
         op == NYIR_VEC8_MUL_I64 || op == NYIR_VEC8_CMP_I64 ||
         op == NYIR_VEC8_SELECT_I64)

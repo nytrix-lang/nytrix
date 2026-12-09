@@ -10929,6 +10929,31 @@ static bool mach_vector_publish_home(nyr_x64_mach_enc_t *e, uint32_t v,
 }
 
 /*
+ * Gather uses YMM13 as its VSIB index scratch. Vector color 5 also maps to
+ * YMM13, so retire only values actually resident in that physical register
+ * before overwriting it. Every other allocated YMM remains live; a full
+ * vector flush at each gather turned a contiguous probe loop into a spill
+ * and reload loop. The fixed-clobber map in regalloc.c represents this same
+ * YMM13 overwrite to the allocator.
+ */
+static bool mach_gather_evict_index_scratch(nyr_x64_mach_enc_t *e) {
+  if (!e || !e->vec_fast_path || !e->vec_color_seeded)
+    return true;
+  for (uint32_t v = mach_next_set(e->vec_color_seeded, 0, e->vec_colors_len);
+       v < e->vec_colors_len;
+       v = mach_next_set(e->vec_color_seeded, v + 1, e->vec_colors_len)) {
+    const nyr_mach_live_segment_t *seg =
+        mach_vsegment_at(e, v, e->cur_inst);
+    if (!seg || seg->color < 0 || mach_vec_color_preg(seg->color) != 13)
+      continue;
+    if (!mach_vector_publish_home(e, v, seg))
+      return false;
+    e->vec_color_seeded[v] = false;
+  }
+  return true;
+}
+
+/*
  * Before control leaves a single-definition vector's defining block, store
  * its register to the home once (1 = stored, 0 = not applicable, -1 = error).
  * The defining block dominates every use, so the home then stays current and
@@ -11057,6 +11082,114 @@ static bool mach_load_vector_operand(nyr_x64_mach_enc_t *e,
     return mach_ymm_load_v256(e, mach_slot_off(e, op), scratch);
   }
   return mach_load_xmm_v128(e, mach_slot_off(e, op), scratch);
+}
+
+/*
+ * Experimental AVX2 gather decomposition (NYTRIX_VEC_INDEXED_PACK=1).
+ * The only GPR scratch is R10, which is not an allocatable scalar color;
+ * YMM14/15 are the dedicated vector scratch pair. For a spilled index YMM13
+ * is borrowed only after publishing its live owner via the gather clobber
+ * helper. Thus neither the base pointer nor any other colored register is
+ * overwritten. VPEXTRQ returns a signed byte offset unchanged in R10.
+ */
+static bool mach_gather_pack_extract_r10(nyr_x64_mach_enc_t *e, unsigned xmm,
+                                         unsigned lane) {
+  if (xmm >= 16 || lane >= 2)
+    return mach_err(e, "x64: invalid gather pack index lane");
+  mach_r10_index_invalidate(e);
+  /*
+   * VPEXTRQ r10, xmm, imm8: VEX.128.66.0F3A.W1 16 /r ib.
+   */
+  unsigned char vex2 = (unsigned char)(0xc3u &
+                                       ~(xmm >= 8 ? 0x80u : 0u));
+  return mach_bytes(e, (const unsigned char[]){0xc4, vex2, 0xf9, 0x16,
+                                             (unsigned char)(0xc2u |
+                                                             ((xmm & 7u) << 3)),
+                                             (unsigned char)lane}, 6);
+}
+
+static bool mach_gather_pack_load_lane(nyr_x64_mach_enc_t *e, unsigned dst,
+                                       unsigned base, unsigned lane) {
+  if (dst >= 16 || base >= 16 || lane >= 2)
+    return mach_err(e, "x64: invalid gather pack load lane");
+  /*
+   * True byte offsets, with no implicit sizeof(i64) scaling.
+   */
+  ny_x64_mem_addr_t mem = {.base = base, .index = 10, .scale = 1, .disp = 0};
+  if (lane == 0 && dst == 14) {
+    /*
+     * VMOVQ xmm14, qword [base+r10] initializes the low 128-bit half.
+     */
+    return mach_vex(e, 1, true, dst, 10, base, 0, 0x6e) &&
+           mach_emit_mem(e, &mem, dst);
+  }
+  /*
+   * VPINSRQ xmm, xmm, qword [base+r10], lane preserves the other lane.
+   * On the upper half, lane 0 must be inserted (not VMOVQ!), preserving the
+   * original lane 3 offset in XMM15[1] until its extraction.
+   */
+  unsigned char vex2 = (unsigned char)(0xa3u &
+                          ~(dst >= 8 ? 0x80u : 0u) &
+                          ~(base >= 8 ? 0x20u : 0u));
+  unsigned char vex3 = (unsigned char)(0x81u | ((~dst & 15u) << 3));
+  return mach_bytes(e, (const unsigned char[]){0xc4, vex2, vex3, 0x22}, 4) &&
+         mach_emit_mem(e, &mem, dst) && mach_u8(e, lane);
+}
+
+static bool mach_vector_ymm_gather_pack(nyr_x64_mach_enc_t *e,
+                                        const nyr_mach_inst_t *in, int dst_off,
+                                        int assigned) {
+  /*
+   * The original offsets stay in their colored YMM register (or YMM13 if
+   * uncolored) until the last extraction. The output is assembled into
+   * XMM14 + XMM15 and committed only after all four offset loads, so an
+   * aliased destination cannot overwrite the source vector prematurely.
+   */
+  int index_preg = in->src1.kind == NYR_MACH_OPERAND_VREG
+                       ? mach_vreg_vpreg(e, in->src1.as.reg)
+                       : -1;
+  if (index_preg < 0 && !mach_gather_evict_index_scratch(e))
+    return false;
+  unsigned index = 13;
+  if (!mach_load_vector_operand(e, &in->src1, 13, &index))
+    return false;
+
+  unsigned base = 0;
+  if (!mach_addr_base(e, &in->src0, &base))
+    return mach_err(e, "x64: cannot materialize gather pack base pointer");
+
+  /*
+   * Low 128 bits: index lanes 0,1 -> XMM14[0], XMM14[1].
+   */
+  if (!mach_gather_pack_extract_r10(e, index, 0) ||
+      !mach_gather_pack_load_lane(e, 14, base, 0) ||
+      !mach_gather_pack_extract_r10(e, index, 1) ||
+      !mach_gather_pack_load_lane(e, 14, base, 1))
+    return false;
+
+  /*
+   * High 128 bits: keep the original lane 3 index in XMM15[1] while
+   * replacing XMM15[0] with the lane 2 load. Then extract lane 3's offset
+   * before replacing XMM15[1]. This avoids R11/RDX or a scratch spill.
+   */
+  if (!mach_xmm_vextractf128(e, 15, index, 1) ||
+      !mach_gather_pack_extract_r10(e, 15, 0) ||
+      !mach_gather_pack_load_lane(e, 15, base, 0) ||
+      !mach_gather_pack_extract_r10(e, 15, 1) ||
+      !mach_gather_pack_load_lane(e, 15, base, 1))
+    return false;
+
+  unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
+  if (!mach_xmm_vinsertf128(e, d, 14, 15, 1))
+    return false;
+  if (assigned >= 0) {
+    if (e->vec_color_seeded)
+      e->vec_color_seeded[in->dst.as.reg] = true;
+  } else if (!mach_ymm_store_v256(e, dst_off, d)) {
+    return false;
+  }
+  mach_rax_invalidate(e);
+  return true;
 }
 static bool mach_load_float_operand(nyr_x64_mach_enc_t *e,
                                     const nyr_mach_operand_t *op, bool f32,
@@ -13941,6 +14074,7 @@ static bool mach_vector_preserves_loop_fpr(const nyr_x64_mach_enc_t *e,
     return d == a &&
            (d == NYR_MACH_TYPE_V256_I64 || d == NYR_MACH_TYPE_V256_F64);
   case NYR_MACH_LOAD:
+  case NYR_MACH_GATHER_I64:
   case NYR_MACH_ADD:
   case NYR_MACH_SUB:
   case NYR_MACH_MUL:
@@ -14666,8 +14800,16 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
       e->cur_inst = i;
       int cp = mach_vreg_def_preg(e, in->dst.as.reg);
       e->cur_inst = saved;
-      if (cp == 7 || cp == 6 || cp == 2 || cp == 1 || cp == 8 || cp == 9 ||
-          cp == 0)
+      /*
+       * Only a write to an argument register that has not been consumed
+       * yet invalidates the remaining direct reads. A constant placed in a
+       * different register (commonly %rax) leaves every incoming argument
+       * intact, and treating it as a clobber disabled the direct path for
+       * functions whose entry block materializes a local before the
+       * parameter loads.
+       */
+      if (cp >= 0 && cp < 16 &&
+          (pending_arg_mask & (UINT32_C(1) << (unsigned)cp)) != 0)
         incoming_args_live = false;
       continue;
     }
@@ -14688,6 +14830,14 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
         preg >= 0 &&
         ((preg == 3 || (preg >= 12 && preg <= 15)) ||
          (allow_caller_direct && preg != 0 && preg != 4 && preg != 5));
+    if (trace) {
+      ny_dbg_enter_context(e->debug_name);
+      ny_dbg_heuristic_event("X64_PARAM_DIRECT",
+                             "load slot=%zu preg=%d src=%d preg-ok=%d live=%d",
+                             slot, preg, source_regs[slot], (int)preg_ok,
+                             (int)incoming_args_live);
+      ny_dbg_exit_context(e->debug_name);
+    }
     if (incoming_args_live && source_regs[slot] >= 0 && preg_ok) {
       direct_sources[slot] = (int8_t)source_regs[slot];
       direct_slots[slot] = true;
@@ -16049,6 +16199,7 @@ static uint32_t mach_inst_bundle_clobber_mask(const nyr_x64_mach_enc_t *e,
   case NYR_MACH_COPY:
   case NYR_MACH_CONVERT:
   case NYR_MACH_LOAD:
+  case NYR_MACH_GATHER_I64:
   case NYR_MACH_LEA:
   case NYR_MACH_ADD:
   case NYR_MACH_SUB:
@@ -17205,6 +17356,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
    */
   bool env_forces_stack = getenv("NYTRIX_FORCE_STACK_GPR") != NULL;
   bool indirect_memory = mach_has_indirect_memory(mach);
+  /*
+   * A gather also dereferences a runtime GPR address. Keep the loop-home
+   * memory alias policy as conservative as an ordinary indirect LOAD.
+   */
+  for (size_t i = 0; !indirect_memory && i < mach->inst_len; ++i)
+    indirect_memory = mach->insts[i].opcode == NYR_MACH_GATHER_I64;
   bool indirect_store = indirect_memory && mach_has_indirect_store(mach);
   /*
    * An opaque memory effect is not a register clobber. Calls are handled by
@@ -17758,6 +17915,12 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       }
     }
   }
+  const char *home_add_copy_option = getenv("NYTRIX_PRIVATE_HOME_ADD_COPY");
+  bool private_home_add_copy =
+      home_add_copy_option && *home_add_copy_option &&
+      strcmp(home_add_copy_option, "0") != 0 &&
+      strcmp(home_add_copy_option, "off") != 0 &&
+      strcmp(home_add_copy_option, "false") != 0;
   for (size_t order_i = 0; order_i < mach->block_len; ++order_i) {
     size_t bi = e->block_order[order_i];
     const nyr_mach_block_t *blk = &mach->blocks[bi];
@@ -19453,6 +19616,91 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           return false;
         break;
       }
+      case NYR_MACH_GATHER_I64: {
+        /*
+         * Keep the verified AVX2 VPGATHERQQ v2 default unchanged.
+         */
+        static _Atomic int indexed_pack = -1;
+        if (indexed_pack < 0) {
+          const char *option = getenv("NYTRIX_VEC_INDEXED_PACK");
+          indexed_pack = option && *option && strcmp(option, "0") != 0 &&
+                                 strcmp(option, "off") != 0 &&
+                                 strcmp(option, "false") != 0;
+        }
+        /*
+         * VPGATHERQQ ymmD, [rax + ymm13*1], ymm15. Byte offsets are
+         * signed qwords and must not be scaled by sizeof(i64). The AVX2
+         * instruction destroys its mask, so YMM13 (index), YMM14 (result)
+         * and YMM15 (mask) are distinct when the result is uncolored. A
+         * colored result can use its assigned register except YMM13; the
+         * index is then copied into YMM13 before overwriting the old value.
+         * YMM14/15 are reserved scratch, and YMM13 is fixed-clobbered in
+         * the vector register allocator.
+         *
+         * Preserve only an existing live YMM13 color before using it as a
+         * scratch, and keep the result in its assigned register when possible.
+         * Every mask lane is set, so all four result lanes are overwritten;
+         * the destination's prior contents never need initialization.
+         */
+        if (!e->target || !(e->target->caps & NY_NATIVE_CAP_MACH_AVX2) ||
+            mach_v128_type(mach, &in->dst) != NYR_MACH_TYPE_V256_I64 ||
+            mach_v128_type(mach, &in->src1) != NYR_MACH_TYPE_V256_I64 ||
+            !mach_is_i64(mach, &in->src0))
+          return mach_err(
+              e, "x64: gather_i64 requires AVX2, pointer base and "
+                 "v256.i64 offsets/result");
+        int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
+                           ? mach_vreg_vpreg(e, in->dst.as.reg)
+                           : -1;
+        if (indexed_pack) {
+          if (!mach_vector_ymm_gather_pack(e, in, dst, assigned))
+            return false;
+          break;
+        }
+        unsigned d = assigned >= 0 && assigned != 13
+                         ? (unsigned)assigned
+                         : 14;
+        int index_preg = in->src1.kind == NYR_MACH_OPERAND_VREG
+                             ? mach_vreg_vpreg(e, in->src1.as.reg)
+                             : -1;
+        /*
+         * Index already in YMM13 can be consumed without clobbering it.
+         */
+        if (index_preg != 13 && !mach_gather_evict_index_scratch(e))
+          return false;
+        unsigned index = 13;
+        if (!mach_load_vector_operand(e, &in->src1, 13, &index) ||
+            (index != 13 && !mach_ymm_mov_reg(e, 13, index)) ||
+            !mach_ymm_op3_reg(e, 15, 15, 15, 0x76) || /* all-ones mask */
+            !mach_load_op_rax(e, &in->src0))
+          return false;
+        /*
+         * VEX.256.66.0F38.W1 91 /r, VSIB YMM13, scale=1. VEX.R and
+         * ModRM.reg encode the chosen result; VEX.vvvv names mask YMM15.
+         */
+        unsigned char vex2 = (unsigned char)(0xa2u &
+                                    ~(d >= 8 ? 0x80u : 0u));
+        unsigned char modrm = (unsigned char)(0x04u | ((d & 7u) << 3));
+        if (!mach_bytes(e, (const unsigned char[]){0xc4, vex2, 0x85, 0x91,
+                                                  modrm, 0x28}, 6))
+          return false;
+        if (assigned == 13) {
+          /*
+           * A destination using color 5 needs YMM13 after the VSIB read.
+           */
+          if (!mach_gather_evict_index_scratch(e) ||
+              !mach_ymm_mov_reg(e, 13, 14))
+            return false;
+        }
+        if (assigned >= 0) {
+          if (e->vec_color_seeded)
+            e->vec_color_seeded[in->dst.as.reg] = true;
+        } else if (!mach_ymm_store_v256(e, dst, 14)) {
+          return false;
+        }
+        mach_rax_invalidate(e);
+        break;
+      }
       case NYR_MACH_POPCOUNT64:
         if (!mach_is_i64(mach, &in->dst) || !mach_is_i64(mach, &in->src0))
           return mach_err(
@@ -19525,6 +19773,73 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
             in->dst.kind == NYR_MACH_OPERAND_VREG &&
             mach_sib_scaled_index_only_feeds_add(e, in->dst.as.reg))
           break;
+        /*
+         * Experimental adjacent stack-home update:
+         *   t = x + K; x = t  ->  mov x_home, rax; add K, rax; mov rax, x_home
+         *
+         * The producer and single COPY consumer are adjacent in one MIR
+         * block. Both x uses are uncolored, so neither instruction can
+         * observe a register-carried value that differs from its home; the
+         * producer has exactly one definition/reference pair and no later
+         * uses. Restrict to a non-shared 8-byte private home, with no pending
+         * RAX/SIB/address fold and no dead-home elimination. Unlike a memory
+         * RMW ADD (which benchmarked slower on BFS), the value is updated in
+         * a register with the same load/store data dependencies as baseline.
+         * Only the home of x is written, which is exactly the COPY's effect.
+         */
+        if (in->opcode == NYR_MACH_ADD && n + 1 < blk->inst_count &&
+            in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->src0.kind == NYR_MACH_OPERAND_VREG && !in->narrow32 &&
+            !e->pending_rax_valid && !e->pending_sib_valid &&
+            !e->pending_disp_valid && !e->pending_frame_valid &&
+            private_home_add_copy && !nyr_debug_locals_enabled()) {
+          const nyr_mach_inst_t *copy = &in[1];
+          uint32_t source = in->src0.as.reg;
+          uint32_t temp = in->dst.as.reg;
+          int64_t k = 0;
+          bool match = temp != source &&
+                       copy->opcode == NYR_MACH_COPY &&
+                       copy->dst.kind == NYR_MACH_OPERAND_VREG &&
+                       copy->dst.as.reg == source &&
+                       copy->src0.kind == NYR_MACH_OPERAND_VREG &&
+                       copy->src0.as.reg == temp && !copy->narrow32 &&
+                       mach_is_i64(mach, &in->dst) &&
+                       mach_is_i64(mach, &in->src0) &&
+                       mach_is_i64(mach, &copy->dst) &&
+                       e->vreg_use_count && e->vreg_any_ref &&
+                       e->vreg_use_count[temp] == 1 &&
+                       e->vreg_any_ref[temp] == 2 &&
+                       mach_operand_const_i64(e, &in->src1, &k) &&
+                       k != 0 && k >= INT8_MIN && k <= INT8_MAX &&
+                       mach_vreg_assigned_preg(e, source) < 0 &&
+                       !mach_vreg_home_shared(e, source);
+          if (match) {
+            size_t pc = e->cur_inst;
+            e->cur_inst = pc + 1;
+            match = mach_vreg_assigned_preg(e, source) < 0;
+            e->cur_inst = pc;
+          }
+          int home = match ? mach_vreg_home_off(e, source) : 0;
+          if (match && home < 0 &&
+              (!e->home_dead || (size_t)(-(int64_t)home) >= e->home_limit ||
+               !e->home_dead[-home])) {
+            if (!mach_load_op_rax(e, &in->src0) ||
+                !mach_alu_preg_imm(e, NYR_MACH_ADD, 0, k))
+              return false;
+            /*
+             * The ADD changed RAX since the home load; an unchanged sticky
+             * tag would incorrectly suppress the writeback.
+             */
+            mach_rax_invalidate(e);
+            if (!mach_store_rax_slot(e, home, (int)source))
+              return false;
+            if (e->gpr_home_stored)
+              e->gpr_home_stored[source] = true;
+            e->last_home_store_end = 0;
+            ++n;
+            break;
+          }
+        }
         if (in->opcode == NYR_MACH_SHL && mach_shl_add_fuse_begin(e, in))
           break;
         if (in->opcode == NYR_MACH_ADD && e->shl_fuse_valid &&

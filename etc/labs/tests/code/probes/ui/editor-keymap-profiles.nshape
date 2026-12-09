@@ -1,7 +1,7 @@
 shape editor_keymap_profiles {
   family "runtime-ui"
   generator "regression"
-  features [ui editor keymap emacs help]
+  features [ui editor keymap unified emacs-inspired help]
   template ny-test-case
   flags_matrix "--native --run; --native-backend=llvm --jit --jit-engine=mcjit -O0"
   timeout 420
@@ -15,19 +15,19 @@ use core.os.ui.window.consts as key
 use core.os (pid, file_write, file_remove)
 use core.os.path as path
 
-assert(id_for_chord("C-SPC f s") == "save" && id_for_chord("C-c") == "copy" && id_for_chord("C-y") == "redo" && by_id("lsp-status").len > 0, "editor commands")
+assert(keymap() == "unified" && keymap_names() == ["unified"], "single unified keymap")
+assert(id_for_chord("C-SPC f s") == "save" && id_for_chord("C-c") == "copy" && id_for_chord("C-x") == "cut" && id_for_chord("C-v") == "paste" && id_for_chord("C-y") == "redo" && by_id("lsp-status").len > 0, "modern command keys")
 mut cfg = config()
 cfg = set_enabled(cfg, "lsp", false)
 assert(which_key("C-SPC").len > 0 && with_tag("lsp", cfg).len == 0 && toggles().len > 0, "editor which-key")
-assert(set_keymap("emacs") && keymap() == "emacs", "emacs keymap selects")
-assert(id_for_chord("C-x C-s") == "save" && id_for_chord("C-y") == "paste" && id_for_chord("C-h k") == "describe-key", "emacs bindings")
-assert(id_for_chord("C-x") == "" && which_key("C-x").len >= 10 && which_key("C-h").len >= 4, "C-x and C-h are prefixes with which-key help")
-assert(describe_chord("C-x C-f").contains("open-file") && describe_chord("C-q").contains("not bound"), "describe-key text")
-assert(set_keymap("default") && id_for_chord("C-x") == "cut" && id_for_chord("C-y") == "redo", "default keymap restored")
+assert(id_for_chord("C-SPC x s") == "save" && id_for_chord("C-SPC x f") == "open-file" && id_for_chord("C-SPC h k") == "describe-key", "Emacs-inspired commands in same map")
+assert(id_for_chord("C-x") == "cut" && id_for_chord("C-h") == "replace" && which_key("C-SPC x").len >= 10 && which_key("C-SPC h").len >= 4, "modern direct keys and discoverable leader prefixes")
+assert(describe_chord("C-SPC x f").contains("open-file") && describe_chord("C-q").contains("not bound"), "describe-key text")
+assert(set_keymap("emacs") && keymap() == "unified" && id_for_chord("C-y") == "redo", "old Emacs setting cannot swap meanings")
+assert(set_keymap("default") && keymap() == "unified" && id_for_chord("C-c") == "copy", "legacy default setting resolves to unified")
 assert(!set_keymap("vim"), "unknown keymap rejected")
 
-;; Every chord in the Emacs profile maps to exactly one command.
-set_keymap("emacs")
+;; Every chord in the unified map has exactly one meaning.
 def rows = all_commands()
 mut seen = dict(256)
 mut dup = ""
@@ -38,7 +38,7 @@ while i < rows.len {
    seen[k] = row_id(rows.get(i))
    i += 1
 }
-assert(dup == "", "emacs keymap has no conflicting chord: " + dup)
+assert(dup == "", "unified keymap has no conflicting chord: " + dup)
 ;; No chord is both bound and the prefix of a longer chord (that would make
 ;; the longer one unreachable through the prefix timeout).
 mut shadow = ""
@@ -53,18 +53,26 @@ while a < rows.len {
    }
    a += 1
 }
-assert(shadow == "", "emacs keymap prefix conflict: " + shadow)
-assert(id_for_chord("C-SPC") == "set-mark" && id_for_chord("C-x C-x") == "exchange-mark", "emacs mark bindings")
-assert(id_for_chord("C-c f s") == "save" && which_key("C-c").len > 0, "emacs leader lives on C-c")
-assert(id_for_chord("C-x b") == "switch-buffer" && id_for_chord("C-x C-b") == "switch-buffer", "emacs buffer switcher")
-assert(bindings_for("save").contains("C-x C-s"), "bindings_for lists Emacs save")
-set_keymap("default")
-;; User rebinding wins over the profile and can unbind.
+assert(shadow == "", "unified keymap prefix conflict: " + shadow)
+assert(id_for_chord("C-Shift-SPC") == "set-mark" && id_for_chord("C-@") == "set-mark" && id_for_chord("C-SPC e m") == "set-mark" &&
+   id_for_chord("C-SPC e x") == "exchange-mark", "mark and region always available")
+assert(id_for_chord("M-b") == "move-left-fast" && id_for_chord("M-f") == "move-right-fast" &&
+   id_for_chord("M-<") == "buffer-start" && id_for_chord("M->") == "buffer-end", "Emacs-inspired motion without mode")
+assert(id_for_chord("C-SPC x b") == "switch-buffer" && id_for_chord("C-SPC x 2") == "pane-split-below", "unified Emacs-inspired buffer/pane groups")
+assert(id_for_chord("M-d") == "kill-next-word" && id_for_chord("M-BACKSPACE") == "kill-prev-word" &&
+   id_for_chord("C-SPC e d") == "kill-next-word", "Emacs-inspired kill-word is available next to desktop shortcuts")
+assert(bindings_for("save").contains("C-SPC x s") && bindings_for("save").contains("C-s"), "both save routes in help")
+assert(id_for_chord("C-p") == "open-file" && id_for_chord("C-g") == "goto-line" && id_for_chord("C-w") == "kill-buffer" &&
+   id_for_chord("C-M-g") == "cancel", "quick-open, goto, close, cancel coexist")
+assert(!chord.pending(chord.command_chord(chord.empty_state(), {"key": key.KEY_C, "mods": key.MOD_CONTROL}).get(0)), "Ctrl+C performs a single copy, never arms a prefix")
+assert(id_for_chord(chord.event_chord({"key": key.KEY_SPACE, "mods": key.MOD_CONTROL | key.MOD_SHIFT})) == "set-mark", "Ctrl+Shift+Space is distinct from leader")
+assert(set_keymap("unified") && keymap() == "unified", "single map selected")
+;; User rebinding wins over the one map and can unbind.
 assert(rebind("C-q", "save") && id_for_chord("C-q") == "save", "user binding applies")
 assert(rebind("C-s", "find") && id_for_chord("C-s") == "find", "user binding overrides a profile chord")
 assert(unbind("C-s") && id_for_chord("C-s") == "", "unbind removes a chord")
 assert(!rebind("C-q", "no-such-command"), "unknown command rejected")
-def parsed = parse_bindings("# comment\nC-x C-k = kill-buffer\nbad line\nC-o =\n")
+def parsed = parse_bindings("# comment\nC-SPC x C-k = kill-buffer\nbad line\nC-o =\n")
 assert(parsed.len == 2 && to_str(parsed.get(0).get(1, "")) == "kill-buffer" && to_str(parsed.get(1).get(1, "x")) == "", "binding file parser")
 assert(load_bindings_file("/nonexistent/keys") == -1, "missing file reported")
 def keys_path = path.join(path.temp_dir(), "nytrix-context-keys-" + to_str(pid()))
@@ -84,9 +92,9 @@ def resolved = chord.command_chord(pending.get(0), {"key": key.KEY_Z}, editable)
 assert(id_for_chord(resolved.get(1), editable) == "save", "the conditional chord resolves its registered action")
 def overridden = chord.command_chord(chord.empty_state(), {"key": key.KEY_C, "mods": key.MOD_CONTROL}, preview)
 assert(!chord.pending(overridden.get(0)) && id_for_chord(overridden.get(1), preview) == "find" &&
-   id_for_chord("C-c", {"scratch": true}) == "copy", "an exact conditional action overrides the profile prefix and and binds before or")
+   id_for_chord("C-c", {"scratch": true}) == "copy", "an exact conditional action overrides copy while and binds before or")
 
-;; Buffer switcher: the palette over an item list (C-x b).
+;; Buffer switcher: the palette over an item list (C-SPC x b).
 use core.os.ui.render.viewer.editor.palette as pal
 def buf_rows = [["README.md", "buffer:0", "current", "etc/docs/README.md", "buffer"],
                 ["engine.ny", "buffer:1", "", "etc/labs/engine.ny", "buffer"],
@@ -101,6 +109,15 @@ ps["query"] = "scr"
 assert(pal.state_matches(ps).len == 1 && to_str(pal.state_matches(ps).get(0).get(1)) == "buffer:2", "dirty buffers match their name")
 ps = pal.open(ps)
 assert(pal.items_mode(ps) == "" && pal.state_matches(ps).len > 3, "a plain open returns to the command list")
+def unique = pal.state_matches(ps)
+mut command_ids = dict(128)
+for row in unique {
+   def id = to_str(row.get(1, ""))
+   assert(!command_ids.contains(id), "palette should list each action just once")
+   command_ids[id] = true
+}
+assert(pal.matches("C-SPC x b").len > 0 && to_str(pal.matches("C-SPC x b").get(0).get(1, "")) == "switch-buffer",
+   "all keyboard aliases are searchable without duplicate commands")
 print("commands ok")
 NY
 }

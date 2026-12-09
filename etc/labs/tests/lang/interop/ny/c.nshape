@@ -12,7 +12,7 @@ use core
 #include <stdlib.h> as "getenv"
 #include <math.h> as "cos"
 #windows {
-   #include <windows.h> as "GetCurrentProcess"
+   #include <windows.h> as "GetCurrentProcessId"
 } #else {
    #include <sys/types.h>
    #include <unistd.h> as "get"
