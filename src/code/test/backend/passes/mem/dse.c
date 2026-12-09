@@ -216,8 +216,105 @@ static int ny_check_global_pointer_escape(void) {
   return 0;
 }
 
+static size_t ny_count_op(const nyr_func_t *f, nyr_op_t op) {
+  size_t count = 0;
+  for (size_t i = 0; i < f->len; ++i)
+    count += f->data[i].op == op;
+  return count;
+}
+
+static int ny_make_allocation(nyr_func_t *f) {
+  int count = nyr_opt_const(f, 1);
+  int width = nyr_opt_const(f, 8);
+  return nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_CALL,
+                                     .dst = -1,
+                                     .a = count,
+                                     .b = width,
+                                     .c = -1,
+                                     .d = -1,
+                                     .e = -1,
+                                     .f = -1,
+                                     .imm = 2,
+                                     .symbol = "rt_tbuf_new_raw"});
+}
+
+/*
+ * Packed i64 stores take part in the same proof: an overwriting store to a
+ * buffer survives because an intervening read targets a different allocation.
+ */
+static int ny_check_vector_store_non_aliasing(nyr_op_t store, nyr_op_t load) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int zero = nyr_opt_const(&f, 0);
+  ny_store_local(&f, zero, 0); /* Keep the allocation-store analysis on. */
+  int target = ny_make_allocation(&f);
+  int other = ny_make_allocation(&f);
+  int value = nyr_opt_const(&f, 5);
+  nyr_opt_emit_abc(&f, store, target, value, -1);
+  int observed = nyr_opt_emit_abc(&f, load, other, -1, -1);
+  nyr_opt_emit_abc(&f, store, target, observed, -1);
+  nyr_opt_ret(&f, zero);
+  size_t before = ny_count_op(&f, store);
+  if (!nyr_opt_verify(&f, "dse/vector-disjoint-before") || before != 2) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  if (!nyr_mem_dse(&f) || !nyr_opt_verify(&f, "dse/vector-disjoint-after")) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  size_t after = ny_count_op(&f, store);
+  nyr_ir_func_free(&f);
+  if (after != 1) {
+    fprintf(stderr, "[dse] expected one of two packed disjoint stores to go\n");
+    return 1;
+  }
+  return 0;
+}
+
+/*
+ * The same shape with the read targeting the stored object must keep the
+ * overwritten store: the two addresses overlap.
+ */
+static int ny_check_vector_store_aliasing(nyr_op_t store, nyr_op_t load) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int zero = nyr_opt_const(&f, 0);
+  ny_store_local(&f, zero, 0);
+  int target = ny_make_allocation(&f);
+  int value = nyr_opt_const(&f, 5);
+  nyr_opt_emit_abc(&f, store, target, value, -1);
+  int observed = nyr_opt_emit_abc(&f, load, target, -1, -1);
+  nyr_opt_emit_abc(&f, store, target, observed, -1);
+  nyr_opt_ret(&f, zero);
+  size_t before = ny_count_op(&f, store);
+  if (!nyr_opt_verify(&f, "dse/vector-alias-before") || before != 2) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  if (!nyr_mem_dse(&f) || !nyr_opt_verify(&f, "dse/vector-alias-after")) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  size_t after = ny_count_op(&f, store);
+  nyr_ir_func_free(&f);
+  if (after != 2) {
+    fprintf(stderr, "[dse] removed a packed store whose value is read back\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   return ny_check_overwritten_fork() || ny_check_observed_fork() ||
          ny_check_expanded_call_argument_escape() ||
-         ny_check_global_pointer_escape();
+         ny_check_global_pointer_escape() ||
+         ny_check_vector_store_non_aliasing(NYIR_VEC8_STORE_I64,
+                                            NYIR_VEC8_LOAD_I64) ||
+         ny_check_vector_store_aliasing(NYIR_VEC8_STORE_I64,
+                                        NYIR_VEC8_LOAD_I64) ||
+         ny_check_vector_store_non_aliasing(NYIR_VEC4_STORE_I64,
+                                            NYIR_VEC4_LOAD_I64) ||
+         ny_check_vector_store_aliasing(NYIR_VEC4_STORE_I64,
+                                        NYIR_VEC4_LOAD_I64);
 }

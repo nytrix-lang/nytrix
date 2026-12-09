@@ -174,7 +174,8 @@ static bool md_same(const nyr_func_t *f, const int *defs, int x, int y,
 
 static bool md_is_store(nyr_op_t op) {
   return op == NYIR_STORE_I64 || op == NYIR_VEC4_STORE_F64 ||
-         op == NYIR_VEC8_STORE_F32;
+         op == NYIR_VEC8_STORE_F32 || op == NYIR_VEC8_STORE_I64 ||
+         op == NYIR_VEC4_STORE_I64;
 }
 
 static bool md_is_load(nyr_op_t op) {
