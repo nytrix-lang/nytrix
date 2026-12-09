@@ -145,7 +145,7 @@ jobs:
       # fixture suite before the filtered test step.
       - name: Build compiler for focused test
         if: github.event_name == 'workflow_dispatch' && inputs.pattern != '' && (inputs.mode == 'tests' || inputs.mode == 'full')
-        run: ./make build
+        run: ./make bin
 
       - name: Diagnose a failed NYR native link
         if: failure() && matrix.platform == 'windows'
