@@ -305,8 +305,65 @@ static int ny_check_vector_store_aliasing(nyr_op_t store, nyr_op_t load) {
   return 0;
 }
 
+/*
+ * Overwritten stores reached through a loop-carried pointer PHI: the PHI's
+ * allocation root comes from its entry edge, the back edge is an in-object
+ * `phi + stride`, and an intervening read of a second allocation is
+ * disjoint, so the first store is dead.
+ */
+static int ny_check_phi_rooted_stores(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int zero = nyr_opt_const(&f, 0);
+  int value = nyr_opt_const(&f, 5);
+  int one = nyr_opt_const(&f, 1);
+  ny_store_local(&f, zero, 0); /* Keep the allocation-store analysis on. */
+  int target = ny_make_allocation(&f);
+  int other = ny_make_allocation(&f);
+  nyr_opt_label(&f, 10);
+  nyr_opt_br(&f, 20);
+  nyr_opt_label(&f, 20);
+  int pointer = f.next_value;
+  nyr_opt_phi(&f, 10, target, 0, target); /* Back edge patched below. */
+  nyr_opt_emit_abc(&f, NYIR_VEC8_STORE_I64, pointer, value, -1);
+  int observed = nyr_opt_emit_abc(&f, NYIR_VEC8_LOAD_I64, other, -1, -1);
+  nyr_opt_emit_abc(&f, NYIR_VEC8_STORE_I64, pointer, observed, -1);
+  int advanced = nyr_opt_binop(&f, NYIR_ADD_I64, pointer, one);
+  int keep_going = nyr_opt_const(&f, 1);
+  nyr_opt_br_if(&f, keep_going, 20);
+  nyr_opt_label(&f, 30);
+  nyr_opt_ret(&f, zero);
+  size_t patched = 0;
+  for (size_t i = 0; i < f.len; ++i) {
+    if (f.data[i].op != NYIR_PHI)
+      continue;
+    f.data[i].phi_incoming[1] =
+        (nyr_phi_incoming_t){.predecessor_label = 20, .value = advanced};
+    ++patched;
+  }
+  size_t before = ny_count_op(&f, NYIR_VEC8_STORE_I64);
+  if (patched != 1 || before != 2 ||
+      !nyr_opt_verify(&f, "dse/phi-rooted-before")) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  if (!nyr_mem_dse(&f) || !nyr_opt_verify(&f, "dse/phi-rooted-after")) {
+    nyr_ir_func_free(&f);
+    return 1;
+  }
+  size_t after = ny_count_op(&f, NYIR_VEC8_STORE_I64);
+  nyr_ir_func_free(&f);
+  if (after != 1) {
+    fprintf(stderr,
+            "[dse] lost the allocation root of a loop-carried pointer PHI\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   return ny_check_overwritten_fork() || ny_check_observed_fork() ||
+         ny_check_phi_rooted_stores() ||
          ny_check_expanded_call_argument_escape() ||
          ny_check_global_pointer_escape() ||
          ny_check_vector_store_non_aliasing(NYIR_VEC8_STORE_I64,

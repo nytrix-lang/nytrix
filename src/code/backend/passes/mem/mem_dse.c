@@ -42,12 +42,50 @@ static int md_strip(const nyr_func_t *f, const int *defs, int v) {
 /*
  * Allocation root of an address, or -1 when unknown.
  */
-static int md_root(const nyr_func_t *f, const int *defs, int v) {
-  for (int depth = 0; depth < 64; ++depth) {
+static int md_root_depth(const nyr_func_t *f, const int *defs, int v,
+                         int depth);
+
+/*
+ * Allocation root of a loop-carried pointer. A PHI keeps the identity of the
+ * object when every incoming edge either passes the PHI itself along (an
+ * in-object recurrence through `phi + k`) or names the same allocation; edges
+ * that name different allocations leave the root unknown.
+ */
+static int md_phi_root(const nyr_func_t *f, const int *defs,
+                       const nyr_inst_t *phi, int depth) {
+  if (!phi->phi_incoming || phi->phi_incoming_len == 0 || depth > 8)
+    return -1;
+  int root = -1;
+  for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
+    int in = md_strip(f, defs, phi->phi_incoming[k].value);
+    const nyr_inst_t *d = md_def(f, defs, in);
+    if (d && (d->op == NYIR_ADD_I64 || d->op == NYIR_SUB_I64) && d->a >= 0 &&
+        md_strip(f, defs, d->a) == phi->dst)
+      continue; /* stays inside the object this PHI already names */
+    if (d && phi->phi_incoming[k].value == phi->dst)
+      continue;
+    int r = md_root_depth(f, defs, in, depth + 1);
+    if (r < 0)
+      return -1;
+    if (root < 0)
+      root = r;
+    else if (root != r)
+      return -1;
+  }
+  return root;
+}
+
+static int md_root_depth(const nyr_func_t *f, const int *defs, int v,
+                         int depth) {
+  if (depth > 8)
+    return -1;
+  for (int step = 0; step < 64; ++step) {
     v = md_strip(f, defs, v);
     const nyr_inst_t *d = md_def(f, defs, v);
     if (!d)
       return -1;
+    if (d->op == NYIR_PHI && d->dst == v)
+      return md_phi_root(f, defs, d, depth + 1);
     if (d->op == NYIR_ALLOCA)
       return v;
     if (d->op == NYIR_CALL && d->symbol &&
@@ -63,6 +101,10 @@ static int md_root(const nyr_func_t *f, const int *defs, int v) {
     return -1;
   }
   return -1;
+}
+
+static int md_root(const nyr_func_t *f, const int *defs, int v) {
+  return md_root_depth(f, defs, v, 0);
 }
 
 static bool md_const(const nyr_func_t *f, const int *defs, int v,
