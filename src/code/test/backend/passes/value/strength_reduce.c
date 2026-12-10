@@ -122,6 +122,88 @@ static bool test_shared_intermediate_is_not_rewritten(void) {
   return ok;
 }
 
+/* Three eligible sites in one function exercise the bounded fixpoint. */
+static bool test_multisite_scaled_add(void) {
+  static const int64_t inputs[] = {INT64_MIN, -31, -1, 0, 1, 17, INT64_MAX};
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int partial[3];
+  for (int i = 0; i < 3; ++i) {
+    int scale = 1 << (i + 1);
+    int c = nyr_opt_const(&f, i + 2);
+    int plus = nyr_opt_binop(&f, NYIR_ADD_I64, x, c);
+    int multiplier = nyr_opt_const(&f, scale);
+    int product = nyr_opt_binop(&f, NYIR_MUL_I64, plus, multiplier);
+    partial[i] = nyr_opt_binop(&f, NYIR_ADD_I64, product, x);
+  }
+  int total = nyr_opt_binop(&f, NYIR_ADD_I64, partial[0], partial[1]);
+  total = nyr_opt_binop(&f, NYIR_ADD_I64, total, partial[2]);
+  nyr_opt_ret(&f, total);
+  bool ok = nyr_opt_verify(&f, "strength-reduce/multisite-before");
+  int64_t expected[sizeof(inputs) / sizeof(inputs[0])];
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(inputs[0]); ++i)
+    expected[i] = eval_input(&f, inputs[i]);
+  ok = ok && nyr_strength_reduce(&f) &&
+       nyr_opt_verify(&f, "strength-reduce/multisite-after");
+  for (int k = 0; ok && k < 3; ++k) {
+    const nyr_inst_t *sum = find_def(&f, partial[k]);
+    const nyr_inst_t *mul = sum && sum->op == NYIR_ADD_I64
+                                ? find_def(&f, sum->a)
+                                : NULL;
+    const nyr_inst_t *factor = mul && mul->op == NYIR_MUL_I64
+                                   ? find_def(&f, mul->b)
+                                   : NULL;
+    const nyr_inst_t *offset = sum ? find_def(&f, sum->b) : NULL;
+    ok = factor && factor->op == NYIR_CONST_I64 &&
+         factor->imm == (1 << (k + 1)) + 1 &&
+         offset && offset->op == NYIR_CONST_I64 &&
+         offset->imm == (int64_t)(k + 2) * (1 << (k + 1));
+  }
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(inputs[0]); ++i)
+    ok = expected[i] == eval_input(&f, inputs[i]);
+  if (!ok) {
+    fprintf(stderr, "[strength-reduce] multisite scaled-add failed\n");
+    nyr_dump(stderr, &f, "strength-reduce/multisite");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool test_distribute_single_use_shift(void) {
+  static const int64_t inputs[] = {INT64_MIN, -9, -1, 0, 1, 23, INT64_MAX};
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int c = nyr_opt_const(&f, 9);
+  int plus = nyr_opt_binop(&f, NYIR_ADD_I64, x, c);
+  int sh = nyr_opt_const(&f, 3);
+  int result = nyr_opt_binop(&f, NYIR_SHL_I64, plus, sh);
+  nyr_opt_ret(&f, result);
+  bool ok = nyr_opt_verify(&f, "strength-reduce/distribute-before");
+  int64_t expected[sizeof(inputs) / sizeof(inputs[0])];
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(inputs[0]); ++i)
+    expected[i] = eval_input(&f, inputs[i]);
+  ok = ok && nyr_strength_reduce(&f) &&
+       nyr_opt_verify(&f, "strength-reduce/distribute-after");
+  const nyr_inst_t *sum = find_def(&f, result);
+  const nyr_inst_t *shifted_x = sum && sum->op == NYIR_ADD_I64
+                                  ? find_def(&f, sum->a)
+                                  : NULL;
+  const nyr_inst_t *offset = sum ? find_def(&f, sum->b) : NULL;
+  ok = ok && shifted_x && shifted_x->op == NYIR_SHL_I64 &&
+       shifted_x->a == x && offset && offset->op == NYIR_CONST_I64 &&
+       offset->imm == 72;
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(inputs[0]); ++i)
+    ok = expected[i] == eval_input(&f, inputs[i]);
+  if (!ok) {
+    fprintf(stderr, "[strength-reduce] shift distribution failed\n");
+    nyr_dump(stderr, &f, "strength-reduce/distribute");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 static bool test_signed_power_of_two_division_without_nonnegative_proof(void) {
   static const int64_t inputs[] = {INT64_MIN, -17, -3, -1,       0,
                                    1,         3,   17, INT64_MAX};
@@ -292,6 +374,8 @@ static bool test_clamped_signed_division(void) {
 
 int main(void) {
   if (!test_wraparound_reassociation() ||
+      !test_multisite_scaled_add() ||
+      !test_distribute_single_use_shift() ||
       !test_shared_intermediate_is_not_rewritten() ||
       !test_signed_power_of_two_division_without_nonnegative_proof() ||
       !test_power_of_two_rewrite_preserves_dividend() ||

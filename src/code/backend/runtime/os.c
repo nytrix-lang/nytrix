@@ -4836,7 +4836,17 @@ int64_t rt_thread_join(int64_t tid) {
 }
 
 int64_t rt_mutex_new(void) {
-  pthread_mutex_t *m = calloc(1, sizeof(pthread_mutex_t));
+  static _Atomic int no_padding = -1;
+  if (no_padding < 0) {
+    const char *env = getenv("NYTRIX_NO_MUTEX_PADDING");
+    no_padding = env && *env && strcmp(env, "0") != 0;
+  }
+  /* Distinct 128-byte allocations isolate the usual 40-byte pthread mutex
+   * objects on 64-byte cache lines, even without cache-line alignment. */
+  size_t alloc_size = !no_padding && sizeof(pthread_mutex_t) < 128u
+                          ? 128u
+                          : sizeof(pthread_mutex_t);
+  pthread_mutex_t *m = calloc(1, alloc_size);
   if (!m)
     return 0;
   if (pthread_mutex_init(m, NULL) != 0) {

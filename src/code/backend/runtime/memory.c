@@ -227,8 +227,11 @@ static inline size_t rt_managed_ptr_cache_slot(uintptr_t value) {
 }
 
 /*
- * The writer lock serializes generation updates. Publish the table change
- * with release semantics without a second locked read-modify-write.
+ * Registry table writers hold rt_managed_ptr_lock, but chunk allocations,
+ * frees and temporary recycling invalidate cache entries outside that lock.
+ * These updates can collide in the same generation slot across threads.
+ * Retain an atomic RMW here: load+release-store can lose increments and
+ * accidentally validate a stale thread-local cached pointer answer.
  */
 static inline void rt_managed_ptr_cache_invalidate(uintptr_t value) {
   if (__builtin_expect(

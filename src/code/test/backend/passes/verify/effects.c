@@ -268,6 +268,38 @@ int main(void) {
       return 1;
     }
   }
+  /* Do not treat arbitrary i64 boxing as pure: large values allocate. */
+  const struct {
+    const char *name;
+    unsigned effects;
+  } additions[] = {
+      {"rt_untag", NYIR_EFFECT_CALL},
+      {"rt_bool_not", NYIR_EFFECT_CALL},
+      {"rt_i64_max", NYIR_EFFECT_CALL},
+      {"rt_box_i64", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                          NYIR_EFFECT_ALLOCATION},
+      {"rt_value_is_ptr", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+      {"rt_is_bigint_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+      {"rt_is_str_obj", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+      {"rt_dict_new_internal_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+      {"rt_bigint_from_int", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+      {"rt_str_chr", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+      {"rt_str_chr_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+      {"rt_str_repeat", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                            NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+      {"rt_str_repeat_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                                NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+      {"rt_cstr_builder_repeat_known",
+       NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+           NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP}};
+  for (size_t i = 0; i < sizeof(additions) / sizeof(additions[0]); ++i) {
+    nyr_inst_t call = {.op = NYIR_CALL, .symbol = additions[i].name};
+    if (nyr_call_effect_summary(&call) != additions[i].effects) {
+      fprintf(stderr, "[effects] new summary for %s is wrong\n",
+              additions[i].name);
+      return 1;
+    }
+  }
   nyr_inst_t contracts = {.op = NYIR_CALL};
   for (size_t arg = 0; arg < NYIR_CALL_MAX_ARGS; ++arg)
     nyr_call_arg_contract_set(&contracts, arg, (uint8_t)(arg % 4));

@@ -3320,6 +3320,31 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       target_link_libraries(nyr-packetize-test PRIVATE nyr m)
       add_test(NAME nyr-packetize COMMAND nyr-packetize-test)
 
+      add_executable(nyr-loop-indexed-gather-test
+        "${NYTRIX_ROOT}/src/code/test/backend/passes/value/loop_indexed_gather.c"
+        "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+      target_include_directories(nyr-loop-indexed-gather-test PRIVATE
+        "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include"
+        "${NYTRIX_ROOT}/src/code/test/backend")
+      target_link_libraries(nyr-loop-indexed-gather-test PRIVATE nyr m)
+      add_test(NAME nyr-loop-indexed-gather COMMAND nyr-loop-indexed-gather-test)
+      add_executable(nyr-strength-reduce-test
+        "${NYTRIX_ROOT}/src/code/test/backend/passes/value/strength_reduce.c"
+        "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+      target_include_directories(nyr-strength-reduce-test PRIVATE
+        "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include"
+        "${NYTRIX_ROOT}/src/code/test/backend")
+      target_link_libraries(nyr-strength-reduce-test PRIVATE nyr m)
+      add_test(NAME nyr-strength-reduce COMMAND nyr-strength-reduce-test)
+      add_executable(nyr-effects-test
+        "${NYTRIX_ROOT}/src/code/test/backend/passes/verify/effects.c"
+        "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")
+      target_include_directories(nyr-effects-test PRIVATE
+        "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include"
+        "${NYTRIX_ROOT}/src/code/test/backend")
+      target_link_libraries(nyr-effects-test PRIVATE nyr m)
+      add_test(NAME nyr-effects COMMAND nyr-effects-test)
+
       # Fault-injection coverage of the machine-level correctness contract.
       # Keep it as a runnable CTest, not an unbuilt source-only fixture.
       add_executable(nyr-mach-invariants-test
@@ -3400,6 +3425,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "-DSOURCE_DIR=${NYR_C_TEST_DIR}"
         "-DBINARY_DIR=${NYR_C_TEST_OUTPUT_DIR}/conformance"
         -P "${NYR_C_TEST_DIR}/conformance.cmake")
+    # Protect the O3 raw C address/vectorization boundary with the real C
+    # benchmark sources and their pinned checksums (not just exit status).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_test(NAME nyr-c-bench-nyc-parity
+        COMMAND "${CMAKE_COMMAND}"
+          "-DNYC=$<TARGET_FILE:nyc>"
+          "-DCC=${CMAKE_C_COMPILER}"
+          "-DNYTRIX_ROOT=${NYTRIX_ROOT}"
+          "-DBINARY_DIR=${NYR_C_TEST_OUTPUT_DIR}/bench-parity"
+          -P "${NYR_C_TEST_DIR}/bench-nyc-parity.cmake")
+      set_tests_properties(nyr-c-bench-nyc-parity PROPERTIES TIMEOUT 90)
+    endif()
     if(NYTRIX_USE_ASAN)
       set_tests_properties(nyr-c-conformance PROPERTIES TIMEOUT 600)
     else()

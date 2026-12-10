@@ -10,8 +10,8 @@ shape optcheck_bounded_indexed_read_reduction {
 use core
 use core.tbuf
 
-;; Run this fixture with NYTRIX_VEC_INDEXED_READS=1 while gather lowering is
-;; opt-in. The reduction reads non-contiguous positions, including repeated
+;; Run this fixture both with default gather lowering and with
+;; NYTRIX_VEC_INDEXED_READS=0. The reduction reads non-contiguous positions, including repeated
 ;; first/last positions; no vector lane may read past the selected tail.
 fn indexed_sum(ptr values, ptr positions, int start, int stop) int {
   mut int total = 0

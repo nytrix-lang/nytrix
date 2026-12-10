@@ -94,6 +94,46 @@ static bool mach_loop_has_carried_vector(const nyr_mach_func_t *m,
   return carried;
 }
 
+/* A cloned guard must not have effects or fixed-register variable shifts. */
+static bool mach_rotate_guard_opcode(const nyr_mach_inst_t *in,
+                                      bool chained) {
+  if (in->opcode == NYR_MACH_COPY || in->opcode == NYR_MACH_CMP)
+    return true;
+  if (!chained && (in->opcode == NYR_MACH_ADD || in->opcode == NYR_MACH_XOR))
+    return true;
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_ROTATE_EXTENDED_GUARD");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled)
+    return false;
+  if (chained) {
+    static _Atomic int chained_disabled = -1;
+    if (chained_disabled < 0) {
+      const char *env = getenv("NYTRIX_NO_ROTATE_CHAINED_GUARD");
+      chained_disabled = env && *env && strcmp(env, "0") != 0;
+    }
+    if (chained_disabled)
+      return false;
+  }
+  switch (in->opcode) {
+  case NYR_MACH_ADD:
+  case NYR_MACH_XOR:
+  case NYR_MACH_SUB:
+  case NYR_MACH_AND:
+  case NYR_MACH_OR:
+  case NYR_MACH_MUL:
+    return true;
+  case NYR_MACH_SHL:
+  case NYR_MACH_SAR:
+  case NYR_MACH_SHR:
+    return in->src1.kind == NYR_MACH_OPERAND_IMM;
+  default:
+    return false;
+  }
+}
+
 /*
  * Duplicate a tiny, pure loop guard at a single-block latch. The initial
  * guard remains in place (including for zero trips); subsequent iterations
@@ -148,8 +188,7 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
     bool safe = true;
     for (size_t n = 0; n + 1 < guard_count; ++n) {
       const nyr_mach_inst_t *in = &guard[n];
-      safe &= (in->opcode == NYR_MACH_COPY || in->opcode == NYR_MACH_CMP ||
-               in->opcode == NYR_MACH_ADD || in->opcode == NYR_MACH_XOR) &&
+      safe &= mach_rotate_guard_opcode(in, false) &&
               !in->effects && !in->args && !in->arg_sizes &&
               in->dst.kind == NYR_MACH_OPERAND_VREG &&
               in->dst.reg_class == NYR_MACH_REGCLASS_GPR &&
@@ -316,7 +355,7 @@ static bool mach_rotate_chained_loops(nyr_mach_func_t *m) {
     bool safe = true;
     for (size_t n = 0; n + 1 < guard_count; ++n) {
       const nyr_mach_inst_t *in = &guard[n];
-      safe &= (in->opcode == NYR_MACH_COPY || in->opcode == NYR_MACH_CMP) &&
+      safe &= mach_rotate_guard_opcode(in, true) &&
               !in->effects && !in->args && !in->arg_sizes &&
               in->dst.kind == NYR_MACH_OPERAND_VREG &&
               in->dst.reg_class == NYR_MACH_REGCLASS_GPR &&
