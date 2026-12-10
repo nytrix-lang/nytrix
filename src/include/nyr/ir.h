@@ -204,6 +204,12 @@ typedef enum {
   /* Store fence: orders preceding non-temporal stores before later memory
    * accesses. Appended to keep previously serialized opcode numbers stable. */
   NYIR_SFENCE,
+  /* Four independent, non-volatile i64 loads. dst is four i64 lanes;
+   * a is a scalar address and b is four signed byte offsets. Each effective
+   * address is (uint64_t)a + (uint64_t)b[lane], wrapping modulo 2^64 as
+   * NYIR_ADD_I64 does. Every lane must be safe to read: no masking or
+   * suppressed traps. Appended to preserve serialized opcode numbering. */
+  NYIR_VEC8_GATHER_I64,
   NYIR_OP_COUNT,
 } nyr_op_t;
 

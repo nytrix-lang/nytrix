@@ -1055,6 +1055,7 @@ static bool nyr_ir_eval_with_calls_profile_impl(
     }
     case NYIR_VEC4_LOAD_I64:
     case NYIR_VEC8_LOAD_I64:
+    case NYIR_VEC8_GATHER_I64:
     case NYIR_VEC4_STORE_I64:
     case NYIR_VEC8_STORE_I64:
     case NYIR_VEC4_ADD_I64:
@@ -1099,6 +1100,32 @@ static bool nyr_ir_eval_with_calls_profile_impl(
           eval_slot.vector_values[(size_t)in->dst * 4 + lane] = ptr[lane];
         eval_slot.vector_width[in->dst] = (uint8_t)width;
         values[in->dst] = eval_slot.vector_values[(size_t)in->dst * 4];
+        known[in->dst] = true;
+        nyr_eval_note_value(result, in->dst);
+        break;
+      }
+      if (in->op == NYIR_VEC8_GATHER_I64) {
+        const int64_t *offsets = NULL;
+        if (sizeof(uintptr_t) < sizeof(uint64_t) ||
+            !nyr_eval_read_value(values, known, in->a, &a) ||
+            !nyr_eval_read_vector(&eval_slot, in->b, 4, &offsets))
+          goto unsupported;
+        int64_t lanes[4];
+        for (unsigned lane = 0; lane < 4; ++lane) {
+          /*
+           * NYIR address arithmetic wraps in i64 before dereferencing. Use
+           * memcpy so arbitrary byte offsets do not impose C alignment UB.
+           */
+          uint64_t address = (uint64_t)a + (uint64_t)offsets[lane];
+          if (!address)
+            goto unsupported;
+          memcpy(&lanes[lane], (const void *)(uintptr_t)address,
+                 sizeof(lanes[lane]));
+        }
+        memcpy(&eval_slot.vector_values[(size_t)in->dst * 4], lanes,
+               sizeof(lanes));
+        eval_slot.vector_width[in->dst] = 4;
+        values[in->dst] = lanes[0];
         known[in->dst] = true;
         nyr_eval_note_value(result, in->dst);
         break;

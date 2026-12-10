@@ -384,6 +384,9 @@ RT_DEF("__bigint_sub_into_loop", rt_bigint_sub_into_loop, 5,
 RT_DEF("__bigint_mul_into_loop", rt_bigint_mul_into_loop, 5,
        "fn __bigint_mul_into_loop(old, owned, init, a, b)",
        "Loop-carried BigInt mul reusing the dead previous accumulator.")
+RT_DEF("__bigint_mul_div", rt_bigint_mul_div, 3,
+       "fn __bigint_mul_div(a, b, divisor)",
+       "Divides the product of two BigInts without materializing it.")
 RT_DEF("__bigint_div_into_loop", rt_bigint_div_into_loop, 5,
        "fn __bigint_div_into_loop(old, owned, init, a, b)",
        "Loop-carried BigInt div reusing the dead previous accumulator.")

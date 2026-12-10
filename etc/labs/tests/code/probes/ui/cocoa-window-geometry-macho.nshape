@@ -1,4 +1,5 @@
 shape cocoa-window-geometry-macho {
+  ci windows-skip
   family "probe-suite"
   generator "regression"
   features ["ny", "ui", "cocoa", "geometry", "macho"]

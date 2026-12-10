@@ -2205,12 +2205,28 @@ bool nyr_peephole(nyr_func_t *f) {
             in->b >= mdefs_len)
           continue;
         int other = -1;
-        if (nir_is_const_value(f, mdefs, in->b, 0))
+        int64_t cmp_const = 0;
+        if (nir_is_const_value(f, mdefs, in->b, 0)) {
           other = in->a;
-        else if (nir_is_const_value(f, mdefs, in->a, 0))
+        } else if (nir_is_const_value(f, mdefs, in->a, 0)) {
           other = in->b;
-        else
-          continue;
+        } else {
+          int const_value = -1;
+          if (in->b < mdefs_len && mdefs[in->b] >= 0 &&
+              f->data[(size_t)mdefs[in->b]].op == NYIR_CONST_I64) {
+            const_value = in->b;
+            other = in->a;
+          } else if (in->a < mdefs_len && mdefs[in->a] >= 0 &&
+                     f->data[(size_t)mdefs[in->a]].op == NYIR_CONST_I64) {
+            const_value = in->a;
+            other = in->b;
+          } else {
+            continue;
+          }
+          cmp_const = f->data[(size_t)mdefs[const_value]].imm;
+          if (cmp_const <= 0)
+            continue;
+        }
         if (other < 0 || other >= mdefs_len || mdefs[other] < 0)
           continue;
         size_t mod_pc = (size_t)mdefs[other];
@@ -2234,6 +2250,24 @@ bool nyr_peephole(nyr_func_t *f) {
         int64_t bias = (int64_t)((uint64_t)INT64_MIN + q);
         int64_t limit = (int64_t)((uint64_t)INT64_MIN + 2ULL * q);
         int x_val = mod_in->a;
+        if (cmp_const != 0) {
+          const nyr_range_t *xr = x_val >= 0 && x_val < f->next_value
+                                      ? &facts[x_val].range
+                                      : NULL;
+          /*
+           * `x % d == k` for 0 < k < d is the same divisibility test on x - k:
+           * (x-k)*inv + bias == x*inv + (bias - k*inv), so only the bias
+           * constant changes and the emitted sequence keeps its shape.
+           *
+           * The x64 encoder now prefers a resident source register and
+           * rejects an assigned source that is not resident, so this fold is
+           * enabled by default. NYTRIX_NO_MOD_ODD_RESIDUE=1 disables it.
+           */
+          if (getenv("NYTRIX_NO_MOD_ODD_RESIDUE") ||
+              (uint64_t)cmp_const >= d || !xr || !xr->has_min || xr->min < 0)
+            continue;
+          bias = (int64_t)((uint64_t)bias - (uint64_t)cmp_const * inv);
+        }
         nyr_cmp_t new_cmp =
             in->cmp == NYIR_CMP_EQ ? NYIR_CMP_LE : NYIR_CMP_GT;
         nyr_debug_loc_t dbg = in->debug;

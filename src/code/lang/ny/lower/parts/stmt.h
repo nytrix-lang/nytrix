@@ -6568,18 +6568,21 @@ static bool nyr_collect_dense_cases(const stmt_t *s,
                                     ny_native_dense_case_t *cases,
                                     size_t *count_out) {
   if (!s || !cases || !count_out || s->kind != NY_S_MATCH ||
-      s->as.match.arms.len < 3 || s->as.match.arms.len > 32)
+      s->as.match.arms.len < 3 || s->as.match.arms.len > 32) {
     return false;
+  }
 
   size_t count = 0;
   for (size_t i = 0; i < s->as.match.arms.len; ++i) {
     const match_arm_t *arm = &s->as.match.arms.data[i];
-    if (arm->guard || arm->patterns.len != 1)
+    if (arm->guard || arm->patterns.len != 1) {
       return false;
+    }
     const expr_t *pat = arm->patterns.data[0];
     if (!pat || pat->kind != NY_E_LITERAL ||
-        pat->as.literal.kind != NY_LIT_INT || pat->tok.kind == NY_T_NIL)
+        pat->as.literal.kind != NY_LIT_INT || pat->tok.kind == NY_T_NIL) {
       return false;
+    }
 
     int64_t value = pat->as.literal.as.i;
     size_t pos = count;
@@ -6588,16 +6591,18 @@ static bool nyr_collect_dense_cases(const stmt_t *s,
       --pos;
     }
     if ((pos > 0 && cases[pos - 1].value == value) ||
-        (pos < count && cases[pos].value == value))
+        (pos < count && cases[pos].value == value)) {
       return false;
+    }
     cases[pos] =
         (ny_native_dense_case_t){.value = value, .arm_index = i, .label = -1};
     ++count;
   }
 
   uint64_t span = (uint64_t)cases[count - 1].value - (uint64_t)cases[0].value;
-  if (span > (uint64_t)count * 2u)
+  if (span > (uint64_t)count * 2u) {
     return false;
+  }
   *count_out = count;
   return true;
 }
@@ -17310,6 +17315,9 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
        */
       inline_callees[inline_count].name = func_names[i];
       inline_callees[inline_count].func = &funcs_out[i];
+      inline_callees[inline_count].force =
+          i < all_fn_count && all_fns[i] && all_fns[i]->kind == NY_S_FUNC &&
+          all_fns[i]->as.fn.attr_inline;
       inline_count++;
     }
     nyr_set_inline_callees(inline_callees, inline_count);

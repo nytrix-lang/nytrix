@@ -12,6 +12,7 @@ use core.str as str
 use core.os.ui.window.consts
 use core.os.ui.render
 use core.os.ui.render.viewer.vterm as vterm
+use core.os.ui.render.viewer.terminal as terminal_api
 use core.os.ui.window as window
 use core.os.ui.window.native as nativewin
 use core.os.ui.window.input as uin
@@ -82,20 +83,7 @@ fn font_cell_size(any font, any font_size) list {
    "Returns terminal cell [width, height] derived from font metrics."
    def fs = float(font_size)
    if !font { return [fs * 0.6, max(fs, 20.0)] }
-   def probe = measure_text_fast(font, "M")
-   mut cw, ch = float(probe.get(0, 0.0)), float(probe.get(1, 0.0))
-   if cw <= 1.0 {
-      def aw = measure_text_fast(font, "A")
-      cw = float(aw.get(0, 0.0))
-   }
-   if cw <= 1.0 {
-      def iw = measure_text_fast(font, "i")
-      cw = max(cw, float(iw.get(0, 0.0)))
-   }
-   if cw <= 1.0 { cw = fs * 0.6 }
-   if ch <= 1.0 { ch = fs }
-   cw, ch = max(1.0, float(int(cw + 0.5))), max(1.0, float(int(ch + 0.5)))
-   [cw, ch]
+   terminal_api.terminal_cell_size(font, fs)
 }
 
 fn framebuffer_size(any win) list {
@@ -134,10 +122,10 @@ fn resize_term(any vt, any win_w, any win_h, any font, any font_size) any {
    def cell = font_cell_size(font, font_size)
    def cw = float(cell.get(0, float(font_size) * 0.6))
    def ch = float(cell.get(1, max(float(font_size), 20.0)))
-   def cols = int(fw / cw)
-   def rows = int(fh / ch)
-   set_win_size(int(fw), int(fh))
+   def grid = terminal_api.terminal_grid_size(fw, fh, cw, ch)
+   def cols, rows = int(grid.get(0, 0)), int(grid.get(1, 0))
    if cols <= 0 || rows <= 0 { return vt }
+   set_win_size(int(fw), int(fh))
    mut nvt = vterm.resize(vt, cols, rows)
    nvt = nvt.set("char_w", cw)
    nvt = nvt.set("char_h", ch)
@@ -312,7 +300,11 @@ fn _wrap_history_line(any line, f64 max_w) list {
          }
          def cp = str._utf8_decode_at(rest, i, char_len)
          mut adv = 8.0
-         def page = (cp < 256) ? load64(glyphs_ptr, 0) : load64(glyphs_ptr, ((cp >> 8) & 65535) * 8)
+         mut page = 0
+         if cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) {
+            def page_idx = cp >> 8
+            if page_idx < 4352 { page = load64(glyphs_ptr, page_idx * 8) }
+         }
          if page {
             def off = page + (cp & 255) * 48
             if load32(off, 40) != 0 { adv = load32_f32(off, 0) }

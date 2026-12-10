@@ -90,7 +90,8 @@ static int64_t bf_precision_arg(int64_t p) {
   return p;
 }
 
-static inline ny_bigfloat_t *bf_ptr(int64_t v) {
+static inline __attribute__((always_inline)) ny_bigfloat_t *bf_ptr(
+    int64_t v) {
   if (!is_ptr(v) || !is_heap_ptr(v))
     return NULL;
   if (*(int64_t *)((char *)(uintptr_t)v - 8) != TAG_BIGFLOAT)
@@ -798,15 +799,15 @@ div_allocation_failed:
  * Result storage: `dst` when it is a dead BigFloat temporary with room (the
  * rt_bigfloat_*_into entries), else a fresh allocation.
  */
-static inline int64_t bf_out_alloc(size_t bytes, int64_t dst,
-                                   size_t dst_bytes) {
+static inline __attribute__((always_inline)) int64_t
+bf_out_alloc(size_t bytes, int64_t dst, size_t dst_bytes) {
   if (dst && bytes <= dst_bytes)
     return dst;
   return rt_malloc_uninit((int64_t)bytes);
 }
 
-static int64_t bf_alloc_zero_dst(uint32_t precision, int64_t dst,
-                                 size_t dst_bytes) {
+static inline __attribute__((always_inline)) int64_t
+bf_alloc_zero_dst(uint32_t precision, int64_t dst, size_t dst_bytes) {
   size_t bytes = sizeof(ny_bigfloat_t) + sizeof(uint64_t);
   int64_t p = bf_out_alloc(bytes, dst, dst_bytes);
   if (!p)
@@ -1027,7 +1028,8 @@ static int bf_cmp_obj(const ny_bigfloat_t *a, const ny_bigfloat_t *b) {
  * integer operands while retaining the normal rounding/allocation path for
  * the result.
  */
-static inline bool bf_exact_i64(const ny_bigfloat_t *x, int64_t *out) {
+static inline __attribute__((always_inline)) bool
+bf_exact_i64(const ny_bigfloat_t *x, int64_t *out) {
   if (!x || !out)
     return false;
   if (x->sign == 0) {

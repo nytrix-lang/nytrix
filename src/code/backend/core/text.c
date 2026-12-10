@@ -44,7 +44,9 @@ typedef enum { TY_VOID, TY_INT, TY_F64, TY_F32 } ty_t;
 /*
  * Extern-only result widths; values are `int` after extension.
  */
-typedef enum { RW_NONE, RW_I32, RW_U32, RW_U8, RW_U16 } rw_t;
+typedef enum {
+  RW_NONE, RW_I8, RW_I16, RW_I32, RW_U32, RW_U8, RW_U16
+} rw_t;
 
 typedef struct {
   char *name;
@@ -52,6 +54,7 @@ typedef struct {
   ty_t ret;
   rw_t ret_width;
   ty_t *params;
+  rw_t *param_widths;
   char **pnames;
   size_t nparams;
   bool variadic;
@@ -452,6 +455,7 @@ static bool parse_type_word(const tk_t *t, ty_t *ty, rw_t *rw) {
   } TYPES[] = {{"int", TY_INT, RW_NONE},  {"i64", TY_INT, RW_NONE},
                {"ptr", TY_INT, RW_NONE},  {"bool", TY_INT, RW_NONE},
                {"str", TY_INT, RW_NONE},  {"u64", TY_INT, RW_NONE},
+               {"i8", TY_INT, RW_I8},     {"i16", TY_INT, RW_I16},
                {"i32", TY_INT, RW_I32},   {"u32", TY_INT, RW_U32},
                {"u8", TY_INT, RW_U8},     {"u16", TY_INT, RW_U16},
                {"f64", TY_F64, RW_NONE},  {"f32", TY_F32, RW_NONE},
@@ -655,7 +659,8 @@ static bool parse_signature(px_t *p, fsig_t *s, bool is_extern) {
       break;
     }
     ty_t ty;
-    if (!parse_type_word(peek(p), &ty, NULL) || ty == TY_VOID)
+    rw_t width = RW_NONE;
+    if (!parse_type_word(peek(p), &ty, &width) || ty == TY_VOID)
       FAIL(peek(p), "expected a parameter type (int, ptr, f64, ...)");
     ++p->pos;
     char *pn = NULL;
@@ -667,20 +672,25 @@ static bool parse_signature(px_t *p, fsig_t *s, bool is_extern) {
     if (s->nparams == cap) {
       cap = cap ? cap * 2 : 4;
       ty_t *np = realloc(s->params, cap * sizeof(*np));
-      char **nn = realloc(s->pnames, cap * sizeof(*nn));
-      if (!np || !nn)
+      if (!np)
         return false;
       s->params = np;
+      rw_t *nw = realloc(s->param_widths, cap * sizeof(*nw));
+      if (!nw)
+        return false;
+      s->param_widths = nw;
+      char **nn = realloc(s->pnames, cap * sizeof(*nn));
+      if (!nn)
+        return false;
       s->pnames = nn;
     }
     s->params[s->nparams] = ty;
+    s->param_widths[s->nparams] = width;
     s->pnames[s->nparams++] = pn;
   }
   s->ret = TY_VOID;
   if (parse_type_word(peek(p), &s->ret, &s->ret_width)) {
     ++p->pos;
-    if (!is_extern && s->ret_width != RW_NONE)
-      FAIL(peek_at(p, 0), "narrow result types are for extern functions");
   }
   if (accept_word(p, "as")) {
     tk_t *t = peek(p);
@@ -1429,8 +1439,11 @@ static bool call_fn(fx_t *x, fsig_t *s, tk_t *at, val_t *out) {
    */
   if (s->ret_width != RW_NONE) {
     val_t k;
-    if (s->ret_width == RW_I32) {
-      if (!fx_const_i(x, 32, &k) ||
+    if (s->ret_width == RW_I32 || s->ret_width == RW_I16 ||
+        s->ret_width == RW_I8) {
+      int64_t shift = s->ret_width == RW_I8  ? 56
+                      : s->ret_width == RW_I16 ? 48 : 32;
+      if (!fx_const_i(x, shift, &k) ||
           !fx_bin(x, NYIR_SHL_I64, out->v, k.v, TY_INT, out) ||
           !fx_bin(x, NYIR_SAR_I64, out->v, k.v, TY_INT, out))
         return false;
@@ -1640,7 +1653,15 @@ static int ir_op_at(fx_t *x, const tk_t *t) {
     return -1;
   if (memchr(t->start, '.', t->len))
     return op;
-  if (lookup(x, t->start, t->len) || find_sig(x->p, t->start, t->len))
+  if (lookup(x, t->start, t->len))
+    return -1;
+  /*
+   * A function named `br`, `ret`, or `load` shadows its opcode only when
+   * used as a function call.  Bare `br @label` and `ret %value` remain IR
+   * instructions even when the module also defines those C helpers.
+   */
+  if (find_sig(x->p, t->start, t->len) &&
+      is_punct(peek_at(x->p, 1), "("))
     return -1;
   return op;
 }
@@ -2816,9 +2837,11 @@ static bool lower_function(px_t *p, fsig_t *s, nyr_func_t *f) {
     if (!pd)
       return false;
     for (size_t i = 0; i < s->nparams; ++i)
-      pd[i].type = s->params[i] == TY_F64   ? NYIR_PARAM_F64
-                   : s->params[i] == TY_F32 ? NYIR_PARAM_F32
-                                            : NYIR_PARAM_I64;
+      pd[i].type = s->params[i] == TY_F64    ? NYIR_PARAM_F64
+                   : s->params[i] == TY_F32  ? NYIR_PARAM_F32
+                   : s->param_widths[i] == RW_U8 ? NYIR_PARAM_U8
+                   : s->param_widths[i] == RW_I8 ? NYIR_PARAM_I8
+                                               : NYIR_PARAM_I64;
     char e[256] = {0};
     ok = nyr_func_set_signature(f, pd, s->nparams, 0, NULL, e, sizeof(e));
     free(pd);
@@ -2954,6 +2977,7 @@ nyr_text_module_t *nyr_text_parse(const char *source, size_t length,
     free(p.sigs[i].name);
     free(p.sigs[i].symbol);
     free(p.sigs[i].params);
+    free(p.sigs[i].param_widths);
     for (size_t k = 0; k < p.sigs[i].nparams; ++k)
       free(p.sigs[i].pnames[k]);
     free(p.sigs[i].pnames);

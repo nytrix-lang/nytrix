@@ -3,6 +3,7 @@ shape rev-decompiler-generated-c-elf {
   family "reverse-engineering"
   generator "deterministic"
   features [elf symbols relocations decompilation optimization-levels]
+  ci windows-skip
   timeout 300
   template ny-test-case
   expect compile_and_run

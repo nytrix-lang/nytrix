@@ -626,6 +626,15 @@ static bool lv_two_level_iv_enabled(void) {
   return on != 0;
 }
 
+/*
+ * Kept experimental until indexed-read lowering and its cost model are checked
+ * against the scalar fallback on all supported targets.
+ */
+static bool lv_indexed_reads_enabled(void) {
+  const char *env = getenv("NYTRIX_VEC_INDEXED_READS");
+  return env && strcmp(env, "1") == 0;
+}
+
 static affine_t affine_value(const nyr_func_t *f, const int *defs,
                              const nyr_cfg_t *cfg, const bool *in_loop,
                              int value, int iv, unsigned depth) {
@@ -969,31 +978,82 @@ static bool tbuf_address_parts(const nyr_func_t *f, const int *defs,
   if (in->op == NYIR_COPY)
     return tbuf_address_parts(f, defs, cfg, in_loop, in->a, iv, init, trip,
                               use_pc, depth + 1, root_out, offset_out, why);
+  /*
+   * A row-major inner loop may carry its current element address in a PHI:
+   *
+   *   p = phi(preheader: row_base, latch: p + 8)
+   *   value = load_i64(p)
+   *
+   * Treat this as the same affine stream as row_base + iv * 8, but only when
+   * the PHI has exactly one outside-loop seed and one dominated in-loop
+   * constant-step update. The seed still has to resolve to a private typed
+   * buffer with a complete byte-range proof; pointer-shaped PHIs alone are
+   * never evidence of bounds or provenance.
+   */
+  if (in->op == NYIR_PHI && in->phi_incoming_len == 2 &&
+      in->phi_incoming) {
+    int seed = -1;
+    int update = -1;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+      int incoming = in->phi_incoming[k].value;
+      if (incoming < 0 || incoming >= f->next_value)
+        return false;
+      if (value_defined_in_loop(f, defs, cfg, in_loop, incoming)) {
+        if (update >= 0)
+          return false;
+        update = incoming;
+      } else {
+        if (seed >= 0)
+          return false;
+        seed = incoming;
+      }
+    }
+    if (seed >= 0 && update >= 0 && defs[update] >= 0) {
+      const nyr_inst_t *step_inst = &f->data[(size_t)defs[update]];
+      int64_t step = 0;
+      bool step_ok = false;
+      if (step_inst->op == NYIR_ADD_I64) {
+        int lhs = nyr_vectorize_resolve_value(f, defs, step_inst->a);
+        int rhs = nyr_vectorize_resolve_value(f, defs, step_inst->b);
+        int phi_value = nyr_vectorize_resolve_value(f, defs, address);
+        if (lhs == phi_value)
+          step_ok = nyr_const_i64(f, defs, step_inst->b, &step);
+        else if (rhs == phi_value)
+          step_ok = nyr_const_i64(f, defs, step_inst->a, &step);
+      }
+      int root = -1;
+      tbuf_offset_t base = {0};
+      if (step_ok && step > 0 && trip > 0 &&
+          tbuf_address_parts(f, defs, cfg, in_loop, seed, iv, init, trip,
+                             use_pc, depth + 1, &root, &base, why) &&
+          root >= 0 && base.ok && base.has_range && base.min <= base.max &&
+          base.stride == 0) {
+        ny_i128 offset = (ny_i128)base.offset - (ny_i128)step * init;
+        ny_i128 max = (ny_i128)base.max + (ny_i128)step * (trip - 1);
+        if (offset >= INT64_MIN && offset <= INT64_MAX &&
+            base.min >= INT64_MIN && max <= INT64_MAX) {
+          *root_out = root;
+          *offset_out = (tbuf_offset_t){
+              .ok = true,
+              .dynamic = base.dynamic,
+              .has_dynamic_key = base.has_dynamic_key,
+              .dynamic_key = base.dynamic_key,
+              .has_range = true,
+              .offset = (int64_t)offset,
+              .stride = step,
+              .min = base.min,
+              .max = (int64_t)max};
+          return true;
+        }
+      }
+    }
+    if (why && !*why)
+      *why = "pointer PHI lacks a private bounded constant-step stream";
+    return false;
+  }
   if (in->op != NYIR_ADD_I64) {
     if (why)
       *why = "address is not a payload+offset add chain";
-    /*
-     * `NY_TRACE_ADDR_CHAIN=1` names the whole defining chain of a refused
-     * address. The one-line reject only says the resolved instruction is not
-     * an ADD, which cannot distinguish a symbol-slot handle load from a copy
-     * of one or from an address assembled some other way.
-     */
-    if (ny_trace_enabled("NY_TRACE_ADDR_CHAIN")) {
-      fprintf(stderr, "nyir addr chain: value=%d op=%s a=%d b=%d c=%d\n",
-              address, nyr_op_name(in->op), in->a, in->b, in->c);
-      int walk = in->a;
-      for (int hop = 1; hop <= 8; ++hop) {
-        if (walk < 0 || walk >= f->next_value || defs[walk] < 0)
-          break;
-        const nyr_inst_t *d = &f->data[(size_t)defs[walk]];
-        fprintf(stderr, "  [%d] v=%d op=%s a=%d b=%d c=%d\n", hop, walk,
-                nyr_op_name(d->op), d->a, d->b, d->c);
-        int next = d->a;
-        if (d->op != NYIR_COPY && d->op != NYIR_ADD_I64)
-          break;
-        walk = next;
-      }
-    }
     return false;
   }
 
@@ -1378,11 +1438,119 @@ static bool block_for_label(const nyr_cfg_t *cfg, int64_t label, size_t *out) {
 }
 
 /*
+ * Range proofs traverse SSA graphs, not trees. A depth limit alone does not
+ * bound the work: mutually recursive PHIs and shared expression DAGs can
+ * revisit the same failed subproof exponentially. Share a finite work budget
+ * across all recursive induction and SELECT/PHI queries for one address
+ * proof. Exhaustion merely loses a proof, never establishes a range.
+ */
+enum { LV_RANGE_WORK_LIMIT = 1024 };
+typedef struct {
+  unsigned remaining;
+} lv_range_work_t;
+
+static bool value_range_under_guards_rec(
+    const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg, size_t use_pc,
+    int value, int loop_iv, int64_t init, int64_t trip, unsigned depth,
+    nyr_range_t *out, lv_range_work_t *work);
+
+/*
+ * A dominating `if (value < 0) ... else ...` proves value >= 0 in its false
+ * successor. Keep this deliberately narrow: one direct signed comparison,
+ * one distinct false edge, and that edge must dominate the memory use.
+ */
+static bool value_guarded_nonnegative(const nyr_func_t *f, const int *defs,
+                                      const nyr_cfg_t *cfg, int value,
+                                      size_t use_pc) {
+  if (!f || !defs || !cfg || value < 0 || value >= f->next_value ||
+      use_pc >= f->len)
+    return false;
+  size_t use_block = cfg->inst_block[use_pc];
+  value = nyr_vectorize_resolve_value(f, defs, value);
+  if (value < 0)
+    return false;
+  for (size_t block = 0; block < cfg->block_count; ++block) {
+    if (!nyr_cfg_dominates(cfg, block, use_block))
+      continue;
+    size_t branch_pc = SIZE_MAX;
+    for (size_t i = cfg->block_start[block]; i < cfg->block_end[block]; ++i)
+      if (f->data[i].op == NYIR_BR_IF)
+        branch_pc = i;
+    if (branch_pc == SIZE_MAX)
+      continue;
+    const nyr_inst_t *br = &f->data[branch_pc];
+    int condition = nyr_vectorize_resolve_value(f, defs, br->a);
+    if (condition < 0 || condition >= f->next_value || defs[condition] < 0)
+      continue;
+    const nyr_inst_t *cmp = &f->data[(size_t)defs[condition]];
+    int64_t zero = 1;
+    if (cmp->op != NYIR_CMP_I64 ||
+        (cmp->cmp != NYIR_CMP_LT && cmp->cmp != NYIR_CMP_GE) ||
+        nyr_vectorize_resolve_value(f, defs, cmp->a) != value ||
+        !nyr_const_i64(f, defs, cmp->b, &zero) || zero != 0)
+      continue;
+    size_t target = SIZE_MAX;
+    if (!block_for_label(cfg, br->imm, &target))
+      continue;
+    /*
+     * The branch must actually split the CFG into two distinct successors,
+     * and its terminator must be in a block before the use. Block dominance
+     * alone is insufficient when the use is in the guard block itself: the
+     * branch is the block terminator, so an earlier load is not guarded by it.
+     */
+    size_t succ_begin = cfg->succ_offsets[block];
+    size_t succ_end = cfg->succ_offsets[block + 1];
+    if (block == use_block || succ_end - succ_begin != 2)
+      continue;
+    size_t false_block = SIZE_MAX;
+    bool has_target = false;
+    for (size_t e = succ_begin; e < succ_end; ++e) {
+      size_t succ = cfg->succ_blocks[e];
+      if (succ == target) {
+        if (has_target) {
+          false_block = SIZE_MAX;
+          break;
+        }
+        has_target = true;
+      } else if (false_block == SIZE_MAX) {
+        false_block = succ;
+      } else {
+        false_block = SIZE_MAX;
+        break;
+      }
+    }
+    if (!has_target || false_block == SIZE_MAX || false_block == target)
+      continue;
+    if (cmp->cmp == NYIR_CMP_GE) {
+      /*
+       * A self-successor is the guard's loop-back edge, not its true arm.
+       */
+      if (target != block &&
+          cfg->pred_offsets[target + 1] - cfg->pred_offsets[target] == 1 &&
+          cfg->pred_blocks[cfg->pred_offsets[target]] == block &&
+          nyr_cfg_dominates(cfg, target, use_block))
+        return true;
+      continue;
+    }
+    if (false_block == block ||
+        cfg->pred_offsets[false_block + 1] -
+                cfg->pred_offsets[false_block] !=
+            1 ||
+        cfg->pred_blocks[cfg->pred_offsets[false_block]] != block ||
+        !nyr_cfg_dominates(cfg, false_block, use_block))
+      continue;
+    return true;
+  }
+  return false;
+}
+
+/*
  * Refine an outer induction PHI at a use dominated by its loop body edge.
  */
 static bool guarded_induction_range(const nyr_func_t *f, const int *defs,
                                     const nyr_cfg_t *cfg, size_t use_pc,
-                                    int value, nyr_range_t *out) {
+                                    int value, nyr_range_t *out,
+                                    unsigned depth, lv_range_work_t *work) {
   if (!f || !defs || !cfg || !out || use_pc >= f->len || value < 0 ||
       value >= f->next_value || defs[value] < 0)
     return false;
@@ -1491,14 +1659,9 @@ static bool guarded_induction_range(const nyr_func_t *f, const int *defs,
    */
   bool init_is_bound = false;
   if (!nyr_const_i64(f, defs, pre, &init)) {
-    static _Thread_local unsigned start_depth;
     nyr_range_t start_range = {0};
-    if (start_depth >= 6)
-      return false;
-    ++start_depth;
-    bool have = value_range_under_guards(f, defs, cfg, use_pc, pre, -1, 0, 0, 0,
-                                         &start_range);
-    --start_depth;
+    bool have = value_range_under_guards_rec(
+        f, defs, cfg, use_pc, pre, -1, 0, 0, depth + 1, &start_range, work);
     if (!have || !start_range.has_min)
       return false;
     init = start_range.min;
@@ -1604,7 +1767,8 @@ static bool linear_phi(const nyr_func_t *f, const int *defs, int value,
  */
 static bool derived_induction_range(const nyr_func_t *f, const int *defs,
                                     const nyr_cfg_t *cfg, size_t use_pc,
-                                    int value, nyr_range_t *out) {
+                                    int value, nyr_range_t *out,
+                                    unsigned depth, lv_range_work_t *work) {
   int init_value = -1;
   int64_t step = 0, latch = -1;
   if (!linear_phi_any_start(f, defs, value, &init_value, &step, &latch))
@@ -1615,13 +1779,9 @@ static bool derived_induction_range(const nyr_func_t *f, const int *defs,
     init_range = (nyr_range_t){
         .has_min = true, .has_max = true, .min = start, .max = start};
   } else if (lv_two_level_iv_enabled()) {
-    static _Thread_local unsigned derived_depth;
-    if (derived_depth >= 6)
-      return false;
-    ++derived_depth;
-    bool have_init = value_range_under_guards(
-        f, defs, cfg, (size_t)defs[value], init_value, -1, 0, 0, 0, &init_range);
-    --derived_depth;
+    bool have_init = value_range_under_guards_rec(
+        f, defs, cfg, (size_t)defs[value], init_value, -1, 0, 0, depth + 1,
+        &init_range, work);
     if (!have_init || !init_range.has_min || !init_range.has_max)
       return false;
   } else {
@@ -1636,7 +1796,8 @@ static bool derived_induction_range(const nyr_func_t *f, const int *defs,
         !linear_phi(f, defs, other->dst, &other_start, &other_step,
                     &other_latch) ||
         other_latch != latch ||
-        !guarded_induction_range(f, defs, cfg, use_pc, other->dst, &guarded))
+        !guarded_induction_range(f, defs, cfg, use_pc, other->dst, &guarded,
+                                 depth + 1, work))
       continue;
     ny_i128 steps = ((ny_i128)guarded.max - guarded.min) / other_step;
     ny_i128 max = (ny_i128)init_range.max + steps * step;
@@ -1651,14 +1812,92 @@ static bool derived_induction_range(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
-                                     const nyr_cfg_t *cfg, size_t use_pc,
-                                     int value, int loop_iv, int64_t init,
-                                     int64_t trip, unsigned depth,
-                                     nyr_range_t *out) {
+/*
+ * Range the non-self leaves of a loop-carried SELECT/PHI update. This covers
+ * argmin-style state such as `best = select(better, candidate, best)`, where
+ * control-flow lowering may wrap the SELECT in a merge PHI before feeding the
+ * loop-header PHI. A self edge contributes no new values; every other leaf
+ * must have an independently proven range at the update's program point.
+ */
+static bool value_range_from_select_update(
+    const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg,
+    size_t use_pc, int value, int loop_phi, int loop_iv, int64_t init,
+    int64_t trip, unsigned depth, nyr_range_t *out, lv_range_work_t *work) {
   if (!f || !defs || !cfg || !out || value < 0 || value >= f->next_value ||
-      depth > 32)
+      depth > 24 || defs[value] < 0 || !work->remaining)
     return false;
+  --work->remaining;
+  value = nyr_vectorize_resolve_value(f, defs, value);
+  if (value < 0 || value == loop_phi || defs[value] < 0)
+    return false;
+  const nyr_inst_t *in = &f->data[(size_t)defs[value]];
+  if (in->op == NYIR_COPY)
+    return value_range_from_select_update(
+        f, defs, cfg, use_pc, in->a, loop_phi, loop_iv, init, trip,
+        depth + 1, out, work);
+  if (in->op == NYIR_PHI) {
+    nyr_range_t induction = {0};
+    /*
+     * A merge PHI is handled by the leaf walk below. Do not start a second
+     * general SELECT/PHI search on every node of that same walk.
+     */
+    if ((guarded_induction_range(f, defs, cfg, use_pc, value, &induction,
+                                  depth + 1, work) ||
+         derived_induction_range(f, defs, cfg, use_pc, value, &induction,
+                                  depth + 1, work)) &&
+        induction.has_min && induction.has_max &&
+        induction.min <= induction.max) {
+      *out = induction;
+      return true;
+    }
+  }
+  if (in->op == NYIR_PHI || in->op == NYIR_SELECT_I64) {
+    size_t count = in->op == NYIR_PHI ? in->phi_incoming_len : 2;
+    if (in->op == NYIR_PHI && (!count || !in->phi_incoming))
+      return false;
+    bool have = false;
+    nyr_range_t combined = {0};
+    for (size_t k = 0; k < count; ++k) {
+      int incoming = in->op == NYIR_PHI
+                         ? in->phi_incoming[k].value
+                         : (k == 0 ? in->b : in->c);
+      incoming = nyr_vectorize_resolve_value(f, defs, incoming);
+      if (incoming == loop_phi)
+        continue;
+      nyr_range_t part = {0};
+      if (!value_range_from_select_update(
+              f, defs, cfg, use_pc, incoming, loop_phi, loop_iv, init, trip,
+              depth + 1, &part, work) ||
+          !part.has_min || !part.has_max || part.min > part.max)
+        return false;
+      if (!have) {
+        combined = part;
+        have = true;
+      } else {
+        if (part.min < combined.min)
+          combined.min = part.min;
+        if (part.max > combined.max)
+          combined.max = part.max;
+      }
+    }
+    if (have) {
+      *out = combined;
+      return true;
+    }
+    return false;
+  }
+  return value_range_under_guards_rec(f, defs, cfg, use_pc, value, loop_iv,
+                                      init, trip, depth + 1, out, work);
+}
+
+static bool value_range_under_guards_rec(
+    const nyr_func_t *f, const int *defs, const nyr_cfg_t *cfg, size_t use_pc,
+    int value, int loop_iv, int64_t init, int64_t trip, unsigned depth,
+    nyr_range_t *out, lv_range_work_t *work) {
+  if (!f || !defs || !cfg || !out || value < 0 || value >= f->next_value ||
+      depth > 32 || !work->remaining)
+    return false;
+  --work->remaining;
   if (value == loop_iv) {
     ny_i128 max = (ny_i128)init + trip - 1;
     if (trip <= 0 || max > INT64_MAX)
@@ -1677,12 +1916,78 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
     return true;
   }
   if (in->op == NYIR_COPY)
-    return value_range_under_guards(f, defs, cfg, use_pc, in->a, loop_iv, init,
-                                    trip, depth + 1, out);
+    return value_range_under_guards_rec(
+        f, defs, cfg, use_pc, in->a, loop_iv, init, trip, depth + 1, out, work);
   if (in->op == NYIR_PHI) {
-    if (guarded_induction_range(f, defs, cfg, use_pc, value, out) ||
-        derived_induction_range(f, defs, cfg, use_pc, value, out))
+    if (guarded_induction_range(f, defs, cfg, use_pc, value, out, depth, work) ||
+        derived_induction_range(f, defs, cfg, use_pc, value, out, depth, work))
       return true;
+    /*
+     * Selection reductions commonly carry a bounded index through
+     * `best = select(better, candidate, best)`. This is not an affine IV,
+     * but its range is the union of the preheader seed and the non-self
+     * select arm. Prove that arm at the select's own program point so an
+     * outer loop guard (for example `candidate < n`) is available.
+     */
+    size_t header = cfg->inst_block[(size_t)di];
+    if (in->phi_incoming_len == 2 && in->phi_incoming &&
+        cfg->pred_offsets[header + 1] - cfg->pred_offsets[header] == 2) {
+      int seed = -1;
+      int update = -1;
+      for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+        size_t pred = SIZE_MAX;
+        if (!block_for_label(cfg, in->phi_incoming[k].predecessor_label,
+                             &pred)) {
+          seed = update = -1;
+          break;
+        }
+        if (nyr_cfg_is_backedge(cfg, pred, header)) {
+          if (update >= 0) {
+            seed = update = -1;
+            break;
+          }
+          update = in->phi_incoming[k].value;
+        } else {
+          if (seed >= 0) {
+            seed = update = -1;
+            break;
+          }
+          seed = in->phi_incoming[k].value;
+        }
+      }
+      update = nyr_vectorize_resolve_value(f, defs, update);
+      if (seed >= 0 && update >= 0 && update < f->next_value &&
+          defs[update] >= 0) {
+        nyr_range_t seed_range = {0}, update_range = {0};
+        bool seed_ok = value_range_under_guards_rec(
+            f, defs, cfg, (size_t)di, seed, loop_iv, init, trip, depth + 1,
+            &seed_range, work);
+        bool update_ok =
+            seed_ok && seed_range.has_min && seed_range.has_max &&
+            seed_range.min <= seed_range.max &&
+            value_range_from_select_update(
+                f, defs, cfg, (size_t)defs[update], update, value, loop_iv,
+                init, trip, depth + 1, &update_range, work);
+        if (seed_ok && update_ok && seed_range.has_min &&
+            seed_range.has_max && update_range.has_min &&
+            update_range.has_max && update_range.min <= update_range.max) {
+          *out = (nyr_range_t){
+              .has_min = true,
+              .has_max = true,
+              .min = seed_range.min < update_range.min ? seed_range.min
+                                                       : update_range.min,
+              .max = seed_range.max > update_range.max ? seed_range.max
+                                                       : update_range.max};
+          if (out->min < 0 &&
+              value_guarded_nonnegative(f, defs, cfg, value, use_pc)) {
+            if (out->max < 0)
+              return false;
+            out->min = 0;
+          }
+          return true;
+        }
+      }
+    }
   }
   /*
    * C's `int` normalization, (x << 32) >> 32, is an identity on any value
@@ -1695,21 +2000,30 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
       nyr_const_i64(f, defs, f->data[(size_t)defs[in->a]].b, &shift) &&
       shift == 32) {
     nyr_range_t inner = {0};
-    if (value_range_under_guards(f, defs, cfg, use_pc,
-                                 f->data[(size_t)defs[in->a]].a, loop_iv, init,
-                                 trip, depth + 1, &inner) &&
+    if (value_range_under_guards_rec(
+            f, defs, cfg, use_pc, f->data[(size_t)defs[in->a]].a, loop_iv,
+            init, trip, depth + 1, &inner, work) &&
         inner.has_min && inner.has_max && inner.min >= INT32_MIN &&
         inner.max <= INT32_MAX) {
       *out = inner;
       return true;
     }
   }
+  /*
+   * Do not traverse operands of operations for which we have no interval
+   * transfer function (notably loads, calls and PHIs).
+   */
+  bool arithmetic = in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
+                    in->op == NYIR_MUL_I64 || in->op == NYIR_SAR_I64 ||
+                    in->op == NYIR_SHL_I64;
   nyr_range_t a = {0}, b = {0};
-  bool have_a = value_range_under_guards(f, defs, cfg, use_pc, in->a, loop_iv,
-                                         init, trip, depth + 1, &a);
-  bool have_b = value_range_under_guards(f, defs, cfg, use_pc, in->b, loop_iv,
-                                         init, trip, depth + 1, &b);
-  if (have_a && have_b && a.has_min && a.has_max && b.has_min && b.has_max) {
+  bool have_a = arithmetic && value_range_under_guards_rec(
+      f, defs, cfg, use_pc, in->a, loop_iv, init, trip, depth + 1, &a, work);
+  bool have_b = have_a && a.has_min && a.has_max && a.min <= a.max &&
+                value_range_under_guards_rec(
+                    f, defs, cfg, use_pc, in->b, loop_iv, init, trip,
+                    depth + 1, &b, work);
+  if (have_b && b.has_min && b.has_max && b.min <= b.max) {
     ny_i128 lo = 0, hi = 0;
     if (in->op == NYIR_ADD_I64) {
       lo = (ny_i128)a.min + b.min;
@@ -1740,7 +2054,7 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
       lo = (ny_i128)INT64_MAX + 1;
       hi = (ny_i128)INT64_MIN - 1;
     }
-    if (lo >= INT64_MIN && hi <= INT64_MAX) {
+    if (lo >= INT64_MIN && lo <= hi && hi <= INT64_MAX) {
       *out = (nyr_range_t){.has_min = true,
                            .has_max = true,
                            .min = (int64_t)lo,
@@ -1749,11 +2063,22 @@ static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
     }
     return false;
   }
-  if (in->range.has_min && in->range.has_max) {
+  if (in->range.has_min && in->range.has_max &&
+      in->range.min <= in->range.max) {
     *out = in->range;
     return true;
   }
   return false;
+}
+
+static bool value_range_under_guards(const nyr_func_t *f, const int *defs,
+                                     const nyr_cfg_t *cfg, size_t use_pc,
+                                     int value, int loop_iv, int64_t init,
+                                     int64_t trip, unsigned depth,
+                                     nyr_range_t *out) {
+  lv_range_work_t work = {.remaining = LV_RANGE_WORK_LIMIT};
+  return value_range_under_guards_rec(f, defs, cfg, use_pc, value, loop_iv,
+                                      init, trip, depth, out, &work);
 }
 
 static bool unique_loop_preheader(const nyr_cfg_t *cfg, const bool *in_loop,
@@ -1831,6 +2156,16 @@ typedef struct {
   int init_v;
 } vec_extra_phi_t;
 
+typedef struct {
+  bool valid;
+  size_t load_pc;
+  size_t address_pc;
+  size_t address_len;
+  size_t address_chain[64];
+  int base;
+  int offset;
+} lv_indexed_read_t;
+
 static void lv_shift_tracked_indices(size_t at, size_t delta, size_t *cmp_idx,
                                      size_t *control_idx, size_t *update_idx,
                                      size_t *phi_idx,
@@ -1884,11 +2219,19 @@ static bool use_allowed(const nyr_func_t *f, const nyr_cfg_t *cfg,
                         const bool *use_iv_vec,
                         const unsigned char *broadcast_value, size_t user,
                         size_t reduction_update_idx, size_t reduction_cmp_idx,
-                        int reduction_kind, int reduction_term) {
+                        int reduction_kind, int reduction_term,
+                        const lv_indexed_read_t *indexed) {
   if (!f || !cfg || !in_loop || user >= f->len ||
       !in_loop[cfg->inst_block[user]])
     return false;
   const nyr_inst_t *in = &f->data[user];
+  /*
+   * The scalar base+offset address is discarded after gather rewriting. It
+   * is the one permitted scalar consumer of the widened byte offset.
+   */
+  if (indexed && indexed->valid && user == indexed->address_pc)
+    return in->op == NYIR_ADD_I64 &&
+           (in->a == indexed->offset || in->b == indexed->offset);
   if (user == reduction_cmp_idx)
     return (reduction_kind == VEC_RED_SMAX || reduction_kind == VEC_RED_SMIN) &&
            in->op == NYIR_CMP_I64 && reduction_term >= 0 &&
@@ -2361,7 +2704,8 @@ static bool emit_i64_vector_accumulator(
 static bool value_uses_pure_i64_arith(
     const nyr_func_t *f, const nyr_cfg_t *cfg, const bool *in_loop,
     const nyr_use_def_t *uses, size_t val_count, int root_val, size_t skip_idx0,
-    size_t skip_idx1, size_t reduction_update_idx, size_t reduction_cmp_idx) {
+    size_t skip_idx1, size_t reduction_update_idx, size_t reduction_cmp_idx,
+    const lv_indexed_read_t *indexed) {
   if (!f || !cfg || !in_loop || !uses || root_val < 0 ||
       (size_t)root_val >= val_count || (size_t)root_val >= uses->value_count)
     return false;
@@ -2396,6 +2740,12 @@ static bool value_uses_pure_i64_arith(
         continue;
       }
       const nyr_inst_t *uin = &f->data[user];
+      if (indexed && indexed->valid && user == indexed->address_pc &&
+          uin->op == NYIR_ADD_I64 &&
+          (uin->a == cur || uin->b == cur) && cur == indexed->offset) {
+        saw_arith = true;
+        continue;
+      }
       if (uin->op == NYIR_STORE_I64) {
         if (uin->c == cur && uin->a != cur && uin->b != cur) {
           saw_arith = true;
@@ -3282,7 +3632,7 @@ static uint64_t vector_trip_estimate(const nyr_func_t *f, const int *defs,
 }
 
 static uint64_t vectorization_cost(size_t loads, size_t stores,
-                                   size_t vector_ops, int vf,
+                                   size_t vector_ops, size_t indexed_loads, int vf,
                                    bool variable_trip, uint64_t iterations) {
   if (vf < NYIR_I64_VF_MIN || iterations < (uint64_t)vf)
     return UINT64_MAX;
@@ -3291,6 +3641,17 @@ static uint64_t vectorization_cost(size_t loads, size_t stores,
   uint64_t chunks = iterations / (uint64_t)vf;
   uint64_t tail = iterations % (uint64_t)vf;
   uint64_t chunk_cost = body + 2u;
+
+  /*
+   * Four independent addresses and loads plus lane packing cost materially
+   * more than one contiguous vector load. Price these separately so merely
+   * finding a bounded indexed stream is not treated as a speedup.
+   */
+  if (indexed_loads) {
+    if (vf != 4 || indexed_loads > (UINT64_MAX - chunk_cost) / 14u)
+      return UINT64_MAX;
+    chunk_cost += indexed_loads * 14u;
+  }
 
   /*
    * Wider vectors are not free: large packed expression trees increase
@@ -3313,7 +3674,8 @@ static uint64_t vectorization_cost(size_t loads, size_t stores,
 }
 
 static bool vectorization_profitable(size_t loads, size_t stores,
-                                     size_t vector_ops, int vf,
+                                     size_t vector_ops, size_t indexed_loads,
+                                     int vf,
                                      bool variable_trip, uint64_t trip) {
   if (vf < NYIR_I64_VF_MIN || (loads + stores == 0 && vector_ops < 3))
     return false;
@@ -3323,8 +3685,8 @@ static bool vectorization_profitable(size_t loads, size_t stores,
   if (trip > UINT64_MAX / (body + 2u))
     return true;
   uint64_t scalar_cost = trip * (body + 2u);
-  return vectorization_cost(loads, stores, vector_ops, vf, variable_trip,
-                            trip) < scalar_cost;
+  return vectorization_cost(loads, stores, vector_ops, indexed_loads, vf,
+                            variable_trip, trip) < scalar_cost;
 }
 
 /*
@@ -3686,6 +4048,262 @@ static bool broadcast_operand_hoistable(const nyr_func_t *f, const int *defs,
   size_t count = 0;
   return vec_hoist_chain_collect(f, defs, cfg, in_loop, hoist_load, v, order,
                                  &count, 0);
+}
+
+/*
+ * Only integer operations that the existing four-lane vectorizer can widen
+ * may produce a gather offset. In-loop leaves must ultimately depend on the
+ * canonical IV; invariant operands are handled by the existing splat path.
+ * Never accept a pointer expression as an arithmetic vector operand.
+ */
+static bool lv_indexed_offset_shape(const nyr_func_t *f, const int *defs,
+                                    const nyr_cfg_t *cfg, const bool *in_loop,
+                                    int v, int iv, size_t load_pc,
+                                    unsigned depth, bool *has_iv) {
+  if (v == iv) {
+    *has_iv = true;
+    return true;
+  }
+  if (v < 0 || v >= f->next_value || defs[v] < 0 || depth >= 32)
+    return false;
+  size_t pc = (size_t)defs[v];
+  const nyr_inst_t *in = &f->data[pc];
+  if (in->scalar_class != NYIR_SCALAR_UNKNOWN &&
+      in->scalar_class != NYIR_SCALAR_I64_RAW)
+    return false;
+  if (in->op == NYIR_CONST_I64)
+    return true;
+  if (!value_defined_in_loop(f, defs, cfg, in_loop, v))
+    return true;
+  if (pc >= load_pc ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[pc],
+                         cfg->inst_block[load_pc]))
+    return false;
+  nyr_effect_t effects = (nyr_effect_t)(in->effects | nyr_inst_effects(in));
+  if (effects & (NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+                 NYIR_EFFECT_READ_LOCAL | NYIR_EFFECT_WRITE_LOCAL |
+                 NYIR_EFFECT_CALL | NYIR_EFFECT_VOLATILE |
+                 NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT |
+                 NYIR_EFFECT_MAY_TRAP))
+    return false;
+  if (in->op == NYIR_COPY)
+    return lv_indexed_offset_shape(f, defs, cfg, in_loop, in->a, iv,
+                                   load_pc, depth + 1, has_iv);
+  if (!op_is_vec_i64_bin(in->op) && in->op != NYIR_SHL_I64 &&
+      in->op != NYIR_SAR_I64)
+    return false;
+  if (in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64) {
+    int64_t shift = -1;
+    if (!nyr_const_i64(f, defs, in->b, &shift) || shift < 0 || shift > 63)
+      return false;
+  }
+  return lv_indexed_offset_shape(f, defs, cfg, in_loop, in->a, iv,
+                                 load_pc, depth + 1, has_iv) &&
+         lv_indexed_offset_shape(f, defs, cfg, in_loop, in->b, iv,
+                                 load_pc, depth + 1, has_iv);
+}
+
+/*
+ * Bound the *byte* offset in signed i64, not just its element index. A
+ * nonnegative constant mask bounds its result regardless of wrapping in the
+ * producer: this proves `(arbitrary_i64 & mask) << 3` without assuming that
+ * the earlier multiplication did not overflow. Other operations require a
+ * mathematical interval with no signed wrap.
+ */
+static bool lv_indexed_offset_range(const nyr_func_t *f, const int *defs,
+                                    int v, int iv, int64_t init, int64_t trip,
+                                    unsigned depth, int64_t *min_out,
+                                    int64_t *max_out) {
+  if (v == iv) {
+    ny_i128 last = (ny_i128)init + trip - 1;
+    if (trip <= 0 || last > INT64_MAX)
+      return false;
+    *min_out = init;
+    *max_out = (int64_t)last;
+    return true;
+  }
+  if (v < 0 || v >= f->next_value || defs[v] < 0 || depth >= 32)
+    return false;
+  const nyr_inst_t *in = &f->data[(size_t)defs[v]];
+  if (in->op == NYIR_CONST_I64) {
+    *min_out = *max_out = in->imm;
+    return true;
+  }
+  if (in->op == NYIR_COPY)
+    return lv_indexed_offset_range(f, defs, in->a, iv, init, trip,
+                                   depth + 1, min_out, max_out);
+  if (in->op == NYIR_AND_I64) {
+    int64_t mask = -1;
+    if ((nyr_const_i64(f, defs, in->a, &mask) ||
+         nyr_const_i64(f, defs, in->b, &mask)) &&
+        mask >= 0) {
+      *min_out = 0;
+      *max_out = mask;
+      return true;
+    }
+  }
+  /*
+   * Do not trust a stale range fact on an unknown arithmetic operation.
+   * Compose only intervals established recursively from IVs and constants.
+   */
+  int64_t amin = 0, amax = 0, bmin = 0, bmax = 0;
+  if (!lv_indexed_offset_range(f, defs, in->a, iv, init, trip, depth + 1,
+                               &amin, &amax) ||
+      !lv_indexed_offset_range(f, defs, in->b, iv, init, trip, depth + 1,
+                               &bmin, &bmax))
+    return false;
+  ny_i128 low = 0, high = 0;
+  if (in->op == NYIR_ADD_I64) {
+    low = (ny_i128)amin + bmin;
+    high = (ny_i128)amax + bmax;
+  } else if (in->op == NYIR_SUB_I64) {
+    low = (ny_i128)amin - bmax;
+    high = (ny_i128)amax - bmin;
+  } else if (in->op == NYIR_MUL_I64) {
+    ny_i128 products[4] = {(ny_i128)amin * bmin, (ny_i128)amin * bmax,
+                            (ny_i128)amax * bmin, (ny_i128)amax * bmax};
+    low = high = products[0];
+    for (size_t k = 1; k < 4; ++k) {
+      if (products[k] < low)
+        low = products[k];
+      if (products[k] > high)
+        high = products[k];
+    }
+  } else if (in->op == NYIR_SHL_I64 && bmin == bmax && bmin >= 0 &&
+             bmin <= 62 && amin >= 0) {
+    low = (ny_i128)amin << (unsigned)bmin;
+    high = (ny_i128)amax << (unsigned)bmin;
+  } else if (in->op == NYIR_SAR_I64 && bmin == bmax && bmin >= 0 &&
+             bmin <= 63 && amin >= 0) {
+    low = (uint64_t)amin >> (unsigned)bmin;
+    high = (uint64_t)amax >> (unsigned)bmin;
+  } else {
+    return false;
+  }
+  if (low < INT64_MIN || high > INT64_MAX)
+    return false;
+  *min_out = (int64_t)low;
+  *max_out = (int64_t)high;
+  return true;
+}
+
+/*
+ * A known allocator is private only while its pointer has not been published.
+ * Follow copies and pointer additions, admitting their results solely as
+ * memory addresses. Reject calls, returns, local spills, stores of the
+ * pointer as data and any other consumer that could expose an alias.
+ */
+static bool lv_indexed_base_unescaped(const nyr_func_t *f,
+                                      const nyr_use_def_t *uses, int v,
+                                      bool *visited, unsigned depth) {
+  if (v < 0 || (size_t)v >= uses->value_count || depth >= 64)
+    return false;
+  if (visited[v])
+    return true;
+  visited[v] = true;
+  for (size_t u = uses->offsets[v]; u < uses->offsets[v + 1]; ++u) {
+    size_t pc = uses->users[u];
+    if (pc >= f->len)
+      return false;
+    const nyr_inst_t *in = &f->data[pc];
+    if (in->op == NYIR_COPY && in->a == v && in->dst >= 0) {
+      if (!lv_indexed_base_unescaped(f, uses, in->dst, visited, depth + 1))
+        return false;
+    } else if (in->op == NYIR_ADD_I64 &&
+               (in->a == v || in->b == v) && in->dst >= 0) {
+      if (!lv_indexed_base_unescaped(f, uses, in->dst, visited, depth + 1))
+        return false;
+    } else if (((in->op == NYIR_LOAD_I64 ||
+                 in->op == NYIR_STORE_I64 ||
+                 in->op == NYIR_VEC4_LOAD_I64 ||
+                 in->op == NYIR_VEC8_LOAD_I64 ||
+                 in->op == NYIR_VEC4_STORE_I64 ||
+                 in->op == NYIR_VEC8_STORE_I64 ||
+                 in->op == NYIR_BOUNDS_CHECK) &&
+                in->a == v && in->b != v && in->c != v && in->d != v &&
+                in->e != v && in->f != v)) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool lv_prove_indexed_read(const nyr_func_t *f, const int *defs,
+                                  const nyr_cfg_t *cfg, const bool *in_loop,
+                                  const nyr_use_def_t *uses, size_t load_pc,
+                                  size_t header, size_t latch, int iv,
+                                  int64_t init, int64_t trip,
+                                  lv_indexed_read_t *out) {
+  const nyr_inst_t *load = &f->data[load_pc];
+  if (load->op != NYIR_LOAD_I64 || load->a < 0 || load->dst < 0 ||
+      load->scalar_class != NYIR_SCALAR_I64_RAW || load->flags ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[load_pc], latch))
+    return false;
+  lv_indexed_read_t candidate = {.load_pc = load_pc};
+  int address = load->a;
+  size_t next_use = load_pc;
+  for (;;) {
+    if (address < 0 || address >= f->next_value || defs[address] < 0 ||
+        candidate.address_len >= 64 ||
+        uses->offsets[address + 1] != uses->offsets[address] + 1 ||
+        uses->users[uses->offsets[address]] != next_use)
+      return false;
+    size_t pc = (size_t)defs[address];
+    const nyr_inst_t *in = &f->data[pc];
+    if (pc >= next_use || !in_loop[cfg->inst_block[pc]])
+      return false;
+    candidate.address_chain[candidate.address_len++] = pc;
+    if (in->op == NYIR_ADD_I64) {
+      candidate.address_pc = pc;
+      break;
+    }
+    if (in->op != NYIR_COPY)
+      return false;
+    next_use = pc;
+    address = in->a;
+  }
+  const nyr_inst_t *add = &f->data[candidate.address_pc];
+  int bases[2] = {add->a, add->b};
+  int offsets[2] = {add->b, add->a};
+  for (size_t k = 0; k < 2; ++k) {
+    int root = nyr_vectorize_resolve_value(f, defs, bases[k]);
+    int64_t bytes = 0, min = 0, max = 0;
+    bool has_iv = false;
+    if (root < 0 || root >= f->next_value || defs[root] < 0)
+      continue;
+    const nyr_inst_t *origin = &f->data[(size_t)defs[root]];
+    bool direct_private = origin->op == NYIR_ALLOCA ||
+                          (origin->op == NYIR_CALL && origin->symbol &&
+                           (strcmp(origin->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+                            strcmp(origin->symbol, "rt_tbuf_new_raw") == 0));
+    if (!direct_private ||
+        value_defined_in_loop(f, defs, cfg, in_loop, root) ||
+        !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[root]], header) ||
+        !root_is_private_memory(f, defs, root) ||
+        !known_alloc_bytes(f, defs, root, &bytes) || bytes < 8 ||
+        !lv_indexed_offset_shape(f, defs, cfg, in_loop, offsets[k], iv,
+                                 load_pc, 0, &has_iv) ||
+        !has_iv ||
+        !lv_indexed_offset_range(f, defs, offsets[k], iv, init, trip, 0,
+                                 &min, &max) ||
+        min < 0 || (ny_i128)max + 8 > bytes)
+      continue;
+    bool *visited = calloc(uses->value_count, sizeof(*visited));
+    if (!visited)
+      return false;
+    bool unescaped = lv_indexed_base_unescaped(f, uses, root, visited, 0);
+    free(visited);
+    if (!unescaped)
+      continue;
+    candidate.valid = true;
+    candidate.base = bases[k];
+    candidate.offset = offsets[k];
+    *out = candidate;
+    return true;
+  }
+  return false;
 }
 
 /*
@@ -4306,7 +4924,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                 f, &cfg, in_loop, &uses, scalar_value_count,
                 extra_phis[e].phi_dst, extra_phis[e].phi_idx,
                 extra_phis[e].update_idx, reduction_update_idx,
-                reduction_cmp_idx)) {
+                reduction_cmp_idx, NULL)) {
           extra_phis[e].vec_arith = true;
           vec[extra_phis[e].phi_dst] = true;
           vec_arith_count++;
@@ -4341,10 +4959,45 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
     }
 
+    lv_indexed_read_t indexed = {0};
+    if (!bad && read_only_loop && lv_indexed_reads_enabled() &&
+        supports_vec8_i64_broadcast && vf == 4 && !is_var_trip &&
+        !init_unknown && init >= 0 && fixed_trip >= 4 &&
+        fixed_trip % 4 == 0 && extra_phi_count == 0) {
+      for (size_t i = head_idx + 1; i < back; ++i) {
+        if (!in_loop[cfg.inst_block[i]] || f->data[i].op != NYIR_LOAD_I64)
+          continue;
+        /*
+         * Leave already-contiguous streams to the normal vector load path.
+         */
+        affine_t affine = {0};
+        bool dynamic_offset = false;
+        if (vector_memory_affine(f, defs, &cfg, in_loop, f->data[i].a,
+                                 iv, init, false, fixed_trip, 0, 0, i,
+                                 &affine, &dynamic_offset, NULL))
+          continue;
+        if (lv_prove_indexed_read(f, defs, &cfg, in_loop, &uses, i, header,
+                                  latch, iv, init, fixed_trip, &indexed)) {
+          need_iv_vec = true;
+          has_i64_mul = true; /* Preserve the four-lane vector width. */
+          nyr_vector_trace(f, i, "note", "bounded private indexed read", vf);
+          break;
+        }
+      }
+    }
+
     for (size_t i = head_idx + 1; i < back && !bad; ++i) {
       if (!in_loop[cfg.inst_block[i]])
         continue;
       nyr_inst_t *in = &f->data[i];
+      bool indexed_address = false;
+      for (size_t k = 0; indexed.valid && k < indexed.address_len; ++k)
+        if (indexed.address_chain[k] == i) {
+          indexed_address = true;
+          break;
+        }
+      if (indexed_address)
+        continue;
       nyr_effect_t effects = (nyr_effect_t)(in->effects | nyr_inst_effects(in));
       bool is_extra_update = false;
       for (size_t e = 0; e < extra_phi_count; ++e)
@@ -4411,6 +5064,24 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         reject_reason = "memory access is not a flat 64-bit lane";
         reject_pc = i;
         break;
+      }
+      if (indexed.valid && i == indexed.load_pc) {
+        int offset_root = vec_resolve_copy(f, defs, scalar_value_count,
+                                           indexed.offset);
+        if ((indexed.offset < 0 ||
+             (size_t)indexed.offset >= scalar_value_count ||
+             !vec[indexed.offset]) && offset_root != iv) {
+          bad = true;
+          reject_reason = "indexed byte-offset DAG was not widened";
+          reject_pc = i;
+          break;
+        }
+        vec[in->dst] = true;
+        rewrite[i] = true;
+        is_i64 = true;
+        has_integer_memory = true;
+        ++vec_loads;
+        continue;
       }
       if (in->op == NYIR_LOAD_I64 && in->dst >= 0) {
         bool mem_f64 = in->scalar_class == NYIR_SCALAR_F64;
@@ -4487,7 +5158,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
                           value_uses_pure_i64_arith(
                               f, &cfg, in_loop, &uses, scalar_value_count,
                               in->dst, SIZE_MAX, SIZE_MAX, reduction_update_idx,
-                              reduction_cmp_idx);
+                              reduction_cmp_idx, &indexed);
         bool lva_iv =
             !lva && iv_lane_ok && in->a >= 0 &&
             (in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64 ||
@@ -4508,6 +5179,40 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
             (in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64) && lva;
         bool lane_cmp = in->op == NYIR_CMP_I64 && (lva || lvb);
         bool lane_select = in->op == NYIR_SELECT_I64 && (lva || lvb || lvc);
+        /*
+         * Boolean control flow lowers `if mask` to `mask != 0`. A widened
+         * compare already produces canonical -1/0 lanes, and AND/OR of lane
+         * masks preserves that representation, so `mask != 0` is exactly
+         * the mask itself. Keep it as a vector copy instead of rejecting a
+         * redundant scalar-style compare of a lane mask.
+         */
+        int mask_test_source = -1;
+        int64_t mask_test_zero = 1;
+        if (in->op == NYIR_CMP_I64 && in->dst >= 0 &&
+            in->cmp == NYIR_CMP_NE && !in->flags) {
+          if (lva && vmask[in->a] && !lvb &&
+              nyr_const_i64(f, defs, in->b, &mask_test_zero) &&
+              mask_test_zero == 0)
+            mask_test_source = in->a;
+          else if (lvb && vmask[in->b] && !lva &&
+                   nyr_const_i64(f, defs, in->a, &mask_test_zero) &&
+                   mask_test_zero == 0)
+            mask_test_source = in->b;
+        }
+        if (mask_test_source >= 0) {
+          in->op = NYIR_COPY;
+          in->a = mask_test_source;
+          in->b = in->c = in->d = in->e = in->f = -1;
+          in->imm = 0;
+          in->cmp = 0;
+          in->flags = 0;
+          in->effects = 0;
+          vec[in->dst] = true;
+          vmask[in->dst] = true;
+          rewrite[i] = true;
+          is_i64 = true;
+          continue;
+        }
         if ((lane_shift || lane_cmp || lane_select) && in->dst >= 0) {
           const char *why = NULL;
           if (vf != 4 || !supports_vec8_i64_broadcast ||
@@ -4598,7 +5303,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           if ((a_iv || b_iv || a_iv1 || b_iv1) &&
               value_uses_pure_i64_arith(
                   f, &cfg, in_loop, &uses, scalar_value_count, in->dst,
-                  SIZE_MAX, SIZE_MAX, reduction_update_idx, reduction_cmp_idx)) {
+                  SIZE_MAX, SIZE_MAX, reduction_update_idx, reduction_cmp_idx,
+                  &indexed)) {
             if (a_iv || a_iv1)
               va = true;
             if (b_iv || b_iv1)
@@ -4906,9 +5612,11 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     }
 
     if (!bad && is_i64 && !is_f64 && vf == 4 && estimated_trip >= 4) {
-      uint64_t cost4 = vectorization_cost(vec_loads, vec_stores, vec_ops, 4,
+      uint64_t cost4 = vectorization_cost(vec_loads, vec_stores, vec_ops,
+                                          indexed.valid ? 1u : 0u, 4,
                                           is_var_trip, estimated_trip);
-      uint64_t cost2 = vectorization_cost(vec_loads, vec_stores, vec_ops, 2,
+      uint64_t cost2 = vectorization_cost(vec_loads, vec_stores, vec_ops,
+                                          indexed.valid ? 1u : 0u, 2,
                                           is_var_trip, estimated_trip);
       if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
         ny_dbg_heuristic_event(
@@ -5132,7 +5840,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
           if (!use_allowed(f, &cfg, defs, scalar_value_count, in_loop, vec,
                            vmask, rewrite, use_iv_vec, broadcast_value, user,
                            reduction_update_idx, reduction_cmp_idx,
-                           reduction_kind, reduction_term)) {
+                           reduction_kind, reduction_term, &indexed)) {
             bad = true;
             reject_reason =
                 "vector value has an unsupported scalar/out-of-loop consumer";
@@ -5227,7 +5935,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
         vector_accumulator_safe && vec_ops >= 3 &&
         estimated_trip >= (uint64_t)vf * 4u;
     if (bad || (vec_stores == 0 && vec_loads == 0 && !pure_vec_reduction) ||
-        !vectorization_profitable(vec_loads, vec_stores, vec_ops, vf,
+        !vectorization_profitable(vec_loads, vec_stores, vec_ops,
+                                  indexed.valid ? 1u : 0u, vf,
                                   is_var_trip, estimated_trip)) {
       f->vectorize_rejected_loops++;
       if (bad)
@@ -5240,7 +5949,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       else {
         if (vec_stores || vec_loads) {
           uint64_t vector_cost = vectorization_cost(
-              vec_loads, vec_stores, vec_ops, vf, is_var_trip, estimated_trip);
+              vec_loads, vec_stores, vec_ops, indexed.valid ? 1u : 0u, vf,
+              is_var_trip, estimated_trip);
           uint64_t body_cost =
               (uint64_t)(vec_loads + vec_stores) * 2u + vec_ops + 2u;
           uint64_t scalar_cost =
@@ -5271,7 +5981,8 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
     }
     if (ny_dbg_is_enabled(NY_DBG_HEURISTIC)) {
       uint64_t vector_cost = vectorization_cost(
-          vec_loads, vec_stores, vec_ops, vf, is_var_trip, estimated_trip);
+          vec_loads, vec_stores, vec_ops, indexed.valid ? 1u : 0u, vf,
+          is_var_trip, estimated_trip);
       uint64_t body_cost =
           (uint64_t)(vec_loads + vec_stores) * 2u + vec_ops + 2u;
       uint64_t scalar_cost =
@@ -5668,6 +6379,20 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       if (!in_loop[cfg.inst_block[i]])
         continue;
       nyr_inst_t *in = &f->data[i];
+      bool indexed_address = false;
+      for (size_t k = 0; indexed.valid && k < indexed.address_len; ++k)
+        if (indexed.address_chain[k] == i) {
+          indexed_address = true;
+          break;
+        }
+      if (indexed_address) {
+        /*
+         * The complete single-use scalar address chain is dead. Leaving it
+         * behind would feed a packed offset to a scalar pointer ADD.
+         */
+        nyr_inst_discard(in);
+        continue;
+      }
       if (i == reduction_cmp_idx && is_minmax_red && vector_accumulator) {
         int lhs_term = reduction_term;
         if (use_iv_vec && use_iv_vec[i] && lhs_term >= 0 &&
@@ -5771,6 +6496,21 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       }
       if (in->op == NYIR_BOUNDS_CHECK) {
         nyr_inst_discard(in);
+      } else if (indexed.valid && i == indexed.load_pc) {
+        /*
+         * A gather consumes four byte offsets but one scalar allocation
+         * base. Do not vectorize the pointer or interpret it as a contiguous
+         * load. Its four addresses were proven live and in bounds above.
+         */
+        int offset_root = vec_resolve_copy(f, defs, scalar_value_count,
+                                           indexed.offset);
+        in->op = NYIR_VEC8_GATHER_I64;
+        in->a = indexed.base;
+        in->b = offset_root == iv ? iv_vec_phi : indexed.offset;
+        in->c = in->d = in->e = in->f = -1;
+        in->flags = 0;
+        in->effects = nyr_inst_effects(in);
+        nyr_clear_derived_facts(in);
       } else if (in->op == NYIR_LOAD_I64) {
         in->op = is_f64 && in->scalar_class != NYIR_SCALAR_F64
                      ? NYIR_VEC8_LOAD_I64

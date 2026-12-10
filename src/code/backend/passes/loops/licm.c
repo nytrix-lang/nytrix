@@ -1031,6 +1031,7 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
           case NYIR_LOAD_I64:
           case NYIR_VEC4_LOAD_I64:
           case NYIR_VEC8_LOAD_I64:
+          case NYIR_VEC8_GATHER_I64:
           case NYIR_VEC4_LOAD_F64:
           case NYIR_VEC8_LOAD_F32:
             loop_has_memory_access = true;

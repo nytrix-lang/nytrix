@@ -2305,43 +2305,80 @@ static void rt_ws_init(void) {
 #endif
 
 #ifdef _WIN32
-static char *rt_build_cmdline(char **argv) {
-  size_t cap = 1024;
-  size_t len = 0;
-  char *buf = (char *)malloc(cap);
-  if (!buf)
-    return NULL;
-  buf[0] = 0;
-  for (size_t i = 0; argv && argv[i]; ++i) {
-    const char *s = argv[i];
-    int need_q = 0;
-    for (const char *p = s; *p; ++p) {
-      if (*p == ' ' || *p == '\t' || *p == '"') {
-        need_q = 1;
-        break;
-      }
+static bool rt_cmdline_append(char **buf, size_t *len, size_t *cap,
+                              const char *data, size_t size) {
+  if (!buf || !len || !cap || (!data && size) || size > SIZE_MAX - *len - 1)
+    return false;
+  size_t need = *len + size + 1;
+  if (need > *cap) {
+    size_t next = *cap ? *cap : 256;
+    while (next < need) {
+      if (next > SIZE_MAX / 2)
+        return false;
+      next *= 2;
     }
-    size_t extra = strlen(s) + 3;
-    if (len + extra + 2 >= cap) {
-      cap = (cap + extra + 1024) * 2;
-      buf = (char *)realloc(buf, cap);
-      if (!buf)
-        return NULL;
-    }
-    if (len > 0)
-      buf[len++] = ' ';
-    if (need_q)
-      buf[len++] = '"';
-    for (const char *p = s; *p; ++p) {
-      if (*p == '"')
-        buf[len++] = '\\';
-      buf[len++] = *p;
-    }
-    if (need_q)
-      buf[len++] = '"';
+    char *grown = (char *)realloc(*buf, next);
+    if (!grown)
+      return false;
+    *buf = grown;
+    *cap = next;
   }
-  buf[len] = 0;
+  if (size)
+    memcpy(*buf + *len, data, size);
+  *len += size;
+  (*buf)[*len] = '\0';
+  return true;
+}
+
+static char *rt_build_cmdline(char **argv) {
+  size_t cap = 0;
+  size_t len = 0;
+  char *buf = NULL;
+  for (size_t i = 0; argv && argv[i]; ++i) {
+    if (len > 0)
+      if (!rt_cmdline_append(&buf, &len, &cap, " ", 1))
+        goto fail;
+    if (!rt_cmdline_append(&buf, &len, &cap, "\"", 1))
+      goto fail;
+    size_t slashes = 0;
+    const char *s = argv[i] ? argv[i] : "";
+    for (const char *p = s;; ++p) {
+      if (*p == '\\') {
+        ++slashes;
+        continue;
+      }
+      if (*p == '"' || *p == '\0') {
+        size_t count = slashes * 2 + (*p == '"' ? 1u : 0u);
+        for (size_t j = 0; j < count; ++j)
+          if (!rt_cmdline_append(&buf, &len, &cap, "\\", 1))
+            goto fail;
+        slashes = 0;
+        if (*p == '\0')
+          break;
+        if (!rt_cmdline_append(&buf, &len, &cap, "\"", 1))
+          goto fail;
+        continue;
+      }
+      for (size_t j = 0; j < slashes; ++j) {
+        if (!rt_cmdline_append(&buf, &len, &cap, "\\", 1))
+          goto fail;
+      }
+      slashes = 0;
+      if (!rt_cmdline_append(&buf, &len, &cap, p, 1))
+        goto fail;
+    }
+    if (!rt_cmdline_append(&buf, &len, &cap, "\"", 1))
+      goto fail;
+  }
+  if (!buf) {
+    buf = (char *)calloc(1, 1);
+    if (!buf)
+      return NULL;
+  }
   return buf;
+fail:
+  free(buf);
+  return NULL;
 }
 
 static HANDLE rt_dup_inheritable(HANDLE src) {

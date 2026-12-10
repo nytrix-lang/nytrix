@@ -55,6 +55,54 @@ fn _text_baseline_y(any y, any ascent) f64 {
    floor(_text_safe_coord(y, 0.0) + _text_safe_metric(ascent, 0.0) + 0.5)
 }
 
+@inline
+@jit
+fn _vkr_unicode_scalar_valid(int cp) bool {
+   cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+}
+
+@inline
+@jit
+fn _vkr_glyph_page_get(any glyphs_ptr, int cp) any {
+   "Looks up a Unicode glyph page only after validating the scalar and fixed-size root index."
+   if !glyphs_ptr || !_vkr_unicode_scalar_valid(cp) { return 0 }
+   def page_idx = cp >> 8
+   if page_idx >= 4352 { return 0 }
+   load64(glyphs_ptr, page_idx * 8)
+}
+
+@inline
+@jit
+fn _vkr_decode_utf8(any text, int offset, int n) int {
+   "Returns a packed (codepoint, byte-count); malformed sequences become U+003F."
+   def b0 = load8(text, offset) & 255
+   if b0 < 128 { return (b0 << 3) | 1 }
+   mut cp, step = 63, 1
+   if b0 >= 194 && b0 <= 223 && offset + 1 < n {
+      def b1 = load8(text, offset + 1) & 255
+      if b1 >= 128 && b1 <= 191 {
+         cp = ((b0 & 31) << 6) | (b1 & 63)
+         step = 2
+      }
+   } elif b0 >= 224 && b0 <= 239 && offset + 2 < n {
+      def b1, b2 = load8(text, offset + 1) & 255, load8(text, offset + 2) & 255
+      if b1 >= 128 && b1 <= 191 && b2 >= 128 && b2 <= 191 &&
+      (b0 != 224 || b1 >= 160) && (b0 != 237 || b1 <= 159) {
+         cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+         step = 3
+      }
+   } elif b0 >= 240 && b0 <= 244 && offset + 3 < n {
+      def b1, b2 = load8(text, offset + 1) & 255, load8(text, offset + 2) & 255
+      def b3 = load8(text, offset + 3) & 255
+      if b1 >= 128 && b1 <= 191 && b2 >= 128 && b2 <= 191 && b3 >= 128 && b3 <= 191 &&
+      (b0 != 240 || b1 >= 144) && (b0 != 244 || b1 <= 143) {
+         cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+         step = 4
+      }
+   }
+   (cp << 3) | step
+}
+
 fn _begin_text_batch(int base_tex_id=-1) any {
    ;; Text batches must stay in per-vertex texture mode.  btop/htop style TUIs
    ;; mix box-drawing glyphs, ASCII and fallback pages; using one concrete
@@ -215,6 +263,7 @@ fn _vkr_draw_text_fast_inner(str text, f64 x, f64 y, int color_u32, any glyphs_p
    def n = text.len
    if n <= 0 { return 0 }
    _prim_text_calls += 1
+   if !glyphs_ptr { return -1 }
    if !_check_flush(n * (_VKR_VERT_STRIDE * 6)) { return 0 }
    def page0 = load64(glyphs_ptr, 0)
    def pen_x0 = x
@@ -233,11 +282,10 @@ fn _vkr_draw_text_fast_inner(str text, f64 x, f64 y, int color_u32, any glyphs_p
          if page0 { g_off = ptr_add(page0, cp * 48) }
       }
       else {
-         if (b0 & 224) == 192 && i + 1 < n { cp = ((b0 & 31) << 6) | (load8(text, i + 1) & 63) i += 2 }
-         elif (b0 & 240) == 224 && i + 2 < n { cp = ((b0 & 15) << 12) | ((load8(text, i + 1) & 63) << 6) | (load8(text, i + 2) & 63) i += 3 }
-         elif (b0 & 248) == 240 && i + 3 < n { cp = ((b0 & 7) << 18) | ((load8(text, i + 1) & 63) << 12) | ((load8(text, i + 2) & 63) << 6) | (load8(text, i + 3) & 63) i += 4 }
-         else { cp = 63 i += 1 }
-         def page = load64(glyphs_ptr, ((cp >> 8) & 65535) * 8)
+         def decoded = _vkr_decode_utf8(text, i, n)
+         cp = decoded >> 3
+         i += decoded & 7
+         def page = _vkr_glyph_page_get(glyphs_ptr, cp)
          if page { g_off = ptr_add(page, (cp & 255) * 48) }
       }
       if cp < 32 {
@@ -351,7 +399,7 @@ fn _vkr_draw_text_ascii_run(str text, int n, f64 pen_x, f64 pen_y, int color_u32
 @jit
 fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, any glyphs_ptr, any ascent, any line_h, int stride=3, int color_slot=-1) any {
    def n = runs.len
-   if n < stride { return 0 }
+   if n < stride || !glyphs_ptr { return 0 }
    def asc = float(ascent)
    def line_h_f = float(line_h)
    def page0 = load64(glyphs_ptr, 0)
@@ -406,11 +454,10 @@ fn _vkr_draw_text_runs_flat_inner(list runs, int color_u32, any glyphs_ptr, any 
                j += 1
                if page0 { g_off = ptr_add(page0, cp * 48) }
             } else {
-               if (b0 & 224) == 192 && j + 1 < tn { cp = ((b0 & 31) << 6) | (load8(text, j + 1) & 63) j += 2 }
-               elif (b0 & 240) == 224 && j + 2 < tn { cp = ((b0 & 15) << 12) | ((load8(text, j + 1) & 63) << 6) | (load8(text, j + 2) & 63) j += 3 }
-               elif (b0 & 248) == 240 && j + 3 < tn { cp = ((b0 & 7) << 18) | ((load8(text, j + 1) & 63) << 12) | ((load8(text, j + 2) & 63) << 6) | (load8(text, j + 3) & 63) j += 4 }
-               else { cp = 63 j += 1 }
-               def page = load64(glyphs_ptr, ((cp >> 8) & 65535) * 8)
+               def decoded = _vkr_decode_utf8(text, j, tn)
+               cp = decoded >> 3
+               j += decoded & 7
+               def page = _vkr_glyph_page_get(glyphs_ptr, cp)
                if page { g_off = ptr_add(page, (cp & 255) * 48) }
             }
             if cp < 32 {
@@ -555,9 +602,8 @@ fn draw_text_runs_flat_color_ptr(int font_id, list runs, any glyphs_ptr, any asc
 @readonly
 @jit
 fn _vkr_glyph_get_off(any glyphs_ptr, int cp) any {
-   if cp < 0 || cp >= 1114112 { return 0 }
-   def page_idx = cp >> 8
-   def page_ptr = load64(glyphs_ptr, page_idx * 8)
+   if !glyphs_ptr || !_vkr_unicode_scalar_valid(cp) { return 0 }
+   def page_ptr = _vkr_glyph_page_get(glyphs_ptr, cp)
    if !page_ptr { return 0 }
    ptr_add(page_ptr, (cp & 255) * 48)
 }
@@ -605,21 +651,11 @@ fn __vkr_draw_text(int font_id, any text, any x, any y, any color, any glyphs_pt
             if load32(g_off, 40) == 0 { g_off = 0 }
          }
       } else {
-         if (b0 & 224) == 192 && i + 1 < n {
-            cp = ((b0 & 31) << 6) | (load8(text, i + 1) & 255 & 63)
-            step = 2
-         } elif (b0 & 240) == 224 && i + 2 < n {
-            cp = ((b0 & 15) << 12) | ((load8(text, i + 1) & 255 & 63) << 6) | (load8(text, i + 2) & 255 & 63)
-            step = 3
-         } elif (b0 & 248) == 240 && i + 3 < n {
-            cp = ((b0 & 7) << 18) | ((load8(text, i + 1) & 255 & 63) << 12) | ((load8(text, i + 2) & 255 & 63) << 6) | (load8(text, i + 3) & 255 & 63)
-            step = 4
-         } else {
-            cp = 63
-            step = 1
-         }
+         def decoded = _vkr_decode_utf8(text, i, n)
+         cp = decoded >> 3
+         step = decoded & 7
          i += step
-         def page = load64(glyphs_ptr, ((cp >> 8) & 65535) * 8)
+         def page = _vkr_glyph_page_get(glyphs_ptr, cp)
          if page {
             g_off = ptr_add(page, (cp & 255) * 48)
             if load32(g_off, 40) == 0 { g_off = 0 }
@@ -780,4 +816,26 @@ fn draw_terminal_line_ptr(any line_ptr, int co, f64 px, f64 baseline_y, f64 cw, 
    _prim_text_calls += 1
    _prim_text_glyphs += glyph_count
    0
+}
+
+#main {
+   def max_scalar = _vkr_decode_utf8("\xf4\x8f\xbf\xbf", 0, 4)
+   def surrogate = _vkr_decode_utf8("\xed\xa0\x80", 0, 3)
+   def out_of_range = _vkr_decode_utf8("\xf4\x90\x80\x80", 0, 4)
+   def malformed = _vkr_decode_utf8("\xe2\x28\xa1", 0, 3)
+   assert((max_scalar >> 3) == 0x10ffff && (max_scalar & 7) == 4, "Vulkan text decoder accepts U+10FFFF")
+   assert((surrogate >> 3) == 63 && (surrogate & 7) == 1, "Vulkan text decoder rejects surrogate scalars")
+   assert((out_of_range >> 3) == 63 && (out_of_range & 7) == 1, "Vulkan text decoder rejects values above U+10FFFF")
+   assert((malformed >> 3) == 63 && (malformed & 7) == 1, "Vulkan text decoder replaces malformed UTF-8")
+   def ptr root = malloc(4352 * 8)
+   def ptr last_page = malloc(256 * 48)
+   assert(root && last_page, "Vulkan glyph page test allocations")
+   memset(root, 0, 4352 * 8)
+   store64_h(root, last_page, 4351 * 8)
+   assert(_vkr_glyph_page_get(root, 0x10ffff) == last_page, "Vulkan glyph page lookup accepts final Unicode page")
+   assert(!_vkr_glyph_page_get(root, 0x110000) && !_vkr_glyph_page_get(root, 0xd800), "Vulkan glyph page lookup rejects invalid scalars")
+   assert(!_vkr_glyph_page_get(0, 65), "Vulkan glyph page lookup rejects null roots")
+   free(last_page)
+   free(root)
+   print("✓ core.os.ui.render.vk.font self-test passed")
 }

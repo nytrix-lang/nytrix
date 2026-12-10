@@ -1408,6 +1408,7 @@ static uint8_t ny_x64_obj_i64_vector_lanes(nyr_op_t op) {
   case NYIR_VEC4_SAR_I64:
     return 2;
   case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_GATHER_I64:
   case NYIR_VEC8_SET1_I64:
   case NYIR_VEC8_ADD_I64:
   case NYIR_VEC8_SUB_I64:
@@ -2907,6 +2908,67 @@ static bool ny_x64_obj_i64_vector_memory(nyr_x64_obj_ctx_t *c,
   return true;
 }
 
+/*
+ * Gather four i64s from base + signed byte offsets, snapshotting all four
+ * indices before the first destination store.  XMM0/XMM1 are direct-object
+ * scratch registers (the scalar FP allocator starts at XMM2), so even an
+ * aliased or coalesced vector input cannot be corrupted by its output.
+ */
+static bool ny_x64_obj_i64_vector_gather(nyr_x64_obj_ctx_t *c,
+                                         const nyr_inst_t *in) {
+  if (!c || !in)
+    return false;
+  if (!c->target || !(c->target->caps & NY_NATIVE_CAP_MACH_AVX2)) {
+    nyr_set_error(c->err, c->err_len,
+                  "x86-64 ELF object writer: vec8 i64 gather requires AVX2");
+    return false;
+  }
+  if (in->dst < 0 || in->dst >= c->value_slots ||
+      in->b < 0 || in->b >= c->value_slots ||
+      !c->value_i64_vector_lanes ||
+      c->value_i64_vector_lanes[in->dst] != 4 ||
+      c->value_i64_vector_lanes[in->b] != 4) {
+    nyr_set_error(c->err, c->err_len,
+                  "x86-64 ELF object writer: vec8 i64 gather needs four i64 offset/result lanes");
+    return false;
+  }
+  int index_home = ny_x64_obj_value_off(c, in->b);
+  /*
+   * movdqu xmm0, indices[0:2]; movdqu xmm1, indices[2:4].
+   */
+  if (!ny_x64_obj_frame_op(c,
+                           (const unsigned char[]){0xf3, 0x0f, 0x6f, 0x85},
+                           4, index_home) ||
+      !ny_x64_obj_frame_op(c,
+                           (const unsigned char[]){0xf3, 0x0f, 0x6f, 0x8d},
+                           4, index_home - 16) ||
+      !ny_x64_obj_load_value_rax(c, in->a) ||
+      !ny_x64_obj_bytes(c, (const unsigned char[]){0x49, 0x89, 0xc3}, 3))
+    return false; /* mov r11, rax: hold the base across each scalar load. */
+  for (unsigned lane = 0; lane < 4; ++lane) {
+    if (lane & 1u) {
+      /*
+       * psrldq $8, xmm0/xmm1: expose the second offset.
+       */
+      if (!ny_x64_obj_bytes(
+              c, (const unsigned char[]){0x66, 0x0f, 0x73,
+                                        (unsigned char)(0xd8 | (lane >> 1)),
+                                        0x08}, 5))
+        return false;
+    }
+    /*
+     * movq r10, xmm0/xmm1; mov rax, [r11+r10]; store output lane.
+     */
+    if (!ny_x64_obj_mov_xmm_gpr(c, (int)(lane >> 1), 10, false) ||
+        !ny_x64_obj_bytes(c, (const unsigned char[]){0x4b, 0x8b, 0x04, 0x13},
+                          4) ||
+        !ny_x64_obj_store_rax(c, ny_x64_obj_value_off(c, in->dst) -
+                                    (int)(lane * 8u)))
+      return false;
+  }
+  return true;
+}
+
 static bool ny_x64_obj_i64_vec_binop(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in,
                                      unsigned lanes,
                                      const unsigned char *op_bytes,
@@ -3629,15 +3691,20 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
             register_eligible = false;
         }
         if (is_win) {
-          unsigned cls = NYIR_ARG_AGG_CLASS(in->arg_sizes[info], 0);
-          if (cls == NYIR_ARG_CLASS_MEMORY) {
+          /*
+           * Win64 passes only 1, 2, 4, and 8 byte aggregates in a GP
+           * register, regardless of the frontend's SysV field classes.
+           */
+          bool win64_indirect_size =
+              size != 1 && size != 2 && size != 4 && size != 8;
+          if (win64_indirect_size) {
             agg_indirect[i] = true;
             if ((size_t)ordinal < c->target->gp_arg_reg_count)
               gp_index[i] = ordinal;
             else
               ++stack_argc;
           } else if (ordinal < (int)c->target->gp_arg_reg_count &&
-                     register_eligible && size <= 8) {
+                     size <= 8) {
             agg_gp[i][0] = ordinal;
             agg_in_regs[i] = true;
           } else if (ordinal >= (int)c->target->gp_arg_reg_count) {
@@ -3966,6 +4033,8 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     return ny_x64_obj_i64_vector_memory(c, in, 2, false);
   case NYIR_VEC8_LOAD_I64:
     return ny_x64_obj_i64_vector_memory(c, in, 4, false);
+  case NYIR_VEC8_GATHER_I64:
+    return ny_x64_obj_i64_vector_gather(c, in);
   case NYIR_VEC4_STORE_I64:
     return ny_x64_obj_i64_vector_memory(c, in, 2, true);
   case NYIR_VEC8_STORE_I64:
@@ -5286,6 +5355,9 @@ static bool ny_x64_obj_classify_values(nyr_x64_obj_ctx_t *c,
     case NYIR_VEC8_REDUCE_ADD_I64:
       need_b = 4;
       break;
+    case NYIR_VEC8_GATHER_I64:
+      need_b = 4;
+      break;
     case NYIR_VEC4_ADD_I64:
     case NYIR_VEC4_SUB_I64:
     case NYIR_VEC4_AND_I64:
@@ -6148,8 +6220,13 @@ static bool ny_x64_obj_emit_param_spill(nyr_x64_obj_ctx_t *c,
       uint32_t packed = nyir->param_abi ? nyir->param_abi[i] : 0;
       uint32_t size = NYIR_ARG_AGG_SIZE(packed);
       if (is_win) {
-        unsigned cls = NYIR_ARG_AGG_CLASS(packed, 0);
-        if (cls == NYIR_ARG_CLASS_MEMORY) {
+        /*
+         * Match call-side Win64 classification. SysV member classes do not
+         * affect the Win64 register class for by-value aggregate parameters.
+         */
+        bool win64_indirect_size =
+            size != 1 && size != 2 && size != 4 && size != 8;
+        if (win64_indirect_size) {
           agg_indirect[agg_index] = true;
           agg_words[agg_index] = (int)((size + 7u) / 8u);
           agg_stack_base[agg_index] = (int)i;

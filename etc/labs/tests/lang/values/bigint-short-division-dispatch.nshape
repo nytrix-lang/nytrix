@@ -1,0 +1,40 @@
+shape bigint_short_division_dispatch {
+  family "runtime/values"
+  generator "embedded"
+  features ["ny", "test", "bigint", "division", "native"]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O3; --native-backend=llvm --jit --jit-engine=orc -O3"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.big
+use core.math.nt (Z)
+
+;; Exercise short Knuth division with 2, 3, 4 and 8-limb divisors. In the
+;; two/three-limb cases, the ADX helper's n%4 peel is entirely scalar; the
+;; runtime now executes that same arithmetic directly. All quotient signs,
+;; a nonzero remainder, the quotient-one boundary and exact division matter.
+fn check(bigint divisor, int quotient_bits) {
+  def q = bigint_add(bigint_pow(Z(2), Z(quotient_bits)), Z(7))
+  def numerator = bigint_add(bigint_mul(divisor, q), bigint_sub(divisor, Z(1)))
+  def neg_numerator = bigint_sub(Z(0), numerator)
+  def neg_divisor = bigint_sub(Z(0), divisor)
+  def neg_q = bigint_sub(Z(0), q)
+  assert(bigint_eq(bigint_div(numerator, divisor), q), "positive short quotient")
+  assert(bigint_eq(bigint_div(neg_numerator, divisor), neg_q), "negative numerator")
+  assert(bigint_eq(bigint_div(numerator, neg_divisor), neg_q), "negative divisor")
+  assert(bigint_eq(bigint_div(neg_numerator, neg_divisor), q), "two negative operands")
+  assert(bigint_eq(bigint_div(divisor, divisor), Z(1)), "quotient one")
+  assert(bigint_eq(bigint_div(bigint_sub(divisor, Z(1)), divisor), Z(0)), "quotient zero")
+  assert(bigint_eq(bigint_div(bigint_mul(divisor, q), divisor), q), "exact quotient")
+  assert(bigint_eq(bigint_add(bigint_mul(divisor, q), bigint_sub(divisor, Z(1))), numerator), "unchanged dividend")
+}
+
+def word = bigint_pow(Z(2), Z(64))
+check(bigint_add(word, Z(29)), 256)
+check(bigint_sub(bigint_pow(word, Z(2)), Z(1)), 128)
+check(bigint_add(bigint_pow(word, Z(3)), Z(913)), 256)
+check(bigint_sub(bigint_pow(word, Z(7)), Z(1)), 256)
+print("ok bigint short division dispatch")
+NY
+}

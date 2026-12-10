@@ -3169,6 +3169,26 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     endif()
   endif()
 
+  add_library(nyc_frontend STATIC
+    "${NYTRIX_ROOT}/src/code/lang/c/parser/parse.c"
+    "${NYTRIX_ROOT}/src/code/lang/c/parser/lex.c"
+    "${NYTRIX_ROOT}/src/code/lang/c/semantics/aggregate.c"
+  )
+  target_include_directories(nyc_frontend
+    PUBLIC "${NYTRIX_ROOT}/src/include"
+    PRIVATE "${NYTRIX_ROOT}/src"
+  )
+  target_compile_options(nyc_frontend PRIVATE
+    -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+  )
+  target_link_libraries(nyc_frontend PUBLIC nyr m)
+
+  if(TARGET ny-fmt)
+    target_compile_definitions(ny-fmt PRIVATE NYR_BACKEND_LINKED=1)
+    target_link_libraries(ny-fmt PRIVATE nyc_frontend)
+    target_link_options(ny-fmt PRIVATE -Wl,--gc-sections)
+  endif()
+
   add_executable(nyc "${NYTRIX_ROOT}/src/code/lang/c/pipeline/driver.c")
   add_dependencies(ny nyc)
   add_dependencies(ny-test nyc)
@@ -3182,13 +3202,46 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   target_link_options(nyc PRIVATE -Wl,--gc-sections)
   target_sources(nyc PRIVATE
     "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c"
-    "${NYTRIX_ROOT}/src/code/lang/c/parser/lex.c"
-    "${NYTRIX_ROOT}/src/code/lang/c/semantics/aggregate.c"
-    "${NYTRIX_ROOT}/src/code/lang/c/parser/parse.c"
   )
-  target_link_libraries(nyc PRIVATE nyr m)
-
+  target_link_libraries(nyc PRIVATE nyc_frontend nyr m)
   if(BUILD_TESTING)
+    if(TARGET ny-fmt AND EXISTS "${NYTRIX_ROOT}/tmp/projects/glyphcode/src/nyr_array.c" AND
+       EXISTS "${NYTRIX_ROOT}/tmp/projects/glyphcode/src/nyr_sequence.c")
+      foreach(_c2ny_kind IN ITEMS scalar array sequence)
+        add_executable(c2ny-native-differential-${_c2ny_kind}
+          "${NYTRIX_ROOT}/etc/labs/tests/code/c2ny/native_differential.c")
+        string(TOUPPER "${_c2ny_kind}" _c2ny_define)
+        target_compile_definitions(c2ny-native-differential-${_c2ny_kind}
+          PRIVATE "C2NY_${_c2ny_define}=1")
+        target_include_directories(c2ny-native-differential-${_c2ny_kind}
+          PRIVATE "${NYTRIX_ROOT}" "${NYTRIX_ROOT}/src/include"
+                  "${NYTRIX_ROOT}/tmp/projects/glyphcode/src/include")
+        target_compile_options(c2ny-native-differential-${_c2ny_kind}
+          PRIVATE -std=c11 -O2 -ffunction-sections -fdata-sections)
+        target_link_options(c2ny-native-differential-${_c2ny_kind}
+          PRIVATE -Wl,--gc-sections)
+        add_test(NAME c2ny-native-${_c2ny_kind}-differential
+          COMMAND "$<TARGET_FILE:c2ny-native-differential-${_c2ny_kind}>"
+                  "${NYTRIX_ROOT}" "${CMAKE_BINARY_DIR}")
+      endforeach()
+    endif()
+    if(TARGET ny-fmt)
+      add_executable(c2ny-native-differential-control
+        "${NYTRIX_ROOT}/etc/labs/tests/code/c2ny/native_differential.c")
+      target_compile_definitions(c2ny-native-differential-control
+        PRIVATE C2NY_CONTROL=1)
+      target_include_directories(c2ny-native-differential-control
+        PRIVATE "${NYTRIX_ROOT}" "${NYTRIX_ROOT}/src/include")
+      target_compile_options(c2ny-native-differential-control
+        PRIVATE -std=c11 -O2 -ffunction-sections -fdata-sections)
+      target_link_options(c2ny-native-differential-control
+        PRIVATE -Wl,--gc-sections)
+      add_test(NAME c2ny-native-control-differential
+        COMMAND "$<TARGET_FILE:c2ny-native-differential-control>"
+                "${NYTRIX_ROOT}" "${CMAKE_BINARY_DIR}")
+      set_tests_properties(c2ny-native-control-differential PROPERTIES
+        TIMEOUT 60)
+    endif()
     add_executable(nyr-polyhedral-native-evaluation
       "${NYTRIX_ROOT}/src/code/test/backend/passes/loops/polyhedral/native_evaluation.c")
     target_compile_options(nyr-polyhedral-native-evaluation PRIVATE

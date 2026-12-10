@@ -9917,7 +9917,8 @@ def main() -> int:
                     arg in ("--no-bench-show-asm", "--bench-no-show-asm", "--no-asm")
                     for arg in bench_extra
                 )
-                if has_target and not no_asm and "--bench-show-asm" not in bench_extra:
+                if (has_target and "--bench-isolate" not in bench_extra
+                        and not no_asm and "--bench-show-asm" not in bench_extra):
                     bench_extra.append("--bench-show-asm")
             # Dispatch-specific value flags go first: `--list-bench` treats the
             # following token as an optional root dir, so trailing `--jobs N`
@@ -10043,7 +10044,7 @@ def main() -> int:
                     cwd=str(ROOT), env=_vendor_env(build_root),
                     suite_lock=bench_run_lock,
                 )
-                full_run = not any(
+                full_run = "--bench-isolate" not in bench_extra and not any(
                     arg == "--pattern" or arg.startswith("--pattern=") or arg.endswith(".nshape")
                     or arg == "--list-bench"
                     for arg in bench_extra

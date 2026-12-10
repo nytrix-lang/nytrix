@@ -150,6 +150,7 @@ static nyr_phi_vec_kind_t nyr_phi_value_vec_kind(const nyr_func_t *f, int value,
     const nyr_inst_t *def = &f->data[def_at];
     switch (def->op) {
     case NYIR_VEC8_LOAD_I64:
+    case NYIR_VEC8_GATHER_I64:
     case NYIR_VEC8_ADD_I64:
     case NYIR_VEC8_SUB_I64:
     case NYIR_VEC8_AND_I64:
@@ -230,7 +231,8 @@ static int *nyr_phi_vec_homes(nyr_func_t *f, nyr_phi_vec_kind_t **kinds_out,
   bool has_vec = false;
   for (size_t i = 0; i < f->len; ++i) {
     nyr_op_t op = f->data[i].op;
-    has_vec |= op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_ADD_I64 ||
+    has_vec |= op == NYIR_VEC8_LOAD_I64 || op == NYIR_VEC8_GATHER_I64 ||
+               op == NYIR_VEC8_ADD_I64 ||
                op == NYIR_VEC8_SUB_I64 || op == NYIR_VEC8_AND_I64 ||
                op == NYIR_VEC8_OR_I64 || op == NYIR_VEC8_XOR_I64 ||
                op == NYIR_VEC8_MUL_I64 || op == NYIR_VEC8_SET1_I64 || op == NYIR_VEC8_SAR_I64 ||

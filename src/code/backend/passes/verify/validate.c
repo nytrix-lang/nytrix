@@ -1669,6 +1669,12 @@ static bool nyr_smt_eval_straightline(Z3_context z3, Z3_sort bv,
       NYIR_SMT_ADD_MEMORY_VALID(32);
       r = nyr_smt_memory_load_vec4_i64(z3, bv, bytes, a);
       break;
+    case NYIR_VEC8_GATHER_I64:
+      /*
+       * No strided memory validity model here yet. A scalar contiguous load
+       * is not equivalent to four independent potentially trapping loads.
+       */
+      goto unsupported;
     case NYIR_VEC4_SET1_I64:
       r = nyr_smt_pack_i64_lanes(z3, a, 2);
       break;
@@ -2301,6 +2307,11 @@ static bool nyr_smt_walk_cfg(Z3_context z3, Z3_sort bv, const nyr_func_t *f,
       NYIR_SMT_CFG_MEMORY_VALID(32);
       r = nyr_smt_memory_load_vec4_i64(z3, bv, st->bytes, a);
       break;
+    case NYIR_VEC8_GATHER_I64:
+      /*
+       * Preserve proof soundness until per-lane addresses/traps are modeled.
+       */
+      return false;
     case NYIR_VEC4_SET1_I64:
       r = nyr_smt_pack_i64_lanes(z3, a, 2);
       break;

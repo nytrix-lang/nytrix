@@ -31,6 +31,8 @@ assert(copy.get("code", 127) == 0, "create unique AOT cache source identity")
 
 fn compile(str output, str interpreter_mode, str fuel, str test_mode,
            bool expect_hit) {
+   mut output_path = output
+   #windows { output_path = output + ".exe" } #endif
    mut argv = [cmake, "-E", "env",
                "NYTRIX_AOT_CACHE=1",
                "NYTRIX_CACHE_DIR=" + cache_root,
@@ -50,13 +52,13 @@ fn compile(str output, str interpreter_mode, str fuel, str test_mode,
    argv = argv.append("-no-std")
    argv = argv.append("-vv")
    argv = argv.append("-o")
-   argv = argv.append(output)
+   argv = argv.append(output_path)
    argv = argv.append(source)
    def result = run_capture(argv, [], nil, false)
-   def text = result.get("stdout", "")
+   def text = result.get("stdout", "") + result.get("stderr", "")
    assert(result.get("code", 127) == 0,
           "AOT cache compile failed: " + text)
-   assert(fs.is_file(output), "AOT compilation writes " + output)
+   assert(fs.is_file(output_path), "AOT compilation writes " + output_path)
    def hit = str.find(text, "AOT cache hit:") >= 0
    assert(hit == expect_hit,
           "AOT cache identity expected hit=" + to_str(expect_hit) +

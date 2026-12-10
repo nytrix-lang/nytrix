@@ -3764,7 +3764,7 @@ fn _write_selection_to_property(any display,
       if multiple_atom { store64_h(targets, multiple_atom, 8) }
       store64_h(targets, common.value_or(utf8_string_atom, XA_STRING), multiple_atom ? 16 : 8)
       store64_h(targets, XA_STRING, multiple_atom ? 24 : 16)
-      XChangeProperty(display, requestor, property, XA_ATOM, 32, PropModeReplace, targets, target_count)
+      XChangeProperty(_x11_raw(display), requestor, property, XA_ATOM, 32, PropModeReplace, targets, target_count)
       free(targets)
       return property
    }
@@ -3782,20 +3782,20 @@ fn _write_selection_to_property(any display,
          def pair_target = load64_h(pairs, i * 8)
          def pair_property = load64_h(pairs, (i + 1) * 8)
          if pair_target == utf8_string_atom || pair_target == XA_STRING {
-            XChangeProperty(display, requestor, pair_property, pair_target, 8, PropModeReplace, text, text.len)
+            XChangeProperty(_x11_raw(display), requestor, pair_property, pair_target, 8, PropModeReplace, text, text.len)
          } elif save_targets_atom && pair_target == save_targets_atom {
-            XChangeProperty(display, requestor, pair_property, NoAtom, 32, PropModeReplace, 0, 0)
+            XChangeProperty(_x11_raw(display), requestor, pair_property, NoAtom, 32, PropModeReplace, 0, 0)
          } else {
             store64_h(pairs, NoAtom, (i + 1) * 8)
          }
          i += 2
       }
-      XChangeProperty(display, requestor, property, atom_pair_atom, 32, PropModeReplace, pairs, count)
+      XChangeProperty(_x11_raw(display), requestor, property, atom_pair_atom, 32, PropModeReplace, pairs, count)
       XFree(pairs)
       return property
    }
    if save_targets_atom && target == save_targets_atom {
-      XChangeProperty(display, requestor, property, NoAtom, 32, PropModeReplace, 0, 0)
+      XChangeProperty(_x11_raw(display), requestor, property, NoAtom, 32, PropModeReplace, 0, 0)
       return property
    }
    if target == utf8_string_atom || target == XA_STRING {
@@ -3803,7 +3803,7 @@ fn _write_selection_to_property(any display,
       if target == XA_STRING {
          payload = text
       }
-      XChangeProperty(display, requestor, property, target, 8, PropModeReplace, payload, payload.len)
+      XChangeProperty(_x11_raw(display), requestor, property, target, 8, PropModeReplace, payload, payload.len)
       return property
    }
    NoAtom
@@ -3896,9 +3896,12 @@ fn _set_selection_owner(any win, str selection_key) bool {
    def handle = win.get("handle", 0)
    def selection = win.get(selection_key, 0)
    if !display || !handle || !selection { return false }
-   XSetSelectionOwner(display, selection, handle, CurrentTime)
+   ;; `win.display` is a native pointer handle; X11 takes the raw address.
+   ;; Passing the tagged value straight to libX11 faults inside
+   ;; XSetSelectionOwner (seen on terminal copy-to-clipboard).
+   _c_xset_selection_owner(_x11_raw(display), selection, handle, CurrentTime)
    flush(display)
-   XGetSelectionOwner(display, selection) == handle
+   _c_xget_selection_owner(_x11_raw(display), selection) == handle
 }
 
 fn get_clipboard(any win) str {
@@ -3922,7 +3925,7 @@ fn _get_selection_text(any win, str selection_key, str local_key) str {
    def timeout_ms = 500
    def incr_atom = win.get("incr_atom", 0)
    if !display || !handle || !selection || !selection_property_atom { return "" }
-   if XGetSelectionOwner(display, selection) == handle { return local_text }
+   if _c_xget_selection_owner(_x11_raw(display), selection) == handle { return local_text }
    mut i = 0
    mut target = utf8_string_atom
    while i < 2 {
@@ -3937,7 +3940,7 @@ fn _get_selection_text(any win, str selection_key, str local_key) str {
       mut waited = 0
       mut got = false
       while waited < timeout_ms {
-         if XCheckTypedWindowEvent(display, handle, SelectionNotify, notification) != 0 {
+         if XCheckTypedWindowEvent(_x11_raw(display), _x11_raw(handle), SelectionNotify, notification) != 0 {
             got = true
             break
          }

@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "code/lang/c/parser/parse.h"
+#include <nyr/text.h>
 
 /*
  * string builder
@@ -381,6 +383,24 @@ static int cny_is_known_type(const char *s, size_t n) {
  * pragmatic scalar mapping for values
  */
 static const char *cny_scalar_type(const char *s, size_t n) {
+  if (cny_word_eq(s, n, "uint64_t") || cny_word_eq(s, n, "size_t") ||
+      cny_word_eq(s, n, "uintptr_t"))
+    return "u64";
+  if (cny_word_eq(s, n, "int64_t") || cny_word_eq(s, n, "ssize_t") ||
+      cny_word_eq(s, n, "intptr_t") || cny_word_eq(s, n, "ptrdiff_t"))
+    return "i64";
+  if (cny_word_eq(s, n, "uint32_t"))
+    return "u32";
+  if (cny_word_eq(s, n, "int32_t"))
+    return "i32";
+  if (cny_word_eq(s, n, "uint16_t"))
+    return "u16";
+  if (cny_word_eq(s, n, "int16_t"))
+    return "i16";
+  if (cny_word_eq(s, n, "uint8_t"))
+    return "u8";
+  if (cny_word_eq(s, n, "int8_t"))
+    return "i8";
   if (cny_word_eq(s, n, "void"))
     return "any";
   if (cny_word_eq(s, n, "char") || cny_word_eq(s, n, "short") ||
@@ -3269,9 +3289,10 @@ static void cny_handle_directive(cny_t *p) {
     return;
   }
   if (n >= 8 && memcmp(s, "include", 7) == 0) {
-    cny_emit(p, "#include");
-    cny_emit(p, s + 7);
-    cny_flush(p);
+    /*
+     * A C header cannot be copied into Ny source.  The NYC-backed NYR
+     * route resolves modeled headers instead.
+     */
     cny_advance(p);
     return;
   }
@@ -3494,7 +3515,7 @@ static int cny_convert(const char *src, size_t n, cny_sb_t *out) {
   cny_lex(src, n, &toks);
   if (toks.failed) {
     cny_toks_free(&toks);
-    return 0;
+    return 1;
   }
 
   cny_t p;
@@ -3520,6 +3541,989 @@ static int cny_convert(const char *src, size_t n, cny_sb_t *out) {
   free(p.ln.data);
   free(p.warn.data);
   return p.errors == 0 ? 0 : 1;
+}
+
+/*
+ * One assembler directive per quoted NYR asm line; double-quote/backslash
+ * escaping is deliberately centralized so data names never leak C syntax.
+ */
+static void cny_nyr_asm_line(cny_sb_t *out, const char *line) {
+  cny_sb_add(out, "  \"");
+  for (const char *p = line; *p; ++p) {
+    if (*p == '"' || *p == '\\')
+      cny_sb_add(out, "\\");
+    cny_sb_addn(out, p, 1);
+  }
+  cny_sb_add(out, "\"\n");
+}
+
+static int cny_nyr_emit_data(const nyc_unit_t *unit, cny_sb_t *out,
+                             char *err, size_t err_len) {
+  if (!unit->data_count)
+    return 0;
+  cny_sb_add(out, "asm {\n");
+  for (size_t i = 0; i < unit->data_count; ++i) {
+    const nyc_data_t *d = &unit->data[i];
+    if (!d->name || d->section || d->is_weak || d->function_symbol ||
+        d->section_entsize || !d->bytes || !d->len) {
+      snprintf(err, err_len,
+               "unsupported data attributes on C global %s",
+               d->name ? d->name : "(unnamed)");
+      return 1;
+    }
+    for (const char *p = d->name; *p; ++p)
+      if (!isalnum((unsigned char)*p) && *p != '_') {
+        snprintf(err, err_len,
+                 "unsupported C data symbol spelling: %s", d->name);
+        return 1;
+      }
+    const char *section = (d->section_flags & 1u)
+                              ? ".section .data"
+                              : ".section .rodata";
+    cny_nyr_asm_line(out, section);
+    unsigned align = 0;
+    for (size_t v = d->alignment; v > 1; v >>= 1)
+      ++align;
+    char line[512];
+    snprintf(line, sizeof(line), ".p2align %u", align);
+    cny_nyr_asm_line(out, line);
+    snprintf(line, sizeof(line), ".globl __nyc_data_%s", d->name);
+    cny_nyr_asm_line(out, line);
+    snprintf(line, sizeof(line), "__nyc_data_%s:", d->name);
+    cny_nyr_asm_line(out, line);
+    size_t off = 0;
+    size_t reloc = 0;
+    while (off < d->len) {
+      if (reloc < d->reloc_count && off == d->relocs[reloc].offset) {
+        const nyc_data_reloc_t *r = &d->relocs[reloc++];
+        if (r->type != NYC_DATA_RELOC_ABS64 || r->width != 8 ||
+            off + 8 > d->len || !r->symbol) {
+          snprintf(err, err_len,
+                   "unsupported relocation in C global %s at byte %zu",
+                   d->name, off);
+          return 1;
+        }
+        const char *prefix = "";
+        for (size_t j = 0; j < unit->data_count; ++j)
+          if (!strcmp(r->symbol, unit->data[j].name)) {
+            prefix = "__nyc_data_";
+            break;
+          }
+        snprintf(line, sizeof(line), ".quad %s%s%+lld", prefix,
+                 r->symbol, r->addend);
+        cny_nyr_asm_line(out, line);
+        off += 8;
+      } else {
+        size_t next = off + 1;
+        while (next < d->len && next - off < 20 &&
+               (reloc >= d->reloc_count || next < d->relocs[reloc].offset))
+          ++next;
+        size_t used = 0;
+        used += (size_t)snprintf(line, sizeof(line), ".byte ");
+        for (size_t j = off; j < next; ++j)
+          used += (size_t)snprintf(line + used, sizeof(line) - used,
+                                   "%s%u", j == off ? "" : ", ",
+                                   (unsigned)d->bytes[j]);
+        cny_nyr_asm_line(out, line);
+        off = next;
+      }
+    }
+    if (!d->is_local) {
+      snprintf(line, sizeof(line), ".globl %s", d->name);
+      cny_nyr_asm_line(out, line);
+      snprintf(line, sizeof(line), ".set %s, __nyc_data_%s", d->name, d->name);
+      cny_nyr_asm_line(out, line);
+    }
+  }
+  cny_sb_add(out, "}\n\n");
+  return 0;
+}
+
+/*
+ * NYR text currently has no encoding for by-value aggregate call ABI,
+ * variadic register-save state, or an inline assembler template.  Those
+ * instructions must be rejected before the text printer can erase their
+ * metadata.
+ */
+static const char *cny_nyr_function_rejection(const nyr_func_t *f) {
+  if (f->return_aggregate_size)
+    return "aggregate return ABI";
+  for (size_t i = 0; i < f->param_count; ++i)
+    if (f->param_types[i] == NYIR_PARAM_AGGREGATE ||
+        (f->param_abi && f->param_abi[i]))
+      return "aggregate parameter ABI";
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *inst = &f->data[i];
+    if (inst->op == NYIR_INLINE_ASM)
+      return "inline assembly template";
+    if (inst->op == NYIR_VA_SAVE || inst->op == NYIR_VA_START ||
+        inst->op == NYIR_VA_ARG)
+      return "C variadic register-save state";
+    if (inst->op == NYIR_CALL &&
+        (inst->arg_sizes || inst->ret_aggregate_size ||
+         (inst->flags & (NYIR_INST_F_SRET | NYIR_INST_F_VARIADIC))))
+      return "aggregate or variadic call ABI";
+  }
+  return NULL;
+}
+
+static char *cny_nyr_render_one(const nyc_unit_t *unit, size_t i,
+                                const char *path) {
+  FILE *text = tmpfile();
+  if (!text)
+    return NULL;
+  if (!nyr_text_print_function(text, &unit->funcs[i], unit->names[i]) ||
+      fflush(text) || fseek(text, 0, SEEK_SET)) {
+    fclose(text);
+    return NULL;
+  }
+  int byte;
+  do {
+    byte = fgetc(text);
+  } while (byte != EOF && byte != '\n');
+  if (byte == EOF) {
+    fclose(text);
+    return NULL;
+  }
+  cny_sb_t code = {0};
+  cny_sb_add(&code, "pub ");
+  cny_sb_add(&code, unit->function_signatures[i]);
+  char buffer[8192];
+  size_t count;
+  while ((count = fread(buffer, 1, sizeof(buffer), text)) != 0)
+    cny_sb_addn(&code, buffer, count);
+  bool io_error = ferror(text) != 0;
+  fclose(text);
+  if (io_error || !code.data)
+    goto error;
+  char parse_error[1024] = {0};
+  nyr_text_module_t *parsed =
+      nyr_text_parse(code.data, code.len, path, parse_error,
+                     sizeof(parse_error));
+  if (!parsed) {
+    fprintf(stderr, "c2ny: NYR text cannot represent %s: %s\n",
+            unit->names[i], parse_error);
+    goto error;
+  }
+  bool valid = nyr_text_function_count(parsed) == 1;
+  nyr_text_module_free(parsed);
+  if (!valid)
+    goto error;
+  return code.data;
+error:
+  free(code.data);
+  return NULL;
+}
+
+/*
+ * NYC is the sole C parser for the NYR output path.  A printable function is
+ * not necessarily round-trippable: the text reader deliberately supports a
+ * smaller instruction vocabulary than the native backend.  Check the whole
+ * module before writing it to disk so the caller never receives invalid NYR.
+ */
+static int cny_convert_nyc_nyr(const char *src, size_t n,
+                               const char *input_path, cny_sb_t *out,
+                               char *err, size_t err_len) {
+  char local_include[4096];
+  const char *slash = strrchr(input_path, '/');
+  size_t prefix = slash ? (size_t)(slash - input_path + 1) : 0;
+  if (prefix + sizeof("include") > sizeof(local_include)) {
+    snprintf(err, err_len, "source path is too long to find local includes");
+    return 1;
+  }
+  memcpy(local_include, input_path, prefix);
+  memcpy(local_include + prefix, "include", sizeof("include"));
+  const char *include_dirs[] = {local_include, "src/include"};
+  /*
+   * The frontend currently has no thread-local storage lowering.  This
+   * macro enables parsing public headers; any use of TLS still needs an
+   * explicit compiler implementation before it can be translated safely.
+   */
+  const nyc_macro_option_t macro = {.text = "_Thread_local="};
+  if (strstr(src, "_Thread_local") || strstr(src, "__thread")) {
+    snprintf(err, err_len,
+             "C thread-local storage cannot be lowered faithfully into NYR text");
+    return 1;
+  }
+  const nyc_source_t source = {
+      .text = src,
+      .length = n,
+      .path = input_path,
+      .base_path = input_path,
+      .include_dirs = include_dirs,
+      .include_dir_count = sizeof(include_dirs) / sizeof(include_dirs[0]),
+      .macros = &macro,
+      .macro_count = 1,
+      .keep_unused_static = true,
+  };
+  nyc_unit_t unit = {0};
+  if (!nyc_frontend_compile_unit(&source, NYC_ABI_SYSV_X86_64,
+                                 &unit, err, err_len))
+    return 1;
+
+  char **rendered = unit.count ? calloc(unit.count, sizeof(*rendered)) : NULL;
+  const char **reasons = unit.count ? calloc(unit.count, sizeof(*reasons)) : NULL;
+  if (unit.count && (!rendered || !reasons)) {
+    snprintf(err, err_len, "out of memory tracking C function conversion");
+    free(rendered);
+    free(reasons);
+    nyc_unit_destroy(&unit);
+    return 1;
+  }
+  size_t source_total = 0, source_converted = 0, converted = 0;
+  for (size_t i = 0; i < unit.count; ++i) {
+    if (unit.function_from_source && unit.function_from_source[i])
+      ++source_total;
+    if (!unit.function_signatures || !unit.function_signatures[i]) {
+      reasons[i] = "variadic or aggregate-by-value signature";
+      continue;
+    }
+    reasons[i] = cny_nyr_function_rejection(&unit.funcs[i]);
+    if (!reasons[i]) {
+      rendered[i] = cny_nyr_render_one(&unit, i, input_path);
+      if (!rendered[i])
+        reasons[i] = "NYR text cannot represent a lowered instruction";
+    }
+  }
+  /*
+   * Do not export callers that depend on a function whose ABI or text
+   * representation was rejected.  Repeat to close over the call graph.
+   */
+  bool changed;
+  do {
+    changed = false;
+    for (size_t i = 0; i < unit.count; ++i) {
+      if (!rendered[i])
+        continue;
+      const nyr_func_t *fn = &unit.funcs[i];
+      for (size_t op = 0; op < fn->len && rendered[i]; ++op) {
+        const nyr_inst_t *inst = &fn->data[op];
+        if ((inst->op != NYIR_CALL && inst->op != NYIR_ADDR_SYMBOL) ||
+            !inst->symbol)
+          continue;
+        for (size_t j = 0; j < unit.count; ++j)
+          if (!rendered[j] && !strcmp(inst->symbol, unit.names[j])) {
+            free(rendered[i]);
+            rendered[i] = NULL;
+            reasons[i] = "depends on an unsupported C function";
+            changed = true;
+            break;
+          }
+      }
+    }
+  } while (changed);
+  for (size_t i = 0; i < unit.count; ++i)
+    if (rendered[i]) {
+      ++converted;
+      if (unit.function_from_source && unit.function_from_source[i])
+        ++source_converted;
+    }
+
+  char summary[256];
+  snprintf(summary, sizeof(summary),
+           ";; NYC C frontend -> NYIR -> NYR text\n"
+           ";; c2ny source_functions=%zu source_translated=%zu source_skipped=%zu\n",
+           source_total, source_converted, source_total - source_converted);
+  cny_sb_add(out, summary);
+  for (size_t i = 0; i < unit.count; ++i)
+    if (!rendered[i] && unit.function_from_source &&
+        unit.function_from_source[i]) {
+      cny_sb_add(out, ";; c2ny unsupported C function: ");
+      cny_sb_add(out, unit.names[i]);
+      cny_sb_add(out, " (");
+      cny_sb_add(out, reasons[i] ? reasons[i] : "unknown incompatibility");
+      cny_sb_add(out, ")\n");
+    }
+  cny_sb_add(out, "\n");
+  int rc = cny_nyr_emit_data(&unit, out, err, err_len);
+  for (size_t i = 0; !rc && i < unit.count; ++i)
+    if (rendered[i]) {
+      cny_sb_add(out, rendered[i]);
+      cny_sb_add(out, "\n");
+    }
+  if (!rc && (unit.alias_count || unit.variable_alias_count ||
+              unit.raw_file_scope_asm)) {
+    snprintf(err, err_len,
+             "NYR conversion does not yet support global aliases or file-scope asm");
+    rc = 1;
+  }
+  if (!rc) {
+    nyr_text_module_t *parsed =
+        nyr_text_parse(out->data, out->len, input_path, err, err_len);
+    if (!parsed) {
+      rc = 1;
+    } else {
+      if (nyr_text_function_count(parsed) != converted) {
+        snprintf(err, err_len,
+                 "NYR round-trip lost C functions (%zu -> %zu)",
+                 converted, nyr_text_function_count(parsed));
+        rc = 1;
+      }
+      nyr_text_module_free(parsed);
+    }
+  }
+  for (size_t i = 0; i < unit.count; ++i)
+    free(rendered[i]);
+  free(rendered);
+  free(reasons);
+  nyc_unit_destroy(&unit);
+  return rc;
+}
+
+/*
+ * A deliberately small NYIR -> Ny decompiler. Uniform i64 scalar functions
+ * can be represented without guessing C integer promotions or pointer ABI.
+ * The conditional path uses a structured dispatch loop over NYIR instruction
+ * positions so even irreducible branches have exact successors. This is
+ * intentionally less idiomatic than reconstructed if/for/while syntax.
+ * Input comes from validated NYR, never an independent C token parser.
+ */
+static const char *cny_ny_scalar_operator(nyr_op_t op) {
+  switch (op) {
+  case NYIR_ADD_I64: return "+";
+  case NYIR_SUB_I64: return "-";
+  case NYIR_MUL_I64: return "*";
+  case NYIR_DIV_I64: return "/";
+  case NYIR_MOD_I64: return "%";
+  case NYIR_AND_I64: return "&";
+  case NYIR_OR_I64: return "|";
+  case NYIR_XOR_I64: return "^";
+  case NYIR_SHL_I64: return "<<";
+  case NYIR_SAR_I64: return ">>";
+  default: return NULL;
+  }
+}
+
+static size_t cny_ny_local_count(const nyr_func_t *f) {
+  size_t count = f->param_count;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) &&
+        in->imm >= 0 && (uint64_t)in->imm < 1024 &&
+        (size_t)in->imm >= count)
+      count = (size_t)in->imm + 1;
+  }
+  return count;
+}
+
+static long cny_ny_label_position(const nyr_func_t *f, int64_t label) {
+  for (size_t i = 0; i < f->len; ++i)
+    if (f->data[i].op == NYIR_LABEL && f->data[i].imm == label)
+      return (long)i;
+  return -1;
+}
+
+static const char *cny_ny_compare_operator(nyr_cmp_t cmp) {
+  switch (cmp) {
+  case NYIR_CMP_EQ: return "==";
+  case NYIR_CMP_NE: return "!=";
+  case NYIR_CMP_LT: return "<";
+  case NYIR_CMP_LE: return "<=";
+  case NYIR_CMP_GT: return ">";
+  case NYIR_CMP_GE: return ">=";
+  default: return NULL;
+  }
+}
+
+static bool cny_ny_simple_function(const nyr_func_t *f) {
+  if (!f || f->len > 512 || f->next_value < 0 || f->next_value > 1024 ||
+      f->param_count > 32 || cny_ny_local_count(f) > 1024)
+    return false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->dst >= f->next_value || in->dst < -1)
+      return false;
+    if (cny_ny_scalar_operator(in->op)) {
+      if (in->dst < 0 || in->a < 0 || in->b < 0)
+        return false;
+      continue;
+    }
+    switch (in->op) {
+    case NYIR_CONST_I64:
+      /*
+       * Ny's bigint/tagged literal boundary is not a raw C i64 bitcast.
+       * E.g. lowering INT64_MIN from INT64_MAX + 1 in join_eval makes two
+       * identically printed i64 values compare unequal, then traps on
+       * INT64_MIN / -1. Reject such literals until raw-width conversion
+       * semantics can be guaranteed.
+       */
+      if (in->dst < 0 ||
+          in->imm > INT64_C(4503599627370496) ||
+          in->imm < -INT64_C(4503599627370496))
+        return false;
+      break;
+    case NYIR_COPY:
+    case NYIR_LOAD_LOCAL:
+      if (in->dst < 0 || (in->op == NYIR_COPY && in->a < 0) ||
+          (in->op == NYIR_LOAD_LOCAL &&
+           (in->imm < 0 || (uint64_t)in->imm >= cny_ny_local_count(f))))
+        return false;
+      break;
+    case NYIR_STORE_LOCAL:
+      if (in->a < 0 || in->imm < 0 || (uint64_t)in->imm >= cny_ny_local_count(f))
+        return false;
+      break;
+    case NYIR_RET:
+      if (in->a < 0) return false;
+      break;
+    case NYIR_CMP_I64:
+      if (in->dst < 0 || in->a < 0 || in->b < 0 ||
+          !cny_ny_compare_operator(in->cmp))
+        return false;
+      break;
+    case NYIR_LABEL:
+    case NYIR_NOP:
+      break;
+    case NYIR_BR:
+      if (cny_ny_label_position(f, in->imm) < 0) return false;
+      break;
+    case NYIR_BR_IF:
+      if (in->a < 0 || cny_ny_label_position(f, in->imm) < 0)
+        return false;
+      break;
+    case NYIR_CALL: {
+      if (!in->symbol || !*in->symbol || in->dst < 0 ||
+          (in->flags & (NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC)) ||
+          in->arg_sizes || in->ret_aggregate_size)
+        return false;
+      for (const char *p = in->symbol; *p; ++p)
+        if (!isalnum((unsigned char)*p) && *p != '_')
+          return false;
+      int args[NYIR_CALL_MAX_ARGS], argc = 0;
+      char call_err[96] = {0};
+      if (!nyr_call_args(in, f->next_value, args, NYIR_CALL_MAX_ARGS,
+                         &argc, call_err, sizeof call_err) || argc > 6)
+        return false;
+      break;
+    }
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
+static const char *cny_ny_skip_reason(const nyr_func_t *f) {
+  if (!f)
+    return "missing typed NYIR body";
+  if (f->len > 512 || f->next_value > 1024)
+    return "control-flow or SSA body exceeds bounded Ny emitter";
+  for (size_t i = 0; i < f->len; ++i) {
+    switch (f->data[i].op) {
+    case NYIR_LOAD_I64:
+    case NYIR_STORE_I64:
+      return "raw C pointer or buffer access requires proven bounds and aliasing";
+    case NYIR_CONST_I64:
+      if (f->data[i].imm > INT64_C(4503599627370496) ||
+          f->data[i].imm < -INT64_C(4503599627370496))
+        return "large C i64 literal crosses unverified Ny bigint/raw ABI boundary";
+      break;
+    case NYIR_ADDR_LOCAL:
+    case NYIR_ADDR_SYMBOL:
+    case NYIR_ALLOCA:
+      return "address-taken C object or data relocation lacks a Ny layout model";
+    case NYIR_INLINE_ASM:
+      return "inline assembly has no portable Ny equivalent";
+    case NYIR_VA_SAVE:
+    case NYIR_VA_START:
+    case NYIR_VA_ARG:
+      return "variadic C register/stack ABI lacks Ny emission";
+    case NYIR_CALL:
+      if (f->data[i].flags &
+          (NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC))
+        return "indirect or variadic C call ABI cannot be safely decompiled";
+      if (f->data[i].arg_sizes || f->data[i].ret_aggregate_size)
+        return "aggregate-by-value C call ABI cannot be safely decompiled";
+      break;
+    default:
+      break;
+    }
+  }
+  return "unsupported typed NYIR operation or operand contract";
+}
+
+/*
+ * NY function calls need an actual Ny-visible definition.  A C external
+ * symbol, or even a source function rejected by this subset, cannot be
+ * treated as a callable Ny function merely because NYR could link it.
+ */
+static bool cny_ny_calls_emitted(nyr_text_module_t *module, size_t index,
+                                 const bool *accepted) {
+  const nyr_func_t *f = nyr_text_function(module, index);
+  const size_t count = nyr_text_function_count(module);
+  for (size_t op = 0; op < f->len; ++op) {
+    const nyr_inst_t *inst = &f->data[op];
+    if (inst->op != NYIR_CALL)
+      continue;
+    bool found = false;
+    for (size_t j = 0; j < count; ++j) {
+      if (accepted[j] &&
+          strcmp(inst->symbol, nyr_text_function_name(module, j)) == 0) {
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
+static bool cny_ny_u32_returns_bounded(const nyr_func_t *f);
+
+static char *cny_ny_signature(const char *text, const char *name) {
+  size_t name_len = strlen(name);
+  char *start = (char *)text;
+  while (start && *start) {
+    char *next = strchr(start, '\n');
+    if (!strncmp(start, "pub fn ", 7) &&
+        !strncmp(start + 7, name, name_len) && start[7 + name_len] == '(')
+      return start;
+    start = next ? next + 1 : NULL;
+  }
+  return NULL;
+}
+
+static bool cny_ny_signature_supported(const char *signature,
+                                      const nyr_func_t *f) {
+  if (!signature || !f)
+    return false;
+  const char *args = strchr(signature, '(');
+  const char *ret = strrchr(signature, ')');
+  const char *return_type = NULL;
+  if (ret && strstr(ret, ") i64 {") == ret)
+    return_type = "i64";
+  else if (ret && strstr(ret, ") u64 {") == ret)
+    return_type = "u64";
+  else if (ret && strstr(ret, ") i32 {") == ret)
+    return_type = "i32";
+  else if (ret && strstr(ret, ") u32 {") == ret)
+    return_type = "u32";
+  if (!args || !return_type)
+    return false;
+  if (!strcmp(return_type, "u32") && !cny_ny_u32_returns_bounded(f))
+    return false;
+  const char *p = args + 1;
+  while (*p && *p != ')') {
+    if (strncmp(p, "i64 ", 4) != 0 && strncmp(p, "u64 ", 4) != 0 &&
+        strncmp(p, "i32 ", 4) != 0 &&
+        strncmp(p, "u32 ", 4) != 0)
+      return false;
+    p = strchr(p, ',');
+    if (!p)
+      break;
+    p += 2;
+  }
+  return true;
+}
+
+static const nyr_inst_t *cny_ny_value_definition(const nyr_func_t *f,
+                                                 int value) {
+  if (!f || value < 0 || value >= f->next_value)
+    return NULL;
+  for (size_t i = 0; i < f->len; ++i)
+    if (f->data[i].dst == value)
+      return &f->data[i];
+  return NULL;
+}
+
+/*
+ * The text round trip drops range facts.  For a u32 return, prove every
+ * returned SSA value is a nonnegative literal or an AND with a u32 mask.
+ * The latter bounds the result regardless of the other operand's sign.
+ */
+static bool cny_ny_u32_returns_bounded(const nyr_func_t *f) {
+  bool saw_return = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *ret = &f->data[i];
+    if (ret->op != NYIR_RET)
+      continue;
+    saw_return = true;
+    const nyr_inst_t *v = cny_ny_value_definition(f, ret->a);
+    if (!v)
+      return false;
+    if (v->op == NYIR_CONST_I64) {
+      if (v->imm < 0 || (uint64_t)v->imm > UINT32_MAX)
+        return false;
+      continue;
+    }
+    if (v->op != NYIR_AND_I64)
+      return false;
+    const nyr_inst_t *a = cny_ny_value_definition(f, v->a);
+    const nyr_inst_t *b = cny_ny_value_definition(f, v->b);
+    bool a_mask = a && a->op == NYIR_CONST_I64 && a->imm >= 0 &&
+                  (uint64_t)a->imm <= UINT32_MAX;
+    bool b_mask = b && b->op == NYIR_CONST_I64 && b->imm >= 0 &&
+                  (uint64_t)b->imm <= UINT32_MAX;
+    if (!a_mask && !b_mask)
+      return false;
+  }
+  return saw_return;
+}
+
+/*
+ * Collapse a small pure SSA expression into normal Ny source. This removes
+ * the temporary-heavy NYIR spelling for common arithmetic leaf functions,
+ * without changing integer width/signature metadata or guessing C syntax.
+ */
+static bool cny_ny_print_expression(cny_sb_t *out, const nyr_func_t *f,
+                                    const char *signature) {
+  if (!f || f->len > 16 || f->next_value <= 0 ||
+      f->next_value > 32 || f->param_count > 8)
+    return false;
+  char (*expr)[512] = calloc((size_t)f->next_value, sizeof(*expr));
+  if (!expr)
+    return false;
+  bool supported = true;
+  int result = -1;
+  for (size_t i = 0; i < f->len && supported; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_RET) {
+      if (in->a < 0 || in->a >= f->next_value ||
+          !expr[in->a][0] || i != f->len - 1) {
+        supported = false;
+        break;
+      }
+      result = in->a;
+      continue;
+    }
+    if (in->dst < 0 || in->dst >= f->next_value) {
+      supported = false;
+      break;
+    }
+    char *dst = expr[in->dst];
+    int n = -1;
+    if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
+        (uint64_t)in->imm < f->param_count)
+      n = snprintf(dst, 512, "p%lld", (long long)in->imm);
+    else if (in->op == NYIR_CONST_I64 &&
+             in->imm >= -INT64_C(4503599627370496) &&
+             in->imm <= INT64_C(4503599627370496))
+      n = snprintf(dst, 512, "%lld", (long long)in->imm);
+    else if (in->op == NYIR_COPY && in->a >= 0 &&
+             in->a < f->next_value && expr[in->a][0])
+      n = snprintf(dst, 512, "%s", expr[in->a]);
+    else {
+      const char *op = cny_ny_scalar_operator(in->op);
+      if (op && in->a >= 0 && in->a < f->next_value &&
+          in->b >= 0 && in->b < f->next_value &&
+          expr[in->a][0] && expr[in->b][0])
+        n = snprintf(dst, 512, "(%s %s %s)",
+                     expr[in->a], op, expr[in->b]);
+      else if (in->op == NYIR_CMP_I64 &&
+               cny_ny_compare_operator(in->cmp) &&
+               in->a >= 0 && in->a < f->next_value &&
+               in->b >= 0 && in->b < f->next_value &&
+               expr[in->a][0] && expr[in->b][0])
+        n = snprintf(dst, 512, "int(%s %s %s)",
+                     expr[in->a], cny_ny_compare_operator(in->cmp),
+                     expr[in->b]);
+    }
+    if (n < 0 || n >= 512)
+      supported = false;
+  }
+  if (result < 0)
+    supported = false;
+  if (supported) {
+    cny_sb_add(out, strncmp(signature, "pub ", 4) == 0 ? signature + 4
+                                                      : signature);
+    cny_sb_add(out, "\n  return ");
+    cny_sb_add(out, expr[result]);
+    cny_sb_add(out, "\n}\n\n");
+  }
+  free(expr);
+  return supported;
+}
+
+static void cny_ny_print_simple(cny_sb_t *out, const nyr_func_t *f,
+                                const char *signature, const char *type) {
+  if (cny_ny_print_expression(out, f, signature))
+    return;
+  char line[256];
+  cny_sb_add(out, strncmp(signature, "pub ", 4) == 0 ? signature + 4
+                                                    : signature);
+  cny_sb_add(out, "\n");
+  for (size_t i = 0; i < cny_ny_local_count(f); ++i) {
+    snprintf(line, sizeof(line), "  mut %s local%zu = 0\n", type, i);
+    cny_sb_add(out, line);
+  }
+  for (size_t i = 0; i < f->param_count; ++i) {
+    snprintf(line, sizeof(line), "  local%zu = p%zu\n", i, i);
+    cny_sb_add(out, line);
+  }
+  for (int i = 0; i < f->next_value; ++i) {
+    snprintf(line, sizeof(line), "  mut %s v%d = 0\n", type, i);
+    cny_sb_add(out, line);
+  }
+  bool dispatch = false;
+  for (size_t i = 0; i < f->len; ++i)
+    if (f->data[i].op == NYIR_LABEL || f->data[i].op == NYIR_BR ||
+        f->data[i].op == NYIR_BR_IF)
+      dispatch = true;
+  if (dispatch) {
+    cny_sb_add(out, "  mut int pc = 0\n");
+    snprintf(line, sizeof line, "  while pc < %zu {\n", f->len);
+    cny_sb_add(out, line);
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (dispatch) {
+      snprintf(line, sizeof line, "    %sif pc == %zu {\n",
+               i ? "else " : "", i);
+      cny_sb_add(out, line);
+    }
+    const char *op = cny_ny_scalar_operator(in->op);
+    if (op)
+      snprintf(line, sizeof(line), "  v%d = v%d %s v%d\n",
+               in->dst, in->a, op, in->b);
+    else switch (in->op) {
+    case NYIR_CONST_I64:
+      snprintf(line, sizeof(line), "  v%d = %lld\n", in->dst,
+               (long long)in->imm);
+      break;
+    case NYIR_COPY:
+      snprintf(line, sizeof(line), "  v%d = v%d\n", in->dst, in->a);
+      break;
+    case NYIR_LOAD_LOCAL:
+      snprintf(line, sizeof(line), "  v%d = local%lld\n", in->dst,
+               (long long)in->imm);
+      break;
+    case NYIR_STORE_LOCAL:
+      snprintf(line, sizeof(line), "  local%lld = v%d\n",
+               (long long)in->imm, in->a);
+      break;
+    case NYIR_RET:
+      snprintf(line, sizeof(line), "  return v%d\n", in->a);
+      break;
+    case NYIR_CMP_I64:
+      snprintf(line, sizeof(line), "  v%d = int(v%d %s v%d)\n",
+               in->dst, in->a, cny_ny_compare_operator(in->cmp), in->b);
+      break;
+    case NYIR_LABEL:
+    case NYIR_NOP:
+      line[0] = 0;
+      break;
+    case NYIR_BR:
+      snprintf(line, sizeof(line), "  pc = %ld\n",
+               cny_ny_label_position(f, in->imm));
+      break;
+    case NYIR_BR_IF:
+      snprintf(line, sizeof(line),
+               "  if v%d != 0 { pc = %ld } else { pc = %zu }\n",
+               in->a, cny_ny_label_position(f, in->imm), i + 1);
+      break;
+    case NYIR_CALL: {
+      int args[NYIR_CALL_MAX_ARGS], argc = 0;
+      char call_err[96] = {0};
+      (void)nyr_call_args(in, f->next_value, args, NYIR_CALL_MAX_ARGS,
+                          &argc, call_err, sizeof call_err);
+      snprintf(line, sizeof(line), "  v%d = %s(", in->dst, in->symbol);
+      cny_sb_add(out, line);
+      for (int j = 0; j < argc; ++j) {
+        snprintf(line, sizeof line, "%sv%d", j ? ", " : "", args[j]);
+        cny_sb_add(out, line);
+      }
+      cny_sb_add(out, ")\n");
+      line[0] = 0;
+      break;
+    }
+    default:
+      line[0] = 0;
+      break;
+    }
+    cny_sb_add(out, line);
+    if (dispatch) {
+      if (in->op != NYIR_BR && in->op != NYIR_BR_IF &&
+          in->op != NYIR_RET) {
+        snprintf(line, sizeof line, "      pc = %zu\n", i + 1);
+        cny_sb_add(out, line);
+      }
+      cny_sb_add(out, "    }\n");
+    }
+  }
+  if (dispatch) {
+    cny_sb_add(out, "    else { assert(false) }\n"
+                    "  }\n  assert(false)\n  return 0\n");
+  }
+  cny_sb_add(out, "}\n\n");
+}
+
+static int cny_convert_nyc_ny(const char *src, size_t n,
+                              const char *input_path, cny_sb_t *out,
+                              char *err, size_t err_len) {
+  cny_sb_t intermediate = {0};
+  if (cny_convert_nyc_nyr(src, n, input_path, &intermediate, err, err_len)) {
+    free(intermediate.data);
+    return 1;
+  }
+  nyr_text_module_t *module = nyr_text_parse(intermediate.data,
+      intermediate.len, input_path, err, err_len);
+  if (!module) {
+    free(intermediate.data);
+    return 1;
+  }
+  cny_sb_add(out, ";; NYC C frontend -> typed NYIR -> validated NYR -> Ny\n");
+  cny_sb_add(out, "use core\n\n");
+  /*
+   * Keep the original C-source denominator and unsupported ABI diagnostics.
+   * Without them a partial Ny port looks deceptively like a complete one.
+   */
+  const char *coverage = strstr(intermediate.data, ";; c2ny source_functions=");
+  if (coverage) {
+    const char *end = strchr(coverage, '\n');
+    if (end) cny_sb_addn(out, coverage, (size_t)(end - coverage + 1));
+  }
+  const char *scan = intermediate.data;
+  while (scan && *scan) {
+    const char *end = strchr(scan, '\n');
+    if (!strncmp(scan, ";; c2ny unsupported C function:",
+                 sizeof(";; c2ny unsupported C function:") - 1) && end)
+      cny_sb_addn(out, scan, (size_t)(end - scan + 1));
+    scan = end ? end + 1 : NULL;
+  }
+  cny_sb_add(out, "\n");
+  size_t emitted = 0, rejected = 0;
+  size_t count = nyr_text_function_count(module);
+  bool *accepted = calloc(count ? count : 1, sizeof(*accepted));
+  if (!accepted) {
+    snprintf(err, err_len, "out of memory tracking Ny callable dependencies");
+    nyr_text_module_free(module);
+    free(intermediate.data);
+    return 1;
+  }
+  /* Discover the complete callable subset before emission. This admits
+   * forward calls and self recursion while still closing over every target
+   * whose signature or body is not safe to express in Ny. */
+  for (size_t i = 0; i < count; ++i) {
+    const char *name = nyr_text_function_name(module, i);
+    nyr_func_t *f = nyr_text_function(module, i);
+    char *header = cny_ny_signature(intermediate.data, name);
+    if (!header || !cny_ny_simple_function(f))
+      continue;
+    char *end = strchr(header, '\n');
+    if (!end || (size_t)(end - header) > 1023)
+      continue;
+    char signature[1024];
+    size_t length = (size_t)(end - header);
+    memcpy(signature, header, length);
+    signature[length] = '\0';
+    accepted[i] = cny_ny_signature_supported(signature, f);
+  }
+  bool dependencies_changed;
+  do {
+    dependencies_changed = false;
+    for (size_t i = 0; i < count; ++i) {
+      if (accepted[i] && !cny_ny_calls_emitted(module, i, accepted)) {
+        accepted[i] = false;
+        dependencies_changed = true;
+      }
+    }
+  } while (dependencies_changed);
+  for (size_t i = 0; i < count; ++i) {
+    const char *name = nyr_text_function_name(module, i);
+    nyr_func_t *f = nyr_text_function(module, i);
+    char *start = intermediate.data;
+    char *header = NULL;
+    while (start && *start) {
+      char *next = strchr(start, '\n');
+      if (strncmp(start, "pub fn ", 7) == 0 &&
+          strncmp(start + 7, name, strlen(name)) == 0 &&
+          start[7 + strlen(name)] == '(') {
+        header = start;
+        break;
+      }
+      start = next ? next + 1 : NULL;
+    }
+    bool simple = header && cny_ny_simple_function(f);
+    bool dependencies = simple && cny_ny_calls_emitted(module, i, accepted);
+    if (!header || !simple || !dependencies) {
+      cny_sb_add(out, ";; c2ny skipped Ny function ");
+      cny_sb_add(out, name);
+      cny_sb_add(out, ": ");
+      cny_sb_add(out, !header ? "missing source width signature"
+                  : !simple ? cny_ny_skip_reason(f)
+                            : "calls a C function not emitted as standalone Ny");
+      cny_sb_add(out, "\n");
+      ++rejected;
+      continue;
+    }
+    char *end = strchr(header, '\n');
+    if (!end || (size_t)(end - header) > 1023) {
+      cny_sb_add(out, ";; c2ny skipped Ny function: oversized signature\n");
+      ++rejected;
+      continue;
+    }
+    char signature[1024];
+    memcpy(signature, header, (size_t)(end - header));
+    signature[end - header] = 0;
+    const char *args = strchr(signature, '(');
+    const char *ret = strrchr(signature, ')');
+    const char *return_type = NULL;
+    if (ret && strstr(ret, ") i64 {") == ret)
+      return_type = "i64";
+    else if (ret && strstr(ret, ") u64 {") == ret)
+      return_type = "u64";
+    else if (ret && strstr(ret, ") i32 {") == ret)
+      return_type = "i32";
+    else if (ret && strstr(ret, ") u32 {") == ret)
+      return_type = "u32";
+    if (!args || !return_type) {
+      cny_sb_add(out, ";; c2ny skipped Ny function ");
+      cny_sb_add(out, name);
+      cny_sb_add(out, ": unsupported return width or ABI\n");
+      ++rejected;
+      continue;
+    }
+    if (!strcmp(return_type, "u32") &&
+        !cny_ny_u32_returns_bounded(f)) {
+      cny_sb_add(out, ";; c2ny skipped Ny function ");
+      cny_sb_add(out, name);
+      cny_sb_add(out, ": unproven unsigned result range\n");
+      ++rejected;
+      continue;
+    }
+    const char *p = args + 1;
+    bool uniform = true;
+    while (*p && *p != ')') {
+      if (strncmp(p, "i64 ", 4) != 0 && strncmp(p, "u64 ", 4) != 0 &&
+          strncmp(p, "i32 ", 4) != 0 && strncmp(p, "u32 ", 4) != 0) {
+        uniform = false;
+        break;
+      }
+      p = strchr(p, ',');
+      if (!p) break;
+      p += 2;
+    }
+    if (!uniform) {
+      cny_sb_add(out, ";; c2ny skipped Ny function ");
+      cny_sb_add(out, name);
+      cny_sb_add(out, ": unsupported parameter width, pointer, or aggregate\n");
+      ++rejected;
+      continue;
+    }
+    cny_ny_print_simple(out, f, signature, return_type);
+    accepted[i] = true;
+    ++emitted;
+  }
+  char summary[256];
+  snprintf(summary, sizeof(summary),
+      ";; c2ny ny_scalar_emitted=%zu ny_scalar_skipped=%zu\n"
+      ";; c2ny note: u64 lowering is limited to accepted typed NYIR bodies; "
+      "functions with unverified wide constants remain withheld\n",
+      emitted, rejected);
+  cny_sb_add(out, summary);
+  if (!emitted) {
+    snprintf(err, err_len,
+             "NYC produced no Ny-safe straight-line 64-bit scalar functions; use .nyr for typed IR coverage");
+    nyr_text_module_free(module);
+    free(accepted);
+    free(intermediate.data);
+    return 1;
+  }
+  nyr_text_module_free(module);
+  free(accepted);
+  free(intermediate.data);
+  return 0;
 }
 
 /*

@@ -2094,6 +2094,337 @@ static int ifc_thread_forwarders(nyr_func_t *f) {
 
 static bool ifc_convert_all(nyr_func_t *f, bool *any_change);
 
+/*
+ * Experimental memory-aware short-circuit conversion.  Unlike the ordinary
+ * diamond pass this creates a write on paths that originally had no write, so
+ * it is legal only for an initialized, private, non-escaping stack object.
+ * Keep the recognizer intentionally small; unknown extents and pointer
+ * provenance must never be treated as evidence that speculation is safe.
+ */
+static bool ifc_private_memory_enabled(void) {
+  const char *env = getenv("NYTRIX_IFCONV_PRIVATE_MEMORY");
+  return env && strcmp(env, "1") == 0;
+}
+
+/*
+ * Only copies and positive literal byte displacements may derive an address.
+ * The alloca's extent, not an IN_BOUNDS_ADDR hint, proves the access.
+ */
+static bool ifc_private_fixed_address(const nyr_func_t *f, const int *defs,
+                                      int value, unsigned depth, int *root,
+                                      int64_t *offset) {
+  if (!f || !defs || !root || !offset || value < 0 || value >= f->next_value ||
+      defs[value] < 0 || depth >= 16)
+    return false;
+  const nyr_inst_t *in = &f->data[(size_t)defs[value]];
+  if (in->op == NYIR_ALLOCA && in->imm >= 8) {
+    *root = value;
+    *offset = 0;
+    return true;
+  }
+  if (in->op == NYIR_COPY && in->flags == 0)
+    return ifc_private_fixed_address(f, defs, in->a, depth + 1, root, offset);
+  if (in->op != NYIR_ADD_I64 || in->flags != 0)
+    return false;
+  int base = -1;
+  int64_t displacement = -1;
+  if (nyr_const_i64(f, defs, in->b, &displacement))
+    base = in->a;
+  else if (nyr_const_i64(f, defs, in->a, &displacement))
+    base = in->b;
+  if (base < 0 || displacement < 0 ||
+      !ifc_private_fixed_address(f, defs, base, depth + 1, root, offset) ||
+      *offset > INT64_MAX - displacement)
+    return false;
+  *offset += displacement;
+  return true;
+}
+
+/*
+ * Prove the private address cannot be observed through a call, return, local
+ * spill, pointer-valued store, PHI, or any unknown use.  Every derived pointer
+ * must be a copy or constant positive offset; other users can only be plain
+ * unflagged memory accesses through that address.  Rebuild this fact from
+ * actual SSA users rather than trusting a possibly stale alias annotation.
+ */
+static bool ifc_private_pointer_users(const nyr_func_t *f, const int *defs,
+                                      const nyr_use_def_t *uses, int value,
+                                      bool *visited, unsigned depth) {
+  if (!f || !defs || !uses || !visited || value < 0 ||
+      (size_t)value >= uses->value_count || depth >= 64)
+    return false;
+  if (visited[value])
+    return true;
+  visited[value] = true;
+  for (size_t u = uses->offsets[value]; u < uses->offsets[value + 1]; ++u) {
+    size_t pc = uses->users[u];
+    if (pc >= f->len)
+      return false;
+    const nyr_inst_t *in = &f->data[pc];
+    if (in->flags || in->symbol || in->extra_args || in->extra_args_len ||
+        in->phi_incoming || in->phi_incoming_len || in->arg_sizes)
+      return false;
+    if (in->op == NYIR_COPY && in->a == value && in->dst >= 0) {
+      if (!ifc_private_pointer_users(f, defs, uses, in->dst, visited,
+                                     depth + 1))
+        return false;
+    } else if (in->op == NYIR_ADD_I64 && in->dst >= 0 &&
+               ((in->a == value) != (in->b == value))) {
+      int64_t displacement = -1;
+      int other = in->a == value ? in->b : in->a;
+      if (!nyr_const_i64(f, defs, other, &displacement) || displacement < 0 ||
+          !ifc_private_pointer_users(f, defs, uses, in->dst, visited,
+                                     depth + 1))
+        return false;
+    } else if ((in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
+               in->a == value && in->b != value && in->c != value &&
+               in->d != value && in->e != value && in->f != value &&
+               in->effects == nyr_inst_effects(in)) {
+      /*
+       * Only direct, nonvolatile address uses may observe the allocation.
+       */
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool ifc_private_root_unescaped(const nyr_func_t *f, const int *defs,
+                                       int root) {
+  if (!f || !defs || root < 0 || root >= f->next_value)
+    return false;
+  nyr_use_def_t uses = {0};
+  if (!nyr_build_use_def(f, &uses))
+    return false;
+  bool *visited = calloc(uses.value_count, sizeof(*visited));
+  bool ok =
+      visited && ifc_private_pointer_users(f, defs, &uses, root, visited, 0);
+  free(visited);
+  nyr_use_def_free(&uses);
+  return ok;
+}
+
+static bool ifc_block_insts(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                            size_t block, size_t *out, size_t expected) {
+  if (!f || !cfg || block >= cfg->block_count)
+    return false;
+  size_t count = 0;
+  for (size_t i = cfg->block_start[block]; i < cfg->block_end[block]; ++i) {
+    if (f->data[i].op == NYIR_LABEL || f->data[i].op == NYIR_NOP)
+      continue;
+    if (count == expected)
+      return false;
+    out[count++] = i;
+  }
+  return count == expected;
+}
+
+/*
+ * A `BR_IF; BR` pair spans two CFG blocks: the BR is the sole instruction
+ * in a fallthrough block reached only from the BR_IF block. Verify both the
+ * linear adjacency and the CFG edge before absorbing it into a select.
+ */
+static bool ifc_private_fallthrough_br(const nyr_func_t *f,
+                                       const nyr_cfg_t *cfg, size_t conditional,
+                                       size_t conditional_block,
+                                       size_t fallthrough, size_t join) {
+  if (!f || !cfg || conditional_block >= cfg->block_count ||
+      join >= cfg->block_count || fallthrough != conditional + 1 ||
+      fallthrough >= f->len || f->data[fallthrough].op != NYIR_BR ||
+      f->data[fallthrough].imm != cfg->block_label[join])
+    return false;
+  size_t fallthrough_block = cfg->inst_block[fallthrough];
+  size_t only[1];
+  return fallthrough_block < cfg->block_count &&
+         ifc_single_predecessor(cfg, fallthrough_block, conditional_block) &&
+         ifc_block_insts(f, cfg, fallthrough_block, only, 1) &&
+         only[0] == fallthrough;
+}
+
+/*
+ * Exact shape:
+ *    H: ... initialized_private[p] ... BR_IF c1 -> test
+ *    H-fallthrough: BR -> join
+ *    test: old = LOAD_I64 p; c2 = CMP_I64(old, x); BR_IF c2 -> write
+ *    test-fallthrough: BR -> join
+ *    write: STORE_I64 p, value; BR -> join
+ *    join: (no PHIs)
+ * Both branch conditions are canonical booleans. Moving old's load and the
+ * write into H is safe only when the private address proof holds.
+ */
+static bool ifc_try_private_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
+                                          const int *defs, size_t header,
+                                          size_t branch) {
+  if (!ifc_private_memory_enabled() || !f || !cfg || !defs ||
+      header >= cfg->block_count || branch + 1 >= f->len ||
+      f->data[branch].op != NYIR_BR_IF || f->data[branch + 1].op != NYIR_BR ||
+      !ifc_boolean_condition(f, defs, f->data[branch].a, 0) ||
+      cfg->inst_block[branch] != header)
+    return false;
+
+  size_t test = ifc_label_block(cfg, f->data[branch].imm);
+  size_t join = ifc_label_block(cfg, f->data[branch + 1].imm);
+  if (test >= cfg->block_count || join >= cfg->block_count ||
+      !ifc_private_fallthrough_br(f, cfg, branch, header, branch + 1, join) ||
+      !ifc_single_predecessor(cfg, test, header) ||
+      ifc_block_has_phi(f, cfg, join))
+    return false;
+
+  size_t t[3];
+  if (!ifc_block_insts(f, cfg, test, t, 3) || t[2] + 1 >= f->len)
+    return false;
+  const nyr_inst_t *load = &f->data[t[0]];
+  const nyr_inst_t *cmp = &f->data[t[1]];
+  const nyr_inst_t *test_br = &f->data[t[2]];
+  if (load->op != NYIR_LOAD_I64 || load->flags || load->dst < 0 ||
+      load->scalar_class != NYIR_SCALAR_I64_RAW ||
+      load->effects != nyr_inst_effects(load) || load->symbol ||
+      load->extra_args || load->phi_incoming || load->extra_args_len ||
+      load->phi_incoming_len || load->arg_sizes || cmp->op != NYIR_CMP_I64 ||
+      cmp->flags || cmp->dst < 0 || cmp->effects != NYIR_EFFECT_NONE ||
+      !ifc_safe_arm_op(cmp) || (cmp->a != load->dst && cmp->b != load->dst) ||
+      test_br->op != NYIR_BR_IF || test_br->a != cmp->dst ||
+      !ifc_private_fallthrough_br(f, cfg, t[2], test, t[2] + 1, join))
+    return false;
+
+  size_t write = ifc_label_block(cfg, test_br->imm);
+  size_t w[2];
+  if (write >= cfg->block_count || !ifc_single_predecessor(cfg, write, test) ||
+      !ifc_block_insts(f, cfg, write, w, 2))
+    return false;
+  const nyr_inst_t *store = &f->data[w[0]];
+  if (store->op != NYIR_STORE_I64 || store->flags ||
+      store->scalar_class != NYIR_SCALAR_I64_RAW ||
+      store->effects != nyr_inst_effects(store) || store->symbol ||
+      store->extra_args || store->phi_incoming || store->extra_args_len ||
+      store->phi_incoming_len || store->arg_sizes || store->a != load->a ||
+      store->c < 0 || f->data[w[1]].op != NYIR_BR ||
+      f->data[w[1]].imm != cfg->block_label[join] ||
+      cfg->pred_offsets[join + 1] - cfg->pred_offsets[join] != 3 ||
+      !ifc_has_predecessors(cfg, join, cfg->inst_block[branch + 1],
+                            cfg->inst_block[t[2] + 1], NULL) ||
+      !ifc_has_predecessors(cfg, join, cfg->inst_block[branch + 1], write,
+                            NULL) ||
+      !(branch < t[0] && t[2] + 1 < w[0] && w[1] < cfg->block_start[join]))
+    return false;
+
+  /*
+   * The predicate's other operand and stored value must exist in H already.
+   */
+  int other = cmp->a == load->dst ? cmp->b : cmp->a;
+  if (other < 0 || other >= f->next_value || defs[other] < 0 ||
+      (size_t)defs[other] >= branch || store->c >= f->next_value ||
+      defs[store->c] < 0 || (size_t)defs[store->c] >= branch || load->a < 0 ||
+      load->a >= f->next_value || defs[load->a] < 0 ||
+      (size_t)defs[load->a] >= branch ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[other]], header) ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[store->c]],
+                         header) ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[load->a]], header))
+    return false;
+
+  const nyr_inst_t *other_def = &f->data[(size_t)defs[other]];
+  const nyr_inst_t *stored_def = &f->data[(size_t)defs[store->c]];
+  if ((other_def->scalar_class != NYIR_SCALAR_I64_RAW &&
+       other_def->op != NYIR_CONST_I64) ||
+      (stored_def->scalar_class != NYIR_SCALAR_I64_RAW &&
+       stored_def->op != NYIR_CONST_I64))
+    return false;
+
+  int root = -1;
+  int64_t offset = -1;
+  if (!ifc_private_fixed_address(f, defs, load->a, 0, &root, &offset) ||
+      offset < 0 || offset % 8 != 0 || root < 0 ||
+      f->data[(size_t)defs[root]].imm - offset < 8 ||
+      (size_t)defs[root] >= branch ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[(size_t)defs[root]], header) ||
+      !ifc_private_root_unescaped(f, defs, root))
+    return false;
+
+  /*
+   * An initialized full-width store in H dominates either short-circuit
+   * edge; otherwise the false path could speculatively read undefined bytes.
+   */
+  bool initialized = false;
+  for (size_t i = cfg->block_start[header]; i < branch; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_STORE_I64 && in->a == load->a && in->flags == 0 &&
+        in->effects == nyr_inst_effects(in))
+      initialized = true;
+  }
+  if (!initialized || !nir_ensure_inst_space(f, 5))
+    return false;
+
+  /*
+   * The reserve can realloc f->data: do not dereference load/cmp/store
+   * pointers after it. Transfer owned instruction data exactly once by
+   * copying after the reserve and blanking the old slots without freeing.
+   */
+  nyr_inst_t moved_load = f->data[t[0]];
+  nyr_inst_t moved_cmp = f->data[t[1]];
+  nyr_inst_t moved_store = f->data[w[0]];
+  nyr_clear_derived_facts(&moved_load);
+  nyr_clear_derived_facts(&moved_cmp);
+  nyr_debug_loc_t origin = f->data[branch].debug;
+  int first_condition = f->data[branch].a;
+  int64_t join_label = cfg->block_label[join];
+  const nyr_inst_t nop = {.op = NYIR_NOP,
+                          .dst = -1,
+                          .a = -1,
+                          .b = -1,
+                          .c = -1,
+                          .d = -1,
+                          .e = -1,
+                          .f = -1};
+  f->data[t[0]] = nop;
+  f->data[t[1]] = nop;
+  f->data[w[0]] = nop;
+  int combined = f->next_value++;
+  int selected = f->next_value++;
+  memmove(&f->data[branch + 6], &f->data[branch + 1],
+          (f->len - branch - 1) * sizeof(*f->data));
+  f->len += 5;
+  f->data[branch] = moved_load;
+  f->data[branch + 1] = moved_cmp;
+  f->data[branch + 2] = (nyr_inst_t){.op = NYIR_AND_I64,
+                                     .dst = combined,
+                                     .a = first_condition,
+                                     .b = moved_cmp.dst,
+                                     .c = -1,
+                                     .d = -1,
+                                     .e = -1,
+                                     .f = -1,
+                                     .scalar_class = NYIR_SCALAR_I64_RAW};
+  f->data[branch + 3] = (nyr_inst_t){.op = NYIR_SELECT_I64,
+                                     .dst = selected,
+                                     .a = combined,
+                                     .b = moved_store.c,
+                                     .c = moved_load.dst,
+                                     .d = -1,
+                                     .e = -1,
+                                     .f = -1,
+                                     .scalar_class = NYIR_SCALAR_I64_RAW};
+  moved_store.c = selected;
+  nyr_clear_derived_facts(&moved_store);
+  f->data[branch + 4] = moved_store;
+  f->data[branch + 5] = (nyr_inst_t){.op = NYIR_BR,
+                                     .dst = -1,
+                                     .a = -1,
+                                     .b = -1,
+                                     .c = -1,
+                                     .d = -1,
+                                     .e = -1,
+                                     .f = -1,
+                                     .imm = join_label,
+                                     .debug = origin};
+  const size_t erase[] = {branch + 1, t[0], t[1], t[2], t[2] + 1, w[0], w[1]};
+  for (size_t i = 0; i < sizeof(erase) / sizeof(*erase); ++i)
+    (void)nyr_erase_instruction(f, erase[i] + 5);
+  nyr_refresh_metadata(f);
+  return true;
+}
+
 bool nyr_if_convert(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
@@ -2186,6 +2517,10 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       }
       size_t false_block = false_entry;
       size_t true_block = true_entry;
+      if (ifc_try_private_short_circuit(f, &cfg, defs, header, branch)) {
+        changed = true;
+        break;
+      }
       if (ifc_try_flatten_short_circuit(f, &cfg, defs, header, branch,
                                         true_entry, false_entry)) {
         changed = true;

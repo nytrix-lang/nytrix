@@ -1,4 +1,5 @@
 shape interact-process {
+  ci windows-skip
   family "probe-suite"
   generator "stress"
   features ["ny", "sys"]

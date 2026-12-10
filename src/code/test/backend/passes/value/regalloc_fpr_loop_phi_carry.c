@@ -37,7 +37,7 @@ static bool emit(nyr_mach_func_t *mach, nyr_mach_opcode_t opcode,
                                : NYR_MACH_EFFECT_NONE});
 }
 
-int main(void) {
+static bool check_fpr_loop_phi_carry(nyr_mach_type_t type) {
   nyr_mach_func_t mach = {0};
   nyr_mach_regalloc_t alloc = {0};
   nyr_mach_reg_t initial, phi, next, step;
@@ -50,10 +50,10 @@ int main(void) {
   bool ok =
       (!had_prior_env || saved_env) &&
       nyr_opt_setenv("NYTRIX_GPR_LOOP_CARRY", "1") == 0 &&
-      nyr_mach_alloc_typed_vreg(&mach, NYR_MACH_TYPE_F64, &initial) &&
-      nyr_mach_alloc_typed_vreg(&mach, NYR_MACH_TYPE_F64, &phi) &&
-      nyr_mach_alloc_typed_vreg(&mach, NYR_MACH_TYPE_F64, &next) &&
-      nyr_mach_alloc_typed_vreg(&mach, NYR_MACH_TYPE_F64, &step) &&
+      nyr_mach_alloc_typed_vreg(&mach, type, &initial) &&
+      nyr_mach_alloc_typed_vreg(&mach, type, &phi) &&
+      nyr_mach_alloc_typed_vreg(&mach, type, &next) &&
+      nyr_mach_alloc_typed_vreg(&mach, type, &step) &&
       nyr_mach_begin_block(&mach, 0, &entry) && entry == 0 &&
       emit(&mach, NYR_MACH_COPY, vreg(initial), imm(0),
            (nyr_mach_operand_t){0}) &&
@@ -108,8 +108,9 @@ int main(void) {
   if (!ok)
     fprintf(stderr,
             "[regalloc-fpr-loop-phi-carry] incoming edges lack one verified "
-            "XMM color: header=%d/%d preheader=%d/%d latch=%d/%d "
+            "XMM color for %s: header=%d/%d preheader=%d/%d latch=%d/%d "
             "pre-source=%d/%d source=%d/%d error=%s\n",
+            type == NYR_MACH_TYPE_F32 ? "f32" : "f64",
             header_phi ? header_phi->color : -2,
             header_phi ? header_phi->carried : -1,
             preheader_phi ? preheader_phi->color : -2,
@@ -122,7 +123,8 @@ int main(void) {
             latch_source ? latch_source->carried : -1,
             err[0] ? err : "carry-color contract not satisfied");
   else
-    puts("[regalloc-fpr-loop-phi-carry] all loop phi edges share one XMM preg");
+    printf("[regalloc-fpr-loop-phi-carry] %s loop phi edges share one XMM preg\n",
+           type == NYR_MACH_TYPE_F32 ? "f32" : "f64");
 
   if (had_prior_env)
     nyr_opt_setenv("NYTRIX_GPR_LOOP_CARRY", saved_env);
@@ -131,5 +133,12 @@ int main(void) {
   free(saved_env);
   nyr_mach_regalloc_free(&alloc);
   nyr_mach_func_free(&mach);
-  return ok ? 0 : 1;
+  return ok;
+}
+
+int main(void) {
+  return check_fpr_loop_phi_carry(NYR_MACH_TYPE_F32) &&
+                 check_fpr_loop_phi_carry(NYR_MACH_TYPE_F64)
+             ? 0
+             : 1;
 }

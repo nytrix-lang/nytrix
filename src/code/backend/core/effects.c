@@ -199,6 +199,12 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_bigint_sub_into_loop",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    /*
+     * Fused div(mul(a, b), d): allocates only the quotient.
+     */
+    {"rt_bigint_mul_div", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                              NYIR_EFFECT_ALLOCATION |
+                              NYIR_EFFECT_MAY_TRAP},
     {"rt_bigint_mul_into_loop",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},

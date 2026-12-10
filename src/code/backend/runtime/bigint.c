@@ -3015,8 +3015,8 @@ static inline size_t _bi_norm_words_const(const uint64_t *limbs, size_t words) {
   return words;
 }
 
-static inline int _bi_cmp_mag(const uint64_t *a, size_t aw, const uint64_t *b,
-                              size_t bw) {
+static inline __attribute__((always_inline)) int
+_bi_cmp_mag(const uint64_t *a, size_t aw, const uint64_t *b, size_t bw) {
   aw = _bi_norm_words_const(a, aw);
   bw = _bi_norm_words_const(b, bw);
   if (aw != bw)
@@ -3462,8 +3462,8 @@ _bi_try_add_heap_dst(int64_t a, int64_t b, int sub_b, int64_t dst,
   return true;
 }
 
-static inline bool _bi_try_add_heap(int64_t a, int64_t b, int sub_b,
-                                    int64_t *out) {
+static inline __attribute__((always_inline)) bool
+_bi_try_add_heap(int64_t a, int64_t b, int sub_b, int64_t *out) {
   return _bi_try_add_heap_dst(a, b, sub_b, 0, 0, out);
 }
 
@@ -4445,7 +4445,12 @@ static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
     inverse = _bi_reciprocal_cached(divisor);
 #if defined(__x86_64__) && !defined(_WIN32) &&                                 \
     (defined(__GNUC__) || defined(__clang__))
-  bool use_adx = _bn_has_adx();
+  /*
+   * The ADX helper peels n % 4 scalar limbs before entering its assembly
+   * loop. For two or three limbs it executes no assembly at all, so take the
+   * identical scalar loop directly and skip the dispatch/call overhead.
+   */
+  bool use_adx = n >= 4u && _bn_has_adx();
 #endif
   for (size_t jj = m + 1; jj-- > 0;) {
     size_t j = jj;
@@ -4571,6 +4576,43 @@ _bi_div_dst(int64_t a, int64_t b, int64_t dst, size_t dst_words) {
 }
 
 int64_t rt_bigint_div(int64_t a, int64_t b) { return _bi_div_dst(a, b, 0, 0); }
+
+/*
+ * Fused div(mul(a, b), d): computes the product into stack scratch and feeds
+ * the short Knuth path directly, so the temporary product never becomes a
+ * heap object. Semantics are exactly rt_bigint_div(rt_bigint_mul(a, b), d);
+ * anything the short path cannot represent falls back to those two calls.
+ */
+static int64_t _bi_mul_div_slow(int64_t a, int64_t b, int64_t d) {
+  int64_t t = rt_bigint_mul(a, b);
+  int64_t r = rt_bigint_div(t, d);
+  if (t != r)
+    (void)rt_free_temp(t);
+  return r;
+}
+
+int64_t rt_bigint_mul_div(int64_t a, int64_t b, int64_t d) {
+  int as = 0, bs = 0, ds = 0;
+  size_t aw = 0, bw = 0, dw = 0;
+  uint64_t asmall[1], bsmall[1], dsmall[1];
+  const uint64_t *al = NULL, *bl = NULL, *dl = NULL;
+  if (!_bi_read_heap_limbs(a, &as, &al, &aw, asmall) ||
+      !_bi_read_heap_limbs(b, &bs, &bl, &bw, bsmall) ||
+      !_bi_read_heap_limbs(d, &ds, &dl, &dw, dsmall))
+    return _bi_mul_div_slow(a, b, d);
+  if (ds == 0 || dw == 0)
+    return rt_division_by_zero();
+  if (aw > 16u || bw > 16u || aw + bw > 16u || dw < 2u || dw > 8u)
+    return _bi_mul_div_slow(a, b, d);
+  if (aw == 0 || bw == 0)
+    return _bi_from_i64_dst(0, 0, 0);
+  uint64_t product[17];
+  _bn_words_mul(product, al, aw, bl, bw, NULL);
+  size_t pw = _bi_norm_words(product, aw + bw);
+  if (pw < dw)
+    return _bi_from_i64_dst(0, 0, 0);
+  return _bi_div_short_heap(as == bs ? 1 : -1, product, pw, ds, dl, dw, 0, 0);
+}
 
 /*
  * Quotient into `old`, the dead previous value of the variable it

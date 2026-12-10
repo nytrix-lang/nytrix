@@ -13,6 +13,7 @@ use core
 use core.str as str
 use core.os (temp_dir, file_write)
 use core.os.fs as fs
+use core.os.path as ospath
 use core.os.ui.render as gfx
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.window.consts
@@ -254,7 +255,7 @@ def fd_release = gui.file_dialog("fd", fd_dir)
 finish()
 if !bool(fd_clicked.get("done", false)) { fd_clicked = fd_release }
 assert(bool(fd_clicked.get("done", false)) && bool(fd_clicked.get("ok", false)), "Open completes the file dialog")
-assert(to_str(fd_clicked.get("path", "")) == fd_dir + "/alpha.txt", "the chosen path is returned")
+assert(to_str(fd_clicked.get("path", "")) == ospath.join(fd_dir, "alpha.txt"), "the chosen path is returned")
 
 ;; ---- icon pack ------------------------------------------------------------
 def pack_path = temp_dir() + "/nytrix-ui-icon-pack.h"

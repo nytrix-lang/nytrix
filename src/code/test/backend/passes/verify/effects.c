@@ -100,6 +100,12 @@ static unsigned expected_effects(nyr_op_t op) {
   case NYIR_VEC8_LOAD_F32:
   case NYIR_VEC4_LOAD_I64:
   case NYIR_VEC8_LOAD_I64:
+  /*
+   * Four independent lane loads from a scalar base plus vector byte offsets.
+   * Every lane must be safe to read, so the gather reads memory and may trap;
+   * it never writes, is not volatile, and has no call/allocation effect.
+   */
+  case NYIR_VEC8_GATHER_I64:
     return NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP;
   case NYIR_STORE_I64:
   case NYIR_VEC4_STORE_F64:
@@ -184,6 +190,26 @@ int main(void) {
     if (want == UINT_MAX || got != want) {
       fprintf(stderr, "[effects] %s (%d): expected 0x%x, got 0x%x\n",
               nyr_op_name(op), raw, want, got);
+      return 1;
+    }
+  }
+  /*
+   * State the gather mask in both directions. The exhaustive table above
+   * pins equality; this makes the required bits and the forbidden bits
+   * explicit so an over-broad classification cannot hide behind the table.
+   */
+  {
+    nyr_inst_t gather = {.op = NYIR_VEC8_GATHER_I64};
+    unsigned effects = nyr_inst_effects(&gather);
+    const unsigned required = NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP;
+    const unsigned forbidden = NYIR_EFFECT_WRITE_MEMORY |
+                               NYIR_EFFECT_VOLATILE | NYIR_EFFECT_CALL |
+                               NYIR_EFFECT_ALLOCATION;
+    if ((effects & required) != required || (effects & forbidden) != 0) {
+      fprintf(stderr,
+              "[effects] vec8.gather.i64 mask 0x%x must contain 0x%x and "
+              "exclude 0x%x\n",
+              effects, required, forbidden);
       return 1;
     }
   }

@@ -2451,13 +2451,20 @@ fn _font_store_fast_bitmap_metrics(any off, any font_obj, any owner_font, any gl
    true
 }
 
+@inline
+@jit
+fn _font_unicode_scalar_valid(int cp) bool {
+   cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+}
+
 fn _font_sync_fast_glyph(int font_id, int cp) bool {
-   if cp < 0 || cp >= 1114112 { return false }
+   if !_font_unicode_scalar_valid(cp) { return false }
    mut f = _font_get(font_id)
    if !f { return false }
    def root_ptr = f.get("fast_glyphs", 0)
    if !root_ptr { return false }
    def page_idx = cp >> 8
+   if page_idx >= 4352 { return false }
    mut page_ptr = load64(root_ptr, page_idx * 8)
    if !page_ptr {
       page_ptr = malloc(256 * 48)
@@ -9602,8 +9609,10 @@ fn _gl_text_baseline_y(any y, any ascent) f64 {
 }
 
 fn _gl_fast_glyph_off(ptr glyphs_ptr, int cp) ptr {
-   if !glyphs_ptr || cp < 0 || cp >= 1114112 { return 0 }
-   def page = load64(glyphs_ptr, (cp >> 8) * 8)
+   if !glyphs_ptr || !_font_unicode_scalar_valid(cp) { return 0 }
+   def page_idx = cp >> 8
+   if page_idx >= 4352 { return 0 }
+   def page = load64(glyphs_ptr, page_idx * 8)
    if !page { return 0 }
    ptr_add(page, (cp & 255) * 48)
 }
@@ -10053,12 +10062,14 @@ fn _font_prime_string(int font_id, any text) bool {
          def nxt = _utf8_next_cp(text, i, n)
          cp = int(nxt.get(0, 0))
          i = int(nxt.get(1, i + 1))
-         if cp > 0 {
-            page_ptr = load64(root_ptr, (cp >> 8) * 8)
+         if cp > 0 && _font_unicode_scalar_valid(cp) {
+            def page_idx = cp >> 8
+            if page_idx >= 4352 { continue }
+            page_ptr = load64(root_ptr, page_idx * 8)
             if page_ptr { present = load32(ptr_add(page_ptr, (cp & 255) * 48), 40) }
          }
       }
-      if cp <= 0 { continue }
+      if cp <= 0 || !_font_unicode_scalar_valid(cp) { continue }
       if !page_ptr || present == 0 { _font_sync_fast_glyph(font_id, cp) }
    }
    true

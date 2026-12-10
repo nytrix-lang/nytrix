@@ -43,7 +43,7 @@ fn compile_module_case(str label, str output, str parallel, str cache_root,
    argv = argv.append(output)
    argv = argv.append(source)
    def result = run_capture(argv, [], nil, false)
-   def text = result.get("stdout", "")
+   def text = result.get("stdout", "") + result.get("stderr", "")
    assert(result.get("code", 127) == 0,
           label + " module compilation failed: " + text)
    if expected_trace.len > 0 {

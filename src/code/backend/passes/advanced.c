@@ -6527,7 +6527,10 @@ bool nyr_inline_general(nyr_func_t *f) {
    * out of line.
    */
   const size_t initial_len = f->len;
-  const size_t splice_budget = initial_len * 16u + 2048u;
+  const size_t splice_budget =
+      initial_len > (SIZE_MAX - 2048u) / 16u
+          ? SIZE_MAX
+          : initial_len * 16u + 2048u;
   int local_count_cache = -1;
   size_t spliced_total = 0;
   bool budget_closed = false;
@@ -6550,12 +6553,15 @@ bool nyr_inline_general(nyr_func_t *f) {
       if (call->op != NYIR_CALL || !call->symbol)
         continue;
       /*
-       * Once the splice budget is spent only forced (always_inline) callees
-       * still inline: they must never stay calls, and they are small.
+       * Ny @inline bypasses the per-site profitability model, not the
+       * caller's cumulative growth budget. Imported inline wrappers can
+       * otherwise expand thousands of times through an acyclic call tree.
+       * Preserve the separate C always_inline contract (e.g. inline asm
+       * requiring a constant actual argument).
        */
       if (budget_closed) {
         const nyr_inline_callee_t *only = nyr_find_inline_callee_entry(call->symbol);
-        if (!(only && only->force))
+        if (!(nyr_inline_c_unit_abi && only && only->force))
           continue;
       }
       /*
@@ -6682,12 +6688,15 @@ bool nyr_inline_general(nyr_func_t *f) {
         }
         bool is_tiny_leaf =
             (callee->len <= 24 && !nyr_func_has_control_flow(callee));
-        const bool forced_callee = entry && entry->force;
-        if (!is_tiny_leaf && !forced_callee)
-          spliced_total += inserted;
-        if (!forced_callee)
+        const bool mandatory_callee =
+            nyr_inline_c_unit_abi && entry && entry->force;
+        if (!is_tiny_leaf && !mandatory_callee)
+          spliced_total = inserted > SIZE_MAX - spliced_total
+                              ? SIZE_MAX
+                              : spliced_total + inserted;
+        if (!mandatory_callee)
           ++splice_count;
-        if (!forced_callee &&
+        if (!mandatory_callee &&
             (spliced_total > splice_budget || splice_count >= splice_cap)) {
           /*
            * Budget exhausted: keep the remaining calls as calls.  The body

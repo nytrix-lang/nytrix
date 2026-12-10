@@ -70,9 +70,17 @@ static bool vector_load_users(void) {
 }
 
 int main(void) {
-  if (!nyr_mach_schedule_post_ra_selftest() || !vector_load_users()) {
-    fputs("[machine-scheduler] safe-segment scheduling regression failed\n",
+  if (!nyr_mach_schedule_post_ra_selftest()) {
+    fputs("[machine-scheduler] schedule selftest failed\n", stderr);
+    return 1;
+  }
+  if (!nyr_mach_dead_write_elim_selftest()) {
+    fputs("[machine-scheduler] dead-write elimination selftest failed\n",
           stderr);
+    return 1;
+  }
+  if (!vector_load_users()) {
+    fputs("[machine-scheduler] vector load-user scheduling failed\n", stderr);
     return 1;
   }
   puts("[machine-scheduler] pure segments reorder; barriers remain fixed");

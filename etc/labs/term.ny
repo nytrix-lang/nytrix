@@ -376,7 +376,12 @@ fn _term_print_help() any {
    print("")
    print(_term_color("1;33", "Useful env"))
    _term_help_line("NY_TERM_FONT_REG=path", "regular font override")
+   _term_help_line("NY_TERM_FONT_BOLD/ITAL/EMOJI=path", "optional weight and emoji font overrides")
+   _term_help_line("NY_TERM_FONT_FILTER=nearest|linear", "terminal font filtering")
+   _term_help_line("NY_TERM_EMOJI_FONT_FILTER=nearest|linear", "emoji font filtering")
    _term_help_line("NY_TERM_EMOJI=0|1", "toggle emoji fallback")
+   _term_help_line("NY_TERM_FONT_TRACE=1", "print one concise resolved-font diagnostic")
+   _term_help_line("NY_TERM_WRITE_TIMEOUT_MS=n", "bound retries when the PTY input buffer is full")
    _term_help_line("NY_TERM_UPDATE_BUDGET_MS=n", "PTY update budget per frame")
    _term_help_line("NY_TERM_STAY_OPEN_ON_EXIT=1", "keep window open after shell exits")
    _term_help_line("NY_TERM_DIRECT=0|1", "toggle direct passthrough for non-interactive commands")
@@ -670,10 +675,8 @@ fn _init_vt() any {
    def cell = view.terminal_cell_size(font, font_size)
    def f64 cw = max_f64(7.0, float(cell.get(0, font_size * 0.6)))
    def f64 ch = max_f64(14.0, float(cell.get(1, max_f64(font_size, 20.0))))
-   mut cols = int(win_w / cw)
-   mut rows = int(win_h / ch)
-   if cols > 320 { cols = 320 }
-   if rows > 160 { rows = 160 }
+   def grid = view.terminal_grid_size(win_w, win_h, cw, ch, 320, 160)
+   mut cols, rows = int(grid.get(0, 0)), int(grid.get(1, 0))
    if cols <= 0 { cols = 80 } if rows <= 0 { rows = 24 }
    vt = vterm.new(cols, rows, _font_map(), 0, 0)
    if !vt || !is_dict(vt) {
@@ -770,14 +773,10 @@ fn _reload_fonts() any {
    font_bold = fonts.get("bold", font)
    font_italic = fonts.get("italic", font)
    font_emoji = fonts.get("emoji", font)
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
-   eprint("[DBG] fonts=" + to_str(is_dict(fonts)) + " font=" + to_str(font) + " size=" + to_str(font_size) + " vt_dict=" + to_str(is_dict(vt)))
+   if common.env_truthy("NY_TERM_FONT_TRACE") {
+      eprint("[term:font] size=" + to_str(font_size) + " regular=" + to_str(font) +
+         " bold=" + to_str(font_bold) + " italic=" + to_str(font_italic) + " emoji=" + to_str(font_emoji))
+   }
    if is_dict(vt) {
       vt = vt.set("fonts", _font_map())
       _resize_term()
@@ -1329,10 +1328,8 @@ fn _resize_term() any {
    def cell = view.terminal_cell_size(font, font_size)
    def f64 cw = max_f64(7.0, float(cell.get(0, float(font_size) * 0.6)))
    def f64 ch = max_f64(14.0, float(cell.get(1, max_f64(float(font_size), 20.0))))
-   mut cols = int(win_w / cw)
-   mut rows = int(win_h / ch)
-   if cols > 320 { cols = 320 }
-   if rows > 160 { rows = 160 }
+   def grid = view.terminal_grid_size(win_w, win_h, cw, ch, 320, 160)
+   def cols, rows = int(grid.get(0, 0)), int(grid.get(1, 0))
    ;; Bail BEFORE updating the internal window size so the renderer keeps using
    ;; the old (consistent) win_w/win_h + vt dimensions. Calling set_win_size
    ;; first and then returning leaves vt with stale cols/rows while the ortho

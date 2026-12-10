@@ -139,6 +139,8 @@ typedef enum {
   NYR_MACH_VBYTE_SUM,
   /* Population count of the low 32 bits of each qword. */
   NYR_MACH_VPOPCOUNT32,
+  /* Four unaligned i64 loads at base + each signed 64-bit byte offset. */
+  NYR_MACH_GATHER_I64,
 } nyr_mach_opcode_t;
 
 typedef enum {
@@ -306,6 +308,7 @@ void nyr_mach_dump_mixed(const nyr_func_t *nyir, const nyr_mach_func_t *mach,
 void nyr_set_mixed_disasm(bool enabled, const char *filter);
 bool nyr_mach_schedule_post_ra(nyr_mach_func_t *func);
 bool nyr_mach_schedule_post_ra_selftest(void);
+bool nyr_mach_dead_write_elim_selftest(void);
 bool nyr_mach_sink_edge_adds_selftest(void);
 
 typedef struct {

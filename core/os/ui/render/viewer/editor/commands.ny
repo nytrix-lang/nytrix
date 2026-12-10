@@ -16,6 +16,8 @@ use core.os (env, file_read)
 
 def _COMMANDS = [
    ["Save file", "save", "C-s", "write current buffer", "file"],
+   ["Save as", "save-as", "C-Shift-s", "save the buffer to a chosen path", "file"],
+   ["Save as", "save-as", "C-SPC f S", "save the buffer to a chosen path", "file"],
    ["Save file", "save", "C-SPC f s", "write current buffer", "file"],
    ["Save all", "save-all", "C-SPC f a", "write all file-backed buffers", "file"],
    ["Reload from disk", "reload", "C-SPC f r", "reload current file from disk", "file"],
@@ -23,21 +25,20 @@ def _COMMANDS = [
    ["Copy relative path", "copy-relative-path", "C-SPC y r", "copy path relative to the project root", "file"],
    ["Copy line info", "copy-line-info", "C-SPC y l", "copy path:line:column", "file"],
    ["Open file", "open-file", "C-SPC f f", "open project file from command prompt", "file"],
+   ["Quick open", "open-file", "C-p", "fuzzy-find a file in the project", "file"],
+   ["Go to line", "goto-line", "C-g", "jump to a numbered line", "cursor"],
    ["New project file", "new-file", "C-SPC f n", "create a file beside the selected/current file", "file"],
    ["Delete selected file", "delete-file", "C-SPC f d", "move selected/current file to project trash", "file"],
    ["Undo file operation", "undo-file-op", "C-SPC f u", "restore the latest trashed file or reverted file move", "file"],
    ["Redo file operation", "redo-file-op", "C-SPC f R", "redo the latest reverted file operation", "file"],
    ["New scratch", "new-scratch", "C-SPC b s", "create an unsaved scratch page", "buffer"],
    ["Kill buffer", "kill-buffer", "C-SPC b k", "close current buffer", "buffer"],
+   ["Close tab", "kill-buffer", "C-w", "close the current tab, confirming unsaved edits", "buffer"],
    ["Diff with clipboard", "diff-clipboard", "C-SPC d c", "compare buffer against clipboard side-by-side", "diff"],
    ["Run selection/section", "run", "C-SPC r r", "run selection, section, or current file", "run"],
-   ["Run selection/section", "run", "C-c r r", "run selection, section, or current file", "run"],
    ["Check diagnostics", "check", "C-SPC r c", "compile/check current file", "run"],
-   ["Check diagnostics", "check", "C-c r c", "compile/check current file", "run"],
    ["Format file", "format", "C-SPC r f", "format current file", "run"],
-   ["Format file", "format", "C-c r f", "format current file", "run"],
    ["Debug start", "debug-start", "C-SPC d d", "start configured debugger", "debug"],
-   ["Debug start", "debug-start", "C-c d d", "start configured debugger", "debug"],
    ["Debug start", "debug-start", "F8", "start configured debugger", "debug"],
    ["Debug break_point", "debug-break_point", "F9", "break at current line", "debug"],
    ["Debug break_point", "debug-break_point", "C-SPC d b", "break at current line", "debug"],
@@ -74,17 +75,14 @@ def _COMMANDS = [
    ["Command palette", "palette", "M-x", "open command palette", "ui"],
    ["Command palette", "palette", "C-Shift-p", "open command palette", "ui"],
    ["Command palette", "palette", "C-SPC SPC", "open command palette", "ui"],
-   ["Cancel", "cancel", "C-g", "cancel prompt/selection", "ui"],
    ["Quit prompt", "quit", "ESC", "ask before closing", "ui"],
    ["Undo", "undo", "C-z", "undo edit", "edit"],
-   ["Undo", "undo", "C-/", "undo edit", "edit"],
    ["Undo", "undo", "C-_", "undo edit", "edit"],
    ["Redo", "redo", "C-Shift-z", "redo edit", "edit"],
    ["Redo", "redo", "C-y", "redo edit", "edit"],
    ["Copy", "copy", "C-c", "copy selection or buffer", "edit"],
    ["Copy", "copy", "M-w", "copy selection or buffer", "edit"],
    ["Cut", "cut", "C-x", "cut selection", "edit"],
-   ["Cut", "cut", "C-w", "cut selection", "edit"],
    ["Paste", "paste", "C-v", "paste clipboard", "edit"],
    ["Mark whole buffer", "mark-whole", "C-a", "select all text", "edit"],
    ["Mark whole buffer", "mark-whole", "C-SPC e a", "select all text", "edit"],
@@ -98,6 +96,7 @@ def _COMMANDS = [
    ["Join lines tight", "join-lines-tight", "C-Shift-j", "join without inserted space", "edit"],
    ["Sort lines", "sort-lines", "C-SPC e s", "sort selected lines or buffer", "edit"],
    ["Toggle comment", "toggle-comment", "C-SPC e /", "comment or uncomment selected lines", "edit"],
+   ["Toggle comment", "toggle-comment", "C-/", "comment or uncomment selected lines", "edit"],
    ["Strip trailing whitespace", "strip-trailing-whitespace", "C-SPC e w", "trim trailing spaces/tabs", "edit"],
    ["Color picker", "color-picker", "C-SPC e c", "inspect hex color under cursor", "edit"],
    ["Toggle sidebar", "toggle-sidebar", "C-b", "show/hide the file sidebar", "toggle"],
@@ -137,13 +136,12 @@ def _COMMANDS = [
    ["Move right", "move-right", "RIGHT", "move cursor right", "cursor"],
    ["Move right", "move-right", "C-SPC m f", "move cursor right", "cursor"],
    ["Move up", "move-up", "UP", "move cursor up", "cursor"],
-   ["Move up", "move-up", "C-p", "move cursor up", "cursor"],
    ["Move down", "move-down", "DOWN", "move cursor down", "cursor"],
    ["Move down", "move-down", "C-n", "move cursor down", "cursor"],
-   ["Move word left", "move-left-fast", "C-LEFT", "move cursor left faster", "cursor"],
-   ["Move word left", "move-left-fast", "M-b", "move cursor left faster", "cursor"],
-   ["Move word right", "move-right-fast", "C-RIGHT", "move cursor right faster", "cursor"],
-   ["Move word right", "move-right-fast", "M-f", "move cursor right faster", "cursor"],
+   ["Move word left", "move-left-fast", "C-LEFT", "move to previous word boundary", "cursor"],
+   ["Move word left", "move-left-fast", "M-b", "move to previous word boundary", "cursor"],
+   ["Move word right", "move-right-fast", "C-RIGHT", "move to next word boundary", "cursor"],
+   ["Move word right", "move-right-fast", "M-f", "move to next word boundary", "cursor"],
    ["Move block up", "move-up-fast", "C-UP", "move cursor up faster", "cursor"],
    ["Move block down", "move-down-fast", "C-DOWN", "move cursor down faster", "cursor"],
    ["Move page up", "page-up", "PGUP", "move cursor up by page", "cursor"],
@@ -162,6 +160,8 @@ def _COMMANDS = [
    ["Toggle project tree", "toggle-project", "C-SPC t p", "show/hide project tree", "toggle"],
    ["Toggle outline", "toggle-outline", "C-SPC t o", "show/hide outline", "toggle"],
    ["Toggle status bar", "toggle-status", "C-SPC t s", "show/hide status bar", "toggle"],
+   ["Performance monitor", "toggle-perf", "C-M-p", "toggle FPS, frame-pacing and CPU timing overlay", "toggle"],
+   ["Performance monitor", "toggle-perf", "C-SPC t m", "toggle FPS and frame-time profiler", "toggle"],
    ["Toggle line numbers", "toggle-line-numbers", "C-SPC t n", "show/hide gutter line numbers", "toggle"],
    ["Toggle indent guides", "toggle-indent-guides", "C-SPC t i", "show/hide indentation guides", "toggle"],
    ["Toggle terminal", "toggle-terminal", "C-SPC t t", "show/hide shell terminal", "toggle"],
@@ -194,74 +194,57 @@ def _COMMANDS = [
    ["Open all folds", "fold-open-all", "C-SPC v o", "expand every folded region", "view"],
 ]
 
-def _ALIASES = []
-
-;; Emacs profile. These rows are added in front of the default table; default
-;; rows whose chord is taken by an Emacs binding or prefix (C-x, C-h, C-y, ...)
-;; are dropped, so every chord maps to exactly one command. Help lives under
-;; the C-h prefix, buffers/windows/files under C-x, as in Emacs.
-def _EMACS_COMMANDS = [
-   ["Save", "save", "C-x C-s", "write the buffer to its file", "file"],
-   ["Save all", "save-all", "C-x s", "write every modified buffer", "file"],
-   ["Find file", "open-file", "C-x C-f", "open a file", "file"],
-   ["Revert buffer", "reload", "C-x C-r", "reload the buffer from disk", "file"],
-   ["Kill buffer", "kill-buffer", "C-x k", "close the current buffer", "buffer"],
-   ["Next buffer", "next", "C-x RIGHT", "switch to the next buffer", "buffer"],
-   ["Previous buffer", "prev", "C-x LEFT", "switch to the previous buffer", "buffer"],
-   ["Switch buffer", "switch-buffer", "C-x b", "fuzzy-pick an open buffer", "buffer"],
-   ["List buffers", "switch-buffer", "C-x C-b", "fuzzy-pick an open buffer", "buffer"],
-   ["Other window", "pane-next", "C-x o", "move focus to the next pane", "pane"],
-   ["Delete window", "pane-close", "C-x 0", "close the focused pane", "pane"],
-   ["Delete other windows", "pane-only", "C-x 1", "keep only the focused pane", "pane"],
-   ["Split below", "pane-split-below", "C-x 2", "split the pane horizontally", "pane"],
-   ["Split right", "pane-split-right", "C-x 3", "split the pane vertically", "pane"],
-   ["Mark whole buffer", "mark-whole", "C-x h", "select the whole buffer", "edit"],
-   ["Set mark", "set-mark", "C-SPC", "start a region at point, C-g clears it", "edit"],
-   ["Set mark", "set-mark", "C-@", "start a region at point, C-g clears it", "edit"],
-   ["Exchange point and mark", "exchange-mark", "C-x C-x", "swap point and mark, reactivating the region", "edit"],
-   ["Undo", "undo", "C-x u", "undo the last change", "edit"],
-   ["Quit", "quit", "C-x C-c", "ask before closing", "ui"],
-   ["Incremental search", "find", "C-s", "search forward", "search"],
-   ["Search backward", "find-prev", "C-r", "previous match", "search"],
-   ["Query replace", "replace", "M-%", "replace with confirmation", "search"],
-   ["Cut region", "cut", "C-w", "kill the selection", "edit"],
-   ["Copy region", "copy", "M-w", "copy the selection", "edit"],
-   ["Yank", "paste", "C-y", "paste the last kill", "edit"],
-   ["Kill line", "kill-line", "C-k", "kill to the end of the line", "edit"],
-   ["Forward char", "move-right", "C-f", "move one character right", "cursor"],
-   ["Backward char", "move-left", "C-b", "move one character left", "cursor"],
-   ["Next line", "move-down", "C-n", "move one line down", "cursor"],
-   ["Previous line", "move-up", "C-p", "move one line up", "cursor"],
-   ["Forward word", "move-right-fast", "M-f", "move one word right", "cursor"],
-   ["Backward word", "move-left-fast", "M-b", "move one word left", "cursor"],
-   ["Line start", "line-start", "C-a", "move to the start of the line", "cursor"],
-   ["Line end", "line-end", "C-e", "move to the end of the line", "cursor"],
-   ["Buffer start", "buffer-start", "M-<", "move to the start of the buffer", "cursor"],
-   ["Buffer end", "buffer-end", "M->", "move to the end of the buffer", "cursor"],
-   ["Scroll down", "page-down", "C-v", "next screen", "cursor"],
-   ["Scroll up", "page-up", "M-v", "previous screen", "cursor"],
-   ["Undo", "undo", "C-/", "undo the last change", "edit"],
-   ["Undo", "undo", "C-_", "undo the last change", "edit"],
-   ["Redo", "redo", "C-M-_", "redo the last undone change", "edit"],
-   ["Execute command", "palette", "M-x", "run any command by name", "ui"],
-   ["Keyboard quit", "cancel", "C-g", "cancel the pending chord or prompt", "ui"],
-   ["Describe key", "describe-key", "C-h k", "show what the next chord runs", "help"],
-   ["Describe bindings", "describe-bindings", "C-h b", "list and search every binding", "help"],
-   ["Describe command", "describe-bindings", "C-h x", "search commands by name", "help"],
-   ["Describe function", "describe-bindings", "C-h f", "search commands by name", "help"],
-   ["Which key", "describe-prefix", "C-h C-h", "show the help prefix bindings", "help"],
+;; One modern/Emacs-inspired map, not a second editing mode. Common desktop
+;; keys (C-c/x/v/a/f/p/s/g/y/w/h) ALWAYS retain their familiar meanings.
+;; Emacs's buffer/window prefix lives under C-SPC x; its help prefix under
+;; C-SPC h. Direct, non-conflicting motions and transient mark work everywhere.
+def _INSPIRED_COMMANDS = [
+   ["Save", "save", "C-SPC x s", "save current buffer", "file"],
+   ["Save all", "save-all", "C-SPC x a", "save modified buffers", "file"],
+   ["Find file", "open-file", "C-SPC x f", "fuzzy-find a project file", "file"],
+   ["Reload buffer", "reload", "C-SPC x r", "revert to file on disk", "file"],
+   ["Kill buffer", "kill-buffer", "C-SPC x k", "close buffer, asking about unsaved edits", "buffer"],
+   ["Next buffer", "next", "C-SPC x RIGHT", "next buffer", "buffer"],
+   ["Previous buffer", "prev", "C-SPC x LEFT", "previous buffer", "buffer"],
+   ["Switch buffer", "switch-buffer", "C-SPC x b", "fuzzy-pick open buffer", "buffer"],
+   ["Other window", "pane-next", "C-SPC x o", "focus next pane", "pane"],
+   ["Close window", "pane-close", "C-SPC x 0", "close focused auxiliary pane", "pane"],
+   ["Only window", "pane-only", "C-SPC x 1", "keep only focused pane", "pane"],
+   ["Split below", "pane-split-below", "C-SPC x 2", "show terminal below", "pane"],
+   ["Split right", "pane-split-right", "C-SPC x 3", "show project pane to the side", "pane"],
+   ["Mark whole buffer", "mark-whole", "C-SPC x h", "select all", "edit"],
+   ["Undo", "undo", "C-SPC x u", "undo edit", "edit"],
+   ["Quit", "quit", "C-SPC x q", "ask before quitting", "ui"],
+   ["Set mark", "set-mark", "C-Shift-SPC", "start an expanding region; use C-SPC e q to clear", "edit"],
+   ["Set mark", "set-mark", "C-@", "start an expanding region", "edit"],
+   ["Set mark", "set-mark", "C-SPC e m", "set region anchor at cursor", "edit"],
+   ["Exchange point and mark", "exchange-mark", "C-SPC e x", "swap region anchor and cursor", "edit"],
+   ["Exchange point and mark", "exchange-mark", "C-SPC x x", "swap region anchor and cursor", "edit"],
+   ["Cut region", "cut", "C-SPC e k", "cut selected region to clipboard", "edit"],
+   ["Yank", "paste", "C-SPC e y", "paste clipboard at cursor", "edit"],
+   ["Kill next word", "kill-next-word", "M-d", "cut the word ahead of the cursor", "edit"],
+   ["Kill next word", "kill-next-word", "C-SPC e d", "cut the next word", "edit"],
+   ["Kill previous word", "kill-prev-word", "M-BACKSPACE", "cut the word behind the cursor", "edit"],
+   ["Kill previous word", "kill-prev-word", "C-SPC e BACKSPACE", "cut the previous word", "edit"],
+   ["Keyboard quit", "cancel", "C-SPC e q", "cancel selection/region", "edit"],
+   ["Keyboard quit", "cancel", "C-M-g", "clear pending selection or chord", "edit"],
+   ["Delete character", "delete-char", "C-d", "delete character at point", "edit"],
+   ["Search backward", "find-prev", "C-r", "previous search match", "search"],
+   ["Query replace", "replace", "M-%", "open replacement tools", "search"],
+   ["Buffer start", "buffer-start", "M-<", "jump to start of buffer", "cursor"],
+   ["Buffer end", "buffer-end", "M->", "jump to end of buffer", "cursor"],
+   ["Scroll up", "page-up", "M-v", "move up one screen", "cursor"],
+   ["Redo", "redo", "C-M-_", "redo last edit", "edit"],
 ]
 
-;; Help and keymap switching exist in every profile.
+;; Help belongs to the same leader on every platform and in every buffer.
 def _COMMON_COMMANDS = [
    ["Describe key", "describe-key", "C-SPC h k", "show what the next chord runs", "help"],
    ["Describe bindings", "describe-bindings", "C-SPC h b", "list and search every binding", "help"],
-   ["Toggle Emacs keymap", "toggle-keymap", "C-SPC t e", "switch between the default and Emacs keymaps", "toggle"],
+   ["Describe command", "describe-bindings", "C-SPC h f", "search commands by name", "help"],
+   ["Describe command", "describe-bindings", "C-SPC h x", "search commands by name", "help"],
+   ["Help keys", "describe-prefix", "C-SPC h h", "show help chords", "help"],
 ]
-
-;; Default chords that conflict with Emacs meanings and are not kept in the
-;; Emacs profile (C-x/C-h are prefixes there; C-y is yank, C-v scrolls, ...).
-def _EMACS_DROP = ["C-x", "C-h", "C-y", "C-v", "C-a", "C-b", "C-f", "C-s", "C-r", "C-l", "C-t", "C-i", "C-j", "C-z", "C-Shift-z", "C-c"]
 
 ;; Profile state lives in one dict: module-level `mut` scalars and lists
 ;; written from these functions read back stale from importing modules.
@@ -272,39 +255,22 @@ mut _KM = {"name": "", "built": "", "rows": []}
 mut _USER_BINDS = []
 mut _USER_LOADED = false
 
-fn keymap_names() list { ["default", "emacs"] }
+fn keymap_names() list { ["unified"] }
 
 fn keymap() str {
-   "Returns the active keymap profile: default or emacs(NY_EDITOR_KEYMAP picks the initial one)."
+   "Returns the single modern/Emacs-inspired keymap. Old profile settings no longer change shortcuts."
    if to_str(_KM.get("name", "")) == "" {
-      def e = env("NY_EDITOR_KEYMAP")
-      _KM = _KM.set("name", (e && to_str(e) == "emacs") ? "emacs" : "default")
+      _KM = _KM.set("name", "unified")
    }
-   to_str(_KM.get("name", "default"))
+   "unified"
 }
 
 fn set_keymap(str name) bool {
-   "Selects a keymap profile; returns false for an unknown name."
-   if name != "default" && name != "emacs" { return false }
-   _KM = _KM.set("name", name)
+   "Legacy default/emacs names are accepted but resolve to the same unified bindings."
+   if name != "default" && name != "emacs" && name != "unified" { return false }
+   _KM = _KM.set("name", "unified")
    _KM = _KM.set("built", "")
    true
-}
-
-fn _chord_dropped(str chord) bool {
-   ;; A dropped chord, or a sequence that starts with an Emacs prefix.
-   mut i = 0
-   while i < _EMACS_DROP.len {
-      def d = to_str(_EMACS_DROP.get(i))
-      if chord == d || str.startswith(chord, d + " ") { return true }
-      i += 1
-   }
-   mut j = 0
-   while j < _EMACS_COMMANDS.len {
-      if row_key(_EMACS_COMMANDS.get(j)) == chord { return true }
-      j += 1
-   }
-   false
 }
 
 fn _user_chord(str chord) bool {
@@ -325,8 +291,8 @@ fn _template_row(str id) list {
       i += 1
    }
    mut j = 0
-   while j < _EMACS_COMMANDS.len {
-      def row = _EMACS_COMMANDS.get(j)
+   while j < _INSPIRED_COMMANDS.len {
+      def row = _INSPIRED_COMMANDS.get(j)
       if row_id(row) == id { return row }
       j += 1
    }
@@ -466,13 +432,6 @@ fn unbind(str chord) bool { rebind(chord, "") }
 
 fn user_bindings() list { _USER_BINDS }
 
-fn _profile_chord(str profile, str chord) str {
-   ;; Emacs keeps C-SPC for the mark; the leader moves to C-c, the prefix
-   ;; Emacs reserves for user and mode bindings.
-   if profile == "emacs" && str.startswith(chord, "C-SPC ") { return "C-c " + str.str_slice(chord, 6, chord.len) }
-   chord
-}
-
 fn _build_rows() list {
    _ensure_user_bindings()
    mut out = []
@@ -487,31 +446,23 @@ fn _build_rows() list {
       }
       u += 1
    }
-   def k = keymap()
-   if k == "emacs" {
-      mut i = 0
-      while i < _EMACS_COMMANDS.len {
-         def row = _EMACS_COMMANDS.get(i)
-         if !_user_chord(row_key(row)) { out = out.append(row) }
-         i += 1
-      }
-   }
    mut j = 0
    while j < _COMMANDS.len {
       def row = _COMMANDS.get(j)
       def chord = row_key(row)
-      if k == "emacs" && str.startswith(chord, "C-SPC ") {
-         def moved = _profile_chord(k, chord)
-         if !_user_chord(moved) { out = out.append([row.get(0, ""), row.get(1, ""), moved, row.get(3, ""), row.get(4, "")]) }
-      } elif (k != "emacs" || !_chord_dropped(chord)) && !_user_chord(chord) {
-         out = out.append(row)
-      }
+      if !_user_chord(chord) { out = out.append(row) }
+      j += 1
+   }
+   j = 0
+   while j < _INSPIRED_COMMANDS.len {
+      def row = _INSPIRED_COMMANDS.get(j)
+      if !_user_chord(row_key(row)) { out = out.append(row) }
       j += 1
    }
    mut c = 0
    while c < _COMMON_COMMANDS.len {
       def row = _COMMON_COMMANDS.get(c)
-      def chord = _profile_chord(k, row_key(row))
+      def chord = row_key(row)
       if !_user_chord(chord) { out = out.append([row.get(0, ""), row.get(1, ""), chord, row.get(3, ""), row.get(4, "")]) }
       c += 1
    }
@@ -722,6 +673,7 @@ fn _group_label(str head) str {
    if head == "m" { return "movement" }
    if head == "l" { return "language server" }
    if head == "h" { return "help" }
+   if head == "x" { return "buffers, files and windows" }
    head
 }
 
@@ -750,14 +702,15 @@ fn which_key(str prefix, any context=nil) list {
 }
 
 #main {
-   assert(id_for_chord("C-SPC f s") == "save" && id_for_chord("C-c") == "copy" && id_for_chord("C-y") == "redo" && by_id("lsp-status").len > 0, "editor commands")
+   assert(keymap() == "unified" && keymap_names() == ["unified"], "single unified keymap")
+   assert(id_for_chord("C-SPC f s") == "save" && id_for_chord("C-c") == "copy" && id_for_chord("C-x") == "cut" && id_for_chord("C-y") == "redo" && by_id("lsp-status").len > 0, "modern keys remain stable")
    mut cfg = config()
    cfg = set_enabled(cfg, "lsp", false)
    assert(which_key("C-SPC").len > 0 && with_tag("lsp", cfg).len == 0 && toggles().len > 0, "editor which-key")
-   assert(set_keymap("emacs") && keymap() == "emacs", "emacs keymap selects")
-   assert(id_for_chord("C-x C-s") == "save" && id_for_chord("C-y") == "paste" && id_for_chord("C-h k") == "describe-key", "emacs bindings")
-   assert(id_for_chord("C-x") == "" && which_key("C-x").len >= 10 && which_key("C-h").len >= 4, "C-x and C-h are prefixes with which-key help")
-   assert(describe_chord("C-x C-f").contains("open-file") && describe_chord("C-q").contains("not bound"), "describe-key text")
-   assert(set_keymap("default") && id_for_chord("C-x") == "cut" && id_for_chord("C-y") == "redo", "default keymap restored")
+   assert(id_for_chord("C-SPC x b") == "switch-buffer" && id_for_chord("C-SPC x s") == "save" && id_for_chord("C-SPC h k") == "describe-key", "inspired commands accessible without profile")
+   assert(id_for_chord("C-Shift-SPC") == "set-mark" && id_for_chord("C-SPC e x") == "exchange-mark", "transient mark in unified map")
+   assert(which_key("C-SPC x").len >= 10 && which_key("C-SPC h").len >= 4, "Emacs-inspired groups are discoverable")
+   assert(set_keymap("emacs") && keymap() == "unified" && id_for_chord("C-x") == "cut", "legacy Emacs setting does not steal desktop keys")
+   assert(set_keymap("default") && keymap() == "unified", "legacy default setting also resolves to unified")
    assert(!set_keymap("vim"), "unknown keymap rejected")
 }

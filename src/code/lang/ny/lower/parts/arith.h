@@ -555,6 +555,99 @@ static bool nyr_is_dynamic_getter_result(nyr_builder_t *b, int v) {
          strcmp(p->symbol, "rt_value_get_tagged") == 0;
 }
 
+/*
+ * Build a literal-only string expression before lowering either operand.
+ * The ordinary native path converts each literal into a managed string and
+ * allocates a fresh result for each '+' node.  Fold the static bytes into one
+ * source literal, then leave one real concat in the generated code.  The
+ * final concat is essential: rt_str_concat returns a fresh tagged object for
+ * strings longer than the small-string threshold, whereas rt_cstr_to_str can
+ * intern a literal of the same length.  Other code can observe that identity.
+ *
+ * Only the builtin '+' is eligible: a user-defined attached operator may
+ * observe evaluation/call behavior.  Bound the recursion and the output size
+ * so a generated expression cannot force unbounded compile-time work.
+ */
+static bool nyr_literal_concat_collect(nyr_builder_t *b, const expr_t *e,
+                                       char *dst, size_t *len, size_t limit,
+                                       unsigned depth) {
+  if (!e || depth > 64)
+    return false;
+  if (e->kind == NY_E_LITERAL && e->as.literal.kind == NY_LIT_STR) {
+    const char *s = e->as.literal.as.s.data;
+    size_t n = e->as.literal.as.s.len;
+    /* The native string bridge accepts NUL-terminated input.  Do not fold a
+     * literal whose byte count and runtime visible contents may differ. */
+    if ((!s && n) || n > limit - *len || (n && memchr(s, 0, n)))
+      return false;
+    if (dst && n)
+      memcpy(dst + *len, s, n);
+    *len += n;
+    return true;
+  }
+  if (e->kind != NY_E_BINARY || !e->as.binary.op ||
+      strcmp(e->as.binary.op, "+") != 0 || nyr_find_operator(b, e))
+    return false;
+  return nyr_literal_concat_collect(b, e->as.binary.left, dst, len, limit,
+                                    depth + 1) &&
+         nyr_literal_concat_collect(b, e->as.binary.right, dst, len, limit,
+                                    depth + 1);
+}
+
+static int nyr_try_fold_literal_concat(nyr_builder_t *b, const expr_t *e,
+                                       bool *attempted) {
+  enum { NYR_LITERAL_CONCAT_MAX = 65536 };
+  *attempted = false;
+  size_t len = 0;
+  if (!nyr_literal_concat_collect(b, e, NULL, &len, NYR_LITERAL_CONCAT_MAX,
+                                  0))
+    return -1;
+  char *joined = malloc(len + 1);
+  if (!joined)
+    return -1;
+  size_t actual = 0;
+  if (!nyr_literal_concat_collect(b, e, joined, &actual, len, 0)) {
+    free(joined);
+    return -1;
+  }
+  joined[len] = '\0';
+  const char *sym = nyr_strtab_intern(joined, len, NULL, 0);
+  free(joined);
+  /* The fold is committed once a complete literal has been built.  Any
+   * failure from this point onward must abort lowering, because falling back
+   * after partially emitting IR would leave dead/incorrect instructions. */
+  *attempted = true;
+  if (!sym)
+    return nyr_fail(b, "native NYIR lower: string table full or OOM"), -1;
+  int addr = nyr_ir_emit(&b->nyir, (nyr_inst_t){.op = NYIR_ADDR_SYMBOL,
+                                                .dst = -1,
+                                                .a = -1,
+                                                .b = -1,
+                                                .symbol = sym});
+  if (addr < 0)
+    return nyr_fail(b, NY_NATIVE_ALLOC_FAIL), -1;
+  int source =
+      nyr_emit_runtime_call(b, "rt_cstr_to_str", addr, -1, -1, 1, 0);
+  if (source < 0)
+    return -1;
+  int empty = nyr_emit_const_cstr(b, "");
+  if (empty < 0)
+    return -1;
+  /* Do not replace this concat with `source`: that would change the result's
+   * allocation identity for a long string, even when the bytes are equal. */
+  int result = nyr_emit_runtime_call(b, "rt_cstr_concat", source, empty, -1,
+                                     2, 0);
+  if (result < 0)
+    return -1;
+  int length = nyr_emit_const(b, (int64_t)len);
+  int tag = length < 0 ? -1 : nyr_emit_const(b, TAG_STR_CONST);
+  if (length < 0 || tag < 0 ||
+      !nyr_record_dyn_fact(b, result, NYR_FACT_DYN_STR_LEN, length) ||
+      !nyr_record_dyn_fact(b, result, NYR_FACT_DYN_TAG, tag))
+    return -1;
+  return result;
+}
+
 static int nyr_lower_binary(nyr_builder_t *b, const expr_t *e) {
   /* The representation fact is rewritten by the integer-arith exits below;
    * every other path (comparisons, strings, containers, f64) leaves it at 0
@@ -695,6 +788,21 @@ static int nyr_lower_binary(nyr_builder_t *b, const expr_t *e) {
       call.as.call.args.len = call.as.call.args.cap = 2;
       return nyr_lower_expr(b, &call);
     }
+  }
+  /* Experimental until the fresh-result and allocation/identity regressions
+   * pass on all native routes. A two-leaf concat has no intermediate result
+   * to eliminate, so do not substitute another single concat for it. */
+  const char *literal_fold = getenv("NYTRIX_LITERAL_CONCAT_FOLD");
+  if (literal_fold && strcmp(literal_fold, "1") == 0 &&
+      e->as.binary.op && strcmp(e->as.binary.op, "+") == 0 &&
+      e->as.binary.left && e->as.binary.right &&
+      (e->as.binary.left->kind == NY_E_BINARY ||
+       e->as.binary.right->kind == NY_E_BINARY) &&
+      nyr_expr_is_cstr(b, e)) {
+    bool attempted = false;
+    int folded = nyr_try_fold_literal_concat(b, e, &attempted);
+    if (attempted)
+      return folded;
   }
   /* `lo..hi` is the language's inclusive range expression.  Loop lowering
    * handles this shape directly, but a range used as a value (for example

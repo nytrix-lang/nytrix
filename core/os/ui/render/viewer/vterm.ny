@@ -2,11 +2,12 @@
 ;; Virtual terminal state helpers for console-like UI surfaces.
 ;; References:
 ;; - core.os.ui.render.viewer.term
-module core.os.ui.render.viewer.vterm(new, open, dispose, update, draw, handle_event, put_text, send_input, resize, set_fonts, set_viewport, is_running, get_title, cursor_blink_phase, needs_visual_refresh, idle_sleep_ms, default_shell_path, default_shell_args, env_bg_color, abgr_to_color, selection_dragging, selection_any, clear_selection)
+module core.os.ui.render.viewer.vterm(new, open, dispose, update, draw, handle_event, put_text, send_input, resize, set_fonts, cell_size, grid_size, set_viewport, is_running, get_title, cursor_blink_phase, needs_visual_refresh, idle_sleep_ms, default_shell_path, default_shell_args, env_bg_color, abgr_to_color, selection_dragging, pointer_dragging, selection_any, clear_selection)
 use core
 use core.mem (__copy_mem)
 use core.os (environ, file_read, file_exists, msleep, ticks)
 use core.os.sys as sys
+use core.os.net.socket (socket_set_nonblocking)
 use core.os.process as osproc
 use core.os.thread
 use core.os.clipboard as os_clipboard
@@ -94,6 +95,27 @@ fn _vterm_cell_metrics(int font_id) list<f64> {
    mut list<f64> cell = [9.0, 20.0]
    if font_id != 0 { cell = _vterm_cell_metrics_loaded(font_id) }
    cell
+}
+
+fn cell_size(int font_id, f64 fallback_size=16.0) list<f64> {
+   "Returns the canonical terminal cell [width, height] for a font."
+   if font_id != 0 { return _vterm_cell_metrics(font_id) }
+   [max(1.0, fallback_size * 0.6), max(1.0, max(fallback_size, 20.0))]
+}
+
+fn grid_size(f64 pixel_w, f64 pixel_h, f64 cell_w, f64 cell_h,
+   int max_cols=0, int max_rows=0, int min_cols=0, int min_rows=0) list<int> {
+   "Converts a pixel viewport and cell metrics into bounded terminal columns and rows. Zero bounds mean unbounded."
+   if pixel_w <= 0.0 || pixel_h <= 0.0 { return [0, 0] }
+   def cw = max(1.0, cell_w)
+   def ch = max(1.0, cell_h)
+   mut cols = max(0, int(pixel_w / cw))
+   mut rows = max(0, int(pixel_h / ch))
+   if max_cols > 0 { cols = min(cols, max_cols) }
+   if max_rows > 0 { rows = min(rows, max_rows) }
+   cols = max(max(0, min_cols), cols)
+   rows = max(max(0, min_rows), rows)
+   [cols, rows]
 }
 
 fn _vterm_cell_metrics_loaded(int font_id) list<f64> {
@@ -697,7 +719,7 @@ fn new(int cols, int rows, dict fonts, int bg_color=0, int text_color=0) any {
    def kg = {"images": dict(8), "inflight": dict(8), "placements": dict(8), "next_id": 1}
    vt = vt.set("kitty_graphics", kg)
    def int fr = int(fonts.get("regular", 0))
-   def cell = _vterm_cell_metrics(fr)
+   def cell = cell_size(fr)
    def f64 cw = cell[0]
    def f64 ch = cell[1]
    vt = vt.set("char_w", cw).set("char_h", ch)
@@ -808,7 +830,13 @@ fn _vterm_reader_thread(ptr sh) any {
    while load64_i(sh, 32) != 0 {
       def int r = __read_off_raw(fd, t, 32768, 0)
       if r == 0 { store64(sh, 0, 32) break }
-      elif r < 0 { if r == -11 || r == -4 { msleep(1) continue } store64(sh, 0, 32) break }
+      elif r < 0 {
+         ;; A nonblocking PTY read yields here so this managed thread reaches
+         ;; runtime safepoints instead of parking inside read(2) during GC.
+         if r == -11 || r == -35 || r == -10035 || r == -4 { msleep(1) continue }
+         store64(sh, 0, 32)
+         break
+      }
       mutex_lock(lk)
       mut int end = load64_i(sh, 16)
       mut int cap = load64_i(sh, 24)
@@ -867,6 +895,37 @@ fn _child_env_overrides(list child_env, str inherited) bool {
    false
 }
 
+fn _vterm_wait_child_exit(int pid, int timeout_ms=250) bool {
+   "Reaps a terminal child after its PTY or pipe has been closed, without blocking the UI indefinitely."
+   if pid <= 0 { return false }
+   def ptr status_ptr = malloc(8)
+   if !status_ptr { return false }
+   def deadline = ticks() + max(1, timeout_ms) * 1000000
+   mut reaped = false
+   while ticks() < deadline && !reaped {
+      def wr = __wait4(pid, status_ptr, 1)
+      if wr == pid { reaped = true }
+      elif wr == -4 { continue }
+      elif wr < 0 { break }
+      else { msleep(1) }
+   }
+   free(status_ptr)
+   reaped
+}
+
+fn _vterm_stop_child(int pid) bool {
+   "Reaps a child or escalates from a short graceful wait to TERM and KILL."
+   if pid <= 0 { return false }
+   if _vterm_wait_child_exit(pid, 100) { return true }
+   #linux {
+      sys.sys_kill(pid, 15)
+      if _vterm_wait_child_exit(pid, 250) { return true }
+      sys.sys_kill(pid, 9)
+      return _vterm_wait_child_exit(pid, 500)
+   } #endif
+   _vterm_wait_child_exit(pid, 250)
+}
+
 fn _open_pipe(dict vt, str cmd, list args) Result<dict, str> {
    def p = osproc.popen(cmd, args)
    if !p || !is_list(p) || p.len < 3 { return err("pipe spawn failed") }
@@ -880,10 +939,26 @@ fn _open_pipe(dict vt, str cmd, list args) Result<dict, str> {
    nvt = nvt.set("shell_path", cmd)
    nvt = nvt.set("shell_args", args)
    nvt = nvt.set("pty_mode", "pipe")
+   #if !windows {
+      if socket_set_nonblocking(out_fd, true) != 0 {
+         __close(in_fd)
+         __close(out_fd)
+         _vterm_stop_child(pid)
+         return err("failed to make terminal pipe nonblocking")
+      }
+   } #endif
    def ptr sh = nvt.get("shared")
    store64(sh, 1, 32)
    store64(sh, out_fd, 40)
-   thread_spawn(_vterm_reader_thread, sh)
+   def reader = thread_spawn(_vterm_reader_thread, sh)
+   if !reader {
+      store64(sh, 0, 32)
+      __close(in_fd)
+      __close(out_fd)
+      _vterm_stop_child(pid)
+      return err("terminal reader thread spawn failed")
+   }
+   nvt = nvt.set("reader_thread", reader)
    ok(nvt)
 }
 
@@ -899,6 +974,14 @@ fn open(dict vt, str cmd="/bin/sh", list args=[]) Result<dict, any> {
       return err(unwrap_or(res, -1))
    }
    def m = load32(fds, 0) def s = load32(fds, 4) free(fds)
+   ;; openpty(3) returns a blocking master by default. A blocking reader can
+   ;; swallow the runtime's GC safepoint signal because read retries EINTR.
+   ;; Nonblocking reads yield through the reader loop and keep GC progress safe.
+   if socket_set_nonblocking(m, true) != 0 {
+      __close(m)
+      __close(s)
+      return err("failed to make PTY master nonblocking")
+   }
    def _pxw, _pxh = vt.get("px_w", 0), vt.get("px_h", 0)
    _resize_pty(m, vt.get("cols"), vt.get("rows"), _pxw, _pxh)
    __tty_sane_fd(s)
@@ -983,7 +1066,14 @@ fn open(dict vt, str cmd="/bin/sh", list args=[]) Result<dict, any> {
    nvt = nvt.set("shell_path", cmd)
    nvt = nvt.set("shell_args", args)
    def ptr sh = nvt.get("shared") store64(sh, 1, 32) store64(sh, m, 40)
-   thread_spawn(_vterm_reader_thread, sh)
+   def reader = thread_spawn(_vterm_reader_thread, sh)
+   if !reader {
+      store64(sh, 0, 32)
+      __close(m)
+      _vterm_stop_child(pid)
+      return err("terminal reader thread spawn failed")
+   }
+   nvt = nvt.set("reader_thread", reader)
    ok(nvt)
 }
 
@@ -992,7 +1082,10 @@ fn open(dict vt, str cmd="/bin/sh", list args=[]) Result<dict, any> {
 fn dispose(any vt) any {
    "Closes the virtual terminal, terminating the associated PTY and freeing resources."
    if !vt || !is_dict(vt) { return 0 }
-   def ptr sh = vt.get("shared") store64(sh, 0, 32)
+   if bool(vt.get("disposed", false)) { return 0 }
+   vt["disposed"] = true
+   def ptr sh = vt.get("shared", 0)
+   if sh { store64(sh, 0, 32) }
    def kg = vt.get("kitty_graphics", 0)
    if kg && is_dict(kg) {
       def images = kg.get("images", 0)
@@ -1008,11 +1101,51 @@ fn dispose(any vt) any {
          }
       }
    }
-   def m = vt.get("master_fd") if m >= 0 { __close(m) }
-   def rfd = vt.get("read_fd", -1)
+   def m = int(vt.get("master_fd", -1))
+   if m >= 0 { __close(m) }
+   def rfd = int(vt.get("read_fd", -1))
    if rfd >= 0 && rfd != m { __close(rfd) }
+   def reader = vt.get("reader_thread", 0)
+   if reader { thread_join(reader) }
+   _vterm_stop_child(int(vt.get("pid", 0)))
+   ;; The reader has stopped; its queue and mutex can now be released safely.
+   if sh {
+      def ptr sh_buf = load64(sh, 8)
+      def ptr sh_lk = load64(sh, 0)
+      if sh_buf { free(sh_buf) }
+      if sh_lk { mutex_free(sh_lk) }
+      free(sh)
+   }
+   def history = vt.get("history", [])
+   mut hi = 0
+   while hi < history.len {
+      def ptr line_ptr = history.get(hi, 0)
+      if line_ptr { free(line_ptr) }
+      hi += 1
+   }
+   def ptr grid = vt.get("grid", 0)
+   def ptr alt = vt.get("alt_grid", 0)
+   def ptr primary = vt.get("primary_grid", 0)
+   if grid { free(grid) }
+   if alt && alt != grid { free(alt) }
+   if primary && primary != grid && primary != alt { free(primary) }
+   def ptr state = vt.get("state", 0)
+   def ptr palette = vt.get("palette", 0)
+   if state { free(state) }
+   if palette { free(palette) }
    def drain = vt.get("drain_buf", 0)
    if drain { free(drain) }
+   vt["shared"] = 0
+   vt["reader_thread"] = 0
+   vt["master_fd"] = -1
+   vt["read_fd"] = -1
+   vt["history"] = []
+   vt["grid"] = 0
+   vt["alt_grid"] = 0
+   vt["primary_grid"] = 0
+   vt["state"] = 0
+   vt["palette"] = 0
+   vt["drain_buf"] = 0
    0
 }
 
@@ -1031,7 +1164,24 @@ fn _poll_child_exit(dict vt) bool {
    false
 }
 
+fn _vterm_output_pending(dict vt) bool {
+   "Returns true while the PTY reader is active or unread bytes remain in its shared queue."
+   if bool(vt.get("disposed", false)) { return false }
+   def ptr sh = vt.get("shared", 0)
+   if !sh { return false }
+   def ptr lk = load64(sh, 0)
+   if !lk { return false }
+   mutex_lock(lk)
+   def pending = load64(sh, 16) > load64(sh, 48) || load64(sh, 32) != 0
+   mutex_unlock(lk)
+   pending
+}
+
 fn is_running(dict vt) bool {
+   if bool(vt.get("disposed", false)) { return false }
+   ;; A reaped child may still have buffered output in the PTY. Keep the
+   ;; terminal active until the reader reaches EOF and the queue is drained.
+   if _vterm_output_pending(vt) { return true }
    "Checks if the terminal's underlying process is still running."
    if !vt || !is_dict(vt) { return false }
    def ptr sh = vt.get("shared", 0)
@@ -3316,17 +3466,26 @@ fn _tstrhandle(dict vt, int kind, str buf) dict {
 
 fn send_input(dict vt, str s) any {
    "Sends terminal input, retrying short writes so paste/repeat bursts are not truncated."
+   if bool(vt.get("disposed", false)) { return -1 }
    def m = vt.get("master_fd")
    if m < 0 || s.len <= 0 { return 0 }
    def bytes = cptr(s)
    mut off = 0
+   def deadline = ticks() + common.env_int_clamped("NY_TERM_WRITE_TIMEOUT_MS", 2000, 100, 10000) * 1000000
    while off < s.len {
       match sys.sys_write(m, ptr_add(bytes, off), s.len - off) {
          ok(w) -> {
-            if w <= 0 { return 0 }
+            if w <= 0 { return -1 }
             off += w
          }
-         err(_e) -> { return 0 }
+         err(e) -> {
+            if e == -4 { continue }
+            if (e == -11 || e == -35 || e == -10035) && ticks() < deadline {
+               msleep(1)
+               continue
+            }
+            return e
+         }
       }
    }
    0
@@ -3403,6 +3562,12 @@ fn selection_dragging(any vt) bool {
    st && load8(st, OFF_SEL_DRAGGING) != 0
 }
 
+fn pointer_dragging(any vt) bool {
+   "Returns true while selection, scrollbar, or terminal mouse reporting owns the pointer."
+   def st = _vterm_state(vt)
+   st && (load8(st, OFF_SEL_DRAGGING) != 0 || load8(st, OFF_SB_DRAGGING) != 0 || load8(st, OFF_MOUSE_BTNDOWN) != 0)
+}
+
 fn selection_any(any vt) bool {
    "Runs the selection any operation."
    _vterm_has_selection_state(_vterm_state(vt))
@@ -3462,6 +3627,13 @@ fn _vterm_draw_scrollbar(ptr st, int ro, int hist_len, int scroll_off, any vis, 
    draw_rect(sb_x, thumb_y, sb_w, thumb_h, (scroll_off > 0) ? 0xDD999999 : 0x88999999)
 }
 
+fn _vterm_append_text_run(list runs, ptr builder, f64 x, f64 y, int fg) list {
+   "Converts and releases one native text builder before storing the flat render run."
+   def text = str.builder_to_str(builder)
+   str.builder_free(builder)
+   runs.append(text).append(x).append(y).append(fg)
+}
+
 fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int hist_len, int scroll_off, f64 scroll_frac_r, f64 cw, f64 ch, f64 wh, f64 px, f64 py, int f_reg, f64 gy_reg, any db, bool replay_bars=false) any {
    def acache = vt.get("ascii_cache", [])
    def sel_bg = _vterm_overlay_color(vt, "sel_bg", 0x70aa5544)
@@ -3490,7 +3662,7 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
          elif abs_r == e_row { sel_in_row = true sel_s = 0 sel_e = e_col }
       }
       mut c = 0
-      mut run_bld = str.Builder()
+      mut ptr run_bld = 0
       mut run_x = 0.0
       mut run_fg = 0
       mut run_active = false
@@ -3519,10 +3691,7 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
             replay_cells += 1
             if !run_active || run_fg != rfg {
                if run_active {
-                  text_runs = text_runs.append(str.builder_to_str(run_bld))
-                  text_runs = text_runs.append(run_x)
-                  text_runs = text_runs.append(ry + gy_reg)
-                  text_runs = text_runs.append(run_fg)
+                  text_runs = _vterm_append_text_run(text_runs, run_bld, run_x, ry + gy_reg, run_fg)
                }
                run_bld = str.Builder()
                run_x = rx
@@ -3531,21 +3700,17 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
             }
             run_bld = str.builder_append(run_bld, _cp_to_str(cp, acache))
          } elif run_active {
-            text_runs = text_runs.append(str.builder_to_str(run_bld))
-            text_runs = text_runs.append(run_x)
-            text_runs = text_runs.append(ry + gy_reg)
-            text_runs = text_runs.append(run_fg)
-            run_bld = str.Builder()
+            text_runs = _vterm_append_text_run(text_runs, run_bld, run_x, ry + gy_reg, run_fg)
+            run_bld = 0
             run_active = false
          }
          c += 1
       }
       if run_active {
-         text_runs = text_runs.append(str.builder_to_str(run_bld))
-         text_runs = text_runs.append(run_x)
-         text_runs = text_runs.append(ry + gy_reg)
-         text_runs = text_runs.append(run_fg)
+         text_runs = _vterm_append_text_run(text_runs, run_bld, run_x, ry + gy_reg, run_fg)
+         run_bld = 0
       }
+      if run_bld { str.builder_free(run_bld) }
       if replay_cells > 0 {
          row_bars = row_bars.append(replay_x)
          row_bars = row_bars.append(ry)
@@ -3612,18 +3777,10 @@ fn _vterm_draw_line_ptr(ptr g, list history, int hist_len, int co, int abs_r) pt
 }
 
 mut f64 _scroll_smooth_cache = -1.0
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
-mut _dbg_once = false
 
 fn draw(dict vt, any ww, any wh) any {
    "Draws draw."
+   if bool(vt.get("disposed", false)) { return vt }
    def ptr st = vt.get("state")
    def raw_db = vt.get("def_bg")
    def db = _opaque_abgr(raw_db)
@@ -3637,15 +3794,6 @@ fn draw(dict vt, any ww, any wh) any {
    mut int f_reg = int(fonts.get("regular", 0))
    f_reg = font_prepare(f_reg, _terminal_prime_text())
    def f_obj = _font_get(f_reg)
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
-   if !_dbg_once { _dbg_once = true eprint("[DBG2] fonts_dict=" + to_str(is_dict(fonts)) + " regular=" + to_str(fonts.get("regular", -9)) + " f_reg=" + to_str(f_reg) + " f_obj=" + to_str(is_dict(f_obj)) + " fast=" + to_str(is_dict(f_obj) ? f_obj.get("fast_glyphs", -1) : -2)) }
    def f_size = (f_obj != 0) ? float(f_obj.get("size", 16.0)) : 16.0
    def ascent  = (f_obj != 0) ? float(f_obj.get("ascent", 12.0)) : (f_size * 0.80)
    def descent = (f_obj != 0) ? float(f_obj.get("descent", -4.0)) : (0.0 - f_size * 0.20)
@@ -3744,7 +3892,7 @@ fn _vterm_handle_mouse_press(dict vt, ptr st, int co, int ro, list history, int 
    }
    def last_t = load64(st, OFF_LAST_CLICK_T)
    def lx = load32(st, OFF_CLICK_X) def ly = load32(st, OFF_CLICK_Y)
-   def abs_sy = (hist_len - load32(st, OFF_SCROLL)) + sy
+   def abs_sy = int((hist_len - load32(st, OFF_SCROLL)) + sy)
    mut count = 1
    if now - last_t < 400000000 && sx == lx && sy == ly { count = load32(st, OFF_CLICK_COUNT) + 1 }
    if count > 3 { count = 1 }
@@ -3834,10 +3982,18 @@ fn _vterm_handle_mouse_motion(dict vt, ptr st, int co, int ro, int hist_len, f64
    mut n_scroll = cur_off + delta
    if n_scroll < 0 { n_scroll = 0 } elif n_scroll > hist_len { n_scroll = hist_len }
    if n_scroll != cur_off { _scroll_set(st, n_scroll, hist_len) }
-   mut abs_ey = (hist_len - n_scroll) + ey
-   if abs_ey < 0 { abs_ey = 0 } elif abs_ey >= hist_len + int(vt.get("rows")) { abs_ey = hist_len + int(vt.get("rows")) - 1 }
+   ;; Bind the first visible row separately.  Computing it inline inside the
+   ;; add produced a doubled endpoint (abs = 2*ey+1), which made a drag select
+   ;; roughly twice as many rows as the pointer moved.
+   def sel_base = hist_len - n_scroll
+   ;; Normalise to a plain int: adding the boxed row from `xy` leaked the
+   ;; tagged representation (2*row+1), so the endpoint overshot and the clamp
+   ;; compared the tagged value.  That made a drag select several rows too far.
+   mut abs_ey = int(sel_base + ey)
+   def row_limit = hist_len + int(vt.get("rows"))
+   if abs_ey < 0 { abs_ey = 0 } elif abs_ey >= row_limit { abs_ey = row_limit - 1 }
    store32(st, ex, OFF_SEL_EX)
-   store32(st, abs_ey, OFF_SEL_EY)
+   store32(st, int(abs_ey), OFF_SEL_EY)
    if ex != load32(st, OFF_SEL_SX) || abs_ey != load32(st, OFF_SEL_SY) {
       store8(st, 1, OFF_SEL_MOVED)
       store8(st, 1, OFF_SEL_ACTIVE)
@@ -4336,6 +4492,7 @@ fn _vterm_handle_key_press(dict vt, ptr st, int co, list history, int hist_len, 
 
 fn handle_event(dict vt, int ty, any da) dict {
    "Runs the handle event operation."
+   if bool(vt.get("disposed", false)) { return vt }
    def ptr st = vt.get("state")
    def co = vt.get("cols") def ro = vt.get("rows")
    def history = vt.get("history")
@@ -4442,6 +4599,7 @@ fn _decode_utf8_pending(ptr st, int len) int {
 
 fn put_text(dict vt, str s) dict {
    "Writes write."
+   if bool(vt.get("disposed", false)) { return vt }
    def ptr st = vt.get("state") def int co = int(vt.get("cols")) def int ro = int(vt.get("rows")) mut ptr g = vt.get("grid")
    def ptr pal = vt.get("palette") def dfg = vt.get("def_fg") def dbg = vt.get("def_bg")
    def ptr src = cptr(s)
@@ -4531,6 +4689,7 @@ fn put_text(dict vt, str s) dict {
 
 fn resize(dict vt, int cols, int rows) dict {
    "Resizes resize."
+   if bool(vt.get("disposed", false)) { return vt }
    def int old_cols = int(vt.get("cols", 0))
    def int old_rows = int(vt.get("rows", 0))
    if cols == old_cols && rows == old_rows { return vt }
@@ -4587,11 +4746,6 @@ fn resize(dict vt, int cols, int rows) dict {
       ;; Not in alt-screen: alt_grid is a stale separate buffer, safe to free.
       free(al) nvt = nvt.set("alt_grid", 0)
    }
-   def cw, ch = nvt.get("char_w", 9.0), nvt.get("char_h", 18.0)
-   def px_w, px_h = int(float(cols) * cw), int(float(rows) * ch)
-   nvt = nvt.set("px_w", px_w)
-   nvt = nvt.set("px_h", px_h)
-   def m = nvt.get("master_fd") if m >= 0 { _resize_pty(m, cols, rows, px_w, px_h) }
    def ptr st = nvt.get("state")
    store32(st, rows - 1, OFF_BOT)
    mut cx, cy = load32(st, OFF_CX), load32(st, OFF_CY)
@@ -4601,19 +4755,20 @@ fn resize(dict vt, int cols, int rows) dict {
    mut top = load32(st, OFF_TOP)
    if top >= rows { top = 0 } store32(st, top, OFF_TOP)
    def int fr = int(nvt.get("fonts").get("regular", 0))
-   def cell = _vterm_cell_metrics(fr)
-   if cell[0] > 0.1 {
-      nvt = nvt.set("char_w", cell[0])
-      nvt = nvt.set("char_h", cell[1])
-   }
+   def cell = cell_size(fr)
+   def cw, ch = float(cell.get(0, 9.0)), float(cell.get(1, 18.0))
+   def px_w, px_h = int(float(cols) * cw), int(float(rows) * ch)
+   nvt = nvt.set("char_w", cw).set("char_h", ch).set("px_w", px_w).set("px_h", px_h)
+   def m = nvt.get("master_fd") if m >= 0 { _resize_pty(m, cols, rows, px_w, px_h) }
    nvt
 }
 
 fn set_fonts(dict vt, dict fonts) dict {
    "Replaces terminal fonts and refreshes cell/PTY pixel metrics without changing grid contents."
+   if bool(vt.get("disposed", false)) { return vt }
    mut nvt = vt.set("fonts", fonts)
    def int fr = int(fonts.get("regular", 0))
-   def cell = _vterm_cell_metrics(fr)
+   def cell = cell_size(fr)
    mut f64 cw = cell[0]
    mut f64 ch = cell[1]
    if cw <= 0.1 { cw = 9.0 }
@@ -4646,9 +4801,27 @@ fn _resize_pty(int m, int cols, int rows, int px_w=0, int px_h=0) any {
 
 #main {
    def fonts = {"regular": 0, "bold": 0, "italic": 0, "emoji": 0}
+   def cell = cell_size(0, 16.0)
+   assert(cell.len == 2 && cell.get(0) > 0.0 && cell.get(1) >= 20.0, "vterm canonical cell metrics")
+   def grid = grid_size(801.0, 601.0, 10.0, 20.0, 320, 160, 1, 1)
+   assert(grid.get(0) == 80 && grid.get(1) == 30, "vterm pixel-to-cell grid")
+   def bounded_grid = grid_size(4096.0, 2048.0, 8.0, 16.0, 320, 160, 2, 2)
+   assert(bounded_grid.get(0) == 320 && bounded_grid.get(1) == 128, "vterm grid limits")
    mut vt = new(4, 3, fonts).set("master_fd", -1)
    assert(is_dict(vt) && vt.get("cols") == 4 && vt.get("rows") == 3, "vterm new size")
    assert(get_title(vt) == "Terminal" && !is_running(vt), "vterm initial state")
+   def ptr drag_state = vt.get("state")
+   store8(drag_state, 1, OFF_SEL_DRAGGING)
+   assert(pointer_dragging(vt), "vterm selection drag is observable")
+   store8(drag_state, 0, OFF_SEL_DRAGGING)
+   store8(drag_state, 1, OFF_SB_DRAGGING)
+   assert(pointer_dragging(vt), "vterm scrollbar drag is observable")
+   store8(drag_state, 0, OFF_SB_DRAGGING)
+   store8(drag_state, 1, OFF_MOUSE_BTNDOWN)
+   assert(pointer_dragging(vt), "vterm mouse-report drag is observable")
+   store8(drag_state, 0, OFF_MOUSE_BTNDOWN)
+   def phase = cursor_blink_phase(vt, 0)
+   assert(phase == 0 && needs_visual_refresh(vt, CURSOR_BLINK_NS + 1, phase), "vterm cursor blink requests a visual refresh")
    def ptr initial_grid = vt.get("grid")
    assert(load32(initial_grid, 0) == 32 && load32(initial_grid, (4 * 3 - 1) * 16) == 32, "vterm grid starts blank")
    assert(is_str(default_shell_path()) && default_shell_path().len > 0, "vterm default shell path")
@@ -4682,6 +4855,8 @@ fn _resize_pty(int m, int cols, int rows, int px_w=0, int px_h=0) any {
    assert(cursor_blink_phase(vt) >= -1 && is_bool(needs_visual_refresh(vt)) && idle_sleep_ms(vt) > 0, "vterm refresh state")
    vt = resize(vt, 5, 4)
    assert(vt.get("cols") == 5 && vt.get("rows") == 4, "vterm resize")
+   assert(vt.get("px_w") == int(5.0 * float(vt.get("char_w", 9.0))) &&
+      vt.get("px_h") == int(4.0 * float(vt.get("char_h", 20.0))), "vterm resize pixel metrics follow cell metrics")
    def ptr resized_grid = vt.get("grid")
    assert(load32(resized_grid, 0) == 65 && load32(resized_grid, 16) == 66, "vterm resize preserves cells")
    def vt0 = new(80, 24, fonts, 0, 0).set("master_fd", -1)
@@ -4693,7 +4868,32 @@ fn _resize_pty(int m, int cols, int rows, int px_w=0, int px_h=0) any {
    def vt2 = handle_event(vt1, EVENT_KEY_CHAR, {"char": 97, "mod": 0, "plain": true, "ww": 800.0, "wh": 480.0})
    def ptr st2 = vt2.get("state")
    assert(load32(st2, 0) == 1 && load32(st2, 4) == 0, "vterm key char cursor")
+   dispose(vt_sgr)
+   dispose(vt)
+   assert(bool(vt.get("disposed", false)) && !vt.get("state", 0) && !vt.get("grid", 0), "vterm dispose releases owned state")
+   assert(send_input(vt, "x") < 0 && !pointer_dragging(vt), "vterm disposed state rejects further I/O")
    dispose(vt)
    dispose(vt2)
+   #linux {
+      mut vt_smoke = new(80, 24, fonts)
+      def Result<dict, any> open_smoke = open(vt_smoke, "/bin/sh", ["-c", "printf 'vterm-pty-smoke\\n'"])
+      assert(!is_err(open_smoke), "vterm nonblocking PTY opens")
+      vt_smoke = unwrap_or(open_smoke, vt_smoke)
+      mut received = 0
+      mut attempts = 0
+      mut child_running = true
+      while attempts < 200 && (received <= 0 || child_running) {
+         vt_smoke = update(vt_smoke)
+         received += int(vt_smoke.get("last_update_bytes", 0))
+         child_running = is_running(vt_smoke)
+         if received <= 0 || child_running { msleep(1) }
+         attempts += 1
+      }
+      def ptr smoke_grid = vt_smoke.get("grid")
+      assert(received > 0 && !child_running && load32(smoke_grid, 0) == 118,
+         "vterm drains and parses final PTY output after child exit")
+      dispose(vt_smoke)
+      assert(bool(vt_smoke.get("disposed", false)), "vterm PTY dispose joins reader")
+   }
    print("✓ core.os.ui.render.viewer.vterm self-test passed")
 }

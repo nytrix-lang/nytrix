@@ -668,6 +668,303 @@ static bool mach_remove_unused_literals(nyr_mach_func_t *m) {
   return true;
 }
 
+/*
+ * A pure value write: it defines a virtual register, touches no memory or
+ * control flow, and cannot trap. Only these are candidates for machine-level
+ * dead-write elimination; LOAD (faults), DIV/MOD (may trap), CMP (feeds
+ * implicit flags through the encoder's elision rules) and calls are not.
+ */
+static bool mach_dwe_pure_write(const nyr_mach_inst_t *in) {
+  if (!in || in->effects != NYR_MACH_EFFECT_NONE || in->args_len || in->args ||
+      in->arg_sizes || in->call_clobbers || in->call_is_extern ||
+      in->call_has_sret || in->call_is_variadic)
+    return false;
+  switch (in->opcode) {
+  case NYR_MACH_COPY:
+  case NYR_MACH_LEA:
+  case NYR_MACH_ADD:
+  case NYR_MACH_SUB:
+  case NYR_MACH_MUL:
+  case NYR_MACH_AND:
+  case NYR_MACH_OR:
+  case NYR_MACH_XOR:
+  case NYR_MACH_SHL:
+  case NYR_MACH_SAR:
+  case NYR_MACH_SHR:
+  case NYR_MACH_ROR:
+  case NYR_MACH_ROR32:
+  case NYR_MACH_BSWAP64:
+  case NYR_MACH_BSWAP32:
+  case NYR_MACH_SELECT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/*
+ * Machine-level dead-write elimination.
+ *
+ * Register allocation happens inside each target encoder, after this pass, so
+ * an IR-level dead store that survived lowering can still define a virtual
+ * register that nothing reads before its next definition. Removing those
+ * writes here drops the instruction, its register pressure, and any home
+ * slot it would have needed. Two cases are handled:
+ *
+ *  - a pure write redefined before any read in the same machine block, and
+ *  - a pure write whose virtual register is never read anywhere.
+ *
+ * Reads (including a STORE's address operand and call arguments) keep the
+ * pending definition alive, so a value observed before its next definition is
+ * never discarded. Blocks are the unit of proof: a label or branch target
+ * terminates one, so a cross-block redefinition is left alone.
+ *
+ * NYTRIX_NO_MACH_DWE=1 disables the pass.
+ */
+static bool mach_dead_write_elim(nyr_mach_func_t *m) {
+  if (!m || !m->vreg_len || !m->inst_len)
+    return true;
+  const char *on = getenv("NYTRIX_MACH_DWE");
+  if (!on || !on[0] || on[0] == '0')
+    return true;
+  const char *off = getenv("NYTRIX_NO_MACH_DWE");
+  if (off && off[0] && off[0] != '0')
+    return true;
+  if (m->vreg_len > SIZE_MAX / sizeof(size_t) ||
+      m->inst_len > SIZE_MAX / sizeof(size_t))
+    return false;
+  size_t *uses = calloc(m->vreg_len, sizeof(*uses));
+  size_t *pending = malloc(m->vreg_len * sizeof(*pending));
+  if (!uses || !pending) {
+    free(uses);
+    free(pending);
+    return false;
+  }
+  for (size_t i = 0; i < m->inst_len; ++i) {
+    const nyr_mach_inst_t *in = &m->insts[i];
+    const nyr_mach_operand_t *ops[] = {
+        &in->src0, &in->src1, &in->src2,
+        in->opcode == NYR_MACH_STORE ? &in->dst : NULL};
+    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k)
+      if (ops[k] && ops[k]->kind == NYR_MACH_OPERAND_VREG &&
+          ops[k]->as.reg < m->vreg_len)
+        ++uses[ops[k]->as.reg];
+    for (size_t k = 0; k < in->args_len; ++k)
+      if (in->args[k].kind == NYR_MACH_OPERAND_VREG &&
+          in->args[k].as.reg < m->vreg_len)
+        ++uses[in->args[k].as.reg];
+  }
+  size_t removed = 0;
+  for (size_t b = 0; b < m->block_len; ++b) {
+    const nyr_mach_block_t *blk = &m->blocks[b];
+    if (blk->first_inst > m->inst_len ||
+        blk->inst_count > m->inst_len - blk->first_inst)
+      continue;
+    size_t first = blk->first_inst, end = first + blk->inst_count;
+    for (size_t v = 0; v < m->vreg_len; ++v)
+      pending[v] = SIZE_MAX;
+    for (size_t pc = first; pc < end; ++pc) {
+      nyr_mach_inst_t *in = &m->insts[pc];
+      /* A self copy changes nothing and is pure; drop it here. */
+      if (in->opcode == NYR_MACH_COPY &&
+          in->dst.kind == NYR_MACH_OPERAND_VREG &&
+          in->src0.kind == NYR_MACH_OPERAND_VREG &&
+          in->dst.reg_class == in->src0.reg_class &&
+          in->dst.as.reg == in->src0.as.reg && in->effects == 0 &&
+          !in->args_len) {
+        uint32_t source_pc = in->source_pc;
+        *in = (nyr_mach_inst_t){.opcode = NYR_MACH_NOP,
+                                .source_pc = source_pc};
+        ++removed;
+        continue;
+      }
+      const nyr_mach_operand_t *reads[] = {
+          &in->src0, &in->src1, &in->src2,
+          in->opcode == NYR_MACH_STORE ? &in->dst : NULL};
+      for (size_t k = 0; k < sizeof(reads) / sizeof(reads[0]); ++k)
+        if (reads[k] && reads[k]->kind == NYR_MACH_OPERAND_VREG &&
+            reads[k]->as.reg < m->vreg_len)
+          pending[reads[k]->as.reg] = SIZE_MAX;
+      for (size_t k = 0; k < in->args_len; ++k)
+        if (in->args[k].kind == NYR_MACH_OPERAND_VREG &&
+            in->args[k].as.reg < m->vreg_len)
+          pending[in->args[k].as.reg] = SIZE_MAX;
+      if (in->dst.kind != NYR_MACH_OPERAND_VREG ||
+          in->opcode == NYR_MACH_STORE || in->dst.as.reg >= m->vreg_len)
+        continue;
+      uint32_t v = in->dst.as.reg;
+      if (pending[v] != SIZE_MAX && mach_dwe_pure_write(&m->insts[pending[v]])) {
+        uint32_t source_pc = m->insts[pending[v]].source_pc;
+        m->insts[pending[v]] =
+            (nyr_mach_inst_t){.opcode = NYR_MACH_NOP, .source_pc = source_pc};
+        ++removed;
+      }
+      pending[v] = pc;
+    }
+  }
+  for (size_t i = 0; i < m->inst_len; ++i) {
+    nyr_mach_inst_t *in = &m->insts[i];
+    if (in->dst.kind != NYR_MACH_OPERAND_VREG ||
+        in->opcode == NYR_MACH_STORE || in->dst.as.reg >= m->vreg_len)
+      continue;
+    if (uses[in->dst.as.reg] == 0 && mach_dwe_pure_write(in)) {
+      uint32_t source_pc = in->source_pc;
+      *in = (nyr_mach_inst_t){.opcode = NYR_MACH_NOP, .source_pc = source_pc};
+      ++removed;
+    }
+  }
+  if (removed) {
+    mach_compact_nops(m);
+    if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+      ny_dbg_heuristic_event("MACHINE_DWE", "removed=%zu", removed);
+  }
+  free(uses);
+  free(pending);
+  return true;
+}
+
+static nyr_mach_operand_t mach_dwe_selftest_vreg(nyr_mach_reg_t reg) {
+  return (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_VREG,
+                              .reg_class = NYR_MACH_REGCLASS_GPR,
+                              .as.reg = reg};
+}
+
+static nyr_mach_inst_t mach_dwe_selftest_const(nyr_mach_reg_t reg,
+                                               int64_t value,
+                                               uint32_t source_pc) {
+  return (nyr_mach_inst_t){
+      .opcode = NYR_MACH_COPY,
+      .source_pc = source_pc,
+      .dst = mach_dwe_selftest_vreg(reg),
+      .src0 = {.kind = NYR_MACH_OPERAND_IMM, .as.imm = value}};
+}
+
+bool nyr_mach_dead_write_elim_selftest(void) {
+  /* The pass is opt-in; the selftest drives it directly. */
+  char saved[32];
+  const char *prev = getenv("NYTRIX_MACH_DWE");
+  bool had_prev = prev && prev[0];
+  if (had_prev)
+    snprintf(saved, sizeof(saved), "%s", prev);
+  setenv("NYTRIX_MACH_DWE", "1", 1);
+  bool pass = true;
+  /*
+   * 0: a pure write redefined with no read in between is removed.
+   * 1: the same shape with a read in between keeps both writes.
+   * 2: an impure definition (LOAD) before a pure redefinition is kept.
+   * 3: a redefinition across a block boundary is kept.
+   * 4: a pure write no instruction reads is removed.
+   * 5: a self copy is removed.
+   * 6: a value observed by a STORE address operand keeps its definition.
+   */
+  for (unsigned test = 0; test < 7; ++test) {
+    nyr_mach_func_t m = {0};
+    nyr_mach_reg_t r[3];
+    bool ok = true;
+    for (size_t v = 0; v < 3 && ok; ++v)
+      ok = nyr_mach_alloc_typed_vreg(&m, NYR_MACH_TYPE_I64, &r[v]);
+    if (!ok) {
+      nyr_mach_func_free(&m);
+      pass = false;
+      break;
+    }
+    uint32_t b0 = 0, b1 = 0;
+    ok = nyr_mach_begin_block(&m, 0, &b0);
+    if (test == 2) {
+      uint32_t slot = 0;
+      ok = ok && nyr_mach_alloc_frame_slot(&m, 8, 8, false, &slot) &&
+           nyr_mach_emit(&m, (nyr_mach_inst_t){
+                               .opcode = NYR_MACH_LOAD,
+                               .source_pc = 4,
+                               .dst = mach_dwe_selftest_vreg(r[0]),
+                               .src0 = {.kind = NYR_MACH_OPERAND_FRAME,
+                                        .as.frame_index = slot},
+                               .effects = NYR_MACH_EFFECT_READ_MEMORY});
+    }
+    if (test == 6) {
+      /* The STORE reads v1 as its address, so v1's first write is live. */
+      nyr_mach_inst_t store = {.opcode = NYR_MACH_STORE,
+                               .source_pc = 1,
+                               .dst = mach_dwe_selftest_vreg(r[1]),
+                               .src0 = {.kind = NYR_MACH_OPERAND_IMM,
+                                        .as.imm = 5},
+                               .effects = NYR_MACH_EFFECT_WRITE_MEMORY};
+      ok = ok && nyr_mach_emit(&m, mach_dwe_selftest_const(r[1], 1, 1)) &&
+           nyr_mach_emit(&m, store);
+    }
+    if (test != 2)
+      ok = ok && nyr_mach_emit(&m, mach_dwe_selftest_const(r[0], 1, 2));
+    if (test == 1)
+      ok = ok && nyr_mach_emit(
+                     &m, (nyr_mach_inst_t){
+                             .opcode = NYR_MACH_COPY,
+                             .source_pc = 3,
+                             .dst = mach_dwe_selftest_vreg(r[1]),
+                             .src0 = mach_dwe_selftest_vreg(r[0])});
+    if (test == 3) {
+      ok = ok && nyr_mach_emit(&m, (nyr_mach_inst_t){
+                                     .opcode = NYR_MACH_BR,
+                                     .source_pc = 5,
+                                     .src1 = {.kind = NYR_MACH_OPERAND_BLOCK,
+                                              .as.block_index = b0 + 1}});
+      ok = ok && nyr_mach_begin_block(&m, 1, &b1);
+    }
+    ok = ok && nyr_mach_emit(&m, mach_dwe_selftest_const(r[0], 2, 6));
+    if (test == 4)
+      ok = ok && nyr_mach_emit(&m, mach_dwe_selftest_const(r[2], 7, 7));
+    if (test == 5)
+      ok = ok && nyr_mach_emit(
+                     &m, (nyr_mach_inst_t){
+                             .opcode = NYR_MACH_COPY,
+                             .source_pc = 8,
+                             .dst = mach_dwe_selftest_vreg(r[1]),
+                             .src0 = mach_dwe_selftest_vreg(r[1])});
+    ok = ok && nyr_mach_emit(&m, (nyr_mach_inst_t){
+                                   .opcode = NYR_MACH_RET,
+                                   .source_pc = 9,
+                                   .src0 = mach_dwe_selftest_vreg(
+                                       test == 1 ? r[1] : r[0])});
+    ok = ok && mach_dead_write_elim(&m);
+    size_t expected = 4;
+    if (test == 0)
+      expected = 2;
+    if (test == 2)
+      expected = 3;
+    if (test == 3)
+      expected = 4;
+    if (test == 4 || test == 5)
+      expected = 2;
+    if (test == 6)
+      expected = 4;
+    ok = ok && m.inst_len == expected;
+    if (ok && test == 0)
+      ok = m.insts[0].source_pc == 6 && m.insts[0].src0.as.imm == 2;
+    if (ok && test == 2)
+      ok = m.insts[0].opcode == NYR_MACH_LOAD &&
+           m.insts[1].opcode == NYR_MACH_COPY;
+    if (ok && test == 3)
+      ok = m.insts[0].src0.as.imm == 1 &&
+           m.insts[1].opcode == NYR_MACH_BR && m.insts[2].src0.as.imm == 2;
+    if (ok && test == 6)
+      ok = m.insts[0].opcode == NYR_MACH_COPY &&
+           m.insts[0].dst.as.reg == r[1] &&
+           m.insts[1].opcode == NYR_MACH_STORE;
+    if (!ok)
+      fprintf(stderr, "[machine-dwe-selftest] case %u failed (insts=%zu)\n",
+              test, m.inst_len);
+    nyr_mach_func_free(&m);
+    if (!ok) {
+      pass = false;
+      break;
+    }
+  }
+  if (had_prev)
+    setenv("NYTRIX_MACH_DWE", saved, 1);
+  else
+    unsetenv("NYTRIX_MACH_DWE");
+  return pass;
+}
+
 static int mach_home_interval_cmp(const void *pa, const void *pb) {
   const mach_home_interval_t *a = pa;
   const mach_home_interval_t *b = pb;
@@ -2824,6 +3121,12 @@ static bool mach_verify_opcode_shape(const nyr_mach_func_t *func,
            mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V256_I64 &&
            mach_value_type(func, &inst->src0) == NYR_MACH_TYPE_V256_I64 &&
            mach_is_none(&inst->src1) && mach_is_none(&inst->src2);
+  case NYR_MACH_GATHER_I64:
+    return inst->effects == NYR_MACH_EFFECT_READ_MEMORY &&
+           mach_value_type(func, &inst->dst) == NYR_MACH_TYPE_V256_I64 &&
+           mach_is_integer_value(func, &inst->src0) &&
+           mach_value_type(func, &inst->src1) == NYR_MACH_TYPE_V256_I64 &&
+           mach_is_none(&inst->src2) && inst->immediate == 0;
   case NYR_MACH_BSWAP64:
   case NYR_MACH_BSWAP32:
   case NYR_MACH_POPCOUNT64:
@@ -3147,6 +3450,8 @@ const char *nyr_mach_opcode_name(nyr_mach_opcode_t op) {
     return "vbyte_sum";
   case NYR_MACH_VPOPCOUNT32:
     return "vpopcount32";
+  case NYR_MACH_GATHER_I64:
+    return "gather_i64";
   case NYR_MACH_FMA:
     return "fma";
   case NYR_MACH_SQRT:
@@ -4511,7 +4816,7 @@ bool nyr_mach_verify(const nyr_mach_func_t *func, unsigned caps, char *err,
     const char *bad_field = NULL;
     const char *bad_operand_name = NULL;
     const nyr_mach_operand_t *bad_operand = NULL;
-    if (inst->opcode > NYR_MACH_VPOPCOUNT32)
+    if (inst->opcode > NYR_MACH_GATHER_I64)
       bad_field = "opcode";
     else if (inst->condition > NYR_MACH_COND_A)
       bad_field = "condition";
@@ -5347,6 +5652,7 @@ bool nyr_mach_opcode_supported(nyr_op_t op) {
   case NYIR_VEC4_SHL_I64:
   case NYIR_VEC4_SAR_I64:
   case NYIR_VEC8_LOAD_I64:
+  case NYIR_VEC8_GATHER_I64:
   case NYIR_VEC8_STORE_I64:
   case NYIR_VEC8_ADD_I64:
   case NYIR_VEC8_SUB_I64:
@@ -7174,6 +7480,17 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
       inst.src0 = mach_vreg(&lowered, values[in->a]);
       inst.src1 =
           (nyr_mach_operand_t){.kind = NYR_MACH_OPERAND_IMM, .as.imm = in->imm};
+    } else if (in->op == NYIR_VEC8_GATHER_I64) {
+      if (!(caps & NY_NATIVE_CAP_MACH_AVX2)) {
+        nyr_err(err, err_len,
+                "machine lower: vec8 i64 gather requires AVX2");
+        goto done;
+      }
+      inst.opcode = NYR_MACH_GATHER_I64;
+      inst.dst = mach_vreg(&lowered, values[in->dst]);
+      inst.src0 = mach_vreg(&lowered, values[in->a]);
+      inst.src1 = mach_vreg(&lowered, values[in->b]);
+      inst.effects = NYR_MACH_EFFECT_READ_MEMORY;
     } else if (in->op == NYIR_VEC4_LOAD_I64 || in->op == NYIR_VEC4_LOAD_F64 ||
                in->op == NYIR_VEC8_LOAD_F32 || in->op == NYIR_VEC8_LOAD_I64) {
       inst.opcode = NYR_MACH_LOAD;
@@ -7378,6 +7695,8 @@ bool nyr_mach_lower_nir(const nyr_func_t *nyir, nyr_mach_func_t *out,
    * view exists while `lowered` is still mutable.
    */
   if (!nyr_mach_schedule_post_ra(&lowered))
+    goto oom;
+  if (!mach_dead_write_elim(&lowered))
     goto oom;
   mach_propagate_local_copies(&lowered);
   mach_propagate_single_pred_copies(&lowered);
