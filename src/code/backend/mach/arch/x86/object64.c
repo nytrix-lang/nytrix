@@ -19769,7 +19769,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           if (in->opcode == NYR_MACH_BSWAP64 &&
               !mach_rex(e, true, false, false, false))
             return false;
-          /* 32-bit bswap zero-extends to the full 64-bit destination. */
+          /*
+           * 32-bit bswap zero-extends to the full 64-bit destination.
+           */
           if (!mach_u8(e, 0x0f) || !mach_u8(e, 0xc8))
             return false;
           mach_rax_invalidate(e);
@@ -20657,7 +20659,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                         rhs = -1;
                         if (!no_x64_alu_shifts &&
                             in->opcode == NYR_MACH_SUB) {
-                          /* ap - dp == (-dp) + ap, modulo 2^64. */
+                          /*
+                           * ap - dp == (-dp) + ap, modulo 2^64.
+                           */
                           if (!mach_rex(e, true, false, false, dp >= 8) ||
                               !mach_u8(e, 0xf7) ||
                               !mach_u8(e, (unsigned char)(0xd8 | (dp & 7))) ||
@@ -21074,6 +21078,42 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               if (!mach_mul_preg_imm_from_preg(e, 0, lhs, cfold))
                 return false;
               direct_rax = true;
+            } else if (cfold_ok && lhs > 0 && lhs != 4 &&
+                       ((!in->sext32 && in->opcode == NYR_MACH_SHL &&
+                         ((cfold & 63) == 1 || (cfold & 63) == 2 ||
+                          (cfold & 63) == 3)) ||
+                        (in->opcode == NYR_MACH_MUL &&
+                         (cfold == 2 || cfold == 4 || cfold == 8)))) {
+              /*
+               * `lhs` is resident in a non-RAX, non-RSP GPR (R12 is valid via
+               * REX.X). A single 3-operand LEA computes wrapping 64-bit
+               * `lhs << {1,2,3}` directly into RAX without `mov rax, lhs`.
+               * NYTRIX_NO_X64_RAX_LEA_SHIFT=1 falls back to mov + shift.
+               */
+              static _Atomic int no_rax_lea_shift = -1;
+              if (no_rax_lea_shift < 0) {
+                const char *env = getenv("NYTRIX_NO_X64_RAX_LEA_SHIFT");
+                no_rax_lea_shift = env && *env && strcmp(env, "0") != 0;
+              }
+              if (!no_rax_lea_shift) {
+                unsigned cnt = in->opcode == NYR_MACH_SHL
+                                   ? (unsigned)(cfold & 63)
+                                   : (cfold == 2 ? 1u : cfold == 4 ? 2u : 3u);
+                if (cnt == 1u) {
+                  ny_x64_mem_addr_t dbl = {(unsigned)lhs, lhs, 1, 0};
+                  if (!mach_rex_for_addr(e, &dbl, true, false) ||
+                      !mach_u8(e, 0x8d) || !mach_emit_mem(e, &dbl, 0u))
+                    return false;
+                } else if (!mach_rex(e, true, false, lhs >= 8, false) ||
+                           !mach_u8(e, 0x8d) || !mach_u8(e, 0x04) ||
+                           !mach_u8(e, (unsigned char)((cnt << 6) |
+                                                       (((unsigned)lhs & 7u) << 3) |
+                                                       5u)) ||
+                           !mach_i32(e, 0)) {
+                  return false;
+                }
+                direct_rax = true;
+              }
             } else if (cfold_ok && in->opcode == NYR_MACH_MUL && cfold != 0 &&
                        cfold != 1 && cfold != -1 &&
                        !(cfold > 0 && (cfold & (cfold - 1)) == 0)) {
@@ -21813,7 +21853,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 !mach_u8(e, pow2_shift) || !mach_commit_vreg(e, &in->dst, dst))
               return false;
           } else if (!no_fast_pow2_mod) {
-            /* Signed truncating remainder: ((x + bias) & (2^k-1)) - bias.
+            /*
+             * Signed truncating remainder: ((x + bias) & (2^k-1)) - bias.
              * bias = x < 0 ? 2^k-1 : 0, computed in reserved scratch R11.
              */
             if (!mach_mov_preg_preg(e, 11, 0))
@@ -21903,7 +21944,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           const char *env = getenv("NYTRIX_NO_PRECISE_DIV_FLUSH");
           no_precise_sdiv_flush = env && *env && strcmp(env, "0") != 0;
         }
-        /* Constant paths have their own narrower, dead-use-aware flushes. */
+        /*
+         * Constant paths have their own narrower, dead-use-aware flushes.
+         */
         if ((no_precise_sdiv_flush || (!mersenne31 && !has_magic_sdiv)) &&
             !mach_flush_pregs_to_home(e, (1u << 0) | (1u << 1) | (1u << 2) |
                                              (1u << 8) | (1u << 9) |

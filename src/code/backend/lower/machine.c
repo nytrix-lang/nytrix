@@ -235,10 +235,23 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
             !(in->effects & ~(unsigned)NYR_MACH_EFFECT_WRITE_MEMORY)));
       safe &= (copy || writeback) && !in->args && !in->arg_sizes;
     }
+    /*
+     * A single-block loop body with no internal control flow (BR/BR_IF/RET/
+     * TRAP) still has one entry and one latch exit even when it contains a
+     * call. Rotation runs before register allocation, so liveness marks guard
+     * operands live across the call just as it did across the unrotated
+     * backedge. NYTRIX_NO_ROTATE_CALL_LOOP=1 restores the call rejection.
+     */
+    static _Atomic int no_rotate_call_loop = -1;
+    if (no_rotate_call_loop < 0) {
+      const char *env = getenv("NYTRIX_NO_ROTATE_CALL_LOOP");
+      no_rotate_call_loop = env && *env && strcmp(env, "0") != 0;
+    }
     for (size_t pc = body->first_inst; pc < latch; ++pc) {
       nyr_mach_opcode_t op = m->insts[pc].opcode;
       if (op == NYR_MACH_BR || op == NYR_MACH_BR_IF || op == NYR_MACH_RET ||
-          op == NYR_MACH_TRAP || op == NYR_MACH_CALL)
+          op == NYR_MACH_TRAP ||
+          (no_rotate_call_loop && op == NYR_MACH_CALL))
         safe = false;
     }
     if (!safe)

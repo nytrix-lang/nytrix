@@ -4841,15 +4841,40 @@ int64_t rt_mutex_new(void) {
     const char *env = getenv("NYTRIX_NO_MUTEX_PADDING");
     no_padding = env && *env && strcmp(env, "0") != 0;
   }
-  /* Distinct 128-byte allocations isolate the usual 40-byte pthread mutex
-   * objects on 64-byte cache lines, even without cache-line alignment. */
+  /*
+   * Distinct 128-byte allocations isolate the usual 40-byte pthread mutex
+   * objects on 64-byte cache lines, even without cache-line alignment.
+   */
   size_t alloc_size = !no_padding && sizeof(pthread_mutex_t) < 128u
                           ? 128u
                           : sizeof(pthread_mutex_t);
   pthread_mutex_t *m = calloc(1, alloc_size);
   if (!m)
     return 0;
-  if (pthread_mutex_init(m, NULL) != 0) {
+  int rc = -1;
+#if defined(__linux__) && defined(PTHREAD_MUTEX_ADAPTIVE_NP)
+  /*
+   * Short critical sections (such as thread-ring's poll/handoff loop) contend
+   * briefly and pay full futex sleep/wake syscalls under non-adaptive mutexes.
+   * PTHREAD_MUTEX_ADAPTIVE_NP preserves non-recursive POSIX mutex semantics
+   * while spinning briefly in user space before blocking on futex.
+   * NYTRIX_NO_MUTEX_ADAPTIVE=1 restores default pthread_mutex_init(m, NULL).
+   */
+  static _Atomic int no_adaptive = -1;
+  if (no_adaptive < 0) {
+    const char *env = getenv("NYTRIX_NO_MUTEX_ADAPTIVE");
+    no_adaptive = env && *env && strcmp(env, "0") != 0;
+  }
+  if (!no_adaptive) {
+    pthread_mutexattr_t attr;
+    if (pthread_mutexattr_init(&attr) == 0) {
+      if (pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ADAPTIVE_NP) == 0)
+        rc = pthread_mutex_init(m, &attr);
+      pthread_mutexattr_destroy(&attr);
+    }
+  }
+#endif
+  if (rc != 0 && pthread_mutex_init(m, NULL) != 0) {
     free(m);
     return 0;
   }
@@ -4857,6 +4882,8 @@ int64_t rt_mutex_new(void) {
 }
 
 int64_t rt_mutex_lock64(int64_t m) {
+  if (__builtin_expect(!is_int(m) && !NY_NATIVE_IS(m) && m != 0, 1))
+    return pthread_mutex_lock((pthread_mutex_t *)(uintptr_t)m);
   if (is_int(m))
     m = rt_untag_v(m);
   else if (NY_NATIVE_IS(m))
@@ -4867,6 +4894,8 @@ int64_t rt_mutex_lock64(int64_t m) {
 }
 
 int64_t rt_mutex_unlock64(int64_t m) {
+  if (__builtin_expect(!is_int(m) && !NY_NATIVE_IS(m) && m != 0, 1))
+    return pthread_mutex_unlock((pthread_mutex_t *)(uintptr_t)m);
   if (is_int(m))
     m = rt_untag_v(m);
   else if (NY_NATIVE_IS(m))
