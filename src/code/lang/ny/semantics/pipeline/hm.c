@@ -6075,7 +6075,7 @@ static void hm_validate_match_patterns(ny_hm_state_t *hm, stmt_t *s,
     if (used > 0)
       tp_add_diag_ex(
           hm->ctx, s->tok, "hm", "hm-adt-non-exhaustive", "ADT match",
-          owner->name, missing, "match",
+          NULL, NULL, "match",
           "all constructors of an enum must be covered or a default arm used",
           "add the missing constructor arm or a wildcard/default arm",
           "non-exhaustive match for enum '%s' (missing: %s)", owner->name,

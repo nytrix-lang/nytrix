@@ -1609,7 +1609,7 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
   const char shstr[] =
       "\0.text\0.rela.text\0.data\0.rela.data\0.debug_line\0.rela.debug_line"
       "\0.debug_info\0.rela.debug_info\0.debug_abbrev\0.debug_loc\0"
-      ".rela.debug_loc\0.symtab\0.strtab\0.shstrtab\0";
+      ".rela.debug_loc\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
   const uint32_t sh_text = ny_elf_shstr_offset(shstr, sizeof(shstr), ".text");
   const uint32_t sh_rela_text =
       ny_elf_shstr_offset(shstr, sizeof(shstr), ".rela.text");
@@ -1636,6 +1636,8 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
       ny_elf_shstr_offset(shstr, sizeof(shstr), ".strtab");
   const uint32_t sh_shstrtab =
       ny_elf_shstr_offset(shstr, sizeof(shstr), ".shstrtab");
+  const uint32_t sh_note_gnu_stack =
+      ny_elf_shstr_offset(shstr, sizeof(shstr), ".note.GNU-stack");
   /*
    * Function bodies and backend pools are emitted contiguously.  Optional
    * debug sections are inserted after .data and before the symbol tables.
@@ -2314,7 +2316,13 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
       !ny_elf64_write_sh(&file, sh_strtab, 3, 0, strtab_off, strtab_size, 0, 0,
                          1, 0) ||
       !ny_elf64_write_sh(&file, sh_shstrtab, 3, 0, shstrtab_off, shstrtab_size,
-                         0, 0, 1, 0))
+                         0, 0, 1, 0) ||
+      /*
+       * An object without this note makes GNU ld imply an executable stack
+       * and warn on every link.  The empty section is the whole statement:
+       * the emitted code needs no executable stack.
+       */
+      !ny_elf64_write_sh(&file, sh_note_gnu_stack, 1, 0, 0, 0, 0, 0, 1, 0))
     goto done;
 
   file.data[0] = 0x7f;
@@ -2330,7 +2338,7 @@ static bool ny_native_emit_elf64_x64_object_bundle_code(
   nyr_obj_patch_u64(&file, 40, shoff);
   nyr_obj_patch_u16(&file, 52, 64);
   nyr_obj_patch_u16(&file, 58, 64);
-  nyr_obj_patch_u16(&file, 60, (uint16_t)(shstrtab_idx + 1));
+  nyr_obj_patch_u16(&file, 60, (uint16_t)(shstrtab_idx + 2));
   nyr_obj_patch_u16(&file, 62, (uint16_t)shstrtab_idx);
 
   NY_X64_ELF_PROFILE_STAGE("writing object file");
