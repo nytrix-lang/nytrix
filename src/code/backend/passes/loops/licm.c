@@ -454,28 +454,48 @@ static bool licm_load_in_bounds(const nyr_func_t *f, const int *defs,
                                 const nyr_value_fact_t *facts,
                                 const nyr_scev_info_t *scev, size_t at,
                                 const nyr_inst_t *load) {
+  /*
+   * A load of width w in {1, 2, 4, 8} at `base` (offset 0) or `base + off`
+   * into a constant-sized allocation with proven offset in [0, total - w]
+   * cannot fault even on zero-trip loops.
+   * NYTRIX_NO_LICM_INBOUNDS_EXT=1 restores 8-byte add-only matching.
+   */
+  static int no_inbounds_ext = -1;
+  if (no_inbounds_ext < 0) {
+    const char *env = getenv("NYTRIX_NO_LICM_INBOUNDS_EXT");
+    no_inbounds_ext = env && *env && strcmp(env, "0") != 0;
+  }
   if (!f || !defs || !facts || !load || load->op != NYIR_LOAD_I64 ||
-      (load->flags &
-       (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 | NYIR_INST_F_MEM_I32)) ||
       getenv("NYTRIX_NO_LICM_INBOUNDS_LOAD"))
+    return false;
+  int64_t width = (load->flags & NYIR_INST_F_MEM_BYTE)  ? 1
+                  : (load->flags & NYIR_INST_F_MEM_U16) ? 2
+                  : (load->flags & NYIR_INST_F_MEM_I32) ? 4
+                                                        : 8;
+  if (no_inbounds_ext && width != 8)
     return false;
   int addr = licm_strip_copies(f, defs, load->a);
   if (addr < 0 || addr >= f->next_value || defs[addr] < 0 ||
       (size_t)defs[addr] >= f->len)
     return false;
   const nyr_inst_t *add = &f->data[defs[addr]];
-  if (add->op != NYIR_ADD_I64)
+  bool direct_zero = !no_inbounds_ext && add->op != NYIR_ADD_I64;
+  if (add->op != NYIR_ADD_I64 && !direct_zero)
     return false;
-  for (int side = 0; side < 2; ++side) {
-    int base = licm_strip_copies(f, defs, side ? add->b : add->a);
-    int off = side ? add->a : add->b;
+  int side_limit = direct_zero ? 1 : 2;
+  for (int side = 0; side < side_limit; ++side) {
+    int base = direct_zero
+                   ? addr
+                   : licm_strip_copies(f, defs, side ? add->b : add->a);
+    int off = direct_zero ? -1 : (side ? add->a : add->b);
     if (base < 0 || base >= f->next_value || defs[base] < 0 ||
-        (size_t)defs[base] >= f->len || off < 0 || off >= f->next_value)
+        (size_t)defs[base] >= f->len ||
+        (!direct_zero && (off < 0 || off >= f->next_value)))
       continue;
     const nyr_inst_t *alloc = &f->data[defs[base]];
     int64_t total_bytes = 0;
     if (alloc->op == NYIR_ALLOCA) {
-      if (alloc->imm < 8 || alloc->imm > (INT64_C(1) << 31))
+      if (alloc->imm < width || alloc->imm > (INT64_C(1) << 31))
         continue;
       total_bytes = alloc->imm;
     } else if (alloc->op == NYIR_CALL && alloc->symbol) {
@@ -488,9 +508,12 @@ static bool licm_load_in_bounds(const nyr_func_t *f, const int *defs,
           continue;
         total_bytes = count * size;
       } else if (strcmp(alloc->symbol, "malloc") == 0 ||
-                 strcmp(alloc->symbol, "rt_tbuf_new_raw") == 0) {
+                 strcmp(alloc->symbol, "rt_tbuf_new_raw") == 0 ||
+                 (!no_inbounds_ext &&
+                  (strcmp(alloc->symbol, "rt_malloc_i64") == 0 ||
+                   strcmp(alloc->symbol, "rt_malloc_raw_i64") == 0))) {
         if (!licm_const_value(f, defs, alloc->a, &total_bytes) ||
-            total_bytes < 8 || total_bytes > (INT64_C(1) << 31))
+            total_bytes < width || total_bytes > (INT64_C(1) << 31))
           continue;
       } else {
         continue;
@@ -498,8 +521,10 @@ static bool licm_load_in_bounds(const nyr_func_t *f, const int *defs,
     } else {
       continue;
     }
-    if (total_bytes < 8)
+    if (total_bytes < width)
       continue;
+    if (direct_zero)
+      return true;
     nyr_range_t r = facts[off].range;
     nyr_scev_affine_t affine;
     if (scev && nyr_scev_affine_at(f, scev, defs, off, at, &affine)) {
@@ -516,7 +541,7 @@ static bool licm_load_in_bounds(const nyr_func_t *f, const int *defs,
         r.max = ar->max;
       }
     }
-    if (r.has_min && r.has_max && r.min >= 0 && r.max <= total_bytes - 8)
+    if (r.has_min && r.has_max && r.min >= 0 && r.max <= total_bytes - width)
       return true;
   }
   return false;
@@ -1047,6 +1072,11 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
           }
         }
       }
+      /*
+       * Keep the whole-loop call/raw-memory barrier: pure invariants inside a
+       * call-bearing loop measured no faster on gcbench (15.6 vs 15.5 ms) and
+       * slower on one sample, so the conservative barrier stays.
+       */
       if (loop_has_call && loop_has_memory_access &&
           (!loop_calls_only_len || loop_has_memory_write))
         continue;
@@ -1127,6 +1157,7 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                                    &cfg, in_loop, header, latch, preheader,
                                    block, in->op == NYIR_CALL, positive_trip));
             bool stable_managed_read =
+                (!loop_has_call || loop_calls_only_len) &&
                 in->op == NYIR_CALL && in->symbol &&
                 strcmp(in->symbol, "rt_tbuf_len_raw") == 0 && in->a >= 0 &&
                 licm_tbuf_len_header_stable(f, &cfg, in_loop, facts, defs,

@@ -137,6 +137,91 @@ static bool mach_rotate_guard_opcode(const nyr_mach_inst_t *in,
 }
 
 /*
+ * Pull a non-volatile NYR_MACH_STORE immediately after its defining
+ * NYR_MACH_ADD when only pure, non-feeding register ALU/COPY instructions sit
+ * in between (e.g. loop-counter updates before a latch store). Adjacency lets
+ * object64.c fold the address ADD and scaled index directly into SIB or
+ * frame-SIB memory operands without clobbering any intervening update, since
+ * NYR_MACH_STORE defines no virtual register and the crossed instructions have
+ * no memory or trap effects.
+ * NYTRIX_NO_PAIR_ADDR_STORE=1 disables this motion.
+ */
+static bool mach_is_pure_store_cross_op(const nyr_mach_inst_t *in) {
+  if (!in || in->effects || in->args || in->arg_sizes ||
+      in->dst.kind != NYR_MACH_OPERAND_VREG)
+    return false;
+  switch (in->opcode) {
+  case NYR_MACH_COPY:
+  case NYR_MACH_ADD:
+  case NYR_MACH_SUB:
+  case NYR_MACH_MUL:
+  case NYR_MACH_AND:
+  case NYR_MACH_OR:
+  case NYR_MACH_XOR:
+  case NYR_MACH_SHL:
+  case NYR_MACH_SAR:
+  case NYR_MACH_SHR:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_PAIR_ADDR_STORE");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || !m || !m->blocks || !m->insts)
+    return;
+  for (size_t b = 0; b < m->block_len; ++b) {
+    const nyr_mach_block_t *blk = &m->blocks[b];
+    if (blk->inst_count < 3 ||
+        (size_t)blk->first_inst + blk->inst_count > m->inst_len)
+      continue;
+    size_t start = blk->first_inst;
+    size_t end = start + blk->inst_count;
+    for (size_t pc = start + 2; pc < end; ++pc) {
+      const nyr_mach_inst_t *st = &m->insts[pc];
+      if (st->opcode != NYR_MACH_STORE ||
+          st->dst.kind != NYR_MACH_OPERAND_VREG || st->args || st->arg_sizes ||
+          (st->effects & ~(unsigned)NYR_MACH_EFFECT_WRITE_MEMORY))
+        continue;
+      uint32_t addr_v = st->dst.as.reg;
+      for (size_t k = pc; k > start; --k) {
+        const nyr_mach_inst_t *mid = &m->insts[k - 1];
+        if (mid->opcode == NYR_MACH_ADD &&
+            mid->dst.kind == NYR_MACH_OPERAND_VREG &&
+            mid->dst.as.reg == addr_v) {
+          if (k < pc) {
+            nyr_mach_inst_t moved = m->insts[pc];
+            memmove(&m->insts[k + 1], &m->insts[k],
+                    (pc - k) * sizeof(*m->insts));
+            m->insts[k] = moved;
+          }
+          break;
+        }
+        if (!mach_is_pure_store_cross_op(mid))
+          break;
+        uint32_t d = mid->dst.as.reg;
+        if (d == addr_v ||
+            (st->src0.kind == NYR_MACH_OPERAND_VREG && st->src0.as.reg == d) ||
+            (st->src1.kind == NYR_MACH_OPERAND_VREG && st->src1.as.reg == d) ||
+            (st->src2.kind == NYR_MACH_OPERAND_VREG && st->src2.as.reg == d) ||
+            (mid->src0.kind == NYR_MACH_OPERAND_VREG &&
+             mid->src0.as.reg == addr_v) ||
+            (mid->src1.kind == NYR_MACH_OPERAND_VREG &&
+             mid->src1.as.reg == addr_v) ||
+            (mid->src2.kind == NYR_MACH_OPERAND_VREG &&
+             mid->src2.as.reg == addr_v))
+          break;
+      }
+    }
+  }
+}
+
+/*
  * Duplicate a tiny, pure loop guard at a single-block latch. The initial
  * guard remains in place (including for zero trips); subsequent iterations
  * branch directly to the body rather than through an unconditional backedge
@@ -145,6 +230,7 @@ static bool mach_rotate_guard_opcode(const nyr_mach_inst_t *in,
  * multiple definitions. No memory operations or trapping guards are cloned.
  */
 static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
+  mach_pair_addr_add_store(m);
   for (size_t b = 2; b < m->block_len; ++b) {
     nyr_mach_block_t *body = &m->blocks[b];
     if (!body->inst_count)

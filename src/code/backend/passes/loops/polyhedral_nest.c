@@ -627,6 +627,148 @@ static nyr_inst_t affine_address_inst(nyr_op_t op, int dst, int a, int b) {
 }
 
 /*
+ * Split either `base + ((inv + iv) << scale)` or `base + ((x << scale) + disp)`
+ * inside `members` into an invariant `NYIR_INST_F_AFFINE_ADDR_BASE` add plus a
+ * loop-local scaled offset. Both forms preserve the address modulo 2^64 via
+ * wrapping ADD/SUB/SHL associativity and distributivity.
+ */
+static bool affine_address_try_split_for_iv(
+    nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs, const bool *members,
+    size_t pc, int addr_a, int addr_b, int iv, bool allow_prescaled,
+    bool *out_rewritten) {
+  *out_rewritten = false;
+  for (size_t base_side = 0; base_side < 2 && !*out_rewritten; ++base_side) {
+    int base = base_side == 0 ? addr_a : addr_b;
+    int byte_offset = base_side == 0 ? addr_b : addr_a;
+    base = affine_address_root_copy(f, defs, base);
+    byte_offset = affine_address_root_copy(f, defs, byte_offset);
+    if (base < 0 || base >= f->next_value || defs[base] < 0 ||
+        (size_t)defs[base] >= pc || byte_offset < 0 ||
+        byte_offset >= f->next_value || defs[byte_offset] < 0 ||
+        (size_t)defs[byte_offset] >= pc)
+      continue;
+    size_t base_block = cfg->inst_block[(size_t)defs[base]];
+    if (base_block >= cfg->block_count || members[base_block])
+      continue;
+    const nyr_inst_t *scale = &f->data[(size_t)defs[byte_offset]];
+    if (allow_prescaled && scale->op == NYIR_ADD_I64) {
+      for (int disp_side = 0; disp_side < 2; ++disp_side) {
+        int disp = affine_address_root_copy(
+            f, defs, disp_side == 0 ? scale->a : scale->b);
+        int scaled = affine_address_root_copy(
+            f, defs, disp_side == 0 ? scale->b : scale->a);
+        if (disp < 0 || disp >= f->next_value || defs[disp] < 0 ||
+            (size_t)defs[disp] >= pc || scaled < 0 ||
+            scaled >= f->next_value || defs[scaled] < 0 ||
+            (size_t)defs[scaled] >= pc)
+          continue;
+        size_t disp_block = cfg->inst_block[(size_t)defs[disp]];
+        size_t scaled_block = cfg->inst_block[(size_t)defs[scaled]];
+        if (disp_block >= cfg->block_count || members[disp_block] ||
+            scaled_block >= cfg->block_count || !members[scaled_block])
+          continue;
+        const nyr_inst_t *sh = &f->data[(size_t)defs[scaled]];
+        if (sh->op != NYIR_SHL_I64)
+          continue;
+        int sv = affine_address_root_copy(f, defs, sh->b);
+        if (sv < 0 || sv >= f->next_value || defs[sv] < 0 ||
+            (size_t)defs[sv] >= pc ||
+            f->data[(size_t)defs[sv]].op != NYIR_CONST_I64)
+          continue;
+        int64_t sh_imm = f->data[(size_t)defs[sv]].imm;
+        if (sh_imm < 1 || sh_imm > 3 ||
+            (size_t)f->next_value > (size_t)INT_MAX - 2)
+          continue;
+        int row_base = f->next_value++;
+        nyr_inst_t make_row_base =
+            affine_address_inst(NYIR_ADD_I64, row_base, base, disp);
+        make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
+        if (!insert_inst(f, pc, &make_row_base))
+          return false;
+        int split_address = f->next_value++;
+        nyr_inst_t make_address =
+            affine_address_inst(NYIR_ADD_I64, split_address, row_base, scaled);
+        if (!insert_inst(f, pc + 1, &make_address))
+          return false;
+        f->data[pc + 2].a = split_address;
+        *out_rewritten = true;
+        break;
+      }
+      continue;
+    }
+    if (iv < 0 || scale->op != NYIR_SHL_I64)
+      continue;
+    int64_t shift = 0;
+    int shift_value = affine_address_root_copy(f, defs, scale->b);
+    if (shift_value < 0 || shift_value >= f->next_value ||
+        defs[shift_value] < 0 || (size_t)defs[shift_value] >= pc ||
+        f->data[(size_t)defs[shift_value]].op != NYIR_CONST_I64)
+      continue;
+    shift = f->data[(size_t)defs[shift_value]].imm;
+    if (shift < 1 || shift > 3)
+      continue;
+    affine_address_term_t terms[32];
+    size_t term_count = 0;
+    int iv_coefficient = 0;
+    if (!affine_address_collect_terms(f, defs, cfg, members, scale->a, iv, 1,
+                                      terms, &term_count, &iv_coefficient, 0) ||
+        iv_coefficient != 1 || term_count == 0)
+      continue;
+    if (terms[0].sign < 0)
+      continue;
+    size_t required = term_count + 3;
+    if ((size_t)f->next_value > (size_t)INT_MAX - required)
+      continue;
+    int invariant = -1;
+    size_t insert_count = 0;
+    for (size_t t = 0; t < term_count; ++t) {
+      if (invariant < 0) {
+        invariant = terms[t].value;
+        continue;
+      }
+      int dst = f->next_value++;
+      nyr_inst_t combine = affine_address_inst(
+          terms[t].sign > 0 ? NYIR_ADD_I64 : NYIR_SUB_I64, dst, invariant,
+          terms[t].value);
+      if (!insert_inst(f, pc + insert_count, &combine))
+        return false;
+      invariant = dst;
+      ++insert_count;
+    }
+    if (invariant < 0 || (term_count > 1 && insert_count != term_count - 1))
+      continue;
+    int row_bytes = f->next_value++;
+    nyr_inst_t row_scale =
+        affine_address_inst(NYIR_SHL_I64, row_bytes, invariant, shift_value);
+    if (!insert_inst(f, pc + insert_count, &row_scale))
+      return false;
+    ++insert_count;
+    int row_base = f->next_value++;
+    nyr_inst_t make_row_base =
+        affine_address_inst(NYIR_ADD_I64, row_base, base, row_bytes);
+    make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
+    if (!insert_inst(f, pc + insert_count, &make_row_base))
+      return false;
+    ++insert_count;
+    int iv_bytes = f->next_value++;
+    nyr_inst_t scale_iv =
+        affine_address_inst(NYIR_SHL_I64, iv_bytes, iv, shift_value);
+    if (!insert_inst(f, pc + insert_count, &scale_iv))
+      return false;
+    ++insert_count;
+    int split_address = f->next_value++;
+    nyr_inst_t make_address =
+        affine_address_inst(NYIR_ADD_I64, split_address, row_base, iv_bytes);
+    if (!insert_inst(f, pc + insert_count, &make_address))
+      return false;
+    ++insert_count;
+    f->data[pc + insert_count].a = split_address;
+    *out_rewritten = true;
+  }
+  return true;
+}
+
+/*
  * Split `(base + ((row + iv + displacement) << scale))` into an invariant
  * row base and a scaled induction offset.  LICM then hoists the row base out
  * of the inner loop, allowing native addressing modes to use the column IV
@@ -658,6 +800,22 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         cfg, loop->latch_block, loop->header_block,
         &loop_members[li * cfg->block_count], cfg->block_count);
   }
+  /*
+   * Multi-exit natural loops (such as insertion sort's `j >= 0 && a[j] > key`)
+   * are omitted by single-exit SCEV, leaving `a + ((j + 1) << 3)` unsplit.
+   * NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT=1 restricts splitting to SCEV loops.
+   */
+  static int no_multi_exit_split = -1;
+  if (no_multi_exit_split < 0) {
+    const char *env = getenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
+    no_multi_exit_split = env && *env && strcmp(env, "0") != 0;
+  }
+  bool *members = calloc(cfg->block_count, sizeof(*members));
+  if (!members) {
+    free(loop_members);
+    free(loop_valid);
+    return false;
+  }
   size_t original_len = f->len;
   for (size_t pc = original_len; pc-- > 0;) {
     nyr_inst_t *mem = &f->data[pc];
@@ -674,116 +832,55 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
     const nyr_inst_t *address = &f->data[(size_t)defs[address_value]];
     if (address->op != NYIR_ADD_I64)
       continue;
-    for (size_t li = 0; li < info->count; ++li) {
+    int addr_a = address->a;
+    int addr_b = address->b;
+    bool rewritten = false;
+    for (size_t li = 0; li < info->count && !rewritten; ++li) {
       const nyr_scev_loop_t *loop = &info->loops[li];
       if (!loop_valid[li])
         continue;
-      const bool *members = &loop_members[li * cfg->block_count];
-      if (!members[use_block])
+      if (!loop_members[li * cfg->block_count + use_block])
         continue;
-      bool rewritten = false;
-      for (size_t base_side = 0; base_side < 2 && !rewritten; ++base_side) {
-        int base = base_side == 0 ? address->a : address->b;
-        int byte_offset = base_side == 0 ? address->b : address->a;
-        base = affine_address_root_copy(f, defs, base);
-        byte_offset = affine_address_root_copy(f, defs, byte_offset);
-        if (base < 0 || base >= f->next_value || defs[base] < 0 ||
-            byte_offset < 0 || byte_offset >= f->next_value ||
-            defs[byte_offset] < 0)
-          continue;
-        size_t base_block = cfg->inst_block[(size_t)defs[base]];
-        if (base_block >= cfg->block_count || members[base_block])
-          continue;
-        const nyr_inst_t *scale = &f->data[(size_t)defs[byte_offset]];
-        if (scale->op != NYIR_SHL_I64)
-          continue;
-        int64_t shift = 0;
-        int shift_value = affine_address_root_copy(f, defs, scale->b);
-        if (shift_value < 0 || shift_value >= f->next_value ||
-            defs[shift_value] < 0 ||
-            f->data[(size_t)defs[shift_value]].op != NYIR_CONST_I64)
-          continue;
-        shift = f->data[(size_t)defs[shift_value]].imm;
-        if (shift < 1 || shift > 3)
-          continue;
-        affine_address_term_t terms[32];
-        size_t term_count = 0;
-        int iv_coefficient = 0;
-        if (!affine_address_collect_terms(f, defs, cfg, members, scale->a,
-                                          loop->iv, 1, terms, &term_count,
-                                          &iv_coefficient, 0) ||
-            iv_coefficient != 1 || term_count == 0)
-          continue;
-        if (terms[0].sign < 0)
-          continue;
-        size_t required = term_count + 3;
-        if ((size_t)f->next_value > (size_t)INT_MAX - required)
-          continue;
-        int invariant = -1;
-        size_t insert_count = 0;
-        for (size_t t = 0; t < term_count; ++t) {
-          if (invariant < 0) {
-            invariant = terms[t].value;
-            continue;
-          }
-          int dst = f->next_value++;
-          nyr_inst_t combine = affine_address_inst(
-              terms[t].sign > 0 ? NYIR_ADD_I64 : NYIR_SUB_I64, dst, invariant,
-              terms[t].value);
-          if (!insert_inst(f, pc + insert_count, &combine)) {
-            free(loop_members);
-            free(loop_valid);
-            return false;
-          }
-          invariant = dst;
-          ++insert_count;
-        }
-        if (invariant < 0 || (term_count > 1 && insert_count != term_count - 1))
-          continue;
-        int row_bytes = f->next_value++;
-        nyr_inst_t row_scale = affine_address_inst(NYIR_SHL_I64, row_bytes,
-                                                   invariant, shift_value);
-        if (!insert_inst(f, pc + insert_count, &row_scale)) {
-          free(loop_members);
-          free(loop_valid);
-          return false;
-        }
-        ++insert_count;
-        int row_base = f->next_value++;
-        nyr_inst_t make_row_base =
-            affine_address_inst(NYIR_ADD_I64, row_base, base, row_bytes);
-        make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
-        if (!insert_inst(f, pc + insert_count, &make_row_base)) {
-          free(loop_members);
-          free(loop_valid);
-          return false;
-        }
-        ++insert_count;
-        int iv_bytes = f->next_value++;
-        nyr_inst_t scale_iv =
-            affine_address_inst(NYIR_SHL_I64, iv_bytes, loop->iv, shift_value);
-        if (!insert_inst(f, pc + insert_count, &scale_iv)) {
-          free(loop_members);
-          free(loop_valid);
-          return false;
-        }
-        ++insert_count;
-        int split_address = f->next_value++;
-        nyr_inst_t make_address = affine_address_inst(
-            NYIR_ADD_I64, split_address, row_base, iv_bytes);
-        if (!insert_inst(f, pc + insert_count, &make_address)) {
-          free(loop_members);
-          free(loop_valid);
-          return false;
-        }
-        ++insert_count;
-        f->data[pc + insert_count].a = split_address;
-        rewritten = true;
+      if (!affine_address_try_split_for_iv(f, cfg, defs,
+                                           &loop_members[li * cfg->block_count],
+                                           pc, addr_a, addr_b, loop->iv,
+                                           !no_multi_exit_split, &rewritten)) {
+        free(members);
+        free(loop_members);
+        free(loop_valid);
+        return false;
       }
-      if (rewritten)
-        break;
+    }
+    if (!rewritten && !no_multi_exit_split) {
+      for (size_t latch = cfg->block_count; latch-- > 0 && !rewritten;) {
+        for (size_t e = cfg->succ_offsets[latch];
+             e < cfg->succ_offsets[latch + 1] && !rewritten; ++e) {
+          size_t header = cfg->succ_blocks[e];
+          if (!nyr_cfg_is_backedge(cfg, latch, header) ||
+              cfg->block_start[header] >= pc ||
+              !nyr_cfg_natural_loop_blocks(cfg, latch, header, members,
+                                           cfg->block_count) ||
+              !members[use_block])
+            continue;
+          for (size_t hi = cfg->block_start[header];
+               hi < cfg->block_end[header] && hi < pc && !rewritten; ++hi) {
+            if (f->data[hi].op != NYIR_PHI || f->data[hi].dst < 0)
+              continue;
+            if (!affine_address_try_split_for_iv(f, cfg, defs, members, pc,
+                                                 addr_a, addr_b,
+                                                 f->data[hi].dst, true,
+                                                 &rewritten)) {
+              free(members);
+              free(loop_members);
+              free(loop_valid);
+              return false;
+            }
+          }
+        }
+      }
     }
   }
+  free(members);
   free(loop_members);
   free(loop_valid);
   return true;
