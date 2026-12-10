@@ -21693,6 +21693,51 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           }
           uint32_t mask = ((uint32_t)1 << pow2_shift) - 1;
           /*
+           * When `in->dividend_u31` proves the dividend is in [0, 2^31),
+           * signed truncation toward zero coincides with unsigned shift/mask:
+           * `x / 2^k == x >> k` and `x % 2^k == x & (2^k - 1)`. This avoids
+           * the 5-6 instruction sign-bias sequence and skips flushing R11.
+           * NYTRIX_NO_FAST_U31_POW2_DIV=1 restores the signed bias path.
+           */
+          static _Atomic int no_fast_u31_pow2_div = -1;
+          if (no_fast_u31_pow2_div < 0) {
+            const char *env = getenv("NYTRIX_NO_FAST_U31_POW2_DIV");
+            no_fast_u31_pow2_div = env && *env && strcmp(env, "0") != 0;
+          }
+          if (!no_fast_u31_pow2_div && in->dividend_u31) {
+            int dp = in->dst.kind == NYR_MACH_OPERAND_VREG
+                         ? mach_vreg_def_preg(e, in->dst.as.reg)
+                         : -1;
+            if (dp > 0) {
+              bool ok = mach_load_src_preg(e, &in->src0, (unsigned)dp);
+              if (ok && in->opcode == NYR_MACH_DIV)
+                ok = mach_shift_preg_imm(e, NYR_MACH_SAR, dp, pow2_shift);
+              else if (ok && (mask == 0xffu || mask == 0xffffu))
+                ok = mach_movzx_preg_preg(e, dp, dp, mask == 0xffu ? 8 : 16);
+              else if (ok)
+                ok = mach_alu_preg_imm(e, NYR_MACH_AND, dp, (int64_t)mask);
+              if (!ok || !mach_commit_preg(e, &in->dst, dst, (unsigned)dp,
+                                           false))
+                return false;
+              break;
+            }
+            if (!mach_load_op_rax(e, &in->src0))
+              return false;
+            if (in->opcode == NYR_MACH_DIV) {
+              if (!mach_shift_preg_imm(e, NYR_MACH_SAR, 0, pow2_shift))
+                return false;
+            } else if (mask == 0xffu || mask == 0xffffu) {
+              if (!mach_movzx_preg_preg(e, 0, 0, mask == 0xffu ? 8 : 16))
+                return false;
+            } else if (!mach_alu_preg_imm(e, NYR_MACH_AND, 0, (int64_t)mask)) {
+              return false;
+            }
+            mach_rax_invalidate(e);
+            if (!mach_commit_vreg(e, &in->dst, dst))
+              return false;
+            break;
+          }
+          /*
            * For signed truncation, add (2^shift - 1) to every negative
            * dividend before arithmetic shift. This also gives the right
            * quotient for exact negative multiples; the addition cannot

@@ -841,12 +841,28 @@ static int slp_alloc_root(const nyr_func_t *f, const int *defs, int v,
   const nyr_inst_t *in = &f->data[(size_t)di];
   if (in->op == NYIR_ALLOCA || in->op == NYIR_ADDR_LOCAL)
     return di;
+  /*
+   * By the time nyr_slp_vectorize runs, i64buf_new/f64buf_new/malloc calls
+   * have already been inlined to rt_tbuf_new_typed_raw/rt_tbuf_new_raw/
+   * rt_malloc_raw_i64. Each call site returns a distinct fresh buffer, so
+   * distinct definition indices cannot alias.
+   * NYTRIX_NO_SLP_TBUF_ROOT=1 restores the legacy symbol list.
+   */
+  static int no_tbuf_root = -1;
+  if (no_tbuf_root < 0) {
+    const char *env = getenv("NYTRIX_NO_SLP_TBUF_ROOT");
+    no_tbuf_root = env && *env && strcmp(env, "0") != 0;
+  }
   if (in->op == NYIR_CALL && in->symbol &&
       (strcmp(in->symbol, "malloc") == 0 || strcmp(in->symbol, "calloc") == 0 ||
        strcmp(in->symbol, "rt_malloc_i64") == 0 ||
        strcmp(in->symbol, "rt_calloc_i64") == 0 ||
        strcmp(in->symbol, "f64buf_new") == 0 ||
-       strcmp(in->symbol, "i64buf_new") == 0))
+       strcmp(in->symbol, "i64buf_new") == 0 ||
+       (!no_tbuf_root &&
+        (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
+         strcmp(in->symbol, "rt_tbuf_new_raw") == 0 ||
+         strcmp(in->symbol, "rt_malloc_raw_i64") == 0))))
     return di;
   if (in->op == NYIR_COPY || in->op == NYIR_SUB_I64)
     return slp_alloc_root(f, defs, in->a, active_phi, depth + 1);

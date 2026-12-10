@@ -26,10 +26,27 @@ static bool rle_is_fresh_alloc(const nyr_inst_t *in) {
   if (in->op == NYIR_CALL && in->symbol &&
       (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
        strcmp(in->symbol, "rt_tbuf_new_raw") == 0 ||
+       strcmp(in->symbol, "rt_malloc_i64") == 0 ||
+       strcmp(in->symbol, "rt_malloc_raw_i64") == 0 ||
        strcmp(in->symbol, "malloc") == 0 ||
        strcmp(in->symbol, "calloc") == 0))
     return true;
   return false;
+}
+
+/*
+ * Single-predecessor blocks inherit dominating memory facts. On a non-volatile
+ * store, keep facts proven disjoint by rle_addrs_disjoint and record the
+ * stored value when rle_store_value_fits proves its width matches.
+ * NYTRIX_NO_RLE_EDGE_STORE_FWD=1 restores the full kill on NYIR_STORE_I64.
+ */
+static bool rle_edge_store_fwd_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_RLE_EDGE_STORE_FWD");
+    disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  return disabled != 0;
 }
 
 static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
@@ -268,6 +285,33 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
     }
     for (size_t pc = cfg.block_start[block]; pc < cfg.block_end[block]; ++pc) {
       nyr_inst_t *in = &f->data[pc];
+      if (!rle_edge_store_fwd_disabled() && in->op == NYIR_STORE_I64 &&
+          !(in->effects & NYIR_EFFECT_VOLATILE)) {
+        unsigned sflags = in->flags & (NYIR_INST_F_MEM_BYTE |
+                                       NYIR_INST_F_MEM_U16 |
+                                       NYIR_INST_F_MEM_I32);
+        size_t w = 0;
+        if (definition && in->a >= 0) {
+          for (size_t i = 0; i < state.len; ++i) {
+            if (rle_addrs_disjoint(f, definition, in->a, sflags,
+                                   state.facts[i].address,
+                                   state.facts[i].flags))
+              state.facts[w++] = state.facts[i];
+          }
+        }
+        state.len = w;
+        if (definition && in->a >= 0 && in->c >= 0 &&
+            rle_store_value_fits(f, definition, in->c, sflags)) {
+          if (state.len == NY_RLE_EDGE_CACHE) {
+            memmove(state.facts, state.facts + 1,
+                    (NY_RLE_EDGE_CACHE - 1) * sizeof(state.facts[0]));
+            --state.len;
+          }
+          state.facts[state.len++] =
+              (ny_rle_edge_fact_t){in->a, in->c, sflags, in->scalar_class};
+        }
+        continue;
+      }
       if (in->op == NYIR_STORE_I64 || in->op == NYIR_STORE_LOCAL ||
           in->op == NYIR_COPY_STRUCT || in->op == NYIR_CALL ||
           in->op == NYIR_INLINE_ASM ||
@@ -287,7 +331,12 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
       bool matched = false;
       for (size_t i = 0; i < state.len; ++i) {
         const ny_rle_edge_fact_t *fact = &state.facts[i];
-        if (fact->flags != flags || fact->scalar_class != in->scalar_class)
+        bool class_ok = fact->scalar_class == in->scalar_class ||
+                        (!rle_edge_store_fwd_disabled() &&
+                         in->scalar_class == NYIR_SCALAR_I64_RAW &&
+                         fact->scalar_class != NYIR_SCALAR_F64 &&
+                         fact->scalar_class != NYIR_SCALAR_F32);
+        if (fact->flags != flags || !class_ok)
           continue;
         if (fact->address != in->a &&
             (!definition ||

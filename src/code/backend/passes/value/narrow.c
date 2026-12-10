@@ -35,6 +35,29 @@ static bool is_u32_mask_value(const int64_t *constants,
          is_constant[value] && constants[value] == (int64_t)UINT32_MAX;
 }
 
+/*
+ * Any constant mask in [0, UINT32_MAX] zeroes bits 32..63, and any 1/2/4-byte
+ * integer store ignores bits 32..63 of its stored value. Both therefore
+ * establish a modulo-2^32 demand boundary for feeding modular ALU chains.
+ * NYTRIX_NO_NARROW_SUB32_DEMAND=1 restricts seeding to exact UINT32_MAX masks.
+ */
+static bool is_sub_u32_mask_value(const int64_t *constants,
+                                  const unsigned char *is_constant, int value,
+                                  int next_value) {
+  return constants && is_constant && value >= 0 && value < next_value &&
+         is_constant[value] && constants[value] >= 0 &&
+         constants[value] <= (int64_t)UINT32_MAX;
+}
+
+static bool narrow_sub32_demand_disabled(void) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_NARROW_SUB32_DEMAND");
+    disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  }
+  return disabled != 0;
+}
+
 static void count_uses(const nyr_inst_t *in, size_t num_values, size_t *uses) {
   const int scalar[] = {in->a, in->b, in->c, in->d, in->e, in->f};
   for (size_t i = 0; i < sizeof(scalar) / sizeof(scalar[0]); ++i)
@@ -633,18 +656,34 @@ bool nyr_narrow(nyr_func_t *f) {
    * disappear if nothing observes its high bits; a boundary mask must remain
    * explicit for backends that emit the full-width arithmetic.
    */
+  bool sub32_disabled = narrow_sub32_demand_disabled();
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *in = &f->data[i];
     if (in->op == NYIR_ROR32_I64 && in->a >= 0 && in->a < f->next_value) {
       low_needed[in->a] = 1;
       low_uses[in->a]++;
     }
+    if (!sub32_disabled && in->op == NYIR_STORE_I64 &&
+        (in->flags &
+         (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 | NYIR_INST_F_MEM_I32)) &&
+        in->scalar_class != NYIR_SCALAR_F32 &&
+        in->scalar_class != NYIR_SCALAR_F64 && in->c >= 0 &&
+        in->c < f->next_value) {
+      low_needed[in->c] = 1;
+      low_uses[in->c]++;
+    }
     if (in->op != NYIR_AND_I64)
       continue;
     bool mask_a =
-        is_u32_mask_value(constants, is_constant, in->a, f->next_value);
+        sub32_disabled
+            ? is_u32_mask_value(constants, is_constant, in->a, f->next_value)
+            : is_sub_u32_mask_value(constants, is_constant, in->a,
+                                    f->next_value);
     bool mask_b =
-        is_u32_mask_value(constants, is_constant, in->b, f->next_value);
+        sub32_disabled
+            ? is_u32_mask_value(constants, is_constant, in->b, f->next_value)
+            : is_sub_u32_mask_value(constants, is_constant, in->b,
+                                    f->next_value);
     if (mask_a == mask_b)
       continue;
     int data = mask_a ? in->b : in->a;
@@ -672,6 +711,16 @@ bool nyr_narrow(nyr_func_t *f) {
           nir_make_copy(in, mask_a ? in->b : in->a);
         continue;
       }
+      /*
+       * A narrower mask is not a no-op modulo 2^32, so keep it explicit and
+       * do not seed its operands twice: the boundary pass already counted the
+       * data input.
+       */
+      if (!sub32_disabled &&
+          is_sub_u32_mask_value(constants, is_constant, in->a, f->next_value) !=
+              is_sub_u32_mask_value(constants, is_constant, in->b,
+                                    f->next_value))
+        continue;
     }
     in->flags |= NYIR_INST_F_NARROW32;
     if (in->a >= 0 && in->a < f->next_value) {
