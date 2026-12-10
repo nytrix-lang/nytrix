@@ -276,7 +276,7 @@ fn mod_nth_roots_prime(any m, any exp, any p) list {
    def mm = mod(m, pp)
    if g == Z(1) {
       def inv_e = inverse_mod(e, pm1)
-      if inv_e == nil { return [] }
+      if inv_e == nil || inv_e == Z(0) { return [] }
       return [power_mod(mm, inv_e, pp)]
    }
    if g != e { return [] }
@@ -285,7 +285,7 @@ fn mod_nth_roots_prime(any m, any exp, any p) list {
    if t % e == Z(0) { return [] }
    if power_mod(mm, t, pp) != Z(1) { return [] }
    def inv_e2 = inverse_mod(e, t)
-   if inv_e2 == nil { return [] }
+   if inv_e2 == nil || (t > Z(1) && inv_e2 == Z(0)) { return [] }
    def r0 = power_mod(mm, inv_e2, pp)
    mut w = nil
    mut base = Z(2)
@@ -464,7 +464,11 @@ fn is_prime(any n) bool {
 
 fn is_prime_power(any n) bool {
    "Check if n is a prime power."
-   is_prime_power(Z(n))
+   def nn = Z(n)
+   if nn < Z(2) { return false }
+   if is_prime(nn) { return true }
+   def facs = factor(nn)
+   facs.len == 1 && is_prime(facs.get(0).get(0))
 }
 
 fn next_prime(any n) bigint {
@@ -801,7 +805,7 @@ fn carmichael_lambda(any n) bigint {
       def p = ent.get(0)
       def e = ent.get(1)
       mut term = Z(1)
-      if p == Z(2) && e >= 3 { term = Z(1) << Z(e - 2) } else {
+      if p == Z(2) && e >= 3 { term = bigint_lshift(Z(1), e - 2) } else {
          mut pk_1 = Z(1)
          mut j = 1
          while j < e {
@@ -851,21 +855,28 @@ fn crt(list rems, list mods) any {
    "Chinese Remainder Theorem. Supports compatible non-coprime moduli."
    if rems.len != mods.len { return nil }
    if rems.len == 0 { return Z(0) }
-   mut x, m = mod(rems.get(0), mods.get(0)), Z(mods.get(0))
+   def m_init = Z(mods.get(0))
+   if m_init <= Z(0) { return nil }
+   mut x = mod(rems.get(0), m_init)
+   mut m = m_init
    mut i = 1
    while i < rems.len {
-      def mi, ri = Z(mods.get(i)), mod(rems.get(i), mi)
+      def mi = Z(mods.get(i))
+      if mi <= Z(0) { return nil }
+      def ri = mod(rems.get(i), mi)
       def g = gcd(m, mi)
       def delta = ri - mod(x, mi)
       if mod(delta, g) != Z(0) { return nil }
       def m0 = m / g
       def m1 = mi / g
-      def inv = inverse_mod(m0, m1)
-      if bigint_eq(inv, Z(0)) { return nil }
-      def t = mod((delta / g) * inv, m1)
-      def next_m = m * m1
-      x = mod(x + m * t, next_m)
-      m = next_m
+      if m1 > Z(1) {
+         def inv = inverse_mod(m0, m1)
+         if bigint_eq(inv, Z(0)) { return nil }
+         def t = mod((delta / g) * inv, m1)
+         def next_m = m * m1
+         x = mod(x + m * t, next_m)
+         m = next_m
+      }
       i += 1
    }
    x
@@ -880,8 +891,8 @@ fn random_prime(any bits) bigint {
    "Random prime with given bit length."
    def b = int(bits)
    if b <= 1 { return Z(2) }
-   def lo = Z(1) << Z(b - 1)
-   def hi = (Z(1) << Z(b)) - Z(1)
+   def lo = bigint_lshift(Z(1), b - 1)
+   def hi = bigint_sub(bigint_lshift(Z(1), b), Z(1))
    mut x = randint(lo, hi)
    if x % Z(2) == Z(0) { x = x + Z(1) }
    while !is_prime(x) {
@@ -1587,14 +1598,16 @@ fn bezout_coefficients(int a, int b) list {
 
 fn solve_linear_congruence(int a, int b, int m) list {
    "Solve a*x = b(mod m). Returns list of solutions mod m, or [] if none."
+   if m <= 0 { return [] }
    def res = extended_gcd(a, m)
-   def g = res[0]
-   if b % g != 0 { return [] }
-   def x0 = (res[1] * (b / g)) % m
+   def int g = int(res[0])
+   if g <= 0 || b % g != 0 { return [] }
+   def int step = m / g
+   def x0 = ((int(res[1]) * (b / g)) % step + step) % step
    mut sols = []
    mut i = 0
    while i < g {
-      sols = sols.append((x0 + i * (m / g)) % m)
+      sols = sols.append(x0 + i * step)
       i += 1
    }
    sols
@@ -1602,6 +1615,7 @@ fn solve_linear_congruence(int a, int b, int m) list {
 
 fn crt2(int a1, int m1, int a2, int m2) int {
    "CRT for two congruences x = a1 mod m1, x = a2 mod m2. Returns x mod lcm(m1,m2), or 0 if inconsistent."
+   if m1 <= 0 || m2 <= 0 { return 0 }
    def res = extended_gcd(m1, m2)
    def int g = int(res[0])
    def int p = int(res[1])
@@ -1613,24 +1627,32 @@ fn crt2(int a1, int m1, int a2, int m2) int {
 fn garner(list rems, list mods) any {
    "Garner's algorithm for CRT reconstruction(plain int). Returns unique solution mod product(mods)."
    def n = rems.len
+   if n != mods.len { return nil }
    if n == 0 { return 0 }
    mut coeffs = []
    mut i = 0
    while i < n {
-      coeffs = coeffs.append(rems[i])
+      def int mi = int(mods[i])
+      if mi <= 0 { return nil }
+      mut r = int(rems[i]) % mi
+      if r < 0 { r = r + mi }
+      coeffs = coeffs.append(r)
       i += 1
    }
    i = 1
    while i < n {
       mut j = 0
       while j < i {
-         def mi, mj = mods[i], mods[j]
+         def int mi = int(mods[i])
+         def int mj = int(mods[j])
          def inv = inverse_mod(mj, mi)
-         def ci = coeffs[i]
-         def cj = coeffs[j]
+         if mi > 1 && bigint_eq(inv, Z(0)) { return nil }
+         def int inv_i = bigint_to_int(inv)
+         def int ci = int(coeffs[i])
+         def int cj = int(coeffs[j])
          mut new_ci = (ci - cj) % mi
          if new_ci < 0 { new_ci = new_ci + mi }
-         new_ci = (new_ci * inv) % mi
+         new_ci = (new_ci * inv_i) % mi
          coeffs[i] = new_ci
          j += 1
       }
@@ -1640,8 +1662,9 @@ fn garner(list rems, list mods) any {
    mut M = 1
    i = 0
    while i < n {
-      result = result + coeffs[i] * M
-      M = M * mods[i]
+      def int ci = int(coeffs[i])
+      result = result + ci * M
+      M = M * int(mods[i])
       i += 1
    }
    result
@@ -1654,12 +1677,13 @@ fn int_to_bytes(any n) list<int> {
 
 fn bytes_to_int(list bytes) bigint {
    "Convert big-endian byte list to integer."
-   bytes.long
+   bytes_to_long(bytes)
 }
 
 fn int_to_hex(int n) str {
    "Convert integer to lowercase hex string with '0x' prefix."
    if n == 0 { return "0x0" }
+   if n < 0 { return "-0x" + bigint_to_hex(bigint_neg(Z(n))) }
    def hex_chars = "0123456789abcdef"
    mut nib = 0
    mut tmp = n
@@ -1683,6 +1707,7 @@ fn bigint_to_hex(any n) str {
    "Convert a non-negative BigInt to lowercase hex without a prefix."
    mut v = Z(n)
    if v == Z(0) { return "0" }
+   if v < Z(0) { return "-" + bigint_to_hex(bigint_neg(v)) }
    def hex_chars = "0123456789abcdef"
    mut nib = 0
    mut tmp = v
@@ -1712,7 +1737,8 @@ fn hex_to_int(str s) int {
    mut result = 0
    mut i = start
    while i < n {
-      def c, v = load8(s, i), (c >= 97) ? (c - 87) : ((c >= 65) ? (c - 55) : (c - 48))
+      def c = load8(s, i)
+      def v = (c >= 97) ? (c - 87) : ((c >= 65) ? (c - 55) : (c - 48))
       result = (result << 4) | v
       i += 1
    }

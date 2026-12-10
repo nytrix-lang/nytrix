@@ -341,11 +341,13 @@ fn _tw_apply(dict out, str token) dict {
    elif str.startswith(token, "p-") { out["pad"] = _tw_scale(str.str_slice(token, 2, token.len)) }
    elif str.startswith(token, "px-") {
       def v = _tw_scale(str.str_slice(token, 3, token.len))
-      out["pad"] = [0.0, v, 0.0, v]
+      def cur = _pad(out)
+      out["pad"] = [cur.get(0, 0.0), v, cur.get(2, 0.0), v]
    }
    elif str.startswith(token, "py-") {
       def v = _tw_scale(str.str_slice(token, 3, token.len))
-      out["pad"] = [v, 0.0, v, 0.0]
+      def cur = _pad(out)
+      out["pad"] = [v, cur.get(1, 0.0), v, cur.get(3, 0.0)]
    }
    elif str.startswith(token, "w-") { out["w"] = _tw_size(str.str_slice(token, 2, token.len)) }
    elif str.startswith(token, "h-") { out["h"] = _tw_size(str.str_slice(token, 2, token.len)) }
@@ -625,7 +627,10 @@ fn _grid_occupy(dict slots, dict entry, int columns) int {
          if _grid_slot_fits(slots, candidate, cs, rs, columns) { slot = candidate break }
          c += 1
       }
-      if slot < 0 { slot = (row + 1) * columns }
+      if slot < 0 {
+         slot = (row + 1) * columns
+         while !_grid_slot_fits(slots, slot, cs, rs, columns) { slot += 1 }
+      }
    }
    def int placed_row = slot / columns
    child["_grid_col"] = slot % columns
@@ -1475,8 +1480,8 @@ fn _fast_kind(any v) list {
       def s = str.strip(to_str(v))
       if s.len == 0 || s == "fit" { return [3, 0.0] }
       if s == "grow" { return [1, 1.0] }
-      if str.str_slice(s, s.len - 1, s.len) == "%" { return [2, float(str.atoi(str.str_slice(s, 0, s.len - 1))) / 100.0] }
-      return [0, float(str.atoi(s))]
+      if str.str_slice(s, s.len - 1, s.len) == "%" { return [2, float(str.atof(str.str_slice(s, 0, s.len - 1))) / 100.0] }
+      return [0, float(str.atof(s))]
    }
    if v == nil { return [3, 0.0] }
    [0, float(v)]
@@ -1548,8 +1553,8 @@ fn fast_node(dict props, list children=[]) int {
 }
 
 fn _fa_measure() any {
-   mut int i = _fa_n - 1
-   while i >= 0 {
+   mut int i = 0
+   while i < _fa_n {
       def any p = ptr_add(_fa_mem, i * 208)
       def int nk = load64_i(p, 144)
       def int dir = load64_i(p, 0)
@@ -1570,18 +1575,25 @@ fn _fa_measure() any {
       def int fh = load64_i(p, 24) == 0 ? load64_i(p, 32) : ch + ph
       store64_i(p, max(load64_i(p, 40), min(load64_i(p, 48), fw)), 152)
       store64_i(p, max(load64_i(p, 56), min(load64_i(p, 64), fh)), 160)
-      i -= 1
+      i += 1
    }
    0
 }
 
 fn _fa_resolve(int root, f64 width, f64 height) any {
+   if root < 0 || root >= _fa_n { return 0 }
    def any rp = ptr_add(_fa_mem, root * 208)
    def int rw = int(width * 1024.0)
    def int rh = int(height * 1024.0)
+   def int rwk = load64_i(rp, 8)
+   def int rhk = load64_i(rp, 24)
+   def int base_rw = rwk == 0 ? load64_i(rp, 16) : (rwk == 2 ? rw * load64_i(rp, 16) / 1024 : (rwk == 3 ? load64_i(rp, 152) : rw))
+   def int base_rh = rhk == 0 ? load64_i(rp, 32) : (rhk == 2 ? rh * load64_i(rp, 32) / 1024 : (rhk == 3 ? load64_i(rp, 160) : rh))
    _fa_gen += 1
-   store64_i(rp, max(load64_i(rp, 40), min(load64_i(rp, 48), rw)), 168)
-   store64_i(rp, max(load64_i(rp, 56), min(load64_i(rp, 64), rh)), 176)
+   store64_i(rp, max(load64_i(rp, 40), min(load64_i(rp, 48), base_rw)), 168)
+   store64_i(rp, max(load64_i(rp, 56), min(load64_i(rp, 64), base_rh)), 176)
+   store64_i(rp, 0, 184)
+   store64_i(rp, 0, 192)
    store64_i(rp, _fa_gen, 200)
    mut int i = _fa_n - 1
    while i >= 0 {
@@ -1606,26 +1618,30 @@ fn _fa_resolve(int root, f64 width, f64 height) any {
             def int cwk = load64_i(cp, 8)
             def int chk = load64_i(cp, 24)
             if row {
-               mut int cw = load64_i(cp, 152)
-               if cwk == 0 { cw = load64_i(cp, 16) }
-               elif cwk == 2 { cw = iw * load64_i(cp, 16) / 1024 }
-               elif cwk == 1 { cw = 0 }
-               used_w += max(load64_i(cp, 40), min(load64_i(cp, 48), cw))
-               if cwk == 1 { gw += 1 }
+               if cwk == 1 {
+                  gw += max(1, load64_i(cp, 16))
+               } else {
+                  mut int cw = load64_i(cp, 152)
+                  if cwk == 0 { cw = load64_i(cp, 16) }
+                  elif cwk == 2 { cw = iw * load64_i(cp, 16) / 1024 }
+                  used_w += max(load64_i(cp, 40), min(load64_i(cp, 48), cw))
+               }
             } else {
-               mut int chh = load64_i(cp, 160)
-               if chk == 0 { chh = load64_i(cp, 32) }
-               elif chk == 2 { chh = ih * load64_i(cp, 32) / 1024 }
-               elif chk == 1 { chh = 0 }
-               used_h += max(load64_i(cp, 56), min(load64_i(cp, 64), chh))
-               if chk == 1 { gh += 1 }
+               if chk == 1 {
+                  gh += max(1, load64_i(cp, 32))
+               } else {
+                  mut int chh = load64_i(cp, 160)
+                  if chk == 0 { chh = load64_i(cp, 32) }
+                  elif chk == 2 { chh = ih * load64_i(cp, 32) / 1024 }
+                  used_h += max(load64_i(cp, 56), min(load64_i(cp, 64), chh))
+               }
             }
             c = load64_i(cp, 136)
          }
          used_w += gap * max(0, nk - 1)
          used_h += gap * max(0, nk - 1)
-         def int sw = gw > 0 ? max(0, iw - used_w) / gw : 0
-         def int sh = gh > 0 ? max(0, ih - used_h) / gh : 0
+         def int free_w = max(0, iw - used_w)
+         def int free_h = max(0, ih - used_h)
          c = load64_i(p, 128)
          while c >= 0 {
             def any cp = ptr_add(_fa_mem, c * 208)
@@ -1634,12 +1650,12 @@ fn _fa_resolve(int root, f64 width, f64 height) any {
             mut int tw = load64_i(cp, 152)
             if cwk == 0 { tw = load64_i(cp, 16) }
             elif cwk == 2 { tw = iw * load64_i(cp, 16) / 1024 }
-            elif row && cwk == 1 { tw = sw }
+            elif row && cwk == 1 { tw = gw > 0 ? free_w * max(1, load64_i(cp, 16)) / gw : 0 }
             elif !row && (cwk == 1 || (align == 3 && cwk == 3)) { tw = iw }
             mut int th = load64_i(cp, 160)
             if chk == 0 { th = load64_i(cp, 32) }
             elif chk == 2 { th = ih * load64_i(cp, 32) / 1024 }
-            elif !row && chk == 1 { th = sh }
+            elif !row && chk == 1 { th = gh > 0 ? free_h * max(1, load64_i(cp, 32)) / gh : 0 }
             elif row && (chk == 1 || (align == 3 && chk == 3)) { th = ih }
             store64_i(cp, max(load64_i(cp, 40), min(load64_i(cp, 48), tw)), 168)
             store64_i(cp, max(load64_i(cp, 56), min(load64_i(cp, 64), th)), 176)
@@ -1693,7 +1709,7 @@ fn _fa_place(list out) any {
                def int ch = load64_i(cp, 176)
                def int cross = row ? ih - ch : iw - cw
                def int off = align == 1 ? cross / 2 : (align == 2 ? cross : 0)
-               store64_i(cp, x + load64_i(p, 72) + (row ? cursor : off), 184)
+               store64_i(cp, x + load64_i(p, 88) + (row ? cursor : off), 184)
                store64_i(cp, y + load64_i(p, 80) + (row ? off : cursor), 192)
                cursor += (row ? cw : ch) + between
                c = load64_i(cp, 136)
@@ -1716,7 +1732,7 @@ fn fast_boxes(int n) list {
 fn fast_solve_into(int root, f64 width, f64 height, list out) int {
    "Lays out into a caller-owned fast_boxes arena; nothing is allocated per solve. Returns the box count."
    _fo_n = 0
-   if _fa_n > 0 {
+   if _fa_n > 0 && root >= 0 && root < _fa_n {
       _fa_measure()
       _fa_resolve(root, width, height)
       _fa_place(out)
@@ -1727,8 +1743,8 @@ fn fast_solve_into(int root, f64 width, f64 height, list out) int {
 fn fast_solve(int root, f64 width, f64 height) list {
    "Lays out a typed `fast_node` tree in a width x height viewport and returns FastBox records."
    def list out = fast_boxes(_fa_n)
-   fast_solve_into(root, width, height, out)
-   out
+   def int count = fast_solve_into(root, width, height, out)
+   count < out.len ? slice(out, 0, count, 1) : out
 }
 
 fn fast_rect(list boxes, str id) list {

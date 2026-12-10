@@ -88,33 +88,40 @@ fn introsort(any xs) any {
    Falls back to insertion sort for slices <= 16."
    def n = len(xs)
    if n <= 1 { return xs }
-   return insertion_sort(xs, 0, n)
+   mut depth = 0
+   mut m = n
+   while m > 1 {
+      m = m / 2
+      depth = depth + 1
+   }
+   return _introsort_recurse(xs, 0, n, depth * 2)
 }
 
 fn _introsort_recurse(any xs, int lo, int hi, int depth_limit) any {
    if hi - lo <= 16 {
       return insertion_sort(xs, lo, hi)
    }
-   if depth_limit == 0 {
-      return insertion_sort(xs, lo, hi)
+   if depth_limit <= 0 {
+      return _merge_sort(xs, lo, hi)
    }
-   ; Simple pivot: first element
-   def pivot = xs.get(lo)
+   def pivot = xs.get(lo + (hi - lo) / 2)
    mut i = lo
    mut j = hi - 1
    while i <= j {
-      while i < hi && xs.get(i) <= pivot { i = i + 1 }
-      while j > lo && xs.get(j) > pivot { j = j - 1 }
-      if i < j {
-         def tmp = xs.get(i)
-         xs = xs.set(i, xs.get(j))
-         xs = xs.set(j, tmp)
+      while xs.get(i) < pivot { i = i + 1 }
+      while xs.get(j) > pivot { j = j - 1 }
+      if i <= j {
+         if i < j {
+            def tmp = xs.get(i)
+            xs = xs.set(i, xs.get(j))
+            xs = xs.set(j, tmp)
+         }
          i = i + 1
          j = j - 1
       }
    }
    if lo < j { xs = _introsort_recurse(xs, lo, j + 1, depth_limit - 1) }
-   if i < hi { xs = _introsort_recurse(xs, i, hi, depth_limit - 1) }
+   if i < hi - 1 { xs = _introsort_recurse(xs, i, hi, depth_limit - 1) }
    return xs
 }
 

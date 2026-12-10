@@ -3,7 +3,7 @@ shape recursive_fibonacci {
   generator "stress"
   features ["perf", "c-vs-ny", "checksum", "calls", "recursion"]
   budget {
-    max_native_c_ratio 2.0
+    max_native_c_ratio 1.5
     max_native_llvm_ratio 2.0
   }
   template ny-test-case

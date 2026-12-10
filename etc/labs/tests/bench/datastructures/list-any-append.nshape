@@ -5,13 +5,9 @@ shape any_list_append_scaling {
   template ny-test-case
   tier "critical"
   budget {
-    max_native_c_ratio 10.0
-    ;; Dynamic-any append keeps the full 3-guard diamond + runtime length
-    ;; calls per iteration by design (this fixture covers the dynamic path;
-    ;; the typed path is list.nshape). Native beats C ~0.8x here; the LLVM
-    ;; ratio carries that structural cost plus host noise. Calibrated to
-    ;; measured 4-worker distribution (1.6-2.6x) + headroom; still catches
-    ;; a real 2x native regression (~5x+).
+    ;; NC is mostly 0.6-1.6x with occasional parallel-contention outliers.
+    ;; NL observed p90~1.47, max~3.68.
+    max_native_c_ratio 2.5
     max_native_llvm_ratio 3.0
   }
   expect compile_and_run

@@ -4,13 +4,9 @@ shape list {
   features ["perf", "list", "append", "typed", "scaling", "c-vs-ny", "native", "checksum", "time"]
   template ny-test-case
   budget {
-    max_native_c_ratio 2.0
-    ;; Typed path lowers to preallocated direct stores (4 NYIR ops/iter),
-    ;; so the residual native/LLVM gap is the stack-home tax vs SSA regs
-    ;; plus host noise (LLVM route time alone swings ~3x run to run).
-    ;; Rule: stable-max × 1.2 over the 4-worker distribution (max 2.36);
-    ;; still catches a real 2x native regression (~5x+). Native beats C.
-    max_native_llvm_ratio 2.8
+    ;; Recent parallel runs: NC p90~1.56 max~2.26, NL p90~1.76 max~2.52.
+    max_native_c_ratio 2.8
+    max_native_llvm_ratio 3.0
   }
   expect compile_and_run
   source ny <<'NY'

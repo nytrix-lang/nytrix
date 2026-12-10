@@ -4,7 +4,8 @@ shape pbkdf2 {
   features ["perf", "crypto", "pbkdf2", "hmac", "bitwise", "c-vs-ny", "native", "checksum", "time"]
   template ny-test-case
   budget {
-    max_native_c_ratio 25.0
+    max_native_c_ratio 1.5
+    max_native_llvm_ratio 2.0
   }
   expect compile_and_run
   source ny <<'NY'

@@ -215,6 +215,53 @@ fn _b64(str s) str {
    codec.base64_encode(ptr_add(s, 0), s.len)
 }
 
+fn _strip_ctl(str s, bool strip_quotes=false) str {
+   mut b = Builder(s.len)
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c >= 32 && c != 127 && (!strip_quotes || (c != 34 && c != 92)) {
+         b = builder_append(b, slice(s, i, i + 1))
+      }
+      i += 1
+   }
+   def out = builder_to_str(b)
+   builder_free(b)
+   out
+}
+
+fn _has_auth_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c < 32 || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
+fn _multipart_contains(any fields, any files, str needle) bool {
+   if is_dict(fields) {
+      def items = _d.dict_items(fields)
+      mut i = 0
+      while i < items.len {
+         if find(to_str(items.get(i).get(1)), needle) >= 0 { return true }
+         i += 1
+      }
+   }
+   if is_dict(files) {
+      def items = _d.dict_items(files)
+      mut i = 0
+      while i < items.len {
+         def fv = items.get(i).get(1)
+         def content = is_dict(fv) ? _str_opt(fv, "content", "") : (is_str(fv) ? fv : to_str(fv))
+         if find(content, needle) >= 0 { return true }
+         i += 1
+      }
+   }
+   false
+}
+
 fn _multipart_body(any fields, any files, str boundary) str {
    mut b = Builder(1024)
    if is_dict(fields) {
@@ -222,8 +269,9 @@ fn _multipart_body(any fields, any files, str boundary) str {
       mut i = 0
       while i < items.len {
          def pair = items.get(i)
+         def safe_name = _strip_ctl(to_str(pair.get(0)), true)
          b = builder_append(b, "--" + boundary + "\r\n")
-         b = builder_append(b, "Content-Disposition: form-data; name=\"" + to_str(pair.get(0)) + "\"\r\n\r\n")
+         b = builder_append(b, "Content-Disposition: form-data; name=\"" + safe_name + "\"\r\n\r\n")
          b = builder_append(b, to_str(pair.get(1)) + "\r\n")
          i += 1
       }
@@ -233,14 +281,15 @@ fn _multipart_body(any fields, any files, str boundary) str {
       mut i = 0
       while i < items.len {
          def pair = items.get(i)
-         def name = to_str(pair.get(0))
+         def name = _strip_ctl(to_str(pair.get(0)), true)
          def fv = pair.get(1)
          mut filename = name
          mut ctype = "application/octet-stream"
          mut content = ""
          if is_dict(fv) {
-            filename = _str_opt(fv, "filename", filename)
-            ctype = _str_opt(fv, "content_type", _str_opt(fv, "type", ctype))
+            filename = _strip_ctl(_str_opt(fv, "filename", filename), true)
+            def raw_ct = _strip_ctl(_str_opt(fv, "content_type", _str_opt(fv, "type", ctype)), false)
+            ctype = raw_ct.len > 0 ? raw_ct : "application/octet-stream"
             content = _str_opt(fv, "content", "")
          } else {
             content = is_str(fv) ? fv : to_str(fv)
@@ -260,7 +309,7 @@ fn _multipart_body(any fields, any files, str boundary) str {
 
 fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
    def bearer = _str_opt(spec, "bearer", _str_opt(spec, "token", ""))
-   if bearer.len > 0 {
+   if bearer.len > 0 && !_has_auth_ctl(bearer) {
       headers = _header_set_default(headers, "Authorization", "Bearer " + bearer)
       curl_opts["auth_type"] = "bearer"
       return [headers, curl_opts]
@@ -272,12 +321,12 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
       def user = _str_opt(auth_spec, "username", _str_opt(auth_spec, "user", ""))
       def password = _str_opt(auth_spec, "password", _str_opt(auth_spec, "pass", ""))
       def token = _str_opt(auth_spec, "token", "")
-      if token.len > 0 {
+      if token.len > 0 && !_has_auth_ctl(token) {
          headers = _header_set_default(headers, "Authorization", "Bearer " + token)
          curl_opts["auth_type"] = "bearer"
          return [headers, curl_opts]
       }
-      if user.len > 0 || password.len > 0 {
+      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = typ
@@ -290,7 +339,7 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
       mut password = ""
       if auth_spec.len >= 1 { user = to_str(auth_spec.get(0)) }
       if auth_spec.len >= 2 { password = to_str(auth_spec.get(1)) }
-      if user.len > 0 || password.len > 0 {
+      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = "basic"
@@ -306,7 +355,7 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
          user = slice(auth_spec, 0, c)
          password = slice(auth_spec, c + 1, auth_spec.len)
       }
-      if user.len > 0 || password.len > 0 {
+      if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
          curl_opts["username"] = user
          curl_opts["password"] = password
          curl_opts["auth_type"] = "basic"
@@ -367,8 +416,15 @@ fn _prepare_body(dict spec, dict headers, str req_url) list {
       has_body = true
       _header_set_default(headers, "Content-Type", "application/x-www-form-urlencoded")
    } elif _has(spec, "multipart") || _has(spec, "files") {
-      def boundary = "----nytrix-" + to_str(__getpid()) + "-" + to_str(body.len + req_url.len)
-      body = _multipart_body(spec.get("multipart", spec.get("fields", 0)), spec.get("files", 0), boundary)
+      def mp_fields = spec.get("multipart", spec.get("fields", 0))
+      def mp_files = spec.get("files", 0)
+      mut boundary = "----nytrix-" + to_hex(__rand64() & 0x7fffffffffffffff, 16) + to_hex(__rand64() & 0x7fffffffffffffff, 16)
+      mut tries = 0
+      while tries < 8 && _multipart_contains(mp_fields, mp_files, boundary) {
+         boundary = "----nytrix-" + to_hex(__rand64() & 0x7fffffffffffffff, 16) + to_hex(__rand64() & 0x7fffffffffffffff, 16)
+         tries += 1
+      }
+      body = _multipart_body(mp_fields, mp_files, boundary)
       has_body = true
       _header_set_default(headers, "Content-Type", "multipart/form-data; boundary=" + boundary)
    } elif _has(spec, "body") {
@@ -498,11 +554,27 @@ fn _finish(dict r, dict p, str transport) dict {
    r
 }
 
+fn _redacted_headers(any headers) dict {
+   mut out = _d.dict(16)
+   if !is_dict(headers) { return out }
+   def items = _d.dict_items(headers)
+   mut i = 0
+   while i < items.len {
+      def pair = items.get(i)
+      def k = to_str(pair.get(0))
+      def kl = lower(strip(k))
+      def sensitive = kl == "authorization" || kl == "proxy-authorization" || kl == "cookie" || kl == "x-api-key"
+      out[k] = sensitive ? "[REDACTED]" : pair.get(1)
+      i += 1
+   }
+   out
+}
+
 fn _request_summary(dict p) dict {
    {
       "method": p.get("method", "GET"),
       "url": p.get("url", ""),
-      "headers": p.get("headers", 0),
+      "headers": _redacted_headers(p.get("headers", 0)),
       "body_len": p.get("has_body", false) ? to_str(p.get("body", "")).len : 0
    }
 }

@@ -12,6 +12,7 @@ fn backend_name(int backend) str {
    if backend == 1 { return "opengl" }
    if backend == 2 { return "vulkan" }
    if backend == 3 { return "mock" }
+   if backend == 4 { return "tty" }
    "none"
 }
 

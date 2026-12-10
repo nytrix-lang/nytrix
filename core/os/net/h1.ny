@@ -28,6 +28,7 @@ fn _h1_crlf(str s, int start) int {
       if load8(s, i) == 10 { return -1 }
       i += 1
    }
+   if start < s.len && load8(s, s.len - 1) == 10 { return -1 }
    -2
 }
 
@@ -56,8 +57,8 @@ fn h1_parse_response_head(str raw) dict {
    if raw.len > H1_MAX_HEADER { return _h1_head_fail(NET_EOVERFLOW, "header block too large") }
    mut end = -1
    mut i = 0
-   while i + 3 < raw.len {
-      if load8(raw, i) == 13 && load8(raw, i + 1) == 10 &&
+   while i < raw.len {
+      if i + 3 < raw.len && load8(raw, i) == 13 && load8(raw, i + 1) == 10 &&
       load8(raw, i + 2) == 13 && load8(raw, i + 3) == 10 { end = i + 4 break }
       if load8(raw, i) == 10 && (i == 0 || load8(raw, i - 1) != 13) {
          return _h1_head_fail(NET_EPROTO, "bare LF in headers")
@@ -215,7 +216,14 @@ fn h1_chunked_feed(dict decoder, str data, bool eof=false) dict {
                if name == "content-length" || name == "transfer-encoding" || name == "host" {
                   return _h1_chunk_fail(decoder, NET_EPROTO, "forbidden framing trailer").set("output", "")
                }
-               trailers = trailers.set(name, _h1_trim_ows(_h1_sub(line, colon + 1, line.len)))
+               def tval = _h1_trim_ows(_h1_sub(line, colon + 1, line.len))
+               k = 0
+               while k < tval.len {
+                  def tc = load8(tval, k) & 255
+                  if (tc < 32 && tc != 9) || tc == 127 { return _h1_chunk_fail(decoder, NET_EPROTO, "control byte in trailer").set("output", "") }
+                  k += 1
+               }
+               trailers = trailers.set(name, tval)
                if trailers.len > 64 { return _h1_chunk_fail(decoder, NET_EOVERFLOW, "too many trailers").set("output", "") }
             }
          }
@@ -251,7 +259,12 @@ fn h1_response_new(str method="GET", int max_header=H1_MAX_HEADER, int max_body=
 fn h1_response_feed(dict state, str data, bool eof=false) dict {
    "Incrementally frame one response and preserve pipelined bytes in remainder."
    if !state.get("ok", false) { return state.set("output", "") }
-   mut buf = to_str(state.get("buffer", "")) + data
+   def prev_buf = to_str(state.get("buffer", ""))
+   def max_buf = int(state.get("max_body", H1_MAX_BODY)) + int(state.get("max_header", H1_MAX_HEADER))
+   if prev_buf.len + data.len > max_buf {
+      return state.set("ok", false).set("error", NET_EOVERFLOW).set("message", "response buffer too large").set("output", "")
+   }
+   mut buf = prev_buf + data
    mut phase = to_str(state.get("phase", "head"))
    mut body = to_str(state.get("body", ""))
    mut rem = int(state.get("remaining", 0))

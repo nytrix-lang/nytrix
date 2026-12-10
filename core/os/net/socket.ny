@@ -247,6 +247,7 @@ fn _make_sockaddr(int ip, int port) any {
 
 fn socket_connect(str host, int port) int {
    "Connect to host:port(TCP). Returns fd or -1."
+   if port < 1 || port > 65535 { return -1 }
    def ip = _resolve_host(host)
    if ip == 0 { return -1 }
    mut fd_cleanup = [-1]
@@ -271,6 +272,7 @@ fn socket_connect(str host, int port) int {
 
 fn socket_connect_async(str host, int port) any {
    "Starts a non-blocking TCP connect task. Await it for fd or -1."
+   if port < 1 || port > 65535 { return __async_value(-1) }
    def ip = _resolve_host(host)
    if ip == 0 { return __async_value(-1) }
    mut fd_cleanup = [-1]
@@ -293,6 +295,7 @@ fn socket_connect_async(str host, int port) any {
 
 fn socket_bind(str host, int port) int {
    "Create a TCP socket, binds it to the specified host and port, and starts listening. Returns the file descriptor or -1 on error."
+   if port < 0 || port > 65535 { return -1 }
    def ip = _resolve_bind_host(host)
    if ip == 0 && !(host.len == 0 || host == "*" || host == "0.0.0.0") { return -1 }
    mut fd_cleanup = [-1]
@@ -659,6 +662,7 @@ fn ipv6_parse(str s) list {
    if has_dc {
       head = slice(s, 0, dc, 1)
       tail = slice(s, dc + 2, s.len, 1)
+      if find(tail, "::") >= 0 { return [] }
    }
    mut hs = []
    mut ts = []
@@ -824,7 +828,7 @@ fn socket_poll_fds(list fds, int events, int timeout_ms) list {
 
 fn _connect_start(str ip, int port) int {
    "Start a non-blocking TCP connect; returns the fd even while EINPROGRESS."
-   if !is_str(ip) || ip.len == 0 { return -1 }
+   if !is_str(ip) || ip.len == 0 || port < 1 || port > 65535 { return -1 }
    mut fd = -1
    mut sa = 0
    mut salen = 16
@@ -957,6 +961,7 @@ fn socket_connect_happy(list ips, int port, int timeout_ms=5000) int {
          if socket_so_error(fd2) == 0 {
             winner = fd2
             fds[slot2] = -1
+            break
          } else {
             _net_close(fd2)
             fds[slot2] = -1
@@ -1018,7 +1023,7 @@ fn _udp_wait_readable(int fd,int timeout_ms) bool {
 }
 
 fn udp_sendto(int fd, str ip, int port, any data) int {
-   if fd < 0 || !is_str(ip) { return -1 }
+   if fd < 0 || !is_str(ip) || port < 1 || port > 65535 || data.len > 65507 { return -1 }
    def nip = ipv4_parse(ip)
    if nip == 0 { return -1 }
    def sa = _make_sockaddr(nip, port)
@@ -1026,7 +1031,6 @@ fn udp_sendto(int fd, str ip, int port, any data) int {
    mut cleanup = [sa]
    defer { if cleanup[0] { free(cleanup[0]) } }
    def rc = _c_sendto(fd, data, data.len, 0, sa, 16)
-   cleanup[0] = 0
    rc
 }
 

@@ -143,21 +143,34 @@ fn cancel_task(dict app, int task_id) bool {
 fn tick_tasks(dict app, fnptr update_fn) dict {
    "Advances the cooperative async scheduler once and dispatches messages from tasks completed on this turn. Returns completed and failed task ids."
    ny_async.pump()
-   mut pending = []
+   def batch = app.get("tasks", [])
+   mut done_ids = []
    mut completed = []
    mut failed = []
-   for task in app.get("tasks", []) {
-      if task.get("env").get("cancelled", false) { continue }
+   for task in batch {
       def id = int(task.get("id", 0))
+      if task.get("env").get("cancelled", false) {
+         done_ids = done_ids.append(id)
+         continue
+      }
       def handle = task.get("handle", 0)
       def status = ny_async.state(handle)
       if status == 3 {
+         done_ids = done_ids.append(id)
          def result = ny_async.await(handle)
          if !is_nil(result) { dispatch(app, result, update_fn) }
          completed = completed.append(id)
       } elif status == 4 || status == 5 {
+         done_ids = done_ids.append(id)
          failed = failed.append(id)
-      } else { pending = pending.append(task) }
+      }
+   }
+   mut pending = []
+   for task in app.get("tasks", []) {
+      def id = int(task.get("id", 0))
+      if !done_ids.contains(id) && !task.get("env").get("cancelled", false) {
+         pending = pending.append(task)
+      }
    }
    app["tasks"] = pending
    {"completed": completed, "failed": failed, "pending": pending.len}

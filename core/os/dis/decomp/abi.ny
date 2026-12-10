@@ -23,7 +23,8 @@ fn _imm_value(str op) int {
    mut s = str.strip(op)
    if str.startswith(s, "#") { s = str.strip(slice(s, 1, s.len, 1)) }
    if s.len == 0 { return 0 }
-   if str.startswith(s, "0x") || str.startswith(s, "-0x") || str.ascii_is_digit(load8(s, 0)) || load8(s, 0) == 45 { return _parse_int_piece(s) }
+   def c0 = load8(s, 0)
+   if str.ascii_is_digit(c0) || c0 == 45 || c0 == 43 { return _parse_int_piece(s) }
    0
 }
 
@@ -183,7 +184,5 @@ fn _cmp_condition_symbol(str cond) str {
 fn _imm_number(str s) int {
    mut x = str.strip(s)
    if str.startswith(x, "#") { x = str.strip(slice(x, 1, x.len, 1)) }
-   if str.startswith(x, "0x") { return str.parse_int(slice(x, 2, x.len, 1), 16) }
-   if str.startswith(x, "-0x") { return -str.parse_int(slice(x, 3, x.len, 1), 16) }
-   str.parse_int(x, 10)
+   _parse_int_piece(x)
 }

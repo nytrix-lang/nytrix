@@ -174,7 +174,13 @@ fn _dict_query(dict session, str command, str word, str db="*") dict {
 fn dict_define(dict session, str word, str database="*") dict { _dict_query(session, "DEFINE", word, database) }
 
 fn dict_match(dict session, str word, str database="*", str strategy="exact") dict {
-   if find(strategy, " ") >= 0 || strategy.len == 0 { return {"ok": false, "error": NET_EINVAL, "session": session} }
+   if strategy.len == 0 || strategy.len > 64 { return {"ok": false, "error": NET_EINVAL, "session": session} }
+   mut si = 0
+   while si < strategy.len {
+      def sc = load8(strategy, si)
+      if sc <= 32 || sc == 127 { return {"ok": false, "error": NET_EINVAL, "session": session} }
+      si += 1
+   }
    ;; RFC 2229 MATCH takes strategy before database and word.
    def fd = int(session.get("fd", -1))
    def qword = _dict_quote(word)

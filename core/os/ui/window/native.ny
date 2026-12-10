@@ -402,17 +402,17 @@ fn get_instance_proc_address(any instance, any procname) any {
 
 fn get_osmesa_context(any win) any {
    "Returns the OSMesa context of the specified window."
-   if !win { return 0 }
+   if !is_dict(win) { return 0 }
    def ctx = win.get("offscreen_context", 0)
-   if !ctx { return 0 }
+   if !is_dict(ctx) { return 0 }
    ctx.get("context", 0)
 }
 
 fn get_osmesa_color_buffer(any win, any width_ptr, any height_ptr, any format_ptr, any buffer_ptr) bool {
    "Retrieves the color buffer associated with the specified OSMesa context attached to a window."
-   if !win { return false }
+   if !is_dict(win) { return false }
    def ctx = win.get("offscreen_context", 0)
-   if !ctx { return false }
+   if !is_dict(ctx) { return false }
    if buffer_ptr { store64(buffer_ptr, ctx.get("buffer", 0)) }
    if width_ptr { store64(width_ptr, ctx.get("width", 0)) }
    if height_ptr { store64(height_ptr, ctx.get("height", 0)) }

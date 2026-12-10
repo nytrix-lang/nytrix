@@ -62,8 +62,7 @@ fn _queue_can_coalesce_tail_motion(any q, any ev) bool {
    if !is_event(last) || event_type(last) != _EVENT_MOUSE_POS_CHANGED { return false }
    def last_id = event_window_id(last)
    def next_id = event_window_id(ev)
-   if last_id != 0 && next_id != 0 { return last_id == next_id }
-   true
+   last_id == next_id
 }
 
 fn queue_push(any q, any ev) list {

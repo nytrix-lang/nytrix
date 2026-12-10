@@ -52,6 +52,12 @@ def H2_MAX_WINDOW = 2147483647
 def H2_DEFAULT_WINDOW = 65535
 def H2_MAX_STREAMS = 256
 def H2_MAX_HEADER_BLOCK = 262144
+def H2_MAX_TOTAL_STREAMS = 4096
+def H2_MAX_RST_FRAMES = 256
+def H2_MAX_CTRL_FRAMES = 512
+def H2_MAX_EMPTY_DATA = 64
+def H2_MAX_CONT_FRAMES = 32
+def H2_MAX_PINGS = 64
 def H2_MAGIC = [80,82,73,32,42,32,72,84,84,80,47,50,46,48,13,10,13,10,83,77,13,10,13,10]
 
 ;; RFC 7541 Appendix A, index 1..61.
@@ -388,7 +394,8 @@ fn h2_connection_new(int max_body=67108864, int max_header_list=65536, int initi
       "streams": dict(), "order": [], "next_stream": 1, "buffer": [],
       "settings_seen": false, "settings_acked": false, "goaway": false,
       "goaway_last": 0, "goaway_error": 0, "continuation": 0, "cont_block": [],
-      "cont_flags": 0, "error": NET_OK, "h2_error": 0, "pings": [], "closed": false}
+      "cont_flags": 0, "cont_frames": 0, "rst_count": 0, "ctrl_frames": 0,
+      "empty_data": 0, "error": NET_OK, "h2_error": 0, "pings": [], "closed": false}
 }
 
 fn h2_client_preface(dict conn) list<int> {
@@ -547,6 +554,7 @@ fn h2_request(dict conn, str method, str authority, str path, list headers=[], s
    if id > H2_MAX_WINDOW { return {"ok": false, "error": NET_EOVERFLOW, "conn": conn, "out": []} }
    mut active = 0
    mut list<int> order = conn["order"]
+   if order.len >= H2_MAX_TOTAL_STREAMS { return {"ok": false, "error": NET_EOVERFLOW, "conn": conn, "out": []} }
    mut oi = 0
    while oi < order.len {
       def sx = conn["streams"][to_str(order[oi])]
@@ -661,6 +669,7 @@ fn _h2_apply_headers(dict conn, dict s, list fields, bool end_stream) dict {
    if status < 200 {
       if end_stream { return {"ok": false} }
       s["informational"] = int(s["informational"]) + 1
+      if int(s["informational"]) > 16 { return {"ok": false} }
       s["status"] = 0
       return {"ok": true, "stream": s}
    }
@@ -756,6 +765,8 @@ fn _h2_handle_frame(dict conn, dict f) dict {
    }
    if typ == H2_SETTINGS {
       if id != 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
+      conn["ctrl_frames"] = int(conn.get("ctrl_frames", 0)) + 1
+      if int(conn["ctrl_frames"]) > H2_MAX_CTRL_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if (flags & H2_FLAG_ACK) != 0 {
          if payload.len != 0 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
          conn["settings_acked"] = true
@@ -802,9 +813,18 @@ fn _h2_handle_frame(dict conn, dict f) dict {
    }
    if typ == H2_PING {
       if id != 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
+      conn["ctrl_frames"] = int(conn.get("ctrl_frames", 0)) + 1
+      if int(conn["ctrl_frames"]) > H2_MAX_CTRL_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if payload.len != 8 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
       if (flags & H2_FLAG_ACK) != 0 {
-         conn["pings"] = conn["pings"].append(payload)
+         mut pings = conn["pings"].append(payload)
+         if pings.len > H2_MAX_PINGS {
+            mut trimmed = []
+            mut pi = pings.len - H2_MAX_PINGS
+            while pi < pings.len { trimmed = trimmed.append(pings[pi]) pi += 1 }
+            pings = trimmed
+         }
+         conn["pings"] = pings
          return {"ok": true, "conn": conn, "out": [], "completed": []}
       }
       return {"ok": true, "conn": conn, "out": h2_frame_encode(H2_PING, H2_FLAG_ACK, 0, payload), "completed": []}
@@ -868,11 +888,15 @@ fn _h2_handle_frame(dict conn, dict f) dict {
    }
    if typ == H2_PRIORITY {
       if id == 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
+      conn["ctrl_frames"] = int(conn.get("ctrl_frames", 0)) + 1
+      if int(conn["ctrl_frames"]) > H2_MAX_CTRL_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if payload.len != 5 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
       return {"ok": true, "conn": conn, "out": [], "completed": []}
    }
    if typ == H2_RST_STREAM {
       if id == 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
+      conn["rst_count"] = int(conn.get("rst_count", 0)) + 1
+      if int(conn["rst_count"]) > H2_MAX_RST_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if payload.len != 4 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
       mut s = _h2_stream_of(conn, id)
       if s.len == 0 {
@@ -916,12 +940,15 @@ fn _h2_handle_frame(dict conn, dict f) dict {
          conn["continuation"] = id
          conn["cont_block"] = frag
          conn["cont_flags"] = flags
+         conn["cont_frames"] = 1
          return {"ok": true, "conn": conn, "out": [], "completed": []}
       }
       return _h2_headers_done(conn, id, frag, flags)
    }
    if typ == H2_CONTINUATION {
       if id == 0 || id != int(conn["continuation"]) { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
+      conn["cont_frames"] = int(conn.get("cont_frames", 0)) + 1
+      if int(conn["cont_frames"]) > H2_MAX_CONT_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       def block = _h2_cat(conn["cont_block"], payload)
       if block.len > H2_MAX_HEADER_BLOCK { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if (flags & H2_FLAG_END_HEADERS) == 0 {
@@ -930,6 +957,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
       }
       def first_flags = int(conn["cont_flags"])
       conn["continuation"] = 0
+      conn["cont_frames"] = 0
       conn["cont_block"] = []
       return _h2_headers_done(conn, id, block, first_flags)
    }
@@ -973,7 +1001,12 @@ fn _h2_handle_frame(dict conn, dict f) dict {
          conn["streams"][to_str(id)] = s
          return {"ok": true, "conn": conn, "out": _h2_rst(id, H2_CANCEL), "completed": [id], "overflow": true}
       }
-      if end > p { s["body_chunks"] = s["body_chunks"].append(_h2_sub(payload, p, end)) }
+      if end > p {
+         s["body_chunks"] = s["body_chunks"].append(_h2_sub(payload, p, end))
+      } elif (flags & H2_FLAG_END_STREAM) == 0 {
+         conn["empty_data"] = int(conn.get("empty_data", 0)) + 1
+         if int(conn["empty_data"]) > H2_MAX_EMPTY_DATA { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
+      }
       s["body_len"] = int(s["body_len"]) + (end - p)
       mut out = []
       mut completed = []

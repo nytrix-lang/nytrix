@@ -73,8 +73,8 @@ fn egcd(any a, any b) list {
 }
 
 fn extended_gcd(int a, int b) list {
-   "Extended Euclid on machine ints. Returns [g, x, y] with a*x + b*y = g."
-   if b == 0 { return [a, 1, 0] }
+   "Extended Euclid on machine ints. Returns [g, x, y] with a*x + b*y = g and g >= 0."
+   if b == 0 { return a < 0 ? [0 - a, -1, 0] : [a, 1, 0] }
    def res = extended_gcd(b, a % b)
    def g = res[0]
    def x1 = res[1]

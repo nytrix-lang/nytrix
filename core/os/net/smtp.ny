@@ -15,6 +15,16 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 def SMTP_MAX_REPLY = 32768
 def SMTP_MAX_LINE = 8192
 
+fn _smtp_has_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c < 32 || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
 fn smtp_parse_reply(str raw) dict {
    "Parse a single or multiline SMTP reply and require matching codes on continuation lines."
    if raw.len < 5 || raw.len > SMTP_MAX_REPLY { return {"ok": false, "error": NET_EPROTO, "code": 0} }
@@ -111,6 +121,7 @@ fn _smtp_send(dict session, str data) dict {
 }
 
 fn smtp_connect(str host, int port=25, int timeout_ms=10000) dict {
+   if host.len == 0 || port < 1 || port > 65535 { return {"ok": false, "error": NET_EINVAL, "fd": -1} }
    def fd = socket_connect(host, port)
    if fd < 0 { return {"ok": false, "error": NET_EIO, "fd": -1} }
    _ = socket_set_timeout_ms(fd, timeout_ms)
@@ -123,10 +134,7 @@ fn smtp_connect(str host, int port=25, int timeout_ms=10000) dict {
 }
 
 fn smtp_command(dict session, str command) dict {
-   mut bad=false
-   mut scan=0
-   while scan<command.len { def b=load8(command,scan) if b==0||b==10||b==13 { bad=true } scan+=1 }
-   if command.len == 0 || bad {
+   if command.len == 0 || _smtp_has_ctl(command) || int(session.get("fd", -1)) < 0 || session.get("closed", false) {
       return {"ok": false, "error": NET_EINVAL, "session": session}
    }
    def sent = _smtp_send(session, command + "\r\n")
@@ -136,18 +144,20 @@ fn smtp_command(dict session, str command) dict {
    reply
 }
 
-fn smtp_starttls(dict session) dict {
+fn smtp_starttls(dict session, list roots=[]) dict {
+   if session.get("secure", false) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def r = smtp_command(session, "STARTTLS")
    if !r.get("ok", false) || int(r.get("code", 0)) != 220 { return r.set("ok", false).set("error", NET_EPROTO) }
    session = r.get("session", session)
-   def hs = tls13_client_handshake(int(session.get("fd", -1)), to_str(session.get("host", "")), [], "none", int(session.get("timeout_ms", 10000)))
+   if to_str(session.get("rxbuf", "")).len > 0 { _ = smtp_close(session) return {"ok": false, "error": NET_EPROTO, "session": session.set("fd", -1)} }
+   def hs = tls13_client_handshake(int(session.get("fd", -1)), to_str(session.get("host", "")), roots, "none", int(session.get("timeout_ms", 10000)))
    if !hs.get("ok", false) { return {"ok": false, "error": hs.get("error", NET_EPROTO), "session": session.set("fd", -1)} }
    {"ok": true, "error": NET_OK, "session": session.set("secure", true).set("tls", hs.get("session", {})).set("rxbuf", "")}
 }
 
 fn smtp_auth_plain(dict session, str user, str password) dict {
    if !session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
-   if find(user,"\r")>=0 || find(user,"\n")>=0 || find(password,"\r")>=0 || find(password,"\n")>=0 {
+   if user.len == 0 || _smtp_has_ctl(user) || _smtp_has_ctl(password) {
       return {"ok": false, "error": NET_EINVAL, "session": session}
    }
    mut credentials=str_to_bytes(chr(0)+user+chr(0)+password)
@@ -158,6 +168,7 @@ fn smtp_auth_plain(dict session, str user, str password) dict {
 
 fn smtp_auth_login(dict session, str user, str password) dict {
    if !session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if user.len == 0 || _smtp_has_ctl(user) || _smtp_has_ctl(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def first = smtp_command(session, "AUTH LOGIN")
    if !first.get("ok", false) || int(first.get("code",0)) != 334 { return first.set("ok", false).set("error", NET_EPROTO) }
    mut user_bytes=str_to_bytes(user)
@@ -171,7 +182,16 @@ fn smtp_auth_login(dict session, str user, str password) dict {
    smtp_command(u.get("session",session), pass64)
 }
 
-fn _smtp_safe_address(str s) bool { s.len > 0 && find(s,"\r")<0 && find(s,"\n")<0 && find(s,">")<0 && find(s,"<")<0 }
+fn _smtp_safe_address(str s) bool {
+   if s.len == 0 || s.len > 320 { return false }
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c <= 32 || c == 127 || c == 60 || c == 62 { return false }
+      i += 1
+   }
+   true
+}
 
 fn smtp_send_mail(dict session, str from, str recipient, str body) dict {
    if !_smtp_safe_address(from) || !_smtp_safe_address(recipient) { return {"ok": false, "error": NET_EINVAL, "session": session} }
@@ -185,18 +205,33 @@ fn smtp_send_mail(dict session, str from, str recipient, str body) dict {
    mut i = 0
    while i < body.len {
       def ch = load8(body,i)
-      if ch == 10 && (i == 0 || load8(body,i-1)!=13) { normalized = normalized + "\r\n" }
-      elif ch == 10 { normalized = normalized + "\r\n" }
-      else { normalized = normalized + slice(body,i,i+1,1) }
+      if ch == 13 {
+         normalized = normalized + "\r\n"
+         if i + 1 < body.len && load8(body,i+1) == 10 { i += 2 continue }
+      } elif ch == 10 {
+         normalized = normalized + "\r\n"
+      } else {
+         normalized = normalized + slice(body,i,i+1,1)
+      }
       i += 1
    }
-   if normalized.len > 0 && (normalized.len < 2 || !(load8(normalized,normalized.len-2)==13 && load8(normalized,normalized.len-1)==10)) { normalized = normalized + "\r\n" }
-   def lines = split(normalized,"\r\n")
    mut stuffed = ""
-   i=0
-   while i<lines.len { def line=to_str(lines.get(i)) if line.len>0 && load8(line,0)==46 { stuffed=stuffed+"." } stuffed=stuffed+line+"\r\n" i+=1 }
-   def sent = _smtp_send(c.get("session",session), stuffed + ".\r\n")
-   if !sent.get("ok",false) { _=smtp_close(session) return sent }
+   if normalized.len > 0 {
+      if normalized.len < 2 || !(load8(normalized,normalized.len-2)==13 && load8(normalized,normalized.len-1)==10) {
+         normalized = normalized + "\r\n"
+      }
+      def lines = split(slice(normalized,0,normalized.len-2,1),"\r\n")
+      i = 0
+      while i < lines.len {
+         def line = to_str(lines.get(i))
+         if line.len > 0 && load8(line,0) == 46 { stuffed = stuffed + "." }
+         stuffed = stuffed + line + "\r\n"
+         i += 1
+      }
+   }
+   def data_session = c.get("session",session)
+   def sent = _smtp_send(data_session, stuffed + ".\r\n")
+   if !sent.get("ok",false) { _=smtp_close(data_session) return sent }
    def final = _smtp_reply(sent.get("session",session))
    if !final.get("ok",false) || int(final.get("code",0)) != 250 { return final.set("ok",false).set("error",NET_EPROTO) }
    final

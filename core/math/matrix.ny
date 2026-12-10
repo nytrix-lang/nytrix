@@ -496,8 +496,9 @@ fn matrix_mul_f64(any a, any b) any {
             while t < k {
                def f64 x = load64_f64(pa, (i * k + t) * 8)
                def f64 y = load64_f64(pb, (t * n + j) * 8)
-               acc = acc + x * y
-               mag = mag + (x < 0.0 ? 0.0 - x * y : x * y)
+               def f64 prod = x * y
+               acc = acc + prod
+               mag = mag + (prod < 0.0 ? 0.0 - prod : prod)
                t += 1
             }
             def f64 got = load64_f64(pc, (i * n + j) * 8)
@@ -701,7 +702,7 @@ fn matrix_det_mod(any m, any modn) any {
       }
       def pivot = a.get(i).get(i)
       def invp = inverse_mod(pivot, modn)
-      if invp == nil {
+      if invp == nil || invp == Z(0) {
          return nil
       }
       det = mod(det * pivot, modn)
@@ -1245,99 +1246,150 @@ fn matrix_snf_transform(any m) list {
    }
    mut step = 0
    def min_dim = nrows < ncols ? nrows : ncols
-   while step < min_dim {
-      mut progress = true
-      while progress {
-         progress = false
-         mut p_row = -1
-         mut p_col = -1
-         mut min_val = nil
-         mut r = step
-         while r < nrows {
-            mut c = step
-            while c < ncols {
-               def val = A.get(r).get(c)
-               if val != Z(0) {
-                  def abs_val = val < Z(0) ? 0 - val : val
-                  if min_val == nil || abs_val < min_val {
-                     min_val = abs_val
-                     p_row = r
-                     p_col = c
-                  }
+   mut complete = true
+   while step < min_dim && complete {
+      mut p_row = -1
+      mut p_col = -1
+      mut min_val = nil
+      mut r = step
+      while r < nrows {
+         mut c = step
+         while c < ncols {
+            def val = A.get(r).get(c)
+            if val != Z(0) {
+               def abs_val = bigint_abs(val)
+               if min_val == nil || abs_val < min_val {
+                  min_val = abs_val
+                  p_row = r
+                  p_col = c
                }
+            }
+            c += 1
+         }
+         r += 1
+      }
+      if p_row < 0 {
+         complete = false
+      } else {
+         if p_row != step {
+            def tmp_a = A.get(step)
+            A[step] = A.get(p_row)
+            A[p_row] = tmp_a
+            def tmp_u = U.get(step)
+            U[step] = U.get(p_row)
+            U[p_row] = tmp_u
+         }
+         if p_col != step {
+            mut row_i = 0
+            while row_i < nrows {
+               def tmp_v = A.get(row_i).get(step)
+               A[row_i][step] = A.get(row_i).get(p_col)
+               A[row_i][p_col] = tmp_v
+               row_i += 1
+            }
+            mut col_i = 0
+            while col_i < ncols {
+               def tmp_v = V.get(col_i).get(step)
+               V[col_i][step] = V.get(col_i).get(p_col)
+               V[col_i][p_col] = tmp_v
+               col_i += 1
+            }
+         }
+         if A.get(step).get(step) < Z(0) {
+            mut c = 0
+            while c < ncols {
+               A[step][c] = bigint_neg(A.get(step).get(c))
                c += 1
             }
-            r += 1
+            mut c_u = 0
+            while c_u < nrows {
+               U[step][c_u] = bigint_neg(U.get(step).get(c_u))
+               c_u += 1
+            }
          }
-         if p_row >= 0 {
-            if p_row != step {
-               def tmp_a = A.get(step)
-               A[step] = A.get(p_row)
-               A[p_row] = tmp_a
-               def tmp_u = U.get(step)
-               U[step] = U.get(p_row)
-               U[p_row] = tmp_u
-            }
-            if p_col != step {
-               mut row_i = 0
-               while row_i < nrows {
-                  def tmp_v = A.get(row_i).get(step)
-                  A[row_i][step] = A.get(row_i).get(p_col)
-                  A[row_i][p_col] = tmp_v
-                  row_i += 1
-               }
-               mut col_i = 0
-               while col_i < ncols {
-                  def tmp_v = V.get(col_i).get(step)
-                  V[col_i][step] = V.get(col_i).get(p_col)
-                  V[col_i][p_col] = tmp_v
-                  col_i += 1
-               }
-            }
-            if A.get(step).get(step) < Z(0) {
-               mut c = 0
-               while c < ncols {
-                  A[step][c] = 0 - A.get(step).get(c)
-                  c += 1
-               }
-               mut c_u = 0
-               while c_u < nrows {
-                  U[step][c_u] = 0 - U.get(step).get(c_u)
-                  c_u += 1
-               }
-            }
-            def pivot = A.get(step).get(step)
+         mut pivot_done = false
+         while !pivot_done {
+            mut changed = false
             mut row_k = step + 1
-            while row_k < nrows {
-               if A.get(row_k).get(step) != Z(0) {
-                  def q = Z(A.get(row_k).get(step)) / pivot
+            while row_k < nrows && !changed {
+               def entry = A.get(row_k).get(step)
+               if entry != Z(0) {
+                  def pivot = A.get(step).get(step)
+                  def q = _matrix_floor_div_pos(entry, pivot)
                   A[row_k] = _matrix_row_linear(A.get(row_k), A.get(step), Z(1), 0 - q)
                   U[row_k] = _matrix_row_linear(U.get(row_k), U.get(step), Z(1), 0 - q)
-                  if A.get(row_k).get(step) != Z(0) { progress = true }
+                  if A.get(row_k).get(step) != Z(0) {
+                     def tmp_a = A.get(step)
+                     A[step] = A.get(row_k)
+                     A[row_k] = tmp_a
+                     def tmp_u = U.get(step)
+                     U[step] = U.get(row_k)
+                     U[row_k] = tmp_u
+                  }
+                  changed = true
                }
                row_k += 1
             }
-            mut col_k = step + 1
-            while col_k < ncols {
-               if A.get(step).get(col_k) != Z(0) {
-                  def q = Z(A.get(step).get(col_k)) / pivot
-                  mut ri = 0
-                  while ri < nrows {
-                     A[ri][col_k] = A.get(ri).get(col_k) - q * A.get(ri).get(step)
-                     ri += 1
+            if !changed {
+               mut col_k = step + 1
+               while col_k < ncols && !changed {
+                  def entry = A.get(step).get(col_k)
+                  if entry != Z(0) {
+                     def pivot = A.get(step).get(step)
+                     def q = _matrix_floor_div_pos(entry, pivot)
+                     mut ri = 0
+                     while ri < nrows {
+                        A[ri][col_k] = A.get(ri).get(col_k) - q * A.get(ri).get(step)
+                        ri += 1
+                     }
+                     mut vi = 0
+                     while vi < ncols {
+                        V[vi][col_k] = V.get(vi).get(col_k) - q * V.get(vi).get(step)
+                        vi += 1
+                     }
+                     if A.get(step).get(col_k) != Z(0) {
+                        mut swap_row = 0
+                        while swap_row < nrows {
+                           def tmp_a = A.get(swap_row).get(step)
+                           A[swap_row][step] = A.get(swap_row).get(col_k)
+                           A[swap_row][col_k] = tmp_a
+                           swap_row += 1
+                        }
+                        mut swap_row_v = 0
+                        while swap_row_v < ncols {
+                           def tmp_v = V.get(swap_row_v).get(step)
+                           V[swap_row_v][step] = V.get(swap_row_v).get(col_k)
+                           V[swap_row_v][col_k] = tmp_v
+                           swap_row_v += 1
+                        }
+                     }
+                     changed = true
                   }
-                  mut vi = 0
-                  while vi < ncols {
-                     V[vi][col_k] = V.get(vi).get(col_k) - q * V.get(vi).get(step)
-                     vi += 1
-                  }
-                  if A.get(step).get(col_k) != Z(0) { progress = true }
+                  col_k += 1
                }
-               col_k += 1
+            }
+            if !changed {
+               def pivot = A.get(step).get(step)
+               mut bad_row = -1
+               mut rr = step + 1
+               while rr < nrows && bad_row < 0 {
+                  mut cc = step + 1
+                  while cc < ncols && bad_row < 0 {
+                     if A.get(rr).get(cc) % pivot != Z(0) { bad_row = rr }
+                     cc += 1
+                  }
+                  rr += 1
+               }
+               if bad_row >= 0 {
+                  A[step] = _matrix_row_linear(A.get(step), A.get(bad_row), Z(1), Z(1))
+                  U[step] = _matrix_row_linear(U.get(step), U.get(bad_row), Z(1), Z(1))
+               } else {
+                  pivot_done = true
+               }
             }
          }
+         step += 1
       }
-      step += 1
    }
    mut S_rows = []
    ii = 0
@@ -1470,7 +1522,7 @@ fn matrix_lu(any m) list {
    }
    mut swaps = 0
    mut k = 0
-   while k < rows - 1 {
+   while k < rows - 1 && k < cols {
       mut max_val = Z(0)
       mut max_row = k
       i = k
@@ -1634,7 +1686,7 @@ fn matrix_rref_mod(any m, any p) list {
       }
       def pivot_val = _matrix_modp(A[rank][col], p)
       def inv = inverse_mod(pivot_val, p)
-      if inv == nil { panic("matrix_rref_mod: non-invertible pivot; use a prime modulus") }
+      if inv == nil || inv == Z(0) { panic("matrix_rref_mod: non-invertible pivot; use a prime modulus") }
       mut pivot_row = A[rank]
       mut j = col
       while j < cols {
@@ -1847,7 +1899,7 @@ fn matrix_gauss_eliminate(any A, list b) list {
       i += 1
    }
    mut k = 0
-   while k < rows {
+   while k < rows && k < cols {
       mut max_row = k
       i = k + 1
       while i < rows {

@@ -1490,22 +1490,26 @@ fn _target_bytes(any source, any target=0, int max_bytes=512) dict {
       ;; A numeric address still has a known safe file-backed extent even
       ;; when no recovered function owns it. Report budget truncation for it.
       known_extent = mapping.len > 0 && int(mapping.get("size", 0)) > 0
-      if is_dict(target) && target.contains("offset") && !target.contains("value") {
+      def is_section_dict = is_dict(target) && target.contains("offset") && !target.contains("value")
+      if is_section_dict {
          if target.get("type", 0) == 8 { n = 0 }
          else {
             off = int(target.get("offset", -1))
             n = int(target.get("size", 0))
             known_extent = true
          }
+         name = to_str(target.get("name", "section_" + str.to_hex(addr, 0)))
       }
-      def f = is_dict(target) && (target.contains("value") || target.contains("addr")) ? target : function_at(bin, addr)
-      if f.len > 0 {
-         def ext = function_extent(bin, f, 1 << 30)
-         n = min(n, max(0, int(ext.get("end", addr)) - addr))
-         known_extent = true
-         name = f.get("name", "sub_" + str.to_hex(addr, 0))
-      } else {
-         name = "sub_" + str.to_hex(addr, 0)
+      if !is_section_dict {
+         def f = is_dict(target) && (target.contains("value") || target.contains("addr")) ? target : function_at(bin, addr)
+         if f.len > 0 {
+            def ext = function_extent(bin, f, 1 << 30)
+            n = min(n, max(0, int(ext.get("end", addr)) - addr))
+            known_extent = true
+            name = f.get("name", "sub_" + str.to_hex(addr, 0))
+         } else {
+            name = "sub_" + str.to_hex(addr, 0)
+         }
       }
       def sec = _section_for_addr(bin, addr)
       if sec.len > 0 {

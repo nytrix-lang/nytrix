@@ -1,0 +1,112 @@
+shape math_core_regressions {
+  family "probe-suite"
+  generator "stress"
+  features ["ny", "math", "simmd"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math as math
+use core.math.big
+use core.math.nt
+use core.math.sort
+use core.math.matrix
+use core.math.vector
+use core.math.simd
+
+fn check_snf(any m) bool {
+   def result = matrix_snf_transform(m)
+   def s = result.get(0)
+   def u = result.get(1)
+   def v = result.get(2)
+   def transformed = matrix_mul(matrix_mul(u, m), v)
+   def rows = _matrix_rows(m)
+   def cols = _matrix_cols(m)
+   mut r = 0
+   while r < rows {
+      mut c = 0
+      while c < cols {
+         if !bigint_eq(_matrix_get(transformed, r, c), _matrix_get(s, r, c)) { return false }
+         if r != c && !bigint_eq(_matrix_get(s, r, c), Z(0)) { return false }
+         c += 1
+      }
+      r += 1
+   }
+   if !bigint_eq(bigint_abs(matrix_det(u)), Z(1)) { return false }
+   if !bigint_eq(bigint_abs(matrix_det(v)), Z(1)) { return false }
+   def lim = rows < cols ? rows : cols
+   mut prev = Z(0)
+   mut k = 0
+   while k < lim {
+      def d = _matrix_get(s, k, k)
+      if bigint_lt(d, Z(0)) { return false }
+      if !bigint_eq(prev, Z(0)) && !bigint_eq(bigint_mod(d, prev), Z(0)) { return false }
+      if !bigint_eq(d, Z(0)) { prev = d }
+      k += 1
+   }
+   true
+}
+
+fn main() {
+   def bound = Z(1) << Z(70)
+   assert(bigint_bit_length(bound) == 71, "bigint shift operator")
+   assert(bigint_eq(Z(1) << 70, bound), "bigint int shift overload")
+   assert(bigint_eq(bigint_lshift(Z(7), -3), Z(7)), "nonpositive bigint shift")
+   mut sample_i = 0
+   while sample_i < 8 {
+      def sample = bigint_random(bound)
+      assert(bigint_ge(sample, Z(0)) && bigint_lt(sample, bound), "wide bigint random range")
+      sample_i += 1
+   }
+   def p65 = random_prime(65)
+   assert(bigint_bit_length(p65) == 65 && is_prime(p65), "wide random prime")
+
+   def congruence = solve_linear_congruence(3, 1, 7)
+   assert(congruence.len == 1 && int(congruence.get(0)) == 5, "negative Bezout residue normalized")
+   def multiple = solve_linear_congruence(2, 4, 6)
+   assert(multiple.len == 2 && int(multiple.get(0)) == 2 && int(multiple.get(1)) == 5, "linear congruence solution set")
+   assert(solve_linear_congruence(1, 1, 0).len == 0, "nonpositive congruence modulus")
+   assert(crt2(2, 3, 3, 5) == 8 && crt2(1, 0, 2, 3) == 0, "two modulus CRT")
+   assert(int(garner([-1, 3], [3, 5])) == 8, "Garner normalizes first residue")
+   assert(is_nil(garner([1, 1], [4, 6])), "Garner rejects non-coprime moduli")
+   assert(is_nil(garner([1], [3, 5])), "Garner rejects mismatched lengths")
+   assert(int_to_hex(-255) == "-0xff", "negative int hex")
+   assert(bigint_to_hex(Z(-255)) == "-ff", "negative bigint hex")
+
+   def ordered = introsort([39, 3, 18, 7, 22, 1, 16, 11, 5, 28, 9, 14, 2, 37, 6, 31, 8, 24, 4, 19, 13, 35, 10, 26, 12, 33, 15, 21, 17, 30, 20, 29, 23, 27, 25, 32, 34, 36, 38, 0])
+   assert(is_sorted(ordered) && int(ordered.get(0)) == 0 && int(ordered.get(39)) == 39, "introsort partitions and sorts")
+
+   assert(check_snf(Matrix([[Z(2), Z(0)], [Z(0), Z(3)]])), "SNF handles non-dividing trailing entry")
+   assert(check_snf(Matrix([[Z(-4), Z(6)], [Z(8), Z(10)]])), "SNF handles negative pivots")
+   assert(check_snf(Matrix([[Z(4), Z(6), Z(8)], [Z(10), Z(12), Z(14)]])), "SNF handles wide rectangular matrices")
+   assert(check_snf(Matrix([[Z(2), Z(4)], [Z(4), Z(8)]])), "SNF handles rank-deficient matrices")
+   assert(check_snf(Matrix([[Z(0), Z(0)], [Z(0), Z(0)]])), "SNF handles zero matrices")
+   def tall = Matrix([[Z(1), Z(2)], [Z(3), Z(4)], [Z(5), Z(6)]])
+   def lu = matrix_lu(tall)
+   assert(lu.len == 3 && lu.get(1).len == 3, "LU supports tall matrices")
+   def gauss = matrix_gauss_eliminate(tall, [Z(1), Z(2), Z(3)])
+   assert(int(gauss.get(0).get(0)) == 3 && int(gauss.get(0).get(1)) == 2 && gauss.get(1).len == 3, "Gaussian elimination supports tall matrices")
+
+   def float_product = matrix_mul_f64(Matrix([[1.0]]), Matrix([[-2.0]]))
+   assert(float(float_product.get(2).get(0).get(0)) == -2.0, "f64 GEMM negative product")
+   assert(math.floor(-1.2) == -2 && math.ceil(-1.2) == -1 && math.round(2.5) == 3, "math rounding values")
+   assert(type(math.floor(1.2)) == "int" && type(math.ceil(1.2)) == "int" && type(math.round(1.2)) == "int", "math rounding return types")
+
+   def va = vec3(1, 2.0, 3)
+   def vb = vec3(2.0, 3, 4.0)
+   def vc = v_add(va, vb)
+   def cross = cross3(va, vb)
+   assert(float(x(vc)) == 3.0 && float(y(vc)) == 5.0 && float(z(vc)) == 7.0, "mixed vector addition")
+   assert(float(x(cross)) == -1.0 && float(y(cross)) == 2.0 && float(z(cross)) == -1.0, "mixed vector cross product")
+   assert(dot3(va, vb) == 20.0, "mixed vector dot product")
+   assert(length3(vec3(0, 3.0, 4)) == 5.0, "mixed vector length")
+   def unit = normalize3(vec3(0, 3.0, 4))
+   assert(y(unit) == 0.6 && z(unit) == 0.8, "mixed vector normalization")
+
+   assert(ascii_class_reduce_ptr(nil, -1, 1, "a") == 0, "negative ASCII class length")
+   assert(ascii_vowel_reduce_ptr(nil, -1, 1) == 0, "negative ASCII vowel length")
+   assert(ntt_mul_crt([], [1]).len == 0 && ntt_mul_crt([1], []).len == 0, "empty polynomial CRT multiply")
+   print("math batch 2 part 1 regression checks passed")
+}
+NY
+}

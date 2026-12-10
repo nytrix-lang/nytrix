@@ -13,12 +13,11 @@ module core.os.net.dns(dns_build_query, dns_skip_name, dns_parse_reply,
    dns_rcode_name, dns_type_name, dns_resolve, dns_resolve_a, dns_resolve_aaaa,
    dns_cache_clear, dns_cache_size, dns_set_servers, dns_servers)
 use core
-use core.str (lower, strip, split, find)
+use core.str (lower, strip, split, find, chr)
 use core.os
 use core.os.clock as sysclock
-use core.math.random (rand)
-use core.os.net.socket (ipv4_parse, ipv6_parse, udp_socket, udp_sendto, udp_recvfrom,
-   socket_connect_ip, read_socket_exact, write_socket_bytes, close_socket)
+use core.os.net.socket (ipv4_parse, ipv6_parse, udp_socket, udp_sendto, udp_recvfrom_info,
+   socket_connect_ip, socket_set_timeout_ms, read_socket_exact, write_socket_bytes, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_ENXDOMAIN,
    NET_ETIMEDOUT, NET_ENOTFOUND, NET_EIO, NET_ENOMEM)
 
@@ -116,6 +115,47 @@ fn _name_eq(any pkt, int pos, str qname) bool {
    false
 }
 
+fn _dns_decode_name(any pkt, int pos) str {
+   def n = pkt.len
+   mut cur = pos
+   mut hops = 0
+   mut out = ""
+   while true {
+      if cur < 0 || cur >= n { return "" }
+      def l = load8(pkt, cur) & 255
+      if l == 0 { return out }
+      if (l & 0xC0) == 0xC0 {
+         if cur + 1 >= n { return "" }
+         hops += 1
+         if hops > 16 { return "" }
+         def ptr = ((l & 0x3F) << 8) | (load8(pkt, cur + 1) & 255)
+         if ptr >= cur || ptr >= n { return "" }
+         cur = ptr
+      } elif (l & 0xC0) != 0 {
+         return ""
+      } else {
+         if l > 63 || cur + 1 + l > n { return "" }
+         if out.len > 0 { out = out + "." }
+         if out.len + l > 253 { return "" }
+         mut j = 0
+         while j < l {
+            def c = _lower(load8(pkt, cur + 1 + j) & 255)
+            if c <= 32 || c >= 127 { return "" }
+            out = out + chr(c)
+            j += 1
+         }
+         cur += 1 + l
+      }
+   }
+   ""
+}
+
+fn _dns_name_allowed(list allowed, str name) bool {
+   mut i = 0
+   while i < allowed.len { if to_str(allowed.get(i)) == name { return true } i += 1 }
+   false
+}
+
 fn dns_skip_name(any pkt, int pos) int {
    "Return the offset just past a name, or -1 on a malformed/cyclic name."
    def n = pkt.len
@@ -174,7 +214,9 @@ fn dns_build_query(str name, int qtype, int txid) bytes {
       pos += 1
       mut j = 0
       while j < label.len {
-         buf = bytes_set(buf, pos, load8(label, j) & 255)
+         def ch = load8(label, j) & 255
+         if ch <= 32 || ch >= 127 { return bytes(0) }
+         buf = bytes_set(buf, pos, ch)
          pos += 1
          j += 1
       }
@@ -244,6 +286,10 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
       return out
    }
    if rcode != 0 { return _bad(out, NET_EBADRESP) }
+   mut qnorm = lower(qname)
+   if qnorm.len > 0 && load8(qnorm, qnorm.len - 1) == 46 { qnorm = slice(qnorm, 0, qnorm.len - 1, 1) }
+   mut allowed = [qnorm]
+   mut cname_hops = 0
    mut pos = qpos + 4
    mut addrs = []
    mut count = 0
@@ -252,21 +298,38 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
    while i < an {
       def np = dns_skip_name(pkt, pos)
       if np < 0 || np + 10 > n { return _bad(out, NET_EBADRESP) }
+      def owner = _dns_decode_name(pkt, pos)
+      if owner.len == 0 { return _bad(out, NET_EBADRESP) }
       def rtype = _be16(pkt, np)
       def rclass = _be16(pkt, np + 2)
       def ttl = _be32(pkt, np + 4)
       def rdlen = _be16(pkt, np + 8)
       def rd = np + 10
       if rd + rdlen > n { return _bad(out, NET_EBADRESP) }
-      if rclass == DNS_CLASS_IN && count < 8 {
-         if rtype == DNS_A && rdlen == 4 {
-            addrs = addrs.append({"family": 4, "ip": _ipv4_str(pkt, rd), "ttl": ttl})
-            count += 1
-            if ttl < ttl_min { ttl_min = ttl }
-         } elif rtype == DNS_AAAA && rdlen == 16 {
-            addrs = addrs.append({"family": 6, "ip": _ipv6_str(pkt, rd), "ttl": ttl})
-            count += 1
-            if ttl < ttl_min { ttl_min = ttl }
+      if rclass == DNS_CLASS_IN {
+         if rtype == DNS_CNAME {
+            def cend = dns_skip_name(pkt, rd)
+            if cend != rd + rdlen { return _bad(out, NET_EBADRESP) }
+            if _dns_name_allowed(allowed, owner) && cname_hops < 8 {
+               def target = _dns_decode_name(pkt, rd)
+               if target.len == 0 { return _bad(out, NET_EBADRESP) }
+               if !_dns_name_allowed(allowed, target) { allowed = allowed.append(target) }
+               cname_hops += 1
+            }
+         } elif rtype == DNS_A {
+            if rdlen != 4 { return _bad(out, NET_EBADRESP) }
+            if _dns_name_allowed(allowed, owner) && count < 8 {
+               addrs = addrs.append({"family": 4, "ip": _ipv4_str(pkt, rd), "ttl": ttl})
+               count += 1
+               if ttl < ttl_min { ttl_min = ttl }
+            }
+         } elif rtype == DNS_AAAA {
+            if rdlen != 16 { return _bad(out, NET_EBADRESP) }
+            if _dns_name_allowed(allowed, owner) && count < 8 {
+               addrs = addrs.append({"family": 6, "ip": _ipv6_str(pkt, rd), "ttl": ttl})
+               count += 1
+               if ttl < ttl_min { ttl_min = ttl }
+            }
          }
       }
       pos = rd + rdlen
@@ -480,13 +543,33 @@ fn _query_udp(str server, str qname, int qtype, int txid, int timeout_ms) dict {
    defer { if guard[0] >= 0 { close_socket(guard[0]) } }
    def sent = udp_sendto(fd, server, DNS_PORT, q)
    if sent != q.len { out = out.set("error", NET_EIO)  return out }
-   def pkt = udp_recvfrom(fd, 4096, timeout_ms)
-   if pkt.len == 0 {
-      out = out.set("error", NET_ETIMEDOUT)
-      return out
+   def deadline = sysclock.monotonic_ns() + max(1, timeout_ms) * 1000000
+   mut attempts = 0
+   mut matched = false
+   while attempts < 16 {
+      def now = sysclock.monotonic_ns()
+      if now >= deadline {
+         out = out.set("error", NET_ETIMEDOUT)
+         break
+      }
+      mut left_ms = int((deadline - now) / 1000000)
+      if left_ms < 1 { left_ms = 1 }
+      def info = udp_recvfrom_info(fd, 4096, left_ms)
+      if !info.get("ok", false) {
+         out = out.set("error", NET_ETIMEDOUT)
+         break
+      }
+      attempts += 1
+      if to_str(info.get("ip", "")) != server || int(info.get("port", 0)) != DNS_PORT { continue }
+      def cand = dns_parse_reply(to_str(info.get("data", "")), txid, qname, qtype)
+      if cand.get("ok", false) || int(cand.get("error", 0)) == NET_ENXDOMAIN || cand.get("truncated", false) == true {
+         out = cand
+         matched = true
+         break
+      }
    }
-   out = dns_parse_reply(pkt, txid, qname, qtype)
-   if out.get("truncated", false) == true {
+   if !matched && int(out.get("error", 0)) == NET_EIO { out = out.set("error", NET_ETIMEDOUT) }
+   if matched && out.get("truncated", false) == true {
       def t = _query_tcp(server, qname, qtype, txid, timeout_ms)
       if t.get("ok", false) { return t }
    }
@@ -497,10 +580,10 @@ fn _query_udp(str server, str qname, int qtype, int txid, int timeout_ms) dict {
 
 fn _query_any(str qname, int qtype, int timeout_ms) dict {
    mut out = {"ok": false, "error": NET_ENOTFOUND, "rcode": -1, "addrs": [], "ttl": 0, "truncated": false, "count": 0}
-   def servers = _resolv_conf()
+   def servers = dns_servers()
    mut i = 0
    while i < servers.len {
-      def txid = int(rand()) & 0xFFFF
+      def txid = int(__rand64()) & 0xFFFF
       def r = _query_udp(to_str(servers.get(i)), qname, qtype, txid, timeout_ms)
       out = r
       if r.get("ok", false) == true { return r }

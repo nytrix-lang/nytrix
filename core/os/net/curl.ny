@@ -14,15 +14,32 @@ use core.os.clock (ticks)
 use core.os.path as ospath
 use core.os.net.context as netctx
 use core.os.net.http as http
+use core.os.net.h1 (h1_response_new, h1_response_feed)
 use core.os.ffi (dlsym, cstr, cptr)
 use core.os.ffi as ffi
 use core.os.ffi as calls
 use core.os.net.socket as socket
 
-extern "" {
-   fn _fopen(ptr path, ptr mode) ptr as "fopen"
-   fn _fclose(ptr fp) i32 as "fclose"
-}
+#windows {
+   extern "" {
+      fn _fopen(ptr path, ptr mode) ptr as "fopen"
+      fn _fclose(ptr fp) i32 as "fclose"
+   }
+} #else {
+   extern "" {
+      fn _fopen(ptr path, ptr mode) ptr as "fopen"
+      fn _fclose(ptr fp) i32 as "fclose"
+      fn _mkstemp(ptr tmpl) i32 as "mkstemp"
+      fn _fdopen(i32 fd, ptr mode) ptr as "fdopen"
+      fn _close_fd(i32 fd) i32 as "close"
+   }
+} #endif
+
+def _CURLOPT_PROTOCOLS      = 181
+def _CURLOPT_REDIR_PROTOCOLS = 182
+def _CURLOPT_PROTOCOLS_STR  = 10318
+def _CURLOPT_REDIR_PROTOCOLS_STR = 10319
+def _CURLPROTO_HTTP_HTTPS   = 3
 
 def _CURLOPT_URL            = 10002
 def _CURLOPT_WRITEDATA      = 10001
@@ -137,12 +154,48 @@ fn _curl_disable() bool {
    _env_on("NY_CURL_DISABLE") || _env_on("NY_CURL_DISABLE_LIBCURL")
 }
 
-fn _tmp_path(str tag="curl") str {
+fn _rand_hex16() str {
+   def a = __rand64() & 0x7fffffffffffffff
+   def b = __rand64() & 0x7fffffffffffffff
+   to_hex(a, 16) + to_hex(b, 16)
+}
+
+fn _open_private_tmp(str tag="curl") dict {
    def t = temp_dir()
-   def pid = __getpid()
-   _tmp_seq += 1
-   def stamp = ticks()
-   ospath.join(t, "nycurl_" + tag + "_" + to_str(pid) + "_" + to_str(stamp) + "_" + to_str(_tmp_seq) + ".tmp")
+   if !is_str(t) || t.len == 0 { return {"ok": false, "path": "", "fp": 0} }
+   #windows {
+      mut attempt = 0
+      while attempt < 16 {
+         _tmp_seq += 1
+         def p = ospath.join(t, "nycurl_" + tag + "_" + _rand_hex16() + "_" + to_str(_tmp_seq) + ".tmp")
+         mut fp = _fopen(cptr(p), cptr("wbx"))
+         if fp == 0 { fp = _fopen(cptr(p), cptr("wb")) }
+         if fp != 0 { return {"ok": true, "path": p, "fp": fp} }
+         attempt += 1
+      }
+      return {"ok": false, "path": "", "fp": 0}
+   } #else {
+      _tmp_seq += 1
+      def tmpl = ospath.join(t, "nycurl_" + tag + "_" + _rand_hex16() + "_XXXXXX")
+      def buf = malloc(tmpl.len + 1)
+      if buf == 0 { return {"ok": false, "path": "", "fp": 0} }
+      memcpy(buf, tmpl, tmpl.len)
+      store8(buf, 0, tmpl.len)
+      def fd = _mkstemp(buf)
+      if fd < 0 {
+         free(buf)
+         return {"ok": false, "path": "", "fp": 0}
+      }
+      def actual_path = cstr_to_str(buf)
+      free(buf)
+      def fp = _fdopen(fd, cptr("wb"))
+      if fp == 0 {
+         _close_fd(fd)
+         match file_remove(actual_path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }
+         return {"ok": false, "path": "", "fp": 0}
+      }
+      return {"ok": true, "path": actual_path, "fp": fp}
+   } #endif
 }
 
 fn _timeout_sec(any v) int {
@@ -157,8 +210,8 @@ fn _has_ctl(any s) bool {
    mut i = 0
    def n = s.len
    while i < n {
-      def c = load8(s, i)
-      if c == 0 || c == 10 || c == 13 { return true }
+      def c = load8(s, i) & 255
+      if (c < 32 && c != 9) || c == 127 { return true }
       i += 1
    }
    false
@@ -416,6 +469,62 @@ fn _http1_authority(str host, int port) str {
    if port == 80 { h } else { h + ":" + to_str(port) }
 }
 
+fn _http1_valid_token(str s) bool {
+   if s.len == 0 { return false }
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+         c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
+         c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
+         c == 96 || c == 124 || c == 126) { return false }
+      i += 1
+   }
+   true
+}
+
+fn _http1_same_origin(str url_a, str url_b) bool {
+   def a = http.http_parse_url_ex(url_a)
+   def b = http.http_parse_url_ex(url_b)
+   if !a.get("ok", false) || !b.get("ok", false) { return false }
+   lower(to_str(a.get("scheme", ""))) == lower(to_str(b.get("scheme", ""))) &&
+   lower(to_str(a.get("host", ""))) == lower(to_str(b.get("host", ""))) &&
+   int(a.get("port", 0)) == int(b.get("port", 0))
+}
+
+fn _http1_is_sensitive_header(str name) bool {
+   def n = lower(strip(name))
+   n == "authorization" || n == "proxy-authorization" || n == "cookie"
+}
+
+fn _http1_strip_sensitive_headers(any headers) any {
+   if is_dict(headers) {
+      mut out = _d.dict(16)
+      def items = _d.dict_items(headers)
+      mut i = 0
+      while i < items.len {
+         def pair = items.get(i)
+         def k = to_str(pair.get(0))
+         if !_http1_is_sensitive_header(k) { out[k] = pair.get(1) }
+         i += 1
+      }
+      return out
+   }
+   if is_list(headers) || is_tuple(headers) {
+      mut out = []
+      mut i = 0
+      while i < headers.len {
+         def line = to_str(headers.get(i))
+         def colon = find(line, ":")
+         def name = colon > 0 ? slice(line, 0, colon) : ""
+         if !_http1_is_sensitive_header(name) { out = out.append(line) }
+         i += 1
+      }
+      return out
+   }
+   headers
+}
+
 fn _http1_resolve(str base, str loc) str {
    def l = strip(loc)
    def ll = lower(l)
@@ -460,14 +569,18 @@ fn _http1_exchange(str method, str url, any data, any headers, int timeout_sec, 
          def pair = items.get(i)
          def k = strip(to_str(pair.get(0)))
          def v = strip(to_str(pair.get(1)))
-         if k.len > 0 && v.len > 0 { extra_headers = extra_headers + k + ": " + v + "\r\n" }
+         if k.len > 0 && v.len > 0 && _http1_valid_token(k) && !_has_ctl(v) { extra_headers = extra_headers + k + ": " + v + "\r\n" }
          i += 1
       }
    } elif is_list(headers) || is_tuple(headers) {
       mut j = 0
       while j < headers.len {
          def line = strip(to_str(headers.get(j)))
-         if line.len > 0 { extra_headers = extra_headers + line + "\r\n" }
+         def colon = find(line, ":")
+         if colon > 0 && !_has_ctl(line) {
+            def k = strip(slice(line, 0, colon))
+            if _http1_valid_token(k) { extra_headers = extra_headers + line + "\r\n" }
+         }
          j += 1
       }
    }
@@ -478,24 +591,51 @@ fn _http1_exchange(str method, str url, any data, any headers, int timeout_sec, 
    }
    def full_request = request_line + headers_str + extra_headers + "\r\n" + body_str
    if socket.write_socket_all(sock, full_request) != full_request.len { return _http1_fail(method, url, "HTTP write failed") }
-   mut response = ""
-   mut total = 0
-   while total < 10485760 {
+   mut st = h1_response_new(method, 65536, 10485760)
+   mut head_raw = ""
+   mut head_done = false
+   def deadline = ticks() + timeout_sec * 1000000000
+   while !st.get("done", false) {
+      if ticks() >= deadline { return _http1_fail(method, url, "HTTP read timeout") }
       def chunk = socket.read_socket(sock, 8192)
-      if chunk.len == 0 { break }
-      response = response + chunk
-      total += chunk.len
+      if chunk.len == 0 {
+         st = h1_response_feed(st, "", true)
+         break
+      }
+      if !head_done && head_raw.len < 65536 {
+         head_raw = head_raw + chunk
+         if find(head_raw, "\r\n\r\n") >= 0 { head_done = true }
+      }
+      st = h1_response_feed(st, chunk, false)
+      if !st.get("ok", false) { break }
    }
-   mut header_end = find(response, "\r\n\r\n")
-   mut split_len = 4
-   if header_end < 0 {
-      header_end = find(response, "\n\n")
-      split_len = 2
+   if !st.get("ok", false) || !st.get("done", false) {
+      return _http1_fail(method, url, to_str(st.get("message", "invalid HTTP response")))
    }
-   if header_end < 0 { return _http1_fail(method, url, "invalid HTTP response") }
-   def headers_part = slice(response, 0, header_end)
-   def body = slice(response, header_end + split_len, response.len)
-   _http1_result(headers_part, body, method, url, 0)
+   def resp = st.get("response", _d.dict(4))
+   def body = to_str(st.get("body", ""))
+   def status = int(resp.get("status", 0))
+   def head_end = find(head_raw, "\r\n\r\n")
+   def raw_headers = head_end >= 0 ? slice(head_raw, 0, head_end) : ""
+   def raw_wire = raw_headers.len > 0 ? (raw_headers + "\r\n\r\n" + body) : body
+   {
+      "ok": status >= 200 && status < 300,
+      "protocol": to_str(resp.get("protocol", "HTTP/1.1")),
+      "status": status,
+      "reason": to_str(resp.get("reason", "")),
+      "headers": resp.get("headers", _d.dict(16)),
+      "raw_headers": raw_headers,
+      "body": body,
+      "raw": raw_wire,
+      "raw_all_headers": raw_headers,
+      "method": method,
+      "url": url,
+      "transport": "http1",
+      "tls": false,
+      "curl_code": 0,
+      "error": "",
+      "redirects": 0
+   }
 }
 
 fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_sec=60, any user_agent="nytrix/1.0", any options=0) dict {
@@ -511,12 +651,13 @@ fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_se
    mut current_url = url
    mut current_method = m
    mut current_data = data
+   mut current_headers = headers
    mut redirects = 0
    mut final = _http1_fail(m, url, "request failed")
    def follow = _opt_bool(options, "follow", true)
    def max_redirects = _opt_int(options, "max_redirects", 10, 0, 100)
    while true {
-      def parsed = _http1_exchange(current_method, current_url, current_data, headers, timeout_v, ua_v, options)
+      def parsed = _http1_exchange(current_method, current_url, current_data, current_headers, timeout_v, ua_v, options)
       final = parsed
       def status = int(parsed.get("status", 0))
       if !follow { break }
@@ -524,13 +665,16 @@ fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_se
       def response_headers = parsed.get("headers", dict(0))
       def location = is_dict(response_headers) ? response_headers.get("location", "") : ""
       if !is_str(location) || strip(location).len == 0 { break }
+      if _has_ctl(location) { final = _http1_fail(current_method, current_url, "invalid redirect location") break }
       if redirects >= max_redirects {
          final = final.set("error", "too many redirects")
          final = final.set("ok", false)
          break
       }
       redirects += 1
-      current_url = _http1_resolve(current_url, location)
+      def next_url = _http1_resolve(current_url, location)
+      if !_http1_same_origin(current_url, next_url) { current_headers = _http1_strip_sensitive_headers(current_headers) }
+      current_url = next_url
       def next_low = lower(current_url)
       if startswith(next_low, "https://") {
          final = _http1_fail(current_method, current_url, "https requires libcurl(TLS)")
@@ -563,10 +707,9 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    if !(startswith(low, "http://") || startswith(low, "https://")) { return _curl_result("", "", m, url, 1) }
    def timeout_v = _timeout_sec(timeout_sec)
    def ua_v = _ua(user_agent)
-   def body_path = _tmp_path("body")
-   def header_path = _tmp_path("headers")
-   if !is_str(body_path) || body_path.len == 0 || !is_str(header_path) || header_path.len == 0 { return _curl_result("", "", m, url, 1) }
    mut remove_tmp = true
+   mut body_path = ""
+   mut header_path = ""
    mut body_fp = 0
    mut header_fp = 0
    mut curl = 0
@@ -579,12 +722,16 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
       if body_fp != 0 { _fclose(body_fp) }
       if header_fp != 0 { _fclose(header_fp) }
       if remove_tmp {
-         match file_remove(body_path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }
-         match file_remove(header_path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } }
+         if body_path.len > 0 { match file_remove(body_path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } } }
+         if header_path.len > 0 { match file_remove(header_path) { ok(ignoredok) -> { ignoredok } err(ignorederr) -> { ignorederr } } }
       }
    }
-   body_fp = _fopen(cptr(body_path), cptr("wb"))
-   header_fp = _fopen(cptr(header_path), cptr("wb"))
+   def body_tmp = _open_private_tmp("body")
+   def header_tmp = _open_private_tmp("headers")
+   body_path = to_str(body_tmp.get("path", ""))
+   header_path = to_str(header_tmp.get("path", ""))
+   body_fp = body_tmp.get("fp", 0)
+   header_fp = header_tmp.get("fp", 0)
    if body_fp == 0 || header_fp == 0 { return _curl_result("", "", m, url, 1) }
    curl = calls.pointer0(_p_easy_init)
    if curl == 0 { return _curl_result("", "", m, url, 1) }
@@ -603,6 +750,13 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    def ok_to   = calls.any3(_p_easy_setopt, curl, _CURLOPT_TIMEOUT, timeout_v) == 0
    def ok_ua   = calls.any3(_p_easy_setopt, curl, _CURLOPT_USERAGENT, cstr(ua_v)) == 0
    def ok_sig  = calls.any3(_p_easy_setopt, curl, _CURLOPT_NOSIGNAL, 1) == 0
+   ;; Restrict libcurl to http/https on initial request and redirects to prevent SSRF via file://, gopher://, etc.
+   if calls.any3(_p_easy_setopt, curl, _CURLOPT_PROTOCOLS_STR, cstr("http,https")) != 0 {
+      _ = calls.any3(_p_easy_setopt, curl, _CURLOPT_PROTOCOLS, _CURLPROTO_HTTP_HTTPS)
+   }
+   if calls.any3(_p_easy_setopt, curl, _CURLOPT_REDIR_PROTOCOLS_STR, cstr("http,https")) != 0 {
+      _ = calls.any3(_p_easy_setopt, curl, _CURLOPT_REDIR_PROTOCOLS, _CURLPROTO_HTTP_HTTPS)
+   }
    mut ok_extra = true
    def timeout_ms = _opt_int_any(options, ["timeout_ms", "read_timeout_ms"], 0, 0, 2147483647)
    if timeout_ms > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_TIMEOUT_MS, timeout_ms) == 0 }

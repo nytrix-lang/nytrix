@@ -84,7 +84,7 @@ fn _clean_sub_mod_expr(str left0, str right0) str {
    if quotient.len == 0 { return "" }
    def divisor = int(quotient.get("divisor", 0))
    if divisor <= 1 || int(right_mul.get("factor", 0)) != divisor || !_clean_same_expr_text(left, quotient.get("base", "")) { return "" }
-   left + " % " + to_str(divisor)
+   _clean_paren(left) + " % " + to_str(divisor)
 }
 
 fn _clean_mba_same_expr(str a0, str b0) bool { _clean_strip_outer_balanced_parens(a0) == _clean_strip_outer_balanced_parens(b0) }

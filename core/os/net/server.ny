@@ -18,6 +18,7 @@ use core.common as common
 use core.os.net.context as netctx
 use core.os.net.socket as sock
 use core.os.net.http as http
+use core.os.net.h1 (h1_chunked_new, h1_chunked_feed)
 use core.math.parse.data.json as jsonlib
 use core.os.time as time
 
@@ -40,7 +41,9 @@ fn status_text(int status) str {
    if status == 403 { return "Forbidden" }
    if status == 404 { return "Not Found" }
    if status == 405 { return "Method Not Allowed" }
+   if status == 408 { return "Request Timeout" }
    if status == 409 { return "Conflict" }
+   if status == 413 { return "Payload Too Large" }
    if status == 415 { return "Unsupported Media Type" }
    if status == 429 { return "Too Many Requests" }
    if status == 500 { return "Internal Server Error" }
@@ -230,7 +233,55 @@ fn json(any value, int status=200, any headers=0) dict { json_response(value, st
 
 fn redirect(str location, int status=302) dict {
    "Builds a redirect response."
+   if location.len == 0 || _has_any_ctl(location) { return bad_request("Invalid Redirect\n") }
    response("", status, {"location": location, "content-type": "text/plain; charset=utf-8"})
+}
+
+fn _is_tchar(int c) bool {
+   ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+      c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
+      c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
+      c == 96 || c == 124 || c == 126)
+}
+
+fn _is_token(str s) bool {
+   if s.len == 0 { return false }
+   mut i = 0
+   while i < s.len { if !_is_tchar(load8(s, i) & 255) { return false } i += 1 }
+   true
+}
+
+fn _has_any_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c < 32 || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
+fn _has_value_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if (c < 32 && c != 9) || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
+fn _parse_strict_cl(str raw) int {
+   if raw.len == 0 || raw.len > 10 { return -1 }
+   mut n = 0
+   mut i = 0
+   while i < raw.len {
+      def c = load8(raw, i) & 255
+      if c < 48 || c > 57 || n > (2147483647 - (c - 48)) / 10 { return -1 }
+      n = n * 10 + (c - 48)
+      i += 1
+   }
+   n
 }
 
 fn bad_request(any body="Bad Request\n") dict { text(body, 400) }
@@ -248,7 +299,7 @@ fn _headers_wire(any headers) str {
          def pair = items[i]
          def k = to_str(pair.get(0))
          def v = to_str(pair.get(1))
-         if k.len > 0 && find(k, "\n") < 0 && find(k, "\r") < 0 && find(v, "\n") < 0 && find(v, "\r") < 0 {
+         if _is_token(k) && !_has_value_ctl(v) {
             b = builder_append(b, k + ": " + v + "\r\n")
          }
          i += 1
@@ -282,33 +333,42 @@ fn send_response(int fd, any res, str method="GET") int {
 }
 
 fn _split_head_body(str raw) list {
-   mut idx = find(raw, "\r\n\r\n")
-   mut sep = 4
-   if idx < 0 {
-      idx = find(raw, "\n\n")
-      sep = 2
-   }
+   def idx = find(raw, "\r\n\r\n")
    if idx < 0 { return [raw, ""] }
-   [slice(raw, 0, idx), slice(raw, idx + sep, raw.len)]
+   [slice(raw, 0, idx), slice(raw, idx + 4, raw.len)]
 }
 
 fn parse_request(any raw, any peer="") dict {
    "Parses a raw HTTP request into a request dictionary."
    mut req = {"ok": false, "method": "", "target": "", "path": "", "query": "", "query_params": _d.dict(4), "version": "", "headers": _d.dict(16), "body": "", "raw": raw, "peer": peer}
    if !is_str(raw) || raw.len == 0 { return req }
+   def sep_at = find(raw, "\r\n\r\n")
+   if sep_at < 0 { return req }
    def hb = _split_head_body(raw)
    def head = hb[0]
    req["body"] = hb[1]
-   def lines = split(head, "\n")
+   mut ci = 0
+   while ci < head.len {
+      def ch = load8(head, ci) & 255
+      if ch == 10 && (ci == 0 || load8(head, ci - 1) != 13) { return req }
+      if ch == 13 && (ci + 1 >= head.len || load8(head, ci + 1) != 10) { return req }
+      ci += 1
+   }
+   def lines = split(head, "\r\n")
    if lines.len == 0 { return req }
-   def first = strip(lines[0])
-   def parts = split_words(first)
-   if parts.len < 2 { return req }
-   def method = to_str(upper(parts[0]))
+   def first = to_str(lines[0])
+   if first.len == 0 || first.len > 8192 || _has_any_ctl(first) { return req }
+   def parts = split(first, " ")
+   if parts.len != 3 { return req }
+   def method = to_str(parts[0])
+   if method.len > 32 || !_is_token(method) { return req }
    req["method"] = method
    def request_target = to_str(parts[1])
+   if request_target.len == 0 || request_target.len > 8192 || _has_any_ctl(request_target) { return req }
    req["target"] = request_target
-   req["version"] = (parts.len >= 3) ? parts[2] : "HTTP/1.0"
+   def version = to_str(parts[2])
+   if version != "HTTP/1.0" && version != "HTTP/1.1" { return req }
+   req["version"] = version
    mut target = request_target
    if startswith(lower(target), "http://") || startswith(lower(target), "https://") {
       def u = http.http_parse_url_ex(target)
@@ -327,47 +387,104 @@ fn parse_request(any raw, any peer="") dict {
    mut h = _d.dict(16)
    mut i = 1
    while i < lines.len {
-      def line = strip(lines[i])
-      if line.len > 0 {
-         def c = find(line, ":")
-         if c > 0 { h[lower(strip(slice(line, 0, c)))] = strip(slice(line, c + 1, line.len)) }
+      if i > 128 { return req }
+      def line = to_str(lines[i])
+      if line.len == 0 { return req }
+      def c0 = load8(line, 0) & 255
+      if c0 == 32 || c0 == 9 { return req }
+      def c = find(line, ":")
+      if c <= 0 { return req }
+      def raw_name = slice(line, 0, c)
+      if !_is_token(raw_name) { return req }
+      def name = lower(raw_name)
+      def val = strip(slice(line, c + 1, line.len))
+      if _has_value_ctl(val) { return req }
+      if h.contains(name) {
+         if name == "content-length" || name == "transfer-encoding" || name == "host" { return req }
+         h[name] = to_str(h.get(name, "")) + (name == "cookie" ? "; " : ", ") + val
+      } else {
+         h[name] = val
       }
       i += 1
+   }
+   if h.contains("transfer-encoding") && h.contains("content-length") { return req }
+   if h.contains("transfer-encoding") && lower(to_str(h.get("transfer-encoding", ""))) != "chunked" {
+      req["status"] = 501
+      return req
+   }
+   if h.contains("content-length") && _parse_strict_cl(to_str(h.get("content-length", ""))) < 0 {
+      return req
    }
    req["headers"] = h
    req = _d.dict_set(req, "ok", true)
    req
 }
 
-fn _read_header_buffer(int fd, int max_header) str {
+fn _read_header_buffer(int fd, int max_header, int deadline_ns) str {
    mut raw = ""
    while raw.len < max_header {
+      if deadline_ns > 0 && time.ticks() >= deadline_ns { return "" }
       def left = max_header - raw.len
       def want = left < 4096 ? left : 4096
       def chunk = sock.read_socket(fd, want)
       if !is_str(chunk) || chunk.len == 0 { break }
       raw = raw + chunk
-      if endswith(raw, "\r\n\r\n") || endswith(raw, "\n\n") { break }
-      if find(raw, "\r\n\r\n") >= 0 || find(raw, "\n\n") >= 0 { break }
+      if find(raw, "\r\n\r\n") >= 0 { break }
    }
    raw
 }
 
-fn read_request(int fd, int max_header=65536, int max_body=10485760, any peer=0) dict {
+fn read_request(int fd, int max_header=65536, int max_body=10485760, any peer=0, int timeout_ms=10000) dict {
    "Reads and parses one HTTP request from a socket."
    if max_header < 1024 { max_header = 1024 }
    if max_body < 0 { max_body = 0 }
-   def raw0 = _read_header_buffer(fd, max_header)
+   def deadline_ns = timeout_ms > 0 ? (time.ticks() + timeout_ms * 1000000) : 0
+   def raw0 = _read_header_buffer(fd, max_header, deadline_ns)
    if raw0.len == 0 { return parse_request("", peer) }
    def req0 = parse_request(raw0, peer)
    if !is_dict(req0) {
       return {"ok": false, "error": "request parser returned invalid shape", "status": 400, "raw": raw0, "peer": peer}
    }
-   def cl = atoi(header(req0.get("headers", 0), "content-length", "0"))
-   if cl > 0 {
+   if !req0.get("ok", false) { return req0 }
+   def hdrs = req0.get("headers", _d.dict(4))
+   if hdrs.contains("transfer-encoding") {
+      mut dec = h1_chunked_feed(h1_chunked_new(max_body), to_str(req0.get("body", "")), false)
+      mut decoded = to_str(dec.get("output", ""))
+      while dec.get("ok", false) && !dec.get("done", false) {
+         if deadline_ns > 0 && time.ticks() >= deadline_ns {
+            return {"ok": false, "error": "request timeout", "status": 408, "raw": raw0, "peer": peer}
+         }
+         def part = sock.read_socket(fd, 8192)
+         if !is_str(part) || part.len == 0 {
+            dec = h1_chunked_feed(dec, "", true)
+            break
+         }
+         dec = h1_chunked_feed(dec, part, false)
+         decoded = decoded + to_str(dec.get("output", ""))
+      }
+      if !dec.get("ok", false) || !dec.get("done", false) {
+         def st_code = int(dec.get("error", 0)) == 13 ? 413 : 400
+         return {"ok": false, "error": to_str(dec.get("message", "malformed chunked body")), "status": st_code, "raw": raw0, "peer": peer}
+      }
+      req0["body"] = decoded
+      req0["raw"] = raw0
+      return req0
+   }
+   def cl_str = to_str(header(hdrs, "content-length", ""))
+   if cl_str.len > 0 {
+      def cl = _parse_strict_cl(cl_str)
+      if cl < 0 { return {"ok": false, "error": "invalid content-length", "status": 400, "raw": raw0, "peer": peer} }
       if cl > max_body { return {"ok": false, "error": "request body too large", "status": 413, "raw": raw0, "peer": peer} }
-      mut body = req0.get("body", "")
-      if body.len < cl { body = body + sock.read_socket_exact(fd, cl - body.len) }
+      mut body = to_str(req0.get("body", ""))
+      while body.len < cl {
+         if deadline_ns > 0 && time.ticks() >= deadline_ns {
+            return {"ok": false, "error": "request timeout", "status": 408, "raw": raw0, "peer": peer}
+         }
+         def more = sock.read_socket_exact(fd, cl - body.len)
+         if more.len == 0 { break }
+         body = body + more
+      }
+      if body.len < cl { return {"ok": false, "error": "truncated request body", "status": 400, "raw": raw0, "peer": peer} }
       if body.len > cl { body = slice(body, 0, cl) }
       req0["body"] = body
       req0["raw"] = raw0
@@ -383,8 +500,10 @@ fn handle_client(int fd, fnptr handler, any peer=0) dict {
       return {"ok": false, "error": "request reader returned invalid shape", "status": 400, "peer": peer}
    }
    if !req.get("ok", false) {
-      send_response(fd, bad_request(), "GET")
-      return {"ok": false, "request": req, "status": 400, "peer": peer}
+      def err_status = int(req.get("status", 400))
+      def code = err_status >= 400 && err_status < 600 ? err_status : 400
+      send_response(fd, text(status_text(code) + "\n", code), "GET")
+      return {"ok": false, "request": req, "status": code, "peer": peer}
    }
    def res = handler(req)
    def status = _coerce_response(res).get("status", 200)
@@ -395,6 +514,7 @@ fn handle_client(int fd, fnptr handler, any peer=0) dict {
 fn serve_once_fd(int server_fd, fnptr handler, int timeout_ms=0) dict {
    "Accepts and handles one client on an existing listening socket."
    if timeout_ms > 0 { sock.socket_set_timeout_ms(server_fd, timeout_ms) }
+   def client_timeout = timeout_ms > 0 ? timeout_ms : 10000
    def accepted = sock.socket_accept_info(server_fd)
    ;; Older/native socket lowering can expose the accepted fd directly even
    ;; though the structured API is preferred.  Keep the server boundary
@@ -404,6 +524,7 @@ fn serve_once_fd(int server_fd, fnptr handler, int timeout_ms=0) dict {
       def c = accepted.get("fd", -1)
       if !is_int(c) || c < 0 { return {"ok": false, "error": "accept failed"} }
       defer { sock.close_socket(c) }
+      _ = sock.socket_set_timeout_ms(c, client_timeout)
       return handle_client(c, handler, accepted)
    }
    ;; Keep the legacy fd representation explicit after the dynamic type
@@ -413,6 +534,7 @@ fn serve_once_fd(int server_fd, fnptr handler, int timeout_ms=0) dict {
    def accepted_fd = int(accepted)
    if accepted_fd < 0 { return {"ok": false, "error": "accept failed"} }
    defer { sock.close_socket(accepted_fd) }
+   _ = sock.socket_set_timeout_ms(accepted_fd, client_timeout)
    handle_client(accepted_fd, handler, 0)
 }
 
