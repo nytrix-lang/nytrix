@@ -3,7 +3,7 @@ shape bench_loop_unswitch {
   generator "stress"
   features ["perf", "loop_unswitch", "c-vs-ny", "checksum"]
   budget {
-    max_native_c_ratio 2.0
+    max_native_c_ratio 1.6
     max_native_llvm_ratio 2.0
   }
   template ny-test-case

@@ -126,6 +126,7 @@ fn function_key_from_scancode(any scancode, any backend_name="") int {
       if key > 0 { return key }
       if code == 95 { return KEY_F11 }
       if code == 96 { return KEY_F12 }
+      return KEY_NULL
    }
    elif b == "wayland" {
       def key = _function_key_range(code, 59, 68, KEY_F1)
@@ -154,6 +155,7 @@ fn event_function_key(any data, any backend_name="") int {
    if !is_dict(data) { return KEY_NULL }
    def from_key = normalize_key(data.get("key", KEY_NULL))
    if is_function_key(from_key) { return from_key }
+   if from_key != KEY_NULL { return KEY_NULL }
    def from_raw = normalize_key(data.get("raw_key", data.get("scancode", KEY_NULL)))
    if is_function_key(from_raw) { return from_raw }
    mut b = str.lower(str.strip(to_str(backend_name)))
@@ -303,7 +305,7 @@ fn touch_pos(any index=0, any win_ref=0) list {
    "Returns [x, y] for the contact at `index`; Cocoa indirect contacts use normalized device coordinates."
    def win = _resolve_window(win_ref)
    def i = int(index)
-   win ? window.touch_pos(win, i) : [0.0, 0.0]
+   win && i >= 0 ? window.touch_pos(win, i) : [0.0, 0.0]
 }
 
 fn touch_active(any index=0, any win_ref=0) bool {
@@ -311,14 +313,14 @@ fn touch_active(any index=0, any win_ref=0) bool {
    without a touch device always return false."
    def win = _resolve_window(win_ref)
    def i = int(index)
-   win ? window.touch_active(win, i) : false
+   win && i >= 0 ? window.touch_active(win, i) : false
 }
 
 fn touch_id(any index=0, any win_ref=0) int {
    "Returns the stable identifier for an active touch at `index`, or -1."
    def win = _resolve_window(win_ref)
    def i = int(index)
-   win && window.touch_active(win, i) ? window.touch_id(win, i) : -1
+   win && i >= 0 && window.touch_active(win, i) ? window.touch_id(win, i) : -1
 }
 
 fn touch_cancelled(any id, any win_ref=0) bool {
@@ -395,6 +397,8 @@ fn scale_event_xy(any win, any ev_data, any view_w, any view_h) any {
    out["raw_y"] = raw_y
    mut px = raw_x * sx
    mut py = raw_y * sy
+   mut dsx = sx
+   mut dsy = sy
    ;; Backends usually deliver mouse events in logical/window pixels, but some
    ;; X11/Wayland/raw-cursor transitions can briefly expose a bogus logical
    ;; window size.  When that happens, scaling collapses valid in-window events
@@ -407,11 +411,13 @@ fn scale_event_xy(any win, any ev_data, any view_w, any view_h) any {
    if raw_inside && (collapsed || blown) {
       px = raw_x
       py = raw_y
+      dsx = 1.0
+      dsy = 1.0
    }
    out["x"] = min(max(px, 0.0), max(vw - 1.0, 0.0))
    out["y"] = min(max(py, 0.0), max(vh - 1.0, 0.0))
-   if ev_data.contains("dx") { out["dx"] = float(ev_data.get("dx", 0.0)) * sx }
-   if ev_data.contains("dy") { out["dy"] = float(ev_data.get("dy", 0.0)) * sy }
+   if ev_data.contains("dx") { out["dx"] = float(ev_data.get("dx", 0.0)) * dsx }
+   if ev_data.contains("dy") { out["dy"] = float(ev_data.get("dy", 0.0)) * dsy }
    out
 }
 

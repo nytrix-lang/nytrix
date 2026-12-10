@@ -5,7 +5,8 @@
 ;; - core.math
 module core.math.stat(mean, median, mode, variance, stddev, cov, corr, quantile, zscore, describe)
 use core
-use core.math.float (float, sqrt)
+use core.math.float (float)
+use core.math.scalar (sqrt)
 
 fn mean(seq xs) f64 {
    "Returns the arithmetic mean of a sequence."
@@ -43,7 +44,7 @@ fn mode(seq xs) any {
    while i < n {
       def v = xs.get(i)
       def cnt = dict_get(counts, v, 0) + 1
-      counts.set(v, cnt)
+      counts = counts.set(v, cnt)
       if cnt > max_cnt {
          max_cnt = cnt
          best_val = v
@@ -105,6 +106,8 @@ fn quantile(seq xs, f64 q) f64 {
    if n == 0 { return 0.0 }
    if n == 1 { return float(xs.get(0)) }
    mut s = sorted(xs)
+   if q <= 0.0 { return float(s.get(0)) }
+   if q >= 1.0 { return float(s.get(n - 1)) }
    def pos = q * float(n - 1)
    def idx = __flt_floor(pos)
    def frac = pos - float(idx)
@@ -137,14 +140,14 @@ fn describe(seq xs) dict {
    }
    mut s = sorted(xs)
    mut stats = dict()
-   stats.set("count", n)
-   stats.set("mean", mean(xs))
-   stats.set("std", stddev(xs, true))
-   stats.set("min", s.get(0))
-   stats.set("q25", quantile(s, 0.25))
-   stats.set("median", median(s))
-   stats.set("q75", quantile(s, 0.75))
-   stats.set("max", s.get(n - 1))
+   stats = stats.set("count", n)
+   stats = stats.set("mean", mean(xs))
+   stats = stats.set("std", stddev(xs, true))
+   stats = stats.set("min", s.get(0))
+   stats = stats.set("q25", quantile(s, 0.25))
+   stats = stats.set("median", median(s))
+   stats = stats.set("q75", quantile(s, 0.75))
+   stats = stats.set("max", s.get(n - 1))
    stats
 }
 

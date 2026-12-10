@@ -3,7 +3,7 @@ shape licm-math {
   generator "stress"
   features ["perf", "licm", "c-vs-ny", "native", "checksum", "time"]
   budget {
-    max_native_c_ratio 2.0
+    max_native_c_ratio 1.6
     max_native_llvm_ratio 2.0
   }
   template ny-test-case

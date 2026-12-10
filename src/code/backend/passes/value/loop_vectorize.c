@@ -627,12 +627,14 @@ static bool lv_two_level_iv_enabled(void) {
 }
 
 /*
- * Kept experimental until indexed-read lowering and its cost model are checked
- * against the scalar fallback on all supported targets.
+ * Enable bounded indexed reads on the supported four-lane AVX2 path.
+ * Retain an explicit scalar fallback for differential testing.
  */
 static bool lv_indexed_reads_enabled(void) {
   const char *env = getenv("NYTRIX_VEC_INDEXED_READS");
-  return env && strcmp(env, "1") == 0;
+  return !(env && *env &&
+           (strcmp(env, "0") == 0 || strcmp(env, "off") == 0 ||
+            strcmp(env, "false") == 0));
 }
 
 static affine_t affine_value(const nyr_func_t *f, const int *defs,

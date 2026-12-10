@@ -20,7 +20,7 @@ def FTP_MAX_FILE = 67108864
 
 fn _ftp_has_crlf(str s) bool {
    mut i = 0
-   while i < s.len { def c = load8(s, i) if c == 0 || c == 10 || c == 13 { return true } i += 1 }
+   while i < s.len { def c = load8(s, i) & 255 if c < 32 || c == 127 { return true } i += 1 }
    false
 }
 
@@ -84,15 +84,15 @@ fn _ftp_read_reply(dict session) dict {
    {"ok": false, "error": NET_EOVERFLOW, "code": 0, "lines": []}
 }
 
-fn ftp_connect(str host, int port=21, int timeout_ms=10000, bool implicit_tls=false) dict {
+fn ftp_connect(str host, int port=21, int timeout_ms=10000, bool implicit_tls=false, list roots=[]) dict {
    "Connect to an FTP control channel and consume the 220 greeting."
    if host.len == 0 || port < 1 || port > 65535 { return {"ok": false, "error": NET_EINVAL, "fd": -1} }
    def fd = socket_connect(host, port)
    if fd < 0 { return {"ok": false, "error": NET_EIO, "fd": -1} }
    _ = socket_set_timeout_ms(fd, timeout_ms)
-   mut session={"fd":fd,"host":host,"port":port,"timeout_ms":timeout_ms,"secure":false,"tls":{},"rxbuf":"","closed":false,"logged_in":false,"data_fd":-1}
+   mut session={"fd":fd,"host":host,"port":port,"timeout_ms":timeout_ms,"secure":false,"tls":{},"roots":roots,"rxbuf":"","closed":false,"logged_in":false,"data_fd":-1}
    if implicit_tls {
-      def hs=tls13_client_handshake(fd,host,[],"none",timeout_ms)
+      def hs=tls13_client_handshake(fd,host,roots,"none",timeout_ms)
       if !hs.get("ok",false) { return {"ok":false,"error":hs.get("error",NET_EPROTO),"fd":-1} }
       session=session.set("secure",true).set("tls",hs.get("session",{}))
    }
@@ -109,7 +109,7 @@ fn ftp_connect(str host, int port=21, int timeout_ms=10000, bool implicit_tls=fa
    }
    {"ok": true, "error": NET_OK, "fd": fd, "host": host, "port": port,
       "timeout_ms": timeout_ms, "closed": false, "logged_in": false, "data_fd": -1,
-      "secure":session.get("secure",false),"tls":session.get("tls",{}),"rxbuf":session.get("rxbuf",""),
+      "secure":session.get("secure",false),"tls":session.get("tls",{}),"roots":roots,"rxbuf":session.get("rxbuf",""),
       "control_ip":gethostbyname(host)!=0?ipv4_format(gethostbyname(host)):host,"active":false,"data_listener":-1}
 }
 
@@ -152,15 +152,17 @@ fn ftp_login(dict session, str user, str password) dict {
    p
 }
 
-fn ftp_starttls(dict session) dict {
+fn ftp_starttls(dict session, list roots=[]) dict {
    "Upgrade an FTP control channel with AUTH TLS; caller must use passive FTPS data channels too."
    if session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def r=ftp_command(session,"AUTH","TLS")
    if !r.get("ok",false)||int(r.get("code",0))!=234 { return r.set("ok",false).set("error",NET_EPROTO) }
    session=r.get("session",session)
-   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+   if to_str(session.get("rxbuf","")).len>0 { _=ftp_close(session) return {"ok":false,"error":NET_EPROTO,"session":session.set("fd",-1)} }
+   def use_roots=roots.len>0?roots:session.get("roots",[])
+   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),use_roots,"none",int(session.get("timeout_ms",10000)))
    if !hs.get("ok",false) { return {"ok":false,"error":hs.get("error",NET_EPROTO),"session":session.set("fd",-1)} }
-   {"ok":true,"error":NET_OK,"session":session.set("secure",true).set("tls",hs.get("session",{})).set("rxbuf","")}
+   {"ok":true,"error":NET_OK,"session":session.set("secure",true).set("tls",hs.get("session",{})).set("roots",use_roots).set("rxbuf","")}
 }
 
 fn _ftp_pasv_tuple(str text) dict {
@@ -197,7 +199,7 @@ fn ftp_pasv(dict session) dict {
    _ = socket_set_timeout_ms(fd, int(session.get("timeout_ms", 10000)))
    mut data_tls={}
    if session.get("secure",false) {
-      def hs=tls13_client_handshake(fd,to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+      def hs=tls13_client_handshake(fd,to_str(session.get("host","")),session.get("roots",[]),"none",int(session.get("timeout_ms",10000)))
       if !hs.get("ok",false) { return r.set("ok",false).set("error",hs.get("error",NET_EPROTO)) }
       data_tls=hs.get("session",{})
    }
@@ -209,6 +211,9 @@ fn ftp_pasv(dict session) dict {
 
 fn ftp_active(dict session,str local_ipv4,int port=0) dict {
    "Enable active mode on a caller-selected local IPv4 interface and ephemeral or fixed port."
+   if ftp_port_argument(local_ipv4,1).len==0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   def old_listener=int(session.get("data_listener",-1))
+   if old_listener>=0 { _=close_socket(old_listener) session=session.set("data_listener",-1) }
    def listener=socket_bind(local_ipv4,port)
    if listener<0 { return {"ok":false,"error":NET_EIO,"session":session} }
    def bound=socket_bound_port(listener)
@@ -245,6 +250,8 @@ fn ftp_port_argument(str ipv4, int port) str {
 }
 
 fn _ftp_transfer(dict session, str command, str name, str upload="", int max_bytes=FTP_MAX_FILE) dict {
+   if max_bytes <= 0 || max_bytes > FTP_MAX_FILE { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
+   if (command == "RETR" || command == "STOR") && (name.len == 0 || _ftp_has_crlf(name)) { return {"ok": false, "error": NET_EINVAL, "session": session, "body": ""} }
    mut p={"ok":false,"session":session,"data_fd":-1}
    if session.get("active",false) { p={"ok":true,"session":session,"data_fd":-1} }
    else {
@@ -262,6 +269,7 @@ fn _ftp_transfer(dict session, str command, str name, str upload="", int max_byt
    mut dfd=int(p.get("data_fd", -1))
    if active {
       def listener=int(session.get("data_listener",-1))
+      if listener<0 { _=ftp_close(session) return {"ok":false,"error":NET_EINVAL,"session":session,"body":""} }
       if socket_poll_fds([listener],1,int(session.get("timeout_ms",10000))).len==0 {
          _=ftp_close(session)
          return {"ok":false,"error":NET_ETIMEDOUT,"session":session,"body":""}
@@ -276,7 +284,7 @@ fn _ftp_transfer(dict session, str command, str name, str upload="", int max_byt
       dfd=int(accepted.get("fd",-1))
       session=session.set("data_listener",-1).set("data_fd",dfd)
       if session.get("secure",false) {
-         def hs=tls13_client_handshake(dfd,to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+         def hs=tls13_client_handshake(dfd,to_str(session.get("host","")),session.get("roots",[]),"none",int(session.get("timeout_ms",10000)))
          if !hs.get("ok",false) { _=ftp_close(session) return {"ok":false,"error":hs.get("error",NET_EPROTO),"session":session,"body":""} }
          session=session.set("data_tls",hs.get("session",{}))
       }
@@ -326,10 +334,8 @@ fn _ftp_transfer(dict session, str command, str name, str upload="", int max_byt
       }
    }
    if session.get("secure",false) { _=tls13_close(dfd,session.get("data_tls",{})) } else { _ = close_socket(dfd) }
-   session=session.set("data_fd",-1).set("data_tls",{})
-   mut dict cs=c.get("session",session)
-   cs=cs.set("data_fd",-1).set("data_tls",{})
-   def final = _ftp_read_reply(cs)
+   session=session.set("data_fd",-1).set("data_tls",{}).set("data_listener",-1)
+   def final = _ftp_read_reply(session)
    if !final.get("ok", false) || int(final.get("code", 0)) != 226 {
       _ = ftp_close(session)
       return {"ok": false, "error": NET_EPROTO, "session": session, "body": ""}
@@ -362,7 +368,7 @@ fn ftp_close(dict session) dict {
    def fd = int(session.get("fd", -1))
    if session.get("secure",false) { _=tls13_close(fd,session.get("tls",{})) }
    elif fd >= 0 { _ = close_socket(fd) }
-   session.set("fd", -1).set("data_fd", -1).set("tls",{}).set("data_tls",{}).set("rxbuf", "").set("closed", true)
+   session = session.set("fd", -1).set("data_fd", -1).set("data_listener", -1).set("tls",{}).set("data_tls",{}).set("rxbuf", "").set("closed", true)
    {"ok": true, "error": NET_OK, "session": session}
 }
 

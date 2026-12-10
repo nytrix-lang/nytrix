@@ -267,11 +267,11 @@ fn _zip2_op(any av, any bv, int op) any {
    ;; Dynamic vector fields may carry boxed f64 values.  Route that case
    ;; through the typed floating-point operator so the generic integer-shaped
    ;; `core.add` bridge cannot reinterpret a float handle as an i64.
-   if is_float(av) && is_float(bv) {
-      if op == 0 { return __flt_add(av, bv) }
-      if op == 1 { return __flt_sub(av, bv) }
-      if op == 2 { return __flt_mul(av, bv) }
-      if op == 3 { return __flt_div(av, bv) }
+   if is_float(av) || is_float(bv) {
+      if op == 0 { return __flt_add(float(av), float(bv)) }
+      if op == 1 { return __flt_sub(float(av), float(bv)) }
+      if op == 2 { return __flt_mul(float(av), float(bv)) }
+      if op == 3 { return __flt_div(float(av), float(bv)) }
    }
    ;; Division always has floating-point vector semantics.  The generic core
    ;; bridge can lower boxed f64 components as integer words on the native
@@ -436,11 +436,9 @@ fn div(any a, any b) any {
 
 @inline
 fn _scalar_op(any v, any s, int op) any {
-   if is_float(v) && is_float(s) {
-      if op == 0 { return __flt_mul(v, s) }
-      return __flt_div(v, s)
-   }
-   op == 0 ? core.mul(v, s) : core.div(core.mul(v, 1.0), core.mul(s, 1.0))
+   if op == 1 { return __flt_div(float(v), float(s)) }
+   if is_float(v) || is_float(s) { return __flt_mul(float(v), float(s)) }
+   core.mul(v, s)
 }
 
 @inline
@@ -502,12 +500,12 @@ fn _divs_vector(any v, any s) any { _map_s(v, s, 1) }
 ;; integer-shaped `core.add`/`core.mul` path can reinterpret a float handle
 ;; as an i64.
 fn _vec_dot_prod(any av, any bv) any {
-   if is_float(av) && is_float(bv) { return __flt_mul(av, bv) }
+   if is_float(av) || is_float(bv) { return __flt_mul(float(av), float(bv)) }
    core.mul(av, bv)
 }
 
 fn _vec_dot_add(any acc, any prod) any {
-   if is_float(prod) { return __flt_add(float(acc), prod) }
+   if is_float(acc) || is_float(prod) { return __flt_add(float(acc), float(prod)) }
    core.add(acc, prod)
 }
 
@@ -659,9 +657,9 @@ fn cross3(any a, any b) vec3 {
    def bx = x(b)
    def by = y(b)
    def bz = z(b)
-   def rx = core.sub(core.mul(ay, bz), core.mul(az, by))
-   def ry = core.sub(core.mul(az, bx), core.mul(ax, bz))
-   def rz = core.sub(core.mul(ax, by), core.mul(ay, bx))
+   def rx = _zip2_op(_zip2_op(ay, bz, 2), _zip2_op(az, by, 2), 1)
+   def ry = _zip2_op(_zip2_op(az, bx, 2), _zip2_op(ax, bz, 2), 1)
+   def rz = _zip2_op(_zip2_op(ax, by, 2), _zip2_op(ay, bx, 2), 1)
    if is_dict(a) || is_dict(b) { return Vector3(rx, ry, rz) }
    vec3(
       rx,
@@ -688,9 +686,7 @@ fn magnitude(any v) f64 {
 @jit
 fn length3(any v) f64 {
    "Returns the 3D vector length without generic loop overhead."
-   def vx, vy = x(v), y(v)
-   def vz = z(v)
-   _vec_sqrt(core.add(core.add(core.mul(vx, vx), core.mul(vy, vy)), core.mul(vz, vz)))
+   _vec_sqrt(dot3(v, v))
 }
 
 @pure
@@ -699,10 +695,13 @@ fn normalize3(any v) vec3 {
    "Returns a unit-length 3D vector, preserving named Vector3 dictionaries."
    def vx, vy = x(v), y(v)
    def vz = z(v)
-   def l = _vec_sqrt(core.add(core.add(core.mul(vx, vx), core.mul(vy, vy)), core.mul(vz, vz)))
-   if l == 0 { return is_dict(v) ? Vector3(0.0, 0.0, 0.0) : vec3(0.0, 0.0, 0.0) }
-   if is_dict(v) { return Vector3(core.div(vx, l), core.div(vy, l), core.div(vz, l)) }
-   vec3(core.div(vx, l), core.div(vy, l), core.div(vz, l))
+   def l = length3(v)
+   if l == 0.0 { return is_dict(v) ? Vector3(0.0, 0.0, 0.0) : vec3(0.0, 0.0, 0.0) }
+   def nx = __flt_div(float(vx), l)
+   def ny = __flt_div(float(vy), l)
+   def nz = __flt_div(float(vz), l)
+   if is_dict(v) { return Vector3(nx, ny, nz) }
+   vec3(nx, ny, nz)
 }
 
 @pure

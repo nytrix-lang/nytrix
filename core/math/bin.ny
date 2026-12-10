@@ -216,9 +216,13 @@ fn rotl(int x, int n, int bits=32) int {
       32 -> simmd.rotl32(x, n)
       64 -> simmd.rotl64(x, n)
       _ -> {
+         if bits <= 0 || bits > 63 { return 0 }
          def mask = (1 << bits) - 1
-         def shift = n % bits
-         ((x << shift) | (x >> (bits - shift))) & mask
+         def v = x & mask
+         mut shift = n % bits
+         if shift < 0 { shift += bits }
+         if shift == 0 { return v }
+         ((v << shift) | (v >> (bits - shift))) & mask
       }
    }
 }
@@ -229,9 +233,13 @@ fn rotr(int x, int n, int bits=32) int {
       32 -> simmd.rotr32(x, n)
       64 -> simmd.rotr64(x, n)
       _ -> {
+         if bits <= 0 || bits > 63 { return 0 }
          def mask = (1 << bits) - 1
-         def shift = n % bits
-         ((x >> shift) | (x << (bits - shift))) & mask
+         def v = x & mask
+         mut shift = n % bits
+         if shift < 0 { shift += bits }
+         if shift == 0 { return v }
+         ((v >> shift) | (v << (bits - shift))) & mask
       }
    }
 }
@@ -601,6 +609,8 @@ fn _bytes_to_str(list<int> b) str {
 
 impl list {
    @inline
+   fn long(list b) bigint { _bytes_to_long(b) }
+   @inline
    fn hex(list<int> b) str { _bytes_to_hex(b) }
    @inline
    fn base64(list b) str { _bytes_to_base64(b) }
@@ -721,7 +731,7 @@ impl int {
    fn bytes(int x) list<int> { _long_to_bytes(x) }
 }
 
-fn bytes_to_long(list b) bigint { b.long }
+fn bytes_to_long(list b) bigint { _bytes_to_long(b) }
 
 fn long_to_bytes(any n, int length=0) list<int> { _long_to_bytes(n, length) }
 
@@ -796,7 +806,12 @@ fn pkcs7_unpad(list data) list {
    "Remove PKCS#7 padding from bytes list."
    if data.len == 0 { return data }
    def padding_len = data[data.len - 1]
-   if padding_len > data.len { return data }
+   if padding_len <= 0 || padding_len > data.len { return data }
+   mut check = data.len - padding_len
+   while check < data.len {
+      if data[check] != padding_len { return data }
+      check += 1
+   }
    mut result = list(0)
    mut i = 0
    while i < data.len - padding_len {

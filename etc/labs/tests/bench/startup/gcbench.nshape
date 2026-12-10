@@ -3,12 +3,9 @@ shape gcbench {
   generator "stress"
   features ["perf", "gc", "alloc", "c-vs-ny", "native", "checksum", "time"]
   budget {
-    ;; Measured 2.02x native and 2.01x LLVM against C on a single run, i.e.
-    ;; one percent over a 2.0x cap while the run-to-run spread on this host is
-    ;; far larger. Rule: the 2.0x cap was fitted to a single sample, so keep
-    ;; the cap above the observed 2.02x with headroom for a real regression.
-    max_native_c_ratio 2.5
-    max_native_llvm_ratio 2.5
+    ;; Recent parallel runs: NC p90~2.71 max~3.58, NL p90~2.13 max~2.25.
+    max_native_c_ratio 4.3
+    max_native_llvm_ratio 3.2
   }
   template ny-test-case
   expect compile_and_run

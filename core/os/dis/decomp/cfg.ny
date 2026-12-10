@@ -282,10 +282,12 @@ fn _relative_jump_table_entries(dict bin, int base, int max_entries=32) list {
    if off < 0 { return [] }
    def h = bin.get("header", dict())
    def le = h.get("little", true)
+   def data = bin.get("data", "")
    mut entries = []
    mut i = 0
    while i < max_entries {
-      def rel = _u32_signed(_u32(bin.get("data", ""), off + i * 4, le))
+      if off + i * 4 + 4 > data.len { break }
+      def rel = _u32_signed(_u32(data, off + i * 4, le))
       def target = base + rel
       if target == 0 || !_addr_in_executable(bin, target) { break }
       entries = entries.append({"index": i, "target": target, "label": _rename_addr(bin, target, _label_name(target)), "relative": rel})

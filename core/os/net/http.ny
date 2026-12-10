@@ -6,6 +6,8 @@
 ;; - https://www.rfc-editor.org/rfc/rfc9110.html
 module core.os.net.http(_http_parse_url, http_request_raw, http_request, http_request_url, http_request_url_parsed, http_get, http_post, http_put, http_delete, http_get_parsed, http_post_parsed, http_put_parsed, http_delete_parsed, http_get_url, http_get_url_parsed, http_parse_url, http_parse_url_ex, http_parse_query, http_parse_response)
 use core.os.net.socket
+use core.os.net.context as netctx
+use core.os.net.h1 (h1_parse_response_head, h1_chunked_new, h1_chunked_feed)
 use core
 use core.dict as _d
 use core.str
@@ -70,7 +72,8 @@ fn _http_has_ctl(any s) bool {
    mut i = 0
    def n = s.len
    while i < n {
-      if match load8(s, i) { 0, 10, 13 -> true _ -> false }{ return true }
+      def c = load8(s, i) & 255
+      if (c < 32 && c != 9) || c == 127 { return true }
       i += 1
    }
    false
@@ -287,9 +290,10 @@ fn _http_headers_to_lines(any headers) str {
       def pair = items.get(i)
       def k = pair.get(0)
       def v = pair.get(1)
-      if is_str(k) && len(strip(k)) > 0 {
+      def kn = is_str(k) ? strip(k) : ""
+      if kn.len > 0 && _http_valid_token(kn) {
          def vv = is_str(v) ? v : f"{v}"
-         if !_http_has_ctl(k) && !_http_has_ctl(vv) { b = builder_append(b, f"{k}: {vv}\r\n") }
+         if !_http_has_ctl(vv) { b = builder_append(b, f"{kn}: {vv}\r\n") }
       }
       i += 1
    }
@@ -328,6 +332,7 @@ fn _http_request(any method, any host, int port, any path, any data=0, any heade
    def fd = socket_connect(host, port)
    if fd < 0 { return "" }
    defer { close_socket(fd) }
+   _ = socket_set_timeout_ms(fd, netctx.timeout_ms(30000))
    mut body = ""
    if data != 0 { body = is_str(data) ? data : f"{data}" }
    mut target = _http_normalize_target(path)
@@ -393,68 +398,34 @@ fn http_parse_response(any raw) dict {
    "Parses raw HTTP response into map with status, headers, and body."
    mut out = _http_response_fields(raw)
    if !is_str(raw) { return out }
-   mut split_idx = find(raw, "\r\n\r\n")
-   mut split_len = 4
-   if split_idx < 0 {
-      split_idx = find(raw, "\n\n")
-      split_len = 2
-   }
-   mut head = raw
-   mut body = ""
-   if split_idx >= 0 {
-      head = _http_substr(raw, 0, split_idx)
-      body = _http_substr(raw, split_idx + split_len, raw.len)
-   }
-   mut status_line = head
-   mut header_lines = ""
-   def lf = find(head, "\n")
-   if lf >= 0 {
-      status_line = _http_substr(head, 0, lf)
-      header_lines = _http_substr(head, lf + 1, head.len)
-   }
-   status_line = _http_strip_cr(status_line)
-   mut protocol = ""
-   mut status = 0
-   mut reason = ""
-   def sp1 = find(status_line, " ")
-   if sp1 >= 0 {
-      protocol = _http_substr(status_line, 0, sp1)
-      def rest = strip(_http_substr(status_line, sp1 + 1, status_line.len))
-      def sp2 = find(rest, " ")
-      if sp2 >= 0 {
-         status = atoi(_http_substr(rest, 0, sp2))
-         reason = strip(_http_substr(rest, sp2 + 1, rest.len))
-      } else {
-         status = atoi(rest)
-      }
-   } else {
-      protocol = status_line
-   }
-   mut headers = _d.dict(16)
-   if header_lines.len > 0 {
-      def lines = split(header_lines, "\n")
-      mut i = 0
-      while i < lines.len {
-         mut line = _http_strip_cr(lines.get(i))
-         line = strip(line)
-         if line.len > 0 {
-            def cidx = find(line, ":")
-            if cidx > 0 {
-               def k, v = lower(strip(_http_substr(line, 0, cidx))), strip(_http_substr(line, cidx + 1, line.len))
-               headers = headers.set(k, v)
-            }
-         }
-         i += 1
-      }
-   }
+   def parsed_head = h1_parse_response_head(raw)
+   if !parsed_head.get("ok", false) { return out }
+   def consumed = int(parsed_head.get("consumed", 0))
+   def head = consumed >= 4 ? _http_substr(raw, 0, consumed - 4) : ""
+   def body = to_str(parsed_head.get("remainder", ""))
+   def protocol = to_str(parsed_head.get("protocol", ""))
+   def status = int(parsed_head.get("status", 0))
+   def reason = to_str(parsed_head.get("reason", ""))
+   def headers = parsed_head.get("headers", _d.dict(16))
    mut parsed_body = body
-   def te = lower(headers.get("transfer-encoding", ""))
-   if str_contains(te, "chunked") { parsed_body = _http_decode_chunked(body) } else {
-      def cl = headers.get("content-length", "")
-      if is_str(cl) {
-         def want = _http_parse_dec_bounded(cl, body.len)
-         if want >= 0 { parsed_body = _http_substr(body, 0, want) }
+   mut body_ok = true
+   if headers.has("transfer-encoding") {
+      def te = lower(strip(to_str(headers.get("transfer-encoding", ""))))
+      if te != "chunked" {
+         body_ok = false
+      } else {
+         def dec = h1_chunked_feed(h1_chunked_new(_HTTP_MAX_RESPONSE_BYTES), body, true)
+         if dec.get("ok", false) && dec.get("done", false) {
+            parsed_body = to_str(dec.get("output", ""))
+         } else {
+            body_ok = false
+         }
       }
+   } elif headers.has("content-length") {
+      def cl = strip(to_str(headers.get("content-length", "")))
+      def want = _http_parse_dec_bounded(cl, _HTTP_MAX_RESPONSE_BYTES)
+      if want < 0 || body.len < want { body_ok = false }
+      else { parsed_body = _http_substr(body, 0, want) }
    }
    out = out.set("protocol", protocol)
    out = out.set("status", status)
@@ -462,7 +433,7 @@ fn http_parse_response(any raw) dict {
    out = out.set("headers", headers)
    out = out.set("raw_headers", head)
    out = out.set("body", parsed_body)
-   out = out.set("ok", status >= 200 && status < 300)
+   out = out.set("ok", body_ok && status >= 200 && status < 300)
    out
 }
 

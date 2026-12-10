@@ -1,0 +1,42 @@
+shape dns_cname_regression {
+  family "probe-suite"
+  generator "deterministic"
+  features ["ny", "net", "dns", "cname"]
+  template ny-test-case
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_str)
+use core.os.net.dns (dns_parse_reply, dns_build_query)
+
+;; A response for example.com contains a CNAME to alias.com, an unrelated
+;; evil.com A record, and finally the A record owned by alias.com.
+def packet = bytes_to_str([
+   0x12, 0x34, 0x81, 0x80, 0, 1, 0, 3, 0, 0, 0, 0,
+   7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1,
+   0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 11,
+   5, 97, 108, 105, 97, 115, 3, 99, 111, 109, 0,
+   4, 101, 118, 105, 108, 3, 99, 111, 109, 0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 9, 9, 9, 9,
+   0xc0, 0x29, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 1, 2, 3, 4
+])
+def parsed = dns_parse_reply(packet, 0x1234, "example.com", 1)
+assert(parsed.get("ok", false) && parsed.get("count", 0) == 1,
+   "CNAME chain resolves only the requested owner's address")
+assert(parsed.get("addrs", []).get(0).get("ip", "") == "1.2.3.4",
+   "compressed CNAME target owner is decoded")
+
+mut list<int> malformed = [
+   0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0,
+   7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1,
+   0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 10,
+   5, 97, 108, 105, 97, 115, 3, 99, 111, 109, 0,
+   0xc0, 0x29, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 1, 2, 3, 4
+]
+assert(!dns_parse_reply(bytes_to_str(malformed), 0x1234, "example.com", 1).get("ok", false),
+   "CNAME RDATA length mismatch is rejected")
+assert(dns_build_query("example.com", 1, 1).len > 12 &&
+   dns_build_query("bad\nname", 1, 1).len == 0,
+   "DNS query labels reject control bytes")
+print("DNS_CNAME_REGRESSION_OK")
+NY
+}

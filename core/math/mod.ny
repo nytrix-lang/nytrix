@@ -90,6 +90,7 @@ fn pow(number a, number b) number {
 fn mod(number a, number b) number {
    "Modulo: a mod b."
    if is_float(a) || is_float(b) { return __flt_fmod(float(a), float(b)) }
+   if b == 0 { return 0 }
    mut res = a - (a / b) * b
    if res < 0 { res = res + abs(b) }
    return res
@@ -294,11 +295,11 @@ impl int, f64, f32 {
    @inline
    fn fmod(self x, number y) f64 { fmod(x, y) }
    @inline
-   fn floor(self x) f64 { floor(x) }
+   fn floor(self x) int { floor(x) }
    @inline
-   fn ceil(self x) f64 { ceil(x) }
+   fn ceil(self x) int { ceil(x) }
    @inline
-   fn round(self x) f64 { round(x) }
+   fn round(self x) int { round(x) }
 }
 
 impl int {

@@ -464,9 +464,19 @@ fn bigint_to_int(any a) int {
 
 fn bigint_random(any n) bigint {
    "Random BigInt in [0, n)."
-   def n_int = bigint_to_int(n)
-   if n_int <= 0 { return bigint_from_int(0) }
-   bigint_from_int(_big_randrange(0, n_int))
+   def nn = bigint(n)
+   if bigint_le(nn, _big_zero()) { return bigint_from_int(0) }
+   def bl = bigint_bit_length(nn)
+   if bl < 62 {
+      return bigint_from_int(_big_randrange(0, bigint_to_int(nn)))
+   }
+   mut tries = 0
+   while tries < 256 {
+      def cand = bigint_random_bits(bl)
+      if bigint_lt(cand, nn) { return cand }
+      tries += 1
+   }
+   bigint_mod(bigint_random_bits(bl + 64), nn)
 }
 
 fn bigint_random_bits(int bits) bigint {
@@ -484,6 +494,7 @@ fn bigint_random_bits(int bits) bigint {
 
 fn bigint_lshift(bigint a, int n) bigint {
    "Left shift: a << n(multiply by 2^n)."
+   if n <= 0 { return a }
    bigint_mul(a, bigint_pow(bigint_from_int(2), bigint_from_int(n)))
 }
 
@@ -541,6 +552,8 @@ impl bigint {
    fn pow_int(bigint a, int b) bigint { bigint_pow(a, b) }
    fn xor(bigint a, bigint b) bigint { bigint_xor(a, b) }
    fn xor_int(bigint a, int b) bigint { bigint_xor(a, bigint(b)) }
+   fn lshift(bigint a, int b) bigint { bigint_lshift(a, b) }
+   fn lshift_bigint(bigint a, bigint b) bigint { bigint_lshift(a, bigint_to_int(b)) }
    fn rshift(bigint a, int b) bigint { bigint_rshift(a, b) }
    fn rshift_bigint(bigint a, bigint b) bigint { bigint_rshift(a, bigint_to_int(b)) }
    fn and(bigint a, bigint b) bigint { bigint_and(a, b) }
@@ -576,6 +589,8 @@ impl bigint {
    operator ** int: bigint = pow_int
    operator ^ bigint: bigint = xor
    operator ^ int: bigint = xor_int
+   operator << int: bigint = lshift
+   operator << bigint: bigint = lshift_bigint
    operator >> int: bigint = rshift
    operator >> bigint: bigint = rshift_bigint
    operator & bigint: bigint = and

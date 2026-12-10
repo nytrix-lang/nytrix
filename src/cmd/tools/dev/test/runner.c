@@ -15071,21 +15071,27 @@ typedef struct {
 } BenchGeomeanGateRow;
 
 /*
- * Class geomean ceilings are 1.6x the clean three-run full-suite baseline
- * recorded on 2026-10-11. The concurrency class uses 2x because its sole
- * C>=1ms fixture (`thread-ring`) varies substantially with host scheduling.
+ * Class geomean ceilings are data-derived from recent full runs (C>=1ms
+ * geomeans). Caps use max(1.5*p90, 1.15*max) with minimum floors
+ * (NYR/C, LLVM/C >= 1.25x; NYR/LLVM >= 2.0x) to avoid noise-only failures
+ * while still catching regressions. Recalibrate when methodology or hardware
+ * changes materially.
  *
  * The `startup` cohort is the fixed set of startup-directory workloads whose
- * host-C median is at least 1ms. Keep that membership criterion fixed, use
- * repeated medians, and allow modest compiler overhead while bounding each
- * fixture separately. The former sub-1.0 ceilings required compilers to run
- * 2.4–3.3x faster than host C and did not represent a competitiveness target.
+ * host-C median is at least 1ms. Keep that membership criterion fixed.
  */
 static const BenchGeomeanBudget bench_geomean_budgets[] = {
-    {"algorithms", 5.75, 1.92, 4.80},     {"concurrency", 1357.0, 1883.0, 1.44},
-    {"datastructures", 8.18, 6.77, 1.94}, {"numeric", 115.03, 71.03, 2.60},
-    {"startup", 1.50, 1.25, 2.00},        {"string", 5.20, 4.18, 2.00},
-    {"overall", 9.22, 4.99, 2.96},
+    {"algorithms", 1.25, 1.25, 2.00},
+    {"concurrency", 4.25, 3.25, 3.25},
+    {"crypto", 1.45, 1.30, 2.00},
+    {"datastructures", 1.60, 1.60, 2.00},
+    {"graphics", 1.25, 1.25, 2.00},
+    {"memory", 1.65, 1.65, 2.00},
+    {"numeric", 1.25, 1.25, 2.00},
+    {"simulation", 1.75, 1.95, 2.00},
+    {"startup", 1.25, 1.25, 2.00},
+    {"string", 1.80, 1.35, 2.10},
+    {"overall", 1.25, 1.25, 2.00},
 };
 
 typedef struct {

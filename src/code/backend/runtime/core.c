@@ -3597,6 +3597,15 @@ int64_t rt_cstr_len(int64_t value) {
  * Fill every output byte before publishing the string header. Reuse a
  * cache-sized pattern so short sources do not require one memcpy per copy.
  */
+static bool rt_repeat_tuning_disabled(void) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_REPEAT_TUNING");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return disabled != 0;
+}
+
 void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
                         size_t total_len) {
   if (source_len == 1) {
@@ -3670,9 +3679,10 @@ void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
     return;
   }
 #endif
-  enum { REPEAT_PATTERN_SIZE = 32768 };
-  if (source_len <= REPEAT_PATTERN_SIZE && total_len > REPEAT_PATTERN_SIZE) {
-    char pattern[REPEAT_PATTERN_SIZE] __attribute__((aligned(32)));
+  /* Leave room in a 32 KiB L1D for destination write-allocate lines. */
+  size_t pattern_capacity = rt_repeat_tuning_disabled() ? 32768u : 16384u;
+  if (source_len <= pattern_capacity && total_len > pattern_capacity) {
+    char pattern[pattern_capacity] __attribute__((aligned(32)));
     memcpy(pattern, bytes, source_len);
     size_t pattern_size = (sizeof(pattern) / source_len) * source_len;
     size_t pattern_len = source_len;
@@ -3706,7 +3716,11 @@ void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
 
 int64_t rt_str_repeat(int64_t value, int64_t count) {
   RT_UNTAG_INT(count);
-  int64_t source = rt_cstr_to_str(value);
+  /* A proven managed string is already in the counted-string ABI. */
+  int64_t source = !rt_repeat_tuning_disabled() && is_heap_ptr(value) &&
+                           is_v_str_managed(value)
+                       ? value
+                       : rt_cstr_to_str(value);
   if (count <= 0 || !is_v_str(source))
     return rt_alloc_string_len("", 0);
 
@@ -10731,7 +10745,24 @@ int64_t rt_append(int64_t lst, int64_t val) {
   int64_t cap_v = *(int64_t *)((char *)(uintptr_t)lst + 8);
   int64_t cap = is_int(cap_v) ? (cap_v >> 1) : cap_v;
   if (n >= cap) {
-    int64_t new_cap = cap == 0 ? 16 : (cap < 1024 ? cap * 2 : cap + (cap >> 1));
+    static _Atomic int legacy_growth = -1;
+    if (legacy_growth < 0) {
+      const char *env = getenv("NYTRIX_NO_APPEND_GROWTH");
+      legacy_growth = env && *env && strcmp(env, "0") != 0;
+    }
+    /* Bound payload, alignment and allocation header before multiplying;
+     * the allocator also stores its rounded body size as a tagged int. */
+    const uint64_t max_bytes = (uint64_t)PTRDIFF_MAX < (uint64_t)(INT64_MAX >> 1)
+                                   ? (uint64_t)PTRDIFF_MAX
+                                   : (uint64_t)(INT64_MAX >> 1);
+    const int64_t max_cap = (int64_t)((max_bytes - 47u - 16u) / 8u);
+    if (cap < 0 || n != cap || cap >= max_cap)
+      return lst;
+    int64_t increment = cap <= max_cap / 2 && (!legacy_growth || cap < 1024)
+                            ? cap
+                            : cap >> 1;
+    int64_t new_cap = cap == 0 ? 16 : cap + (increment > 0 ?
+        (increment <= max_cap - cap ? increment : max_cap - cap) : 1);
     int64_t new_p = rt_malloc_uninit(16 + new_cap * 8);
     if (!new_p)
       return lst;

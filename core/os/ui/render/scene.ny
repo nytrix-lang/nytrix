@@ -34,7 +34,8 @@ use core.math.parse.3d.gltf as gltf
 use core.common as common
 use core.os.ui.render.viewer.term as terminal
 use core.math
-use core.math.checked (checked_add, checked_mul)use core.math.float (is_nan, is_inf)
+use core.math.checked (checked_add, checked_mul)
+use core.math.float (is_nan, is_inf)
 use core.os.ui.render.camera as ui_camera
 use core.os.ui.render as render
 use core.os.ui.render.atlas as atlas

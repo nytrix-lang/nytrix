@@ -361,7 +361,8 @@ fn _smt_expr_to_ast(any ctx, any expr, int bits, dict env=dict()) any {
       "srem" -> smt.bvsrem(ctx, a, b)
       "rol" -> {
          if node_bits<=0 { return a }
-         def shift=int(expr.get("shift",args.len>1?args[1]:0))%node_bits
+         mut shift=int(expr.get("shift",args.len>1?args[1]:0))%node_bits
+         if shift<0 { shift+=node_bits }
          if shift==0 { return a }
          def left=smt.bvshl(ctx,a,_smt_bv(ctx,shift,node_bits))
          def right=smt.bvlshr(ctx,a,_smt_bv(ctx,node_bits-shift,node_bits))
@@ -369,7 +370,8 @@ fn _smt_expr_to_ast(any ctx, any expr, int bits, dict env=dict()) any {
       }
       "ror" -> {
          if node_bits<=0 { return a }
-         def shift=int(expr.get("shift",args.len>1?args[1]:0))%node_bits
+         mut shift=int(expr.get("shift",args.len>1?args[1]:0))%node_bits
+         if shift<0 { shift+=node_bits }
          if shift==0 { return a }
          def right=smt.bvlshr(ctx,a,_smt_bv(ctx,shift,node_bits))
          def left=smt.bvshl(ctx,a,_smt_bv(ctx,node_bits-shift,node_bits))
@@ -682,9 +684,7 @@ fn _smt_row_expr_proofs(dict bundle, int bits, int limit) list {
          def p0 = _smt_archetype_by_name(archetypes, kind == "signed_div" ? "signed_div_power2_nonnegative" : "unsigned_div_power2")
          if p0.len > 0 {
             mut p = clone(p0)
-            p.set("source", "row")
-            p.set("row", i)
-            p.set("addr", tag)
+            p = p.set("source", "row").set("row", i).set("addr", tag)
             out = out.append(p)
             saw_div = true
          }
@@ -692,9 +692,7 @@ fn _smt_row_expr_proofs(dict bundle, int bits, int limit) list {
          def p0 = _smt_archetype_by_name(archetypes, op == "ror" ? "rotate_right" : "rotate_left")
          if p0.len > 0 {
             mut p = clone(p0)
-            p.set("source", "row")
-            p.set("row", i)
-            p.set("addr", tag)
+            p = p.set("source", "row").set("row", i).set("addr", tag)
             out = out.append(p)
             saw_rot = true
          }
@@ -702,9 +700,7 @@ fn _smt_row_expr_proofs(dict bundle, int bits, int limit) list {
          def p0 = _smt_archetype_by_name(archetypes, "low_byte_mask")
          if p0.len > 0 {
             mut p = clone(p0)
-            p.set("source", "row")
-            p.set("row", i)
-            p.set("addr", tag)
+            p = p.set("source", "row").set("row", i).set("addr", tag)
             out = out.append(p)
             saw_mask = true
          }

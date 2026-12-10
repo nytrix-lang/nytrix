@@ -6,7 +6,7 @@ shape bench_currying_direct_residual_factory {
   ;; neither Clang nor LLVM can collapse the three loops into closed form
   ;; (~130ns), keeping all four routes well above the 500ns signal floor.
   budget {
-    max_native_c_ratio 8.0
+    max_native_c_ratio 1.9
     max_native_llvm_ratio 2.0
   }
   template ny-test-case

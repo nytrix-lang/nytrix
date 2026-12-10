@@ -14,14 +14,29 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def POP3_MAX_RESPONSE=16777216
 
+fn _pop3_has_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c < 32 || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
 fn pop3_parse_status(str line) dict {
    if line.len<3 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
-   def status=slice(line,0,3,1)
-   if status!="+OK" && status!="-ER" { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"positive":status=="+OK","text":strip(slice(line,3,line.len,1))}
+   if startswith(line,"+OK") && (line.len==3 || load8(line,3)==32) {
+      return {"ok":true,"positive":true,"text":line.len>3?strip(slice(line,4,line.len,1)):""}
+   }
+   if startswith(line,"-ERR") && (line.len==4 || load8(line,4)==32) {
+      return {"ok":true,"positive":false,"text":line.len>4?strip(slice(line,5,line.len,1)):""}
+   }
+   {"ok":false,"error":NET_EPROTO}
 }
 
 fn pop3_connect(str host,int port=110,int timeout_ms=10000) dict {
+   if host.len == 0 || port < 1 || port > 65535 { return {"ok":false,"error":NET_EINVAL,"fd":-1} }
    def fd=socket_connect(host,port)
    if fd<0 { return {"ok":false,"error":NET_EIO,"fd":-1} }
    _=socket_set_timeout_ms(fd,timeout_ms)
@@ -34,7 +49,7 @@ fn pop3_connect(str host,int port=110,int timeout_ms=10000) dict {
 }
 
 fn pop3_command(dict session,str command) dict {
-   if command.len==0||find(command,"\r")>=0||find(command,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if command.len==0||_pop3_has_ctl(command)||int(session.get("fd",-1))<0||session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def sent=netline_write(session,command)
    if !sent.get("ok",false) { _=netline_close(session) return {"ok":false,"error":NET_EIO,"session":session} }
    def row=netline_read(sent.get("session",session))
@@ -45,17 +60,19 @@ fn pop3_command(dict session,str command) dict {
       "status":parsed,"line":row.get("line",""),"session":row.get("session",session)}
 }
 
-fn pop3_starttls(dict session) dict {
+fn pop3_starttls(dict session, list roots=[]) dict {
+   if session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def r=pop3_command(session,"STLS")
    if !r.get("ok",false) { return r }
    session=r.get("session",session)
-   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+   if to_str(session.get("rxbuf","")).len>0 { _=netline_close(session) return {"ok":false,"error":NET_EPROTO,"session":session.set("fd",-1)} }
+   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),roots,"none",int(session.get("timeout_ms",10000)))
    if !hs.get("ok",false) { return {"ok":false,"error":hs.get("error",NET_EPROTO),"session":session.set("fd",-1)} }
    {"ok":true,"error":NET_OK,"session":session.set("secure",true).set("tls",hs.get("session",{})).set("rxbuf","")}
 }
 
 fn pop3_login(dict session,str user,str password) dict {
-   if !session.get("secure",false)||find(user,"\r")>=0||find(user,"\n")>=0||find(password,"\r")>=0||find(password,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if !session.get("secure",false)||user.len==0||_pop3_has_ctl(user)||find(user," ")>=0||_pop3_has_ctl(password) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def u=pop3_command(session,"USER "+user)
    if !u.get("ok",false) { return u }
    pop3_command(u.get("session",session),"PASS "+password)
@@ -79,7 +96,7 @@ fn pop3_retr(dict session,int message_id,int max_bytes=POP3_MAX_RESPONSE) dict {
       def row=netline_read(session,8192)
       if !row.get("ok",false) { _=netline_close(session) return {"ok":false,"error":row.get("error",NET_EIO),"session":session,"message":""} }
       session=row.get("session",session)
-      def line=to_str(row.get("line",""))
+      mut line=to_str(row.get("line",""))
       if line=="." { done=true break }
       if startswith(line,"..") { line=slice(line,1,line.len,1) }
       body=body+line+"\r\n"

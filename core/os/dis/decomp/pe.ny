@@ -26,8 +26,8 @@ def _SCN_MEM_EXECUTE = 0x20000000
 def _SCN_MEM_READ = 0x40000000
 def _SCN_MEM_WRITE = 0x80000000
 def _RELOC_HIGHLOW = 3
-def _RELOC_DIR32 = 10
-def _RELOC_DIR64 = 4
+def _RELOC_HIGHADJ = 4
+def _RELOC_DIR64 = 10
 def _DIR_EXPORT = 0
 def _DIR_IMPORT = 1
 def _DIR_BASERELOC = 5
@@ -87,23 +87,29 @@ fn pe_header(any source) dict {
    def magic = _u16(b, oh, true)
    def bits = magic == 0x20b ? 64 : (magic == 0x10b ? 32 : 0)
    if bits == 0 { return {"ok": false, "format": "pe", "reason": "unknown_optional_magic"} }
+   def min_oh = bits == 64 ? 112 : 96
+   if opt_size < min_oh || oh + min_oh > b.len { return {"ok": false, "format": "pe", "reason": "truncated_optional_header"} }
    def entry_rva = _u32(b, oh + 16, true)
    def image_base = bits == 64 ? _u64(b, oh + 24, true) : _u32(b, oh + 28, true)
    def section_alignment = _u32(b, oh + 32, true)
    def file_alignment = _u32(b, oh + 36, true)
    def size_of_image = _u32(b, oh + 56, true)
    def size_of_headers = _u32(b, oh + 60, true)
-   def num_rva = _u32(b, oh + 108, true)
+   def num_rva = _u32(b, oh + (bits == 64 ? 108 : 92), true)
+   def dir_base = oh + min_oh
+   def dir_end = min(oh + opt_size, b.len)
    mut dirs = []
    mut di = 0
    while di < num_rva && di < 16 {
-      def d_off = oh + 112 + di * 8
+      def d_off = dir_base + di * 8
+      if d_off + 8 > dir_end { break }
       dirs = dirs.append({"index": di, "rva": _u32(b, d_off, true), "size": _u32(b, d_off + 4, true)})
       di += 1
    }
+   def pe_kind = band(characteristics, 0x2000) != 0 ? "dll" : (band(characteristics, 0x0002) != 0 ? "executable" : "relocatable")
    {
       "ok": true, "format": "pe", "bits": bits, "little": true,
-      "type": _file_type(_u16(b, coff + 2, true) + 0),
+      "type": pe_kind,
       "file_type_id": 0,
       "machine": _machine(machine), "machine_id": machine,
       "entry": image_base + entry_rva, "entry_rva": entry_rva, "image_base": image_base,
@@ -158,8 +164,10 @@ fn _rva_to_offset(list ss, int rva) int {
    while i < ss.len {
       def s = ss[i]
       def va = int(s.get("rva", 0))
-      def vs = int(s.get("vsize", int(s.get("size", 0))))
-      if rva >= va && rva < va + vs {
+      def rsize = int(s.get("size", 0))
+      def vs = int(s.get("vsize", rsize))
+      def mapped = vs > 0 ? min(vs, rsize) : rsize
+      if mapped > 0 && rva >= va && rva < va + mapped {
          return int(s.get("offset", 0)) + (rva - va)
       }
       i += 1
@@ -245,10 +253,12 @@ fn _imports_from_directories(str b, dict h, list ss) list {
    mut out = []
    mut off = _rva_to_offset(ss, imp_rva)
    if off < 0 { return [] }
+   def imp_size = int(imp.get("size", 0))
+   def desc_end = imp_size > 0 ? min(off + imp_size, b.len) : b.len
    def bits = int(h.get("bits", 64))
    def base = int(h.get("image_base", 0))
    mut dli = 0
-   while off >= 0 && off + 20 <= b.len {
+   while off >= 0 && off + 20 <= desc_end && dli < 4096 {
       def oft = _u32(b, off, true)
       def name_rva = _u32(b, off + 12, true)
       def ft = _u32(b, off + 16, true)
@@ -256,8 +266,9 @@ fn _imports_from_directories(str b, dict h, list ss) list {
       def dll = name_rva != 0 ? _cstring(b, _rva_to_offset(ss, name_rva)) : ""
       def thunk_rva = oft != 0 ? oft : ft
       mut th_off = _rva_to_offset(ss, thunk_rva)
+      def th_step = bits == 64 ? 8 : 4
       mut ti = 0
-      while th_off >= 0 {
+      while th_off >= 0 && th_off + th_step <= b.len && ti < 65536 {
          mut entry = 0
          if bits == 64 { entry = _u64(b, th_off, true) } else { entry = _u32(b, th_off, true) }
          if entry == 0 { break }
@@ -276,7 +287,7 @@ fn _imports_from_directories(str b, dict h, list ss) list {
                      "iat_addr": base + thunk_rva + ti * (bits == 64 ? 8 : 4), "shndx": 0})
             }
          }
-         th_off += bits == 64 ? 8 : 4
+         th_off += th_step
          ti += 1
       }
       off += 20
@@ -327,7 +338,7 @@ fn _reloc_type_name(int typ) str {
    match typ {
       0 -> "pe_abs"
       _RELOC_HIGHLOW -> "pe_highlow"
-      _RELOC_DIR32 -> "pe_dir32"
+      _RELOC_HIGHADJ -> "pe_highadj"
       _RELOC_DIR64 -> "pe_dir64"
       _ -> "pe_reloc_" + to_str(typ)
    }
@@ -342,6 +353,7 @@ fn _base_relocations(str b, dict h, list ss) list {
    if rva == 0 || size <= 0 { return [] }
    mut out = []
    mut off = _rva_to_offset(ss, rva)
+   if off < 0 { return [] }
    def end = min(off + size, b.len)
    def base = int(h.get("image_base", 0))
    while off >= 0 && off + 8 <= end {

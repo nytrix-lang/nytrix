@@ -7,7 +7,7 @@ shape n-body {
   template ny-test-case
   tier "critical"
   budget {
-    max_native_c_ratio 5.0
+    max_native_c_ratio 1.5
     max_ny_compile_ms 3000
   }
   expect compile_and_run

@@ -14,6 +14,16 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def IMAP_MAX_RESPONSE = 1048576
 
+fn _imap_has_ctl(str s) bool {
+   mut i = 0
+   while i < s.len {
+      def c = load8(s, i) & 255
+      if c < 32 || c == 127 { return true }
+      i += 1
+   }
+   false
+}
+
 fn imap_parse_line(str line) dict {
    if line.len == 0 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
    def first = find(line," ")
@@ -42,6 +52,7 @@ fn _imap_tag(int n) str {
 }
 
 fn imap_connect(str host, int port=143, int timeout_ms=10000) dict {
+   if host.len == 0 || port < 1 || port > 65535 { return {"ok":false,"error":NET_EINVAL,"fd":-1} }
    def fd=socket_connect(host,port)
    if fd<0 { return {"ok":false,"error":NET_EIO,"fd":-1} }
    _=socket_set_timeout_ms(fd,timeout_ms)
@@ -55,7 +66,7 @@ fn imap_connect(str host, int port=143, int timeout_ms=10000) dict {
 }
 
 fn imap_command(dict session, str command, int max_lines=4096) dict {
-   if command.len==0 || find(command,"\r")>=0 || find(command,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if command.len==0 || _imap_has_ctl(command) || int(session.get("fd",-1))<0 || session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def n=int(session.get("tag",0))+1
    def tag=_imap_tag(n)
    def sent=netline_write(session,tag+" "+command)
@@ -86,17 +97,19 @@ fn imap_command(dict session, str command, int max_lines=4096) dict {
    {"ok":status=="OK","error":status=="OK"?NET_OK:NET_EPROTO,"status":status,"tag":tag,"lines":lines,"session":session}
 }
 
-fn imap_starttls(dict session) dict {
+fn imap_starttls(dict session, list roots=[]) dict {
+   if session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def r=imap_command(session,"STARTTLS")
    if !r.get("ok",false) { return r }
    session=r.get("session",session)
-   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),[],"none",int(session.get("timeout_ms",10000)))
+   if to_str(session.get("rxbuf","")).len>0 { _=netline_close(session) return {"ok":false,"error":NET_EPROTO,"session":session.set("fd",-1)} }
+   def hs=tls13_client_handshake(int(session.get("fd",-1)),to_str(session.get("host","")),roots,"none",int(session.get("timeout_ms",10000)))
    if !hs.get("ok",false) { return {"ok":false,"error":hs.get("error",NET_EPROTO),"session":session.set("fd",-1)} }
    {"ok":true,"error":NET_OK,"session":session.set("secure",true).set("tls",hs.get("session",{})).set("rxbuf","")}
 }
 
 fn imap_login(dict session,str user,str password) dict {
-   if !session.get("secure",false) || user.len>1024 || password.len>4096 || find(user,"\r")>=0 || find(user,"\n")>=0 || find(user,"\"")>=0 || find(user,"\\")>=0 || find(password,"\r")>=0 || find(password,"\n")>=0 || find(password,"\"")>=0 || find(password,"\\")>=0 {
+   if !session.get("secure",false) || user.len==0 || user.len>1024 || password.len>4096 || _imap_has_ctl(user) || _imap_has_ctl(password) || find(user,"\"")>=0 || find(user,"\\")>=0 || find(password,"\"")>=0 || find(password,"\\")>=0 {
       return {"ok":false,"error":NET_EINVAL,"session":session}
    }
    imap_command(session,"LOGIN \""+user+"\" \""+password+"\"")
@@ -118,13 +131,36 @@ fn imap_select(dict session,str mailbox="INBOX") dict {
    imap_command(session,"SELECT \""+mailbox+"\"")
 }
 
+fn _imap_safe_sequence(str seq) bool {
+   if seq.len == 0 || seq.len > 128 { return false }
+   mut i = 0
+   while i < seq.len {
+      def c = load8(seq, i) & 255
+      if !((c >= 48 && c <= 57) || c == 42 || c == 44 || c == 58) { return false }
+      i += 1
+   }
+   true
+}
+
+fn _imap_safe_flags(str flags) bool {
+   if flags.len == 0 || flags.len > 256 { return false }
+   mut i = 0
+   while i < flags.len {
+      def c = load8(flags, i) & 255
+      if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+         c == 32 || c == 36 || c == 45 || c == 46 || c == 92 || c == 95) { return false }
+      i += 1
+   }
+   true
+}
+
 fn imap_fetch(dict session,str sequence="1:*",str items="(BODY.PEEK[])") dict {
-   if sequence.len==0 || sequence.len>128 || items.len==0 || items.len>512 || find(sequence,"\r")>=0 || find(sequence,"\n")>=0 || find(items,"\r")>=0 || find(items,"\n")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if !_imap_safe_sequence(sequence) || items.len==0 || items.len>512 || _imap_has_ctl(items) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    imap_command(session,"FETCH "+sequence+" "+items)
 }
 
 fn imap_store(dict session,str sequence,str flags) dict {
-   if sequence.len==0 || sequence.len>128 || flags.len==0 || flags.len>256 || find(sequence,"\r")>=0 || find(sequence,"\n")>=0 || find(flags,"\r")>=0 || find(flags,"\n")>=0 || find(flags,")")>=0 || find(flags,"(")>=0 { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if !_imap_safe_sequence(sequence) || !_imap_safe_flags(flags) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    imap_command(session,"STORE "+sequence+" +FLAGS.SILENT("+flags+")")
 }
 

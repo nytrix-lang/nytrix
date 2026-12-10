@@ -6,7 +6,7 @@ shape dynamic_list_append_scaling {
   tier "critical"
   budget {
     max_native_c_ratio 2.5
-    max_native_llvm_ratio 4.0
+    max_native_llvm_ratio 2.5
   }
   expect compile_and_run
   source ny <<'NY'

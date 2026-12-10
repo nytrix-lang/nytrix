@@ -24,6 +24,7 @@ typedef struct {
   int color;
   size_t use_cursor;
   size_t use_end;
+  size_t use_count_total;
   size_t loop_depth;
   uint64_t profile_heat;
   bool eviction_metadata_ready;
@@ -1566,7 +1567,8 @@ static void active_remove(active_t *a, size_t *n, size_t i) {
  * srcseg->block > h"). Every backward edge b -> t contributes one level
  * of nesting to every block in [t, b]; well-structured (reducible) nested
  * loops accumulate depth correctly since inner ranges sit inside outer
- * ones. Returns NULL (treated as all-zero depth) on allocation failure or
+ * ones. Multiple latches of one header must count as only one loop.
+ * Returns NULL (treated as all-zero depth) on allocation failure or
  * when there are no blocks, so callers can pass the result straight
  * through without a separate null check.
  */
@@ -1576,19 +1578,43 @@ static size_t *compute_loop_depth(size_t nb, const size_vec_t *succ) {
   size_t *depth = calloc(nb, sizeof(*depth));
   if (!depth)
     return NULL;
-  for (size_t b = 0; b < nb; ++b) {
-    for (size_t i = 0; i < succ[b].len; ++i) {
-      size_t t = succ[b].data[i];
-      if (t <= b) {
-        /*
-         * Unsigned differences deliberately use modulo arithmetic. The
-         * prefix sum recovers exactly the original per-block counts.
-         */
-        depth[t]++;
-        if (b + 1 < nb)
-          depth[b + 1]--;
+  static _Atomic int no_dedup_depth = -1;
+  if (no_dedup_depth < 0) {
+    const char *env = getenv("NYTRIX_NO_DEDUP_LOOP_DEPTH");
+    no_dedup_depth = env && *env && strcmp(env, "0") != 0;
+  }
+  size_t *max_latch =
+      !no_dedup_depth && nb <= SIZE_MAX / sizeof(size_t)
+          ? malloc(nb * sizeof(*max_latch))
+          : NULL;
+  if (max_latch) {
+    for (size_t t = 0; t < nb; ++t)
+      max_latch[t] = SIZE_MAX;
+    for (size_t b = 0; b < nb; ++b)
+      for (size_t i = 0; i < succ[b].len; ++i) {
+        size_t t = succ[b].data[i];
+        if (t < nb && t <= b &&
+            (max_latch[t] == SIZE_MAX || b > max_latch[t]))
+          max_latch[t] = b;
       }
-    }
+    for (size_t t = 0; t < nb; ++t)
+      if (max_latch[t] != SIZE_MAX) {
+        depth[t]++;
+        if (max_latch[t] + 1 < nb)
+          depth[max_latch[t] + 1]--;
+      }
+    free(max_latch);
+  } else {
+    /* Original per-backedge scoring (also the OOM fallback). */
+    for (size_t b = 0; b < nb; ++b)
+      for (size_t i = 0; i < succ[b].len; ++i) {
+        size_t t = succ[b].data[i];
+        if (t < nb && t <= b) {
+          depth[t]++;
+          if (b + 1 < nb)
+            depth[b + 1]--;
+        }
+      }
   }
   for (size_t b = 1; b < nb; ++b)
     depth[b] += depth[b - 1];
@@ -2058,6 +2084,11 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
       size_t victim = SIZE_MAX;
       eviction_score_t best =
           eviction_score(mach, &use_index, s, s->start, loop_depth);
+      static _Atomic int no_whole_seg_cost = -1;
+      if (no_whole_seg_cost < 0) {
+        const char *env = getenv("NYTRIX_NO_REGALLOC_WHOLE_SEG_COST");
+        no_whole_seg_cost = env && *env && strcmp(env, "0") != 0;
+      }
       for (size_t j = 0; j < active_n; ++j) {
         if ((size_t)active[j].color >= color_limit ||
             (use_color_mask
@@ -2066,8 +2097,11 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
           continue;
         nyr_mach_live_segment_t *candidate = &a->segments[active[j].seg];
         if (!active[j].eviction_metadata_ready) {
-          segment_use_bounds(&use_index, candidate, &active[j].use_cursor,
+          size_t first_use = 0;
+          segment_use_bounds(&use_index, candidate, &first_use,
                              &active[j].use_end);
+          active[j].use_cursor = first_use;
+          active[j].use_count_total = active[j].use_end - first_use;
           active[j].loop_depth = loop_depth && candidate->block != UINT32_MAX
                                      ? loop_depth[candidate->block]
                                      : 0;
@@ -2078,14 +2112,17 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
                use_index.positions[active[j].use_cursor] < s->start)
           ++active[j].use_cursor;
         size_t next_use = active[j].use_cursor;
+        size_t total_uses = no_whole_seg_cost
+                                ? active[j].use_end - next_use
+                                : active[j].use_count_total;
         eviction_score_t score = {
-            .no_future_use = next_use == active[j].use_end,
+            .no_future_use = total_uses == 0,
             .next_use_distance = next_use == active[j].use_end
                                      ? SIZE_MAX
                                      : use_index.positions[next_use] - s->start,
-            .use_count = active[j].use_end - next_use,
+            .use_count = total_uses,
             .weighted_use_cost = regalloc_weighted_use_cost(
-                active[j].use_end - next_use, active[j].loop_depth),
+                total_uses, active[j].loop_depth),
             .loop_depth = active[j].loop_depth,
             .profile_heat = active[j].profile_heat,
             .end = candidate->end,

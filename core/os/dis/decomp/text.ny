@@ -83,7 +83,7 @@ fn _clean_strip_outer_balanced_parens(str expr0) str {
 
 fn _clean_strip_outer_parens(str expr) str {
    def clean = str.strip(expr)
-   if clean.len > 1 && load8(clean, 0) == 40 && load8(clean, clean.len - 1) == 41 {
+   if _clean_outer_balanced_parens_wrap(clean) {
       return str.strip(slice(clean, 1, clean.len - 1, 1))
    }
    clean

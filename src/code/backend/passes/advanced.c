@@ -5258,10 +5258,23 @@ static void nyr_inline_expansion_splice(nyr_inline_expansion_t *expansions,
  * recursively without bound. Tail calls remain untouched for the later TCO
  * lowering.
  */
+static bool nyr_allow_loop_self_peel(void) {
+  static _Atomic int allow = -1;
+  if (allow < 0) {
+    const char *env = getenv("NYTRIX_ALLOW_LOOP_SELF_PEEL");
+    allow = env && *env && strcmp(env, "0") != 0;
+  }
+  return allow != 0;
+}
+
 static bool nyr_inline_bounded_self_peel(const nyr_func_t *fn,
                                          const char *symbol,
                                          size_t call_idx) {
   if (!fn || !symbol || fn->len > 96)
+    return false;
+  /* Do not clone recursive backtracking bodies within a containing loop. */
+  if (!nyr_allow_loop_self_peel() &&
+      nyr_inline_static_loop_depth_slow(fn, call_idx) > 0)
     return false;
   size_t non_tail_calls = 0;
   bool selected_non_tail = false;
@@ -5316,6 +5329,7 @@ static bool nyr_should_inline_general(const nyr_func_t *caller,
       nyr_find_inline_callee_summary(callee_symbol);
   bool bounded_self_peel =
       callee == caller && summary && summary->direct_recursive &&
+      (nyr_allow_loop_self_peel() || static_loop_depth == 0) &&
       nyr_inline_bounded_self_peel(callee, symbol, call_idx);
 
   if (!nyr_inline_expansion_allows(chain, expansion, callee_symbol)) {

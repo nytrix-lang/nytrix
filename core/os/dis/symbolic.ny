@@ -467,10 +467,20 @@ fn unicorn_mem_unmap(any engine,int addr,int size) dict {
       i+=1
    }
    mut memory=engine.get("memory",dict())
-   i=0
-   while i<size {
-      memory=memory.remove(addr+i)
-      i+=1
+   if memory.len<size {
+      def keys=memory.keys()
+      i=0
+      while i<keys.len {
+         def k=int(keys[i])
+         if k>=addr&&k<end { memory=memory.remove(keys[i]) }
+         i+=1
+      }
+   } else {
+      i=0
+      while i<size {
+         memory=memory.remove(addr+i)
+         i+=1
+      }
    }
    mut dict out=engine
    out["maps"]=new_maps
@@ -694,6 +704,20 @@ fn unicorn_reg_write_u64(any engine, any reg, any value) dict {
    mut int n = is_big_val ? big.bigint_to_int(big.bigint_and(_x86_u64_value(value), big.bigint_from_int(0xffffffff))) : int(value)
    if info.len>0 && to_str(e.get("arch", ""))!="riscv" {
       def full=to_str(info.get("full",""))
+      def raw_old=regs.get(full,0)
+      if name!=full && int(e.get("bits",64))==64 && big.is_bigint(raw_old) {
+         def old_u64=big.bigint_and(_x86_u64_value(raw_old),_X86_U64_MASK)
+         def width=name==to_str(info.get("d32",""))?32:(name==to_str(info.get("w16",""))?16:8)
+         def mask_int=(1<<width)-1
+         def clear_mask=big.bigint_xor(_X86_U64_MASK,big.bigint_from_int(mask_int))
+         def combined_u64=big.bigint_or(big.bigint_and(old_u64,clear_mask),big.bigint_from_int(n&mask_int))
+         def lo32=big.bigint_to_int(big.bigint_and(combined_u64,big.bigint_from_int(0xffffffff)))
+         regs=regs.set(full,combined_u64).set(to_str(info.get("d32","")),lo32)
+         regs=regs.set(to_str(info.get("w16","")),lo32&0xffff)
+         regs=regs.set(to_str(info.get("b8","")),lo32&255)
+         e["regs"]=regs
+         return {"ok":true,"code":0,"reason":"ok","reg":rid,"value":n&mask_int,"engine":e}
+      }
       if name==full||name==to_str(info.get("d32","")) {
          if int(e.get("bits",64))==32 { n=n&0xffffffff }
          ;; Unicorn's reg_write(EAX) preserves the upper RAX bytes; a CPU
@@ -803,6 +827,7 @@ fn unicorn_reg_read_u64(any engine, any reg) dict {
    mut int value=0
    if to_str(engine.get("arch", "")) == "riscv" {
       def id = _rv32_reg_id(name)
+      if id < 0 { return {"ok":false,"code":-3,"reason":"unknown_register","value":0,"reg":rid} }
       value = id == 32 ? int(regs.get("pc", 0)) & 0xffffffff :
       (id <= 0 ? 0 : int(regs.get(_rv32_reg_name(id), 0)) & 0xffffffff)
    } else { value=int(regs.get(name,0)) }
@@ -1076,7 +1101,7 @@ fn unicorn_plan(any arch="x86_64", any mode="64", int base=0x400000, any code=""
    def native = native_emulator_available(arch, mode)
    {"engine": "nytrix-native", "available": native,
       "native": native, "external_available": false, "arch": _arch_name(arch), "mode": _mode_id(mode),
-      "bits": _default_bits(arch, mode), "base": base, "code_len": (is_str(code) || is_bytes(code)) ? code.len : 0,
+      "bits": _default_bits(arch, mode), "base": base, "code_len": _data_len(code),
       "count": count, "implemented": native,
       "missing": native ? [] : ["native_interpreter_architecture"]}
 }

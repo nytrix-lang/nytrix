@@ -177,155 +177,284 @@ static bool nyr_strength_single_use_copy_path(const nyr_func_t *f,
 }
 
 /*
- * Collapse `(x + c) * 2 + x` to `x * 3 + 2*c` when each intermediate has a
- * single consumer. All operations are wrapping i64 arithmetic, so the
- * identity holds modulo 2^64, including overflow. The smaller expression
- * gives instruction selection one multiply/add pair instead of three
- * arithmetic operations and avoids preserving the old intermediate homes.
+ * Collapse `(x + c) * 2^k + x` to `x * (2^k + 1) + 2^k*c`, k=1..3,
+ * and distribute single-use `(x + c) << s`, s=1..3, into
+ * `(x << s) + (c << s)`. Both identities hold modulo 2^64.
  */
 static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
-  size_t value_count = (size_t)f->next_value;
-  int *defs = nyr_build_defs(f);
-  int *uses = calloc(value_count, sizeof(*uses));
-  nyr_value_fact_t *facts = calloc(value_count, sizeof(*facts));
-  if (!defs || !uses || !facts ||
-      !nyr_analyze_values(f, facts, value_count, NULL, 0)) {
-    free(defs);
-    free(uses);
-    free(facts);
-    return false;
+  static _Atomic int no_dist_shift = -1;
+  if (no_dist_shift < 0) {
+    const char *env = getenv("NYTRIX_NO_STRENGTH_DIST_SHIFT");
+    no_dist_shift = env && *env && strcmp(env, "0") != 0;
   }
-  nyr_strength_count_uses(f, uses);
-  for (size_t i = 0; i < f->len; ++i) {
-    nyr_inst_t *sum = &f->data[i];
-    if (sum->op != NYIR_ADD_I64 || sum->dst < 0 || sum->a < 0 || sum->b < 0)
-      continue;
-
-    int final_ops[2] = {sum->a, sum->b};
-    bool matched = false;
-    int x = -1;
-    int64_t doubled_addend = 0;
-    int scaled_def_idx = -1;
-    for (int side = 0; side < 2 && !matched; ++side) {
-      int scaled_value = final_ops[side];
-      int other_value = final_ops[1 - side];
-      int scaled_root = nyr_strength_root_copy(f, defs, scaled_value);
-      int other_root = nyr_strength_root_copy(f, defs, other_value);
-      if (scaled_root < 0 || scaled_root >= f->next_value || other_root < 0 ||
-          other_root >= f->next_value)
-        continue;
-      int scaled_di = defs[scaled_root];
-      if (scaled_di < 0 || (size_t)scaled_di >= i)
-        continue;
-      const nyr_inst_t *scaled = &f->data[scaled_di];
-      int plus_value = -1;
-      int64_t factor = 0;
-      if (scaled->op == NYIR_SHL_I64 &&
-          nyr_strength_const_value(f, defs, facts, scaled->b, &factor) &&
-          factor == 1) {
-        plus_value = scaled->a;
-      } else if (scaled->op == NYIR_MUL_I64 &&
-                 nyr_strength_const_value(f, defs, facts, scaled->b, &factor) &&
-                 factor == 2) {
-        plus_value = scaled->a;
-      } else if (scaled->op == NYIR_MUL_I64 &&
-                 nyr_strength_const_value(f, defs, facts, scaled->a, &factor) &&
-                 factor == 2) {
-        plus_value = scaled->b;
-      }
-      int plus_root = nyr_strength_root_copy(f, defs, plus_value);
-      if (plus_root < 0 || plus_root >= f->next_value || other_root < 0 ||
-          other_root >= f->next_value)
-        continue;
-      int plus_di = defs[plus_root];
-      if (plus_di < 0 || (size_t)plus_di >= (size_t)scaled_di ||
-          f->data[plus_di].op != NYIR_ADD_I64)
-        continue;
-      const nyr_inst_t *plus = &f->data[plus_di];
-      int plus_ops[2] = {plus->a, plus->b};
-      for (int constant_side = 0; constant_side < 2; ++constant_side) {
-        int64_t addend = 0;
-        if (!nyr_strength_const_value(f, defs, facts, plus_ops[constant_side],
-                                      &addend))
-          continue;
-        int candidate_x =
-            nyr_strength_root_copy(f, defs, plus_ops[1 - constant_side]);
-        if (candidate_x != other_root)
-          continue;
-        if (!nyr_strength_single_use_copy_path(f, defs, uses, scaled_value,
-                                               scaled_root) ||
-            !nyr_strength_single_use_copy_path(f, defs, uses, plus_value,
-                                               plus_root) ||
-            uses[scaled_root] != 1 || uses[plus_root] != 1)
-          continue;
-        uint64_t bits = (uint64_t)addend * 2u;
-        memcpy(&doubled_addend, &bits, sizeof(doubled_addend));
-        x = candidate_x;
-        scaled_def_idx = scaled_di;
-        matched = true;
-        break;
-      }
-    }
-    if (!matched || x < 0 || scaled_def_idx < 0 || f->next_value > INT_MAX - 3)
-      continue;
-
-    int old_dst = sum->dst;
-    nyr_strength_result_metadata_t metadata = nyr_strength_result_metadata(sum);
-    int multiply_by_three = f->next_value++;
-    int three = f->next_value++;
-    int two_c = f->next_value++;
-    if (!nir_ensure_inst_space(f, 3)) {
+  for (size_t round = 0; round < (no_dist_shift ? 1u : 64u); ++round) {
+    size_t value_count = (size_t)f->next_value;
+    int *defs = nyr_build_defs(f);
+    int *uses = calloc(value_count, sizeof(*uses));
+    nyr_value_fact_t *facts = calloc(value_count, sizeof(*facts));
+    if (!defs || !uses || !facts ||
+        !nyr_analyze_values(f, facts, value_count, NULL, 0)) {
       free(defs);
       free(uses);
       free(facts);
       return false;
     }
-    memmove(&f->data[i + 4], &f->data[i + 1],
-            (f->len - i - 1) * sizeof(*f->data));
-    f->len += 3;
-    f->data[i] = (nyr_inst_t){
-        .op = NYIR_CONST_I64,
-        .dst = three,
-        .a = -1,
-        .b = -1,
-        .imm = 3,
-        .range = {.has_min = true, .has_max = true, .min = 3, .max = 3}};
-    f->data[i + 1] = (nyr_inst_t){.op = NYIR_MUL_I64,
-                                  .dst = multiply_by_three,
-                                  .a = x,
-                                  .b = three,
-                                  .effects = NYIR_EFFECT_NONE};
-    nyr_strength_apply_result_metadata(
-        &f->data[i + 1],
-        nyr_strength_result_metadata(&f->data[scaled_def_idx]));
-    f->data[i + 1].range = (nyr_range_t){0};
-    f->data[i + 2] = (nyr_inst_t){.op = NYIR_CONST_I64,
-                                  .dst = two_c,
+    nyr_strength_count_uses(f, uses);
+    bool rewrote = false;
+    /* Preserve profitable scaled-add patterns before distributing their
+     * producer shift: a distribution can obscure an adjacent x*3/5/9 LEA. */
+    for (int phase = 0; phase < (no_dist_shift ? 1 : 2) && !rewrote; ++phase) {
+      for (size_t i = 0; i < f->len; ++i) {
+        nyr_inst_t *sum = &f->data[i];
+        /*
+         * Raw C frontends express array element addresses as pointer-offset
+         * shifts. Distributing an addend across those shifts changes the
+         * shape recognized by the current loop vectorizer's alias analysis.
+         * Until that analysis proves the transformed access safe, leave raw
+         * C address calculations intact (the original scalar form remains
+         * semantically exact and enables normal vectorization decisions).
+         */
+        if (phase == 1 && !f->untagged_values &&
+            sum->op == NYIR_SHL_I64 && sum->dst >= 0 &&
+            sum->a >= 0 && sum->b >= 0) {
+          int64_t shift = 0;
+          if (nyr_strength_const_value(f, defs, facts, sum->b, &shift) &&
+              shift >= 1 && shift <= 3) {
+            int plus_root = nyr_strength_root_copy(f, defs, sum->a);
+            int plus_di = plus_root >= 0 && plus_root < f->next_value
+                              ? defs[plus_root]
+                              : -1;
+            if (plus_di >= 0 && (size_t)plus_di < i &&
+                f->data[plus_di].op == NYIR_ADD_I64 &&
+                nyr_strength_single_use_copy_path(f, defs, uses, sum->a,
+                                                  plus_root) &&
+                uses[plus_root] == 1) {
+              const nyr_inst_t *plus = &f->data[plus_di];
+              int plus_ops[2] = {plus->a, plus->b};
+              for (int constant_side = 0; constant_side < 2; ++constant_side) {
+                int64_t addend = 0, other_const = 0;
+                if (!nyr_strength_const_value(
+                        f, defs, facts, plus_ops[constant_side], &addend) ||
+                    addend == 0)
+                  continue;
+                int x = nyr_strength_root_copy(f, defs,
+                                               plus_ops[1 - constant_side]);
+                if (x < 0 || x >= f->next_value ||
+                    nyr_strength_const_value(f, defs, facts, x, &other_const) ||
+                    f->next_value > INT_MAX - 3)
+                  continue;
+                uint64_t bits = (uint64_t)addend << (unsigned)shift;
+                int64_t shifted_addend;
+                memcpy(&shifted_addend, &bits, sizeof(shifted_addend));
+                int old_dst = sum->dst;
+                nyr_strength_result_metadata_t metadata =
+                    nyr_strength_result_metadata(sum);
+                nyr_strength_result_metadata_t plus_meta =
+                    nyr_strength_result_metadata(plus);
+                int shift_val = f->next_value++;
+                int shifted_x = f->next_value++;
+                int shifted_c = f->next_value++;
+                if (!nir_ensure_inst_space(f, 3)) {
+                  free(defs);
+                  free(uses);
+                  free(facts);
+                  return false;
+                }
+                memmove(&f->data[i + 4], &f->data[i + 1],
+                        (f->len - i - 1) * sizeof(*f->data));
+                f->len += 3;
+                f->data[i] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                          .dst = shift_val,
+                                          .a = -1,
+                                          .b = -1,
+                                          .imm = shift,
+                                          .range = {.has_min = true,
+                                                    .has_max = true,
+                                                    .min = shift,
+                                                    .max = shift}};
+                f->data[i + 1] = (nyr_inst_t){.op = NYIR_SHL_I64,
+                                              .dst = shifted_x,
+                                              .a = x,
+                                              .b = shift_val,
+                                              .effects = NYIR_EFFECT_NONE};
+                nyr_strength_apply_result_metadata(&f->data[i + 1], plus_meta);
+                f->data[i + 1].range = (nyr_range_t){0};
+                f->data[i + 2] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                              .dst = shifted_c,
+                                              .a = -1,
+                                              .b = -1,
+                                              .imm = shifted_addend,
+                                              .range = {.has_min = true,
+                                                        .has_max = true,
+                                                        .min = shifted_addend,
+                                                        .max = shifted_addend}};
+                f->data[i + 3] = (nyr_inst_t){.op = NYIR_ADD_I64,
+                                              .dst = old_dst,
+                                              .a = shifted_x,
+                                              .b = shifted_c,
+                                              .effects = NYIR_EFFECT_NONE};
+                nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
+                rewrote = true;
+                break;
+              }
+            }
+          }
+          if (rewrote)
+            break;
+          continue;
+        }
+        if (phase != 0)
+          continue;
+        if (sum->op != NYIR_ADD_I64 || sum->dst < 0 || sum->a < 0 || sum->b < 0)
+          continue;
+
+        int final_ops[2] = {sum->a, sum->b};
+        bool matched = false;
+        int x = -1;
+        int64_t scaled_addend = 0, scale = 0;
+        int scaled_def_idx = -1;
+        for (int side = 0; side < 2 && !matched; ++side) {
+          int scaled_value = final_ops[side];
+          int other_value = final_ops[1 - side];
+          int scaled_root = nyr_strength_root_copy(f, defs, scaled_value);
+          int other_root = nyr_strength_root_copy(f, defs, other_value);
+          if (scaled_root < 0 || scaled_root >= f->next_value ||
+              other_root < 0 || other_root >= f->next_value)
+            continue;
+          int scaled_di = defs[scaled_root];
+          if (scaled_di < 0 || (size_t)scaled_di >= i)
+            continue;
+          const nyr_inst_t *scaled = &f->data[scaled_di];
+          int plus_value = -1;
+          int64_t factor = 0;
+          int64_t cand_scale = 0;
+          if (scaled->op == NYIR_SHL_I64 &&
+              nyr_strength_const_value(f, defs, facts, scaled->b, &factor) &&
+              (factor == 1 ||
+               (!no_dist_shift && (factor == 2 || factor == 3)))) {
+            plus_value = scaled->a;
+            cand_scale = INT64_C(1) << (unsigned)factor;
+          } else if (scaled->op == NYIR_MUL_I64 &&
+                     nyr_strength_const_value(f, defs, facts, scaled->b,
+                                              &factor) &&
+                     (factor == 2 ||
+                      (!no_dist_shift && (factor == 4 || factor == 8)))) {
+            plus_value = scaled->a;
+            cand_scale = factor;
+          } else if (scaled->op == NYIR_MUL_I64 &&
+                     nyr_strength_const_value(f, defs, facts, scaled->a,
+                                              &factor) &&
+                     (factor == 2 ||
+                      (!no_dist_shift && (factor == 4 || factor == 8)))) {
+            plus_value = scaled->b;
+            cand_scale = factor;
+          }
+          int plus_root = nyr_strength_root_copy(f, defs, plus_value);
+          if (plus_root < 0 || plus_root >= f->next_value || other_root < 0 ||
+              other_root >= f->next_value)
+            continue;
+          int plus_di = defs[plus_root];
+          if (plus_di < 0 || (size_t)plus_di >= (size_t)scaled_di ||
+              f->data[plus_di].op != NYIR_ADD_I64)
+            continue;
+          const nyr_inst_t *plus = &f->data[plus_di];
+          int plus_ops[2] = {plus->a, plus->b};
+          for (int constant_side = 0; constant_side < 2; ++constant_side) {
+            int64_t addend = 0;
+            if (!nyr_strength_const_value(f, defs, facts,
+                                          plus_ops[constant_side], &addend))
+              continue;
+            int candidate_x =
+                nyr_strength_root_copy(f, defs, plus_ops[1 - constant_side]);
+            if (candidate_x != other_root)
+              continue;
+            if (!nyr_strength_single_use_copy_path(f, defs, uses, scaled_value,
+                                                   scaled_root) ||
+                !nyr_strength_single_use_copy_path(f, defs, uses, plus_value,
+                                                   plus_root) ||
+                uses[scaled_root] != 1 || uses[plus_root] != 1)
+              continue;
+            uint64_t bits = (uint64_t)addend * (uint64_t)cand_scale;
+            memcpy(&scaled_addend, &bits, sizeof(scaled_addend));
+            x = candidate_x;
+            scale = cand_scale;
+            scaled_def_idx = scaled_di;
+            matched = true;
+            break;
+          }
+        }
+        if (!matched || x < 0 || scale <= 0 || scaled_def_idx < 0 ||
+            f->next_value > INT_MAX - 3)
+          continue;
+
+        int old_dst = sum->dst;
+        nyr_strength_result_metadata_t metadata =
+            nyr_strength_result_metadata(sum);
+        int64_t combined_factor = scale + 1;
+        int multiply_by_k = f->next_value++;
+        int k_const = f->next_value++;
+        int scaled_c = f->next_value++;
+        if (!nir_ensure_inst_space(f, 3)) {
+          free(defs);
+          free(uses);
+          free(facts);
+          return false;
+        }
+        memmove(&f->data[i + 4], &f->data[i + 1],
+                (f->len - i - 1) * sizeof(*f->data));
+        f->len += 3;
+        f->data[i] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                  .dst = k_const,
                                   .a = -1,
                                   .b = -1,
-                                  .imm = doubled_addend,
+                                  .imm = combined_factor,
                                   .range = {.has_min = true,
                                             .has_max = true,
-                                            .min = doubled_addend,
-                                            .max = doubled_addend}};
-    f->data[i + 3] = (nyr_inst_t){.op = NYIR_ADD_I64,
-                                  .dst = old_dst,
-                                  .a = multiply_by_three,
-                                  .b = two_c,
-                                  .effects = NYIR_EFFECT_NONE};
-    nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
-    if (nyr_strength_trace_enabled())
-      ny_dbg_heuristic_event(
-          "STRENGTH_REDUCE",
-          "accept reassociation @%zu dst=v%d: (v%d + c)*2 + v%d -> 3*v%d + 2*c",
-          i, old_dst, x, x, x);
-    break; /* defs/use counts index the pre-rewrite instruction stream. */
+                                            .min = combined_factor,
+                                            .max = combined_factor}};
+        f->data[i + 1] = (nyr_inst_t){.op = NYIR_MUL_I64,
+                                      .dst = multiply_by_k,
+                                      .a = x,
+                                      .b = k_const,
+                                      .effects = NYIR_EFFECT_NONE};
+        nyr_strength_apply_result_metadata(
+            &f->data[i + 1],
+            nyr_strength_result_metadata(&f->data[scaled_def_idx]));
+        f->data[i + 1].range = (nyr_range_t){0};
+        f->data[i + 2] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                      .dst = scaled_c,
+                                      .a = -1,
+                                      .b = -1,
+                                      .imm = scaled_addend,
+                                      .range = {.has_min = true,
+                                                .has_max = true,
+                                                .min = scaled_addend,
+                                                .max = scaled_addend}};
+        f->data[i + 3] = (nyr_inst_t){.op = NYIR_ADD_I64,
+                                      .dst = old_dst,
+                                      .a = multiply_by_k,
+                                      .b = scaled_c,
+                                      .effects = NYIR_EFFECT_NONE};
+        nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
+        if (nyr_strength_trace_enabled())
+          ny_dbg_heuristic_event("STRENGTH_REDUCE",
+                                 "accept reassociation @%zu dst=v%d: (v%d + "
+                                 "c)*%lld + v%d -> %lld*v%d + %lld*c",
+                                 i, old_dst, x, (long long)scale, x,
+                                 (long long)combined_factor, x,
+                                 (long long)scale);
+        rewrote = true;
+        break; /* defs/use counts index the pre-rewrite instruction stream. */
+      }
+    }
+    free(defs);
+    free(uses);
+    free(facts);
+    if (!rewrote)
+      break;
   }
-  free(defs);
-  free(uses);
-  free(facts);
   return true;
 }
 
@@ -342,7 +471,8 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
  * already have CONST_I64 as operand b.
  */
 
-static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b, int64_t imm) {
+static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b,
+                               int64_t imm) {
   nyr_inst_t out = {.op = op,
                     .dst = dst,
                     .a = a,

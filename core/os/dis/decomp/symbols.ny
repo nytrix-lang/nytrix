@@ -155,9 +155,13 @@ fn _slice_symbol_aliases(str sym) list {
    def s = str.lower(sym)
    match s {
       "rax", "eax", "ax", "al" -> ["rax", "eax", "ax", "al"]
+      "ah" -> ["rax", "eax", "ax", "ah"]
       "rbx", "ebx", "bx", "bl" -> ["rbx", "ebx", "bx", "bl"]
+      "bh" -> ["rbx", "ebx", "bx", "bh"]
       "rcx", "ecx", "cx", "cl" -> ["rcx", "ecx", "cx", "cl"]
+      "ch" -> ["rcx", "ecx", "cx", "ch"]
       "rdx", "edx", "dx", "dl" -> ["rdx", "edx", "dx", "dl"]
+      "dh" -> ["rdx", "edx", "dx", "dh"]
       "rsi", "esi", "si", "sil" -> ["rsi", "esi", "si", "sil"]
       "rdi", "edi", "di", "dil" -> ["rdi", "edi", "di", "dil"]
       "rbp", "ebp", "bp", "bpl" -> ["rbp", "ebp", "bp", "bpl"]

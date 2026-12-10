@@ -164,7 +164,7 @@ static bool build_indexed_sum(nyr_func_t *f, int64_t mask) {
   return expect_verify(f, "indexed scalar loop", true);
 }
 
-static bool check_vectorizer_gather(void) {
+static bool check_vectorizer_gather(bool enabled) {
   nyr_func_t f;
   if (!build_indexed_sum(&f, 63)) {
     nyr_ir_func_free(&f);
@@ -178,7 +178,8 @@ static bool check_vectorizer_gather(void) {
   bool ok = nyr_opt_eval_locals(&f, "indexed-before", locals, 8, &before) &&
             before == expected && nyr_loop_vectorize_avx2(&f) &&
             expect_verify(&f, "bounded indexed vector loop", true) &&
-            f.vectorized_loops > 0 && has_gather(&f) &&
+            (enabled ? f.vectorized_loops > 0 && has_gather(&f)
+                     : f.vectorized_loops == 0 && !has_gather(&f)) &&
             nyr_opt_eval_locals(&f, "indexed-after", locals, 8, &after) &&
             after == expected;
   if (!ok) {
@@ -217,18 +218,22 @@ int main(void) {
     return 1;
 
   /*
-   * Opt into the experimental pass for this test alone; restore the process
-   * environment so other compiler-linked backend tests retain their settings.
+   * Exercise the default, explicit opt-in, and all documented opt-outs.
+   * Restore the process environment after checking scalar parity.
    */
   const char *old = getenv("NYTRIX_VEC_INDEXED_READS");
   char *saved = old ? malloc(strlen(old) + 1) : NULL;
   if (saved)
     memcpy(saved, old, strlen(old) + 1);
-  if ((old && !saved) || nyr_opt_setenv("NYTRIX_VEC_INDEXED_READS", "1") != 0) {
+  if ((old && !saved) || nyr_opt_unsetenv("NYTRIX_VEC_INDEXED_READS") != 0) {
     free(saved);
     return 1;
   }
-  bool ok = check_vectorizer_gather() && check_oob_rejection();
+  bool ok = check_vectorizer_gather(true) && check_oob_rejection();
+  const char *const modes[] = {"1", "0", "off", "false"};
+  for (size_t i = 0; ok && i < sizeof(modes) / sizeof(modes[0]); ++i)
+    ok = nyr_opt_setenv("NYTRIX_VEC_INDEXED_READS", modes[i]) == 0 &&
+         check_vectorizer_gather(i == 0) && check_oob_rejection();
   if (saved) {
     if (nyr_opt_setenv("NYTRIX_VEC_INDEXED_READS", saved) != 0)
       ok = false;

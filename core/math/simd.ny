@@ -370,6 +370,7 @@ fn ascii_class_mask(str chars) list {
 
 fn ascii_class_reduce_ptr(ptr data, int n, int rounds, str chars, int hit=1, int miss=0, int start=0, int count=0) int {
    "Reduces bytes by an ASCII class from a raw pointer without constructing a string."
+   if n <= 0 { return 0 }
    mut s = start
    if s < 0 { s = n + s }
    if s < 0 { s = 0 }
@@ -382,6 +383,7 @@ fn ascii_class_reduce_ptr(ptr data, int n, int rounds, str chars, int hit=1, int
 
 fn ascii_vowel_reduce_ptr(ptr data, int n, int rounds, int hit=3, int miss=1, int start=0, int count=0) int {
    "Specialized fast ASCII vowel reducer from a raw pointer without constructing a string."
+   if n <= 0 { return 0 }
    mut s = start
    if s < 0 { s = n + s }
    if s < 0 { s = 0 }
@@ -520,6 +522,7 @@ fn mat_mul_fused(any a, any b, any bias=nil, bool relu=false) any {
 ;; (each one fused kernel call) combined with Garner's algorithm. Exact while every product
 ;; coefficient is below p1*p2*p3 (about 7.8e25), e.g. length*max^2 < 7.8e25.
 fn ntt_mul_crt(list a, list b) list {
+   if a.len == 0 || b.len == 0 { return [] }
    def int p1 = 998244353
    def int p2 = 469762049
    def int p3 = 167772161

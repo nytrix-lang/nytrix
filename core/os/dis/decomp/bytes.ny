@@ -64,7 +64,7 @@ fn _cstring(str b, int off, int maxn=4096) str {
    while i < b.len && left > 0 {
       def c = load8(b, i)
       if c == 0 { break }
-      out = str.builder_append(out, chr(c))
+      out = str.builder_append_byte(out, c)
       i += 1
       left -= 1
    }

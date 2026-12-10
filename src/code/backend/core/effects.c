@@ -3,6 +3,7 @@
  */
 #include "code/backend/core/nyr.h"
 #include <nyr/ir.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -28,6 +29,12 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      * Deterministic scalar helpers: no memory, allocation, or global state.
      */
     {"rt_tag", NYIR_EFFECT_CALL},
+    {"rt_untag", NYIR_EFFECT_CALL},
+    /* rt_box_i64 allocates a BigInt for values outside the tagged range. */
+    {"rt_box_i64", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                       NYIR_EFFECT_ALLOCATION},
+    {"rt_bool_not", NYIR_EFFECT_CALL},
+    {"rt_i64_max", NYIR_EFFECT_CALL},
     {"rt_bool_to_cstr", NYIR_EFFECT_CALL},
 
     /*
@@ -105,6 +112,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      * headers reached through its value argument.
      */
     {"rt_native_is_int", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+    {"rt_value_is_ptr", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+    {"rt_is_bigint_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
+    {"rt_is_str_obj", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY},
     {"rt_value_to_f64", NYIR_EFFECT_CALL},
     {"rt_dict_get_raw",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP},
@@ -137,8 +147,12 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_tbuf_new_raw",
      NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_dict_new_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_dict_new_internal_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
     {"rt_i64_to_cstr_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
     {"rt_bigint_from_i64_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_bigint_from_int", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_str_chr", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
+    {"rt_str_chr_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION},
 
     /*
      * Allocation plus reads from input storage.
@@ -147,6 +161,10 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
                            NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_cstr_repeat", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                            NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_str_repeat", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_str_repeat_raw", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                              NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_cstr_builder_new", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                                 NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     /*
@@ -344,6 +362,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
     {"rt_cstr_builder_append_known",
      NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
          NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_cstr_builder_repeat_known",
+     NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
+         NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_cstr_builder_finalize", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                                      NYIR_EFFECT_WRITE_MEMORY |
                                      NYIR_EFFECT_MAY_TRAP},
@@ -405,6 +426,23 @@ unsigned nyr_call_effect_summary(const nyr_inst_t *inst) {
     return NYIR_EFFECT_CALL | NYIR_EFFECT_ALLOCATION;
   if (strncmp(name, "rt_", 3) != 0)
     return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+  static _Atomic int no_added_summaries = -1;
+  if (no_added_summaries < 0) {
+    const char *env = getenv("NYTRIX_NO_RUNTIME_EFFECT_SUMMARIES");
+    no_added_summaries = env && *env && strcmp(env, "0") != 0;
+  }
+  if (no_added_summaries) {
+    static const char *const added[] = {
+        "rt_untag", "rt_box_i64", "rt_bool_not", "rt_i64_max",
+        "rt_value_is_ptr", "rt_is_bigint_raw", "rt_is_str_obj",
+        "rt_dict_new_internal_raw", "rt_bigint_from_int", "rt_str_chr",
+        "rt_str_chr_raw", "rt_str_repeat", "rt_str_repeat_raw",
+        "rt_cstr_builder_repeat_known"};
+    for (size_t i = 0; i < sizeof(added) / sizeof(added[0]); ++i)
+      if (strcmp(name, added[i]) == 0)
+        return NYIR_EFFECT_CALL | NYIR_EFFECT_FFI |
+               NYIR_EFFECT_UNKNOWN_SIDE_EFFECT;
+  }
   uint32_t hash = UINT32_C(2166136261);
   size_t len = 3;
   for (; len < sizeof(nyr_runtime_effect_cache[0].name) && name[len]; ++len)
