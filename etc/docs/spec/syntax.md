@@ -28,6 +28,14 @@ value = 1 ; inline comment
 spanning lines };
 ```
 
+Anything after `;` on the line belongs to the comment, so a semicolon never
+ends a statement and silently drops whatever follows it:
+
+```ny
+value = 1 ; comment, not a terminator
+value = 1; 2 ; the 2 is commented out, so value stays 1
+```
+
 ### Meaning: statement boundaries
 
 Adjacent statements are separated by the grammar and source layout. Blocks use

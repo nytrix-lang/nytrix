@@ -9514,6 +9514,14 @@ static ny_hm_type_t *hm_infer_expr_impl(ny_hm_state_t *hm, ny_hm_env_list *env,
     (void)hm_infer_expr(hm, env, e->as.index.step, self_name);
     if (!target)
       return hm_any(hm);
+    /*
+     * A receiver that names nothing is reported as `undefined symbol` at
+     * lowering.  Warning that its index result is dynamic restates that
+     * mistake as a typing problem and blames the index, not the name.  The
+     * member path already stops here for the same reason.
+     */
+    if (hm_member_root_is_unresolved_ident(hm, env, e->as.index.target))
+      return hm_any(hm);
     if (hm_type_is_unbound_var(target)) {
       ny_hm_type_t *elem = hm_var(hm);
       if (hm_type_is_unbound_var(index_t))

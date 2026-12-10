@@ -4290,12 +4290,14 @@ bool nyr_native_emit_elf64_object_from_nir(
                                          err, err_len))
     goto done;
 
-  const char shstr[] = "\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0";
+  const char shstr[] =
+      "\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
   const uint32_t sh_text = 1;
   const uint32_t sh_rela_text = 7;
   const uint32_t sh_symtab = 18;
   const uint32_t sh_strtab = 26;
   const uint32_t sh_shstrtab = 34;
+  const uint32_t sh_note_gnu_stack = 44;
   if (!nyr_obj_u8(&strtab, 0))
     goto done;
   uint32_t sym_name_off = (uint32_t)strtab.len;
@@ -4357,7 +4359,8 @@ bool nyr_native_emit_elf64_object_from_nir(
       !ny_elf64_write_sh(&file, sh_strtab, 3, 0, strtab_off, strtab_size, 0, 0,
                          1, 0) ||
       !ny_elf64_write_sh(&file, sh_shstrtab, 3, 0, shstrtab_off, shstrtab_size,
-                         0, 0, 1, 0))
+                         0, 0, 1, 0) ||
+      !ny_elf64_write_sh(&file, sh_note_gnu_stack, 1, 0, 0, 0, 0, 0, 1, 0))
     goto done;
 
   file.data[0] = 0x7f;
@@ -4373,7 +4376,7 @@ bool nyr_native_emit_elf64_object_from_nir(
   nyr_obj_patch_u64(&file, 40, shoff);
   nyr_obj_patch_u16(&file, 52, 64);
   nyr_obj_patch_u16(&file, 58, 64);
-  nyr_obj_patch_u16(&file, 60, 6);
+  nyr_obj_patch_u16(&file, 60, 7);
   nyr_obj_patch_u16(&file, 62, 5);
 
   ok = ny_elf64_write_file(path, file.data, file.len, err, err_len);
@@ -4540,12 +4543,14 @@ bool nyr_native_emit_elf32_i386_object_from_nirs(
           &reloc_symbol_count, err, err_len))
     goto done;
 
-  const char shstr[] = "\0.text\0.rel.text\0.symtab\0.strtab\0.shstrtab\0";
+  const char shstr[] =
+      "\0.text\0.rel.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
   const uint32_t sh_text = 1;
   const uint32_t sh_rel_text = 7;
   const uint32_t sh_symtab = 17;
   const uint32_t sh_strtab = 25;
   const uint32_t sh_shstrtab = 33;
+  const uint32_t sh_note_gnu_stack = 43;
   if (!nyr_obj_u8(&strtab, 0))
     goto done;
   for (size_t i = 0; i < def_count; ++i) {
@@ -4615,7 +4620,8 @@ bool nyr_native_emit_elf32_i386_object_from_nirs(
       !nyr_elf32_write_sh(&file, sh_strtab, 3, 0, (uint32_t)strtab_off,
                           (uint32_t)strtab_size, 0, 0, 1, 0) ||
       !nyr_elf32_write_sh(&file, sh_shstrtab, 3, 0, (uint32_t)shstrtab_off,
-                          (uint32_t)shstrtab_size, 0, 0, 1, 0))
+                          (uint32_t)shstrtab_size, 0, 0, 1, 0) ||
+      !nyr_elf32_write_sh(&file, sh_note_gnu_stack, 1, 0, 0, 0, 0, 0, 1, 0))
     goto done;
 
   file.data[0] = 0x7f;
@@ -4631,7 +4637,7 @@ bool nyr_native_emit_elf32_i386_object_from_nirs(
   nyr_obj_patch_u32(&file, 32, (uint32_t)shoff);
   nyr_obj_patch_u16(&file, 40, 52);
   nyr_obj_patch_u16(&file, 46, 40);
-  nyr_obj_patch_u16(&file, 48, 6);
+  nyr_obj_patch_u16(&file, 48, 7);
   nyr_obj_patch_u16(&file, 50, 5); /* .shstrtab section index */
 
   ok = ny_elf64_write_file(path, file.data, file.len, err, err_len);
