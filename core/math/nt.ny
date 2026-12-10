@@ -1461,13 +1461,16 @@ fn bigint_to_bytes(any a) list<int> {
    def n = (bit_length(x) + 7) / 8
    mut out = list(n)
    __list_set_len(out, n)
+   ;; Hoist the byte mask out of the loop: constructing Z(255) per byte made
+   ;; the extraction quadratic in allocation pressure.
+   def mask255 = Z(255)
    mut i = n
    while i > 0 {
       i -= 1
       ;; Explicit helper calls, not operators: the operator form on an
       ;; untyped mutable local can lose the bigint handle ABI in the
       ;; dynamic band path and store a mangled word.
-      __store_item_fast(out, i, bigint_to_int(bigint_and(x, Z(255))))
+      __store_item_fast(out, i, bigint_to_int(bigint_and(x, mask255)))
       x = bigint_rshift(x, 8)
    }
    out
@@ -1709,21 +1712,25 @@ fn bigint_to_hex(any n) str {
    if v == Z(0) { return "0" }
    if v < Z(0) { return "-" + bigint_to_hex(bigint_neg(v)) }
    def hex_chars = "0123456789abcdef"
-   mut nib = 0
-   mut tmp = v
-   while tmp > Z(0) {
-      tmp = tmp >> Z(4)
-      nib += 1
-   }
+   ;; One bit_length call replaces a per-nibble BigInt shift loop, and each
+   ;; division peels 32 bits instead of 4.
+   def nib = (bit_length(v) + 3) / 4
    def out = malloc(nib + 1)
    if !out { return "" }
    init_str(out, nib)
+   def mask32 = Z(4294967295)
+   def base32 = Z(4294967296)
    mut i = nib - 1
-   while v > Z(0) {
-      def digit = bigint_to_int(v % Z(16))
-      store8(out, load8(hex_chars, digit), i)
-      v = v >> Z(4)
-      i -= 1
+   while i >= 0 {
+      mut chunk = bigint_to_int(bigint_and(v, mask32))
+      v = bigint_div(v, base32)
+      mut k = 0
+      while k < 8 && i >= 0 {
+         store8(out, load8(hex_chars, chunk & 15), i)
+         chunk = chunk >> 4
+         i -= 1
+         k += 1
+      }
    }
    store8(out, 0, nib)
    out
@@ -1758,6 +1765,10 @@ fn hex_to_bigint(str s) bigint {
    mut start = 0
    if n >= 2 && load8(s, 0) == 48 && (load8(s, 1) == 120 || load8(s, 1) == 88) { start = 2 }
    mut result = Z(0)
+   ;; Accumulate eight hex digits per BigInt multiply instead of one.
+   def base32 = Z(4294967296)
+   mut chunk = 0
+   mut count = 0
    mut i = start
    while i < n {
       def c = load8(s, i)
@@ -1766,8 +1777,17 @@ fn hex_to_bigint(str s) bigint {
          continue
       }
       def int v = (c >= 97) ? (c - 87) : ((c >= 65) ? (c - 55) : (c - 48))
-      result = bigint_add(bigint_mul(result, Z(16)), Z(v))
+      chunk = (chunk << 4) | v
+      count += 1
+      if count == 8 {
+         result = bigint_add(bigint_mul(result, base32), Z(chunk))
+         chunk = 0
+         count = 0
+      }
       i += 1
+   }
+   if count > 0 {
+      result = bigint_add(bigint_mul(result, Z(1 << (count * 4))), Z(chunk))
    }
    result
 }

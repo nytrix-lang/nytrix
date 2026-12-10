@@ -203,8 +203,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
     }
     nyr_strength_count_uses(f, uses);
     bool rewrote = false;
-    /* Preserve profitable scaled-add patterns before distributing their
-     * producer shift: a distribution can obscure an adjacent x*3/5/9 LEA. */
+    /*
+     * Preserve profitable scaled-add patterns before distributing their
+     * producer shift: a distribution can obscure an adjacent x*3/5/9 LEA.
+     */
     for (int phase = 0; phase < (no_dist_shift ? 1 : 2) && !rewrote; ++phase) {
       for (size_t i = 0; i < f->len; ++i) {
         nyr_inst_t *sum = &f->data[i];
@@ -357,6 +359,7 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
             continue;
           int plus_di = defs[plus_root];
           if (plus_di < 0 || (size_t)plus_di >= (size_t)scaled_di ||
+              (size_t)plus_di >= f->len || (size_t)scaled_di >= f->len ||
               f->data[plus_di].op != NYIR_ADD_I64)
             continue;
           const nyr_inst_t *plus = &f->data[plus_di];

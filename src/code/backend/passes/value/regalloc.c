@@ -1605,7 +1605,9 @@ static size_t *compute_loop_depth(size_t nb, const size_vec_t *succ) {
       }
     free(max_latch);
   } else {
-    /* Original per-backedge scoring (also the OOM fallback). */
+    /*
+     * Original per-backedge scoring (also the OOM fallback).
+     */
     for (size_t b = 0; b < nb; ++b)
       for (size_t i = 0; i < succ[b].len; ++i) {
         size_t t = succ[b].data[i];
@@ -1657,6 +1659,21 @@ static uint64_t regalloc_weighted_use_cost(size_t uses, size_t depth) {
   uint64_t multiplier = regalloc_loop_cost(depth);
   return uses > UINT64_MAX / multiplier ? UINT64_MAX
                                         : (uint64_t)uses * multiplier;
+}
+
+/*
+ * Loop depth is the coarsest protection a live range has: a segment inside a
+ * hot loop should not lose its register to one outside every loop.  The switch
+ * exists so a measured regression can be bisected back to the weighting rule
+ * without a rebuild; `NYTRIX_NO_REGALLOC_DEPTH_PROTECT=1` turns it off.
+ */
+static bool regalloc_prefer_low_depth_eviction(void) {
+  static _Atomic int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_NO_REGALLOC_DEPTH_PROTECT");
+    enabled = env && *env && strcmp(env, "0") != 0 ? 0 : 1;
+  }
+  return enabled != 0;
 }
 
 static bool regalloc_use_index_build(const nyr_mach_func_t *mach,
@@ -1861,7 +1878,12 @@ static bool eviction_score_better(eviction_score_t a, eviction_score_t b) {
     return a.weighted_use_cost < b.weighted_use_cost;
   if (a.profile_heat != b.profile_heat)
     return a.profile_heat < b.profile_heat;
-  if (a.loop_depth != b.loop_depth)
+  /*
+   * Between two segments the cost model rates equally, evict the one in the
+   * shallowest block rather than the one whose live range merely ends sooner.
+   * The weighted use cost above already prices depth; this is the tie-break.
+   */
+  if (regalloc_prefer_low_depth_eviction() && a.loop_depth != b.loop_depth)
     return a.loop_depth < b.loop_depth;
   if (a.next_use_distance != b.next_use_distance)
     return a.next_use_distance > b.next_use_distance;
@@ -2089,6 +2111,18 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
         const char *env = getenv("NYTRIX_NO_REGALLOC_WHOLE_SEG_COST");
         no_whole_seg_cost = env && *env && strcmp(env, "0") != 0;
       }
+      /*
+       * Evicting a victim releases every active segment that shares its color
+       * at a tied boundary. Score the color by aggregating all active
+       * occupants so a dying partner with no future uses cannot make a hot,
+       * immediate-use partner look free to evict.
+       * NYTRIX_NO_REGALLOC_TIED_EVICT_GUARD=1 restores per-segment scoring.
+       */
+      static _Atomic int no_tied_evict_guard = -1;
+      if (no_tied_evict_guard < 0) {
+        const char *env = getenv("NYTRIX_NO_REGALLOC_TIED_EVICT_GUARD");
+        no_tied_evict_guard = env && *env && strcmp(env, "0") != 0;
+      }
       for (size_t j = 0; j < active_n; ++j) {
         if ((size_t)active[j].color >= color_limit ||
             (use_color_mask
@@ -2128,6 +2162,51 @@ static bool color_segments(const nyr_mach_func_t *mach, nyr_mach_regalloc_t *a,
             .end = candidate->end,
             .vreg = candidate->vreg,
         };
+        if (!no_tied_evict_guard) {
+          for (size_t k = 0; k < active_n; ++k) {
+            if (k == j || active[k].color != active[j].color)
+              continue;
+            nyr_mach_live_segment_t *other = &a->segments[active[k].seg];
+            if (!active[k].eviction_metadata_ready) {
+              segment_use_bounds(&use_index, other, &active[k].use_cursor,
+                                 &active[k].use_end);
+              active[k].loop_depth = loop_depth && other->block != UINT32_MAX
+                                         ? loop_depth[other->block]
+                                         : 0;
+              active[k].profile_heat = segment_profile_heat(mach, other->block);
+              active[k].eviction_metadata_ready = true;
+            }
+            while (active[k].use_cursor < active[k].use_end &&
+                   use_index.positions[active[k].use_cursor] < s->start)
+              ++active[k].use_cursor;
+            size_t other_next = active[k].use_cursor;
+            bool other_no_future = other_next == active[k].use_end;
+            size_t other_dist =
+                other_no_future ? SIZE_MAX
+                                : use_index.positions[other_next] - s->start;
+            size_t other_uses = active[k].use_end - other_next;
+            uint64_t other_cost =
+                regalloc_weighted_use_cost(other_uses, active[k].loop_depth);
+            score.no_future_use = score.no_future_use && other_no_future;
+            if (other_dist < score.next_use_distance)
+              score.next_use_distance = other_dist;
+            score.use_count = score.use_count > SIZE_MAX - other_uses
+                                  ? SIZE_MAX
+                                  : score.use_count + other_uses;
+            score.weighted_use_cost =
+                score.weighted_use_cost > UINT64_MAX - other_cost
+                    ? UINT64_MAX
+                    : score.weighted_use_cost + other_cost;
+            if (active[k].loop_depth > score.loop_depth)
+              score.loop_depth = active[k].loop_depth;
+            if (active[k].profile_heat > score.profile_heat)
+              score.profile_heat = active[k].profile_heat;
+            if (other->end < score.end)
+              score.end = other->end;
+            if (other->vreg < score.vreg)
+              score.vreg = other->vreg;
+          }
+        }
         if (eviction_score_better(score, best)) {
           best = score;
           victim = j;

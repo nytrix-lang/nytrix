@@ -481,13 +481,22 @@ fn bigint_random(any n) bigint {
 
 fn bigint_random_bits(int bits) bigint {
    "Random BigInt with given bit length."
-   def one = bigint_from_int(1)
+   ;; Draw 56 bits per RNG call and fold them in with one multiply-add, instead
+   ;; of one RNG call plus a bigint_pow(2, i) shift-and-add per bit.
+   if bits <= 0 { return bigint_from_int(0) }
+   def chunk_scale = bigint_from_int(1 << 56)
+   def chunk_mask = (1 << 56) - 1
    mut result = bigint_from_int(0)
-   mut i = 0
-   while i < bits {
-      def bit = _big_randint(0, 1)
-      if bit == 1 { result = bigint_add(result, bigint_lshift(one, i)) }
-      i += 1
+   mut remaining = bits
+   while remaining >= 56 {
+      def chunk = _big_rand() & chunk_mask
+      result = bigint_add(bigint_mul(result, chunk_scale), bigint_from_int(chunk))
+      remaining -= 56
+   }
+   if remaining > 0 {
+      def mask = (1 << remaining) - 1
+      def chunk = _big_rand() & mask
+      result = bigint_add(bigint_mul(result, bigint_from_int(1 << remaining)), bigint_from_int(chunk))
    }
    result
 }

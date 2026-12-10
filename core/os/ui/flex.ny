@@ -448,17 +448,32 @@ fn _reconcile_node(any old_any, dict next_node, str parent_path, dict changes) d
    def old_children = exists ? _kids(old_node) : []
    def next_children = _kids(next_node)
    mut used = dict(8)
+   ;; Index the old children by id once: scanning the whole list per child
+   ;; made reconciliation quadratic in the sibling count.
+   mut old_by_id = dict(old_children.len + 4)
+   mut oi = 0
+   while oi < old_children.len {
+      def oc = old_children.get(oi, nil)
+      if is_dict(oc) {
+         def cid = to_str(oc.get("id", ""))
+         if cid.len > 0 { old_by_id[cid] = old_by_id.get(cid, []).append(oi) }
+      }
+      oi += 1
+   }
+   mut old_cursor = dict(4)
    mut reconciled = []
    for child in next_children {
       def child_id = is_dict(child) ? to_str(child.get("id", "")) : ""
       mut found = -1
-      mut i = 0
-      while i < old_children.len {
-         if child_id.len > 0 && !used.contains(to_str(i)) && is_dict(old_children.get(i, nil)) && to_str(old_children.get(i, dict(0)).get("id", "")) == child_id {
-            found = i
-            break
+      if child_id.len > 0 && old_by_id.contains(child_id) {
+         def cands = old_by_id.get(child_id, [])
+         mut pos = int(old_cursor.get(child_id, 0))
+         while pos < cands.len {
+            def cand = int(cands.get(pos))
+            pos += 1
+            if !used.contains(to_str(cand)) { found = cand break }
          }
-         i += 1
+         old_cursor[child_id] = pos
       }
       mut old_child = nil
       if found >= 0 {
@@ -1041,6 +1056,7 @@ fn _fit(dict n, bool x, any measure) f64 {
       if x {
          ;; Wrapping text can shrink to its widest word.
          content = float(_measure(measure, s, n).get(0, 0.0))
+         n["_text_fit_w"] = content
          if bool(n.get("wrap", false)) {
             mut f64 widest = 0.0
             for w in str.split(s, " ") { widest = float(max(widest, float(_measure(measure, to_str(w), n).get(0, 0.0)))) }
@@ -1201,6 +1217,14 @@ fn _grow(dict n, bool x) int {
 }
 
 @effects(all)
+fn _has_fit_aspect_width(dict n) bool {
+   if _kind(n, true) == "fit" && float(n.get("aspect", 0.0)) > 0.0 { return true }
+   for c in _kids(n) {
+      if is_dict(c) && _has_fit_aspect_width(c) { return true }
+   }
+   false
+}
+
 fn _refit_widths(dict n, any measure) f64 {
    ;; Recompute fit widths bottom-up after heights are distributed. This lets
    ;; aspect widths propagate through any number of fit-sized ancestors.
@@ -1210,12 +1234,11 @@ fn _refit_widths(dict n, any measure) f64 {
    def f64 pads = float(pad.get(1, 0.0)) + float(pad.get(3, 0.0))
    mut f64 content = 0.0
    if n.contains("text") {
-      def s = to_str(n.get("text", ""))
-      content = float(_measure(measure, s, n).get(0, 0.0))
-      if bool(n.get("wrap", false)) {
-         mut f64 widest = 0.0
-         for word in str.split(s, " ") { widest = float(max(widest, float(_measure(measure, to_str(word), n).get(0, 0.0)))) }
-         n["_text_min_w"] = widest
+      ;; Reuse the width measured during _fit; only nodes that never went
+      ;; through it (no text cache) pay for another measurement here.
+      content = float(n.get("_text_fit_w", -1.0))
+      if content < 0.0 {
+         content = float(_measure(measure, to_str(n.get("text", "")), n).get(0, 0.0))
       }
    }
    def bool grid_parent = n.contains("_grid_x")
@@ -1381,10 +1404,15 @@ fn solve(dict root, f64 width, f64 height, any measure=nil) dict {
    def ky = _kind(root, false)
    root["_h"] = ky == "grow" ? height : (ky == "pct" ? height * _pct(root, false) : float(root.get("_h", 0.0)))
    _grow(root, false)
-   def f64 root_width = float(root.get("_w", 0.0))
-   _refit_widths(root, measure)
-   if kx != "fit" { root["_w"] = root_width }
-   _grow(root, true)
+   ;; The refit pass and the second horizontal grow exist only to propagate
+   ;; aspect ratios out of text in fit-width nodes. Skip both when no such node
+   ;; is present, which is the common case for fixed-width layouts.
+   if _has_fit_aspect_width(root) {
+      def f64 root_width = float(root.get("_w", 0.0))
+      _refit_widths(root, measure)
+      if kx != "fit" { root["_w"] = root_width }
+      _grow(root, true)
+   }
    mut rects = dict(32)
    def boxes = _place(root, 0.0, 0.0, [], 0, [], rects)
    {"rects": rects, "boxes": boxes}
