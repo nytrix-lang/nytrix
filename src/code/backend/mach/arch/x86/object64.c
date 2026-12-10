@@ -20975,9 +20975,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
          * left operand. Consume it directly from its register instead of
          * staging a stack store + memory-operand reload.
          */
-        if (in->src1.kind == NYR_MACH_OPERAND_VREG &&
-            !(imm_fold_known && in->src1.as.reg < mach->vreg_len &&
-              imm_fold_known[in->src1.as.reg])) {
+        if (in->src1.kind == NYR_MACH_OPERAND_VREG) {
+          /*
+           * A vreg may have a rematerializable constant and still be live in
+           * a loop register.  Prefer that current register value before
+           * considering the constant or its stack home.  In particular, a
+           * wide folded constant is not encodable as an ALU imm32; falling
+           * through to its home is wrong when loop-GPR allocation omitted
+           * that home store.
+           */
+          uint32_t rhs_vreg = in->src1.as.reg;
+          int assigned_rhs = mach_vreg_assigned_preg(e, rhs_vreg);
+          if (assigned_rhs >= 0 &&
+              !mach_seed_colored_preg(e, rhs_vreg))
+            return false;
           int rhs = mach_vreg_preg(e, in->src1.as.reg);
           if (rhs > 0) {
             if (!mach_alu_preg_preg(e, in->opcode, 0, rhs))
@@ -20987,6 +20998,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               return false;
             break;
           }
+          if (assigned_rhs >= 0)
+            return mach_err(e,
+                            "x64: assigned ALU source is not resident after seed");
         }
         {
           /*
@@ -21068,6 +21082,21 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
              * MUL imm8/imm32: imul rax, rax, imm (sign-extended).
              */
             if (!mach_imul_preg_preg_imm(e, 0, 0, fold) ||
+                !mach_commit_vreg(e, &in->dst, dst))
+              return false;
+            break;
+          }
+          if (in->src1.kind == NYR_MACH_OPERAND_VREG &&
+              in->src1.as.reg < mach->vreg_len && imm_fold_known &&
+              imm_fold_known[in->src1.as.reg]) {
+            /*
+             * A nonresident rematerialized constant wider than signed imm32
+             * cannot use the memory-source fallback: its home may be absent
+             * or stale.  R10 is outside the vreg color palette and is the
+             * encoder's reserved scratch for this exact materialization.
+             */
+            if (!mach_mov_preg_imm(e, 10, imm_fold[in->src1.as.reg]) ||
+                !mach_alu_preg_preg(e, in->opcode, 0, 10) ||
                 !mach_commit_vreg(e, &in->dst, dst))
               return false;
             break;

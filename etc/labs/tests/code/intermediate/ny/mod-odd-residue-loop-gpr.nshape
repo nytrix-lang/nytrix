@@ -1,0 +1,117 @@
+shape mod_odd_residue_loop_gpr_keeps_checksum {
+  ci windows-skip
+  family "runtime-native"
+  generator "regression"
+  features [native x86_64 optimization loop-gpr modulo-residue miscompile]
+  template ny-test-case
+  flags "--native --run --color=never"
+  expect compile_and_run
+  source ny <<'NY'
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+def compiler = env("NYTRIX_NY_FULL_BIN")
+def core_bc = env("NYTRIX_TEST_CORE_BC")
+assert(is_str(compiler) && compiler.len > 0,
+       "test runner provides the native compiler path")
+assert(is_str(core_bc) && core_bc.len > 0,
+       "test runner provides shared core bytecode")
+
+def source = "use core\nuse core.os.time\nuse core.tbuf\n" +
+"fn record_case(int n) int {\n" +
+"  def ptr records = i64buf_new(n * 3)\n" +
+"  mut int i = 0\n" +
+"  while i < n {\n" +
+"    def int base = i * 3\n" +
+"    if i % 3 == 0 {\n" +
+"      i64buf_store(records, base, 1)\n" +
+"      i64buf_store(records, base + 1, i)\n" +
+"      i64buf_store(records, base + 2, i + 1)\n" +
+"    } else if i % 3 == 1 {\n" +
+"      i64buf_store(records, base, 2)\n" +
+"      i64buf_store(records, base + 1, i * 3)\n" +
+"      i64buf_store(records, base + 2, 0)\n" +
+"    } else {\n" +
+"      i64buf_store(records, base, 3)\n" +
+"      i64buf_store(records, base + 1, 0)\n" +
+"      i64buf_store(records, base + 2, 0)\n" +
+"    }\n" +
+"    i += 1\n" +
+"  }\n" +
+"  mut int checksum = 0\n" +
+"  i = 0\n" +
+"  while i < n {\n" +
+"    def int base = i * 3\n" +
+"    def int tag = i64buf_load(records, base)\n" +
+"    if tag == 1 {\n" +
+"      checksum += i64buf_load(records, base + 1) + 2 * i64buf_load(records, base + 2)\n" +
+"    } else if tag == 2 {\n" +
+"      checksum += i64buf_load(records, base + 1)\n" +
+"    } else {\n" +
+"      checksum += 7\n" +
+"    }\n" +
+"    i += 1\n" +
+"  }\n" +
+"  checksum\n" +
+"}\n" +
+"def int t0 = ticks()\n" +
+"def int checksum = record_case(32768) + record_case(262144) + record_case(2097152)\n" +
+"def int t1 = ticks()\n" +
+"assert(checksum == 4467846643701, \"mixed record checksum\")\n" +
+"print(\"checksum=\", checksum)\n" +
+"print(\"elapsed_ns=\", t1 - t0)\n"
+
+fn compile_and_run(str mode, str kill_switch) dict {
+  def stem = temp_dir() + "/mod-odd-residue-" + to_str(pid()) + "-" + mode
+  def source_path = stem + ".ny"
+  def executable = stem
+  def wrote = file_write(source_path, source)
+  assert(is_ok(wrote), "write the modulo-residue reproducer source")
+  mut args = ["env", "-u", "NYTRIX_NO_MOD_ODD_RESIDUE",
+              "NYTRIX_ENABLE_LOOP_GPR=1", "NYTRIX_MOD_ODD_RESIDUE=1",
+              "NYTRIX_AOT_CACHE=0", "NYTRIX_TEST_EXEC_CACHE=0"]
+  if kill_switch.len > 0 {
+    args = args.append("NYTRIX_NO_MOD_ODD_RESIDUE=" + kill_switch)
+  }
+  args = args.append(compiler)
+  args = args.append("--color=never")
+  args = args.append("--native-backend")
+  args = args.append("x86_64")
+  args = args.append("-O" + mode)
+  args = args.append("--core-bc")
+  args = args.append(core_bc)
+  args = args.append("-o")
+  args = args.append(executable)
+  args = args.append(source_path)
+  def compiled = run_capture(args, [], nil, false)
+  assert(compiled.get("code", 127) == 0,
+         "native compilation succeeds: " + compiled.get("stdout", "") +
+             compiled.get("stderr", ""))
+  def disassembly = run_capture(["objdump", "-d", executable], [], nil, false)
+  assert(disassembly.get("code", 127) == 0,
+         "objdump inspects the generated x86_64 executable")
+  def machine_code = disassembly.get("stdout", "")
+  assert(!machine_code.contains("48 03 85 f8 fc ff ff") &&
+             !machine_code.contains("48 2b 85 f8 fc ff ff") &&
+             !machine_code.contains("48 0b 85 f8 fc ff ff") &&
+             !machine_code.contains("48 23 85 f8 fc ff ff"),
+         "no ALU source reads v187's unwritten rbp-776 home")
+  def executed = run_capture([executable], [], nil, false)
+  file_remove(source_path)
+  file_remove(executable)
+  executed
+}
+
+def enabled = compile_and_run("3", "")
+def disabled = compile_and_run("3", "1")
+assert(enabled.get("code", 127) == 0,
+       "default-on modulo residue fold preserves records checksum: " +
+           enabled.get("stdout", "") + enabled.get("stderr", ""))
+assert(enabled.get("stdout", "").contains("4467846643701"),
+       "default-on native loop returns the expected checksum")
+assert(disabled.get("code", 127) == 0,
+       "kill switch path preserves records checksum: " +
+           disabled.get("stdout", "") + disabled.get("stderr", ""))
+assert(disabled.get("stdout", "").contains("4467846643701"),
+       "kill switch native loop returns the expected checksum")
+NY
+}
