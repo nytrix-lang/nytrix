@@ -1605,7 +1605,9 @@ static size_t *compute_loop_depth(size_t nb, const size_vec_t *succ) {
       }
     free(max_latch);
   } else {
-    /* Original per-backedge scoring (also the OOM fallback). */
+    /*
+     * Original per-backedge scoring (also the OOM fallback).
+     */
     for (size_t b = 0; b < nb; ++b)
       for (size_t i = 0; i < succ[b].len; ++i) {
         size_t t = succ[b].data[i];
@@ -1657,6 +1659,21 @@ static uint64_t regalloc_weighted_use_cost(size_t uses, size_t depth) {
   uint64_t multiplier = regalloc_loop_cost(depth);
   return uses > UINT64_MAX / multiplier ? UINT64_MAX
                                         : (uint64_t)uses * multiplier;
+}
+
+/*
+ * Loop depth is the coarsest protection a live range has: a segment inside a
+ * hot loop should not lose its register to one outside every loop.  The switch
+ * exists so a measured regression can be bisected back to the weighting rule
+ * without a rebuild; `NYTRIX_NO_REGALLOC_DEPTH_PROTECT=1` turns it off.
+ */
+static bool regalloc_prefer_low_depth_eviction(void) {
+  static _Atomic int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_NO_REGALLOC_DEPTH_PROTECT");
+    enabled = env && *env && strcmp(env, "0") != 0 ? 0 : 1;
+  }
+  return enabled != 0;
 }
 
 static bool regalloc_use_index_build(const nyr_mach_func_t *mach,
@@ -1861,7 +1878,12 @@ static bool eviction_score_better(eviction_score_t a, eviction_score_t b) {
     return a.weighted_use_cost < b.weighted_use_cost;
   if (a.profile_heat != b.profile_heat)
     return a.profile_heat < b.profile_heat;
-  if (a.loop_depth != b.loop_depth)
+  /*
+   * Between two segments the cost model rates equally, evict the one in the
+   * shallowest block rather than the one whose live range merely ends sooner.
+   * The weighted use cost above already prices depth; this is the tie-break.
+   */
+  if (regalloc_prefer_low_depth_eviction() && a.loop_depth != b.loop_depth)
     return a.loop_depth < b.loop_depth;
   if (a.next_use_distance != b.next_use_distance)
     return a.next_use_distance > b.next_use_distance;
