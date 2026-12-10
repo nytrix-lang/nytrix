@@ -657,6 +657,27 @@ if (NYTRIX_USE_LLVM)
        set(NYTRIX_LLVM_INCLUDE "$ENV{NYTRIX_LLVM_HEADERS}")
     endif()
 
+    if (NOT NYTRIX_LLVM_INCLUDE AND NOT WIN32)
+      # Distributions ship LLVM in versioned trees beside the unversioned
+      # /usr include, and the matching llvm-config is often not installed or
+      # not on PATH (Ubuntu's llvm-20 headers land in /usr/lib/llvm-20/include
+      # with no llvm-config-20 in the default PATH).  Probe those trees newest
+      # first so the headers are found without a manual C_INCLUDE_PATH.
+      foreach(_llvm_major 23 22 21 20 19 18 17 16)
+        foreach(_llvm_prefix "/usr/lib" "/usr/local/lib" "/opt")
+          foreach(_llvm_tree "llvm-${_llvm_major}/include"
+                             "llvm${_llvm_major}/include"
+                             "llvm@${_llvm_major}/include")
+            if (NOT NYTRIX_LLVM_INCLUDE AND
+                EXISTS "${_llvm_prefix}/${_llvm_tree}/llvm-c/Core.h")
+              set(NYTRIX_LLVM_INCLUDE "${_llvm_prefix}/${_llvm_tree}")
+              message(STATUS "Found versioned LLVM headers: ${NYTRIX_LLVM_INCLUDE}")
+            endif()
+          endforeach()
+        endforeach()
+      endforeach()
+    endif()
+
     if (WIN32 AND NOT NYTRIX_LLVM_INCLUDE)
        set(_llvm_search_paths
          "C:/Program Files/LLVM/include"

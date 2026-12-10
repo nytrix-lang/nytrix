@@ -2450,10 +2450,13 @@ def ensure_deps(force_optional_prompt: bool = False, require_git: bool = False) 
         if force_optional_prompt:
             _install_optional_std_deps(True)
         return
-    auto = _env_flag("NYTRIX_AUTO_DEPS", True)
+    # Building is never an implicit request to install packages as root.
+    # Auto-install stays available, but only behind an explicit opt-in.
+    auto = _env_flag("NYTRIX_AUTO_DEPS", False)
     if not auto:
         err("Missing build dependencies: " + ", ".join(missing))
-        err("Set NYTRIX_AUTO_DEPS=1 to auto-install.")
+        err("Re-run with NYTRIX_AUTO_DEPS=1 to let ./make install them, "
+            "or install them manually.")
         raise SystemExit(1)
 
     os_name = host_os()

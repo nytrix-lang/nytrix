@@ -94,7 +94,9 @@ static bool mach_loop_has_carried_vector(const nyr_mach_func_t *m,
   return carried;
 }
 
-/* A cloned guard must not have effects or fixed-register variable shifts. */
+/*
+ * A cloned guard must not have effects or fixed-register variable shifts.
+ */
 static bool mach_rotate_guard_opcode(const nyr_mach_inst_t *in,
                                       bool chained) {
   if (in->opcode == NYR_MACH_COPY || in->opcode == NYR_MACH_CMP)
@@ -147,6 +149,13 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
     nyr_mach_block_t *body = &m->blocks[b];
     if (!body->inst_count)
       continue;
+    /*
+     * Rotation reuses the body, head and false-edge ranges verbatim. A block
+     * table that points past the instruction array must be skipped, not read
+     * past: the latch instruction is the first thing dereferenced.
+     */
+    if ((size_t)body->first_inst + body->inst_count > m->inst_len)
+      continue;
     size_t latch = body->first_inst + body->inst_count - 1;
     const nyr_mach_inst_t back = m->insts[latch];
     if (back.opcode != NYR_MACH_BR ||
@@ -158,6 +167,9 @@ static bool mach_rotate_scalar_loops(nyr_mach_func_t *m) {
     size_t guard_count = head->inst_count;
     size_t exit_count = false_edge->inst_count;
     if (guard_count < 2 || guard_count > 6 || exit_count < 1 || exit_count > 4)
+      continue;
+    if ((size_t)head->first_inst + guard_count > m->inst_len ||
+        (size_t)false_edge->first_inst + exit_count > m->inst_len)
       continue;
     /*
      * Leave loops with loop-carried (multi-def or live-across-backedge) vector
@@ -804,7 +816,9 @@ static bool mach_dead_write_elim(nyr_mach_func_t *m) {
       pending[v] = SIZE_MAX;
     for (size_t pc = first; pc < end; ++pc) {
       nyr_mach_inst_t *in = &m->insts[pc];
-      /* A self copy changes nothing and is pure; drop it here. */
+      /*
+       * A self copy changes nothing and is pure; drop it here.
+       */
       if (in->opcode == NYR_MACH_COPY &&
           in->dst.kind == NYR_MACH_OPERAND_VREG &&
           in->src0.kind == NYR_MACH_OPERAND_VREG &&
@@ -879,7 +893,9 @@ static nyr_mach_inst_t mach_dwe_selftest_const(nyr_mach_reg_t reg,
 }
 
 bool nyr_mach_dead_write_elim_selftest(void) {
-  /* The pass is opt-in; the selftest drives it directly. */
+  /*
+   * The pass is opt-in; the selftest drives it directly.
+   */
   char saved[32];
   const char *prev = getenv("NYTRIX_MACH_DWE");
   bool had_prev = prev && prev[0];
@@ -921,7 +937,9 @@ bool nyr_mach_dead_write_elim_selftest(void) {
                                .effects = NYR_MACH_EFFECT_READ_MEMORY});
     }
     if (test == 6) {
-      /* The STORE reads v1 as its address, so v1's first write is live. */
+      /*
+       * The STORE reads v1 as its address, so v1's first write is live.
+       */
       nyr_mach_inst_t store = {.opcode = NYR_MACH_STORE,
                                .source_pc = 1,
                                .dst = mach_dwe_selftest_vreg(r[1]),
