@@ -19927,7 +19927,9 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               e->vreg_use_count && e->vreg_any_ref && t_v < mach->vreg_len &&
               e->vreg_use_count[t_v] == 1 && e->vreg_any_ref[t_v] == 2;
           if (chain && t_single_use && load_v < mach->vreg_len &&
-              mach_is_i64(mach, &in->src0) && mach_vreg_preg(e, load_v) < 0 &&
+              mach_is_i64(mach, &in->src0) &&
+              mach_vreg_assigned_preg(e, load_v) < 0 &&
+              mach_vreg_preg(e, load_v) < 0 &&
               !mach_vreg_home_shared(e, load_v) &&
               mach_vreg_home_off(e, load_v) < 0) {
             const nyr_mach_operand_t *first_other = &in->src1;
@@ -20619,6 +20621,15 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 } else if (rhs_in_rax) {
                   if (!mach_alu_preg_preg(e, in->opcode, dp, 0))
                     return false;
+                } else if (mach_vreg_assigned_preg(e, in->src1.as.reg) >= 0) {
+                  /*
+                   * The source owns a register assignment, but seeding did
+                   * not make that register usable. Its home may be stale
+                   * (loop-GPR values deliberately need not publish one), so
+                   * fail instead of encoding an ALU read from that slot.
+                   */
+                  return mach_err(
+                      e, "resident ALU source has no usable physical register");
                 } else if (!mach_alu_preg_home(e, in->opcode, dp, rhs_home)) {
                   return false;
                 }
