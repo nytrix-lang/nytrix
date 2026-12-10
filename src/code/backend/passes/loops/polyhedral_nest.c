@@ -638,9 +638,26 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
                                          const int *defs) {
   if (!f || !cfg || !info || !defs)
     return false;
-  bool *members = calloc(cfg->block_count, sizeof(*members));
-  if (!members)
+  if (info->count == 0 || cfg->block_count == 0)
+    return true;
+  if (info->count > SIZE_MAX / cfg->block_count)
     return false;
+  bool *loop_members =
+      calloc(info->count * cfg->block_count, sizeof(*loop_members));
+  bool *loop_valid = calloc(info->count, sizeof(*loop_valid));
+  if (!loop_members || !loop_valid) {
+    free(loop_members);
+    free(loop_valid);
+    return false;
+  }
+  for (size_t li = 0; li < info->count; ++li) {
+    const nyr_scev_loop_t *loop = &info->loops[li];
+    if (loop->iv < 0 || loop->header_block >= cfg->block_count)
+      continue;
+    loop_valid[li] = nyr_cfg_natural_loop_blocks(
+        cfg, loop->latch_block, loop->header_block,
+        &loop_members[li * cfg->block_count], cfg->block_count);
+  }
   size_t original_len = f->len;
   for (size_t pc = original_len; pc-- > 0;) {
     nyr_inst_t *mem = &f->data[pc];
@@ -659,12 +676,10 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
       continue;
     for (size_t li = 0; li < info->count; ++li) {
       const nyr_scev_loop_t *loop = &info->loops[li];
-      if (loop->iv < 0 || loop->header_block >= cfg->block_count)
+      if (!loop_valid[li])
         continue;
-      bool contains_use = nyr_cfg_natural_loop_blocks(
-          cfg, loop->latch_block, loop->header_block, members,
-          cfg->block_count);
-      if (!contains_use || !members[use_block])
+      const bool *members = &loop_members[li * cfg->block_count];
+      if (!members[use_block])
         continue;
       bool rewritten = false;
       for (size_t base_side = 0; base_side < 2 && !rewritten; ++base_side) {
@@ -716,7 +731,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
               terms[t].sign > 0 ? NYIR_ADD_I64 : NYIR_SUB_I64, dst, invariant,
               terms[t].value);
           if (!insert_inst(f, pc + insert_count, &combine)) {
-            free(members);
+            free(loop_members);
+            free(loop_valid);
             return false;
           }
           invariant = dst;
@@ -728,7 +744,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         nyr_inst_t row_scale = affine_address_inst(NYIR_SHL_I64, row_bytes,
                                                    invariant, shift_value);
         if (!insert_inst(f, pc + insert_count, &row_scale)) {
-          free(members);
+          free(loop_members);
+          free(loop_valid);
           return false;
         }
         ++insert_count;
@@ -737,7 +754,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
             affine_address_inst(NYIR_ADD_I64, row_base, base, row_bytes);
         make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
         if (!insert_inst(f, pc + insert_count, &make_row_base)) {
-          free(members);
+          free(loop_members);
+          free(loop_valid);
           return false;
         }
         ++insert_count;
@@ -745,7 +763,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         nyr_inst_t scale_iv =
             affine_address_inst(NYIR_SHL_I64, iv_bytes, loop->iv, shift_value);
         if (!insert_inst(f, pc + insert_count, &scale_iv)) {
-          free(members);
+          free(loop_members);
+          free(loop_valid);
           return false;
         }
         ++insert_count;
@@ -753,7 +772,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         nyr_inst_t make_address = affine_address_inst(
             NYIR_ADD_I64, split_address, row_base, iv_bytes);
         if (!insert_inst(f, pc + insert_count, &make_address)) {
-          free(members);
+          free(loop_members);
+          free(loop_valid);
           return false;
         }
         ++insert_count;
@@ -764,7 +784,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         break;
     }
   }
-  free(members);
+  free(loop_members);
+  free(loop_valid);
   return true;
 }
 

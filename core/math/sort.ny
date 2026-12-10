@@ -50,13 +50,54 @@ fn merge(any xs, int left, int mid, int right) any {
    return xs
 }
 
+;; Merge through a caller-owned scratch buffer: the recursive form allocated a
+;; fresh list at every merge, so a sort of n elements allocated O(n) lists.
+fn _merge_buf(any xs, list temp, int left, int mid, int right) any {
+   mut i = left
+   mut j = mid
+   mut k = left
+   while i < mid && j < right {
+      if xs.get(i) <= xs.get(j) {
+         temp = temp.set(k, xs.get(i))
+         i = i + 1
+      } else {
+         temp = temp.set(k, xs.get(j))
+         j = j + 1
+      }
+      k = k + 1
+   }
+   while i < mid {
+      temp = temp.set(k, xs.get(i))
+      i = i + 1
+      k = k + 1
+   }
+   while j < right {
+      temp = temp.set(k, xs.get(j))
+      j = j + 1
+      k = k + 1
+   }
+   k = left
+   while k < right {
+      xs = xs.set(k, temp.get(k))
+      k = k + 1
+   }
+   return xs
+}
+
+fn _merge_sort_buf(any xs, list temp, int left, int right) any {
+   if right - left <= 1 { return xs }
+   def mid = left + (right - left) / 2
+   xs = _merge_sort_buf(xs, temp, left, mid)
+   xs = _merge_sort_buf(xs, temp, mid, right)
+   return _merge_buf(xs, temp, left, mid, right)
+}
+
 fn _merge_sort(any xs, int left, int right) any {
    "Recursive merge sort on xs[left..right)."
    if right - left <= 1 { return xs }
-   def mid = left + (right - left) / 2
-   xs = _merge_sort(xs, left, mid)
-   xs = _merge_sort(xs, mid, right)
-   return merge(xs, left, mid, right)
+   mut temp = list(len(xs))
+   __list_set_len(temp, len(xs))
+   return _merge_sort_buf(xs, temp, left, right)
 }
 
 fn merge_sort(any xs) any {
@@ -64,7 +105,9 @@ fn merge_sort(any xs) any {
    Time: O(n log n), space: O(n)."
    def n = len(xs)
    if n <= 1 { return xs }
-   return _merge_sort(xs, 0, n)
+   mut temp = list(n)
+   __list_set_len(temp, n)
+   return _merge_sort_buf(xs, temp, 0, n)
 }
 
 fn insertion_sort(any xs, int left, int right) any {
@@ -223,14 +266,15 @@ fn nth(xs, int n) any {
 
 fn top_k(seq xs, int k) list {
    "Return the k largest elements, sorted descending."
+   if k <= 0 || len(xs) == 0 { return [] }
    mut copy = []
    for item in xs { copy = copy.append(item) }
    copy = merge_sort(copy)
-   copy = reverse(copy)
+   def n = len(copy)
    mut result = []
    mut i = 0
-   while i < k && i < len(copy) {
-      result = result.append(copy.get(i))
+   while i < k && i < n {
+      result = result.append(copy.get(n - 1 - i))
       i = i + 1
    }
    return result

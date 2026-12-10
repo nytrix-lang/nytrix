@@ -280,7 +280,9 @@ fn _add32(int a, int b) int { (a + b) & 4294967295 }
 fn _lshr32(int x, int n) int {
    if n <= 0 { return _u32(x) }
    if n >= 32 { return 0 }
-   _u32(x) / _pow2_32(n)
+   ;; A shift is exact for the non-negative value _u32 returns, and avoids the
+   ;; division helper's table lookup.
+   _u32(x) >> n
 }
 
 fn _rotl32(int x, int n) int { simmd.rotl32(x, n) }
@@ -812,13 +814,7 @@ fn pkcs7_unpad(list data) list {
       if data[check] != padding_len { return data }
       check += 1
    }
-   mut result = list(0)
-   mut i = 0
-   while i < data.len - padding_len {
-      result = result.append(data[i])
-      i += 1
-   }
-   result
+   slice(data, 0, data.len - padding_len)
 }
 
 fn zero_pad(list data, int block_size=16) list {
@@ -836,9 +832,11 @@ fn zero_pad(list data, int block_size=16) list {
 
 fn zero_unpad(list data) list {
    "Remove zero padding from bytes list."
-   mut result = clone(data)
-   while result.len > 0 && result[result.len - 1] == 0 { result = slice(result, 0, result.len - 1) }
-   result
+   ;; Scan back once and slice once; the per-byte re-slice copied the whole
+   ;; buffer for every trailing zero.
+   mut end = data.len
+   while end > 0 && data[end - 1] == 0 { end -= 1 }
+   slice(data, 0, end)
 }
 
 fn bit_pad(list data, int block_bits=8) list {
