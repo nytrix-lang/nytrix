@@ -7900,16 +7900,67 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
     if (!defs)
       return lu_clone_reject(loop, "profitability-allocation");
     bool call = false;
+    /*
+     * A pure value computed only from the induction variable and constants
+     * folds to a constant in every unrolled copy. When such a slice is most
+     * of the work around a surviving call (a direction table indexed by the
+     * IV, as in knight's move loop), unrolling removes it outright even
+     * though the call stays. NYTRIX_NO_UNROLL_CALL_FOLD=1 keeps every loop
+     * with a surviving call rolled.
+     */
+    size_t iv_slice_cost = 0;
+    const size_t slice_values =
+        (size_t)(work->next_value > 0 ? work->next_value : 1);
+    bool *iv_only = calloc(slice_values, sizeof(*iv_only));
+    if (!iv_only) {
+      free(defs);
+      return lu_clone_reject(loop, "profitability-allocation");
+    }
+    iv_only[loop->iv] = true;
     for (size_t b = 0; b < nb; ++b) {
       if (!members[b] || b == h)
         continue;
       for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
         const nyr_inst_t *in = &work->data[i];
-        if (in->op == NYIR_CALL) { call = true; break; }
+        if (in->op == NYIR_CALL) { call = true; continue; }
+        /* A join of IV-only values (a diamond on an IV-only condition)
+         * folds as well once each copy knows its IV. */
+        if (in->op == NYIR_PHI && in->dst >= 0 && (size_t)in->dst < slice_values &&
+            in->phi_incoming_len > 0) {
+          bool only = true;
+          for (size_t k = 0; k < in->phi_incoming_len && only; ++k) {
+            int v = in->phi_incoming[k].value;
+            int64_t kv;
+            only = v >= 0 && (((size_t)v < slice_values && iv_only[v]) ||
+                              const_i64_val(work, defs, v, &kv));
+          }
+          iv_only[in->dst] = only;
+          continue;
+        }
+        if (in->dst >= 0 && (size_t)in->dst < slice_values &&
+            (in->op == NYIR_CONST_I64 ||
+             (lu_scalar_pure_op(in) && !nyr_effective_effects(in) &&
+              in->op != NYIR_PHI))) {
+          const int operands[] = {in->a, in->b, in->c};
+          bool only = true;
+          for (size_t o = 0; o < 3 && only; ++o) {
+            int v = operands[o];
+            if (v < 0)
+              continue;
+            int64_t k;
+            only = ((size_t)v < slice_values && iv_only[v]) ||
+                   const_i64_val(work, defs, v, &k);
+          }
+          iv_only[in->dst] = only;
+        }
         if (in->op == NYIR_NOP || in->op == NYIR_LABEL ||
             in->op == NYIR_PHI || in->op == NYIR_CONST_I64 ||
             in->op == NYIR_COPY || in->op == NYIR_BR)
           continue;
+        if ((in->dst >= 0 && (size_t)in->dst < slice_values && iv_only[in->dst]) ||
+            (in->op == NYIR_BR_IF && in->a >= 0 && (size_t)in->a < slice_values &&
+             iv_only[in->a]))
+          ++iv_slice_cost;
         size_t cost = (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) ? 4 :
                       (lu_clone_memory_read(in) || lu_clone_memory_write(in)) ? 2 : 1;
         body_cost += cost;
@@ -7926,11 +7977,20 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
             iv_credit += cost;
         }
       }
-      if (call) break;
     }
     free(defs);
-    if (call)
-      return lu_clone_reject(loop, "surviving-call");
+    free(iv_only);
+    if (call) {
+      static int no_call_fold = -1;
+      if (no_call_fold < 0) {
+        const char *env = getenv("NYTRIX_NO_UNROLL_CALL_FOLD");
+        no_call_fold = env && *env && strcmp(env, "0") != 0;
+      }
+      if (no_call_fold || trips > 8 || !body_cost || iv_slice_cost * 2 < body_cost)
+        return lu_clone_reject(loop, "surviving-call");
+      if (iv_slice_cost > iv_credit)
+        iv_credit = iv_slice_cost;
+    }
     /*
      * Four instructions per trip for the removed guard, increment, and
      * backedge; a larger multi-block body must earn its extra copies.
