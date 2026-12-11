@@ -227,6 +227,8 @@ static int bench_focus = 0;
 static double bench_focus_pct = 10.0;
 /* An explicitly targeted single fixture is always reported in focus mode. */
 static int bench_focus_single = 0;
+/* The ny-test argv, recorded once for benchmark report provenance. */
+static char bench_command_line[1024];
 static void print_section(const char *name);
 static uint64_t fnv1a_update(uint64_t h, const void *ptr, size_t n);
 static uint64_t test_sig(const char *path, const char *bin,
@@ -8168,6 +8170,12 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
 }
 
 int ny_test_main(int argc, char **argv) {
+  for (int i = 0, used = 0; i < argc && argv && argv[i]; ++i) {
+    int n = snprintf(bench_command_line + used, sizeof(bench_command_line) - (size_t)used,
+                     "%s%s", i ? " " : "", argv[i]);
+    if (n < 0 || used + n >= (int)sizeof(bench_command_line)) break;
+    used += n;
+  }
   if (argc > 0 && argv && argv[0]) {
     char test_executable[PATH_MAX];
 #ifdef _WIN32
@@ -10562,6 +10570,20 @@ typedef struct {
   int fixture_workers;
   int route_workers;
   int runtime_counters_enabled;
+  /*
+   * Provenance: the revision alone does not identify the measured compiler
+   * when the tree carries uncommitted work, or when NYTRIX_* feature flags
+   * change code generation for the whole run.
+   */
+  char compiler_version[128];
+  char tree_state[16];
+  int tree_modified, tree_untracked;
+  char tree_diff_fnv64[32];
+  char command_line[1024];
+  char env_flags[1024];
+  char llvm_runtime[96];
+  char virtualization[64];
+  int host_cpus;
 } BenchEnvironment;
 
 static void bench_compiler_binary_fingerprint(const char *path, char *dst,
@@ -10723,6 +10745,137 @@ static void bench_target_features(char *dst, size_t cap) {
 #endif
 }
 
+/*
+ * Report-only provenance. Every probe degrades to "unknown"; none can fail
+ * or slow a benchmark run beyond a few short git invocations. Environment
+ * values whose names look like credentials are never recorded.
+ */
+static bool bench_env_name_secret(const char *name, size_t len) {
+  static const char *const marks[] = {"TOKEN", "SECRET", "PASS", "KEY",
+                                      "AUTH", "CRED", "COOKIE"};
+  for (size_t m = 0; m < sizeof(marks) / sizeof(marks[0]); ++m) {
+    size_t ml = strlen(marks[m]);
+    for (size_t i = 0; i + ml <= len; ++i)
+      if (!strncmp(name + i, marks[m], ml))
+        return true;
+  }
+  return false;
+}
+
+#ifndef _WIN32
+extern char **environ;
+#endif
+
+static void bench_collect_provenance(const char *root, const char *bin,
+                                     BenchEnvironment *env) {
+  snprintf(env->tree_state, sizeof(env->tree_state), "unknown");
+  snprintf(env->tree_diff_fnv64, sizeof(env->tree_diff_fnv64), "unavailable");
+  env->tree_modified = env->tree_untracked = -1;
+  snprintf(env->command_line, sizeof(env->command_line), "%s",
+           bench_command_line[0] ? bench_command_line : "unknown");
+  if (bin && *bin) {
+    char *version_argv[] = {(char *)bin, "--version", NULL};
+    bench_capture_first_line(version_argv, env->compiler_version,
+                             sizeof(env->compiler_version));
+  } else {
+    snprintf(env->compiler_version, sizeof(env->compiler_version), "unknown");
+  }
+  char tmp[PATH_MAX];
+  if (root && *root && make_test_capture_path(tmp, sizeof(tmp), "bench-meta") >= 0) {
+    char *status_argv[] = {"git", "-C", (char *)root, "status", "--porcelain=v1",
+                           NULL};
+    char *out = bench_run_capture(status_argv, 30, tmp) == 0
+                    ? read_whole_file(tmp) : NULL;
+    if (out) {
+      env->tree_modified = env->tree_untracked = 0;
+      for (const char *line = out; *line;) {
+        const char *end = strchr(line, '\n');
+        if (end != line) {
+          if (!strncmp(line, "?? ", 3)) env->tree_untracked++;
+          else env->tree_modified++;
+        }
+        if (!end) break;
+        line = end + 1;
+      }
+      snprintf(env->tree_state, sizeof(env->tree_state), "%s",
+               env->tree_modified || env->tree_untracked ? "dirty" : "clean");
+      free(out);
+    }
+    remove(tmp);
+    char *diff_argv[] = {"git", "-C", (char *)root, "diff", "HEAD", "--no-color",
+                         "--no-ext-diff", "--binary", NULL};
+    if (bench_run_capture(diff_argv, 60, tmp) == 0)
+      bench_compiler_binary_fingerprint(tmp, env->tree_diff_fnv64,
+                                        sizeof(env->tree_diff_fnv64));
+    remove(tmp);
+  }
+  size_t used = 0, paths = 0;
+  env->env_flags[0] = 0;
+#ifndef _WIN32
+  for (char **e = environ; e && *e; ++e) {
+    const char *eq = strchr(*e, '=');
+    if (!eq || (strncmp(*e, "NYTRIX_", 7) && strncmp(*e, "NY_", 3)))
+      continue;
+    size_t name_len = (size_t)(eq - *e);
+    /* Paths the runner exports for its own children are not run settings. */
+    if (!strncmp(*e, "NYTRIX_NY_TEST_BIN=", 19))
+      continue;
+    /* Tool and directory paths the wrappers export are plumbing; counting
+     * them keeps real feature flags within the field. */
+    if (eq[1] == '/') {
+      ++paths;
+      continue;
+    }
+    char item[256];
+    if (bench_env_name_secret(*e, name_len))
+      snprintf(item, sizeof(item), "%.*s=<redacted>", (int)name_len, *e);
+    else
+      snprintf(item, sizeof(item), "%s", *e);
+    size_t len = strlen(item);
+    if (used + len + 2 >= sizeof(env->env_flags) - 4) {
+      snprintf(env->env_flags + used, sizeof(env->env_flags) - used, "%s...",
+               used ? " " : "");
+      break;
+    }
+    used += (size_t)snprintf(env->env_flags + used, sizeof(env->env_flags) - used,
+                             "%s%s", used ? " " : "", item);
+  }
+#endif
+  if (paths && used + 40 < sizeof(env->env_flags))
+    snprintf(env->env_flags + used, sizeof(env->env_flags) - used,
+             "%s(+%zu path settings omitted)", used ? " " : "", paths);
+  else if (!used && !env->env_flags[0])
+    snprintf(env->env_flags, sizeof(env->env_flags), "none");
+  snprintf(env->llvm_runtime, sizeof(env->llvm_runtime), "unknown");
+#ifndef _WIN32
+  if (bin && *bin) {
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", bin);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+      snprintf(slash, sizeof(dir) - (size_t)(slash - dir), "/llvm-local");
+      DIR *d = opendir(dir);
+      if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL)
+          if (!strncmp(de->d_name, "libLLVM", 7) && strstr(de->d_name, ".so.")) {
+            snprintf(env->llvm_runtime, sizeof(env->llvm_runtime), "%s",
+                     de->d_name);
+            break;
+          }
+        closedir(d);
+      }
+    }
+  }
+#endif
+  env->host_cpus = (int)ny_cpu_count();
+  snprintf(env->virtualization, sizeof(env->virtualization), "%s",
+           !strcmp(env->os, "linux")
+               ? (bench_str_contains_ci(env->target_features, " hypervisor")
+                      ? "hypervisor flag set" : "no hypervisor flag")
+               : "unknown");
+}
+
 static void bench_collect_environment(const char *root, const char *bin,
                                       const char *target, const char *opt_level,
                                       const char *tier, const char *engine,
@@ -10811,6 +10964,7 @@ static void bench_collect_environment(const char *root, const char *bin,
   } else {
     snprintf(env->compiler_revision, sizeof(env->compiler_revision), "unknown");
   }
+  bench_collect_provenance(root, bin, env);
 }
 
 /*
@@ -16239,12 +16393,21 @@ static void bench_write_json(FILE *f, const BenchTable *t,
             "\"measurement_mode\":\"%s\","
             "\"timing_source_scope\":\"per-row\","
             "\"runtime_counters_enabled\":%s,"
-            "\"samples\":%d,\"warmups\":%d},\n",
+            "\"samples\":%d,\"warmups\":%d,",
             env->fixture_workers, env->route_workers,
             env->fixture_workers > 1 ? "parallel-fixtures-sequential-routes"
                                      : "isolated-serial",
             env->runtime_counters_enabled ? "true" : "false", env->samples,
             env->warmups);
+    bench_json_string_field(f, "compiler_version", env->compiler_version);
+    bench_json_string_field(f, "tree_state", env->tree_state);
+    bench_json_string_field(f, "tree_diff_fnv64", env->tree_diff_fnv64);
+    bench_json_string_field(f, "command_line", env->command_line);
+    bench_json_string_field(f, "env_flags", env->env_flags);
+    bench_json_string_field(f, "llvm_runtime", env->llvm_runtime);
+    bench_json_string_field(f, "virtualization", env->virtualization);
+    fprintf(f, "\"tree_modified\":%d,\"tree_untracked\":%d,\"host_cpus\":%d},\n",
+            env->tree_modified, env->tree_untracked, env->host_cpus);
   }
   fprintf(f, "  \"noise_threshold_pct\": %.3f,\n", bench_noise_limit_pct());
   fprintf(f, "  \"benchmarks\": [\n");
@@ -17936,6 +18099,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
               table.len - focus_shown);
   }
   int geomean_failed = 0;
+  int geomean_enforced = 0;
   int bench_evidence = 0;
   {
     const char *v = getenv("NYTRIX_BENCH_EVIDENCE");
@@ -17958,6 +18122,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     bench_print_compile_summary(&table, &bench_env);
     bench_print_hotspots(&table);
     bool enforce_geomean_budgets = runs >= 3 && table.len >= 60;
+    geomean_enforced = enforce_geomean_budgets;
     geomean_failed = bench_print_geomean(&table, enforce_geomean_budgets);
     if (geomean_failed && !bench_evidence)
       failed = 1;
@@ -18005,7 +18170,8 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   if (out_md && bench_compact_report) {
     if (!bench_write_report(out_md, &table, &bench_env, bin,
                                           out_json, failed != 0,
-                                          geomean_failed != 0, timeout_sec)) {
+                                          geomean_failed ? 1 : geomean_enforced ? 0 : -1,
+                                          timeout_sec)) {
       nyt_err("ny-test", "could not write benchmark report: %s", out_md);
       failed = 1;
     }

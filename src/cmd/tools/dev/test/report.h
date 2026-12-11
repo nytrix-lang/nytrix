@@ -47,24 +47,65 @@ static bool bench_report_pair_valid(BenchReportSample a, BenchReportSample b) {
          !strcmp(a.checksum, b.checksum);
 }
 
+/* Label why a pair is not comparable. Only called after
+ * bench_report_pair_valid() rejected it; it never decides validity. */
+static const char *bench_report_pair_reason(BenchReportSample a, BenchReportSample b) {
+  BenchReportSample side[2] = {a, b};
+  for (int i = 0; i < 2; ++i) {
+    BenchReportSample s = side[i];
+    if (s.runs <= 0) return "not run";
+    if (s.rc || s.failures) return "failed";
+    if (s.fallback) return "fallback";
+    if (s.unstable) return "unstable";
+    if (!s.checksum || !*s.checksum) return "no checksum";
+    if (!isfinite(s.ms) || !bench_ratio_signal(s.ms)) return "low-time";
+  }
+  if (a.fixture_timer != b.fixture_timer || (a.fixture_timer && a.wrapper_timer) ||
+      (b.fixture_timer && b.wrapper_timer) ||
+      (!a.fixture_timer && !(a.wrapper_timer && b.wrapper_timer)))
+    return "wrapper";
+  if (strcmp(a.checksum, b.checksum)) return "mismatch";
+  return "not comparable";
+}
+
+/* One kind per fixture, so the summary counts always sum to the total.
+ * RECHECK is only for measurable gaps that a rerun could settle; rows that
+ * can never be compared and rows already adjudicated by a passed isolated
+ * confirmation have their own kinds. */
 typedef enum {
-  BR_FAILURE, BR_GAP, BR_BUDGET, BR_RECHECK, BR_CONTROL, BR_PARITY
+  BR_FAILURE, BR_GAP, BR_BUDGET, BR_RECHECK, BR_CONFIRMED, BR_NOCOMPARE,
+  BR_CONTROL, BR_PARITY, BR_KINDS
 } BenchReportKind;
 
 typedef struct {
   const BenchRow *row;
   size_t id;
   BenchReportKind kind;
-  BenchReportRoute best;
-  double ratio, lost_ms, noise_ms;
+  BenchReportRoute best, second;
+  double ratio, lost_ms, noise_ms, second_ms;
   bool noise_clear, compile_hotspot;
   const char *reason;
 } BenchReportItem;
 
+/* NYR/route ratio when that pair passes the ranking gate, otherwise NAN. */
+static double bench_report_route_ratio(const BenchRow *r, BenchReportRoute route) {
+  BenchReportSample ny = bench_report_sample(r, BR_NYR), s = bench_report_sample(r, route);
+  return bench_report_pair_valid(ny, s) ? ny.ms / s.ms : NAN;
+}
+
+/* The best reference is one route; when it is more than 2x faster than the
+ * next valid route it is an outlier worth naming next to the headline. */
+static bool bench_report_outlier(const BenchReportItem *it) {
+  if (it->best == BR_ROUTES || it->second == BR_ROUTES) return false;
+  BenchReportSample best = bench_report_sample(it->row, it->best);
+  return best.ms > 0.0 && it->second_ms > 2.0 * best.ms;
+}
+
 static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
                                             double focus_pct) {
-  BenchReportItem item = {.row = r, .id = id, .kind = BR_RECHECK,
-                         .best = BR_ROUTES, .reason = "no comparable reference"};
+  BenchReportItem item = {.row = r, .id = id, .kind = BR_NOCOMPARE,
+                         .best = BR_ROUTES, .second = BR_ROUTES,
+                         .reason = "no comparable reference"};
   BenchReportSample ny = bench_report_sample(r, BR_NYR), best = {0};
   if (bench_row_correctness_failed(r)) {
     item.kind = BR_FAILURE;
@@ -78,10 +119,14 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
   }
   for (int i = BR_LLVM; i < BR_ROUTES; ++i) {
     BenchReportSample s = bench_report_sample(r, (BenchReportRoute)i);
-    if (bench_report_pair_valid(ny, s) &&
-        (item.best == BR_ROUTES || s.ms < best.ms)) {
+    if (!bench_report_pair_valid(ny, s)) continue;
+    if (item.best == BR_ROUTES || s.ms < best.ms) {
+      if (item.best != BR_ROUTES) { item.second = item.best; item.second_ms = best.ms; }
       best = s;
       item.best = (BenchReportRoute)i;
+    } else if (item.second == BR_ROUTES || s.ms < item.second_ms) {
+      item.second = (BenchReportRoute)i;
+      item.second_ms = s.ms;
     }
   }
   if (item.best != BR_ROUTES) {
@@ -97,11 +142,16 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
     item.kind = BR_BUDGET;
     item.reason = "fixture budget miss";
   } else if (bench_row_unstable(r)) {
+    item.kind = BR_RECHECK;
     item.reason = "unstable samples";
   } else if (ny.fallback || r->llvm_timer_fallback) {
     item.reason = "timer fallback present";
-  } else if (bench_row_low_signal(r) || !bench_ratio_signal(ny.ms)) {
-    item.reason = "timer floor or low-time route";
+  } else if (bench_row_low_signal(r)) {
+    /* Same predicate as the row status "low-time". */
+    item.reason = "a route below the 100 ns timer floor";
+  } else if (!bench_ratio_signal(ny.ms)) {
+    /* Status may still read "ok": its gate is 100 ns, a ratio needs 500 ns. */
+    item.reason = "NYR below the 500 ns ratio floor";
   } else if ((r->native_llvm_confirmation_seen &&
               r->native_llvm_confirmation_passed) ||
              (r->native_c_confirmation_seen &&
@@ -109,22 +159,37 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
     /* A passed isolated confirmation supplies a ratio, not two replacement
      * medians. Never multiply one old median by that ratio to invent time.
      * A failed confirmation leaves the row to the ordinary gap ranking. */
+    item.kind = BR_CONFIRMED;
     item.reason = r->native_c_confirmation_seen &&
                           !r->native_llvm_confirmation_seen
-                      ? "isolated C confirmation"
-                      : "isolated LLVM confirmation";
+                      ? "isolated C confirmation passed"
+                      : "isolated LLVM confirmation passed";
   } else if (item.best != BR_ROUTES) {
     if (ny.runs < BR_MIN_SAMPLES || best.runs < BR_MIN_SAMPLES || !isfinite(item.noise_ms) ||
         ny.noise < 0.0 || best.noise < 0.0) {
+      item.kind = BR_RECHECK;
       item.reason = "insufficient samples or missing noise estimate";
     } else if (item.lost_ms <= 0.0 || item.ratio < 1.0 + focus_pct / 100.0) {
       item.kind = BR_PARITY;
-      item.reason = "below focus threshold";
+      item.reason = "within focus threshold or faster";
     } else if (!item.noise_clear) {
+      item.kind = BR_RECHECK;
       item.reason = "gap within noise";
     } else {
       item.kind = BR_GAP;
       item.reason = "above focus and noise thresholds";
+    }
+  } else {
+    /* Name the first reason the nearest reference was rejected. */
+    for (int i = BR_LLVM; i < BR_ROUTES; ++i) {
+      BenchReportSample s = bench_report_sample(r, (BenchReportRoute)i);
+      if (s.runs <= 0) continue;
+      const char *why = bench_report_pair_reason(ny, s);
+      item.reason = !strcmp(why, "wrapper") ? "timer kinds differ (wrapper vs fixture)" :
+                    !strcmp(why, "mismatch") ? "reference checksum differs" :
+                    !strcmp(why, "low-time") ? "reference below the 500 ns ratio floor" :
+                    "no comparable reference";
+      break;
     }
   }
   return item;
@@ -145,9 +210,11 @@ static const char *bench_report_kind_name(BenchReportKind kind) {
   case BR_FAILURE: return "FAIL";
   case BR_GAP: return "gap";
   case BR_BUDGET: return "budget";
-  case BR_RECHECK: return "recheck";
+  case BR_RECHECK: return "recheck (gap within noise)";
+  case BR_CONFIRMED: return "confirmed by isolated rerun";
+  case BR_NOCOMPARE: return "not comparable";
   case BR_CONTROL: return "control";
-  default: return "below threshold";
+  default: return "parity";
   }
 }
 
@@ -187,23 +254,173 @@ static void bench_report_ratio(FILE *f, uint64_t a, uint64_t b, bool available) 
     fputs("n/a", f);
 }
 
+static void bench_report_heading(FILE *f, const char *id, const char *title) {
+  fprintf(f, "\n<a id=\"%s\"></a>\n## %s\n\n", id, title);
+}
+
+static bool bench_report_has_opt(const BenchReportItem *items, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    if (items[i].kind != BR_FAILURE && isfinite(items[i].row->ny_opt_ms) &&
+        items[i].row->ny_opt_ms > 0.0)
+      return true;
+  return false;
+}
+
+/* A comparison enters the scoreboard only when the pair passes the ranking
+ * gate and the row is neither failed, a timer control, non-comparable, nor
+ * one whose original medians an isolated rerun has already overruled. */
+static bool bench_report_scored(const BenchReportItem *it) {
+  return it->kind != BR_FAILURE && it->kind != BR_CONTROL &&
+         it->kind != BR_NOCOMPARE && it->kind != BR_CONFIRMED;
+}
+
+typedef struct {
+  double log_sum[3];
+  size_t n[3], win, parity, loss, within2x, gaps;
+  double total_gap, top_gap;
+} BenchReportScore;
+
+static BenchReportScore bench_report_score(const BenchReportItem *items, size_t n,
+                                           double focus_pct) {
+  BenchReportScore sc = {0};
+  double band = 1.0 + focus_pct / 100.0;
+  for (size_t i = 0; i < n; ++i) {
+    const BenchReportItem *it = &items[i];
+    if (it->kind == BR_GAP) {
+      sc.total_gap += it->lost_ms;
+      if (sc.gaps++ < BR_TOP) sc.top_gap += it->lost_ms;
+    }
+    if (!bench_report_scored(it)) continue;
+    double ratio[3] = {bench_report_route_ratio(it->row, BR_C),
+                       bench_report_route_ratio(it->row, BR_LLVM),
+                       it->best != BR_ROUTES ? it->ratio : NAN};
+    for (int k = 0; k < 3; ++k)
+      if (isfinite(ratio[k]) && ratio[k] > 0.0) {
+        sc.log_sum[k] += log(ratio[k]);
+        sc.n[k]++;
+      }
+    if (!isfinite(ratio[2]) || ratio[2] <= 0.0) continue;
+    if (ratio[2] >= band) sc.loss++;
+    else if (ratio[2] <= 1.0 / band) sc.win++;
+    else sc.parity++;
+    if (ratio[2] <= 2.0) sc.within2x++;
+  }
+  return sc;
+}
+
+static void bench_report_geomean_cell(FILE *f, const BenchReportScore *sc, int k) {
+  if (sc->n[k]) fprintf(f, "%.2fx", exp(sc->log_sum[k] / (double)sc->n[k]));
+  else fputs("n/a", f);
+}
+
+static void bench_report_opt_ratio(FILE *f, double ratio) {
+  if (!isfinite(ratio)) fputs("n/a", f);
+  else if (ratio < 0.01) fputs("&lt;0.01x", f);
+  else fprintf(f, "%.2fx", ratio);
+}
+
+/* Largest/smallest median over every route that ran; >= 10x usually means
+ * one compiler removed or folded the work rather than generated faster code. */
+static double bench_report_spread(const BenchRow *r) {
+  double lo = INFINITY, hi = 0.0;
+  for (int route = 0; route < BR_ROUTES; ++route) {
+    BenchReportSample s = bench_report_sample(r, (BenchReportRoute)route);
+    if (s.runs > 0 && isfinite(s.ms) && s.ms > 0.0) {
+      if (s.ms < lo) lo = s.ms;
+      if (s.ms > hi) hi = s.ms;
+    }
+  }
+  return hi > 0.0 && isfinite(lo) ? hi / lo : 0.0;
+}
+
 static void bench_report_metadata(FILE *f, const BenchEnvironment *env,
                                   const char *json_path, double focus_pct,
-                                  bool failed, bool gates_failed) {
-  fputs("# Nytrix benchmark report\n\n", f);
-  fprintf(f, "**Result:** %s | **Performance gates:** %s\n\n",
-          failed ? "FAIL" : "PASS", gates_failed ? "failed" : "no enforced failure");
+                                  bool failed, int gate_state,
+                                  const BenchReportItem *items, size_t n) {
+  size_t failures = 0;
+  for (size_t i = 0; i < n; ++i) failures += items[i].kind == BR_FAILURE;
+  bool hotspots = bench_report_has_opt(items, n);
+  fputs("<a id=\"top\"></a>\n\n# Nytrix benchmark report\n\n", f);
+  fprintf(f, "**Correctness:** %s (%zu failing fixture%s) | **Performance gates:** %s | "
+          "**Run verdict:** %s\n\n", failures ? "FAIL" : "PASS", failures,
+          failures == 1 ? "" : "s",
+          gate_state > 0 ? "failed" : gate_state == 0 ? "passed" :
+          "not enforced for this selection", failed ? "FAIL" : "PASS");
+  fprintf(f, "Contents: [Scoreboard](#sec-scoreboard) · [Provenance](#sec-provenance) · "
+          "[Summary](#sec-summary) · [Runtime gaps](#sec-runtime-gaps) · "
+          "[Excluded comparisons](#sec-excluded) · [All measured fixtures](#sec-all-fixtures) · %s"
+          "[Measurement data](#sec-measurement-data) · [Fixture diagnostics](#sec-fixture-diagnostics)\n\n",
+          hotspots ? "[Compile hotspots](#sec-compile-hotspots) · " : "");
+  fputs("Routes: **NYR** = Nytrix native backend (the compiler under test); "
+        "**LLVM** = Nytrix through its LLVM backend; **C** = clang on the fixture's C source; "
+        "**GCC** = gcc on the same C source; **NYC** = Nytrix C frontend on that C source "
+        "through the NYR backend. **Best reference** = the fastest of LLVM/C/GCC/NYC whose "
+        "comparison with NYR passes the validity gate. Ratios are NYR/reference: above 1.00x "
+        "NYR is slower, below 1.00x NYR is faster.\n", f);
+  BenchReportScore sc = bench_report_score(items, n, focus_pct);
+  bench_report_heading(f, "sec-scoreboard", "Scoreboard");
+  fputs("| Reference | Valid comparisons | Geomean NYR/ref |\n| --- | ---: | ---: |\n", f);
+  fprintf(f, "| C (clang) | %zu | ", sc.n[0]); bench_report_geomean_cell(f, &sc, 0);
+  fprintf(f, " |\n| LLVM | %zu | ", sc.n[1]); bench_report_geomean_cell(f, &sc, 1);
+  fprintf(f, " |\n| Best of LLVM/C/GCC/NYC | %zu | ", sc.n[2]); bench_report_geomean_cell(f, &sc, 2);
+  fputs(" |\n\n", f);
+  fprintf(f, "Against the best reference: **%zu wins** (NYR at least %.0f%% faster), "
+          "**%zu at parity**, **%zu losses** (NYR at least %.0f%% slower); %zu of %zu within 2x.\n\n",
+          sc.win, focus_pct, sc.parity, sc.loss, focus_pct, sc.within2x, sc.n[2]);
+  if (sc.total_gap > 0.0)
+    fprintf(f, "Noise-cleared ranked gaps: %zu fixtures, **%.3f ms** lost in total; "
+            "top-%d share **%.1f%%**.\n\n", sc.gaps, sc.total_gap, BR_TOP,
+            100.0 * sc.top_gap / sc.total_gap);
+  else
+    fputs("Noise-cleared ranked gaps: none.\n\n", f);
+  fprintf(f, "Formula: geomean = exp(mean(ln(NYR/ref))) over fixtures whose NYR/ref pair passes "
+          "the ranking gate (both routes ran without failure, fallback or instability, same "
+          "checksum, same timer kind, both medians at least 500 ns). Failed rows, timer controls, "
+          "non-comparable rows and rows overruled by an isolated rerun are excluded. Win/parity/"
+          "loss use the %.0f%% focus band without the noise test; ranked gaps below also require "
+          "the gap to exceed %gx combined robust MAD.\n", focus_pct, br_noise_multiplier);
+  if (sc.gaps) {
+    fputs("\nTop actions (largest noise-cleared losses):\n\n", f);
+    size_t shown = 0;
+    for (size_t i = 0; i < n && shown < BR_TOP; ++i) {
+      const BenchReportItem *it = &items[i];
+      if (it->kind != BR_GAP) continue;
+      BenchReportSample best = bench_report_sample(it->row, it->best);
+      fprintf(f, "%zu. [F%zu](#fixture-%zu) ", ++shown, it->id, it->id);
+      bench_report_cell(f, it->row->name);
+      fprintf(f, ": %.3f ms lost vs %s (%.2fx); vs LLVM ", it->lost_ms, best.name, it->ratio);
+      bench_report_opt_ratio(f, bench_report_route_ratio(it->row, BR_LLVM));
+      fputs(", vs C ", f);
+      bench_report_opt_ratio(f, bench_report_route_ratio(it->row, BR_C));
+      if (bench_report_outlier(it))
+        fprintf(f, "; %s is more than 2x faster than the next reference",
+                best.name);
+      fputs(".\n", f);
+    }
+  }
+  bench_report_heading(f, "sec-provenance", "Provenance");
   fputs("- Compiler revision: ", f); bench_report_cell(f, env->compiler_revision);
+  fputs("; version: ", f); bench_report_cell(f, env->compiler_version);
   fputs("; binary fingerprint: ", f); bench_report_cell(f, env->compiler_binary_fnv64);
+  fputs(".\n- Working tree: ", f); bench_report_cell(f, env->tree_state);
+  if (env->tree_modified >= 0)
+    fprintf(f, " (%d modified or staged, %d untracked)", env->tree_modified, env->tree_untracked);
+  fputs("; `git diff HEAD` fingerprint: ", f); bench_report_cell(f, env->tree_diff_fnv64);
+  fputs(".\n- Command: ", f); bench_report_cell(f, env->command_line);
+  fputs(".\n- NYTRIX\\_\\*/NY\\_\\* environment: ", f); bench_report_cell(f, env->env_flags);
   fputs(".\n- Host: ", f); bench_report_cell(f, env->cpu_model);
+  if (env->host_cpus > 0) fprintf(f, " (%d logical CPUs)", env->host_cpus);
+  fputs("; virtualization: ", f); bench_report_cell(f, env->virtualization);
   fputs("; target: ", f); bench_report_cell(f, env->target);
   fputs("; engine: ", f); bench_report_cell(f, bench_engine_label(env->engine));
   fputs("; opt/profile/tier/cache: ", f); bench_report_cell(f, env->opt_level);
   fputc('/', f); bench_report_cell(f, env->profile); fputc('/', f);
   bench_report_cell(f, env->tier); fputc('/', f); bench_report_cell(f, env->cache);
-  fprintf(f, ".\n- Sampling: %d runs + %d warmups; workers %d (fixtures), %d (routes).\n",
-          env->samples, env->warmups, env->fixture_workers, env->route_workers);
-  fputs("- Host C: ", f); bench_report_cell(f, env->c_compiler_version);
+  fprintf(f, ".\n- Sampling: %d run%s + %d warmup%s; workers %d (fixtures), %d (routes).\n",
+          env->samples, env->samples == 1 ? "" : "s", env->warmups,
+          env->warmups == 1 ? "" : "s", env->fixture_workers, env->route_workers);
+  fputs("- LLVM route runtime: ", f); bench_report_cell(f, env->llvm_runtime);
+  fputs(".\n- Host C: ", f); bench_report_cell(f, env->c_compiler_version);
   fputs("; flags: ", f); bench_report_cell(f, env->c_flags);
   fputs(".\n- GCC: ", f); bench_report_cell(f, env->gcc_compiler_version);
   fputs("; flags: ", f); bench_report_cell(f, env->gcc_flags);
@@ -211,21 +428,27 @@ static void bench_report_metadata(FILE *f, const BenchEnvironment *env,
   fputs("; flags: ", f); bench_report_cell(f, env->nyc_flags);
   fputs(".\n- Measurement data: embedded below", f);
   if (json_path && *json_path) { fputs("; JSON output: ", f); bench_report_cell(f, json_path); }
-  fprintf(f, ".\n- Focus threshold: %.0f%%; noise margin: %gx combined robust MAD; minimum samples: %d.\n"
-          "- Counter scope: separate AOT process runs (NYR / LLVM).\n\n",
+  fprintf(f, ".\n- Thresholds: focus %.0f%%; noise margin %gx combined robust MAD; minimum samples %d; "
+          "timer floor 100 ns (row status low-time); ratio floor 500 ns (both sides of every "
+          "ranked ratio).\n"
+          "- Counter scope: separate AOT process runs (NYR / LLVM).\n",
           focus_pct, br_noise_multiplier, BR_MIN_SAMPLES);
+  if (!hotspots)
+    fputs("- Compile hotspots: omitted; this run recorded no NYR optimization-phase timing, "
+          "and a warm-cache compile total is not a pass profile.\n", f);
 }
 
 /* Keep compile work independent of execution gaps. Use the actual measured
  * optimization phase when present, never treat a warm-cache total as a pass
- * profile. Rank up to five non-failing fixtures by that phase. */
+ * profile. Rank up to five non-failing fixtures by that phase; without any
+ * such timing the section is omitted rather than printed empty. */
 static void bench_report_compile_focus(FILE *f, BenchReportItem *items, size_t n) {
-  fputs("\n## Compile hotspots\n\n"
-        "NYR optimization-phase medians, descending.\n\n"
+  if (!bench_report_has_opt(items, n)) return;
+  bench_report_heading(f, "sec-compile-hotspots", "Compile hotspots");
+  fputs("NYR optimization-phase medians, descending.\n\n"
         "| Fixture | Optimization | NYR compile | LLVM compile |\n"
         "| --- | ---: | ---: | ---: |\n", f);
-  size_t shown = 0;
-  for (; shown < BR_TOP; ++shown) {
+  for (size_t shown = 0; shown < BR_TOP; ++shown) {
     size_t pick = n;
     for (size_t i = 0; i < n; ++i) {
       double ms = items[i].row->ny_opt_ms;
@@ -246,32 +469,44 @@ static void bench_report_compile_focus(FILE *f, BenchReportItem *items, size_t n
     fputs(" | ", f); bench_report_time(f, r->llvm_compile_ms, r->llvm_compile_ms > 0.0);
     fputs(" |\n", f);
   }
-  if (!shown) fputs("\nOptimization-phase timings unavailable.\n", f);
 }
 
-static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n) {
-  size_t counts[BR_PARITY + 1] = {0};
-  double total_gap = 0.0, top_gap = 0.0;
-  size_t gap_count = 0;
-  for (size_t i = 0; i < n; ++i) {
-    counts[items[i].kind]++;
-    if (items[i].kind == BR_GAP) {
-      total_gap += items[i].lost_ms;
-      if (gap_count++ < BR_TOP) top_gap += items[i].lost_ms;
-    }
+/* Short validity tag for the all-fixtures table. */
+static const char *bench_report_tag(const BenchReportItem *it) {
+  switch (it->kind) {
+  case BR_FAILURE: return "n/a (failed)";
+  case BR_CONTROL: return "n/a (timer control)";
+  case BR_CONFIRMED: return "isolated rerun";
+  case BR_NOCOMPARE:
+    if (strstr(it->reason, "fallback")) return "n/a (fallback)";
+    if (strstr(it->reason, "floor")) return "n/a (low-time)";
+    if (strstr(it->reason, "wrapper")) return "n/a (wrapper)";
+    if (strstr(it->reason, "checksum")) return "n/a (mismatch)";
+    return "n/a (no reference)";
+  default: return NULL;
   }
-  fprintf(f, "## Summary\n\n%zu fixtures: **%zu correctness failures**, "
-          "**%zu ranked gaps**, %zu budget misses, %zu to recheck, "
-          "%zu timer controls, %zu below threshold.\n\n", n, counts[BR_FAILURE],
-          counts[BR_GAP], counts[BR_BUDGET], counts[BR_RECHECK],
-          counts[BR_CONTROL], counts[BR_PARITY]);
-  if (total_gap > 0.0) {
-    fprintf(f, "Sum of ranked losses: **%.3f ms**; top-%d share: **%.1f%%**.\n\n",
-            total_gap, BR_TOP, 100.0 * top_gap / total_gap);
-  }
-  fputs("## Runtime gaps\n\n", f);
-  fputs("| Fixture | NYR | Best reference | Lost ms | Ratio | 2x noise ms | Insns / LLVM | Cycles / LLVM |\n"
-        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |\n", f);
+}
+
+static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n,
+                                 double focus_pct) {
+  size_t counts[BR_KINDS] = {0};
+  for (size_t i = 0; i < n; ++i) counts[items[i].kind]++;
+  bench_report_heading(f, "sec-summary", "Summary");
+  fprintf(f, "%zu fixtures: **%zu correctness failures**, **%zu ranked gaps**, "
+          "%zu budget misses, %zu to recheck (gap within noise or too few samples), "
+          "%zu confirmed by isolated rerun, %zu not comparable (low-time, timer kind, "
+          "checksum or fallback), %zu timer control%s, %zu at parity (within %.0f%% or faster).\n",
+          n, counts[BR_FAILURE], counts[BR_GAP], counts[BR_BUDGET], counts[BR_RECHECK],
+          counts[BR_CONFIRMED], counts[BR_NOCOMPARE], counts[BR_CONTROL],
+          counts[BR_CONTROL] == 1 ? "" : "s", counts[BR_PARITY], focus_pct);
+  bench_report_heading(f, "sec-runtime-gaps", "Runtime gaps");
+  fputs("Ranked by lost ms against the best reference. *vs LLVM* and *vs C* give the NYR ratio "
+        "against those routes when that pair is valid. *Note* flags a best reference more than "
+        "2x faster than the next valid route, and fixtures whose routes span 10x or more "
+        "(usually folded or removed work, not code generation). Counter columns always compare NYR with LLVM, "
+        "not with the best reference.\n\n", f);
+  fputs("| Fixture | NYR | Best reference | Lost ms | Ratio | 2x noise ms | vs LLVM | vs C | Note | Insns NYR/LLVM | Cycles NYR/LLVM |\n"
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |\n", f);
   for (size_t i = 0; i < n; ++i) {
     const BenchReportItem *it = &items[i];
     if (it->kind != BR_GAP) continue;
@@ -282,22 +517,42 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
     fputs(" | ", f); bench_report_time(f, r->ny_ms, true);
     fprintf(f, " | %s ", best.name); bench_report_time(f, best.ms, true);
     fprintf(f, " | %.6g | %.2fx | %.6g | ", it->lost_ms, it->ratio, it->noise_ms);
+    bench_report_opt_ratio(f, bench_report_route_ratio(r, BR_LLVM));
+    fputs(" | ", f); bench_report_opt_ratio(f, bench_report_route_ratio(r, BR_C));
+    fputs(" | ", f);
+    if (bench_report_outlier(it)) {
+      BenchReportSample next = bench_report_sample(r, it->second);
+      fprintf(f, "outlier: next %s ", next.name);
+      bench_report_time(f, it->second_ms, true);
+      fprintf(f, " (%.2fx)", r->ny_ms / it->second_ms);
+    }
+    double spread = bench_report_spread(r);
+    if (spread >= 10.0)
+      fprintf(f, "%sroutes span %.0fx", bench_report_outlier(it) ? "; " : "", spread);
+    fputs(" | ", f);
     bool counters = r->ny_hw_counters_seen && r->llvm_hw_counters_seen;
     bench_report_ratio(f, r->ny_hw_instructions, r->llvm_hw_instructions, counters);
     fputs(" | ", f); bench_report_ratio(f, r->ny_hw_cycles, r->llvm_hw_cycles, counters);
     fputs(" |\n", f);
   }
-  if (!gap_count) fputs("\nNo gaps above the focus and noise thresholds.\n", f);
-  fputs("\n## Excluded comparisons\n\n"
-        "| Fixture | Status | Reason | Original ratio | Confirmed ratio |\n"
-        "| --- | --- | --- | ---: | ---: |\n", f);
+  if (!counts[BR_GAP]) fputs("\nNo gaps above the focus and noise thresholds.\n", f);
+  bench_report_heading(f, "sec-excluded", "Excluded comparisons");
+  fputs("Rows kept out of the ranking. *Row status* is the runner's status (its low-time gate is "
+        "100 ns on any route); *Reason* is the report's, which also requires 500 ns on both sides "
+        "of a ratio, so a row can read status ok with a ratio-floor reason.\n\n"
+        "| Fixture | Outcome | Row status | Reason | Original ratio | Confirmed ratio |\n"
+        "| --- | --- | --- | --- | ---: | ---: |\n", f);
+  size_t excluded = 0;
   for (size_t i = 0; i < n; ++i) {
     const BenchReportItem *it = &items[i];
-    if (it->kind != BR_FAILURE && it->kind != BR_BUDGET && it->kind != BR_RECHECK)
+    if (it->kind != BR_FAILURE && it->kind != BR_BUDGET && it->kind != BR_RECHECK &&
+        it->kind != BR_CONFIRMED && it->kind != BR_NOCOMPARE)
       continue;
+    ++excluded;
     fprintf(f, "| [F%zu](#fixture-%zu) ", it->id, it->id);
     bench_report_cell(f, it->row->path);
-    fprintf(f, " | %s | %s | ", bench_row_status(it->row), it->reason);
+    fprintf(f, " | %s | %s | %s | ", bench_report_kind_name(it->kind),
+            bench_row_status(it->row), it->reason);
     if (it->best != BR_ROUTES) fprintf(f, "%.2fx", it->ratio);
     else fputs("n/a", f);
     fputs(" | ", f);
@@ -319,22 +574,39 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
     if (!any) fputs("n/a", f);
     fputs(" |\n", f);
   }
-  if (!counts[BR_FAILURE] && !counts[BR_BUDGET] && !counts[BR_RECHECK])
+  if (!excluded)
     fputs("\nNo correctness, budget or measurement exclusions.\n", f);
-  fputs("\n## All measured fixtures\n\n"
-        "Runtime medians; n/a = unavailable.\n\n"
-        "| Fixture | Status | NYR | LLVM | C | GCC | NYC | NYR compile | LLVM compile | Insns/LLVM | Cycles/LLVM |\n"
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n", f);
+  bench_report_heading(f, "sec-all-fixtures", "All measured fixtures");
+  fputs("Runtime medians; n/a = not measured. **†** = this median is not comparable with NYR "
+        "(failed, fallback, unstable, below the 500 ns ratio floor, different timer kind or "
+        "checksum mismatch); it is shown as raw evidence and never ranked. On the NYR column "
+        "† means NYR has no valid reference at all. *routes span Nx* marks fixtures whose "
+        "measured routes differ by 10x or more: usually one compiler removed or folded the work, "
+        "so even a valid ratio is not a code-generation comparison.\n\n"
+        "| Fixture | Outcome | NYR | LLVM | C | GCC | NYC | Comparison | NYR compile | LLVM compile | Insns NYR/LLVM | Cycles NYR/LLVM |\n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |\n", f);
   for (size_t i = 0; i < n; ++i) {
     const BenchReportItem *it = &items[i];
+    BenchReportSample ny = bench_report_sample(it->row, BR_NYR);
     fprintf(f, "| [F%zu](#fixture-%zu) ", it->id, it->id);
     bench_report_cell(f, it->row->path);
     fprintf(f, " | %s |", bench_report_kind_name(it->kind));
     for (int route = 0; route < BR_ROUTES; ++route) {
       BenchReportSample s = bench_report_sample(it->row, (BenchReportRoute)route);
-      fputc(' ', f); bench_report_time(f, s.ms, s.runs > 0); fputs(" |", f);
+      fputc(' ', f); bench_report_time(f, s.ms, s.runs > 0);
+      bool marked = s.runs > 0 &&
+          (route == BR_NYR ? it->best == BR_ROUTES || it->kind == BR_FAILURE ||
+                                 it->kind == BR_NOCOMPARE || it->kind == BR_CONTROL
+                           : !bench_report_pair_valid(ny, s));
+      fputs(marked ? " † |" : " |", f);
     }
-    fputc(' ', f); bench_report_time(f, it->row->ny_compile_ms, it->row->ny_compile_ms > 0.0);
+    const char *tag = bench_report_tag(it);
+    if (tag) fprintf(f, " %s", tag);
+    else fprintf(f, " vs %s", bench_report_sample(it->row, it->best).name);
+    double spread = bench_report_spread(it->row);
+    if (spread >= 10.0) fprintf(f, "; routes span %.0fx", spread);
+    fputc(' ', f); fputs("| ", f);
+    bench_report_time(f, it->row->ny_compile_ms, it->row->ny_compile_ms > 0.0);
     fputs(" | ", f); bench_report_time(f, it->row->llvm_compile_ms, it->row->llvm_compile_ms > 0.0);
     bool counters = it->row->ny_hw_counters_seen && it->row->llvm_hw_counters_seen;
     fputs(" | ", f); bench_report_ratio(f, it->row->ny_hw_instructions,
@@ -694,7 +966,8 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
   const BenchRow *r = it->row;
   fprintf(f, "\n<a id=\"fixture-%zu\"></a>\n### F%zu ", it->id, it->id);
   bench_report_cell(f, r->path);
-  fprintf(f, " — %s\n\n<details><summary>Measurements and compiler artifacts</summary>\n\n", bench_report_kind_name(it->kind));
+  fprintf(f, " — %s\n\n[Back to top](#top) · %s.\n\n<details><summary>Measurements and compiler artifacts</summary>\n\n",
+          bench_report_kind_name(it->kind), it->reason);
   fputs("| Route | Median | Samples | Noise | Timer | rc / failures | Checksum |\n"
         "| --- | ---: | ---: | ---: | --- | --- | --- |\n", f);
   for (int route = 0; route < BR_ROUTES; ++route) {
@@ -819,7 +1092,7 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
 static bool bench_write_report(const char *path, const BenchTable *table,
                                              const BenchEnvironment *env,
                                              const char *bin, const char *json_path,
-                                             bool failed, bool gates_failed, int timeout_sec) {
+                                             bool failed, int gate_state, int timeout_sec) {
   if (!path || !*path || !table || !env) return false;
   char temporary[PATH_MAX], parent[PATH_MAX];
   unsigned long serial = bench_next_temp_id();
@@ -848,10 +1121,11 @@ static bool bench_write_report(const char *path, const BenchTable *table,
   fprintf(stderr, "[report] Generating %zu fixture diagnostics in %s\n",
           table->len, temporary);
   fflush(stderr);
-  bench_report_metadata(f, env, json_path, bench_focus_pct, failed, gates_failed);
-  bench_report_summary(f, items, table->len);
+  bench_report_metadata(f, env, json_path, bench_focus_pct, failed, gate_state,
+                        items, table->len);
+  bench_report_summary(f, items, table->len, bench_focus_pct);
   bench_report_compile_focus(f, items, table->len);
-  fputs("\n## Measurement data\n", f);
+  fputs("\n<a id=\"sec-measurement-data\"></a>\n## Measurement data\n", f);
   FILE *raw = tmpfile();
   bool raw_ok = raw != NULL;
   char *json = NULL;
@@ -870,7 +1144,7 @@ static bool bench_write_report(const char *path, const BenchTable *table,
   raw_ok = raw_ok && json != NULL;
   bench_report_block(f, "Measurements JSON", "json", json);
   free(json);
-  fputs("\n## Fixture diagnostics\n\n"
+  fputs("\n<a id=\"sec-fixture-diagnostics\"></a>\n## Fixture diagnostics\n\n"
         "Separate emit-only compilation; diagnostic pass timings are not runtime samples. "
         "Full compiler artifacts are captured only for ranked gaps, budget misses and "
         "correctness failures - the rows worth acting on. Every other fixture is listed "
@@ -885,10 +1159,10 @@ static bool bench_write_report(const char *path, const BenchTable *table,
             it->row->path, actionable ? "" : " (classification only)");
     fflush(stderr);
     if (!actionable) {
-      fprintf(f, "\n### F%zu ", it->id);
+      fprintf(f, "\n<a id=\"fixture-%zu\"></a>\n### F%zu ", it->id, it->id);
       bench_report_cell(f, it->row->path);
-      fprintf(f, " — %s\n\nNo compiler artifacts captured: %s. Timings and "
-                 "counters are in the tables and JSON above.\n",
+      fprintf(f, " — %s\n\n[Back to top](#top) · No compiler artifacts captured: %s. "
+                 "Timings and counters are in the tables and JSON above.\n",
               bench_report_kind_name(it->kind), it->reason);
       continue;
     }
@@ -917,9 +1191,10 @@ static bool bench_write_report(const char *path, const BenchTable *table,
 
 /* Exercise classification independently of fixture names and actual hardware. */
 static bool bench_compact_report_selftest(void) {
-  BenchRow *rows = calloc(9, sizeof(*rows));
+  enum { NROWS = 11 };
+  BenchRow *rows = calloc(NROWS, sizeof(*rows));
   if (!rows) return false;
-  for (size_t i = 0; i < 9; ++i) {
+  for (size_t i = 0; i < NROWS; ++i) {
     BenchRow *r = &rows[i];
     snprintf(r->name, sizeof(r->name), "same");
     snprintf(r->path, sizeof(r->path), "etc/labs/tests/bench/group%zu/same.nshape", i);
@@ -945,16 +1220,42 @@ static bool bench_compact_report_selftest(void) {
   rows[6].native_llvm_confirmation_ratio = 1.01;
   rows[7].ny_ms = 7.0; rows[7].ny_opt_ms = 25.0;
   rows[8].ny_ms = 7.0; rows[8].budget_failed = 1;
-  BenchReportItem items[9];
-  for (size_t i = 0; i < 9; ++i) items[i] = bench_report_classify(&rows[i], i + 1, 10.0);
+  /* Above the 100 ns status gate, below the 500 ns ratio floor. */
+  rows[9].ny_ms = 0.0003; rows[9].llvm_ms = 0.0002; rows[9].c_ms = 0.0003;
+  /* A valid GCC reference far faster than every other route. */
+  rows[10].gcc_runs = 3; rows[10].gcc_fixture_timer = 1; rows[10].gcc_ms = 1.0;
+  rows[10].gcc_noise_pct = 1.0; strcpy(rows[10].gcc_checksum, "42");
+  BenchReportItem items[NROWS];
+  for (size_t i = 0; i < NROWS; ++i) items[i] = bench_report_classify(&rows[i], i + 1, 10.0);
   bool ok = items[0].kind == BR_GAP && items[0].best == BR_NYC &&
       items[0].lost_ms == 5.0 && items[1].kind == BR_GAP &&
       items[2].kind == BR_FAILURE && items[3].kind == BR_RECHECK &&
-      items[4].kind == BR_RECHECK && items[5].kind == BR_RECHECK &&
-      items[6].kind == BR_RECHECK && items[7].kind == BR_PARITY &&
-      items[8].kind == BR_BUDGET;
-  qsort(items, 9, sizeof(items[0]), bench_report_order);
-  ok = ok && items[0].id == 3 && items[1].id == 2 && items[2].id == 1;
+      items[4].kind == BR_NOCOMPARE && items[5].kind == BR_NOCOMPARE &&
+      items[6].kind == BR_CONFIRMED && items[7].kind == BR_PARITY &&
+      items[8].kind == BR_BUDGET && items[9].kind == BR_NOCOMPARE &&
+      items[10].kind == BR_GAP && items[10].best == BR_GCC &&
+      items[10].second == BR_LLVM && bench_report_outlier(&items[10]) &&
+      !bench_report_outlier(&items[1]) &&
+      !strcmp(bench_row_status(&rows[4]), "low-time") &&
+      !strcmp(bench_row_status(&rows[9]), "ok") &&
+      strstr(items[9].reason, "500 ns") && strstr(items[5].reason, "wrapper") &&
+      fabs(bench_report_route_ratio(&rows[10], BR_LLVM) - 10.0 / 7.0) < 1e-12 &&
+      isnan(bench_report_route_ratio(&rows[0], BR_GCC));
+  /* Scoreboard: rows 1,2,4,8,9,11 are scored (failure, non-comparable and
+   * confirmed rows are not). Expected values are derived from the fixture
+   * medians above, not from the code under test. */
+  BenchReportScore sc = bench_report_score(items, NROWS, 10.0);
+  double gm_c = exp((3.0 * log(10.0 / 8.0) + log(100.0 / 81.0) + 2.0 * log(7.0 / 8.0)) / 6.0);
+  double gm_best = exp((log(2.0) + log(1.25) + log(10.0 / 7.0) + log(10.0)) / 6.0);
+  ok = ok && sc.n[0] == 6 && sc.n[1] == 6 && sc.n[2] == 6 &&
+       fabs(exp(sc.log_sum[0] / 6.0) - gm_c) < 1e-12 &&
+       fabs(exp(sc.log_sum[2] / 6.0) - gm_best) < 1e-12 &&
+       sc.win == 0 && sc.parity == 2 && sc.loss == 4 && sc.within2x == 5 &&
+       sc.gaps == 3 && fabs(sc.total_gap - 34.0) < 1e-12 &&
+       fabs(sc.top_gap - 34.0) < 1e-12;
+  qsort(items, NROWS, sizeof(items[0]), bench_report_order);
+  ok = ok && items[0].id == 3 && items[1].id == 2 && items[2].id == 11 &&
+       items[3].id == 1;
   const char *passes =
       "nyr optimize 30\342\206\22220 inst (-10)\n"
       "nyr optimize ops copy:3->1\n"
@@ -1010,17 +1311,59 @@ static bool bench_compact_report_selftest(void) {
   } else ok = false;
   FILE *f = tmpfile();
   if (f) {
-    bench_report_summary(f, items, 9);
-    bench_report_compile_focus(f, items, 9);
+    BenchEnvironment env = {0};
+    snprintf(env.tree_state, sizeof(env.tree_state), "dirty");
+    env.tree_modified = 3; env.tree_untracked = 1; env.samples = 3; env.warmups = 1;
+    snprintf(env.env_flags, sizeof(env.env_flags), "NYTRIX_CALLER_SAVE_LOOP_GPR=1");
+    snprintf(env.tree_diff_fnv64, sizeof(env.tree_diff_fnv64), "fnv1a64:0123");
+    bench_report_metadata(f, &env, NULL, 10.0, false, -1, items, NROWS);
+    bench_report_summary(f, items, NROWS, 10.0);
+    bench_report_compile_focus(f, items, NROWS);
     bench_report_cell(f, "|<unsafe>\n`text`");
+    bench_report_opt_ratio(f, 0.0037);
     ok = ok && !ferror(f) && fflush(f) == 0 && fseek(f, 0, SEEK_SET) == 0;
-    char text[16384]; size_t len = fread(text, 1, sizeof(text) - 1, f);
+    static char text[65536]; size_t len = fread(text, 1, sizeof(text) - 1, f);
     text[len] = 0;
-    const char *first = strstr(text, "group1/same.nshape");
-    const char *second = strstr(text, "group0/same.nshape");
+    const char *gaps = strstr(text, "## Runtime gaps");
+    const char *first = gaps ? strstr(gaps, "group1/same.nshape") : NULL;
+    const char *second = gaps ? strstr(gaps, "group0/same.nshape") : NULL;
+    const char *all = strstr(text, "## All measured fixtures");
+    const char *low = all ? strstr(all, "group4/same.nshape") : NULL;
+    const char *wrap = all ? strstr(all, "group5/same.nshape") : NULL;
+    const char *low_end = low ? strchr(low, '\n') : NULL;
+    const char *wrap_end = wrap ? strchr(wrap, '\n') : NULL;
+    char low_row[1024] = "", wrap_row[1024] = "";
+    if (low && low_end) snprintf(low_row, sizeof(low_row), "%.*s", (int)(low_end - low), low);
+    if (wrap && wrap_end) snprintf(wrap_row, sizeof(wrap_row), "%.*s", (int)(wrap_end - wrap), wrap);
     ok = ok && first && second && first < second && strstr(text, "group7/same.nshape") &&
-         strstr(text, "\\|&lt;unsafe&gt; \\`text\\`") && strstr(text, "1 correctness failures");
+         strstr(text, "\\|&lt;unsafe&gt; \\`text\\`&lt;0.01x") && strstr(text, "1 correctness failures") &&
+         strstr(text, "11 fixtures:") && strstr(text, "**3 ranked gaps**") &&
+         strstr(text, "1 to recheck") && strstr(text, "1 confirmed by isolated rerun") &&
+         strstr(text, "3 not comparable") && strstr(text, "1 at parity") &&
+         !strstr(text, "below threshold") && strstr(low_row, "†") &&
+         strstr(low_row, "n/a (low-time)") && strstr(wrap_row, "n/a (wrapper)") &&
+         strstr(text, "outlier: next LLVM") && strstr(text, "0 timer controls") && strstr(text, "## Compile hotspots") &&
+         strstr(text, "dirty (3 modified or staged, 1 untracked)") &&
+         strstr(text, "NYTRIX\\_CALLER\\_SAVE\\_LOOP\\_GPR=1") &&
+         strstr(text, "**Correctness:** FAIL (1 failing fixture)") && strstr(text, "not enforced for this selection") &&
+         strstr(text, "3 runs + 1 warmup;") && strstr(text, "| C (clang) | 6 |") &&
+         strstr(text, "**0 wins**") && strstr(text, "**4 losses**");
     fclose(f);
+  } else ok = false;
+  /* Without any optimization-phase timing the section is omitted, not empty. */
+  rows[6].ny_opt_ms = rows[7].ny_opt_ms = 0.0;
+  FILE *empty = tmpfile();
+  if (empty) {
+    BenchEnvironment env = {0};
+    bench_report_metadata(empty, &env, NULL, 10.0, false, 0, items, NROWS);
+    bench_report_compile_focus(empty, items, NROWS);
+    ok = ok && !ferror(empty) && fflush(empty) == 0 && fseek(empty, 0, SEEK_SET) == 0;
+    static char text[32768]; size_t len = fread(text, 1, sizeof(text) - 1, empty);
+    text[len] = 0;
+    ok = ok && !strstr(text, "## Compile hotspots") && !strstr(text, "#sec-compile-hotspots") &&
+         strstr(text, "Compile hotspots: omitted") && strstr(text, "**Performance gates:** passed") &&
+         strstr(text, "**Correctness:** FAIL");
+    fclose(empty);
   } else ok = false;
 #ifndef _WIN32
   /* A timed-out diagnostic may own child processes. Verify the whole
