@@ -30,7 +30,9 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      */
     {"rt_tag", NYIR_EFFECT_CALL},
     {"rt_untag", NYIR_EFFECT_CALL},
-    /* rt_box_i64 allocates a BigInt for values outside the tagged range. */
+    /*
+     * rt_box_i64 allocates a BigInt for values outside the tagged range.
+     */
     {"rt_box_i64", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                        NYIR_EFFECT_ALLOCATION},
     {"rt_bool_not", NYIR_EFFECT_CALL},

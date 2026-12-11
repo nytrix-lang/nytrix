@@ -942,8 +942,7 @@ static size_t tr_alias_set(const nyr_func_t *f, int p, int *set, size_t cap) {
  * semantics (p equal to an operand is neither reused nor freed) and write
  * the result into p's storage when it fits, saving the allocation and the
  * free. NYTRIX_NO_TEMP_INTO=1 disables it.
- */
-/*
+ *
  * Fold div(mul(a, b), d) into rt_bigint_mul_div(a, b, d): the product is
  * computed into stack scratch instead of becoming a heap temporary. The
  * multiply's result and the copy feeding the divide must be adjacent and

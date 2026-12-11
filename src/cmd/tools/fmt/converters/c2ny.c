@@ -4391,9 +4391,11 @@ static int cny_convert_nyc_ny(const char *src, size_t n,
     free(intermediate.data);
     return 1;
   }
-  /* Discover the complete callable subset before emission. This admits
+  /*
+   * Discover the complete callable subset before emission. This admits
    * forward calls and self recursion while still closing over every target
-   * whose signature or body is not safe to express in Ny. */
+   * whose signature or body is not safe to express in Ny.
+   */
   for (size_t i = 0; i < count; ++i) {
     const char *name = nyr_text_function_name(module, i);
     nyr_func_t *f = nyr_text_function(module, i);

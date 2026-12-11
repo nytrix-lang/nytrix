@@ -34,13 +34,11 @@ use core.os.net.socket as socket
       fn _close_fd(i32 fd) i32 as "close"
    }
 } #endif
-
 def _CURLOPT_PROTOCOLS      = 181
 def _CURLOPT_REDIR_PROTOCOLS = 182
 def _CURLOPT_PROTOCOLS_STR  = 10318
 def _CURLOPT_REDIR_PROTOCOLS_STR = 10319
 def _CURLPROTO_HTTP_HTTPS   = 3
-
 def _CURLOPT_URL            = 10002
 def _CURLOPT_WRITEDATA      = 10001
 def _CURLOPT_HEADERDATA     = 10029

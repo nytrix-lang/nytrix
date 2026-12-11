@@ -5272,7 +5272,9 @@ static bool nyr_inline_bounded_self_peel(const nyr_func_t *fn,
                                          size_t call_idx) {
   if (!fn || !symbol || fn->len > 96)
     return false;
-  /* Do not clone recursive backtracking bodies within a containing loop. */
+  /*
+   * Do not clone recursive backtracking bodies within a containing loop.
+   */
   if (!nyr_allow_loop_self_peel() &&
       nyr_inline_static_loop_depth_slow(fn, call_idx) > 0)
     return false;

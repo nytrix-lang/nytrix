@@ -122,7 +122,9 @@ static bool test_shared_intermediate_is_not_rewritten(void) {
   return ok;
 }
 
-/* Three eligible sites in one function exercise the bounded fixpoint. */
+/*
+ * Three eligible sites in one function exercise the bounded fixpoint.
+ */
 static bool test_multisite_scaled_add(void) {
   static const int64_t inputs[] = {INT64_MIN, -31, -1, 0, 1, 17, INT64_MAX};
   nyr_func_t f;
