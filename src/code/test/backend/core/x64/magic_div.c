@@ -446,8 +446,10 @@ static bool verify_text_pow2_mod(void) {
   return true;
 }
 
-/* Exercise both dying and live dividends, signed extremes, and result
- * colors under register pressure in the actual ELF instruction encoder. */
+/*
+ * Exercise both dying and live dividends, signed extremes, and result
+ * colors under register pressure in the actual ELF instruction encoder.
+ */
 static bool verify_native_pow2_div(void) {
 #if !defined(__x86_64__)
   return true;
@@ -462,7 +464,8 @@ static bool verify_native_pow2_div(void) {
   const int64_t inputs[] = {INT64_MIN, INT64_MIN + 1, -999, -13, -1, 0,
                             1, 13, 999, INT64_MAX};
   for (size_t d = 0; d < sizeof(divisors) / sizeof(*divisors); ++d)
-    for (unsigned pressure = 0; pressure <= 24; pressure += 8) {
+    for (unsigned pressure = 0; pressure <= 24; pressure += 8)
+      for (unsigned keep_dividend = 0; keep_dividend <= 1; ++keep_dividend) {
       nyr_func_t ir;
       nyr_opt_begin(&ir);
       ir.param_count = 2;
@@ -476,7 +479,11 @@ static bool verify_native_pow2_div(void) {
         carry[k] = nyr_opt_binop(&ir, NYIR_XOR_I64, k & 1 ? x : y,
                                   nyr_opt_const(&ir, k + 1));
       int q = nyr_opt_binop(&ir, NYIR_DIV_I64, x, nyr_opt_const(&ir, divisors[d]));
-      int result = nyr_opt_binop(&ir, NYIR_XOR_I64, q, x);
+      /*
+       * Both a live-through dividend and an in-place quotient candidate
+       * must survive colored direct-LEA and RAX-staging emission.
+       */
+      int result = keep_dividend ? nyr_opt_binop(&ir, NYIR_XOR_I64, q, x) : q;
       for (unsigned k = 0; k < pressure; ++k)
         result = nyr_opt_binop(&ir, NYIR_ADD_I64, result, carry[k]);
       nyr_opt_ret(&ir, result);
@@ -500,7 +507,9 @@ static bool verify_native_pow2_div(void) {
         rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
         int64_t a = i < sizeof(inputs)/sizeof(*inputs) ? inputs[i] : (int64_t)rng;
         int64_t b = (int64_t)(rng ^ UINT64_C(0x92558c31e000fd1b));
-        uint64_t want = (uint64_t)(a / divisors[d]) ^ (uint64_t)a;
+        uint64_t want = (uint64_t)(a / divisors[d]);
+        if (keep_dividend)
+          want ^= (uint64_t)a;
         for (unsigned k = 0; k < pressure; ++k)
           want += (uint64_t)(k & 1 ? a : b) ^ (k + 1);
         int64_t (*fn)(int64_t, int64_t) =
@@ -512,12 +521,12 @@ static bool verify_native_pow2_div(void) {
       nyr_mach_func_free(&mach);
       nyr_ir_func_free(&ir);
       if (!ok) {
-        fprintf(stderr, "[native-pow2-div] divisor=%lld pressure=%u: %s\n",
-                (long long)divisors[d], pressure, err);
+        fprintf(stderr, "[native-pow2-div] divisor=%lld pressure=%u keep=%u: %s\n",
+                (long long)divisors[d], pressure, keep_dividend, err);
         return false;
       }
     }
-  puts("[native-pow2-div] 3584 signed arithmetic cases passed");
+  puts("[native-pow2-div] 7168 signed arithmetic cases passed");
   return true;
 #endif
 }

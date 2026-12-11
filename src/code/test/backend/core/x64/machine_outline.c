@@ -45,8 +45,14 @@ int main(void) {
   char err[256] = {0};
 
   bool ok = nyr_target_info_init(&target, &target_request) &&
-            build_constant(&main_func, 0) && build_constant(&funcs[0], 7) &&
-            build_constant(&funcs[1], 7) &&
+            build_constant(&main_func, 0) &&
+            /*
+             * A small literal now compiles to a five-byte leaf (xor/mov/ret),
+             * which cannot profit from a five-byte jump thunk. Exercise the
+             * outlining decision with a body that is genuinely larger.
+             */
+            build_constant(&funcs[0], INT64_C(0x123456789abcdef0)) &&
+            build_constant(&funcs[1], INT64_C(0x123456789abcdef0)) &&
             nyr_x64_mach_build_bundle(
                 &main_func, funcs, (const char *const[]){"first", "second"}, 2,
                 &target, "rt_main", false, &code, defs, &def_count, relocs,

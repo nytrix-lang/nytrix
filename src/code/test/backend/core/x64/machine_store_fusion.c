@@ -149,11 +149,14 @@ static bool check_forward(unsigned kind) {
   return ok;
 }
 
-/* Store order stays fixed when address arithmetic is sunk over a store.
- * The negative case also consumes the earlier address as a stored value. */
-static bool check_address_sink(bool shared) {
+/*
+ * Preserve the order of stores and source live ranges when sinking an address
+ * ADD over a store. Other uses of the address must prevent the move.
+ */
+static bool check_address_sink(bool shared, bool live_after) {
 #if !defined(__x86_64__)
   (void)shared;
+  (void)live_after;
   return true;
 #else
   nyr_func_t f;
@@ -170,7 +173,7 @@ static bool check_address_sink(bool shared) {
   nyr_opt_emit_abc(&f, NYIR_STORE_I64, b, -1, shared ? a : value);
   int next = nyr_opt_binop(&f, NYIR_ADD_I64, value, nyr_opt_const(&f, 1));
   nyr_opt_emit_abc(&f, NYIR_STORE_I64, a, -1, next);
-  nyr_opt_ret(&f, next);
+  nyr_opt_ret(&f, live_after ? a : next);
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
   ny_native_target_info_t target = {0};
@@ -194,7 +197,11 @@ static bool check_address_sink(bool shared) {
     paired = add->opcode == NYR_MACH_ADD && add->dst.kind == NYR_MACH_OPERAND_VREG &&
              st->dst.kind == NYR_MACH_OPERAND_VREG && add->dst.as.reg == st->dst.as.reg;
   }
-  ok = ok && stores == 2 && paired == !shared &&
+  const char *no_pair = getenv("NYTRIX_NO_PAIR_ADDR_STORE");
+  const char *no_sink = getenv("NYTRIX_NO_PAIR_ADDR_STORE_SINK");
+  bool disabled = (no_pair && *no_pair && strcmp(no_pair, "0")) ||
+                  (no_sink && *no_sink && strcmp(no_sink, "0"));
+  ok = ok && stores == 2 && paired == (!shared && !live_after && !disabled) &&
        nyr_x64_mach_append_function(&code, defs, &nd, relocs, &nr, &mach,
                                      &target, "address_sink", false, err, sizeof(err));
   int sym = ok ? nyr_x64_obj_def_index(defs, nd, "address_sink") : -1;
@@ -208,12 +215,13 @@ static bool check_address_sink(bool shared) {
     want[i] = 98;
     int64_t (*fn)(int64_t, int64_t, int64_t) =
         (int64_t (*)(int64_t, int64_t, int64_t))((unsigned char *)mem + defs[sym].off);
-    ok = fn((int64_t)(uintptr_t)cells, i * 8, 97) == 98 &&
+    int64_t result = fn((int64_t)(uintptr_t)cells, i * 8, 97);
+    ok = result == (live_after ? (int64_t)(uintptr_t)&cells[i] : 98) &&
          !memcmp(cells, want, sizeof(cells));
   }
   if (!ok) nyr_mach_dump(&mach, stderr);
-  if (!ok) fprintf(stderr, "[address-sink] shared=%d stores=%zu paired=%d: %s\n",
-                   shared, stores, paired, err);
+  if (!ok) fprintf(stderr, "[address-sink] shared=%d live_after=%d stores=%zu paired=%d disabled=%d: %s\n",
+                   shared, live_after, stores, paired, disabled, err);
   if (mem != MAP_FAILED) nyr_opt_execmem_free(mem, code.len);
   nyr_obj_free(&code);
   nyr_mach_func_free(&mach);
@@ -223,7 +231,10 @@ static bool check_address_sink(bool shared) {
 }
 
 int main(void) {
-  bool ok = check_address_sink(false) && check_address_sink(true) &&
+  bool ok = check_address_sink(false, false) &&
+            check_address_sink(true, false) &&
+            check_address_sink(false, true) &&
+            check_address_sink(true, true) &&
             check_store(false, false) && check_store(true, false) &&
             check_store(false, true) && check_store(true, true) &&
             check_forward(0) && check_forward(1) && check_forward(2);

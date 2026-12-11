@@ -144,10 +144,11 @@ static bool mach_rotate_guard_opcode(const nyr_mach_inst_t *in,
  * frame-SIB memory operands without clobbering any intervening update, since
  * NYR_MACH_STORE defines no virtual register and the crossed instructions have
  * no memory or trap effects.
- * NYTRIX_NO_PAIR_ADDR_STORE=1 disables this motion.
+ * NYTRIX_NO_PAIR_ADDR_STORE=1 disables all ADD/STORE pairing;
+ * NYTRIX_NO_PAIR_ADDR_STORE_SINK=1 disables only forward ADD sinking.
  */
 static bool mach_is_pure_store_cross_op(const nyr_mach_inst_t *in) {
-  if (!in || in->effects || in->args || in->arg_sizes ||
+  if (!in || in->effects || in->args || in->arg_sizes || in->args_len ||
       in->dst.kind != NYR_MACH_OPERAND_VREG)
     return false;
   switch (in->opcode) {
@@ -177,7 +178,8 @@ static bool mach_addr_reads(const nyr_mach_inst_t *in, uint32_t v) {
 }
 
 static bool mach_addr_sink_cross(const nyr_mach_inst_t *in) {
-  if (in->args || in->arg_sizes || in->args_len)
+  if (in->args || in->arg_sizes || in->args_len || in->call_clobbers ||
+      in->call_is_extern || in->call_has_sret || in->call_is_variadic)
     return false;
   const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1, &in->src2};
   for (size_t i = 0; i < 4; ++i)
@@ -190,7 +192,23 @@ static bool mach_addr_sink_cross(const nyr_mach_inst_t *in) {
 }
 
 static void mach_sink_store_address(nyr_mach_func_t *m, size_t start,
-                                    size_t pc, uint32_t addr) {
+                                    size_t pc, uint32_t addr,
+                                    const uint8_t *defs,
+                                    const uint8_t *uses) {
+  if (!defs || !uses || !m->vreg_types || addr >= m->vreg_len ||
+      defs[addr] != 1 || uses[addr] != 1)
+    return;
+  const nyr_mach_inst_t *store = &m->insts[pc];
+  /*
+   * The store's address must be the one and only use. Its value may not
+   * itself be the address, even when both live in the same machine vreg.
+   */
+  const nyr_mach_operand_t *values[] = {&store->src0, &store->src1,
+                                        &store->src2};
+  for (size_t i = 0; i < 3; ++i)
+    if (values[i]->kind == NYR_MACH_OPERAND_VREG &&
+        values[i]->as.reg == addr)
+      return;
   size_t limit = pc - start > 24 ? pc - 24 : start;
   for (size_t k = pc; k > limit; --k) {
     size_t at = k - 1;
@@ -202,15 +220,27 @@ static void mach_sink_store_address(nyr_mach_func_t *m, size_t start,
       continue;
     if (add->opcode != NYR_MACH_ADD || add->effects || add->narrow32 ||
         add->dst.reg_class != NYR_MACH_REGCLASS_GPR ||
+        m->vreg_types[addr] != NYR_MACH_TYPE_I64 ||
         add->src0.kind != NYR_MACH_OPERAND_VREG ||
+        add->src0.reg_class != NYR_MACH_REGCLASS_GPR ||
         (add->src1.kind != NYR_MACH_OPERAND_VREG &&
-         add->src1.kind != NYR_MACH_OPERAND_IMM) || at + 1 == pc)
+         add->src1.kind != NYR_MACH_OPERAND_IMM) ||
+        (add->src1.kind == NYR_MACH_OPERAND_VREG &&
+         add->src1.reg_class != NYR_MACH_REGCLASS_GPR) ||
+        add->src2.kind != NYR_MACH_OPERAND_NONE || at + 1 == pc)
       break;
+    if (add->src0.as.reg >= m->vreg_len ||
+        m->vreg_types[add->src0.as.reg] != NYR_MACH_TYPE_I64 ||
+        (add->src1.kind == NYR_MACH_OPERAND_VREG &&
+         (add->src1.as.reg >= m->vreg_len ||
+          m->vreg_types[add->src1.as.reg] != NYR_MACH_TYPE_I64)))
+      return;
     for (size_t j = at + 1; j < pc; ++j) {
       const nyr_mach_inst_t *mid = &m->insts[j];
       if (mach_addr_reads(mid, addr))
         return;
-      if (mid->opcode != NYR_MACH_STORE && mid->dst.kind == NYR_MACH_OPERAND_VREG &&
+      if (mid->opcode != NYR_MACH_STORE &&
+          mid->dst.kind == NYR_MACH_OPERAND_VREG &&
           (mid->dst.as.reg == addr || mach_addr_reads(add, mid->dst.as.reg)))
         return;
     }
@@ -230,6 +260,49 @@ static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
   }
   if (disabled || !m || !m->blocks || !m->insts)
     return;
+  static _Atomic int sink_disabled = -1;
+  if (sink_disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_PAIR_ADDR_STORE_SINK");
+    sink_disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  /*
+   * Counts reflect the final instruction stream, including STORE's address
+   * input and call argument uses. Multiple definitions are common after PHI
+   * lowering. Sinking only a single-definition, single-use address keeps
+   * rematerialization and memory operand folding unambiguous. All source
+   * registers remain live until the moved ADD; home coloring and object
+   * encoder allocation run later and rebuild their intervals from this order.
+   */
+  uint8_t *defs = NULL, *uses = NULL;
+  if (!sink_disabled && m->vreg_len) {
+    defs = calloc(m->vreg_len, sizeof(*defs));
+    uses = calloc(m->vreg_len, sizeof(*uses));
+    if (!defs || !uses) {
+      free(defs);
+      free(uses);
+      defs = uses = NULL;
+    } else {
+      for (size_t pc = 0; pc < m->inst_len; ++pc) {
+        const nyr_mach_inst_t *in = &m->insts[pc];
+        if (in->opcode != NYR_MACH_STORE &&
+            in->dst.kind == NYR_MACH_OPERAND_VREG &&
+            in->dst.as.reg < m->vreg_len && defs[in->dst.as.reg] < 2)
+          ++defs[in->dst.as.reg];
+        const nyr_mach_operand_t *inputs[] = {
+            &in->src0, &in->src1, &in->src2,
+            in->opcode == NYR_MACH_STORE ? &in->dst : NULL};
+        for (size_t k = 0; k < 4; ++k)
+          if (inputs[k] && inputs[k]->kind == NYR_MACH_OPERAND_VREG &&
+              inputs[k]->as.reg < m->vreg_len && uses[inputs[k]->as.reg] < 2)
+            ++uses[inputs[k]->as.reg];
+        for (size_t k = 0; in->args && k < in->args_len; ++k)
+          if (in->args[k].kind == NYR_MACH_OPERAND_VREG &&
+              in->args[k].as.reg < m->vreg_len &&
+              uses[in->args[k].as.reg] < 2)
+            ++uses[in->args[k].as.reg];
+      }
+    }
+  }
   for (size_t b = 0; b < m->block_len; ++b) {
     const nyr_mach_block_t *blk = &m->blocks[b];
     if (blk->inst_count < 3 ||
@@ -274,10 +347,12 @@ static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
              mid->src2.as.reg == addr_v))
           break;
       }
-      if (!paired)
-        mach_sink_store_address(m, start, pc, addr_v);
+      if (!paired && !sink_disabled && mach_addr_sink_cross(st))
+        mach_sink_store_address(m, start, pc, addr_v, defs, uses);
     }
   }
+  free(defs);
+  free(uses);
 }
 
 /*

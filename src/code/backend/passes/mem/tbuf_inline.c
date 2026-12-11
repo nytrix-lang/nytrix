@@ -9,6 +9,8 @@
 #include "tbuf_inline.h"
 #include "code/backend/passes/util.h"
 #include "code/backend/core/nyr.h"
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,134 +92,298 @@ static nyr_inst_t tbuf_make_const(int dst, int64_t value) {
 }
 
 /*
- * Splice `inst` into the stream at `pos`, shifting everything else up.
+ * Preserve unusual call ABI shapes. In particular, owned aggregate/extra-arg
+ * payloads cannot be silently discarded by replacing a call with a load.
  */
-static bool tbuf_insert(nyr_func_t *f, size_t pos, const nyr_inst_t *inst) {
-  if (!nir_ensure_inst_space(f, 1))
-    return false;
-  memmove(&f->data[pos + 1], &f->data[pos],
-          (f->len - pos) * sizeof(*f->data));
-  f->data[pos] = *inst;
-  f->len++;
-  return true;
+static tbuf_fn_t tbuf_match(const nyr_func_t *f, const nyr_inst_t *in,
+                            bool *store) {
+  if (in->op != NYIR_CALL || !in->symbol)
+    return TBUF_FN_NONE;
+  tbuf_fn_t kind = tbuf_classify(in->symbol, store);
+  if (kind == TBUF_FN_NONE ||
+      (in->flags & ~(NYIR_INST_F_EXTERN | NYIR_INST_F_EFFECTS_KNOWN |
+                     NYIR_INST_F_SYMBOL_NONPREEMPTIBLE | NYIR_INST_F_NOALIAS)) ||
+      in->d != -1 || in->e != -1 || in->f != -1 || in->extra_args ||
+      in->extra_args_len || in->arg_sizes || in->phi_incoming ||
+      in->phi_incoming_len ||
+      in->ret_aggregate_size || in->ret_aggregate_classes[0] ||
+      in->ret_aggregate_classes[1] || in->i386_wide_args ||
+      in->imm != (*store ? 3 : 2) || in->a < 0 || in->b < 0 ||
+      in->a >= f->next_value || in->b >= f->next_value ||
+      (!*store && (in->dst < 0 || in->dst >= f->next_value)) ||
+      (*store && (in->c < 0 || in->c >= f->next_value ||
+                  in->dst >= f->next_value)) ||
+      (!*store && in->c != -1))
+    return TBUF_FN_NONE;
+  return kind;
+}
+
+/*
+ * A cache entry describes a pure address calculation in one basic block.
+ * buffer == -1 denotes a scaled offset; other entries denote full addresses.
+ * Source-definition stamps protect against a value ID being redefined.
+ */
+typedef struct {
+  size_t scope;
+  size_t buffer_def;
+  size_t index_def;
+  int buffer;
+  int index;
+  unsigned elem;
+  int result;
+} tbuf_cached_t;
+
+static size_t tbuf_hash(int buffer, int index, unsigned elem) {
+  uint64_t x = (uint32_t)buffer;
+  x = (x ^ ((uint64_t)(uint32_t)index << 32)) * UINT64_C(0x9e3779b97f4a7c15);
+  x ^= (uint64_t)elem * UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  return (size_t)(x ^ (x >> 27));
+}
+
+static tbuf_cached_t *tbuf_cache_slot(tbuf_cached_t *table, size_t mask,
+                                     size_t scope, int buffer, int index,
+                                     unsigned elem) {
+  size_t slot = tbuf_hash(buffer, index, elem) & mask;
+  while (table[slot].scope == scope &&
+         (table[slot].buffer != buffer || table[slot].index != index ||
+          table[slot].elem != elem))
+    slot = (slot + 1) & mask;
+  return &table[slot];
+}
+
+static int tbuf_cache_get(tbuf_cached_t *table, size_t mask, size_t scope,
+                          const size_t *defs, int buffer, int index,
+                          unsigned elem) {
+  tbuf_cached_t *slot =
+      tbuf_cache_slot(table, mask, scope, buffer, index, elem);
+  return slot->scope == scope &&
+                 (buffer < 0 || slot->buffer_def == defs[buffer]) &&
+                 slot->index_def == defs[index]
+             ? slot->result
+             : -1;
+}
+
+static void tbuf_cache_put(tbuf_cached_t *table, size_t mask, size_t scope,
+                           const size_t *defs, int buffer, int index,
+                           unsigned elem, int result) {
+  tbuf_cached_t *slot =
+      tbuf_cache_slot(table, mask, scope, buffer, index, elem);
+  *slot = (tbuf_cached_t){.scope = scope,
+                          .buffer_def = buffer < 0 ? 0 : defs[buffer],
+                          .index_def = defs[index],
+                          .buffer = buffer,
+                          .index = index,
+                          .elem = elem,
+                          .result = result};
+}
+
+static void tbuf_append(nyr_inst_t *out, size_t *len, nyr_inst_t in,
+                        nyr_debug_loc_t debug) {
+  in.debug = debug;
+  out[(*len)++] = in;
 }
 
 bool nyr_tbuf_inline(nyr_func_t *f) {
-  if (!f || f->len == 0)
+  if (!f || !f->len)
     return true;
+  if (!f->data || f->next_value < 0)
+    return false;
 
   /*
-   * Rewrite from the end so earlier call indices stay valid while later
-   * instructions are spliced in.  The pass reports success even when nothing
-   * matched; only an allocation failure aborts the pipeline.
+   * Preflight the worst case once. All allocations and overflow checks occur
+   * before editing the function, so failure leaves every original payload
+   * and instruction intact. The output builder runs in O(instruction count).
    */
-  for (size_t i = f->len; i-- > 0;) {
-    const nyr_inst_t *in = &f->data[i];
-    if (in->op != NYIR_CALL || !in->symbol)
-      continue;
+  size_t extra = 0;
+  size_t fresh = 0;
+  size_t calls = 0;
+  for (size_t i = 0; i < f->len; ++i) {
     bool store = false;
-    tbuf_fn_t kind = tbuf_classify(in->symbol, &store);
+    tbuf_fn_t kind = tbuf_match(f, &f->data[i], &store);
     if (kind == TBUF_FN_NONE)
       continue;
-
-    int buffer = in->a;
-    int index = in->b;
-    int value = in->c;
-    int dst = in->dst;
-    int64_t arity = in->imm;
-    if (buffer < 0 || index < 0 || (store && value < 0))
-      continue;
-    if (arity != (store ? 3 : 2))
-      continue;
-    if (!store && dst < 0)
-      continue;
-
-    unsigned elem = tbuf_elem_size(kind);
-    if (elem == 0)
-      continue;
-    unsigned mem_flags = 0;
-    nyr_scalar_class_t scalar = NYIR_SCALAR_I64_RAW;
-    switch (kind) {
-    case TBUF_FN_U8:
-      mem_flags = NYIR_INST_F_MEM_BYTE;
-      break;
-    case TBUF_FN_I32:
-      mem_flags = NYIR_INST_F_MEM_I32;
-      break;
-    case TBUF_FN_F32:
-      scalar = NYIR_SCALAR_F32;
-      break;
-    case TBUF_FN_F64:
-      scalar = NYIR_SCALAR_F64;
-      break;
-    default:
-      break;
-    }
-
-    nyr_debug_loc_t debug = in->debug;
-    size_t extra = elem == 1 ? 1 : 3;
-    if (store && dst >= 0)
-      extra++;
-    if (!nir_ensure_inst_space(f, extra))
+    size_t growth = tbuf_elem_size(kind) == 1 ? 1 : 3;
+    if (growth > SIZE_MAX - extra ||
+        (store && f->data[i].dst >= 0 && growth + 1 > SIZE_MAX - extra) ||
+        (size_t)(INT_MAX - f->next_value) < fresh + growth ||
+        calls == SIZE_MAX)
       return false;
-
-    int address = f->next_value++;
-    size_t call_at = i;
-    if (elem == 1) {
-      /*
-       * u8 buffers index in bytes: address = buffer + index.
-       */
-      nyr_inst_t add = tbuf_make(NYIR_ADD_I64, address, buffer, index, -1);
-      add.debug = debug;
-      if (!tbuf_insert(f, call_at, &add))
-        return false;
-      call_at++;
-    } else {
-      /*
-       * address = buffer + (index << log2(elem)).
-       */
-      unsigned shift = elem == 4 ? 2 : 3;
-      int amount = f->next_value++;
-      int offset = f->next_value++;
-      nyr_inst_t amount_inst = tbuf_make_const(amount, (int64_t)shift);
-      nyr_inst_t shift_inst =
-          tbuf_make(NYIR_SHL_I64, offset, index, amount, -1);
-      nyr_inst_t add = tbuf_make(NYIR_ADD_I64, address, buffer, offset, -1);
-      amount_inst.debug = debug;
-      shift_inst.debug = debug;
-      add.debug = debug;
-      if (!tbuf_insert(f, call_at, &amount_inst) ||
-          !tbuf_insert(f, call_at + 1, &shift_inst) ||
-          !tbuf_insert(f, call_at + 2, &add))
-        return false;
-      call_at += 3;
-    }
-
-    nyr_inst_t *slot = &f->data[call_at];
-    nyr_inst_payload_free(slot);
-    nyr_inst_t repl = {0};
-    repl.op = store ? NYIR_STORE_I64 : NYIR_LOAD_I64;
-    repl.dst = store ? -1 : dst;
-    repl.a = address;
-    repl.b = -1;
-    repl.c = store ? value : -1;
-    repl.d = -1;
-    repl.e = -1;
-    repl.f = -1;
-    repl.imm = 0;
-    repl.cmp = NYIR_CMP_EQ;
-    repl.flags = mem_flags;
-    repl.scalar_class = scalar;
-    repl.debug = debug;
-    repl.effects = nyr_inst_effects(&repl);
-    *slot = repl;
-
-    if (store && dst >= 0) {
-      nyr_inst_t copy = tbuf_make(NYIR_COPY, dst, buffer, -1, -1);
-      copy.debug = debug;
-      if (!tbuf_insert(f, call_at + 1, &copy))
-        return false;
-    }
+    extra += growth + (store && f->data[i].dst >= 0 ? 1 : 0);
+    fresh += growth;
+    ++calls;
   }
+  if (!calls)
+    return true;
+  if (f->len > SIZE_MAX / sizeof(nyr_inst_t) ||
+      extra > SIZE_MAX / sizeof(nyr_inst_t) - f->len)
+    return false;
+
+  size_t capacity = f->len + extra;
+  nyr_inst_t *out = malloc(capacity * sizeof(*out));
+  const char *disabled = getenv("NYTRIX_NO_TBUF_INLINE_CSE");
+  bool cse = !disabled || !*disabled || strcmp(disabled, "0") == 0 ||
+             strcmp(disabled, "false") == 0 || strcmp(disabled, "off") == 0;
+  size_t *defs = NULL;
+  int64_t *constants = NULL;
+  bool *known = NULL;
+  tbuf_cached_t *cache = NULL;
+  size_t cache_mask = 0;
+  if (cse) {
+    size_t values = (size_t)f->next_value;
+    size_t slots = 16;
+    if (calls > SIZE_MAX / 4) {
+      free(out);
+      return false;
+    }
+    while (slots < calls * 4) {
+      if (slots > SIZE_MAX / 2) {
+        free(out);
+        return false;
+      }
+      slots *= 2;
+    }
+    if (slots > SIZE_MAX / sizeof(*cache) ||
+        values > SIZE_MAX / sizeof(*defs) ||
+        values > SIZE_MAX / sizeof(*constants) ||
+        values > SIZE_MAX / sizeof(*known)) {
+      free(out);
+      return false;
+    }
+    cache = calloc(slots, sizeof(*cache));
+    defs = calloc(values ? values : 1, sizeof(*defs));
+    constants = malloc((values ? values : 1) * sizeof(*constants));
+    known = calloc(values ? values : 1, sizeof(*known));
+    cache_mask = slots - 1;
+  }
+  if (!out || (cse && (!defs || !constants || !known || !cache))) {
+    free(out);
+    free(defs);
+    free(constants);
+    free(known);
+    free(cache);
+    return false;
+  }
+
+  size_t len = 0;
+  size_t scope = 1;
+  int next_value = f->next_value;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL)
+      ++scope;
+    bool store = false;
+    tbuf_fn_t kind = tbuf_match(f, in, &store);
+    if (kind == TBUF_FN_NONE) {
+      out[len++] = *in; /* move borrowed symbols/owned operand arrays */
+    } else {
+      unsigned elem = tbuf_elem_size(kind);
+      int address = cse ? tbuf_cache_get(cache, cache_mask, scope, defs, in->a,
+                                         in->b, elem)
+                        : -1;
+      if (address < 0) {
+        int offset = in->b;
+        /*
+         * Zero offset is an identity for every element width, including u8.
+         * Keep nonzero byte indices as their original modulo-64-bit ADD.
+         */
+        if (cse && known[in->b] && constants[in->b] == 0)
+          address = in->a;
+        if (address < 0 && elem != 1) {
+          unsigned shift = elem == 4 ? 2 : 3;
+          bool fold = false;
+          int64_t scaled = 0;
+          if (cse && known[in->b]) {
+            int64_t index = constants[in->b];
+            if (index >= INT64_MIN / (int64_t)elem &&
+                index <= INT64_MAX / (int64_t)elem) {
+              scaled = index * (int64_t)elem;
+              fold = true;
+            }
+          }
+          if (fold && scaled == 0) {
+            address = in->a;
+          } else {
+            offset = cse ? tbuf_cache_get(cache, cache_mask, scope, defs, -1,
+                                           in->b, elem)
+                         : -1;
+            if (offset < 0) {
+              if (fold) {
+                offset = next_value++;
+                tbuf_append(out, &len, tbuf_make_const(offset, scaled), in->debug);
+              } else {
+                int amount = next_value++;
+                offset = next_value++;
+                tbuf_append(out, &len,
+                            tbuf_make_const(amount, (int64_t)shift), in->debug);
+                tbuf_append(out, &len,
+                            tbuf_make(NYIR_SHL_I64, offset, in->b, amount, -1),
+                            in->debug);
+              }
+              if (cse)
+                tbuf_cache_put(cache, cache_mask, scope, defs, -1, in->b, elem,
+                               offset);
+            }
+          }
+        }
+        if (address < 0) {
+          address = next_value++;
+          tbuf_append(out, &len,
+                      tbuf_make(NYIR_ADD_I64, address, in->a, offset, -1),
+                      in->debug);
+        }
+        if (cse)
+          tbuf_cache_put(cache, cache_mask, scope, defs, in->a, in->b, elem,
+                         address);
+      }
+      unsigned flags = kind == TBUF_FN_U8   ? NYIR_INST_F_MEM_BYTE
+                       : kind == TBUF_FN_I32 ? NYIR_INST_F_MEM_I32
+                                              : 0;
+      nyr_inst_t repl = tbuf_make(store ? NYIR_STORE_I64 : NYIR_LOAD_I64,
+                                  store ? -1 : in->dst, address, -1,
+                                  store ? in->c : -1);
+      repl.flags = flags;
+      repl.scalar_class = kind == TBUF_FN_F32   ? NYIR_SCALAR_F32
+                          : kind == TBUF_FN_F64 ? NYIR_SCALAR_F64
+                                                : NYIR_SCALAR_I64_RAW;
+      repl.effects = nyr_inst_effects(&repl);
+      tbuf_append(out, &len, repl, in->debug);
+      if (store && in->dst >= 0) {
+        nyr_inst_t copy = tbuf_make(NYIR_COPY, in->dst, in->a, -1, -1);
+        copy.scalar_class = in->scalar_class;
+        copy.semantic_ownership = in->semantic_ownership;
+        copy.semantic_mutable = in->semantic_mutable;
+        tbuf_append(out, &len, copy, in->debug);
+      }
+    }
+    if (cse && in->dst >= 0 && in->dst < f->next_value) {
+      int dst = in->dst;
+      bool copied = in->op == NYIR_COPY && in->a >= 0 &&
+                    in->a < f->next_value && known[in->a];
+      int64_t copied_value = copied ? constants[in->a] : 0;
+      defs[dst] = i + 1;
+      known[dst] = in->op == NYIR_CONST_I64 || copied;
+      if (known[dst])
+        constants[dst] = in->op == NYIR_CONST_I64 ? in->imm : copied_value;
+    }
+    if (in->op == NYIR_BR || in->op == NYIR_BR_IF || in->op == NYIR_RET ||
+        in->op == NYIR_BR_INDIRECT)
+      ++scope;
+  }
+
+  /*
+   * Commit in one move. Unchanged instructions retain their owned payloads;
+   * rewritten calls were screened to have none.
+   */
+  free(f->data);
+  f->data = out;
+  f->len = len;
+  f->cap = capacity;
+  f->next_value = next_value;
+  free(defs);
+  free(constants);
+  free(known);
+  free(cache);
   return true;
 }

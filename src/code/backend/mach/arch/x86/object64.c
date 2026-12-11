@@ -102,9 +102,11 @@ typedef struct {
   unsigned pending_disp_base;
   int32_t pending_disp;
   bool pending_disp_valid;
-  /* A skipped YMM load owns a resolved memory operand at its actual use
+  /*
+   * A skipped YMM load owns a resolved memory operand at its actual use
    * position. The next vector consumer must consume exactly that operand,
-   * even when the address vreg dies at the original load. */
+   * even when the address vreg dies at the original load.
+   */
   bool pending_ymm_rhs_valid;
   size_t pending_ymm_rhs_consumer;
   unsigned pending_ymm_rhs_base;
@@ -4203,8 +4205,10 @@ static bool mach_mov_preg_imm(nyr_x64_mach_enc_t *e, unsigned preg,
                               int64_t value) {
   if (preg >= 16)
     return false;
-  /* COPY and segment rematerialization are flag-transparent while a
-   * comparison is fused into its later branch. Zero must use MOV here. */
+  /*
+   * COPY and segment rematerialization are flag-transparent while a
+   * comparison is fused into its later branch. Zero must use MOV here.
+   */
   if (value == 0 && !e->fused_jcc) {
     if (!mach_rex(e, false, preg >= 8, false, preg >= 8) || !mach_u8(e, 0x31) ||
         !mach_u8(e, (unsigned char)(0xc0 | ((preg & 7) << 3) | (preg & 7))))
@@ -4958,8 +4962,10 @@ static bool mach_alu_preg_imm(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
     return true;
   if ((op == NYR_MACH_ADD || op == NYR_MACH_SUB) &&
       (imm == 1 || imm == -1)) {
-    /* INC/DEC save one byte over ALU imm8 and update the arithmetic result's
-     * sign/zero/overflow flags. No machine operand consumes ADD/SUB's carry. */
+    /*
+     * INC/DEC save one byte over ALU imm8 and update the arithmetic result's
+     * sign/zero/overflow flags. No machine operand consumes ADD/SUB's carry.
+     */
     bool increment = (op == NYR_MACH_ADD) == (imm == 1);
     if (dst == 10)
       mach_r10_index_invalidate(e);
@@ -5162,8 +5168,10 @@ static bool mach_mov_rax_imm(nyr_x64_mach_enc_t *e, int64_t v) {
     if (!(mach_u8(e, 0x31) && mach_u8(e, 0xc0)))
       return false;
   } else if (v > 0 && v <= UINT8_MAX && !e->fused_jcc) {
-    /* Zero-extend an 8-bit return or rematerialized literal in four bytes:
-     * xor eax,eax; mov al,imm8. Keep MOV-only encoding when flags are live. */
+    /*
+     * Zero-extend an 8-bit return or rematerialized literal in four bytes:
+     * xor eax,eax; mov al,imm8. Keep MOV-only encoding when flags are live.
+     */
     if (!mach_u8(e, 0x31) || !mach_u8(e, 0xc0) || !mach_u8(e, 0xb0) ||
         !mach_u8(e, (unsigned char)v))
       return false;
@@ -8337,9 +8345,11 @@ static bool mach_prepare_and_mask_test(nyr_x64_mach_enc_t *e,
   return ok;
 }
 
-/* Both compared values are genuine SELECT inputs, so they remain live
+/*
+ * Both compared values are genuine SELECT inputs, so they remain live
  * across intervening integer ALU instructions. Refuse redefinitions or a
- * physical-register overwrite; do not move a compare across a call. */
+ * physical-register overwrite; do not move a compare across a call.
+ */
 static bool mach_minmax_gap_ok(const nyr_x64_mach_enc_t *e, size_t ci,
                                size_t si, uint32_t a, uint32_t b) {
   if (si - ci > 8)
@@ -8613,9 +8623,11 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       SELECT_FUSE_TRACE("cmp-accepted");
       continue;
     }
-    /* A min/max select already keeps BOTH comparison inputs alive. Unlike
+    /*
+     * A min/max select already keeps BOTH comparison inputs alive. Unlike
      * general compare/select fusion, no liveness extension is needed to
-     * recover a spilled input here. Only delay across safe integer ALU work. */
+     * recover a spilled input here. Only delay across safe integer ALU work.
+     */
     if (e->select_cmp_inst && !getenv("NYTRIX_NO_SELECT_CMP_FUSE") &&
         !getenv("NYTRIX_NO_SPILLED_MINMAX") &&
         cmp->opcode == NYR_MACH_CMP && !cmp->narrow32 && !select->narrow32 &&
@@ -12063,8 +12075,10 @@ static bool mach_vector_ymm_binop(nyr_x64_mach_enc_t *e,
   } else {
     return mach_err(e, "x64: unsupported ymm binop src0");
   }
-  /* Only the load site may authorize an elision. The address register's
-   * last IR use can be the load, so re-querying it here is unsound. */
+  /*
+   * Only the load site may authorize an elision. The address register's
+   * last IR use can be the load, so re-querying it here is unsound.
+   */
   if (e->pending_ymm_rhs_valid && e->pending_ymm_rhs_consumer == e->cur_inst) {
     ny_x64_mem_addr_t mem = {e->pending_ymm_rhs_base, e->pending_ymm_rhs_index,
                            e->pending_ymm_rhs_scale, e->pending_ymm_rhs_disp};
@@ -13290,10 +13304,12 @@ static bool mach_vector_ymm_rhs_load_ex(nyr_x64_mach_enc_t *e,
          e->mach->vreg_types[av] == NYR_MACH_TYPE_I64;
 }
 
-/* Resolve at the load, while its address registers are still live. The
+/*
+ * Resolve at the load, while its address registers are still live. The
  * consumer has no GPR operands; segment transitions only publish homes.
  * Do not defer scratch addresses: seeding the consumer's first vector
- * operand can rematerialize a splat through RAX. */
+ * operand can rematerialize a splat through RAX.
+ */
 static bool mach_vector_ymm_prepare_rhs(nyr_x64_mach_enc_t *e,
                                         const nyr_mach_inst_t *in,
                                         int dst_off, bool *handled) {
@@ -13324,8 +13340,10 @@ static bool mach_vector_ymm_prepare_rhs(nyr_x64_mach_enc_t *e,
   }
   *handled = true;
   if (mem.base == 0 || mem.base == 10 || mem.index == 0 || mem.index == 10) {
-    /* The resolved address uses an encoder scratch. Materialize the load
-     * now instead of risking a clobber between it and the consumer. */
+    /*
+     * The resolved address uses an encoder scratch. Materialize the load
+     * now instead of risking a clobber between it and the consumer.
+     */
     int assigned = mach_vreg_vpreg(e, in->dst.as.reg);
     unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
     if (!mach_ymm_v256_mem_op(e, d, &mem, 0x6f))
@@ -18225,9 +18243,11 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
        */
       switch (in->opcode) {
       case NYR_MACH_COPY:
-        /* A sole literal definition consumed immediately by RET can be
+        /*
+         * A sole literal definition consumed immediately by RET can be
          * rematerialized by RET. Publishing it here duplicates the return
-         * move, even in a frameless constant-return leaf. */
+         * move, even in a frameless constant-return leaf.
+         */
         if (!nyr_debug_locals_enabled() &&
             in->src0.kind == NYR_MACH_OPERAND_IMM &&
             in->dst.kind == NYR_MACH_OPERAND_VREG && !in->narrow32 &&
@@ -21280,7 +21300,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         }
         if (!mach_load_op_rax(e, &in->src0))
           return false;
-        /* A wide folded RHS can be rematerialized safely after the LHS is
+        /*
+         * A wide folded RHS can be rematerialized safely after the LHS is
          * loaded.  That load may re-seed a physical register formerly holding
          * the constant; trusting its old residency would multiply by a
          * stale value. R10 is reserved for encoder scratch.
@@ -22011,12 +22032,23 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                            mach_u8(e, (unsigned char)(64 - pow2_shift)))))
                 return false;
               /*
-               * lea rax, [direct_dividend_preg + r11]. In SIB addressing,
-               * base encodings 5 (RBP/R13) with mod=00 mean no base and
-               * require a disp32. Use mod=01 plus disp8=0 for those bases.
+               * LEA reads both inputs before overwriting its destination,
+               * so an allocated quotient register may also hold the dividend.
+               * RSP is never colored, and R11 contains the sign bias.
+               * RBP/R13 as SIB base require mod=01 with disp8=0.
+               * The opt-out restores the RAX staging path for comparison.
                */
-              unsigned result_reg = quotient_preg > 0 && quotient_preg != 11
-                                        ? (unsigned)quotient_preg : 0;
+              static _Atomic int no_direct_pow2_div_dst = -1;
+              if (no_direct_pow2_div_dst < 0) {
+                const char *env = getenv("NYTRIX_NO_DIRECT_POW2_DIV_DST");
+                no_direct_pow2_div_dst =
+                    env && *env && strcmp(env, "0") != 0;
+              }
+              unsigned result_reg =
+                  !no_direct_pow2_div_dst && quotient_preg > 0 &&
+                          quotient_preg != 11
+                      ? (unsigned)quotient_preg
+                      : 0u;
               bool needs_zero_disp8 = (direct_dividend_preg & 7) == 5;
               if (!mach_rex(e, true, result_reg >= 8, true,
                             direct_dividend_preg >= 8) ||
@@ -22025,15 +22057,25 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                                                ((result_reg & 7u) << 3))) ||
                   !mach_u8(e, (unsigned char)((3 << 3) |
                                                (direct_dividend_preg & 7))) ||
-                  (needs_zero_disp8 && !mach_u8(e, 0)) ||
-                  !mach_shift_preg_imm(e, NYR_MACH_SAR, (int)result_reg,
-                                       pow2_shift))
+                  (needs_zero_disp8 && !mach_u8(e, 0)))
                 return false;
               if (result_reg) {
-                if (!mach_commit_preg(e, &in->dst, dst, result_reg, false))
+                if (!mach_shift_preg_imm(e, NYR_MACH_SAR, (int)result_reg,
+                                         pow2_shift) ||
+                    !mach_commit_preg(e, &in->dst, dst, result_reg, false))
                   return false;
-              } else if (!mach_commit_vreg(e, &in->dst, dst))
+              } else if (!mach_rex(e, true, false, false, false) ||
+                         !mach_u8(e, 0xc1) || !mach_u8(e, 0xf8) ||
+                         !mach_u8(e, pow2_shift)) {
                 return false;
+              } else {
+                /*
+                 * LEA and SAR replaced RAX: its old sticky home is stale.
+                 */
+                mach_rax_invalidate(e);
+                if (!mach_commit_vreg(e, &in->dst, dst))
+                  return false;
+              }
               break;
             }
             if (!mach_mov_preg_preg(e, 11, 0))
@@ -22547,8 +22589,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           int lhs = mach_vreg_preg(e, cmp->src0.as.reg);
           int rhs = mach_vreg_preg(e, cmp->src1.as.reg);
           int result = mach_vreg_def_preg(e, in->dst.as.reg);
-          /* Use the trusted operand loader, including sticky RAX forwarding.
-           * The other input is resident, so one reserved scratch suffices. */
+          /*
+           * Use the trusted operand loader, including sticky RAX forwarding.
+           * The other input is resident, so one reserved scratch suffices.
+           */
           if (lhs < 0 && rhs < 0)
             return mach_err(e, "x64 machine form encode: minmax residency");
           if (lhs < 0) {
