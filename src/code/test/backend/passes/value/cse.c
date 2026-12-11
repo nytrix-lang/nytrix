@@ -239,8 +239,10 @@ static bool cse_preserves_runtime_memory_calls(void) {
   return true;
 }
 
-/* Mixed frontend representations: equal raw literals can be shared,
- * but equal bits with a different scalar class or semantic flag cannot. */
+/*
+ * Mixed frontend representations: equal raw literals can be shared,
+ * but equal bits with a different scalar class or semantic flag cannot.
+ */
 static bool cse_mixed_literal_identity(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);

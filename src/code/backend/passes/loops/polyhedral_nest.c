@@ -592,12 +592,203 @@ static int affine_address_root_copy(const nyr_func_t *f, const int *defs,
   return value;
 }
 
+/* A value used to form a hoistable row base must be available on every entry
+ * to the loop, including after an early conditional exit on another path. */
+static bool affine_address_dominates_header(const nyr_func_t *f,
+                                            const nyr_cfg_t *cfg,
+                                            const int *defs,
+                                            const bool *members, int value,
+                                            size_t header) {
+  value = affine_address_root_copy(f, defs, value);
+  if (value < 0 || value >= f->next_value || defs[value] < 0 ||
+      (size_t)defs[value] >= f->len)
+    return false;
+  size_t block = cfg->inst_block[(size_t)defs[value]];
+  return block < cfg->block_count && !members[block] &&
+         nyr_cfg_dominates(cfg, block, header);
+}
+
+/* A literal synthesized in the loop body is just as safe to hoist as an
+ * entry constant: it has no observable effects and retains the same value on
+ * every iteration. Its definition must still dominate the rewritten use. */
+static bool affine_address_hoistable_invariant(
+    const nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
+    const bool *members, int value, size_t header, size_t use_pc) {
+  if (affine_address_dominates_header(f, cfg, defs, members, value, header))
+    return true;
+  value = affine_address_root_copy(f, defs, value);
+  if (value < 0 || value >= f->next_value || defs[value] < 0 ||
+      (size_t)defs[value] >= use_pc)
+    return false;
+  size_t def_block = cfg->inst_block[(size_t)defs[value]];
+  size_t use_block = cfg->inst_block[use_pc];
+  return def_block < cfg->block_count && use_block < cfg->block_count &&
+         members[def_block] && f->data[(size_t)defs[value]].op == NYIR_CONST_I64 &&
+         nyr_cfg_dominates(cfg, def_block, use_block);
+}
+
+static bool affine_address_const(const nyr_func_t *f, const int *defs,
+                                 int value, int64_t *out) {
+  value = affine_address_root_copy(f, defs, value);
+  if (value < 0 || value >= f->next_value || defs[value] < 0 ||
+      (size_t)defs[value] >= f->len ||
+      f->data[(size_t)defs[value]].op != NYIR_CONST_I64)
+    return false;
+  *out = f->data[(size_t)defs[value]].imm;
+  return true;
+}
+
+/* SCEV deliberately rejects loops whose control does not have the canonical
+ * single-exit header test. For a count-zero fallback, prove a narrower shape:
+ * one loop-carried unit-step PHI, at least two exiting edges, and a guard that
+ * dominates the latch and bounds the IV before it can wrap. The split is
+ * control-flow neutral, so early returns on an exit path remain untouched. */
+static bool affine_address_multi_exit_iv(const nyr_func_t *f,
+                                         const nyr_cfg_t *cfg,
+                                         const int *defs,
+                                         const bool *members, size_t header,
+                                         size_t latch, int iv) {
+  if (header >= cfg->block_count || latch >= cfg->block_count ||
+      !cfg->reachable[header] || !members[header] || !members[latch] ||
+      !nyr_cfg_dominates(cfg, header, latch))
+    return false;
+  size_t latch_end = nyr_block_last_non_nop(f, cfg, latch);
+  if (latch_end <= cfg->block_start[latch] ||
+      f->data[latch_end - 1].op != NYIR_BR ||
+      f->data[latch_end - 1].imm != cfg->block_label[header])
+    return false;
+
+  size_t preheader = SIZE_MAX;
+  for (size_t e = cfg->pred_offsets[header];
+       e < cfg->pred_offsets[header + 1]; ++e) {
+    size_t pred = cfg->pred_blocks[e];
+    if (members[pred]) {
+      if (pred != latch)
+        return false;
+    } else if (preheader == SIZE_MAX) {
+      preheader = pred;
+    } else {
+      return false;
+    }
+  }
+  if (preheader == SIZE_MAX || cfg->block_label[preheader] < 0 ||
+      cfg->block_label[latch] < 0)
+    return false;
+
+  const nyr_inst_t *phi = NULL;
+  for (size_t pc = cfg->block_start[header]; pc < cfg->block_end[header];
+       ++pc)
+    if (f->data[pc].op == NYIR_PHI && f->data[pc].dst == iv) {
+      phi = &f->data[pc];
+      break;
+    }
+  if (!phi || phi->phi_incoming_len != 2)
+    return false;
+  int init = -1, next = -1;
+  for (size_t i = 0; i < phi->phi_incoming_len; ++i) {
+    const nyr_phi_incoming_t *edge = &phi->phi_incoming[i];
+    if (edge->predecessor_label == cfg->block_label[preheader])
+      init = edge->value;
+    else if (edge->predecessor_label == cfg->block_label[latch])
+      next = edge->value;
+    else
+      return false;
+  }
+  if (init < 0 || next < 0 ||
+      !affine_address_dominates_header(f, cfg, defs, members, init, header))
+    return false;
+  next = affine_address_root_copy(f, defs, next);
+  if (next < 0 || next >= f->next_value || defs[next] < 0 ||
+      (size_t)defs[next] >= f->len)
+    return false;
+  size_t next_pc = (size_t)defs[next];
+  size_t next_block = cfg->inst_block[next_pc];
+  if (next_block >= cfg->block_count || !members[next_block] ||
+      !nyr_cfg_dominates(cfg, next_block, latch))
+    return false;
+  const nyr_inst_t *inc = &f->data[next_pc];
+  if (!affine_address_wrapping(inc) ||
+      (inc->op != NYIR_ADD_I64 && inc->op != NYIR_SUB_I64))
+    return false;
+  int step_value = -1;
+  int64_t sign = 1;
+  if (affine_address_root_copy(f, defs, inc->a) == iv)
+    step_value = inc->b, sign = inc->op == NYIR_ADD_I64 ? 1 : -1;
+  else if (inc->op == NYIR_ADD_I64 &&
+           affine_address_root_copy(f, defs, inc->b) == iv)
+    step_value = inc->a;
+  int64_t step = 0;
+  if (step_value < 0 || !affine_address_const(f, defs, step_value, &step) ||
+      !affine_address_dominates_header(f, cfg, defs, members, step_value,
+                                       header) ||
+      (step != 1 && step != -1))
+    return false;
+  step *= sign;
+
+  size_t exits = 0;
+  bool bounded = false;
+  for (size_t block = 0; block < cfg->block_count; ++block) {
+    if (!members[block])
+      continue;
+    if (!nyr_cfg_dominates(cfg, header, block))
+      return false;
+    size_t end = nyr_block_last_non_nop(f, cfg, block);
+    for (size_t pc = cfg->block_start[block]; pc < end; ++pc)
+      if (f->data[pc].op == NYIR_BR_INDIRECT)
+        return false;
+    for (size_t e = cfg->succ_offsets[block];
+         e < cfg->succ_offsets[block + 1]; ++e) {
+      size_t exit_block = cfg->succ_blocks[e];
+      if (members[exit_block])
+        continue;
+      ++exits;
+    }
+    if (end <= cfg->block_start[block] ||
+        f->data[end - 1].op != NYIR_BR_IF ||
+        !nyr_cfg_dominates(cfg, block, latch))
+      continue;
+    const nyr_inst_t *branch = &f->data[end - 1];
+    size_t inside = block_for_label(cfg, branch->imm);
+    if (inside == SIZE_MAX || !members[inside])
+      continue;
+    bool has_exit = false;
+    for (size_t e = cfg->succ_offsets[block];
+         e < cfg->succ_offsets[block + 1]; ++e)
+      has_exit |= !members[cfg->succ_blocks[e]];
+    if (!has_exit || block == next_block ||
+        !nyr_cfg_dominates(cfg, block, next_block))
+      continue;
+    int cmp_value = affine_address_root_copy(f, defs, branch->a);
+    if (cmp_value < 0 || cmp_value >= f->next_value ||
+        defs[cmp_value] < 0 || (size_t)defs[cmp_value] >= end)
+      continue;
+    const nyr_inst_t *cmp = &f->data[(size_t)defs[cmp_value]];
+    int64_t limit = 0;
+    if (cmp->op != NYIR_CMP_I64 ||
+        affine_address_root_copy(f, defs, cmp->a) != iv ||
+        !affine_address_dominates_header(f, cfg, defs, members, cmp->b,
+                                         header) ||
+        !affine_address_const(f, defs, cmp->b, &limit))
+      continue;
+    /* A true in-loop edge makes every backedge satisfy a strict bound.
+     * The recurrence cannot wrap before the false edge leaves the loop. */
+    if ((step == 1 && (cmp->cmp == NYIR_CMP_LT ||
+                       (cmp->cmp == NYIR_CMP_LE && limit < INT64_MAX))) ||
+        (step == -1 && (cmp->cmp == NYIR_CMP_GT ||
+                        (cmp->cmp == NYIR_CMP_GE && limit > INT64_MIN))))
+      bounded = true;
+  }
+  return exits >= 2 && bounded;
+}
+
 static bool affine_address_collect_terms(const nyr_func_t *f, const int *defs,
                                          const nyr_cfg_t *cfg,
                                          const bool *in_loop, int value, int iv,
                                          int sign, affine_address_term_t *terms,
                                          size_t *term_count,
-                                         int *iv_coefficient, unsigned depth) {
+                                         int *iv_coefficient,
+                                         bool allow_loop_constants,
+                                         unsigned depth) {
   if (!f || !defs || !cfg || !in_loop || !terms || !term_count ||
       !iv_coefficient || depth > 24)
     return false;
@@ -610,7 +801,8 @@ static bool affine_address_collect_terms(const nyr_func_t *f, const int *defs,
   }
   size_t def = (size_t)defs[value];
   size_t block = cfg->inst_block[def];
-  if (block >= cfg->block_count || !in_loop[block]) {
+  if (block >= cfg->block_count || !in_loop[block] ||
+      (allow_loop_constants && f->data[def].op == NYIR_CONST_I64)) {
     if (*term_count >= 32)
       return false;
     terms[(*term_count)++] =
@@ -623,11 +815,11 @@ static bool affine_address_collect_terms(const nyr_func_t *f, const int *defs,
     return false;
   return affine_address_collect_terms(f, defs, cfg, in_loop, in->a, iv, sign,
                                       terms, term_count, iv_coefficient,
-                                      depth + 1) &&
+                                      allow_loop_constants, depth + 1) &&
          affine_address_collect_terms(f, defs, cfg, in_loop, in->b, iv,
                                       in->op == NYIR_ADD_I64 ? sign : -sign,
                                       terms, term_count, iv_coefficient,
-                                      depth + 1);
+                                      allow_loop_constants, depth + 1);
 }
 
 static nyr_inst_t affine_address_inst(nyr_op_t op, int dst, int a, int b) {
@@ -644,7 +836,7 @@ static nyr_inst_t affine_address_inst(nyr_op_t op, int dst, int a, int b) {
 static bool affine_address_try_split_for_iv(
     nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs, const bool *members,
     size_t pc, int addr_a, int addr_b, int iv, bool allow_prescaled,
-    bool *out_rewritten) {
+    size_t strict_header, bool *out_rewritten) {
   *out_rewritten = false;
   for (size_t base_side = 0; base_side < 2 && !*out_rewritten; ++base_side) {
     int base = base_side == 0 ? addr_a : addr_b;
@@ -657,7 +849,10 @@ static bool affine_address_try_split_for_iv(
         (size_t)defs[byte_offset] >= pc)
       continue;
     size_t base_block = cfg->inst_block[(size_t)defs[base]];
-    if (base_block >= cfg->block_count || members[base_block])
+    if (base_block >= cfg->block_count || members[base_block] ||
+        (strict_header != SIZE_MAX &&
+         !affine_address_dominates_header(f, cfg, defs, members, base,
+                                          strict_header)))
       continue;
     const nyr_inst_t *scale = &f->data[(size_t)defs[byte_offset]];
     if (!affine_address_wrapping(scale))
@@ -680,6 +875,10 @@ static bool affine_address_try_split_for_iv(
         if (disp_block >= cfg->block_count || members[disp_block] ||
             scaled_block >= cfg->block_count || !members[scaled_block])
           continue;
+        if (strict_header != SIZE_MAX &&
+            !affine_address_dominates_header(f, cfg, defs, members, disp,
+                                             strict_header))
+          continue;
         const nyr_inst_t *sh = &f->data[(size_t)defs[scaled]];
         if (sh->op != NYIR_SHL_I64 || !affine_address_wrapping(sh))
           continue;
@@ -692,6 +891,10 @@ static bool affine_address_try_split_for_iv(
         if (sh_imm < 1 || sh_imm > 3 ||
             (size_t)f->next_value > (size_t)INT_MAX - 2)
           continue;
+        if (f->len > SIZE_MAX / sizeof(*f->data) - 2)
+          return false;
+        if (!nir_ensure_inst_space(f, 2))
+          return false;
         int row_base = f->next_value++;
         nyr_inst_t make_row_base =
             affine_address_inst(subtract ? NYIR_SUB_I64 : NYIR_ADD_I64,
@@ -719,17 +922,31 @@ static bool affine_address_try_split_for_iv(
         f->data[(size_t)defs[shift_value]].op != NYIR_CONST_I64)
       continue;
     shift = f->data[(size_t)defs[shift_value]].imm;
-    if (shift < 1 || shift > 3)
+    if (shift < 1 || shift > 3 ||
+        (strict_header != SIZE_MAX &&
+         !affine_address_hoistable_invariant(
+             f, cfg, defs, members, shift_value, strict_header, pc)))
       continue;
     affine_address_term_t terms[32];
     size_t term_count = 0;
     int iv_coefficient = 0;
     if (!affine_address_collect_terms(f, defs, cfg, members, scale->a, iv, 1,
-                                      terms, &term_count, &iv_coefficient, 0) ||
+                                      terms, &term_count, &iv_coefficient,
+                                      strict_header != SIZE_MAX, 0) ||
         iv_coefficient != 1 || term_count == 0)
       continue;
-    /* Start the invariant sum at a positive term, or subtract the entire
-     * sum of negative terms from the base. All arithmetic wraps at 64 bits. */
+    if (strict_header != SIZE_MAX) {
+      bool invariant = true;
+      for (size_t t = 0; t < term_count; ++t)
+        invariant &= affine_address_hoistable_invariant(
+            f, cfg, defs, members, terms[t].value, strict_header, pc);
+      if (!invariant)
+        continue;
+    }
+    /*
+     * Start the invariant sum at a positive term, or subtract the entire
+     * sum of negative terms from the base. All arithmetic wraps at 64 bits.
+     */
     bool subtract_row = false;
     if (terms[0].sign < 0) {
       size_t positive = 1;
@@ -748,6 +965,10 @@ static bool affine_address_try_split_for_iv(
     size_t required = term_count + 3;
     if ((size_t)f->next_value > (size_t)INT_MAX - required)
       continue;
+    if (f->len > SIZE_MAX / sizeof(*f->data) - required)
+      return false;
+    if (!nir_ensure_inst_space(f, required))
+      return false;
     int invariant = -1;
     size_t insert_count = 0;
     for (size_t t = 0; t < term_count; ++t) {
@@ -812,14 +1033,27 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
                                          const int *defs) {
   if (!f || !cfg || !info || !defs)
     return false;
-  if (info->count == 0 || cfg->block_count == 0)
+  if (cfg->block_count == 0)
+    return true;
+  /* Do not cache these controls: a backend regression may run both routes in
+   * the same process, and the fallback is optional on every invocation. */
+  const char *disable_split = getenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
+  bool no_multi_exit_split = disable_split && *disable_split &&
+                             strcmp(disable_split, "0") != 0;
+  const char *disable_only = getenv("NYTRIX_NO_AFFINE_MULTI_EXIT_ONLY");
+  bool no_multi_exit_only = disable_only && *disable_only &&
+                            strcmp(disable_only, "0") != 0;
+  if (!info->count && (no_multi_exit_split || no_multi_exit_only))
     return true;
   if (info->count > SIZE_MAX / cfg->block_count)
     return false;
-  bool *loop_members =
-      calloc(info->count * cfg->block_count, sizeof(*loop_members));
-  bool *loop_valid = calloc(info->count, sizeof(*loop_valid));
-  if (!loop_members || !loop_valid) {
+  bool *loop_members = info->count
+                           ? calloc(info->count * cfg->block_count,
+                                    sizeof(*loop_members))
+                           : NULL;
+  bool *loop_valid =
+      info->count ? calloc(info->count, sizeof(*loop_valid)) : NULL;
+  if (info->count && (!loop_members || !loop_valid)) {
     free(loop_members);
     free(loop_valid);
     return false;
@@ -837,16 +1071,38 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
    * are omitted by single-exit SCEV, leaving `a + ((j + 1) << 3)` unsplit.
    * NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT=1 restricts splitting to SCEV loops.
    */
-  static int no_multi_exit_split = -1;
-  if (no_multi_exit_split < 0) {
-    const char *env = getenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
-    no_multi_exit_split = env && *env && strcmp(env, "0") != 0;
-  }
   bool *members = calloc(cfg->block_count, sizeof(*members));
   if (!members) {
     free(loop_members);
     free(loop_valid);
     return false;
+  }
+  if (!info->count) {
+    /* Most count-zero functions have no suitable backedge. Reject them once
+     * instead of rescanning every CFG edge for each memory instruction. */
+    bool candidate_found = false;
+    for (size_t latch = 0;
+         latch < cfg->block_count && !candidate_found; ++latch) {
+      for (size_t e = cfg->succ_offsets[latch];
+           e < cfg->succ_offsets[latch + 1] && !candidate_found; ++e) {
+        size_t header = cfg->succ_blocks[e];
+        if (!nyr_cfg_is_backedge(cfg, latch, header) ||
+            !nyr_cfg_natural_loop_blocks(cfg, latch, header, members,
+                                         cfg->block_count))
+          continue;
+        for (size_t hi = cfg->block_start[header];
+             hi < cfg->block_end[header] && !candidate_found; ++hi) {
+          const nyr_inst_t *phi = &f->data[hi];
+          candidate_found = phi->op == NYIR_PHI && phi->dst >= 0 &&
+                            affine_address_multi_exit_iv(
+                                f, cfg, defs, members, header, latch, phi->dst);
+        }
+      }
+    }
+    if (!candidate_found) {
+      free(members);
+      return true;
+    }
   }
   size_t original_len = f->len;
   for (size_t pc = original_len; pc-- > 0;) {
@@ -876,7 +1132,8 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (!affine_address_try_split_for_iv(f, cfg, defs,
                                            &loop_members[li * cfg->block_count],
                                            pc, addr_a, addr_b, loop->iv,
-                                           !no_multi_exit_split, &rewritten)) {
+                                           !no_multi_exit_split, SIZE_MAX,
+                                           &rewritten)) {
         free(members);
         free(loop_members);
         free(loop_valid);
@@ -898,9 +1155,18 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
                hi < cfg->block_end[header] && hi < pc && !rewritten; ++hi) {
             if (f->data[hi].op != NYIR_PHI || f->data[hi].dst < 0)
               continue;
+            /* With no SCEV loops, only the proven multi-exit recurrence is
+             * eligible. It must terminate via a dominating guard before the
+             * IV can wrap, and every hoistable operand must dominate header. */
+            if (!info->count &&
+                !affine_address_multi_exit_iv(f, cfg, defs, members, header,
+                                              latch, f->data[hi].dst))
+              continue;
             if (!affine_address_try_split_for_iv(f, cfg, defs, members, pc,
                                                  addr_a, addr_b,
-                                                 f->data[hi].dst, true,
+                                                 f->data[hi].dst,
+                                                 info->count != 0,
+                                                 info->count ? SIZE_MAX : header,
                                                  &rewritten)) {
               free(members);
               free(loop_members);
@@ -935,7 +1201,9 @@ bool nyr_affine_nest(nyr_func_t *f) {
   free(defs);
   nyr_cfg_free(&cfg);
   nyr_scev_free(&address_info);
-  /* Address splitting does not change control flow or trip counts. */
+  /*
+   * Address splitting does not change control flow or trip counts.
+   */
   if (!ok || loop_count < 2)
     return ok;
   for (int round = 0; round < 8; ++round) {

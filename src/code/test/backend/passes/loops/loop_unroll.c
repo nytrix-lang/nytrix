@@ -482,8 +482,10 @@ static bool check_ssa_unroll_budget(int64_t trip, bool expect_expanded) {
   return true;
 }
 
-/* Small vectorized loops and their rotated scalar tails are handled by
- * the late tiny-loop pass without changing the general unroll budget. */
+/*
+ * Small vectorized loops and their rotated scalar tails are handled by
+ * the late tiny-loop pass without changing the general unroll budget.
+ */
 static bool check_tiny_unroll(int64_t trips, bool inverted) {
   nyr_func_t f;
   build_ssa_counted_sum(&f, trips, NYIR_CMP_LT);
@@ -555,8 +557,10 @@ static bool check_converging_iv(bool liveout) {
     lo_phi |= f.data[j].op == NYIR_PHI && f.data[j].dst == lo;
     hi_phi |= f.data[j].op == NYIR_PHI && f.data[j].dst == hi;
   }
-  /* The other count IV can itself merge with lo. Check the defining
-   * comparison instead: a live-out hi must not become a countdown. */
+  /*
+   * The other count IV can itself merge with lo. Check the defining
+   * comparison instead: a live-out hi must not become a countdown.
+   */
   bool countdown = false;
   for (size_t j = 0; j < f.len; ++j)
     countdown |= f.data[j].op == NYIR_CMP_I64 && f.data[j].cmp == NYIR_CMP_GT &&

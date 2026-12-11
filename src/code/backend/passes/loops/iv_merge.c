@@ -304,12 +304,14 @@ static size_t ivm_collect(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return n;
 }
 
-/* Two private control IVs converging from 0 and H can use one signed
+/*
+ * Two private control IVs converging from 0 and H can use one signed
  * countdown: (lo < hi) iff (distance > 0). For H <= 0 the body is
  * never entered. For H > 0, distance decreases by two until 0 or -1;
  * neither original IV nor the replacement can overflow. Do not apply
  * when either original value (including the backedge value) is observed
- * anywhere else. This is a control-IV rewrite, not a memory transformation. */
+ * anywhere else. This is a control-IV rewrite, not a memory transformation.
+ */
 static bool ivm_control_raw(const nyr_inst_t *in) {
   return (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
           in->scalar_class == NYIR_SCALAR_I64_RAW) &&
@@ -363,7 +365,9 @@ static int ivm_converging_control(nyr_func_t *f, const nyr_cfg_t *cfg,
       !ivm_control_raw(&f->data[up->next_at]) ||
       !ivm_control_raw(&f->data[down->next_at]))
     return 0;
-  /* Require direct full-width step constants, not a narrowed COPY chain. */
+  /*
+   * Require direct full-width step constants, not a narrowed COPY chain.
+   */
   const ivm_iv_t *pair[2] = {up, down};
   for (size_t i = 0; i < 2; ++i) {
     const nyr_inst_t *inc = &f->data[pair[i]->next_at];

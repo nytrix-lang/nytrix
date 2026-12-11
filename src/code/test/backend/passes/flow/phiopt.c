@@ -226,6 +226,83 @@ static bool test_flagged_cmp(void) {
   return ok;
 }
 
+/* A ray-march-style loop uses a diamond PHI to choose its next induction
+ * increment. Replacing that PHI with SELECT hides the loop-carried/early-exit
+ * shape from later loop passes and caused povray to execute >3x as many
+ * instructions. A second, otherwise-identical diamond after the loop must
+ * still become SELECT, proving that the guard is per-block rather than a
+ * blanket ban on functions containing any loop. */
+static bool test_loop_select_guard(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int limit = raw_local(&f, 0);
+  int first = raw_const(&f, 2);
+  int other = raw_const(&f, 1);
+  int zero = raw_const(&f, 0);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 10);
+  size_t iv_phi = f.len;
+  nyr_opt_phi(&f, -1, zero, 40, zero);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int iv = f.next_value - 1;
+  int running = nyr_opt_cmp(&f, iv, limit, NYIR_CMP_LT);
+  nyr_opt_br_if(&f, running, 20);
+
+  /* Loop exit: this diamond is not a member of the loop. */
+  nyr_opt_label(&f, 90);
+  int finish_cond = nyr_opt_cmp(&f, limit, zero, NYIR_CMP_EQ);
+  nyr_opt_br_if(&f, finish_cond, 91);
+  nyr_opt_label(&f, 92);
+  nyr_opt_br(&f, 93);
+  nyr_opt_label(&f, 91);
+  nyr_opt_br(&f, 93);
+  nyr_opt_label(&f, 93);
+  nyr_opt_phi(&f, 91, first, 92, other);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int finish = f.next_value - 1;
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, iv, finish));
+
+  /* Loop body: preserve this PHI for IV/side-exit recognition. */
+  nyr_opt_label(&f, 20);
+  int step_cond = nyr_opt_cmp(&f, iv, zero, NYIR_CMP_EQ);
+  nyr_opt_br_if(&f, step_cond, 31);
+  nyr_opt_label(&f, 32);
+  nyr_opt_br(&f, 40);
+  nyr_opt_label(&f, 31);
+  nyr_opt_br(&f, 40);
+  nyr_opt_label(&f, 40);
+  nyr_opt_phi(&f, 31, first, 32, other);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int chosen_step = f.next_value - 1;
+  int next = nyr_opt_binop(&f, NYIR_ADD_I64, iv, chosen_step);
+  nyr_opt_br(&f, 10);
+  f.data[iv_phi].phi_incoming[1].value = next;
+
+  int64_t inputs[] = {0, 1, 5, 7};
+  int64_t expected[] = {2, 3, 6, 8};
+  bool ok = nyr_opt_verify(&f, "phiopt/loop-guard-before");
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i) {
+    int64_t locals[] = {inputs[i]}, got = 0;
+    ok = nyr_opt_eval_locals(&f, "phiopt/loop-guard-before", locals, 1,
+                             &got) && got == expected[i];
+  }
+  ok = ok && nyr_phiopt(&f) &&
+       phi_count(&f) == 2 && op_count(&f, NYIR_SELECT_I64) == 1 &&
+       nyr_opt_verify(&f, "phiopt/loop-guard-after");
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i) {
+    int64_t locals[] = {inputs[i]}, got = 0;
+    ok = nyr_opt_eval_locals(&f, "phiopt/loop-guard-after", locals, 1,
+                             &got) && got == expected[i];
+  }
+  if (!ok) {
+    fputs("[phiopt] loop SELECT guard broke IV/exit or outside-loop diamond\n",
+          stderr);
+    nyr_dump(stderr, &f, "phiopt/loop-select-guard");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
   nyr_func_t f;
   /*
@@ -266,7 +343,7 @@ int main(void) {
       !test_select(false, false, true, false, false, NULL) ||
       !test_select(false, false, false, true, false, NULL) ||
       !test_select(false, true, false, false, false, NULL) ||
-      !test_flagged_cmp())
+      !test_flagged_cmp() || !test_loop_select_guard())
     return 1;
   return 0;
 }

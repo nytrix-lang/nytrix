@@ -881,8 +881,10 @@ bool nir_operands_same_value_defs(const nyr_func_t *f, int a, int b,
   size_t ib = 0;
   bool have_a = false;
   bool have_b = false;
-  /* The caller can supply a definition map for the unchanged instruction
-   * layout. Only use entries strictly before the querying instruction. */
+  /*
+   * The caller can supply a definition map for the unchanged instruction
+   * layout. Only use entries strictly before the querying instruction.
+   */
   if (defs && (size_t)a < ndefs && (size_t)b < ndefs) {
     int pa = defs[a], pb = defs[b];
     if (pa >= 0 && (size_t)pa < at && f->data[pa].dst == a) {

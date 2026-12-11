@@ -177,8 +177,52 @@ static bool nyr_strength_single_use_copy_path(const nyr_func_t *f,
   return false;
 }
 
+/* A reassociated expression is allowed to lose its intermediate operations
+ * during DCE.  Only unflagged, payload-free wrapping arithmetic/copies can be
+ * dropped in this way (in particular, not an overflow-checked operation). */
+static bool nyr_strength_scaled_pure(const nyr_inst_t *in) {
+  return in && nyr_inst_payload_free(in) && !in->flags &&
+         nyr_inst_effects(in) == NYIR_EFFECT_NONE &&
+         !in->semantic_ownership && !in->semantic_mutable &&
+         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW);
+}
+
+static bool nyr_strength_scaled_copy_path(const nyr_func_t *f,
+                                          const int *defs, int value,
+                                          int root) {
+  for (int depth = 0; f && defs && depth < 32; ++depth) {
+    if (value == root)
+      return true;
+    if (value < 0 || value >= f->next_value || defs[value] < 0 ||
+        (size_t)defs[value] >= f->len)
+      return false;
+    const nyr_inst_t *copy = &f->data[defs[value]];
+    if (copy->op != NYIR_COPY || !nyr_strength_scaled_pure(copy))
+      return false;
+    value = copy->a;
+  }
+  return false;
+}
+
+static bool nyr_strength_scaled_dominates(const nyr_func_t *f,
+                                          const nyr_cfg_t *cfg,
+                                          const int *defs, int value,
+                                          size_t use) {
+  if (!f || !cfg || !defs || value < 0 || value >= f->next_value ||
+      defs[value] < 0 || (size_t)defs[value] >= f->len || use >= f->len)
+    return false;
+  size_t def = (size_t)defs[value];
+  size_t def_block = cfg->inst_block[def];
+  size_t use_block = cfg->inst_block[use];
+  if (!cfg->reachable[use_block])
+    return false;
+  return def_block == use_block ? def < use
+                                : nyr_cfg_dominates(cfg, def_block, use_block);
+}
+
 /*
- * Collapse `(x + c) * 2^k + x` to `x * (2^k + 1) + 2^k*c`, k=1..3,
+ * Collapse `(x +/- c) * 2^k + x` to `x * (2^k + 1) +/- 2^k*c`, k=1..3,
  * and distribute single-use `(x + c) << s`, s=1..3, into
  * `(x << s) + (c << s)`. Both identities hold modulo 2^64.
  */
@@ -190,7 +234,12 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
     const char *env = getenv("NYTRIX_NO_STRENGTH_DIST_SHIFT");
     no_dist_shift = env && *env && strcmp(env, "0") != 0;
   }
-  for (size_t round = 0; round < (no_dist_shift ? 1u : 64u); ++round) {
+  const char *disable_ext = getenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
+  bool scaled_ext = !disable_ext || !*disable_ext ||
+                    strcmp(disable_ext, "0") == 0;
+  /* The opt-out restores the original matcher and its iteration budget. */
+  for (size_t round = 0;
+       round < (scaled_ext ? 8u : (no_dist_shift ? 1u : 64u)); ++round) {
     size_t value_count = (size_t)f->next_value;
     int *defs = nyr_build_defs(f);
     int *uses = calloc(value_count, sizeof(*uses));
@@ -203,13 +252,26 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
       return false;
     }
     nyr_strength_count_uses(f, uses);
+    nyr_cfg_t cfg = {0};
+    bool have_cfg = false;
     bool rewrote = false;
     /*
      * Preserve profitable scaled-add patterns before distributing their
      * producer shift: a distribution can obscure an adjacent x*3/5/9 LEA.
+     * Batch independent shift distributions in the extended mode. The former
+     * one-rewrite-per-round policy spent its eight rounds on the first eight
+     * offsets in records, leaving a ninth `(index + 1) << 3` intact. That
+     * changed address CSE and introduced an extra LEA on the common path.
+     * Walking backwards keeps every earlier definition and its use count at
+     * the original index, even as later SHLs grow by three instructions; it
+     * also bounds value analysis to the original eight rounds. The opt-out
+     * retains the old forward, single-rewrite behavior exactly.
      */
     for (int phase = 0; phase < (no_dist_shift ? 1 : 2) && !rewrote; ++phase) {
-      for (size_t i = 0; i < f->len; ++i) {
+      size_t original_len = f->len;
+      bool batch_shifts = scaled_ext && phase == 1;
+      for (size_t cursor = 0; cursor < original_len; ++cursor) {
+        size_t i = batch_shifts ? original_len - cursor - 1 : cursor;
         nyr_inst_t *sum = &f->data[i];
         /*
          * Raw C frontends express array element addresses as pointer-offset
@@ -256,15 +318,17 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                     nyr_strength_result_metadata(sum);
                 nyr_strength_result_metadata_t plus_meta =
                     nyr_strength_result_metadata(plus);
-                int shift_val = f->next_value++;
-                int shifted_x = f->next_value++;
-                int shifted_c = f->next_value++;
+                int shift_val = f->next_value;
+                int shifted_x = f->next_value + 1;
+                int shifted_c = f->next_value + 2;
                 if (!nir_ensure_inst_space(f, 3)) {
+                  nyr_cfg_free(&cfg);
                   free(defs);
                   free(uses);
                   free(facts);
                   return false;
                 }
+                f->next_value += 3;
                 memmove(&f->data[i + 4], &f->data[i + 1],
                         (f->len - i - 1) * sizeof(*f->data));
                 f->len += 3;
@@ -304,20 +368,23 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
               }
             }
           }
-          if (rewrote)
+          if (rewrote && !batch_shifts)
             break;
           continue;
         }
         if (phase != 0)
           continue;
-        if (sum->op != NYIR_ADD_I64 || sum->dst < 0 || sum->a < 0 || sum->b < 0)
+        if (sum->op != NYIR_ADD_I64 || sum->dst < 0 || sum->a < 0 ||
+            sum->b < 0 ||
+            (scaled_ext && !nyr_strength_scaled_pure(sum)))
           continue;
 
         int final_ops[2] = {sum->a, sum->b};
         bool matched = false;
         int x = -1;
         int64_t scaled_addend = 0, scale = 0;
-        int scaled_def_idx = -1;
+        int scaled_def_idx = -1, plus_def_idx = -1;
+        bool subtract_addend = false;
         for (int side = 0; side < 2 && !matched; ++side) {
           int scaled_value = final_ops[side];
           int other_value = final_ops[1 - side];
@@ -336,21 +403,24 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
           if (scaled->op == NYIR_SHL_I64 &&
               nyr_strength_const_value(f, defs, facts, scaled->b, &factor) &&
               (factor == 1 ||
-               (!no_dist_shift && (factor == 2 || factor == 3)))) {
+               ((scaled_ext || !no_dist_shift) &&
+                (factor == 2 || factor == 3)))) {
             plus_value = scaled->a;
             cand_scale = INT64_C(1) << (unsigned)factor;
           } else if (scaled->op == NYIR_MUL_I64 &&
                      nyr_strength_const_value(f, defs, facts, scaled->b,
                                               &factor) &&
                      (factor == 2 ||
-                      (!no_dist_shift && (factor == 4 || factor == 8)))) {
+                      ((scaled_ext || !no_dist_shift) &&
+                       (factor == 4 || factor == 8)))) {
             plus_value = scaled->a;
             cand_scale = factor;
           } else if (scaled->op == NYIR_MUL_I64 &&
                      nyr_strength_const_value(f, defs, facts, scaled->a,
                                               &factor) &&
                      (factor == 2 ||
-                      (!no_dist_shift && (factor == 4 || factor == 8)))) {
+                      ((scaled_ext || !no_dist_shift) &&
+                       (factor == 4 || factor == 8)))) {
             plus_value = scaled->b;
             cand_scale = factor;
           }
@@ -361,12 +431,25 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
           int plus_di = defs[plus_root];
           if (plus_di < 0 || (size_t)plus_di >= (size_t)scaled_di ||
               (size_t)plus_di >= f->len || (size_t)scaled_di >= f->len ||
-              f->data[plus_di].op != NYIR_ADD_I64)
+              (f->data[plus_di].op != NYIR_ADD_I64 &&
+               (!scaled_ext || f->data[plus_di].op != NYIR_SUB_I64)))
             continue;
           const nyr_inst_t *plus = &f->data[plus_di];
+          if (scaled_ext &&
+              (!nyr_strength_scaled_pure(scaled) ||
+               !nyr_strength_scaled_pure(plus) ||
+               !nyr_strength_scaled_copy_path(f, defs, scaled_value,
+                                              scaled_root) ||
+               !nyr_strength_scaled_copy_path(f, defs, plus_value,
+                                              plus_root) ||
+               !nyr_strength_scaled_copy_path(f, defs, other_value,
+                                              other_root)))
+            continue;
           int plus_ops[2] = {plus->a, plus->b};
           for (int constant_side = 0; constant_side < 2; ++constant_side) {
             int64_t addend = 0;
+            if (plus->op == NYIR_SUB_I64 && constant_side != 1)
+              continue; /* c - x is not x - c. */
             if (!nyr_strength_const_value(f, defs, facts,
                                           plus_ops[constant_side], &addend))
               continue;
@@ -380,16 +463,40 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                                    plus_root) ||
                 uses[scaled_root] != 1 || uses[plus_root] != 1)
               continue;
+            if (scaled_ext) {
+              if (!have_cfg) {
+                if (!nyr_cfg_build(f, &cfg)) {
+                  nyr_cfg_free(&cfg);
+                  free(defs);
+                  free(uses);
+                  free(facts);
+                  return false;
+                }
+                have_cfg = true;
+              }
+              if (!nyr_strength_scaled_dominates(f, &cfg, defs, candidate_x,
+                                                  (size_t)plus_di) ||
+                  !nyr_strength_scaled_dominates(f, &cfg, defs, plus_root,
+                                                  (size_t)scaled_di) ||
+                  !nyr_strength_scaled_dominates(f, &cfg, defs, scaled_root,
+                                                  i) ||
+                  !nyr_strength_scaled_dominates(f, &cfg, defs, candidate_x,
+                                                  i))
+                continue;
+            }
             uint64_t bits = (uint64_t)addend * (uint64_t)cand_scale;
             memcpy(&scaled_addend, &bits, sizeof(scaled_addend));
             x = candidate_x;
             scale = cand_scale;
             scaled_def_idx = scaled_di;
+            plus_def_idx = plus_di;
+            subtract_addend = plus->op == NYIR_SUB_I64;
             matched = true;
             break;
           }
         }
         if (!matched || x < 0 || scale <= 0 || scaled_def_idx < 0 ||
+            plus_def_idx < 0 ||
             f->next_value > INT_MAX - 3)
           continue;
 
@@ -397,15 +504,17 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
         nyr_strength_result_metadata_t metadata =
             nyr_strength_result_metadata(sum);
         int64_t combined_factor = scale + 1;
-        int multiply_by_k = f->next_value++;
-        int k_const = f->next_value++;
-        int scaled_c = f->next_value++;
+        int multiply_by_k = f->next_value;
+        int k_const = f->next_value + 1;
+        int scaled_c = f->next_value + 2;
         if (!nir_ensure_inst_space(f, 3)) {
+          nyr_cfg_free(&cfg);
           free(defs);
           free(uses);
           free(facts);
           return false;
         }
+        f->next_value += 3;
         memmove(&f->data[i + 4], &f->data[i + 1],
                 (f->len - i - 1) * sizeof(*f->data));
         f->len += 3;
@@ -436,7 +545,8 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                                 .has_max = true,
                                                 .min = scaled_addend,
                                                 .max = scaled_addend}};
-        f->data[i + 3] = (nyr_inst_t){.op = NYIR_ADD_I64,
+        f->data[i + 3] = (nyr_inst_t){.op = subtract_addend ? NYIR_SUB_I64
+                                                           : NYIR_ADD_I64,
                                       .dst = old_dst,
                                       .a = multiply_by_k,
                                       .b = scaled_c,
@@ -444,15 +554,17 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
         nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
         if (nyr_strength_trace_enabled())
           ny_dbg_heuristic_event("STRENGTH_REDUCE",
-                                 "accept reassociation @%zu dst=v%d: (v%d + "
-                                 "c)*%lld + v%d -> %lld*v%d + %lld*c",
-                                 i, old_dst, x, (long long)scale, x,
+                                 "accept reassociation @%zu dst=v%d: (v%d %c "
+                                 "c)*%lld + v%d -> %lld*v%d %c %lld*c",
+                                 i, old_dst, x, subtract_addend ? '-' : '+',
+                                 (long long)scale, x,
                                  (long long)combined_factor, x,
-                                 (long long)scale);
+                                 subtract_addend ? '-' : '+', (long long)scale);
         rewrote = true;
         break; /* defs/use counts index the pre-rewrite instruction stream. */
       }
     }
+    nyr_cfg_free(&cfg);
     free(defs);
     free(uses);
     free(facts);
@@ -490,10 +602,12 @@ static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b,
   return out;
 }
 
-/* Replace a nonnegative affine remainder inside a counted loop with a
+/*
+ * Replace a nonnegative affine remainder inside a counted loop with a
  * bounded residue recurrence.  In contrast to carrying the reciprocal
  * product, this needs no multiply or shift in the loop.  Only handle an
- * exact single-IV form and a private dividend expression. */
+ * exact single-IV form and a private dividend expression.
+ */
 static int sr_affine_remainder_once(nyr_func_t *f) {
   bool has_mod = false, has_phi = false;
   for (size_t i = 0; i < f->len; ++i) {
@@ -553,8 +667,10 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       free(members);
       if (!inside)
         continue;
-      /* Signed remainder agrees with a positive residue only when the
-       * dividend is nonnegative.  Check both endpoints without overflow. */
+      /*
+       * Signed remainder agrees with a positive residue only when the
+       * dividend is nonnegative.  Check both endpoints without overflow.
+       */
       ny_i128 start = (ny_i128)a.coefficient[0] * loop->init + a.constant;
       ny_i128 delta = (ny_i128)a.coefficient[0] * loop->step;
       if (start < 0 || start > INT64_MAX || delta < INT64_MIN ||
@@ -588,7 +704,9 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       while (phi_at < cfg.block_end[h] &&
              (f->data[phi_at].op == NYIR_PHI || f->data[phi_at].op == NYIR_NOP))
         ++phi_at;
-      /* Preallocate everything before mutating the function. */
+      /*
+       * Preallocate everything before mutating the function.
+       */
       nyr_phi_incoming_t *inc = malloc(2 * sizeof(*inc));
       if (!inc || !nir_ensure_inst_space(f, 8)) {
         free(inc);
@@ -624,7 +742,9 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       updates[3].scalar_class = phi.scalar_class;
       updates[3].range = phi.range;
       nir_make_copy(&f->data[i], residue);
-      /* Insert from the end so all original CFG indices remain valid. */
+      /*
+       * Insert from the end so all original CFG indices remain valid.
+       */
       struct {
         size_t at, count;
         nyr_inst_t *inst;
@@ -654,11 +774,13 @@ done:
   return result;
 }
 
-/* Backward demanded-low-bits over raw scalar SSA, including PHI cycles.
+/*
+ * Backward demanded-low-bits over raw scalar SSA, including PHI cycles.
  * For positive D divisible by 2^k, (x % D) and x have equal low k bits,
  * regardless of signedness. Only discard high bits if all consumers prove
  * them unobservable. A nonnegative power-of-two remainder is a full-value
- * mask, so it can also serve as a projection boundary. */
+ * mask, so it can also serve as a projection boundary.
+ */
 static bool sr_low_raw(const nyr_inst_t *in) {
   return (in->scalar_class == NYIR_SCALAR_I64_RAW ||
           in->scalar_class == NYIR_SCALAR_UNKNOWN) &&
@@ -702,8 +824,10 @@ static bool sr_project_low_bits(nyr_func_t *f) {
   nyr_value_fact_t *facts = calloc((size_t)nv, sizeof(*facts));
   nyr_use_def_t ud = {0};
   if (!defs || !d || !kind || !mask_bits || !facts) goto done;
-  /* Avoid adding analysis cost when no positive even non-power-of-two
-   * remainder can be projected. */
+  /*
+   * Avoid adding analysis cost when no positive even non-power-of-two
+   * remainder can be projected.
+   */
   candidate = false;
   for (size_t p = 0; p < f->len; ++p) {
     const nyr_inst_t *in = &f->data[p];
@@ -738,8 +862,10 @@ static bool sr_project_low_bits(nyr_func_t *f) {
     default: break;
     }
   }
-  /* Use-def includes extended operand payloads (e.g. inline assembly), not
-   * only the common instruction slots. Unknown users demand every bit. */
+  /*
+   * Use-def includes extended operand payloads (e.g. inline assembly), not
+   * only the common instruction slots. Unknown users demand every bit.
+   */
   if (!nyr_build_use_def(f,&ud)) goto done;
   for (size_t v=0; v<ud.value_count && v<(size_t)nv; ++v)
     for (size_t j=ud.offsets[v]; j<ud.offsets[v+1]; ++j)
@@ -760,8 +886,10 @@ static bool sr_project_low_bits(nyr_func_t *f) {
       }
       if (kind[p] >= 2) {
         unsigned n = mask_bits[p];
-        /* If a signed full-width result is demanded, keep the original
-         * dividend intact unless the remainder is an exact low mask. */
+        /*
+         * If a signed full-width result is demanded, keep the original
+         * dividend intact unless the remainder is an exact low mask.
+         */
         DEM(in->a,kind[p] == 3 ? (k < n ? k : n) : k <= n ? k : 64);
         DEM(in->b,64);
         continue;
@@ -800,7 +928,9 @@ static bool sr_project_low_bits(nyr_func_t *f) {
     if (kind[p] == 2 && d[in->dst] && d[in->dst] <= mask_bits[p]) ++rewrites;
   }
   if (!rewrites) goto done;
-  /* Up to one new constant per MOD. Reserve before touching IR. */
+  /*
+   * Up to one new constant per MOD. Reserve before touching IR.
+   */
   if (f->next_value > INT_MAX - (int)f->len ||
       !nir_ensure_inst_space(f,f->len)) goto done;
   size_t original_len = f->len;
@@ -809,8 +939,10 @@ static bool sr_project_low_bits(nyr_func_t *f) {
     if (!kind[p]) continue;
     unsigned k = d[in->dst];
     if (k < 64) {
-      /* Every low-demand scalar may have a different full value. Drop facts
-       * that were derived from the unprojected expression. */
+      /*
+       * Every low-demand scalar may have a different full value. Drop facts
+       * that were derived from the unprojected expression.
+       */
       nyr_clear_derived_facts(in);
       if (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
           in->op == NYIR_MUL_I64 || in->op == NYIR_SHL_I64)
@@ -827,11 +959,13 @@ static bool sr_project_low_bits(nyr_func_t *f) {
       memmove(in+1,in,(f->len-p)*sizeof(*in)); *in=c; ++f->len;
       continue;
     }
-    /* The same demand proof permits replacing constants in modular
+    /*
+     * The same demand proof permits replacing constants in modular
      * arithmetic by their low-bit representatives.  In particular,
      * multiplication by an odd value congruent to one becomes a copy.
      * Inspect only earlier direct constant definitions: reverse insertion
-     * preserves those indices, even in a loop with later backedge defs. */
+     * preserves those indices, even in a loop with later backedge defs.
+     */
     if (!getenv("NYTRIX_NO_LOWBIT_CONSTANTS") && k > 0 && k < 32 &&
         (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
          in->op == NYIR_MUL_I64)) {
@@ -876,11 +1010,13 @@ done:
   free(defs); free(d); free(kind); free(mask_bits); free(facts); return true;
 }
 
-/* Share a quotient between nearby signed div/rem operations. Both have
+/*
+ * Share a quotient between nearby signed div/rem operations. Both have
  * identical trap conditions (zero divisor and MIN/-1); retaining the first
  * division preserves their order relative to side effects. r = n - q*d is
  * exact for signed truncation, including negative inputs. Do not trade the
- * cheap shift/mask power-of-two lowering for a product. */
+ * cheap shift/mask power-of-two lowering for a product.
+ */
 static bool sr_divrem_op(const nyr_inst_t *in) {
   return (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) &&
          in->dst >= 0 && in->a >= 0 && in->b >= 0 && in->imm == 0 &&
@@ -903,8 +1039,10 @@ static bool sr_share_divrem(nyr_func_t *f) {
   int *uses = calloc((size_t)f->next_value, sizeof(*uses));
   if (!defs || !uses) { free(defs); free(uses); return false; }
   nyr_strength_count_uses(f, uses);
-  /* Match against the original indices, then insert backwards so earlier
-   * positions remain valid. No pair overlaps another selected pair. */
+  /*
+   * Match against the original indices, then insert backwards so earlier
+   * positions remain valid. No pair overlaps another selected pair.
+   */
   struct { size_t first, second; } pairs[32];
   size_t count = 0;
   for (size_t i = 0; i < f->len && count < 32; ++i) {
@@ -916,8 +1054,10 @@ static bool sr_share_divrem(nyr_func_t *f) {
     if (literal_divisor) {
       uint64_t mag = d < 0 ? 0u - (uint64_t)d : (uint64_t)d;
       if (mag <= 1 || !(mag & (mag - 1))) continue;
-      /* Constant divisors already use reciprocal lowering. Extending the
-       * quotient live range in a larger block can cost more than it saves. */
+      /*
+       * Constant divisors already use reciprocal lowering. Extending the
+       * quotient live range in a larger block can cost more than it saves.
+       */
     }
     for (size_t j = i + 1; j < f->len && j - i <= (literal_divisor ? 1u : 8u); ++j) {
       const nyr_inst_t *b = &f->data[j];
@@ -952,7 +1092,9 @@ static bool sr_share_divrem(nyr_func_t *f) {
     remainder.flags = remainder.effects = 0;
     remainder.alias_class = 0;
     if (rem_first) {
-      /* The first MOD used the same operands and traps as this DIV. */
+      /*
+       * The first MOD used the same operands and traps as this DIV.
+       */
       nyr_inst_discard(&f->data[j]);
       memmove(&f->data[i + 3], &f->data[i + 1],
               (f->len - i - 1) * sizeof(*f->data));
@@ -970,10 +1112,12 @@ static bool sr_share_divrem(nyr_func_t *f) {
   return true;
 }
 
-/* Keep the already-executed signed division and reuse its quotient on
+/*
+ * Keep the already-executed signed division and reuse its quotient on
  * dominated paths. Never hoist or speculate a trapping operation, or make
  * the quotient live solely for this transformation. Restrict the search to
- * a short window and dynamic divisors, for which avoiding IDIV is valuable. */
+ * a short window and dynamic divisors, for which avoiding IDIV is valuable.
+ */
 static bool sr_share_dominated_remainders(nyr_func_t *f) {
   if (f->is_constant_time || f->len > 8192 || f->next_value > INT_MAX - 32)
     return true;
@@ -993,8 +1137,10 @@ static bool sr_share_dominated_remainders(nyr_func_t *f) {
   if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_build_use_def(f, &ud)) {
     free(defs); nyr_cfg_free(&cfg); nyr_use_def_free(&ud); return false;
   }
-  /* A dominating division is reusable only with single-definition SSA
-   * operands, including across loop backedges. */
+  /*
+   * A dominating division is reusable only with single-definition SSA
+   * operands, including across loop backedges.
+   */
   for (size_t i = 0; i < f->len; ++i) {
     int v = f->data[i].dst;
     if (f->data[i].op != NYIR_NOP && v >= 0 &&
@@ -1051,7 +1197,9 @@ bool nyr_strength_reduce(nyr_func_t *f) {
   if (!sr_share_divrem(f) || !sr_share_dominated_remainders(f) ||
       !sr_project_low_bits(f))
     return false;
-  /* Rebuild SCEV after each insertion; cap the extra loop-carried state. */
+  /*
+   * Rebuild SCEV after each insertion; cap the extra loop-carried state.
+   */
   for (unsigned k = 0; k < 4; ++k) {
     int changed = sr_affine_remainder_once(f);
     if (changed < 0)
@@ -1060,12 +1208,18 @@ bool nyr_strength_reduce(nyr_func_t *f) {
       break;
   }
   int sr_pass = 0;
+  const char *no_scaled_ext = getenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
+  bool scaled_ext = !no_scaled_ext || !*no_scaled_ext ||
+                    strcmp(no_scaled_ext, "0") == 0;
   size_t prev_len = f->len;
   int prev_next_value = f->next_value;
   bool progress_in_place = false;
 strength_reduce_pass:
   progress_in_place = false;
-  if (!nyr_strength_combine_scaled_add(f))
+  /* The extended matcher may rebuild value facts and CFG up to eight times.
+   * Do not repeat that search on the second outer peephole pass. The opt-out
+   * keeps the original repetition and its original match set. */
+  if ((!scaled_ext || sr_pass == 0) && !nyr_strength_combine_scaled_add(f))
     return false;
   int fact_count = f->next_value;
   nyr_value_fact_t *facts = calloc((size_t)fact_count, sizeof(*facts));

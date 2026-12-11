@@ -115,8 +115,10 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
            ++u) {
         size_t pc = uses.users[u];
         const nyr_inst_t *in = &f->data[pc];
-        /* Complete elimination must not reinterpret a truncated pointer,
-         * observe an address as data, or remove a constant-time access. */
+        /*
+         * Complete elimination must not reinterpret a truncated pointer,
+         * observe an address as data, or remove a constant-time access.
+         */
         if ((in->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME |
                           NYIR_INST_F_MEM_NONTEMPORAL)) ||
             (in->op != NYIR_LOAD_I64 && in->op != NYIR_STORE_I64 &&
@@ -176,8 +178,10 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
                    in->b != value && in->c != value && in->d != value &&
                    in->e != value && in->f != value) {
           complete = false;
-          /* A bounds check observes the address/extent, not the contents.
-           * Leave the check in place; it neither escapes nor writes memory. */
+          /*
+           * A bounds check observes the address/extent, not the contents.
+           * Leave the check in place; it neither escapes nor writes memory.
+           */
           continue;
         } else if ((in->op == NYIR_VEC4_LOAD_I64 ||
                     in->op == NYIR_VEC8_LOAD_I64 ||
@@ -286,9 +290,11 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
     if (!eligible)
       continue;
     complete &= eligible == field_count;
-    /* If all observations were scalarized, original backing stores are
+    /*
+     * If all observations were scalarized, original backing stores are
      * dead, including writes to fields never read. Keep them for partial
-     * replacement (variable/vector loads, overlapping subword fields). */
+     * replacement (variable/vector loads, overlapping subword fields).
+     */
     if (extra > SIZE_MAX - f->len ||
         extra > (size_t)(INT_MAX - f->next_value)) {
       ok = false;
@@ -382,10 +388,12 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
   return ok;
 }
 
-/* A two-word private array has a particularly cheap dynamic access:
+/*
+ * A two-word private array has a particularly cheap dynamic access:
  * select between its scalar fields. Use an exact offset proof, not a
  * pointer-type assumption, and require initialization on every path.
- * Wider arrays need a separate target-aware cost model. */
+ * Wider arrays need a separate target-aware cost model.
+ */
 static bool sroa_two_raw(const nyr_inst_t *in) {
   return in && !(in->flags & ~(unsigned)(NYIR_INST_F_IN_BOUNDS_ADDR |
                                          NYIR_INST_F_NO_OVERFLOW)) &&

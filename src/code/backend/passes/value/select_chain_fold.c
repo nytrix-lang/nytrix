@@ -1070,9 +1070,11 @@ static bool scf_fold_bool_selects(nyr_func_t *f) {
   return true;
 }
 
-/* Small constant decision tables need no memory and no branches. Match only
+/*
+ * Small constant decision tables need no memory and no branches. Match only
  * a discriminator with a syntactic low-bit bound, and reject shared chain
- * interiors: otherwise the old comparisons would remain live as well. */
+ * interiors: otherwise the old comparisons would remain live as well.
+ */
 static bool scf_lut_raw(const nyr_inst_t *in) {
   return in && !in->flags &&
          (in->scalar_class == NYIR_SCALAR_I64_RAW ||
@@ -1116,7 +1118,9 @@ static bool scf_fold_small_lut(nyr_func_t *f) {
     nyr_use_def_free(&uses);
     return false;
   }
-  /* Do not reason about non-SSA definitions. */
+  /*
+   * Do not reason about non-SSA definitions.
+   */
   for (size_t i = 0; i < f->len; ++i) {
     int v = f->data[i].dst;
     if (v >= 0 && (size_t)v < values && defs[v] != (int)i)
@@ -1235,9 +1239,11 @@ static bool scf_fold_small_lut(nyr_func_t *f) {
   return ok;
 }
 
-/* Fold select(cmp, accumulator +/- 1, accumulator) into a wrapping
+/*
+ * Fold select(cmp, accumulator +/- 1, accumulator) into a wrapping
  * add/sub of the comparison's canonical 0/1 result. Require the discarded
- * update to have a single use; otherwise this would duplicate work. */
+ * update to have a single use; otherwise this would duplicate work.
+ */
 static bool scf_fold_conditional_step(nyr_func_t *f) {
   if (f->is_constant_time || f->len > 8192 || f->next_value <= 0) return true;
   bool has_select = false;

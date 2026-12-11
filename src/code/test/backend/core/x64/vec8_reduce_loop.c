@@ -993,9 +993,11 @@ static bool check_combined_mask_zero_test(bool masks) {
   return ok;
 }
 
-/* A fully unrolled 32-element reduction has an address temporary that
+/*
+ * A fully unrolled 32-element reduction has an address temporary that
  * dies at a folded load (not at the following vpaddq). Exercise a range of offsets, with live scalar values to force
- * the allocator to reuse address colors. */
+ * the allocator to reuse address colors.
+ */
 static bool check_ymm_last_use_rhs(void) {
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
@@ -1078,8 +1080,10 @@ static bool check_ymm_last_use_rhs(void) {
   return true;
 }
 
-/* VEC4 and VEC8 describe 128 and 256 bits, not i64 lane counts.
- * Two adjacent loads/stores must cover exactly 4 or 8 words. */
+/*
+ * VEC4 and VEC8 describe 128 and 256 bits, not i64 lane counts.
+ * Two adjacent loads/stores must cover exactly 4 or 8 words.
+ */
 static bool check_i64_vector_footprints(void) {
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
@@ -1147,8 +1151,10 @@ static bool check_i64_vector_footprints(void) {
   return true;
 }
 
-/* Split a wrapping vector sum into independent PHIs and reduce once.
- * Runtime trip counts include zero, odd and even numbers of iterations. */
+/*
+ * Split a wrapping vector sum into independent PHIs and reduce once.
+ * Runtime trip counts include zero, odd and even numbers of iterations.
+ */
 static bool check_split_vector_accumulators(void) {
   const nyr_target_request_t request = nyr_target_request_make(
       NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);

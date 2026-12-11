@@ -422,11 +422,13 @@ static int ilp_rewrite_once(nyr_func_t *f) {
   return result;
 }
 
-/* Split a chained packed integer reduction into two independent recurrence
+/*
+ * Split a chained packed integer reduction into two independent recurrence
  * lanes. Reassociation is modulo 2^64 per element; FP reductions, observed
  * intermediate accumulators, and loop-carried non-add operations are not
  * eligible. Reuse the zero vector, and combine once at the existing exit
- * reduction (also correct on the zero-trip path and before a scalar tail). */
+ * reduction (also correct on the zero-trip path and before a scalar tail).
+ */
 static bool ilp_split_vector_acc_once(nyr_func_t *f) {
   if (f->is_constant_time || f->len > 4096 || f->next_value > INT32_MAX - 2 ||
       getenv("NYTRIX_NO_SPLIT_VECTOR_ACC")) return false;
@@ -491,7 +493,9 @@ static bool ilp_split_vector_acc_once(nyr_func_t *f) {
     nyr_op_t reduce=wide?NYIR_VEC8_REDUCE_ADD_I64:NYIR_VEC4_REDUCE_ADD_I64;
     size_t chain[8], n=0, merge=SIZE_MAX;
     int cur=acc, update=phi->phi_incoming[backedge].value;
-    /* The only external observer must be the final horizontal reduction. */
+    /*
+     * The only external observer must be the final horizontal reduction.
+     */
     for (size_t u=uses.offsets[acc];u<uses.offsets[acc+1];++u) {
       size_t i=uses.users[u];
       if (!member[cfg.inst_block[i]] && f->data[i].op==reduce &&

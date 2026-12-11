@@ -2687,8 +2687,10 @@ static const char *nyr_dump_arg_contract(uint8_t contract) {
   }
 }
 
-/* Detailed report mode streams variable-length operands directly instead of
- * clipping large PHIs, calls, or symbol names into the console buffer. */
+/*
+ * Detailed report mode streams variable-length operands directly instead of
+ * clipping large PHIs, calls, or symbol names into the console buffer.
+ */
 static void nyr_dump_full_inst(FILE *out, const nyr_inst_t *in) {
   if (in->op == NYIR_LABEL) {
     fprintf(out, "L%" PRId64 ":", in->imm);

@@ -128,8 +128,10 @@ static bool check(nyr_func_t *callee, int64_t offset, int64_t mask,
   return ok;
 }
 
-/* Recursive evaluation with a loop, simultaneous PHI swaps and a checked
- * remainder. If any enumerated tuple traps, keep the original call. */
+/*
+ * Recursive evaluation with a loop, simultaneous PHI swaps and a checked
+ * remainder. If any enumerated tuple traps, keep the original call.
+ */
 static bool check_checked_loop(bool may_trap) {
   nyr_func_t callee={0}, caller={0}; params(&callee,2);
   int d=emit(&callee,NYIR_LOAD_LOCAL,-1,-1,0,0,0);
@@ -179,7 +181,9 @@ static bool check_checked_loop(bool may_trap) {
   return ok;
 }
 
-/* Changing recursive edges must remain generic, even within a clone. */
+/*
+ * Changing recursive edges must remain generic, even within a clone.
+ */
 static bool check_recursive_formal(int mode) {
   nyr_func_t f={0}, clone={0}; params(&f,2);
   int d=emit(&f,NYIR_LOAD_LOCAL,-1,-1,0,0,0);
@@ -205,17 +209,21 @@ static bool check_recursive_formal(int mode) {
   bool ok=nyr_ir_verify(&f,NULL,0);
   bool changed=nyr_specialize_recursive_formal(&f,"finite_recur",1,INT64_MIN,
                                                 "private_clone",&clone);
-  /* Mode 3 stores the formal and must refuse. Modes 1 and 2 change the
+  /*
+   * Mode 3 stores the formal and must refuse. Modes 1 and 2 change the
    * recursive edge argument: cloning once cannot specialize later levels,
-   * so no clone is profitable. Modes 0 and 4 preserve at least one edge. */
+   * so no clone is profitable. Modes 0 and 4 preserve at least one edge.
+   */
   ok=ok && changed==(mode==0 || mode==4);
   if (changed) {
     ok=ok && nyr_ir_verify(&clone,NULL,0) && clone.param_count==f.param_count &&
       f.data[1].op==NYIR_LOAD_LOCAL && clone.data[1].op==NYIR_CONST_I64 &&
       clone.data[1].imm==INT64_MIN;
     unsigned calls=0;
-    /* Mode 4's first edge preserves the specialized formal, and its
-     * second edge changes the value and remains on the generic callee. */
+    /*
+     * Mode 4's first edge preserves the specialized formal, and its
+     * second edge changes the value and remains on the generic callee.
+     */
     bool redirects = true;
     for (size_t j=0;j<clone.len;++j) if (clone.data[j].op==NYIR_CALL) {
       ++calls; ok=ok && !strcmp(clone.data[j].symbol,

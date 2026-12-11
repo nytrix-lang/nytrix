@@ -1939,7 +1939,9 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                 : timed_pass(f, pass, &ms);
   if (!r)
     *ok = false;
-  /* Stream all invocations independently of the bounded statistics array. */
+  /*
+   * Stream all invocations independently of the bounded statistics array.
+   */
   if (full)
     fprintf(dump, "pass-record %s %s %.6f i%zu->%zu v%d->%d b%zu->%zu\n",
             nyr_debug_pass_name(pass), skipped ? "skip" : r && *ok ? "ok" : "fail",
@@ -1989,8 +1991,10 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                  nyr_tbuf_promote_alloca};
     nyr_run_seq(f, base, 12, stats, dump, ok);
     if (*ok && !has_locals) {
-      /* Late unrolling can turn the last dynamic accesses of a stack
-       * object into fixed fields, after the source locals disappeared. */
+      /*
+       * Late unrolling can turn the last dynamic accesses of a stack
+       * object into fixed fields, after the source locals disappeared.
+       */
       bool stack_object = false;
       for (size_t i = 0; i < f->len; ++i)
         if (f->data[i].op == NYIR_ALLOCA && f->data[i].imm > 0 &&
@@ -2474,7 +2478,9 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
                          ? nyr_loop_vectorize_avx2
                          : nyr_loop_vectorize,
                      stats, dump, &ok);
-      /* Length alone misses in-place rewrites and equal-sized CFG changes. */
+      /*
+       * Length alone misses in-place rewrites and equal-sized CFG changes.
+       */
       uint64_t pre_unroll_fingerprint = nyr_debug_fingerprint(f);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_loop_unroll_ssa, stats, dump, &ok);
@@ -2724,8 +2730,10 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
   if (ok && !nyr_pass_stopped && !nyr_preserve_phis)
     nyr_run_pass(f, nyr_phi_elim, stats, dump, &ok);
 
-  /* Sparse compaction is appropriate between passes, not at the final
-   * boundary. Preserve stop-after snapshots, but ship dense IR otherwise. */
+  /*
+   * Sparse compaction is appropriate between passes, not at the final
+   * boundary. Preserve stop-after snapshots, but ship dense IR otherwise.
+   */
   if (ok && !nyr_pass_stopped) {
     for (size_t i = 0; i < f->len; ++i)
       if (f->data[i].op == NYIR_NOP) {

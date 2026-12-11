@@ -18,22 +18,6 @@ static unsigned rle_mem_width(unsigned flags) {
                                          : 8u;
 }
 
-static bool rle_is_fresh_alloc(const nyr_inst_t *in) {
-  if (!in)
-    return false;
-  if (in->op == NYIR_ALLOCA || in->op == NYIR_ADDR_SYMBOL)
-    return true;
-  if (in->op == NYIR_CALL && in->symbol &&
-      (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0 ||
-       strcmp(in->symbol, "rt_tbuf_new_raw") == 0 ||
-       strcmp(in->symbol, "rt_malloc_i64") == 0 ||
-       strcmp(in->symbol, "rt_malloc_raw_i64") == 0 ||
-       strcmp(in->symbol, "malloc") == 0 ||
-       strcmp(in->symbol, "calloc") == 0))
-    return true;
-  return false;
-}
-
 /*
  * Single-predecessor blocks inherit dominating memory facts. On a non-volatile
  * store, keep facts proven disjoint by rle_addrs_disjoint and record the
@@ -105,13 +89,11 @@ static bool rle_store_value_fits(const nyr_func_t *f, const int *definition,
 
 /*
  * Decompose an address expression into `(base_vreg, byte_offset)` across COPY
- * and constant ADD/SUB chains. When `is_root` is set, `base_vreg` is a proven
- * fresh allocation (`ALLOCA`, `rt_tbuf_new_*`, `malloc`/`calloc`, or global
- * `ADDR_SYMBOL`), enabling exact distinct-object and distinct-offset proofs.
+ * and constant ADD/SUB chains. This is used only for the same-base modular
+ * difference proof; different objects require actual bounded extents below.
  */
 static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
-                              int addr, int *base_out, int64_t *off_out,
-                              bool *is_root_out) {
+                              int addr, int *base_out, int64_t *off_out) {
   int cur = addr;
   uint64_t off = 0;
   for (unsigned depth = 0; depth < 32 && cur >= 0 && cur < f->next_value;
@@ -150,15 +132,13 @@ static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
   }
   *base_out = cur;
   *off_out = (int64_t)off;
-  bool root = false;
-  if (cur >= 0 && cur < f->next_value && definition[cur] >= 0)
-    root = rle_is_fresh_alloc(&f->data[definition[cur]]);
-  *is_root_out = root;
 }
 
-/* A canonical sum of up to two opaque SSA values, with modular coefficients.
+/*
+ * A canonical sum of up to two opaque SSA values, with modular coefficients.
  * Do not infer distinct allocation identities from indexed expressions.  An
- * unknown, narrow or non-arithmetic definition is an opaque leaf. */
+ * unknown, narrow or non-arithmetic definition is an opaque leaf.
+ */
 typedef struct {
   int value[2];
   uint64_t coefficient[2], offset;
@@ -242,25 +222,397 @@ static bool rle_affine_delta(const nyr_func_t *f, const int *defs, int lhs,
   return true;
 }
 
-/* Circular intervals: both distances must exceed the preceding footprint.
- * This remains exact even for offsets crossing INT64_MAX or wrapping at 2^64. */
+/*
+ * Circular intervals: both distances must exceed the preceding footprint.
+ * This remains exact even for offsets crossing INT64_MAX or wrapping at 2^64.
+ */
 static bool rle_delta_disjoint(uint64_t delta, unsigned w1, unsigned w2) {
   return delta >= w1 && (0 - delta) >= w2;
 }
 
+/* A different allocation call is not a permanent object identity: free and
+ * allocator reuse can make a stale address numerically equal to a later one.
+ * Nor does a distinct alias class prove that a wrapping dynamic offset stays
+ * within its allocation. Stack ALLOCAs have stable frame storage; raw heap
+ * and typed-buffer roots require a further local lifetime/non-null proof.
+ * Do not infer cloned buffers are fresh from COPY or unknown call results.
+ *
+ * This optional proof uses only actual bounded signed offsets. When a scale
+ * or addition could overflow, its result is unknown (even when it happens to
+ * wrap into another root). The existing same-base modular affine difference
+ * remains independently valid and is deliberately not gated by this option.
+ */
+static bool rle_indexed_disjoint_disabled(void) {
+  const char *env = getenv("NYTRIX_NO_RLE_INDEXED_DISJOINT");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
+static bool rle_checked_bounds(__int128 low, __int128 high,
+                               int64_t *min, int64_t *max) {
+  if (low < INT64_MIN || high > INT64_MAX || low > high)
+    return false;
+  *min = (int64_t)low;
+  *max = (int64_t)high;
+  return true;
+}
+
+/* The Ny runtime's rt_malloc_raw_i64 allocates max(size, 1) bytes and can
+ * return 0 on OOM; rt_tbuf_new_typed_raw returns a payload after its 32-byte
+ * header, allocating at least 8 elements, or returns 0 on overflow/OOM.
+ * Use only the requested logical extent, never spare capacity or the header.
+ * Plain C malloc/calloc are usable only under the backend's shared hosted
+ * builtin predicate (untagged_values && !no_builtin). Managed rt_malloc_i64
+ * and mutable rt_tbuf_new_raw lack the same simple lifetime contract here.
+ */
+static bool rle_heap_extent(const nyr_func_t *f, const int *defs,
+                            int root, int64_t *extent) {
+  if (!f || !defs || !extent || f->no_builtin || root < 0 ||
+      root >= f->next_value || defs[root] < 0 ||
+      (size_t)defs[root] >= f->len)
+    return false;
+  const nyr_inst_t *in = &f->data[defs[root]];
+  if (in->op != NYIR_CALL || !in->symbol ||
+      (in->flags & (NYIR_INST_F_INDIRECT | NYIR_INST_F_SRET)) ||
+      in->extra_args_len || in->a < 0 || in->c >= 0 || in->d >= 0 ||
+      in->e >= 0 || in->f >= 0)
+    return false;
+  int64_t size = 0;
+  if (in->imm == 1 && in->b < 0 &&
+      rle_const_value(f, defs, in->a, &size, 0) && size > 0 &&
+      size <= (INT64_C(1) << 31) &&
+      (strcmp(in->symbol, "rt_malloc_raw_i64") == 0 ||
+       strcmp(in->symbol, "rt_calloc_raw_i64") == 0 ||
+       (strcmp(in->symbol, "malloc") == 0 &&
+        nyr_is_hosted_fresh_alloc_call(f, in)))) {
+    *extent = size;
+    return true;
+  }
+  int64_t count = 0, elem = 0;
+  if (in->imm != 2 || in->b < 0 ||
+      !rle_const_value(f, defs, in->a, &count, 0) ||
+      !rle_const_value(f, defs, in->b, &elem, 0) ||
+      count <= 0 || elem <= 0 ||
+      count > (INT64_C(1) << 31) / elem)
+    return false;
+  if (strcmp(in->symbol, "rt_tbuf_new_typed_raw") != 0 &&
+      !(strcmp(in->symbol, "calloc") == 0 &&
+        nyr_is_hosted_fresh_alloc_call(f, in)))
+    return false;
+  if (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0) {
+    /* A typed buffer reserves max(count, 8) elements plus a 32-byte header,
+     * with overflow checks against PTRDIFF_MAX and SIZE_MAX. */
+    uint64_t cap = (uint64_t)(count < 8 ? 8 : count);
+    if (cap > (uint64_t)PTRDIFF_MAX / (uint64_t)elem ||
+        cap > (SIZE_MAX - 32u) / (uint64_t)elem)
+      return false;
+  }
+  *extent = count * elem;
+  return true;
+}
+
+/* Compute a byte offset, never an address. Each opaque index needs a proven
+ * range fact; arbitrary LOAD_LOCAL/PHI values are otherwise unbounded. */
+static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
+                               int64_t *min, int64_t *max, unsigned depth) {
+  if (depth > 16 || value < 0 || value >= f->next_value || defs[value] < 0 ||
+      (size_t)defs[value] >= f->len)
+    return false;
+  const nyr_inst_t *in = &f->data[defs[value]];
+  if (!rle_plain_arithmetic(in))
+    return false;
+  if (in->op == NYIR_CONST_I64) {
+    *min = *max = in->imm;
+    return true;
+  }
+  if (in->op == NYIR_COPY)
+    return rle_indexed_offset(f, defs, in->a, min, max, depth + 1);
+  if (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64) {
+    int64_t a_min, a_max, b_min, b_max;
+    if (!rle_indexed_offset(f, defs, in->a, &a_min, &a_max, depth + 1) ||
+        !rle_indexed_offset(f, defs, in->b, &b_min, &b_max, depth + 1))
+      return false;
+    return in->op == NYIR_ADD_I64
+               ? rle_checked_bounds((__int128)a_min + b_min,
+                                    (__int128)a_max + b_max, min, max)
+               : rle_checked_bounds((__int128)a_min - b_max,
+                                    (__int128)a_max - b_min, min, max);
+  }
+  if (in->op == NYIR_SHL_I64 || in->op == NYIR_MUL_I64) {
+    int source = in->a;
+    int64_t factor = 0;
+    if (in->op == NYIR_SHL_I64) {
+      int64_t sh;
+      if (!rle_const_value(f, defs, in->b, &sh, 0) || sh < 0 || sh > 3)
+        return false;
+      factor = INT64_C(1) << sh;
+    } else if (!rle_const_value(f, defs, in->b, &factor, 0)) {
+      if (!rle_const_value(f, defs, in->a, &factor, 0))
+        return false;
+      source = in->b;
+    }
+    /* Reject negative/giant multipliers and all potentially wrapping shifts. */
+    if (factor < 1 || factor > 8)
+      return false;
+    int64_t a_min, a_max;
+    if (!rle_indexed_offset(f, defs, source, &a_min, &a_max, depth + 1) ||
+        (in->op == NYIR_SHL_I64 && a_min < 0))
+      return false;
+    return rle_checked_bounds((__int128)a_min * factor,
+                              (__int128)a_max * factor, min, max);
+  }
+  /* Metadata bounds are trusted only on scalar definitions. Pointer-valued
+   * leaves and unbounded runtime indices cannot be offsets into an ALLOCA. */
+  if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_PHI) &&
+      in->range.has_min && in->range.has_max)
+    return rle_checked_bounds(in->range.min, in->range.max, min, max);
+  return false;
+}
+
+static bool rle_indexed_alloc_address(const nyr_func_t *f, const int *defs,
+                                      int value, int *root, int64_t *min,
+                                      int64_t *max, unsigned depth) {
+  if (depth > 16 || value < 0 || value >= f->next_value || defs[value] < 0 ||
+      (size_t)defs[value] >= f->len)
+    return false;
+  const nyr_inst_t *in = &f->data[defs[value]];
+  if (in->op == NYIR_ALLOCA && in->imm > 0) {
+    *root = value;
+    *min = *max = 0;
+    return true;
+  }
+  int64_t heap_extent = 0;
+  if (in->op == NYIR_CALL && rle_heap_extent(f, defs, value, &heap_extent)) {
+    *root = value;
+    *min = *max = 0;
+    return true;
+  }
+  if (!rle_plain_arithmetic(in))
+    return false;
+  if (in->op == NYIR_COPY)
+    return rle_indexed_alloc_address(f, defs, in->a, root, min, max,
+                                     depth + 1);
+  if (in->op != NYIR_ADD_I64 && in->op != NYIR_SUB_I64)
+    return false;
+  for (int side = 0; side < (in->op == NYIR_ADD_I64 ? 2 : 1); ++side) {
+    int pointer = side ? in->b : in->a;
+    int offset = side ? in->a : in->b;
+    int r;
+    int64_t ptr_min, ptr_max, off_min, off_max;
+    if (!rle_indexed_alloc_address(f, defs, pointer, &r, &ptr_min, &ptr_max,
+                                   depth + 1) ||
+        !rle_indexed_offset(f, defs, offset, &off_min, &off_max, 0))
+      continue;
+    bool ok = in->op == NYIR_ADD_I64
+                  ? rle_checked_bounds((__int128)ptr_min + off_min,
+                                       (__int128)ptr_max + off_max, min, max)
+                  : rle_checked_bounds((__int128)ptr_min - off_max,
+                                       (__int128)ptr_max - off_min, min, max);
+    if (ok) {
+      *root = r;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rle_indexed_stack_disjoint(const nyr_func_t *f, const int *defs,
+                                       int addr1, unsigned width1, int addr2,
+                                       unsigned width2) {
+  int root1, root2;
+  int64_t min1, max1, min2, max2;
+  if (!rle_indexed_alloc_address(f, defs, addr1, &root1, &min1, &max1, 0) ||
+      !rle_indexed_alloc_address(f, defs, addr2, &root2, &min2, &max2, 0) ||
+      root1 == root2)
+    return false;
+  const nyr_inst_t *a = &f->data[defs[root1]];
+  const nyr_inst_t *b = &f->data[defs[root2]];
+  if (a->op != NYIR_ALLOCA || b->op != NYIR_ALLOCA || a->imm <= 0 ||
+      b->imm <= 0 || width1 > (uint64_t)a->imm ||
+      width2 > (uint64_t)b->imm)
+    return false;
+  return min1 >= 0 && min2 >= 0 && max1 <= a->imm - (int64_t)width1 &&
+         max2 <= b->imm - (int64_t)width2;
+}
+
+static bool rle_special_memory(const nyr_inst_t *in);
+
+/* A raw allocator may fail. A preceding successful LOAD/STORE through the
+ * exact payload base proves it was non-null on the path reaching this store;
+ * an indexed access alone does not (null plus an offset could be non-null).
+ * No dereference is moved or added by this proof. */
+static bool rle_heap_nonnull_probe(const nyr_func_t *f, const int *defs,
+                                   int root, int64_t extent, size_t store_pc) {
+  for (size_t pc = (size_t)defs[root] + 1; pc < store_pc; ++pc) {
+    const nyr_inst_t *in = &f->data[pc];
+    if ((in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
+        in->a == root && !rle_special_memory(in) &&
+        rle_mem_width(in->flags) <= (uint64_t)extent)
+      return true;
+  }
+  return false;
+}
+
+/* Are any of the bytes of a root pointer (or an arithmetic/COPY derivative)
+ * being published into memory? Reject on uncertainty or a cyclic definition.
+ * A LOAD_LOCAL cannot manufacture the root without an earlier STORE_LOCAL,
+ * which the lifetime check rejects when its source derives from that root. */
+static bool rle_heap_value_derived(const nyr_func_t *f, const int *defs,
+                                   int value, int root1, int root2,
+                                   unsigned depth) {
+  if (value == root1 || value == root2)
+    return true;
+  if (value < 0 || value >= f->next_value || defs[value] < 0)
+    return false;
+  int from = defs[root1] < defs[root2] ? defs[root1] : defs[root2];
+  if (defs[value] < from)
+    return false;
+  if (depth >= 16)
+    return true;
+  const nyr_inst_t *in = &f->data[defs[value]];
+  if (in->op == NYIR_CALL || in->op == NYIR_LOAD_LOCAL ||
+      in->op == NYIR_LOAD_I64 || in->op == NYIR_CONST_I64 ||
+      in->op == NYIR_CONST_F64 || in->op == NYIR_ALLOCA ||
+      in->op == NYIR_ADDR_SYMBOL || in->op == NYIR_ADDR_LOCAL)
+    return false;
+  int operands[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+  for (unsigned k = 0; k < sizeof(operands) / sizeof(*operands); ++k)
+    if (rle_heap_value_derived(f, defs, operands[k], root1, root2,
+                               depth + 1))
+      return true;
+  if (in->extra_args_len && !in->extra_args)
+    return true;
+  for (size_t k = 0; k < in->extra_args_len; ++k)
+    if (rle_heap_value_derived(f, defs, in->extra_args[k], root1, root2,
+                               depth + 1))
+      return true;
+  if (in->phi_incoming_len && !in->phi_incoming)
+    return true;
+  for (size_t k = 0; k < in->phi_incoming_len; ++k)
+    if (rle_heap_value_derived(f, defs, in->phi_incoming[k].value, root1,
+                               root2, depth + 1))
+      return true;
+  return false;
+}
+
+/* A length query reads the typed buffer header and does not move/free a live
+ * payload or capture its pointer. Other calls may free/reuse storage or run
+ * a callback, even when their effect mask looks read-only. */
+static bool rle_heap_readonly_observer(const nyr_inst_t *in) {
+  if (!in || in->op != NYIR_CALL || !in->symbol ||
+      strcmp(in->symbol, "rt_tbuf_len_raw") != 0 || in->imm != 1 ||
+      in->a < 0 || in->b >= 0 || in->c >= 0 || in->d >= 0 ||
+      in->e >= 0 || in->f >= 0 || in->extra_args_len ||
+      (in->flags & (NYIR_INST_F_INDIRECT | NYIR_INST_F_SRET)))
+    return false;
+  return !(nyr_effective_effects(in) &
+           ~(NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+             NYIR_EFFECT_MAY_TRAP));
+}
+
+/* Only one straight-line lifetime window is proven. From the first allocator
+ * through the store, only the constructors and a verified read-only observer
+ * may run, so no free, realloc, GC callback or unknown capture can recycle it.
+ * Pointer-valued stores cannot publish either root for concurrent freeing.
+ * Control-flow joins/loop iterations and opaque memory effects are barriers.
+ */
+static bool rle_heap_straight_lifetime(const nyr_func_t *f, const int *defs,
+                                       int root1, int root2, size_t store_pc) {
+  size_t d1 = (size_t)defs[root1], d2 = (size_t)defs[root2];
+  size_t first = d1 < d2 ? d1 : d2;
+  if (first >= store_pc || d1 >= store_pc || d2 >= store_pc ||
+      store_pc - first > 256)
+    return false;
+  for (size_t pc = first; pc <= store_pc; ++pc) {
+    const nyr_inst_t *in = &f->data[pc];
+    if (in->op == NYIR_CALL) {
+      if (pc != d1 && pc != d2 && !rle_heap_readonly_observer(in))
+        return false;
+      continue;
+    }
+    if (in->op == NYIR_LABEL || in->op == NYIR_BR ||
+        in->op == NYIR_BR_IF || in->op == NYIR_BR_INDIRECT ||
+        in->op == NYIR_RET || in->op == NYIR_INLINE_ASM)
+      return false;
+    if (in->op == NYIR_STORE_I64 || in->op == NYIR_STORE_LOCAL) {
+      int stored = in->op == NYIR_STORE_I64 ? in->c : in->a;
+      if (rle_heap_value_derived(f, defs, stored, root1, root2, 0) ||
+          (nyr_effective_effects(in) &
+           ~(NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_WRITE_LOCAL |
+             NYIR_EFFECT_MAY_TRAP)))
+        return false;
+      continue;
+    }
+    if (nyr_effective_effects(in) &
+        (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT |
+         NYIR_EFFECT_THREAD | NYIR_EFFECT_FFI | NYIR_EFFECT_IO |
+         NYIR_EFFECT_VOLATILE))
+      return false;
+  }
+  return true;
+}
+
+static bool rle_indexed_heap_disjoint(const nyr_func_t *f, const int *defs,
+                                      int addr1, unsigned width1, int addr2,
+                                      unsigned width2, size_t store_pc) {
+  int root1, root2;
+  int64_t min1, max1, min2, max2;
+  if (!rle_indexed_alloc_address(f, defs, addr1, &root1, &min1, &max1, 0) ||
+      !rle_indexed_alloc_address(f, defs, addr2, &root2, &min2, &max2, 0) ||
+      root1 == root2)
+    return false;
+  int64_t extent1 = 0, extent2 = 0;
+  bool heap1 = rle_heap_extent(f, defs, root1, &extent1);
+  bool heap2 = rle_heap_extent(f, defs, root2, &extent2);
+  if (!heap1 && !heap2)
+    return false;
+  if ((!heap1 && (f->data[defs[root1]].op != NYIR_ALLOCA ||
+                  (extent1 = f->data[defs[root1]].imm) <= 0)) ||
+      (!heap2 && (f->data[defs[root2]].op != NYIR_ALLOCA ||
+                  (extent2 = f->data[defs[root2]].imm) <= 0)) ||
+      min1 < 0 || min2 < 0 || width1 > (uint64_t)extent1 ||
+      width2 > (uint64_t)extent2 ||
+      max1 > extent1 - (int64_t)width1 ||
+      max2 > extent2 - (int64_t)width2)
+    return false;
+  return rle_heap_straight_lifetime(f, defs, root1, root2, store_pc) &&
+         (!heap1 ||
+          rle_heap_nonnull_probe(f, defs, root1, extent1, store_pc)) &&
+         (!heap2 ||
+          rle_heap_nonnull_probe(f, defs, root2, extent2, store_pc));
+}
+
+/* Preserve the pre-existing distinct-global-symbol COPY_STRUCT case without
+ * extending the proof to an arbitrary indexed address carrying its class. */
+static bool rle_direct_distinct_symbols(const nyr_func_t *f, const int *defs,
+                                         int a, int b) {
+  if (!f || !defs || a < 0 || b < 0 || a >= f->next_value ||
+      b >= f->next_value || defs[a] < 0 || defs[b] < 0)
+    return false;
+  const nyr_inst_t *first = &f->data[defs[a]];
+  const nyr_inst_t *second = &f->data[defs[b]];
+  return first->op == NYIR_ADDR_SYMBOL && second->op == NYIR_ADDR_SYMBOL &&
+         first->symbol && second->symbol &&
+         strcmp(first->symbol, second->symbol) != 0;
+}
+
 static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
                                int a1, unsigned flags1, int a2,
-                               unsigned flags2) {
+                               unsigned flags2, bool indexed_enabled,
+                               size_t store_pc) {
   if (!f || !definition || a1 < 0 || a2 < 0)
     return false;
   uint64_t delta;
   if (rle_affine_delta(f, definition, a1, a2, &delta))
     return rle_delta_disjoint(delta, rle_mem_width(flags1), rle_mem_width(flags2));
+  /* Preserve the pre-existing distinct named-object proof for direct
+   * references. Do not extend it to an ADD with an unknown index, whose
+   * arithmetic could escape the symbol's physical extent. */
+  if (rle_direct_distinct_symbols(f, definition, a1, a2))
+    return true;
   int b1 = -1, b2 = -1;
   int64_t o1 = 0, o2 = 0;
-  bool r1 = false, r2 = false;
-  rle_addr_base_off(f, definition, a1, &b1, &o1, &r1);
-  rle_addr_base_off(f, definition, a2, &b2, &o2, &r2);
+  rle_addr_base_off(f, definition, a1, &b1, &o1);
+  rle_addr_base_off(f, definition, a2, &b2, &o2);
   if (b1 < 0 || b2 < 0)
     return false;
   if (b1 == b2) {
@@ -269,14 +621,14 @@ static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
     return rle_delta_disjoint((uint64_t)o2 - (uint64_t)o1,
                               (unsigned)w1, (unsigned)w2);
   }
-  if (r1 && r2) {
-    const nyr_inst_t *d1 = &f->data[definition[b1]];
-    const nyr_inst_t *d2 = &f->data[definition[b2]];
-    if (d1->op == NYIR_ADDR_SYMBOL && d2->op == NYIR_ADDR_SYMBOL)
-      return d1->symbol && d2->symbol && strcmp(d1->symbol, d2->symbol) != 0;
-    return true;
-  }
-  return false;
+  /* Distinct SSA allocation sites are not sufficient: heap sites may reuse
+   * freed addresses, and pointer offsets may wrap into unrelated storage. */
+  if (!indexed_enabled)
+    return false;
+  return rle_indexed_stack_disjoint(f, definition, a1, rle_mem_width(flags1),
+                                    a2, rle_mem_width(flags2)) ||
+         rle_indexed_heap_disjoint(f, definition, a1, rle_mem_width(flags1),
+                                    a2, rle_mem_width(flags2), store_pc);
 }
 
 static bool rle_same_address(const nyr_func_t *f, const int *definition,
@@ -294,9 +646,8 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
       return delta == 0;
     int b1 = -1, b2 = -1;
     int64_t o1 = 0, o2 = 0;
-    bool r1 = false, r2 = false;
-    rle_addr_base_off(f, definition, lhs, &b1, &o1, &r1);
-    rle_addr_base_off(f, definition, rhs, &b2, &o2, &r2);
+    rle_addr_base_off(f, definition, lhs, &b1, &o1);
+    rle_addr_base_off(f, definition, rhs, &b2, &o2);
     if (b1 >= 0 && b1 == b2 && o1 == o2)
       return true;
   }
@@ -379,10 +730,12 @@ typedef struct {
   ny_rle_edge_fact_t facts[NY_RLE_EDGE_CACHE];
 } ny_rle_edge_state_t;
 
-/* Intersect must-available facts across forward edges. A fact is retained
+/*
+ * Intersect must-available facts across forward edges. A fact is retained
  * only when every predecessor carries the same SSA address, value and
  * representation. A loop backedge or unprocessed predecessor is a barrier.
- * Do not substitute path-local values (a memory PHI would be needed). */
+ * Do not substitute path-local values (a memory PHI would be needed).
+ */
 static void rle_intersect_edges(ny_rle_edge_state_t *state,
                                 const ny_rle_edge_state_t *other) {
   size_t w = 0;
@@ -400,11 +753,13 @@ static void rle_intersect_edges(ny_rle_edge_state_t *state,
   state->len = w;
 }
 
-/* A join-head read can be replaced by an edge-indexed SSA value, even
+/*
+ * A join-head read can be replaced by an edge-indexed SSA value, even
  * when its reaching stores differ. Require all forward, labeled edges and
  * an exact common address/representation. The original memory operations
  * remain in place, so this never speculates a potentially trapping access.
- * Limit to the PHI prefix: no movement or index invalidation is necessary. */
+ * Limit to the PHI prefix: no movement or index invalidation is necessary.
+ */
 static bool rle_join_phi(nyr_func_t *f, const nyr_cfg_t *cfg,
                          const ny_rle_edge_state_t *out, size_t block,
                          nyr_inst_t *load) {
@@ -447,7 +802,9 @@ static bool rle_join_phi(nyr_func_t *f, const nyr_cfg_t *cfg,
   return true;
 }
 
-static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
+static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition,
+                                      bool indexed_enabled, const bool *escaped,
+                                      size_t local_count) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build_topology(f, &cfg))
     return false;
@@ -475,8 +832,10 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
       size_t pred = cfg.pred_blocks[p0];
       if (pred < block && cfg.reachable[pred]) {
         state = out[pred];
-        /* The existing one-edge path is also used for functions with
-         * address-taken labels. Require ordinary SSA control flow for joins. */
+        /*
+         * The existing one-edge path is also used for functions with
+         * address-taken labels. Require ordinary SSA control flow for joins.
+         */
         if (p1 > p0 + 1 && (!ordinary_cfg || f->is_constant_time ||
             getenv("NYTRIX_NO_RLE_JOIN"))) state.len = 0;
         for (size_t p = p0 + 1; state.len && p < p1; ++p) {
@@ -523,7 +882,7 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
           for (size_t i = 0; i < state.len; ++i) {
             if (rle_addrs_disjoint(f, definition, in->a, sflags,
                                    state.facts[i].address,
-                                   state.facts[i].flags))
+                                   state.facts[i].flags, indexed_enabled, pc))
               state.facts[w++] = state.facts[i];
           }
         }
@@ -540,8 +899,13 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
         }
         continue;
       }
-      if (in->op == NYIR_STORE_I64 || in->op == NYIR_STORE_LOCAL ||
-          in->op == NYIR_COPY_STRUCT || in->op == NYIR_CALL ||
+      bool private_local_store = indexed_enabled &&
+          in->op == NYIR_STORE_LOCAL && escaped && in->imm >= 0 &&
+          (size_t)in->imm < local_count && !escaped[in->imm];
+      if (in->op == NYIR_STORE_I64 ||
+          (in->op == NYIR_STORE_LOCAL && !private_local_store) ||
+          in->op == NYIR_COPY_STRUCT ||
+          (in->op == NYIR_CALL && !indexed_enabled) ||
           in->op == NYIR_INLINE_ASM ||
           (nyr_effective_effects(in) &
            (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_ALLOCATION |
@@ -669,8 +1033,7 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
     return false;
   int src_base = -1;
   int64_t src_off = 0;
-  bool src_root = false;
-  rle_addr_base_off(f, defs, src, &src_base, &src_off, &src_root);
+  rle_addr_base_off(f, defs, src, &src_base, &src_off);
   if (src_base < 0 || src_base >= f->next_value || defs[src_base] < 0)
     return false;
   const nyr_inst_t *base_inst = &f->data[defs[src_base]];
@@ -762,8 +1125,7 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
       int st_base = -1;
       int64_t st_off = 0;
       int64_t st_val = 0;
-      bool st_root = false;
-      rle_addr_base_off(f, defs, in->a, &st_base, &st_off, &st_root);
+      rle_addr_base_off(f, defs, in->a, &st_base, &st_off);
       unsigned w = rle_mem_width(in->flags);
       if (st_base != src_base || st_off < 0 ||
           base_inst->imm < (int64_t)w ||
@@ -809,8 +1171,7 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
     int st_base = -1;
     int64_t st_off = 0;
     int64_t st_val = 0;
-    bool st_root = false;
-    rle_addr_base_off(f, defs, in->a, &st_base, &st_off, &st_root);
+    rle_addr_base_off(f, defs, in->a, &st_base, &st_off);
     if (!rle_const_value(f, defs, in->c, &st_val, 0)) {
       free(derived);
       return false;
@@ -1024,6 +1385,7 @@ static bool rle_expand_small_memcpy(nyr_func_t *f) {
 bool nyr_redundant_load_elim(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  bool indexed_enabled = !rle_indexed_disjoint_disabled();
   if (!rle_small_memcpy_disabled() && !rle_expand_small_memcpy(f))
     return false;
   size_t count = nyr_max_local(f);
@@ -1142,14 +1504,12 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
         vector_addr = vector_value = -1;
         vector_store_op = NYIR_NOP;
       }
-      /*
-       * A call can mutate a local through an escaped address or captured
-       * environment.  The escape summary is function-local and cannot see
-       * aliases held by the callee, so do not carry STORE_LOCAL forwarding
-       * facts across call boundaries.
-       */
-      if (count)
-        memset(available_epoch, 0, count * sizeof(*available_epoch));
+      /* An address-taken local can be changed through a pointer captured by
+       * an earlier call, even if this call has no explicit pointer argument.
+       * A local whose address is never taken remains private to this frame. */
+      for (size_t slot = 0; slot < count; ++slot)
+        if (escaped[slot])
+          available_epoch[slot] = 0;
       continue;
     }
     if ((in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
@@ -1170,15 +1530,9 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
                                     NYIR_INST_F_MEM_I32);
       if (val >= 0 && !rle_store_value_fits(f, definition, val, flags))
         val = -1; /* narrowing store: the cached value would be wrong */
-      /*
-       * A store through one SSA address kills every other cached
-       * address entry: distinct SSA values can denote the same memory
-       * and this block-local pass has no alias proof. Only the stored
-       * address's own entry survives, updated to the new value.
-       */
+      /* Keep only entries proven disjoint from this store. Distinct SSA
+       * values and alias classes alone cannot rule out wrapping addresses. */
       size_t w = 0;
-      uint32_t store_alias =
-          addr >= 0 && addr < f->next_value ? value_alias[addr] : 0;
       bool stored_entry = false;
       for (size_t m = 0; m < mem_avail_count; ++m) {
         if (addr >= 0 && val >= 0 &&
@@ -1195,13 +1549,10 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
           stored_entry = true;
           continue;
         }
-        uint32_t cached_alias =
-            mem_avail[m].addr >= 0 && mem_avail[m].addr < f->next_value
-                ? value_alias[mem_avail[m].addr]
-                : 0;
-        if ((store_alias && cached_alias && store_alias != cached_alias) ||
-            rle_addrs_disjoint(f, definition, addr, flags, mem_avail[m].addr,
-                               mem_avail[m].flags))
+        /* An alias class cannot prove two computed pointers disjoint: an
+         * unbounded offset may wrap into another allocation's address. */
+        if (rle_addrs_disjoint(f, definition, addr, flags, mem_avail[m].addr,
+                               mem_avail[m].flags, indexed_enabled, i))
           mem_avail[w++] = mem_avail[m];
       }
       mem_avail_count = w;
@@ -1211,29 +1562,25 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
             (ny_mem_avail_t){addr, val, flags, in->scalar_class};
       continue;
     }
-    /*
-     * Raw vector writes may hit any tracked address. Aggregate copy has two
-     * independent memory operands: .a is its destination and .b is read-only
-     * source. A known destination class invalidates only cached addresses in
-     * that class; unknown destination or cached classes remain barriers.
-     */
+    /* Aggregate copy has a destination in .a and a read-only source in .b.
+     * Keep facts only for direct distinct symbols or byte-bounded separate
+     * stack objects; a class for an indexed address is insufficient. */
     if (in->op == NYIR_COPY_STRUCT) {
       vector_addr = vector_value = -1;
       vector_store_op = NYIR_NOP;
-      uint32_t dest_alias =
-          in->a >= 0 && in->a < f->next_value ? value_alias[in->a] : 0;
-      if (!dest_alias) {
+      if (in->a < 0 || in->imm <= 0 || in->imm > UINT32_MAX) {
         mem_avail_count = 0;
       } else {
         size_t w = 0;
         for (size_t m = 0; m < mem_avail_count; ++m) {
-          uint32_t cached_alias =
-              mem_avail[m].addr >= 0 && mem_avail[m].addr < f->next_value
-                  ? value_alias[mem_avail[m].addr]
-                  : 0;
-          if (!cached_alias || cached_alias == dest_alias)
-            continue;
-          mem_avail[w++] = mem_avail[m];
+          if (rle_direct_distinct_symbols(f, definition, in->a,
+                                          mem_avail[m].addr) ||
+              (indexed_enabled &&
+               rle_indexed_stack_disjoint(f, definition, in->a,
+                                          (unsigned)in->imm,
+                                          mem_avail[m].addr,
+                                          rle_mem_width(mem_avail[m].flags))))
+            mem_avail[w++] = mem_avail[m];
         }
         mem_avail_count = w;
       }
@@ -1325,7 +1672,11 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
       }
       continue;
     }
-    if (in->op == NYIR_INLINE_ASM || in->op == NYIR_STORE_LOCAL ||
+    bool private_local_store = indexed_enabled &&
+        in->op == NYIR_STORE_LOCAL && escaped && in->imm >= 0 &&
+        (size_t)in->imm < count && !escaped[in->imm];
+    if (in->op == NYIR_INLINE_ASM ||
+        (in->op == NYIR_STORE_LOCAL && !private_local_store) ||
         (nyr_effective_effects(in) &
          (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_ALLOCATION |
           NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_IO |
@@ -1367,9 +1718,10 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
 #undef NY_MEM_FORWARD_MAX
   free(available_value);
   free(available_epoch);
-  free(escaped);
   free(value_alias);
-  bool edge_ok = ny_rle_single_pred_edges(f, definition);
+  bool edge_ok = ny_rle_single_pred_edges(f, definition, indexed_enabled,
+                                         escaped, count);
+  free(escaped);
   free(definition);
   return edge_ok;
 }

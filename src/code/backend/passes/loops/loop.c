@@ -5029,10 +5029,12 @@ static bool sweep_alloc_extent(const nyr_func_t *f, const int *defs, int root,
   return true;
 }
 
-/* Forward a sliding window in an exact, entered, single-path counted loop.
+/*
+ * Forward a sliding window in an exact, entered, single-path counted loop.
  * The trailing load in iteration i supplies the leading load in i+1. The
  * preheader seed reads exactly the first leading address, never a new tail
- * element. Restrict writes to independently allocated, in-bounds objects. */
+ * element. Restrict writes to independently allocated, in-bounds objects.
+ */
 static int window_root_copy(const nyr_func_t *f, const int *defs, int value) {
   for (unsigned d = 0; d < 32; ++d) {
     if (value < 0 || value >= f->next_value || defs[value] < 0) return -1;
@@ -5082,8 +5084,10 @@ static unsigned window_width(const nyr_inst_t *in) {
          in->flags & NYIR_INST_F_MEM_I32 ? 4 : 8;
 }
 
-/* The SCEV affine matcher is width-agnostic. Require full-width integer
- * arithmetic on every path from the offset back to this loop's IV. */
+/*
+ * The SCEV affine matcher is width-agnostic. Require full-width integer
+ * arithmetic on every path from the offset back to this loop's IV.
+ */
 static bool window_exact_iv_update(const nyr_func_t *f, const int *defs,
                                    const nyr_scev_loop_t *l) {
   if (!l->init_is_const || !l->trip_count_known || l->next_value < 0 ||
@@ -5241,7 +5245,9 @@ static bool window_rewrite(nyr_func_t *f, const nyr_cfg_t *cfg,
 bool nyr_loop_forward_window(nyr_func_t *f) {
   if (!f || f->is_constant_time || f->len > 4096 || f->next_value <= 0 ||
       f->next_value > 8192 || getenv("NYTRIX_NO_WINDOW_FORWARD")) return true;
-  /* Cheap gate: a sliding window needs at least two scalar loads. */
+  /*
+   * Cheap gate: a sliding window needs at least two scalar loads.
+   */
   size_t loads=0;
   for (size_t i=0;i<f->len;++i) {
     if (f->data[i].op==NYIR_LOAD_I64) ++loads;
@@ -5362,7 +5368,9 @@ done:
   nyr_scev_free(&scev);nyr_cfg_free(&cfg);return true;
 }
 
-/* Require one base plus one exact, outer-independent affine byte offset. */
+/*
+ * Require one base plus one exact, outer-independent affine byte offset.
+ */
 static bool sweep_access(const nyr_func_t *f, const int *defs,
                          const nyr_cfg_t *cfg, const nyr_scev_info_t *scev,
                          const nyr_scev_loop_t *outer,
@@ -5397,7 +5405,9 @@ static bool sweep_access(const nyr_func_t *f, const int *defs,
         (ny_i128)off.range.max + 8 > bytes ||
         interchange_affine_coefficient(&off, outer->iv) != 0)
       continue;
-    /* The exact coefficient is independent of every outer iteration. */
+    /*
+     * The exact coefficient is independent of every outer iteration.
+     */
     *root_out = root;
     return true;
   }
@@ -5438,7 +5448,9 @@ static bool sweep_try(nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
       !sweep_path(cfg, ib, ih, inner_set, seen) || !seen[inner->latch_block] ||
       !sweep_path(cfg, ie, oh, outer_set, seen) || !seen[outer->latch_block])
     return false;
-  /* A single entry for each counted loop; no additional header PHIs. */
+  /*
+   * A single entry for each counted loop; no additional header PHIs.
+   */
   if (cfg->pred_offsets[oh + 1] - cfg->pred_offsets[oh] != 2 ||
       cfg->pred_offsets[ih + 1] - cfg->pred_offsets[ih] != 2 ||
       sweep_succ_count(cfg, outer->preheader_block) != 1 ||
@@ -5524,7 +5536,9 @@ static bool sweep_try(nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
   }
   if (!has_store || phi_pc == SIZE_MAX || phi_in == SIZE_MAX || inner_phis != 1)
     return false;
-  /* The other incoming value must be the genuine induction backedge. */
+  /*
+   * The other incoming value must be the genuine induction backedge.
+   */
   const nyr_inst_t *phi = &f->data[phi_pc];
   if (phi->phi_incoming[1 - phi_in].predecessor_label !=
           cfg->block_label[outer->latch_block] ||
@@ -5579,11 +5593,13 @@ static bool sweep_eliminate(nyr_func_t *f, const nyr_cfg_t *cfg,
   return false;
 }
 
-/* Perfect counted nests, with a private-memory footprint proof.  Unlike the
+/*
+ * Perfect counted nests, with a private-memory footprint proof.  Unlike the
  * two-loop fast path, this handles deeper nests and reset scalar reductions.
  * For integer read/modify/write sweeps, each update must be a private
  * load/add/store of the same aligned cell, with a sweep-invariant increment.
- * In Z/(2^64), N identical additions equal one addition of N*x. */
+ * In Z/(2^64), N identical additions equal one addition of N*x.
+ */
 #define DEEP_SWEEP_MAX_BLOCKS 256
 #define DEEP_SWEEP_MAX_LOOPS 32
 #define DEEP_SWEEP_MAX_ROOTS 32
@@ -5604,7 +5620,9 @@ typedef struct {
 typedef struct {
   int root;
   int64_t lo, hi;
-  /* -1 means unknown residue mod 8. */
+  /*
+   * -1 means unknown residue mod 8.
+   */
   int residue;
 } deep_sweep_addr_t;
 
@@ -5656,9 +5674,11 @@ static bool deep_sweep_walk(deep_sweep_t *d, size_t li, unsigned depth,
   return true;
 }
 
-/* Range-check every intermediate integer expression rather than assuming a
+/*
+ * Range-check every intermediate integer expression rather than assuming a
  * wrapped affine address is in bounds. No address may depend on the outer IV.
- * Pointer roots are distinct fresh allocations, not arbitrary SSA pointers. */
+ * Pointer roots are distinct fresh allocations, not arbitrary SSA pointers.
+ */
 static bool deep_sweep_address(deep_sweep_t *d, int v, size_t block,
                                unsigned depth, deep_sweep_addr_t *out) {
   const nyr_func_t *f = d->f;
@@ -5775,8 +5795,10 @@ static unsigned deep_sweep_uses(const nyr_func_t *f, int v) {
 
 typedef struct { size_t add, load; int term; bool right; } deep_sweep_update_t;
 
-/* Identical affine address expressions need not have identical SSA numbers
- * before CSE. Compare their expression trees, never just their ranges. */
+/*
+ * Identical affine address expressions need not have identical SSA numbers
+ * before CSE. Compare their expression trees, never just their ranges.
+ */
 static bool deep_sweep_same_address(deep_sweep_t *d, int a, int b, unsigned depth) {
   const nyr_func_t *f = d->f;
   if (!d->budget || depth > 24) return false;
@@ -5866,7 +5888,9 @@ static bool deep_sweep_try(nyr_func_t *f, deep_sweep_t *d, size_t oi) {
     for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b+1]; ++e) {
       size_t pred = cfg->pred_blocks[e];
       if (!outer[pred] && !(b == h && pred == o->preheader_block)) goto done;
-      /* Every non-header block on the proven path has exactly one entry. */
+      /*
+       * Every non-header block on the proven path has exactly one entry.
+       */
       if (li < 0 && cfg->pred_offsets[b+1]-cfg->pred_offsets[b] != 1) goto done;
     }
     for (size_t p = cfg->block_start[b]; p < cfg->block_end[b]; ++p) {
@@ -5919,7 +5943,9 @@ static bool deep_sweep_try(nyr_func_t *f, deep_sweep_t *d, size_t oi) {
     add_mode = true;
   }
   if (add_mode) {
-    /* The increment must not vary with the eliminated induction variable. */
+    /*
+     * The increment must not vary with the eliminated induction variable.
+     */
     if (iv_used) goto done;
     for (size_t p = 0; p < f->len; ++p) {
       int k = access[p];
@@ -5930,15 +5956,19 @@ static bool deep_sweep_try(nyr_func_t *f, deep_sweep_t *d, size_t oi) {
     }
     for (size_t p = 0; p < f->len; ++p)
       if (access[p] >= 0 && modes[access[p]] == 3 && f->data[p].op == NYIR_LOAD_I64 && !paired[p]) goto done;
-    /* Do not let the outer control comparison or the increment leak into a
-     * contribution through an otherwise allowed pure scalar expression. */
+    /*
+     * Do not let the outer control comparison or the increment leak into a
+     * contribution through an otherwise allowed pure scalar expression.
+     */
     for (size_t p = 0; p < f->len; ++p) {
       const nyr_inst_t *in = &f->data[p];
       if ((in->op == NYIR_CMP_I64 && in->dst == control_cmp && cfg->inst_block[p] == h && interchange_inst_uses_value(in,o->iv)) || in->dst == o->next_value)
         if (in->dst < 0 || deep_sweep_uses(f,in->dst) != 1) goto done;
     }
   } else if (d->nested_count == 2) goto done; /* keep existing fast path */
-  /* Insert from high to low PC so definition indices remain valid. */
+  /*
+   * Insert from high to low PC so definition indices remain valid.
+   */
   size_t pre = o->preheader_block, at = nyr_block_last_non_nop(f,cfg,pre);
   if (at > cfg->block_start[pre] && f->data[at-1].op == NYIR_BR) --at;
   else at = cfg->block_end[pre];
@@ -5955,10 +5985,12 @@ static bool deep_sweep_try(nyr_func_t *f, deep_sweep_t *d, size_t oi) {
     int scaled = f->next_value++;
     nyr_inst_t mul = {.op=NYIR_MUL_I64,.dst=scaled,.a=u.term,.b=count_v,
       .c=-1,.d=-1,.e=-1,.f=-1,.scalar_class=NYIR_SCALAR_I64_RAW};
-    /* N*(a*b) == (N*a)*b for wrapping i64. If a is invariant in
+    /*
+     * N*(a*b) == (N*a)*b for wrapping i64. If a is invariant in
      * the hot inner loop, expose a scalar scale for LICM/vector splatting
      * instead of multiplying every vector product by N. Keep the original
-     * SSA product single-use and do not duplicate or move memory reads. */
+     * SSA product single-use and do not duplicate or move memory reads.
+     */
     if (nu == 1 && !getenv("NYTRIX_NO_SWEEP_FACTOR") && u.term >= 0 &&
         u.term < f->next_value && d->defs[u.term] >= 0 &&
         (size_t)d->defs[u.term] < u.add && deep_sweep_uses(f,u.term) == 1) {
@@ -5987,7 +6019,9 @@ static bool deep_sweep_try(nyr_func_t *f, deep_sweep_t *d, size_t oi) {
     }
     nyr_inst_t *a = &f->data[u.add];
     if (u.right) a->b = scaled; else a->a = scaled;
-    /* Reassociation invalidates prior range/no-overflow metadata. */
+    /*
+     * Reassociation invalidates prior range/no-overflow metadata.
+     */
     nyr_clear_derived_facts(a); a->flags &= ~NYIR_INST_F_NO_OVERFLOW;
     nyr_clear_derived_facts(&f->data[u.load]);
     memmove(a+1,a,(f->len-u.add)*sizeof(*a)); *a = mul; ++f->len;
@@ -7725,8 +7759,10 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
     }
   if (guard_target >= nb)
     return lu_clone_reject(loop, "guard-target");
-  /* A rotated tiny loop can branch out of the loop and fall through into
-   * its body. The counted guard still selects exactly one internal edge. */
+  /*
+   * A rotated tiny loop can branch out of the loop and fall through into
+   * its body. The counted guard still selects exactly one internal edge.
+   */
   if (!members[guard_target] && !tiny)
     return lu_clone_reject(loop, "guard-target");
   size_t other_target = SIZE_MAX;
@@ -7849,13 +7885,15 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
   if (!phi_count)
     return lu_clone_reject(loop, "missing-header-phi");
 
-  /* A remaining call has already survived the inliner. Replicating it
+  /*
+   * A remaining call has already survived the inliner. Replicating it
    * does not remove call/ABI overhead, and multiplies code and live ranges.
    * Keep the original ordered loop instead. For larger CFGs, charge each
    * copy for executable arithmetic (including address math), memory ops,
    * and branches, credit only operations that substituting the IV can
    * actually simplify. The limit is a code-growth budget, not a legality
-   * proof; all the existing clone/verifier checks still apply. */
+   * proof; all the existing clone/verifier checks still apply.
+   */
   if (!tiny) {
     size_t body_cost = 0, iv_credit = 0;
     int *defs = nyr_build_defs(work);
@@ -7893,8 +7931,10 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
     free(defs);
     if (call)
       return lu_clone_reject(loop, "surviving-call");
-    /* Four instructions per trip for the removed guard, increment, and
-     * backedge; a larger multi-block body must earn its extra copies. */
+    /*
+     * Four instructions per trip for the removed guard, increment, and
+     * backedge; a larger multi-block body must earn its extra copies.
+     */
     if (trips > 4 && (trips - 1) * body_cost >
                          192u + trips * (4u + iv_credit))
       return lu_clone_reject(loop, "estimated-clone-cost");
@@ -9153,9 +9193,11 @@ static bool lu_try_geometric_unroll_one(nyr_func_t *f, const nyr_cfg_t *cfg,
   return false;
 }
 
-/* A late exact-trip proof for tiny loops, including a rotated guard that
+/*
+ * A late exact-trip proof for tiny loops, including a rotated guard that
  * branches to the exit. Evaluate only the header's literal recurrence, not
- * the body or any workload-specific data. */
+ * the body or any workload-specific data.
+ */
 static bool lu_tiny_const_expr(const nyr_func_t *f, const int *defs, int v,
                                unsigned depth, int64_t *out) {
   if (!depth || v < 0 || v >= f->next_value || defs[v] < 0)
@@ -9170,9 +9212,11 @@ static bool lu_tiny_const_expr(const nyr_func_t *f, const int *defs, int v,
   }
   if (in->op == NYIR_COPY)
     return lu_tiny_const_expr(f, defs, in->a, depth - 1, out);
-  /* Vectorization synthesizes bounds like (N & -1) & -VF after the
+  /*
+   * Vectorization synthesizes bounds like (N & -1) & -VF after the
    * scalar constant folder has already run. Prove these small literal
-   * trees with wrapping arithmetic; do not evaluate arbitrary code. */
+   * trees with wrapping arithmetic; do not evaluate arbitrary code.
+   */
   switch (in->op) {
   case NYIR_ADD_I64: case NYIR_SUB_I64: case NYIR_MUL_I64:
   case NYIR_AND_I64: case NYIR_OR_I64: case NYIR_XOR_I64:
@@ -9290,10 +9334,12 @@ static bool lu_tiny_trip(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return true;
 }
 
-/* Vectorization and pointer reduction can create one/two-trip loops after
+/*
+ * Vectorization and pointer reduction can create one/two-trip loops after
  * the ordinary unroll pass. Reuse the ordered CFG cloner, but require a
  * pure header (its final failing test disappears), no nested cycles or
- * side exits, and a small body. */
+ * side exits, and a small body.
+ */
 bool nyr_loop_unroll_tiny(nyr_func_t *f) {
   if (!f || f->len < 8 || f->len > 4096 || f->next_value <= 0 ||
       getenv("NYTRIX_NO_TINY_UNROLL"))

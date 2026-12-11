@@ -264,6 +264,63 @@ static bool phiopt_select_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return true;
 }
 
+/* A PHI on an empty diamond is still a control-flow fact. Turning a loop
+ * body's PHI into SELECT obscures the loop-carried value/side-exit structure
+ * from the later IV and unroll passes. povray's ray-march loop lost its early
+ * exit optimization and executed ~3.3x as many instructions despite a smaller
+ * object. Preserve these PHIs in natural loops; loop-free diamonds retain the
+ * conversion. Use a reusable reverse-predecessor walk for all dominance
+ * backedges, rather than rebuilding the natural-loop set for each candidate. */
+static bool phiopt_mark_loop_blocks(const nyr_cfg_t *cfg, bool *in_loop) {
+  if (!cfg || !in_loop || cfg->block_count > SIZE_MAX / sizeof(size_t))
+    return false;
+  size_t *work = malloc(cfg->block_count * sizeof(*work));
+  size_t *visited = calloc(cfg->block_count, sizeof(*visited));
+  if (!work || !visited) {
+    free(work);
+    free(visited);
+    return false;
+  }
+  size_t stamp = 0;
+  for (size_t latch = 0; latch < cfg->block_count; ++latch) {
+    for (size_t e = cfg->succ_offsets[latch];
+         e < cfg->succ_offsets[latch + 1]; ++e) {
+      if (!cfg->backedge_edges[e])
+        continue;
+      size_t header = cfg->succ_blocks[e];
+      if (++stamp == 0) {
+        memset(visited, 0, cfg->block_count * sizeof(*visited));
+        stamp = 1;
+      }
+      visited[header] = stamp;
+      in_loop[header] = true;
+      size_t length = 0;
+      if (latch != header) {
+        visited[latch] = stamp;
+        in_loop[latch] = true;
+        work[length++] = latch;
+      }
+      while (length) {
+        size_t block = work[--length];
+        for (size_t p = cfg->pred_offsets[block];
+             p < cfg->pred_offsets[block + 1]; ++p) {
+          size_t pred = cfg->pred_blocks[p];
+          if (visited[pred] == stamp ||
+              !nyr_cfg_dominates(cfg, header, pred))
+            continue;
+          visited[pred] = stamp;
+          in_loop[pred] = true;
+          if (pred != header)
+            work[length++] = pred;
+        }
+      }
+    }
+  }
+  free(visited);
+  free(work);
+  return true;
+}
+
 bool nyr_phiopt(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
@@ -380,6 +437,18 @@ bool nyr_phiopt(nyr_func_t *f) {
   const char *no_select = getenv("NYTRIX_NO_PHIOPT_SELECT");
   bool allow_select = !no_select || !*no_select ||
                       strcmp(no_select, "0") == 0;
+  bool *in_loop = NULL;
+  if (allow_select) {
+    bool has_backedge = false;
+    for (size_t b = 0; b < cfg.block_count && !has_backedge; ++b)
+      for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e)
+        has_backedge |= cfg.backedge_edges[e];
+    if (has_backedge) {
+      in_loop = calloc(cfg.block_count, sizeof(*in_loop));
+      if (!in_loop || !phiopt_mark_loop_blocks(&cfg, in_loop))
+        allow_select = false; /* OOM: decline optional SELECT conversion. */
+    }
+  }
   for (size_t i = 0; i < f->len; ++i) {
     nyr_inst_t *phi = &f->data[i];
     if (phi->op != NYIR_PHI)
@@ -442,6 +511,8 @@ bool nyr_phiopt(nyr_func_t *f) {
       }
       nir_make_copy(phi, selected);
     } else if (allow_select &&
+               (!in_loop ||
+                (!in_loop[diamond.header] && !in_loop[cfg.inst_block[i]])) &&
                phiopt_select_safe(f, &cfg, defs, phi, &diamond)) {
       int true_value = diamond.true_arm == p0.predecessor_label ? p0.value
                                                                : p1.value;
@@ -469,6 +540,7 @@ bool nyr_phiopt(nyr_func_t *f) {
     if (trace)
       rewritten++;
   }
+  free(in_loop);
 
   /*
    * COPY and SELECT must follow all remaining PHIs in their block. Move the

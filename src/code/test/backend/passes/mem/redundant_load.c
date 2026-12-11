@@ -511,8 +511,10 @@ static bool run_join_does_not_forward(void) {
   return ok;
 }
 
-/* A runtime index appears in two equivalent scaled address trees. A store
- * to the adjacent (or overlapping) slot must preserve (or kill) the fact. */
+/*
+ * A runtime index appears in two equivalent scaled address trees. A store
+ * to the adjacent (or overlapping) slot must preserve (or kill) the fact.
+ */
 static bool run_affine_indexed(unsigned distance, bool segmented) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -547,8 +549,10 @@ static bool run_affine_indexed(unsigned distance, bool segmented) {
   return ok;
 }
 
-/* A value loaded before a diamond remains available at its join only
- * when every path preserves it. Keep the existing path-local rejection. */
+/*
+ * A value loaded before a diamond remains available at its join only
+ * when every path preserves it. Keep the existing path-local rejection.
+ */
 static bool run_join_common_fact(int mode) {
   nyr_func_t f; nyr_opt_begin(&f); nyr_opt_label(&f,1);
   int addr=emit_address(&f,&rle_cell_a);
