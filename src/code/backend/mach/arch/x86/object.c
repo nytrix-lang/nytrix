@@ -1425,6 +1425,7 @@ static uint8_t ny_x64_obj_i64_vector_lanes(nyr_op_t op) {
     return 4;
   case NYIR_VEC4_LOAD_F64:
   case NYIR_VEC4_STORE_F64:
+  case NYIR_VEC4_I64_TO_F64:
   case NYIR_VEC4_ADD_F64:
   case NYIR_VEC4_SUB_F64:
   case NYIR_VEC4_MUL_F64:
@@ -4198,6 +4199,9 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     return ny_x64_obj_i64_vector_memory(c, in, 4, false);
   case NYIR_VEC4_STORE_F64:
     return ny_x64_obj_i64_vector_memory(c, in, 4, true);
+  case NYIR_SFENCE:
+    /* Preserve the store-ordering barrier emitted by the vectorizer. */
+    return ny_x64_obj_bytes(c, (const unsigned char[]){0x0f, 0xae, 0xf8}, 3);
   case NYIR_VEC4_SET1_F64: {
     if (in->dst < 0 || in->dst >= c->value_slots ||
         !c->value_i64_vector_lanes || c->value_i64_vector_lanes[in->dst] < 4u ||
@@ -4206,6 +4210,31 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
     for (unsigned lane = 0; lane < 4u; ++lane) {
       int slot = ny_x64_obj_value_off(c, in->dst) - (int)(lane * 8u);
       if (!ny_x64_obj_store_xmm(c, slot, 0))
+        return false;
+    }
+    return true;
+  }
+  case NYIR_VEC4_I64_TO_F64: {
+    /*
+     * The vectorizer converts four signed qwords to double lanes. Its
+     * imm=1 (nonnegative u52) and imm=2 (signed i32) variants are proven
+     * subsets of signed i64, so cvtsi2sdq handles all three variants with
+     * identical rounding to the scalar NYIR_I64_TO_F64 operation. Preserve
+     * each lane's full 64-bit input and write the result as 64-bit f64 bits.
+     */
+    if (in->dst < 0 || in->dst >= c->value_slots || in->a < 0 ||
+        in->a >= c->value_slots || in->imm < 0 || in->imm > 2 ||
+        !c->value_i64_vector_lanes ||
+        c->value_i64_vector_lanes[in->a] != 4 ||
+        c->value_i64_vector_lanes[in->dst] != 4)
+      return false;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+      int src = ny_x64_obj_value_off(c, in->a) - (int)(lane * 8u);
+      int dst = ny_x64_obj_value_off(c, in->dst) - (int)(lane * 8u);
+      if (!ny_x64_obj_load_rax(c, src) ||
+          !ny_x64_obj_bytes(
+              c, (const unsigned char[]){0xf2, 0x48, 0x0f, 0x2a, 0xc0}, 5) ||
+          !ny_x64_obj_store_xmm(c, dst, 0))
         return false;
     }
     return true;
@@ -5390,6 +5419,9 @@ static bool ny_x64_obj_classify_values(nyr_x64_obj_ctx_t *c,
     case NYIR_VEC4_STORE_F64:
     case NYIR_VEC4_REDUCE_ADD_F64:
       need_b = 4;
+      break;
+    case NYIR_VEC4_I64_TO_F64:
+      need_a = 4;
       break;
     case NYIR_VEC4_ADD_F64:
     case NYIR_VEC4_SUB_F64:

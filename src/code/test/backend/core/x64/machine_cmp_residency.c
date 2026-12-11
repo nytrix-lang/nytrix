@@ -35,9 +35,11 @@ static bool build_cmp(const ny_native_target_info_t *target, int64_t constant,
   return ok;
 }
 
-/* Exercise nonconstant compare/select operands under enough pressure to
+/*
+ * Exercise nonconstant compare/select operands under enough pressure to
  * spill, including a scheduled ALU operation between the compare and select.
- * Run native machine code, not just an assembly-string assertion. */
+ * Run native machine code, not just an assembly-string assertion.
+ */
 static bool check_minmax(const ny_native_target_info_t *target, nyr_cmp_t cc,
                          bool inverse, unsigned pressure) {
   nyr_func_t ir;
@@ -97,8 +99,10 @@ static bool check_minmax(const ny_native_target_info_t *target, nyr_cmp_t cc,
   return ok;
 }
 
-/* A literal after CMP is flag-transparent in MIR, but XOR-zero is not.
- * Execute both branch directions with different allocation pressures. */
+/*
+ * A literal after CMP is flag-transparent in MIR, but XOR-zero is not.
+ * Execute both branch directions with different allocation pressures.
+ */
 static bool check_branch_zero(const ny_native_target_info_t *target,
                               nyr_cmp_t cc, unsigned pressure) {
   nyr_func_t ir;

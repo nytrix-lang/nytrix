@@ -533,8 +533,10 @@ static int run_short_circuit_phi_case(void) {
   return ok ? 0 : 1;
 }
 
-/* Large chain with explicit false-edge bridges, and a join PHI whose
- * result feeds the next diamond. Reuse slots instead of growing the IR. */
+/*
+ * Large chain with explicit false-edge bridges, and a join PHI whose
+ * result feeds the next diamond. Reuse slots instead of growing the IR.
+ */
 static int run_batched_phi_chain(void) {
   const char *name = "if-convert-batched-phi-chain";
   nyr_func_t f;

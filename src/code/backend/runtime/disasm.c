@@ -1000,6 +1000,22 @@ const char *nyr_internal_x64_disasm(const unsigned char *b, int64_t n,
       if (i >= n)
         goto unsupported;
       unsigned char mr = b[i++];
+      /* BMI2 scalar shifts use ModRM.reg for the destination, ModRM.r/m
+       * for the shifted value and VEX.vvvv for the count. */
+      if (map == 2 && opcode == 0xf7 && pp != 0 && !(vex3 & 4)) {
+        unsigned width = (vex3 & 0x80) ? 8 : 4;
+        unsigned dst = ((mr >> 3) & 7) + ((vex_rex & 4) ? 8 : 0);
+        unsigned count = (unsigned)(~vex3 >> 3) & 15;
+        char source[192];
+        if (!nyr_x64_rm(b, n, &i, mr, vex_rex, width, source,
+                        sizeof(source)))
+          goto unsupported;
+        DIS_SET(m, pp == 1 ? "shlx" : pp == 2 ? "sarx" : "shrx");
+        snprintf(args, sizeof(args), "%s, %s, %s",
+                 nyr_x64_reg(dst, width, vex_rex), source,
+                 nyr_x64_reg(count, width, vex_rex));
+        goto decoded;
+      }
       /*
        * vmovq/vmovd (VEX.66.0F 6E/7E): xmm <-> full-width gpr move.
        */

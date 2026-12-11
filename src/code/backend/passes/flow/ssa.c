@@ -1224,9 +1224,11 @@ void nyr_set_mem2reg_phi_enabled(bool enable) {
   nyr_mem2reg_phi_enabled = enable;
 }
 
-/* Sparse per-local access lists and a single batched PHI splice.  Local
+/*
+ * Sparse per-local access lists and a single batched PHI splice.  Local
  * access indices refer to the unchanged CFG throughout placement, so neither
- * PHI insertion nor a different local can invalidate the analysis. */
+ * PHI insertion nor a different local can invalidate the analysis.
+ */
 typedef struct {
   size_t next, block;
   bool store;
@@ -1255,8 +1257,10 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
   bool ok = false;
   if (!heads || !phi_heads || !access || !state || !queue)
     goto done;
-  /* One-based list indices; zero is the empty-list sentinel. Reverse
-   * construction preserves program order for upward-exposed uses. */
+  /*
+   * One-based list indices; zero is the empty-list sentinel. Reverse
+   * construction preserves program order for upward-exposed uses.
+   */
   for (size_t i = f->len; i-- > 0;) {
     const nyr_inst_t *in = &f->data[i];
     if ((in->op != NYIR_LOAD_LOCAL && in->op != NYIR_STORE_LOCAL) ||
@@ -1277,8 +1281,10 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
       else if (!(state[a->block] & DEF))
         state[a->block] |= USE;
     }
-    /* Backward worklist for the least liveness solution. Each block enters
-     * at most once; a local definition kills predecessor propagation. */
+    /*
+     * Backward worklist for the least liveness solution. Each block enters
+     * at most once; a local definition kills predecessor propagation.
+     */
     size_t tail = 0;
     for (size_t b = 0; b < n; ++b)
       if (state[b] & USE) {
@@ -1295,7 +1301,9 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
         }
       }
     }
-    /* Iterated dominance frontier, pruned by the computed live-in set. */
+    /*
+     * Iterated dominance frontier, pruned by the computed live-in set.
+     */
     tail = 0;
     for (size_t b = 0; b < n; ++b)
       if (state[b] & DEF)
@@ -1316,7 +1324,9 @@ static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
         }
       }
     }
-    /* Match the previous deterministic value allocation and PHI order. */
+    /*
+     * Match the previous deterministic value allocation and PHI order.
+     */
     for (size_t b = n; b-- > 0;) {
       if (!(state[b] & PLACED))
         continue;

@@ -9,6 +9,137 @@
 #include "code/backend/passes/verify/loop.h"
 #include "opt.h"
 
+static int64_t multi_exit_cells[16];
+
+/* A natural loop with a header PHI and two distinct conditional exits. The
+ * header only branches to the guard, so single-exit SCEV cannot analyze it.
+ * Copies around the IV, index, shift result and address exercise the bounded
+ * affine extraction used by the count-zero fallback. */
+static void build_multi_exit_address(nyr_func_t *f, bool second_exit,
+                                     bool early_return, bool unsafe_shift,
+                                     bool non_unit_step, bool descending,
+                                     bool weak_guard, bool deep_copy,
+                                     bool body_local_constants) {
+  nyr_opt_begin(f);
+  int base = nyr_opt_const(f, (int64_t)(intptr_t)multi_exit_cells);
+  int row = body_local_constants ? -1 : nyr_opt_const(f, 2);
+  int shift = body_local_constants ? -1 : nyr_opt_const(f, 3);
+  int zero = nyr_opt_const(f, 0);
+  int initial = descending ? nyr_opt_const(f, 3) : zero;
+  int one = nyr_opt_const(f, non_unit_step ? 2 : 1);
+  int limit = descending ? zero : nyr_opt_const(f, 4);
+  int stop = nyr_opt_const(f, 2);
+  nyr_opt_label(f, 9);
+  nyr_opt_br(f, 10);
+  nyr_opt_label(f, 10);
+  size_t phi_at = f->len;
+  int iv = f->next_value;
+  nyr_opt_phi(f, 9, initial, 15, initial);
+  nyr_opt_br(f, 11);
+  nyr_opt_label(f, 11);
+  int within = nyr_opt_cmp(f, iv, limit, weak_guard ? NYIR_CMP_NE
+                                           : descending ? NYIR_CMP_GE
+                                                        : NYIR_CMP_LT);
+  nyr_opt_br_if(f, within, 12);
+  nyr_opt_label(f, 20);
+  nyr_opt_br(f, 30);
+  nyr_opt_label(f, 12);
+  if (second_exit) {
+    int done = nyr_opt_cmp(f, iv, stop, NYIR_CMP_EQ);
+    nyr_opt_br_if(f, done, 21);
+  }
+  nyr_opt_label(f, 13);
+  if (body_local_constants) {
+    row = nyr_opt_const(f, 2);
+    shift = nyr_opt_const(f, 3);
+  }
+  int iv_copy = nyr_opt_emit_abc(f, NYIR_COPY, iv, -1, -1);
+  int index = nyr_opt_binop(f, NYIR_ADD_I64, row, iv_copy);
+  int index_copy = nyr_opt_emit_abc(f, NYIR_COPY, index, -1, -1);
+  if (deep_copy)
+    for (int c = 0; c < 40; ++c)
+      index_copy = nyr_opt_emit_abc(f, NYIR_COPY, index_copy, -1, -1);
+  int bytes = nyr_opt_binop(f, NYIR_SHL_I64, index_copy, shift);
+  if (unsafe_shift)
+    f->data[f->len - 1].flags |= NYIR_INST_F_NARROW32;
+  int byte_copy = nyr_opt_emit_abc(f, NYIR_COPY, bytes, -1, -1);
+  int address = nyr_opt_binop(f, NYIR_ADD_I64, base, byte_copy);
+  int address_copy = nyr_opt_emit_abc(f, NYIR_COPY, address, -1, -1);
+  nyr_opt_emit_abc(f, NYIR_STORE_I64, address_copy, -1, iv);
+  nyr_opt_br(f, 15);
+  nyr_opt_label(f, 15);
+  int next = nyr_opt_binop(f, descending ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                            iv, one);
+  nyr_opt_br(f, 10);
+  nyr_opt_label(f, 21);
+  if (early_return)
+    nyr_opt_ret(f, zero);
+  else
+    nyr_opt_br(f, 30);
+  nyr_opt_label(f, 30);
+  int result_address = nyr_opt_binop(
+      f, NYIR_ADD_I64, base, nyr_opt_const(f, descending ? 40 : 24));
+  int result = nyr_opt_emit_abc(f, NYIR_LOAD_I64, result_address, -1, -1);
+  nyr_opt_ret(f, result);
+  f->data[phi_at].phi_incoming[1].value = next;
+}
+
+static bool affine_multi_exit_regression(bool second_exit, bool early_return,
+                                         bool unsafe_shift, bool non_unit_step,
+                                         bool descending, bool weak_guard,
+                                         bool deep_copy, bool body_local_constants,
+                                         const char *optout,
+                                         bool expect_split) {
+  nyr_func_t f;
+  nyr_opt_unsetenv("NYTRIX_NO_AFFINE_MULTI_EXIT_ONLY");
+  nyr_opt_unsetenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
+  if (optout)
+    nyr_opt_setenv(optout, "1");
+  build_multi_exit_address(&f, second_exit, early_return, unsafe_shift,
+                           non_unit_step, descending, weak_guard, deep_copy,
+                           body_local_constants);
+  const char *case_name = optout ? optout
+                          : !second_exit ? "one-exit"
+                          : early_return ? "early-return"
+                          : unsafe_shift ? "narrow32-shift"
+                          : non_unit_step ? "unproven-step"
+                          : weak_guard ? "unproven-exit-test"
+                          : deep_copy ? "deep-copy"
+                          : body_local_constants ? "body-local-constants"
+                          : descending ? "descending-multi-exit"
+                                          : "multi-exit-only";
+  bool ok = nyr_opt_verify(&f, case_name);
+  nyr_scev_info_t info = {0};
+  if (ok)
+    ok = nyr_scev_analyze(&f, &info) && info.count == 0;
+  nyr_scev_free(&info);
+  long long before = 0;
+  if (ok && !unsafe_shift && !non_unit_step)
+    before = nyr_opt_eval(&f, case_name);
+  if (ok)
+    ok = nyr_affine_nest(&f) && nyr_opt_verify(&f, case_name);
+  size_t marked = 0;
+  for (size_t i = 0; i < f.len; ++i)
+    marked += (f.data[i].flags & NYIR_INST_F_AFFINE_ADDR_BASE) != 0;
+  ok = ok && (marked > 0) == expect_split;
+  if (ok && !unsafe_shift && !non_unit_step)
+    ok = nyr_opt_eval(&f, case_name) == before &&
+         (early_return || before == (descending ? 3 : 1));
+  if (ok && expect_split)
+    ok = nyr_licm(&f) && nyr_opt_verify(&f, "multi-exit/after-licm") &&
+         nyr_opt_eval(&f, "multi-exit/after-licm") == before;
+  if (!ok) {
+    fprintf(stderr, "[multi-exit-affine] regression failed: %s "
+                    "(marked=%zu expected=%d)\n",
+            case_name, marked, expect_split);
+    nyr_dump(stderr, &f, case_name);
+  }
+  nyr_ir_func_free(&f);
+  nyr_opt_unsetenv("NYTRIX_NO_AFFINE_MULTI_EXIT_ONLY");
+  nyr_opt_unsetenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
+  return ok;
+}
+
 static int root_copy(const nyr_func_t *f, const int *defs, int value) {
   for (int depth = 0; f && defs && value >= 0 && value < f->next_value &&
                       defs[value] >= 0 && depth < 16;
@@ -183,6 +314,31 @@ static bool affine_address_regression(int iv_scale, int form) {
 }
 
 int main(void) {
+  if (!affine_multi_exit_regression(true, false, false, false, false, false,
+                                     false, false, NULL, true) ||
+      !affine_multi_exit_regression(true, false, false, false, true, false,
+                                     false, false, NULL, true) ||
+      !affine_multi_exit_regression(true, false, false, false, true, false,
+                                     false, true, NULL, true) ||
+      !affine_multi_exit_regression(true, true, false, false, false, false,
+                                     false, false, NULL, true) ||
+      !affine_multi_exit_regression(false, false, false, false, false, false,
+                                     false, false, NULL, false) ||
+      !affine_multi_exit_regression(true, false, true, false, false, false,
+                                     false, false, NULL, false) ||
+      !affine_multi_exit_regression(true, false, false, true, false, false,
+                                     false, false, NULL, false) ||
+      !affine_multi_exit_regression(true, false, false, false, false, true,
+                                     false, false, NULL, false) ||
+      !affine_multi_exit_regression(true, false, false, false, false, false,
+                                     true, false, NULL, false) ||
+      !affine_multi_exit_regression(true, false, false, false, false, false,
+                                     false, false,
+                                     "NYTRIX_NO_AFFINE_MULTI_EXIT_ONLY", false) ||
+      !affine_multi_exit_regression(true, false, false, false, false, false,
+                                     false, false,
+                                     "NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT", false))
+    return 1;
   if (!affine_address_regression(1, 0) || !affine_address_regression(2, 0) ||
       !affine_address_regression(1, 1) || !affine_address_regression(1, 2) ||
       !affine_address_regression(1, 3))

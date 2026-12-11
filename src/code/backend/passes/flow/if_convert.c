@@ -322,8 +322,10 @@ static void ifc_local_index_free(ifc_local_index_t *index) {
   *index = (ifc_local_index_t){0};
 }
 
-/* The CFG snapshot remains immutable while collecting a batch. Most loads
- * in a long chain of diamonds have the same dominating initialization. */
+/*
+ * The CFG snapshot remains immutable while collecting a batch. Most loads
+ * in a long chain of diamonds have the same dominating initialization.
+ */
 static void ifc_local_index_init(ifc_local_index_t *index, const nyr_func_t *f) {
   size_t count = nyr_max_local(f);
   if (f->len < 512 || count == 0 || count > 65536 ||
@@ -891,8 +893,10 @@ static bool ifc_rewrite_store_only(nyr_func_t *f, size_t branch,
   bool in_place = region_end != SIZE_MAX && region_end <= f->len &&
                   region_end >= branch && region_end - branch >= inserted;
   if (in_place) {
-    /* Exclusive adjacent arms have no other entry and no join PHI. Their
-     * vacated instruction slots hold the straight-line replacement. */
+    /*
+     * Exclusive adjacent arms have no other entry and no join PHI. Their
+     * vacated instruction slots hold the straight-line replacement.
+     */
     for (size_t i = branch; i < region_end; ++i)
       (void)nyr_erase_instruction(f, i);
   } else {
@@ -2553,10 +2557,12 @@ bool nyr_if_convert(nyr_func_t *f) {
   return true;
 }
 
-/* A forward diamond's entire interval is owned by its two exclusive arms
+/*
+ * A forward diamond's entire interval is owned by its two exclusive arms
  * and optional empty bridges. This permits overwriting that region in place.
  * All join PHIs must have exactly the two arm predecessors. No labels with
- * indirect uses, backward branches, or unrelated intervening blocks. */
+ * indirect uses, backward branches, or unrelated intervening blocks.
+ */
 static bool ifc_batch_region(const nyr_func_t *f, const nyr_cfg_t *cfg,
                              size_t header, size_t join, size_t false_arm,
                              size_t true_arm) {

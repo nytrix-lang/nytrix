@@ -1546,7 +1546,9 @@ static void cny_postfix(cny_t *p, cny_sb_t *n, int *level, int root) {
   }
 }
 
-/* A repeated indexed lvalue must evaluate each subscript only once. */
+/*
+ * A repeated indexed lvalue must evaluate each subscript only once.
+ */
 static int cny_compound_target(cny_t *p, const cny_sb_t *target,
                                cny_sb_t *safe) {
   const char *s = target->data;
@@ -4399,8 +4401,10 @@ static int cny_convert_nyc_ny(const char *src, size_t n,
   cny_sb_t intermediate = {0};
   if (cny_convert_nyc_nyr(src, n, input_path, &intermediate, err, err_len)) {
     free(intermediate.data);
-    /* The scalar NYIR printer has no array-layout model. Allow the C syntax
-     * converter to handle complete, supported array programs instead. */
+    /*
+     * The scalar NYIR printer has no array-layout model. Allow the C syntax
+     * converter to handle complete, supported array programs instead.
+     */
     if (memchr(src, '[', n)) {
       cny_sb_t legacy = {0};
       cny_sb_add(&legacy, ";; C array syntax converter -> Ny\nuse core\n\n");

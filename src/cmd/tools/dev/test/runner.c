@@ -225,8 +225,12 @@ static int bench_compact_report;
  */
 static int bench_focus = 0;
 static double bench_focus_pct = 10.0;
-/* An explicitly targeted single fixture is always reported in focus mode. */
+/*
+ * An explicitly targeted single fixture is always reported in focus mode.
+ */
 static int bench_focus_single = 0;
+/* The ny-test argv, recorded once for benchmark report provenance. */
+static char bench_command_line[1024];
 static void print_section(const char *name);
 static uint64_t fnv1a_update(uint64_t h, const void *ptr, size_t n);
 static uint64_t test_sig(const char *path, const char *bin,
@@ -279,6 +283,8 @@ static int path_is_repl_test(const char *p);
 static int path_is_stdlib_source(const char *p);
 static int run_progress_selftest(const char *bin, int timeout_sec);
 static int run_bench_report_selftest(void);
+static int run_bench_report_from_json(const char *json_path, const char *out,
+                                      const char *bin, int timeout_sec);
 static int run_bench_c_wrapper_selftest(void);
 static int run_shape_generator_selftest(void);
 static int make_test_capture_tmp(char *tmp, size_t tmp_len, const char *prefix);
@@ -8168,6 +8174,12 @@ static int ny_test_dispatch_subcmd(int argc, char **argv) {
 }
 
 int ny_test_main(int argc, char **argv) {
+  for (int i = 0, used = 0; i < argc && argv && argv[i]; ++i) {
+    int n = snprintf(bench_command_line + used, sizeof(bench_command_line) - (size_t)used,
+                     "%s%s", i ? " " : "", argv[i]);
+    if (n < 0 || used + n >= (int)sizeof(bench_command_line)) break;
+    used += n;
+  }
   if (argc > 0 && argv && argv[0]) {
     char test_executable[PATH_MAX];
 #ifdef _WIN32
@@ -8412,6 +8424,14 @@ int ny_test_main(int argc, char **argv) {
       return run_progress_selftest(bin, timeout_sec);
     else if (!strcmp(a, "--bench-report-selftest"))
       return run_bench_report_selftest();
+    else if (!strcmp(a, "--report-from-json")) {
+      if (i + 2 >= argc) {
+        nyt_err("ny-test", "usage: --report-from-json BENCH.json OUT.md");
+        return 2;
+      }
+      return run_bench_report_from_json(argv[i + 1], argv[i + 2], bin,
+                                        timeout_sec);
+    }
     else if (!strcmp(a, "--bench-c-wrapper-selftest"))
       return run_bench_c_wrapper_selftest();
     else if (!strcmp(a, "--bench-compiler-selftest"))
@@ -9502,6 +9522,23 @@ typedef struct {
  * Keep verbose benchmark artifacts useful in Markdown without allowing one
  * generated function or pass dump to dominate the entire report.
  */
+/* Paths under the repository root print as `./...`; the absolute prefix
+ * repeated on every row is noise. NYTRIX_ROOT, else the working directory. */
+static const char *bench_report_root(size_t *len) {
+  static char root[PATH_MAX];
+  static size_t root_len = SIZE_MAX;
+  if (root_len == SIZE_MAX) {
+    const char *env = getenv("NYTRIX_ROOT");
+    root_len = 0;
+    if (env && *env && strlen(env) < sizeof(root)) snprintf(root, sizeof(root), "%s", env);
+    else if (!getcwd(root, sizeof(root))) root[0] = 0;
+    root_len = strlen(root);
+    while (root_len > 1 && root[root_len - 1] == '/') root[--root_len] = 0;
+  }
+  *len = root_len;
+  return root;
+}
+
 static void bench_report_block_n(FILE *report, const char *heading,
                                  const char *fence, const char *text, size_t len);
 
@@ -9540,11 +9577,22 @@ static void bench_report_block_n_cap(FILE *report, const char *heading,
   fprintf(report, " (%zu B)</summary>\n\n", len);
   for (size_t i = 0; i < ticks; ++i) fputc('`', report);
   fprintf(report, "%s\n", fence);
-  /* Preserve all printable text without allowing terminal control sequences
-   * or embedded Markdown fences to alter the report structure. */
-  size_t start = 0;
+  /*
+   * Preserve all printable text without allowing terminal control sequences
+   * or embedded Markdown fences to alter the report structure.
+   */
+  size_t start = 0, root_len = 0;
+  const char *root = bench_report_root(&root_len);
   for (size_t i = 0; i < len; ++i) {
     unsigned char ch = (unsigned char)text[i];
+    if (root_len > 1 && i + root_len < len && text[i + root_len] == '/' &&
+        !memcmp(text + i, root, root_len)) {
+      if (i > start) fwrite(text + start, 1, i - start, report);
+      fputc('.', report);
+      i += root_len - 1;
+      start = i + 1;
+      continue;
+    }
     if ((ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') || ch == 0x7f) {
       if (i > start) fwrite(text + start, 1, i - start, report);
       fprintf(report, "\\x%02x", (unsigned)ch);
@@ -10008,9 +10056,11 @@ static int bench_run_capture(char *const argv[], int timeout_sec,
   return bench_run_capture_usage(argv, timeout_sec, output_path, NULL);
 }
 
-/* The report phase is separate from timed runs. Show the exact child stage
+/*
+ * The report phase is separate from timed runs. Show the exact child stage
  * before launching it, and count incomplete diagnostics without inventing
- * measurements or silently treating a timeout as a complete dump. */
+ * measurements or silently treating a timeout as a complete dump.
+ */
 typedef struct {
   size_t attempted, failed, timed_out;
   int timeout_sec;
@@ -10562,6 +10612,20 @@ typedef struct {
   int fixture_workers;
   int route_workers;
   int runtime_counters_enabled;
+  /*
+   * Provenance: the revision alone does not identify the measured compiler
+   * when the tree carries uncommitted work, or when NYTRIX_* feature flags
+   * change code generation for the whole run.
+   */
+  char compiler_version[128];
+  char tree_state[16];
+  int tree_modified, tree_untracked;
+  char tree_diff_fnv64[32];
+  char command_line[1024];
+  char env_flags[1024];
+  char llvm_runtime[96];
+  char virtualization[64];
+  int host_cpus;
 } BenchEnvironment;
 
 static void bench_compiler_binary_fingerprint(const char *path, char *dst,
@@ -10723,6 +10787,137 @@ static void bench_target_features(char *dst, size_t cap) {
 #endif
 }
 
+/*
+ * Report-only provenance. Every probe degrades to "unknown"; none can fail
+ * or slow a benchmark run beyond a few short git invocations. Environment
+ * values whose names look like credentials are never recorded.
+ */
+static bool bench_env_name_secret(const char *name, size_t len) {
+  static const char *const marks[] = {"TOKEN", "SECRET", "PASS", "KEY",
+                                      "AUTH", "CRED", "COOKIE"};
+  for (size_t m = 0; m < sizeof(marks) / sizeof(marks[0]); ++m) {
+    size_t ml = strlen(marks[m]);
+    for (size_t i = 0; i + ml <= len; ++i)
+      if (!strncmp(name + i, marks[m], ml))
+        return true;
+  }
+  return false;
+}
+
+#ifndef _WIN32
+extern char **environ;
+#endif
+
+static void bench_collect_provenance(const char *root, const char *bin,
+                                     BenchEnvironment *env) {
+  snprintf(env->tree_state, sizeof(env->tree_state), "unknown");
+  snprintf(env->tree_diff_fnv64, sizeof(env->tree_diff_fnv64), "unavailable");
+  env->tree_modified = env->tree_untracked = -1;
+  snprintf(env->command_line, sizeof(env->command_line), "%s",
+           bench_command_line[0] ? bench_command_line : "unknown");
+  if (bin && *bin) {
+    char *version_argv[] = {(char *)bin, "--version", NULL};
+    bench_capture_first_line(version_argv, env->compiler_version,
+                             sizeof(env->compiler_version));
+  } else {
+    snprintf(env->compiler_version, sizeof(env->compiler_version), "unknown");
+  }
+  char tmp[PATH_MAX];
+  if (root && *root && make_test_capture_path(tmp, sizeof(tmp), "bench-meta") >= 0) {
+    char *status_argv[] = {"git", "-C", (char *)root, "status", "--porcelain=v1",
+                           NULL};
+    char *out = bench_run_capture(status_argv, 30, tmp) == 0
+                    ? read_whole_file(tmp) : NULL;
+    if (out) {
+      env->tree_modified = env->tree_untracked = 0;
+      for (const char *line = out; *line;) {
+        const char *end = strchr(line, '\n');
+        if (end != line) {
+          if (!strncmp(line, "?? ", 3)) env->tree_untracked++;
+          else env->tree_modified++;
+        }
+        if (!end) break;
+        line = end + 1;
+      }
+      snprintf(env->tree_state, sizeof(env->tree_state), "%s",
+               env->tree_modified || env->tree_untracked ? "dirty" : "clean");
+      free(out);
+    }
+    remove(tmp);
+    char *diff_argv[] = {"git", "-C", (char *)root, "diff", "HEAD", "--no-color",
+                         "--no-ext-diff", "--binary", NULL};
+    if (bench_run_capture(diff_argv, 60, tmp) == 0)
+      bench_compiler_binary_fingerprint(tmp, env->tree_diff_fnv64,
+                                        sizeof(env->tree_diff_fnv64));
+    remove(tmp);
+  }
+  size_t used = 0, paths = 0;
+  env->env_flags[0] = 0;
+#ifndef _WIN32
+  for (char **e = environ; e && *e; ++e) {
+    const char *eq = strchr(*e, '=');
+    if (!eq || (strncmp(*e, "NYTRIX_", 7) && strncmp(*e, "NY_", 3)))
+      continue;
+    size_t name_len = (size_t)(eq - *e);
+    /* Paths the runner exports for its own children are not run settings. */
+    if (!strncmp(*e, "NYTRIX_NY_TEST_BIN=", 19))
+      continue;
+    /* Tool and directory paths the wrappers export are plumbing; counting
+     * them keeps real feature flags within the field. */
+    if (eq[1] == '/') {
+      ++paths;
+      continue;
+    }
+    char item[256];
+    if (bench_env_name_secret(*e, name_len))
+      snprintf(item, sizeof(item), "%.*s=<redacted>", (int)name_len, *e);
+    else
+      snprintf(item, sizeof(item), "%s", *e);
+    size_t len = strlen(item);
+    if (used + len + 2 >= sizeof(env->env_flags) - 4) {
+      snprintf(env->env_flags + used, sizeof(env->env_flags) - used, "%s...",
+               used ? " " : "");
+      break;
+    }
+    used += (size_t)snprintf(env->env_flags + used, sizeof(env->env_flags) - used,
+                             "%s%s", used ? " " : "", item);
+  }
+#endif
+  if (paths && used + 40 < sizeof(env->env_flags))
+    snprintf(env->env_flags + used, sizeof(env->env_flags) - used,
+             "%s(+%zu path settings omitted)", used ? " " : "", paths);
+  else if (!used && !env->env_flags[0])
+    snprintf(env->env_flags, sizeof(env->env_flags), "none");
+  snprintf(env->llvm_runtime, sizeof(env->llvm_runtime), "unknown");
+#ifndef _WIN32
+  if (bin && *bin) {
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", bin);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+      snprintf(slash, sizeof(dir) - (size_t)(slash - dir), "/llvm-local");
+      DIR *d = opendir(dir);
+      if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL)
+          if (!strncmp(de->d_name, "libLLVM", 7) && strstr(de->d_name, ".so.")) {
+            snprintf(env->llvm_runtime, sizeof(env->llvm_runtime), "%s",
+                     de->d_name);
+            break;
+          }
+        closedir(d);
+      }
+    }
+  }
+#endif
+  env->host_cpus = (int)ny_cpu_count();
+  snprintf(env->virtualization, sizeof(env->virtualization), "%s",
+           !strcmp(env->os, "linux")
+               ? (bench_str_contains_ci(env->target_features, " hypervisor")
+                      ? "hypervisor flag set" : "no hypervisor flag")
+               : "unknown");
+}
+
 static void bench_collect_environment(const char *root, const char *bin,
                                       const char *target, const char *opt_level,
                                       const char *tier, const char *engine,
@@ -10811,6 +11006,7 @@ static void bench_collect_environment(const char *root, const char *bin,
   } else {
     snprintf(env->compiler_revision, sizeof(env->compiler_revision), "unknown");
   }
+  bench_collect_provenance(root, bin, env);
 }
 
 /*
@@ -16239,12 +16435,21 @@ static void bench_write_json(FILE *f, const BenchTable *t,
             "\"measurement_mode\":\"%s\","
             "\"timing_source_scope\":\"per-row\","
             "\"runtime_counters_enabled\":%s,"
-            "\"samples\":%d,\"warmups\":%d},\n",
+            "\"samples\":%d,\"warmups\":%d,",
             env->fixture_workers, env->route_workers,
             env->fixture_workers > 1 ? "parallel-fixtures-sequential-routes"
                                      : "isolated-serial",
             env->runtime_counters_enabled ? "true" : "false", env->samples,
             env->warmups);
+    bench_json_string_field(f, "compiler_version", env->compiler_version);
+    bench_json_string_field(f, "tree_state", env->tree_state);
+    bench_json_string_field(f, "tree_diff_fnv64", env->tree_diff_fnv64);
+    bench_json_string_field(f, "command_line", env->command_line);
+    bench_json_string_field(f, "env_flags", env->env_flags);
+    bench_json_string_field(f, "llvm_runtime", env->llvm_runtime);
+    bench_json_string_field(f, "virtualization", env->virtualization);
+    fprintf(f, "\"tree_modified\":%d,\"tree_untracked\":%d,\"host_cpus\":%d},\n",
+            env->tree_modified, env->tree_untracked, env->host_cpus);
   }
   fprintf(f, "  \"noise_threshold_pct\": %.3f,\n", bench_noise_limit_pct());
   fprintf(f, "  \"benchmarks\": [\n");
@@ -16387,11 +16592,14 @@ static void bench_write_json(FILE *f, const BenchTable *t,
             "\"gcc_total_ms\":%.6f,\"gcc_min\":%.6f,\"gcc_max\":%.6f,"
             "\"gcc_p95\":%.6f,\"gcc_noise_pct\":%.4f,"
             "\"gcc_dispersion_pct\":%.4f,\"gcc_unstable\":%s,"
+            "\"gcc_timer_fallback\":%s,\"nyc_timer_fallback\":%s,"
             "\"ny_gcc_ratio\":%.6f,\"ny_gcc_comparable\":%s,"
             "\"gcc_c_ratio\":%.6f,\"gcc_c_comparable\":%s,",
             r->gcc_runs, r->gcc_rc, r->gcc_failures, r->gcc_total_ms,
             r->gcc_min, r->gcc_max, r->gcc_p95, r->gcc_noise_pct,
             r->gcc_dispersion_pct, r->gcc_unstable ? "true" : "false",
+            r->gcc_timer_fallback ? "true" : "false",
+            r->nyc_timer_fallback ? "true" : "false",
             ny_gcc_valid ? r->ny_ms / r->gcc_ms : 0.0,
             ny_gcc_valid ? "true" : "false",
             gcc_c_valid ? r->gcc_ms / r->c_ms : 0.0,
@@ -16937,6 +17145,275 @@ static bool bench_update_measurements(const char *root, const BenchTable *table,
 }
 
 #include "report.h"
+
+/*
+ * Rebuild the Markdown report from a saved bench JSON without re-running
+ * any benchmark: the writer emits one flat object per line, so a key table
+ * maps every value back onto its BenchRow / BenchEnvironment field. Timer
+ * kinds are recovered from the *_timing_source strings the writer derives
+ * from the same flags. Unknown keys are ignored; missing keys stay zero.
+ */
+typedef enum { BJ_STR, BJ_DBL, BJ_INT, BJ_BOOL, BJ_SIZE, BJ_U64, BJ_UNS } BenchJsonType;
+typedef struct {
+  const char *key;
+  size_t off, size;
+  BenchJsonType type;
+} BenchJsonField;
+
+#define BJ(field, key, type) {key, offsetof(BenchRow, field), sizeof(((BenchRow *)0)->field), type}
+static const BenchJsonField bench_json_row_fields[] = {
+    BJ(name, "name", BJ_STR), BJ(path, "path", BJ_STR), BJ(backend, "backend", BJ_STR),
+    BJ(engine, "engine", BJ_STR), BJ(cache, "cache", BJ_STR), BJ(checksum, "checksum", BJ_STR),
+    BJ(ny_checksum, "ny_checksum", BJ_STR), BJ(llvm_checksum, "llvm_checksum", BJ_STR),
+    BJ(c_checksum, "c_checksum", BJ_STR), BJ(checksum_ok, "checksum_ok", BJ_BOOL),
+    BJ(ny_argv, "ny_argv", BJ_STR), BJ(ny_stats_argv, "ny_stats_argv", BJ_STR),
+    BJ(ny_ms, "ny_native_ms", BJ_DBL), BJ(ny_compile_ms, "ny_compile_ms", BJ_DBL),
+    BJ(ny_link_ms, "ny_link_ms", BJ_DBL), BJ(ny_opt_ms, "ny_opt_ms", BJ_DBL),
+    BJ(ny_total_ms, "ny_total_ms", BJ_DBL), BJ(ny_jit_compile_ms, "ny_jit_compile_ms", BJ_DBL),
+    BJ(ny_jit_run_ms, "ny_jit_run_ms", BJ_DBL), BJ(ny_code_bytes, "ny_code_bytes", BJ_SIZE),
+    BJ(ny_code_bytes_seen, "ny_code_bytes_seen", BJ_BOOL),
+    BJ(ny_specialization_code_bytes, "ny_specialization_code_bytes", BJ_SIZE),
+    BJ(ny_specialization_code_functions, "ny_specialization_code_functions", BJ_SIZE),
+    BJ(ny_specialization_max_function_bytes, "ny_specialization_max_function_bytes", BJ_SIZE),
+    BJ(ny_specialization_metrics_seen, "ny_specialization_metrics_seen", BJ_BOOL),
+    BJ(ny_peak_compiler_rss_kb, "ny_peak_compiler_rss_kb", BJ_SIZE),
+    BJ(ny_peak_compiler_rss_seen, "ny_peak_compiler_rss_seen", BJ_BOOL),
+    BJ(ny_static_metrics_seen, "ny_static_metrics_seen", BJ_BOOL),
+    BJ(ny_runtime_calls, "ny_runtime_calls", BJ_SIZE), BJ(ny_dynamic_ops, "ny_dynamic_ops", BJ_SIZE),
+    BJ(ny_tag_checks, "ny_tag_checks", BJ_SIZE), BJ(ny_box_unbox, "ny_box_unbox", BJ_SIZE),
+    BJ(ny_heap_allocations, "ny_heap_allocations", BJ_SIZE),
+    BJ(ny_bounds_checks, "ny_bounds_checks", BJ_SIZE), BJ(ny_direct_calls, "ny_direct_calls", BJ_SIZE),
+    BJ(ny_indirect_calls, "ny_indirect_calls", BJ_SIZE),
+    BJ(ny_unknown_effects, "ny_unknown_effects", BJ_SIZE),
+    BJ(ny_alias_unresolved, "ny_alias_unresolved", BJ_SIZE),
+    BJ(ny_vector_attempted, "ny_vector_attempted", BJ_SIZE),
+    BJ(ny_vector_rejected, "ny_vector_rejected", BJ_SIZE), BJ(ny_vectorized, "ny_vectorized", BJ_SIZE),
+    BJ(ny_spills, "ny_spills", BJ_SIZE), BJ(ny_reloads, "ny_reloads", BJ_SIZE),
+    BJ(ny_hw_counters_seen, "ny_hw_counters_seen", BJ_BOOL), BJ(ny_hw_cycles, "ny_hw_cycles", BJ_U64),
+    BJ(ny_hw_instructions, "ny_hw_instructions", BJ_U64), BJ(ny_hw_branches, "ny_hw_branches", BJ_U64),
+    BJ(ny_hw_branch_misses, "ny_hw_branch_misses", BJ_U64),
+    BJ(ny_hw_cache_misses, "ny_hw_cache_misses", BJ_U64),
+    BJ(llvm_hw_counters_seen, "llvm_hw_counters_seen", BJ_BOOL),
+    BJ(llvm_hw_cycles, "llvm_hw_cycles", BJ_U64), BJ(llvm_hw_instructions, "llvm_hw_instructions", BJ_U64),
+    BJ(llvm_hw_branches, "llvm_hw_branches", BJ_U64),
+    BJ(llvm_hw_branch_misses, "llvm_hw_branch_misses", BJ_U64),
+    BJ(llvm_hw_cache_misses, "llvm_hw_cache_misses", BJ_U64),
+    BJ(ny_runtime_counters_seen, "ny_runtime_counters_seen", BJ_BOOL),
+    BJ(ny_runtime_alloc_count, "ny_runtime_alloc_count", BJ_SIZE),
+    BJ(ny_runtime_realloc_count, "ny_runtime_realloc_count", BJ_SIZE),
+    BJ(llvm_ms, "ny_llvm_ms", BJ_DBL), BJ(llvm_total_ms, "llvm_total_ms", BJ_DBL),
+    BJ(c_ms, "c_ms", BJ_DBL), BJ(c_total_ms, "c_total_ms", BJ_DBL), BJ(wall_ms, "driver_wall_ms", BJ_DBL),
+    BJ(ny_hw_l1_dcache_load_misses, "ny_hw_l1_dcache_load_misses", BJ_U64),
+    BJ(llvm_hw_l1_dcache_load_misses, "llvm_hw_l1_dcache_load_misses", BJ_U64),
+    BJ(c_hw_counters_seen, "c_hw_counters_seen", BJ_BOOL), BJ(c_hw_cycles, "c_hw_cycles", BJ_U64),
+    BJ(c_hw_instructions, "c_hw_instructions", BJ_U64), BJ(c_hw_branches, "c_hw_branches", BJ_U64),
+    BJ(c_hw_branch_misses, "c_hw_branch_misses", BJ_U64),
+    BJ(c_hw_l1_dcache_load_misses, "c_hw_l1_dcache_load_misses", BJ_U64),
+    BJ(nyc_ms, "nyc_ms", BJ_DBL), BJ(nyc_available, "nyc_available", BJ_BOOL),
+    BJ(nyc_note, "nyc_note", BJ_STR), BJ(nyc_checksum, "nyc_checksum", BJ_STR),
+    BJ(nyc_runs, "nyc_runs", BJ_INT), BJ(nyc_rc, "nyc_rc", BJ_INT), BJ(nyc_failures, "nyc_failures", BJ_INT),
+    BJ(nyc_total_ms, "nyc_total_ms", BJ_DBL), BJ(nyc_min, "nyc_min", BJ_DBL), BJ(nyc_max, "nyc_max", BJ_DBL),
+    BJ(nyc_p95, "nyc_p95", BJ_DBL), BJ(nyc_noise_pct, "nyc_noise_pct", BJ_DBL),
+    BJ(nyc_dispersion_pct, "nyc_dispersion_pct", BJ_DBL), BJ(nyc_unstable, "nyc_unstable", BJ_BOOL),
+    BJ(nyc_timer_fallback, "nyc_timer_fallback", BJ_BOOL),
+    BJ(llvm_compile_ms, "llvm_compile_ms", BJ_DBL), BJ(c_compile_ms, "c_compile_ms", BJ_DBL),
+    BJ(nyc_compile_ms, "nyc_compile_ms", BJ_DBL), BJ(gcc_ms, "gcc_ms", BJ_DBL),
+    BJ(gcc_compile_ms, "gcc_compile_ms", BJ_DBL), BJ(gcc_available, "gcc_available", BJ_BOOL),
+    BJ(gcc_note, "gcc_note", BJ_STR), BJ(gcc_checksum, "gcc_checksum", BJ_STR),
+    BJ(gcc_runs, "gcc_runs", BJ_INT), BJ(gcc_rc, "gcc_rc", BJ_INT), BJ(gcc_failures, "gcc_failures", BJ_INT),
+    BJ(gcc_total_ms, "gcc_total_ms", BJ_DBL), BJ(gcc_min, "gcc_min", BJ_DBL), BJ(gcc_max, "gcc_max", BJ_DBL),
+    BJ(gcc_p95, "gcc_p95", BJ_DBL), BJ(gcc_noise_pct, "gcc_noise_pct", BJ_DBL),
+    BJ(gcc_dispersion_pct, "gcc_dispersion_pct", BJ_DBL), BJ(gcc_unstable, "gcc_unstable", BJ_BOOL),
+    BJ(gcc_timer_fallback, "gcc_timer_fallback", BJ_BOOL),
+    BJ(ny_rc, "ny_rc", BJ_INT), BJ(llvm_rc, "llvm_rc", BJ_INT), BJ(c_rc, "c_rc", BJ_INT),
+    BJ(ny_failures, "ny_failures", BJ_INT), BJ(llvm_failures, "llvm_failures", BJ_INT),
+    BJ(c_failures, "c_failures", BJ_INT), BJ(ny_runs, "ny_runs", BJ_INT),
+    BJ(llvm_runs, "llvm_runs", BJ_INT), BJ(c_runs, "c_runs", BJ_INT),
+    BJ(ny_min, "ny_min", BJ_DBL), BJ(ny_max, "ny_max", BJ_DBL), BJ(ny_p95, "ny_p95", BJ_DBL),
+    BJ(ny_dispersion_pct, "ny_dispersion_pct", BJ_DBL), BJ(ny_noise_pct, "ny_noise_pct", BJ_DBL),
+    BJ(ny_unstable, "ny_unstable", BJ_BOOL), BJ(llvm_min, "llvm_min", BJ_DBL),
+    BJ(llvm_max, "llvm_max", BJ_DBL), BJ(llvm_p95, "llvm_p95", BJ_DBL),
+    BJ(llvm_dispersion_pct, "llvm_dispersion_pct", BJ_DBL), BJ(llvm_noise_pct, "llvm_noise_pct", BJ_DBL),
+    BJ(llvm_unstable, "llvm_unstable", BJ_BOOL), BJ(c_min, "c_min", BJ_DBL), BJ(c_max, "c_max", BJ_DBL),
+    BJ(c_p95, "c_p95", BJ_DBL), BJ(c_dispersion_pct, "c_dispersion_pct", BJ_DBL),
+    BJ(c_noise_pct, "c_noise_pct", BJ_DBL), BJ(c_unstable, "c_unstable", BJ_BOOL),
+    BJ(native_c_budget, "native_c_budget", BJ_DBL), BJ(native_llvm_budget, "native_llvm_budget", BJ_DBL),
+    BJ(compile_ms_budget, "compile_ms_budget", BJ_DBL), BJ(code_bytes_budget, "code_bytes_budget", BJ_SIZE),
+    BJ(static_budget_mask, "static_budget_mask", BJ_UNS),
+    BJ(native_llvm_confirmation_seen, "native_llvm_confirmation_seen", BJ_BOOL),
+    BJ(native_llvm_confirmation_ratio, "native_llvm_confirmation_ratio", BJ_DBL),
+    BJ(native_llvm_confirmation_passed, "native_llvm_confirmation_passed", BJ_BOOL),
+    BJ(native_c_confirmation_seen, "native_c_confirmation_seen", BJ_BOOL),
+    BJ(native_c_confirmation_ratio, "native_c_confirmation_ratio", BJ_DBL),
+    BJ(native_c_confirmation_passed, "native_c_confirmation_passed", BJ_BOOL),
+    BJ(budget_failed, "budget_failed", BJ_BOOL), BJ(ny_timer_fallback, "ny_timer_fallback", BJ_BOOL),
+    BJ(llvm_timer_fallback, "llvm_timer_fallback", BJ_BOOL),
+};
+#undef BJ
+#define BJE(field, key, type) {key, offsetof(BenchEnvironment, field), sizeof(((BenchEnvironment *)0)->field), type}
+static const BenchJsonField bench_json_env_fields[] = {
+    BJE(os, "os", BJ_STR), BJE(arch, "arch", BJ_STR), BJE(cpu_model, "cpu_model", BJ_STR),
+    BJE(target, "target", BJ_STR), BJE(target_features, "target_features", BJ_STR),
+    BJE(compiler_binary, "compiler_binary", BJ_STR),
+    BJE(compiler_binary_fnv64, "compiler_binary_fnv64", BJ_STR),
+    BJE(c_compiler, "c_compiler", BJ_STR), BJE(c_compiler_version, "c_compiler_version", BJ_STR),
+    BJE(c_flags, "c_flags", BJ_STR), BJE(gcc_compiler, "gcc_compiler", BJ_STR),
+    BJE(gcc_compiler_version, "gcc_compiler_version", BJ_STR), BJE(gcc_flags, "gcc_flags", BJ_STR),
+    BJE(nyc_compiler, "nyc_compiler", BJ_STR), BJE(nyc_compiler_version, "nyc_compiler_version", BJ_STR),
+    BJE(nyc_flags, "nyc_flags", BJ_STR), BJE(compiler_revision, "compiler_revision", BJ_STR),
+    BJE(opt_level, "opt_level", BJ_STR), BJE(profile, "profile", BJ_STR), BJE(tier, "tier", BJ_STR),
+    BJE(engine, "engine", BJ_STR), BJE(cache, "cache", BJ_STR),
+    BJE(fixture_workers, "fixture_workers", BJ_INT), BJE(route_workers, "route_workers", BJ_INT),
+    BJE(runtime_counters_enabled, "runtime_counters_enabled", BJ_BOOL),
+    BJE(samples, "samples", BJ_INT), BJE(warmups, "warmups", BJ_INT),
+    BJE(compiler_version, "compiler_version", BJ_STR), BJE(tree_state, "tree_state", BJ_STR),
+    BJE(tree_diff_fnv64, "tree_diff_fnv64", BJ_STR), BJE(command_line, "command_line", BJ_STR),
+    BJE(env_flags, "env_flags", BJ_STR), BJE(llvm_runtime, "llvm_runtime", BJ_STR),
+    BJE(virtualization, "virtualization", BJ_STR), BJE(tree_modified, "tree_modified", BJ_INT),
+    BJE(tree_untracked, "tree_untracked", BJ_INT), BJE(host_cpus, "host_cpus", BJ_INT),
+};
+#undef BJE
+
+/* Parse one JSON string at *pp (after the opening quote) into dst. */
+static const char *bench_json_read_string(const char *p, char *dst, size_t cap) {
+  size_t n = 0;
+  while (*p && *p != '"') {
+    char ch = *p++;
+    if (ch == '\\' && *p) {
+      char esc = *p++;
+      ch = esc == 'n' ? '\n' : esc == 't' ? '\t' : esc == 'r' ? '\r' :
+           esc == 'b' ? '\b' : esc == 'f' ? '\f' : esc;
+      if (esc == 'u') {
+        unsigned code = 0;
+        for (int k = 0; k < 4 && isxdigit((unsigned char)*p); ++k, ++p)
+          code = code * 16 + (unsigned)(isdigit((unsigned char)*p) ? *p - '0'
+                                                                   : (tolower((unsigned char)*p) - 'a' + 10));
+        ch = code < 128 ? (char)code : '?';
+      }
+    }
+    if (dst && n + 1 < cap) dst[n++] = ch;
+  }
+  if (dst && cap) dst[n] = 0;
+  return *p == '"' ? p + 1 : p;
+}
+
+static void bench_json_assign(void *base, const BenchJsonField *fields, size_t count,
+                              const char *key, const char *str, const char *lit) {
+  for (size_t i = 0; i < count; ++i) {
+    if (strcmp(fields[i].key, key)) continue;
+    char *at = (char *)base + fields[i].off;
+    switch (fields[i].type) {
+    case BJ_STR: if (str) snprintf(at, fields[i].size, "%s", str); break;
+    case BJ_DBL: if (lit) *(double *)at = strtod(lit, NULL); break;
+    case BJ_INT: if (lit) *(int *)at = (int)strtol(lit, NULL, 10); break;
+    case BJ_UNS: if (lit) *(unsigned *)at = (unsigned)strtoul(lit, NULL, 10); break;
+    case BJ_BOOL: if (lit) *(int *)at = !strncmp(lit, "true", 4); break;
+    case BJ_SIZE: if (lit) *(size_t *)at = (size_t)strtoull(lit, NULL, 10); break;
+    case BJ_U64: if (lit) *(uint64_t *)at = (uint64_t)strtoull(lit, NULL, 10); break;
+    }
+    return;
+  }
+}
+
+/* Walk `"key":value` pairs of one flat object; returns false on a parse error. */
+static bool bench_json_parse_object(const char *p, void *base, const BenchJsonField *fields,
+                                    size_t count, BenchRow *row) {
+  static char value[PATH_MAX + 4096];
+  while (*p && *p != '{') ++p;
+  if (*p++ != '{') return false;
+  while (*p) {
+    while (*p == ' ' || *p == ',') ++p;
+    if (*p == '}') return true;
+    if (*p++ != '"') return false;
+    char key[96];
+    p = bench_json_read_string(p, key, sizeof(key));
+    if (*p++ != ':') return false;
+    if (*p == '"') {
+      p = bench_json_read_string(p + 1, value, sizeof(value));
+      bench_json_assign(base, fields, count, key, value, NULL);
+      if (row) {
+        /* Timer kinds: the inverse of the writer's timing-source labels. */
+        bool fixture = !strcmp(value, "fixture-kernel");
+        if (!strcmp(key, "ny_timing_source")) {
+          row->ny_fixture_timer = fixture;
+          row->ny_wrapper_timer = !strcmp(value, "generated-ny-wrapper");
+        } else if (!strcmp(key, "llvm_timing_source")) {
+          row->llvm_fixture_timer = fixture;
+          row->llvm_wrapper_timer = !strcmp(value, "generated-ny-wrapper");
+        } else if (!strcmp(key, "c_timing_source")) {
+          row->c_fixture_timer = fixture;
+        } else if (!strcmp(key, "gcc_timing_source")) {
+          row->gcc_fixture_timer = fixture;
+        } else if (!strcmp(key, "nyc_timing_source")) {
+          row->nyc_fixture_timer = fixture;
+        }
+      }
+    } else {
+      const char *start = p;
+      while (*p && *p != ',' && *p != '}') ++p;
+      size_t n = (size_t)(p - start);
+      if (n >= sizeof(value)) return false;
+      memcpy(value, start, n);
+      value[n] = 0;
+      bench_json_assign(base, fields, count, key, NULL, value);
+    }
+  }
+  return false;
+}
+
+static bool bench_load_json(const char *path, BenchTable *table, BenchEnvironment *env) {
+  char *text = read_whole_file(path);
+  if (!text) return false;
+  bool ok = true, in_rows = false;
+  for (char *line = text; *line && ok;) {
+    char *end = strchr(line, '\n');
+    if (end) *end = 0;
+    const char *t = line;
+    while (*t == ' ') ++t;
+    if (!strncmp(t, "\"environment\":", 14)) {
+      ok = bench_json_parse_object(t + 14, env, bench_json_env_fields,
+                                   sizeof(bench_json_env_fields) / sizeof(bench_json_env_fields[0]), NULL);
+    } else if (!strncmp(t, "\"benchmarks\":", 13)) {
+      in_rows = true;
+    } else if (in_rows && *t == '{') {
+      if (table->len == table->cap) {
+        size_t cap = table->cap ? table->cap * 2 : 128;
+        BenchRow *grown = realloc(table->items, cap * sizeof(*grown));
+        if (!grown) { ok = false; break; }
+        table->items = grown;
+        table->cap = cap;
+      }
+      BenchRow *row = &table->items[table->len];
+      memset(row, 0, sizeof(*row));
+      ok = bench_json_parse_object(t, row, bench_json_row_fields,
+                                   sizeof(bench_json_row_fields) / sizeof(bench_json_row_fields[0]), row);
+      if (ok) table->len++;
+    }
+    if (!end) break;
+    line = end + 1;
+  }
+  free(text);
+  return ok && table->len > 0;
+}
+
+static int run_bench_report_from_json(const char *json_path, const char *out,
+                                      const char *bin, int timeout_sec) {
+  BenchTable table = {0};
+  BenchEnvironment env = {0};
+  if (!bench_load_json(json_path, &table, &env)) {
+    nyt_err("ny-test", "could not read bench JSON: %s", json_path);
+    bench_rows_free(&table);
+    return 2;
+  }
+  bool failed = false;
+  for (size_t i = 0; i < table.len; ++i)
+    failed = failed || bench_row_correctness_failed(&table.items[i]);
+  /* Gate verdicts are not stored in the JSON; report them as not enforced. */
+  bool ok = bench_write_report(out, &table, &env, bin && *bin ? bin : "build/release/ny",
+                               json_path, failed, -2, timeout_sec);
+  bench_rows_free(&table);
+  return ok ? (failed ? 1 : 0) : 2;
+}
 
 static int run_bench_report_selftest(void) {
 #ifdef _WIN32
@@ -17936,6 +18413,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
               table.len - focus_shown);
   }
   int geomean_failed = 0;
+  int geomean_enforced = 0;
   int bench_evidence = 0;
   {
     const char *v = getenv("NYTRIX_BENCH_EVIDENCE");
@@ -17958,6 +18436,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
     bench_print_compile_summary(&table, &bench_env);
     bench_print_hotspots(&table);
     bool enforce_geomean_budgets = runs >= 3 && table.len >= 60;
+    geomean_enforced = enforce_geomean_budgets;
     geomean_failed = bench_print_geomean(&table, enforce_geomean_budgets);
     if (geomean_failed && !bench_evidence)
       failed = 1;
@@ -18005,7 +18484,8 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
   if (out_md && bench_compact_report) {
     if (!bench_write_report(out_md, &table, &bench_env, bin,
                                           out_json, failed != 0,
-                                          geomean_failed != 0, timeout_sec)) {
+                                          geomean_failed ? 1 : geomean_enforced ? 0 : -1,
+                                          timeout_sec)) {
       nyt_err("ny-test", "could not write benchmark report: %s", out_md);
       failed = 1;
     }

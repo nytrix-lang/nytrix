@@ -1833,10 +1833,12 @@ static bool nyr_full_i64_constant(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-/* A fixed byte extent need not have an SSA length expression. Prove the
+/*
+ * A fixed byte extent need not have an SSA length expression. Prove the
  * unscaled index against that extent, using only real dominating CFG edges
  * and the same SSA value (not a possibly changed local reload). The bound
- * on the index also proves scaling cannot wrap. */
+ * on the index also proves scaling cannot wrap.
+ */
 static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
                                          const nyr_cfg_t *cfg,
                                          const nyr_value_fact_t *facts,
@@ -1889,7 +1891,9 @@ static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
     if (!nyr_block_for_label_local(cfg, br->imm, &taken)) continue;
     for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b+1]; ++e) {
       size_t to = cfg->succ_blocks[e];
-      /* Dominance by a target alone does not establish that its edge ran. */
+      /*
+       * Dominance by a target alone does not establish that its edge ran.
+       */
       if (cfg->pred_offsets[to+1] - cfg->pred_offsets[to] != 1 ||
           cfg->pred_blocks[cfg->pred_offsets[to]] != b ||
           !nyr_cfg_dominates(cfg, to, dest)) continue;
@@ -3196,8 +3200,10 @@ static bool nyr_ipa_body_is_scalar_pure(const nyr_func_t *callee,
         NYIR_EFFECT_VOLATILE | NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_ALLOCATION |
         NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_IO | NYIR_EFFECT_THREAD |
         NYIR_EFFECT_FFI | NYIR_EFFECT_FENV;
-    /* Finite-domain callers enumerate every input and reject any actual
-     * trap. Ordinary IPA keeps its original no-trap contract. */
+    /*
+     * Finite-domain callers enumerate every input and reject any actual
+     * trap. Ordinary IPA keeps its original no-trap contract.
+     */
     if (checked_arith && (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64)) {
       if ((effects & ~NYIR_EFFECT_MAY_TRAP) != 0 || in->imm != 0)
         return false;
@@ -3363,8 +3369,10 @@ static bool nyr_ipa_eval_callee(const nyr_func_t *callee, const int64_t *args,
                                unsigned recursion_depth, nyr_ipa_memo_t *memo,
                                size_t *runtime_work);
 
-/* A bitwise result may be narrowed only if every use observes the same low
- * bits. This is checked against the actual SSA use list, including PHIs. */
+/*
+ * A bitwise result may be narrowed only if every use observes the same low
+ * bits. This is checked against the actual SSA use list, including PHIs.
+ */
 static bool nyr_ipa_masked_uses(const nyr_func_t *f, int v, nyr_ipa_memo_t *memo) {
   if (v < 0 || v >= 512) return false;
   if (memo->masked_uses[v]) return memo->masked_uses[v] == 2;
@@ -3515,7 +3523,9 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
       }
       break;
     case NYIR_PHI: {
-      /* PHIs assign in parallel, including loop backedges that swap lanes. */
+      /*
+       * PHIs assign in parallel, including loop backedges that swap lanes.
+       */
       size_t end = i + 1;
       while (end < callee->len && callee->data[end].op == NYIR_PHI)
         ++end;
@@ -3890,8 +3900,10 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
                      ((in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
                       in->op == NYIR_MUL_I64) &&
                      !(in->flags & ~NYIR_INST_F_NO_OVERFLOW));
-      /* On each enumerated path the evaluator independently verifies that
-       * narrow bitwise/shift operations have the same full-width result. */
+      /*
+       * On each enumerated path the evaluator independently verifies that
+       * narrow bitwise/shift operations have the same full-width result.
+       */
       if (in->flags == NYIR_INST_F_NARROW32 &&
           (in->op == NYIR_AND_I64 || in->op == NYIR_OR_I64 ||
            in->op == NYIR_XOR_I64 || in->op == NYIR_SHL_I64 ||
@@ -3910,8 +3922,10 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
     if ((in->op == NYIR_CMP_I64 || in->op == NYIR_DIV_I64 ||
          in->op == NYIR_MOD_I64) && in->imm != 0)
       ok = false;
-    /* Require PHI groups at labeled block heads. SSA verification supplies
-     * the predecessor contract; the interpreter snapshots the incoming lane. */
+    /*
+     * Require PHI groups at labeled block heads. SSA verification supplies
+     * the predecessor contract; the interpreter snapshots the incoming lane.
+     */
     if (in->op == NYIR_PHI &&
         (i == 0 || (f->data[i-1].op != NYIR_LABEL &&
                     f->data[i-1].op != NYIR_PHI)))
@@ -3926,8 +3940,10 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
   if (!ok || !recursive) return false;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f,&cfg)) return false;
-  /* A PHI must name every actual incoming block. Unlabeled predecessors
-   * cannot be distinguished by the interpreter's label tracking. */
+  /*
+   * A PHI must name every actual incoming block. Unlabeled predecessors
+   * cannot be distinguished by the interpreter's label tracking.
+   */
   for (size_t i = 0; i < f->len && ok; ++i) {
     const nyr_inst_t *in = &f->data[i];
     if (in->op != NYIR_PHI) continue;
@@ -4265,9 +4281,11 @@ static bool nyr_ipa_collect_constants(const nyr_func_t *caller,
   return true;
 }
 
-/* Specialize a private clone, not the original ABI. Redirect only recursive
+/*
+ * Specialize a private clone, not the original ABI. Redirect only recursive
  * edges that preserve the literal; changing edges retain the generic call.
- * Require a recurrent specialized edge to justify the clone's code size. */
+ * Require a recurrent specialized edge to justify the clone's code size.
+ */
 static const nyr_inst_t *ipa_formal_root(const nyr_func_t *f, const int *defs,
                                          int value, size_t before) {
   for (unsigned depth = 0; depth < 16; ++depth) {
@@ -7814,9 +7832,11 @@ static bool nyr_addr_reassoc_key_eq(const nyr_addr_reassoc_cand_t *a,
   return a->base == b->base && a->x == b->x && a->k == b->k;
 }
 
-/* A chain of literal offsets is still one affine displacement, even after
+/*
+ * A chain of literal offsets is still one affine displacement, even after
  * cloning introduces several COPY/ADD nodes. Reject narrowing and semantic
- * barriers, and keep the offset in the signed displacement range. */
+ * barriers, and keep the offset in the signed displacement range.
+ */
 static bool nyr_ar_plain(const nyr_inst_t *in) {
   return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
                         NYIR_INST_F_ASSUME)) && !nyr_effective_effects(in);

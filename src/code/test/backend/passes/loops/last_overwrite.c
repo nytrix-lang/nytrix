@@ -199,7 +199,9 @@ static bool check_rejected_candidate(test_loop_kind_t kind, int64_t trip,
   return unchanged;
 }
 
-/* One sweep is sufficient only for a write-only, outer-invariant footprint. */
+/*
+ * One sweep is sufficient only for a write-only, outer-invariant footprint.
+ */
 static bool check_private_sweep(int kind) {
   nyr_func_t f;
   nyr_opt_begin(&f);

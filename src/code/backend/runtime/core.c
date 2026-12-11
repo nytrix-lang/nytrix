@@ -11596,10 +11596,12 @@ int64_t rt_cstr_repeat(int64_t str_ptr, int64_t count) {
       length * (size_t)count > SIZE_MAX - 1)
     return 0;
   size_t total = length * (size_t)count;
-  /* Large strings are never interned. Fill their final managed allocation
+  /*
+   * Large strings are never interned. Fill their final managed allocation
    * directly instead of constructing a second, unmanaged copy first. Every
    * byte (including the terminator) is initialized before publication, as
-   * in rt_str_repeat. Keep the short string interning/SSO path unchanged. */
+   * in rt_str_repeat. Keep the short string interning/SSO path unchanged.
+   */
   if (total > RT_INTERN_MAX_LEN && total < (size_t)(INT64_MAX >> 1)) {
     int64_t result = rt_malloc_uninit(rt_tag_v((int64_t)total + 1));
     if (!result)

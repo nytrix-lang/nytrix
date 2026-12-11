@@ -58,8 +58,10 @@ static int nyr_port_align(int n, int align) {
 }
 
 static int nyr_port_slot_base(const nyr_port_ctx_t *c) {
-  /* A PowerPC64 callee saves its LR in the caller's linkage area at 16(1).
-   * Never put live NYIR values or locals in that reserved stack region. */
+  /*
+   * A PowerPC64 callee saves its LR in the caller's linkage area at 16(1).
+   * Never put live NYIR values or locals in that reserved stack region.
+   */
   return c->kind == NY_PORT_POWERPC ? 32 : 0;
 }
 
@@ -106,7 +108,9 @@ static bool nyr_port_compute_frame(nyr_port_ctx_t *c) {
   else if (c->kind == NY_PORT_AVR)
     c->frame_bytes = nyr_port_align(spill, 2);
   else if (c->kind == NY_PORT_POWERPC)
-    /* Linkage area below spills; saved r31 above them. */
+    /*
+     * Linkage area below spills; saved r31 above them.
+     */
     c->frame_bytes = nyr_port_align(spill + frame_overhead, 16);
   else
     c->frame_bytes = nyr_port_align(spill + 32, 16);
@@ -3598,8 +3602,10 @@ static bool nyr_port_footer(nyr_port_ctx_t *c, bool tag_return) {
                       "\tjr\t$ra\n\tnop\n",
                       c->frame_bytes - 8, c->frame_bytes - 16, c->frame_bytes);
   case NY_PORT_POWERPC:
-    /* The update-form prologue stores the caller's SP at 0(31).  Read the
-     * backchain rather than encoding a potentially out-of-range addi. */
+    /*
+     * The update-form prologue stores the caller's SP at 0(31).  Read the
+     * backchain rather than encoding a potentially out-of-range addi.
+     */
     return nyr_put(c->w,
                    "\tld\t1, 0(31)\n"
                    "\tld\t0, 16(1)\n"

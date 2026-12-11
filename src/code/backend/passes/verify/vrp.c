@@ -616,9 +616,11 @@ static bool vrp_mem_op_supported(const nyr_inst_t *in, unsigned *width_out) {
   return in->imm >= 0;
 }
 
-/* Recognize one full-width pointer recurrence sharing a counted loop's
+/*
+ * Recognize one full-width pointer recurrence sharing a counted loop's
  * proven trip count. This is a seed for provenance, not an alias assumption:
- * the subsequent escape scan must still verify both incoming identities. */
+ * the subsequent escape scan must still verify both incoming identities.
+ */
 static const nyr_scev_loop_t *vrp_pointer_recurrence(
     const nyr_func_t *f, const int *defs, size_t nv,
     const vrp_buf_info_t *bi, const nyr_inst_t *phi, int *initial,
@@ -1006,9 +1008,11 @@ static bool vrp_addr_chain_safe(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-/* A merged pointer requires an extent proof on every incoming path. The
+/*
+ * A merged pointer requires an extent proof on every incoming path. The
  * original address-chain rule is intentionally not enough here. Reject
- * unproved cycles, truncated pointer arithmetic, unknown offsets and overflow. */
+ * unproved cycles, truncated pointer arithmetic, unknown offsets and overflow.
+ */
 static bool vrp_pointer_bounds(const nyr_func_t *f,const int *defs,
                                const vrp_range_t *ranges,size_t nv,
                                const vrp_buf_info_t *bi,int v,int root,size_t at,
@@ -1029,8 +1033,10 @@ static bool vrp_pointer_bounds(const nyr_func_t *f,const int *defs,
       if (stride%(int64_t)align || !vrp_pointer_bounds(f,defs,ranges,nv,bi,
           initial,root,at,align,depth+1,fuel,lo,hi)) return false;
       uint64_t count=l->trip_count;
-      /* The true successor sees only successful iterations, unlike a
-       * use at the header or after its failing test (one-past pointer). */
+      /*
+       * The true successor sees only successful iterations, unlike a
+       * use at the header or after its failing test (one-past pointer).
+       */
       size_t end=nyr_block_last_non_nop(f,bi->cfg,l->header_block), body;
       if (count && end>bi->cfg->block_start[l->header_block] &&
           f->data[end-1].op==NYIR_BR_IF &&
@@ -1052,9 +1058,11 @@ static bool vrp_pointer_bounds(const nyr_func_t *f,const int *defs,
   }
   if (in->op!=NYIR_ADD_I64 || !bi->val_has_add_offset[v]) return false;
   int off=bi->val_add_offset[v];
-  /* Until exact dynamic offset transfer is available across all narrow
+  /*
+   * Until exact dynamic offset transfer is available across all narrow
    * arithmetic, only literal offsets (or exact full-width copies) are
-   * eligible for the new merged-pointer proof. */
+   * eligible for the new merged-pointer proof.
+   */
   int64_t delta = 0;
   int off_root = off;
   for (unsigned step = 0; step < 16; ++step) {
@@ -1151,8 +1159,10 @@ static bool vrp_compute_buf_ranges(const nyr_func_t *f, const int *defs,
         }
       } else if (root->width_mask == NYIR_INST_F_MEM_I32) {
         clamped.has_min = clamped.has_max = true;
-        /* MEM_I32 reads sign-extend (movsxd on x86-64). A store
-         * truncates, so values outside signed i32 require the full range. */
+        /*
+         * MEM_I32 reads sign-extend (movsxd on x86-64). A store
+         * truncates, so values outside signed i32 require the full range.
+         */
         if (vrp_range_is_known(&sr) && sr.min >= INT32_MIN && sr.max <= INT32_MAX) {
           clamped.min = sr.min;
           clamped.max = sr.max;

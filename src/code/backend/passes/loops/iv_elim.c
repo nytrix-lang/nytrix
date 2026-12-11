@@ -597,8 +597,10 @@ static bool iv_secondary_linear(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* Exact affine expressions over at most one invariant SSA value, evaluated
- * modulo 2^64. State transitions and predicates must be fully constant. */
+/*
+ * Exact affine expressions over at most one invariant SSA value, evaluated
+ * modulo 2^64. State transitions and predicates must be fully constant.
+ */
 typedef struct {
   uint64_t c, k;
 } iv_cycle_expr_t;
@@ -622,9 +624,11 @@ static bool iv_cycle_raw(const nyr_inst_t *in) {
          !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME));
 }
 
-/* No guessed ranges or arbitrary constant execution. The fuel bounds both
+/*
+ * No guessed ranges or arbitrary constant execution. The fuel bounds both
  * expression depth and repeated traversal of DAGs. A runtime leaf must be a
- * previously computed scalar SSA value which dominates the loop. */
+ * previously computed scalar SSA value which dominates the loop.
+ */
 static bool iv_cycle_eval(iv_cycle_eval_t *ev, int value, unsigned depth,
                           bool symbolic, iv_cycle_expr_t *out) {
   if (depth > 24 || !ev->fuel || value < 0 || value >= ev->f->next_value)
@@ -717,10 +721,12 @@ static bool iv_cycle_eval(iv_cycle_eval_t *ev, int value, unsigned depth,
   }
 }
 
-/* Fold a sum of a pure periodic state recurrence. Prove an exact cycle by
+/*
+ * Fold a sum of a pure periodic state recurrence. Prove an exact cycle by
  * returning to the initial state, then multiply its contribution by the
  * number of whole cycles and account for the remainder. No workload names,
- * assumed periods or guessed ranges; unknown states simply stay in the loop. */
+ * assumed periods or guessed ranges; unknown states simply stay in the loop.
+ */
 static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
                             const iv_loop_t *lp, const int *defs,
                             const bool *members, const basic_iv_t *index,
@@ -738,9 +744,11 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
       !iv_cycle_raw(cmp) || cmp->imm != 0 ||
       (ny_i128)index->init + (ny_i128)trips * index->step > INT64_MAX)
     return false;
-  /* Independently validate the constant counter inputs with the same exact
+  /*
+   * Independently validate the constant counter inputs with the same exact
    * evaluator used for the cycle. Do not rely on a width-changing constant
-   * fold or a range assumption made by an earlier pass. */
+   * fold or a range assumption made by an earlier pass.
+   */
   iv_cycle_eval_t counter = {.f = f, .cfg = cfg, .loop = lp, .defs = defs,
                               .state = -1, .invariant = -1,
                               .fuel = MAX_EVAL_FUEL};
@@ -756,8 +764,10 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
       (update->op == NYIR_SUB_I64 ? 0u - increment.c : increment.c) !=
           (uint64_t)index->step)
     return false;
-  /* Every iteration must execute exactly one latch. Reject internal branches,
-   * nested loops, nonlocal entries, address-taken labels and extra live-outs. */
+  /*
+   * Every iteration must execute exactly one latch. Reject internal branches,
+   * nested loops, nonlocal entries, address-taken labels and extra live-outs.
+   */
   for (size_t b = 0; b < cfg->block_count; ++b) {
     if (members[b] && b != lp->header_block && b != lp->latch_block)
       return false;
@@ -782,7 +792,9 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
     if (!iv_cycle_raw(in) || nyr_effective_effects(in) != NYIR_EFFECT_NONE)
       return false;
   }
-  /* The existing rewrite keeps only the accumulator's exit value. */
+  /*
+   * The existing rewrite keeps only the accumulator's exit value.
+   */
   nyr_use_def_t uses = {0};
   if (!nyr_build_use_def(f, &uses))
     return false;
@@ -800,8 +812,10 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
   nyr_use_def_free(&uses);
   if (!liveout_ok)
     return false;
-  /* Try independent, constant-seeded state PHIs. The state evolution must
-   * never depend on the symbolic invariant or on another loop-carried value. */
+  /*
+   * Try independent, constant-seeded state PHIs. The state evolution must
+   * never depend on the symbolic invariant or on another loop-carried value.
+   */
   for (size_t p = lp->header_idx + 1; p < phi_end; ++p) {
     const nyr_inst_t *phi = &f->data[p];
     if (phi->op != NYIR_PHI || phi->dst == index->iv ||
@@ -842,8 +856,10 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
       ev.current = next.c;
     }
   }
-  /* A coupled recurrence may have a transient prefix before reaching a
-   * cycle. Track the exact tuple, updating all state lanes simultaneously. */
+  /*
+   * A coupled recurrence may have a transient prefix before reaching a
+   * cycle. Track the exact tuple, updating all state lanes simultaneously.
+   */
   iv_cycle_eval_t ev = {.f=f, .cfg=cfg, .loop=lp, .defs=defs,
                         .state=-1, .invariant=-1, .fuel=MAX_EVAL_FUEL};
   int next_v[4];
@@ -860,7 +876,9 @@ static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
         nv = phi->phi_incoming[j].value;
     }
     iv_cycle_expr_t seed;
-    /* Do not expose already collected loop PHIs to seed evaluation. */
+    /*
+     * Do not expose already collected loop PHIs to seed evaluation.
+     */
     iv_cycle_eval_t se = ev; se.state_count = 0; se.fuel = MAX_EVAL_FUEL;
     if (nv < 0 || !iv_cycle_eval(&se, seed_v, 0, false, &seed)) return false;
     unsigned j = ev.state_count++;
@@ -3056,11 +3074,13 @@ done:
   return result;
 }
 
-/* Pointer promotion runs after the ordinary recurrence-merging fixpoint.
+/*
+ * Pointer promotion runs after the ordinary recurrence-merging fixpoint.
  * It can independently promote the load and store of the same address,
  * creating duplicate PHIs. Compare their invariant initializers structurally
  * (not by pointer provenance or alias assumptions) and remove one exact
- * recurrence. A small depth cap bounds the cost of shared expression DAGs. */
+ * recurrence. A small depth cap bounds the cost of shared expression DAGs.
+ */
 static bool iv_same_initial(const nyr_func_t *f, const int *defs,
                             int a, int b, unsigned depth) {
   if (a < 0 || b < 0 || a >= f->next_value || b >= f->next_value)
@@ -3177,10 +3197,12 @@ done:
   return result;
 }
 
-/* Each successful rewrite clones, rebuilds and verifies the entire IR.
+/*
+ * Each successful rewrite clones, rebuilds and verifies the entire IR.
  * Charge the current instruction count instead of allowing a dense function
  * to consume the same number of whole-function rounds as a tiny loop.
- * This is a deterministic optimization budget, not a legality shortcut. */
+ * This is a deterministic optimization budget, not a legality shortcut.
+ */
 static bool iv_charge_round(const nyr_func_t *f, size_t *remaining,
                             unsigned round) {
   if (getenv("NYTRIX_NO_IV_WORK_BUDGET"))

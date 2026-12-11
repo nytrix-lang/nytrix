@@ -259,9 +259,11 @@ static bool run_runtime_triangular_cases(void) {
   return true;
 }
 
-/* Exercise non-power-of-two periods, nonzero initial sums, runtime-affine
+/*
+ * Exercise non-power-of-two periods, nonzero initial sums, runtime-affine
  * terms, wraparound, and the conservative fallback for non-affine terms,
- * unknown seeds, extra live-outs and a non-repeating state. */
+ * unknown seeds, extra live-outs and a non-repeating state.
+ */
 static bool run_state_cycle_case(const char *name, int64_t trips,
                                  int64_t period, int64_t input,
                                  bool symbolic, bool nonlinear,
@@ -372,8 +374,10 @@ static bool run_state_cycles(void) {
                               false, false, false, false, false);
 }
 
-/* A coupled state machine has a non-periodic prefix and a partial final
- * cycle. A state live-out must still prevent whole-loop elimination. */
+/*
+ * A coupled state machine has a non-periodic prefix and a partial final
+ * cycle. A state live-out must still prevent whole-loop elimination.
+ */
 static bool run_coupled_cycle(bool liveout) {
   nyr_func_t f; nyr_opt_begin(&f);
   int zero=nyr_opt_const(&f,0), one=nyr_opt_const(&f,1);

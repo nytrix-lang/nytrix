@@ -172,6 +172,268 @@ static bool test_multisite_scaled_add(void) {
   return ok;
 }
 
+/* Subtraction uses the same LEA-shaped coefficient but a negative scaled
+ * offset.  Multiplication of signed extremes is deliberately done in u64 so
+ * the test checks modulo-2^64 semantics without signed C overflow. */
+static bool test_scaled_add_extension(int scale, bool subtract, bool shift,
+                                      bool swapped, int64_t c,
+                                      const char *optout, bool shared_plus,
+                                      bool source_debug) {
+  static const int64_t inputs[] = {INT64_MIN, INT64_MIN + 1, -999, -1,
+                                   0, 1, 999, INT64_MAX - 1, INT64_MAX};
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int constant = nyr_opt_const(&f, c);
+  int offset = nyr_opt_binop(&f, subtract ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                            x, constant);
+  if (source_debug) {
+    f.data[f.len - 1].debug.file = "strength-test.ny";
+    f.data[f.len - 1].debug.line = 1;
+  }
+  int factor = nyr_opt_const(&f, shift ? (scale == 2 ? 1 : scale == 4 ? 2 : 3)
+                                          : scale);
+  int scaled = shift ? nyr_opt_binop(&f, NYIR_SHL_I64, offset, factor)
+                     : nyr_opt_binop(&f, NYIR_MUL_I64,
+                                     swapped ? factor : offset,
+                                     swapped ? offset : factor);
+  int copied = nyr_opt_emit_abc(&f, NYIR_COPY, scaled, -1, -1);
+  int x_copy = nyr_opt_emit_abc(&f, NYIR_COPY, x, -1, -1);
+  int result = nyr_opt_binop(&f, NYIR_ADD_I64, swapped ? x_copy : copied,
+                             swapped ? copied : x_copy);
+  if (shared_plus)
+    (void)nyr_opt_binop(&f, NYIR_ADD_I64, offset, constant);
+  nyr_opt_ret(&f, result);
+
+  bool disabled = optout && *optout && strcmp(optout, "0") != 0;
+  bool combined = !shared_plus && !source_debug && (!disabled || !subtract);
+  bool ok = nyr_opt_verify(&f, "strength-reduce/ext-before");
+  int64_t before[sizeof(inputs) / sizeof(*inputs)];
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i)
+    before[i] = eval_input(&f, inputs[i]);
+  if (optout && nyr_opt_setenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT", optout))
+    ok = false;
+  if (ok)
+    ok = nyr_strength_reduce(&f);
+  if (optout)
+    nyr_opt_unsetenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
+  ok = ok && nyr_opt_verify(&f, "strength-reduce/ext-after");
+  const nyr_inst_t *sum = find_def(&f, result);
+  const nyr_inst_t *mul = sum ? find_def(&f, sum->a) : NULL;
+  const nyr_inst_t *k = mul && mul->op == NYIR_MUL_I64
+                            ? find_def(&f, mul->b) : NULL;
+  const nyr_inst_t *scaled_c = sum ? find_def(&f, sum->b) : NULL;
+  uint64_t scaled_bits = (uint64_t)c * (uint64_t)scale;
+  int64_t expected_scaled;
+  memcpy(&expected_scaled, &scaled_bits, sizeof(expected_scaled));
+  if (combined) {
+    ok = ok && sum && sum->op == (subtract ? NYIR_SUB_I64 : NYIR_ADD_I64) &&
+         mul && mul->op == NYIR_MUL_I64 && mul->a == x &&
+         k && k->op == NYIR_CONST_I64 && k->imm == scale + 1 &&
+         scaled_c && scaled_c->op == NYIR_CONST_I64 &&
+         scaled_c->imm == expected_scaled;
+  } else {
+    /* A disabled or shared/annotated intermediate cannot be reassociated. */
+    ok = ok && !(k && k->op == NYIR_CONST_I64 && k->imm == scale + 1);
+  }
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i)
+    ok = before[i] == eval_input(&f, inputs[i]);
+  if (!ok) {
+    fprintf(stderr,
+            "[strength-reduce] scaled extension scale=%d sub=%d shift=%d "
+            "swapped=%d optout=%s shared=%d debug=%d failed\n",
+            scale, subtract, shift, swapped, optout ? optout : "unset",
+            shared_plus, source_debug);
+    nyr_dump(stderr, &f, "strength-reduce/scaled-ext");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool test_multisite_scaled_sub(void) {
+  static const int64_t inputs[] = {INT64_MIN, INT64_MIN + 1, -31, -1,
+                                   0, 1, INT64_MAX - 1, INT64_MAX};
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int results[3];
+  const int64_t offsets[] = {INT64_MIN, INT64_MAX, -7};
+  for (int i = 0; i < 3; ++i) {
+    int scale = 1 << (i + 1);
+    int c = nyr_opt_const(&f, offsets[i]);
+    int sub = nyr_opt_binop(&f, NYIR_SUB_I64, x, c);
+    int factor = nyr_opt_const(&f, scale);
+    int prod = nyr_opt_binop(&f, NYIR_MUL_I64, sub, factor);
+    results[i] = nyr_opt_binop(&f, NYIR_ADD_I64, prod, x);
+  }
+  int total = nyr_opt_binop(&f, NYIR_XOR_I64, results[0], results[1]);
+  total = nyr_opt_binop(&f, NYIR_XOR_I64, total, results[2]);
+  nyr_opt_ret(&f, total);
+  bool ok = nyr_opt_verify(&f, "strength-reduce/multisub-before");
+  int64_t expected[sizeof(inputs) / sizeof(*inputs)];
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i)
+    expected[i] = eval_input(&f, inputs[i]);
+  ok = ok && nyr_strength_reduce(&f) &&
+       nyr_opt_verify(&f, "strength-reduce/multisub-after");
+  for (int i = 0; ok && i < 3; ++i) {
+    const nyr_inst_t *sub = find_def(&f, results[i]);
+    const nyr_inst_t *mul = sub && sub->op == NYIR_SUB_I64
+                                ? find_def(&f, sub->a)
+                                : NULL;
+    const nyr_inst_t *factor = mul && mul->op == NYIR_MUL_I64
+                                   ? find_def(&f, mul->b)
+                                   : NULL;
+    const nyr_inst_t *offset = sub ? find_def(&f, sub->b) : NULL;
+    uint64_t bits = (uint64_t)offsets[i] * (uint64_t)(1 << (i + 1));
+    int64_t expected_c;
+    memcpy(&expected_c, &bits, sizeof(expected_c));
+    ok = factor && factor->op == NYIR_CONST_I64 &&
+         factor->imm == (1 << (i + 1)) + 1 &&
+         offset && offset->op == NYIR_CONST_I64 && offset->imm == expected_c;
+  }
+  for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i)
+    ok = expected[i] == eval_input(&f, inputs[i]);
+  if (!ok)
+    nyr_dump(stderr, &f, "strength-reduce/multisub");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool test_scaled_add_iteration_budget(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int sums[10];
+  int result = nyr_opt_const(&f, 0);
+  for (int i = 0; i < 10; ++i) {
+    int scale = 1 << (i % 3 + 1);
+    int c = nyr_opt_const(&f, i + 1);
+    int minus = nyr_opt_binop(&f, NYIR_SUB_I64, x, c);
+    int product = nyr_opt_binop(&f, NYIR_MUL_I64, minus,
+                                 nyr_opt_const(&f, scale));
+    sums[i] = nyr_opt_binop(&f, NYIR_ADD_I64, product, x);
+    result = nyr_opt_binop(&f, NYIR_XOR_I64, result, sums[i]);
+  }
+  nyr_opt_ret(&f, result);
+  const int64_t inputs[] = {INT64_MIN, -31, -1, 0, 1, 31, INT64_MAX};
+  int64_t expected[sizeof(inputs) / sizeof(*inputs)];
+  bool ok = nyr_opt_verify(&f, "strength-reduce/budget-before");
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(*inputs); ++j)
+    expected[j] = eval_input(&f, inputs[j]);
+  ok = ok && nyr_strength_reduce(&f) &&
+       nyr_opt_verify(&f, "strength-reduce/budget-after");
+  size_t rewrites = 0;
+  for (int i = 0; ok && i < 10; ++i) {
+    const nyr_inst_t *sum = find_def(&f, sums[i]);
+    const nyr_inst_t *mul = sum && sum->op == NYIR_SUB_I64
+                                ? find_def(&f, sum->a) : NULL;
+    const nyr_inst_t *factor = mul && mul->op == NYIR_MUL_I64
+                                   ? find_def(&f, mul->b) : NULL;
+    if (factor && factor->op == NYIR_CONST_I64 &&
+        factor->imm == (1 << (i % 3 + 1)) + 1)
+      ++rewrites;
+  }
+  ok = ok && rewrites == 8;
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(*inputs); ++j)
+    ok = expected[j] == eval_input(&f, inputs[j]);
+  if (!ok) {
+    fprintf(stderr, "[strength-reduce] scaled-add iteration budget failed "
+                    "(rewrites=%zu)\n", rewrites);
+    nyr_dump(stderr, &f, "strength-reduce/budget");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+/* A bounded eight-round analysis must not arbitrarily stop at the eighth
+ * independent address-offset distribution. In records the ninth site was a
+ * load address in a different branch and the missed fold introduced one
+ * extra LEA on the common path. All sites here are independent and may be
+ * rewritten against one pre-rewrite definition/use-count snapshot. */
+static bool test_multisite_shift_distribution(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int shifts[11];
+  int result = nyr_opt_const(&f, 0);
+  for (int i = 0; i < 11; ++i) {
+    int plus = nyr_opt_binop(&f, NYIR_ADD_I64, x,
+                            nyr_opt_const(&f, i + 1));
+    shifts[i] = nyr_opt_binop(&f, NYIR_SHL_I64, plus,
+                              nyr_opt_const(&f, i % 3 + 1));
+    result = nyr_opt_binop(&f, NYIR_XOR_I64, result, shifts[i]);
+  }
+  nyr_opt_ret(&f, result);
+  const int64_t inputs[] = {INT64_MIN, INT64_MIN + 1, -31, -1,
+                            0, 1, 31, INT64_MAX - 1, INT64_MAX};
+  int64_t expected[sizeof(inputs) / sizeof(*inputs)];
+  bool ok = nyr_opt_verify(&f, "strength-reduce/shift-batch-before");
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(*inputs); ++j)
+    expected[j] = eval_input(&f, inputs[j]);
+  ok = ok && nyr_strength_reduce(&f) &&
+       nyr_opt_verify(&f, "strength-reduce/shift-batch-after");
+  for (int i = 0; ok && i < 11; ++i) {
+    const nyr_inst_t *sum = find_def(&f, shifts[i]);
+    const nyr_inst_t *shifted_x = sum && sum->op == NYIR_ADD_I64
+                                      ? find_def(&f, sum->a) : NULL;
+    const nyr_inst_t *offset = sum ? find_def(&f, sum->b) : NULL;
+    ok = shifted_x && shifted_x->op == NYIR_SHL_I64 &&
+         shifted_x->a == x && offset && offset->op == NYIR_CONST_I64 &&
+         offset->imm == (int64_t)(i + 1) * (1 << (i % 3 + 1));
+  }
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(*inputs); ++j)
+    ok = expected[j] == eval_input(&f, inputs[j]);
+  if (!ok) {
+    fprintf(stderr, "[strength-reduce] independent shift batching failed\n");
+    nyr_dump(stderr, &f, "strength-reduce/shift-batch");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool test_scaled_add_guarded_metadata(void) {
+  for (int guarded = 0; guarded < 2; ++guarded) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+    int c = nyr_opt_const(&f, 3);
+    int sub = nyr_opt_binop(&f, NYIR_SUB_I64, x, c);
+    if (guarded == 0)
+      f.data[f.len - 1].flags |= NYIR_INST_F_NO_OVERFLOW;
+    int four = nyr_opt_const(&f, 4);
+    int scaled = nyr_opt_binop(&f, NYIR_MUL_I64, sub, four);
+    int result = nyr_opt_binop(&f, NYIR_ADD_I64, scaled, x);
+    if (guarded == 1)
+      f.data[f.len - 1].flags |= NYIR_INST_F_NO_OVERFLOW;
+    nyr_opt_ret(&f, result);
+    bool ok = nyr_opt_verify(&f, "strength-reduce/guard-before");
+    int64_t before[2];
+    const int64_t inputs[] = {4, 17};
+    for (size_t j = 0; ok && j < 2; ++j)
+      before[j] = eval_input(&f, inputs[j]);
+    ok = ok && nyr_strength_reduce(&f) &&
+         nyr_opt_verify(&f, "strength-reduce/guard-after");
+    const nyr_inst_t *sum = find_def(&f, result);
+    const nyr_inst_t *mul = sum ? find_def(&f, sum->a) : NULL;
+    const nyr_inst_t *factor = mul && mul->op == NYIR_MUL_I64
+                                   ? find_def(&f, mul->b)
+                                   : NULL;
+    ok = ok && !(factor && factor->op == NYIR_CONST_I64 && factor->imm == 5);
+    for (size_t j = 0; ok && j < 2; ++j)
+      ok = before[j] == eval_input(&f, inputs[j]);
+    if (!ok) {
+      fprintf(stderr, "[strength-reduce] guarded expression %d rewritten\n",
+              guarded);
+      nyr_dump(stderr, &f, "strength-reduce/guarded");
+    }
+    nyr_ir_func_free(&f);
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
 static bool test_distribute_single_use_shift(void) {
   static const int64_t inputs[] = {INT64_MIN, -9, -1, 0, 1, 23, INT64_MAX};
   nyr_func_t f;
@@ -374,8 +636,10 @@ static bool test_clamped_signed_division(void) {
   return true;
 }
 
-/* Compare the new recurrence with the original for both signs of the
- * induction step. A dividend that crosses zero must retain signed semantics. */
+/*
+ * Compare the new recurrence with the original for both signs of the
+ * induction step. A dividend that crosses zero must retain signed semantics.
+ */
 static bool test_affine_remainder(void) {
   for (int mode = 0; mode < 3; ++mode) {
     nyr_func_t f;
@@ -426,8 +690,10 @@ static bool test_affine_remainder(void) {
   return true;
 }
 
-/* A check on the base must not block promotion of a constant field.
- * Retain the dynamic check and the original stores for a variable-index read. */
+/*
+ * A check on the base must not block promotion of a constant field.
+ * Retain the dynamic check and the original stores for a variable-index read.
+ */
 static bool test_checked_stack_field(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -471,8 +737,10 @@ static bool test_checked_stack_field(void) {
   return ok;
 }
 
-/* Signed remainder and its dividend agree modulo the low power-of-two
- * factor even for negative values. A full-width use must block projection. */
+/*
+ * Signed remainder and its dividend agree modulo the low power-of-two
+ * factor even for negative values. A full-width use must block projection.
+ */
 static bool test_lowbit_remainder(void) {
   const int64_t inputs[] = {INT64_MIN, INT64_MIN+1, -999, -13, -1, 0, 1, 13, INT64_MAX};
   for (int kind=0; kind<3; ++kind) {
@@ -498,8 +766,10 @@ static bool test_lowbit_remainder(void) {
   return true;
 }
 
-/* Reduce constants only in the demanded residue ring. A full-width use
- * of the product must prevent changing the multiplier. */
+/*
+ * Reduce constants only in the demanded residue ring. A full-width use
+ * of the product must prevent changing the multiplier.
+ */
 static bool test_lowbit_constants(void) {
   const int64_t inputs[] = {INT64_MIN, INT64_MIN+1, -999, -1, 0, 1, 999, INT64_MAX};
   for (int live = 0; live < 2; ++live) {
@@ -529,8 +799,10 @@ static bool test_lowbit_constants(void) {
   return true;
 }
 
-/* Both orders, runtime divisors and signed extremes. Keep the second
- * operation when control flow can bypass the first. */
+/*
+ * Both orders, runtime divisors and signed extremes. Keep the second
+ * operation when control flow can bypass the first.
+ */
 static bool test_shared_divrem(void) {
   const int64_t xs[] = {INT64_MIN, INT64_MIN + 1, -999, -13, -1, 0, 1, 13, INT64_MAX};
   const int64_t ds[] = {-13, -1, 1, 3, 13, INT64_MAX, INT64_MIN};
@@ -638,8 +910,10 @@ static bool test_nested_address_offsets(void) {
   return ok;
 }
 
-/* Odd nonzero remainder folding needs a live range-fact snapshot.
- * Signed inputs cannot use the shifted divisibility identity blindly. */
+/*
+ * Odd nonzero remainder folding needs a live range-fact snapshot.
+ * Signed inputs cannot use the shifted divisibility identity blindly.
+ */
 static bool test_odd_residue_facts(void) {
   for (int masked = 0; masked < 2; ++masked) {
     nyr_func_t f; nyr_opt_begin(&f);
@@ -658,7 +932,9 @@ static bool test_odd_residue_facts(void) {
   return true;
 }
 
-/* Both fixed and exactly bounded two-field dynamic accesses become SSA. */
+/*
+ * Both fixed and exactly bounded two-field dynamic accesses become SSA.
+ */
 static bool test_full_private_scalarization(int dynamic) {
   nyr_func_t f; nyr_opt_begin(&f); nyr_opt_label(&f,1);
   f.param_count = 1;
@@ -709,6 +985,26 @@ int main(void) {
       !test_affine_remainder() ||
       !test_wraparound_reassociation() ||
       !test_multisite_scaled_add() ||
+      !test_multisite_scaled_sub() ||
+      !test_scaled_add_iteration_budget() ||
+      !test_multisite_shift_distribution() ||
+      !test_scaled_add_extension(2, true, true, false, INT64_MIN, NULL,
+                                 false, false) ||
+      !test_scaled_add_extension(4, true, false, true, INT64_MAX, NULL,
+                                 false, false) ||
+      !test_scaled_add_extension(8, true, false, false, -9, "0",
+                                 false, false) ||
+      !test_scaled_add_extension(2, false, false, true, INT64_MAX, NULL,
+                                 false, false) ||
+      !test_scaled_add_extension(2, false, false, false, 5, "1",
+                                 false, false) ||
+      !test_scaled_add_extension(4, true, false, false, 17, "1",
+                                 false, false) ||
+      !test_scaled_add_extension(8, true, true, false, 31, NULL,
+                                 true, false) ||
+      !test_scaled_add_extension(8, true, false, false, 31, NULL,
+                                 false, true) ||
+      !test_scaled_add_guarded_metadata() ||
       !test_distribute_single_use_shift() ||
       !test_shared_intermediate_is_not_rewritten() ||
       !test_signed_power_of_two_division_without_nonnegative_proof() ||

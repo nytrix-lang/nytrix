@@ -147,6 +147,18 @@ int main(void) {
             listing);
     return 1;
   }
+  static const unsigned char bmi2[] = {
+      0xc4, 0xe2, 0xe9, 0xf7, 0xc1, /* shlx rax,rcx,rdx */
+      0xc4, 0x42, 0x82, 0xf7, 0xcc, /* sarx r9,r12,r15 */
+      0xc4, 0x42, 0xab, 0xf7, 0xe8, /* shrx r13,r8,r10 */
+  };
+  listing = nyr_internal_x64_disasm(bmi2, sizeof(bmi2), 0x4000);
+  if (!strstr(listing, "16384\tshlx\trax, rcx, rdx\t5\t") ||
+      !strstr(listing, "16389\tsarx\tr9, r12, r15\t5\t") ||
+      !strstr(listing, "16394\tshrx\tr13, r8, r10\t5\t")) {
+    fprintf(stderr, "[x64-disasm-vex] BMI2 decode mismatch:\n%s", listing);
+    return 1;
+  }
   puts("[x64-disasm-vex] emitted VEX forms decode to hand-checked listings");
   return 0;
 }

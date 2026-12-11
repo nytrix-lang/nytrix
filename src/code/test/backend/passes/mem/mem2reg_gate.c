@@ -292,7 +292,9 @@ static bool check_phi_free_promotion(bool take_branch) {
   return ok && kept_join_load;
 }
 
-/* Many live locals at the same join exercise the batched PHI splice. */
+/*
+ * Many live locals at the same join exercise the batched PHI splice.
+ */
 static bool check_wide_join(void) {
   enum { N = 128 };
   nyr_func_t f;
