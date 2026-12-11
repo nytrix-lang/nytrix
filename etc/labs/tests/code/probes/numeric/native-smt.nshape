@@ -2196,6 +2196,13 @@ assert(emu_aarch64_pc_relative.get("ok",false)&&
    int(emu_aarch64_pc_relative.get("regs",dict()).get("x0",-1))==0x518810&&
    int(emu_aarch64_pc_relative.get("regs",dict()).get("x1",-1))==0x519000,
    "native AArch64 ADR and ADRP calculate PC-relative and page-relative addresses")
+def emu_aarch64_negative_pc_relative=sym.unicorn_run(
+   [0xe2,0xff,0xff,0x10,0xe3,0xff,0xff,0xf0],dict(),
+   {"arch":"arm64","mode":"arm","base":0x518ffc,"backend":"native"})
+assert(emu_aarch64_negative_pc_relative.get("ok",false)&&
+   int(emu_aarch64_negative_pc_relative.get("regs",dict()).get("x2",-1))==0x518ff8&&
+   int(emu_aarch64_negative_pc_relative.get("regs",dict()).get("x3",-1))==0x518000,
+   "native AArch64 ADR and ADRP sign-extend offsets across a page boundary")
 def emu_aarch64_registers = sym.unicorn_run(
    [0x40,0x05,0x80,0xd2, 0x01,0x01,0x80,0xd2,
       0x02,0x00,0x01,0x8b, 0x44,0x08,0x01,0x8b,

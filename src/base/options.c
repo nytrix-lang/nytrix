@@ -2455,13 +2455,19 @@ static bool ny_options_apply_common_codegen_option(ny_options *opt, const char *
         opt->nyr_dump_cfg = true;
       } else if (len == 5 && strncmp(modes, "stats", len) == 0) {
         opt->nyr_dump_stats = true;
+      } else if (len == 4 && strncmp(modes, "full", len) == 0) {
+        opt->nyr_dump_raw = true;
+        opt->nyr_dump_cfg = true;
+        opt->nyr_dump_stats = true;
+        opt->nyr_pass_stats = true;
+        ny_setenv("NYTRIX_FULL_NYIR_DUMP", "1", 1);
       } else if (len == 6 && strncmp(modes, "passes", len) == 0) {
         opt->nyr_dump_raw = true;
         opt->nyr_pass_stats = true;
       } else {
         fprintf(stderr,
                 "invalid --nyr-dump option '%.*s' (expected raw, cfg, "
-                "stats, or passes)\n",
+                "stats, passes, or full)\n",
                 (int)len, modes);
         exit(1);
       }
@@ -5387,7 +5393,7 @@ static void ny_options_usage_impl(const char *prog, bool show_env, const char *t
       {NY_CLR_BLUE, "--inspect[=program|runtime]",
        "Preset: optimized NYR plus pass summaries (runtime includes "
        "libraries)"},
-      {NY_CLR_BLUE, "--nyr-dump[=raw,cfg,stats,passes]",
+      {NY_CLR_BLUE, "--nyr-dump[=raw,cfg,stats,passes,full]",
        "Inspect optimized NYR; add raw snapshots, CFG, stats, or pass detail"},
       {NY_CLR_BLUE, "--vm-disasm[=NAME]",
        "List optimized NYR VM instructions by function (optional name filter)"},

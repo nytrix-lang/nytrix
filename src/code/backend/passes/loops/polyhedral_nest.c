@@ -571,13 +571,21 @@ typedef struct {
   int sign;
 } affine_address_term_t;
 
+static bool affine_address_wrapping(const nyr_inst_t *in) {
+  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                         NYIR_INST_F_ASSUME)) &&
+         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_POINTER);
+}
+
 static int affine_address_root_copy(const nyr_func_t *f, const int *defs,
                                     int value) {
   for (int depth = 0; f && defs && value >= 0 && value < f->next_value &&
                       defs[value] >= 0 && depth < 32;
        ++depth) {
     const nyr_inst_t *in = &f->data[(size_t)defs[value]];
-    if (in->op != NYIR_COPY)
+    if (in->op != NYIR_COPY || !affine_address_wrapping(in))
       break;
     value = in->a;
   }
@@ -610,7 +618,8 @@ static bool affine_address_collect_terms(const nyr_func_t *f, const int *defs,
     return true;
   }
   const nyr_inst_t *in = &f->data[def];
-  if (in->op != NYIR_ADD_I64 && in->op != NYIR_SUB_I64)
+  if (!affine_address_wrapping(in) ||
+      (in->op != NYIR_ADD_I64 && in->op != NYIR_SUB_I64))
     return false;
   return affine_address_collect_terms(f, defs, cfg, in_loop, in->a, iv, sign,
                                       terms, term_count, iv_coefficient,
@@ -651,8 +660,12 @@ static bool affine_address_try_split_for_iv(
     if (base_block >= cfg->block_count || members[base_block])
       continue;
     const nyr_inst_t *scale = &f->data[(size_t)defs[byte_offset]];
-    if (allow_prescaled && scale->op == NYIR_ADD_I64) {
-      for (int disp_side = 0; disp_side < 2; ++disp_side) {
+    if (!affine_address_wrapping(scale))
+      continue;
+    if (allow_prescaled && (scale->op == NYIR_ADD_I64 ||
+                            scale->op == NYIR_SUB_I64)) {
+      bool subtract = scale->op == NYIR_SUB_I64;
+      for (int disp_side = subtract ? 1 : 0; disp_side < 2; ++disp_side) {
         int disp = affine_address_root_copy(
             f, defs, disp_side == 0 ? scale->a : scale->b);
         int scaled = affine_address_root_copy(
@@ -668,7 +681,7 @@ static bool affine_address_try_split_for_iv(
             scaled_block >= cfg->block_count || !members[scaled_block])
           continue;
         const nyr_inst_t *sh = &f->data[(size_t)defs[scaled]];
-        if (sh->op != NYIR_SHL_I64)
+        if (sh->op != NYIR_SHL_I64 || !affine_address_wrapping(sh))
           continue;
         int sv = affine_address_root_copy(f, defs, sh->b);
         if (sv < 0 || sv >= f->next_value || defs[sv] < 0 ||
@@ -681,7 +694,8 @@ static bool affine_address_try_split_for_iv(
           continue;
         int row_base = f->next_value++;
         nyr_inst_t make_row_base =
-            affine_address_inst(NYIR_ADD_I64, row_base, base, disp);
+            affine_address_inst(subtract ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                                row_base, base, disp);
         make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
         if (!insert_inst(f, pc, &make_row_base))
           return false;
@@ -714,8 +728,23 @@ static bool affine_address_try_split_for_iv(
                                       terms, &term_count, &iv_coefficient, 0) ||
         iv_coefficient != 1 || term_count == 0)
       continue;
-    if (terms[0].sign < 0)
-      continue;
+    /* Start the invariant sum at a positive term, or subtract the entire
+     * sum of negative terms from the base. All arithmetic wraps at 64 bits. */
+    bool subtract_row = false;
+    if (terms[0].sign < 0) {
+      size_t positive = 1;
+      while (positive < term_count && terms[positive].sign < 0)
+        ++positive;
+      if (positive < term_count) {
+        affine_address_term_t tmp = terms[0];
+        terms[0] = terms[positive];
+        terms[positive] = tmp;
+      } else {
+        subtract_row = true;
+        for (size_t t = 0; t < term_count; ++t)
+          terms[t].sign = 1;
+      }
+    }
     size_t required = term_count + 3;
     if ((size_t)f->next_value > (size_t)INT_MAX - required)
       continue;
@@ -730,6 +759,7 @@ static bool affine_address_try_split_for_iv(
       nyr_inst_t combine = affine_address_inst(
           terms[t].sign > 0 ? NYIR_ADD_I64 : NYIR_SUB_I64, dst, invariant,
           terms[t].value);
+      combine.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
       if (!insert_inst(f, pc + insert_count, &combine))
         return false;
       invariant = dst;
@@ -740,12 +770,14 @@ static bool affine_address_try_split_for_iv(
     int row_bytes = f->next_value++;
     nyr_inst_t row_scale =
         affine_address_inst(NYIR_SHL_I64, row_bytes, invariant, shift_value);
+    row_scale.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
     if (!insert_inst(f, pc + insert_count, &row_scale))
       return false;
     ++insert_count;
     int row_base = f->next_value++;
     nyr_inst_t make_row_base =
-        affine_address_inst(NYIR_ADD_I64, row_base, base, row_bytes);
+        affine_address_inst(subtract_row ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                            row_base, base, row_bytes);
     make_row_base.flags |= NYIR_INST_F_AFFINE_ADDR_BASE;
     if (!insert_inst(f, pc + insert_count, &make_row_base))
       return false;
@@ -830,7 +862,7 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         defs[address_value] < 0)
       continue;
     const nyr_inst_t *address = &f->data[(size_t)defs[address_value]];
-    if (address->op != NYIR_ADD_I64)
+    if (address->op != NYIR_ADD_I64 || !affine_address_wrapping(address))
       continue;
     int addr_a = address->a;
     int addr_b = address->b;
@@ -899,11 +931,13 @@ bool nyr_affine_nest(nyr_func_t *f) {
     return false;
   }
   bool ok = affine_address_split_loop_iv(f, &cfg, &address_info, defs);
+  size_t loop_count = address_info.count;
   free(defs);
   nyr_cfg_free(&cfg);
   nyr_scev_free(&address_info);
-  if (!ok)
-    return false;
+  /* Address splitting does not change control flow or trip counts. */
+  if (!ok || loop_count < 2)
+    return ok;
   for (int round = 0; round < 8; ++round) {
     nyr_scev_info_t info = {0};
     if (!nyr_scev_analyze(f, &info))

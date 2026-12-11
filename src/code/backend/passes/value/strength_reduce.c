@@ -7,6 +7,7 @@
 #include "base/debug.h"
 #include "code/backend/core/nyr.h"
 #include "code/backend/passes/util.h"
+#include "code/backend/passes/verify/loop.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -489,9 +490,575 @@ static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b,
   return out;
 }
 
+/* Replace a nonnegative affine remainder inside a counted loop with a
+ * bounded residue recurrence.  In contrast to carrying the reciprocal
+ * product, this needs no multiply or shift in the loop.  Only handle an
+ * exact single-IV form and a private dividend expression. */
+static int sr_affine_remainder_once(nyr_func_t *f) {
+  bool has_mod = false, has_phi = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    has_mod |= f->data[i].op == NYIR_MOD_I64;
+    has_phi |= f->data[i].op == NYIR_PHI;
+  }
+  if (!has_mod || !has_phi || f->next_value > INT_MAX - 8)
+    return 0;
+  nyr_cfg_t cfg = {0};
+  nyr_scev_info_t info = {0};
+  int *defs = nyr_build_defs(f);
+  int *uses = calloc((size_t)f->next_value, sizeof(*uses));
+  int result = 0;
+  if (!defs || !uses || !nyr_cfg_build(f, &cfg) ||
+      !nyr_scev_analyze(f, &info)) {
+    result = -1;
+    goto done;
+  }
+  nyr_strength_count_uses(f, uses);
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *mod = &f->data[i];
+    int64_t d;
+    if (mod->op != NYIR_MOD_I64 || mod->a < 0 || mod->dst < 0 ||
+        mod->a >= f->next_value || uses[mod->a] != 1 ||
+        !nyr_const_i64(f, defs, mod->b, &d) || d <= 1 || d > INT32_MAX ||
+        ((uint64_t)d & ((uint64_t)d - 1)) == 0)
+      continue;
+    nyr_scev_affine_t a;
+    if (!nyr_scev_affine_at_cfg(f, &info, defs, &cfg, mod->a, i, &a) ||
+        a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
+        a.range.min < 0)
+      continue;
+    for (size_t j = 0; j < info.count; ++j) {
+      const nyr_scev_loop_t *loop = &info.loops[j];
+      if (loop->iv != a.iv[0] || !loop->init_is_const ||
+          !loop->trip_count_known || loop->trip_count < 8 ||
+          loop->trip_count > INT32_MAX)
+        continue;
+      size_t h = loop->header_block, l = loop->latch_block,
+             p = loop->preheader_block, b = cfg.inst_block[i];
+      if (h >= cfg.block_count || l >= cfg.block_count ||
+          p >= cfg.block_count || b == h || h == l || p == l || p == h ||
+          cfg.block_label[h] < 0 || cfg.block_label[l] < 0 ||
+          cfg.pred_offsets[h + 1] - cfg.pred_offsets[h] != 2 ||
+          cfg.succ_offsets[p + 1] - cfg.succ_offsets[p] != 1 ||
+          cfg.succ_blocks[cfg.succ_offsets[p]] != h ||
+          cfg.succ_offsets[l + 1] - cfg.succ_offsets[l] != 1 ||
+          cfg.succ_blocks[cfg.succ_offsets[l]] != h)
+        continue;
+      bool *members = calloc(cfg.block_count, sizeof(*members));
+      if (!members) {
+        result = -1;
+        goto done;
+      }
+      bool inside = nyr_cfg_natural_loop_blocks(&cfg, l, h, members,
+                                                cfg.block_count) && members[b];
+      free(members);
+      if (!inside)
+        continue;
+      /* Signed remainder agrees with a positive residue only when the
+       * dividend is nonnegative.  Check both endpoints without overflow. */
+      ny_i128 start = (ny_i128)a.coefficient[0] * loop->init + a.constant;
+      ny_i128 delta = (ny_i128)a.coefficient[0] * loop->step;
+      if (start < 0 || start > INT64_MAX || delta < INT64_MIN ||
+          delta > INT64_MAX)
+        continue;
+      ny_i128 last = start + delta * (loop->trip_count - 1);
+      if (last < 0 || last > INT64_MAX)
+        continue;
+      int64_t step = (int64_t)delta % d;
+      if (step < 0)
+        step += d;
+      if (!step)
+        continue;
+      size_t pre_at = nyr_block_last_non_nop(f, &cfg, p);
+      if (pre_at > cfg.block_start[p]) {
+        nyr_op_t tail = f->data[pre_at - 1].op;
+        if (tail == NYIR_BR)
+          --pre_at;
+        else if (tail == NYIR_BR_IF || tail == NYIR_RET)
+          continue;
+      }
+      size_t latch_at = nyr_block_last_non_nop(f, &cfg, l);
+      if (latch_at <= cfg.block_start[l] ||
+          f->data[latch_at - 1].op != NYIR_BR)
+        continue;
+      --latch_at;
+      size_t phi_at = cfg.block_start[h];
+      if (f->data[phi_at].op != NYIR_LABEL)
+        continue;
+      ++phi_at;
+      while (phi_at < cfg.block_end[h] &&
+             (f->data[phi_at].op == NYIR_PHI || f->data[phi_at].op == NYIR_NOP))
+        ++phi_at;
+      /* Preallocate everything before mutating the function. */
+      nyr_phi_incoming_t *inc = malloc(2 * sizeof(*inc));
+      if (!inc || !nir_ensure_inst_space(f, 8)) {
+        free(inc);
+        result = -1;
+        goto done;
+      }
+      int seed = f->next_value++, stride = f->next_value++,
+          divisor = f->next_value++;
+      int residue = f->next_value++, sum = f->next_value++,
+          wrapped = f->next_value++;
+      int cmp = f->next_value++, next = f->next_value++;
+      nyr_inst_t pre[] = {
+          sr_make_inst(NYIR_CONST_I64, seed, -1, -1, (int64_t)(start % d)),
+          sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step),
+          sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d)};
+      inc[0] = (nyr_phi_incoming_t){.predecessor_label = cfg.block_label[p],
+                                    .value = seed};
+      inc[1] = (nyr_phi_incoming_t){.predecessor_label = cfg.block_label[l],
+                                    .value = next};
+      nyr_inst_t phi = sr_make_inst(NYIR_PHI, residue, -1, -1, 0);
+      phi.phi_incoming = inc;
+      phi.phi_incoming_len = 2;
+      phi.scalar_class = f->data[i].scalar_class;
+      phi.range = (nyr_range_t){.has_min = true, .min = 0,
+                                .has_max = true, .max = d - 1};
+      nyr_inst_t updates[] = {
+          sr_make_inst(NYIR_ADD_I64, sum, residue, stride, 0),
+          sr_make_inst(NYIR_SUB_I64, wrapped, sum, divisor, 0),
+          sr_make_inst(NYIR_CMP_I64, cmp, sum, divisor, 0),
+          sr_make_inst(NYIR_SELECT_I64, next, cmp, wrapped, 0)};
+      updates[2].cmp = NYIR_CMP_GE;
+      updates[3].c = sum;
+      updates[3].scalar_class = phi.scalar_class;
+      updates[3].range = phi.range;
+      nir_make_copy(&f->data[i], residue);
+      /* Insert from the end so all original CFG indices remain valid. */
+      struct {
+        size_t at, count;
+        nyr_inst_t *inst;
+      } inserts[] = {
+          {pre_at, 3, pre}, {phi_at, 1, &phi}, {latch_at, 4, updates}};
+      for (size_t k = 0; k < 3; ++k) {
+        size_t best = k;
+        for (size_t t = k + 1; t < 3; ++t)
+          if (inserts[t].at > inserts[best].at)
+            best = t;
+        size_t at = inserts[best].at, count = inserts[best].count;
+        memmove(f->data + at + count, f->data + at,
+                (f->len - at) * sizeof(*f->data));
+        memcpy(f->data + at, inserts[best].inst, count * sizeof(*f->data));
+        f->len += count;
+        inserts[best] = inserts[k];
+      }
+      result = 1;
+      goto done;
+    }
+  }
+done:
+  free(defs);
+  free(uses);
+  nyr_cfg_free(&cfg);
+  nyr_scev_free(&info);
+  return result;
+}
+
+/* Backward demanded-low-bits over raw scalar SSA, including PHI cycles.
+ * For positive D divisible by 2^k, (x % D) and x have equal low k bits,
+ * regardless of signedness. Only discard high bits if all consumers prove
+ * them unobservable. A nonnegative power-of-two remainder is a full-value
+ * mask, so it can also serve as a projection boundary. */
+static bool sr_low_raw(const nyr_inst_t *in) {
+  return (in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_UNKNOWN) &&
+         !(in->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_NARROW32)) &&
+         !in->extra_args_len && (in->op == NYIR_PHI || !in->phi_incoming_len);
+}
+
+static bool sr_low_const(const nyr_func_t *f, const int *defs, int v,
+                         int64_t *c) {
+  v = nyr_strip_copy_chain(f, defs, v, 0);
+  if (v < 0 || v >= f->next_value || defs[v] < 0 ||
+      f->data[defs[v]].op != NYIR_CONST_I64)
+    return false;
+  *c = f->data[defs[v]].imm;
+  return true;
+}
+
+static bool sr_low_demand(unsigned char *d, int n, int v, unsigned bits) {
+  if (v < 0 || v >= n || d[v] >= bits) return false;
+  d[v] = (unsigned char)bits;
+  return true;
+}
+
+static unsigned sr_low_mask_bits(int64_t c) {
+  return c ? 64u - (unsigned)__builtin_clzll((uint64_t)c) : 0;
+}
+
+static bool sr_project_low_bits(nyr_func_t *f) {
+  if (getenv("NYTRIX_NO_LOWBIT_REMAINDER") || f->len > 8192 ||
+      f->next_value <= 0 || f->next_value > 8192)
+    return true;
+  bool candidate = false;
+  for (size_t p = 0; p < f->len; ++p)
+    candidate |= f->data[p].op == NYIR_MOD_I64;
+  if (!candidate) return true;
+  int nv = f->next_value;
+  int *defs = nyr_build_defs(f);
+  unsigned char *d = calloc((size_t)nv, 1);
+  unsigned char *kind = calloc(f->len, 1);
+  unsigned char *mask_bits = calloc(f->len, 1);
+  nyr_value_fact_t *facts = calloc((size_t)nv, sizeof(*facts));
+  nyr_use_def_t ud = {0};
+  if (!defs || !d || !kind || !mask_bits || !facts) goto done;
+  /* Avoid adding analysis cost when no positive even non-power-of-two
+   * remainder can be projected. */
+  candidate = false;
+  for (size_t p = 0; p < f->len; ++p) {
+    const nyr_inst_t *in = &f->data[p];
+    int64_t c;
+    if (in->op == NYIR_MOD_I64 && sr_low_raw(in) && in->imm == 0 &&
+        sr_low_const(f,defs,in->b,&c) && c > 2 && !(c & 1) && (c & (c-1))) {
+      candidate = true; break;
+    }
+  }
+  if (!candidate || !nyr_analyze_values(f,facts,(size_t)nv,NULL,0)) goto done;
+  for (size_t p = 0; p < f->len; ++p) {
+    const nyr_inst_t *in = &f->data[p];
+    if (!sr_low_raw(in) || in->dst < 0 || in->dst >= nv) continue;
+    unsigned effects = nyr_effective_effects(in);
+    if (in->op == NYIR_MOD_I64 && in->imm == 0 &&
+        !(effects & ~NYIR_EFFECT_MAY_TRAP)) {
+      int64_t c;
+      if (in->a >= 0 && in->a < nv && sr_low_const(f,defs,in->b,&c) &&
+          c > 1 && !(c & 1)) {
+        mask_bits[p] = (unsigned char)__builtin_ctzll((uint64_t)c);
+        kind[p] = (!(c & (c-1)) && facts[in->a].range.has_min &&
+                   facts[in->a].range.min >= 0) ? 3 : 2;
+      }
+      continue;
+    }
+    if (effects != NYIR_EFFECT_NONE) continue;
+    switch (in->op) {
+    case NYIR_COPY: case NYIR_PHI: case NYIR_ADD_I64: case NYIR_SUB_I64:
+    case NYIR_MUL_I64: case NYIR_AND_I64: case NYIR_OR_I64: case NYIR_XOR_I64:
+    case NYIR_SHL_I64: case NYIR_SAR_I64: case NYIR_SELECT_I64:
+      kind[p] = 1; break;
+    default: break;
+    }
+  }
+  /* Use-def includes extended operand payloads (e.g. inline assembly), not
+   * only the common instruction slots. Unknown users demand every bit. */
+  if (!nyr_build_use_def(f,&ud)) goto done;
+  for (size_t v=0; v<ud.value_count && v<(size_t)nv; ++v)
+    for (size_t j=ud.offsets[v]; j<ud.offsets[v+1]; ++j)
+      if (!kind[ud.users[j]]) d[v]=64;
+  bool converged = false;
+  for (unsigned pass = 0; pass < 64; ++pass) {
+    bool changed = false;
+#define DEM(v,bits) (changed |= sr_low_demand(d,nv,(v),(bits)))
+    for (size_t p = f->len; p-- > 0;) {
+      const nyr_inst_t *in = &f->data[p];
+      unsigned k = in->dst >= 0 && in->dst < nv ? d[in->dst] : 64;
+      if (!kind[p]) {
+        const int slots[] = {in->a,in->b,in->c,in->d,in->e,in->f};
+        for (unsigned j = 0; j < 6; ++j) DEM(slots[j],64);
+        for (size_t j = 0; j < in->extra_args_len; ++j) DEM(in->extra_args[j],64);
+        for (size_t j = 0; j < in->phi_incoming_len; ++j) DEM(in->phi_incoming[j].value,64);
+        continue;
+      }
+      if (kind[p] >= 2) {
+        unsigned n = mask_bits[p];
+        /* If a signed full-width result is demanded, keep the original
+         * dividend intact unless the remainder is an exact low mask. */
+        DEM(in->a,kind[p] == 3 ? (k < n ? k : n) : k <= n ? k : 64);
+        DEM(in->b,64);
+        continue;
+      }
+      int64_t c;
+      switch (in->op) {
+      case NYIR_PHI:
+        for (size_t j = 0; j < in->phi_incoming_len; ++j) DEM(in->phi_incoming[j].value,k);
+        break;
+      case NYIR_COPY: DEM(in->a,k); break;
+      case NYIR_AND_I64:
+        if (sr_low_const(f,defs,in->b,&c)) {
+          unsigned n = sr_low_mask_bits(c); DEM(in->a,k < n ? k : n); DEM(in->b,64);
+        } else if (sr_low_const(f,defs,in->a,&c)) {
+          unsigned n = sr_low_mask_bits(c); DEM(in->b,k < n ? k : n); DEM(in->a,64);
+        } else { DEM(in->a,k); DEM(in->b,k); }
+        break;
+      case NYIR_SHL_I64: case NYIR_SAR_I64:
+        if (sr_low_const(f,defs,in->b,&c) && c >= 0 && c < 64) {
+          unsigned n = (unsigned)c;
+          DEM(in->a,in->op == NYIR_SHL_I64 ? (k > n ? k-n : 0) :
+                      k == 0 ? 0 : k+n < 64 ? k+n : 64);
+        } else DEM(in->a,64);
+        DEM(in->b,64); break;
+      case NYIR_SELECT_I64: DEM(in->a,64); DEM(in->b,k); DEM(in->c,k); break;
+      default: DEM(in->a,k); DEM(in->b,k); break;
+      }
+    }
+#undef DEM
+    if (!changed) { converged = true; break; }
+  }
+  if (!converged) goto done;
+  size_t rewrites = 0;
+  for (size_t p = 0; p < f->len; ++p) {
+    const nyr_inst_t *in = &f->data[p];
+    if (kind[p] == 2 && d[in->dst] && d[in->dst] <= mask_bits[p]) ++rewrites;
+  }
+  if (!rewrites) goto done;
+  /* Up to one new constant per MOD. Reserve before touching IR. */
+  if (f->next_value > INT_MAX - (int)f->len ||
+      !nir_ensure_inst_space(f,f->len)) goto done;
+  size_t original_len = f->len;
+  for (size_t p = original_len; p-- > 0;) {
+    nyr_inst_t *in = &f->data[p];
+    if (!kind[p]) continue;
+    unsigned k = d[in->dst];
+    if (k < 64) {
+      /* Every low-demand scalar may have a different full value. Drop facts
+       * that were derived from the unprojected expression. */
+      nyr_clear_derived_facts(in);
+      if (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
+          in->op == NYIR_MUL_I64 || in->op == NYIR_SHL_I64)
+        in->flags &= ~NYIR_INST_F_NO_OVERFLOW;
+    }
+    if (kind[p] >= 2) {
+      if (kind[p] == 2 && (!k || k > mask_bits[p])) continue;
+      unsigned bits = kind[p] == 3 ? mask_bits[p] : k;
+      int v = f->next_value++;
+      nyr_inst_t c = sr_make_inst(NYIR_CONST_I64,v,-1,-1,(int64_t)((UINT64_C(1)<<bits)-1));
+      in->op = NYIR_AND_I64; in->b = v; in->flags = 0;
+      in->effects = NYIR_EFFECT_NONE; nyr_clear_derived_facts(in);
+      in->range = (nyr_range_t){.has_min=true,.min=0,.has_max=true,.max=c.imm};
+      memmove(in+1,in,(f->len-p)*sizeof(*in)); *in=c; ++f->len;
+      continue;
+    }
+    /* The same demand proof permits replacing constants in modular
+     * arithmetic by their low-bit representatives.  In particular,
+     * multiplication by an odd value congruent to one becomes a copy.
+     * Inspect only earlier direct constant definitions: reverse insertion
+     * preserves those indices, even in a loop with later backedge defs. */
+    if (!getenv("NYTRIX_NO_LOWBIT_CONSTANTS") && k > 0 && k < 32 &&
+        (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
+         in->op == NYIR_MUL_I64)) {
+      uint64_t mask = (UINT64_C(1) << k) - 1;
+      for (int side = 0; side < 2; ++side) {
+        int v = side ? in->b : in->a;
+        int other = side ? in->a : in->b;
+        if (v < 0 || v >= nv || defs[v] < 0 || (size_t)defs[v] >= p ||
+            f->data[defs[v]].op != NYIR_CONST_I64)
+          continue;
+        int64_t old = f->data[defs[v]].imm;
+        int64_t low = (int64_t)((uint64_t)old & mask);
+        if (low == old)
+          continue;
+        bool identity = (in->op == NYIR_MUL_I64 && low == 1) ||
+                        (in->op == NYIR_ADD_I64 && low == 0) ||
+                        (in->op == NYIR_SUB_I64 && side && low == 0);
+        if (identity || (in->op == NYIR_MUL_I64 && low == 0)) {
+          nyr_strength_result_metadata_t metadata =
+              nyr_strength_result_metadata(in);
+          nyr_inst_t replacement = identity
+              ? sr_make_inst(NYIR_COPY, in->dst, other, -1, 0)
+              : sr_make_inst(NYIR_CONST_I64, in->dst, -1, -1, 0);
+          nyr_strength_apply_result_metadata(&replacement, metadata);
+          *in = replacement;
+        } else {
+          int c = f->next_value++;
+          if (side) in->b = c; else in->a = c;
+          nyr_inst_t constant = sr_make_inst(NYIR_CONST_I64,c,-1,-1,low);
+          memmove(in+1,in,(f->len-p)*sizeof(*in));
+          *in = constant;
+          ++f->len;
+        }
+        break;
+      }
+    }
+
+  }
+  ny_dbg_heuristic_event("STRENGTH_REDUCE","projected %zu low-bit remainder(s)",rewrites);
+done:
+  nyr_use_def_free(&ud);
+  free(defs); free(d); free(kind); free(mask_bits); free(facts); return true;
+}
+
+/* Share a quotient between nearby signed div/rem operations. Both have
+ * identical trap conditions (zero divisor and MIN/-1); retaining the first
+ * division preserves their order relative to side effects. r = n - q*d is
+ * exact for signed truncation, including negative inputs. Do not trade the
+ * cheap shift/mask power-of-two lowering for a product. */
+static bool sr_divrem_op(const nyr_inst_t *in) {
+  return (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) &&
+         in->dst >= 0 && in->a >= 0 && in->b >= 0 && in->imm == 0 &&
+         sr_low_raw(in) && !in->symbol && !in->arg_sizes &&
+         !in->extra_args && !in->phi_incoming &&
+         !(in->flags & ~(NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_I31 |
+                         NYIR_INST_F_NO_OVERFLOW)) &&
+         !(nyr_effective_effects(in) & ~NYIR_EFFECT_MAY_TRAP);
+}
+
+static bool sr_share_divrem(nyr_func_t *f) {
+  bool div = false, mod = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    div |= f->data[i].op == NYIR_DIV_I64;
+    mod |= f->data[i].op == NYIR_MOD_I64;
+  }
+  if (!div || !mod || f->len > 8192 || f->next_value > INT_MAX - 64)
+    return true;
+  int *defs = nyr_build_defs(f);
+  int *uses = calloc((size_t)f->next_value, sizeof(*uses));
+  if (!defs || !uses) { free(defs); free(uses); return false; }
+  nyr_strength_count_uses(f, uses);
+  /* Match against the original indices, then insert backwards so earlier
+   * positions remain valid. No pair overlaps another selected pair. */
+  struct { size_t first, second; } pairs[32];
+  size_t count = 0;
+  for (size_t i = 0; i < f->len && count < 32; ++i) {
+    const nyr_inst_t *a = &f->data[i];
+    if (!sr_divrem_op(a) || a->dst >= f->next_value || !uses[a->dst])
+      continue;
+    int64_t d;
+    bool literal_divisor = sr_low_const(f, defs, a->b, &d);
+    if (literal_divisor) {
+      uint64_t mag = d < 0 ? 0u - (uint64_t)d : (uint64_t)d;
+      if (mag <= 1 || !(mag & (mag - 1))) continue;
+      /* Constant divisors already use reciprocal lowering. Extending the
+       * quotient live range in a larger block can cost more than it saves. */
+    }
+    for (size_t j = i + 1; j < f->len && j - i <= (literal_divisor ? 1u : 8u); ++j) {
+      const nyr_inst_t *b = &f->data[j];
+      if (b->op == NYIR_LABEL || b->op == NYIR_BR || b->op == NYIR_BR_IF ||
+          b->op == NYIR_RET || b->op == NYIR_PHI ||
+          nyr_effective_effects(b) & ~NYIR_EFFECT_MAY_TRAP)
+        break;
+      if (!sr_divrem_op(b) || a->op == b->op || a->a != b->a || a->b != b->b ||
+          a->scalar_class != b->scalar_class || b->dst >= f->next_value ||
+          !uses[b->dst])
+        continue;
+      pairs[count].first = i;
+      pairs[count++].second = j;
+      i = j;
+      break;
+    }
+  }
+  free(defs); free(uses);
+  if (!count) return true;
+  if (!nir_ensure_inst_space(f, 2 * count)) return false;
+  while (count) {
+    --count;
+    size_t i = pairs[count].first, j = pairs[count].second;
+    bool rem_first = f->data[i].op == NYIR_MOD_I64;
+    nyr_inst_t quotient = f->data[rem_first ? j : i];
+    nyr_inst_t remainder = f->data[rem_first ? i : j];
+    nyr_inst_t product = {.op = NYIR_MUL_I64, .dst = f->next_value++,
+        .a = quotient.dst, .b = quotient.b, .c = -1, .d = -1, .e = -1, .f = -1,
+        .scalar_class = NYIR_SCALAR_I64_RAW, .debug = remainder.debug};
+    remainder.op = NYIR_SUB_I64;
+    remainder.b = product.dst;
+    remainder.flags = remainder.effects = 0;
+    remainder.alias_class = 0;
+    if (rem_first) {
+      /* The first MOD used the same operands and traps as this DIV. */
+      nyr_inst_discard(&f->data[j]);
+      memmove(&f->data[i + 3], &f->data[i + 1],
+              (f->len - i - 1) * sizeof(*f->data));
+      f->len += 2;
+      f->data[i] = quotient;
+      f->data[i + 1] = product;
+      f->data[i + 2] = remainder;
+    } else {
+      memmove(&f->data[j + 1], &f->data[j], (f->len - j) * sizeof(*f->data));
+      ++f->len;
+      f->data[j] = product;
+      f->data[j + 1] = remainder;
+    }
+  }
+  return true;
+}
+
+/* Keep the already-executed signed division and reuse its quotient on
+ * dominated paths. Never hoist or speculate a trapping operation, or make
+ * the quotient live solely for this transformation. Restrict the search to
+ * a short window and dynamic divisors, for which avoiding IDIV is valuable. */
+static bool sr_share_dominated_remainders(nyr_func_t *f) {
+  if (f->is_constant_time || f->len > 8192 || f->next_value > INT_MAX - 32)
+    return true;
+  bool div = false, mod = false, branch = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    div |= f->data[i].op == NYIR_DIV_I64;
+    mod |= f->data[i].op == NYIR_MOD_I64;
+    branch |= f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF;
+    if (f->data[i].op == NYIR_BR_INDIRECT ||
+        (f->data[i].op == NYIR_LABEL &&
+         (f->data[i].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))) return true;
+  }
+  if (!div || !mod || !branch) return true;
+  nyr_cfg_t cfg = {0};
+  nyr_use_def_t ud = {0};
+  int *defs = nyr_build_defs(f);
+  if (!defs || !nyr_cfg_build(f, &cfg) || !nyr_build_use_def(f, &ud)) {
+    free(defs); nyr_cfg_free(&cfg); nyr_use_def_free(&ud); return false;
+  }
+  /* A dominating division is reusable only with single-definition SSA
+   * operands, including across loop backedges. */
+  for (size_t i = 0; i < f->len; ++i) {
+    int v = f->data[i].dst;
+    if (f->data[i].op != NYIR_NOP && v >= 0 &&
+        (v >= f->next_value || defs[v] != (int)i)) {
+      free(defs); nyr_cfg_free(&cfg); nyr_use_def_free(&ud); return true;
+    }
+  }
+  struct { size_t rem; int quotient; } pairs[32];
+  size_t count = 0;
+  for (size_t j = 0; j < f->len && count < 32; ++j) {
+    const nyr_inst_t *r = &f->data[j];
+    int64_t d;
+    if (r->op != NYIR_MOD_I64 || !sr_divrem_op(r) ||
+        r->dst >= f->next_value || r->a >= f->next_value || r->b >= f->next_value ||
+        sr_low_const(f, defs, r->b, &d) ||
+        ud.offsets[r->dst] == ud.offsets[r->dst+1]) continue;
+    size_t rb = cfg.inst_block[j], begin = j > 64 ? j-64 : 0;
+    if (!cfg.reachable[rb]) continue;
+    for (size_t i = j; i-- > begin;) {
+      const nyr_inst_t *q = &f->data[i];
+      size_t qb = cfg.inst_block[i];
+      if (q->op != NYIR_DIV_I64 || !sr_divrem_op(q) ||
+          q->dst >= f->next_value || q->a != r->a || q->b != r->b ||
+          q->scalar_class != r->scalar_class || qb == rb ||
+          !cfg.reachable[qb] || !nyr_cfg_dominates(&cfg, qb, rb) ||
+          ud.offsets[q->dst] == ud.offsets[q->dst+1]) continue;
+      pairs[count].rem = j; pairs[count++].quotient = q->dst;
+      break;
+    }
+  }
+  free(defs); nyr_cfg_free(&cfg); nyr_use_def_free(&ud);
+  if (!count) return true;
+  if (!nir_ensure_inst_space(f, count)) return false;
+  while (count) {
+    --count;
+    size_t j = pairs[count].rem;
+    nyr_inst_t product = {.op = NYIR_MUL_I64, .dst = f->next_value++,
+        .a = pairs[count].quotient, .b = f->data[j].b,
+        .c = -1, .d = -1, .e = -1, .f = -1,
+        .scalar_class = NYIR_SCALAR_I64_RAW, .debug = f->data[j].debug};
+    nyr_clear_derived_facts(&f->data[j]);
+    f->data[j].op = NYIR_SUB_I64; f->data[j].b = product.dst;
+    f->data[j].flags = f->data[j].effects = 0;
+    f->data[j].alias_class = 0;
+    memmove(f->data+j+1, f->data+j, (f->len-j)*sizeof(*f->data));
+    f->data[j] = product; ++f->len;
+  }
+  return true;
+}
+
 bool nyr_strength_reduce(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  if (!sr_share_divrem(f) || !sr_share_dominated_remainders(f) ||
+      !sr_project_low_bits(f))
+    return false;
+  /* Rebuild SCEV after each insertion; cap the extra loop-carried state. */
+  for (unsigned k = 0; k < 4; ++k) {
+    int changed = sr_affine_remainder_once(f);
+    if (changed < 0)
+      return false;
+    if (!changed)
+      break;
+  }
   int sr_pass = 0;
   size_t prev_len = f->len;
   int prev_next_value = f->next_value;

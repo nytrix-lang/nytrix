@@ -36,7 +36,7 @@ static int *build_defs(const nyr_func_t *f) {
   return defs;
 }
 
-static bool affine_address_regression(int iv_scale) {
+static bool affine_address_regression(int iv_scale, int form) {
   nyr_func_t f;
   nyr_opt_begin(&f);
   int base = nyr_ir_emit(&f, (nyr_inst_t){.op = NYIR_ALLOCA,
@@ -51,7 +51,9 @@ static bool affine_address_regression(int iv_scale) {
                                           .scalar_class = NYIR_SCALAR_POINTER});
   int zero = nyr_opt_const(&f, 0);
   int one = nyr_opt_const(&f, 1);
-  int row = nyr_opt_const(&f, 2);
+  int row = nyr_opt_const(&f, form == 1 ? -2 : form == 2 ? 3 : 2);
+  int column = nyr_opt_const(&f, 5);
+  int neg_bytes = nyr_opt_const(&f, -16);
   int scale = nyr_opt_const(&f, 3);
   int limit = nyr_opt_const(&f, 4);
   nyr_opt_label(&f, 9);
@@ -69,8 +71,17 @@ static bool affine_address_regression(int iv_scale) {
     int factor = nyr_opt_const(&f, iv_scale);
     index_iv = nyr_opt_binop(&f, NYIR_MUL_I64, iv, factor);
   }
-  int index = nyr_opt_binop(&f, NYIR_ADD_I64, row, index_iv);
+  int index = index_iv;
+  if (form == 1 || form == 2) {
+    index = nyr_opt_binop(&f, NYIR_SUB_I64, index, row);
+    if (form == 2)
+      index = nyr_opt_binop(&f, NYIR_ADD_I64, index, column);
+  } else if (form != 3) {
+    index = nyr_opt_binop(&f, NYIR_ADD_I64, row, index);
+  }
   int byte_offset = nyr_opt_binop(&f, NYIR_SHL_I64, index, scale);
+  if (form == 3)
+    byte_offset = nyr_opt_binop(&f, NYIR_SUB_I64, byte_offset, neg_bytes);
   int address = nyr_opt_binop(&f, NYIR_ADD_I64, base, byte_offset);
   nyr_ir_emit(&f, (nyr_inst_t){.op = NYIR_STORE_I64,
                                .dst = -1,
@@ -104,7 +115,8 @@ static bool affine_address_regression(int iv_scale) {
   f.data[phi_at].phi_incoming[1].value = next;
   bool ok = nyr_opt_verify(&f, "affine-address/before");
   long long before = ok ? nyr_opt_eval(&f, "affine-address/before") : 0;
-  ok = ok && before == 2 && nyr_affine_nest(&f) && nyr_licm(&f) &&
+  ok = ok && before == 2 && nyr_affine_nest(&f) &&
+       nyr_opt_verify(&f, "affine-address/split") && nyr_licm(&f) &&
        nyr_opt_verify(&f, "affine-address/after") &&
        nyr_opt_eval(&f, "affine-address/after") == before;
 
@@ -171,7 +183,9 @@ static bool affine_address_regression(int iv_scale) {
 }
 
 int main(void) {
-  if (!affine_address_regression(1) || !affine_address_regression(2))
+  if (!affine_address_regression(1, 0) || !affine_address_regression(2, 0) ||
+      !affine_address_regression(1, 1) || !affine_address_regression(1, 2) ||
+      !affine_address_regression(1, 3))
     return 1;
   /*
    * Positive: equal trip counts fuse and keep the program intact.

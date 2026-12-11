@@ -1720,6 +1720,8 @@ static bool nyr_bounds_check_guard_safe(const nyr_func_t *f, const int *defs,
       continue;
     size_t target_block = 0;
     if (!nyr_block_for_label_local(cfg, br->imm, &target_block) ||
+        cfg->pred_offsets[target_block + 1] - cfg->pred_offsets[target_block] != 1 ||
+        cfg->pred_blocks[cfg->pred_offsets[target_block]] != cfg->inst_block[i] ||
         !nyr_cfg_dominates(cfg, target_block, check_block))
       continue;
     const nyr_inst_t *cmp = nyr_branch_cmp(f, defs, br);
@@ -1815,6 +1817,123 @@ static void nyr_bce_trace(const nyr_func_t *f, size_t pc, const char *status,
  * `if i > len - 1 goto exit`) when the checked offset and dynamic byte length
  * share the same scale.
  */
+static bool nyr_full_i64_constant(const nyr_func_t *f, const int *defs,
+                                    int v, int64_t *out) {
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (v < 0 || v >= f->next_value || defs[v] < 0) return false;
+    const nyr_inst_t *in = &f->data[defs[v]];
+    if ((in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)) ||
+        nyr_effective_effects(in) ||
+        (in->scalar_class != NYIR_SCALAR_I64_RAW &&
+         in->scalar_class != NYIR_SCALAR_UNKNOWN)) return false;
+    if (in->op == NYIR_CONST_I64) { *out = in->imm; return true; }
+    if (in->op != NYIR_COPY) return false;
+    v = in->a;
+  }
+  return false;
+}
+
+/* A fixed byte extent need not have an SSA length expression. Prove the
+ * unscaled index against that extent, using only real dominating CFG edges
+ * and the same SSA value (not a possibly changed local reload). The bound
+ * on the index also proves scaling cannot wrap. */
+static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
+                                         const nyr_cfg_t *cfg,
+                                         const nyr_value_fact_t *facts,
+                                         size_t at) {
+  const nyr_inst_t *check = &f->data[at];
+  if (check->op != NYIR_BOUNDS_CHECK || check->c >= 0 || check->imm <= 0 ||
+      check->b < 0 || check->b >= f->next_value || defs[check->b] < 0 ||
+      !cfg->reachable[cfg->inst_block[at]])
+    return false;
+  const nyr_inst_t *scale = &f->data[defs[check->b]];
+  const unsigned unsafe = NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                          NYIR_INST_F_ASSUME;
+  int x = scale->a;
+  int64_t k = 0;
+  if (scale->flags & unsafe || nyr_effective_effects(scale) ||
+      (scale->scalar_class != NYIR_SCALAR_I64_RAW &&
+       scale->scalar_class != NYIR_SCALAR_UNKNOWN))
+    return false;
+  if (scale->op == NYIR_SHL_I64 &&
+      nyr_full_i64_constant(f, defs, scale->b, &k) && k > 0 && k < 63) {
+    k = INT64_C(1) << (unsigned)k;
+  } else if (scale->op == NYIR_MUL_I64) {
+    if (!nyr_full_i64_constant(f, defs, scale->b, &k)) {
+      x = scale->b;
+      if (!nyr_full_i64_constant(f, defs, scale->a, &k)) return false;
+    }
+  } else return false;
+  if (x < 0 || x >= f->next_value || k <= 1) return false;
+  const nyr_range_t *range = &facts[x].range;
+  int64_t lo = range->has_min ? range->min : INT64_MIN;
+  int64_t hi = range->has_max ? range->max : INT64_MAX;
+  size_t dest = cfg->inst_block[at];
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (cfg->block_label[b] >= 0 &&
+        (f->data[cfg->block_start[b]].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+      return false;
+  }
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (!cfg->reachable[b] || !nyr_cfg_dominates(cfg, b, dest) ||
+        cfg->succ_offsets[b+1] - cfg->succ_offsets[b] != 2)
+      continue;
+    size_t end = nyr_block_last_non_nop(f, cfg, b);
+    if (end == cfg->block_start[b]) continue;
+    const nyr_inst_t *br = &f->data[end - 1];
+    if (br->op != NYIR_BR_IF) continue;
+    const nyr_inst_t *cmp = nyr_branch_cmp(f, defs, br);
+    if (!cmp || cmp->op != NYIR_CMP_I64 || (cmp->flags & unsafe) ||
+        (cmp->a != x && cmp->b != x)) continue;
+    size_t taken;
+    if (!nyr_block_for_label_local(cfg, br->imm, &taken)) continue;
+    for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b+1]; ++e) {
+      size_t to = cfg->succ_blocks[e];
+      /* Dominance by a target alone does not establish that its edge ran. */
+      if (cfg->pred_offsets[to+1] - cfg->pred_offsets[to] != 1 ||
+          cfg->pred_blocks[cfg->pred_offsets[to]] != b ||
+          !nyr_cfg_dominates(cfg, to, dest)) continue;
+      nyr_cmp_t pred = cmp->cmp;
+      int rhs = cmp->b;
+      if (cmp->b == x) {
+        rhs = cmp->a;
+        switch (pred) {
+        case NYIR_CMP_LT: pred = NYIR_CMP_GT; break;
+        case NYIR_CMP_LE: pred = NYIR_CMP_GE; break;
+        case NYIR_CMP_GT: pred = NYIR_CMP_LT; break;
+        case NYIR_CMP_GE: pred = NYIR_CMP_LE; break;
+        default: break;
+        }
+      }
+      if (to != taken) {
+        switch (pred) {
+        case NYIR_CMP_LT: pred = NYIR_CMP_GE; break;
+        case NYIR_CMP_LE: pred = NYIR_CMP_GT; break;
+        case NYIR_CMP_GT: pred = NYIR_CMP_LE; break;
+        case NYIR_CMP_GE: pred = NYIR_CMP_LT; break;
+        case NYIR_CMP_EQ: pred = NYIR_CMP_NE; break;
+        case NYIR_CMP_NE: pred = NYIR_CMP_EQ; break;
+        default: continue;
+        }
+      }
+      if (rhs < 0 || rhs >= f->next_value || rhs == x) continue;
+      nyr_range_t r = facts[rhs].range;
+      int64_t constant;
+      if (nyr_full_i64_constant(f, defs, rhs, &constant))
+        r = (nyr_range_t){.has_min=true, .has_max=true, .min=constant, .max=constant};
+      if (r.has_min && (pred == NYIR_CMP_GE || pred == NYIR_CMP_EQ) && r.min > lo)
+        lo = r.min;
+      if (r.has_min && pred == NYIR_CMP_GT && r.min != INT64_MAX && r.min + 1 > lo)
+        lo = r.min + 1;
+      if (r.has_max && (pred == NYIR_CMP_LE || pred == NYIR_CMP_EQ) && r.max < hi)
+        hi = r.max;
+      if (r.has_max && pred == NYIR_CMP_LT && r.max != INT64_MIN && r.max - 1 < hi)
+        hi = r.max - 1;
+    }
+  }
+  return lo >= 0 && hi >= lo && hi <= (check->imm - 1) / k;
+}
+
 bool nyr_bounds_check_elim(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
@@ -1933,6 +2052,12 @@ bool nyr_bounds_check_elim(nyr_func_t *f) {
         nyr_scev_tbuf_bounds_check_safe_cfg(f, &scev, defs, &cfg, i, in)) {
       nyr_bce_trace(f, i, "eliminate",
                     "bounded affine tbuf offset is within tracked length");
+      nyr_inst_discard(in);
+      continue;
+    }
+    if (have_cfg && have_facts &&
+        nyr_bce_static_scaled_guard(f, defs, &cfg, facts, i)) {
+      nyr_bce_trace(f, i, "eliminate", "dominating edges bound a scaled index");
       nyr_inst_discard(in);
       continue;
     }
@@ -2987,6 +3112,12 @@ static bool nyr_ipa_const_eval(nyr_op_t op, int64_t a, int64_t b, nyr_cmp_t cmp,
   case NYIR_MUL_I64:
     *out = (int64_t)(ua * ub);
     return true;
+  case NYIR_DIV_I64:
+  case NYIR_MOD_I64:
+    if (!b || (a == INT64_MIN && b == -1))
+      return false;
+    *out = op == NYIR_DIV_I64 ? a / b : a % b;
+    return true;
   case NYIR_AND_I64:
     *out = (int64_t)(ua & ub);
     return true;
@@ -3043,9 +3174,10 @@ static bool nyr_ipa_const_eval(nyr_op_t op, int64_t a, int64_t b, nyr_cmp_t cmp,
   }
 }
 
-static bool nyr_ipa_body_is_scalar_pure(const nyr_func_t *callee) {
-  if (!callee || callee->len == 0 || callee->param_count == 0)
-    return callee && callee->len != 0;
+static bool nyr_ipa_body_is_scalar_pure(const nyr_func_t *callee,
+                                          bool checked_arith) {
+  if (!callee || callee->len == 0)
+    return false;
   for (size_t i = 0; i < callee->len; ++i) {
     const nyr_inst_t *in = &callee->data[i];
     if (in->op == NYIR_CALL) {
@@ -3064,6 +3196,13 @@ static bool nyr_ipa_body_is_scalar_pure(const nyr_func_t *callee) {
         NYIR_EFFECT_VOLATILE | NYIR_EFFECT_MAY_TRAP | NYIR_EFFECT_ALLOCATION |
         NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_IO | NYIR_EFFECT_THREAD |
         NYIR_EFFECT_FFI | NYIR_EFFECT_FENV;
+    /* Finite-domain callers enumerate every input and reject any actual
+     * trap. Ordinary IPA keeps its original no-trap contract. */
+    if (checked_arith && (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64)) {
+      if ((effects & ~NYIR_EFFECT_MAY_TRAP) != 0 || in->imm != 0)
+        return false;
+      continue;
+    }
     if ((effects & forbidden) != 0)
       return false;
     switch (in->op) {
@@ -3214,6 +3353,7 @@ typedef struct {
 } nyr_ipa_memo_entry_t;
 typedef struct {
   nyr_ipa_memo_entry_t entries[NYR_IPA_FINITE_MEMO];
+  unsigned char masked_uses[512];
 } nyr_ipa_memo_t;
 
 static bool nyr_ipa_eval_callee(const nyr_func_t *callee, const int64_t *args,
@@ -3223,6 +3363,29 @@ static bool nyr_ipa_eval_callee(const nyr_func_t *callee, const int64_t *args,
                                unsigned recursion_depth, nyr_ipa_memo_t *memo,
                                size_t *runtime_work);
 
+/* A bitwise result may be narrowed only if every use observes the same low
+ * bits. This is checked against the actual SSA use list, including PHIs. */
+static bool nyr_ipa_masked_uses(const nyr_func_t *f, int v, nyr_ipa_memo_t *memo) {
+  if (v < 0 || v >= 512) return false;
+  if (memo->masked_uses[v]) return memo->masked_uses[v] == 2;
+  nyr_use_def_t ud = {0};
+  int *defs = nyr_build_defs(f);
+  if (!defs || !nyr_build_use_def(f,&ud)) { free(defs); return false; }
+  bool ok = v >= 0 && (size_t)v < ud.value_count;
+  if (ok) for (size_t j=ud.offsets[v]; j<ud.offsets[v+1]; ++j) {
+    const nyr_inst_t *in = &f->data[ud.users[j]];
+    int other = in->a == v ? in->b : in->b == v ? in->a : -1;
+    if (in->op != NYIR_AND_I64 || other < 0 || other >= f->next_value ||
+        defs[other] < 0 || f->data[defs[other]].op != NYIR_CONST_I64 ||
+        f->data[defs[other]].imm < 0 || (uint64_t)f->data[defs[other]].imm > UINT32_MAX) {
+      ok = false; break;
+    }
+  }
+  nyr_use_def_free(&ud); free(defs);
+  memo->masked_uses[v] = ok ? 2 : 1;
+  return ok;
+}
+
 static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *args,
                                 size_t arg_count, int64_t *result,
                                 size_t *instruction_budget,
@@ -3231,8 +3394,8 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
                                size_t *runtime_work) {
   if (!callee || !args || !result || arg_count != callee->param_count ||
       !instruction_budget || recursion_depth > 32 ||
-      (recursion_depth == 0 && !nyr_ipa_body_is_scalar_pure(callee) &&
-       !nyr_ipa_body_is_scalar_with_formal_stores(callee)))
+      (recursion_depth == 0 && !nyr_ipa_body_is_scalar_pure(callee, memo != NULL) &&
+       (memo || !nyr_ipa_body_is_scalar_with_formal_stores(callee))))
     return false;
   if (memory_writes)
     *memory_writes = (nyr_ipa_memory_writes_t){.complete = true};
@@ -3278,6 +3441,10 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
     case NYIR_NOP:
       break;
     case NYIR_LABEL:
+      if (memo && current_label >= 0) {
+        predecessor_label = current_label;
+        has_predecessor = true;
+      }
       current_label = in->imm;
       break;
     case NYIR_CONST_I64:
@@ -3348,26 +3515,51 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
       }
       break;
     case NYIR_PHI: {
-      if (in->dst < 0 || (size_t)in->dst >= value_count || !has_predecessor) {
+      /* PHIs assign in parallel, including loop backedges that swap lanes. */
+      size_t end = i + 1;
+      while (end < callee->len && callee->data[end].op == NYIR_PHI)
+        ++end;
+      size_t n = end - i;
+      nyr_ipa_const_fact_t small[16];
+      nyr_ipa_const_fact_t *incoming = n <= 16 ? small :
+          calloc(n, sizeof(*incoming));
+      if (!incoming || !has_predecessor || *instruction_budget < n - 1) {
+        if (incoming != small) free(incoming);
         ok = false;
         break;
       }
-      bool matched = false;
-      for (size_t k = 0; k < in->phi_incoming_len; ++k) {
-        const nyr_phi_incoming_t *edge = &in->phi_incoming[k];
-        if (edge->predecessor_label != predecessor_label)
-          continue;
-        if (edge->value < 0 || (size_t)edge->value >= value_count ||
-            !facts[edge->value].known) {
+      *instruction_budget -= n - 1;
+      if (runtime_work) {
+        size_t total = *runtime_work + n - 1;
+        *runtime_work = total > 1000000u ? 1000000u : total;
+      }
+      for (size_t j = 0; j < n && ok; ++j) {
+        const nyr_inst_t *phi = &callee->data[i+j];
+        bool matched = false;
+        if (phi->dst < 0 || (size_t)phi->dst >= value_count) {
           ok = false;
           break;
         }
-        facts[in->dst] = facts[edge->value];
-        matched = true;
-        break;
+        for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
+          const nyr_phi_incoming_t *edge = &phi->phi_incoming[k];
+          if (edge->predecessor_label != predecessor_label)
+            continue;
+          if (edge->value < 0 || (size_t)edge->value >= value_count ||
+              !facts[edge->value].known) {
+            ok = false;
+            break;
+          }
+          incoming[j] = facts[edge->value];
+          matched = true;
+          break;
+        }
+        if (!matched) ok = false;
       }
-      if (!matched)
-        ok = false;
+      if (ok)
+        for (size_t j = 0; j < n; ++j)
+          facts[callee->data[i+j].dst] = incoming[j];
+      if (incoming != small) free(incoming);
+      pc = end;
       break;
     }
     case NYIR_SELECT_I64:
@@ -3459,7 +3651,9 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
                     ? (int64_t)__builtin_bswap64(raw)
                     : (int64_t)(uint32_t)__builtin_bswap32((uint32_t)raw);
         facts[in->dst] = (nyr_ipa_const_fact_t){true, value};
-      } else if (nyr_ipa_i64_binop(in->op) || in->op == NYIR_CMP_I64) {
+      } else if (nyr_ipa_i64_binop(in->op) || in->op == NYIR_CMP_I64 ||
+                 (memo && in->imm == 0 &&
+                  (in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64))) {
         if (in->dst < 0 || in->a < 0 || in->b < 0 ||
             (size_t)in->dst >= value_count || (size_t)in->a >= value_count ||
             (size_t)in->b >= value_count || !facts[in->a].known ||
@@ -3468,6 +3662,19 @@ static bool nyr_ipa_eval_callee_impl(const nyr_func_t *callee, const int64_t *ar
                                 in->cmp, &value)) {
           ok = false;
           break;
+        }
+        if (memo && (in->flags & NYIR_INST_F_NARROW32)) {
+          int64_t av = facts[in->a].value, bv = facts[in->b].value;
+          bool masked = (in->op == NYIR_AND_I64 || in->op == NYIR_OR_I64 ||
+                         in->op == NYIR_XOR_I64) &&
+                        (value < 0 || (uint64_t)value > UINT32_MAX) &&
+                        nyr_ipa_masked_uses(callee,in->dst,memo);
+          if ((!masked && (value < 0 || (uint64_t)value > UINT32_MAX)) ||
+              ((in->op == NYIR_SHL_I64 || in->op == NYIR_SAR_I64) &&
+               (bv < 0 || bv >= 32)) ||
+              (in->op == NYIR_SAR_I64 && (av < 0 || av > INT32_MAX))) {
+            ok = false; break;
+          }
         }
         facts[in->dst] = (nyr_ipa_const_fact_t){true, value};
       } else {
@@ -3615,7 +3822,7 @@ static bool nyr_ipa_finite_call(const nyr_func_t *caller,
       in->ret_aggregate_size || in->extra_args_len ||
       in->scalar_class != NYIR_SCALAR_I64_RAW ||
       !(in->flags & NYIR_INST_F_EFFECTS_KNOWN) ||
-      nyr_effective_effects(in) != NYIR_EFFECT_CALL ||
+      (nyr_effective_effects(in) & ~NYIR_EFFECT_MAY_TRAP) != NYIR_EFFECT_CALL ||
       (in->flags & ~allowed_flags) ||
       (caller->untagged_values &&
        !(in->flags & NYIR_INST_F_SYMBOL_NONPREEMPTIBLE)))
@@ -3627,16 +3834,16 @@ static bool nyr_ipa_finite_call(const nyr_func_t *caller,
 }
 
 /*
- * The existing scalar interpreter models local slots and direct recursion.
- * Require acyclic intraprocedural CFGs here: in particular, no loop PHIs
- * whose parallel assignments could be observed sequentially by it.
+ * The scalar interpreter models local slots, direct recursion, and parallel
+ * PHIs. Its instruction and recursion budgets also bound intraprocedural
+ * loops. Only the finite domain checked by the caller is evaluated.
  */
 static bool nyr_ipa_finite_body(const nyr_func_t *f) {
   if (!f || !f->len || f->len > 512 || f->next_value <= 0 ||
       f->next_value > 512 || f->param_count < 1 ||
       f->param_count > NYR_IPA_FINITE_ARGS ||
       f->return_aggregate_size || f->i386_regparm || f->i386_wide_params ||
-      !nyr_ipa_body_is_scalar_pure(f))
+      !nyr_ipa_body_is_scalar_pure(f, true))
     return false;
   for (size_t k = 0; k < f->param_count; ++k)
     if ((f->param_types && f->param_types[k] != NYIR_PARAM_I64) ||
@@ -3678,19 +3885,21 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
       continue;
     }
     if (in->flags) {
-      bool allowed = (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
+      bool allowed = ((in->op == NYIR_DIV_I64 || in->op == NYIR_MOD_I64) &&
+                      !(in->flags & ~(NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_I31))) ||
+                     ((in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64 ||
                       in->op == NYIR_MUL_I64) &&
-                     !(in->flags & ~NYIR_INST_F_NO_OVERFLOW);
-      /*
-       * A narrow AND with a boolean operand still has full-width semantics.
-       */
-      if (in->op == NYIR_AND_I64 && in->flags == NYIR_INST_F_NARROW32) {
-        const nyr_inst_t *a = nyr_ipa_finite_def(f, defs, in->a, i);
-        const nyr_inst_t *b = nyr_ipa_finite_def(f, defs, in->b, i);
-        allowed = (a && a->op == NYIR_CMP_I64 && !a->flags) ||
-                  (b && b->op == NYIR_CMP_I64 && !b->flags);
-      }
+                     !(in->flags & ~NYIR_INST_F_NO_OVERFLOW));
+      /* On each enumerated path the evaluator independently verifies that
+       * narrow bitwise/shift operations have the same full-width result. */
+      if (in->flags == NYIR_INST_F_NARROW32 &&
+          (in->op == NYIR_AND_I64 || in->op == NYIR_OR_I64 ||
+           in->op == NYIR_XOR_I64 || in->op == NYIR_SHL_I64 ||
+           in->op == NYIR_SAR_I64)) allowed = true;
+      if (in->op == NYIR_PHI && in->flags == NYIR_INST_F_MEM2REG_PHI)
+        allowed = true;
       if (!allowed) {
+        if (getenv("NYTRIX_TRACE_IPA_FINITE")) fprintf(stderr,"[ipa-finite] rejected opcode %d flags 0x%x at %zu\n",in->op,in->flags,i);
         ok = false;
         break;
       }
@@ -3698,29 +3907,15 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
     if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL) &&
         (in->imm < 0 || in->imm >= 512))
       ok = false;
-    if (in->op == NYIR_BR || in->op == NYIR_BR_IF) {
-      bool forward = false;
-      for (size_t k = i + 1; k < f->len; ++k)
-        if (f->data[k].op == NYIR_LABEL && f->data[k].imm == in->imm) {
-          forward = true;
-          break;
-        }
-      if (!forward)
-        ok = false;
-    }
-    /*
-     * The interpreter only updates its predecessor at an explicit branch.
-     * Do not allow fallthrough from an ordinary instruction into a PHI block.
-     */
-    if (in->op == NYIR_PHI) {
-      if (i == 0 || (f->data[i-1].op != NYIR_LABEL &&
-                     f->data[i-1].op != NYIR_PHI))
-        ok = false;
-      if (i >= 2 && f->data[i-1].op == NYIR_LABEL &&
-          f->data[i-2].op != NYIR_BR && f->data[i-2].op != NYIR_BR_IF &&
-          f->data[i-2].op != NYIR_RET)
-        ok = false;
-    }
+    if ((in->op == NYIR_CMP_I64 || in->op == NYIR_DIV_I64 ||
+         in->op == NYIR_MOD_I64) && in->imm != 0)
+      ok = false;
+    /* Require PHI groups at labeled block heads. SSA verification supplies
+     * the predecessor contract; the interpreter snapshots the incoming lane. */
+    if (in->op == NYIR_PHI &&
+        (i == 0 || (f->data[i-1].op != NYIR_LABEL &&
+                    f->data[i-1].op != NYIR_PHI)))
+      ok = false;
     if (in->op == NYIR_RET) {
       const nyr_inst_t *ret = nyr_ipa_finite_def(f, defs, in->a, i);
       if (!nyr_ipa_scalar_i64_ok(f, ret))
@@ -3728,7 +3923,27 @@ static bool nyr_ipa_finite_body(const nyr_func_t *f) {
     }
   }
   free(defs);
-  return ok && recursive;
+  if (!ok || !recursive) return false;
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f,&cfg)) return false;
+  /* A PHI must name every actual incoming block. Unlabeled predecessors
+   * cannot be distinguished by the interpreter's label tracking. */
+  for (size_t i = 0; i < f->len && ok; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_PHI) continue;
+    size_t b = cfg.inst_block[i];
+    if (b >= cfg.block_count || in->phi_incoming_len !=
+        cfg.pred_offsets[b+1]-cfg.pred_offsets[b]) { ok = false; break; }
+    for (size_t e = cfg.pred_offsets[b]; e < cfg.pred_offsets[b+1]; ++e) {
+      int64_t label = cfg.block_label[cfg.pred_blocks[e]];
+      size_t matches = 0;
+      for (size_t j=0; j<in->phi_incoming_len; ++j)
+        matches += in->phi_incoming[j].predecessor_label == label;
+      if (label < 0 || matches != 1) { ok=false; break; }
+    }
+  }
+  nyr_cfg_free(&cfg);
+  return ok;
 }
 
 static int nyr_ipa_finite_emit(nyr_func_t *f, nyr_inst_t *seq, size_t *n,
@@ -3753,7 +3968,7 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
   int *defs = nyr_build_defs(f);
   if (!defs)
     return false;
-  size_t budget = 100000;
+  size_t budget = 300000;
   unsigned changed = 0, attempted = 0, screened = 0;
   /*
    * Walk backwards so inserting at a call cannot invalidate definitions of
@@ -3762,7 +3977,6 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
   for (size_t i = f->len; i-- > 0 && budget && attempted < 8 && screened < 64;) {
     nyr_inst_t *in = &f->data[i];
     if (!nyr_ipa_finite_call(f, in) ||
-        nyr_effective_effects(in) != NYIR_EFFECT_CALL ||
         (i+1 < f->len && f->data[i+1].op == NYIR_CAPTURE_RET))
       continue;
     const nyr_func_t *callee = nyr_find_inline_callee(in->symbol);
@@ -3815,7 +4029,7 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
     nyr_ipa_memo_t *memo = calloc(1, sizeof(*memo));
     if (!memo)
       break; /* Optional optimization. */
-    int64_t results[NYR_IPA_FINITE_VALUES];
+    int64_t results[NYR_IPA_FINITE_VALUES] = {0};
     size_t min_steps = SIZE_MAX;
     for (size_t k = 0; k < count; ++k) {
       size_t work = 0;
@@ -4005,7 +4219,7 @@ bool nyr_ipa_finite_specialize(nyr_func_t *f) {
   const char *trace = getenv("NYTRIX_TRACE_IPA_FINITE");
   if (trace && *trace && strcmp(trace,"0") && attempted)
     fprintf(stderr,"[ipa-finite] attempted=%u specialized=%u steps=%zu\n",
-            attempted,changed,(size_t)100000-budget);
+            attempted,changed,(size_t)300000-budget);
   return true;
 }
 
@@ -4051,6 +4265,114 @@ static bool nyr_ipa_collect_constants(const nyr_func_t *caller,
   return true;
 }
 
+/* Specialize a private clone, not the original ABI. Redirect only recursive
+ * edges that preserve the literal; changing edges retain the generic call.
+ * Require a recurrent specialized edge to justify the clone's code size. */
+static const nyr_inst_t *ipa_formal_root(const nyr_func_t *f, const int *defs,
+                                         int value, size_t before) {
+  for (unsigned depth = 0; depth < 16; ++depth) {
+    if (value < 0 || value >= f->next_value || defs[value] < 0 ||
+        (size_t)defs[value] >= before)
+      return NULL;
+    const nyr_inst_t *in = &f->data[defs[value]];
+    if (in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME))
+      return NULL;
+    if (in->scalar_class != NYIR_SCALAR_I64_RAW &&
+        in->scalar_class != NYIR_SCALAR_UNKNOWN)
+      return NULL;
+    if (in->op != NYIR_COPY)
+      return in;
+    before = (size_t)defs[value];
+    value = in->a;
+  }
+  return NULL;
+}
+
+bool nyr_specialize_recursive_formal(const nyr_func_t *f, const char *name,
+                                      size_t formal, int64_t value,
+                                      const char *clone_name, nyr_func_t *out) {
+  if (!f || !name || !clone_name || !out || f->is_constant_time ||
+      f->len > 320 || f->next_value <= 0 || f->next_value > 1024 ||
+      formal >= f->param_count || f->param_count > 6 ||
+      f->return_aggregate_size || f->debug_var_count ||
+      (f->param_types && f->param_types[formal] != NYIR_PARAM_I64))
+    return false;
+  int *defs = nyr_build_defs(f);
+  if (!defs)
+    return false;
+  bool ok = true;
+  unsigned calls = 0, loads = 0, redirects = 0;
+  bool redirect[320] = {0};
+  for (size_t i = 0; ok && i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_INLINE_ASM || in->op == NYIR_ADDR_LOCAL ||
+        (in->flags & NYIR_INST_F_CONSTANT_TIME) ||
+        (in->op == NYIR_LABEL && (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))) {
+      ok = false;
+      break;
+    }
+    if (in->imm == (int64_t)formal &&
+        (in->op == NYIR_STORE_LOCAL || in->op == NYIR_ADDR_LOCAL)) {
+      ok = false;
+      break;
+    }
+    if (in->op == NYIR_LOAD_LOCAL && in->imm == (int64_t)formal) {
+      if ((in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_MEM_VOLATILE |
+                        NYIR_INST_F_CONSTANT_TIME)) ||
+          in->scalar_class != NYIR_SCALAR_I64_RAW) {
+        ok = false;
+        break;
+      }
+      ++loads;
+    }
+    if (in->op != NYIR_CALL || !in->symbol || strcmp(nyr_inline_normalize_name(in->symbol), nyr_inline_normalize_name(name)))
+      continue;
+    int args[NYIR_CALL_MAX_ARGS], argc = 0;
+    if (++calls > 4 ||
+        (in->flags & (NYIR_INST_F_EXTERN | NYIR_INST_F_SRET |
+                      NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC)) ||
+        !nyr_call_args(in, f->next_value, args, NYIR_CALL_MAX_ARGS,
+                       &argc, NULL, 0) || argc != (int)f->param_count) {
+      ok = false;
+      break;
+    }
+    nyr_scalar_class_t cls = nyr_call_arg_class_get(in, formal);
+    const nyr_inst_t *arg = ipa_formal_root(f, defs, args[formal], i);
+    redirect[i] = (cls == NYIR_SCALAR_I64_RAW || cls == NYIR_SCALAR_UNKNOWN) &&
+                  arg && ((arg->op == NYIR_LOAD_LOCAL && arg->imm == (int64_t)formal) ||
+                          (arg->op == NYIR_CONST_I64 && arg->imm == value));
+    redirects += redirect[i];
+  }
+  free(defs);
+  /*
+   * A changing recursive argument (`f(depth - 1, ...)`) cannot reuse this
+   * specialized body. Cloning it only duplicates the first level, which can
+   * cascade through other literal call sites without optimizing the recursion.
+   * Keep such calls on the generic path; a preserved recursive edge is the
+   * evidence that this clone can amortize its extra code.
+   */
+  if (!ok || !loads || !redirects || !nyr_ir_func_clone(f, out))
+    return false;
+  out->has_affine_recursive_base = false;
+  const char *owned = nyr_func_own_symbol_copy(out, clone_name);
+  if (!owned) {
+    nyr_ir_func_free(out);
+    return false;
+  }
+  for (size_t i = 0; i < out->len; ++i) {
+    nyr_inst_t *in = &out->data[i];
+    if (in->op == NYIR_LOAD_LOCAL && in->imm == (int64_t)formal)
+      nir_make_const(in, value);
+    else if (redirect[i])
+      in->symbol = owned;
+  }
+  if (!nyr_ir_verify(out, NULL, 0)) {
+    nyr_ir_func_free(out);
+    return false;
+  }
+  return true;
+}
+
 bool nyr_ipa_constprop(nyr_func_t *f) {
   if (!f || f->len == 0 || f->next_value <= 0 || nyr_inline_callee_count == 0)
     return true;
@@ -4074,7 +4396,7 @@ bool nyr_ipa_constprop(nyr_func_t *f) {
     if (!callee || callee == f || in->imm < 0 ||
         in->imm != (int64_t)callee->param_count || in->imm > NYIR_CALL_MAX_ARGS)
       continue;
-    bool pure_body = nyr_ipa_body_is_scalar_pure(callee);
+    bool pure_body = nyr_ipa_body_is_scalar_pure(callee, false);
     bool formal_store_body =
         !pure_body && nyr_ipa_body_is_scalar_with_formal_stores(callee);
     if ((!pure_body && !formal_store_body) ||
@@ -7492,6 +7814,43 @@ static bool nyr_addr_reassoc_key_eq(const nyr_addr_reassoc_cand_t *a,
   return a->base == b->base && a->x == b->x && a->k == b->k;
 }
 
+/* A chain of literal offsets is still one affine displacement, even after
+ * cloning introduces several COPY/ADD nodes. Reject narrowing and semantic
+ * barriers, and keep the offset in the signed displacement range. */
+static bool nyr_ar_plain(const nyr_inst_t *in) {
+  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                        NYIR_INST_F_ASSUME)) && !nyr_effective_effects(in);
+}
+
+static bool nyr_ar_split_offset(const nyr_func_t *f, const int *defs,
+                                 int *value, int64_t *offset) {
+  int x = *value;
+  uint64_t delta = 0;
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (x < 0 || x >= f->next_value || defs[x] < 0) return false;
+    const nyr_inst_t *in = &f->data[defs[x]];
+    if (!nyr_ar_plain(in)) break;
+    if (in->op == NYIR_COPY) {
+      x = in->a;
+      continue;
+    }
+    if (in->op != NYIR_ADD_I64 && in->op != NYIR_SUB_I64) break;
+    int64_t c;
+    if (nyr_full_i64_constant(f, defs, in->b, &c)) {
+      delta += in->op == NYIR_ADD_I64 ? (uint64_t)c : 0u - (uint64_t)c;
+      x = in->a;
+    } else if (in->op == NYIR_ADD_I64 && nyr_full_i64_constant(f, defs, in->a, &c)) {
+      delta += (uint64_t)c;
+      x = in->b;
+    } else break;
+  }
+  if (x < 0 || x >= f->next_value || defs[x] < 0 ||
+      f->data[defs[x]].op == NYIR_CONST_I64) return false;
+  *value = x;
+  *offset = (int64_t)delta;
+  return true;
+}
+
 bool nyr_addr_reassoc(nyr_func_t *f) {
   static int disabled = -1;
   if (disabled < 0) {
@@ -7507,12 +7866,10 @@ bool nyr_addr_reassoc(nyr_func_t *f) {
   nyr_addr_reassoc_cand_t *cands = NULL;
   bool *is_direct = NULL;
   bool ok = true;
-#define NYR_AR_CONST(v, out)                                                            \
-  ((v) >= 0 && (v) < f->next_value && defs[(v)] >= 0 &&                                 \
-   f->data[defs[(v)]].op == NYIR_CONST_I64 && (((out) = f->data[defs[(v)]].imm), true))
+#define NYR_AR_CONST(v, out) nyr_full_i64_constant(f, defs, (v), &(out))
   for (size_t i = 0; i < f->len && ok; ++i) {
     const nyr_inst_t *in = &f->data[i];
-    if (in->op != NYIR_ADD_I64 || in->dst < 0 || in->a < 0 || in->b < 0 ||
+    if (in->op != NYIR_ADD_I64 || !nyr_ar_plain(in) || in->dst < 0 || in->a < 0 || in->b < 0 ||
         in->a >= f->next_value || in->b >= f->next_value)
       continue;
     for (int side = 0; side < 2; ++side) {
@@ -7525,29 +7882,15 @@ bool nyr_addr_reassoc(nyr_func_t *f) {
         continue;
       const nyr_inst_t *sh = &f->data[defs[sv]];
       int64_t k = 0;
-      if (sh->op != NYIR_SHL_I64 || sh->a < 0 || sh->a >= f->next_value ||
+      if (sh->op != NYIR_SHL_I64 || !nyr_ar_plain(sh) || sh->a < 0 || sh->a >= f->next_value ||
           !NYR_AR_CONST(sh->b, k) || k < 1 || k > 3)
         continue;
       int x = sh->a;
       int64_t c = 0;
-      bool direct = true;
-      if (defs[x] >= 0) {
-        const nyr_inst_t *t = &f->data[defs[x]];
-        int64_t cv = 0;
-        if (t->op == NYIR_ADD_I64 && t->a >= 0 && t->b >= 0) {
-          if (NYR_AR_CONST(t->b, cv) && !NYR_AR_CONST(t->a, tmp)) {
-            x = t->a, c = cv, direct = false;
-          } else if (NYR_AR_CONST(t->a, cv) && !NYR_AR_CONST(t->b, tmp)) {
-            x = t->b, c = cv, direct = false;
-          }
-        } else if (t->op == NYIR_SUB_I64 && t->a >= 0 && t->b >= 0 &&
-                   NYR_AR_CONST(t->b, cv) && !NYR_AR_CONST(t->a, tmp) &&
-                   cv != INT64_MIN) {
-          x = t->a, c = -cv, direct = false;
-        }
-      }
-      if (!direct && (c > (INT64_C(1) << 40) || c < -(INT64_C(1) << 40)))
-        continue;
+      if (!nyr_ar_split_offset(f, defs, &x, &c)) continue;
+      bool direct = c == 0;
+      int64_t unit = INT64_C(1) << k;
+      if (c < INT32_MIN / unit || c > INT32_MAX / unit) continue;
       if (n == cap) {
         size_t nc = cap ? cap * 2 : 32;
         nyr_addr_reassoc_cand_t *nd = realloc(cands, nc * sizeof(*nd));
@@ -7665,7 +8008,7 @@ bool nyr_addr_reassoc(nyr_func_t *f) {
     add.a = c->base;
     add.b = s2;
     add.scalar_class = first->scalar_class;
-    add.alias_class = first->alias_class;
+    add.alias_class = 0; /* a shared base is not the old displaced address */
     ins[ins_n++] = (nyr_ar_insert_t){p, kconst};
     ins[ins_n++] = (nyr_ar_insert_t){p, shl};
     ins[ins_n++] = (nyr_ar_insert_t){p, add};
@@ -7686,7 +8029,8 @@ bool nyr_addr_reassoc(nyr_func_t *f) {
       ins[ins_n++] = (nyr_ar_insert_t){p, k};
       d->a = b2;
       d->b = k.dst;
-      d->range = (nyr_range_t){0};
+      nyr_clear_derived_facts(d);
+      d->flags &= ~NYIR_INST_F_NO_OVERFLOW;
     }
   }
   if (cfg_ok)

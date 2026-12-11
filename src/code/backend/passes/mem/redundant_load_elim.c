@@ -49,6 +49,14 @@ static bool rle_edge_store_fwd_disabled(void) {
   return disabled != 0;
 }
 
+static bool rle_plain_arithmetic(const nyr_inst_t *in) {
+  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                         NYIR_INST_F_ASSUME)) &&
+         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_POINTER);
+}
+
 static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
                             int64_t *out, unsigned depth) {
   if (!f || !definition || v < 0 || v >= f->next_value || depth > 16)
@@ -57,11 +65,11 @@ static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
   if (di < 0 || (size_t)di >= f->len)
     return false;
   const nyr_inst_t *in = &f->data[di];
-  if (in->op == NYIR_CONST_I64) {
+  if (in->op == NYIR_CONST_I64 && rle_plain_arithmetic(in)) {
     *out = in->imm;
     return true;
   }
-  if (in->op == NYIR_COPY)
+  if (in->op == NYIR_COPY && rle_plain_arithmetic(in))
     return rle_const_value(f, definition, in->a, out, depth + 1);
   return false;
 }
@@ -105,13 +113,15 @@ static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
                               int addr, int *base_out, int64_t *off_out,
                               bool *is_root_out) {
   int cur = addr;
-  int64_t off = 0;
+  uint64_t off = 0;
   for (unsigned depth = 0; depth < 32 && cur >= 0 && cur < f->next_value;
        ++depth) {
     int di = definition[cur];
     if (di < 0 || (size_t)di >= f->len)
       break;
     const nyr_inst_t *in = &f->data[di];
+    if (!rle_plain_arithmetic(in))
+      break;
     if (in->op == NYIR_COPY && in->a >= 0) {
       cur = in->a;
       continue;
@@ -119,19 +129,19 @@ static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
     if (in->op == NYIR_ADD_I64) {
       int64_t c = 0;
       if (rle_const_value(f, definition, in->b, &c, 0)) {
-        off += c;
+        off += (uint64_t)c;
         cur = in->a;
         continue;
       }
       if (rle_const_value(f, definition, in->a, &c, 0)) {
-        off += c;
+        off += (uint64_t)c;
         cur = in->b;
         continue;
       }
     } else if (in->op == NYIR_SUB_I64) {
       int64_t c = 0;
       if (rle_const_value(f, definition, in->b, &c, 0)) {
-        off -= c;
+        off -= (uint64_t)c;
         cur = in->a;
         continue;
       }
@@ -139,11 +149,103 @@ static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
     break;
   }
   *base_out = cur;
-  *off_out = off;
+  *off_out = (int64_t)off;
   bool root = false;
   if (cur >= 0 && cur < f->next_value && definition[cur] >= 0)
     root = rle_is_fresh_alloc(&f->data[definition[cur]]);
   *is_root_out = root;
+}
+
+/* A canonical sum of up to two opaque SSA values, with modular coefficients.
+ * Do not infer distinct allocation identities from indexed expressions.  An
+ * unknown, narrow or non-arithmetic definition is an opaque leaf. */
+typedef struct {
+  int value[2];
+  uint64_t coefficient[2], offset;
+  unsigned len;
+} rle_affine_addr_t;
+
+static bool rle_affine_collect(const nyr_func_t *f, const int *defs, int v,
+                                uint64_t scale, rle_affine_addr_t *a,
+                                unsigned *budget, unsigned depth) {
+  if (!*budget || depth > 16 || v < 0 || v >= f->next_value || defs[v] < 0 ||
+      (size_t)defs[v] >= f->len)
+    return false;
+  --*budget;
+  const nyr_inst_t *in = &f->data[defs[v]];
+  if (rle_plain_arithmetic(in)) {
+    if (in->op == NYIR_CONST_I64) {
+      a->offset += scale * (uint64_t)in->imm;
+      return true;
+    }
+    if (in->op == NYIR_COPY)
+      return rle_affine_collect(f, defs, in->a, scale, a, budget, depth + 1);
+    if (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64)
+      return rle_affine_collect(f, defs, in->a, scale, a, budget, depth + 1) &&
+             rle_affine_collect(f, defs, in->b,
+                                in->op == NYIR_SUB_I64 ? 0 - scale : scale,
+                                a, budget, depth + 1);
+    int64_t sh;
+    if (in->op == NYIR_SHL_I64 &&
+        rle_const_value(f, defs, in->b, &sh, 0) && sh >= 0 && sh <= 3)
+      return rle_affine_collect(f, defs, in->a, scale << sh, a, budget,
+                                depth + 1);
+  }
+  if (!scale)
+    return true;
+  for (unsigned i = 0; i < a->len; ++i) {
+    if (a->value[i] != v)
+      continue;
+    a->coefficient[i] += scale;
+    if (!a->coefficient[i]) {
+      --a->len;
+      a->value[i] = a->value[a->len];
+      a->coefficient[i] = a->coefficient[a->len];
+    }
+    return true;
+  }
+  if (a->len == 2)
+    return false;
+  unsigned i = a->len++;
+  a->value[i] = v;
+  a->coefficient[i] = scale;
+  return true;
+}
+
+static bool rle_affine_key(const nyr_func_t *f, const int *defs, int v,
+                            rle_affine_addr_t *a) {
+  *a = (rle_affine_addr_t){0};
+  unsigned budget = 32;
+  if (!rle_affine_collect(f, defs, v, 1, a, &budget, 0))
+    return false;
+  if (a->len == 2 && a->value[0] > a->value[1]) {
+    int t = a->value[0];
+    a->value[0] = a->value[1];
+    a->value[1] = t;
+    uint64_t c = a->coefficient[0];
+    a->coefficient[0] = a->coefficient[1];
+    a->coefficient[1] = c;
+  }
+  return true;
+}
+
+static bool rle_affine_delta(const nyr_func_t *f, const int *defs, int lhs,
+                              int rhs, uint64_t *delta) {
+  rle_affine_addr_t a, b;
+  if (!rle_affine_key(f, defs, lhs, &a) ||
+      !rle_affine_key(f, defs, rhs, &b) || !a.len || a.len != b.len)
+    return false;
+  for (unsigned i = 0; i < a.len; ++i)
+    if (a.value[i] != b.value[i] || a.coefficient[i] != b.coefficient[i])
+      return false;
+  *delta = b.offset - a.offset;
+  return true;
+}
+
+/* Circular intervals: both distances must exceed the preceding footprint.
+ * This remains exact even for offsets crossing INT64_MAX or wrapping at 2^64. */
+static bool rle_delta_disjoint(uint64_t delta, unsigned w1, unsigned w2) {
+  return delta >= w1 && (0 - delta) >= w2;
 }
 
 static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
@@ -151,6 +253,9 @@ static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
                                unsigned flags2) {
   if (!f || !definition || a1 < 0 || a2 < 0)
     return false;
+  uint64_t delta;
+  if (rle_affine_delta(f, definition, a1, a2, &delta))
+    return rle_delta_disjoint(delta, rle_mem_width(flags1), rle_mem_width(flags2));
   int b1 = -1, b2 = -1;
   int64_t o1 = 0, o2 = 0;
   bool r1 = false, r2 = false;
@@ -161,7 +266,8 @@ static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
   if (b1 == b2) {
     int64_t w1 = (int64_t)rle_mem_width(flags1);
     int64_t w2 = (int64_t)rle_mem_width(flags2);
-    return (o1 + w1 <= o2) || (o2 + w2 <= o1);
+    return rle_delta_disjoint((uint64_t)o2 - (uint64_t)o1,
+                              (unsigned)w1, (unsigned)w2);
   }
   if (r1 && r2) {
     const nyr_inst_t *d1 = &f->data[definition[b1]];
@@ -183,6 +289,9 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
       lhs >= f->next_value || rhs >= f->next_value)
     return false;
   if (depth == 0) {
+    uint64_t delta;
+    if (rle_affine_delta(f, definition, lhs, rhs, &delta))
+      return delta == 0;
     int b1 = -1, b2 = -1;
     int64_t o1 = 0, o2 = 0;
     bool r1 = false, r2 = false;
@@ -198,7 +307,8 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
     return false;
   const nyr_inst_t *l = &f->data[li];
   const nyr_inst_t *r = &f->data[ri];
-  if (l->op != r->op)
+  if (l->op != r->op || l->scalar_class != r->scalar_class ||
+      ((l->flags ^ r->flags) & NYIR_INST_F_NARROW32))
     return false;
   if (l->op == NYIR_LOAD_LOCAL) {
     if (l->imm != r->imm || l->scalar_class != r->scalar_class)
@@ -214,8 +324,10 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
     return l->imm == r->imm;
   if (l->op == NYIR_ADDR_SYMBOL)
     return l->symbol && r->symbol && strcmp(l->symbol, r->symbol) == 0;
-  if (l->op == NYIR_COPY)
+  if (l->op == NYIR_COPY && rle_plain_arithmetic(l) && rle_plain_arithmetic(r))
     return rle_same_address(f, definition, l->a, r->a, depth + 1, budget);
+  if (!rle_plain_arithmetic(l) || !rle_plain_arithmetic(r))
+    return false;
   switch (l->op) {
   case NYIR_ADD_I64:
   case NYIR_MUL_I64:
@@ -246,6 +358,13 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
  * win while keeping generated store-heavy code linear.
  */
 
+static bool rle_special_memory(const nyr_inst_t *in) {
+  return (in->flags & (NYIR_INST_F_MEM_VOLATILE | NYIR_INST_F_MEM_SEG_FS |
+                        NYIR_INST_F_MEM_SEG_GS | NYIR_INST_F_MEM_NONTEMPORAL |
+                        NYIR_INST_F_CONSTANT_TIME)) ||
+         (nyr_effective_effects(in) & NYIR_EFFECT_VOLATILE);
+}
+
 #define NY_RLE_EDGE_CACHE 32
 
 typedef struct {
@@ -260,6 +379,74 @@ typedef struct {
   ny_rle_edge_fact_t facts[NY_RLE_EDGE_CACHE];
 } ny_rle_edge_state_t;
 
+/* Intersect must-available facts across forward edges. A fact is retained
+ * only when every predecessor carries the same SSA address, value and
+ * representation. A loop backedge or unprocessed predecessor is a barrier.
+ * Do not substitute path-local values (a memory PHI would be needed). */
+static void rle_intersect_edges(ny_rle_edge_state_t *state,
+                                const ny_rle_edge_state_t *other) {
+  size_t w = 0;
+  for (size_t i = 0; i < state->len; ++i) {
+    const ny_rle_edge_fact_t *a = &state->facts[i];
+    for (size_t j = 0; j < other->len; ++j) {
+      const ny_rle_edge_fact_t *b = &other->facts[j];
+      if (a->address == b->address && a->value == b->value &&
+          a->flags == b->flags && a->scalar_class == b->scalar_class) {
+        state->facts[w++] = *a;
+        break;
+      }
+    }
+  }
+  state->len = w;
+}
+
+/* A join-head read can be replaced by an edge-indexed SSA value, even
+ * when its reaching stores differ. Require all forward, labeled edges and
+ * an exact common address/representation. The original memory operations
+ * remain in place, so this never speculates a potentially trapping access.
+ * Limit to the PHI prefix: no movement or index invalidation is necessary. */
+static bool rle_join_phi(nyr_func_t *f, const nyr_cfg_t *cfg,
+                         const ny_rle_edge_state_t *out, size_t block,
+                         nyr_inst_t *load) {
+  size_t first = cfg->pred_offsets[block], last = cfg->pred_offsets[block + 1];
+  if (last - first < 2 || last - first > 8 || cfg->block_label[block] < 0 ||
+      (nyr_effective_effects(load) & ~(NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_MAY_TRAP)) ||
+      load->imm || load->flags || load->symbol || load->extra_args_len ||
+      load->phi_incoming_len || load->b >= 0 || load->c >= 0 ||
+      load->d >= 0 || load->e >= 0 || load->f >= 0 ||
+      (load->scalar_class != NYIR_SCALAR_I64_RAW &&
+       load->scalar_class != NYIR_SCALAR_UNKNOWN)) return false;
+  nyr_phi_incoming_t incoming[8];
+  bool different = false;
+  for (size_t p = first; p < last; ++p) {
+    size_t pred = cfg->pred_blocks[p];
+    if (pred >= block || !cfg->reachable[pred] || cfg->block_label[pred] < 0)
+      return false;
+    int v = -1;
+    for (size_t j = 0; j < out[pred].len; ++j) {
+      const ny_rle_edge_fact_t *fact = &out[pred].facts[j];
+      if (fact->address == load->a && !fact->flags &&
+          fact->scalar_class == load->scalar_class) { v = fact->value; break; }
+    }
+    if (v < 0 || v >= f->next_value || v == load->dst) return false;
+    for (size_t j = 0; j < p - first; ++j)
+      if (incoming[j].predecessor_label == cfg->block_label[pred]) return false;
+    incoming[p-first] = (nyr_phi_incoming_t){cfg->block_label[pred], v};
+    different |= p != first && v != incoming[0].value;
+  }
+  if (!different) return false;
+  nyr_phi_incoming_t *edges = malloc((last-first) * sizeof(*edges));
+  if (!edges) return false;
+  memcpy(edges, incoming, (last-first) * sizeof(*edges));
+  nyr_inst_t phi = {.op = NYIR_PHI, .dst = load->dst,
+    .a = -1, .b = -1, .c = -1, .d = -1, .e = -1, .f = -1,
+    .scalar_class = load->scalar_class, .debug = load->debug,
+    .phi_incoming = edges, .phi_incoming_len = last-first};
+  nyr_inst_payload_free(load);
+  *load = phi;
+  return true;
+}
+
 static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build_topology(f, &cfg))
@@ -273,18 +460,59 @@ static bool ny_rle_single_pred_edges(nyr_func_t *f, const int *definition) {
     nyr_cfg_free(&cfg);
     return false;
   }
+  bool ordinary_cfg = true;
+  for (size_t i = 0; i < f->len; ++i)
+    if (f->data[i].op == NYIR_BR_INDIRECT ||
+        (f->data[i].op == NYIR_LABEL &&
+         (f->data[i].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))) ordinary_cfg = false;
   for (size_t block = 0; block < cfg.block_count; ++block) {
     if (!cfg.reachable[block])
       continue;
     ny_rle_edge_state_t state = {0};
     size_t p0 = cfg.pred_offsets[block];
-    if (block && cfg.pred_offsets[block + 1] == p0 + 1) {
+    if (block && cfg.pred_offsets[block + 1] > p0) {
+      size_t p1 = cfg.pred_offsets[block + 1];
       size_t pred = cfg.pred_blocks[p0];
-      if (pred < block && cfg.reachable[pred])
+      if (pred < block && cfg.reachable[pred]) {
         state = out[pred];
+        /* The existing one-edge path is also used for functions with
+         * address-taken labels. Require ordinary SSA control flow for joins. */
+        if (p1 > p0 + 1 && (!ordinary_cfg || f->is_constant_time ||
+            getenv("NYTRIX_NO_RLE_JOIN"))) state.len = 0;
+        for (size_t p = p0 + 1; state.len && p < p1; ++p) {
+          pred = cfg.pred_blocks[p];
+          if (pred >= block || !cfg.reachable[pred]) {
+            state.len = 0;
+            break;
+          }
+          rle_intersect_edges(&state, &out[pred]);
+        }
+      }
     }
+    bool phi_prefix = ordinary_cfg && !f->is_constant_time &&
+        !getenv("NYTRIX_NO_RLE_JOIN") && !rle_edge_store_fwd_disabled();
     for (size_t pc = cfg.block_start[block]; pc < cfg.block_end[block]; ++pc) {
       nyr_inst_t *in = &f->data[pc];
+      if (phi_prefix && in->op == NYIR_LOAD_I64 && in->dst >= 0 && in->a >= 0 &&
+          !rle_special_memory(in)) {
+        int address = in->a;
+        if (rle_join_phi(f, &cfg, out, block, in)) {
+          if (state.len < NY_RLE_EDGE_CACHE)
+            state.facts[state.len++] = (ny_rle_edge_fact_t){address, in->dst, 0,
+                                                         in->scalar_class};
+          continue;
+        }
+      }
+      if (in->op != NYIR_LABEL && in->op != NYIR_NOP && in->op != NYIR_PHI)
+        phi_prefix = false;
+      if ((in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
+          (rle_special_memory(in) || in->imm || in->symbol ||
+           in->extra_args_len || in->phi_incoming_len || in->b >= 0 ||
+           in->d >= 0 || in->e >= 0 || in->f >= 0 ||
+           (in->op == NYIR_LOAD_I64 && in->c >= 0))) {
+        state.len = 0;
+        continue;
+      }
       if (!rle_edge_store_fwd_disabled() && in->op == NYIR_STORE_I64 &&
           !(in->effects & NYIR_EFFECT_VOLATILE)) {
         unsigned sflags = in->flags & (NYIR_INST_F_MEM_BYTE |
@@ -447,7 +675,7 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
     return false;
   const nyr_inst_t *base_inst = &f->data[defs[src_base]];
   if (base_inst->op != NYIR_ALLOCA || src_off < 0 || base_inst->imm < size ||
-      src_off + size > base_inst->imm)
+      src_off > base_inst->imm - size)
     return false;
 
   bool *derived = calloc((size_t)f->next_value, sizeof(*derived));
@@ -526,7 +754,7 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
         safe = false;
       continue;
     }
-    if (in->op == NYIR_STORE_I64 && !(in->effects & NYIR_EFFECT_VOLATILE) &&
+    if (in->op == NYIR_STORE_I64 && !rle_special_memory(in) &&
         in->a >= 0 && in->a < f->next_value && derived[in->a] &&
         !(in->c >= 0 && in->c < f->next_value && derived[in->c]) &&
         in->b < 0 && in->d < 0 && in->e < 0 && in->f < 0 &&
@@ -538,7 +766,8 @@ static bool rle_const_alloca_bytes(const nyr_func_t *f, const nyr_cfg_t *cfg,
       rle_addr_base_off(f, defs, in->a, &st_base, &st_off, &st_root);
       unsigned w = rle_mem_width(in->flags);
       if (st_base != src_base || st_off < 0 ||
-          st_off + (int64_t)w > base_inst->imm ||
+          base_inst->imm < (int64_t)w ||
+          st_off > base_inst->imm - (int64_t)w ||
           !rle_const_value(f, defs, in->c, &st_val, 0)) {
         safe = false;
         break;
@@ -908,7 +1137,7 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
       unsigned eff = nyr_effective_effects(in);
       if (eff & (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_ALLOCATION |
                  NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_IO |
-                 NYIR_EFFECT_FFI)) {
+                 NYIR_EFFECT_FFI | NYIR_EFFECT_THREAD | NYIR_EFFECT_VOLATILE)) {
         mem_avail_count = 0;
         vector_addr = vector_value = -1;
         vector_store_op = NYIR_NOP;
@@ -919,6 +1148,15 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
        * aliases held by the callee, so do not carry STORE_LOCAL forwarding
        * facts across call boundaries.
        */
+      if (count)
+        memset(available_epoch, 0, count * sizeof(*available_epoch));
+      continue;
+    }
+    if ((in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
+        rle_special_memory(in)) {
+      mem_avail_count = 0;
+      vector_addr = vector_value = -1;
+      vector_store_op = NYIR_NOP;
       if (count)
         memset(available_epoch, 0, count * sizeof(*available_epoch));
       continue;

@@ -27,6 +27,7 @@
  */
 #include "base/debug.h"
 #include "code/backend/passes/util.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -303,6 +304,113 @@ static size_t ivm_collect(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return n;
 }
 
+/* Two private control IVs converging from 0 and H can use one signed
+ * countdown: (lo < hi) iff (distance > 0). For H <= 0 the body is
+ * never entered. For H > 0, distance decreases by two until 0 or -1;
+ * neither original IV nor the replacement can overflow. Do not apply
+ * when either original value (including the backedge value) is observed
+ * anywhere else. This is a control-IV rewrite, not a memory transformation. */
+static bool ivm_control_raw(const nyr_inst_t *in) {
+  return (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW) &&
+         !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                        NYIR_INST_F_ASSUME)) && !nyr_effective_effects(in);
+}
+
+static int ivm_converging_control(nyr_func_t *f, const nyr_cfg_t *cfg,
+                                  const int *defs, const bool *member,
+                                  size_t header, size_t pre,
+                                  const ivm_iv_t *ivs, size_t n,
+                                  int64_t latch_label) {
+  size_t end = nyr_block_last_non_nop(f, cfg, header), target, latch;
+  if (end <= cfg->block_start[header] ||
+      f->data[end - 1].op != NYIR_BR_IF ||
+      !nyr_cfg_block_for_label(cfg, f->data[end - 1].imm, &target) ||
+      !member[target] || !nyr_cfg_block_for_label(cfg, latch_label, &latch) ||
+      cfg->succ_offsets[header + 1] - cfg->succ_offsets[header] != 2 ||
+      cfg->succ_offsets[pre + 1] - cfg->succ_offsets[pre] != 1)
+    return 0;
+  for (size_t e = cfg->succ_offsets[header]; e < cfg->succ_offsets[header + 1]; ++e)
+    if (cfg->succ_blocks[e] != target && member[cfg->succ_blocks[e]])
+      return 0;
+  int cond = f->data[end - 1].a;
+  if (cond < 0 || cond >= f->next_value || defs[cond] < 0)
+    return 0;
+  size_t cmp_at = (size_t)defs[cond];
+  nyr_inst_t *cmp = &f->data[cmp_at];
+  if (cfg->inst_block[cmp_at] != header || cmp->op != NYIR_CMP_I64 ||
+      !ivm_control_raw(cmp) || ivm_use_count(f, cond) != 1 ||
+      (cmp->cmp != NYIR_CMP_LT && cmp->cmp != NYIR_CMP_GT))
+    return 0;
+  int lo = cmp->cmp == NYIR_CMP_LT ? cmp->a : cmp->b;
+  int hi = cmp->cmp == NYIR_CMP_LT ? cmp->b : cmp->a;
+  const ivm_iv_t *up = NULL, *down = NULL;
+  for (size_t i = 0; i < n; ++i) {
+    if (ivs[i].phi == lo && ivs[i].step == 1) up = &ivs[i];
+    if (ivs[i].phi == hi && ivs[i].step == -1) down = &ivs[i];
+  }
+  if (!up || !down || up->init < 0 || up->init >= f->next_value ||
+      defs[up->init] < 0 || cfg->inst_block[up->next_at] != latch ||
+      cfg->inst_block[down->next_at] != latch ||
+      ivm_use_count(f, lo) != 2 || ivm_use_count(f, hi) != 2 ||
+      ivm_use_count(f, up->next) != 1 || ivm_use_count(f, down->next) != 1)
+    return 0;
+  const nyr_inst_t *zero = &f->data[defs[up->init]];
+  if (zero->op != NYIR_CONST_I64 || zero->imm != 0 ||
+      !ivm_control_raw(zero) ||
+      !nyr_cfg_dominates(cfg, cfg->inst_block[defs[up->init]], pre) ||
+      !ivm_control_raw(&f->data[up->at]) || !ivm_control_raw(&f->data[down->at]) ||
+      !ivm_control_raw(&f->data[up->next_at]) ||
+      !ivm_control_raw(&f->data[down->next_at]))
+    return 0;
+  /* Require direct full-width step constants, not a narrowed COPY chain. */
+  const ivm_iv_t *pair[2] = {up, down};
+  for (size_t i = 0; i < 2; ++i) {
+    const nyr_inst_t *inc = &f->data[pair[i]->next_at];
+    int v = inc->a == pair[i]->phi ? inc->b : inc->a;
+    if (v < 0 || v >= f->next_value || defs[v] < 0 ||
+        f->data[defs[v]].op != NYIR_CONST_I64 ||
+        !ivm_control_raw(&f->data[defs[v]]))
+      return 0;
+  }
+  for (size_t i = 0; i < f->len; ++i)
+    if (member[cfg->inst_block[i]] &&
+        ((f->data[i].flags & NYIR_INST_F_CONSTANT_TIME) ||
+         f->data[i].op == NYIR_INLINE_ASM ||
+         (f->data[i].op == NYIR_LABEL &&
+          (f->data[i].flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))))
+      return 0;
+  if (f->next_value == INT_MAX || !nir_ensure_inst_space(f, 1))
+    return -1;
+  int two = f->next_value++;
+  nyr_inst_t c = ivm_make(NYIR_CONST_I64, two, -1, -1);
+  c.imm = 2;
+  c.scalar_class = NYIR_SCALAR_I64_RAW;
+  cmp = &f->data[cmp_at];
+  cmp->a = hi;
+  cmp->b = up->init;
+  cmp->cmp = NYIR_CMP_GT;
+  nyr_clear_derived_facts(cmp);
+  nyr_inst_t *inc = &f->data[down->next_at];
+  inc->op = NYIR_SUB_I64;
+  inc->a = hi;
+  inc->b = two;
+  inc->flags &= ~(NYIR_INST_F_NO_OVERFLOW | NYIR_INST_F_IN_BOUNDS_ADDR |
+                  NYIR_INST_F_AFFINE_ADDR_BASE);
+  nyr_clear_derived_facts(inc);
+  nyr_inst_t *phi = &f->data[down->at];
+  phi->flags &= ~(NYIR_INST_F_NO_OVERFLOW | NYIR_INST_F_IN_BOUNDS_ADDR |
+                  NYIR_INST_F_AFFINE_ADDR_BASE);
+  nyr_clear_derived_facts(phi);
+  nyr_inst_discard(&f->data[up->at]);
+  nyr_inst_discard(&f->data[up->next_at]);
+  size_t at = ivm_block_tail(f, cfg, pre);
+  memmove(&f->data[at + 1], &f->data[at], (f->len - at) * sizeof(*f->data));
+  f->data[at] = c;
+  ++f->len;
+  return 1;
+}
+
 /*
  * Rewrite one loop on `f` (a clone). Returns 1 when something merged.
  */
@@ -316,6 +424,10 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
                          ivs);
   if (n < 2)
     return 0;
+  int control = ivm_converging_control(f, cfg, defs, member, header, pre, ivs, n,
+                                       latch_label);
+  if (control)
+    return control;
   bool allow_scaled = ivm_scaled_enabled();
   bool merged_any = false;
   bool dead[IVM_MAX_PHIS] = {false};

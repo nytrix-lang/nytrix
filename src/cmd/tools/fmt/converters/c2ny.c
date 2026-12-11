@@ -487,6 +487,7 @@ typedef struct {
   int in_main;
   int in_func;
   int notes;
+  unsigned index_temp;
 
   char **mac_name;
   char **mac_val;
@@ -1545,6 +1546,52 @@ static void cny_postfix(cny_t *p, cny_sb_t *n, int *level, int root) {
   }
 }
 
+/* A repeated indexed lvalue must evaluate each subscript only once. */
+static int cny_compound_target(cny_t *p, const cny_sb_t *target,
+                               cny_sb_t *safe) {
+  const char *s = target->data;
+  size_t i = 0;
+  if (!s || !(isalpha((unsigned char)s[0]) || s[0] == '_'))
+    return 0;
+  while (isalnum((unsigned char)s[i]) || s[i] == '_')
+    ++i;
+  cny_sb_addn(safe, s, i);
+  while (s[i]) {
+    if (s[i] == '.') {
+      size_t start = i++;
+      if (!(isalpha((unsigned char)s[i]) || s[i] == '_'))
+        return 0;
+      while (isalnum((unsigned char)s[i]) || s[i] == '_')
+        ++i;
+      cny_sb_addn(safe, s + start, i - start);
+    } else if (s[i] == '[') {
+      size_t begin = ++i;
+      int depth = 1;
+      while (s[i] && depth) {
+        if (s[i] == '[') ++depth;
+        if (s[i] == ']') --depth;
+        if (depth) ++i;
+      }
+      if (depth || i == begin)
+        return 0;
+      char temp[64];
+      snprintf(temp, sizeof(temp), "__cny_idx_%u", p->index_temp++);
+      cny_emit(p, "mut ");
+      cny_emit(p, temp);
+      cny_emit(p, " = ");
+      cny_sb_addn(&p->ln, s + begin, i - begin);
+      cny_flush(p);
+      cny_sb_add(safe, "[");
+      cny_sb_add(safe, temp);
+      cny_sb_add(safe, "]");
+      ++i;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static void cny_expr_node(cny_t *p, cny_sb_t *n, int *level, int minprec,
                           int root) {
   cny_postfix(p, n, level, root);
@@ -1588,19 +1635,16 @@ static void cny_expr_node(cny_t *p, cny_sb_t *n, int *level, int minprec,
                   cny_word_eq(t->s, t->n, "&=") ||
                   cny_word_eq(t->s, t->n, "|=") ||
                   cny_word_eq(t->s, t->n, "^="))) {
-        int simple = n->len > 0 &&
-                     (isalpha((unsigned char)n->data[0]) || n->data[0] == '_');
-        for (size_t i = 1; simple && i < n->len; ++i)
-          simple = isalnum((unsigned char)n->data[i]) || n->data[i] == '_';
         cny_advance(p);
         int rlevel = 0;
         cny_sb_t rhs = {0};
         cny_expr_node(p, &rhs, &rlevel, CNP_ASSIGN, 0);
-        if (simple) {
+        cny_sb_t target = {0};
+        if (cny_compound_target(p, n, &target)) {
           cny_sb_t lowered = {0};
-          cny_sb_addn(&lowered, n->data, n->len);
+          cny_sb_add(&lowered, target.data);
           cny_sb_add(&lowered, " = ");
-          cny_sb_addn(&lowered, n->data, n->len);
+          cny_sb_add(&lowered, target.data);
           cny_sb_add(&lowered, " ");
           cny_sb_addn(&lowered, t->s, t->n - 1);
           cny_sb_add(&lowered, " (");
@@ -1616,6 +1660,7 @@ static void cny_expr_node(cny_t *p, cny_sb_t *n, int *level, int minprec,
                       "compound assignment '%.*s' to a complex target",
                       (int)t->n, t->s);
         }
+        free(target.data);
         free(rhs.data);
         *level = CNP_ASSIGN;
         continue;
@@ -4354,7 +4399,32 @@ static int cny_convert_nyc_ny(const char *src, size_t n,
   cny_sb_t intermediate = {0};
   if (cny_convert_nyc_nyr(src, n, input_path, &intermediate, err, err_len)) {
     free(intermediate.data);
+    /* The scalar NYIR printer has no array-layout model. Allow the C syntax
+     * converter to handle complete, supported array programs instead. */
+    if (memchr(src, '[', n)) {
+      cny_sb_t legacy = {0};
+      cny_sb_add(&legacy, ";; C array syntax converter -> Ny\nuse core\n\n");
+      if (!cny_convert(src, n, &legacy)) {
+        cny_sb_addn(out, legacy.data, legacy.len);
+        free(legacy.data);
+        err[0] = 0;
+        return 0;
+      }
+      free(legacy.data);
+    }
     return 1;
+  }
+  if (memchr(src, '[', n) &&
+      strstr(intermediate.data, ";; c2ny unsupported C function:")) {
+    cny_sb_t legacy = {0};
+    cny_sb_add(&legacy, ";; C array syntax converter -> Ny\nuse core\n\n");
+    if (!cny_convert(src, n, &legacy)) {
+      cny_sb_addn(out, legacy.data, legacy.len);
+      free(legacy.data);
+      free(intermediate.data);
+      return 0;
+    }
+    free(legacy.data);
   }
   nyr_text_module_t *module = nyr_text_parse(intermediate.data,
       intermediate.len, input_path, err, err_len);
@@ -4506,6 +4576,20 @@ static int cny_convert_nyc_ny(const char *src, size_t n,
     cny_ny_print_simple(out, f, signature, return_type);
     accepted[i] = true;
     ++emitted;
+  }
+  if (rejected && memchr(src, '[', n)) {
+    cny_sb_t legacy = {0};
+    cny_sb_add(&legacy, ";; C array syntax converter -> Ny\nuse core\n\n");
+    if (!cny_convert(src, n, &legacy)) {
+      cny_sb_clear(out);
+      cny_sb_addn(out, legacy.data, legacy.len);
+      free(legacy.data);
+      nyr_text_module_free(module);
+      free(accepted);
+      free(intermediate.data);
+      return 0;
+    }
+    free(legacy.data);
   }
   char summary[256];
   snprintf(summary, sizeof(summary),

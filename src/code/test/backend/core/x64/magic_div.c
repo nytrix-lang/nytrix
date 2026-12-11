@@ -446,8 +446,85 @@ static bool verify_text_pow2_mod(void) {
   return true;
 }
 
+/* Exercise both dying and live dividends, signed extremes, and result
+ * colors under register pressure in the actual ELF instruction encoder. */
+static bool verify_native_pow2_div(void) {
+#if !defined(__x86_64__)
+  return true;
+#else
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  const int64_t divisors[] = {2, 4, 8, 1024, INT64_C(1) << 30,
+                              INT64_C(1) << 32, INT64_C(1) << 62};
+  const int64_t inputs[] = {INT64_MIN, INT64_MIN + 1, -999, -13, -1, 0,
+                            1, 13, 999, INT64_MAX};
+  for (size_t d = 0; d < sizeof(divisors) / sizeof(*divisors); ++d)
+    for (unsigned pressure = 0; pressure <= 24; pressure += 8) {
+      nyr_func_t ir;
+      nyr_opt_begin(&ir);
+      ir.param_count = 2;
+      ir.param_types = malloc(2 * sizeof(*ir.param_types));
+      if (!ir.param_types) { nyr_ir_func_free(&ir); return false; }
+      ir.param_types[0] = ir.param_types[1] = NYIR_PARAM_I64;
+      int x = nyr_opt_emit_imm(&ir, NYIR_LOAD_LOCAL, 0);
+      int y = nyr_opt_emit_imm(&ir, NYIR_LOAD_LOCAL, 1);
+      int carry[24];
+      for (unsigned k = 0; k < pressure; ++k)
+        carry[k] = nyr_opt_binop(&ir, NYIR_XOR_I64, k & 1 ? x : y,
+                                  nyr_opt_const(&ir, k + 1));
+      int q = nyr_opt_binop(&ir, NYIR_DIV_I64, x, nyr_opt_const(&ir, divisors[d]));
+      int result = nyr_opt_binop(&ir, NYIR_XOR_I64, q, x);
+      for (unsigned k = 0; k < pressure; ++k)
+        result = nyr_opt_binop(&ir, NYIR_ADD_I64, result, carry[k]);
+      nyr_opt_ret(&ir, result);
+      nyr_mach_func_t mach = {0};
+      nyr_obj_buf_t code = {0};
+      nyr_x64_obj_symbol_def_t defs[1] = {0};
+      nyr_x64_obj_reloc_t relocs[1] = {0};
+      size_t nd = 0, nr = 0;
+      char err[256] = {0};
+      bool ok = nyr_opt_verify(&ir, "native-pow2-div") &&
+          nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+          nyr_x64_mach_append_function(&code, defs, &nd, relocs, &nr, &mach,
+                                        &target, "pow2_div", false, err, sizeof(err));
+      int sym = ok ? nyr_x64_obj_def_index(defs, nd, "pow2_div") : -1;
+      ok = ok && sym >= 0 && !nr;
+      void *mem = MAP_FAILED;
+      if (ok) { mem = nyr_opt_execmem_alloc(code.len); ok = mem != MAP_FAILED; }
+      if (ok) { memcpy(mem, code.data, code.len); ok = nyr_opt_execmem_protect(mem, code.len) == 0; }
+      uint64_t rng = UINT64_C(0xb68451a29ea901d7);
+      for (size_t i = 0; i < 128 && ok; ++i) {
+        rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+        int64_t a = i < sizeof(inputs)/sizeof(*inputs) ? inputs[i] : (int64_t)rng;
+        int64_t b = (int64_t)(rng ^ UINT64_C(0x92558c31e000fd1b));
+        uint64_t want = (uint64_t)(a / divisors[d]) ^ (uint64_t)a;
+        for (unsigned k = 0; k < pressure; ++k)
+          want += (uint64_t)(k & 1 ? a : b) ^ (k + 1);
+        int64_t (*fn)(int64_t, int64_t) =
+            (int64_t (*)(int64_t, int64_t))((unsigned char *)mem + defs[sym].off);
+        ok = (uint64_t)fn(a, b) == want;
+      }
+      if (mem != MAP_FAILED) nyr_opt_execmem_free(mem, code.len);
+      nyr_obj_free(&code);
+      nyr_mach_func_free(&mach);
+      nyr_ir_func_free(&ir);
+      if (!ok) {
+        fprintf(stderr, "[native-pow2-div] divisor=%lld pressure=%u: %s\n",
+                (long long)divisors[d], pressure, err);
+        return false;
+      }
+    }
+  puts("[native-pow2-div] 3584 signed arithmetic cases passed");
+  return true;
+#endif
+}
+
 int main(void) {
-  if (!verify_fixed_register_result_is_colorable() ||
+  if (!verify_native_pow2_div() ||
+      !verify_fixed_register_result_is_colorable() ||
       !verify_nonclobbered_value_stays_resident_across_div() ||
       !verify_magic_division_splits_scratch_color_live_ranges(true) ||
       !verify_magic_division_splits_scratch_color_live_ranges(false) ||

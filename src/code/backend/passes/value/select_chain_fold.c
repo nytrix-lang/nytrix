@@ -1070,6 +1070,212 @@ static bool scf_fold_bool_selects(nyr_func_t *f) {
   return true;
 }
 
+/* Small constant decision tables need no memory and no branches. Match only
+ * a discriminator with a syntactic low-bit bound, and reject shared chain
+ * interiors: otherwise the old comparisons would remain live as well. */
+static bool scf_lut_raw(const nyr_inst_t *in) {
+  return in && !in->flags &&
+         (in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_UNKNOWN) &&
+         !nyr_effective_effects(in);
+}
+
+static const nyr_inst_t *scf_lut_def(const nyr_func_t *f, const int *defs,
+                                    size_t values, int v, size_t before) {
+  if (v < 0 || (size_t)v >= values || defs[v] < 0 ||
+      (size_t)defs[v] >= before)
+    return NULL;
+  const nyr_inst_t *in = &f->data[defs[v]];
+  return in->dst == v && scf_lut_raw(in) ? in : NULL;
+}
+
+static bool scf_lut_const(const nyr_func_t *f, const int *defs, size_t values,
+                          int v, size_t before, int64_t *out) {
+  const nyr_inst_t *in = scf_lut_def(f, defs, values, v, before);
+  if (!in || in->op != NYIR_CONST_I64)
+    return false;
+  *out = in->imm;
+  return true;
+}
+
+static bool scf_fold_small_lut(nyr_func_t *f) {
+  if (f->next_value <= 0 || f->len < 8)
+    return true;
+  size_t selects = 0;
+  for (size_t i = 0; i < f->len && selects < 3; ++i)
+    selects += f->data[i].op == NYIR_SELECT_I64;
+  if (selects < 3)
+    return true;
+  size_t values = (size_t)f->next_value;
+  int *defs = nyr_build_defs(f);
+  nyr_use_def_t uses = {0};
+  bool *covered = calloc(values, sizeof(*covered));
+  if (!defs || !covered || !nyr_build_use_def(f, &uses)) {
+    free(defs);
+    free(covered);
+    nyr_use_def_free(&uses);
+    return false;
+  }
+  /* Do not reason about non-SSA definitions. */
+  for (size_t i = 0; i < f->len; ++i) {
+    int v = f->data[i].dst;
+    if (v >= 0 && (size_t)v < values && defs[v] != (int)i)
+      defs[v] = -1;
+  }
+  bool ok = true, changed = false;
+  for (size_t pc = f->len; pc-- > 0;) {
+    const nyr_inst_t *root = &f->data[pc];
+    if (root->op != NYIR_SELECT_I64 || !scf_lut_raw(root) || root->dst < 0 ||
+        (size_t)root->dst >= values || defs[root->dst] != (int)pc ||
+        covered[root->dst] || uses.offsets[root->dst] == uses.offsets[root->dst + 1])
+      continue;
+    int disc = -1, interior[15];
+    uint16_t seen = 0;
+    unsigned n = 0;
+    uint64_t table[16] = {0}, max = 0;
+    const nyr_inst_t *sel = root;
+    int64_t fallback = 0;
+    while (sel && sel->op == NYIR_SELECT_I64 && n < 15) {
+      size_t at = (size_t)(sel - f->data);
+      if (!scf_lut_raw(sel))
+        break;
+      const nyr_inst_t *cmp = scf_lut_def(f, defs, values, sel->a, at);
+      int64_t key, outcome;
+      if (!cmp || cmp->op != NYIR_CMP_I64 || cmp->cmp != NYIR_CMP_EQ ||
+          uses.offsets[sel->a + 1] - uses.offsets[sel->a] != 1 ||
+          !scf_lut_const(f, defs, values, sel->b, at, &outcome) ||
+          outcome < 0 || outcome > 255)
+        break;
+      int v;
+      size_t ci = (size_t)(cmp - f->data);
+      if (scf_lut_const(f, defs, values, cmp->b, ci, &key))
+        v = cmp->a;
+      else if (scf_lut_const(f, defs, values, cmp->a, ci, &key))
+        v = cmp->b;
+      else
+        break;
+      if (key < 0 || key > 15 || (seen & (1u << key)) ||
+          (disc >= 0 && disc != v))
+        break;
+      disc = v;
+      table[key] = (uint64_t)outcome;
+      if (table[key] > max)
+        max = table[key];
+      seen |= (uint16_t)(1u << key);
+      interior[n++] = sel->dst;
+      if (scf_lut_const(f, defs, values, sel->c, at, &fallback)) {
+        sel = NULL; /* matched the default arm */
+        break;
+      }
+      if (sel->c < 0 || (size_t)sel->c >= values ||
+          uses.offsets[sel->c + 1] - uses.offsets[sel->c] != 1)
+        break;
+      const nyr_inst_t *next = scf_lut_def(f, defs, values, sel->c, at);
+      if (!next)
+        break;
+      sel = next;
+    }
+    if (sel || n < 3 || fallback < 0 || fallback > 255)
+      continue;
+    const nyr_inst_t *bound = scf_lut_def(f, defs, values, disc, pc);
+    int64_t mask = -1;
+    if (!bound || bound->op != NYIR_AND_I64 ||
+        (!scf_lut_const(f, defs, values, bound->a, (size_t)(bound - f->data), &mask) &&
+         !scf_lut_const(f, defs, values, bound->b, (size_t)(bound - f->data), &mask)) ||
+        (mask != 3 && mask != 7 && mask != 15) ||
+        (seen >> (mask + 1)))
+      continue;
+    if ((uint64_t)fallback > max)
+      max = (uint64_t)fallback;
+    unsigned width = max <= 1 ? 1 : max <= 3 ? 2 : max <= 15 ? 4 : 8;
+    if ((uint64_t)(mask + 1) * width > 64 || n > (unsigned)mask ||
+        f->next_value > INT_MAX - 5)
+      continue;
+    uint64_t packed = 0;
+    for (unsigned k = 0; k <= (unsigned)mask; ++k) {
+      uint64_t value = seen & (1u << k) ? table[k] : (uint64_t)fallback;
+      packed |= value << (k * width);
+    }
+    unsigned extra = width == 1 ? 3 : 5;
+    if (!nir_ensure_inst_space(f, extra)) {
+      ok = false;
+      break;
+    }
+    nyr_debug_loc_t debug = f->data[pc].debug;
+    int dst = f->data[pc].dst;
+    nyr_inst_payload_free(&f->data[pc]);
+    memmove(&f->data[pc + extra + 1], &f->data[pc + 1],
+            (f->len - pc - 1) * sizeof(*f->data));
+    f->len += extra;
+    size_t at = pc;
+    int shift = disc;
+    if (width > 1) {
+      int log = f->next_value++, scaled = f->next_value++;
+      f->data[at++] = scf_new_inst(NYIR_CONST_I64, log, -1, -1, -1,
+                                    width == 2 ? 1 : width == 4 ? 2 : 3);
+      f->data[at++] = scf_new_inst(NYIR_SHL_I64, scaled, disc, log, -1, 0);
+      shift = scaled;
+    }
+    int bits = f->next_value++, shifted = f->next_value++, field = f->next_value++;
+    f->data[at++] = scf_new_inst(NYIR_CONST_I64, bits, -1, -1, -1, (int64_t)packed);
+    f->data[at++] = scf_new_inst(NYIR_SAR_I64, shifted, bits, shift, -1, 0);
+    f->data[at++] = scf_new_inst(NYIR_CONST_I64, field, -1, -1, -1, (1u << width) - 1);
+    f->data[at++] = scf_new_inst(NYIR_AND_I64, dst, shifted, field, -1, 0);
+    for (size_t k = pc; k < at; ++k)
+      f->data[k].debug = debug;
+    for (unsigned k = 0; k < n; ++k)
+      covered[interior[k]] = true;
+    changed = true;
+  }
+  free(defs);
+  free(covered);
+  nyr_use_def_free(&uses);
+  if (changed)
+    nyr_refresh_metadata(f);
+  return ok;
+}
+
+/* Fold select(cmp, accumulator +/- 1, accumulator) into a wrapping
+ * add/sub of the comparison's canonical 0/1 result. Require the discarded
+ * update to have a single use; otherwise this would duplicate work. */
+static bool scf_fold_conditional_step(nyr_func_t *f) {
+  if (f->is_constant_time || f->len > 8192 || f->next_value <= 0) return true;
+  bool has_select = false;
+  for (size_t i = 0; i < f->len; ++i)
+    has_select |= f->data[i].op == NYIR_SELECT_I64;
+  if (!has_select) return true;
+  int *defs = nyr_build_defs(f);
+  nyr_use_def_t uses = {0};
+  if (!defs || !nyr_build_use_def(f, &uses)) {
+    free(defs); nyr_use_def_free(&uses); return false;
+  }
+  size_t nv = (size_t)f->next_value;
+  for (size_t i = 0; i < f->len; ++i) {
+    int v = f->data[i].dst;
+    if (v >= 0 && (size_t)v < nv && defs[v] != (int)i) defs[v] = -1;
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_inst_t *sel = &f->data[i];
+    if (sel->op != NYIR_SELECT_I64 || !scf_lut_raw(sel)) continue;
+    const nyr_inst_t *cmp = scf_lut_def(f, defs, nv, sel->a, i);
+    const nyr_inst_t *step = scf_lut_def(f, defs, nv, sel->b, i);
+    if (!cmp || cmp->op != NYIR_CMP_I64 || cmp->scalar_class != NYIR_SCALAR_I64_RAW ||
+        !step || (step->op != NYIR_ADD_I64 && step->op != NYIR_SUB_I64) ||
+        uses.offsets[step->dst+1]-uses.offsets[step->dst] != 1) continue;
+    int delta = step->a == sel->c ? step->b :
+        step->op == NYIR_ADD_I64 && step->b == sel->c ? step->a : -1;
+    int64_t one;
+    if (!scf_lut_const(f, defs, nv, delta, (size_t)(step-f->data), &one) || one != 1)
+      continue;
+    int pred = sel->a, acc = sel->c;
+    nyr_op_t op = step->op;
+    nyr_clear_derived_facts(sel);
+    sel->op = op; sel->a = acc; sel->b = pred; sel->c = -1;
+    sel->flags = sel->effects = 0;
+  }
+  free(defs); nyr_use_def_free(&uses); return true;
+}
+
 bool nyr_select_chain_fold(nyr_func_t *f) {
   if (!f || !f->len || getenv("NYTRIX_NO_SELECT_CHAIN_FOLD"))
     return true;
@@ -1088,7 +1294,7 @@ bool nyr_select_chain_fold(nyr_func_t *f) {
     if (!changed)
       break;
   }
-  return true;
+  return scf_fold_conditional_step(f) && scf_fold_small_lut(f);
 }
 
 /*

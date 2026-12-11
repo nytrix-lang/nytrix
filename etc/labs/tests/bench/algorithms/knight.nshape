@@ -2,6 +2,11 @@ shape knight {
   family "algorithm"
   generator "stress"
   features ["c-vs-ny", "checksum"]
+  budget {
+    ;; Recursion clones once made the LLVM route 26x faster than NYR.
+    ;; Normal O3 profiles remain below 3x on the same workload.
+    max_native_llvm_ratio 4.0
+  }
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'

@@ -533,8 +533,53 @@ static int run_short_circuit_phi_case(void) {
   return ok ? 0 : 1;
 }
 
+/* Large chain with explicit false-edge bridges, and a join PHI whose
+ * result feeds the next diamond. Reuse slots instead of growing the IR. */
+static int run_batched_phi_chain(void) {
+  const char *name = "if-convert-batched-phi-chain";
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = raw_load_local(&f, 0);
+  int one = nyr_opt_const(&f, 1), two = nyr_opt_const(&f, 2);
+  for (int j = 0; j < 80; ++j) {
+    int k = nyr_opt_const(&f, j * 2);
+    int cond = nyr_opt_cmp(&f, x, k, NYIR_CMP_EQ);
+    int64_t label = 10 + 3*j;
+    nyr_opt_br_if(&f, cond, label);
+    nyr_opt_br(&f, label+1);
+    nyr_opt_label(&f, label);
+    int t = nyr_opt_binop(&f, NYIR_ADD_I64, x, one);
+    nyr_opt_br(&f, label+2);
+    nyr_opt_label(&f, label+1);
+    int v = nyr_opt_binop(&f, NYIR_ADD_I64, x, two);
+    nyr_opt_br(&f, label+2);
+    nyr_opt_label(&f, label+2);
+    x = f.next_value;
+    raw_phi(&f, label, t, label+1, v);
+  }
+  nyr_opt_ret(&f, x);
+  int64_t inputs[] = {-500, -1, 0, 1, 2, 100, INT64_MAX};
+  int64_t expect[sizeof(inputs)/sizeof(*inputs)];
+  bool ok = nyr_opt_verify(&f, name);
+  for (size_t j = 0; ok && j < sizeof(inputs)/sizeof(*inputs); ++j) {
+    int64_t locals[8] = {inputs[j]};
+    ok = nyr_opt_eval_locals(&f, name, locals, 8, &expect[j]);
+  }
+  size_t len = f.len;
+  ok = ok && nyr_if_convert(&f) && nyr_opt_verify(&f, name) &&
+       count_op(&f, NYIR_SELECT_I64) == 80 && count_op(&f, NYIR_PHI) == 0;
+  if (!getenv("NYTRIX_NO_IFCONV_BATCH")) ok = ok && f.len == len;
+  for (size_t j = 0; ok && j < sizeof(inputs)/sizeof(*inputs); ++j) {
+    int64_t locals[8] = {inputs[j]}, got = 0;
+    ok = nyr_opt_eval_locals(&f, name, locals, 8, &got) && got == expect[j];
+  }
+  if (!ok) fprintf(stderr, "[%s] failed\n", name);
+  nyr_ir_func_free(&f);
+  return ok ? 0 : 1;
+}
+
 int main(void) {
-  return run_short_circuit_phi_case() ||
+  return run_batched_phi_chain() || run_short_circuit_phi_case() ||
          run_phi_metadata_case() || run_unclassified_phi_case(0) ||
          run_unclassified_phi_case(1) || run_unclassified_phi_case(2) ||
          run_unclassified_phi_case(3) ||

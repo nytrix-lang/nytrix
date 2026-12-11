@@ -656,7 +656,8 @@ static bool check_vec8_uniform_mul(void) {
     return true;
   }
   const int64_t constants[] = {0, 1, 2, 3, 5, 7, 8, 9, 17, 31, 33, 11,
-                              -1, -3, INT64_MIN, INT64_MAX};
+                              6, 10, 12, 14, 24, 28, 40, 56, 72, 96, 120,
+                              -1, -2, -3, -6, -40, INT64_MIN, INT64_MAX};
   const uint64_t lanes[4] = {UINT64_MAX, UINT64_C(0x8000000000000001),
                              UINT64_C(0x123456789abcdef0), 7};
   const uint64_t other[4] = {3, 5, UINT64_MAX, UINT64_C(0x100000001)};
@@ -992,6 +993,266 @@ static bool check_combined_mask_zero_test(bool masks) {
   return ok;
 }
 
+/* A fully unrolled 32-element reduction has an address temporary that
+ * dies at a folded load (not at the following vpaddq). Exercise a range of offsets, with live scalar values to force
+ * the allocator to reuse address colors. */
+static bool check_ymm_last_use_rhs(void) {
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request))
+    return false;
+  if (!(target.caps & NY_NATIVE_CAP_MACH_AVX2))
+    return true;
+  for (unsigned pressure = 0; pressure <= 12; ++pressure) {
+    nyr_func_t ir;
+    nyr_opt_begin(&ir);
+    ir.param_count = 2;
+    ir.param_types = calloc(2, sizeof(*ir.param_types));
+    if (!ir.param_types) { nyr_ir_func_free(&ir); return false; }
+    ir.param_types[0] = ir.param_types[1] = NYIR_PARAM_I64;
+    int base = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+    int seed = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
+    int live[12];
+    for (unsigned i = 0; i < pressure; ++i)
+      live[i] = nyr_opt_binop(&ir, NYIR_XOR_I64, seed,
+                             nyr_opt_const(&ir, 19 + i));
+    int zero = nyr_opt_const(&ir, 0);
+    int sum = emit(&ir, NYIR_VEC8_SET1_I64, zero, -1, -1, 0);
+    for (unsigned i = 0; i < 8; ++i) {
+      int addr = i ? nyr_opt_binop(&ir, NYIR_ADD_I64, base,
+                                   nyr_opt_const(&ir, 32 * i)) : base;
+      int load = emit(&ir, NYIR_VEC8_LOAD_I64, addr, -1, -1, 0);
+      sum = emit(&ir, NYIR_VEC8_ADD_I64, sum, load, -1, 0);
+    }
+    int result = emit(&ir, NYIR_VEC8_REDUCE_ADD_I64, zero, sum, -1, 0);
+    for (unsigned i = 0; i < pressure; ++i)
+      result = nyr_opt_binop(&ir, NYIR_ADD_I64, result, live[i]);
+    nyr_opt_ret(&ir, result);
+    nyr_mach_func_t mach = {0};
+    nyr_obj_buf_t code = {0};
+    nyr_x64_obj_symbol_def_t defs[2] = {0};
+    nyr_x64_obj_reloc_t relocs[2] = {0};
+    size_t def_count = 0, reloc_count = 0;
+    char err[256] = {0};
+    bool ok = nyr_opt_verify(&ir, "ymm-last-use-rhs") &&
+              nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+              nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                  &reloc_count, &mach, &target, "ymm_last_use_rhs", false,
+                  err, sizeof(err));
+    int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "ymm_last_use_rhs") : -1;
+    void *mapping = MAP_FAILED;
+    if (ok && symbol >= 0 && !reloc_count)
+      mapping = nyr_opt_execmem_alloc(code.len);
+    ok = ok && mapping != MAP_FAILED;
+    if (ok) {
+      memcpy(mapping, code.data, code.len);
+      ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+    }
+    if (ok) {
+      typedef uint64_t (*fn_t)(const uint64_t *, uint64_t);
+      fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+      uint64_t state = UINT64_C(0x7f17a731);
+      for (unsigned trial = 0; ok && trial < 64; ++trial) {
+        uint64_t data[32], want = 0, arg = state;
+        for (unsigned i = 0; i < 32; ++i) {
+          state = state * UINT64_C(6364136223846793005) + 1;
+          data[i] = state;
+          want += state;
+        }
+        for (unsigned i = 0; i < pressure; ++i)
+          want += arg ^ (19 + i);
+        uint64_t got = fn(data, arg);
+        ok = got == want;
+        if (!ok) fprintf(stderr, "[ymm-last-use-rhs] pressure=%u trial=%u got=%llu expected=%llu\n",
+                         pressure, trial, (unsigned long long)got, (unsigned long long)want);
+      }
+    }
+    if (mapping != MAP_FAILED) nyr_opt_execmem_free(mapping, code.len);
+    nyr_obj_free(&code);
+    nyr_mach_func_free(&mach);
+    nyr_ir_func_free(&ir);
+    if (!ok) { fprintf(stderr, "[ymm-last-use-rhs] %s\n", err); return false; }
+  }
+  puts("[ymm-last-use-rhs] 832 exact wrapping sums across register pressure");
+  return true;
+}
+
+/* VEC4 and VEC8 describe 128 and 256 bits, not i64 lane counts.
+ * Two adjacent loads/stores must cover exactly 4 or 8 words. */
+static bool check_i64_vector_footprints(void) {
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request)) return false;
+  for (unsigned lanes = 2; lanes <= 4; lanes *= 2) {
+    nyr_func_t ir;
+    nyr_opt_begin(&ir);
+    ir.param_count = 2;
+    ir.param_types = calloc(2, sizeof(*ir.param_types));
+    if (!ir.param_types) { nyr_ir_func_free(&ir); return false; }
+    ir.param_types[0] = ir.param_types[1] = NYIR_PARAM_I64;
+    int src = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+    int dst = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
+    int stride = nyr_opt_const(&ir, 8 * lanes);
+    int src2 = nyr_opt_binop(&ir, NYIR_ADD_I64, src, stride);
+    int dst2 = nyr_opt_binop(&ir, NYIR_ADD_I64, dst, stride);
+    nyr_op_t load = lanes == 2 ? NYIR_VEC4_LOAD_I64 : NYIR_VEC8_LOAD_I64;
+    nyr_op_t store = lanes == 2 ? NYIR_VEC4_STORE_I64 : NYIR_VEC8_STORE_I64;
+    int v = emit(&ir, load, src, -1, -1, 0);
+    emit(&ir, store, dst, v, -1, 0);
+    v = emit(&ir, load, src2, -1, -1, 0);
+    emit(&ir, store, dst2, v, -1, 0);
+    nyr_opt_ret(&ir, nyr_opt_const(&ir, 0));
+    nyr_mach_func_t mach = {0};
+    nyr_obj_buf_t code = {0};
+    nyr_x64_obj_symbol_def_t defs[2] = {0};
+    nyr_x64_obj_reloc_t relocs[2] = {0};
+    size_t def_count = 0, reloc_count = 0;
+    char err[256] = {0};
+    bool ok = nyr_opt_verify(&ir, "vector-footprint") &&
+              nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+              nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                  &reloc_count, &mach, &target, "vector_footprint", false,
+                  err, sizeof(err));
+    int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "vector_footprint") : -1;
+    void *mapping = MAP_FAILED;
+    if (ok && symbol >= 0 && !reloc_count)
+      mapping = nyr_opt_execmem_alloc(code.len);
+    ok = ok && mapping != MAP_FAILED;
+    if (ok) {
+      memcpy(mapping, code.data, code.len);
+      ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+    }
+    if (ok) {
+      typedef int64_t (*fn_t)(const uint64_t *, uint64_t *);
+      fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+      uint64_t input[12], output[12];
+      for (unsigned i = 0; i < 12; ++i) {
+        input[i] = UINT64_C(0x8000000000000001) * (i + 1);
+        output[i] = UINT64_C(0xdeadbeef12345678);
+      }
+      ok = fn(input + 1, output + 1) == 0;
+      for (unsigned i = 0; ok && i < 12; ++i)
+        ok = output[i] == (i >= 1 && i <= 2 * lanes ? input[i] :
+                            UINT64_C(0xdeadbeef12345678));
+    }
+    if (mapping != MAP_FAILED) nyr_opt_execmem_free(mapping, code.len);
+    nyr_obj_free(&code);
+    nyr_mach_func_free(&mach);
+    nyr_ir_func_free(&ir);
+    if (!ok) { fprintf(stderr, "[vector-footprint] lanes=%u %s\n", lanes, err); return false; }
+  }
+  puts("[vector-footprint] adjacent i64 vector loads/stores preserve canaries");
+  return true;
+}
+
+/* Split a wrapping vector sum into independent PHIs and reduce once.
+ * Runtime trip counts include zero, odd and even numbers of iterations. */
+static bool check_split_vector_accumulators(void) {
+  const nyr_target_request_t request = nyr_target_request_make(
+      NY_NATIVE_BACKEND_X86_64, NY_NATIVE_ABI_SYSV, "x86_64-linux-gnu", false);
+  ny_native_target_info_t target = {0};
+  if (!nyr_target_info_init(&target, &request)) return false;
+  for (unsigned lanes = 2; lanes <= 4; lanes *= 2) {
+    nyr_func_t ir;
+    nyr_opt_begin(&ir);
+    ir.param_count = 2;
+    ir.param_types = calloc(2, sizeof(*ir.param_types));
+    if (!ir.param_types) { nyr_ir_func_free(&ir); return false; }
+    ir.param_types[0] = ir.param_types[1] = NYIR_PARAM_I64;
+    nyr_op_t set = lanes == 2 ? NYIR_VEC4_SET1_I64 : NYIR_VEC8_SET1_I64;
+    nyr_op_t load = lanes == 2 ? NYIR_VEC4_LOAD_I64 : NYIR_VEC8_LOAD_I64;
+    nyr_op_t add = lanes == 2 ? NYIR_VEC4_ADD_I64 : NYIR_VEC8_ADD_I64;
+    nyr_op_t reduce = lanes == 2 ? NYIR_VEC4_REDUCE_ADD_I64 : NYIR_VEC8_REDUCE_ADD_I64;
+    nyr_opt_label(&ir, 1);
+    int src = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 0);
+    int limit = emit(&ir, NYIR_LOAD_LOCAL, -1, -1, -1, 1);
+    int zero = nyr_opt_const(&ir, 0), one = nyr_opt_const(&ir, 1);
+    int seed = emit(&ir, set, zero, -1, -1, 0);
+    int stride = nyr_opt_const(&ir, 8 * lanes);
+    int shift = nyr_opt_const(&ir, lanes == 2 ? 5 : 6);
+    nyr_opt_br(&ir, 2);
+    nyr_opt_label(&ir, 2);
+    size_t ip = ir.len, ap;
+    int iv = ir.next_value;
+    nyr_opt_phi(&ir, 1, zero, 3, zero);
+    ap = ir.len;
+    int acc = ir.next_value;
+    nyr_opt_phi(&ir, 1, seed, 3, seed);
+    nyr_opt_br_if(&ir, nyr_opt_cmp(&ir, iv, limit, NYIR_CMP_LT), 3);
+    nyr_opt_br(&ir, 4);
+    nyr_opt_label(&ir, 3);
+    int off = nyr_opt_binop(&ir, NYIR_SHL_I64, iv, shift);
+    int addr = nyr_opt_binop(&ir, NYIR_ADD_I64, src, off);
+    int a = emit(&ir, load, addr, -1, -1, 0);
+    int addr2 = nyr_opt_binop(&ir, NYIR_ADD_I64, addr, stride);
+    int b = emit(&ir, load, addr2, -1, -1, 0);
+    int first = emit(&ir, add, acc, a, -1, 0);
+    int second = emit(&ir, add, first, b, -1, 0);
+    int next = nyr_opt_binop(&ir, NYIR_ADD_I64, iv, one);
+    nyr_opt_br(&ir, 2);
+    nyr_opt_label(&ir, 4);
+    nyr_opt_ret(&ir, emit(&ir, reduce, zero, acc, -1, 0));
+    ir.data[ip].phi_incoming[1].value = next;
+    ir.data[ap].phi_incoming[1].value = second;
+    bool ok = nyr_opt_verify(&ir, "split-vector-before") &&
+              nyr_ilp_reassociate(&ir) && nyr_opt_verify(&ir, "split-vector-after");
+    size_t phis = 0, adds = 0;
+    for (size_t j = 0; j < ir.len; ++j) {
+      phis += ir.data[j].op == NYIR_PHI;
+      adds += ir.data[j].op == add;
+    }
+    ok = ok && phis == 3 && adds == 3;
+    nyr_mach_func_t mach = {0};
+    nyr_obj_buf_t code = {0};
+    nyr_x64_obj_symbol_def_t defs[2] = {0};
+    nyr_x64_obj_reloc_t relocs[2] = {0};
+    size_t def_count = 0, reloc_count = 0;
+    char err[256] = {0};
+    ok = ok && nyr_mach_lower_nir(&ir, &mach, target.caps, err, sizeof(err)) &&
+              nyr_x64_mach_append_function(&code, defs, &def_count, relocs,
+                  &reloc_count, &mach, &target, "split_vector_acc", false,
+                  err, sizeof(err));
+    int symbol = ok ? nyr_x64_obj_def_index(defs, def_count, "split_vector_acc") : -1;
+    void *mapping = MAP_FAILED;
+    if (ok && symbol >= 0 && !reloc_count)
+      mapping = nyr_opt_execmem_alloc(code.len);
+    ok = ok && mapping != MAP_FAILED;
+    if (ok) {
+      memcpy(mapping, code.data, code.len);
+      ok = nyr_opt_execmem_protect(mapping, code.len) == 0;
+    }
+    if (ok) {
+      typedef uint64_t (*fn_t)(const uint64_t *, int64_t);
+      fn_t fn = (fn_t)((unsigned char *)mapping + defs[symbol].off);
+      uint64_t input[56], state = UINT64_C(0xe5a83373b64281e1);
+      for (unsigned k = 0; ok && k < 32; ++k) {
+        for (unsigned j = 0; j < 56; ++j) {
+          state = state * UINT64_C(6364136223846793005) + 1;
+          input[j] = state;
+        }
+        uint64_t expected = 0;
+        for (unsigned n = 0; ok && n <= 7; ++n) {
+          if (n) for (unsigned j = 0; j < 2 * lanes; ++j)
+            expected += input[(n - 1) * 2 * lanes + j];
+          ok = fn(input, n) == expected;
+        }
+      }
+    }
+    if (mapping != MAP_FAILED) nyr_opt_execmem_free(mapping, code.len);
+    nyr_obj_free(&code);
+    nyr_mach_func_free(&mach);
+    nyr_ir_func_free(&ir);
+    if (!ok) {
+      fprintf(stderr, "[split-vector] lanes=%u phis=%zu adds=%zu %s\n", lanes, phis, adds, err);
+      return false;
+    }
+  }
+  puts("[split-vector] 512 wrapping sums match scalar reference");
+  return true;
+}
+
 int main(void) {
   if (!check_v256_f64_requires_avx() || !check_v256_fma_requires_fma() ||
       !check_vector_phi_carry())
@@ -1014,7 +1275,8 @@ int main(void) {
     return 1;
   if (!check_vec8_set1_machine() || !check_vec8_bitwise_avx_machine() ||
       !check_vec8_add_avx1_fallback() || !check_vec8_uniform_mul() ||
-      !check_vec8_byte_sum())
+      !check_vec8_byte_sum() || !check_ymm_last_use_rhs() ||
+      !check_i64_vector_footprints() || !check_split_vector_accumulators())
     return 1;
   nyr_func_t ir;
   nyr_opt_begin(&ir);

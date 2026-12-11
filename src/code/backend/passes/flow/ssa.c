@@ -1224,6 +1224,188 @@ void nyr_set_mem2reg_phi_enabled(bool enable) {
   nyr_mem2reg_phi_enabled = enable;
 }
 
+/* Sparse per-local access lists and a single batched PHI splice.  Local
+ * access indices refer to the unchanged CFG throughout placement, so neither
+ * PHI insertion nor a different local can invalidate the analysis. */
+typedef struct {
+  size_t next, block;
+  bool store;
+} mem2reg_access_t;
+
+typedef struct {
+  nyr_inst_t inst;
+  size_t next;
+} mem2reg_pending_phi_t;
+
+static bool mem2reg_place_phis(nyr_func_t *f, const nyr_cfg_t *cfg,
+                               bool *promote, size_t locals,
+                               const nyr_type_map_t *types,
+                               size_t *requested_promotions) {
+  enum { DEF = 1, USE = 2, LIVE = 4, PLACED = 8 };
+  const size_t n = cfg->block_count;
+  if (!n || !*requested_promotions)
+    return true;
+  size_t *heads = ny_calloc_array(locals, sizeof(*heads));
+  size_t *phi_heads = ny_calloc_array(n, sizeof(*phi_heads));
+  mem2reg_access_t *access = ny_calloc_array(f->len, sizeof(*access));
+  unsigned char *state = ny_calloc_array(n, sizeof(*state));
+  size_t *queue = ny_calloc_array(n, sizeof(*queue));
+  mem2reg_pending_phi_t *pending = NULL;
+  size_t count = 0, cap = 0;
+  bool ok = false;
+  if (!heads || !phi_heads || !access || !state || !queue)
+    goto done;
+  /* One-based list indices; zero is the empty-list sentinel. Reverse
+   * construction preserves program order for upward-exposed uses. */
+  for (size_t i = f->len; i-- > 0;) {
+    const nyr_inst_t *in = &f->data[i];
+    if ((in->op != NYIR_LOAD_LOCAL && in->op != NYIR_STORE_LOCAL) ||
+        in->imm < 0 || (size_t)in->imm >= locals || !promote[in->imm])
+      continue;
+    access[i] = (mem2reg_access_t){heads[in->imm], cfg->inst_block[i],
+                                 in->op == NYIR_STORE_LOCAL};
+    heads[in->imm] = i + 1;
+  }
+  for (size_t l = 0; l < locals; ++l) {
+    if (!promote[l])
+      continue;
+    memset(state, 0, n * sizeof(*state));
+    for (size_t at = heads[l]; at; at = access[at - 1].next) {
+      const mem2reg_access_t *a = &access[at - 1];
+      if (a->store)
+        state[a->block] |= DEF;
+      else if (!(state[a->block] & DEF))
+        state[a->block] |= USE;
+    }
+    /* Backward worklist for the least liveness solution. Each block enters
+     * at most once; a local definition kills predecessor propagation. */
+    size_t tail = 0;
+    for (size_t b = 0; b < n; ++b)
+      if (state[b] & USE) {
+        state[b] |= LIVE;
+        queue[tail++] = b;
+      }
+    for (size_t q = 0; q < tail; ++q) {
+      size_t b = queue[q];
+      for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b + 1]; ++e) {
+        size_t pred = cfg->pred_blocks[e];
+        if (!(state[pred] & (DEF | LIVE))) {
+          state[pred] |= LIVE;
+          queue[tail++] = pred;
+        }
+      }
+    }
+    /* Iterated dominance frontier, pruned by the computed live-in set. */
+    tail = 0;
+    for (size_t b = 0; b < n; ++b)
+      if (state[b] & DEF)
+        queue[tail++] = b;
+    for (size_t q = 0; q < tail; ++q) {
+      size_t x = queue[q];
+      const uint64_t *row = cfg->frontiers + x * cfg->frontier_words;
+      for (size_t wi = 0; wi < cfg->frontier_words; ++wi) {
+        uint64_t bits = row[wi];
+        while (bits) {
+          size_t y = wi * 64 + (size_t)__builtin_ctzll(bits);
+          bits &= bits - 1;
+          if (y >= n || !(state[y] & LIVE) || (state[y] & PLACED))
+            continue;
+          state[y] |= PLACED;
+          if (!(state[y] & DEF))
+            queue[tail++] = y;
+        }
+      }
+    }
+    /* Match the previous deterministic value allocation and PHI order. */
+    for (size_t b = n; b-- > 0;) {
+      if (!(state[b] & PLACED))
+        continue;
+      size_t preds = cfg->pred_offsets[b + 1] - cfg->pred_offsets[b];
+      if (!preds)
+        continue;
+      if (!nyr_mem2reg_phi_enabled) {
+        promote[l] = false;
+        --*requested_promotions;
+        break;
+      }
+      if (f->next_value == INT_MAX)
+        goto done;
+      if (count == cap) {
+        size_t next = cap ? cap * 2 : 32;
+        if (next < cap)
+          goto done;
+        mem2reg_pending_phi_t *grown =
+            ny_realloc_array(pending, next, sizeof(*pending));
+        if (!grown)
+          goto done;
+        pending = grown;
+        cap = next;
+      }
+      nyr_inst_t phi = {
+          .op = NYIR_PHI, .dst = f->next_value++,
+          .a = -1, .b = -1, .imm = (int64_t)l,
+          .flags = NYIR_INST_F_MEM2REG_PHI,
+          .scalar_class = types->local_f64 && types->local_f64[l]
+                              ? NYIR_SCALAR_F64
+                          : types->local_f32 && types->local_f32[l]
+                              ? NYIR_SCALAR_F32 : NYIR_SCALAR_UNKNOWN,
+          .phi_incoming_len = preds};
+      phi.phi_incoming = ny_calloc_array(preds, sizeof(*phi.phi_incoming));
+      if (!phi.phi_incoming)
+        goto done;
+      for (size_t e = 0; e < preds; ++e) {
+        size_t pred = cfg->pred_blocks[cfg->pred_offsets[b] + e];
+        if (cfg->block_label[pred] < 0) {
+          free(phi.phi_incoming);
+          goto done;
+        }
+        phi.phi_incoming[e] = (nyr_phi_incoming_t){
+            .predecessor_label = cfg->block_label[pred], .value = -1};
+      }
+      pending[count] = (mem2reg_pending_phi_t){phi, phi_heads[b]};
+      phi_heads[b] = ++count;
+    }
+  }
+  if (count) {
+    if (count > SIZE_MAX - f->len)
+      goto done;
+    size_t new_len = f->len + count;
+    nyr_inst_t *data = ny_calloc_array(new_len, sizeof(*data));
+    if (!data)
+      goto done;
+    size_t out = 0;
+    for (size_t b = 0; b < n; ++b) {
+      size_t at = cfg->block_start[b];
+      if (at < cfg->block_end[b] && f->data[at].op == NYIR_LABEL)
+        data[out++] = f->data[at++];
+      for (size_t k = phi_heads[b]; k; k = pending[k - 1].next)
+        data[out++] = pending[k - 1].inst;
+      size_t len = cfg->block_end[b] - at;
+      memcpy(data + out, f->data + at, len * sizeof(*data));
+      out += len;
+    }
+    if (out != new_len) {
+      free(data);
+      goto done;
+    }
+    free(f->data);
+    f->data = data;
+    f->len = f->cap = new_len;
+  }
+  ok = true;
+done:
+  if (!ok)
+    for (size_t i = 0; i < count; ++i)
+      free(pending[i].inst.phi_incoming);
+  free(pending);
+  free(queue);
+  free(state);
+  free(access);
+  free(phi_heads);
+  free(heads);
+  return ok;
+}
+
 bool nyr_mem2reg(nyr_func_t *f) {
   if (!f)
     return false;
@@ -1474,161 +1656,9 @@ bool nyr_mem2reg(nyr_func_t *f) {
   }
   if (!nyr_cfg_build_frontiers(&cfg))
     goto oom;
-  /*
-   * Pruned Cytron SSA: only place a PHI at a dominance frontier where this
-   * local is live-in. This avoids join values that cannot be observed.
-   * Inserting PHIs at block heads only shifts instruction offsets; update
-   * block_start/block_end in place instead of rebuilding the CFG per local.
-   */
-  for (size_t l = 0; l < locals; ++l)
-    if (promote[l]) {
-      size_t n = cfg.block_count;
-      bool *defs = ny_calloc_array(n, sizeof(*defs));
-      bool *uses = ny_calloc_array(n, sizeof(*uses));
-      bool *live_in = ny_calloc_array(n, sizeof(*live_in));
-      bool *live_out = ny_calloc_array(n, sizeof(*live_out));
-      bool *placed = ny_calloc_array(n, sizeof(*placed));
-      bool *work = ny_calloc_array(n, sizeof(*work));
-      if (!defs || !uses || !live_in || !live_out || !placed || !work) {
-        free(defs);
-        free(uses);
-        free(live_in);
-        free(live_out);
-        free(placed);
-        free(work);
-        goto oom;
-      }
-      for (size_t b = 0; b < n; ++b) {
-        bool seen_def = false;
-        for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
-          const nyr_inst_t *in = &f->data[i];
-          if (in->op == NYIR_LOAD_LOCAL && in->imm == (int64_t)l && !seen_def)
-            uses[b] = true;
-          if (in->op == NYIR_STORE_LOCAL && in->imm == (int64_t)l) {
-            defs[b] = true;
-            seen_def = true;
-          }
-        }
-        work[b] = defs[b];
-      }
-      bool changed;
-      do {
-        changed = false;
-        for (size_t b = n; b-- > 0;) {
-          bool out = false;
-          for (size_t edge = cfg.succ_offsets[b];
-               edge < cfg.succ_offsets[b + 1]; ++edge)
-            out |= live_in[cfg.succ_blocks[edge]];
-          bool in = uses[b] || (out && !defs[b]);
-          if (out != live_out[b] || in != live_in[b]) {
-            live_out[b] = out;
-            live_in[b] = in;
-            changed = true;
-          }
-        }
-      } while (changed);
-      bool more;
-      do {
-        more = false;
-        for (size_t x = 0; x < n; ++x)
-          if (work[x]) {
-            work[x] = false;
-            const uint64_t *frow = cfg.frontiers + x * cfg.frontier_words;
-            for (size_t wi = 0; wi < cfg.frontier_words; ++wi) {
-              uint64_t bits = frow[wi];
-              while (bits) {
-                size_t y = wi * 64 + (size_t)__builtin_ctzll(bits);
-                bits &= bits - 1;
-                if (y < n && live_in[y] && !placed[y]) {
-                  placed[y] = true;
-                  if (!defs[y])
-                    work[y] = true;
-                  more = true;
-                }
-              }
-            }
-          }
-      } while (more);
-      for (size_t b = n; b-- > 0;)
-        if (placed[b]) {
-          size_t pred_count = cfg.pred_offsets[b + 1] - cfg.pred_offsets[b];
-          /*
-           * A dominance-frontier PHI must name every incoming CFG edge before
-           * rename_ssa assigns its value. Leaving the list empty makes the
-           * rename silently fail at the first predecessor and rolls back all
-           * otherwise-safe promotions, including loop induction variables.
-           */
-          if (pred_count == 0)
-            continue;
-          if (!nyr_mem2reg_phi_enabled) {
-            promote[l] = false;
-            --requested_promotions;
-            break;
-          }
-          size_t at = cfg.block_start[b];
-          if (f->data[at].op == NYIR_LABEL)
-            ++at;
-          nyr_inst_t phi = {
-              .op = NYIR_PHI,
-              .dst = f->next_value++,
-              .a = -1,
-              .b = -1,
-              .imm = (int64_t)l,
-              .flags = NYIR_INST_F_MEM2REG_PHI,
-              .scalar_class =
-                  types.local_f64 && types.local_f64[l]   ? NYIR_SCALAR_F64
-                  : types.local_f32 && types.local_f32[l] ? NYIR_SCALAR_F32
-                                                          : NYIR_SCALAR_UNKNOWN,
-              .phi_incoming_len = pred_count};
-          phi.phi_incoming =
-              ny_calloc_array(pred_count, sizeof(*phi.phi_incoming));
-          if (!phi.phi_incoming) {
-            free(defs);
-            free(uses);
-            free(live_in);
-            free(live_out);
-            free(placed);
-            free(work);
-            goto oom;
-          }
-          for (size_t edge = 0; edge < pred_count; ++edge) {
-            size_t pred = cfg.pred_blocks[cfg.pred_offsets[b] + edge];
-            if (cfg.block_label[pred] < 0) {
-              free(phi.phi_incoming);
-              free(defs);
-              free(uses);
-              free(live_in);
-              free(live_out);
-              free(placed);
-              free(work);
-              goto oom;
-            }
-            phi.phi_incoming[edge] = (nyr_phi_incoming_t){
-                .predecessor_label = cfg.block_label[pred], .value = -1};
-          }
-          if (!insert_inst(f, at, phi)) {
-            free(phi.phi_incoming);
-            free(defs);
-            free(uses);
-            free(live_in);
-            free(live_out);
-            free(placed);
-            free(work);
-            goto oom;
-          }
-          cfg.block_end[b]++;
-          for (size_t k = b + 1; k < n; ++k) {
-            cfg.block_start[k]++;
-            cfg.block_end[k]++;
-          }
-        }
-      free(defs);
-      free(uses);
-      free(live_in);
-      free(live_out);
-      free(placed);
-      free(work);
-    }
+  if (!mem2reg_place_phis(f, &cfg, promote, locals, &types,
+                          &requested_promotions))
+    goto oom;
   nyr_cfg_free(&cfg);
   if (!nyr_cfg_build(f, &cfg))
     goto oom;

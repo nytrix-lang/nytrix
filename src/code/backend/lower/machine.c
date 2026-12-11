@@ -167,6 +167,61 @@ static bool mach_is_pure_store_cross_op(const nyr_mach_inst_t *in) {
   }
 }
 
+static bool mach_addr_reads(const nyr_mach_inst_t *in, uint32_t v) {
+  const nyr_mach_operand_t *ops[] = {&in->src0, &in->src1, &in->src2};
+  for (size_t i = 0; i < 3; ++i)
+    if (ops[i]->kind == NYR_MACH_OPERAND_VREG && ops[i]->as.reg == v)
+      return true;
+  return in->opcode == NYR_MACH_STORE &&
+         in->dst.kind == NYR_MACH_OPERAND_VREG && in->dst.as.reg == v;
+}
+
+static bool mach_addr_sink_cross(const nyr_mach_inst_t *in) {
+  if (in->args || in->arg_sizes || in->args_len)
+    return false;
+  const nyr_mach_operand_t *ops[] = {&in->dst, &in->src0, &in->src1, &in->src2};
+  for (size_t i = 0; i < 4; ++i)
+    if (ops[i]->kind == NYR_MACH_OPERAND_PREG ||
+        ops[i]->reg_class == NYR_MACH_REGCLASS_FLAGS)
+      return false;
+  return mach_is_pure_store_cross_op(in) ||
+         (in->opcode == NYR_MACH_STORE &&
+          in->effects == NYR_MACH_EFFECT_WRITE_MEMORY);
+}
+
+static void mach_sink_store_address(nyr_mach_func_t *m, size_t start,
+                                    size_t pc, uint32_t addr) {
+  size_t limit = pc - start > 24 ? pc - 24 : start;
+  for (size_t k = pc; k > limit; --k) {
+    size_t at = k - 1;
+    const nyr_mach_inst_t *add = &m->insts[at];
+    if (!mach_addr_sink_cross(add))
+      break;
+    if (add->opcode == NYR_MACH_STORE || add->dst.kind != NYR_MACH_OPERAND_VREG ||
+        add->dst.as.reg != addr)
+      continue;
+    if (add->opcode != NYR_MACH_ADD || add->effects || add->narrow32 ||
+        add->dst.reg_class != NYR_MACH_REGCLASS_GPR ||
+        add->src0.kind != NYR_MACH_OPERAND_VREG ||
+        (add->src1.kind != NYR_MACH_OPERAND_VREG &&
+         add->src1.kind != NYR_MACH_OPERAND_IMM) || at + 1 == pc)
+      break;
+    for (size_t j = at + 1; j < pc; ++j) {
+      const nyr_mach_inst_t *mid = &m->insts[j];
+      if (mach_addr_reads(mid, addr))
+        return;
+      if (mid->opcode != NYR_MACH_STORE && mid->dst.kind == NYR_MACH_OPERAND_VREG &&
+          (mid->dst.as.reg == addr || mach_addr_reads(add, mid->dst.as.reg)))
+        return;
+    }
+    nyr_mach_inst_t moved = *add;
+    memmove(&m->insts[at], &m->insts[at + 1],
+            (pc - at - 1) * sizeof(*m->insts));
+    m->insts[pc - 1] = moved;
+    return;
+  }
+}
+
 static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
   static _Atomic int disabled = -1;
   if (disabled < 0) {
@@ -189,11 +244,13 @@ static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
           (st->effects & ~(unsigned)NYR_MACH_EFFECT_WRITE_MEMORY))
         continue;
       uint32_t addr_v = st->dst.as.reg;
+      bool paired = false;
       for (size_t k = pc; k > start; --k) {
         const nyr_mach_inst_t *mid = &m->insts[k - 1];
         if (mid->opcode == NYR_MACH_ADD &&
             mid->dst.kind == NYR_MACH_OPERAND_VREG &&
             mid->dst.as.reg == addr_v) {
+          paired = true;
           if (k < pc) {
             nyr_mach_inst_t moved = m->insts[pc];
             memmove(&m->insts[k + 1], &m->insts[k],
@@ -217,6 +274,8 @@ static void mach_pair_addr_add_store(nyr_mach_func_t *m) {
              mid->src2.as.reg == addr_v))
           break;
       }
+      if (!paired)
+        mach_sink_store_address(m, start, pc, addr_v);
     }
   }
 }

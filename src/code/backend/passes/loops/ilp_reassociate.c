@@ -422,6 +422,137 @@ static int ilp_rewrite_once(nyr_func_t *f) {
   return result;
 }
 
+/* Split a chained packed integer reduction into two independent recurrence
+ * lanes. Reassociation is modulo 2^64 per element; FP reductions, observed
+ * intermediate accumulators, and loop-carried non-add operations are not
+ * eligible. Reuse the zero vector, and combine once at the existing exit
+ * reduction (also correct on the zero-trip path and before a scalar tail). */
+static bool ilp_split_vector_acc_once(nyr_func_t *f) {
+  if (f->is_constant_time || f->len > 4096 || f->next_value > INT32_MAX - 2 ||
+      getenv("NYTRIX_NO_SPLIT_VECTOR_ACC")) return false;
+  size_t adds = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    adds += in->op == NYIR_VEC4_ADD_I64 || in->op == NYIR_VEC8_ADD_I64;
+    if (in->op == NYIR_BR_INDIRECT ||
+        (in->op == NYIR_LABEL && (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN)))
+      return false;
+  }
+  if (adds < 2) return false;
+  nyr_cfg_t cfg = {0};
+  nyr_use_def_t uses = {0};
+  int *defs = NULL;
+  bool *member = NULL;
+  bool changed = false;
+  if (!nyr_cfg_build(f, &cfg) || !nyr_build_use_def(f, &uses)) goto done;
+  defs = nyr_build_defs(f);
+  member = calloc(cfg.block_count, sizeof(*member));
+  if (!defs || !member) goto done;
+  for (size_t pc = 0; pc < f->len; ++pc) {
+    const nyr_inst_t *phi = &f->data[pc];
+    if (phi->op != NYIR_PHI || phi->dst < 0 || phi->phi_incoming_len != 2 ||
+        (phi->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_NARROW32 |
+                       NYIR_INST_F_ASSUME))) continue;
+    int acc = phi->dst;
+    if (uses.offsets[acc+1] - uses.offsets[acc] != 2) continue;
+    size_t header = cfg.inst_block[pc], latch = SIZE_MAX, pre = SIZE_MAX;
+    size_t backedge = SIZE_MAX, initial = SIZE_MAX;
+    if (cfg.pred_offsets[header+1] - cfg.pred_offsets[header] != 2) continue;
+    for (size_t p = cfg.pred_offsets[header]; p < cfg.pred_offsets[header+1]; ++p) {
+      size_t pred = cfg.pred_blocks[p];
+      if (pred != header && nyr_cfg_dominates(&cfg, header, pred)) latch = pred;
+      else pre = pred;
+    }
+    if (latch == SIZE_MAX || pre == SIZE_MAX || pre == header ||
+        cfg.block_label[latch] < 0 || cfg.block_label[pre] < 0 ||
+        !nyr_cfg_natural_loop_blocks(&cfg,latch,header,member,cfg.block_count)) continue;
+    for (size_t j=0;j<2;++j) {
+      if (phi->phi_incoming[j].predecessor_label == cfg.block_label[latch]) backedge=j;
+      if (phi->phi_incoming[j].predecessor_label == cfg.block_label[pre]) initial=j;
+    }
+    if (backedge == SIZE_MAX || initial == SIZE_MAX) continue;
+    bool safe = true;
+    for (size_t b=0;b<cfg.block_count;++b) {
+      if (!member[b]) continue;
+      if (b!=header && b!=latch) {safe=false;break;}
+      for (size_t i=cfg.block_start[b];i<cfg.block_end[b];++i)
+        if (f->data[i].op==NYIR_CALL || f->data[i].op==NYIR_INLINE_ASM ||
+            (f->data[i].flags & NYIR_INST_F_CONSTANT_TIME)) safe=false;
+    }
+    if (!safe) continue;
+    int seed=phi->phi_incoming[initial].value;
+    if (seed<0 || seed>=f->next_value || defs[seed]<0) continue;
+    const nyr_inst_t *zero=&f->data[defs[seed]];
+    bool wide=zero->op==NYIR_VEC8_SET1_I64;
+    if (!wide && zero->op!=NYIR_VEC4_SET1_I64) continue;
+    int64_t k;
+    if (!ilp_const(f,defs,zero->a,&k) || k!=0) continue;
+    nyr_op_t add=wide?NYIR_VEC8_ADD_I64:NYIR_VEC4_ADD_I64;
+    nyr_op_t reduce=wide?NYIR_VEC8_REDUCE_ADD_I64:NYIR_VEC4_REDUCE_ADD_I64;
+    size_t chain[8], n=0, merge=SIZE_MAX;
+    int cur=acc, update=phi->phi_incoming[backedge].value;
+    /* The only external observer must be the final horizontal reduction. */
+    for (size_t u=uses.offsets[acc];u<uses.offsets[acc+1];++u) {
+      size_t i=uses.users[u];
+      if (!member[cfg.inst_block[i]] && f->data[i].op==reduce &&
+          f->data[i].b==acc && f->data[i].a!=acc && !f->data[i].flags) merge=i;
+    }
+    if (merge==SIZE_MAX || merge<=pc) continue;
+    while (n<8 && cur!=update) {
+      size_t next=SIZE_MAX;
+      for (size_t u=uses.offsets[cur];u<uses.offsets[cur+1];++u) {
+        size_t i=uses.users[u];
+        if (cur==acc && i==merge) continue;
+        const nyr_inst_t *in=&f->data[i];
+        if (next!=SIZE_MAX || cfg.inst_block[i]!=latch || in->op!=add ||
+            in->flags || in->dst<0 || (in->a==cur)==(in->b==cur)) {next=SIZE_MAX;break;}
+        next=i;
+      }
+      if (next==SIZE_MAX || (n && next<=chain[n-1])) break;
+      chain[n++]=next;
+      cur=f->data[next].dst;
+    }
+    if (n<2 || cur!=update || uses.offsets[cur+1]-uses.offsets[cur]!=1 ||
+        uses.users[uses.offsets[cur]]!=pc) continue;
+    nyr_func_t work={0};
+    if (!nyr_ir_func_clone(f,&work)) break;
+    if (!nir_ensure_inst_space(&work,2)) {nyr_ir_func_free(&work);break;}
+    int other=work.next_value++, combined=work.next_value++;
+    nyr_inst_t newphi={.op=NYIR_PHI,.dst=other,.a=-1,.b=-1,.c=-1,.d=-1,.e=-1,.f=-1,
+      .scalar_class=phi->scalar_class,.debug=phi->debug,.phi_incoming_len=2};
+    newphi.phi_incoming=calloc(2,sizeof(*newphi.phi_incoming));
+    if (!newphi.phi_incoming) {nyr_ir_func_free(&work);break;}
+    memcpy(newphi.phi_incoming,phi->phi_incoming,2*sizeof(*newphi.phi_incoming));
+    int lane[2]={acc,other};
+    cur=acc;
+    for (size_t j=0;j<n;++j) {
+      nyr_inst_t *in=&work.data[chain[j]];
+      if (in->a==cur) in->a=lane[j&1]; else in->b=lane[j&1];
+      cur=lane[j&1]=in->dst;
+      nyr_clear_derived_facts(in);
+    }
+    work.data[pc].phi_incoming[backedge].value=lane[0];
+    nyr_clear_derived_facts(&work.data[pc]);
+    newphi.phi_incoming[backedge].value=lane[1];
+    work.data[merge].b=combined;
+    nyr_clear_derived_facts(&work.data[merge]);
+    nyr_inst_t combine={.op=add,.dst=combined,.a=acc,.b=other,.c=-1,.d=-1,.e=-1,.f=-1,
+      .debug=work.data[merge].debug};
+    memmove(work.data+merge+1,work.data+merge,(work.len-merge)*sizeof(*work.data));
+    work.data[merge]=combine; ++work.len;
+    memmove(work.data+pc+2,work.data+pc+1,(work.len-pc-1)*sizeof(*work.data));
+    work.data[pc+1]=newphi; ++work.len;
+    nyr_refresh_metadata(&work);
+    if (!nyr_ir_verify(&work,NULL,0)) {nyr_ir_func_free(&work);continue;}
+    nyr_func_replace(f,&work);
+    changed=true;
+    break;
+  }
+done:
+  free(defs);free(member);nyr_use_def_free(&uses);nyr_cfg_free(&cfg);
+  return changed;
+}
+
 bool nyr_ilp_reassociate(nyr_func_t *f) {
   if (!f || f->len == 0 || !nyr_has_loop(f))
     return true;
@@ -432,5 +563,6 @@ bool nyr_ilp_reassociate(nyr_func_t *f) {
     if (r == 0)
       break;
   }
+  for (unsigned n=0;n<4 && ilp_split_vector_acc_once(f);++n) {}
   return true;
 }

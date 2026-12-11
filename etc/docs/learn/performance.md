@@ -174,6 +174,39 @@ frozen snapshot where supported; it never hard-links the mutable build output.
 not a generated-loop runtime profile. Use [Compiler debugging](debugging.md)
 for pass, value, ABI, and allocator filters.
 
+`--bench-focus` runs the complete suite and prints only the rows worth acting
+on: fixtures whose kernel is at least 10% slower than the fastest available
+reference (C, GCC, LLVM, or NYC). Failures, budget regressions, unstable and
+low-signal rows always stay visible; hidden rows still contribute to status
+counts, per-class geomeans, and budget gates. `--bench-focus-pct N` changes the
+threshold (0 prints every row). Focus implies `--bench-show-ir` plus the
+hardware and runtime counters, and suppresses the automatic assembly dump, so a
+single run carries the timings, counters, and NYIR a reviewer needs to explain
+the remaining gap.
+
+The written report keeps itself small. Full compiler artifacts are captured
+only for ranked gaps, budget misses and correctness failures; every other
+fixture is listed with its classification while its measurements stay in the
+embedded JSON. Each embedded NYIR capture keeps only the final pipeline
+snapshot per function and is truncated past a byte budget (target one fixture
+with `NYTRIX_BENCH_DEBUG_FILTER` for the untruncated dump), and the LLVM-route
+and host C/GCC assembly are not embedded at all - the optimized LLVM IR plus
+the NYR pass trace explain a gap at a fraction of the size. Gaps whose medians
+carry double-digit noise are re-measured once with a single worker before
+ranking: if the isolated pair lands under the focus threshold the row is
+adjudicated as parallel noise, otherwise the isolated medians replace the
+skewed ones so the ranked loss reports what a serial machine actually loses.
+The same isolated re-run adjudicates a `max_native_c_ratio` budget miss, the
+way the LLVM budget has always been confirmed.
+
+`--copy` puts the same report on the system clipboard as soon as the run
+finishes: `wl-copy` under Wayland, `xclip`/`xsel` on X11, `pbcopy` on macOS,
+`clip.exe` on Windows/WSL, `tmux load-buffer` inside tmux, and an OSC 52 escape
+when no native tool answers (so it also works over SSH). Colour and control
+sequences are stripped on the way, `NYTRIX_COPY_CMD` overrides the writer, and
+the whole captured run is copied - table, counters and NYIR - not just the
+visible screen. Pair it with `--bench-focus` for a paste-ready report.
+
 ## Optimizer profiles
 
 One profile name drives the whole optimization pipeline: `speed`, `peak`,

@@ -1,0 +1,22 @@
+shape u8buf_constructor {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "typed-buffer"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.tbuf
+
+def b = u8buf_new(4)
+assert(tbuf_len(b) == 4, "byte length")
+assert(u8buf_load(b, 0) == 0 && u8buf_load(b, 3) == 0, "zero init")
+u8buf_store(b, 3, 255)
+assert(u8buf_load(b, 3) == 255 && u8buf_load(b, 2) == 0, "byte store")
+def empty = u8buf_new(-1)
+assert(tbuf_len(empty) == 0, "negative count clamps")
+print("ok")
+NY
+}

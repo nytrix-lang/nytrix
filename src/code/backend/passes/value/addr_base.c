@@ -486,23 +486,19 @@ bool nyr_cmp_sink_to_select(nyr_func_t *f) {
     if (c + 1 >= i || f->data[c].op != NYIR_CMP_I64 ||
         f->data[c].dst != sel->a ||
         cfg.inst_block[c] != cfg.inst_block[i] || f->data[c].symbol ||
-        f->data[c].extra_args_len)
+        f->data[c].extra_args_len || nyr_effective_effects(&f->data[c]) ||
+        (f->data[c].flags & NYIR_INST_F_CONSTANT_TIME))
       continue;
     nyr_inst_t moved = f->data[c];
     memmove(&f->data[c], &f->data[c + 1], (i - 1 - c) * sizeof(*f->data));
     f->data[i - 1] = moved;
     /*
-     * The move shifted every instruction in (c, i): rebuild the position
-     * maps before matching the next select (a stale map once moved the
-     * wrong compare below its select: statemate failed verification).
+     * All moved instructions are in one block; its CFG and position-to-
+     * block map are unchanged. Repair only the affected definition slots.
      */
-    free(defs);
-    nyr_cfg_free(&cfg);
-    defs = nyr_build_defs(f);
-    if (!defs || !nyr_cfg_build(f, &cfg)) {
-      free(defs);
-      free(uses);
-      return false;
+    for (size_t k = c; k < i; ++k) {
+      int v = f->data[k].dst;
+      if (v >= 0 && (size_t)v < nv) defs[v] = (int)k;
     }
   }
   nyr_cfg_free(&cfg);

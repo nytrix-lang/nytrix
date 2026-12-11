@@ -511,8 +511,80 @@ static bool run_join_does_not_forward(void) {
   return ok;
 }
 
+/* A runtime index appears in two equivalent scaled address trees. A store
+ * to the adjacent (or overlapping) slot must preserve (or kill) the fact. */
+static bool run_affine_indexed(unsigned distance, bool segmented) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int base = emit_symbol_address(&f, "rle.indexed");
+  int i = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int shift = nyr_opt_const(&f, 3);
+  int one = nyr_opt_const(&f, 1);
+  int eight = nyr_opt_const(&f, 8);
+  int index = nyr_opt_binop(&f, NYIR_ADD_I64, i, one);
+  int first = nyr_opt_binop(&f, NYIR_ADD_I64, base,
+                            nyr_opt_binop(&f, NYIR_SHL_I64, index, shift));
+  int row = nyr_opt_binop(&f, NYIR_ADD_I64, base, eight);
+  int equivalent = nyr_opt_binop(&f, NYIR_ADD_I64, row,
+                                 nyr_opt_binop(&f, NYIR_SHL_I64, i, shift));
+  int off = nyr_opt_const(&f, distance);
+  int adjacent = nyr_opt_binop(&f, NYIR_ADD_I64, equivalent, off);
+  int initial = emit_load(&f, first);
+  int stored = nyr_opt_const(&f, 97);
+  emit_store(&f, adjacent, stored);
+  if (segmented)
+    f.data[f.len - 1].flags |= NYIR_INST_F_MEM_SEG_FS;
+  size_t pc = f.len;
+  int last = emit_load(&f, equivalent);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, initial, last));
+  bool forward = distance >= 8 && !segmented;
+  bool ok = prepare(&f, "rle-affine-index") && nyr_redundant_load_elim(&f) &&
+            nyr_opt_verify(&f, "rle-affine-index") &&
+            f.data[pc].op == (forward ? NYIR_COPY : NYIR_LOAD_I64);
+  if (!ok)
+    nyr_dump(stderr, &f, "rle-affine-index");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+/* A value loaded before a diamond remains available at its join only
+ * when every path preserves it. Keep the existing path-local rejection. */
+static bool run_join_common_fact(int mode) {
+  nyr_func_t f; nyr_opt_begin(&f); nyr_opt_label(&f,1);
+  int addr=emit_address(&f,&rle_cell_a);
+  int cond=nyr_opt_emit_imm(&f,NYIR_LOAD_LOCAL,0);
+  int first=emit_load(&f,addr);
+  nyr_opt_br_if(&f,cond,3); nyr_opt_br(&f,2);
+  nyr_opt_label(&f,2);
+  if (mode==1) emit_store(&f,addr,nyr_opt_const(&f,97));
+  if (mode==2) emit_unknown_call(&f);
+  if (mode==3) {
+    emit_store(&f,addr,nyr_opt_const(&f,0x1234));
+    f.data[f.len-1].flags|=NYIR_INST_F_MEM_BYTE;
+  }
+  nyr_opt_br(&f,4); nyr_opt_label(&f,3); nyr_opt_br(&f,4);
+  nyr_opt_label(&f,4); size_t at=f.len;
+  int result=emit_load(&f,addr); nyr_opt_ret(&f,result);
+  bool ok=prepare(&f,"rle-common-join") && nyr_redundant_load_elim(&f) &&
+    nyr_opt_verify(&f,"rle-common-join") &&
+    f.data[at].op==(mode==1?NYIR_PHI:mode?NYIR_LOAD_I64:NYIR_COPY) && (mode || f.data[at].a==first);
+  if (ok && mode == 1) {
+    for (int64_t arg = 0; ok && arg < 2; ++arg) {
+      int64_t locals[1] = {arg}, got = 0;
+      rle_cell_a = 17;
+      ok = nyr_opt_eval_locals(&f, "rle-memory-phi", locals, 1, &got) &&
+           got == (arg ? 17 : 97);
+    }
+    rle_cell_a = 17;
+  }
+  if (!ok) nyr_dump(stderr,&f,"rle-common-join");
+  nyr_ir_func_free(&f);return ok;
+}
+
 int main(void) {
-  return run_positive() && run_structural_store_load_forwarding() &&
+  for (int mode=0;mode<4;++mode) if (!run_join_common_fact(mode)) return 1;
+  return run_affine_indexed(8, false) && run_affine_indexed(4, false) &&
+                 run_affine_indexed(8, true) && run_positive() && run_structural_store_load_forwarding() &&
                  run_vector_store_forwarding(false) &&
                  run_vector_store_forwarding(true) &&
                  run_unknown_call_barrier() && run_raw_memset_call_barrier() &&

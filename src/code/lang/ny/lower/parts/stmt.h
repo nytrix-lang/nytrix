@@ -16594,6 +16594,155 @@ static void nyr_prune_unreachable_funcs(const ny_options *opt,
   free(queue);
 }
 
+/* Bounded direct-recursive constant specialization. The generic function and
+ * its ABI stay intact. Only calls with an actual literal argument enter a
+ * private clone; the recursive-formal proof redirects its self edges. */
+static void nyr_specialize_recursive_calls(nyr_func_t *entry, nyr_func_t *funcs,
+                                            const char **names, size_t *count,
+                                            size_t capacity, int level,
+                                            const ny_options *opt) {
+  if (!entry || !funcs || !names || !count || *count >= capacity ||
+      level < 3 || entry->len > 16384 || entry->is_constant_time ||
+      getenv("NYTRIX_NO_RECURSIVE_FORMAL_SPECIALIZE") ||
+      (opt && (opt->native_oracle_per_pass || opt->native_tv_seed_trials ||
+               (opt->nyr_stop_after && *opt->nyr_stop_after) ||
+               (opt->nyr_disable_pass && *opt->nyr_disable_pass) ||
+               (opt->emit_module && *opt->emit_module))))
+    return;
+  nyr_build_name_map_t map = {0};
+  if (!nyr_build_name_map_init(&map, names, *count))
+    return;
+  const size_t original_count = *count;
+  struct { size_t callee, formal; int64_t value; const char *name; } clones[8];
+  size_t used = 0, scan_work = 0, attempts = 0;
+  /* Prefer entry and small caller functions. Bound total scanning and clones
+   * even when a large imported library has many recursive routines. */
+  for (size_t k = 0; k <= original_count && scan_work < 65536; ++k) {
+    nyr_func_t *caller = k == 0 ? entry : &funcs[k - 1];
+    if (caller->is_constant_time || !caller->has_symbol_calls ||
+        caller->len > 16384 || caller->next_value <= 0)
+      continue;
+    scan_work += caller->len;
+    int *defs = nyr_build_defs(caller);
+    if (!defs)
+      break;
+    for (size_t i = 0; i < caller->len; ++i) {
+      nyr_inst_t *in = &caller->data[i];
+      if (in->op != NYIR_CALL || !in->symbol ||
+          (in->flags & (NYIR_INST_F_EXTERN | NYIR_INST_F_SRET |
+                        NYIR_INST_F_INDIRECT | NYIR_INST_F_VARIADIC |
+                        NYIR_INST_F_CONSTANT_TIME)))
+        continue;
+      size_t target = nyr_build_name_map_find(&map, in->symbol);
+      if (target >= original_count || caller == &funcs[target] ||
+          !funcs[target].has_symbol_calls ||
+          funcs[target].param_count > 6 || funcs[target].len > 320)
+        continue;
+      int args[NYIR_CALL_MAX_ARGS], argc = 0;
+      if (!nyr_call_args(in, caller->next_value, args, NYIR_CALL_MAX_ARGS,
+                         &argc, NULL, 0) || argc != (int)funcs[target].param_count)
+        continue;
+      bool recursive = false;
+      for (size_t j = 0; j < funcs[target].len; ++j) {
+        const nyr_inst_t *edge = &funcs[target].data[j];
+        if (edge->op == NYIR_CALL && edge->symbol &&
+            nyr_build_name_map_find(&map, edge->symbol) == target) {
+          recursive = true;
+          break;
+        }
+      }
+      if (!recursive) continue;
+      /* Do not clone a nonrecursive routine merely because a call has a
+       * literal argument. The body proof below requires a self edge. */
+      for (int p = 0; p < argc; ++p) {
+        nyr_scalar_class_t arg_class = nyr_call_arg_class_get(in, (size_t)p);
+        if (arg_class != NYIR_SCALAR_I64_RAW && arg_class != NYIR_SCALAR_UNKNOWN)
+          continue;
+        int v = args[p];
+        size_t before = i;
+        int64_t value = 0;
+        bool literal = false;
+        for (unsigned d = 0; d < 16; ++d) {
+          if (v < 0 || v >= caller->next_value || defs[v] < 0 ||
+              (size_t)defs[v] >= before) break;
+          const nyr_inst_t *arg = &caller->data[defs[v]];
+          if ((arg->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)) ||
+              (arg->scalar_class != NYIR_SCALAR_I64_RAW &&
+               arg->scalar_class != NYIR_SCALAR_UNKNOWN)) break;
+          if (arg->op == NYIR_CONST_I64) {
+            literal = true; value = arg->imm; break;
+          }
+          if (arg->op != NYIR_COPY) break;
+          before = (size_t)defs[v]; v = arg->a;
+        }
+        if (!literal) continue;
+        size_t c = 0;
+        while (c < used && (clones[c].callee != target ||
+                            clones[c].formal != (size_t)p ||
+                            clones[c].value != value))
+          ++c;
+        if (c == used) {
+          if (used == sizeof(clones) / sizeof(clones[0]) || *count == capacity ||
+              attempts++ >= 32)
+            continue;
+          char name[96];
+          snprintf(name, sizeof(name), "__nyr_private_rec_%zu_%zu", target, used);
+          /* A generated name must not collide with any real symbol reference,
+           * including externs that are not in the local-function index. */
+          bool collision = nyr_build_name_map_find(&map, name) != SIZE_MAX;
+          for (size_t j = 0; !collision && j <= original_count; ++j) {
+            const nyr_func_t *body = j ? &funcs[j - 1] : entry;
+            for (size_t z = 0; z < body->len; ++z)
+              if (body->data[z].symbol && (!strcmp(body->data[z].symbol, name) ||
+                  (!strncmp(body->data[z].symbol, "ny_fn_", 6) &&
+                   !strcmp(body->data[z].symbol + 6, name)))) {
+                collision = true;
+                break;
+              }
+          }
+          if (collision)
+            continue;
+          nyr_func_t clone = {0};
+          if (!nyr_specialize_recursive_formal(&funcs[target], names[target],
+                                               (size_t)p, value, name, &clone))
+            continue;
+          bool optimized = opt && opt->nyr_ir_verify
+              ? nyr_optimize_debug_with_options(&clone, NULL, NULL, level,
+                                                nyr_stmt_ir_opt_options(opt))
+              : nyr_ir_optimize_with_options(&clone, level,
+                                             nyr_stmt_ir_opt_options(opt));
+          if (!optimized ||
+              !nyr_ir_verify(&clone, NULL, 0) ||
+              clone.len > funcs[target].len + 32) {
+            nyr_ir_func_free(&clone);
+            continue;
+          }
+          const char *owned = nyr_func_own_symbol_copy(&clone, name);
+          if (!owned) {
+            nyr_ir_func_free(&clone);
+            continue;
+          }
+          funcs[*count] = clone;
+          names[(*count)++] = owned;
+          clones[used].callee = target;
+          clones[used].formal = (size_t)p;
+          clones[used].value = value;
+          clones[used++].name = owned;
+          if (getenv("NY_TRACE_RECURSIVE_FORMAL"))
+            fprintf(stderr, "[recursive-formal] %s #%d -> %s\n",
+                    names[target], p, owned);
+        }
+        const char *redirect = nyr_func_own_symbol_copy(caller, clones[c].name);
+        if (redirect)
+          in->symbol = redirect;
+        break;
+      }
+    }
+    free(defs);
+  }
+  free(map.slots);
+}
+
 static void nyr_module_export_policy(const stmt_t *stmt,
                                      const char *module_name,
                                      size_t module_name_len,
@@ -17898,6 +18047,9 @@ bool nyr_build_ir(const program_t *prog, const ny_options *opt,
   nyr_set_inline_callees(NULL, 0);
   free(inline_callees);
   nyr_set_tv_seed(0);
+  if (ok)
+    nyr_specialize_recursive_calls(rt_main_out, funcs_out, func_names,
+                                    func_count, max_funcs, opt_level, opt);
 
   /*
    * Inlining passes (including mem2reg) may

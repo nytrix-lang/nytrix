@@ -374,8 +374,340 @@ static bool test_clamped_signed_division(void) {
   return true;
 }
 
+/* Compare the new recurrence with the original for both signs of the
+ * induction step. A dividend that crosses zero must retain signed semantics. */
+static bool test_affine_remainder(void) {
+  for (int mode = 0; mode < 3; ++mode) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int64_t start = mode == 1 ? 17 : 0;
+    int64_t limit = mode == 1 ? 0 : 17;
+    int init = nyr_opt_const(&f, start), end = nyr_opt_const(&f, limit);
+    int step = nyr_opt_const(&f, mode == 1 ? -1 : 1);
+    int zero = nyr_opt_const(&f, 0), mul = nyr_opt_const(&f, 7);
+    int bias = nyr_opt_const(&f, mode == 2 ? -13 : 3);
+    int divisor = nyr_opt_const(&f, 96);
+    nyr_opt_br(&f, 10);
+    nyr_opt_label(&f, 10);
+    size_t iv_at = f.len;
+    int iv = f.next_value;
+    nyr_opt_phi(&f, -1, init, 11, init);
+    size_t acc_at = f.len;
+    int acc = f.next_value;
+    nyr_opt_phi(&f, -1, zero, 11, zero);
+    int condition = nyr_opt_cmp(&f, iv, end, mode == 1 ? NYIR_CMP_GT : NYIR_CMP_LT);
+    nyr_opt_br_if(&f, condition, 11);
+    nyr_opt_label(&f, 12);
+    nyr_opt_ret(&f, acc);
+    nyr_opt_label(&f, 11);
+    int product = nyr_opt_binop(&f, NYIR_MUL_I64, iv, mul);
+    int dividend = nyr_opt_binop(&f, NYIR_ADD_I64, product, bias);
+    int remainder = nyr_opt_binop(&f, NYIR_MOD_I64, dividend, divisor);
+    int sum = nyr_opt_binop(&f, NYIR_ADD_I64, acc, remainder);
+    int next = nyr_opt_binop(&f, NYIR_ADD_I64, iv, step);
+    nyr_opt_br(&f, 10);
+    f.data[iv_at].phi_incoming[1].value = next;
+    f.data[acc_at].phi_incoming[1].value = sum;
+    bool ok = nyr_opt_verify(&f, "affine-remainder/before");
+    int64_t expected = eval_input(&f, 0);
+    ok = ok && nyr_strength_reduce(&f) &&
+         nyr_opt_verify(&f, "affine-remainder/after") &&
+         eval_input(&f, 0) == expected;
+    size_t phis = 0;
+    for (size_t i = 0; i < f.len; ++i)
+      phis += f.data[i].op == NYIR_PHI;
+    ok = ok && phis == (mode == 2 ? 2u : 3u);
+    if (!ok)
+      nyr_dump(stderr, &f, "affine-remainder");
+    nyr_ir_func_free(&f);
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
+/* A check on the base must not block promotion of a constant field.
+ * Retain the dynamic check and the original stores for a variable-index read. */
+static bool test_checked_stack_field(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  f.untagged_values = true;
+  f.param_count = 1;
+  f.param_types = malloc(sizeof(*f.param_types));
+  if (!f.param_types)
+    return false;
+  f.param_types[0] = NYIR_PARAM_I64;
+  int base = nyr_opt_emit_imm(&f, NYIR_ALLOCA, 16);
+  int eight = nyr_opt_const(&f, 8);
+  int second = nyr_opt_binop(&f, NYIR_ADD_I64, base, eight);
+  int seven = nyr_opt_const(&f, 7), nine = nyr_opt_const(&f, 9);
+  nyr_opt_emit_abc(&f, NYIR_STORE_I64, base, -1, seven);
+  nyr_opt_emit_abc(&f, NYIR_STORE_I64, second, -1, nine);
+  int index = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  nyr_inst_t check = nyr_opt_inst(NYIR_BOUNDS_CHECK);
+  check.a = base;
+  check.b = index;
+  check.imm = 16;
+  nyr_ir_emit(&f, check);
+  int addr = nyr_opt_binop(&f, NYIR_ADD_I64, base, index);
+  int dynamic = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, addr, -1, -1);
+  int fixed = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, second, -1, -1);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, fixed, dynamic));
+  bool ok = nyr_opt_verify(&f, "checked-stack/before") &&
+            eval_input(&f, 0) == 16 && eval_input(&f, 8) == 18 &&
+            nyr_sroa_scalar(&f) &&
+            nyr_opt_verify(&f, "checked-stack/after") &&
+            eval_input(&f, 0) == 16 && eval_input(&f, 8) == 18;
+  const nyr_inst_t *promoted = find_def(&f, fixed);
+  const nyr_inst_t *indexed = find_def(&f, dynamic);
+  size_t checks = 0;
+  for (size_t i = 0; i < f.len; ++i)
+    checks += f.data[i].op == NYIR_BOUNDS_CHECK;
+  ok = ok && promoted && promoted->op != NYIR_LOAD_I64 && indexed &&
+       indexed->op == NYIR_LOAD_I64 && checks == 1;
+  if (!ok)
+    nyr_dump(stderr, &f, "checked-stack");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+/* Signed remainder and its dividend agree modulo the low power-of-two
+ * factor even for negative values. A full-width use must block projection. */
+static bool test_lowbit_remainder(void) {
+  const int64_t inputs[] = {INT64_MIN, INT64_MIN+1, -999, -13, -1, 0, 1, 13, INT64_MAX};
+  for (int kind=0; kind<3; ++kind) {
+    nyr_func_t f; nyr_opt_begin(&f);
+    int x=nyr_opt_emit_imm(&f,NYIR_LOAD_LOCAL,0);
+    int d=nyr_opt_const(&f,kind==2 ? 13 : 12);
+    int rem=nyr_opt_binop(&f,NYIR_MOD_I64,x,d);
+    int mask=nyr_opt_const(&f,3);
+    int val=nyr_opt_binop(&f,NYIR_AND_I64,rem,mask);
+    if (kind==1) val=nyr_opt_binop(&f,NYIR_ADD_I64,val,rem);
+    nyr_opt_ret(&f,val);
+    bool ok=nyr_opt_verify(&f,"lowbit/before");
+    int64_t before[sizeof(inputs)/sizeof(inputs[0])];
+    for (size_t j=0;ok && j<sizeof(inputs)/sizeof(inputs[0]);++j) before[j]=eval_input(&f,inputs[j]);
+    ok=ok && nyr_strength_reduce(&f) && nyr_opt_verify(&f,"lowbit/after");
+    const nyr_inst_t *r=find_def(&f,rem);
+    ok=ok && r && (kind==0 ? r->op==NYIR_AND_I64 : r->op==NYIR_MOD_I64);
+    for (size_t j=0;ok && j<sizeof(inputs)/sizeof(inputs[0]);++j) ok=eval_input(&f,inputs[j])==before[j];
+    if (!ok) nyr_dump(stderr,&f,"lowbit/failed");
+    nyr_ir_func_free(&f);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/* Reduce constants only in the demanded residue ring. A full-width use
+ * of the product must prevent changing the multiplier. */
+static bool test_lowbit_constants(void) {
+  const int64_t inputs[] = {INT64_MIN, INT64_MIN+1, -999, -1, 0, 1, 999, INT64_MAX};
+  for (int live = 0; live < 2; ++live) {
+    nyr_func_t f;
+    nyr_opt_begin(&f);
+    int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+    int product = nyr_opt_binop(&f, NYIR_MUL_I64, x, nyr_opt_const(&f, 13));
+    int sum = nyr_opt_binop(&f, NYIR_ADD_I64, product, nyr_opt_const(&f, 29));
+    int rem = nyr_opt_binop(&f, NYIR_MOD_I64, sum, nyr_opt_const(&f, 12));
+    int result = nyr_opt_binop(&f, NYIR_AND_I64, rem, nyr_opt_const(&f, 3));
+    if (live) result = nyr_opt_binop(&f, NYIR_ADD_I64, result, product);
+    nyr_opt_ret(&f, result);
+    int64_t expect[sizeof(inputs)/sizeof(*inputs)];
+    bool ok = nyr_opt_verify(&f, "lowbit-constants/before");
+    for (size_t j = 0; ok && j < sizeof(inputs)/sizeof(*inputs); ++j)
+      expect[j] = eval_input(&f, inputs[j]);
+    ok = ok && nyr_strength_reduce(&f) && nyr_opt_verify(&f, "lowbit-constants/after");
+    const nyr_inst_t *p = find_def(&f, product);
+    ok = ok && p && p->op == (live || getenv("NYTRIX_NO_LOWBIT_CONSTANTS")
+                             ? NYIR_MUL_I64 : NYIR_COPY);
+    for (size_t j = 0; ok && j < sizeof(inputs)/sizeof(*inputs); ++j)
+      ok = eval_input(&f, inputs[j]) == expect[j];
+    if (!ok) nyr_dump(stderr, &f, "lowbit-constants/failed");
+    nyr_ir_func_free(&f);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/* Both orders, runtime divisors and signed extremes. Keep the second
+ * operation when control flow can bypass the first. */
+static bool test_shared_divrem(void) {
+  const int64_t xs[] = {INT64_MIN, INT64_MIN + 1, -999, -13, -1, 0, 1, 13, INT64_MAX};
+  const int64_t ds[] = {-13, -1, 1, 3, 13, INT64_MAX, INT64_MIN};
+  for (int order = 0; order < 2; ++order) {
+    for (int variable = 0; variable < 2; ++variable) {
+      nyr_func_t f; nyr_opt_begin(&f);
+      int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+      int d = variable ? nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1) : nyr_opt_const(&f, 13);
+      int a = nyr_opt_binop(&f, order ? NYIR_MOD_I64 : NYIR_DIV_I64, x, d);
+      int b = nyr_opt_binop(&f, order ? NYIR_DIV_I64 : NYIR_MOD_I64, x, d);
+      nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_XOR_I64, a, b));
+      bool ok = nyr_opt_verify(&f, "divrem/before") && nyr_strength_reduce(&f) &&
+                nyr_opt_verify(&f, "divrem/after");
+      size_t divs = 0, mods = 0;
+      for (size_t k = 0; k < f.len; ++k) {
+        divs += f.data[k].op == NYIR_DIV_I64;
+        mods += f.data[k].op == NYIR_MOD_I64;
+      }
+      ok = ok && divs <= 1 && mods == 0;
+      for (size_t i = 0; ok && i < sizeof(xs)/sizeof(*xs); ++i)
+        for (size_t j = 0; ok && j < sizeof(ds)/sizeof(*ds); ++j) {
+          int64_t y = variable ? ds[j] : 13;
+          if (xs[i] == INT64_MIN && y == -1) continue;
+          int64_t slots[2] = {xs[i], y}, got = 0;
+          ok = nyr_opt_eval_locals(&f, "divrem/after", slots, 2, &got) &&
+               got == ((xs[i] / y) ^ (xs[i] % y));
+        }
+      if (!ok) nyr_dump(stderr, &f, "divrem/failed");
+      nyr_ir_func_free(&f);
+      if (!ok) return false;
+    }
+  }
+  return true;
+}
+
+static bool test_dominated_divrem(bool bypass) {
+  nyr_func_t f; nyr_opt_begin(&f); nyr_opt_label(&f, 1);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int d = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1);
+  int choose = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 2);
+  int z = nyr_opt_const(&f, 0);
+  if (bypass) { nyr_opt_br_if(&f, choose, 2); nyr_opt_br(&f, 3); nyr_opt_label(&f, 2); }
+  int q = nyr_opt_binop(&f, NYIR_DIV_I64, x, d);
+  if (bypass) {
+    nyr_opt_br(&f, 4); nyr_opt_label(&f, 3); nyr_opt_br(&f, 4); nyr_opt_label(&f, 4);
+    int merged = f.next_value; nyr_opt_phi(&f, 2, q, 3, z); q = merged;
+  } else {
+    nyr_opt_br_if(&f, choose, 4); nyr_opt_br(&f, 3); nyr_opt_label(&f, 3);
+    nyr_opt_ret(&f, q); nyr_opt_label(&f, 4);
+  }
+  int r = nyr_opt_binop(&f, NYIR_MOD_I64, x, d);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_XOR_I64, q, r));
+  bool ok = nyr_opt_verify(&f,"dom-divrem-before") && nyr_strength_reduce(&f) &&
+            nyr_opt_verify(&f,"dom-divrem-after");
+  size_t mods = 0;
+  for (size_t j=0;j<f.len;++j) mods += f.data[j].op==NYIR_MOD_I64;
+  ok = ok && mods == (size_t)bypass;
+  const int64_t xs[] = {INT64_MIN,-57,-1,0,1,57,INT64_MAX};
+  for (size_t j=0;ok && j<sizeof(xs)/sizeof(*xs);++j)
+    for (int d0=-9;ok && d0<=9;++d0) {
+      if (!d0 || (xs[j]==INT64_MIN && d0==-1)) continue;
+      for (int take=0;ok && take<2;++take) {
+        int64_t slots[]={xs[j],d0,take}, got=0;
+        int64_t want = bypass ? ((take ? xs[j]/d0 : 0) ^ (xs[j]%d0)) :
+          (take ? (xs[j]/d0)^(xs[j]%d0) : xs[j]/d0);
+        ok = nyr_opt_eval_locals(&f,"dom-divrem",slots,3,&got) && got==want;
+      }
+    }
+  if (!ok) nyr_dump(stderr,&f,"dom-divrem");
+  nyr_ir_func_free(&f);return ok;
+}
+
+extern bool nyr_addr_reassoc(nyr_func_t *f);
+static bool test_nested_address_offsets(void) {
+  nyr_func_t f; nyr_opt_begin(&f);
+  int base = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int sh = nyr_opt_const(&f, 3), result = nyr_opt_const(&f, 0);
+  for (int k = 1; k <= 3; ++k) {
+    int plus = nyr_opt_binop(&f, NYIR_ADD_I64, x, nyr_opt_const(&f, k * 3));
+    int sub = nyr_opt_binop(&f, NYIR_SUB_I64, plus, nyr_opt_const(&f, k));
+    int cp = nyr_opt_emit_abc(&f, NYIR_COPY, sub, -1, -1);
+    int addr = nyr_opt_binop(&f, NYIR_ADD_I64, base,
+                     nyr_opt_binop(&f, NYIR_SHL_I64, cp, sh));
+    result = nyr_opt_binop(&f, NYIR_XOR_I64, result, addr);
+  }
+  nyr_opt_ret(&f, result);
+  const int64_t inputs[] = {INT64_MIN, -99, 0, 7, INT64_MAX};
+  int64_t expected[5];
+  bool ok = nyr_opt_verify(&f, "nested-addr/before");
+  for (size_t k = 0; ok && k < 5; ++k) {
+    int64_t slots[2] = {inputs[k], INT64_MAX};
+    ok = nyr_opt_eval_locals(&f, "nested-addr/before", slots, 2, &expected[k]);
+  }
+  ok = ok && nyr_addr_reassoc(&f) && nyr_dce(&f) && nyr_opt_verify(&f, "nested-addr/after");
+  size_t shifts = 0;
+  for (size_t k = 0; k < f.len; ++k) shifts += f.data[k].op == NYIR_SHL_I64;
+  ok = ok && shifts == 1;
+  for (size_t k = 0; ok && k < 5; ++k) {
+    int64_t slots[2] = {inputs[k], INT64_MAX}, got = 0;
+    ok = nyr_opt_eval_locals(&f, "nested-addr/after", slots, 2, &got) && got == expected[k];
+  }
+  if (!ok) nyr_dump(stderr, &f, "nested-addr/failed");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+/* Odd nonzero remainder folding needs a live range-fact snapshot.
+ * Signed inputs cannot use the shifted divisibility identity blindly. */
+static bool test_odd_residue_facts(void) {
+  for (int masked = 0; masked < 2; ++masked) {
+    nyr_func_t f; nyr_opt_begin(&f);
+    int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+    if (masked) x = nyr_opt_binop(&f, NYIR_AND_I64, x, nyr_opt_const(&f, 255));
+    int rem = nyr_opt_binop(&f, NYIR_MOD_I64, x, nyr_opt_const(&f, 13));
+    nyr_opt_ret(&f, nyr_opt_cmp(&f, rem, nyr_opt_const(&f, 3), NYIR_CMP_EQ));
+    bool ok = nyr_opt_verify(&f, "residue/before") && nyr_peephole(&f) &&
+              nyr_opt_verify(&f, "residue/after");
+    for (int64_t n = -256; ok && n <= 256; ++n)
+      ok = eval_input(&f, n) == (((masked ? n & 255 : n) % 13) == 3);
+    if (!ok) nyr_dump(stderr, &f, "residue/failed");
+    nyr_ir_func_free(&f);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/* Both fixed and exactly bounded two-field dynamic accesses become SSA. */
+static bool test_full_private_scalarization(int dynamic) {
+  nyr_func_t f; nyr_opt_begin(&f); nyr_opt_label(&f,1);
+  f.param_count = 1;
+  f.param_types = malloc(sizeof(*f.param_types));
+  if (!f.param_types) { nyr_ir_func_free(&f); return false; }
+  f.param_types[0] = NYIR_PARAM_I64;
+  nyr_inst_t al=nyr_opt_inst(NYIR_ALLOCA); al.imm=16; al.scalar_class=NYIR_SCALAR_POINTER;
+  int root=nyr_ir_emit(&f,al);
+  int input=nyr_opt_emit_imm(&f,NYIR_LOAD_LOCAL,0);
+  int eight=nyr_opt_const(&f,8);
+  int addr=nyr_opt_binop(&f,NYIR_ADD_I64,root,eight);
+  nyr_inst_t st=nyr_opt_inst(NYIR_STORE_I64);st.scalar_class=NYIR_SCALAR_I64_RAW;
+  st.a=root;st.c=input;nyr_ir_emit(&f,st);
+  st.a=addr;st.c=nyr_opt_const(&f,19);nyr_ir_emit(&f,st);
+  nyr_inst_t ld=nyr_opt_inst(NYIR_LOAD_I64);ld.scalar_class=NYIR_SCALAR_I64_RAW;
+  ld.a=root;int a=nyr_ir_emit(&f,ld);
+  ld.a=dynamic?nyr_opt_binop(&f,NYIR_ADD_I64,root,
+                  nyr_opt_binop(&f,NYIR_AND_I64,input,eight)):addr;
+  if (dynamic==3) ld.flags = NYIR_INST_F_MEM_VOLATILE;
+  int b=nyr_ir_emit(&f,ld);
+  if (dynamic==2) {
+    st.a=ld.a;st.c=nyr_opt_const(&f,37);nyr_ir_emit(&f,st);
+    ld.a=root; int lo=nyr_ir_emit(&f,ld);
+    ld.a=addr; int hi=nyr_ir_emit(&f,ld);
+    b=nyr_opt_binop(&f,NYIR_ADD_I64,b,nyr_opt_binop(&f,NYIR_SUB_I64,lo,hi));
+  }
+  nyr_opt_ret(&f,nyr_opt_binop(&f,NYIR_ADD_I64,a,b));
+  bool ok=nyr_opt_verify(&f,"private-scalar-before");
+  long long ref[16];for(int j=0;j<16;++j)ref[j]=eval_input(&f,j);
+  ok=ok && nyr_sroa_scalar(&f) && nyr_opt_verify(&f,"private-scalar-after");
+  size_t stores=0,loads=0;
+  for(size_t j=0;j<f.len;++j){stores+=f.data[j].op==NYIR_STORE_I64;loads+=f.data[j].op==NYIR_LOAD_I64;}
+  ok=ok && (dynamic==3 ? stores>0 && loads>0 : stores==0 && loads==0);
+  for(int j=0;ok&&j<16;++j)ok=eval_input(&f,j)==ref[j];
+  if(!ok)nyr_dump(stderr,&f,"private-scalar");
+  nyr_ir_func_free(&f);return ok;
+}
+
 int main(void) {
-  if (!test_wraparound_reassociation() ||
+  for (int mode=0;mode<4;++mode) if (!test_full_private_scalarization(mode)) return 1;
+  if (!test_odd_residue_facts() ||
+      !test_nested_address_offsets() ||
+      !test_shared_divrem() ||
+      !test_dominated_divrem(false) || !test_dominated_divrem(true) ||
+      !test_lowbit_constants() ||
+      !test_lowbit_remainder() ||
+      !test_checked_stack_field() ||
+      !test_affine_remainder() ||
+      !test_wraparound_reassociation() ||
       !test_multisite_scaled_add() ||
       !test_distribute_single_use_shift() ||
       !test_shared_intermediate_is_not_rewritten() ||

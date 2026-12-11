@@ -1244,7 +1244,7 @@ bool nyr_temp_recycle(nyr_func_t *f) {
     defs = NULL;
     nyr_cfg_free(&cfg);
     if (!fused)
-      return false;
+      goto fail;
   } else {
     nyr_use_def_free(&ud);
     free(defs);

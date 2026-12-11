@@ -567,6 +567,8 @@ typedef struct {
   bool zero_init;
   bool valid;
   bool has_access;
+  bool has_pointer_phi;
+  int64_t bytes; /* zero means no fixed extent */
   unsigned width_mask;
   bool has_range;
   vrp_range_t range;
@@ -578,6 +580,8 @@ typedef struct {
   int *val_root;
   bool *val_has_add_offset;
   int *val_add_offset;
+  const nyr_cfg_t *cfg;
+  const nyr_scev_info_t *scev;
 } vrp_buf_info_t;
 
 static unsigned vrp_width_bytes(unsigned width_mask) {
@@ -612,14 +616,85 @@ static bool vrp_mem_op_supported(const nyr_inst_t *in, unsigned *width_out) {
   return in->imm >= 0;
 }
 
+/* Recognize one full-width pointer recurrence sharing a counted loop's
+ * proven trip count. This is a seed for provenance, not an alias assumption:
+ * the subsequent escape scan must still verify both incoming identities. */
+static const nyr_scev_loop_t *vrp_pointer_recurrence(
+    const nyr_func_t *f, const int *defs, size_t nv,
+    const vrp_buf_info_t *bi, const nyr_inst_t *phi, int *initial,
+    int64_t *stride) {
+  if (!bi->scev || !bi->cfg || phi->op!=NYIR_PHI || phi->phi_incoming_len!=2 ||
+      (phi->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                     NYIR_INST_F_ASSUME))) return NULL;
+  size_t pc=(size_t)(phi-f->data), header=bi->cfg->inst_block[pc];
+  if (bi->cfg->pred_offsets[header+1]-bi->cfg->pred_offsets[header]!=2)
+    return NULL;
+  for (size_t j=0;j<bi->scev->count;++j) {
+    const nyr_scev_loop_t *l=&bi->scev->loops[j];
+    if (l->header_block!=header || l->iv==phi->dst || !l->trip_count_known ||
+        !l->init_is_const || !l->limit_is_const || l->trip_count>INT64_MAX)
+      continue;
+    if (l->iv < 0 || (size_t)l->iv >= nv || defs[l->iv] < 0 ||
+        l->next_value < 0 || (size_t)l->next_value >= nv ||
+        defs[l->next_value] < 0 ||
+        (f->data[defs[l->iv]].flags & NYIR_INST_F_NARROW32) ||
+        (f->data[defs[l->next_value]].flags & NYIR_INST_F_NARROW32))
+      continue;
+    const nyr_cfg_t *cfg = bi->cfg;
+    size_t end = nyr_block_last_non_nop(f, cfg, header), body;
+    if (end <= cfg->block_start[header] || f->data[end - 1].op != NYIR_BR_IF ||
+        !nyr_cfg_block_for_label(cfg, f->data[end - 1].imm, &body) ||
+        cfg->succ_offsets[header + 1] - cfg->succ_offsets[header] != 2 ||
+        body == header || l->preheader_block >= cfg->block_count ||
+        l->latch_block >= cfg->block_count ||
+        cfg->pred_offsets[body+1] - cfg->pred_offsets[body] != 1 ||
+        cfg->pred_blocks[cfg->pred_offsets[body]] != header)
+      continue;
+    bool *members = calloc(cfg->block_count, sizeof(*members));
+    if (!members) return NULL;
+    bool safe = nyr_cfg_natural_loop_blocks(cfg, l->latch_block, header,
+                                           members, cfg->block_count);
+    if (safe) {
+      safe = members[body] && nyr_cfg_dominates(cfg, body, l->latch_block);
+      for (size_t e = cfg->succ_offsets[header]; e < cfg->succ_offsets[header+1]; ++e)
+        if (cfg->succ_blocks[e] != body && members[cfg->succ_blocks[e]]) safe = false;
+      for (size_t b = 0; safe && b < cfg->block_count; ++b)
+        if (members[b] && !nyr_cfg_dominates(cfg, header, b)) safe = false;
+    }
+    free(members);
+    if (!safe) continue;
+    int init=-1,next=-1;
+    for (size_t k=0;k<2;++k) {
+      const nyr_phi_incoming_t *p=&phi->phi_incoming[k];
+      if (p->predecessor_label==bi->cfg->block_label[l->preheader_block]) init=p->value;
+      if (p->predecessor_label==bi->cfg->block_label[l->latch_block]) next=p->value;
+    }
+    if (init<0 || (size_t)init>=nv || next<0 || (size_t)next>=nv || defs[next]<0)
+      continue;
+    const nyr_inst_t *add=&f->data[defs[next]];
+    if (add->op!=NYIR_ADD_I64 ||
+        (add->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                       NYIR_INST_F_ASSUME))) continue;
+    int other=add->a==phi->dst?add->b:add->b==phi->dst?add->a:-1;
+    if (other<0 || (size_t)other>=nv || defs[other]<0) continue;
+    const nyr_inst_t *c=&f->data[defs[other]];
+    if (c->op!=NYIR_CONST_I64 || c->flags ||
+        (c->scalar_class!=NYIR_SCALAR_I64_RAW && c->scalar_class!=NYIR_SCALAR_UNKNOWN))
+      continue;
+    *initial=init;*stride=c->imm;return l;
+  }
+  return NULL;
+}
+
 /*
  * Recognize `rt_tbuf_new_typed_raw` calls and zero-initialized `NYIR_ALLOCA`s
  * whose pointers never escape `f` and only serve uniform-width integer accesses.
  */
 static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
-                                  const nyr_cfg_t *cfg, size_t num_values,
-                                  vrp_buf_info_t *bi) {
+                                  const nyr_cfg_t *cfg, const nyr_scev_info_t *scev,
+                                  size_t num_values, vrp_buf_info_t *bi) {
   memset(bi, 0, sizeof(*bi));
+  bi->cfg=cfg;bi->scev=scev;
   size_t cap = 0;
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
@@ -672,7 +747,15 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
       bi->roots = nr;
       cap = ncap;
     }
+    int64_t bytes = is_alloca ? in->imm : 0;
+    int64_t n, width;
+    if (is_tbuf && in->imm == 2 &&
+        vrp_const_i64(f, defs, num_values, in->a, &n) &&
+        vrp_const_i64(f, defs, num_values, in->b, &width) &&
+        n > 0 && width > 0 && n <= INT64_MAX / width)
+      bytes = n * width;
     bi->roots[bi->count++] = (vrp_buf_root_t){.root_val = in->dst,
+                                              .bytes = bytes,
                                               .alloc_inst = i,
                                               .init_call_inst = init_call,
                                               .is_tbuf = is_tbuf,
@@ -715,6 +798,21 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
       int off_v = -1;
       if (in->op == NYIR_COPY && in->a >= 0 && (size_t)in->a < num_values) {
         next_r = bi->val_root[in->a];
+      } else if (in->op == NYIR_PHI && in->phi_incoming_len &&
+                 !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)) &&
+                 !getenv("NYTRIX_NO_BUFFER_PHI_FACTS")) {
+        for (size_t k=0;k<in->phi_incoming_len;++k) {
+          int v=in->phi_incoming[k].value;
+          int r=v>=0 && (size_t)v<num_values ? bi->val_root[v] : -1;
+          if (r<0 || (k && r!=next_r)) {next_r=-1;break;}
+          next_r=r;
+        }
+        if (next_r<0) {
+          int init; int64_t stride;
+          if (vrp_pointer_recurrence(f,defs,num_values,bi,in,&init,&stride))
+            next_r=bi->val_root[init];
+        }
+        if (next_r>=0) bi->roots[next_r].has_pointer_phi=true;
       } else if (in->op == NYIR_ADD_I64 && in->a >= 0 &&
                  (size_t)in->a < num_values && in->b >= 0 &&
                  (size_t)in->b < num_values) {
@@ -771,8 +869,15 @@ static void vrp_analyze_buf_roots(const nyr_func_t *f, const int *defs,
     const nyr_inst_t *in = &f->data[i];
     int slots[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
     if (in->op == NYIR_PHI) {
-      if (in->dst >= 0 && (size_t)in->dst < num_values)
-        vrp_invalidate_root(bi, bi->val_root[in->dst]);
+      int merged = in->dst >= 0 && (size_t)in->dst < num_values ?
+                   bi->val_root[in->dst] : -1;
+      bool uniform = merged >= 0 && bi->roots[merged].has_pointer_phi;
+      for (size_t k=0;uniform && k<in->phi_incoming_len;++k) {
+        int v=in->phi_incoming[k].value;
+        uniform=v>=0 && (size_t)v<num_values && bi->val_root[v]==merged;
+      }
+      if (uniform) continue;
+      if (merged>=0) vrp_invalidate_root(bi, merged);
       for (size_t k = 0; k < in->phi_incoming_len; ++k) {
         int val = in->phi_incoming[k].value;
         if (val >= 0 && (size_t)val < num_values)
@@ -901,6 +1006,75 @@ static bool vrp_addr_chain_safe(const nyr_func_t *f, const int *defs,
   return false;
 }
 
+/* A merged pointer requires an extent proof on every incoming path. The
+ * original address-chain rule is intentionally not enough here. Reject
+ * unproved cycles, truncated pointer arithmetic, unknown offsets and overflow. */
+static bool vrp_pointer_bounds(const nyr_func_t *f,const int *defs,
+                               const vrp_range_t *ranges,size_t nv,
+                               const vrp_buf_info_t *bi,int v,int root,size_t at,
+                               unsigned align,unsigned depth,unsigned *fuel,
+                               ny_i128 *lo,ny_i128 *hi) {
+  if (!*fuel || depth>16 || v<0 || (size_t)v>=nv ||
+      bi->val_root[v]!=root || defs[v]<0) return false;
+  --*fuel;
+  if (v==bi->roots[root].root_val) {*lo=*hi=0;return true;}
+  const nyr_inst_t *in=&f->data[defs[v]];
+  if (in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)) return false;
+  if (in->op==NYIR_COPY)
+    return vrp_pointer_bounds(f,defs,ranges,nv,bi,in->a,root,at,align,depth+1,fuel,lo,hi);
+  if (in->op==NYIR_PHI && in->phi_incoming_len) {
+    int initial;int64_t stride;
+    const nyr_scev_loop_t *l=vrp_pointer_recurrence(f,defs,nv,bi,in,&initial,&stride);
+    if (l) {
+      if (stride%(int64_t)align || !vrp_pointer_bounds(f,defs,ranges,nv,bi,
+          initial,root,at,align,depth+1,fuel,lo,hi)) return false;
+      uint64_t count=l->trip_count;
+      /* The true successor sees only successful iterations, unlike a
+       * use at the header or after its failing test (one-past pointer). */
+      size_t end=nyr_block_last_non_nop(f,bi->cfg,l->header_block), body;
+      if (count && end>bi->cfg->block_start[l->header_block] &&
+          f->data[end-1].op==NYIR_BR_IF &&
+          nyr_cfg_block_for_label(bi->cfg,f->data[end-1].imm,&body) &&
+          body!=l->header_block &&
+          nyr_cfg_dominates(bi->cfg,body,bi->cfg->inst_block[at])) --count;
+      ny_i128 delta=(ny_i128)count*stride;
+      if (delta<0) *lo+=delta; else *hi+=delta;
+      return *lo>=INT64_MIN && *hi<=INT64_MAX;
+    }
+    for (size_t k=0;k<in->phi_incoming_len;++k) {
+      ny_i128 incoming_lo, incoming_hi;
+      if (!vrp_pointer_bounds(f,defs,ranges,nv,bi,in->phi_incoming[k].value,
+                              root,at,align,depth+1,fuel,&incoming_lo,&incoming_hi)) return false;
+      if (!k || incoming_lo<*lo) *lo=incoming_lo;
+      if (!k || incoming_hi>*hi) *hi=incoming_hi;
+    }
+    return true;
+  }
+  if (in->op!=NYIR_ADD_I64 || !bi->val_has_add_offset[v]) return false;
+  int off=bi->val_add_offset[v];
+  /* Until exact dynamic offset transfer is available across all narrow
+   * arithmetic, only literal offsets (or exact full-width copies) are
+   * eligible for the new merged-pointer proof. */
+  int64_t delta = 0;
+  int off_root = off;
+  for (unsigned step = 0; step < 16; ++step) {
+    if (off_root < 0 || (size_t)off_root >= nv || defs[off_root] < 0)
+      return false;
+    const nyr_inst_t *d = &f->data[defs[off_root]];
+    if (d->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME))
+      return false;
+    if (d->op != NYIR_COPY) break;
+    off_root = d->a;
+  }
+  if (!vrp_const_i64(f, defs, nv, off_root, &delta) ||
+      delta % (int64_t)align != 0) return false;
+  int base=bi->val_root[in->a]==root?in->a:in->b;
+  if (!vrp_pointer_bounds(f,defs,ranges,nv,bi,base,root,at,align,depth+1,fuel,lo,hi)) return false;
+  *lo+=(ny_i128)delta;
+  *hi+=(ny_i128)delta;
+  return *lo>=INT64_MIN && *hi<=INT64_MAX;
+}
+
 /*
  * Recompute joined store+init value ranges for each valid buffer root.
  */
@@ -937,7 +1111,14 @@ static bool vrp_compute_buf_ranges(const nyr_func_t *f, const int *defs,
        * Typed heap buffers carry metadata header words before index 0; verify
        * nonnegative indices so header reads/writes can never be conflated.
        */
-      if (!vrp_addr_chain_safe(f, defs, ranges, num_values, bi, in->a, (int)r,
+      if (root->has_pointer_phi) {
+        unsigned fuel=128;
+        ny_i128 lo=0,hi=0;
+        if (!root->bytes || in->imm!=0 ||
+            !vrp_pointer_bounds(f,defs,ranges,num_values,bi,in->a,(int)r,i,
+                                align_bytes,0,&fuel,&lo,&hi) ||
+            lo<0 || hi+align_bytes>root->bytes) {addrs_ok=false;break;}
+      } else if (!vrp_addr_chain_safe(f, defs, ranges, num_values, bi, in->a, (int)r,
                                align_bytes, root->is_tbuf)) {
         addrs_ok = false;
         break;
@@ -970,13 +1151,14 @@ static bool vrp_compute_buf_ranges(const nyr_func_t *f, const int *defs,
         }
       } else if (root->width_mask == NYIR_INST_F_MEM_I32) {
         clamped.has_min = clamped.has_max = true;
-        if (vrp_range_is_known(&sr) && sr.min >= 0 &&
-            sr.max <= (int64_t)UINT32_MAX) {
+        /* MEM_I32 reads sign-extend (movsxd on x86-64). A store
+         * truncates, so values outside signed i32 require the full range. */
+        if (vrp_range_is_known(&sr) && sr.min >= INT32_MIN && sr.max <= INT32_MAX) {
           clamped.min = sr.min;
           clamped.max = sr.max;
         } else {
-          clamped.min = 0;
-          clamped.max = (int64_t)UINT32_MAX;
+          clamped.min = INT32_MIN;
+          clamped.max = INT32_MAX;
         }
       } else {
         if (!vrp_range_is_known(&sr)) {
@@ -1599,7 +1781,7 @@ bool nyr_vrp(nyr_func_t *f) {
   vrp_buf_info_t buf_info = {0};
   bool use_store_vrp = vrp_array_store_enabled();
   if (use_store_vrp)
-    vrp_analyze_buf_roots(f, defs, &cfg, num_values, &buf_info);
+    vrp_analyze_buf_roots(f, defs, &cfg, &scev, num_values, &buf_info);
 
   /*
    * Initialize: constants have known ranges.

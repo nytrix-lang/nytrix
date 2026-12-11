@@ -1078,6 +1078,7 @@ bool nyr_peephole(nyr_func_t *f) {
     free(facts);
     return false;
   }
+  const size_t defs_count = (size_t)f->next_value, defs_len = f->len;
   int *defs = nyr_build_defs(f);
   if (defs)
     nir_disjoint_or_to_add(f, defs);
@@ -1175,7 +1176,8 @@ bool nyr_peephole(nyr_func_t *f) {
       }
       break;
     case NYIR_SUB_I64:
-      if (nir_operands_same_value(f, in->a, in->b, i))
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count))
         nir_make_const(in, 0);
       else if (bk && bv == 0)
         nir_make_copy(in, in->a);
@@ -1359,7 +1361,8 @@ bool nyr_peephole(nyr_func_t *f) {
         nir_make_copy(in, in->a);
       else if (ak && av == 0 && bk && bv != 0)
         nir_make_const(in, 0);
-      else if (nir_operands_same_value(f, in->a, in->b, i)) {
+      else if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         nyr_range_t range = {0};
         if ((ak && av != 0) || (nir_value_range_at_cached(
                                     f, facts, in->a, i, &range, &range_cache) &&
@@ -1423,7 +1426,8 @@ bool nyr_peephole(nyr_func_t *f) {
           nir_make_const(in, 0);
       } else if (ak && av == 0 && bk && bv != 0)
         nir_make_const(in, 0);
-      else if (nir_operands_same_value(f, in->a, in->b, i)) {
+      else if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         nyr_range_t range = {0};
         if ((ak && av != 0) || (nir_value_range_at_cached(
                                     f, facts, in->a, i, &range, &range_cache) &&
@@ -1503,7 +1507,8 @@ bool nyr_peephole(nyr_func_t *f) {
               shr && complement && complement->op == NYIR_SUB_I64 &&
               nir_is_const_value(f, defs, complement->a, 32) &&
               complement->b == shr->b;
-          if (shr && shl && nir_operands_same_value(f, shr->a, shl->a, i) &&
+          if (shr && shl && nir_operands_same_value_defs(f, shr->a, shl->a, i,
+                                      f->len == defs_len ? defs : NULL, defs_count) &&
               nir_is_ror32_count(f, defs, known, value, shr->b) &&
               (constant_complement || symbolic_complement)) {
             in->op = NYIR_ROR32_I64;
@@ -1516,7 +1521,8 @@ bool nyr_peephole(nyr_func_t *f) {
           }
         }
       }
-      if (nir_operands_same_value(f, in->a, in->b, i))
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count))
         nir_make_copy(in, in->a);
       else if ((bk && bv == 0) || (ak && av == 0))
         nir_make_const(in, 0);
@@ -1556,7 +1562,8 @@ bool nyr_peephole(nyr_func_t *f) {
       break;
     case NYIR_OR_I64:
     case NYIR_XOR_I64:
-      if (nir_operands_same_value(f, in->a, in->b, i)) {
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         if (in->op == NYIR_OR_I64)
           nir_make_copy(in, in->a);
         else
@@ -1633,7 +1640,8 @@ bool nyr_peephole(nyr_func_t *f) {
                                                 &range_cache);
               src_nonneg = rr.has_min && rr.min >= 0;
             }
-            if (src_nonneg && nir_operands_same_value(f, shr_src, shl_src, i) &&
+            if (src_nonneg && nir_operands_same_value_defs(f, shr_src, shl_src, i,
+                                      f->len == defs_len ? defs : NULL, defs_count) &&
                 shr_amt > 0 && shl_amt > 0 && shr_amt + shl_amt == 64) {
               in->op = NYIR_ROR_I64;
               in->a = shr_src;
@@ -1723,7 +1731,8 @@ bool nyr_peephole(nyr_func_t *f) {
       if (nir_simplify_boolean_compare(f, defs, in))
         break;
       int64_t folded = 0;
-      if (nir_operands_same_value(f, in->a, in->b, i)) {
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         if (nir_cmp_same_value(in->cmp, &folded))
           nir_make_const(in, folded);
       } else if (in->a >= 0 && in->b >= 0) {
@@ -1763,7 +1772,8 @@ bool nyr_peephole(nyr_func_t *f) {
       /*
        * x - x is +0.0 only for finite x (NaN/Inf give NaN): fast-math.
        */
-      if (nir_operands_same_value(f, in->a, in->b, i)) {
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         if (nyr_fast_math())
           nir_make_f64_const(in, NY_F64_BITCAST_0);
       } else if (bkf64 && bvf64 == NY_F64_BITCAST_0)
@@ -1788,7 +1798,8 @@ bool nyr_peephole(nyr_func_t *f) {
       else if (nyr_fast_math() && akf64 && avf64 == NY_F64_BITCAST_0 && bkf64 &&
                bvf64 != NY_F64_BITCAST_0)
         nir_make_f64_const(in, NY_F64_BITCAST_0);
-      else if (nir_operands_same_value(f, in->a, in->b, i)) {
+      else if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         /*
          * 0/0 and Inf/Inf are NaN: fast-math only.
          */
@@ -1810,7 +1821,8 @@ bool nyr_peephole(nyr_func_t *f) {
         nir_make_copy(in, bkf32 ? in->a : in->b);
       break;
     case NYIR_SUB_F32:
-      if (nir_operands_same_value(f, in->a, in->b, i)) {
+      if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         if (nyr_fast_math())
           nir_make_f32_const(in, NY_F32_BITCAST_0);
       } else if (bkf32 && bvf32 == NY_F32_BITCAST_0)
@@ -1832,7 +1844,8 @@ bool nyr_peephole(nyr_func_t *f) {
       else if (nyr_fast_math() && akf32 && avf32 == NY_F32_BITCAST_0 && bkf32 &&
                bvf32 != NY_F32_BITCAST_0)
         nir_make_f32_const(in, NY_F32_BITCAST_0);
-      else if (nir_operands_same_value(f, in->a, in->b, i)) {
+      else if (nir_operands_same_value_defs(f, in->a, in->b, i,
+                                      f->len == defs_len ? defs : NULL, defs_count)) {
         if (nyr_fast_math())
           nir_make_f32_const(in, NY_F32_BITCAST_1);
       }
@@ -2193,6 +2206,9 @@ bool nyr_peephole(nyr_func_t *f) {
    * Eliminates 128-bit mul+shift+sub+mul remainder sequences on hot modulo tests.
    */
   if (f->len >= 2 && !getenv("NYTRIX_NO_MOD_ODD_ZERO")) {
+    nyr_value_fact_t *residue_facts = NULL;
+    size_t residue_count = 0;
+    bool attempted_facts = false;
     int *mdefs = nyr_build_defs(f);
     uint32_t *muse = mdefs ? nir_count_value_uses(f) : NULL;
     if (mdefs) {
@@ -2251,9 +2267,20 @@ bool nyr_peephole(nyr_func_t *f) {
         int64_t limit = (int64_t)((uint64_t)INT64_MIN + 2ULL * q);
         int x_val = mod_in->a;
         if (cmp_const != 0) {
-          const nyr_range_t *xr = x_val >= 0 && x_val < f->next_value
-                                      ? &facts[x_val].range
-                                      : NULL;
+          if (getenv("NYTRIX_NO_MOD_ODD_RESIDUE")) continue;
+          if (!attempted_facts) {
+            attempted_facts = true;
+            residue_count = (size_t)f->next_value;
+            residue_facts = calloc(residue_count, sizeof(*residue_facts));
+            if (residue_facts && !nyr_analyze_values(f, residue_facts,
+                                                    residue_count, NULL, 0)) {
+              free(residue_facts);
+              residue_facts = NULL;
+            }
+          }
+          const nyr_range_t *xr = residue_facts && x_val >= 0 &&
+                                  (size_t)x_val < residue_count
+                                      ? &residue_facts[x_val].range : NULL;
           /*
            * `x % d == k` for 0 < k < d is the same divisibility test on x - k:
            * (x-k)*inv + bias == x*inv + (bias - k*inv), so only the bias
@@ -2278,6 +2305,7 @@ bool nyr_peephole(nyr_func_t *f) {
         if (!nir_ensure_inst_space(f, 5)) {
           free(muse);
           free(mdefs);
+          free(residue_facts);
           return false;
         }
         int v_inv = f->next_value++;
@@ -2371,6 +2399,7 @@ bool nyr_peephole(nyr_func_t *f) {
       free(muse);
       free(mdefs);
     }
+    free(residue_facts);
   }
   return true;
 }

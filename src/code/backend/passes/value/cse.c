@@ -433,12 +433,13 @@ static bool cse_parallel_task(size_t index, void *opaque) {
  * Equal constants in different blocks are distinct SSA names, so the same
  * expression written against each looks different to the scan below. Point
  * every use at one dominating definition; the shadowed constants die in DCE.
- * Only C functions take this path: no value there carries a runtime tag.
+ * Compare literal representations, not frontend identity. Raw and unknown
+ * values are never merged with a different scalar class or semantic contract.
  */
 typedef struct {
   int64_t imm;
   int value;
-  size_t block;
+  size_t block, pc;
   int next;
 } cse_const_t;
 
@@ -450,6 +451,15 @@ static inline void cse_const_rewrite(int *operand, const int *replace,
 
 static void cse_unify_constants(nyr_func_t *f) {
   size_t value_len = (size_t)f->next_value;
+  size_t literals = 0;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_INLINE_ASM)
+      return;
+    if (f->data[i].op == NYIR_CONST_I64)
+      ++literals;
+  }
+  if (literals < 2)
+    return;
   nyr_cfg_t cfg = {0};
   if (!nyr_cfg_build(f, &cfg)) {
     nyr_cfg_free(&cfg);
@@ -458,7 +468,7 @@ static void cse_unify_constants(nyr_func_t *f) {
   enum { BUCKETS = 256 };
   int buckets[BUCKETS];
   memset(buckets, -1, sizeof(buckets));
-  cse_const_t *table = malloc(f->len * sizeof(*table));
+  cse_const_t *table = malloc(literals * sizeof(*table));
   int *replace = malloc(value_len * sizeof(*replace));
   if (!table || !replace) {
     free(table);
@@ -475,14 +485,25 @@ static void cse_unify_constants(nyr_func_t *f) {
     if (in->op != NYIR_CONST_I64 || in->dst < 0 ||
         (size_t)in->dst >= value_len ||
         (in->scalar_class != NYIR_SCALAR_UNKNOWN &&
-         in->scalar_class != NYIR_SCALAR_I64_RAW))
+         in->scalar_class != NYIR_SCALAR_I64_RAW) ||
+        (in->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME)) ||
+        nyr_effective_effects(in))
       continue;
     size_t block = cfg.inst_block[i];
     unsigned slot = (unsigned)((uint64_t)in->imm * UINT64_C(0x9E3779B97F4A7C15) >>
                                56);
     bool found = false;
     for (int e = buckets[slot]; e >= 0; e = table[e].next) {
-      if (table[e].imm == in->imm &&
+      const nyr_inst_t *old = &f->data[table[e].pc];
+      if (table[e].imm == in->imm && old->scalar_class == in->scalar_class &&
+          old->flags == in->flags && old->effects == in->effects &&
+          old->semantic_ownership == in->semantic_ownership &&
+          old->semantic_mutable == in->semantic_mutable &&
+          old->alias_class == in->alias_class &&
+          old->range.has_min == in->range.has_min &&
+          old->range.has_max == in->range.has_max &&
+          (!in->range.has_min || old->range.min == in->range.min) &&
+          (!in->range.has_max || old->range.max == in->range.max) &&
           nyr_cfg_dominates(&cfg, table[e].block, block)) {
         replace[in->dst] = table[e].value;
         changed = true;
@@ -491,7 +512,7 @@ static void cse_unify_constants(nyr_func_t *f) {
       }
     }
     if (!found) {
-      table[count] = (cse_const_t){in->imm, in->dst, block, buckets[slot]};
+      table[count] = (cse_const_t){in->imm, in->dst, block, i, buckets[slot]};
       buckets[slot] = count++;
     }
   }
@@ -538,8 +559,7 @@ bool nyr_cse(nyr_func_t *f) {
     return true;
   if (f->untagged_values || cse_all_values_proven_raw(f))
     nyr_bits_simplify(f);
-  if (f->untagged_values)
-    cse_unify_constants(f);
+  cse_unify_constants(f);
   size_t value_len = (size_t)f->next_value;
   if (value_len > SIZE_MAX / (2 * sizeof(int)))
     return false;

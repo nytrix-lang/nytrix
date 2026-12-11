@@ -1,0 +1,36 @@
+shape vector_last_use_rhs {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "simd", "register-allocation"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 --native-tier=opt --opt-level=3 --opt-profile=peak"
+  expect compile_and_run
+  source ny <<'NY'
+;; A two-trip vector reduction becomes straight-line code. One address
+;; temporary dies at its vector load, before the arithmetic consumer.
+use core
+use core.tbuf
+use core.os.time
+fn fill(ptr p, int seed) {
+   mut i = 0
+   while i < 32 {
+      i64buf_store(p, i, seed + i)
+      i += 1
+   }
+}
+def int t0 = ticks()
+def b = i64buf_new(32)
+fill(b, argc())
+def int t1 = ticks()
+mut ck = 0
+mut i = 0
+while i < 32 {
+   ck += i64buf_load(b, i)
+   i += 1
+}
+print("checksum=", ck)
+print("elapsed_ns=", t1 - t0)
+assert(ck == 496 + 32 * argc(), "last-use folded vector address")
+NY
+}
