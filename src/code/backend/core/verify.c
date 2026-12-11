@@ -272,6 +272,8 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
     allowed = NYIR_INST_F_DIVIDEND_U31 | NYIR_INST_F_DIVIDEND_I31;
     break;
   case NYIR_SHL_I64:
+    allowed = NYIR_INST_F_NARROW32 | NYIR_INST_F_AFFINE_ADDR_BASE;
+    break;
   case NYIR_SAR_I64:
     allowed = NYIR_INST_F_NARROW32;
     break;
@@ -282,6 +284,9 @@ static bool nir_flags_valid(const nyr_inst_t *in) {
     allowed = NYIR_INST_F_ASSUME;
     break;
   case NYIR_SUB_I64:
+    allowed = NYIR_INST_F_NARROW32 | NYIR_INST_F_NO_OVERFLOW |
+              NYIR_INST_F_AFFINE_ADDR_BASE;
+    break;
   case NYIR_MUL_I64:
   case NYIR_AND_I64:
   case NYIR_OR_I64:

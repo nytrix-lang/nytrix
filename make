@@ -2909,6 +2909,106 @@ def run_bench_with_live_log(command: list[str], *, cwd: str, env: dict,
                 sys.stdout.flush()
         return process.wait()
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_OSC_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def strip_terminal_escapes(text: str) -> str:
+    """Turn a captured terminal transcript into plain text."""
+    text = _OSC_ESCAPE_RE.sub("", text)
+    text = _ANSI_ESCAPE_RE.sub("", text)
+    return text.replace("\r\n", "\n").replace("\r", "")
+
+
+def _clipboard_writers() -> list[tuple[str, list[str]]]:
+    """Native clipboard writers first; the terminal itself is the fallback."""
+    writers: list[tuple[str, list[str]]] = []
+    override = os.environ.get("NYTRIX_COPY_CMD", "").strip()
+    if override:
+        writers.append((override, ["sh", "-c", override]))
+    wl_copy = shutil.which("wl-copy")
+    if wl_copy and os.environ.get("WAYLAND_DISPLAY"):
+        writers.append(("wl-copy", [wl_copy]))
+    if os.environ.get("DISPLAY"):
+        for name, args in (("xclip", ["-selection", "clipboard", "-i"]),
+                           ("xsel", ["--clipboard", "--input"])):
+            found = shutil.which(name)
+            if found:
+                writers.append((name, [found, *args]))
+    if host_os() == "macos":
+        pbcopy = shutil.which("pbcopy")
+        if pbcopy:
+            writers.append(("pbcopy", [pbcopy]))
+    clip_exe = shutil.which("clip.exe")
+    if clip_exe:
+        writers.append(("clip.exe", [clip_exe]))
+    if os.environ.get("TMUX"):
+        tmux = shutil.which("tmux")
+        if tmux:
+            writers.append(("tmux load-buffer", [tmux, "load-buffer", "-"]))
+    return writers
+
+
+def _copy_via_osc52(text: str) -> bool:
+    """Copy through the terminal, so this also works over SSH."""
+    payload = text.encode("utf-8")
+    if len(payload) > 512 * 1024:
+        return False
+    sequence = b"\x1b]52;c;" + base64.b64encode(payload) + b"\x07"
+    try:
+        fd = os.open("/dev/tty", os.O_WRONLY)
+    except OSError:
+        return False
+    try:
+        view = memoryview(sequence)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                return False
+            view = view[written:]
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def copy_text_to_clipboard(text: str) -> str | None:
+    """Copy text with the best mechanism at hand; return its name."""
+    for label, argv in _clipboard_writers():
+        try:
+            completed = subprocess.run(
+                argv, input=text.encode("utf-8"), timeout=10,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if completed.returncode == 0:
+            return label
+    return "OSC 52" if _copy_via_osc52(text) else None
+
+
+def _copy_bench_report(lock: BenchRunLock) -> None:
+    """Copy the plain-text benchmark report that was just streamed."""
+    try:
+        raw = lock.log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        err(f"copy: cannot read bench log: {exc}")
+        return
+    text = strip_terminal_escapes(raw).strip("\n")
+    if not text:
+        err("copy: benchmark report is empty; nothing copied")
+        return
+    method = copy_text_to_clipboard(text + "\n")
+    size = len(text.encode("utf-8")) / 1024.0
+    detail = f"{text.count(chr(10)) + 1} lines · {size:.1f} KiB"
+    if method is None:
+        err(f"copy: no clipboard available ({detail}); install wl-clipboard "
+            "or xclip, or set NYTRIX_COPY_CMD")
+        return
+    log("COPY", f"{detail} → {method}")
+
+
 def configure_macos_llvm_env() -> None:
     if host_os() != "macos":
         return
@@ -5914,6 +6014,7 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         "--triple", "--emulator", "--pattern", "--bench-run",
         "--bench-warmup", "--bench-opt", "--bench-tier", "--bench-engine",
         "--bench-target", "--bench-cache", "--bench-compiler",
+        "--bench-focus-pct",
         "--bench-compile-profile", "--bench-timeout", "--bench-out-csv",
         "--bench-out-json", "--bench-out-md", "--keep-artifacts",
         "--list-bench", "--list-meta", "--reader-atoms", "--files-from",
@@ -9906,8 +10007,14 @@ def main() -> int:
             else:
                 rc = run_tool(build_root, active_kind, "ny-test", ["fuzz", "validate-shapes", default_fuzz_shape_dir()])
         elif cmd == "bench":
+            copy_report = "--copy" in extra
+            if copy_report:
+                extra = [arg for arg in extra if arg != "--copy"]
             bench_run_lock = acquire_bench_run_lock(build_root, active_kind)
             if isinstance(bench_run_lock, BenchRunAttachment):
+                if copy_report:
+                    err("copy: attached to a benchmark already in progress; "
+                        "start a new run to copy its report")
                 return bench_run_lock.returncode
             bench_extra = [arg for arg in extra if arg not in ("--no-progress", "--no-build")]
             # Auto-enable --bench-show-asm on manual targeted benchmark runs unless explicitly disabled
@@ -9920,7 +10027,11 @@ def main() -> int:
                     arg in ("--no-bench-show-asm", "--bench-no-show-asm", "--no-asm")
                     for arg in bench_extra
                 )
-                if (has_target and "--bench-isolate" not in bench_extra
+                focused = any(
+                    arg == "--focus" or arg.startswith("--bench-focus")
+                    for arg in bench_extra
+                )
+                if (has_target and "--bench-isolate" not in bench_extra and not focused
                         and not no_asm and "--bench-show-asm" not in bench_extra):
                     bench_extra.append("--bench-show-asm")
             # Dispatch-specific value flags go first: `--list-bench` treats the
@@ -10047,6 +10158,8 @@ def main() -> int:
                     cwd=str(ROOT), env=_vendor_env(build_root),
                     suite_lock=bench_run_lock,
                 )
+                if copy_report:
+                    _copy_bench_report(bench_run_lock)
                 full_run = "--bench-isolate" not in bench_extra and not any(
                     arg == "--pattern" or arg.startswith("--pattern=") or arg.endswith(".nshape")
                     or arg == "--list-bench"

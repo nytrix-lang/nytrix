@@ -1068,6 +1068,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_dead_alloc_elim, "dead_alloc_elim"},
     {nyr_range_check_fold, "range_check_fold"},
     {nyr_range_pair_fold, "range_pair_fold"},
+    {nyr_loop_forward_window, "loop_forward_window"},
     {nyr_memory_ssa_forward, "memory_ssa_forward"},
     {nyr_escape_sroa, "escape_sroa"},
     {nyr_tbuf_scalar_len, "tbuf_scalar_len"},
@@ -1104,6 +1105,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_predication, "loop_predication"},
     {nyr_loop_unswitch, "loop_unswitch"},
     {nyr_loop_unroll_ssa, "loop_unroll_ssa"},
+    {nyr_loop_unroll_tiny, "loop_unroll_tiny"},
     {nyr_loop_unroll_partial, "loop_unroll_partial"},
     {nyr_loop_periodic_unroll, "loop_periodic_unroll"},
     {nyr_iv_elim, "iv_elim"},
@@ -1756,7 +1758,7 @@ static bool timed_pass_verified(nyr_func_t *f, bool (*pass)(nyr_func_t *),
   if (nyr_pass_is_skipped(pass)) {
     if (out_ms)
       *out_ms = 0;
-    if (dump)
+    if (dump && !getenv("NYTRIX_FULL_NYIR_DUMP"))
       nyr_noop_record(pass_name, 0.0);
     return true;
   }
@@ -1873,7 +1875,8 @@ static bool timed_pass_verified(nyr_func_t *f, bool (*pass)(nyr_func_t *),
        * no-op summary instead of printing a full `· <pass> · 0.00ms` line
        * for every quiet pass (~80 lines per function at -vvvv).
        */
-      nyr_noop_record(pass_name, ms);
+      if (!getenv("NYTRIX_FULL_NYIR_DUMP"))
+        nyr_noop_record(pass_name, ms);
     } else {
       nyr_noop_flush(dump);
       fprintf(dump, "· %s  Δ", tag);
@@ -1925,9 +1928,10 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                          nyr_opt_stats_t *stats, FILE *dump, bool *ok) {
   bool skipped = nyr_pass_is_skipped(pass);
   bool collect = stats && !skipped && stats->pass_count < NYIR_MAX_PASS_STATS;
+  bool full = dump && getenv("NYTRIX_FULL_NYIR_DUMP");
   size_t before = f ? f->len : 0;
   int before_values = f ? f->next_value : 0;
-  size_t before_blocks = collect ? nyr_block_count(f) : 0;
+  size_t before_blocks = (collect || full) ? nyr_block_count(f) : 0;
   if (skipped && ny_dbg_is_enabled(NY_DBG_HEURISTIC))
     ny_dbg_heuristic_event("NYIR_PASS", "%s: skip", nyr_debug_pass_name(pass));
   double ms = 0;
@@ -1935,6 +1939,12 @@ static bool nyr_run_pass(nyr_func_t *f, bool (*pass)(nyr_func_t *),
                 : timed_pass(f, pass, &ms);
   if (!r)
     *ok = false;
+  /* Stream all invocations independently of the bounded statistics array. */
+  if (full)
+    fprintf(dump, "pass-record %s %s %.6f i%zu->%zu v%d->%d b%zu->%zu\n",
+            nyr_debug_pass_name(pass), skipped ? "skip" : r && *ok ? "ok" : "fail",
+            ms, before, f ? f->len : 0, before_values, f ? f->next_value : 0,
+            before_blocks, nyr_block_count(f));
   if (stats && !skipped)
     nyr_stats_append(stats, nyr_debug_pass_name(pass), ms, before,
                      f ? f->len : 0, before_values, f ? f->next_value : 0,
@@ -1978,6 +1988,16 @@ static bool nyr_run_finish_scalar(nyr_func_t *f, nyr_opt_stats_t *stats,
                                                  nyr_tbuf_private_object,
                                                  nyr_tbuf_promote_alloca};
     nyr_run_seq(f, base, 12, stats, dump, ok);
+    if (*ok && !has_locals) {
+      /* Late unrolling can turn the last dynamic accesses of a stack
+       * object into fixed fields, after the source locals disappeared. */
+      bool stack_object = false;
+      for (size_t i = 0; i < f->len; ++i)
+        if (f->data[i].op == NYIR_ALLOCA && f->data[i].imm > 0 &&
+            f->data[i].imm <= 128) { stack_object = true; break; }
+      if (stack_object && !getenv("NYTRIX_NO_LATE_SROA"))
+        nyr_run_pass(f, nyr_sroa_scalar, stats, dump, ok);
+    }
     if (*ok && has_locals) {
       static bool (*const memory[])(nyr_func_t *) = {
           nyr_memory_ssa_forward,  nyr_points_to_sroa,
@@ -2454,12 +2474,13 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
                          ? nyr_loop_vectorize_avx2
                          : nyr_loop_vectorize,
                      stats, dump, &ok);
-      size_t pre_unroll_len = f->len;
+      /* Length alone misses in-place rewrites and equal-sized CFG changes. */
+      uint64_t pre_unroll_fingerprint = nyr_debug_fingerprint(f);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_loop_unroll_ssa, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_loop_unroll_partial, stats, dump, &ok);
-      bool unrolled_ssa = f->len != pre_unroll_len;
+      bool unrolled_ssa = nyr_debug_fingerprint(f) != pre_unroll_fingerprint;
       if (ok && unrolled_ssa && !nyr_pass_stopped &&
           (f->untagged_values || f->len <= 1024)) {
         static bool (*const pre_vec_canon_late[])(nyr_func_t *) = {
@@ -2490,6 +2511,8 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_pass(f, nyr_prefetch_insert, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_iv_elim, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_loop_unroll_tiny, stats, dump, &ok);
       /*
        * Closed forms emitted by iv_elim carry fresh range questions
        * (overflow-free triangular products, non-negative dividends).
@@ -2630,6 +2653,16 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
      */
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_range_pair_fold, stats, dump, &ok);
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      size_t before = f->len;
+      nyr_run_pass(f, nyr_loop_forward_window, stats, dump, &ok);
+      if (ok && f->len != before) {
+        static bool (*const window_cleanup[])(nyr_func_t *) = {
+            nyr_copy_prop, nyr_dce, nyr_compact_if_sparse};
+        nyr_run_seq(f, window_cleanup, 3, stats, dump, &ok);
+      }
+    }
+
     /*
      * After every CSE: give each access of a shared `B + C` its own copy so
      * the encoder folds C into each one.
@@ -2638,8 +2671,6 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
       nyr_run_pass(f, nyr_addr_disp_split, stats, dump, &ok);
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_cmp_sink_to_select, stats, dump, &ok);
-    if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
-      nyr_dump(stderr, f, "final");
     /*
      * Widen loops over independent register-only iterations (including
      * ones containing uniform inner loops) to four AVX2 lanes. It runs
@@ -2693,6 +2724,15 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
   if (ok && !nyr_pass_stopped && !nyr_preserve_phis)
     nyr_run_pass(f, nyr_phi_elim, stats, dump, &ok);
 
+  /* Sparse compaction is appropriate between passes, not at the final
+   * boundary. Preserve stop-after snapshots, but ship dense IR otherwise. */
+  if (ok && !nyr_pass_stopped) {
+    for (size_t i = 0; i < f->len; ++i)
+      if (f->data[i].op == NYIR_NOP) {
+        nyr_run_pass(f, nyr_compact, stats, dump, &ok);
+        break;
+      }
+  }
   /*
    * Final gate: verify the optimized function unconditionally. With
    * verify_each_pass defaulting off, the production path otherwise ships
@@ -2715,8 +2755,12 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
                       stats->after_ops, NYIR_OP_COUNT);
   if (ok)
     nyr_refresh_metadata(f);
+  if (ok && getenv("NYTRIX_DUMP_FINAL_NYIR"))
+    nyr_dump(stderr, f, "final");
 
-  if (dump && stats && stats->total_time_ms > 0.001) {
+  if (dump && getenv("NYTRIX_FULL_NYIR_DUMP")) {
+    fprintf(dump, "pass-total %.6f ms\n", stats ? stats->total_time_ms : 0.0);
+  } else if (dump && stats && stats->total_time_ms > 0.001) {
     typedef struct {
       const char *name;
       size_t count;

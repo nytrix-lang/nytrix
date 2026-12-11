@@ -116,6 +116,8 @@ bool nir_value_range_at_cached(const nyr_func_t *f,
                                size_t at, nyr_range_t *out,
                                nir_range_query_cache_t *cache);
 bool nir_operands_same_value(const nyr_func_t *f, int a, int b, size_t at);
+bool nir_operands_same_value_defs(const nyr_func_t *f, int a, int b,
+                                 size_t at, const int *defs, size_t ndefs);
 
 /* Rewriting helpers used by peephole and strength_reduce. */
 int nir_find_block_const0(const nyr_func_t *f, size_t at);

@@ -7688,9 +7688,10 @@ fn _aarch64_step(dict st) dict {
    } elif (word&0x1f000000)==0x10000000 {
       mut immediate=(((word>>5)&0x7ffff)<<2)|((word>>29)&3)
       if (immediate&0x100000)!=0 { immediate-=0x200000 }
-      def page_relative=(word&0x80000000)!=0
+      def page_relative=(word>>31)!=0
       def rd=word&31
-      def target=page_relative?((pc&-4096)+immediate*4096):pc+immediate
+      mut target=pc+immediate
+      if page_relative { target=(pc&-4096)+immediate*4096 }
       out=_a64_write_reg(out,rd,target,64,false)
       desc=page_relative?"adrp":"adr"
    } elif (word&0x7c000000)==0x14000000 {

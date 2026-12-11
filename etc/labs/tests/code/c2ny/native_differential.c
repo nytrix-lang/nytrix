@@ -1,4 +1,5 @@
-/* Native C-versus-Ny AOT oracle. No shell wrappers, Python, or JIT.
+/*
+ * Native C-versus-Ny AOT oracle. No shell wrappers, Python, or JIT.
  *
  * Compile once per real Glyphcode source with C2NY_SCALAR, C2NY_ARRAY,
  * or C2NY_SEQUENCE. This executable owns the C reference implementation,
@@ -124,9 +125,9 @@ static int append_oracle(FILE *out) {
     int32_t value = seeds[i];
     char call[128], input[48], expected[48];
     snprintf(input, sizeof(input), "value=%" PRId32, value);
-#define C2NY_CONTROL_CHECK(FN) do { \
-      snprintf(call, sizeof(call), #FN "(%" PRId32 ")", value); \
-      snprintf(expected, sizeof(expected), "%" PRId32, FN(value)); \
+#define C2NY_CONTROL_CHECK(FN) do {                                       \
+      snprintf(call, sizeof(call), #FN "(%" PRId32 ")", value);           \
+      snprintf(expected, sizeof(expected), "%" PRId32, FN(value));        \
       append_oracle_check(out, &check_index, #FN, call, input, expected); \
     } while (0)
     C2NY_CONTROL_CHECK(c2ny_identity);
@@ -175,10 +176,10 @@ static int append_oracle(FILE *out) {
 #define NAME_MUL "mulw"
 #endif
     char call[160], input[80], expected[48];
-#define C2NY_I64_CHECK(FN, LABEL) do { \
-      snprintf(call, sizeof(call), LABEL "(%s, 3)", arg); \
-      snprintf(input, sizeof(input), "value=%" PRId64 ", addend=3", s); \
-      snprintf(expected, sizeof(expected), "%" PRId64, FN(s, 3)); \
+#define C2NY_I64_CHECK(FN, LABEL) do {                                      \
+      snprintf(call, sizeof(call), LABEL "(%s, 3)", arg);                   \
+      snprintf(input, sizeof(input), "value=%" PRId64 ", addend=3", s);     \
+      snprintf(expected, sizeof(expected), "%" PRId64, FN(s, 3));           \
       append_oracle_check(out, &check_index, LABEL, call, input, expected); \
     } while (0)
     C2NY_I64_CHECK(FN_ADD, NAME_ADD);
@@ -275,9 +276,11 @@ static int append_oracle(FILE *out) {
   }
 #endif
 #if defined(C2NY_ARRAY)
-  /* term_eval is emitted and has a compact finite selector domain. Compare
+  /*
+   * term_eval is emitted and has a compact finite selector domain. Compare
    * every term across mixed-sign values, previous values, and representative
-   * array indexes; all arithmetic stays in the defined C domain. */
+   * array indexes; all arithmetic stays in the defined C domain.
+   */
   {
     static const int64_t values[] = {-7, -1, 0, 9};
     static const int64_t previous[] = {-2, 0, 4};
@@ -339,9 +342,11 @@ static int append_oracle(FILE *out) {
             op, partition_pred(op));
     ++assertions;
   }
-  /* `cancel` is a pure scalar helper in the real sequence module. Exercise
+  /*
+   * `cancel` is a pure scalar helper in the real sequence module. Exercise
    * its complete finite input domain instead of leaving an emitted function
-   * out of the differential run. */
+   * out of the differential run.
+   */
   fputs("  def c2ny_cancel_expected = [", out);
   for (int left = 0; left < OPS; ++left) {
     for (int right = 0; right < OPS; ++right) {
@@ -386,8 +391,10 @@ int main(int argc, char **argv) {
   snprintf(runnable, sizeof(runnable), "%s/differential.ny", temp);
   char *convert[] = {ny_fmt, "--c2ny", C2NY_SOURCE, "-o", source_ny, NULL};
   char *emit[] = {ny, "-emit-only", source_ny, NULL};
-  /* Explicitly use the ahead-of-time route. `-run` may select the normal
-   * runtime/JIT path depending on the caller's CLI configuration. */
+  /*
+   * Explicitly use the ahead-of-time route. `-run` may select the normal
+   * runtime/JIT path depending on the caller's CLI configuration.
+   */
   char *run[] = {ny, "--run=aot", runnable, NULL};
   int status = 1;
   if (command(ny_fmt, convert) || command(ny, emit))

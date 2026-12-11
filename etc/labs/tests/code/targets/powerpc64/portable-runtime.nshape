@@ -84,6 +84,58 @@ def linked = run_capture(
      "-o", exe_path, asm_path, start_path],
     [], nil, false)
 def execution = run_qemu("qemu-ppc64", exe_path)
+def frame_asm = stem + "-frame.s"
+def frame_exe = stem + "-frame"
+def frame_program =
+  "@noinline\nfn increment(int value) int { value + 4 }\n" +
+  "@noinline\nfn preserve(int value) int {\n" +
+  "  def first = value + 10\n" +
+  "  def second = first * 2\n" +
+  "  def third = increment(value)\n" +
+  "  second + third\n" +
+  "}\npreserve(5)"
+def frame_emit = run_capture(
+    [compiler, "--native-backend=powerpc", "--native-only", "-O0",
+     "--nyr-verify", "--emit-asm=" + frame_asm, "-no-std", "-emit-only",
+     "-e", frame_program], [], nil, false)
+def frame_link = run_capture(
+    ["clang", "--target=powerpc64-unknown-linux-gnu", "-fuse-ld=lld",
+     "-nostdlib", "-static", "-Wl,-e,_start", "-Wl,--build-id=none",
+     "-o", frame_exe, frame_asm, start_path], [], nil, false)
+def frame_execution = run_qemu("qemu-ppc64", frame_exe)
+fn large_frame_source(int increments) str {
+  mut str source = "@noinline\nfn big(int x) int {\n  def v0 = x + 1\n"
+  mut int i = 1
+  while i < increments {
+    source += "  def v" + to_str(i) + " = v" + to_str(i - 1) + " + 1\n"
+    i += 1
+  }
+  source + "  v" + to_str(increments - 1) + "\n}\nbig(2) - 2000"
+}
+def boundary_asm = stem + "-32768.s"
+def boundary_exe = stem + "-32768"
+def boundary_emit = run_capture(
+    [compiler, "--native-backend=powerpc", "--native-only", "-O0",
+     "--nyr-verify", "--emit-asm=" + boundary_asm, "-no-std", "-emit-only",
+     "-e", large_frame_source(2044)], [], nil, false)
+def boundary_link = run_capture(
+    ["clang", "--target=powerpc64-unknown-linux-gnu", "-fuse-ld=lld",
+     "-nostdlib", "-static", "-Wl,-e,_start", "-Wl,--build-id=none",
+     "-o", boundary_exe, boundary_asm, start_path], [], nil, false)
+def boundary_execution = run_qemu("qemu-ppc64", boundary_exe)
+def boundary_text = file_read(boundary_asm)
+def large_asm = stem + "-32800.s"
+def large_exe = stem + "-32800"
+def large_emit = run_capture(
+    [compiler, "--native-backend=powerpc", "--native-only", "-O0",
+     "--nyr-verify", "--emit-asm=" + large_asm, "-no-std", "-emit-only",
+     "-e", large_frame_source(2046)], [], nil, false)
+def large_link = run_capture(
+    ["clang", "--target=powerpc64-unknown-linux-gnu", "-fuse-ld=lld",
+     "-nostdlib", "-static", "-Wl,-e,_start", "-Wl,--build-id=none",
+     "-o", large_exe, large_asm, start_path], [], nil, false)
+def large_execution = run_qemu("qemu-ppc64", large_exe)
+def large_text = file_read(large_asm)
 def disassembly =
     run_capture(["llvm-objdump", "-d", exe_path], [], nil, false)
 def checked_asm = stem + "-checked.s"
@@ -131,6 +183,26 @@ assert(emitted.get("code", 127) == 0 && linked.get("code", 127) == 0,
        "NYIR-verified PowerPC64 assembly assembles and links")
 assert(execution.get("code", 127) == 103,
        "PowerPC64 comparison, divmod, rotate, memory, and wide constant parity")
+assert(frame_emit.get("code", 127) == 0 &&
+       frame_link.get("code", 127) == 0 &&
+       frame_execution.get("code", 127) == 79,
+       "PowerPC64 nested call preserves caller spill slots above LR linkage area")
+assert(boundary_emit.get("code", 127) == 0 &&
+       boundary_link.get("code", 127) == 0 &&
+       boundary_execution.get("code", 127) == 93 &&
+       is_ok(boundary_text) &&
+       str_contains(unwrap(boundary_text), "\tstdu\t1, -32768(1)") &&
+       str_contains(unwrap(boundary_text), "\tld\t1, 0(31)"),
+       "PowerPC64 32768-byte frame restores SP via backchain")
+assert(large_emit.get("code", 127) == 0 &&
+       large_link.get("code", 127) == 0 &&
+       large_execution.get("code", 127) == 97 &&
+       is_ok(large_text) &&
+       str_contains(unwrap(large_text), "\tstdux\t1, 1, 0") &&
+       str_contains(unwrap(large_text), "\tstdx\t31, 1, 0") &&
+       str_contains(unwrap(large_text), "\tldx\t") &&
+       str_contains(unwrap(large_text), "\tstdx\t"),
+       "PowerPC64 32800-byte frame uses indexed allocation and spill offsets")
 assert(disassembly.get("code", 127) == 0 &&
        str_contains(disassembly.get("stdout", ""), "lbz") &&
        str_contains(disassembly.get("stdout", ""), "stb") &&
@@ -151,6 +223,12 @@ assert(panic_emit.get("code", 127) == 0 &&
 def removed_exe = file_remove(exe_path)
 def removed_asm = file_remove(asm_path)
 def removed_start = file_remove(start_path)
+def removed_frame_asm = file_remove(frame_asm)
+def removed_frame_exe = file_remove(frame_exe)
+def removed_boundary_asm = file_remove(boundary_asm)
+def removed_boundary_exe = file_remove(boundary_exe)
+def removed_large_asm = file_remove(large_asm)
+def removed_large_exe = file_remove(large_exe)
 def removed_checked_asm = file_remove(checked_asm)
 def removed_checked_exe = file_remove(checked_exe)
 def removed_zero_asm = file_remove(zero_asm)
@@ -158,7 +236,10 @@ def removed_zero_exe = file_remove(zero_exe)
 def removed_panic_asm = file_remove(panic_asm)
 def removed_panic_exe = file_remove(panic_exe)
 assert(is_ok(removed_exe) && is_ok(removed_asm) &&
-       is_ok(removed_start) && is_ok(removed_checked_asm) &&
+       is_ok(removed_start) && is_ok(removed_frame_asm) &&
+       is_ok(removed_frame_exe) && is_ok(removed_boundary_asm) &&
+       is_ok(removed_boundary_exe) && is_ok(removed_large_asm) &&
+       is_ok(removed_large_exe) && is_ok(removed_checked_asm) &&
        is_ok(removed_checked_exe) && is_ok(removed_zero_asm) &&
        is_ok(removed_zero_exe) && is_ok(removed_panic_asm) &&
        is_ok(removed_panic_exe),

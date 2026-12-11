@@ -3679,7 +3679,9 @@ void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
     return;
   }
 #endif
-  /* Leave room in a 32 KiB L1D for destination write-allocate lines. */
+  /*
+   * Leave room in a 32 KiB L1D for destination write-allocate lines.
+   */
   size_t pattern_capacity = rt_repeat_tuning_disabled() ? 32768u : 16384u;
   if (source_len <= pattern_capacity && total_len > pattern_capacity) {
     char pattern[pattern_capacity] __attribute__((aligned(32)));
@@ -3716,7 +3718,9 @@ void rt_str_repeat_copy(char *destination, const char *bytes, size_t source_len,
 
 int64_t rt_str_repeat(int64_t value, int64_t count) {
   RT_UNTAG_INT(count);
-  /* A proven managed string is already in the counted-string ABI. */
+  /*
+   * A proven managed string is already in the counted-string ABI.
+   */
   int64_t source = !rt_repeat_tuning_disabled() && is_heap_ptr(value) &&
                            is_v_str_managed(value)
                        ? value
@@ -10750,8 +10754,10 @@ int64_t rt_append(int64_t lst, int64_t val) {
       const char *env = getenv("NYTRIX_NO_APPEND_GROWTH");
       legacy_growth = env && *env && strcmp(env, "0") != 0;
     }
-    /* Bound payload, alignment and allocation header before multiplying;
-     * the allocator also stores its rounded body size as a tagged int. */
+    /*
+     * Bound payload, alignment and allocation header before multiplying;
+     * the allocator also stores its rounded body size as a tagged int.
+     */
     const uint64_t max_bytes = (uint64_t)PTRDIFF_MAX < (uint64_t)(INT64_MAX >> 1)
                                    ? (uint64_t)PTRDIFF_MAX
                                    : (uint64_t)(INT64_MAX >> 1);
@@ -11590,6 +11596,19 @@ int64_t rt_cstr_repeat(int64_t str_ptr, int64_t count) {
       length * (size_t)count > SIZE_MAX - 1)
     return 0;
   size_t total = length * (size_t)count;
+  /* Large strings are never interned. Fill their final managed allocation
+   * directly instead of constructing a second, unmanaged copy first. Every
+   * byte (including the terminator) is initialized before publication, as
+   * in rt_str_repeat. Keep the short string interning/SSO path unchanged. */
+  if (total > RT_INTERN_MAX_LEN && total < (size_t)(INT64_MAX >> 1)) {
+    int64_t result = rt_malloc_uninit(rt_tag_v((int64_t)total + 1));
+    if (!result)
+      return 0;
+    char *destination = (char *)(uintptr_t)result;
+    rt_str_repeat_copy(destination, src, length, total);
+    destination[total] = '\0';
+    return rt_init_str_raw(result, (int64_t)total);
+  }
   char *out = malloc(total + 1);
   if (!out)
     return 0;

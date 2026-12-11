@@ -1,0 +1,15 @@
+shape u8buf_shadow {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "typed-buffer"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 -O3 --nyr-verify --native-result-oracle=0"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+fn u8buf_new(int n) int { n + 17 }
+assert(u8buf_new(4) == 21, "user constructor must not be captured")
+print("ok")
+NY
+}

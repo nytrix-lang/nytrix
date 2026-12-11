@@ -105,7 +105,39 @@ static bool run_case(const char *what, const guard_case_t *c, bool want_removed)
   return ok;
 }
 
+static bool check_static_scaled_guard(bool bypass, bool negative_guard,
+                                      int64_t limit) {
+  nyr_func_t f; nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int flag = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1);
+  int zero = nyr_opt_const(&f, 0), bound = nyr_opt_const(&f, limit);
+  int base = nyr_opt_const(&f, 4096);
+  if (bypass) nyr_opt_br_if(&f, flag, 4);
+  if (negative_guard)
+    nyr_opt_br_if(&f, nyr_opt_cmp(&f, x, zero, NYIR_CMP_LT), 5);
+  nyr_opt_br_if(&f, nyr_opt_cmp(&f, x, bound, NYIR_CMP_GE), 5);
+  nyr_opt_label(&f, 4);
+  int off = nyr_opt_binop(&f, NYIR_SHL_I64, x, nyr_opt_const(&f, 3));
+  nyr_ir_emit(&f, (nyr_inst_t){.op = NYIR_BOUNDS_CHECK, .dst = -1,
+      .a = base, .b = off, .c = -1, .d = -1, .e = -1, .f = -1, .imm = 80});
+  nyr_opt_ret(&f, off);
+  nyr_opt_label(&f, 5);
+  nyr_opt_ret(&f, zero);
+  bool ok = nyr_opt_verify(&f, "static-scaled/before") &&
+            nyr_bounds_check_elim(&f) && nyr_opt_verify(&f, "static-scaled/after");
+  size_t checks = 0;
+  for (size_t i = 0; i < f.len; ++i) checks += f.data[i].op == NYIR_BOUNDS_CHECK;
+  ok = ok && checks == (bypass || !negative_guard || limit > 10 ? 1u : 0u);
+  if (!ok) nyr_dump(stderr, &f, "static-scaled/failed");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
+  if (!check_static_scaled_guard(false, true, 10) ||
+      !check_static_scaled_guard(true, true, 10) ||
+      !check_static_scaled_guard(false, false, 10) ||
+      !check_static_scaled_guard(false, true, INT64_MAX)) return 1;
   /*
    * Element-indexed check: the exit test proves it directly.
    */

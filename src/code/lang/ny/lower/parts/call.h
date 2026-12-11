@@ -9535,29 +9535,39 @@ ordinary_call:
       b->nyir.data[b->nyir.len - 1].flags |= NYIR_INST_F_IN_BOUNDS_ADDR;
     return addr < 0 ? -1 : (nyr_emit_store_f64(b, addr, value) ? data : -1);
   }
-  if (leaf_kind == NY_NATIVE_LEAF_I64BUF_NEW) {
+  /* Expose the standard byte-buffer constructor to the same allocation,
+   * escape and range analyses as the word-buffer constructor. Do not claim
+   * arbitrary user functions or change named-argument call semantics. */
+  bool u8buf_constructor =
+      name && (strcmp(name, "core.tbuf.u8buf_new") == 0 ||
+       strcmp(name, "u8buf_new") == 0) &&
+      nyr_leaf_intrinsic_owns_call(b, name) && e->as.call.args.len == 1 &&
+      !e->as.call.args.data[0].name;
+  if (leaf_kind == NY_NATIVE_LEAF_I64BUF_NEW || u8buf_constructor) {
+    int64_t elem_bytes = u8buf_constructor ? 1 : 8;
     if (e->as.call.args.len != 1 || e->as.call.args.data[0].name) {
-      return nyr_fail(b, "native NYIR lower: i64buf_new requires one "
-                         "positional length"),
+      return nyr_fail(b, "native NYIR lower: typed buffer constructor "
+                         "requires one positional length"),
              -1;
     }
-    /* Do not replace `i64buf_new` with a bare stack allocation.  The public
-     * typed-buffer contract guarantees zero-initialized elements; an alloca
+    /* Do not replace a typed-buffer constructor with a bare stack allocation.
+     * The public contract guarantees zero-initialized elements; an alloca
      * exposes indeterminate stack bytes and corrupts histogram/accumulator
      * workloads before their first store. */
     int count = nyr_lower_expr(b, e->as.call.args.data[0].val);
-    int width = nyr_emit_const(b, 8);
+    int width = nyr_emit_const(b, elem_bytes);
     if (count < 0 || width < 0)
       return -1;
     int out = nyr_emit_runtime_call(b, "rt_tbuf_new_typed_raw", count, width,
                                     -1, 2, 0);
     /* Fold the length arg so bounds-check elision can fire on literal-count
-     * buffers like i64buf_new(64) / zeros(64), matching f64buf_new. */
+     * buffers, matching f64buf_new. */
     int64_t const_count = 0;
     if (nyr_fold_top_level_int(b, NULL, e->as.call.args.data[0].val,
                                &const_count, 0) &&
-        const_count > 0 && out >= 0)
-      nyr_record_alloc_fact(b, out, const_count * 8);
+        const_count > 0 && const_count <= INT64_MAX / elem_bytes &&
+        out >= 0)
+      nyr_record_alloc_fact(b, out, const_count * elem_bytes);
     return out;
   }
   if (leaf_kind == NY_NATIVE_LEAF_I64BUF_LOAD) {

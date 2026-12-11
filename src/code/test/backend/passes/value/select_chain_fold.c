@@ -227,8 +227,69 @@ static bool check_many(void) {
   return ok;
 }
 
+static bool check_packed_lut(int mask, bool bounded, bool shared) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  if (bounded)
+    x = nyr_opt_binop(&f, NYIR_AND_I64, x, nyr_opt_const(&f, mask));
+  int y = nyr_opt_const(&f, 15), extra = -1;
+  for (int k = mask - 1; k >= 0; --k) {
+    int eq = nyr_opt_cmp(&f, x, nyr_opt_const(&f, k), NYIR_CMP_EQ);
+    y = nyr_opt_select(&f, eq, nyr_opt_const(&f, (k * 7) & 15), y);
+    if (k == 1)
+      extra = y;
+  }
+  if (shared)
+    y = nyr_opt_binop(&f, NYIR_ADD_I64, y, extra);
+  nyr_opt_ret(&f, y);
+  bool ok = nyr_opt_verify(&f, "lut-before") && nyr_select_chain_fold(&f) &&
+            nyr_dce(&f) && nyr_opt_verify(&f, "lut-after");
+  if (bounded && !shared)
+    ok = ok && count_selects(&f) == 0;
+  if (!bounded || shared)
+    ok = ok && count_selects(&f) > 0;
+  for (int i = -64; i <= 64 && ok; ++i) {
+    int64_t slot[] = {i}, got = 0;
+    int v = bounded ? i & mask : i;
+    int want = v >= 0 && v < mask ? (v * 7) & 15 : 15;
+    if (shared)
+      want += v >= 1 && v < mask ? (v * 7) & 15 : 15;
+    ok = nyr_opt_eval_locals(&f, "lut-after", slot, 1, &got) && got == want;
+  }
+  if (!ok)
+    nyr_dump(stderr, &f, "lut-failed");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool check_conditional_step(bool subtract) {
+  nyr_func_t f; nyr_opt_begin(&f);
+  int x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int y = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1);
+  int c = nyr_opt_cmp(&f, y, nyr_opt_const(&f, 0), NYIR_CMP_LT);
+  f.data[f.len-1].scalar_class=NYIR_SCALAR_I64_RAW;
+  int v = nyr_opt_binop(&f, subtract ? NYIR_SUB_I64 : NYIR_ADD_I64,
+                         x, nyr_opt_const(&f,1));
+  int out = nyr_opt_select(&f,c,v,x); nyr_opt_ret(&f,out);
+  bool ok=nyr_opt_verify(&f,"conditional-step-before") && nyr_select_chain_fold(&f) &&
+          nyr_dce(&f) && nyr_opt_verify(&f,"conditional-step-after") && count_selects(&f)==0;
+  const int64_t xs[]={INT64_MIN,INT64_MAX,-1,0,1};
+  for (size_t i=0;ok && i<sizeof(xs)/sizeof(*xs);++i)
+    for (int j=-1;ok && j<=1;++j) {
+      int64_t slots[]={xs[i],j},got=0;
+      uint64_t expected=(uint64_t)xs[i]+(j<0 ? (subtract?UINT64_MAX:1):0);
+      ok=nyr_opt_eval_locals(&f,"conditional-step",slots,2,&got) && (uint64_t)got==expected;
+    }
+  if (!ok) nyr_dump(stderr,&f,"conditional-step-failed");
+  nyr_ir_func_free(&f);return ok;
+}
+
 int main(void) {
-  bool ok = check(true) && check(false);
+  bool ok = check_conditional_step(false) && check_conditional_step(true) &&
+            check_packed_lut(3, true, false) && check_packed_lut(15, true, false) &&
+            check_packed_lut(3, false, false) && check_packed_lut(3, true, true) &&
+            check(true) && check(false);
   const int keys[] = {0, 7, -13};
   const int steps[] = {-16, -3, -1, 0, 1, 3, 16};
   const int gaps[] = {-8, -7, -6, -5, -4, -3, -2, -1,

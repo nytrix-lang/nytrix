@@ -58,6 +58,7 @@ while i < retained_count {
    i += 1
 }
 free_raw(retained)
+0
 NY
   source c <<'C'
 #include <stdint.h>

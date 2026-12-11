@@ -239,8 +239,34 @@ static bool cse_preserves_runtime_memory_calls(void) {
   return true;
 }
 
+/* Mixed frontend representations: equal raw literals can be shared,
+ * but equal bits with a different scalar class or semantic flag cannot. */
+static bool cse_mixed_literal_identity(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int a = nyr_opt_const(&f, 7);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int b = nyr_opt_const(&f, 7);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+  int different = nyr_opt_const(&f, 7);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_I64_TAGGED;
+  int unknown = nyr_opt_const(&f, 7);
+  f.data[f.len - 1].scalar_class = NYIR_SCALAR_UNKNOWN;
+  int x = nyr_opt_binop(&f, NYIR_ADD_I64, a, b);
+  int y = nyr_opt_binop(&f, NYIR_ADD_I64, different, unknown);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, x, y));
+  bool ok = nyr_opt_verify(&f, "mixed-literals/before") && nyr_cse(&f) &&
+            nyr_opt_verify(&f, "mixed-literals/after") &&
+            f.data[4].a == a && f.data[4].b == a &&
+            f.data[5].a == different && f.data[5].b == unknown;
+  if (!ok) nyr_dump(stderr, &f, "mixed-literals");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
-  if (!cse_pure_call_and_preserves_result_facts() ||
+  if (!cse_mixed_literal_identity() ||
+      !cse_pure_call_and_preserves_result_facts() ||
       !cse_reuses_local_inputs_across_pure_recursive_calls() ||
       !cse_keeps_distinct_argument_ownership_contracts() ||
       !cse_keeps_distinct_formal_ownership_contracts() ||

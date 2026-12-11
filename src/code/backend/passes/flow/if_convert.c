@@ -76,9 +76,12 @@ static bool ifc_has_predecessors(const nyr_cfg_t *cfg, size_t block,
 
 static bool ifc_diamond_is_in_loop(const nyr_cfg_t *cfg, size_t header,
                                    size_t false_block, size_t true_block,
-                                   size_t join) {
+                                   size_t join, bool *cache, bool *cache_valid) {
   if (!cfg || !cfg->block_count)
     return false;
+  if (cache && *cache_valid && cache[header] && cache[false_block] &&
+      cache[true_block] && cache[join])
+    return true;
   bool *members = calloc(cfg->block_count, sizeof(*members));
   if (!members)
     return false;
@@ -96,6 +99,10 @@ static bool ifc_diamond_is_in_loop(const nyr_cfg_t *cfg, size_t header,
       if (in_loop)
         break;
     }
+  }
+  if (in_loop && cache) {
+    memcpy(cache, members, cfg->block_count * sizeof(*members));
+    *cache_valid = true;
   }
   free(members);
   return in_loop;
@@ -303,15 +310,64 @@ static bool ifc_arm_operands_available(const nyr_cfg_t *cfg, const int *defs,
   return true;
 }
 
+typedef struct {
+  size_t count;
+  size_t *first_store;
+  bool *escaped;
+} ifc_local_index_t;
+
+static void ifc_local_index_free(ifc_local_index_t *index) {
+  free(index->first_store);
+  free(index->escaped);
+  *index = (ifc_local_index_t){0};
+}
+
+/* The CFG snapshot remains immutable while collecting a batch. Most loads
+ * in a long chain of diamonds have the same dominating initialization. */
+static void ifc_local_index_init(ifc_local_index_t *index, const nyr_func_t *f) {
+  size_t count = nyr_max_local(f);
+  if (f->len < 512 || count == 0 || count > 65536 ||
+      getenv("NYTRIX_NO_IFCONV_BATCH"))
+    return;
+  index->first_store = malloc(count * sizeof(*index->first_store));
+  index->escaped = calloc(count, sizeof(*index->escaped));
+  if (!index->first_store || !index->escaped) {
+    ifc_local_index_free(index);
+    return;
+  }
+  index->count = count;
+  for (size_t slot = 0; slot < count; ++slot)
+    index->first_store[slot] = SIZE_MAX;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->imm < 0 || (uint64_t)in->imm >= count) continue;
+    if (in->op == NYIR_ADDR_LOCAL) index->escaped[in->imm] = true;
+    if (in->op == NYIR_STORE_LOCAL && index->first_store[in->imm] == SIZE_MAX)
+      index->first_store[in->imm] = i;
+  }
+}
+
 static bool ifc_local_load_is_initialized(const nyr_func_t *f,
                                           const nyr_cfg_t *cfg, size_t header,
-                                          size_t header_branch, int64_t slot) {
+                                          size_t header_branch, int64_t slot,
+                                          const ifc_local_index_t *index) {
   if (!f || !cfg || slot < 0)
     return false;
   bool initialized = (uint64_t)slot < f->param_count;
+  bool indexed = index && (uint64_t)slot < index->count;
+  if (indexed) {
+    if (index->escaped[slot]) return false;
+    if (initialized) return true;
+    size_t i = index->first_store[slot];
+    if (i == SIZE_MAX) return false;
+    size_t block = cfg->inst_block[i];
+    if ((block == header && i < header_branch) ||
+        (block != header && nyr_cfg_dominates(cfg, block, header)))
+      return true;
+  }
   for (size_t i = 0; i < f->len; ++i) {
     const nyr_inst_t *in = &f->data[i];
-    if (in->op == NYIR_ADDR_LOCAL && in->imm == slot)
+    if (!indexed && in->op == NYIR_ADDR_LOCAL && in->imm == slot)
       return false;
     if (in->op != NYIR_STORE_LOCAL || in->imm != slot)
       continue;
@@ -325,7 +381,8 @@ static bool ifc_local_load_is_initialized(const nyr_func_t *f,
 
 static bool ifc_arm_store_pairs(const nyr_func_t *f, const ifc_arm_t *false_arm,
                                 const ifc_arm_t *true_arm,
-                                ifc_store_pair_t *pairs, size_t *pair_count) {
+                                ifc_store_pair_t *pairs, size_t *pair_count,
+                                const ifc_local_index_t *index) {
   if (!f || !false_arm || !true_arm || !pairs || !pair_count)
     return false;
   *pair_count = 0;
@@ -336,10 +393,15 @@ static bool ifc_arm_store_pairs(const nyr_func_t *f, const ifc_arm_t *false_arm,
       continue;
     if (*pair_count >= 8)
       return false;
-    for (size_t at = 0; at < f->len; ++at)
-      if (f->data[at].op == NYIR_ADDR_LOCAL &&
-          f->data[at].imm == false_store->imm)
-        return false;
+    if (index && false_store->imm >= 0 &&
+        (uint64_t)false_store->imm < index->count) {
+      if (index->escaped[false_store->imm]) return false;
+    } else {
+      for (size_t at = 0; at < f->len; ++at)
+        if (f->data[at].op == NYIR_ADDR_LOCAL &&
+            f->data[at].imm == false_store->imm)
+          return false;
+    }
     size_t match = SIZE_MAX;
     for (size_t j = 0; j < true_arm->count; ++j) {
       const nyr_inst_t *true_store = &f->data[true_arm->insts[j]];
@@ -371,7 +433,8 @@ static bool ifc_arms_have_stable_local_loads(const nyr_func_t *f,
                                              size_t header,
                                              size_t header_branch,
                                              const ifc_arm_t *false_arm,
-                                             const ifc_arm_t *true_arm) {
+                                             const ifc_arm_t *true_arm,
+                                             const ifc_local_index_t *index) {
   const ifc_arm_t *arms[] = {false_arm, true_arm};
   for (size_t a = 0; a < 2; ++a) {
     const ifc_arm_t *arm = arms[a];
@@ -380,7 +443,7 @@ static bool ifc_arms_have_stable_local_loads(const nyr_func_t *f,
       if (load->op != NYIR_LOAD_LOCAL)
         continue;
       if (!ifc_local_load_is_initialized(f, cfg, header, header_branch,
-                                         load->imm))
+                                         load->imm, index))
         return false;
       for (size_t other_arm = 0; other_arm < 2; ++other_arm) {
         const ifc_arm_t *writes = arms[other_arm];
@@ -590,7 +653,7 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
                         const ifc_store_pair_t *store_pairs,
                         size_t store_pair_count, int64_t header_label,
                         int64_t join_label, bool multi_pred_join,
-                        bool normalize_condition) {
+                        bool normalize_condition, bool refresh, size_t region_end) {
   if (!f || !phis || phi_count == 0 || phi_count > 8)
     return false;
   size_t moved_count = 0;
@@ -627,11 +690,20 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
   int selected_phis[8];
   for (size_t i = 0; i < phi_count; ++i)
     selected_phis[i] = multi_pred_join ? f->next_value++ : old_phis[i].dst;
-  if (!nir_ensure_inst_space(f, delta))
-    return false;
-  memmove(&f->data[branch + inserted], &f->data[branch + 1],
-          (f->len - branch - 1) * sizeof(*f->data));
-  f->len += delta;
+  bool in_place = !multi_pred_join && region_end != SIZE_MAX &&
+                  region_end <= f->len && region_end >= branch &&
+                  region_end - branch >= inserted;
+  if (in_place) {
+    for (size_t i = branch; i < region_end; ++i)
+      (void)nyr_erase_instruction(f, i);
+    delta = 0;
+  } else {
+    if (!nir_ensure_inst_space(f, delta))
+      return false;
+    memmove(&f->data[branch + inserted], &f->data[branch + 1],
+            (f->len - branch - 1) * sizeof(*f->data));
+    f->len += delta;
+  }
   for (size_t i = 0; i < n; ++i)
     f->data[branch + i] = moved[i];
   size_t select_at = branch + n;
@@ -710,23 +782,25 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
                                     .f = -1,
                                     .imm = join_label,
                                     .debug = old_branch.debug};
-  if (trailing_br != SIZE_MAX)
-    (void)nyr_erase_instruction(f, trailing_br + delta);
-  for (size_t i = 0; i < false_arm->count; ++i) {
-    size_t idx = false_arm->insts[i];
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  for (size_t i = 0; i < true_arm->count; ++i) {
-    size_t idx = true_arm->insts[i];
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  if (false_arm->branch != SIZE_MAX) {
-    size_t idx = false_arm->branch;
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  if (true_arm->branch != SIZE_MAX) {
-    size_t idx = true_arm->branch;
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+  if (!in_place) {
+    if (trailing_br != SIZE_MAX)
+      (void)nyr_erase_instruction(f, trailing_br + delta);
+    for (size_t i = 0; i < false_arm->count; ++i) {
+      size_t idx = false_arm->insts[i];
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    for (size_t i = 0; i < true_arm->count; ++i) {
+      size_t idx = true_arm->insts[i];
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    if (false_arm->branch != SIZE_MAX) {
+      size_t idx = false_arm->branch;
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    if (true_arm->branch != SIZE_MAX) {
+      size_t idx = true_arm->branch;
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
   }
   for (size_t i = 0; i < phi_count; ++i) {
     size_t pidx = phis[i].phi_index > branch ? phis[i].phi_index + delta
@@ -750,11 +824,14 @@ static bool ifc_rewrite(nyr_func_t *f, size_t branch, size_t trailing_br,
       phi->phi_incoming_len = out_k;
     }
   }
-  if (false_arm->label != header_label)
-    ifc_erase_dead_arm_label(f, false_arm->label);
-  if (true_arm->label != header_label)
-    ifc_erase_dead_arm_label(f, true_arm->label);
-  nyr_refresh_metadata(f);
+  if (!in_place) {
+    if (false_arm->label != header_label)
+      ifc_erase_dead_arm_label(f, false_arm->label);
+    if (true_arm->label != header_label)
+      ifc_erase_dead_arm_label(f, true_arm->label);
+  }
+  if (refresh)
+    nyr_refresh_metadata(f);
   return true;
 }
 
@@ -779,7 +856,8 @@ static bool ifc_rewrite_store_only(nyr_func_t *f, size_t branch,
                                    const ifc_arm_t *true_arm,
                                    const ifc_store_pair_t *store_pairs,
                                    size_t store_pair_count, int64_t join_label,
-                                   bool normalize_condition) {
+                                   bool normalize_condition, bool refresh,
+                                   size_t region_end) {
   if (!f || !false_arm || !true_arm || !store_pair_count)
     return false;
   size_t moved_count = 0;
@@ -810,11 +888,20 @@ static bool ifc_rewrite_store_only(nyr_func_t *f, size_t branch,
   int selected_stores[8];
   for (size_t i = 0; i < store_pair_count; ++i)
     selected_stores[i] = f->next_value++;
-  if (!nir_ensure_inst_space(f, delta))
-    return false;
-  memmove(&f->data[branch + inserted], &f->data[branch + 1],
-          (f->len - branch - 1) * sizeof(*f->data));
-  f->len += delta;
+  bool in_place = region_end != SIZE_MAX && region_end <= f->len &&
+                  region_end >= branch && region_end - branch >= inserted;
+  if (in_place) {
+    /* Exclusive adjacent arms have no other entry and no join PHI. Their
+     * vacated instruction slots hold the straight-line replacement. */
+    for (size_t i = branch; i < region_end; ++i)
+      (void)nyr_erase_instruction(f, i);
+  } else {
+    if (!nir_ensure_inst_space(f, delta))
+      return false;
+    memmove(&f->data[branch + inserted], &f->data[branch + 1],
+            (f->len - branch - 1) * sizeof(*f->data));
+    f->len += delta;
+  }
   for (size_t i = 0; i < n; ++i)
     f->data[branch + i] = moved[i];
   size_t at = branch + n;
@@ -869,25 +956,28 @@ static bool ifc_rewrite_store_only(nyr_func_t *f, size_t branch,
                              .f = -1,
                              .imm = join_label,
                              .debug = old_branch.debug};
-  if (trailing_br != SIZE_MAX)
-    (void)nyr_erase_instruction(f, trailing_br + delta);
-  for (size_t i = 0; i < false_arm->count; ++i) {
-    size_t idx = false_arm->insts[i];
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+  if (!in_place) {
+    if (trailing_br != SIZE_MAX)
+      (void)nyr_erase_instruction(f, trailing_br + delta);
+    for (size_t i = 0; i < false_arm->count; ++i) {
+      size_t idx = false_arm->insts[i];
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    for (size_t i = 0; i < true_arm->count; ++i) {
+      size_t idx = true_arm->insts[i];
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    if (false_arm->branch != SIZE_MAX) {
+      size_t idx = false_arm->branch;
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
+    if (true_arm->branch != SIZE_MAX) {
+      size_t idx = true_arm->branch;
+      (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
+    }
   }
-  for (size_t i = 0; i < true_arm->count; ++i) {
-    size_t idx = true_arm->insts[i];
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  if (false_arm->branch != SIZE_MAX) {
-    size_t idx = false_arm->branch;
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  if (true_arm->branch != SIZE_MAX) {
-    size_t idx = true_arm->branch;
-    (void)nyr_erase_instruction(f, idx > branch ? idx + delta : idx);
-  }
-  nyr_refresh_metadata(f);
+  if (refresh)
+    nyr_refresh_metadata(f);
   return true;
 }
 
@@ -2463,6 +2553,45 @@ bool nyr_if_convert(nyr_func_t *f) {
   return true;
 }
 
+/* A forward diamond's entire interval is owned by its two exclusive arms
+ * and optional empty bridges. This permits overwriting that region in place.
+ * All join PHIs must have exactly the two arm predecessors. No labels with
+ * indirect uses, backward branches, or unrelated intervening blocks. */
+static bool ifc_batch_region(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             size_t header, size_t join, size_t false_arm,
+                             size_t true_arm) {
+  if (false_arm <= header || true_arm <= header || false_arm >= join ||
+      true_arm >= join || join - header > 16)
+    return false;
+  for (size_t b = header + 1; b < join; ++b) {
+    if (!cfg->reachable[b] || cfg->pred_offsets[b+1] - cfg->pred_offsets[b] != 1 ||
+        cfg->succ_offsets[b+1] - cfg->succ_offsets[b] != 1)
+      return false;
+    size_t pred = cfg->pred_blocks[cfg->pred_offsets[b]];
+    size_t succ = cfg->succ_blocks[cfg->succ_offsets[b]];
+    if (pred < header || pred >= b || succ <= b || succ > join)
+      return false;
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->op == NYIR_LABEL && (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN))
+        return false;
+      if (b != false_arm && b != true_arm && in->op != NYIR_LABEL &&
+          in->op != NYIR_NOP && in->op != NYIR_BR)
+        return false;
+    }
+  }
+  return true;
+}
+
+typedef struct {
+  size_t branch, trailing_br, count, phi_count, region_end;
+  ifc_arm_t false_arm, true_arm;
+  ifc_store_pair_t pairs[8];
+  ifc_phi_pair_t phis[8];
+  int64_t header_label, join_label;
+  bool normalize;
+} ifc_batch_item_t;
+
 static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
   for (;;) {
     nyr_cfg_t cfg = {0};
@@ -2476,6 +2605,14 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       return false;
     }
     bool changed = false;
+    size_t batch_count = 0;
+    size_t batch_cap = f->len >= 512 && !getenv("NYTRIX_NO_IFCONV_BATCH")
+                           ? cfg.block_count / 3 + 1 : 0;
+    ifc_batch_item_t *batch = batch_cap ? calloc(batch_cap, sizeof(*batch)) : NULL;
+    ifc_local_index_t local_index = {0};
+    ifc_local_index_init(&local_index, f);
+    bool *loop_cache = batch ? calloc(cfg.block_count, sizeof(*loop_cache)) : NULL;
+    bool loop_cache_valid = false;
     for (size_t header = 0; header < cfg.block_count && !changed; ++header) {
       size_t end = cfg.block_end[header];
       while (end > cfg.block_start[header] && f->data[end - 1].op == NYIR_NOP)
@@ -2517,11 +2654,11 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       }
       size_t false_block = false_entry;
       size_t true_block = true_entry;
-      if (ifc_try_private_short_circuit(f, &cfg, defs, header, branch)) {
+      if (!batch_count && ifc_try_private_short_circuit(f, &cfg, defs, header, branch)) {
         changed = true;
         break;
       }
-      if (ifc_try_flatten_short_circuit(f, &cfg, defs, header, branch,
+      if (!batch_count && ifc_try_flatten_short_circuit(f, &cfg, defs, header, branch,
                                         true_entry, false_entry)) {
         changed = true;
         break;
@@ -2644,9 +2781,9 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
                               join_label, &true_arm);
       if (!parsed_false || !parsed_true ||
           !ifc_arm_store_pairs(f, &false_arm, &true_arm, store_pairs,
-                               &store_pair_count) ||
+                               &store_pair_count, &local_index) ||
           !ifc_arms_have_stable_local_loads(f, &cfg, header, branch, &false_arm,
-                                            &true_arm))
+                                            &true_arm, &local_index))
         continue;
       bool have_phi = ifc_join_phis(f, &cfg, join, &false_arm, &true_arm,
                                     header_label, multi_pred_join, phis,
@@ -2702,11 +2839,32 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       size_t cost = ifc_arm_cost(f, &false_arm) + ifc_arm_cost(f, &true_arm);
       size_t budget =
           cost > 4 && ifc_diamond_is_in_loop(&cfg, header, false_block,
-                                             true_block, join)
+                                             true_block, join, loop_cache,
+                                             &loop_cache_valid)
               ? 20
               : 4;
       if (cost > budget)
         continue;
+      if (batch && batch_count < batch_cap && join_preds == 2 &&
+          ifc_batch_region(f, &cfg, header, join, false_arm_block, true_arm_block)) {
+        size_t region_end = cfg.block_start[join];
+        size_t need = false_arm.count + true_arm.count + (have_phi ? phi_count : 0) +
+                      1 + (!condition_is_boolean ? 2 : 0);
+        if (region_end >= branch && region_end - branch >= need) {
+          ifc_batch_item_t *item = &batch[batch_count++];
+          *item = (ifc_batch_item_t){.branch = branch, .trailing_br = trailing_br,
+              .count = store_pair_count, .phi_count = have_phi ? phi_count : 0,
+              .region_end = region_end, .false_arm = false_arm, .true_arm = true_arm,
+              .header_label = header_label, .join_label = join_label,
+              .normalize = !condition_is_boolean};
+          memcpy(item->pairs, store_pairs, store_pair_count * sizeof(*store_pairs));
+          if (have_phi) memcpy(item->phis, phis, phi_count * sizeof(*phis));
+          header = join - 1;
+          continue;
+        }
+      }
+      if (batch_count)
+        break;
       bool rewritten = false;
       if (have_phi && multi_pred_join) {
         nyr_func_t snapshot = {0};
@@ -2715,7 +2873,7 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
         rewritten = ifc_rewrite(f, branch, trailing_br, &false_arm, &true_arm,
                                 phis, phi_count, store_pairs, store_pair_count,
                                 header_label, join_label, true,
-                                !condition_is_boolean);
+                                !condition_is_boolean, true, SIZE_MAX);
         if (!rewritten || !ifc_join_phis_match_cfg(f, join_label)) {
           nyr_ir_func_free(f);
           *f = snapshot;
@@ -2726,13 +2884,16 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
         rewritten = ifc_rewrite(f, branch, trailing_br, &false_arm, &true_arm,
                                 phis, phi_count, store_pairs, store_pair_count,
                                 header_label, join_label, false,
-                                !condition_is_boolean);
+                                !condition_is_boolean, true, SIZE_MAX);
       } else {
         rewritten = ifc_rewrite_store_only(
             f, branch, trailing_br, &false_arm, &true_arm, store_pairs,
-            store_pair_count, join_label, !condition_is_boolean);
+            store_pair_count, join_label, !condition_is_boolean, true, SIZE_MAX);
       }
       if (!rewritten) {
+        free(batch);
+    free(loop_cache);
+    ifc_local_index_free(&local_index);
         free(defs);
         nyr_cfg_free(&cfg);
         nyr_type_map_free(&types);
@@ -2740,6 +2901,37 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
       }
       changed = true;
     }
+    if (batch_count) {
+      if (getenv("NY_TRACE_IFCONV_BATCH"))
+        fprintf(stderr, "[ifconv] batch=%zu\n", batch_count);
+      for (size_t i = batch_count; i-- > 0;) {
+        ifc_batch_item_t *item = &batch[i];
+        bool rewritten = item->phi_count
+            ? ifc_rewrite(f, item->branch, item->trailing_br,
+                          &item->false_arm, &item->true_arm, item->phis,
+                          item->phi_count, item->pairs, item->count,
+                          item->header_label, item->join_label, false,
+                          item->normalize, false, item->region_end)
+            : ifc_rewrite_store_only(f, item->branch, item->trailing_br,
+                          &item->false_arm, &item->true_arm, item->pairs,
+                          item->count, item->join_label, item->normalize,
+                          false, item->region_end);
+        if (!rewritten) {
+          free(batch);
+          free(loop_cache);
+          ifc_local_index_free(&local_index);
+          free(defs);
+          nyr_cfg_free(&cfg);
+          nyr_type_map_free(&types);
+          return false;
+        }
+      }
+      nyr_refresh_metadata(f);
+      changed = true;
+    }
+    free(batch);
+    free(loop_cache);
+    ifc_local_index_free(&local_index);
     free(defs);
     nyr_cfg_free(&cfg);
     nyr_type_map_free(&types);

@@ -34,10 +34,17 @@ fn execute(str name, str mode, str extension, str input) {
 }
 execute("c", "--c2ny", ".c", "int shift(int value) { value <<= 3; value >>= 2; value &= 127; value |= 8; value ^= 3; return value; }\nint grouped(int value) { value <<= 1 + 2; value >>= 1; return value; }\n")
 execute("python", "--py2ny", ".py", "def shift(value):\n    value <<= 3\n    value >>= 2\n    value &= 127\n    value |= 8\n    value ^= 3\n    return value\ndef grouped(value):\n    value <<= 1 + 2\n    value >>= 1\n    return value\n")
-def c_bad = dir + "/complex.c"
-unwrap(file_write(c_bad, "int index(void) { return 0; }\nint complex(void) { int values[2] = {1, 2}; values[index()] <<= 1; return values[0]; }\n"))
-assert(run_capture([fmt, "--c2ny", c_bad, "-o", dir + "/complex-c.ny"], [], nil, false).get("code", 0) != 0,
-   "C converter refuses compound targets that would be evaluated twice")
+def c_complex = dir + "/complex.c"
+def c_output = dir + "/complex-c.ny"
+unwrap(file_write(c_complex, "int hits;\nint index(void) { hits += 1; return 0; }\nint complex(void) { int values[2] = {1, 2}; values[index()] <<= 1; return values[0] * 10 + hits; }\n"))
+def c_converted = run_capture([fmt, "--c2ny", c_complex, "-o", c_output], [], nil, false)
+assert(c_converted.get("code", 127) == 0,
+   "C indexed compound conversion: " + c_converted.get("stderr", ""))
+unwrap(file_write(c_output, unwrap(file_read(c_output)) +
+   "\nassert(complex() == 21, \"indexed compound target evaluated once\")\n"))
+def c_executed = run_capture([ny, "--native-only", c_output], [], nil, false)
+assert(c_executed.get("code", 127) == 0,
+   "C indexed compound generated program failed: " + c_executed.get("stderr", "") + c_executed.get("stdout", ""))
 def py_bad = dir + "/complex.py"
 unwrap(file_write(py_bad, "def index():\n    return 0\ndef complex():\n    values = [1, 2]\n    values[index()] <<= 1\n    return values[0]\n"))
 assert(run_capture([fmt, "--py2ny", py_bad, "-o", dir + "/complex-py.ny"], [], nil, false).get("code", 0) != 0,

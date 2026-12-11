@@ -21,6 +21,11 @@ static bool licm_readonly_len_call(const nyr_inst_t *in) {
           strcmp(in->symbol, "rt_tbuf_len_raw") == 0);
 }
 
+static bool licm_readonly_tbuf_enabled(void) {
+  const char *env = getenv("NYTRIX_NO_LICM_READONLY_TBUF");
+  return !env || !*env || strcmp(env, "0") == 0;
+}
+
 typedef struct {
   size_t index;
   nyr_inst_t inst;
@@ -353,11 +358,16 @@ static _Thread_local bool licm_allow_address_hoist = false;
  * their loop-local address shape; hoisting the scalar arithmetic first can
  * invalidate native register-home tracking for the rewritten access.
  */
-static bool licm_memory_address_component(const nyr_func_t *f, int value,
+static bool licm_memory_address_component(const nyr_func_t *f,
+                                          const nyr_use_def_t *uses, int value,
                                           unsigned depth) {
-  if (!f || value < 0 || depth > 12)
+  if (!f || !uses || value < 0 ||
+      (size_t)value >= uses->value_count || depth > 12)
     return false;
-  for (size_t i = 0; i < f->len; ++i) {
+  for (size_t u = uses->offsets[value]; u < uses->offsets[value + 1]; ++u) {
+    size_t i = uses->users[u];
+    if (i >= f->len)
+      continue;
     const nyr_inst_t *user = &f->data[i];
     if (user->op == NYIR_NOP ||
         (user->a != value && user->b != value && user->c != value &&
@@ -365,21 +375,26 @@ static bool licm_memory_address_component(const nyr_func_t *f, int value,
       continue;
     if (nyr_op_has_single_memory_address(user->op) && user->a == value)
       return true;
-    if (user->dst >= 0 &&
+    if (user->dst >= 0 && user->dst != value &&
         (user->op == NYIR_ADD_I64 || user->op == NYIR_SUB_I64 ||
          user->op == NYIR_SHL_I64 || user->op == NYIR_MUL_I64 ||
          user->op == NYIR_COPY) &&
-        licm_memory_address_component(f, user->dst, depth + 1))
+        licm_memory_address_component(f, uses, user->dst, depth + 1))
       return true;
   }
   return false;
 }
 
-static bool licm_float_memory_address_component(const nyr_func_t *f, int value,
+static bool licm_float_memory_address_component(const nyr_func_t *f,
+                                          const nyr_use_def_t *uses, int value,
                                                 unsigned depth) {
-  if (!f || value < 0 || depth > 12)
+  if (!f || !uses || value < 0 ||
+      (size_t)value >= uses->value_count || depth > 12)
     return false;
-  for (size_t i = 0; i < f->len; ++i) {
+  for (size_t u = uses->offsets[value]; u < uses->offsets[value + 1]; ++u) {
+    size_t i = uses->users[u];
+    if (i >= f->len)
+      continue;
     const nyr_inst_t *user = &f->data[i];
     if (user->op == NYIR_NOP ||
         (user->a != value && user->b != value && user->c != value &&
@@ -391,11 +406,11 @@ static bool licm_float_memory_address_component(const nyr_func_t *f, int value,
           user->op == NYIR_VEC8_LOAD_F32 || user->op == NYIR_VEC8_STORE_F32) &&
          user->a == value))
       return true;
-    if (user->dst >= 0 &&
+    if (user->dst >= 0 && user->dst != value &&
         (user->op == NYIR_ADD_I64 || user->op == NYIR_SUB_I64 ||
          user->op == NYIR_SHL_I64 || user->op == NYIR_MUL_I64 ||
          user->op == NYIR_COPY) &&
-        licm_float_memory_address_component(f, user->dst, depth + 1))
+        licm_float_memory_address_component(f, uses, user->dst, depth + 1))
       return true;
   }
   return false;
@@ -659,11 +674,12 @@ static bool licm_candidate(
        (addr_taken_local && addr_taken_local[in->imm])))
     return false;
   if (!licm_allow_address_hoist && !getenv("NYTRIX_LICM_HOLD_ADDR") &&
-      ((in->op == NYIR_ADD_I64 && in->dst >= 0 &&
-        licm_memory_address_component(f, in->dst, 0) &&
+      (((in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64) &&
+        in->dst >= 0 &&
+        licm_memory_address_component(f, uses, in->dst, 0) &&
         !(in->flags & NYIR_INST_F_AFFINE_ADDR_BASE)) ||
        (in->op == NYIR_SHL_I64 && in->dst >= 0 &&
-        licm_float_memory_address_component(f, in->dst, 0) &&
+        licm_float_memory_address_component(f, uses, in->dst, 0) &&
         !(in->flags & NYIR_INST_F_AFFINE_ADDR_BASE))))
     return false;
   const int inputs[] = {in->a, in->b, in->c, in->d, in->e, in->f};
@@ -719,42 +735,137 @@ static bool licm_trap_equivalent_read(const nyr_cfg_t *cfg, const bool *in_loop,
   return true;
 }
 
-static bool licm_addr_from_tbuf_data(const nyr_func_t *f,
-                                     const nyr_value_fact_t *facts,
-                                     const int *defs, int addr, int base,
-                                     unsigned depth) {
-  if (!f || !facts || !defs || addr < 0 || base < 0 || depth > 16)
+/*
+ * A typed allocation returns the payload immediately after its four-word
+ * header: magic at -32, count at -24, stride at -16, capacity at -8.
+ * Unlike a general tbuf handle, this pointer is not registered, and the
+ * elem-8 direct-pointer/index helpers may take their fallback path.  They
+ * are therefore NOT generic read-only LICM calls: index can trap, perform
+ * dynamic conversions and read mutable elements, while direct pointer
+ * lookup observes forwarding/registration state.  The only new read proof
+ * here is the typed buffer's count word, guarded by its exact allocation.
+ */
+static bool licm_tbuf_typed_bytes(const nyr_func_t *f, const int *defs,
+                                  int base, int64_t *bytes) {
+  if (!f || !defs || !bytes)
     return false;
-  if (addr == base)
-    return true;
-  if (addr >= f->next_value || defs[addr] < 0 || (size_t)defs[addr] >= f->len)
+  base = licm_strip_copies(f, defs, base);
+  if (base < 0 || base >= f->next_value || defs[base] < 0 ||
+      (size_t)defs[base] >= f->len)
     return false;
-  const nyr_inst_t *in = &f->data[defs[addr]];
-  if (in->op == NYIR_COPY)
-    return licm_addr_from_tbuf_data(f, facts, defs, in->a, base, depth + 1);
-  if (in->op != NYIR_ADD_I64)
+  const nyr_inst_t *alloc = &f->data[defs[base]];
+  if (alloc->op != NYIR_CALL || !alloc->symbol ||
+      strcmp(alloc->symbol, "rt_tbuf_new_typed_raw") != 0)
     return false;
-  int derived = -1, offset = -1;
-  if (licm_addr_from_tbuf_data(f, facts, defs, in->a, base, depth + 1)) {
-    derived = in->a;
-    offset = in->b;
-  } else if (licm_addr_from_tbuf_data(f, facts, defs, in->b, base, depth + 1)) {
-    derived = in->b;
-    offset = in->a;
+  int64_t count = 0, stride = 0;
+  if (!licm_const_value(f, defs, alloc->a, &count) ||
+      !licm_const_value(f, defs, alloc->b, &stride) || stride != 8 ||
+      count <= 0 || count > (INT64_C(1) << 27))
+    return false;
+  *bytes = count * 8;
+  return true;
+}
+
+static bool licm_tbuf_header_base(const nyr_func_t *f, const int *defs,
+                                  const nyr_inst_t *load, int *base) {
+  if (!f || !defs || !load || !base || load->op != NYIR_LOAD_I64 ||
+      (load->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
+                      NYIR_INST_F_MEM_I32 | NYIR_INST_F_MEM_VOLATILE |
+                      NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS)))
+    return false;
+  int addr = licm_strip_copies(f, defs, load->a);
+  if (addr < 0 || addr >= f->next_value || defs[addr] < 0 ||
+      (size_t)defs[addr] >= f->len)
+    return false;
+  const nyr_inst_t *add = &f->data[defs[addr]];
+  if (add->op != NYIR_ADD_I64)
+    return false;
+  for (int side = 0; side < 2; ++side) {
+    int64_t offset = 0;
+    int candidate = licm_strip_copies(f, defs, side ? add->b : add->a);
+    if (licm_const_value(f, defs, side ? add->a : add->b, &offset) &&
+        offset == -24) {
+      int64_t bytes = 0;
+      if (licm_tbuf_typed_bytes(f, defs, candidate, &bytes)) {
+        *base = candidate;
+        return true;
+      }
+    }
   }
-  (void)derived;
-  if (offset < 0 || offset >= f->next_value)
-    return false;
-  const nyr_value_fact_t *fact = &facts[offset];
-  return fact->range.has_min && fact->range.min >= 0;
+  return false;
 }
 
 /*
- * rt_tbuf_len_raw reads only the count word at data[-24].  Element stores
- * through data + nonnegative_offset cannot modify that header.  This lets
- * dense update loops hoist one invariant length read even though the loop
- * legitimately writes the buffer payload.  Any unknown write/call, negative
- * pointer arithmetic, or store through another base remains a hard barrier.
+ * Prove each allowed store stays within the payload.  A merely nonnegative
+ * offset is not enough: a large/wrapping offset could reach data[-24], and
+ * a store via another pointer might alias that header.  Require the exact
+ * allocation root and a full in-bounds range for the store width.
+ */
+static bool licm_tbuf_payload_store(const nyr_func_t *f,
+                                    const nyr_value_fact_t *facts,
+                                    const int *defs, const nyr_inst_t *store,
+                                    int base, int64_t bytes) {
+  if (!f || !facts || !defs || !store || store->op != NYIR_STORE_I64 ||
+      (store->flags & (NYIR_INST_F_MEM_VOLATILE |
+                       NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS |
+                       NYIR_INST_F_MEM_NONTEMPORAL)))
+    return false;
+  int64_t width = (store->flags & NYIR_INST_F_MEM_BYTE)  ? 1
+                  : (store->flags & NYIR_INST_F_MEM_U16) ? 2
+                  : (store->flags & NYIR_INST_F_MEM_I32) ? 4
+                                                          : 8;
+  if (bytes < width)
+    return false;
+  int addr = licm_strip_copies(f, defs, store->a);
+  if (addr == base)
+    return true;
+  if (addr < 0 || addr >= f->next_value || defs[addr] < 0 ||
+      (size_t)defs[addr] >= f->len)
+    return false;
+  const nyr_inst_t *add = &f->data[defs[addr]];
+  if (add->op != NYIR_ADD_I64)
+    return false;
+  for (int side = 0; side < 2; ++side) {
+    if (licm_strip_copies(f, defs, side ? add->b : add->a) != base)
+      continue;
+    int off = side ? add->a : add->b;
+    if (off < 0 || off >= f->next_value)
+      continue;
+    int64_t constant = 0;
+    if (licm_const_value(f, defs, off, &constant)) {
+      if (constant >= 0 && constant <= bytes - width)
+        return true;
+    } else if (facts[off].range.has_min && facts[off].range.has_max &&
+               facts[off].range.min >= 0 &&
+               facts[off].range.max <= bytes - width) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/*
+ * Only permit a trapping header load to move earlier in its first block if
+ * no earlier operation can trap, write, or otherwise be externally observed.
+ */
+static bool licm_tbuf_header_prefix_safe(const nyr_func_t *f,
+                                         const nyr_cfg_t *cfg, size_t block,
+                                         size_t at) {
+  if (!f || !cfg || block >= cfg->block_count ||
+      at >= cfg->block_end[block])
+    return false;
+  for (size_t i = cfg->block_start[block]; i < at; ++i) {
+    if (f->data[i].op == NYIR_LABEL || f->data[i].op == NYIR_PHI)
+      continue;
+    unsigned effects = nyr_effective_effects(&f->data[i]);
+    if (effects & ~(NYIR_EFFECT_READ_LOCAL))
+      return false;
+  }
+  return true;
+}
+
+/*
+ * The header count at data[-24] is stable across known payload stores.
  */
 static bool licm_tbuf_len_header_stable(const nyr_func_t *f,
                                         const nyr_cfg_t *cfg,
@@ -763,18 +874,27 @@ static bool licm_tbuf_len_header_stable(const nyr_func_t *f,
                                         const int *defs, int base) {
   if (!f || !cfg || !in_loop || !facts || !defs || base < 0)
     return false;
+  int64_t bytes = 0;
+  base = licm_strip_copies(f, defs, base);
+  if (!licm_tbuf_typed_bytes(f, defs, base, &bytes))
+    return false;
   for (size_t block = 0; block < cfg->block_count; ++block) {
     if (!in_loop[block])
       continue;
     for (size_t i = cfg->block_start[block]; i < cfg->block_end[block]; ++i) {
       const nyr_inst_t *in = &f->data[i];
       unsigned effects = nyr_effective_effects(in);
-      if (!(effects & NYIR_EFFECT_WRITE_MEMORY))
+      if (in->op == NYIR_CALL && licm_readonly_len_call(in))
         continue;
-      if (in->op == NYIR_STORE_I64 && in->a >= 0 &&
-          licm_addr_from_tbuf_data(f, facts, defs, in->a, base, 0))
-        continue;
-      return false;
+      if (effects & (NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_IO |
+                     NYIR_EFFECT_THREAD | NYIR_EFFECT_FFI |
+                     NYIR_EFFECT_UNKNOWN_SIDE_EFFECT | NYIR_EFFECT_VOLATILE |
+                     NYIR_EFFECT_ALLOCATION)) {
+        if (in->op != NYIR_STORE_I64 ||
+            !licm_tbuf_payload_store(f, facts, defs, in, base, bytes) ||
+            (effects & ~(NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP)))
+          return false;
+      }
     }
   }
   return true;
@@ -885,6 +1005,107 @@ static bool licm_order_moves(nyr_licm_move_t *moves, size_t move_count) {
 }
 
 /*
+ * Stable topological ordering: the smallest original ready index wins, just
+ * like the legacy scan. Guard batches retain the old ordering machinery.
+ */
+static bool licm_order_plain_moves(nyr_licm_move_t *moves, size_t count,
+                                   size_t value_count) {
+  if (count < 2)
+    return true;
+  size_t edges_cap = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (moves[i].is_guard || moves[i].is_continuation_label)
+      return licm_order_moves(moves, count);
+    if (moves[i].inst.extra_args_len > SIZE_MAX - 6 ||
+        edges_cap > SIZE_MAX - 6 - moves[i].inst.extra_args_len)
+      return false;
+    edges_cap += 6 + moves[i].inst.extra_args_len;
+  }
+  if (count > SIZE_MAX / sizeof(*moves) ||
+      count > SIZE_MAX / sizeof(size_t) ||
+      value_count > SIZE_MAX / sizeof(size_t) ||
+      edges_cap > SIZE_MAX / sizeof(size_t))
+    return false;
+  size_t *def = malloc(value_count * sizeof(*def));
+  size_t *head = malloc(count * sizeof(*head));
+  size_t *degree = calloc(count, sizeof(*degree));
+  size_t *to = malloc(edges_cap * sizeof(*to));
+  size_t *next = malloc(edges_cap * sizeof(*next));
+  size_t *heap = malloc(count * sizeof(*heap));
+  nyr_licm_move_t *ordered = malloc(count * sizeof(*ordered));
+  bool ok = false;
+  if (!def || !head || !degree || !to || !next || !heap || !ordered)
+    goto out;
+  for (size_t v = 0; v < value_count; ++v)
+    def[v] = SIZE_MAX;
+  for (size_t i = 0; i < count; ++i) {
+    head[i] = SIZE_MAX;
+    int v = moves[i].inst.dst;
+    if (v < 0 || (size_t)v >= value_count || def[v] != SIZE_MAX) {
+      ok = licm_order_moves(moves, count);
+      goto out;
+    }
+    def[v] = i;
+  }
+  size_t edge_count = 0, ready = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const nyr_inst_t *in = &moves[i].inst;
+    const int args[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (size_t k = 0; k < 6 + in->extra_args_len; ++k) {
+      int v = k < 6 ? args[k] : in->extra_args[k - 6];
+      if (v < 0 || (size_t)v >= value_count || def[v] == SIZE_MAX)
+        continue;
+      size_t d = def[v];
+      to[edge_count] = i;
+      next[edge_count] = head[d];
+      head[d] = edge_count++;
+      ++degree[i];
+    }
+    if (!degree[i])
+      heap[ready++] = i; /* appended in sorted order: already a minheap */
+  }
+  size_t emitted = 0;
+  while (ready) {
+    size_t pick = heap[0], tail = heap[--ready], at = 0;
+    while (at < ready / 2) {
+      size_t child = 2 * at + 1;
+      if (child + 1 < ready && heap[child + 1] < heap[child])
+        ++child;
+      if (tail <= heap[child])
+        break;
+      heap[at] = heap[child];
+      at = child;
+    }
+    if (ready)
+      heap[at] = tail;
+    ordered[emitted++] = moves[pick];
+    for (size_t e = head[pick]; e != SIZE_MAX; e = next[e]) {
+      size_t v = to[e];
+      if (--degree[v])
+        continue;
+      size_t k = ready++;
+      while (k && heap[(k - 1) / 2] > v) {
+        heap[k] = heap[(k - 1) / 2];
+        k = (k - 1) / 2;
+      }
+      heap[k] = v;
+    }
+  }
+  ok = emitted == count;
+  if (ok)
+    memcpy(moves, ordered, count * sizeof(*moves));
+out:
+  free(def);
+  free(head);
+  free(degree);
+  free(to);
+  free(next);
+  free(heap);
+  free(ordered);
+  return ok;
+}
+
+/*
  * Hoist one natural loop's currently provable invariants.  Returning after a
  * single CFG mutation lets the caller rebuild dominance/topology before
  * considering another loop, so nested/adjacent loops never consume stale
@@ -988,7 +1209,8 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
     *changed = false;
   nyr_cfg_t cfg = {0};
   nyr_scev_info_t scev = {0};
-  if (!nyr_cfg_build(f, &cfg) || !nyr_scev_analyze(f, &scev)) {
+  bool scev_ready = false;
+  if (!nyr_cfg_build(f, &cfg)) {
     nyr_cfg_free(&cfg);
     nyr_scev_free(&scev);
     return false;
@@ -1021,21 +1243,6 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
         continue;
       }
       size_t preheader_insert_at = licm_insert_position(f, &cfg, preheader);
-      bool positive_trip = false;
-      for (size_t si = 0; si < scev.count; ++si) {
-        const nyr_scev_loop_t *sl = &scev.loops[si];
-        if (sl->header_block == header && sl->latch_block == latch &&
-            sl->trip_count_known && sl->trip_count > 0) {
-          positive_trip = true;
-          break;
-        }
-      }
-      if (nyr_licm_trace_enabled())
-        ny_dbg_heuristic_event(
-            "LICM",
-            "loop header=b%zu latch=b%zu preheader=b%zu: positive-trip=%s; "
-            "entry/trip proofs gate trap-equivalent reads",
-            header, latch, preheader, positive_trip ? "yes" : "no");
 
       /*
        * Keep the call/raw-memory barrier unless the loop's only call is the
@@ -1043,6 +1250,8 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
        */
       bool loop_has_call = false, loop_has_memory_access = false;
       bool loop_has_memory_write = false, loop_calls_only_len = true;
+      bool loop_calls_only_tbuf_len = true;
+      bool readonly_tbuf_enabled = licm_readonly_tbuf_enabled();
       for (size_t block = 0; block < cfg.block_count; ++block) {
         if (!in_loop[block])
           continue;
@@ -1051,6 +1260,8 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
           if (in->op == NYIR_CALL) {
             loop_has_call = true;
             loop_calls_only_len &= licm_readonly_len_call(in);
+            loop_calls_only_tbuf_len &=
+                in->symbol && strcmp(in->symbol, "rt_tbuf_len_raw") == 0;
           }
           switch (in->op) {
           case NYIR_LOAD_I64:
@@ -1078,8 +1289,36 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
        * slower on one sample, so the conservative barrier stays.
        */
       if (loop_has_call && loop_has_memory_access &&
-          (!loop_calls_only_len || loop_has_memory_write))
+          (!loop_calls_only_len ||
+           (loop_has_memory_write &&
+            (!readonly_tbuf_enabled || !loop_calls_only_tbuf_len))))
         continue;
+
+      if (!scev_ready) {
+        if (!nyr_scev_analyze(f, &scev)) {
+          free(in_loop);
+          licm_shared_free(&shared);
+          nyr_cfg_free(&cfg);
+          nyr_scev_free(&scev);
+          return false;
+        }
+        scev_ready = true;
+      }
+      bool positive_trip = false;
+      for (size_t si = 0; si < scev.count; ++si) {
+        const nyr_scev_loop_t *sl = &scev.loops[si];
+        if (sl->header_block == header && sl->latch_block == latch &&
+            sl->trip_count_known && sl->trip_count > 0) {
+          positive_trip = true;
+          break;
+        }
+      }
+      if (nyr_licm_trace_enabled())
+        ny_dbg_heuristic_event(
+            "LICM",
+            "loop header=b%zu latch=b%zu preheader=b%zu: positive-trip=%s; "
+            "entry/trip proofs gate trap-equivalent reads",
+            header, latch, preheader, positive_trip ? "yes" : "no");
 
       bool scratch_ok = licm_scratch_get(f, &shared);
       size_t local_count = scratch_ok ? shared.local_count : nyr_max_local(f);
@@ -1156,12 +1395,36 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                 (is_may_trap && licm_trap_equivalent_read(
                                    &cfg, in_loop, header, latch, preheader,
                                    block, in->op == NYIR_CALL, positive_trip));
-            bool stable_managed_read =
-                (!loop_has_call || loop_calls_only_len) &&
-                in->op == NYIR_CALL && in->symbol &&
-                strcmp(in->symbol, "rt_tbuf_len_raw") == 0 && in->a >= 0 &&
-                licm_tbuf_len_header_stable(f, &cfg, in_loop, facts, defs,
-                                            in->a);
+            bool stable_managed_read = false;
+            if (readonly_tbuf_enabled &&
+                (!loop_has_call || loop_calls_only_tbuf_len)) {
+              int tbuf_base = -1;
+              bool count_call = in->op == NYIR_CALL && in->symbol &&
+                                strcmp(in->symbol, "rt_tbuf_len_raw") == 0 &&
+                                in->a >= 0;
+              bool header_load =
+                  licm_tbuf_header_base(f, defs, in, &tbuf_base);
+              if (count_call)
+                tbuf_base = in->a;
+              if ((count_call || header_load) &&
+                  licm_tbuf_len_header_stable(f, &cfg, in_loop, facts, defs,
+                                              tbuf_base)) {
+                stable_managed_read = true;
+                /*
+                 * The raw load at -24 may fault when allocation returned
+                 * null. It must execute on every initial loop entry, before
+                 * any preceding observable/trapping header operation.
+                 */
+                if (header_load) {
+                  trap_equivalent_read =
+                      block == header &&
+                      licm_tbuf_header_prefix_safe(f, &cfg, block, i) &&
+                      licm_trap_equivalent_read(
+                          &cfg, in_loop, header, latch, preheader, block,
+                          true, positive_trip);
+                }
+              }
+            }
             nyr_inst_t zero_division_guard = {0};
             size_t zero_division_guard_index = SIZE_MAX;
             bool candidate = licm_candidate(
@@ -1369,7 +1632,7 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                         continue;
       }
 
-      if (!licm_order_moves(moves, move_count)) {
+      if (!licm_order_plain_moves(moves, move_count, (size_t)f->next_value)) {
         free(moves);
         licm_scratch_reset(f, &cfg, in_loop, &shared);
                                 free(in_loop);
@@ -1465,7 +1728,8 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
 
 static void licm_clear_affine_address_markers(nyr_func_t *f) {
   for (size_t i = 0; i < f->len; ++i)
-    if (f->data[i].op == NYIR_ADD_I64)
+    if (f->data[i].op == NYIR_ADD_I64 || f->data[i].op == NYIR_SUB_I64 ||
+        f->data[i].op == NYIR_SHL_I64)
       f->data[i].flags &= ~NYIR_INST_F_AFFINE_ADDR_BASE;
 }
 

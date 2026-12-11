@@ -1,0 +1,53 @@
+shape recursive_formal_repeat {
+  ci windows-skip
+  family "runtime-native"
+  generator "native"
+  features ["native", "nyir", "x86_64", "recursive", "string"]
+  template ny-test-case
+  flags "--native-only --native-backend=x86_64 --native-tier=opt --opt-level=3 --opt-profile=peak --nyr-verify"
+  expect compile_and_run
+  source ny <<'NY'
+use core
+use core.os.time
+
+;; Test a recursive invariant formal without changing recursive side effects.
+fn accumulate(int depth, int multiplier, int state) int {
+   if depth <= 0 { return state }
+   accumulate(depth - 1, multiplier, state + 1) * multiplier + state
+}
+fn reference(int depth, int multiplier, int state) int {
+   mut d = depth
+   mut s = state + depth
+   mut result = s
+   while d > 0 {
+      s -= 1
+      result = result * multiplier + s
+      d -= 1
+   }
+   result
+}
+def int depth = argc() + 10
+assert(accumulate(depth, 7, argc()) == reference(depth, 7, argc()), "constant formal 7")
+assert(accumulate(depth, -5, argc()) == reference(depth, -5, argc()), "constant formal -5")
+assert(accumulate(depth, argc(), argc()) == reference(depth, argc(), argc()), "generic fallback")
+
+fn repeat_checked(str text, int n) int {
+   def str out = text * n
+   assert(out.len == text.len * n, "repeat length")
+   mut i = 0
+   while i < out.len {
+      assert(load8(out, i) == load8(text, i % text.len), "repeat content")
+      i += 1
+   }
+   assert(load8(out, out.len) == 0, "repeat terminator")
+   out.len
+}
+assert(repeat_checked("x", 0) == 0, "zero repeat")
+assert(repeat_checked("abc", 3) == 9, "short repeat")
+assert(repeat_checked("ab", 32) == 64, "interning boundary")
+assert(repeat_checked("a", 65) == 65, "large string boundary")
+assert(repeat_checked("abcde", argc() + 100) == 5 * (argc() + 100), "odd length repeat")
+assert(repeat_checked("0123456789abcdef0123456789abcdef", 4097) == 131104, "large string")
+print("ok")
+NY
+}

@@ -1475,40 +1475,29 @@ static int write_compare_reports(const char *out_root,
     free(ranked);
     return 1;
   }
-  fprintf(md, "# Nytrix Benchmark Matrix Report\n\n");
+  fprintf(md, "# Nytrix bench (matrix)\n\n");
+  fprintf(md, "```yaml\nformat: ny-perf-matrix-v1\nsamples: %d\nscale_percent: %d\nrows: %d\n", samples, scale_percent, row_count);
   if (env) {
-    fprintf(md, "- OS: `%s`\n- CPU: `%s`\n- target: `%s`\n", env->os,
-            env->cpu_model, env->target);
-    fprintf(
-        md,
-        "- C compiler: `%s` (%s)\n- CFLAGS: `%s`\n- compiler revision: `%s`\n",
-        env->c_compiler, env->c_compiler_version, env->c_flags,
-        env->compiler_revision);
+    fprintf(md, "os: %s\ncpu: %s\ntarget: %s\nc_compiler: %s\nc_compiler_version: %s\nc_flags: %s\ncompiler_revision: %s\n",
+            env->os, env->cpu_model, env->target, env->c_compiler,
+            env->c_compiler_version, env->c_flags, env->compiler_revision);
   }
-  fprintf(md, "- samples: %d\n- benchmark scale: %d%%\n- rows: %d\n\n", samples,
-          scale_percent, row_count);
-  fprintf(md, "## Ny Runtime And Compiler Hotspots\n\n");
-  fprintf(md, "| rank | case | variant | wall ms | p95 ms | noise | stable | "
-              "bench ms | total ms |"
-              " codegen ms | jit compile ms | jit run ms |"
-              " suspected subsystem |\n");
-  fprintf(md, "| ---: | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | "
-              "---: | ---: | ---: | --- |\n");
+  fprintf(md, "artifacts: {csv: %s, json: %s}\n```\n\n", csv_path, json_path);
+  fprintf(md, "## Hotspots (wall, top %d)\n\n", row_count < 20 ? row_count : 20);
+  fprintf(md, "| # | case | variant | wall_ms | p95_ms | noise_pct | ok | stable | bench_ms | total_ms | codegen_ms | jit_compile_ms | jit_run_ms | suspect |\n");
+  fprintf(md, "| -: | --- | --- | -: | -: | -: | :-: | :-: | -: | -: | -: | -: | -: | --- |\n");
   int top = row_count < 20 ? row_count : 20;
   for (int i = 0; i < top; i++) {
     const PerfCompareRow *r = ranked[i];
-    fprintf(md,
-            "| %d | `%s` | `%s` | %.2f | %.2f | %.1f%% | %s | %.2f | %.2f | "
-            "%.2f | %.2f | %.2f | %s |\n",
+    fprintf(md, "| %d | `%s` | `%s` | %.3f | %.3f | %.2f | %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f | %s |\n",
             i + 1, r->case_name, r->variant, r->wall_ms, r->wall_p95_ms,
-            r->wall_noise_pct, r->unstable ? "no" : "yes", r->bench_ms,
-            r->total_ms, r->codegen_ms, r->jit_compile_ms, r->jit_run_ms,
-            r->suspect);
+            r->wall_noise_pct, r->ok ? "y" : "n", r->unstable ? "n" : "y",
+            r->bench_ms, r->total_ms, r->codegen_ms, r->jit_compile_ms,
+            r->jit_run_ms, r->suspect ? r->suspect : "");
   }
-  fprintf(md, "\n## Fastest Variant Per Case\n\n");
-  fprintf(md, "| case | fastest variant | wall ms | total ms | codegen ms | "
-              "jit compile ms | bench ms |\n");
-  fprintf(md, "| --- | --- | ---: | ---: | ---: | ---: | ---: |\n");
+  fprintf(md, "\n## Fastest per case\n\n");
+  fprintf(md, "| case | fastest | wall_ms | total_ms | codegen_ms | jit_compile_ms | bench_ms |\n");
+  fprintf(md, "| --- | --- | -: | -: | -: | -: | -: |\n");
   for (int i = 0; i < row_count; i++) {
     if (i > 0 && strcmp(rows[i].case_name, rows[i - 1].case_name) == 0)
       continue;
@@ -1516,20 +1505,14 @@ static int write_compare_reports(const char *out_root,
     for (int j = i;
          j < row_count && strcmp(rows[j].case_name, rows[i].case_name) == 0;
          j++) {
-      if (!rows[j].ok)
-        continue;
-      if (!best || rows[j].wall_ms < best->wall_ms)
-        best = &rows[j];
+      if (!rows[j].ok) continue;
+      if (!best || rows[j].wall_ms < best->wall_ms) best = &rows[j];
     }
-    if (!best)
-      continue;
-    fprintf(md, "| `%s` | `%s` | %.2f | %.2f | %.2f | %.2f | %.2f |\n",
+    if (!best) continue;
+    fprintf(md, "| `%s` | `%s` | %.3f | %.3f | %.3f | %.3f | %.3f |\n",
             best->case_name, best->variant, best->wall_ms, best->total_ms,
             best->codegen_ms, best->jit_compile_ms, best->bench_ms);
   }
-  fprintf(md, "## Artifacts\n\n");
-  fprintf(md, "- CSV: `%s`\n", csv_path);
-  fprintf(md, "- JSON: `%s`\n", json_path);
   fclose(md);
   free(ranked);
 
@@ -1661,43 +1644,27 @@ static int write_exec_compare_reports(const char *out_root,
     free(ranked);
     return 1;
   }
-  fprintf(md, "# Executable Performance Report\n\n");
+  fprintf(md, "# Nytrix bench (exec)\n\n");
+  fprintf(md, "```yaml\nformat: ny-perf-exec-v1\nsamples: %d\ntimeout_sec: %d\ntargets: %d\nnoise_limit_pct: %.2f\n",
+          samples, timeout_sec, target_count, perf_noise_limit_pct());
   if (env) {
-    fprintf(md, "- OS: `%s`\n- CPU: `%s`\n- target: `%s`\n", env->os,
-            env->cpu_model, env->target);
-    fprintf(
-        md,
-        "- C compiler: `%s` (%s)\n- CFLAGS: `%s`\n- compiler revision: `%s`\n",
-        env->c_compiler, env->c_compiler_version, env->c_flags,
-        env->compiler_revision);
+    fprintf(md, "os: %s\ncpu: %s\ntarget: %s\nc_compiler: %s\nc_compiler_version: %s\nc_flags: %s\ncompiler_revision: %s\n",
+            env->os, env->cpu_model, env->target, env->c_compiler,
+            env->c_compiler_version, env->c_flags, env->compiler_revision);
   }
-  fprintf(
-      md,
-      "- samples: %d\n- timeout: %ds\n- targets: %d\n"
-      "- instability threshold: p95-median > %.1f%% of median (>=5 samples)\n",
-      samples, timeout_sec, target_count, perf_noise_limit_pct());
-  if (arg_count > 0) {
-    fprintf(md, "- common args:");
-    for (size_t i = 0; i < arg_count; i++)
-      fprintf(md, " `%s`", common_args->items[i]);
-    fputc('\n', md);
-  }
-  fputc('\n', md);
-  fprintf(md, "| rank | target | ok | rc | median wall ms | p95 ms | noise | "
-              "stable | x fastest |\n");
-  fprintf(md,
-          "| ---: | --- | --- | ---: | ---: | ---: | ---: | --- | ---: |\n");
+  fprintf(md, "artifacts: {csv: %s, json: %s}\nargs: [", csv_path, json_path);
+  for (size_t i = 0; i < arg_count; i++)
+    fprintf(md, "%s%s", i ? ", " : "", common_args->items[i]);
+  fprintf(md, "]\n```\n\n");
+  fprintf(md, "| # | target | ok | rc | wall_ms | p95_ms | noise_pct | stable | x_fastest |\n");
+  fprintf(md, "| -: | --- | :-: | -: | -: | -: | -: | :-: | -: |\n");
   for (int i = 0; i < row_count; i++) {
     const PerfExecRow *r = ranked[i];
     double ratio = (fastest > 0.0 && r->ok) ? r->wall_ms / fastest : 0.0;
-    fprintf(md, "| %d | `%s` | %s | %d | %.3f | %.3f | %.1f%% | %s | %.4f |\n",
-            i + 1, r->label, r->ok ? "true" : "false", r->rc, r->wall_ms,
-            r->wall_p95_ms, r->wall_noise_pct, r->unstable ? "no" : "yes",
-            ratio);
+    fprintf(md, "| %d | `%s` | %s | %d | %.3f | %.3f | %.2f | %s | %.4f |\n",
+            i + 1, r->label, r->ok ? "y" : "n", r->rc, r->wall_ms,
+            r->wall_p95_ms, r->wall_noise_pct, r->unstable ? "n" : "y", ratio);
   }
-  fprintf(md, "\n## Artifacts\n\n");
-  fprintf(md, "- CSV: `%s`\n", csv_path);
-  fprintf(md, "- JSON: `%s`\n", json_path);
   fclose(md);
   free(ranked);
 

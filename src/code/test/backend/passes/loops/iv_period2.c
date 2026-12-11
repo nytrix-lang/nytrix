@@ -259,6 +259,152 @@ static bool run_runtime_triangular_cases(void) {
   return true;
 }
 
+/* Exercise non-power-of-two periods, nonzero initial sums, runtime-affine
+ * terms, wraparound, and the conservative fallback for non-affine terms,
+ * unknown seeds, extra live-outs and a non-repeating state. */
+static bool run_state_cycle_case(const char *name, int64_t trips,
+                                 int64_t period, int64_t input,
+                                 bool symbolic, bool nonlinear,
+                                 bool dynamic_seed, bool liveout,
+                                 bool no_cycle, bool should_fold) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int limit = nyr_opt_const(&f, trips);
+  int zero = nyr_opt_const(&f, 0);
+  int one = nyr_opt_const(&f, 1);
+  int three = nyr_opt_const(&f, 3);
+  int mod = nyr_opt_const(&f, period);
+  int seed = nyr_opt_const(&f, 2);
+  int initial = nyr_opt_const(&f, INT64_MAX - 10);
+  int x = nyr_opt_const(&f, input);
+  nyr_opt_emit_imm(&f, NYIR_STORE_LOCAL, 0);
+  f.data[f.len - 1].a = x;
+  x = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 10);
+  size_t iv_at = f.len;
+  int iv = f.next_value;
+  nyr_opt_phi(&f, -1, zero, 11, zero);
+  size_t sum_at = f.len;
+  int sum = f.next_value;
+  nyr_opt_phi(&f, -1, initial, 11, initial);
+  size_t state_at = f.len;
+  int state = f.next_value;
+  nyr_opt_phi(&f, -1, dynamic_seed ? x : seed, 11, seed);
+  int condition = nyr_opt_cmp(&f, iv, limit, NYIR_CMP_LT);
+  nyr_opt_br_if(&f, condition, 11);
+  nyr_opt_br(&f, 12);
+  nyr_opt_label(&f, 11);
+  int term = nyr_opt_binop(&f, NYIR_MUL_I64, state, state);
+  if (symbolic) {
+    int factor = nonlinear ? nyr_opt_binop(&f, NYIR_MUL_I64, x, x) : x;
+    int scaled = nyr_opt_binop(&f, NYIR_MUL_I64, state, factor);
+    term = nyr_opt_binop(&f, NYIR_ADD_I64, term, scaled);
+  }
+  term = nyr_opt_binop(&f, NYIR_ADD_I64, term, three);
+  int next_sum = nyr_opt_binop(&f, NYIR_ADD_I64, sum, term);
+  int next_iv = nyr_opt_binop(&f, NYIR_ADD_I64, iv, one);
+  int next_state = nyr_opt_binop(&f, NYIR_ADD_I64, state, three);
+  if (!no_cycle) {
+    int wrap = nyr_opt_binop(&f, NYIR_SUB_I64, next_state, mod);
+    int overflow = nyr_opt_cmp(&f, next_state, mod, NYIR_CMP_GE);
+    next_state = nyr_opt_emit_abc(&f, NYIR_SELECT_I64, overflow, wrap, next_state);
+  }
+  nyr_opt_br(&f, 10);
+  f.data[iv_at].phi_incoming[1].value = next_iv;
+  f.data[sum_at].phi_incoming[1].value = next_sum;
+  f.data[state_at].phi_incoming[1].value = next_state;
+  nyr_opt_label(&f, 12);
+  nyr_opt_ret(&f, liveout ? nyr_opt_binop(&f, NYIR_ADD_I64, sum, state) : sum);
+
+  uint64_t expected = (uint64_t)(INT64_MAX - 10);
+  int64_t current = dynamic_seed ? input : 2;
+  for (int64_t j = 0; j < trips; ++j) {
+    expected += (uint64_t)current * (uint64_t)current + 3;
+    if (symbolic)
+      expected += (uint64_t)current * (uint64_t)input *
+                  (nonlinear ? (uint64_t)input : 1);
+    current += 3;
+    if (!no_cycle && current >= period)
+      current -= period;
+  }
+  if (liveout)
+    expected += (uint64_t)current;
+  int64_t locals[8] = {0}, before = 0, after = 0;
+  char err[256] = {0};
+  size_t budget = (size_t)trips * 32 + 100;
+  bool ok = nyr_opt_verify(&f, name) &&
+            nyr_opt_eval_outcome(&f, locals, 8, budget, &before, err, sizeof(err)) &&
+            (uint64_t)before == expected && nyr_iv_elim(&f) &&
+            nyr_opt_verify(&f, name) &&
+            nyr_opt_eval_outcome(&f, locals, 8, budget, &after, err, sizeof(err)) &&
+            (uint64_t)after == expected &&
+            count_op(&f, NYIR_BR_IF) == (should_fold ? 0u : 1u);
+  if (!ok) {
+    fprintf(stderr, "[%s] before=%lld after=%lld expected=%lld %s\n",
+            name, (long long)before, (long long)after, (long long)expected, err);
+    nyr_dump(stderr, &f, name);
+  } else {
+    printf("[%s] ok folded=%s\n", name, should_fold ? "yes" : "no");
+  }
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool run_state_cycles(void) {
+  return run_state_cycle_case("iv-cycle/exact", 98, 7, 0, false, false,
+                              false, false, false, true) &&
+         run_state_cycle_case("iv-cycle/remainder", 103, 7, 0, false, false,
+                              false, false, false, true) &&
+         run_state_cycle_case("iv-cycle/runtime-affine-negative", 103, 7, -13,
+                              true, false, false, false, false, true) &&
+         run_state_cycle_case("iv-cycle/runtime-affine-wrap", 103, 7, INT64_MAX,
+                              true, false, false, false, false, true) &&
+         run_state_cycle_case("iv-cycle/nonlinear-input", 103, 7, 13, true,
+                              true, false, false, false, false) &&
+         run_state_cycle_case("iv-cycle/dynamic-seed", 103, 7, 2, false,
+                              false, true, false, false, false) &&
+         run_state_cycle_case("iv-cycle/state-liveout", 103, 7, 0, false,
+                              false, false, true, false, false) &&
+         run_state_cycle_case("iv-cycle/no-cycle", 103, 7, 0, false, false,
+                              false, false, true, false) &&
+         run_state_cycle_case("iv-cycle/period-budget", 5000, 4099, 0, false,
+                              false, false, false, false, false);
+}
+
+/* A coupled state machine has a non-periodic prefix and a partial final
+ * cycle. A state live-out must still prevent whole-loop elimination. */
+static bool run_coupled_cycle(bool liveout) {
+  nyr_func_t f; nyr_opt_begin(&f);
+  int zero=nyr_opt_const(&f,0), one=nyr_opt_const(&f,1);
+  int four=nyr_opt_const(&f,4), mask=nyr_opt_const(&f,3);
+  int limit=nyr_opt_const(&f,103), sa=nyr_opt_const(&f,17), sb=nyr_opt_const(&f,9);
+  nyr_opt_label(&f,1); nyr_opt_br(&f,10); nyr_opt_label(&f,10);
+  size_t ip=f.len; int i=f.next_value; nyr_opt_phi(&f,1,zero,11,zero);
+  size_t ap=f.len; int a=f.next_value; nyr_opt_phi(&f,1,sa,11,sa);
+  size_t bp=f.len; int b=f.next_value; nyr_opt_phi(&f,1,sb,11,sb);
+  size_t sp=f.len; int sum=f.next_value; nyr_opt_phi(&f,1,zero,11,zero);
+  nyr_opt_br_if(&f,nyr_opt_cmp(&f,i,limit,NYIR_CMP_LT),11); nyr_opt_br(&f,12);
+  nyr_opt_label(&f,11);
+  int term=nyr_opt_binop(&f,NYIR_ADD_I64,nyr_opt_binop(&f,NYIR_MUL_I64,a,four),b);
+  int accum=nyr_opt_binop(&f,NYIR_ADD_I64,sum,term);
+  accum=nyr_opt_binop(&f,NYIR_ADD_I64,accum,one);
+  int an=nyr_opt_binop(&f,NYIR_AND_I64,nyr_opt_binop(&f,NYIR_ADD_I64,a,one),mask);
+  int bn=nyr_opt_binop(&f,NYIR_AND_I64,a,mask);
+  int in=nyr_opt_binop(&f,NYIR_ADD_I64,i,one); nyr_opt_br(&f,10);
+  f.data[ip].phi_incoming[1].value=in; f.data[ap].phi_incoming[1].value=an;
+  f.data[bp].phi_incoming[1].value=bn; f.data[sp].phi_incoming[1].value=accum;
+  nyr_opt_label(&f,12); nyr_opt_ret(&f,liveout ? nyr_opt_binop(&f,NYIR_ADD_I64,sum,a) : sum);
+  int64_t locals[8]={0}, before=0, after=0; char err[256]={0};
+  bool ok=nyr_opt_verify(&f,"coupled/before") &&
+    nyr_opt_eval_outcome(&f,locals,8,5000,&before,err,sizeof(err));
+  ok=ok && nyr_iv_elim(&f) && nyr_opt_verify(&f,"coupled/after") &&
+     nyr_opt_eval_outcome(&f,locals,8,5000,&after,err,sizeof(err)) &&
+     after==before && count_op(&f,NYIR_BR_IF)==(liveout ? 1u : 0u);
+  if (!ok) nyr_dump(stderr,&f,"coupled/failed");
+  nyr_ir_func_free(&f); return ok;
+}
+
 int main(void) {
   return run_case("iv-period2/even-offset-even-trip", 6, 1, 0, 894, true,
                   false) &&
@@ -269,7 +415,8 @@ int main(void) {
                  run_case("iv-period2/even-step-rejected", 6, 2, 1, 600, false,
                           false) &&
                  run_early_exit_case() && run_shift_strength_case() &&
-                 run_runtime_triangular_cases()
+                 run_runtime_triangular_cases() && run_state_cycles() &&
+                 run_coupled_cycle(false) && run_coupled_cycle(true)
              ? 0
              : 1;
 }

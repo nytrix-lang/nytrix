@@ -2,6 +2,7 @@
  * Finite-domain IPA regression: no benchmark-specific rules.
  */
 #include "code/backend/core/nyr.h"
+#include "opt.h"
 #include <nyr/ir.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -127,7 +128,109 @@ static bool check(nyr_func_t *callee, int64_t offset, int64_t mask,
   return ok;
 }
 
+/* Recursive evaluation with a loop, simultaneous PHI swaps and a checked
+ * remainder. If any enumerated tuple traps, keep the original call. */
+static bool check_checked_loop(bool may_trap) {
+  nyr_func_t callee={0}, caller={0}; params(&callee,2);
+  int d=emit(&callee,NYIR_LOAD_LOCAL,-1,-1,0,0,0);
+  int x=emit(&callee,NYIR_LOAD_LOCAL,-1,-1,1,0,0);
+  int zero=emit(&callee,NYIR_CONST_I64,-1,-1,0,0,0);
+  int one=emit(&callee,NYIR_CONST_I64,-1,-1,1,0,0);
+  int three=emit(&callee,NYIR_CONST_I64,-1,-1,3,0,0);
+  int base=emit(&callee,NYIR_CMP_I64,d,zero,0,NYIR_CMP_EQ,0);
+  emit(&callee,NYIR_BR_IF,base,-1,7,0,0);
+  emit(&callee,NYIR_LABEL,-1,-1,1,0,0);
+  int next=emit(&callee,NYIR_ADD_I64,x,one,0,0,0);
+  emit(&callee,NYIR_BR,-1,-1,2,0,0); emit(&callee,NYIR_LABEL,-1,-1,2,0,0);
+  size_t ip=callee.len; int i=callee.next_value; nyr_opt_phi(&callee,1,zero,3,zero);
+  size_t ap=callee.len; int a=callee.next_value; nyr_opt_phi(&callee,1,x,3,x);
+  size_t bp=callee.len; int b=callee.next_value; nyr_opt_phi(&callee,1,next,3,next);
+  int go=emit(&callee,NYIR_CMP_I64,i,three,0,NYIR_CMP_LT,0);
+  emit(&callee,NYIR_BR_IF,go,-1,3,0,0); emit(&callee,NYIR_BR,-1,-1,4,0,0);
+  emit(&callee,NYIR_LABEL,-1,-1,3,0,0);
+  int in=emit(&callee,NYIR_ADD_I64,i,one,0,0,0);
+  emit(&callee,NYIR_BR,-1,-1,2,0,0);
+  callee.data[ip].phi_incoming[1].value=in;
+  callee.data[ap].phi_incoming[1].value=b;
+  callee.data[bp].phi_incoming[1].value=a;
+  emit(&callee,NYIR_LABEL,-1,-1,4,0,0);
+  int rem=emit(&callee,NYIR_MOD_I64,a,may_trap ? x : three,0,0,0);
+  int dd=emit(&callee,NYIR_SUB_I64,d,one,0,0,0);
+  int sub=invoke(&callee,dd,x);
+  int result=emit(&callee,NYIR_ADD_I64,sub,rem,0,0,0);
+  emit(&callee,NYIR_RET,result,-1,0,0,0);
+  emit(&callee,NYIR_LABEL,-1,-1,7,0,0); emit(&callee,NYIR_RET,x,-1,0,0,0);
+  nyr_refresh_metadata(&callee); make_caller(&caller,0,3,0);
+  nyr_inline_callee_t entry={.name="finite_recur",.func=&callee};
+  nyr_set_inline_callees(&entry,1);
+  char err[256]={0};
+  bool ok=nyr_ir_verify(&callee,err,sizeof(err)) && nyr_ir_verify(&caller,err,sizeof(err)) &&
+      nyr_ipa_finite_specialize(&caller) && nyr_ir_verify(&caller,err,sizeof(err));
+  size_t calls=0; for (size_t j=0;j<caller.len;++j) calls+=caller.data[j].op==NYIR_CALL;
+  ok=ok && calls==(may_trap ? 1u : 0u);
+  if (!may_trap) for (int64_t j=0;ok && j<4;++j) {
+    nyr_eval_result_t out={0};
+    ok=nyr_ir_eval(&caller,&j,1,1000,&out,err,sizeof(err)) && out.returned &&
+        out.result==j+7*((j+1)%3);
+    nyr_eval_result_free(&out);
+  }
+  if (!ok) fprintf(stderr,"checked-loop %d calls=%zu: %s\n",may_trap,calls,err);
+  nyr_set_inline_callees(NULL,0); nyr_ir_func_free(&callee); nyr_ir_func_free(&caller);
+  return ok;
+}
+
+/* Changing recursive edges must remain generic, even within a clone. */
+static bool check_recursive_formal(int mode) {
+  nyr_func_t f={0}, clone={0}; params(&f,2);
+  int d=emit(&f,NYIR_LOAD_LOCAL,-1,-1,0,0,0);
+  int x=emit(&f,NYIR_LOAD_LOCAL,-1,-1,1,0,0);
+  int z=emit(&f,NYIR_CONST_I64,-1,-1,0,0,0);
+  int one=emit(&f,NYIR_CONST_I64,-1,-1,1,0,0);
+  int cond=emit(&f,NYIR_CMP_I64,d,z,0,NYIR_CMP_LE,0);
+  emit(&f,NYIR_BR_IF,cond,-1,7,0,0);
+  int dd=emit(&f,NYIR_SUB_I64,d,one,0,0,0);
+  int next=x;
+  if (mode==1) next=emit(&f,NYIR_ADD_I64,x,one,0,0,0);
+  if (mode==2) next=emit(&f,NYIR_ADD_I64,x,z,0,0,NYIR_INST_F_NARROW32);
+  if (mode==3) emit(&f,NYIR_STORE_LOCAL,z,-1,1,0,0);
+  int result=invoke(&f,dd,next);
+  if (mode==4) {
+    int changed=emit(&f,NYIR_ADD_I64,x,one,0,0,0);
+    int generic=invoke(&f,dd,changed);
+    result=emit(&f,NYIR_ADD_I64,result,generic,0,0,0);
+  }
+  emit(&f,NYIR_RET,result,-1,0,0,0);
+  emit(&f,NYIR_LABEL,-1,-1,7,0,0); emit(&f,NYIR_RET,x,-1,0,0,0);
+  nyr_refresh_metadata(&f);
+  bool ok=nyr_ir_verify(&f,NULL,0);
+  bool changed=nyr_specialize_recursive_formal(&f,"finite_recur",1,INT64_MIN,
+                                                "private_clone",&clone);
+  /* Mode 3 stores the formal and must refuse. Modes 1 and 2 change the
+   * recursive edge argument: cloning once cannot specialize later levels,
+   * so no clone is profitable. Modes 0 and 4 preserve at least one edge. */
+  ok=ok && changed==(mode==0 || mode==4);
+  if (changed) {
+    ok=ok && nyr_ir_verify(&clone,NULL,0) && clone.param_count==f.param_count &&
+      f.data[1].op==NYIR_LOAD_LOCAL && clone.data[1].op==NYIR_CONST_I64 &&
+      clone.data[1].imm==INT64_MIN;
+    unsigned calls=0;
+    /* Mode 4's first edge preserves the specialized formal, and its
+     * second edge changes the value and remains on the generic callee. */
+    bool redirects = true;
+    for (size_t j=0;j<clone.len;++j) if (clone.data[j].op==NYIR_CALL) {
+      ++calls; ok=ok && !strcmp(clone.data[j].symbol,
+        (redirects ? calls==1 : false) ? "private_clone" : "finite_recur");
+    }
+    ok=ok && calls==(mode==4?2u:1u);
+  }
+  printf("[recursive-formal/%d] %s\n",mode,ok?"ok":"FAIL");
+  nyr_ir_func_free(&clone); nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
+  for (int mode=0;mode<5;++mode) if (!check_recursive_formal(mode)) return 1;
+  if (!check_checked_loop(false) || !check_checked_loop(true)) return 1;
   nyr_func_t normal={0}, infinite={0}, narrow={0};
   make_recur(&normal,false,false);
   make_recur(&infinite,true,false);

@@ -292,7 +292,55 @@ static bool check_phi_free_promotion(bool take_branch) {
   return ok && kept_join_load;
 }
 
+/* Many live locals at the same join exercise the batched PHI splice. */
+static bool check_wide_join(void) {
+  enum { N = 128 };
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  f.param_count = 1;
+  f.param_types = malloc(sizeof(*f.param_types));
+  if (!f.param_types) return false;
+  f.param_types[0] = NYIR_PARAM_I64;
+  int cond = load(&f, 0), zero = nyr_opt_const(&f, 0);
+  nyr_opt_br_if(&f, cond, 10);
+  nyr_opt_br(&f, 20);
+  for (int branch = 0; branch < 2; ++branch) {
+    nyr_opt_label(&f, branch ? 20 : 10);
+    for (int l = 1; l <= N; ++l)
+      store(&f, l, nyr_opt_const(&f, branch ? -l : l * 3));
+    nyr_opt_br(&f, 30);
+  }
+  nyr_opt_label(&f, 30);
+  int sum = zero;
+  for (int l = 1; l <= N; ++l)
+    sum = nyr_opt_binop(&f, NYIR_ADD_I64, sum, load(&f, l));
+  nyr_opt_ret(&f, sum);
+  bool ok = nyr_opt_verify(&f, "wide-join/before");
+  for (int phase = 0; ok && phase < 2; ++phase) {
+    if (phase)
+      ok = nyr_mem2reg(&f) && nyr_opt_verify(&f, "wide-join/after");
+    for (int x = 0; ok && x < 2; ++x) {
+      int64_t locals[N + 1] = {0}, out = 0;
+      locals[0] = x;
+      ok = nyr_opt_eval_locals(&f, "wide-join", locals, N + 1, &out) &&
+           out == (int64_t)(x ? 3 : -1) * N * (N + 1) / 2;
+    }
+  }
+  size_t phis = 0;
+  for (size_t j = 0; j < f.len; ++j) {
+    phis += f.data[j].op == NYIR_PHI;
+    if (f.data[j].op == NYIR_STORE_LOCAL ||
+        (f.data[j].op == NYIR_LOAD_LOCAL && f.data[j].imm != 0))
+      ok = false;
+  }
+  ok = ok && phis == N;
+  if (!ok) fprintf(stderr, "wide-join: expected %d PHIs, got %zu\n", N, phis);
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
+  if (!check_wide_join()) return 1;
   nyr_func_t no_locals;
   nyr_opt_begin(&no_locals);
   nyr_opt_ret(&no_locals, nyr_opt_const(&no_locals, 5));

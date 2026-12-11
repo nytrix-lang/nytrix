@@ -50,7 +50,7 @@ static nyr_inst_t sroa_raw_inst(nyr_op_t op, int dst, int a, int b, int64_t imm,
 
 /*
  * Mirror integer fields of a nonescaping C stack object into local slots.
- * Keep the original stores: overlapping wide stores may initialize padding
+ * Keep backing stores unless every observation is scalarized. Wide stores may initialize padding
  * and other fields. A field is eligible only when every overlapping write
  * covers it completely and a covering store dominates every read. Thus the
  * slots preserve partial-width loads without inventing initialized memory.
@@ -106,6 +106,8 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
     derived[allocation->dst] = true;
     offsets[allocation->dst] = 0;
     bool safe = true;
+    bool complete = cfg.inst_block[alloc] == 0 && !f->is_constant_time &&
+                    !getenv("NYTRIX_NO_SROA_STORE_ERASE");
     while (safe && head < tail) {
       int value = queue[head++];
       bool is_var = var_derived[value];
@@ -113,6 +115,12 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
            ++u) {
         size_t pc = uses.users[u];
         const nyr_inst_t *in = &f->data[pc];
+        /* Complete elimination must not reinterpret a truncated pointer,
+         * observe an address as data, or remove a constant-time access. */
+        if ((in->flags & (NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME |
+                          NYIR_INST_F_MEM_NONTEMPORAL)) ||
+            (in->op != NYIR_LOAD_I64 && in->op != NYIR_STORE_I64 &&
+             (in->flags & NYIR_INST_F_NARROW32))) complete = false;
         if (in->op == NYIR_COPY && in->a == value && in->dst >= 0) {
           if (!derived[in->dst]) {
             derived[in->dst] = true;
@@ -153,6 +161,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
              * only feeds read-only loads (never a store or escaping use),
              * since original stores remain in place.
              */
+            complete = false;
             if (!derived[in->dst]) {
               derived[in->dst] = true;
               var_derived[in->dst] = true;
@@ -163,18 +172,29 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
               break;
             }
           }
+        } else if (in->op == NYIR_BOUNDS_CHECK && in->a == value &&
+                   in->b != value && in->c != value && in->d != value &&
+                   in->e != value && in->f != value) {
+          complete = false;
+          /* A bounds check observes the address/extent, not the contents.
+           * Leave the check in place; it neither escapes nor writes memory. */
+          continue;
         } else if ((in->op == NYIR_VEC4_LOAD_I64 ||
                     in->op == NYIR_VEC8_LOAD_I64 ||
                     in->op == NYIR_VEC4_LOAD_F64 ||
                     in->op == NYIR_VEC8_LOAD_F32) &&
                    in->a == value) {
+          complete = false;
           /*
            * Read-only vector load: original stores stay intact.
            */
           continue;
         } else if (is_var && in->op == NYIR_LOAD_I64 && in->a == value &&
                    !(in->effects & NYIR_EFFECT_VOLATILE) &&
-                   !(in->flags & NYIR_INST_F_MEM_VOLATILE)) {
+                   !(in->flags & (NYIR_INST_F_MEM_VOLATILE |
+                                   NYIR_INST_F_MEM_SEG_FS |
+                                   NYIR_INST_F_MEM_SEG_GS))) {
+          complete = false;
           /*
            * Read-only variable-index scalar load: original stores stay.
            */
@@ -186,13 +206,18 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
                      ~(NYIR_EFFECT_READ_MEMORY | NYIR_EFFECT_WRITE_MEMORY |
                        NYIR_EFFECT_MAY_TRAP)) &&
                    !(in->effects & NYIR_EFFECT_VOLATILE) &&
-                   !(in->flags & NYIR_INST_F_MEM_VOLATILE) &&
+                   !(in->flags & (NYIR_INST_F_MEM_VOLATILE |
+                                   NYIR_INST_F_MEM_SEG_FS |
+                                   NYIR_INST_F_MEM_SEG_GS)) &&
                    (f->untagged_values
                         ? (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
                            in->scalar_class == NYIR_SCALAR_I64_RAW)
                         : (in->scalar_class == NYIR_SCALAR_I64_RAW)) &&
                    (in->op != NYIR_STORE_I64 || in->c != value)) {
           unsigned width = sroa_memory_width(in);
+          if (width != 8 || offsets[value] % 8 || in->b >= 0 ||
+              in->d >= 0 || in->e >= 0 || in->f >= 0 || in->extra_args_len ||
+              in->phi_incoming_len || in->symbol) complete = false;
           if (offsets[value] > allocation->imm - (int64_t)width) {
             safe = false;
             break;
@@ -260,6 +285,10 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
     }
     if (!eligible)
       continue;
+    complete &= eligible == field_count;
+    /* If all observations were scalarized, original backing stores are
+     * dead, including writes to fields never read. Keep them for partial
+     * replacement (variable/vector loads, overlapping subword fields). */
     if (extra > SIZE_MAX - f->len ||
         extra > (size_t)(INT_MAX - f->next_value)) {
       ok = false;
@@ -324,6 +353,8 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
                                            (int64_t)part->slot, in.debug);
         }
       }
+      if (complete && memory[pc] && in.op == NYIR_STORE_I64)
+        nyr_inst_discard(&in);
       output[length++] = in;
     }
     free(f->data);
@@ -351,12 +382,183 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
   return ok;
 }
 
+/* A two-word private array has a particularly cheap dynamic access:
+ * select between its scalar fields. Use an exact offset proof, not a
+ * pointer-type assumption, and require initialization on every path.
+ * Wider arrays need a separate target-aware cost model. */
+static bool sroa_two_raw(const nyr_inst_t *in) {
+  return in && !(in->flags & ~(unsigned)(NYIR_INST_F_IN_BOUNDS_ADDR |
+                                         NYIR_INST_F_NO_OVERFLOW)) &&
+      (in->scalar_class == NYIR_SCALAR_I64_RAW ||
+       in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+       in->scalar_class == NYIR_SCALAR_POINTER);
+}
+
+static const nyr_inst_t *sroa_two_def(const nyr_func_t *f, const int *defs,
+                                      int v) {
+  if (v < 0 || v >= f->next_value || defs[v] < 0 ||
+      (size_t)defs[v] >= f->len) return NULL;
+  const nyr_inst_t *in = &f->data[defs[v]];
+  return sroa_two_raw(in) ? in : NULL;
+}
+
+static bool sroa_two_const(const nyr_func_t *f, const int *defs, int v,
+                            int64_t *c) {
+  const nyr_inst_t *in = sroa_two_def(f, defs, v);
+  if (!in || in->op != NYIR_CONST_I64) return false;
+  *c = in->imm; return true;
+}
+
+static bool sroa_two_offset(const nyr_func_t *f, const int *defs, int v) {
+  const nyr_inst_t *in = sroa_two_def(f, defs, v);
+  int64_t c;
+  if (!in) return false;
+  if (in->op == NYIR_AND_I64)
+    return (sroa_two_const(f, defs, in->a, &c) ||
+            sroa_two_const(f, defs, in->b, &c)) && c == 8;
+  if (in->op != NYIR_SHL_I64 || !sroa_two_const(f, defs, in->b, &c) || c != 3)
+    return false;
+  const nyr_inst_t *mask = sroa_two_def(f, defs, in->a);
+  return mask && mask->op == NYIR_AND_I64 &&
+      (sroa_two_const(f, defs, mask->a, &c) ||
+       sroa_two_const(f, defs, mask->b, &c)) && c == 1;
+}
+
+static bool sroa_two_arrays(nyr_func_t *f, bool *changed) {
+  *changed = false;
+  if (f->is_constant_time || f->len > 4096 || f->next_value <= 0 ||
+      f->next_value > INT_MAX-256 || getenv("NYTRIX_NO_SROA_STORE_ERASE"))
+    return true;
+  bool candidate = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_BR_INDIRECT || (in->flags & NYIR_INST_F_CONSTANT_TIME) ||
+        (in->op == NYIR_LABEL && (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN)))
+      return true;
+    candidate |= in->op == NYIR_ALLOCA && in->imm == 16;
+  }
+  if (!candidate) return true;
+  size_t nv = (size_t)f->next_value;
+  int *defs = nyr_build_defs(f);
+  int *kind = malloc(nv*sizeof(*kind)), *offset = malloc(nv*sizeof(*offset));
+  int *queue = malloc(nv*sizeof(*queue));
+  bool *memory = calloc(f->len,sizeof(*memory));
+  nyr_cfg_t cfg = {0}; nyr_use_def_t uses = {0};
+  bool ok = defs && kind && offset && queue && memory &&
+      nyr_cfg_build(f,&cfg) && nyr_build_use_def(f,&uses);
+  if (!ok) goto done;
+  for (size_t pc=0; pc<f->len; ++pc) {
+    int v=f->data[pc].dst;
+    if (v>=0 && (size_t)v<nv && defs[v]!=(int)pc) goto done;
+  }
+  if (!cfg.block_count || cfg.pred_offsets[1]!=cfg.pred_offsets[0]) goto done;
+  for (size_t alloc=0; alloc<f->len; ++alloc) {
+    const nyr_inst_t *al=&f->data[alloc];
+    if (al->op!=NYIR_ALLOCA || al->imm!=16 || al->dst<0 ||
+        cfg.inst_block[alloc]!=0 || !sroa_two_raw(al)) continue;
+    for (size_t v=0;v<nv;++v) kind[v]=-1;
+    memset(memory,0,f->len*sizeof(*memory));
+    kind[al->dst]=0; queue[0]=al->dst;
+    size_t tail=1, dyn=0, init[2]={SIZE_MAX,SIZE_MAX};
+    bool safe=true;
+    for (size_t head=0;safe && head<tail;++head) {
+      int v=queue[head];
+      for (size_t u=uses.offsets[v];safe && u<uses.offsets[v+1];++u) {
+        size_t pc=uses.users[u]; const nyr_inst_t *in=&f->data[pc];
+        int k=-1, off=-1;
+        if (!sroa_two_raw(in) || !cfg.reachable[cfg.inst_block[pc]]) {safe=false;break;}
+        if (in->op==NYIR_COPY && in->a==v && in->dst>=0) {
+          k=kind[v]; if(k==2)off=offset[v];
+        } else if (in->op==NYIR_ADD_I64 && in->dst>=0 &&
+                   (in->a==v || in->b==v) && in->a!=in->b && kind[v]==0) {
+          int other=in->a==v?in->b:in->a; int64_t c;
+          if (sroa_two_const(f,defs,other,&c) && (c==0 || c==8)) k=(int)(c/8);
+          else if (sroa_two_offset(f,defs,other)) {k=2;off=other;}
+        } else if ((in->op==NYIR_LOAD_I64 || in->op==NYIR_STORE_I64) &&
+                   in->a==v && in->imm==0 &&
+                   (in->flags & ~(unsigned)NYIR_INST_F_IN_BOUNDS_ADDR)==0 &&
+                   (in->scalar_class==NYIR_SCALAR_I64_RAW ||
+                    (f->untagged_values && in->scalar_class==NYIR_SCALAR_UNKNOWN)) &&
+                   !(nyr_effective_effects(in) & ~(NYIR_EFFECT_READ_MEMORY |
+                     NYIR_EFFECT_WRITE_MEMORY | NYIR_EFFECT_MAY_TRAP)) &&
+                   in->b<0 && in->d<0 && in->e<0 && in->f<0 &&
+                   !in->extra_args_len && !in->phi_incoming_len && !in->symbol &&
+                   (in->op==NYIR_STORE_I64 ? in->c>=0 && in->c!=v :
+                                             in->dst>=0 && in->c<0)) {
+          if (!memory[pc]) {
+            memory[pc]=true; dyn+=kind[v]==2;
+            if (in->op==NYIR_STORE_I64 && kind[v]<2 && cfg.inst_block[pc]==0 &&
+                pc<init[kind[v]]) init[kind[v]]=pc;
+          }
+          continue;
+        }
+        if (k<0 || in->dst<0 || (size_t)in->dst>=nv ||
+            in->c>=0 || in->d>=0 || in->e>=0 || in->f>=0 ||
+            in->phi_incoming_len || in->extra_args_len || in->symbol ||
+            (in->op==NYIR_COPY && in->b>=0)) {safe=false;break;}
+        if (kind[in->dst]<0) {
+          kind[in->dst]=k;offset[in->dst]=off;queue[tail++]=in->dst;
+        } else if (kind[in->dst]!=k || (k==2 && offset[in->dst]!=off)) safe=false;
+      }
+    }
+    if (!safe || !dyn || dyn>16 || init[0]==SIZE_MAX || init[1]==SIZE_MAX) continue;
+    for (size_t pc=0;safe && pc<f->len;++pc) if (memory[pc]) {
+      const nyr_inst_t *in=&f->data[pc]; int k=kind[in->a];
+      if (in->op==NYIR_STORE_I64 && k<2) continue;
+      size_t b=cfg.inst_block[pc];
+      if (b==0) safe=pc>init[0] && pc>init[1];
+      else safe=nyr_cfg_dominates(&cfg,0,b);
+    }
+    if (!safe) continue;
+    size_t slot=nyr_local_slot_count(f);
+    if (slot<f->param_count) slot=f->param_count;
+    if (slot>INT_MAX-2 || f->len>SIZE_MAX-9*dyn) continue;
+    size_t cap=f->len+9*dyn, len=0;
+    nyr_inst_t *code=malloc(cap*sizeof(*code));
+    if (!code) {ok=false;goto done;}
+    int next=f->next_value;
+    for (size_t pc=0;pc<f->len;++pc) {
+      const nyr_inst_t *in=&f->data[pc];
+      if (!memory[pc]) {code[len++]=*in;continue;}
+      int k=kind[in->a]; bool store=in->op==NYIR_STORE_I64;
+      nyr_debug_loc_t loc=in->debug;
+      if (k<2) {
+        code[len++]=sroa_raw_inst(store?NYIR_STORE_LOCAL:NYIR_LOAD_LOCAL,
+            store?-1:in->dst,store?in->c:-1,-1,(int64_t)slot+k,loc);
+      } else {
+        int a=next++, b=next++, z=next++, cond=next++;
+        code[len++]=sroa_raw_inst(NYIR_LOAD_LOCAL,a,-1,-1,slot,loc);
+        code[len++]=sroa_raw_inst(NYIR_LOAD_LOCAL,b,-1,-1,slot+1,loc);
+        code[len++]=sroa_raw_inst(NYIR_CONST_I64,z,-1,-1,0,loc);
+        nyr_inst_t cmp=sroa_raw_inst(NYIR_CMP_I64,cond,offset[in->a],z,0,loc);
+        cmp.cmp=NYIR_CMP_EQ;code[len++]=cmp;
+        nyr_inst_t sel=sroa_raw_inst(NYIR_SELECT_I64,store?next++:in->dst,cond,
+                                      store?in->c:a,0,loc);
+        sel.c=store?a:b;code[len++]=sel;
+        if (store) {
+          int lo=sel.dst; sel.dst=next++;sel.b=b;sel.c=in->c;code[len++]=sel;
+          code[len++]=sroa_raw_inst(NYIR_STORE_LOCAL,-1,lo,-1,slot,loc);
+          code[len++]=sroa_raw_inst(NYIR_STORE_LOCAL,-1,sel.dst,-1,slot+1,loc);
+        }
+      }
+    }
+    for (size_t pc=0;pc<f->len;++pc) if(memory[pc]) nyr_inst_payload_free(&f->data[pc]);
+    free(f->data);f->data=code;f->len=len;f->cap=cap;f->next_value=next;
+    nyr_refresh_metadata(f);*changed=true;break;
+  }
+ done:
+  free(defs);free(kind);free(offset);free(queue);free(memory);
+  nyr_cfg_free(&cfg);nyr_use_def_free(&uses);return ok;
+}
+
 bool nyr_sroa_unified(nyr_func_t *f) {
   if (!f || f->len == 0)
     return true;
   bool any_promoted = false;
   for (int round = 0; round < 8; ++round) {
     bool promoted_stack = false;
+    if (!sroa_two_arrays(f, &promoted_stack)) return false;
+    if (promoted_stack) { any_promoted = true; continue; }
     if (!sroa_private_stack_fields(f, &promoted_stack))
       return false;
     if (!promoted_stack)

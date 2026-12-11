@@ -2687,6 +2687,62 @@ static const char *nyr_dump_arg_contract(uint8_t contract) {
   }
 }
 
+/* Detailed report mode streams variable-length operands directly instead of
+ * clipping large PHIs, calls, or symbol names into the console buffer. */
+static void nyr_dump_full_inst(FILE *out, const nyr_inst_t *in) {
+  if (in->op == NYIR_LABEL) {
+    fprintf(out, "L%" PRId64 ":", in->imm);
+  } else {
+    if (in->dst >= 0) fprintf(out, "v%d = ", in->dst);
+    fprintf(out, "%s", nyr_op_short(in));
+    if (in->op == NYIR_CONST_I64) fprintf(out, " %" PRId64, in->imm);
+    else if (in->op == NYIR_CONST_F64)
+      fprintf(out, " %.17g [bits=0x%016" PRIx64 "]", nyr_bits_to_f64(in->imm), (uint64_t)in->imm);
+    else if (in->op == NYIR_CONST_F32)
+      fprintf(out, " %.9g [bits=0x%08" PRIx32 "]", (double)nyr_bits_to_f32(in->imm), (uint32_t)in->imm);
+    else {
+      if (in->symbol) fprintf(out, " %s", in->symbol);
+      const int args[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+      for (size_t k = 0; k < sizeof(args)/sizeof(args[0]); ++k)
+        if (args[k] >= 0) fprintf(out, " %c=v%d", (int)('a'+k), args[k]);
+      for (size_t k = 0; k < in->extra_args_len; ++k)
+        fprintf(out, " arg%zu=v%d", k+6, in->extra_args[k]);
+      for (size_t k = 0; k < in->phi_incoming_len; ++k)
+        fprintf(out, "%sL%" PRId64 ":v%d", k ? ", " : " ",
+                in->phi_incoming[k].predecessor_label, in->phi_incoming[k].value);
+      if (in->op == NYIR_BR || in->op == NYIR_BR_IF) fprintf(out, " -> L%" PRId64, in->imm);
+      else if (in->imm || in->op == NYIR_LOAD_LOCAL || in->op == NYIR_STORE_LOCAL ||
+               in->op == NYIR_ADDR_LOCAL) fprintf(out, " #%" PRId64, in->imm);
+      if (in->op == NYIR_VEC8_CMP_I64) fprintf(out, " [%s]", nyr_cmp_i64_name(in->cmp));
+    }
+  }
+  if (in->scalar_class != NYIR_SCALAR_UNKNOWN)
+    fprintf(out, " [abi=%s]", nyr_dump_scalar_class(in->scalar_class));
+  if (in->flags) fprintf(out, " [flags=0x%x]", in->flags);
+  if (in->effects) fprintf(out, " [effects=0x%x]", in->effects);
+  if (in->alias_class) fprintf(out, " [alias=%u]", (unsigned)in->alias_class);
+  if (in->semantic_ownership) fprintf(out, " [ownership=%u]", (unsigned)in->semantic_ownership);
+  if (in->semantic_mutable) fputs(" [mutable]", out);
+  if (in->range.has_min) fprintf(out, " [min=%" PRId64 "]", in->range.min);
+  if (in->range.has_max) fprintf(out, " [max=%" PRId64 "]", in->range.max);
+  if (in->op == NYIR_CALL && in->imm > 0) {
+    size_t argc = (size_t)in->imm;
+    if (argc > NYIR_CALL_MAX_ARGS) argc = NYIR_CALL_MAX_ARGS;
+    for (size_t k = 0; k < argc; ++k) {
+      nyr_scalar_class_t cls = nyr_call_arg_class_get(in, k);
+      const char *contract = nyr_dump_arg_contract(nyr_call_arg_contract_get(in, k));
+      if (cls != NYIR_SCALAR_UNKNOWN || contract || (in->arg_sizes && in->arg_sizes[k]))
+        fprintf(out, " [arg%zu=%s%s%s,size=0x%x]", k, nyr_dump_scalar_class(cls),
+                contract ? "/" : "", contract ? contract : "", in->arg_sizes ? in->arg_sizes[k] : 0);
+    }
+  }
+  if (in->ret_aggregate_size)
+    fprintf(out, " [aggregate=%u,classes=%u/%u]", (unsigned)in->ret_aggregate_size,
+            (unsigned)in->ret_aggregate_classes[0], (unsigned)in->ret_aggregate_classes[1]);
+  if (in->debug.line) fprintf(out, " @%s:%u:%u", in->debug.file ? in->debug.file : "<source>",
+                              in->debug.line, in->debug.column ? in->debug.column : 1);
+}
+
 void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
   if (!out)
     out = stderr;
@@ -2715,7 +2771,16 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
   /*
    * Pack several live insts per line; elide nops with a run count.
    */
-  enum { PER_LINE = 5 };
+  if (getenv("NYTRIX_FULL_NYIR_DUMP")) {
+    for (size_t i = 0; i < f->len; ++i) {
+      if (f->data[i].op == NYIR_NOP) continue;
+      fprintf(out, "  %5zu ", i);
+      nyr_dump_full_inst(out, &f->data[i]);
+      fputc('\n', out);
+    }
+    return;
+  }
+  const int per_line = 5;
   int on_line = 0;
   size_t nop_run = 0;
   char ibuf[1024];
@@ -2734,7 +2799,7 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
       fprintf(out, "%s---%zunop%s", muted, nop_run, reset);
       ++on_line;
       nop_run = 0;
-      if (on_line >= PER_LINE) {
+      if (on_line >= per_line) {
         fputc('\n', out);
         on_line = 0;
       }
@@ -2804,7 +2869,7 @@ void nyr_dump(FILE *out, const nyr_func_t *f, const char *name) {
       fputs("  ", out);
     fprintf(out, "%s%s%s", opcode, ibuf, reset);
     ++on_line;
-    if (on_line >= PER_LINE || f->data[i].op == NYIR_LABEL ||
+    if (on_line >= per_line || f->data[i].op == NYIR_LABEL ||
         f->data[i].op == NYIR_BR || f->data[i].op == NYIR_BR_IF ||
         f->data[i].op == NYIR_RET) {
       fputc('\n', out);
@@ -3008,9 +3073,11 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
   size_t blen = before ? before->len : 0;
   size_t alen = after->len;
   size_t n = blen > alen ? blen : alen;
-  char abuf[160], bbuf[160];
-  int shown = 0;
-  enum { MAX_DIFF_LINES = 400 };
+  char abuf[4096], bbuf[4096];
+  size_t shown = 0;
+  bool full = getenv("NYTRIX_FULL_NYIR_DUMP") != NULL;
+  size_t limit = full ? SIZE_MAX : 400;
+  int per_line = full ? 1 : 5;
 
   /*
    * Packed changes under the -- <pass> status line: ~i:new  -i  +i:new
@@ -3018,7 +3085,7 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
   (void)pass_tag;
   fprintf(out, "    ");
   int on_line = 0;
-  for (size_t i = 0; i < n && shown < MAX_DIFF_LINES; ++i) {
+  for (size_t i = 0; i < n && shown < limit; ++i) {
     const nyr_inst_t *bi = before && i < blen ? &before->data[i] : NULL;
     const nyr_inst_t *ai = i < alen ? &after->data[i] : NULL;
     bool bnop = !bi || bi->op == NYIR_NOP;
@@ -3028,14 +3095,17 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
     if (bi && ai && nyr_inst_same(bi, ai))
       continue;
 
-    if (on_line >= 5) {
+    if (on_line >= per_line) {
       fputc('\n', out);
       fprintf(out, "    ");
       on_line = 0;
     } else if (on_line)
       fputs("  ", out);
 
-    if (bnop && !anop) {
+    if (full) {
+      fprintf(out, "%c%zu:", bnop ? '+' : anop ? '-' : '~', i);
+      nyr_dump_full_inst(out, anop ? bi : ai);
+    } else if (bnop && !anop) {
       nyr_fmt_inst(ai, abuf, sizeof(abuf));
       fprintf(out, "%s+%zu:%s%s", addc, i, abuf, reset);
     } else if (!bnop && anop) {
@@ -3050,7 +3120,7 @@ void nyr_dump_diff(FILE *out, const nyr_func_t *before, const nyr_func_t *after,
   }
   if (shown == 0)
     fprintf(out, "%s(unchanged)%s", muted, reset);
-  else if (shown >= MAX_DIFF_LINES)
+  else if (shown >= limit)
     fprintf(out, "  %s---%s", muted, reset);
   fputc('\n', out);
 }

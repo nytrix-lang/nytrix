@@ -3331,6 +3331,15 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     set(NYR_C_TEST_DIR "${NYTRIX_ROOT}/src/code/test/lang")
     set(NYR_C_TEST_OUTPUT_DIR "${CMAKE_BINARY_DIR}/nyr-c-tests")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # The gate regression substitutes a counting SLP stub, so compile it
+      # separately from ny-full's real SLP implementation.
+      add_executable(nyr-memcombine-gate-test
+        "${NYTRIX_ROOT}/src/code/test/backend/passes/value/memcombine_gate.c"
+        "${NYTRIX_ROOT}/src/code/backend/passes/value/memcombine.c")
+      target_include_directories(nyr-memcombine-gate-test PRIVATE
+        "${NYTRIX_ROOT}/src" "${NYTRIX_ROOT}/src/include")
+      add_test(NAME nyr-memcombine-gate COMMAND nyr-memcombine-gate-test)
+
       add_executable(nyr-packetize-test
         "${NYTRIX_ROOT}/src/code/test/backend/passes/loops/packetize.c"
         "${NYTRIX_ROOT}/src/code/backend/runtime/disasm.c")

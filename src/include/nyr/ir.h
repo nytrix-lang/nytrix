@@ -125,7 +125,7 @@ typedef enum {
   NYIR_VEC8_FMA_F32,
   NYIR_VEC8_SET1_F32,
   NYIR_VEC8_SHUFFLE_F32,
-  /* SIMD vec4 packed i64 */
+  /* SIMD VEC4 names 128-bit storage: exactly two i64 lanes, 16 bytes. */
   NYIR_VEC4_LOAD_I64,
   NYIR_VEC4_STORE_I64,
   NYIR_VEC4_ADD_I64,
@@ -136,9 +136,8 @@ typedef enum {
   NYIR_VEC4_SHL_I64,
   NYIR_VEC4_SAR_I64,
   NYIR_VEC4_REDUCE_ADD_I64, /* dst = scalar a + sum of two i64 lanes in b */
-  /* SIMD vec8 packed i64 (256-bit, 4--i64).  Verifier/type-map/vectorizer
-   * are fully wired.  Object encoders lower these through the NIR-fallback
-   * path until native ymm (x86-64) / SVE (AArch64) emission is added. */
+  /* SIMD VEC8 names 256-bit storage: exactly four i64 lanes, 32 bytes.
+   * These names describe storage width, not the number of i64 lanes. */
   NYIR_VEC8_LOAD_I64,
   NYIR_VEC8_STORE_I64,
   NYIR_VEC8_ADD_I64,
@@ -1124,6 +1123,10 @@ bool nyr_inline_general(nyr_func_t *f);
  * self-call sites. `func_name` identifies this function's own calls; without
  * a matching name the pass leaves the body unchanged. */
 bool nyr_inline_self_recursive(nyr_func_t *f, const char *func_name);
+/* Clone a recursive function with a proved invariant constant formal. */
+bool nyr_specialize_recursive_formal(const nyr_func_t *f, const char *name,
+                                      size_t formal, int64_t value,
+                                      const char *clone_name, nyr_func_t *out);
 /* Propagate constants through conservative local pure calls. */
 bool nyr_ipa_constprop(nyr_func_t *f);
 bool nyr_ipa_finite_specialize(nyr_func_t *f);

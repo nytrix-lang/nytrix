@@ -107,7 +107,76 @@ static bool check_arithmetic_shift_ranges(void) {
   return true;
 }
 
+static bool check_buffer_phi_range(int mode) {
+  nyr_func_t f;nyr_opt_begin(&f);nyr_opt_label(&f,1);
+  int n=nyr_opt_const(&f,2),width=nyr_opt_const(&f,8);
+  nyr_inst_t al=nyr_opt_inst(NYIR_CALL);al.symbol="rt_tbuf_new_typed_raw";al.imm=2;
+  al.a=n;al.b=width;al.scalar_class=NYIR_SCALAR_TYPED_BUFFER;
+  int root=nyr_ir_emit(&f,al),other=mode==1?nyr_ir_emit(&f,al):root;
+  int addr=nyr_opt_binop(&f,NYIR_ADD_I64,other,nyr_opt_const(&f,mode==2?16:8));
+  nyr_inst_t st=nyr_opt_inst(NYIR_STORE_I64);st.scalar_class=NYIR_SCALAR_I64_RAW;
+  st.a=root;st.c=nyr_opt_const(&f,3);nyr_ir_emit(&f,st);
+  int cond=ny_load_local(&f,0);nyr_opt_br_if(&f,cond,3);nyr_opt_br(&f,2);
+  nyr_opt_label(&f,2);nyr_opt_br(&f,4);nyr_opt_label(&f,3);nyr_opt_br(&f,4);
+  nyr_opt_label(&f,4);int joined=f.next_value;nyr_opt_phi(&f,2,root,3,addr);
+  nyr_inst_t ld=nyr_opt_inst(NYIR_LOAD_I64);ld.scalar_class=NYIR_SCALAR_I64_RAW;ld.a=joined;
+  int value=nyr_ir_emit(&f,ld);nyr_opt_ret(&f,value);
+  bool ok=nyr_opt_verify(&f,"buffer-phi-before");nyr_vrp(&f);
+  const nyr_inst_t *def=ny_find_def(&f,value);
+  ok=ok&&nyr_opt_verify(&f,"buffer-phi-after")&&
+    (mode?ny_unknown_range(def):ny_exact_range(def,0,3));
+  if(!ok)nyr_dump(stderr,&f,"buffer-phi");
+  nyr_ir_func_free(&f);return ok;
+}
+
+static bool check_buffer_pointer_cycle(int mode) {
+  nyr_func_t f;nyr_opt_begin(&f);nyr_opt_label(&f,1);
+  int count=nyr_opt_const(&f,4),width=nyr_opt_const(&f,8);
+  nyr_inst_t al=nyr_opt_inst(NYIR_CALL);al.symbol="rt_tbuf_new_typed_raw";al.imm=2;
+  al.a=count;al.b=width;al.scalar_class=NYIR_SCALAR_TYPED_BUFFER;
+  int root=nyr_ir_emit(&f,al),other=mode==2?nyr_ir_emit(&f,al):root;
+  int zero=nyr_opt_const(&f,0),one=nyr_opt_const(&f,1),three=nyr_opt_const(&f,3);
+  nyr_opt_br(&f,2);nyr_opt_label(&f,2);
+  int i=f.next_value;size_t ip=f.len;nyr_opt_phi(&f,1,zero,3,zero);
+  int ptr=f.next_value;size_t pp=f.len;nyr_opt_phi(&f,1,root,3,root);
+  nyr_opt_br_if(&f,nyr_opt_cmp(&f,i,count,NYIR_CMP_LT),3);nyr_opt_br(&f,4);
+  nyr_opt_label(&f,3);
+  nyr_inst_t st=nyr_opt_inst(NYIR_STORE_I64);st.scalar_class=NYIR_SCALAR_I64_RAW;
+  st.a=ptr;st.c=three;nyr_ir_emit(&f,st);
+  int next=nyr_opt_binop(&f,NYIR_ADD_I64,mode==2?other:ptr,width);
+  int ni=nyr_opt_binop(&f,NYIR_ADD_I64,i,one);nyr_opt_br(&f,2);
+  f.data[ip].phi_incoming[1].value=ni;f.data[pp].phi_incoming[1].value=next;
+  nyr_opt_label(&f,4);
+  nyr_inst_t ld=nyr_opt_inst(NYIR_LOAD_I64);ld.scalar_class=NYIR_SCALAR_I64_RAW;
+  ld.a=mode==1?ptr:root;int result=nyr_ir_emit(&f,ld);nyr_opt_ret(&f,result);
+  bool ok=nyr_opt_verify(&f,"buffer-cycle-before") && nyr_vrp(&f);
+  const nyr_inst_t *def=ny_find_def(&f,result);
+  ok=ok&&nyr_opt_verify(&f,"buffer-cycle-after")&&
+    (mode?ny_unknown_range(def):ny_exact_range(def,0,3));
+  if(!ok)nyr_dump(stderr,&f,"buffer-cycle");
+  nyr_ir_func_free(&f);return ok;
+}
+
+static bool check_signed_i32_store_range(void) {
+  nyr_func_t f;nyr_opt_begin(&f);
+  nyr_inst_t al=nyr_opt_inst(NYIR_CALL);al.symbol="rt_tbuf_new_typed_raw";al.imm=2;
+  al.a=nyr_opt_const(&f,1);al.b=nyr_opt_const(&f,4);al.scalar_class=NYIR_SCALAR_TYPED_BUFFER;
+  int root=nyr_ir_emit(&f,al);
+  nyr_inst_t st=nyr_opt_inst(NYIR_STORE_I64);st.scalar_class=NYIR_SCALAR_I64_RAW;
+  st.a=root;st.c=nyr_opt_const(&f,UINT32_MAX);st.flags=NYIR_INST_F_MEM_I32;nyr_ir_emit(&f,st);
+  nyr_inst_t ld=nyr_opt_inst(NYIR_LOAD_I64);ld.scalar_class=NYIR_SCALAR_I64_RAW;
+  ld.a=root;ld.flags=NYIR_INST_F_MEM_I32;int result=nyr_ir_emit(&f,ld);nyr_opt_ret(&f,result);
+  bool ok=nyr_opt_verify(&f,"signed-i32-before");nyr_vrp(&f);
+  const nyr_inst_t *def=ny_find_def(&f,result);
+  ok=ok&&nyr_opt_verify(&f,"signed-i32-after")&&ny_exact_range(def,INT32_MIN,INT32_MAX);
+  if(!ok)nyr_dump(stderr,&f,"signed-i32-range");
+  nyr_ir_func_free(&f);return ok;
+}
+
 int main(void) {
+  for (int mode=0;mode<3;++mode) if(!check_buffer_phi_range(mode)) return 1;
+  for(int mode=0;mode<3;++mode) if(!check_buffer_pointer_cycle(mode))return 1;
+  if(!check_signed_i32_store_range())return 1;
   if (!check_magic_remainder_range() || !check_arithmetic_shift_ranges())
     return 1;
   nyr_func_t f;

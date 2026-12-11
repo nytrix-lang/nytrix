@@ -925,5 +925,11 @@ assert(int(disassembled_assembly.get("code", 127)) == 0 &&
        (str(disassembled_assembly.get("stdout", ""))).contains("dec") &&
        (str(disassembled_assembly.get("stdout", ""))).contains("0x2a,%al"),
        "unit immediates and constant returns use compact valid encodings")
+assert(is_ok(assembly_text) &&
+       (unwrap(assembly_text)).contains(
+           "ny_fn_small:\n\t.byte\t0x31,0xc0,0xb0,0x2a,0xc3\n") &&
+       (unwrap(assembly_text)).contains(
+           "ny_fn_zero:\n\t.byte\t0x31,0xc0,0xc3\n"),
+       "constant return literals are materialized only once")
 NY
 }

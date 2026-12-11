@@ -57,6 +57,12 @@ static int nyr_port_align(int n, int align) {
   return (n + align - 1) & ~(align - 1);
 }
 
+static int nyr_port_slot_base(const nyr_port_ctx_t *c) {
+  /* A PowerPC64 callee saves its LR in the caller's linkage area at 16(1).
+   * Never put live NYIR values or locals in that reserved stack region. */
+  return c->kind == NY_PORT_POWERPC ? 32 : 0;
+}
+
 static const char *nyr_port_reg_name(const nyr_port_ctx_t *c, const char *reg) {
   if (c && c->kind == NY_PORT_POWERPC && reg && reg[0] == 'r' &&
       reg[1] >= '0' && reg[1] <= '9')
@@ -87,10 +93,11 @@ static bool nyr_port_compute_frame(nyr_port_ctx_t *c) {
    * Reserve space for the largest prologue and alignment adjustment
    * before performing any signed frame or offset arithmetic.
    */
+  const int frame_overhead = c->kind == NY_PORT_POWERPC ? 40 : 32;
   if ((uint64_t)value_slots + (uint64_t)c->max_local_slot >
-      (uint64_t)(INT_MAX - 47) / (unsigned)c->word_bytes)
+      (uint64_t)(INT_MAX - frame_overhead - 15) / (unsigned)c->word_bytes)
     goto overflow;
-  c->local_base = value_slots * c->word_bytes;
+  c->local_base = nyr_port_slot_base(c) + value_slots * c->word_bytes;
   int spill = (value_slots + c->max_local_slot) * c->word_bytes;
   if (c->kind == NY_PORT_BPF)
     c->frame_bytes = nyr_port_align(spill, 8);
@@ -98,6 +105,9 @@ static bool nyr_port_compute_frame(nyr_port_ctx_t *c) {
     c->frame_bytes = value_slots + c->max_local_slot;
   else if (c->kind == NY_PORT_AVR)
     c->frame_bytes = nyr_port_align(spill, 2);
+  else if (c->kind == NY_PORT_POWERPC)
+    /* Linkage area below spills; saved r31 above them. */
+    c->frame_bytes = nyr_port_align(spill + frame_overhead, 16);
   else
     c->frame_bytes = nyr_port_align(spill + 32, 16);
   return true;
@@ -107,7 +117,7 @@ overflow:
 }
 
 static int nyr_port_value_off(nyr_port_ctx_t *c, int value) {
-  return value * c->word_bytes;
+  return nyr_port_slot_base(c) + value * c->word_bytes;
 }
 
 static int nyr_port_local_off(nyr_port_ctx_t *c, int local) {
@@ -118,6 +128,8 @@ static bool nyr_port_load_slot(nyr_port_ctx_t *c, const char *reg, int off);
 static bool nyr_port_store_slot(nyr_port_ctx_t *c, int off, const char *reg);
 static bool nyr_port_load_value(nyr_port_ctx_t *c, const char *reg, int value);
 static bool nyr_port_store_value(nyr_port_ctx_t *c, int value, const char *reg);
+static bool nyr_port_powerpc_mov_imm(nyr_port_ctx_t *c, const char *reg,
+                                     int64_t value);
 
 static bool nyr_port_check_value(nyr_port_ctx_t *c, int value,
                                  const char *what) {
@@ -234,8 +246,12 @@ static bool nyr_port_load_slot(nyr_port_ctx_t *c, const char *reg, int off) {
   case NY_PORT_MIPS:
     return nyr_printf(c->w, "\tld\t%s, %d($fp)\n", reg, off);
   case NY_PORT_POWERPC:
-    return nyr_printf(c->w, "\tld\t%s, %d(31)\n", nyr_port_reg_name(c, reg),
-                      off);
+    if (off <= INT16_MAX)
+      return nyr_printf(c->w, "\tld\t%s, %d(31)\n",
+                        nyr_port_reg_name(c, reg), off);
+    return nyr_port_powerpc_mov_imm(c, "r0", off) &&
+           nyr_printf(c->w, "\tldx\t%s, 31, 0\n",
+                      nyr_port_reg_name(c, reg));
   case NY_PORT_AVR: {
     unsigned first = 0;
     if (off < 0 || !nyr_port_avr_reg_range(reg, &first)) {
@@ -271,8 +287,12 @@ static bool nyr_port_store_slot(nyr_port_ctx_t *c, int off, const char *reg) {
   case NY_PORT_MIPS:
     return nyr_printf(c->w, "\tsd\t%s, %d($fp)\n", reg, off);
   case NY_PORT_POWERPC:
-    return nyr_printf(c->w, "\tstd\t%s, %d(31)\n", nyr_port_reg_name(c, reg),
-                      off);
+    if (off <= INT16_MAX)
+      return nyr_printf(c->w, "\tstd\t%s, %d(31)\n",
+                        nyr_port_reg_name(c, reg), off);
+    return nyr_port_powerpc_mov_imm(c, "r0", off) &&
+           nyr_printf(c->w, "\tstdx\t%s, 31, 0\n",
+                      nyr_port_reg_name(c, reg));
   case NY_PORT_AVR: {
     unsigned first = 0;
     if (off < 0 || !nyr_port_avr_reg_range(reg, &first)) {
@@ -3445,13 +3465,23 @@ static bool nyr_port_header(nyr_port_ctx_t *c) {
                       "\tmove\t$fp, $sp\n",
                       c->frame_bytes, c->frame_bytes - 8, c->frame_bytes - 16);
   case NY_PORT_POWERPC:
-    return nyr_printf(c->w,
-                      "\tmflr\t0\n"
-                      "\tstd\t0, 16(1)\n"
-                      "\tstdu\t1, -%d(1)\n"
-                      "\tstd\t31, %d(1)\n"
-                      "\tmr\t31, 1\n",
-                      c->frame_bytes, c->frame_bytes - 8);
+    if (!nyr_put(c->w, "\tmflr\t0\n\tstd\t0, 16(1)\n"))
+      return false;
+    if (c->frame_bytes <= 32768) {
+      if (!nyr_printf(c->w, "\tstdu\t1, -%d(1)\n", c->frame_bytes))
+        return false;
+    } else if (!nyr_port_powerpc_mov_imm(c, "r0", -(int64_t)c->frame_bytes) ||
+               !nyr_put(c->w, "\tstdux\t1, 1, 0\n")) {
+      return false;
+    }
+    if (c->frame_bytes - 8 <= INT16_MAX) {
+      if (!nyr_printf(c->w, "\tstd\t31, %d(1)\n", c->frame_bytes - 8))
+        return false;
+    } else if (!nyr_port_powerpc_mov_imm(c, "r0", c->frame_bytes - 8) ||
+               !nyr_put(c->w, "\tstdx\t31, 1, 0\n")) {
+      return false;
+    }
+    return nyr_put(c->w, "\tmr\t31, 1\n");
   case NY_PORT_AVR: {
     if (c->frame_bytes < 0 || c->frame_bytes > UINT16_MAX) {
       nyr_set_error(c->err, c->err_len,
@@ -3568,13 +3598,14 @@ static bool nyr_port_footer(nyr_port_ctx_t *c, bool tag_return) {
                       "\tjr\t$ra\n\tnop\n",
                       c->frame_bytes - 8, c->frame_bytes - 16, c->frame_bytes);
   case NY_PORT_POWERPC:
-    return nyr_printf(c->w,
-                      "\taddi\t1, 31, %d\n"
-                      "\tld\t0, 16(1)\n"
-                      "\tld\t31, -8(1)\n"
-                      "\tmtlr\t0\n"
-                      "\tblr\n",
-                      c->frame_bytes);
+    /* The update-form prologue stores the caller's SP at 0(31).  Read the
+     * backchain rather than encoding a potentially out-of-range addi. */
+    return nyr_put(c->w,
+                   "\tld\t1, 0(31)\n"
+                   "\tld\t0, 16(1)\n"
+                   "\tld\t31, -8(1)\n"
+                   "\tmtlr\t0\n"
+                   "\tblr\n");
   case NY_PORT_AVR: {
     unsigned frame_delta = (0u - (unsigned)c->frame_bytes) & 0xffffu;
     if (!nyr_printf(c->w,

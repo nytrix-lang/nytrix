@@ -871,15 +871,29 @@ bool nir_value_range_at(const nyr_func_t *f, const nyr_value_fact_t *facts,
   return result;
 }
 
-bool nir_operands_same_value(const nyr_func_t *f, int a, int b, size_t at) {
+bool nir_operands_same_value_defs(const nyr_func_t *f, int a, int b,
+                                 size_t at, const int *defs, size_t ndefs) {
   if (a >= 0 && a == b)
     return true;
-  if (!f || a < 0 || b < 0)
+  if (!f || a < 0 || b < 0 || at > f->len)
     return false;
   size_t ia = 0;
   size_t ib = 0;
   bool have_a = false;
   bool have_b = false;
+  /* The caller can supply a definition map for the unchanged instruction
+   * layout. Only use entries strictly before the querying instruction. */
+  if (defs && (size_t)a < ndefs && (size_t)b < ndefs) {
+    int pa = defs[a], pb = defs[b];
+    if (pa >= 0 && (size_t)pa < at && f->data[pa].dst == a) {
+      ia = (size_t)pa;
+      have_a = true;
+    }
+    if (pb >= 0 && (size_t)pb < at && f->data[pb].dst == b) {
+      ib = (size_t)pb;
+      have_b = true;
+    }
+  }
   for (size_t j = at; j > 0 && (!have_a || !have_b); --j) {
     const nyr_inst_t *def = &f->data[j - 1];
     if (!have_a && def->dst == a) {
@@ -920,6 +934,10 @@ bool nir_operands_same_value(const nyr_func_t *f, int a, int b, size_t at) {
     return true;
   }
   return false;
+}
+
+bool nir_operands_same_value(const nyr_func_t *f, int a, int b, size_t at) {
+  return nir_operands_same_value_defs(f, a, b, at, NULL, 0);
 }
 
 bool nir_range_excludes_int64_min(const nyr_range_t *r) {

@@ -268,7 +268,9 @@ int main(void) {
       return 1;
     }
   }
-  /* Do not treat arbitrary i64 boxing as pure: large values allocate. */
+  /*
+   * Do not treat arbitrary i64 boxing as pure: large values allocate.
+   */
   const struct {
     const char *name;
     unsigned effects;

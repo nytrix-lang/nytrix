@@ -597,6 +597,315 @@ static bool iv_secondary_linear(const nyr_func_t *f, const int *defs,
   return true;
 }
 
+/* Exact affine expressions over at most one invariant SSA value, evaluated
+ * modulo 2^64. State transitions and predicates must be fully constant. */
+typedef struct {
+  uint64_t c, k;
+} iv_cycle_expr_t;
+
+typedef struct {
+  const nyr_func_t *f;
+  const nyr_cfg_t *cfg;
+  const iv_loop_t *loop;
+  const int *defs;
+  int state, invariant;
+  uint64_t current;
+  unsigned state_count;
+  int states[4];
+  uint64_t currents[4];
+  unsigned fuel;
+} iv_cycle_eval_t;
+
+static bool iv_cycle_raw(const nyr_inst_t *in) {
+  return (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW) &&
+         !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME));
+}
+
+/* No guessed ranges or arbitrary constant execution. The fuel bounds both
+ * expression depth and repeated traversal of DAGs. A runtime leaf must be a
+ * previously computed scalar SSA value which dominates the loop. */
+static bool iv_cycle_eval(iv_cycle_eval_t *ev, int value, unsigned depth,
+                          bool symbolic, iv_cycle_expr_t *out) {
+  if (depth > 24 || !ev->fuel || value < 0 || value >= ev->f->next_value)
+    return false;
+  --ev->fuel;
+  if (value == ev->state) {
+    *out = (iv_cycle_expr_t){ev->current, 0};
+    return true;
+  }
+  for (unsigned j = 0; j < ev->state_count; ++j)
+    if (value == ev->states[j]) {
+      *out = (iv_cycle_expr_t){ev->currents[j], 0};
+      return true;
+    }
+  int di = ev->defs[value];
+  if (di < 0 || (size_t)di >= ev->f->len)
+    return false;
+  const nyr_inst_t *in = &ev->f->data[di];
+  if (!iv_cycle_raw(in))
+    return false;
+  if (in->op == NYIR_CONST_I64) {
+    *out = (iv_cycle_expr_t){(uint64_t)in->imm, 0};
+    return true;
+  }
+  if (symbolic && (size_t)di < ev->loop->header_idx &&
+      in->op != NYIR_COPY &&
+      nyr_cfg_dominates(ev->cfg, ev->cfg->inst_block[di],
+                        ev->loop->header_block)) {
+    if (ev->invariant >= 0 && ev->invariant != value)
+      return false;
+    ev->invariant = value;
+    *out = (iv_cycle_expr_t){0, 1};
+    return true;
+  }
+  if (nyr_effective_effects(in) != NYIR_EFFECT_NONE)
+    return false;
+  iv_cycle_expr_t a, b;
+  if (!iv_cycle_eval(ev, in->a, depth + 1, symbolic, &a))
+    return false;
+  if (in->op == NYIR_COPY) {
+    *out = a;
+    return true;
+  }
+  if (!iv_cycle_eval(ev, in->b, depth + 1, symbolic, &b))
+    return false;
+  switch (in->op) {
+  case NYIR_ADD_I64:
+    *out = (iv_cycle_expr_t){a.c + b.c, a.k + b.k}; return true;
+  case NYIR_SUB_I64:
+    *out = (iv_cycle_expr_t){a.c - b.c, a.k - b.k}; return true;
+  case NYIR_MUL_I64:
+    if (a.k && b.k) return false;
+    *out = (iv_cycle_expr_t){a.c * b.c, a.k * b.c + a.c * b.k}; return true;
+  case NYIR_SHL_I64:
+    if (b.k || b.c >= 64) return false;
+    *out = (iv_cycle_expr_t){a.c << b.c, a.k << b.c}; return true;
+  case NYIR_SELECT_I64: {
+    iv_cycle_expr_t c;
+    if (a.k || !iv_cycle_eval(ev, in->c, depth + 1, symbolic, &c))
+      return false;
+    *out = a.c ? b : c;
+    return true;
+  }
+  default: break;
+  }
+  if (a.k || b.k)
+    return false;
+  out->k = 0;
+  switch (in->op) {
+  case NYIR_AND_I64: out->c = a.c & b.c; return true;
+  case NYIR_OR_I64: out->c = a.c | b.c; return true;
+  case NYIR_XOR_I64: out->c = a.c ^ b.c; return true;
+  case NYIR_SAR_I64:
+    if (b.c >= 64) return false;
+    out->c = a.c >> b.c;
+    if ((int64_t)a.c < 0 && b.c) out->c |= UINT64_MAX << (64u - b.c);
+    return true;
+  case NYIR_CMP_I64:
+    if (in->imm != 0) return false;
+    switch (in->cmp) {
+    case NYIR_CMP_EQ: out->c = a.c == b.c; return true;
+    case NYIR_CMP_NE: out->c = a.c != b.c; return true;
+    case NYIR_CMP_LT: out->c = (int64_t)a.c < (int64_t)b.c; return true;
+    case NYIR_CMP_LE: out->c = (int64_t)a.c <= (int64_t)b.c; return true;
+    case NYIR_CMP_GT: out->c = (int64_t)a.c > (int64_t)b.c; return true;
+    case NYIR_CMP_GE: out->c = (int64_t)a.c >= (int64_t)b.c; return true;
+    }
+    return false;
+  default: return false;
+  }
+}
+
+/* Fold a sum of a pure periodic state recurrence. Prove an exact cycle by
+ * returning to the initial state, then multiply its contribution by the
+ * number of whole cycles and account for the remainder. No workload names,
+ * assumed periods or guessed ranges; unknown states simply stay in the loop. */
+static bool iv_periodic_sum(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                            const iv_loop_t *lp, const int *defs,
+                            const bool *members, const basic_iv_t *index,
+                            const nyr_inst_t *cmp, int64_t cmp_const,
+                            size_t exit_idx, size_t exit_cond_block,
+                            int accumulator, int term, int64_t extra,
+                            int64_t trips,
+                            iv_cycle_expr_t *total, int *invariant) {
+  enum { MAX_PERIOD = 1024, MAX_EVAL_FUEL = 256, MAX_BODY = 128 };
+  size_t phi_end = header_phi_end(f, lp->header_idx);
+  if (getenv("NYTRIX_NO_PERIODIC_SUM") || trips < 8 ||
+      exit_cond_block != lp->header_block || exit_idx <= lp->back_idx ||
+      exit_idx - lp->header_idx > MAX_BODY ||
+      phi_end - lp->header_idx < 4 || phi_end - lp->header_idx > 9 ||
+      !iv_cycle_raw(cmp) || cmp->imm != 0 ||
+      (ny_i128)index->init + (ny_i128)trips * index->step > INT64_MAX)
+    return false;
+  /* Independently validate the constant counter inputs with the same exact
+   * evaluator used for the cycle. Do not rely on a width-changing constant
+   * fold or a range assumption made by an earlier pass. */
+  iv_cycle_eval_t counter = {.f = f, .cfg = cfg, .loop = lp, .defs = defs,
+                              .state = -1, .invariant = -1,
+                              .fuel = MAX_EVAL_FUEL};
+  iv_cycle_expr_t initial, limit, increment;
+  int limit_v = iv_root_copy(f, defs, cmp->a) == index->iv ? cmp->b : cmp->a;
+  const nyr_inst_t *update = &f->data[index->update_idx];
+  int step_v = iv_root_copy(f, defs, update->a) == index->iv ? update->b
+                                                           : update->a;
+  if (!iv_cycle_eval(&counter, index->init_v, 0, false, &initial) ||
+      !iv_cycle_eval(&counter, limit_v, 0, false, &limit) ||
+      !iv_cycle_eval(&counter, step_v, 0, false, &increment) ||
+      initial.c != (uint64_t)index->init || limit.c != (uint64_t)cmp_const ||
+      (update->op == NYIR_SUB_I64 ? 0u - increment.c : increment.c) !=
+          (uint64_t)index->step)
+    return false;
+  /* Every iteration must execute exactly one latch. Reject internal branches,
+   * nested loops, nonlocal entries, address-taken labels and extra live-outs. */
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (members[b] && b != lp->header_block && b != lp->latch_block)
+      return false;
+  }
+  size_t h = lp->header_block, l = lp->latch_block;
+  if (h == l || cfg->pred_offsets[h + 1] - cfg->pred_offsets[h] != 2 ||
+      cfg->pred_offsets[l + 1] - cfg->pred_offsets[l] != 1 ||
+      cfg->pred_blocks[cfg->pred_offsets[l]] != h ||
+      cfg->succ_offsets[l + 1] - cfg->succ_offsets[l] != 1 ||
+      cfg->succ_blocks[cfg->succ_offsets[l]] != h)
+    return false;
+  for (size_t i = lp->header_idx; i < exit_idx; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL) {
+      if (in->flags & NYIR_INST_F_LABEL_ADDRESS_TAKEN) return false;
+      continue;
+    }
+    if (in->op == NYIR_NOP || in->op == NYIR_BR || in->op == NYIR_BR_IF) {
+      if (in->flags & NYIR_INST_F_CONSTANT_TIME) return false;
+      continue;
+    }
+    if (!iv_cycle_raw(in) || nyr_effective_effects(in) != NYIR_EFFECT_NONE)
+      return false;
+  }
+  /* The existing rewrite keeps only the accumulator's exit value. */
+  nyr_use_def_t uses = {0};
+  if (!nyr_build_use_def(f, &uses))
+    return false;
+  bool liveout_ok = true;
+  for (size_t i = lp->header_idx + 1; i < exit_idx && liveout_ok; ++i) {
+    int v = f->data[i].dst;
+    if (v < 0 || v == accumulator || (size_t)v >= uses.value_count)
+      continue;
+    for (size_t u = uses.offsets[v]; u < uses.offsets[v + 1]; ++u)
+      if (uses.users[u] <= lp->header_idx || uses.users[u] >= exit_idx) {
+        liveout_ok = false;
+        break;
+      }
+  }
+  nyr_use_def_free(&uses);
+  if (!liveout_ok)
+    return false;
+  /* Try independent, constant-seeded state PHIs. The state evolution must
+   * never depend on the symbolic invariant or on another loop-carried value. */
+  for (size_t p = lp->header_idx + 1; p < phi_end; ++p) {
+    const nyr_inst_t *phi = &f->data[p];
+    if (phi->op != NYIR_PHI || phi->dst == index->iv ||
+        phi->dst == accumulator || phi->phi_incoming_len != 2)
+      continue;
+    int seed_v = -1, next_v = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      if (phi->phi_incoming[k].predecessor_label == index->latch_label)
+        next_v = phi->phi_incoming[k].value;
+      else if (phi->phi_incoming[k].predecessor_label == index->pre_label)
+        seed_v = phi->phi_incoming[k].value;
+    }
+    iv_cycle_eval_t ev = {.f = f, .cfg = cfg, .loop = lp, .defs = defs,
+                          .state = -1, .invariant = -1, .fuel = MAX_EVAL_FUEL};
+    iv_cycle_expr_t seed;
+    if (next_v < 0 || !iv_cycle_eval(&ev, seed_v, 0, false, &seed))
+      continue;
+    ev.state = phi->dst;
+    ev.current = seed.c;
+    iv_cycle_expr_t prefix[MAX_PERIOD + 1];
+    prefix[0] = (iv_cycle_expr_t){0, 0};
+    for (unsigned k = 1; k <= MAX_PERIOD && k <= (uint64_t)trips / 4; ++k) {
+      iv_cycle_expr_t contribution, next;
+      ev.fuel = MAX_EVAL_FUEL;
+      if (!iv_cycle_eval(&ev, term, 0, true, &contribution) ||
+          !iv_cycle_eval(&ev, next_v, 0, false, &next))
+        break;
+      prefix[k] = (iv_cycle_expr_t){prefix[k - 1].c + contribution.c +
+                                        (uint64_t)extra,
+                                    prefix[k - 1].k + contribution.k};
+      if (next.c == seed.c) {
+        uint64_t cycles = (uint64_t)trips / k, rem = (uint64_t)trips % k;
+        *total = (iv_cycle_expr_t){prefix[k].c * cycles + prefix[rem].c,
+                                   prefix[k].k * cycles + prefix[rem].k};
+        *invariant = ev.invariant;
+        return true;
+      }
+      ev.current = next.c;
+    }
+  }
+  /* A coupled recurrence may have a transient prefix before reaching a
+   * cycle. Track the exact tuple, updating all state lanes simultaneously. */
+  iv_cycle_eval_t ev = {.f=f, .cfg=cfg, .loop=lp, .defs=defs,
+                        .state=-1, .invariant=-1, .fuel=MAX_EVAL_FUEL};
+  int next_v[4];
+  for (size_t p = lp->header_idx + 1; p < phi_end; ++p) {
+    const nyr_inst_t *phi = &f->data[p];
+    if (phi->op != NYIR_PHI || phi->dst == index->iv || phi->dst == accumulator)
+      continue;
+    if (phi->phi_incoming_len != 2 || ev.state_count == 4) return false;
+    int seed_v = -1, nv = -1;
+    for (size_t j = 0; j < 2; ++j) {
+      if (phi->phi_incoming[j].predecessor_label == index->pre_label)
+        seed_v = phi->phi_incoming[j].value;
+      if (phi->phi_incoming[j].predecessor_label == index->latch_label)
+        nv = phi->phi_incoming[j].value;
+    }
+    iv_cycle_expr_t seed;
+    /* Do not expose already collected loop PHIs to seed evaluation. */
+    iv_cycle_eval_t se = ev; se.state_count = 0; se.fuel = MAX_EVAL_FUEL;
+    if (nv < 0 || !iv_cycle_eval(&se, seed_v, 0, false, &seed)) return false;
+    unsigned j = ev.state_count++;
+    ev.states[j] = phi->dst; ev.currents[j] = seed.c; next_v[j] = nv;
+  }
+  if (!ev.state_count) return false;
+  uint64_t history[MAX_PERIOD + 1][4];
+  iv_cycle_expr_t prefix[MAX_PERIOD + 1];
+  unsigned table[2 * MAX_PERIOD] = {0};
+  prefix[0] = (iv_cycle_expr_t){0,0};
+  for (unsigned k = 0; k <= MAX_PERIOD && k <= (uint64_t)trips / 4; ++k) {
+    uint64_t hash = UINT64_C(0x9e3779b97f4a7c15);
+    for (unsigned j = 0; j < ev.state_count; ++j)
+      hash ^= ev.currents[j] + UINT64_C(0x9e3779b97f4a7c15) + (hash << 6) + (hash >> 2);
+    unsigned slot = (unsigned)hash & (2 * MAX_PERIOD - 1);
+    while (table[slot]) {
+      unsigned start = table[slot] - 1;
+      if (!memcmp(history[start], ev.currents, ev.state_count*sizeof(uint64_t))) {
+        unsigned period = k-start;
+        uint64_t count = ((uint64_t)trips-start)/period;
+        unsigned rem = (unsigned)(((uint64_t)trips-start)%period);
+        *total = (iv_cycle_expr_t){prefix[start].c + count*(prefix[k].c-prefix[start].c) + prefix[start+rem].c-prefix[start].c,
+                                   prefix[start].k + count*(prefix[k].k-prefix[start].k) + prefix[start+rem].k-prefix[start].k};
+        *invariant = ev.invariant;
+        return true;
+      }
+      slot = (slot+1) & (2 * MAX_PERIOD - 1);
+    }
+    if (k == MAX_PERIOD) break;
+    table[slot] = k+1;
+    memcpy(history[k],ev.currents,ev.state_count*sizeof(uint64_t));
+    ev.fuel = MAX_EVAL_FUEL;
+    iv_cycle_expr_t contribution, next[4];
+    if (!iv_cycle_eval(&ev,term,0,true,&contribution)) break;
+    bool ok = true;
+    for (unsigned j = 0; j < ev.state_count; ++j)
+      if (!iv_cycle_eval(&ev,next_v[j],0,false,&next[j])) { ok=false; break; }
+    if (!ok) break;
+    prefix[k+1] = (iv_cycle_expr_t){prefix[k].c+contribution.c+(uint64_t)extra,
+                                    prefix[k].k+contribution.k};
+    for (unsigned j = 0; j < ev.state_count; ++j) ev.currents[j] = next[j].c;
+  }
+  return false;
+}
+
 static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
                                      const iv_loop_t *lp, const int *defs) {
 #define IV_CF_REJECT(reason)                                         \
@@ -879,6 +1188,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
   int64_t sec_i0 = 0, sec_step = 0;
   int64_t period_two_true = 0;
   int64_t period_two_false = 0;
+  iv_cycle_expr_t periodic_total = {0, 0};
+  int periodic_invariant = -1;
   for (size_t i = lp->header_idx + 1; i < header_phi_end(f, lp->header_idx);
        ++i) {
     const nyr_inst_t *phi = &f->data[i];
@@ -918,6 +1229,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (offset >= 0) {
         if (nyr_const_i64(f, defs, offset, &extra_c)) {
           other = add->b;
+        } else if (nyr_const_i64(f, defs, add->b, &extra_c)) {
+          other = offset;
         } else {
           int root = iv_root_copy(f, defs, offset);
           int def = root >= 0 && root < f->next_value ? defs[root] : -1;
@@ -940,6 +1253,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (offset >= 0) {
         if (nyr_const_i64(f, defs, offset, &extra_c)) {
           other = add->a;
+        } else if (nyr_const_i64(f, defs, add->a, &extra_c)) {
+          other = offset;
         } else {
           int root = iv_root_copy(f, defs, offset);
           int def = root >= 0 && root < f->next_value ? defs[root] : -1;
@@ -983,6 +1298,15 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       acc_scale = 1;
       acc_offset = extra_c;
       acc_secondary = true;
+      break;
+    }
+    if (!runtime_bound && dynamic_extra < 0 &&
+        iv_periodic_sum(f, cfg, lp, defs, loop_member, index, cmp, cmp_const,
+                        exit_idx, exit_cond_block, phi->dst, other, extra_c,
+                        bound, &periodic_total, &periodic_invariant)) {
+      acc_value = phi->dst;
+      acc_init = initial;
+      acc_power = 5;
       break;
     }
     if (other_root >= 0 && other_root < f->next_value &&
@@ -1122,7 +1446,9 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       hr /= 2;
     int64_t sum_j = wrap_mul64(hl, hr);
     int64_t total;
-    if (acc_power == 4) {
+    if (acc_power == 5) {
+      total = wrap_add(acc_init, (int64_t)periodic_total.c);
+    } else if (acc_power == 4) {
       int64_t pair_sum = wrap_add(period_two_true, period_two_false);
       total = wrap_add(acc_init, wrap_mul64(T / 2, pair_sum));
     } else if (acc_power >= 2) {
@@ -1183,6 +1509,22 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
                                             .e = -1,
                                             .f = -1,
                                             .imm = total};
+    if (acc_power == 5 && periodic_total.k) {
+      int coefficient = f->next_value++;
+      int scaled = f->next_value++;
+      int combined = f->next_value++;
+      formula[formula_count++] = (nyr_inst_t){
+          .op = NYIR_CONST_I64, .dst = coefficient, .a = -1, .b = -1,
+          .c = -1, .d = -1, .e = -1, .f = -1,
+          .imm = (int64_t)periodic_total.k};
+      formula[formula_count++] = (nyr_inst_t){
+          .op = NYIR_MUL_I64, .dst = scaled, .a = periodic_invariant,
+          .b = coefficient, .c = -1, .d = -1, .e = -1, .f = -1};
+      formula[formula_count++] = (nyr_inst_t){
+          .op = NYIR_ADD_I64, .dst = combined, .a = result_value,
+          .b = scaled, .c = -1, .d = -1, .e = -1, .f = -1};
+      result_value = combined;
+    }
   } else {
     int zero = f->next_value++;
     int one = f->next_value++;
@@ -2714,6 +3056,93 @@ done:
   return result;
 }
 
+/* Pointer promotion runs after the ordinary recurrence-merging fixpoint.
+ * It can independently promote the load and store of the same address,
+ * creating duplicate PHIs. Compare their invariant initializers structurally
+ * (not by pointer provenance or alias assumptions) and remove one exact
+ * recurrence. A small depth cap bounds the cost of shared expression DAGs. */
+static bool iv_same_initial(const nyr_func_t *f, const int *defs,
+                            int a, int b, unsigned depth) {
+  if (a < 0 || b < 0 || a >= f->next_value || b >= f->next_value)
+    return false;
+  if (a == b)
+    return true;
+  if (!depth || defs[a] < 0 || defs[b] < 0)
+    return false;
+  const nyr_inst_t *x = &f->data[defs[a]], *y = &f->data[defs[b]];
+  const unsigned forbidden = NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME;
+  if ((x->flags | y->flags) & forbidden ||
+      nyr_effective_effects(x) || nyr_effective_effects(y) ||
+      x->scalar_class != y->scalar_class)
+    return false;
+  if (x->op == NYIR_COPY)
+    return iv_same_initial(f, defs, x->a, b, depth - 1);
+  if (y->op == NYIR_COPY)
+    return iv_same_initial(f, defs, a, y->a, depth - 1);
+  if (x->op != y->op)
+    return false;
+  if (x->op == NYIR_CONST_I64)
+    return x->imm == y->imm;
+  if (x->op != NYIR_ADD_I64 && x->op != NYIR_SUB_I64 &&
+      x->op != NYIR_SHL_I64 && x->op != NYIR_MUL_I64)
+    return false;
+  if (iv_same_initial(f, defs, x->a, y->a, depth - 1) &&
+      iv_same_initial(f, defs, x->b, y->b, depth - 1))
+    return true;
+  return (x->op == NYIR_ADD_I64 || x->op == NYIR_MUL_I64) &&
+         iv_same_initial(f, defs, x->a, y->b, depth - 1) &&
+         iv_same_initial(f, defs, x->b, y->a, depth - 1);
+}
+
+static bool iv_exact_add_step(const nyr_func_t *f, const int *defs,
+                              const basic_iv_t *iv, int64_t *step) {
+  const nyr_inst_t *phi = &f->data[iv->phi_idx];
+  const nyr_inst_t *up = &f->data[iv->update_idx];
+  if ((phi->flags | up->flags) &
+      (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME) ||
+      up->op != NYIR_ADD_I64 || nyr_effective_effects(phi) ||
+      nyr_effective_effects(up))
+    return false;
+  int k = up->a == iv->iv ? up->b : up->b == iv->iv ? up->a : -1;
+  if (k < 0 || k >= f->next_value || defs[k] < 0)
+    return false;
+  const nyr_inst_t *c = &f->data[defs[k]];
+  if (c->op != NYIR_CONST_I64 || (c->flags &
+      (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME)))
+    return false;
+  *step = c->imm;
+  return true;
+}
+
+static int iv_merge_promoted_once(nyr_func_t *f, const int *defs,
+                                  const iv_loop_t *lp,
+                                  const nyr_use_def_t *uses) {
+  if (getenv("NYTRIX_NO_PROMOTED_IV_MERGE"))
+    return 0;
+  for (size_t i = 0; i < lp->iv_count; ++i) {
+    const basic_iv_t *a = &lp->ivs[i];
+    int64_t sa;
+    if (!iv_exact_add_step(f, defs, a, &sa))
+      continue;
+    for (size_t j = i + 1; j < lp->iv_count; ++j) {
+      const basic_iv_t *b = &lp->ivs[j];
+      int64_t sb;
+      if (a->pre_label != b->pre_label || a->latch_label != b->latch_label ||
+          f->data[a->phi_idx].scalar_class != f->data[b->phi_idx].scalar_class ||
+          !value_only_used_by(uses, b->update_v, b->phi_idx) ||
+          !iv_exact_add_step(f, defs, b, &sb) || sa != sb ||
+          !iv_same_initial(f, defs, a->init_v, b->init_v, 5))
+        continue;
+      if (!nyr_replace_all_uses(f, b->iv, a->iv))
+        return -1;
+      nyr_erase_instruction(f, b->phi_idx);
+      nyr_erase_instruction(f, b->update_idx);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /*
  * One pointer-form promotion across all loops. Runs after the strength
  * reduction fixpoint settles: the promoted PHIs are ordinary loop-carried
@@ -2738,6 +3167,8 @@ static int pointer_promote_once(nyr_func_t *f) {
     goto done;
   result = 0;
   for (size_t i = 0; i < loop_count && result == 0; ++i)
+    result = iv_merge_promoted_once(f, defs, &loops[i], &uses);
+  for (size_t i = 0; i < loop_count && result == 0; ++i)
     result = pointer_reduce_once(f, &cfg, defs, &loops[i], &uses);
 done:
   nyr_use_def_free(&uses);
@@ -2746,13 +3177,30 @@ done:
   return result;
 }
 
+/* Each successful rewrite clones, rebuilds and verifies the entire IR.
+ * Charge the current instruction count instead of allowing a dense function
+ * to consume the same number of whole-function rounds as a tiny loop.
+ * This is a deterministic optimization budget, not a legality shortcut. */
+static bool iv_charge_round(const nyr_func_t *f, size_t *remaining,
+                            unsigned round) {
+  if (getenv("NYTRIX_NO_IV_WORK_BUDGET"))
+    return true;
+  if (round >= 4 && f->len > *remaining)
+    return false;
+  *remaining = f->len < *remaining ? *remaining - f->len : 0;
+  return true;
+}
+
 bool nyr_iv_elim(nyr_func_t *f) {
   if (!f || f->len < 8 || f->next_value <= 0)
     return true;
 
   nyr_func_t work = {0};
   bool changed = false;
+  size_t remaining = 16384;
   for (unsigned round = 0; round < 64; ++round) {
+    if (!iv_charge_round(changed ? &work : f, &remaining, round))
+      break;
     nyr_func_t candidate = {0};
     if (!nyr_ir_func_clone(changed ? &work : f, &candidate)) {
       nyr_ir_func_free(&work);
@@ -2788,7 +3236,10 @@ bool nyr_iv_elim(nyr_func_t *f) {
     changed = true;
   }
 
+  remaining = 8192;
   for (unsigned round = 0; round < 32; ++round) {
+    if (!iv_charge_round(changed ? &work : f, &remaining, round))
+      break;
     nyr_func_t candidate = {0};
     if (!nyr_ir_func_clone(changed ? &work : f, &candidate)) {
       nyr_ir_func_free(&work);

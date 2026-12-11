@@ -6,6 +6,7 @@
 
 extern bool nyr_loop_unroll(nyr_func_t *f);
 extern bool nyr_loop_unroll_ssa(nyr_func_t *f);
+extern bool nyr_loop_unroll_tiny(nyr_func_t *f);
 
 static void store_local(nyr_func_t *f, int value, int64_t slot) {
   nyr_ir_emit(f, (nyr_inst_t){.op = NYIR_STORE_LOCAL,
@@ -481,8 +482,103 @@ static bool check_ssa_unroll_budget(int64_t trip, bool expect_expanded) {
   return true;
 }
 
+/* Small vectorized loops and their rotated scalar tails are handled by
+ * the late tiny-loop pass without changing the general unroll budget. */
+static bool check_tiny_unroll(int64_t trips, bool inverted) {
+  nyr_func_t f;
+  build_ssa_counted_sum(&f, trips, NYIR_CMP_LT);
+  if (inverted) {
+    for (size_t i = 0; i < f.len; ++i) {
+      nyr_inst_t *in = &f.data[i];
+      if (in->op == NYIR_CMP_I64) in->cmp = NYIR_CMP_GE;
+      if (in->op == NYIR_BR_IF) in->imm = 20;
+      else if (in->op == NYIR_BR && in->imm == 20) in->imm = 11;
+    }
+  }
+  long long before = nyr_opt_eval(&f, "tiny-before");
+  bool ok = nyr_loop_unroll_tiny(&f) && nyr_opt_verify(&f, "tiny-after");
+  long long after = ok ? nyr_opt_eval(&f, "tiny-after") : -1;
+  size_t phis = 0;
+  for (size_t i = 0; i < f.len; ++i) phis += f.data[i].op == NYIR_PHI;
+  bool expected = trips >= 1 && trips <= 2;
+  ok = ok && before == after && (phis == 0) == expected;
+  if (!ok) fprintf(stderr, "tiny trips=%lld inverted=%d before=%lld after=%lld phis=%zu\n",
+                   (long long)trips, inverted, before, after, phis);
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static bool check_converging_iv(bool liveout) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  f.param_count = 1;
+  f.param_types = malloc(sizeof(*f.param_types));
+  if (!f.param_types) return false;
+  f.param_types[0] = NYIR_PARAM_I64;
+  nyr_opt_label(&f, 9);
+  int z = nyr_opt_const(&f, 0), one = nyr_opt_const(&f, 1);
+  int bound = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 10);
+  int lo = f.next_value;
+  nyr_opt_phi(&f, 9, z, 11, z);
+  int hi = f.next_value;
+  nyr_opt_phi(&f, 9, bound, 11, bound);
+  int count = f.next_value;
+  nyr_opt_phi(&f, 9, z, 11, z);
+  nyr_opt_br_if(&f, nyr_opt_cmp(&f, lo, hi, NYIR_CMP_LT), 11);
+  nyr_opt_br(&f, 12);
+  nyr_opt_label(&f, 11);
+  int ln = nyr_opt_binop(&f, NYIR_ADD_I64, lo, one);
+  int hn = nyr_opt_binop(&f, NYIR_SUB_I64, hi, one);
+  int three = nyr_opt_const(&f, 3);
+  int cn = nyr_opt_binop(&f, NYIR_ADD_I64, count, three);
+  nyr_opt_br(&f, 10);
+  nyr_opt_label(&f, 12);
+  nyr_opt_ret(&f, liveout ? hi : count);
+  for (size_t j = 0; j < f.len; ++j) {
+    nyr_inst_t *in = &f.data[j];
+    if (in->op != NYIR_PHI) continue;
+    in->a = in->b = in->c = in->d = in->e = in->f = -1;
+    in->phi_incoming[1].value = in->dst == lo ? ln : in->dst == hi ? hn : cn;
+  }
+  static const int64_t inputs[] = {INT64_MIN, -3, 0, 1, 2, 3, 4, 17, 100};
+  int64_t expected[sizeof(inputs) / sizeof(inputs[0])];
+  bool ok = nyr_opt_verify(&f, "converging/before");
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(inputs[0]); ++j) {
+    int64_t slots[1] = {inputs[j]};
+    ok = nyr_opt_eval_locals(&f, "converging/before", slots, 1, &expected[j]);
+  }
+  ok = ok && nyr_iv_merge(&f) && nyr_opt_verify(&f, "converging/after");
+  bool lo_phi = false, hi_phi = false;
+  for (size_t j = 0; j < f.len; ++j) {
+    lo_phi |= f.data[j].op == NYIR_PHI && f.data[j].dst == lo;
+    hi_phi |= f.data[j].op == NYIR_PHI && f.data[j].dst == hi;
+  }
+  /* The other count IV can itself merge with lo. Check the defining
+   * comparison instead: a live-out hi must not become a countdown. */
+  bool countdown = false;
+  for (size_t j = 0; j < f.len; ++j)
+    countdown |= f.data[j].op == NYIR_CMP_I64 && f.data[j].cmp == NYIR_CMP_GT &&
+                 f.data[j].a == hi && f.data[j].b == z;
+  ok = ok && hi_phi && (liveout ? !countdown : (!lo_phi && countdown));
+  for (size_t j = 0; ok && j < sizeof(inputs) / sizeof(inputs[0]); ++j) {
+    int64_t slots[1] = {inputs[j]}, out = 0;
+    ok = nyr_opt_eval_locals(&f, "converging/after", slots, 1, &out) &&
+         out == expected[j];
+  }
+  if (!ok) nyr_dump(stderr, &f, "converging-control");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
+  if (!check_converging_iv(false) || !check_converging_iv(true)) return 1;
   ny_dbg_init_from_verbosity(6);
+  for (int trips = 0; trips <= 3; ++trips)
+    for (int inv = 0; inv < 2; ++inv)
+      if (!check_tiny_unroll(trips, inv != 0)) return 1;
+  puts("[loop-unroll-tiny] 8 exact/inverted trip cases passed");
   nyr_func_t f;
   build_loop_with_unrelated_phi(&f);
   if (!nyr_opt_verify(&f, "loop-unroll-before")) {
@@ -753,7 +849,7 @@ int main(void) {
   }
   expanded = f.len > original_len;
   nyr_ir_func_free(&f);
-  if (!expanded || call_before != 6 || call_after != call_before) {
+  if (expanded || call_before != 6 || call_after != call_before) {
     fprintf(stderr,
             "[loop-unroll-ssa] ordered calls before=%lld after=%lld "
             "expanded=%s\n",
@@ -762,7 +858,7 @@ int main(void) {
     return 1;
   }
   puts(
-      "[loop-unroll-ssa] multi-block call order and stack arguments preserved");
+      "[loop-unroll-ssa] surviving calls stay rolled; call order and stack arguments preserved");
 
   if (!check_ssa_unroll_budget(0, false) ||
       !check_ssa_unroll_budget(16, true) || !check_ssa_unroll_budget(17, false) ||

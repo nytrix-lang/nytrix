@@ -17,6 +17,11 @@ list(FILTER NYR_BACKEND_TEST_DRIVERS EXCLUDE REGEX
 # CTest runs this standalone even when LLVM is disabled.
 list(FILTER NYR_BACKEND_TEST_DRIVERS EXCLUDE REGEX ".*/lower/jit_layout\\.c$")
 
+# This standalone CTest provides an nyr_slp_vectorize stub to observe the
+# memcombine admission gate. Embedding it in ny-full would clash with real SLP.
+list(FILTER NYR_BACKEND_TEST_DRIVERS EXCLUDE REGEX
+  ".*/passes/value/memcombine_gate\\.c$")
+
 # Filter out Linux-specific test files that require headers not available on Windows
 # These tests use #if defined(__linux__) && defined(__x86_64__) guards but their
 # includes are still processed by the compiler on non-Linux platforms.
