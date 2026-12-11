@@ -787,6 +787,127 @@ static void bench_report_trace_unit_name(const char *text, size_t len,
   }
 }
 
+/* Returns a compacted copy of one NYIR unit, or NULL to keep it verbatim. */
+static char *bench_report_compact_unit(const char *text, size_t len) {
+  const char *mode = getenv("NYTRIX_BENCH_REPORT_TRACE");
+  if (mode && !strcmp(mode, "full")) return NULL;
+  const char *from = NULL;
+  for (const char *p = text; p < text + len;) {
+    const char *e = memchr(p, '\n', (size_t)(text + len - p));
+    size_t n = e ? (size_t)(e - p) : (size_t)(text + len - p);
+    if (n >= 13 && !memcmp(p, "nyr optimize ", 13)) { from = p; break; }
+    p += n + (e != NULL);
+  }
+  if (!from) return NULL;
+  size_t rest = (size_t)(text + len - from);
+  char *out = malloc(rest + 1);
+  if (!out) return NULL;
+  size_t w = 0, omitted = 0;
+  bool in_final = false, done = false;
+  for (const char *p = from; p < text + len;) {
+    const char *e = memchr(p, '\n', (size_t)(text + len - p));
+    size_t n = e ? (size_t)(e - p) : (size_t)(text + len - p);
+    /* Library functions compiled into the same unit follow the program
+     * function's final listing without a `<before>` separator; count them
+     * instead of copying their summaries. */
+    if (done) {
+      if (n >= 13 && !memcmp(p, "nyr optimize ", 13) &&
+          (n < 17 || memcmp(p, "nyr optimize ops", 16)))
+        ++omitted;
+      p += n + (e != NULL);
+      continue;
+    }
+    char fn[128];
+    int vals;
+    size_t insts;
+    if (n >= 4 && !memcmp(p, "nyr ", 4) &&
+        sscanf(p, "nyr %127s %dv %zui", fn, &vals, &insts) == 3 && strcmp(fn, "<before>"))
+      in_final = true;
+    else if (in_final && n > 0 && p[0] != ' ' && p[0] != '\t') {
+      done = true;
+      continue;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      /* ` @/any/path/file.ny:12:7` -> ` @12:7` */
+      if (p[i] == '@' && i > 0 && p[i - 1] == ' ') {
+        size_t t = i + 1;
+        while (t < n && p[t] != ' ') ++t;
+        size_t c2 = t;
+        while (c2 > i + 1 && p[c2 - 1] != ':') --c2;
+        size_t c1 = c2 > i + 2 ? c2 - 1 : c2;
+        while (c1 > i + 1 && p[c1 - 1] != ':') --c1;
+        bool slash = memchr(p + i + 1, '/', t - i - 1) != NULL;
+        if (slash && c1 > i + 1 && c2 > c1 && t > c2) {
+          out[w++] = '@';
+          memcpy(out + w, p + c1, t - c1);
+          w += t - c1;
+          i = t - 1;
+          continue;
+        }
+      }
+      out[w++] = p[i];
+    }
+    if (e) out[w++] = '\n';
+    p += n + (e != NULL);
+  }
+  out[w] = 0;
+  if (omitted) {
+    char note[96];
+    int k = snprintf(note, sizeof(note), "(%zu library units compiled with it omitted)\n", omitted);
+    char *grown = k > 0 ? realloc(out, w + (size_t)k + 1) : NULL;
+    if (grown) {
+      memcpy(grown + w, note, (size_t)k + 1);
+      out = grown;
+    }
+  }
+  return out;
+}
+
+static bool bench_report_line_has(const char *line, size_t n, const char *needle) {
+  size_t k = strlen(needle);
+  for (size_t i = 0; k <= n && i <= n - k; ++i)
+    if (!memcmp(line + i, needle, k)) return true;
+  return false;
+}
+
+/* Keeps only the program's own LLVM function definitions: standard-library
+ * bodies (section "ny.std.text", core.* symbols), declarations and metadata
+ * dominate the module and are identical in every report. Returns NULL when
+ * filtering would not shrink the text. */
+static char *bench_report_llvm_program(const char *ll) {
+  if (!ll || !*ll) return NULL;
+  size_t len = strlen(ll), w = 0, kept = 0, dropped = 0;
+  char *out = malloc(len + 128);
+  if (!out) return NULL;
+  bool keep = false;
+  for (const char *p = ll; *p;) {
+    const char *e = strchr(p, '\n');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    if (n >= 7 && !memcmp(p, "define ", 7)) {
+      keep = !bench_report_line_has(p, n, "\"ny.std.") &&
+             !bench_report_line_has(p, n, "@ny_fn_core.") &&
+             !bench_report_line_has(p, n, "@core.");
+      if (keep) ++kept; else ++dropped;
+    }
+    if (keep) {
+      memcpy(out + w, p, n);
+      w += n;
+      out[w++] = '\n';
+      if (n == 1 && p[0] == '}') {
+        keep = false;
+        out[w++] = '\n';
+      }
+    }
+    p += n + (e != NULL);
+  }
+  if (!kept || w >= len) { free(out); return NULL; }
+  /* Declarations, globals, attributes and metadata are dropped as well. */
+  w += (size_t)snprintf(out + w, 128, "; %zu program functions shown, %zu library definitions omitted\n",
+                        kept, dropped);
+  out[w] = 0;
+  return out;
+}
+
 static void bench_report_trace_unit(FILE *f, const char *text, size_t len,
                                     size_t ordinal, bool mixed, size_t cap) {
   if (!len) return;
@@ -823,6 +944,17 @@ static void bench_report_trace_unit(FILE *f, const char *text, size_t len,
     else
       snprintf(heading, sizeof(heading), "Compiler output %zu%s%s", ordinal,
                name[0] ? ": " : "", name);
+  }
+  /* The pre-optimization listing and per-pass diffs are most of a unit's
+   * bytes and rarely explain a gap. By default keep what does: the optimize
+   * and op-count summaries, the pass table and the final NYIR, with source
+   * paths shortened to line:column. NYTRIX_BENCH_REPORT_TRACE=full keeps the
+   * complete trace. */
+  char *compact = mixed ? NULL : bench_report_compact_unit(text, len);
+  if (compact) {
+    bench_report_block_n_cap(f, heading, "text", compact, strlen(compact), cap);
+    free(compact);
+    return;
   }
   bench_report_block_n_cap(f, heading, "text", text, len, cap);
 }
@@ -1029,15 +1161,10 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
             r->ny_runtime_alloc_count, r->ny_runtime_realloc_count);
   char *fixture = read_whole_file(r->path);
   bench_report_block(f, "Original fixture and expectations (.nshape)", "text", fixture);
-  char *c = bench_c_block(r->path);
-  char *wrapped = c ? bench_wrap_c_source(c) : NULL;
-  if (wrapped)
-    bench_report_block(f, "Compiled C source", "c", wrapped);
-  free(wrapped); free(c);
+  /* The fixture already holds both the Ny and the C source; the
+   * materialized copies differ only by the generated timing wrapper. */
   char *ny_path = bench_materialize_ny(r->path);
-  char *ny = ny_path ? read_whole_file(ny_path) : NULL;
-  bench_report_block(f, "Compiled Ny source", "ny", ny);
-  free(ny); free(fixture);
+  free(fixture);
   int rc = -1;
   char *log = ny_path ? bench_report_capture_ir(env, bin, ny_path, &rc, state) : NULL;
   fprintf(f, "\nNative diagnostic: %s (exit %d).\n",
@@ -1083,9 +1210,15 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
               llvm_rc == 0 ? "complete" : llvm_rc == NY_TEST_TIMEOUT_RC ? "timed out; partial capture" :
               "incomplete", llvm_rc);
       char *ll = read_whole_file(ir);
-      bench_report_block_n_cap(f, "Optimized LLVM IR", "llvm",
-                               ll && *ll ? ll : NULL,
-                               ll ? strlen(ll) : 0, BR_LLVM_IR_CAP);
+      char *program = getenv("NYTRIX_BENCH_REPORT_TRACE") &&
+                              !strcmp(getenv("NYTRIX_BENCH_REPORT_TRACE"), "full")
+                          ? NULL
+                          : bench_report_llvm_program(ll);
+      const char *shown = program ? program : ll;
+      bench_report_block_n_cap(f, program ? "Optimized LLVM IR (program functions)" : "Optimized LLVM IR",
+                               "llvm", shown && *shown ? shown : NULL,
+                               shown ? strlen(shown) : 0, BR_LLVM_IR_CAP);
+      free(program);
       free(ll);
       char *llvm_log = read_whole_file(capture);
       if (llvm_log && *llvm_log) bench_report_block(f, "LLVM compiler diagnostics", "text", llvm_log);
@@ -1327,6 +1460,36 @@ static bool bench_compact_report_selftest(void) {
        summary.after == 25 && !strcmp(summary.top[0].name, "mem2reg") &&
        summary.top[0].ms == 1.5 && summary.top[0].repeats == 2 &&
        !summary.top[1].name[0];
+  {
+    const char *unit =
+        "nyr <before>  3v 9i\n      0 v0 = i64 1 @/tmp/x/BEFORE.ny:1:1\n"
+        "nyr optimize 9\342\206\2224 inst (-5) v3\342\206\2222\n"
+        "nyr passes  time_ms  inst delta  change\n  dce  0.10  -5\n  total 0.10 ms\n"
+        "nyr kernel  2v 4i\n      0 v0 = i64 8 [min=8] @/tmp/a b/c/f.ny:6:14\n"
+        "      1 ret a=v0 @/tmp/q/f.ny:7:2\n";
+    char *c = bench_report_compact_unit(unit, strlen(unit));
+    ok = ok && c && !strstr(c, "BEFORE") && strstr(c, "nyr optimize") &&
+         strstr(c, "[min=8] @6:14\n") == NULL && strstr(c, "ret a=v0 @7:2\n") &&
+         strstr(c, "nyr kernel");
+    free(c);
+  }
+  {
+    const char *ll =
+        "; ModuleID\ndefine i64 @rt_main() {\nentry:\n  ret i64 0\n}\n"
+        "define i64 @ny_fn_core.str.len(i64 %0) section \"ny.std.text\" {\n  ret i64 1\n}\n"
+        "define i64 @ny_fn_kernel(i64 %0) {\n  ret i64 %0\n}\n";
+    char *prog = bench_report_llvm_program(ll);
+    ok = ok && prog && strstr(prog, "@rt_main") && strstr(prog, "@ny_fn_kernel") &&
+         !strstr(prog, "core.str.len") && strstr(prog, "2 program functions shown, 1 library");
+    free(prog);
+    const char *unit2 =
+        "nyr optimize 4\342\206\2222 inst\nnyr main  1v 2i\n      0 ret\n"
+        "nyr optimize 9\342\206\2225 inst\nnyr optimize ops x\nnyr passes  t\n";
+    char *c2 = bench_report_compact_unit(unit2, strlen(unit2));
+    ok = ok && c2 && strstr(c2, "0 ret") && !strstr(c2, "9\342\206\2225") &&
+         strstr(c2, "(1 library units compiled with it omitted)");
+    free(c2);
+  }
   FILE *artifact = tmpfile();
   if (artifact) {
     char long_text[16384]; memset(long_text, 'a', sizeof(long_text) - 1);

@@ -5035,6 +5035,26 @@ static bool mach_alu_preg_imm(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
                     : mach_i32(e, (int32_t)imm));
 }
 
+static bool mach_env_enabled(_Atomic int *cache, const char *disable_name) {
+  if (*cache < 0) {
+    const char *env = getenv(disable_name);
+    *cache = !(env && *env && strcmp(env, "0") != 0);
+  }
+  return *cache != 0;
+}
+
+/* NYTRIX_NO_X64_LEA_FRAME_BASE=1 materializes a frame LEA base in RAX. */
+static bool mach_x64_lea_frame_base_enabled(void) {
+  static _Atomic int cache = -1;
+  return mach_env_enabled(&cache, "NYTRIX_NO_X64_LEA_FRAME_BASE");
+}
+
+/* NYTRIX_NO_X64_RESIDENT_ADDR=1 recomputes resident LEA addresses. */
+static bool mach_x64_resident_addr_enabled(void) {
+  static _Atomic int cache = -1;
+  return mach_env_enabled(&cache, "NYTRIX_NO_X64_RESIDENT_ADDR");
+}
+
 /*
  * Emit dst = src * imm directly for the small LEA-friendly odd constants.
  */
@@ -7443,6 +7463,22 @@ static bool mach_sib_query(nyr_x64_mach_enc_t *e,
     }
     const nyr_mach_inst_t *use =
         e->cur_inst < e->mach->inst_len ? &e->mach->insts[e->cur_inst] : NULL;
+    /*
+     * A multi-use address LEA that was emitted is still live in its own
+     * register (color_seeded proves the register holds the current value).
+     * Reconstructing it would spend RAX/R10 on inputs that are not
+     * resident; let the caller address through the register instead.
+     */
+    if (mach_x64_resident_addr_enabled() && use && e->color_seeded &&
+        addr->as.reg < e->colors_len && e->color_seeded[addr->as.reg] &&
+        mach_vreg_preg(e, addr->as.reg) >= 0 &&
+        !((use->opcode == NYR_MACH_LOAD &&
+           (mach_is_v128(e->mach, &use->dst) ||
+            mach_is_v256_type(e->mach, &use->dst))) ||
+          (use->opcode == NYR_MACH_STORE &&
+           (mach_is_v128(e->mach, &use->src0) ||
+            mach_is_v256_type(e->mach, &use->src0)))))
+      return false;
     bool float_memory_use =
         use &&
         ((use->opcode == NYR_MACH_STORE &&
@@ -19367,6 +19403,33 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   !mach_i32(e, (int32_t)e->imm_fold[in->src0.as.reg]))
                 return false;
               if (dst_lit >= 0) {
+                if (!mach_commit_preg(e, &in->dst, dst, dreg, false))
+                  return false;
+              } else {
+                mach_rax_invalidate(e);
+                if (!mach_commit_vreg(e, &in->dst, dst))
+                  return false;
+              }
+              break;
+            }
+            /*
+             * A frame-address base is a displacement off the frame register:
+             * `lea dst, [frame + slot + index*s]` in one instruction.
+             */
+            if (base_preg < 0 && mach_x64_lea_frame_base_enabled() &&
+                e->addr_fold && e->addr_fold_known &&
+                in->src0.as.reg < mach->vreg_len &&
+                e->addr_fold_known[in->src0.as.reg] &&
+                e->addr_fold[in->src0.as.reg].kind == NYR_MACH_OPERAND_FRAME) {
+              int dst_f = mach_vreg_def_preg(e, in->dst.as.reg);
+              unsigned dreg = dst_f >= 0 ? (unsigned)dst_f : 0;
+              ny_x64_mem_addr_t m = {
+                  5, (int)index, (unsigned)in->src2.as.imm,
+                  mach_slot_off(e, &e->addr_fold[in->src0.as.reg])};
+              if (!mach_rex_for_addr(e, &m, true, dreg >= 8) ||
+                  !mach_u8(e, 0x8d) || !mach_emit_mem(e, &m, dreg))
+                return false;
+              if (dst_f >= 0) {
                 if (!mach_commit_preg(e, &in->dst, dst, dreg, false))
                   return false;
               } else {

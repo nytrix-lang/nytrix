@@ -109,6 +109,14 @@ fn _load_cocoa_frameworks() bool {
       fn _objc_msgSend_i64(ptr target, ptr op) i64 as "objc_msgSend"
       fn _objc_msgSend_i64_arg(ptr target, ptr op, i64 arg) i64 as "objc_msgSend"
       fn _objc_msgSend_i64_sel(ptr target, ptr op, ptr arg) i64 as "objc_msgSend"
+      fn _objc_msgSend_u64(ptr target, ptr op) u64 as "objc_msgSend"
+      fn _objc_msgSend_buf(ptr target, ptr op, ptr buf) as "objc_msgSend"
+      fn _objc_msgSend_buf_index(ptr target, ptr op, ptr buf, i64 index) as "objc_msgSend"
+      fn _objc_msgSendSuper_ptr(ptr super_info, ptr op, ptr arg) ptr as "objc_msgSendSuper"
+      fn _ny_class_addMethod_imp(ptr cls, ptr name, ptr imp, ptr types) bool as "class_addMethod"
+      fn _ny_class_getMethodImplementation(ptr cls, ptr name) ptr as "class_getMethodImplementation"
+      fn _ny_objc_getProtocol(ptr name) ptr as "objc_getProtocol"
+      fn _ny_class_addProtocol(ptr cls, ptr protocol) bool as "class_addProtocol"
       fn _objc_msgSendSuper_noargs(ptr super_info, ptr op) ptr as "objc_msgSendSuper"
       fn _objc_msgSendSuper_ptr_u64_u64(ptr super_info, ptr op, ptr object, u64 a1, u64 a2) ptr as "objc_msgSendSuper"
       fn _objc_msgSendSuper_ptr_u64_u64_u64_u64(ptr super_info, ptr op, ptr object, u64 a1, u64 a2, u64 a3, u64 a4) ptr as "objc_msgSendSuper"
@@ -152,6 +160,14 @@ fn _load_cocoa_frameworks() bool {
    fn _objc_msgSend_bool(ptr _target, ptr _op) bool { false }
    fn NSAccessibilityPostNotification(any _element, any _notification) any { 0 }
    fn _objc_msgSendSuper_noargs(ptr _super_info, ptr _op) ptr { 0 }
+   fn _objc_msgSend_u64(ptr _target, ptr _op) u64 { 0 }
+   fn _objc_msgSend_buf(ptr _target, ptr _op, ptr _buf) any { 0 }
+   fn _objc_msgSend_buf_index(ptr _target, ptr _op, ptr _buf, i64 _index) any { 0 }
+   fn _objc_msgSendSuper_ptr(ptr _super_info, ptr _op, ptr _arg) ptr { 0 }
+   fn _ny_class_addMethod_imp(ptr _cls, ptr _name, ptr _imp, ptr _types) bool { false }
+   fn _ny_class_getMethodImplementation(ptr _cls, ptr _name) ptr { 0 }
+   fn _ny_objc_getProtocol(ptr _name) ptr { 0 }
+   fn _ny_class_addProtocol(ptr _cls, ptr _protocol) bool { false }
    fn _objc_msgSendSuper_ptr_u64_u64(ptr _super_info, ptr _op, ptr _object, u64 _a1, u64 _a2) ptr { 0 }
    fn _objc_msgSendSuper_ptr_u64_u64_u64_u64(ptr _super_info, ptr _op, ptr _object, u64 _a1, u64 _a2, u64 _a3, u64 _a4) ptr { 0 }
    fn CGAssociateMouseAndMouseCursorPosition(any _connected) any {
@@ -1441,7 +1457,7 @@ fn _translate_event(any event) any {
          }
          ;; When the native text client owns input, keyDown: interprets the
          ;; event and supplies marked/committed text. Do not emit raw duplicates.
-         if !__cocoa_text_enabled(get_cocoa_view(next_win)) {
+         if !_text_client_enabled(get_cocoa_view(next_win)) {
             def nsstr = objc_msgSend_ptr(event, get_selector("characters"))
             if nsstr {
                def utf8 = objc_msgSend_ptr(nsstr, get_selector("UTF8String"))
@@ -1593,7 +1609,7 @@ fn text_input_enable(any win, any rect=0) bool {
    def view = get_cocoa_view(win)
    if !view || !_content_text_client { return false }
    def r = if is_list(rect) && rect.len >= 4 { rect } else { [0, 0, 1, 1] }
-   bool(__cocoa_text_enable(view, int(r.get(0, 0)), int(r.get(1, 0)), max(1, int(r.get(2, 1))), max(1, int(r.get(3, 1)))))
+   _text_client_enable(view, int(r.get(0, 0)), int(r.get(1, 0)), max(1, int(r.get(2, 1))), max(1, int(r.get(3, 1))))
 }
 
 fn _cocoa_text_utf8(any object) any {
@@ -1632,6 +1648,364 @@ fn _cocoa_utf16_cursor_to_utf8(any utf8, str text, any utf16_cursor) int {
    byte_i
 }
 
+;; AppKit NSTextInputClient for NytrixContentView.
+;;
+;; State lives here, keyed by the view address; AppKit calls these methods
+;; only on its main thread. Methods whose arguments or results are NSRange or
+;; CGRect values are installed with the runtime's forwarding entry point as
+;; their IMP: the Objective-C runtime then builds an NSInvocation, which
+;; marshals the C ABI (rax:rdx pairs, stret buffers, HFA registers) itself,
+;; and hands it to _text_forward_invocation. Every Ny callback below therefore
+;; takes and returns plain machine words, identically on x86_64 and arm64.
+;; Range and rect values cross the boundary only as byte buffers.
+
+mut _text_clients = dict(4)
+mut _text_sels = dict(8)
+
+fn _text_key(ptr view) int { int(view) }
+
+fn _text_state(ptr view) any {
+   def state = _text_clients.get(_text_key(view), 0)
+   if is_dict(state) { return state }
+   0
+}
+
+fn _text_save(ptr view, any state) any {
+   _text_clients = _text_clients.set(_text_key(view), state)
+   state
+}
+
+fn _text_new_state() dict {
+   {"enabled": false, "marked": "", "marked_units": 0, "sel_loc": 0, "sel_len": 0,
+      "caret": [0, 0, 1, 1], "events": []}
+}
+
+fn _text_queue(ptr view, any state, int kind, str text, int cursor) any {
+   mut events = state.get("events", [])
+   if !is_list(events) { events = [] }
+   _text_save(view, state.set("events", events.append([kind, text, cursor])))
+}
+
+;; Ending a composition publishes an empty preedit, as the Wayland and
+;; Windows backends do.
+fn _text_clear(ptr view, any state) any {
+   if !is_dict(state) || to_str(state.get("marked", "")).len == 0 { return state }
+   def cleared = state.set("marked", "").set("marked_units", 0).set("sel_loc", 0).set("sel_len", 0)
+   _text_queue(view, cleared, 0, "", -1)
+}
+
+;; NSRange is two NSUInteger words. NSNotFound (NSIntegerMax) does not fit a
+;; Nytrix integer, so it is written as two little-endian 32-bit halves and
+;; recognized by its nonzero high word; real text offsets stay far below 2^31.
+fn _text_put_range(ptr buf, int location, int length) ptr {
+   if location < 0 {
+      store32(buf, 0xffffffff, 0)
+      store32(buf, 0x7fffffff, 4)
+   } else {
+      store32(buf, location, 0)
+      store32(buf, 0, 4)
+   }
+   store32(buf, max(0, length), 8)
+   store32(buf, 0, 12)
+   buf
+}
+
+fn _text_range_location(ptr buf) int {
+   if band(load32(buf, 4), 0xffffffff) != 0 { return -1 }
+   band(load32(buf, 0), 0x7fffffff)
+}
+
+fn _text_range_length(ptr buf) int {
+   if band(load32(buf, 12), 0xffffffff) != 0 { return 0x7fffffff }
+   band(load32(buf, 8), 0x7fffffff)
+}
+
+fn _text_sel_id(str name) int {
+   def cached = _text_sels.get(name, 0)
+   if cached { return cached }
+   def id = int(get_selector(name))
+   _text_sels = _text_sels.set(name, id)
+   id
+}
+
+fn _text_get_argument(ptr inv, ptr slot, int index) any {
+   _objc_msgSend_buf_index(inv, get_selector("getArgument:atIndex:"), slot, index)
+}
+
+fn _text_set_return(ptr inv, ptr slot) any {
+   _objc_msgSend_buf(inv, get_selector("setReturnValue:"), slot)
+}
+
+;; Send a CGRect-valued message through NSInvocation so the runtime, not this
+;; code, decides between registers and a hidden result buffer. `rect_in`
+;; (optional) is argument 2; `with_nil_view` adds a nil view as argument 3.
+fn _text_invoke_rect(ptr target, str selector, ptr rect_in, bool with_nil_view, ptr out) bool {
+   def sel = get_selector(selector)
+   def sig = objc_msgSend_ptr(target, get_selector("methodSignatureForSelector:"), sel)
+   if !sig { return false }
+   def inv = objc_msgSend_ptr(get_class("NSInvocation"), get_selector("invocationWithMethodSignature:"), sig)
+   if !inv { return false }
+   objc_msgSend_ptr(inv, get_selector("setTarget:"), target)
+   objc_msgSend_ptr(inv, get_selector("setSelector:"), sel)
+   if rect_in { _objc_msgSend_buf_index(inv, get_selector("setArgument:atIndex:"), rect_in, 2) }
+   if with_nil_view {
+      def nil_view = zalloc(8)
+      if !nil_view { return false }
+      _objc_msgSend_buf_index(inv, get_selector("setArgument:atIndex:"), nil_view, 3)
+      free(nil_view)
+   }
+   objc_msgSend(inv, get_selector("invoke"))
+   _objc_msgSend_buf(inv, get_selector("getReturnValue:"), out)
+   true
+}
+
+fn _text_put_rect(ptr out, any x, any y, any w, any h) ptr {
+   store64_f64(out, float(x), 0)
+   store64_f64(out, float(y), 8)
+   store64_f64(out, float(w), 16)
+   store64_f64(out, float(h), 24)
+   out
+}
+
+;; The caret rectangle is in view coordinates with a top-left origin; AppKit
+;; wants screen coordinates for the candidate window.
+fn _text_first_rect(ptr self, any state, ptr out) any {
+   if !is_dict(state) { return _text_put_rect(out, 0, 0, 0, 0) }
+   def caret = state.get("caret", [0, 0, 1, 1])
+   def local = zalloc(32)
+   def bounds = zalloc(32)
+   def base = zalloc(32)
+   if !local || !bounds || !base {
+      free(local)
+      free(bounds)
+      free(base)
+      return _text_put_rect(out, caret.get(0, 0), caret.get(1, 0), caret.get(2, 1), caret.get(3, 1))
+   }
+   mut y = float(caret.get(1, 0))
+   def h = float(caret.get(3, 1))
+   def window = objc_msgSend(self, get_selector("window"))
+   if window && _text_invoke_rect(self, "bounds", 0, false, bounds) {
+      if band(objc_msgSend_i64(self, get_selector("isFlipped")), 0xff) == 0 {
+         y = load64_f64(bounds, 24) - y - h
+      }
+   }
+   _text_put_rect(local, caret.get(0, 0), y, caret.get(2, 1), h)
+   if !window ||
+      !_text_invoke_rect(self, "convertRect:toView:", local, true, base) ||
+      !_text_invoke_rect(window, "convertRectToScreen:", base, false, out) {
+      _text_put_rect(out, load64_f64(local, 0), load64_f64(local, 8), load64_f64(local, 16), load64_f64(local, 24))
+   }
+   free(local)
+   free(bounds)
+   free(base)
+   out
+}
+
+fn _text_set_marked(ptr self, ptr inv) any {
+   def state = _text_state(self)
+   if !is_dict(state) || !state.get("enabled", false) { return 0 }
+   def slot = zalloc(16)
+   if !slot { return 0 }
+   _text_get_argument(inv, slot, 2)
+   def value = load64_h(slot, 0)
+   _text_get_argument(inv, slot, 3)
+   mut location = _text_range_location(slot)
+   mut length = _text_range_length(slot)
+   free(slot)
+   def decoded = _cocoa_text_utf8(value)
+   def text, cs = to_str(decoded.get(0, "")), decoded.get(1, 0)
+   if !cs || text.len == 0 { return _text_clear(self, state) }
+   def units = int(_objc_msgSend_u64(value, get_selector("length")))
+   if location > units { location = units }
+   if location < 0 { length = 0 } elif length > units - location { length = units - location }
+   def cursor = location < 0 ? -1 : _cocoa_utf16_cursor_to_utf8(cs, text, location)
+   def next = state.set("marked", text).set("marked_units", units).set("sel_loc", location).set("sel_len", length)
+   _text_queue(self, next, 0, text, cursor)
+}
+
+;; Returns true when the invocation's selector belongs to the text client.
+fn _text_handle_invocation(ptr self, ptr inv) bool {
+   def sel = int(objc_msgSend(inv, get_selector("selector")))
+   def state = _text_state(self)
+   if sel == _text_sel_id("setMarkedText:selectedRange:replacementRange:") {
+      _text_set_marked(self, inv)
+      return true
+   }
+   def slot = zalloc(32)
+   if !slot { return false }
+   mut handled = true
+   if sel == _text_sel_id("markedRange") {
+      def units = is_dict(state) ? int(state.get("marked_units", 0)) : 0
+      _text_set_return(inv, units > 0 ? _text_put_range(slot, 0, units) : _text_put_range(slot, -1, 0))
+   } elif sel == _text_sel_id("selectedRange") {
+      if is_dict(state) {
+         _text_put_range(slot, int(state.get("sel_loc", 0)), int(state.get("sel_len", 0)))
+      } else {
+         _text_put_range(slot, 0, 0)
+      }
+      _text_set_return(inv, slot)
+   } elif sel == _text_sel_id("attributedSubstringForProposedRange:actualRange:") {
+      ;; The core event API has no document snapshot: never claim surrounding text.
+      _text_get_argument(inv, slot, 3)
+      def actual = load64_h(slot, 0)
+      if actual { _text_put_range(actual, -1, 0) }
+      store64_i(slot, 0, 0)
+      _text_set_return(inv, slot)
+   } elif sel == _text_sel_id("characterIndexForPoint:") {
+      _text_set_return(inv, _text_put_range(slot, -1, 0))
+   } elif sel == _text_sel_id("firstRectForCharacterRange:actualRange:") {
+      _text_get_argument(inv, slot, 2)
+      def location, length = _text_range_location(slot), _text_range_length(slot)
+      _text_get_argument(inv, slot, 3)
+      def actual = load64_h(slot, 0)
+      if actual { _text_put_range(actual, location, length) }
+      _text_set_return(inv, _text_first_rect(self, state, slot))
+   } else {
+      handled = false
+   }
+   free(slot)
+   handled
+}
+
+fn _text_forward_invocation(ptr self, ptr cmd, ptr inv) i64 {
+   if inv && _text_handle_invocation(self, inv) { return 0 }
+   ;; Not a text-client selector: keep NSView's behavior.
+   def info = _objc_super_info(self, get_class("NSView"))
+   if info {
+      _objc_msgSendSuper_ptr(info, cmd, inv)
+      free(info)
+   }
+   0
+}
+
+fn _text_accepts_first_responder(ptr self, ptr cmd) i64 { 1 }
+
+fn _text_has_marked(ptr self, ptr cmd) i64 {
+   def state = _text_state(self)
+   is_dict(state) && to_str(state.get("marked", "")).len > 0 ? 1 : 0
+}
+
+fn _text_unmark(ptr self, ptr cmd) i64 {
+   _text_clear(self, _text_state(self))
+   0
+}
+
+;; insertText:replacementRange: — the trailing NSRange occupies the next two
+;; integer argument registers on both ABIs and is not needed here.
+fn _text_insert(ptr self, ptr cmd, ptr value) i64 {
+   def state = _text_state(self)
+   if !is_dict(state) || !state.get("enabled", false) { return 0 }
+   def decoded = _cocoa_text_utf8(value)
+   def text = to_str(decoded.get(0, ""))
+   def cleared = _text_clear(self, state)
+   if decoded.get(1, 0) && text.len > 0 { _text_queue(self, cleared, 1, text, -1) }
+   0
+}
+
+fn _text_valid_attributes(ptr self, ptr cmd) ptr {
+   objc_msgSend(get_class("NSArray"), get_selector("array"))
+}
+
+;; Key commands are already delivered as Nytrix key events.
+fn _text_do_command(ptr self, ptr cmd, ptr selector) i64 { 0 }
+
+fn _text_key_down(ptr self, ptr cmd, ptr event) i64 {
+   def state = _text_state(self)
+   if !event || !is_dict(state) || !state.get("enabled", false) { return 0 }
+   ;; Command (1 << 20) and Control (1 << 18) chords are shortcuts, not text.
+   if band(_objc_msgSend_u64(event, get_selector("modifierFlags")), 0x140000) != 0 { return 0 }
+   def events = objc_msgSend_ptr(get_class("NSArray"), get_selector("arrayWithObject:"), event)
+   if events { objc_msgSend_ptr(self, get_selector("interpretKeyEvents:"), events) }
+   0
+}
+
+;; Installs the client on an unregistered NSView subclass.
+fn _text_client_install(ptr cls) bool {
+   if !cls { return false }
+   def protocol = _ny_objc_getProtocol(cstr("NSTextInputClient"))
+   if !protocol { return false }
+   ;; An unimplemented selector resolves to the runtime's forwarding entry.
+   def forward = _ny_class_getMethodImplementation(get_class("NSObject"), get_selector("_nytrixTextInputForwardProbe"))
+   if !forward { return false }
+   mut any forward_stret = forward
+   #x86_64 {
+      ;; CGRect is returned through a hidden buffer on x86_64 (arm64 has no
+      ;; stret entry), so its forwarding IMP is the stret variant.
+      def objc = ffi.dlopen("/usr/lib/libobjc.A.dylib", ffi.RTLD_NOW() | ffi.RTLD_GLOBAL())
+      forward_stret = objc ? ffi.dlsym(objc, "_objc_msgForward_stret") : 0
+   } #endif
+   if !forward_stret { return false }
+   mut ok = true
+   ok = _ny_class_addMethod(cls, get_selector("acceptsFirstResponder"), _text_accepts_first_responder, cstr("c@:")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("hasMarkedText"), _text_has_marked, cstr("c@:")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("unmarkText"), _text_unmark, cstr("v@:")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("insertText:replacementRange:"), _text_insert, cstr("v@:@{_NSRange=QQ}")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("validAttributesForMarkedText"), _text_valid_attributes, cstr("@@:")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("doCommandBySelector:"), _text_do_command, cstr("v@::")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("keyDown:"), _text_key_down, cstr("v@:@")) && ok
+   ok = _ny_class_addMethod(cls, get_selector("forwardInvocation:"), _text_forward_invocation, cstr("v@:@")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("markedRange"), forward, cstr("{_NSRange=QQ}@:")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("selectedRange"), forward, cstr("{_NSRange=QQ}@:")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("setMarkedText:selectedRange:replacementRange:"), forward,
+      cstr("v@:@{_NSRange=QQ}{_NSRange=QQ}")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("attributedSubstringForProposedRange:actualRange:"), forward,
+      cstr("@@:{_NSRange=QQ}^{_NSRange=QQ}")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("characterIndexForPoint:"), forward, cstr("Q@:{CGPoint=dd}")) && ok
+   ok = _ny_class_addMethod_imp(cls, get_selector("firstRectForCharacterRange:actualRange:"), forward_stret,
+      cstr("{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}")) && ok
+   ok && _ny_class_addProtocol(cls, protocol)
+}
+
+fn _text_client_enable(any view, int x, int y, int w, int h) bool {
+   if !view { return false }
+   mut state = _text_state(view)
+   if !is_dict(state) { state = _text_new_state() }
+   state = _text_save(view, state.set("caret", [x, y, w, h]))
+   def window = objc_msgSend(view, get_selector("window"))
+   if !window || band(objc_msgSend_i64_sel(window, get_selector("makeFirstResponder:"), view), 0xff) == 0 {
+      return false
+   }
+   _text_save(view, state.set("enabled", true))
+   true
+}
+
+fn _text_client_disable(any view) bool {
+   def state = _text_state(view)
+   if !is_dict(state) || !state.get("enabled", false) { return true }
+   _text_save(view, state.set("enabled", false))
+   ;; discardMarkedText may call back into unmarkText; reread state after it.
+   def context = objc_msgSend(view, get_selector("inputContext"))
+   if context { objc_msgSend(context, get_selector("discardMarkedText")) }
+   _text_clear(view, _text_state(view))
+   true
+}
+
+fn _text_client_enabled(any view) bool {
+   def state = _text_state(view)
+   is_dict(state) && bool(state.get("enabled", false))
+}
+
+fn _text_client_marked(any view) str {
+   def state = _text_state(view)
+   is_dict(state) ? to_str(state.get("marked", "")) : ""
+}
+
+;; Next queued [kind, text, cursor] event (kind 0 = preedit, 1 = commit), or nil.
+fn _text_client_take(any view) any {
+   def state = _text_state(view)
+   if !is_dict(state) { return nil }
+   def events = state.get("events", [])
+   if !is_list(events) || events.len == 0 { return nil }
+   def first = events.get(0)
+   _text_save(view, state.set("events", slice(events, 1, events.len)))
+   first
+}
+
+fn _text_client_forget(any view) bool {
+   if view { _text_clients = _text_clients.delete(_text_key(view)) }
+   true
+}
+
 fn _cocoa_text_input_window(any self) any {
    if !self { return 0 }
    _find_window_by_handle(objc_msgSend_ptr(self, get_selector("window")))
@@ -1655,14 +2029,14 @@ fn _ime_insert_text(any self, any sel, any string_obj, u64 replacement_location=
    0
 }
 
-fn _ime_set_marked_text(
-   any self, any sel, any string_obj, u64 selected_location=0, u64 selected_length=0,
-   u64 replacement_location=0, u64 replacement_length=0,
-) any {
+fn _ime_set_marked_text(any self, any sel, any string_obj, u64 selected_location=0, u64 selected_length=0) any {
    "NSTextInputClient setMarkedText:selectedRange:replacementRange: — publishes per-view composition."
+   ;; On x86_64 the trailing replacement NSRange no longer fits the remaining
+   ;; argument register and is passed on the stack, so it is not declared
+   ;; here. Pass NSTextView "no replacement" ({NSNotFound, 0}), which is what
+   ;; AppKit sends for ordinary composition.
    if !string_obj { return 0 }
-   _objc_super_marked(self, sel, string_obj, selected_location, selected_length,
-      replacement_location, replacement_length)
+   _objc_super_marked(self, sel, string_obj, selected_location, selected_length, 0x7fffffffffffffff, 0)
    def value = _cocoa_text_utf8(string_obj)
    def text, cs = value.get(0, ""), value.get(1, 0)
    def win = _cocoa_text_input_window(self)
@@ -2075,7 +2449,7 @@ fn text_input_disable(any win) bool {
    if !available() { return false }
    def view = get_cocoa_view(win)
    if !view { return false }
-   bool(__cocoa_text_disable(view))
+   _text_client_disable(view)
 }
 
 fn text_input_state(any win) dict {
@@ -2084,14 +2458,14 @@ fn text_input_state(any win) dict {
    def view = get_cocoa_view(win)
    if !view { return dict(4) }
    def hwnd = _handle_from(win)
-   {"wanted": bool(__cocoa_text_enabled(view)), "focused": objc_msgSend_i64(hwnd, get_selector("isKeyWindow")) != 0,
-      "shown_preedit": to_str(__cocoa_text_marked(view))}
+   {"wanted": _text_client_enabled(view), "focused": objc_msgSend_i64(hwnd, get_selector("isKeyWindow")) != 0,
+      "shown_preedit": _text_client_marked(view)}
 }
 
 fn _drain_text_events(any win) any {
    def view = get_cocoa_view(win)
    if !view { return 0 }
-   mut event = __cocoa_text_take(view)
+   mut event = _text_client_take(view)
    while is_list(event) && event.len >= 3 {
       def text = to_str(event.get(1, ""))
       if int(event.get(0, 0)) == 0 {
@@ -2099,7 +2473,7 @@ fn _drain_text_events(any win) any {
       } else {
          _push_utf8_char_events(win, cstr(text))
       }
-      event = __cocoa_text_take(view)
+      event = _text_client_take(view)
    }
 }
 
@@ -2266,7 +2640,7 @@ fn _create_content_view(any hwnd) any {
       _ny_class_addMethod(cls, get_selector("draggingEntered:"), _drag_enter, cstr("Q@:@"))
       _ny_class_addMethod(cls, get_selector("draggingUpdated:"), _drag_updated, cstr("Q@:@"))
       _ny_class_addMethod(cls, get_selector("performDragOperation:"), _drag_performed, cstr("c@:@"))
-      _content_text_client = bool(__cocoa_text_install(cls))
+      _content_text_client = _text_client_install(cls)
       _ny_objc_registerClassPair(cls)
       _content_class = cls
    }
@@ -3066,8 +3440,8 @@ fn destroy_basic_window(any win) bool {
    _release_drag_event(hwnd)
    def view = get_cocoa_view(win)
    if view {
-      __cocoa_text_disable(view)
-      __cocoa_text_forget(view)
+      _text_client_disable(view)
+      _text_client_forget(view)
    }
    def drag_event = _drag_mouse_down_events.get(hwnd, 0)
    if drag_event {
