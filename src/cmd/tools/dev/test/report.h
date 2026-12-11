@@ -225,7 +225,15 @@ static void bench_report_cell(FILE *f, const char *s) {
     fputs("n/a", f);
     return;
   }
+  size_t root_len = 0;
+  const char *root = bench_report_root(&root_len);
   for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+    if (root_len > 1 && !strncmp((const char *)p, root, root_len) &&
+        p[root_len] == '/') {
+      fputc('.', f);
+      p += root_len - 1;
+      continue;
+    }
     switch (*p) {
     case '&': fputs("&amp;", f); break;
     case '<': fputs("&lt;", f); break;
@@ -345,7 +353,8 @@ static void bench_report_metadata(FILE *f, const BenchEnvironment *env,
           "**Run verdict:** %s\n\n", failures ? "FAIL" : "PASS", failures,
           failures == 1 ? "" : "s",
           gate_state > 0 ? "failed" : gate_state == 0 ? "passed" :
-          "not enforced for this selection", failed ? "FAIL" : "PASS");
+          gate_state == -1 ? "not enforced for this selection" :
+          "not recorded (rebuilt from JSON)", failed ? "FAIL" : "PASS");
   fprintf(f, "Contents: [Scoreboard](#sec-scoreboard) · [Provenance](#sec-provenance) · "
           "[Summary](#sec-summary) · [Runtime gaps](#sec-runtime-gaps) · "
           "[Excluded comparisons](#sec-excluded) · [All measured fixtures](#sec-all-fixtures) · %s"
@@ -426,8 +435,8 @@ static void bench_report_metadata(FILE *f, const BenchEnvironment *env,
   fputs("; flags: ", f); bench_report_cell(f, env->gcc_flags);
   fputs(".\n- NYC: ", f); bench_report_cell(f, env->nyc_compiler_version);
   fputs("; flags: ", f); bench_report_cell(f, env->nyc_flags);
-  fputs(".\n- Measurement data: embedded below", f);
-  if (json_path && *json_path) { fputs("; JSON output: ", f); bench_report_cell(f, json_path); }
+  if (json_path && *json_path) { fputs(".\n- Measurement data: ", f); bench_report_cell(f, json_path); }
+  else fputs(".\n- Measurement data: embedded below", f);
   fprintf(f, ".\n- Thresholds: focus %.0f%%; noise margin %gx combined robust MAD; minimum samples %d; "
           "timer floor 100 ns (row status low-time); ratio floor 500 ns (both sides of every "
           "ranked ratio).\n"
@@ -1126,8 +1135,19 @@ static bool bench_write_report(const char *path, const BenchTable *table,
   bench_report_summary(f, items, table->len, bench_focus_pct);
   bench_report_compile_focus(f, items, table->len);
   fputs("\n<a id=\"sec-measurement-data\"></a>\n## Measurement data\n", f);
-  FILE *raw = tmpfile();
-  bool raw_ok = raw != NULL;
+  /* The JSON file already holds every measurement; embedding a second copy
+   * only when no file was written keeps the report a fraction of the size.
+   * NYTRIX_BENCH_REPORT_EMBED_JSON=1 embeds it regardless. */
+  const char *embed_env = getenv("NYTRIX_BENCH_REPORT_EMBED_JSON");
+  bool embed = !(json_path && *json_path) ||
+               (embed_env && *embed_env && strcmp(embed_env, "0") != 0);
+  if (!embed) {
+    fputs("\nAll measurements: ", f);
+    bench_report_cell(f, json_path);
+    fputs(" (set NYTRIX\\_BENCH\\_REPORT\\_EMBED\\_JSON=1 to embed them here).\n", f);
+  }
+  FILE *raw = embed ? tmpfile() : NULL;
+  bool raw_ok = !embed || raw != NULL;
   char *json = NULL;
   if (raw) {
     bench_write_json(raw, table, env);
@@ -1141,20 +1161,33 @@ static bool bench_write_report(const char *path, const BenchTable *table,
     }
     if (fclose(raw) != 0) raw_ok = false;
   }
-  raw_ok = raw_ok && json != NULL;
-  bench_report_block(f, "Measurements JSON", "json", json);
+  raw_ok = !embed || (raw_ok && json != NULL);
+  if (embed) bench_report_block(f, "Measurements JSON", "json", json);
   free(json);
+  /* Artifacts are the slow and large part of the report: capture them for
+   * every failure and budget miss, but only for the largest ranked gaps.
+   * NYTRIX_BENCH_REPORT_DETAIL=N changes the gap count (0 = every gap). */
+  size_t detail_gaps = 10;
+  const char *detail_env = getenv("NYTRIX_BENCH_REPORT_DETAIL");
+  if (detail_env && *detail_env) {
+    char *end = NULL;
+    unsigned long v = strtoul(detail_env, &end, 10);
+    if (end && !*end) detail_gaps = v ? (size_t)v : SIZE_MAX;
+  }
   fputs("\n<a id=\"sec-fixture-diagnostics\"></a>\n## Fixture diagnostics\n\n"
         "Separate emit-only compilation; diagnostic pass timings are not runtime samples. "
-        "Full compiler artifacts are captured only for ranked gaps, budget misses and "
-        "correctness failures - the rows worth acting on. Every other fixture is listed "
-        "with its classification only; its measurements stay in the JSON above.\n", f);
+        "Full compiler artifacts are captured for correctness failures, budget misses and ", f);
+  if (detail_gaps == SIZE_MAX) fputs("every ranked gap", f);
+  else fprintf(f, "the %zu largest ranked gaps (NYTRIX\\_BENCH\\_REPORT\\_DETAIL)", detail_gaps);
+  fputs(". Every other fixture is listed with its classification only; its measurements "
+        "are in the tables above and the JSON.\n", f);
+  size_t gaps_detailed = 0;
   bool write_ok = raw_ok;
   for (size_t i = 0; i < table->len && write_ok; ++i) {
     if (ferror(f) || fflush(f) != 0) { write_ok = false; break; }
     BenchReportItem *it = &items[i];
-    bool actionable = it->kind == BR_GAP || it->kind == BR_BUDGET ||
-                      it->kind == BR_FAILURE;
+    bool actionable = it->kind == BR_BUDGET || it->kind == BR_FAILURE ||
+                      (it->kind == BR_GAP && gaps_detailed++ < detail_gaps);
     fprintf(stderr, "[report] %zu/%zu %s%s\n", i + 1, table->len,
             it->row->path, actionable ? "" : " (classification only)");
     fflush(stderr);
@@ -1163,7 +1196,8 @@ static bool bench_write_report(const char *path, const BenchTable *table,
       bench_report_cell(f, it->row->path);
       fprintf(f, " — %s\n\n[Back to top](#top) · No compiler artifacts captured: %s. "
                  "Timings and counters are in the tables and JSON above.\n",
-              bench_report_kind_name(it->kind), it->reason);
+              bench_report_kind_name(it->kind),
+              it->kind == BR_GAP ? "outside the detailed largest gaps" : it->reason);
       continue;
     }
     bench_report_detail(f, it, env, bin, &captures);
@@ -1319,6 +1353,13 @@ static bool bench_compact_report_selftest(void) {
     bench_report_metadata(f, &env, NULL, 10.0, false, -1, items, NROWS);
     bench_report_summary(f, items, NROWS, 10.0);
     bench_report_compile_focus(f, items, NROWS);
+    {
+      size_t rl = 0;
+      const char *root = bench_report_root(&rl);
+      char abs_path[PATH_MAX + 64];
+      snprintf(abs_path, sizeof(abs_path), " %s/etc/x.nshape", root);
+      bench_report_cell(f, abs_path);
+    }
     bench_report_cell(f, "|<unsafe>\n`text`");
     bench_report_opt_ratio(f, 0.0037);
     ok = ok && !ferror(f) && fflush(f) == 0 && fseek(f, 0, SEEK_SET) == 0;
@@ -1342,7 +1383,7 @@ static bool bench_compact_report_selftest(void) {
          strstr(text, "3 not comparable") && strstr(text, "1 at parity") &&
          !strstr(text, "below threshold") && strstr(low_row, "†") &&
          strstr(low_row, "n/a (low-time)") && strstr(wrap_row, "n/a (wrapper)") &&
-         strstr(text, "outlier: next LLVM") && strstr(text, "0 timer controls") && strstr(text, "## Compile hotspots") &&
+         strstr(text, "outlier: next LLVM") && strstr(text, " ./etc/x.nshape") && strstr(text, "0 timer controls") && strstr(text, "## Compile hotspots") &&
          strstr(text, "dirty (3 modified or staged, 1 untracked)") &&
          strstr(text, "NYTRIX\\_CALLER\\_SAVE\\_LOOP\\_GPR=1") &&
          strstr(text, "**Correctness:** FAIL (1 failing fixture)") && strstr(text, "not enforced for this selection") &&
