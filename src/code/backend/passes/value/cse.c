@@ -264,6 +264,20 @@ static bool cse_is_foldable(const nyr_inst_t *in) {
    */
   if (in->op == NYIR_COPY)
     return in->scalar_class == NYIR_SCALAR_POINTER;
+  /*
+   * Vectorizers emit one splat per use of an invariant (five copies of
+   * `set1 1` in one preheader); each holds a scarce YMM register, and
+   * the spilled ones are rebuilt inside the loop. A splat is pure.
+   * NYTRIX_NO_CSE_VEC_SPLAT=1 keeps the copies.
+   */
+  if (in->op == NYIR_VEC8_SET1_I64 || in->op == NYIR_VEC8_SET1_F32) {
+    static _Atomic int no_splat = -1;
+    if (no_splat < 0) {
+      const char *env = getenv("NYTRIX_NO_CSE_VEC_SPLAT");
+      no_splat = env && *env && strcmp(env, "0") != 0;
+    }
+    return !no_splat;
+  }
   switch (in->op) {
   case NYIR_LOAD_LOCAL:
   case NYIR_ADD_I64:
