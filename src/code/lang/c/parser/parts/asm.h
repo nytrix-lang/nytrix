@@ -4,6 +4,13 @@
 #ifndef NYTRIX_C_PARSE_ASM_BASE_H
 #define NYTRIX_C_PARSE_ASM_BASE_H
 
+#include "base/util.h"
+
+/* Compatibility for parse.c call sites after the trim helper consolidation. */
+static inline char *trim_asm_space(char *text) {
+  return ny_str_trim_inplace(text);
+}
+
 static bool append_asm_bytes(unsigned char **bytes, size_t *length,
                              size_t *capacity, const void *source,
                              size_t count) {
@@ -46,15 +53,6 @@ static void unescape_inline_asm_percents(unsigned char *assembly,
   assembly[output] = '\0';
 }
 
-static char *trim_asm_space(char *text) {
-  while (isspace((unsigned char)*text))
-    ++text;
-  size_t length = strlen(text);
-  while (length && isspace((unsigned char)text[length - 1]))
-    text[--length] = '\0';
-  return text;
-}
-
 static bool parse_asm_section(char *argument, char **name, uint64_t *flags,
                               size_t *entsize) {
   char *comma = strchr(argument, ',');
@@ -62,9 +60,9 @@ static bool parse_asm_section(char *argument, char **name, uint64_t *flags,
   char *flag_text = NULL;
   if (comma) {
     *comma = '\0';
-    flag_text = trim_asm_space(comma + 1);
+    flag_text = ny_str_trim_inplace(comma + 1);
   }
-  section = trim_asm_space(section);
+  section = ny_str_trim_inplace(section);
   size_t section_len = strlen(section);
   if (section_len >= 2 && section[0] == '"' &&
       section[section_len - 1] == '"') {
@@ -80,7 +78,7 @@ static bool parse_asm_section(char *argument, char **name, uint64_t *flags,
     char *flags_end = strchr(flag_text + 1, '"');
     if (!flags_end)
       return false;
-    suffix = trim_asm_space(flags_end + 1);
+    suffix = ny_str_trim_inplace(flags_end + 1);
     *flags_end = '\0';
     ++flag_text;
   }
@@ -117,16 +115,16 @@ static bool parse_asm_section(char *argument, char **name, uint64_t *flags,
   if (*suffix) {
     if (*suffix++ != ',')
       return false;
-    suffix = trim_asm_space(suffix);
+    suffix = ny_str_trim_inplace(suffix);
     if (strncmp(suffix, "@progbits", 9) == 0)
-      suffix = trim_asm_space(suffix + 9);
+      suffix = ny_str_trim_inplace(suffix + 9);
     if (*suffix) {
       if (*suffix++ != ',')
         return false;
-      suffix = trim_asm_space(suffix);
+      suffix = ny_str_trim_inplace(suffix);
       char *endptr = NULL;
       unsigned long parsed = strtoul(suffix, &endptr, 0);
-      if (!endptr || *trim_asm_space(endptr) || parsed > 4096)
+      if (!endptr || *ny_str_trim_inplace(endptr) || parsed > 4096)
         return false;
       section_entsize = (size_t)parsed;
     }
@@ -577,7 +575,7 @@ static bool asm_emit_long_value(c_file_asm_section_t *section,
                                 size_t section_count, size_t asm_token,
                                 char *expression, char *assembly,
                                 char *assembly_work, size_t assembly_len) {
-  char *item = trim_asm_space(expression);
+  char *item = ny_str_trim_inplace(expression);
   char *numeric_item = item;
   bool parenthesized = numeric_item[0] == '(';
   if (parenthesized) {
@@ -586,21 +584,21 @@ static bool asm_emit_long_value(c_file_asm_section_t *section,
       numeric_item = NULL;
     else {
       numeric_item[item_len - 1] = '\0';
-      numeric_item = trim_asm_space(numeric_item + 1);
+      numeric_item = ny_str_trim_inplace(numeric_item + 1);
     }
   }
   if (numeric_item && numeric_item[0] == '~') {
-    char *operand = trim_asm_space(numeric_item + 1);
+    char *operand = ny_str_trim_inplace(numeric_item + 1);
     char *operand_end = NULL;
     long long value = strtoll(operand, &operand_end, 0);
-    if (operand_end != operand && !*trim_asm_space(operand_end)) {
+    if (operand_end != operand && !*ny_str_trim_inplace(operand_end)) {
       uint32_t encoded = (uint32_t)~(uint64_t)value;
       return asm_append_u32(section, encoded);
     }
   }
   char *endptr = NULL;
   long long number = numeric_item ? strtoll(numeric_item, &endptr, 0) : 0;
-  if (numeric_item && endptr != numeric_item && !*trim_asm_space(endptr)) {
+  if (numeric_item && endptr != numeric_item && !*ny_str_trim_inplace(endptr)) {
     if (number < INT32_MIN || number > (long long)UINT32_MAX)
       return false;
     uint32_t value = (uint32_t)number;
@@ -610,24 +608,24 @@ static bool asm_emit_long_value(c_file_asm_section_t *section,
   if (!minus)
     return false;
   *minus = '\0';
-  char *symbol = trim_asm_space(item);
-  char *rhs = trim_asm_space(minus + 1);
+  char *symbol = ny_str_trim_inplace(item);
+  char *rhs = ny_str_trim_inplace(minus + 1);
   int64_t addend = 0;
   if (strcmp(rhs, ".") != 0) {
     if (*rhs != '(')
       return false;
     ++rhs;
-    rhs = trim_asm_space(rhs);
+    rhs = ny_str_trim_inplace(rhs);
     if (*rhs++ != '.')
       return false;
-    rhs = trim_asm_space(rhs);
+    rhs = ny_str_trim_inplace(rhs);
     if (*rhs++ != '+')
       return false;
-    rhs = trim_asm_space(rhs);
+    rhs = ny_str_trim_inplace(rhs);
     char *addend_end = NULL;
     unsigned long parsed = strtoul(rhs, &addend_end, 0);
-    if (!addend_end || *trim_asm_space(addend_end) != ')' ||
-        *trim_asm_space(trim_asm_space(addend_end) + 1) || parsed > INT32_MAX)
+    if (!addend_end || *ny_str_trim_inplace(addend_end) != ')' ||
+        *ny_str_trim_inplace(ny_str_trim_inplace(addend_end) + 1) || parsed > INT32_MAX)
       return false;
     addend = -(int64_t)parsed;
   }
@@ -710,10 +708,10 @@ static bool asm_emit_byte_list(c_file_asm_section_t *section, char *values) {
   char *item = NULL;
   char *at = values;
   while (asm_next_list_item(&at, &item)) {
-    char *trimmed = trim_asm_space(item);
+    char *trimmed = ny_str_trim_inplace(item);
     char *endptr = NULL;
     unsigned long value = strtoul(trimmed, &endptr, 0);
-    if (endptr == trimmed || *trim_asm_space(endptr) || value > UINT8_MAX)
+    if (endptr == trimmed || *ny_str_trim_inplace(endptr) || value > UINT8_MAX)
       return false;
     unsigned char byte = (unsigned char)value;
     if (!asm_section_append(section, &byte, sizeof(byte)))
@@ -723,7 +721,7 @@ static bool asm_emit_byte_list(c_file_asm_section_t *section, char *values) {
 }
 
 static bool asm_parse_short_constant(char *text, int64_t *value) {
-  text = trim_asm_space(text);
+  text = ny_str_trim_inplace(text);
   size_t length = strlen(text);
   if (!length)
     return false;
@@ -767,19 +765,19 @@ static bool asm_parse_short_constant(char *text, int64_t *value) {
     return false;
   while (*end == 'u' || *end == 'U' || *end == 'l' || *end == 'L')
     ++end;
-  if (*trim_asm_space(end))
+  if (*ny_str_trim_inplace(end))
     return false;
   *value = (int64_t)parsed;
   return true;
 }
 
 static bool asm_parse_rsp_displacement(char *text, int32_t *displacement) {
-  text = trim_asm_space(text);
+  text = ny_str_trim_inplace(text);
   char *paren = strchr(text, '(');
-  if (!paren || strcmp(trim_asm_space(paren), "(%rsp)") != 0)
+  if (!paren || strcmp(ny_str_trim_inplace(paren), "(%rsp)") != 0)
     return false;
   *paren = '\0';
-  char *expression = trim_asm_space(text);
+  char *expression = ny_str_trim_inplace(text);
   int64_t value = 0;
   char *multiply = strchr(expression, '*');
   if (multiply) {
@@ -802,7 +800,7 @@ static bool asm_emit_short_list(c_file_asm_section_t *section, char *values) {
   char *item = NULL;
   char *at = values;
   while (asm_next_list_item(&at, &item)) {
-    item = trim_asm_space(item);
+    item = ny_str_trim_inplace(item);
     int64_t value = 0;
     if (!asm_parse_short_constant(item, &value) || value < INT16_MIN ||
         value > UINT16_MAX)
@@ -819,22 +817,22 @@ static bool asm_emit_short_list(c_file_asm_section_t *section, char *values) {
 static unsigned asm_x64_gpr_index(const char *name, bool wide64);
 
 static bool asm_emit_movl_imm32(c_file_asm_section_t *section, char *text) {
-  char *operand = trim_asm_space(text + 4);
+  char *operand = ny_str_trim_inplace(text + 4);
   if (*operand++ != '$')
     return false;
   char *end = NULL;
   long long immediate = strtoll(operand, &end, 0);
   if (end == operand || immediate < INT32_MIN || immediate > UINT32_MAX)
     return false;
-  char *destination = trim_asm_space(end);
+  char *destination = ny_str_trim_inplace(end);
   if (*destination++ != ',')
     return false;
-  destination = trim_asm_space(destination);
+  destination = ny_str_trim_inplace(destination);
   size_t length = strlen(destination);
   if (length < 4 || destination[0] != '(' || destination[length - 1] != ')')
     return false;
   destination[length - 1] = '\0';
-  char *base = trim_asm_space(destination + 1);
+  char *base = ny_str_trim_inplace(destination + 1);
   unsigned reg = asm_x64_gpr_index(base, true);
   if (reg == 16)
     return false;
@@ -862,28 +860,28 @@ static bool asm_emit_movl_imm32(c_file_asm_section_t *section, char *text) {
 }
 
 static bool asm_parse_pushq_constant(char *text, int64_t *result) {
-  text = trim_asm_space(text);
+  text = ny_str_trim_inplace(text);
   size_t length = strlen(text);
   if (length >= 3 && text[0] == '(' && text[length - 1] == ')') {
     text[length - 1] = '\0';
-    text = trim_asm_space(text + 1);
+    text = ny_str_trim_inplace(text + 1);
   }
   errno = 0;
   char *end = NULL;
   long long left = strtoll(text, &end, 0);
   if (end == text || errno == ERANGE)
     return false;
-  end = trim_asm_space(end);
+  end = ny_str_trim_inplace(end);
   if (!*end) {
     *result = left;
     return true;
   }
   char operation = *end++;
-  end = trim_asm_space(end);
+  end = ny_str_trim_inplace(end);
   errno = 0;
   char *right_end = NULL;
   long long right = strtoll(end, &right_end, 0);
-  if (right_end == end || errno == ERANGE || *trim_asm_space(right_end))
+  if (right_end == end || errno == ERANGE || *ny_str_trim_inplace(right_end))
     return false;
   switch (operation) {
   case '+':
@@ -901,10 +899,10 @@ static bool asm_emit_pushq_imm32(c_file_asm_section_t *section, char *text,
                                  const char *assembly,
                                  const char *assembly_work,
                                  size_t assembly_len) {
-  char *operand = trim_asm_space(text + 5);
+  char *operand = ny_str_trim_inplace(text + 5);
   if (*operand++ != '$')
     return false;
-  operand = trim_asm_space(operand);
+  operand = ny_str_trim_inplace(operand);
   int64_t value = 0;
   if (asm_parse_pushq_constant(operand, &value) && value >= INT32_MIN &&
       value <= INT32_MAX) {
@@ -938,11 +936,11 @@ static bool asm_emit_quad_list(c_file_asm_section_t *section, char *values,
   char *item = NULL;
   char *at = values;
   while (asm_next_list_item(&at, &item)) {
-    item = trim_asm_space(item);
+    item = ny_str_trim_inplace(item);
     char *endptr = NULL;
     errno = 0;
     unsigned long long number = strtoull(item, &endptr, 0);
-    if (endptr != item && !*trim_asm_space(endptr) && errno != ERANGE) {
+    if (endptr != item && !*ny_str_trim_inplace(endptr) && errno != ERANGE) {
       uint64_t value = (uint64_t)number;
       if (!asm_section_append(section, &value, sizeof(value)))
         return false;
@@ -966,12 +964,12 @@ static bool asm_emit_quad_list(c_file_asm_section_t *section, char *values,
 
 static bool asm_emit_string(c_file_asm_section_t *section, char *values,
                             bool terminate) {
-  char *at = trim_asm_space(values);
+  char *at = ny_str_trim_inplace(values);
   bool saw_string = false;
   while (*at) {
     if (*at == ',') {
       ++at;
-      at = trim_asm_space(at);
+      at = ny_str_trim_inplace(at);
     }
     if (*at != '"')
       return false;
@@ -998,7 +996,7 @@ static bool asm_emit_string(c_file_asm_section_t *section, char *values,
       return false;
     }
     free(decoded);
-    at = trim_asm_space(end + 1);
+    at = ny_str_trim_inplace(end + 1);
     saw_string = true;
   }
   if (!saw_string)
@@ -1064,7 +1062,7 @@ static bool asm_emit_stack_register(c_file_asm_section_t *section, char *text,
                                     bool pop) {
   size_t operand_offset =
       pop ? (text[3] == 'q' ? 5 : 4) : (text[4] == 'q' ? 6 : 5);
-  char *reg_name = trim_asm_space(text + operand_offset);
+  char *reg_name = ny_str_trim_inplace(text + operand_offset);
   unsigned reg = asm_x64_gpr_index(reg_name, true);
   unsigned char opcode = (unsigned char)((pop ? 0x58u : 0x50u) + (reg & 7u));
   return reg < 16 && (reg < 8 || asm_section_append(section, "\x41", 1)) &&
@@ -1073,12 +1071,12 @@ static bool asm_emit_stack_register(c_file_asm_section_t *section, char *text,
 
 static bool asm_emit_rsp_adjust(c_file_asm_section_t *section, char *text,
                                 bool subtract) {
-  char *operand = trim_asm_space(text + 6);
+  char *operand = ny_str_trim_inplace(text + 6);
   char *comma = strchr(operand, ',');
   int64_t immediate = -1;
   if (comma)
     *comma = '\0';
-  bool valid = comma && strcmp(trim_asm_space(comma + 1), "%rsp") == 0 &&
+  bool valid = comma && strcmp(ny_str_trim_inplace(comma + 1), "%rsp") == 0 &&
                asm_parse_short_constant(operand, &immediate) &&
                immediate >= 0 && immediate <= INT8_MAX;
   if (!valid)
@@ -1092,7 +1090,7 @@ static bool asm_emit_pc32_branch(c_file_asm_section_t *section, char *text,
                                  const char *assembly, char *assembly_work,
                                  size_t assembly_len, bool is_call) {
   size_t operand_offset = is_call ? 5 : 4;
-  char *symbol = trim_asm_space(text + operand_offset);
+  char *symbol = ny_str_trim_inplace(text + operand_offset);
   size_t symbol_len = strlen(symbol);
   bool valid = symbol_len && symbol >= assembly_work &&
                symbol + symbol_len <= assembly_work + assembly_len - 1;

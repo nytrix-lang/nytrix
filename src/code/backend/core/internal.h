@@ -358,4 +358,24 @@ static inline bool nyr_op_is_f32(nyr_op_t op) {
          op == NYIR_F64_TO_F32;
 }
 
+/* Lower-case condition mnemonic of an integer compare ("eq" by default). */
+static inline const char *nyr_cmp_mnemonic(nyr_cmp_t cmp) {
+  switch (cmp) {
+  case NYIR_CMP_EQ: return "eq";
+  case NYIR_CMP_NE: return "ne";
+  case NYIR_CMP_LT: return "lt";
+  case NYIR_CMP_LE: return "le";
+  case NYIR_CMP_GT: return "gt";
+  case NYIR_CMP_GE: return "ge";
+  }
+  return "eq";
+}
+
+/* AT&T segment-override prefix for a memory access's FS/GS flag. */
+static inline const char *nyr_x86_seg_prefix(unsigned flags) {
+  return (flags & NYIR_INST_F_MEM_SEG_GS)   ? "%gs:"
+         : (flags & NYIR_INST_F_MEM_SEG_FS) ? "%fs:"
+                                            : "";
+}
+
 #endif

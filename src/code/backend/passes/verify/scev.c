@@ -514,11 +514,6 @@ static void compute_multiple(nyr_scev_loop_t *l) {
   l->iv_multiple = (int64_t)multiple;
 }
 
-static bool block_for_label(const nyr_cfg_t *cfg, int64_t label,
-                            size_t *out_block) {
-  return nyr_cfg_block_for_label(cfg, label, out_block);
-}
-
 /*
  * Resolve a `select` to the arm selected on every path to `at`.
  *
@@ -559,7 +554,7 @@ static int scev_resolve_select_at(const nyr_func_t *f, const int *defs,
     if (term->op != NYIR_BR_IF || root_copy(f, defs, term->a) != cond)
       continue;
     size_t taken = SIZE_MAX;
-    if (!block_for_label(cfg, term->imm, &taken) ||
+    if (!nyr_cfg_block_for_label(cfg, term->imm, &taken) ||
         taken >= cfg->block_count)
       continue;
     size_t other = SIZE_MAX;
@@ -670,7 +665,7 @@ bool nyr_scev_analyze(const nyr_func_t *f, nyr_scev_info_t *out) {
       if (!nyr_cfg_natural_loop_blocks(&cfg, latch, header, in_loop,
                                        cfg.block_count) ||
           !control || control->op != NYIR_BR_IF ||
-          !block_for_label(&cfg, control->imm, &taken_block) ||
+          !nyr_cfg_block_for_label(&cfg, control->imm, &taken_block) ||
           !in_loop[taken_block]) {
         free(in_loop);
         continue;
@@ -911,7 +906,7 @@ scev_dynamic_loop_iv_bounds_at(const nyr_func_t *f, const nyr_scev_info_t *info,
   bool guarded_body =
       header_end > cfg->block_start[loop->header_block] &&
       f->data[header_end - 1].op == NYIR_BR_IF &&
-      block_for_label(cfg, f->data[header_end - 1].imm, &body_entry) &&
+      nyr_cfg_block_for_label(cfg, f->data[header_end - 1].imm, &body_entry) &&
       body_entry < cfg->block_count && members[body_entry] &&
       loop_successors == 1 && body_entry != loop->header_block &&
       at_block < cfg->block_count &&
@@ -1079,7 +1074,7 @@ static bool scev_loop_iv_bounds_at(const nyr_func_t *f,
         size_t body = SIZE_MAX;
         if (end > cfg->block_start[loop->header_block] &&
             f->data[end - 1].op == NYIR_BR_IF &&
-            block_for_label(cfg, f->data[end - 1].imm, &body) &&
+            nyr_cfg_block_for_label(cfg, f->data[end - 1].imm, &body) &&
             body != loop->header_block &&
             nyr_cfg_dominates(cfg, body, at_block) &&
             scev_tbuf_length_upper_bound(f, defs, cfg, loop->limit_value,
@@ -1521,7 +1516,7 @@ static bool scev_collect_le_facts(const nyr_func_t *f, const int *defs,
     if (cmp->op != NYIR_CMP_I64 || cmp->a < 0 || cmp->b < 0)
       continue;
     size_t taken = SIZE_MAX;
-    if (!block_for_label(cfg, term->imm, &taken) ||
+    if (!nyr_cfg_block_for_label(cfg, term->imm, &taken) ||
         taken >= cfg->block_count)
       continue;
     size_t other = SIZE_MAX;
@@ -1735,7 +1730,7 @@ static bool scev_guard_proves_offset(const nyr_func_t *f,
   bool guarded =
       in_loop && header_end > cfg->block_start[loop->header_block] &&
       f->data[header_end - 1].op == NYIR_BR_IF &&
-      block_for_label(cfg, f->data[header_end - 1].imm, &body_entry);
+      nyr_cfg_block_for_label(cfg, f->data[header_end - 1].imm, &body_entry);
   size_t at_block = cfg->inst_block[at];
   bool on_body_path =
       guarded && body_entry < cfg->block_count && members[body_entry] &&

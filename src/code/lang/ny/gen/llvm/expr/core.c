@@ -622,17 +622,6 @@ static LLVMValueRef ny_try_host_platform_ident(codegen_t *cg,
   return NULL;
 }
 
-static bool closure_param_list_shadows_name(const ny_param_list *params,
-                                            const char *name) {
-  if (!params || !name)
-    return false;
-  for (size_t i = 0; i < params->len; ++i) {
-    if (params->data[i].name && strcmp(params->data[i].name, name) == 0)
-      return true;
-  }
-  return false;
-}
-
 static bool closure_stmt_contains_ident_name(stmt_t *s, const char *name);
 
 static bool closure_expr_contains_ident_name(expr_t *e, const char *name) {
@@ -693,7 +682,7 @@ static bool closure_expr_contains_ident_name(expr_t *e, const char *name) {
                                            name))
         return true;
     }
-    if (closure_param_list_shadows_name(&e->as.lambda.params, name))
+    if (ny_param_list_has_name(&e->as.lambda.params, name))
       return false;
     return closure_stmt_contains_ident_name(e->as.lambda.body, name);
   case NY_E_ASM:
@@ -853,7 +842,7 @@ static bool closure_stmt_contains_ident_name(stmt_t *s, const char *name) {
   case NY_S_FUNC:
     if (closure_params_contain_ident_name(&s->as.fn.params, name))
       return true;
-    if (closure_param_list_shadows_name(&s->as.fn.params, name))
+    if (ny_param_list_has_name(&s->as.fn.params, name))
       return false;
     return closure_stmt_contains_ident_name(s->as.fn.body, name);
   case NY_S_LAYOUT:
@@ -915,7 +904,7 @@ LLVMValueRef gen_closure(codegen_t *cg, scope *scopes, size_t depth,
       if (!candidate->name || closure_seen_name(&seen_names, candidate->name))
         continue;
       vec_push(&seen_names, (char *)candidate->name);
-      if (!closure_param_list_shadows_name(&params, candidate->name))
+      if (!ny_param_list_has_name(&params, candidate->name))
         continue;
       if (!closure_params_contain_ident_name(&params, candidate->name) &&
           !closure_stmt_contains_ident_name(body, candidate->name))

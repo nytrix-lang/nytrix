@@ -35,14 +35,6 @@
  * runs one compiler process per unit, so the line is complete when printed
  * and no cross-process accounting is needed.
  */
-static unsigned long long nyc_phase_now_ns(void) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-    return 0;
-  return (unsigned long long)ts.tv_sec * 1000000000ull +
-         (unsigned long long)ts.tv_nsec;
-}
-
 static double nyc_phase_ms(unsigned long long ns) {
   return (double)ns / 1000000.0;
 }

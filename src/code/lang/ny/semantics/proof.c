@@ -18,6 +18,7 @@
  *
  * The caller (ny_try_static_assert_builtin) invokes them after the
  */
+#include "base/ascii.h"
 #include "code/lang/ny/parser/proof.h"
 #include "code/lang/ny/gen/internal.h"
 #include "code/lang/ny/parser/visitor.h"
@@ -1790,16 +1791,6 @@ static const char *ny_polc_keep_string(ny_polc_ctx_t *cx, char *value) {
   return value;
 }
 
-static int ny_polc_hex_value(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F')
-    return c - 'A' + 10;
-  return -1;
-}
-
 static char *ny_polc_decode_json_string(const char *text, size_t len) {
   if (!text || len < 2 || text[0] != '"' || text[len - 1] != '"')
     return NULL;
@@ -1833,7 +1824,7 @@ static char *ny_polc_decode_json_string(const char *text, size_t len) {
           goto fail;
         unsigned value = 0;
         for (int j = 1; j <= 4; ++j) {
-          int digit = ny_polc_hex_value(text[i + (size_t)j]);
+          int digit = ny_ascii_hex_digit_value(text[i + (size_t)j]);
           if (digit < 0)
             goto fail;
           value = (value << 4) | (unsigned)digit;

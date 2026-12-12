@@ -56,18 +56,6 @@ typedef struct {
   nyr_inst_t inst;
 } ivm_insert_t;
 
-static nyr_inst_t ivm_make(nyr_op_t op, int dst, int a, int b) {
-  nyr_inst_t in = {0};
-  in.op = op;
-  in.dst = dst;
-  in.a = a;
-  in.b = b;
-  in.c = in.d = in.e = in.f = -1;
-  in.cmp = NYIR_CMP_EQ;
-  in.effects = nyr_inst_effects(&in);
-  return in;
-}
-
 static bool ivm_const(const nyr_func_t *f, const int *defs, int defs_count, int v,
                       int64_t *out) {
   for (int depth = 0; depth < 16 && v >= 0 && v < defs_count; ++depth) {
@@ -84,27 +72,6 @@ static bool ivm_const(const nyr_func_t *f, const int *defs, int defs_count, int 
     v = d->a;
   }
   return false;
-}
-
-static size_t ivm_block_head(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                             size_t block) {
-  size_t at = cfg->block_start[block];
-  size_t end = cfg->block_end[block];
-  while (at < end && (f->data[at].op == NYIR_LABEL ||
-                      f->data[at].op == NYIR_PHI || f->data[at].op == NYIR_NOP))
-    ++at;
-  return at;
-}
-
-static size_t ivm_block_tail(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                             size_t block) {
-  size_t end = nyr_block_last_non_nop(f, cfg, block);
-  if (end > cfg->block_start[block]) {
-    nyr_op_t op = f->data[end - 1].op;
-    if (op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_RET)
-      return end - 1;
-  }
-  return end;
 }
 
 /*
@@ -387,7 +354,7 @@ static int ivm_converging_control(nyr_func_t *f, const nyr_cfg_t *cfg,
   if (f->next_value == INT_MAX || !nir_ensure_inst_space(f, 1))
     return -1;
   int two = f->next_value++;
-  nyr_inst_t c = ivm_make(NYIR_CONST_I64, two, -1, -1);
+  nyr_inst_t c = nyr_make_inst(NYIR_CONST_I64, two, -1, -1);
   c.imm = 2;
   c.scalar_class = NYIR_SCALAR_I64_RAW;
   cmp = &f->data[cmp_at];
@@ -408,7 +375,7 @@ static int ivm_converging_control(nyr_func_t *f, const nyr_cfg_t *cfg,
   nyr_clear_derived_facts(phi);
   nyr_inst_discard(&f->data[up->at]);
   nyr_inst_discard(&f->data[up->next_at]);
-  size_t at = ivm_block_tail(f, cfg, pre);
+  size_t at = nyr_block_insert_tail(f, cfg, pre);
   memmove(&f->data[at + 1], &f->data[at], (f->len - at) * sizeof(*f->data));
   f->data[at] = c;
   ++f->len;
@@ -438,8 +405,8 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
   ivm_insert_t ins[IVM_MAX_PHIS * (IVM_MAX_BASES * 3 + 8)];
   const size_t ins_cap = sizeof(ins) / sizeof(ins[0]);
   size_t nins = 0;
-  size_t pre_at = ivm_block_tail(f, cfg, pre);
-  size_t head_at = ivm_block_head(f, cfg, header);
+  size_t pre_at = nyr_block_insert_tail(f, cfg, pre);
+  size_t head_at = nyr_block_insert_head(f, cfg, header);
   for (size_t a = 0; a < n; ++a) {
     if (dead[a])
       continue;
@@ -487,7 +454,7 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
          */
       } else if (has_const_diff) {
         dval = f->next_value++;
-        nyr_inst_t c = ivm_make(NYIR_CONST_I64, dval, -1, -1);
+        nyr_inst_t c = nyr_make_inst(NYIR_CONST_I64, dval, -1, -1);
         c.imm = const_diff;
         ins[nins++] = (ivm_insert_t){pre_at, c};
       } else if (k1 && c1 == 0) {
@@ -495,18 +462,18 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
       } else if (shift == 0) {
         dval = f->next_value++;
         ins[nins++] = (ivm_insert_t){
-            pre_at, ivm_make(NYIR_SUB_I64, dval, p2->init, p1->init)};
+            pre_at, nyr_make_inst(NYIR_SUB_I64, dval, p2->init, p1->init)};
       } else {
         int kc = f->next_value++;
         int sc = f->next_value++;
         dval = f->next_value++;
-        nyr_inst_t kci = ivm_make(NYIR_CONST_I64, kc, -1, -1);
+        nyr_inst_t kci = nyr_make_inst(NYIR_CONST_I64, kc, -1, -1);
         kci.imm = shift;
         ins[nins++] = (ivm_insert_t){pre_at, kci};
         ins[nins++] =
-            (ivm_insert_t){pre_at, ivm_make(NYIR_SHL_I64, sc, p1->init, kc)};
+            (ivm_insert_t){pre_at, nyr_make_inst(NYIR_SHL_I64, sc, p1->init, kc)};
         ins[nins++] =
-            (ivm_insert_t){pre_at, ivm_make(NYIR_SUB_I64, dval, p2->init, sc)};
+            (ivm_insert_t){pre_at, nyr_make_inst(NYIR_SUB_I64, dval, p2->init, sc)};
       }
       /*
        * A scaled IV with nonzero difference (or any non-constant difference)
@@ -556,7 +523,7 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
                 base_of[k] = other;
                 base_new[k] = f->next_value++;
                 nyr_inst_t add =
-                    ivm_make(NYIR_ADD_I64, base_new[k], other, dval);
+                    nyr_make_inst(NYIR_ADD_I64, base_new[k], other, dval);
                 add.scalar_class = in->scalar_class;
                 ins[nins++] = (ivm_insert_t){pre_at, add};
                 ++nbase;
@@ -571,14 +538,14 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
               }
               int kc = f->next_value++;
               repl_idx = f->next_value++;
-              nyr_inst_t kci = ivm_make(NYIR_CONST_I64, kc, -1, -1);
+              nyr_inst_t kci = nyr_make_inst(NYIR_CONST_I64, kc, -1, -1);
               kci.imm = shift;
               /*
                * Emit const+shl immediately before `in` for x86 SIB folding.
                */
               ins[nins++] = (ivm_insert_t){i, kci};
               ins[nins++] = (ivm_insert_t){
-                  i, ivm_make(NYIR_SHL_I64, repl_idx, p1->phi, kc)};
+                  i, nyr_make_inst(NYIR_SHL_I64, repl_idx, p1->phi, kc)};
             }
             if (in->a == p2->phi) {
               in->a = repl_idx;
@@ -601,10 +568,10 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
             }
             int kc = f->next_value++;
             tval = f->next_value++;
-            nyr_inst_t kci = ivm_make(NYIR_CONST_I64, kc, -1, -1);
+            nyr_inst_t kci = nyr_make_inst(NYIR_CONST_I64, kc, -1, -1);
             kci.imm = shift;
             ins[nins++] = (ivm_insert_t){head_at, kci};
-            nyr_inst_t sh = ivm_make(NYIR_SHL_I64, tval, p1->phi, kc);
+            nyr_inst_t sh = nyr_make_inst(NYIR_SHL_I64, tval, p1->phi, kc);
             sh.scalar_class = f->data[p2->at].scalar_class;
             ins[nins++] = (ivm_insert_t){head_at, sh};
           } else {
@@ -613,7 +580,7 @@ static int ivm_rewrite_loop(nyr_func_t *f, const nyr_cfg_t *cfg,
               break;
             }
             tval = f->next_value++;
-            nyr_inst_t add = ivm_make(NYIR_ADD_I64, tval, p1->phi, dval);
+            nyr_inst_t add = nyr_make_inst(NYIR_ADD_I64, tval, p1->phi, dval);
             add.scalar_class = f->data[p2->at].scalar_class;
             ins[nins++] = (ivm_insert_t){head_at, add};
           }

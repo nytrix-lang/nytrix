@@ -33,14 +33,6 @@ static bool rle_edge_store_fwd_disabled(void) {
   return disabled != 0;
 }
 
-static bool rle_plain_arithmetic(const nyr_inst_t *in) {
-  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
-                         NYIR_INST_F_ASSUME)) &&
-         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
-          in->scalar_class == NYIR_SCALAR_I64_RAW ||
-          in->scalar_class == NYIR_SCALAR_POINTER);
-}
-
 static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
                             int64_t *out, unsigned depth) {
   if (!f || !definition || v < 0 || v >= f->next_value || depth > 16)
@@ -49,11 +41,11 @@ static bool rle_const_value(const nyr_func_t *f, const int *definition, int v,
   if (di < 0 || (size_t)di >= f->len)
     return false;
   const nyr_inst_t *in = &f->data[di];
-  if (in->op == NYIR_CONST_I64 && rle_plain_arithmetic(in)) {
+  if (in->op == NYIR_CONST_I64 && nyr_wrapping_arith(in)) {
     *out = in->imm;
     return true;
   }
-  if (in->op == NYIR_COPY && rle_plain_arithmetic(in))
+  if (in->op == NYIR_COPY && nyr_wrapping_arith(in))
     return rle_const_value(f, definition, in->a, out, depth + 1);
   return false;
 }
@@ -102,7 +94,7 @@ static void rle_addr_base_off(const nyr_func_t *f, const int *definition,
     if (di < 0 || (size_t)di >= f->len)
       break;
     const nyr_inst_t *in = &f->data[di];
-    if (!rle_plain_arithmetic(in))
+    if (!nyr_wrapping_arith(in))
       break;
     if (in->op == NYIR_COPY && in->a >= 0) {
       cur = in->a;
@@ -153,7 +145,7 @@ static bool rle_affine_collect(const nyr_func_t *f, const int *defs, int v,
     return false;
   --*budget;
   const nyr_inst_t *in = &f->data[defs[v]];
-  if (rle_plain_arithmetic(in)) {
+  if (nyr_wrapping_arith(in)) {
     if (in->op == NYIR_CONST_I64) {
       a->offset += scale * (uint64_t)in->imm;
       return true;
@@ -324,7 +316,7 @@ static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
       (size_t)defs[value] >= f->len)
     return false;
   const nyr_inst_t *in = &f->data[defs[value]];
-  if (!rle_plain_arithmetic(in))
+  if (!nyr_wrapping_arith(in))
     return false;
   if (in->op == NYIR_CONST_I64) {
     *min = *max = in->imm;
@@ -396,7 +388,7 @@ static bool rle_indexed_alloc_address(const nyr_func_t *f, const int *defs,
     *min = *max = 0;
     return true;
   }
-  if (!rle_plain_arithmetic(in))
+  if (!nyr_wrapping_arith(in))
     return false;
   if (in->op == NYIR_COPY)
     return rle_indexed_alloc_address(f, defs, in->a, root, min, max,
@@ -698,9 +690,9 @@ static bool rle_same_address(const nyr_func_t *f, const int *definition,
     return l->imm == r->imm;
   if (l->op == NYIR_ADDR_SYMBOL)
     return l->symbol && r->symbol && strcmp(l->symbol, r->symbol) == 0;
-  if (l->op == NYIR_COPY && rle_plain_arithmetic(l) && rle_plain_arithmetic(r))
+  if (l->op == NYIR_COPY && nyr_wrapping_arith(l) && nyr_wrapping_arith(r))
     return rle_same_address(f, definition, l->a, r->a, depth + 1, budget);
-  if (!rle_plain_arithmetic(l) || !rle_plain_arithmetic(r))
+  if (!nyr_wrapping_arith(l) || !nyr_wrapping_arith(r))
     return false;
   switch (l->op) {
   case NYIR_ADD_I64:

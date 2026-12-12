@@ -74,13 +74,6 @@ NOINLINE static uint64_t sum_vector(const uint32_t *a, size_t n, uint32_t t) {
  * splitmix64: deterministic, so every run and every variant sees the same
  * data and the checksums are comparable across runs.
  */
-static uint64_t splitmix64(uint64_t *state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
 static int cmp_u32(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);

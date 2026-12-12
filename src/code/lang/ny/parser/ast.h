@@ -902,6 +902,38 @@ static inline bool ny_program_has_top_zero_arg_call_named(const program_t *prog,
   return false;
 }
 
+/* Whether a parameter list declares `name` (so it shadows an outer one). */
+static inline bool ny_param_list_has_name(const ny_param_list *params,
+                                          const char *name) {
+  if (!params || !name)
+    return false;
+  for (size_t i = 0; i < params->len; ++i)
+    if (params->data[i].name && strcmp(params->data[i].name, name) == 0)
+      return true;
+  return false;
+}
+
+/* Last dotted component of a direct call's callee name, or NULL. */
+static inline const char *ny_expr_call_tail_name(const expr_t *e) {
+  if (!e || e->kind != NY_E_CALL || !e->as.call.callee ||
+      e->as.call.callee->kind != NY_E_IDENT ||
+      !e->as.call.callee->as.ident.name)
+    return NULL;
+  const char *n = e->as.call.callee->as.ident.name;
+  const char *dot = strrchr(n, '.');
+  return dot ? dot + 1 : n;
+}
+
+/* Whether `s` equals one of `vals[0..n)`. */
+static inline bool ny_str_in(const char *s, const char *const *vals, size_t n) {
+  if (!s)
+    return false;
+  for (size_t i = 0; i < n; ++i)
+    if (strcmp(s, vals[i]) == 0)
+      return true;
+  return false;
+}
+
 expr_t *expr_new(arena_t *arena_t, expr_kind_t kind, token_t tok);
 stmt_t *stmt_new(arena_t *arena_t, stmt_kind_t kind, token_t tok);
 void expr_free_members(expr_t *e);

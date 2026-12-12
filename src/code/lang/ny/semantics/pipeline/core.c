@@ -1115,32 +1115,23 @@ static bool tp_type_eq(const char *a, const char *b) {
   return strcmp(a, b) == 0;
 }
 
-static bool tp_str_in(const char *s, const char *const *vals, size_t n) {
-  if (!s)
-    return false;
-  for (size_t i = 0; i < n; ++i)
-    if (strcmp(s, vals[i]) == 0)
-      return true;
-  return false;
-}
-
 static bool tp_is_int_type(const char *t) {
   t = tp_skip_nullable(t);
   static const char *const ints[] = {"int", "i8",  "i16", "i32", "i64", "i128",
                                      "u8",  "u16", "u32", "u64", "u128"};
-  return tp_str_in(t, ints, sizeof(ints) / sizeof(ints[0]));
+  return ny_str_in(t, ints, sizeof(ints) / sizeof(ints[0]));
 }
 
 static bool tp_is_float_type(const char *t) {
   t = tp_skip_nullable(t);
   static const char *const floats[] = {"f32", "f64", "f128"};
-  return tp_str_in(t, floats, sizeof(floats) / sizeof(floats[0]));
+  return ny_str_in(t, floats, sizeof(floats) / sizeof(floats[0]));
 }
 
 static bool tp_is_complex_type(const char *t) {
   t = tp_skip_nullable(t);
   static const char *const complex[] = {"complex", "c64", "c128"};
-  return tp_str_in(t, complex, sizeof(complex) / sizeof(complex[0]));
+  return ny_str_in(t, complex, sizeof(complex) / sizeof(complex[0]));
 }
 
 static bool tp_is_core_scalar(const char *t) {
@@ -1148,7 +1139,7 @@ static bool tp_is_core_scalar(const char *t) {
   static const char *const scalars[] = {"any",  "nil", "bool",  "str",
                                         "char", "ptr", "handle"};
   return !t || !*t ||
-         tp_str_in(t, scalars, sizeof(scalars) / sizeof(scalars[0])) ||
+         ny_str_in(t, scalars, sizeof(scalars) / sizeof(scalars[0])) ||
          tp_is_int_type(t) || tp_is_float_type(t) || tp_is_complex_type(t);
 }
 
@@ -1180,7 +1171,7 @@ static bool tp_is_builtin_value_type(const char *type) {
       "container", "iterable", "indexable", "allocator", "bigint",
   };
   return tp_is_core_scalar(base) ||
-         tp_str_in(base, values, sizeof(values) / sizeof(values[0]));
+         ny_str_in(base, values, sizeof(values) / sizeof(values[0]));
 }
 
 static const char *tp_group_canon(const char *name) {

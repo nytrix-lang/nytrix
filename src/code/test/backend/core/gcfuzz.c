@@ -6,6 +6,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "base/rng.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -112,19 +113,10 @@ static uint64_t now_ns(void) {
   return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 }
 
-static uint64_t rng_next(gc_rng_t *r) {
-  uint64_t x = r->state ? r->state : UINT64_C(0x9e3779b97f4a7c15);
-  x ^= x >> 12;
-  x ^= x << 25;
-  x ^= x >> 27;
-  r->state = x;
-  return x * UINT64_C(2685821657736338717);
-}
-
 static int rng_range(gc_rng_t *r, int lo, int hi) {
   if (hi <= lo)
     return lo;
-  return lo + (int)(rng_next(r) % (uint64_t)(hi - lo + 1));
+  return lo + (int)(ny_xorshift64star(&r->state) % (uint64_t)(hi - lo + 1));
 }
 
 static int64_t tagged_int(int64_t v) { return (v << 1) | 1; }
@@ -213,7 +205,7 @@ static int64_t alloc_tagged_body(int tag) {
 }
 
 static int64_t make_scalar(gc_rng_t *rng, int tag) {
-  int64_t v = tagged_int((int64_t)(rng_next(rng) & 0x7fffff));
+  int64_t v = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0x7fffff));
   nyGcLock();
   int64_t obj = alloc_tagged_body_unlocked(tag);
   if (!obj) {
@@ -233,10 +225,10 @@ static int64_t make_list(gc_rng_t *rng, int64_t *roots, int root_count,
   int len = rng_range(rng, 0, 10);
   int64_t values[10] = {0};
   for (int i = 0; i < len; ++i) {
-    if (root_count > 0 && (rng_next(rng) & 3u) == 0)
+    if (root_count > 0 && (ny_xorshift64star(&rng->state) & 3u) == 0)
       values[i] = roots[rng_range(rng, 0, root_count - 1)];
     else
-      values[i] = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+      values[i] = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   }
   nyGcLock();
   int64_t obj =
@@ -262,16 +254,16 @@ static int64_t make_dict(gc_rng_t *rng, int64_t *roots, int root_count) {
   int filled = 0;
   for (int i = 0; i < cap; ++i) {
     bool live = rng_range(rng, 0, 99) < 72;
-    states[i] = live ? ((rng_next(rng) & 1u) ? 1 : tagged_int(1)) : 0;
+    states[i] = live ? ((ny_xorshift64star(&rng->state) & 1u) ? 1 : tagged_int(1)) : 0;
     if (!live)
       continue;
     ++filled;
-    keys[i] = (root_count > 0 && (rng_next(rng) & 1u))
+    keys[i] = (root_count > 0 && (ny_xorshift64star(&rng->state) & 1u))
                   ? roots[rng_range(rng, 0, root_count - 1)]
-                  : tagged_int((int64_t)(rng_next(rng) & 0xffff));
-    values[i] = (root_count > 0 && (rng_next(rng) & 3u) != 0)
+                  : tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
+    values[i] = (root_count > 0 && (ny_xorshift64star(&rng->state) & 3u) != 0)
                     ? roots[rng_range(rng, 0, root_count - 1)]
-                    : tagged_int((int64_t)(rng_next(rng) & 0xffff));
+                    : tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   }
   nyGcLock();
   int64_t obj = alloc_tagged_body_unlocked(GC_FUZZ_TAG_DICT);
@@ -293,8 +285,8 @@ static int64_t make_dict(gc_rng_t *rng, int64_t *roots, int root_count) {
 }
 
 static int64_t make_closure(gc_rng_t *rng, int64_t *roots, int root_count) {
-  int64_t fn = tagged_int((int64_t)(rng_next(rng) & 0xffff));
-  int64_t arity = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+  int64_t fn = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
+  int64_t arity = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   int64_t env = root_count > 0 ? roots[rng_range(rng, 0, root_count - 1)] : 0;
   nyGcLock();
   int64_t obj = alloc_tagged_body_unlocked(GC_FUZZ_TAG_CLOSURE);
@@ -308,9 +300,9 @@ static int64_t make_closure(gc_rng_t *rng, int64_t *roots, int root_count) {
 }
 
 static int64_t make_result_ref(gc_rng_t *rng, int64_t ref) {
-  int tag = (rng_next(rng) & 1u) ? GC_FUZZ_TAG_OK : GC_FUZZ_TAG_ERR;
-  int64_t first = ref ? ref : tagged_int((int64_t)(rng_next(rng) & 0xffff));
-  int64_t second = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+  int tag = (ny_xorshift64star(&rng->state) & 1u) ? GC_FUZZ_TAG_OK : GC_FUZZ_TAG_ERR;
+  int64_t first = ref ? ref : tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
+  int64_t second = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   nyGcLock();
   int64_t obj = alloc_tagged_body_unlocked(tag);
   if (obj) {
@@ -327,7 +319,7 @@ static int64_t make_deep_graph(gc_rng_t *rng, int *depth_out) {
   if (!tail)
     return 0;
   for (int i = 0; i < depth; ++i) {
-    int tag = (rng_next(rng) & 1u) ? GC_FUZZ_TAG_LIST : GC_FUZZ_TAG_TUPLE;
+    int tag = (ny_xorshift64star(&rng->state) & 1u) ? GC_FUZZ_TAG_LIST : GC_FUZZ_TAG_TUPLE;
     nyGcLock();
     int64_t obj = alloc_tagged_body_unlocked(tag);
     if (!obj) {
@@ -352,19 +344,19 @@ static int64_t make_wide_graph(gc_rng_t *rng, int64_t *roots, int root_count,
   int kind[10] = {0};
   int64_t values[10] = {0};
   for (int i = 0; i < 10; ++i) {
-    if (i == 0 && (rng_next(rng) & 1u)) {
+    if (i == 0 && (ny_xorshift64star(&rng->state) & 1u)) {
       kind[i] = WIDE_SELF;
-    } else if (root_count > 0 && (rng_next(rng) & 1u)) {
+    } else if (root_count > 0 && (ny_xorshift64star(&rng->state) & 1u)) {
       kind[i] = WIDE_ROOT;
       values[i] = roots[rng_range(rng, 0, root_count - 1)];
-    } else if ((rng_next(rng) & 3u) == 0) {
+    } else if ((ny_xorshift64star(&rng->state) & 3u) == 0) {
       kind[i] = WIDE_SCALAR;
       values[i] = make_scalar(rng, GC_FUZZ_TAG_OK);
       if (!values[i])
         return 0;
     } else {
       kind[i] = WIDE_INT;
-      values[i] = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+      values[i] = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
     }
   }
   nyGcLock();
@@ -400,7 +392,7 @@ static int64_t make_stringish(gc_rng_t *rng, int tag) {
   if ((size_t)len >= body_len)
     len = (int)body_len - 1;
   for (int i = 0; i < len; ++i)
-    bytes[i] = (uint8_t)('a' + (int)((rng_next(rng) + (uint64_t)i) % 26u));
+    bytes[i] = (uint8_t)('a' + (int)((ny_xorshift64star(&rng->state) + (uint64_t)i) % 26u));
   bytes[len] = 0;
   nyGcUnlock();
   return obj;
@@ -409,16 +401,16 @@ static int64_t make_stringish(gc_rng_t *rng, int tag) {
 static int64_t make_string_heavy(gc_rng_t *rng, int64_t *roots, int root_count,
                                  int *depth_out) {
   int64_t a = make_stringish(rng, GC_FUZZ_TAG_STR);
-  int64_t b = make_stringish(rng, (rng_next(rng) & 1u) ? GC_FUZZ_TAG_STR
+  int64_t b = make_stringish(rng, (ny_xorshift64star(&rng->state) & 1u) ? GC_FUZZ_TAG_STR
                                                        : GC_FUZZ_TAG_STR_CONST);
-  int64_t c = root_count > 0 && (rng_next(rng) & 1u)
+  int64_t c = root_count > 0 && (ny_xorshift64star(&rng->state) & 1u)
                   ? roots[rng_range(rng, 0, root_count - 1)]
                   : make_stringish(rng, GC_FUZZ_TAG_STR);
   if (!a || !b || !c)
     return 0;
-  int64_t values[5] = {a, b, c, tagged_int((int64_t)(rng_next(rng) & 0xffff)),
+  int64_t values[5] = {a, b, c, tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff)),
                        0};
-  if (rng_next(rng) & 1u) {
+  if (ny_xorshift64star(&rng->state) & 1u) {
     nyGcLock();
     int64_t obj = alloc_tagged_body_unlocked(GC_FUZZ_TAG_LIST);
     if (!obj) {
@@ -448,7 +440,7 @@ static int64_t make_string_heavy(gc_rng_t *rng, int64_t *roots, int root_count,
   for (int i = 0; i < 3; ++i) {
     uint8_t *slot = (uint8_t *)(uintptr_t)obj + 16u + (size_t)i * 24u;
     *(int64_t *)slot =
-        i == 0 ? a : tagged_int((int64_t)(rng_next(rng) & 0xffff));
+        i == 0 ? a : tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
     *(int64_t *)(slot + 8) = values[i];
     *(int64_t *)(slot + 16) = tagged_int(1);
   }
@@ -461,7 +453,7 @@ static int64_t make_string_heavy(gc_rng_t *rng, int64_t *roots, int root_count,
 static int64_t make_result_nest(gc_rng_t *rng, int64_t *roots, int root_count,
                                 int *depth_out) {
   int depth = rng_range(rng, 3, 9);
-  int64_t leaf = (rng_next(rng) & 1u)
+  int64_t leaf = (ny_xorshift64star(&rng->state) & 1u)
                      ? make_wide_graph(rng, roots, root_count, depth_out)
                      : make_string_heavy(rng, roots, root_count, depth_out);
   if (!leaf)
@@ -480,7 +472,7 @@ static int64_t make_result_nest(gc_rng_t *rng, int64_t *roots, int root_count,
 }
 
 static int64_t make_cycle_graph(gc_rng_t *rng, int *depth_out) {
-  int64_t marker = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+  int64_t marker = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   nyGcLock();
   int64_t a = alloc_tagged_body_unlocked(GC_FUZZ_TAG_LIST);
   int64_t b = alloc_tagged_body_unlocked(GC_FUZZ_TAG_LIST);
@@ -503,14 +495,14 @@ static int64_t make_cycle_graph(gc_rng_t *rng, int *depth_out) {
   bi[0] = b;
   bi[1] = a;
   bi[2] = d;
-  bi[3] = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+  bi[3] = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
 
   *(int64_t *)((uint8_t *)(uintptr_t)d + 0) = tagged_int(3);
   *(int64_t *)((uint8_t *)(uintptr_t)d + 8) = tagged_int(3);
   for (int i = 0; i < 3; ++i) {
     uint8_t *slot = (uint8_t *)(uintptr_t)d + 16u + (size_t)i * 24u;
     *(int64_t *)slot =
-        i == 0 ? a : tagged_int((int64_t)(rng_next(rng) & 0xffff));
+        i == 0 ? a : tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
     *(int64_t *)(slot + 8) = i == 0 ? b : (i == 1 ? d : a);
     *(int64_t *)(slot + 16) = tagged_int(1);
   }
@@ -555,7 +547,7 @@ static int64_t make_object(gc_rng_t *rng, int64_t *roots, int root_count) {
     return make_result_ref(
         rng, root_count > 0 ? roots[rng_range(rng, 0, root_count - 1)] : 0);
   if (pick < 90)
-    return make_stringish(rng, (rng_next(rng) & 1u) ? GC_FUZZ_TAG_STR
+    return make_stringish(rng, (ny_xorshift64star(&rng->state) & 1u) ? GC_FUZZ_TAG_STR
                                                     : GC_FUZZ_TAG_STR_CONST);
   if (pick < 96)
     return make_scalar(rng, GC_FUZZ_TAG_OK);
@@ -604,7 +596,7 @@ static int64_t make_mode_object(gc_rng_t *rng, int64_t *roots, int root_count,
     return make_dict(rng, roots, root_count);
   case GC_MODE_CLOSURE_RESULT: {
     int64_t ref = root_count > 0 ? roots[rng_range(rng, 0, root_count - 1)] : 0;
-    return (rng_next(rng) & 1u) ? make_closure(rng, roots, root_count)
+    return (ny_xorshift64star(&rng->state) & 1u) ? make_closure(rng, roots, root_count)
                                 : make_result_ref(rng, ref);
   }
   case GC_MODE_STRING_HEAVY:
@@ -625,7 +617,7 @@ static bool run_remembered_churn(gc_worker_t *w, gc_rng_t *rng, int slot,
                                  int visible_roots) {
   if (w->threads != 1)
     return false;
-  int64_t key = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+  int64_t key = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
   nyGcLock();
   int64_t parent = alloc_tagged_body_unlocked(GC_FUZZ_TAG_DICT);
   if (!parent) {
@@ -660,7 +652,7 @@ static bool run_promotion_ladder(gc_worker_t *w, gc_rng_t *rng, int slot,
                                  int visible_roots) {
   if (w->threads != 1)
     return false;
-  int parent_tag = (rng_next(rng) & 1u) ? GC_FUZZ_TAG_DICT : GC_FUZZ_TAG_LIST;
+  int parent_tag = (ny_xorshift64star(&rng->state) & 1u) ? GC_FUZZ_TAG_DICT : GC_FUZZ_TAG_LIST;
   nyGcLock();
   int64_t parent = alloc_tagged_body_unlocked(parent_tag);
   if (!parent) {
@@ -671,7 +663,7 @@ static bool run_promotion_ladder(gc_worker_t *w, gc_rng_t *rng, int slot,
     *(int64_t *)((uint8_t *)(uintptr_t)parent + 0) = tagged_int(1);
     *(int64_t *)((uint8_t *)(uintptr_t)parent + 8) = tagged_int(1);
     uint8_t *dict_slot = (uint8_t *)(uintptr_t)parent + 16u;
-    *(int64_t *)dict_slot = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+    *(int64_t *)dict_slot = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
     *(int64_t *)(dict_slot + 8) = tagged_int(0);
     *(int64_t *)(dict_slot + 16) = tagged_int(1);
   } else {
@@ -679,7 +671,7 @@ static bool run_promotion_ladder(gc_worker_t *w, gc_rng_t *rng, int slot,
     *(int64_t *)((uint8_t *)(uintptr_t)parent + 8) = tagged_int(3);
     int64_t *items = (int64_t *)((uint8_t *)(uintptr_t)parent + 16);
     items[0] = tagged_int(0);
-    items[1] = tagged_int((int64_t)(rng_next(rng) & 0xffff));
+    items[1] = tagged_int((int64_t)(ny_xorshift64star(&rng->state) & 0xffff));
     items[2] = parent;
   }
   nyGcUnlock();
@@ -691,7 +683,7 @@ static bool run_promotion_ladder(gc_worker_t *w, gc_rng_t *rng, int slot,
     return false;
 
   int depth = 0;
-  int64_t child = (rng_next(rng) & 1u)
+  int64_t child = (ny_xorshift64star(&rng->state) & 1u)
                       ? make_string_heavy(rng, w->roots, visible_roots, &depth)
                       : make_result_nest(rng, w->roots, visible_roots, &depth);
   if (!child)
@@ -705,7 +697,7 @@ static bool run_promotion_ladder(gc_worker_t *w, gc_rng_t *rng, int slot,
     nyGcWriteBarrier((int64_t *)(dict_slot + 8), child);
   } else {
     int64_t *items = (int64_t *)((uint8_t *)(uintptr_t)parent + 16);
-    nyGcWriteBarrier(&items[(int)(rng_next(rng) % 2u)], child);
+    nyGcWriteBarrier(&items[(int)(ny_xorshift64star(&rng->state) % 2u)], child);
   }
   if (gNyGc.remembered_count > remembered_before)
     ++w->remembered_events;

@@ -1310,14 +1310,6 @@ static int ov_emit(nyr_func_t *f, nyr_op_t op, int a, int b, int c2,
   return nyr_ir_emit(f, in);
 }
 
-static bool ov_emit_ctl(nyr_func_t *f, nyr_op_t op, int a, int64_t label) {
-  nyr_inst_t in = {.op = op, .dst = -1, .a = a, .b = -1, .c = -1, .d = -1,
-                   .e = -1, .f = -1, .imm = label};
-  size_t before = f->len;
-  nyr_ir_emit(f, in);
-  return f->len == before + 1;
-}
-
 static int ov_const_value(nyr_func_t *f, int64_t k) {
   return ov_emit(f, NYIR_CONST_I64, -1, -1, -1, k, NYIR_CMP_EQ);
 }
@@ -1328,23 +1320,6 @@ static int ov_set1(nyr_func_t *f, int scalar) {
 
 static int ov_vbin(nyr_func_t *f, nyr_op_t op, int a, int b) {
   return ov_emit(f, op, a, b, -1, 0, NYIR_CMP_EQ);
-}
-
-static nyr_op_t ov_vec_op(nyr_op_t op) {
-  switch (op) {
-  case NYIR_ADD_I64:
-    return NYIR_VEC8_ADD_I64;
-  case NYIR_SUB_I64:
-    return NYIR_VEC8_SUB_I64;
-  case NYIR_AND_I64:
-    return NYIR_VEC8_AND_I64;
-  case NYIR_OR_I64:
-    return NYIR_VEC8_OR_I64;
-  case NYIR_XOR_I64:
-    return NYIR_VEC8_XOR_I64;
-  default:
-    return NYIR_NOP;
-  }
 }
 
 /*
@@ -1561,7 +1536,7 @@ static bool ov_transform(ov_ctx_t *c) {
   /*
    * Vector preheader: lane indices, zero, hoisted broadcasts.
    */
-  bool vp_ok = ov_emit_ctl(f, NYIR_LABEL, -1, c->vp_label);
+  bool vp_ok = nyr_emit_ctl(f, NYIR_LABEL, -1, c->vp_label);
   if (vp_ok) {
     bool ok = true;
     nyr_inst_t alloca_in = {.op = NYIR_ALLOCA, .dst = -1, .a = -1, .b = -1,
@@ -1615,7 +1590,7 @@ static bool ov_transform(ov_ctx_t *c) {
       ok = step >= 0 && c->aff_offsets[k] >= 0 &&
            (c->il != 2 || c->aff_offsets2[k] >= 0);
     }
-    vp_ok = ok && ov_emit_ctl(f, NYIR_BR, -1,
+    vp_ok = ok && nyr_emit_ctl(f, NYIR_BR, -1,
                               c->label_base + (int64_t)c->header);
   }
   if (!vp_ok || (c->il == 2 && lanes2 < 0)) {
@@ -1636,7 +1611,7 @@ static bool ov_transform(ov_ctx_t *c) {
   for (size_t b = 0; ok && b < cfg->block_count; ++b) {
     if (!c->member[b])
       continue;
-    ok = ov_emit_ctl(f, NYIR_LABEL, -1, c->label_base + (int64_t)b);
+    ok = nyr_emit_ctl(f, NYIR_LABEL, -1, c->label_base + (int64_t)b);
     bool terminated = false;
     bool after_phis = false;
     for (size_t i = cfg->block_start[b]; ok && i < cfg->block_end[b]; ++i) {
@@ -1789,7 +1764,7 @@ static bool ov_transform(ov_ctx_t *c) {
           }
         }
         ok = (in.op != NYIR_BR_IF || cond >= 0) &&
-             ov_emit_ctl(f, in.op, cond, nt);
+             nyr_emit_ctl(f, in.op, cond, nt);
         if (in.op == NYIR_BR)
           terminated = true;
         continue;
@@ -1906,7 +1881,7 @@ static bool ov_transform(ov_ctx_t *c) {
           case NYIR_AND_I64:
           case NYIR_OR_I64:
           case NYIR_XOR_I64:
-            sh = ov_vbin(f, ov_vec_op(in.op), ov_vec(c, in.a),
+            sh = ov_vbin(f, nyr_vec8_i64_binop(in.op), ov_vec(c, in.a),
                          ov_vec(c, in.b));
             break;
           case NYIR_MUL_I64: {
@@ -1994,7 +1969,7 @@ static bool ov_transform(ov_ctx_t *c) {
       case NYIR_AND_I64:
       case NYIR_OR_I64:
       case NYIR_XOR_I64:
-        out = ov_vbin(f, ov_vec_op(in.op), ov_vec(c, in.a), ov_vec(c, in.b));
+        out = ov_vbin(f, nyr_vec8_i64_binop(in.op), ov_vec(c, in.a), ov_vec(c, in.b));
         break;
       case NYIR_MUL_I64: {
         int64_t k = 0;
@@ -2107,14 +2082,14 @@ static bool ov_transform(ov_ctx_t *c) {
       if (!ends_br) {
         size_t next = b + 1;
         if (b == c->cond_block && c->exit_fallthrough) {
-          ok = ov_emit_ctl(f, NYIR_BR, -1, c->vx_label);
+          ok = nyr_emit_ctl(f, NYIR_BR, -1, c->vx_label);
           continue;
         }
         if (next >= cfg->block_count || !c->member[next]) {
           ok = false;
           break;
         }
-        ok = ov_emit_ctl(f, NYIR_BR, -1, c->label_base + (int64_t)next);
+        ok = nyr_emit_ctl(f, NYIR_BR, -1, c->label_base + (int64_t)next);
       }
     }
   }
@@ -2174,7 +2149,7 @@ static bool ov_transform(ov_ctx_t *c) {
   int *finals = calloc(c->red_len + 1, sizeof(int));
   if (!finals)
     return false;
-  ok = ov_emit_ctl(f, NYIR_LABEL, -1, c->vx_label);
+  ok = nyr_emit_ctl(f, NYIR_LABEL, -1, c->vx_label);
   for (size_t k = 0; ok && k < c->red_len; ++k) {
     finals[k] = ov_emit(f, NYIR_VEC8_REDUCE_ADD_I64, c->red_init[k],
                         c->vmap[c->red_phi[k]], -1, 0, NYIR_CMP_EQ);
@@ -2182,7 +2157,7 @@ static bool ov_transform(ov_ctx_t *c) {
       finals[k] = ov_emit(f, NYIR_VEC8_REDUCE_ADD_I64, finals[k],
                           c->vmap2[c->red_phi[k]], -1, 0, NYIR_CMP_EQ);
   }
-  ok = ok && ov_emit_ctl(f, NYIR_BR, -1, cfg->block_label[c->header]);
+  ok = ok && nyr_emit_ctl(f, NYIR_BR, -1, cfg->block_label[c->header]);
   /*
    * Scalar loop now starts where the vector loop stopped.
    */

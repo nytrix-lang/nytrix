@@ -185,23 +185,6 @@ static nyr_op_t slp_vec_binop(nyr_op_t op) {
   }
 }
 
-static nyr_op_t slp_vec8_i64_binop(nyr_op_t op) {
-  switch (op) {
-  case NYIR_ADD_I64:
-    return NYIR_VEC8_ADD_I64;
-  case NYIR_SUB_I64:
-    return NYIR_VEC8_SUB_I64;
-  case NYIR_AND_I64:
-    return NYIR_VEC8_AND_I64;
-  case NYIR_OR_I64:
-    return NYIR_VEC8_OR_I64;
-  case NYIR_XOR_I64:
-    return NYIR_VEC8_XOR_I64;
-  default:
-    return NYIR_NOP;
-  }
-}
-
 static bool slp_f64_broadcastable(const nyr_func_t *f, const int *defs, int v) {
   if (!f || !defs || v < 0 || v >= f->next_value || defs[v] < 0)
     return false;
@@ -677,7 +660,7 @@ static bool slp_try_store_quad_i64(nyr_func_t *f, const size_t store[4],
     }
     bin_at[lane] = (size_t)defs[result[lane]];
     const nyr_inst_t *bin = &f->data[bin_at[lane]];
-    if (!slp_binop(bin->op, false) || slp_vec8_i64_binop(bin->op) == NYIR_NOP ||
+    if (!slp_binop(bin->op, false) || nyr_vec8_i64_binop(bin->op) == NYIR_NOP ||
         bin->a < 0 || bin->b < 0) {
       ok = false;
       break;
@@ -756,7 +739,7 @@ static bool slp_try_store_quad_i64(nyr_func_t *f, const size_t store[4],
     for (size_t lane = 0; lane < 4; ++lane)
       if (bin_at[lane] != max_bin)
         slp_discard(f, bin_at[lane]);
-    slp_assign(f, max_bin, (nyr_inst_t){.op = slp_vec8_i64_binop(scalar_op),
+    slp_assign(f, max_bin, (nyr_inst_t){.op = nyr_vec8_i64_binop(scalar_op),
                                     .dst = result[0],
                                     .a = vlhs,
                                     .b = vrhs,

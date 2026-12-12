@@ -31,19 +31,7 @@ enum {
   VRT_MAX_TILE = 4,
 };
 
-typedef struct {
-  nyr_inst_t *data;
-  size_t len;
-  size_t cap;
-} vrt_buf_t;
-
-static void vrt_buf_free(vrt_buf_t *b) {
-  for (size_t i = 0; i < b->len; ++i)
-    nyr_inst_discard(&b->data[i]);
-  free(b->data);
-  b->data = NULL;
-  b->len = b->cap = 0;
-}
+typedef nyr_inst_buf_t vrt_buf_t;
 
 static bool vrt_push(vrt_buf_t *b, nyr_inst_t in) {
   if (b->len == b->cap) {
@@ -1478,7 +1466,7 @@ static int vrt_try(nyr_func_t *f, const nyr_scev_info_t *info,
   result = 1;
 
 cleanup:
-  vrt_buf_free(&out);
+  nyr_inst_buf_free(&out);
   free(hout_to_eout_map);
   free(phi_final);
   free(phi_hk);

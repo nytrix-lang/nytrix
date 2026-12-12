@@ -669,20 +669,6 @@ static bool nyr_cmp_proves_reverse_index_in_len(
   return nyr_guard_local_value_nonnegative(f, defs, iv);
 }
 
-static bool nyr_block_for_label_local(const nyr_cfg_t *cfg, int64_t label,
-                                      size_t *block_out) {
-  if (!cfg)
-    return false;
-  for (size_t b = 0; b < cfg->block_count; ++b) {
-    if (cfg->block_label[b] != label)
-      continue;
-    if (block_out)
-      *block_out = b;
-    return true;
-  }
-  return false;
-}
-
 static bool nyr_cmp_edge_proves_nonnegative(const nyr_func_t *f,
                                             const int *defs,
                                             const nyr_inst_t *cmp,
@@ -734,7 +720,7 @@ static bool nyr_guarded_index_nonnegative(const nyr_func_t *f, const int *defs,
     size_t branch_block = cfg.inst_block[i];
     size_t true_block = 0;
     if (nyr_cmp_edge_proves_nonnegative(f, defs, cmp, true, value, at) &&
-        nyr_block_for_label_local(&cfg, br->imm, &true_block) &&
+        nyr_cfg_block_for_label(&cfg, br->imm, &true_block) &&
         nyr_cfg_single_pred_from(&cfg, true_block, branch_block) &&
         nyr_cfg_dominates(&cfg, true_block, use_block)) {
       proven = true;
@@ -743,7 +729,7 @@ static bool nyr_guarded_index_nonnegative(const nyr_func_t *f, const int *defs,
     if (!nyr_cmp_edge_proves_nonnegative(f, defs, cmp, false, value, at))
       continue;
     size_t target_block = 0;
-    if (!nyr_block_for_label_local(&cfg, br->imm, &target_block) ||
+    if (!nyr_cfg_block_for_label(&cfg, br->imm, &target_block) ||
         branch_block >= cfg.block_count ||
         cfg.succ_offsets[branch_block + 1] - cfg.succ_offsets[branch_block] !=
             2)
@@ -1502,7 +1488,7 @@ static bool nyr_bce_tbuf_guarded_length_minimum(
     size_t succ_begin = 0;
     size_t succ_end = 0;
     if (!is_assertion) {
-      if (!nyr_block_for_label_local(cfg, branch->imm, &target_block) ||
+      if (!nyr_cfg_block_for_label(cfg, branch->imm, &target_block) ||
           target_block >= cfg->block_count)
         continue;
       succ_begin = cfg->succ_offsets[branch_block];
@@ -1719,7 +1705,7 @@ static bool nyr_bounds_check_guard_safe(const nyr_func_t *f, const int *defs,
     if (br->op != NYIR_BR_IF)
       continue;
     size_t target_block = 0;
-    if (!nyr_block_for_label_local(cfg, br->imm, &target_block) ||
+    if (!nyr_cfg_block_for_label(cfg, br->imm, &target_block) ||
         cfg->pred_offsets[target_block + 1] - cfg->pred_offsets[target_block] != 1 ||
         cfg->pred_blocks[cfg->pred_offsets[target_block]] != cfg->inst_block[i] ||
         !nyr_cfg_dominates(cfg, target_block, check_block))
@@ -1888,7 +1874,7 @@ static bool nyr_bce_static_scaled_guard(const nyr_func_t *f, const int *defs,
     if (!cmp || cmp->op != NYIR_CMP_I64 || (cmp->flags & unsafe) ||
         (cmp->a != x && cmp->b != x)) continue;
     size_t taken;
-    if (!nyr_block_for_label_local(cfg, br->imm, &taken)) continue;
+    if (!nyr_cfg_block_for_label(cfg, br->imm, &taken)) continue;
     for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b+1]; ++e) {
       size_t to = cfg->succ_blocks[e];
       /*
@@ -6003,13 +5989,6 @@ static bool nyr_inline_next_label(const nyr_func_t *f, int64_t *out) {
   return true;
 }
 
-static int nyr_inline_block_for_label(const nyr_cfg_t *cfg, int64_t label) {
-  for (size_t b = 0; b < cfg->block_count; ++b)
-    if (cfg->block_label[b] == label)
-      return (int)b;
-  return -1;
-}
-
 static int nyr_inline_value(const int *vmap, int n, int value) {
   return value < 0 ? value : (!vmap || value >= n ? -1 : vmap[value]);
 }
@@ -6407,7 +6386,7 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
       }
 
       if (in->op == NYIR_BR || in->op == NYIR_BR_IF) {
-        int target = nyr_inline_block_for_label(&fcfg, in->imm);
+        int target = nyr_cfg_label_block_index(&fcfg, in->imm);
         if (target < 0)
           goto done;
         in->imm = labels[target];
@@ -6419,7 +6398,7 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
         if (in->dst < 0)
           goto done;
         for (size_t p = 0; p < in->phi_incoming_len; ++p) {
-          int pred = nyr_inline_block_for_label(
+          int pred = nyr_cfg_label_block_index(
               &fcfg, in->phi_incoming[p].predecessor_label);
           int value = nyr_inline_value(vmap, clone.next_value,
                                        in->phi_incoming[p].value);
@@ -6432,7 +6411,7 @@ static size_t nyr_inline_clone_body(nyr_func_t *caller, size_t call_idx,
         bool asm_goto = in->op == NYIR_INLINE_ASM &&
                         (in->imm == -14 || in->imm == -82 || in->imm == -83);
         if (asm_goto) {
-          int target = nyr_inline_block_for_label(&fcfg, in->c);
+          int target = nyr_cfg_label_block_index(&fcfg, in->c);
           if (target < 0)
             goto done;
           in->c = labels[target];

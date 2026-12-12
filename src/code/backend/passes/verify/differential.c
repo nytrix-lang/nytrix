@@ -18,6 +18,7 @@
  * verifier rejects" (CASE_INVALID_IR) is a structural defect; a harness failure
  * to build or clone is neither and must never be counted as a miscompile.
  */
+#include "base/rng.h"
 #include "opt.h"
 
 extern bool nyr_egraph_rewrite(nyr_func_t *f);
@@ -39,15 +40,8 @@ typedef struct {
   uint64_t state;
 } rng_t;
 
-static uint64_t rng_next(rng_t *r) {
-  uint64_t z = (r->state += UINT64_C(0x9e3779b97f4a7c15));
-  z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
-  z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
-  return z ^ (z >> 31);
-}
-
 static unsigned rng_below(rng_t *r, unsigned limit) {
-  return (unsigned)(rng_next(r) % limit);
+  return (unsigned)(ny_splitmix64(&r->state) % limit);
 }
 
 static nyr_op_t rng_op(rng_t *r) {

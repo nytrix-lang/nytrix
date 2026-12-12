@@ -2,6 +2,7 @@
  * Fuzz generator: synthesizes random Nytrix programs from shape
  * templates, covering parser, type checker, and codegen edge cases.
  */
+#include "base/rng.h"
 #include "core.h"
 #include "shape.h"
 #include "shared.h"
@@ -42,18 +43,9 @@ typedef struct {
 static const char *profile_names[] = {"balanced", "optimizer", "memory",
                                       "strings", "state"};
 
-static uint64_t rng_next(uint64_t *state) {
-  uint64_t x = *state ? *state : UINT64_C(0x9e3779b97f4a7c15);
-  x ^= x >> 12;
-  x ^= x << 25;
-  x ^= x >> 27;
-  *state = x;
-  return x * UINT64_C(2685821657736338717);
-}
-
 static int rng_range(uint64_t *state, int lo, int hi) {
   uint64_t span = (uint64_t)(hi - lo + 1);
-  return lo + (int)(rng_next(state) % span);
+  return lo + (int)(ny_xorshift64star(state) % span);
 }
 
 static void parse_shape_for_gen(const char *path, gen_shapes_t *shapes) {
@@ -203,7 +195,7 @@ static const gen_shape_t *choose_weighted_shape(const gen_shape_t *pool,
     return &pool[idx % pool_n];
   uint64_t state = ((uint64_t)seed << 32) ^ (uint64_t)(idx * 0x9e3779b1u) ^
                    (uint64_t)strlen(profile);
-  int pick = (int)(rng_next(&state) % (uint64_t)total);
+  int pick = (int)(ny_xorshift64star(&state) % (uint64_t)total);
   for (int i = 0; i < pool_n; ++i) {
     int w = pool[i].weights[pi] > 0 ? pool[i].weights[pi] : 0;
     if (pick < w)

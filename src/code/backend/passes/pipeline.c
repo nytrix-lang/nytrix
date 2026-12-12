@@ -2050,15 +2050,6 @@ static size_t nyr_count_vec_ops(const nyr_func_t *f) {
   return n;
 }
 
-static bool nyr_post_inline_global_promote_disabled(void) {
-  static int disabled = -1;
-  if (disabled < 0) {
-    const char *env = getenv("NYTRIX_NO_POST_INLINE_GLOBAL_PROMOTE");
-    disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
-  }
-  return disabled != 0;
-}
-
 /*
  * Re-run global slot promotion after inlining exposes inner-loop globals.
  */

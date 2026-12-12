@@ -157,16 +157,6 @@ static bool stmt_expr_is_dict_ctor(codegen_t *cg, scope *scopes, size_t depth,
          ny_name_tail_is(n, "dict");
 }
 
-static const char *stmt_call_tail_name(expr_t *e) {
-  if (!e || e->kind != NY_E_CALL || !e->as.call.callee ||
-      e->as.call.callee->kind != NY_E_IDENT ||
-      !e->as.call.callee->as.ident.name)
-    return NULL;
-  const char *n = e->as.call.callee->as.ident.name;
-  const char *dot = strrchr(n, '.');
-  return dot ? dot + 1 : n;
-}
-
 /*
  * Raw conversion intrinsics intentionally return the machine representation
  * of their operand.  A value initialized into an explicitly typed language
@@ -176,7 +166,7 @@ static const char *stmt_call_tail_name(expr_t *e) {
  */
 static bool stmt_expr_returns_raw_integer(codegen_t *cg, scope *scopes,
                                           size_t depth, expr_t *e) {
-  const char *name = stmt_call_tail_name(e);
+  const char *name = ny_expr_call_tail_name(e);
   if (!name ||
       stmt_call_builtin_name_shadowed(cg, scopes, depth, e->as.call.callee))
     return false;
@@ -189,7 +179,7 @@ static bool stmt_expr_returns_raw_integer(codegen_t *cg, scope *scopes,
 }
 __attribute__((unused)) static bool stmt_call_tail_is(expr_t *e,
                                                       const char *tail) {
-  const char *n = stmt_call_tail_name(e);
+  const char *n = ny_expr_call_tail_name(e);
   return n && tail && strcmp(n, tail) == 0;
 }
 
@@ -248,23 +238,14 @@ static bool stmt_expr_static_int_list_shape(codegen_t *cg, scope *scopes,
   return true;
 }
 
-static bool stmt_str_in(const char *s, const char *const *vals, size_t n) {
-  if (!s)
-    return false;
-  for (size_t i = 0; i < n; ++i)
-    if (strcmp(s, vals[i]) == 0)
-      return true;
-  return false;
-}
-
 static bool stmt_type_name_is_float_value(const char *type_name) {
   static const char *const names[] = {"f64", "float", "f32"};
-  return stmt_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
+  return ny_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
 }
 
 static bool stmt_type_name_is_f64_value(const char *type_name) {
   static const char *const names[] = {"f64", "float"};
-  return stmt_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
+  return ny_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
 }
 
 static bool stmt_type_name_is_f32_value(const char *type_name) {
@@ -278,13 +259,13 @@ static bool stmt_type_name_is_int_value(const char *type_name) {
 static bool stmt_type_name_is_index_int_value(const char *type_name) {
   static const char *const names[] = {"int", "i8",  "i16", "i32", "i64",
                                       "u8",  "u16", "u32", "u64"};
-  return stmt_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
+  return ny_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
 }
 
 static bool stmt_type_name_is_narrow_fixed_int_value(const char *type_name) {
   static const char *const names[] = {"u8", "u16", "u32", "u64",
                                       "i8", "i16", "i32", "i64"};
-  return stmt_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
+  return ny_str_in(type_name, names, sizeof(names) / sizeof(names[0]));
 }
 
 static bool stmt_expr_is_f64_value(codegen_t *cg, scope *scopes, size_t depth,
@@ -396,17 +377,6 @@ static bool stmt_expr_is_static_list_builtin_target(expr_t *e,
   return ny_expr_ident_is_name(e, name);
 }
 
-static bool stmt_param_list_shadows_name(const ny_param_list *params,
-                                         const char *name) {
-  if (!params || !name)
-    return false;
-  for (size_t i = 0; i < params->len; ++i) {
-    if (params->data[i].name && strcmp(params->data[i].name, name) == 0)
-      return true;
-  }
-  return false;
-}
-
 static bool stmt_contains_ident_name(stmt_t *s, const char *name);
 
 static bool stmt_expr_is_int_index_expr(codegen_t *cg, scope *scopes,
@@ -473,7 +443,7 @@ static bool stmt_expr_contains_ident_name(expr_t *e, const char *name) {
       if (stmt_expr_contains_ident_name(e->as.lambda.params.data[i].def, name))
         return true;
     }
-    if (stmt_param_list_shadows_name(&e->as.lambda.params, name))
+    if (ny_param_list_has_name(&e->as.lambda.params, name))
       return false;
     return stmt_contains_ident_name(e->as.lambda.body, name);
   case NY_E_ASM:
@@ -619,13 +589,13 @@ static bool stmt_contains_ident_name(stmt_t *s, const char *name) {
   case NY_S_FUNC:
     if (stmt_params_contain_ident_name(&s->as.fn.params, name))
       return true;
-    if (stmt_param_list_shadows_name(&s->as.fn.params, name))
+    if (ny_param_list_has_name(&s->as.fn.params, name))
       return false;
     return stmt_contains_ident_name(s->as.fn.body, name);
   case NY_S_LEMMA:
     if (stmt_params_contain_ident_name(&s->as.lemma.params, name))
       return true;
-    if (stmt_param_list_shadows_name(&s->as.lemma.params, name))
+    if (ny_param_list_has_name(&s->as.lemma.params, name))
       return false;
     return stmt_expr_contains_ident_name(s->as.lemma.proposition, name);
   case NY_S_LAYOUT:
@@ -868,7 +838,7 @@ static bool stmt_expr_static_list_only_uses(codegen_t *cg, scope *scopes,
       return false;
     if (stmt_params_contain_ident_name(&e->as.lambda.params, name))
       return false;
-    if (stmt_param_list_shadows_name(&e->as.lambda.params, name))
+    if (ny_param_list_has_name(&e->as.lambda.params, name))
       return true;
     return !stmt_contains_ident_name(e->as.lambda.body, name);
   case NY_E_ASM:
@@ -1049,7 +1019,7 @@ static bool stmt_static_list_only_uses(codegen_t *cg, scope *scopes,
       return false;
     if (stmt_params_contain_ident_name(&s->as.fn.params, name))
       return false;
-    if (stmt_param_list_shadows_name(&s->as.fn.params, name))
+    if (ny_param_list_has_name(&s->as.fn.params, name))
       return true;
     return !stmt_contains_ident_name(s->as.fn.body, name);
   case NY_S_MACRO:
@@ -1245,7 +1215,7 @@ static const char *stmt_expr_list_fastpath_bail_reason(codegen_t *cg,
       return reason;
     if (stmt_params_contain_ident_name(&e->as.lambda.params, name))
       return "function-capture";
-    if (stmt_param_list_shadows_name(&e->as.lambda.params, name))
+    if (ny_param_list_has_name(&e->as.lambda.params, name))
       return NULL;
     return stmt_contains_ident_name(e->as.lambda.body, name)
                ? "function-capture"
@@ -1437,7 +1407,7 @@ static const char *stmt_list_fastpath_bail_reason(codegen_t *cg, scope *scopes,
       return reason;
     if (stmt_params_contain_ident_name(&s->as.fn.params, name))
       return "function-capture";
-    if (stmt_param_list_shadows_name(&s->as.fn.params, name))
+    if (ny_param_list_has_name(&s->as.fn.params, name))
       return NULL;
     return stmt_contains_ident_name(s->as.fn.body, name) ? "function-capture"
                                                          : NULL;

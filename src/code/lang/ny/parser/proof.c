@@ -832,19 +832,6 @@ const char *parser_parse_proof_type_arg(parser_t *p) {
   return out;
 }
 
-static inline bool ny_proof_nonnegative_div_range(int64_t lmin, int64_t lmax,
-                                                  int64_t rmin, int64_t rmax,
-                                                  int64_t *out_lo,
-                                                  int64_t *out_hi) {
-  if (lmin < 0 || lmax < lmin || rmin <= 0 || rmax < rmin)
-    return false;
-  if (out_lo)
-    *out_lo = lmin / rmax;
-  if (out_hi)
-    *out_hi = lmax / rmin;
-  return true;
-}
-
 bool ny_proof_canon_split_binary(const char *s, char *opbuf, size_t opcap,
                                  char **out_l, char **out_r) {
   if (!s || strncmp(s, "binary:", 7) != 0)

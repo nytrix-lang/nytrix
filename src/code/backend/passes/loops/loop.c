@@ -2491,18 +2491,6 @@ static size_t interchange_count_uses(const nyr_func_t *f, int v) {
   return cnt;
 }
 
-static nyr_inst_t interchange_make_inst(nyr_op_t op, int dst, int a, int b) {
-  nyr_inst_t in = {0};
-  in.op = op;
-  in.dst = dst;
-  in.a = a;
-  in.b = b;
-  in.c = in.d = in.e = in.f = -1;
-  in.cmp = NYIR_CMP_EQ;
-  in.effects = nyr_inst_effects(&in);
-  return in;
-}
-
 /*
  * Collect pure backward slice inside `outer_blocks` computing `root_val`.
  */
@@ -3000,22 +2988,22 @@ static bool interchange_try_reduction_nest(
   int z_step = cand.next_value++;
   int z_next = cand.next_value++;
 
-  nyr_inst_t c_init = interchange_make_inst(NYIR_CONST_I64, z_init, -1, -1);
+  nyr_inst_t c_init = nyr_make_inst(NYIR_CONST_I64, z_init, -1, -1);
   c_init.imm = outer->init;
   c_init.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = c_init;
-  nyr_inst_t c_lim = interchange_make_inst(NYIR_CONST_I64, z_lim, -1, -1);
+  nyr_inst_t c_lim = nyr_make_inst(NYIR_CONST_I64, z_lim, -1, -1);
   c_lim.imm = outer->limit;
   c_lim.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = c_lim;
-  nyr_inst_t br_zh = interchange_make_inst(NYIR_BR, -1, -1, -1);
+  nyr_inst_t br_zh = nyr_make_inst(NYIR_BR, -1, -1, -1);
   br_zh.imm = z_hdr_lbl;
   pre_buf[pre_n++] = br_zh;
-  nyr_inst_t lbl_zh = interchange_make_inst(NYIR_LABEL, -1, -1, -1);
+  nyr_inst_t lbl_zh = nyr_make_inst(NYIR_LABEL, -1, -1, -1);
   lbl_zh.imm = z_hdr_lbl;
   pre_buf[pre_n++] = lbl_zh;
 
-  nyr_inst_t z_phi = interchange_make_inst(NYIR_PHI, z_iv, -1, -1);
+  nyr_inst_t z_phi = nyr_make_inst(NYIR_PHI, z_iv, -1, -1);
   z_phi.scalar_class = NYIR_SCALAR_I64_RAW;
   z_phi.phi_incoming_len = 2;
   z_phi.phi_incoming = malloc(2 * sizeof(*z_phi.phi_incoming));
@@ -3029,18 +3017,18 @@ static bool interchange_try_reduction_nest(
   z_phi.phi_incoming[1].value = z_next;
   pre_buf[pre_n++] = z_phi;
 
-  nyr_inst_t cmp_z = interchange_make_inst(NYIR_CMP_I64, z_cmp, z_iv, z_lim);
+  nyr_inst_t cmp_z = nyr_make_inst(NYIR_CMP_I64, z_cmp, z_iv, z_lim);
   cmp_z.cmp = outer->predicate;
   cmp_z.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = cmp_z;
-  nyr_inst_t br_zb = interchange_make_inst(NYIR_BR_IF, -1, z_cmp, -1);
+  nyr_inst_t br_zb = nyr_make_inst(NYIR_BR_IF, -1, z_cmp, -1);
   br_zb.imm = z_body_lbl;
   pre_buf[pre_n++] = br_zb;
-  nyr_inst_t br_zd = interchange_make_inst(NYIR_BR, -1, -1, -1);
+  nyr_inst_t br_zd = nyr_make_inst(NYIR_BR, -1, -1, -1);
   br_zd.imm = z_done_lbl;
   pre_buf[pre_n++] = br_zd;
 
-  nyr_inst_t lbl_zb = interchange_make_inst(NYIR_LABEL, -1, -1, -1);
+  nyr_inst_t lbl_zb = nyr_make_inst(NYIR_LABEL, -1, -1, -1);
   lbl_zb.imm = z_body_lbl;
   pre_buf[pre_n++] = lbl_zb;
   int z_addr = -1;
@@ -3052,30 +3040,30 @@ static bool interchange_try_reduction_nest(
     nyr_ir_func_free(&cand);
     return false;
   }
-  nyr_inst_t c_zero = interchange_make_inst(NYIR_CONST_I64, z_zero, -1, -1);
+  nyr_inst_t c_zero = nyr_make_inst(NYIR_CONST_I64, z_zero, -1, -1);
   c_zero.imm = 0;
   c_zero.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = c_zero;
-  nyr_inst_t st_z = interchange_make_inst(NYIR_STORE_I64, -1, z_addr, -1);
+  nyr_inst_t st_z = nyr_make_inst(NYIR_STORE_I64, -1, z_addr, -1);
   st_z.c = z_zero;
   st_z.scalar_class = NYIR_SCALAR_I64_RAW;
   st_z.effects = nyr_inst_effects(&st_z);
   pre_buf[pre_n++] = st_z;
-  nyr_inst_t c_step = interchange_make_inst(NYIR_CONST_I64, z_step, -1, -1);
+  nyr_inst_t c_step = nyr_make_inst(NYIR_CONST_I64, z_step, -1, -1);
   c_step.imm = outer->step;
   c_step.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = c_step;
-  nyr_inst_t add_zn = interchange_make_inst(NYIR_ADD_I64, z_next, z_iv, z_step);
+  nyr_inst_t add_zn = nyr_make_inst(NYIR_ADD_I64, z_next, z_iv, z_step);
   add_zn.scalar_class = NYIR_SCALAR_I64_RAW;
   pre_buf[pre_n++] = add_zn;
-  nyr_inst_t br_back = interchange_make_inst(NYIR_BR, -1, -1, -1);
+  nyr_inst_t br_back = nyr_make_inst(NYIR_BR, -1, -1, -1);
   br_back.imm = z_hdr_lbl;
   pre_buf[pre_n++] = br_back;
 
-  nyr_inst_t lbl_zd = interchange_make_inst(NYIR_LABEL, -1, -1, -1);
+  nyr_inst_t lbl_zd = nyr_make_inst(NYIR_LABEL, -1, -1, -1);
   lbl_zd.imm = z_done_lbl;
   pre_buf[pre_n++] = lbl_zd;
-  nyr_inst_t br_hdr = interchange_make_inst(NYIR_BR, -1, -1, -1);
+  nyr_inst_t br_hdr = nyr_make_inst(NYIR_BR, -1, -1, -1);
   br_hdr.imm = outer_hdr_lbl;
   pre_buf[pre_n++] = br_hdr;
 
@@ -3094,12 +3082,12 @@ static bool interchange_try_reduction_nest(
     return false;
   }
   int cur_c = cand.next_value++;
-  nyr_inst_t ld_c = interchange_make_inst(NYIR_LOAD_I64, cur_c, j_addr, -1);
+  nyr_inst_t ld_c = nyr_make_inst(NYIR_LOAD_I64, cur_c, j_addr, -1);
   ld_c.scalar_class = NYIR_SCALAR_I64_RAW;
   ld_c.effects = nyr_inst_effects(&ld_c);
   acc_pre_buf[acc_pre_n++] = ld_c;
 
-  nyr_inst_t st_j = interchange_make_inst(NYIR_STORE_I64, -1, j_addr, -1);
+  nyr_inst_t st_j = nyr_make_inst(NYIR_STORE_I64, -1, j_addr, -1);
   st_j.c = cand.data[acc_inst_idx].dst;
   st_j.scalar_class = NYIR_SCALAR_I64_RAW;
   st_j.effects = nyr_inst_effects(&st_j);
@@ -3171,10 +3159,10 @@ static bool interchange_try_reduction_nest(
   if (outer->limit != inner->limit) {
     int new_olim = cand.next_value++;
     int new_ilim = cand.next_value++;
-    o_lim_inst = interchange_make_inst(NYIR_CONST_I64, new_olim, -1, -1);
+    o_lim_inst = nyr_make_inst(NYIR_CONST_I64, new_olim, -1, -1);
     o_lim_inst.imm = inner->limit;
     o_lim_inst.scalar_class = NYIR_SCALAR_I64_RAW;
-    i_lim_inst = interchange_make_inst(NYIR_CONST_I64, new_ilim, -1, -1);
+    i_lim_inst = nyr_make_inst(NYIR_CONST_I64, new_ilim, -1, -1);
     i_lim_inst.imm = outer->limit;
     i_lim_inst.scalar_class = NYIR_SCALAR_I64_RAW;
     cand.data[outer_cmp_idx].b = new_olim;
@@ -5078,12 +5066,6 @@ static bool window_extent(const nyr_func_t *f, const int *defs, int root,
   return true;
 }
 
-static unsigned window_width(const nyr_inst_t *in) {
-  return in->flags & NYIR_INST_F_MEM_BYTE ? 1 :
-         in->flags & NYIR_INST_F_MEM_U16 ? 2 :
-         in->flags & NYIR_INST_F_MEM_I32 ? 4 : 8;
-}
-
 /*
  * The SCEV affine matcher is width-agnostic. Require full-width integer
  * arithmetic on every path from the offset back to this loop's IV.
@@ -5318,7 +5300,7 @@ bool nyr_loop_forward_window(nyr_func_t *f) {
         if (second!=SIZE_MAX) continue;
         window_addr_t next; int64_t ns,na;
         if (!window_address(f,defs,&cfg,member,h,in,&next) ||
-            !window_affine(f,defs,&cfg,&scev,l,next,pc,window_width(in),&ns,&na)) {
+            !window_affine(f,defs,&cfg,&scev,l,next,pc,nyr_mem_access_width(in),&ns,&na)) {
           if (first==SIZE_MAX) ok=false;
           continue;
         }
@@ -5334,7 +5316,7 @@ bool nyr_loop_forward_window(nyr_func_t *f) {
             (eff&~(NYIR_EFFECT_WRITE_MEMORY|NYIR_EFFECT_MAY_TRAP))) {ok=false;break;}
         if (st.offset>=0) {
           int64_t store_start, store_stride;
-          if (window_affine(f,defs,&cfg,&scev,l,st,pc,window_width(in),
+          if (window_affine(f,defs,&cfg,&scev,l,st,pc,nyr_mem_access_width(in),
                             &store_start,&store_stride)) continue;
           if (!facts) {
             facts=calloc((size_t)f->next_value,sizeof(*facts));
@@ -5345,12 +5327,12 @@ bool nyr_loop_forward_window(nyr_func_t *f) {
           nyr_range_t r={0};
           if (!nir_value_range_at_with_cfg(f,facts,&cfg,defs,st.offset,pc,&r)||
               !r.has_min||!r.has_max||r.min<0||
-              (ny_i128)r.max+window_width(in)>st.bytes) {
+              (ny_i128)r.max+nyr_mem_access_width(in)>st.bytes) {
             if (getenv("NY_TRACE_WINDOW_FORWARD"))
               fprintf(stderr,"[window-forward] store extent unproved pc=%zu off=v%d extent=%lld range=%d:%lld..%d:%lld\n",pc,st.offset,(long long)st.bytes,r.has_min,(long long)r.min,r.has_max,(long long)r.max);
             ok=false;break;
           }
-        } else if ((int64_t)window_width(in)>st.bytes) {ok=false;break;}
+        } else if ((int64_t)nyr_mem_access_width(in)>st.bytes) {ok=false;break;}
       } else if (eff && in->op!=NYIR_BR && in->op!=NYIR_LABEL) {ok=false;break;}
     }
     if (!ok || first==SIZE_MAX || second==SIZE_MAX ||
@@ -6149,13 +6131,6 @@ fail:
   return false;
 }
 
-static size_t unswitch_block_for_label(const nyr_cfg_t *cfg, int64_t label) {
-  size_t b = 0;
-  if (nyr_cfg_block_for_label(cfg, label, &b))
-    return b;
-  return SIZE_MAX;
-}
-
 static size_t unswitch_resolve_exit(const nyr_func_t *f, const nyr_cfg_t *cfg,
                                     size_t block) {
   for (size_t hops = 0; hops < cfg->block_count; ++hops) {
@@ -6173,7 +6148,7 @@ static size_t unswitch_resolve_exit(const nyr_func_t *f, const nyr_cfg_t *cfg,
     }
     if (branch == SIZE_MAX)
       return SIZE_MAX;
-    block = unswitch_block_for_label(cfg, f->data[branch].imm);
+    block = nyr_cfg_label_block(cfg, f->data[branch].imm);
   }
   return SIZE_MAX;
 }
@@ -6354,7 +6329,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
   size_t found_latches = 0;
   for (size_t k = 0; k < iv_phi->phi_incoming_len; ++k) {
     int value = iv_phi->phi_incoming[k].value;
-    size_t pred = unswitch_block_for_label(
+    size_t pred = nyr_cfg_label_block(
         cfg, iv_phi->phi_incoming[k].predecessor_label);
     if (pred == preheader) {
       if (found_init || interchange_root_copy(f, defs, value) !=
@@ -6459,7 +6434,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (in->op != NYIR_PHI)
         continue;
       for (size_t k = 0; k < in->phi_incoming_len; ++k) {
-        size_t pred = unswitch_block_for_label(
+        size_t pred = nyr_cfg_label_block(
             cfg, in->phi_incoming[k].predecessor_label);
         if (pred >= cfg->block_count)
           goto done;
@@ -6490,7 +6465,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
       goto done;
     if (terminal == NYIR_BR) {
       const nyr_inst_t *branch = &f->data[end - 1];
-      size_t target = unswitch_block_for_label(cfg, branch->imm);
+      size_t target = nyr_cfg_label_block(cfg, branch->imm);
       size_t resolved = target < cfg->block_count
                             ? unswitch_resolve_exit(f, cfg, target)
                             : SIZE_MAX;
@@ -6706,7 +6681,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
         if (in->phi_incoming[k].value >= 0 &&
             (size_t)in->phi_incoming[k].value < value_count &&
             value_map[in->phi_incoming[k].value] >= 0) {
-          size_t pred = unswitch_block_for_label(
+          size_t pred = nyr_cfg_label_block(
               cfg, in->phi_incoming[k].predecessor_label);
           if (!exit_blocks[b] || in->op != NYIR_PHI ||
               pred >= cfg->block_count || !members[pred]) {
@@ -6740,7 +6715,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (in->op != NYIR_BR_IF || in->a < 0 || (size_t)in->a >= value_count ||
           value_map[in->a] >= 0)
         continue;
-      size_t true_block = unswitch_block_for_label(cfg, in->imm);
+      size_t true_block = nyr_cfg_label_block(cfg, in->imm);
       if (true_block >= cfg->block_count)
         continue;
       size_t other = SIZE_MAX;
@@ -6763,7 +6738,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (next < cfg->block_end[b]) {
         if (f->data[next].op != NYIR_BR)
           continue;
-        candidate_false = unswitch_block_for_label(cfg, f->data[next].imm);
+        candidate_false = nyr_cfg_label_block(cfg, f->data[next].imm);
         if (candidate_false != other)
           continue;
         candidate_false_branch = next;
@@ -6933,7 +6908,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
         goto done;
       copy->imm = label_map[b];
     } else if (copy->op == NYIR_BR || copy->op == NYIR_BR_IF) {
-      size_t target = unswitch_block_for_label(cfg, copy->imm);
+      size_t target = nyr_cfg_label_block(cfg, copy->imm);
       size_t resolved_target = target < cfg->block_count
                                    ? unswitch_resolve_exit(f, cfg, target)
                                    : SIZE_MAX;
@@ -6953,7 +6928,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
     }
     for (size_t k = 0; k < copy->phi_incoming_len; ++k) {
       nyr_phi_incoming_t *inc = &copy->phi_incoming[k];
-      size_t pred = unswitch_block_for_label(cfg, inc->predecessor_label);
+      size_t pred = nyr_cfg_label_block(cfg, inc->predecessor_label);
       if (pred >= cfg->block_count || (!members[pred] && pred != preheader))
         goto done;
       if (members[pred]) {
@@ -7018,7 +6993,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
         continue;
       size_t extra = 0;
       for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
-        size_t pred = unswitch_block_for_label(
+        size_t pred = nyr_cfg_label_block(
             cfg, phi->phi_incoming[k].predecessor_label);
         if (pred < cfg->block_count && members[pred])
           ++extra;
@@ -7036,7 +7011,7 @@ static bool unswitch_try_one(nyr_func_t *f, const nyr_cfg_t *cfg,
       phi->phi_incoming = incoming;
       size_t out = phi->phi_incoming_len;
       for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
-        size_t pred = unswitch_block_for_label(
+        size_t pred = nyr_cfg_label_block(
             cfg, phi->phi_incoming[k].predecessor_label);
         if (pred >= cfg->block_count || !members[pred])
           continue;

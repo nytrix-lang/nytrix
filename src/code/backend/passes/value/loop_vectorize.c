@@ -1144,8 +1144,6 @@ static const char *vector_mixed_operand_reason(const nyr_func_t *f,
   return vector_mixed_operand_buf;
 }
 
-static bool block_for_label(const nyr_cfg_t *cfg, int64_t label, size_t *out);
-
 static bool tbuf_affine_memory_safe(const nyr_func_t *f, const int *defs,
                                     const nyr_cfg_t *cfg, const bool *in_loop,
                                     int address, int iv, int64_t init,
@@ -1435,10 +1433,6 @@ static bool bounds_check_safe(const nyr_func_t *f, const int *defs,
   return ok;
 }
 
-static bool block_for_label(const nyr_cfg_t *cfg, int64_t label, size_t *out) {
-  return nyr_cfg_block_for_label(cfg, label, out);
-}
-
 /*
  * Range proofs traverse SSA graphs, not trees. A depth limit alone does not
  * bound the work: mutually recursive PHIs and shared expression DAGs can
@@ -1492,7 +1486,7 @@ static bool value_guarded_nonnegative(const nyr_func_t *f, const int *defs,
         !nyr_const_i64(f, defs, cmp->b, &zero) || zero != 0)
       continue;
     size_t target = SIZE_MAX;
-    if (!block_for_label(cfg, br->imm, &target))
+    if (!nyr_cfg_block_for_label(cfg, br->imm, &target))
       continue;
     /*
      * The branch must actually split the CFG into two distinct successors,
@@ -1570,13 +1564,13 @@ static bool guarded_induction_range(const nyr_func_t *f, const int *defs,
   bool valid = true;
   for (size_t k = 0; k < phi->phi_incoming_len && valid; ++k) {
     size_t pred = SIZE_MAX;
-    if (!block_for_label(cfg, phi->phi_incoming[k].predecessor_label, &pred)) {
+    if (!nyr_cfg_block_for_label(cfg, phi->phi_incoming[k].predecessor_label, &pred)) {
       valid = false;
       break;
     }
     for (size_t j = 0; j < k; ++j) {
       size_t prior = SIZE_MAX;
-      if (!block_for_label(cfg, phi->phi_incoming[j].predecessor_label,
+      if (!nyr_cfg_block_for_label(cfg, phi->phi_incoming[j].predecessor_label,
                            &prior) ||
           prior == pred) {
         valid = false;
@@ -1641,7 +1635,7 @@ static bool guarded_induction_range(const nyr_func_t *f, const int *defs,
       occurrences += cfg->pred_blocks[prior] == pred;
     for (size_t k = 0; k < phi->phi_incoming_len; ++k) {
       size_t incoming = SIZE_MAX;
-      if (block_for_label(cfg, phi->phi_incoming[k].predecessor_label,
+      if (nyr_cfg_block_for_label(cfg, phi->phi_incoming[k].predecessor_label,
                           &incoming) &&
           incoming == pred)
         ++matches;
@@ -1679,7 +1673,7 @@ static bool guarded_induction_range(const nyr_func_t *f, const int *defs,
     return false;
   const nyr_inst_t *br = &f->data[branch];
   size_t body = SIZE_MAX;
-  if (!block_for_label(cfg, br->imm, &body) ||
+  if (!nyr_cfg_block_for_label(cfg, br->imm, &body) ||
       !nyr_cfg_dominates(cfg, body, use_block) ||
       cfg->pred_offsets[body + 1] - cfg->pred_offsets[body] != 1 ||
       cfg->pred_blocks[cfg->pred_offsets[body]] != h || br->a < 0 ||
@@ -1938,7 +1932,7 @@ static bool value_range_under_guards_rec(
       int update = -1;
       for (size_t k = 0; k < in->phi_incoming_len; ++k) {
         size_t pred = SIZE_MAX;
-        if (!block_for_label(cfg, in->phi_incoming[k].predecessor_label,
+        if (!nyr_cfg_block_for_label(cfg, in->phi_incoming[k].predecessor_label,
                              &pred)) {
           seed = update = -1;
           break;
@@ -2447,8 +2441,8 @@ static bool emit_i64_vector_accumulator(
   if (!nyr_cfg_build(f, &cfg))
     return false;
   size_t preheader, header, exit = SIZE_MAX;
-  if (!block_for_label(&cfg, preheader_label, &preheader) ||
-      !block_for_label(&cfg, header_label, &header)) {
+  if (!nyr_cfg_block_for_label(&cfg, preheader_label, &preheader) ||
+      !nyr_cfg_block_for_label(&cfg, header_label, &header)) {
     nyr_cfg_free(&cfg);
     return false;
   }
@@ -2457,7 +2451,7 @@ static bool emit_i64_vector_accumulator(
      * The scalar tail already owns every use outside the vector loop.
      * Its entry PHI takes the horizontal sum from the named dispatch edge.
      */
-    if (!block_for_label(&cfg, dispatch_label, &exit) ||
+    if (!nyr_cfg_block_for_label(&cfg, dispatch_label, &exit) ||
         cfg.pred_offsets[exit + 1] - cfg.pred_offsets[exit] != 1 ||
         cfg.pred_blocks[cfg.pred_offsets[exit]] != header) {
       nyr_cfg_free(&cfg);
@@ -2519,7 +2513,7 @@ static bool emit_i64_vector_accumulator(
 
   if (!nyr_cfg_build(f, &cfg))
     return false;
-  if (!block_for_label(&cfg, header_label, &header)) {
+  if (!nyr_cfg_block_for_label(&cfg, header_label, &header)) {
     nyr_cfg_free(&cfg);
     return false;
   }
@@ -4330,7 +4324,7 @@ static bool vec_invariant_load_hoistable(
   const nyr_inst_t *in = &f->data[load_pc];
   size_t latch_block = 0;
   if (in->op != NYIR_LOAD_I64 || in->dst < 0 || in->a < 0 ||
-      !block_for_label(cfg, latch_label, &latch_block) ||
+      !nyr_cfg_block_for_label(cfg, latch_label, &latch_block) ||
       !nyr_cfg_dominates(cfg, cfg->inst_block[load_pc], latch_block)) {
     if (why)
       *why = "invariant load is not executed on every iteration";
@@ -4564,7 +4558,7 @@ static int vectorize_once(nyr_func_t *f, bool supports_vec8_i64_broadcast) {
       is_var_trip = true;
     }
     size_t body_target = SIZE_MAX;
-    if (!block_for_label(&cfg, control->imm, &body_target) ||
+    if (!nyr_cfg_block_for_label(&cfg, control->imm, &body_target) ||
         body_target == header || !in_loop[body_target]) {
       free(in_loop);
       continue;
@@ -7310,12 +7304,6 @@ static bool fu_trace(void) { return getenv("NYTRIX_TRACE_F64_UPDATE_VEC"); }
     return false;                                                              \
   } while (0)
 
-static const nyr_inst_t *fu_def(const fu_ctx_t *c, int v) {
-  if (v < 0 || v >= c->f->next_value || c->defs[v] < 0)
-    return NULL;
-  return &c->f->data[(size_t)c->defs[v]];
-}
-
 static bool fu_in_loop(const fu_ctx_t *c, int v) {
   if (v < 0 || v >= c->f->next_value || c->defs[v] < 0)
     return false; /* parameters and entry values are invariant */
@@ -7325,7 +7313,7 @@ static bool fu_in_loop(const fu_ctx_t *c, int v) {
 
 static int fu_resolve(const fu_ctx_t *c, int v) {
   for (int depth = 0; depth < 16; ++depth) {
-    const nyr_inst_t *d = fu_def(c, v);
+    const nyr_inst_t *d = nyr_value_def(c->f, c->defs, v);
     if (!d || d->op != NYIR_COPY || d->a < 0)
       return v;
     v = d->a;
@@ -7334,7 +7322,7 @@ static int fu_resolve(const fu_ctx_t *c, int v) {
 }
 
 static bool fu_const(const fu_ctx_t *c, int v, int64_t *out) {
-  const nyr_inst_t *d = fu_def(c, fu_resolve(c, v));
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, fu_resolve(c, v));
   if (!d || d->op != NYIR_CONST_I64)
     return false;
   *out = d->imm;
@@ -7342,7 +7330,7 @@ static bool fu_const(const fu_ctx_t *c, int v, int64_t *out) {
 }
 
 static bool fu_is_iv_bytes(const fu_ctx_t *c, int v) {
-  const nyr_inst_t *d = fu_def(c, fu_resolve(c, v));
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, fu_resolve(c, v));
   int64_t k = 0;
   if (!d)
     return false;
@@ -7355,7 +7343,7 @@ static bool fu_is_iv_bytes(const fu_ctx_t *c, int v) {
 }
 
 static int fu_address_base(const fu_ctx_t *c, int v) {
-  const nyr_inst_t *d = fu_def(c, fu_resolve(c, v));
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, fu_resolve(c, v));
   if (!d || d->op != NYIR_ADD_I64)
     return -1;
   if (fu_is_iv_bytes(c, d->b) && !fu_in_loop(c, d->a))
@@ -7391,7 +7379,7 @@ static bool fu_operand_ok(fu_ctx_t *c, int v) {
     return true;
   if (fu_in_loop(c, v))
     return false;
-  const nyr_inst_t *d = fu_def(c, v);
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, v);
   if (d && d->scalar_class != NYIR_SCALAR_F64 && d->op != NYIR_CONST_F64)
     return false;
   if (!d)
@@ -7494,12 +7482,12 @@ static bool fu_analyse(fu_ctx_t *c, size_t latch, size_t header) {
     FU_REJECT("no canonical header");
   {
     int lo_r = fu_resolve(c, c->lo);
-    const nyr_inst_t *lod = fu_def(c, lo_r);
+    const nyr_inst_t *lod = nyr_value_def(c->f, c->defs, lo_r);
     if (lod && lod->op == NYIR_PHI &&
         c->cfg.inst_block[(size_t)c->defs[lo_r]] == preheader)
       FU_REJECT("preheader resume phi");
   }
-  const nyr_inst_t *next = fu_def(c, c->iv_next);
+  const nyr_inst_t *next = nyr_value_def(c->f, c->defs, c->iv_next);
   int64_t step = 0;
   if (!next || next->op != NYIR_ADD_I64 ||
       c->cfg.inst_block[(size_t)c->defs[c->iv_next]] != latch ||
@@ -7623,14 +7611,6 @@ static int fu_const_value(nyr_func_t *f, int64_t k) {
                  NYIR_SCALAR_I64_RAW);
 }
 
-static bool fu_ctl(nyr_func_t *f, nyr_op_t op, int a, int64_t label) {
-  nyr_inst_t in = {.op = op, .dst = -1, .a = a, .b = -1, .c = -1, .d = -1,
-                   .e = -1, .f = -1, .imm = label};
-  size_t before = f->len;
-  nyr_ir_emit(f, in);
-  return f->len == before + 1;
-}
-
 static int fu_phi(nyr_func_t *f, int64_t l0, int v0, int64_t l1, int v1,
                   size_t *at) {
   nyr_phi_incoming_t *inc = malloc(2 * sizeof(*inc));
@@ -7721,15 +7701,15 @@ static bool fu_emit_vec4_step(fu_ctx_t *c, nyr_func_t *f, int orig_values,
        * branch is perfectly predicted and amortized over eight lanes.
        */
       int64_t nt = nt_label;
-      ok = nt >= 0 && fu_ctl(f, NYIR_BR_IF, nt_cond, nt) &&
-           fu_ctl(f, NYIR_BR, -1, nt + 1) &&
-           fu_ctl(f, NYIR_LABEL, -1, nt) &&
+      ok = nt >= 0 && nyr_emit_ctl(f, NYIR_BR_IF, nt_cond, nt) &&
+           nyr_emit_ctl(f, NYIR_BR, -1, nt + 1) &&
+           nyr_emit_ctl(f, NYIR_LABEL, -1, nt) &&
            fu_emit_store(f, addr, value, true) &&
-           fu_ctl(f, NYIR_BR, -1, nt + 2) &&
-           fu_ctl(f, NYIR_LABEL, -1, nt + 1) &&
+           nyr_emit_ctl(f, NYIR_BR, -1, nt + 2) &&
+           nyr_emit_ctl(f, NYIR_LABEL, -1, nt + 1) &&
            fu_emit_store(f, addr, value, false) &&
-           fu_ctl(f, NYIR_BR, -1, nt + 2) &&
-           fu_ctl(f, NYIR_LABEL, -1, nt + 2);
+           nyr_emit_ctl(f, NYIR_BR, -1, nt + 2) &&
+           nyr_emit_ctl(f, NYIR_LABEL, -1, nt + 2);
     } else if (ok) {
       ok = fu_emit_store(f, addr, value, false);
     }
@@ -7756,7 +7736,7 @@ static bool fu_transform(fu_ctx_t *c) {
     vmap[v] = -1;
   bool ok = true;
 
-  ok = fu_ctl(f, NYIR_LABEL, -1, vp);
+  ok = nyr_emit_ctl(f, NYIR_LABEL, -1, vp);
   int n = fu_i64(f, NYIR_SUB_I64, c->hi, c->lo, NYIR_CMP_EQ);
   /*
    * Streaming stores pay off only once the destination no longer fits in
@@ -7800,8 +7780,8 @@ static bool fu_transform(fu_ctx_t *c) {
                      far_down, NYIR_CMP_EQ);
     guard = fu_i64(f, NYIR_AND_I64, guard, any, NYIR_CMP_EQ);
   }
-  ok = ok && fu_ctl(f, NYIR_BR_IF, guard, vp_ok) && fu_ctl(f, NYIR_BR, -1, vps);
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, vps) && fu_ctl(f, NYIR_BR, -1, vx);
+  ok = ok && nyr_emit_ctl(f, NYIR_BR_IF, guard, vp_ok) && nyr_emit_ctl(f, NYIR_BR, -1, vps);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, vps) && nyr_emit_ctl(f, NYIR_BR, -1, vx);
 
   /*
    * Emit a rotated 2x-unrolled AVX2 do-while loop (8 f64 lanes per branch)
@@ -7809,7 +7789,7 @@ static bool fu_transform(fu_ctx_t *c) {
    * scalar remainder. Each 4-lane store completes before the next 4-lane load,
    * preserving exact |d| >= 32 alias safety.
    */
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, vp_ok);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, vp_ok);
   int vend4 = fu_i64(f, NYIR_ADD_I64, c->lo,
                      fu_i64(f, NYIR_AND_I64, n, fu_const_value(f, -4),
                             NYIR_CMP_EQ),
@@ -7840,12 +7820,12 @@ static bool fu_transform(fu_ctx_t *c) {
         fu_i64(f, NYIR_ADD_I64, c->addr_base[j], lo_bytes, NYIR_CMP_EQ);
     ok = lo_bytes >= 0 && init_addr[j] >= 0;
   }
-  ok = ok && fu_ctl(f, NYIR_BR_IF, guard8, vb8) &&
-       fu_ctl(f, NYIR_BR, -1, v4_entry);
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_entry) &&
-       fu_ctl(f, NYIR_BR, -1, v4_chk);
+  ok = ok && nyr_emit_ctl(f, NYIR_BR_IF, guard8, vb8) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, v4_entry);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, v4_entry) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, v4_chk);
 
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, vb8);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, vb8);
   size_t viv8_at = SIZE_MAX;
   /*
    * The streaming-store branches end the body in a different block than the
@@ -7880,15 +7860,15 @@ static bool fu_transform(fu_ctx_t *c) {
       fu_i64(f, NYIR_ADD_I64, viv8, fu_const_value(f, 8), NYIR_CMP_EQ);
   int vcond8 = fu_i64(f, NYIR_CMP_I64, viv8_next, vend8, NYIR_CMP_LT);
   ok = ok && viv8_next >= 0 && vcond8 >= 0 &&
-       fu_ctl(f, NYIR_BR_IF, vcond8, vb8) && fu_ctl(f, NYIR_BR, -1, v8x);
+       nyr_emit_ctl(f, NYIR_BR_IF, vcond8, vb8) && nyr_emit_ctl(f, NYIR_BR, -1, v8x);
   if (ok) {
     f->data[viv8_at].phi_incoming[1].value = viv8_next;
     for (size_t j = 0; j < c->addr_base_count; ++j)
       f->data[p8_at[j]].phi_incoming[1].value = p8_next[j];
   }
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, v8x) && fu_ctl(f, NYIR_BR, -1, v4_chk);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, v8x) && nyr_emit_ctl(f, NYIR_BR, -1, v4_chk);
 
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_chk);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, v4_chk);
   int v4_iv = ok ? fu_phi(f, v4_entry, c->lo, v8x, viv8_next, NULL) : -1;
   int p4[FU_MAX_LOADS + 1];
   for (size_t j = 0; ok && j < c->addr_base_count; ++j) {
@@ -7896,17 +7876,17 @@ static bool fu_transform(fu_ctx_t *c) {
     ok = p4[j] >= 0;
   }
   int has4 = fu_i64(f, NYIR_CMP_I64, v4_iv, vend4, NYIR_CMP_LT);
-  ok = ok && v4_iv >= 0 && has4 >= 0 && fu_ctl(f, NYIR_BR_IF, has4, v4_body) &&
-       fu_ctl(f, NYIR_BR, -1, v4_skip);
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_skip) && fu_ctl(f, NYIR_BR, -1, vx);
+  ok = ok && v4_iv >= 0 && has4 >= 0 && nyr_emit_ctl(f, NYIR_BR_IF, has4, v4_body) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, v4_skip);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, v4_skip) && nyr_emit_ctl(f, NYIR_BR, -1, vx);
 
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, v4_body);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, v4_body);
   ok = ok && fu_emit_vec4_step(c, f, orig_values, vmap, p4, nt_cond, base + 16);
   int v4_next =
       fu_i64(f, NYIR_ADD_I64, v4_iv, fu_const_value(f, 4), NYIR_CMP_EQ);
-  ok = ok && v4_next >= 0 && fu_ctl(f, NYIR_BR, -1, vx);
+  ok = ok && v4_next >= 0 && nyr_emit_ctl(f, NYIR_BR, -1, vx);
 
-  ok = ok && fu_ctl(f, NYIR_LABEL, -1, vx);
+  ok = ok && nyr_emit_ctl(f, NYIR_LABEL, -1, vx);
   int resume = ok ? fu_phi3(f, vps, c->lo, v4_skip, v4_iv, base + 18, v4_next)
                   : -1;
   if (ok && nt_cond >= 0) {
@@ -7922,7 +7902,7 @@ static bool fu_transform(fu_ctx_t *c) {
       f->data[f->len - 1].effects =
           nyr_inst_effects(&f->data[f->len - 1]);
   }
-  ok = ok && resume >= 0 && fu_ctl(f, NYIR_BR, -1, header_label);
+  ok = ok && resume >= 0 && nyr_emit_ctl(f, NYIR_BR, -1, header_label);
   free(vmap);
   if (!ok)
     return false;

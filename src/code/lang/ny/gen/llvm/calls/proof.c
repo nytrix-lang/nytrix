@@ -46,18 +46,6 @@ static LLVMValueRef ny_build_untagged_or_raw_i64(codegen_t *cg, LLVMValueRef v,
   return ny_select(cg, is_tagged, untagged, v, name ? name : "idx_raw");
 }
 
-static bool ny_proof_nonnegative_div_range(int64_t lmin, int64_t lmax,
-                                           int64_t rmin, int64_t rmax,
-                                           int64_t *out_lo, int64_t *out_hi) {
-  if (lmin < 0 || lmax < lmin || rmin <= 0 || rmax < rmin)
-    return false;
-  if (out_lo)
-    *out_lo = lmin / rmax;
-  if (out_hi)
-    *out_hi = lmax / rmin;
-  return true;
-}
-
 static bool ny_gencall_str_in(const char *s, const char *const *vals,
                               size_t n) {
   if (!s)

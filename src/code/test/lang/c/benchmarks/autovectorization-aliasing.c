@@ -179,15 +179,7 @@ static uint64_t hash_floats(const float *p, size_t n) {
 
 /*
  * splitmix64: deterministic, so every run sees the same data.
- */
-static uint64_t splitmix64(uint64_t *state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
-/*
+ *
  * The clock of the core this thread is on right now, measured the way
  * clock_estimate measures it: a dependent integer add chain cannot
  * retire faster than one add per cycle, so its wall time per add is the

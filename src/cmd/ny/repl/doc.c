@@ -95,21 +95,12 @@ static char *repl_doc_qualified_name(const char *prefix, const char *name) {
   return out;
 }
 
-static uint64_t doclist_name_hash(const char *name) {
-  uint64_t hash = UINT64_C(14695981039346656037);
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
-    hash ^= *p;
-    hash *= UINT64_C(1099511628211);
-  }
-  return hash;
-}
-
 static size_t doclist_find_index(const doc_list_t *dl, const char *name) {
   if (!dl || !name || !*name)
     return SIZE_MAX;
   if (dl->name_slots && dl->name_slot_cap) {
     size_t mask = dl->name_slot_cap - 1;
-    size_t slot = (size_t)doclist_name_hash(name) & mask;
+    size_t slot = (size_t)ny_fnv1a64_cstr(name, 0) & mask;
     while (dl->name_slots[slot]) {
       size_t index = dl->name_slots[slot] - 1;
       if (dl->data[index].name && strcmp(dl->data[index].name, name) == 0)
@@ -149,7 +140,7 @@ static int doclist_index_ensure(doc_list_t *dl, size_t projected_len) {
   for (size_t i = 0; i < dl->len; ++i) {
     if (!dl->data[i].name)
       continue;
-    size_t slot = (size_t)doclist_name_hash(dl->data[i].name) & mask;
+    size_t slot = (size_t)ny_fnv1a64_cstr(dl->data[i].name, 0) & mask;
     while (slots[slot])
       slot = (slot + 1) & mask;
     slots[slot] = i + 1;
@@ -165,7 +156,7 @@ static void doclist_index_insert(doc_list_t *dl, size_t index) {
       !dl->data[index].name)
     return;
   size_t mask = dl->name_slot_cap - 1;
-  size_t slot = (size_t)doclist_name_hash(dl->data[index].name) & mask;
+  size_t slot = (size_t)ny_fnv1a64_cstr(dl->data[index].name, 0) & mask;
   while (dl->name_slots[slot])
     slot = (slot + 1) & mask;
   dl->name_slots[slot] = index + 1;

@@ -2292,7 +2292,9 @@ static char **g_repl_comp_sort_matches = NULL;
 #define REPL_COMPLETION_PREVIEW_ROWS 9
 
 static int repl_env_bool(const char *name, int *out) {
-  /* Tri-state: unset, empty or "auto" leaves the setting alone. */
+  /*
+   * Tri-state: unset, empty or "auto" leaves the setting alone.
+   */
   const char *v = getenv(name);
   if (!v || !*v || ny_env_ieq(v, "auto"))
     return 0;

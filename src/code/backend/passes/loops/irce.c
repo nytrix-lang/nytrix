@@ -449,13 +449,6 @@ static bool irce_value_nonnegative(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return saw_start && saw_recurrence;
 }
 
-static int irce_block_for_label(const nyr_cfg_t *cfg, int64_t label) {
-  size_t b = 0;
-  if (nyr_cfg_block_for_label(cfg, label, &b))
-    return (int)b;
-  return -1;
-}
-
 /*
  * Eliminate a byte-scaled bounds check directly from a dominating source
  * guard, independent of induction-step shape.  This catches loops such as
@@ -485,7 +478,7 @@ static bool guarded_scaled_check_safe(const nyr_func_t *f,
     if (cmp->op != NYIR_CMP_I64 || cmp->cmp != NYIR_CMP_LT || cmp->a < 0 ||
         cmp->b < 0)
       continue;
-    int true_block = irce_block_for_label(cfg, br->imm);
+    int true_block = nyr_cfg_label_block_index(cfg, br->imm);
     if (true_block < 0 ||
         !nyr_cfg_dominates(cfg, (size_t)true_block, check_block))
       continue;

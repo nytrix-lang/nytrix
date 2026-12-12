@@ -384,22 +384,13 @@ typedef struct ny_pipeline_llvm_userdata_t {
   size_t origins_cap;
 } ny_pipeline_llvm_userdata_t;
 
-static uint64_t ny_pipeline_origin_hash(const char *name) {
-  uint64_t hash = UINT64_C(14695981039346656037);
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
-    hash ^= *p;
-    hash *= UINT64_C(1099511628211);
-  }
-  return hash;
-}
-
 static void ny_pipeline_origin_insert(ny_pipeline_llvm_userdata_t *userdata,
                                       const char *name, const char *section) {
   if (!userdata || !userdata->origins || !userdata->origins_cap || !name ||
       !*name || !section)
     return;
   size_t mask = userdata->origins_cap - 1;
-  size_t at = (size_t)ny_pipeline_origin_hash(name) & mask;
+  size_t at = (size_t)ny_fnv1a64_cstr(name, 0) & mask;
   while (userdata->origins[at].name) {
     if (strcmp(userdata->origins[at].name, name) == 0)
       return; /* Preserve the original lookup's first-match precedence. */
@@ -468,7 +459,7 @@ static const char *ny_pipeline_llvm_origin_section(void *userdata_ptr,
     return NULL;
   if (userdata && userdata->origins && userdata->origins_cap) {
     size_t mask = userdata->origins_cap - 1;
-    size_t at = (size_t)ny_pipeline_origin_hash(name) & mask;
+    size_t at = (size_t)ny_fnv1a64_cstr(name, 0) & mask;
     while (userdata->origins[at].name) {
       if (strcmp(userdata->origins[at].name, name) == 0)
         return userdata->origins[at].section;

@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 
 typedef struct {
   size_t offset;
@@ -160,5 +161,14 @@ typedef struct {
 } nyc_frontend_phases_t;
 
 void nyc_frontend_phases(nyc_frontend_phases_t *out);
+
+/* Monotonic nanoseconds for NYC_TIME phase lines (0 if the clock fails). */
+static inline unsigned long long nyc_phase_now_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return (unsigned long long)ts.tv_sec * 1000000000ull +
+         (unsigned long long)ts.tv_nsec;
+}
 
 #endif

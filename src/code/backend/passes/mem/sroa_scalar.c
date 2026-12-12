@@ -26,13 +26,6 @@ typedef struct {
   bool valid;
 } sroa_stack_field_t;
 
-static unsigned sroa_memory_width(const nyr_inst_t *in) {
-  return in->flags & NYIR_INST_F_MEM_BYTE  ? 1
-         : in->flags & NYIR_INST_F_MEM_U16 ? 2
-         : in->flags & NYIR_INST_F_MEM_I32 ? 4
-                                           : 8;
-}
-
 static nyr_inst_t sroa_raw_inst(nyr_op_t op, int dst, int a, int b, int64_t imm,
                                 nyr_debug_loc_t debug) {
   return (nyr_inst_t){.op = op,
@@ -218,7 +211,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
                            in->scalar_class == NYIR_SCALAR_I64_RAW)
                         : (in->scalar_class == NYIR_SCALAR_I64_RAW)) &&
                    (in->op != NYIR_STORE_I64 || in->c != value)) {
-          unsigned width = sroa_memory_width(in);
+          unsigned width = nyr_mem_access_width(in);
           if (width != 8 || offsets[value] % 8 || in->b >= 0 ||
               in->d >= 0 || in->e >= 0 || in->f >= 0 || in->extra_args_len ||
               in->phi_incoming_len || in->symbol) complete = false;
@@ -254,7 +247,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
         if (!memory[pc])
           continue;
         int64_t start = offsets[in->a];
-        unsigned width = sroa_memory_width(in);
+        unsigned width = nyr_mem_access_width(in);
         if (in->op == NYIR_STORE_I64 && start < part->offset + part->width &&
             part->offset < start + width &&
             (start > part->offset ||
@@ -268,7 +261,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
           const nyr_inst_t *store = &f->data[st];
           if (!memory[st] || store->op != NYIR_STORE_I64 ||
               offsets[store->a] > part->offset ||
-              offsets[store->a] + sroa_memory_width(store) <
+              offsets[store->a] + nyr_mem_access_width(store) <
                   part->offset + part->width)
             continue;
           size_t sb = cfg.inst_block[st], lb = cfg.inst_block[pc];
@@ -282,7 +275,7 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
         for (size_t pc = 0; pc < f->len; ++pc)
           if (memory[pc] && f->data[pc].op == NYIR_STORE_I64 &&
               offsets[f->data[pc].a] <= part->offset &&
-              offsets[f->data[pc].a] + sroa_memory_width(&f->data[pc]) >=
+              offsets[f->data[pc].a] + nyr_mem_access_width(&f->data[pc]) >=
                   part->offset + part->width)
             extra += 6;
       }
@@ -316,13 +309,13 @@ static bool sroa_private_stack_fields(nyr_func_t *f, bool *changed) {
           if (!part->valid)
             continue;
           if (in.op == NYIR_LOAD_I64 && offsets[in.a] == part->offset &&
-              sroa_memory_width(&in) == part->width) {
+              nyr_mem_access_width(&in) == part->width) {
             in = sroa_raw_inst(NYIR_LOAD_LOCAL, in.dst, -1, -1,
                                (int64_t)part->slot, in.debug);
             break;
           }
           if (in.op != NYIR_STORE_I64 || offsets[in.a] > part->offset ||
-              offsets[in.a] + sroa_memory_width(&in) <
+              offsets[in.a] + nyr_mem_access_width(&in) <
                   part->offset + part->width)
             continue;
           int source = in.c;

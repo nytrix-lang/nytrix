@@ -172,6 +172,31 @@ void *rt_dynamic_callable_decode(int64_t callable);
       *_p++ = _v;                             \
   } while (0)
 
+#if defined(__SIZEOF_INT128__)
+/*
+ * Möller-Granlund Algorithm 4 (udiv_qrnnd_preinv): exact 2-by-1 limb division
+ * for normalized d >= 2^63, u1 < d, and v = floor((2^128 - 1) / d) - 2^64.
+ * Shared by bigint and bigfloat.
+ */
+static inline uint64_t rt_mg_div2by1(uint64_t u1, uint64_t u0, uint64_t d,
+                                     uint64_t v, uint64_t *rem_out) {
+  __uint128_t q = (__uint128_t)v * u1 + (((__uint128_t)u1 << 64) | u0);
+  uint64_t q1 = (uint64_t)(q >> 64) + 1u;
+  uint64_t q0 = (uint64_t)q;
+  uint64_t r = u0 - q1 * d;
+  if (r > q0) {
+    --q1;
+    r += d;
+  }
+  if (__builtin_expect(r >= d, 0)) {
+    ++q1;
+    r -= d;
+  }
+  *rem_out = r;
+  return q1;
+}
+#endif
+
 static inline bool rt_env_is_truthy(const char *v) {
   return ny_env_value_truthy(v);
 }

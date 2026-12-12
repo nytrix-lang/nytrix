@@ -3,6 +3,7 @@
 #define NYTRIX_TEST_FUZZ_SHARED_H
 
 #include "core.h"
+#include "base/util.h"
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -88,12 +89,6 @@ fuzz_canonical_generator_method(const char *generator) {
   if (strcmp(generator, "stress") == 0)
     return "stress";
   return generator;
-}
-
-static inline int fuzz_double_cmp(const void *a, const void *b) {
-  double x = *(const double *)a;
-  double y = *(const double *)b;
-  return (x > y) - (x < y);
 }
 
 #endif

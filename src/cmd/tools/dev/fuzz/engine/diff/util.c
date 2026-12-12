@@ -2395,7 +2395,7 @@ static bool extract_prefixed_field(const char *text, const char *prefix,
 static double median_double(double *values, int count) {
   if (!values || count <= 0)
     return 0.0;
-  qsort(values, (size_t)count, sizeof(double), fuzz_double_cmp);
+  qsort(values, (size_t)count, sizeof(double), ny_cmp_double);
   if (count & 1)
     return values[count / 2];
   return (values[count / 2 - 1] + values[count / 2]) / 2.0;

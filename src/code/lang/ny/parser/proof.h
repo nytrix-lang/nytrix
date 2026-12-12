@@ -47,4 +47,22 @@ char *ny_proof_rule_result(const char *rule, const char *const *proofs,
                            const char **reason);
 bool ny_proof_rule_name(const char *leaf);
 
+/*
+ * Range of a / b for nonnegative a in [lmin, lmax] and positive b in
+ * [rmin, rmax]; false when either range does not qualify. Shared by the
+ * parser's proof engine and the LLVM call lowering.
+ */
+static inline bool ny_proof_nonnegative_div_range(int64_t lmin, int64_t lmax,
+                                                  int64_t rmin, int64_t rmax,
+                                                  int64_t *out_lo,
+                                                  int64_t *out_hi) {
+  if (lmin < 0 || lmax < lmin || rmin <= 0 || rmax < rmin)
+    return false;
+  if (out_lo)
+    *out_lo = lmin / rmax;
+  if (out_hi)
+    *out_hi = lmax / rmin;
+  return true;
+}
+
 #endif

@@ -270,13 +270,6 @@ NOINLINE static int64_t dot_int8_sdot(const int8_t *restrict a, const int8_t *re
  * splitmix64: deterministic, so every run sees the same data and the
  * checksums are comparable across runs.
  */
-static uint64_t splitmix64(uint64_t *state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
 static float unit_float(uint64_t *state) {
     return (float)(splitmix64(state) >> 40) * (2.0f / 16777216.0f) - 1.0f; /* [-1, 1) */
 }

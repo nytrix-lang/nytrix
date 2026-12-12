@@ -3192,7 +3192,9 @@ bool nyr_text_print_function(FILE *out, const nyr_func_t *f, const char *name) {
     case NYIR_CONST_F64: {
       double d;
       memcpy(&d, &in->imm, sizeof(d));
-      /* ny-fmt: accept NYAUD1110 reason finite test: NaN/Inf keep exact bits. */
+      /*
+       * ny-fmt: accept NYAUD1110 reason finite test: NaN/Inf keep exact bits.
+       */
       if (d == d && d - d == 0) {
         fprintf(out, " ");
         print_f(out, d);
@@ -3204,7 +3206,9 @@ bool nyr_text_print_function(FILE *out, const nyr_func_t *f, const char *name) {
       uint32_t bits = (uint32_t)in->imm;
       float fv;
       memcpy(&fv, &bits, sizeof(fv));
-      /* ny-fmt: accept NYAUD1110 reason finite test: NaN/Inf keep exact bits. */
+      /*
+       * ny-fmt: accept NYAUD1110 reason finite test: NaN/Inf keep exact bits.
+       */
       if (fv == fv && fv - fv == 0) {
         fprintf(out, " ");
         print_f(out, fv);

@@ -147,7 +147,7 @@ enum {
       (int)(sizeof(k_compare_variants) / sizeof(k_compare_variants[0]))
 };
 
-static char *read_small_file(const char *path) {
+char *ny_perf_read_small_file(const char *path) {
   FILE *f = fopen(path, "rb");
   if (!f)
     return NULL;
@@ -265,7 +265,7 @@ static void perf_collect_environment(const char *repo, PerfEnvironment *env) {
     snprintf(env->os, sizeof(env->os), "%s %s", un.sysname, un.release);
     snprintf(env->target, sizeof(env->target), "%s", un.machine);
   }
-  char *cpuinfo = read_small_file("/proc/cpuinfo");
+  char *cpuinfo = ny_perf_read_small_file("/proc/cpuinfo");
   if (cpuinfo) {
     perf_proc_cpu_field(cpuinfo, "model name", env->cpu_model,
                         sizeof(env->cpu_model));
@@ -305,16 +305,10 @@ static void perf_collect_environment(const char *repo, PerfEnvironment *env) {
     snprintf(env->compiler_revision, sizeof(env->compiler_revision), "unknown");
 }
 
-static int cmp_double(const void *a, const void *b) {
-  double x = *(const double *)a;
-  double y = *(const double *)b;
-  return (x > y) - (x < y);
-}
-
 static double median(double *vals, int n) {
   if (n <= 0)
     return 0.0;
-  qsort(vals, (size_t)n, sizeof(double), cmp_double);
+  qsort(vals, (size_t)n, sizeof(double), ny_cmp_double);
   if (n % 2)
     return vals[n / 2];
   return 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
@@ -630,9 +624,9 @@ static int run_cmd_timeout(char *const argv[], const char *out_file,
   return 1;
 }
 
-static int extract_shape_source(const char *shape_path, const char *lang,
+int ny_perf_extract_shape_source(const char *shape_path, const char *lang,
                                 const char *tag, const char *out_path) {
-  char *src = read_small_file(shape_path);
+  char *src = ny_perf_read_small_file(shape_path);
   if (!src)
     return 0;
   char marker[64];
@@ -714,7 +708,7 @@ static int run_one_compare_ny(const char *bin, const char *path,
                  (long)getpid());
         snprintf(bin_path, sizeof(bin_path), "%s/ny-perf-%ld.out",
                  nyt_temp_dir(), (long)getpid());
-        if (extract_shape_source(path, "c", "C", c_path)) {
+        if (ny_perf_extract_shape_source(path, "c", "C", c_path)) {
           char *cc_argv[] = {"cc", "-O3", c_path, "-o", bin_path, NULL};
           if (run_cmd(cc_argv, "/dev/null", err_file) == 0) {
             char *run_argv[] = {bin_path, NULL};
@@ -732,7 +726,7 @@ static int run_one_compare_ny(const char *bin, const char *path,
     if (nyt_ends_with(path, ".nshape")) {
       snprintf(ny_path, sizeof(ny_path), "%s/ny-perf-%ld.ny", nyt_temp_dir(),
                (long)getpid());
-      if (!extract_shape_source(path, "ny", "NY", ny_path))
+      if (!ny_perf_extract_shape_source(path, "ny", "NY", ny_path))
         _exit(1);
       run_path = ny_path;
     }
@@ -798,7 +792,7 @@ static int run_one_gate(const char *bin, const char *path, const char *profile,
   if (nyt_ends_with(path, ".nshape")) {
     snprintf(materialized, sizeof(materialized), "%s/ny-perf-gate-%ld.ny",
              nyt_temp_dir(), (long)getpid());
-    if (!extract_shape_source(path, "ny", "NY", materialized))
+    if (!ny_perf_extract_shape_source(path, "ny", "NY", materialized))
       return 1;
     run_path = materialized;
   }

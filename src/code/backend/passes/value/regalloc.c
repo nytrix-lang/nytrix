@@ -1164,30 +1164,11 @@ bool nyr_mach_regalloc_verify(const nyr_mach_func_t *mach,
                               alloc && alloc->x64_rhs_tie);
 }
 
-/*
- * Return true when this live range is an operand of a call.  Such a value is
- * consumed at the ABI boundary; placing it in the callee-saved bank lets the
- * encoder move it directly into its argument register instead of staging it
- * through a canonical home and reloading it immediately.
- */
-static bool no_caller_save_loop_gpr(void) {
-  static _Atomic int disabled = -1;
-  if (disabled < 0) {
-    /*
-     * Opt-in: NYTRIX_CALLER_SAVE_LOOP_GPR=1. It miscompiles crc32 and
-     * dict-set through NYC, so it stays off until that is fixed.
-     */
-    const char *env = getenv("NYTRIX_CALLER_SAVE_LOOP_GPR");
-    disabled = !(env && *env && strcmp(env, "0") != 0);
-  }
-  return disabled != 0;
-}
-
 static bool segment_uses_call_arg(const nyr_mach_func_t *mach,
                                   const nyr_mach_live_segment_t *seg) {
   if (!mach || !seg || seg->start > seg->end || seg->start >= mach->inst_len)
     return false;
-  const bool elide_dead_call_arg = !no_caller_save_loop_gpr();
+  const bool elide_dead_call_arg = !nyr_mach_caller_save_loop_gpr_disabled();
   size_t end = seg->end < mach->inst_len ? seg->end : mach->inst_len - 1;
   for (size_t pc = seg->start; pc <= end; ++pc) {
     const nyr_mach_inst_t *in = &mach->insts[pc];
@@ -1216,7 +1197,7 @@ static bool segment_uses_call_arg(const nyr_mach_func_t *mach,
 static int x64_call_arg_hint_color(const nyr_mach_func_t *mach,
                                    const nyr_mach_live_segment_t *seg) {
   static const int gp_arg_color[6] = {6, 5, 11, 10, 8, 9};
-  if (no_caller_save_loop_gpr() || !mach || !seg || !mach->vreg_types ||
+  if (nyr_mach_caller_save_loop_gpr_disabled() || !mach || !seg || !mach->vreg_types ||
       seg->end >= mach->inst_len ||
       seg->spill_reason == NYR_MACH_SPILL_LIVE_OUT)
     return -1;
@@ -5495,7 +5476,7 @@ size_t nyr_mach_regalloc_recolor_locals(
       bool prefer_callee =
           reg_class == NYR_MACH_REGCLASS_GPR &&
           segment_uses_call_arg(mach, s);
-      bool caller_order = !no_caller_save_loop_gpr() &&
+      bool caller_order = !nyr_mach_caller_save_loop_gpr_disabled() &&
                           reg_class == NYR_MACH_REGCLASS_GPR && nc > 5;
       int arg_hint =
           caller_order && !prefer_callee ? x64_call_arg_hint_color(mach, s) : -1;

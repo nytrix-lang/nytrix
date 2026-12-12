@@ -34,18 +34,8 @@ bool stmt_expr_is_mutating_name(const char *name) {
   return false;
 }
 
-static const char *stmt_call_tail_name(expr_t *e) {
-  if (!e || e->kind != NY_E_CALL || !e->as.call.callee ||
-      e->as.call.callee->kind != NY_E_IDENT ||
-      !e->as.call.callee->as.ident.name)
-    return NULL;
-  const char *n = e->as.call.callee->as.ident.name;
-  const char *dot = strrchr(n, '.');
-  return dot ? dot + 1 : n;
-}
-
 static bool stmt_call_tail_is(expr_t *e, const char *tail) {
-  const char *n = stmt_call_tail_name(e);
+  const char *n = ny_expr_call_tail_name(e);
   return n && tail && strcmp(n, tail) == 0;
 }
 
@@ -117,7 +107,7 @@ static binding *stmt_ownership_root_binding(codegen_t *cg, scope *scopes,
       contract_arg = stmt_ownership_forgets_arg(cg, e);
     if (contract_arg)
       return stmt_ownership_root_binding(cg, scopes, depth, contract_arg);
-    const char *helper = stmt_call_tail_name(e);
+    const char *helper = ny_expr_call_tail_name(e);
     if ((helper &&
          (strcmp(helper, "borrow") == 0 || strcmp(helper, "own") == 0 ||
           strcmp(helper, "release") == 0 || strcmp(helper, "forget") == 0)) &&
@@ -347,7 +337,7 @@ static bool stmt_ownership_expr_is_fresh_heap(codegen_t *cg, expr_t *e,
       *raw_ptr = false;
     return true;
   }
-  const char *n = stmt_call_tail_name(e);
+  const char *n = ny_expr_call_tail_name(e);
   if (!n)
     return false;
   if (strcmp(n, "malloc") == 0 || strcmp(n, "zalloc") == 0 ||
@@ -372,7 +362,7 @@ static bool stmt_ownership_alloc_size_bytes(codegen_t *cg, scope *scopes,
   if (!rhs || rhs->kind != NY_E_CALL || !rhs->as.call.callee ||
       rhs->as.call.callee->kind != NY_E_IDENT)
     return false;
-  const char *n = stmt_call_tail_name(rhs);
+  const char *n = ny_expr_call_tail_name(rhs);
   if (!n)
     return false;
   size_t arg_idx = SIZE_MAX;
@@ -576,7 +566,7 @@ static bool stmt_ownership_same_source(binding *dest, expr_t *rhs,
            stmt_expr_is_mutating_name(rhs->as.memcall.name))
     src = rhs->as.memcall.target;
   else if (stmt_call_tail_is(rhs, "borrow") || stmt_call_tail_is(rhs, "own"))
-    src = stmt_ownership_unary_arg(rhs, stmt_call_tail_name(rhs));
+    src = stmt_ownership_unary_arg(rhs, ny_expr_call_tail_name(rhs));
   return dest && src &&
          stmt_ownership_root_binding(cg, scopes, depth, src) == dest;
 }
@@ -3677,7 +3667,7 @@ static size_t stmt_ownership_resource_call_consume_count(codegen_t *cg,
                                                          const char *name) {
   if (!cg || !e || e->kind != NY_E_CALL || !name)
     return 0;
-  const char *leaf = stmt_call_tail_name((expr_t *)e);
+  const char *leaf = ny_expr_call_tail_name((expr_t *)e);
   if (leaf && (strcmp(leaf, "own") == 0 || strcmp(leaf, "release") == 0 ||
                strcmp(leaf, "forget") == 0)) {
     expr_t *arg = stmt_ownership_unary_arg((expr_t *)e, leaf);
