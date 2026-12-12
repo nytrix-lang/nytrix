@@ -5204,6 +5204,15 @@ static bool mach_mov_rax_reg(nyr_x64_mach_enc_t *e, int preg) {
   return true;
 }
 
+static bool mach_byte_imm_enabled(void) {
+  static _Atomic int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_X64_BYTE_IMM");
+    enabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return enabled;
+}
+
 static bool mach_mov_rax_imm(nyr_x64_mach_enc_t *e, int64_t v) {
   mach_rax_invalidate(e);
   if (v == 0 && !e->fused_jcc) {
@@ -5212,10 +5221,13 @@ static bool mach_mov_rax_imm(nyr_x64_mach_enc_t *e, int64_t v) {
      */
     if (!(mach_u8(e, 0x31) && mach_u8(e, 0xc0)))
       return false;
-  } else if (v > 0 && v <= UINT8_MAX && !e->fused_jcc) {
+  } else if (v > 0 && v <= UINT8_MAX && !e->fused_jcc &&
+             mach_byte_imm_enabled()) {
     /*
      * Zero-extend an 8-bit return or rematerialized literal in four bytes:
      * xor eax,eax; mov al,imm8. Keep MOV-only encoding when flags are live.
+     * Off by default: one `mov eax,imm32` costs a byte but saves an
+     * instruction (NYTRIX_X64_BYTE_IMM=1 restores the pair).
      */
     if (!mach_u8(e, 0x31) || !mach_u8(e, 0xc0) || !mach_u8(e, 0xb0) ||
         !mach_u8(e, (unsigned char)v))
@@ -18773,29 +18785,38 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           break;
         }
         /*
-         * An uncolored literal whose only consumer is the next instruction's
-         * load address is rematerialized there from imm_fold; publishing it
-         * through %rax first only produced a duplicate `movabs rax, imm`.
-         * Other consumers may read the home, so they keep the publish.
+         * Likewise for a single-use literal whose consumer is the next
+         * instruction's AVX2 i64 splat: that COPY rematerializes constants
+         * itself (mach_operand_const_i64), so the publish is a dead
+         * `mov eax, imm`. NYTRIX_NO_X64_SPLAT_LITERAL_SKIP=1 keeps it.
          */
-        if (in->src0.kind == NYR_MACH_OPERAND_IMM &&
+        static _Atomic int no_splat_literal_skip = -1;
+        if (no_splat_literal_skip < 0) {
+          const char *env = getenv("NYTRIX_NO_X64_SPLAT_LITERAL_SKIP");
+          no_splat_literal_skip = env && *env && strcmp(env, "0") != 0;
+        }
+        if (!no_splat_literal_skip && in->src0.kind == NYR_MACH_OPERAND_IMM &&
             in->dst.kind == NYR_MACH_OPERAND_VREG && !in->narrow32 &&
             mach_is_i64(mach, &in->dst) && e->decolored_literal &&
-            e->imm_fold_known && in->dst.as.reg < mach->vreg_len &&
+            e->imm_fold_known && e->vreg_use_count &&
+            in->dst.as.reg < mach->vreg_len &&
             e->decolored_literal[in->dst.as.reg] &&
             e->imm_fold_known[in->dst.as.reg] &&
-            mach_vreg_def_preg(e, in->dst.as.reg) < 0 &&
-            mach_vreg_can_forward_to_next_rax(e, in->dst.as.reg) &&
-            e->cur_inst + 1 < mach->inst_len &&
-            mach->insts[e->cur_inst + 1].opcode == NYR_MACH_LOAD &&
-            mach->insts[e->cur_inst + 1].src0.kind == NYR_MACH_OPERAND_VREG &&
-            mach->insts[e->cur_inst + 1].src0.as.reg == in->dst.as.reg &&
-            !(mach->insts[e->cur_inst + 1].src1.kind == NYR_MACH_OPERAND_VREG &&
-              mach->insts[e->cur_inst + 1].src1.as.reg == in->dst.as.reg)) {
-          if (e->last_rax_valid &&
-              e->last_rax_off == mach_vreg_home_off(e, in->dst.as.reg))
-            mach_rax_invalidate(e);
-          break;
+            e->vreg_use_count[in->dst.as.reg] == 1 &&
+            mach_vreg_def_preg(e, in->dst.as.reg) < 0 && e->vec_fast_path &&
+            e->target && (e->target->caps & NY_NATIVE_CAP_MACH_AVX2) &&
+            n + 1 < blk->inst_count) {
+          const nyr_mach_inst_t *next = &mach->insts[e->cur_inst + 1];
+          if (next->opcode == NYR_MACH_COPY &&
+              next->dst.kind == NYR_MACH_OPERAND_VREG &&
+              next->dst.as.reg < mach->vreg_len &&
+              mach->vreg_types[next->dst.as.reg] == NYR_MACH_TYPE_V256_I64 &&
+              mach_op_is_vreg(&next->src0, in->dst.as.reg)) {
+            if (e->last_rax_valid &&
+                e->last_rax_off == mach_vreg_home_off(e, in->dst.as.reg))
+              mach_rax_invalidate(e);
+            break;
+          }
         }
         /*
          * Constant into a colored destination: materialize it in place
