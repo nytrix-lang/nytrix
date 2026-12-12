@@ -87,13 +87,25 @@ fn _sha1_bytes(list data) list {
             kk = 0xca62c1d6
          }
          def temp = _add32(_add32(_add32(_add32(_rotl32(a, 5), f), e), kk), __load_item_fast(w, i))
-         e, d = d, c
-         c, b = _rotl32(b, 30), a
+         def _tv90_0 = d
+         def _tv90_1 = c
+         e = _tv90_0
+         d = _tv90_1
+         def _tv91_0 = _rotl32(b, 30)
+         def _tv91_1 = a
+         c = _tv91_0
+         b = _tv91_1
          a = temp
          i += 1
       }
-      h0, h1 = _add32(h0, a), _add32(h1, b)
-      h2, h3 = _add32(h2, c), _add32(h3, d)
+      def _tv95_0 = _add32(h0, a)
+      def _tv95_1 = _add32(h1, b)
+      h0 = _tv95_0
+      h1 = _tv95_1
+      def _tv96_0 = _add32(h2, c)
+      def _tv96_1 = _add32(h3, d)
+      h2 = _tv96_0
+      h3 = _tv96_1
       h4 = _add32(h4, e)
       off += 64
    }
@@ -356,8 +368,14 @@ fn md4_bytes(list data) list {
          }
          i += 1
       }
-      A, B = (A + AA) & 4294967295, (B + BB) & 4294967295
-      C, D = (C + CC) & 4294967295, (D + DD) & 4294967295
+      def _tv359_0 = (A + AA) & 4294967295
+      def _tv359_1 = (B + BB) & 4294967295
+      A = _tv359_0
+      B = _tv359_1
+      def _tv360_0 = (C + CC) & 4294967295
+      def _tv360_1 = (D + DD) & 4294967295
+      C = _tv360_0
+      D = _tv360_1
       off += 64
    }
    mut out = zero_list(16)

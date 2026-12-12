@@ -125,7 +125,8 @@ fn pe_header(any source) dict {
 fn _section_name(str b, int off) str {
    mut out = ""
    mut i = 0
-   while i < 8 {
+   if off < 0 { return out }
+   while i < 8 && off + i < b.len {
       def c = load8(b, off + i)
       if c == 0 { break }
       out = out + chr(c)

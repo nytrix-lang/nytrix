@@ -3053,7 +3053,10 @@ fn solve_weighted_bounds(list mat, list lb, list ub, any weight=0, bool recover_
    mut scaled_ub = []
    mut i = 0
    while i < num_ineq {
-      scaled_lb, scaled_ub = scaled_lb.append(_z(lb[i])), scaled_ub.append(_z(ub[i]))
+      def _tv3056_0 = scaled_lb.append(_z(lb[i]))
+      def _tv3056_1 = scaled_ub.append(_z(ub[i]))
+      scaled_lb = _tv3056_0
+      scaled_ub = _tv3056_1
       i += 1
    }
    mut applied_weights = []
@@ -3192,12 +3195,18 @@ fn solve_multi_mod_linear(list coeff_rows, list consts, list mods, list lb, list
    i = 0
    while i < neq {
       def bi = -_z(consts[i])
-      lbx, ubx = lbx.append(bi), ubx.append(bi)
+      def _tv3195_0 = lbx.append(bi)
+      def _tv3195_1 = ubx.append(bi)
+      lbx = _tv3195_0
+      ubx = _tv3195_1
       i += 1
    }
    i = 0
    while i < nvars {
-      lbx, ubx = lbx.append(_z(lb[i])), ubx.append(_z(ub[i]))
+      def _tv3200_0 = lbx.append(_z(lb[i]))
+      def _tv3200_1 = ubx.append(_z(ub[i]))
+      lbx = _tv3200_0
+      ubx = _tv3200_1
       i += 1
    }
    def solved = solve_weighted_bounds(L, lbx, ubx)
@@ -3249,12 +3258,18 @@ fn solve_underconstrained_linear(list mat, list target, list lb, list ub) list {
    mut lbx, ubx = [], []
    i = 0
    while i < num_eq {
-      lbx, ubx = lbx.append(Z(0)), ubx.append(Z(0))
+      def _tv3252_0 = lbx.append(Z(0))
+      def _tv3252_1 = ubx.append(Z(0))
+      lbx = _tv3252_0
+      ubx = _tv3252_1
       i += 1
    }
    i = 0
    while i < num_var {
-      lbx, ubx = lbx.append(_z(lb[i])), ubx.append(_z(ub[i]))
+      def _tv3257_0 = lbx.append(_z(lb[i]))
+      def _tv3257_1 = ubx.append(_z(ub[i]))
+      lbx = _tv3257_0
+      ubx = _tv3257_1
       i += 1
    }
    def sol = solve_inequality(L, lbx, ubx)

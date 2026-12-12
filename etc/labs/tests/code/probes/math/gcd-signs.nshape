@@ -1,0 +1,29 @@
+shape gcd_lcm_xgcd_signs_and_bigints {
+  family "code/probes/math"
+  generator "regression"
+  features ["number-theory", "bigint", "gcd"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "GCD-SIGNS-OK"
+  source ny <<'NY'
+use core
+use core.math.nt (gcd, lcm, xgcd)
+
+;; gcd/lcm are non-negative for any signs; xgcd satisfies Bezout. BigInt %
+;; is floored (Z(-7) % Z(3) == 2) while int % truncates (-7 % 3 == -1);
+;; the gcd family must not depend on which one a caller passes.
+assert(gcd(-12, 18) == Z(6) && gcd(12, -18) == Z(6) && gcd(-12, -18) == Z(6), "gcd signs")
+assert(gcd(0, 0) == Z(0) && gcd(0, -5) == Z(5), "gcd zeros")
+assert(gcd(Z("123456789012345678901234567890"), Z("987654321098765432109876543210")) ==
+   Z("9000000000900000000090"), "gcd of bigints")
+assert(lcm(-4, 6) == Z(12) && lcm(4, -6) == Z(12) && lcm(0, 5) == Z(0), "lcm signs")
+for pair in [[-240, 46], [240, -46], [-240, -46], [0, 7]] {
+   def a = Z(pair[0])
+   def b = Z(pair[1])
+   def r = xgcd(a, b)
+   assert(Z(r[0]) == gcd(a, b) && a * Z(r[1]) + b * Z(r[2]) == Z(r[0]), "xgcd Bezout identity")
+}
+assert(Z(-7) % Z(3) == Z(2) && -7 % 3 == -1, "documented % semantics")
+print("GCD-SIGNS-OK")
+NY
+}

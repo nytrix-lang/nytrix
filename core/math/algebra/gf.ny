@@ -153,8 +153,14 @@ fn gfp_sqrt(any a, any p) any {
          b_ts = gfp_mul(b_ts, b_ts, p)
          k_ts += 1
       }
-      M_ts, c_ts = i_ts, gfp_mul(b_ts, b_ts, p)
-      t_ts, R_ts = gfp_mul(t_ts, c_ts, p), gfp_mul(R_ts, b_ts, p)
+      def _tv156_0 = i_ts
+      def _tv156_1 = gfp_mul(b_ts, b_ts, p)
+      M_ts = _tv156_0
+      c_ts = _tv156_1
+      def _tv157_0 = gfp_mul(t_ts, c_ts, p)
+      def _tv157_1 = gfp_mul(R_ts, b_ts, p)
+      t_ts = _tv157_0
+      R_ts = _tv157_1
    }
    R_ts
 }
@@ -398,9 +404,15 @@ fn gfpk_inv(list a, list irred, any p) list {
       def q_poly = dm.get(0)
       def rem = dm.get(1)
       def tmp_r = r1
-      r1, r0 = rem, tmp_r
+      def _tv401_0 = rem
+      def _tv401_1 = tmp_r
+      r1 = _tv401_0
+      r0 = _tv401_1
       def tmp_t = t1
-      t1, t0 = gfpk_sub(t0, gfpk_mod(gfpk_mul(q_poly, t1, p), irred, p), p), tmp_t
+      def _tv403_0 = gfpk_sub(t0, gfpk_mod(gfpk_mul(q_poly, t1, p), irred, p), p)
+      def _tv403_1 = tmp_t
+      t1 = _tv403_0
+      t0 = _tv403_1
    }
    if gfpk_degree(r0) > 0 { return [0] }
    def lead = r0.get(0)
@@ -461,7 +473,10 @@ fn gf2_mul(any a, any b) any {
    mut vb = b
    while vb != 0 {
       if vb & 1 != 0 { result = _gf2_xor(result, va) }
-      va, vb = _gf2_shl(va, 1), vb >> 1
+      def _tv464_0 = _gf2_shl(va, 1)
+      def _tv464_1 = vb >> 1
+      va = _tv464_0
+      vb = _tv464_1
    }
    result
 }
@@ -497,7 +512,10 @@ fn gf2_gcd(any a, any b) any {
    mut va, vb = a, b
    while vb != 0 {
       def tmp = vb
-      vb, va = gf2_mod(va, vb), tmp
+      def _tv500_0 = gf2_mod(va, vb)
+      def _tv500_1 = tmp
+      vb = _tv500_0
+      va = _tv500_1
    }
    va
 }

@@ -1,0 +1,46 @@
+shape loop_tuple_reassignment_rewrites_keep_answers {
+  family "code/probes/math"
+  generator "regression"
+  features ["hash", "number-theory", "factorization", "bigrat", "tuple-assignment"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+  expect_message "LOOP-TUPLE-KAT-OK"
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.math.hash (md5, ripemd160_hex, blake2s)
+use core.math.hash.ntlm (md4_hex, ntlm_hash)
+use core.math.nt (cipolla, cf_convergents, rational_reconstruction)
+use core.math.algebra.bigrat (big_from_dec, big_to_dec)
+use core.math.algebra.gf (gfp_sqrt)
+use core.math.factorization.pollard (pollard_rho, pollard_brent, squfof)
+
+;; Simultaneous `a, b = x, y` reassignments inside loops were rewritten to
+;; temporaries (77 sites in hash, nt, gf, poly, gcm, pollard, cvp, bigrat,
+;; ntlm, length_extension). These known answers pin the rewritten loops.
+assert(md5("abc") == "900150983cd24fb0d6963f7d28e17f72", "MD5 round rotation")
+assert(ripemd160_hex("abc") == "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc", "RIPEMD-160 lanes")
+assert(blake2s("abc") == "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982", "BLAKE2s")
+assert(md4_hex(str_to_bytes("abc")) == "a448017aaf21d8525fc10ae87aa6729d", "MD4")
+assert(ntlm_hash("password") == "8846f7eaee8fb117ad06bdd830b7586c", "NTLM")
+
+assert(Z(cipolla(10, 13)) * Z(cipolla(10, 13)) % Z(13) == Z(10), "Cipolla square root")
+assert(Z(gfp_sqrt(10, 13)) * Z(gfp_sqrt(10, 13)) % Z(13) == Z(10), "Tonelli-Shanks square root")
+def conv = cf_convergents([3, 7, 15, 1])
+assert(conv.len == 4 && Z(conv[3][0]) == Z(355) && Z(conv[3][1]) == Z(113), "convergents reach 355/113")
+assert(Z(conv[1][0]) == Z(22) && Z(conv[1][1]) == Z(7), "second convergent 22/7")
+def rr = rational_reconstruction(34, 101)
+assert(Z(rr[0]) == Z(1) && Z(rr[1]) == Z(3), "1/3 mod 101 reconstructs")
+assert(big_to_dec(big_from_dec("123456789012345678901234567890")) == "123456789012345678901234567890",
+   "bigrat decimal round trip")
+
+def r = Z(pollard_rho(8051))
+assert(r == Z(83) || r == Z(97), "Pollard rho splits 8051")
+def b = Z(pollard_brent(10403))
+assert(b == Z(101) || b == Z(103), "Brent splits 10403")
+def s = Z(squfof(11111))
+assert(s == Z(41) || s == Z(271), "SQUFOF splits 11111")
+print("LOOP-TUPLE-KAT-OK")
+NY
+}
