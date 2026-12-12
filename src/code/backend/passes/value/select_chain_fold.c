@@ -52,6 +52,9 @@ static const nyr_inst_t *scf_def(const scf_t *s, int v) {
   return &s->f->data[s->defs[v]];
 }
 
+static bool scf_flag_shared(const scf_t *s, const nyr_func_t *f, int cond_v,
+                            size_t self);
+
 static int scf_strip(const scf_t *s, int v) {
   for (int depth = 0; depth < 16; ++depth) {
     const nyr_inst_t *d = scf_def(s, v);
@@ -632,7 +635,8 @@ static bool scf_round(nyr_func_t *f, bool *changed) {
         int false_v = scf_strip(&s, in->c);
         const nyr_inst_t *ad = scf_def(&s, true_v);
         if (ad && ad->op == NYIR_ADD_I64 && false_v >= 0 &&
-            scf_boolean_value(&s, cond_v)) {
+            scf_boolean_value(&s, cond_v) &&
+            !scf_flag_shared(&s, f, cond_v, i)) {
           for (int side = 0; side < 2; ++side) {
             int base = scf_strip(&s, side ? ad->b : ad->a);
             int64_t step = 0;
@@ -1008,7 +1012,39 @@ static int scf_strip_copy_defs(const nyr_func_t *f, const int *defs, int v) {
  * Simplify boolean selects emitted by if-conversion:
  *   select(b0, b1, 0)       -> and(b0, b1)   when b0, b1 in {0, 1}
  *   select(b0, x + 1, x)    -> add(x, b0)    when b0 in {0, 1}
+ *
+ * Another select on the same 0/1 result means the encoder can fuse the pair
+ * into `cmp; cmov; cmov`; rewriting this select into an add would force the
+ * comparison result to be materialized for the other one.
+ *
+ * Another select on the same 0/1 flag means the encoder can fuse the pair into
+ * `cmp; cmov; cmov`; rewriting this select into an add would force the flag to
+ * be materialized for the other one.
  */
+static bool scf_flag_shared(const scf_t *s, const nyr_func_t *f, int cond_v,
+                            size_t self) {
+  for (size_t i = 0; i < f->len; ++i) {
+    if (i == self || f->data[i].op != NYIR_SELECT_I64)
+      continue;
+    if (scf_strip(s, f->data[i].a) == cond_v)
+      return true;
+  }
+  return false;
+}
+
+static bool scf_shared_compare(const nyr_func_t *f, const int *defs, int cond,
+                               size_t self) {
+  int c = scf_strip_copy_defs(f, defs, cond);
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (i == self || in->op != NYIR_SELECT_I64)
+      continue;
+    if (scf_strip_copy_defs(f, defs, in->a) == c)
+      return true;
+  }
+  return false;
+}
+
 static bool scf_fold_bool_selects(nyr_func_t *f) {
   if (!f || !f->len || f->next_value <= 0)
     return true;
@@ -1049,7 +1085,7 @@ static bool scf_fold_bool_selects(nyr_func_t *f) {
             (ab == vc && aa >= 0 && aa < f->next_value && defs[aa] >= 0 &&
              f->data[(size_t)defs[aa]].op == NYIR_CONST_I64 &&
              f->data[(size_t)defs[aa]].imm == 1);
-        if (matches) {
+        if (matches && !scf_shared_compare(f, defs, in->a, i)) {
           int cond = in->a;
           in->op = NYIR_ADD_I64;
           in->a = in->c;
@@ -1272,6 +1308,21 @@ static bool scf_fold_conditional_step(nyr_func_t *f) {
         step->op == NYIR_ADD_I64 && step->b == sel->c ? step->a : -1;
     int64_t one;
     if (!scf_lut_const(f, defs, nv, delta, (size_t)(step-f->data), &one) || one != 1)
+      continue;
+    /*
+     * Another select on the same 0/1 result means the encoder can fuse the
+     * pair into `cmp; cmov; cmov`; rewriting this select into an add would
+     * force the comparison result to be materialized for the other one.
+     */
+    bool shared = false;
+    if (cmp->dst >= 0 && (size_t)cmp->dst + 1 < uses.value_count)
+      for (size_t u = uses.offsets[cmp->dst];
+           u < uses.offsets[cmp->dst + 1] && !shared; ++u) {
+        size_t at = uses.users[u];
+        shared = at != i && at < f->len &&
+                 f->data[at].op == NYIR_SELECT_I64;
+      }
+    if (shared)
       continue;
     int pred = sel->a, acc = sel->c;
     nyr_op_t op = step->op;

@@ -1043,6 +1043,94 @@ static void nir_disjoint_or_to_add(nyr_func_t *f, const int *defs) {
   }
 }
 
+/*
+ * `x % d == k` for 0 < k < d becomes a divisibility test on `x - k`, which
+ * matches truncated `%` only for non-negative `x`: for `x < 0` the truncated
+ * remainder is negative and can never equal `k`. The value analysis proves the
+ * lower bound when the loop bound is a constant, but loses it behind a
+ * parameter bound, so recover it from the induction variable itself:
+ *
+ *   iv = phi(pre: C, latch: iv + 1) with constant C >= 0, and the loop
+ *   header that owns the PHI rejects the body when `iv < t`.
+ *
+ * Entering the body from that header proves `iv <= INT64_MAX - 1`, so the unit
+ * step cannot wrap, and induction from the non-negative start keeps every
+ * value of `iv` non-negative everywhere the body can reach. Nothing else may
+ * define `iv`: its only incoming values are the constants and the step above.
+ *
+ * The header's true successor must dominate the use, so every path to the
+ * remainder test executes the guard first.
+ */
+static bool peep_mod_x_nonneg_iv(const nyr_func_t *f, const int *defs,
+                                 int defs_count, int x, size_t use_at) {
+  if (!f || !defs || x < 0 || x >= defs_count || defs[x] < 0 ||
+      (size_t)defs[x] >= f->len)
+    return false;
+  size_t phi_at = (size_t)defs[x];
+  const nyr_inst_t *phi = &f->data[phi_at];
+  if (phi->op != NYIR_PHI || phi->phi_incoming_len != 2)
+    return false;
+  bool have_init = false;
+  int next = -1;
+  for (size_t k = 0; k < 2; ++k) {
+    int v = phi->phi_incoming[k].value;
+    if (v < 0 || v >= defs_count || defs[v] < 0 || (size_t)defs[v] >= f->len)
+      return false;
+    const nyr_inst_t *d = &f->data[defs[v]];
+    if (d->op == NYIR_CONST_I64) {
+      if (have_init || d->imm < 0)
+        return false;
+      have_init = true;
+      continue;
+    }
+    if (next >= 0)
+      return false;
+    next = v;
+  }
+  if (!have_init || next < 0)
+    return false;
+  const nyr_inst_t *inc = &f->data[defs[next]];
+  if (inc->op != NYIR_ADD_I64 || inc->a == inc->b || inc->extra_args_len)
+    return false;
+  int step = inc->a == x ? inc->b : inc->b == x ? inc->a : -1;
+  if (step < 0 || step >= defs_count || defs[step] < 0 ||
+      (size_t)defs[step] >= f->len)
+    return false;
+  const nyr_inst_t *one = &f->data[defs[step]];
+  if (one->op != NYIR_CONST_I64 || one->imm != 1)
+    return false;
+
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg))
+    return false;
+  bool ok = false;
+  if (use_at < f->len) {
+    size_t header = cfg.inst_block[phi_at];
+    size_t use_block = cfg.inst_block[use_at];
+    size_t end = header < cfg.block_count
+                     ? nyr_block_last_non_nop(f, &cfg, header)
+                     : 0;
+    if (header < cfg.block_count && use_block < cfg.block_count &&
+        cfg.reachable[header] && cfg.reachable[use_block] &&
+        end > cfg.block_start[header] && end <= f->len) {
+      const nyr_inst_t *br = &f->data[end - 1];
+      if (br->op == NYIR_BR_IF && br->a >= 0 && br->a < defs_count &&
+          defs[br->a] >= 0 && (size_t)defs[br->a] < f->len) {
+        const nyr_inst_t *guard = &f->data[defs[br->a]];
+        size_t body = SIZE_MAX;
+        if (guard->op == NYIR_CMP_I64 && guard->cmp == NYIR_CMP_LT &&
+            guard->a == x &&
+            nyr_cfg_block_for_label(&cfg, br->imm, &body) &&
+            body < cfg.block_count &&
+            nyr_cfg_dominates(&cfg, body, use_block))
+          ok = true;
+      }
+    }
+  }
+  nyr_cfg_free(&cfg);
+  return ok;
+}
+
 bool nyr_peephole(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
@@ -2290,8 +2378,18 @@ bool nyr_peephole(nyr_func_t *f) {
            * rejects an assigned source that is not resident, so this fold is
            * enabled by default. NYTRIX_NO_MOD_ODD_RESIDUE=1 disables it.
            */
+          bool nonneg = xr && xr->has_min && xr->min >= 0;
+          /*
+           * The divisibility test on `x - k` needs `x >= 0`. The range
+           * analysis loses that lower bound when the loop bound is a
+           * parameter, so fall back to the induction-variable shape.
+           * NYTRIX_NO_MOD_ODD_RESIDUE_IV=1 disables only that fallback.
+           */
+          if (!nonneg && !getenv("NYTRIX_NO_MOD_ODD_RESIDUE_IV") &&
+              peep_mod_x_nonneg_iv(f, mdefs, mdefs_len, x_val, i))
+            nonneg = true;
           if (getenv("NYTRIX_NO_MOD_ODD_RESIDUE") ||
-              (uint64_t)cmp_const >= d || !xr || !xr->has_min || xr->min < 0)
+              (uint64_t)cmp_const >= d || !nonneg)
             continue;
           bias = (int64_t)((uint64_t)bias - (uint64_t)cmp_const * inv);
         }

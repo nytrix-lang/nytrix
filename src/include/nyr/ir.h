@@ -1036,6 +1036,10 @@ bool nyr_cse(nyr_func_t *f);
 bool nyr_strength_reduce(nyr_func_t *f);
 bool nyr_dead_store_elim(nyr_func_t *f);
 bool nyr_redundant_load_elim(nyr_func_t *f);
+/* Replace an indexed merge-block load by a PHI of per-edge values that the
+ * predecessors already hold (forwarding `load(x)` / `load(x+1)` across the
+ * join that selects between them). */
+bool nyr_join_load_fold(nyr_func_t *f);
 bool nyr_licm(nyr_func_t *f);
 bool nyr_licm_post_vectorize(nyr_func_t *f);
 bool nyr_jump_thread(nyr_func_t *f);

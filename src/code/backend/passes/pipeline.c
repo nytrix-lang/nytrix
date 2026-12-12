@@ -1049,6 +1049,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_ipa_finite_specialize, "ipa_finite_specialize"},
     {nyr_dead_store_elim, "dead_store_elim"},
     {nyr_redundant_load_elim, "redundant_load_elim"},
+    {nyr_join_load_fold, "join_load_fold"},
     {nyr_jump_thread, "jump_thread"},
     {nyr_compact, "compact"},
     {nyr_compact_if_sparse, "compact_sparse"},
@@ -2305,6 +2306,18 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
        */
       nyr_run_seq(f, pre_slp, 7, stats, dump, &ok);
       /*
+       * The join-load fold must follow select_chain_fold: that pass rewrites
+       * `select(c, x + 1, x)` back into `add(x, c)`, which would undo the
+       * per-edge index select this fold introduces.
+       */
+      if (ok && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_join_load_fold, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        static bool (*const post_fold[])(nyr_func_t *) = {nyr_copy_prop,
+                                                          nyr_dce};
+        nyr_run_seq(f, post_fold, 2, stats, dump, &ok);
+      }
+      /*
        * memcombine is the SLP vectorizer, so it honors the same switch.
        */
       if (ok && !nyr_pass_stopped &&
@@ -2558,6 +2571,17 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
         static bool (*const late_chain_fold[])(nyr_func_t *) = {
             nyr_select_chain_fold, nyr_copy_prop, nyr_const_fold, nyr_dce};
         nyr_run_seq(f, late_chain_fold, 4, stats, dump, &ok);
+        /*
+         * After the chain fold: it rewrites `select(c, x + 1, x)` back into
+         * `add(x, c)`, which would undo the per-edge index select below.
+         */
+        if (ok && !nyr_pass_stopped)
+          nyr_run_pass(f, nyr_join_load_fold, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped) {
+          static bool (*const post_fold[])(nyr_func_t *) = {nyr_copy_prop,
+                                                            nyr_dce};
+          nyr_run_seq(f, post_fold, 2, stats, dump, &ok);
+        }
         if (ok && !nyr_pass_stopped &&
             !(options & NYR_IR_OPT_DISABLE_VECTORIZATION))
           nyr_run_pass(f, nyr_memcombine, stats, dump, &ok);

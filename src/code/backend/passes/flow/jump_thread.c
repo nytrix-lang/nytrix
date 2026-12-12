@@ -769,9 +769,271 @@ static bool jt_hoist_branch_consts(nyr_func_t *f) {
   return true;
 }
 
+/*
+ * A block that steps the loop variable past the header bound (`j = ir + 1`)
+ * jumps back only to fail the test and take the exit.  Thread that edge
+ * straight to the exit:
+ *
+ *   L13: j = phi(...); c = sle j, ir; br.if c -> body
+ *        br -> exit
+ *   L21: t = add ir, 1; br -> L13      becomes      br -> exit
+ *
+ * `ir + k <= ir` (k > 0) holds only when the add wraps, so the base needs a
+ * fact range that leaves room for the step.  The exit block must be free of
+ * PHIs, because the threaded edge would otherwise need new incoming values.
+ */
+static bool jt_step_decides_cmp(const nyr_func_t *f, const int *defs,
+                                const nyr_value_fact_t *facts,
+                                nir_range_query_cache_t *cache,
+                                const nyr_inst_t *cmp, int phi_value,
+                                int incoming, size_t at, bool *taken) {
+  int x = nyr_strip_copy_chain(f, defs, cmp->a, 32);
+  int y = nyr_strip_copy_chain(f, defs, cmp->b, 32);
+  nyr_cmp_t rel = cmp->cmp;
+  if (x != phi_value) {
+    if (y != phi_value)
+      return false;
+    int swap = x;
+    x = y;
+    y = swap;
+    rel = nyr_cmp_swap_operands(rel);
+  }
+  int step = nyr_strip_copy_chain(f, defs, incoming, 32);
+  const nyr_inst_t *def = nyr_value_def(f, defs, step);
+  if (!def || !nyr_wrapping_arith(def))
+    return false;
+  int64_t k = 0;
+  bool positive = true;
+  /*
+   * The loop bound and the step base can be distinct PHIs that carry the same
+   * value (`ir` is duplicated across the outer loop), so compare through the
+   * equality helper rather than by value number.
+   */
+  if (def->op == NYIR_ADD_I64) {
+    if (nir_operands_same_value_defs(f, def->a, y, at, defs,
+                                     (size_t)f->next_value)) {
+      if (!nyr_const_i64(f, defs, def->b, &k))
+        return false;
+    } else if (nir_operands_same_value_defs(f, def->b, y, at, defs,
+                                            (size_t)f->next_value)) {
+      if (!nyr_const_i64(f, defs, def->a, &k))
+        return false;
+    } else {
+      return false;
+    }
+  } else if (def->op == NYIR_SUB_I64) {
+    if (!nir_operands_same_value_defs(f, def->a, y, at, defs,
+                                     (size_t)f->next_value) ||
+        !nyr_const_i64(f, defs, def->b, &k))
+      return false;
+    positive = false;
+  } else {
+    return false;
+  }
+  if (k == 0)
+    return false;
+  if (!positive)
+    k = -k;
+  if (k == INT64_MIN)
+    return false;
+  /*
+   * Wrapping would flip the comparison; require headroom on the base.
+   */
+  nyr_range_t r = {0};
+  if (!nir_value_range_at_cached(f, facts, y, at, &r, cache) || !r.has_min ||
+      !r.has_max)
+    return false;
+  if (k > 0) {
+    if (r.max > INT64_MAX - k)
+      return false;
+  } else if (r.min < INT64_MIN - k) {
+    return false;
+  }
+  switch (rel) {
+  case NYIR_CMP_LE:
+    *taken = k < 0;
+    return true;
+  case NYIR_CMP_LT:
+    *taken = k < 0;
+    return true;
+  case NYIR_CMP_GE:
+    *taken = k > 0;
+    return true;
+  case NYIR_CMP_GT:
+    *taken = k > 0;
+    return true;
+  case NYIR_CMP_EQ:
+    *taken = false;
+    return true;
+  case NYIR_CMP_NE:
+    *taken = true;
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool jt_thread_step_exits(nyr_func_t *f) {
+  const char *disable = getenv("NYTRIX_NO_LOOP_EXIT_THREAD");
+  if (disable && *disable && strcmp(disable, "0") != 0)
+    return true;
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(f, &cfg))
+    return false;
+  nyr_value_fact_t *facts = calloc((size_t)f->next_value, sizeof(*facts));
+  int *defs = nyr_build_defs(f);
+  bool ok = facts && defs &&
+            nyr_analyze_values(f, facts, (size_t)f->next_value, NULL, 0);
+  nir_range_query_cache_t cache = {0};
+  bool changed = false;
+  for (size_t h = 0; ok && !changed && h < cfg.block_count; ++h) {
+    if (!cfg.reachable[h] || cfg.block_label[h] < 0)
+      continue;
+    /*
+     * Only a straight-line test block can carry the header comparison.
+     */
+    size_t branch_at = SIZE_MAX;
+    bool simple = true;
+    for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      switch (in->op) {
+      case NYIR_LABEL:
+      case NYIR_NOP:
+      case NYIR_PHI:
+      case NYIR_COPY:
+      case NYIR_CONST_I64:
+      case NYIR_CMP_I64:
+        break;
+      case NYIR_BR_IF:
+        branch_at = i;
+        break;
+      case NYIR_BR:
+        break;
+      default:
+        simple = false;
+        break;
+      }
+    }
+    if (!simple || branch_at == SIZE_MAX)
+      continue;
+    const nyr_inst_t *cond = nyr_value_def(f, defs, f->data[branch_at].a);
+    if (!cond || cond->op != NYIR_CMP_I64 || cond->flags)
+      continue;
+    /*
+     * The false arm must be an explicit branch so both targets are known.
+     */
+    int64_t taken_label = f->data[branch_at].imm;
+    int64_t other_label = -1;
+    for (size_t i = branch_at + 1; i < cfg.block_end[h]; ++i)
+      if (f->data[i].op == NYIR_BR) {
+        other_label = f->data[i].imm;
+        break;
+      }
+    if (other_label < 0) {
+      /*
+       * The CFG builder may split the unconditional branch into its own
+       * block, so fall back to the other successor of the test block.
+       */
+      for (size_t s = cfg.succ_offsets[h]; s < cfg.succ_offsets[h + 1]; ++s)
+        if (cfg.block_label[cfg.succ_blocks[s]] != taken_label)
+          other_label = cfg.block_label[cfg.succ_blocks[s]];
+    }
+    if (other_label < 0)
+      continue;
+    for (size_t p = cfg.pred_offsets[h]; ok && !changed &&
+                                      p < cfg.pred_offsets[h + 1];
+         ++p) {
+      size_t pred = cfg.pred_blocks[p];
+      if (pred == h || !cfg.reachable[pred] || cfg.block_label[pred] < 0)
+        continue;
+      if (cfg.succ_offsets[pred + 1] - cfg.succ_offsets[pred] != 1 ||
+          cfg.succ_blocks[cfg.succ_offsets[pred]] != h)
+        continue;
+      size_t term = nyr_block_last_non_nop(f, &cfg, pred);
+      if (term <= cfg.block_start[pred] || f->data[term - 1].op != NYIR_BR ||
+          f->data[term - 1].imm != cfg.block_label[h])
+        continue;
+      int phi_value = -1, incoming = -1;
+      /*
+       * Either compare operand may be a copy of the loop PHI.
+       */
+      int ca = nyr_strip_copy_chain(f, defs, cond->a, 32);
+      int cb = nyr_strip_copy_chain(f, defs, cond->b, 32);
+      for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+        const nyr_inst_t *phi = &f->data[i];
+        if (phi->op != NYIR_PHI || (phi->dst != ca && phi->dst != cb))
+          continue;
+        for (size_t k2 = 0; k2 < phi->phi_incoming_len; ++k2)
+          if (phi->phi_incoming[k2].predecessor_label ==
+              cfg.block_label[pred]) {
+            phi_value = phi->dst;
+            incoming = phi->phi_incoming[k2].value;
+            break;
+          }
+        if (phi_value >= 0)
+          break;
+      }
+      if (phi_value < 0 || incoming < 0)
+        continue;
+      bool taken = false;
+      if (!jt_step_decides_cmp(f, defs, facts, &cache, cond, phi_value,
+                               incoming, term - 1, &taken))
+        continue;
+      int64_t target = taken ? taken_label : other_label;
+      size_t target_block = SIZE_MAX;
+      if (!nyr_cfg_block_for_label(&cfg, target, &target_block))
+        continue;
+      /*
+       * No PHIs on the receiving end: the exit takes no new incoming value.
+       */
+      bool target_has_phi = false;
+      for (size_t i = cfg.block_start[target_block];
+           i < cfg.block_end[target_block]; ++i)
+        target_has_phi |= f->data[i].op == NYIR_PHI;
+      if (target_has_phi)
+        continue;
+      f->data[term - 1].imm = target;
+      for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+        nyr_inst_t *phi = &f->data[i];
+        if (phi->op != NYIR_PHI || phi->phi_incoming_len < 2)
+          continue;
+        size_t drop = SIZE_MAX;
+        for (size_t k2 = 0; k2 < phi->phi_incoming_len; ++k2)
+          if (phi->phi_incoming[k2].predecessor_label ==
+              cfg.block_label[pred]) {
+            drop = k2;
+            break;
+          }
+        if (drop == SIZE_MAX)
+          continue;
+        size_t keep = phi->phi_incoming_len - 1;
+        nyr_phi_incoming_t *edges = malloc(keep * sizeof(*edges));
+        if (!edges) {
+          ok = false;
+          break;
+        }
+        for (size_t src = 0, dst = 0; src < phi->phi_incoming_len; ++src)
+          if (src != drop)
+            edges[dst++] = phi->phi_incoming[src];
+        free(phi->phi_incoming);
+        phi->phi_incoming = edges;
+        phi->phi_incoming_len = keep;
+      }
+      changed = ok;
+    }
+  }
+  nir_range_query_cache_free(&cache);
+  free(facts);
+  free(defs);
+  nyr_cfg_free(&cfg);
+  return ok;
+}
+
 bool nyr_jump_thread(nyr_func_t *f) {
   if (!f || f->next_value <= 0)
     return true;
+  if (!jt_thread_step_exits(f))
+    return false;
   if (!jt_hoist_branch_consts(f))
     return false;
   bool *known =
