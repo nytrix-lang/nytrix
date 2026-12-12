@@ -11,10 +11,12 @@
 
 static int64_t multi_exit_cells[16];
 
-/* A natural loop with a header PHI and two distinct conditional exits. The
+/*
+ * A natural loop with a header PHI and two distinct conditional exits. The
  * header only branches to the guard, so single-exit SCEV cannot analyze it.
  * Copies around the IV, index, shift result and address exercise the bounded
- * affine extraction used by the count-zero fallback. */
+ * affine extraction used by the count-zero fallback.
+ */
 static void build_multi_exit_address(nyr_func_t *f, bool second_exit,
                                      bool early_return, bool unsafe_shift,
                                      bool non_unit_step, bool descending,

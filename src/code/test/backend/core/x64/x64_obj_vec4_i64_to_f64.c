@@ -1,4 +1,5 @@
-/* The direct x86-64 ELF object writer must convert all four signed i64
+/*
+ * The direct x86-64 ELF object writer must convert all four signed i64
  * lanes into f64, including rounded values outside f64's exact integer
  * range. This exercises the object encoder rather than machine/text codegen.
  */
@@ -90,8 +91,10 @@ static bool run_case(int64_t mode, bool omit_frame_pointer, bool copies,
         (convert_fn_t)((unsigned char *)mapping + defs[symbol].off);
     ok = fn(src, output.lanes) == 0;
     for (unsigned lane = 0; ok && lane < 4; ++lane) {
-      /* Both the independently specified rounding cases and host C casts
-       * must agree with the emitted cvtsi2sdq result bit for bit. */
+      /*
+       * Both the independently specified rounding cases and host C casts
+       * must agree with the emitted cvtsi2sdq result bit for bit.
+       */
       double reference = (double)src[lane];
       uint64_t ref_bits = 0, actual_bits = 0;
       memcpy(&ref_bits, &reference, sizeof(ref_bits));
@@ -117,14 +120,18 @@ static bool run_case(int64_t mode, bool omit_frame_pointer, bool copies,
 }
 
 int main(void) {
-  /* Exact signed extrema, including an out-of-range positive result which
-   * correctly rounds INT64_MAX to +2^63, not a negative bit pattern. */
+  /*
+   * Exact signed extrema, including an out-of-range positive result which
+   * correctly rounds INT64_MAX to +2^63, not a negative bit pattern.
+   */
   static const int64_t signed_extremes[4] = {INT64_MIN, INT64_MAX,
                                             INT64_MIN + 1, 0};
   static const uint64_t extreme_bits[4] = {
       UINT64_C(0xc3e0000000000000), UINT64_C(0x43e0000000000000),
       UINT64_C(0xc3e0000000000000), UINT64_C(0x0000000000000000)};
-  /* 2^53 + 1 is halfway and rounds to even 2^53; +3 rounds to 2^53+4. */
+  /*
+   * 2^53 + 1 is halfway and rounds to even 2^53; +3 rounds to 2^53+4.
+   */
   static const int64_t positive_ties[4] = {
       INT64_C(9007199254740991), INT64_C(9007199254740992),
       INT64_C(9007199254740993), INT64_C(9007199254740995)};
@@ -137,8 +144,10 @@ int main(void) {
   static const uint64_t negative_bits[4] = {
       UINT64_C(0xc33fffffffffffff), UINT64_C(0xc340000000000000),
       UINT64_C(0xc340000000000000), UINT64_C(0xc340000000000002)};
-  /* Vectorizer imm=1 (nonnegative u52) and imm=2 (signed 32-bit) still use
-   * numerically identical signed qword conversion for their proven ranges. */
+  /*
+   * Vectorizer imm=1 (nonnegative u52) and imm=2 (signed 32-bit) still use
+   * numerically identical signed qword conversion for their proven ranges.
+   */
   static const int64_t u52[4] = {0, 1, INT64_C(4503599627370495),
                                  INT64_C(4503599627370496)};
   static const uint64_t u52_bits[4] = {

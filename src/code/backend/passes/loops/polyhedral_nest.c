@@ -592,8 +592,10 @@ static int affine_address_root_copy(const nyr_func_t *f, const int *defs,
   return value;
 }
 
-/* A value used to form a hoistable row base must be available on every entry
- * to the loop, including after an early conditional exit on another path. */
+/*
+ * A value used to form a hoistable row base must be available on every entry
+ * to the loop, including after an early conditional exit on another path.
+ */
 static bool affine_address_dominates_header(const nyr_func_t *f,
                                             const nyr_cfg_t *cfg,
                                             const int *defs,
@@ -608,9 +610,11 @@ static bool affine_address_dominates_header(const nyr_func_t *f,
          nyr_cfg_dominates(cfg, block, header);
 }
 
-/* A literal synthesized in the loop body is just as safe to hoist as an
+/*
+ * A literal synthesized in the loop body is just as safe to hoist as an
  * entry constant: it has no observable effects and retains the same value on
- * every iteration. Its definition must still dominate the rewritten use. */
+ * every iteration. Its definition must still dominate the rewritten use.
+ */
 static bool affine_address_hoistable_invariant(
     const nyr_func_t *f, const nyr_cfg_t *cfg, const int *defs,
     const bool *members, int value, size_t header, size_t use_pc) {
@@ -638,11 +642,13 @@ static bool affine_address_const(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* SCEV deliberately rejects loops whose control does not have the canonical
+/*
+ * SCEV deliberately rejects loops whose control does not have the canonical
  * single-exit header test. For a count-zero fallback, prove a narrower shape:
  * one loop-carried unit-step PHI, at least two exiting edges, and a guard that
  * dominates the latch and bounds the IV before it can wrap. The split is
- * control-flow neutral, so early returns on an exit path remain untouched. */
+ * control-flow neutral, so early returns on an exit path remain untouched.
+ */
 static bool affine_address_multi_exit_iv(const nyr_func_t *f,
                                          const nyr_cfg_t *cfg,
                                          const int *defs,
@@ -770,8 +776,10 @@ static bool affine_address_multi_exit_iv(const nyr_func_t *f,
                                          header) ||
         !affine_address_const(f, defs, cmp->b, &limit))
       continue;
-    /* A true in-loop edge makes every backedge satisfy a strict bound.
-     * The recurrence cannot wrap before the false edge leaves the loop. */
+    /*
+     * A true in-loop edge makes every backedge satisfy a strict bound.
+     * The recurrence cannot wrap before the false edge leaves the loop.
+     */
     if ((step == 1 && (cmp->cmp == NYIR_CMP_LT ||
                        (cmp->cmp == NYIR_CMP_LE && limit < INT64_MAX))) ||
         (step == -1 && (cmp->cmp == NYIR_CMP_GT ||
@@ -1035,8 +1043,10 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
     return false;
   if (cfg->block_count == 0)
     return true;
-  /* Do not cache these controls: a backend regression may run both routes in
-   * the same process, and the fallback is optional on every invocation. */
+  /*
+   * Do not cache these controls: a backend regression may run both routes in
+   * the same process, and the fallback is optional on every invocation.
+   */
   const char *disable_split = getenv("NYTRIX_NO_AFFINE_MULTI_EXIT_SPLIT");
   bool no_multi_exit_split = disable_split && *disable_split &&
                              strcmp(disable_split, "0") != 0;
@@ -1078,8 +1088,10 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
     return false;
   }
   if (!info->count) {
-    /* Most count-zero functions have no suitable backedge. Reject them once
-     * instead of rescanning every CFG edge for each memory instruction. */
+    /*
+     * Most count-zero functions have no suitable backedge. Reject them once
+     * instead of rescanning every CFG edge for each memory instruction.
+     */
     bool candidate_found = false;
     for (size_t latch = 0;
          latch < cfg->block_count && !candidate_found; ++latch) {
@@ -1155,9 +1167,11 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
                hi < cfg->block_end[header] && hi < pc && !rewritten; ++hi) {
             if (f->data[hi].op != NYIR_PHI || f->data[hi].dst < 0)
               continue;
-            /* With no SCEV loops, only the proven multi-exit recurrence is
+            /*
+             * With no SCEV loops, only the proven multi-exit recurrence is
              * eligible. It must terminate via a dominating guard before the
-             * IV can wrap, and every hoistable operand must dominate header. */
+             * IV can wrap, and every hoistable operand must dominate header.
+             */
             if (!info->count &&
                 !affine_address_multi_exit_iv(f, cfg, defs, members, header,
                                               latch, f->data[hi].dst))

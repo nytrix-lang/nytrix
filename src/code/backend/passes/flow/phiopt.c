@@ -264,13 +264,15 @@ static bool phiopt_select_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return true;
 }
 
-/* A PHI on an empty diamond is still a control-flow fact. Turning a loop
+/*
+ * A PHI on an empty diamond is still a control-flow fact. Turning a loop
  * body's PHI into SELECT obscures the loop-carried value/side-exit structure
  * from the later IV and unroll passes. povray's ray-march loop lost its early
  * exit optimization and executed ~3.3x as many instructions despite a smaller
  * object. Preserve these PHIs in natural loops; loop-free diamonds retain the
  * conversion. Use a reusable reverse-predecessor walk for all dominance
- * backedges, rather than rebuilding the natural-loop set for each candidate. */
+ * backedges, rather than rebuilding the natural-loop set for each candidate.
+ */
 static bool phiopt_mark_loop_blocks(const nyr_cfg_t *cfg, bool *in_loop) {
   if (!cfg || !in_loop || cfg->block_count > SIZE_MAX / sizeof(size_t))
     return false;

@@ -7923,8 +7923,10 @@ static bool lu_try_clone_cfg_values(nyr_func_t *work,
       for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
         const nyr_inst_t *in = &work->data[i];
         if (in->op == NYIR_CALL) { call = true; continue; }
-        /* A join of IV-only values (a diamond on an IV-only condition)
-         * folds as well once each copy knows its IV. */
+        /*
+         * A join of IV-only values (a diamond on an IV-only condition)
+         * folds as well once each copy knows its IV.
+         */
         if (in->op == NYIR_PHI && in->dst >= 0 && (size_t)in->dst < slice_values &&
             in->phi_incoming_len > 0) {
           bool only = true;

@@ -5220,7 +5220,9 @@ static bool mach_byte_imm_enabled(void) {
   return enabled;
 }
 
-/* RAX is being loaded as, or right before, a function's return value. */
+/*
+ * RAX is being loaded as, or right before, a function's return value.
+ */
 static bool mach_at_return(const nyr_x64_mach_enc_t *e) {
   const nyr_mach_func_t *m = e ? e->mach : NULL;
   if (!m || e->cur_inst >= m->inst_len)

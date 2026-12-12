@@ -1,6 +1,8 @@
-/* Indexed redundant-load elimination needs a real object extent and bounded
+/*
+ * Indexed redundant-load elimination needs a real object extent and bounded
  * byte offset. Different SSA heap allocators can return the same address
- * after free/reuse, and unknown shifts can wrap into another allocation. */
+ * after free/reuse, and unknown shifts can wrap into another allocation.
+ */
 #include "opt.h"
 
 static int rle_test_call(nyr_func_t *f, const char *name, int first,
@@ -42,9 +44,11 @@ static bool rle_test_run(nyr_func_t *f, size_t load_pc, nyr_op_t expected,
   return ok;
 }
 
-/* A bounded index has a whole 8-byte footprint inside each distinct ALLOCA.
+/*
+ * A bounded index has a whole 8-byte footprint inside each distinct ALLOCA.
  * An invalid range, an out-of-bounds maximum, a wrapping shift, and the
- * explicit opt-out must each prevent the different-object shortcut. */
+ * explicit opt-out must each prevent the different-object shortcut.
+ */
 static bool rle_test_distinct(int64_t min, int64_t max, bool has_range,
                               int64_t alloc_bytes, bool disable,
                               bool expect_forward, const char *label) {
@@ -76,8 +80,10 @@ static bool rle_test_distinct(int64_t min, int64_t max, bool has_range,
   return ok;
 }
 
-/* Even when indexed-disjoint is disabled, an affine same-base constant
- * difference has exact circular-interval semantics and remains available. */
+/*
+ * Even when indexed-disjoint is disabled, an affine same-base constant
+ * difference has exact circular-interval semantics and remains available.
+ */
 static bool rle_test_affine_optout(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -100,8 +106,10 @@ static bool rle_test_affine_optout(void) {
   return ok;
 }
 
-/* Two calls to malloc are not distinct roots once the first has been freed.
- * Keep the load even when the addresses have constant zero offsets. */
+/*
+ * Two calls to malloc are not distinct roots once the first has been freed.
+ * Keep the load even when the addresses have constant zero offsets.
+ */
 static bool rle_test_free_reuse(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -121,8 +129,10 @@ static bool rle_test_free_reuse(void) {
   return rle_test_run(&f, at, NYIR_LOAD_I64, "freed-heap-root-reuse");
 }
 
-/* The unknown or volatile call must clear memory facts even if a bounded
- * index is available; no two allocas can establish a call's effect target. */
+/*
+ * The unknown or volatile call must clear memory facts even if a bounded
+ * index is available; no two allocas can establish a call's effect target.
+ */
 static bool rle_test_unknown_call(bool is_volatile) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -138,8 +148,10 @@ static bool rle_test_unknown_call(bool is_volatile) {
                       is_volatile ? "volatile-unknown-call" : "unknown-call");
 }
 
-/* Only locals whose address is never taken can survive an arbitrary call;
- * a hidden pointer to an address-taken slot can be used by that call. */
+/*
+ * Only locals whose address is never taken can survive an arbitrary call;
+ * a hidden pointer to an address-taken slot can be used by that call.
+ */
 static bool rle_test_local_call(bool address_taken) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -172,8 +184,10 @@ typedef enum {
   RLE_STACK,
 } rle_heap_kind_t;
 
-/* Allocator calls use actual raw argument counts; hosted C malloc/calloc are
- * tested only with untagged_values and the shared builtin contract enabled. */
+/*
+ * Allocator calls use actual raw argument counts; hosted C malloc/calloc are
+ * tested only with untagged_values and the shared builtin contract enabled.
+ */
 static int rle_test_alloc(nyr_func_t *f, rle_heap_kind_t kind, int count,
                           int elem) {
   if (kind == RLE_STACK)
@@ -197,10 +211,12 @@ static int rle_test_alloc(nyr_func_t *f, rle_heap_kind_t kind, int count,
   return nyr_ir_emit(f, in);
 }
 
-/* A positive heap proof needs both object extents and actual non-null facts:
+/*
+ * A positive heap proof needs both object extents and actual non-null facts:
  * direct successful stores to both payload bases. Optional adversaries remove
  * a probe, publish a pointer, free/reuse storage, or cross an opaque call.
- * None of these cases relies on the spelling of two SSA roots alone. */
+ * None of these cases relies on the spelling of two SSA roots alone.
+ */
 static bool rle_test_heap(rle_heap_kind_t left_kind,
                            rle_heap_kind_t right_kind, bool hosted_no_builtin,
                            bool omit_probe, bool publish_pointer,
@@ -264,8 +280,10 @@ static bool rle_test_heap(rle_heap_kind_t left_kind,
   return ok;
 }
 
-/* A known rt_tbuf_len_raw read cannot free or resize its payload, whereas
- * an opaque read-looking call or a CFG edge offers no such lifetime proof. */
+/*
+ * A known rt_tbuf_len_raw read cannot free or resize its payload, whereas
+ * an opaque read-looking call or a CFG edge offers no such lifetime proof.
+ */
 static bool rle_test_heap_observer(bool opaque, bool cross_edge) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -305,9 +323,11 @@ static bool rle_test_heap_observer(bool opaque, bool cross_edge) {
                                 : "typed-buffer-length-observer");
 }
 
-/* A raw malloc may recycle the first allocation immediately after rt_free.
+/*
+ * A raw malloc may recycle the first allocation immediately after rt_free.
  * This is a true positive root match despite distinct CALL/SSA instructions,
- * so a reused address must not be certified disjoint. */
+ * so a reused address must not be certified disjoint.
+ */
 static bool rle_test_raw_free_reuse(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -336,9 +356,11 @@ static bool rle_test_raw_free_reuse(void) {
   return rle_test_run(&f, pc, NYIR_LOAD_I64, "raw-free-and-address-reuse");
 }
 
-/* A typed buffer can return null on overflow. A negative requested element
+/*
+ * A typed buffer can return null on overflow. A negative requested element
  * count also changes to zero at runtime, so neither is a proven logical
- * extent even if the implementation reserves spare capacity. */
+ * extent even if the implementation reserves spare capacity.
+ */
 static bool rle_test_tbuf_bad_extent(bool overflow) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -361,8 +383,10 @@ static bool rle_test_tbuf_bad_extent(bool overflow) {
                                : "tbuf-negative-logical-count");
 }
 
-/* A forward edge can carry a memory fact through a proven read-only call
- * and a store to a private local, but not through an escaping local store. */
+/*
+ * A forward edge can carry a memory fact through a proven read-only call
+ * and a store to a private local, but not through an escaping local store.
+ */
 static bool rle_test_edge_barriers(bool address_taken, bool disable) {
   nyr_func_t f;
   nyr_opt_begin(&f);
