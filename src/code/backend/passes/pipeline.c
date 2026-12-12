@@ -1031,6 +1031,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_store_promote, "loop_store_promote"},
     {nyr_and_branch_split, "and_branch_split"},
     {nyr_addr_base_reassoc, "addr_base_reassoc"},
+    {nyr_arm_sink, "arm_sink"},
     {nyr_addr_const_sink, "addr_const_sink"},
     {nyr_addr_disp_split, "addr_disp_split"},
     {nyr_loop_guard_hoist, "loop_guard_hoist"},
@@ -2592,16 +2593,20 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
     if (ok && nyr_has_control_flow(f))
       nyr_run_pass(f, nyr_invert_fallthrough_branches, stats, dump, &ok);
     if (ok) {
+      /*
+       * arm_sink moves the shared shape of switch arms below their join;
+       * the second if-conversion round then flattens the emptied arms.
+       */
       static bool (*const cfg[])(nyr_func_t *) = {
-          nyr_cfg_simplify, nyr_phiopt,
-          nyr_if_convert,   nyr_select_chain_fold,
-          nyr_peephole,     nyr_copy_prop,
-          nyr_dce};
+          nyr_cfg_simplify, nyr_phiopt,       nyr_if_convert,
+          nyr_arm_sink,     nyr_dce,          nyr_cfg_simplify,
+          nyr_phiopt,       nyr_if_convert,   nyr_select_chain_fold,
+          nyr_peephole,     nyr_copy_prop,    nyr_dce};
       /*
        * Join splitting may only reshape loops nothing will vectorize.
        */
       nyr_ifconv_late = true;
-      nyr_run_seq(f, cfg, 7, stats, dump, &ok);
+      nyr_run_seq(f, cfg, 12, stats, dump, &ok);
       nyr_ifconv_late = false;
     }
     if (ok && !nyr_pass_stopped) {
