@@ -1,0 +1,32 @@
+shape list_slice_keeps_element_values {
+  family "runtime/core"
+  generator "regression"
+  features ["list", "slice", "tagging"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+  expect_message "LIST-SLICE-OK"
+  source ny <<'NY'
+use core
+
+;; core.reflect.slice loaded elements with __load_item, which decodes raw
+;; integers, and appended the decoded words: slice([7, 8, 9], 0, 3) read
+;; back as [3, true, 4]. Every element kind must survive a slice.
+def ints = [7, 8, 9, 10]
+assert(slice(ints, 0, 3, 1) == [7, 8, 9], "int literal slice keeps values")
+assert(slice(ints, 1, 4) == [8, 9, 10], "default step keeps values")
+assert(slice(ints, 3, 0, -1) == [10, 9, 8], "negative step keeps values")
+mut built = list(0)
+built = built.append(101)
+built = built.append(120)
+built = built.append(46)
+assert(slice(built, 0, 2, 1) == [101, 120], "append-built list slice keeps values")
+assert(ints.slice(1, 3) == [8, 9], "method form keeps values")
+assert(slice([1.5, 2.5, 3.5], 1, 3, 1) == [2.5, 3.5], "float elements survive")
+assert(slice(["x", "y", "z"], 0, 2, 1) == ["x", "y"], "string elements survive")
+assert(slice([[1, 2], [3]], 1, 2, 1) == [[3]], "nested lists survive")
+assert(slice((4, 5, 6), 0, 2, 1) == (4, 5), "tuple slice keeps values")
+assert(slice("hello", 1, 4, 1) == "ell", "string slicing is unchanged")
+print("LIST-SLICE-OK")
+NY
+}
