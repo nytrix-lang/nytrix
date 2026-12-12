@@ -5064,6 +5064,16 @@ static bool mach_x64_resident_addr_enabled(void) {
 /*
  * Emit dst = src * imm directly for the small LEA-friendly odd constants.
  */
+/* NYTRIX_NO_X64_MUL_SHIFT_ADD=1 keeps imul for x * (2^k + 1), k >= 4. */
+static bool mach_mul_shift_add_enabled(void) {
+  static _Atomic int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_NO_X64_MUL_SHIFT_ADD");
+    enabled = !(env && *env && strcmp(env, "0") != 0);
+  }
+  return enabled;
+}
+
 static bool mach_mul_preg_imm_from_preg(nyr_x64_mach_enc_t *e, int dst, int src,
                                         int64_t imm) {
   unsigned scale = imm == 3 ? 1 : imm == 5 ? 2 : imm == 9 ? 3 : 0;
@@ -21038,6 +21048,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          mach->insts[e->def_inst[in->src0.as.reg]].opcode ==
                              NYR_MACH_CMP) {
                 if (!mach_mov_preg_preg(e, dp, ap))
+                  return false;
+                emitted = true;
+              } else if (in->opcode == NYR_MACH_MUL && dp != ap &&
+                         fold > 16 && ((fold - 1) & (fold - 2)) == 0 &&
+                         mach_mul_shift_add_enabled()) {
+                /*
+                 * x * (2^k + 1) as (x << k) + x: two 1-cycle ops instead of
+                 * a 3-cycle imul on a loop-carried chain (licm-math's
+                 * `acc * 33`), as LLVM emits it.
+                 */
+                if (!mach_mov_preg_preg(e, dp, ap) ||
+                    !mach_shift_preg_imm(e, NYR_MACH_SHL, dp,
+                                         __builtin_ctzll((uint64_t)(fold - 1))) ||
+                    !mach_alu_preg_preg(e, NYR_MACH_ADD, dp, ap))
                   return false;
                 emitted = true;
               } else if (in->opcode == NYR_MACH_MUL && dp != ap && fold != 0 &&
