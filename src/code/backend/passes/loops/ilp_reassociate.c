@@ -175,8 +175,7 @@ static void ilp_simulate(ilp_state_t *s, const nyr_func_t *f, size_t header,
 
 /*
  * A pure, unflagged wrapping i64 ADD/SUB whose operands are both values.
- */
-/*
+ *
  * NO_OVERFLOW is a derived range proof, not semantics: a reassociated add is
  * still exact in wrapping i64, and the rewrite drops the proof (its new
  * intermediate sum has none). licm-math's `acc*33 + inv + i` carries it.

@@ -649,8 +649,10 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
     nyr_scev_affine_t a;
     int scale = -1; /* loop-invariant multiplier y, or -1 */
     int64_t scale_max = 0;
-    /* Both operand orders of `x * y`; each loop picks the one whose x is
-     * its own induction variable. */
+    /*
+     * Both operand orders of `x * y`; each loop picks the one whose x is
+     * its own induction variable.
+     */
     nyr_scev_affine_t cand_a[2];
     int cand_y[2] = {-1, -1};
     int64_t cand_max[2] = {0, 0};
@@ -721,7 +723,9 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       }
       bool inside = nyr_cfg_natural_loop_blocks(&cfg, l, h, members,
                                                 cfg.block_count) && members[b];
-      /* The multiplier is computed before the loop and dominates it. */
+      /*
+       * The multiplier is computed before the loop and dominates it.
+       */
       bool scale_ok =
           scale < 0 ||
           (!members[cfg.inst_block[(size_t)defs[scale]]] &&
@@ -742,7 +746,9 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       if (last < 0 || last > INT64_MAX)
         continue;
       if (scale >= 0) {
-        /* Every y * (c*iv + k) in [0, INT64_MAX], including y * delta. */
+        /*
+         * Every y * (c*iv + k) in [0, INT64_MAX], including y * delta.
+         */
         ny_i128 hi = last > start ? last : start;
         ny_i128 ad = delta < 0 ? -delta : delta;
         if (delta < 0 || (ny_i128)scale_max * hi > INT64_MAX ||
