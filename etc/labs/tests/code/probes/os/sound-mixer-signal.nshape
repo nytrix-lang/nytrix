@@ -1,0 +1,93 @@
+shape sound_mixer_keeps_the_signal {
+  family "code/probes/os"
+  generator "regression"
+  features ["sound", "mixer", "fx", "f32", "pan", "offline"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+  expect_message "SOUND-MIXER-OK"
+  source ny <<'NY'
+use core
+use core.math (sin)
+use core.os.sound.mixer as mixer
+use core.os.sound.source (make_memory_source)
+
+;; Playback sounded like noise. Three mixer bugs, all at untyped boundaries:
+;; - fx (on by default): filter outputs assigned from module f64 globals came
+;;   back boxed, and the soft clip read the box pointer as a double, so every
+;;   period was silence or garbage;
+;; - f32 sources: the sample offset reached load32_f32 still tagged and read
+;;   one byte late, so float decodes (Vorbis, Opus) were noise;
+;; - pan: abs() on the boxed pan read -0.5 as 0, so pan was ignored.
+fn sine(int frames, int rate, bool as_f32) list {
+   def bytes = as_f32 ? frames * 4 : frames * 2
+   def p = malloc(bytes)
+   mut i = 0
+   while i < frames {
+      def v = sin(6.283185307179586 * 440.0 * i / rate) * 0.5
+      if as_f32 { store32_f32(p, v, i * 4) } else {
+         mut s = __flt_to_int(v * 32767.0)
+         if s < 0 { s = s + 65536 }
+         store16(p, s, i * 2)
+      }
+      i += 1
+   }
+   make_memory_source(p, bytes, 1, rate, as_f32 ? 32 : 16, 0, as_f32 ? 3 : 1)
+}
+
+fn left_at(ptr buf, int f) int {
+   mut x = load16(buf, f * 4)
+   if x > 32767 { x = x - 65536 }
+   x
+}
+
+;; Max |output - expected| over one 256-frame period, fx off.
+fn period_error(list src, f64 vol, f64 pan, f64 gain_l) f64 {
+   def buf = malloc(256 * 4)
+   mixer.mix_sounds(buf, 256 * 4, [[src, 0.0, 1.0, vol, false, pan, 1]], 1.0, 0, 48000, 1)
+   mut err = 0.0
+   mut f = 0
+   while f < 256 {
+      def want = sin(6.283185307179586 * 440.0 * f / 48000.0) * 0.5 * gain_l * 32767.0
+      def e = abs(left_at(buf, f) - want)
+      if e > err { err = e }
+      f += 1
+   }
+   err
+}
+
+mixer.set_fx_enabled(false)
+assert(period_error(sine(4800, 48000, false), 1.0, 0.0, 1.0) < 2.0, "s16 unit gain")
+assert(period_error(sine(4800, 48000, false), 0.5, 0.0, 0.5) < 2.0, "s16 half volume")
+assert(period_error(sine(4800, 48000, true), 0.5, 0.0, 0.5) < 2.0, "f32 source is not noise")
+assert(period_error(sine(4800, 48000, false), 1.0, -0.5, 0.9238795) < 3.0, "pan applies equal-power gain")
+
+;; Default fx chain: still a 440 Hz tone, not silence or noise.
+mixer.reset_fx()
+assert(mixer.fx_enabled(), "fx on by default")
+mut acts = [[sine(48000, 48000, false), 0.0, 1.0, 0.8, false, 0.0, 1]]
+def buf = malloc(256 * 4)
+mut peak = 0
+mut crossings = 0
+mut prev = 0
+mut k = 0
+while k < 40 {
+   acts = mixer.mix_sounds(buf, 256 * 4, acts, 1.0, 0, 48000, 1)
+   mut f = 0
+   while f < 256 {
+      def x = left_at(buf, f)
+      if k >= 20 {
+         if abs(x) > peak { peak = abs(x) }
+         if prev < 0 && x >= 0 { crossings += 1 }
+      }
+      prev = x
+      f += 1
+   }
+   k += 1
+}
+;; 20 periods of 256 frames at 48 kHz = 106.7 ms -> about 47 cycles of 440 Hz.
+assert(peak > 4000 && peak < 32767, "fx output has a sane level")
+assert(crossings >= 45 && crossings <= 49, "fx output keeps the 440 Hz pitch")
+print("SOUND-MIXER-OK")
+NY
+}

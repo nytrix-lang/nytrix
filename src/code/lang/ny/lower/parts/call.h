@@ -4812,6 +4812,20 @@ ordinary_call:
             target_is_list || (target_local && target_local->is_list);
     }
     target_is_list = target_is_list && !target_is_bytes;
+    /* A list setter takes an integer index; a string key proves the
+     * receiver is not a list. The dyn-list heuristic claimed the result of
+     * `st.get(k, {})` was one, so `st.get(k, {}).set("b", v)` called the raw
+     * tbuf setter with a string key and evaluated to nil. */
+    const expr_t *set_key_expr = e->as.call.args.data[1].val;
+    bool string_key =
+        set_key_expr &&
+        ((set_key_expr->kind == NY_E_LITERAL &&
+          set_key_expr->as.literal.kind == NY_LIT_STR) ||
+         nyr_expr_is_cstr(b, set_key_expr));
+    bool unproven_read_receiver = !target_is_dict && !nyr_expr_is_list(b, target_expr) &&
+                                  nyr_expr_is_dict_read(b, target_expr);
+    if (target_is_list && (string_key || unproven_read_receiver))
+      target_is_list = false;
     int dict = nyr_lower_expr(b, target_expr);
     const expr_t *key_expr = e->as.call.args.data[1].val;
     const char *set_symbol = nyr_dict_set_symbol(b, key_expr);

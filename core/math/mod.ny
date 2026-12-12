@@ -61,19 +61,23 @@ fn abs(any x) any {
    return x
 }
 
-fn min(number a, number b) number {
+;; min/max/clamp/mod/pow return their operands' kind (int stays int), like
+;; abs above. A `number` return type made native lowering treat them as f64,
+;; which broke integer callers once selective imports took precedence over
+;; the core prelude (`use core.math (max, min)` in core.os.ui.flex).
+fn min(any a, any b) any {
    "Minimum of two values."
    if a < b { return a }
    return b
 }
 
-fn max(number a, number b) number {
+fn max(any a, any b) any {
    "Maximum of two values."
    if a > b { return a }
    return b
 }
 
-fn pow(number a, number b) number {
+fn pow(any a, any b) any {
    "Power: a^b."
    if is_float(a) || is_float(b) { return __flt_pow(float(a), float(b)) }
    if b == 0 { return 1.0 }
@@ -87,7 +91,7 @@ fn pow(number a, number b) number {
    return res
 }
 
-fn mod(number a, number b) number {
+fn mod(any a, any b) any {
    "Modulo: a mod b."
    if is_float(a) || is_float(b) { return __flt_fmod(float(a), float(b)) }
    if b == 0 { return 0 }
@@ -96,7 +100,7 @@ fn mod(number a, number b) number {
    return res
 }
 
-fn clamp(number x, number lo, number hi) number {
+fn clamp(any x, any lo, any hi) any {
    "Clamp x to [lo, hi]."
    if x < lo { return lo }
    if x > hi { return hi }

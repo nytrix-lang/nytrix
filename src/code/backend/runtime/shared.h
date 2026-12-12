@@ -689,6 +689,7 @@ bool rt_fc_pool_owns(const void *ptr);
 int64_t rt_heap_collect(int64_t mode);
 int64_t rt_heap_collect_raw(int64_t mode);
 extern int64_t rt_cstr_to_str(int64_t p);
+extern int64_t rt_cstr_to_str_len(int64_t p, int64_t n);
 extern int64_t rt_magic_tbuf_elem_size(int64_t v);
 typedef enum {
   RT_TBUF_OK = 0,

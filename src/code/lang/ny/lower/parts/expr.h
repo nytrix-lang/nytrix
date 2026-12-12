@@ -413,8 +413,19 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
       /* String literals enter the managed string representation at their
        * source boundary. Generic runtime code can then classify them by the
        * object descriptor instead of guessing from readable bytes. */
-      int string =
-          nyr_emit_runtime_call(b, "rt_cstr_to_str", addr, -1, -1, 1, 0);
+      /* A literal with an embedded NUL needs the counted constructor; the
+       * strlen-based one gave "\x00hello" length 0. Plain literals keep the
+       * cached C-string path. */
+      int string = -1;
+      if (slen > 0 && memchr(s, 0, slen)) {
+        int counted = nyr_emit_const(b, (int64_t)slen);
+        string = counted < 0 ? -1
+                             : nyr_emit_runtime_call(b, "rt_cstr_to_str_len",
+                                                     addr, counted, -1, 2, 0);
+      } else {
+        string =
+            nyr_emit_runtime_call(b, "rt_cstr_to_str", addr, -1, -1, 1, 0);
+      }
       if (string < 0)
         return -1;
       int length = nyr_emit_const(b, (int64_t)slen);
@@ -1971,7 +1982,14 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
        * as the expression value; relying on a setter's return register made
        * optimized machine calls lose the live dictionary pointer. */
     }
-    return nyr_load_local_value(b, dict_slot);
+    /* The temporary slot carries no class, so the reload reached call
+     * boundaries as UNKNOWN; later passes defaulted it to i64-tagged and an
+     * empty `{}` passed to a `dict` formal failed native verification
+     * ("i64-tagged != object"). The value is always this fresh dict handle. */
+    int dict_value = nyr_load_local_value(b, dict_slot);
+    nyr_stamp_local_load_class((nyr_builder_impl_t *)b, dict_value,
+                               NYIR_SCALAR_OBJECT);
+    return dict_value;
   }
   case NY_E_TUPLE:
   case NY_E_LIST: {

@@ -766,7 +766,8 @@ fn chr(int code) str {
       len = 4
    }
    store8(char_buf, 0, len)
-   def out = __cstr_to_str(char_buf)
+   ;; Counted: strlen-based __cstr_to_str turned chr(0) into "".
+   def out = __cstr_to_str_len(char_buf, len)
    free(char_buf)
    out
 }

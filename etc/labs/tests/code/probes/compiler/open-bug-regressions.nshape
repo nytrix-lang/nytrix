@@ -1,0 +1,65 @@
+defaults {
+  family "compiler/regressions"
+  generator "regression"
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+}
+
+shape chained_get_then_set_updates_the_dict {
+  features ["dict", "method-chain"]
+  expect_message "CHAIN-SET-OK"
+  source ny <<'NY'
+use core
+;; `st.get(k, {}).set(x, y)` lowered to the raw list setter with a string key
+;; and evaluated to nil.
+def st = {"c": {"b": "x", "n": 1}}
+def updated = st.get("c", {}).set("b", "")
+assert(updated["b"] == "" && updated["n"] == 1, "chained set on a dict read")
+def dict d = {"xs": [1, 2, 3], "m": {"a": 1}}
+assert(d.get("xs").set(1, 9) == [1, 9, 3], "chained set on a list read keeps index semantics")
+mut key = "z"
+assert(d.get("m", {}).set(key, 5)["z"] == 5, "variable string key")
+print("CHAIN-SET-OK")
+NY
+}
+
+shape string_literals_keep_embedded_nul_bytes {
+  features ["string", "literal", "nul"]
+  expect_message "NUL-LITERAL-OK"
+  source ny <<'NY'
+use core
+;; Literals were built with strlen, so "\x00hello" had length 0.
+def lit = "\x00hello\x00nytrix\x00"
+assert(lit.len == 14 && load8(lit, 0) == 0 && load8(lit, 1) == 104 && load8(lit, 6) == 0, "bytes kept")
+assert("plain".len == 5 && "".len == 0, "ordinary literals unchanged")
+print("NUL-LITERAL-OK")
+NY
+}
+
+shape lists_print_bigint_and_dict_elements {
+  features ["print", "bigint", "dict", "list"]
+  expect_message "LIST-PRINT-OK"
+  source ny <<'NY'
+use core
+;; The runtime list formatter printed BigInt and dict elements as addresses.
+assert(to_str([Z(5), Z(-3)]) == "[5, -3]", "bigint elements")
+assert(to_str([{"a": 1}]) == "[{a: 1}]", "dict elements")
+assert(to_str([1, 2]) == "[1, 2]" && to_str([1.5]) == "[1.5]" && to_str([[1]]) == "[[1]]", "others unchanged")
+print("LIST-PRINT-OK")
+NY
+}
+
+shape selective_import_shadows_glob_import {
+  features ["imports", "resolution"]
+  expect_message "IMPORT-SHADOW-OK"
+  source ny <<'NY'
+use core
+use core.math.integer (mod)
+;; Native lowering bound the first glob match: after `use core`, a later
+;; `use core.math.integer (mod)` still called core.mod (truncating).
+assert(mod(-7, 3) == Z(2) && mod(7, 3) == Z(1), "explicit import wins over the prelude")
+assert(-7 % 3 == -1 && Z(-7) % Z(3) == Z(2), "documented % semantics")
+print("IMPORT-SHADOW-OK")
+NY
+}

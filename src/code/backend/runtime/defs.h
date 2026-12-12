@@ -1333,6 +1333,8 @@ RT_DEF("__to_str", rt_to_str, 1, "fn __to_str(v)",
        "Converts primitive to string.")
 RT_DEF("__cstr_to_str", rt_cstr_to_str, 1, "fn __cstr_to_str(p)",
        "Copies a native NUL-terminated C string into a Nytrix string.")
+RT_DEF("__cstr_to_str_len", rt_cstr_to_str_len, 2, "fn __cstr_to_str_len(p, n)",
+       "Copies exactly n bytes (NULs included) into a Nytrix string.")
 RT_DEF("__str_concat", rt_str_concat, 2, "fn __str_concat(a, b)",
        "Concatenates two strings.")
 RT_DEF("__str_builder_new", rt_str_builder_new, 1, "fn __str_builder_new(cap)",

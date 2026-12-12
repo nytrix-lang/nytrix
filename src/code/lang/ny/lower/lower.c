@@ -391,6 +391,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__copy_mem", "rt_copy_mem_raw"},
     {"__copy_mem_raw", "rt_copy_mem_raw"},
     {"__cstr_to_str", "rt_cstr_to_str"},
+    {"__cstr_to_str_len", "rt_cstr_to_str_len"},
     {"__dict_clear", "rt_dict_clear_raw"},
     {"__dict_clone", "rt_dict_clone_raw"},
     {"__dict_del", "rt_dict_delete_raw"},
@@ -1387,6 +1388,7 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                         NY_NATIVE_RUNTIME_ABI_RESULT_CSTR,
                     NY_NATIVE_VM_CALL_NONE),
     {"rt_cstr_to_str", 0, NY_NATIVE_VM_CALL_NONE, {0}},
+    {"rt_cstr_to_str_len", 0, NY_NATIVE_VM_CALL_NONE, {0}},
     NY_NATIVE_ENTRY("rt_dict_clear_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
@@ -2772,6 +2774,7 @@ const ny_native_runtime_arg_abi_decl_t ny_native_runtime_arg_abi_decls[] = {
      NYIR_ARG_CONTRACT_BORROWS | (NYIR_ARG_CONTRACT_BORROWS << 2) |
          (NYIR_ARG_CONTRACT_BORROWS << 4)},
     {"rt_cstr_to_str", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_RETURNS_BORROW},
+    {"rt_cstr_to_str_len", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_RETURNS_BORROW},
     {"rt_dict_clear_raw", 0, 0, 0, 0, 0, 0, NYIR_ARG_CONTRACT_RETURNS_BORROW},
     {"rt_dict_clone_raw", 0, 0, 0, 0, (uint16_t)(1u << 0), 0,
      NYIR_ARG_CONTRACT_BORROWS},
@@ -15288,6 +15291,7 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
                                     const char *name) {
   if (!b || !b->prog || !name || strchr(name, '.'))
     return NULL;
+  const stmt_t *glob_fallback = NULL;
   const stmt_t *owner = NULL;
   if (b->module_name && *b->module_name) {
     owner = nyr_find_module_in_source(ny_native_fn_index_for(b), b->prog,
@@ -15339,8 +15343,13 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
           if (!ambiguous && unique)
             found = unique;
         }
-        if (found)
-          return found;
+        /*
+         * A glob import is only a fallback: an explicit selective import
+         * of the same name shadows it regardless of order. `use core` then
+         * `use core.math.integer (mod)` used to bind core.mod.
+         */
+        if (found && !glob_fallback)
+          glob_fallback = found;
         continue;
       }
       for (size_t j = 0; j < use->as.use.imports.len; ++j) {
@@ -15366,6 +15375,8 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
       }
     }
   }
+  if (glob_fallback)
+    return glob_fallback;
   /*
    * Expanded module declarations often omit their source file's `use`
    * nodes. If the indexed module body had no binding, continue through the
@@ -15399,8 +15410,8 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
         if (!ambiguous && unique)
           found = unique;
       }
-      if (found)
-        return found;
+      if (found && !glob_fallback)
+        glob_fallback = found;
       continue;
     }
     for (size_t j = 0; j < use->as.use.imports.len; ++j) {
@@ -15425,7 +15436,7 @@ nyr_find_imported_function_uncached(const nyr_builder_impl_t *b,
         return found;
     }
   }
-  return NULL;
+  return glob_fallback;
 }
 
 static const stmt_t *nyr_find_extern_decl_in_stmt(const stmt_t *s,

@@ -176,6 +176,8 @@ static const nyr_runtime_effect_entry_t nyr_runtime_effects[] = {
      */
     {"rt_cstr_to_str", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                            NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
+    {"rt_cstr_to_str_len", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
+                               NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_cstr_replace", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |
                             NYIR_EFFECT_ALLOCATION | NYIR_EFFECT_MAY_TRAP},
     {"rt_any_to_cstr", NYIR_EFFECT_CALL | NYIR_EFFECT_READ_MEMORY |

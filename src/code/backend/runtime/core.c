@@ -3466,6 +3466,38 @@ int64_t rt_tbuf_to_cstr(int64_t buffer) {
       memcpy(out + used, s, len);
       used += len;
     } else {
+      /*
+       * Heap objects other than strings, floats and sequences (BigInts,
+       * native dicts) printed as their address. Only registry-validated
+       * words take this path, so a raw integer payload is never dereferenced.
+       */
+      const char *obj = NULL;
+      if (value && rt_heap_object_ptr(value) &&
+          rt_value_tag(value) == TAG_BIGINT)
+        obj = (const char *)(uintptr_t)rt_bigint_to_cstr_raw(value);
+      if (!obj && value) {
+        int64_t dict_s = rt_native_dict_to_cstr(value);
+        if (dict_s)
+          obj = (const char *)(uintptr_t)dict_s;
+      }
+      if (obj) {
+        size_t len = strnlen(obj, 1u << 20);
+        if (used + len + 3 >= cap) {
+          size_t next = cap;
+          while (used + len + 3 >= next)
+            next *= 2;
+          char *grown = (char *)realloc(out, next);
+          if (!grown) {
+            free(out);
+            return 0;
+          }
+          out = grown;
+          cap = next;
+        }
+        memcpy(out + used, obj, len);
+        used += len;
+        continue;
+      }
       n = snprintf(item, sizeof(item), "%lld", (long long)value);
       if (n < 0 || used + (size_t)n + 1 >= cap) {
         free(out);
@@ -8104,6 +8136,16 @@ int64_t rt_cstr_to_str(int64_t p_v) {
     }
   }
   return out;
+}
+
+/*
+ * Counted variant for string literals that contain NUL bytes: strlen-based
+ * rt_cstr_to_str stopped at the first NUL, so "\x00ab" had length 0.
+ */
+int64_t rt_cstr_to_str_len(int64_t p_v, int64_t n) {
+  if (p_v == 0 || n < 0)
+    return NY_IMM_NIL;
+  return rt_alloc_string_len((const char *)(uintptr_t)p_v, (size_t)n);
 }
 
 static int64_t rt_cstr_to_str_uncached(int64_t p_v) {

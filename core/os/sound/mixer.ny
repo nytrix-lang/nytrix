@@ -91,9 +91,12 @@ fn _load32_s(?ptr p, int off) any {
    v
 }
 
-fn _sample_at(?ptr p, any frame_idx, any channel_idx, any channels, any sample_fmt, any bits) f64 {
-   def sb = _sample_bytes(sample_fmt, bits)
-   def off = ((frame_idx * channels) + channel_idx) * sb
+fn _sample_at(?ptr p, int frame_idx, int channel_idx, int channels, int sample_fmt, int bits) f64 {
+   ;; Typed on purpose: with `any` parameters the byte offset reached
+   ;; load32_f32 still tagged (0 read as 1), so every f32 sample was read one
+   ;; byte late and float sources (Vorbis/Opus decodes) played as noise.
+   def int sb = _sample_bytes(sample_fmt, bits)
+   def int off = ((frame_idx * channels) + channel_idx) * sb
    if sample_fmt == SAMPLE_FMT_U8 { return (load8(p, off) - 128) / 128.0 }
    if sample_fmt == SAMPLE_FMT_S16 { return load16_s(p, off) / 32768.0 }
    if sample_fmt == SAMPLE_FMT_S24 { return _load24_s(p, off) / 8388608.0 }
@@ -130,8 +133,12 @@ fn _mix_one_s16(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any curs
       mut s_l = load16_s(s_ptr, idx * s_channels * 2)
       mut s_r = s_l
       if s_channels > 1 { s_r = load16_s(s_ptr, (idx * s_channels + 1) * 2) }
-      mut add_l, add_r = s_l, s_r
-      if !unit_gain { add_l, add_r = __flt_to_int((s_l + 0.0) * gain_l), __flt_to_int((s_r + 0.0) * gain_r) }
+      mut add_l = s_l
+      mut add_r = s_r
+      if !unit_gain {
+         add_l = __flt_to_int((s_l + 0.0) * gain_l)
+         add_r = __flt_to_int((s_r + 0.0) * gain_r)
+      }
       store32(acc, _load32_s(acc, al_off) + add_l, al_off)
       store32(acc, _load32_s(acc, ar_off) + add_r, ar_off)
       idx += 1
@@ -140,7 +147,7 @@ fn _mix_one_s16(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any curs
    idx + 0.0
 }
 
-fn _mix_one_f32(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any cursor_start, any period_frames, any looping, any gain_l, any gain_r) f64 {
+fn _mix_one_f32(?ptr acc, ?ptr s_ptr, int s_channels, int total_frames, f64 cursor_start, int period_frames, bool looping, f64 gain_l, f64 gain_r) f64 {
    mut idx = __flt_to_int(cursor_start + 0.0)
    mut f = 0
    while f < period_frames {
@@ -151,7 +158,8 @@ fn _mix_one_f32(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any curs
       mut s_l = load32_f32(s_ptr, idx * s_channels * 4)
       mut s_r = s_l
       if s_channels > 1 { s_r = load32_f32(s_ptr, (idx * s_channels + 1) * 4) }
-      def add_l, add_r = __flt_to_int(s_l * gain_l * 32767.0), __flt_to_int(s_r * gain_r * 32767.0)
+      def add_l = __flt_to_int(s_l * gain_l * 32767.0)
+      def add_r = __flt_to_int(s_r * gain_r * 32767.0)
       store32(acc, _load32_s(acc, al_off) + add_l, al_off)
       store32(acc, _load32_s(acc, ar_off) + add_r, ar_off)
       idx += 1
@@ -160,7 +168,7 @@ fn _mix_one_f32(?ptr acc, ?ptr s_ptr, any s_channels, any total_frames, any curs
    idx + 0.0
 }
 
-fn _mix_one_generic(?ptr acc, ?ptr s_ptr, any s_channels, any s_fmt, any s_bits, any total_frames, any cursor_start, any period_frames, any looping, any step, any gain_l, any gain_r) f64 {
+fn _mix_one_generic(?ptr acc, ?ptr s_ptr, int s_channels, int s_fmt, int s_bits, int total_frames, f64 cursor_start, int period_frames, bool looping, f64 step, f64 gain_l, f64 gain_r) f64 {
    mut current = cursor_start + 0.0
    def total_f = total_frames + 0.0
    mut f = 0
@@ -170,13 +178,13 @@ fn _mix_one_generic(?ptr acc, ?ptr s_ptr, any s_channels, any s_fmt, any s_bits,
       mut idx_next = idx + 1
       if idx_next >= total_frames { idx_next = looping ? 0 : (total_frames - 1) }
       def frac = current - (idx + 0.0)
-      mut l0 = _sample_at(s_ptr, idx, 0, s_channels, s_fmt, s_bits)
-      mut l1 = _sample_at(s_ptr, idx_next, 0, s_channels, s_fmt, s_bits)
-      mut left = l0 + (l1 - l0) * frac
-      mut right = left
+      def f64 l0 = _sample_at(s_ptr, idx, 0, s_channels, s_fmt, s_bits)
+      def f64 l1 = _sample_at(s_ptr, idx_next, 0, s_channels, s_fmt, s_bits)
+      def f64 left = l0 + (l1 - l0) * frac
+      mut f64 right = left
       if s_channels > 1 {
-         mut r0 = _sample_at(s_ptr, idx, 1, s_channels, s_fmt, s_bits)
-         mut r1 = _sample_at(s_ptr, idx_next, 1, s_channels, s_fmt, s_bits)
+         def f64 r0 = _sample_at(s_ptr, idx, 1, s_channels, s_fmt, s_bits)
+         def f64 r1 = _sample_at(s_ptr, idx_next, 1, s_channels, s_fmt, s_bits)
          right = r0 + (r1 - r0) * frac
       }
       def ai = f * 2
@@ -501,8 +509,12 @@ fn _fx_apply(?ptr acc, int period_frames, int out_rate) any {
    while f < period_frames {
       def loff = f * 8
       def roff = loff + 4
-      mut l = _load32_s(acc, loff) / 32768.0
-      mut r = _load32_s(acc, roff) / 32768.0
+      ;; Typed on purpose: untyped float locals reassigned from module f64
+      ;; globals inside a branch (`l = _fx_lp_l`) came back boxed, and the
+      ;; next `l * 1.025` read the box pointer as a double (4.8e-310), which
+      ;; silenced or garbled every period whenever fx were on (the default).
+      mut f64 l = _load32_s(acc, loff) / 32768.0
+      mut f64 r = _load32_s(acc, roff) / 32768.0
       ;; Cleanup EQ: DC/high-pass first, musical one-pole low-pass after.
       _fx_hp_l += hp_a * (l - _fx_hp_l)
       _fx_hp_r += hp_a * (r - _fx_hp_r)
@@ -636,10 +648,12 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       def inst = active_sounds.get(i)
       def sound = inst.get(0)
       def cursor_i = _read_cursor(inst)
-      def pitch = get_item(inst, 2, 1.0)
-      def vol = get_item(inst, 3, 1.0)
-      def looping = get_item(inst, 4, false)
-      def pan = get_item(inst, 5, 0.0)
+      ;; Typed: abs() on the boxed `any` pan read -0.5 as 0, so pan was
+      ;; silently ignored for every sound.
+      def f64 pitch = float(get_item(inst, 2, 1.0))
+      def f64 vol = float(get_item(inst, 3, 1.0))
+      def bool looping = bool(get_item(inst, 4, false))
+      def f64 pan = float(get_item(inst, 5, 0.0))
       mut ?ptr s_ptr = 0
       mut total_frames = 0
       mut s_channels = 2
@@ -665,10 +679,12 @@ fn mix_sounds(?ptr mix_buf, int buf_size, any active_sounds, any master_vol, any
       if s_ptr == 0 || total_frames <= 0 { i += 1 continue }
       if s_channels <= 0 { s_channels = 1 }
       def gain = vol * master_vol
-      mut gain_l, gain_r = gain, gain
+      mut f64 gain_l = gain
+      mut f64 gain_r = gain
       if abs(pan) > 0.000001 {
          def pan_norm = (pan + 1.0) * 0.5
-         gain_l, gain_r = gain * cos(pan_norm * PI_HALF), gain * sin(pan_norm * PI_HALF)
+         gain_l = gain * cos(pan_norm * PI_HALF)
+         gain_r = gain * sin(pan_norm * PI_HALF)
       }
       mut step = (pitch + 0.0) * (s_rate / out_rate_f)
       if step <= 0.000001 { step = 0.000001 }

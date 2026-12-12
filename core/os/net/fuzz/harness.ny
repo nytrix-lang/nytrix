@@ -212,7 +212,7 @@ fn fuzz_http1_response(any input_data) dict {
    st = h1_response_feed(st, _substr(s, a, b), false)
    st = h1_response_feed(st, _substr(s, b, s.len), true)
    def same = bool(whole.get("ok", false)) == bool(st.get("ok", false)) &&
-      (!whole.get("ok", false) || to_str(whole.get("body", "")) == to_str(st.get("body", "")))
+   (!whole.get("ok", false) || to_str(whole.get("body", "")) == to_str(st.get("body", "")))
    {"ok": same, "signature": same ? "" : "h1-split-divergence", "edge": _edge_mix(s, whole, st)}
 }
 
@@ -224,8 +224,7 @@ fn fuzz_http_location(any input_data) dict {
    def base = "https://a.example/x/y?q=1"
    def creds = [["Authorization", "Basic eA=="], ["Cookie", "s=1"], ["X-Keep", "1"]]
    _ = net_http_resolve_location(base, loc)
-   def dict opts = {"allow_downgrade": false}
-   def step = net_http_redirect_step(base, "POST", "body", creds, 302, loc, opts)
+   def step = net_http_redirect_step(base, "POST", "body", creds, 302, loc, {})
    mut sound = true
    if step.get("ok", false) {
       def u = http_parse_url_ex(to_str(step.get("url", "")))

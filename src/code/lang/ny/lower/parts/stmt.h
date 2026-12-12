@@ -12540,6 +12540,13 @@ static bool ny_native_scan_qualified_call(ny_native_fn_collector_t *col,
     return false;
   memcpy(alias, qualified, alias_len);
   alias[alias_len] = '\0';
+  /* `line.split(x)` with `line` a local or parameter is a method call on a
+   * value, not a module-qualified call. Treating it as qualified let a
+   * leaf-name lookup claim the free function core.str.split and skipped the
+   * attached impl (core.str.str.split) that lowering emits, so
+   * core.os.memscan failed with an unresolved symbol. */
+  if (target->kind == NY_E_IDENT && ny_native_collector_ident_is_local(col, alias))
+    return false;
   nyr_builder_impl_t probe = {
       .prog = col->prog,
       .options = col->opt,
