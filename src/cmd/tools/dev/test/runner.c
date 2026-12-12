@@ -285,6 +285,7 @@ static int path_is_repl_test(const char *p);
 static int path_is_stdlib_source(const char *p);
 static int run_progress_selftest(const char *bin, int timeout_sec);
 static int run_bench_report_selftest(void);
+static bool bench_isolate_selftest(void);
 static int run_bench_report_from_json(const char *json_path, const char *out,
                                       const char *bin, int timeout_sec);
 static int run_bench_c_wrapper_selftest(void);
@@ -7916,9 +7917,11 @@ static void print_test_help(void) {
   printf("  %s--bench [--bench-run N --bench-warmup N --bench-opt LVL "
          "--bench-tier TIER%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
-  printf("  %s--bench-isolate --pattern FIXTURE%s  One fixture, 7 runs + 2 warm-ups, "
-         "AOT perf and linked assembly\n", nyt_clr(NYT_GREEN),
-         nyt_clr(NYT_RESET));
+  printf("  %s--bench-isolate --pattern [GROUP/]FIXTURE%s  One fixture, 7 runs + 2 warm-ups, "
+         "AOT perf and linked assembly (qualify duplicate names, e.g. numeric/sha256)\n",
+         nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
+  printf("  %s--report-inline%s  Embed per-fixture IR/ASM in --report instead of linking "
+         "build/bench-reports/artifacts/\n", nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
   printf("  %s        --bench-engine aot|mcjit|orc|native|all (default "
          "native) --bench-target TARGET%s\n",
          nyt_clr(NYT_GREEN), nyt_clr(NYT_RESET));
@@ -8424,6 +8427,10 @@ int ny_test_main(int argc, char **argv) {
       fail_fast = 1;
     else if (!strcmp(a, "--progress-selftest"))
       return run_progress_selftest(bin, timeout_sec);
+    else if (!strcmp(a, "--report-inline"))
+      ny_setenv("NYTRIX_BENCH_REPORT_INLINE", "1", 1);
+    else if (!strcmp(a, "--bench-isolate-selftest"))
+      return bench_isolate_selftest() ? 0 : 1;
     else if (!strcmp(a, "--bench-report-selftest"))
       return run_bench_report_selftest();
     else if (!strcmp(a, "--report-from-json")) {
@@ -9497,6 +9504,7 @@ typedef struct {
   int native_c_confirmation_seen;
   double native_c_confirmation_ratio;
   int native_c_confirmation_passed;
+  int serial_rerun; /* timings come from the serial re-run pass */
   double compile_ms_budget;
   size_t code_bytes_budget;
   size_t specialization_code_bytes_budget;
@@ -13595,6 +13603,7 @@ typedef struct {
   int native_c_confirmation_seen;
   double native_c_confirmation_ratio;
   int native_c_confirmation_passed;
+  int serial_rerun;
 } BenchJob;
 
 static int bench_ratio_signal(double value);
@@ -14211,6 +14220,26 @@ static int bench_gcc_c_comparable(const BenchRow *r);
 static int bench_llvm_c_comparable(const BenchRow *r);
 static int bench_native_llvm_comparable(const BenchRow *r);
 static const char *bench_row_status(const BenchRow *r);
+
+/*
+ * Memory-bandwidth-heavy fixtures (`features [... "serial"]`) are re-measured
+ * alone after the parallel pass: with 24 workers their timings swing with
+ * whatever else runs, which churned the ranked gap list between reports.
+ */
+static bool bench_shape_serial(const char *shape) {
+  char *raw = shape_meta_string(shape, "features");
+  bool serial = false;
+  for (const char *p = raw ? strstr(raw, "serial") : NULL; p; p = strstr(p + 1, "serial")) {
+    char before = p == raw ? ' ' : p[-1], after = p[6];
+    if (!isalnum((unsigned char)before) && before != '-' && before != '_' &&
+        !isalnum((unsigned char)after) && after != '-' && after != '_') {
+      serial = true;
+      break;
+    }
+  }
+  free(raw);
+  return serial;
+}
 
 static double bench_shape_budget(const char *shape, const char *key) {
   char *raw = shape_meta_string(shape, key);
@@ -16640,6 +16669,7 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         "\"native_c_confirmation_seen\":%s,"
         "\"native_c_confirmation_ratio\":%.6f,"
         "\"native_c_confirmation_passed\":%s,"
+        "\"serial_rerun\":%s,"
         "\"budget_failed\":%s,\"ny_timing_source\":\"%s\","
         "\"llvm_timing_source\":\"%s\",\"c_timing_source\":\"%s\","
         "\"ny_timer_fallback\":%s,"
@@ -16662,6 +16692,7 @@ static void bench_write_json(FILE *f, const BenchTable *t,
         r->native_c_confirmation_seen ? "true" : "false",
         r->native_c_confirmation_ratio,
         r->native_c_confirmation_passed ? "true" : "false",
+        r->serial_rerun ? "true" : "false",
         r->budget_failed ? "true" : "false",
         r->ny_runs <= 0
             ? "unavailable"
@@ -17153,6 +17184,77 @@ static bool bench_update_measurements(const char *root, const BenchTable *table,
 #include "report.h"
 
 /*
+ * --bench-isolate needs exactly one fixture. A pattern is a substring, so
+ * `sha256` selects both algorithms/sha256 and numeric/sha256; a qualified
+ * pattern (`numeric/sha256`, with or without `.nshape`) that equals a whole
+ * trailing path of one candidate picks it. Returns the number of exact
+ * candidates and stores the first one's index.
+ */
+static bool bench_pattern_exact(const char *shape, const char *pattern) {
+  if (!shape || !pattern || !*pattern) return false;
+  size_t pl = strlen(pattern), sl = strlen(shape);
+  static const char ext[] = ".nshape";
+  const size_t el = sizeof(ext) - 1;
+  if (pl > el && !strcmp(pattern + pl - el, ext)) pl -= el;
+  if (sl > el && !strcmp(shape + sl - el, ext)) sl -= el;
+  if (pl > sl) return false;
+  const char *tail = shape + sl - pl;
+  for (size_t i = 0; i < pl; ++i) {
+    char a = tail[i] == '\\' ? '/' : tail[i];
+    char b = pattern[i] == '\\' ? '/' : pattern[i];
+    if (a != b) return false;
+  }
+  return tail == shape || tail[-1] == '/' || tail[-1] == '\\';
+}
+
+static size_t bench_isolate_pick(const char *const *shapes, size_t n,
+                                 const char *pattern, size_t *pick) {
+  size_t exact = 0;
+  for (size_t i = 0; i < n; ++i)
+    if (bench_pattern_exact(shapes[i], pattern) && exact++ == 0 && pick)
+      *pick = i;
+  return exact;
+}
+
+/*
+ * "<group>/<fixture>" for display.
+ */
+static void bench_qualified_name(const char *shape, char *out, size_t cap) {
+  char slug[256];
+  bench_report_fixture_slug(shape, slug, sizeof(slug));
+  const char *base = strrchr(shape, '/');
+  base = base ? base + 1 : shape;
+  size_t base_len = strlen(base);
+  const char *dot = strrchr(base, '.');
+  if (dot) base_len = (size_t)(dot - base);
+  size_t slug_len = strlen(slug);
+  if (slug_len > base_len + 1 && slug[slug_len - base_len - 1] == '-')
+    snprintf(out, cap, "%.*s/%.*s", (int)(slug_len - base_len - 1), slug, (int)base_len, base);
+  else
+    snprintf(out, cap, "%.*s", (int)base_len, base);
+}
+
+static bool bench_isolate_selftest(void) {
+  const char *shapes[] = {
+      "/r/etc/labs/tests/bench/algorithms/sha256.nshape",
+      "/r/etc/labs/tests/bench/numeric/sha256.nshape",
+      "/r/etc/labs/tests/bench/numeric/sha256-wide.nshape",
+  };
+  size_t pick = 99;
+  char q[128];
+  bench_qualified_name(shapes[1], q, sizeof(q));
+  bool ok = bench_isolate_pick(shapes, 3, "sha256", &pick) == 2 &&
+            bench_isolate_pick(shapes, 3, "numeric/sha256", &pick) == 1 && pick == 1 &&
+            bench_isolate_pick(shapes, 3, "algorithms/sha256", &pick) == 1 && pick == 0 &&
+            bench_isolate_pick(shapes, 3, "bench/numeric/sha256.nshape", &pick) == 1 &&
+            pick == 1 && bench_isolate_pick(shapes, 3, "meric/sha256", &pick) == 0 &&
+            bench_isolate_pick(shapes, 3, "sha256-wide", &pick) == 1 && pick == 2 &&
+            !strcmp(q, "numeric/sha256");
+  fprintf(stderr, "bench-isolate selection selftest: %s\n", ok ? "passed" : "failed");
+  return ok;
+}
+
+/*
  * Rebuild the Markdown report from a saved bench JSON without re-running
  * any benchmark: the writer emits one flat object per line, so a key table
  * maps every value back onto its BenchRow / BenchEnvironment field. Timer
@@ -17252,6 +17354,7 @@ static const BenchJsonField bench_json_row_fields[] = {
     BJ(native_c_confirmation_seen, "native_c_confirmation_seen", BJ_BOOL),
     BJ(native_c_confirmation_ratio, "native_c_confirmation_ratio", BJ_DBL),
     BJ(native_c_confirmation_passed, "native_c_confirmation_passed", BJ_BOOL),
+    BJ(serial_rerun, "serial_rerun", BJ_BOOL),
     BJ(budget_failed, "budget_failed", BJ_BOOL), BJ(ny_timer_fallback, "ny_timer_fallback", BJ_BOOL),
     BJ(llvm_timer_fallback, "llvm_timer_fallback", BJ_BOOL),
 };
@@ -17953,20 +18056,50 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       job->name[dot - 1] = '\0';
   }
 
-  bench_focus_single = bench_focus && bench_count == 1;
   bench_isolate_dir[0] = '\0';
+  if (test_env_truthy("NYTRIX_BENCH_ISOLATE") && bench_count > 1 && patterns &&
+      patterns->len == 1) {
+    /*
+     * Prefer the candidate whose trailing path equals the pattern.
+     */
+    const char **cands = calloc(bench_count, sizeof(*cands));
+    size_t pick = 0, exact = 0;
+    if (cands) {
+      for (size_t i = 0; i < bench_count; ++i) cands[i] = bench_jobs[i].shape;
+      exact = bench_isolate_pick(cands, bench_count, patterns->items[0], &pick);
+      free(cands);
+    }
+    if (exact == 1) {
+      bench_jobs[0] = bench_jobs[pick];
+      bench_count = 1;
+    } else {
+      nyt_err("ny-test", "--bench-isolate: pattern '%s' matches %zu fixtures; "
+                         "qualify it with its group:", patterns->items[0], bench_count);
+      for (size_t i = 0; i < bench_count; ++i) {
+        char q[512];
+        bench_qualified_name(bench_jobs[i].shape, q, sizeof(q));
+        fprintf(stderr, "  --pattern %s\n", q);
+      }
+      free(bench_jobs);
+      sv_free(&shapes);
+      return 2;
+    }
+  }
+  bench_focus_single = bench_focus && bench_count == 1;
   if (test_env_truthy("NYTRIX_BENCH_ISOLATE")) {
     if (bench_count != 1) {
       nyt_err("ny-test", "--bench-isolate requires exactly one fixture; use "
-                         "--pattern FIXTURE (selected %zu)", bench_count);
+                         "--pattern GROUP/FIXTURE (selected %zu)", bench_count);
       free(bench_jobs);
       sv_free(&shapes);
       return 2;
     }
     const unsigned long long stamp = (unsigned long long)now_ms();
+    char isolate_slug[256];
+    bench_report_fixture_slug(bench_jobs[0].shape, isolate_slug, sizeof(isolate_slug));
     int n = snprintf(bench_isolate_dir, sizeof(bench_isolate_dir),
                      "%s/build/bench-reports/isolate/%s/%llu-%ld",
-                     root, bench_jobs[0].name, stamp, (long)getpid());
+                     root, isolate_slug, stamp, (long)getpid());
     char manifest_path[PATH_MAX];
     if (n < 0 || n >= (int)sizeof(bench_isolate_dir) ||
         snprintf(manifest_path, sizeof(manifest_path), "%s/README.txt",
@@ -17993,9 +18126,9 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
      */
     if (!show_asm && !getenv("NYTRIX_BENCH_NO_ASM"))
       show_asm = 1;
-    char heading[256];
-    snprintf(heading, sizeof(heading), "Nytrix Benchmark · %s",
-             bench_jobs[0].name);
+    char heading[512], qualified[256];
+    bench_qualified_name(bench_jobs[0].shape, qualified, sizeof(qualified));
+    snprintf(heading, sizeof(heading), "Nytrix Benchmark · %s", qualified);
     nyt_heading(heading);
     bench_print_header();
     fflush(stdout);
@@ -18060,6 +18193,29 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       .fixture_workers = fixture_workers,
   };
   bench_execute_jobs(bench_jobs, bench_count, &execution, &bench_env);
+  if (bench_env.fixture_workers > 1 && !test_env_truthy("NYTRIX_BENCH_NO_SERIAL")) {
+    for (size_t i = 0; i < bench_count; i++) {
+      BenchJob *job = &bench_jobs[i];
+      if (!bench_shape_serial(job->shape))
+        continue;
+      printf("[bench] serial re-run %s (high-bandwidth fixture)\n", job->name);
+      fflush(stdout);
+      BenchJob retry = *job;
+      bench_run_worker_jobs(&retry, 1, 0, 1, bin, opt_level, tier, engine, target,
+                            compare_llvm, compare_gcc, warmup, runs, timeout_sec,
+                            NULL);
+      bool same = retry.result.ny.checksum_seen == job->result.ny.checksum_seen &&
+                  (!job->result.ny.checksum_seen ||
+                   !strcmp(retry.result.ny.checksum, job->result.ny.checksum));
+      if (bench_retry_result_valid(&retry.result) && same) {
+        job->result = retry.result;
+        job->serial_rerun = 1;
+      } else {
+        printf("[bench] serial re-run %s inconclusive; keeping the parallel samples\n",
+               job->name);
+      }
+    }
+  }
   if (bench_isolate_dir[0] && bench_count == 1) {
     const bench_worker_result_t *r = &bench_jobs[0].result;
     if (!r->ny.hw_counters_seen || !r->llvm.hw_counters_seen ||
@@ -18363,6 +18519,8 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
                         job->native_c_confirmation_seen,
                         job->native_c_confirmation_ratio,
                         job->native_c_confirmation_passed);
+    if (job->serial_rerun && table.len > 0)
+      table.items[table.len - 1].serial_rerun = 1;
   }
   {
     int gcc_heading_printed = 0;

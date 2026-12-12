@@ -1,7 +1,7 @@
 shape string_repeat_copy {
   family "perf-real"
   generator "stress"
-  features ["perf", "string", "repeat", "memory-copy", "c-vs-ny", "checksum", "time"]
+  features ["perf", "string", "repeat", "memory-copy", "c-vs-ny", "checksum", "time", "serial"]
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'

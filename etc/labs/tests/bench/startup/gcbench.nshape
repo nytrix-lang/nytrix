@@ -1,7 +1,7 @@
 shape gcbench {
   family "perf-real"
   generator "stress"
-  features ["perf", "gc", "alloc", "c-vs-ny", "native", "checksum", "time"]
+  features ["perf", "gc", "alloc", "c-vs-ny", "native", "checksum", "time", "serial"]
   budget {
     ;; Recent parallel runs: NC p90~2.71 max~3.58, NL p90~2.13 max~2.25.
     max_native_c_ratio 4.3

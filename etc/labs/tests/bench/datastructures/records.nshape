@@ -1,7 +1,7 @@
 shape mixed_record_stream {
   family "perf-real"
   generator "stress"
-  features ["perf", "records", "tagged-union", "allocation", "working-set-scaling", "c-vs-ny", "checksum", "time"]
+  features ["perf", "records", "tagged-union", "allocation", "working-set-scaling", "c-vs-ny", "checksum", "time", "serial"]
   template ny-test-case
   expect compile_and_run
   source ny <<'NY'
