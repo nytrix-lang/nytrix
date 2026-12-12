@@ -29,6 +29,7 @@ module core.os.net.quic(quic_varint_decode, quic_varint_encode,
    quic_recovery_ack, quic_recovery_expired, quic_stream_store,
    quic_stream_read, h3_parse_frame, h3_encode_frame)
 use core
+use core.os.net.bytes (net_cat, net_bytes_eq, net_quic_varint)
 use core.math.bin (bytes_to_str, bytes_to_hex)
 use core.math.hash.hkdf (hkdf_extract, hkdf_expand_label)
 use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt)
@@ -66,29 +67,6 @@ fn _q_list(any data) list<int> {
       i+=1
    }
    out
-}
-
-fn _q_cat(list a,list b) list<int> {
-   mut out=list(a.len+b.len)
-   __list_set_len(out,a.len+b.len)
-   mut i=0
-   while i<a.len {
-      out[i]=int(a[i])&255
-      i+=1
-   }
-   i=0
-   while i<b.len {
-      out[a.len+i]=int(b[i])&255
-      i+=1
-   }
-   out
-}
-
-fn _q_list_eq(list a,list b) bool {
-   if a.len!=b.len { return false }
-   mut i=0
-   while i<a.len { if (int(a[i])&255)!=(int(b[i])&255) { return false } i+=1 }
-   true
 }
 
 fn _q_nonce(list iv,int pn) list<int> {
@@ -257,14 +235,14 @@ fn quic_transport_parameters_parse(list encoded,list original_dcid,
       count+=1
       if count>64 { return {"ok":false,"error":NET_EOVERFLOW} }
    }
-   if !parameters.has("15")||!_q_list_eq(parameters["15"],initial_source_cid) {
+   if !parameters.has("15")||!net_bytes_eq(parameters["15"],initial_source_cid) {
       return {"ok":false,"error":NET_EPROTO,"reason":"initial_source_connection_id"}
    }
-   if !parameters.has("0")||!_q_list_eq(parameters["0"],original_dcid) {
+   if !parameters.has("0")||!net_bytes_eq(parameters["0"],original_dcid) {
       return {"ok":false,"error":NET_EPROTO,"reason":"original_destination_connection_id"}
    }
    if retry_seen {
-      if !parameters.has("16")||!_q_list_eq(parameters["16"],retry_source_cid) {
+      if !parameters.has("16")||!net_bytes_eq(parameters["16"],retry_source_cid) {
          return {"ok":false,"error":NET_EPROTO,"reason":"retry_source_connection_id"}
       }
    } elif parameters.has("16") {
@@ -362,8 +340,8 @@ fn quic_retry_integrity_tag(list original_dcid,list retry_without_tag) list<int>
    def key=[190,12,105,11,159,102,87,90,29,118,107,84,227,104,200,78]
    def nonce=[70,21,153,211,93,99,43,242,35,152,37,187]
    mut aad=[original_dcid.len]
-   aad=_q_cat(aad,original_dcid)
-   aad=_q_cat(aad,retry_without_tag)
+   aad=net_cat(aad,original_dcid)
+   aad=net_cat(aad,retry_without_tag)
    def sealed=gcm_encrypt(key,nonce,aad,[])
    if !is_list(sealed)||sealed.len!=2||sealed[1].len!=16 { return [] }
    sealed[1]
@@ -389,13 +367,13 @@ fn quic_retry_packet(list destination_cid,list source_cid,list token,list origin
    "Create a QUIC v1 Retry packet. Token construction and peer binding are caller responsibilities."
    if destination_cid.len>20||source_cid.len>20||original_dcid.len>20||token.len>65535 { return [] }
    mut packet=[240,0,0,0,1,destination_cid.len]
-   packet=_q_cat(packet,destination_cid)
-   packet=_q_cat(packet,[source_cid.len])
-   packet=_q_cat(packet,source_cid)
-   packet=_q_cat(packet,token)
+   packet=net_cat(packet,destination_cid)
+   packet=net_cat(packet,[source_cid.len])
+   packet=net_cat(packet,source_cid)
+   packet=net_cat(packet,token)
    def tag=quic_retry_integrity_tag(original_dcid,packet)
    if tag.len!=16 { return [] }
-   _q_cat(packet,tag)
+   net_cat(packet,tag)
 }
 
 fn quic_retry_token_issue(list secret,str peer_ip,int peer_port,list original_dcid,
@@ -409,19 +387,19 @@ fn quic_retry_token_issue(list secret,str peer_ip,int peer_port,list original_dc
    __list_set_len(t,8)
    mut i=0
    while i<8 { t[i]=(now_seconds>>(8*(7-i)))&255 i+=1 }
-   token=_q_cat(token,t)
-   token=_q_cat(token,[original_dcid.len])
-   token=_q_cat(token,original_dcid)
+   token=net_cat(token,t)
+   token=net_cat(token,[original_dcid.len])
+   token=net_cat(token,original_dcid)
    if version==2 {
-      token=_q_cat(token,[retry_source_cid.len])
-      token=_q_cat(token,retry_source_cid)
+      token=net_cat(token,[retry_source_cid.len])
+      token=net_cat(token,retry_source_cid)
    }
    mut bound=[]
    i=0
    while i<peer_ip.len { bound=bound.append(load8(peer_ip,i)&255) i+=1 }
-   bound=_q_cat(bound,[(peer_port>>8)&255,peer_port&255])
-   def mac=sha256_hmac(secret,_q_cat(token,bound))
-   _q_cat(token,mac)
+   bound=net_cat(bound,[(peer_port>>8)&255,peer_port&255])
+   def mac=sha256_hmac(secret,net_cat(token,bound))
+   net_cat(token,mac)
 }
 
 fn quic_retry_token_validate(list secret,list token,str peer_ip,int peer_port,int now_seconds,int max_age_seconds=30) dict {
@@ -455,8 +433,8 @@ fn quic_retry_token_validate(list secret,list token,str peer_ip,int peer_port,in
    mut bound=[]
    i=0
    while i<peer_ip.len { bound=bound.append(load8(peer_ip,i)&255) i+=1 }
-   bound=_q_cat(bound,[(peer_port>>8)&255,peer_port&255])
-   def expected=sha256_hmac(secret,_q_cat(body,bound))
+   bound=net_cat(bound,[(peer_port>>8)&255,peer_port&255])
+   def expected=sha256_hmac(secret,net_cat(body,bound))
    mut diff=0
    i=0
    while i<32 { diff=diff|((int(expected[i])&255)^(int(token[prefix_len+i])&255)) i+=1 }
@@ -526,9 +504,9 @@ fn quic_server_initial_gate(list secret,str peer_ip,int peer_port,list retry_sci
 fn quic_crypto_frame_encode(int offset,list data) list<int> {
    if offset<0||offset>QUIC_MAX_VARINT||data.len>QUIC_MAX_PACKET { return [] }
    mut out=_q_var_bytes(6)
-   out=_q_cat(out,_q_var_bytes(offset))
-   out=_q_cat(out,_q_var_bytes(data.len))
-   _q_cat(out,data)
+   out=net_cat(out,_q_var_bytes(offset))
+   out=net_cat(out,_q_var_bytes(data.len))
+   net_cat(out,data)
 }
 
 fn quic_crypto_frame_parse(list payload,int pos=0) dict {
@@ -551,10 +529,10 @@ fn quic_crypto_frame_parse(list payload,int pos=0) dict {
 fn quic_stream_frame_encode(int stream_id,int offset,list data,bool fin=false) list<int> {
    if stream_id<0||stream_id>QUIC_MAX_VARINT||offset<0||offset>QUIC_MAX_VARINT||data.len>QUIC_MAX_PACKET||offset+data.len>QUIC_MAX_VARINT { return [] }
    mut out=_q_var_bytes(fin?15:14)
-   out=_q_cat(out,_q_var_bytes(stream_id))
-   out=_q_cat(out,_q_var_bytes(offset))
-   out=_q_cat(out,_q_var_bytes(data.len))
-   _q_cat(out,data)
+   out=net_cat(out,_q_var_bytes(stream_id))
+   out=net_cat(out,_q_var_bytes(offset))
+   out=net_cat(out,_q_var_bytes(data.len))
+   net_cat(out,data)
 }
 
 fn quic_stream_frame_parse(list payload,int pos=0) dict {
@@ -601,18 +579,18 @@ fn _quic_protect_initial_for(list secret_cid,list destination_cid,list source_ci
    if !keys.get("ok",false)||destination_cid.len>20||source_cid.len>20||token.len>65535||
    pn_len==0||plaintext.len>QUIC_MAX_PACKET-96 { return {"ok":false,"error":NET_EINVAL} }
    mut header=[192|(pn_len-1),0,0,0,1,destination_cid.len]
-   header=_q_cat(header,destination_cid)
-   header=_q_cat(header,[source_cid.len])
-   header=_q_cat(header,source_cid)
-   header=_q_cat(header,_q_var_bytes(token.len))
-   header=_q_cat(header,token)
+   header=net_cat(header,destination_cid)
+   header=net_cat(header,[source_cid.len])
+   header=net_cat(header,source_cid)
+   header=net_cat(header,_q_var_bytes(token.len))
+   header=net_cat(header,token)
    def packet_len=pn_len+plaintext.len+16
-   header=_q_cat(header,_q_var_bytes(packet_len))
+   header=net_cat(header,_q_var_bytes(packet_len))
    def pn_offset=header.len
-   header=_q_cat(header,_q_pn_bytes(packet_number,pn_len))
+   header=net_cat(header,_q_pn_bytes(packet_number,pn_len))
    def sealed=gcm_encrypt(keys["key"],_q_nonce(keys["iv"],packet_number),header,plaintext)
    if !is_list(sealed)||sealed.len!=2 { return {"ok":false,"error":NET_EPROTO} }
-   mut packet=_q_cat(header,_q_cat(sealed[0],sealed[1]))
+   mut packet=net_cat(header,net_cat(sealed[0],sealed[1]))
    def sample_offset=pn_offset+4
    if sample_offset+16>packet.len { return {"ok":false,"error":NET_EPROTO} }
    mut sample=list(16)
@@ -746,7 +724,7 @@ fn quic_tls_accept_server_hello(dict state,list message) dict {
    private=v_zeroize(private)
    client["ephemeral_private"]=private
    if shared.len!=32 { shared=v_zeroize(shared) return {"ok":false,"error":NET_EPROTO,"state":state} }
-   def transcript=_q_cat(state.get("transcript",[]),message)
+   def transcript=net_cat(state.get("transcript",[]),message)
    def suite=int(server_hello.get("suite",0))
    def transcript_hash=suite==4866?sha384_bytes(transcript):sha256_bytes(transcript)
    def keys=tls13_derive_handshake_keys(suite,shared,transcript_hash)
@@ -800,7 +778,7 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
       if !tp.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state,"transport_parameters":tp} }
       state["transport_parameters"]=tp.get("parameters",dict())
       state["alpn"]=ee.get("alpn","")
-      state["transcript"]=_q_cat(transcript,message)
+      state["transcript"]=net_cat(transcript,message)
       state["stage"]="wait_certificate_request_or_certificate"
       return {"ok":true,"error":NET_OK,"state":state,"stage":state["stage"]}
    }
@@ -808,7 +786,7 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
       ;; CertificateRequest is accepted only with an empty extension vector; client
       ;; authentication is unsupported, but the message still participates in the transcript.
       if body.len<1||int(body[0])!=0||body.len!=1 { return {"ok":false,"error":NET_EUNSUP,"state":state} }
-      state["transcript"]=_q_cat(transcript,message)
+      state["transcript"]=net_cat(transcript,message)
       state["stage"]="wait_certificate"
       return {"ok":true,"error":NET_OK,"state":state,"stage":state["stage"]}
    }
@@ -833,7 +811,7 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
       state["leaf_certificate"]=leaf
       state["certificate_chain_der"]=certificate_der
       state["parsed_certificate_chain"]=chain
-      state["transcript"]=_q_cat(transcript,message)
+      state["transcript"]=net_cat(transcript,message)
       state["stage"]="wait_certificate_verify"
       return {"ok":true,"error":NET_OK,"state":state,"stage":state["stage"]}
    }
@@ -843,7 +821,7 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
          int(cv.get("scheme",0)),_quic_tls_hash(suite,transcript),cv.get("signature",[])) {
          return {"ok":false,"error":NET_EPROTO,"state":state}
       }
-      state["transcript"]=_q_cat(transcript,message)
+      state["transcript"]=net_cat(transcript,message)
       state["stage"]="wait_finished"
       return {"ok":true,"error":NET_OK,"state":state,"stage":state["stage"]}
    }
@@ -854,15 +832,15 @@ fn quic_tls_accept_handshake_message(dict state,list message,list roots=[],str h
          _quic_tls_hash(suite,transcript),fin.get("verify_data",[])) {
          return {"ok":false,"error":NET_EPROTO,"state":state}
       }
-      transcript=_q_cat(transcript,message)
+      transcript=net_cat(transcript,message)
       def app=tls13_derive_application_keys(suite,hs.get("handshake_secret",[]),
          hs.get("client_hs_secret",[]),hs.get("server_hs_secret",[]),_quic_tls_hash(suite,transcript))
       if !app.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
       def client_verify=tls13_finished_data(suite,hs.get("client_hs_secret",[]),_quic_tls_hash(suite,transcript))
       if client_verify.len==0 { return {"ok":false,"error":NET_EPROTO,"state":state} }
       mut client_finished=[20,(client_verify.len>>16)&255,(client_verify.len>>8)&255,client_verify.len&255]
-      client_finished=_q_cat(client_finished,client_verify)
-      state["transcript"]=_q_cat(transcript,client_finished)
+      client_finished=net_cat(client_finished,client_verify)
+      state["transcript"]=net_cat(transcript,client_finished)
       state["application_keys"]=app
       state["client_finished"]=client_finished
       state["stage"]="connected"
@@ -891,14 +869,14 @@ fn quic_tls_client_finished_packet(dict state) dict {
    if server_packet_number>=0 {
       def ack=quic_ack_encode(server_packet_number,0,0,[])
       if ack.len==0 { return {"ok":false,"error":NET_EPROTO} }
-      plaintext=_q_cat(ack,crypto)
+      plaintext=net_cat(ack,crypto)
    }
    def length=2+plaintext.len+16
    mut header=[0xe0,0,0,0,1,dcid.len]
-   header=_q_cat(header,dcid)
+   header=net_cat(header,dcid)
    header=header.append(scid.len)
-   header=_q_cat(header,scid)
-   header=_q_cat(header,_q_var_bytes(length))
+   header=net_cat(header,scid)
+   header=net_cat(header,_q_var_bytes(length))
    def packet_number=int(state.get("client_handshake_packet_number",0))
    def protected=quic_protect_packet(hs.get("client_key",[]),hs.get("client_iv",[]),
       hs.get("client_hp",[]),header,packet_number,2,plaintext,true,suite)
@@ -935,10 +913,10 @@ fn _quic_tls_handshake_ack_packet(dict state,int server_packet_number,int client
    if ack.len==0 { return {"ok":false,"error":NET_EPROTO} }
    def length=2+ack.len+16
    mut header=[0xe0,0,0,0,1,dcid.len]
-   header=_q_cat(header,dcid)
+   header=net_cat(header,dcid)
    header=header.append(scid.len)
-   header=_q_cat(header,scid)
-   header=_q_cat(header,_q_var_bytes(length))
+   header=net_cat(header,scid)
+   header=net_cat(header,_q_var_bytes(length))
    def protected=quic_protect_packet(hs.get("client_key",[]),hs.get("client_iv",[]),
       hs.get("client_hp",[]),header,client_packet_number,2,ack,true,suite)
    if !protected.get("ok",false) { return protected }
@@ -1559,11 +1537,11 @@ fn quic_protect_packet(list key,list iv,list hp,list header,int packet_number,
    def key_len=suite==4865?16:32
    if (suite!=4865&&suite!=4866&&suite!=4867)||key.len!=key_len||iv.len!=12||hp.len!=key_len||header.len<1||packet_number_length<1||packet_number_length>4||
    packet_number<0||packet_number>QUIC_MAX_VARINT||plaintext.len>QUIC_MAX_PACKET-64 { return {"ok":false,"error":NET_EINVAL} }
-   mut aad=_q_cat(header,_q_pn_bytes(packet_number,packet_number_length))
+   mut aad=net_cat(header,_q_pn_bytes(packet_number,packet_number_length))
    aad[0]=(int(aad[0])&252)|(packet_number_length-1)
    def sealed=_q_seal(suite,key,_q_nonce(iv,packet_number),aad,plaintext)
    if !is_list(sealed)||sealed.len!=2 { return {"ok":false,"error":NET_EPROTO} }
-   mut packet=_q_cat(aad,_q_cat(sealed[0],sealed[1]))
+   mut packet=net_cat(aad,net_cat(sealed[0],sealed[1]))
    def pn_offset=header.len
    def sample_offset=pn_offset+4
    if sample_offset+16>packet.len { return {"ok":false,"error":NET_EPROTO} }
@@ -1646,17 +1624,17 @@ fn quic_ack_encode(int largest,int delay,int first_range,list ranges=[]) list<in
    "Encode an ACK frame with gap/range pairs following the first range(RFC 9000 §19.3)."
    if largest<0||largest>QUIC_MAX_VARINT||delay<0||delay>QUIC_MAX_VARINT||first_range<0||first_range>largest||ranges.len>256 { return [] }
    mut out=[2]
-   out=_q_cat(out,_q_var_bytes(largest))
-   out=_q_cat(out,_q_var_bytes(delay))
-   out=_q_cat(out,_q_var_bytes(ranges.len))
-   out=_q_cat(out,_q_var_bytes(first_range))
+   out=net_cat(out,_q_var_bytes(largest))
+   out=net_cat(out,_q_var_bytes(delay))
+   out=net_cat(out,_q_var_bytes(ranges.len))
+   out=net_cat(out,_q_var_bytes(first_range))
    mut i=0
    while i<ranges.len {
       def gap=int(ranges[i].get("gap",0))
       def range=int(ranges[i].get("range",0))
       if gap<0||range<0||gap>QUIC_MAX_VARINT||range>QUIC_MAX_VARINT { return [] }
-      out=_q_cat(out,_q_var_bytes(gap))
-      out=_q_cat(out,_q_var_bytes(range))
+      out=net_cat(out,_q_var_bytes(gap))
+      out=net_cat(out,_q_var_bytes(range))
       i+=1
    }
    out
@@ -1766,7 +1744,7 @@ fn quic_stream_store(dict connection,int stream_id,list bytes) dict {
    if stream_id<0||stream_id>QUIC_MAX_VARINT||bytes.len>QUIC_MAX_PACKET*16 { return {"ok":false,"error":NET_EINVAL,"connection":connection} }
    def dict streams=connection.get("streams",dict())
    def current=streams.get(to_str(stream_id),[])
-   streams=streams.set(to_str(stream_id),_q_cat(current,bytes))
+   streams=streams.set(to_str(stream_id),net_cat(current,bytes))
    connection["streams"]=streams
    {"ok":true,"connection":connection}
 }
@@ -1826,17 +1804,7 @@ fn quic_varint_decode(str data,int pos=0) dict {
 
 fn quic_varint_encode_bytes(int value) list<int> {
    if value<0||value>QUIC_MAX_VARINT { return [] }
-   mut size=1
-   if value>=1073741824 { size=8 }
-   elif value>=16384 { size=4 }
-   elif value>=64 { size=2 }
-   mut out=list(size)
-   __list_set_len(out,size)
-   mut i=size-1
-   while i>=0 { out[i]=value&255 value=value>>8 i-=1 }
-   def prefix=size==1?0:(size==2?64:(size==4?128:192))
-   out[0]=(int(out[0])&63)|prefix
-   out
+   net_quic_varint(value)
 }
 
 fn quic_varint_encode(int value) str {

@@ -5,6 +5,7 @@
 ;; - RFC 1350
 module core.os.net.tftp(tftp_parse_packet, tftp_request, tftp_download, tftp_upload)
 use core
+use core.os.net.bytes (net_str_be16, net_str_u16)
 use core.str (lower, find, chr)
 use core.math.bin (bytes_to_str)
 use core.os.net.socket (udp_socket, udp_sendto, udp_recvfrom_info, close_socket,
@@ -14,25 +15,21 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_ETIMEDOUT, NET
 def TFTP_DATA_MAX = 512
 def TFTP_FILE_MAX = 16777216
 
-fn _tftp_be16(str s, int p) int { ((load8(s, p) & 255) << 8) | (load8(s, p + 1) & 255) }
-
-fn _tftp_u16(int n) str { bytes_to_str([(n >> 8) & 255, n & 255]) }
-
 fn tftp_parse_packet(str packet) dict {
    "Decode a TFTP DATA, ACK, ERROR, or OACK datagram without reading past its bounds."
    if packet.len < 2 { return {"ok": false, "error": NET_EPROTO, "opcode": 0} }
-   def op = _tftp_be16(packet, 0)
+   def op = net_str_be16(packet, 0)
    if op == 3 {
       if packet.len < 4 || packet.len > 516 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "block": _tftp_be16(packet, 2), "data": slice(packet, 4, packet.len, 1)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "block": net_str_be16(packet, 2), "data": slice(packet, 4, packet.len, 1)}
    }
    if op == 4 {
       if packet.len != 4 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "block": _tftp_be16(packet, 2)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "block": net_str_be16(packet, 2)}
    }
    if op == 5 {
       if packet.len < 5 || load8(packet, packet.len - 1) != 0 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "code": _tftp_be16(packet, 2), "message": slice(packet, 4, packet.len - 1, 1)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "code": net_str_be16(packet, 2), "message": slice(packet, 4, packet.len - 1, 1)}
    }
    if op == 6 {
       if packet.len < 4 || load8(packet, packet.len - 1) != 0 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
@@ -49,12 +46,12 @@ fn tftp_request(int opcode, str filename, str mode="octet") str {
    (m != "octet" && m != "netascii") { return "" }
    mut i = 0
    while i < filename.len { if load8(filename, i) == 0 { return "" } i += 1 }
-   _tftp_u16(opcode) + filename + chr(0) + m + chr(0)
+   net_str_u16(opcode) + filename + chr(0) + m + chr(0)
 }
 
-fn _tftp_ack(int block) str { _tftp_u16(4) + _tftp_u16(block) }
+fn _tftp_ack(int block) str { net_str_u16(4) + net_str_u16(block) }
 
-fn _tftp_error(int code, str message) str { _tftp_u16(5) + _tftp_u16(code) + message + chr(0) }
+fn _tftp_error(int code, str message) str { net_str_u16(5) + net_str_u16(code) + message + chr(0) }
 
 fn _tftp_resolve(str host) str {
    if host.len == 0 { return "" }
@@ -140,7 +137,7 @@ fn tftp_upload(str host, str filename, str data, int timeout_ms=3000, int port=6
          block = (block + 1) % 65536
          def count = (data.len - offset) < TFTP_DATA_MAX ? (data.len - offset) : TFTP_DATA_MAX
          last_count = count
-         last_packet = _tftp_u16(3) + _tftp_u16(block) + slice(data, offset, offset + count, 1)
+         last_packet = net_str_u16(3) + net_str_u16(block) + slice(data, offset, offset + count, 1)
          if udp_sendto(fd, ip, tid == 0 ? port : tid, last_packet) != last_packet.len { _ = close_socket(fd) return {"ok": false, "error": NET_EIO} }
          offset += count
          waiting_ack = true

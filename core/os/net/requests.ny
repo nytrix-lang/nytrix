@@ -23,6 +23,7 @@ use core.os.net.h2 as h2
 use core.os.net.uri (uri_parse, uri_part)
 use core.os.net.context as netctx
 use core
+use core.os.net.text (net_truthy)
 use core.dict as _d
 use core.str
 use core.math.parse.data.json as jsonlib
@@ -51,16 +52,6 @@ fn _missing(any value) bool {
    if __is_nil(value) { return true }
    if is_int(value) { return int(value) == 0 }
    false
-}
-
-fn _truthy(any v, bool fallback=false) bool {
-   if v == nil { return fallback }
-   if is_int(v) { return v != 0 }
-   if is_str(v) {
-      def s = lower(strip(v))
-      return !(s == "" || s == "0" || s == "false" || s == "off" || s == "no")
-   }
-   v ? true : false
 }
 
 fn _int_opt(any d, str key, int fallback) int {
@@ -481,8 +472,8 @@ fn prepare_request(any method, any url=0, any data=0, any headers=0, any options
    def ctx_timeout = ctx.get("timeout_ms", -1)
    def timeout_fallback = ctx_timeout > 0 ? max(1, ctx_timeout / 1000) : 60
    def timeout_sec = _int_opt(spec, "timeout_sec", _int_opt(spec, "timeout", timeout_fallback))
-   mut parsed = _truthy(spec.get("parsed", true), true)
-   if _truthy(spec.get("raw", false), false) { parsed = false }
+   mut parsed = net_truthy(spec.get("parsed", true), true)
+   if net_truthy(spec.get("raw", false), false) { parsed = false }
    return {
       "method": m, "url": req_url, "body": has_body ? body : 0,
       "headers": out_headers, "options": curl_opts, "timeout_sec": timeout_sec,
@@ -608,7 +599,7 @@ fn _send_prepared(dict p) any {
    def opts = p.get("options", 0)
    def parsed = p.get("parsed", true)
    def native_h2 = lower(to_str(opts.get("transport", ""))) == "h2"
-   def prefer_curl = _truthy(opts.get("curl", true), true) && lower(to_str(opts.get("transport", ""))) != "socket"
+   def prefer_curl = net_truthy(opts.get("curl", true), true) && lower(to_str(opts.get("transport", ""))) != "socket"
    _req_log(opts, "info", _request_label(method, url))
    if _log_enabled(opts, "debug") {
       _log_prepared_debug(opts, p, prefer_curl && !native_h2)
@@ -671,7 +662,7 @@ fn requests(any url, any method="GET", any data=0, any headers=0, bool parsed=tr
    "Unified requests entrypoint. Pass either `(url, method, data, headers, parsed, options)` or one dict."
    if is_dict(url) {
       def p = prepare_request(url)
-      p["parsed"] = _truthy(url.get("parsed", parsed), parsed) && !_truthy(url.get("raw", false), false)
+      p["parsed"] = net_truthy(url.get("parsed", parsed), parsed) && !net_truthy(url.get("raw", false), false)
       return _send_prepared(p)
    }
    def p = prepare_request(method, url, data, headers, options)

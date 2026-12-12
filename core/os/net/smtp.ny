@@ -6,6 +6,7 @@
 module core.os.net.smtp(smtp_parse_reply, smtp_connect, smtp_command, smtp_starttls,
    smtp_auth_plain, smtp_auth_login, smtp_send_mail, smtp_quit, smtp_close)
 use core
+use core.os.net.text (net_has_ctl)
 use core.str (strip, find, split)
 use core.math.bin (str_to_bytes, bytes_to_base64, bytes_to_str, zero_list)
 use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
@@ -14,16 +15,6 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def SMTP_MAX_REPLY = 32768
 def SMTP_MAX_LINE = 8192
-
-fn _smtp_has_ctl(str s) bool {
-   mut i = 0
-   while i < s.len {
-      def c = load8(s, i) & 255
-      if c < 32 || c == 127 { return true }
-      i += 1
-   }
-   false
-}
 
 fn smtp_parse_reply(str raw) dict {
    "Parse a single or multiline SMTP reply and require matching codes on continuation lines."
@@ -134,7 +125,7 @@ fn smtp_connect(str host, int port=25, int timeout_ms=10000) dict {
 }
 
 fn smtp_command(dict session, str command) dict {
-   if command.len == 0 || _smtp_has_ctl(command) || int(session.get("fd", -1)) < 0 || session.get("closed", false) {
+   if command.len == 0 || net_has_ctl(command) || int(session.get("fd", -1)) < 0 || session.get("closed", false) {
       return {"ok": false, "error": NET_EINVAL, "session": session}
    }
    def sent = _smtp_send(session, command + "\r\n")
@@ -157,7 +148,7 @@ fn smtp_starttls(dict session, list roots=[]) dict {
 
 fn smtp_auth_plain(dict session, str user, str password) dict {
    if !session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
-   if user.len == 0 || _smtp_has_ctl(user) || _smtp_has_ctl(password) {
+   if user.len == 0 || net_has_ctl(user) || net_has_ctl(password) {
       return {"ok": false, "error": NET_EINVAL, "session": session}
    }
    mut credentials=str_to_bytes(chr(0)+user+chr(0)+password)
@@ -168,7 +159,7 @@ fn smtp_auth_plain(dict session, str user, str password) dict {
 
 fn smtp_auth_login(dict session, str user, str password) dict {
    if !session.get("secure",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
-   if user.len == 0 || _smtp_has_ctl(user) || _smtp_has_ctl(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
+   if user.len == 0 || net_has_ctl(user) || net_has_ctl(password) { return {"ok": false, "error": NET_EINVAL, "session": session} }
    def first = smtp_command(session, "AUTH LOGIN")
    if !first.get("ok", false) || int(first.get("code",0)) != 334 { return first.set("ok", false).set("error", NET_EPROTO) }
    mut user_bytes=str_to_bytes(user)

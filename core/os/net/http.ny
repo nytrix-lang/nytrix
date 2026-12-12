@@ -9,6 +9,7 @@ use core.os.net.socket
 use core.os.net.context as netctx
 use core.os.net.h1 (h1_parse_response_head, h1_chunked_new, h1_chunked_feed)
 use core
+use core.os.net.text (net_has_ctl_header, net_is_token)
 use core.dict as _d
 use core.str
 use core.common as common
@@ -51,37 +52,6 @@ fn _http_parse_port(any pstr, int default_port) int {
    def p = atoi(pstr)
    if p < 1 || p > 65535 { return default_port }
    p
-}
-
-fn _http_has_ctl(any s) bool {
-   if !is_str(s) { return true }
-   mut i = 0
-   def n = s.len
-   while i < n {
-      def c = load8(s, i) & 255
-      if (c < 32 && c != 9) || c == 127 { return true }
-      i += 1
-   }
-   false
-}
-
-fn _http_is_tchar(int c) bool {
-   ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-      c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
-      c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
-      c == 96 || c == 124 || c == 126)
-}
-
-fn _http_valid_token(any s) bool {
-   if !is_str(s) { return false }
-   def n = s.len
-   if n == 0 { return false }
-   mut i = 0
-   while i < n {
-      if !_http_is_tchar(load8(s, i)) { return false }
-      i += 1
-   }
-   true
 }
 
 fn _http_parse_dec_bounded(any s, int max_v) int {
@@ -277,9 +247,9 @@ fn _http_headers_to_lines(any headers) str {
       def k = pair.get(0)
       def v = pair.get(1)
       def kn = is_str(k) ? strip(k) : ""
-      if kn.len > 0 && _http_valid_token(kn) {
+      if kn.len > 0 && net_is_token(kn) {
          def vv = is_str(v) ? v : f"{v}"
-         if !_http_has_ctl(vv) { b = builder_append(b, f"{kn}: {vv}\r\n") }
+         if !net_has_ctl_header(vv) { b = builder_append(b, f"{kn}: {vv}\r\n") }
       }
       i += 1
    }
@@ -313,8 +283,8 @@ fn _http_normalize_target(any path) str {
 }
 
 fn _http_request(any method, any host, int port, any path, any data=0, any headers=0) str {
-   if !_http_valid_token(method) { return "" }
-   if !is_str(host) || host.len == 0 || _http_has_ctl(host) { return "" }
+   if !net_is_token(method) { return "" }
+   if !is_str(host) || host.len == 0 || net_has_ctl_header(host) { return "" }
    def fd = socket_connect(host, port)
    if fd < 0 { return "" }
    defer { close_socket(fd) }
@@ -322,7 +292,7 @@ fn _http_request(any method, any host, int port, any path, any data=0, any heade
    mut body = ""
    if data != 0 { body = is_str(data) ? data : f"{data}" }
    mut target = _http_normalize_target(path)
-   if _http_has_ctl(target) { return "" }
+   if net_has_ctl_header(target) { return "" }
    mut b = Builder(512)
    b = builder_append(b, f"{method} {target} HTTP/1.1\r\n")
    mut host_hdr = host

@@ -10,6 +10,7 @@ module core.os.net.h1(h1_parse_response_head, h1_chunked_new, h1_chunked_feed,
    h1_response_new, h1_response_feed, h1_pipeline_enqueue, h1_pipeline_pending,
    h1_pipeline_pop, h1_keep_alive)
 use core
+use core.os.net.text (net_is_tchar)
 use core.str (lower, strip, find, upper, split)
 use core.dict as _d
 use core.os.net.err (NET_OK, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
@@ -30,13 +31,6 @@ fn _h1_crlf(str s, int start) int {
    }
    if start < s.len && load8(s, s.len - 1) == 10 { return -1 }
    -2
-}
-
-fn _h1_token_byte(int c) bool {
-   ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-      c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
-      c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
-      c == 96 || c == 124 || c == 126)
 }
 
 fn _h1_trim_ows(str s) str {
@@ -103,7 +97,7 @@ fn h1_parse_response_head(str raw) dict {
       def name0 = _h1_sub(head, pos, pos + colon)
       mut k = 0
       while k < name0.len {
-         if !_h1_token_byte(load8(name0, k)) { return _h1_head_fail(NET_EPROTO, "invalid header name") }
+         if !net_is_tchar(load8(name0, k)) { return _h1_head_fail(NET_EPROTO, "invalid header name") }
          k += 1
       }
       def name = lower(name0)
@@ -212,7 +206,7 @@ fn h1_chunked_feed(dict decoder, str data, bool eof=false) dict {
                if colon <= 0 { return _h1_chunk_fail(decoder, NET_EPROTO, "invalid trailer").set("output", "") }
                def name = lower(_h1_sub(line, 0, colon))
                mut k = 0
-               while k < name.len { if !_h1_token_byte(load8(name, k)) { return _h1_chunk_fail(decoder, NET_EPROTO, "invalid trailer name").set("output", "") } k += 1 }
+               while k < name.len { if !net_is_tchar(load8(name, k)) { return _h1_chunk_fail(decoder, NET_EPROTO, "invalid trailer name").set("output", "") } k += 1 }
                if name == "content-length" || name == "transfer-encoding" || name == "host" {
                   return _h1_chunk_fail(decoder, NET_EPROTO, "forbidden framing trailer").set("output", "")
                }

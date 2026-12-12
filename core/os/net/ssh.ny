@@ -11,6 +11,7 @@ module core.os.net.ssh(ssh_parse_identification, ssh_parse_packet, ssh_parse_kex
    ssh_channel_open_session, ssh_channel_request, ssh_channel_write,
    ssh_channel_read, ssh_channel_close)
 use core
+use core.os.net.bytes (net_u32_list)
 use core.str (startswith, split, find)
 use core.math.hash (sha256_bytes)
 use core.math.bin (bytes_to_str, bytes_to_base64, bytes_to_hex, zero_list)
@@ -31,10 +32,6 @@ fn _ssh_sub(str data,int start,int end) str {
    bytes_to_str(raw)
 }
 
-fn _ssh_u32(int n) list<int> {
-   [(n>>24)&255,(n>>16)&255,(n>>8)&255,n&255]
-}
-
 fn _ssh_reverse(list value) list<int> {
    mut out=[]
    mut i=value.len-1
@@ -50,7 +47,7 @@ fn _ssh_add(list left,list right) list<int> {
 }
 
 fn _ssh_wire_string(str value) list<int> {
-   mut out=_ssh_u32(value.len)
+   mut out=net_u32_list(value.len)
    mut i=0
    while i<value.len { out=out.append(load8(value,i)&255) i+=1 }
    out
@@ -62,7 +59,7 @@ fn ssh_mpint(list little_endian) list<int> {
    if end<0 { return [0,0,0,0] }
    def sign=(int(little_endian.get(end,0))&128)!=0
    def n=end+1+(sign?1:0)
-   mut out=_ssh_u32(n)
+   mut out=net_u32_list(n)
    if sign { out=out.append(0) }
    mut i=end
    while i>=0 { out=out.append(int(little_endian.get(i,0))&255) i-=1 }
@@ -129,14 +126,14 @@ fn ssh_curve25519_exchange_hash(str client_version,str server_version,list clien
    mut transcript=[]
    transcript=_ssh_add(transcript,_ssh_wire_string(client_version))
    transcript=_ssh_add(transcript,_ssh_wire_string(server_version))
-   transcript=_ssh_add(transcript,_ssh_u32(client_kexinit.len))
+   transcript=_ssh_add(transcript,net_u32_list(client_kexinit.len))
    transcript=_ssh_add(transcript,client_kexinit)
-   transcript=_ssh_add(transcript,_ssh_u32(server_kexinit.len))
+   transcript=_ssh_add(transcript,net_u32_list(server_kexinit.len))
    transcript=_ssh_add(transcript,server_kexinit)
    transcript=_ssh_add(transcript,_ssh_wire_string(server_host_key))
-   transcript=_ssh_add(transcript,_ssh_u32(client_ephemeral.len))
+   transcript=_ssh_add(transcript,net_u32_list(client_ephemeral.len))
    transcript=_ssh_add(transcript,client_ephemeral)
-   transcript=_ssh_add(transcript,_ssh_u32(server_ephemeral.len))
+   transcript=_ssh_add(transcript,net_u32_list(server_ephemeral.len))
    transcript=_ssh_add(transcript,server_ephemeral)
    transcript=_ssh_add(transcript,k)
    sha256_bytes(transcript)
@@ -198,10 +195,10 @@ fn ssh_gcm_encrypt_packet(list key,list iv,int sequence,list payload) list<int> 
    i=0
    while i<random.len { plaintext=plaintext.append(int(random.get(i,0))&255) i+=1 }
    random=[]
-   def aad=_ssh_u32(packet_length)
+   def aad=net_u32_list(packet_length)
    def nonce=_ssh_nonce(iv,sequence)
    def encrypted=gcm_encrypt(key,nonce,aad,plaintext)
-   mut out=_ssh_u32(packet_length)
+   mut out=net_u32_list(packet_length)
    out=_ssh_add(out,encrypted.get(0,[]))
    out=_ssh_add(out,encrypted.get(1,[]))
    plaintext=zero_list(plaintext.len)
@@ -217,7 +214,7 @@ fn ssh_gcm_decrypt_packet(list key,list iv,int sequence,list packet) dict {
    while i<4+packet_length { ciphertext=ciphertext.append(int(packet[i])&255) i+=1 }
    mut tag=[]
    while i<packet.len { tag=tag.append(int(packet[i])&255) i+=1 }
-   def plain=gcm_decrypt(key,_ssh_nonce(iv,sequence),_ssh_u32(packet_length),ciphertext,tag)
+   def plain=gcm_decrypt(key,_ssh_nonce(iv,sequence),net_u32_list(packet_length),ciphertext,tag)
    if plain==nil||plain.len!=packet_length||plain.len%16!=0 { return {"ok":false,"error":NET_EPROTO} }
    def padding=int(plain.get(0,0))
    if padding<4||padding>packet_length-2 { return {"ok":false,"error":NET_EPROTO} }
@@ -279,7 +276,7 @@ fn _ssh_plain_packet(list payload) list<int> {
    mut padding=8-((payload.len+5)%8)
    if padding<4 { padding+=8 }
    def n=payload.len+1+padding
-   mut out=_ssh_u32(n)
+   mut out=net_u32_list(n)
    out=out.append(padding)
    out=_ssh_add(out,payload)
    def random=tls13_random_bytes(padding)
@@ -382,9 +379,9 @@ fn ssh_channel_open_session(dict session,int channel_id=0,int window=2097152,int
    if session.get("channel_open",false) { return {"ok":false,"error":NET_EPROTO,"stage":"channel-already-open","session":session} }
    mut payload=[90]
    payload=_ssh_add(payload,_ssh_wire_string("session"))
-   payload=_ssh_add(payload,_ssh_u32(channel_id))
-   payload=_ssh_add(payload,_ssh_u32(window))
-   payload=_ssh_add(payload,_ssh_u32(max_packet))
+   payload=_ssh_add(payload,net_u32_list(channel_id))
+   payload=_ssh_add(payload,net_u32_list(window))
+   payload=_ssh_add(payload,net_u32_list(max_packet))
    def sent=ssh_send(session,payload)
    if !sent.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"stage":"channel-open-send","session":session} }
    session=sent.get("session",session)
@@ -421,7 +418,7 @@ fn ssh_channel_request(dict session,str request,bool want_reply=true,list reques
       return {"ok":false,"error":NET_EPROTO,"stage":"channel-request-arguments","session":session}
    }
    mut payload=[98]
-   payload=_ssh_add(payload,_ssh_u32(int(session.get("channel_remote",-1))))
+   payload=_ssh_add(payload,net_u32_list(int(session.get("channel_remote",-1))))
    payload=_ssh_add(payload,_ssh_wire_string(request))
    payload=payload.append(want_reply?1:0)
    payload=_ssh_add(payload,request_data)
@@ -451,7 +448,7 @@ fn ssh_channel_write(dict session,list data) dict {
    if !session.get("channel_open",false)||data.len==0||data.len>int(session.get("channel_send_max",0))||
    data.len>int(session.get("channel_send_window",0)) { return {"ok":false,"error":NET_EPROTO,"stage":"channel-write-window","session":session} }
    mut payload=[94]
-   payload=_ssh_add(payload,_ssh_u32(int(session.get("channel_remote",-1))))
+   payload=_ssh_add(payload,net_u32_list(int(session.get("channel_remote",-1))))
    payload=_ssh_add(payload,_ssh_wire_string(bytes_to_str(data)))
    def sent=ssh_send(session,payload)
    if !sent.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"stage":"channel-write-send","session":session} }
@@ -477,8 +474,8 @@ fn ssh_channel_read(dict session,int max_bytes=32768) dict {
          if !data.get("ok",false)||int(data.get("next",0))!=raw.len||to_str(data.get("value","" )).len>max_bytes { return {"ok":false,"error":NET_EPROTO,"stage":"channel-read-data","session":session} }
          def received=to_str(data.get("value",""))
          mut adjust=[93]
-         adjust=_ssh_add(adjust,_ssh_u32(int(session.get("channel_remote",-1))))
-         adjust=_ssh_add(adjust,_ssh_u32(received.len))
+         adjust=_ssh_add(adjust,net_u32_list(int(session.get("channel_remote",-1))))
+         adjust=_ssh_add(adjust,net_u32_list(received.len))
          def adjusted=ssh_send(session,adjust)
          if !adjusted.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"stage":"channel-window-adjust","session":session} }
          session=adjusted.get("session",session)
@@ -501,7 +498,7 @@ fn ssh_channel_read(dict session,int max_bytes=32768) dict {
 fn ssh_channel_close(dict session) dict {
    if !session.get("channel_open",false) { return {"ok":true,"error":NET_OK,"session":session} }
    mut payload=[97]
-   payload=_ssh_add(payload,_ssh_u32(int(session.get("channel_remote",-1))))
+   payload=_ssh_add(payload,net_u32_list(int(session.get("channel_remote",-1))))
    def sent=ssh_send(session,payload)
    if !sent.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"session":session} }
    session=sent.get("session",session)

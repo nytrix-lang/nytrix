@@ -5,6 +5,7 @@
 module core.os.net.mqtt(mqtt_parse_packet, mqtt_encode_remaining, mqtt_connect_packet,
    mqtt_publish_packet, mqtt_connect, mqtt_publish, mqtt_subscribe, mqtt_ping, mqtt_close)
 use core
+use core.os.net.bytes (net_str_be16)
 use core.str (find)
 use core.math.bin (bytes_to_str, str_to_bytes, zero_list)
 use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
@@ -16,8 +17,6 @@ def MQTT_MAX_PACKET = 1048576
 fn _mqtt_octet(int v) str { bytes_to_str([v & 255]) }
 
 fn _mqtt_u16(int v) str { _mqtt_octet((v >> 8) & 255) + _mqtt_octet(v & 255) }
-
-fn _mqtt_read_u16(str s, int p) int { ((load8(s, p) & 255) << 8) | (load8(s, p + 1) & 255) }
 
 fn mqtt_encode_remaining(int n) str {
    if n < 0 || n > 268435455 { return "" }
@@ -197,7 +196,7 @@ fn _mqtt_next_id(dict session) dict {
 fn _mqtt_ack_id(dict packet) int {
    def body = to_str(packet.get("body", ""))
    if body.len < 2 { return -1 }
-   _mqtt_read_u16(body, 0)
+   net_str_be16(body, 0)
 }
 
 fn mqtt_publish(dict session, str topic, str payload, int qos=0, bool retain=false) dict {

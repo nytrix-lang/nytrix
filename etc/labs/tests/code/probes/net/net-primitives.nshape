@@ -1,0 +1,47 @@
+shape net_shared_byte_and_text_primitives {
+  family "code/probes/net"
+  generator "regression"
+  features ["net", "bytes", "token", "options", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "NET-PRIMITIVES-OK"
+  source ny <<'NY'
+use core
+use core.os.net.bytes (net_cat, net_bytes_eq, net_be16, net_be24, net_be32, net_put_u16,
+   net_put_u24, net_put_u32, net_u32_list, net_str_be16, net_str_be32, net_str_u16, net_str_u32)
+use core.os.net.text (net_has_ctl, net_has_ctl_header, net_is_tchar, net_is_token,
+   net_truthy, net_opt_bool)
+
+;; core.os.net.bytes replaced per-protocol copies in h2, quic, tls13, x509,
+;; tftp, mqtt, sftp and ssh; readers are bounds-checked (-1 past the end).
+def joined = net_cat([1, 2, 300], [4])
+assert(net_bytes_eq(joined, [1, 2, 44, 4]), "concat masks to octets")
+assert(!net_bytes_eq([1, 2], [1, 2, 3]), "length mismatch is unequal")
+def framed = net_put_u32(net_put_u24(net_put_u16([], 0x1234), 0x56789a), 0xdeadbeef)
+assert(net_bytes_eq(framed, [0x12, 0x34, 0x56, 0x78, 0x9a, 0xde, 0xad, 0xbe, 0xef]), "big-endian writers")
+assert(net_be16(framed, 0) == 0x1234 && net_be24(framed, 2) == 0x56789a, "list readers")
+assert(net_be32(framed, 5) == 0xdeadbeef, "32-bit list reader")
+assert(net_be16(framed, 8) == -1 && net_be32(framed, 6) == -1 && net_be16(framed, -1) == -1,
+   "list readers stop at the bounds")
+assert(net_bytes_eq(net_u32_list(258), [0, 0, 1, 2]), "u32 list")
+def wire = net_str_u16(0xabcd) + net_str_u32(0x01020304)
+assert(wire.len == 6 && net_str_be16(wire, 0) == 0xabcd && net_str_be32(wire, 2) == 0x01020304,
+   "string writers and readers round-trip")
+assert(net_str_be32(wire, 3) == -1 && net_str_be16(wire, 5) == -1, "string readers stop at the bounds")
+
+;; Wire text: strict controls for command arguments; field values allow TAB.
+assert(net_has_ctl("a\tb") && net_has_ctl("x\r\n") && !net_has_ctl("plain text"), "strict ctl")
+assert(!net_has_ctl_header("a\tb") && net_has_ctl_header("a\nb") && net_has_ctl_header(nil),
+   "header ctl allows TAB and rejects non-strings")
+assert(net_is_token("X-Request-Id") && !net_is_token("bad name") && !net_is_token("") &&
+   !net_is_token(nil) && net_is_tchar(33) && !net_is_tchar(58), "RFC 9110 tokens")
+
+;; Options: an explicit 0 or false is off (context.ny once mapped 0 to the
+;; fallback, so `color: 0` turned colors on); nil and missing keep fallback.
+assert(!net_truthy(0, true) && !net_truthy(false, true) && net_truthy(nil, true), "0/false off, nil falls back")
+assert(!net_truthy("Never", true) && !net_truthy(" off ", true) && net_truthy("yes"), "string spellings")
+assert(!net_opt_bool({"follow": false}, "follow", true) && net_opt_bool({}, "follow", true) &&
+   !net_opt_bool({"color": 0}, "color", true), "option lookup")
+print("NET-PRIMITIVES-OK")
+NY
+}

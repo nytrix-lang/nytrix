@@ -15,6 +15,7 @@ module core.os.net.tls13(tls13_hash_len, tls13_expand_label, tls13_derive_secret
    tls13_parse_certificate_verify, tls13_parse_finished, tls13_random_bytes,
    tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
 use core
+use core.os.net.bytes (net_cat, net_put_u16, net_put_u24, net_be16, net_be24, net_quic_varint)
 use core.math.hash (sha256, sha256_bytes, sha384_bytes, sha256_hmac, sha384_hmac)
 use core.math.hash.hkdf (hkdf_extract, hkdf_expand, hkdf_expand_label)
 use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt)
@@ -103,8 +104,8 @@ fn _t_p256_keypair() dict {
       return {"ok":false,"private":private}
    }
    mut public=[4]
-   public=_t_cat(public,long_to_bytes(point[0],32))
-   public=_t_cat(public,long_to_bytes(point[1],32))
+   public=net_cat(public,long_to_bytes(point[0],32))
+   public=net_cat(public,long_to_bytes(point[1],32))
    if public.len!=65 { _=_t_wipe(private) }
    {"ok":public.len==65,"private":private,"public":public}
 }
@@ -201,9 +202,9 @@ fn _t_cv_input(list transcript_hash) list<int> {
    mut out=[]
    mut i=0
    while i<64 { out=out.append(32) i+=1 }
-   out=_t_cat(out,_t_bytes("TLS 1.3, server CertificateVerify"))
+   out=net_cat(out,_t_bytes("TLS 1.3, server CertificateVerify"))
    out=out.append(0)
-   _t_cat(out,transcript_hash)
+   net_cat(out,transcript_hash)
 }
 
 fn tls13_verify_certificate_verify(dict cert, int scheme, list transcript_hash, list signature) bool {
@@ -223,9 +224,9 @@ fn tls13_hrr_transcript(int suite, list client_hello, list hrr) list<int> {
    if hlen==0 || client_hello.len<4 || hrr.len<4 { return [] }
    def hash=_t_hash(suite,client_hello)
    mut synthetic=[254]
-   synthetic=_t_u24(synthetic,hash.len)
-   synthetic=_t_cat(synthetic,hash)
-   _t_cat(synthetic,hrr)
+   synthetic=net_put_u24(synthetic,hash.len)
+   synthetic=net_cat(synthetic,hash)
+   net_cat(synthetic,hrr)
 }
 
 fn tls13_state_accept(dict session, int msg_type) dict {
@@ -273,22 +274,6 @@ fn tls13_nonce(list iv, int seq) list<int> {
    out
 }
 
-fn _t_cat(list a, list b) list<int> {
-   mut out=list(a.len+b.len)
-   __list_set_len(out,a.len+b.len)
-   mut i=0
-   while i<a.len {
-      out[i]=int(a.get(i)) & 255
-      i+=1
-   }
-   i=0
-   while i<b.len {
-      out[a.len+i]=int(b.get(i)) & 255
-      i+=1
-   }
-   out
-}
-
 fn _t_header(int typ, int n) list<int> {
    [typ,3,3,(n >> 8) & 255,n & 255]
 }
@@ -297,7 +282,7 @@ fn tls13_encrypt_record(int suite, list key, list iv, int seq, int content_type,
    if seq < 0 || seq >= 9223372036854775807 || plaintext.len > TLS13_MAX_PLAIN || pad < 0 || pad > 255 ||
    (content_type != 20 && content_type != 21 && content_type != 22 && content_type != 23) { return {"ok":false,"error":NET_EINVAL} }
    if iv.len != 12 { return {"ok":false,"error":NET_EINVAL} }
-   def inner = _t_cat(_t_cat(plaintext,[content_type]),zero_list(pad))
+   def inner = net_cat(net_cat(plaintext,[content_type]),zero_list(pad))
    def body_len = inner.len + 16
    if body_len > TLS13_MAX_CIPHER { return {"ok":false,"error":NET_EOVERFLOW} }
    def hdr = _t_header(23,body_len)
@@ -311,7 +296,7 @@ fn tls13_encrypt_record(int suite, list key, list iv, int seq, int content_type,
       sealed = gcm_encrypt(key,nonce,hdr,inner)
    } else { return {"ok":false,"error":NET_EINVAL} }
    if !is_list(sealed) || sealed.len != 2 { return {"ok":false,"error":NET_EPROTO} }
-   def record = _t_cat(_t_cat(hdr,sealed.get(0)),sealed.get(1))
+   def record = net_cat(net_cat(hdr,sealed.get(0)),sealed.get(1))
    {"ok":true,"record":record,"next_seq":seq+1}
 }
 
@@ -362,31 +347,6 @@ fn tls13_decrypt_record(int suite, list key, list iv, int seq, list record) dict
    {"ok":true,"type":typ,"content":content,"next_seq":seq+1}
 }
 
-fn _t_u16(list a, int x) list<int> {
-   mut out=list(a.len+2)
-   mut i=0
-   while i<a.len {
-      out[i]=int(a[i]) & 255
-      i+=1
-   }
-   out[a.len]=(x >> 8) & 255
-   out[a.len+1]=x & 255
-   out
-}
-
-fn _t_u24(list a, int x) list<int> {
-   mut out=list(a.len+3)
-   mut i=0
-   while i<a.len {
-      out[i]=int(a[i]) & 255
-      i+=1
-   }
-   out[a.len]=(x >> 16) & 255
-   out[a.len+1]=(x >> 8) & 255
-   out[a.len+2]=x & 255
-   out
-}
-
 fn _t_bytes(str s) list<int> {
    mut out=list(s.len)
    mut i=0
@@ -395,16 +355,6 @@ fn _t_bytes(str s) list<int> {
       i+=1
    }
    out
-}
-
-fn _t_be16(list b, int p) int {
-   if p<0 || p+2>b.len { return -1 }
-   ((int(b[p]) & 255) << 8) | (int(b[p+1]) & 255)
-}
-
-fn _t_be24(list b, int p) int {
-   if p<0 || p+3>b.len { return -1 }
-   ((int(b[p]) & 255) << 16) | ((int(b[p+1]) & 255) << 8) | (int(b[p+2]) & 255)
 }
 
 fn _t_take(list b, int p, int n) list<int> {
@@ -430,7 +380,7 @@ fn _t_hrr_random(list b) bool {
 }
 
 fn tls13_parse_server_hello(list b) dict {
-   if b.len<40 || _t_be16(b,0)!=0x0303 { return {"ok":false,"error":NET_EBADRESP} }
+   if b.len<40 || net_be16(b,0)!=0x0303 { return {"ok":false,"error":NET_EBADRESP} }
    def random=_t_take(b,2,32)
    mut p=34
    def sid_len=int(b[p]) & 255
@@ -438,11 +388,11 @@ fn tls13_parse_server_hello(list b) dict {
    if sid_len>32 || p+sid_len+5>b.len { return {"ok":false,"error":NET_EBADRESP} }
    def sid=_t_take(b,p,sid_len)
    p+=sid_len
-   def suite=_t_be16(b,p)
+   def suite=net_be16(b,p)
    p+=2
    if b[p]!=0 { return {"ok":false,"error":NET_EPROTO} }
    p+=1
-   def ext_len=_t_be16(b,p)
+   def ext_len=net_be16(b,p)
    p+=2
    if ext_len<0 || p+ext_len!=b.len { return {"ok":false,"error":NET_EBADRESP} }
    mut version_ok=false
@@ -451,22 +401,22 @@ fn tls13_parse_server_hello(list b) dict {
    def hrr=_t_hrr_random(random)
    while p<b.len {
       if p+4>b.len { return {"ok":false,"error":NET_EBADRESP} }
-      def typ=_t_be16(b,p)
-      def n=_t_be16(b,p+2)
+      def typ=net_be16(b,p)
+      def n=net_be16(b,p+2)
       p+=4
       if n<0 || p+n>b.len { return {"ok":false,"error":NET_EBADRESP} }
       if typ==43 {
-         if n!=2 || _t_be16(b,p)!=0x0304 { return {"ok":false,"error":NET_EPROTO} }
+         if n!=2 || net_be16(b,p)!=0x0304 { return {"ok":false,"error":NET_EPROTO} }
          version_ok=true
       }
       if typ==51 {
          if hrr {
             if n!=2 { return {"ok":false,"error":NET_EBADRESP} }
-            group=_t_be16(b,p)
+            group=net_be16(b,p)
          } else {
             if n<4 { return {"ok":false,"error":NET_EBADRESP} }
-            group=_t_be16(b,p)
-            def key_len=_t_be16(b,p+2)
+            group=net_be16(b,p)
+            def key_len=net_be16(b,p+2)
             if (group==29 && key_len!=32) || (group==23 && key_len!=65) || (group!=29 && group!=23) || n!=key_len+4 {
                return {"ok":false,"error":NET_EBADRESP}
             }
@@ -483,7 +433,7 @@ fn tls13_parse_server_hello(list b) dict {
 
 fn tls13_parse_encrypted_extensions(list b) dict {
    if b.len<2 { return {"ok":false,"error":NET_EBADRESP} }
-   def n=_t_be16(b,0)
+   def n=net_be16(b,0)
    if n!=b.len-2 { return {"ok":false,"error":NET_EBADRESP} }
    mut p=2
    mut alpn=""
@@ -491,13 +441,13 @@ fn tls13_parse_encrypted_extensions(list b) dict {
    mut quic_transport_parameters_seen=false
    while p<b.len {
       if p+4>b.len { return {"ok":false,"error":NET_EBADRESP} }
-      def typ=_t_be16(b,p)
-      def size=_t_be16(b,p+2)
+      def typ=net_be16(b,p)
+      def size=net_be16(b,p+2)
       p+=4
       if size<0 || p+size>b.len { return {"ok":false,"error":NET_EBADRESP} }
       if typ==16 {
          if size<3 { return {"ok":false,"error":NET_EBADRESP} }
-         def list_len=_t_be16(b,p)
+         def list_len=net_be16(b,p)
          def name_len=int(b[p+2]) & 255
          if list_len!=size-2 || name_len+3!=size { return {"ok":false,"error":NET_EBADRESP} }
          def name=_t_take(b,p+3,name_len)
@@ -524,19 +474,19 @@ fn tls13_parse_certificate(list b) dict {
    p+=1
    if p+ctx_len+3>b.len { return {"ok":false,"error":NET_EBADRESP} }
    p+=ctx_len
-   def list_len=_t_be24(b,p)
+   def list_len=net_be24(b,p)
    p+=3
    if list_len<0 || p+list_len!=b.len { return {"ok":false,"error":NET_EBADRESP} }
    def list_end=p+list_len
    mut certs=[]
    while p<list_end {
       if p+3>list_end { return {"ok":false,"error":NET_EBADRESP} }
-      def n=_t_be24(b,p)
+      def n=net_be24(b,p)
       p+=3
       if n<=0 || n>1048576 || p+n+2>list_end { return {"ok":false,"error":NET_EBADRESP} }
       certs=certs.append(_t_take(b,p,n))
       p+=n
-      def ext_len=_t_be16(b,p)
+      def ext_len=net_be16(b,p)
       p+=2
       if ext_len<0 || p+ext_len>list_end { return {"ok":false,"error":NET_EBADRESP} }
       p+=ext_len
@@ -548,8 +498,8 @@ fn tls13_parse_certificate(list b) dict {
 
 fn tls13_parse_certificate_verify(list b) dict {
    if b.len<4 { return {"ok":false,"error":NET_EBADRESP} }
-   def scheme=_t_be16(b,0)
-   def n=_t_be16(b,2)
+   def scheme=net_be16(b,0)
+   def n=net_be16(b,2)
    if n<=0 || n!=b.len-4 { return {"ok":false,"error":NET_EBADRESP} }
    {"ok":true,"scheme":scheme,"signature":_t_take(b,4,n)}
 }
@@ -564,82 +514,68 @@ fn tls13_client_hello(str host, list random, list key_share, list session_id=[],
    if (key_share_group==29 && key_share.len!=32) || (key_share_group==23 && key_share.len!=65) || (key_share_group!=29 && key_share_group!=23) { return [] }
    def sid = session_id
    mut body=[]
-   body=_t_u16(body,0x0303)
-   body=_t_cat(body,random)
-   body=_t_cat(body,[sid.len])
-   body=_t_cat(body,sid)
-   body=_t_u16(body,6)
-   body=_t_u16(body,0x1301)
-   body=_t_u16(body,0x1302)
-   body=_t_u16(body,0x1303)
-   body=_t_cat(body,[1,0])
+   body=net_put_u16(body,0x0303)
+   body=net_cat(body,random)
+   body=net_cat(body,[sid.len])
+   body=net_cat(body,sid)
+   body=net_put_u16(body,6)
+   body=net_put_u16(body,0x1301)
+   body=net_put_u16(body,0x1302)
+   body=net_put_u16(body,0x1303)
+   body=net_cat(body,[1,0])
    mut exts=[]
    ;; SNI extension
    def hn=_t_bytes(host)
-   mut sni=_t_u16([],hn.len+3)
-   sni=_t_cat(sni,[0])
-   sni=_t_u16(sni,hn.len)
-   sni=_t_cat(sni,hn)
-   exts=_t_u16(exts,0)
-   exts=_t_u16(exts,sni.len)
-   exts=_t_cat(exts,sni)
+   mut sni=net_put_u16([],hn.len+3)
+   sni=net_cat(sni,[0])
+   sni=net_put_u16(sni,hn.len)
+   sni=net_cat(sni,hn)
+   exts=net_put_u16(exts,0)
+   exts=net_put_u16(exts,sni.len)
+   exts=net_cat(exts,sni)
    ;; supported_groups: X25519 + secp256r1
-   exts=_t_u16(exts,10)
-   exts=_t_u16(exts,6)
-   exts=_t_u16(exts,4)
-   exts=_t_u16(exts,29)
-   exts=_t_u16(exts,23)
+   exts=net_put_u16(exts,10)
+   exts=net_put_u16(exts,6)
+   exts=net_put_u16(exts,4)
+   exts=net_put_u16(exts,29)
+   exts=net_put_u16(exts,23)
    ;; signature_algorithms
-   exts=_t_u16(exts,13)
-   exts=_t_u16(exts,12)
-   exts=_t_u16(exts,10)
-   exts=_t_u16(exts,0x0804)
-   exts=_t_u16(exts,0x0805)
-   exts=_t_u16(exts,0x0403)
-   exts=_t_u16(exts,0x0503)
-   exts=_t_u16(exts,0x0807)
+   exts=net_put_u16(exts,13)
+   exts=net_put_u16(exts,12)
+   exts=net_put_u16(exts,10)
+   exts=net_put_u16(exts,0x0804)
+   exts=net_put_u16(exts,0x0805)
+   exts=net_put_u16(exts,0x0403)
+   exts=net_put_u16(exts,0x0503)
+   exts=net_put_u16(exts,0x0807)
    ;; Non-HTTP protocols omit ALPN. HTTP callers advertise their selected protocol.
    if alpn_preference!="none" {
       mut alpn_names=[2,104,50,8,104,116,116,112,47,49,46,49]
       if alpn_preference=="http/1.1" { alpn_names=[8,104,116,116,112,47,49,46,49] }
       elif alpn_preference=="h2" { alpn_names=[2,104,50] }
       elif alpn_preference=="h3" { alpn_names=[2,104,51] }
-      def alpn=_t_cat(_t_u16([],alpn_names.len),alpn_names)
-      exts=_t_u16(exts,16)
-      exts=_t_u16(exts,alpn.len)
-      exts=_t_cat(exts,alpn)
+      def alpn=net_cat(net_put_u16([],alpn_names.len),alpn_names)
+      exts=net_put_u16(exts,16)
+      exts=net_put_u16(exts,alpn.len)
+      exts=net_cat(exts,alpn)
    }
    ;; supported_versions: TLS 1.3 only
-   exts=_t_u16(exts,43)
-   exts=_t_u16(exts,3)
-   exts=_t_cat(exts,[2,3,4])
+   exts=net_put_u16(exts,43)
+   exts=net_put_u16(exts,3)
+   exts=net_cat(exts,[2,3,4])
    ;; key_share with X25519
-   mut ks=_t_u16([],4+key_share.len)
-   ks=_t_u16(ks,key_share_group)
-   ks=_t_u16(ks,key_share.len)
-   ks=_t_cat(ks,key_share)
-   exts=_t_u16(exts,51)
-   exts=_t_u16(exts,ks.len)
-   exts=_t_cat(exts,ks)
-   body=_t_u16(body,exts.len)
-   body=_t_cat(body,exts)
+   mut ks=net_put_u16([],4+key_share.len)
+   ks=net_put_u16(ks,key_share_group)
+   ks=net_put_u16(ks,key_share.len)
+   ks=net_cat(ks,key_share)
+   exts=net_put_u16(exts,51)
+   exts=net_put_u16(exts,ks.len)
+   exts=net_cat(exts,ks)
+   body=net_put_u16(body,exts.len)
+   body=net_cat(body,exts)
    mut msg=[1]
-   msg=_t_u24(msg,body.len)
-   _t_cat(msg,body)
-}
-
-fn _t_quic_varint(int value) list<int> {
-   if value<0||value>4611686018427387903 { return [] }
-   mut n=1
-   if value>=1073741824 { n=8 }
-   elif value>=16384 { n=4 }
-   elif value>=64 { n=2 }
-   mut out=list(n)
-   __list_set_len(out,n)
-   mut i=n-1
-   while i>=0 { out[i]=value&255 value=value>>8 i-=1 }
-   out[0]=(int(out[0])&63)|(n==1?0:(n==2?64:(n==4?128:192)))
-   out
+   msg=net_put_u24(msg,body.len)
+   net_cat(msg,body)
 }
 
 fn tls13_client_hello_quic(str host,list random,list key_share,list source_cid,
@@ -662,46 +598,46 @@ fn tls13_client_hello_quic(str host,list random,list key_share,list source_cid,
    if p+extensions_len!=hello.len { return [] }
    mut transport=[]
    ;; Advertise bounded flow-control limits and the source CID used by QUIC.
-   transport=_t_cat(transport,_t_quic_varint(3))
-   transport=_t_cat(transport,_t_quic_varint(2))
-   transport=_t_cat(transport,_t_quic_varint(1200))
-   transport=_t_cat(transport,_t_quic_varint(4))
-   transport=_t_cat(transport,_t_quic_varint(4))
-   transport=_t_cat(transport,_t_quic_varint(1048576))
-   transport=_t_cat(transport,_t_quic_varint(5))
-   transport=_t_cat(transport,_t_quic_varint(4))
-   transport=_t_cat(transport,_t_quic_varint(262144))
-   transport=_t_cat(transport,_t_quic_varint(6))
-   transport=_t_cat(transport,_t_quic_varint(4))
-   transport=_t_cat(transport,_t_quic_varint(262144))
-   transport=_t_cat(transport,_t_quic_varint(7))
-   transport=_t_cat(transport,_t_quic_varint(4))
-   transport=_t_cat(transport,_t_quic_varint(262144))
-   transport=_t_cat(transport,_t_quic_varint(8))
-   transport=_t_cat(transport,_t_quic_varint(2))
-   transport=_t_cat(transport,_t_quic_varint(100))
-   transport=_t_cat(transport,_t_quic_varint(9))
-   transport=_t_cat(transport,_t_quic_varint(2))
-   transport=_t_cat(transport,_t_quic_varint(100))
-   transport=_t_cat(transport,_t_quic_varint(14))
-   transport=_t_cat(transport,_t_quic_varint(1))
-   transport=_t_cat(transport,_t_quic_varint(2))
-   transport=_t_cat(transport,_t_quic_varint(15))
-   transport=_t_cat(transport,_t_quic_varint(source_cid.len))
-   transport=_t_cat(transport,source_cid)
+   transport=net_cat(transport,net_quic_varint(3))
+   transport=net_cat(transport,net_quic_varint(2))
+   transport=net_cat(transport,net_quic_varint(1200))
+   transport=net_cat(transport,net_quic_varint(4))
+   transport=net_cat(transport,net_quic_varint(4))
+   transport=net_cat(transport,net_quic_varint(1048576))
+   transport=net_cat(transport,net_quic_varint(5))
+   transport=net_cat(transport,net_quic_varint(4))
+   transport=net_cat(transport,net_quic_varint(262144))
+   transport=net_cat(transport,net_quic_varint(6))
+   transport=net_cat(transport,net_quic_varint(4))
+   transport=net_cat(transport,net_quic_varint(262144))
+   transport=net_cat(transport,net_quic_varint(7))
+   transport=net_cat(transport,net_quic_varint(4))
+   transport=net_cat(transport,net_quic_varint(262144))
+   transport=net_cat(transport,net_quic_varint(8))
+   transport=net_cat(transport,net_quic_varint(2))
+   transport=net_cat(transport,net_quic_varint(100))
+   transport=net_cat(transport,net_quic_varint(9))
+   transport=net_cat(transport,net_quic_varint(2))
+   transport=net_cat(transport,net_quic_varint(100))
+   transport=net_cat(transport,net_quic_varint(14))
+   transport=net_cat(transport,net_quic_varint(1))
+   transport=net_cat(transport,net_quic_varint(2))
+   transport=net_cat(transport,net_quic_varint(15))
+   transport=net_cat(transport,net_quic_varint(source_cid.len))
+   transport=net_cat(transport,source_cid)
    if transport.len>65531 { return [] }
-   mut ext=_t_u16([],57)
-   ext=_t_u16(ext,transport.len)
-   ext=_t_cat(ext,transport)
+   mut ext=net_put_u16([],57)
+   ext=net_put_u16(ext,transport.len)
+   ext=net_cat(ext,transport)
    def new_ext_len=extensions_len+ext.len
    if new_ext_len>65535 { return [] }
    mut out=[]
    mut i=0
    while i<extensions_len_pos { out=out.append(int(hello[i])&255) i+=1 }
-   out=_t_u16(out,new_ext_len)
+   out=net_put_u16(out,new_ext_len)
    i=p
    while i<hello.len { out=out.append(int(hello[i])&255) i+=1 }
-   out=_t_cat(out,ext)
+   out=net_cat(out,ext)
    def body_len=out.len-4
    out[1]=(body_len>>16)&255
    out[2]=(body_len>>8)&255
@@ -731,7 +667,7 @@ fn tls13_handshake_message(any data) dict {
 
 fn tls13_feed_bytes(dict session, list data) dict {
    if !is_list(data) || session["hs_frag"].len + data.len > 1048576 { return {"ok":false,"error":NET_EOVERFLOW} }
-   session["hs_frag"]=_t_cat(session["hs_frag"],data)
+   session["hs_frag"]=net_cat(session["hs_frag"],data)
    mut messages=[]
    mut frag=session["hs_frag"]
    mut off=0
@@ -803,7 +739,7 @@ fn _t_read_bytes(int fd, int n) list<int> {
 fn _t_send_record(int fd, int typ, list body) bool {
    if body.len>65535 { return false }
    def hdr=[typ,3,3,(body.len>>8)&255,body.len&255]
-   _t_send_bytes(fd,_t_cat(hdr,body))
+   _t_send_bytes(fd,net_cat(hdr,body))
 }
 
 fn _t_read_record(int fd) dict {
@@ -813,7 +749,7 @@ fn _t_read_record(int fd) dict {
    if n>TLS13_MAX_CIPHER { return {"ok":false,"error":NET_EOVERFLOW} }
    def body=_t_read_bytes(fd,n)
    if body.len!=n { return {"ok":false,"error":NET_EBADRESP} }
-   {"ok":true,"type":int(hdr[0])&255,"record":_t_cat(hdr,body),"body":body}
+   {"ok":true,"type":int(hdr[0])&255,"record":net_cat(hdr,body),"body":body}
 }
 
 fn _t_handshake_error(int fd, dict session, int code) dict {
@@ -825,7 +761,7 @@ fn _t_handshake_error(int fd, dict session, int code) dict {
 }
 
 fn _t_append_transcript(dict session, list raw) dict {
-   session["transcript"]=_t_cat(session["transcript"],raw)
+   session["transcript"]=net_cat(session["transcript"],raw)
    session
 }
 
@@ -1050,8 +986,8 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
    }
    def client_fin=tls13_finished_data(suite,session["c_hs_secret"],_t_hash(suite,session["transcript"]))
    mut finmsg=[20]
-   finmsg=_t_u24(finmsg,client_fin.len)
-   finmsg=_t_cat(finmsg,client_fin)
+   finmsg=net_put_u24(finmsg,client_fin.len)
+   finmsg=net_cat(finmsg,client_fin)
    def sentfin=_t_send_encrypted(fd,session,22,finmsg)
    if !sentfin["ok"] { return _t_handshake_error(fd,session,int(sentfin["error"])) }
    session=sentfin["session"]

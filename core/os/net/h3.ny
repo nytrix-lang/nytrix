@@ -72,13 +72,6 @@ fn _h3_prefixed_int(int value,int prefix_bits,int high_bits=0) str {
    _h3_join(out,bytes_to_str([rem&127]))
 }
 
-fn _h3_setting_varint(int value) str {
-   if value<0||value>1073741823 { return "" }
-   if value<64 { return bytes_to_str([value]) }
-   if value<16384 { return bytes_to_str([64+value/256,value%256]) }
-   bytes_to_str([128+value/16777216,(value/65536)%256,(value/256)%256,value%256])
-}
-
 fn _h3_header_name_safe(str name) bool {
    if name.len==0||name.len>65535||lower(name)!=name { return false }
    mut i=0
@@ -182,53 +175,6 @@ fn _h3_qpack_static(int index) dict {
    qpack_static_entry(index)
 }
 
-fn _h3_qpack_static_legacy(int index) dict {
-   mut name=""
-   mut value=""
-   if index==0 { name=":authority" }
-   elif index==1 { name=":path" value="/" }
-   elif index==2 { name="age" value="0" }
-   elif index==3 { name="content-disposition" }
-   elif index==4 { name="content-length" value="0" }
-   elif index==5 { name="cookie" }
-   elif index==6 { name="date" }
-   elif index==7 { name="etag" }
-   elif index==8 { name="if-modified-since" }
-   elif index==9 { name="if-none-match" }
-   elif index==10 { name="last-modified" }
-   elif index==11 { name="link" }
-   elif index==12 { name="location" }
-   elif index==13 { name="referer" }
-   elif index==14 { name="set-cookie" }
-   elif index==15 { name=":method" value="CONNECT" }
-   elif index==16 { name=":method" value="DELETE" }
-   elif index==17 { name=":method" value="GET" }
-   elif index==18 { name=":method" value="HEAD" }
-   elif index==19 { name=":method" value="OPTIONS" }
-   elif index==20 { name=":method" value="POST" }
-   elif index==21 { name=":method" value="PUT" }
-   elif index==22 { name=":scheme" value="http" }
-   elif index==23 { name=":scheme" value="https" }
-   elif index==24 { name=":status" value="103" }
-   elif index==25 { name=":status" value="200" }
-   elif index==26 { name=":status" value="304" }
-   elif index==27 { name=":status" value="404" }
-   elif index==28 { name=":status" value="503" }
-   elif index==29 { name="accept" value="*/*" }
-   elif index==30 { name="accept" value="application/dns-message" }
-   elif index==31 { name="accept-encoding" value="gzip, deflate, br" }
-   elif index==32 { name="accept-language" value="*" }
-   elif index==42 { name="content-encoding" value="br" }
-   elif index==43 { name="content-encoding" value="gzip" }
-   elif index==46 { name="content-type" value="application/json" }
-   elif index==51 { name="content-type" value="text/css" }
-   elif index==52 { name="content-type" value="text/html; charset=utf-8" }
-   elif index==53 { name="content-type" value="text/plain" }
-   elif index==54 { name="content-type" value="text/plain; charset=utf-8" }
-   if name=="" { return dict() }
-   {"name":name,"value":value}
-}
-
 fn h3_qpack_decode_headers(str block) dict {
    "Decode the static and literal QPACK field forms supported by the zero-dynamic-table encoder. Huffman and dynamic references fail closed."
    if block.len<2||load8(block,0)!=0||load8(block,1)!=0 { return {"ok":false,"error":NET_EUNSUP} }
@@ -289,12 +235,12 @@ fn h3_qpack_decode_headers(str block) dict {
 fn h3_settings_encode(int qpack_capacity=0,int max_field_section=65536,int blocked_streams=0) str {
    if qpack_capacity<0||qpack_capacity>1073741823||max_field_section<0||max_field_section>1073741823||blocked_streams<0||blocked_streams>1073741823 { return "" }
    mut payload=""
-   payload=_h3_join(payload,_h3_setting_varint(1))
-   payload=_h3_join(payload,_h3_setting_varint(qpack_capacity))
-   payload=_h3_join(payload,_h3_setting_varint(6))
-   payload=_h3_join(payload,_h3_setting_varint(max_field_section))
-   payload=_h3_join(payload,_h3_setting_varint(7))
-   payload=_h3_join(payload,_h3_setting_varint(blocked_streams))
+   payload=_h3_join(payload,quic_varint_encode(1))
+   payload=_h3_join(payload,quic_varint_encode(qpack_capacity))
+   payload=_h3_join(payload,quic_varint_encode(6))
+   payload=_h3_join(payload,quic_varint_encode(max_field_section))
+   payload=_h3_join(payload,quic_varint_encode(7))
+   payload=_h3_join(payload,quic_varint_encode(blocked_streams))
    h3_encode_frame(4,payload)
 }
 
