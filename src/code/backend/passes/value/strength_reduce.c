@@ -611,6 +611,13 @@ static nyr_inst_t sr_make_inst(nyr_op_t op, int dst, int a, int b,
  * bounded residue recurrence.  In contrast to carrying the reciprocal
  * product, this needs no multiply or shift in the loop.  Only handle an
  * exact single-IV form and a private dividend expression.
+ *
+ * The dividend may also be `y * (c*iv + k)` with y invariant in the loop
+ * and proven to lie in [0, ymax] (qrsyndrome's `(j * p) % 255`, j an outer
+ * induction variable). The seed and stride are then `(y*start) % d` and
+ * `(y*delta) % d`, computed once in the preheader; every product must be
+ * nonnegative and fit in i64. NYTRIX_NO_SR_SCALED_REMAINDER=1 keeps the
+ * multiply.
  */
 static int sr_affine_remainder_once(nyr_func_t *f) {
   bool has_mod = false, has_phi = false;
@@ -640,12 +647,58 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
         ((uint64_t)d & ((uint64_t)d - 1)) == 0)
       continue;
     nyr_scev_affine_t a;
+    int scale = -1; /* loop-invariant multiplier y, or -1 */
+    int64_t scale_max = 0;
+    /* Both operand orders of `x * y`; each loop picks the one whose x is
+     * its own induction variable. */
+    nyr_scev_affine_t cand_a[2];
+    int cand_y[2] = {-1, -1};
+    int64_t cand_max[2] = {0, 0};
     if (!nyr_scev_affine_at_cfg(f, &info, defs, &cfg, mod->a, i, &a) ||
         a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
-        a.range.min < 0)
-      continue;
+        a.range.min < 0) {
+      static _Atomic int no_scaled = -1;
+      if (no_scaled < 0) {
+        const char *env = getenv("NYTRIX_NO_SR_SCALED_REMAINDER");
+        no_scaled = env && *env && strcmp(env, "0") != 0;
+      }
+      const nyr_inst_t *mul = defs[mod->a] >= 0 ? &f->data[defs[mod->a]] : NULL;
+      if (no_scaled || !mul || mul->op != NYIR_MUL_I64 || mul->a < 0 ||
+          mul->b < 0 || mul->c >= 0 || mul->flags)
+        continue;
+      bool found = false;
+      for (int side = 0; side < 2; ++side) {
+        int x = side ? mul->b : mul->a, y = side ? mul->a : mul->b;
+        nyr_scev_affine_t ya;
+        if (y < 0 || y >= f->next_value || defs[y] < 0 ||
+            !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, x, i, &a) ||
+            a.iv[0] < 0 || a.iv[1] >= 0 || a.coefficient[0] == 0 ||
+            !nyr_scev_affine_at_cfg(f, &info, defs, &cfg, y, i, &ya) ||
+            !ya.range.has_min || !ya.range.has_max || ya.range.min < 0 ||
+            ya.range.max <= 0)
+          continue;
+        cand_a[side] = a;
+        cand_y[side] = y;
+        cand_max[side] = ya.range.max;
+        found = true;
+      }
+      if (!found)
+        continue;
+      scale = -2; /* resolved per loop below */
+    }
+    bool scaled_form = scale == -2;
     for (size_t j = 0; j < info.count; ++j) {
       const nyr_scev_loop_t *loop = &info.loops[j];
+      if (scaled_form) {
+        int pick = cand_y[0] >= 0 && cand_a[0].iv[0] == loop->iv   ? 0
+                   : cand_y[1] >= 0 && cand_a[1].iv[0] == loop->iv ? 1
+                                                                   : -1;
+        if (pick < 0)
+          continue;
+        a = cand_a[pick];
+        scale = cand_y[pick];
+        scale_max = cand_max[pick];
+      }
       if (loop->iv != a.iv[0] || !loop->init_is_const ||
           !loop->trip_count_known || loop->trip_count < 8 ||
           loop->trip_count > INT32_MAX)
@@ -668,8 +721,13 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       }
       bool inside = nyr_cfg_natural_loop_blocks(&cfg, l, h, members,
                                                 cfg.block_count) && members[b];
+      /* The multiplier is computed before the loop and dominates it. */
+      bool scale_ok =
+          scale < 0 ||
+          (!members[cfg.inst_block[(size_t)defs[scale]]] &&
+           nyr_cfg_dominates(&cfg, cfg.inst_block[(size_t)defs[scale]], p));
       free(members);
-      if (!inside)
+      if (!inside || !scale_ok)
         continue;
       /*
        * Signed remainder agrees with a positive residue only when the
@@ -683,10 +741,18 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       ny_i128 last = start + delta * (loop->trip_count - 1);
       if (last < 0 || last > INT64_MAX)
         continue;
+      if (scale >= 0) {
+        /* Every y * (c*iv + k) in [0, INT64_MAX], including y * delta. */
+        ny_i128 hi = last > start ? last : start;
+        ny_i128 ad = delta < 0 ? -delta : delta;
+        if (delta < 0 || (ny_i128)scale_max * hi > INT64_MAX ||
+            (ny_i128)scale_max * ad > INT64_MAX)
+          continue;
+      }
       int64_t step = (int64_t)delta % d;
       if (step < 0)
         step += d;
-      if (!step)
+      if (!step && scale < 0)
         continue;
       size_t pre_at = nyr_block_last_non_nop(f, &cfg, p);
       if (pre_at > cfg.block_start[p]) {
@@ -712,7 +778,7 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
        * Preallocate everything before mutating the function.
        */
       nyr_phi_incoming_t *inc = malloc(2 * sizeof(*inc));
-      if (!inc || !nir_ensure_inst_space(f, 8)) {
+      if (!inc || !nir_ensure_inst_space(f, 12)) {
         free(inc);
         result = -1;
         goto done;
@@ -722,10 +788,26 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
       int residue = f->next_value++, sum = f->next_value++,
           wrapped = f->next_value++;
       int cmp = f->next_value++, next = f->next_value++;
-      nyr_inst_t pre[] = {
-          sr_make_inst(NYIR_CONST_I64, seed, -1, -1, (int64_t)(start % d)),
-          sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step),
-          sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d)};
+      nyr_inst_t pre[7];
+      size_t pre_count = 3;
+      if (scale < 0) {
+        pre[0] = sr_make_inst(NYIR_CONST_I64, seed, -1, -1, (int64_t)(start % d));
+        pre[1] = sr_make_inst(NYIR_CONST_I64, stride, -1, -1, step);
+        pre[2] = sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d);
+      } else {
+        int c_start = f->next_value++, c_delta = f->next_value++;
+        int prod_start = f->next_value++, prod_delta = f->next_value++;
+        pre[0] = sr_make_inst(NYIR_CONST_I64, divisor, -1, -1, d);
+        pre[1] = sr_make_inst(NYIR_CONST_I64, c_start, -1, -1, (int64_t)start);
+        pre[2] = sr_make_inst(NYIR_CONST_I64, c_delta, -1, -1, (int64_t)delta);
+        pre[3] = sr_make_inst(NYIR_MUL_I64, prod_start, scale, c_start, 0);
+        pre[4] = sr_make_inst(NYIR_MOD_I64, seed, prod_start, divisor, 0);
+        pre[5] = sr_make_inst(NYIR_MUL_I64, prod_delta, scale, c_delta, 0);
+        pre[6] = sr_make_inst(NYIR_MOD_I64, stride, prod_delta, divisor, 0);
+        for (size_t k = 0; k < 7; ++k)
+          pre[k].scalar_class = NYIR_SCALAR_I64_RAW;
+        pre_count = 7;
+      }
       inc[0] = (nyr_phi_incoming_t){.predecessor_label = cfg.block_label[p],
                                     .value = seed};
       inc[1] = (nyr_phi_incoming_t){.predecessor_label = cfg.block_label[l],
@@ -753,7 +835,7 @@ static int sr_affine_remainder_once(nyr_func_t *f) {
         size_t at, count;
         nyr_inst_t *inst;
       } inserts[] = {
-          {pre_at, 3, pre}, {phi_at, 1, &phi}, {latch_at, 4, updates}};
+          {pre_at, pre_count, pre}, {phi_at, 1, &phi}, {latch_at, 4, updates}};
       for (size_t k = 0; k < 3; ++k) {
         size_t best = k;
         for (size_t t = k + 1; t < 3; ++t)
