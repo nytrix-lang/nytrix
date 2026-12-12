@@ -63,6 +63,15 @@ values, a count of 64 or more yields the sign-fill value (`0` or `-1`); BigInt
 values continue to shift at arbitrary precision. The `bshr` helper is a logical
 right shift and fills with zero bits.
 
+`/` and `%` on native integers follow C: division truncates toward zero and
+the remainder takes the sign of the dividend (`-7 % 3 == -1`). BigInt `%`
+is floored: the result takes the sign of the divisor (`Z(-7) % Z(3) == 2`), so
+modular arithmetic such as `(a - b) % p` stays in `0..p-1` without a fix-up.
+The split is deliberate: native integers keep the machine instruction's
+semantics, and BigInt code is overwhelmingly modular arithmetic. Code that
+mixes both should not depend on the sign of a negative remainder; use
+`core.math.nt.mod(a, m)` for a non-negative residue of either kind.
+
 ## Precedence
 
 Higher rows bind more tightly.
