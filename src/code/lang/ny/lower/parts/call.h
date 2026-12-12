@@ -15212,6 +15212,56 @@ ordinary_call:
     v = raw;
   }
 
+  /* C defines only the declared width of an integer result; bits above it
+   * are unspecified (glibc's `connect` leaves -1 as 0x00000000ffffffff).
+   * Narrow to the declared width and extend by its signedness, or every
+   * `rc < 0` check on an `i32` extern is dead. */
+  if (declared_fn_call && !runtime_c_call && !builtin_c_call &&
+      !has_aggregate_return && v >= 0 && return_type) {
+    const char *rt = return_type;
+    while (*rt == '?')
+      rt++;
+    int width = 0;
+    bool is_signed = true;
+    if (strcmp(rt, "i8") == 0 || strcmp(rt, "char") == 0) {
+      width = 8;
+    } else if (strcmp(rt, "i16") == 0) {
+      width = 16;
+    } else if (strcmp(rt, "i32") == 0) {
+      width = 32;
+    } else if (strcmp(rt, "u8") == 0) {
+      width = 8;
+      is_signed = false;
+    } else if (strcmp(rt, "u16") == 0) {
+      width = 16;
+      is_signed = false;
+    } else if (strcmp(rt, "u32") == 0) {
+      width = 32;
+      is_signed = false;
+    }
+    int call_value = v;
+    if (width > 0 && is_signed) {
+      int shift = nyr_emit_const(b, 64 - width);
+      int up = shift < 0 ? -1 : nyr_emit_binop(b, NYIR_SHL_I64, v, shift);
+      v = up < 0 ? -1 : nyr_emit_binop(b, NYIR_SAR_I64, up, shift);
+    } else if (width > 0) {
+      int mask = nyr_emit_const(b, (int64_t)((1ull << width) - 1));
+      v = mask < 0 ? -1 : nyr_emit_binop(b, NYIR_AND_I64, v, mask);
+    }
+    if (v < 0)
+      return -1;
+    /* The narrowed word keeps the call's machine class (raw integer). */
+    if (v != call_value) {
+      nyr_scalar_class_t call_class = nyr_value_scalar_class(b, call_value);
+      for (size_t i = b->nyir.len; i > 0; --i) {
+        if (b->nyir.data[i - 1].dst == v) {
+          b->nyir.data[i - 1].scalar_class = call_class;
+          break;
+        }
+      }
+    }
+  }
+
   /* A declared C `str` result is a borrowed char pointer. Normalize it at
    * the FFI edge while its declared type still proves that interpretation;
    * later dynamic code can inspect the managed string descriptor safely. */

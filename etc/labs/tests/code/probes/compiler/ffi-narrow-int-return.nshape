@@ -1,0 +1,32 @@
+shape ffi_narrow_integer_returns_extend_by_declared_type {
+  family "compiler/ffi"
+  generator "regression"
+  features ["ffi", "extern", "abi", "integer"]
+  template ny-test-case
+  flags_matrix "-O0; -O3; --native-only -O3"
+  expect compile_and_run
+  expect_message "FFI-NARROW-RETURN-OK"
+  source ny <<'NY'
+use core
+
+;; The C ABI defines only the declared width of an integer return; the bits
+;; above it are unspecified. An `i32` extern that returned -1 used to read as
+;; 4294967295, so every `rc < 0` failure check on an i32 extern was dead
+;; (socket connect reported ENETUNREACH sockets as connected).
+extern "" {
+   fn c_close(i32 fd) i32 as "close"
+   fn c_abs(i32 x) i32 as "abs"
+}
+
+def rc = c_close(-5)
+assert(rc == -1 && rc < 0, "i32 -1 is negative")
+mut held = c_close(-3)
+assert(held < 0, "negative result survives a mutable local")
+fn wrapped() int { c_close(-9) }
+assert(wrapped() == -1, "negative result survives a return")
+assert(c_abs(-7) == 7 && c_abs(100) == 100 && c_abs(0) == 0, "positive i32 results are unchanged")
+def k = c_abs(-7)
+assert(k + 1 == 8, "a narrowed result stays a raw integer in arithmetic")
+print("FFI-NARROW-RETURN-OK")
+NY
+}
