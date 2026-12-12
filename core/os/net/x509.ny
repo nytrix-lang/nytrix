@@ -7,7 +7,8 @@
 ;; - core.os.net
 ;; - RFC 5280
 module core.os.net.x509(x509_der_tlv, x509_parse_der, x509_match_host,
-   x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots)
+   x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots,
+   x509_root_index, x509_reset_system_roots, x509_load_roots, x509_parse_time)
 use core
 use core.str (split, strip, startswith)
 use core.os
@@ -185,6 +186,18 @@ fn _x_digits(any b, int off, int count) int {
    v
 }
 
+fn _x_leap_year(int y) bool {
+   (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+;; Calendar length of month `mo` (1..12) in year `y`: rejects Feb 30/31,
+;; Apr 31 and Feb 29 outside leap years.
+fn _x_days_in_month(int y, int mo) int {
+   if mo == 2 { return _x_leap_year(y) ? 29 : 28 }
+   if mo == 4 || mo == 6 || mo == 9 || mo == 11 { return 30 }
+   31
+}
+
 fn _x_time(any b, dict t) int {
    if !t["ok"] { return -1 }
    def utc = t["tag"] == 23
@@ -201,8 +214,18 @@ fn _x_time(any b, dict t) int {
    def hh = _x_digits(b, p + 4, 2)
    def mm = _x_digits(b, p + 6, 2)
    def ss = _x_digits(b, p + 8, 2)
-   if mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 || mm > 59 || ss > 59 { return -1 }
+   ;; _x_digits returns -1 for a non-digit, so the lower bounds matter too.
+   if mo < 1 || mo > 12 || da < 1 || da > _x_days_in_month(y, mo) { return -1 }
+   if hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 { return -1 }
    _x_days(y, mo, da) * 86400 + hh * 3600 + mm * 60 + ss
+}
+
+;; Unix seconds of an encoded UTCTime / GeneralizedTime TLV, or -1 when it
+;; is malformed or names an impossible calendar date.
+fn x509_parse_time(list<int> der) int {
+   def t = x509_der_tlv(der, 0, der.len)
+   if !t["ok"] || t["next"] != der.len { return -1 }
+   _x_time(der, t)
 }
 
 fn _x_parse_validity(any b, dict v) dict {
@@ -548,6 +571,12 @@ fn _x_ip_eq(any a, any b) bool {
    true
 }
 
+;; A SAN dNSName with one trailing root dot compares like the bare name.
+fn _x_strip_root_dot(any pat) any {
+   if pat.len > 1 && _xbyte(pat, pat.len - 1) == 46 { return _x_copy(pat, 0, pat.len - 1) }
+   pat
+}
+
 fn _x_dns_eq(any pat, str host) bool {
    if pat.len == 0 || host.len == 0 { return false }
    mut i = 0
@@ -586,18 +615,28 @@ fn _x_dns_eq(any pat, str host) bool {
    true
 }
 
-fn x509_match_host(dict cert, str host) bool {
-   if !cert["ok"] || host.len == 0 { return false }
+fn x509_match_host(dict cert, str host_in) bool {
+   if !cert["ok"] || host_in.len == 0 { return false }
+   ;; Normalize: drop IPv6 brackets and one trailing root dot.
+   mut host = host_in
+   if host.len > 2 && load8(host, 0) == 91 && load8(host, host.len - 1) == 93 {
+      host = slice(host, 1, host.len - 1, 1)
+   }
+   if host.len > 1 && load8(host, host.len - 1) == 46 { host = slice(host, 0, host.len - 1, 1) }
+   if host.len == 0 || load8(host, host.len - 1) == 46 { return false }
    if cert["san_present"] {
+      def v4=_x_ipv4_host(host)
+      def v6=ipv6_parse(host)
+      ;; RFC 6125: an IP literal matches only iPAddress SANs, never a DNS
+      ;; name and never a wildcard.
+      def is_ip = v4.len == 4 || v6.len == 16
       def names = cert["san_dns"]
       mut i = 0
-      while i < names.len {
-         if _x_dns_eq(names.get(i),host) { return true }
+      while !is_ip && i < names.len {
+         if _x_dns_eq(_x_strip_root_dot(names.get(i)),host) { return true }
          i += 1
       }
       def ips=cert["san_ip"]
-      def v4=_x_ipv4_host(host)
-      def v6=ipv6_parse(host)
       i=0
       while i<ips.len {
          def candidate=ips.get(i)
@@ -636,10 +675,34 @@ fn _x_same_public_key(dict a, dict b) bool {
    _x_list_equal(a["point"],b["point"])
 }
 
+;; Roots indexed under this certificate's subject and issuer, without
+;; duplicates (a self-issued root appears under both keys).
+fn _x_root_candidates(dict index, dict c) list {
+   def by_subject = index.get(c["subject"].hex, [])
+   if _x_list_equal(c["subject"], c["issuer"]) { return by_subject }
+   mut out = by_subject
+   def by_issuer = index.get(c["issuer"].hex, [])
+   mut i = 0
+   while i < by_issuer.len {
+      out = out.append(by_issuer.get(i))
+      i += 1
+   }
+   out
+}
+
 fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str purpose="any") dict {
    if chain.len == 0 || chain.len > X509_MAX_CHAIN { return {"ok":false,"error":NET_EINVAL} }
    if purpose!="any" && purpose!="tls_server" { return {"ok":false,"error":NET_EINVAL} }
    if now == 0 { now = wallclock.unix() }
+   ;; An empty root list means the cached, pre-indexed system store.
+   mut trust = roots
+   mut index = dict(0)
+   if trust.len == 0 {
+      trust = x509_load_system_roots()
+      index = _x_system_root_index
+   } else {
+      index = x509_root_index(trust)
+   }
    mut i = 0
    while i < chain.len {
       def c = chain.get(i)
@@ -657,10 +720,13 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
          if !parent["is_ca"] || (parent["has_key_usage"] && !parent["key_cert_sign"]) || !_x_verify_sig(parent,c) { return {"ok":false,"error":NET_EPROTO} }
          if parent["path_len"] >= 0 && i > parent["path_len"] { return {"ok":false,"error":NET_EPROTO} }
       } else {
+         ;; Only roots whose subject is this certificate's subject (an exact
+         ;; or cross-signed anchor) or its issuer can establish trust.
+         def candidates=_x_root_candidates(index,c)
          mut r=0
          mut trusted=false
-         while r<roots.len {
-            def root=roots.get(r)
+         while !trusted && r<candidates.len {
+            def root=candidates.get(r)
             if _x_list_equal(c["der"],root["der"]) && root["is_ca"] &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] { trusted=true }
@@ -684,7 +750,7 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
 }
 
 fn x509_verify_chain(list chain, str host, int now=0) dict {
-   x509_verify_chain_with_roots(chain,x509_load_system_roots(),host,now)
+   x509_verify_chain_with_roots(chain,[],host,now)
 }
 
 fn x509_pem_certificates(str pem) list<list<int>> {
@@ -767,26 +833,101 @@ fn _x_b64_decode(str s) list<int> {
    out
 }
 
-fn x509_load_system_roots() list<dict> {
-   mut roots = []
-   def paths = ["/etc/ssl/certs/ca-certificates.crt","/etc/pki/tls/certs/ca-bundle.crt","/etc/ssl/ca-bundle.pem","/etc/ssl/cert.pem","/usr/local/share/certs/ca-root-nss.crt"]
+mut _x_system_roots = []
+mut _x_system_roots_loaded = false
+mut _x_system_root_index = dict(16)
+
+fn _x_append_pem_roots(list<dict> roots, str pem) list<dict> {
+   mut out = roots
+   def ders = x509_pem_certificates(pem)
+   mut j = 0
+   while j < ders.len {
+      def c = x509_parse_der(ders.get(j))
+      if c["ok"] { out = out.append(c) }
+      j += 1
+   }
+   out
+}
+
+fn _x_append_pem_file(list<dict> roots, str path) list<dict> {
+   match file_read(path) {
+      ok(pem) -> { return _x_append_pem_roots(roots, pem) }
+      err(_) -> { return roots }
+   }
+}
+
+;; Every certificate file in an OpenSSL-style directory (hashed links, .pem
+;; and .crt files). Entries that do not hold PEM certificates add nothing.
+fn _x_append_pem_dir(list<dict> roots, str dir) list<dict> {
+   mut out = roots
+   def names = list_dir(dir)
    mut i = 0
-   while i < paths.len {
-      def p = to_str(paths.get(i))
-      match file_read(p) {
-         ok(pem) -> {
-            def ders = x509_pem_certificates(pem)
-            mut j = 0
-            while j < ders.len {
-               def c = x509_parse_der(ders.get(j))
-               if c["ok"] { roots=roots.append(c) }
-               j += 1
-            }
-         }
-         err(_) -> {}
+   while i < names.len {
+      def name = to_str(names.get(i))
+      if name.len > 0 && load8(name, 0) != 46 {
+         out = _x_append_pem_file(out, dir + "/" + name)
       }
-      if roots.len > 0 { return roots }
       i += 1
    }
+   out
+}
+
+;; Subject-keyed index of a root list: subject hex -> list of roots.
+fn x509_root_index(list roots) dict {
+   mut index = dict(16)
+   mut i = 0
+   while i < roots.len {
+      def root = roots.get(i)
+      def key = root["subject"].hex
+      index[key] = index.get(key, []).append(root)
+      i += 1
+   }
+   index
+}
+
+;; Roots from an explicit PEM bundle file and/or colon-separated OpenSSL
+;; certificate directories (either may be empty).
+fn x509_load_roots(str cert_file, str cert_dirs) list<dict> {
+   mut roots = []
+   if cert_file.len > 0 { roots = _x_append_pem_file(roots, cert_file) }
+   if cert_dirs.len > 0 {
+      def parts = split(cert_dirs, ":")
+      mut d = 0
+      while d < parts.len {
+         def dir = to_str(parts.get(d))
+         if dir.len > 0 { roots = _x_append_pem_dir(roots, dir) }
+         d += 1
+      }
+   }
    roots
+}
+
+;; The system trust store, parsed once per process: SSL_CERT_FILE and the
+;; SSL_CERT_DIR entries when set, else the first distribution bundle that
+;; parses, else /etc/ssl/certs/ as a directory.
+fn x509_load_system_roots() list<dict> {
+   if _x_system_roots_loaded { return _x_system_roots }
+   def file = env("SSL_CERT_FILE")
+   def dirs = env("SSL_CERT_DIR")
+   mut roots = x509_load_roots(is_str(file) ? file : "", is_str(dirs) ? dirs : "")
+   if roots.len == 0 {
+      def paths = ["/etc/ssl/certs/ca-certificates.crt","/etc/pki/tls/certs/ca-bundle.crt","/etc/ssl/ca-bundle.pem","/etc/ssl/cert.pem","/usr/local/share/certs/ca-root-nss.crt"]
+      mut i = 0
+      while i < paths.len && roots.len == 0 {
+         roots = _x_append_pem_file(roots, to_str(paths.get(i)))
+         i += 1
+      }
+   }
+   if roots.len == 0 { roots = _x_append_pem_dir(roots, "/etc/ssl/certs") }
+   _x_system_roots = roots
+   _x_system_root_index = x509_root_index(roots)
+   _x_system_roots_loaded = true
+   roots
+}
+
+;; Drop the cached store (tests, or after SSL_CERT_* changes).
+fn x509_reset_system_roots() {
+   _x_system_roots = []
+   _x_system_root_index = dict(16)
+   _x_system_roots_loaded = false
 }

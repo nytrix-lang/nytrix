@@ -1893,16 +1893,19 @@ fn slice(any obj, int start, any stop=nil, int step=1) any {
             return empty
          }
       }
+      ;; __load_item_any keeps each element's tagged representation;
+      ;; __load_item decodes raw ints, which append then stored as raw words
+      ;; (slice([7, 8, 9], 0, 3) read back as [3, true, 4]).
       mut out = list(n)
       mut i = start
       if step > 0 {
          while i < stop {
-            out = out.append(__load_item(obj, i))
+            out = out.append(__load_item_any(obj, i))
             i = i + step
          }
       } else {
          while i > stop {
-            out = out.append(__load_item(obj, i))
+            out = out.append(__load_item_any(obj, i))
             i = i + step
          }
       }

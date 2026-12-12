@@ -1,0 +1,137 @@
+defaults {
+  family "code/probes/net"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+}
+
+shape x509_rejects_impossible_calendar_dates {
+  features ["x509", "time", "offline"]
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.os.net.x509 (x509_parse_time)
+
+fn tlv(int tag, str text) list<int> {
+   str_to_bytes(chr(tag) + chr(text.len) + text)
+}
+
+;; Leap years follow the Gregorian rule, and every month has its real length.
+assert(x509_parse_time(tlv(23, "240229120000Z")) > 0, "2024-02-29 is a valid UTCTime")
+assert(x509_parse_time(tlv(23, "230229120000Z")) == -1, "2023-02-29 does not exist")
+assert(x509_parse_time(tlv(23, "250231000000Z")) == -1, "February 31 is rejected")
+assert(x509_parse_time(tlv(23, "250431000000Z")) == -1, "April 31 is rejected")
+assert(x509_parse_time(tlv(23, "251231235959Z")) > 0, "December 31 23:59:59 is valid")
+assert(x509_parse_time(tlv(24, "20000229000000Z")) > 0, "2000 is a leap year")
+assert(x509_parse_time(tlv(24, "21000229000000Z")) == -1, "2100 is not a leap year")
+;; A non-digit time field used to read as -1 and slip past the upper bounds.
+assert(x509_parse_time(tlv(23, "2502281a0000Z")) == -1, "non-digit hour is rejected")
+assert(x509_parse_time(tlv(23, "25022812a000Z")) == -1, "non-digit minute is rejected")
+assert(x509_parse_time(tlv(23, "2502281200a0Z")) == -1, "non-digit second is rejected")
+print("X509-CALENDAR-OK")
+NY
+  expect_message "X509-CALENDAR-OK"
+}
+
+shape x509_host_matching_ip_literals_and_root_dot {
+  features ["x509", "hostname", "offline"]
+  source ny <<'NY'
+use core
+use core.math.bin (str_to_bytes)
+use core.os.net.x509 (x509_verify_chain_with_roots)
+
+def key = {"alg":"rsa", "n":[0, 0x81, 0x23], "e":[1, 0, 1]}
+def name = [48, 3, 49, 1, 0]
+def root = {"ok":true, "der":[2], "issuer":name, "subject":name,
+   "pubkey":key, "not_before":1700000000, "not_after":1900000000,
+   "is_ca":true, "path_len":-1, "has_key_usage":true, "key_cert_sign":true}
+
+fn leaf_for(list dns, list ips) dict {
+   {"ok":true, "der":[1], "issuer":name, "subject":name, "pubkey":key,
+    "not_before":1700000000, "not_after":1900000000, "is_ca":true,
+    "path_len":-1, "san_present":true, "san_dns":dns, "san_ip":ips}
+}
+
+fn accepts(dict leaf, str host) bool {
+   x509_verify_chain_with_roots([leaf], [root], host, 1800000000)["ok"]
+}
+
+;; RFC 6125: an IP literal never matches a dNSName or a wildcard.
+def wild = leaf_for([str_to_bytes("*.0.0.1")], [])
+assert(!accepts(wild, "10.0.0.1"), "a wildcard dNSName cannot match an IPv4 literal")
+def literal_dns = leaf_for([str_to_bytes("10.0.0.1")], [])
+assert(!accepts(literal_dns, "10.0.0.1"), "a dNSName spelling an IP is not an IP SAN")
+def ip = leaf_for([], [[10, 0, 0, 1]])
+assert(accepts(ip, "10.0.0.1"), "an iPAddress SAN matches its literal")
+def v6 = leaf_for([str_to_bytes("*.example")], [[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]])
+assert(accepts(v6, "[::1]") && accepts(v6, "::1"), "IPv6 literals match with or without brackets")
+
+;; One trailing root dot compares like the bare name, on either side.
+def plain = leaf_for([str_to_bytes("example.com")], [])
+assert(accepts(plain, "example.com."), "host with a root dot matches")
+def dotted = leaf_for([str_to_bytes("example.com.")], [])
+assert(accepts(dotted, "example.com"), "SAN with a root dot matches")
+assert(!accepts(plain, "example.com.."), "two trailing dots are rejected")
+assert(!accepts(plain, "."), "a bare root dot is rejected")
+def star = leaf_for([str_to_bytes("*.example.com")], [])
+assert(accepts(star, "www.example.com.") && !accepts(star, "a.b.example.com"),
+   "wildcards cover exactly one label, root dot or not")
+print("X509-HOST-OK")
+NY
+  expect_message "X509-HOST-OK"
+}
+
+shape x509_root_store_file_dir_and_cache {
+  features ["x509", "trust-store", "offline"]
+  source ny <<'NY'
+use core
+use core.os
+use core.os.fs (make_dir)
+use core.os.net.x509 (x509_load_roots, x509_load_system_roots, x509_reset_system_roots,
+   x509_root_index)
+
+;; Borrow one real certificate from the host bundle so parsing is exercised
+;; end to end; hosts without a bundle have nothing to load.
+mut pem = ""
+match file_read("/etc/ssl/certs/ca-certificates.crt") {
+   ok(text) -> {
+      def begin = text.find("-----BEGIN CERTIFICATE-----")
+      def tail = "-----END CERTIFICATE-----"
+      def stop = text.find(tail)
+      if begin >= 0 && stop > begin { pem = slice(text, begin, stop + tail.len, 1) + "\n" }
+   }
+   err(_) -> {}
+}
+if pem.len == 0 {
+   print("X509-ROOTS-OK")
+} else {
+   def base = temp_dir() + "/ny-x509-roots-" + to_str(pid())
+   def file = base + ".pem"
+   assert(is_ok(file_write(file, pem)), "write the bundle file")
+   def from_file = x509_load_roots(file, "")
+   assert(from_file.len == 1, "SSL_CERT_FILE-style bundle loads one root")
+
+   def dir = base + "-dir"
+   make_dir(dir)
+   assert(is_ok(file_write(dir + "/0123abcd.0", pem)), "write a hashed-name entry")
+   assert(is_ok(file_write(dir + "/README", "not a certificate\n")), "write a non-PEM entry")
+   def from_dir = x509_load_roots("", dir + "::" + dir + "-missing")
+   assert(from_dir.len == 1, "SSL_CERT_DIR-style directories load only PEM entries")
+   def both = x509_load_roots(file, dir)
+   assert(both.len == 2, "file and directory roots combine")
+
+   def index = x509_root_index(both)
+   assert(index.get(from_file.get(0)["subject"].hex, []).len == 2,
+      "the subject index groups both copies under one key")
+
+   x509_reset_system_roots()
+   def first = x509_load_system_roots()
+   def second = x509_load_system_roots()
+   assert(first.len > 0 && first.len == second.len, "the system store loads once and stays cached")
+   x509_reset_system_roots()
+   assert(x509_load_system_roots().len == first.len, "reset reloads the same store")
+   print("X509-ROOTS-OK")
+}
+NY
+  expect_message "X509-ROOTS-OK"
+}

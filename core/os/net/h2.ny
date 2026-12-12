@@ -1116,6 +1116,13 @@ fn h2_response(dict conn, int stream) dict {
 }
 
 ;; TLS driver
+;; Abort a TLS-carried exchange after a failed I/O step. TLS closes the fd and
+;; wipes the session itself on its own record failures ("closed"); every
+;; other failure still owes an explicit close.
+fn _h2_tls_abort(int fd, dict session, dict io) {
+   if !bool(io.get("closed", false)) { _=tls13_close(fd, session) }
+}
+
 fn _h2_tls_send(int fd, dict session, list bytes) dict {
    mut s = session
    mut pos = 0
@@ -1156,8 +1163,10 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
       if socket_set_timeout_ms(fd, left) < 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO} }
    }
    mut sent = _h2_tls_send(fd, session, _h2_cat(h2_client_preface(conn), req["out"]))
-   ;; TLS application I/O closes the fd when its protected record operation fails.
-   if !sent["ok"] { return {"ok": false, "error": deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(sent["error"])} }
+   if !sent["ok"] {
+      _h2_tls_abort(fd, session, sent)
+      return {"ok": false, "error": deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(sent["error"])}
+   }
    session = sent["session"]
    mut rounds = 0
    while rounds < 1000000 {
@@ -1168,6 +1177,7 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
       }
       def rec = tls13_read_application(fd, session)
       if !rec["ok"] {
+         _h2_tls_abort(fd, session, rec)
          return {"ok": false, "error": deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(rec["error"])}
       }
       session = rec["session"]
@@ -1179,7 +1189,7 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
          if fed["out"].len > 0 {
             sent = _h2_tls_send(fd, session, fed["out"])
             if !sent["ok"] {
-               ;; TLS has already closed the socket on a write failure.
+               _h2_tls_abort(fd, session, sent)
                if !fed["ok"] { return {"ok": false, "error": int(fed["error"]), "h2_error": int(fed["h2_error"])} }
                return {"ok": false, "error": bool(s["overflow"]) ? NET_EOVERFLOW : deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(sent["error"])}
             }

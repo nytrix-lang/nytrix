@@ -32,7 +32,7 @@ use core
 use core.math.bin (bytes_to_str, bytes_to_hex)
 use core.math.hash.hkdf (hkdf_extract, hkdf_expand_label)
 use core.math.cipher.block.mode.gcm (gcm_encrypt, gcm_decrypt)
-use core.math.cipher.symmetric.aes (aes_init, aes_encrypt_block)
+use core.math.cipher.symmetric.aes (aes_init, aes_encrypt_block, v_ct_eq_bytes, v_zeroize)
 use core.math.cipher.symmetric.poly1305 (chacha20_poly1305_encrypt, chacha20_poly1305_decrypt)
 use core.math.cipher.symmetric.chacha20 (chacha20_encrypt)
 use core.math.hash (sha256_hmac, sha256_bytes, sha384_bytes)
@@ -89,13 +89,6 @@ fn _q_list_eq(list a,list b) bool {
    mut i=0
    while i<a.len { if (int(a[i])&255)!=(int(b[i])&255) { return false } i+=1 }
    true
-}
-
-fn _q_wipe(list secret) list<int> {
-   mut out=secret
-   mut i=0
-   while i<out.len { out[i]=0 i+=1 }
-   out
 }
 
 fn _q_nonce(list iv,int pn) list<int> {
@@ -388,10 +381,7 @@ fn quic_retry_validate(list original_dcid,list packet) dict {
    while i<packet.len { received_tag=received_tag.append(int(packet[i])&255) i+=1 }
    def expected=quic_retry_integrity_tag(original_dcid,without_tag)
    if expected.len!=16||received_tag.len!=16 { return {"ok":false,"error":NET_EPROTO} }
-   mut diff=0
-   i=0
-   while i<16 { diff=diff|((int(expected[i])&255)^(int(received_tag[i])&255)) i+=1 }
-   if diff!=0 { return {"ok":false,"error":NET_EPROTO} }
+   if v_ct_eq_bytes(expected,received_tag)!=1 { return {"ok":false,"error":NET_EPROTO} }
    {"ok":true,"header":parsed,"token":parsed.get("token",[]),"new_destination_cid":parsed.get("scid",[])}
 }
 
@@ -648,15 +638,15 @@ fn quic_client_initial(str host,list destination_cid,list source_cid,int packet_
    if host.len==0||destination_cid.len<1||destination_cid.len>20||source_cid.len>20||packet_number<0||packet_number>QUIC_MAX_VARINT { return {"ok":false,"error":NET_EINVAL} }
    def random=tls13_random_bytes(32)
    mut raw_private=tls13_random_bytes(32)
-   if random.len!=32||raw_private.len!=32 { raw_private=_q_wipe(raw_private) return {"ok":false,"error":NET_EPROTO} }
+   if random.len!=32||raw_private.len!=32 { raw_private=v_zeroize(raw_private) return {"ok":false,"error":NET_EPROTO} }
    mut private=x25519_clamp(raw_private)
-   raw_private=_q_wipe(raw_private)
+   raw_private=v_zeroize(raw_private)
    def public=x25519_public_key(private)
-   if private.len!=32||public.len!=32 { private=_q_wipe(private) return {"ok":false,"error":NET_EPROTO} }
+   if private.len!=32||public.len!=32 { private=v_zeroize(private) return {"ok":false,"error":NET_EPROTO} }
    def hello=tls13_client_hello_quic(host,random,public,source_cid)
-   if hello.len<4 { private=_q_wipe(private) return {"ok":false,"error":NET_EPROTO} }
+   if hello.len<4 { private=v_zeroize(private) return {"ok":false,"error":NET_EPROTO} }
    def crypto=quic_crypto_frame_encode(0,hello)
-   if crypto.len==0 { private=_q_wipe(private) return {"ok":false,"error":NET_EPROTO} }
+   if crypto.len==0 { private=v_zeroize(private) return {"ok":false,"error":NET_EPROTO} }
    mut plaintext=crypto
    mut protected=quic_protect_initial(destination_cid,source_cid,packet_number,plaintext)
    mut rounds=0
@@ -667,7 +657,7 @@ fn quic_client_initial(str host,list destination_cid,list source_cid,int packet_
       protected=quic_protect_initial(destination_cid,source_cid,packet_number,plaintext)
       rounds+=1
    }
-   if !protected.get("ok",false)||protected["packet"].len<1200 { private=_q_wipe(private) return {"ok":false,"error":NET_EPROTO} }
+   if !protected.get("ok",false)||protected["packet"].len<1200 { private=v_zeroize(private) return {"ok":false,"error":NET_EPROTO} }
    {"ok":true,"packet":protected["packet"],"destination_cid":destination_cid,
       "source_cid":source_cid,"packet_number":packet_number,"client_random":random,
       "ephemeral_private":private,"ephemeral_public":public,"client_hello":hello,
@@ -753,14 +743,14 @@ fn quic_tls_accept_server_hello(dict state,list message) dict {
    def client=state.get("client",dict())
    mut private=client.get("ephemeral_private",[])
    def shared=x25519_derive_shared(private,server_hello.get("key_share",[]))
-   private=_q_wipe(private)
+   private=v_zeroize(private)
    client["ephemeral_private"]=private
-   if shared.len!=32 { shared=_q_wipe(shared) return {"ok":false,"error":NET_EPROTO,"state":state} }
+   if shared.len!=32 { shared=v_zeroize(shared) return {"ok":false,"error":NET_EPROTO,"state":state} }
    def transcript=_q_cat(state.get("transcript",[]),message)
    def suite=int(server_hello.get("suite",0))
    def transcript_hash=suite==4866?sha384_bytes(transcript):sha256_bytes(transcript)
    def keys=tls13_derive_handshake_keys(suite,shared,transcript_hash)
-   shared=_q_wipe(shared)
+   shared=v_zeroize(shared)
    if !keys.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"state":state} }
    def server_packet_keys=quic_derive_packet_keys(suite,keys.get("server_hs_secret",[]))
    def client_packet_keys=quic_derive_packet_keys(suite,keys.get("client_hs_secret",[]))
@@ -1236,7 +1226,7 @@ fn quic_udp_initial_exchange(int fd,str ip,int port,str host,list destination_ci
    while qclock.monotonic_ns()<deadline&&sent_count<8 {
       def packet=initial.get("packet",[])
       if udp_sendto(fd,ip,port,bytes_to_str(packet))!=packet.len {
-         initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+         initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
          return {"ok":false,"error":NET_EPROTO,"stage":"send"}
       }
       sent_count+=1
@@ -1251,11 +1241,11 @@ fn quic_udp_initial_exchange(int fd,str ip,int port,str host,list destination_ci
       def header=quic_parse_long_header(response)
       if !header.get("ok",false) { continue }
       if int(header.get("version",0))==0 {
-         initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+         initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
          return {"ok":true,"kind":"version_negotiation","response":response,"client":initial}
       }
       if int(header.get("version",0))!=1 {
-         initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+         initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
          return {"ok":false,"error":NET_EUNSUP,"stage":"version","version":header["version"]}
       }
       if int(header.get("packet_type",-1))==3 {
@@ -1265,7 +1255,7 @@ fn quic_udp_initial_exchange(int fd,str ip,int port,str host,list destination_ci
          retry_seen=true
          def next_initial=_quic_retry_initial(initial,checked.get("new_destination_cid",[]),checked.get("token",[]))
          if !next_initial.get("ok",false) {
-            initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+            initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
             return {"ok":false,"error":NET_EPROTO,"stage":"retry_rebuild"}
          }
          initial=next_initial
@@ -1281,40 +1271,40 @@ fn quic_udp_initial_exchange(int fd,str ip,int port,str host,list destination_ci
       while i<packet_end { server_initial=server_initial.append(int(response[i])&255) i+=1 }
       def opened=quic_unprotect_initial(initial.get("destination_cid",destination_cid),server_initial,true)
       if !opened.get("ok",false) { continue }
-      initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+      initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
       return {"ok":true,"kind":"server_initial","response":response,"header":header,
          "initial":opened,"client":{"client_random":initial["client_random"],
             "client_hello":initial["client_hello"],"source_cid":source_cid,
             "destination_cid":initial.get("destination_cid",destination_cid),"retry_seen":retry_seen}}
    }
-   initial["ephemeral_private"]=_q_wipe(initial.get("ephemeral_private",[]))
+   initial["ephemeral_private"]=v_zeroize(initial.get("ephemeral_private",[]))
    {"ok":false,"error":NET_EAGAIN,"stage":"receive_timeout","sent":sent_count,"retry_seen":retry_seen}
 }
 
 fn _quic_tls_zeroize_state(dict state) dict {
    mut client=state.get("client",dict())
-   client["ephemeral_private"]=_q_wipe(client.get("ephemeral_private",[]))
+   client["ephemeral_private"]=v_zeroize(client.get("ephemeral_private",[]))
    state["client"]=client
    mut hs=state.get("handshake_keys",dict())
-   hs["early_secret"]=_q_wipe(hs.get("early_secret",[]))
-   hs["handshake_secret"]=_q_wipe(hs.get("handshake_secret",[]))
-   hs["client_hs_secret"]=_q_wipe(hs.get("client_hs_secret",[]))
-   hs["server_hs_secret"]=_q_wipe(hs.get("server_hs_secret",[]))
-   hs["client_key"]=_q_wipe(hs.get("client_key",[]))
-   hs["client_iv"]=_q_wipe(hs.get("client_iv",[]))
-   hs["client_hp"]=_q_wipe(hs.get("client_hp",[]))
-   hs["server_key"]=_q_wipe(hs.get("server_key",[]))
-   hs["server_iv"]=_q_wipe(hs.get("server_iv",[]))
-   hs["server_hp"]=_q_wipe(hs.get("server_hp",[]))
+   hs["early_secret"]=v_zeroize(hs.get("early_secret",[]))
+   hs["handshake_secret"]=v_zeroize(hs.get("handshake_secret",[]))
+   hs["client_hs_secret"]=v_zeroize(hs.get("client_hs_secret",[]))
+   hs["server_hs_secret"]=v_zeroize(hs.get("server_hs_secret",[]))
+   hs["client_key"]=v_zeroize(hs.get("client_key",[]))
+   hs["client_iv"]=v_zeroize(hs.get("client_iv",[]))
+   hs["client_hp"]=v_zeroize(hs.get("client_hp",[]))
+   hs["server_key"]=v_zeroize(hs.get("server_key",[]))
+   hs["server_iv"]=v_zeroize(hs.get("server_iv",[]))
+   hs["server_hp"]=v_zeroize(hs.get("server_hp",[]))
    state["handshake_keys"]=hs
    mut app=state.get("application_keys",dict())
-   app["master_secret"]=_q_wipe(app.get("master_secret",[]))
-   app["client_app_secret"]=_q_wipe(app.get("client_app_secret",[]))
-   app["server_app_secret"]=_q_wipe(app.get("server_app_secret",[]))
-   app["client_key"]=_q_wipe(app.get("client_key",[]))
-   app["client_iv"]=_q_wipe(app.get("client_iv",[]))
-   app["server_key"]=_q_wipe(app.get("server_key",[]))
-   app["server_iv"]=_q_wipe(app.get("server_iv",[]))
+   app["master_secret"]=v_zeroize(app.get("master_secret",[]))
+   app["client_app_secret"]=v_zeroize(app.get("client_app_secret",[]))
+   app["server_app_secret"]=v_zeroize(app.get("server_app_secret",[]))
+   app["client_key"]=v_zeroize(app.get("client_key",[]))
+   app["client_iv"]=v_zeroize(app.get("client_iv",[]))
+   app["server_key"]=v_zeroize(app.get("server_key",[]))
+   app["server_iv"]=v_zeroize(app.get("server_iv",[]))
    state["application_keys"]=app
    state["transcript"]=[]
    state["server_crypto"]=[]
@@ -1329,9 +1319,11 @@ fn quic_tls_udp_handshake(int fd,str ip,int port,str host,list destination_cid,
    "Drive the TLS 1.3 QUIC handshake over a UDP socket, including one Retry and client Finished."
    if fd<0||ip.len==0||port<1||port>65535||timeout_ms<1||destination_cid.len<1||
    destination_cid.len>20||source_cid.len>20 { return {"ok":false,"error":NET_EINVAL} }
-   mut trust=roots
-   if trust.len==0 { trust=x509_load_system_roots() }
-   if trust.len==0 { return {"ok":false,"error":NET_ENOTFOUND,"stage":"load_roots"} }
+   ;; Fail early without a trust store; an empty `roots` still selects the
+   ;; cached, indexed system store during verification.
+   if roots.len==0 && x509_load_system_roots().len==0 {
+      return {"ok":false,"error":NET_ENOTFOUND,"stage":"load_roots"}
+   }
    mut state=quic_tls_client_state_new(host,destination_cid,source_cid)
    if !state.get("ok",false) { return state }
    def deadline=qclock.monotonic_ns()+timeout_ms*1000000
@@ -1404,7 +1396,7 @@ fn quic_tls_udp_handshake(int fd,str ip,int port,str host,list destination_cid,
          if !initial_done&&int(header.get("packet_type",-1))==0 {
             accepted=quic_tls_accept_server_initial(state,packet)
          } elif initial_done&&int(header.get("packet_type",-1))==2 {
-            accepted=quic_tls_accept_handshake_packet(state,packet,trust,host)
+            accepted=quic_tls_accept_handshake_packet(state,packet,roots,host)
          } else { packet_index+=1 continue }
          state=accepted.get("state",state)
          if int(header.get("packet_type",-1))==0&&

@@ -34,6 +34,7 @@ use core.math.public_key.ecc.ecc (ecc_curve_p256, ecc_scalar_mult)
 use core.math.public_key.ecc.ecdsa (ecdsa_sec1_decode_point)
 use core.math.nt (bigint_eq, bigint_lt)
 use core.os.net.x509 (x509_parse_der, x509_verify_chain_with_roots, x509_load_system_roots)
+use core.math.cipher.symmetric.aes (v_ct_eq_bytes, v_zeroize)
 
 #windows {
    #link "bcrypt.lib"
@@ -193,13 +194,7 @@ fn tls13_verify_finished(int suite, list traffic_secret, list transcript_hash, l
    if hlen==0 || transcript_hash.len!=hlen || verify_data.len!=hlen { return false }
    def expected=tls13_finished_data(suite,traffic_secret,transcript_hash)
    if expected.len!=verify_data.len { return false }
-   mut diff=0
-   mut i=0
-   while i<expected.len {
-      diff=diff | ((int(expected[i]) & 255) ^ (int(verify_data[i]) & 255))
-      i+=1
-   }
-   diff==0
+   v_ct_eq_bytes(expected,verify_data)==1
 }
 
 fn _t_cv_input(list transcript_hash) list<int> {
@@ -765,12 +760,7 @@ fn tls13_feed_bytes(dict session, list data) dict {
 
 fn _t_wipe(any secret) any {
    if !is_list(secret) { return secret }
-   mut i=0
-   while i<secret.len {
-      secret[i]=0
-      i+=1
-   }
-   secret
+   v_zeroize(secret)
 }
 
 fn tls13_zeroize(dict session) dict {
@@ -829,7 +819,9 @@ fn _t_read_record(int fd) dict {
 fn _t_handshake_error(int fd, dict session, int code) dict {
    def stage=to_str(session.get("stage","unknown"))
    close_socket(fd)
-   {"ok":false,"error":code,"stage":stage,"session":tls13_zeroize(session)}
+   ;; "closed" tells callers the fd is gone and the secrets are wiped, so they
+   ;; must not close it again (a reused descriptor number would be hit).
+   {"ok":false,"error":code,"stage":stage,"closed":true,"session":tls13_zeroize(session)}
 }
 
 fn _t_append_transcript(dict session, list raw) dict {
@@ -1019,9 +1011,8 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
                k+=1
             }
             session["stage"]="verify_chain"
-            mut trust_roots=roots
-            if trust_roots.len == 0 { trust_roots = x509_load_system_roots() }
-            def verified=x509_verify_chain_with_roots(chain,trust_roots,host,0,"tls_server")
+            ;; Empty `roots` selects the cached, indexed system store.
+            def verified=x509_verify_chain_with_roots(chain,roots,host,0,"tls_server")
             if !verified["ok"] { return _t_handshake_error(fd,session,int(verified["error"])) }
             got_cert=true
          } elif mt==15 && got_cert && !got_cv {

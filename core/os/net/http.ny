@@ -39,20 +39,6 @@ fn _http_all_digits(any s) bool {
    true
 }
 
-fn _http_atoi_hex(any s) int {
-   if !is_str(s) { return 0 }
-   def n = s.len
-   mut i = 0
-   mut out = 0
-   while i < n {
-      def v = codec.hex_digit_value(load8(s, i))
-      if v < 0 { break }
-      out = out * 16 + v
-      i += 1
-   }
-   out
-}
-
 fn _http_default_port_for_scheme(any scheme) int {
    if lower(scheme) == "https" { return 443 }
    80
@@ -354,44 +340,6 @@ fn _http_request(any method, any host, int port, any path, any data=0, any heade
    builder_free(b)
    if !_http_send_all(fd, req) { return "" }
    _http_read_all(fd, _HTTP_MAX_RESPONSE_BYTES)
-}
-
-fn _http_decode_chunked(any body) str {
-   if !is_str(body) { return "" }
-   mut b = Builder(256)
-   mut out_n = 0
-   def n = body.len
-   mut i = 0
-   while i < n {
-      mut line_end = -1
-      mut j = i
-      while j < n {
-         if load8(body, j) == 10 {
-            line_end = j
-            break
-         }
-         j += 1
-      }
-      if line_end < 0 { break }
-      mut line = _http_substr(body, i, line_end)
-      line = _http_strip_cr(line)
-      def semi = find(line, ";")
-      if semi >= 0 { line = _http_substr(line, 0, semi) }
-      line = strip(line)
-      def chunk_n = _http_atoi_hex(line)
-      i = line_end + 1
-      if chunk_n <= 0 { break }
-      if i + chunk_n > n { break }
-      if out_n + chunk_n > _HTTP_MAX_RESPONSE_BYTES { break }
-      b = builder_append(b, _http_substr(body, i, i + chunk_n))
-      out_n += chunk_n
-      i = i + chunk_n
-      if i < n && load8(body, i) == 13 { i += 1 }
-      if i < n && load8(body, i) == 10 { i += 1 }
-   }
-   def out = builder_to_str(b)
-   builder_free(b)
-   out
 }
 
 fn http_parse_response(any raw) dict {
