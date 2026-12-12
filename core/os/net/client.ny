@@ -465,7 +465,7 @@ fn _h1_exchange(dict conn, str method, str host_header, str target, list pairs, 
       return {"ok": false, "code": NET_EPROTO, "stage": "response", "error": to_str(st.get("message", "invalid HTTP response"))}
    }
    def reusable = keep && !eof && !tls_closed && bool(st.get("keep_alive", false)) &&
-      to_str(st.get("phase", "")) != "eof" && to_str(st.get("buffer", "")).len == 0
+   to_str(st.get("phase", "")) != "eof" && to_str(st.get("buffer", "")).len == 0
    if reusable { net_pool_put(to_str(c.get("key", "")), c) } else { _close(c, tls_closed) }
    def resp = st.get("response", _d.dict(4))
    def body_out = to_str(st.get("body", ""))

@@ -20,7 +20,6 @@ def NET_POOL_IDLE_MS = 30000
 def NET_POOL_MAX_PER_ORIGIN = 4
 def _NET_POOL_MAX_TOTAL = 32
 def _NET_POLLIN = 1
-
 mut _net_pool = dict(16)
 mut _net_pool_total = 0
 

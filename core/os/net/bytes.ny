@@ -54,7 +54,7 @@ fn net_be24(list b, int p) int {
 fn net_be32(list b, int p) int {
    if p<0 || p+4>b.len { return -1 }
    ((int(b[p]) & 255) << 24) | ((int(b[p+1]) & 255) << 16) | ((int(b[p+2]) & 255) << 8) |
-      (int(b[p+3]) & 255)
+   (int(b[p+3]) & 255)
 }
 
 ;; a followed by x as big-endian 2/3/4 octets (a fresh list).

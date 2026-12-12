@@ -59,7 +59,7 @@ fn prepare(ptr w) {
       if read_f(w,a+14)!=read_f(w,b+14) {
          def moving=read_f(w,a+14)>0.0 ? b : a
          if read_f(w,moving+6)>0.0 || (read_f(w,moving+11)==2.0 &&
-         (read_f(w,moving+3)!=0.0 || read_f(w,moving+4)!=0.0 || read_f(w,moving+5)!=0.0 || read_f(w,moving+47)>0.0)) {
+            (read_f(w,moving+3)!=0.0 || read_f(w,moving+4)!=0.0 || read_f(w,moving+5)!=0.0 || read_f(w,moving+47)>0.0)) {
             arena.wake(w,read_f(w,a+14)>0.0 ? a : b)
          }
       }

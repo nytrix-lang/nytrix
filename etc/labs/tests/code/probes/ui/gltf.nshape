@@ -183,7 +183,9 @@ use core.os.ui.assets.catalog as catalog
 def rows = catalog.gltf_catalog_scan(["etc/assets/models/test"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
-assert(len(names) == 1 && names.get(0, "") == "triangle", "catalog discovers glTF fixture")
+;; The directory also holds Engine-Museum.glb (added with the engine work),
+;; so check membership rather than an exact count.
+assert(len(names) >= 1 && names.contains("triangle"), "catalog discovers glTF fixture")
 assert(paths.get("triangle", "") == "etc/assets/models/test/triangle.gltf", "catalog retains model path")
 print("UI-GLTF-CATALOG-OK")
 NY
