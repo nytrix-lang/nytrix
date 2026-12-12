@@ -2018,10 +2018,12 @@ static bool mach_loop_gpr_call_safe_indexed(
       if (!allow_dead_across)
         return false;
       for (size_t pc = start; pc <= end; ++pc) {
-        /* The CALL hazard also includes COPY_STRUCT intrinsics. They are
+        /*
+         * The CALL hazard also includes COPY_STRUCT intrinsics. They are
          * allowed for callee-saved colors, but not for caller-saved homes:
          * dead-across-call only proves safety for an actual CALL, not for
-         * COPY_STRUCT's scratch-register clobbers. Match the linear scan. */
+         * COPY_STRUCT's scratch-register clobbers. Match the linear scan.
+         */
         if (mach_is_known_copy(&m->insts[pc]))
           return false;
         if (m->insts[pc].opcode == NYR_MACH_CALL &&
@@ -5043,13 +5045,17 @@ static bool mach_env_enabled(_Atomic int *cache, const char *disable_name) {
   return *cache != 0;
 }
 
-/* NYTRIX_NO_X64_LEA_FRAME_BASE=1 materializes a frame LEA base in RAX. */
+/*
+ * NYTRIX_NO_X64_LEA_FRAME_BASE=1 materializes a frame LEA base in RAX.
+ */
 static bool mach_x64_lea_frame_base_enabled(void) {
   static _Atomic int cache = -1;
   return mach_env_enabled(&cache, "NYTRIX_NO_X64_LEA_FRAME_BASE");
 }
 
-/* NYTRIX_NO_X64_RESIDENT_ADDR=1 recomputes resident LEA addresses. */
+/*
+ * NYTRIX_NO_X64_RESIDENT_ADDR=1 recomputes resident LEA addresses.
+ */
 static bool mach_x64_resident_addr_enabled(void) {
   static _Atomic int cache = -1;
   return mach_env_enabled(&cache, "NYTRIX_NO_X64_RESIDENT_ADDR");
@@ -5172,7 +5178,8 @@ static bool mach_shift_preg_imm(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
          (imm == 1 || mach_u8(e, (unsigned char)imm));
 }
 
-/* VEX.NDS.LZ.0F38.W1 F7 /r: SHLX(66), SARX(F3), SHRX(F2).
+/*
+ * VEX.NDS.LZ.0F38.W1 F7 /r: SHLX(66), SARX(F3), SHRX(F2).
  * Operand order is dst (ModRM.reg), value (ModRM.r/m), count (VEX.vvvv).
  * Unlike the legacy CL shifts these instructions do not modify RFLAGS.
  */
@@ -5213,6 +5220,16 @@ static bool mach_byte_imm_enabled(void) {
   return enabled;
 }
 
+/* RAX is being loaded as, or right before, a function's return value. */
+static bool mach_at_return(const nyr_x64_mach_enc_t *e) {
+  const nyr_mach_func_t *m = e ? e->mach : NULL;
+  if (!m || e->cur_inst >= m->inst_len)
+    return false;
+  return m->insts[e->cur_inst].opcode == NYR_MACH_RET ||
+         (e->cur_inst + 1 < m->inst_len &&
+          m->insts[e->cur_inst + 1].opcode == NYR_MACH_RET);
+}
+
 static bool mach_mov_rax_imm(nyr_x64_mach_enc_t *e, int64_t v) {
   mach_rax_invalidate(e);
   if (v == 0 && !e->fused_jcc) {
@@ -5222,12 +5239,12 @@ static bool mach_mov_rax_imm(nyr_x64_mach_enc_t *e, int64_t v) {
     if (!(mach_u8(e, 0x31) && mach_u8(e, 0xc0)))
       return false;
   } else if (v > 0 && v <= UINT8_MAX && !e->fused_jcc &&
-             mach_byte_imm_enabled()) {
+             (mach_byte_imm_enabled() || mach_at_return(e))) {
     /*
-     * Zero-extend an 8-bit return or rematerialized literal in four bytes:
-     * xor eax,eax; mov al,imm8. Keep MOV-only encoding when flags are live.
-     * Off by default: one `mov eax,imm32` costs a byte but saves an
-     * instruction (NYTRIX_X64_BYTE_IMM=1 restores the pair).
+     * Zero-extend an 8-bit return literal in four bytes: xor eax,eax;
+     * mov al,imm8. Keep MOV-only encoding when flags are live. Elsewhere
+     * (loop splats, broadcasts) one `mov eax,imm32` costs a byte but saves
+     * an instruction; NYTRIX_X64_BYTE_IMM=1 uses the pair everywhere.
      */
     if (!mach_u8(e, 0x31) || !mach_u8(e, 0xc0) || !mach_u8(e, 0xb0) ||
         !mach_u8(e, (unsigned char)v))
@@ -20865,7 +20882,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 !in->narrow32 && !e->fused_jcc &&
                 (in->opcode == NYR_MACH_SHL || in->opcode == NYR_MACH_SAR ||
                  in->opcode == NYR_MACH_SHR)) {
-              /* Materialize CL's replacement in reserved R10 *first*:
+              /*
+               * Materialize CL's replacement in reserved R10 *first*:
                * the count can itself be pending in RAX. The value is then
                * loaded through the canonical sticky/color path into RAX.
                * Neither source may be read from an uncommitted stack home.
@@ -20879,8 +20897,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               int cp = in->src1.kind == NYR_MACH_OPERAND_VREG
                            ? mach_vreg_preg(e, in->src1.as.reg) : -1;
               if (sp > 0 && cp > 0) {
-                /* Both live values are already resident. BMI2 reads both
-                 * before writing the destination, even when it aliases one. */
+                /*
+                 * Both live values are already resident. BMI2 reads both
+                 * before writing the destination, even when it aliases one.
+                 */
                 if (!mach_bmi2_shift_preg(e, in->opcode, result,
                                          (unsigned)sp, (unsigned)cp))
                   return false;
@@ -22394,7 +22414,8 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                     ? mach_vreg_def_preg(e, in->dst.as.reg)
                     : -1;
             if (dp > 0 && dp != 11) {
-              /* The sign bias is in R11. Preserve the input in RAX while
+              /*
+               * The sign bias is in R11. Preserve the input in RAX while
                * producing the remainder in its assigned register. Masks
                * for k<=31 fit an unsigned positive imm32; 8/16-bit masks
                * can instead use MOVZX, which also handles high registers.
