@@ -300,6 +300,12 @@ bool nyr_addr_disp_split(nyr_func_t *f) {
   }
   if (disabled || !f || f->next_value <= 0 || f->len < 4)
     return true;
+  static int frame_split_disabled = -1;
+  if (frame_split_disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_ADDR_FRAME_SPLIT");
+    frame_split_disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  const bool frame_split_enabled = !frame_split_disabled;
   int *defs = nyr_build_defs(f);
   if (!defs)
     return false;
@@ -341,8 +347,16 @@ bool nyr_addr_disp_split(nyr_func_t *f) {
     if (uses[t] < 2 || uses[t] != addr_uses[t])
       continue;
     const nyr_inst_t *td = &f->data[defs[t]];
-    if (td->op != NYIR_ADD_I64 || td->a < 0 || td->b < 0 ||
-        cfg.inst_block[defs[t]] != cfg.inst_block[i])
+    bool same_block = cfg.inst_block[defs[t]] == cfg.inst_block[i];
+    /*
+     * The frame split may also serve an access in a block the add's block
+     * dominates (the store under `if nd < dist[w]`); its operands are
+     * defined in that dominating block.
+     */
+    bool dominated = same_block ||
+                     nyr_cfg_dominates(&cfg, cfg.inst_block[defs[t]],
+                                       cfg.inst_block[i]);
+    if (td->op != NYIR_ADD_I64 || td->a < 0 || td->b < 0 || !dominated)
       continue;
     int64_t c = 0, tmp = 0;
     int base = -1;
@@ -350,6 +364,48 @@ bool nyr_addr_disp_split(nyr_func_t *f) {
       base = td->a;
     else if (ab_const(f, defs, td->a, &c) && !ab_const(f, defs, td->b, &tmp))
       base = td->b;
+    /*
+     * Frame + index (NYTRIX_NO_ADDR_FRAME_SPLIT=1 disables): an indexed
+     * stack-array element shared by a compare and a store (mcf's relax
+     * `if nd < dist[w] { dist[w] = nd }`) kept one `alloca + w*8` value, so
+     * the encoder materialized the frame base and the element address in
+     * registers (two LEAs per iteration). Each access gets its own
+     * `add(frame, X)` right before it; the encoder folds every copy into
+     * [rbp + X + slot], and the shared index X is computed once.
+     */
+    if (!same_block && base >= 0)
+      continue;
+    if (base < 0 && frame_split_enabled && (size_t)defs[t] + 1 != i) {
+      int frame = acs_frame(f, defs, td->a) ? td->a
+                  : acs_frame(f, defs, td->b) ? td->b
+                                              : -1;
+      int index = frame == td->a ? td->b : td->a;
+      if (frame >= 0 && index >= 0 && !acs_frame(f, defs, index) &&
+          !ab_const(f, defs, index, &tmp)) {
+        if (ins_n + 1 > ins_cap) {
+          size_t nc = ins_cap ? ins_cap * 2 : 16;
+          ab_insert_t *nd = realloc(ins, nc * sizeof(*nd));
+          if (!nd) {
+            ok = false;
+            break;
+          }
+          ins = nd, ins_cap = nc;
+        }
+        nyr_inst_t s = *td;
+        s.dst = f->next_value++;
+        s.c = s.d = s.e = s.f = -1;
+        s.extra_args = NULL;
+        s.extra_args_len = 0;
+        s.arg_sizes = NULL;
+        s.phi_incoming = NULL;
+        s.phi_incoming_len = 0;
+        s.debug = in->debug;
+        nyr_clear_derived_facts(&s);
+        ins[ins_n++] = (ab_insert_t){i, s};
+        f->data[i].a = s.dst;
+        continue;
+      }
+    }
     if (base < 0 || c > INT32_MAX || c < INT32_MIN ||
         acs_frame(f, defs, base))
       continue;

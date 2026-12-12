@@ -1108,6 +1108,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_loop_unswitch, "loop_unswitch"},
     {nyr_loop_unroll_ssa, "loop_unroll_ssa"},
     {nyr_loop_unroll_tiny, "loop_unroll_tiny"},
+    {nyr_loop_single_trip, "loop_single_trip"},
     {nyr_loop_unroll_partial, "loop_unroll_partial"},
     {nyr_loop_periodic_unroll, "loop_periodic_unroll"},
     {nyr_iv_elim, "iv_elim"},
@@ -2520,6 +2521,8 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
        */
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_prefetch_insert, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped)
+        nyr_run_pass(f, nyr_loop_single_trip, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_iv_elim, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)

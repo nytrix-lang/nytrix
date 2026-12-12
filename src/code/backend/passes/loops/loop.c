@@ -4083,6 +4083,238 @@ out:
   return changed;
 }
 
+/*
+ * Single-trip loop collapse (NYTRIX_NO_SINGLE_TRIP_COLLAPSE=1 disables).
+ *
+ * Vectorizing and unrolling a short constant loop can leave a canonical
+ * two-block loop whose SCEV trip count is exactly one (doitgen's 32-lane
+ * multiply-accumulate becomes one 256-byte step). Kept as a loop, every
+ * strided pointer stays a separate header PHI, nothing folds into base+disp
+ * addressing, and the extra live values spill. Tiny unrolling rejects it
+ * (body size, vector ops) even though one trip duplicates nothing.
+ *
+ * Invariant: the header runs twice (entry, then the exiting re-test) and
+ * the latch once. So header PHIs equal their preheader value inside the
+ * loop and their latch value after it. The rewrite:
+ *   - each header PHI becomes `copy init`;
+ *   - the header guard becomes an unconditional branch to the latch;
+ *   - the latch branches to the loop's exit target instead of the header;
+ *   - uses of a header PHI outside the loop read its latch value.
+ * It bails when any other header value is used outside the loop, the exit
+ * edge is not a lone branch, or the exit target has PHIs. The result is
+ * committed only if the NYIR verifier accepts it.
+ */
+static void single_trip_replace_use(nyr_inst_t *in, int from, int to) {
+  if (in->a == from) in->a = to;
+  if (in->b == from) in->b = to;
+  if (in->c == from) in->c = to;
+  if (in->d == from) in->d = to;
+  if (in->e == from) in->e = to;
+  if (in->f == from) in->f = to;
+  for (size_t k = 0; in->extra_args && k < in->extra_args_len; ++k)
+    if (in->extra_args[k] == from) in->extra_args[k] = to;
+  for (size_t k = 0; in->phi_incoming && k < in->phi_incoming_len; ++k)
+    if (in->phi_incoming[k].value == from) in->phi_incoming[k].value = to;
+}
+
+static bool single_trip_uses(const nyr_inst_t *in, int v) {
+  if (v < 0) return false;
+  if (in->a == v || in->b == v || in->c == v || in->d == v || in->e == v ||
+      in->f == v)
+    return true;
+  for (size_t k = 0; in->extra_args && k < in->extra_args_len; ++k)
+    if (in->extra_args[k] == v) return true;
+  for (size_t k = 0; in->phi_incoming && k < in->phi_incoming_len; ++k)
+    if (in->phi_incoming[k].value == v) return true;
+  return false;
+}
+
+static bool single_trip_try_one(nyr_func_t *work, const nyr_scev_loop_t *loop) {
+  nyr_cfg_t cfg = {0};
+  bool *in_loop = NULL;
+  bool changed = false;
+  if (!nyr_cfg_build(work, &cfg))
+    goto out;
+  const size_t h = loop->header_block, l = loop->latch_block,
+               p = loop->preheader_block;
+  if (h >= cfg.block_count || l >= cfg.block_count || p >= cfg.block_count ||
+      h == l)
+    goto out;
+  in_loop = calloc(cfg.block_count, sizeof(*in_loop));
+  if (!in_loop ||
+      !nyr_cfg_natural_loop_blocks(&cfg, l, h, in_loop, cfg.block_count))
+    goto out;
+  size_t members = 0;
+  for (size_t b = 0; b < cfg.block_count; ++b)
+    members += in_loop[b] ? 1u : 0u;
+  if (members != 2 || !in_loop[h] || !in_loop[l])
+    goto out;
+  int64_t hlabel = cfg.block_label[h], llabel = cfg.block_label[l],
+          plabel = cfg.block_label[p];
+  if (hlabel < 0 || llabel < 0 || plabel < 0)
+    goto out;
+  size_t hend = nyr_block_last_non_nop(work, &cfg, h);
+  size_t lend = nyr_block_last_non_nop(work, &cfg, l);
+  if (hend <= cfg.block_start[h] || lend <= cfg.block_start[l])
+    goto out;
+  nyr_inst_t *hterm = &work->data[hend - 1];
+  nyr_inst_t *lterm = &work->data[lend - 1];
+  if (hterm->op != NYIR_BR_IF || hterm->imm != llabel || lterm->op != NYIR_BR ||
+      lterm->imm != hlabel)
+    goto out;
+  /*
+   * The not-taken edge falls through to the next block, which must be a
+   * lone branch to the real exit (the shape lowering produces).
+   */
+  size_t fall = SIZE_MAX;
+  for (size_t b = 0; b < cfg.block_count; ++b)
+    if (cfg.block_start[b] == cfg.block_end[h]) {
+      fall = b;
+      break;
+    }
+  if (fall == SIZE_MAX || in_loop[fall])
+    goto out;
+  size_t fall_first = cfg.block_start[fall], fall_end = nyr_block_last_non_nop(work, &cfg, fall);
+  if (fall_end <= fall_first)
+    goto out;
+  const nyr_inst_t *fterm = &work->data[fall_end - 1];
+  if (fterm->op != NYIR_BR)
+    goto out;
+  for (size_t i = fall_first; i + 1 < fall_end; ++i)
+    if (work->data[i].op != NYIR_NOP && work->data[i].op != NYIR_LABEL)
+      goto out;
+  int64_t exit_label = fterm->imm;
+  for (size_t b = 0; b < cfg.block_count; ++b) {
+    if (cfg.block_label[b] != exit_label)
+      continue;
+    for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i)
+      if (work->data[i].op == NYIR_PHI)
+        goto out;
+  }
+  /*
+   * Collect header PHIs; every other header value must stay in the loop.
+   */
+  size_t first = cfg.block_start[h];
+  for (size_t i = first; i + 1 < hend; ++i) {
+    const nyr_inst_t *in = &work->data[i];
+    if (in->op == NYIR_PHI || in->op == NYIR_LABEL || in->op == NYIR_NOP)
+      continue;
+    /*
+     * The original header also ran once more (the exiting re-test) with the
+     * post-iteration values, so a header instruction with any effect (a
+     * trapping division, load, store or call) would lose that execution.
+     * The checked-division trap probes on mips64/powerpc64 caught this.
+     */
+    if (nyr_inst_effects(in) != 0)
+      goto out;
+    if (in->dst < 0)
+      continue;
+    if (in->dst == hterm->a)
+      continue;
+    for (size_t b = 0; b < cfg.block_count; ++b) {
+      if (in_loop[b])
+        continue;
+      for (size_t k = cfg.block_start[b]; k < cfg.block_end[b]; ++k)
+        if (single_trip_uses(&work->data[k], in->dst))
+          goto out;
+    }
+  }
+  for (size_t i = first; i + 1 < hend; ++i) {
+    nyr_inst_t *phi = &work->data[i];
+    if (phi->op != NYIR_PHI)
+      continue;
+    if (phi->phi_incoming_len != 2 || phi->dst < 0)
+      goto out;
+    int init = -1, next = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      if (phi->phi_incoming[k].predecessor_label == plabel)
+        init = phi->phi_incoming[k].value;
+      else if (phi->phi_incoming[k].predecessor_label == llabel)
+        next = phi->phi_incoming[k].value;
+    }
+    if (init < 0 || next < 0)
+      goto out;
+    int dst = phi->dst;
+    for (size_t b = 0; b < cfg.block_count; ++b) {
+      if (in_loop[b])
+        continue;
+      for (size_t k = cfg.block_start[b]; k < cfg.block_end[b]; ++k)
+        single_trip_replace_use(&work->data[k], dst, next);
+    }
+    nyr_scalar_class_t cls = phi->scalar_class;
+    free(phi->phi_incoming);
+    phi->phi_incoming = NULL;
+    phi->phi_incoming_len = 0;
+    phi->op = NYIR_COPY;
+    phi->a = init;
+    phi->b = phi->c = phi->d = phi->e = phi->f = -1;
+    phi->scalar_class = cls;
+  }
+  hterm->op = NYIR_BR;
+  hterm->a = -1;
+  hterm->imm = llabel;
+  lterm->imm = exit_label;
+  changed = true;
+out:
+  free(in_loop);
+  nyr_cfg_free(&cfg);
+  return changed;
+}
+
+bool nyr_loop_single_trip(nyr_func_t *f) {
+  if (!f || f->len == 0 || getenv("NYTRIX_NO_SINGLE_TRIP_COLLAPSE"))
+    return true;
+  for (unsigned round = 0; round < 8; ++round) {
+    nyr_scev_info_t info = {0};
+    if (!nyr_scev_analyze(f, &info))
+      return false;
+    bool committed = false;
+    for (size_t i = 0; i < info.count && !committed; ++i) {
+      const nyr_scev_loop_t *loop = &info.loops[i];
+      if (!loop->trip_count_known || loop->trip_count != 1)
+        continue;
+      nyr_func_t candidate = {0};
+      if (!nyr_ir_func_clone(f, &candidate)) {
+        nyr_scev_free(&info);
+        return false;
+      }
+      char err[256] = {0};
+      bool collapse_ok = single_trip_try_one(&candidate, loop) &&
+                         nyr_ir_verify(&candidate, err, sizeof(err));
+      /*
+       * Collapsing can turn a loop-carried value into a constant that later
+       * folding pushes somewhere the verifier rejects (a checked division
+       * whose divisor becomes the constant 0: `mut d = 1; while d > 0 {
+       * d -= 1 }; x / d`, which must trap at run time). Probe with
+       * const_fold on a scratch copy and keep the loop if that fails.
+       */
+      if (collapse_ok) {
+        nyr_func_t probe = {0};
+        collapse_ok = nyr_ir_func_clone(&candidate, &probe) &&
+                      nyr_const_fold(&probe) &&
+                      nyr_ir_verify(&probe, err, sizeof(err));
+        nyr_ir_func_free(&probe);
+      }
+      if (collapse_ok) {
+        if (getenv("NY_TRACE_SINGLE_TRIP"))
+          fprintf(stderr, "[single-trip] %s:%u header=L%lld len=%zu\n",
+                  f->data[loop->header_index].debug.file
+                      ? f->data[loop->header_index].debug.file
+                      : "?",
+                  f->data[loop->header_index].debug.line,
+                  (long long)loop->header_label, f->len);
+        nyr_func_replace(f, &candidate);
+        committed = true;
+      }
+      nyr_ir_func_free(&candidate);
+    }
+    nyr_scev_free(&info);
+    if (!committed)
+      break;
+  }
+  return true;
+}
+
 bool nyr_loop_peel(nyr_func_t *f) {
   if (!f || f->len == 0)
     return true;
