@@ -853,7 +853,13 @@ int main(void) {
   }
   expanded = f.len > original_len;
   nyr_ir_func_free(&f);
-  if (expanded || call_before != 6 || call_after != call_before) {
+  /*
+   * The body around the call is an IV-only slice (the parity diamond), so
+   * the call-fold rule unrolls it; every copy must keep the calls in order
+   * with their stack argument. NYTRIX_NO_UNROLL_CALL_FOLD=1 keeps it rolled.
+   */
+  bool call_fold = !getenv("NYTRIX_NO_UNROLL_CALL_FOLD");
+  if (expanded != call_fold || call_before != 6 || call_after != call_before) {
     fprintf(stderr,
             "[loop-unroll-ssa] ordered calls before=%lld after=%lld "
             "expanded=%s\n",
@@ -861,8 +867,9 @@ int main(void) {
             expanded ? "yes" : "no");
     return 1;
   }
-  puts(
-      "[loop-unroll-ssa] surviving calls stay rolled; call order and stack arguments preserved");
+  puts(call_fold
+           ? "[loop-unroll-ssa] IV-only call loop unrolled; call order and stack arguments preserved"
+           : "[loop-unroll-ssa] surviving calls stay rolled; call order and stack arguments preserved");
 
   if (!check_ssa_unroll_budget(0, false) ||
       !check_ssa_unroll_budget(16, true) || !check_ssa_unroll_budget(17, false) ||
