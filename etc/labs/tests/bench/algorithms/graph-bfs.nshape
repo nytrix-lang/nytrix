@@ -1,7 +1,7 @@
 shape graph_bfs {
   family "perf-real"
   generator "stress"
-  features ["perf", "graph", "csr", "bfs", "c-vs-ny", "checksum", "time"]
+  features ["perf", "graph", "csr", "bfs", "c-vs-ny", "checksum", "time", "serial"]
   template ny-test-case
   budget {
     ;; Recalibrated from recent parallel bench runs (p90 NL ~2.96, max ~5.39).

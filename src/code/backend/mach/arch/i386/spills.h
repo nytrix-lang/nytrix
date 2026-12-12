@@ -1018,7 +1018,7 @@ static bool sm_i386_cleanup_spills(nyr_writer_t *assembly, int value_bytes,
         continue;
       first_load_at = load_at - 1;
       load = zero;
-      strcpy(source, low);
+      snprintf(source, sizeof(source), "%s", low);
       /* The byte source is operand one of the zero extension. */
       if (!sm_i386_spill_split(load, source, destination))
         continue;

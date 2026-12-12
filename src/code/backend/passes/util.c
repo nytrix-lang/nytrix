@@ -1207,6 +1207,65 @@ size_t nyr_block_last_non_nop(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return end;
 }
 
+bool nyr_post_inline_global_promote_disabled(void) {
+  static _Atomic int disabled = -1;
+  return ny_env_flag_cached(&disabled, "NYTRIX_NO_POST_INLINE_GLOBAL_PROMOTE",
+                            false);
+}
+
+bool nyr_emit_ctl(nyr_func_t *f, nyr_op_t op, int a, int64_t label) {
+  nyr_inst_t in = {.op = op, .dst = -1, .a = a, .b = -1, .c = -1, .d = -1,
+                   .e = -1, .f = -1, .imm = label};
+  size_t before = f->len;
+  nyr_ir_emit(f, in);
+  return f->len == before + 1;
+}
+
+void nyr_inst_buf_free(nyr_inst_buf_t *b) {
+  for (size_t i = 0; i < b->len; ++i)
+    nyr_inst_discard(&b->data[i]);
+  free(b->data);
+  b->data = NULL;
+  b->len = b->cap = 0;
+}
+
+bool nyr_insert_insts(nyr_func_t *f, size_t at, const nyr_inst_t *ins,
+                      size_t n) {
+  if (!n)
+    return true;
+  if (!nir_ensure_inst_space(f, n))
+    return false;
+  memmove(&f->data[at + n], &f->data[at], (f->len - at) * sizeof(*f->data));
+  memcpy(&f->data[at], ins, n * sizeof(*ins));
+  f->len += n;
+  return true;
+}
+
+bool nyr_insert_inst(nyr_func_t *f, size_t at, nyr_inst_t in) {
+  return nyr_insert_insts(f, at, &in, 1);
+}
+
+size_t nyr_block_insert_tail(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             size_t block) {
+  size_t end = nyr_block_last_non_nop(f, cfg, block);
+  if (end > cfg->block_start[block]) {
+    nyr_op_t op = f->data[end - 1].op;
+    if (op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_RET)
+      return end - 1;
+  }
+  return end;
+}
+
+size_t nyr_block_insert_head(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             size_t block) {
+  size_t at = cfg->block_start[block];
+  size_t end = cfg->block_end[block];
+  while (at < end && (f->data[at].op == NYIR_LABEL ||
+                      f->data[at].op == NYIR_PHI || f->data[at].op == NYIR_NOP))
+    ++at;
+  return at;
+}
+
 int64_t nyr_fresh_label(const nyr_func_t *f) {
   if (!f)
     return -1;

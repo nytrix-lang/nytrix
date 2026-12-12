@@ -23,15 +23,6 @@
 
 enum { LGH_MAX_REWRITES = 16 };
 
-static bool lgh_insert(nyr_func_t *f, size_t at, nyr_inst_t in) {
-  if (!nir_ensure_inst_space(f, 1))
-    return false;
-  memmove(&f->data[at + 1], &f->data[at], (f->len - at) * sizeof(*f->data));
-  f->data[at] = in;
-  f->len++;
-  return true;
-}
-
 static nyr_inst_t lgh_ctrl(nyr_op_t op, int a, int64_t imm) {
   return (nyr_inst_t){.op = op,
                       .dst = -1,
@@ -162,9 +153,9 @@ static int lgh_rewrite_once(nyr_func_t *f) {
        * Header: drop the guard (later instructions shift by three).
        */
       nyr_inst_discard(&f->data[gi]);
-      if (!lgh_insert(f, at, lgh_ctrl(NYIR_LABEL, -1, new_label)) ||
-          !lgh_insert(f, at, lgh_ctrl(NYIR_BR, -1, new_label)) ||
-          !lgh_insert(f, at, lgh_ctrl(NYIR_BR_IF, root, target_label))) {
+      if (!nyr_insert_inst(f, at, lgh_ctrl(NYIR_LABEL, -1, new_label)) ||
+          !nyr_insert_inst(f, at, lgh_ctrl(NYIR_BR, -1, new_label)) ||
+          !nyr_insert_inst(f, at, lgh_ctrl(NYIR_BR_IF, root, target_label))) {
         result = -1;
         goto done;
       }

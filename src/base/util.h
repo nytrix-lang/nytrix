@@ -3,6 +3,7 @@
 #define NY_COMPILER_UTIL_H
 
 #include "base/compat.h"
+#include "base/env.h"
 #include <ctype.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -103,15 +104,7 @@ char *ny_strdup(const char *s);
 char *ny_ensure_shared_lib(const char *path);
 
 static inline bool ny_env_is_truthy(const char *value) {
-  if (!value || !*value)
-    return false;
-  if (strcmp(value, "0") == 0 || strcmp(value, "false") == 0 ||
-      strcmp(value, "False") == 0 || strcmp(value, "FALSE") == 0 ||
-      strcmp(value, "off") == 0 || strcmp(value, "OFF") == 0 ||
-      strcmp(value, "no") == 0 || strcmp(value, "NO") == 0) {
-    return false;
-  }
-  return true;
+  return ny_env_value_truthy(value);
 }
 bool ny_env_enabled(const char *name);
 bool ny_env_enabled_default_on(const char *name);
@@ -141,6 +134,33 @@ void ny_str_list_free(char **list, size_t count);
 #define NY_FNV1A64_PRIME UINT64_C(1099511628211)
 #define NY_FNV1A32_OFFSET_BASIS UINT32_C(2166136261)
 #define NY_FNV1A32_PRIME UINT32_C(16777619)
+
+/* qsort comparator for doubles (ascending; NaN compares equal). */
+static inline int ny_cmp_double(const void *a, const void *b) {
+  double x = *(const double *)a;
+  double y = *(const double *)b;
+  return (x > y) - (x < y);
+}
+
+/* Trim ASCII whitespace in place; returns the first non-space byte. */
+static inline char *ny_str_trim_inplace(char *text) {
+  while (isspace((unsigned char)*text))
+    ++text;
+  size_t length = strlen(text);
+  while (length && isspace((unsigned char)text[length - 1]))
+    text[--length] = '\0';
+  return text;
+}
+
+/* Looks like a path rather than a bare program name: has a separator or
+ * a drive prefix. */
+static inline int ny_path_like(const char *s) {
+  if (!s || !*s)
+    return 0;
+  if (strchr(s, '\\') || strchr(s, '/'))
+    return 1;
+  return isalpha((unsigned char)s[0]) && s[1] == ':';
+}
 
 uint64_t ny_fnv1a64(const void *data, size_t len, uint64_t seed);
 uint64_t ny_fnv1a64_cstr(const char *s, uint64_t seed);

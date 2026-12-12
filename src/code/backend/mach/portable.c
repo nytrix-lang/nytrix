@@ -1019,24 +1019,6 @@ static bool nyr_port_select_i64(nyr_port_ctx_t *c, const nyr_inst_t *in) {
   return nyr_port_store_value(c, in->dst, c->tmp0);
 }
 
-static const char *nyr_port_cmp_name(nyr_cmp_t cmp) {
-  switch (cmp) {
-  case NYIR_CMP_EQ:
-    return "eq";
-  case NYIR_CMP_NE:
-    return "ne";
-  case NYIR_CMP_LT:
-    return "lt";
-  case NYIR_CMP_LE:
-    return "le";
-  case NYIR_CMP_GT:
-    return "gt";
-  case NYIR_CMP_GE:
-    return "ge";
-  }
-  return "eq";
-}
-
 static bool nyr_port_bswap(nyr_port_ctx_t *c, const nyr_inst_t *in, bool is32) {
   if (c->kind != NY_PORT_WASM && !nyr_port_load_value(c, c->tmp0, in->a))
     return false;
@@ -1226,7 +1208,7 @@ static bool nyr_port_wasm_float_binary(nyr_port_ctx_t *c, const nyr_inst_t *in,
 
 static bool nyr_port_wasm_float_cmp(nyr_port_ctx_t *c, const nyr_inst_t *in,
                                     bool is_f32) {
-  const char *pred = nyr_port_cmp_name(in->cmp);
+  const char *pred = nyr_cmp_mnemonic(in->cmp);
   return nyr_port_wasm_float_operand(c, in->a, is_f32) &&
          nyr_port_wasm_float_operand(c, in->b, is_f32) &&
          nyr_printf(c->w, "\t%s.%s\n\ti64.extend_i32_u\n",
@@ -1453,7 +1435,7 @@ static bool nyr_port_cmp(nyr_port_ctx_t *c, const nyr_inst_t *in) {
   if (!nyr_port_load_value(c, c->tmp0, in->a) ||
       !nyr_port_load_value(c, c->tmp1, in->b))
     return false;
-  const char *pred = nyr_port_cmp_name(in->cmp);
+  const char *pred = nyr_cmp_mnemonic(in->cmp);
   size_t cmp_id = c->nyir && c->nyir->data ? (size_t)(in - c->nyir->data) : 0;
   switch (c->kind) {
   case NY_PORT_BPF:

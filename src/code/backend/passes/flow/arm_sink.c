@@ -64,12 +64,6 @@ static bool as_pure_op(nyr_op_t op) {
   }
 }
 
-static const nyr_inst_t *as_def(const as_ctx_t *c, int v) {
-  if (v < 0 || v >= c->f->next_value || c->defs[v] < 0)
-    return NULL;
-  return &c->f->data[(size_t)c->defs[v]];
-}
-
 static bool as_same_shape(const nyr_inst_t *a, const nyr_inst_t *b) {
   return a->op == b->op && a->imm == b->imm && a->flags == b->flags &&
          a->cmp == b->cmp && a->scalar_class == b->scalar_class &&
@@ -79,7 +73,7 @@ static bool as_same_shape(const nyr_inst_t *a, const nyr_inst_t *b) {
 }
 
 static bool as_dominates_merge(const as_ctx_t *c, const as_plan_t *p, int v) {
-  const nyr_inst_t *d = as_def(c, v);
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, v);
   if (!d)
     return false;
   size_t blk = c->cfg.inst_block[(size_t)c->defs[v]];
@@ -95,7 +89,7 @@ static bool as_dominates_merge(const as_ctx_t *c, const as_plan_t *p, int v) {
  * dependency chains (expression-tree ran 3x slower) for no flattening.
  */
 static bool as_constant_like(const as_ctx_t *c, int v, int depth) {
-  const nyr_inst_t *d = as_def(c, v);
+  const nyr_inst_t *d = nyr_value_def(c->f, c->defs, v);
   if (!d || depth > 6)
     return false;
   if (d->op == NYIR_CONST_I64)
@@ -134,13 +128,13 @@ static int as_classify(const as_ctx_t *c, as_plan_t *p, const int *vals,
    * arm). The copies may have other uses; it is simply evaluated again.
    */
   {
-    const nyr_inst_t *r0 = as_def(c, vals[0]);
+    const nyr_inst_t *r0 = nyr_value_def(c->f, c->defs, vals[0]);
     bool rec = depth < AS_MAX_DEPTH && r0 && as_pure_op(r0->op) &&
                !nyr_effective_effects(r0) &&
                (r0->a < 0 || as_dominates_merge(c, p, r0->a)) &&
                (r0->b < 0 || as_dominates_merge(c, p, r0->b));
     for (int i = 1; rec && i < p->k; ++i) {
-      const nyr_inst_t *ri = as_def(c, vals[i]);
+      const nyr_inst_t *ri = nyr_value_def(c->f, c->defs, vals[i]);
       rec = ri && ri->dst == vals[i] && as_same_shape(r0, ri) &&
             ri->a == r0->a && ri->b == r0->b;
     }
@@ -176,10 +170,10 @@ static int as_classify(const as_ctx_t *c, as_plan_t *p, const int *vals,
    * A node: every arm defines the same pure op, used only by its parent.
    */
   bool node = depth < AS_MAX_DEPTH && p->nodes < AS_MAX_NODES;
-  const nyr_inst_t *d0 = node ? as_def(c, vals[0]) : NULL;
+  const nyr_inst_t *d0 = node ? nyr_value_def(c->f, c->defs, vals[0]) : NULL;
   node = node && d0 && as_pure_op(d0->op) && !nyr_effective_effects(d0);
   for (int i = 0; node && i < p->k; ++i) {
-    const nyr_inst_t *di = as_def(c, vals[i]);
+    const nyr_inst_t *di = nyr_value_def(c->f, c->defs, vals[i]);
     node = di && di->dst == vals[i] && as_same_shape(d0, di) &&
            !nyr_effective_effects(di) && c->uses[vals[i]] == 1 &&
            (!p->phi || c->cfg.inst_block[(size_t)c->defs[vals[i]]] ==
@@ -194,7 +188,7 @@ static int as_classify(const as_ctx_t *c, as_plan_t *p, const int *vals,
     p->nodes++;
     int ca[AS_MAX_K], cb[AS_MAX_K];
     for (int i = 0; i < p->k; ++i) {
-      const nyr_inst_t *di = as_def(c, vals[i]);
+      const nyr_inst_t *di = nyr_value_def(c->f, c->defs, vals[i]);
       ca[i] = di->a;
       cb[i] = di->b;
     }
@@ -214,7 +208,7 @@ static int as_classify(const as_ctx_t *c, as_plan_t *p, const int *vals,
   if (++p->diffs > AS_MAX_DIFF)
     return -1;
   for (int i = 0; i < p->k; ++i)
-    if (!as_def(c, vals[i]) || !as_constant_like(c, vals[i], 0))
+    if (!nyr_value_def(c->f, c->defs, vals[i]) || !as_constant_like(c, vals[i], 0))
       return -1;
   as_item_t *it = &p->items[p->count];
   memset(it, 0, sizeof(*it));
@@ -283,7 +277,7 @@ static int as_emit_nodes(const as_ctx_t *c, as_plan_t *p, int idx, int root_dst,
     if (it->child[s] >= 0 &&
         (n = as_emit_nodes(c, p, it->child[s], -1, out, n)) < 0)
       return -1;
-  const nyr_inst_t *proto = as_def(c, it->vals[0]);
+  const nyr_inst_t *proto = nyr_value_def(c->f, c->defs, it->vals[0]);
   nyr_inst_t in = as_inst(proto->op, root_dst >= 0 ? root_dst
                                                     : c->f->next_value++,
                           it->child[0] >= 0 ? p->items[it->child[0]].out : -1,
@@ -300,22 +294,10 @@ static int as_emit_nodes(const as_ctx_t *c, as_plan_t *p, int idx, int root_dst,
   return n;
 }
 
-static bool as_insert(nyr_func_t *f, size_t at, const nyr_inst_t *ins,
-                      size_t n) {
-  if (!n)
-    return true;
-  if (!nir_ensure_inst_space(f, n))
-    return false;
-  memmove(&f->data[at + n], &f->data[at], (f->len - at) * sizeof(*f->data));
-  memcpy(&f->data[at], ins, n * sizeof(*ins));
-  f->len += n;
-  return true;
-}
-
 static int as_leaf_class(const as_ctx_t *c, const int *vals, int k) {
   int cls = -1;
   for (int i = 0; i < k; ++i) {
-    const nyr_inst_t *d = as_def(c, vals[i]);
+    const nyr_inst_t *d = nyr_value_def(c->f, c->defs, vals[i]);
     if (!d)
       return -1;
     if (d->op == NYIR_CONST_I64)
@@ -372,7 +354,7 @@ static int as_try_select(as_ctx_t *c, size_t si) {
   nyr_inst_t root_inst = buf[n - 1];
   nyr_inst_payload_free(&f->data[si]);
   f->data[si] = root_inst;
-  return as_insert(f, si, buf, (size_t)(n - 1)) ? 1 : -1;
+  return nyr_insert_insts(f, si, buf, (size_t)(n - 1)) ? 1 : -1;
 }
 
 static size_t as_block_of_label(const nyr_cfg_t *cfg, int64_t label) {
@@ -463,12 +445,12 @@ static int as_try_phi(as_ctx_t *c, size_t pi) {
   } else {
     f->data[pi] = as_inst(NYIR_NOP, -1, -1, -1, -1);
   }
-  if (np > 1 && !as_insert(f, pi + 1, &phis[1], (size_t)(np - 1)))
+  if (np > 1 && !nyr_insert_insts(f, pi + 1, &phis[1], (size_t)(np - 1)))
     return -1;
   size_t at = pi + (size_t)(np > 1 ? np : 1);
   while (at < f->len && (f->data[at].op == NYIR_PHI || f->data[at].op == NYIR_NOP))
     ++at;
-  return as_insert(f, at, nodes, (size_t)nn) ? 1 : -1;
+  return nyr_insert_insts(f, at, nodes, (size_t)nn) ? 1 : -1;
 }
 
 bool nyr_arm_sink(nyr_func_t *f) {

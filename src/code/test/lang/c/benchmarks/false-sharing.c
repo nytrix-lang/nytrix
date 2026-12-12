@@ -241,11 +241,6 @@ static double run_once(const variant_t *V, int T, uint64_t iters, int *ok, int *
     return (double)(t1 - t0);
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 int main(void) {
     const int quick = env_int("QUICK", 0);
     const int reps = env_int("REPS", quick ? 5 : 11);

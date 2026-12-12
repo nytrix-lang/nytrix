@@ -2094,19 +2094,6 @@ static int eliminate_redundant_once(nyr_func_t *f, const nyr_cfg_t *cfg,
   return 0;
 }
 
-static bool find_block_by_label(const nyr_cfg_t *cfg, int64_t label,
-                                size_t *out) {
-  if (!cfg)
-    return false;
-  for (size_t b = 0; b < cfg->block_count; ++b)
-    if (cfg->block_label[b] == label) {
-      if (out)
-        *out = b;
-      return true;
-    }
-  return false;
-}
-
 /*
  * Pointer-form induction fold.
  *
@@ -2259,7 +2246,7 @@ static int pointer_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
     if (base < 0 || add_n == 0)
       continue;
     size_t pre_block = SIZE_MAX;
-    if (!find_block_by_label(cfg, iv->pre_label, &pre_block) ||
+    if (!nyr_cfg_block_for_label(cfg, iv->pre_label, &pre_block) ||
         member[pre_block])
       continue;
     size_t pre_at = nyr_block_last_non_nop(f, cfg, pre_block);
@@ -2423,7 +2410,7 @@ static int strength_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
         continue;
 
       size_t pre_block = SIZE_MAX;
-      if (!find_block_by_label(cfg, iv->pre_label, &pre_block))
+      if (!nyr_cfg_block_for_label(cfg, iv->pre_label, &pre_block))
         continue;
       size_t pre_at = cfg->block_end[pre_block];
       if (pre_at > 0) {
@@ -2761,7 +2748,7 @@ static int affine_reduce_once(nyr_func_t *f, const nyr_cfg_t *cfg,
       if (!local)
         continue;
       size_t pre_block = SIZE_MAX;
-      if (!find_block_by_label(cfg, iv->pre_label, &pre_block) ||
+      if (!nyr_cfg_block_for_label(cfg, iv->pre_label, &pre_block) ||
           member[pre_block])
         continue;
       size_t pre_at = nyr_block_last_non_nop(f, cfg, pre_block);

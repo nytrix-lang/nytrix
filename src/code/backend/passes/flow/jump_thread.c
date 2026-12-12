@@ -22,13 +22,6 @@ typedef struct {
   size_t len;
 } nyr_jump_phi_edit_t;
 
-static int block_for_label(const nyr_cfg_t *cfg, int64_t label) {
-  size_t b = 0;
-  if (nyr_cfg_block_for_label(cfg, label, &b) && b <= (size_t)INT_MAX)
-    return (int)b;
-  return -1;
-}
-
 static int64_t jt_eval_cmp(nyr_cmp_t cmp, int64_t a, int64_t b) {
   switch (cmp) {
   case NYIR_CMP_EQ:
@@ -279,11 +272,11 @@ static int jt_branch_fact(const nyr_func_t *f, const nyr_cfg_t *cfg,
                  f->data[last - 1].op == NYIR_BR_IF) {
         br_if = last - 1;
         trailing_br_to_target =
-            block_for_label(cfg, f->data[last].imm) == (int)to;
+            nyr_cfg_label_block_index(cfg, f->data[last].imm) == (int)to;
       }
       if (br_if != SIZE_MAX &&
           jt_strip_local_copies(f, cfg, defs, pred, f->data[br_if].a) == v) {
-        bool taken = block_for_label(cfg, f->data[br_if].imm) == (int)to;
+        bool taken = nyr_cfg_label_block_index(cfg, f->data[br_if].imm) == (int)to;
         bool falls = trailing_br_to_target ||
                      (f->data[last].op == NYIR_BR_IF && to == pred + 1);
         if (taken && !falls)
@@ -423,7 +416,7 @@ static bool jt_live_out_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
         safe = false;
         break;
       }
-      int pb = block_for_label(cfg, in->phi_incoming[k].predecessor_label);
+      int pb = nyr_cfg_label_block_index(cfg, in->phi_incoming[k].predecessor_label);
       if (pb >= 0 && reach[(size_t)pb]) {
         int at = phi_incoming(def, cfg->block_label[pred]);
         if (at < 0) {
@@ -673,7 +666,7 @@ static size_t jt_pick_target(const nyr_func_t *f, const nyr_cfg_t *cfg,
                              int64_t path_value) {
   const nyr_inst_t *term = &f->data[term_i];
   if (path_value != 0) {
-    int block = block_for_label(cfg, term->imm);
+    int block = nyr_cfg_label_block_index(cfg, term->imm);
     return block >= 0 ? (size_t)block : SIZE_MAX;
   }
   /*
@@ -681,7 +674,7 @@ static size_t jt_pick_target(const nyr_func_t *f, const nyr_cfg_t *cfg,
    */
   size_t bend = nyr_block_last_non_nop(f, cfg, through);
   if (term_i + 1 < bend && f->data[bend - 1].op == NYIR_BR) {
-    int block = block_for_label(cfg, f->data[bend - 1].imm);
+    int block = nyr_cfg_label_block_index(cfg, f->data[bend - 1].imm);
     return block >= 0 ? (size_t)block : SIZE_MAX;
   }
   if (through + 1 < cfg->block_count) {
@@ -690,7 +683,7 @@ static size_t jt_pick_target(const nyr_func_t *f, const nyr_cfg_t *cfg,
       size_t last = nyr_block_last_non_nop(f, cfg, target);
       if (last == cfg->block_start[target] + 1 &&
           f->data[last - 1].op == NYIR_BR) {
-        int block = block_for_label(cfg, f->data[last - 1].imm);
+        int block = nyr_cfg_label_block_index(cfg, f->data[last - 1].imm);
         target = block >= 0 ? (size_t)block : SIZE_MAX;
       }
     }
@@ -1015,7 +1008,7 @@ bool nyr_jump_thread(nyr_func_t *f) {
                                 &mpv))
               continue;
             int src_b =
-                block_for_label(&cfg, mphi->phi_incoming[mk].predecessor_label);
+                nyr_cfg_label_block_index(&cfg, mphi->phi_incoming[mk].predecessor_label);
             if (src_b < 0)
               continue;
             int64_t tv =

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/compat.h"
+#include "base/env.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -88,9 +89,7 @@ typedef enum {
 extern int color_mode;
 
 static inline bool ny_env_truthy(const char *v) {
-  return v && *v && strcmp(v, "0") != 0 && strcasecmp(v, "false") != 0 &&
-         strcasecmp(v, "off") != 0 && strcasecmp(v, "no") != 0 &&
-         strcasecmp(v, "never") != 0;
+  return ny_env_value_truthy(v);
 }
 
 static inline bool ny_color_mode_value(const char *mode, bool *out) {

@@ -31,14 +31,6 @@ static bool nyc_phase_enabled(void) {
   return enabled != 0;
 }
 
-static unsigned long long nyc_phase_now_ns(void) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-    return 0;
-  return (unsigned long long)ts.tv_sec * 1000000000ull +
-         (unsigned long long)ts.tv_nsec;
-}
-
 void nyc_frontend_phases(nyc_frontend_phases_t *out) {
   if (out)
     *out = nyc_phases;

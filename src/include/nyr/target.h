@@ -28,6 +28,20 @@ typedef enum {
   NY_NATIVE_ABI_AAPCS = 3,
 } nyr_abi_t;
 
+/* Lower-case ABI name ("sysv", "win64", "aapcs"; "auto" otherwise). */
+static inline const char *nyr_abi_name(nyr_abi_t abi) {
+  switch (abi) {
+  case NY_NATIVE_ABI_SYSV:
+    return "sysv";
+  case NY_NATIVE_ABI_WIN64:
+    return "win64";
+  case NY_NATIVE_ABI_AAPCS:
+    return "aapcs";
+  default:
+    return "auto";
+  }
+}
+
 typedef struct {
   nyr_backend_t backend;
   nyr_abi_t abi;

@@ -177,13 +177,6 @@ licm_division_nontrapping(const nyr_func_t *f, const nyr_scev_info_t *scev,
          nonzero && no_signed_overflow;
 }
 
-static size_t licm_label_block(const nyr_cfg_t *cfg, int64_t label) {
-  size_t block = 0;
-  if (nyr_cfg_block_for_label(cfg, label, &block))
-    return block;
-  return SIZE_MAX;
-}
-
 static bool licm_is_terminal_exit(const nyr_func_t *f, const nyr_cfg_t *cfg,
                                   const bool *in_loop, size_t block) {
   if (!f || !cfg || !in_loop || block >= cfg->block_count || in_loop[block] ||
@@ -265,7 +258,7 @@ static bool licm_find_zero_division_guard(
         !facts[zero_value].known_const || facts[zero_value].const_value != 0)
       continue;
 
-    size_t panic_block = licm_label_block(cfg, branch->imm);
+    size_t panic_block = nyr_cfg_label_block(cfg, branch->imm);
     if (!licm_is_terminal_exit(f, cfg, in_loop, panic_block))
       continue;
     size_t succ_begin = cfg->succ_offsets[header];
@@ -286,7 +279,7 @@ static bool licm_find_zero_division_guard(
         ++successor_start;
       if (successor_start < successor_end &&
           f->data[successor_start].op == NYIR_BR &&
-          licm_label_block(cfg, f->data[successor_start].imm) == div_block)
+          nyr_cfg_label_block(cfg, f->data[successor_start].imm) == div_block)
         found_division_edge = true;
     }
     if (!found_panic_edge || !found_division_edge)

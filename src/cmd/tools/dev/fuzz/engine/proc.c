@@ -640,7 +640,7 @@ run_many_result_t run_binary_many_native(const char *root, const char *path,
     proc_result_free(&pr);
   }
   if (sample_count) {
-    qsort(samples, (size_t)sample_count, sizeof(double), fuzz_double_cmp);
+    qsort(samples, (size_t)sample_count, sizeof(double), ny_cmp_double);
     if (sample_count % 2)
       r.median_ms = samples[sample_count / 2];
     else

@@ -382,19 +382,6 @@ static bool ny_parse_native_abi(const char *raw, nyr_abi_t *out) {
   return false;
 }
 
-static const char *nyr_abi_name(nyr_abi_t abi) {
-  switch (abi) {
-  case NY_NATIVE_ABI_SYSV:
-    return "sysv";
-  case NY_NATIVE_ABI_WIN64:
-    return "win64";
-  case NY_NATIVE_ABI_AAPCS:
-    return "aapcs";
-  default:
-    return "auto";
-  }
-}
-
 static bool ny_parse_c_frontend(const char *raw, ny_c_frontend_t *out) {
   if (!raw || !*raw || !out)
     return false;
@@ -6732,15 +6719,6 @@ static void ny_cli_arg_push(ny_options *opt, ny_cli_arg_list_t *list, const char
   list->items[list->len++] = ny_options_copy_owned_value(opt, value, strlen(value));
 }
 
-static char *ny_cli_trim(char *text) {
-  while (isspace((unsigned char)*text))
-    ++text;
-  size_t length = strlen(text);
-  while (length && isspace((unsigned char)text[length - 1]))
-    text[--length] = '\0';
-  return text;
-}
-
 static bool ny_cli_tokenize(ny_options *opt, ny_cli_arg_list_t *list, const char *text,
                             bool options_only) {
   char token[8192];
@@ -6833,7 +6811,7 @@ static bool ny_cli_config_add_option(ny_options *opt, ny_cli_arg_list_t *list, c
     return false;
   }
   memcpy(value, raw_value, value_length + 1);
-  char *trimmed = ny_cli_trim(value);
+  char *trimmed = ny_str_trim_inplace(value);
   if (trimmed != value)
     memmove(value, trimmed, strlen(trimmed) + 1);
   value_length = strlen(value);
@@ -6961,16 +6939,16 @@ static bool ny_cli_load_config(ny_options *opt, ny_cli_arg_list_t *list, const c
         break;
       }
     }
-    char *item = ny_cli_trim(line);
+    char *item = ny_str_trim_inplace(line);
     if (*item == '[') {
       char *close = strchr(item, ']');
-      if (!close || *ny_cli_trim(close + 1)) {
+      if (!close || *ny_str_trim_inplace(close + 1)) {
         fprintf(stderr, "ny: invalid section in CLI config '%s'\n", path);
         free(contents);
         return false;
       }
       *close = '\0';
-      const char *name = ny_cli_trim(item + 1);
+      const char *name = ny_str_trim_inplace(item + 1);
       if (strcmp(name, "options") == 0 || strcmp(name, "flags") == 0)
         section = NY_CLI_CONFIG_OPTIONS;
       else if (strcmp(name, "alias") == 0 && user_config)
@@ -6988,8 +6966,8 @@ static bool ny_cli_load_config(ny_options *opt, ny_cli_arg_list_t *list, const c
         return false;
       }
       *equals++ = '\0';
-      char *key = ny_cli_trim(item);
-      char *value = ny_cli_trim(equals);
+      char *key = ny_str_trim_inplace(item);
+      char *value = ny_str_trim_inplace(equals);
       if (section == NY_CLI_CONFIG_OPTIONS) {
         if (!ny_cli_config_add_option(opt, list, key, value, trusted,
                                       user_config ? "user" : "project")) {

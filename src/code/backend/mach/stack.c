@@ -262,12 +262,6 @@ static const char *sm_i386_frame_reg(const ny_sm_ctx_t *c) {
 
 static bool sm_movi(ny_sm_ctx_t *c, const char *reg, int64_t v);
 
-static const char *sm_i386_seg_prefix(unsigned flags) {
-  return (flags & NYIR_INST_F_MEM_SEG_GS)   ? "%gs:"
-         : (flags & NYIR_INST_F_MEM_SEG_FS) ? "%fs:"
-                                            : "";
-}
-
 static bool sm_ld(ny_sm_ctx_t *c, const char *reg, int off) {
   switch (c->kind) {
   case NY_SM_ARM:
@@ -2063,24 +2057,6 @@ trap_and_continue:
   return nyr_printf(c->w, "%s:\n", ok);
 }
 
-static const char *sm_cond(nyr_cmp_t cmp) {
-  switch (cmp) {
-  case NYIR_CMP_EQ:
-    return "eq";
-  case NYIR_CMP_NE:
-    return "ne";
-  case NYIR_CMP_LT:
-    return "lt";
-  case NYIR_CMP_LE:
-    return "le";
-  case NYIR_CMP_GT:
-    return "gt";
-  case NYIR_CMP_GE:
-    return "ge";
-  }
-  return "eq";
-}
-
 static bool sm_arm_cmp64(ny_sm_ctx_t *c, const nyr_inst_t *in) {
   if (!sm_err_val(c, in->a, "left operand") ||
       !sm_err_val(c, in->b, "right operand") ||
@@ -2559,7 +2535,7 @@ static bool sm_cmp(ny_sm_ctx_t *c, const nyr_inst_t *in) {
   }
   if (!sm_ldv(c, c->t0, in->a) || !sm_ldv(c, c->t1, in->b))
     return false;
-  const char *cond = sm_cond(in->cmp);
+  const char *cond = nyr_cmp_mnemonic(in->cmp);
   switch (c->kind) {
   case NY_SM_ARM:
     return false;
@@ -4209,7 +4185,7 @@ static bool sm_inst(ny_sm_ctx_t *c, const nyr_inst_t *in) {
     case NY_SM_I386:
       if (in->flags & NYIR_INST_F_MEM_U16) {
         return nyr_printf(c->w, "\tmovzwl\t%s(%%eax), %%ecx\n",
-                          sm_i386_seg_prefix(in->flags)) &&
+                          nyr_x86_seg_prefix(in->flags)) &&
                sm_stv(c, in->dst, "%ecx") &&
                sm_i386_store_high_if_used(c, in->dst);
       }
@@ -4217,14 +4193,14 @@ static bool sm_inst(ny_sm_ctx_t *c, const nyr_inst_t *in) {
         const char *load =
             (in->flags & NYIR_INST_F_MEM_BYTE) ? "movzbl" : "movl";
         return nyr_printf(c->w, "\t%s\t%s(%%eax), %%ecx\n", load,
-                          sm_i386_seg_prefix(in->flags)) &&
+                          nyr_x86_seg_prefix(in->flags)) &&
                sm_stv(c, in->dst, "%ecx") &&
                sm_i386_store_high_if_used(c, in->dst);
       }
       return nyr_printf(c->w, "\tmovl\t%s(%%eax), %%ecx\n",
-                        sm_i386_seg_prefix(in->flags)) &&
+                        nyr_x86_seg_prefix(in->flags)) &&
              nyr_printf(c->w, "\tmovl\t%s4(%%eax), %%edx\n",
-                        sm_i386_seg_prefix(in->flags)) &&
+                        nyr_x86_seg_prefix(in->flags)) &&
              sm_stv(c, in->dst, "%ecx") &&
              (!sm_i386_high_word_used_wide(c, in->dst) ||
               sm_st(c, sm_voff(c, in->dst) + 4, "%edx"));
@@ -4244,18 +4220,18 @@ static bool sm_inst(ny_sm_ctx_t *c, const nyr_inst_t *in) {
     case NY_SM_I386:
       if (in->flags & NYIR_INST_F_MEM_BYTE)
         return nyr_printf(c->w, "\tmovb\t%%cl, %s(%%eax)\n",
-                          sm_i386_seg_prefix(in->flags));
+                          nyr_x86_seg_prefix(in->flags));
       if (in->flags & NYIR_INST_F_MEM_U16)
         return nyr_printf(c->w, "\tmovw\t%%cx, %s(%%eax)\n",
-                          sm_i386_seg_prefix(in->flags));
+                          nyr_x86_seg_prefix(in->flags));
       if (in->flags & NYIR_INST_F_MEM_I32)
         return nyr_printf(c->w, "\tmovl\t%%ecx, %s(%%eax)\n",
-                          sm_i386_seg_prefix(in->flags));
+                          nyr_x86_seg_prefix(in->flags));
       return sm_ld(c, "%edx", sm_voff(c, in->c) + 4) &&
              nyr_printf(c->w, "\tmovl\t%%ecx, %s(%%eax)\n",
-                        sm_i386_seg_prefix(in->flags)) &&
+                        nyr_x86_seg_prefix(in->flags)) &&
              nyr_printf(c->w, "\tmovl\t%%edx, %s4(%%eax)\n",
-                        sm_i386_seg_prefix(in->flags));
+                        nyr_x86_seg_prefix(in->flags));
     case NY_SM_RISCV:
       return nyr_put(c->w, "\tsd\ta1, 0(a0)\n");
     }

@@ -1,0 +1,34 @@
+shape bench-report-gating {
+  family "tooling"
+  generator "deterministic"
+  features [bench report regression]
+  timeout 60
+  template ny-test-case
+  flags "--native --run -O0 --no-progress"
+  expect compile_and_run
+  expect_message "BENCH-REPORT-GATING-OK"
+  ci windows-skip
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+
+;; Report gating (100 us floor, 1 ms / 0.1 ms action threshold with a top-10
+;; carve-out, single-route outliers, artifact paths) and --bench-isolate
+;; selection (qualified group/fixture patterns) are pure functions of their
+;; inputs; ny-test exercises them without running any benchmark.
+def test_bin = env("NYTRIX_NY_TEST_BIN")
+assert(is_str(test_bin) && test_bin.len > 0, "runner provides ny-test executable")
+fn output(any result) str {
+   str(result.get("stdout", "")) + str(result.get("stderr", ""))
+}
+def report = run_capture([test_bin, "--bench-report-selftest"], [], nil, false)
+assert(int(report.get("code", 127)) == 0 &&
+       output(report).contains("compact benchmark report selftest: passed"),
+       "report gating selftest passes")
+def isolate = run_capture([test_bin, "--bench-isolate-selftest"], [], nil, false)
+assert(int(isolate.get("code", 127)) == 0 &&
+       output(isolate).contains("bench-isolate selection selftest: passed"),
+       "bench-isolate qualified pattern selection passes")
+print("BENCH-REPORT-GATING-OK")
+NY
+}

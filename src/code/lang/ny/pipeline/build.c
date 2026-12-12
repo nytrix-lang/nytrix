@@ -617,16 +617,6 @@ static int has_ext(const char *s, const char *ext) {
   return strcasecmp(s + sl - el, ext) == 0;
 }
 
-static int is_path_like(const char *s) {
-  if (!s || !*s)
-    return 0;
-  if (strchr(s, '\\') || strchr(s, '/'))
-    return 1;
-  if (isalpha((unsigned char)s[0]) && s[1] == ':')
-    return 1;
-  return 0;
-}
-
 static int spawn_with_host_flags(const char *const base[], const char *env,
                                  char *pool[], size_t *pool_len) {
   const size_t max = 128;
@@ -804,7 +794,7 @@ const char *ny_builder_choose_cc(void) {
 #ifdef _WIN32
     int valid_cc = 0;
     if (!strstr(cc, "WindowsApps") && !strstr(cc, "windowsapps")) {
-      if (!is_path_like(cc) || ny_access(cc, F_OK) == 0)
+      if (!ny_path_like(cc) || ny_access(cc, F_OK) == 0)
         valid_cc = 1;
     }
     if (valid_cc)
@@ -1705,7 +1695,7 @@ static bool ny_builder_link_impl(
         snprintf(tmp, sizeof(tmp), "/LIBPATH:%s", ld + 2);
         dyn_args[dyn_count] = ny_strdup(tmp);
         argv[idx++] = dyn_args[dyn_count++];
-      } else if (is_path_like(ld)) {
+      } else if (ny_path_like(ld)) {
         if (dyn_count >= sizeof(dyn_args) / sizeof(dyn_args[0]))
           break;
         char tmp[PATH_MAX + 16];
@@ -1732,7 +1722,7 @@ static bool ny_builder_link_impl(
         dyn_args[dyn_count] = ny_strdup(tmp);
         argv[idx++] = dyn_args[dyn_count++];
       } else if (has_ext(lib, ".lib") || has_ext(lib, ".obj") ||
-                 has_ext(lib, ".dll") || is_path_like(lib)) {
+                 has_ext(lib, ".dll") || ny_path_like(lib)) {
         argv[idx++] = lib;
       } else {
         if (dyn_count >= sizeof(dyn_args) / sizeof(dyn_args[0]))

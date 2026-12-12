@@ -5323,10 +5323,6 @@ static inline size_t rt_plain_scalar_slot(uintptr_t w) {
   return (size_t)x & RT_PLAIN_SCALAR_MASK;
 }
 
-static inline bool rt_plain_scalar_cached(uintptr_t w) {
-  return w >= 4096 && rt_plain_scalar_keys[rt_plain_scalar_slot(w)] == w;
-}
-
 static inline void rt_plain_scalar_store(uintptr_t w) {
   if (w >= 4096)
     rt_plain_scalar_keys[rt_plain_scalar_slot(w)] = w;
@@ -8179,11 +8175,6 @@ static void trace_record(int64_t file, int64_t line, int64_t col,
     g_trace_len++;
 }
 
-static bool trace_env_enabled_uncached(const char *name) {
-  const char *env = getenv(name);
-  return env && *env && strcmp(env, "0") != 0;
-}
-
 static size_t trace_repeat_threshold_from_env(void) {
   const char *raw = getenv("NYTRIX_TRACE_REPEAT_THRESHOLD");
   if (!raw || !*raw)
@@ -8198,12 +8189,12 @@ static size_t trace_repeat_threshold_from_env(void) {
 }
 
 void rt_trace_refresh_env(void) {
-  g_trace_env_trace = trace_env_enabled_uncached("NYTRIX_TRACE");
-  g_trace_env_calls = trace_env_enabled_uncached("NYTRIX_TRACE_CALLS");
-  g_trace_env_values = trace_env_enabled_uncached("NYTRIX_TRACE_VALUES");
-  g_trace_env_verbose = trace_env_enabled_uncached("NYTRIX_TRACE_VERBOSE");
+  g_trace_env_trace = ny_env_flag("NYTRIX_TRACE", false);
+  g_trace_env_calls = ny_env_flag("NYTRIX_TRACE_CALLS", false);
+  g_trace_env_values = ny_env_flag("NYTRIX_TRACE_VALUES", false);
+  g_trace_env_verbose = ny_env_flag("NYTRIX_TRACE_VERBOSE", false);
   g_trace_env_index_read =
-      trace_env_enabled_uncached("NYTRIX_INDEX_READ_PARITY");
+      ny_env_flag("NYTRIX_INDEX_READ_PARITY", false);
   g_trace_repeat_threshold = trace_repeat_threshold_from_env();
   const char *filter = getenv("NYTRIX_TRACE_FILTER");
   if (filter && *filter) {
@@ -8235,7 +8226,7 @@ static bool trace_env_enabled(const char *name) {
     return g_trace_env_verbose;
   if (strcmp(name, "NYTRIX_INDEX_READ_PARITY") == 0)
     return g_trace_env_index_read;
-  return trace_env_enabled_uncached(name);
+  return ny_env_flag(name, false);
 }
 
 static bool index_read_probe_enabled_raw(void) {

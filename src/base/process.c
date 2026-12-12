@@ -242,15 +242,6 @@ int ny_process_capture(const char *const argv[], char **out,
 #endif
 
 #ifdef _WIN32
-static int ny_process_path_like(const char *s) {
-  if (!s || !*s)
-    return 0;
-  if (strchr(s, '\\') || strchr(s, '/'))
-    return 1;
-  if (isalpha((unsigned char)s[0]) && s[1] == ':')
-    return 1;
-  return 0;
-}
 #endif
 
 int ny_exec_spawn_argv0(const char *executable, const char *const argv[]) {
@@ -287,7 +278,7 @@ int ny_exec_spawn_argv0(const char *executable, const char *const argv[]) {
 #ifdef _WIN32
   const char *a0 = executable;
   int rc = -1;
-  if (ny_process_path_like(a0) && ny_access(a0, F_OK) == 0)
+  if (ny_path_like(a0) && ny_access(a0, F_OK) == 0)
     rc = _spawnv(_P_WAIT, a0, (const char *const *)argv);
   else
     rc = _spawnvp(_P_WAIT, a0, (const char *const *)argv);

@@ -260,21 +260,6 @@ static nyr_inst_t lgp_clone_addr(const nyr_inst_t *tmpl, nyr_op_t op, int dst) {
   return in;
 }
 
-/*
- * True when the address is derived from a fresh allocator result of this
- * function (malloc/calloc/zalloc or a raw tbuf payload) through copies and
- * constant additions. Dynamic arithmetic is kept conservative because it may
- * combine pointer values and create an alias to a symbol cell.
- */
-static bool lgp_post_inline_disabled(void) {
-  static int disabled = -1;
-  if (disabled < 0) {
-    const char *env = getenv("NYTRIX_NO_POST_INLINE_GLOBAL_PROMOTE");
-    disabled = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
-  }
-  return disabled != 0;
-}
-
 static bool lgp_private_heap_addr(const nyr_func_t *f, const int *defs,
                                   int value, unsigned depth) {
   if (depth > 8 || value < 0 || value >= f->next_value || defs[value] < 0)
@@ -282,7 +267,7 @@ static bool lgp_private_heap_addr(const nyr_func_t *f, const int *defs,
   const nyr_inst_t *def = &f->data[defs[value]];
   if (def->op == NYIR_COPY)
     return lgp_private_heap_addr(f, defs, def->a, depth + 1);
-  if (def->op == NYIR_ALLOCA && !lgp_post_inline_disabled())
+  if (def->op == NYIR_ALLOCA && !nyr_post_inline_global_promote_disabled())
     return true;
   if (def->op == NYIR_PHI) {
     if (def->phi_incoming_len == 0)
@@ -349,34 +334,6 @@ static size_t lgp_next_local(const nyr_func_t *f) {
       n = (size_t)in->imm + 1;
   }
   return n;
-}
-
-/*
- * Index at which code ending a block may be inserted: before its terminator
- * when it has one, otherwise at the block end (fallthrough).
- */
-static size_t lgp_block_tail(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                             size_t block) {
-  size_t end = nyr_block_last_non_nop(f, cfg, block);
-  if (end > cfg->block_start[block]) {
-    nyr_op_t op = f->data[end - 1].op;
-    if (op == NYIR_BR || op == NYIR_BR_IF || op == NYIR_RET)
-      return end - 1;
-  }
-  return end;
-}
-
-/*
- * First index after the block's label and PHIs.
- */
-static size_t lgp_block_head(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                             size_t block) {
-  size_t at = cfg->block_start[block];
-  size_t end = cfg->block_end[block];
-  while (at < end && (f->data[at].op == NYIR_LABEL ||
-                      f->data[at].op == NYIR_PHI || f->data[at].op == NYIR_NOP))
-    ++at;
-  return at;
 }
 
 static const unsigned lgp_barrier_effects =
@@ -650,7 +607,7 @@ bail:
   if (!ins)
     return -1;
   size_t n = 0;
-  size_t seed_at = lgp_block_tail(f, cfg, preheader);
+  size_t seed_at = nyr_block_insert_tail(f, cfg, preheader);
   for (size_t k = 0; k < slot_len; ++k) {
     const lgp_slot_t *sl = &slots[k];
     int addr = f->next_value++, value = f->next_value++;
@@ -666,7 +623,7 @@ bail:
                                           value, -1, sl->local)};
   }
   for (size_t x = 0; x < exit_len; ++x) {
-    size_t at = lgp_block_head(f, cfg, exits[x]);
+    size_t at = nyr_block_insert_head(f, cfg, exits[x]);
     for (size_t k = 0; k < slot_len; ++k) {
       const lgp_slot_t *sl = &slots[k];
       int addr = f->next_value++, value = f->next_value++;

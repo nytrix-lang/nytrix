@@ -548,13 +548,6 @@ static void report(const run_t *r) {
  * splitmix64: deterministic, so every run sees the same streaming data
  * and the checksum is comparable across runs.
  */
-static uint64_t splitmix64(uint64_t *state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
 int main(void) {
     const int quick = env_int("QUICK", 0);
     const int main_only = env_int("MAIN_ONLY", 0);

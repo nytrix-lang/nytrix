@@ -14,6 +14,7 @@
  * arg pairs; NY_MONO_TYPE_FIN is recorded in the specialization key
  * and included in the mono name via suffix 'f'.
  */
+#include "base/ascii.h"
 #include "base/debug.h"
 #include "base/intern.h"
 #include "base/util.h"
@@ -3114,16 +3115,6 @@ static bool ny_refine_iface_append_hex(ny_refine_iface_buf_t *buf,
   return true;
 }
 
-static int ny_refine_iface_unhex(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F')
-    return c - 'A' + 10;
-  return -1;
-}
-
 static char *ny_refine_iface_decode(const char *text, size_t len) {
   if (!text || (len & 1) || len > 65536)
     return NULL;
@@ -3131,8 +3122,8 @@ static char *ny_refine_iface_decode(const char *text, size_t len) {
   if (!decoded)
     return NULL;
   for (size_t i = 0; i < len; i += 2) {
-    int hi = ny_refine_iface_unhex(text[i]);
-    int lo = ny_refine_iface_unhex(text[i + 1]);
+    int hi = ny_ascii_hex_digit_value(text[i]);
+    int lo = ny_ascii_hex_digit_value(text[i + 1]);
     if (hi < 0 || lo < 0 || (hi == 0 && lo == 0)) {
       free(decoded);
       return NULL;

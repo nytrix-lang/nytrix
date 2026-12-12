@@ -37,15 +37,6 @@ typedef struct {
   int true_value;
 } ifc_phi_pair_t;
 
-static size_t ifc_label_block(const nyr_cfg_t *cfg, int64_t label) {
-  if (!cfg)
-    return SIZE_MAX;
-  for (size_t block = 0; block < cfg->block_count; ++block)
-    if (cfg->block_label[block] == label)
-      return block;
-  return SIZE_MAX;
-}
-
 static bool ifc_single_predecessor(const nyr_cfg_t *cfg, size_t block,
                                    size_t predecessor) {
   return cfg && block < cfg->block_count &&
@@ -1204,7 +1195,7 @@ static bool ifc_try_flatten_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
     int c2 = f->data[b2_br_if].a;
     if (!ifc_boolean_condition(f, defs, c2, 0))
       continue;
-    size_t t2 = ifc_label_block(cfg, f->data[b2_br_if].imm);
+    size_t t2 = nyr_cfg_label_block(cfg, f->data[b2_br_if].imm);
     size_t f2 = SIZE_MAX;
     for (size_t e = cfg->succ_offsets[b2]; e < cfg->succ_offsets[b2 + 1]; ++e) {
       size_t succ = cfg->succ_blocks[e];
@@ -2357,8 +2348,8 @@ static bool ifc_try_private_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
       cfg->inst_block[branch] != header)
     return false;
 
-  size_t test = ifc_label_block(cfg, f->data[branch].imm);
-  size_t join = ifc_label_block(cfg, f->data[branch + 1].imm);
+  size_t test = nyr_cfg_label_block(cfg, f->data[branch].imm);
+  size_t join = nyr_cfg_label_block(cfg, f->data[branch + 1].imm);
   if (test >= cfg->block_count || join >= cfg->block_count ||
       !ifc_private_fallthrough_br(f, cfg, branch, header, branch + 1, join) ||
       !ifc_single_predecessor(cfg, test, header) ||
@@ -2382,7 +2373,7 @@ static bool ifc_try_private_short_circuit(nyr_func_t *f, const nyr_cfg_t *cfg,
       !ifc_private_fallthrough_br(f, cfg, t[2], test, t[2] + 1, join))
     return false;
 
-  size_t write = ifc_label_block(cfg, test_br->imm);
+  size_t write = nyr_cfg_label_block(cfg, test_br->imm);
   size_t w[2];
   if (write >= cfg->block_count || !ifc_single_predecessor(cfg, write, test) ||
       !ifc_block_insts(f, cfg, write, w, 2))
@@ -2645,7 +2636,7 @@ static bool ifc_convert_all(nyr_func_t *f, bool *any_change) {
         continue;
       size_t branch = end - 1;
       const nyr_inst_t *br = &f->data[branch];
-      size_t true_entry = ifc_label_block(&cfg, br->imm);
+      size_t true_entry = nyr_cfg_label_block(&cfg, br->imm);
       size_t false_entry = SIZE_MAX;
       for (size_t edge = cfg.succ_offsets[header];
            edge < cfg.succ_offsets[header + 1]; ++edge) {

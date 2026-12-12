@@ -119,11 +119,6 @@ static uint64_t expected_fill_sum(uint64_t n, uint64_t k) {
     return tri * k;
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 static void *map_anon(size_t bytes) {
     void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) {

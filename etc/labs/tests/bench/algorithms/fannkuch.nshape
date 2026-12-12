@@ -1,7 +1,7 @@
 shape fannkuch {
   family "perf-real"
   generator "stress"
-  features ["perf", "c-vs-ny", "checksum"]
+  features ["perf", "c-vs-ny", "checksum", "serial"]
   template ny-test-case
   flags_matrix "-O0 --native-only; -O1 --native-only; -O2 --native-only; -O3 --native-only"
   expect compile_and_run

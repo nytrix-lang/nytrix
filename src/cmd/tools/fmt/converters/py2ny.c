@@ -19,48 +19,7 @@
  * string builder
  */
 
-typedef struct {
-  char *data;
-  size_t len;
-  size_t cap;
-} pny_sb_t;
-
-static int pny_sb_grow(pny_sb_t *b, size_t need) {
-  if (need <= b->cap)
-    return 1;
-  size_t nc = b->cap ? b->cap : 256;
-  while (nc < need)
-    nc *= 2;
-  char *p = (char *)realloc(b->data, nc);
-  if (!p)
-    return 0;
-  b->data = p;
-  b->cap = nc;
-  return 1;
-}
-
-static void pny_sb_add(pny_sb_t *b, const char *s) {
-  size_t n = strlen(s);
-  if (pny_sb_grow(b, b->len + n + 1)) {
-    memcpy(b->data + b->len, s, n);
-    b->len += n;
-    b->data[b->len] = 0;
-  }
-}
-
-static void pny_sb_addn(pny_sb_t *b, const char *s, size_t n) {
-  if (pny_sb_grow(b, b->len + n + 1)) {
-    memcpy(b->data + b->len, s, n);
-    b->len += n;
-    b->data[b->len] = 0;
-  }
-}
-
-static void pny_sb_clear(pny_sb_t *b) {
-  if (b->data)
-    b->data[0] = 0;
-  b->len = 0;
-}
+#include "sb.h"
 
 /*
  * tokenizer
@@ -396,12 +355,12 @@ typedef struct {
   const pny_tok_t *toks;
   size_t nt;
   size_t ti;
-  pny_sb_t *out; /* current destination (top output or main_buf) */
-  pny_sb_t ln;   /* current line buffer */
-  pny_sb_t warn; /* pending warning text (without leading ';;') */
+  cny_sb_t *out; /* current destination (top output or main_buf) */
+  cny_sb_t ln;   /* current line buffer */
+  cny_sb_t warn; /* pending warning text (without leading ';;') */
   int indent;
   int errors;
-  pny_sb_t main_buf; /* collects top-level executable statements */
+  cny_sb_t main_buf; /* collects top-level executable statements */
   char **decls;      /* names declared in current scope */
   size_t ndecls, cdecls;
   int noted_truediv; /* emitted the Python `/` vs Ny int-division note */
@@ -433,31 +392,31 @@ static void pny_advance(pny_t *p) {
     p->ti++;
 }
 
-static void pny_emit(pny_t *p, const char *s) { pny_sb_add(&p->ln, s); }
+static void pny_emit(pny_t *p, const char *s) { cny_sb_add(&p->ln, s); }
 
 static void pny_emit_n(pny_t *p, const char *s, size_t n) {
-  pny_sb_addn(&p->ln, s, n);
+  cny_sb_addn(&p->ln, s, n);
 }
 
-static void pny_emit_sb(pny_t *p, const pny_sb_t *b) {
-  pny_sb_add(&p->ln, b->data ? b->data : "");
+static void pny_emit_sb(pny_t *p, const cny_sb_t *b) {
+  cny_sb_add(&p->ln, b->data ? b->data : "");
 }
 
 /*
  * append to either a buffer or the current line
  */
-static void pny_ebuf(pny_t *p, pny_sb_t *out, const char *s) {
+static void pny_ebuf(pny_t *p, cny_sb_t *out, const char *s) {
   if (out)
-    pny_sb_add(out, s);
+    cny_sb_add(out, s);
   else
-    pny_sb_add(&p->ln, s);
+    cny_sb_add(&p->ln, s);
 }
 
-static void pny_ebuf_n(pny_t *p, pny_sb_t *out, const char *s, size_t n) {
+static void pny_ebuf_n(pny_t *p, cny_sb_t *out, const char *s, size_t n) {
   if (out)
-    pny_sb_addn(out, s, n);
+    cny_sb_addn(out, s, n);
   else
-    pny_sb_addn(&p->ln, s, n);
+    cny_sb_addn(&p->ln, s, n);
 }
 
 static void pny_warn_at(pny_t *p, int line, const char *kind, const char *fmt,
@@ -467,13 +426,13 @@ static void pny_warn_at(pny_t *p, int line, const char *kind, const char *fmt,
   va_start(ap, fmt);
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  pny_sb_add(&p->warn, " py2ny: ");
-  pny_sb_add(&p->warn, kind);
-  pny_sb_add(&p->warn, ": ");
-  pny_sb_add(&p->warn, buf);
+  cny_sb_add(&p->warn, " py2ny: ");
+  cny_sb_add(&p->warn, kind);
+  cny_sb_add(&p->warn, ": ");
+  cny_sb_add(&p->warn, buf);
   char lb[32];
   snprintf(lb, sizeof(lb), " (line %d)", line);
-  pny_sb_add(&p->warn, lb);
+  cny_sb_add(&p->warn, lb);
   if (strcmp(kind, "unsupported") == 0)
     p->errors++;
 }
@@ -482,18 +441,18 @@ static void pny_flush(pny_t *p) {
   if (p->ln.len > 0 || p->warn.len > 0) {
     if (p->warn.len > 0) {
       for (int i = 0; i < p->indent; i++)
-        pny_sb_add(p->out, "   ");
-      pny_sb_add(p->out, ";;");
-      pny_sb_add(p->out, p->warn.data);
-      pny_sb_add(p->out, "\n");
+        cny_sb_add(p->out, "   ");
+      cny_sb_add(p->out, ";;");
+      cny_sb_add(p->out, p->warn.data);
+      cny_sb_add(p->out, "\n");
     }
     for (int i = 0; i < p->indent; i++)
-      pny_sb_add(p->out, "   ");
-    pny_sb_add(p->out, p->ln.data ? p->ln.data : "");
-    pny_sb_add(p->out, "\n");
+      cny_sb_add(p->out, "   ");
+    cny_sb_add(p->out, p->ln.data ? p->ln.data : "");
+    cny_sb_add(p->out, "\n");
   }
-  pny_sb_clear(&p->ln);
-  pny_sb_clear(&p->warn);
+  cny_sb_clear(&p->ln);
+  cny_sb_clear(&p->warn);
 }
 
 /*
@@ -530,9 +489,9 @@ static void pny_decl_clear(pny_t *p) {
 /*
  * forward declarations
  */
-static void pny_expr(pny_t *p, pny_sb_t *out);
-static void pny_factor(pny_t *p, pny_sb_t *out);
-static void pny_binexpr(pny_t *p, pny_sb_t *out, int minprec);
+static void pny_expr(pny_t *p, cny_sb_t *out);
+static void pny_factor(pny_t *p, cny_sb_t *out);
+static void pny_binexpr(pny_t *p, cny_sb_t *out, int minprec);
 static void pny_parse_stmt(pny_t *p);
 static void pny_parse_simple_stmt(pny_t *p);
 static void pny_parse_suite(pny_t *p);
@@ -541,7 +500,7 @@ static void pny_parse_suite(pny_t *p);
  * atom emission helpers
  */
 
-static void pny_emit_number(pny_t *p, pny_sb_t *out, const pny_tok_t *t) {
+static void pny_emit_number(pny_t *p, cny_sb_t *out, const pny_tok_t *t) {
   size_t n = t->n;
   int dropped_complex = 0;
   if (n > 0 && (t->s[n - 1] == 'j' || t->s[n - 1] == 'J')) {
@@ -555,7 +514,7 @@ static void pny_emit_number(pny_t *p, pny_sb_t *out, const pny_tok_t *t) {
     pny_warn_at(p, t->line, "note", "complex number suffix dropped");
 }
 
-static void pny_emit_str(pny_t *p, pny_sb_t *out, const pny_tok_t *t) {
+static void pny_emit_str(pny_t *p, cny_sb_t *out, const pny_tok_t *t) {
   const char *s = t->s;
   size_t n = t->n;
   size_t i = 0;
@@ -579,9 +538,9 @@ static void pny_emit_str(pny_t *p, pny_sb_t *out, const pny_tok_t *t) {
  * expression parser
  */
 
-static void pny_atom(pny_t *p, pny_sb_t *out);
+static void pny_atom(pny_t *p, cny_sb_t *out);
 
-static void pny_postfix(pny_t *p, pny_sb_t *out) {
+static void pny_postfix(pny_t *p, cny_sb_t *out) {
   pny_atom(p, out);
   for (;;) {
     if (pny_at_op(p, "(")) {
@@ -649,12 +608,12 @@ static void pny_postfix(pny_t *p, pny_sb_t *out) {
   }
 }
 
-static void pny_power(pny_t *p, pny_sb_t *out) {
-  pny_sb_t base = {0};
+static void pny_power(pny_t *p, cny_sb_t *out) {
+  cny_sb_t base = {0};
   pny_postfix(p, &base);
   if (pny_at_op(p, "**")) {
     pny_advance(p);
-    pny_sb_t r = {0};
+    cny_sb_t r = {0};
     /*
      * Python `**` is right-associative; its right operand is a unary/factor
      * (which itself may contain `**`), NOT a full additive expression.
@@ -678,11 +637,11 @@ static void pny_power(pny_t *p, pny_sb_t *out) {
   free(base.data);
 }
 
-static void pny_factor(pny_t *p, pny_sb_t *out) {
+static void pny_factor(pny_t *p, cny_sb_t *out) {
   if (pny_at_op(p, "+") || pny_at_op(p, "-") || pny_at_op(p, "~")) {
     char op[2] = {pny_cur(p)->s[0], 0};
     pny_advance(p);
-    pny_sb_t operand = {0};
+    cny_sb_t operand = {0};
     pny_factor(p, &operand);
     pny_ebuf(p, out, op);
     pny_ebuf(p, out, operand.data ? operand.data : "");
@@ -715,8 +674,8 @@ static const struct pny_opinfo *pny_bin_lookup(const pny_tok_t *t) {
   return NULL;
 }
 
-static void pny_binexpr(pny_t *p, pny_sb_t *out, int minprec) {
-  pny_sb_t left = {0};
+static void pny_binexpr(pny_t *p, cny_sb_t *out, int minprec) {
+  cny_sb_t left = {0};
   pny_factor(p, &left);
   for (;;) {
     const struct pny_opinfo *oi = pny_bin_lookup(pny_cur(p));
@@ -734,12 +693,12 @@ static void pny_binexpr(pny_t *p, pny_sb_t *out, int minprec) {
                   "verify operand types");
     }
     pny_advance(p);
-    pny_sb_t right = {0};
+    cny_sb_t right = {0};
     pny_binexpr(p, &right, oi->prec + 1);
-    pny_sb_add(&left, " ");
-    pny_sb_add(&left, oi->ny);
-    pny_sb_add(&left, " ");
-    pny_sb_add(&left, right.data ? right.data : "");
+    cny_sb_add(&left, " ");
+    cny_sb_add(&left, oi->ny);
+    cny_sb_add(&left, " ");
+    cny_sb_add(&left, right.data ? right.data : "");
     free(right.data);
   }
   pny_ebuf(p, out, left.data ? left.data : "");
@@ -796,9 +755,9 @@ static int pny_take_comp_op(pny_t *p, char *opbuf, size_t opsz) {
  * contains(container, item). `left` is the item, the following operand is the
  * container. negate selects `not in`.
  */
-static void pny_emit_membership(pny_t *p, pny_sb_t *out, pny_sb_t *left,
+static void pny_emit_membership(pny_t *p, cny_sb_t *out, cny_sb_t *left,
                                 int negate) {
-  pny_sb_t right = {0};
+  cny_sb_t right = {0};
   pny_binexpr(p, &right, 4);
   if (negate)
     pny_ebuf(p, out, "!");
@@ -810,8 +769,8 @@ static void pny_emit_membership(pny_t *p, pny_sb_t *out, pny_sb_t *left,
   free(right.data);
 }
 
-static void pny_comparison(pny_t *p, pny_sb_t *out) {
-  pny_sb_t first = {0};
+static void pny_comparison(pny_t *p, cny_sb_t *out) {
+  cny_sb_t first = {0};
   pny_binexpr(p, &first, 4);
   char opbuf[8];
   int kind = pny_take_comp_op(p, opbuf, sizeof(opbuf));
@@ -828,37 +787,37 @@ static void pny_comparison(pny_t *p, pny_sb_t *out) {
   /*
    * one or more comparisons: chain with && (a < b && b < c)
    */
-  pny_sb_t acc = {0};
-  pny_sb_t prev = {0};
-  pny_sb_add(&prev, first.data ? first.data : "");
+  cny_sb_t acc = {0};
+  cny_sb_t prev = {0};
+  cny_sb_add(&prev, first.data ? first.data : "");
   free(first.data);
   int firstc = 1;
   do {
     if (!firstc)
-      pny_sb_add(&acc, " && ");
+      cny_sb_add(&acc, " && ");
     firstc = 0;
-    pny_sb_add(&acc, prev.data ? prev.data : "");
-    pny_sb_add(&acc, " ");
-    pny_sb_add(&acc, opbuf);
-    pny_sb_add(&acc, " ");
-    pny_sb_t right = {0};
+    cny_sb_add(&acc, prev.data ? prev.data : "");
+    cny_sb_add(&acc, " ");
+    cny_sb_add(&acc, opbuf);
+    cny_sb_add(&acc, " ");
+    cny_sb_t right = {0};
     pny_binexpr(p, &right, 4);
-    pny_sb_add(&acc, right.data ? right.data : "");
-    pny_sb_clear(&prev);
-    pny_sb_add(&prev, right.data ? right.data : "");
+    cny_sb_add(&acc, right.data ? right.data : "");
+    cny_sb_clear(&prev);
+    cny_sb_add(&prev, right.data ? right.data : "");
     free(right.data);
     kind = pny_take_comp_op(p, opbuf, sizeof(opbuf));
     if (kind == 2 || kind == 3) {
       /*
        * trailing membership in a chain: emit contains() for the last link
        */
-      pny_sb_t last = {0};
-      pny_sb_add(&last, prev.data ? prev.data : "");
-      pny_sb_clear(&prev);
-      pny_sb_add(&acc, " && ");
-      pny_sb_t mb = {0};
+      cny_sb_t last = {0};
+      cny_sb_add(&last, prev.data ? prev.data : "");
+      cny_sb_clear(&prev);
+      cny_sb_add(&acc, " && ");
+      cny_sb_t mb = {0};
       pny_emit_membership(p, &mb, &last, kind == 3);
-      pny_sb_add(&acc, mb.data ? mb.data : "");
+      cny_sb_add(&acc, mb.data ? mb.data : "");
       free(last.data);
       free(mb.data);
       break;
@@ -869,7 +828,7 @@ static void pny_comparison(pny_t *p, pny_sb_t *out) {
   free(acc.data);
 }
 
-static void pny_not_test(pny_t *p, pny_sb_t *out) {
+static void pny_not_test(pny_t *p, cny_sb_t *out) {
   /*
    * Check for "not in" - this is a single comparison operator in Python.
    * If we see "not" followed by "in", don't treat it as unary "not",
@@ -883,7 +842,7 @@ static void pny_not_test(pny_t *p, pny_sb_t *out) {
     int line = pny_cur(p)->line;
     pny_advance(p);
     pny_ebuf(p, out, "!(");
-    pny_sb_t inner = {0};
+    cny_sb_t inner = {0};
     pny_not_test(p, &inner);
     pny_ebuf(p, out, inner.data ? inner.data : "");
     pny_ebuf(p, out, ")");
@@ -894,14 +853,14 @@ static void pny_not_test(pny_t *p, pny_sb_t *out) {
   pny_comparison(p, out);
 }
 
-static void pny_and_test(pny_t *p, pny_sb_t *out) {
-  pny_sb_t left = {0};
+static void pny_and_test(pny_t *p, cny_sb_t *out) {
+  cny_sb_t left = {0};
   pny_not_test(p, &left);
   pny_ebuf(p, out, left.data ? left.data : "");
   free(left.data);
   while (pny_at_word(p, "and")) {
     pny_advance(p);
-    pny_sb_t r = {0};
+    cny_sb_t r = {0};
     pny_not_test(p, &r);
     pny_ebuf(p, out, " && ");
     pny_ebuf(p, out, r.data ? r.data : "");
@@ -909,14 +868,14 @@ static void pny_and_test(pny_t *p, pny_sb_t *out) {
   }
 }
 
-static void pny_or_test(pny_t *p, pny_sb_t *out) {
-  pny_sb_t left = {0};
+static void pny_or_test(pny_t *p, cny_sb_t *out) {
+  cny_sb_t left = {0};
   pny_and_test(p, &left);
   pny_ebuf(p, out, left.data ? left.data : "");
   free(left.data);
   while (pny_at_word(p, "or")) {
     pny_advance(p);
-    pny_sb_t r = {0};
+    cny_sb_t r = {0};
     pny_and_test(p, &r);
     pny_ebuf(p, out, " || ");
     pny_ebuf(p, out, r.data ? r.data : "");
@@ -927,12 +886,12 @@ static void pny_or_test(pny_t *p, pny_sb_t *out) {
 /*
  * conditional expression: or_test ['if' or_test 'else' expr]
  */
-static void pny_ternary(pny_t *p, pny_sb_t *out) {
-  pny_sb_t body = {0};
+static void pny_ternary(pny_t *p, cny_sb_t *out) {
+  cny_sb_t body = {0};
   pny_or_test(p, &body);
   if (pny_at_word(p, "if")) {
     pny_advance(p);
-    pny_sb_t cond = {0};
+    cny_sb_t cond = {0};
     pny_or_test(p, &cond);
     if (!pny_at_word(p, "else")) {
       pny_warn_at(p, pny_cur(p)->line, "unsupported",
@@ -943,7 +902,7 @@ static void pny_ternary(pny_t *p, pny_sb_t *out) {
       return;
     }
     pny_advance(p);
-    pny_sb_t els = {0};
+    cny_sb_t els = {0};
     pny_ternary(p, &els);
     pny_ebuf(p, out, cond.data ? cond.data : "");
     pny_ebuf(p, out, " ? ");
@@ -959,7 +918,7 @@ static void pny_ternary(pny_t *p, pny_sb_t *out) {
   free(body.data);
 }
 
-static void pny_parse_lambda(pny_t *p, pny_sb_t *out) {
+static void pny_parse_lambda(pny_t *p, cny_sb_t *out) {
   int line = pny_cur(p)->line;
   pny_advance(p); /* lambda */
   pny_ebuf(p, out, "fn(");
@@ -994,7 +953,7 @@ static void pny_parse_lambda(pny_t *p, pny_sb_t *out) {
   pny_ebuf(p, out, " }");
 }
 
-static void pny_expr(pny_t *p, pny_sb_t *out) {
+static void pny_expr(pny_t *p, cny_sb_t *out) {
   if (pny_at_word(p, "lambda")) {
     pny_parse_lambda(p, out);
     return;
@@ -1019,7 +978,7 @@ static void pny_skip_comprehension(pny_t *p, char closer) {
   }
 }
 
-static void pny_atom(pny_t *p, pny_sb_t *out) {
+static void pny_atom(pny_t *p, cny_sb_t *out) {
   const pny_tok_t *t = pny_cur(p);
   if (t->kind == PNTK_INT || t->kind == PNTK_FLT) {
     pny_emit_number(p, out, t);
@@ -1132,7 +1091,7 @@ static void pny_atom(pny_t *p, pny_sb_t *out) {
  */
 
 static void pny_parse_type(pny_t *p, char *buf, size_t sz) {
-  pny_sb_t tb = {0};
+  cny_sb_t tb = {0};
   int depth = 0;
   while (!pny_at_kind(p, PNTK_EOF)) {
     const pny_tok_t *t = pny_cur(p);
@@ -1149,8 +1108,8 @@ static void pny_parse_type(pny_t *p, char *buf, size_t sz) {
     else if (pny_at_op(p, "]") || pny_at_op(p, ")"))
       depth--;
     if (tb.len > 0 && t->kind == PNTK_IDENT)
-      pny_sb_add(&tb, " ");
-    pny_sb_addn(&tb, t->s, t->n);
+      cny_sb_add(&tb, " ");
+    cny_sb_addn(&tb, t->s, t->n);
     pny_advance(p);
     if (depth < 0)
       break;
@@ -1345,7 +1304,7 @@ static void pny_parse_for(pny_t *p) {
     }
     pny_advance(p); /* range */
     pny_advance(p); /* ( */
-    pny_sb_t a = {0}, b = {0}, s = {0};
+    cny_sb_t a = {0}, b = {0}, s = {0};
     if (!pny_at_op(p, ")"))
       pny_expr(p, &a);
     if (pny_at_op(p, ",")) {
@@ -1418,7 +1377,7 @@ static void pny_parse_for(pny_t *p) {
     }
     pny_advance(p); /* enumerate */
     pny_advance(p); /* ( */
-    pny_sb_t it = {0};
+    cny_sb_t it = {0};
     pny_expr(p, &it);
     if (pny_at_op(p, ")"))
       pny_advance(p);
@@ -1457,7 +1416,7 @@ static void pny_parse_for(pny_t *p) {
   /*
    * general for-in
    */
-  pny_sb_t it = {0};
+  cny_sb_t it = {0};
   pny_expr(p, &it);
   pny_emit(p, "for ");
   for (int k = 0; k < nt; k++) {
@@ -1555,7 +1514,7 @@ static void pny_parse_def(pny_t *p) {
         pny_advance(p);
         pny_parse_type(p, ty, sizeof(ty));
       }
-      pny_sb_t defsb = {0};
+      cny_sb_t defsb = {0};
       if (pny_at_op(p, "=")) {
         pny_advance(p);
         pny_expr(p, &defsb);
@@ -1611,27 +1570,27 @@ static void pny_parse_return(pny_t *p) {
   if (!pny_at_kind(p, PNTK_NEWLINE) && !pny_at_kind(p, PNTK_EOF) &&
       !pny_at_kind(p, PNTK_DEDENT) && !pny_at_op(p, ";")) {
     pny_emit(p, " ");
-    pny_sb_t first = {0};
+    cny_sb_t first = {0};
     pny_expr(p, &first);
     if (pny_at_op(p, ",")) {
       /*
        * multiple return values -> list literal
        */
-      pny_sb_t val = {0};
-      pny_sb_add(&val, "[");
-      pny_sb_add(&val, first.data ? first.data : "");
+      cny_sb_t val = {0};
+      cny_sb_add(&val, "[");
+      cny_sb_add(&val, first.data ? first.data : "");
       while (pny_at_op(p, ",")) {
         pny_advance(p);
         if (pny_at_kind(p, PNTK_NEWLINE) || pny_at_kind(p, PNTK_DEDENT) ||
             pny_at_kind(p, PNTK_EOF) || pny_at_op(p, ";"))
           break;
-        pny_sb_t e = {0};
+        cny_sb_t e = {0};
         pny_expr(p, &e);
-        pny_sb_add(&val, ", ");
-        pny_sb_add(&val, e.data ? e.data : "");
+        cny_sb_add(&val, ", ");
+        cny_sb_add(&val, e.data ? e.data : "");
         free(e.data);
       }
-      pny_sb_add(&val, "]");
+      cny_sb_add(&val, "]");
       pny_emit_sb(p, &val);
       free(val.data);
     } else {
@@ -1683,7 +1642,7 @@ static int pny_take_aug(pny_t *p, char *opbuf, size_t opsz) {
   return 0;
 }
 
-static int pny_is_bare_ident(const pny_sb_t *b) {
+static int pny_is_bare_ident(const cny_sb_t *b) {
   if (!b->data || b->len == 0)
     return 0;
   if (!PN_IS_ALPHA((unsigned char)b->data[0]))
@@ -1695,7 +1654,7 @@ static int pny_is_bare_ident(const pny_sb_t *b) {
 }
 
 static void pny_parse_simple_stmt(pny_t *p) {
-  pny_sb_t first = {0};
+  cny_sb_t first = {0};
   pny_expr(p, &first);
 
   if (pny_at_op(p, "=")) {
@@ -1703,7 +1662,7 @@ static void pny_parse_simple_stmt(pny_t *p) {
      * plain assignment
      */
     pny_advance(p);
-    pny_sb_t val = {0};
+    cny_sb_t val = {0};
     pny_expr(p, &val);
     if (pny_is_bare_ident(&first)) {
       if (!pny_decl_known(p, first.data)) {
@@ -1719,7 +1678,7 @@ static void pny_parse_simple_stmt(pny_t *p) {
     char opbuf[8];
     int augmented = pny_take_aug(p, opbuf, sizeof(opbuf));
     if (augmented) {
-      pny_sb_t val = {0};
+      cny_sb_t val = {0};
       pny_expr(p, &val);
       if (augmented == 2) {
         if (pny_is_bare_ident(&first)) {
@@ -1747,18 +1706,18 @@ static void pny_parse_simple_stmt(pny_t *p) {
        * Collect LHS target names, then parse the RHS as a full tuple
        * expression so `a, b = b, a` captures both RHS values.
        */
-      pny_sb_t tup = {0};
-      pny_sb_add(&tup, first.data ? first.data : "");
+      cny_sb_t tup = {0};
+      cny_sb_add(&tup, first.data ? first.data : "");
       int ntargets = 1;
       int all_new = pny_is_bare_ident(&first);
       while (pny_at_op(p, ",")) {
         pny_advance(p);
         if (pny_at_op(p, "="))
           break;
-        pny_sb_t e = {0};
+        cny_sb_t e = {0};
         pny_expr(p, &e);
-        pny_sb_add(&tup, ", ");
-        pny_sb_add(&tup, e.data ? e.data : "");
+        cny_sb_add(&tup, ", ");
+        cny_sb_add(&tup, e.data ? e.data : "");
         ntargets++;
         if (!pny_is_bare_ident(&e) || pny_decl_known(p, e.data))
           all_new = 0;
@@ -1769,14 +1728,14 @@ static void pny_parse_simple_stmt(pny_t *p) {
         /*
          * RHS: parse the full comma-separated expression list
          */
-        pny_sb_t val = {0};
+        cny_sb_t val = {0};
         pny_expr(p, &val);
         while (pny_at_op(p, ",")) {
           pny_advance(p);
-          pny_sb_t e = {0};
+          cny_sb_t e = {0};
           pny_expr(p, &e);
-          pny_sb_add(&val, ", ");
-          pny_sb_add(&val, e.data ? e.data : "");
+          cny_sb_add(&val, ", ");
+          cny_sb_add(&val, e.data ? e.data : "");
           free(e.data);
         }
         /*
@@ -1968,7 +1927,7 @@ static void pny_parse_top(pny_t *p) {
     /*
      * executable statement -> collect into #main
      */
-    pny_sb_t *saved = p->out;
+    cny_sb_t *saved = p->out;
     int si = p->indent;
     p->out = &p->main_buf;
     p->indent = 1;
@@ -1978,7 +1937,7 @@ static void pny_parse_top(pny_t *p) {
   }
 }
 
-static int pny_convert(const char *src, size_t n, pny_sb_t *out) {
+static int pny_convert(const char *src, size_t n, cny_sb_t *out) {
   pny_toks_t toks = {0};
   pny_lex(src, n, &toks);
   pny_t p;
@@ -1989,10 +1948,10 @@ static int pny_convert(const char *src, size_t n, pny_sb_t *out) {
   p.indent = 0;
   pny_parse_top(&p);
   if (p.main_buf.len > 0) {
-    pny_sb_add(out, "#main {\n");
+    cny_sb_add(out, "#main {\n");
     if (p.main_buf.data)
-      pny_sb_add(out, p.main_buf.data);
-    pny_sb_add(out, "}\n");
+      cny_sb_add(out, p.main_buf.data);
+    cny_sb_add(out, "}\n");
   }
   free(p.main_buf.data);
   free(p.ln.data);
@@ -2046,7 +2005,7 @@ static int py2ny_selftest(void) {
                               "print(first_even([1, 3, 4, 5]))\n"
                               "print(has_item([1, 2, 3], 2))\n"
                               "print(lacks_item([1, 2, 3], 9))\n";
-  pny_sb_t out = {0};
+  cny_sb_t out = {0};
   if (pny_convert(probe, sizeof(probe) - 1, &out) != 0) {
     fprintf(stderr, "ny-fmt py2ny selftest: pny_convert reported unsupported "
                     "constructs\n");

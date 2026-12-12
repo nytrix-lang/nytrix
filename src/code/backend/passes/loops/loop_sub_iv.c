@@ -53,18 +53,6 @@ static bool lsi_plain_i64(const nyr_inst_t *in) {
           in->scalar_class == NYIR_SCALAR_UNKNOWN);
 }
 
-/*
- * Insert `in` at index `at`, shifting the rest of the function down.
- */
-static bool lsi_insert(nyr_func_t *f, size_t at, nyr_inst_t in) {
-  if (!nir_ensure_inst_space(f, 1))
-    return false;
-  memmove(&f->data[at + 1], &f->data[at], (f->len - at) * sizeof(*f->data));
-  f->data[at] = in;
-  f->len++;
-  return true;
-}
-
 static nyr_inst_t lsi_inst(nyr_op_t op, int dst, int a, int b,
                            nyr_scalar_class_t cls, nyr_debug_loc_t debug) {
   return (nyr_inst_t){.op = op,
@@ -236,11 +224,11 @@ static int lsi_rewrite_once(nyr_func_t *f) {
           /*
            * Highest index first so earlier positions stay valid.
            */
-          if (!lsi_insert(f, latch_at,
+          if (!nyr_insert_inst(f, latch_at,
                           lsi_inst(NYIR_SUB_I64, qn, q, cst, cls, debug)) ||
-              !lsi_insert(f, latch_at, c_in) ||
-              !lsi_insert(f, header_at, q_phi) ||
-              !lsi_insert(f, pre_at,
+              !nyr_insert_inst(f, latch_at, c_in) ||
+              !nyr_insert_inst(f, header_at, q_phi) ||
+              !nyr_insert_inst(f, pre_at,
                           lsi_inst(NYIR_SUB_I64, q0, inv, init, cls, debug))) {
             result = -1;
             goto done;

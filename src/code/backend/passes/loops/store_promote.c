@@ -79,10 +79,7 @@ static bool sp_copy(const nyr_inst_t *src, nyr_inst_t *dst) {
   return true;
 }
 
-typedef struct {
-  nyr_inst_t *data;
-  size_t len, cap;
-} sp_buf_t;
+typedef nyr_inst_buf_t sp_buf_t;
 
 static bool sp_push(sp_buf_t *b, nyr_inst_t in) {
   if (b->len == b->cap) {
@@ -96,14 +93,6 @@ static bool sp_push(sp_buf_t *b, nyr_inst_t in) {
   }
   b->data[b->len++] = in;
   return true;
-}
-
-static void sp_buf_free(sp_buf_t *b) {
-  for (size_t i = 0; i < b->len; ++i)
-    nyr_inst_discard(&b->data[i]);
-  free(b->data);
-  b->data = NULL;
-  b->len = b->cap = 0;
 }
 
 static bool sp_invariant(const nyr_cfg_t *cfg, const int *defs, size_t h,
@@ -127,21 +116,6 @@ static int sp_root(const nyr_func_t *f, const int *defs, int v) {
     v = f->data[at].a;
   }
   return v;
-}
-
-/*
- * Splice `n` instructions at `at`.
- */
-static bool sp_splice(nyr_func_t *f, size_t at, const nyr_inst_t *ins,
-                      size_t n) {
-  if (!n)
-    return true;
-  if (!nir_ensure_inst_space(f, n))
-    return false;
-  memmove(&f->data[at + n], &f->data[at], (f->len - at) * sizeof(*f->data));
-  memcpy(&f->data[at], ins, n * sizeof(*ins));
-  f->len += n;
-  return true;
 }
 
 /*
@@ -491,11 +465,11 @@ static int sp_try(nyr_func_t *f, const nyr_scev_loop_t *L) {
   size_t p_at = p_end;
   if (p_end > cfg.block_start[p] && f->data[p_end - 1].op == NYIR_BR)
     p_at = p_end - 1;
-  if (!sp_splice(f, f->len, tail.data, tail.len))
+  if (!nyr_insert_insts(f, f->len, tail.data, tail.len))
     goto oom;
   free(tail.data);
   tail = (sp_buf_t){0};
-  if (!sp_splice(f, p_at, pre.data, pre.len))
+  if (!nyr_insert_insts(f, p_at, pre.data, pre.len))
     goto oom;
   free(pre.data);
   pre = (sp_buf_t){0};
@@ -505,8 +479,8 @@ static int sp_try(nyr_func_t *f, const nyr_scev_loop_t *L) {
 oom:
   result = -1;
 out:
-  sp_buf_free(&tail);
-  sp_buf_free(&pre);
+  nyr_inst_buf_free(&tail);
+  nyr_inst_buf_free(&pre);
   free(map);
   free(defs);
   nyr_cfg_free(&cfg);

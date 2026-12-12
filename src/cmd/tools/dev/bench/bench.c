@@ -198,21 +198,6 @@ static void run_assembly_parallel(const char *fixtures_dir, char **selection, si
     free(threads);
 }
 
-static char *read_small_file(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-    long n = ftell(f);
-    if (n < 0 || n > 16 * 1024 * 1024) { fclose(f); return NULL; }
-    rewind(f);
-    char *buf = malloc((size_t)n + 1);
-    if (!buf) { fclose(f); return NULL; }
-    size_t got = fread(buf, 1, (size_t)n, f);
-    fclose(f);
-    buf[got] = '\0';
-    return buf;
-}
-
 static int copy_file(const char *src, const char *dst) {
     int in = open(src, O_RDONLY);
     if (in < 0) return 0;
@@ -240,30 +225,6 @@ static int copy_file(const char *src, const char *dst) {
     if (close(out) != 0) ok = 0;
     close(in);
     return ok;
-}
-
-static int extract_shape_source(const char *shape_path, const char *lang,
-                                const char *tag, const char *out_path) {
-    char *src = read_small_file(shape_path);
-    if (!src) return 0;
-    char marker[64];
-    snprintf(marker, sizeof(marker), "source %s <<'%s'", lang, tag);
-    char *start = strstr(src, marker);
-    if (!start) { free(src); return 0; }
-    start += strlen(marker);
-    if (*start == '\r') start++;
-    if (*start == '\n') start++;
-    char end_marker[16];
-    snprintf(end_marker, sizeof(end_marker), "\n%s\n", tag);
-    char *end = strstr(start, end_marker);
-    if (!end) { free(src); return 0; }
-    FILE *f = fopen(out_path, "w");
-    if (!f) { free(src); return 0; }
-    fwrite(start, 1, (size_t)(end - start), f);
-    fputc('\n', f);
-    fclose(f);
-    free(src);
-    return 1;
 }
 
 /*
@@ -388,7 +349,7 @@ static int assemble_fixture(const char *fixtures_dir,
     snprintf(ny_src, sizeof(ny_src), "%s/input.ny", dest_dir_ptr);
     snprintf(c_src, sizeof(c_src), "%s/input.c", dest_dir_ptr);
 
-    char *shape_data = read_small_file(shape_path);
+    char *shape_data = ny_perf_read_small_file(shape_path);
     if (shape_data) {
         char marker[64];
         snprintf(marker, sizeof(marker), "source ny <<'");
@@ -401,7 +362,7 @@ static int assemble_fixture(const char *fixtures_dir,
                 char tag[64];
                 snprintf(tag, sizeof(tag), "%s", start);
                 *tag_end = '\'';
-                extract_shape_source(shape_path, "ny", tag, ny_src);
+                ny_perf_extract_shape_source(shape_path, "ny", tag, ny_src);
             }
         }
         snprintf(marker, sizeof(marker), "source c <<'");
@@ -414,7 +375,7 @@ static int assemble_fixture(const char *fixtures_dir,
                 char tag[64];
                 snprintf(tag, sizeof(tag), "%s", start);
                 *tag_end = '\'';
-                extract_shape_source(shape_path, "c", tag, c_src);
+                ny_perf_extract_shape_source(shape_path, "c", tag, c_src);
             }
         }
         free(shape_data);

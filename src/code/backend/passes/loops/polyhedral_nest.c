@@ -139,13 +139,6 @@ static void find_loop_accesses(const nyr_func_t *f, const int *defs,
   }
 }
 
-static size_t block_for_label(const nyr_cfg_t *cfg, int64_t label) {
-  size_t b = 0;
-  if (nyr_cfg_block_for_label(cfg, label, &b))
-    return b;
-  return SIZE_MAX;
-}
-
 /*
  * One-past-the-last-real-instruction index of a block.
  */
@@ -176,7 +169,7 @@ static bool trivial_br_block(const nyr_func_t *f, const nyr_cfg_t *cfg,
   for (size_t i = cfg->block_start[block]; i + 1 < last; ++i)
     if (f->data[i].op != NYIR_LABEL && f->data[i].op != NYIR_NOP)
       return false;
-  size_t target = block_for_label(cfg, term->imm);
+  size_t target = nyr_cfg_label_block(cfg, term->imm);
   if (target == SIZE_MAX || target == block)
     return false;
   *next = target;
@@ -326,9 +319,9 @@ static bool fuse_adjacent_pair(nyr_func_t *f, const nyr_scev_info_t *info) {
       const nyr_inst_t *guard2 = &f->data[g2i - 1];
       if (guard1->op != NYIR_BR_IF || guard2->op != NYIR_BR_IF)
         continue;
-      if (block_for_label(&cfg, guard1->imm) == SIZE_MAX)
+      if (nyr_cfg_label_block(&cfg, guard1->imm) == SIZE_MAX)
         continue;
-      size_t b2b = block_for_label(&cfg, guard2->imm);
+      size_t b2b = nyr_cfg_label_block(&cfg, guard2->imm);
       if (b2b == SIZE_MAX)
         continue;
       int64_t b2l = cfg.block_label[b2b];
@@ -571,21 +564,13 @@ typedef struct {
   int sign;
 } affine_address_term_t;
 
-static bool affine_address_wrapping(const nyr_inst_t *in) {
-  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
-                         NYIR_INST_F_ASSUME)) &&
-         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
-          in->scalar_class == NYIR_SCALAR_I64_RAW ||
-          in->scalar_class == NYIR_SCALAR_POINTER);
-}
-
 static int affine_address_root_copy(const nyr_func_t *f, const int *defs,
                                     int value) {
   for (int depth = 0; f && defs && value >= 0 && value < f->next_value &&
                       defs[value] >= 0 && depth < 32;
        ++depth) {
     const nyr_inst_t *in = &f->data[(size_t)defs[value]];
-    if (in->op != NYIR_COPY || !affine_address_wrapping(in))
+    if (in->op != NYIR_COPY || !nyr_wrapping_arith(in))
       break;
     value = in->a;
   }
@@ -713,7 +698,7 @@ static bool affine_address_multi_exit_iv(const nyr_func_t *f,
       !nyr_cfg_dominates(cfg, next_block, latch))
     return false;
   const nyr_inst_t *inc = &f->data[next_pc];
-  if (!affine_address_wrapping(inc) ||
+  if (!nyr_wrapping_arith(inc) ||
       (inc->op != NYIR_ADD_I64 && inc->op != NYIR_SUB_I64))
     return false;
   int step_value = -1;
@@ -754,7 +739,7 @@ static bool affine_address_multi_exit_iv(const nyr_func_t *f,
         !nyr_cfg_dominates(cfg, block, latch))
       continue;
     const nyr_inst_t *branch = &f->data[end - 1];
-    size_t inside = block_for_label(cfg, branch->imm);
+    size_t inside = nyr_cfg_label_block(cfg, branch->imm);
     if (inside == SIZE_MAX || !members[inside])
       continue;
     bool has_exit = false;
@@ -818,7 +803,7 @@ static bool affine_address_collect_terms(const nyr_func_t *f, const int *defs,
     return true;
   }
   const nyr_inst_t *in = &f->data[def];
-  if (!affine_address_wrapping(in) ||
+  if (!nyr_wrapping_arith(in) ||
       (in->op != NYIR_ADD_I64 && in->op != NYIR_SUB_I64))
     return false;
   return affine_address_collect_terms(f, defs, cfg, in_loop, in->a, iv, sign,
@@ -863,7 +848,7 @@ static bool affine_address_try_split_for_iv(
                                           strict_header)))
       continue;
     const nyr_inst_t *scale = &f->data[(size_t)defs[byte_offset]];
-    if (!affine_address_wrapping(scale))
+    if (!nyr_wrapping_arith(scale))
       continue;
     if (allow_prescaled && (scale->op == NYIR_ADD_I64 ||
                             scale->op == NYIR_SUB_I64)) {
@@ -888,7 +873,7 @@ static bool affine_address_try_split_for_iv(
                                              strict_header))
           continue;
         const nyr_inst_t *sh = &f->data[(size_t)defs[scaled]];
-        if (sh->op != NYIR_SHL_I64 || !affine_address_wrapping(sh))
+        if (sh->op != NYIR_SHL_I64 || !nyr_wrapping_arith(sh))
           continue;
         int sv = affine_address_root_copy(f, defs, sh->b);
         if (sv < 0 || sv >= f->next_value || defs[sv] < 0 ||
@@ -1130,7 +1115,7 @@ static bool affine_address_split_loop_iv(nyr_func_t *f, const nyr_cfg_t *cfg,
         defs[address_value] < 0)
       continue;
     const nyr_inst_t *address = &f->data[(size_t)defs[address_value]];
-    if (address->op != NYIR_ADD_I64 || !affine_address_wrapping(address))
+    if (address->op != NYIR_ADD_I64 || !nyr_wrapping_arith(address))
       continue;
     int addr_a = address->a;
     int addr_b = address->b;

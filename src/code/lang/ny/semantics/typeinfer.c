@@ -2,6 +2,7 @@
  * Hindley-Milner type inference: constraint generation, unification,
  * and monomorphic specialization with let-polymorphism support.
  */
+#include "base/ascii.h"
 #include "code/lang/ny/semantics/typeinfer.h"
 #include "base/debug.h"
 #include "base/json.h"
@@ -1541,21 +1542,11 @@ static bool ny_effect_row_type_take(ny_effect_row_type_parser_t *parser,
   return true;
 }
 
-static int ny_effect_row_type_hex_value(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F')
-    return c - 'A' + 10;
-  return -1;
-}
-
 static char *
 ny_effect_row_type_parse_hex_name(ny_effect_row_type_parser_t *parser) {
   size_t start = parser->pos;
   while (parser->pos < parser->len &&
-         ny_effect_row_type_hex_value(parser->text[parser->pos]) >= 0)
+         ny_ascii_hex_digit_value(parser->text[parser->pos]) >= 0)
     ++parser->pos;
   size_t encoded_len = parser->pos - start;
   if (encoded_len == 0 || encoded_len % 2 != 0)
@@ -1564,8 +1555,8 @@ ny_effect_row_type_parse_hex_name(ny_effect_row_type_parser_t *parser) {
   if (!decoded)
     return NULL;
   for (size_t i = 0; i < encoded_len; i += 2) {
-    int high = ny_effect_row_type_hex_value(parser->text[start + i]);
-    int low = ny_effect_row_type_hex_value(parser->text[start + i + 1]);
+    int high = ny_ascii_hex_digit_value(parser->text[start + i]);
+    int low = ny_ascii_hex_digit_value(parser->text[start + i + 1]);
     unsigned char value = (unsigned char)((high << 4) | low);
     if (!value) {
       free(decoded);

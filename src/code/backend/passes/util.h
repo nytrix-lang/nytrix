@@ -34,6 +34,21 @@ static inline bool nyr_op_has_single_memory_address(nyr_op_t op) {
 bool nyr_cfg_block_for_label(const nyr_cfg_t *cfg, int64_t label,
                              size_t *out_block);
 
+/* nyr_cfg_block_for_label as a value: SIZE_MAX when the label is absent. */
+static inline size_t nyr_cfg_label_block(const nyr_cfg_t *cfg, int64_t label) {
+  size_t b = 0;
+  return nyr_cfg_block_for_label(cfg, label, &b) ? b : SIZE_MAX;
+}
+
+/* The same as an int index for int-indexed callers: -1 when absent. */
+static inline int nyr_cfg_label_block_index(const nyr_cfg_t *cfg,
+                                            int64_t label) {
+  size_t b = 0;
+  return nyr_cfg_block_for_label(cfg, label, &b) && b <= (size_t)INT32_MAX
+             ? (int)b
+             : -1;
+}
+
 /* Float folding helpers used by const_fold and sccp. */
 bool nyr_float_fold_binary(nyr_op_t op, int64_t a_imm, int64_t b_imm,
                            unsigned char kind, int64_t *out_imm,
@@ -159,6 +174,81 @@ size_t nyr_block_count(const nyr_func_t *f);
 /* One-past-the-last non-NOP instruction index in a CFG block. */
 size_t nyr_block_last_non_nop(const nyr_func_t *f, const nyr_cfg_t *cfg,
                               size_t block);
+/* Insertion index before a block's terminator, or its end on fallthrough. */
+size_t nyr_block_insert_tail(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             size_t block);
+/* First index after a block's label, PHIs and NOPs. */
+size_t nyr_block_insert_head(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                             size_t block);
+
+/* Splice `n` instructions (or one) at `at`, shifting the rest down. */
+bool nyr_insert_insts(nyr_func_t *f, size_t at, const nyr_inst_t *ins,
+                      size_t n);
+bool nyr_insert_inst(nyr_func_t *f, size_t at, nyr_inst_t in);
+
+/* The defining instruction of `v` from a defs map, or NULL. */
+static inline const nyr_inst_t *nyr_value_def(const nyr_func_t *f,
+                                              const int *defs, int v) {
+  if (v < 0 || v >= f->next_value || defs[v] < 0)
+    return NULL;
+  return &f->data[(size_t)defs[v]];
+}
+
+/* Bytes a load/store touches: 1, 2, 4 or 8 from its MEM_* width flag. */
+static inline unsigned nyr_mem_access_width(const nyr_inst_t *in) {
+  return in->flags & NYIR_INST_F_MEM_BYTE  ? 1
+         : in->flags & NYIR_INST_F_MEM_U16 ? 2
+         : in->flags & NYIR_INST_F_MEM_I32 ? 4
+                                           : 8;
+}
+
+/* Plain wrapping i64/pointer arithmetic: no narrow, constant-time or
+ * assume semantics, raw/unknown/pointer class. */
+static inline bool nyr_wrapping_arith(const nyr_inst_t *in) {
+  return !(in->flags & (NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME |
+                        NYIR_INST_F_ASSUME)) &&
+         (in->scalar_class == NYIR_SCALAR_UNKNOWN ||
+          in->scalar_class == NYIR_SCALAR_I64_RAW ||
+          in->scalar_class == NYIR_SCALAR_POINTER);
+}
+
+/* The four-lane VEC8 i64 form of a scalar add/sub/and/or/xor, else NOP. */
+static inline nyr_op_t nyr_vec8_i64_binop(nyr_op_t op) {
+  switch (op) {
+  case NYIR_ADD_I64: return NYIR_VEC8_ADD_I64;
+  case NYIR_SUB_I64: return NYIR_VEC8_SUB_I64;
+  case NYIR_AND_I64: return NYIR_VEC8_AND_I64;
+  case NYIR_OR_I64: return NYIR_VEC8_OR_I64;
+  case NYIR_XOR_I64: return NYIR_VEC8_XOR_I64;
+  default: return NYIR_NOP;
+  }
+}
+
+/* Append a control instruction (label/br/br.if); false when emit failed. */
+bool nyr_emit_ctl(nyr_func_t *f, nyr_op_t op, int a, int64_t label);
+
+/* A growable instruction buffer that owns its instructions' payloads. */
+typedef struct {
+  nyr_inst_t *data;
+  size_t len, cap;
+} nyr_inst_buf_t;
+void nyr_inst_buf_free(nyr_inst_buf_t *b);
+
+/* NYTRIX_NO_POST_INLINE_GLOBAL_PROMOTE=1 (cached; pipeline and the pass). */
+bool nyr_post_inline_global_promote_disabled(void);
+
+/* A pure instruction: unused operands -1, cmp EQ, effects computed. */
+static inline nyr_inst_t nyr_make_inst(nyr_op_t op, int dst, int a, int b) {
+  nyr_inst_t in = {0};
+  in.op = op;
+  in.dst = dst;
+  in.a = a;
+  in.b = b;
+  in.c = in.d = in.e = in.f = -1;
+  in.cmp = NYIR_CMP_EQ;
+  in.effects = nyr_inst_effects(&in);
+  return in;
+}
 int64_t nyr_fresh_label(const nyr_func_t *f);
 uint64_t nyr_debug_fingerprint(const nyr_func_t *f);
 uint64_t nyr_debug_semantic_fingerprint(const nyr_func_t *f);

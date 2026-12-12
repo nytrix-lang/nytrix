@@ -1,6 +1,27 @@
 /* Markdown rendering of the recorded benchmark rows and diagnostics. */
-enum { BR_MIN_SAMPLES = 3, BR_TOP = 5 };
+enum { BR_MIN_SAMPLES = 3, BR_TOP = 5, BR_ACTION_TOP = 10 };
 static const double br_noise_multiplier = 2.0;
+/*
+ * Report gating, separate from the runner's acceptance gates:
+ *  - a fixture whose NYR median is below the report floor (100 us) is shown
+ *    in the raw table but never ranked or dumped: at that scale startup,
+ *    timer and cache effects dominate the code-generation signal;
+ *  - a gap is a ranked action item only with NYR >= 1 ms and lost >= 0.1 ms,
+ *    or when it is among the BR_ACTION_TOP largest losses.
+ * NYTRIX_BENCH_REPORT_FLOOR_US overrides the floor (0 disables it).
+ */
+static const double br_action_min_ny_ms = 1.0;
+static const double br_action_min_lost_ms = 0.1;
+
+static double bench_report_floor_ms(void) {
+  const char *env = getenv("NYTRIX_BENCH_REPORT_FLOOR_US");
+  if (env && *env) {
+    char *end = NULL;
+    double us = strtod(env, &end);
+    if (end && !*end && us >= 0.0) return us / 1000.0;
+  }
+  return 0.1;
+}
 
 typedef enum {
   BR_NYR, BR_LLVM, BR_C, BR_GCC, BR_NYC, BR_ROUTES
@@ -73,8 +94,8 @@ static const char *bench_report_pair_reason(BenchReportSample a, BenchReportSamp
  * can never be compared and rows already adjudicated by a passed isolated
  * confirmation have their own kinds. */
 typedef enum {
-  BR_FAILURE, BR_GAP, BR_BUDGET, BR_RECHECK, BR_CONFIRMED, BR_NOCOMPARE,
-  BR_CONTROL, BR_PARITY, BR_KINDS
+  BR_FAILURE, BR_GAP, BR_BUDGET, BR_RECHECK, BR_CONFIRMED, BR_OUTLIER,
+  BR_MINOR, BR_NOCOMPARE, BR_CONTROL, BR_PARITY, BR_KINDS
 } BenchReportKind;
 
 typedef struct {
@@ -152,6 +173,8 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
   } else if (!bench_ratio_signal(ny.ms)) {
     /* Status may still read "ok": its gate is 100 ns, a ratio needs 500 ns. */
     item.reason = "NYR below the 500 ns ratio floor";
+  } else if (ny.ms < bench_report_floor_ms()) {
+    item.reason = "NYR below the 100 us report floor";
   } else if ((r->native_llvm_confirmation_seen &&
               r->native_llvm_confirmation_passed) ||
              (r->native_c_confirmation_seen &&
@@ -175,6 +198,11 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
     } else if (!item.noise_clear) {
       item.kind = BR_RECHECK;
       item.reason = "gap within noise";
+    } else if (bench_report_outlier(&item)) {
+      /* One reference far ahead of every other route usually measures a
+       * folded or removed workload, not a code-generation gap. */
+      item.kind = BR_OUTLIER;
+      item.reason = "single-route outlier: best reference over 2x faster than the next";
     } else {
       item.kind = BR_GAP;
       item.reason = "above focus and noise thresholds";
@@ -195,6 +223,30 @@ static BenchReportItem bench_report_classify(const BenchRow *r, size_t id,
   return item;
 }
 
+/*
+ * Keep ranked gaps actionable: a gap stays ranked when NYR >= 1 ms and it
+ * loses >= 0.1 ms, or when it is among the BR_ACTION_TOP largest losses.
+ * The rest are demoted to BR_MINOR (listed, never dumped).
+ */
+static void bench_report_gate(BenchReportItem *items, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    BenchReportItem *it = &items[i];
+    if (it->kind != BR_GAP) continue;
+    size_t rank = 0; /* gaps losing strictly more, ties by id */
+    for (size_t j = 0; j < n; ++j)
+      if (j != i && items[j].kind == BR_GAP &&
+          (items[j].lost_ms > it->lost_ms ||
+           (items[j].lost_ms == it->lost_ms && items[j].id < it->id)))
+        ++rank;
+    bool meaningful = it->row->ny_ms >= br_action_min_ny_ms &&
+                      it->lost_ms >= br_action_min_lost_ms;
+    if (!meaningful && rank >= BR_ACTION_TOP) {
+      it->kind = BR_MINOR;
+      it->reason = "below the action threshold (NYR < 1 ms or lost < 0.1 ms) and outside the top 10";
+    }
+  }
+}
+
 static int bench_report_order(const void *av, const void *bv) {
   const BenchReportItem *a = av, *b = bv;
   if (a->kind != b->kind)
@@ -212,6 +264,8 @@ static const char *bench_report_kind_name(BenchReportKind kind) {
   case BR_BUDGET: return "budget";
   case BR_RECHECK: return "recheck (gap within noise)";
   case BR_CONFIRMED: return "confirmed by isolated rerun";
+  case BR_OUTLIER: return "outlier reference";
+  case BR_MINOR: return "minor gap";
   case BR_NOCOMPARE: return "not comparable";
   case BR_CONTROL: return "control";
   default: return "parity";
@@ -488,6 +542,7 @@ static const char *bench_report_tag(const BenchReportItem *it) {
   case BR_CONFIRMED: return "isolated rerun";
   case BR_NOCOMPARE:
     if (strstr(it->reason, "fallback")) return "n/a (fallback)";
+    if (strstr(it->reason, "report floor")) return "n/a (under 100 us)";
     if (strstr(it->reason, "floor")) return "n/a (low-time)";
     if (strstr(it->reason, "wrapper")) return "n/a (wrapper)";
     if (strstr(it->reason, "checksum")) return "n/a (mismatch)";
@@ -503,10 +558,13 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
   bench_report_heading(f, "sec-summary", "Summary");
   fprintf(f, "%zu fixtures: **%zu correctness failures**, **%zu ranked gaps**, "
           "%zu budget misses, %zu to recheck (gap within noise or too few samples), "
-          "%zu confirmed by isolated rerun, %zu not comparable (low-time, timer kind, "
-          "checksum or fallback), %zu timer control%s, %zu at parity (within %.0f%% or faster).\n",
+          "%zu confirmed by isolated rerun, %zu single-route outliers, %zu minor gaps "
+          "(below 1 ms NYR or 0.1 ms lost, outside the top %d), %zu not comparable "
+          "(under 100 us, low-time, timer kind, checksum or fallback), %zu timer control%s, "
+          "%zu at parity (within %.0f%% or faster).\n",
           n, counts[BR_FAILURE], counts[BR_GAP], counts[BR_BUDGET], counts[BR_RECHECK],
-          counts[BR_CONFIRMED], counts[BR_NOCOMPARE], counts[BR_CONTROL],
+          counts[BR_CONFIRMED], counts[BR_OUTLIER], counts[BR_MINOR], BR_ACTION_TOP,
+          counts[BR_NOCOMPARE], counts[BR_CONTROL],
           counts[BR_CONTROL] == 1 ? "" : "s", counts[BR_PARITY], focus_pct);
   bench_report_heading(f, "sec-runtime-gaps", "Runtime gaps");
   fputs("Ranked by lost ms against the best reference. *vs LLVM* and *vs C* give the NYR ratio "
@@ -548,14 +606,17 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
   bench_report_heading(f, "sec-excluded", "Excluded comparisons");
   fputs("Rows kept out of the ranking. *Row status* is the runner's status (its low-time gate is "
         "100 ns on any route); *Reason* is the report's, which also requires 500 ns on both sides "
-        "of a ratio, so a row can read status ok with a ratio-floor reason.\n\n"
+        "of a ratio, 100 us of NYR time to rank at all, and NYR >= 1 ms with >= 0.1 ms lost "
+        "(or a top-10 loss) to stay a ranked gap. A single-route outlier (best reference over 2x "
+        "faster than the next) is listed here instead of in the gap list.\n\n"
         "| Fixture | Outcome | Row status | Reason | Original ratio | Confirmed ratio |\n"
         "| --- | --- | --- | --- | ---: | ---: |\n", f);
   size_t excluded = 0;
   for (size_t i = 0; i < n; ++i) {
     const BenchReportItem *it = &items[i];
     if (it->kind != BR_FAILURE && it->kind != BR_BUDGET && it->kind != BR_RECHECK &&
-        it->kind != BR_CONFIRMED && it->kind != BR_NOCOMPARE)
+        it->kind != BR_CONFIRMED && it->kind != BR_OUTLIER && it->kind != BR_MINOR &&
+        it->kind != BR_NOCOMPARE)
       continue;
     ++excluded;
     fprintf(f, "| [F%zu](#fixture-%zu) ", it->id, it->id);
@@ -591,7 +652,9 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
         "checksum mismatch); it is shown as raw evidence and never ranked. On the NYR column "
         "† means NYR has no valid reference at all. *routes span Nx* marks fixtures whose "
         "measured routes differ by 10x or more: usually one compiler removed or folded the work, "
-        "so even a valid ratio is not a code-generation comparison.\n\n"
+        "so even a valid ratio is not a code-generation comparison. *serial re-run* marks "
+        "high-bandwidth fixtures (the `serial` feature) re-measured alone after the parallel "
+        "pass.\n\n"
         "| Fixture | Outcome | NYR | LLVM | C | GCC | NYC | Comparison | NYR compile | LLVM compile | Insns NYR/LLVM | Cycles NYR/LLVM |\n"
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |\n", f);
   for (size_t i = 0; i < n; ++i) {
@@ -614,6 +677,7 @@ static void bench_report_summary(FILE *f, const BenchReportItem *items, size_t n
     else fprintf(f, " vs %s", bench_report_sample(it->row, it->best).name);
     double spread = bench_report_spread(it->row);
     if (spread >= 10.0) fprintf(f, "; routes span %.0fx", spread);
+    if (it->row->serial_rerun) fputs("; serial re-run", f);
     fputc(' ', f); fputs("| ", f);
     bench_report_time(f, it->row->ny_compile_ms, it->row->ny_compile_ms > 0.0);
     fputs(" | ", f); bench_report_time(f, it->row->llvm_compile_ms, it->row->llvm_compile_ms > 0.0);
@@ -1102,9 +1166,138 @@ static char *bench_report_capture_ir(const BenchEnvironment *env, const char *bi
   return text;
 }
 
+/*
+ * Per-fixture diagnostic artifacts. The main report keeps measurements,
+ * counters and the pass summary; the bulky captures (fixture source, NYIR
+ * trace, raw compiler logs, optimized LLVM IR) go to
+ * build/bench-reports/artifacts/<group>-<fixture>/ and are linked.
+ * NYTRIX_BENCH_REPORT_INLINE=1 (or ny-test --report-inline) embeds them.
+ */
+static bool bench_report_inline(void) {
+  const char *env = getenv("NYTRIX_BENCH_REPORT_INLINE");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
+/* "<group>-<fixture>" from ".../bench/<group>/<fixture>.nshape". */
+static void bench_report_fixture_slug(const char *path, char *out, size_t cap) {
+  const char *base = strrchr(path, '/');
+  base = base ? base + 1 : path;
+  const char *group = NULL;
+  size_t group_len = 0;
+  if (base > path + 1) {
+    const char *end = base - 1, *start = end;
+    while (start > path && start[-1] != '/') --start;
+    group = start;
+    group_len = (size_t)(end - start);
+  }
+  size_t base_len = strlen(base);
+  const char *dot = strrchr(base, '.');
+  if (dot) base_len = (size_t)(dot - base);
+  if (group && group_len)
+    snprintf(out, cap, "%.*s-%.*s", (int)group_len, group, (int)base_len, base);
+  else
+    snprintf(out, cap, "%.*s", (int)base_len, base);
+  for (char *c = out; *c; ++c)
+    if (!isalnum((unsigned char)*c) && *c != '-' && *c != '_' && *c != '.') *c = '_';
+}
+
+/* Relative path from directory `from` to file `to` (both absolute). */
+static void bench_report_relpath(const char *from, const char *to, char *out, size_t cap) {
+  size_t from_len = strlen(from);
+  while (from_len > 1 && from[from_len - 1] == '/') --from_len;
+  /* Longest common directory prefix, ending on a component boundary. */
+  size_t common = 0;
+  for (size_t i = 0; i <= from_len; ++i) {
+    bool from_end = i == from_len || from[i] == '/';
+    bool to_end = to[i] == '/' || to[i] == 0;
+    if (from_end && to_end && (i == from_len || to[i] == '/')) common = i;
+    if (i == from_len || from[i] != to[i]) break;
+  }
+  size_t ups = 0;
+  for (size_t i = common + 1; i < from_len; ++i)
+    if (from[i] == '/' && i + 1 < from_len) ++ups;
+  if (common < from_len) ++ups; /* the component after the common prefix */
+  if (common == 0 && from_len == 1 && from[0] == '/') ups = 0;
+  size_t n = 0;
+  out[0] = 0;
+  for (size_t u = 0; u < ups && n + 4 < cap; ++u) n += (size_t)snprintf(out + n, cap - n, "../");
+  const char *rest = to + common;
+  while (*rest == '/') ++rest;
+  if (n < cap) snprintf(out + n, cap - n, "%s", rest);
+}
+
+typedef struct {
+  char dir[PATH_MAX];      /* absolute artifact directory */
+  char rel[PATH_MAX];      /* the same directory relative to the report */
+  bool ok;
+} BenchReportArtifacts;
+
+static BenchReportArtifacts bench_report_artifacts_open(const char *fixture_path,
+                                                        const char *report_dir) {
+  BenchReportArtifacts a = {0};
+  if (bench_report_inline() || !fixture_path) return a;
+  size_t root_len = 0;
+  const char *root = bench_report_root(&root_len);
+  char slug[256];
+  bench_report_fixture_slug(fixture_path, slug, sizeof(slug));
+  if (snprintf(a.dir, sizeof(a.dir), "%s/build/bench-reports/artifacts/%s", root, slug) >=
+          (int)sizeof(a.dir) ||
+      !ny_mkdir_p(a.dir))
+    return a;
+  /* Lexical, not realpath: Markdown viewers resolve links against the path
+   * the report was opened from, even when a directory is a symlink. */
+  char from[PATH_MAX];
+  const char *rd = report_dir && *report_dir ? report_dir : ".";
+  while (rd[0] == '.' && rd[1] == '/') rd += 2;
+  int fn = rd[0] == '/' ? snprintf(from, sizeof(from), "%s", rd)
+           : !strcmp(rd, ".") ? snprintf(from, sizeof(from), "%s", root)
+                              : snprintf(from, sizeof(from), "%s/%s", root, rd);
+  if (fn > 0 && fn < (int)sizeof(from))
+    bench_report_relpath(from, a.dir, a.rel, sizeof(a.rel));
+  else
+    snprintf(a.rel, sizeof(a.rel), "%s", a.dir);
+  a.ok = true;
+  return a;
+}
+
+/* Write `text` to <dir>/<name>; return whether it was written. */
+static bool bench_report_artifact_text(const BenchReportArtifacts *a, const char *name,
+                                       const char *text) {
+  if (!a->ok || !text || !*text) return false;
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof(path), "%s/%s", a->dir, name) >= (int)sizeof(path)) return false;
+  FILE *out = fopen(path, "wb");
+  if (!out) return false;
+  bool ok = fwrite(text, 1, strlen(text), out) == strlen(text);
+  return fclose(out) == 0 && ok;
+}
+
+/* Open <dir>/<name> for a Markdown artifact written with the block helpers. */
+static FILE *bench_report_artifact_file(const BenchReportArtifacts *a, const char *name) {
+  if (!a->ok) return NULL;
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof(path), "%s/%s", a->dir, name) >= (int)sizeof(path)) return NULL;
+  return fopen(path, "wb");
+}
+
+/* Collect artifact links; the section prints them on one line at its end. */
+typedef struct { char text[4096]; size_t len; } BenchReportLinks;
+
+static void bench_report_link(BenchReportLinks *links, const BenchReportArtifacts *a,
+                              const char *label, const char *name) {
+  if (links->len >= sizeof(links->text)) return;
+  int n = snprintf(links->text + links->len, sizeof(links->text) - links->len,
+                   "%s[%s](%s/%s)", links->len ? " · " : "", label, a->rel, name);
+  if (n > 0) links->len += (size_t)n;
+  if (links->len > sizeof(links->text)) links->len = sizeof(links->text);
+}
+
 static void bench_report_detail(FILE *f, const BenchReportItem *it,
-                                const BenchEnvironment *env, const char *bin, BenchReportCapture *state) {
+                                const BenchEnvironment *env, const char *bin, BenchReportCapture *state,
+                                const char *report_dir) {
   const BenchRow *r = it->row;
+  BenchReportArtifacts art = bench_report_artifacts_open(r->path, report_dir);
+  BenchReportLinks links = {0};
   fprintf(f, "\n<a id=\"fixture-%zu\"></a>\n### F%zu ", it->id, it->id);
   bench_report_cell(f, r->path);
   fprintf(f, " — %s\n\n[Back to top](#top) · %s.\n\n<details><summary>Measurements and compiler artifacts</summary>\n\n",
@@ -1160,7 +1353,10 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
     fprintf(f, "Runtime allocations/reallocations: %zu/%zu (separate counter run).\n",
             r->ny_runtime_alloc_count, r->ny_runtime_realloc_count);
   char *fixture = read_whole_file(r->path);
-  bench_report_block(f, "Original fixture and expectations (.nshape)", "text", fixture);
+  if (art.ok && bench_report_artifact_text(&art, "fixture.nshape", fixture))
+    bench_report_link(&links, &art, "fixture", "fixture.nshape");
+  else
+    bench_report_block(f, "Original fixture and expectations (.nshape)", "text", fixture);
   /* The fixture already holds both the Ny and the C source; the
    * materialized copies differ only by the generated timing wrapper. */
   char *ny_path = bench_materialize_ny(r->path);
@@ -1187,7 +1383,17 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
     if (passes.quiet_rows) fprintf(f, "; %zu quiet rows %.2f ms", passes.quiet_rows, passes.quiet_ms);
     fputs(".\n", f);
   } else fputs("\nPass timings unavailable.\n", f);
-  bench_report_trace(f, log);
+  FILE *trace = art.ok ? bench_report_artifact_file(&art, "nyr-ir.md") : NULL;
+  if (trace) {
+    bench_report_trace(trace, log);
+    bool traced = !ferror(trace);
+    if (fclose(trace) != 0) traced = false;
+    if (traced) bench_report_link(&links, &art, "NYR IR trace", "nyr-ir.md");
+    if (bench_report_artifact_text(&art, "nyr-diagnostic.log", log))
+      bench_report_link(&links, &art, "raw NYR log", "nyr-diagnostic.log");
+  } else {
+    bench_report_trace(f, log);
+  }
   free(log);
   if (ny_path && r->llvm_runs > 0) {
     char ir[PATH_MAX] = "", capture[PATH_MAX] = "";
@@ -1215,19 +1421,30 @@ static void bench_report_detail(FILE *f, const BenchReportItem *it,
                           ? NULL
                           : bench_report_llvm_program(ll);
       const char *shown = program ? program : ll;
-      bench_report_block_n_cap(f, program ? "Optimized LLVM IR (program functions)" : "Optimized LLVM IR",
-                               "llvm", shown && *shown ? shown : NULL,
-                               shown ? strlen(shown) : 0, BR_LLVM_IR_CAP);
+      if (art.ok && bench_report_artifact_text(&art, "llvm-ir.ll", shown))
+        bench_report_link(&links, &art,
+                          program ? "optimized LLVM IR (program functions)" : "optimized LLVM IR",
+                          "llvm-ir.ll");
+      else
+        bench_report_block_n_cap(f, program ? "Optimized LLVM IR (program functions)" : "Optimized LLVM IR",
+                                 "llvm", shown && *shown ? shown : NULL,
+                                 shown ? strlen(shown) : 0, BR_LLVM_IR_CAP);
       free(program);
       free(ll);
       char *llvm_log = read_whole_file(capture);
-      if (llvm_log && *llvm_log) bench_report_block(f, "LLVM compiler diagnostics", "text", llvm_log);
+      if (llvm_log && *llvm_log) {
+        if (art.ok && bench_report_artifact_text(&art, "llvm-diagnostic.log", llvm_log))
+          bench_report_link(&links, &art, "LLVM log", "llvm-diagnostic.log");
+        else
+          bench_report_block(f, "LLVM compiler diagnostics", "text", llvm_log);
+      }
       free(llvm_log);
     } else fputs("\nLLVM diagnostic capture unavailable.\n", f);
     if (*capture) remove(capture);
     if (*ir) remove(ir);
   }
   if (ny_path) { bench_remove_materialized(ny_path); free(ny_path); }
+  if (links.len) fprintf(f, "\nArtifacts: %s.\n", links.text);
   fputs("\n</details>\n", f);
 }
 
@@ -1254,6 +1471,7 @@ static bool bench_write_report(const char *path, const BenchTable *table,
   if (!items) return false;
   for (size_t i = 0; i < table->len; ++i)
     items[i] = bench_report_classify(&table->items[i], i + 1, bench_focus_pct);
+  bench_report_gate(items, table->len);
   qsort(items, table->len, sizeof(*items), bench_report_order);
   FILE *f = fopen(temporary, "wb");
   if (!f) { free(items); return false; }
@@ -1314,8 +1532,14 @@ static bool bench_write_report(const char *path, const BenchTable *table,
   else fprintf(f, "the %zu largest ranked gaps (NYTRIX\\_BENCH\\_REPORT\\_DETAIL)", detail_gaps);
   fputs(". Every other fixture is listed with its classification only; its measurements "
         "are in the tables above and the JSON.\n", f);
-  size_t gaps_detailed = 0;
+  size_t gaps_detailed = 0, listed_others = 0;
   bool write_ok = raw_ok;
+  char report_dir[PATH_MAX];
+  {
+    const char *last = strrchr(path, '/');
+    if (last && last > path) snprintf(report_dir, sizeof(report_dir), "%.*s", (int)(last - path), path);
+    else snprintf(report_dir, sizeof(report_dir), "%s", last ? "/" : ".");
+  }
   for (size_t i = 0; i < table->len && write_ok; ++i) {
     if (ferror(f) || fflush(f) != 0) { write_ok = false; break; }
     BenchReportItem *it = &items[i];
@@ -1325,15 +1549,17 @@ static bool bench_write_report(const char *path, const BenchTable *table,
             it->row->path, actionable ? "" : " (classification only)");
     fflush(stderr);
     if (!actionable) {
-      fprintf(f, "\n<a id=\"fixture-%zu\"></a>\n### F%zu ", it->id, it->id);
+      /* One line per fixture keeps every #fixture-N link resolvable. */
+      if (!listed_others++)
+        fputs("\n### Other fixtures\n\nClassification only; timings and counters are in the "
+              "tables above and the JSON.\n\n", f);
+      fprintf(f, "- <a id=\"fixture-%zu\"></a>F%zu ", it->id, it->id);
       bench_report_cell(f, it->row->path);
-      fprintf(f, " — %s\n\n[Back to top](#top) · No compiler artifacts captured: %s. "
-                 "Timings and counters are in the tables and JSON above.\n",
-              bench_report_kind_name(it->kind),
+      fprintf(f, ": %s (%s)\n", bench_report_kind_name(it->kind),
               it->kind == BR_GAP ? "outside the detailed largest gaps" : it->reason);
       continue;
     }
-    bench_report_detail(f, it, env, bin, &captures);
+    bench_report_detail(f, it, env, bin, &captures, report_dir);
   }
   fprintf(f, "\n## Diagnostic capture status\n\n"
           "%zu commands; %zu nonzero exits (%zu timeouts). "
@@ -1400,7 +1626,8 @@ static bool bench_compact_report_selftest(void) {
       items[4].kind == BR_NOCOMPARE && items[5].kind == BR_NOCOMPARE &&
       items[6].kind == BR_CONFIRMED && items[7].kind == BR_PARITY &&
       items[8].kind == BR_BUDGET && items[9].kind == BR_NOCOMPARE &&
-      items[10].kind == BR_GAP && items[10].best == BR_GCC &&
+      items[10].kind == BR_OUTLIER && items[10].best == BR_GCC &&
+      strstr(items[10].reason, "single-route outlier") &&
       items[10].second == BR_LLVM && bench_report_outlier(&items[10]) &&
       !bench_report_outlier(&items[1]) &&
       !strcmp(bench_row_status(&rows[4]), "low-time") &&
@@ -1418,11 +1645,60 @@ static bool bench_compact_report_selftest(void) {
        fabs(exp(sc.log_sum[0] / 6.0) - gm_c) < 1e-12 &&
        fabs(exp(sc.log_sum[2] / 6.0) - gm_best) < 1e-12 &&
        sc.win == 0 && sc.parity == 2 && sc.loss == 4 && sc.within2x == 5 &&
-       sc.gaps == 3 && fabs(sc.total_gap - 34.0) < 1e-12 &&
-       fabs(sc.top_gap - 34.0) < 1e-12;
+       sc.gaps == 2 && fabs(sc.total_gap - 25.0) < 1e-12 &&
+       fabs(sc.top_gap - 25.0) < 1e-12;
   qsort(items, NROWS, sizeof(items[0]), bench_report_order);
-  ok = ok && items[0].id == 3 && items[1].id == 2 && items[2].id == 11 &&
-       items[3].id == 1;
+  ok = ok && items[0].id == 3 && items[1].id == 2 && items[2].id == 1;
+  {
+    /*
+     * Report gating. A 0.5 ms NYR fixture losing 0.2 ms is below the action
+     * threshold: the 10 largest such gaps stay ranked, the rest become minor;
+     * a 5 ms fixture losing 1 ms stays ranked regardless of rank; a fixture
+     * under the 100 us floor is never ranked even with a clear 2x loss.
+     */
+    enum { NG = 14 };
+    BenchRow g[NG];
+    memset(g, 0, sizeof(g));
+    BenchReportItem gi[NG];
+    for (size_t i = 0; i < NG; ++i) {
+      BenchRow *r = &g[i];
+      snprintf(r->name, sizeof(r->name), "g%zu", i);
+      snprintf(r->path, sizeof(r->path), "etc/labs/tests/bench/gate/g%zu.nshape", i);
+      r->checksum_ok = 1;
+      r->ny_runs = r->llvm_runs = r->c_runs = 3;
+      r->ny_fixture_timer = r->llvm_fixture_timer = r->c_fixture_timer = 1;
+      strcpy(r->ny_checksum, "1"); strcpy(r->llvm_checksum, "1"); strcpy(r->c_checksum, "1");
+      r->ny_noise_pct = r->llvm_noise_pct = r->c_noise_pct = 0.5;
+      /* lost grows with i so the ranking is deterministic */
+      r->ny_ms = 0.5; r->llvm_ms = 0.30 - 0.001 * (double)i; r->c_ms = 0.31;
+    }
+    g[12].ny_ms = 5.0; g[12].llvm_ms = 4.0; g[12].c_ms = 4.1;       /* large, smallest rank */
+    g[13].ny_ms = 0.08; g[13].llvm_ms = 0.04; g[13].c_ms = 0.041;   /* under the floor */
+    for (size_t i = 0; i < NG; ++i) gi[i] = bench_report_classify(&g[i], i + 1, 10.0);
+    bench_report_gate(gi, NG);
+    size_t ranked = 0, minor = 0;
+    for (size_t i = 0; i < NG; ++i) {
+      ranked += gi[i].kind == BR_GAP;
+      minor += gi[i].kind == BR_MINOR;
+    }
+    /* g0..g11 are 12 small gaps plus g12: top 10 by lost = g12 + g11..g3 */
+    ok = ok && gi[12].kind == BR_GAP && gi[13].kind == BR_NOCOMPARE &&
+         strstr(gi[13].reason, "100 us") && ranked == 10 && minor == 3 &&
+         gi[0].kind == BR_MINOR && gi[1].kind == BR_MINOR && gi[2].kind == BR_MINOR &&
+         gi[3].kind == BR_GAP && gi[11].kind == BR_GAP &&
+         !strcmp(bench_report_tag(&gi[13]), "n/a (under 100 us)");
+    char slug[64], rel[PATH_MAX];
+    bench_report_fixture_slug("/r/etc/labs/tests/bench/numeric/sha256.nshape", slug, sizeof(slug));
+    ok = ok && !strcmp(slug, "numeric-sha256");
+    bench_report_relpath("/r/tmp/promts", "/r/build/bench-reports/artifacts/x", rel, sizeof(rel));
+    ok = ok && !strcmp(rel, "../../build/bench-reports/artifacts/x");
+    bench_report_relpath("/r", "/r/build/a", rel, sizeof(rel));
+    ok = ok && !strcmp(rel, "build/a");
+    bench_report_relpath("/r/tmp", "/r/tmpx/a", rel, sizeof(rel));
+    ok = ok && !strcmp(rel, "../tmpx/a");
+    if (!ok) fprintf(stderr, "report gating selftest: ranked=%zu minor=%zu slug=%s rel=%s\n",
+                     ranked, minor, slug, rel);
+  }
   const char *passes =
       "nyr optimize 30\342\206\22220 inst (-10)\n"
       "nyr optimize ops copy:3->1\n"
@@ -1541,12 +1817,13 @@ static bool bench_compact_report_selftest(void) {
     if (wrap && wrap_end) snprintf(wrap_row, sizeof(wrap_row), "%.*s", (int)(wrap_end - wrap), wrap);
     ok = ok && first && second && first < second && strstr(text, "group7/same.nshape") &&
          strstr(text, "\\|&lt;unsafe&gt; \\`text\\`&lt;0.01x") && strstr(text, "1 correctness failures") &&
-         strstr(text, "11 fixtures:") && strstr(text, "**3 ranked gaps**") &&
+         strstr(text, "11 fixtures:") && strstr(text, "**2 ranked gaps**") &&
+         strstr(text, "1 single-route outliers") &&
          strstr(text, "1 to recheck") && strstr(text, "1 confirmed by isolated rerun") &&
          strstr(text, "3 not comparable") && strstr(text, "1 at parity") &&
          !strstr(text, "below threshold") && strstr(low_row, "†") &&
          strstr(low_row, "n/a (low-time)") && strstr(wrap_row, "n/a (wrapper)") &&
-         strstr(text, "outlier: next LLVM") && strstr(text, " ./etc/x.nshape") && strstr(text, "0 timer controls") && strstr(text, "## Compile hotspots") &&
+         strstr(text, "single-route outlier") && strstr(text, " ./etc/x.nshape") && strstr(text, "0 timer controls") && strstr(text, "## Compile hotspots") &&
          strstr(text, "dirty (3 modified or staged, 1 untracked)") &&
          strstr(text, "NYTRIX\\_CALLER\\_SAVE\\_LOOP\\_GPR=1") &&
          strstr(text, "**Correctness:** FAIL (1 failing fixture)") && strstr(text, "not enforced for this selection") &&

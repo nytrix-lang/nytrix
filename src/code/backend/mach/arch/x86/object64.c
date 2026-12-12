@@ -434,19 +434,6 @@ typedef struct {
   int flags_sz_vreg;
 } nyr_x64_mach_enc_t;
 
-static bool mach_no_caller_save_loop_gpr(void) {
-  static _Atomic int disabled = -1;
-  if (disabled < 0) {
-    /*
-     * Opt-in: NYTRIX_CALLER_SAVE_LOOP_GPR=1. It miscompiles crc32 and
-     * dict-set through NYC, so it stays off until that is fixed.
-     */
-    const char *env = getenv("NYTRIX_CALLER_SAVE_LOOP_GPR");
-    disabled = !(env && *env && strcmp(env, "0") != 0);
-  }
-  return disabled != 0;
-}
-
 static bool mach_no_dead_frame_omit(void) {
   static _Atomic int disabled = -1;
   if (disabled < 0) {
@@ -1560,7 +1547,7 @@ static bool mach_loop_gpr_call_safe(const nyr_mach_func_t *m,
                                     bool allow_ordinary_calls) {
   if (!m || !ranges || !depth || vreg >= m->vreg_len)
     return false;
-  const bool allow_dead_across = !mach_no_caller_save_loop_gpr() && ra != NULL;
+  const bool allow_dead_across = !nyr_mach_caller_save_loop_gpr_disabled() && ra != NULL;
   for (size_t b = 0; b < m->block_len; ++b) {
     size_t at = (size_t)vreg * ranges->block_len + b;
     if (ranges->starts[at] == UINT32_MAX)
@@ -1690,7 +1677,7 @@ static bool mach_loop_gpr_fixed_safe(const nyr_mach_func_t *m,
       continue;
     for (size_t pc = ranges->starts[at]; pc <= ranges->ends[at]; ++pc) {
       const nyr_mach_inst_t *in = &m->insts[pc];
-      if (in->opcode == NYR_MACH_CALL && !mach_no_caller_save_loop_gpr())
+      if (in->opcode == NYR_MACH_CALL && !nyr_mach_caller_save_loop_gpr_disabled())
         continue;
       if (!mach_loop_gpr_scratch_free_op(in) ||
           (nyr_mach_inst_fixed_clobbers(m, in, NYR_MACH_REGCLASS_GPR) &
@@ -2005,7 +1992,7 @@ static bool mach_loop_gpr_call_safe_indexed(
   if (!index->counts)
     return mach_loop_gpr_call_safe(m, ra, ranges, depth, vreg,
                                    allow_ordinary_calls);
-  const bool allow_dead_across = !mach_no_caller_save_loop_gpr() && ra != NULL;
+  const bool allow_dead_across = !nyr_mach_caller_save_loop_gpr_disabled() && ra != NULL;
   for (size_t b = 0; b < ranges->block_len; ++b) {
     size_t at = (size_t)vreg * ranges->block_len + b;
     if (ranges->starts[at] == UINT32_MAX)
@@ -2858,7 +2845,7 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
                                                       7, 0, 1,  2,  3, 4};
   static const int callee_only_order[MIR_CALLEE_COLOR_N] = {0, 1, 2, 3, 4};
   const int *caller_or_default =
-      mach_no_caller_save_loop_gpr() ? default_order : caller_first_order;
+      nyr_mach_caller_save_loop_gpr_disabled() ? default_order : caller_first_order;
   for (size_t ci = 0; ci < cand_len && cands; ++ci) {
     if (++work >= MACH_LOOP_GPR_WORK_BUDGET) {
       work_exhausted = true;
@@ -3005,7 +2992,7 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
             m->vreg_types[src] != NYR_MACH_TYPE_I64 || defs[src] != 1 ||
             uses[src] == 0 || def_pc[src] < block->first_inst ||
             def_pc[src] >= copy_pc ||
-            (other_def[src] && (mach_no_caller_save_loop_gpr() ||
+            (other_def[src] && (nyr_mach_caller_save_loop_gpr_disabled() ||
                                 m->insts[def_pc[src]].opcode != NYR_MACH_CALL)))
           continue;
         /*
@@ -3744,28 +3731,7 @@ static bool mach_select_arm_ok(const nyr_x64_mach_enc_t *e,
          mach_vreg_colored_at(e, op->as.reg, inst);
 }
 
-/*
- * A compare operand stays readable at the select only if its value is still
- * needed there: it is one of the select's arms, or the block reads it again
- * after the select. A value whose last use is the compare may already share
- * its register with something defined in between.
- */
 static size_t mach_block_for_inst(const nyr_x64_mach_enc_t *e, size_t inst);
-static bool mach_select_cmp_operand_live(const nyr_x64_mach_enc_t *e,
-                                         const nyr_mach_inst_t *select,
-                                         uint32_t vreg, size_t si) {
-  if (mach_op_is_vreg(&select->src1, vreg) ||
-      mach_op_is_vreg(&select->src2, vreg))
-    return true;
-  const nyr_mach_func_t *m = e->mach;
-  for (size_t k = si + 1; k < m->inst_len; ++k) {
-    if (mach_block_for_inst(e, k) != mach_block_for_inst(e, si))
-      break;
-    if (mach_inst_input_uses_vreg(&m->insts[k], vreg) > 0)
-      return true;
-  }
-  return false;
-}
 
 /*
  * x86 condition nibble for an integer compare, -1 when unsupported. The
@@ -4494,7 +4460,7 @@ static bool mach_flush_colored_mask_to_home(nyr_x64_mach_enc_t *e,
       continue;
     if (e->mach && e->cur_inst < e->mach->inst_len &&
         e->mach->insts[e->cur_inst].opcode == NYR_MACH_CALL &&
-        !mach_no_caller_save_loop_gpr() && e->loop_gpr && v < e->colors_len &&
+        !nyr_mach_caller_save_loop_gpr_disabled() && e->loop_gpr && v < e->colors_len &&
         e->loop_gpr[v] >= MIR_CALLEE_COLOR_N &&
         mach_vreg_is_dead_across_call(e->mach, &e->regalloc,
                                       mach_block_for_inst(e, e->cur_inst),
@@ -5037,12 +5003,11 @@ static bool mach_alu_preg_imm(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
                     : mach_i32(e, (int32_t)imm));
 }
 
+/*
+ * Enabled unless the NYTRIX_NO_* switch `disable_name` is set (cached).
+ */
 static bool mach_env_enabled(_Atomic int *cache, const char *disable_name) {
-  if (*cache < 0) {
-    const char *env = getenv(disable_name);
-    *cache = !(env && *env && strcmp(env, "0") != 0);
-  }
-  return *cache != 0;
+  return !ny_env_flag_cached(cache, disable_name, false);
 }
 
 /*
@@ -15102,7 +15067,7 @@ static bool mach_prepare_direct_params(nyr_x64_mach_enc_t *e) {
     return true;
   }
   bool incoming_args_live = true;
-  const bool allow_caller_direct = !mach_no_caller_save_loop_gpr();
+  const bool allow_caller_direct = !nyr_mach_caller_save_loop_gpr_disabled();
   uint32_t pending_arg_mask = 0;
   for (size_t slot = 0; slot < mach->param_count; ++slot)
     if (load_inst[slot] != SIZE_MAX && source_regs[slot] >= 0 &&
@@ -23826,7 +23791,7 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                 done[pick] = true;
                 ++done_n;
               } else {
-                if (mach_no_caller_save_loop_gpr()) {
+                if (nyr_mach_caller_save_loop_gpr_disabled()) {
                   cycle = true;
                   break;
                 }

@@ -29,19 +29,6 @@ static const char *nyr_arm_float_abi_name(void) {
   return "softfp";
 }
 
-static const char *nyr_abi_label(nyr_abi_t abi) {
-  switch (abi) {
-  case NY_NATIVE_ABI_SYSV:
-    return "sysv";
-  case NY_NATIVE_ABI_WIN64:
-    return "win64";
-  case NY_NATIVE_ABI_AAPCS:
-    return "aapcs";
-  default:
-    return "auto";
-  }
-}
-
 /*
  * Machine-form fused multiply-add support follows the executing CPU, not the
  * triple: the machine encoders emit FMA3/NEON fused forms for the host that
@@ -181,7 +168,7 @@ static void nyr_target_trace(const nyr_target_request_t *request,
       decision, request ? (int)request->backend : -1,
       info && info->target_name ? info->target_name : "unknown",
       request && request->target_triple ? request->target_triple : "(unset)",
-      request ? nyr_abi_label(request->abi) : "auto",
+      request ? nyr_abi_name(request->abi) : "auto",
       info && info->abi_name ? info->abi_name : "unresolved",
       info && info->object_format ? info->object_format : "unresolved",
       info ? info->pointer_bits : 0, info ? info->gp_arg_reg_count : 0,
@@ -306,7 +293,7 @@ bool nyr_target_info_init(ny_native_target_info_t *info,
     info->abi = nyr_triple_is_windows(triple) ? NY_NATIVE_ABI_WIN64
                                               : NY_NATIVE_ABI_SYSV;
   }
-  info->abi_name = nyr_abi_label(info->abi);
+  info->abi_name = nyr_abi_name(info->abi);
   bool linux_target = false;
   if (triple) {
     linux_target = strstr(triple, "linux") != NULL;
@@ -434,7 +421,7 @@ bool nyr_target_info_init(ny_native_target_info_t *info,
   } else if (info->target == NY_NATIVE_TARGET_ARM) {
     static const char *aapcs_regs[] = {"r0", "r1", "r2", "r3"};
     info->abi = NY_NATIVE_ABI_AAPCS;
-    info->abi_name = nyr_abi_label(info->abi);
+    info->abi_name = nyr_abi_name(info->abi);
     for (size_t i = 0; i < 4; i++)
       info->gp_arg_regs[i] = aapcs_regs[i];
     info->gp_arg_reg_count = 4;

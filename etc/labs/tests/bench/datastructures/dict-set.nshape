@@ -1,7 +1,7 @@
 shape dict_integer_set_scaling {
   family "perf-real"
   generator "stress"
-  features ["perf", "dict", "set", "integer-key", "scaling", "c-vs-ny", "native", "checksum", "time"]
+  features ["perf", "dict", "set", "integer-key", "scaling", "c-vs-ny", "native", "checksum", "time", "serial"]
   template ny-test-case
   budget {
     ;; Recalibrated from recent parallel bench runs (NC p90~1.65 max~2.06, NL p90~1.73 max~2.02).

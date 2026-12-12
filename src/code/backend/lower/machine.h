@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 #include "code/backend/core/abi.h"
+#include "base/env.h"
 #include <nyr/ir.h>
 
 /*
@@ -406,5 +407,15 @@ bool nyr_mach_linear_scan_ranges(nyr_mach_func_t *mach, int *colors_out,
                                  size_t *live_start, size_t *live_end,
                                  size_t colors_cap);
 bool nyr_isle_apply_mach(nyr_mach_func_t *mach);
+
+/*
+ * Caller-saved registers for loop-carried GPRs stay off unless
+ * NYTRIX_CALLER_SAVE_LOOP_GPR=1 (opt-in: it miscompiles crc32 and dict-set
+ * through NYC until that is fixed). Shared by the allocator and encoder.
+ */
+static inline bool nyr_mach_caller_save_loop_gpr_disabled(void) {
+  static _Atomic int enabled = -1;
+  return !ny_env_flag_cached(&enabled, "NYTRIX_CALLER_SAVE_LOOP_GPR", false);
+}
 
 #endif

@@ -132,7 +132,6 @@ typedef struct {
   size_t err_len;
 } ny_x64_nir_ctx_t;
 
-static const char *ny_x64_nir_seg_prefix(unsigned flags);
 static bool ny_x64_nir_seg_load(ny_x64_nir_ctx_t *c, unsigned flags,
                                 const char *operand);
 static bool ny_x64_nir_seg_store(ny_x64_nir_ctx_t *c, unsigned flags,
@@ -4726,7 +4725,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
         (in->flags & NYIR_INST_F_MEM_I32))
       return ny_x64_nir_load_value(c, in->a) &&
              nyr_printf(c->w, "\tmovss\t%s(%%rax), %%xmm0\n",
-                        ny_x64_nir_seg_prefix(in->flags)) &&
+                        nyr_x86_seg_prefix(in->flags)) &&
              ny_x64_nir_store_xmm_f32(c, ny_x64_nir_slot(c, in->dst), 0);
     if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
         c->indexed_base[in->a] >= 0 && c->indexed_index[in->a] >= 0) {
@@ -4746,7 +4745,7 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
       return ny_x64_nir_load_xmm_f32(c, ny_x64_nir_slot(c, in->c), 0) &&
              ny_x64_nir_load_value(c, in->a) &&
              nyr_printf(c->w, "\tmovss\t%%xmm0, %s(%%rax)\n",
-                        ny_x64_nir_seg_prefix(in->flags));
+                        nyr_x86_seg_prefix(in->flags));
     if (in->a >= 0 && in->a < NY_X64_NIR_MAX_SLOTS &&
         c->indexed_base[in->a] >= 0 && c->indexed_index[in->a] >= 0) {
       const char *reg = (in->flags & NYIR_INST_F_MEM_BYTE)  ? "%r11b"
@@ -8603,12 +8602,6 @@ static bool ny_x64_nir_emit_inst_raw(ny_x64_nir_ctx_t *c, const nyr_inst_t *in,
   return false;
 }
 
-static const char *ny_x64_nir_seg_prefix(unsigned flags) {
-  return (flags & NYIR_INST_F_MEM_SEG_GS)   ? "%gs:"
-         : (flags & NYIR_INST_F_MEM_SEG_FS) ? "%fs:"
-                                            : "";
-}
-
 static bool ny_x64_nir_seg_load(ny_x64_nir_ctx_t *c, unsigned flags,
                                 const char *operand) {
   const char *load = (flags & NYIR_INST_F_MEM_BYTE)  ? "movzbl"
@@ -8621,7 +8614,7 @@ static bool ny_x64_nir_seg_load(ny_x64_nir_ctx_t *c, unsigned flags,
           ? "%eax"
           : "%rax";
   return nyr_printf(c->w, "\t%s\t%s%s, %s\n", load,
-                    ny_x64_nir_seg_prefix(flags), operand, destination);
+                    nyr_x86_seg_prefix(flags), operand, destination);
 }
 
 static bool ny_x64_nir_seg_store(ny_x64_nir_ctx_t *c, unsigned flags,
@@ -8631,7 +8624,7 @@ static bool ny_x64_nir_seg_store(ny_x64_nir_ctx_t *c, unsigned flags,
                       : (flags & NYIR_INST_F_MEM_I32) ? "movl"
                                                       : "movq";
   return nyr_printf(c->w, "\t%s\t%s, %s%s\n", store, reg,
-                    ny_x64_nir_seg_prefix(flags), operand);
+                    nyr_x86_seg_prefix(flags), operand);
 }
 
 static bool ny_x64_nir_rax_cache_candidate(nyr_op_t op) {

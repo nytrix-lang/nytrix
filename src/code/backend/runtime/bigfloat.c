@@ -441,27 +441,6 @@ static inline uint64_t bf_reciprocal_cached(uint64_t d) {
   return inv;
 }
 
-/*
- * Möller-Granlund Algorithm 4 (udiv_qrnnd_preinv): exact 2-by-1 limb division
- * for normalized d >= 2^63, u1 < d, and v = floor((2^128 - 1) / d) - 2^64.
- */
-static inline uint64_t bf_mg_div2by1(uint64_t u1, uint64_t u0, uint64_t d,
-                                     uint64_t v, uint64_t *rem_out) {
-  __uint128_t q = (__uint128_t)v * u1 + (((__uint128_t)u1 << 64) | u0);
-  uint64_t q1 = (uint64_t)(q >> 64) + 1u;
-  uint64_t q0 = (uint64_t)q;
-  uint64_t r = u0 - q1 * d;
-  if (r > q0) {
-    --q1;
-    r += d;
-  }
-  if (__builtin_expect(r >= d, 0)) {
-    ++q1;
-    r -= d;
-  }
-  *rem_out = r;
-  return q1;
-}
 #else
 static size_t mag_to_u32(const bf_mag_t *a, uint32_t *out) {
   size_t n = 0;
@@ -578,7 +557,7 @@ static bool mag_div(bf_mag_t *q, bool *inexact, const bf_mag_t *u,
       rhat = un[j + n - 1] + divisor;
       rhat_carried = rhat < divisor;
     } else if (use_preinv) {
-      qhat = bf_mg_div2by1(un[j + n], un[j + n - 1], divisor, inv, &rhat);
+      qhat = rt_mg_div2by1(un[j + n], un[j + n - 1], divisor, inv, &rhat);
     } else {
       qhat = bf_div_u128_u64(un[j + n], un[j + n - 1], divisor, &rhat);
     }
@@ -1277,16 +1256,16 @@ bf_div_obj_dst(const ny_bigfloat_t *a, const ny_bigfloat_t *b, int64_t dst,
       int64_t out_exp = a->exp2 - b->exp2 + removed_exp;
       if (a_top >= b_top) {
         rem = a_top >> 1;
-        q3 = bf_mg_div2by1(rem, a_top << 63, b_top, inv, &rem);
+        q3 = rt_mg_div2by1(rem, a_top << 63, b_top, inv, &rem);
         out_exp -= 255;
       } else {
         rem = a_top;
-        q3 = bf_mg_div2by1(rem, 0, b_top, inv, &rem);
+        q3 = rt_mg_div2by1(rem, 0, b_top, inv, &rem);
         out_exp -= 256;
       }
-      q2 = bf_mg_div2by1(rem, 0, b_top, inv, &rem);
-      q1 = bf_mg_div2by1(rem, 0, b_top, inv, &rem);
-      q0 = bf_mg_div2by1(rem, 0, b_top, inv, &rem);
+      q2 = rt_mg_div2by1(rem, 0, b_top, inv, &rem);
+      q1 = rt_mg_div2by1(rem, 0, b_top, inv, &rem);
+      q0 = rt_mg_div2by1(rem, 0, b_top, inv, &rem);
       __uint128_t rem2 = (__uint128_t)rem << 1;
       if (rem2 > b_top || (rem2 == b_top && (q0 & 1u))) {
         if (++q0 == 0 && ++q1 == 0 && ++q2 == 0 && ++q3 == 0) {

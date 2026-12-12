@@ -97,28 +97,6 @@ static inline uint64_t _bi_reciprocal_cached(uint64_t d) {
   return inv;
 }
 
-/*
- * Möller-Granlund Algorithm 4 (udiv_qrnnd_preinv): exact 2-by-1 limb division
- * for normalized d >= 2^63, u1 < d, and v = floor((2^128 - 1) / d) - 2^64.
- */
-static inline uint64_t _bi_mg_div2by1(uint64_t u1, uint64_t u0, uint64_t d,
-                                      uint64_t v, uint64_t *rem_out) {
-  __uint128_t q = (__uint128_t)v * u1 + (((__uint128_t)u1 << 64) | u0);
-  uint64_t q1 = (uint64_t)(q >> 64) + 1u;
-  uint64_t q0 = (uint64_t)q;
-  uint64_t r = u0 - q1 * d;
-  if (r > q0) {
-    --q1;
-    r += d;
-  }
-  if (__builtin_expect(r >= d, 0)) {
-    ++q1;
-    r -= d;
-  }
-  *rem_out = r;
-  return q1;
-}
-
 static inline bool _bi_tag_size(size_t n, int64_t *tagged) {
   if (!tagged || n > (size_t)NY_SMALL_INT_MAX)
     return false;
@@ -975,7 +953,7 @@ static void _bn_divmod_knuth_impl(_bn_t *q, _bn_t *r, const _bn_t *a,
        */
       qhat = _bi_div_u128_u64(un[j + n], un[j + n - 1], divisor, &rhat);
     } else {
-      qhat = _bi_mg_div2by1(un[j + n], un[j + n - 1], divisor, inverse, &rhat);
+      qhat = rt_mg_div2by1(un[j + n], un[j + n - 1], divisor, inverse, &rhat);
     }
     if (!rhat_carried) {
       while ((__uint128_t)qhat * vn[n - 2] >
@@ -3219,11 +3197,6 @@ static inline bool _bi_try_add_limb2_kind(int64_t a, int64_t b, int sub_b,
   return true;
 }
 
-static inline bool _bi_try_add_limb2(int64_t a, int64_t b, int sub_b,
-                                     int64_t *out) {
-  return _bi_try_add_limb2_kind(a, b, sub_b, 0, out);
-}
-
 static inline __attribute__((always_inline)) bool
 _bi_read_heap_limbs(int64_t v, int *sign, const uint64_t **limbs, size_t *words,
                     uint64_t small[1]) {
@@ -3605,13 +3578,6 @@ static inline bool _bi_try_mul_decoded_dst(
   return true;
 }
 
-static inline bool _bi_try_mul_decoded(int64_t a, int as, const uint64_t *al,
-                                         size_t aw, int64_t b, int bs,
-                                         const uint64_t *bl, size_t bw,
-                                         int64_t *out) {
-  return _bi_try_mul_decoded_dst(a, as, al, aw, b, bs, bl, bw, 0, 0, true, out);
-}
-
 static inline bool _bi_try_cmp_heap(int64_t a, int64_t b, int *out) {
   int as = 0, bs = 0;
   size_t aw = 0, bw = 0;
@@ -3862,10 +3828,6 @@ static inline int64_t _bi_alloc_small_result_dst(int64_t raw, int64_t dst,
   return p;
 }
 
-static inline int64_t _bi_alloc_small_result(int64_t raw) {
-  return _bi_alloc_small_result_dst(raw, 0, 0);
-}
-
 static inline bool _bi_try_small_add_alloc(int64_t a, int64_t b, int sub_b,
                                            int64_t *out) {
   if (!is_int(a) || !is_int(b))
@@ -3892,10 +3854,6 @@ static inline bool _bi_try_small_mul_alloc_dst(int64_t a, int64_t b,
     return false;
   *out = _bi_alloc_small_result_dst(raw, dst, dst_words);
   return *out != 0;
-}
-
-static inline bool _bi_try_small_mul_alloc(int64_t a, int64_t b, int64_t *out) {
-  return _bi_try_small_mul_alloc_dst(a, b, 0, 0, out);
 }
 
 static inline bool _bi_try_submul_limb2(int64_t a, int64_t q, int64_t b,
@@ -4461,7 +4419,7 @@ static int64_t _bi_div_short_heap(int as, const uint64_t *al, size_t an, int bs,
       rhat = un[j + n - 1] + divisor;
       rhat_carried = rhat < divisor;
     } else if (use_preinv) {
-      qhat = _bi_mg_div2by1(un[j + n], un[j + n - 1], divisor, inverse, &rhat);
+      qhat = rt_mg_div2by1(un[j + n], un[j + n - 1], divisor, inverse, &rhat);
     } else {
       qhat = _bi_div_u128_u64(un[j + n], un[j + n - 1], divisor, &rhat);
     }

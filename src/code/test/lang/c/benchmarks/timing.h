@@ -66,10 +66,28 @@ static inline void print_row(const char *label, stats_t s, const char *unit) {
            label, s.min, s.median, s.max, 100.0 * s.cv, s.n, unit);
 }
 
-/* Read REPS / QUICK from the environment so CI can run a short smoke test. */
+/*
+ * Read REPS / QUICK and tuning knobs from the environment so CI can run a
+ * short smoke test. These standalone programs do not link src/base, so this
+ * is their one copy of the base/env.h semantics: unset or empty means the
+ * default.
+ */
 static inline int env_int(const char *name, int dflt) {
     const char *v = getenv(name);
     return (v && *v) ? atoi(v) : dflt;
+}
+
+/* splitmix64, the benchmarks' deterministic input generator. */
+static inline uint64_t splitmix64(uint64_t *state) {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+static inline double env_double(const char *name, double dflt) {
+    const char *v = getenv(name);
+    return (v && *v) ? atof(v) : dflt;
 }
 
 #endif
