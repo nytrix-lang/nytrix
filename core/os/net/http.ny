@@ -9,6 +9,7 @@ use core.os.net.socket
 use core.os.net.context as netctx
 use core.os.net.h1 (h1_parse_response_head, h1_chunked_new, h1_chunked_feed)
 use core
+use core.str (_substr)
 use core.os.net.text (net_has_ctl_header, net_is_token)
 use core.dict as _d
 use core.str
@@ -17,7 +18,7 @@ use core.encoding as codec
 
 def _HTTP_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
-fn _http_substr(str s, int a, int b) str { slice(s, a, b, 1) }
+fn _http_substr(str s, int a, int b) str { _substr(s, a, b) }
 
 fn _http_strip_cr(any s) str {
    if !is_str(s) { return "" }

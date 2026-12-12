@@ -6,6 +6,7 @@
 module core.os.net.smtp(smtp_parse_reply, smtp_connect, smtp_command, smtp_starttls,
    smtp_auth_plain, smtp_auth_login, smtp_send_mail, smtp_quit, smtp_close)
 use core
+use core.str (_substr)
 use core.os.net.text (net_has_ctl)
 use core.str (strip, find, split)
 use core.math.bin (str_to_bytes, bytes_to_base64, bytes_to_str, zero_list)
@@ -27,7 +28,7 @@ fn smtp_parse_reply(str raw) dict {
       mut end = pos
       while end + 1 < raw.len && !(load8(raw,end)==13 && load8(raw,end+1)==10) { end += 1 }
       if end + 1 >= raw.len || end - pos > SMTP_MAX_LINE { return {"ok": false, "error": NET_EPROTO, "code": 0} }
-      def line = slice(raw,pos,end,1)
+      def line = _substr(raw,pos,end)
       if line.len < 4 { return {"ok": false, "error": NET_EPROTO, "code": 0} }
       mut c = 0
       mut i = 0
@@ -61,7 +62,7 @@ fn _smtp_read_line(dict session) dict {
       }
       def at = find(buf, "\r\n")
       if at < 0 { return {"ok": false, "error": NET_EPROTO, "session": session} }
-      {"ok": true, "line": slice(buf,0,at+2,1), "session": session.set("rxbuf", slice(buf,at+2,buf.len,1))}
+      {"ok": true, "line": _substr(buf,0,at+2), "session": session.set("rxbuf", _substr(buf,at+2,buf.len))}
    } else {
       mut line = ""
       while line.len < SMTP_MAX_LINE {
@@ -202,7 +203,7 @@ fn smtp_send_mail(dict session, str from, str recipient, str body) dict {
       } elif ch == 10 {
          normalized = normalized + "\r\n"
       } else {
-         normalized = normalized + slice(body,i,i+1,1)
+         normalized = normalized + _substr(body,i,i+1)
       }
       i += 1
    }
@@ -211,7 +212,7 @@ fn smtp_send_mail(dict session, str from, str recipient, str body) dict {
       if normalized.len < 2 || !(load8(normalized,normalized.len-2)==13 && load8(normalized,normalized.len-1)==10) {
          normalized = normalized + "\r\n"
       }
-      def lines = split(slice(normalized,0,normalized.len-2,1),"\r\n")
+      def lines = split(_substr(normalized,0,normalized.len-2),"\r\n")
       i = 0
       while i < lines.len {
          def line = to_str(lines.get(i))

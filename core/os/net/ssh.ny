@@ -11,6 +11,7 @@ module core.os.net.ssh(ssh_parse_identification, ssh_parse_packet, ssh_parse_kex
    ssh_channel_open_session, ssh_channel_request, ssh_channel_write,
    ssh_channel_read, ssh_channel_close)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_u32_list)
 use core.str (startswith, split, find)
 use core.math.hash (sha256_bytes)
@@ -237,7 +238,7 @@ fn ssh_ed25519_fingerprint(str host_key_blob) str {
    if !parsed.get("ok",false) { return "" }
    def encoded_hash=sha256_bytes(_ssh_list_from_str(host_key_blob))
    mut encoded=bytes_to_base64(encoded_hash)
-   while encoded.len>0&&load8(encoded,encoded.len-1)==61 { encoded=slice(encoded,0,encoded.len-1,1) }
+   while encoded.len>0&&load8(encoded,encoded.len-1)==61 { encoded=_substr(encoded,0,encoded.len-1) }
    "SHA256:"+encoded
 }
 
@@ -662,12 +663,12 @@ fn ssh_parse_identification(str line) dict {
    "Parse the SSH protocol identification line and reject unsupported protocol versions."
    if line.len>255||line.len<9||load8(line,line.len-1)!=10 { return {"ok":false,"error":NET_EPROTO} }
    mut clean=line
-   if load8(clean,clean.len-2)==13 { clean=slice(clean,0,clean.len-2,1) }
-   else { clean=slice(clean,0,clean.len-1,1) }
+   if load8(clean,clean.len-2)==13 { clean=_substr(clean,0,clean.len-2) }
+   else { clean=_substr(clean,0,clean.len-1) }
    if !startswith(clean,"SSH-2.0-")&&!startswith(clean,"SSH-1.99-") { return {"ok":false,"error":NET_EPROTO} }
    mut i=0
    while i<clean.len { def c=load8(clean,i) if c<32||c>126 { return {"ok":false,"error":NET_EPROTO} } i+=1 }
-   {"ok":true,"error":NET_OK,"software":slice(clean,8,clean.len,1),"line":clean}
+   {"ok":true,"error":NET_OK,"software":_substr(clean,8,clean.len),"line":clean}
 }
 
 fn ssh_parse_packet(str packet,int block_size=8) dict {
@@ -680,7 +681,7 @@ fn ssh_parse_packet(str packet,int block_size=8) dict {
    def payload_len=n-padding-1
    if payload_len<1 { return {"ok":false,"error":NET_EPROTO} }
    {"ok":true,"error":NET_OK,"packet_length":n,"padding_length":padding,
-      "message_type":load8(packet,5)&255,"payload":slice(packet,5,5+payload_len,1),"consumed":packet.len}
+      "message_type":load8(packet,5)&255,"payload":_substr(packet,5,5+payload_len),"consumed":packet.len}
 }
 
 #main {

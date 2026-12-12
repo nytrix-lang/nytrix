@@ -9,6 +9,7 @@ module core.os.net.sftp(sftp_parse_packet, sftp_init_packet, sftp_request_packet
    sftp_start, sftp_client_open, sftp_client_read, sftp_client_write,
    sftp_client_close, sftp_download_file, sftp_upload_file, sftp_shutdown)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_str_u32, net_str_be32)
 use core.math.bin (bytes_to_str)
 use core.os.net.err (NET_OK, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
@@ -24,7 +25,7 @@ fn sftp_parse_packet(str packet) dict {
    def n=net_str_be32(packet,0)
    if n<1||n>SFTP_MAX_PACKET||n+4!=packet.len { return {"ok":false,"error":n>SFTP_MAX_PACKET?NET_EOVERFLOW:NET_EPROTO} }
    {"ok":true,"error":NET_OK,"length":n,"type":load8(packet,4)&255,
-      "body":slice(packet,5,packet.len,1),"raw":packet,"remainder":""}
+      "body":_substr(packet,5,packet.len),"raw":packet,"remainder":""}
 }
 
 fn sftp_init_packet(int version=3) str {
@@ -85,7 +86,7 @@ fn sftp_parse_handle(dict packet) dict {
    if raw.len<13 { return {"ok":false,"error":NET_EPROTO} }
    def n=net_str_be32(raw,9)
    if n<1||n>65535||13+n!=raw.len { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"handle":slice(raw,13,13+n,1)}
+   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"handle":_substr(raw,13,13+n)}
 }
 
 fn sftp_parse_data(dict packet) dict {
@@ -94,7 +95,7 @@ fn sftp_parse_data(dict packet) dict {
    if raw.len<13 { return {"ok":false,"error":NET_EPROTO} }
    def n=net_str_be32(raw,9)
    if n>16777216||13+n!=raw.len { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"data":slice(raw,13,13+n,1)}
+   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"data":_substr(raw,13,13+n)}
 }
 
 fn _sftp_as_bytes(str value) list<int> {
@@ -117,9 +118,9 @@ fn _sftp_read_packet(dict session) dict {
          def length=net_str_be32(buffer,0)
          if length<1||length>SFTP_MAX_PACKET { return {"ok":false,"error":NET_EOVERFLOW,"session":session} }
          if buffer.len>=length+4 {
-            def packet=sftp_parse_packet(slice(buffer,0,length+4,1))
+            def packet=sftp_parse_packet(_substr(buffer,0,length+4))
             if !packet.get("ok",false) { return {"ok":false,"error":NET_EPROTO,"session":session} }
-            session=session.set("sftp_rx",slice(buffer,length+4,buffer.len,1))
+            session=session.set("sftp_rx",_substr(buffer,length+4,buffer.len))
             return {"ok":true,"error":NET_OK,"packet":packet,"session":session}
          }
       }
@@ -275,7 +276,7 @@ fn sftp_upload_file(dict session,str path,str data) dict {
    while offset<data.len {
       ;; Leave space for the SFTP WRITE fields inside SSH channel max-packet.
       def end=offset+24000<data.len?offset+24000:data.len
-      def written=sftp_client_write(session,handle,offset,slice(data,offset,end,1))
+      def written=sftp_client_write(session,handle,offset,_substr(data,offset,end))
       session=written.get("session",session)
       if !written.get("ok",false) { def closed=sftp_client_close(session,handle) return {"ok":false,"error":written.get("error",NET_EPROTO),"session":closed.get("session",session)} }
       offset=end

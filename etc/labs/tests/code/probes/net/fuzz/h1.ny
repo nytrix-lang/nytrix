@@ -3,6 +3,7 @@ use core
 use core.math.random (seed, rand)
 use core.os.net.h1 (h1_parse_response_head, h1_chunked_new, h1_chunked_feed, h1_response_new, h1_response_feed)
 use core.math.bin (bytes_to_str)
+use core.str (_substr)
 
 fn _h1_bytes(str s) bytes {
    def b = bytes(s.len)
@@ -21,7 +22,15 @@ fn _h1_text(any b) str {
 fn fuzz_h1_target(str input) int {
    _ = h1_parse_response_head(input)
    _ = h1_chunked_feed(h1_chunked_new(65536), input, true)
-   _ = h1_response_feed(h1_response_new("GET", 8192, 65536), input, true)
+   def whole = h1_response_feed(h1_response_new("GET", 8192, 65536), input, true)
+   ;; Differential: the same bytes split over two feeds frame identically.
+   def cut = input.len / 2
+   mut st = h1_response_feed(h1_response_new("GET", 8192, 65536), _substr(input, 0, cut), false)
+   st = h1_response_feed(st, _substr(input, cut, input.len), true)
+   assert(bool(whole.get("ok", false)) == bool(st.get("ok", false)), "split feed agrees on validity")
+   if whole.get("ok", false) {
+      assert(to_str(whole.get("body", "")) == to_str(st.get("body", "")), "split feed agrees on the body")
+   }
    0
 }
 

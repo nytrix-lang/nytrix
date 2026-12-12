@@ -10,6 +10,7 @@ module core.os.net.h1(h1_parse_response_head, h1_chunked_new, h1_chunked_feed,
    h1_response_new, h1_response_feed, h1_pipeline_enqueue, h1_pipeline_pending,
    h1_pipeline_pop, h1_keep_alive)
 use core
+use core.str (_substr)
 use core.os.net.text (net_is_tchar)
 use core.str (lower, strip, find, upper, split)
 use core.dict as _d
@@ -19,7 +20,7 @@ def H1_MAX_HEADER = 65536
 def H1_MAX_LINE = 8192
 def H1_MAX_BODY = 67108864
 
-fn _h1_sub(str s, int a, int b) str { slice(s, a, b, 1) }
+fn _h1_sub(str s, int a, int b) str { _substr(s, a, b) }
 
 fn _h1_crlf(str s, int start) int {
    mut i = start
@@ -48,10 +49,11 @@ fn _h1_head_fail(int code, str why) dict {
 
 fn h1_parse_response_head(str raw) dict {
    "Parse one strict HTTP response head, including CRLFCRLF; leaves following bytes untouched."
-   if raw.len > H1_MAX_HEADER { return _h1_head_fail(NET_EOVERFLOW, "header block too large") }
    mut end = -1
    mut i = 0
-   while i < raw.len {
+   ;; Scan at most one header block: bytes after CRLFCRLF are body.
+   def scan = raw.len > H1_MAX_HEADER + 4 ? H1_MAX_HEADER + 4 : raw.len
+   while i < scan {
       if i + 3 < raw.len && load8(raw, i) == 13 && load8(raw, i + 1) == 10 &&
       load8(raw, i + 2) == 13 && load8(raw, i + 3) == 10 { end = i + 4 break }
       if load8(raw, i) == 10 && (i == 0 || load8(raw, i - 1) != 13) {
@@ -59,7 +61,11 @@ fn h1_parse_response_head(str raw) dict {
       }
       i += 1
    }
-   if end < 0 { return _h1_head_fail(NET_EAGAIN, "incomplete response head") }
+   if end < 0 {
+      if raw.len > H1_MAX_HEADER { return _h1_head_fail(NET_EOVERFLOW, "header block too large") }
+      return _h1_head_fail(NET_EAGAIN, "incomplete response head")
+   }
+   if end > H1_MAX_HEADER { return _h1_head_fail(NET_EOVERFLOW, "header block too large") }
    def head = _h1_sub(raw, 0, end - 2)
    def first_end = _h1_crlf(head, 0)
    if first_end <= 0 || first_end > H1_MAX_LINE { return _h1_head_fail(NET_EPROTO, "bad status line") }
@@ -265,7 +271,11 @@ fn h1_response_feed(dict state, str data, bool eof=false) dict {
    mut response = state.get("response", {})
    mut done = false
    if phase == "head" {
-      if buf.len > int(state.get("max_header", H1_MAX_HEADER)) { return state.set("ok", false).set("error", NET_EOVERFLOW).set("message", "header too large") }
+      ;; Bound the head, not the buffer: one read may carry the whole head
+      ;; plus a large body.
+      def head_end = find(buf, "\r\n\r\n")
+      def max_header = int(state.get("max_header", H1_MAX_HEADER))
+      if (head_end < 0 && buf.len > max_header) || head_end + 4 > max_header { return state.set("ok", false).set("error", NET_EOVERFLOW).set("message", "header too large") }
       def parsed = h1_parse_response_head(buf)
       if !parsed.get("ok", false) {
          if int(parsed.get("error", NET_EPROTO)) != NET_EAGAIN { return state.set("ok", false).set("error", parsed.get("error", NET_EPROTO)).set("message", parsed.get("message", "bad response")) }
@@ -309,7 +319,13 @@ fn h1_response_feed(dict state, str data, bool eof=false) dict {
       if rem == 0 { done = true }
       elif eof { return state.set("ok", false).set("error", NET_EPROTO).set("message", "truncated fixed-length body") }
    } elif !done && phase == "chunked" {
-      def chunked = h1_chunked_feed(state.get("chunked", h1_chunked_new()), buf, eof)
+      ;; buf already holds the decoder's pending bytes (state "buffer" mirrors
+      ;; them), so clear its copy: feeding both duplicated any chunk that
+      ;; spanned two reads and broke framing on real servers.
+      ;; Two statements on purpose: a chained `.get(...).set(...)` evaluates
+      ;; to nil (compiler bug), which silently failed every chunked body.
+      def dict pending_decoder = state.get("chunked", h1_chunked_new())
+      def chunked = h1_chunked_feed(pending_decoder.set("buffer", ""), buf, eof)
       if !chunked.get("ok", false) { return state.set("ok", false).set("error", chunked.get("error", NET_EPROTO)).set("message", chunked.get("message", "chunk error")) }
       body = body + to_str(chunked.get("output", ""))
       buf = to_str(chunked.get("buffer", ""))

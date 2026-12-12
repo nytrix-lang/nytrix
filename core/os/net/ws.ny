@@ -7,6 +7,7 @@ module core.os.net.ws(ws_accept_value, ws_new_key, ws_upgrade_request, ws_verify
    ws_parse_frame, ws_encode_frame, ws_new_decoder, ws_accept_frame, ws_client_connect,
    ws_write_message, ws_read_frame, ws_ping, ws_pong, ws_close)
 use core
+use core.str (_substr)
 use core.str (find, lower, split)
 use core.math.bin (bytes_to_base64, bytes_to_str, _xor32, str_to_bytes, zero_list)
 use core.os.net.tls13 (tls13_random_bytes, tls13_client_handshake,
@@ -163,7 +164,7 @@ fn ws_parse_frame(str input, bool from_server=true, int max_frame=WS_MAX_FRAME) 
       i += 1
    }
    {"ok": true, "error": NET_OK, "fin": fin, "opcode": opcode, "masked": masked,
-      "payload": payload, "consumed": pos + len, "remainder": slice(input, pos + len, input.len, 1)}
+      "payload": payload, "consumed": pos + len, "remainder": _substr(input, pos + len, input.len)}
 }
 
 fn ws_encode_frame(int opcode, str payload, bool mask=true, list mask_key=[]) str {
@@ -276,10 +277,10 @@ fn ws_client_connect(str host, str path="/", int port=80, int timeout_ms=10000, 
       at=find(response,header_end)
    }
    if at<0 { _=ws_close(session) return {"ok":false,"error":NET_EOVERFLOW,"fd":-1} }
-   def checked=ws_verify_upgrade(slice(response,0,at+4,1),key)
+   def checked=ws_verify_upgrade(_substr(response,0,at+4),key)
    if !checked.get("ok",false) { _=ws_close(session) return {"ok":false,"error":NET_EPROTO,"fd":-1} }
    {"ok":true,"error":NET_OK,"fd":fd,"key":key,"secure":secure,"tls":session.get("tls",{}),
-      "rxbuf":slice(response,at+4,response.len,1),"closed":false}
+      "rxbuf":_substr(response,at+4,response.len),"closed":false}
 }
 
 fn ws_write_message(dict session,str payload,int opcode=1) dict {
@@ -323,9 +324,9 @@ fn ws_read_frame(dict session,int max_frame=WS_MAX_FRAME) dict {
       session=more.get("session",session)
       buffer=buffer+to_str(more.get("data",""))
    }
-   def parsed=ws_parse_frame(slice(buffer,0,need,1),true,max_frame)
+   def parsed=ws_parse_frame(_substr(buffer,0,need),true,max_frame)
    if !parsed.get("ok",false) { _=ws_close(session) return {"ok":false,"error":parsed.get("error",NET_EPROTO),"session":session} }
-   {"ok":true,"error":NET_OK,"frame":parsed,"session":session.set("rxbuf",slice(buffer,need,buffer.len,1))}
+   {"ok":true,"error":NET_OK,"frame":parsed,"session":session.set("rxbuf",_substr(buffer,need,buffer.len))}
 }
 
 fn ws_ping(dict session,str payload="") dict {

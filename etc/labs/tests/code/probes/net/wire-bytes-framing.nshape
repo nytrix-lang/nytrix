@@ -1,0 +1,83 @@
+defaults {
+  family "code/probes/net"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+}
+
+shape byte_exact_substrings_and_h1_framing {
+  features ["net", "http", "chunked", "utf8", "offline"]
+  source ny <<'NY'
+use core
+use core.str (_substr)
+use core.os.net.h1 (h1_response_new, h1_response_feed)
+
+;; `slice` on a str counts UTF-8 code points while find/load8/.len count
+;; bytes; wire parsers now use the byte-exact _substr.
+def word = "héllo"
+assert(word.len == 6 && _substr(word, 0, 3).len == 3 && _substr(word, 1, 3) == "é", "byte offsets")
+assert(_substr("hello", 1, 4) == "ell" && _substr("abc", 2, 9) == "c" && _substr("abc", 3, 1) == "", "clamping")
+
+;; A chunk spanning two feeds used to be duplicated (the decoder buffer was
+;; fed twice), which broke chunked responses from real servers.
+def head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+mut st = h1_response_feed(h1_response_new("GET", 65536, 1000000), head + "6\r\nhél", false)
+assert(st["ok"] && !st["done"], "partial chunk waits")
+st = h1_response_feed(st, "lo\r\n3\r\nö!\r\n0\r\n\r\n", false)
+assert(st["ok"] && st["done"] && st["body"] == "hélloö!", "chunk spanning feeds decodes once")
+
+;; One read may carry the whole head and a body larger than the head limit.
+mut big = ""
+mut i = 0
+while i < 2000 {
+   big = big + "0123456789abcdefghijklmnopqrstuvwxyz0123456789"
+   i += 1
+}
+def whole = "HTTP/1.1 200 OK\r\nContent-Length: " + to_str(big.len) + "\r\n\r\n" + big
+def one = h1_response_feed(h1_response_new("GET", 65536, 1000000), whole, false)
+assert(one["ok"] && one["done"] && one["body"].len == big.len, "large single read is not a header overflow")
+mut long_head = "HTTP/1.1 200 OK\r\nX-Pad: "
+while long_head.len < 70000 { long_head = long_head + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+def over = h1_response_feed(h1_response_new("GET", 65536, 1000000), long_head + "\r\n\r\n", false)
+assert(!over["ok"] && over["message"] == "header too large", "an oversized head is still rejected")
+print("WIRE-BYTES-OK")
+NY
+  expect_message "WIRE-BYTES-OK"
+}
+
+shape tls_client_hello_sni_and_alpn_offers {
+  features ["net", "tls", "sni", "alpn", "offline"]
+  source ny <<'NY'
+use core
+use core.os.net.tls13 (tls13_client_hello, tls13_random_bytes)
+
+fn has_ext(list hello, int typ) bool {
+   ;; handshake(4) version(2) random(32) sid(1+n) suites(2+n) comp(1+n) exts(2+n)
+   mut p = 4 + 2 + 32
+   p = p + 1 + int(hello[p])
+   p = p + 2 + ((int(hello[p]) << 8) | int(hello[p + 1]))
+   p = p + 1 + int(hello[p])
+   def end = p + 2 + ((int(hello[p]) << 8) | int(hello[p + 1]))
+   p += 2
+   while p + 4 <= end {
+      def t = (int(hello[p]) << 8) | int(hello[p + 1])
+      def n = (int(hello[p + 2]) << 8) | int(hello[p + 3])
+      if t == typ { return true }
+      p = p + 4 + n
+   }
+   false
+}
+
+def key = tls13_random_bytes(32)
+def rnd = tls13_random_bytes(32)
+;; RFC 6066: HostName carries DNS names only; IP literals send no SNI.
+assert(has_ext(tls13_client_hello("example.com", rnd, key), 0), "DNS host sends SNI")
+assert(!has_ext(tls13_client_hello("192.0.2.7", rnd, key), 0), "IPv4 host sends no SNI")
+assert(!has_ext(tls13_client_hello("2001:db8::1", rnd, key), 0), "IPv6 host sends no SNI")
+;; ALPN (16) is offered for HTTP preferences and omitted for "none".
+assert(has_ext(tls13_client_hello("example.com", rnd, key, [], "h2,http/1.1"), 16), "both protocols offered")
+assert(!has_ext(tls13_client_hello("example.com", rnd, key, [], "none"), 16), "non-HTTP omits ALPN")
+print("TLS-HELLO-OK")
+NY
+  expect_message "TLS-HELLO-OK"
+}

@@ -7,6 +7,7 @@
 ;; - core.os
 module core.os.net.socket(htons, ipv4_parse, ipv4_format, ipv6_parse, gethostbyname, _make_sockaddr, socket_connect, socket_bind, socket_bound_port, socket_accept, socket_accept_info, read_socket, write_socket, socket_connect_async, socket_accept_async, read_socket_async, write_socket_part_async, write_socket_all_async, read_socket_until_async, socket_set_timeout_ms, socket_set_recv_timeout_ms, socket_set_send_timeout_ms, read_socket_exact, write_socket_part, write_socket_all, write_socket_line, read_socket_until, close_socket, write_socket_bytes, socket_set_nonblocking, socket_set_nodelay, socket_so_error, socket_poll_fds, socket_connect_ip, socket_connect_happy, tcp_connect_host, udp_socket, udp_sendto, udp_recvfrom, udp_recvfrom_info)
 use core
+use core.str (_substr)
 use core.str
 use core.reflect
 use core.os
@@ -582,7 +583,7 @@ fn read_socket_until(int fd, any needle, any max_bytes=65536) str {
       def at = find(buf, needle)
       if needle.len == 0 || at >= 0 {
          def end = at + needle.len
-         return slice(buf, 0, end)
+         return _substr(buf, 0, end)
       }
       def left = max_bytes - buf.len
       def want = (left < 4096) ? left : 4096
@@ -660,8 +661,8 @@ fn ipv6_parse(str s) list {
    def dc = find(s, "::")
    def has_dc = dc >= 0
    if has_dc {
-      head = slice(s, 0, dc, 1)
-      tail = slice(s, dc + 2, s.len, 1)
+      head = _substr(s, 0, dc)
+      tail = _substr(s, dc + 2, s.len)
       if find(tail, "::") >= 0 { return [] }
    }
    mut hs = []

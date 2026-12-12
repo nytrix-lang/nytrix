@@ -6,6 +6,7 @@
 module core.os.net.ftp(ftp_parse_reply, ftp_connect, ftp_command, ftp_login,
    ftp_starttls, ftp_pasv, ftp_active, ftp_port_argument, ftp_retr, ftp_stor, ftp_list, ftp_quit, ftp_close)
 use core
+use core.str (_substr)
 use core.str (strip, split, find, upper)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all,
    read_socket_until, read_socket, close_socket, socket_bind, socket_bound_port,
@@ -35,7 +36,7 @@ fn ftp_parse_reply(str raw) dict {
       mut end = pos
       while end + 1 < raw.len && !(load8(raw, end) == 13 && load8(raw, end + 1) == 10) { end += 1 }
       if end + 1 >= raw.len { return {"ok": false, "error": NET_EPROTO, "code": 0, "lines": []} }
-      def line = slice(raw, pos, end, 1)
+      def line = _substr(raw, pos, end)
       if line.len < 4 { return {"ok": false, "error": NET_EPROTO, "code": 0, "lines": []} }
       mut current = 0
       mut i = 0
@@ -169,7 +170,7 @@ fn _ftp_pasv_tuple(str text) dict {
    def l = find(text, "(")
    def r = find(text, ")")
    if l < 0 || r <= l { return {"ok": false, "error": NET_EPROTO} }
-   def fields = split(slice(text, l + 1, r, 1), ",")
+   def fields = split(_substr(text, l + 1, r), ",")
    if fields.len != 6 { return {"ok": false, "error": NET_EPROTO} }
    mut vals = []
    mut i = 0
@@ -297,13 +298,13 @@ fn _ftp_transfer(dict session, str command, str name, str upload="", int max_byt
       while ok && wrote<upload.len {
          def count=(upload.len-wrote)<16384?(upload.len-wrote):16384
          if session.get("secure",false) {
-            mut payload=str_to_bytes(slice(upload,wrote,wrote+count,1))
+            mut payload=str_to_bytes(_substr(upload,wrote,wrote+count))
             def wr=tls13_write_application(dfd,session.get("data_tls",{}),payload)
             _=zero_list(payload)
             if !wr.get("ok",false) { ok=false }
             else { session=session.set("data_tls",wr.get("session",{})) wrote+=count }
          } else {
-            def n=write_socket_all(dfd,slice(upload,wrote,wrote+count,1))
+            def n=write_socket_all(dfd,_substr(upload,wrote,wrote+count))
             if n!=count { ok=false } else { wrote+=count }
          }
       }

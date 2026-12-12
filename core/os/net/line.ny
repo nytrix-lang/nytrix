@@ -4,6 +4,7 @@
 ;; - core.os.net
 module core.os.net.line(netline_read, netline_write, netline_close)
 use core
+use core.str (_substr)
 use core.str (find)
 use core.math.bin (str_to_bytes, bytes_to_str, zero_list)
 use core.os.net.tls13 (tls13_write_application, tls13_read_application, tls13_close)
@@ -30,8 +31,8 @@ fn netline_read(dict session, int max_line=8192) dict {
       end = find(buffer, "\r\n")
    }
    if end > max_line { return {"ok": false, "error": NET_EOVERFLOW, "session": session.set("rxbuf", "")} }
-   {"ok": true, "error": NET_OK, "line": slice(buffer, 0, end, 1),
-      "session": session.set("rxbuf", slice(buffer, end + 2, buffer.len, 1))}
+   {"ok": true, "error": NET_OK, "line": _substr(buffer, 0, end),
+      "session": session.set("rxbuf", _substr(buffer, end + 2, buffer.len))}
 }
 
 fn netline_write(dict session, str line) dict {

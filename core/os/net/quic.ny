@@ -29,6 +29,7 @@ module core.os.net.quic(quic_varint_decode, quic_varint_encode,
    quic_recovery_ack, quic_recovery_expired, quic_stream_store,
    quic_stream_read, h3_parse_frame, h3_encode_frame)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_cat, net_bytes_eq, net_quic_varint)
 use core.math.bin (bytes_to_str, bytes_to_hex)
 use core.math.hash.hkdf (hkdf_extract, hkdf_expand_label)
@@ -1823,12 +1824,12 @@ fn quic_parse_header(str packet) dict {
    def dl=load8(packet,p)&255
    p+=1
    if dl>20||p+dl+1>packet.len { return {"ok":false,"error":NET_EPROTO} }
-   def dcid=slice(packet,p,p+dl,1)
+   def dcid=_substr(packet,p,p+dl)
    p+=dl
    def sl=load8(packet,p)&255
    p+=1
    if sl>20||p+sl>packet.len { return {"ok":false,"error":NET_EPROTO} }
-   def scid=slice(packet,p,p+sl,1)
+   def scid=_substr(packet,p,p+sl)
    p+=sl
    {"ok":true,"error":NET_OK,"long_header":true,"first_byte":first,"version":version,
       "version_negotiation":version==0,"packet_type":(first>>4)&3,"dcid":dcid,"scid":scid,"payload_offset":p}
@@ -1844,7 +1845,7 @@ fn h3_parse_frame(str stream,int pos=0,int max_frame=16777216) dict {
    if size<0||size>max_frame { return {"ok":false,"error":NET_EOVERFLOW} }
    if start+size>stream.len { return {"ok":false,"error":NET_EAGAIN,"needed":start+size} }
    {"ok":true,"error":NET_OK,"type":typ.get("value",0),"length":size,
-      "payload":slice(stream,start,start+size,1),"consumed":start+size,"remainder":slice(stream,start+size,stream.len,1)}
+      "payload":_substr(stream,start,start+size),"consumed":start+size,"remainder":_substr(stream,start+size,stream.len)}
 }
 
 fn h3_encode_frame(int typ,str payload) str {

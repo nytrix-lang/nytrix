@@ -5,6 +5,7 @@
 ;; - RFC 2229
 module core.os.net.dict(dict_parse_reply, dict_connect, dict_define, dict_match, dict_close)
 use core
+use core.str (_substr)
 use core.str (strip, find)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, read_socket, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
@@ -42,7 +43,7 @@ fn dict_parse_reply(str raw) dict {
       mut end = pos
       while end + 1 < raw.len && !(load8(raw, end) == 13 && load8(raw, end + 1) == 10) { end += 1 }
       if end + 1 >= raw.len { return {"ok": false, "error": NET_EPROTO, "code": 0} }
-      def line = slice(raw, pos, end, 1)
+      def line = _substr(raw, pos, end)
       if in_text {
          if line == "." { in_text = false }
          lines = lines.append(line)
@@ -93,8 +94,8 @@ fn _dict_read_line(dict session, int max_line=8192) dict {
    }
    def end = at + 2
    if end > max_line { return {"ok": false, "line": "", "session": session.set("rxbuf", "")} }
-   {"ok": true, "line": slice(buf, 0, end, 1),
-      "session": session.set("rxbuf", slice(buf, end, buf.len, 1))}
+   {"ok": true, "line": _substr(buf, 0, end),
+      "session": session.set("rxbuf", _substr(buf, end, buf.len))}
 }
 
 fn dict_connect(str host, int port=2628, int timeout_ms=10000) dict {
@@ -126,7 +127,7 @@ fn _dict_quote(str s) str {
       def c = load8(s, i)
       if c<32||c==127 { return "" }
       if c == 34 || c == 92 { out = out + "\\" }
-      out = out + slice(s, i, i + 1, 1)
+      out = out + _substr(s, i, i + 1)
       i += 1
    }
    out + "\""

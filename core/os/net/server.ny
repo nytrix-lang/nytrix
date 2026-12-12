@@ -11,6 +11,7 @@ module core.os.net.server(
 )
 
 use core
+use core.str (_substr)
 use core.os.net.text (net_is_token, net_opt_bool)
 use core.dict as _d
 use core.str
@@ -124,8 +125,8 @@ fn _debug_enabled(any options=0) bool {
 fn _clip(any value, int limit) str {
    def s = is_str(value) ? value : to_str(value)
    if limit <= 0 || s.len <= limit { return s }
-   if limit <= 3 { return slice(s, 0, limit) }
-   slice(s, 0, limit - 3) + "..."
+   if limit <= 3 { return _substr(s, 0, limit) }
+   _substr(s, 0, limit - 3) + "..."
 }
 
 fn _peer_label(any peer) str {
@@ -310,7 +311,7 @@ fn send_response(int fd, any res, str method="GET") int {
 fn _split_head_body(str raw) list {
    def idx = find(raw, "\r\n\r\n")
    if idx < 0 { return [raw, ""] }
-   [slice(raw, 0, idx), slice(raw, idx + 4, raw.len)]
+   [_substr(raw, 0, idx), _substr(raw, idx + 4, raw.len)]
 }
 
 fn parse_request(any raw, any peer="") dict {
@@ -352,8 +353,8 @@ fn parse_request(any raw, any peer="") dict {
    def qpos = find(target, "?")
    mut path = target
    if qpos >= 0 {
-      path = slice(target, 0, qpos)
-      req["query"] = slice(target, qpos + 1, target.len)
+      path = _substr(target, 0, qpos)
+      req["query"] = _substr(target, qpos + 1, target.len)
    } else {
       req["query"] = ""
    }
@@ -369,10 +370,10 @@ fn parse_request(any raw, any peer="") dict {
       if c0 == 32 || c0 == 9 { return req }
       def c = find(line, ":")
       if c <= 0 { return req }
-      def raw_name = slice(line, 0, c)
+      def raw_name = _substr(line, 0, c)
       if !net_is_token(raw_name) { return req }
       def name = lower(raw_name)
-      def val = strip(slice(line, c + 1, line.len))
+      def val = strip(_substr(line, c + 1, line.len))
       if _has_value_ctl(val) { return req }
       if h.contains(name) {
          if name == "content-length" || name == "transfer-encoding" || name == "host" { return req }
@@ -460,7 +461,7 @@ fn read_request(int fd, int max_header=65536, int max_body=10485760, any peer=0,
          body = body + more
       }
       if body.len < cl { return {"ok": false, "error": "truncated request body", "status": 400, "raw": raw0, "peer": peer} }
-      if body.len > cl { body = slice(body, 0, cl) }
+      if body.len > cl { body = _substr(body, 0, cl) }
       req0["body"] = body
       req0["raw"] = raw0
    }
