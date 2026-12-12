@@ -266,8 +266,37 @@ static bool cse_mixed_literal_identity(void) {
   return ok;
 }
 
+/*
+ * Unrolled element addresses `B + (X + C)` reuse a dominating `B + X`, so
+ * the constant can become a displacement instead of a separate address.
+ */
+static bool cse_reassociates_constant_address_offsets(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int base = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 0);
+  int row = nyr_opt_emit_imm(&f, NYIR_LOAD_LOCAL, 1);
+  int first = nyr_opt_binop(&f, NYIR_ADD_I64, base, row);
+  f.data[f.len - 1].flags |= NYIR_INST_F_IN_BOUNDS_ADDR;
+  int l0 = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, first, -1, -1);
+  int eight = nyr_opt_const(&f, 8);
+  int next_row = nyr_opt_binop(&f, NYIR_ADD_I64, row, eight);
+  int second = nyr_opt_binop(&f, NYIR_ADD_I64, base, next_row);
+  size_t second_pc = f.len - 1;
+  f.data[second_pc].flags |= NYIR_INST_F_IN_BOUNDS_ADDR;
+  int l1 = nyr_opt_emit_abc(&f, NYIR_LOAD_I64, second, -1, -1);
+  nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, l0, l1));
+  bool ok = nyr_opt_verify(&f, "addr-reassoc/before") && nyr_cse(&f) &&
+            nyr_opt_verify(&f, "addr-reassoc/after") &&
+            f.data[second_pc].op == NYIR_ADD_I64 &&
+            f.data[second_pc].a == first && f.data[second_pc].b == eight;
+  if (!ok) nyr_dump(stderr, &f, "addr-reassoc");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
-  if (!cse_mixed_literal_identity() ||
+  if (!cse_reassociates_constant_address_offsets() ||
+      !cse_mixed_literal_identity() ||
       !cse_pure_call_and_preserves_result_facts() ||
       !cse_reuses_local_inputs_across_pure_recursive_calls() ||
       !cse_keeps_distinct_argument_ownership_contracts() ||

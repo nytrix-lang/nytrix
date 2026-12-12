@@ -554,6 +554,89 @@ static bool cse_all_values_proven_raw(const nyr_func_t *f) {
   return saw_value;
 }
 
+/*
+ * Unrolled array walks compute each element as `B + (X + C)` with a fresh
+ * constant C per copy. When `S = B + X` already exists and dominates, the
+ * address is `S + C`: the copies then share S and the x64 encoder folds
+ * the constant into the load or store displacement instead of computing,
+ * and often spilling, a separate address per copy. Only in-bounds address
+ * adds are rewritten, no value is created, and the replaced inner add is
+ * left for DCE. NYTRIX_NO_ADDR_REASSOC=1 disables it.
+ */
+static int cse_reassoc_root(const nyr_func_t *f, const int *defs, int v) {
+  for (unsigned d = 0; d < 8 && v >= 0 && v < f->next_value && defs[v] >= 0; ++d) {
+    const nyr_inst_t *in = &f->data[(size_t)defs[v]];
+    if (in->op != NYIR_COPY || in->a < 0)
+      break;
+    v = in->a;
+  }
+  return v;
+}
+
+static bool cse_address_reassociate(nyr_func_t *f) {
+  static int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_ADDR_REASSOC");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || !f || f->len < 4 || f->next_value <= 0)
+    return true;
+  bool any = false;
+  for (size_t i = 0; i < f->len && !any; ++i)
+    any = f->data[i].op == NYIR_ADD_I64 && (f->data[i].flags & NYIR_INST_F_IN_BOUNDS_ADDR);
+  if (!any)
+    return true;
+  int *defs = nyr_build_defs(f);
+  nyr_cfg_t cfg = {0};
+  if (!defs || !nyr_cfg_build(f, &cfg)) {
+    free(defs);
+    nyr_cfg_free(&cfg);
+    return true; /* An optimization only: never fail the pipeline. */
+  }
+  for (size_t i = 0; i < f->len; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_ADD_I64 || in->dst < 0 || !(in->flags & NYIR_INST_F_IN_BOUNDS_ADDR))
+      continue;
+    for (int side = 0; side < 2; ++side) {
+      int base = cse_reassoc_root(f, defs, side ? in->b : in->a);
+      int inner = cse_reassoc_root(f, defs, side ? in->a : in->b);
+      if (base < 0 || inner < 0 || defs[inner] < 0)
+        continue;
+      const nyr_inst_t *t = &f->data[(size_t)defs[inner]];
+      if (t->op != NYIR_ADD_I64 || t->a < 0 || t->b < 0)
+        continue;
+      int x = -1, c = -1;
+      int64_t k = 0;
+      if (nyr_const_i64(f, defs, t->b, &k)) { x = cse_reassoc_root(f, defs, t->a); c = t->b; }
+      else if (nyr_const_i64(f, defs, t->a, &k)) { x = cse_reassoc_root(f, defs, t->b); c = t->a; }
+      if (x < 0 || c < 0 || x == base)
+        continue;
+      /* Find a dominating S = B + X (either operand order). */
+      int found = -1;
+      size_t lo = i > 512 ? i - 512 : 0;
+      for (size_t j = i; j-- > lo && found < 0;) {
+        const nyr_inst_t *s = &f->data[j];
+        if (s->op != NYIR_ADD_I64 || s->dst < 0 || s->dst == in->dst)
+          continue;
+        int sa = cse_reassoc_root(f, defs, s->a), sb = cse_reassoc_root(f, defs, s->b);
+        if (!((sa == base && sb == x) || (sa == x && sb == base)))
+          continue;
+        size_t sbk = cfg.inst_block[j], ibk = cfg.inst_block[i];
+        if (sbk == ibk || nyr_cfg_dominates(&cfg, sbk, ibk))
+          found = s->dst;
+      }
+      if (found < 0)
+        continue;
+      in->a = found;
+      in->b = c;
+      break;
+    }
+  }
+  free(defs);
+  nyr_cfg_free(&cfg);
+  return true;
+}
+
 bool nyr_cse(nyr_func_t *f) {
   if (!f || f->next_value <= 0 || f->len == 0)
     return true;
@@ -615,5 +698,5 @@ bool nyr_cse(nyr_func_t *f) {
   free(ranges);
   if (value_maps != value_maps_stack)
     free(value_maps);
-  return ok;
+  return ok && cse_address_reassociate(f);
 }

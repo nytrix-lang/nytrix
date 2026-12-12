@@ -8314,6 +8314,75 @@ static void mach_note_single_use(uint8_t *counts, size_t *sole_user,
 }
 
 /*
+ * `t = x * {3,5,9}; y = t + k` with t used only by that add is one
+ * `lea k(x,x,s), y` (the `3*n + 1` step). Close the multiply's segments,
+ * open the add's, and commit y as the add would; t is never materialized.
+ * Returns 1 when the add was consumed, 0 when not applicable, -1 on error.
+ * NYTRIX_NO_X64_MUL_ADD_LEA=1 disables it.
+ */
+static int mach_try_mul_add_lea(nyr_x64_mach_enc_t *e,
+                                const nyr_mach_block_t *blk, size_t n,
+                                const nyr_mach_inst_t *in, int ap,
+                                unsigned scale) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_X64_MUL_ADD_LEA");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  const nyr_mach_func_t *mach = e->mach;
+  if (disabled || n + 1 >= blk->inst_count || ap < 0 || ap == 4 ||
+      in->dst.kind != NYR_MACH_OPERAND_VREG)
+    return 0;
+  size_t mi = e->cur_inst, ni = mi + 1;
+  const nyr_mach_inst_t *next = &mach->insts[ni];
+  uint32_t t = in->dst.as.reg;
+  int64_t k = 0;
+  if (next->opcode != NYR_MACH_ADD || next->narrow32 ||
+      next->dst.kind != NYR_MACH_OPERAND_VREG || next->dst.as.reg == t ||
+      !mach_is_i64(mach, &next->dst) || !mach_op_is_vreg(&next->src0, t) ||
+      mach_inst_input_uses_vreg(next, t) != 1 ||
+      !mach_operand_const_i64(e, &next->src1, &k) ||
+      (int64_t)(int32_t)k != k ||
+      nyr_mach_regalloc_live_out(&e->regalloc, e->cur_block, t) ||
+      mach_vreg_requires_home_after_def(e, t))
+    return 0;
+  for (size_t i = blk->first_inst; i < blk->first_inst + blk->inst_count; ++i)
+    if (i != ni && i != mi && mach_inst_uses_vreg(&mach->insts[i], t))
+      return 0;
+  e->cur_inst = ni;
+  int y = mach_vreg_def_preg(e, next->dst.as.reg);
+  e->cur_inst = mi;
+  if (y < 0)
+    return 0;
+  if (!mach_end_segments(e))
+    return -1;
+  e->cur_inst = ni;
+  e->inst_offsets[ni] = e->code.len;
+  if (!mach_begin_segments(e))
+    return -1;
+  unsigned mod = k >= INT8_MIN && k <= INT8_MAX ? 1u : 2u;
+  if (!mach_rex(e, true, y >= 8, ap >= 8, ap >= 8) || !mach_u8(e, 0x8d) ||
+      !mach_u8(e, (unsigned char)((mod << 6) | (((unsigned)y & 7u) << 3) | 4u)) ||
+      !mach_u8(e, (unsigned char)((scale << 6) | (((unsigned)ap & 7u) << 3) |
+                                  ((unsigned)ap & 7u))) ||
+      !(mod == 1 ? mach_u8(e, (unsigned char)(int8_t)k) : mach_i32(e, (int32_t)k)))
+    return -1;
+  if (y == 10)
+    mach_r10_index_invalidate(e);
+  mach_clobber_seeded_gpr_preg(e, y, next->dst.as.reg);
+  if (mach_vreg_requires_home_after_def(e, next->dst.as.reg)) {
+    if (!mach_store_preg_home(e, y, mach_vreg_home_off(e, next->dst.as.reg)))
+      return -1;
+    mach_rax_invalidate(e);
+  } else if (y == 0) {
+    mach_rax_invalidate(e);
+  }
+  if (e->color_seeded && next->dst.as.reg < e->colors_len)
+    e->color_seeded[next->dst.as.reg] = true;
+  return 1;
+}
+
+/*
  * `(x & mask) ==/!= 0` is `test $mask, x`: the AND exists only to hand its
  * low bits to a zero compare, and test establishes the same flags from the
  * source. Claim such a compare so the emitter can drop both the AND and the
@@ -8723,6 +8792,25 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       SELECT_FUSE_TRACE("spilled-minmax");
       continue;
     }
+    /*
+     * A select may test the AND itself (`(n & 1) == 1` folds to `n & 1`):
+     * the select already asks `cond != 0`, which is `test $mask, x`.
+     * NYTRIX_NO_X64_SELECT_DIRECT_AND=1 keeps materializing the AND.
+     */
+    static _Atomic int no_direct_and = -1;
+    if (no_direct_and < 0) {
+      const char *env = getenv("NYTRIX_NO_X64_SELECT_DIRECT_AND");
+      no_direct_and = env && *env && strcmp(env, "0") != 0;
+    }
+    uint32_t and_v = UINT32_MAX;
+    size_t ai = SIZE_MAX;
+    bool direct_and = !no_direct_and && cmp->opcode == NYR_MACH_AND &&
+                      mach_block_for_inst(e, ci) == mach_block_for_inst(e, si);
+    if (direct_and) {
+      and_v = cond;
+      ai = ci;
+      goto have_and;
+    }
     if (cmp->opcode != NYR_MACH_CMP ||
         (cmp->condition != NYR_MACH_COND_EQ &&
          cmp->condition != NYR_MACH_COND_NE) ||
@@ -8746,14 +8834,15 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       SELECT_FUSE_TRACE("compare-not-zero-against-vreg");
       continue;
     }
-    uint32_t and_v = cmp->src0.as.reg;
-    size_t ai = e->def_inst[and_v];
+    and_v = cmp->src0.as.reg;
+    ai = e->def_inst[and_v];
     if (ai == SIZE_MAX || ai >= ci ||
         mach_inst_input_uses_vreg(cmp, and_v) != 1 ||
         mach_block_for_inst(e, ai) != mach_block_for_inst(e, si)) {
       SELECT_FUSE_TRACE("and-def-or-use-count");
       continue;
     }
+  have_and:;
     const nyr_mach_inst_t *and = &m->insts[ai];
     if (and->opcode != NYR_MACH_AND) {
       SELECT_FUSE_TRACE("condition-source-not-and");
@@ -8783,8 +8872,9 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
       SELECT_FUSE_TRACE("mask-not-encodable-or-source-use-count");
       continue;
     }
-    if (use_count[and_v] != 1 || sole_user[and_v] != ci ||
-        use_count[cond] != 1 || sole_user[cond] != si) {
+    if ((!direct_and && (use_count[and_v] != 1 || sole_user[and_v] != ci)) ||
+        use_count[cond] != 1 || sole_user[cond] != si ||
+        (direct_and && e->def_count[cond] != 1)) {
       SELECT_FUSE_TRACE("tree-not-single-use");
       continue;
     }
@@ -8836,8 +8926,10 @@ static bool mach_prepare_select_bit_test(nyr_x64_mach_enc_t *e,
     }
     e->select_test_src[cond] = (int32_t)source;
     e->select_test_mask[cond] = (int32_t)mask;
-    e->select_test_equal[cond] = (cmp->condition == NYR_MACH_COND_EQ) !=
-                                 (select->condition == NYR_MACH_COND_EQ);
+    e->select_test_equal[cond] =
+        direct_and ? select->condition == NYR_MACH_COND_EQ
+                   : (cmp->condition == NYR_MACH_COND_EQ) !=
+                         (select->condition == NYR_MACH_COND_EQ);
     e->cmp_elision_action[cond] = MACH_CMP_SKIP_FOR_SELECT;
     e->select_skip_alu[and_v] = 1;
     SELECT_FUSE_TRACE("accepted");
@@ -20880,6 +20972,13 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                   return false;
                 emitted = true;
               } else if (scale) {
+                int fused = mach_try_mul_add_lea(e, blk, n, in, ap, scale);
+                if (fused < 0)
+                  return false;
+                if (fused) {
+                  ++n;
+                  break;
+                }
                 if (!mach_mul_preg_imm_from_preg(e, dp, ap, fold))
                   return false;
                 emitted = true;
