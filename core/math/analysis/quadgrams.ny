@@ -36,7 +36,7 @@ fn _quadgrams_ensure_text(str path) str {
    if is_str(repo_p) && repo_p.len > 0 && file_exists(repo_p) { return unwrap(file_read(repo_p)) }
    def url = "https://raw.githubusercontent.com/gibsjose/statistical-attack/master/english-quadgrams.txt"
    def body = fetch(url)
-   if !is_str(body) || body.len == 0 { panic("quadgrams: fetch failed(missing libcurl?)") }
+   if !is_str(body) || body.len == 0 { panic("quadgrams: fetch failed (network unreachable or TLS error for " + url + ")") }
    unwrap(file_write(p, body))
    body
 }

@@ -1,0 +1,208 @@
+defaults {
+  family "code/probes/net"
+  generator "regression"
+  template ny-test-case
+  expect compile_and_run
+}
+
+shape http_client_local_server_semantics {
+  features ["net", "http", "redirect", "keep-alive", "deadline", "offline"]
+  timeout 90
+  flags "--native-only"
+  source ny <<'NY'
+use core
+use core.str (_substr)
+use core.os.clock as sysclock
+use core.os.net.socket as sock
+use core.os.net.pool (net_pool_clear, net_pool_size)
+use core.os.net.client (net_http_request)
+use core.os.thread as thread
+
+fn header_value(str head, str name) str {
+   def low = lower(head)
+   def key = "\r\n" + lower(name) + ":"
+   def at = find(low, key)
+   if at < 0 { return "" }
+   mut i = at + key.len
+   while i < head.len && load8(head, i) == 32 { i += 1 }
+   mut end = i
+   while end < head.len && load8(head, end) != 13 { end += 1 }
+   _substr(head, i, end)
+}
+
+;; One request (head plus Content-Length body), or "" at EOF.
+fn read_request(int fd) str {
+   mut buf = ""
+   while buf.len < 65536 {
+      def at = find(buf, "\r\n\r\n")
+      if at >= 0 {
+         def want = atoi(header_value(_substr(buf, 0, at + 2), "content-length"))
+         def need = at + 4 + (want > 0 ? want : 0)
+         while buf.len < need {
+            def more = sock.read_socket(fd, need - buf.len)
+            if !is_str(more) || more.len == 0 { return buf }
+            buf = buf + more
+         }
+         return buf
+      }
+      def chunk = sock.read_socket(fd, 4096)
+      if !is_str(chunk) || chunk.len == 0 { return buf }
+      buf = buf + chunk
+   }
+   buf
+}
+
+fn send_close(int fd, str status, str headers, str body) int {
+   sock.write_socket_all(fd, "HTTP/1.1 " + status + "\r\n" + headers + "Content-Length: " +
+      to_str(body.len) + "\r\nConnection: close\r\n\r\n" + body)
+}
+
+fn serve(any arg) int {
+   def fd = int(arg.get(0))
+   def accepts = int(arg.get(1))
+   def port = int(arg.get(2))
+   mut n = 0
+   while n < accepts {
+      def peer = sock.socket_accept(fd)
+      if peer < 0 { return 1 }
+      mut open = true
+      while open {
+         def req = read_request(peer)
+         if req.len == 0 { break }
+         def line = _substr(req, 0, find(req, "\r\n"))
+         def head = _substr(req, 0, find(req, "\r\n\r\n") + 2)
+         if find(line, " /utf8 ") >= 0 {
+            send_close(peer, "200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "héllo wörld")
+            open = false
+         } elif find(line, " /chunks ") >= 0 {
+            sock.write_socket_all(peer, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            sock.write_socket_all(peer, "6\r\nhéllo")
+            sock.write_socket_all(peer, "\r\n3\r\nö!\r\n")
+            sock.write_socket_all(peer, "0\r\n\r\n")
+            open = false
+         } elif find(line, " /xo ") >= 0 {
+            send_close(peer, "302 Found", "Location: http://localhost:" + to_str(port) + "/echo\r\n", "")
+            open = false
+         } elif find(line, " /so ") >= 0 {
+            send_close(peer, "307 Temporary Redirect", "Location: /echo\r\n", "")
+            open = false
+         } elif find(line, " /echo ") >= 0 {
+            def seen = "auth=" + (header_value(head, "authorization").len > 0 ? "yes" : "no") +
+               " cookie=" + (header_value(head, "cookie").len > 0 ? "yes" : "no") +
+               " method=" + _substr(line, 0, find(line, " "))
+            send_close(peer, "200 OK", "", seen)
+            open = false
+         } elif find(line, " /loop ") >= 0 {
+            send_close(peer, "302 Found", "Location: /loop\r\n", "")
+            open = false
+         } elif find(line, " /ka ") >= 0 {
+            def keep = lower(header_value(head, "connection")) == "keep-alive"
+            sock.write_socket_all(peer, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n" +
+               (keep ? "" : "Connection: close\r\n") + "\r\npong")
+            open = keep
+         } elif find(line, " /hang ") >= 0 {
+            ;; Never answer; wait for the client to give up and close.
+            sock.read_socket(peer, 1)
+            open = false
+         } else {
+            send_close(peer, "404 Not Found", "", "")
+            open = false
+         }
+      }
+      sock.close_socket(peer)
+      n += 1
+   }
+   0
+}
+
+def fd = sock.socket_bind("127.0.0.1", 0)
+assert(fd >= 0, "bind test server")
+def port = sock.socket_bound_port(fd)
+;; utf8 1, chunks 1, cross-origin 2, same-origin 2, loop 3, keep-alive 1, hang 1
+def worker = thread.thread_spawn(serve, [fd, 11, port])
+def base = "http://127.0.0.1:" + to_str(port)
+
+;; Bodies are byte-exact: str slicing counts code points, framing counts bytes.
+def u = net_http_request("GET", base + "/utf8", 0, 0, 5)
+assert(u.get("ok", false) && u.get("body", "") == "héllo wörld", "UTF-8 Content-Length body")
+def c = net_http_request("GET", base + "/chunks", 0, 0, 5)
+assert(c.get("ok", false) && c.get("body", "") == "hélloö!", "UTF-8 chunks split across writes")
+
+;; Credentials survive a same-origin hop and are stripped cross-origin.
+def secrets = {"Authorization": "Bearer t0k3n", "Cookie": "sid=1"}
+def xo = net_http_request("GET", base + "/xo", 0, secrets, 5)
+assert(xo.get("ok", false) && int(xo.get("redirects", 0)) == 1, "cross-origin redirect followed")
+assert(xo.get("body", "") == "auth=no cookie=no method=GET", "cross-origin hop strips Authorization and Cookie")
+def so = net_http_request("POST", base + "/so", "payload", secrets, 5)
+assert(so.get("body", "") == "auth=yes cookie=yes method=POST", "307 same-origin keeps method and credentials")
+
+def looped = net_http_request("GET", base + "/loop", 0, 0, 5, "nytrix/1.0", {"max_redirects": 2})
+assert(!looped.get("ok", true) && looped.get("error", "") == "too many redirects", "redirect limit enforced")
+assert(int(looped.get("redirects", -1)) == 2, "redirect limit counts hops")
+
+;; Keep-alive: two requests share one accepted connection.
+def first = net_http_request("GET", base + "/ka", 0, 0, 5, "nytrix/1.0", {"pool": true})
+assert(first.get("ok", false) && first.get("body", "") == "pong" && !first.get("reused", true), "first pooled request")
+assert(net_pool_size() == 1, "connection parked in the pool")
+def second = net_http_request("GET", base + "/ka", 0, 0, 5, "nytrix/1.0", {"pool": true})
+assert(second.get("ok", false) && second.get("reused", false), "second request reuses the connection")
+assert(net_pool_clear() == 1 && net_pool_size() == 0, "pool clear closes idle connections")
+
+;; One deadline bounds the whole exchange.
+def t0 = sysclock.monotonic_ns()
+def hung = net_http_request("GET", base + "/hang", 0, 0, 1)
+def waited_ms = (sysclock.monotonic_ns() - t0) / 1000000
+assert(!hung.get("ok", true) && hung.get("stage", "") == "read", "silent server times out in the read stage")
+assert(waited_ms >= 900 && waited_ms < 4000, "deadline honored")
+
+assert(thread.thread_join(worker) == 0, "server finished")
+sock.close_socket(fd)
+print("HTTP-CLIENT-LOCAL-OK")
+NY
+  expect_message "HTTP-CLIENT-LOCAL-OK"
+}
+
+shape http_client_redirect_and_option_rules {
+  features ["net", "http", "redirect", "options", "offline"]
+  source ny <<'NY'
+use core
+use core.os.net.client (net_http_redirect_step, net_http_resolve_location, net_http_options,
+   net_http_request, NET_HTTP_MAX_REDIRECTS)
+
+def opts = net_http_options(0, 30)
+assert(opts["ok"] && opts["follow"] && int(opts["max_redirects"]) == NET_HTTP_MAX_REDIRECTS, "defaults")
+assert(int(opts["timeout_ms"]) == 30000 && opts["alpn"] == "h2,http/1.1", "timeout and ALPN defaults")
+assert(net_http_options({"http_version": "1.1"}, 5)["alpn"] == "http/1.1", "HTTP/1.1 only")
+assert(net_http_options({"http_version": "2"}, 5)["alpn"] == "h2", "HTTP/2 only")
+assert(!net_http_options({"verify": false}, 5)["ok"], "verification cannot be disabled")
+assert(!net_http_options({"proxy": "http://p:3128"}, 5)["ok"], "proxy is refused, not ignored")
+
+;; RFC 3986 reference resolution, fragments dropped.
+assert(net_http_resolve_location("https://a.example/x/y?q=1", "//b.example/z") == "https://b.example/z",
+   "scheme-relative keeps the current scheme")
+assert(net_http_resolve_location("http://a.example:8080/x/y", "/root") == "http://a.example:8080/root", "absolute path")
+assert(net_http_resolve_location("http://a.example/x/y", "z#frag") == "http://a.example/x/z", "relative path")
+assert(net_http_resolve_location("http://a.example/x/y?old", "?new") == "http://a.example/x/y?new", "query only")
+assert(net_http_resolve_location("http://a/x", "HTTPS://B/c") == "HTTPS://B/c", "absolute URL kept")
+
+def hdrs = [["Authorization", "Basic x"], ["Cookie", "a=1"], ["Content-Type", "text/plain"], ["X-Trace", "7"]]
+def down = net_http_redirect_step("https://a.example/", "GET", nil, hdrs, 302, "http://a.example/", {})
+assert(!down["ok"] && down["error"] == "redirect downgrades https to http", "https to http is blocked")
+def allowed = net_http_redirect_step("https://a.example/", "GET", nil, hdrs, 302, "http://a.example/", {"allow_downgrade": true})
+assert(allowed["ok"] && allowed["headers"].len == 2, "an allowed downgrade still strips credentials")
+def odd = net_http_redirect_step("http://a.example/", "GET", nil, hdrs, 302, "ftp://a.example/f", {})
+assert(!odd["ok"], "non-HTTP schemes are refused")
+def see_other = net_http_redirect_step("http://a.example/f", "POST", "body", hdrs, 303, "/done", {})
+assert(see_other["method"] == "GET" && see_other["body"] == nil && see_other["headers"].len == 3,
+   "303 turns POST into GET and drops the body and its Content-Type")
+def keep = net_http_redirect_step("http://a.example/f", "POST", "body", hdrs, 307, "/again", {})
+assert(keep["method"] == "POST" && keep["body"] == "body" && keep["headers"].len == 4, "307 keeps method, body and headers")
+def other_port = net_http_redirect_step("http://a.example/", "GET", nil, hdrs, 301, "http://a.example:81/", {})
+assert(other_port["headers"].len == 2, "a different port is a different origin")
+
+def bad = net_http_request("GET", "gopher://a.example/", 0, 0, 1)
+assert(!bad["ok"] && bad["stage"] == "url", "unsupported schemes fail before connecting")
+print("HTTP-CLIENT-RULES-OK")
+NY
+  expect_message "HTTP-CLIENT-RULES-OK"
+}

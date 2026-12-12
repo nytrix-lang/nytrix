@@ -19,10 +19,9 @@ module core.os.net.requests(
 
 use core.os.net.http
 use core.os.net.curl as curl
-use core.os.net.h2 as h2
-use core.os.net.uri (uri_parse, uri_part)
 use core.os.net.context as netctx
 use core
+use core.str (_substr)
 use core.os.net.text (net_truthy)
 use core.dict as _d
 use core.str
@@ -125,7 +124,7 @@ fn _encode_pairs(any params, bool plus=true) str {
    if _missing(params) { return "" }
    if is_str(params) {
       def p = strip(params)
-      startswith(p, "?") ? slice(p, 1, p.len) : p
+      startswith(p, "?") ? _substr(p, 1, p.len) : p
    } elif is_dict(params) {
       mut b = Builder(128)
       def items = _d.dict_items(params)
@@ -178,8 +177,8 @@ fn _append_query(str url, any params) str {
    mut base = url
    mut frag = ""
    if hash_i >= 0 {
-      base = slice(url, 0, hash_i)
-      frag = slice(url, hash_i, url.len)
+      base = _substr(url, 0, hash_i)
+      frag = _substr(url, hash_i, url.len)
    }
    def sep = find(base, "?") >= 0 ? (endswith(base, "?") || endswith(base, "&") ? "" : "&") : "?"
    base + sep + q + frag
@@ -212,7 +211,7 @@ fn _strip_ctl(str s, bool strip_quotes=false) str {
    while i < s.len {
       def c = load8(s, i) & 255
       if c >= 32 && c != 127 && (!strip_quotes || (c != 34 && c != 92)) {
-         b = builder_append(b, slice(s, i, i + 1))
+         b = builder_append(b, _substr(s, i, i + 1))
       }
       i += 1
    }
@@ -343,8 +342,8 @@ fn _apply_auth(dict spec, dict headers, dict curl_opts) list {
       mut password = ""
       def c = find(auth_spec, ":")
       if c >= 0 {
-         user = slice(auth_spec, 0, c)
-         password = slice(auth_spec, c + 1, auth_spec.len)
+         user = _substr(auth_spec, 0, c)
+         password = _substr(auth_spec, c + 1, auth_spec.len)
       }
       if (user.len > 0 || password.len > 0) && !_has_auth_ctl(user) && !_has_auth_ctl(password) {
          curl_opts["username"] = user
@@ -373,8 +372,8 @@ fn _normalize_auth_spec(dict spec) dict {
       spec["auth"] = _basic_auth_spec(user, password)
    } elif is_str(auth_raw) {
       def c = find(auth_raw, ":")
-      def user = c >= 0 ? slice(auth_raw, 0, c) : auth_raw
-      def password = c >= 0 ? slice(auth_raw, c + 1, auth_raw.len) : ""
+      def user = c >= 0 ? _substr(auth_raw, 0, c) : auth_raw
+      def password = c >= 0 ? _substr(auth_raw, c + 1, auth_raw.len) : ""
       spec["auth"] = _basic_auth_spec(user, password)
    }
    spec
@@ -496,47 +495,6 @@ fn _requests_is_http_url(any url) bool {
    startswith(u, "http://") || startswith(u, "https://")
 }
 
-fn _requests_native_h2(dict p) dict {
-   def url = to_str(p.get("url", ""))
-   def method = to_str(p.get("method", "GET"))
-   def u = uri_parse(url)
-   if !u["ok"] || u["scheme"] != "https" || !u["has_authority"] || u["host"].len == 0 ||
-   int(u["port"]) <= 0 || u["ipv6"] || int(u["userinfo_len"]) > 0 {
-      return _requests_empty_response(url, method, "native-h2", "HTTP/2 requires a valid HTTPS URL with a DNS or IPv4 host")
-   }
-   mut target = uri_part(url, u, "path")
-   if target.len == 0 { target = "/" }
-   if u["has_query"] { target += "?" + uri_part(url, u, "query") }
-   def hdr = p.get("headers", 0)
-   mut fields = []
-   if is_dict(hdr) {
-      def pairs = _d.dict_items(hdr)
-      mut i = 0
-      while i < pairs.len {
-         fields = fields.append([to_str(pairs[i][0]), to_str(pairs[i][1])])
-         i += 1
-      }
-   }
-   def opts = p.get("options", 0)
-   def body = p.get("has_body", false) ? to_str(p.get("body", "")) : ""
-   def roots = is_list(opts.get("roots", 0)) ? opts.get("roots") : []
-   def seconds = max(1, min(3600, int(p.get("timeout_sec", 60))))
-   def max_body = max(0, min(67108864, _int_opt(opts, "max_body", 67108864)))
-   def r = h2.h2_client_request(to_str(u["host"]), int(u["port"]), method, target, fields,
-      body, roots, seconds * 1000, max_body)
-   if !r.get("ok", false) {
-      mut failed = _requests_empty_response(url, method, "native-h2", "HTTP/2 request failed")
-      failed["error_code"] = r.get("error", 0)
-      failed["h2_error"] = r.get("h2_error", 0)
-      failed["stage"] = r.get("stage", "")
-      return failed
-   }
-   {"ok": true, "status": r.get("status", 0), "protocol": "HTTP/2", "reason": "",
-      "headers": r.get("headers", _d.dict(4)), "raw_headers": "", "body": r.get("body", ""),
-      "raw": "", "trailers": r.get("trailers", []), "stream": r.get("stream", 0),
-      "transport": "native-h2", "error": ""}
-}
-
 fn _finish(dict r, dict p, str transport) dict {
    r["method"] = p.get("method", "GET")
    r["url"] = p.get("url", "")
@@ -577,7 +535,7 @@ fn _log_prepared_debug(dict opts, dict p, bool prefer_curl) int {
    def headers = p.get("headers", 0)
    def blen = p.get("has_body", false) ? to_str(body).len : 0
    def timeout = " timeout=" + to_str(p.get("timeout_sec", 60)) + "s"
-   def transport = " transport=" + (prefer_curl ? "curl" : "socket")
+   def transport = " transport=" + (prefer_curl ? "native" : "socket")
    _req_log(opts, "debug", "headers=" + to_str(headers.len) + " body=" + to_str(blen) + "B" + timeout + transport)
 }
 
@@ -596,24 +554,21 @@ fn _send_prepared(dict p) any {
    def url = p.get("url", "")
    def body = p.get("body", 0)
    def headers = p.get("headers", 0)
-   def opts = p.get("options", 0)
+   mut opts = p.get("options", 0)
    def parsed = p.get("parsed", true)
-   def native_h2 = lower(to_str(opts.get("transport", ""))) == "h2"
-   def prefer_curl = net_truthy(opts.get("curl", true), true) && lower(to_str(opts.get("transport", ""))) != "socket"
+   def transport = lower(to_str(opts.get("transport", "")))
+   ;; transport "socket" keeps the legacy plaintext http.ny path; everything
+   ;; else (including transport "h2", which pins HTTP/2) uses the native
+   ;; client engine for http:// and https://.
+   def native = _requests_is_http_url(url) && transport != "socket"
+   if transport == "h2" && !_has(opts, "http_version") { opts["http_version"] = "2" }
    _req_log(opts, "info", _request_label(method, url))
    if _log_enabled(opts, "debug") {
-      _log_prepared_debug(opts, p, prefer_curl && !native_h2)
+      _log_prepared_debug(opts, p, native)
    }
-   if native_h2 {
-      ;; Raw HTTP/1.x wire responses cannot represent HTTP/2 binary frames.
-      if !parsed { return "" }
-      def r = _finish(_requests_native_h2(p), p, "native-h2")
-      _log_parsed_result(opts, method, url, r)
-      return r
-   }
-   if _requests_is_http_url(url) && prefer_curl && curl.curl_available() {
+   if native {
       if parsed {
-         def r = _finish(curl.curl_request(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts), p, "curl")
+         def r = _finish(curl.curl_request(method, url, body, headers, p.get("timeout_sec", 60), p.get("user_agent", "nytrix/1.0"), opts), p, transport == "h2" ? "native-h2" : "native")
          _log_parsed_result(opts, method, url, r)
          return r
       }
@@ -622,7 +577,7 @@ fn _send_prepared(dict p) any {
       return raw
    }
    if _requests_is_https(url) {
-      return parsed ? _requests_empty_response(url, method, "curl-unavailable", "HTTPS requires libcurl") : ""
+      return parsed ? _requests_empty_response(url, method, "socket", "transport socket is plaintext only; drop it for https") : ""
    }
    if parsed {
       def r = _finish(http_request_url_parsed(method, url, body, headers), p, "socket")
