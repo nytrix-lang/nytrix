@@ -23,9 +23,13 @@ fn netline_read(dict session, int max_line=8192, bool keep_crlf=false) dict {
       if buffer.len >= max_line { return {"ok": false, "error": NET_EOVERFLOW, "session": session.set("rxbuf", "")} }
       if session.get("secure", false) {
          def rec = tls13_read_application(fd, session.get("tls", {}))
-         if !rec.get("ok", false) || int(rec.get("type", 0)) != 23 { return {"ok": false, "error": NET_EIO, "session": session} }
+         if !rec.get("ok", false) { return {"ok": false, "error": NET_EIO, "session": session} }
          session = session.set("tls", rec.get("session", {}))
-         buffer = buffer + bytes_to_str(rec.get("content", []))
+         ;; Post-handshake records (NewSessionTicket, KeyUpdate) carry no
+         ;; line data; an alert ends the stream.
+         def typ = int(rec.get("type", 0))
+         if typ == 21 { return {"ok": false, "error": NET_EIO, "session": session} }
+         if typ == 23 { buffer = buffer + bytes_to_str(rec.get("content", [])) }
       } else {
          def one = read_socket_exact(fd, 1)
          if one.len != 1 { return {"ok": false, "error": NET_EIO, "session": session} }

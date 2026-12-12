@@ -13,7 +13,8 @@ module core.os.net.tls13(tls13_hash_len, tls13_expand_label, tls13_derive_secret
    tls13_finished_data, tls13_verify_certificate_verify, tls13_hrr_transcript, tls13_state_accept,
    tls13_client_hello_quic, tls13_parse_server_hello, tls13_parse_encrypted_extensions, tls13_parse_certificate,
    tls13_parse_certificate_verify, tls13_parse_finished, tls13_random_bytes,
-   tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
+   tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close,
+   tls13_key_update)
 use core
 use core.os.net.bytes (net_cat, net_put_u16, net_put_u24, net_be16, net_be24, net_quic_varint)
 use core.math.hash (sha256, sha256_bytes, sha384_bytes, sha256_hmac, sha384_hmac)
@@ -1038,5 +1039,56 @@ fn tls13_read_application(int fd, dict session) dict {
    def dec=tls13_decrypt_record(int(session["suite"]),session["server_key"],session["server_iv"],int(session["seq_in"]),rec["record"])
    if !dec["ok"] { return _t_handshake_error(fd,session,int(dec["error"])) }
    session["seq_in"]=int(dec["next_seq"])
-   {"ok":true,"type":int(dec["type"]),"content":dec["content"],"session":session}
+   def content=dec["content"]
+   if int(dec["type"])==22 && content.len>=4 && (int(content[0])&255)==24 {
+      def upd=tls13_key_update(fd,session,content)
+      if !upd["ok"] { return _t_handshake_error(fd,session,int(upd["error"])) }
+      ;; A KeyUpdate carries no application data; report it as an empty
+      ;; handshake record so callers keep reading.
+      return {"ok":true,"type":22,"content":[],"key_update":true,"session":upd["session"]}
+   }
+   {"ok":true,"type":int(dec["type"]),"content":content,"session":session}
+}
+
+;; RFC 8446 section 4.6.3: step a traffic secret and its record keys.
+fn _t_next_traffic(int suite, list secret) dict {
+   def hlen=tls13_hash_len(suite)
+   def next=tls13_expand_label(suite,secret,"traffic upd",[],hlen)
+   def key_len=suite==TLS13_AES_128_GCM_SHA256 ? 16 : 32
+   {"secret":next,"key":tls13_expand_label(suite,next,"key",[],key_len),
+      "iv":tls13_expand_label(suite,next,"iv",[],12)}
+}
+
+;; Handle a peer KeyUpdate (handshake type 24). The server's keys step and its
+;; sequence restarts. When the peer sets update_requested, answer with our own
+;; KeyUpdate(update_not_requested) under the current keys, then step ours.
+fn tls13_key_update(int fd, dict session, list message) dict {
+   "Apply a received TLS 1.3 KeyUpdate message to `session` (RFC 8446 4.6.3)."
+   if message.len!=5 || (int(message[0])&255)!=24 || net_be24(message,1)!=1 {
+      return {"ok":false,"error":NET_EPROTO}
+   }
+   def request=int(message[4])&255
+   if request>1 { return {"ok":false,"error":NET_EPROTO} }
+   def suite=int(session["suite"])
+   def old_server=session.get("server_app_secret",[])
+   if old_server.len!=tls13_hash_len(suite) { return {"ok":false,"error":NET_EPROTO} }
+   def srv=_t_next_traffic(suite,old_server)
+   _=_t_wipe(old_server)
+   session["server_app_secret"]=srv["secret"]
+   session["server_key"]=srv["key"]
+   session["server_iv"]=srv["iv"]
+   session["seq_in"]=0
+   if request==1 {
+      def sent=_t_send_encrypted(fd,session,22,[24,0,0,1,0])
+      if !sent["ok"] { return {"ok":false,"error":int(sent.get("error",NET_EPROTO))} }
+      session=sent["session"]
+      def old_client=session.get("client_app_secret",[])
+      def cli=_t_next_traffic(suite,old_client)
+      _=_t_wipe(old_client)
+      session["client_app_secret"]=cli["secret"]
+      session["client_key"]=cli["key"]
+      session["client_iv"]=cli["iv"]
+      session["seq_out"]=0
+   }
+   {"ok":true,"error":NET_OK,"session":session}
 }
