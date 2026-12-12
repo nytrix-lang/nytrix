@@ -5,6 +5,7 @@
 ;; - RFC 1350
 module core.os.net.tftp(tftp_parse_packet, tftp_request, tftp_download, tftp_upload)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_str_be16, net_str_u16)
 use core.str (lower, find, chr)
 use core.math.bin (bytes_to_str)
@@ -21,7 +22,7 @@ fn tftp_parse_packet(str packet) dict {
    def op = net_str_be16(packet, 0)
    if op == 3 {
       if packet.len < 4 || packet.len > 516 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "block": net_str_be16(packet, 2), "data": slice(packet, 4, packet.len, 1)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "block": net_str_be16(packet, 2), "data": _substr(packet, 4, packet.len)}
    }
    if op == 4 {
       if packet.len != 4 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
@@ -29,11 +30,11 @@ fn tftp_parse_packet(str packet) dict {
    }
    if op == 5 {
       if packet.len < 5 || load8(packet, packet.len - 1) != 0 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "code": net_str_be16(packet, 2), "message": slice(packet, 4, packet.len - 1, 1)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "code": net_str_be16(packet, 2), "message": _substr(packet, 4, packet.len - 1)}
    }
    if op == 6 {
       if packet.len < 4 || load8(packet, packet.len - 1) != 0 { return {"ok": false, "error": NET_EPROTO, "opcode": op} }
-      return {"ok": true, "error": NET_OK, "opcode": op, "options": slice(packet, 2, packet.len, 1)}
+      return {"ok": true, "error": NET_OK, "opcode": op, "options": _substr(packet, 2, packet.len)}
    }
    {"ok": false, "error": NET_EPROTO, "opcode": op}
 }
@@ -137,7 +138,7 @@ fn tftp_upload(str host, str filename, str data, int timeout_ms=3000, int port=6
          block = (block + 1) % 65536
          def count = (data.len - offset) < TFTP_DATA_MAX ? (data.len - offset) : TFTP_DATA_MAX
          last_count = count
-         last_packet = net_str_u16(3) + net_str_u16(block) + slice(data, offset, offset + count, 1)
+         last_packet = net_str_u16(3) + net_str_u16(block) + _substr(data, offset, offset + count)
          if udp_sendto(fd, ip, tid == 0 ? port : tid, last_packet) != last_packet.len { _ = close_socket(fd) return {"ok": false, "error": NET_EIO} }
          offset += count
          waiting_ack = true

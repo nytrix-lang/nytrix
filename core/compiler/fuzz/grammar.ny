@@ -433,7 +433,8 @@ fn supported_grammars() list<str> {
       "tls13_record", "h2_frame", "h3_frame", "dns_message",
       "hpack_block", "qpack_block", "quic_packet", "x509_der",
       "ssh_packet", "ftp_reply", "imap_line", "smtp_reply",
-      "mqtt_packet", "ws_frame", "ldap_ber", "gopher_menu"
+      "mqtt_packet", "ws_frame", "ldap_ber", "gopher_menu",
+      "http1_response", "http_location"
    ]
 }
 
@@ -448,6 +449,8 @@ fn mutate_grammar(str grammar, any seed_data, int fuel=4, int rng_seed=0) any {
    if grammar == "ftp_reply" { return _mutate_line_protocol(seed_data, fuel, st, "220 ready\r\n") }
    if grammar == "smtp_reply" { return _mutate_line_protocol(seed_data, fuel, st, "250 OK\r\n") }
    if grammar == "imap_line" { return _mutate_line_protocol(seed_data, fuel, st, "* OK ready\r\n") }
+   if grammar == "http1_response" { return _mutate_line_protocol(seed_data, fuel, st, "HTTP/1.1 200 OK\r\n") }
+   if grammar == "http_location" { return _mutate_line_protocol(seed_data, fuel, st, "/next?x=1") }
    if grammar == "gopher_menu" { return _mutate_line_protocol(seed_data, fuel, st, "0Info\t/info\texample.org\t70\r\n.\r\n") }
    if grammar == "ws_frame" { return _mutate_ws_bytes(seed_data, fuel, st) }
    if grammar == "mqtt_packet" { return _mutate_mqtt_bytes(seed_data, fuel, st) }

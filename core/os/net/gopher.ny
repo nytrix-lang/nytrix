@@ -6,6 +6,7 @@
 module core.os.net.gopher(gopher_parse_menu, gopher_fetch, gopher_fetch_item,
    gopher_selector)
 use core
+use core.str (_substr)
 use core.str (find)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, read_socket, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
@@ -13,7 +14,7 @@ use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 def GOPHER_MAX_RESPONSE = 8388608
 def GOPHER_MAX_ITEMS = 10000
 
-fn _gopher_sub(str s, int a, int b) str { slice(s, a, b, 1) }
+fn _gopher_sub(str s, int a, int b) str { _substr(s, a, b) }
 
 fn _gopher_fail(int code, str message) dict {
    {"ok": false, "error": code, "message": message, "items": [], "body": ""}

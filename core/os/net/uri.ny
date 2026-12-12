@@ -11,6 +11,7 @@
 module core.os.net.uri(uri_parse, uri_part, uri_port, uri_has_authority,
    uri_default_port, uri_remove_dot_segments, uri_resolve)
 use core
+use core.str (_substr)
 use core.str (startswith, split)
 use core.os.net.err (NET_OK, NET_EINVAL)
 
@@ -199,8 +200,8 @@ fn uri_parse(str s) dict {
       fragment_off = p
       fragment_len = n - p
    }
-   def scheme = (scheme_len > 0) ? slice(s, 0, scheme_len, 1) : ""
-   def host = (host_off >= 0 && host_len > 0) ? slice(s, host_off, host_off + host_len, 1) : ""
+   def scheme = (scheme_len > 0) ? _substr(s, 0, scheme_len) : ""
+   def host = (host_off >= 0 && host_len > 0) ? _substr(s, host_off, host_off + host_len) : ""
    if !explicit_port { port = uri_default_port(scheme) }
    u = u.set("ok", true)
    u = u.set("error", NET_OK)
@@ -235,7 +236,7 @@ fn uri_part(str s, dict u, str field) str {
    def off = int(u.get(field + "_off", -1))
    def len = int(u.get(field + "_len", 0))
    if off < 0 || len <= 0 || off + len > s.len { return "" }
-   slice(s, off, off + len, 1)
+   _substr(s, off, off + len)
 }
 
 fn uri_port(dict u) int { int(u.get("port", 0)) }
@@ -246,7 +247,7 @@ fn _remove_last_segment(str out) str {
    if out.len == 0 { return "" }
    mut i = out.len - 1
    while i > 0 && load8(out, i) != 47 { i -= 1 }
-   if load8(out, i) == 47 { return slice(out, 0, i, 1) }
+   if load8(out, i) == 47 { return _substr(out, 0, i) }
    ""
 }
 
@@ -256,15 +257,15 @@ fn uri_remove_dot_segments(str path) str {
    mut out = ""
    while inp.len > 0 {
       if startswith(inp, "../") {
-         inp = slice(inp, 3, inp.len, 1)
+         inp = _substr(inp, 3, inp.len)
       } elif startswith(inp, "./") {
-         inp = slice(inp, 2, inp.len, 1)
+         inp = _substr(inp, 2, inp.len)
       } elif startswith(inp, "/./") {
-         inp = "/" + slice(inp, 3, inp.len, 1)
+         inp = "/" + _substr(inp, 3, inp.len)
       } elif inp == "/." {
          inp = "/"
       } elif startswith(inp, "/../") {
-         inp = "/" + slice(inp, 4, inp.len, 1)
+         inp = "/" + _substr(inp, 4, inp.len)
          out = _remove_last_segment(out)
       } elif inp == "/.." {
          inp = "/"
@@ -275,8 +276,8 @@ fn uri_remove_dot_segments(str path) str {
          mut i = 0
          if load8(inp, 0) == 47 { i = 1 }
          while i < inp.len && load8(inp, i) != 47 { i += 1 }
-         out = out + slice(inp, 0, i, 1)
-         inp = slice(inp, i, inp.len, 1)
+         out = out + _substr(inp, 0, i)
+         inp = _substr(inp, i, inp.len)
       }
    }
    out
@@ -347,7 +348,7 @@ fn uri_resolve(str base, str ref) str {
          merged = "/" + r_path
       } else {
          def k = _last_slash(b_path)
-         if k >= 0 { merged = slice(b_path, 0, k + 1, 1) + r_path }
+         if k >= 0 { merged = _substr(b_path, 0, k + 1) + r_path }
       }
    }
    _uri_build(b_scheme, b.get("has_authority", false) == true, b_auth,

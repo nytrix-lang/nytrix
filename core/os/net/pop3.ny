@@ -6,6 +6,7 @@
 module core.os.net.pop3(pop3_parse_status, pop3_connect, pop3_command, pop3_starttls,
    pop3_login, pop3_stat, pop3_retr, pop3_dele, pop3_quit, pop3_close)
 use core
+use core.str (_substr)
 use core.os.net.text (net_has_ctl)
 use core.str (strip, startswith, find)
 use core.os.net.line (netline_read, netline_write, netline_close)
@@ -18,10 +19,10 @@ def POP3_MAX_RESPONSE=16777216
 fn pop3_parse_status(str line) dict {
    if line.len<3 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
    if startswith(line,"+OK") && (line.len==3 || load8(line,3)==32) {
-      return {"ok":true,"positive":true,"text":line.len>3?strip(slice(line,4,line.len,1)):""}
+      return {"ok":true,"positive":true,"text":line.len>3?strip(_substr(line,4,line.len)):""}
    }
    if startswith(line,"-ERR") && (line.len==4 || load8(line,4)==32) {
-      return {"ok":true,"positive":false,"text":line.len>4?strip(slice(line,5,line.len,1)):""}
+      return {"ok":true,"positive":false,"text":line.len>4?strip(_substr(line,5,line.len)):""}
    }
    {"ok":false,"error":NET_EPROTO}
 }
@@ -89,7 +90,7 @@ fn pop3_retr(dict session,int message_id,int max_bytes=POP3_MAX_RESPONSE) dict {
       session=row.get("session",session)
       mut line=to_str(row.get("line",""))
       if line=="." { done=true break }
-      if startswith(line,"..") { line=slice(line,1,line.len,1) }
+      if startswith(line,"..") { line=_substr(line,1,line.len) }
       body=body+line+"\r\n"
    }
    if !done { _=netline_close(session) return {"ok":false,"error":NET_EOVERFLOW,"session":session,"message":""} }

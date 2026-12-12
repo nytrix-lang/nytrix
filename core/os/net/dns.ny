@@ -13,6 +13,7 @@ module core.os.net.dns(dns_build_query, dns_skip_name, dns_parse_reply,
    dns_rcode_name, dns_type_name, dns_resolve, dns_resolve_a, dns_resolve_aaaa,
    dns_cache_clear, dns_cache_size, dns_set_servers, dns_servers)
 use core
+use core.str (_substr)
 use core.str (lower, strip, split, find, chr)
 use core.os
 use core.os.clock as sysclock
@@ -52,7 +53,7 @@ fn _hex16(int v) str {
    mut shift = 12
    while shift >= 0 {
       def nib = (v >> shift) & 15
-      out = out + slice(digits, nib, nib + 1, 1)
+      out = out + _substr(digits, nib, nib + 1)
       shift -= 4
    }
    out
@@ -78,7 +79,7 @@ fn _ipv6_str(any p, int off) str {
 fn _name_eq(any pkt, int pos, str qname) bool {
    "Compare a(possibly compressed) packet name with a dotted query name."
    mut q = qname
-   if q.len > 0 && load8(q, q.len - 1) == 46 { q = slice(q, 0, q.len - 1, 1) }
+   if q.len > 0 && load8(q, q.len - 1) == 46 { q = _substr(q, 0, q.len - 1) }
    def parts = split(q, ".")
    mut cur = pos
    mut hops = 0
@@ -195,7 +196,7 @@ fn dns_build_query(str name, int qtype, int txid) bytes {
    "Build a single-question recursive query(RFC 1035 §4.1.2)."
    if !is_str(name) || name.len == 0 || name.len > 253 { return bytes(0) }
    mut q = name
-   if load8(q, q.len - 1) == 46 { q = slice(q, 0, q.len - 1, 1) }
+   if load8(q, q.len - 1) == 46 { q = _substr(q, 0, q.len - 1) }
    def labels = split(q, ".")
    mut total = 12 + q.len + 2 + 4
    mut buf = bytes(total)
@@ -287,7 +288,7 @@ fn dns_parse_reply(any pkt, int txid, str qname, int qtype) dict {
    }
    if rcode != 0 { return _bad(out, NET_EBADRESP) }
    mut qnorm = lower(qname)
-   if qnorm.len > 0 && load8(qnorm, qnorm.len - 1) == 46 { qnorm = slice(qnorm, 0, qnorm.len - 1, 1) }
+   if qnorm.len > 0 && load8(qnorm, qnorm.len - 1) == 46 { qnorm = _substr(qnorm, 0, qnorm.len - 1) }
    mut allowed = [qnorm]
    mut cname_hops = 0
    mut pos = qpos + 4

@@ -6,6 +6,7 @@
 module core.os.net.imap(imap_parse_line, imap_connect, imap_starttls, imap_command,
    imap_login, imap_select, imap_fetch, imap_store, imap_close)
 use core
+use core.str (_substr)
 use core.os.net.text (net_has_ctl)
 use core.str (strip, upper, find)
 use core.os.net.line (netline_read, netline_write, netline_close)
@@ -19,9 +20,9 @@ fn imap_parse_line(str line) dict {
    if line.len == 0 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
    def first = find(line," ")
    if first < 1 { return {"ok":false,"error":NET_EPROTO} }
-   def token = slice(line,0,first,1)
-   def rest = strip(slice(line,first+1,line.len,1))
-   if token == "*" { return {"ok":true,"kind":"untagged","tag":"*","status":upper(slice(rest,0,find(rest," ")<0?rest.len:find(rest," "),1)),"text":rest} }
+   def token = _substr(line,0,first)
+   def rest = strip(_substr(line,first+1,line.len))
+   if token == "*" { return {"ok":true,"kind":"untagged","tag":"*","status":upper(_substr(rest,0,find(rest," ")<0?rest.len:find(rest," "))),"text":rest} }
    if token == "+" { return {"ok":true,"kind":"continuation","tag":"+","status":"","text":rest} }
    if rest.len == 0 { return {"ok":false,"error":NET_EPROTO} }
    def second = find(rest," ")
@@ -33,7 +34,7 @@ fn imap_parse_line(str line) dict {
       }
       return {"ok":true,"kind":"tagged","tag":token,"status":status,"text":""}
    }
-   {"ok":true,"kind":"tagged","tag":token,"status":upper(slice(rest,0,second,1)),"text":strip(slice(rest,second+1,rest.len,1))}
+   {"ok":true,"kind":"tagged","tag":token,"status":upper(_substr(rest,0,second)),"text":strip(_substr(rest,second+1,rest.len))}
 }
 
 fn _imap_tag(int n) str {

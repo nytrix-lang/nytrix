@@ -149,7 +149,7 @@ fn get_clipboard_text() str {
 
 fn fetch(any url) any {
    "Downloads content from `url` over HTTP/HTTPS and returns the response body.
-   HTTPS and redirects use the libcurl-backed client when available.
+   HTTP/HTTPS (HTTP/1.1 or HTTP/2) and redirects use the pure-Ny client.
    On failure returns 0(so runtime tests can skip cleanly)."
    if !is_str(url) || url.len == 0 { return 0 }
    if os() == "web" { return __web_fetch(url) }

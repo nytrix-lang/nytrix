@@ -12,12 +12,12 @@ use core.os (file_exists)
 use core.os.net.fuzz.harness (net_fuzz_targets, net_fuzz_run_suite)
 
 def targets = net_fuzz_targets()
-assert_eq(targets.len, 16, "16 protocol targets")
+assert_eq(targets.len, 18, "18 protocol targets")
 
 def res = net_fuzz_run_suite(24)
 assert(res.get("ok", false), "zero crashes during grammar fuzz run")
-assert_eq(int(res.get("targets", 0)), 16, "executed all 16 targets")
-assert(int(res.get("total_execs", 0)) >= 16 * 24, "minimum executions met")
+assert_eq(int(res.get("targets", 0)), 18, "executed all 18 targets")
+assert(int(res.get("total_execs", 0)) >= 18 * 24, "minimum executions met")
 assert_eq(int(res.get("unique_crashes", 1)), 0, "zero unique crashes")
 assert(file_exists("build/fuzz/evidence/net.json"), "net fuzz evidence emitted")
 

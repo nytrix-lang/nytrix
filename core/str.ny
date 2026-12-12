@@ -311,6 +311,9 @@ fn _list_push_reserved(list lst, any v) list {
    return __append(lst, v)
 }
 
+;; Byte-exact substring [start, stop). `slice` on a str counts UTF-8 code
+;; points, so wire parsers that work in byte offsets (find, load8, .len)
+;; must use this instead.
 @returns_owned
 fn _substr(str s, int start, int stop) str {
    mut int n = s.len
@@ -323,11 +326,7 @@ fn _substr(str s, int start, int stop) str {
    mut out = __malloc(alloc_size)
    if !out { return "" }
    init_str(out, len)
-   mut i = 0
-   while i < len {
-      store8(out, load8(s, start + i), i)
-      i += 1
-   }
+   memcpy(out, ptr_add(s, start), len)
    store8(out, 0, len)
    return init_str(out, len)
 }

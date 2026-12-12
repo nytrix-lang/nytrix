@@ -5,6 +5,7 @@
 module core.os.net.mqtt(mqtt_parse_packet, mqtt_encode_remaining, mqtt_connect_packet,
    mqtt_publish_packet, mqtt_connect, mqtt_publish, mqtt_subscribe, mqtt_ping, mqtt_close)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_str_be16)
 use core.str (find)
 use core.math.bin (bytes_to_str, str_to_bytes, zero_list)
@@ -67,8 +68,8 @@ fn mqtt_parse_packet(str input) dict {
    }
    if (typ == 12 || typ == 13 || typ == 14) && rem != 0 { return {"ok": false, "error": NET_EPROTO, "type": typ} }
    {"ok": true, "error": NET_OK, "type": typ, "flags": flags, "remaining": rem,
-      "header_len": pos, "consumed": pos + rem, "body": slice(input, pos, pos + rem, 1),
-      "remainder": slice(input, pos + rem, input.len, 1)}
+      "header_len": pos, "consumed": pos + rem, "body": _substr(input, pos, pos + rem),
+      "remainder": _substr(input, pos + rem, input.len)}
 }
 
 fn _mqtt_utf8(str s, int max=65535) bool {
@@ -113,7 +114,7 @@ fn _mqtt_read_exact(dict session,int want) dict {
          buffer=buffer+part
       }
    }
-   {"ok":true,"data":slice(buffer,0,want,1),"session":session.set("rxbuf",slice(buffer,want,buffer.len,1))}
+   {"ok":true,"data":_substr(buffer,0,want),"session":session.set("rxbuf",_substr(buffer,want,buffer.len))}
 }
 
 fn _mqtt_write(dict session,str packet) dict {

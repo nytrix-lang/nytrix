@@ -110,13 +110,14 @@ fn serve(any arg) int {
    0
 }
 
-def have_curl = curl.curl_available()
-assert(force_env("NY_CURL_DISABLE_LIBCURL", "1"), "disable libcurl")
+assert(curl.curl_available(), "native client is always available")
+;; The old libcurl toggle is still accepted and changes nothing.
+assert(force_env("NY_CURL_DISABLE_LIBCURL", "1"), "set legacy toggle")
 def fd = sock.socket_bind("127.0.0.1", 0)
 assert(fd >= 0, "bind fallback server")
 def port = sock.socket_bound_port(fd)
 assert(port > 0, "ephemeral port")
-def accepts = 5 + (have_curl ? 1 : 0)
+def accepts = 5
 def worker = thread.thread_spawn(serve, [fd, accepts])
 def base = "http://127.0.0.1:" + to_str(port)
 
@@ -136,15 +137,12 @@ def stopped = curl.curl_request("GET", base + "/go", 0, 0, 5, "nytrix/1.0", {"fo
 assert(int(stopped.get("status", 0)) == 302, "follow off keeps 302")
 assert(int(stopped.get("redirects", -1)) == 0, "follow off does not count a hop")
 
-def tls = curl.curl_request("GET", "https://127.0.0.1/nope", 0, 0, 2)
-assert(!tls.get("ok", true), "https is not ok")
-assert(find(to_str(tls.get("error", "")), "libcurl") >= 0, "https names libcurl")
-
-if have_curl {
-   assert(clear_env("NY_CURL_DISABLE_LIBCURL"), "restore libcurl")
-   def via_curl = curl.curl_request("GET", base + "/chunk", 0, 0, 5)
-   assert(via_curl.get("transport") == "curl" && via_curl.get("body") == "hello", "libcurl route returns")
-}
+;; HTTPS is native now: a closed port fails at connect, not for lack of libcurl.
+def tls = curl.curl_request("GET", "https://127.0.0.1:1/nope", 0, 0, 2)
+assert(!tls.get("ok", true) && tls.get("tls", false), "https to a closed port is not ok")
+assert(tls.get("stage", "") == "connect" && find(to_str(tls.get("error", "")), "libcurl") < 0,
+   "the failure names the connect stage")
+assert(clear_env("NY_CURL_DISABLE_LIBCURL"), "clear legacy toggle")
 assert(thread.thread_join(worker) == 0, "server finished")
 sock.close_socket(fd)
 print("HTTP1-FALLBACK-OK")

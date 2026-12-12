@@ -8,6 +8,7 @@ module core.os.net.ldap(ldap_ber_tlv, ldap_parse_message, ldap_parse_result,
    ldap_search_filter_request, ldap_connect, ldap_bind, ldap_search, ldap_search_filter,
    ldap_starttls, ldap_close)
 use core
+use core.str (_substr)
 use core.str (split)
 use core.math.bin (bytes_to_str, str_to_bytes, zero_list)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, read_socket_exact, close_socket)
@@ -40,7 +41,7 @@ fn ldap_ber_tlv(str data,int pos=0,int end=-1) dict {
    if length<0||length>LDAP_MAX_MESSAGE||pos+header+length>end { return {"ok":false,"error":NET_EOVERFLOW} }
    {"ok":true,"error":NET_OK,"tag":tag,"length":length,"header_len":header,
       "value_start":pos+header,"value_end":pos+header+length,
-      "value":slice(data,pos+header,pos+header+length,1),"next":pos+header+length}
+      "value":_substr(data,pos+header,pos+header+length),"next":pos+header+length}
 }
 
 fn ldap_parse_message(str data) dict {
@@ -174,7 +175,7 @@ fn _ldap_filter_item(str item) dict {
       i+=1
    }
    if extensible>=0 {
-      def left=slice(item,0,extensible,1)
+      def left=_substr(item,0,extensible)
       def parts=split(left,":")
       mut attribute=""
       mut rule=""
@@ -205,7 +206,7 @@ fn _ldap_filter_item(str item) dict {
    elif greater>=0 { op=greater tag=0xa5 oplen=2 }
    elif less>=0 { op=less tag=0xa6 oplen=2 }
    if op<0 { return {"ok":false} }
-   def attribute=slice(item,0,op,1)
+   def attribute=_substr(item,0,op)
    if !_ldap_desc_safe(attribute) { return {"ok":false} }
    def assertion=_ldap_decode_assertion(item,op+oplen,item.len)
    if !assertion.get("ok",false) { return {"ok":false} }
@@ -308,7 +309,7 @@ fn _ldap_filter_parse(str filter,int start,int depth) dict {
       p+=1
    }
    if p>=filter.len||escaped { return {"ok":false} }
-   def item=slice(filter,start+1,p,1)
+   def item=_substr(filter,start+1,p)
    def parsed=_ldap_filter_item(item)
    if !parsed.get("ok",false) { return {"ok":false} }
    {"ok":true,"filter":parsed.get("filter",""),"next":p+1}
@@ -368,7 +369,7 @@ fn _ldap_filter_escape(str value) str {
       def c=load8(value,i)&255
       if c==0||c==40||c==41||c==42||c==92||c<32||c>=127 {
          def hex="0123456789ABCDEF"
-         out=out+"\\"+slice(hex,(c>>4)&15,((c>>4)&15)+1,1)+slice(hex,c&15,(c&15)+1,1)
+         out=out+"\\"+_substr(hex,(c>>4)&15,((c>>4)&15)+1)+_substr(hex,c&15,(c&15)+1)
       } else { out=out+bytes_to_str([c]) }
       i+=1
    }
@@ -412,7 +413,7 @@ fn _ldap_read_exact(dict session,int want) dict {
          buffer=buffer+part
       }
    }
-   {"ok":true,"data":slice(buffer,0,want,1),"session":session.set("rxbuf",slice(buffer,want,buffer.len,1))}
+   {"ok":true,"data":_substr(buffer,0,want),"session":session.set("rxbuf",_substr(buffer,want,buffer.len))}
 }
 
 fn _ldap_read_message(dict session) dict {

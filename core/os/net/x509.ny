@@ -10,6 +10,7 @@ module core.os.net.x509(x509_der_tlv, x509_parse_der, x509_match_host,
    x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots,
    x509_root_index, x509_reset_system_roots, x509_load_roots, x509_parse_time)
 use core
+use core.str (_substr)
 use core.os.net.bytes (net_bytes_eq)
 use core.str (split, strip, startswith)
 use core.os
@@ -144,9 +145,9 @@ fn _x_oid(any b, dict t, str hex) bool {
    mut i = 0
    while i < t["len"] {
       def v = _xbyte(b, t["off"] + i)
-      def a = slice(digits, v >> 4, (v >> 4) + 1, 1)
-      def c = slice(digits, v & 15, (v & 15) + 1, 1)
-      if slice(hex, i * 2, i * 2 + 2, 1) != a + c { return false }
+      def a = _substr(digits, v >> 4, (v >> 4) + 1)
+      def c = _substr(digits, v & 15, (v & 15) + 1)
+      if _substr(hex, i * 2, i * 2 + 2) != a + c { return false }
       i += 1
    }
    true
@@ -611,9 +612,9 @@ fn x509_match_host(dict cert, str host_in) bool {
    ;; Normalize: drop IPv6 brackets and one trailing root dot.
    mut host = host_in
    if host.len > 2 && load8(host, 0) == 91 && load8(host, host.len - 1) == 93 {
-      host = slice(host, 1, host.len - 1, 1)
+      host = _substr(host, 1, host.len - 1)
    }
-   if host.len > 1 && load8(host, host.len - 1) == 46 { host = slice(host, 0, host.len - 1, 1) }
+   if host.len > 1 && load8(host, host.len - 1) == 46 { host = _substr(host, 0, host.len - 1) }
    if host.len == 0 || load8(host, host.len - 1) == 46 { return false }
    if cert["san_present"] {
       def v4=_x_ipv4_host(host)

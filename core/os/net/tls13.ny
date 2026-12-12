@@ -29,7 +29,7 @@ use core.math.bin (bytes_to_long, long_to_bytes)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EBADRESP, NET_EOVERFLOW, NET_EPROTO)
 use core.os.sys (sys_open, sys_read, sys_close_quiet)
 use core.math.bin (bytes_to_str, str_to_bytes)
-use core.os.net.socket (read_socket_exact, write_socket_all, close_socket, socket_set_timeout_ms)
+use core.os.net.socket (read_socket_exact, write_socket_all, close_socket, socket_set_timeout_ms, ipv4_parse)
 use core.math.public_key.ecc.montgomery (x25519_clamp, x25519_public_key, x25519_derive_shared)
 use core.math.public_key.ecc.ecc (ecc_curve_p256, ecc_scalar_mult)
 use core.math.public_key.ecc.ecdsa (ecdsa_sec1_decode_point)
@@ -524,15 +524,18 @@ fn tls13_client_hello(str host, list random, list key_share, list session_id=[],
    body=net_put_u16(body,0x1303)
    body=net_cat(body,[1,0])
    mut exts=[]
-   ;; SNI extension
-   def hn=_t_bytes(host)
-   mut sni=net_put_u16([],hn.len+3)
-   sni=net_cat(sni,[0])
-   sni=net_put_u16(sni,hn.len)
-   sni=net_cat(sni,hn)
-   exts=net_put_u16(exts,0)
-   exts=net_put_u16(exts,sni.len)
-   exts=net_cat(exts,sni)
+   ;; SNI extension. RFC 6066 section 3: literal IPv4/IPv6 addresses are not
+   ;; permitted in HostName, so an IP host sends no server_name.
+   if ipv4_parse(host)==0 && find(host,":")<0 {
+      def hn=_t_bytes(host)
+      mut sni=net_put_u16([],hn.len+3)
+      sni=net_cat(sni,[0])
+      sni=net_put_u16(sni,hn.len)
+      sni=net_cat(sni,hn)
+      exts=net_put_u16(exts,0)
+      exts=net_put_u16(exts,sni.len)
+      exts=net_cat(exts,sni)
+   }
    ;; supported_groups: X25519 + secp256r1
    exts=net_put_u16(exts,10)
    exts=net_put_u16(exts,6)
@@ -929,7 +932,17 @@ fn tls13_client_handshake(int fd, str host, list roots=[], str alpn_preference="
             alpn=to_str(ee["alpn"])
             if alpn_preference=="none" {
                if alpn!="" { return _t_handshake_error(fd,session,NET_EPROTO) }
-            } elif alpn!="h2" && alpn!="http/1.1" { return _t_handshake_error(fd,session,NET_EPROTO) }
+            } else {
+               ;; RFC 7301 section 3.2: the server must pick a protocol we
+               ;; offered. A server without ALPN support omits the extension,
+               ;; which is HTTP/1.1 when HTTP/1.1 was on offer.
+               def offer_h1=alpn_preference!="h2" && alpn_preference!="h3"
+               def offer_h2=alpn_preference!="http/1.1" && alpn_preference!="h3"
+               if alpn=="" && offer_h1 { alpn="http/1.1" }
+               if !((alpn=="h2" && offer_h2) || (alpn=="http/1.1" && offer_h1)) {
+                  return _t_handshake_error(fd,session,NET_EPROTO)
+               }
+            }
             got_ee=true
          } elif mt==13 && got_ee && !got_cert {
             cert_requested=true

@@ -28,6 +28,10 @@ use core.os.net.mqtt (mqtt_parse_packet)
 use core.os.net.ws (ws_parse_frame, ws_new_decoder, ws_accept_frame)
 use core.os.net.ldap (ldap_parse_message)
 use core.os.net.gopher (gopher_parse_menu)
+use core.os.net.h1 (h1_response_new, h1_response_feed)
+use core.os.net.client (net_http_resolve_location, net_http_redirect_step)
+use core.str (_substr, lower)
+use core.os.net.http (http_parse_url_ex)
 
 fn _as_bytes(any data) list<int> {
    mut out = []
@@ -196,6 +200,44 @@ fn _make_target(str name, any handler, str grammar, str corpus, list seeds) dict
    t
 }
 
+@fuzz_target(grammar="http1_response", corpus="http1")
+fn fuzz_http1_response(any input_data) dict {
+   ;; Differential: framing a response in three feeds must match one feed.
+   ;; A decoder that double-buffered a chunk spanning reads diverged here.
+   def s = _as_str(input_data)
+   def whole = h1_response_feed(h1_response_new("GET", 8192, 65536), s, true)
+   def a = s.len / 3
+   def b = (s.len * 2) / 3
+   mut st = h1_response_feed(h1_response_new("GET", 8192, 65536), _substr(s, 0, a), false)
+   st = h1_response_feed(st, _substr(s, a, b), false)
+   st = h1_response_feed(st, _substr(s, b, s.len), true)
+   def same = bool(whole.get("ok", false)) == bool(st.get("ok", false)) &&
+      (!whole.get("ok", false) || to_str(whole.get("body", "")) == to_str(st.get("body", "")))
+   {"ok": same, "signature": same ? "" : "h1-split-divergence", "edge": _edge_mix(s, whole, st)}
+}
+
+@fuzz_target(grammar="http_location", corpus="http_location")
+fn fuzz_http_location(any input_data) dict {
+   ;; Redirect invariants: only http(s) results, no silent https -> http
+   ;; downgrade, and no credentials carried to a different origin.
+   def loc = _as_str(input_data)
+   def base = "https://a.example/x/y?q=1"
+   def creds = [["Authorization", "Basic eA=="], ["Cookie", "s=1"], ["X-Keep", "1"]]
+   _ = net_http_resolve_location(base, loc)
+   def dict opts = {"allow_downgrade": false}
+   def step = net_http_redirect_step(base, "POST", "body", creds, 302, loc, opts)
+   mut sound = true
+   if step.get("ok", false) {
+      def u = http_parse_url_ex(to_str(step.get("url", "")))
+      sound = lower(to_str(u.get("scheme", ""))) == "https"
+      def same = lower(to_str(u.get("host", ""))) == "a.example" && int(u.get("port", 0)) == 443
+      ;; 302 after POST becomes GET and drops the body; credentials (2 of the
+      ;; 3 headers) survive only on the same origin.
+      if sound && !same { sound = step.get("headers", []).len == 1 }
+   }
+   {"ok": sound, "signature": sound ? "" : "redirect-invariant", "edge": _edge_mix(loc, step)}
+}
+
 fn net_fuzz_targets() list<dict> {
    [
       _make_target("tls13_record", fuzz_tls13_record, "tls13_record", "tls13", [
@@ -256,6 +298,13 @@ fn net_fuzz_targets() list<dict> {
          ]),
       _make_target("gopher_menu", fuzz_gopher_menu, "gopher_menu", "gopher", [
             "0About\t/about\tgopher.example\t70\r\n1Docs\t/docs\tgopher.example\t70\r\n.\r\n"
+         ]),
+      _make_target("http1_response", fuzz_http1_response, "http1_response", "http1", [
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nh\u00e9llo\r\n3\r\n\u00f6!\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nh\u00e9llo"
+         ]),
+      _make_target("http_location", fuzz_http_location, "http_location", "http_location", [
+            "/next?x=1", "//b.example/z", "http://a.example/", "../up#frag", "?only"
          ])
    ]
 }
