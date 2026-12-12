@@ -103,7 +103,7 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0) list {
       def node_ext = is_dict(node) ? node.get("extensions", 0) : 0
       def lref = is_dict(node_ext) ? node_ext.get("KHR_lights_punctual", 0) : 0
       def light_idx = is_dict(lref) ? int(lref.get("light", -1)) : -1
-      if light_idx >= 0 && light_idx < lights_n {
+      if light_idx >= 0 && light_idx < lights_n && (is_list(node_world_mats.get(i, 0)) || !is_list(scenes) || scenes.len == 0) {
          def light = lights.get(light_idx, 0)
          def world_m = node_world_mats.get(i, gltf_math.mat4_identity())
          def color = light.get("color", [1.0, 1.0, 1.0])
@@ -421,7 +421,14 @@ fn gltf_camera_instances(any gltf_data) list {
    while i < nodes_n {
       def node = nodes[i]
       def cam_idx = is_dict(node) ? int(node.get("camera", -1)) : -1
-      if cam_idx >= 0 { out = out.append({"node_idx": i, "camera_idx": cam_idx, "camera": gltf_camera_info(gltf_data, cam_idx), "world_matrix": node_world_mats.get(i, gltf_math.mat4_identity())}) }
+      if cam_idx >= 0 && (is_list(node_world_mats.get(i, 0)) || !is_list(scenes) || scenes.len == 0) {
+         def info = gltf_camera_info(gltf_data, cam_idx)
+         if is_dict(info) {
+            def name = to_str(node.get("name", info.get("name", "")))
+            out = out.append({"node_idx": i, "camera_idx": cam_idx, "camera": info, "name": name,
+                  "extras": node.get("extras", {}), "world_matrix": node_world_mats.get(i, gltf_math.node_local_matrix(node))})
+         }
+      }
       i += 1
    }
    out

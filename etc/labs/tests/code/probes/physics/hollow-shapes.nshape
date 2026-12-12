@@ -1,0 +1,75 @@
+shape hollow-shapes {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
+data["scene_index"] = 0
+def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
+def parts = group.get("parts",[])
+use core.math.physics.bvh as tri
+use core.math.physics.trace as t
+use core.math.physics.collider as c
+def q=t.query()
+use core.math (abs)
+assert(parts.len>0,"Engine-Museum.glb must be present in etc/assets/models/test")
+use core.math.physics.sdf as sdf
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+def fields=sdf.cache()
+def w=st.create(16)
+def peg=st.add_body(w,0,3,0.0,1.87,0.0,0.092,0.092,0.89)
+write_f(w,st.resolve(w,peg)+37,2.0)
+mut bucket=0
+for part in parts {
+   def idx=int(part.get("node_idx",-1))
+   def label=to_str(data.get("gltf").get("nodes").get(idx,{}).get("name",""))
+   if label=="Drop ring 1" || label=="Open vessel" {
+      def p=c.from_parts([part],64,true)
+      def grid=sdf.bake(fields,p,36)
+      assert(!c.convex(p) && grid==sdf.bake(fields,p,36),"cached concave mesh")
+      ;; The authored vessel pivot is on its base. The ring pivot is in its bore.
+      def centre=sdf.sample(grid,0.0,label=="Open vessel" ? 0.46 : 0.0,0.0)
+      assert(centre>0.24 && centre<0.39,"finite open cavity")
+      if label=="Drop ring 1" {
+         def ring=st.add_body(w,1,4,0.0,2.0,0.0,0.422,0.422,0.074,1.0,0.2,0.0,grid)
+         st.velocity(w,ring,0.0,0.0,0.3)
+      } else {
+         bucket=st.add_body(w,2,4,2.0,0.0,0.0,0.604,0.93,0.604,1.0,0.65,0.0,grid)
+      }
+      tri.destroy(p)
+   }
+}
+st.add_body(w,1,1,1.79,1.22,0.0,0.165,0.165,0.165)
+st.add_body(w,1,1,2.18,1.48,0.05,0.165,0.165,0.165)
+mut i=0
+while i<360 {
+   if i==90 { st.velocity(w,bucket,0.4,0.0,0.0) }
+   if i==210 { st.velocity(w,bucket,0.0,0.0,0.0) }
+   assert(solver.step(w),"step")
+   assert(read_f(w,st.body(2)+1)>1.65,"ring cannot fall through peg")
+   if i>=60 {
+      assert(abs(read_f(w,st.body(2)+1)-1.685)<0.01 && read_f(w,st.body(2)+2)>0.05,"hole threaded and axial slide")
+      mut j=4
+      while j<=5 {
+         assert(abs(read_f(w,st.body(j)+1)-0.256)<0.01,"open vessel floor")
+         assert(abs(read_f(w,st.body(j))-read_f(w,st.body(3)))<0.3,"contained while moving")
+         j+=1
+      }
+   }
+   i+=1
+}
+assert(read_f(w,st.body(3))>2.79 && st.active_count(w)==0,"settled after 0.8m motion")
+st.destroy(w)
+sdf.release(fields)
+print("PHYSICS-OK")
+NY
+}

@@ -1,0 +1,50 @@
+shape island-stack {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.manifold as patch
+use core.math.physics.bvh (read_f,write_f)
+
+def w=st.create(16)
+def base=st.add_body(w,st.KINEMATIC,st.BOX,0.0,-0.25,0.0,4.0,0.25,4.0)
+mut i=0
+while i<12 {
+   st.add_body(w,st.DYNAMIC,st.BOX,0.0,float(i)+0.5,0.0,0.5,0.5,0.5)
+   i+=1
+}
+mut still=0
+i=0
+while i<360 {
+   if i==90 {
+      assert(st.active_count(w)==0,"whole stack sleeps")
+      still=solver.checksum(w)
+   }
+   if i==180 {
+      assert(still==solver.checksum(w),"no drift during sleep")
+      assert(st.velocity(w,base,0.25,0.0,0.0),"push")
+   }
+   if i==240 { st.velocity(w,base,0.0,0.0,0.0) }
+   assert(solver.step(w),"contact rows fit")
+   if i==0 { assert(patch.point_count(w,st.contact(w,0))==4,"clipped contact face") }
+   if i==180 { assert(st.active_count(w)==12 && st.event_count(w)>=12,"wake island") }
+   i+=1
+}
+assert(st.active_count(w)==0 && abs(read_f(w,st.body(13)+1)-11.5)<0.02,"stable 12 block stack")
+assert(abs(read_f(w,st.body(13))-0.25)<0.002,"platform friction")
+assert(st.erase_body(w,base) && st.resolve(w,base)==0,"stale generation")
+def fresh=st.add_body(w,1,1,0.0,0.0,0.0,0.1,0.1,0.1)
+assert(fresh!=base && st.resolve(w,base)==0,"no ABA on slot reuse")
+st.destroy(w)
+print("PHYSICS-OK")
+NY
+}

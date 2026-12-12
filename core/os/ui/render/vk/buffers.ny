@@ -76,7 +76,7 @@ fn _vk_command_buffer_allocate_info_type() int { 40 }
 
 fn _vk_command_buffer_begin_info_type() int { 42 }
 
-fn _ubo_size_value() int { 400 }
+fn _ubo_size_value() int { 528 }
 
 fn _buffer_create_info(int size, int usage) ?ptr {
    def ci = zalloc(56)
@@ -313,7 +313,7 @@ fn _create_descriptor_pool() bool {
 fn _create_uniform_buffer() bool {
    def align = 256
    def ubo_size = _ubo_size_value()
-   _ubo_stride = int(((ubo_size + align - 1) / align) * align)
+   _ubo_stride = (ubo_size + align - 1) & (-align)
    def total = _ubo_stride * _frames_in_flight()
    _buf_trace("uniform start ubo_size=" + to_str(ubo_size) + " stride=" + to_str(_ubo_stride) + " total=" + to_str(total))
    def b = _create_bound_buffer(total, _vk_usage_uniform(), _vk_memory_host_visible_coherent())

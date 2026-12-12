@@ -31,6 +31,15 @@ fn _intv(any value, int fallback=0) int {
    int(value)
 }
 
+mut int _log_level = 0
+
+fn _severity(str line) int {
+   def text = str.lower(line)
+   if str.find(text, "error") >= 0 || str.find(text, "failed") >= 0 || str.find(text, "diverged") >= 0 { return 3 }
+   if str.find(text, "warn") >= 0 || str.find(text, "missing") >= 0 { return 2 }
+   1
+}
+
 fn console_body(input, history) dict {
    "Runs the console body operation."
    gui.text_colored("Integrated Console", gui.theme_color("text_dim"))
@@ -47,25 +56,20 @@ fn console_body(input, history) dict {
    gui.same_line()
    if gui.button("console_lookat", "Look At", 88.0) { return _action("lookat", next_input) }
    gui.separator()
-   def hist = is_list(history) ? history : []
-   def hist_n = hist.len
-   gui.text_colored("History: " + to_str(hist_n), gui.theme_color("text_dim"))
-   if hist_n <= 0 {
-      gui.text_colored("> help", gui.theme_color("text_dim"))
-      gui.text("CMD: load, unload, autofit, lookat, snapshot, stats")
-      gui.text_colored("> load Box", gui.theme_color("text_dim"))
-      gui.text("Loaded: Box")
-      gui.text_colored("> autofit", gui.theme_color("text_dim"))
-      gui.text("Camera framed the active scene.")
-      return _action("", next_input)
+   _log_level = gui.combo_box("log_severity", "Show", ["All", "Info", "Warning", "Error"], _log_level)
+   def lines = is_list(history) ? history : []
+   mut hist = []
+   mut h = lines.len
+   while h > 0 && hist.len < 14 {
+      h -= 1
+      if _log_level == 0 || _severity(to_str(lines.get(h))) == _log_level { hist = hist.append(lines.get(h)) }
    }
-   mut start = hist_n - 14
-   if start < 0 { start = 0 }
-   mut i = start
-   while i < hist_n {
-      def line = to_str(hist[i])
-      gui.text((line.len > 0) ? line : " ")
-      i += 1
+   def hist_n = hist.len
+   if hist_n == 0 { gui.text_colored("No matching messages", gui.theme_color("text_dim")) }
+   mut i = hist_n
+   while i > 0 {
+      i -= 1
+      gui.text(to_str(hist.get(i)))
    }
    _action("", next_input)
 }

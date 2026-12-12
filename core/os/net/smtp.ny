@@ -6,12 +6,13 @@
 module core.os.net.smtp(smtp_parse_reply, smtp_connect, smtp_command, smtp_starttls,
    smtp_auth_plain, smtp_auth_login, smtp_send_mail, smtp_quit, smtp_close)
 use core
+use core.os.net.line (netline_read)
 use core.str (_substr)
 use core.os.net.text (net_has_ctl)
-use core.str (strip, find, split)
-use core.math.bin (str_to_bytes, bytes_to_base64, bytes_to_str, zero_list)
-use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_read_application, tls13_close)
-use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, read_socket_exact, close_socket)
+use core.str (strip, split)
+use core.math.bin (str_to_bytes, bytes_to_base64, zero_list)
+use core.os.net.tls13 (tls13_client_handshake, tls13_write_application, tls13_close)
+use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def SMTP_MAX_REPLY = 32768
@@ -46,34 +47,7 @@ fn smtp_parse_reply(str raw) dict {
    {"ok": true, "error": NET_OK, "code": code, "lines": lines, "text": strip(raw)}
 }
 
-fn _smtp_read_line(dict session) dict {
-   def fd = int(session.get("fd", -1))
-   if session.get("secure", false) {
-      mut buf = to_str(session.get("rxbuf", ""))
-      mut i = find(buf, "\r\n")
-      while i < 0 {
-         if buf.len >= SMTP_MAX_LINE { return {"ok": false, "error": NET_EOVERFLOW, "session": session} }
-         def rec = tls13_read_application(fd, session.get("tls", {}))
-         if !rec.get("ok", false) || int(rec.get("type", 0)) != 23 { return {"ok": false, "error": NET_EIO, "session": session} }
-         session = session.set("tls", rec.get("session", {}))
-         buf = buf + bytes_to_str(rec.get("content", []))
-         i = find(buf, "\r\n")
-         if i >= 0 { break }
-      }
-      def at = find(buf, "\r\n")
-      if at < 0 { return {"ok": false, "error": NET_EPROTO, "session": session} }
-      {"ok": true, "line": _substr(buf,0,at+2), "session": session.set("rxbuf", _substr(buf,at+2,buf.len))}
-   } else {
-      mut line = ""
-      while line.len < SMTP_MAX_LINE {
-         def one = read_socket_exact(fd, 1)
-         if one.len != 1 { return {"ok": false, "error": NET_EIO, "session": session} }
-         line = line + one
-         if line.len >= 2 && load8(line,line.len-2)==13 && load8(line,line.len-1)==10 { return {"ok": true, "line": line, "session": session} }
-      }
-      {"ok": false, "error": NET_EOVERFLOW, "session": session}
-   }
-}
+fn _smtp_read_line(dict session) dict { netline_read(session, SMTP_MAX_LINE, true) }
 
 fn _smtp_reply(dict session) dict {
    mut raw = ""

@@ -4,7 +4,7 @@
 ;; - core.os.ui.render.vk
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.vk.renderer(renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
+module core.os.ui.render.vk.renderer(begin_geometry_pass, finish_geometry_pass, configure_lighting, renderer_config, init, _update_default_mvp, _mvp_matrix, set_model_matrix, set_mvp, set_ortho, set_perspective, set_frame_time_sec, set_skip_default_mvp, begin_frame, set_unlit, set_target_pipeline, set_double_sided, set_vertex_color_mode, _sync_pc, _flush, _check_flush, set_next_frame_load_color, set_scissor_rect, reset_scissor_rect, end_frame, _end_frame_internal, clear, clear_depth, set_clear_color, shutdown, set_wireframe, request_frame_capture, _take_frame_capture, capture_scene_color_resume_pass, scene_color_capture_texture_id, clear_scene_color_capture, _create_instance, _create_surface, _pick_physical_device, _create_logical_device, _choose_composite_alpha, _choose_present_mode, set_mask, _create_headless_image, _create_swapchain, _create_swapchain_image_views, _destroy_swapchain_objects, _recreate_swapchain, _create_image_views, _create_depth_resources, _create_render_pass, _create_framebuffers, _create_sync_objects, _create_command_pool, _create_command_buffers, notify_window_resize, get_swapchain_size, get_swapchain_width, get_swapchain_height, get_swapchain_image_count, frame_stats, set_cam_pos, set_env_tex, set_env_spec_tex, set_scene_lights, set_scene_lights_slab, set_scene_unit_scale, set_ui_material, set_material_from_slab, set_material_from_slab_base, draw_parts_flat, draw_parts_flat_range, draw_parts_flat_range_no_restore, draw_parts_flat_range_state_no_restore, draw_part_flat_no_restore, draw_part0_flat_no_restore, draw_part0_flat_state_no_restore, draw_part0_flat_direct, debug_stage)
 use core
 use core.mem
 use core.math
@@ -89,11 +89,11 @@ fn _handle_ok(any h) bool {
 
 fn _frames_in_flight() int { 4 }
 
-fn _ubo_size_value() int { 400 }
+fn _ubo_size_value() int { 528 }
 
 fn _scene_light_max_value() int { 8 }
 
-fn _scene_light_ubo_size_value() int { 400 }
+fn _scene_light_ubo_size_value() int { 528 }
 
 ;; Byte offset of the scene-parameter vec4 that follows the light arrays.
 fn _scene_params_ubo_offset() int { 384 }
@@ -215,6 +215,103 @@ mut _next_begin_load_color = false
 mut _scene_color_capture_tex_id, _active_scene_color_tex_id = -1, -1
 mut _scene_color_capture_w, _scene_color_capture_h = 0, 0
 mut int _scene_color_capture_levels = 1
+
+;; Studio targets are separate from the opaque-color capture used by glass.
+;; Mode 1 packs orthographic sun depth, mode 2 packs view depth and emission.
+;; Mode 3 stores opaque radiance for screen-space reflections.
+mut int _geometry_pass = 0
+mut bool _restore_wireframe = false
+mut int _sun_depth = -1
+mut int _view_depth = -1
+mut int _reflection_source = -1
+mut int _pass_width = 0
+mut int _pass_height = 0
+mut any _lighting_block = 0
+mut bool _lighting_initialized = false
+
+fn _release_geometry_targets() {
+   if _sun_depth >= 0 { destroy_texture(_sun_depth) }
+   if _view_depth >= 0 { destroy_texture(_view_depth) }
+   if _reflection_source >= 0 { destroy_texture(_reflection_source) }
+   _reflection_source = -1
+   _sun_depth = -1
+   _view_depth = -1
+   _geometry_pass = 0
+   _lighting_initialized = false
+   if _lighting_block { free(_lighting_block) _lighting_block = 0 }
+}
+
+fn _geometry_target(bool mipmaps) int {
+   def id = create_texture_ex(_swapchain_extent_w, _swapchain_extent_h, 0, _render_color_format(), 1, 33071, 33071, mipmaps)
+   if id >= 0 { bindless_sync_texture_slot(id) }
+   id
+}
+
+fn begin_geometry_pass(int mode) bool {
+   "Begin an auxiliary pass before sky, material and overlay draws."
+   if mode < 1 || mode > 3 || !vk_state.frame_open() || _geometry_pass != 0 { return false }
+   if _pass_width != _swapchain_extent_w || _pass_height != _swapchain_extent_h {
+      _release_geometry_targets()
+      _pass_width = _swapchain_extent_w
+      _pass_height = _swapchain_extent_h
+   }
+   if mode == 1 && _sun_depth < 0 { _sun_depth = _geometry_target(false) }
+   if mode == 2 && _view_depth < 0 { _view_depth = _geometry_target(true) }
+   if mode == 3 && _reflection_source < 0 { _reflection_source = _geometry_target(true) }
+   if (mode == 1 && _sun_depth < 0) || (mode == 2 && _view_depth < 0) ||
+   (mode == 3 && _reflection_source < 0) { return false }
+   if mode == 3 { clear(0.0,0.0,0.0,1.0) }
+   else { clear(1.0, 1.0, mode == 1 ? 1.0 : 0.0, 1.0) }
+   clear_depth()
+   _restore_wireframe = _is_wireframe
+   _is_wireframe = false
+   _geometry_pass = mode
+   _pc_dirty = true
+   true
+}
+
+fn finish_geometry_pass() bool {
+   "Copy the packed target, then restore the normal material shader path."
+   if _geometry_pass == 0 { return false }
+   _flush()
+   def target = _geometry_pass == 1 ? _sun_depth : _geometry_pass == 2 ? _view_depth : _reflection_source
+   def levels = _geometry_pass == 1 ? 1 : _capture_mip_levels(_pass_width, _pass_height)
+   _geometry_pass = 0
+   _is_wireframe = _restore_wireframe
+   _pc_dirty = true
+   def ok = _copy_frame_attachment(target, levels, false)
+   clear_depth()
+   ok
+}
+
+fn configure_lighting(any sun_vp, bool shadow, bool depth, f64 ao, f64 bloom, f64 exposure,
+   int tone, int display, f64 sx, f64 sy, f64 sz, f64 energy, f64 red, f64 green, f64 blue, bool overcast, bool reflections) bool {
+   "Stage the std140 scene tail. The light slab may be rebound by later mesh buckets."
+   if !_lighting_block { _lighting_block = _renderer_alloc(140) }
+   if !_lighting_block { return false }
+   def ptr buf = _lighting_block
+   memset(buf, 0, 140)
+   store32_f32(buf, exposure, 0)
+   store32_f32(buf, float(tone), 4)
+   store32_f32(buf, float(display), 8)
+   if shadow && _store_mat4_cm(buf+12, sun_vp) { store32_f32(buf, float(_sun_depth+1), 76) }
+   if depth { store32_f32(buf, float(_view_depth+1), 80) }
+   store32_f32(buf, ao, 84)
+   store32_f32(buf, bloom, 88)
+   store32_f32(buf, sx, 92)
+   store32_f32(buf, sy, 96)
+   store32_f32(buf, sz, 100)
+   store32_f32(buf, energy, 104)
+   store32_f32(buf, red, 108)
+   store32_f32(buf, green, 112)
+   store32_f32(buf, blue, 116)
+   store32_f32(buf, overcast ? 1.0 : 0.0, 120)
+   if reflections { store32_f32(buf, float(_reflection_source+1), 124) }
+   _lighting_initialized = true
+   _scene_light_frame_mask = 0
+   _scene_lights_dirty = true
+   _sync_scene_light_ubo()
+}
 
 ;; Two 72-byte image barriers, then one 88-byte VkImageCopy/VkImageBlit region.
 fn _scene_capture_slab_bytes() int { 72 + 72 + 88 }
@@ -798,10 +895,14 @@ fn reset_scissor_rect() bool {
 
 fn capture_scene_color_resume_pass() bool {
    "Runs the capture scene color resume pass operation."
-   if !vk_state.frame_open() || !_current_frame_cb { return false }
+   if _geometry_pass != 0 || !vk_state.frame_open() || !_current_frame_cb { return false }
    if !_ensure_scene_color_capture_tex() { return false }
-   if _scene_color_capture_tex_id < 0 { return false }
-   def tex_obj = _textures.get(_scene_color_capture_tex_id, 0)
+   return _copy_frame_attachment(_scene_color_capture_tex_id, _scene_color_capture_levels, true)
+}
+
+fn _copy_frame_attachment(int target, int levels, bool use_for_transmission) bool {
+   if target < 0 || !_current_frame_cb || !vk_state.frame_open() { return false }
+   def tex_obj = _textures.get(target, 0)
    if !is_dict(tex_obj) { return false }
    def dst_image = tex_obj.get("image", 0)
    if !_handle_ok(dst_image) { return false }
@@ -829,7 +930,7 @@ fn capture_scene_color_resume_pass() bool {
       _frame_draw_image_pass_layout(),
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
    ;; Every level is rewritten, so the previous contents can be discarded.
-   def capture_levels = max(1, _scene_color_capture_levels)
+   def capture_levels = max(1, levels)
    VkImageMemoryBarrierColor(dst_bar,
       dst_image,
       VK_ACCESS_SHADER_READ_BIT,
@@ -898,7 +999,7 @@ fn capture_scene_color_resume_pass() bool {
       1,
       src_bar)
    _record_scene_capture_mips(_current_frame_cb, dst_image, _swapchain_extent_w, _swapchain_extent_h, capture_levels, dst_bar, copy_region)
-   _active_scene_color_tex_id = _scene_color_capture_tex_id
+   if use_for_transmission { _active_scene_color_tex_id = target }
    _pc_dirty = true
    _begin_load_render_pass()
 }
@@ -1567,7 +1668,8 @@ fn _draw_flat_part_buffers_loaded(
 ) int {
    def is_lines = topo == 1
    def is_points = topo == 2
-   def use_pipe = pipe ? pipe : 0
+   mut use_pipe = pipe ? pipe : 0
+   if topo == 0 && _is_wireframe && _wire_pipeline && _geometry_pass == 0 { use_pipe = _wire_pipeline }
    if topo == 0 && use_pipe && flat_fast_on && _draw_static_mesh_part_fast(sbuf, soff, ibuf, ioff, idx_count, draw_count, index_type, use_pipe) {
       return 1
    } elif ibuf && idx_count > 0 {
@@ -2071,6 +2173,9 @@ fn _vk_begin_frame_record_commands(bool _deep_on, bool has_surface) bool {
    if _deep_on { _vk_deep_begin_vp_ms = ui_profile.elapsed_ms(_t_vp) }
    _current_frame_cb = cb
    _current_frame_ubo_ds = load64_h(_ubo_ds_slab, _current_frame * 8)
+   ;; The fence for this frame has completed. Other frames can still sample
+   ;; their own descriptor ranges while this slot is being repopulated.
+   if band(_scene_light_frame_mask, 1 << _current_frame) == 0 { _ = _sync_scene_light_ubo() }
    _total_frames += 1
    _fps_count += 1
    if (_total_frames % 60) == 0 {
@@ -2936,11 +3041,13 @@ fn _sync_scene_light_ubo() bool {
    def frame = int(_current_frame)
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-frame] " + to_str(frame)) }
    if frame < 0 || frame >= _frames_in_flight() { return false }
-   def bo = 0
+   def bo = frame * _ubo_stride
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-bo] " + to_str(bo)) }
    if bo < 0 || bo + light_ubo_size > int(_ubo_map_size) { return false }
    store32_f32(_scene_light_ubo_slab, _scene_unit_scale, _scene_params_ubo_offset())
-   __copy_mem(_ubo_map, _scene_light_ubo_slab, light_ubo_size)
+   if _lighting_initialized { __copy_mem(_scene_light_ubo_slab + 388, _lighting_block, 140) }
+   else { memset(_scene_light_ubo_slab + 388, 0, 140) }
+   __copy_mem(_ubo_map + bo, _scene_light_ubo_slab, light_ubo_size)
    if _trace_light_bind {
       print(
          "[vk:ubo] frame=" + to_str(frame) +
@@ -3250,7 +3357,7 @@ fn _sync_pc() any {
          memcpy(pc_ptr + 64, _current_model, 64)
          _model_dirty = false
       }
-      store32(pc_ptr, _last_is_mask, 128)
+      store32(pc_ptr, _last_is_mask | (_geometry_pass << 8), 128)
       store32(pc_ptr, _last_is_unlit, 132)
       store32(pc_ptr, _current_base_color_u32, 136)
       store32(pc_ptr, _current_metallic_roughness_u32, 140)
@@ -3973,6 +4080,7 @@ fn shutdown() any {
    }
    device_wait_idle(_device)
    vk_state.set_frame_open(false)
+   _release_geometry_targets()
    _destroy_scene_color_capture_tex()
    _destroy_sync_objects()
    _destroy_swapchain_objects()
@@ -4100,6 +4208,7 @@ fn set_wireframe(bool enabled) any {
    "Enables or disables wireframe rendering globally."
    if enabled && !_wire_pipeline { _ = _ensure_wire_pipeline() }
    _is_wireframe = !!enabled
+   if ui_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] wire",_is_wireframe, _wire_pipeline != 0) }
    if _vertex_offset != _last_flush_offset { _flush() }
    0
 }
@@ -5776,7 +5885,7 @@ fn _create_ubo_descriptor_sets() bool {
       def ds = load64_h(ds_ptr, 0)
       mut buf_info = _renderer_alloc(24)
       store64_h(buf_info, _ubo_buffer, 0)
-      store64_h(buf_info, 0, 8)
+      store64_h(buf_info, i * _ubo_stride, 8)
       store64_h(buf_info, _ubo_size_value(), 16)
       mut write = _renderer_alloc(64)
       store32(write, _vk_stype_write_descriptor_set(), 0)

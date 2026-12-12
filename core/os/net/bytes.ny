@@ -9,7 +9,9 @@ module core.os.net.bytes(
    net_put_u32, net_u32_list, net_str_be16, net_str_be32, net_str_u16, net_str_u32,
    net_quic_varint
 )
+
 use core
+use core.math.bin (bytes_to_str)
 
 ;; a followed by b, each element masked to an octet.
 fn net_cat(list a, list b) list<int> {

@@ -1,0 +1,51 @@
+shape engine_commands {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "EDITOR-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.viewer.engine.editor.commands as commands
+use core.os.ui.render.viewer.engine.hierarchy as tree
+use core.os.ui.render.viewer.engine.cli as cli
+use core.os.ui.window.input as key
+use core.math.physics.instances as instances
+assert(commands.hotkey(key.KEY_W,false,true,false,7)=="","fly movement preserved")
+assert(commands.hotkey(key.KEY_W,false,true,true,7)=="gizmo move","move")
+assert(commands.hotkey(key.KEY_S,true,true,true,7)=="camera save","save shortcut")
+assert(commands.hotkey(key.KEY_7,false,false,false,7)=="camera 7","authored shot")
+assert(commands.hotkey(key.KEY_PERIOD,false,true,true,7)=="physics step","step")
+mut scene={"edit_tx":1.0}
+commands.remember(scene)
+scene["edit_tx"]=3.0
+assert(commands.restore(scene,false) && scene.get("edit_tx")==1.0,"undo")
+assert(commands.restore(scene,true) && scene.get("edit_tx")==3.0,"redo")
+mut nodes=[]
+mut i=0
+while i<250 {
+   nodes=nodes.append({"name":"Mesh "+to_str(i),"children":[(i+1)%250]})
+   i+=1
+}
+assert(tree.filtered_nodes(nodes,[0],"").len==250 && tree.filtered_nodes(nodes,[0],"mesh 249").len==1,"full tree search, cycle guard")
+def m=[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,1.0,2.0,3.0,1.0]
+def copies=[{"source":0,"id":1}]
+def edits={0:{"hidden":true},1:{"x":3.0}}
+def parts=instances.expand([{"node_idx":0,"model":m}],edits,copies,false)
+assert(parts.len==1 && parts.get(0).get("model").get(12)==4.0 && m.get(12)==1.0,"instance transform")
+def turned=instances.expand([{"node_idx":0,"model":m}],{0:{"roll":90.0}},[],false)
+def local=instances.expand(turned,{0:{"x":1.0,"local":true}},[],false)
+def global_offset=instances.expand(turned,{0:{"x":1.0}},[],false)
+assert(local.get(0).get("model").get(13)>2.99 && global_offset.get(0).get("model").get(12)==2.0,"local and world offsets")
+def source={"node_idx":0,"model":m,"material_slab":17}
+def display=instances.expand([source],{},copies,true)
+source["material_slab"]=23
+assert(display.get(1).get("instance_source").get("material_slab")==23,"one material owner")
+def options=cli.parse_options(["engine","--physics","record","--physics","step 60","--physics","replay"])
+assert(options.get("post_load_cmds").get(1)=="physics step 60","ordered CLI")
+print("EDITOR-OK")
+NY
+}

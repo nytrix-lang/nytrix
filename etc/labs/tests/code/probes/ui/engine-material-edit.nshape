@@ -1,0 +1,38 @@
+shape engine_material_edit {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 300
+  expect compile_and_run
+  expect_message "EDIT-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.scene as scene
+use core.math.physics.instances as instances
+
+def parent={"node_idx":0,"mat_idx":0,"mesh":{"mat_idx":0}}
+def parts=instances.expand([parent],{},[{"source":0,"id":1}],true)
+def raw={"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.2},"KHR_materials_ior":{"ior":1.1}}}
+mut state={"mat_records":[{"bsdf0_u32":0x13001234,"bsdf1_u32":0x12abcdef}],"parts":parts,
+   "gltf_data":{"gltf":{"materials":[raw]}}}
+mut i=0
+while i<3 {
+   state=scene.scene_apply_material_tweak(state,0,{"transmission_factor":0.5,"ior":1.5,
+      "metallic":0.3,"roughness":0.4,"emissive_strength":2.0,"base_color":[1.0,0.5,0.25,1.0]},0.0,0.0)
+   def src=state.get("parts").get(0)
+   def copy=state.get("parts").get(1)
+   assert(src.get("material_slab") && src.get("material_slab")==copy.get("material_slab"),"single material owner")
+   assert(src.get("bsdf0_u32")==0x13801234 && copy.get("bsdf1_u32")==0x55abcdef,"packed optical words")
+   i+=1
+}
+assert(raw.get("extensions").get("KHR_materials_transmission").get("transmissionFactor")==0.5,"transmission")
+assert(raw.get("extensions").get("KHR_materials_ior").get("ior")==1.5,"ior")
+assert(raw.get("pbrMetallicRoughness").get("roughnessFactor")==0.4,"roughness")
+assert(state.get("material_tweak_revision")==3,"live revisions")
+free(parent.get("material_slab"))
+print("EDIT-OK")
+NY
+}

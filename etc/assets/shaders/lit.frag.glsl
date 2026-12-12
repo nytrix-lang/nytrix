@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "display.glsl"
 #extension GL_EXT_nonuniform_qualifier : enable
 // Lit glTF material shader.
 //
@@ -23,12 +25,6 @@ layout(location=5) in vec4 vTangent ;
 layout(location=6) in vec2 vUV2 ;
 layout(push_constant) uniform PC { mat4 vp ; mat4 model; int isMask; int isUnlit; uint baseColor; uint material; int viewportW; int viewportH; uint bsdf4Packed; uint bsdf5Packed; layout(offset=160) vec3 camPos; layout(offset=172) uint emissivePacked; layout(offset=176) uint emissiveTexIndex; layout(offset=180) uint baseTexIndex; layout(offset=184) uint alphaPacked; layout(offset=188) uint occlusionTexIndex; layout(offset=192) uint bsdf0Packed; layout(offset=196) uint bsdf1Packed; layout(offset=200) uint bsdf2Packed; layout(offset=204) uint bsdf3Packed; layout(offset=208) uint baseUvXf0; layout(offset=212) uint baseUvXf1; layout(offset=216) uint normalUvXf0; layout(offset=220) uint normalUvXf1; layout(offset=224) uint mrUvXf0; layout(offset=228) uint mrUvXf1; layout(offset=232) uint occlusionUvXf0; layout(offset=236) uint occlusionUvXf1; layout(offset=240) uint emissiveUvXf0; layout(offset=244) uint emissiveUvXf1; layout(offset=248) uint normalTexIndex; layout(offset=252) uint mrTexIndex; } pc;
 layout(set=0, binding=0) uniform sampler2D texSamplers[1024] ;
-layout(set=1, binding=0, std140) uniform SceneBlock {
-  vec4 lightPosType[8] ;
-  vec4 lightColorRange[8] ;
-  vec4 lightDirOuter[8] ;
-  vec4 params ;          // x: viewer fit/edit scale (world units per authored unit)
-} scene ;
 layout(location=0) out vec4 outColor ;
 
 const float PI = 3.141592653589793 ;
@@ -42,27 +38,6 @@ const vec3 DEFAULT_KEY_DIR = vec3(-0.40, 0.82, 0.42) ;
 const vec3 DEFAULT_KEY_COLOR = vec3(1.0, 0.98, 0.95) ;
 
 // ---------------------------------------------------------------- encoding
-vec3 linearToSrgb(vec3 c){ return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)) ; }
-vec3 displayToLinear(vec3 c){ return pow(max(c, vec3(0.0)), vec3(2.2)) ; }
-vec3 srgbToLinear(vec3 c){
-  bvec3 cutoff = lessThanEqual(c, vec3(0.04045)) ;
-  return mix(pow((c + vec3(0.055)) / 1.055, vec3(2.4)), c / 12.92, cutoff) ;
-}
-// Khronos PBR Neutral tone mapper.
-vec3 neutralToneMap(vec3 color){
-  const float startCompression = 0.8 - 0.04 ;
-  const float desaturation = 0.15 ;
-  float x = min(color.r, min(color.g, color.b)) ;
-  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04 ;
-  color -= offset ;
-  float peak = max(color.r, max(color.g, color.b)) ;
-  if(peak < startCompression){ return max(color, vec3(0.0)) ; }
-  const float d = 1.0 - startCompression ;
-  float newPeak = 1.0 - d * d / (peak + d - startCompression) ;
-  color *= newPeak / peak ;
-  float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0) ;
-  return mix(color, vec3(newPeak), g) ;
-}
 float bayer4x4(vec2 fragXY){
   ivec2 p = ivec2(mod(floor(fragXY), 4.0)) ;
   const float table[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0) ;
@@ -272,6 +247,7 @@ vec3 fallbackEnv(vec3 d){
 // Cosine-weighted irradiance / PI, approximated by a low mip of the map
 // (a 16x8 lat-long texel spans ~22 degrees).
 vec3 sampleEnvDiffuse(vec3 d){
+  if(scene.sunColor.w>0.5){return OVERCAST_RADIANCE;}
   int envIndex = envDiffuseTexIndex() ;
   if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d) ; }
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
@@ -281,6 +257,7 @@ vec3 sampleEnvDiffuse(vec3 d){
 // width scales with alpha, so the matching level is kmax + log2(alpha), with
 // kmax the level whose footprint matches a fully rough lobe.
 vec3 sampleEnvSpec(vec3 d, float roughness){
+  if(scene.sunColor.w>0.5){return OVERCAST_RADIANCE;}
   int envIndex = envSpecTexIndex() ;
   if(envIndex < 0 || envIndex >= 1024){ return fallbackEnv(d) ; }
   float levels = float(textureQueryLevels(texSamplers[nonuniformEXT(uint(envIndex))])) ;
@@ -302,7 +279,33 @@ vec3 sampleSceneColor(int sceneIndex, vec2 uv, float roughness){
   float width = float(textureSize(texSamplers[nonuniformEXT(uint(sceneIndex))], 0).x) ;
   float lod = min(log2(max(width, 1.0)) * roughness, levels - 1.0) ;
   // The capture holds display-encoded, tone-mapped color.
-  return displayToLinear(textureLod(texSamplers[nonuniformEXT(uint(sceneIndex))], clamp(uv, vec2(0.0), vec2(1.0)), lod).rgb) ;
+  return srgbToLinear(textureLod(texSamplers[nonuniformEXT(uint(sceneIndex))], clamp(uv, vec2(0.0), vec2(1.0)), lod).rgb) ;
+}
+float viewDistance(int id, vec2 uv, ivec2 sz);
+// For surfaces of positive curvature approximate the second interface with
+// the local osculating sphere. Planar glazing retains the slab path.
+vec2 volumeExitUv(vec3 N, vec3 refr, float thickness, float ior){
+  vec3 dx = dFdx(vWorldPos), dy = dFdy(vWorldPos) ;
+  float curvature = (dot(dFdx(N),dx) + dot(dFdy(N),dy)) /
+                    max(1e-8,dot(dx,dx)+dot(dy,dy)) ;
+  vec2 flatUV = projectToCaptureUv(vWorldPos + refr*thickness) ;
+  int id = int(scene.targets.y)-1 ;
+  if(id<0 || id>=1024 || curvature*thickness < 0.3){return flatUV;}
+  float radius = min(1.0/curvature,thickness) ;
+  vec3 chord = refr*(-2.0*radius*dot(refr,N)) ;
+  vec3 exitPosition = vWorldPos+chord ;
+  vec3 exitNormal = normalize(N*radius+chord) ;
+  vec3 outgoing = refract(refr,-exitNormal,ior) ;
+  vec4 origin = pc.vp*vec4(exitPosition,1.0) ;
+  float dz = (pc.vp*vec4(outgoing,0.0)).w ;
+  if(dz<0.08){return flatUV;}
+  ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(id))],0) ;
+  float distanceToWall = viewDistance(id,flatUV,sz)-origin.w ;
+  if(distanceToWall<=0.0 || distanceToWall>6.0*thickness){return flatUV;}
+  vec2 uv = projectToCaptureUv(exitPosition + outgoing*(distanceToWall/dz)) ;
+  vec2 edge = min(uv,1.0-uv) ;
+  float confidence = smoothstep(0.3,1.0,curvature*thickness)*smoothstep(0.0,0.05,min(edge.x,edge.y)) ;
+  return mix(flatUV,uv,confidence) ;
 }
 vec3 transmittedRadiance(vec3 N, vec3 V, float thicknessWorld, float ior, float roughness){
   vec3 refr = refract(-V, N, 1.0 / ior) ;
@@ -310,7 +313,14 @@ vec3 transmittedRadiance(vec3 N, vec3 V, float thicknessWorld, float ior, float 
   refr = normalize(refr) ;
   int sceneIndex = sceneColorTexIndex() ;
   if(sceneIndex >= 0 && sceneIndex < 1024){
-    vec2 uv = projectToCaptureUv(vWorldPos + refr * thicknessWorld) ;
+    vec2 uv = volumeExitUv(N,refr,thicknessWorld,ior) ;
+    // When the opaque radiance buffer is available, avoid tone mapping a
+    // previously tone-mapped background a second time.
+    int id = int(scene.probes.x)-1 ;
+    if(id>=0 && id<1024 && viewDistance(int(scene.targets.y)-1,uv,textureSize(texSamplers[nonuniformEXT(uint(id))],0))<1e5){
+      vec3 rgb = textureLod(texSamplers[nonuniformEXT(uint(id))],uv,roughness*10.0).rgb ;
+      return rgb/max(1.0-rgb,vec3(0.01)) ;
+    }
     return sampleSceneColor(sceneIndex, uv, roughness) ;
   }
   return sampleEnvSpec(refr, roughness) ;
@@ -421,6 +431,121 @@ vec3 evalPunctual(Surface s, vec3 L, vec3 irradiance){
   return color * irradiance ;
 }
 
+// The packed depths travel through the same UNORM copy path as transmission.
+// Fetch individual texels before comparison so interpolation cannot cross byte carries.
+vec3 packDepth(float z){
+  uint bits = uint(clamp(z,0.0,1.0)*16777215.0 + 0.5) ;
+  return vec3((bits>>16u)&255u, (bits>>8u)&255u, bits&255u) / 255.0 ;
+}
+float depthAt(int id, ivec2 pixel){
+  vec3 b = texelFetch(texSamplers[nonuniformEXT(uint(id))], pixel, 0).rgb ;
+  return dot(b, vec3(65536.0,256.0,1.0)) * (255.0 / 16777215.0) ;
+}
+float sunVisibility(vec3 geomNormal, vec3 L){
+  int id = int(scene.targets.x)-1 ;
+  if(id < 0 || id >= 1024){ return 1.0 ; }
+  vec3 q = (scene.sunVP * vec4(vWorldPos,1.0)).xyz ;
+  vec2 uv = q.xy * vec2(0.5,-0.5) + 0.5 ;
+  if(any(lessThanEqual(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1))) || q.z<0.0 || q.z>1.0){return 1.0;}
+  ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(id))], 0) ;
+  // Extrapolate the receiver plane to each tap before comparison. The
+  // slope in UV follows from the three rows of the orthographic light basis.
+  vec3 plane = normalize(cross(dFdx(vWorldPos),dFdy(vWorldPos))) ;
+  if(dot(plane,L)<0.0){plane = -plane;}
+  vec3 n = mat3(scene.sunVP)*plane ;
+  vec2 slope = n.xy*vec2(1.0,-1.0)*(2.0*length(transpose(mat3(scene.sunVP))[2])
+                / max(dot(plane,L),0.12)) / pow(length(transpose(mat3(scene.sunVP))[0]),2.0) ;
+  vec2 center = uv*vec2(sz) ;
+  float visibility = 0.0, sum = 0.0 ;
+  for(int j=-1;j<=1;j++){
+    for(int i=-1;i<=1;i++){
+      ivec2 px = clamp(ivec2(center) + ivec2(i,j), ivec2(0), sz-1) ;
+      vec2 offset = vec2(px) + 0.5 - center ;
+      vec2 tent = max(vec2(1.5)-abs(offset),vec2(0)) ;
+      float receiver = q.z + dot(slope,offset/vec2(sz)) ;
+      visibility += tent.x*tent.y*step(receiver-0.34/float(min(sz.x,sz.y)),depthAt(id,px)) ;
+      sum += tent.x*tent.y ;
+    }
+  }
+  return visibility / sum ;
+}
+float viewDistance(int id, vec2 uv, ivec2 sz){
+  ivec2 px = clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1) ;
+  vec2 rg = texelFetch(texSamplers[nonuniformEXT(uint(id))],px,0).rg ;
+  float d = dot(rg,vec2(256.0,1.0)) * (255.0/65535.0) ;
+  return d / max(1.0-d,0.0000001) ;
+}
+vec3 reflectScene(vec3 ray, float roughness, vec3 fallback){
+  int depth = int(scene.targets.y)-1 ;
+  int color = int(scene.probes.x)-1 ;
+  if(depth<0 || color<0 || depth>=1024 || color>=1024){return fallback;}
+  vec4 start = pc.vp*vec4(vWorldPos,1.0) ;
+  vec4 delta = pc.vp*vec4(ray*max(0.0001,scene.params.x),0.0) ;
+  ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(depth))],0) ;
+  bool freeSpace = false ;
+  float last = 0.0 ;
+  // Increasing step length bounds cost with distance. Require an initial
+  // free sample so grazing rays do not reflect the originating surface.
+  for(int i=1;i<=32;i++){
+    float t = float(i)*(0.018+float(i)*0.006) ;
+    vec4 clip = start + t*delta ;
+    if(clip.w<=0.0){break;}
+    vec2 uv = clip.xy/clip.w*vec2(0.5,-0.5)+0.5 ;
+    vec2 edge = min(uv,1.0-uv) ;
+    float margin = min(edge.x,edge.y) ;
+    if(margin<=0.0){break;}
+    float gap = clip.w-viewDistance(depth,uv,sz) ;
+    if(gap < -0.01*scene.params.x){freeSpace=true;}
+    if(freeSpace && gap>=0.0){
+      if(gap > (0.12+2.0*(t-last))*scene.params.x){break;}
+      // Refine the first crossing without blurring adjacent silhouettes.
+      for(int k=0;k<4;k++){
+        float mid = 0.5*(last+t) ;
+        vec4 q = start+delta*mid ;
+        vec2 sampleUV = q.xy/q.w*vec2(0.5,-0.5)+0.5 ;
+        if(q.w<viewDistance(depth,sampleUV,sz)){last=mid;}
+        else{t=mid;uv=sampleUV;}
+      }
+      float lod = clamp(log2(max(1.0,float(sz.x)*roughness*roughness*t*scene.params.x/clip.w)),0.0,7.0) ;
+      vec3 compressed = textureLod(texSamplers[nonuniformEXT(uint(color))],uv,lod).rgb ;
+      float weight = smoothstep(0.0,0.04,margin)*(1.0-smoothstep(0.22,0.44,roughness)) ;
+      return mix(fallback,compressed/max(1.0-compressed,vec3(0.01)),weight) ;
+    }
+    last = t ;
+  }
+  return fallback ;
+}
+float contactAO(vec3 N){
+  int id = int(scene.targets.y)-1 ;
+  if(id < 0 || id >= 1024 || scene.targets.z<=0.0 || abs(pc.vp[3][3])==1.0){return 1.0;}
+  ivec2 sz = textureSize(texSamplers[nonuniformEXT(uint(id))],0) ;
+  float radius = 0.22 * max(scene.params.x,0.0001) ;
+  vec3 t = normalize(cross(N,abs(N.y)<0.95 ? vec3(0,1,0) : vec3(1,0,0))) ;
+  vec3 b = cross(N,t) ;
+  float occ = 0.0 ;
+  for(int i=0;i<12;i++){
+    float a = float(i) * 2.39996323 ;
+    float h = (float(i)+0.5)/12.0 ;
+    vec3 dir = (cos(a)*t+sin(a)*b)*sqrt(1.0-h*h)+h*N ;
+    vec4 q = pc.vp * vec4(vWorldPos + (N*0.025 + dir*(0.24+0.76*fract(float(i)*0.417)))*radius, 1.0) ;
+    if(q.w<=0.0){continue;}
+    vec2 uv = q.xy/q.w*vec2(0.5,-0.5)+0.5 ;
+    if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))){continue;}
+    float surface = viewDistance(id,uv,sz) ;
+    float gap = q.w-surface ;
+    occ += step(radius*0.012,gap)*(1.0-smoothstep(radius*0.4,radius*1.6,gap)) ;
+  }
+  return clamp(1.0 - scene.targets.z*occ/12.0,0.0,1.0) ;
+}
+vec3 glowRadiance(){
+  int id = int(scene.targets.y)-1 ;
+  if(id<0 || id>=1024 || scene.targets.w<=0.0){return vec3(0);}
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(texSamplers[nonuniformEXT(uint(id))],0)) ;
+  float energy = textureLod(texSamplers[nonuniformEXT(uint(id))],uv,3.0).b*0.45
+               + textureLod(texSamplers[nonuniformEXT(uint(id))],uv,4.0).b*0.35
+               + textureLod(texSamplers[nonuniformEXT(uint(id))],uv,5.0).b*0.20 ;
+  return vec3(energy*scene.targets.w) ;
+}
 void main(){
   bool vertexColorPrimary = (pc.baseTexIndex & 0x40000000u) != 0u ;
   bool vertexColorMultiply = (pc.baseTexIndex & 0x10000000u) != 0u ;
@@ -490,8 +615,21 @@ void main(){
   bool backFace = mirroredFacing ? false : !gl_FrontFacing ;
   if(gltfCullMaterial && !doubleSidedMaterial && !gl_FrontFacing){ discard ; }
 
+  int geometryPass = (pc.isMask >> 8) & 3 ;
+  if(geometryPass==3 && (alphaMode==2u || unpackByte(pc.bsdf0Packed,16u)>0.0)){discard;}
+  if(geometryPass==1 || geometryPass==2){
+    if(alphaMode == 2u || unpackByte(pc.bsdf0Packed,16u)>0.0){discard;}
+    float z = geometryPass==1 ? gl_FragCoord.z : 1.0/(1.0+gl_FragCoord.w) ;
+    float energy = max3(unpackEmissive(pc.emissivePacked)) ;
+    // Shared draw pipelines may blend. Keep alpha opaque in both data passes.
+    uint d = uint(clamp(z,0.0,1.0)*65535.0+0.5) ;
+    vec3 packed = vec3(vec2(d>>8u,d&255u)/255.0,clamp((energy-1.0)*0.5,0.0,1.0)) ;
+    outColor = vec4(geometryPass==1 ? packDepth(z) : packed,1.0) ;
+    return ;
+  }
   if(pc.isUnlit != 0){
     vec3 unlitRgb = vertexCoverageMask ? baseTint.rgb : tex.rgb * baseTint.rgb ;
+    if(geometryPass==3){outColor=vec4(unlitRgb/(1.0+unlitRgb),1.0);return;}
     vec3 baseRgb = (vertexColorPrimary || vertexCoverageMask || baseTextureLinear) ? unlitRgb : linearToSrgb(unlitRgb) ;
     // UI draws (images, icons, glyphs) go through this path with alpha mode
     // 0 and rely on texture alpha for blending; opaque glTF unlit materials
@@ -748,7 +886,17 @@ void main(){
 
   // ------------------------------------------------------------ punctual
   vec3 Lo = vec3(0.0) ;
-  bool anyLight = false ;
+  int debugView = int(scene.params.w) ;
+  if(debugView==1){outColor=vec4(N*0.5+0.5,1.0);return;}
+  if(debugView==2){outColor=vec4(0.0,roughness,metallic,1.0);return;}
+  ao *= contactAO(Ngeom) ;
+  if(debugView==3){outColor=vec4(vec3(ao),1.0);return;}
+  bool customSun = scene.sun.w >= 0.0 && dot(scene.sun.xyz,scene.sun.xyz)>0.5 ;
+  bool anyLight = customSun ;
+  if(customSun){
+    vec3 L = normalize(scene.sun.xyz) ;
+    Lo += evalPunctual(s,L,scene.sunColor.rgb*scene.sun.w)*sunVisibility(Ngeom,L) ;
+  }
 #ifndef NY_FAST_ENV_ONLY
   for(int li = 0 ; li < 8 ; li++){
     vec4 lPosType = scene.lightPosType[li] ;
@@ -760,7 +908,9 @@ void main(){
     vec3 L ;
     float atten = 1.0 ;
     if(lType < 0.5){
+      if(customSun){continue;}
       L = normalize(-lDirOuter.xyz) ;
+      if(li==0){atten *= sunVisibility(Ngeom,L);}
     } else {
       vec3 toLight = lPosType.xyz - vWorldPos ;
       float dist2 = max(dot(toLight, toLight), 1e-8) ;
@@ -783,11 +933,13 @@ void main(){
   }
 #endif
   if(!anyLight){
-    Lo += evalPunctual(s, normalize(DEFAULT_KEY_DIR), DEFAULT_KEY_COLOR) ;
+    Lo += evalPunctual(s, normalize(DEFAULT_KEY_DIR), DEFAULT_KEY_COLOR) * sunVisibility(Ngeom,normalize(DEFAULT_KEY_DIR)) ;
   }
 
   // ------------------------------------------------------------ image based
   vec3 irradiance = sampleEnvDiffuse(N) ;
+  // Approximate the missing lower hemisphere on an overcast ground plane.
+  if(scene.sunColor.w>0.5){irradiance *= 0.76 + 0.24*N.y;}
   vec3 FssEss = s.F0 * ab.x + s.F90 * ab.y ;
   vec3 FdEss = s.dielectricF0 * ab.x + vec3(s.dielectricF90) * ab.y ;
 #ifndef NY_LIT_FAST
@@ -798,7 +950,12 @@ void main(){
 #endif
   // Ambient occlusion scales indirect (environment) light only; transmitted
   // scene radiance below is a direct view of the background.
-  vec3 specIbl = sampleEnvSpec(R, effRoughness) * FssEss * s.energyComp * ao ;
+  vec3 incoming = sampleEnvSpec(R,effRoughness) ;
+  if(scene.sunColor.w>0.5){incoming *= 1.0 - 0.38*smoothstep(0.0,0.35,-R.y);}
+  if(geometryPass==0 && max3(FssEss)>0.04 && effRoughness<0.44){
+    incoming = reflectScene(R,effRoughness,incoming) ;
+  }
+  vec3 specIbl = incoming * FssEss * s.energyComp * ao ;
   vec3 diffuseBrdf = irradiance * s.diffuseColor * ao ;
   vec3 base = diffuseBrdf ;
 #ifndef NY_LIT_FAST
@@ -858,5 +1015,9 @@ void main(){
   }
 
   vec3 color = max(Lo, vec3(0.0)) + emissive ;
-  outColor = vec4(linearToSrgb(neutralToneMap(color)), baseAlpha) ;
+  if(geometryPass==3){
+    outColor = vec4(color/(1.0+color),1.0) ;
+    return ;
+  }
+  outColor = vec4(linearToSrgb(displayTransform(color+glowRadiance())), baseAlpha) ;
 }

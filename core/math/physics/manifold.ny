@@ -1,0 +1,228 @@
+;; A contact patch stores up to four world-space support points in a row.
+;; The solver shares the normal and friction budget across the patch.
+;; Clip convex support faces in tangent coordinates before computing torque.
+module core.math.physics.manifold(prepare_patch,box_patch,contact_point,point_count)
+use core
+use core.math (sqrt)
+use core.math.physics.convex as gjk
+use core.math.physics.storage as arena
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (read_f,write_f,low,high)
+
+fn point_count(ptr w,int j) int { int(read_f(w,j+15)) }
+
+fn contact_point(ptr w,int j,int point,int axis) f64 { read_f(w,j+20+3*point+axis) }
+
+fn box_patch(ptr w,int j,int a,int b,int axis) {
+   def u,v=(axis+1)%3,(axis+2)%3
+   def x0=high(read_f(w,a+u)-read_f(w,a+u+7),read_f(w,b+u)-read_f(w,b+u+7))
+   def x1=low(read_f(w,a+u)+read_f(w,a+u+7),read_f(w,b+u)+read_f(w,b+u+7))
+   def y0=high(read_f(w,a+v)-read_f(w,a+v+7),read_f(w,b+v)-read_f(w,b+v+7))
+   def y1=low(read_f(w,a+v)+read_f(w,a+v+7),read_f(w,b+v)+read_f(w,b+v+7))
+   if x1<x0 || y1<y0 { return }
+   def z=read_f(w,a+axis)-read_f(w,j+2+axis)*(read_f(w,a+7+axis)+0.5*read_f(w,j+5))
+   mut count=0
+   mut i=0
+   while i<4 {
+      def right=i==1 || i==2
+      if (!right || x1>x0) && (i<2 || y1>y0) {
+         def k=j+20+count*3
+         write_f(w,k+axis,z)
+         if right { write_f(w,k+u,x1) } else { write_f(w,k+u,x0) }
+         if i>=2 { write_f(w,k+v,y1) } else { write_f(w,k+v,y0) }
+         count+=1
+      }
+      i+=1
+   }
+   write_f(w,j+15,float(count))
+}
+
+;; Clip a convex polygon in contact-plane coordinates against ux+vy<=d.
+;; Each side owns 128 vertex slots. Overflow keeps the last valid polygon.
+fn _clip_plane(ptr q,int n,f64 u,f64 v,f64 d) int {
+   if n<1 { return 0 }
+   mut x,y=read_f(q,62+2*n),read_f(q,63+2*n)
+   mut a=x*u+y*v-d-1e-8
+   mut i=64
+   mut k=320
+   while i<64+2*n {
+      def s,t=read_f(q,i),read_f(q,i+1)
+      def b=s*u+t*v-d-1e-8
+      if (a>0.0)!=(b>0.0) {
+         def f=a/(a-b)
+         write_f(q,k,x+f*(s-x)) write_f(q,k+1,y+f*(t-y))
+         k+=2
+      }
+      if b<=0.0 { write_f(q,k,s) write_f(q,k+1,t) k+=2 }
+      if k>=576 { return n }
+      x=s y=t a=b i+=2
+   }
+   if k>320 { memcpy(q+512,q+2560,8*(k-320)) }
+   int((k-320)/2)
+}
+
+fn _dot_plane(ptr q,int j,f64 x,f64 y,f64 z) f64 {
+   x*read_f(q,j)+y*read_f(q,j+1)+z*read_f(q,j+2)
+}
+
+fn _clip_shape(ptr w,int a,ptr q,int count,f64 x,f64 y,f64 z) int {
+   ;; Use the local supporting plane for each shape. The two planes differ
+   ;; by the signed separation, but have common tangent coordinates.
+   gjk.rotate(w,a,q,40,x-read_f(w,a),y-read_f(w,a+1),z-read_f(w,a+2),true)
+   gjk.rotate(w,a,q,43,read_f(q,32),read_f(q,33),read_f(q,34),true)
+   gjk.rotate(w,a,q,46,read_f(q,35),read_f(q,36),read_f(q,37),true)
+   mut n=count
+   if int(read_f(w,a+10))==arena.BOX {
+      mut i=0
+      while i<3 && n>0 {
+         def e,o,u,v=read_f(w,a+7+i),read_f(q,40+i),read_f(q,43+i),read_f(q,46+i)
+         n=_clip_plane(q,n,u,v,e-o)
+         n=_clip_plane(q,n,-u,-v,e+o)
+         i+=1
+      }
+      return n
+   }
+   def p=arena.mesh(w,a)
+   def stop=tri.face(p,tri.face_count(p))
+   mut j=tri.face(p,0)
+   ;; The average of the corners lies inside even for an asymmetric hull.
+   mut sx,sy,sz=0.0,0.0,0.0
+   while j<stop {
+      mut k=j
+      while k<j+9 {
+         sx+=read_f(p,k) sy+=read_f(p,k+1) sz+=read_f(p,k+2)
+         k+=3
+      }
+      j+=tri.triangle
+   }
+   j=tri.face(p,0)
+   while j<stop && n>0 {
+      def u,v,t=read_f(p,j+9),read_f(p,j+10),read_f(p,j+11)
+      def plane=_dot_plane(p,j,u,v,t)
+      def side=u*sx+v*sy+t*sz>plane*3.0*float(tri.face_count(p)) ? -1.0 : 1.0
+      n=_clip_plane(q,n,side*_dot_plane(q,43,u,v,t),side*_dot_plane(q,46,u,v,t),side*(plane-_dot_plane(q,40,u,v,t)))
+      j+=tri.triangle
+   }
+   n
+}
+
+fn _polytope(ptr w,int j,int a,int b,ptr q) {
+   def x,y,z=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def r=gjk.sweep_radius(w,a)
+   gjk.support(w,a,q,8,-x,-y,-z)
+   def d=_dot_plane(q,8,x,y,z)
+   def ox,oy,oz=read_f(w,a)+x*d,read_f(w,a+1)+y*d,read_f(w,a+2)+z*d
+   def tx,ty,tz=x*x<0.5 ? 0.0 : -y,x*x<0.5 ? z : x,x*x<0.5 ? -y : 0.0
+   def inv=1.0/sqrt(tx*tx+ty*ty+tz*tz)
+   write_f(q,32,tx*inv) write_f(q,33,ty*inv) write_f(q,34,tz*inv)
+   write_f(q,35,(y*tz-z*ty)*inv) write_f(q,36,(z*tx-x*tz)*inv) write_f(q,37,(x*ty-y*tx)*inv)
+   write_f(q,64,-r) write_f(q,65,-r) write_f(q,66,r) write_f(q,67,-r)
+   write_f(q,68,r) write_f(q,69,r) write_f(q,70,-r) write_f(q,71,r)
+   mut n=_clip_shape(w,a,q,4,ox,oy,oz)
+   gjk.support(w,b,q,8,x,y,z)
+   def gap=(ox-read_f(w,b))*x+(oy-read_f(w,b+1))*y+(oz-read_f(w,b+2))*z-_dot_plane(q,8,x,y,z)
+   n=_clip_shape(w,b,q,n,ox-gap*x,oy-gap*y,oz-gap*z)
+   mut count=0
+   mut i=0
+   while i<n && count<4 {
+      def k=64+2*i
+      def u,v=read_f(q,k),read_f(q,k+1)
+      def px=ox+u*read_f(q,32)+v*read_f(q,35)
+      def py=oy+u*read_f(q,33)+v*read_f(q,36)
+      def pz=oz+u*read_f(q,34)+v*read_f(q,37)
+      mut distinct=true
+      mut s=0
+      while s<count {
+         def dx,dy,dz=px-contact_point(w,j,s,0),py-contact_point(w,j,s,1),pz-contact_point(w,j,s,2)
+         if dx*dx+dy*dy+dz*dz<1e-12 { distinct=false }
+         s+=1
+      }
+      if distinct {
+         def slot=j+20+count*3
+         write_f(w,slot,px) write_f(w,slot+1,py) write_f(w,slot+2,pz)
+         count+=1
+      }
+      if n>4 { i=int(n*count/4) if !distinct { break } }
+      else { i+=1 }
+   }
+   write_f(w,j+15,float(count))
+}
+
+fn _lever(ptr w,int a,int j,int dst,f64 x,f64 y,f64 z) f64 {
+   if read_f(w,a+6)==0.0 && read_f(w,a+47)==0.0 { memset(w+8*dst,0,48) return 0.0 }
+   def u,v,t=x-read_f(w,a),y-read_f(w,a+1),z-read_f(w,a+2)
+   def nx,ny,nz=read_f(w,j+2),read_f(w,j+3),read_f(w,j+4)
+   def rx,ry,rz=v*nz-t*ny,t*nx-u*nz,u*ny-v*nx
+   write_f(w,dst,rx) write_f(w,dst+1,ry) write_f(w,dst+2,rz)
+   def q=arena.scratch(w)
+   gjk.rotate(w,a,q,8,rx,ry,rz,true)
+   gjk.rotate(w,a,w,dst+3,read_f(q,8)*read_f(w,a+27),read_f(q,9)*read_f(w,a+28),read_f(q,10)*read_f(w,a+29))
+   _dot_plane(w,dst+3,rx,ry,rz)
+}
+
+fn _balanced(ptr w,int top,int j,f64 x,f64 z) bool {
+   ;; Adjacent supports can carry a bridge even when neither patch alone
+   ;; spans its centre. Intersect the segment between closest points with
+   ;; the load axis. Only search on overhang, never on a centred stack.
+   def u=low(contact_point(w,j,2,0),high(contact_point(w,j,0,0),x))-x
+   def v=low(contact_point(w,j,2,2),high(contact_point(w,j,0,2),z))-z
+   if u*u+v*v<1e-14 { return true }
+   mut k=arena.contact(w,0)
+   while k<j {
+      if point_count(w,k)==4 && read_f(w,k+13)==0.0 && read_f(w,k+3)*read_f(w,k+3)>0.99999 &&
+      int(read_f(w,k+(read_f(w,k+3)>0.0 ? 0 : 1)))==top {
+         def a=low(contact_point(w,k,2,0),high(contact_point(w,k,0,0),x))-x
+         def b=low(contact_point(w,k,2,2),high(contact_point(w,k,0,2),z))-z
+         def cross=u*b-v*a
+         if u*a+v*b<=0.0 && cross*cross<1e-12 {
+            write_f(w,k+44,0.0)
+            return true
+         }
+      }
+      k+=arena.CONTACT
+   }
+   false
+}
+
+fn prepare_patch(ptr w,int j,int ca,int cb) {
+   ;; Slots 32..43 are r cross n and I^-1 (r cross n) for A and B.
+   ;; Slot 44 is the angular contribution to the inverse effective mass.
+   write_f(w,j+44,0.0) write_f(w,j+45,0.0)
+   if cb==arena.body(0) { return }
+   def ta,tb=int(read_f(w,ca+10)),int(read_f(w,cb+10))
+   if ta==arena.FIELD || tb==arena.FIELD { return }
+   def a,b=int(read_f(w,j)),int(read_f(w,j+1))
+   if ta==arena.SPHERE && tb==arena.SPHERE && a==ca && b==cb { return }
+   ;; A resting face supports a distributed load. Using a single centroid
+   ;; would turn a tiny tangential drift into a torque on the whole stack.
+   ;; Permit the resultant to move under the load while its projection
+   ;; stays inside the actual clipped support rectangle.
+   if point_count(w,j)==4 && a==ca && b==cb && read_f(w,j+3)*read_f(w,j+3)>0.99999 &&
+   read_f(w,a+47)==0.0 && read_f(w,b+47)==0.0 {
+      def top=read_f(w,j+3)>0.0 ? a : b
+      def x,z=read_f(w,top),read_f(w,top+2)
+      if _balanced(w,top,j,x,z) { return }
+   }
+   mut x,y,z=0.0,0.0,0.0
+   if ta==arena.SPHERE || tb==arena.SPHERE {
+      def c=ta==arena.SPHERE ? ca : cb
+      x=read_f(w,c) y=read_f(w,c+1) z=read_f(w,c+2)
+   } else {
+      if point_count(w,j)==0 && ta!=arena.CAPSULE && tb!=arena.CAPSULE {
+         _polytope(w,j,ca,cb,arena.scratch(w))
+      }
+      def n=point_count(w,j)
+      if n==0 { return }
+      mut i=0
+      while i<n {
+         x+=contact_point(w,j,i,0) y+=contact_point(w,j,i,1) z+=contact_point(w,j,i,2)
+         i+=1
+      }
+      x/=float(n) y/=float(n) z/=float(n)
+   }
+   def ka=_lever(w,a,j,j+32,x,y,z)
+   def kb=_lever(w,b,j,j+38,x,y,z)
+   if ka+kb>1e-10 || (read_f(w,a+11)==2.0 && read_f(w,a+47)>0.0) || (read_f(w,b+11)==2.0 && read_f(w,b+47)>0.0) {
+      write_f(w,j+44,high(1e-15,ka+kb))
+   }
+}

@@ -1,0 +1,74 @@
+shape convex-cast {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.convex as gjk
+use core.math.physics.bvh (read_f,write_f)
+def w=st.create(12)
+def ha=st.add_body(w,1,2,0.0,0.0,0.0,1.0,1.0,1.0)
+def hb=st.add_body(w,0,2,2.4,0.0,0.0,1.0,1.0,1.0)
+def a,b=st.resolve(w,ha),st.resolve(w,hb)
+def q=st.scratch(w)
+assert(abs(gjk.distance(w,a,b,q)-0.4)<1e-6,"GJK distance")
+write_f(w,b+25,0.38268343) write_f(w,b+26,0.92387953)
+assert(abs(gjk.distance(w,a,b,q)+0.01421356)<1e-6 && read_f(q,0)< -0.999,"EPA rotated penetration")
+write_f(w,b+25,0.0) write_f(w,b+26,1.0)
+write_f(w,a+22,94.2477796)
+def t=gjk.linear_cast(w,a,b,q,1.0/60.0)
+print("angular TOI",t)
+assert(t>0.38 && t<0.44 && read_f(w,a+26)==1.0,"collision inside a quarter turn")
+assert(solver.step(w) && st.contact_count(w)==1,"rotational sweep")
+st.destroy(w)
+use core.math.physics.bvh as tri
+def tree=tri.create(2)
+tri.add(tree,1.4,-3.0,-3.0,1.4,3.0,-3.0,1.4,3.0,3.0)
+tri.add(tree,1.4,-3.0,-3.0,1.4,3.0,3.0,1.4,-3.0,3.0)
+assert(tri.build(tree),"static wall")
+def scene=st.create(2,tree)
+st.add_body(scene,1,2,0.0,0.0,0.0,1.0,1.0,1.0)
+write_f(scene,st.body(1)+22,94.2477796)
+assert(solver.step(scene) && st.contact_count(scene)==1,"rotating box vs triangle")
+assert(read_f(scene,st.body(1)+22)>35.0 && read_f(scene,st.body(1)+22)<42.0,"static mesh angle")
+st.destroy(scene)
+tri.destroy(tree)
+def c=st.create(8)
+write_f(c,8,0.0)
+def parent=st.add_body(c,1,1,0.0,0.0,0.0,0.1,0.1,0.1)
+def trigger=st.add_shape(c,parent,1,0.9,0.0,0.0,0.2,0.2,0.2,true)
+st.add_body(c,0,2,1.0,0.0,0.0,0.1,0.2,0.1)
+assert(solver.step(c) && st.event_count(c)==1 && read_f(c,st.event(c,0))==3.0,"child trigger enter")
+assert(solver.step(c) && st.event_count(c)==0,"persistent trigger")
+st.velocity(c,parent,-60.0,0.0,0.0)
+solver.step(c)
+assert(solver.step(c) && st.event_count(c)==1 && read_f(c,st.event(c,0))==4.0,"trigger exit")
+assert(st.erase_body(c,parent) && !st.resolve(c,trigger) && st.body_count(c)==1,"owned child release")
+st.destroy(c)
+def floor_tree=tri.create(2)
+tri.add(floor_tree,-10.0,0.0,-10.0,10.0,0.0,10.0,10.0,0.0,-10.0)
+tri.add(floor_tree,-10.0,0.0,-10.0,-10.0,0.0,10.0,10.0,0.0,10.0)
+assert(tri.build(floor_tree),"floor")
+def tilted=st.create(8,floor_tree)
+def id=st.add_body(tilted,1,2,2.0,1.0,1.0,0.5,0.5,0.5)
+def cube=st.resolve(tilted,id)
+write_f(tilted,cube+25,0.17364817767) write_f(tilted,cube+26,0.98480775301)
+mut frame=0
+def int start=__runtime_alloc_count()
+while frame<120 { solver.step(tilted) frame+=1 }
+def int stop=__runtime_alloc_count()
+assert(stop==start,"no allocations in rotated mesh sweep")
+assert(abs(read_f(tilted,cube+1)-0.640856)<0.001 && st.active_count(tilted)==0,"tilted box on triangles")
+st.destroy(tilted)
+tri.destroy(floor_tree)
+print("PHYSICS-OK")
+NY
+}

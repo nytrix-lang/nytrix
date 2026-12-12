@@ -54,9 +54,9 @@ def MAX_TEXTURES = 4096
 def MAX_FRAMES_IN_FLIGHT = 4
 def _SCENE_LIGHT_MAX = 8
 
-;; 8 lights x 3 vec4, then one vec4 of scene parameters (x = viewer unit scale).
-def _SCENE_LIGHT_UBO_SIZE = 8 * 48 + 16
-def _UBO_SIZE = 8 * 48 + 16
+;; 8 lights x 3 vec4, then parameters, light VP and lighting inputs. See display.glsl.
+def _SCENE_LIGHT_UBO_SIZE = 8 * 48 + 144
+def _UBO_SIZE = 8 * 48 + 144
 mut ?handle _descriptor_set_layout_ubo = 0
 mut _bindless_enabled = true
 mut _bda_enabled = false

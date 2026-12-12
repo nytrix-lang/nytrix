@@ -340,7 +340,8 @@ fn _select_static_draw_pipeline(?handle cb, bool is_lines, f64 width, ?handle pi
          _last_line_width = width
       }
    } else {
-      if pipe_override { target = pipe_override } else {
+      if _is_wireframe && _wire_pipeline { target = _wire_pipeline }
+      elif pipe_override { target = pipe_override } else {
          mut base_pipe = _pipeline
          if _current_is_unlit != 0 {
             def up = _get_unlit_nocull_pipeline()
@@ -359,15 +360,6 @@ fn _select_static_draw_pipeline(?handle cb, bool is_lines, f64 width, ?handle pi
          || target == _line_pipeline
          || target == _point_pipeline{
             target = base_pipe
-         }
-         if _is_wireframe && _wire_pipeline != 0 {
-            if target == _pipeline
-            || target == _unlit_pipeline
-            || target == _nocull_pipeline
-            || target == _unlit_nocull_pipeline
-            || target == base_pipe{
-               target = _wire_pipeline
-            }
          }
       }
    }

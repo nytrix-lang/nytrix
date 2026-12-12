@@ -235,6 +235,13 @@ fn _shader_ui_source_text(str name) str {
             if trace_shader { ui_profile.print_line("vk:shader", "source_read=" + path + " ok=true") }
             if is_str(txt) && txt.len > 0 {
                if trace_shader { ui_profile.print_line("vk:shader", "source=" + path + " bytes=" + to_str(txt.len) + " hash=0x" + to_hex(shader_mod.shader_hash32(txt))) }
+               ;; Expand the shared header before hashing. A change to a transfer
+               ;; function must invalidate both the sky and material variants.
+               if name == "lit.frag.glsl" || name == "sky.frag.glsl" {
+                  def display = _shader_ui_source_text("display.glsl")
+                  if display.len == 0 { return "" }
+                  return replace(txt, "#include \"display.glsl\"", display)
+               }
                return txt
             }
             if trace_shader {
@@ -260,12 +267,12 @@ comptime template _shader_cache_path_getter(name, file_name){
 }
 
 comptime emit _shader_cache_path_getter(_shader_points_spv, "nytrix_lit.vert.spv")
-comptime emit _shader_cache_path_getter(_shader_frag_spv, "nytrix_lit.v27.frag.spv")
-comptime emit _shader_cache_path_getter(_shader_fast_frag_spv, "nytrix_lit_fast.v27.frag.spv")
-comptime emit _shader_cache_path_getter(_shader_fast_env_frag_spv, "nytrix_lit_fast_env.v27.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_frag_spv, "nytrix_lit.v29.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_fast_frag_spv, "nytrix_lit_fast.v29.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_fast_env_frag_spv, "nytrix_lit_fast_env.v29.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_sdf_spv, "nytrix_sdf.vert.spv")
 comptime emit _shader_cache_path_getter(_shader_sky_vert_spv, "nytrix_sky.vert.spv")
-comptime emit _shader_cache_path_getter(_shader_sky_frag_spv, "nytrix_sky.frag.spv")
+comptime emit _shader_cache_path_getter(_shader_sky_frag_spv, "nytrix_sky.v2.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_circle_spv, "nytrix_circle.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_sdf_line_spv, "nytrix_line.frag.spv")
 comptime emit _shader_cache_path_getter(_shader_ring_spv, "nytrix_ring.frag.spv")

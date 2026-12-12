@@ -11,7 +11,10 @@ use core.os.net.tls13 (tls13_write_application, tls13_read_application, tls13_cl
 use core.os.net.socket (read_socket_exact, write_socket_all, close_socket)
 use core.os.net.err (NET_OK, NET_EIO, NET_EOVERFLOW)
 
-fn netline_read(dict session, int max_line=8192) dict {
+;; One CRLF-terminated line from a plain or TLS session; keep_crlf returns
+;; the terminator too (SMTP and DICT replies keep it). Plain sockets are read
+;; one byte at a time so nothing past the line is consumed (STARTTLS).
+fn netline_read(dict session, int max_line=8192, bool keep_crlf=false) dict {
    def fd = int(session.get("fd", -1))
    if fd < 0 || max_line < 2 { return {"ok": false, "error": NET_EIO, "session": session} }
    mut buffer = to_str(session.get("rxbuf", ""))
@@ -31,7 +34,7 @@ fn netline_read(dict session, int max_line=8192) dict {
       end = find(buffer, "\r\n")
    }
    if end > max_line { return {"ok": false, "error": NET_EOVERFLOW, "session": session.set("rxbuf", "")} }
-   {"ok": true, "error": NET_OK, "line": _substr(buffer, 0, end),
+   {"ok": true, "error": NET_OK, "line": _substr(buffer, 0, keep_crlf ? end + 2 : end),
       "session": session.set("rxbuf", _substr(buffer, end + 2, buffer.len))}
 }
 

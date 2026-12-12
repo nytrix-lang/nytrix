@@ -1,0 +1,88 @@
+;; Shared studio controls. Values are read at frame boundaries, outside the draw loop.
+module core.os.ui.render.lighting *
+use core
+use core.math
+use core.str as str
+
+def list VIEWS = ["Lit", "Normals", "Roughness / metallic", "AO"]
+def list TONES = ["PBR Neutral", "ACES", "AgX (fit)"]
+mut bool overcast = false
+mut bool reflections = false
+mut bool shadows = false
+mut f64 contact = 0.0
+mut f64 bloom = 0.0
+mut int display = 0
+mut int tone = 0
+mut f64 exposure = 0.0
+mut bool override_sun = false
+mut f64 azimuth = -38.66
+mut f64 elevation = 47.55
+mut f64 intensity = 2.25
+mut f64 red = 1.0
+mut f64 green = 0.94
+mut f64 blue = 0.855
+
+fn studio(bool enabled) {
+   "Enable the optional auxiliary passes. Preserve file lights and the active lens."
+   reflections = enabled
+   shadows = enabled
+   contact = enabled ? 1.35 : 0.0
+   bloom = enabled ? 0.38 : 0.0
+   tone = enabled ? 2 : 0
+}
+
+fn set_view(str name) bool {
+   match str.lower(name) {
+      "lit" -> { display = 0 }
+      "normals" -> { display = 1 }
+      "roughness", "metallic", "mr" -> { display = 2 }
+      "ao" -> { display = 3 }
+      _ -> { return false }
+   }
+   true
+}
+
+fn active() bool {
+   overcast || reflections || shadows || contact > 0.0 || bloom > 0.0 || display != 0 || tone != 0 || exposure != 0.0 || override_sun
+}
+
+fn set_surface(int mode, int mapper, f64 ev, bool cast, f64 ao, f64 glow) bool {
+   "Commit a validated view state. Return whether the viewport needs redraw."
+   if mode < 0 || mode >= VIEWS.len || mapper < 0 || mapper >= TONES.len { return false }
+   if mode == display && mapper == tone && ev == exposure && shadows == cast && contact == ao && bloom == glow { return false }
+   display = mode
+   tone = mapper
+   exposure = clamp(ev,-8.0,8.0)
+   shadows = cast
+   contact = clamp(ao,0.0,3.0)
+   bloom = clamp(glow,0.0,2.0)
+   true
+}
+
+fn set_sun(bool enabled, f64 az, f64 el, f64 energy, f64 r, f64 g, f64 b) bool {
+   "Override directional lights only. Existing point and spot lights stay active."
+   if enabled == override_sun && az == azimuth && el == elevation && energy == intensity &&
+   red == r && green == g && blue == b { return false }
+   override_sun = enabled
+   azimuth = clamp(az,-180.0,180.0)
+   elevation = clamp(el,0.0,90.0)
+   intensity = clamp(energy,0.0,25.0)
+   red = clamp(r,0.0,1.0)
+   green = clamp(g,0.0,1.0)
+   blue = clamp(b,0.0,1.0)
+   true
+}
+
+fn set_reflections(bool enabled) bool {
+   "Toggle view-space reflections with a fallback to the environment map."
+   if enabled == reflections { return false }
+   reflections = enabled
+   true
+}
+
+fn set_overcast(bool enabled) bool {
+   "Use the same constant irradiance for the sky, specular and diffuse probes."
+   if enabled == overcast { return false }
+   overcast = enabled
+   true
+}

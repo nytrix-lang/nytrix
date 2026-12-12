@@ -1,0 +1,44 @@
+shape museum-character {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
+data["scene_index"] = 0
+def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
+def parts = group.get("parts",[])
+use core.math.physics.bvh as tri
+use core.math.physics.trace as t
+use core.math.physics.collider as c
+def q=t.query()
+use core.math (abs)
+assert(parts.len>0,"Engine-Museum.glb must be present in etc/assets/models/test")
+use core.math.physics.character as mover
+def tree=c.from_parts(parts)
+mut y,z=0.181,2.85
+mut i=0
+while i<100 {
+   def grounded=mover.move(q,tree,-12.15,y,z,0.0,-0.002,-0.04,0.18,1.2)
+   assert(grounded && t.position(q,1)>=y-0.002 && t.position(q,1)<y+0.20,"supported stair")
+   y=t.position(q,1) z=t.position(q,2)
+   i+=1
+}
+assert(abs(y-1.08)<0.002 && z< -1.1,"landing")
+y=1.083 z=0.0 i=0
+while i<90 {
+   assert(mover.move(q,tree,-9.6,y,z,0.0,-0.002,0.05,0.18,1.2),"stick to ramp")
+   y=t.position(q,1) z=t.position(q,2)
+   i+=1
+}
+assert(y<0.25 && y>0.22,"descending ramp")
+tri.destroy(tree)
+print("PHYSICS-OK")
+NY
+}

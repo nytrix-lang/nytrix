@@ -1,0 +1,72 @@
+shape contact-patch {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.bvh as tri
+use core.math.physics.solver as solver
+use core.math.physics.manifold as patch
+use core.math.physics.contacts as contacts
+use core.math.physics.bvh (read_f,write_f)
+
+def w=st.create(4)
+write_f(w,8,0.0)
+def target=st.add_body(w,1,2,0.0,0.0,0.0,0.5,0.5,0.5)
+def ball=st.add_body(w,1,1,-0.6,0.3,0.0,0.1,0.1,0.1)
+assert(st.velocity(w,ball,6.0,0.0,0.0),"launch")
+def a,b=st.resolve(w,target),st.resolve(w,ball)
+def int before=__runtime_alloc_count()
+assert(solver.step(w),"off-axis impact")
+def int after=__runtime_alloc_count()
+assert(before==after,"no allocation for angular response")
+def spin=read_f(w,a+22)
+print("angular velocity",spin)
+assert(spin< -1.0 && abs(read_f(w,a+3)+read_f(w,b+3)-6.0)<1e-8,"torque and linear momentum")
+assert(abs(spin/6.0+read_f(w,a+3)*0.3)<1e-6,"angular momentum")
+st.destroy(w)
+
+def c=st.create(4)
+st.add_body(c,0,2,0.0,-0.5,0.0,2.0,0.5,2.0)
+def cube=st.add_body(c,1,2,0.0,0.49,0.0,0.5,0.5,0.5)
+def row=st.resolve(c,cube)
+write_f(c,row+24,0.3826834323650898) write_f(c,row+26,0.9238795325112867)
+def int start=__runtime_alloc_count()
+contacts.generate(c)
+def int stop=__runtime_alloc_count()
+assert(start==stop,"no allocation for face clipping")
+def j=st.contact(c,0)
+print("rotated patch",st.contact_count(c),patch.point_count(c,j))
+assert(st.contact_count(c)==1 && patch.point_count(c,j)==4,"rotated clipped support polygon")
+mut i=0
+while i<4 {
+   def x,z=patch.contact_point(c,j,i,0),patch.contact_point(c,j,i,2)
+   assert(abs(x*x+z*z-0.5)<1e-5,"contact on rotated corner")
+   i+=1
+}
+st.destroy(c)
+
+def p=tri.create(4)
+tri.add(p,-1.0,-0.5,-1.0,1.0,-0.5,-1.0,0.0,-0.5,1.0)
+tri.add(p,-1.0,-0.5,-1.0,1.0,-0.5,-1.0,0.0,0.5,0.0)
+tri.add(p,-1.0,-0.5,-1.0,0.0,-0.5,1.0,0.0,0.5,0.0)
+tri.add(p,1.0,-0.5,-1.0,0.0,-0.5,1.0,0.0,0.5,0.0)
+assert(tri.build(p),"tetrahedron")
+def h=st.create(3)
+st.add_body(h,0,2,0.0,-0.5,0.0,2.0,0.5,2.0)
+st.add_body(h,1,st.HULL,0.0,0.49,0.0,1.0,0.5,1.0,1.0,0.5,0.0,0,p)
+contacts.generate(h)
+print("hull patch",st.contact_count(h),patch.point_count(h,st.contact(h,0)))
+assert(st.contact_count(h)==1 && patch.point_count(h,st.contact(h,0))==3,"convex hull face")
+st.destroy(h)
+tri.destroy(p)
+print("PHYSICS-OK")
+NY
+}

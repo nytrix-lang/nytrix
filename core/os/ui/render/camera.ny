@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render
 ;; - core.os.ui.render.matrix
-module core.os.ui.render.camera(Camera, init, update, apply, get_yaw, get_pitch, get_pos, get_rot, get_fov, set_fov, set_speed, set_sens, set_smoothing, reset_motion, set_pitch_limits, target_from_angles, fit_camera_space_pose, fit_camera_space_pose_margin, mesh_fit_bounds, mesh_fit_center_span, mesh_set_target, mesh_set_camera, env_float_range, fit_camera_sane, fit_bounds_pose, angle_state, fit_scene_state, simulate_frame_state, camera_init, camera_update, camera_free_look, camera_free_move, camera_vectors)
+module core.os.ui.render.camera(gltf_pose, gltf_frame, Camera, init, update, apply, get_yaw, get_pitch, get_pos, get_rot, get_fov, set_fov, set_speed, set_sens, set_smoothing, reset_motion, set_pitch_limits, target_from_angles, fit_camera_space_pose, fit_camera_space_pose_margin, mesh_fit_bounds, mesh_fit_center_span, mesh_set_target, mesh_set_camera, env_float_range, fit_camera_sane, fit_bounds_pose, angle_state, fit_scene_state, simulate_frame_state, camera_init, camera_update, camera_free_look, camera_free_move, camera_vectors)
 use core
 use core.common as common
 use core.str as str
@@ -871,4 +871,65 @@ fn camera_free_move(dict c, any win, f64 dt) dict {
    assert(abs(float(inside.get(0, 0.0))) <= 36.0 && abs(float(inside.get(2, 0.0))) <= 36.0 && float(inside.get(1, 0.0)) > 4.0, "camera enclosure inside and above")
    assert(!bool(enclosure_clamp(fitted, 60.0, 4.0, 85.0, 0.0, 4.0, 0.0, 72.0, 9.0, 64.0).get(3, true)), "camera no enclosure")
    print("✓ core.os.ui.render.camera self-test passed")
+}
+
+fn gltf_pose(dict mesh, dict inst, f64 aspect) dict {
+   "Transform the camera through the same uniform fit as the scene and preserve its framing."
+   def m = inst.get("world_matrix", [])
+   def info = inst.get("camera", {})
+   if !is_list(m) || m.len < 16 || !is_dict(info) { return {} }
+   def scale = float(mesh.get("fit_scale", 1.0))
+   def fx, fy, fz = -float(m.get(8)), -float(m.get(9)), -float(m.get(10))
+   def h = sqrt(fx*fx + fz*fz)
+   if scale <= 0.0 || h*h + fy*fy < 0.0000000001 { return {} }
+   def yaw = atan2(fx, -fz)
+   def pitch = atan2(fy, max(h, 0.000001))
+   def ux, uy, uz = float(m[4]), float(m[5]), float(m[6])
+   def roll = atan2(ux*cos(yaw)+uz*sin(yaw), uy*cos(pitch)+(uz*cos(yaw)-ux*sin(yaw))*sin(pitch))
+   def ortho = info.get("type", "") == "orthographic"
+   def ratio = max(0.01, aspect)
+   def yfov = float(info.get("yfov", 0.7853981634))
+   def width = float(info.get("aspect_ratio", 0.0))
+   def fov = width > ratio ? 2.0 * atan(tan(yfov * 0.5) * width / ratio) : yfov
+   def near = max(0.0001, float(info.get("znear", 0.01)) * scale)
+   def far = float(info.get("zfar", 0.0)) * scale
+   {"x": float(m.get(12))*scale + float(mesh.get("fit_tx", 0.0)),
+      "y": float(m.get(13))*scale + float(mesh.get("fit_ty", 0.0)),
+      "z": float(m.get(14))*scale + float(mesh.get("fit_tz", 0.0)),
+      "yaw": yaw * 180.0 / PI, "pitch": pitch * 180.0 / PI, "roll": roll,
+      "fov": clamp(fov * 180.0 / PI, 15.0, 120.0), "ortho": ortho,
+      "zoom": max(float(info.get("ymag", 1.0)), float(info.get("xmag", 1.0)) / ratio) * scale,
+      "near": near, "far": far > near ? far : max(1000.0, near * 10000.0)}
+}
+
+fn gltf_frame(dict mesh, dict state, str name) dict {
+   "Reverse viewer fit and rotate the camera's right/up/back basis into glTF space."
+   def scale = float(mesh.get("fit_scale", 1.0))
+   def aspect = float(state.get("aspect", 1.0))
+   if scale <= 0.0 || aspect <= 0.0 { return {} }
+   def yaw = float(state.get("yaw", 0.0)) * PI / 180.0
+   def pitch = float(state.get("pitch", 0.0)) * PI / 180.0
+   def roll = float(state.get("roll", 0.0))
+   def cr, sr = cos(roll), sin(roll)
+   def sy, cy = sin(yaw), cos(yaw)
+   def sp, cp = sin(pitch), cos(pitch)
+   def x = (float(state.get("x"))-float(mesh.get("fit_tx", 0.0)))/scale
+   def y = (float(state.get("y"))-float(mesh.get("fit_ty", 0.0)))/scale
+   def z = (float(state.get("z"))-float(mesh.get("fit_tz", 0.0)))/scale
+   def m = [cy*cr+sy*sp*sr, -cp*sr, sy*cr-cy*sp*sr, 0.0,
+      cy*sr-sy*sp*cr, cp*cr, sy*sr+cy*sp*cr, 0.0,
+      -sy*cp, -sp, cy*cp, 0.0, x, y, z, 1.0]
+   def near = float(state.get("near", 0.1))/scale
+   def far = float(state.get("far", 1000.0))/scale
+   if far <= near || near <= 0.0 { return {} }
+   def ortho = bool(state.get("ortho", false))
+   def projection = ortho ? "orthographic" : "perspective"
+   mut lens = dict(3)
+   lens["name"] = name
+   lens["type"] = projection
+   def zoom = float(state.get("zoom", 1.0))/scale
+   def fov = float(state.get("fov", 60.0))*PI/180.0
+   lens[projection] = ortho ? {"xmag": zoom*aspect, "ymag": zoom, "znear": near, "zfar": far} :
+   {"aspectRatio": aspect, "yfov": fov, "znear": near, "zfar": far}
+   {"lens": lens, "matrix": m}
 }

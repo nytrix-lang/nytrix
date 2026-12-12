@@ -1,0 +1,54 @@
+shape joint-drives {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.storage as st
+use core.math.physics.joints as joint
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f,write_f)
+
+fn exercise(int kind) {
+   def w=st.create(3)
+   write_f(w,8,0.0)
+   def base=st.add_body(w,0,1,0.0,0.0,0.0,0.05,0.05,0.05)
+   def id=st.add_body(w,1,2,1.0,0.0,0.0,0.1,0.1,0.1)
+   def a=st.resolve(w,id)
+   def hinge=kind==joint.REVOLUTE || kind==joint.SWING_TWIST || kind==joint.MOTOR
+   def low=kind==joint.DISTANCE ? 0.6 : -0.5
+   def high=kind==joint.DISTANCE ? 1.4 : 0.5
+   def row=joint.attach(w,base,id,kind,0,hinge ? 0.0 : 1.0,0.0,hinge ? 1.0 : 0.0,low,high)
+   assert(row==0,"attach")
+   def goal=kind==joint.DISTANCE ? 1.25 : 0.3
+   if kind!=joint.BALL && kind!=joint.WELD { assert(joint.motor(w,row,goal,6.0,1.0,3.0),"motor") }
+   if kind==joint.WELD || kind==joint.BALL { st.velocity(w,id,3.0,0.0,0.0) }
+   if kind==joint.REVOLUTE { write_f(w,a+22,50.0) }
+   mut i=0
+   def int before=__runtime_alloc_count()
+   while i<90 {
+      solver.step(w)
+      if kind==joint.REVOLUTE || kind==joint.SWING_TWIST { assert(abs(read_f(w,a+25))<=0.248,"bounded twist") }
+      i+=1
+   }
+   def int after=__runtime_alloc_count()
+   print("joint",kind,read_f(w,a),read_f(w,a+25),read_f(w,a+22),after-before)
+   assert(after==before,"no joint allocations")
+   if kind==joint.REVOLUTE || kind==joint.SWING_TWIST { assert(abs(read_f(w,a+25)-0.149438)<0.002,"angle motor") }
+   elif kind==joint.MOTOR { assert(abs(read_f(w,a+22)-0.3)<0.002,"speed motor") }
+   elif kind==joint.WELD || kind==joint.BALL { assert(abs(read_f(w,a)-1.0)<0.001,"locked distance") }
+   elif kind==joint.DISTANCE { assert(abs(read_f(w,a)-1.25)<0.002,"distance spring") }
+   else { assert(abs(read_f(w,a)-1.3)<0.002,"travel motor") }
+   st.destroy(w)
+}
+mut kind=1
+while kind<=8 { exercise(kind) kind+=1 }
+print("PHYSICS-OK")
+NY
+}

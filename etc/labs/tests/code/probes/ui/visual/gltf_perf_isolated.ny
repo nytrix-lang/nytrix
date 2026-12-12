@@ -40,6 +40,8 @@ fn runner_signature(str manifest, str ny_bin) str {
       "core/math/parse/3d/gltf/animation.ny", "core/math/parse/3d/gltf/material.ny",
       "core/math/parse/img/webp.ny",
       "etc/assets/shaders/circle.frag.glsl", "etc/assets/shaders/line.frag.glsl",
+      "etc/assets/shaders/display.glsl", "core/os/ui/render/lighting.ny",
+      "core/os/ui/render/postfx.ny", "core/os/ui/render/viewer/engine/shots.ny",
       "etc/assets/shaders/lit.frag.glsl", "etc/assets/shaders/lit.vert.glsl",
       "etc/assets/shaders/ring.frag.glsl",
       "etc/assets/shaders/rounded.glsl", "etc/assets/shaders/sdf.vert.glsl",

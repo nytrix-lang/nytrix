@@ -5,6 +5,8 @@
 ;; - core.os.ui.render.scene
 module core.os.ui.render.viewer.engine.inspector(TAB_ITEMS, COUNTER_PROPS, draw_body)
 use core
+use core.os.ui.render.viewer.engine.shots as shots
+use core.math.physics.instances as instances
 use core.str as str
 use core.math (clamp, floor, max)
 use core.os.ui.render.viewer.app as ui_app
@@ -13,8 +15,9 @@ use core.os.ui.render.viewer.editor.colorpicker as colorpicker
 use core.os.ui.render.viewer.icons as icons
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render.shared as render_shared
+use core.os.ui.render.lighting as lighting
 
-def list TAB_ITEMS = ["Scene", "View", "Profile"]
+def list TAB_ITEMS = ["Scene", "View", "Profile", "Camera", "Physics"]
 def list COUNTER_PROPS = [
    ["Draws", "draws"], ["Dynamic draws", "dynamic_draws"], ["Static draws", "static_draws"],
    ["Indexed draws", "indexed_draws"], ["Flushes", "flushes"], ["Pipeline binds", "pipeline_binds"],
@@ -389,6 +392,14 @@ fn _material_section(any state) dict {
    _prop("Base hex", colorpicker.rgba_hex(base1))
    def emissive1 = colorpicker.edit4("inspect_material_emissive", "Emissive Color", emissive0, [0, 0, 0, 1])
    def emissive_strength1 = gui.slider_float("inspect_material_emissive_strength", "Emissive Strength", emissive_strength0, 0.0, 8.0)
+   def optics = is_dict(raw) ? raw.get("extensions", {}) : {}
+   def has_glass = is_dict(optics) && optics.contains("KHR_materials_transmission")
+   def any glass = has_glass ? optics.get("KHR_materials_transmission", 0) : 0
+   def any dielectric = is_dict(optics) ? optics.get("KHR_materials_ior", 0) : 0
+   def f64 transmission = is_dict(glass) ? float(glass.get("transmissionFactor", 0.0)) : 0.0
+   def f64 ior = is_dict(dielectric) ? float(dielectric.get("ior", 1.5)) : 1.5
+   def next_transmission = has_glass ? gui.slider_float("surface_transmission", "Transmission", transmission, 0.0, 1.0) : transmission
+   def next_ior = gui.slider_float("surface_ior", "Index of refraction", ior, 1.0, 2.5)
    def metal1 = gui.slider_float("inspect_material_metallic", "Metallic", metal0, 0.0, 1.0)
    def rough1 = gui.slider_float("inspect_material_roughness", "Roughness", rough0, 0.0, 1.0)
    def alpha_idx = gui.combo_box("inspect_material_alpha_mode", "Alpha Mode", ALPHA_MODE_ITEMS, _alpha_mode_index(alpha_mode0), 0.0, 3)
@@ -406,6 +417,7 @@ fn _material_section(any state) dict {
    _changed_f64(alpha_cutoff0, alpha_cutoff1) ||
    _changed_f64(occ0, occ1) ||
    _changed_f64(normal0, normal1) ||
+   _changed_f64(transmission, next_transmission) || _changed_f64(ior, next_ior) ||
    _changed_f64(emissive_strength0, emissive_strength1){
       st["material_changed"] = true
       st["material_tweak"] = {
@@ -421,6 +433,9 @@ fn _material_section(any state) dict {
          "normal_scale": normal1,
          "double_sided": double1
       }
+      def patch = st.get("material_tweak")
+      if _changed_f64(ior, next_ior) { patch["ior"] = next_ior }
+      if has_glass { patch["transmission_factor"] = next_transmission }
    }
    _material_texture_summary(raw, rec)
    st
@@ -692,6 +707,31 @@ fn _env_controls(any state, str header_id, str combo_id, str sky_id, str load_id
    st
 }
 
+fn _studio_controls(dict st) {
+   def backend = str.lower(to_str(st.get("backend", "")))
+   if backend != "vk" && backend != "vulkan" { return }
+   if gui.collapsing_header("inspect_studio", "Lighting and shading", false) {
+      def view = gui.combo_box("studio_view", "Shading", lighting.VIEWS, lighting.display, 0.0, 4)
+      def curve = gui.combo_box("studio_curve", "Tone map", lighting.TONES, lighting.tone, 0.0, 3)
+      def ev = gui.slider_float("studio_ev", "Exposure EV", lighting.exposure, -8.0, 8.0)
+      def sky = gui.checkbox("studio_overcast", "Overcast environment", lighting.overcast)
+      if lighting.set_overcast(sky) { st["lighting_changed"] = true }
+      def reflect = gui.checkbox("studio_ssr", "Screen-space reflections", lighting.reflections)
+      if lighting.set_reflections(reflect) { st["lighting_changed"] = true }
+      def shadow = gui.checkbox("studio_shadows", "Directional shadows", lighting.shadows)
+      def ao = gui.slider_float("studio_ao", "Contact AO", lighting.contact, 0.0, 3.0)
+      def glow = gui.slider_float("studio_bloom", "Emissive bloom", lighting.bloom, 0.0, 2.0)
+      def custom = gui.checkbox("studio_sun", "Override sun", lighting.override_sun)
+      def az = gui.slider_float("studio_azimuth", "Azimuth", lighting.azimuth, -180.0, 180.0)
+      def el = gui.slider_float("studio_elevation", "Elevation", lighting.elevation, 0.0, 90.0)
+      def energy = gui.slider_float("studio_energy", "Sun intensity", lighting.intensity, 0.0, 25.0)
+      def color = gui.color_edit4("studio_color", "Sun color", [lighting.red,lighting.green,lighting.blue,1.0])
+      def changed = lighting.set_surface(view, curve, ev, shadow, ao, glow)
+      def sun_changed = lighting.set_sun(custom, az, el, energy, float(color[0]), float(color[1]), float(color[2]))
+      if changed || sun_changed { st["lighting_changed"] = true }
+   }
+}
+
 fn _env_tab(any state) dict {
    mut st = state
    st = _env_controls(st, "inspect_env_mode", "inspect_env_mode_combo", "inspect_skybox_draw", "inspect_env_load", "inspect_env_off", "Environment / Cubemap", true, int(st.get("mat_mask", 0)))
@@ -706,6 +746,7 @@ fn _env_tab(any state) dict {
 }
 
 fn _view_env_tab(any state) dict {
+   _studio_controls(state)
    mut st = _object_transform_tab(state)
    st = _playback_tab(st)
    st = _transform_tab(st)
@@ -795,6 +836,147 @@ fn _render_diag_tab(any state) dict {
    _diag_tab(st)
 }
 
+fn _body_controls(dict st, dict scene) dict {
+   def nodes = scene.get("gltf_data", {}).get("gltf", {}).get("nodes", [])
+   def copies = scene.get("copies", [])
+   mut idx = int(st.get("selected_node", -1))
+   if copies.len > 0 {
+      mut labels = ["Outliner selection"]
+      for row in copies { labels = labels.append("Copy " + to_str(row.get("id"))) }
+      def target = gui.combo_box("body_instance", "Target", labels, int(scene.get("instance", 0)))
+      scene["instance"] = target
+      if target > 0 { idx = int(copies.get(target-1).get("id")) }
+   }
+   if idx < 0 { gui.text("Select a mesh in Hierarchy.") return st }
+   def source = idx < nodes.len ? idx : int(copies.get(idx-nodes.len, {}).get("source", -1))
+   def node = nodes.get(source, {})
+   if !node.contains("mesh") || node.contains("skin") { gui.text("Choose a rigid mesh node.") return st }
+   gui.text(to_str(node.get("name", "Mesh")) + "  #" + to_str(idx))
+   if !scene.contains("node_drafts") { scene["node_drafts"] = {} }
+   def drafts = scene.get("node_drafts")
+   def current = scene.get("physics_edits", {}).get(idx, {})
+   if !is_dict(drafts.get(idx,0)) { drafts[idx] = dict_clone(current) }
+   def spec = drafts.get(idx)
+   def mode = gui.combo_box("body_mode", "Motion", ["Static", "Dynamic", "Kinematic"], int(spec.get("mode", instances.base_mode(node))))
+   spec["mode"] = mode
+   if mode != 0 {
+      def shapes = ["auto", "hull", "sdf"]
+      def shape = to_str(spec.get("shape", "auto"))
+      def next = gui.combo_box("body_shape", "Collider", ["Auto", "Convex hull", "Concave SDF"], shape == "hull" ? 1 : shape == "sdf" ? 2 : 0)
+      spec["shape"] = shapes.get(next)
+      if mode == 1 { spec["mass"] = gui.slider_float("body_mass", "Mass", float(spec.get("mass", 1.0)), 0.05, 40.0) }
+      spec["friction"] = gui.slider_float("body_mu", "Friction", float(spec.get("friction", 0.65)), 0.0, 1.5)
+      spec["bounce"] = gui.slider_float("body_e", "Restitution", float(spec.get("bounce", 0.0)), 0.0, 1.0)
+      spec["sensor"] = gui.checkbox("body_sensor", "Sensor", bool(spec.get("sensor", false)))
+   } else { gui.text("Static triangle BVH") }
+   if gui.collapsing_header("instance_transform", "Node offset", false) {
+      spec["local"] = gui.combo_box("node_space", "Space", ["World", "Local"], spec.get("local", false) ? 1 : 0) == 1
+      for axis in ["x","y","z"] {
+         spec[axis] = gui.slider_float("node_"+axis, axis, float(spec.get(axis, 0.0)), -5.0, 5.0)
+      }
+      spec["scale"] = gui.slider_float("node_scale", "Scale", float(spec.get("scale", 1.0)), 0.1, 4.0)
+      for angle in ["pitch", "yaw", "roll"] {
+         spec[angle] = gui.slider_float("node_"+angle, angle, float(spec.get(angle, 0.0)), -180.0, 180.0)
+      }
+   }
+   mut cmd = ""
+   if gui.button("node_apply", "Apply", 74.0) { cmd = "apply" }
+   gui.same_line()
+   if gui.button("node_spawn", "Duplicate", 92.0) { cmd = "spawn" }
+   gui.same_line()
+   def hidden = bool(current.get("hidden", false))
+   if gui.button("node_hide", hidden ? "Show" : "Hide", 64.0) { cmd = hidden ? "show" : "hide" }
+   if cmd.len == 0 { return st }
+   st["edit_node"] = idx
+   st["body_config"] = spec
+   st["node_action"] = cmd
+   _action(st, "body_edit")
+}
+
+fn _physics_tab(dict st) dict {
+   def scene = st.get("scene", {})
+   def sim = scene.get("physics", {})
+   if !scene.contains("gltf_data") {
+      gui.text("Load a glTF scene to simulate.")
+      return st
+   }
+   mut cmd = ""
+   if gui.button("sim_run", sim.get("playing", false) ? "Pause" : "Play", 74.0) { cmd = "toggle" }
+   gui.same_line()
+   if gui.button("sim_one", "Step", 64.0) { cmd = "step" }
+   gui.same_line()
+   if gui.button("sim_clear", "Reset", 70.0) { cmd = "reset" }
+   _prop("Tick", sim.get("frame", 0))
+   _prop("Physics ms", f"{float(sim.get('ms', 0.0)):.2f}")
+   _prop("Active / asleep", to_str(sim.get("active", 0)) + " / " + to_str(sim.get("sleeping", 0)))
+   _prop("Contacts", to_str(sim.get("contacts", 0)))
+   if sim.contains("error") { gui.text(to_str(sim.get("error"))) }
+   if gui.button("sim_record", sim.get("recording", false) ? "Restart tape" : "Record", 110.0) { cmd = "record" }
+   if sim.get("tape", 0) {
+      gui.same_line()
+      if gui.button("sim_replay", "Replay", 92.0) { cmd = "replay" }
+   }
+   if int(scene.get("skin_count", 0)) > 0 {
+      if gui.button("sim_rig", "Drop rig", 110.0) { cmd = "ragdoll" }
+      if sim.get("ragdoll", false) {
+         gui.same_line()
+         def on = bool(sim.get("drive", false))
+         if gui.checkbox("sim_drive", "Pose drive", on) != on { cmd = "drive" }
+      }
+   }
+   def walk = bool(sim.get("walk", false))
+   if gui.checkbox("sim_walk", "Walk camera", walk) != walk { cmd = walk ? "fly" : "walk" }
+   def view = int(sim.get("debug", 0))
+   def next = gui.combo_box("sim_debug", "Display", ["Off", "Colliders", "BVH / SDF"], view)
+   if next != view { cmd = next == 0 ? "hide" : next == 1 ? "colliders" : "bvh" }
+   if cmd.len > 0 {
+      st["physics_cmd"] = cmd
+      return _action(st, "physics")
+   }
+   _body_controls(st, scene)
+}
+
+fn _shots_tab(any state) dict {
+   mut st = state
+   def book = st.get("shots", {})
+   def scenes = book.get("scenes", [])
+   if scenes.len > 1 {
+      def scene = int(book.get("scene", 0))
+      def next_scene = gui.combo_box("inspect_scene_index", "glTF scene", scenes, scene, 0.0, 7)
+      if next_scene != scene {
+         st["scene_idx"] = next_scene
+         return _action(st, "subscene")
+      }
+   }
+   if bool(st.get("has_scene", false)) && gui.button("inspect_save_camera", "Save camera copy", 162.0) {
+      return _action(st, "save_camera")
+   }
+   def names = book.get("names", [])
+   if names.len == 0 {
+      gui.text("No saved cameras in this scene.")
+      if gui.button("inspect_shots_fit", "Frame scene", 134.0) { return _action(st, "autofit") }
+      return st
+   }
+   def idx = int(st.get("shot", -1))
+   def shown = idx < 0 ? 0 : idx
+   _prop("Saved cameras", names.len)
+   mut chosen = gui.combo_box("inspect_shot", "Camera", names, shown, 0.0, 8)
+   if gui.button("shot_prev", "Prev", 66.0) { chosen = shots.resolve(book, idx, "prev") }
+   gui.same_line()
+   if gui.button("shot_next", "Next", 66.0) { chosen = shots.resolve(book, idx, "next") }
+   gui.same_line()
+   if gui.button("shot_reset", "Recall", 80.0) || chosen != shown {
+      st["shot"] = chosen
+      return _action(st, "shot")
+   }
+   def inst = book.get("views").get(shown)
+   def cam = inst.get("camera", {})
+   _prop("Projection", cam.get("type", ""))
+   def extras = inst.get("extras", {})
+   if is_dict(extras) && extras.contains("pavilion") { _prop("Pavilion", extras.get("pavilion")) }
+   st
+}
+
 fn draw_body(any state) dict {
    "Draws the inspector body and returns updated state plus an optional action."
    mut st = is_dict(state) ? state : dict(0)
@@ -809,6 +991,8 @@ fn draw_body(any state) dict {
    match int(st.get("tab", 0)) {
       0 -> { return _scene_tab(st) }
       1 -> { return _view_env_tab(st) }
+      3 -> { return _shots_tab(st) }
+      4 -> { return _physics_tab(st) }
       _ -> { return _render_diag_tab(st) }
    }
 }
