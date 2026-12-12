@@ -5063,7 +5063,17 @@ static bool mach_x64_resident_addr_enabled(void) {
 
 /*
  * Emit dst = src * imm directly for the small LEA-friendly odd constants.
+ * NYTRIX_NO_X64_MUL_SHIFT_ADD=1 keeps imul for x * (2^k + 1), k >= 4.
  */
+static bool mach_mul_shift_add_enabled(void) {
+  static _Atomic int enabled = -1;
+  if (enabled < 0) {
+    const char *env = getenv("NYTRIX_NO_X64_MUL_SHIFT_ADD");
+    enabled = !(env && *env && strcmp(env, "0") != 0);
+  }
+  return enabled;
+}
+
 static bool mach_mul_preg_imm_from_preg(nyr_x64_mach_enc_t *e, int dst, int src,
                                         int64_t imm) {
   unsigned scale = imm == 3 ? 1 : imm == 5 ? 2 : imm == 9 ? 3 : 0;
@@ -20327,8 +20337,18 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           bool t_single_use =
               e->vreg_use_count && e->vreg_any_ref && t_v < mach->vreg_len &&
               e->vreg_use_count[t_v] == 1 && e->vreg_any_ref[t_v] == 2;
+          /*
+           * The fold reads [home(load_v)]. A producer that forwarded its
+           * value to this instruction in RAX skipped that home write
+           * (mach_vreg_can_forward_to_next_rax), so the home is stale while
+           * the RAX tag names it; leave that case to the ordinary path.
+           * adler's `lea v77 -> rax; v79 = v77 + v80; v81 = v79 + v67`.
+           */
+          bool load_in_rax =
+              load_v < mach->vreg_len &&
+              mach_rax_tag_hit(e, mach_vreg_home_off(e, load_v), (int)load_v);
           if (chain && t_single_use && load_v < mach->vreg_len &&
-              mach_is_i64(mach, &in->src0) &&
+              !load_in_rax && mach_is_i64(mach, &in->src0) &&
               mach_vreg_assigned_preg(e, load_v) < 0 &&
               mach_vreg_preg(e, load_v) < 0 &&
               !mach_vreg_home_shared(e, load_v) &&
@@ -21038,6 +21058,20 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
                          mach->insts[e->def_inst[in->src0.as.reg]].opcode ==
                              NYR_MACH_CMP) {
                 if (!mach_mov_preg_preg(e, dp, ap))
+                  return false;
+                emitted = true;
+              } else if (in->opcode == NYR_MACH_MUL && dp != ap &&
+                         fold > 16 && ((fold - 1) & (fold - 2)) == 0 &&
+                         mach_mul_shift_add_enabled()) {
+                /*
+                 * x * (2^k + 1) as (x << k) + x: two 1-cycle ops instead of
+                 * a 3-cycle imul on a loop-carried chain (licm-math's
+                 * `acc * 33`), as LLVM emits it.
+                 */
+                if (!mach_mov_preg_preg(e, dp, ap) ||
+                    !mach_shift_preg_imm(e, NYR_MACH_SHL, dp,
+                                         __builtin_ctzll((uint64_t)(fold - 1))) ||
+                    !mach_alu_preg_preg(e, NYR_MACH_ADD, dp, ap))
                   return false;
                 emitted = true;
               } else if (in->opcode == NYR_MACH_MUL && dp != ap && fold != 0 &&
