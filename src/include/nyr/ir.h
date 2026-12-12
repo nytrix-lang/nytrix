@@ -1029,6 +1029,8 @@ bool nyr_outer_loop_vectorize(nyr_func_t *f);
 bool nyr_packetize(nyr_func_t *f);
 /* Fold boolean PHIs in proven-constant, side-effect-free diamonds. */
 bool nyr_phiopt(nyr_func_t *f);
+/* Sink isomorphic select/phi arm computations below the merge point. */
+bool nyr_arm_sink(nyr_func_t *f);
 bool nyr_compact(nyr_func_t *f);
 bool nyr_cse(nyr_func_t *f);
 bool nyr_strength_reduce(nyr_func_t *f);

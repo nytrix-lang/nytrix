@@ -176,9 +176,22 @@ static void ilp_simulate(ilp_state_t *s, const nyr_func_t *f, size_t header,
 /*
  * A pure, unflagged wrapping i64 ADD/SUB whose operands are both values.
  */
+/*
+ * NO_OVERFLOW is a derived range proof, not semantics: a reassociated add is
+ * still exact in wrapping i64, and the rewrite drops the proof (its new
+ * intermediate sum has none). licm-math's `acc*33 + inv + i` carries it.
+ * NYTRIX_NO_ILP_NO_OVERFLOW=1 leaves flagged adds alone.
+ */
 static bool ilp_plain_addsub(const nyr_inst_t *in) {
+  static _Atomic int strict = -1; /* NYTRIX_NO_ILP_NO_OVERFLOW=1 */
+  if (strict < 0) {
+    const char *env = getenv("NYTRIX_NO_ILP_NO_OVERFLOW");
+    strict = env && *env && strcmp(env, "0") != 0;
+  }
+  unsigned allowed = strict ? 0u : (unsigned)NYIR_INST_F_NO_OVERFLOW;
   return (in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64) && in->dst >= 0 && in->a >= 0 && in->b >= 0 &&
-         in->flags == 0 && in->extra_args_len == 0 &&
+         (in->flags & ~allowed) == 0 &&
+         in->extra_args_len == 0 &&
          nyr_effective_effects(in) == NYIR_EFFECT_NONE &&
          (in->scalar_class == NYIR_SCALAR_I64_RAW ||
           in->scalar_class == NYIR_SCALAR_UNKNOWN);
@@ -360,6 +373,7 @@ static int ilp_try_add_chain(ilp_state_t *s, nyr_func_t *f, size_t at) {
     u->op = root_op;
     u->a = ra;
     u->b = rb;
+    u->flags = 0;
     nyr_clear_derived_facts(u);
     return 1;
   }
