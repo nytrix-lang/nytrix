@@ -413,6 +413,7 @@ fn _selftest_ref_adler(any b, int start, int n) int {
    }
    def raw_buf = malloc(128)
    assert(raw_buf, "raw scratch buffer")
+   defer { free(raw_buf) }
    mut n = 0
    while n <= 67 {
       def off = n & 7
@@ -430,7 +431,6 @@ fn _selftest_ref_adler(any b, int start, int n) int {
       assert(crc_msb(buf, off, n, 24, 0x864cfb) == _selftest_ref_msb(buf, off, n, 24, 0x864cfb), "crc24 len=" + to_str(n))
       n += 1
    }
-   free(raw_buf)
    def half = 31
    mut cc = crc32_update(0, buf, 0, half)
    cc = crc32_update(cc, buf, half, 67 - half)

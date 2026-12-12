@@ -87,13 +87,25 @@ fn md5_length_extend(str orig_hash_hex, int orig_len_bytes, list suffix_bytes) s
       while ri < 64 {
          mut f, g = 0, 0
          if ri < 16 {
-            f, g = ((bb & cc) | ((bb ^ 4294967295) & dd)), ri
+            def _tv90_0 = ((bb & cc) | ((bb ^ 4294967295) & dd))
+            def _tv90_1 = ri
+            f = _tv90_0
+            g = _tv90_1
          } elif ri < 32 {
-            f, g = ((dd & bb) | ((dd ^ 4294967295) & cc)), (5 * ri + 1) % 16
+            def _tv92_0 = ((dd & bb) | ((dd ^ 4294967295) & cc))
+            def _tv92_1 = (5 * ri + 1) % 16
+            f = _tv92_0
+            g = _tv92_1
          } elif ri < 48 {
-            f, g = (bb ^ cc ^ dd), (3 * ri + 5) % 16
+            def _tv94_0 = (bb ^ cc ^ dd)
+            def _tv94_1 = (3 * ri + 5) % 16
+            f = _tv94_0
+            g = _tv94_1
          } else {
-            f, g = (cc ^ (bb | (dd ^ 4294967295))), (7 * ri) % 16
+            def _tv96_0 = (cc ^ (bb | (dd ^ 4294967295)))
+            def _tv96_1 = (7 * ri) % 16
+            f = _tv96_0
+            g = _tv96_1
          }
          def gi = off + g * 4
          def M_g = __load_item_fast(M, gi) | (__load_item_fast(M, gi + 1) << 8) | (__load_item_fast(M, gi + 2) << 16) | (__load_item_fast(M, gi + 3) << 24)
@@ -104,8 +116,14 @@ fn md5_length_extend(str orig_hash_hex, int orig_len_bytes, list suffix_bytes) s
          bb = temp
          ri += 1
       }
-      ha, hb = _u32(ha + aa), _u32(hb + bb)
-      hc, hd = _u32(hc + cc), _u32(hd + dd)
+      def _tv107_0 = _u32(ha + aa)
+      def _tv107_1 = _u32(hb + bb)
+      ha = _tv107_0
+      hb = _tv107_1
+      def _tv108_0 = _u32(hc + cc)
+      def _tv108_1 = _u32(hd + dd)
+      hc = _tv108_0
+      hd = _tv108_1
       off = off + 64
       bi += 1
    }
@@ -188,8 +206,14 @@ fn sha1_length_extend(str orig_hash_hex, int orig_len_bytes, list suffix_bytes) 
          aa2 = temp2
          ri2 += 1
       }
-      ha2, hb2 = _u32(ha2 + aa2), _u32(hb2 + bb2)
-      hc2, hd2 = _u32(hc2 + cc2), _u32(hd2 + dd2)
+      def _tv191_0 = _u32(ha2 + aa2)
+      def _tv191_1 = _u32(hb2 + bb2)
+      ha2 = _tv191_0
+      hb2 = _tv191_1
+      def _tv192_0 = _u32(hc2 + cc2)
+      def _tv192_1 = _u32(hd2 + dd2)
+      hc2 = _tv192_0
+      hd2 = _tv192_1
       he2 = _u32(he2 + ee2)
       bi2 += 1
    }
@@ -284,10 +308,22 @@ fn sha256_length_extend(str orig_hash_hex, int orig_len_bytes, list suffix_bytes
          aa3 = _u32(t1 + t2)
          ri3 += 1
       }
-      a, b = _u32(a + aa3), _u32(b + bb3)
-      c, d = _u32(c + cc3), _u32(d + dd3)
-      e, f = _u32(e + ee3), _u32(f + ff3)
-      g, h = _u32(g + gg3), _u32(h + hh3)
+      def _tv287_0 = _u32(a + aa3)
+      def _tv287_1 = _u32(b + bb3)
+      a = _tv287_0
+      b = _tv287_1
+      def _tv288_0 = _u32(c + cc3)
+      def _tv288_1 = _u32(d + dd3)
+      c = _tv288_0
+      d = _tv288_1
+      def _tv289_0 = _u32(e + ee3)
+      def _tv289_1 = _u32(f + ff3)
+      e = _tv289_0
+      f = _tv289_1
+      def _tv290_0 = _u32(g + gg3)
+      def _tv290_1 = _u32(h + hh3)
+      g = _tv290_0
+      h = _tv290_1
       bi3 += 1
    }
    _u32_to_hex_be(a) + _u32_to_hex_be(b) + _u32_to_hex_be(c) + _u32_to_hex_be(d) +

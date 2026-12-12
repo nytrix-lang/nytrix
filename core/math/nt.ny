@@ -1089,11 +1089,17 @@ fn cipolla(any n, any p) bigint {
       if bigint_to_int(bigint_mod(e, Z(2))) == 1 {
          def new_r0 = mod(bigint_add(bigint_mul(r0, b0), bigint_mul(bigint_mul(r1, b1), w2)), p_big)
          def new_r1 = mod(bigint_add(bigint_mul(r0, b1), bigint_mul(r1, b0)), p_big)
-         r0, r1 = new_r0, new_r1
+         def _tv1092_0 = new_r0
+         def _tv1092_1 = new_r1
+         r0 = _tv1092_0
+         r1 = _tv1092_1
       }
       def new_b0 = mod(bigint_add(bigint_mul(b0, b0), bigint_mul(bigint_mul(b1, b1), w2)), p_big)
       def new_b1 = mod(bigint_mul(bigint_mul(b0, b1), Z(2)), p_big)
-      b0, b1 = new_b0, new_b1
+      def _tv1096_0 = new_b0
+      def _tv1096_1 = new_b1
+      b0 = _tv1096_0
+      b1 = _tv1096_1
       e = bigint_div(e, Z(2))
    }
    r0
@@ -1350,8 +1356,14 @@ fn cf_convergents(list cf) list {
       def a = cf[i]
       def p_next = bigint_add(bigint_mul(a, p_curr), p_prev)
       def q_next = bigint_add(bigint_mul(a, q_curr), q_prev)
-      p_prev, q_prev = p_curr, q_curr
-      p_curr, q_curr = p_next, q_next
+      def _tv1353_0 = p_curr
+      def _tv1353_1 = q_curr
+      p_prev = _tv1353_0
+      q_prev = _tv1353_1
+      def _tv1354_0 = p_next
+      def _tv1354_1 = q_next
+      p_curr = _tv1354_0
+      q_curr = _tv1354_1
       result = result.append([p_curr, q_curr])
       i += 1
    }
@@ -1373,8 +1385,14 @@ fn rational_reconstruction(any t, any m) any {
       def q = bigint_div(r0, r1)
       def r2 = bigint_sub(r0, bigint_mul(q, r1))
       def s2 = bigint_sub(s0, bigint_mul(q, s1))
-      r0, r1 = r1, r2
-      s0, s1 = s1, s2
+      def _tv1376_0 = r1
+      def _tv1376_1 = r2
+      r0 = _tv1376_0
+      r1 = _tv1376_1
+      def _tv1377_0 = s1
+      def _tv1377_1 = s2
+      s0 = _tv1377_0
+      s1 = _tv1377_1
    }
    if bigint_eq(s1, zero) { return nil }
    def denom = bigint_abs(s1)

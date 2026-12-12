@@ -481,7 +481,12 @@ fn _byte_len(any values) int {
 }
 
 fn _byte_at(any values, int i) int {
-   if is_str(values) || is_bytes(values) { return load8(values, i) & 255 }
+   ;; Out-of-range reads are 0: an empty str/bytes key reached load8 at
+   ;; index 0 (xor_eq), past the end of the buffer.
+   if is_str(values) || is_bytes(values) {
+      if i < 0 || i >= values.len { return 0 }
+      return load8(values, i) & 255
+   }
    if is_list(values) { return int(values.get(i, 0)) & 255 }
    int(values) & 255
 }

@@ -26,7 +26,10 @@ fn _pollard_rho_floyd_d(any n, int max_iter) any {
    mut d = 1
    mut iters = 0
    while d == 1 && iters < max_iter {
-      x, y = g(x), g(g(y))
+      def _tv29_0 = g(x)
+      def _tv29_1 = g(g(y))
+      x = _tv29_0
+      y = _tv29_1
       def diff = (x > y) ? (x - y) : (y - x)
       d = gcd(diff, n)
       iters += 1
@@ -357,7 +360,10 @@ fn _pollard_brent_core(any n, any y0=2, any c0=1, any m0=128, int max_gcds=20000
          def lim = (m < (r - k)) ? m : (r - k)
          i = 0
          while i < lim {
-            y, q = (y * y + c) % nz, (q * _abs_z(x - y)) % nz
+            def _tv360_0 = (y * y + c) % nz
+            def _tv360_1 = (q * _abs_z(x - y)) % nz
+            y = _tv360_0
+            q = _tv360_1
             i += 1
          }
          g = gcd(q, nz)
@@ -1276,7 +1282,10 @@ fn _squfof_report_u62(any nz, any iter_mul, dict out_in, any t0) dict {
                }
             }
          }
-         Pprev, Qprev = P, q
+         def _tv1279_0 = P
+         def _tv1279_1 = q
+         Pprev = _tv1279_0
+         Qprev = _tv1279_1
          i += 1
          even_iter = !even_iter
       }
@@ -1426,7 +1435,10 @@ fn _squfof_report_int_state(any nz, any iter_mul, dict out_in, any t0) dict {
                }
             }
          }
-         Pprev, Qprev = P, q
+         def _tv1429_0 = P
+         def _tv1429_1 = q
+         Pprev = _tv1429_0
+         Qprev = _tv1429_1
          i += 1
          even_iter = !even_iter
       }
@@ -1593,7 +1605,10 @@ fn squfof_report(any n, any iter_mul=3) dict {
                }
             }
          }
-         Pprev, Qprev = P, q
+         def _tv1596_0 = P
+         def _tv1596_1 = q
+         Pprev = _tv1596_0
+         Qprev = _tv1596_1
          i += 1
          even_iter = !even_iter
       }

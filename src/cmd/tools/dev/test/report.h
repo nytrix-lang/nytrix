@@ -1595,14 +1595,14 @@ static bool bench_compact_report_selftest(void) {
     r->ny_runs = r->llvm_runs = r->c_runs = 3;
     r->ny_fixture_timer = r->llvm_fixture_timer = r->c_fixture_timer = 1;
     r->ny_ms = 10.0; r->llvm_ms = 7.0; r->c_ms = 8.0;
-    strcpy(r->ny_checksum, "42"); strcpy(r->llvm_checksum, "42"); strcpy(r->c_checksum, "42");
+    snprintf(r->ny_checksum, sizeof(r->ny_checksum), "%s", "42"); snprintf(r->llvm_checksum, sizeof(r->llvm_checksum), "%s", "42"); snprintf(r->c_checksum, sizeof(r->c_checksum), "%s", "42");
     r->ny_noise_pct = r->llvm_noise_pct = r->c_noise_pct = 1.0;
   }
   /* Faster but mismatched GCC is not a valid reference. NYC is eligible. */
   rows[0].gcc_runs = rows[0].nyc_runs = 3;
   rows[0].gcc_fixture_timer = rows[0].nyc_fixture_timer = 1;
   rows[0].gcc_ms = 1.0; rows[0].nyc_ms = 5.0;
-  strcpy(rows[0].gcc_checksum, "wrong"); strcpy(rows[0].nyc_checksum, "42");
+  snprintf(rows[0].gcc_checksum, sizeof(rows[0].gcc_checksum), "%s", "wrong"); snprintf(rows[0].nyc_checksum, sizeof(rows[0].nyc_checksum), "%s", "42");
   rows[1].ny_ms = 100.0; rows[1].llvm_ms = 80.0; rows[1].c_ms = 81.0;
   rows[2].ny_failures = 1;
   rows[3].ny_noise_pct = 40.0;
@@ -1617,7 +1617,7 @@ static bool bench_compact_report_selftest(void) {
   rows[9].ny_ms = 0.0003; rows[9].llvm_ms = 0.0002; rows[9].c_ms = 0.0003;
   /* A valid GCC reference far faster than every other route. */
   rows[10].gcc_runs = 3; rows[10].gcc_fixture_timer = 1; rows[10].gcc_ms = 1.0;
-  rows[10].gcc_noise_pct = 1.0; strcpy(rows[10].gcc_checksum, "42");
+  rows[10].gcc_noise_pct = 1.0; snprintf(rows[10].gcc_checksum, sizeof(rows[10].gcc_checksum), "%s", "42");
   BenchReportItem items[NROWS];
   for (size_t i = 0; i < NROWS; ++i) items[i] = bench_report_classify(&rows[i], i + 1, 10.0);
   bool ok = items[0].kind == BR_GAP && items[0].best == BR_NYC &&
@@ -1667,7 +1667,7 @@ static bool bench_compact_report_selftest(void) {
       r->checksum_ok = 1;
       r->ny_runs = r->llvm_runs = r->c_runs = 3;
       r->ny_fixture_timer = r->llvm_fixture_timer = r->c_fixture_timer = 1;
-      strcpy(r->ny_checksum, "1"); strcpy(r->llvm_checksum, "1"); strcpy(r->c_checksum, "1");
+      snprintf(r->ny_checksum, sizeof(r->ny_checksum), "%s", "1"); snprintf(r->llvm_checksum, sizeof(r->llvm_checksum), "%s", "1"); snprintf(r->c_checksum, sizeof(r->c_checksum), "%s", "1");
       r->ny_noise_pct = r->llvm_noise_pct = r->c_noise_pct = 0.5;
       /* lost grows with i so the ranking is deterministic */
       r->ny_ms = 0.5; r->llvm_ms = 0.30 - 0.001 * (double)i; r->c_ms = 0.31;

@@ -1,0 +1,39 @@
+shape dis_scanners_stay_in_bounds {
+  family "code/probes/os"
+  generator "regression"
+  features ["dis", "bounds", "pe", "strings", "offline"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "DIS-BOUNDS-OK"
+  source ny <<'NY'
+use core
+use core.math.bin (bytes_to_str)
+use core.os.dis.strings (scan)
+use core.os.dis.decomp.pe (pe_header, sections)
+
+;; strings.scan used load8 on any input; a list of octets was read as raw
+;; list memory. Lists, str and bytes now scan alike; other values yield [].
+def raw = [0, 104, 101, 108, 108, 111, 0, 110, 121, 116, 114, 105, 120, 0]
+def from_list = scan(raw, 4)
+def from_str = scan(bytes_to_str(raw), 4)
+assert(from_list.len == 2 && from_list[0]["value"] == "hello" && from_list[1]["offset"] == 7, "list input")
+assert(from_str.len == 2 && from_str[1]["value"] == "nytrix", "str input")
+assert(scan(42).len == 0 && scan(nil).len == 0, "non-sequences scan to nothing")
+
+;; PE parsing must reject truncated and hostile headers without reading past
+;; the buffer (section names read 8 bytes at an offset).
+mut mz = [77, 90]
+while mz.len < 0x40 { mz = mz.append(0) }
+mz[0x3c] = 0x3c
+assert(!pe_header(bytes_to_str(mz))["ok"], "e_lfanew pointing at its own field is no PE")
+mut tiny = [77, 90, 0, 0]
+assert(!pe_header(bytes_to_str(tiny))["ok"], "a four-byte MZ stub is too small")
+mut far = mz
+far[0x3c] = 0xff
+far[0x3d] = 0xff
+far[0x3e] = 0xff
+far[0x3f] = 0x7f
+assert(!pe_header(bytes_to_str(far))["ok"] && sections(bytes_to_str(far)).len == 0, "huge e_lfanew is rejected")
+print("DIS-BOUNDS-OK")
+NY
+}

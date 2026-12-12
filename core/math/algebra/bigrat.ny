@@ -355,7 +355,10 @@ fn big_to_dec(list digits) str {
             pad = pad - 1
          }
       }
-      s, i = builder_append(s, chunk), i - 1
+      def _tv358_0 = builder_append(s, chunk)
+      def _tv358_1 = i - 1
+      s = _tv358_0
+      i = _tv358_1
    }
    def out = builder_to_str(s)
    builder_free(s)

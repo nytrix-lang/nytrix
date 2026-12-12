@@ -171,11 +171,23 @@ fn _gf128_mult_words(int x0, int x1, int x2, int x3, int y0, int y1, int y2, int
       def bit = _gf128_word_bit(x0, x1, x2, x3, i)
       ;; Mask-select instead of branching on the GHASH input bit.
       def int bit_mask = -bit
-      z0, z1 = (z0 ^ (v0 & bit_mask)) & 0xffffffff, (z1 ^ (v1 & bit_mask)) & 0xffffffff
-      z2, z3 = (z2 ^ (v2 & bit_mask)) & 0xffffffff, (z3 ^ (v3 & bit_mask)) & 0xffffffff
+      def _tv174_0 = (z0 ^ (v0 & bit_mask)) & 0xffffffff
+      def _tv174_1 = (z1 ^ (v1 & bit_mask)) & 0xffffffff
+      z0 = _tv174_0
+      z1 = _tv174_1
+      def _tv175_0 = (z2 ^ (v2 & bit_mask)) & 0xffffffff
+      def _tv175_1 = (z3 ^ (v3 & bit_mask)) & 0xffffffff
+      z2 = _tv175_0
+      z3 = _tv175_1
       def reduce = v3 & 1
-      v3, v2 = ((v3 >> 1) | ((v2 & 1) << 31)) & 0xffffffff, ((v2 >> 1) | ((v1 & 1) << 31)) & 0xffffffff
-      v1, v0 = ((v1 >> 1) | ((v0 & 1) << 31)) & 0xffffffff, (v0 >> 1) & 0x7fffffff
+      def _tv177_0 = ((v3 >> 1) | ((v2 & 1) << 31)) & 0xffffffff
+      def _tv177_1 = ((v2 >> 1) | ((v1 & 1) << 31)) & 0xffffffff
+      v3 = _tv177_0
+      v2 = _tv177_1
+      def _tv178_0 = ((v1 >> 1) | ((v0 & 1) << 31)) & 0xffffffff
+      def _tv178_1 = (v0 >> 1) & 0x7fffffff
+      v1 = _tv178_0
+      v0 = _tv178_1
       ;; The reduction bit is derived from the authentication subkey; keep
       ;; this selection branchless as well.
       v0 = (v0 ^ (0xe1000000 & -reduce)) & 0xffffffff
@@ -249,11 +261,23 @@ fn ghash(list h, list blocks) list {
    mut j = 0
    while j < blocks.len {
       def block = blocks[j]
-      y0, y1 = (y0 ^ _gcm_be32_at_padded(block, 0)) & 0xffffffff, (y1 ^ _gcm_be32_at_padded(block, 4)) & 0xffffffff
-      y2, y3 = (y2 ^ _gcm_be32_at_padded(block, 8)) & 0xffffffff, (y3 ^ _gcm_be32_at_padded(block, 12)) & 0xffffffff
+      def _tv252_0 = (y0 ^ _gcm_be32_at_padded(block, 0)) & 0xffffffff
+      def _tv252_1 = (y1 ^ _gcm_be32_at_padded(block, 4)) & 0xffffffff
+      y0 = _tv252_0
+      y1 = _tv252_1
+      def _tv253_0 = (y2 ^ _gcm_be32_at_padded(block, 8)) & 0xffffffff
+      def _tv253_1 = (y3 ^ _gcm_be32_at_padded(block, 12)) & 0xffffffff
+      y2 = _tv253_0
+      y3 = _tv253_1
       def zw = _gf128_mult_words(y0, y1, y2, y3, h0, h1, h2, h3)
-      y0, y1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
-      y2, y3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
+      def _tv255_0 = _gf128_word_at(zw, 0)
+      def _tv255_1 = _gf128_word_at(zw, 1)
+      y0 = _tv255_0
+      y1 = _tv255_1
+      def _tv256_0 = _gf128_word_at(zw, 2)
+      def _tv256_1 = _gf128_word_at(zw, 3)
+      y2 = _tv256_0
+      y3 = _tv256_1
       j += 1
    }
    _gf128_words_to_bytes(y0, y1, y2, y3)
@@ -267,11 +291,23 @@ fn gcm_ghash(list h, list data) list {
    mut y0, y1, y2, y3 = 0, 0, 0, 0
    mut p = 0
    while p < data.len {
-      y0, y1 = (y0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff, (y1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
-      y2, y3 = (y2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff, (y3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
+      def _tv270_0 = (y0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff
+      def _tv270_1 = (y1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
+      y0 = _tv270_0
+      y1 = _tv270_1
+      def _tv271_0 = (y2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff
+      def _tv271_1 = (y3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
+      y2 = _tv271_0
+      y3 = _tv271_1
       def zw = _gf128_mult_words(y0, y1, y2, y3, h0, h1, h2, h3)
-      y0, y1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
-      y2, y3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
+      def _tv273_0 = _gf128_word_at(zw, 0)
+      def _tv273_1 = _gf128_word_at(zw, 1)
+      y0 = _tv273_0
+      y1 = _tv273_1
+      def _tv274_0 = _gf128_word_at(zw, 2)
+      def _tv274_1 = _gf128_word_at(zw, 3)
+      y2 = _tv274_0
+      y3 = _tv274_1
       p += 16
    }
    _gf128_words_to_bytes(y0, y1, y2, y3)
@@ -281,11 +317,23 @@ fn _gcm_ghash_update_data(int y0, int y1, int y2, int y3, int h0, int h1, int h2
    mut a0, a1, a2, a3 = y0, y1, y2, y3
    mut p = 0
    while p < data.len {
-      a0, a1 = (a0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff, (a1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
-      a2, a3 = (a2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff, (a3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
+      def _tv284_0 = (a0 ^ _gcm_be32_at_padded(data, p)) & 0xffffffff
+      def _tv284_1 = (a1 ^ _gcm_be32_at_padded(data, p + 4)) & 0xffffffff
+      a0 = _tv284_0
+      a1 = _tv284_1
+      def _tv285_0 = (a2 ^ _gcm_be32_at_padded(data, p + 8)) & 0xffffffff
+      def _tv285_1 = (a3 ^ _gcm_be32_at_padded(data, p + 12)) & 0xffffffff
+      a2 = _tv285_0
+      a3 = _tv285_1
       def zw = _gf128_mult_words(a0, a1, a2, a3, h0, h1, h2, h3)
-      a0, a1 = _gf128_word_at(zw, 0), _gf128_word_at(zw, 1)
-      a2, a3 = _gf128_word_at(zw, 2), _gf128_word_at(zw, 3)
+      def _tv287_0 = _gf128_word_at(zw, 0)
+      def _tv287_1 = _gf128_word_at(zw, 1)
+      a0 = _tv287_0
+      a1 = _tv287_1
+      def _tv288_0 = _gf128_word_at(zw, 2)
+      def _tv288_1 = _gf128_word_at(zw, 3)
+      a2 = _tv288_0
+      a3 = _tv288_1
       p += 16
    }
    [a0, a1, a2, a3]

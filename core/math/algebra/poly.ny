@@ -159,7 +159,10 @@ fn poly_mod_gcd(list a, list b, any p) list {
    mut u, v = clone(a), clone(b)
    while v.len > 1 || (v.len == 1 && v[0] != 0) {
       def r = poly_mod_div(u, v, p).get(1)
-      u, v = v, r
+      def _tv162_0 = v
+      def _tv162_1 = r
+      u = _tv162_0
+      v = _tv162_1
    }
    def lc = u[u.len - 1]
    if lc == 1 || lc == 0 { return u }
@@ -428,10 +431,16 @@ fn poly_mod_gcd_fast(list a, list b, any p) list {
    while v.len > 32 {
       def M = poly_hgcd(u, v, p)
       def uv = _poly_mat_mul_vec(M, u, v, p)
-      u, v = uv.get(0), uv.get(1)
+      def _tv431_0 = uv.get(0)
+      def _tv431_1 = uv.get(1)
+      u = _tv431_0
+      v = _tv431_1
       if v.len > 0 {
          def res = poly_mod_divmod(u, v, p)
-         u, v = v, res.get(1)
+         def _tv434_0 = v
+         def _tv434_1 = res.get(1)
+         u = _tv434_0
+         v = _tv434_1
       }
    }
    poly_mod_gcd(u, v, p)
@@ -609,7 +618,10 @@ fn poly_resultant_quadratic_xn_minus_const_mod(list a2, list a1, list a0, any ex
    while k <= e {
       def left = _poly_mod_mul_local(_poly_mod_scale_local(aa1, Z(-1), modn), t1, modn)
       def right = _poly_mod_mul_local(_poly_mod_scale_local(a0a2, Z(-1), modn), t0, modn)
-      te, t0 = _poly_mod_add_local(left, right, modn), t1
+      def _tv612_0 = _poly_mod_add_local(left, right, modn)
+      def _tv612_1 = t1
+      te = _tv612_0
+      t0 = _tv612_1
       t1 = te
       k += 1
    }
@@ -897,7 +909,10 @@ fn poly_gcd_primitive(list a, list b) list {
    mut v = poly_primitive_part(b)
    while poly_degree(v) >= 0 {
       def r = poly_pseudo_remainder(u, v)
-      u, v = v, r
+      def _tv900_0 = v
+      def _tv900_1 = r
+      u = _tv900_0
+      v = _tv900_1
    }
    u
 }

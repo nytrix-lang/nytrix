@@ -797,25 +797,49 @@ fn md5_into(ptr data, int n, ptr out) bool {
          mut int f = 0
          mut int g = 0
          if i < 16 {
-            f, g = _or32(_and32(b, c), _and32(_not32(b), d)), i
+            def _tv800_0 = _or32(_and32(b, c), _and32(_not32(b), d))
+            def _tv800_1 = i
+            f = _tv800_0
+            g = _tv800_1
          } else if i < 32 {
-            f, g = _or32(_and32(d, b), _and32(_not32(d), c)), (5 * i + 1) % 16
+            def _tv802_0 = _or32(_and32(d, b), _and32(_not32(d), c))
+            def _tv802_1 = (5 * i + 1) % 16
+            f = _tv802_0
+            g = _tv802_1
          } else if i < 48 {
-            f, g = _xor32(_xor32(b, c), d), (3 * i + 5) % 16
+            def _tv804_0 = _xor32(_xor32(b, c), d)
+            def _tv804_1 = (3 * i + 5) % 16
+            f = _tv804_0
+            g = _tv804_1
          } else {
-            f, g = _xor32(c, _or32(b, _not32(d))), (7 * i) % 16
+            def _tv806_0 = _xor32(c, _or32(b, _not32(d)))
+            def _tv806_1 = (7 * i) % 16
+            f = _tv806_0
+            g = _tv806_1
          }
          def int M_g = _load_le32(m, off + g * 4)
          def int round_sum = _add32(_add32(_add32(a, f), K[i]), M_g)
          def int shift = S[i]
          def int rotated = ((round_sum << shift) | (round_sum >> (32 - shift))) & 0xffffffff
          def int temp = _add32(b, rotated)
-         a, d = d, c
-         c, b = b, temp
+         def _tv813_0 = d
+         def _tv813_1 = c
+         a = _tv813_0
+         d = _tv813_1
+         def _tv814_0 = b
+         def _tv814_1 = temp
+         c = _tv814_0
+         b = _tv814_1
          i += 1
       }
-      h0, h1 = _u32(h0 + a), _u32(h1 + b)
-      h2, h3 = _u32(h2 + c), _u32(h3 + d)
+      def _tv817_0 = _u32(h0 + a)
+      def _tv817_1 = _u32(h1 + b)
+      h0 = _tv817_0
+      h1 = _tv817_1
+      def _tv818_0 = _u32(h2 + c)
+      def _tv818_1 = _u32(h3 + d)
+      h2 = _tv818_0
+      h3 = _tv818_1
       off = off + 64
    }
    free(m)
@@ -1104,20 +1128,38 @@ fn _ripemd160_pure(any data) list {
       while i < 80 {
          def tl0 = _add32(_add32(_add32(al, _ripemd160_f(i, bl, cl, dl)), _ripemd160_word(msg, off, _RIPEMD160_R[i])), _ripemd160_k(i))
          def tl = _add32(_rotl32(tl0, _RIPEMD160_S[i]), el)
-         al, el = el, dl
-         dl, cl = _rotl32(cl, 10), bl
+         def _tv1107_0 = el
+         def _tv1107_1 = dl
+         al = _tv1107_0
+         el = _tv1107_1
+         def _tv1108_0 = _rotl32(cl, 10)
+         def _tv1108_1 = bl
+         dl = _tv1108_0
+         cl = _tv1108_1
          bl = tl
          def jr = 79 - i
          def tr0 = _add32(_add32(_add32(ar, _ripemd160_f(jr, br, cr, dr)), _ripemd160_word(msg, off, _RIPEMD160_RP[i])), _ripemd160_kp(i))
          def tr = _add32(_rotl32(tr0, _RIPEMD160_SP[i]), er)
-         ar, er = er, dr
-         dr, cr = _rotl32(cr, 10), br
+         def _tv1113_0 = er
+         def _tv1113_1 = dr
+         ar = _tv1113_0
+         er = _tv1113_1
+         def _tv1114_0 = _rotl32(cr, 10)
+         def _tv1114_1 = br
+         dr = _tv1114_0
+         cr = _tv1114_1
          br = tr
          i += 1
       }
       def t = _add32(_add32(h1, cl), dr)
-      h1, h2 = _add32(_add32(h2, dl), er), _add32(_add32(h3, el), ar)
-      h3, h4 = _add32(_add32(h4, al), br), _add32(_add32(h0, bl), cr)
+      def _tv1119_0 = _add32(_add32(h2, dl), er)
+      def _tv1119_1 = _add32(_add32(h3, el), ar)
+      h1 = _tv1119_0
+      h2 = _tv1119_1
+      def _tv1120_0 = _add32(_add32(h4, al), br)
+      def _tv1120_1 = _add32(_add32(h0, bl), cr)
+      h3 = _tv1120_0
+      h4 = _tv1120_1
       h0 = t
       off += 64
    }
@@ -1388,7 +1430,10 @@ fn _hash_hmac_bytes(any key, any data, str digest_name) list {
    mut o_key_pad, i_key_pad = [], []
    mut i = 0
    while i < block_size {
-      o_key_pad, i_key_pad = o_key_pad.append(key_bytes.get(i) ^ 0x5c), i_key_pad.append(key_bytes.get(i) ^ 0x36)
+      def _tv1391_0 = o_key_pad.append(key_bytes.get(i) ^ 0x5c)
+      def _tv1391_1 = i_key_pad.append(key_bytes.get(i) ^ 0x36)
+      o_key_pad = _tv1391_0
+      i_key_pad = _tv1391_1
       i += 1
    }
    mut inner = clone(i_key_pad)
