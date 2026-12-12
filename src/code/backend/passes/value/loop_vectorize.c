@@ -8035,6 +8035,88 @@ static bool nyr_loop_vectorize_f64_update(nyr_func_t *f) {
 }
 #undef FU_REJECT
 
+/*
+ * A constant-start IV vector ({c, c+s, c+2s, c+3s}) is built in the loop's
+ * preheader as four stack stores and a vector load. When that preheader sits
+ * in an outer loop, every outer iteration rebuilds it and the 32-byte load
+ * cannot forward from the 8-byte stores. The slot and its stores depend on
+ * nothing but constants, so move them to function entry, where they run
+ * once; the load stays put so the vector's live range stays inside the loop
+ * nest (an entry-defined vector would be spilled across calls).
+ * NYTRIX_NO_VEC_INIT_HOIST=1 disables this.
+ */
+static bool lv_is_const_def(const nyr_func_t *f, size_t i, int *dst) {
+  if (f->data[i].op != NYIR_CONST_I64 || f->data[i].dst < 0)
+    return false;
+  *dst = f->data[i].dst;
+  return true;
+}
+
+static bool lv_hoist_const_iv_inits(nyr_func_t *f) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_INIT_HOIST");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  if (disabled || !f)
+    return true;
+  enum { LEN = 16 };
+  size_t entry_end = 0; /* first control-flow instruction */
+  while (entry_end < f->len && f->data[entry_end].op != NYIR_LABEL &&
+         f->data[entry_end].op != NYIR_BR && f->data[entry_end].op != NYIR_BR_IF &&
+         f->data[entry_end].op != NYIR_RET)
+    ++entry_end;
+  for (size_t i = entry_end; i + LEN <= f->len; ++i) {
+    const nyr_inst_t *d = &f->data[i];
+    if (d->op != NYIR_ALLOCA || d->imm != 32 || d->dst < 0)
+      continue;
+    int slot = d->dst, c0 = -1, ok = -1, ck = -1;
+    bool shape = lv_is_const_def(f, i + 1, &c0) &&
+                 f->data[i + 2].op == NYIR_STORE_I64 &&
+                 f->data[i + 2].a == slot && f->data[i + 2].c == c0;
+    for (int k = 0; k < 3 && shape; ++k) {
+      size_t b = i + 3 + (size_t)k * 4;
+      const nyr_inst_t *add = &f->data[b + 1], *st = &f->data[b + 3];
+      shape = lv_is_const_def(f, b, &ok) && add->op == NYIR_ADD_I64 &&
+              add->a == slot && add->b == ok && add->dst >= 0 &&
+              lv_is_const_def(f, b + 2, &ck) && st->op == NYIR_STORE_I64 &&
+              st->a == add->dst && st->c == ck;
+    }
+    const nyr_inst_t *ld = &f->data[i + LEN - 1];
+    shape = shape && ld->op == NYIR_VEC8_LOAD_I64 && ld->a == slot &&
+            ld->dst >= 0;
+    if (!shape)
+      continue;
+    /* The slot and its lane addresses must be private to the range. */
+    bool private_slot = true;
+    for (size_t j = 0; j < f->len && private_slot; ++j) {
+      if (j >= i && j < i + LEN)
+        continue;
+      const nyr_inst_t *u = &f->data[j];
+      int ops[6] = {u->a, u->b, u->c, u->d, u->e, u->f};
+      for (int o = 0; o < 6; ++o)
+        for (size_t r = i; r < i + LEN - 1; ++r)
+          if (ops[o] >= 0 && ops[o] == f->data[r].dst)
+            private_slot = false;
+      for (size_t q = 0; q < u->phi_incoming_len && private_slot; ++q)
+        for (size_t r = i; r < i + LEN - 1; ++r)
+          if (u->phi_incoming[q].value == f->data[r].dst)
+            private_slot = false;
+    }
+    if (!private_slot)
+      continue;
+    enum { MOVE = LEN - 1 }; /* everything but the load */
+    nyr_inst_t tmp[MOVE];
+    memcpy(tmp, &f->data[i], sizeof(tmp));
+    memmove(&f->data[entry_end + MOVE], &f->data[entry_end],
+            (i - entry_end) * sizeof(*f->data));
+    memcpy(&f->data[entry_end], tmp, sizeof(tmp));
+    entry_end += MOVE;
+    i += LEN - 1;
+  }
+  return true;
+}
+
 static bool nyr_loop_vectorize_impl(nyr_func_t *f,
                                     bool supports_vec8_i64_broadcast) {
   if (!f || f->len < 8 || f->next_value <= 0)
@@ -8081,6 +8163,7 @@ static bool nyr_loop_vectorize_impl(nyr_func_t *f,
       return nyr_loop_vectorize_f64_update(f);
     return true;
   }
+  lv_hoist_const_iv_inits(&work);
   char err[256] = {0};
   if (!nyr_ir_verify(&work, err, sizeof(err))) {
     if (nyr_vector_trace_enabled())
