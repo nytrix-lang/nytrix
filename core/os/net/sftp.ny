@@ -9,6 +9,7 @@ module core.os.net.sftp(sftp_parse_packet, sftp_init_packet, sftp_request_packet
    sftp_start, sftp_client_open, sftp_client_read, sftp_client_write,
    sftp_client_close, sftp_download_file, sftp_upload_file, sftp_shutdown)
 use core
+use core.os.net.bytes (net_str_u32, net_str_be32)
 use core.math.bin (bytes_to_str)
 use core.os.net.err (NET_OK, NET_EPROTO, NET_EOVERFLOW, NET_EAGAIN)
 use core.os.net.ssh (ssh_channel_open_session, ssh_channel_request,
@@ -16,15 +17,11 @@ use core.os.net.ssh (ssh_channel_open_session, ssh_channel_request,
 
 def SFTP_MAX_PACKET=16777216
 
-fn _sftp_u32(int n) str { bytes_to_str([(n>>24)&255,(n>>16)&255,(n>>8)&255,n&255]) }
-
-fn _sftp_be32(str s,int p) int { ((load8(s,p)&255)<<24)|((load8(s,p+1)&255)<<16)|((load8(s,p+2)&255)<<8)|(load8(s,p+3)&255) }
-
-fn sftp_string(str s) str { _sftp_u32(s.len)+s }
+fn sftp_string(str s) str { net_str_u32(s.len)+s }
 
 fn sftp_parse_packet(str packet) dict {
    if packet.len<5||packet.len>SFTP_MAX_PACKET+4 { return {"ok":false,"error":NET_EPROTO} }
-   def n=_sftp_be32(packet,0)
+   def n=net_str_be32(packet,0)
    if n<1||n>SFTP_MAX_PACKET||n+4!=packet.len { return {"ok":false,"error":n>SFTP_MAX_PACKET?NET_EOVERFLOW:NET_EPROTO} }
    {"ok":true,"error":NET_OK,"length":n,"type":load8(packet,4)&255,
       "body":slice(packet,5,packet.len,1),"raw":packet,"remainder":""}
@@ -32,33 +29,33 @@ fn sftp_parse_packet(str packet) dict {
 
 fn sftp_init_packet(int version=3) str {
    if version<3||version>6 { return "" }
-   def body=bytes_to_str([1])+_sftp_u32(version)
-   _sftp_u32(body.len)+body
+   def body=bytes_to_str([1])+net_str_u32(version)
+   net_str_u32(body.len)+body
 }
 
 fn sftp_request_packet(int typ,int request_id,str body="") str {
    if typ<3||typ>20||request_id<1||request_id>2147483647 { return "" }
-   def payload=bytes_to_str([typ&255])+_sftp_u32(request_id)+body
+   def payload=bytes_to_str([typ&255])+net_str_u32(request_id)+body
    if payload.len>SFTP_MAX_PACKET { return "" }
-   _sftp_u32(payload.len)+payload
+   net_str_u32(payload.len)+payload
 }
 
 fn _sftp_u64(int n) str {
    if n<0 { return "" }
    def high=n/4294967296
    def low=n-high*4294967296
-   _sftp_u32(high)+_sftp_u32(low)
+   net_str_u32(high)+net_str_u32(low)
 }
 
 fn sftp_open_request(int request_id,str path,int flags=1) str {
    if path.len==0||path.len>65535||flags<1||flags>123||(flags&~123)!=0 { return "" }
-   sftp_request_packet(3,request_id,sftp_string(path)+_sftp_u32(flags)+_sftp_u32(0))
+   sftp_request_packet(3,request_id,sftp_string(path)+net_str_u32(flags)+net_str_u32(0))
 }
 
 fn sftp_read_request(int request_id,str handle,int offset,int length) str {
    def off=_sftp_u64(offset)
    if handle.len==0||handle.len>65535||off.len!=8||length<1||length>16777216 { return "" }
-   sftp_request_packet(5,request_id,sftp_string(handle)+off+_sftp_u32(length))
+   sftp_request_packet(5,request_id,sftp_string(handle)+off+net_str_u32(length))
 }
 
 fn sftp_write_request(int request_id,str handle,int offset,str data) str {
@@ -77,27 +74,27 @@ fn sftp_parse_status(dict packet) dict {
    mut raw=""
    if is_str(packet.get("raw","")) { raw=packet.get("raw","") }
    if raw.len<13 { return {"ok":false,"error":NET_EPROTO} }
-   def code=_sftp_be32(raw,9)
+   def code=net_str_be32(raw,9)
    if code>8 { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"error":NET_OK,"status":code,"request_id":_sftp_be32(raw,5)}
+   {"ok":true,"error":NET_OK,"status":code,"request_id":net_str_be32(raw,5)}
 }
 
 fn sftp_parse_handle(dict packet) dict {
    if !packet.get("ok",false)||int(packet.get("type",0))!=102 { return {"ok":false,"error":NET_EPROTO} }
    def raw=to_str(packet.get("raw",""))
    if raw.len<13 { return {"ok":false,"error":NET_EPROTO} }
-   def n=_sftp_be32(raw,9)
+   def n=net_str_be32(raw,9)
    if n<1||n>65535||13+n!=raw.len { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"error":NET_OK,"request_id":_sftp_be32(raw,5),"handle":slice(raw,13,13+n,1)}
+   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"handle":slice(raw,13,13+n,1)}
 }
 
 fn sftp_parse_data(dict packet) dict {
    if !packet.get("ok",false)||int(packet.get("type",0))!=103 { return {"ok":false,"error":NET_EPROTO} }
    def raw=to_str(packet.get("raw",""))
    if raw.len<13 { return {"ok":false,"error":NET_EPROTO} }
-   def n=_sftp_be32(raw,9)
+   def n=net_str_be32(raw,9)
    if n>16777216||13+n!=raw.len { return {"ok":false,"error":NET_EPROTO} }
-   {"ok":true,"error":NET_OK,"request_id":_sftp_be32(raw,5),"data":slice(raw,13,13+n,1)}
+   {"ok":true,"error":NET_OK,"request_id":net_str_be32(raw,5),"data":slice(raw,13,13+n,1)}
 }
 
 fn _sftp_as_bytes(str value) list<int> {
@@ -117,7 +114,7 @@ fn _sftp_read_packet(dict session) dict {
    mut tries=0
    while tries<512 {
       if buffer.len>=4 {
-         def length=_sftp_be32(buffer,0)
+         def length=net_str_be32(buffer,0)
          if length<1||length>SFTP_MAX_PACKET { return {"ok":false,"error":NET_EOVERFLOW,"session":session} }
          if buffer.len>=length+4 {
             def packet=sftp_parse_packet(slice(buffer,0,length+4,1))
@@ -150,7 +147,7 @@ fn _sftp_exchange(dict session,str request,int request_id,int expected_type) dic
    def packet=received.get("packet",{})
    def typ=int(packet.get("type",0))
    def raw=to_str(packet.get("raw",""))
-   if raw.len<9||_sftp_be32(raw,5)!=request_id||(typ!=expected_type&&typ!=101) {
+   if raw.len<9||net_str_be32(raw,5)!=request_id||(typ!=expected_type&&typ!=101) {
       return {"ok":false,"error":NET_EPROTO,"stage":"sftp-response-mismatch","session":session}
    }
    if typ==101 {
@@ -186,10 +183,10 @@ fn sftp_start(dict session) dict {
    session=received.get("session",session)
    def version=received.get("packet",{})
    def raw=to_str(version.get("raw",""))
-   if int(version.get("type",0))!=2||raw.len!=9||_sftp_be32(raw,5)<3||_sftp_be32(raw,5)>6 {
+   if int(version.get("type",0))!=2||raw.len!=9||net_str_be32(raw,5)<3||net_str_be32(raw,5)>6 {
       return {"ok":false,"error":NET_EPROTO,"stage":"sftp-version","session":session}
    }
-   {"ok":true,"error":NET_OK,"version":_sftp_be32(raw,5),"session":session.set("sftp_ready",true)}
+   {"ok":true,"error":NET_OK,"version":net_str_be32(raw,5),"session":session.set("sftp_ready",true)}
 }
 
 fn sftp_client_open(dict session,str path,int flags=1) dict {

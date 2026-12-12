@@ -10,6 +10,7 @@ module core.os.net.x509(x509_der_tlv, x509_parse_der, x509_match_host,
    x509_verify_chain, x509_verify_chain_with_roots, x509_pem_certificates, x509_load_system_roots,
    x509_root_index, x509_reset_system_roots, x509_load_roots, x509_parse_time)
 use core
+use core.os.net.bytes (net_bytes_eq)
 use core.str (split, strip, startswith)
 use core.os
 use core.os.time as wallclock
@@ -50,16 +51,6 @@ fn _x_copy(any b, int off, int len) list<int> {
       i += 1
    }
    out
-}
-
-fn _x_list_equal(list a, list b) bool {
-   if a.len!=b.len { return false }
-   mut i=0
-   while i<a.len {
-      if (int(a[i])&255)!=(int(b[i])&255) { return false }
-      i+=1
-   }
-   true
 }
 
 ;; Returns tag/value offset/value length/next offset. end is exclusive.
@@ -352,7 +343,7 @@ fn _x_extensions(any b, dict wrapper, dict cert) dict {
       def raw_oid=_x_copy(b,oid["start"],oid["next"]-oid["start"])
       mut si=0
       while si<seen.len {
-         if _x_list_equal(seen.get(si),raw_oid) { return {"ok":false} }
+         if net_bytes_eq(seen.get(si),raw_oid) { return {"ok":false} }
          si+=1
       }
       seen=seen.append(raw_oid)
@@ -670,16 +661,16 @@ fn _x_same_public_key(dict a, dict b) bool {
    if a["alg"] == "rsa" {
       ;; SPKI parsing preserves RSA integers as DER byte lists; bigint_eq
       ;; accepts bigint operands, and treats unrelated list pointers as zero.
-      return _x_list_equal(a["n"],b["n"]) && _x_list_equal(a["e"],b["e"])
+      return net_bytes_eq(a["n"],b["n"]) && net_bytes_eq(a["e"],b["e"])
    }
-   _x_list_equal(a["point"],b["point"])
+   net_bytes_eq(a["point"],b["point"])
 }
 
 ;; Roots indexed under this certificate's subject and issuer, without
 ;; duplicates (a self-issued root appears under both keys).
 fn _x_root_candidates(dict index, dict c) list {
    def by_subject = index.get(c["subject"].hex, [])
-   if _x_list_equal(c["subject"], c["issuer"]) { return by_subject }
+   if net_bytes_eq(c["subject"], c["issuer"]) { return by_subject }
    mut out = by_subject
    def by_issuer = index.get(c["issuer"].hex, [])
    mut i = 0
@@ -716,7 +707,7 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
       }
       if i + 1 < chain.len {
          def parent = chain.get(i+1)
-         if !_x_list_equal(c["issuer"],parent["subject"]) { return {"ok":false,"error":NET_EPROTO} }
+         if !net_bytes_eq(c["issuer"],parent["subject"]) { return {"ok":false,"error":NET_EPROTO} }
          if !parent["is_ca"] || (parent["has_key_usage"] && !parent["key_cert_sign"]) || !_x_verify_sig(parent,c) { return {"ok":false,"error":NET_EPROTO} }
          if parent["path_len"] >= 0 && i > parent["path_len"] { return {"ok":false,"error":NET_EPROTO} }
       } else {
@@ -727,17 +718,17 @@ fn x509_verify_chain_with_roots(list chain, list roots, str host, int now=0, str
          mut trusted=false
          while !trusted && r<candidates.len {
             def root=candidates.get(r)
-            if _x_list_equal(c["der"],root["der"]) && root["is_ca"] &&
+            if net_bytes_eq(c["der"],root["der"]) && root["is_ca"] &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] { trusted=true }
             ;; Cross-signed certificates can represent a trusted anchor when
             ;; the system store has the same subject and public key.
-            if !trusted && _x_list_equal(c["subject"],root["subject"]) && root["is_ca"] &&
+            if !trusted && net_bytes_eq(c["subject"],root["subject"]) && root["is_ca"] &&
             (!root.get("has_key_usage",false) || root.get("key_cert_sign",false)) &&
             now>=root["not_before"] && now<=root["not_after"] &&
             (root["path_len"]<0 || chain.len-2<=root["path_len"]) &&
             _x_same_public_key(c["pubkey"],root["pubkey"]) { trusted=true }
-            if !trusted && _x_list_equal(c["issuer"],root["subject"]) && root["is_ca"] && (!root["has_key_usage"] || root["key_cert_sign"]) &&
+            if !trusted && net_bytes_eq(c["issuer"],root["subject"]) && root["is_ca"] && (!root["has_key_usage"] || root["key_cert_sign"]) &&
             now>=root["not_before"] && now<=root["not_after"] &&
             (root["path_len"]<0 || chain.len-2<=root["path_len"]) && _x_verify_sig(root,c) { trusted=true }
             r+=1

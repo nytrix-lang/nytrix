@@ -6,6 +6,7 @@
 module core.os.net.pop3(pop3_parse_status, pop3_connect, pop3_command, pop3_starttls,
    pop3_login, pop3_stat, pop3_retr, pop3_dele, pop3_quit, pop3_close)
 use core
+use core.os.net.text (net_has_ctl)
 use core.str (strip, startswith, find)
 use core.os.net.line (netline_read, netline_write, netline_close)
 use core.os.net.socket (socket_connect, socket_set_timeout_ms)
@@ -13,16 +14,6 @@ use core.os.net.tls13 (tls13_client_handshake)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def POP3_MAX_RESPONSE=16777216
-
-fn _pop3_has_ctl(str s) bool {
-   mut i = 0
-   while i < s.len {
-      def c = load8(s, i) & 255
-      if c < 32 || c == 127 { return true }
-      i += 1
-   }
-   false
-}
 
 fn pop3_parse_status(str line) dict {
    if line.len<3 || find(line,"\r")>=0 || find(line,"\n")>=0 { return {"ok":false,"error":NET_EPROTO} }
@@ -49,7 +40,7 @@ fn pop3_connect(str host,int port=110,int timeout_ms=10000) dict {
 }
 
 fn pop3_command(dict session,str command) dict {
-   if command.len==0||_pop3_has_ctl(command)||int(session.get("fd",-1))<0||session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if command.len==0||net_has_ctl(command)||int(session.get("fd",-1))<0||session.get("closed",false) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def sent=netline_write(session,command)
    if !sent.get("ok",false) { _=netline_close(session) return {"ok":false,"error":NET_EIO,"session":session} }
    def row=netline_read(sent.get("session",session))
@@ -72,7 +63,7 @@ fn pop3_starttls(dict session, list roots=[]) dict {
 }
 
 fn pop3_login(dict session,str user,str password) dict {
-   if !session.get("secure",false)||user.len==0||_pop3_has_ctl(user)||find(user," ")>=0||_pop3_has_ctl(password) { return {"ok":false,"error":NET_EINVAL,"session":session} }
+   if !session.get("secure",false)||user.len==0||net_has_ctl(user)||find(user," ")>=0||net_has_ctl(password) { return {"ok":false,"error":NET_EINVAL,"session":session} }
    def u=pop3_command(session,"USER "+user)
    if !u.get("ok",false) { return u }
    pop3_command(u.get("session",session),"PASS "+password)

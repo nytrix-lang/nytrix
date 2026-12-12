@@ -6,6 +6,7 @@
 ;; - core.os
 module core.os.net.curl(curl_available, curl_request, curl_request_raw, curl_get, curl_fetch)
 use core
+use core.os.net.text (net_has_ctl_header, net_is_token, net_opt_bool)
 use core.error
 use core.dict as _d
 use core.str
@@ -203,40 +204,15 @@ fn _timeout_sec(any v) int {
    v
 }
 
-fn _has_ctl(any s) bool {
-   if !is_str(s) { return true }
-   mut i = 0
-   def n = s.len
-   while i < n {
-      def c = load8(s, i) & 255
-      if (c < 32 && c != 9) || c == 127 { return true }
-      i += 1
-   }
-   false
-}
-
 fn _ua(any v) str {
-   if !is_str(v) || v.len == 0 || _has_ctl(v) { return "nytrix/1.0" }
+   if !is_str(v) || v.len == 0 || net_has_ctl_header(v) { return "nytrix/1.0" }
    v
 }
 
 fn _method(any v) str {
    mut m = upper(strip(to_str(v)))
-   if m.len == 0 || _has_ctl(m) { return "GET" }
+   if m.len == 0 || net_has_ctl_header(m) { return "GET" }
    m
-}
-
-fn _opt_bool(any options, str name, bool fallback) bool {
-   if !is_dict(options) || !options.contains(name) { return fallback }
-   def v = options.get(name)
-   ;; A stored bool is `any` here. Dynamic `!= 0` treats `false` as unequal
-   ;; to 0, so truthiness is the test that keeps `follow: false` off.
-   if !v { return false }
-   if is_str(v) {
-      def s = lower(strip(v))
-      return !(s == "" || s == "0" || s == "false" || s == "off" || s == "no")
-   }
-   true
 }
 
 fn _opt_has(any options, str name) bool {
@@ -265,7 +241,7 @@ fn _opt_int_any(any options, list names, int fallback, int min_v, int max_v) int
 fn _opt_str(any options, str name, str fallback="") str {
    if !is_dict(options) { return fallback }
    def v = options.get(name, fallback)
-   if !is_str(v) || _has_ctl(v) { return fallback }
+   if !is_str(v) || net_has_ctl_header(v) { return fallback }
    v
 }
 
@@ -344,11 +320,11 @@ fn _curl_postredir(any v) int {
 }
 
 fn _log_enabled(any options, str want) bool {
-   _opt_bool(options, "curl_log", true) && netctx.log_enabled(options, want)
+   net_opt_bool(options, "curl_log", true) && netctx.log_enabled(options, want)
 }
 
 fn _curl_log(any options, str want, str msg) int {
-   if !_opt_bool(options, "curl_log", true) { return 0 }
+   if !net_opt_bool(options, "curl_log", true) { return 0 }
    netctx.log_line("curl", want, msg, options)
 }
 
@@ -359,7 +335,7 @@ fn _headers_slist(any headers) any {
       mut j = 0
       while j < headers.len {
          def line = to_str(headers.get(j))
-         if line.len > 0 && !_has_ctl(line) { sl0 = calls.pointer2(_p_slist_append, sl0, cstr(line)) }
+         if line.len > 0 && !net_has_ctl_header(line) { sl0 = calls.pointer2(_p_slist_append, sl0, cstr(line)) }
          j += 1
       }
       return sl0
@@ -372,9 +348,9 @@ fn _headers_slist(any headers) any {
       def pair = items.get(i)
       def k = pair.get(0)
       def v = pair.get(1)
-      if is_str(k) && strip(k).len > 0 && !_has_ctl(k) {
+      if is_str(k) && strip(k).len > 0 && !net_has_ctl_header(k) {
          def vv = is_str(v) ? v : to_str(v)
-         if !_has_ctl(vv) { sl = calls.pointer2(_p_slist_append, sl, cstr(strip(k) + ": " + vv)) }
+         if !net_has_ctl_header(vv) { sl = calls.pointer2(_p_slist_append, sl, cstr(strip(k) + ": " + vv)) }
       }
       i += 1
    }
@@ -387,7 +363,7 @@ fn _string_slist(any values) any {
    mut i = 0
    while i < values.len {
       def v = to_str(values.get(i))
-      if v.len > 0 && !_has_ctl(v) { sl = calls.pointer2(_p_slist_append, sl, cstr(v)) }
+      if v.len > 0 && !net_has_ctl_header(v) { sl = calls.pointer2(_p_slist_append, sl, cstr(v)) }
       i += 1
    }
    sl
@@ -465,20 +441,6 @@ fn _http1_authority(str host, int port) str {
    mut h = host
    if find(h, ":") >= 0 && !startswith(h, "[") { h = "[" + h + "]" }
    if port == 80 { h } else { h + ":" + to_str(port) }
-}
-
-fn _http1_valid_token(str s) bool {
-   if s.len == 0 { return false }
-   mut i = 0
-   while i < s.len {
-      def c = load8(s, i) & 255
-      if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-         c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
-         c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
-         c == 96 || c == 124 || c == 126) { return false }
-      i += 1
-   }
-   true
 }
 
 fn _http1_same_origin(str url_a, str url_b) bool {
@@ -567,7 +529,7 @@ fn _http1_exchange(str method, str url, any data, any headers, int timeout_sec, 
          def pair = items.get(i)
          def k = strip(to_str(pair.get(0)))
          def v = strip(to_str(pair.get(1)))
-         if k.len > 0 && v.len > 0 && _http1_valid_token(k) && !_has_ctl(v) { extra_headers = extra_headers + k + ": " + v + "\r\n" }
+         if k.len > 0 && v.len > 0 && net_is_token(k) && !net_has_ctl_header(v) { extra_headers = extra_headers + k + ": " + v + "\r\n" }
          i += 1
       }
    } elif is_list(headers) || is_tuple(headers) {
@@ -575,9 +537,9 @@ fn _http1_exchange(str method, str url, any data, any headers, int timeout_sec, 
       while j < headers.len {
          def line = strip(to_str(headers.get(j)))
          def colon = find(line, ":")
-         if colon > 0 && !_has_ctl(line) {
+         if colon > 0 && !net_has_ctl_header(line) {
             def k = strip(slice(line, 0, colon))
-            if _http1_valid_token(k) { extra_headers = extra_headers + line + "\r\n" }
+            if net_is_token(k) { extra_headers = extra_headers + line + "\r\n" }
          }
          j += 1
       }
@@ -639,7 +601,7 @@ fn _http1_exchange(str method, str url, any data, any headers, int timeout_sec, 
 fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_sec=60, any user_agent="nytrix/1.0", any options=0) dict {
    "Performs a plaintext HTTP/1.1 request via socket and returns parsed status, headers, and body."
    def m = _method(method)
-   if !is_str(url) || url.len == 0 || _has_ctl(url) { return _http1_fail(m, url, "invalid URL") }
+   if !is_str(url) || url.len == 0 || net_has_ctl_header(url) { return _http1_fail(m, url, "invalid URL") }
    def low = lower(url)
    if startswith(low, "https://") { return _http1_fail(m, url, "https requires libcurl(TLS)") }
    if !startswith(low, "http://") { return _http1_fail(m, url, "unsupported URL scheme; plaintext fallback supports http://") }
@@ -652,7 +614,7 @@ fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_se
    mut current_headers = headers
    mut redirects = 0
    mut final = _http1_fail(m, url, "request failed")
-   def follow = _opt_bool(options, "follow", true)
+   def follow = net_opt_bool(options, "follow", true)
    def max_redirects = _opt_int(options, "max_redirects", 10, 0, 100)
    while true {
       def parsed = _http1_exchange(current_method, current_url, current_data, current_headers, timeout_v, ua_v, options)
@@ -663,7 +625,7 @@ fn _http1_request(any method, any url, any data=0, any headers=0, any timeout_se
       def response_headers = parsed.get("headers", dict(0))
       def location = is_dict(response_headers) ? response_headers.get("location", "") : ""
       if !is_str(location) || strip(location).len == 0 { break }
-      if _has_ctl(location) { final = _http1_fail(current_method, current_url, "invalid redirect location") break }
+      if net_has_ctl_header(location) { final = _http1_fail(current_method, current_url, "invalid redirect location") break }
       if redirects >= max_redirects {
          final = final.set("error", "too many redirects")
          final = final.set("ok", false)
@@ -700,7 +662,7 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
       calls.any1(_p_global_init, _CURL_GLOBAL_ALL)
       _curl_inited = true
    }
-   if !is_str(url) || url.len == 0 || _has_ctl(url) { return _curl_result("", "", m, url, 1) }
+   if !is_str(url) || url.len == 0 || net_has_ctl_header(url) { return _curl_result("", "", m, url, 1) }
    def low = lower(url)
    if !(startswith(low, "http://") || startswith(low, "https://")) { return _curl_result("", "", m, url, 1) }
    def timeout_v = _timeout_sec(timeout_sec)
@@ -742,9 +704,9 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    def ok_wr   = calls.any3(_p_easy_setopt, curl, _CURLOPT_WRITEDATA, body_fp) == 0
    def ok_hdr  = calls.any3(_p_easy_setopt, curl, _CURLOPT_HEADERDATA, header_fp) == 0
    def ok_meth = calls.any3(_p_easy_setopt, curl, _CURLOPT_CUSTOMREQUEST, cstr(m)) == 0
-   def ok_foll = calls.any3(_p_easy_setopt, curl, _CURLOPT_FOLLOWLOCATION, _opt_bool(options, "follow", true) ? 1 : 0) == 0
+   def ok_foll = calls.any3(_p_easy_setopt, curl, _CURLOPT_FOLLOWLOCATION, net_opt_bool(options, "follow", true) ? 1 : 0) == 0
    def ok_maxr = calls.any3(_p_easy_setopt, curl, _CURLOPT_MAXREDIRS, _opt_int(options, "max_redirects", 20, 0, 100)) == 0
-   def ok_fail = calls.any3(_p_easy_setopt, curl, _CURLOPT_FAILONERROR, _opt_bool(options, "fail_on_error", false) ? 1 : 0) == 0
+   def ok_fail = calls.any3(_p_easy_setopt, curl, _CURLOPT_FAILONERROR, net_opt_bool(options, "fail_on_error", false) ? 1 : 0) == 0
    def ok_to   = calls.any3(_p_easy_setopt, curl, _CURLOPT_TIMEOUT, timeout_v) == 0
    def ok_ua   = calls.any3(_p_easy_setopt, curl, _CURLOPT_USERAGENT, cstr(ua_v)) == 0
    def ok_sig  = calls.any3(_p_easy_setopt, curl, _CURLOPT_NOSIGNAL, 1) == 0
@@ -762,15 +724,15 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    if connect_timeout > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_CONNECTTIMEOUT, connect_timeout) == 0 }
    def connect_timeout_ms = _opt_int(options, "connect_timeout_ms", 0, 0, 2147483647)
    if connect_timeout_ms > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_CONNECTTIMEOUT_MS, connect_timeout_ms) == 0 }
-   if m == "HEAD" || _opt_bool(options, "nobody", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_NOBODY, 1) == 0 }
-   if m == "GET" && _opt_bool(options, "force_get", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_HTTPGET, 1) == 0 }
-   if m == "POST" && _opt_bool(options, "force_post", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_POST, 1) == 0 }
+   if m == "HEAD" || net_opt_bool(options, "nobody", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_NOBODY, 1) == 0 }
+   if m == "GET" && net_opt_bool(options, "force_get", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_HTTPGET, 1) == 0 }
+   if m == "POST" && net_opt_bool(options, "force_post", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_POST, 1) == 0 }
    def referer = _opt_str_any(options, ["referer", "referrer"], "")
    if referer.len > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_REFERER, cstr(referer)) == 0 }
-   if _opt_bool(options, "auto_referer", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_AUTOREFERER, 1) == 0 }
+   if net_opt_bool(options, "auto_referer", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_AUTOREFERER, 1) == 0 }
    if _opt_has(options, "accept_encoding") {
       ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_ACCEPT_ENCODING, cstr(_opt_str(options, "accept_encoding", ""))) == 0
-   } elif _opt_bool(options, "decompress", false) {
+   } elif net_opt_bool(options, "decompress", false) {
       ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_ACCEPT_ENCODING, cstr("")) == 0
    }
    def userpwd = _opt_str(options, "userpwd", "")
@@ -791,7 +753,7 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    if _opt_has(options, "proxy_auth") || proxy_userpwd.len > 0 || proxy_username.len > 0 {
       ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_PROXYAUTH, _curl_auth_mask(options.get("proxy_auth", "basic"), 1)) == 0
    }
-   def verify = _opt_bool(options, "verify", true)
+   def verify = net_opt_bool(options, "verify", true)
    ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_SSL_VERIFYPEER, verify ? 1 : 0) == 0
    ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_SSL_VERIFYHOST, verify ? 2 : 0) == 0
    def ca = _opt_str_any(options, ["ca", "ca_info", "cainfo"], "")
@@ -826,7 +788,7 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    if low_speed_limit > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_LOW_SPEED_LIMIT, low_speed_limit) == 0 }
    def low_speed_time = _opt_int(options, "low_speed_time", 0, 0, 2147483647)
    if low_speed_time > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_LOW_SPEED_TIME, low_speed_time) == 0 }
-   if _opt_bool(options, "tcp_keepalive", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_TCP_KEEPALIVE, 1) == 0 }
+   if net_opt_bool(options, "tcp_keepalive", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_TCP_KEEPALIVE, 1) == 0 }
    def unix_socket = _opt_str_any(options, ["unix_socket", "unix_socket_path"], "")
    if unix_socket.len > 0 { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_UNIX_SOCKET_PATH, cstr(unix_socket)) == 0 }
    if _opt_has(options, "resolve") {
@@ -838,9 +800,9 @@ fn _curl_request_impl(any method, any url, any data=0, any headers=0, any timeou
    if _opt_has(options, "post_redirects") {
       ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_POSTREDIR, _curl_postredir(options.get("post_redirects"))) == 0
    }
-   if _opt_bool(options, "verbose", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_VERBOSE, 1) == 0 }
+   if net_opt_bool(options, "verbose", false) { ok_extra = ok_extra && calls.any3(_p_easy_setopt, curl, _CURLOPT_VERBOSE, 1) == 0 }
    if _log_enabled(options, "debug") {
-      _curl_log(options, "debug", "timeout=" + to_str(timeout_v) + "s connect_timeout_ms=" + to_str(connect_timeout_ms) + " follow=" + to_str(_opt_bool(options, "follow", true)) + " redirects=" + to_str(_opt_int(options, "max_redirects", 20, 0, 100)))
+      _curl_log(options, "debug", "timeout=" + to_str(timeout_v) + "s connect_timeout_ms=" + to_str(connect_timeout_ms) + " follow=" + to_str(net_opt_bool(options, "follow", true)) + " redirects=" + to_str(_opt_int(options, "max_redirects", 20, 0, 100)))
    }
    mut ok_body = true
    if has_body {

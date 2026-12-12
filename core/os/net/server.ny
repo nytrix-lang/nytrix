@@ -11,6 +11,7 @@ module core.os.net.server(
 )
 
 use core
+use core.os.net.text (net_is_token, net_opt_bool)
 use core.dict as _d
 use core.str
 use core.os.args as process_args
@@ -103,18 +104,6 @@ fn header(any headers, str name, any fallback="") any {
    fallback
 }
 
-fn _opt_bool(any options, str key, bool fallback) bool {
-   if !is_dict(options) { return fallback }
-   def v = options.get(key, nil)
-   if v == nil { return fallback }
-   if is_int(v) { return v != 0 }
-   if is_str(v) {
-      def s = lower(strip(v))
-      return !(s == "" || s == "0" || s == "false" || s == "off" || s == "no")
-   }
-   v ? true : false
-}
-
 fn _opt_int(any options, str key, int fallback) int {
    if !is_dict(options) { return fallback }
    def v = options.get(key, fallback)
@@ -129,7 +118,7 @@ fn _opt_str(any options, str key, str fallback="") str {
 }
 
 fn _debug_enabled(any options=0) bool {
-   _opt_bool(options, "debug", false) || process_args.flag("--debug") || process_args.flag("--verbose") || process_args.flag("-v")
+   net_opt_bool(options, "debug", false) || process_args.flag("--debug") || process_args.flag("--verbose") || process_args.flag("-v")
 }
 
 fn _clip(any value, int limit) str {
@@ -162,7 +151,7 @@ fn server_url(str host, int port) str {
 
 fn serve_banner(str host, int port, any options=0) int {
    "Prints a formatted local-server banner."
-   if !_opt_bool(options, "banner", true) { return 0 }
+   if !net_opt_bool(options, "banner", true) { return 0 }
    def name = _opt_str(options, "name", "Ny HTTP")
    def url = server_url(host, port)
    print(netctx.paint("Serving HTTP", "green", 1, options) + " " + netctx.paint(name, "cyan", 1, options))
@@ -177,7 +166,7 @@ fn serve_banner(str host, int port, any options=0) int {
 }
 
 fn _log_request(dict r, any options=0) int {
-   if !_opt_bool(options, "log", true) { return 0 }
+   if !net_opt_bool(options, "log", true) { return 0 }
    def req = r.get("request", 0)
    def method = is_dict(req) ? req.get("method", "?") : "?"
    def path = is_dict(req) ? req.get("path", "/") : "/"
@@ -237,20 +226,6 @@ fn redirect(str location, int status=302) dict {
    response("", status, {"location": location, "content-type": "text/plain; charset=utf-8"})
 }
 
-fn _is_tchar(int c) bool {
-   ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-      c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
-      c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
-      c == 96 || c == 124 || c == 126)
-}
-
-fn _is_token(str s) bool {
-   if s.len == 0 { return false }
-   mut i = 0
-   while i < s.len { if !_is_tchar(load8(s, i) & 255) { return false } i += 1 }
-   true
-}
-
 fn _has_any_ctl(str s) bool {
    mut i = 0
    while i < s.len {
@@ -299,7 +274,7 @@ fn _headers_wire(any headers) str {
          def pair = items[i]
          def k = to_str(pair.get(0))
          def v = to_str(pair.get(1))
-         if _is_token(k) && !_has_value_ctl(v) {
+         if net_is_token(k) && !_has_value_ctl(v) {
             b = builder_append(b, k + ": " + v + "\r\n")
          }
          i += 1
@@ -361,7 +336,7 @@ fn parse_request(any raw, any peer="") dict {
    def parts = split(first, " ")
    if parts.len != 3 { return req }
    def method = to_str(parts[0])
-   if method.len > 32 || !_is_token(method) { return req }
+   if method.len > 32 || !net_is_token(method) { return req }
    req["method"] = method
    def request_target = to_str(parts[1])
    if request_target.len == 0 || request_target.len > 8192 || _has_any_ctl(request_target) { return req }
@@ -395,7 +370,7 @@ fn parse_request(any raw, any peer="") dict {
       def c = find(line, ":")
       if c <= 0 { return req }
       def raw_name = slice(line, 0, c)
-      if !_is_token(raw_name) { return req }
+      if !net_is_token(raw_name) { return req }
       def name = lower(raw_name)
       def val = strip(slice(line, c + 1, line.len))
       if _has_value_ctl(val) { return req }

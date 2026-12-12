@@ -10,6 +10,7 @@ module core.os.net.context(
 )
 
 use core
+use core.os.net.text (net_truthy)
 use core.str
 use core.os.prim (env)
 
@@ -28,22 +29,12 @@ fn _env_int_or(str key, int fallback) int {
    fallback
 }
 
-fn _truthy(any v, bool fallback=false) bool {
-   if v == nil || v == 0 { return fallback }
-   if is_int(v) { return v != 0 }
-   if is_str(v) {
-      def s = lower(strip(v))
-      return !(s == "" || s == "0" || s == "false" || s == "off" || s == "no" || s == "never")
-   }
-   v ? true : false
-}
-
 fn _verbose_default() bool {
    def v = env("NY_NET_VERBOSE")
    if v == nil || v == 0 { return false }
    if is_int(v) { return v != 0 }
    if !is_str(v) { return true }
-   _truthy(v, false)
+   net_truthy(v, false)
 }
 
 fn level_value(any level) int {
@@ -99,12 +90,12 @@ fn chunk_size() int {
 
 fn color_enabled(any options=0) bool {
    "Returns whether network logs should use ANSI color."
-   if is_dict(options) && options.get("color", nil) != nil { return _truthy(options.get("color"), true) }
+   if is_dict(options) && options.get("color", nil) != nil { return net_truthy(options.get("color"), true) }
    if _default_color >= 0 { return _default_color != 0 }
    def no = env("NO_COLOR")
    if no != nil && no != 0 && to_str(no).len > 0 { return false }
    def c = env("NY_NET_COLOR")
-   if is_str(c) && strip(c).len > 0 { return _truthy(c, true) }
+   if is_str(c) && strip(c).len > 0 { return net_truthy(c, true) }
    true
 }
 
@@ -169,7 +160,7 @@ fn set_context(any options=0) dict {
       if options.get("timeout_ms", nil) != nil { _default_timeout_ms = max(0, atoi(to_str(options.get("timeout_ms")))) }
       if options.get("timeout", nil) != nil { _default_timeout_ms = max(0, atoi(to_str(options.get("timeout"))) * 1000) }
       if options.get("chunk_size", nil) != nil { _default_chunk_size = max(0, min(1048576, atoi(to_str(options.get("chunk_size"))))) }
-      if options.get("color", nil) != nil { _default_color = _truthy(options.get("color"), true) ? 1 : 0 }
+      if options.get("color", nil) != nil { _default_color = net_truthy(options.get("color"), true) ? 1 : 0 }
    }
    context()
 }

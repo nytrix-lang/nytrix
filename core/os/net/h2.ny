@@ -12,6 +12,7 @@ module core.os.net.h2(h2_frame_encode, h2_frame_parse, h2_settings_encode,
    h2_connection_new, h2_client_preface, h2_request, h2_feed, h2_response,
    h2_ping, h2_goaway, h2_client_request, h2_client_request_fd, h2_error_name)
 use core
+use core.os.net.bytes (net_cat, net_put_u32, net_be32, net_be16)
 use core.str (lower)
 use core.math.bin (bytes_to_str)
 use core.os.net.qpack (qpack_huffman_encode, qpack_huffman_decode, qpack_string_decode)
@@ -83,25 +84,6 @@ fn h2_error_name(int code) str {
    "UNKNOWN"
 }
 
-fn _h2_cat(list a, list b) list<int> {
-   mut list<int> out = list(a.len + b.len)
-   mut j = 0
-   while j < a.len { out[j] = int(a[j]) & 255 j += 1 }
-   mut i = 0
-   while i < b.len { out[a.len + i] = int(b[i]) & 255 i += 1 }
-   out
-}
-
-fn _h2_u32(list a, int x) list<int> {
-   a.append((x >> 24) & 255).append((x >> 16) & 255).append((x >> 8) & 255).append(x & 255)
-}
-
-fn _h2_be32(list b, int p) int {
-   ((int(b[p]) & 255) << 24) | ((int(b[p + 1]) & 255) << 16) | ((int(b[p + 2]) & 255) << 8) | (int(b[p + 3]) & 255)
-}
-
-fn _h2_be16(list b, int p) int { ((int(b[p]) & 255) << 8) | (int(b[p + 1]) & 255) }
-
 fn _h2_str_bytes(str s) list<int> {
    mut list<int> out = list(s.len)
    mut i = 0
@@ -123,8 +105,8 @@ fn h2_frame_encode(int typ, int flags, int stream, list payload) list<int> {
    if typ < 0 || typ > 255 || flags < 0 || flags > 255 || stream < 0 || stream > H2_MAX_WINDOW { return [] }
    if payload.len > H2_MAX_FRAME_LIMIT { return [] }
    mut out = [(payload.len >> 16) & 255, (payload.len >> 8) & 255, payload.len & 255, typ, flags]
-   out = _h2_u32(out, stream)
-   _h2_cat(out, payload)
+   out = net_put_u32(out, stream)
+   net_cat(out, payload)
 }
 
 fn h2_frame_parse(list buf, int pos=0, int max_frame=16384) dict {
@@ -134,7 +116,7 @@ fn h2_frame_parse(list buf, int pos=0, int max_frame=16384) dict {
    def n = ((int(buf[pos]) & 255) << 16) | ((int(buf[pos + 1]) & 255) << 8) | (int(buf[pos + 2]) & 255)
    if n > max_frame { return {"ok": false, "error": NET_EOVERFLOW, "h2_error": H2_FRAME_SIZE_ERROR} }
    if buf.len - pos < 9 + n { return {"ok": false, "error": NET_EAGAIN} }
-   def stream = _h2_be32(buf, pos + 5) & H2_MAX_WINDOW
+   def stream = net_be32(buf, pos + 5) & H2_MAX_WINDOW
    {"ok": true, "error": NET_OK, "type": int(buf[pos + 3]) & 255, "flags": int(buf[pos + 4]) & 255,
       "stream": stream, "payload": _h2_sub(buf, pos + 9, pos + 9 + n), "consumed": pos + 9 + n}
 }
@@ -149,7 +131,7 @@ fn h2_settings_encode(list pairs, bool ack=false) list<int> {
          def v = int(pairs[i][1])
          if id < 1 || id > 65535 || v < 0 || v > 4294967295 { return [] }
          payload = payload.append((id >> 8) & 255).append(id & 255)
-         payload = _h2_u32(payload, v)
+         payload = net_put_u32(payload, v)
          i += 1
       }
    }
@@ -163,7 +145,7 @@ fn h2_settings_parse(list payload) dict {
    mut ids = []
    mut p = 0
    while p < payload.len {
-      def id = _h2_be16(payload, p)
+      def id = net_be16(payload, p)
       def v = ((int(payload[p + 2]) & 255) << 24) | ((int(payload[p + 3]) & 255) << 16) | ((int(payload[p + 4]) & 255) << 8) | (int(payload[p + 5]) & 255)
       if id == 2 && v > 1 { return {"ok": false, "error": NET_EPROTO, "h2_error": H2_PROTOCOL_ERROR} }
       if id == 4 && v > H2_MAX_WINDOW { return {"ok": false, "error": NET_EPROTO, "h2_error": H2_FLOW_CONTROL_ERROR} }
@@ -211,9 +193,9 @@ fn _hp_int_decode(list data, int pos, int prefix) dict {
 fn _hp_str_encode(str s) list<int> {
    def enc = qpack_huffman_encode(s)
    if enc.len > 0 && enc.len < s.len {
-      return _h2_cat(_hp_int_encode(enc.len, 7, 128), enc)
+      return net_cat(_hp_int_encode(enc.len, 7, 128), enc)
    }
-   _h2_cat(_hp_int_encode(s.len, 7, 0), _h2_str_bytes(s))
+   net_cat(_hp_int_encode(s.len, 7, 0), _h2_str_bytes(s))
 }
 
 fn hpack_state_new(int max_size=4096) dict {
@@ -309,15 +291,15 @@ fn hpack_encode(dict st, list fields) dict {
       if name.len == 0 { return {"ok": false, "error": NET_EINVAL, "state": st} }
       def hit = _hp_find(st, name, value)
       if _hp_sensitive(name) {
-         if int(hit[1]) > 0 { out = _h2_cat(out, _hp_int_encode(int(hit[1]), 4, 16)) }
-         else { out = out.append(16) out = _h2_cat(out, _hp_str_encode(name)) }
-         out = _h2_cat(out, _hp_str_encode(value))
+         if int(hit[1]) > 0 { out = net_cat(out, _hp_int_encode(int(hit[1]), 4, 16)) }
+         else { out = out.append(16) out = net_cat(out, _hp_str_encode(name)) }
+         out = net_cat(out, _hp_str_encode(value))
       } elif int(hit[0]) > 0 {
-         out = _h2_cat(out, _hp_int_encode(int(hit[0]), 7, 128))
+         out = net_cat(out, _hp_int_encode(int(hit[0]), 7, 128))
       } else {
-         if int(hit[1]) > 0 { out = _h2_cat(out, _hp_int_encode(int(hit[1]), 6, 64)) }
-         else { out = out.append(64) out = _h2_cat(out, _hp_str_encode(name)) }
-         out = _h2_cat(out, _hp_str_encode(value))
+         if int(hit[1]) > 0 { out = net_cat(out, _hp_int_encode(int(hit[1]), 6, 64)) }
+         else { out = out.append(64) out = net_cat(out, _hp_str_encode(name)) }
+         out = net_cat(out, _hp_str_encode(value))
          st = _hp_insert(st, name, value)
       }
       i += 1
@@ -401,17 +383,17 @@ fn h2_connection_new(int max_body=67108864, int max_header_list=65536, int initi
 fn h2_client_preface(dict conn) list<int> {
    "Connection preface: magic plus our SETTINGS(push disabled, advertised stream window)."
    def settings = [[2, 0], [4, int(conn["local_window"])], [6, int(conn["max_header_list"])]]
-   mut out = _h2_cat([], H2_MAGIC)
-   out = _h2_cat(out, h2_settings_encode(settings))
+   mut out = net_cat([], H2_MAGIC)
+   out = net_cat(out, h2_settings_encode(settings))
    if int(conn["local_window"]) > H2_DEFAULT_WINDOW {
       ;; Raise the connection window to match the stream window.
-      out = _h2_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, 0, _h2_u32([], int(conn["local_window"]) - H2_DEFAULT_WINDOW)))
+      out = net_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, 0, net_put_u32([], int(conn["local_window"]) - H2_DEFAULT_WINDOW)))
    }
    out
 }
 
 fn _h2_goaway_frame(int last, int code) list<int> {
-   h2_frame_encode(H2_GOAWAY, 0, 0, _h2_u32(_h2_u32([], last), code))
+   h2_frame_encode(H2_GOAWAY, 0, 0, net_put_u32(net_put_u32([], last), code))
 }
 
 fn h2_goaway(dict conn, int code=0) dict {
@@ -445,7 +427,7 @@ fn _h2_header_frames(int id, list block, int peer_frame, bool end_stream) list<i
       mut flags = 0
       if last { flags = flags | H2_FLAG_END_HEADERS }
       if first && end_stream { flags = flags | H2_FLAG_END_STREAM }
-      out = _h2_cat(out, h2_frame_encode(first ? H2_HEADERS : H2_CONTINUATION, flags, id, _h2_sub(block, pos, pos + n)))
+      out = net_cat(out, h2_frame_encode(first ? H2_HEADERS : H2_CONTINUATION, flags, id, _h2_sub(block, pos, pos + n)))
       pos += n
       first = false
    }
@@ -466,14 +448,14 @@ fn _h2_flush_stream(dict conn, dict s) dict {
       if n > int(s["send_window"]) { n = int(s["send_window"]) }
       if n <= 0 { break }
       def last = n == pending.len && bool(s["pending_end"])
-      out = _h2_cat(out, h2_frame_encode(H2_DATA, last ? H2_FLAG_END_STREAM : 0, int(s["id"]), _h2_sub(pending, 0, n)))
+      out = net_cat(out, h2_frame_encode(H2_DATA, last ? H2_FLAG_END_STREAM : 0, int(s["id"]), _h2_sub(pending, 0, n)))
       conn["send_window"] = int(conn["send_window"]) - n
       s["send_window"] = int(s["send_window"]) - n
       pending = _h2_sub(pending, n, pending.len)
       if last { s["pending_end"] = false s["state"] = "half-closed-local" }
    }
    if pending.len == 0 && bool(s["pending_end"]) {
-      out = _h2_cat(out, h2_frame_encode(H2_DATA, H2_FLAG_END_STREAM, int(s["id"]), []))
+      out = net_cat(out, h2_frame_encode(H2_DATA, H2_FLAG_END_STREAM, int(s["id"]), []))
       s["pending_end"] = false
       s["state"] = "half-closed-local"
    }
@@ -608,7 +590,7 @@ fn h2_request(dict conn, str method, str authority, str path, list headers=[], s
       s["pending"] = _h2_str_bytes(body)
       s["pending_end"] = true
       def fl = _h2_flush_stream(conn, s)
-      out = _h2_cat(out, fl["out"])
+      out = net_cat(out, fl["out"])
       s = fl["stream"]
       conn = fl["conn"]
    }
@@ -627,7 +609,7 @@ fn _h2_conn_fail(dict conn, int code, int err) dict {
       "out": _h2_goaway_frame(0, code), "completed": []}
 }
 
-fn _h2_rst(int id, int code) list<int> { h2_frame_encode(H2_RST_STREAM, 0, id, _h2_u32([], code)) }
+fn _h2_rst(int id, int code) list<int> { h2_frame_encode(H2_RST_STREAM, 0, id, net_put_u32([], code)) }
 
 ;; Validate a decoded response header block and merge it into the stream.
 fn _h2_apply_headers(dict conn, dict s, list fields, bool end_stream) dict {
@@ -808,7 +790,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
       ;; New credit may unblock pending DATA.
       def fl = _h2_flush_all(conn)
       conn = fl["conn"]
-      out = _h2_cat(out, fl["out"])
+      out = net_cat(out, fl["out"])
       return {"ok": true, "conn": conn, "out": out, "completed": []}
    }
    if typ == H2_PING {
@@ -833,8 +815,8 @@ fn _h2_handle_frame(dict conn, dict f) dict {
       if id != 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
       if payload.len < 8 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
       conn["goaway"] = true
-      conn["goaway_last"] = _h2_be32(payload, 0) & H2_MAX_WINDOW
-      conn["goaway_error"] = _h2_be32(payload, 4)
+      conn["goaway_last"] = net_be32(payload, 0) & H2_MAX_WINDOW
+      conn["goaway_error"] = net_be32(payload, 4)
       mut completed = []
       def order = conn["order"]
       mut i = 0
@@ -854,7 +836,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
    }
    if typ == H2_WINDOW_UPDATE {
       if payload.len != 4 { return _h2_conn_fail(conn, H2_FRAME_SIZE_ERROR, NET_EPROTO) }
-      def inc = _h2_be32(payload, 0) & H2_MAX_WINDOW
+      def inc = net_be32(payload, 0) & H2_MAX_WINDOW
       if id == 0 {
          if inc == 0 { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
          def nw = int(conn["send_window"]) + inc
@@ -904,7 +886,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
          return {"ok": true, "conn": conn, "out": [], "completed": []}
       }
       s["state"] = "closed"
-      s["reset"] = _h2_be32(payload, 0)
+      s["reset"] = net_be32(payload, 0)
       s["pending"] = []
       s["pending_end"] = false
       conn["streams"][to_str(id)] = s
@@ -949,7 +931,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
       if id == 0 || id != int(conn["continuation"]) { return _h2_conn_fail(conn, H2_PROTOCOL_ERROR, NET_EPROTO) }
       conn["cont_frames"] = int(conn.get("cont_frames", 0)) + 1
       if int(conn["cont_frames"]) > H2_MAX_CONT_FRAMES { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
-      def block = _h2_cat(conn["cont_block"], payload)
+      def block = net_cat(conn["cont_block"], payload)
       if block.len > H2_MAX_HEADER_BLOCK { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
       if (flags & H2_FLAG_END_HEADERS) == 0 {
          conn["cont_block"] = block
@@ -1022,7 +1004,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
          completed = [id]
       } elif int(s["recv_window"]) < int(conn["local_window"]) / 2 {
          def inc = int(conn["local_window"]) - int(s["recv_window"])
-         out = _h2_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, id, _h2_u32([], inc)))
+         out = net_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, id, net_put_u32([], inc)))
          s["recv_window"] = int(conn["local_window"])
       }
       conn["streams"][to_str(id)] = s
@@ -1030,7 +1012,7 @@ fn _h2_handle_frame(dict conn, dict f) dict {
       def conn_target = int(conn["local_window"]) > H2_DEFAULT_WINDOW ? int(conn["local_window"]) : H2_DEFAULT_WINDOW
       if int(conn["recv_window"]) < conn_target / 2 {
          def inc = conn_target - int(conn["recv_window"])
-         out = _h2_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, 0, _h2_u32([], inc)))
+         out = net_cat(out, h2_frame_encode(H2_WINDOW_UPDATE, 0, 0, net_put_u32([], inc)))
          conn["recv_window"] = conn_target
       }
       return {"ok": true, "conn": conn, "out": out, "completed": completed}
@@ -1047,7 +1029,7 @@ fn _h2_flush_all(dict conn) dict {
       mut s = conn["streams"][to_str(order[i])]
       if s["state"] != "closed" && s["state"] != "half-closed-local" && (s["pending"].len > 0 || bool(s["pending_end"])) {
          def fl = _h2_flush_stream(conn, s)
-         out = _h2_cat(out, fl["out"])
+         out = net_cat(out, fl["out"])
          conn = fl["conn"]
          conn["streams"][to_str(order[i])] = fl["stream"]
       }
@@ -1062,7 +1044,7 @@ fn h2_feed(dict conn, list data) dict {
    if int(conn["buffer"].len) + data.len > H2_MAX_HEADER_BLOCK + 4 * H2_DEFAULT_FRAME {
       return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW)
    }
-   mut buf = _h2_cat(conn["buffer"], data)
+   mut buf = net_cat(conn["buffer"], data)
    mut pos = 0
    mut out = []
    mut completed = []
@@ -1076,9 +1058,9 @@ fn h2_feed(dict conn, list data) dict {
       pos = int(f["consumed"])
       def r = _h2_handle_frame(conn, f)
       conn = r["conn"]
-      out = _h2_cat(out, r["out"])
+      out = net_cat(out, r["out"])
       if !r["ok"] { return {"ok": false, "error": int(r["error"]), "h2_error": int(r["h2_error"]), "conn": conn, "out": out, "completed": completed} }
-      completed = _h2_cat(completed, r["completed"])
+      completed = net_cat(completed, r["completed"])
       frames += 1
       if frames > 100000 { return _h2_conn_fail(conn, H2_ENHANCE_YOUR_CALM, NET_EOVERFLOW) }
    }
@@ -1162,7 +1144,7 @@ fn h2_client_request_fd(int fd, dict session, str host, str method, str path, li
       if left <= 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_ETIMEDOUT} }
       if socket_set_timeout_ms(fd, left) < 0 { _=tls13_close(fd, session) return {"ok": false, "error": NET_EPROTO} }
    }
-   mut sent = _h2_tls_send(fd, session, _h2_cat(h2_client_preface(conn), req["out"]))
+   mut sent = _h2_tls_send(fd, session, net_cat(h2_client_preface(conn), req["out"]))
    if !sent["ok"] {
       _h2_tls_abort(fd, session, sent)
       return {"ok": false, "error": deadline_ns > 0 && _h2_remaining_ms(deadline_ns) <= 0 ? NET_ETIMEDOUT : int(sent["error"])}
