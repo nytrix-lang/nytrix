@@ -5063,8 +5063,8 @@ static bool mach_x64_resident_addr_enabled(void) {
 
 /*
  * Emit dst = src * imm directly for the small LEA-friendly odd constants.
+ * NYTRIX_NO_X64_MUL_SHIFT_ADD=1 keeps imul for x * (2^k + 1), k >= 4.
  */
-/* NYTRIX_NO_X64_MUL_SHIFT_ADD=1 keeps imul for x * (2^k + 1), k >= 4. */
 static bool mach_mul_shift_add_enabled(void) {
   static _Atomic int enabled = -1;
   if (enabled < 0) {
@@ -20337,8 +20337,18 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           bool t_single_use =
               e->vreg_use_count && e->vreg_any_ref && t_v < mach->vreg_len &&
               e->vreg_use_count[t_v] == 1 && e->vreg_any_ref[t_v] == 2;
+          /*
+           * The fold reads [home(load_v)]. A producer that forwarded its
+           * value to this instruction in RAX skipped that home write
+           * (mach_vreg_can_forward_to_next_rax), so the home is stale while
+           * the RAX tag names it; leave that case to the ordinary path.
+           * adler's `lea v77 -> rax; v79 = v77 + v80; v81 = v79 + v67`.
+           */
+          bool load_in_rax =
+              load_v < mach->vreg_len &&
+              mach_rax_tag_hit(e, mach_vreg_home_off(e, load_v), (int)load_v);
           if (chain && t_single_use && load_v < mach->vreg_len &&
-              mach_is_i64(mach, &in->src0) &&
+              !load_in_rax && mach_is_i64(mach, &in->src0) &&
               mach_vreg_assigned_preg(e, load_v) < 0 &&
               mach_vreg_preg(e, load_v) < 0 &&
               !mach_vreg_home_shared(e, load_v) &&
