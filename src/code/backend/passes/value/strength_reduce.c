@@ -177,9 +177,11 @@ static bool nyr_strength_single_use_copy_path(const nyr_func_t *f,
   return false;
 }
 
-/* A reassociated expression is allowed to lose its intermediate operations
+/*
+ * A reassociated expression is allowed to lose its intermediate operations
  * during DCE.  Only unflagged, payload-free wrapping arithmetic/copies can be
- * dropped in this way (in particular, not an overflow-checked operation). */
+ * dropped in this way (in particular, not an overflow-checked operation).
+ */
 static bool nyr_strength_scaled_pure(const nyr_inst_t *in) {
   return in && nyr_inst_payload_free(in) && !in->flags &&
          nyr_inst_effects(in) == NYIR_EFFECT_NONE &&
@@ -237,7 +239,9 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
   const char *disable_ext = getenv("NYTRIX_NO_STRENGTH_SCALED_ADD_EXT");
   bool scaled_ext = !disable_ext || !*disable_ext ||
                     strcmp(disable_ext, "0") == 0;
-  /* The opt-out restores the original matcher and its iteration budget. */
+  /*
+   * The opt-out restores the original matcher and its iteration budget.
+   */
   for (size_t round = 0;
        round < (scaled_ext ? 8u : (no_dist_shift ? 1u : 64u)); ++round) {
     size_t value_count = (size_t)f->next_value;
@@ -1216,9 +1220,11 @@ bool nyr_strength_reduce(nyr_func_t *f) {
   bool progress_in_place = false;
 strength_reduce_pass:
   progress_in_place = false;
-  /* The extended matcher may rebuild value facts and CFG up to eight times.
+  /*
+   * The extended matcher may rebuild value facts and CFG up to eight times.
    * Do not repeat that search on the second outer peephole pass. The opt-out
-   * keeps the original repetition and its original match set. */
+   * keeps the original repetition and its original match set.
+   */
   if ((!scaled_ext || sr_pass == 0) && !nyr_strength_combine_scaled_add(f))
     return false;
   int fact_count = f->next_value;

@@ -230,7 +230,8 @@ static bool rle_delta_disjoint(uint64_t delta, unsigned w1, unsigned w2) {
   return delta >= w1 && (0 - delta) >= w2;
 }
 
-/* A different allocation call is not a permanent object identity: free and
+/*
+ * A different allocation call is not a permanent object identity: free and
  * allocator reuse can make a stale address numerically equal to a later one.
  * Nor does a distinct alias class prove that a wrapping dynamic offset stays
  * within its allocation. Stack ALLOCAs have stable frame storage; raw heap
@@ -256,7 +257,8 @@ static bool rle_checked_bounds(__int128 low, __int128 high,
   return true;
 }
 
-/* The Ny runtime's rt_malloc_raw_i64 allocates max(size, 1) bytes and can
+/*
+ * The Ny runtime's rt_malloc_raw_i64 allocates max(size, 1) bytes and can
  * return 0 on OOM; rt_tbuf_new_typed_raw returns a payload after its 32-byte
  * header, allocating at least 8 elements, or returns 0 on overflow/OOM.
  * Use only the requested logical extent, never spare capacity or the header.
@@ -299,8 +301,10 @@ static bool rle_heap_extent(const nyr_func_t *f, const int *defs,
         nyr_is_hosted_fresh_alloc_call(f, in)))
     return false;
   if (strcmp(in->symbol, "rt_tbuf_new_typed_raw") == 0) {
-    /* A typed buffer reserves max(count, 8) elements plus a 32-byte header,
-     * with overflow checks against PTRDIFF_MAX and SIZE_MAX. */
+    /*
+     * A typed buffer reserves max(count, 8) elements plus a 32-byte header,
+     * with overflow checks against PTRDIFF_MAX and SIZE_MAX.
+     */
     uint64_t cap = (uint64_t)(count < 8 ? 8 : count);
     if (cap > (uint64_t)PTRDIFF_MAX / (uint64_t)elem ||
         cap > (SIZE_MAX - 32u) / (uint64_t)elem)
@@ -310,8 +314,10 @@ static bool rle_heap_extent(const nyr_func_t *f, const int *defs,
   return true;
 }
 
-/* Compute a byte offset, never an address. Each opaque index needs a proven
- * range fact; arbitrary LOAD_LOCAL/PHI values are otherwise unbounded. */
+/*
+ * Compute a byte offset, never an address. Each opaque index needs a proven
+ * range fact; arbitrary LOAD_LOCAL/PHI values are otherwise unbounded.
+ */
 static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
                                int64_t *min, int64_t *max, unsigned depth) {
   if (depth > 16 || value < 0 || value >= f->next_value || defs[value] < 0 ||
@@ -350,7 +356,9 @@ static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
         return false;
       source = in->b;
     }
-    /* Reject negative/giant multipliers and all potentially wrapping shifts. */
+    /*
+     * Reject negative/giant multipliers and all potentially wrapping shifts.
+     */
     if (factor < 1 || factor > 8)
       return false;
     int64_t a_min, a_max;
@@ -360,8 +368,10 @@ static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
     return rle_checked_bounds((__int128)a_min * factor,
                               (__int128)a_max * factor, min, max);
   }
-  /* Metadata bounds are trusted only on scalar definitions. Pointer-valued
-   * leaves and unbounded runtime indices cannot be offsets into an ALLOCA. */
+  /*
+   * Metadata bounds are trusted only on scalar definitions. Pointer-valued
+   * leaves and unbounded runtime indices cannot be offsets into an ALLOCA.
+   */
   if ((in->op == NYIR_LOAD_LOCAL || in->op == NYIR_PHI) &&
       in->range.has_min && in->range.has_max)
     return rle_checked_bounds(in->range.min, in->range.max, min, max);
@@ -436,10 +446,12 @@ static bool rle_indexed_stack_disjoint(const nyr_func_t *f, const int *defs,
 
 static bool rle_special_memory(const nyr_inst_t *in);
 
-/* A raw allocator may fail. A preceding successful LOAD/STORE through the
+/*
+ * A raw allocator may fail. A preceding successful LOAD/STORE through the
  * exact payload base proves it was non-null on the path reaching this store;
  * an indexed access alone does not (null plus an offset could be non-null).
- * No dereference is moved or added by this proof. */
+ * No dereference is moved or added by this proof.
+ */
 static bool rle_heap_nonnull_probe(const nyr_func_t *f, const int *defs,
                                    int root, int64_t extent, size_t store_pc) {
   for (size_t pc = (size_t)defs[root] + 1; pc < store_pc; ++pc) {
@@ -452,10 +464,12 @@ static bool rle_heap_nonnull_probe(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-/* Are any of the bytes of a root pointer (or an arithmetic/COPY derivative)
+/*
+ * Are any of the bytes of a root pointer (or an arithmetic/COPY derivative)
  * being published into memory? Reject on uncertainty or a cyclic definition.
  * A LOAD_LOCAL cannot manufacture the root without an earlier STORE_LOCAL,
- * which the lifetime check rejects when its source derives from that root. */
+ * which the lifetime check rejects when its source derives from that root.
+ */
 static bool rle_heap_value_derived(const nyr_func_t *f, const int *defs,
                                    int value, int root1, int root2,
                                    unsigned depth) {
@@ -494,9 +508,11 @@ static bool rle_heap_value_derived(const nyr_func_t *f, const int *defs,
   return false;
 }
 
-/* A length query reads the typed buffer header and does not move/free a live
+/*
+ * A length query reads the typed buffer header and does not move/free a live
  * payload or capture its pointer. Other calls may free/reuse storage or run
- * a callback, even when their effect mask looks read-only. */
+ * a callback, even when their effect mask looks read-only.
+ */
 static bool rle_heap_readonly_observer(const nyr_inst_t *in) {
   if (!in || in->op != NYIR_CALL || !in->symbol ||
       strcmp(in->symbol, "rt_tbuf_len_raw") != 0 || in->imm != 1 ||
@@ -509,7 +525,8 @@ static bool rle_heap_readonly_observer(const nyr_inst_t *in) {
              NYIR_EFFECT_MAY_TRAP));
 }
 
-/* Only one straight-line lifetime window is proven. From the first allocator
+/*
+ * Only one straight-line lifetime window is proven. From the first allocator
  * through the store, only the constructors and a verified read-only observer
  * may run, so no free, realloc, GC callback or unknown capture can recycle it.
  * Pointer-valued stores cannot publish either root for concurrent freeing.
@@ -581,8 +598,10 @@ static bool rle_indexed_heap_disjoint(const nyr_func_t *f, const int *defs,
           rle_heap_nonnull_probe(f, defs, root2, extent2, store_pc));
 }
 
-/* Preserve the pre-existing distinct-global-symbol COPY_STRUCT case without
- * extending the proof to an arbitrary indexed address carrying its class. */
+/*
+ * Preserve the pre-existing distinct-global-symbol COPY_STRUCT case without
+ * extending the proof to an arbitrary indexed address carrying its class.
+ */
 static bool rle_direct_distinct_symbols(const nyr_func_t *f, const int *defs,
                                          int a, int b) {
   if (!f || !defs || a < 0 || b < 0 || a >= f->next_value ||
@@ -604,9 +623,11 @@ static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
   uint64_t delta;
   if (rle_affine_delta(f, definition, a1, a2, &delta))
     return rle_delta_disjoint(delta, rle_mem_width(flags1), rle_mem_width(flags2));
-  /* Preserve the pre-existing distinct named-object proof for direct
+  /*
+   * Preserve the pre-existing distinct named-object proof for direct
    * references. Do not extend it to an ADD with an unknown index, whose
-   * arithmetic could escape the symbol's physical extent. */
+   * arithmetic could escape the symbol's physical extent.
+   */
   if (rle_direct_distinct_symbols(f, definition, a1, a2))
     return true;
   int b1 = -1, b2 = -1;
@@ -621,8 +642,10 @@ static bool rle_addrs_disjoint(const nyr_func_t *f, const int *definition,
     return rle_delta_disjoint((uint64_t)o2 - (uint64_t)o1,
                               (unsigned)w1, (unsigned)w2);
   }
-  /* Distinct SSA allocation sites are not sufficient: heap sites may reuse
-   * freed addresses, and pointer offsets may wrap into unrelated storage. */
+  /*
+   * Distinct SSA allocation sites are not sufficient: heap sites may reuse
+   * freed addresses, and pointer offsets may wrap into unrelated storage.
+   */
   if (!indexed_enabled)
     return false;
   return rle_indexed_stack_disjoint(f, definition, a1, rle_mem_width(flags1),
@@ -1504,9 +1527,11 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
         vector_addr = vector_value = -1;
         vector_store_op = NYIR_NOP;
       }
-      /* An address-taken local can be changed through a pointer captured by
+      /*
+       * An address-taken local can be changed through a pointer captured by
        * an earlier call, even if this call has no explicit pointer argument.
-       * A local whose address is never taken remains private to this frame. */
+       * A local whose address is never taken remains private to this frame.
+       */
       for (size_t slot = 0; slot < count; ++slot)
         if (escaped[slot])
           available_epoch[slot] = 0;
@@ -1530,8 +1555,10 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
                                     NYIR_INST_F_MEM_I32);
       if (val >= 0 && !rle_store_value_fits(f, definition, val, flags))
         val = -1; /* narrowing store: the cached value would be wrong */
-      /* Keep only entries proven disjoint from this store. Distinct SSA
-       * values and alias classes alone cannot rule out wrapping addresses. */
+      /*
+       * Keep only entries proven disjoint from this store. Distinct SSA
+       * values and alias classes alone cannot rule out wrapping addresses.
+       */
       size_t w = 0;
       bool stored_entry = false;
       for (size_t m = 0; m < mem_avail_count; ++m) {
@@ -1549,8 +1576,10 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
           stored_entry = true;
           continue;
         }
-        /* An alias class cannot prove two computed pointers disjoint: an
-         * unbounded offset may wrap into another allocation's address. */
+        /*
+         * An alias class cannot prove two computed pointers disjoint: an
+         * unbounded offset may wrap into another allocation's address.
+         */
         if (rle_addrs_disjoint(f, definition, addr, flags, mem_avail[m].addr,
                                mem_avail[m].flags, indexed_enabled, i))
           mem_avail[w++] = mem_avail[m];
@@ -1562,9 +1591,11 @@ bool nyr_redundant_load_elim(nyr_func_t *f) {
             (ny_mem_avail_t){addr, val, flags, in->scalar_class};
       continue;
     }
-    /* Aggregate copy has a destination in .a and a read-only source in .b.
+    /*
+     * Aggregate copy has a destination in .a and a read-only source in .b.
      * Keep facts only for direct distinct symbols or byte-bounded separate
-     * stack objects; a class for an indexed address is insufficient. */
+     * stack objects; a class for an indexed address is insufficient.
+     */
     if (in->op == NYIR_COPY_STRUCT) {
       vector_addr = vector_value = -1;
       vector_store_op = NYIR_NOP;

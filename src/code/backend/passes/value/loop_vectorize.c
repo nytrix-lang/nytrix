@@ -8087,7 +8087,9 @@ static bool lv_hoist_const_iv_inits(nyr_func_t *f) {
             ld->dst >= 0;
     if (!shape)
       continue;
-    /* The slot and its lane addresses must be private to the range. */
+    /*
+     * The slot and its lane addresses must be private to the range.
+     */
     bool private_slot = true;
     for (size_t j = 0; j < f->len && private_slot; ++j) {
       if (j >= i && j < i + LEN)

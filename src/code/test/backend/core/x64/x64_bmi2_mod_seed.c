@@ -1,5 +1,7 @@
-/* Native arithmetic and opcode-shape regression for BMI2 shifts, signed
- * power-of-two remainders and direct-LEA/direct-RAX lowering. */
+/*
+ * Native arithmetic and opcode-shape regression for BMI2 shifts, signed
+ * power-of-two remainders and direct-LEA/direct-RAX lowering.
+ */
 #include "code/backend/lower/machine.h"
 #include "code/backend/lower/native.h"
 #include "code/backend/mach/object.h"

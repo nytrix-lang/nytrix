@@ -1658,7 +1658,6 @@ fn _cocoa_utf16_cursor_to_utf8(any utf8, str text, any utf16_cursor) int {
 ;; and hands it to _text_forward_invocation. Every Ny callback below therefore
 ;; takes and returns plain machine words, identically on x86_64 and arm64.
 ;; Range and rect values cross the boundary only as byte buffers.
-
 mut _text_clients = dict(4)
 mut _text_sels = dict(8)
 
@@ -1791,8 +1790,8 @@ fn _text_first_rect(ptr self, any state, ptr out) any {
    }
    _text_put_rect(local, caret.get(0, 0), y, caret.get(2, 1), h)
    if !window ||
-      !_text_invoke_rect(self, "convertRect:toView:", local, true, base) ||
-      !_text_invoke_rect(window, "convertRectToScreen:", base, false, out) {
+   !_text_invoke_rect(self, "convertRect:toView:", local, true, base) ||
+   !_text_invoke_rect(window, "convertRectToScreen:", base, false, out) {
       _text_put_rect(out, load64_f64(local, 0), load64_f64(local, 8), load64_f64(local, 16), load64_f64(local, 24))
    }
    free(local)

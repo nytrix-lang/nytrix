@@ -172,9 +172,11 @@ static bool test_multisite_scaled_add(void) {
   return ok;
 }
 
-/* Subtraction uses the same LEA-shaped coefficient but a negative scaled
+/*
+ * Subtraction uses the same LEA-shaped coefficient but a negative scaled
  * offset.  Multiplication of signed extremes is deliberately done in u64 so
- * the test checks modulo-2^64 semantics without signed C overflow. */
+ * the test checks modulo-2^64 semantics without signed C overflow.
+ */
 static bool test_scaled_add_extension(int scale, bool subtract, bool shift,
                                       bool swapped, int64_t c,
                                       const char *optout, bool shared_plus,
@@ -234,7 +236,9 @@ static bool test_scaled_add_extension(int scale, bool subtract, bool shift,
          scaled_c && scaled_c->op == NYIR_CONST_I64 &&
          scaled_c->imm == expected_scaled;
   } else {
-    /* A disabled or shared/annotated intermediate cannot be reassociated. */
+    /*
+     * A disabled or shared/annotated intermediate cannot be reassociated.
+     */
     ok = ok && !(k && k->op == NYIR_CONST_I64 && k->imm == scale + 1);
   }
   for (size_t i = 0; ok && i < sizeof(inputs) / sizeof(*inputs); ++i)
@@ -346,11 +350,13 @@ static bool test_scaled_add_iteration_budget(void) {
   return ok;
 }
 
-/* A bounded eight-round analysis must not arbitrarily stop at the eighth
+/*
+ * A bounded eight-round analysis must not arbitrarily stop at the eighth
  * independent address-offset distribution. In records the ninth site was a
  * load address in a different branch and the missed fold introduced one
  * extra LEA on the common path. All sites here are independent and may be
- * rewritten against one pre-rewrite definition/use-count snapshot. */
+ * rewritten against one pre-rewrite definition/use-count snapshot.
+ */
 static bool test_multisite_shift_distribution(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);

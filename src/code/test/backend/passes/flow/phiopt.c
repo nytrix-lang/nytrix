@@ -226,12 +226,14 @@ static bool test_flagged_cmp(void) {
   return ok;
 }
 
-/* A ray-march-style loop uses a diamond PHI to choose its next induction
+/*
+ * A ray-march-style loop uses a diamond PHI to choose its next induction
  * increment. Replacing that PHI with SELECT hides the loop-carried/early-exit
  * shape from later loop passes and caused povray to execute >3x as many
  * instructions. A second, otherwise-identical diamond after the loop must
  * still become SELECT, proving that the guard is per-block rather than a
- * blanket ban on functions containing any loop. */
+ * blanket ban on functions containing any loop.
+ */
 static bool test_loop_select_guard(void) {
   nyr_func_t f;
   nyr_opt_begin(&f);
@@ -248,7 +250,9 @@ static bool test_loop_select_guard(void) {
   int running = nyr_opt_cmp(&f, iv, limit, NYIR_CMP_LT);
   nyr_opt_br_if(&f, running, 20);
 
-  /* Loop exit: this diamond is not a member of the loop. */
+  /*
+   * Loop exit: this diamond is not a member of the loop.
+   */
   nyr_opt_label(&f, 90);
   int finish_cond = nyr_opt_cmp(&f, limit, zero, NYIR_CMP_EQ);
   nyr_opt_br_if(&f, finish_cond, 91);
@@ -262,7 +266,9 @@ static bool test_loop_select_guard(void) {
   int finish = f.next_value - 1;
   nyr_opt_ret(&f, nyr_opt_binop(&f, NYIR_ADD_I64, iv, finish));
 
-  /* Loop body: preserve this PHI for IV/side-exit recognition. */
+  /*
+   * Loop body: preserve this PHI for IV/side-exit recognition.
+   */
   nyr_opt_label(&f, 20);
   int step_cond = nyr_opt_cmp(&f, iv, zero, NYIR_CMP_EQ);
   nyr_opt_br_if(&f, step_cond, 31);

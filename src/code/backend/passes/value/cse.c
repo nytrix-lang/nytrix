@@ -625,7 +625,9 @@ static bool cse_address_reassociate(nyr_func_t *f) {
       else if (nyr_const_i64(f, defs, t->a, &k)) { x = cse_reassoc_root(f, defs, t->b); c = t->a; }
       if (x < 0 || c < 0 || x == base)
         continue;
-      /* Find a dominating S = B + X (either operand order). */
+      /*
+       * Find a dominating S = B + X (either operand order).
+       */
       int found = -1;
       size_t lo = i > 512 ? i - 512 : 0;
       for (size_t j = i; j-- > lo && found < 0;) {

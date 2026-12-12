@@ -229,7 +229,9 @@ static double bench_focus_pct = 10.0;
  * An explicitly targeted single fixture is always reported in focus mode.
  */
 static int bench_focus_single = 0;
-/* The ny-test argv, recorded once for benchmark report provenance. */
+/*
+ * The ny-test argv, recorded once for benchmark report provenance.
+ */
 static char bench_command_line[1024];
 static void print_section(const char *name);
 static uint64_t fnv1a_update(uint64_t h, const void *ptr, size_t n);
@@ -9521,9 +9523,9 @@ typedef struct {
 /*
  * Keep verbose benchmark artifacts useful in Markdown without allowing one
  * generated function or pass dump to dominate the entire report.
+ * Paths under the repository root print as `./...`; the absolute prefix
+ * repeated on every row is noise. NYTRIX_ROOT, else the working directory.
  */
-/* Paths under the repository root print as `./...`; the absolute prefix
- * repeated on every row is noise. NYTRIX_ROOT, else the working directory. */
 static const char *bench_report_root(size_t *len) {
   static char root[PATH_MAX];
   static size_t root_len = SIZE_MAX;
@@ -10859,11 +10861,15 @@ static void bench_collect_provenance(const char *root, const char *bin,
     if (!eq || (strncmp(*e, "NYTRIX_", 7) && strncmp(*e, "NY_", 3)))
       continue;
     size_t name_len = (size_t)(eq - *e);
-    /* Paths the runner exports for its own children are not run settings. */
+    /*
+     * Paths the runner exports for its own children are not run settings.
+     */
     if (!strncmp(*e, "NYTRIX_NY_TEST_BIN=", 19))
       continue;
-    /* Tool and directory paths the wrappers export are plumbing; counting
-     * them keeps real feature flags within the field. */
+    /*
+     * Tool and directory paths the wrappers export are plumbing; counting
+     * them keeps real feature flags within the field.
+     */
     if (eq[1] == '/') {
       ++paths;
       continue;
@@ -17274,7 +17280,9 @@ static const BenchJsonField bench_json_env_fields[] = {
 };
 #undef BJE
 
-/* Parse one JSON string at *pp (after the opening quote) into dst. */
+/*
+ * Parse one JSON string at *pp (after the opening quote) into dst.
+ */
 static const char *bench_json_read_string(const char *p, char *dst, size_t cap) {
   size_t n = 0;
   while (*p && *p != '"') {
@@ -17315,7 +17323,9 @@ static void bench_json_assign(void *base, const BenchJsonField *fields, size_t c
   }
 }
 
-/* Walk `"key":value` pairs of one flat object; returns false on a parse error. */
+/*
+ * Walk `"key":value` pairs of one flat object; returns false on a parse error.
+ */
 static bool bench_json_parse_object(const char *p, void *base, const BenchJsonField *fields,
                                     size_t count, BenchRow *row) {
   static char value[PATH_MAX + 4096];
@@ -17332,7 +17342,9 @@ static bool bench_json_parse_object(const char *p, void *base, const BenchJsonFi
       p = bench_json_read_string(p + 1, value, sizeof(value));
       bench_json_assign(base, fields, count, key, value, NULL);
       if (row) {
-        /* Timer kinds: the inverse of the writer's timing-source labels. */
+        /*
+         * Timer kinds: the inverse of the writer's timing-source labels.
+         */
         bool fixture = !strcmp(value, "fixture-kernel");
         if (!strcmp(key, "ny_timing_source")) {
           row->ny_fixture_timer = fixture;
@@ -17408,7 +17420,9 @@ static int run_bench_report_from_json(const char *json_path, const char *out,
   bool failed = false;
   for (size_t i = 0; i < table.len; ++i)
     failed = failed || bench_row_correctness_failed(&table.items[i]);
-  /* Gate verdicts are not stored in the JSON; report them as not enforced. */
+  /*
+   * Gate verdicts are not stored in the JSON; report them as not enforced.
+   */
   bool ok = bench_write_report(out, &table, &env, bin && *bin ? bin : "build/release/ny",
                                json_path, failed, -2, timeout_sec);
   bench_rows_free(&table);

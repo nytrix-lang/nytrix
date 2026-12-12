@@ -4200,7 +4200,9 @@ static bool ny_x64_obj_emit_inst(nyr_x64_obj_ctx_t *c, const nyr_inst_t *in) {
   case NYIR_VEC4_STORE_F64:
     return ny_x64_obj_i64_vector_memory(c, in, 4, true);
   case NYIR_SFENCE:
-    /* Preserve the store-ordering barrier emitted by the vectorizer. */
+    /*
+     * Preserve the store-ordering barrier emitted by the vectorizer.
+     */
     return ny_x64_obj_bytes(c, (const unsigned char[]){0x0f, 0xae, 0xf8}, 3);
   case NYIR_VEC4_SET1_F64: {
     if (in->dst < 0 || in->dst >= c->value_slots ||
