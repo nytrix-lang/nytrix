@@ -3,6 +3,7 @@
 #define NY_COMPILER_UTIL_H
 
 #include "base/compat.h"
+#include "base/env.h"
 #include <ctype.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -103,15 +104,7 @@ char *ny_strdup(const char *s);
 char *ny_ensure_shared_lib(const char *path);
 
 static inline bool ny_env_is_truthy(const char *value) {
-  if (!value || !*value)
-    return false;
-  if (strcmp(value, "0") == 0 || strcmp(value, "false") == 0 ||
-      strcmp(value, "False") == 0 || strcmp(value, "FALSE") == 0 ||
-      strcmp(value, "off") == 0 || strcmp(value, "OFF") == 0 ||
-      strcmp(value, "no") == 0 || strcmp(value, "NO") == 0) {
-    return false;
-  }
-  return true;
+  return ny_env_value_truthy(value);
 }
 bool ny_env_enabled(const char *name);
 bool ny_env_enabled_default_on(const char *name);

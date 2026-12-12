@@ -2292,17 +2292,11 @@ static char **g_repl_comp_sort_matches = NULL;
 #define REPL_COMPLETION_PREVIEW_ROWS 9
 
 static int repl_env_bool(const char *name, int *out) {
+  /* Tri-state: unset, empty or "auto" leaves the setting alone. */
   const char *v = getenv(name);
-  if (!v || !*v)
+  if (!v || !*v || ny_env_ieq(v, "auto"))
     return 0;
-  bool parsed = false;
-  if (ny_color_mode_value(v, &parsed)) {
-    *out = parsed ? 1 : 0;
-    return 1;
-  }
-  if (strcasecmp(v, "auto") == 0)
-    return 0;
-  *out = ny_env_truthy(v) ? 1 : 0;
+  *out = ny_env_value_truthy(v) ? 1 : 0;
   return 1;
 }
 

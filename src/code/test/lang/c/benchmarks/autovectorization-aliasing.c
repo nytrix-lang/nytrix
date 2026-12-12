@@ -187,11 +187,6 @@ static uint64_t splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 /*
  * The clock of the core this thread is on right now, measured the way
  * clock_estimate measures it: a dependent integer add chain cannot

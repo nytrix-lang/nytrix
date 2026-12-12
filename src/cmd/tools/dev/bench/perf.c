@@ -1493,7 +1493,7 @@ static int write_compare_reports(const char *out_root,
             i + 1, r->case_name, r->variant, r->wall_ms, r->wall_p95_ms,
             r->wall_noise_pct, r->ok ? "y" : "n", r->unstable ? "n" : "y",
             r->bench_ms, r->total_ms, r->codegen_ms, r->jit_compile_ms,
-            r->jit_run_ms, r->suspect ? r->suspect : "");
+            r->jit_run_ms, r->suspect);
   }
   fprintf(md, "\n## Fastest per case\n\n");
   fprintf(md, "| case | fastest | wall_ms | total_ms | codegen_ms | jit_compile_ms | bench_ms |\n");

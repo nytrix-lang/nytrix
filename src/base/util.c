@@ -968,17 +968,10 @@ char *ny_ensure_shared_lib(const char *path) {
   return ny_strdup(out);
 }
 
-bool ny_env_enabled(const char *name) {
-  if (!name || !*name)
-    return false;
-  return ny_env_is_truthy(getenv(name));
-}
+bool ny_env_enabled(const char *name) { return ny_env_flag(name, false); }
 
 bool ny_env_enabled_default_on(const char *name) {
-  const char *v = getenv(name);
-  if (!v || !*v)
-    return true;
-  return ny_env_is_truthy(v);
+  return ny_env_flag(name, true);
 }
 
 const char *ny_env_str(const char *name) {

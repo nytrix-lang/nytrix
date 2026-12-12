@@ -104,11 +104,6 @@ static bool env_set(const char *name) {
   return v && v[0];
 }
 
-static bool env_enabled(const char *name) {
-  const char *value = getenv(name);
-  return value && value[0] && strcmp(value, "0") != 0;
-}
-
 static const char *ny_trace_short_name(const char *name) {
   /*
    * Keep the two master-depth aliases distinguishable in the config list.
@@ -479,7 +474,7 @@ void ny_trace_summary(FILE *out) {
   size_t on_len = 0, off_len = 0;
   size_t on_count = 0, off_count = 0;
   bool any_on = false, any_off = false;
-  bool include_names = env_enabled("NYTRIX_TRACE_CONFIG_VERBOSE");
+  bool include_names = ny_env_flag("NYTRIX_TRACE_CONFIG_VERBOSE", false);
   const char *filter = getenv("NYTRIX_TRACE_FILTER");
   for (size_t i = 0; i < sizeof(kKnownTraceEnv) / sizeof(kKnownTraceEnv[0]);
        ++i) {

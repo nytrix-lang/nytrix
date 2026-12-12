@@ -86,11 +86,6 @@ static int cmp_u32(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 typedef uint64_t (*kernel_fn)(const uint32_t *, size_t, uint32_t);
 
 typedef struct {

@@ -66,10 +66,20 @@ static inline void print_row(const char *label, stats_t s, const char *unit) {
            label, s.min, s.median, s.max, 100.0 * s.cv, s.n, unit);
 }
 
-/* Read REPS / QUICK from the environment so CI can run a short smoke test. */
+/*
+ * Read REPS / QUICK and tuning knobs from the environment so CI can run a
+ * short smoke test. These standalone programs do not link src/base, so this
+ * is their one copy of the base/env.h semantics: unset or empty means the
+ * default.
+ */
 static inline int env_int(const char *name, int dflt) {
     const char *v = getenv(name);
     return (v && *v) ? atoi(v) : dflt;
+}
+
+static inline double env_double(const char *name, double dflt) {
+    const char *v = getenv(name);
+    return (v && *v) ? atof(v) : dflt;
 }
 
 #endif

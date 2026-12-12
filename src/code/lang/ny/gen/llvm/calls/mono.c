@@ -3,18 +3,7 @@
  * for generic/template call sites with demand-driven backend clone generation.
  */
 static int ny_mono_env_int(const char *name, int fallback) {
-  const char *v = getenv(name);
-  if (!v || !*v)
-    return fallback;
-  char *end = NULL;
-  long n = strtol(v, &end, 10);
-  if (end == v)
-    return fallback;
-  if (n < 0)
-    return 0;
-  if (n > 1000000)
-    return 1000000;
-  return (int)n;
+  return ny_env_int_range(name, fallback, 0, 1000000);
 }
 
 static bool ny_mono_enabled(codegen_t *cg) {

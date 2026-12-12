@@ -30,7 +30,7 @@ static inline int nyt_ends_with(const char *s, const char *suf) {
 }
 
 static inline int nyt_env_truthy(const char *name) {
-  return ny_env_is_truthy(getenv(name)) ? 1 : 0;
+  return ny_env_flag(name, false) ? 1 : 0;
 }
 
 static inline void nyt_path_copy(char *out, size_t out_sz, const char *s) {

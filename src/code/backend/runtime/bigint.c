@@ -3219,11 +3219,6 @@ static inline bool _bi_try_add_limb2_kind(int64_t a, int64_t b, int sub_b,
   return true;
 }
 
-static inline bool _bi_try_add_limb2(int64_t a, int64_t b, int sub_b,
-                                     int64_t *out) {
-  return _bi_try_add_limb2_kind(a, b, sub_b, 0, out);
-}
-
 static inline __attribute__((always_inline)) bool
 _bi_read_heap_limbs(int64_t v, int *sign, const uint64_t **limbs, size_t *words,
                     uint64_t small[1]) {
@@ -3605,13 +3600,6 @@ static inline bool _bi_try_mul_decoded_dst(
   return true;
 }
 
-static inline bool _bi_try_mul_decoded(int64_t a, int as, const uint64_t *al,
-                                         size_t aw, int64_t b, int bs,
-                                         const uint64_t *bl, size_t bw,
-                                         int64_t *out) {
-  return _bi_try_mul_decoded_dst(a, as, al, aw, b, bs, bl, bw, 0, 0, true, out);
-}
-
 static inline bool _bi_try_cmp_heap(int64_t a, int64_t b, int *out) {
   int as = 0, bs = 0;
   size_t aw = 0, bw = 0;
@@ -3862,10 +3850,6 @@ static inline int64_t _bi_alloc_small_result_dst(int64_t raw, int64_t dst,
   return p;
 }
 
-static inline int64_t _bi_alloc_small_result(int64_t raw) {
-  return _bi_alloc_small_result_dst(raw, 0, 0);
-}
-
 static inline bool _bi_try_small_add_alloc(int64_t a, int64_t b, int sub_b,
                                            int64_t *out) {
   if (!is_int(a) || !is_int(b))
@@ -3892,10 +3876,6 @@ static inline bool _bi_try_small_mul_alloc_dst(int64_t a, int64_t b,
     return false;
   *out = _bi_alloc_small_result_dst(raw, dst, dst_words);
   return *out != 0;
-}
-
-static inline bool _bi_try_small_mul_alloc(int64_t a, int64_t b, int64_t *out) {
-  return _bi_try_small_mul_alloc_dst(a, b, 0, 0, out);
 }
 
 static inline bool _bi_try_submul_limb2(int64_t a, int64_t q, int64_t b,

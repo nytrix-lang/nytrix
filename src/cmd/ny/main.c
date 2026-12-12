@@ -657,12 +657,6 @@ static void ny_env_config_set(ny_env_config_t *cfg, const char *key,
     cfg->writes++;
 }
 
-static void ny_env_config_unset(ny_env_config_t *cfg, const char *key) {
-  ny_unsetenv_force(key);
-  if (cfg && key && *key)
-    cfg->writes++;
-}
-
 static void ny_env_config_set_bool(ny_env_config_t *cfg, const char *key,
                                    bool value) {
   ny_env_config_set(cfg, key, value ? "1" : "0");

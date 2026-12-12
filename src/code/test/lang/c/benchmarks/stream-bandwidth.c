@@ -209,11 +209,6 @@ static uint64_t reference_sum(size_t n, uint64_t s) {
     return ref;
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 typedef struct {
     double *wall, *fastest, *slowest; /* GB/s per timed round */
     int warmups;

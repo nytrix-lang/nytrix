@@ -3744,28 +3744,7 @@ static bool mach_select_arm_ok(const nyr_x64_mach_enc_t *e,
          mach_vreg_colored_at(e, op->as.reg, inst);
 }
 
-/*
- * A compare operand stays readable at the select only if its value is still
- * needed there: it is one of the select's arms, or the block reads it again
- * after the select. A value whose last use is the compare may already share
- * its register with something defined in between.
- */
 static size_t mach_block_for_inst(const nyr_x64_mach_enc_t *e, size_t inst);
-static bool mach_select_cmp_operand_live(const nyr_x64_mach_enc_t *e,
-                                         const nyr_mach_inst_t *select,
-                                         uint32_t vreg, size_t si) {
-  if (mach_op_is_vreg(&select->src1, vreg) ||
-      mach_op_is_vreg(&select->src2, vreg))
-    return true;
-  const nyr_mach_func_t *m = e->mach;
-  for (size_t k = si + 1; k < m->inst_len; ++k) {
-    if (mach_block_for_inst(e, k) != mach_block_for_inst(e, si))
-      break;
-    if (mach_inst_input_uses_vreg(&m->insts[k], vreg) > 0)
-      return true;
-  }
-  return false;
-}
 
 /*
  * x86 condition nibble for an integer compare, -1 when unsupported. The
@@ -5037,12 +5016,9 @@ static bool mach_alu_preg_imm(nyr_x64_mach_enc_t *e, nyr_mach_opcode_t op,
                     : mach_i32(e, (int32_t)imm));
 }
 
+/* Enabled unless the NYTRIX_NO_* switch `disable_name` is set (cached). */
 static bool mach_env_enabled(_Atomic int *cache, const char *disable_name) {
-  if (*cache < 0) {
-    const char *env = getenv(disable_name);
-    *cache = !(env && *env && strcmp(env, "0") != 0);
-  }
-  return *cache != 0;
+  return !ny_env_flag_cached(cache, disable_name, false);
 }
 
 /*

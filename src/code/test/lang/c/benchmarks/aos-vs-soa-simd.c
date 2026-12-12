@@ -266,11 +266,6 @@ static uint64_t splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 /*
  * Sweep a buffer far larger than the L2 so every timed pass starts with
  * its data out of cache. A 16 MiB field array is exactly the size of the

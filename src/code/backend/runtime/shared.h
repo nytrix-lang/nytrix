@@ -173,20 +173,15 @@ void *rt_dynamic_callable_decode(int64_t callable);
   } while (0)
 
 static inline bool rt_env_is_truthy(const char *v) {
-  return ny_env_is_truthy(v);
+  return ny_env_value_truthy(v);
 }
 
 static inline bool rt_env_enabled(const char *name) {
-  if (!name || !*name)
-    return false;
-  return rt_env_is_truthy(getenv(name));
+  return ny_env_flag(name, false);
 }
 
 static inline bool rt_env_enabled_default_on(const char *name) {
-  const char *v = getenv(name);
-  if (!v || !*v)
-    return true;
-  return rt_env_is_truthy(v);
+  return ny_env_flag(name, true);
 }
 
 /*

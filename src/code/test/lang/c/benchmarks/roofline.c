@@ -699,11 +699,6 @@ static float *alloc_floats(size_t n) {
     return (float *)p;
 }
 
-static double env_double(const char *name, double dflt) {
-    const char *v = getenv(name);
-    return (v && *v) ? atof(v) : dflt;
-}
-
 /*
  * Spin the FMA roof loop untimed for spin_ns before anything is measured,
  * so the clock has ramped before the first roof, which is otherwise the
