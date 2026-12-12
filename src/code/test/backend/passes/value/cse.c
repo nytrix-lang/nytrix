@@ -294,8 +294,28 @@ static bool cse_reassociates_constant_address_offsets(void) {
   return ok;
 }
 
+static bool cse_merges_identical_vector_splats(void) {
+  nyr_func_t f;
+  nyr_opt_begin(&f);
+  int one = nyr_opt_const(&f, 1);
+  int s0 = nyr_opt_emit_abc(&f, NYIR_VEC8_SET1_I64, one, -1, -1);
+  int s1 = nyr_opt_emit_abc(&f, NYIR_VEC8_SET1_I64, one, -1, -1);
+  size_t s1_pc = f.len - 1;
+  int sum = nyr_opt_emit_abc(&f, NYIR_VEC8_ADD_I64, s0, s1, -1);
+  int lanes = nyr_opt_emit_abc(&f, NYIR_VEC8_REDUCE_ADD_I64, nyr_opt_const(&f, 0),
+                               sum, -1);
+  nyr_opt_ret(&f, lanes);
+  bool ok = nyr_opt_verify(&f, "vec-splat/before") && nyr_cse(&f) &&
+            nyr_opt_verify(&f, "vec-splat/after") &&
+            f.data[s1_pc].op == NYIR_COPY && f.data[s1_pc].a == s0;
+  if (!ok) nyr_dump(stderr, &f, "vec-splat");
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
 int main(void) {
-  if (!cse_reassociates_constant_address_offsets() ||
+  if (!cse_merges_identical_vector_splats() ||
+      !cse_reassociates_constant_address_offsets() ||
       !cse_mixed_literal_identity() ||
       !cse_pure_call_and_preserves_result_facts() ||
       !cse_reuses_local_inputs_across_pure_recursive_calls() ||
