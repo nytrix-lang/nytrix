@@ -31,6 +31,8 @@ use core.os.ui.render.dump as ui_profile
 use core.os.ui.assets.catalog as asset_catalog
 use core.math.parse.img as lib_img
 use core.math.parse.3d.gltf as gltf
+use core.math.physics.world as dynamics
+use core.math.physics.instances as instances
 use core.common as common
 use core.os.ui.render.viewer.term as terminal
 use core.math
@@ -1122,7 +1124,9 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    def anim_count = int(scene.get("anim_count", 0))
    def skin_count = int(scene.get("skin_count", 0))
    def morph_count_total = int(scene.get("morph_target_count", 0))
-   if anim_count <= 0 && skin_count <= 0 && morph_count_total <= 0 { return scene }
+   def phys = scene.get("physics", {})
+   def world = phys.get("world", 0)
+   if !world && !scene.get("physics_restore", false) && anim_count <= 0 && skin_count <= 0 && morph_count_total <= 0 { return scene }
    mut anim_dur = float(scene.get("anim_duration", 0.0))
    if !_scene_anim_duration_valid(anim_dur) { anim_dur = 0.0 }
    def t = _scene_anim_sample_time(now_sec, anim_dur)
@@ -1142,7 +1146,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       def gpu_state_anim_pose = scene.get("gpu_draw_state", 0)
       scene["gpu_draw_state"] = _scene_gpu_state_clear_model_flag(gpu_state_anim_pose)
    }
-   def overrides = _scene_anim_overrides(gltf_data, anim_count, anim_idx, t)
+   def overrides = world ? dict(0) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t)
    if !is_dict(overrides) {
       scene["anim_gpu_rigid_ready"] = false
       return scene
@@ -1150,6 +1154,8 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    scene = _scene_mark_fit_dirty_full(scene)
    mut anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, overrides)
    if common.env_truthy("NY_GLTF_SKIN_BIND_POSE") { anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, dict(0)) }
+   if scene.contains("physics_edits") { instances.matrices(anim_mats, scene.get("physics_edits"), scene.get("copies", [])) }
+   if world { dynamics.pose(world, anim_mats) }
    def fast_numeric_anim = overrides.get("__fast_numeric", false) ? true : false
    def use_vis_map = fast_numeric_anim ? false : gltf.gltf_has_node_visibility(gltf_data, overrides)
    def vis_map = use_vis_map ? gltf.gltf_resolve_node_visibility(gltf_data, overrides) : 0
@@ -1158,7 +1164,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    def mat_records = scene.get("mat_records", [])
    mut parts = scene.get("parts", 0)
    def raw_anim_parts = scene.get("anim_raw_parts", 0)
-   def rigid_node_anim = anim_count > 0 && skin_count <= 0 && morph_count_total <= 0 && is_list(raw_anim_parts) && raw_anim_parts.len > 0
+   def rigid_node_anim = !world && anim_count > 0 && skin_count <= 0 && morph_count_total <= 0 && is_list(raw_anim_parts) && raw_anim_parts.len > 0
    mut rigid_gpu_fast = false
    if rigid_node_anim {
       ;; Rigid glTF animation is node-matrix animation.  Keep drawables aligned
@@ -1192,6 +1198,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       return scene
    }
    parts = _scene_apply_anim_parts(parts, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_count, fast_numeric_anim)
+   if scene.contains("physics_edits") { instances.visible(parts, scene.get("physics_edits")) }
    scene["parts"] = parts
    scene["parts_count"] = parts.len
    scene = _scene_mark_fit_dirty_parts(scene)
@@ -3902,12 +3909,21 @@ fn _scene_refresh_part_material_slab(any part) any {
 fn _scene_apply_material_tweak_to_part(any part, int mat_idx, dict packed) any {
    if !is_dict(part) || _scene_part_mat_idx(part) != mat_idx { return part }
    mut out = part
+   out["bsdf0_u32"] = int(packed.get("bsdf0_u32", out.get("bsdf0_u32", 0)))
+   out["bsdf1_u32"] = int(packed.get("bsdf1_u32", out.get("bsdf1_u32", 0)))
    out["base_color_u32"] = int(packed.get("base_color_u32", int(out.get("base_color_u32", 0xffffffff))))
    out["material_u32"] = int(packed.get("material_u32", int(out.get("material_u32", 0x0000ff00))))
    out["alpha_u32"] = int(packed.get("alpha_u32", int(out.get("alpha_u32", 0))))
    out["emissive_u32"] = int(packed.get("emissive_u32", int(out.get("emissive_u32", 0))))
    out["normal_tex_word"] = int(packed.get("normal_tex_word", int(out.get("normal_tex_word", 0x80000000))))
    out["double_sided"] = bool(packed.get("double_sided", bool(out.get("double_sided", false))))
+   ;; Expanded draw lists place every source before its instances. Only the
+   ;; source owns the shared mesh and may replace or free its packed slab.
+   def owner = out.get("instance_source", 0)
+   if is_dict(owner) {
+      out["material_slab"] = owner.get("material_slab", 0)
+      return out
+   }
    _scene_refresh_part_material_slab(out)
 }
 
@@ -3940,6 +3956,10 @@ fn _scene_apply_material_tweak_to_gpu_parts(any gpu_parts, int mat_idx, dict pac
          rec[13] = int(packed.get("material_u32", int(rec.get(13, 0x0000ff00))))
          if rec.len > 15 { rec[15] = int(packed.get("emissive_u32", int(rec.get(15, 0)))) }
          if rec.len > 17 { rec[17] = int(packed.get("alpha_u32", int(rec.get(17, 0)))) }
+         if rec.len > 21 {
+            rec[20] = int(packed.get("bsdf0_u32", rec.get(20)))
+            rec[21] = int(packed.get("bsdf1_u32", rec.get(21)))
+         }
          if rec.len > 24 { rec[24] = int(packed.get("normal_tex_word", int(rec.get(24, 0x80000000)))) }
          if rec.len > 46 { rec[46] = bool(packed.get("double_sided", int(rec.get(46, 0)) != 0)) ? 1 : 0 }
          out[i] = rec
@@ -3983,6 +4003,12 @@ fn _scene_update_raw_material_tweak(any scene, int mat_idx, dict tweak) bool {
    if !is_dict(ext_es) { ext_es = dict(1) }
    ext_es["emissiveStrength"] = max(0.0, float(tweak.get("emissive_strength", ext_es.get("emissiveStrength", 1.0))))
    ext["KHR_materials_emissive_strength"] = ext_es
+   if tweak.contains("transmission_factor") {
+      def transmission = ext.get("KHR_materials_transmission", {})
+      transmission["transmissionFactor"] = clamp01(float(tweak.get("transmission_factor")))
+      ext["KHR_materials_transmission"] = transmission
+   }
+   if tweak.contains("ior") { ext["KHR_materials_ior"] = {"ior":clamp(float(tweak.get("ior")), 1.0, 2.5)} }
    mat["extensions"] = ext
    materials[mat_idx] = mat
    gltf_root["materials"] = materials
@@ -4025,12 +4051,22 @@ fn scene_apply_material_tweak(any scene, int mat_idx, any base_color, f64 metall
    rec["normal_scale"] = normal_scale
    rec["normal_tex_word"] = normal_tex_word
    rec["double_sided"] = double_sided
+   ;; Preserve specular, sheen and iridescence channels sharing these two words.
+   if tweak.contains("transmission_factor") {
+      def transmission = int(255.0 * clamp01(float(tweak.get("transmission_factor"))) + 0.5)
+      rec["bsdf0_u32"] = (int(rec.get("bsdf0_u32", 255)) & 0xFF00FFFF) | (transmission << 16)
+   }
+   if tweak.contains("ior") {
+      def index = int(170.0 * (clamp(float(tweak.get("ior")), 1.0, 2.5) - 1.0) + 0.5)
+      rec["bsdf1_u32"] = (int(rec.get("bsdf1_u32", 0xffffff)) & 0xffffff) | (index << 24)
+   }
    rec["material_tweak"] = true
    rec["metallic_factor"] = metallic_v
    rec["roughness_factor"] = roughness_v
    records[mat_idx] = rec
    out["mat_records"] = records
    def packed = {
+      "bsdf0_u32":rec.get("bsdf0_u32", 0), "bsdf1_u32":rec.get("bsdf1_u32", 0),
       "base_color_u32": base_color_u32, "material_u32": material_u32,
       "alpha_u32": alpha_u32, "emissive_u32": emissive_u32,
       "normal_tex_word": normal_tex_word, "double_sided": double_sided
@@ -8001,7 +8037,7 @@ fn _scene_load_finish_logs(dict mesh0, any gltf_data, str scene_name, any src_pa
    mesh
 }
 
-fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=0, any M_PT=0, any M_PS=0, any morph_overrides=0) any {
+fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=0, any M_PT=0, any M_PS=0, any morph_overrides=0, int scene_index=-1) any {
    "Loads a glTF file, uploads all GPU parts, computes fit transform.
    Returns a mesh group dict with fit_*, gpu_parts, anim_* keys, or 0 on failure.
    If cam3d is provided, positions camera at a good diagonal vantage point."
@@ -8022,6 +8058,15 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    def load_stage = _scene_load_gltf_stage(gltf_path, scene_name, diag_on, stage_trace, prof_on, t0)
    if !bool(load_stage.get("ok", false)) { return 0 }
    mut gltf_data = load_stage.get("gltf_data", 0)
+   if scene_index >= 0 {
+      def scenes = gltf_data.get("gltf", {}).get("scenes", [])
+      if scene_index >= scenes.len {
+         terminal.log("Scene index out of range: " + to_str(scene_index))
+         gltf.gltf_free_data(gltf_data)
+         return 0
+      }
+      gltf_data["scene_index"] = scene_index
+   }
    def prefetched_raw_mesh = load_stage.get("prefetched_raw_mesh", 0)
    def t_parse_ms = float(load_stage.get("parse_ms", 0.0))
    def morph_stage = _scene_load_morph_stage(gltf_data, morph_overrides)
@@ -8048,6 +8093,7 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    mesh = ready_stage.get("mesh", mesh)
    mesh_parts = ready_stage.get("mesh_parts", mesh_parts)
    mut src_parts = ready_stage.get("src_parts", mesh_parts)
+   mesh["collision_parts"] = src_parts
    def upload_stage = _scene_grouped_upload_stage(src_parts, gpu_blocks_anim, diag_on, stage_trace, prof_on)
    def force_cpu_group, gpu_upload_usable = bool(upload_stage.get("force_cpu_group", false)), bool(upload_stage.get("gpu_upload_usable", false))
    def upload_ok, upload_fail = int(upload_stage.get("upload_ok", 0)), int(upload_stage.get("upload_fail", 0))
@@ -8131,6 +8177,7 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    def material_feature_mask = _scene_material_feature_mask_from_infos(material_infos)
    def scene_env_sensitive_materials = band(material_feature_mask, _SCENE_ENV_SENSITIVE_MASK) != 0
    mesh = _scene_set_fields(mesh, [
+         ["camera_instances", gltf.gltf_camera_count(gltf_data) > 0 ? gltf.gltf_camera_instances(gltf_data) : []],
          ["gltf_data", gltf_data], ["anim_count", anim_cnt], ["skin_count", skin_cnt],
          ["morph_target_count", morph_cnt], ["gltf_path", gltf_path], ["scene_name", scene_name],
          ["mat_records", mat_records], ["scene_lights", scene_lights],
@@ -8149,7 +8196,7 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    mesh
 }
 
-fn load_scene_path(str gltf_path, str scene_name="", any cam3d=0, any M_SP=0, any M_PT=0, any M_PS=0) any {
+fn load_scene_path(str gltf_path, str scene_name="", any cam3d=0, any M_SP=0, any M_PT=0, any M_PS=0, int scene_index=-1) any {
    "Loads a scene from an already-resolved glTF/GLB file path."
    def raw_path = str.strip(to_str(gltf_path))
    if raw_path.len == 0 {
@@ -8158,7 +8205,7 @@ fn load_scene_path(str gltf_path, str scene_name="", any cam3d=0, any M_SP=0, an
    }
    mut use_name = str.strip(to_str(scene_name))
    if use_name.len == 0 { use_name = scene_asset_name_from_gltf_path(raw_path) }
-   load_scene_mesh(raw_path, use_name, cam3d, M_SP, M_PT, M_PS, 0)
+   load_scene_mesh(raw_path, use_name, cam3d, M_SP, M_PT, M_PS, 0, scene_index)
 }
 
 fn destroy_scene(any scene) bool {
@@ -8166,6 +8213,7 @@ fn destroy_scene(any scene) bool {
    if is_dict(scene) {
       scene_fast_reset()
       render.renderer_wait_idle()
+      if scene.contains("physics") { dynamics.release(scene.get("physics")) }
       mesh_group_destroy(scene)
    }
    true

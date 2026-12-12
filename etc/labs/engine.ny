@@ -26,6 +26,8 @@ use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.idle as ui_idle
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render as gfx
+use core.os.ui.render.postfx as postfx
+use core.os.ui.render.lighting as lighting
 use core.os.ui.render.matrix as rmat
 use core.os.ui.render.viewer.term as terminal
 use core.os.ui.render.viewer.runtime as ui_runtime
@@ -56,6 +58,17 @@ use core.math.parse.3d.gltf as gltf
 use core.os.ui.render.viewer.engine.env
 use core.os.ui.render.viewer.engine.gizmo
 use core.os.ui.render.viewer.engine.state
+use core.os.ui.render.viewer.engine.shots as shots
+use core.os.ui.render.viewer.engine.editor.commands as commands
+use core.os.ui.render.viewer.engine.physics as simulation
+use core.os.ui.render.viewer.engine.colliders as collision_view
+
+mut dict _shots = own(dict(0))
+mut int _shot = -1
+mut int _requested_scene = -1
+mut f64 _shot_roll = 0.0
+mut f64 _shot_near = 0.1
+mut f64 _shot_far = 1000.0
 
 mut any _app_win = nil
 mut str _ui_update_stage = ""
@@ -817,6 +830,15 @@ fn _ui_print_help() any {
    print("")
    print(_ui_cli_color("1;33", "Scenes / commands"))
    _ui_help_line("load NAME", "load asset/model by catalog name")
+   _ui_help_line("--studio", "Vulkan shadows, contact AO, bloom and ACES")
+   _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
+   _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, walk, fly, record, replay, colliders, bvh, hide")
+   _ui_help_line("--shading MODE", "Vulkan view: lit, normals, mr or ao")
+   _ui_help_line("--museum", "open the compact seven-camera test chamber")
+   _ui_help_line("--museum-park", "open the full Meridian test park")
+   _ui_help_line("--camera NAME", "select an embedded camera by name or number")
+   _ui_help_line("--save-camera FILE", "append current view to a new glTF or GLB copy")
+   _ui_help_line("--scene-index N", "load a zero-based glTF scene")
    _ui_help_line("-gltf PATH", "load a glTF file")
    _ui_help_line("-ex CMD", "run viewer command after startup")
    _ui_help_line("--gui-shot NAME", "open a GUI tool/panel for dumps")
@@ -876,10 +898,14 @@ fn _ui_apply_cli_options() bool {
    _cli_batch_models_raw = to_str(opts.get("batch_models_raw", ""))
    _cli_dump_delay_frames = int(opts.get("dump_delay_frames", -1))
    _cli_timeout_sec = float(opts.get("timeout_sec", -1.0))
+   _requested_scene = int(opts.get("scene_index", -1))
    _cli_post_load_cmds = opts.get("post_load_cmds", [])
    _cli_gui_layout = to_str(opts.get("gui_layout", ""))
    _cli_gui_shot = to_str(opts.get("gui_shot", ""))
    _cli_render_backend = to_str(opts.get("render_backend", ""))
+   lighting.studio(bool(opts.get("studio", false)))
+   lighting.set_overcast(bool(opts.get("overcast", false)))
+   if !lighting.set_view(to_str(opts.get("shading", "lit"))) { print("[viewer] Invalid shading mode") }
    if _cli_gui_layout.len > 0 { _gui_layout_preset_name = _cli_gui_layout }
    if _cli_gui_shot.len > 0 {
       _gui_probe_mode = 1
@@ -1151,6 +1177,7 @@ fn _scene_runtime_finish_loaded(new_scene, old_scene, old_name, auto_frame=true)
       scene_engine.unload_scene(old_scene, old_name)
    }
    active_scene = new_scene
+   _init_scene_cameras(active_scene)
    _loaded_scene_name = to_str(active_scene.get("scene_name", _loaded_scene_name))
    _gui_material_selected_idx = -1
    _gui_material_selected_part_idx = -1
@@ -1236,7 +1263,9 @@ fn _finish_scene_load_path(gltf_path, want, auto_frame=true) {
       old_name = ""
    }
    _reset_camera_fov_for_load()
-   def new_scene = scene_engine.load_scene_path(gltf_path, "", camthreed, M_SP, M_PT, M_PS)
+   def chosen_scene = _requested_scene
+   _requested_scene = -1
+   def new_scene = scene_engine.load_scene_path(gltf_path, "", camthreed, M_SP, M_PT, M_PS, chosen_scene)
    if !is_dict(new_scene) {
       terminal.log("Load failed: " + want)
       _set_scene_load_status("error", want, "The file could not be parsed or uploaded")
@@ -1576,6 +1605,8 @@ fn _ui_view_input_active() bool {
 }
 
 fn _ui_static_world_fast_enabled() bool {
+   if simulation.playing(active_scene) { return false }
+   if lighting.active() { return false }
    if ui_profile.env_present_cached("NY_UI_STATIC_WORLD_FAST") {
       return ui_profile.env_toggle_cached("NY_UI_STATIC_WORLD_FAST", false)
    }
@@ -2207,6 +2238,7 @@ fn _batch_dump_begin_current() {
       ui_profile.print_line("ui:batch:fail", "load failed model=" + spec)
       return false
    }
+   _init_scene_cameras(active_scene)
    _loaded_scene_name = display_name
    if _loaded_scene_name.len == 0 {
       _loaded_scene_name = spec
@@ -2902,6 +2934,7 @@ fn _scene_drag_begin(x, y, any pick=0) bool {
    drag_opts["ray_world_dx"] = 0.0
    drag_opts["ray_world_dy"] = 0.0
    drag_opts["ray_world_dz"] = 0.0
+   commands.remember(active_scene)
    _scene_drag_state = scene_engine.scene_drag_begin_state(active_scene, x, y, _gizmo_mode, drag_opts)
    _scene_drag_state["bounds"] = drag_bounds
    def ray_start = _scene_world_gizmo_axis_drag_coord(_gizmo_axis, x, y, drag_bounds)
@@ -3043,7 +3076,7 @@ fn _trace_fit_camera_apply(any mesh, f64 fit_cam_x, f64 fit_cam_y, f64 fit_cam_z
    true
 }
 
-fn _commit_fit_camera_state(sane_cam_x, sane_cam_y, sane_cam_z, fit_cam_yaw, fit_cam_pitch, applied_fov) {
+fn _commit_fit_camera_state(f64 sane_cam_x, f64 sane_cam_y, f64 sane_cam_z, f64 fit_cam_yaw, f64 fit_cam_pitch, f64 applied_fov) {
    camthreed[0] = sane_cam_x
    camthreed[1] = sane_cam_y
    camthreed[2] = sane_cam_z
@@ -3064,7 +3097,56 @@ fn _commit_fit_camera_state(sane_cam_x, sane_cam_y, sane_cam_z, fit_cam_yaw, fit
    true
 }
 
+fn _init_scene_cameras(dict mesh) {
+   viewer_hierarchy.reset_selection()
+   _shots = shots.catalog(mesh.get("gltf_data", 0), mesh.get("camera_instances", 0))
+   _shot = -1
+   _shot_roll = 0.0
+   _shot_near = 0.1
+   _shot_far = 1000.0
+}
+
+fn _save_camera_copy(str destination="") bool {
+   if !_active_scene_valid() { return false }
+   mut state = {"x": _cam_px, "y": _cam_py, "z": _cam_pz, "yaw": _h_yaw, "pitch": _h_pch,
+      "roll": _shot_roll, "aspect": _ui_projection_aspect(), "fov": _cam_fov,
+      "near": _shot_near, "far": _shot_far, "zoom": _ortho_zoom}
+   state["ortho"] = is_ortho
+   def path = shots.save(active_scene, _shots, state, destination)
+   def msg = path.len > 0 ? "Saved camera to " + path : "Camera export failed. Use a new sibling path with the original extension."
+   terminal.log(msg)
+   print("[viewer] " + msg)
+   path.len > 0
+}
+
+fn _select_shot(int index, bool announce=true) bool {
+   def views = _shots.get("views", [])
+   if !is_dict(active_scene) || index < 0 || index >= views.len { return false }
+   def view = camera.gltf_pose(active_scene, views.get(index), _ui_projection_aspect())
+   if !view.contains("x") { return false }
+   _shot = index
+   is_ortho = bool(view.get("ortho", false))
+   if is_ortho { _ortho_zoom = float(view.get("zoom")) }
+   _shot_roll = float(view.get("roll", 0.0))
+   _shot_near = float(view.get("near"))
+   _shot_far = float(view.get("far"))
+   _commit_fit_camera_state(view.get("x"), view.get("y"), view.get("z"), view.get("yaw"), view.get("pitch"), view.get("fov"))
+   if ui_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] lens",view.get("fov"),camthreed.get(16),_cam_fov) }
+   _invalidate_chrome_frame(3)
+   if announce {
+      def msg = "Camera " + to_str(index + 1) + " / " + to_str(views.len) + "   " + to_str(_shots.get("names").get(index))
+      terminal.log(msg)
+      print("[viewer] " + msg)
+   }
+   true
+}
+
 fn _apply_scene_fit_camera(mesh) {
+   if _select_shot(int(_shots.get("initial", -1)), false) { return true }
+   _shot = -1
+   _shot_roll = 0.0
+   _shot_near = 0.1
+   _shot_far = 1000.0
    if !is_dict(mesh) || !camthreed {
       return false
    }
@@ -3485,7 +3567,59 @@ fn _exec_snapshot_cmd(cmd, line) bool {
    true
 }
 
+fn _publish_physics_pose() {
+   _anim_enabled = false
+   active_scene["anim_playing"] = false
+   active_scene["anim_time_override"] = true
+   active_scene["anim_last_idx"] = -2147483647
+   active_scene["physics_restore"] = true
+   if !active_scene.contains("anim_raw_parts") { active_scene["anim_raw_parts"] = active_scene.get("collision_parts", []) }
+   active_scene = scene_engine.apply_gltf_animation(active_scene, _anim_idx, _anim_time)
+   active_scene["physics_restore"] = false
+   scene_engine.scene_fast_reset(active_scene)
+   _static_world_color_reuse_reset()
+   _static_world_redraw(1)
+}
+
+fn _edit_body(int id, str action, dict spec) {
+   if !is_dict(active_scene) { return }
+   def msg = simulation.edit(active_scene, id, action, spec)
+   terminal.log(msg)
+   print("[viewer] Node " + to_str(id) + " " + action + " / " + msg)
+   if str.startswith(msg, "Frame") { _publish_physics_pose() }
+}
+
+fn _physics_command(str action, int frames=1) {
+   if !is_dict(active_scene) { terminal.log("Load a glTF scene first") return }
+   def msg = simulation.command(active_scene, action, frames)
+   terminal.log("Physics " + msg)
+   print("[viewer] Physics " + action + " / " + msg)
+   if action == "reset" || active_scene.get("physics", {}).get("world", 0) { _publish_physics_pose() }
+}
+
 fn _exec_projection_camera_cmd(cmd, parts) bool {
+   if cmd == "spawn" && parts.len > 1 {
+      _edit_body(int(str.atof(to_str(parts.get(1)))), "spawn", {})
+      return true
+   }
+   if cmd == "physics" {
+      _physics_command(to_str(parts.get(1, "toggle")), int(str.atof(to_str(parts.get(2, "1")))))
+      return true
+   }
+   if cmd == "camera" {
+      if to_str(parts.get(1, "")) == "save" {
+         _save_camera_copy(str.join_words(parts, " ", 2))
+         return true
+      }
+      def query = str.join_words(parts, " ", 1)
+      if query == "list" || query.len == 0 {
+         terminal.log(str.join_words(_shots.get("names", []), " | ", 0))
+      } elif !_select_shot(shots.resolve(_shots, _shot, query)) {
+         terminal.log("Unknown camera: " + query)
+         print("[viewer] Unknown camera: " + query)
+      }
+      return true
+   }
    if eq(cmd, "ortho") {
       _set_projection_mode(common.parse_toggle_arg(parts, is_ortho, !is_ortho))
       return true
@@ -3519,10 +3653,29 @@ fn _exec_projection_camera_cmd(cmd, parts) bool {
 }
 
 fn _exec_selection_cmd(cmd, parts) bool {
+   if cmd == "undo" || cmd == "redo" {
+      if is_dict(active_scene) && commands.restore(active_scene, cmd == "redo") {
+         _scene_selection_bounds_cache_clear()
+         _scene_edit_redraw(3)
+      }
+      return true
+   }
+   if cmd == "assets" { _gui_focus_asset_search() return true }
+   if cmd == "shading" {
+      def mode = to_str(parts.get(1, "lit"))
+      if lighting.set_view(mode == "wireframe" ? "lit" : mode) {
+         APP_WIRE = mode == "wireframe"
+         set_wireframe(APP_WIRE)
+         _static_world_color_reuse_reset()
+         _static_world_redraw(2)
+      }
+      return true
+   }
    if eq(cmd, "autofit") || eq(cmd, "fit") { def _discard_16 = _cmd_autofit(true) return true }
    if eq(cmd, "lookat") || eq(cmd, "focus") || eq(cmd, "frame") { def _discard_17 = _cmd_lookat(true) return true }
    if eq(cmd, "translate") {
       if is_dict(active_scene) {
+         commands.remember(active_scene)
          active_scene["edit_tx"] = str.atof(to_str(parts.get(1, "0")))
          active_scene["edit_ty"] = str.atof(to_str(parts.get(2, "0")))
          active_scene["edit_tz"] = str.atof(to_str(parts.get(3, "0")))
@@ -3908,8 +4061,14 @@ fn _editor_draw_header(rs, layout_now, active_shot, editor_w, editor_h, card_w) 
    header_stats["frame_ms"] = _last_frame_ms
    def display_fps = ui_profile.parity_lock_stats_enabled() ? 0 : fps
    def scene_label = _loaded_scene_name.len > 0 ? _loaded_scene_name : "No scene"
+   def chosen = commands.draw(is_dict(active_scene) ? active_scene : {}, _shots.get("names", []), _shot, float(editor_w))
+   if chosen.len > 0 { exec_cmd(chosen) }
    gui.text(scene_label)
-   gui.text_colored(to_str(int(display_fps)) + " fps  ·  " + to_str(layout_now) + " layout", "text_dim")
+   gui.text_colored(to_str(int(display_fps)) + " fps  ·  " + f"{_last_frame_ms:.1f}" + " ms  ·  " + to_str(rs.get("draws", 0)) + " draws", "text_dim")
+   if is_dict(active_scene) && active_scene.contains("physics") {
+      def runtime = active_scene.get("physics")
+      gui.text_colored(f"{float(runtime.get('ms', 0.0)):.2f}" + " ms physics  ·  " + to_str(runtime.get("active", 0)) + " active  ·  " + to_str(runtime.get("contacts", 0)) + " contacts", "text_dim")
+   }
    ;; Width 0 fills the panel body. A fixed 320 px minimum overflowed the
    ;; docked panel and pushed the last tab under its edge.
    def selected = gui.tab_strip("engine_editor_tabs", _gui_editor_tab_items, _gui_editor_tab, 0.0, 30.0)
@@ -4214,6 +4373,10 @@ fn _inspector_state(any rs, int part_count, int mat_mask) any {
    mut dict st = dict(64)
    st["tab"] = _gui_inspector_tab
    st["tab_items"] = viewer_inspector.TAB_ITEMS
+   if is_dict(active_scene) {
+      st["shots"] = _shots
+      st["shot"] = _shot
+   }
    st["renderer"] = display_rs
    st["renderer_hotspot"] = _gui_renderer_hotspot_cache
    st["scene"] = is_dict(active_scene) ? active_scene : dict(0)
@@ -4224,6 +4387,7 @@ fn _inspector_state(any rs, int part_count, int mat_mask) any {
    st["part_count"] = display_part_count
    st["mat_mask"] = mat_mask
    st["selected_part"] = selected_part_idx
+   st["selected_node"] = viewer_hierarchy.selected_node()
    st["selected_material"] = selected_material_idx
    st["anim_count"] = _anim_count
    st["anim_time"] = _anim_time
@@ -4305,6 +4469,7 @@ fn _apply_inspector_result(st) any {
    if !is_dict(st) { return 0 }
    def old_msaa, old_vsync, old_filter = APP_MSAA, APP_VSYNC, APP_FILTER_LINEAR
    _gui_inspector_tab = int(st.get("tab", _gui_inspector_tab))
+   if st.get("lighting_changed", false) { _static_world_redraw(3) }
    def old_anim_enabled = _anim_enabled
    _anim_enabled = bool(st.get("anim_enabled", _anim_enabled))
    if old_anim_enabled != _anim_enabled {
@@ -4322,6 +4487,7 @@ fn _apply_inspector_result(st) any {
       old_gizmo_snap != _gizmo_snap || old_gizmo_precise != _gizmo_precise ||
    old_gizmo_ruler != _gizmo_ruler){ _scene_edit_redraw(2) }
    if bool(st.get("transform_changed", false)) && is_dict(active_scene) {
+      commands.remember(active_scene)
       active_scene["edit_tx"] = float(st.get("edit_tx", active_scene.get("edit_tx", 0.0)))
       active_scene["edit_ty"] = float(st.get("edit_ty", active_scene.get("edit_ty", 0.0)))
       active_scene["edit_tz"] = float(st.get("edit_tz", active_scene.get("edit_tz", 0.0)))
@@ -4393,6 +4559,18 @@ fn _apply_inspector_result(st) any {
    if APP_VSYNC != old_vsync { terminal.log("VSync queued for next renderer init: " + (APP_VSYNC ? "on" : "off")) }
    if APP_FILTER_LINEAR != old_filter { terminal.log("Texture filter queued for next renderer init: " + (APP_FILTER_LINEAR ? "on" : "off")) }
    match to_str(st.get("action", "")){
+      "body_edit" -> {
+         _edit_body(int(st.get("edit_node")), to_str(st.get("node_action")), st.get("body_config"))
+      }
+      "physics" -> { _physics_command(to_str(st.get("physics_cmd"))) }
+      "save_camera" -> { _save_camera_copy() }
+      "shot" -> { _select_shot(int(st.get("shot", -1))) }
+      "subscene" -> {
+         if is_dict(active_scene) {
+            _requested_scene = int(st.get("scene_idx", -1))
+            _queue_gui_model_load(to_str(active_scene.get("gltf_path", "")))
+         }
+      }
       "autofit" -> { def _discard_48 = _cmd_autofit(true) }
       "lookat" -> { def _discard_49 = _cmd_lookat(true) }
       "unload" -> { def _discard_unload = _queue_gui_unload_scene() }
@@ -4618,6 +4796,7 @@ fn _draw_gui_safe_overlay(phase, ww, wh) bool {
 }
 
 fn _prepare_static_world_visual_fast() bool {
+   if lighting.active() { return false }
    if _scene_deform_blocks_static() { return false }
    _scene_pref_cache_update(_loaded_scene_name)
    if (_scene_pref_studio || _scene_pref_neutral || _scene_pref_reflect ||
@@ -4683,7 +4862,9 @@ fn _draw_active_scene_fast_or_fallback() bool {
          " state_slab=" + to_str(scene_state_slab) +
       " state_count=" + to_str(scene_state_count))
    }
-   if !_scene_deform_blocks_static() && scene_engine.scene_fast_draw(active_scene, _active_scene_model_matrix(), draw_trace) {
+   def debug_state = active_scene.get("physics", 0)
+   def debug = is_dict(debug_state) && int(debug_state.get("debug", 0)) > 0
+   if !debug && !_scene_deform_blocks_static() && scene_engine.scene_fast_draw(active_scene, _active_scene_model_matrix(), draw_trace) {
       return true
    }
    if draw_trace { ui_profile.print_text("[ui:scene-draw] fast path missed; falling back") }
@@ -4691,6 +4872,10 @@ fn _draw_active_scene_fast_or_fallback() bool {
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
    draw_mesh_group(active_scene)
+   if debug {
+      gfx.set_model_matrix(M_SP)
+      collision_view.draw(debug_state)
+   }
    true
 }
 
@@ -5499,11 +5684,11 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
       _clear_camera_input_state()
    }
    def gui_mouse = dragging_scene || (!editor_nav && (prep_gui || overlay_mouse))
-   def key_w = nav_keys && (_move_w || live_keys.get(uin.KEY_W, false))
+   def key_w = nav_keys && !(_scene_selected && _scene_editor_tools_enabled()) && (_move_w || live_keys.get(uin.KEY_W, false))
    def key_s = nav_keys && (_move_s || live_keys.get(uin.KEY_S, false))
    def key_a = nav_keys && (_move_a || live_keys.get(uin.KEY_A, false))
    def key_d = nav_keys && (_move_d || live_keys.get(uin.KEY_D, false))
-   def key_space = nav_keys && (_move_space || live_keys.get(uin.KEY_SPACE, false))
+   def key_space = nav_keys && !_scene_editor_tools_enabled() && (_move_space || live_keys.get(uin.KEY_SPACE, false))
    def key_ctrl = nav_keys && (_move_ctrl || ((live_mods & MOD_CONTROL) != 0) ||
    live_keys.get(uin.KEY_CTRL, false) || live_keys.get(uin.KEY_LEFT_CONTROL, false) || live_keys.get(uin.KEY_RIGHT_CONTROL, false))
    def key_shift = nav_keys && (_move_shift || ((live_mods & MOD_SHIFT) != 0) ||
@@ -5550,7 +5735,10 @@ fn _app_simulate_camera_frame(dt, bool prep_gui, bool gui_nav_blocking) {
    sim_state["cam_x"] = _cam_px
    sim_state["cam_y"] = _cam_py
    sim_state["cam_z"] = _cam_pz
+   def walking = is_dict(active_scene) && bool(active_scene.get("physics", {}).get("walk", false))
+   if walking { sim_state["speed"] = 32.0 * float(active_scene.get("fit_scale", 1.0)) }
    def sim = camera.simulate_frame_state(sim_state)
+   if walking { simulation.constrain(active_scene, sim, _cam_px, _cam_py, _cam_pz, sim_dt) }
    _h_yaw, _h_pch = float(sim.get("yaw", _h_yaw)), float(sim.get("pitch", _h_pch))
    _target_yaw, _target_pch = float(sim.get("target_yaw", _target_yaw)), float(sim.get("target_pitch", _target_pch))
    _rmb_dx_smooth, _rmb_dy_smooth = float(sim.get("rmb_dx_smooth", _rmb_dx_smooth)), float(sim.get("rmb_dy_smooth", _rmb_dy_smooth))
@@ -5780,7 +5968,14 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
    if _app_submit_console_key(k, gui_block_keys) { return true }
    if gui_event_consumed { return true }
    if _app_handle_escape_key(k) { return true }
-   if _app_handle_focus_model_key(k, mods, gui_blocks_world) { return true }
+   if !_term_open && !gui_block_keys && !gui_blocks_world && (mods == 0 || mods == MOD_CONTROL) {
+      def shortcut = commands.hotkey(k, mods == MOD_CONTROL, gui_enabled_frame && _scene_editor_tools_enabled(), _scene_selected, _shots.get("names", []).len)
+      if shortcut.len > 0 {
+         _app_set_move_key(k, sc, false)
+         exec_cmd(shortcut)
+         return true
+      }
+   }
    if _app_handle_selected_gizmo_key(k, mods, gui_blocks_world) { return true }
    if _app_handle_editor_shortcut(k, mods, gui_enabled_frame) { return true }
    _app_handle_model_cycle_key(k, gui_blocks_world)
@@ -6338,8 +6533,16 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
    }
    aspect = float(max(0.1, min(aspect, 10.0)))
    _ui_set_update_stage("projection.look-at")
-   M_V = rmat.mat4_look_at_into_xyz(px, py, pz, tx, ty, tz, 0.0, 1.0, 0.0, M_V)
-   M_V_SKY = rmat.mat4_look_at_into_xyz(px, py, pz, tx, ty, tz, 0.0, 1.0, 0.0, M_V_SKY)
+   mut ux, uy, uz = 0.0, 1.0, 0.0
+   if _shot >= 0 && (float(abs(_shot_roll)) > 0.000001 || float(abs(_h_pch)) > 89.9) {
+      def y, p = _h_yaw*PI/180.0, _h_pch*PI/180.0
+      def cr, sr = cos(_shot_roll), sin(_shot_roll)
+      ux = cos(y)*sr - sin(y)*sin(p)*cr
+      uy = cos(p)*cr
+      uz = sin(y)*sr + cos(y)*sin(p)*cr
+   }
+   M_V = rmat.mat4_look_at_into_xyz(px, py, pz, tx, ty, tz, ux, uy, uz, M_V)
+   M_V_SKY = rmat.mat4_look_at_into_xyz(px, py, pz, tx, ty, tz, ux, uy, uz, M_V_SKY)
    M_V_SKY[14] = 0.0
    M_V_SKY[15] = 0.0
    M_V_SKY[16] = 0.0
@@ -6348,7 +6551,7 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
       _ui_set_update_stage("projection.ortho")
       mut f64 z = float(_ortho_zoom)
       if z < 0.01 { z = 0.01 }
-      next_projection = rmat.mat4_ortho(-z * aspect, z * aspect, -z, z, -1000.0, 1000.0)
+      next_projection = rmat.mat4_ortho(-z * aspect, z * aspect, -z, z, _shot >= 0 ? _shot_near : -1000.0, _shot_far)
    } else {
       _ui_set_update_stage("projection.perspective")
       mut fov = float(_cam_fov)
@@ -6359,10 +6562,11 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
       if is_nan(fovy) || is_inf(fovy) || fovy <= 0.01 || fovy >= PI - 0.01 {
          next_projection = rmat.mat4_perspective(60.0 * PI / 180.0, aspect, 0.1, 1000.0)
       } else {
-         next_projection = rmat.mat4_perspective(fovy, aspect, 0.1, 1000.0)
+         next_projection = rmat.mat4_perspective(fovy, aspect, _shot_near, _shot_far)
       }
    }
    M_P = next_projection
+   if ui_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] projection", _shot, _cam_fov, M_P[7]) }
    _ui_set_update_stage("projection.multiply")
    M_VP = rmat.mat4_mul_into(M_P, M_V, M_VP)
    M_VP_SKY = rmat.mat4_mul_into(M_P, M_V_SKY, M_VP_SKY)
@@ -6464,6 +6668,7 @@ fn app_update(dt) {
    def bench = ui_profile.ui_bench_enabled()
    def t_evt0 = (trace && deep_trace) ? ticks() : 0
    _ui_set_update_stage("fast-path")
+   if simulation.playing(active_scene) && simulation.advance(active_scene, float(dt)) { _publish_physics_pose() }
    if _app_update_fast_path(dt) { return }
    if _app_update_bench_frame(dt, trace, deep_trace, t_evt0) { return }
    _ui_set_update_stage("events")
@@ -6805,6 +7010,9 @@ fn _draw_world(phase, cam_px, cam_py, cam_pz) {
    _world_trace_parity(env_tex, env_spec_tex, draw_env_background, scene_mat_mask, batch_on, proof_on, gui_probe_on)
    _cam_px_cache, _cam_py_cache = cam_px, cam_py
    _cam_pz_cache = cam_pz
+   if gui_probe_has_scene && is_dict(active_scene) {
+      postfx.prepare_scene(active_scene, _active_scene_model_matrix(), M_VP, APP_BG)
+   }
    _draw_world_skybox(draw_env_background, env_tex)
    _main_loop_trace_once("[ui:world] grid_scene.before")
    if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:world] grid_scene.begin") }

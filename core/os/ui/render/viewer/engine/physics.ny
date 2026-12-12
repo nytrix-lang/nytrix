@@ -1,0 +1,204 @@
+;; Runtime adapter. Only the editor knows about commands and wall-clock time.
+module core.os.ui.render.viewer.engine.physics(command,advance,constrain,playing,edit)
+use core
+use core.str as str
+use core.math.physics.storage as st
+use core.math.physics.instances as instances
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.world as world
+use core.math.physics.replay as tape
+use core.math.physics.solver as solver
+use core.math.physics.character as mover
+use core.math.physics.trace as cast
+use core.math.physics.ragdoll as rig
+use core.math.physics.bvh (read_f,low,high)
+
+fn playing(any scene) bool {
+   is_dict(scene) && bool(scene.get("physics",{}).get("playing",false))
+}
+
+fn _stats(dict state,int start) {
+   def ptr w=state.get("world")
+   mut awake,asleep=0,0
+   mut a=st.body(1)
+   while a<=st.body(st.body_count(w)) {
+      if read_f(w,a+6)>0.0 {
+         if read_f(w,a+14)>0.0 { asleep+=1 } else { awake+=1 }
+      }
+      a+=st.BODY
+   }
+   state["active"]=awake state["sleeping"]=asleep
+   state["contacts"]=st.contact_count(w)
+   state["frame"]=int(read_f(w,3))
+   state["ms"]=float(ticks()-start)*0.000001
+}
+
+fn _tick(dict state) bool {
+   def ptr w=state.get("world")
+   if state.get("recording",false) {
+      def op=state.get("changed",false) ? 3 : 0
+      state["changed"]=false
+      return tape.record(state.get("tape"),op,0,state.get("drive",false) ? 1.0 : 0.0)
+   }
+   solver.step(w)
+}
+
+fn advance(dict scene,f64 dt) bool {
+   def state=scene.get("physics",{})
+   if !state.get("playing",false) { return false }
+   mut clock=float(state.get("clock",0.0))+low(0.1,high(0.0,dt))
+   def start=ticks()
+   def step=1.0/60.0
+   mut changed=false
+   while clock>=step {
+      if !_tick(state) {
+         state["playing"]=false state["recording"]=false state["error"]="Contact or tape capacity exceeded"
+         break
+      }
+      changed=true
+      clock-=step
+   }
+   state["clock"]=clock
+   if changed { _stats(state,start) }
+   changed
+}
+
+fn command(dict scene,str action,int count=1) str {
+   "Lazy scene construction keeps ordinary camera and material renders free of physics overhead."
+   mut state=scene.get("physics",{})
+   def data=scene.get("gltf_data",0)
+   if !is_dict(data) { return "Load a glTF scene first" }
+   if action=="reset" {
+      world.release(state)
+      scene["physics"]={}
+      if scene.contains("original_parts") {
+         scene["parts"]=scene.get("original_parts")
+         for part in scene.get("parts") {
+            if part.contains("editor_visible") { part["visible"]=part.get("editor_visible") }
+         }
+      }
+      scene["copies"]=[] scene["physics_edits"]={}
+      scene["instance"]=0
+      scene["node_drafts"]={}
+      return "Reset"
+   }
+   if action=="toggle" { return command(scene,playing(scene) ? "pause" : "play",1) }
+   if action=="pause" { state["playing"]=false return "Paused" }
+   if action=="fly" { state["walk"]=false return "Fly camera" }
+   def rebuild=action=="ragdoll" || action=="rebuild"
+   if !state.contains("world") || rebuild {
+      ;; Uploaded primitives can be batched, skinned or stripped of CPU pointers.
+      ;; Reacquire the original indexed glTF stream once per editable scene.
+      if !scene.contains("physics_source") {
+         def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+         if !is_dict(group) { return "Missing CPU geometry" }
+         scene["physics_source"]=group.get("parts",[])
+      }
+      def original=scene.get("physics_source",[])
+      def edits=scene.get("physics_edits",{})
+      def copies=scene.get("copies",[])
+      def parts=instances.expand(original,edits,copies,false)
+      if parts.len==0 { return "Missing CPU geometry" }
+      def next=world.build(data,parts,action=="ragdoll",edits)
+      if !next.contains("world") { return to_str(next.get("error","Could not bind scene or skin")) }
+      if !scene.contains("original_parts") {
+         scene["original_parts"]=scene.get("parts",[])
+         for part in scene.get("original_parts") { part["editor_visible"]=part.get("visible",true) }
+      }
+      scene["parts"]=instances.expand(scene.get("original_parts"),edits,copies,true)
+      world.release(state)
+      state=next
+      scene["physics"]=state
+   }
+   def ptr w=state.get("world")
+   def start=ticks()
+   if action=="colliders" || action=="bvh" || action=="hide" {
+      state["debug"]=action=="colliders" ? 1 : action=="bvh" ? 2 : 0
+      return "Overlay "+action
+   }
+   if action=="walk" {
+      if !st.geometry(w) { return "No static geometry" }
+      state["walk"]=true
+      return "Walk camera"
+   }
+   if action=="drive" {
+      if !state.get("ragdoll",false) { return "Bind a ragdoll first" }
+      state["drive"]=!state.get("drive",false)
+      if state.get("recording",false) { state["changed"]=true }
+      else { rig.drive(w,state.get("drive")) }
+      return state.get("drive") ? "Pose drive on" : "Pose drive off"
+   }
+   if action=="record" {
+      tape.release(state.get("tape",0))
+      state["tape"]=tape.begin(w)
+      if !state.get("tape") { return "Tape allocation failed" }
+      state["recording"]=true state["playing"]=true
+      return "Recording"
+   }
+   if action=="replay" {
+      state["recording"]=false state["playing"]=false
+      def result=tape.play(state.get("tape",0))
+      _stats(state,start)
+      if result<0 { return "No recording" }
+      if result>0 { return "Diverged on tick "+to_str(result) }
+      return "Verified "+to_str(tape.length(state.get("tape")))+" ticks / "+to_str(solver.checksum(w))
+   }
+   if action=="step" {
+      state["playing"]=false
+      mut i=0
+      while i<count && i<36000 {
+         if !_tick(state) { return "Contact or tape capacity exceeded" }
+         i+=1
+      }
+   } elif action=="play" || action=="ragdoll" || action=="start" { state["playing"]=true }
+   elif action!="rebuild" { return "Unknown physics command" }
+   _stats(state,start)
+   "Frame "+to_str(state.get("frame"))+" / "+to_str(st.body_count(w))+" bodies / "+to_str(state.get("contacts"))+" contacts"
+}
+
+fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 dt) {
+   def state=scene.get("physics",{})
+   def tree=state.get("tree",0)
+   if !tree || !state.get("walk",false) { return }
+   def q=st.scratch(state.get("world"))
+   def s=high(1e-8,float(scene.get("fit_scale",1.0)))
+   def x,y,z=float(scene.get("fit_tx",0.0)),float(scene.get("fit_ty",0.0)),float(scene.get("fit_tz",0.0))
+   def vy=high(-15.0,float(state.get("vy",0.0))-9.81*dt)
+   def grounded=mover.move(q,tree,(px-x)/s,(py-y)/s-1.42,(pz-z)/s,
+      (float(sim.get("cam_x",px))-px)/s,vy*dt,(float(sim.get("cam_z",pz))-pz)/s,0.18,1.2)
+   state["vy"]=grounded ? 0.0 : vy
+   sim["cam_x"]=x+cast.position(q,0)*s
+   sim["cam_y"]=y+(cast.position(q,1)+1.42)*s
+   sim["cam_z"]=z+cast.position(q,2)*s
+   sim["vy"]=0.0
+}
+
+fn edit(dict scene,int idx,str action,dict settings) str {
+   "Commit a rigid node edit atomically. Keep the prior world if classification fails."
+   def nodes=scene.get("gltf_data",{}).get("gltf",{}).get("nodes",[])
+   def old=scene.get("physics_edits",{})
+   def copies=scene.get("copies",[])
+   if idx<0 || idx>=nodes.len+copies.len { return "Choose a mesh node" }
+   def source=idx<nodes.len ? idx : int(copies.get(idx-nodes.len).get("source"))
+   def node=nodes.get(source,{})
+   if !node.contains("mesh") || node.contains("skin") { return "Choose a rigid mesh node" }
+   def edits=dict_clone(old)
+   def config=dict_clone(settings)
+   mut id=idx
+   if action=="spawn" {
+      id=nodes.len+copies.len
+      def updated=clone(copies)
+      scene["copies"]=updated.append({"source":source,"id":id})
+      config["mode"]=1 config["hidden"]=false
+      config["y"]=float(config.get("y",0.0))+1.0
+      config["z"]=float(config.get("z",0.0))+1.2
+   } elif action=="hide" { config["hidden"]=true }
+   elif action=="show" { config["hidden"]=false }
+   edits[id]=config
+   scene["physics_edits"]=edits
+   def result=command(scene,"rebuild",1)
+   if !str.startswith(result,"Frame") {
+      scene["copies"]=copies scene["physics_edits"]=old
+   } else { scene["last_edit"]=id }
+   result
+}

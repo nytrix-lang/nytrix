@@ -4,10 +4,11 @@
 ;; - core.os.ui.assets.catalog
 ;; - core.os.ui.render.viewer.icons
 module core.os.ui.render.viewer.engine.hierarchy(
-   active_gltf, gltf_list, draw_body, selected_node, selected_part, selected_material, reset_selection
+   filtered_nodes, active_gltf, gltf_list, draw_body, selected_node, selected_part, selected_material, reset_selection
 )
 
 use core
+use core.str as str
 use core.math (clamp, max, min)
 use core.os.ui.assets.catalog as asset_catalog
 use core.os.ui.render.dump as ui_profile
@@ -86,32 +87,36 @@ fn _node_icon(node, parity_lock, camera_icon, model_icon, node_icon) any {
    node.contains("mesh") ? mesh_icon : fallback_icon
 }
 
-fn _draw_node(idp, nodes, node_idx, depth, drawn, max_rows, row_w, parity_lock, camera_icon, model_icon, node_icon) int {
-   if drawn >= max_rows { return drawn }
-   def idx = int(node_idx)
-   if !is_list(nodes) || idx < 0 || idx >= nodes.len { return drawn }
-   def node = nodes[idx]
-   if !is_dict(node) { return drawn }
-   def label = asset_catalog.indent_prefix(depth) + asset_catalog.hierarchy_node_label(node, idx)
-   def detail = asset_catalog.hierarchy_node_detail(node)
-   if gui.selectable(idp + "_node_" + to_str(idx), label, _selected_node == idx, row_w, 34.0, detail,
-      _node_icon(node, parity_lock, camera_icon, model_icon, node_icon)){
-      _selected_node = idx
-      _selected_part = -1
-      _selected_material = -1
-   }
-   mut out = drawn + 1
-   def children = node.get("children", [])
-   if is_list(children) && depth < 8 {
-      mut ci = 0
-      def children_n = children.len
-      while ci < children_n && out < max_rows {
-         out = _draw_node(idp, nodes, int(children[ci]), depth + 1, out, max_rows, row_w,
-            parity_lock, camera_icon, model_icon, node_icon)
-         ci += 1
+fn filtered_nodes(list nodes, list roots, str search) list {
+   "Flatten the reachable hierarchy in authored order. Repeated links and cycles are visited once."
+   def query = str.lower(str.strip(search))
+   mut stack = []
+   mut seen = dict(nodes.len)
+   mut rows = []
+   mut i = roots.len
+   while i > 0 { i -= 1 stack = stack.append([roots.get(i), 0]) }
+   mut top = stack.len
+   while top > 0 {
+      top -= 1
+      def item = stack.get(top)
+      def idx = int(item.get(0))
+      if idx < 0 || idx >= nodes.len || bool(seen.get(idx,false)) { continue }
+      seen[idx] = true
+      def node = nodes.get(idx)
+      if !is_dict(node) { continue }
+      def label = asset_catalog.hierarchy_node_label(node, idx)
+      if query.len == 0 || str.find(str.lower(label), query) >= 0 || query == to_str(idx) { rows = rows.append(item) }
+      def children = node.get("children", [])
+      if !is_list(children) { continue }
+      i = children.len
+      while i > 0 {
+         i -= 1
+         def child = [children.get(i), int(item.get(1)) + 1]
+         if top == stack.len { stack = stack.append(child) } else { stack[top] = child }
+         top += 1
       }
    }
-   out
+   rows
 }
 
 fn _virtual_row_range(total_rows, row_step, overscan=3) {
@@ -164,17 +169,17 @@ fn _parts_h(win_h, compact) f64 {
    clamp(float(win_h) - (compact ? 92.0 : 148.0), 190.0, compact ? 900.0 : 620.0)
 }
 
-fn _roots(g, nodes) {
+fn _roots(g, nodes, int active=-1) {
    mut roots = []
    def scenes = gltf_list(g, "scenes")
-   def scene_idx = is_dict(g) ? int(g.get("scene", 0)) : 0
+   def scene_idx = active >= 0 ? active : is_dict(g) ? int(g.get("scene", 0)) : 0
    if scene_idx >= 0 && scene_idx < scenes.len {
       def scene_obj = scenes.get(scene_idx, 0)
       if is_dict(scene_obj) { roots = scene_obj.get("nodes", []) }
    }
    if !is_list(roots) || roots.len == 0 {
       mut ni = 0
-      while ni < nodes.len && ni < 160 {
+      while ni < nodes.len {
          roots = roots.append(ni)
          ni += 1
       }
@@ -190,22 +195,46 @@ fn _tree_h(win_h, compact, part_count, node_count=0) f64 {
    clamp(float(win_h) - (compact ? 110.0 : 168.0), 210.0, compact ? 900.0 : 650.0)
 }
 
-fn _draw_tree(idp, nodes, roots, win_w, tree_h, parity_lock, camera_icon, model_icon, node_icon) int {
-   ;; Zero selects the scroll body width, including its scrollbar inset.
-   def row_w = 0.0
+fn _draw_tree(idp, scene, nodes, roots, tree_h, parity_lock, camera_icon, model_icon, node_icon) int {
+   def old = to_str(scene.get("node_query", ""))
+   def text = gui.input_text(idp + "_node_search", "Find", old, "Node name or index")
+   if old != text || !scene.contains("node_rows") {
+      scene["node_query"] = text
+      scene["node_rows"] = filtered_nodes(nodes, roots, text)
+   }
+   def rows = scene.get("node_rows")
    gui.begin_scroll_area(idp + "_hierarchy_tree", 0.0, tree_h)
-   mut drawn = 0
-   mut ri = 0
-   while ri < roots.len && drawn < 180 {
-      drawn = _draw_node(idp, nodes, int(roots.get(ri, -1)), 0, drawn, 180, row_w,
-         parity_lock, camera_icon, model_icon, node_icon)
-      ri += 1
+   def step = 34.0 + gui.layout_gap()
+   def range = _virtual_row_range(rows.len, step, 2)
+   mut i = int(range.get(0))
+   def end = int(range.get(1))
+   if i > 0 { gui.spacer_px(float(i) * step) }
+   while i < end {
+      def row = rows.get(i)
+      def idx = int(row.get(0))
+      def node = nodes.get(idx)
+      def label = asset_catalog.indent_prefix(min(12, int(row.get(1)))) + asset_catalog.hierarchy_node_label(node, idx)
+      if gui.selectable(idp + "_node_" + to_str(idx), label, _selected_node == idx, 0.0, 34.0,
+         asset_catalog.hierarchy_node_detail(node), _node_icon(node, parity_lock, camera_icon, model_icon, node_icon)) {
+         _selected_node = idx
+         _selected_part = -1
+         _selected_material = -1
+         mut j = 0
+         def parts = scene.get("parts", [])
+         while j < parts.len {
+            if int(parts.get(j, {}).get("node_idx", -1)) == idx {
+               _selected_part = j
+               _selected_material = int(parts.get(j).get("mat_idx", -1))
+               break
+            }
+            j += 1
+         }
+      }
+      i += 1
    }
-   if drawn >= 180 {
-      gui.text_colored("Hierarchy truncated to 180 rows for UI responsiveness.", gui.theme_color("text_dim"))
-   }
+   if end < rows.len { gui.spacer_px(float(rows.len - end) * step) }
    gui.end_scroll_area()
-   drawn
+   rows.len
 }
 
 fn draw_body(idp, scene, win_w, win_h, compact=false, parity_lock=false, camera_icon=-1, model_icon=-1, node_icon=-1) int {
@@ -224,15 +253,15 @@ fn draw_body(idp, scene, win_w, win_h, compact=false, parity_lock=false, camera_
    def part_count = _summary(nodes, parts, meshes, materials, animations)
    if nodes.len == 0 {
       gui.text_colored("Scene has no glTF node list; showing draw parts instead.", gui.theme_color("text_dim"))
-      return _draw_parts(idp, parts, win_w, _parts_h(win_h, compact), compact ? 260 : 360, parity_lock, model_icon)
+      return _draw_parts(idp, parts, win_w, _parts_h(win_h, compact), parts.len, parity_lock, model_icon)
    }
-   def roots = _roots(g, nodes)
+   def roots = _roots(g, nodes, int(scene.get("gltf_data", {}).get("scene_index", -1)))
    def tree_h = _tree_h(win_h, compact, part_count, nodes.len)
-   def rows = _draw_tree(idp, nodes, roots, win_w, tree_h, parity_lock, camera_icon, model_icon, node_icon)
+   def rows = _draw_tree(idp, scene, nodes, roots, tree_h, parity_lock, camera_icon, model_icon, node_icon)
    if part_count > 0 {
       def part_content_h = 54.0 + float(min(max(parts.len, 1), compact ? 8 : 10)) * 36.0
       def parts_h = clamp(min(float(win_h) - tree_h - (compact ? 148.0 : 190.0), part_content_h), 104.0, compact ? 520.0 : 620.0)
-      def _parts_rows = _draw_parts(idp, parts, win_w, parts_h, compact ? 220 : 320, parity_lock, model_icon)
+      def _parts_rows = _draw_parts(idp, parts, win_w, parts_h, parts.len, parity_lock, model_icon)
    }
    rows
 }

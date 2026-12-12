@@ -3918,7 +3918,7 @@ fn renderer_draw_parts_flat_range_state_no_restore(any slab, int start_idx, int 
 
 fn renderer_capture_scene_color_resume_pass() bool {
    "Resumes scene-color capture pass handling when supported by the active backend."
-   if _backend == BACKEND_VK { lib_vkr.capture_scene_color_resume_pass() return true }
+   if _backend == BACKEND_VK { return lib_vkr.capture_scene_color_resume_pass() }
    false
 }
 

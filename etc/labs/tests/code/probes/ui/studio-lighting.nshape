@@ -1,0 +1,38 @@
+shape studio_lighting_state {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "STUDIO-LIGHTING-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.lighting as light
+use core.os.ui.render.viewer.engine.cli as cli
+use core.os.ui.render.contract as contract
+def options=cli.parse_options(["engine","--studio","--overcast","--shading","normals","--museum"])
+assert(options.get("studio",false) && options.get("shading")=="normals","studio command line")
+def wire=cli.parse_options(["engine","--shading","wireframe"])
+assert(wire.get("post_load_cmds")[0]=="wireframe on","wireframe post-load mode")
+assert(!light.active(),"portable defaults")
+assert(options.get("overcast",false) && light.set_overcast(true) && light.active(),"overcast environment")
+assert(!light.set_overcast(true) && light.set_overcast(false),"environment redraw")
+light.studio(true)
+assert(light.active() && light.shadows && light.contact>0.0 && light.bloom>0.0 && light.tone==2,"studio preset")
+assert(light.reflections && light.set_reflections(false) && !light.set_reflections(false),"reflection pass")
+assert(light.set_surface(0,1,0.0,true,1.35,0.38) && light.tone==1,"ACES")
+assert(light.set_view("normals") && light.display==1,"normals")
+assert(light.set_view("mr") && light.display==2,"roughness / metallic")
+assert(light.set_view("ao") && light.display==3,"contact")
+assert(!light.set_view("unknown") && light.display==3,"unknown diagnostic")
+assert(light.set_surface(0,0,10.0,false,-1.0,12.0),"apply surface")
+assert(light.exposure==8.0 && light.contact==0.0 && light.bloom==2.0,"bound parameters")
+assert(light.set_sun(true,-75.0,100.0,5.0,0.2,0.6,1.3),"apply sun")
+assert(light.override_sun && light.azimuth == -75.0 && light.elevation==90.0 && light.intensity==5.0 && light.blue==1.0,"sun color and angle")
+assert(!light.set_sun(true,-75.0,90.0,5.0,0.2,0.6,1.0),"steady input does not redraw")
+assert(contract.portable_contract().get("coordinate_system")=="2d-top-left-pixels-3d-right-handed","coordinate system")
+print("STUDIO-LIGHTING-OK")
+NY
+}

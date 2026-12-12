@@ -1,0 +1,37 @@
+shape active-edges {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math (abs)
+use core.math.physics.bvh as bv
+use core.math.physics.trace as cast
+def p=bv.create(64)
+mut i=0
+while i<32 {
+   def a=float(i)
+   bv.add(p,a,0.0,-1.0,a,0.0,1.0,a+1.0,0.0,1.0)
+   bv.add(p,a,0.0,-1.0,a+1.0,0.0,1.0,a+1.0,0.0,-1.0)
+   i+=1
+}
+assert(bv.build(p) && bv.nodes(p)>1,"SAH tree")
+def q=cast.query()
+i=0
+while i<64 {
+   assert(bv.active_edges(p,bv.face(p,i))!=7,"internal edges suppressed")
+   i+=1
+}
+assert(cast.sphere(q,p,1.5,1.0,0.0,0.0,-2.0,0.0,0.2) && abs(cast.fraction(q)-0.4)<1e-6,"support over exact seam")
+assert(!cast.box(q,p,0.5,0.2,0.0,31.0,0.0,0.0,0.2,0.2,0.2),"box glides")
+cast.slide(q,p,0.5,0.2,0.0,31.0,0.0,0.0,0.2,1.2)
+assert(abs(cast.position(q,0)-31.5)<1e-7 && abs(cast.position(q,1)-0.2)<1e-7,"capsule glides")
+bv.destroy(p)
+print("PHYSICS-OK")
+NY
+}

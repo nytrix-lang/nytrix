@@ -40,7 +40,7 @@ fn option_takes_value(token_l) bool {
       "--timeout", "--dump-path", "--dump-settle-frames", "--profile-dir", "--dump-dir",
       "--dump-models", "--dump-png-level", "--gui-shot", "--gui-layout",
       "--expect-frame-hash", "--expect-fb-hash", "--check-frame-hash", "--set",
-      "--script", "-o", "--output" -> true
+      "--script", "-o", "--output", "--spawn", "--physics", "--camera", "--save-camera", "--shading", "--scene-index" -> true
       _ -> false
    }
 }
@@ -86,6 +86,10 @@ fn _parse_mode_option(out, str key) bool {
 fn _parse_switch_option(out, str key) bool {
    if key == "-h" || key == "--help" || key == "help" {
       out["help"] = true
+   } elif key == "--overcast" {
+      out["overcast"] = true
+   } elif key == "--studio" {
+      out["studio"] = true
    } elif key == "--dump" {
       out["dump_requested"] = true
    } elif key == "--frame-hash" || key == "--fbhash" {
@@ -123,7 +127,11 @@ fn _parse_switch_option(out, str key) bool {
 fn _parse_value_option(args, int i, str key, out) int {
    if i + 1 >= args.len { return i }
    def raw = _value(args, i)
-   if key == "--timeout" {
+   if key == "--shading" {
+      out["shading"] = raw
+   } elif key == "--scene-index" {
+      out["scene_index"] = int(str.atof(raw))
+   } elif key == "--timeout" {
       if raw.len > 0 { out["timeout_sec"] = float(str.atof(raw)) }
    } elif key == "--dump-path" {
       if raw.len > 0 {
@@ -164,6 +172,12 @@ fn parse_options(args) dict {
    mut i = 1
    while i < args.len {
       def key = _truthy_token(args.get(i, ""))
+      if (key == "--spawn" || key == "--physics" || key == "--camera" || key == "--save-camera") && i + 1 < args.len {
+         def prefix = key == "--spawn" ? "spawn " : key == "--physics" ? "physics " : key == "--camera" ? "camera " : "camera save "
+         post_cmds = post_cmds.append(prefix + _value(args, i))
+         i += 2
+         continue
+      }
       def next_i = _parse_value_option(args, i, key, out)
       if next_i != i {
          i = next_i
@@ -175,6 +189,10 @@ fn parse_options(args) dict {
          post_cmds = post_cmds.append("lookat")
       }
       i += 1
+   }
+   if _truthy_token(out.get("shading", "")) == "wireframe" {
+      out["shading"] = "lit"
+      post_cmds = post_cmds.append("wireframe on")
    }
    out["post_load_cmds"] = post_cmds
    out
@@ -197,6 +215,12 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          i += 1
          continue
       }
+      if token_l == "--museum" || token_l == "--museum-park" {
+         direct_scene = token_l == "--museum" ? "etc/assets/models/test/Engine-Museum.glb" : "tmp/projects/museum/viewer/public/glTF-PBR-Museum.glb"
+         actions = actions.append({"kind": "scene", "value": direct_scene})
+         i += 1
+         continue
+      }
       if token_l == "load" && i + 1 < args.len {
          direct_scene = _value(args, i)
          actions = actions.append({"kind": "scene", "value": direct_scene})
@@ -215,7 +239,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
       }
       if token_l == "-vulkan" || token_l == "--vulkan" ||
       token_l == "-vk" || token_l == "--vk" ||
-      token_l == "-gl" || token_l == "--gl" ||
+      token_l == "--overcast" || token_l == "--studio" || token_l == "-gl" || token_l == "--gl" ||
       token_l == "-opengl" || token_l == "--opengl" ||
       token_l == "-webgl" || token_l == "--webgl" ||
       token_l == "-mock" || token_l == "--mock" ||

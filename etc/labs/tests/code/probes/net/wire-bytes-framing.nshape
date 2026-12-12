@@ -81,3 +81,59 @@ print("TLS-HELLO-OK")
 NY
   expect_message "TLS-HELLO-OK"
 }
+
+shape smtp_and_dict_share_the_crlf_line_reader {
+  features ["net", "smtp", "dict", "line", "offline"]
+  timeout 60
+  flags "--native-only"
+  source ny <<'NY'
+use core
+use core.os.net.socket as sock
+use core.os.net.smtp (smtp_connect, smtp_close)
+use core.os.net.dict (dict_connect)
+use core.os.thread as thread
+
+;; SMTP and DICT now read through netline_read(..., keep_crlf=true): lines
+;; keep their CRLF, multi-line replies stay intact, and nothing past the
+;; final line is consumed.
+fn serve(any arg) int {
+   def fd = int(arg.get(0))
+   mut n = 0
+   while n < 2 {
+      def peer = sock.socket_accept(fd)
+      if peer < 0 { return 1 }
+      if n == 0 {
+         sock.write_socket_all(peer, "220-mail.example ESMTP\r\n220 ready\r\n")
+      } else {
+         sock.write_socket_all(peer, "220 dict.example <auth.mime> <1@dict>\r\n")
+      }
+      ;; Hold the connection until the client closes it.
+      sock.read_socket(peer, 1)
+      sock.close_socket(peer)
+      n += 1
+   }
+   0
+}
+
+def fd = sock.socket_bind("127.0.0.1", 0)
+assert(fd >= 0, "bind")
+def port = sock.socket_bound_port(fd)
+def worker = thread.thread_spawn(serve, [fd])
+
+def smtp = smtp_connect("127.0.0.1", port, 5000)
+assert(smtp["ok"], "SMTP greeting parsed")
+def reply = smtp["reply"]
+assert(int(reply["code"]) == 220 && reply["lines"].len == 2, "multi-line 220 reply")
+assert(reply["text"] == "220-mail.example ESMTP\r\n220 ready\r\n", "lines keep their CRLF")
+smtp_close(smtp["session"])
+
+def d = dict_connect("127.0.0.1", port, 5000)
+assert(d["ok"] && int(d["fd"]) >= 0, "DICT banner parsed")
+sock.close_socket(int(d["fd"]))
+
+assert(thread.thread_join(worker) == 0, "server finished")
+sock.close_socket(fd)
+print("LINE-READERS-OK")
+NY
+  expect_message "LINE-READERS-OK"
+}

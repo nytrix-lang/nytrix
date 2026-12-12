@@ -200,6 +200,7 @@ fn _inspector_tab(any shot_name) int {
          "inspector_env": 1,
          "inspector_settings": 1,
          "inspector_diag": 2,
+         "inspector_shots": 3,
          "inspector_renderer": 2
       }.get(to_str(shot_name), 0))
 }
@@ -213,7 +214,7 @@ fn shot_plan(any shot_name) dict {
    shot == "inspector_scene" || shot == "inspector_camera" ||
    shot == "inspector_viewport" || shot == "inspector_env" ||
    shot == "inspector_settings" || shot == "inspector_diag" ||
-   shot == "inspector_renderer"
+   shot == "inspector_renderer" || shot == "inspector_shots"
    if shot == "full_editor" {
       return _editor_plan(0, true)
    } elif shot == "full_editor_workspace" {

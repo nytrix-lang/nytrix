@@ -1,0 +1,67 @@
+shape museum-replay {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "PHYSICS-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
+data["scene_index"] = 0
+def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
+def parts = group.get("parts",[])
+use core.os.ui.render.viewer.engine.physics as sim
+use core.math.physics.storage as st
+use core.math.physics.bvh (read_f)
+use core.math.physics.solver as solver
+use core.math.physics.world as world
+mut scene={"gltf_data":data,"collision_parts":parts,"parts":parts}
+print(sim.command(scene,"ragdoll"))
+def state=scene.get("physics")
+def ptr w=state.get("world")
+assert(st.body_count(w)==38 && st.joint_count(w)==20,"partition, auto shapes and skin")
+assert(sim.command(scene,"record")=="Recording","tape")
+assert(sim.command(scene,"drive")=="Pose drive on","motor")
+assert(sim.advance(scene,0.017),"fixed tick")
+assert(sim.command(scene,"drive")=="Pose drive off","passive")
+print(sim.command(scene,"step",119))
+def hash=solver.checksum(w)
+mut rings,balls,boxes=0,0,0
+mut i=1
+while i<=st.body_count(w) {
+   def a=st.body(i)
+   def node=data.get("gltf").get("nodes").get(int(read_f(w,a+41)))
+   def test=node.get("extras",{}).get("test","")
+   def y=read_f(w,a+1)
+   if test=="ring" { assert(read_f(w,a+10)==4.0 && y>1.67 && y<1.70,"mesh peg") rings+=1 }
+   if test=="drop" { assert(read_f(w,a+10)==1.0 && y>0.25 && y<0.26,"ball in vessel") balls+=1 }
+   if test=="stack" { assert(read_f(w,a+10)==2.0 && y>0.21,"box supported") boxes+=1 }
+   i+=1
+}
+assert(rings==3 && balls==3 && boxes==10,"all authored fixtures")
+def mats=gltf.gltf_rebuild_animated_mats(data,{})
+world.pose(w,mats)
+assert(sim.command(scene,"replay")=="Verified 120 ticks / "+to_str(hash),"per-frame replay")
+assert(solver.checksum(w)==hash,"same bit pattern")
+assert(sim.command(scene,"walk")=="Walk camera" && sim.command(scene,"fly")=="Fly camera","controller")
+assert(sim.command(scene,"reset")=="Reset" && !sim.playing(scene),"release")
+mut ball_id= -1
+for part in parts {
+   def idx=int(part.get("node_idx",-1))
+   if data.get("gltf").get("nodes").get(idx).get("extras",{}).get("test","")=="drop" { ball_id=idx break }
+}
+assert(ball_id>=0,"drop ball node")
+print(sim.edit(scene,ball_id,"spawn",{"mass":2.0,"friction":0.5,"bounce":0.1}))
+def ptr expanded=scene.get("physics").get("world")
+assert(st.body_count(expanded)==18 && scene.get("parts").len==parts.len+1,"spawn")
+assert(sim.command(scene,"colliders")=="Overlay colliders","colliders")
+assert(sim.command(scene,"bvh")=="Overlay bvh","BVH overlay")
+assert(sim.command(scene,"hide")=="Overlay hide","hide overlays")
+assert(sim.command(scene,"reset")=="Reset" && scene.get("parts").len==parts.len,"reset instances")
+print("PHYSICS-OK")
+NY
+}

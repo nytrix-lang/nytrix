@@ -1,0 +1,106 @@
+;; Scene-owned collision resources. Dictionary access is confined to import,
+;; editing and the render boundary. The solver receives just one arena pointer.
+module core.math.physics.world(build,release,pose,attach)
+use core
+use core.math.physics.storage as arena
+use core.math.physics.instances as instances
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (read_f,write_f,low,high)
+use core.math.physics.sdf as sdf
+use core.math.physics.collider as collider
+use core.math.physics.ragdoll as rig
+use core.math.physics.replay as tape
+
+fn release(dict state) {
+   tape.release(state.get("tape",0))
+   if state.get("lines",0) { free(state.get("lines")) state["lines"]=0 }
+   arena.destroy(state.get("world",0))
+   tri.destroy(state.get("tree",0))
+   for hull in state.get("hulls",[]) { tri.destroy(hull) }
+   sdf.release(state.get("fields",{}))
+   state["tape"]=0 state["world"]=0 state["tree"]=0 state["hulls"]=[]
+   state["playing"]=false
+}
+
+fn attach(dict state,list parts,int idx,int mode,dict settings) int {
+   "One rigid body per glTF node, including material-split primitives."
+   def ptr w=state.get("world")
+   def ptr q=arena.scratch(w)
+   def ptr p=collider.centered(parts,q)
+   if !p { return 0 }
+   def requested=to_str(settings.get("shape","auto"))
+   def kind=requested=="sdf" ? arena.FIELD : requested=="hull" ? arena.HULL : collider.classify(p,q)
+   def ptr field=kind==arena.FIELD ? sdf.bake(state.get("fields"),p,36) : 0
+   def ptr hull=kind==arena.HULL ? p : 0
+   if hull { state["hulls"]=state.get("hulls").append(p) } else { tri.destroy(p) }
+   def id=arena.add_body(w,mode,kind,read_f(q,0),read_f(q,1),read_f(q,2),read_f(q,3),read_f(q,4),read_f(q,5),
+      float(settings.get("mass",1.0)),float(settings.get("friction",0.65)),float(settings.get("bounce",0.0)),field,hull)
+   if !id { return 0 }
+   def a=arena.resolve(w,id)
+   write_f(w,a+31,settings.get("sensor",false) ? 1.0 : 0.0)
+   write_f(w,a+37,read_f(q,6))
+   write_f(w,a+41,float(idx))
+   memcpy(w+(a+42)*8,w+a*8,24)
+   id
+}
+
+fn build(dict data,list parts,bool ragdoll,dict edits) dict {
+   "Partition once, using optional node motion metadata. Static meshes remain exact."
+   def nodes=data.get("gltf",{}).get("nodes",[])
+   mut fixed=[]
+   mut groups=dict(64)
+   mut order=[]
+   mut settings=dict(64)
+   for part in parts {
+      def idx=int(part.get("node_idx",-1))
+      def node=nodes.get(idx,{})
+      if ragdoll && node.contains("skin") { continue }
+      def extras=node.get("extras",{})
+      def meta=is_dict(extras) ? extras : {}
+      def mode=instances.base_mode(node)
+      def config=edits.get(idx,meta.get("physics",{"mode":mode}))
+      if !is_dict(config) || int(config.get("mode",0))==arena.STATIC {
+         fixed=fixed.append(part)
+      } else {
+         if !is_list(groups.get(idx,0)) { order=order.append(idx) settings[idx]=config }
+         groups[idx]=groups.get(idx,[]).append(part)
+      }
+   }
+   def ptr tree=collider.from_parts(fixed,64,false)
+   def ptr w=arena.create(64+order.len,tree,4,55.0,1.0)
+   if !w { tri.destroy(tree) return {"error":"Arena exhausted"} }
+   mut state={"world":w,"tree":tree,"fields":sdf.cache(),"hulls":[],"ids":{},"ragdoll":ragdoll}
+   def ids=state.get("ids")
+   for idx in order {
+      def config=settings.get(idx)
+      def id=attach(state,groups.get(idx),idx,int(config.get("mode")),config)
+      if !id { release(state) return {"error":"Invalid collider on node "+to_str(idx)} }
+      ids[idx]=id
+   }
+   if ragdoll && rig.bind(w,data)==0 { release(state) return {"error":"Missing skin"} }
+   state
+}
+
+fn pose(ptr w,dict mats) {
+   "Apply a world delta to fresh glTF world matrices, preserving bind scale and pivot."
+   if arena.joint_count(w)>0 { rig.pose(w,mats) }
+   mut a=arena.body(1)
+   while a<=arena.body(arena.body_count(w)) {
+      def m=mats.get(int(read_f(w,a+41)),0)
+      if read_f(w,a+45)==0.0 && is_list(m) && m.len>=16 {
+         def x,y,z,s=read_f(w,a+23),read_f(w,a+24),read_f(w,a+25),read_f(w,a+26)
+         mut k=0
+         while k<16 {
+            def u=float(m[k])-(k==12 ? read_f(w,a+42) : 0.0)
+            def v=float(m[k+1])-(k==12 ? read_f(w,a+43) : 0.0)
+            def t=float(m[k+2])-(k==12 ? read_f(w,a+44) : 0.0)
+            def i,j,l=2.0*(y*t-z*v),2.0*(z*u-x*t),2.0*(x*v-y*u)
+            m[k]=u+s*i+y*l-z*j+(k==12 ? read_f(w,a) : 0.0)
+            m[k+1]=v+s*j+z*i-x*l+(k==12 ? read_f(w,a+1) : 0.0)
+            m[k+2]=t+s*l+x*j-y*i+(k==12 ? read_f(w,a+2) : 0.0)
+            k+=4
+         }
+      }
+      a+=arena.BODY
+   }
+}

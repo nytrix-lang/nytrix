@@ -26,12 +26,16 @@
 ;; Every effect is off until enabled and has one `amount` (set_amount); tint,
 ;; glow and fade also take a color (set_effect_color).
 module core.os.ui.render.postfx(
-   EFFECTS, effect_index, enable, toggle, enabled, enabled_mask, set_mask, disable_all,
+   prepare_scene, EFFECTS, effect_index, enable, toggle, enabled, enabled_mask, set_mask, disable_all,
    set_amount, amount, set_effect_color, effect_color, apply, last_passes
 )
 
 use core
-use core.math (min, max, floor)
+use core.math (min, max, floor, cos, sin, sqrt, PI)
+use core.os.ui.render.vk.renderer as vk_pass
+use core.os.ui.render.matrix as matrices
+use core.os.ui.render.lighting as lighting
+use core.os.ui.render.dump as pass_profile
 use core.os.ui.render as gfx
 use core.os.ui.render.shared as shared
 
@@ -342,4 +346,79 @@ fn apply(f64 w, f64 h, f64 t=0.0) int {
    if (_mask & 128) != 0 { _letterbox(w, h) }
    gfx.set_blend_mode(0)
    _passes
+}
+
+;; Allocate the light camera once. Scene fit and sun direction can change between frames.
+mut list _sun_view = []
+mut list _sun_projection = []
+mut list _sun_vp = []
+mut bool _studio_active = false
+
+fn _fit_sun(dict mesh, f64 dx, f64 dy, f64 dz) {
+   if _sun_vp.len != 18 {
+      _sun_projection = matrices.mat4_identity()
+      _sun_view = matrices.mat4_identity()
+      _sun_vp = matrices.mat4_identity()
+   }
+   def low = mesh.get("fit_world_min", mesh.get("min"))
+   def high = mesh.get("fit_world_max", mesh.get("max"))
+   def x, y, z = (float(low[0])+float(high[0]))*0.5, (float(low[1])+float(high[1]))*0.5, (float(low[2])+float(high[2]))*0.5
+   def w, h, d = float(high[0])-float(low[0]), float(high[1])-float(low[1]), float(high[2])-float(low[2])
+   def r = float(max(0.01, sqrt(w*w+h*h+d*d)*0.51))
+   def polar = dy > 0.999 || dy < -0.999
+   matrices.mat4_look_at_into_xyz(x+2.0*r*dx, y+2.0*r*dy, z+2.0*r*dz, x,y,z,
+      0.0, polar ? 0.0 : 1.0, polar ? 1.0 : 0.0, _sun_view)
+   matrices.mat4_ortho_into(-r,r,-r,r,r*0.95,r*3.05,_sun_projection)
+   matrices.mat4_mul_into(_sun_projection,_sun_view,_sun_vp)
+}
+
+fn _geometry_pass(dict mesh, list model, list vp, int pass_id) bool {
+   if !vk_pass.begin_geometry_pass(pass_id) { return false }
+   gfx.set_view_proj(vp)
+   gfx.set_model_matrix(model)
+   gfx.reset_overlay_state()
+   gfx.set_unlit(false)
+   def drawn = gfx.draw_mesh_group(mesh)
+   vk_pass.finish_geometry_pass() && drawn
+}
+
+fn prepare_scene(dict mesh, list model, list view_proj, any background) bool {
+   "Render optional depth and emission inputs before the sky and opaque buckets."
+   if !gfx.vk_available() { return false }
+   def active = lighting.active()
+   if !active && !_studio_active { return false }
+   _studio_active = active
+   def a = lighting.azimuth * PI / 180.0
+   def e = lighting.elevation * PI / 180.0
+   mut dx, dy, dz = sin(a)*cos(e), sin(e), cos(a)*cos(e)
+   mut cast = lighting.shadows
+   if !lighting.override_sun {
+      def lights = mesh.get("scene_lights", [])
+      if lights.len == 0 {
+         dx, dy, dz = -0.40, 0.82, 0.42
+      } elif lights[0].get("type", "") == "directional" {
+         def dir = lights[0].get("direction")
+         dx, dy, dz = -float(dir[0]), -float(dir[1]), -float(dir[2])
+      } else { cast = false }
+   }
+   mut shadow, depth = false, false
+   def length = sqrt(dx*dx+dy*dy+dz*dz)
+   if cast && length > 0.00001 {
+      _fit_sun(mesh, dx/length, dy/length, dz/length)
+      shadow = _geometry_pass(mesh, model, _sun_vp, 1)
+   }
+   def contact = lighting.display == 3 && lighting.contact == 0.0 ? 1.0 : lighting.contact
+   def reflect = lighting.reflections && lighting.display == 0
+   if contact > 0.0 || lighting.bloom > 0.0 || reflect {
+      depth = _geometry_pass(mesh, model, view_proj, 2)
+   }
+   def specular = reflect && depth && _geometry_pass(mesh,model,view_proj,3)
+   if cast || contact > 0.0 || lighting.bloom > 0.0 || reflect {
+      gfx.clear_background(background)
+      gfx.set_view_proj(view_proj)
+   }
+   if pass_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] passes", shadow, depth, lighting.tone, lighting.display, dx, dy, dz, _sun_vp) }
+   vk_pass.configure_lighting(_sun_vp, shadow, depth, contact, lighting.bloom,
+      lighting.exposure, lighting.tone, lighting.display, dx, dy, dz,
+      lighting.override_sun ? lighting.intensity : -1.0, lighting.red, lighting.green, lighting.blue, lighting.overcast, specular)
 }

@@ -1,0 +1,56 @@
+shape gltf_camera_bookmarks {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf camera renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "GLTF-CAMERAS-OK"
+  source ny <<'NY'
+use core
+use core.math
+use core.os.ui.render.camera as camera
+use core.os.ui.render.viewer.engine.shots as shots
+use core.os.ui.render.viewer.engine.cli as cli
+use core.math.parse.3d.gltf as gltf
+
+def ref = {"KHR_lights_punctual": {"light": 0}}
+def lit = {"gltf": {"scene": 0, "scenes": [{"nodes":[0]}, {"nodes":[1]}],
+   "extensions":{"KHR_lights_punctual":{"lights":[{"type":"directional"}]}},
+   "nodes":[{"extensions":ref},{"extensions":ref}]}}
+def active = gltf.gltf_scene_punctual_lights(lit,0)
+assert(active.len == 1 && active[0].get("node_idx") == 0,"exclude lights from inactive scenes")
+
+def doc = {"gltf": {"scene": 0, "scenes": [
+   {"nodes": [0], "extras": {"defaultCamera": "Roll"}},
+   {"nodes": [3]}],
+   "nodes": [{"translation": [4,5,6], "children": [1,2]},
+      {"name": "Wide", "camera": 0, "translation": [1,2,3]},
+      {"name": "Roll", "camera": 1, "rotation": [0.0,0.0,0.7071067811865476,0.7071067811865476]},
+      {"name": "Detail", "camera": 0}],
+   "cameras": [{"type": "perspective", "perspective": {"yfov": 0.7, "znear": 0.01, "zfar": 200.0}},
+      {"type": "orthographic", "orthographic": {"xmag": 2.0, "ymag": 1.0, "znear": 0.1, "zfar": 10.0}}]}}
+def book = shots.catalog(doc)
+assert(book.get("names").len == 2 && book.get("initial") == 1, "active scene filters out foreign cameras")
+assert(shots.resolve(book,1,"next") == 0 && shots.resolve(book,0,"prev") == 1, "wrap views")
+assert(shots.resolve(book,0,"2") == 1 && shots.resolve(book,1,"wiDE") == 0, "slot and name")
+assert(shots.resolve(book,1,"unknown") == -1 && shots.hotkey(book,3) == -1, "missing slots")
+assert(shots.hotkey(book,2) == 1 && shots.hotkey(book,0) == -1, "one based")
+def fit = {"fit_scale": 2.0,"fit_tx": 1.0,"fit_ty": -1.0,"fit_tz": 2.0}
+def wide = camera.gltf_pose(fit,book.get("views")[0],1.0)
+assert(wide.get("x") == 11.0 && wide.get("y") == 13.0 && wide.get("z") == 20.0, "node ancestry and fit")
+assert(abs(float(wide.get("near"))-0.02)<0.00001 && wide.get("far") == 400.0, "clip range")
+def roll = camera.gltf_pose(fit,book.get("views")[1],1.0)
+assert(roll.get("ortho") && roll.get("zoom") == 4.0, "orthographic aspect gate")
+def frame = camera.gltf_frame(fit,roll,"Copy")
+def m = frame.get("matrix")
+assert(abs(float(m[1])-1.0)<0.00001 && abs(float(m[4])+1.0)<0.00001 && m[12]==4.0, "export undoes fit with camera roll")
+def other = shots.catalog({"gltf": doc.get("gltf"), "scene_index": 1})
+assert(other.get("names").len == 1 && other.get("names")[0] == "Detail","scene selection")
+def args = ["engine","--museum","--scene-index","1","--camera","My view","--save-camera","other.glb"]
+def opts = cli.parse_options(args)
+assert(opts.get("scene_index") == 1 && opts.get("post_load_cmds")[0] == "camera My view" && opts.get("post_load_cmds")[1] == "camera save other.glb","ordered camera commands")
+print("GLTF-CAMERAS-OK")
+NY
+}

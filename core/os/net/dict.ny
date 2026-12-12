@@ -5,9 +5,10 @@
 ;; - RFC 2229
 module core.os.net.dict(dict_parse_reply, dict_connect, dict_define, dict_match, dict_close)
 use core
+use core.os.net.line (netline_read)
 use core.str (_substr)
 use core.str (strip, find)
-use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, read_socket, close_socket)
+use core.os.net.socket (socket_connect, socket_set_timeout_ms, write_socket_all, close_socket)
 use core.os.net.err (NET_OK, NET_EINVAL, NET_EPROTO, NET_EIO, NET_EOVERFLOW)
 
 def DICT_MAX_REPLY = 1048576
@@ -78,25 +79,7 @@ fn dict_parse_reply(str raw) dict {
    {"ok": true, "error": NET_OK, "code": first_code, "terminal_code": last_code, "lines": lines, "text": strip(raw)}
 }
 
-fn _dict_read_line(dict session, int max_line=8192) dict {
-   def fd = int(session.get("fd", -1))
-   if fd < 0 { return {"ok": false, "line": "", "session": session} }
-   mut buf = to_str(session.get("rxbuf", ""))
-   mut at = find(buf, "\r\n")
-   while at < 0 {
-      if buf.len >= max_line { return {"ok": false, "line": "", "session": session.set("rxbuf", "")} }
-      def chunk = read_socket(fd, 4096)
-      if !is_str(chunk) || chunk.len == 0 {
-         return {"ok": false, "line": "", "session": session.set("rxbuf", "")}
-      }
-      buf = buf + chunk
-      at = find(buf, "\r\n")
-   }
-   def end = at + 2
-   if end > max_line { return {"ok": false, "line": "", "session": session.set("rxbuf", "")} }
-   {"ok": true, "line": _substr(buf, 0, end),
-      "session": session.set("rxbuf", _substr(buf, end, buf.len))}
-}
+fn _dict_read_line(dict session, int max_line=8192) dict { netline_read(session, max_line, true) }
 
 fn dict_connect(str host, int port=2628, int timeout_ms=10000) dict {
    if host.len == 0 || port < 1 || port > 65535 { return {"ok": false, "error": NET_EINVAL, "fd": -1} }
