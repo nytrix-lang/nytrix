@@ -27,6 +27,7 @@
  * malformed transform leaves the function untouched.
  */
 #include "code/backend/passes/util.h"
+#include "code/backend/passes/value/loop_packetize.h"
 #include "code/backend/passes/value/packetize.h"
 #include "code/backend/passes/verify/loop.h"
 #include <limits.h>
@@ -545,36 +546,24 @@ static bool pk_match_candidate(pk_t *p, size_t header, size_t latch) {
           stop_on_true = a == 1;
         }
       } else if (up && up->op == NYIR_ADD_I64) {
-        int64_t one = 0;
-        int merge_value = up->a == in->dst ? up->b : up->a;
-        if (pk_const(p, up->b, &one) && one == 1 && up->a != in->dst)
-          merge_value = up->a;
-        else if (!pk_const(p, up->a, &one) || one != 1 || up->b == in->dst)
-          continue;
-        const nyr_inst_t *merge = pk_def(p, merge_value);
-        if (!merge || merge->op != NYIR_PHI ||
-            merge->phi_incoming_len != 2 || in->dst != cmp->a)
-          continue;
-        int64_t stop = 0, bound_value = 0, candidate_label = -1;
-        bool has_iv = false, has_stop = false;
-        for (size_t m = 0; m < merge->phi_incoming_len; ++m) {
-          int64_t stop_candidate = 0;
-          if (merge->phi_incoming[m].value == in->dst)
-            has_iv = true;
-          if (pk_const(p, merge->phi_incoming[m].value, &stop_candidate) &&
-              stop_candidate >= 0 && stop_candidate >= init) {
-            stop = stop_candidate;
-            candidate_label = merge->phi_incoming[m].predecessor_label;
-            has_stop = true;
-          }
-        }
-        if (has_iv && has_stop && pk_const(p, cmp->b, &bound_value) &&
-            stop >= bound_value && stop < INT64_MAX && init <= bound_value) {
-          iv = in->dst;
+        /*
+         * Invariant: on hit, advance = stop + 1 >= bound exits header iv < bound
+         * immediately; NYTRIX_NO_LOOP_PACKET_COUNTER=1 restricts stop >= bound.
+         */
+        lv_packet_counter_t counter = {0};
+        const char *no_edge_stop = getenv("NYTRIX_NO_LOOP_PACKET_COUNTER");
+        bool strict_stop = no_edge_stop && *no_edge_stop &&
+                           strcmp(no_edge_stop, "0") != 0;
+        if (nyr_lv_packet_counter(p->f, p->defs, cmp, in, p->ll, &counter) &&
+            init <= counter.bound &&
+            (!strict_stop || counter.stop >= counter.bound) &&
+            p->cfg.inst_block[(size_t)p->defs[counter.merge]] == p->l &&
+            p->cfg.inst_block[(size_t)p->defs[counter.advance]] == p->l) {
+          iv = counter.induction;
           iv_step = 1;
           bound = cmp->b;
           pred = bt ? bt->a : sel_pred;
-          stop_label = candidate_label;
+          stop_label = counter.hit_predecessor;
         }
       }
     }
@@ -2710,15 +2699,8 @@ static bool pk_shift_transform(pk_t *p, const pk_shift_t *m) {
   return true;
 }
 
-static int pk_shift_try(nyr_func_t *f) {
-  pk_t p = {.f = f};
-  if (!nyr_cfg_build(f, &p.cfg))
-    return 0;
-  p.defs = nyr_build_defs(f);
-  if (!p.defs) {
-    nyr_cfg_free(&p.cfg);
-    return -1;
-  }
+static int pk_shift_try(nyr_func_t *f, const nyr_cfg_t *cfg, int *defs) {
+  pk_t p = {.f = f, .cfg = *cfg, .defs = defs};
   pk_shift_t match = {0};
   bool found = false;
   for (size_t b = 0; b < p.cfg.block_count && !found; ++b)
@@ -2746,8 +2728,6 @@ static int pk_shift_try(nyr_func_t *f) {
       }
     }
   }
-  free(p.defs);
-  nyr_cfg_free(&p.cfg);
   return result;
 }
 
@@ -3073,11 +3053,10 @@ fail_map:
   return false;
 }
 
-static int pk_peel_probes(nyr_func_t *f) {
-  pk_t p = {.f = f};
-  if (!nyr_cfg_build(f, &p.cfg))
+static int pk_peel_probes(nyr_func_t *f, const nyr_cfg_t *cfg, int *defs) {
+  pk_t p = {.f = f, .cfg = *cfg, .defs = defs};
+  if (p.cfg.block_count < 2)
     return 0;
-  p.defs = nyr_build_defs(f);
   int changed = 0;
   for (size_t l = 0; p.defs && l + 1 < p.cfg.block_count && !changed; ++l) {
     if (p.cfg.block_label[l + 1] < 0)
@@ -3106,8 +3085,6 @@ static int pk_peel_probes(nyr_func_t *f) {
         fprintf(stderr, "peel probe: %s\n", err);
     }
   }
-  free(p.defs);
-  nyr_cfg_free(&p.cfg);
   return changed;
 }
 
@@ -3119,16 +3096,8 @@ static int pk_peel_probes(nyr_func_t *f) {
 extern bool nyr_cfg_simplify(nyr_func_t *f);
 extern bool nyr_dce(nyr_func_t *f);
 
-static int pk_try(nyr_func_t *f) {
-  pk_t p = {0};
-  p.f = f;
-  if (!nyr_cfg_build(f, &p.cfg))
-    return 0;
-  p.defs = nyr_build_defs(f);
-  if (!p.defs) {
-    nyr_cfg_free(&p.cfg);
-    return -1;
-  }
+static int pk_try(nyr_func_t *f, const nyr_cfg_t *cfg, int *defs) {
+  pk_t p = {.f = f, .cfg = *cfg, .defs = defs};
   int result = 0;
   if (pk_match(&p)) {
     nyr_func_t work = {0};
@@ -3175,10 +3144,40 @@ static int pk_try(nyr_func_t *f) {
       }
     }
   }
-  free(p.defs);
   free(p.state);
-  nyr_cfg_free(&p.cfg);
   return result;
+}
+
+static bool pk_switch_off(const char *name) {
+  const char *v = getenv(name);
+  return v && (strcmp(v, "0") == 0 || strcmp(v, "off") == 0 ||
+               strcmp(v, "false") == 0);
+}
+
+static bool pk_switch_no(const char *name) {
+  const char *v = getenv(name);
+  return v && *v && strcmp(v, "0") != 0 && strcmp(v, "off") != 0 &&
+         strcmp(v, "false") != 0;
+}
+
+static int pk_ensure_analysis(nyr_func_t *f, nyr_cfg_t *cfg, int **defs,
+                              bool *valid) {
+  if (*valid)
+    return 1;
+  free(*defs);
+  *defs = NULL;
+  nyr_cfg_free(cfg);
+  memset(cfg, 0, sizeof(*cfg));
+  if (!nyr_cfg_build(f, cfg))
+    return 0;
+  *defs = nyr_build_defs(f);
+  if (!*defs) {
+    nyr_cfg_free(cfg);
+    memset(cfg, 0, sizeof(*cfg));
+    return -1;
+  }
+  *valid = true;
+  return 1;
 }
 
 bool nyr_packetize(nyr_func_t *f) {
@@ -3187,32 +3186,72 @@ bool nyr_packetize(nyr_func_t *f) {
    * isolated on a clone and installed only after verification; keep an
    * explicit opt-out for diagnostics and A/B comparisons.
    */
-  const char *on = getenv("NYTRIX_PACKETIZE");
-  if (on && (strcmp(on, "0") == 0 || strcmp(on, "off") == 0 ||
-             strcmp(on, "false") == 0))
+  /* Invariant: NYTRIX_PACKETIZE=0 or NYTRIX_NO_PACKETIZE=1 skips masked/shift/probe packetization without changing scalar semantics. */
+  if (pk_switch_off("NYTRIX_PACKETIZE") || pk_switch_no("NYTRIX_NO_PACKETIZE"))
     return true;
   if (!f || f->len == 0 || f->next_value <= 0 || !nyr_has_loop(f))
     return true;
+  nyr_cfg_t cfg = {0};
+  int *defs = NULL;
+  bool valid = false;
+  bool ret = true;
   for (int n = 0; n < 4; ++n) {
-    int shifted = pk_shift_try(f);
-    if (shifted < 0)
-      return false;
+    int ready = pk_ensure_analysis(f, &cfg, &defs, &valid);
+    if (ready < 0) {
+      ret = false;
+      goto out;
+    }
+    if (ready == 0)
+      break;
+    int shifted = pk_shift_try(f, &cfg, defs);
+    if (shifted < 0) {
+      ret = false;
+      goto out;
+    }
     if (shifted == 0)
       break;
+    valid = false;
   }
   for (int n = 0; n < 4; ++n) {
-    int r = pk_try(f);
-    if (r < 0)
-      return false;
+    int ready = pk_ensure_analysis(f, &cfg, &defs, &valid);
+    if (ready < 0) {
+      ret = false;
+      goto out;
+    }
+    if (ready == 0)
+      break;
+    int r = pk_try(f, &cfg, defs);
+    if (r < 0) {
+      ret = false;
+      goto out;
+    }
     if (r == 0)
       break;
+    valid = false;
     if (getenv("NYTRIX_PACKETIZE_TRACE"))
       fprintf(stderr, "packetize: packetized a search loop (len=%zu)\n",
               f->len);
   }
   bool probes_changed = false;
-  for (int n = 0; n < 16 && pk_peel_probes(f); ++n)
+  for (int n = 0; n < 16; ++n) {
+    int ready = pk_ensure_analysis(f, &cfg, &defs, &valid);
+    if (ready < 0) {
+      ret = false;
+      goto out;
+    }
+    if (ready == 0)
+      break;
+    int peeled = pk_peel_probes(f, &cfg, defs);
+    if (peeled <= 0)
+      break;
     probes_changed = true;
+    valid = false;
+  }
+out:
+  free(defs);
+  nyr_cfg_free(&cfg);
+  if (!ret)
+    return false;
   if (probes_changed &&
       (!nyr_const_fold(f) || !nyr_sccp(f) || !nyr_peephole(f) || !nyr_cse(f) ||
        !nyr_vrp(f) || !nyr_redundant_load_elim(f) ||

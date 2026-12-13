@@ -22,6 +22,9 @@
  * including bounds that are not a multiple of four, which is the case the
  * lane-validity mask exists for.
  */
+#include "code/backend/passes/util.h"
+#include "code/backend/passes/value/loop_packetize.h"
+#include "code/backend/passes/value/packetize.h"
 #include "opt.h"
 #include <stdio.h>
 #if defined(__linux__) && defined(__x86_64__)
@@ -29,9 +32,8 @@
 #include "code/backend/mach/object.h"
 #endif
 
-extern bool nyr_packetize(nyr_func_t *f);
-
-static void build(nyr_func_t *f, int64_t bound, int64_t r2) {
+static void build_custom(nyr_func_t *f, int64_t bound, int64_t r2,
+                         int64_t stop_val, bool swap_add) {
   nyr_opt_begin(f);
   int zero = nyr_opt_const(f, 0);
   int one = nyr_opt_const(f, 1);
@@ -39,7 +41,7 @@ static void build(nyr_func_t *f, int64_t bound, int64_t r2) {
   int r2c = nyr_opt_const(f, r2);
   int dx = nyr_opt_const(f, 7);
   int dy = nyr_opt_const(f, 3);
-  int jump = nyr_opt_const(f, 64);
+  int jump = nyr_opt_const(f, stop_val);
   nyr_opt_br(f, 10);
 
   nyr_opt_label(f, 10);
@@ -80,13 +82,18 @@ static void build(nyr_func_t *f, int64_t bound, int64_t r2) {
   nyr_opt_phi(f, 40, jump, 50, st);
   int hit_merge = f->next_value;
   nyr_opt_phi(f, 40, one, 50, hit);
-  int stn = nyr_opt_binop(f, NYIR_ADD_I64, step_merge, one);
+  int stn = swap_add ? nyr_opt_binop(f, NYIR_ADD_I64, one, step_merge)
+                     : nyr_opt_binop(f, NYIR_ADD_I64, step_merge, one);
   nyr_opt_br(f, 10);
 
   f->data[px_at].phi_incoming[1].value = pxp;
   f->data[py_at].phi_incoming[1].value = pyp;
   f->data[st_at].phi_incoming[1].value = stn;
   f->data[hit_at].phi_incoming[1].value = hit_merge;
+}
+
+static void build(nyr_func_t *f, int64_t bound, int64_t r2) {
+  build_custom(f, bound, r2, 64, false);
 }
 
 /*
@@ -444,6 +451,168 @@ static int check_shift(int initial, int lower, int mismatch, int destination_ste
   return ok ? 0 : 1;
 }
 
+static bool eval_10k(nyr_func_t *f, const char *stage, int64_t *out) {
+  int64_t locals[8] = {0};
+  nyr_eval_result_t r = {0};
+  char err[256] = {0};
+  if (!nyr_ir_eval(f, locals, 8, 10000, &r, err, sizeof(err))) {
+    fprintf(stderr, "[%s] eval failed: %s\n", stage, err);
+    return false;
+  }
+  *out = r.result;
+  nyr_eval_result_free(&r);
+  return true;
+}
+
+static bool has_vec8_ops(const nyr_func_t *f) {
+  for (size_t i = 0; i < f->len; ++i)
+    if (f->data[i].op == NYIR_VEC8_LOAD_I64 ||
+        f->data[i].op == NYIR_VEC8_MUL_I64 ||
+        f->data[i].op == NYIR_VEC8_REDUCE_ADD_I64)
+      return true;
+  return false;
+}
+
+static bool counter_probe(int64_t bound, int64_t stop_val, bool swap_add,
+                          nyr_cmp_t cmp_op, int64_t step_val,
+                          lv_packet_counter_t *out) {
+  nyr_func_t f;
+  build_custom(&f, bound, 50, stop_val, swap_add);
+  int *defs = nyr_build_defs(&f);
+  const nyr_inst_t *guard = NULL;
+  const nyr_inst_t *phi = NULL;
+  for (size_t i = 0; i < f.len; ++i) {
+    if (f.data[i].op == NYIR_CMP_I64 && f.data[i].cmp == NYIR_CMP_LT && !guard)
+      guard = &f.data[i];
+  }
+  if (guard && guard->a >= 0 && defs && defs[guard->a] >= 0)
+    phi = &f.data[(size_t)defs[guard->a]];
+  if (guard && cmp_op != NYIR_CMP_LT)
+    ((nyr_inst_t *)guard)->cmp = cmp_op;
+  if (phi && step_val != 1) {
+    int adv = -1;
+    for (size_t k = 0; k < phi->phi_incoming_len; ++k)
+      if (phi->phi_incoming[k].predecessor_label == 60)
+        adv = phi->phi_incoming[k].value;
+    if (adv >= 0 && defs[adv] >= 0) {
+      int two = nyr_opt_const(&f, step_val);
+      f.data[(size_t)defs[adv]].b = two;
+    }
+  }
+  bool ok = defs && guard && phi &&
+            nyr_lv_packet_counter(&f, defs, guard, phi, 60, out);
+  free(defs);
+  nyr_ir_func_free(&f);
+  return ok;
+}
+
+static int check_packet_counter_unit(void) {
+  lv_packet_counter_t out = {0};
+  if (nyr_lv_packet_counter(NULL, NULL, NULL, NULL, 60, &out))
+    return 1;
+  if (!counter_probe(63, 64, false, NYIR_CMP_LT, 1, &out) ||
+      out.bound != 63 || out.stop != 64 || out.hit_predecessor != 40 ||
+      out.induction < 0 || out.advance < 0 || out.merge < 0) {
+    fputs("[packetize] counter unit: standard stop=64 failed\n", stderr);
+    return 1;
+  }
+  if (!counter_probe(63, 64, true, NYIR_CMP_LT, 1, &out) ||
+      out.bound != 63 || out.stop != 64 || out.hit_predecessor != 40) {
+    fputs("[packetize] counter unit: commutative 1+merge failed\n", stderr);
+    return 1;
+  }
+  if (!counter_probe(63, 62, true, NYIR_CMP_LT, 1, &out) ||
+      out.bound != 63 || out.stop != 62 || out.hit_predecessor != 40) {
+    fputs("[packetize] counter unit: boundary stop=62 failed\n", stderr);
+    return 1;
+  }
+  if (counter_probe(63, 61, false, NYIR_CMP_LT, 1, &out) ||
+      counter_probe(63, INT64_MAX, false, NYIR_CMP_LT, 1, &out) ||
+      counter_probe(63, 64, false, NYIR_CMP_LE, 1, &out) ||
+      counter_probe(63, 64, false, NYIR_CMP_LT, 2, &out)) {
+    fputs("[packetize] counter unit: invalid shape was not rejected\n", stderr);
+    return 1;
+  }
+  return 0;
+}
+
+static int check_boundary_stop_packetized(void) {
+  const int64_t r2s[2] = {50, 631};
+  for (int i = 0; i < 2; ++i) {
+    nyr_func_t f;
+    build_custom(&f, 63, r2s[i], 62, true);
+    int64_t golden = hits_in(63, r2s[i]) + 1;
+    int64_t before = 0, after = 0;
+    bool ok = nyr_opt_verify(&f, "packet-stop-62-before") &&
+              eval_10k(&f, "packet-stop-62-before", &before) &&
+              before == golden &&
+              nyr_packetize(&f) && nyr_opt_verify(&f, "packet-stop-62-after") &&
+              eval_10k(&f, "packet-stop-62-after", &after) &&
+              after == golden &&
+              has_vec8_ops(&f);
+    nyr_ir_func_free(&f);
+    if (!ok) {
+      fputs("[packetize] boundary stop=bound-1 packetization failed\n", stderr);
+      return 1;
+    }
+  }
+  const char *saved_env = getenv("NYTRIX_NO_LOOP_PACKET_COUNTER");
+  char saved_buf[64] = {0};
+  bool had_saved = saved_env != NULL;
+  if (had_saved)
+    snprintf(saved_buf, sizeof(saved_buf), "%s", saved_env);
+  nyr_opt_setenv("NYTRIX_NO_LOOP_PACKET_COUNTER", "1");
+  nyr_func_t f;
+  build_custom(&f, 63, 50, 62, false);
+  int64_t golden = hits_in(63, 50) + 1;
+  int64_t after = 0;
+  bool ok = nyr_opt_verify(&f, "packet-stop-strict-before") &&
+            nyr_packetize(&f) &&
+            nyr_opt_verify(&f, "packet-stop-strict-after") &&
+            eval_10k(&f, "packet-stop-strict-after", &after) &&
+            after == golden &&
+            !has_vec8_ops(&f);
+  nyr_ir_func_free(&f);
+  if (had_saved)
+    nyr_opt_setenv("NYTRIX_NO_LOOP_PACKET_COUNTER", saved_buf);
+  else
+    nyr_opt_unsetenv("NYTRIX_NO_LOOP_PACKET_COUNTER");
+  if (!ok) {
+    fputs("[packetize] NYTRIX_NO_LOOP_PACKET_COUNTER=1 gate failed\n", stderr);
+    return 1;
+  }
+  return 0;
+}
+
+static int check_disable_switch(void) {
+  const char *saved_env = getenv("NYTRIX_NO_PACKETIZE");
+  char saved_buf[64] = {0};
+  bool had_saved = saved_env != NULL;
+  if (had_saved)
+    snprintf(saved_buf, sizeof(saved_buf), "%s", saved_env);
+  nyr_opt_setenv("NYTRIX_NO_PACKETIZE", "1");
+  nyr_func_t f;
+  build(&f, 63, 50);
+  int64_t golden = hits_in(63, 50) + 1;
+  int64_t after = 0;
+  bool ok = nyr_opt_verify(&f, "packet-disabled-before") &&
+            nyr_packetize(&f) &&
+            nyr_opt_verify(&f, "packet-disabled-after") &&
+            eval_10k(&f, "packet-disabled-after", &after) &&
+            after == golden &&
+            !has_vec8_ops(&f);
+  nyr_ir_func_free(&f);
+  if (had_saved)
+    nyr_opt_setenv("NYTRIX_NO_PACKETIZE", saved_buf);
+  else
+    nyr_opt_unsetenv("NYTRIX_NO_PACKETIZE");
+  if (!ok) {
+    fputs("[packetize] NYTRIX_NO_PACKETIZE=1 disable check failed\n", stderr);
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   nyr_opt_setenv("NYTRIX_PACKETIZE", "1");
   int fail = 0;
@@ -451,6 +620,9 @@ int main(void) {
    * 10*k crosses 50 at k=5, so a long bound hits and a short one does
    * not; 63 is not a multiple of four and exercises the lane mask.
    */
+  fail |= check_packet_counter_unit();
+  fail |= check_boundary_stop_packetized();
+  fail |= check_disable_switch();
   fail |= check(63, 50);
   fail |= check(63, 620);
   fail |= check(63, 631);

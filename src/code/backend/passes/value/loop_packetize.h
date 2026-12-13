@@ -9,6 +9,7 @@ typedef struct {
   int advance;
   int merge;
   int64_t bound;
+  int64_t stop;
   int64_t hit_predecessor;
 } lv_packet_counter_t;
 

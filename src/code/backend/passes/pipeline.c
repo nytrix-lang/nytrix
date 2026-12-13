@@ -1040,6 +1040,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_select_chain_fold, "select_chain_fold"},
     {nyr_float_zero_guard_fold, "float_zero_guard_fold"},
     {nyr_outer_loop_vectorize, "outer_loop_vectorize"},
+    {nyr_packetize, "packetize"},
     {nyr_licm, "licm"},
     {nyr_licm_post_vectorize, "licm_post_vectorize"},
     {nyr_vec_reg_tile, "vec_reg_tile"},
@@ -1346,7 +1347,8 @@ static const char *nyr_pass_family(const char *pass) {
     return "tbuf";
   if (strstr(pass, "sroa") != NULL)
     return "sroa";
-  if (strstr(pass, "vectorize") != NULL || strcmp(pass, "loop_unroll") == 0 ||
+  if (strstr(pass, "vectorize") != NULL || strcmp(pass, "packetize") == 0 ||
+      strcmp(pass, "loop_unroll") == 0 ||
       strcmp(pass, "loop_unroll_ssa") == 0 || strcmp(pass, "loop_peel") == 0 ||
       strcmp(pass, "unroll_jam") == 0 || strcmp(pass, "softpipe_rewrite") == 0)
     return "vec";
