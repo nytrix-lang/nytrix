@@ -2924,6 +2924,15 @@ fn _exec_projection_camera_cmd(cmd, parts) bool {
    if cmd == "physics" {
       def action = to_str(parts.get(1, "toggle"))
       mut int ticks_to_run = 1
+      if action=="look" {
+         if parts.len!=6 { terminal.log("Usage  physics look X Y Z WEIGHT") return true }
+         def sim=is_dict(active_scene) ? active_scene.get("physics",{}) : {}
+         if simulation.look(sim,str.atof(parts[2]),str.atof(parts[3]),str.atof(parts[4]),str.atof(parts[5])) {
+            _publish_physics_pose()
+            terminal.log("Head target applied")
+         } else { terminal.log("Requires a rig and a weight from 0 to 1") }
+         return true
+      }
       if action=="override" {
          def choice=to_str(parts.get(2,""))
          ticks_to_run=choice=="auto" ? -1 : str.atoi(choice)
@@ -3478,7 +3487,6 @@ def dict _studio_tabs={"studio":true}
 
 fn _studio_bar(f64 height) {
    def w=float(_win_w)
-   gui.apply_window_rect("studio_bar",[0.0,0.0,w,height])
    if gui.begin_window("studio_bar","Studio",0.0,0.0,w,height,_bar_options) {
       def scene=is_dict(active_scene) ? active_scene : {}
       def names=_shots.get("names",[])
@@ -3508,7 +3516,7 @@ fn _studio_bar(f64 height) {
          def detail=width>=1100.0
          def step=gui.scale()
          def x=w-(detail ? 576.0 : 210.0)*step
-         def y=13.0*step
+         def y=11.0*step
          gui.paint_text(x,y,to_str(int(1000.0/_smooth_frame+0.5))+" fps",gui.accent())
          gui.paint_text(x+80.0*step,y,f"{_smooth_frame:.2f}"+" ms")
          if detail {
@@ -4062,6 +4070,7 @@ fn _apply_inspector_result(st) any {
       "body_edit" -> {
          _edit_body(int(st.get("edit_node")), to_str(st.get("node_action")), st.get("body_config"))
       }
+      "physics_pose" -> { _publish_physics_pose() }
       "physics" -> { _physics_command(to_str(st.get("physics_cmd"))) }
       "save_camera" -> { _save_camera_copy() }
       "open_mesh_copy" -> {
@@ -4430,7 +4439,7 @@ fn _draw_editor_gui(phase) {
    ;; first inspector must never open as a floating window over the model.
    if _gui_show_editor && !_batch_dump_enabled() { _gui_sync_workspace_visibility() }
    if _gui_dock_enabled() {
-      def inset=_gui_show_editor ? max(84.0,84.0*gui.scale()) : 0.0
+      def inset=_gui_show_editor ? max(60.0,70.0*gui.scale()) : 0.0
       _gui_dock_begin_frame(inset,_drawer>0 && _gui_show_editor)
       if inset>0.0 {
          _studio_bar(inset)

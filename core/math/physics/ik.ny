@@ -1,7 +1,7 @@
 ;; One humanoid controller per world. Persistent effector handles (24..29),
 ;; xyz and weight (30..53), motor gain and grounding (54..55) travel with
 ;; snapshots and replays. The candidate pose lives after the query buffer.
-module core.math.physics.ik(bind,body,target,enable,solve,ground,stiffness,labels)
+module core.math.physics.ik(bind,body,target,enable,solve,ground,stiffness,labels,look_at,update_look,look_axis)
 use core
 use core.math (sqrt,cos,sin)
 use core.math.physics.storage as st
@@ -18,6 +18,7 @@ fn bind(ptr w,str name,int handle) {
    def a=st.resolve(w,handle)
    if !a { return }
    write_f(w,24+slot,float(handle))
+   if slot==5 { _ = look_at(w,read_f(w,a),read_f(w,a+1),read_f(w,a+2)+1.0,0.0) }
    def j=30+slot*4
    write_f(w,j,read_f(w,a)) write_f(w,j+1,read_f(w,a+1)) write_f(w,j+2,read_f(w,a+2))
 }
@@ -33,6 +34,39 @@ fn target(ptr w,int slot,f64 x,f64 y,f64 z,f64 weight) bool {
    def j=30+slot*4
    write_f(w,j,x) write_f(w,j+1,y) write_f(w,j+2,z) write_f(w,j+3,weight)
    st.wake(w,a)
+   true
+}
+
+fn look_axis(ptr w,int axis) f64 {
+   "World xyz, weight, yaw and elevation in radians."
+   axis>=0 && axis<6 ? read_f(w,64+axis) : 0.0
+}
+
+fn update_look(ptr w) {
+   ;; The museum rig faces +Z, with +Y up. The positional head effector
+   ;; remains independent. A vertical target has no preferred yaw.
+   def weight=read_f(w,67)
+   def a=body(w,5)
+   mut yaw,pitch=0.0,0.0
+   if a && weight>0.0 {
+      def x,y,z=read_f(w,64)-read_f(w,a),read_f(w,65)-read_f(w,a+1),read_f(w,66)-read_f(w,a+2)
+      def plane=x*x+z*z
+      if plane+y*y>1e-14 {
+         if plane>1e-14 { yaw=constraints._hinge_angle(x,z) }
+         pitch=constraints._hinge_angle(y,sqrt(plane))
+      }
+   }
+   ;; 70 degrees side to side, 35 degrees up or down.
+   write_f(w,68,weight*low(1.221730476396,high(-1.221730476396,yaw)))
+   write_f(w,69,weight*low(0.610865238198,high(-0.610865238198,pitch)))
+}
+
+fn look_at(ptr w,f64 x,f64 y,f64 z,f64 weight) bool {
+   "Set a world-space gaze target without moving the head or waking the rig."
+   if !w || !body(w,5) || !(weight>=0.0 && weight<=1.0) { return false }
+   if !(x*x+y*y+z*z<1e30) { return false }
+   write_f(w,64,x) write_f(w,65,y) write_f(w,66,z) write_f(w,67,weight)
+   update_look(w)
    true
 }
 
@@ -203,5 +237,6 @@ fn solve(ptr w,bool kinematic=false) bool {
       }
       i+=1
    }
+   if kinematic && read_f(w,67)>0.0 { update_look(w) }
    true
 }

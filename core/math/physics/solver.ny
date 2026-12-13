@@ -251,6 +251,7 @@ fn step(ptr w,f64 dt=0.016666666666666666,int iterations=8) bool {
          a+=arena.BODY
       }
    }
+   if read_f(w,67)>0.0 { ik.update_look(w) }
    _sleep(w,dt)
    write_f(w,3,read_f(w,3)+1.0)
    read_f(w,15)==0.0

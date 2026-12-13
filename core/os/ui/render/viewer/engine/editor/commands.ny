@@ -140,23 +140,24 @@ fn draw(dict state,list names,int index,f64 width,bool mesh=false,int mode=0,boo
       gui.same_line(3.0)
       def session=state.get("physics",{}).get("edit_world",0)
       if _tool("sim_reset","sim_reset",full ? (session ? "Stop" : "Reset") : "",session ? "Stop and restore edit state" : "Reset simulation and rigid edits",full ? 86.0 : 32.0) { chosen=session ? "physics stop" : "physics reset" }
-      if names.len>0 && width>=390.0 && width<1240.0 {
+      if names.len>0 && width>=390.0 && width<1320.0 {
          gui.same_line(9.0)
          if _tool("shot_prev","shot_prev","","Previous camera",30.0) { chosen="camera prev" }
          gui.same_line(2.0)
          if _tool("shot_next","shot_next","","Next camera",30.0) { chosen="camera next" }
       }
-      gui.same_line(3.0)
+      gui.same_line(10.0)
       if _tool("shot_save","save",medium ? "Save" : "",mesh ? "Save mesh copy   Ctrl+S" : "Save camera copy   Ctrl+S",medium ? 86.0 : 32.0) { chosen=mesh ? "save_mesh" : "camera save" }
-      if width>=880.0 {
+      if width>=600.0 {
+         def labels=width>=820.0
          gui.same_line(16.0)
-         if _tool("bar_move","tool_move","Move","Translate the selection",86.0,mode==0) { chosen="gizmo move" }
+         if _tool("bar_move","tool_move",labels ? "Move" : "","Translate the selection",labels ? 86.0 : 32.0,mode==0) { chosen="gizmo move" }
          gui.same_line(3.0)
-         if _tool("bar_rotate","tool_rotate","Rotate","Rotate the selection",92.0,mode==1) { chosen="gizmo rotate" }
+         if _tool("bar_rotate","tool_rotate",labels ? "Rotate" : "","Rotate the selection",labels ? 92.0 : 32.0,mode==1) { chosen="gizmo rotate" }
          gui.same_line(3.0)
-         if _tool("bar_scale","tool_scale","Scale","Scale the selection",86.0,mode==2) { chosen="gizmo scale" }
+         if _tool("bar_scale","tool_scale",labels ? "Scale" : "","Scale the selection",labels ? 86.0 : 32.0,mode==2) { chosen="gizmo scale" }
          gui.same_line(8.0)
-         if _tool("bar_snap","tool_snap","Snap","Snap to increments",82.0,snap) { chosen="snap" }
+         if _tool("bar_snap","tool_snap",labels ? "Snap" : "","Snap to increments",labels ? 82.0 : 32.0,snap) { chosen="snap" }
       }
    }
    chosen

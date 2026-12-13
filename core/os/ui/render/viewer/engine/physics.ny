@@ -1,5 +1,5 @@
 ;; Runtime adapter. Only the editor knows about commands and wall-clock time.
-module core.os.ui.render.viewer.engine.physics(command,advance,constrain,playing,edit)
+module core.os.ui.render.viewer.engine.physics(look,command,advance,constrain,playing,edit)
 use core
 use core.str as str
 use core.math.physics.storage as st
@@ -58,6 +58,13 @@ fn advance(dict scene,f64 dt) bool {
    state["clock"]=clock
    if changed { _stats(state,start) }
    changed
+}
+
+fn look(dict state,f64 x,f64 y,f64 z,f64 weight) bool {
+   "Use the same quantized input for live edits and playback."
+   if !(weight>=0.0 && weight<=1.0) { return false }
+   def track=state.get("recording",false) ? state.get("tape") : 0
+   tape.input(state.get("world",0),track,tape.Look,int(weight*1000.0+0.5),x,y,z)
 }
 
 fn command(dict scene,str action,int count=1) str {

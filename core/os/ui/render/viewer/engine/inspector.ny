@@ -22,7 +22,7 @@ use core.os.ui.render.viewer.engine.physics as simulation
 use core.math.physics.bvh (read_f)
 use core.os.ui.render.viewer.engine.editor.scope as scopes
 use core.str as str
-use core.math (clamp, max)
+use core.math (abs, clamp, max)
 use core.os.ui.render.viewer.app as ui_app
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.editor.colorpicker as colorpicker
@@ -106,13 +106,16 @@ def dict fine_snap_drag = {"axis": true,"pixels_per_step": 40.0}
 fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi, f64 w, any drag) list {
    gui.text_colored(title, "text_dim")
    def across=gui.remaining_w()>=246.0*gui.scale()
-   def cell=across ? (gui.remaining_w()-10.0)/3.0 : gui.remaining_w()
+   def gap=4.0*gui.scale()
+   def cell=across ? (gui.remaining_w()-2.0*gap)/3.0 : gui.remaining_w()
    def a = gui.drag_float(idp + "_x", "X", x, speed, lo, hi, 3, cell, drag)
    gui.tooltip("Drag to adjust or double-click to type a value")
-   if across { gui.same_line(5.0) }
+   if across { gui.same_line(gap) }
    def b = gui.drag_float(idp + "_y", "Y", y, speed, lo, hi, 3, cell, drag)
-   if across { gui.same_line(5.0) }
+   gui.tooltip("Drag to adjust or double-click to type a value")
+   if across { gui.same_line(gap) }
    def c = gui.drag_float(idp + "_z", "Z", z, speed, lo, hi, 3, cell, drag)
+   gui.tooltip("Drag to adjust or double-click to type a value")
    [a, b, c]
 }
 
@@ -607,7 +610,28 @@ fn _pose_tab(dict st) dict {
    def scene = st.get("scene", {})
    if !scene.contains("gltf_data") { return st }
    if scene.get("physics", {}).get("ragdoll", false) {
-      gui.text_colored("Reset the ragdoll to edit joints.", "text_dim")
+      def sim=scene.get("physics")
+      def w=sim.get("world",0)
+      if w && ik.body(w,5) {
+         def x,y,z=ik.look_axis(w,0),ik.look_axis(w,1),ik.look_axis(w,2)
+         def weight=ik.look_axis(w,3)
+         def xyz=_numeric3("head_aim","Head look target",x,y,z,0.01,0.0,0.0,0.0,axis_drag)
+         def blend=gui.slider_float("head_blend","Look weight",weight,0.0,1.0)
+         def center=gui.button("head_center","Face forward",126.0*gui.scale())
+         gui.same_line()
+         def disable=gui.button("head_off","Off",62.0*gui.scale())
+         if center || disable || x!=xyz[0] || y!=xyz[1] || z!=xyz[2] || abs(blend-weight)>0.0005 {
+            def a=ik.body(w,5)
+            def ok=center ? simulation.look(sim,read_f(w,a),read_f(w,a+1),read_f(w,a+2)+1.0,1.0) :
+               simulation.look(sim,float(xyz[0]),float(xyz[1]),float(xyz[2]),disable ? 0.0 : blend)
+            if ok { st["action"]="physics_pose" }
+            else { gui.text_colored("Cannot update the current recording.","warn") }
+         }
+         _prop("Yaw",f"{ik.look_axis(w,4)*57.29578:.1f}°")
+         _prop("Pitch",f"{ik.look_axis(w,5)*57.29578:.1f}°")
+      }
+      _motor_panel(scene,sim)
+      gui.text_colored("Reset physics to edit joints.", "text_dim")
       return st
    }
    mut p = scene.get("pose_layer", {})
@@ -1005,7 +1029,7 @@ fn _motor_panel(dict scene,dict sim) {
    if !a { gui.text_colored("No matching bone in this skin.","warn") return }
    def j=30+slot*4
    def x,y,z=read_f(w,j),read_f(w,j+1),read_f(w,j+2)
-   def pos=_numeric3("effector_"+to_str(slot),"World target",x,y,z,0.005,0.0,0.0,100.0,nil)
+   def pos=_numeric3("effector_"+to_str(slot),"World target",x,y,z,0.005,0.0,0.0,100.0,axis_drag)
    def weight=gui.slider_float("ik_weight","Weight",read_f(w,j+3),0.0,1.0)
    if gui.button("ik_current","Use current pose",154.0) {
       _ = ik.target(w,slot,read_f(w,a),read_f(w,a+1),read_f(w,a+2),weight)

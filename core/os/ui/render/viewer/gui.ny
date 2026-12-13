@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.batch
 ;; - core.os.ui.window
-module core.os.ui.render.viewer.gui(paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
+module core.os.ui.render.viewer.gui(reset_theme, paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, reset_theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
 use core
 use core.os.ui.anim as ui_anim
 use core.os.ui.theme as appearance
@@ -174,7 +174,7 @@ mut _tbl_n, _tbl_col, _tbl_row = 0, -1, -1
 mut _tbl_x, _tbl_w, _tbl_row_y, _tbl_row_bottom, _tbl_row_h = 0.0, 0.0, 0.0, 0.0, 0.0
 mut _tbl_base_x, _tbl_base_w = 0.0, 0.0
 mut _tbl_row_hit = false
-mut _theme_name = "Obsidian Slate"
+mut _theme_name = ""
 mut _theme_button_styles = dict(0)
 mut _theme_file_path = ""
 mut _theme_file_snapshot = ""
@@ -3362,7 +3362,13 @@ fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool sele
       def has_icon = _tex_ref_id(tex_id) >= 0
       def ix = x + (has_txt ? _item_pad_x() : max(0.0, (rwf - icon_sz) * 0.5))
       def iy = y + max(0.0, (rhf - icon_sz) * 0.5)
-      if has_icon { _gui_tex_ref_uv(ix, iy, icon_sz, icon_sz, tex_id, 1.0, 1.0, 1.0, 0.96) }
+      if has_icon {
+         ;; Keep multicolour artwork intact. Tint pale glyphs on light surfaces.
+         def ink = is_dict(tex_id) && float(_panel_rgba[0])>0.64
+         def alpha = _disabled_on>0 ? 0.46 : 1.0
+         if ink { _gui_tex_ref_uv(ix, iy, icon_sz, icon_sz, tex_id, 0.20, 0.26, 0.34, alpha) }
+         else { _gui_tex_ref_uv(ix, iy, icon_sz, icon_sz, tex_id, 1.0, 1.0, 1.0, alpha) }
+      }
       if has_txt {
          def inset = has_icon ? icon_sz + _tiny_gap() : 0.0
          def text_x = ix + inset
@@ -5357,7 +5363,9 @@ fn begin_window(any id, any title, f64 x, f64 y, f64 w, f64 h, any opts=0) bool 
    }
    ;; Beside a dockspace, floating windows are recorded and replayed in
    ;; z-order at end_frame so they stay above the docked panels.
-   def layered = !docked && _dock_frame_active && !(is_dict(opts) && opts.get("pinned",false))
+   def pinned = is_dict(opts) && opts.get("pinned",false)
+   def fixed = pinned && !docked && !st.get("resizable",true) && !st.get("movable",true)
+   def layered = !docked && _dock_frame_active && !pinned
    st["layered"] = layered
    if layered { _layer_begin() }
    _focus_collect_active = _focus_collect_for_window(id)
@@ -5365,6 +5373,11 @@ fn begin_window(any id, any title, f64 x, f64 y, f64 w, f64 h, any opts=0) bool 
    mut sx, sy = _snap(float(st.get("x", x))), _snap(float(st.get("y", y)))
    mut sw, sh = max(_snap(float(st.get("w", w))), _min_win_w()), max(_snap(float(st.get("h", h))), _min_win_h())
    if docked { sw, sh = max(1.0, _snap(float(st.get("w", w)))), max(1.0, _snap(float(st.get("h", h)))) }
+   ;; Pinned strips use the host's exact pixel bounds, including hit tests.
+   if fixed {
+      sx, sy = _snap(x), _snap(y)
+      sw, sh = max(1.0,_snap(w)), max(1.0,_snap(h))
+   }
    def closable = st.get("closable", true)
    def movable = st.get("movable", true)
    def resizable = st.get("resizable", true)
@@ -5439,7 +5452,7 @@ fn begin_window(any id, any title, f64 x, f64 y, f64 w, f64 h, any opts=0) bool 
    if _active_window_resize == to_str(id) && _mouse_down0 && _mouse_drag_ready() { sw, sh = max(_min_win_w(), _snap(_mouse_x - sx + _resize_pad_x)), max(_min_win_h(), _snap(_mouse_y - sy + _resize_pad_y)) }
    st["x"] = sx st["y"] = sy
    st["w"] = sw st["h"] = sh
-   if !docked { st = _clamp_window_pos(st) }
+   if !docked && !fixed { st = _clamp_window_pos(st) }
    sx = float(st.get("x", sx))
    sy, sw = float(st.get("y", sy)), float(st.get("w", sw))
    sh = float(st.get("h", sh))
@@ -5760,11 +5773,21 @@ fn set_theme(str name) bool {
 
 fn theme() str { _ensure_theme_colors() _theme_name }
 
+fn reset_theme() bool {
+   "Restore the built-in default. Persistence is reserved for explicit UI actions."
+   set_theme(appearance.default_name())
+}
+
 fn theme_picker(str id) bool {
    "Persist only an explicit selection. Programmatic changes and imported themes stay local."
    def current = appearance.index(theme())
    def choices = current<0 ? clone(appearance.names).append(_theme_name) : appearance.names
    def selected = combo_box(id, "Theme", choices, current<0 ? appearance.names.len : current, 0.0, 5)
+   if current!=0 && button(id + ".reset", "Reset theme") {
+      if !reset_theme() { return false }
+      if !appearance.remember(appearance.default_name()) { text_colored("Could not save theme preference.", "warn") }
+      return true
+   }
    if selected<0 || selected==current || selected>=appearance.names.len { return false }
    def name = to_str(appearance.names[selected])
    if !set_theme(name) { return false }

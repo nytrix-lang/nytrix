@@ -27,7 +27,9 @@ fn contrast(str key,f64 bg) f64 {
    ink>bg ? (ink+0.05)/(bg+0.05) : (bg+0.05)/(ink+0.05)
 }
 
-assert(appearance.names.len==4,"four built-ins")
+assert(appearance.names.len==5 && appearance.names[0]=="Midnight Violet","default and legacy themes")
+assert(gui.set_theme("Daylight Studio") && gui.reset_theme() && gui.theme()==appearance.default_name(),"reset")
+assert(abs(float(gui.accent()[0])-182.0/255.0)<1e-6,"lavender focus")
 for name in appearance.names {
    assert(gui.set_theme(name) && gui.theme()==name,"switch in place")
    def ink=gui.theme_color("text")

@@ -1,7 +1,7 @@
 ;; Bind authored joint pivots in topological order, independent of node ids.
 module core.math.physics.ragdoll(preferred_skin,bind,drive,max_error,pose)
 use core
-use core.math (sqrt)
+use core.math (sqrt,sin,cos)
 use core.math.physics.storage as arena
 use core.math.physics.ik as ik
 use core.math.physics.bvh (read_f,write_f,low,high)
@@ -152,5 +152,23 @@ fn pose(ptr w,dict mats) {
          }
       }
       i+=1
+   }
+   ;; Rotate only the three basis columns of the fresh head matrix.
+   ;; Translation, scale, the neck link and the collider stay untouched.
+   if ik.look_axis(w,3)<=0.0 { return }
+   def head=ik.body(w,5)
+   if !head { return }
+   def basis=mats.get(int(read_f(w,head+41)),0)
+   if !is_list(basis) || basis.len<16 { return }
+   def yaw,pitch=ik.look_axis(w,4),ik.look_axis(w,5)
+   def cy,sy,cp,sp=cos(yaw),sin(yaw),cos(pitch),sin(pitch)
+   mut col=0
+   while col<12 {
+      def u,v,t=float(basis[col]),float(basis[col+1]),float(basis[col+2])
+      def depth=cp*t-sp*v
+      basis[col]=cy*u+sy*depth
+      basis[col+1]=cp*v+sp*t
+      basis[col+2]=cy*depth-sy*u
+      col+=4
    }
 }

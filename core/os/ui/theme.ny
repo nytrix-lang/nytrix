@@ -1,5 +1,5 @@
 ;; Built-in sRGB primitives are expanded only when the user changes themes.
-module core.os.ui.theme(names,index,palette,preferred,remember)
+module core.os.ui.theme(default_name,names,index,palette,preferred,remember)
 use core
 use core.common as common
 use core.os (file_read,file_write)
@@ -7,11 +7,12 @@ use core.os.fs as fs
 use core.os.path as path
 use core.str as str
 
-def list names=["Obsidian Slate","Graphite Studio","Nordic Frost","Daylight Studio"]
+fn default_name() str { names[0] }
+def list names=["Midnight Violet","Obsidian Slate","Graphite Studio","Nordic Frost","Daylight Studio"]
 
 fn index(str name) int {
    if name=="dark" { return 0 }
-   if name=="light" { return 3 }
+   if name=="light" { return 4 }
    mut i=0
    while i<names.len {
       if name==names[i] { return i }
@@ -37,18 +38,22 @@ fn _roles(list surfaces,list ink,list signals,bool light) dict {
 fn palette(str name) dict {
    def i=index(name)
    if i==0 {
+      return _roles([0x110f17,0x191720,0x211e2a,0x2b2836,0x363243,0x393348,0x453b5a,0x493c64],
+         [0xeeeaf6,0xd6d3e6,0xb5aec7],[0xb6a0ff,0x88daa6,0xf5c27c,0xff929f],false)
+   }
+   if i==1 {
       return _roles([0x0e151b,0x151f26,0x1d2931,0x26343e,0x303f4a,0x30414d,0x364853,0x284944],
          [0xe6eff0,0xbdcdd4,0xabbec8],[0x77d4c7,0x81d8a1,0xf2ab6b,0xff918a],false)
    }
-   if i==1 {
+   if i==2 {
       return _roles([0x141416,0x1e1e21,0x29292c,0x343438,0x3f3f44,0x414146,0x4b4846,0x534133],
          [0xf0eee9,0xcfcac4,0xc2bdb8],[0xeeb47b,0x8dd79e,0xf2cc72,0xff9595],false)
    }
-   if i==2 {
+   if i==3 {
       return _roles([0x111722,0x192331,0x222e3f,0x2a394b,0x344458,0x33465a,0x3b4e65,0x2f4d66],
          [0xeaf0f8,0xc6d7eb,0xb7c9df],[0x94cfff,0x87dcc0,0xf6c783,0xff9fa9],false)
    }
-   if i==3 {
+   if i==4 {
       return _roles([0xc3cdd5,0xd1dbe2,0xdfe7ed,0xecf1f5,0xf8fafb,0xdce9ee,0xc3dce4,0xbcd8dd],
          [0x182631,0x354857,0x40515f],[0x00616b,0x146139,0x824700,0x9e2938],true)
    }
@@ -65,7 +70,7 @@ fn preferred() str {
       }
       err(_) -> {}
    }
-   "Obsidian Slate"
+   default_name()
 }
 
 fn remember(str name) bool {

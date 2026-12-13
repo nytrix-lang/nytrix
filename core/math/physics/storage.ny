@@ -17,7 +17,8 @@ def int BODY=48
 def int CONTACT=46
 def int JOINT=32
 def int ROWS=12
-def int HEAD=64
+;; Header 64..69 holds a world look target, blend and bounded yaw/pitch.
+def int HEAD=72
 
 ;; Body: xyz, vxyz, inverse mass, half bounds, geometry, motion, friction,
 ;; bounce, sleep, quiet time, island parent, initial xyz, omega, quaternion,

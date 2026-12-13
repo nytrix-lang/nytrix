@@ -1,8 +1,9 @@
 ;; A tape borrows one fixed-topology world. Snapshot the warm caches and
 ;; moving tree once. Each tick ends at a cursor in the ordered input stream.
-module core.math.physics.replay(begin,release,record,play,length,input,pending,Impulse,Velocity,Drive,React,Nudge,Tether,Override,Push)
+module core.math.physics.replay(begin,release,record,play,length,input,pending,Impulse,Velocity,Drive,React,Nudge,Tether,Override,Push,Look)
 use core
 use core.math.physics.storage as arena
+use core.math.physics.ik as ik
 use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.broadphase as db
 use core.math.physics.solver as solver
@@ -17,6 +18,8 @@ def int Nudge=5
 def int Tether=6
 def int Override=7
 def int Push=8
+;; Look stores the blend in thousandths in the integer command field.
+def int Look=9
 
 fn length(ptr tape) int { int(read_f(tape,0)) }
 
@@ -48,6 +51,7 @@ fn pending(ptr tape) bool {
 }
 
 fn _apply(ptr w,int op,int id,f64 x,f64 y,f64 z) bool {
+   if op==Look { return ik.look_at(w,x,y,z,float(id)*0.001) }
    if op==Push { return reaction.push(w,x,y,z) }
    if op==Impulse { return solver.impulse(w,id,x,y,z) }
    if op==Velocity { return arena.velocity(w,id,x,y,z) }
