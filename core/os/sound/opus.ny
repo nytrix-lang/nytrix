@@ -2040,10 +2040,7 @@ fn probe(any d) bool {
 }
 
 fn _page_crc_ok(any d, int at, int end) bool {
-   mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
-   crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
-   crc = csum.crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
-   crc == _ole(d, at + 22, 4)
+   csum.ogg_page_crc(d, at, end) == _ole(d, at + 22, 4)
 }
 
 ;; Returns {"data", "pstart", "plen", "count", "granule"} for the first Opus stream, or 0.

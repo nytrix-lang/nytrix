@@ -12,6 +12,7 @@
 ;;   canonical      list table for small alphabets (DEFLATE fast tables)
 module core.math.parse.data.huffman(canonical, canonical_ptr, decode, build_fast, build_fast_lsb, fill_fast_lsb_code)
 use core
+use core.math.bin (bit_reverse)
 
 ;; Builds a canonical code table from per-symbol lengths, using raw arrays.
 ;;
@@ -222,16 +223,6 @@ fn build_fast(any t, int width) any {
    out
 }
 
-fn _reverse_bits(int code, int n) int {
-   mut v = 0
-   mut i = 0
-   while i < n {
-      v = (v << 1) | ((code >> i) & 1)
-      i += 1
-   }
-   v
-}
-
 ;; Fills a DEFLATE-style LSB-first prefix table from a list table:
 ;; entry = (symbol << 4) | length. The table must hold (1 << width) 16-bit
 ;; entries. Returns false only for invalid arguments; invalid table entries
@@ -249,7 +240,7 @@ fn build_fast_lsb(any t, any table, int width) bool {
       mut j = 0
       while j < count {
          def int sym = symbols[offsets[k] + j]
-         mut idx = _reverse_bits(first[k] + j, k)
+         mut idx = bit_reverse(first[k] + j, k)
          while idx < (1 << width) {
             store16(table, (sym << 4) | k, idx * 2)
             idx += 1 << k
@@ -266,7 +257,7 @@ fn fill_fast_lsb_code(any table, int width, int code, int cl, int sym) bool {
    def int ent = (cl << 32) | (sym & 0xffffffff)
    def int step = 1 << cl
    def int limit = 1 << width
-   mut int idx = _reverse_bits(code, cl)
+   mut int idx = bit_reverse(code, cl)
    while idx < limit {
       store64_i(table, ent, idx * 8)
       idx += step

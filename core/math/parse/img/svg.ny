@@ -9,6 +9,7 @@ use core.dict as dict_api
 use core.str as str
 use core.math as math
 use core.os as os
+use core.str (ascii_is_digit, ascii_is_alpha)
 
 mut _svg_last_error = ""
 
@@ -57,12 +58,6 @@ fn _svg_node(str name, any attrs=0) dict {
 }
 
 fn _is_space(int c) bool { c <= 32 }
-
-fn _is_digit(int c) bool { c >= 48 && c <= 57 }
-
-fn _is_alpha(int c) bool {
-   (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
 
 fn _is_path_cmd(int c) bool {
    c == 65 || c == 67 || c == 72 || c == 76 || c == 77 || c == 81 || c == 83 || c == 84 || c == 86 || c == 90 || c == 97 || c == 99 || c == 104 || c == 108 || c == 109 || c == 113 || c == 115 || c == 116 || c == 118 || c == 122
@@ -245,7 +240,7 @@ fn _num(any raw, f64 fallback=0.0) f64 {
    def s = str.strip(to_str(raw))
    if s.len == 0 { return fallback }
    def first = load8(s, 0)
-   def numeric_start = _is_digit(first) || first == 43 || first == 45 || first == 46
+   def numeric_start = ascii_is_digit(first) || first == 43 || first == 45 || first == 46
    if !numeric_start { return fallback }
    str.atof(s)
 }
@@ -502,9 +497,9 @@ fn _transform_matrix(any raw) list {
    mut p = 0
    mut out = _mat_identity()
    while p < s.len {
-      while p < s.len && !_is_alpha(load8(s, p)) { p += 1 }
+      while p < s.len && !ascii_is_alpha(load8(s, p)) { p += 1 }
       def start = p
-      while p < s.len && (_is_alpha(load8(s, p)) || load8(s, p) == 45) { p += 1 }
+      while p < s.len && (ascii_is_alpha(load8(s, p)) || load8(s, p) == 45) { p += 1 }
       if start >= p { break }
       def name = str.lower(str.str_slice(s, start, p))
       while p < s.len && load8(s, p) != 40 { p += 1 }

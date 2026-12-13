@@ -10,6 +10,7 @@ module core.regex(IGNORECASE, MULTILINE, DOTALL, I, M, S, compile, search, match
 ;; literal or character-class search.
 use core
 use core.str as strmod
+use core.str (ascii_is_digit)
 
 def IGNORECASE = 1
 def MULTILINE = 2
@@ -29,8 +30,6 @@ fn _eq_ch(int a, int b, int flags) bool {
    if (flags & IGNORECASE) != 0 { return _lower_byte(a) == _lower_byte(b) }
    a == b
 }
-
-fn _is_digit(int c) bool { c >= 48 && c <= 57 }
 
 fn _is_space(int c) bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11 }
 
@@ -125,7 +124,7 @@ fn _ctx_group(dict ctx, str name="") int {
 fn _parse_number(str pat, int pos) list {
    mut v, p = 0, pos
    mut any_digit = false
-   while p < pat.len && _is_digit(load8(pat, p)) {
+   while p < pat.len && ascii_is_digit(load8(pat, p)) {
       any_digit = true
       v = v * 10 + (load8(pat, p) - 48)
       p += 1
@@ -422,7 +421,7 @@ fn _append_all(list out, list xs) list {
 }
 
 fn _class_cat_match(str cat, int c) bool {
-   if cat == "d" { return _is_digit(c) }
+   if cat == "d" { return ascii_is_digit(c) }
    if cat == "w" { return _is_word(c) }
    if cat == "s" { return _is_space(c) }
    false
@@ -752,7 +751,7 @@ fn _expand_repl(any repl, dict m) str {
       def c = load8(repl, i)
       if c == 92 && i + 1 < repl.len {
          def n = load8(repl, i + 1)
-         if _is_digit(n) {
+         if ascii_is_digit(n) {
             def r, g = _parse_number(repl, i + 1), group(m, r[0])
             if g != nil { b = strmod.builder_append(b, g) }
             i = r[1]

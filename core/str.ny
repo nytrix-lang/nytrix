@@ -2,7 +2,7 @@
 ;; String operations for slicing, splitting, case conversion, parsing, and byte/text boundaries.
 ;; References:
 ;; - core
-module core.str(len, find, find_from, find_last, _str_eq, cstr_to_str, pad_start, startswith, endswith, atoi, parse_int, atof, split, strip, str_add, upper, lower, str_contains, join, join_words, str_replace, to_hex, to_fixed, chr, repeat, ord, hex_val, utf8_valid, utf8_len, ord_at, str_slice, utf8_slice, split_words, word_frequency, byte_at, ascii_is_lower, ascii_is_upper, ascii_is_alpha, ascii_is_digit, ascii_is_alnum, ascii_is_space, ascii_is_hex_digit, ascii_is_oct_digit, ascii_is_punctuation, ascii_is_printable, ascii_lower_byte, ascii_upper_byte, ascii_only, ascii_all_alpha, ascii_all_digit, ascii_all_alnum, ascii_all_space, ascii_all_printable, _utf8_seq_len, _utf8_decode_at, _utf8_encode_at, _substr, Builder, builder_append, builder_append_byte, builder_to_str, builder_free)
+module core.str(len, find, find_from, find_last, _str_eq, cstr_to_str, pad_start, startswith, endswith, atoi, parse_int, atof, split, strip, str_add, upper, lower, str_contains, join, join_words, str_replace, to_hex, to_fixed, hex_digit, chr, repeat, ord, hex_val, utf8_valid, utf8_len, ord_at, str_slice, utf8_slice, split_words, word_frequency, byte_at, ascii_is_lower, ascii_is_upper, ascii_is_alpha, ascii_is_digit, ascii_is_alnum, ascii_is_space, ascii_is_hex_digit, ascii_is_oct_digit, ascii_is_punctuation, ascii_is_printable, ascii_lower_byte, ascii_upper_byte, ascii_only, ascii_all_alpha, ascii_all_digit, ascii_all_alnum, ascii_all_space, ascii_all_printable, _utf8_seq_len, _utf8_decode_at, _utf8_encode_at, _substr, Builder, builder_append, builder_append_byte, builder_to_str, builder_free)
 use core
 use core as core
 use core.primitives (envc, envp)
@@ -228,6 +228,13 @@ fn parse_int(any s, int base=10) int {
       i += 1
    }
    out * sign
+}
+
+@inline
+fn hex_digit(int c) int {
+   "Returns the value 0..15 of a hexadecimal character byte `c`, or -1 when `c` is not a hex digit."
+   def v = _ascii_radix_value(c)
+   (v >= 0 && v < 16) ? v : -1
 }
 
 fn hex_val(int c) int {

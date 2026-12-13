@@ -26,6 +26,7 @@ module core.prover(
 use core
 use core.str
 use core.proof as proof
+use core.str (ascii_is_digit)
 
 def PROVER_VERSION = "core.prover@1"
 
@@ -103,10 +104,8 @@ fn show(any node) str { _show_at(node, true) }
 ;; Tokenizer for `term`: integers, names, and the operators below.
 fn _is_space(int b) bool { b == 32 || b == 9 || b == 10 || b == 13 }
 
-fn _is_digit_b(int b) bool { b >= 48 && b <= 57 }
-
 fn _is_name_b(int b) bool {
-   (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || _is_digit_b(b)
+   (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || ascii_is_digit(b)
 }
 
 fn _tokens(str text) any {
@@ -119,9 +118,9 @@ fn _tokens(str text) any {
          i += 1
          continue
       }
-      if _is_digit_b(b) {
+      if ascii_is_digit(b) {
          mut j = i
-         while j < n && _is_digit_b(load8(text, j)) { j += 1 }
+         while j < n && ascii_is_digit(load8(text, j)) { j += 1 }
          out = out.append(slice(text, i, j))
          i = j
          continue
@@ -188,7 +187,7 @@ fn _p_atom() any {
       return node
    }
    def b = load8(t, 0)
-   if _is_digit_b(b) {
+   if ascii_is_digit(b) {
       mut v = 0
       mut i = 0
       while i < len(t) {

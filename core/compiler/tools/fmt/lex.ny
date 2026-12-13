@@ -2,15 +2,13 @@
 ;; Lossless byte-span lexer shared by formatter and source analysis passes.
 module core.compiler.tools.fmt.lex(lex_source)
 use core
-use core.str (byte_at, utf8_valid)
+use core.str (byte_at, utf8_valid, ascii_is_digit)
 
 fn _space(int c) bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
 
 fn _word(int c) bool {
    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
 }
-
-fn _digit(int c) bool { c >= 48 && c <= 57 }
 
 fn _at(str source, int i) int { i < source.len ? byte_at(source, i) : -1 }
 
@@ -114,11 +112,11 @@ fn lex_source(str source, str language="ny", int max_tokens=1000000, int max_dia
       } elif _word(c) {
          kind = "identifier"
          i += 1
-         while i < source.len && (_word(_at(source, i)) || _digit(_at(source, i))) { i += 1 }
-      } elif _digit(c) {
+         while i < source.len && (_word(_at(source, i)) || ascii_is_digit(_at(source, i))) { i += 1 }
+      } elif ascii_is_digit(c) {
          kind = "number"
          i += 1
-         while i < source.len && (_word(_at(source, i)) || _digit(_at(source, i))) { i += 1 }
+         while i < source.len && (_word(_at(source, i)) || ascii_is_digit(_at(source, i))) { i += 1 }
       } else {
          i += 1
       }

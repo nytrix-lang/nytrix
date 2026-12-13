@@ -14,6 +14,7 @@ use core.os.ffi (cptr)
 use core.os
 use core.os.path
 use core.os.platform as os_platform
+use core.os.process as term_process
 use core.common as common
 
 mut _vt_enabled = 0
@@ -255,15 +256,14 @@ fn set_raw_mode() int {
    if os_platform.is_windows() { return rt }
    if rt == 0 { return 0 }
    if common.env_truthy("CI") || common.env_truthy("NYTRIX_CI") || common.env_truthy("NYTRIX_TEST_MODE") { return rt }
-   use core.os.process
    def st = _stty_bin()
    mut rc = -1
    if os_platform.is_macos() {
-      rc = run(st, ["-f", "/dev/tty", "raw", "-echo"])
+      rc = term_process.run(st, ["-f", "/dev/tty", "raw", "-echo"])
    } else {
-      rc = run(st, ["-F", "/dev/tty", "raw", "-echo"])
+      rc = term_process.run(st, ["-F", "/dev/tty", "raw", "-echo"])
    }
-   if rc != 0 { rc = run(st, ["raw", "-echo"]) }
+   if rc != 0 { rc = term_process.run(st, ["raw", "-echo"]) }
    if rc == 0 { return 0 }
    rc
 }
@@ -276,15 +276,14 @@ fn set_cooked_mode() int {
    def sane = int(__tty_sane_fd(0))
    if sane == 0 { return 0 }
    if common.env_truthy("CI") || common.env_truthy("NYTRIX_CI") || common.env_truthy("NYTRIX_TEST_MODE") { return rt }
-   use core.os.process
    def st = _stty_bin()
    mut rc = -1
    if os_platform.is_macos() {
-      rc = run(st, ["-f", "/dev/tty", "-raw", "echo"])
+      rc = term_process.run(st, ["-f", "/dev/tty", "-raw", "echo"])
    } else {
-      rc = run(st, ["-F", "/dev/tty", "-raw", "echo"])
+      rc = term_process.run(st, ["-F", "/dev/tty", "-raw", "echo"])
    }
-   if rc != 0 { rc = run(st, ["-raw", "echo"]) }
+   if rc != 0 { rc = term_process.run(st, ["-raw", "echo"]) }
    if rc == 0 { return 0 }
    rc
 }

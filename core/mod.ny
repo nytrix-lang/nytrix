@@ -21,7 +21,7 @@
 ;; Use aliases when a flat export surface would hide its owner, for example
 ;; `use core.str as str`. Recoverable failures are explicit values;
 ;; compiler diagnostics handle invalid Nytrix programs.
-module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, format_spec, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
+module core(bool, init_str, load8, load16, load32, load64, load32_h, load64_h, load64_i, load32_f32, load64_f64, store8, store16, store32, store64, store32_h, store64_h, store64_i, store32_f32, store64_f64, memcpy, copy_strided32, copy_uint_strided, fill_strided32, normalize_strided3_f32, axpy_strided3_f32, memset, memcmp, memchr, ptr_add, ptr_sub, addr_of, malloc, free, malloc_raw, calloc_raw, free_raw, realloc, zalloc, malloc_or_panic, zalloc_or_panic, realloc_or_panic, borrow, borrow_mut, own, release, forget, list, vec2, vec3, vec4, bytes, bytes_get, bytes_set, Vector2, Vector3, Vector4, is_ptr, is_nil, is_none, is_int, is_nytrix_obj, is_list, is_dict, is_set, is_tuple, is_range, is_str, is_bytes, is_float, to_int, from_int, is_kwargs, __kwarg, kwarg, get_kwarg_key, get_kwarg_val, len, clone, load_item, store_item, swap, swapped, get, set_idx, index_read, slice, put, delete, clear, append, pop, extend, sort, sorted, replace, join, to_str, format_spec, str, dict, dict_has, dict_del, dict_get, dict_set, dict_pop, dict_popitem, dict_setdefault, dict_clone, dict_merge, dict_items, dict_keys, dict_values, dict_clear, items, keys, values, set, contains, startswith, endswith, type, type_shape, is_shape, require_shape, assert_shape, hash, repr, debug_print_val, debug_print, breakpoint, print_history_drain, print_history_clear, print_to_stdout, add, sub, mul, div, mod, pow, band, bor, bxor, bshl, bshr, bnot, eq, ne, lt, le, gt, ge, argc, argv, __argv, envc, envp, errno, atoi, globals, set_globals, OS, ARCH, IS_LINUX, IS_MACOS, IS_WINDOWS, IS_X86_64, IS_AARCH64, IS_ARM, is_truthy, is_falsy, not_none, min, max, sqrt, abs, round, divmod, ok, err, is_ok, is_err, unwrap, unwrap_or, panic, panic_if, assert, assert_eq, checked_fin, print, eprint, _eprint_raw, chr, retain, rc_count, _pow2, _core_bigint_to_bytes, _clone_list, mapcat, flatten, map, filter, take, drop, reverse, range, range2, reduce, sum, each, count, count_if, first, last, compact, chunk, windowed, Counter, counter, counter_add, counter_inc, counter_update, count_by, most_common, group_by, default_get, Queue, queue, queue_push, queue_pop, queue_try_pop, queue_peek, queue_len, queue_empty, queue_clear, Channel, channel, chan, chan_send, chan_try_send, chan_recv, chan_try_recv, chan_close, chan_closed, chan_len)
 use core.primitives
 use core.reflect as core_ref
 use core.dict
@@ -767,6 +767,36 @@ fn store64_f64(any p, any v, int i=0) any {
 fn memcpy(any dst, any src, int n) any {
    "Copies `n` bytes from `src` to `dst`."
    __memcpy(dst, src, n)
+}
+
+fn copy_strided32(any dst, int dst_stride, any src, int src_stride, int count, int words) bool {
+   "Copies `words` 32-bit lanes from each of `count` records `src_stride` bytes apart into records `dst_stride` bytes apart. Both spans are validated once; returns false (copying nothing) when either is out of bounds."
+   __copy_strided32(dst, dst_stride, src, src_stride, count, words) == 1
+}
+
+fn copy_uint_strided(any dst, int dst_width, any src, int src_stride, int src_width, int count) bool {
+   "Converts `count` little-endian unsigned integers of `src_width` bytes (1, 2 or 4), read `src_stride` bytes apart, into a contiguous array of `dst_width`-byte integers. Narrowing keeps the low bits. Returns false (copying nothing) when a span is out of bounds or a width is unsupported."
+   __copy_uint_strided(dst, dst_width, src, src_stride, src_width, count) == 1
+}
+
+fn fill_strided32(any dst, int dst_stride, int count, int bits) bool {
+   "Writes the 32-bit value `bits` into each of `count` records `dst_stride` bytes apart; returns false when the span is out of bounds."
+   __fill_strided32(dst, dst_stride, count, bits) == 1
+}
+
+mut ptr _axpy_weight_scratch = 0
+
+fn axpy_strided3_f32(any dst, int dst_stride, any src, int src_stride, int count, f64 w) bool {
+   "Adds `w` times the x, y, z f32 triple of each of `count` records of `src` (`src_stride` bytes apart) to the matching triple of `dst` (`dst_stride` bytes apart), rounding to f32 once per sum. Returns false (writing nothing) when a span is out of bounds."
+   if !_axpy_weight_scratch { _axpy_weight_scratch = malloc(8) }
+   if !_axpy_weight_scratch { return false }
+   store32_f32(_axpy_weight_scratch, w, 0)
+   __axpy_strided3_f32(dst, dst_stride, src, src_stride, count, load32(_axpy_weight_scratch, 0)) == 1
+}
+
+fn normalize_strided3_f32(any dst, int dst_stride, int count) bool {
+   "Normalizes the x, y, z f32 triple at the start of each of `count` records `dst_stride` bytes apart; near-zero vectors are left unchanged."
+   __normalize_strided3_f32(dst, dst_stride, count) == 1
 }
 
 @jit

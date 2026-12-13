@@ -25,6 +25,7 @@ use core.os as os
 use core.math.smt as smt
 use core.math.big as big
 use core.os.dis.decomp as dc
+use core.str (hex_digit)
 
 def _BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
@@ -551,13 +552,6 @@ fn solve_input_eq(str target, any opts=dict()) dict {
       {"proof": "literal-equality"})
 }
 
-fn _hex_digit(int c) int {
-   if c >= 48 && c <= 57 { return c - 48 }
-   if c >= 65 && c <= 70 { return c - 55 }
-   if c >= 97 && c <= 102 { return c - 87 }
-   -1
-}
-
 fn _is_space(int c) bool { c == 32 || c == 9 || c == 10 || c == 13 }
 
 fn _skip_spaces(str text, int pos) int {
@@ -576,7 +570,7 @@ fn _parse_int_literal_at(str text, int pos) dict {
    mut value = 0
    mut digits = 0
    while i < text.len {
-      def d = _hex_digit(load8(text, i))
+      def d = hex_digit(load8(text, i))
       if d < 0 || d >= base { break }
       value = value * base + d
       digits += 1
@@ -636,8 +630,8 @@ fn _decode_string_literal_body(str text, int start) dict {
             b = str.builder_append_byte(b, n)
             i += 2
          } elif n == 120 && i + 3 < text.len {
-            def hi = _hex_digit(load8(text, i + 2))
-            def lo = _hex_digit(load8(text, i + 3))
+            def hi = hex_digit(load8(text, i + 2))
+            def lo = hex_digit(load8(text, i + 3))
             if hi >= 0 && lo >= 0 {
                b = str.builder_append_byte(b, (hi << 4) | lo)
                i += 4
@@ -1799,7 +1793,7 @@ fn _hex_string_ok(str text) bool {
    if (text.len % 2) != 0 { return false }
    mut i = 0
    while i < text.len {
-      if _hex_digit(load8(text, i)) < 0 { return false }
+      if hex_digit(load8(text, i)) < 0 { return false }
       i += 1
    }
    true

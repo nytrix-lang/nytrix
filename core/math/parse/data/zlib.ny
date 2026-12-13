@@ -7,6 +7,7 @@ module core.math.parse.data.zlib(decompress_zlib, compress_zlib, error, last_out
 use core
 use core.checksum as csum
 use core.math.parse.data.huffman as huffman
+use core.math.bin (bit_reverse)
 
 mut _error = ""
 mut _last_out_len = 0
@@ -37,16 +38,6 @@ fn _result(ptr p, int n) str {
    _error = ""
    _last_out_len = n
    out
-}
-
-fn _reverse(int code, int n) int {
-   mut v = 0
-   mut i = 0
-   while i < n {
-      v = (v << 1) | ((code >> i) & 1)
-      i += 1
-   }
-   v
 }
 
 ;; Reader state is two raw integers: next bit and exclusive input bit limit.
@@ -408,10 +399,10 @@ fn _write_bits(ptr out, int p, int v, int n) int {
 }
 
 fn _write_fixed(ptr out, int p, int sym) int {
-   if sym < 144 { return _write_bits(out, p, _reverse(sym + 48, 8), 8) }
-   if sym < 256 { return _write_bits(out, p, _reverse(sym - 144 + 400, 9), 9) }
-   if sym < 280 { return _write_bits(out, p, _reverse(sym - 256, 7), 7) }
-   _write_bits(out, p, _reverse(sym - 280 + 192, 8), 8)
+   if sym < 144 { return _write_bits(out, p, bit_reverse(sym + 48, 8), 8) }
+   if sym < 256 { return _write_bits(out, p, bit_reverse(sym - 144 + 400, 9), 9) }
+   if sym < 280 { return _write_bits(out, p, bit_reverse(sym - 256, 7), 7) }
+   _write_bits(out, p, bit_reverse(sym - 280 + 192, 8), 8)
 }
 
 fn _write_match(ptr out, int p, int count, int back) int {
@@ -421,7 +412,7 @@ fn _write_match(ptr out, int p, int count, int back) int {
    while di < 29 && _distance_base(di + 1) <= back { di += 1 }
    p = _write_fixed(out, p, li + 257)
    p = _write_bits(out, p, count - _length_base(li), _length_extra(li))
-   p = _write_bits(out, p, _reverse(di, 5), 5)
+   p = _write_bits(out, p, bit_reverse(di, 5), 5)
    _write_bits(out, p, back - _distance_base(di), _distance_extra(di))
 }
 

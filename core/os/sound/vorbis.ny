@@ -103,10 +103,7 @@ fn _rd(any d, any r, int n) int {
 ;; pages consecutively and set the continued flag exactly when a packet is
 ;; still open. Pages after its EOS (a chained stream) are ignored.
 fn _page_crc_ok(any d, int at, int end) bool {
-   mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
-   crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
-   crc = csum.crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
-   crc == _le(d, at + 22, 4)
+   csum.ogg_page_crc(d, at, end) == _le(d, at + 22, 4)
 }
 
 fn _demux(any d) any {

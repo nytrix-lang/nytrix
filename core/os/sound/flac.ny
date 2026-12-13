@@ -46,10 +46,7 @@ fn _ogg(any d) bytes {
       while i < segments { size += load8(d, at + 27 + i) i += 1 }
       def end = at + 27 + segments + size
       if end > d.len { return bytes(0) }
-      ;; Page CRC covers the whole page with the checksum field zeroed.
-      mut crc = csum.crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
-      crc = csum.crc_msb_zeros(crc, 4, 32, 0x04c11db7)
-      crc = csum.crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
+      def crc = csum.ogg_page_crc(d, at, end)
       def stored = load8(d, at + 22) | (load8(d, at + 23) << 8) |
       (load8(d, at + 24) << 16) | (load8(d, at + 25) << 24)
       if stored != crc { return bytes(0) }

@@ -9,6 +9,7 @@ module core.math.parse.data.vp8(decode, encode, coeff_update_probs, decode_alpha
 use core
 use core.dict
 use core.math.parse.data.huffman as huffman
+use core.math.bin (bit_reverse)
 
 def _kf_bmode_prob = [
    231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95, 175, 69, 143, 80, 85, 82,
@@ -2273,16 +2274,6 @@ fn _full_tree(any out, int bitpos, int n, int split, int short_len, int long_len
    bitpos
 }
 
-fn _reverse(int code, int n) int {
-   mut out = 0
-   mut i = 0
-   while i < n {
-      out = (out << 1) | ((code >> i) & 1)
-      i += 1
-   }
-   out
-}
-
 fn _l_literal(any out, int bitpos, int symbol, int split) int {
    mut code = symbol
    mut n = 8
@@ -2290,7 +2281,7 @@ fn _l_literal(any out, int bitpos, int symbol, int split) int {
       code = (split << 1) + symbol - split
       n = 9
    }
-   _put(out,bitpos,_reverse(code,n),n)
+   _put(out,bitpos,bit_reverse(code,n),n)
 }
 
 fn _distance_symbol(any out, int bitpos, int symbol) int {
@@ -2300,7 +2291,7 @@ fn _distance_symbol(any out, int bitpos, int symbol) int {
       code = 48 + symbol - 24
       n = 6
    }
-   _put(out,bitpos,_reverse(code,n),n)
+   _put(out,bitpos,bit_reverse(code,n),n)
 }
 
 ;; Return [prefix-code, extra-value, extra-bit-count] for a VP8L prefix value.

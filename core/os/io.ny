@@ -41,8 +41,7 @@ fn spawn(any path, any args) any {
    p["pid"] = res.get(0)
    p["in"] = res.get(1)
    p["out"] = res.get(2)
-   p["alive"] = true
-   p
+   return p.set("alive", true)
 }
 
 fn send(any p, any data) Result<int, str> {

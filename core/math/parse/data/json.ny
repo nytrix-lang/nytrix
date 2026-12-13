@@ -14,6 +14,7 @@ use core.str as str
 use core.common as common
 use core.math.float as f
 use core.encoding as codec
+use core.str (ascii_is_digit)
 
 mut _json_error = ""
 
@@ -81,8 +82,6 @@ fn _json_expect(list st, int want, str msg) any {
    true
 }
 
-fn _json_is_digit(int c) bool { c >= 48 && c <= 57 }
-
 fn _json_hex4(str s, int start) int {
    mut int cp = 0
    mut int k = 0
@@ -132,7 +131,7 @@ fn _json_parse_val(list st, int depth) any {
    if c == 116 { return _json_parse_literal(st, "true", true) }
    if c == 102 { return _json_parse_literal(st, "false", false) }
    if c == 110 { return _json_parse_literal(st, "null", nil) }
-   if c == 45 || _json_is_digit(c) { return _json_parse_num(st) }
+   if c == 45 || ascii_is_digit(c) { return _json_parse_num(st) }
    _json_set_error(st, "unexpected token")
    ""
 }
@@ -350,9 +349,9 @@ fn _json_parse_num(list st) any {
    mut int_val = 0
    if load8(s, pos) == 48 {
       pos += 1
-      if pos < n && _json_is_digit(load8(s, pos)) { return _json_set_error(st, "leading zero in number") }
-   } elif _json_is_digit(load8(s, pos)) {
-      while pos < n && _json_is_digit(load8(s, pos)) {
+      if pos < n && ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "leading zero in number") }
+   } elif ascii_is_digit(load8(s, pos)) {
+      while pos < n && ascii_is_digit(load8(s, pos)) {
          int_val = int_val * 10 + (load8(s, pos) - 48)
          pos += 1
       }
@@ -364,15 +363,15 @@ fn _json_parse_num(list st) any {
    if pos < n && load8(s, pos) == 46 {
       has_frac = 1
       pos += 1
-      if pos >= n || !_json_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid fraction in number") }
-      while pos < n && _json_is_digit(load8(s, pos)) { pos += 1 }
+      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid fraction in number") }
+      while pos < n && ascii_is_digit(load8(s, pos)) { pos += 1 }
    }
    if pos < n && (load8(s, pos) == 101 || load8(s, pos) == 69) {
       has_exp = 1
       pos += 1
       if pos < n && (load8(s, pos) == 43 || load8(s, pos) == 45) { pos += 1 }
-      if pos >= n || !_json_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid exponent in number") }
-      while pos < n && _json_is_digit(load8(s, pos)) { pos += 1 }
+      if pos >= n || !ascii_is_digit(load8(s, pos)) { return _json_set_error(st, "invalid exponent in number") }
+      while pos < n && ascii_is_digit(load8(s, pos)) { pos += 1 }
    }
    if has_frac == 0 && has_exp == 0 {
       _json_set_pos(st, pos)

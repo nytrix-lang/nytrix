@@ -64,12 +64,6 @@ module core.os.sound.midi(
 
 use core
 use core.str as str
-use core.os.sound.midi.winmm as mm_winmm
-use core.os.sound.midi.coremidi as mm_coremidi
-use core.os.sound.midi.winmm as mm_winmm
-use core.os.sound.midi.coremidi as mm_coremidi
-use core.os.sound.midi.winmm as mm_winmm
-use core.os.sound.midi.coremidi as mm_coremidi
 use core.os.sound.backend.midi.alsa as seq
 use core.os.sound.backend.midi.winmm as mm_winmm
 use core.os.sound.backend.midi.coremidi as mm_coremidi

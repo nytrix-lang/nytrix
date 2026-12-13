@@ -7,6 +7,7 @@ use core
 use core.str (_substr, Builder, builder_append, builder_free, builder_to_str, cstr_to_str, split, str_replace)
 use core.common as common
 use core.os.prim
+use core.str (ascii_is_alpha)
 
 fn sep() str {
    "Returns the platform-specific path separator('\\\\' on Windows, '/' otherwise)."
@@ -18,8 +19,6 @@ fn sep() str {
 }
 
 fn _is_sep(int c) bool { c == 47 || c == 92 }
-
-fn _is_alpha(int c) bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
 
 fn has_sep(any p) bool {
    "Returns true if path contains '/' or '\\\\'."
@@ -79,7 +78,7 @@ fn _is_drive_prefix(any p) bool {
    if !is_str(p) { return false }
    def n = p.len
    if n < 2 { return false }
-   if !_is_alpha(load8(p, 0)) { return false }
+   if !ascii_is_alpha(load8(p, 0)) { return false }
    if load8(p, 1) != 58 { return false }
    true
 }

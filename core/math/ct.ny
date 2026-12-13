@@ -42,9 +42,15 @@ fn ct_neq(int a, int b) int {
 
 fn ct_lt(int a, int b) int {
    "Constant-time less-than comparison for integers.
-   Returns 1 if a < b, 0 otherwise. No branching."
+   Returns 1 if a < b, 0 otherwise. No branching. Operands with different
+   signs are ordered by their sign bits, so the result stays correct even
+   when `a - b` overflows."
    def diff = a - b
-   (diff >> 63) & 1
+   def sa = (a >> 63) & 1
+   def sb = (b >> 63) & 1
+   def sd = (diff >> 63) & 1
+   def mixed = sa ^ sb
+   (mixed & sa) | ((1 ^ mixed) & sd)
 }
 
 fn ct_le(int a, int b) int {

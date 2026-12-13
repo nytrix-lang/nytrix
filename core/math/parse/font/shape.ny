@@ -23,6 +23,7 @@ use core
 use core.os (file_read, env)
 use core.str as str
 use core.os.ui.font.harfbuzz as hb
+use core.str (ascii_is_digit)
 
 mut _fonts = dict(16)
 mut _cache = dict(256)
@@ -272,8 +273,6 @@ def int MASK_FRAC = 32
 def int MASK_NUMR = 64
 def int MASK_DNOM = 128
 
-fn _is_ascii_digit(int cp) bool { cp >= 48 && cp <= 57 }
-
 fn _fraction_masks(list buf) list {
    ;; HarfBuzz enables frac/numr/dnom only around U+2044 FRACTION SLASH: the
    ;; digits before it are numerators, those after it denominators. Applying
@@ -283,9 +282,9 @@ fn _fraction_masks(list buf) list {
    while i < out.len {
       if int(out.get(i).get(6)) == 0x2044 {
          mut start = i
-         while start > 0 && _is_ascii_digit(int(out.get(start - 1).get(6))) { start -= 1 }
+         while start > 0 && ascii_is_digit(int(out.get(start - 1).get(6))) { start -= 1 }
          mut end = i + 1
-         while end < out.len && _is_ascii_digit(int(out.get(end).get(6))) { end += 1 }
+         while end < out.len && ascii_is_digit(int(out.get(end).get(6))) { end += 1 }
          mut j = start
          while j < end {
             def add = j < i ? (MASK_FRAC | MASK_NUMR) : (j == i ? MASK_FRAC : (MASK_FRAC | MASK_DNOM))

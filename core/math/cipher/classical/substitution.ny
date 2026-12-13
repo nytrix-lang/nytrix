@@ -11,11 +11,9 @@ use core
 use core.str
 use core.math.error
 use core.math.encoding.xor
+use core.str (ascii_is_alpha)
 
 def ENGLISH_FREQ_ORDER = "ETAOINSHRDLCUMWFGYPBVKJXQZ"
-
-@inline
-fn _sub_is_alpha_code(int c) bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
 
 fn _sub_inverse_key_map(str key) list {
    mut inv = []
@@ -89,7 +87,7 @@ fn substitution_apply_key(str text, str key, bool encrypt) str {
    mut scan = 0
    while scan < key.len {
       def c = ord(utf8_slice(key, scan, scan + 1, 1))
-      if !_sub_is_alpha_code(c) { crypto_fail("cipher.substitution_apply_key", "key must contain only alphabetic characters") }
+      if !ascii_is_alpha(c) { crypto_fail("cipher.substitution_apply_key", "key must contain only alphabetic characters") }
       scan += 1
    }
    def inv = encrypt ? nil : _sub_inverse_key_map(key)
@@ -165,7 +163,7 @@ fn substitution_key_from_pairs(str plaintext, str ciphertext) str {
    i = 0
    while i < plaintext.len {
       def pc, cc = ord(utf8_slice(upper(plaintext), i, i + 1, 1)), ord(utf8_slice(upper(ciphertext), i, i + 1, 1))
-      def pa, ca = _sub_is_alpha_code(pc), _sub_is_alpha_code(cc)
+      def pa, ca = ascii_is_alpha(pc), ascii_is_alpha(cc)
       if pa || ca {
          crypto_require(pa && ca, "cipher.substitution_key_from_pairs", "alpha/non-alpha mismatch")
          def pidx = pc - 65

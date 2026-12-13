@@ -14,6 +14,7 @@ use core.math.checked (checked_add)
 use core.os (temp_dir, pid, file_write, file_read, file_remove)
 use core.os.clock (ticks)
 use core.os.subprocess as sub
+use core.str (hex_digit)
 
 extern "C" {
    fn _nyr_internal_x64_disasm(ptr bytes, i64 length, i64 address) ptr as "nyr_internal_x64_disasm"
@@ -110,13 +111,6 @@ fn asm_hex(str source, str arch="x86_64", str syntax="intel") str {
    hexdump(assemble(source, arch, syntax))
 }
 
-fn _hex_val(int c) int {
-   if c >= 48 && c <= 57 { return c - 48 }
-   if c >= 65 && c <= 70 { return c - 55 }
-   if c >= 97 && c <= 102 { return c - 87 }
-   -1
-}
-
 @returns_owned
 fn unhex(str text) bytes {
    "Converts a hex string into raw bytes. Whitespace, `0x`, `_`, `:`, and `-` are ignored."
@@ -126,7 +120,7 @@ fn unhex(str text) bytes {
       def c = load8(text, i)
       if c == 48 && i + 1 < text.len && (load8(text, i + 1) == 120 || load8(text, i + 1) == 88) {
          i += 2
-      } elif _hex_val(c) >= 0 {
+      } elif hex_digit(c) >= 0 {
          clean = clean + chr(c)
          i += 1
       } else {
@@ -137,8 +131,8 @@ fn unhex(str text) bytes {
    mut j = 0
    mut offset = 0
    while j + 1 < clean.len {
-      def hi = _hex_val(load8(clean, j))
-      def lo = _hex_val(load8(clean, j + 1))
+      def hi = hex_digit(load8(clean, j))
+      def lo = hex_digit(load8(clean, j + 1))
       bytes_set(out, offset, (hi << 4) | lo)
       j += 2
       offset += 1

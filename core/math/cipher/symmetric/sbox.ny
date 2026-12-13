@@ -33,6 +33,7 @@ module core.math.cipher.symmetric.sbox(
 
 use core.math.bin as bin
 use core.math.matrix as matrix
+use core.math.bin (bit_reverse)
 
 fn _sbox_pow2(int n) bool { n > 0 && (n & (n - 1)) == 0 }
 
@@ -619,16 +620,6 @@ fn _sbox_gf_modulus(int m) int {
    panic("sbox GF interpolation: supported extension degrees are 1..8")
 }
 
-fn _sbox_bit_reverse(int x, int width) int {
-   mut out = 0
-   mut i = 0
-   while i < width {
-      out = (out << 1) | ((x >> i) & 1)
-      i += 1
-   }
-   out
-}
-
 fn _sbox_gf_mul(int a, int b, int m, int poly) int {
    def mask = (1 << m) - 1
    mut aa = a & mask
@@ -708,8 +699,8 @@ fn sbox_from_interpolation_polynomial_gf2m(list coeffs, int m) list {
    mut out = []
    mut i = 0
    while i < q {
-      def x, y = _sbox_bit_reverse(i, m), sbox_eval_polynomial_gf2m(coeffs, x, m)
-      out = out.append(_sbox_bit_reverse(y, m))
+      def x, y = bit_reverse(i, m), sbox_eval_polynomial_gf2m(coeffs, x, m)
+      out = out.append(bit_reverse(y, m))
       i += 1
    }
    out
@@ -732,13 +723,13 @@ fn sbox_interpolation_polynomial_gf2m(list S) list {
    }
    i = 0
    while i < q {
-      def xi, yi = _sbox_bit_reverse(i, m), _sbox_bit_reverse(int(S.get(i)), m)
+      def xi, yi = bit_reverse(i, m), bit_reverse(int(S.get(i)), m)
       mut basis = [1]
       mut den = 1
       mut j = 0
       while j < q {
          if j != i {
-            def xj = _sbox_bit_reverse(j, m)
+            def xj = bit_reverse(j, m)
             basis = _sbox_poly_mul_linear_gf(basis, xj, m, poly)
             den = _sbox_gf_mul(den, xi ^ xj, m, poly)
          }

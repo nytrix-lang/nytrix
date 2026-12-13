@@ -3,7 +3,7 @@
 ;; MSB-first CRC (8 to 32 bits) for Ogg pages, FLAC frames, and similar formats.
 ;; The plain functions read `bytes` or `str`; the `_raw` variants read memory at a
 ;; raw pointer. `count < 0` means "to the end" for bytes/str.
-module core.checksum(crc32, crc32_update, crc32_raw, adler32, adler32_update, adler32_raw, crc_msb, crc_msb_update, crc_msb_raw, crc_msb_zeros)
+module core.checksum(crc32, crc32_update, crc32_raw, adler32, adler32_update, adler32_raw, crc_msb, crc_msb_update, crc_msb_raw, crc_msb_zeros, ogg_page_crc)
 use core
 use core.tbuf
 
@@ -353,6 +353,13 @@ fn crc_msb(any s, int start, int count, int width, int poly, int init=0) int {
    _msb_run(init, s, start, count, width, poly)
 }
 
+fn ogg_page_crc(any d, int at, int end) int {
+   "Returns the CRC-32 of the Ogg page d[at:end], with its stored checksum field (bytes 22..25) read as zero."
+   mut crc = crc_msb_update(0, d, at, 22, 32, 0x04c11db7)
+   crc = crc_msb_zeros(crc, 4, 32, 0x04c11db7)
+   crc_msb_update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7)
+}
+
 fn _selftest_ref_crc32(any b, int start, int n) int {
    mut c = 0xffffffff
    mut i = 0
@@ -455,5 +462,12 @@ fn _selftest_ref_adler(any b, int start, int n) int {
    assert(adler32(big) == _selftest_ref_adler(big, 0, 12003), "adler32 crosses NMAX")
    assert(crc32(big) == _selftest_ref_crc32(big, 0, 12003), "crc32 12003 bytes")
    assert(crc_msb(big, 0, 12003, 32, 0x04c11db7) == _selftest_ref_msb(big, 0, 12003, 32, 0x04c11db7), "ogg crc32 12003 bytes")
+   def page = bytes(40)
+   mut pi = 0
+   while pi < 40 { store8(page, (pi * 7 + 11) & 255, pi) pi += 1 }
+   def zeroed = bytes(40)
+   pi = 0
+   while pi < 40 { store8(zeroed, (pi >= 22 && pi < 26) ? 0 : load8(page, pi), pi) pi += 1 }
+   assert(ogg_page_crc(page, 0, 40) == crc_msb(zeroed, 0, 40, 32, 0x04c11db7), "ogg_page_crc zeroes the checksum field")
    print("✓ core.checksum self-test passed")
 }

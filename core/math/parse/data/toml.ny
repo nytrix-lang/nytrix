@@ -7,6 +7,7 @@ module core.math.parse.data.toml(toml_decode, toml_try_decode, toml_last_error, 
 use core
 use core.str as str
 use core.math.parse.data.json as json
+use core.str (hex_digit)
 
 mut _toml_error = ""
 
@@ -59,13 +60,6 @@ fn _toml_unquote(str v) str {
    v
 }
 
-fn _toml_hex_value(int byte) int {
-   if byte >= 48 && byte <= 57 { return byte - 48 }
-   if byte >= 65 && byte <= 70 { return byte - 55 }
-   if byte >= 97 && byte <= 102 { return byte - 87 }
-   -1
-}
-
 fn _toml_decode_quoted(str source) dict {
    if source.len < 2 {
       return {"ok":false, "value":nil, "error":"unterminated quoted string"}
@@ -110,7 +104,7 @@ fn _toml_decode_quoted(str source) dict {
             mut codepoint = 0
             mut j = 1
             while j <= digits {
-               def nibble = _toml_hex_value(load8(source, i + j))
+               def nibble = hex_digit(load8(source, i + j))
                if nibble < 0 {
                   builder_free(out)
                   return {"ok":false, "value":nil, "error":"invalid Unicode escape"}

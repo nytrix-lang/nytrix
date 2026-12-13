@@ -435,7 +435,8 @@ fn gcm_encrypt(list key, list nonce, list ad, list plaintext) list {
       to_str(__env_get("NY_GCM_DISABLE_ACCEL"))!="1" {
          def native=_gcm_native_record(true,key,nonce,ad,plaintext)
          if is_list(native) && native.len==2 { return native }
-         return []
+         ;; The accelerator is unavailable for this input; fall through to the
+         ;; in-language implementation instead of returning an invalid result.
       }
    } #endif
    def ctx = aes_init(key)

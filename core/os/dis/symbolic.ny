@@ -95,6 +95,7 @@ use core.os.time as ostime
 use core.math.smt as smt
 use core.math.big as big
 use core.math.parse.data.zlib as zlib
+use core.str (hex_digit)
 
 fn to_hex(int v, int width=0) str {
    "Formats `v` as hexadecimal with at least `width` digits."
@@ -3554,18 +3555,11 @@ fn _branch_state(dict st, int pc, int next, str kind, bool taken, any condition_
       {"addr": pc, "next": next, "backend": "lite_x86", "insn": desc, "branch": taken})
 }
 
-fn _hex_digit_value(int ch) int {
-   if ch >= 48 && ch <= 57 { return ch - 48 }
-   if ch >= 65 && ch <= 70 { return ch - 55 }
-   if ch >= 97 && ch <= 102 { return ch - 87 }
-   -1
-}
-
 fn _parse_lift_hex(str s) int {
    mut out = 0
    mut i = 0
    while i < s.len {
-      def v = _hex_digit_value(load8(s, i))
+      def v = hex_digit(load8(s, i))
       if v < 0 { break }
       out = (out << 4) | v
       i += 1

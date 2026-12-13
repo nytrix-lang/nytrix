@@ -9,6 +9,7 @@ use core.math.nt
 use core.math.matrix as matrix
 use core.math.lattice.lll as lllmod
 use core.str as str
+use core.str (ascii_is_digit, ascii_is_alpha)
 
 fn _lat_seed_next(any state) bigint {
    mod(Z(6364136223846793005) * Z(state) + Z(1442695040888963407), Z(1) << Z(63))
@@ -28,9 +29,7 @@ fn _lat_zero_row(int n) list {
    row
 }
 
-fn _lat_is_digit_byte(int c) bool { c >= 48 && c <= 57 }
-
-fn _lat_is_num_start(int c) bool { _lat_is_digit_byte(c) || c == 45 }
+fn _lat_is_num_start(int c) bool { ascii_is_digit(c) || c == 45 }
 
 fn _lat_token_to_z(str text, int start, int stop) bigint { Z(str.str_slice(text, start, stop)) }
 
@@ -450,10 +449,6 @@ fn _lat_parse_degree_from_power(str s) int {
    str.parse_int(str.str_slice(s, caret + 1, end))
 }
 
-fn _lat_is_alpha_byte(int c) bool {
-   (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
 fn _lat_signed_z(str s) bigint {
    if str.startswith(s, "+") { return Z(str.str_slice(s, 1, s.len)) }
    Z(s)
@@ -464,7 +459,7 @@ fn _lat_detect_var(str s) int {
    mut i = 0
    while i < s.len {
       def c = load8(s, i)
-      if _lat_is_alpha_byte(c) {
+      if ascii_is_alpha(c) {
          if v == 0 { v = c }
          else if v != c { return -1 }
       }

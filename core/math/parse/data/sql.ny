@@ -7,6 +7,7 @@ module core.math.parse.data.sql(tokenize, parse, try_parse, parse_all, normalize
 use core
 use core.dict as _d
 use core.str
+use core.str (ascii_is_digit)
 
 fn _tok(str kind, any value, int pos) dict {
    return {"kind": kind, "value": value, "pos": pos}
@@ -16,9 +17,7 @@ fn _is_ws(int c) bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c 
 
 fn _is_alpha(int c) bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
 
-fn _is_digit(int c) bool { c >= 48 && c <= 57 }
-
-fn _is_ident(int c) bool { _is_alpha(c) || _is_digit(c) || c == 36 }
+fn _is_ident(int c) bool { _is_alpha(c) || ascii_is_digit(c) || c == 36 }
 
 fn _keyword(str s) bool {
    def u = upper(s)
@@ -103,18 +102,18 @@ fn tokenize(any sql) list {
          out = out.append(_tok(_keyword(text) ? "kw" : "ident", _keyword(text) ? upper(text) : text, start))
          continue
       }
-      if _is_digit(c) {
+      if ascii_is_digit(c) {
          def start = i
          i += 1
-         while i < sql.len && _is_digit(load8(sql, i)) { i += 1 }
+         while i < sql.len && ascii_is_digit(load8(sql, i)) { i += 1 }
          if i < sql.len && load8(sql, i) == 46 {
             i += 1
-            while i < sql.len && _is_digit(load8(sql, i)) { i += 1 }
+            while i < sql.len && ascii_is_digit(load8(sql, i)) { i += 1 }
          }
          if i < sql.len && (load8(sql, i) == 101 || load8(sql, i) == 69) {
             i += 1
             if i < sql.len && (load8(sql, i) == 43 || load8(sql, i) == 45) { i += 1 }
-            while i < sql.len && _is_digit(load8(sql, i)) { i += 1 }
+            while i < sql.len && ascii_is_digit(load8(sql, i)) { i += 1 }
          }
          def text = slice(sql, start, i)
          out = out.append(_tok("number", text, start))

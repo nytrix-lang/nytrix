@@ -7,6 +7,7 @@
 module core.math.encoding.scream(scream_mark_decode, scream_mark_from_codepoint, scream_extract_marks, scream_decode_marks, scream_decode_text)
 use core
 use core.str
+use core.str (ascii_is_alpha)
 
 fn _scream_mark_index(int mark) int {
    if mark == 0 { return 0 }
@@ -101,10 +102,6 @@ fn scream_mark_from_codepoint(int code) int {
    -1
 }
 
-fn _scream_is_ascii_letter(int code) bool {
-   (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-}
-
 fn _scream_is_combining_mark(int code) bool {
    code >= 0x0300 && code <= 0x033d
 }
@@ -120,7 +117,7 @@ fn scream_extract_marks(str text) list {
       if mark >= 0 {
          if _scream_is_combining_mark(code) && marks.len > 0 && marks[marks.len - 1] == 0 { marks[marks.len - 1] = mark }
          else { marks = marks.append(mark) }
-      } elif _scream_is_ascii_letter(code) {
+      } elif ascii_is_alpha(code) {
          marks = marks.append(0)
       }
       i += 1
@@ -162,7 +159,7 @@ fn scream_decode_text(str text) str {
             emitted = false
          }
          last_ascii_letter = 0
-      } elif _scream_is_ascii_letter(code) {
+      } elif ascii_is_alpha(code) {
          if pending_bare {
             out = builder_append_byte(out, 65)
             emitted = true
