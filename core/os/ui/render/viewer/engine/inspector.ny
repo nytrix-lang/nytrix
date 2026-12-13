@@ -105,12 +105,13 @@ def dict fine_snap_drag = {"axis": true,"pixels_per_step": 40.0}
 
 fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi, f64 w, any drag) list {
    gui.text_colored(title, "text_dim")
-   def cell=(gui.remaining_w()-10.0)/3.0
+   def across=gui.remaining_w()>=246.0*gui.scale()
+   def cell=across ? (gui.remaining_w()-10.0)/3.0 : gui.remaining_w()
    def a = gui.drag_float(idp + "_x", "X", x, speed, lo, hi, 3, cell, drag)
    gui.tooltip("Drag to adjust or double-click to type a value")
-   gui.same_line(5.0)
+   if across { gui.same_line(5.0) }
    def b = gui.drag_float(idp + "_y", "Y", y, speed, lo, hi, 3, cell, drag)
-   gui.same_line(5.0)
+   if across { gui.same_line(5.0) }
    def c = gui.drag_float(idp + "_z", "Z", z, speed, lo, hi, 3, cell, drag)
    [a, b, c]
 }
@@ -496,18 +497,20 @@ fn _object_transform_tab(any state) dict {
    def pos1 = _numeric3("inspect_obj_t", "Position", tx0, ty0, tz0, unit_step, 0.0, 0.0, cell, drag)
    def rot1 = _numeric3("inspect_obj_r", "Rotation   °", rx0, ry0, rz0, degree_step, 0.0, 0.0, cell, drag)
    def scl1 = _numeric3("inspect_obj_s", "Scale", sx0, sy0, sz0, size_step, 0.02, 50.0, cell, drag)
-   def col=(gui.remaining_w()-10.0)/3.0
+   def cols=gui.remaining_w()>=288.0*gui.scale() ? 3 : gui.remaining_w()>=190.0*gui.scale() ? 2 : 1
+   def col=(gui.remaining_w()+5.0)/float(cols)-5.0
    if gui.button("inspect_obj_reset","Reset",col) { st["action"]="reset_transform" }
-   gui.same_line(5.0)
+   if 1%cols!=0 { gui.same_line(5.0) }
    if gui.button("inspect_obj_fit","Frame",col) { st["action"]="lookat" }
-   gui.same_line(5.0)
+   if 2%cols!=0 { gui.same_line(5.0) }
    def force=gui.button("inspect_obj_snap","Snap",col)
    gui.tooltip("Round position, rotation and scale to the current increments")
+   if 3%cols!=0 { gui.same_line(5.0) }
    if gui.button("inspect_ground","Floor",col) { st["action"]="ground" }
    gui.tooltip("Move the lowest point of the selection to Y = 0")
-   gui.same_line(5.0)
+   if 4%cols!=0 { gui.same_line(5.0) }
    def straight=gui.button("inspect_obj_straight","Zero rot",col)
-   gui.same_line(5.0)
+   if 5%cols!=0 { gui.same_line(5.0) }
    def unit=gui.button("inspect_obj_unit","Unit scale",col)
    st["edit_tx"] = grid.component(st, 0, tx0, float(pos1.get(0, tx0)), force)
    st["edit_rx"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(rx0), _deg_to_rad(rot1.get(0, rx0)), force)
@@ -585,15 +588,17 @@ fn _playback_tab(any state) dict {
       def at = gui.slider_float("clip_time", "Time   /   " + f"{duration:.2f}" + " s", t, 0.0, duration)
       if _changed_f64(t, at) { st["seek"] = at }
    }
-   if gui.icon_button("clip_play", icons.icon_sprite(playing ? "pause" : "play"), playing ? "Pause" : "Play", 92.0, 28.0, playing) {
+   def scale=gui.scale()
+   def wide=gui.remaining_w()>=292.0*scale
+   if gui.icon_button("clip_play", icons.icon_sprite(playing ? "pause" : "play"), playing ? "Pause" : "Play", 92.0*scale, 28.0*scale, playing) {
       st["anim_enabled"] = !playing
    }
    gui.same_line()
-   if gui.small_button("clip_previous", "-1 f", 56.0) { st["seek"] = timeline.step(t, -1, duration) }
+   if gui.small_button("clip_previous", "-1 f", 56.0*scale) { st["seek"] = timeline.step(t, -1, duration) }
+   if wide { gui.same_line() }
+   if gui.small_button("clip_next", "+1 f", 56.0*scale) { st["seek"] = timeline.step(t, 1, duration) }
    gui.same_line()
-   if gui.small_button("clip_next", "+1 f", 56.0) { st["seek"] = timeline.step(t, 1, duration) }
-   gui.same_line()
-   if gui.small_button("clip_home", "Start", 62.0) { st["seek"] = 0.0 }
+   if gui.small_button("clip_home", "Start", 62.0*scale) { st["seek"] = 0.0 }
    st["anim_speed"] = gui.slider_float("inspect_view_anim_speed", "Speed", float(st.get("anim_speed", 1.0)), 0.0, 4.0)
    st
 }
@@ -737,7 +742,7 @@ fn _viewport_tab(any state) dict {
       st["bg"] = colorpicker.edit4("inspect_clear_color", "Clear Color", bg0, [0, 0, 0, 1])
       if colorpicker.changed(bg0, st.get("bg", bg0)) { st["bg_changed"] = true }
       def scale0 = float(st.get("gui_scale", 1.0))
-      st["gui_scale"] = gui.slider_float("inspect_ui_scale", "UI Scale", scale0, 0.80, 1.90)
+      st["gui_scale"] = gui.slider_float("inspect_ui_scale", "UI Scale", scale0, 0.75, 3.00)
       if ui_app.app_absf(scale0 - float(st.get("gui_scale", scale0))) > 0.001 { st["scale_changed"] = true }
       gui.set_scale(float(st.get("gui_scale", scale0)))
       st["layout_gap"] = float(gui.slider_int("inspect_layout_gap", "Layout Gap", int(st.get("layout_gap", 0.0)), 0, 32))
@@ -835,7 +840,7 @@ fn _settings_tab(any state) dict {
    if gui.collapsing_header("inspect_settings_ui", "UI / Fonts / DPI", false) {
       def scale0 = float(st.get("gui_scale", 1.0))
       def gap0 = float(st.get("layout_gap", 0.0))
-      st["gui_scale"] = gui.slider_float("inspect_settings_ui_scale", "UI Scale", scale0, 0.70, 1.60)
+      st["gui_scale"] = gui.slider_float("inspect_settings_ui_scale", "UI Scale", scale0, 0.75, 3.00)
       gui.set_scale(float(st.get("gui_scale", scale0)))
       st["layout_gap"] = float(gui.slider_int("inspect_settings_layout_gap", "Layout Gap", int(gap0), 0, 22))
       if ui_app.app_absf(gap0 - float(st.get("layout_gap", gap0))) > 0.001 || ui_app.app_absf(scale0 - float(st.get("gui_scale", scale0))) > 0.001 { st["layout_changed"] = true }

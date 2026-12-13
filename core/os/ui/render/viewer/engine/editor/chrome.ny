@@ -263,7 +263,7 @@ fn draw_style_tab(dict st) dict {
       out["bg"] = gui.theme_color("bg_canvas")
       out["bg_changed"] = true
    }
-   out["scale"] = gui.slider_float("ui_scale", "UI Scale", float(st.get("scale", 1.0)), 0.70, 1.80)
+   out["scale"] = gui.slider_float("ui_scale", "UI Scale", float(st.get("scale", 1.0)), 0.75, 3.00)
    out["gap"] = float(gui.slider_int("layout_gap", "Panel Gap", int(st.get("gap", 0.0)), 0, 16))
    def bg0 = colorpicker.rgba(st.get("bg", [0.0, 0.0, 0.0, 1.0]), [0.0, 0.0, 0.0, 1.0])
    def accent0 = colorpicker.rgba(st.get("accent", [0.76, 0.76, 0.76, 1.0]), [0.76, 0.76, 0.76, 1.0])

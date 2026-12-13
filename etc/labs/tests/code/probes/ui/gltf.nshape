@@ -184,13 +184,13 @@ use core.os.ui.assets.catalog as catalog
 def rows = catalog.gltf_catalog_scan(["etc/assets/models/test"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
-assert(paths.get("Motion")=="etc/assets/models/test/Motion.glb","bundled Motion Lab")
+assert(!names.contains("Motion"),"no duplicate chamber in the asset catalog")
 assert(paths.get("Mannequin")=="etc/assets/models/test/Mannequin.glb","bundled rig")
 def stock = catalog.gltf_catalog_make(["etc/assets/models/test","tmp/reference/assets/models/gltf"])
 for exhibit in [
    "Abalone", "Armadillo", "Avocado", "Bunny", "CarbonFibre",
    "Chess", "Cow", "Dragon", "Duck", "Helmet", "Lamp", "Lantern",
-   "Museum", "Mannequin", "Motion", "SheenChair", "Sofa", "Spot", "Suzanne", "Teapot", "Watch"
+   "Museum", "Mannequin", "SheenChair", "Sofa", "Spot", "Suzanne", "Teapot", "Watch"
 ] {
    def path = "etc/assets/models/test/" + exhibit + ".glb"
    if !file_exists(path) { continue }

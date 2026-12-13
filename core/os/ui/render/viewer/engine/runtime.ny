@@ -146,7 +146,8 @@ fn _ui_small_font() {
 }
 
 fn _ui_auto_dpi_scale() f64 {
-   ui_app.app_dpi_scale_from_env_or_metrics(1.0, _win_h)
+   def density = uiw.get_window_content_scale(_app_win)
+   ui_app.app_dpi_scale_from_env_or_metrics(float(density.get(0, 1.0)), _win_h)
 }
 
 fn _dbg_ui(any msg) bool {
@@ -1746,16 +1747,19 @@ fn _set_timeout() {
    else { _timeout_ns = 0 }
 }
 
-fn _init_fonts() {
+mut f64 _font_scale = 0.0
+
+fn _init_fonts(bool refresh=false) {
    def t0 = (_ui_debug_enabled == 1) ? ticks() : 0
-   _gui_dpi_scale = _ui_auto_dpi_scale()
-   if !ui_profile.gui_scale_env_present() {
+   if !refresh {
+      _gui_dpi_scale = _ui_auto_dpi_scale()
       _gui_scale = ui_app.app_gui_scale_for_window(_win_w, _win_h, _gui_dpi_scale)
    }
-   def base_font_sz = ui_runtime.default_font_size("ui", 13.0 * _gui_dpi_scale)
-   def ui_font_sz = ui_runtime.default_font_size("ui", 14.0 * _gui_dpi_scale, "UI_FONT_SIZE")
-   def title_font_sz = ui_runtime.default_font_size("ui", 16.0 * _gui_dpi_scale, "TITLE_FONT_SIZE")
-   def small_font_sz = ui_runtime.default_font_size("ui", 13.0 * _gui_dpi_scale, "SMALL_FONT_SIZE")
+   _font_scale = _gui_scale
+   def base_font_sz = int(ui_runtime.default_font_size("ui", 13.0 * _font_scale) + 0.5)
+   def ui_font_sz = int(ui_runtime.default_font_size("ui", 14.0 * _font_scale, "UI_FONT_SIZE") + 0.5)
+   def title_font_sz = int(ui_runtime.default_font_size("ui", 16.0 * _font_scale, "TITLE_FONT_SIZE") + 0.5)
+   def small_font_sz = int(ui_runtime.default_font_size("ui", 13.0 * _font_scale, "SMALL_FONT_SIZE") + 0.5)
    def font_filter = ui_runtime.default_font_filter("ui", FONT_FILTER_LINEAR)
    def ui_font_filter = ui_runtime.default_font_filter("ui", FONT_FILTER_LINEAR, "UI_FONT_FILTER")
    def title_font_filter = ui_runtime.default_font_filter("ui", FONT_FILTER_LINEAR, "TITLE_FONT_FILTER")
@@ -1783,6 +1787,24 @@ fn _init_fonts() {
       _dbg_ui("[ui] fonts: done base_id=" + to_str(res_font) + " ui_id=" + to_str(res_font_ui) +
          " title_id=" + to_str(res_font_title) + " small_id=" + to_str(res_font_small) + " ms=" + to_str(ms))
    }
+}
+
+fn _refresh_scaled_fonts() {
+   ;; Swap between frames, never while a widget has queued text using the old font.
+   if _font_scale<=0.0 || abs(_font_scale-_gui_scale)<0.001 { return }
+   def old = [res_font, res_font_ui, res_font_title, res_font_small]
+   _init_fonts(true)
+   terminal.set_font(res_font)
+   gui.set_fonts(_ui_font(), _ui_title_font(), _ui_small_font())
+   mut i=0
+   while i<old.len {
+      def id=int(old[i])
+      mut j=0
+      while j<i && int(old[j])!=id { j+=1 }
+      if j==i && id>0 && id!=res_font && id!=res_font_ui && id!=res_font_title && id!=res_font_small { gfx.font_destroy(id) }
+      i+=1
+   }
+   _invalidate_chrome_frame(2)
 }
 
 fn _warm_mesh_helpers() {
@@ -2525,28 +2547,20 @@ fn _cmd_lookat(log_result=true) {
 }
 
 fn _batch_fit_panel_view() bool {
-   ;; The world is projected across the framebuffer; dock panels cover parts
-   ;; of it. After the first actual GUI layout, fit within the clear central
-   ;; rectangle using the same projection center and camera direction.
+   ;; The dock projection preserves vertical FOV inside the clear opening.
    if !_batch_panel_fit_pending || !_batch_dump_enabled() || !_active_scene_valid() { return false }
    if !_gui_dock_ready || _win_w <= 0.0 || _win_h <= 0.0 { return false }
    def rect = gui.dock_spacer_rect("engine", "@viewport")
    if rect.len < 4 { return false }
    _batch_panel_fit_pending = false
-   def f64 x = float(rect.get(0, 0.0))
-   def f64 y = float(rect.get(1, 0.0))
    def f64 w = float(rect.get(2, _win_w))
    def f64 h = float(rect.get(3, _win_h))
-   def f64 cx, cy = float(_win_w) * 0.5, float(_win_h) * 0.5
-   def f64 clip_x = clamp(float(min(cx - x, x + w - cx)) / cx, 0.05, 1.0)
-   def f64 clip_y = clamp(float(min(cy - y, y + h - cy)) / cy, 0.05, 1.0)
+   if w < 1.0 || h < 1.0 { return false }
    def f64 fov = _cam_slot_num(16, _cam_fov)
-   def f64 fit_fov = 2.0 * atan(tan(fov * PI / 360.0) * clip_y) * 180.0 / PI
-   def f64 aspect = float(_win_w) / float(_win_h) * clip_x / clip_y
    def b = camera.mesh_fit_center_span(active_scene)
    def f64 tx, ty, tz = float(b.get(6, 0.0)), float(b.get(7, 0.0)), float(b.get(8, 0.0))
    def f64 yaw, pitch = _cam_slot_num(6, 0.0), _cam_slot_num(7, 0.0)
-   def pose = camera.fit_bounds_pose(tx, ty, tz, float(b.get(9, 0.001)), float(b.get(10, 0.001)), float(b.get(11, 0.001)), fit_fov, aspect, yaw, pitch, 1.08)
+   def pose = camera.fit_bounds_pose(tx, ty, tz, float(b.get(9, 0.001)), float(b.get(10, 0.001)), float(b.get(11, 0.001)), fov, w / h, yaw, pitch, 1.08)
    mut f64 fit_dist_scale = 1.0
    def fit_dist_scale_text = common.env_trim("NY_UI_BATCH_FIT_DIST_SCALE")
    if fit_dist_scale_text.len > 0 { fit_dist_scale = float(clamp(atof(fit_dist_scale_text), 0.1, 4.0)) }
@@ -2577,7 +2591,7 @@ fn _batch_fit_panel_view() bool {
    _batch_dump_wait_frames = max(_batch_dump_wait_frames, 2)
    _batch_perf_frames = 0
    if ui_profile.env_truthy_cached("NY_UI_FITCAM_TRACE") {
-      print("[ui:batch:panel-fit] " + _loaded_scene_name + " rect=" + to_str(rect) + " clip=" + to_str([clip_x, clip_y]) + " fit_dist_scale=" + to_str(fit_dist_scale) + " camera=" + to_str([px, py, pz]))
+      print("[ui:batch:panel-fit] " + _loaded_scene_name + " rect=" + to_str(rect) + " fit_dist_scale=" + to_str(fit_dist_scale) + " camera=" + to_str([px, py, pz]))
    }
    true
 }
@@ -3152,9 +3166,8 @@ fn _exec_runtime_cmd(cmd, parts) bool {
 fn _exec_scene_cmd(cmd, parts) bool {
    if cmd == "museum" && to_str(parts.get(1, "")) == "motion" {
       if _scene_load_async_active() { return true }
-      def motion = museum.motion_path()
-      _requested_scene = museum.motion_index(motion)
-      if !_load_scene_runtime(motion, true) { _requested_scene = -1 }
+      _requested_scene = museum.embedded_scene
+      if !_load_scene_runtime(museum.park, true) { _requested_scene = -1 }
       return true
    }
    if eq(cmd, "load") {
@@ -3475,19 +3488,19 @@ fn _studio_bar(f64 height) {
       if scene.contains("gltf_data") && width>=990.0 {
          if names.len>0 && width>=1320.0 && _shot>=0 {
             gui.same_line(14.0)
-            def lens=gui.combo_box("studio_lens","",names,_shot,265.0,10)
+            def lens=gui.combo_box("studio_lens","",names,_shot,265.0*gui.scale(),10)
             if lens!=_shot && lens>=0 { _ = _select_shot(lens) }
             gui.tooltip("Saved cameras   M opens the map")
          }
          gui.same_line(10.0)
-         def mode=gui.combo_box("studio_shading","",lighting.VIEWS,lighting.display,186.0,4)
+         def mode=gui.combo_box("studio_shading","",lighting.VIEWS,lighting.display,186.0*gui.scale(),4)
          if mode!=lighting.display { exec_cmd("shading "+["lit","normals","mr","ao"][mode]) }
       }
       if width>=1540.0 {
          gui.same_line(16.0)
-         if gui.icon_button("drawer_terminal",viewer_icons.icon_sprite("console"),"Console",96.0,28.0,_drawer==1) { exec_cmd("drawer console") }
+         if gui.icon_button("drawer_terminal",viewer_icons.icon_sprite("console"),"Console",96.0*gui.scale(),28.0*gui.scale(),_drawer==1) { exec_cmd("drawer console") }
          gui.same_line(4.0)
-         if gui.button("drawer_profiler","Profiler",84.0) { exec_cmd("drawer profiler") }
+         if gui.button("drawer_profiler","Profiler",84.0*gui.scale()) { exec_cmd("drawer profiler") }
          gui.tooltip("Frame timings   Shift+F3")
       }
       if width>=720.0 && _smooth_frame>0.0 {
@@ -3512,6 +3525,9 @@ fn _editor_draw_header(rs, editor_w) {
    if !_gui_dock_enabled() {
       def chosen=commands.draw(is_dict(active_scene) ? active_scene : {},_shots.get("names",[]),_shot,float(editor_w),_mesh_active())
       if chosen.len>0 { exec_cmd(chosen) }
+   }
+   if gui.remaining_w()<284.0*gui.scale() {
+      return gui.combo_box("engine_editor_section","",_gui_editor_tab_items,_gui_editor_tab,0.0,4)
    }
    gui.tab_strip("engine_editor_tabs", _gui_editor_tab_items, _gui_editor_tab, 0.0, 30.0,_studio_tabs)
 }
@@ -5657,6 +5673,15 @@ fn _app_handle_key_pressed(data, gui_blocks_world, gui_block_keys, gui_enabled_f
       if _app_handle_escape_key(k) { return true }
       return false
    }
+   if gui_enabled_frame && !_term_open && !gui_event_consumed && (mods & MOD_CONTROL)!=0 {
+      def next_scale=ui_app.app_zoom_key(int(k), _gui_scale, _gui_dpi_scale)
+      if next_scale>0.0 {
+         _gui_scale=next_scale
+         _gui_scale_manual=true
+         _invalidate_chrome_frame(2)
+         return true
+      }
+   }
    if gui_enabled_frame && !gui_event_consumed && !gui_block_keys && !gui_blocks_world && _edit_modal_key(k,mods) { return true }
    if _camera_keyboard_nav_allowed(gui_enabled_frame, gui_blocks_world) {
       def _discard_move = _app_set_move_key(k, sc, true)
@@ -6074,6 +6099,14 @@ fn _app_process_events() {
       _ui_set_update_stage("event.data")
       def data = event_data(e)
       _ui_trace_event(typ, data)
+      if typ==EVENT_SCALE_UPDATED {
+         def raw=is_dict(data) ? float(data.get("xscale",data.get("x",0.0))) : is_number(data) ? float(data) : 0.0
+         def dpi=raw>0.0 ? ui_app.app_dpi_scale_from_env_or_metrics(raw,_win_h) : _ui_auto_dpi_scale()
+         def zoom=_gui_scale_manual ? _gui_scale/_gui_dpi_scale : ui_app.app_gui_scale_from_env()
+         _gui_dpi_scale=dpi
+         _gui_scale=ui_app.app_effective_scale(dpi,zoom)
+         _invalidate_chrome_frame(2)
+      }
       _ui_set_update_stage("hotkey.text")
       if _ui_consume_hotkey_text_spill(typ) {
          e = _app_next_event()
@@ -6239,6 +6272,27 @@ fn _gui_apply_camera_state() bool {
    true
 }
 
+mut f64 _dock_dx = 0.0
+mut f64 _dock_dy = 0.0
+mut f64 _dock_height = 1.0
+
+fn _sync_dock_projection(bool visible) {
+   mut dx, dy, height = 0.0, 0.0, 1.0
+   if visible && _gui_dock_ready && _gui_dock_enabled() && _win_w>0.0 && _win_h>0.0 {
+      def rect = gui.dock_spacer_rect("engine","@viewport")
+      if rect.len==4 && float(rect[2])>0.0 && float(rect[3])>0.0 {
+         dx = (2.0*float(rect[0])+float(rect[2]))/_win_w-1.0
+         dy = 1.0-(2.0*float(rect[1])+float(rect[3]))/_win_h
+         height = float(rect[3])/_win_h
+      }
+   }
+   if dx!=_dock_dx || dy!=_dock_dy || height!=_dock_height {
+      _dock_dx, _dock_dy, _dock_height = dx, dy, height
+      _proj_dirty = true
+      _static_world_redraw(2)
+   }
+}
+
 fn _ui_projection_aspect() f64 {
    if _win_h > 0.0 && _win_w > 0.0 { return _win_w / _win_h }
    16.0 / 9.0
@@ -6284,7 +6338,7 @@ fn _ui_update_projection(f64 px, f64 py, f64 pz, f64 tx, f64 ty, f64 tz) bool {
          next_projection = rmat.mat4_perspective(fovy, aspect, _shot_near, _shot_far)
       }
    }
-   M_P = next_projection
+   M_P = ui_shell.dock_projection(next_projection, _dock_dx, _dock_dy, _dock_height)
    if ui_profile.env_truthy_cached("NY_UI_STUDIO_TRACE") { print("[studio] projection", _shot, _cam_fov, M_P[7]) }
    _ui_set_update_stage("projection.multiply")
    M_VP = rmat.mat4_mul_into(M_P, M_V, M_VP)
@@ -7845,6 +7899,8 @@ fn _run_main_loop() {
       _render_dt = dt
       _render_phase = float(elapsed) / 1e9
       mut gui_now_frame = _gui_enabled_now()
+      _refresh_scaled_fonts()
+      _sync_dock_projection(gui_now_frame)
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:loop] update.begin") }
       _main_loop_call_update(dt)
       if ui_profile.env_truthy_cached("NY_UI_GROUP_TRACE") { ui_profile.print_text("[ui:loop] update.after") }

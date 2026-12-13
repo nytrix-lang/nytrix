@@ -3,13 +3,31 @@
 ;; References:
 ;; - core.os.ui.render.viewer.dock
 ;; - core.os.ui.render.viewer.gui
-module core.os.ui.render.viewer.engine.shell(TOOL_IDS, apply_tool_plan, hide_tools, reset_tool_scrolls, sanitize_workspace_state, workspace_visibility, focus_window_ids, capture_layout_state, shot_plan, tiled_layout_plan)
+module core.os.ui.render.viewer.engine.shell(TOOL_IDS, apply_tool_plan, hide_tools, reset_tool_scrolls, sanitize_workspace_state, workspace_visibility, focus_window_ids, capture_layout_state, shot_plan, compact_studio, dock_projection, tiled_layout_plan)
 use core
 use core.math (max)
 use core.os.ui.render.viewer.gui as ui_layout
 use core.os.ui.render.viewer.dock as ui_editor
 
 def TOOL_IDS = ["editor_main", "profiler", "node_graph", "inspector", "workspace_grid", "asset_browser", "widget_probe", "widget_gallery"]
+
+fn compact_studio(f64 width, f64 height, f64 scale) bool {
+   "Use one tabbed tool dock below 840 by 560 logical pixels."
+   width < 840.0 * scale || height < 560.0 * scale
+}
+
+fn dock_projection(list projection, f64 dx, f64 dy, f64 height_ratio) list {
+   "Map a fresh projection into the dock opening. Preserve vertical FOV, depth and square pixels."
+   ;; Matrix storage starts at slot two. Add the clip-space W row to X and Y
+   ;; so the same center shift applies at any depth, including orthographic views.
+   projection[2] = float(projection[2]) * height_ratio
+   projection[7] = float(projection[7]) * height_ratio
+   projection[10] = dx * float(projection[13])
+   projection[11] = dy * float(projection[13])
+   projection[14] = dx * float(projection[17])
+   projection[15] = dy * float(projection[17])
+   projection
+}
 
 fn _tool_ids(any ids=0) list {
    is_list(ids) ? ids : TOOL_IDS

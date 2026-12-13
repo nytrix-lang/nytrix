@@ -498,6 +498,7 @@ mut _gui_dock_ready = false
 mut _gui_dock_saved = ""
 mut _gui_dock_preset = ""
 mut int _gui_dock_tick = 0
+mut bool _compact_dock = false
 
 fn _gui_dock_enabled() bool { ui_profile.env_trim_cached("NY_UI_DOCK") != "0" }
 
@@ -507,7 +508,7 @@ fn _gui_dock_path() str {
    if ui_profile.env_truthy_cached("NYTRIX_UI_REPLAY") { return "" }
    def base = ospath.config_dir()
    if base.len <= 0 { return "" }
-   base + "/nytrix/engine-layout.txt"
+   base + (_compact_dock ? "/nytrix/engine-compact-layout.txt" : "/nytrix/engine-layout.txt")
 }
 
 fn _gui_dock_default_layout() bool {
@@ -530,6 +531,9 @@ fn _gui_dock_default_layout() bool {
    gui.show_window("asset_browser", _gui_show_browser && !_gui_show_editor)
    if _gui_show_editor && _gui_show_inspector && !_gui_show_probe && !_gui_show_profiler &&
    !_gui_show_workspace && !_gui_show_graph && !_gui_show_gallery {
+      if _compact_dock {
+         return gui.dock_layout_load("engine", "dock1 [h 0.5700 {0 @viewport} {1 editor_main inspector}] |editor_main 0 26 420 320 1 |inspector 0 26 420 320 1")
+      }
       return gui.dock_layout_load("engine", "dock1 [h 0.2400 {0 editor_main} [h 0.6600 {0 @viewport} {0 inspector}]] |editor_main 0 26 420 320 1 |inspector 1421 26 420 320 1")
    }
    mut ok = gui.dock_window("engine", "@viewport")
@@ -581,7 +585,10 @@ fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false) bool {
    def preset = _gui_layout_preset_env()
    def capture = _batch_dump_enabled()
    def dock_preset = capture ? ("capture:" + _gui_shot_name + ":" + preset) : preset
-   if !_gui_dock_ready {
+   def compact = ui_shell.compact_studio(_win_w, _win_h, _gui_scale)
+   if !_gui_dock_ready || compact != _compact_dock {
+      _compact_dock = compact
+      _drawer_docked = false
       _gui_dock_ready = true
       _gui_dock_preset = dock_preset
       mut loaded = false
@@ -656,7 +663,7 @@ fn _gui_apply_tiled_layout(bool force=false) bool {
 
 fn _gui_refresh_auto_scale() bool {
    if _gui_scale_manual || ui_profile.gui_scale_env_present() { return false }
-   def next = ui_app.app_gui_scale_for_window(_win_w, _win_h, _gui_dpi_scale)
+   def next = ui_app.app_effective_scale(_gui_dpi_scale, 1.0)
    if ui_app.app_absf(next - _gui_scale) <= 0.001 { return false }
    _gui_scale = next
    _gui_layout_dirty = true

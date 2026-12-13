@@ -70,11 +70,16 @@ fn mat4_from_buffer(list m, ptr buf) list {
 @inline
 fn mat4_mul_vec4(list m, list v) list {
    "Multiplies 4x4 matrix `m` by homogeneous vector `v`."
-   def vx=v[0] def vy=v[1] def vz=v[2] def vw=v[3]
-   [m[2]*vx  + m[6]*vy  + m[10]*vz + m[14]*vw,
-      m[3]*vx  + m[7]*vy  + m[11]*vz + m[15]*vw,
-      m[4]*vx  + m[8]*vy  + m[12]*vz + m[16]*vw,
-      m[5]*vx  + m[9]*vy  + m[13]*vz + m[17]*vw]
+   ;; The matrix starts with two integer dimensions. Keep all homogeneous
+   ;; arithmetic in floating point, including fractional offsets and depth.
+   def f64 vx = float(v[0])
+   def f64 vy = float(v[1])
+   def f64 vz = float(v[2])
+   def f64 vw = float(v[3])
+   [float(m[2])*vx + float(m[6])*vy + float(m[10])*vz + float(m[14])*vw,
+      float(m[3])*vx + float(m[7])*vy + float(m[11])*vz + float(m[15])*vw,
+      float(m[4])*vx + float(m[8])*vy + float(m[12])*vz + float(m[16])*vw,
+      float(m[5])*vx + float(m[9])*vy + float(m[13])*vz + float(m[17])*vw]
 }
 
 fn mat4_add(list a, list b) list {

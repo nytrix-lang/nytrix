@@ -9,7 +9,6 @@ shape engine_commands {
   expect_message "EDITOR-OK"
   source ny <<'NY'
 use core
-use core.os (file_exists)
 use core.os.ui.render.viewer.engine.editor.commands as commands
 use core.os.ui.render.viewer.engine.hierarchy as tree
 use core.os.ui.render.viewer.engine.editor.wayfinding as guide
@@ -63,10 +62,9 @@ assert(actions.contains("physics react") && actions.contains("physics nudge"),"r
 for opt in ["--museum","--museum-park"] {
    assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="etc/assets/models/test/Museum.glb","full museum")
 }
-def park=file_exists("etc/assets/models/test/Museum.glb")
-def path=park ? "etc/assets/models/test/Museum.glb" : "etc/assets/models/test/Motion.glb"
-def index=park ? 23 : 0
-assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==path && file_exists(path),"motion lab shortcut")
+def path="etc/assets/models/test/Museum.glb"
+def index=23
+assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")==path,"motion lab shortcut")
 assert(cli.parse_options(["engine","--museum-motion"]).get("scene_index")==index,"embedded lab")
 assert(cli.parse_options(["engine","--museum-motion","--scene-index","24"]).get("scene_index")==24,"override")
 def pose_opts=cli.parse_options(["engine","--pose","--blender","--museum-motion"])

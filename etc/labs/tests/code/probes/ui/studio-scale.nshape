@@ -1,0 +1,29 @@
+shape studio_scale {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui editor dpi]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "STUDIO-SCALE-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.window.consts
+use core.os.ui.render.viewer.app as app
+
+assert(app.app_effective_scale(1.25,1.5)==1.875,"multiply before clamping")
+assert(app.app_effective_scale(1.0,0.5)==0.75,"minimum")
+assert(app.app_effective_scale(2.0,2.0)==3.0,"maximum")
+for dpi in [1.0,1.25,1.5,1.75,2.0] {
+   def plus=app.app_zoom_key(KEY_EQUAL,dpi,dpi)
+   assert(plus>dpi,"increase")
+   assert(app.app_zoom_key(KEY_MINUS,plus,dpi)==dpi,"reverse zoom")
+   assert(app.app_zoom_key(KEY_KP_0,plus,dpi)==dpi,"reset to monitor density")
+   assert(app.app_zoom_key(KEY_0,plus,dpi)==dpi,"row zero")
+   assert(app.app_zoom_key(KEY_KP_ADD,dpi,dpi)==plus,"keypad")
+   assert(app.app_zoom_key(KEY_KP_SUBTRACT,plus,dpi)==dpi,"keypad reverse")
+   assert(app.app_zoom_key(KEY_A,dpi,dpi)==0.0,"leave unrelated shortcuts untouched")
+}
+print("STUDIO-SCALE-OK")
+NY
+}

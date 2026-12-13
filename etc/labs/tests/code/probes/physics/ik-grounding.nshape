@@ -10,6 +10,7 @@ shape ik_grounding {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
+use core.os.ui.render.viewer.engine.museum as museum
 use core.math.physics.storage as st
 use core.math.physics.ik as ik
 use core.math.physics.ragdoll as rig
@@ -42,7 +43,8 @@ st.destroy(w)
 tri.destroy(tree)
 use core.math.physics.collider as c
 fn stairs(dict skin) {
-   def data=gltf.load_gltf_file("etc/assets/models/test/Motion.glb")
+   def data=gltf.load_gltf_file(museum.park)
+   data["scene_index"]=museum.embedded_scene
    def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
    def tree=c.from_parts(group.get("parts",[]))
 

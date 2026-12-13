@@ -9,7 +9,7 @@ module core.os.ui.render.viewer.app(
    app_hist_max, app_hist_mean_max, app_flag_names, app_scene_feature_names, app_msaa_index, app_msaa_samples,
    app_vec3_text,
    app_window_extent_from_env, app_startup_render_config, app_dpi_scale_from_env_or_metrics,
-   app_gui_scale_from_env, app_gui_scale_for_window, app_renderer_hotspot_label, app_renderer_stats_line, app_window_w,
+   app_effective_scale, app_zoom_key, app_gui_scale_from_env, app_gui_scale_for_window, app_renderer_hotspot_label, app_renderer_stats_line, app_window_w,
    app_window_h, app_window_body_h, app_window_compact, app_rect_text, app_card_w, app_graph_node
 )
 
@@ -207,33 +207,39 @@ fn app_startup_render_config(any msaa, any vsync, any filter_linear) dict {
 fn app_dpi_scale_from_env_or_metrics(any monitor_scale=1.0, any window_h=720.0) f64 {
    "Chooses UI DPI scale from env, monitor scale, or window size."
    def raw = common.env_trim("NY_UI_DPI_SCALE")
-   if raw.len > 0 { return _app_clamp_f64(str.atof(raw), 0.70, 2.25) }
+   if raw.len > 0 { return _app_clamp_f64(str.atof(raw), 0.75, 3.00) }
    mut scale = float(monitor_scale)
    if scale > 1.05 {
-      if scale > 1.60 { scale = 1.60 }
+      if scale > 3.0 { scale = 3.0 }
       return scale
    }
    (max(1.0, float(window_h)) >= 2000.0) ? 1.25 : 1.0
 }
 
 fn app_gui_scale_from_env() f64 {
-   "Returns explicit UI scale from env, clamped to usable bounds."
+   "Read the zoom factor. Clamp the product with the display density."
    def raw = common.env_trim("NY_UI_SCALE")
-   (raw.len > 0) ? _app_clamp_f64(str.atof(raw), 0.70, 1.60) : 1.0
+   def zoom = raw.len > 0 ? str.atof(raw) : 1.0
+   zoom > 0.0 ? zoom : 1.0
+}
+
+fn app_effective_scale(f64 dpi, f64 zoom) f64 {
+   "Clamp once after combining display density and user zoom."
+   _app_clamp_f64(dpi * zoom, 0.75, 3.0)
+}
+
+fn app_zoom_key(int key, f64 scale, f64 dpi) f64 {
+   "Return the next effective scale for a Control shortcut, or zero for other keys."
+   if dpi <= 0.0 { return 0.0 }
+   if key == KEY_0 || key == KEY_KP_0 { return app_effective_scale(dpi, 1.0) }
+   if key == KEY_EQUAL || key == KEY_KP_ADD || key == 43 { return app_effective_scale(dpi, scale / dpi + 0.125) }
+   if key == KEY_MINUS || key == KEY_KP_SUBTRACT { return app_effective_scale(dpi, scale / dpi - 0.125) }
+   0.0
 }
 
 fn app_gui_scale_for_window(any window_w=1280.0, any window_h=720.0, any dpi_scale=1.0) f64 {
-   "Returns a compact default UI scale unless NY_UI_SCALE explicitly overrides it."
-   if common.env_present("NY_UI_SCALE") { return app_gui_scale_from_env() }
-   def w = float(window_w)
-   def h = float(window_h)
-   mut s = 1.0
-   if w < 720.0 || h < 460.0 { s = 0.76 }
-   elif w < 940.0 || h < 560.0 { s = 0.84 }
-   elif w < 1220.0 || h < 720.0 { s = 0.91 }
-   elif float(dpi_scale) > 1.18 { s = min(1.18, float(dpi_scale)) }
-   elif w > 2200.0 && h > 1300.0 { s = 1.08 }
-   _app_clamp_f64(s, 0.70, 1.35)
+   "Compact layouts adapt to logical space without shrinking the user's type."
+   app_effective_scale(float(dpi_scale), app_gui_scale_from_env())
 }
 
 fn app_renderer_hotspot_label(any rs) str {
@@ -328,7 +334,7 @@ fn app_graph_node(any title, any x, any y, any inputs, any outputs, any selected
    assert(both.get(0, 0.0) == 3.0 && both.get(1, 0.0) == 4.0, "app combined history stats")
    assert(app_flag_names(3, [[1, "one"], [2, "two"]], "none") == "one, two", "app flag names")
    assert(app_scene_feature_names(0) == "base PBR" && app_msaa_index(4) == 2 && app_msaa_samples(3) == 8, "app scene/msaa")
-   assert(app_gui_scale_for_window(640, 360, 1.0) < app_gui_scale_for_window(1280, 720, 1.0), "app gui compact scale")
+   assert(app_gui_scale_for_window(640, 360, 1.0) == app_gui_scale_for_window(1280, 720, 1.0), "app gui compact scale")
    assert(app_gui_scale_for_window(1600, 900, 1.5) > 1.0, "app gui dpi scale")
    def stats = {
       "draws": 100,

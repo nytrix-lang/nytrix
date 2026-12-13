@@ -107,7 +107,7 @@ def dict tool_style={"round":true}
 
 fn _tool(str id,str icon,str label,str hint,f64 width,bool active=false) bool {
    def sprite=icons.icon_sprite(icon)
-   def clicked=gui.icon_button(id,sprite,label,width,28.0,active,tool_style)
+   def clicked=gui.icon_button(id,sprite,label,width*gui.scale(),28.0*gui.scale(),active,tool_style)
    gui.tooltip(hint)
    clicked
 }

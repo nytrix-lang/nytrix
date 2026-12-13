@@ -51,10 +51,14 @@ assert(other.get("names").len == 1 && other.get("names")[0] == "Detail","scene s
 def args = ["engine","--museum","--scene-index","1","--camera","My view","--save-camera","other.glb"]
 def opts = cli.parse_options(args)
 assert(opts.get("scene_index") == 1 && opts.get("post_load_cmds")[0] == "camera My view" && opts.get("post_load_cmds")[1] == "camera save other.glb","ordered camera commands")
-def lab = gltf.load_gltf_file("etc/assets/models/test/Motion.glb")
+def lab = gltf.load_gltf_file(cli.museum_path)
+lab["scene_index"] = cli.motion_scene
+def scene = lab.get("gltf").get("scenes")[cli.motion_scene]
+def rig_index = scene.get("extras").get("motionSkin",-1)
+assert(rig_index >= 0,"Motion Lab skin metadata")
 def authored = shots.catalog(lab)
 assert(authored.get("views").len == 7 && authored.get("initial") == 1, "Motion Lab viewpoints")
-assert(lab.get("gltf").get("skins")[0].get("joints").len == 22, "complete mannequin skin")
+assert(lab.get("gltf").get("skins")[rig_index].get("joints").len == 22, "complete mannequin skin")
 for view in authored.get("views") {
    def lens = view.get("camera")
    def aspect = float(lens.get("aspect_ratio", 1.0))

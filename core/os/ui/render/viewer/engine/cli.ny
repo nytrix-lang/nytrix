@@ -75,7 +75,7 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 
 fn _parse_mode_option(out, str key) bool {
    if key == "--museum-motion" {
-      if !out.contains("scene_index") { out["scene_index"] = museum.motion_index(museum.motion_path()) }
+      if !out.contains("scene_index") { out["scene_index"] = museum.embedded_scene }
    } elif key == "--headless" {
       _set_headless(out)
    } elif key == "--compare-headless" || key == "--surfaced-headless" {
@@ -232,7 +232,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          continue
       }
       if token_l == "--museum-motion" {
-         direct_scene = museum.motion_path()
+         direct_scene = museum.park
          actions = actions.append({"kind":"scene","value":direct_scene})
          i += 1
          continue
@@ -349,7 +349,7 @@ fn print_help() any {
    _ui_help_line("--shading MODE", "Vulkan view: lit, normals, mr or ao")
    _ui_help_line("F3", "toggle frame times, draw calls, triangles and physics")
    _ui_help_line("--museum", "open Meridian Court in the full museum park")
-   _ui_help_line("--museum-motion", "open the simplified articulated motion chamber")
+   _ui_help_line("--museum-motion", "open Motion Lab in Museum.glb (scene 23)")
    _ui_help_line("--mesh", "open the vertex editor for a rigid mesh")
    _ui_help_line("--map", "open the camera map and searchable view list (M)")
    _ui_help_line("--pose", "start on the Pose tab when the editor opens")

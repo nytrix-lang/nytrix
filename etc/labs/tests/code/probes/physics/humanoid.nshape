@@ -11,9 +11,9 @@ shape humanoid {
 use core
 use core.math.parse.3d.gltf as gltf
 use core.os.ui.render.viewer.engine.museum as museum
-def path = museum.motion_path()
+def path = museum.park
 mut data = gltf.load_gltf_file(path)
-data["scene_index"] = museum.motion_index(path)
+data["scene_index"] = museum.embedded_scene
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.math.physics.bvh as tri
