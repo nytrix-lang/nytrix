@@ -5663,8 +5663,3 @@ bool nyr_mach_linear_scan_ranges(nyr_mach_func_t *mach, int *colors_out,
   nyr_mach_regalloc_free(&a);
   return true;
 }
-
-bool nyr_mach_linear_scan(nyr_mach_func_t *mach, int *colors_out,
-                          size_t colors_cap) {
-  return nyr_mach_linear_scan_ranges(mach, colors_out, NULL, NULL, colors_cap);
-}

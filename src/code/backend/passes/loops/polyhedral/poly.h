@@ -157,9 +157,6 @@ bool nyr_poly_emit_horizontal(nyr_func_t *f,const nyr_poly_region_t *r,
 /* Register-block a proven private recurrence across the middle loop. */
 bool nyr_poly_emit_blocked(nyr_func_t *f,const nyr_poly_region_t *r,
                             nyr_poly_schedule_t s,unsigned lanes);
-/* Experimental packed four-lane private FP recurrence. */
-bool nyr_poly_emit_vector_blocked(nyr_func_t *f,const nyr_poly_region_t *r,
-                                   nyr_poly_schedule_t s);
 /* Explicit one- or two-vector microtile (4 or 8 f64 lanes). */
 bool nyr_poly_emit_vector_blocked_lanes(nyr_func_t *f,const nyr_poly_region_t *r,
                                        nyr_poly_schedule_t s,unsigned lanes);

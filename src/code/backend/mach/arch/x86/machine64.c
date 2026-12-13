@@ -9261,15 +9261,6 @@ bool nyr_x86_64_emit_ir(nyr_writer_t *w, const ny_native_target_info_t *target,
                                      err_len);
 }
 
-bool nyr_x86_64_emit_ir_local(nyr_writer_t *w,
-                              const ny_native_target_info_t *target,
-                              const nyr_func_t *nyir, const char *func_name,
-                              bool tag_return, char *err, size_t err_len) {
-  return ny_x64_emit_ir_with_linkage(w, target, nyir, func_name, tag_return,
-                                     true, false, false, false, false, err,
-                                     err_len);
-}
-
 bool nyr_x86_64_emit_ir_with_options(
     nyr_writer_t *w, const ny_native_target_info_t *target,
     const nyr_func_t *nyir, const char *func_name, bool tag_return,

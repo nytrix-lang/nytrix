@@ -2519,7 +2519,9 @@ bool nyr_peephole(nyr_func_t *f) {
     }
     free(residue_facts);
   }
-  /* Raw i64-proven rt_i64_to_cstr_raw feeding adjacent single-use rt_print_cstr folds to zero-alloc rt_print_i64_raw. */
+  /*
+   * Raw i64-proven rt_i64_to_cstr_raw feeding adjacent single-use rt_print_cstr folds to zero-alloc rt_print_i64_raw.
+   */
   if (f->len >= 2 && f->has_symbol_calls && !getenv("NYTRIX_NO_PRINT_I64_FOLD")) {
     int *pdefs = nyr_build_defs(f);
     uint32_t *puse = pdefs ? nir_count_value_uses(f) : NULL;

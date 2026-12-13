@@ -3185,8 +3185,8 @@ bool nyr_packetize(nyr_func_t *f) {
    * This pass runs in the AVX2 optimization pipeline. Its transform is
    * isolated on a clone and installed only after verification; keep an
    * explicit opt-out for diagnostics and A/B comparisons.
+   * Invariant: NYTRIX_PACKETIZE=0 or NYTRIX_NO_PACKETIZE=1 skips masked/shift/probe packetization without changing scalar semantics.
    */
-  /* Invariant: NYTRIX_PACKETIZE=0 or NYTRIX_NO_PACKETIZE=1 skips masked/shift/probe packetization without changing scalar semantics. */
   if (pk_switch_off("NYTRIX_PACKETIZE") || pk_switch_no("NYTRIX_NO_PACKETIZE"))
     return true;
   if (!f || f->len == 0 || f->next_value <= 0 || !nyr_has_loop(f))

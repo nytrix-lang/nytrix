@@ -10,6 +10,7 @@
  */
 #include "code/backend/mach/object.h"
 #include "base/trace.h"
+#include "base/util.h"
 #include "code/backend/core/abi.h"
 #include "code/backend/mach/arch/x86/retpoline.h"
 
@@ -435,8 +436,7 @@ int nyr_i386_obj_def_index(const nyr_i386_obj_symbol_def_t *defs,
 
 static size_t nyr_obj_name_hash(const char *name) {
   size_t h = 2166136261u;
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-    h = (h ^ *p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   return h;
 }
 

@@ -1370,7 +1370,9 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       acc_power = 5;
       break;
     }
-    /* Invariant: adding loop-invariant inv (+ extra_c) T times equals acc_init + T*extra_c + T*inv mod 2^64; NYTRIX_NO_IV_INVARIANT_SUM=1 disables. */
+    /*
+     * Invariant: adding loop-invariant inv (+ extra_c) T times equals acc_init + T*extra_c + T*inv mod 2^64; NYTRIX_NO_IV_INVARIANT_SUM=1 disables.
+     */
     if (!runtime_bound && dynamic_extra < 0 && other_root >= 0 &&
         other_root < f->next_value && other_root != phi->dst &&
         other_root != index->iv && !getenv("NYTRIX_NO_IV_INVARIANT_SUM")) {
@@ -1493,7 +1495,9 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
 
   if (acc_value < 0)
     IV_CF_REJECT("no-supported-linear-accumulator");
-  /* Invariant: after T iterations from i0_for_trips by step, header IV equals i0_for_trips + T*step mod 2^64 at loop exit; NYTRIX_NO_IV_EXIT_VALUE=1 disables. */
+  /*
+   * Invariant: after T iterations from i0_for_trips by step, header IV equals i0_for_trips + T*step mod 2^64 at loop exit; NYTRIX_NO_IV_EXIT_VALUE=1 disables.
+   */
   int iv_exit_ok = (!runtime_bound && !getenv("NYTRIX_NO_IV_EXIT_VALUE"))
                        ? index->iv
                        : -1;
@@ -1986,8 +1990,7 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
    * still falls through to it) and the explicit branch keeps the exit block
    * reachable, so the CFG stays fully connected for the verifier; the loop
    * body [header_idx+1, exit_idx) is removed.
-   */
-  /*
+   *
    * Record any loop-member blocks located after exit_idx so they can be
    * neutralized once the tail is shifted; otherwise dangling instructions in
    * unreachable trailing blocks reference the deleted header PHIs.

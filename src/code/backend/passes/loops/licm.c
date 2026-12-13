@@ -575,7 +575,9 @@ static int licm_find_alloca_root(const nyr_func_t *f, const int *defs, int v,
   return -1;
 }
 
-/* A non-escaping local ALLOCA with zero in-loop stores/memsets is loop-invariant to loads. */
+/*
+ * A non-escaping local ALLOCA with zero in-loop stores/memsets is loop-invariant to loads.
+ */
 static bool licm_load_unwritten_local_alloca(const nyr_func_t *f,
                                              const nyr_cfg_t *cfg,
                                              const int *defs,
@@ -1896,7 +1898,9 @@ static bool licm_reassoc_inv_operand(const nyr_func_t *f, const nyr_cfg_t *cfg,
   return !in_loop[b] && nyr_cfg_dominates(cfg, b, header);
 }
 
-/* Reassociate outer add(inv1, inner add(var, inv2)) into add(add(inv1, inv2), var) so post-vectorize LICM hoists the invariant base+offset addition. */
+/*
+ * Reassociate outer add(inv1, inner add(var, inv2)) into add(add(inv1, inv2), var) so post-vectorize LICM hoists the invariant base+offset addition.
+ */
 static bool licm_reassoc_invariant_adds(nyr_func_t *f) {
   const char *no_env = getenv("NYTRIX_NO_LICM_INV_ADD_REASSOC");
   if (no_env && *no_env && strcmp(no_env, "0") != 0)

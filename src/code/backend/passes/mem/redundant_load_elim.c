@@ -240,7 +240,7 @@ static bool rle_indexed_disjoint_disabled(void) {
   return env && *env && strcmp(env, "0") != 0;
 }
 
-static bool rle_checked_bounds(__int128 low, __int128 high,
+static bool rle_checked_bounds(ny_i128 low, ny_i128 high,
                                int64_t *min, int64_t *max) {
   if (low < INT64_MIN || high > INT64_MAX || low > high)
     return false;
@@ -330,10 +330,10 @@ static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
         !rle_indexed_offset(f, defs, in->b, &b_min, &b_max, depth + 1))
       return false;
     return in->op == NYIR_ADD_I64
-               ? rle_checked_bounds((__int128)a_min + b_min,
-                                    (__int128)a_max + b_max, min, max)
-               : rle_checked_bounds((__int128)a_min - b_max,
-                                    (__int128)a_max - b_min, min, max);
+               ? rle_checked_bounds((ny_i128)a_min + b_min,
+                                    (ny_i128)a_max + b_max, min, max)
+               : rle_checked_bounds((ny_i128)a_min - b_max,
+                                    (ny_i128)a_max - b_min, min, max);
   }
   if (in->op == NYIR_SHL_I64 || in->op == NYIR_MUL_I64) {
     int source = in->a;
@@ -357,8 +357,8 @@ static bool rle_indexed_offset(const nyr_func_t *f, const int *defs, int value,
     if (!rle_indexed_offset(f, defs, source, &a_min, &a_max, depth + 1) ||
         (in->op == NYIR_SHL_I64 && a_min < 0))
       return false;
-    return rle_checked_bounds((__int128)a_min * factor,
-                              (__int128)a_max * factor, min, max);
+    return rle_checked_bounds((ny_i128)a_min * factor,
+                              (ny_i128)a_max * factor, min, max);
   }
   /*
    * Metadata bounds are trusted only on scalar definitions. Pointer-valued
@@ -405,10 +405,10 @@ static bool rle_indexed_alloc_address(const nyr_func_t *f, const int *defs,
         !rle_indexed_offset(f, defs, offset, &off_min, &off_max, 0))
       continue;
     bool ok = in->op == NYIR_ADD_I64
-                  ? rle_checked_bounds((__int128)ptr_min + off_min,
-                                       (__int128)ptr_max + off_max, min, max)
-                  : rle_checked_bounds((__int128)ptr_min - off_max,
-                                       (__int128)ptr_max - off_min, min, max);
+                  ? rle_checked_bounds((ny_i128)ptr_min + off_min,
+                                       (ny_i128)ptr_max + off_max, min, max)
+                  : rle_checked_bounds((ny_i128)ptr_min - off_max,
+                                       (ny_i128)ptr_max - off_min, min, max);
     if (ok) {
       *root = r;
       return true;

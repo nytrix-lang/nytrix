@@ -2677,7 +2677,9 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
           nyr_copy_prop,        nyr_gvn_pre,            nyr_range_check_fold,
           nyr_dce,              nyr_compact_if_sparse};
       nyr_run_seq(f, gvn_cleanup, 11, stats, dump, &ok);
-      /* Invariant: running iv_merge after address reassociation/GVN merges newly exposed constant-offset sibling IVs while preserving SSA verified by iv_merge's nyr_ir_verify. */
+      /*
+       * Invariant: running iv_merge after address reassociation/GVN merges newly exposed constant-offset sibling IVs while preserving SSA verified by iv_merge's nyr_ir_verify.
+       */
       static _Atomic int no_late_ivm_cache = -1;
       int no_late_ivm = no_late_ivm_cache;
       if (no_late_ivm < 0) {

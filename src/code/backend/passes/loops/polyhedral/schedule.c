@@ -205,15 +205,6 @@ static bool independent(const nyr_poly_region_t *r) {
  * prove disjoint byte residues using a GCD test. Any unanswered query is
  * conservative: use the finite engine when possible, otherwise reject.
  */
-static uint64_t magnitude(int64_t x) {
-  return x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
-}
-
-static uint64_t gcd_u64(uint64_t a, uint64_t b) {
-  while (b) { uint64_t t=a%b; a=b; b=t; }
-  return a;
-}
-
 static bool ordered_distance(nyr_poly_schedule_t s, int64_t di, int64_t dj) {
   if (!di && !dj) return true;
   /*
@@ -250,7 +241,7 @@ static bool slice_ordered(const nyr_poly_region_t *r,
     }
     ny_i128 low=lo[0]<lo[1]?lo[0]:lo[1];
     ny_i128 high=hi[0]>hi[1]?hi[0]:hi[1];
-    if (high-low < (ny_i128)magnitude(stride)) return true;
+    if (high-low < (ny_i128)ny_magnitude_i64(stride)) return true;
   }
   return false;
 }
@@ -346,8 +337,8 @@ static bool symbolic_legal(const nyr_poly_region_t *r, nyr_poly_schedule_t s) {
           injective(r,a,a->width>b->width?a->width:b->width)) continue;
       uint64_t g=0;
       for (unsigned d=0;d<2;++d) {
-        g=gcd_u64(g,magnitude(a->offset.coeff[d]));
-        g=gcd_u64(g,magnitude(b->offset.coeff[d]));
+        g=ny_gcd_u64(g,ny_magnitude_i64(a->offset.coeff[d]));
+        g=ny_gcd_u64(g,ny_magnitude_i64(b->offset.coeff[d]));
       }
       bool same=a->offset.coeff[0]==b->offset.coeff[0] &&
                 a->offset.coeff[1]==b->offset.coeff[1];
@@ -406,7 +397,7 @@ static bool layout3(const nyr_poly_region_t *r,const nyr_poly_access_t *a,
   uint64_t stride[3];
   for (unsigned d=0;d<3;++d) {
     if (a->offset.coeff[d]!=b->offset.coeff[d]) return false;
-    stride[d]=magnitude(a->offset.coeff[d]);
+    stride[d]=ny_magnitude_i64(a->offset.coeff[d]);
     zero+=!stride[d];
   }
   if (zero>1) return false;
@@ -744,7 +735,7 @@ static uint64_t score3(const nyr_poly_region_t *r,const sample_t *sample,
 static bool choose3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out) {
   bool strided=false;
   for (size_t i=0;i<r->access_count;++i)
-    strided|=magnitude(r->access[i].offset.coeff[2])>r->access[i].width;
+    strided|=ny_magnitude_i64(r->access[i].offset.coeff[2])>r->access[i].width;
   if (!strided) return false;
   events_t ev={0}; bool attempted=false, have=false;
   sample_t sample;
@@ -780,7 +771,7 @@ bool nyr_poly_choose_stream3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out
   for (unsigned d=0;d<3;++d)
     if (r->symbolic[d]) return false;
   for (size_t i=0;i<r->access_count;++i)
-    strided_write|=r->access[i].is_write&&magnitude(r->access[i].offset.coeff[2])>=64;
+    strided_write|=r->access[i].is_write&&ny_magnitude_i64(r->access[i].offset.coeff[2])>=64;
   if (!strided_write||!independent(r)) return false;
   bool found=false;
   ny_i128 best=0;
@@ -791,8 +782,8 @@ bool nyr_poly_choose_stream3(const nyr_poly_region_t *r,nyr_poly_schedule_t *out
     ny_i128 score=0;bool contiguous=true;
     for (size_t i=0;i<r->access_count;++i) {
       const nyr_poly_access_t *a=&r->access[i];
-      contiguous&=magnitude(a->offset.coeff[inner])<=a->width;
-      score+=(ny_i128)magnitude(a->offset.coeff[middle])*(a->is_write?2:1);
+      contiguous&=ny_magnitude_i64(a->offset.coeff[inner])<=a->width;
+      score+=(ny_i128)ny_magnitude_i64(a->offset.coeff[middle])*(a->is_write?2:1);
     }
     if (contiguous&&(!found||score<best)) {found=true;best=score;*out=s;}
   }
@@ -818,8 +809,8 @@ bool nyr_poly_choose(const nyr_poly_region_t *r, nyr_poly_schedule_t *out) {
   bool contiguous=true, swapped_contiguous=true, strided_write=false;
   for (size_t k=0;k<r->access_count;++k) {
     const nyr_poly_access_t *a=&r->access[k];
-    uint64_t outer=magnitude(a->offset.coeff[0]);
-    uint64_t inner=magnitude(a->offset.coeff[1]);
+    uint64_t outer=ny_magnitude_i64(a->offset.coeff[0]);
+    uint64_t inner=ny_magnitude_i64(a->offset.coeff[1]);
     if (inner>a->width) contiguous=false;
     if (outer>a->width) swapped_contiguous=false;
     if (a->is_write && inner>=64 && outer==a->width) strided_write=true;

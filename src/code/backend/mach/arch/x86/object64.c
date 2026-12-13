@@ -2385,7 +2385,9 @@ static bool mach_loop_root_boost(const nyr_mach_func_t *m, size_t def_pc) {
 }
 
 static bool mach_xblk_sib_lea_disabled(void) {
-  /* Invariant: a single-def scaled LEA whose uses are all scalar memory ops in its def block or sole-pred successors with live loop_gpr base/index may be elided and folded as SIB. */
+  /*
+   * Invariant: a single-def scaled LEA whose uses are all scalar memory ops in its def block or sole-pred successors with live loop_gpr base/index may be elided and folded as SIB.
+   */
   static _Atomic int disabled = -1;
   int cached = disabled;
   if (cached < 0) {
@@ -2977,7 +2979,9 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
     free(lea_base);
     free(lea_idx);
   }
-  /* Invariant: non-loop scalar i64 values live across calls may use leftover callee-saved GPRs when store_safe and call_safe_callee hold and no loop candidate conflicts. */
+  /*
+   * Invariant: non-loop scalar i64 values live across calls may use leftover callee-saved GPRs when store_safe and call_safe_callee hold and no loop candidate conflicts.
+   */
   static _Atomic int no_call_cross_callee_cache = -1;
   int no_call_cross_callee = no_call_cross_callee_cache;
   if (no_call_cross_callee < 0) {
@@ -2985,7 +2989,9 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
     no_call_cross_callee = env && *env && strcmp(env, "0") != 0 ? 1 : 0;
     no_call_cross_callee_cache = no_call_cross_callee;
   }
-  /* Invariant: single-block single-use non-carried loop temporaries sort after cross-block/carried candidates and do not take callee-saved GPRs. */
+  /*
+   * Invariant: single-block single-use non-carried loop temporaries sort after cross-block/carried candidates and do not take callee-saved GPRs.
+   */
   static _Atomic int no_local_temp_demote_cache = -1;
   int no_local_temp_demote = no_local_temp_demote_cache;
   if (no_local_temp_demote < 0) {
@@ -16598,7 +16604,9 @@ static bool mach_block_has_scalar_float(const nyr_mach_func_t *mach, size_t bi,
                 in->opcode == NYR_MACH_SUB || in->opcode == NYR_MACH_MUL ||
                 in->opcode == NYR_MACH_DIV))
       continue; /* VEX-encoded scalar ops have no AVX/SSE transition penalty */
-    /* VEX-encoded scalar float CMP/CONVERT/SQRT never trigger legacy SSE transition penalties. */
+    /*
+     * VEX-encoded scalar float CMP/CONVERT/SQRT never trigger legacy SSE transition penalties.
+     */
     if (skip_more_vex && (in->opcode == NYR_MACH_CMP ||
                           in->opcode == NYR_MACH_CONVERT ||
                           in->opcode == NYR_MACH_SQRT))

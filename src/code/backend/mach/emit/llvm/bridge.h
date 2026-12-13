@@ -41,7 +41,6 @@ typedef struct ny_llvm_context_t {
 } ny_llvm_context_t;
 
 bool ny_llvm_init_native(void);
-bool ny_llvm_init_all_targets(void);
 void ny_llvm_prepare_module(LLVMModuleRef module, int opt_level);
 void ny_llvm_optimize_module(LLVMModuleRef module, int opt_level, int opt_loops,
                              const char *opt_pipeline);
@@ -51,8 +50,6 @@ bool ny_llvm_emit_object(LLVMModuleRef module, const char *path, int opt_level);
 bool ny_llvm_emit_file(LLVMModuleRef module, const char *path,
                        LLVMCodeGenFileType kind, int opt_level);
 LLVMTypeRef ny_llvm_ptr_type(LLVMContextRef ctx);
-LLVMValueRef ny_llvm_const_gep2(LLVMTypeRef elem_ty, LLVMValueRef base,
-                                LLVMValueRef *indices, unsigned count);
 void ny_llvm_clear_function(LLVMValueRef f);
 
 bool ny_llvm_emit_nyir_func(ny_llvm_context_t *context, nyr_func_t *f,

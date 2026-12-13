@@ -12,6 +12,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 /*
  * Lazy libm bindings (libm_lazy.c). Calling these symbols directly puts
@@ -412,11 +419,38 @@ __attribute__((destructor)) static void rt_math_stats_dump(void) {
 #define MATH_STAT_INC(field) ((void)0)
 #endif
 
-static uint64_t rt_rng_state = 0x123456789ABCDEF0ULL;
+static uint64_t rt_rng_state = 0;
+static int rt_rng_seeded = 0;
 static int rt_rng_forced_prng = 0;
+
+/*
+ * The fallback PRNG must not start from a compile-time constant: on targets
+ * without RDRAND (or where the CPU masks it) that made rand() reproducible
+ * across processes. Seed it once from the OS CSPRNG when it is first needed.
+ * rt_srand() keeps the explicit, deterministic stream that callers ask for.
+ */
+static uint64_t rt_rng_os_seed(void) {
+  uint64_t seed = 0;
+#if defined(_WIN32)
+  seed = (uint64_t)GetTickCount64() ^ ((uint64_t)GetCurrentProcessId() << 32) ^
+         (uint64_t)(uintptr_t)&seed;
+#else
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd >= 0) {
+    ssize_t got = read(fd, &seed, sizeof seed);
+    close(fd);
+    if (got == (ssize_t)sizeof seed && seed != 0)
+      return seed;
+  }
+  seed = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^
+         (uint64_t)(uintptr_t)&seed;
+#endif
+  return seed ? seed : 0x9e3779b97f4a7c15ULL;
+}
 
 int64_t rt_srand(int64_t i) {
   rt_rng_state = (uint64_t)(i >> 1);
+  rt_rng_seeded = 1;
   rt_rng_forced_prng = 1;
   return i;
 }
@@ -430,6 +464,10 @@ int64_t rt_rand64(void) {
   }
 #endif
   if (!ok) {
+    if (!rt_rng_seeded) {
+      rt_rng_state = rt_rng_os_seed();
+      rt_rng_seeded = 1;
+    }
     rt_rng_state += 0x9e3779b97f4a7c15ULL;
     uint64_t z = rt_rng_state;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;

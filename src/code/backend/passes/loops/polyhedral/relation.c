@@ -15,12 +15,6 @@ typedef struct { unsigned n, count; row_t row[ROWS]; } relation_t;
 typedef struct { int64_t lo[VARS], hi[VARS]; } box_t;
 typedef enum { EMPTY, NONEMPTY, UNKNOWN } answer_t;
 
-static uint64_t mag(int64_t x) {
-  return x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
-}
-static uint64_t gcd(uint64_t a,uint64_t b) {
-  while (b) { uint64_t t=a%b; a=b; b=t; } return a;
-}
 static ny_i128 floor_div(ny_i128 a,ny_i128 b) {
   ny_i128 q=a/b,r=a%b; return q-(r!=0 && ((r<0)!=(b<0)));
 }
@@ -28,11 +22,11 @@ static ny_i128 ceil_div(ny_i128 a,ny_i128 b) {
   ny_i128 q=a/b,r=a%b; return q+(r!=0 && ((r<0)==(b<0)));
 }
 /*
- * Integer tightening: a*x is a multiple of gcd(a).
+ * Integer tightening: a*x is a multiple of ny_gcd_u64(a).
  */
 static void normalize(row_t *r,unsigned n) {
   uint64_t g=0;
-  for (unsigned i=0;i<n;++i) g=gcd(g,mag(r->a[i]));
+  for (unsigned i=0;i<n;++i) g=ny_gcd_u64(g,ny_magnitude_i64(r->a[i]));
   if (g<=1) return;
   for (unsigned i=0;i<n;++i) r->a[i]=(int64_t)((ny_i128)r->a[i]/g);
   r->b=floor_div(r->b,g);
@@ -104,8 +98,8 @@ static bool narrow_box(const relation_t *r,const box_t *box) {
     if (a->b < -limit || a->b > limit) return false;
     ny_i128 sum=0;
     for (unsigned d=0;d<r->n;++d) {
-      uint64_t lo=mag(box->lo[d]),hi=mag(box->hi[d]);
-      sum+=(ny_i128)mag(a->a[d])*(lo>hi?lo:hi);
+      uint64_t lo=ny_magnitude_i64(box->lo[d]),hi=ny_magnitude_i64(box->hi[d]);
+      sum+=(ny_i128)ny_magnitude_i64(a->a[d])*(lo>hi?lo:hi);
       if (sum>limit) return false;
     }
   }
@@ -177,8 +171,8 @@ static bool project_empty(const relation_t *src,const box_t *box) {
       const row_t *a=&cur.row[p]; if (a->a[best]<=0) continue;
       for (unsigned q=0;q<cur.count;++q) {
         const row_t *b=&cur.row[q]; if (b->a[best]>=0) continue;
-        uint64_t g=gcd(mag(a->a[best]),mag(b->a[best]));
-        ny_i128 m=(ny_i128)mag(b->a[best])/g,n=(ny_i128)a->a[best]/g;
+        uint64_t g=ny_gcd_u64(ny_magnitude_i64(a->a[best]),ny_magnitude_i64(b->a[best]));
+        ny_i128 m=(ny_i128)ny_magnitude_i64(b->a[best])/g,n=(ny_i128)a->a[best]/g;
         if (m>CAP||n>CAP) return false;
         row_t v={0}; const ny_i128 cap=(ny_i128)1<<80;
         if (a->b>cap||a->b< -cap||b->b>cap||b->b< -cap) return false;

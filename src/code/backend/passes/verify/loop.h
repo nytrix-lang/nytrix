@@ -96,10 +96,6 @@ bool nyr_scev_affine_at(const nyr_func_t *f, const nyr_scev_info_t *info,
 bool nyr_scev_affine_at_cfg(const nyr_func_t *f, const nyr_scev_info_t *info,
                             const int *defs, const nyr_cfg_t *cfg, int value,
                             size_t at, nyr_scev_affine_t *out);
-bool nyr_scev_tbuf_bounds_check_safe(const nyr_func_t *f,
-                                     const nyr_scev_info_t *info,
-                                     const int *defs, size_t at,
-                                     const nyr_inst_t *check);
 bool nyr_scev_tbuf_bounds_check_safe_cfg(const nyr_func_t *f,
                                          const nyr_scev_info_t *info,
                                          const int *defs, const nyr_cfg_t *cfg,

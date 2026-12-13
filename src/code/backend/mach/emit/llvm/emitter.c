@@ -1870,6 +1870,14 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
           vals[in->dst] = LLVMBuildLoad2(cg->builder, f64_type, ptr, "");
           if (in->flags & NYIR_INST_F_MEM_VOLATILE)
             LLVMSetVolatile(vals[in->dst], true);
+        } else if (in->scalar_class == NYIR_SCALAR_F32) {
+          /*
+           * An f32 memory value is four bytes, as on the native backends;
+           * an i64 load read the neighbouring field too.
+           */
+          vals[in->dst] = LLVMBuildLoad2(cg->builder, cg->type_f32, ptr, "");
+          if (in->flags & NYIR_INST_F_MEM_VOLATILE)
+            LLVMSetVolatile(vals[in->dst], true);
         } else {
           vals[in->dst] = LLVMBuildLoad2(cg->builder, cg->type_i64, ptr, "");
           if (in->flags & NYIR_INST_F_MEM_VOLATILE)
@@ -1908,6 +1916,8 @@ static bool ny_llvm_emit_nyir_func_impl(ny_llvm_context_t *cg, nyr_func_t *f,
         LLVMBuildStore(cg->builder, val_i32, ptr);
       } else if (in->scalar_class == NYIR_SCALAR_F64) {
         LLVMBuildStore(cg->builder, ny_as_f64(cg, vb), ptr);
+      } else if (in->scalar_class == NYIR_SCALAR_F32) {
+        LLVMBuildStore(cg->builder, ny_as_f32(cg, vb), ptr);
       } else {
         LLVMBuildStore(cg->builder, ny_as_i64(cg, vb), ptr);
       }

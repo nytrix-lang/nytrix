@@ -1036,16 +1036,16 @@ static ov_interval_t ov_scalar_interval(const ov_ctx_t *c, int value,
   ov_interval_t b = ov_scalar_interval(c, in->b, depth + 1);
   if (!a.valid || !b.valid)
     return (ov_interval_t){0};
-  __int128 lo, hi;
+  ny_i128 lo, hi;
   if (in->op == NYIR_ADD_I64) {
-    lo = (__int128)a.min + b.min;
-    hi = (__int128)a.max + b.max;
+    lo = (ny_i128)a.min + b.min;
+    hi = (ny_i128)a.max + b.max;
   } else if (in->op == NYIR_SUB_I64) {
-    lo = (__int128)a.min - b.max;
-    hi = (__int128)a.max - b.min;
+    lo = (ny_i128)a.min - b.max;
+    hi = (ny_i128)a.max - b.min;
   } else {
-    __int128 p[4] = {(__int128)a.min * b.min, (__int128)a.min * b.max,
-                     (__int128)a.max * b.min, (__int128)a.max * b.max};
+    ny_i128 p[4] = {(ny_i128)a.min * b.min, (ny_i128)a.min * b.max,
+                     (ny_i128)a.max * b.min, (ny_i128)a.max * b.max};
     lo = hi = p[0];
     for (size_t i = 1; i < 4; ++i) {
       if (p[i] < lo)
@@ -1215,11 +1215,11 @@ static bool ov_mandel_state_pair(const ov_ctx_t *c, int *state_x,
   if (!seed0.valid || !seed1.valid)
     return false;
   int64_t seed_abs = 0;
-  __int128 abs0 = seed0.min < 0 ? -(__int128)seed0.min : seed0.min;
-  __int128 abs1 = seed0.max < 0 ? -(__int128)seed0.max : seed0.max;
-  __int128 abs2 = seed1.min < 0 ? -(__int128)seed1.min : seed1.min;
-  __int128 abs3 = seed1.max < 0 ? -(__int128)seed1.max : seed1.max;
-  __int128 max_seed = abs0;
+  ny_i128 abs0 = seed0.min < 0 ? -(ny_i128)seed0.min : seed0.min;
+  ny_i128 abs1 = seed0.max < 0 ? -(ny_i128)seed0.max : seed0.max;
+  ny_i128 abs2 = seed1.min < 0 ? -(ny_i128)seed1.min : seed1.min;
+  ny_i128 abs3 = seed1.max < 0 ? -(ny_i128)seed1.max : seed1.max;
+  ny_i128 max_seed = abs0;
   if (abs1 > max_seed)
     max_seed = abs1;
   if (abs2 > max_seed)
@@ -1233,7 +1233,7 @@ static bool ov_mandel_state_pair(const ov_ctx_t *c, int *state_x,
   if (seed_abs > INT64_MAX - div_bound)
     return false;
   int64_t bound = seed_abs + div_bound;
-  if (bound > INT32_MAX || (__int128)bound * bound > INT32_MAX)
+  if (bound > INT32_MAX || (ny_i128)bound * bound > INT32_MAX)
     return false;
   bool formulas =
       (ov_mandel_candidate(c, states[0], initials[0], candidates[0], deltas[0],
@@ -1272,7 +1272,7 @@ static bool ov_mandel_square_u31(const ov_ctx_t *c, int value) {
       (ov_root(c, mul->a) != ov_root(c, x) &&
        ov_root(c, mul->a) != ov_root(c, y)))
     return false;
-  return (__int128)bound * bound <= INT32_MAX;
+  return (ny_i128)bound * bound <= INT32_MAX;
 }
 
 /*
@@ -1293,7 +1293,7 @@ static bool ov_mandel_cross_product_i31(const ov_ctx_t *c, int value) {
              ov_root(c, mul->b) == ov_root(c, y)) ||
             (ov_root(c, mul->a) == ov_root(c, y) &&
              ov_root(c, mul->b) == ov_root(c, x));
-  return xy && (__int128)bound * bound <= INT32_MAX;
+  return xy && (ny_i128)bound * bound <= INT32_MAX;
 }
 
 /*

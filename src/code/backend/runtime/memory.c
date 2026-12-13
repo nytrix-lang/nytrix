@@ -1948,7 +1948,9 @@ static RT_COLD_NOINLINE bool rt_raw_alloc_fast_init(void) {
 }
 
 static inline bool rt_raw_alloc_fast_ready(void) {
-  /* Invariant: raw-chunk bump/TLS allocation is valid iff OOM injection, safe-heap, and chunk-opt-out are all disabled. */
+  /*
+   * Invariant: raw-chunk bump/TLS allocation is valid iff OOM injection, safe-heap, and chunk-opt-out are all disabled.
+   */
   uint32_t st =
       atomic_load_explicit(&g_raw_alloc_fast_state, memory_order_relaxed);
   if (__builtin_expect(st == 1u, 1))
@@ -2809,7 +2811,9 @@ static RT_COLD_NOINLINE int64_t rt_free_raw_slow(int64_t ptr) {
 }
 
 static inline bool rt_raw_free_relaxed_disabled(void) {
-  /* Invariant: TLS raw-pool nodes are recycled on the owning thread; a release store of CACHED preserves double-free detection without a locked CAS. */
+  /*
+   * Invariant: TLS raw-pool nodes are recycled on the owning thread; a release store of CACHED preserves double-free detection without a locked CAS.
+   */
   static _Atomic int disabled = -1;
   int cached = atomic_load_explicit(&disabled, memory_order_relaxed);
   if (__builtin_expect(cached < 0, 0)) {
@@ -2831,7 +2835,9 @@ static RT_COLD_NOINLINE bool rt_raw_free_fast_init(void) {
 }
 
 static inline bool rt_raw_free_fast_ready(void) {
-  /* Invariant: raw-chunk TLS free fast path holds iff free-epoch, safe-heap, chunk-opt-out, and relaxed-free-opt-out are all inactive. */
+  /*
+   * Invariant: raw-chunk TLS free fast path holds iff free-epoch, safe-heap, chunk-opt-out, and relaxed-free-opt-out are all inactive.
+   */
   uint32_t st =
       atomic_load_explicit(&g_raw_free_fast_state, memory_order_relaxed);
   if (__builtin_expect(st == 1u, 1))
@@ -3451,7 +3457,9 @@ int64_t rt_copy_uint_strided_raw(int64_t dst, int64_t dst_width, int64_t src,
   return 1;
 }
 
-/* Tagged-ABI entries for the dynamic (JIT/LLVM) dispatch table. */
+/*
+ * Tagged-ABI entries for the dynamic (JIT/LLVM) dispatch table.
+ */
 int64_t rt_copy_strided32(int64_t dst, int64_t dst_stride, int64_t src,
                           int64_t src_stride, int64_t count, int64_t words) {
   RT_UNTAG_INT(dst_stride);
@@ -3544,8 +3552,10 @@ int64_t rt_load8_idx(int64_t addr, int64_t idx) {
     if ((size_t)idx + 1 > sz)
       return 1;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -3584,8 +3594,10 @@ int64_t rt_load16_idx(int64_t addr, int64_t idx) {
     if ((size_t)idx + 2 > sz)
       return 1;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -3612,8 +3624,10 @@ int64_t rt_load32_idx(int64_t addr, int64_t idx) {
     if ((size_t)idx + 4 > sz)
       return 1;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -3674,8 +3688,10 @@ int64_t rt_load64_idx(int64_t addr, int64_t idx) {
     if ((size_t)idx + 8 > sz)
       return 0;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 0;
@@ -3701,8 +3717,10 @@ int64_t rt_store8_idx(int64_t addr, int64_t idx, int64_t val) {
     if ((size_t)idx + 1 > sz)
       return val;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
@@ -3728,8 +3746,10 @@ int64_t rt_store16_idx(int64_t addr, int64_t idx, int64_t val) {
     if ((size_t)idx + 2 > sz)
       return val;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
@@ -3774,7 +3794,9 @@ static inline bool rt_raw_store_page_cached(uintptr_t page) {
 }
 
 static inline bool rt_raw_store64_fast_disabled(void) {
-  /* Invariant: TLS raw-chunk and unregistered readable pages carry no managed object bounds and may store directly after page validation. */
+  /*
+   * Invariant: TLS raw-chunk and unregistered readable pages carry no managed object bounds and may store directly after page validation.
+   */
   static _Atomic int disabled = -1;
   int cached = atomic_load_explicit(&disabled, memory_order_relaxed);
   if (__builtin_expect(cached < 0, 0)) {
@@ -3842,8 +3864,10 @@ int64_t rt_store32_idx(int64_t addr, int64_t idx, int64_t val) {
     if ((size_t)idx + 4 > sz)
       return val;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
@@ -3918,8 +3942,10 @@ int64_t rt_store64_idx(int64_t addr, int64_t idx, int64_t val) {
     if ((size_t)idx + 8 > sz)
       return val;
   }
-  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
-   * bounds heap objects); rt_addr_access_ok below guards the access. */
+  /*
+   * A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access.
+   */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;

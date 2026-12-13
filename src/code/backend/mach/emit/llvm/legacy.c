@@ -487,23 +487,6 @@ bool ny_llvm_init_native(void) {
   return true;
 }
 
-/*
- * Full target registry init for cross-compilation/AOT. Only call when a
- * non-native target triple is actually requested.
- */
-bool ny_llvm_init_all_targets(void) {
-  static bool initialized = false;
-  if (initialized)
-    return true;
-  LLVMInitializeAllTargetInfos();
-  LLVMInitializeAllTargets();
-  LLVMInitializeAllTargetMCs();
-  LLVMInitializeAllAsmPrinters();
-  LLVMInitializeAllAsmParsers();
-  initialized = true;
-  return true;
-}
-
 static bool ny_llvm_get_cached_module_target(const char **out_triple,
                                              const char **out_layout) {
   if (out_triple)
@@ -987,11 +970,6 @@ bool ny_llvm_emit_file(LLVMModuleRef module, const char *path,
 
 LLVMTypeRef ny_llvm_ptr_type(LLVMContextRef ctx) {
   return LLVMPointerTypeInContext(ctx, 0);
-}
-
-LLVMValueRef ny_llvm_const_gep2(LLVMTypeRef elem_ty, LLVMValueRef base,
-                                LLVMValueRef *indices, unsigned count) {
-  return LLVMConstGEP2(elem_ty, base, indices, count);
 }
 
 void ny_llvm_clear_function(LLVMValueRef f) {

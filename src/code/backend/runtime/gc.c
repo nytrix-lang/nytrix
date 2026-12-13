@@ -1719,7 +1719,9 @@ static void nyGcPruneWeakTableUnlocked(void) {
     g_weak_table.count = kept;
     return;
   }
-  /* OOM fallback: clear dead entries and backshift-rehash open-addressing chains. */
+  /*
+   * OOM fallback: clear dead entries and backshift-rehash open-addressing chains.
+   */
   for (size_t i = 0; i < cap; ++i) {
     nyGcWeakEntry_t e = g_weak_table.entries[i];
     if (!e.weak_obj)

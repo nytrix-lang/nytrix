@@ -1429,10 +1429,6 @@ bool nyr_poly_emit_horizontal(nyr_func_t *f,const nyr_poly_region_t *r,
 bool nyr_poly_emit_blocked(nyr_func_t *f,const nyr_poly_region_t *r,nyr_poly_schedule_t s,unsigned lanes) {
   return lanes>0&&lanes<=POLY_MAX_BLOCK&&emit_region(f,r,NULL,NULL,s,false,lanes,NYR_POLY_SCALAR,false,false);
 }
-bool nyr_poly_emit_vector_blocked(nyr_func_t *f,const nyr_poly_region_t *r,
-                                   nyr_poly_schedule_t s) {
-  return emit_region(f,r,NULL,NULL,s,false,4,NYR_POLY_VECTOR_BLOCK,false,false);
-}
 bool nyr_poly_emit_vector_blocked_lanes(nyr_func_t *f,const nyr_poly_region_t *r,
                                        nyr_poly_schedule_t s,unsigned lanes) {
   return (lanes==4||lanes==8)&&emit_region(f,r,NULL,NULL,s,false,lanes,NYR_POLY_VECTOR_BLOCK,false,false);

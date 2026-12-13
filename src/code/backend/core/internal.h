@@ -117,10 +117,6 @@ bool nyr_x86_64_emit_mach_scalar_with_options(
 bool nyr_x86_64_emit_ir(nyr_writer_t *w, const ny_native_target_info_t *target,
                         const nyr_func_t *nyir, const char *func_name,
                         bool tag_return, char *err, size_t err_len);
-bool nyr_x86_64_emit_ir_local(nyr_writer_t *w,
-                              const ny_native_target_info_t *target,
-                              const nyr_func_t *nyir, const char *func_name,
-                              bool tag_return, char *err, size_t err_len);
 bool nyr_x86_64_emit_ir_with_options(
     nyr_writer_t *w, const ny_native_target_info_t *target,
     const nyr_func_t *nyir, const char *func_name, bool tag_return,

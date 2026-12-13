@@ -351,19 +351,6 @@ static void compute_range_bounds(const nyr_func_t *f,
   }
 }
 
-static uint64_t scev_magnitude_i64(int64_t value) {
-  return value < 0 ? (uint64_t)(-(value + 1)) + 1u : (uint64_t)value;
-}
-
-static uint64_t scev_gcd_u64(uint64_t a, uint64_t b) {
-  while (b) {
-    uint64_t t = a % b;
-    a = b;
-    b = t;
-  }
-  return a;
-}
-
 /*
  * The value's definition is outside the natural loop and dominates its
  * header, so the value is loop invariant. A local load defined inside the loop
@@ -505,9 +492,9 @@ static void compute_multiple(nyr_scev_loop_t *l) {
     return;
   if (!l->trip_count_known && !l->iv_bounds_known)
     return;
-  uint64_t step = scev_magnitude_i64(l->step);
-  uint64_t start = scev_magnitude_i64(l->init);
-  uint64_t multiple = scev_gcd_u64(start, step);
+  uint64_t step = ny_magnitude_i64(l->step);
+  uint64_t start = ny_magnitude_i64(l->init);
+  uint64_t multiple = ny_gcd_u64(start, step);
   if (multiple < 2 || multiple > (uint64_t)INT64_MAX)
     return;
   l->iv_multiple_known = true;
@@ -1956,21 +1943,6 @@ bool nyr_scev_tbuf_bounds_check_safe_cfg(const nyr_func_t *f,
   return scev_exit_proves_check(f, info, defs, cfg, at, check);
 }
 
-bool nyr_scev_tbuf_bounds_check_safe(const nyr_func_t *f,
-                                     const nyr_scev_info_t *info,
-                                     const int *defs, size_t at,
-                                     const nyr_inst_t *check) {
-  if (!f || !info || !defs || at >= f->len)
-    return false;
-  nyr_cfg_t cfg = {0};
-  if (!nyr_cfg_build(f, &cfg))
-    return false;
-  bool safe =
-      nyr_scev_tbuf_bounds_check_safe_cfg(f, info, defs, &cfg, at, check);
-  nyr_cfg_free(&cfg);
-  return safe;
-}
-
 /*
  * Fold `iv % d` to zero inside a counted loop when the loop's induction
  * values are all multiples of `d`. The multiple fact (compute_multiple) only
@@ -2004,7 +1976,7 @@ static void scev_fold_iv_multiples(nyr_func_t *f, const nyr_scev_info_t *info,
         int64_t divisor = 0;
         if (!const_value(f, defs, in->b, &divisor) || divisor == 0)
           continue;
-        uint64_t magnitude = scev_magnitude_i64(divisor);
+        uint64_t magnitude = ny_magnitude_i64(divisor);
         if (magnitude < 2 ||
             (uint64_t)l->iv_multiple % magnitude != 0)
           continue;

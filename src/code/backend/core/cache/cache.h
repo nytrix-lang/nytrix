@@ -50,9 +50,6 @@ char *ny_std_bc_cache_path(const char *stdlib_path, const char *const *uses,
 bool ny_jit_cache_load(const char *cache_path, LLVMContextRef ctx,
                        LLVMModuleRef *out_module);
 bool ny_jit_cache_save(const char *cache_path, LLVMModuleRef module);
-bool ny_jit_cache_load_ir(const char *cache_path, LLVMContextRef ctx,
-                          LLVMModuleRef *out_module);
-bool ny_jit_cache_save_ir(const char *cache_path, LLVMModuleRef module);
 
 #ifndef _WIN32
 bool ny_jit_native_cache_enabled(void);
@@ -77,8 +74,6 @@ char *ny_jit_stencil_cache_path(const char *source, int opt_level,
                                 uint64_t config_fingerprint);
 bool ny_jit_stencil_cache_load(const char *so_path, void **out_handle,
                                void (**out_entry)(void));
-bool ny_jit_stencil_cache_save(const char *so_path, const unsigned char *code,
-                               size_t code_len, const char *entry_symbol);
 #endif
 
 #endif

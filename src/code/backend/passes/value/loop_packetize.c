@@ -48,7 +48,9 @@ bool nyr_lv_packet_counter(const nyr_func_t *f, const int *defs,
     return false;
   for (size_t hit = 0; hit < 2; ++hit) {
     int64_t stop;
-    /* Invariant: on hit, advance = stop + 1 >= bound fails header iv < bound immediately without overflow. */
+    /*
+     * Invariant: on hit, advance = stop + 1 >= bound fails header iv < bound immediately without overflow.
+     */
     if (merge->phi_incoming[1 - hit].value != phi->dst ||
         !nyr_const_i64(f, defs, merge->phi_incoming[hit].value, &stop) ||
         stop == INT64_MAX || stop + 1 < bound)

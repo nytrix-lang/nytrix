@@ -401,8 +401,6 @@ bool nyr_mach_regalloc_live_out(const nyr_mach_regalloc_t *alloc, size_t block,
                                 uint32_t vreg);
 size_t nyr_mach_regalloc_peak_live(const nyr_mach_regalloc_t *alloc,
                                    size_t inst_len);
-bool nyr_mach_linear_scan(nyr_mach_func_t *mach, int *colors_out,
-                          size_t colors_cap);
 bool nyr_mach_linear_scan_ranges(nyr_mach_func_t *mach, int *colors_out,
                                  size_t *live_start, size_t *live_end,
                                  size_t colors_cap);

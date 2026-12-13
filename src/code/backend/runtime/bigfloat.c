@@ -101,7 +101,9 @@ static __attribute__((noinline, cold)) bool rt_bf_chunk0_fast_init(void) {
 
 static inline __attribute__((always_inline)) bool
 rt_bf_chunk0_fast_disabled(void) {
-  /* Invariant: chunk0 live bitmap entries with TAG_BIGFLOAT at -8 identify valid BigFloat objects without general registry lookup. */
+  /*
+   * Invariant: chunk0 live bitmap entries with TAG_BIGFLOAT at -8 identify valid BigFloat objects without general registry lookup.
+   */
   int cached = atomic_load_explicit(&g_bf_chunk0_fast_disabled,
                                     memory_order_relaxed);
   if (__builtin_expect(cached >= 0, 1))

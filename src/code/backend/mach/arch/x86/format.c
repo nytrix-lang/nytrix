@@ -876,6 +876,7 @@ static bool nyr_native_build_debug_info(
   info->len = 0;
   abbrev->len = 0;
   loc->len = 0;
+  uint32_t *first_decl_line = NULL;
   size_t first = 0;
   for (size_t i = 1; i < line_count; ++i)
     if (lines[i].offset < lines[first].offset)
@@ -1032,6 +1033,19 @@ static bool nyr_native_build_debug_info(
   }
   size_t func_cap = 0;
   size_t loc_cap = 0;
+  /*
+   * First line record per definition, in one pass. The per-function linear
+   * scan below was defs x lines (~20k x 400k on the engine, 5 s of CPU).
+   */
+  first_decl_line = calloc(def_count ? def_count : 1,
+                           sizeof(*first_decl_line));
+  if (!first_decl_line)
+    goto oom;
+  for (size_t l = line_count; l > 0; --l) {
+    size_t d = lines[l - 1].def_index;
+    if (d < def_count)
+      first_decl_line[d] = lines[l - 1].line;
+  }
   for (size_t i = 0; i < def_count; ++i) {
     if (defs[i].is_data || defs[i].size == 0)
       continue;
@@ -1047,12 +1061,7 @@ static bool nyr_native_build_debug_info(
       *func_relocs = grown;
       func_cap = cap;
     }
-    uint32_t decl_line = 0;
-    for (size_t l = 0; l < line_count; ++l)
-      if (lines[l].def_index == i) {
-        decl_line = lines[l].line;
-        break;
-      }
+    uint32_t decl_line = first_decl_line[i];
     if (!ny_obj_uleb128(info, 3) ||
         !nyr_obj_emit(info, fn, strlen(fn) + 1) ||
         !nyr_obj_u8(info, defs[i].is_local ? 0 : 1) ||
@@ -1191,9 +1200,11 @@ static bool nyr_native_build_debug_info(
   if (!nyr_obj_u8(info, 0))
     goto oom;
   nyr_obj_patch_u32(info, 0, (uint32_t)(info->len - 4));
+  free(first_decl_line);
   return true;
 
 oom:
+  free(first_decl_line);
   free(*func_relocs);
   *func_relocs = NULL;
   *func_reloc_count = 0;
@@ -3759,7 +3770,8 @@ static bool ny_native_x64_build_mixed_bundle_debug(
           tag_return, bare_syscalls, code, defs, def_count, relocs, reloc_count,
           debug_lines, debug_line_count, debug_line_cap, err, err_len))
     return true;
-  if (err && strncmp(err, "NYR_MACH_VERIFY_FAILURE:", 24) == 0)
+  if (err && err[0] == 'N' &&
+      strncmp(err, "NYR_MACH_VERIFY_FAILURE:", 24) == 0)
     return false;
   for (size_t i = 0; i < func_count; ++i) {
     const char *name =

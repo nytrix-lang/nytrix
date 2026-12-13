@@ -1386,6 +1386,38 @@ RT_DEF("rt_memcpy_raw", rt_memcpy_raw, 3, "fn rt_memcpy_raw(d, s, n)",
        "Native raw-ABI byte copy bridge.")
 RT_DEF("rt_memset_raw", rt_memset_raw, 3, "fn rt_memset_raw(p, v, n)",
        "Native raw-ABI byte fill bridge.")
+RT_DEF("__copy_strided32", rt_copy_strided32, 6,
+       "fn __copy_strided32(dst, dst_stride, src, src_stride, count, words)",
+       "Copies `words` 32-bit lanes per record between strided buffers; "
+       "validates both spans once. Returns 1, or 0 when a span is invalid.")
+RT_DEF("__copy_uint_strided", rt_copy_uint_strided, 6,
+       "fn __copy_uint_strided(dst, dst_width, src, src_stride, src_width, count)",
+       "Converts strided 1/2/4-byte unsigned integers into a contiguous "
+       "1/2/4-byte array; validates both spans once.")
+RT_DEF("__fill_strided32", rt_fill_strided32, 4,
+       "fn __fill_strided32(dst, dst_stride, count, bits)",
+       "Writes one 32-bit value into each strided record.")
+RT_DEF("__axpy_strided3_f32", rt_axpy_strided3_f32, 6,
+       "fn __axpy_strided3_f32(dst, dst_stride, src, src_stride, count, w_bits)",
+       "Adds w times each strided xyz f32 triple of src to dst (w as f32 bits).")
+RT_DEF("__normalize_strided3_f32", rt_normalize_strided3_f32, 3,
+       "fn __normalize_strided3_f32(dst, dst_stride, count)",
+       "Normalizes the x, y, z f32 triple of each strided record in place.")
+RT_DEF("rt_copy_strided32_raw", rt_copy_strided32_raw, 6,
+       "fn rt_copy_strided32_raw(dst, dst_stride, src, src_stride, count, words)",
+       "Native raw-ABI strided 32-bit lane copy.")
+RT_DEF("rt_copy_uint_strided_raw", rt_copy_uint_strided_raw, 6,
+       "fn rt_copy_uint_strided_raw(dst, dst_width, src, src_stride, src_width, count)",
+       "Native raw-ABI strided unsigned integer conversion.")
+RT_DEF("rt_fill_strided32_raw", rt_fill_strided32_raw, 4,
+       "fn rt_fill_strided32_raw(dst, dst_stride, count, bits)",
+       "Native raw-ABI strided 32-bit fill.")
+RT_DEF("rt_axpy_strided3_f32_raw", rt_axpy_strided3_f32_raw, 6,
+       "fn rt_axpy_strided3_f32_raw(dst, dst_stride, src, src_stride, count, w_bits)",
+       "Native raw-ABI strided xyz f32 multiply-add.")
+RT_DEF("rt_normalize_strided3_f32_raw", rt_normalize_strided3_f32_raw, 3,
+       "fn rt_normalize_strided3_f32_raw(dst, dst_stride, count)",
+       "Native raw-ABI strided xyz f32 normalization.")
 RT_DEF("rt_memcmp_raw", rt_memcmp_raw, 3, "fn rt_memcmp_raw(a, b, n)",
        "Native raw-ABI byte comparison bridge.")
 RT_DEF("__memset", rt_memset, 3, "fn __memset(p, v, n)",

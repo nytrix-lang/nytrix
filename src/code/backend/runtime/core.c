@@ -1905,9 +1905,11 @@ int64_t rt_any_to_i64(int64_t value) {
    * vertex packing did four per vertex).
    */
   if ((value & 1) == 0) {
-    /* A managed object's tag is its header word (what rt_value_tag reads
+    /*
+     * A managed object's tag is its header word (what rt_value_tag reads
      * first for heap objects); the generic classifier's foreign-buffer
-     * probes are not needed to recognize a BigInt. */
+     * probes are not needed to recognize a BigInt.
+     */
     if ((value & 15) == 0 && is_heap_ptr(value) &&
         *(const int64_t *)((const char *)(uintptr_t)value - 8) == TAG_BIGINT)
       return rt_bigint_to_i64_raw(value);
@@ -2644,9 +2646,9 @@ int64_t rt_tbuf_set_f64_bits(int64_t buffer, int64_t index, int64_t bits) {
  * Store a dynamically tagged value into a descriptor buffer.  The NYIR
  * boundary supplies a raw index; keeping index and value contracts separate
  * is required because odd raw indices are valid positions.
+ * NY_DBG_STORE traces float stores into descriptor lists. Read it once:
+ * a getenv on every store was a visible share of UI frame time.
  */
-/* NY_DBG_STORE traces float stores into descriptor lists. Read it once:
- * a getenv on every store was a visible share of UI frame time. */
 static bool rt_dbg_store_enabled(void) {
   static _Atomic int enabled = -1;
   int v = atomic_load_explicit(&enabled, memory_order_relaxed);
@@ -3957,7 +3959,9 @@ static ny_native_dict_registry_table_t ny_native_dict_registry_initial_table = {
  */
 static _Atomic(ny_native_dict_registry_table_t *) ny_native_dict_registry =
     &ny_native_dict_registry_initial_table;
-/* Writers (add, remove, grow) serialize on this lock. */
+/*
+ * Writers (add, remove, grow) serialize on this lock.
+ */
 static atomic_flag ny_native_dict_registry_lock = ATOMIC_FLAG_INIT;
 static size_t ny_native_dict_registry_live;
 static size_t ny_native_dict_registry_occupied; /* live + tombstones */
@@ -4011,7 +4015,9 @@ static void ny_native_dict_registry_lock_release(void) {
                              memory_order_release);
 }
 
-/* Inserts into a table no reader can see yet; no probe limit applies. */
+/*
+ * Inserts into a table no reader can see yet; no probe limit applies.
+ */
 static void ny_native_dict_registry_put_fresh(ny_native_dict_registry_table_t *t,
                                               uintptr_t value) {
   size_t i = ny_native_dict_registry_slot(value) & t->mask;
@@ -4020,9 +4026,11 @@ static void ny_native_dict_registry_put_fresh(ny_native_dict_registry_table_t *t
   atomic_store_explicit(&t->slots[i], value, memory_order_relaxed);
 }
 
-/* Rebuilds the table without tombstones, doubling it when live entries need
+/*
+ * Rebuilds the table without tombstones, doubling it when live entries need
  * it. Called with the writer lock held. Returns false when no larger table
- * could be made; the registry then stays as it is (it is only a cache). */
+ * could be made; the registry then stays as it is (it is only a cache).
+ */
 static bool ny_native_dict_registry_grow_locked(void) {
   ny_native_dict_registry_table_t *old =
       atomic_load_explicit(&ny_native_dict_registry, memory_order_relaxed);
@@ -4033,7 +4041,9 @@ static bool ny_native_dict_registry_grow_locked(void) {
     want <<= 1;
   if ((ny_native_dict_registry_live + 1u) * 2u > want)
     return false;
-  /* At the size limit, rebuild only to drop a sizeable share of tombstones. */
+  /*
+   * At the size limit, rebuild only to drop a sizeable share of tombstones.
+   */
   if (want == cap &&
       ny_native_dict_registry_occupied - ny_native_dict_registry_live < cap / 4u)
     return false;
@@ -4102,7 +4112,9 @@ static void ny_native_dict_registry_add(uintptr_t value) {
       ny_native_dict_registry_lock_release();
       return;
     }
-    /* The probe budget ran out: rebuild once and retry. */
+    /*
+     * The probe budget ran out: rebuild once and retry.
+     */
     if (!ny_native_dict_registry_grow_locked())
       break;
   }
