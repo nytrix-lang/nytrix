@@ -579,6 +579,9 @@ static void nyGcUpdateObjectRefs(nyGcHeader_t *header,
   }
 }
 
+static void nyGcRelocateWeakTableUnlocked(const nyGcForwardMap_t *map);
+static void nyGcPruneWeakTableUnlocked(void);
+
 static void nyGcApplyForwards(const nyGcForwardMap_t *map) {
   /*
    * Object movement changes hash keys; updating entries in place would
@@ -599,6 +602,7 @@ static void nyGcApplyForwards(const nyGcForwardMap_t *map) {
     }
     free(old);
   }
+  nyGcRelocateWeakTableUnlocked(map);
   for (size_t i = 0; i < gNyGc.root_count; i++)
     nyGcForwardSlot(map, gNyGc.roots[i]);
   for (size_t i = 0; i < gNyGc.remembered_count; i++)
@@ -1149,6 +1153,48 @@ static void nyGcAddRememberedUnlocked(int64_t *slot) {
   gNyGc.remembered_set[gNyGc.remembered_count++] = slot;
 }
 
+static int64_t nyGcAllocFallback(size_t size, size_t total, bool log_oom) {
+  nyGcLock();
+  if (total >= gNyGc.large_threshold) {
+    int64_t obj = nyGcAllocLargeUnlocked(size);
+    nyGcUnlock();
+    if (!obj && log_oom)
+      fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
+    return obj;
+  }
+  if (total > gNyGc.nursery_capacity) {
+    /*
+     * A minor collection cannot make an object larger than the nursery fit.
+     * Pretenure it directly instead of paying for a guaranteed-futile GC.
+     */
+    int64_t obj = nyGcAllocTenuredUnlocked(size);
+    if (!obj) {
+      nyGcMajorCollectUnlocked();
+      obj = nyGcAllocTenuredUnlocked(size);
+    }
+    nyGcUnlock();
+    if (!obj && log_oom)
+      fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
+    return obj;
+  }
+  int64_t obj = nyGcAllocFastUnlocked(size);
+  if (!obj) {
+    nyGcMinorCollectUnlocked();
+    obj = nyGcAllocFastUnlocked(size);
+  }
+  if (!obj) {
+    obj = nyGcAllocTenuredUnlocked(size);
+    if (!obj) {
+      nyGcMajorCollectUnlocked();
+      obj = nyGcAllocTenuredUnlocked(size);
+    }
+  }
+  nyGcUnlock();
+  if (!obj && log_oom)
+    fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
+  return obj;
+}
+
 int64_t nyGcAllocFast(size_t size) {
   if (!gNyGc.initialized)
     nyGcInit();
@@ -1168,11 +1214,7 @@ int64_t nyGcAllocFast(size_t size) {
     }
     nyGcUnlock();
   }
-  nyGcLock();
-  int64_t obj = (total >= gNyGc.large_threshold) ? nyGcAllocLargeUnlocked(size)
-                                                 : nyGcAllocFastUnlocked(size);
-  nyGcUnlock();
-  return obj;
+  return nyGcAllocFallback(size, total, false);
 }
 
 int64_t nyGcAlloc(size_t size) {
@@ -1194,45 +1236,7 @@ int64_t nyGcAlloc(size_t size) {
     }
     nyGcUnlock();
   }
-  nyGcLock();
-  if (total >= gNyGc.large_threshold) {
-    int64_t obj = nyGcAllocLargeUnlocked(size);
-    nyGcUnlock();
-    if (!obj)
-      fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
-    return obj;
-  }
-  if (total > gNyGc.nursery_capacity) {
-    /*
-     * A minor collection cannot make an object larger than the nursery fit.
-     * Pretenure it directly instead of paying for a guaranteed-futile GC.
-     */
-    int64_t obj = nyGcAllocTenuredUnlocked(size);
-    if (!obj) {
-      nyGcMajorCollectUnlocked();
-      obj = nyGcAllocTenuredUnlocked(size);
-    }
-    nyGcUnlock();
-    if (!obj)
-      fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
-    return obj;
-  }
-  int64_t obj = nyGcAllocFastUnlocked(size);
-  if (!obj) {
-    nyGcMinorCollectUnlocked();
-    obj = nyGcAllocFastUnlocked(size);
-  }
-  if (!obj) {
-    obj = nyGcAllocTenuredUnlocked(size);
-    if (!obj) {
-      nyGcMajorCollectUnlocked();
-      obj = nyGcAllocTenuredUnlocked(size);
-    }
-  }
-  nyGcUnlock();
-  if (!obj)
-    fprintf(stderr, "GC: Out of memory (requested %zu bytes)\n", size);
-  return obj;
+  return nyGcAllocFallback(size, total, true);
 }
 
 int64_t nyGcAllocSlow(size_t size) {
@@ -1390,6 +1394,7 @@ static void nyGcMinorCollectUnlocked(void) {
   for (size_t i = 0; i < g_finalizer_cap; ++i)
     if (g_finalizer_table[i].obj)
       nyGcMarkUnlocked(g_finalizer_table[i].obj);
+  nyGcPruneWeakTableUnlocked();
   nyGcPromoteSurvivors();
   nyGcRebuildRememberedUnlocked();
   nyGcValidateUnlocked("minor-after");
@@ -1687,6 +1692,92 @@ typedef struct nyGcWeakTable_t {
 } nyGcWeakTable_t;
 
 static nyGcWeakTable_t g_weak_table = {0};
+
+static void nyGcPruneWeakTableUnlocked(void) {
+  if (!g_weak_table.capacity || !g_weak_table.entries || !g_weak_table.count)
+    return;
+  size_t cap = g_weak_table.capacity;
+  nyGcWeakEntry_t *fresh = calloc(cap, sizeof(*fresh));
+  if (fresh) {
+    size_t kept = 0;
+    for (size_t i = 0; i < cap; ++i) {
+      nyGcWeakEntry_t e = g_weak_table.entries[i];
+      if (!e.weak_obj)
+        continue;
+      nyGcHeader_t *wh = NULL, *th = NULL;
+      if (!nyGcHeaderForObject(e.weak_obj, &wh) || !(wh->flags & NYGC_MARKED) ||
+          !nyGcHeaderForObject(e.target_obj, &th) || !(th->flags & NYGC_MARKED))
+        continue;
+      size_t idx = (uint64_t)e.weak_obj % cap;
+      while (fresh[idx].weak_obj)
+        idx = (idx + 1) % cap;
+      fresh[idx] = e;
+      ++kept;
+    }
+    free(g_weak_table.entries);
+    g_weak_table.entries = fresh;
+    g_weak_table.count = kept;
+    return;
+  }
+  /* OOM fallback: clear dead entries and backshift-rehash open-addressing chains. */
+  for (size_t i = 0; i < cap; ++i) {
+    nyGcWeakEntry_t e = g_weak_table.entries[i];
+    if (!e.weak_obj)
+      continue;
+    nyGcHeader_t *wh = NULL, *th = NULL;
+    if (!nyGcHeaderForObject(e.weak_obj, &wh) || !(wh->flags & NYGC_MARKED) ||
+        !nyGcHeaderForObject(e.target_obj, &th) || !(th->flags & NYGC_MARKED)) {
+      g_weak_table.entries[i].weak_obj = 0;
+      g_weak_table.entries[i].target_obj = 0;
+      if (g_weak_table.count)
+        g_weak_table.count--;
+    }
+  }
+  for (size_t i = 0; i < cap; ++i) {
+    if (!g_weak_table.entries[i].weak_obj) {
+      size_t hole = i;
+      size_t j = (i + 1) % cap;
+      while (g_weak_table.entries[j].weak_obj) {
+        size_t home = (uint64_t)g_weak_table.entries[j].weak_obj % cap;
+        bool move = (hole <= j) ? (home <= hole || home > j)
+                                : (home <= hole && home > j);
+        if (move) {
+          g_weak_table.entries[hole] = g_weak_table.entries[j];
+          g_weak_table.entries[j].weak_obj = 0;
+          g_weak_table.entries[j].target_obj = 0;
+          hole = j;
+        }
+        j = (j + 1) % cap;
+      }
+    }
+  }
+}
+
+static void nyGcRelocateWeakTableUnlocked(const nyGcForwardMap_t *map) {
+  if (!g_weak_table.capacity || !g_weak_table.entries || !g_weak_table.count ||
+      !map || !map->count)
+    return;
+  size_t cap = g_weak_table.capacity;
+  nyGcWeakEntry_t *old = g_weak_table.entries;
+  nyGcWeakEntry_t *fresh = calloc(cap, sizeof(*fresh));
+  if (!fresh)
+    nyGcFatal("weak relocation table allocation failed");
+  size_t kept = 0;
+  for (size_t i = 0; i < cap; ++i) {
+    if (!old[i].weak_obj)
+      continue;
+    nyGcForwardSlot(map, &old[i].weak_obj);
+    nyGcForwardSlot(map, &old[i].target_obj);
+    size_t idx = (uint64_t)old[i].weak_obj % cap;
+    while (fresh[idx].weak_obj)
+      idx = (idx + 1) % cap;
+    fresh[idx] = old[i];
+    ++kept;
+  }
+  free(old);
+  g_weak_table.entries = fresh;
+  g_weak_table.count = kept;
+}
 
 int64_t nyGcMakeWeak(int64_t target) {
   if (!target)

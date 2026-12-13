@@ -5,6 +5,7 @@
 #include "code/backend/runtime/shared.h"
 void rt_str_forget_pointer(int64_t v);
 #include <inttypes.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -110,6 +111,49 @@ static atomic_flag g_rt_block_chunk_lock = ATOMIC_FLAG_INIT;
 _Atomic(uintptr_t) g_rt_chunk0_start = 0;
 _Atomic(uintptr_t) g_rt_chunk0_end = 0;
 _Atomic(uintptr_t) g_rt_chunk0_live = 0;
+#define RAW_PTR_PAGE_CACHE_SIZE 16u
+#define RAW_ALLOC_CACHE_MAX 512u
+#define RAW_ALLOC_CACHE_MIN 16u
+#define RAW_ALLOC_CACHE_CLASSES ((RAW_ALLOC_CACHE_MAX >> 4) + 1u)
+#define RAW_ALLOC_CACHE_DEPTH 64u
+#define RAW_PTR_SLOT_CACHED 0x8000u
+
+typedef struct raw_ptr_page_cache_entry {
+  uintptr_t page;
+  uint16_t *sizes;
+} raw_ptr_page_cache_entry_t;
+
+typedef struct raw_alloc_cache_node {
+  struct raw_alloc_cache_node *next;
+  uint32_t size;
+  uint32_t pad;
+} raw_alloc_cache_node_t;
+
+typedef struct raw_alloc_cache {
+  raw_alloc_cache_node_t *head[RAW_ALLOC_CACHE_CLASSES];
+  uint32_t depth[RAW_ALLOC_CACHE_CLASSES];
+} raw_alloc_cache_t;
+
+#define RT_RAW_CHUNK_BYTES ((size_t)1 << 20)
+#define RT_RAW_CHUNK_MAX 2048u
+#define RT_RAW_CHUNK_MAX_ALLOC 512u
+#define RT_RAW_CHUNK_CLASSES ((RT_RAW_CHUNK_MAX_ALLOC >> 4) + 1u)
+
+typedef struct rt_raw_chunk {
+  uintptr_t start;
+  uintptr_t end;
+  _Atomic(uint16_t) *sizes;
+} rt_raw_chunk_t;
+
+typedef struct rt_raw_pool_node {
+  struct rt_raw_pool_node *next;
+  const rt_raw_chunk_t *chunk;
+} rt_raw_pool_node_t;
+
+static rt_raw_chunk_t g_rt_raw_chunks[RT_RAW_CHUNK_MAX];
+static _Atomic size_t g_rt_raw_chunk_n;
+static atomic_flag g_rt_raw_chunk_lock = ATOMIC_FLAG_INIT;
+
 /*
  * Pack per-thread bump-allocator state and segregated pool heads into one TLS
  * block so PIC shared-library builds pay at most one TLS lookup per alloc.
@@ -121,6 +165,14 @@ typedef struct rt_alloc_tls {
   const rt_block_chunk_t *block_last_chunk;
   uint32_t block_chunks_made;
   mem_pool_node_t *pools[NUM_POOLS];
+  unsigned char *raw_bump;
+  size_t raw_left;
+  const rt_raw_chunk_t *raw_cur_chunk;
+  const rt_raw_chunk_t *raw_last_chunk;
+  uint32_t raw_chunks_made;
+  rt_raw_pool_node_t *raw_pools[RT_RAW_CHUNK_CLASSES];
+  raw_alloc_cache_t raw_alloc_cache;
+  raw_ptr_page_cache_entry_t raw_ptr_tls_cache[RAW_PTR_PAGE_CACHE_SIZE];
 } rt_alloc_tls_t;
 static _Thread_local rt_alloc_tls_t g_rt_alloc_tls;
 #if defined(__linux__) && defined(__x86_64__) &&                               \
@@ -615,7 +667,7 @@ static PVOID g_sh_handler;
 static int g_sh_handlers;
 #endif
 
-static bool sh_enabled(void) {
+static inline bool sh_enabled(void) {
   int st = atomic_load_explicit(&g_sh_state, memory_order_relaxed);
   if (__builtin_expect(st >= 0, 1))
     return st == 1;
@@ -634,7 +686,7 @@ static bool sh_enabled(void) {
  */
 static _Atomic long g_oom_budget = -2; /* -2 unread, -1 off, >=0 remaining */
 
-static bool rt_oom_inject(void) {
+static inline bool rt_oom_inject(void) {
   long b = atomic_load_explicit(&g_oom_budget, memory_order_relaxed);
   if (__builtin_expect(b == -1, 1))
     return false;
@@ -672,7 +724,7 @@ static size_t sh_hash(uintptr_t p) {
 }
 
 static sh_entry_t *sh_find(uintptr_t user) {
-  if (!g_sh_cap)
+  if (!g_sh_cap || user <= 1)
     return NULL;
   size_t i = sh_hash(user) & (g_sh_cap - 1);
   for (size_t n = 0; n < g_sh_cap; ++n, i = (i + 1) & (g_sh_cap - 1)) {
@@ -962,7 +1014,7 @@ static size_t sh_size_of(uintptr_t user) {
 }
 
 static bool sh_owns(uintptr_t user) {
-  if (!g_sh_cap)
+  if (!g_sh_cap || user <= 1)
     return false;
   pthread_mutex_lock(&g_sh_lock);
   sh_entry_t *e = sh_find(user);
@@ -1000,7 +1052,7 @@ int64_t rt_safe_heap_byte_addr(int64_t base, int64_t offset) {
  * 1 = released, 0 = not a safe-heap block. A double free exits.
  */
 static int sh_release(uintptr_t user) {
-  if (!g_sh_cap)
+  if (!g_sh_cap || user <= 1)
     return 0;
   pthread_mutex_lock(&g_sh_lock);
   sh_entry_t *e = sh_find(user);
@@ -1035,7 +1087,7 @@ static int sh_release(uintptr_t user) {
  * A pointer given to free() that the safe heap already released.
  */
 static void sh_check_double_free(uintptr_t user) {
-  if (!g_sh_cap)
+  if (!g_sh_cap || user <= 1)
     return;
   pthread_mutex_lock(&g_sh_lock);
   const sh_entry_t *e = sh_find(user);
@@ -1288,6 +1340,7 @@ static int64_t rt_malloc_impl(int64_t size, int zero_fill) {
   rt_alloc_count_bump(tls);
   if (__builtin_expect(bump, 1)) {
     rt_block_chunk_live_set(tls->block_cur_chunk, (uintptr_t)res, 1u);
+    rt_managed_ptr_cache_invalidate((uintptr_t)res);
   } else if (__builtin_expect(cached_chunk != NULL, 1)) {
     rt_block_chunk_live_set(cached_chunk, (uintptr_t)res, 1u);
     rt_managed_ptr_cache_invalidate((uintptr_t)res);
@@ -1381,6 +1434,7 @@ int64_t rt_malloc_i64(int64_t size) {
   rt_alloc_count_bump(tls);
   if (__builtin_expect(bump, 1)) {
     rt_block_chunk_live_set(tls->block_cur_chunk, (uintptr_t)res, 1u);
+    rt_managed_ptr_cache_invalidate((uintptr_t)res);
   } else if (__builtin_expect(cached_chunk != NULL, 1)) {
     rt_block_chunk_live_set(cached_chunk, (uintptr_t)res, 1u);
     rt_managed_ptr_cache_invalidate((uintptr_t)res);
@@ -1443,10 +1497,8 @@ typedef struct raw_ptr_slot {
 #define RAW_PTR_RADIX_BITS 12u
 #define RAW_PTR_RADIX_SIZE (1u << RAW_PTR_RADIX_BITS)
 #define RAW_PTR_RADIX_MASK (RAW_PTR_RADIX_SIZE - 1u)
-#define RAW_PTR_PAGE_CACHE_SIZE 16u
 #define RAW_PTR_PAGE_ARENA_BYTES ((size_t)2u << 20)
 #define RAW_PTR_COLD_INITIAL_CAP 64u
-#define RAW_PTR_SLOT_CACHED 0x8000u
 
 typedef struct raw_ptr_l2 {
   _Atomic(uint16_t *) pages[RAW_PTR_RADIX_SIZE];
@@ -1456,19 +1508,8 @@ typedef struct raw_ptr_l1 {
   _Atomic(raw_ptr_l2_t *) l2[RAW_PTR_RADIX_SIZE];
 } raw_ptr_l1_t;
 
-typedef struct raw_ptr_page_cache_entry {
-  uintptr_t page;
-  uint16_t *sizes;
-} raw_ptr_page_cache_entry_t;
-
 static atomic_flag g_raw_ptr_lock = ATOMIC_FLAG_INIT;
 static _Atomic(raw_ptr_l1_t *) g_raw_ptr_l0[RAW_PTR_RADIX_SIZE];
-/*
- * A thread-local page cache avoids the cross-thread cache line traffic a
- * shared direct-mapped array would incur once the slot path is lock-free.
- */
-static _Thread_local raw_ptr_page_cache_entry_t
-    g_raw_ptr_tls_cache[RAW_PTR_PAGE_CACHE_SIZE];
 static unsigned char *g_raw_ptr_page_arena_cur = NULL;
 static unsigned char *g_raw_ptr_page_arena_end = NULL;
 
@@ -1542,8 +1583,9 @@ static inline uint16_t *raw_ptr_page_walk(uintptr_t page) {
 static inline uint16_t *raw_ptr_page_find(uintptr_t page) {
   if (__builtin_expect((page >> (RAW_PTR_RADIX_BITS * 3u)) != 0, 0))
     return NULL;
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
   raw_ptr_page_cache_entry_t *ce =
-      &g_raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
+      &tls->raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
   if (__builtin_expect(ce->page == page && ce->sizes != NULL, 1))
     return ce->sizes;
   uint16_t *sizes = raw_ptr_page_walk(page);
@@ -1583,8 +1625,9 @@ static inline uint16_t *raw_ptr_page_get_or_alloc(uintptr_t page) {
       return NULL;
     atomic_store_explicit(&l2->pages[i2], sizes, memory_order_release);
   }
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
   raw_ptr_page_cache_entry_t *ce =
-      &g_raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
+      &tls->raw_ptr_tls_cache[page & (RAW_PTR_PAGE_CACHE_SIZE - 1u)];
   ce->page = page;
   ce->sizes = sizes;
   return sizes;
@@ -1841,30 +1884,141 @@ static inline bool raw_ptr_unregister(uintptr_t p) {
 }
 
 /*
- * Small raw allocations churn through libc malloc/free plus one registry
- * update per call, which dominates allocation-heavy code such as the tree
- * benchmark.  Keep a per-thread free list of already-registered blocks:
- * release marks the registry slot's high bit (so a double free is still
- * detectable and `is_ptr` reports the block as dead), and reuse clears it
- * without touching libc at all.  Blocks stay registered for their lifetime.
+ * Small raw allocations (<= RT_RAW_CHUNK_MAX_ALLOC) are carved from per-thread
+ * OS-zeroed mmap chunks with an inline per-16B-granule size array and recycled
+ * through per-thread segregated pools (`tls->raw_pools`).
+ *
+ * Invariant:
+ *   - Every chunk range [start, end) is registered once in `g_rt_raw_chunks`
+ *     and once in `rt_map_oracle_add`, and is never handed to libc free()/realloc().
+ *   - `rt_raw_ptr_registered`, `rt_raw_ptr_is_allocation_base`, `rt_free_raw`,
+ *     `rt_free_direct`, and `rt_realloc_raw` all inspect `g_rt_raw_chunks`
+ *     before falling back to libc or the radix/cold registry, preserving full
+ *     interior-pointer provenance, odd-size exactness, double-free detection,
+ *     safe-heap (`--heap=safe`), and failure-injection (`NYTRIX_FAIL_ALLOC_AFTER`).
+ *   - Gated by `NYTRIX_NO_RAW_CHUNK_ALLOC=1`.
  */
-#define RAW_ALLOC_CACHE_MAX 512u
-#define RAW_ALLOC_CACHE_MIN 16u
-#define RAW_ALLOC_CACHE_CLASSES ((RAW_ALLOC_CACHE_MAX >> 4) + 1u)
-#define RAW_ALLOC_CACHE_DEPTH 64u
+static _Atomic int g_raw_chunk_alloc_disabled = -1;
 
-typedef struct raw_alloc_cache_node {
-  struct raw_alloc_cache_node *next;
-  uint32_t size;
-  uint32_t pad;
-} raw_alloc_cache_node_t;
+static inline bool raw_chunk_alloc_enabled(void) {
+#if NY_WITH_ASAN
+  return false;
+#else
+  int v = atomic_load_explicit(&g_raw_chunk_alloc_disabled,
+                               memory_order_relaxed);
+  if (__builtin_expect(v >= 0, 1))
+    return v == 0;
+  const char *e = getenv("NYTRIX_NO_RAW_CHUNK_ALLOC");
+  int dis = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  atomic_store_explicit(&g_raw_chunk_alloc_disabled, dis,
+                        memory_order_relaxed);
+  return dis == 0;
+#endif
+}
 
-typedef struct raw_alloc_cache {
-  raw_alloc_cache_node_t *head[RAW_ALLOC_CACHE_CLASSES];
-  uint32_t depth[RAW_ALLOC_CACHE_CLASSES];
-} raw_alloc_cache_t;
+static inline const rt_raw_chunk_t *rt_raw_chunk_find_tls(rt_alloc_tls_t *tls,
+                                                          uintptr_t p) {
+  const rt_raw_chunk_t *last = tls->raw_last_chunk;
+  if (__builtin_expect(last != NULL && p >= last->start && p < last->end, 1))
+    return last;
+  size_t n = atomic_load_explicit(&g_rt_raw_chunk_n, memory_order_acquire);
+  for (size_t i = n; i-- > 0;) {
+    const rt_raw_chunk_t *c = &g_rt_raw_chunks[i];
+    if (p >= c->start && p < c->end) {
+      tls->raw_last_chunk = c;
+      return c;
+    }
+  }
+  return NULL;
+}
 
-static _Thread_local raw_alloc_cache_t g_raw_alloc_cache;
+static inline const rt_raw_chunk_t *rt_raw_chunk_find(uintptr_t p) {
+  size_t n = atomic_load_explicit(&g_rt_raw_chunk_n, memory_order_acquire);
+  if (__builtin_expect(n == 0, 1))
+    return NULL;
+  return rt_raw_chunk_find_tls(rt_alloc_tls_get(), p);
+}
+
+static const rt_raw_chunk_t *
+rt_raw_chunk_register(uintptr_t start, size_t bytes, _Atomic(uint16_t) *sizes) {
+  const rt_raw_chunk_t *reg = NULL;
+  while (atomic_flag_test_and_set_explicit(&g_rt_raw_chunk_lock,
+                                           memory_order_acquire)) {
+  }
+  size_t n = atomic_load_explicit(&g_rt_raw_chunk_n, memory_order_relaxed);
+  if (n < RT_RAW_CHUNK_MAX) {
+    g_rt_raw_chunks[n].start = start;
+    g_rt_raw_chunks[n].end = start + bytes;
+    g_rt_raw_chunks[n].sizes = sizes;
+    atomic_store_explicit(&g_rt_raw_chunk_n, n + 1, memory_order_release);
+    reg = &g_rt_raw_chunks[n];
+  }
+  atomic_flag_clear_explicit(&g_rt_raw_chunk_lock, memory_order_release);
+  return reg;
+}
+
+static __attribute__((noinline)) void *
+rt_raw_bump_refill(rt_alloc_tls_t *tls, size_t bytes) {
+  size_t chunk =
+      tls->raw_chunks_made >= 1u ? (RT_RAW_CHUNK_BYTES * 4u)
+                                 : ((size_t)256 << 10);
+  if (chunk < bytes) {
+    if (bytes > SIZE_MAX - (RT_RAW_CHUNK_BYTES - 1))
+      return NULL;
+    chunk = (bytes + RT_RAW_CHUNK_BYTES - 1) & ~(RT_RAW_CHUNK_BYTES - 1);
+  }
+  size_t sizes_bytes = (chunk >> 4) * sizeof(_Atomic(uint16_t));
+  if (sizes_bytes > SIZE_MAX - chunk)
+    return NULL;
+  size_t total_map = sizes_bytes + chunk;
+  unsigned char *raw = NULL;
+  bool mapped = false;
+#if !defined(_WIN32) && defined(MAP_ANONYMOUS)
+  void *m = mmap(NULL, total_map, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (m != MAP_FAILED) {
+    raw = (unsigned char *)m;
+    mapped = true;
+#if defined(MADV_HUGEPAGE)
+    if (chunk >= ((size_t)2 << 20))
+      (void)madvise(raw, total_map, MADV_HUGEPAGE);
+#endif
+  }
+#endif
+  if (!raw) {
+    raw = (unsigned char *)ny_aligned_alloc(16, total_map);
+    if (!raw)
+      return NULL;
+    memset(raw, 0, total_map);
+  }
+  unsigned char *fresh = raw + sizes_bytes;
+  const rt_raw_chunk_t *reg = rt_raw_chunk_register(
+      (uintptr_t)fresh, chunk, (_Atomic(uint16_t) *)raw);
+  if (!reg) {
+#if !defined(_WIN32) && defined(MAP_ANONYMOUS)
+    if (mapped)
+      munmap(raw, total_map);
+    else
+#endif
+      ny_aligned_free(raw);
+    return NULL;
+  }
+  rt_map_oracle_add((uintptr_t)fresh, chunk);
+  tls->raw_bump = fresh + bytes;
+  tls->raw_left = chunk - bytes;
+  tls->raw_cur_chunk = reg;
+  tls->raw_last_chunk = reg;
+  if (tls->raw_chunks_made < UINT32_MAX)
+    tls->raw_chunks_made++;
+  return fresh;
+}
+
+static inline void rt_zero_16_aligned(void *p, size_t aligned_bytes) {
+  uint64_t *w = (uint64_t *)p;
+  size_t qwords = aligned_bytes >> 3;
+  for (size_t i = 0; i < qwords; ++i)
+    w[i] = 0;
+}
 
 static inline int raw_alloc_cache_class(size_t size) {
   if (size < RAW_ALLOC_CACHE_MIN || size > RAW_ALLOC_CACHE_MAX)
@@ -1876,13 +2030,14 @@ static void *raw_alloc_cache_pop(size_t size) {
   int cls = raw_alloc_cache_class(size);
   if (cls < 0)
     return NULL;
-  raw_alloc_cache_node_t **link = &g_raw_alloc_cache.head[cls];
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
+  raw_alloc_cache_node_t **link = &tls->raw_alloc_cache.head[cls];
   while (*link) {
     raw_alloc_cache_node_t *node = *link;
     if (node->size >= size) {
       *link = node->next;
-      if (g_raw_alloc_cache.depth[cls] > 0)
-        g_raw_alloc_cache.depth[cls]--;
+      if (tls->raw_alloc_cache.depth[cls] > 0)
+        tls->raw_alloc_cache.depth[cls]--;
       uintptr_t p = (uintptr_t)node;
       uint16_t *sizes = raw_ptr_page_find(p >> 12);
       if (__builtin_expect(sizes != NULL, 1)) {
@@ -1900,13 +2055,14 @@ static void *raw_alloc_cache_pop(size_t size) {
 
 static bool raw_alloc_cache_push(void *block, size_t size) {
   int cls = raw_alloc_cache_class(size);
-  if (cls < 0 || g_raw_alloc_cache.depth[cls] >= RAW_ALLOC_CACHE_DEPTH)
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
+  if (cls < 0 || tls->raw_alloc_cache.depth[cls] >= RAW_ALLOC_CACHE_DEPTH)
     return false;
   raw_alloc_cache_node_t *node = (raw_alloc_cache_node_t *)block;
   node->size = (uint32_t)size;
-  node->next = g_raw_alloc_cache.head[cls];
-  g_raw_alloc_cache.head[cls] = node;
-  g_raw_alloc_cache.depth[cls]++;
+  node->next = tls->raw_alloc_cache.head[cls];
+  tls->raw_alloc_cache.head[cls] = node;
+  tls->raw_alloc_cache.depth[cls]++;
   return true;
 }
 
@@ -1916,6 +2072,11 @@ static bool raw_alloc_cache_push(void *block, size_t size) {
  * when the block was already released into a cache (double free).
  */
 static int raw_ptr_claim_for_cache(uintptr_t p, size_t *out_size) {
+#if NY_WITH_ASAN
+  (void)p;
+  (void)out_size;
+  return 0;
+#else
   if (__builtin_expect((p & 15u) != 0 || sh_enabled(), 0))
     return 0;
   uint16_t *sizes = raw_ptr_page_find(p >> 12);
@@ -1937,6 +2098,7 @@ static int raw_ptr_claim_for_cache(uintptr_t p, size_t *out_size) {
       return 1;
     }
   }
+#endif
 }
 
 static void raw_ptr_uncache_slot(uintptr_t p, size_t size) {
@@ -1972,6 +2134,27 @@ bool rt_raw_ptr_registered(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
+  const rt_raw_chunk_t *rc = rt_raw_chunk_find(p);
+  if (rc) {
+    size_t slot = (size_t)((p - rc->start) >> 4);
+    if ((p & 15u) == 0) {
+      uint16_t sz =
+          atomic_load_explicit(&rc->sizes[slot], memory_order_relaxed);
+      if (sz && !(sz & RAW_PTR_SLOT_CACHED))
+        return true;
+    }
+    size_t max_back = (RT_RAW_CHUNK_MAX_ALLOC >> 4) - 1u;
+    size_t min_slot = slot > max_back ? slot - max_back : 0u;
+    for (size_t i = slot + 1u; i-- > min_slot;) {
+      uint16_t sz = atomic_load_explicit(&rc->sizes[i], memory_order_relaxed);
+      if (!sz || (sz & RAW_PTR_SLOT_CACHED))
+        continue;
+      uintptr_t base = rc->start + (i << 4);
+      if (p >= base && p - base < (uintptr_t)sz)
+        return true;
+    }
+    return false;
+  }
   uintptr_t page = p >> 12;
   size_t slot = (size_t)((p & 4095u) >> 4);
   if ((p & 15u) == 0) {
@@ -2022,6 +2205,14 @@ static bool rt_raw_ptr_is_allocation_base(int64_t ptr) {
   uintptr_t p = (uintptr_t)ptr;
   if (!p)
     return false;
+  const rt_raw_chunk_t *rc = rt_raw_chunk_find(p);
+  if (rc) {
+    if ((p & 15u) != 0)
+      return false;
+    uint16_t sz = atomic_load_explicit(&rc->sizes[(p - rc->start) >> 4],
+                                       memory_order_relaxed);
+    return sz && !(sz & RAW_PTR_SLOT_CACHED);
+  }
   if ((p & 15u) == 0) {
     uint16_t *sizes = raw_ptr_page_find(p >> 12);
     if (sizes) {
@@ -2084,54 +2275,117 @@ int64_t rt_calloc_raw(int64_t size) {
  * Native NYIR passes unboxed integer arguments, so raw allocation sizes must
  * not be classified from their low bit: an odd byte count is still raw.
  */
-int64_t rt_malloc_raw_i64(int64_t size) {
-  int64_t n = size;
-  if (n <= 0)
-    n = 1;
-  if (__builtin_expect(rt_oom_inject(), 0))
-    return 0;
+static __attribute__((noinline)) int64_t rt_malloc_raw_slow(size_t n) {
   if (sh_enabled()) {
-    void *sp = sh_alloc((size_t)n, 0, true);
+    void *sp = sh_alloc(n, 0, true);
     if (!sp)
       return 0;
-    memset(sp, 0xA5, (size_t)n); /* uninitialized-read canary */
-    raw_ptr_register((uintptr_t)sp, (size_t)n, true);
+    memset(sp, 0xA5, n); /* uninitialized-read canary */
+    raw_ptr_register((uintptr_t)sp, n, true);
     return (int64_t)(uintptr_t)sp;
   }
-  void *p = malloc((size_t)n);
+  void *p = malloc(n);
   if (!p)
     return 0;
-  rt_map_oracle_add_fast((uintptr_t)p, (size_t)n);
+  rt_map_oracle_add_fast((uintptr_t)p, n);
   /*
    * malloc cannot return the base of any still-live allocation. Skip the
    * duplicate scan used by the public registration API; this path owns a
    * freshly allocated base.
    */
-  raw_ptr_register((uintptr_t)p, (size_t)n, true);
+  raw_ptr_register((uintptr_t)p, n, true);
+  return (int64_t)(uintptr_t)p;
+}
+
+int64_t rt_malloc_raw_i64(int64_t size) {
+  int64_t n = size <= 0 ? 1 : size;
+  if (__builtin_expect(rt_oom_inject(), 0))
+    return 0;
+  if (__builtin_expect(sh_enabled() || !raw_chunk_alloc_enabled() ||
+                           (size_t)n > RT_RAW_CHUNK_MAX_ALLOC,
+                       0))
+    return rt_malloc_raw_slow((size_t)n);
+  size_t un = (size_t)n;
+  size_t cls = (un + 15u) >> 4;
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
+  rt_raw_pool_node_t *node = tls->raw_pools[cls];
+  if (node != NULL) {
+    tls->raw_pools[cls] = node->next;
+    const rt_raw_chunk_t *c = node->chunk;
+    size_t slot = ((uintptr_t)node - c->start) >> 4;
+    atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
+    return (int64_t)(uintptr_t)node;
+  }
+  size_t bytes = cls << 4;
+  unsigned char *p = NULL;
+  if (__builtin_expect(tls->raw_left >= bytes, 1)) {
+    p = tls->raw_bump;
+    tls->raw_bump = p + bytes;
+    tls->raw_left -= bytes;
+  } else {
+    p = (unsigned char *)rt_raw_bump_refill(tls, bytes);
+    if (__builtin_expect(!p, 0))
+      return rt_malloc_raw_slow(un);
+  }
+  const rt_raw_chunk_t *c = tls->raw_cur_chunk;
+  size_t slot = ((uintptr_t)p - c->start) >> 4;
+  atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
+  return (int64_t)(uintptr_t)p;
+}
+
+static __attribute__((noinline)) int64_t rt_calloc_raw_slow(size_t n) {
+  if (sh_enabled()) {
+    void *sp = sh_alloc(n, 0, true);
+    if (!sp)
+      return 0;
+    raw_ptr_register((uintptr_t)sp, n, true);
+    return (int64_t)(uintptr_t)sp;
+  }
+  void *cached = raw_alloc_cache_pop(n);
+  if (__builtin_expect(cached != NULL, 1))
+    return (int64_t)(uintptr_t)cached;
+  void *p = calloc(1, n);
+  if (!p)
+    return 0;
+  rt_map_oracle_add_fast((uintptr_t)p, n);
+  raw_ptr_register((uintptr_t)p, n, true);
   return (int64_t)(uintptr_t)p;
 }
 
 int64_t rt_calloc_raw_i64(int64_t size) {
-  int64_t n = size;
-  if (n <= 0)
-    n = 1;
+  int64_t n = size <= 0 ? 1 : size;
   if (__builtin_expect(rt_oom_inject(), 0))
     return 0;
-  if (sh_enabled()) {
-    void *sp = sh_alloc((size_t)n, 0, true);
-    if (!sp)
-      return 0;
-    raw_ptr_register((uintptr_t)sp, (size_t)n, true);
-    return (int64_t)(uintptr_t)sp;
+  if (__builtin_expect(sh_enabled() || !raw_chunk_alloc_enabled() ||
+                           (size_t)n > RT_RAW_CHUNK_MAX_ALLOC,
+                       0))
+    return rt_calloc_raw_slow((size_t)n);
+  size_t un = (size_t)n;
+  size_t cls = (un + 15u) >> 4;
+  rt_alloc_tls_t *tls = rt_alloc_tls_get();
+  rt_raw_pool_node_t *node = tls->raw_pools[cls];
+  if (node != NULL) {
+    tls->raw_pools[cls] = node->next;
+    const rt_raw_chunk_t *c = node->chunk;
+    size_t slot = ((uintptr_t)node - c->start) >> 4;
+    atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
+    rt_zero_16_aligned(node, cls << 4);
+    return (int64_t)(uintptr_t)node;
   }
-  void *cached = raw_alloc_cache_pop((size_t)n);
-  if (__builtin_expect(cached != NULL, 0))
-    return (int64_t)(uintptr_t)cached;
-  void *p = calloc(1, (size_t)n);
-  if (!p)
-    return 0;
-  rt_map_oracle_add_fast((uintptr_t)p, (size_t)n);
-  raw_ptr_register((uintptr_t)p, (size_t)n, true);
+  size_t bytes = cls << 4;
+  unsigned char *p = NULL;
+  if (__builtin_expect(tls->raw_left >= bytes, 1)) {
+    p = tls->raw_bump;
+    tls->raw_bump = p + bytes;
+    tls->raw_left -= bytes;
+  } else {
+    p = (unsigned char *)rt_raw_bump_refill(tls, bytes);
+    if (__builtin_expect(!p, 0))
+      return rt_calloc_raw_slow(un);
+  }
+  const rt_raw_chunk_t *c = tls->raw_cur_chunk;
+  size_t slot = ((uintptr_t)p - c->start) >> 4;
+  atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
   return (int64_t)(uintptr_t)p;
 }
 
@@ -2144,6 +2398,8 @@ int64_t rt_ptr_key(int64_t ptr) {
     n = (int)sizeof(buf) - 1;
   return rt_alloc_string_len(buf, (size_t)n);
 }
+
+int64_t rt_free_raw(int64_t ptr);
 
 static int64_t rt_free_direct(int64_t ptr) {
   ptr = sh_normalize(ptr);
@@ -2164,6 +2420,13 @@ static int64_t rt_free_direct(int64_t ptr) {
    */
   rt_str_forget_pointer(ptr);
   if (is_heap_ptr(ptr)) {
+    if (__builtin_expect(
+            atomic_load_explicit(&g_rt_gc_heap_used, memory_order_relaxed) != 0,
+            0) &&
+        !rt_block_chunk_find((uintptr_t)ptr) &&
+        !rt_raw_chunk_find((uintptr_t)ptr) &&
+        rt_gc_owns_pointer((uintptr_t)ptr))
+      return 0; /* GC-owned object: the collector frees it, never the pool. */
     void *base = (char *)(uintptr_t)ptr - 32;
     if (*(int64_t *)((char *)base + 24) == TAG_BIGINT &&
         *(uint64_t *)((char *)base + 16) != 0)
@@ -2197,6 +2460,8 @@ static int64_t rt_free_direct(int64_t ptr) {
 #endif
     ny_aligned_free(base);
     return 1;
+  } else if (rt_raw_chunk_find((uintptr_t)ptr) != NULL) {
+    return rt_free_raw(ptr);
   } else if (raw_ptr_unregister((uintptr_t)ptr)) {
     rt_oracle_free((void *)(uintptr_t)ptr);
     return 1;
@@ -2429,13 +2694,11 @@ int64_t rt_free_temp_loop(int64_t old_v, int64_t init_v, int64_t next_v,
   return rt_free_temp(old_v);
 }
 
-int64_t rt_free_raw(int64_t ptr) {
-  if (__builtin_expect(rt_mem_free_epoch_enabled(), 0))
-    atomic_fetch_add_explicit(&rt_mem_free_epoch, 1, memory_order_release);
-  ptr = sh_normalize(ptr);
-  if (!ptr)
-    return 1;
+static __attribute__((noinline)) int64_t rt_free_raw_slow(int64_t ptr) {
   if (g_sh_cap) {
+    ptr = sh_normalize(ptr);
+    if (!ptr)
+      return 1;
     sh_check_double_free((uintptr_t)ptr);
     if (sh_owns((uintptr_t)ptr)) {
       if (is_heap_ptr(ptr))
@@ -2487,6 +2750,40 @@ int64_t rt_free_raw(int64_t ptr) {
     return rt_free(ptr);
   }
   return 0;
+}
+
+int64_t rt_free_raw(int64_t ptr) {
+  if (__builtin_expect(rt_mem_free_epoch_enabled(), 0))
+    atomic_fetch_add_explicit(&rt_mem_free_epoch, 1, memory_order_release);
+  if (__builtin_expect(g_sh_cap != 0, 0))
+    return rt_free_raw_slow(ptr);
+  if (!ptr)
+    return 1;
+  if (__builtin_expect((ptr & 15) == 0 && raw_chunk_alloc_enabled(), 1)) {
+    rt_alloc_tls_t *tls = rt_alloc_tls_get();
+    const rt_raw_chunk_t *c = rt_raw_chunk_find_tls(tls, (uintptr_t)ptr);
+    if (__builtin_expect(c != NULL, 1)) {
+      size_t slot = ((uintptr_t)ptr - c->start) >> 4;
+      uint16_t cur = atomic_load_explicit(&c->sizes[slot], memory_order_relaxed);
+      if (__builtin_expect(cur == 0 || (cur & RAW_PTR_SLOT_CACHED) != 0, 0))
+        return 0;
+      uint16_t want = (uint16_t)(cur | RAW_PTR_SLOT_CACHED);
+      if (__builtin_expect(!atomic_compare_exchange_strong_explicit(
+                               &c->sizes[slot], &cur, want,
+                               memory_order_relaxed, memory_order_relaxed),
+                           0))
+        return 0;
+      size_t cls = ((size_t)cur + 15u) >> 4;
+      if (__builtin_expect(cls == 0 || cls >= RT_RAW_CHUNK_CLASSES, 0))
+        return 0;
+      rt_raw_pool_node_t *node = (rt_raw_pool_node_t *)(uintptr_t)ptr;
+      node->next = tls->raw_pools[cls];
+      node->chunk = c;
+      tls->raw_pools[cls] = node;
+      return 1;
+    }
+  }
+  return rt_free_raw_slow(ptr);
 }
 
 int64_t rt_retain_owned(int64_t ptr) {
@@ -2689,12 +2986,18 @@ int64_t rt_realloc(int64_t p_val, int64_t newsz) {
    * remains in that same class is therefore genuinely in place: publish the
    * larger logical capacity and zero the newly exposed bytes when required.
    */
+  bool gc_owned =
+      __builtin_expect(
+          atomic_load_explicit(&g_rt_gc_heap_used, memory_order_relaxed) != 0,
+          0) &&
+      !rt_block_chunk_find((uintptr_t)p_val) &&
+      rt_gc_owns_pointer((uintptr_t)p_val);
   size_t old_total = ((old_cap + 15) & ~15ULL) + 32;
   size_t new_body = ((size_t)newsz + 15) & ~15ULL;
   size_t new_total = new_body + 32;
   int old_slot = ny_mem_pool_slot(old_total);
   int new_slot = ny_mem_pool_slot(new_total);
-  if (old_slot >= 0 && old_slot == new_slot) {
+  if (!gc_owned && old_slot >= 0 && old_slot == new_slot) {
     if (rt_zero_init_enabled())
       memset((char *)(uintptr_t)p_val + old_cap, 0, (size_t)newsz - old_cap);
     *(uint64_t *)((char *)(uintptr_t)p_val - 24) =
@@ -2739,6 +3042,20 @@ int64_t rt_realloc_raw(int64_t p, int64_t size) {
       return 0;
     memcpy((void *)(uintptr_t)moved, (void *)(uintptr_t)p,
            old < (size_t)size ? old : (size_t)size);
+    rt_free_raw(p);
+    return moved;
+  }
+  const rt_raw_chunk_t *rc = rt_raw_chunk_find((uintptr_t)p);
+  if (rc && (p & 15) == 0) {
+    uint16_t old = atomic_load_explicit(&rc->sizes[((uintptr_t)p - rc->start) >> 4],
+                                        memory_order_relaxed);
+    if (!old || (old & RAW_PTR_SLOT_CACHED) != 0)
+      return 0;
+    int64_t moved = rt_malloc_raw_i64(size);
+    if (!moved)
+      return 0;
+    memcpy((void *)(uintptr_t)moved, (const void *)(uintptr_t)p,
+           (size_t)old < (size_t)size ? (size_t)old : (size_t)size);
     rt_free_raw(p);
     return moved;
   }
@@ -2790,6 +3107,8 @@ int64_t rt_memset(int64_t dst, int64_t v, int64_t n) {
   RT_UNTAG_INT(v);
   RT_UNTAG_INT(n);
   if (n > 0) {
+    if (!rt_check_oob("memset_dst", dst, 0, (size_t)n))
+      return dst;
     unsigned char *p = (unsigned char *)(uintptr_t)dst;
     unsigned char c = (unsigned char)(v & 0xff);
     while (n-- > 0)
@@ -2844,6 +3163,222 @@ int64_t rt_memset_raw(int64_t dst, int64_t v, int64_t n) {
   return dst;
 }
 
+/*
+ * Strided 32-bit lane primitives for interleaved vertex/record buffers.
+ * Each call validates the whole span once (heap objects against their
+ * recorded size, foreign memory by readability), then runs a plain loop:
+ * the per-element dynamic load/store bridges cost two registry lookups per
+ * lane, which dominated glTF loading.
+ *
+ * A span of `count` records `stride` bytes apart, each `width` bytes wide,
+ * covers [base, base + (count - 1) * stride + width).
+ */
+static bool rt_strided_span_ok(int64_t base, int64_t stride, int64_t count,
+                               size_t width) {
+  if (count <= 0)
+    return true;
+  if (base < 0x1000 || stride < 0)
+    return false;
+  size_t span = 0;
+  if (__builtin_mul_overflow((size_t)(count - 1), (size_t)stride, &span) ||
+      __builtin_add_overflow(span, width, &span) ||
+      (uintptr_t)base > UINTPTR_MAX - span)
+    return false;
+  if (is_heap_ptr(base))
+    return span <= rt_get_heap_size_known(base);
+  return rt_addr_readable((uintptr_t)base, span) != 0;
+}
+
+int64_t rt_copy_strided32_raw(int64_t dst, int64_t dst_stride, int64_t src,
+                              int64_t src_stride, int64_t count,
+                              int64_t words) {
+  if (count <= 0)
+    return 1;
+  if (words <= 0 || words > 64)
+    return 0;
+  size_t width = (size_t)words * 4u;
+  if (!rt_strided_span_ok(dst, dst_stride, count, width) ||
+      !rt_strided_span_ok(src, src_stride, count, width))
+    return 0;
+  unsigned char *d = (unsigned char *)(uintptr_t)dst;
+  const unsigned char *s = (const unsigned char *)(uintptr_t)src;
+  for (int64_t i = 0; i < count; ++i) {
+    memcpy(d, s, width);
+    d += dst_stride;
+    s += src_stride;
+  }
+  return 1;
+}
+
+int64_t rt_fill_strided32_raw(int64_t dst, int64_t dst_stride, int64_t count,
+                              int64_t bits) {
+  if (count <= 0)
+    return 1;
+  if (!rt_strided_span_ok(dst, dst_stride, count, 4u))
+    return 0;
+  uint32_t v = (uint32_t)bits;
+  unsigned char *d = (unsigned char *)(uintptr_t)dst;
+  for (int64_t i = 0; i < count; ++i, d += dst_stride)
+    memcpy(d, &v, 4u);
+  return 1;
+}
+
+/*
+ * Normalizes x, y, z f32 triples in place; near-zero vectors are kept.
+ * The arithmetic matches the scalar Ny code it replaces bit for bit: squares
+ * and their sum in f32, square root and division in f64, rounded to f32.
+ * Contraction to FMA would change the rounding, so it is disabled here.
+ */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+int64_t rt_normalize_strided3_f32_raw(int64_t dst, int64_t dst_stride,
+                                      int64_t count) {
+  if (count <= 0)
+    return 1;
+  if (!rt_strided_span_ok(dst, dst_stride, count, 12u))
+    return 0;
+  unsigned char *d = (unsigned char *)(uintptr_t)dst;
+  for (int64_t i = 0; i < count; ++i, d += dst_stride) {
+    float v[3];
+    memcpy(v, d, sizeof(v));
+    float xx = v[0] * v[0];
+    float yy = v[1] * v[1];
+    float zz = v[2] * v[2];
+    float sum = xx + yy;
+    sum = sum + zz;
+    double len = sqrt((double)sum);
+    if (len > 0.00001) {
+      v[0] = (float)((double)v[0] / len);
+      v[1] = (float)((double)v[1] / len);
+      v[2] = (float)((double)v[2] / len);
+      memcpy(d, v, sizeof(v));
+    }
+  }
+  return 1;
+}
+
+/*
+ * dst[i] += w * src[i] for the x, y, z f32 triple of each strided record,
+ * with `w_bits` the f32 bit pattern of the weight. Applies one morph target
+ * to a packed vertex stream; each sum is rounded to f32 once.
+ */
+int64_t rt_axpy_strided3_f32_raw(int64_t dst, int64_t dst_stride, int64_t src,
+                                 int64_t src_stride, int64_t count,
+                                 int64_t w_bits) {
+  if (count <= 0)
+    return 1;
+  if (!rt_strided_span_ok(dst, dst_stride, count, 12u) ||
+      !rt_strided_span_ok(src, src_stride, count, 12u))
+    return 0;
+  uint32_t wb = (uint32_t)w_bits;
+  float wf;
+  memcpy(&wf, &wb, sizeof(wf));
+  double w = (double)wf;
+  unsigned char *d = (unsigned char *)(uintptr_t)dst;
+  const unsigned char *s = (const unsigned char *)(uintptr_t)src;
+  for (int64_t i = 0; i < count; ++i, d += dst_stride, s += src_stride) {
+    float a[3], b[3];
+    memcpy(a, d, sizeof(a));
+    memcpy(b, s, sizeof(b));
+    a[0] = (float)((double)a[0] + (double)b[0] * w);
+    a[1] = (float)((double)a[1] + (double)b[1] * w);
+    a[2] = (float)((double)a[2] + (double)b[2] * w);
+    memcpy(d, a, sizeof(a));
+  }
+  return 1;
+}
+
+/*
+ * Converts `count` unsigned integers of `src_width` bytes (1, 2 or 4), read
+ * `src_stride` bytes apart, into a contiguous array of `dst_width`-byte
+ * unsigned integers (1, 2 or 4). Narrowing keeps the low bits, as the scalar
+ * store16/store8 do. Used for glTF index buffers.
+ */
+static inline uint32_t rt_load_uint_le(const unsigned char *p, int64_t w) {
+  if (w == 1)
+    return p[0];
+  if (w == 2)
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+}
+
+int64_t rt_copy_uint_strided_raw(int64_t dst, int64_t dst_width, int64_t src,
+                                 int64_t src_stride, int64_t src_width,
+                                 int64_t count) {
+  if (count <= 0)
+    return 1;
+  bool widths_ok = (dst_width == 1 || dst_width == 2 || dst_width == 4) &&
+                   (src_width == 1 || src_width == 2 || src_width == 4);
+  if (!widths_ok ||
+      !rt_strided_span_ok(dst, dst_width, count, (size_t)dst_width) ||
+      !rt_strided_span_ok(src, src_stride, count, (size_t)src_width))
+    return 0;
+  unsigned char *d = (unsigned char *)(uintptr_t)dst;
+  const unsigned char *s = (const unsigned char *)(uintptr_t)src;
+  for (int64_t i = 0; i < count; ++i, s += src_stride, d += dst_width) {
+    uint32_t v = rt_load_uint_le(s, src_width);
+    if (dst_width == 4) {
+      memcpy(d, &v, 4u);
+    } else if (dst_width == 2) {
+      uint16_t h = (uint16_t)v;
+      memcpy(d, &h, 2u);
+    } else {
+      d[0] = (unsigned char)v;
+    }
+  }
+  return 1;
+}
+
+/* Tagged-ABI entries for the dynamic (JIT/LLVM) dispatch table. */
+int64_t rt_copy_strided32(int64_t dst, int64_t dst_stride, int64_t src,
+                          int64_t src_stride, int64_t count, int64_t words) {
+  RT_UNTAG_INT(dst_stride);
+  RT_UNTAG_INT(src_stride);
+  RT_UNTAG_INT(count);
+  RT_UNTAG_INT(words);
+  return rt_tag_v(rt_copy_strided32_raw(dst, dst_stride, src, src_stride,
+                                        count, words));
+}
+
+int64_t rt_fill_strided32(int64_t dst, int64_t dst_stride, int64_t count,
+                          int64_t bits) {
+  RT_UNTAG_INT(dst_stride);
+  RT_UNTAG_INT(count);
+  RT_UNTAG_INT(bits);
+  return rt_tag_v(rt_fill_strided32_raw(dst, dst_stride, count, bits));
+}
+
+int64_t rt_copy_uint_strided(int64_t dst, int64_t dst_width, int64_t src,
+                             int64_t src_stride, int64_t src_width,
+                             int64_t count) {
+  RT_UNTAG_INT(dst_width);
+  RT_UNTAG_INT(src_stride);
+  RT_UNTAG_INT(src_width);
+  RT_UNTAG_INT(count);
+  return rt_tag_v(rt_copy_uint_strided_raw(dst, dst_width, src, src_stride,
+                                           src_width, count));
+}
+
+int64_t rt_axpy_strided3_f32(int64_t dst, int64_t dst_stride, int64_t src,
+                             int64_t src_stride, int64_t count,
+                             int64_t w_bits) {
+  RT_UNTAG_INT(dst_stride);
+  RT_UNTAG_INT(src_stride);
+  RT_UNTAG_INT(count);
+  RT_UNTAG_INT(w_bits);
+  return rt_tag_v(rt_axpy_strided3_f32_raw(dst, dst_stride, src, src_stride,
+                                           count, w_bits));
+}
+
+int64_t rt_normalize_strided3_f32(int64_t dst, int64_t dst_stride,
+                                  int64_t count) {
+  RT_UNTAG_INT(dst_stride);
+  RT_UNTAG_INT(count);
+  return rt_tag_v(rt_normalize_strided3_f32_raw(dst, dst_stride, count));
+}
+
 int64_t rt_memcmp_raw(int64_t a, int64_t b, int64_t n) {
   if (n <= 0)
     return 0;
@@ -2888,9 +3423,9 @@ int64_t rt_load8_idx(int64_t addr, int64_t idx) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 1 > sz)
       return 1;
-  } else if (!rt_check_oob("load8", addr, idx, 1)) {
-    return 1;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -2928,9 +3463,9 @@ int64_t rt_load16_idx(int64_t addr, int64_t idx) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 2 > sz)
       return 1;
-  } else if (!rt_check_oob("load16", addr, idx, 2)) {
-    return 1;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -2956,9 +3491,9 @@ int64_t rt_load32_idx(int64_t addr, int64_t idx) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 4 > sz)
       return 1;
-  } else if (!rt_check_oob("load32", addr, idx, 4)) {
-    return 1;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 1;
@@ -3018,9 +3553,9 @@ int64_t rt_load64_idx(int64_t addr, int64_t idx) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 8 > sz)
       return 0;
-  } else if (!rt_check_oob("load64", addr, idx, 8)) {
-    return 0;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return 0;
@@ -3045,15 +3580,18 @@ int64_t rt_store8_idx(int64_t addr, int64_t idx, int64_t val) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 1 > sz)
       return val;
-  } else if (!rt_check_oob("store8", addr, idx, 1)) {
-    return val;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
   if (!hdr && !heap && !rt_addr_access_ok(p, 1))
     return val;
-  int64_t v = (val & 1) ? (val >> 1) : val;
+  int64_t v = (val == NY_IMM_TRUE)    ? 1
+              : (val == NY_IMM_FALSE) ? 0
+              : (val & 1)             ? (val >> 1)
+                                      : val;
   *(uint8_t *)p = (uint8_t)v;
   return val;
 }
@@ -3069,15 +3607,18 @@ int64_t rt_store16_idx(int64_t addr, int64_t idx, int64_t val) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 2 > sz)
       return val;
-  } else if (!rt_check_oob("store16", addr, idx, 2)) {
-    return val;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
   if (!hdr && !heap && !rt_addr_access_ok(p, 2))
     return val;
-  int64_t v = (val & 1) ? (val >> 1) : val;
+  int64_t v = (val == NY_IMM_TRUE)    ? 1
+              : (val == NY_IMM_FALSE) ? 0
+              : (val & 1)             ? (val >> 1)
+                                      : val;
   uint16_t raw = (uint16_t)v;
   if ((p & (uintptr_t)1u) == 0) {
     *(uint16_t *)p = raw;
@@ -3144,7 +3685,10 @@ static inline void rt_raw_store_note(uintptr_t q, size_t n) {
 int64_t rt_store32_idx(int64_t addr, int64_t idx, int64_t val) {
   RT_UNTAG_INT(idx);
   if (rt_raw_store_fast(addr, idx, 4)) {
-    int64_t v = (val & 1) ? (val >> 1) : val;
+    int64_t v = (val == NY_IMM_TRUE)    ? 1
+                : (val == NY_IMM_FALSE) ? 0
+                : (val & 1)             ? (val >> 1)
+                                        : val;
     uint32_t raw = (uint32_t)v;
     memcpy((void *)((uintptr_t)addr + (uintptr_t)idx), &raw, sizeof(raw));
     return val;
@@ -3158,9 +3702,9 @@ int64_t rt_store32_idx(int64_t addr, int64_t idx, int64_t val) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 4 > sz)
       return val;
-  } else if (!rt_check_oob("store32", addr, idx, 4)) {
-    return val;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
@@ -3168,7 +3712,10 @@ int64_t rt_store32_idx(int64_t addr, int64_t idx, int64_t val) {
     return val;
   if (!hdr && !heap)
     rt_raw_store_note(p, 4);
-  int64_t v = (val & 1) ? (val >> 1) : val;
+  int64_t v = (val == NY_IMM_TRUE)    ? 1
+              : (val == NY_IMM_FALSE) ? 0
+              : (val & 1)             ? (val >> 1)
+                                      : val;
   uint32_t raw = (uint32_t)v;
   if ((p & (uintptr_t)3u) == 0) {
     *(uint32_t *)p = raw;
@@ -3192,12 +3739,15 @@ int64_t rt_store64_idx(int64_t addr, int64_t idx, int64_t val) {
     if (p < 0x1000)
       return val;
     int64_t raw = val;
-    if (off == -8 && is_int(raw)) {
-      int64_t u = raw >> 1;
-      if (u >= 100 && u <= 255)
-        raw = u;
-    } else if (off == -16 && !is_int(raw)) {
-      raw = rt_tag_v(raw);
+    if ((off == -8 || off == -16) &&
+        *(const uint64_t *)((const char *)(uintptr_t)addr - 32) == NY_MAGIC1) {
+      if (off == -8 && is_int(raw)) {
+        int64_t u = raw >> 1;
+        if (u >= 100 && u <= 255)
+          raw = u;
+      } else if (off == -16 && !is_int(raw)) {
+        raw = rt_tag_v(raw);
+      }
     }
     if ((p & (uintptr_t)7u) == 0) {
       *(int64_t *)p = raw;
@@ -3216,21 +3766,24 @@ int64_t rt_store64_idx(int64_t addr, int64_t idx, int64_t val) {
     size_t sz = rt_get_heap_size_known(addr);
     if ((size_t)idx + 8 > sz)
       return val;
-  } else if (!rt_check_oob("store64", addr, idx, 8)) {
-    return val;
   }
+  /* A non-heap address with idx >= 0 always passes rt_check_oob (it only
+   * bounds heap objects); rt_addr_access_ok below guards the access. */
   uintptr_t p = (uintptr_t)((intptr_t)addr + (intptr_t)idx);
   if (p < 0x1000)
     return val;
   if (!hdr && !heap && !rt_addr_access_ok(p, 8))
     return val;
   int64_t raw = val;
-  if (idx == -8 && is_int(raw)) {
-    int64_t u = raw >> 1;
-    if (u >= 100 && u <= 255)
-      raw = u;
-  } else if (idx == -16 && !is_int(raw)) {
-    raw = rt_tag_v(raw);
+  if (heap && (idx == -8 || idx == -16) &&
+      *(const uint64_t *)((const char *)(uintptr_t)addr - 32) == NY_MAGIC1) {
+    if (idx == -8 && is_int(raw)) {
+      int64_t u = raw >> 1;
+      if (u >= 100 && u <= 255)
+        raw = u;
+    } else if (idx == -16 && !is_int(raw)) {
+      raw = rt_tag_v(raw);
+    }
   }
   if ((p & (uintptr_t)7u) == 0) {
     *(int64_t *)p = raw;
