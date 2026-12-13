@@ -1648,6 +1648,26 @@ bool nyr_peephole(nyr_func_t *f) {
         }
       }
       break;
+    case NYIR_VEC8_AND_I64:
+      /*
+       * Idempotent vector bitwise AND ((x & y) & y -> x & y); gated by
+       * NYTRIX_NO_VEC_REDUNDANT_MASK=1.
+       */
+      if (!getenv("NYTRIX_NO_VEC_REDUNDANT_MASK") && defs) {
+        const nyr_inst_t *da = nir_def_inst(f, defs, in->a);
+        const nyr_inst_t *db = nir_def_inst(f, defs, in->b);
+        if (da && da->op == NYIR_VEC8_AND_I64 &&
+            (da->a == in->b || da->b == in->b)) {
+          nir_make_copy(in, in->a);
+          break;
+        }
+        if (db && db->op == NYIR_VEC8_AND_I64 &&
+            (db->a == in->a || db->b == in->a)) {
+          nir_make_copy(in, in->b);
+          break;
+        }
+      }
+      break;
     case NYIR_OR_I64:
     case NYIR_XOR_I64:
       if (nir_operands_same_value_defs(f, in->a, in->b, i,

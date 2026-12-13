@@ -9963,6 +9963,179 @@ static bool mach_try_fuse_load_add(nyr_x64_mach_enc_t *e,
 }
 
 /*
+ * Fold `load [mem], tmp; add tmp, imm32 -> sum; store [mem], sum` (or
+ * duplicate frame-SIB addr add between add and store) into `add [mem], imm32`
+ * when tmp, sum, and any duplicate addr die at the store; gated by
+ * NYTRIX_NO_MEM_ADD_IMM_FOLD=1.
+ */
+static bool mach_mem_add_imm_fold_disabled(void) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_MEM_ADD_IMM_FOLD");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return disabled != 0;
+}
+
+static bool mach_same_mach_operand(const nyr_mach_operand_t *a,
+                                   const nyr_mach_operand_t *b) {
+  if (!a || !b || a->kind != b->kind)
+    return false;
+  switch (a->kind) {
+  case NYR_MACH_OPERAND_NONE:
+    return true;
+  case NYR_MACH_OPERAND_VREG:
+    return a->as.reg == b->as.reg;
+  case NYR_MACH_OPERAND_FRAME:
+    return a->as.frame_index == b->as.frame_index;
+  case NYR_MACH_OPERAND_IMM:
+    return a->as.imm == b->as.imm;
+  default:
+    return false;
+  }
+}
+
+static bool mach_vreg_dead_in_block_after(const nyr_x64_mach_enc_t *e,
+                                          const nyr_mach_block_t *block,
+                                          size_t after_idx, uint32_t vreg) {
+  if (!e || !e->mach || !block || vreg >= e->mach->vreg_len)
+    return false;
+  if (nyr_mach_regalloc_live_out(&e->regalloc, e->cur_block, vreg))
+    return false;
+  size_t end = block->first_inst + block->inst_count;
+  for (size_t k = after_idx + 1; k < end; ++k)
+    if (mach_inst_uses_vreg(&e->mach->insts[k], vreg))
+      return false;
+  return true;
+}
+
+static bool mach_try_fuse_load_add_store(nyr_x64_mach_enc_t *e,
+                                         const nyr_mach_block_t *block,
+                                         const nyr_mach_inst_t *load,
+                                         bool *applied) {
+  if (applied)
+    *applied = false;
+  if (mach_mem_add_imm_fold_disabled() || !e || !e->mach || !block || !load ||
+      load->opcode != NYR_MACH_LOAD ||
+      load->dst.kind != NYR_MACH_OPERAND_VREG ||
+      !mach_is_i64(e->mach, &load->dst) || load->sext_load ||
+      load->byte_width || (load->mem_size && load->mem_size != 8))
+    return true;
+  size_t ld_idx = e->cur_inst;
+  size_t blk_end = block->first_inst + block->inst_count;
+  size_t add_idx = ld_idx + 1;
+  if (add_idx + 1 >= blk_end)
+    return true;
+  const nyr_mach_inst_t *add = &e->mach->insts[add_idx];
+  if (add->opcode != NYR_MACH_ADD || add->dst.kind != NYR_MACH_OPERAND_VREG ||
+      !mach_is_i64(e->mach, &add->dst))
+    return true;
+  uint32_t load_v = load->dst.as.reg;
+  int64_t imm = 0;
+  bool match_imm = false;
+  if (mach_op_is_vreg(&add->src0, load_v))
+    match_imm = mach_operand_const_i64(e, &add->src1, &imm);
+  else if (mach_op_is_vreg(&add->src1, load_v))
+    match_imm = mach_operand_const_i64(e, &add->src0, &imm);
+  if (!match_imm || imm < INT32_MIN || imm > INT32_MAX)
+    return true;
+  uint32_t sum_v = add->dst.as.reg;
+  if (sum_v == load_v)
+    return true;
+
+  size_t st_idx = SIZE_MAX;
+  uint32_t dup_addr_v = UINT32_MAX;
+  const nyr_mach_inst_t *cand2 = &e->mach->insts[ld_idx + 2];
+  if (cand2->opcode == NYR_MACH_STORE &&
+      mach_op_is_vreg(&cand2->src0, sum_v) && !cand2->byte_width &&
+      (cand2->mem_size == 0 || cand2->mem_size == 8) &&
+      !mach_is_float(e->mach, &cand2->src0) &&
+      !mach_is_v128(e->mach, &cand2->src0)) {
+    bool same_frame = load->src0.kind == NYR_MACH_OPERAND_FRAME &&
+                      cand2->dst.kind == NYR_MACH_OPERAND_FRAME &&
+                      load->src0.as.frame_index == cand2->dst.as.frame_index;
+    bool same_vreg = load->src0.kind == NYR_MACH_OPERAND_VREG &&
+                     cand2->dst.kind == NYR_MACH_OPERAND_VREG &&
+                     load->src0.as.reg == cand2->dst.as.reg &&
+                     load->src0.as.reg != load_v &&
+                     load->src0.as.reg != sum_v;
+    if (same_frame || same_vreg)
+      st_idx = ld_idx + 2;
+  } else if (ld_idx > block->first_inst && ld_idx + 3 < blk_end &&
+             (cand2->opcode == NYR_MACH_ADD ||
+              cand2->opcode == NYR_MACH_LEA) &&
+             cand2->dst.kind == NYR_MACH_OPERAND_VREG &&
+             load->src0.kind == NYR_MACH_OPERAND_VREG) {
+    const nyr_mach_inst_t *addr1 = &e->mach->insts[ld_idx - 1];
+    const nyr_mach_inst_t *st = &e->mach->insts[ld_idx + 3];
+    bool same_addr_expr = false;
+    if (addr1->opcode == cand2->opcode &&
+        !mach_op_is_vreg(&addr1->src0, load_v) &&
+        !mach_op_is_vreg(&addr1->src1, load_v) &&
+        !mach_op_is_vreg(&addr1->src0, sum_v) &&
+        !mach_op_is_vreg(&addr1->src1, sum_v)) {
+      if (addr1->opcode == NYR_MACH_ADD) {
+        same_addr_expr =
+            (mach_same_mach_operand(&addr1->src0, &cand2->src0) &&
+             mach_same_mach_operand(&addr1->src1, &cand2->src1)) ||
+            (mach_same_mach_operand(&addr1->src0, &cand2->src1) &&
+             mach_same_mach_operand(&addr1->src1, &cand2->src0));
+      } else {
+        same_addr_expr =
+            addr1->immediate == cand2->immediate &&
+            mach_same_mach_operand(&addr1->src0, &cand2->src0) &&
+            mach_same_mach_operand(&addr1->src1, &cand2->src1) &&
+            mach_same_mach_operand(&addr1->src2, &cand2->src2);
+      }
+    }
+    if (same_addr_expr && addr1->dst.kind == NYR_MACH_OPERAND_VREG &&
+        addr1->dst.as.reg == load->src0.as.reg &&
+        st->opcode == NYR_MACH_STORE &&
+        st->dst.kind == NYR_MACH_OPERAND_VREG &&
+        st->dst.as.reg == cand2->dst.as.reg &&
+        cand2->dst.as.reg != load_v && cand2->dst.as.reg != sum_v &&
+        mach_op_is_vreg(&st->src0, sum_v) && !st->byte_width &&
+        (st->mem_size == 0 || st->mem_size == 8) &&
+        !mach_is_float(e->mach, &st->src0) &&
+        !mach_is_v128(e->mach, &st->src0)) {
+      st_idx = ld_idx + 3;
+      dup_addr_v = cand2->dst.as.reg;
+    }
+  }
+  if (st_idx == SIZE_MAX)
+    return true;
+  if (!mach_vreg_dead_in_block_after(e, block, add_idx, load_v) ||
+      !mach_vreg_dead_in_block_after(e, block, st_idx, sum_v))
+    return true;
+  if (dup_addr_v != UINT32_MAX &&
+      !mach_vreg_dead_in_block_after(e, block, st_idx, dup_addr_v))
+    return true;
+
+  ny_x64_mem_addr_t addr = {0, -1, 1, 0};
+  if (load->src0.kind == NYR_MACH_OPERAND_FRAME) {
+    addr.base = 5;
+    addr.index = -1;
+    addr.scale = 1;
+    addr.disp = mach_slot_off(e, &load->src0);
+  } else if (!mach_resolve_mem_addr(e, &load->src0, &addr)) {
+    return false;
+  }
+  if (imm != 0) {
+    bool short_imm = imm >= INT8_MIN && imm <= INT8_MAX;
+    if (!mach_rex_for_addr(e, &addr, true, false) ||
+        !mach_u8(e, short_imm ? 0x83 : 0x81) ||
+        !mach_emit_mem(e, &addr, 0) ||
+        !(short_imm ? mach_u8(e, (uint8_t)imm) : mach_u32(e, (uint32_t)imm)))
+      return false;
+  }
+  mach_rax_invalidate(e);
+  e->cur_inst = st_idx;
+  if (applied)
+    *applied = true;
+  return true;
+}
+
+/*
  * Fold a dead load into the integer comparison that supplies branch flags.
  */
 static bool mach_try_fuse_load_cmp(nyr_x64_mach_enc_t *e,
@@ -11359,52 +11532,69 @@ static bool mach_load_vector_operand(nyr_x64_mach_enc_t *e,
 }
 
 /*
- * Experimental AVX2 gather decomposition (NYTRIX_VEC_INDEXED_PACK=1).
- * The only GPR scratch is R10, which is not an allocatable scalar color;
- * YMM14/15 are the dedicated vector scratch pair. For a spilled index YMM13
- * is borrowed only after publishing its live owner via the gather clobber
- * helper. Thus neither the base pointer nor any other colored register is
- * overwritten. VPEXTRQ returns a signed byte offset unchanged in R10.
+ * AVX2 gather decomposition (default on AVX2; gated by NYTRIX_NO_VEC_INDEXED_PACK=1).
+ * Uses RAX + R10 when base != RAX so all 4 index offsets are extracted before
+ * issuing loads, eliminating the lane-2 -> lane-3 MLP serialization stall.
+ * Falls back to R10-only when base == RAX.
  */
-static bool mach_gather_pack_extract_r10(nyr_x64_mach_enc_t *e, unsigned xmm,
-                                         unsigned lane) {
-  if (xmm >= 16 || lane >= 2)
-    return mach_err(e, "x64: invalid gather pack index lane");
-  mach_r10_index_invalidate(e);
+static bool mach_gather_pack_movq_gpr(nyr_x64_mach_enc_t *e, unsigned gpr,
+                                      unsigned xmm) {
+  if (gpr >= 16 || xmm >= 16)
+    return mach_err(e, "x64: invalid gather pack movq operand");
+  if (gpr == 10)
+    mach_r10_index_invalidate(e);
   /*
-   * VPEXTRQ r10, xmm, imm8: VEX.128.66.0F3A.W1 16 /r ib.
+   * VMOVQ r64, xmm: VEX.128.66.0F.W1 7E /r (mod=11, reg=xmm, r/m=gpr).
    */
-  unsigned char vex2 = (unsigned char)(0xc3u & ~(xmm >= 8 ? 0x80u : 0u));
+  return mach_vex(e, 1, true, xmm, 0, gpr, 0, 0x7e) &&
+         mach_u8(e, (unsigned char)(0xc0u | ((xmm & 7u) << 3) | (gpr & 7u)));
+}
+
+static bool mach_gather_pack_extract_gpr(nyr_x64_mach_enc_t *e, unsigned gpr,
+                                         unsigned xmm, unsigned lane) {
+  if (gpr >= 16 || xmm >= 16 || lane >= 2)
+    return mach_err(e, "x64: invalid gather pack index lane");
+  if (lane == 0)
+    return mach_gather_pack_movq_gpr(e, gpr, xmm);
+  if (gpr == 10)
+    mach_r10_index_invalidate(e);
+  /*
+   * VPEXTRQ r64, xmm, imm8: VEX.128.66.0F3A.W1 16 /r ib.
+   */
+  unsigned char vex2 =
+      (unsigned char)(0xe3u & ~(xmm >= 8 ? 0x80u : 0u) & ~(gpr >= 8 ? 0x20u : 0u));
   return mach_bytes(
       e,
       (const unsigned char[]){0xc4, vex2, 0xf9, 0x16,
-                              (unsigned char)(0xc2u | ((xmm & 7u) << 3)),
+                              (unsigned char)(0xc0u | ((xmm & 7u) << 3) |
+                                              (gpr & 7u)),
                               (unsigned char)lane},
       6);
 }
 
-static bool mach_gather_pack_load_lane(nyr_x64_mach_enc_t *e, unsigned dst,
-                                       unsigned base, unsigned lane) {
-  if (dst >= 16 || base >= 16 || lane >= 2)
+static bool mach_gather_pack_load_lane_gpr(nyr_x64_mach_enc_t *e, unsigned dst,
+                                           unsigned base, unsigned idx_gpr,
+                                           unsigned lane, bool replace_low) {
+  if (dst >= 16 || base >= 16 || idx_gpr >= 16 || lane >= 2)
     return mach_err(e, "x64: invalid gather pack load lane");
   /*
    * True byte offsets, with no implicit sizeof(i64) scaling.
    */
-  ny_x64_mem_addr_t mem = {.base = base, .index = 10, .scale = 1, .disp = 0};
-  if (lane == 0 && dst == 14) {
+  ny_x64_mem_addr_t mem = {
+      .base = base, .index = (int)idx_gpr, .scale = 1, .disp = 0};
+  if (replace_low) {
     /*
-     * VMOVQ xmm14, qword [base+r10] initializes the low 128-bit half.
+     * VMOVQ xmm, qword [base+idx_gpr] initializes the low 64-bit lane.
      */
-    return mach_vex(e, 1, true, dst, 10, base, 0, 0x6e) &&
+    return mach_vex(e, 1, true, dst, idx_gpr, base, 0, 0x6e) &&
            mach_emit_mem(e, &mem, dst);
   }
   /*
-   * VPINSRQ xmm, xmm, qword [base+r10], lane preserves the other lane.
-   * On the upper half, lane 0 must be inserted (not VMOVQ!), preserving the
-   * original lane 3 offset in XMM15[1] until its extraction.
+   * VPINSRQ xmm, xmm, qword [base+idx_gpr], lane preserves the other lane.
    */
-  unsigned char vex2 = (unsigned char)(0xa3u & ~(dst >= 8 ? 0x80u : 0u) &
-                                       ~(base >= 8 ? 0x20u : 0u));
+  unsigned char vex2 =
+      (unsigned char)(0xe3u & ~(dst >= 8 ? 0x80u : 0u) &
+                      ~(idx_gpr >= 8 ? 0x40u : 0u) & ~(base >= 8 ? 0x20u : 0u));
   unsigned char vex3 = (unsigned char)(0x81u | ((~dst & 15u) << 3));
   return mach_bytes(e, (const unsigned char[]){0xc4, vex2, vex3, 0x22}, 4) &&
          mach_emit_mem(e, &mem, dst) && mach_u8(e, lane);
@@ -11432,26 +11622,37 @@ static bool mach_vector_ymm_gather_pack(nyr_x64_mach_enc_t *e,
   if (!mach_addr_base(e, &in->src0, &base))
     return mach_err(e, "x64: cannot materialize gather pack base pointer");
 
-  /*
-   * Low 128 bits: index lanes 0,1 -> XMM14[0], XMM14[1].
-   */
-  if (!mach_gather_pack_extract_r10(e, index, 0) ||
-      !mach_gather_pack_load_lane(e, 14, base, 0) ||
-      !mach_gather_pack_extract_r10(e, index, 1) ||
-      !mach_gather_pack_load_lane(e, 14, base, 1))
-    return false;
-
-  /*
-   * High 128 bits: keep the original lane 3 index in XMM15[1] while
-   * replacing XMM15[0] with the lane 2 load. Then extract lane 3's offset
-   * before replacing XMM15[1]. This avoids R11/RDX or a scratch spill.
-   */
-  if (!mach_xmm_vextractf128(e, 15, index, 1) ||
-      !mach_gather_pack_extract_r10(e, 15, 0) ||
-      !mach_gather_pack_load_lane(e, 15, base, 0) ||
-      !mach_gather_pack_extract_r10(e, 15, 1) ||
-      !mach_gather_pack_load_lane(e, 15, base, 1))
-    return false;
+  if (base != 0) {
+    /*
+     * Extract both lane pairs into RAX + R10 before loading so all four cache
+     * lookups issue independently without serializing lane 3 on lane 2.
+     */
+    if (!mach_gather_pack_extract_gpr(e, 0, index, 0) ||
+        !mach_gather_pack_extract_gpr(e, 10, index, 1) ||
+        !mach_gather_pack_load_lane_gpr(e, 14, base, 0, 0, true) ||
+        !mach_gather_pack_load_lane_gpr(e, 14, base, 10, 1, false) ||
+        !mach_xmm_vextractf128(e, 15, index, 1) ||
+        !mach_gather_pack_extract_gpr(e, 0, 15, 0) ||
+        !mach_gather_pack_extract_gpr(e, 10, 15, 1) ||
+        !mach_gather_pack_load_lane_gpr(e, 15, base, 0, 0, true) ||
+        !mach_gather_pack_load_lane_gpr(e, 15, base, 10, 1, false))
+      return false;
+  } else {
+    /*
+     * When base lives in RAX, keep R10 as the sole index scratch and preserve
+     * lane 3's offset in XMM15[1] until lane 2 has loaded.
+     */
+    if (!mach_gather_pack_extract_gpr(e, 10, index, 0) ||
+        !mach_gather_pack_load_lane_gpr(e, 14, base, 10, 0, true) ||
+        !mach_gather_pack_extract_gpr(e, 10, index, 1) ||
+        !mach_gather_pack_load_lane_gpr(e, 14, base, 10, 1, false) ||
+        !mach_xmm_vextractf128(e, 15, index, 1) ||
+        !mach_gather_pack_extract_gpr(e, 10, 15, 0) ||
+        !mach_gather_pack_load_lane_gpr(e, 15, base, 10, 0, false) ||
+        !mach_gather_pack_extract_gpr(e, 10, 15, 1) ||
+        !mach_gather_pack_load_lane_gpr(e, 15, base, 10, 1, false))
+      return false;
+  }
 
   unsigned d = assigned >= 0 ? (unsigned)assigned : 14;
   if (!mach_xmm_vinsertf128(e, d, 14, 15, 1))
@@ -11648,6 +11849,27 @@ static bool mach_vector_load_single_use_reduction(const nyr_x64_mach_enc_t *e,
   return false;
 }
 
+static bool mach_vector_load_local_dead_home(const nyr_x64_mach_enc_t *e,
+                                             uint32_t vreg) {
+  /*
+   * A V128 vector load used only within the same call-free block slice never
+   * needs its canonical stack home written; gated by NYTRIX_NO_V128_DEAD_HOME=1.
+   */
+  if (getenv("NYTRIX_NO_V128_DEAD_HOME") || !e || !e->mach ||
+      vreg >= e->mach->vreg_len ||
+      nyr_mach_regalloc_live_out(&e->regalloc, e->cur_block, vreg))
+    return false;
+  const nyr_mach_block_t *blk = &e->mach->blocks[e->cur_block];
+  size_t end = blk->first_inst + blk->inst_count;
+  for (size_t i = e->cur_inst + 1; i < end; ++i) {
+    const nyr_mach_inst_t *in = &e->mach->insts[i];
+    if (in->opcode == NYR_MACH_CALL || in->opcode == NYR_MACH_INTRINSIC ||
+        in->opcode == NYR_MACH_INLINE_ASM)
+      return false;
+  }
+  return true;
+}
+
 static bool mach_vector_load(nyr_x64_mach_enc_t *e, const nyr_mach_inst_t *in,
                              int dst_off) {
   int assigned = in->dst.kind == NYR_MACH_OPERAND_VREG
@@ -11681,6 +11903,7 @@ static bool mach_vector_load(nyr_x64_mach_enc_t *e, const nyr_mach_inst_t *in,
      * would add a stack store on every loop iteration.
      */
     if (!mach_vector_load_single_use_reduction(e, in->dst.as.reg) &&
+        !mach_vector_load_local_dead_home(e, in->dst.as.reg) &&
         !mach_store_xmm_v128(e, dst_off, d))
       return false;
     if (e->vec_color_seeded)
@@ -18958,12 +19181,15 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
         break;
       case NYR_MACH_LOAD: {
         bool fused = false;
-        if (!mach_try_fuse_load_add(e, in, &fused))
+        size_t ld_idx = e->cur_inst;
+        if (!mach_try_fuse_load_add_store(e, blk, in, &fused))
+          return false;
+        if (!fused && !mach_try_fuse_load_add(e, in, &fused))
           return false;
         if (!fused && !mach_try_fuse_load_cmp(e, blk, in, &fused))
           return false;
         if (fused) {
-          ++n;
+          n += e->cur_inst - ld_idx;
           break;
         }
         if (mach_is_v128(mach, &in->dst)) {
@@ -19969,14 +20195,23 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       }
       case NYR_MACH_GATHER_I64: {
         /*
-         * Keep the verified AVX2 VPGATHERQQ v2 default unchanged.
+         * Scalarize AVX2 gathers into vmovq/vpinsrq by default (faster than
+         * microcoded VPGATHERQQ while preserving 4-lane byte-offset gather
+         * semantics); gated by NYTRIX_NO_VEC_INDEXED_PACK=1.
          */
         static _Atomic int indexed_pack = -1;
         if (indexed_pack < 0) {
+          const char *no_pack = getenv("NYTRIX_NO_VEC_INDEXED_PACK");
           const char *option = getenv("NYTRIX_VEC_INDEXED_PACK");
-          indexed_pack = option && *option && strcmp(option, "0") != 0 &&
-                         strcmp(option, "off") != 0 &&
-                         strcmp(option, "false") != 0;
+          if (no_pack && *no_pack && strcmp(no_pack, "0") != 0 &&
+              strcmp(no_pack, "off") != 0 && strcmp(no_pack, "false") != 0)
+            indexed_pack = 0;
+          else if (option && (strcmp(option, "0") == 0 ||
+                              strcmp(option, "off") == 0 ||
+                              strcmp(option, "false") == 0))
+            indexed_pack = 0;
+          else
+            indexed_pack = 1;
         }
         /*
          * VPGATHERQQ ymmD, [rax + ymm13*1], ymm15. Byte offsets are
@@ -20524,11 +20759,28 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
               (in->opcode == NYR_MACH_ADD || in->opcode == NYR_MACH_SUB ||
                in->opcode == NYR_MACH_AND || in->opcode == NYR_MACH_OR ||
                in->opcode == NYR_MACH_XOR)) {
-            unsigned char opc = in->opcode == NYR_MACH_ADD   ? 0xd4
-                                : in->opcode == NYR_MACH_SUB ? 0xfb
-                                : in->opcode == NYR_MACH_AND ? 0x54
-                                : in->opcode == NYR_MACH_OR  ? 0x56
-                                                             : 0x57;
+            /*
+             * Prefer AVX2 integer bitwise opcodes (vpand/vpor/vpxor) over FP
+             * vandpd/vorpd/vxorpd to avoid domain-crossing stalls; gated by
+             * NYTRIX_NO_AVX2_INT_BITWISE=1.
+             */
+            static _Atomic int no_int_bitwise = -1;
+            if (no_int_bitwise < 0) {
+              const char *env = getenv("NYTRIX_NO_AVX2_INT_BITWISE");
+              no_int_bitwise = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+            }
+            bool use_int_bitwise =
+                !no_int_bitwise && e->target &&
+                (e->target->caps & NY_NATIVE_CAP_MACH_AVX2);
+            unsigned char opc =
+                in->opcode == NYR_MACH_ADD ? 0xd4
+                : in->opcode == NYR_MACH_SUB
+                    ? 0xfb
+                    : in->opcode == NYR_MACH_AND
+                          ? (use_int_bitwise ? 0xdb : 0x54)
+                          : in->opcode == NYR_MACH_OR
+                                ? (use_int_bitwise ? 0xeb : 0x56)
+                                : (use_int_bitwise ? 0xef : 0x57);
             if (!mach_vector_ymm_binop(e, in, dst, opc))
               return false;
             break;

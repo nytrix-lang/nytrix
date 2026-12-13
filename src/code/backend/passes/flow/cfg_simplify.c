@@ -236,6 +236,25 @@ static bool cfg_equal_scalar(const nyr_func_t *f, const int *defs, int a, int b,
          cfg_equal_scalar(f, defs, left->b, right->b, depth + 1);
 }
 
+static unsigned cfg_cmp_rel_mask(nyr_cmp_t op, bool flipped) {
+  switch (op) {
+  case NYIR_CMP_EQ:
+    return 2u;
+  case NYIR_CMP_NE:
+    return 5u;
+  case NYIR_CMP_LT:
+    return flipped ? 4u : 1u;
+  case NYIR_CMP_LE:
+    return flipped ? 6u : 3u;
+  case NYIR_CMP_GT:
+    return flipped ? 1u : 4u;
+  case NYIR_CMP_GE:
+    return flipped ? 3u : 6u;
+  default:
+    return 0u;
+  }
+}
+
 /*
  * A comparison on the same SSA value is redundant on an exclusive dominated
  * edge. Do not propagate the fact onto the comparison definition itself:
@@ -243,11 +262,17 @@ static bool cfg_equal_scalar(const nyr_func_t *f, const int *defs, int a, int b,
  * owned by the existing constant-branch folding below.
  */
 static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
+  const bool allow_ord = !getenv("NYTRIX_NO_CFG_DOM_ORD_CMP");
   size_t comparisons = 0;
-  for (size_t i = 0; i < f->len; ++i)
-    comparisons +=
-        f->data[i].op == NYIR_CMP_I64 &&
-        (f->data[i].cmp == NYIR_CMP_EQ || f->data[i].cmp == NYIR_CMP_NE);
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op != NYIR_CMP_I64)
+      continue;
+    nyr_cmp_t c = f->data[i].cmp;
+    if (c == NYIR_CMP_EQ || c == NYIR_CMP_NE ||
+        (allow_ord && (c == NYIR_CMP_LT || c == NYIR_CMP_LE ||
+                       c == NYIR_CMP_GT || c == NYIR_CMP_GE)))
+      ++comparisons;
+  }
   if (comparisons < 2)
     return NULL;
   int *defs = nyr_build_defs(f);
@@ -271,8 +296,10 @@ static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
         branch->a >= f->next_value || defs[branch->a] < 0)
       continue;
     const nyr_inst_t *cmp = &f->data[defs[branch->a]];
-    if (cmp->op != NYIR_CMP_I64 ||
-        (cmp->cmp != NYIR_CMP_EQ && cmp->cmp != NYIR_CMP_NE))
+    if (cmp->op != NYIR_CMP_I64)
+      continue;
+    unsigned cm = cfg_cmp_rel_mask(cmp->cmp, false);
+    if (!cm || (!allow_ord && cmp->cmp != NYIR_CMP_EQ && cmp->cmp != NYIR_CMP_NE))
       continue;
     int ancestor = cfg.idom[block];
     while (ancestor >= 0 && (size_t)ancestor != block) {
@@ -284,12 +311,27 @@ static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
             guard->a < f->next_value && defs[guard->a] >= 0) {
           const nyr_inst_t *prior = &f->data[defs[guard->a]];
           size_t taken = 0;
-          if (prior->op == NYIR_CMP_I64 &&
-              (prior->cmp == NYIR_CMP_EQ || prior->cmp == NYIR_CMP_NE) &&
-              ((cfg_equal_scalar(f, defs, cmp->a, prior->a, 0) &&
-                cfg_equal_scalar(f, defs, cmp->b, prior->b, 0)) ||
-               (cfg_equal_scalar(f, defs, cmp->a, prior->b, 0) &&
-                cfg_equal_scalar(f, defs, cmp->b, prior->a, 0))) &&
+          bool same_order =
+              cfg_equal_scalar(f, defs, cmp->a, prior->a, 0) &&
+              cfg_equal_scalar(f, defs, cmp->b, prior->b, 0);
+          bool flipped = !same_order &&
+                         cfg_equal_scalar(f, defs, cmp->a, prior->b, 0) &&
+                         cfg_equal_scalar(f, defs, cmp->b, prior->a, 0);
+          unsigned pm_raw = prior->op == NYIR_CMP_I64
+                                ? cfg_cmp_rel_mask(prior->cmp, flipped)
+                                : 0u;
+          bool width_ok =
+              (cmp->flags & NYIR_INST_F_NARROW32) ==
+                  (prior->flags & NYIR_INST_F_NARROW32) &&
+              !((cmp->flags | prior->flags) & NYIR_INST_F_CONSTANT_TIME);
+          /*
+           * Narrow signed 3-bit trichotomy masks across dominating branch
+           * guards to fold implied ordered comparisons; gated by
+           * NYTRIX_NO_CFG_DOM_ORD_CMP=1.
+           */
+          if (pm_raw && width_ok && (same_order || flipped) &&
+              (allow_ord || prior->cmp == NYIR_CMP_EQ ||
+               prior->cmp == NYIR_CMP_NE) &&
               nyr_cfg_block_for_label(&cfg, guard->imm, &taken) &&
               parent + 1 < cfg.block_count && taken != parent + 1) {
             bool on_true =
@@ -304,8 +346,15 @@ static int8_t *cfg_dominated_conditions(const nyr_func_t *f) {
                 cfg.pred_blocks[cfg.pred_offsets[fallthrough]] == parent &&
                 nyr_cfg_dominates(&cfg, fallthrough, block);
             if (on_true != on_false) {
-              facts[end - 1] = (int8_t)(on_true == (cmp->cmp == prior->cmp));
-              break;
+              unsigned pm = on_true ? pm_raw : ((~pm_raw) & 7u);
+              if ((pm & ~cm) == 0u) {
+                facts[end - 1] = 1;
+                break;
+              }
+              if ((pm & cm) == 0u) {
+                facts[end - 1] = 0;
+                break;
+              }
             }
           }
         }
