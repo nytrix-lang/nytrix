@@ -179,14 +179,27 @@ shape ui_gltf_catalog {
   expect_stdout "UI-GLTF-CATALOG-OK"
   source ny <<'NY'
 use core
+use core.os (file_exists)
 use core.os.ui.assets.catalog as catalog
 def rows = catalog.gltf_catalog_scan(["etc/assets/models/test"])
 def names = rows.get(0, [])
 def paths = rows.get(1, {})
-;; The directory also holds Engine-Museum.glb (added with the engine work),
-;; so check membership rather than an exact count.
-assert(len(names) >= 1 && names.contains("triangle"), "catalog discovers glTF fixture")
-assert(paths.get("triangle", "") == "etc/assets/models/test/triangle.gltf", "catalog retains model path")
+assert(paths.get("Motion")=="etc/assets/models/test/Motion.glb","bundled Motion Lab")
+assert(paths.get("Mannequin")=="etc/assets/models/test/Mannequin.glb","bundled rig")
+def stock = catalog.gltf_catalog_make(["etc/assets/models/test","tmp/reference/assets/models/gltf"])
+for exhibit in [
+   "Abalone", "Armadillo", "Avocado", "Bunny", "CarbonFibre",
+   "Chess", "Cow", "Dragon", "Duck", "Helmet", "Lamp", "Lantern",
+   "Museum", "Mannequin", "Motion", "SheenChair", "Sofa", "Spot", "Suzanne", "Teapot", "Watch"
+] {
+   def path = "etc/assets/models/test/" + exhibit + ".glb"
+   if !file_exists(path) { continue }
+   assert(paths.get(exhibit,"")==path, "missing exhibit " + exhibit)
+   assert(catalog.gltf_catalog_resolve(stock,exhibit)==path, "wrong named asset " + exhibit)
+}
+assert(!names.contains("Meridian-Humanoid") && !names.contains("Meridian-Servo"), "archive rigs stay outside the engine catalog")
+assert(names.contains("Triangle"), "catalog discovers glTF fixture")
+assert(paths.get("Triangle", "") == "etc/assets/models/test/Triangle.gltf", "catalog retains model path")
 print("UI-GLTF-CATALOG-OK")
 NY
 }

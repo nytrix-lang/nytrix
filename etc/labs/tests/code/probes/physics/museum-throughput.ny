@@ -1,8 +1,10 @@
 use core
 use core.math.parse.3d.gltf as gltf
 
-mut data = gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
-data["scene_index"] = 23
+use core.os.ui.render.viewer.engine.museum as museum
+def path = museum.motion_path()
+mut data = gltf.load_gltf_file(path)
+data["scene_index"] = museum.motion_index(path)
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.math.physics.world as world

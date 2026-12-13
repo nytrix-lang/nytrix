@@ -18,6 +18,7 @@ use core.os.ui.render.viewer.engine.shots as shots
 use core.math.physics.instances as instances
 use core.math.physics.ik as ik
 use core.math.physics.reaction as reaction
+use core.os.ui.render.viewer.engine.physics as simulation
 use core.math.physics.bvh (read_f)
 use core.os.ui.render.viewer.engine.editor.scope as scopes
 use core.str as str
@@ -967,21 +968,21 @@ fn _body_controls(dict st, dict scene) dict {
 
 def list reactions=["Automatic","Balance","Stumble","Step recovery","Brace","Catch fall","Grab","Flail","Fall","Get up"]
 
-fn _motor_panel(dict sim) {
+fn _motor_panel(dict scene,dict sim) {
    def w=sim.get("world",0)
    if !w || !ik.body(w,0) { return }
    def reactive=sim.get("react",false)
    if reactive { _prop("Response",reaction.states[reaction.mode(w)]) }
-   if sim.get("recording",false) {
-      gui.text_colored("Set targets before starting a recording.","text_dim")
-      return
-   }
    if reactive {
       def old=int(read_f(w,58))
       def next=gui.combo_box("reaction_mode","Override",reactions,old,0.0,9)
-      if next!=old { _ = reaction.override(w,next-1) }
+      if next!=old { _ = simulation.command(scene,"override",next-1) }
       def grip=read_f(w,59)>0.0
-      if gui.button("sim_grab",grip ? "Release hand" : "Pin left hand",134.0) { _ = reaction.tether(w,!grip) }
+      if gui.button("sim_grab",grip ? "Release hand" : "Pin left hand",134.0) { _ = simulation.command(scene,grip ? "release" : "grab") }
+   }
+   if sim.get("recording",false) {
+      gui.text_colored("Set targets before starting a recording.","text_dim")
+      return
    }
    if !gui.collapsing_header("ik_settings","Full-body IK",false) { return }
    def before=read_f(w,54)
@@ -1049,7 +1050,12 @@ fn _physics_tab(dict st) dict {
             if gui.checkbox("sim_react", "Reactive pose", active) != active { cmd = "react" }
             gui.same_line()
             if gui.button("sim_nudge", "Nudge", 72.0) { cmd = "nudge" }
-            _motor_panel(sim)
+            if gui.button("sim_push","Push",64.0) { cmd="push" }
+            gui.same_line()
+            if gui.button("sim_impact","Impact",72.0) { cmd="impact" }
+            gui.same_line()
+            if gui.button("sim_drop","Drop",64.0) { cmd="drop" }
+            _motor_panel(scene,sim)
             if active { _prop("Brace", f"{float(sim.get('brace', 0.0)) * 100.0:.0f}%") }
          }
       }

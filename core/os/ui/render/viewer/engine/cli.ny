@@ -9,8 +9,10 @@ use core.common as common
 use core.os.args as process_args
 use core.str as str
 
-def str museum_path = "etc/assets/models/test/Museum.glb"
-def int motion_scene = 23
+use core.os.ui.render.viewer.engine.museum as museum
+
+def str museum_path = museum.park
+def int motion_scene = museum.embedded_scene
 
 fn argv_list() list {
    "Returns process argv as a Nytrix list."
@@ -73,7 +75,7 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 
 fn _parse_mode_option(out, str key) bool {
    if key == "--museum-motion" {
-      if !out.contains("scene_index") { out["scene_index"] = motion_scene }
+      if !out.contains("scene_index") { out["scene_index"] = museum.motion_index(museum.motion_path()) }
    } elif key == "--headless" {
       _set_headless(out)
    } elif key == "--compare-headless" || key == "--surfaced-headless" {
@@ -230,7 +232,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          continue
       }
       if token_l == "--museum-motion" {
-         direct_scene = museum_path
+         direct_scene = museum.motion_path()
          actions = actions.append({"kind":"scene","value":direct_scene})
          i += 1
          continue

@@ -31,6 +31,25 @@ assert(cast.sphere(q,p,1.5,1.0,0.0,0.0,-2.0,0.0,0.2) && abs(cast.fraction(q)-0.4
 assert(!cast.box(q,p,0.5,0.2,0.0,31.0,0.0,0.0,0.2,0.2,0.2),"box glides")
 cast.slide(q,p,0.5,0.2,0.0,31.0,0.0,0.0,0.2,1.2)
 assert(abs(cast.position(q,0)-31.5)<1e-7 && abs(cast.position(q,1)-0.2)<1e-7,"capsule glides")
+use core.math.physics.storage as st
+use core.math.physics.solver as solver
+use core.math.physics.bvh (read_f)
+def w=st.create(2,p)
+def box=st.add_body(w,st.DYNAMIC,st.BOX,0.5,0.2,0.0,0.2,0.2,0.2,1.0,0.0)
+st.velocity(w,box,6.0,0.0,0.0)
+def a=st.resolve(w,box)
+i=0
+def int before=__runtime_alloc_count()
+while i<310 {
+   assert(solver.step(w),"contact rows")
+   assert(read_f(w,a+4)==0.0 && read_f(w,a+1)>0.1996 && read_f(w,a+1)<0.2004,"no seam impulse")
+   i+=1
+}
+assert(__runtime_alloc_count()==before,"no per-tick allocations")
+assert(abs(read_f(w,a)-31.5)<1e-6 && abs(read_f(w,a+3)-6.0)<1e-6,"slide across all 31 seams")
+assert(cast.box(q,p,-1.0,0.12,0.0,2.0,0.0,0.0,0.2,0.2,0.2) &&
+   abs(cast.fraction(q)-0.4)<1e-7 && cast.normal(q,0)< -0.99,"preserve the outside edge")
+st.destroy(w)
 bv.destroy(p)
 print("PHYSICS-OK")
 NY

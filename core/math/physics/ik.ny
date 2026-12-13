@@ -59,14 +59,33 @@ fn enable(ptr w,f64 gain,f64 grounding=1.0) bool {
    true
 }
 
-fn ground(ptr w,int slot) f64 {
+fn _reach(f64 start,f64 goal,f64 weight) f64 {
+   mut v=start
+   mut n=0
+   while n<6 && weight>0.0 {
+      v+=weight*low(0.18,high(-0.18,goal-v))
+      n+=1
+   }
+   v
+}
+
+fn ground(ptr w,int slot,bool at_target=false) f64 {
    def a=body(w,slot)
    if !a { return 0.0 }
    def y=read_f(w,a+1)
    def tree=st.geometry(w)
    if !tree { return y }
    def q=st.scratch(w)
-   if cast.sphere(q,tree,read_f(w,a),y+0.32,read_f(w,a+2),0.0,-0.78,0.0,read_f(w,a+7)) &&
+   mut x,z=read_f(w,a),read_f(w,a+2)
+   if at_target {
+      ;; Project the same bounded horizontal reach used by the six IK passes.
+      ;; A foot moving over a riser needs support at the destination tread.
+      def j=30+slot*4
+      def weight=read_f(w,j+3)
+      x=_reach(x,read_f(w,j),weight)
+      z=_reach(z,read_f(w,j+2),weight)
+   }
+   if cast.sphere(q,tree,x,y+0.32,z,0.0,-0.78,0.0,read_f(w,a+7)) &&
       !cast.start_solid(q) && cast.normal(q,1)>0.62 { return y+0.32-0.78*cast.fraction(q) }
    y
 }
@@ -140,13 +159,19 @@ fn solve(ptr w,bool kinematic=false) bool {
    def pelvis=body(w,0)
    if !pelvis { return false }
    def pose=st.results(w)+8*st.capacity(w)
-   def left,right=ground(w,3),ground(w,4)
+   def left,right=ground(w,3,true),ground(w,4,true)
+   ;; Start the solve in the moving pelvis frame so translating the root
+   ;; does not leave both feet one tread behind the target.
+   def weight=read_f(w,33)
+   def dx=_reach(read_f(w,pelvis+0),read_f(w,30),weight)-read_f(w,pelvis+0)
+   def dy=_reach(read_f(w,pelvis+1),read_f(w,31),weight)-read_f(w,pelvis+1)
+   def dz=_reach(read_f(w,pelvis+2),read_f(w,32),weight)-read_f(w,pelvis+2)
    def count=st.body_count(w)
    mut i=1
    while i<=count {
       def a=st.body(i)
       if read_f(w,a+45)>0.0 {
-         write_f(pose,3*i,read_f(w,a)) write_f(pose,3*i+1,read_f(w,a+1)) write_f(pose,3*i+2,read_f(w,a+2))
+         write_f(pose,3*i,read_f(w,a)+dx) write_f(pose,3*i+1,read_f(w,a+1)+dy) write_f(pose,3*i+2,read_f(w,a+2)+dz)
       }
       i+=1
    }

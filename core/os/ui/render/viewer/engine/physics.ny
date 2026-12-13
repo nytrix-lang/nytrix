@@ -10,7 +10,6 @@ use core.math.physics.replay as tape
 use core.math.physics.solver as solver
 use core.math.physics.character as mover
 use core.math.physics.trace as cast
-use core.math.physics.ragdoll as rig
 use core.math.physics.reaction as reaction
 use core.math.physics.bvh (read_f,low,high)
 
@@ -37,19 +36,7 @@ fn _stats(dict state,int start) {
 
 fn _tick(dict state) bool {
    def ptr w=state.get("world")
-   if state.get("recording",false) {
-      def change=state.get("changed",false)
-      def active=state.get("react",false)
-      def drive=state.get("drive",false)
-      state["changed"]=false
-      if state.get("nudge",false) {
-         state["nudge"]=false
-         def mode=!change ? 0 : active ? 3 : drive ? 2 : 1
-         return tape.record(state.get("tape"),5,mode,4.0,1.5,6.0)
-      }
-      def op=!change ? 0 : active ? 4 : 3
-      return tape.record(state.get("tape"),op,0,drive || active ? 1.0 : 0.0)
-   }
+   if state.get("recording",false) { return tape.record(state.get("tape")) }
    solver.step(w)
 }
 
@@ -145,39 +132,49 @@ fn command(dict scene,str action,int count=1) str {
       state["walk"]=true
       return "Walk camera"
    }
-   if action=="nudge" {
-      def id=reaction.chest(w)
-      if !id { return "Bind a rig with a chest first" }
-      if state.get("recording",false) { state["nudge"]=true }
-      elif !solver.impulse(w,id,4.0,1.5,6.0) { return "Missing torso" }
-      return "Torso impulse"
-   }
-   if action=="react" {
+   def track=state.get("recording",false) ? state.get("tape") : 0
+   if action=="nudge" || action=="impulse" || action=="impact" || action=="shot" {
       if !reaction.chest(w) { return "Bind a rig with a chest first" }
-      state["drive"]=false
-      state["react"]=!state.get("react",false)
-      if state.get("recording",false) { state["changed"]=true }
-      else { _ = reaction.enable(w,state.get("react")) }
-      return state.get("react") ? "Reactive pose on" : "Reactive pose off"
+      def hard=action=="impact" || action=="shot"
+      if !tape.input(w,track,tape.Nudge,0,hard ? -12.0 : 4.0,hard ? 0.0 : 1.5,hard ? 18.0 : 6.0) { return "Torso input rejected" }
+      return hard ? "Torso impact" : "Torso impulse"
    }
-   if action=="drive" {
-      state["react"]=false
+   if action=="push" || action=="drop" {
+      def drop=action=="drop"
+      if !tape.input(w,track,tape.Push,0,0.0,drop ? -5.0 : 0.0,drop ? 0.0 : 1.0) { return "Rig input rejected" }
+      return drop ? "Rig drop" : "Rig push"
+   }
+   if action=="grab" || action=="release" || action=="override" {
+      if !state.get("react",false) { return "Enable reactive pose first" }
+      if action=="override" {
+         if !tape.input(w,track,tape.Override,count) { return "Override rejected" }
+         return count<0 ? "Automatic response" : reaction.states[count]
+      }
+      if !tape.input(w,track,tape.Tether,0,action=="grab" ? 1.0 : 0.0) { return "Hand input rejected" }
+      return action=="grab" ? "Hand pinned" : "Hand released"
+   }
+   if action=="react" || action=="drive" {
+      def reactive=action=="react"
       if !state.get("ragdoll",false) { return "Bind a ragdoll first" }
-      state["drive"]=!state.get("drive",false)
-      if state.get("recording",false) { state["changed"]=true }
-      else { rig.drive(w,state.get("drive")) }
-      return state.get("drive") ? "Pose drive on" : "Pose drive off"
+      if reactive && !reaction.chest(w) { return "Bind a rig with a chest first" }
+      def on=!state.get(action,false)
+      if !tape.input(w,track,reactive ? tape.React : tape.Drive,0,on ? 1.0 : 0.0) { return "Motor input rejected" }
+      state["react"]=reactive && on
+      state["drive"]=!reactive && on
+      if reactive { return on ? "Reactive pose on" : "Reactive pose off" }
+      return on ? "Pose drive on" : "Pose drive off"
    }
    if action=="record" {
+      def fresh=tape.begin(w)
+      if !fresh { return "Tape allocation failed" }
       tape.release(state.get("tape",0))
-      state["tape"]=tape.begin(w)
-      if !state.get("tape") { return "Tape allocation failed" }
+      state["tape"]=fresh
       state["recording"]=true state["playing"]=true
       return "Recording"
    }
    if action=="replay" {
+      if tape.pending(state.get("tape",0)) { return "Step once to record pending inputs" }
       state["recording"]=false state["playing"]=false
-      state["changed"]=false state["nudge"]=false
       def result=tape.play(state.get("tape",0))
       _stats(state,start)
       if result<0 { return "No recording" }

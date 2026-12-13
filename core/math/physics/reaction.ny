@@ -1,6 +1,6 @@
 ;; Reactive pose targets for an articulated particle rig. The controller reads
 ;; actual body motion once per fixed tick. State is part of the world snapshot.
-module core.math.physics.reaction(update,effort,chest,enable,states,mode,override,tether)
+module core.math.physics.reaction(update,effort,chest,enable,states,mode,override,tether,push)
 use core
 use core.math (sqrt)
 use core.math.physics.storage as st
@@ -50,6 +50,22 @@ fn tether(ptr w,bool on) bool {
    true
 }
 
+fn push(ptr w,f64 x,f64 y,f64 z) bool {
+   "Apply a uniform velocity change to the rig without driving unrelated bodies."
+   if !chest(w) { return false }
+   mut a=st.body(1)
+   while a<=st.body(st.body_count(w)) {
+      if read_f(w,a+45)>0.0 {
+         st.wake(w,a)
+         write_f(w,a+3,read_f(w,a+3)+x)
+         write_f(w,a+4,read_f(w,a+4)+y)
+         write_f(w,a+5,read_f(w,a+5)+z)
+      }
+      a+=st.BODY
+   }
+   true
+}
+
 fn _state(ptr w,int torso,f64 speed,f64 vy,f64 impact) int {
    def last=mode(w)
    def dt=read_f(w,4)
@@ -60,13 +76,20 @@ fn _state(ptr w,int torso,f64 speed,f64 vy,f64 impact) int {
    mut state=0
    if read_f(w,58)>0.0 { state=int(read_f(w,58))-1 }
    elif read_f(w,59)>0.0 && grip { state=5 }
+   ;; Hold a fall through deceleration. A landing velocity spike is not a
+   ;; second push. Keep recovery latched while the legs regain support.
    elif vy< -4.5 { state=7 }
+   elif last==7 && vy< -0.5 { state=7 }
    elif vy< -2.0 { state=speed>2.0 ? 6 : 4 }
+   elif last==4 || last==6 || last==7 { state=vy< -0.5 ? last : 8 }
+   elif last==8 && age<0.55 { state=8 }
    elif low_pose { state=(speed<0.7 && vy> -0.5) ? 8 : 7 }
    elif impact>1.1 || (last==3 && age<0.12) { state=3 }
-   elif speed>0.85 { state=1 }
-   elif last==1 || last==3 || (last==2 && age<0.38) { state=2 }
-   elif last==7 || last==4 || (last==8 && age<0.55) { state=8 }
+   ;; The recovery step itself accelerates the chest. Require a stronger
+   ;; disturbance to interrupt it than to start a stumble from balance.
+   elif last==2 && age<0.38 && speed<1.6 { state=2 }
+   elif speed>0.85 || (last==1 && age<0.1) { state=1 }
+   elif last==1 || last==3 { state=2 }
    write_f(w,56,float(state)) write_f(w,57,state==last ? age : 0.0)
    if state==5 && grip && read_f(w,59)>0.0 {
       mut i=0
@@ -77,14 +100,19 @@ fn _state(ptr w,int torso,f64 speed,f64 vy,f64 impact) int {
          i+=1
       }
    }
-   if state==8 && low_pose && vy<0.8 { write_f(w,torso+4,vy+dt*18.0) }
+   if state==8 {
+      ;; Remove excess upward momentum from the whole chain as the legs
+      ;; straighten. Preserve relative velocities instead of pinning a bone.
+      if vy>0.55 { _ = push(w,0.0,(0.55-vy)*low(1.0,dt*24.0),0.0) }
+      elif low_pose { write_f(w,torso+4,vy+dt*18.0) }
+   }
    state
 }
 
 fn enable(ptr w,bool on) bool {
+   if on && !chest(w) { return false }
    write_f(w,56,0.0) write_f(w,57,0.0) write_f(w,58,0.0) write_f(w,59,0.0)
    write_f(w,54,0.0)
-   if on && !chest(w) { return false }
    mut i=0
    while i<st.joint_count(w) {
       def j=st.joint(w,i)
@@ -161,7 +189,7 @@ fn update(ptr w) {
          write_f(w,j+24,x*scale) write_f(w,j+25,y*scale) write_f(w,j+26,z*scale)
          write_f(w,j+23,amount)
          def strength=role==2.0 || role==3.0 ? 0.10+0.12*amount : 0.15-0.09*amount
-         write_f(w,j+19,state==7 ? 0.025 : state==8 ? 0.25 : strength)
+         write_f(w,j+19,state==7 ? 0.025 : state==8 ? low(0.15,0.035+0.5*read_f(w,57)) : strength)
       }
       i+=1
    }

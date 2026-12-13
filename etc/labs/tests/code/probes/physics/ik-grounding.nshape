@@ -40,6 +40,37 @@ def extra=__runtime_alloc_count()-allocs
 assert(extra==0 && rig.max_error(w)<0.03,"bounded allocation-free motor drive")
 st.destroy(w)
 tri.destroy(tree)
+use core.math.physics.collider as c
+fn stairs(dict skin) {
+   def data=gltf.load_gltf_file("etc/assets/models/test/Motion.glb")
+   def group=gltf.gltf_to_mesh_group_indexed(data,0,0)
+   def tree=c.from_parts(group.get("parts",[]))
+
+   def w=st.create(32,tree)
+   assert(rig.bind(w,skin,-1,-12.15,0.0,2.6)==21,"authored rig")
+   assert(ik.enable(w,0.65,1.0),"IK")
+   def left=ik.body(w,3)
+   def right=ik.body(w,4)
+   def pelvis=ik.body(w,0)
+   def int before=__runtime_alloc_count()
+   mut i=0
+   while i<=12 {
+      def step=i<=6 ? i : 12-i
+      def z=2.6-0.4*float(step)
+      def y=0.15*float(step)
+      ;; The authored floor must determine Y, even with an inaccurate target.
+      assert(ik.target(w,3,-11.99,0.0,z,1.0) && ik.target(w,4,-12.31,0.0,z,1.0),"foot placement")
+      assert(ik.target(w,0,-12.15,y+0.816,z,1.0) && ik.solve(w,true),"move pelvis")
+      assert(abs(read_f(w,left+1)-y-0.052)<0.001 && abs(read_f(w,right+1)-y-0.052)<0.001,"both treads")
+      assert(abs(read_f(w,left+2)-z)<0.002 && abs(read_f(w,right+2)-z)<0.002,"no foot lag")
+      assert(abs(read_f(w,pelvis+1)-y-0.816)<1e-5 && rig.max_error(w)<1e-6,"joint lengths")
+      i+=1
+   }
+   assert(__runtime_alloc_count()==before,"no allocations on the stairs")
+   st.destroy(w)
+   tri.destroy(tree)
+}
+stairs(data)
 print("GROUNDING-OK")
 NY
 }

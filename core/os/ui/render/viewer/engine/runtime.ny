@@ -42,6 +42,7 @@ use core.os.ui.render.viewer.bootstrap as ui_bootstrap
 use core.os.ui.render.viewer.engine.browser as viewer_browser
 use core.os.ui.render.viewer.engine.catalog as viewer_catalog
 use core.os.ui.render.viewer.engine.cli as viewer_cli
+use core.os.ui.render.viewer.engine.museum as museum
 use core.os.ui.render.viewer.dock as ui_editor
 use core.os.ui.render.viewer.engine.editor.chrome as demo_editor
 use core.os.ui.render.viewer.engine.hierarchy as viewer_hierarchy
@@ -2910,7 +2911,14 @@ fn _exec_projection_camera_cmd(cmd, parts) bool {
    if cmd == "physics" {
       def action = to_str(parts.get(1, "toggle"))
       mut int ticks_to_run = 1
-      if action == "step" && parts.len>2 {
+      if action=="override" {
+         def choice=to_str(parts.get(2,""))
+         ticks_to_run=choice=="auto" ? -1 : str.atoi(choice)
+         if choice!="auto" && (choice!=to_str(ticks_to_run) || ticks_to_run<0 || ticks_to_run>8) {
+            terminal.log("Override accepts auto or a state number from 0 to 8")
+            return true
+         }
+      } elif action == "step" && parts.len>2 {
          ticks_to_run = str.atoi(to_str(parts[2]))
          if ticks_to_run<1 || ticks_to_run>36000 {
             terminal.log("Step accepts 1 to 36000 frames")
@@ -3145,8 +3153,9 @@ fn _exec_runtime_cmd(cmd, parts) bool {
 fn _exec_scene_cmd(cmd, parts) bool {
    if cmd == "museum" && to_str(parts.get(1, "")) == "motion" {
       if _scene_load_async_active() { return true }
-      _requested_scene = viewer_cli.motion_scene
-      if !_load_scene_runtime(viewer_cli.museum_path, true) { _requested_scene = -1 }
+      def motion = museum.motion_path()
+      _requested_scene = museum.motion_index(motion)
+      if !_load_scene_runtime(motion, true) { _requested_scene = -1 }
       return true
    }
    if eq(cmd, "load") {

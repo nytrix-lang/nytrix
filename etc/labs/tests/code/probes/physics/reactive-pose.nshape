@@ -53,9 +53,56 @@ fn check(dict data) {
    tape.release(track)
    st.destroy(w)
 }
-mut compact=gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
-compact["scene_index"]=23
+use core.os.ui.render.viewer.engine.museum as museum
+def path = museum.motion_path()
+mut compact = gltf.load_gltf_file(path)
+compact["scene_index"] = museum.motion_index(path)
 check(compact)
+use core.math.physics.bvh as tri
+fn automatic(dict data) {
+   def floor=tri.create(2)
+   tri.add(floor,-15.0,0.0,-15.0,-15.0,0.0,15.0,15.0,0.0,15.0)
+   tri.add(floor,-15.0,0.0,-15.0,15.0,0.0,15.0,15.0,0.0,-15.0)
+   assert(tri.build(floor),"support")
+   def w=st.create(32,floor)
+   assert(rig.bind(w,data)==21 && response.enable(w,true),"active rig")
+   def track=tape.begin(w,400)
+   def bytes=8*int(read_f(w,19))
+   def saved=malloc(bytes)
+   assert(track && saved,"recording storage")
+   def chest=st.resolve(w,response.chest(w))
+   def int before=__runtime_alloc_count()
+   mut i,prev,changes=0,0,0
+   while i<400 {
+      if i==60 { assert(tape.input(w,track,tape.Push,0,0.0,0.0,1.0),"push") }
+      if i==200 { assert(tape.input(w,track,tape.Push,0,0.0,-5.0,0.0),"drop") }
+      assert(tape.record(track) && rig.max_error(w)<0.06,"stable links")
+      def mode=response.mode(w)
+      if mode!=prev {
+         changes+=1
+         assert((changes==1 && mode==1) || (changes==2 && mode==2) ||
+            (changes==3 && mode==0) || (changes==4 && mode==7) ||
+            (changes==5 && mode==8) || (changes==6 && mode==0),"state order")
+         prev=mode
+      }
+      assert(read_f(w,chest+1)<1.4,"no launch on get-up")
+      i+=1
+   }
+   assert(changes==6 && prev==0,"two clean recoveries")
+   assert(!tape.input(w,track,tape.Push,0,0.0,1.0,0.0),"tape full")
+   def hash=solver.checksum(w)
+   memcpy(saved,w,bytes)
+   assert(tape.play(track)==0 && hash==solver.checksum(w),"replay sequence")
+   assert(memcmp(saved,w,bytes)==0,"bitwise world")
+   assert(__runtime_alloc_count()==before,"record and replay allocate nothing")
+   free(saved)
+   assert(response.push(w,3.0,-3.0,0.0) && solver.step(w) && response.mode(w)==6,"lateral fall triggers flail")
+   assert(st.velocity(w,response.chest(w),0.0,-3.0,0.0) && solver.step(w) && response.mode(w)==4,"vertical catch")
+   tape.release(track)
+   st.destroy(w)
+   tri.destroy(floor)
+}
+automatic(gltf.load_gltf_file("etc/assets/models/test/Mannequin.glb"))
 print("REACTION-OK")
 NY
 }

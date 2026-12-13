@@ -126,6 +126,21 @@ fn _axis(ptr q,ptr p,int k,f64 x,f64 y,f64 z) bool {
    read_f(q,24)<=read_f(q,23)
 }
 
+fn _internal_feature(ptr p,int k,f64 nx,f64 ny,f64 nz) bool {
+   ;; SAT needs every axis to reject misses, but a late entry through a
+   ;; shared edge cannot block motion. Find the supporting edge or vertex
+   ;; along the winning normal, including winners from the box axes.
+   def mask=int(read_f(p,k+13))
+   if mask==7 { return false }
+   def b=nx*(read_f(p,k+3)-read_f(p,k))+ny*(read_f(p,k+4)-read_f(p,k+1))+nz*(read_f(p,k+5)-read_f(p,k+2))
+   def c=nx*(read_f(p,k+6)-read_f(p,k))+ny*(read_f(p,k+7)-read_f(p,k+1))+nz*(read_f(p,k+8)-read_f(p,k+2))
+   def plane=high(0.0,high(b,c))-1e-9
+   def bits=(plane<=0.0 ? 1 : 0) | (b>=plane ? 2 : 0) | (c>=plane ? 4 : 0)
+   if bits==7 { return false }
+   def incident=bits==3 ? 1 : bits==6 ? 2 : bits==5 ? 4 : bits==1 ? 5 : bits==2 ? 3 : 6
+   (mask & incident)==0
+}
+
 fn box_face(ptr q,ptr p,int k) {
    "Intersect all 13 time intervals. Zero extents give a two-sided ray."
    ;; A box exactly touching a face and moving parallel to it cannot
@@ -152,5 +167,9 @@ fn box_face(ptr q,ptr p,int k) {
    }
    def t=read_f(q,24)
    if t<0.0 && read_f(q,23)>0.0 { write_f(q,10,1.0) }
-   if t>=0.0 && t<read_f(q,6) { _hit(q,t,read_f(q,25),read_f(q,26),read_f(q,27),read_f(p,k+12)) }
+   if t>=0.0 && t<read_f(q,6) {
+      def nx,ny,nz=read_f(q,25),read_f(q,26),read_f(q,27)
+      if read_f(q,20)+read_f(q,21)+read_f(q,22)>0.0 && _internal_feature(p,k,nx,ny,nz) { return }
+      _hit(q,t,nx,ny,nz,read_f(p,k+12))
+   }
 }

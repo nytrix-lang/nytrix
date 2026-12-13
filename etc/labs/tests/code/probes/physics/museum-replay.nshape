@@ -10,8 +10,10 @@ shape museum-replay {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-mut data = gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
-data["scene_index"] = 23
+use core.os.ui.render.viewer.engine.museum as museum
+def path = museum.motion_path()
+mut data = gltf.load_gltf_file(path)
+data["scene_index"] = museum.motion_index(path)
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.os.ui.render.viewer.engine.physics as sim
@@ -47,6 +49,20 @@ def mats=gltf.gltf_rebuild_animated_mats(data,{})
 world.pose(w,mats)
 assert(sim.command(scene,"replay")=="Verified 120 ticks / "+to_str(hash),"per-frame replay")
 assert(solver.checksum(w)==hash,"same bit pattern")
+assert(sim.command(scene,"record")=="Recording" && sim.command(scene,"pause")=="Paused","paused tape")
+assert(sim.command(scene,"react")=="Reactive pose on" && sim.command(scene,"grab")=="Hand pinned","pin")
+assert(sim.command(scene,"replay")=="Step once to record pending inputs","pending tape is preserved")
+assert(sim.command(scene,"override",6)=="Flail" && sim.command(scene,"nudge")=="Torso impulse","compound input")
+assert(sim.command(scene,"impact")=="Torso impact","second impulse in the same tick")
+print(sim.command(scene,"step"))
+assert(read_f(w,56)==6.0 && read_f(w,59)==1.0,"override and tether")
+assert(sim.command(scene,"override",-1)=="Automatic response","automatic mode")
+print(sim.command(scene,"step"))
+assert(read_f(w,56)==5.0 && sim.command(scene,"release")=="Hand released","grab")
+assert(sim.command(scene,"push")=="Rig push","push")
+print(sim.command(scene,"step",4))
+def multi=solver.checksum(w)
+assert(sim.command(scene,"replay")=="Verified 6 ticks / "+to_str(multi),"ordered inputs")
 assert(sim.command(scene,"walk")=="Walk camera" && sim.command(scene,"fly")=="Fly camera","controller")
 assert(sim.command(scene,"reset")=="Reset" && !sim.playing(scene),"release")
 mut ball_id= -1
