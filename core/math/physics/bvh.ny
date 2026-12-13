@@ -189,7 +189,7 @@ fn _build(ptr p,int first,int end,int level,ptr b) {
    write_f(p,node+8,float(BVH_ROOT+nodes(p)*stride))
 }
 
-fn build(ptr p) bool {
+fn build(ptr p,bool mark_edges=true) bool {
    "Finalize before querying. Each leaf holds a contiguous range of triangles."
    if !p || face_count(p)==0 { return false }
    def b=malloc(8*76)
@@ -197,7 +197,7 @@ fn build(ptr p) bool {
    write_f(p,2,0.0)
    _build(p,0,face_count(p),0,b)
    free(b)
-   _mark_edges(p)
+   if mark_edges { _mark_edges(p) }
    true
 }
 

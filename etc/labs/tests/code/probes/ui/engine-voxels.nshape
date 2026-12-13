@@ -1,0 +1,36 @@
+shape engine_voxels {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "VOXELS-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.framework.voxels as volume
+use core.os.ui.render.framework.rays as rays
+use core.math.physics.bvh as tri
+def source=tri.create(2)
+assert(tri.add(source,-2.0,-2.0,0.0,2.0,-2.0,0.0,2.0,2.0,0.0,651),"first triangle")
+assert(tri.add(source,-2.0,-2.0,0.0,2.0,2.0,0.0,-2.0,2.0,0.0,651),"second triangle")
+assert(!volume.bake(source,8) && tri.build(source,false),"require finalized bounds")
+def grid=volume.bake(source,8)
+tri.destroy(source)
+assert(grid && volume.occupied(grid)==64,"solid planar coverage across diagonal")
+def full=volume.surface(grid,false)
+def horizon=volume.surface(grid,true)
+volume.release(grid)
+assert(full && horizon,"owned meshes")
+assert(tri.face_count(full)==320 && tri.face_count(horizon)==68,"internal faces removed and coplanar runs merged")
+def q=malloc(64)
+for mesh in [full,horizon] {
+   assert(rays.hit(q,mesh,1.1,-0.75,2.0,0.0,0.0,-1.0,5.0),"front face")
+   assert(abs(tri.read_f(q,0)-1.5)<1e-8 && int(tri.read_f(q,4))==651,"depth and material")
+   assert(!rays.hit(q,mesh,2.01,-0.75,2.0,0.0,0.0,-1.0,5.0),"no spill")
+   tri.destroy(mesh)
+}
+free(q)
+print("VOXELS-OK")
+NY
+}

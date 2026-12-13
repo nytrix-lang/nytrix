@@ -1,0 +1,145 @@
+;; Flatten meshopt hierarchy records once. A cut emits a child exactly when
+;; its parent error exceeds the pixel budget and its own error fits.
+module core.os.ui.render.framework.geometry(create,release,put,pack,select_cut,visible,plane,frustum,intersects,tier,Near,Mid,Voxel,Proxy)
+use core
+use core.math (sqrt)
+use core.tbuf (f64buf_new,f64buf_load,f64buf_store,i64buf_store,i64buf_load)
+
+def int Near=0
+def int Mid=1
+def int Voxel=2
+def int Proxy=3
+
+fn create(int count) ptr {
+   if count<1 || count>16777216 { return 0 }
+   def bytes=8*(32+11*count)
+   def p=malloc(bytes)
+   if p { memset(p,0,bytes) i64buf_store(p,0,count) }
+   p
+}
+fn release(ptr p) { if p { free(p) } }
+
+fn put(ptr p,int i,f64 x,f64 y,f64 z,f64 radius,f64 ax,f64 ay,f64 az,f64 cutoff,f64 error,f64 parent) bool {
+   if !p || i<0 || radius<0.0 || error<0.0 || parent<error { return false }
+   def n=i64buf_load(p,0)
+   if i>=n { return false }
+   def a=32+i
+   f64buf_store(p,a,x) f64buf_store(p,a+n,y) f64buf_store(p,a+2*n,z)
+   f64buf_store(p,a+3*n,radius)
+   f64buf_store(p,a+4*n,ax) f64buf_store(p,a+5*n,ay) f64buf_store(p,a+6*n,az)
+   f64buf_store(p,a+7*n,cutoff) f64buf_store(p,a+8*n,error) f64buf_store(p,a+9*n,parent)
+   true
+}
+
+fn pack(list meshlets) ptr {
+   def p=create(meshlets.len)
+   if !p { return 0 }
+   mut i=0
+   for m in meshlets {
+      def b=m.get("bounds")
+      if !put(p,i,b.get("center_x"),b.get("center_y"),b.get("center_z"),b.get("radius"),
+         b.get("cone_ax"),b.get("cone_ay"),b.get("cone_az"),b.get("cone_cutoff"),
+         m.get("cluster_error",0.0),m.get("parent_error",1e30)) { release(p) return 0 }
+      i+=1
+   }
+   p
+}
+
+fn plane(ptr p,int index,f64 x,f64 y,f64 z,f64 d) bool {
+   if !p || index<0 || index>=6 { return false }
+   def length=sqrt(x*x+y*y+z*z)
+   if length<1e-12 { return false }
+   def j=8+4*index
+   f64buf_store(p,j,x/length) f64buf_store(p,j+1,y/length)
+   f64buf_store(p,j+2,z/length) f64buf_store(p,j+3,d/length)
+   true
+}
+
+fn tier(f64 distance,f64 near_limit,f64 voxel_limit,f64 proxy_limit) int {
+   if distance>=proxy_limit { return Proxy }
+   if distance>=voxel_limit { return Voxel }
+   distance>=near_limit ? Mid : Near
+}
+
+fn select_cut(ptr p,f64 cx,f64 cy,f64 cz,f64 focal_pixels,f64 budget,bool cones=true,bool frustum=true) int {
+   if !p || focal_pixels<=0.0 || budget<0.0 { return 0 }
+   def n=i64buf_load(p,0)
+   mut i=0
+   mut written=0
+   while i<n {
+      def a=32+i
+      def x=f64buf_load(p,a)
+      def y=f64buf_load(p,a+n)
+      def z=f64buf_load(p,a+2*n)
+      def r=f64buf_load(p,a+3*n)
+      def dx=x-cx
+      def dy=y-cy
+      def dz=z-cz
+      def distance=sqrt(dx*dx+dy*dy+dz*dz)
+      def projected=budget*(distance>r+0.001 ? distance-r : 0.001)
+      mut accept=f64buf_load(p,a+8*n)*focal_pixels<=projected && f64buf_load(p,a+9*n)*focal_pixels>projected
+      if accept && cones && distance>r {
+         def facing=dx*f64buf_load(p,a+4*n)+dy*f64buf_load(p,a+5*n)+dz*f64buf_load(p,a+6*n)
+         def cutoff=f64buf_load(p,a+7*n)
+         if cutoff>=0.0 && cutoff<1.0 && facing>cutoff*distance+r { accept=false }
+      }
+      mut j=8
+      while accept && frustum && j<32 {
+         if x*f64buf_load(p,j)+y*f64buf_load(p,j+1)+z*f64buf_load(p,j+2)+f64buf_load(p,j+3)< -r { accept=false }
+         j+=4
+      }
+      if accept { i64buf_store(p,32+10*n+written,i) written+=1 }
+      i+=1
+   }
+   i64buf_store(p,1,written)
+   written
+}
+
+fn visible(ptr p,int k) int {
+   if !p || k<0 || k>=i64buf_load(p,1) { return -1 }
+   i64buf_load(p,32+10*i64buf_load(p,0)+k)
+}
+
+;; Plane equations use the column-major VP of this pass. A symmetric near
+;; plane is conservative for both GL and Vulkan clip depth conventions.
+fn frustum(ptr p,list m) bool {
+   if !p || m.len<16 { return false }
+   def a=m.len>=18 ? 2 : 0
+   mut i=0
+   while i<6 {
+      def row=a+(i>>1)
+      def sign=(i&1)==0 ? 1.0 : -1.0
+      if !plane(p,i,float(m[a+3])+sign*float(m[row]),float(m[a+7])+sign*float(m[row+4]),
+                   float(m[a+11])+sign*float(m[row+8]),float(m[a+15])+sign*float(m[row+12])) { return false }
+      i+=1
+   }
+   true
+}
+
+fn intersects(ptr p,list bounds,list m) bool {
+   "Project a transformed box onto each plane using its three signed half axes."
+   if !p || m.len<16 || bounds.len<2 { return true }
+   def lo,hi=bounds[0],bounds[1]
+   def hx=(float(hi[0])-float(lo[0]))*0.5
+   def hy=(float(hi[1])-float(lo[1]))*0.5
+   def hz=(float(hi[2])-float(lo[2]))*0.5
+   def x,y,z=float(lo[0])+hx,float(lo[1])+hy,float(lo[2])+hz
+   def a=m.len>=18 ? 2 : 0
+   def xx,xy,xz=float(m[a]),float(m[a+1]),float(m[a+2])
+   def yx,yy,yz=float(m[a+4]),float(m[a+5]),float(m[a+6])
+   def zx,zy,zz=float(m[a+8]),float(m[a+9]),float(m[a+10])
+   def cx=xx*x+yx*y+zx*z+float(m[a+12])
+   def cy=xy*x+yy*y+zy*z+float(m[a+13])
+   def cz=xz*x+yz*y+zz*z+float(m[a+14])
+   mut j=8
+   while j<32 {
+      def nx,ny,nz=f64buf_load(p,j),f64buf_load(p,j+1),f64buf_load(p,j+2)
+      def d=cx*nx+cy*ny+cz*nz+f64buf_load(p,j+3)
+      if d< -0.0001 {
+         def r=hx*abs(xx*nx+xy*ny+xz*nz)+hy*abs(yx*nx+yy*ny+yz*nz)+hz*abs(zx*nx+zy*ny+zz*nz)
+         if d+r< -0.0001 { return false }
+      }
+      j+=4
+   }
+   true
+}

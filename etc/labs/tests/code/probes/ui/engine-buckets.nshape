@@ -1,0 +1,61 @@
+shape engine_buckets {
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "BUCKETS-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.framework.buckets as bucket
+use core.os.ui.render.framework.output as output
+use core.math.parse.img.exr as exr
+use core.math.parse.img.png as png
+use core.math.physics.bvh as tri
+use core.math.hash as digest
+def tree=tri.create(1)
+assert(tri.add(tree,-1.0,-1.0,0.5,1.0,-1.0,0.5,0.0,1.0,0.5,0x3377ff),"triangle")
+assert(tri.build(tree,false),"tree")
+def m=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+mut order=0
+mut reference=0
+while order<3 {
+   def p=bucket.create(tree,m,17,11,4,order,2,1)
+   assert(p && bucket.tiles(p)==15,"partial edges")
+   mut count=0
+   while bucket.next(p) { count+=1 assert(count<=30,"finite") }
+   assert(count==30 && bucket.finished(p),"all tiles")
+   def data=bucket.linear(p)
+   assert(tri.read_f(data,372)==1.0 && abs(tri.read_f(data,373)-119.0/255.0)<1e-8,"center albedo")
+   mut i=0
+   while i<187 { assert(tri.read_f(data,i*4+3)==2.0,"every pixel sampled twice") i+=1 }
+   def hdr=output.encode_exr(p)
+   def crc=digest.xxh32(hdr)
+   if order==0 {
+      reference=crc
+      def decoded=exr.decode(hdr)
+      assert(is_dict(decoded) && decoded.get("width")==17 && decoded.get("height")==11,"linear EXR")
+      def image=png.decode(output.encode_png(p))
+      assert(is_dict(image) && image.get("width")==17 && image.get("height")==11,"display PNG")
+   }
+   assert(reference==crc,"order independent")
+   bucket.release(p)
+   order+=1
+}
+mut pass_id=0
+while pass_id<8 {
+   def p=bucket.create(tree,m,9,9,8,1,1,pass_id,2)
+   while bucket.next(p) {}
+   def red=tri.read_f(bucket.linear(p),160)
+   assert(red>=0.0 && red<2.0,"finite AOV")
+   if pass_id==2 { assert(abs(red-0.5)<1e-7,"normal") }
+   if pass_id==3 { assert(abs(red-2.0/3.0)<1e-7,"depth") }
+   if pass_id==4 { assert(red==1.0,"unobstructed AO") }
+   bucket.release(p)
+   pass_id+=1
+}
+tri.destroy(tree)
+print("BUCKETS-OK")
+NY
+}

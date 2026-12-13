@@ -1,0 +1,70 @@
+shape engine_framework {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "FRAMEWORK-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.framework.layers as bus
+use core.os.ui.render.framework.pool as pool
+use core.os.ui.render.framework.geometry as geo
+use core.os.ui.render.framework.scenes as scenes
+mut int events=0
+fn mounted() bool { events=events*10+1 true }
+fn teardown() { events=events*10+4 }
+fn frame(f64 dt) { events=events*10+2 }
+fn handle(int kind,int code,any payload) bool { events=events*10+3 kind==bus.Input }
+def stack=bus.create()
+assert(bus.push(stack,"world",fn(){mounted()},fn(){teardown()},fn(dt){frame(dt)},fn(k,c,d){handle(k,c,d)}),"attach world")
+assert(bus.push(stack,"edit",fn(){mounted()},fn(){teardown()},fn(dt){frame(dt)},fn(k,c,d){handle(k,c,d)}),"attach editor")
+bus.update(stack,0.5)
+assert(bus.dispatch(stack,bus.Input,1,0) && events==11223,"top consumes input")
+assert(!bus.dispatch(stack,bus.Resize,0,0) && events==1122333,"resize propagated")
+assert(bus.close(stack) && events==112233344,"reverse teardown")
+def scene={"gltf_path":"a","gltf_data":{"gltf":{"nodes":[{},{}]}}}
+scenes.bind(scene)
+def uid=scenes.entity(scene,0)
+assert(uid!=0 && uid!=scenes.entity(scene,1),"distinct entity IDs")
+def p=pool.create(2,32)
+def a=pool.reserve(p,uid,pool.Mesh,16)
+def b=pool.reserve(p,scenes.entity(scene,1),pool.Meshlet,16)
+assert(pool.slot_count(p)==2 && pool.byte_size(p,a)==16 && pool.byte_size(p,b)==16,"raw arena sizes")
+assert(a==1 && b==2 && pool.guid(p,a)==uid,"packed IDs")
+assert(!pool.reserve(p,123,pool.Texture,1),"capacity")
+def buf=malloc(16)
+memset(buf,5,16)
+assert(pool.write(p,a,buf,16)==1 && pool.dirty(p,a) && !pool.dirty(p,b),"isolated versions")
+assert(pool.write(p,a,buf,17)==0 && pool.write(p,a,buf,4,8)==2,"bounded write")
+assert(pool.uploaded(p,a,1) && pool.dirty(p,a),"stale completion")
+assert(pool.uploaded(p,a,2) && !pool.dirty(p,a) && !pool.uploaded(p,a,1),"skip clean upload")
+pool.invalidate(p,a)
+assert(pool.dirty(p,a) && load8(pool.data(p,a),12)==5,"lost device")
+pool.release(p)
+free(buf)
+def c=geo.create(3)
+assert(geo.put(c,0,0.0,0.0,-10.0,1.0,0.0,0.0,1.0,0.1,0.0,0.5),"leaf")
+assert(geo.put(c,1,0.0,0.0,-10.0,1.0,0.0,0.0,1.0,0.1,0.5,1e30),"parent")
+assert(geo.put(c,2,0.0,0.0,-10.0,1.0,0.0,0.0,-1.0,0.1,0.0,1e30),"back face")
+assert(geo.select_cut(c,0.0,0.0,0.0,400.0,1.0)==1 && geo.visible(c,0)==0,"fine cut")
+assert(geo.select_cut(c,0.0,0.0,400.0,400.0,1.0)==1 && geo.visible(c,0)==1,"coarse cut")
+assert(geo.plane(c,0,0.0,0.0,1.0,2.0) && geo.select_cut(c,0.0,0.0,0.0,400.0,1.0)==0,"outside")
+def vp=[4,4,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+assert(geo.frustum(c,vp),"camera planes")
+def bounds=[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]
+def model=clone(vp)
+assert(geo.intersects(c,bounds,model),"inside")
+model[14]=2.0
+assert(!geo.intersects(c,bounds,model),"offscreen")
+model[2]= -2.0
+assert(geo.intersects(c,bounds,model),"tangent reflected instance")
+model[14]=2.01
+assert(!geo.intersects(c,bounds,model),"outside mirrored instance")
+assert(geo.tier(90.0,10.0,90.0,450.0)==geo.Voxel && geo.tier(450.0,10.0,90.0,450.0)==geo.Proxy,"tier boundaries")
+geo.release(c)
+print("FRAMEWORK-OK")
+NY
+}

@@ -50,7 +50,7 @@ fn _append(ptr tree,dict part,int stride,int n,bool local) {
    free(tmp)
 }
 
-fn from_parts(list parts,int stride=64,bool local=false) ptr {
+fn from_parts(list parts,int stride=64,bool local=false,bool edges=true) ptr {
    "Build in authored world space, or in local space for a moving mesh."
    if stride<12 { return 0 }
    mut total=0
@@ -62,7 +62,7 @@ fn from_parts(list parts,int stride=64,bool local=false) ptr {
       def n=_size(part)
       if n>=3 { _append(tree,part,stride,n,local) }
    }
-   if !tri.build(tree) { tri.destroy(tree) return 0 }
+   if !tri.build(tree,edges) { tri.destroy(tree) return 0 }
    tree
 }
 
