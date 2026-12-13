@@ -555,6 +555,112 @@ static bool licm_load_in_bounds(const nyr_func_t *f, const int *defs,
   return false;
 }
 
+static int licm_find_alloca_root(const nyr_func_t *f, const int *defs, int v,
+                                 int depth) {
+  if (depth > 16 || v < 0 || v >= f->next_value || defs[v] < 0)
+    return -1;
+  const nyr_inst_t *d = &f->data[defs[v]];
+  if (d->op == NYIR_ALLOCA)
+    return v;
+  if (d->op == NYIR_COPY || d->op == NYIR_SUB_I64)
+    return licm_find_alloca_root(f, defs, d->a, depth + 1);
+  if (d->op == NYIR_ADD_I64) {
+    int la = licm_find_alloca_root(f, defs, d->a, depth + 1);
+    int lb = licm_find_alloca_root(f, defs, d->b, depth + 1);
+    if (la >= 0 && lb < 0)
+      return la;
+    if (lb >= 0 && la < 0)
+      return lb;
+  }
+  return -1;
+}
+
+/* A non-escaping local ALLOCA with zero in-loop stores/memsets is loop-invariant to loads. */
+static bool licm_load_unwritten_local_alloca(const nyr_func_t *f,
+                                             const nyr_cfg_t *cfg,
+                                             const int *defs,
+                                             const nyr_use_def_t *uses,
+                                             const bool *in_loop,
+                                             const nyr_inst_t *load) {
+  if (!f || !cfg || !defs || !uses || !in_loop || !load ||
+      load->op != NYIR_LOAD_I64 || load->a < 0)
+    return false;
+  int base = licm_find_alloca_root(f, defs, load->a, 0);
+  if (base < 0 || base >= f->next_value || defs[base] < 0 ||
+      in_loop[cfg->inst_block[(size_t)defs[base]]])
+    return false;
+  size_t nv = (size_t)f->next_value;
+  if (nv == 0 || nv > 65536)
+    return false;
+  bool *visited = calloc(nv, sizeof(bool));
+  int *queue = malloc(nv * sizeof(int));
+  if (!visited || !queue) {
+    free(visited);
+    free(queue);
+    return false;
+  }
+  size_t qh = 0, qt = 0;
+  visited[base] = true;
+  queue[qt++] = base;
+  bool safe = true;
+  while (qh < qt && safe) {
+    int v = queue[qh++];
+    if ((size_t)v >= uses->value_count) {
+      safe = false;
+      break;
+    }
+    for (size_t u = uses->offsets[v]; u < uses->offsets[v + 1]; ++u) {
+      size_t idx = uses->users[u];
+      if (idx >= f->len)
+        continue;
+      const nyr_inst_t *use = &f->data[idx];
+      if (use->op == NYIR_NOP)
+        continue;
+      if (use->op == NYIR_COPY || use->op == NYIR_ADD_I64 ||
+          (use->op == NYIR_SUB_I64 && use->a == v && use->b != v)) {
+        if (use->dst < 0 || (size_t)use->dst >= nv) {
+          safe = false;
+          break;
+        }
+        if (!visited[use->dst]) {
+          visited[use->dst] = true;
+          queue[qt++] = use->dst;
+        }
+        continue;
+      }
+      if (use->op == NYIR_BOUNDS_CHECK && use->a == v && use->b != v &&
+          use->c != v)
+        continue;
+      if ((use->op == NYIR_LOAD_I64 || use->op == NYIR_VEC4_LOAD_F64 ||
+           use->op == NYIR_VEC8_LOAD_F32 || use->op == NYIR_VEC4_LOAD_I64 ||
+           use->op == NYIR_VEC8_LOAD_I64) &&
+          use->a == v && use->b != v)
+        continue;
+      if ((use->op == NYIR_STORE_I64 || use->op == NYIR_VEC4_STORE_F64 ||
+           use->op == NYIR_VEC8_STORE_F32 || use->op == NYIR_VEC4_STORE_I64 ||
+           use->op == NYIR_VEC8_STORE_I64) &&
+          use->a == v && use->b != v) {
+        if (in_loop[cfg->inst_block[idx]]) {
+          safe = false;
+          break;
+        }
+        continue;
+      }
+      if (use->op == NYIR_CALL && use->symbol &&
+          (strcmp(use->symbol, "rt_memset") == 0 ||
+           strcmp(use->symbol, "rt_memset_raw") == 0) &&
+          use->a == v && use->b != v && use->c != v &&
+          !in_loop[cfg->inst_block[idx]])
+        continue;
+      safe = false;
+      break;
+    }
+  }
+  free(visited);
+  free(queue);
+  return safe;
+}
+
 static bool licm_candidate(
     const nyr_func_t *f, const nyr_scev_info_t *scev, const int *defs,
     size_t at, const nyr_inst_t *in, bool loop_writes_memory,
@@ -1418,6 +1524,11 @@ static bool licm_hoist_one(nyr_func_t *f, bool *changed) {
                 }
               }
             }
+            if (!stable_managed_read && loop_writes_memory &&
+                in->op == NYIR_LOAD_I64 && !getenv("NYTRIX_NO_LICM_ALLOCA_LOAD") &&
+                licm_load_unwritten_local_alloca(f, &cfg, defs, &uses, in_loop,
+                                                 in))
+              stable_managed_read = true;
             nyr_inst_t zero_division_guard = {0};
             size_t zero_division_guard_index = SIZE_MAX;
             bool candidate = licm_candidate(

@@ -16250,6 +16250,7 @@ static bool mach_inst_touches_v256(const nyr_mach_func_t *m,
 static bool mach_block_has_scalar_float(const nyr_mach_func_t *mach, size_t bi,
                                         bool vex) {
   const nyr_mach_block_t *blk = &mach->blocks[bi];
+  bool skip_more_vex = vex && !getenv("NYTRIX_NO_VEX_SKIP_VZEROUPPER");
   for (size_t n = 0; n < blk->inst_count; ++n) {
     const nyr_mach_inst_t *in = &mach->insts[blk->first_inst + n];
     if (in->opcode == NYR_MACH_CALL)
@@ -16259,6 +16260,11 @@ static bool mach_block_has_scalar_float(const nyr_mach_func_t *mach, size_t bi,
                 in->opcode == NYR_MACH_SUB || in->opcode == NYR_MACH_MUL ||
                 in->opcode == NYR_MACH_DIV))
       continue; /* VEX-encoded scalar ops have no AVX/SSE transition penalty */
+    /* VEX-encoded scalar float CMP/CONVERT/SQRT never trigger legacy SSE transition penalties. */
+    if (skip_more_vex && (in->opcode == NYR_MACH_CMP ||
+                          in->opcode == NYR_MACH_CONVERT ||
+                          in->opcode == NYR_MACH_SQRT))
+      continue;
     if (mach_is_float(mach, &in->dst) || mach_is_float(mach, &in->src0) ||
         mach_is_float(mach, &in->src1) || mach_is_float(mach, &in->src2))
       return true;

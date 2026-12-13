@@ -231,9 +231,138 @@ static const unsigned MD_BARRIER = NYIR_EFFECT_CALL | NYIR_EFFECT_VOLATILE |
                                    NYIR_EFFECT_UNKNOWN_SIDE_EFFECT |
                                    NYIR_EFFECT_ALLOCATION;
 
+static bool md_uses_derived(const nyr_inst_t *in, const bool *derived,
+                            int limit) {
+  const int ops[] = {in->a, in->b, in->c, in->d, in->e, in->f};
+  for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k) {
+    int v = ops[k];
+    if (v >= 0 && v < limit && derived[v])
+      return true;
+  }
+  for (size_t k = 0; k < in->extra_args_len; ++k) {
+    int v = in->extra_args[k];
+    if (v >= 0 && v < limit && derived[v])
+      return true;
+  }
+  if (in->op == NYIR_PHI) {
+    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+      int v = in->phi_incoming[k].value;
+      if (v >= 0 && v < limit && derived[v])
+        return true;
+    }
+  }
+  return false;
+}
+
+static bool md_non_addr_uses_derived(const nyr_inst_t *in, const bool *derived,
+                                     int limit) {
+  const int ops[] = {in->b, in->c, in->d, in->e, in->f};
+  for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); ++k) {
+    int v = ops[k];
+    if (v >= 0 && v < limit && derived[v])
+      return true;
+  }
+  for (size_t k = 0; k < in->extra_args_len; ++k) {
+    int v = in->extra_args[k];
+    if (v >= 0 && v < limit && derived[v])
+      return true;
+  }
+  return false;
+}
+
+/*
+ * Stores to a local ALLOCA whose derived pointers never escape or get read
+ * (only pointer arithmetic/copies/PHIs and non-escaping stores) are dead.
+ */
+static void md_elim_writeonly_allocas(nyr_func_t *f) {
+  if (getenv("NYTRIX_NO_DSE_WRITEONLY_ALLOCA") || f->next_value <= 0)
+    return;
+  int limit = f->next_value;
+  bool *derived = calloc((size_t)limit, sizeof(bool));
+  if (!derived)
+    return;
+  for (size_t i = 0; i < f->len; ++i) {
+    const nyr_inst_t *al = &f->data[i];
+    if (al->op != NYIR_ALLOCA || al->dst < 0 || al->dst >= limit ||
+        (al->flags & NYIR_INST_F_CONSTANT_TIME) ||
+        (nyr_effective_effects(al) & NYIR_EFFECT_VOLATILE))
+      continue;
+    memset(derived, 0, (size_t)limit * sizeof(bool));
+    derived[al->dst] = true;
+    bool observed = false;
+    bool progress = true;
+    while (progress && !observed) {
+      progress = false;
+      for (size_t j = 0; j < f->len; ++j) {
+        const nyr_inst_t *in = &f->data[j];
+        if (in->op == NYIR_NOP || !md_uses_derived(in, derived, limit))
+          continue;
+        unsigned eff = nyr_effective_effects(in);
+        if (in->op == NYIR_COPY && in->dst >= 0 && in->dst < limit &&
+            in->a >= 0 && in->a < limit && derived[in->a] &&
+            !md_non_addr_uses_derived(in, derived, limit) && !(eff & MD_BARRIER)) {
+          if (!derived[in->dst]) {
+            derived[in->dst] = true;
+            progress = true;
+          }
+          continue;
+        }
+        if ((in->op == NYIR_ADD_I64 || in->op == NYIR_SUB_I64) &&
+            in->dst >= 0 && in->dst < limit && !(eff & MD_BARRIER)) {
+          bool a_der = in->a >= 0 && in->a < limit && derived[in->a];
+          bool b_der = in->b >= 0 && in->b < limit && derived[in->b];
+          bool other = false;
+          const int rest[] = {in->c, in->d, in->e, in->f};
+          for (size_t k = 0; k < 4; ++k)
+            if (rest[k] >= 0 && rest[k] < limit && derived[rest[k]])
+              other = true;
+          bool ok = !other && in->extra_args_len == 0 &&
+                    ((in->op == NYIR_ADD_I64 && (a_der ^ b_der)) ||
+                     (in->op == NYIR_SUB_I64 && a_der && !b_der));
+          if (ok) {
+            if (!derived[in->dst]) {
+              derived[in->dst] = true;
+              progress = true;
+            }
+            continue;
+          }
+        }
+        if (in->op == NYIR_PHI && in->dst >= 0 && in->dst < limit &&
+            in->a < 0 && in->b < 0 && in->c < 0 && in->extra_args_len == 0) {
+          if (!derived[in->dst]) {
+            derived[in->dst] = true;
+            progress = true;
+          }
+          continue;
+        }
+        if (md_is_store(in->op) && in->a >= 0 && in->a < limit &&
+            derived[in->a] && !md_non_addr_uses_derived(in, derived, limit) &&
+            !(eff & MD_BARRIER) && !(in->flags & NYIR_INST_F_CONSTANT_TIME)) {
+          continue;
+        }
+        observed = true;
+        break;
+      }
+    }
+    if (observed)
+      continue;
+    for (size_t j = 0; j < f->len; ++j) {
+      nyr_inst_t *in = &f->data[j];
+      if (md_is_store(in->op) && in->a >= 0 && in->a < limit &&
+          derived[in->a] && !md_non_addr_uses_derived(in, derived, limit) &&
+          !(nyr_effective_effects(in) & MD_BARRIER) &&
+          !(in->flags & NYIR_INST_F_CONSTANT_TIME)) {
+        nyr_inst_discard(in);
+      }
+    }
+  }
+  free(derived);
+}
+
 bool nyr_mem_dse(nyr_func_t *f) {
   if (!f || f->next_value == 0 || !f->len || getenv("NYTRIX_NO_MEM_DSE"))
     return true;
+  md_elim_writeonly_allocas(f);
   int *defs = nyr_build_defs(f);
   if (!defs)
     return false;
