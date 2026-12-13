@@ -1090,19 +1090,6 @@ static void add_member_completions(const char *line, int cursor) {
   }
 }
 
-char *repl_enhanced_completion_generator(const char *text, int state) {
-  (void)text;
-  (void)state;
-  return NULL;
-}
-
-char **repl_enhanced_completion(const char *text, int start, int end) {
-  (void)text;
-  (void)start;
-  (void)end;
-  return NULL;
-}
-
 char **nytrix_get_completions_for_prefix(const char *prefix,
                                          size_t *out_count) {
   if (matches) {

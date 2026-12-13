@@ -340,6 +340,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                           .dst = shift_val,
                                           .a = -1,
                                           .b = -1,
+                                          .c = -1,
+                                          .d = -1,
+                                          .e = -1,
+                                          .f = -1,
                                           .imm = shift,
                                           .range = {.has_min = true,
                                                     .has_max = true,
@@ -349,6 +353,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                               .dst = shifted_x,
                                               .a = x,
                                               .b = shift_val,
+                                              .c = -1,
+                                              .d = -1,
+                                              .e = -1,
+                                              .f = -1,
                                               .effects = NYIR_EFFECT_NONE};
                 nyr_strength_apply_result_metadata(&f->data[i + 1], plus_meta);
                 f->data[i + 1].range = (nyr_range_t){0};
@@ -356,6 +364,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                               .dst = shifted_c,
                                               .a = -1,
                                               .b = -1,
+                                              .c = -1,
+                                              .d = -1,
+                                              .e = -1,
+                                              .f = -1,
                                               .imm = shifted_addend,
                                               .range = {.has_min = true,
                                                         .has_max = true,
@@ -365,6 +377,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                               .dst = old_dst,
                                               .a = shifted_x,
                                               .b = shifted_c,
+                                              .c = -1,
+                                              .d = -1,
+                                              .e = -1,
+                                              .f = -1,
                                               .effects = NYIR_EFFECT_NONE};
                 nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
                 rewrote = true;
@@ -526,6 +542,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                   .dst = k_const,
                                   .a = -1,
                                   .b = -1,
+                                  .c = -1,
+                                  .d = -1,
+                                  .e = -1,
+                                  .f = -1,
                                   .imm = combined_factor,
                                   .range = {.has_min = true,
                                             .has_max = true,
@@ -535,6 +555,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                       .dst = multiply_by_k,
                                       .a = x,
                                       .b = k_const,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         nyr_strength_apply_result_metadata(
             &f->data[i + 1],
@@ -544,6 +568,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                       .dst = scaled_c,
                                       .a = -1,
                                       .b = -1,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .imm = scaled_addend,
                                       .range = {.has_min = true,
                                                 .has_max = true,
@@ -554,6 +582,10 @@ static bool nyr_strength_combine_scaled_add(nyr_func_t *f) {
                                       .dst = old_dst,
                                       .a = multiply_by_k,
                                       .b = scaled_c,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         nyr_strength_apply_result_metadata(&f->data[i + 3], metadata);
         if (nyr_strength_trace_enabled())
@@ -1350,12 +1382,23 @@ strength_reduce_pass:
       }
       memmove(&f->data[i + 1], &f->data[i], (f->len - i) * sizeof(nyr_inst_t));
       f->len++;
-      f->data[i] = (nyr_inst_t){
-          .op = NYIR_CONST_I64, .dst = shift_value, .a = -1, .b = -1, .imm = 1};
+      f->data[i] = (nyr_inst_t){.op = NYIR_CONST_I64,
+                                .dst = shift_value,
+                                .a = -1,
+                                .b = -1,
+                                .c = -1,
+                                .d = -1,
+                                .e = -1,
+                                .f = -1,
+                                .imm = 1};
       f->data[i + 1] = (nyr_inst_t){.op = NYIR_SHL_I64,
                                     .dst = saved_dst,
                                     .a = saved_a,
                                     .b = shift_value,
+                                    .c = -1,
+                                    .d = -1,
+                                    .e = -1,
+                                    .f = -1,
                                     .effects = NYIR_EFFECT_NONE};
       nyr_strength_apply_result_metadata(&f->data[i + 1], metadata);
       i++;
@@ -1417,11 +1460,19 @@ strength_reduce_pass:
                                   .dst = shift_value,
                                   .a = -1,
                                   .b = -1,
+                                  .c = -1,
+                                  .d = -1,
+                                  .e = -1,
+                                  .f = -1,
                                   .imm = (int64_t)shift};
         f->data[i + 1] = (nyr_inst_t){.op = NYIR_SHL_I64,
                                       .dst = saved_dst,
                                       .a = other,
                                       .b = shift_value,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         nyr_strength_apply_result_metadata(&f->data[i + 1], metadata);
         i++; /* skip the SHL we just inserted */
@@ -1484,16 +1535,28 @@ strength_reduce_pass:
                                   .dst = shift_imm,
                                   .a = -1,
                                   .b = -1,
+                                  .c = -1,
+                                  .d = -1,
+                                  .e = -1,
+                                  .f = -1,
                                   .imm = shift_amt};
         f->data[i + 1] = (nyr_inst_t){.op = NYIR_SHL_I64,
                                       .dst = shift_res,
                                       .a = saved_a,
                                       .b = shift_imm,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         f->data[i + 2] = (nyr_inst_t){.op = NYIR_ADD_I64,
                                       .dst = saved_dst,
                                       .a = shift_res,
                                       .b = saved_a,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         nyr_strength_apply_result_metadata(&f->data[i + 2], metadata);
         i += 2;
@@ -1529,16 +1592,28 @@ strength_reduce_pass:
                                   .dst = shift_imm,
                                   .a = -1,
                                   .b = -1,
+                                  .c = -1,
+                                  .d = -1,
+                                  .e = -1,
+                                  .f = -1,
                                   .imm = shift_amt};
         f->data[i + 1] = (nyr_inst_t){.op = NYIR_SHL_I64,
                                       .dst = shift_res,
                                       .a = saved_a,
                                       .b = shift_imm,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         f->data[i + 2] = (nyr_inst_t){.op = NYIR_SUB_I64,
                                       .dst = saved_dst,
                                       .a = shift_res,
                                       .b = saved_a,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1,
                                       .effects = NYIR_EFFECT_NONE};
         nyr_strength_apply_result_metadata(&f->data[i + 2], metadata);
         i += 2;
@@ -1776,33 +1851,61 @@ strength_reduce_pass:
                                     .dst = sign_shift_value,
                                     .a = -1,
                                     .b = -1,
+                                    .c = -1,
+                                    .d = -1,
+                                    .e = -1,
+                                    .f = -1,
                                     .imm = 63};
           f->data[i + 1] = (nyr_inst_t){.op = NYIR_SAR_I64,
                                         .dst = sign_value,
                                         .a = saved_a,
-                                        .b = sign_shift_value};
+                                        .b = sign_shift_value,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1};
           f->data[i + 2] = (nyr_inst_t){.op = NYIR_CONST_I64,
                                         .dst = mask_value,
                                         .a = -1,
                                         .b = -1,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1,
                                         .imm = replacement};
           f->data[i + 3] = (nyr_inst_t){.op = NYIR_AND_I64,
                                         .dst = bias_value,
                                         .a = sign_value,
-                                        .b = mask_value};
+                                        .b = mask_value,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1};
           f->data[i + 4] = (nyr_inst_t){.op = NYIR_ADD_I64,
                                         .dst = biased_value,
                                         .a = saved_a,
-                                        .b = bias_value};
+                                        .b = bias_value,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1};
           f->data[i + 5] = (nyr_inst_t){.op = NYIR_CONST_I64,
                                         .dst = shift_value,
                                         .a = -1,
                                         .b = -1,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1,
                                         .imm = shift};
           f->data[i + 6] = (nyr_inst_t){.op = NYIR_SAR_I64,
                                         .dst = saved_dst,
                                         .a = biased_value,
-                                        .b = shift_value};
+                                        .b = shift_value,
+                                        .c = -1,
+                                        .d = -1,
+                                        .e = -1,
+                                        .f = -1};
           nyr_strength_apply_result_metadata(&f->data[i + 6], metadata);
           if (nyr_strength_trace_enabled())
             ny_dbg_heuristic_event(
@@ -1839,11 +1942,19 @@ strength_reduce_pass:
                                   .dst = imm_value,
                                   .a = -1,
                                   .b = -1,
+                                  .c = -1,
+                                  .d = -1,
+                                  .e = -1,
+                                  .f = -1,
                                   .imm = replacement};
         f->data[i + 1] = (nyr_inst_t){.op = replacement_op,
                                       .dst = saved_dst,
                                       .a = saved_a,
-                                      .b = imm_value};
+                                      .b = imm_value,
+                                      .c = -1,
+                                      .d = -1,
+                                      .e = -1,
+                                      .f = -1};
         nyr_strength_apply_result_metadata(&f->data[i + 1], metadata);
         ++i;
       } else if (divisor > 1) {

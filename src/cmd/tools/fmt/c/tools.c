@@ -1,7 +1,7 @@
 /*
  * C formatting and AST analysis profiles owned by the native formatter.
  */
-#include "c_database.c"
+#include "database.c"
 static const char fmt_c_style[] =
     "--style={BasedOnStyle: LLVM, Language: Cpp, IndentWidth: 2, TabWidth: 2, UseTab: Never, "
     "ColumnLimit: 100, BreakBeforeBraces: Attach, DerivePointerAlignment: false, PointerAlignment: "

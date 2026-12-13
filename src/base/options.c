@@ -8222,6 +8222,27 @@ static void ny_options_parse_expanded(ny_options *opt, int argc, char **argv) {
     opt->native_backend_raw = "llvm";
     opt->native_backend_explicit = true;
   }
+  /*
+   * Running a file or -c string defaults to an NYR native build (compile then
+   * exec, LLVM fallback kept) because it compiles far faster than the LLVM
+   * JIT. NYTRIX_DEFAULT_RUN=jit restores the JIT default. The REPL always
+   * uses the JIT; an explicit --run/--jit always wins.
+   * Plain host runs only: an explicit backend (cross targets such as
+   * `--native-backend x86`) or an artifact dump keeps the JIT route, which
+   * never links a foreign object on the host.
+   */
+  if (!opt->run_aot && !opt->run_jit && !opt->emit_only && !opt->output_file &&
+      !opt->nyr_run && (opt->input_file || opt->command_string) &&
+      opt->mode != NY_MODE_REPL && !opt->repl_explicit && !opt->repl_plain &&
+      !opt->native_backend_explicit && !opt->emit_ir_path &&
+      !opt->emit_ir_pre_path && !opt->emit_asm_path && !opt->emit_bc_path &&
+      !opt->emit_wasm_path && !opt->emit_artifact_path) {
+    const char *def_run = getenv("NYTRIX_DEFAULT_RUN");
+    if (!def_run || strcmp(def_run, "jit") != 0) {
+      opt->run_aot = true;
+      opt->run_default_native = true;
+    }
+  }
   if (opt->output_file || opt->run_aot)
     ny_select_host_native_backend_for_artifact(opt, opt->argv0 ? opt->argv0 : "ny");
   if (opt->run_aot)

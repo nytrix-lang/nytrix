@@ -145,10 +145,8 @@ char *repl_assignment_target(const char *src);
 int is_input_complete(const char *src);
 void count_unclosed(const char *src, int *out_paren, int *out_brack,
                     int *out_brace, int *out_in_str);
-void print_incomplete_hint(const char *src);
 int repl_calc_indent(const char *src);
 int is_repl_stmt(const char *src);
-int repl_pre_input_hook(void);
 enum {
   REPL_SEL_NONE = 0,
   REPL_SEL_LINEAR = 1,
@@ -159,11 +157,7 @@ void repl_highlight_line(const char *line);
 void repl_highlight_line_ex(const char *line, int cursor_pos,
                             const char *ml_prompt, int sel_start, int sel_end,
                             int sel_mode);
-void repl_redisplay(void);
 void repl_reset_redisplay(void);
-void repl_display_match_list(char **matches, int len, int max);
-char **repl_enhanced_completion(const char *text, int start, int end);
-char *repl_enhanced_completion_generator(const char *text, int state);
 int is_persistent_def(const char *src);
 void repl_update_docs(doc_list_t *dl, const char *src);
 void repl_print_error_snippet(const char *src, int line, int col);

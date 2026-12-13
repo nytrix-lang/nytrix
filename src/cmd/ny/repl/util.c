@@ -775,22 +775,6 @@ int is_input_complete(const char *src) {
   return (p == 0 && b == 0 && c == 0 && s == 0);
 }
 
-void print_incomplete_hint(const char *src) {
-  int p, b, c;
-  count_unclosed(src, &p, &b, &c, NULL);
-  if (p > 0 || b > 0 || c > 0) {
-    printf("%s  ", clr(NY_CLR_GRAY));
-    if (p > 0)
-      printf("(missing %d ')') ", p);
-    if (b > 0)
-      printf("(missing %d ']') ", b);
-    if (c > 0)
-      printf("(missing %d '}') ", c);
-    printf("(use :cancel to abort)");
-    printf("%s\n", clr(NY_CLR_RESET));
-  }
-}
-
 #ifndef _WIN32
 #include <sys/ioctl.h>
 #endif
@@ -828,8 +812,6 @@ int repl_calc_indent(const char *src) {
   int level = p + b + c;
   return level > 0 ? level * 2 : 0;
 }
-
-int repl_pre_input_hook(void) { return 0; }
 
 void repl_print_error_snippet(const char *src, int line, int col) {
   fprintf(stderr, "Error at %d:%d\n", line, col);

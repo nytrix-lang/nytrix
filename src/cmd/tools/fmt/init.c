@@ -37,7 +37,7 @@
 static int fmt_collect_via_library(const char *const *roots, size_t root_count,
                                    const char *mode, StrVec *out);
 #include "core.c"
-#include "c_tools.c"
+#include "c/tools.c"
 
 /*
  * Deterministic Nytrix formatter property smoke tests.  The formatter is used

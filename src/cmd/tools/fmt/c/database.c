@@ -60,7 +60,7 @@ static char *fmt_db_string(const char **cursor) {
           if (!isxdigit(h))
             goto bad;
           ++p;
-          code = code * 16 + (h <= '9' ? h - '0' : (unsigned)(tolower(h) - 'a' + 10));
+          code = code * 16 + (unsigned)(h <= '9' ? h - '0' : tolower(h) - 'a' + 10);
         }
         /*
          * Reject embedded NUL and surrogate code units rather than alter paths.

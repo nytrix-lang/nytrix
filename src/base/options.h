@@ -226,6 +226,9 @@ typedef struct {
    * linked. This is an explicit whole-program/LTO build mode. */
   bool llvm_lto;
   bool native_backend_explicit;
+  /* Set when `ny file` took the default NYR native run (not --run=aot):
+   * the entry then exits 0 like the JIT instead of with its tail value. */
+  bool run_default_native;
   bool native_enable_cf_mem2reg;
   bool callgraph;
   bool callgraph_json;

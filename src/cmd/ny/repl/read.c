@@ -129,8 +129,6 @@ static int repl_set_buffer_text(char **pbuf, int *cap, int *len, int *pos,
   return 1;
 }
 
-void ny_readline_init(void) {}
-
 void ny_readline_add_history(const char *line) {
   if (!line || !*line)
     return;

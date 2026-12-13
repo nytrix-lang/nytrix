@@ -983,6 +983,31 @@ def _compiler_activity(pid: int) -> str:
             driver = cmd
     return compiler or driver
 
+def run_backend_unit_tests(build_root, kind, build_jobs) -> int:
+    """Build and run ny-backend-test (in-process NYR backend drivers)."""
+    bdir = cmake_build_dir(build_root, kind)
+    step("build backend unit tests")
+    built = subprocess.run(
+        ["cmake", "--build", str(bdir), "--target", "ny-backend-test",
+         "--parallel", str(build_jobs)],
+        cwd=str(ROOT),
+    )
+    if built.returncode != 0:
+        err("backend unit test build failed")
+        return built.returncode
+    exe = next((c for c in (bdir / "ny-backend-test", bdir / "Release" / "ny-backend-test",
+                            bdir / "ny-backend-test.exe")
+                if c.is_file()), None)
+    if exe is None:
+        err("ny-backend-test missing from build output")
+        return 1
+    step("run backend unit tests")
+    ran = subprocess.run([str(exe)], cwd=str(ROOT))
+    if ran.returncode != 0:
+        err("backend unit tests failed")
+    return ran.returncode
+
+
 def _flock_holder_pids(path: Path) -> list[int]:
     if os.name == "nt" or not path.exists():
         return []
@@ -6166,6 +6191,12 @@ def _run_test_impl(build_root: Path, kind: str, jobs: int, extra: list[str]) -> 
         if scaling_run.returncode != 0:
             err("backend scaling driver failed")
             return scaling_run.returncode
+        # The in-process backend regression drivers are a separate
+        # EXCLUDE_FROM_ALL binary so routine `ny` builds skip them; build and
+        # run them here on the preflight path.
+        rc = run_backend_unit_tests(build_root, kind, build_jobs)
+        if rc != 0:
+            return rc
     elif not focused_run:
         log("TEST", "skipping auxiliary preflight drivers and CTests by default; use --with-preflight")
     suite_core_ny = trace_dir / "core.ny.shared"

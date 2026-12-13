@@ -16,7 +16,6 @@
 #include "base/subprocess.h"
 #include "cmd/ny/pkg.h"
 #include "code/lang/ny/pipeline/embedding.h"
-#include "code/test/backend/registry.h"
 #include "code/backend/lower/native.h"
 #include "code/backend/runtime/runtime.h"
 #include "code/backend/runtime/shared.h"
@@ -2271,6 +2270,39 @@ static void ny_report_peak_rss(const ny_options *opt) {
 #endif
 }
 
+/*
+ * Run the in-process backend regression drivers, which live in the sibling
+ * ny-backend-test binary so routine compiler builds skip them.
+ */
+static int ny_exec_backend_test_tool(const char *group) {
+#ifndef _WIN32
+  char self[PATH_MAX];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+  if (n > 0) {
+    self[n] = '\0';
+    char *slash = strrchr(self, '/');
+    char tool[PATH_MAX];
+    if (slash) {
+      *slash = '\0';
+      if (snprintf(tool, sizeof(tool), "%s/ny-backend-test", self) <
+              (int)sizeof(tool) &&
+          access(tool, X_OK) == 0) {
+        char *tool_argv[] = {tool, (char *)group, NULL};
+        execv(tool, tool_argv);
+        perror("ny: exec ny-backend-test");
+        return 127;
+      }
+    }
+  }
+#endif
+  (void)group;
+  fprintf(stderr,
+          "ny: backend tests are built on demand: run `cmake --build <build-dir> "
+          "--target ny-backend-test` (./make check --with-preflight does it), "
+          "then <build-dir>/ny-backend-test [GROUP]\n");
+  return 2;
+}
+
 int main(int argc, char **argv, char **envp) {
 #if defined(__GLIBC__)
   /*
@@ -2332,6 +2364,10 @@ int main(int argc, char **argv, char **envp) {
   if (ny_argv_has_flag(argc, argv, "--nytrix-embed-test"))
     return nytrix_embedding_test();
   for (int i = 1; i < argc; ++i) {
+    /*
+     * The backend drivers are a separate, on-demand binary (see
+     * src/code/test/backend/run.cmake); forward to it.
+     */
     static const char option[] = "--backend-test";
     static const char option_prefix[] = "--backend-test=";
     static const char legacy_option[] = "--ir-opt-test";
@@ -2340,13 +2376,13 @@ int main(int argc, char **argv, char **envp) {
         strcmp(argv[i], legacy_option) == 0) {
       const char *name =
           i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : NULL;
-      return nyr_backend_test_run(name);
+      return ny_exec_backend_test_tool(name);
     }
     if (strncmp(argv[i], option_prefix, sizeof(option_prefix) - 1) == 0)
-      return nyr_backend_test_run(argv[i] + sizeof(option_prefix) - 1);
+      return ny_exec_backend_test_tool(argv[i] + sizeof(option_prefix) - 1);
     if (strncmp(argv[i], legacy_option_prefix,
                 sizeof(legacy_option_prefix) - 1) == 0)
-      return nyr_backend_test_run(argv[i] + sizeof(legacy_option_prefix) - 1);
+      return ny_exec_backend_test_tool(argv[i] + sizeof(legacy_option_prefix) - 1);
   }
 
   bool trace_requested = ny_argv_has_flag(argc, argv, "-trace") ||

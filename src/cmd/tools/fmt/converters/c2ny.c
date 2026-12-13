@@ -4195,7 +4195,10 @@ static bool cny_ny_print_expression(cny_sb_t *out, const nyr_func_t *f,
       supported = false;
       break;
     }
-    char *dst = expr[in->dst];
+    /*
+     * Format into scratch: an operand may alias the destination slot.
+     */
+    char dst[512];
     int n = -1;
     if (in->op == NYIR_LOAD_LOCAL && in->imm >= 0 &&
         (uint64_t)in->imm < f->param_count)
@@ -4225,6 +4228,8 @@ static bool cny_ny_print_expression(cny_sb_t *out, const nyr_func_t *f,
     }
     if (n < 0 || n >= 512)
       supported = false;
+    else
+      memcpy(expr[in->dst], dst, (size_t)n + 1);
   }
   if (result < 0)
     supported = false;

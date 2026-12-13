@@ -31,6 +31,19 @@ __extension__ typedef __int128 ny_i128;
 __extension__ typedef unsigned __int128 ny_u128;
 #endif
 
+/* |x| as an unsigned value; well-defined for INT64_MIN. */
+static inline uint64_t ny_magnitude_i64(int64_t x) {
+  return x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
+}
+static inline uint64_t ny_gcd_u64(uint64_t a, uint64_t b) {
+  while (b) {
+    uint64_t t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN 1

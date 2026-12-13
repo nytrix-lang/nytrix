@@ -78,13 +78,7 @@ static inline bool ny_strbuf_append(ny_strbuf_t *b, const char *s) {
 }
 
 static inline bool ny_strbuf_append_c(ny_strbuf_t *b, char c) {
-  if (!b)
-    return false;
-  if (!ny_strbuf_reserve(b, 2))
-    return false;
-  b->data[b->len++] = c;
-  b->data[b->len] = '\0';
-  return true;
+  return ny_strbuf_append_n(b, &c, 1);
 }
 
 static inline bool ny_strbuf_vappendf(ny_strbuf_t *b, const char *fmt,
@@ -102,6 +96,10 @@ static inline bool ny_strbuf_vappendf(ny_strbuf_t *b, const char *fmt,
   return true;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+static inline bool ny_strbuf_appendf(ny_strbuf_t *b, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+#endif
 static inline bool ny_strbuf_appendf(ny_strbuf_t *b, const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);

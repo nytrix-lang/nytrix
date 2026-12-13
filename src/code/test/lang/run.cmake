@@ -87,7 +87,7 @@ if (DEFINED NYTRIX_ROOT)
   if (NYTRIX_USE_LLVM AND TARGET ny-full)
     add_executable(ny-module-identity-test
       "${NY_TEST_LANG_NY_MODULE_IDENTITY}"
-      $<TARGET_OBJECTS:nytrix_compiler>
+      ${NYTRIX_COMPILER_OBJECTS}
       $<TARGET_OBJECTS:nytrix_runtime>
     )
     add_dependencies(ny-module-identity-test nytrix_version_header std)

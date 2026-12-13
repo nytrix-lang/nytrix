@@ -215,7 +215,15 @@ static inline void nyr_opt_phi(nyr_func_t *f, int64_t pred0, int value0,
     exit(2);
   inc[0] = (nyr_phi_incoming_t){.predecessor_label = pred0, .value = value0};
   inc[1] = (nyr_phi_incoming_t){.predecessor_label = pred1, .value = value1};
-  nyr_inst_t inst = {.op = NYIR_PHI, .dst = -1, .phi_incoming_len = 2};
+  nyr_inst_t inst = {.op = NYIR_PHI,
+                     .dst = -1,
+                     .a = -1,
+                     .b = -1,
+                     .c = -1,
+                     .d = -1,
+                     .e = -1,
+                     .f = -1,
+                     .phi_incoming_len = 2};
   inst.phi_incoming = inc;
   nyr_ir_emit(f, inst);
 }

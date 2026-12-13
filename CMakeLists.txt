@@ -1550,8 +1550,60 @@ if (NOT DEFINED NYTRIX_CORE_PATH OR NYTRIX_CORE_PATH STREQUAL "")
 endif()
 string(REPLACE "\\" "/" NYTRIX_CORE_PATH "${NYTRIX_CORE_PATH}")
 
+# Sources of the neutral NYIR backend library (libnyr.a). Shared with
+# nytrix_compiler through the nyr_core object library below.
+function(nytrix_nyr_sources out)
+  file(GLOB _srcs CONFIGURE_DEPENDS
+    "${NYTRIX_ROOT}/src/base/*.c"
+    "${NYTRIX_ROOT}/src/code/backend/core/*.c"
+    "${NYTRIX_ROOT}/src/code/backend/core/cache/profile.c"
+    ${SRC_BACKEND_PASSES}
+    "${NYTRIX_ROOT}/src/code/backend/lower/*.c"
+    "${NYTRIX_ROOT}/src/code/backend/mach/*.c"
+    "${NYTRIX_ROOT}/src/code/backend/mach/arch/*/*.c"
+    "${NYTRIX_ROOT}/src/code/backend/core/target.c"
+    "${NYTRIX_ROOT}/src/code/backend/core/ops.c"
+  )
+  list(FILTER _srcs EXCLUDE REGEX
+    "/(emit|tier|report|oracle|portable|embedding)\\.c$")
+  list(FILTER _srcs EXCLUDE REGEX "backend/mach/emit/llvm")
+  list(FILTER _srcs EXCLUDE REGEX "backend/mach/arch/x86/fallback\\.c$")
+  # The C source loader/debug adapter is a frontend service. Keep it out of
+  # the neutral NYIR backend library.
+  list(FILTER _srcs EXCLUDE REGEX "/src/base/(loader|dbg)\\.c$")
+  list(REMOVE_DUPLICATES _srcs)
+  set(${out} ${_srcs} PARENT_SCOPE)
+endfunction()
+
+option(NYTRIX_NO_NYR_CORE
+  "Compile the backend sources separately for libnyr.a and nytrix_compiler" OFF)
+set(NYR_CORE_SOURCES)
+if (NYTRIX_USE_LLVM AND NOT NYTRIX_NO_NYR_CORE AND
+    CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  # A source both targets build is compiled once when it does not test any
+  # macro whose value differs between them (libnyr.a defines the
+  # runtime-only/no-LLVM set; nytrix_compiler the LLVM/Z3/install set).
+  # Files that do test one stay compiled per target.
+  nytrix_nyr_sources(_nyr_candidates)
+  foreach(_src IN LISTS _nyr_candidates)
+    if (NOT _src IN_LIST SRC_COMPILER)
+      continue()
+    endif()
+    file(STRINGS "${_src}" _target_macros REGEX
+      "NYTRIX_USE_LLVM|NYTRIX_RUNTIME_ONLY|NYR_NO_EVAL|NYTRIX_NO_OPENMP|NYTRIX_HAS_Z3|NYTRIX_CORE_PATH|NYTRIX_INSTALL_DATADIR|VERBOSE_BUILD|NYTRIX_HAS_LLVM_CONSTANT_PTR_AUTH|_OPENMP")
+    if (NOT _target_macros)
+      list(APPEND NYR_CORE_SOURCES "${_src}")
+    endif()
+  endforeach()
+endif()
+
 if (NYTRIX_USE_LLVM)
-  add_library(nytrix_compiler OBJECT ${SRC_COMPILER})
+  set(_nytrix_compiler_src ${SRC_COMPILER})
+  if (NYR_CORE_SOURCES)
+    list(REMOVE_ITEM _nytrix_compiler_src ${NYR_CORE_SOURCES})
+  endif()
+  add_library(nytrix_compiler OBJECT ${_nytrix_compiler_src})
   set_property(TARGET nytrix_compiler PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_dependencies(nytrix_compiler nytrix_version_header)
   nytrix_apply_compile_perf_flags(nytrix_compiler)
@@ -1622,6 +1674,24 @@ if (NYTRIX_USE_LLVM)
   if (WIN32 AND NYTRIX_WINSDK_CFLAGS)
     target_compile_options(nytrix_compiler PRIVATE ${NYTRIX_WINSDK_CFLAGS})
   endif()
+  # Shared backend objects (see NYR_CORE_SOURCES). Built with the compiler's
+  # flags plus PIC, then linked into both libnyr.a and every nytrix_compiler
+  # consumer, so each of these sources compiles once instead of twice.
+  if (NYR_CORE_SOURCES)
+    add_library(nyr_core OBJECT ${NYR_CORE_SOURCES})
+    set_property(TARGET nyr_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+    add_dependencies(nyr_core nytrix_version_header)
+    target_include_directories(nyr_core PRIVATE
+      "$<TARGET_PROPERTY:nytrix_compiler,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(nyr_core PRIVATE
+      "$<TARGET_PROPERTY:nytrix_compiler,COMPILE_DEFINITIONS>")
+    target_compile_options(nyr_core PRIVATE
+      "$<TARGET_PROPERTY:nytrix_compiler,COMPILE_OPTIONS>")
+    set(NYTRIX_COMPILER_OBJECTS
+      "$<TARGET_OBJECTS:nytrix_compiler>" "$<TARGET_OBJECTS:nyr_core>")
+  else()
+    set(NYTRIX_COMPILER_OBJECTS "$<TARGET_OBJECTS:nytrix_compiler>")
+  endif()
 else()
   set(_nytrix_nollvm_src ${SRC_COMPILER})
   list(FILTER _nytrix_nollvm_src EXCLUDE REGEX "backend/mach/emit/llvm")
@@ -1633,6 +1703,7 @@ else()
   list(FILTER _nytrix_nollvm_src EXCLUDE REGEX "wire/cache\\.c$")
 
   add_library(nytrix_compiler OBJECT ${_nytrix_nollvm_src})
+  set(NYTRIX_COMPILER_OBJECTS "$<TARGET_OBJECTS:nytrix_compiler>")
   set_property(TARGET nytrix_compiler PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_dependencies(nytrix_compiler nytrix_version_header)
   nytrix_apply_compile_perf_flags(nytrix_compiler)
@@ -1742,7 +1813,7 @@ if (NYTRIX_USE_LLVM)
   add_executable(ny-full
     "${NYTRIX_ROOT}/src/cmd/ny/main.c"
     "${NYTRIX_ROOT}/src/cmd/ny/pkg.c"
-    $<TARGET_OBJECTS:nytrix_compiler>
+    ${NYTRIX_COMPILER_OBJECTS}
     $<TARGET_OBJECTS:nytrix_runtime>
   )
   include("${NYTRIX_ROOT}/src/code/test/backend/run.cmake")
@@ -2402,7 +2473,7 @@ add_dependencies(ny-test ny-fmt ny-perf ny-doc ny-make)
 if (NYTRIX_BUILD_LSP)
   add_executable(ny-lsp
     "${NYTRIX_ROOT}/src/cmd/tools/ide/lsp/main.c"
-    $<TARGET_OBJECTS:nytrix_compiler>
+    ${NYTRIX_COMPILER_OBJECTS}
     $<TARGET_OBJECTS:nytrix_runtime>
   )
   add_dependencies(ny-lsp nytrix_version_header)
@@ -2771,7 +2842,7 @@ if (NYTRIX_USE_LLVM)
   if (UNIX)
     add_executable(ny-backend-scaling-test
       "${NYTRIX_ROOT}/src/code/test/backend/core/monolithic_scaling.c"
-      $<TARGET_OBJECTS:nytrix_compiler>
+      ${NYTRIX_COMPILER_OBJECTS}
       $<TARGET_OBJECTS:nytrix_runtime>
     )
     add_dependencies(ny-backend-scaling-test nytrix_version_header std)
@@ -2821,7 +2892,7 @@ if (NYTRIX_USE_LLVM)
     # aggregate optimizer suite.
     add_executable(ny-tv-smt-test
       "${NYTRIX_ROOT}/src/code/test/backend/passes/verify/tv_smt_semantics.c"
-      $<TARGET_OBJECTS:nytrix_compiler>
+      ${NYTRIX_COMPILER_OBJECTS}
       $<TARGET_OBJECTS:nytrix_runtime>
     )
     add_dependencies(ny-tv-smt-test nytrix_version_header std)
@@ -2865,7 +2936,7 @@ if (NYTRIX_USE_LLVM)
 endif()
 
 if (NYTRIX_BUILD_SHARED AND NOT WIN32 AND NYTRIX_USE_LLVM)
-  add_library(nytrixrt SHARED "${RT_INIT}" $<TARGET_OBJECTS:nytrix_compiler>)
+  add_library(nytrixrt SHARED "${RT_INIT}" ${NYTRIX_COMPILER_OBJECTS})
   add_dependencies(nytrixrt nytrix_version_header)
   add_dependencies(nytrixrt std)
   nytrix_apply_size_flags(nytrixrt)
@@ -3049,24 +3120,7 @@ endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-  file(GLOB NYR_SOURCES CONFIGURE_DEPENDS
-    "${NYTRIX_ROOT}/src/base/*.c"
-    "${NYTRIX_ROOT}/src/code/backend/core/*.c"
-    "${NYTRIX_ROOT}/src/code/backend/core/cache/profile.c"
-    ${SRC_BACKEND_PASSES}
-    "${NYTRIX_ROOT}/src/code/backend/lower/*.c"
-    "${NYTRIX_ROOT}/src/code/backend/mach/*.c"
-    "${NYTRIX_ROOT}/src/code/backend/mach/arch/*/*.c"
-    "${NYTRIX_ROOT}/src/code/backend/core/target.c"
-    "${NYTRIX_ROOT}/src/code/backend/core/ops.c"
-  )
-  list(FILTER NYR_SOURCES EXCLUDE REGEX
-    "/(emit|tier|report|oracle|portable|embedding)\\.c$")
-  list(FILTER NYR_SOURCES EXCLUDE REGEX "backend/mach/emit/llvm")
-  list(FILTER NYR_SOURCES EXCLUDE REGEX "backend/mach/arch/x86/fallback\\.c$")
-  # The C source loader/debug adapter is a frontend service. Keep it out of
-  # the neutral NYIR backend library.
-  list(FILTER NYR_SOURCES EXCLUDE REGEX "/src/base/(loader|dbg)\\.c$")
+  nytrix_nyr_sources(NYR_SOURCES)
   foreach(NYR_SOURCE IN LISTS NYR_SOURCES)
     file(STRINGS "${NYR_SOURCE}" NYR_FRONTEND_INCLUDES
       REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"](code/lang/|cmd/ny/|sema/)")
@@ -3077,6 +3131,13 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   endforeach()
   list(APPEND NYR_SOURCES "${NYTRIX_ROOT}/src/code/backend/core/abi.c")
   list(APPEND NYR_SOURCES "${NYTRIX_ROOT}/src/code/backend/core/common.c")
+  list(REMOVE_DUPLICATES NYR_SOURCES)
+  if (TARGET nyr_core)
+    # Shared objects compile once (see NYR_CORE_SOURCES); the rest keep the
+    # runtime-only/no-LLVM definitions below.
+    list(REMOVE_ITEM NYR_SOURCES ${NYR_CORE_SOURCES})
+    list(APPEND NYR_SOURCES $<TARGET_OBJECTS:nyr_core>)
+  endif()
   add_library(nyr STATIC ${NYR_SOURCES})
   add_dependencies(nyr nytrix_version_header)
   target_link_libraries(nyr PUBLIC ${CMAKE_DL_LIBS})

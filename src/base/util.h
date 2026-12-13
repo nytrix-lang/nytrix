@@ -172,13 +172,15 @@ static inline uint64_t ny_hash64(const void *data, size_t len) {
 static inline uint64_t ny_hash64_cstr(const char *s) {
   return ny_hash64_fast_cstr(s);
 }
-static inline uint32_t ny_hash32_cstr(const char *s) {
-  uint32_t h = NY_FNV1A32_OFFSET_BASIS;
-  for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
-    h ^= *p;
-    h *= NY_FNV1A32_PRIME;
-  }
+/* Continue a 32-bit FNV-1a hash over the bytes of a NUL-terminated string.
+ * Bytes are hashed unsigned. Chain calls to hash composite keys. */
+static inline uint32_t ny_fnv1a32_str(uint32_t h, const char *s) {
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+    h = (h ^ *p) * NY_FNV1A32_PRIME;
   return h;
+}
+static inline uint32_t ny_hash32_cstr(const char *s) {
+  return ny_fnv1a32_str(NY_FNV1A32_OFFSET_BASIS, s ? s : "");
 }
 static inline uint64_t ny_hash64_u64(uint64_t seed, uint64_t v) {
   return ny_fnv1a64(&v, sizeof(v), seed ? seed : NY_FNV1A64_OFFSET_BASIS);

@@ -93,8 +93,42 @@ file(WRITE "${NYR_BACKEND_TEST_REGISTRY_TEMPLATE}"
 configure_file("${NYR_BACKEND_TEST_REGISTRY_TEMPLATE}"
   "${NYR_BACKEND_TEST_REGISTRY}" COPYONLY)
 
-target_sources(ny-full PRIVATE
+# The in-process backend drivers live in their own executable so routine
+# compiler builds (`./make ny`, the `ny` target) skip ~170 test translation
+# units. It is EXCLUDE_FROM_ALL: `./make check --with-preflight`, the bench
+# preflight and the nyr-backend-tests CTest build it on demand, and
+# `ny-full --backend-test[=GROUP]` execs it when it sits beside ny-full.
+set(NYR_BACKEND_TEST_MAIN "${NYR_BACKEND_TEST_DIR}/main.c")
+set(NYR_BACKEND_TEST_MAIN_TEMPLATE "${NYR_BACKEND_TEST_MAIN}.in")
+file(WRITE "${NYR_BACKEND_TEST_MAIN_TEMPLATE}"
+  "#include \"code/test/backend/registry.h\"\n"
+  "int main(int argc, char **argv) {\n"
+  "  return nyr_backend_test_run(argc > 1 ? argv[1] : 0);\n"
+  "}\n")
+configure_file("${NYR_BACKEND_TEST_MAIN_TEMPLATE}"
+  "${NYR_BACKEND_TEST_MAIN}" COPYONLY)
+
+add_executable(ny-backend-test EXCLUDE_FROM_ALL
+  "${NYR_BACKEND_TEST_MAIN}"
   ${NYR_BACKEND_TEST_SOURCES}
   "${NYR_BACKEND_TEST_REGISTRY}"
+  ${NYTRIX_COMPILER_OBJECTS}
+  $<TARGET_OBJECTS:nytrix_runtime>
 )
-target_include_directories(ny-full PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+add_dependencies(ny-backend-test nytrix_version_header)
+# Mirror ny-full's final compile/link setup (resolved at generate time, so
+# properties set on ny-full after this include still apply).
+target_include_directories(ny-backend-test PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}"
+  "$<TARGET_PROPERTY:ny-full,INCLUDE_DIRECTORIES>")
+target_compile_definitions(ny-backend-test PRIVATE
+  "$<TARGET_PROPERTY:ny-full,COMPILE_DEFINITIONS>")
+target_compile_options(ny-backend-test PRIVATE
+  "$<TARGET_PROPERTY:ny-full,COMPILE_OPTIONS>")
+target_link_libraries(ny-backend-test PRIVATE
+  "$<TARGET_PROPERTY:ny-full,LINK_LIBRARIES>")
+target_link_options(ny-backend-test PRIVATE
+  "$<TARGET_PROPERTY:ny-full,LINK_OPTIONS>")
+set_target_properties(ny-backend-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  BUILD_RPATH "$<TARGET_PROPERTY:ny-full,BUILD_RPATH>")
