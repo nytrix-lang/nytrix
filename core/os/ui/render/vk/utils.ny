@@ -394,24 +394,28 @@ fn _vkr_bind_dynamic_vertex_buffer(any cb) any {
    }
 }
 
-fn _vkr_pipe_eq(any a, any b) bool { a && b && to_int(a) == to_int(b) }
+fn _vkr_pipe_eq(?handle a, ?handle b) bool { a != 0 && a == b }
 mut int _vkr_pipe_diag_gen = 0
 mut bool _vkr_pipe_diag_on = false
 
-fn _vkr_pipe_diag(str msg) any {
+fn _vkr_pipe_diag_enabled() bool {
    def int gen = ui_profile.env_generation()
    if _vkr_pipe_diag_gen != gen {
       _vkr_pipe_diag_on = ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_VK_PIPE_TRACE")
       _vkr_pipe_diag_gen = gen
    }
-   if !_vkr_pipe_diag_on { return 0 }
+   _vkr_pipe_diag_on
+}
+
+fn _vkr_pipe_diag(str msg) any {
+   if !_vkr_pipe_diag_enabled() { return 0 }
    if _vkr_pipe_diag_counter < 24 { ui_profile.print_text("[vk:pipe:diag] " + msg) }
    _vkr_pipe_diag_counter += 1
    0
 }
 
-fn _vkr_pipeline_known(any p) bool {
-   p && (
+fn _vkr_pipeline_known(?handle p) bool {
+   p != 0 && (
       _vkr_pipe_eq(p, _pipeline) ||
       _vkr_pipe_eq(p, _nocull_pipeline) ||
       _vkr_pipe_eq(p, _unlit_pipeline) ||
@@ -454,7 +458,13 @@ fn _vkr_pipeline_known(any p) bool {
 @inline
 fn _vkr_bind_pipeline_if_needed(?handle cb, ?handle target) bool {
    if !cb || !target { return false }
-   _vkr_pipe_diag("before known target=0x" + to_hex(target) + " default=0x" + to_hex(_pipeline) + " unlit_nocull=0x" + to_hex(_unlit_nocull_pipeline))
+   ;; Already bound: both branches below would skip the bind. Most draws of a
+   ;; scene reuse the previous pipeline, so answer before the known-pipeline
+   ;; scan and without formatting the diagnostic text.
+   if _last_bound_pipe == target && !_vkr_pipe_diag_enabled() { return true }
+   if _vkr_pipe_diag_enabled() {
+      _vkr_pipe_diag("before known target=0x" + to_hex(target) + " default=0x" + to_hex(_pipeline) + " unlit_nocull=0x" + to_hex(_unlit_nocull_pipeline))
+   }
    if !_vkr_pipeline_known(target) {
       ;; Custom pipeline: not in the built-in list but still a valid handle.
       ;; Bind it directly so custom shaders (user pipelines) work natively.

@@ -831,14 +831,67 @@ fn _scene_apply_anim_morphs(dict scene, any gltf_data, dict overrides, any mat_r
       gltf_data = morph_gltf
       scene["gltf_data"] = gltf_data
    }
+   if morph_changed && is_list(parts) {
+      ;; After the first rebuild only the morph-target primitives change:
+      ;; repack those and leave every static part as it is.
+      def repacked = gltf.gltf_morph_repack(gltf_data)
+      if is_dict(repacked) {
+         mut by_source = dict(16)
+         for pair in repacked.get("parts", []) { by_source[int(pair.get(0, -1))] = pair.get(1, 0) }
+         mut matched = 0
+         for part in parts {
+            def raw = by_source.get(int(part.get("morph_source", -1)), 0)
+            if !is_dict(raw) || int(part.get("node_idx", -1)) != int(raw.get("node_idx", -2)) { continue }
+            def synced = render_utils.gltf_sync_drawable_part_from_raw(part, raw, false, false)
+            matched += 1
+         }
+         if matched > 0 {
+            scene["parts"] = parts
+            scene["parts_count"] = parts.len
+            scene["min"] = repacked.get("min", scene.get("min", 0))
+            scene["max"] = repacked.get("max", scene.get("max", 0))
+            scene["gpu_model_baked"] = false
+            scene["gpu_draw_state"] = _scene_gpu_state_clear_model_flag(scene.get("gpu_draw_state", 0))
+            return [scene, gltf_data, parts]
+         }
+      }
+   }
    if morph_changed {
-      def rebuilt = gltf.gltf_to_mesh_group_indexed(gltf_data, 0, mat_records)
+      ;; Morph rebuilds reuse cached buffers for static primitives; only the
+      ;; morphable parts below are taken from the result.
+      gltf_data["__morph_rebuild"] = true
+      mut rebuilt = gltf.gltf_to_mesh_group_indexed(gltf_data, 0, mat_records)
+      gltf_data["__morph_rebuild"] = false
       if is_dict(rebuilt) && is_list(rebuilt.get("parts", 0)) {
          def raw_parts = rebuilt.get("parts", parts)
-         if is_list(parts) && parts.len == raw_parts.len && parts.len > 0 {
-            parts = render_utils.gltf_sync_drawable_parts_from_raw(parts, raw_parts, true, true)
-         } else {
-            parts = _scene_rebuild_drawable_parts_from_raw(raw_parts)
+         ;; Draw order can change during alpha sorting and solid skin batching.
+         ;; A morph sample only replaces its own CPU vertices. Retain the
+         ;; resident rigid buffers even if skin merging changed the part count.
+         mut matched = 0
+         if is_list(parts) {
+            for part in parts {
+               def source = int(part.get("morph_source", -1))
+               if source < 0 || source >= raw_parts.len { continue }
+               def raw = raw_parts.get(source)
+               if int(part.get("node_idx", -1)) != int(raw.get("node_idx", -2)) { continue }
+               def synced = render_utils.gltf_sync_drawable_part_from_raw(part, raw, false, false)
+               matched += 1
+            }
+         }
+         if common.env_truthy("NY_UI_STUDIO_TRACE") { print("[studio] morph",matched,parts.len,raw_parts.len) }
+         if matched == 0 {
+            ;; Every part is replaced: build them fresh rather than from the
+            ;; morph rebuild's shared static buffers.
+            def full = gltf.gltf_to_mesh_group_indexed(gltf_data, 0, mat_records)
+            if is_dict(full) && is_list(full.get("parts", 0)) {
+               rebuilt = full
+               def full_parts = full.get("parts", raw_parts)
+               if is_list(parts) && parts.len == full_parts.len && parts.len > 0 {
+                  parts = render_utils.gltf_sync_drawable_parts_from_raw(parts, full_parts, true, true)
+               } else {
+                  parts = _build_scene_cpu_parts(full_parts, false).get(0, parts)
+               }
+            }
          }
          scene["parts"] = parts
          scene["parts_count"] = is_list(parts) ? parts.len : 0
@@ -877,28 +930,121 @@ fn _scene_apply_anim_part(dict part, any gltf_data, dict anim_mats, any vis_map,
    part
 }
 
-fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_map, bool use_vis_map, any ptr_overrides, int skin_count, bool fast_numeric_anim=false) list {
-   def skin_mats_cache = skin_count > 0 ? dict(max(4, skin_count * 2)) : 0
+mut int _scene_anim_parts_token = 0
+
+fn _scene_anim_override_sig(any overrides, bool vis_only) list {
+   mut list sig = []
+   def ov_nodes = is_dict(overrides) ? overrides.get("__nodes", 0) : 0
+   if is_list(ov_nodes) {
+      for rec in ov_nodes {
+         if is_dict(rec) && (!vis_only || rec.contains("VIS")) { sig = sig.append(int(rec.get("node", -1))) }
+      }
+   }
+   sig
+}
+
+fn _scene_anim_reached_nodes(any gltf_data, str key, list sig) any {
+   "Nodes under the overridden ones, from the cache the pose step filled this frame, or 0 when that cache is for other overrides."
+   if !is_dict(gltf_data) { return 0 }
+   def cached = gltf.gltf_override_subtree_cached(gltf_data, key)
+   if !is_list(cached) || cached.len != 3 { return 0 }
+   cached.get(0, 0) == sig ? cached.get(2, 0) : 0
+}
+
+fn _scene_anim_part_material(dict part) int {
+   mut mat_idx = int(part.get("mat_idx", int(part.get("material_idx", -1))))
+   def mesh = part.get("mesh", 0)
+   if mat_idx < 0 && is_dict(mesh) { mat_idx = int(mesh.get("mat_idx", int(mesh.get("material_idx", -1)))) }
+   mat_idx
+}
+
+fn _scene_anim_dynamic_part_indices(list parts, any anim_reached, any vis_reached, list ptr_materials) list {
+   "Parts whose pose, visibility, skin or animated material can change while the same nodes and materials are animated."
+   mut mat_set = dict(max(4, ptr_materials.len * 2))
+   for m in ptr_materials { mat_set[int(m)] = true }
+   mut list out = []
    mut i = 0
-   def parts_n = parts.len
-   while i < parts_n {
-      mut part = parts.get(i, 0)
+   while i < parts.len {
+      def part = parts.get(i, 0)
       if is_dict(part) {
-         part = _scene_apply_anim_part(part, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_mats_cache)
-         parts[i] = part
+         def node_idx = int(part.get("node_idx", -1))
+         mut dynamic = int(part.get("skin_idx", -1)) >= 0
+         if !dynamic && node_idx >= 0 {
+            if is_list(anim_reached) && node_idx < anim_reached.len && bool(anim_reached[node_idx]) { dynamic = true }
+            if is_list(vis_reached) && node_idx < vis_reached.len && bool(vis_reached[node_idx]) { dynamic = true }
+         }
+         if !dynamic && mat_set.len > 0 && mat_set.contains(_scene_anim_part_material(part)) { dynamic = true }
+         if dynamic { out = out.append(i) }
       }
       i += 1
+   }
+   out
+}
+
+fn _scene_apply_anim_parts(list parts, any gltf_data, dict anim_mats, any vis_map, bool use_vis_map, any ptr_overrides, int skin_count, bool fast_numeric_anim=false, any overrides=0) list {
+   def skin_mats_cache = skin_count > 0 ? dict(max(4, skin_count * 2)) : 0
+   def parts_n = parts.len
+   ;; Static parts keep the model, visibility and material a full pass gave
+   ;; them: their world matrices are the same cached objects every frame.
+   ;; While the same nodes and materials are animated, only revisit the
+   ;; parts those can reach (the museum animates under a tenth of its parts).
+   def anim_sig = _scene_anim_override_sig(overrides, false)
+   def vis_sig = use_vis_map ? _scene_anim_override_sig(overrides, true) : []
+   mut list ptr_materials = []
+   if is_list(ptr_overrides) {
+      for pr in ptr_overrides {
+         if is_dict(pr) { ptr_materials = ptr_materials.append(int(pr.get("material", -2))) }
+      }
+   }
+   def anim_reached = anim_sig.len > 0 ? _scene_anim_reached_nodes(gltf_data, "__anim_dynamic_order", anim_sig) : 0
+   def vis_reached = vis_sig.len > 0 ? _scene_anim_reached_nodes(gltf_data, "__vis_dynamic_order", vis_sig) : 0
+   def selectable = is_dict(gltf_data) && parts_n > 0 && (anim_sig.len == 0 || is_list(anim_reached)) && (vis_sig.len == 0 || is_list(vis_reached))
+   def sel = selectable ? gltf_data.get("__anim_part_sel", 0) : 0
+   mut bool reuse = false
+   if is_list(sel) && sel.len == 7 && int(sel.get(1, -1)) == parts_n && bool(sel.get(5, false)) == use_vis_map {
+      def int tok = int(sel.get(0, -1))
+      def first = parts.get(0, 0)
+      def last = parts.get(parts_n - 1, 0)
+      reuse = is_dict(first) && is_dict(last) && int(first.get("__anim_tok", -2)) == tok && int(last.get("__anim_tok", -2)) == tok &&
+      sel.get(2, 0) == anim_sig && sel.get(3, 0) == vis_sig && sel.get(4, 0) == ptr_materials
+   }
+   if reuse {
+      for idx in sel.get(6, []) {
+         def int i = int(idx)
+         mut part = parts.get(i, 0)
+         if is_dict(part) {
+            part = _scene_apply_anim_part(part, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_mats_cache)
+            parts[i] = part
+         }
+      }
+   } else {
+      _scene_anim_parts_token += 1
+      def int tok = _scene_anim_parts_token
+      mut i = 0
+      while i < parts_n {
+         mut part = parts.get(i, 0)
+         if is_dict(part) {
+            part = _scene_apply_anim_part(part, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_mats_cache)
+            if is_dict(part) { part["__anim_tok"] = tok }
+            parts[i] = part
+         }
+         i += 1
+      }
+      if selectable {
+         gltf_data["__anim_part_sel"] = [tok, parts_n, anim_sig, vis_sig, ptr_materials, use_vis_map,
+            _scene_anim_dynamic_part_indices(parts, anim_reached, vis_reached, ptr_materials)]
+      }
    }
    gltf.gltf_free_skin_mats_cache(skin_mats_cache)
    parts
 }
 
-fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides) dict {
+fn _scene_refresh_anim_lights(dict scene, any gltf_data, dict overrides, any posed_mats=0, any posed_vis=0) dict {
    def fit_scale = float(scene.get("fit_scale", 1.0))
    def fit_tx = float(scene.get("fit_tx", 0.0))
    def fit_ty = float(scene.get("fit_ty", 0.0))
    def fit_tz = float(scene.get("fit_tz", 0.0))
-   mut scene_lights = _scene_limit_lights(gltf.gltf_scene_punctual_lights(gltf_data, overrides), _SCENE_LIGHT_MAX)
+   mut scene_lights = _scene_limit_lights(gltf.gltf_scene_punctual_lights(gltf_data, overrides, posed_mats, posed_vis), _SCENE_LIGHT_MAX)
    if !is_list(scene_lights) { scene_lights = [] }
    def old_scene_lights_slab = scene.get("scene_lights_slab", 0)
    def scene_lights_slab = _pack_scene_lights_slab(scene_lights, fit_scale, fit_tx, fit_ty, fit_tz, true)
@@ -1162,7 +1308,9 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       return scene
    }
    scene = _scene_mark_fit_dirty_full(scene)
-   mut anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, overrides)
+   ;; Reuse last frame's matrices in place unless something below edits them.
+   def reuse_anim_mats = !world && !scene.contains("physics_edits") && !is_dict(pose_layer)
+   mut anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, overrides, reuse_anim_mats)
    if common.env_truthy("NY_GLTF_SKIN_BIND_POSE") { anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, dict(0)) }
    if scene.contains("physics_edits") { instances.matrices(anim_mats, scene.get("physics_edits"), scene.get("copies", [])) }
    if world { dynamics.pose(world, anim_mats) }
@@ -1210,12 +1358,15 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       scene["anim_gpu_rigid_ready"] = false
       return scene
    }
-   parts = _scene_apply_anim_parts(parts, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_count, fast_numeric_anim)
+   parts = _scene_apply_anim_parts(parts, gltf_data, anim_mats, vis_map, use_vis_map, ptr_overrides, skin_count, fast_numeric_anim, overrides)
    if scene.contains("physics_edits") { instances.visible(parts, scene.get("physics_edits")) }
    scene["parts"] = parts
    scene["parts_count"] = parts.len
    scene = _scene_mark_fit_dirty_parts(scene)
-   scene = _scene_refresh_anim_lights(scene, gltf_data, overrides)
+   ;; Lights follow the pose computed above, unless physics or edits moved
+   ;; the matrices after sampling.
+   def light_mats = (!world && !scene.contains("physics_edits") && !common.env_truthy("NY_GLTF_SKIN_BIND_POSE")) ? anim_mats : 0
+   scene = _scene_refresh_anim_lights(scene, gltf_data, overrides, light_mats, use_vis_map ? vis_map : 0)
    if rigid_gpu_fast {
       scene = _scene_sync_rigid_anim_gpu(scene, parts)
    } else {

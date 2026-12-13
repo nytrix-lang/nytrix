@@ -1,6 +1,6 @@
 ;; Flatten meshopt hierarchy records once. A cut emits a child exactly when
 ;; its parent error exceeds the pixel budget and its own error fits.
-module core.os.ui.render.framework.geometry(create,release,put,pack,select_cut,visible,plane,frustum,intersects,tier,Near,Mid,Voxel,Proxy)
+module core.os.ui.render.framework.geometry(create,release,put,pack,select_cut,visible,plane,frustum,intersects,world_box,intersects_box,tier,Near,Mid,Voxel,Proxy)
 use core
 use core.math (sqrt)
 use core.tbuf (f64buf_new,f64buf_load,f64buf_store,i64buf_store,i64buf_load)
@@ -17,6 +17,7 @@ fn create(int count) ptr {
    if p { memset(p,0,bytes) i64buf_store(p,0,count) }
    p
 }
+
 fn release(ptr p) { if p { free(p) } }
 
 fn put(ptr p,int i,f64 x,f64 y,f64 z,f64 radius,f64 ax,f64 ay,f64 az,f64 cutoff,f64 error,f64 parent) bool {
@@ -110,8 +111,51 @@ fn frustum(ptr p,list m) bool {
       def row=a+(i>>1)
       def sign=(i&1)==0 ? 1.0 : -1.0
       if !plane(p,i,float(m[a+3])+sign*float(m[row]),float(m[a+7])+sign*float(m[row+4]),
-                   float(m[a+11])+sign*float(m[row+8]),float(m[a+15])+sign*float(m[row+12])) { return false }
+         float(m[a+11])+sign*float(m[row+8]),float(m[a+15])+sign*float(m[row+12])) { return false }
       i+=1
+   }
+   true
+}
+
+fn world_box(list bounds,list m,ptr out) bool {
+   "Write the world box of a transformed local box to `out` as six f64: center x, y, z, then half extents."
+   if !out || m.len<16 || bounds.len<2 { return false }
+   def lo,hi=bounds[0],bounds[1]
+   def hx=(float(hi[0])-float(lo[0]))*0.5
+   def hy=(float(hi[1])-float(lo[1]))*0.5
+   def hz=(float(hi[2])-float(lo[2]))*0.5
+   def x,y,z=float(lo[0])+hx,float(lo[1])+hy,float(lo[2])+hz
+   def a=m.len>=18 ? 2 : 0
+   def xx,xy,xz=float(m[a]),float(m[a+1]),float(m[a+2])
+   def yx,yy,yz=float(m[a+4]),float(m[a+5]),float(m[a+6])
+   def zx,zy,zz=float(m[a+8]),float(m[a+9]),float(m[a+10])
+   store64_f64(out,xx*x+yx*y+zx*z+float(m[a+12]),0)
+   store64_f64(out,xy*x+yy*y+zy*z+float(m[a+13]),8)
+   store64_f64(out,xz*x+yz*y+zz*z+float(m[a+14]),16)
+   store64_f64(out,hx*abs(xx)+hy*abs(yx)+hz*abs(zx),24)
+   store64_f64(out,hx*abs(xy)+hy*abs(yy)+hz*abs(zy),32)
+   store64_f64(out,hx*abs(xz)+hy*abs(yz)+hz*abs(zz),40)
+   true
+}
+
+fn intersects_box(ptr p,ptr box) bool {
+   "Plane test of a world box from world_box. It encloses the transformed box, so this culls no part intersects keeps."
+   if !p || !box { return true }
+   def f64 cx=load64_f64(box,0)
+   def f64 cy=load64_f64(box,8)
+   def f64 cz=load64_f64(box,16)
+   def f64 ex=load64_f64(box,24)
+   def f64 ey=load64_f64(box,32)
+   def f64 ez=load64_f64(box,40)
+   mut j=8
+   while j<32 {
+      def nx,ny,nz=f64buf_load(p,j),f64buf_load(p,j+1),f64buf_load(p,j+2)
+      def d=cx*nx+cy*ny+cz*nz+f64buf_load(p,j+3)
+      if d< -0.0001 {
+         def r=ex*abs(nx)+ey*abs(ny)+ez*abs(nz)
+         if d+r< -0.0001 { return false }
+      }
+      j+=4
    }
    true
 }

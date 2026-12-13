@@ -8,6 +8,7 @@ use core.math.physics.bvh (low,high,read_f,write_f)
 use core.tbuf (i64buf_load,i64buf_store)
 
 fn occupied(ptr p) int { p ? i64buf_load(p,0) : 0 }
+
 fn release(ptr p) { if p { free(p) } }
 
 ;; Empty grid cells at 0 and res+1 ensure neighbors never wrap around.
@@ -68,7 +69,7 @@ fn bake(ptr tree,int resolution) ptr {
    if !tree || tri.nodes(tree)<1 || resolution<2 || resolution>256 { return 0 }
    def root=tri.BVH_ROOT
    def extent=high(read_f(tree,root+3)-read_f(tree,root),high(read_f(tree,root+4)-read_f(tree,root+1),
-      read_f(tree,root+5)-read_f(tree,root+2)))
+         read_f(tree,root+5)-read_f(tree,root+2)))
    if !(extent>1e-10) { return 0 }
    mut slots=128
    while slots<16*resolution*resolution { slots*=2 }

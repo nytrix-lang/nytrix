@@ -42,6 +42,7 @@ fn release() {
 }
 
 fn request() { pending=true }
+
 fn busy() bool { pending || discard || (job && !paused && !bucket.finished(job)) }
 
 fn authored(dict scene) ptr {

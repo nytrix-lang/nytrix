@@ -1,0 +1,56 @@
+shape native_file_finder {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "FINDER-OK"
+  source ny <<'NY'
+use core
+use core.os.subprocess (run_capture)
+use core.os.path as path
+use core.os.fs as fs
+use core.os (file_write,file_remove,file_read)
+use core.str as str
+use core.os.ui.render.viewer.finder as f
+def root=str.strip(run_capture("mktemp",["-d"],nil,false).get("stdout",""))
+assert(root.len>1 && fs.is_dir(root),"temporary folder")
+defer {
+   for name in fs.list_dir(root) {
+      def p=path.join(root,name)
+      if fs.is_dir(p) { _ = fs.remove_dir(p) } else { _ = file_remove(p) }
+   }
+   _ = fs.remove_dir(root)
+}
+for name in ["Teapot.GLB","desk.txt",".foo","Pot.gltf"] { _ = file_write(path.join(root,name),name) }
+def s=f.create(root)
+assert(f.change(s,"folder","Samples") && !f.change(s,"folder","../unsafe"),"folder paths")
+def a=f.visible(s,"",false,false,false)
+assert(a.len==4 && a[0][0]=="Samples" && a[0][3],"folders first")
+assert(f.visible(s,"",true,true,false).len==3,"models and directories")
+assert(f.visible(s,"",false,true,false).len==5,"dotfiles")
+assert(f.visible(s,"pot",true,false,false)[0][0]=="Pot.gltf","prefix outranks substring")
+assert(f.visible(s,"tpt",true,false,false).len==1 && f.select_row(s,0),"subsequence")
+assert(!f.change(s,"rename","desk.txt") && f.change(s,"rename","Study.glb"),"conflict guard")
+assert(unwrap_or(file_read(path.join(root,"desk.txt")),"")=="desk.txt","kept existing file")
+assert(f.visit(s,"Samples") && f.travel(s,-1) && s.get("dir")==root && f.travel(s,1),"history")
+assert(!f.visit(s,"missing") && path.basename(s.get("dir"))=="Samples","navigation failure leaves directory intact")
+f.pin(s)
+assert(s.get("pins").len==1,"pin")
+f.pin(s)
+assert(s.get("pins").len==0 && f.travel(s,-1) && f.change(s,"folder","Elsewhere") && f.visit(s,"Elsewhere") && !f.travel(s,1),"branch discards forward")
+assert(f.travel(s,-1),"return to root")
+mut i=0
+while i<520 {
+   _ = file_write(path.join(root,"Entry"+to_str(i)+".dat"),"")
+   i+=1
+}
+assert(f.refresh(s),"read full folder")
+def all=f.visible(s,"",false,false,false)
+assert(all.len==525 && all[0][0]=="Elsewhere" && all[524][0]=="desk.txt","global ordering past 512")
+assert(f.visible(s,"desk",false,false,false).len==1 && f.select_row(s,0) && f.selected(s)[0]=="desk.txt","match beyond first screen")
+assert(f.visible(s,"",false,false,true)[2][0]=="desk.txt","folders stay first under reverse sort")
+print("FINDER-OK")
+NY
+}

@@ -493,7 +493,10 @@ fn simulate_frame_state(dict state) dict {
    if !bool(state.get("gui_mouse", false)) && !bool(state.get("skip_look", false)) && (abs(dx) > 0.0001 || abs(dy) > 0.0001) {
       look_dx, look_dy = dx, dy
       if fps_mouse_look {
-         look_dx, look_dy = clamp(look_dx, -48.0, 48.0), clamp(look_dy, -48.0, 48.0)
+         ;; Only reject warp spikes. A tight per-frame cap (was 48) dropped real
+         ;; motion on fast flicks and on every slow frame, so turn speed
+         ;; depended on frame rate and look felt broken after hitches.
+         look_dx, look_dy = clamp(look_dx, -1000.0, 1000.0), clamp(look_dy, -1000.0, 1000.0)
          ;; Raw/captured mouse should be direct by default.  The old 0.58
          ;; smoothing was frame-rate dependent and made Vulkan camera look jitter
          ;; and laggy, especially when swap/present timing varied.

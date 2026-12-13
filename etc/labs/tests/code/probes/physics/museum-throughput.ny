@@ -1,7 +1,7 @@
 use core
 use core.math.parse.3d.gltf as gltf
-
 use core.os.ui.render.viewer.engine.museum as museum
+
 def path = museum.park
 mut data = gltf.load_gltf_file(path)
 data["scene_index"] = museum.embedded_scene

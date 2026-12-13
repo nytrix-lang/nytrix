@@ -9,7 +9,6 @@ use core.math (max, min, ceil)
 use core.math.encoding.base as b64
 use core.os (exit, file_exists, file_read, file_write, ticks, msleep, getcwd)
 use core.os.args as cli
-use core.os.subprocess (run_capture)
 use core.os.fs as osfs
 use core.os.path as ospath
 use core.os.thread (thread_spawn, thread_join, mutex_new, mutex_lock, mutex_unlock, mutex_free)
@@ -22,6 +21,7 @@ use core.os.ui.render.dump as ui_dump
 use core.os.ui.render.reuse as ui_reuse
 use core.os.ui.render.viewer.batch as ui_batch
 use core.os.ui.render.viewer.editor as ed
+use core.os.ui.render.viewer.finder as finder
 use core.os.ui.render.viewer.editor.commands as cmd
 use core.os.ui.render.viewer.editor.colorpicker as colorpicker
 use core.os.ui.render.viewer.editor.diff as eddiff
@@ -88,6 +88,7 @@ fn _editor_print_help() any {
    _editor_help_line("--trace-spam", "last-resort per-stage/per-glyph/per-frame tracing")
    print("")
    print(_editor_color("1;33", "Useful env"))
+   _editor_help_line("Ctrl+.", "toggle hidden files in the project tree")
    _editor_help_line("NY_EDITOR_FONT_SIZE=n", "body font size")
    _editor_help_line("NY_EDITOR_TERM_FONT_SIZE=n", "embedded terminal font size (defaults to editor font metrics)")
    _editor_help_line("NY_EDITOR_TERM_FONT_REG/BOLD/ITAL/EMOJI=path", "embedded terminal font overrides")
@@ -140,6 +141,13 @@ def UI_FONT_CANDIDATES = borrow([
    "etc/assets/fonts/monocraft.ttf",
 ])
 
+def CHROME_FONT_CANDIDATES = borrow([
+   "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+   "/usr/share/fonts/TTF/DejaVuSans.ttf",
+   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+   "etc/assets/fonts/jetbrains.ttf",
+])
+
 def TITLE_FONT_CANDIDATES = borrow([
    "etc/assets/fonts/jetbrains.ttf",
    "etc/assets/fonts/maplemono.ttf",
@@ -164,8 +172,8 @@ fn _env_float_between(str name, f64 fallback, f64 lo, f64 hi) f64 {
 
 def UI_DENSITY = _env_float_between("NY_EDITOR_DENSITY", 0.82, 0.54, 1.25)
 def int FONT_TITLE_SIZE = common.env_int_clamped("NY_EDITOR_TITLE_FONT_SIZE", 24, 8, 96)
-def int FONT_BODY_SIZE = common.env_int_clamped("NY_EDITOR_FONT_SIZE", 18, 8, 96)
-def int FONT_SMALL_SIZE = common.env_int_clamped("NY_EDITOR_SMALL_FONT_SIZE", 15, 8, 96)
+def int FONT_BODY_SIZE = common.env_int_clamped("NY_EDITOR_FONT_SIZE", 16, 8, 96)
+def int FONT_SMALL_SIZE = common.env_int_clamped("NY_EDITOR_SMALL_FONT_SIZE", 14, 8, 96)
 def int FONT_MODELINE_SIZE = common.env_int_clamped("NY_EDITOR_MODELINE_FONT_SIZE", 13, 8, 96)
 def TOP_H = max(21.0, 30.0 * UI_DENSITY)
 def RAIL_MIN_W = 38.0
@@ -314,7 +322,7 @@ _editor_values["font_small_size"] = FONT_SMALL_SIZE
 _editor_values["font_modeline_size"] = FONT_MODELINE_SIZE
 _editor_values["font_title"] = _load_editor_font(TITLE_FONT_CANDIDATES, int(_editor_get("font_title_size")))
 _editor_values["font_body"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_body_size")))
-_editor_values["font_small"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_small_size")))
+_editor_values["font_small"] = _load_editor_font(CHROME_FONT_CANDIDATES, int(_editor_get("font_small_size")))
 _editor_values["font_modeline"] = _load_editor_font(MODELINE_FONT_CANDIDATES, int(_editor_get("font_modeline_size")))
 def cursor_text = window.create_standard_cursor(window.IBEAM_CURSOR)
 def cursor_resize = window.create_standard_cursor(window.RESIZE_EW_CURSOR)
@@ -358,35 +366,37 @@ def TERM_TAB_MAX_W = 118.0
 def PANEL_SPLIT_HIT = 4.0
 def CARET_BLINK_SEC = 0.22
 def PROBE_TEXT = "abc\ndef\nghi\njkl\nmno\npqr\nstu\nvwx\nyz0\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\ntwenty-one\ntwenty-two\ntwenty-three\ntwenty-four\ntwenty-five\ntwenty-six\ntwenty-seven\ntwenty-eight\ntwenty-nine\nthirty\nthirty-one\nthirty-two\nthirty-three\nthirty-four\nthirty-five\nthirty-six\nthirty-seven\nthirty-eight\nthirty-nine\nforty"
-def C_BG = gfx.color_hex("#000000")
-def C_RAIL = gfx.color_hex("#020203")
-def C_PANE = gfx.color_hex("#060607")
-def C_PANE_2 = gfx.color_hex("#0b0b0d")
-def C_TEXT = gfx.color_hex("#f5f5f6")
-def C_MUTED = gfx.color_hex("#c6c6ca")
-def C_DIM = gfx.color_hex("#808087")
-def C_LINE = gfx.color_hex("#17171b")
-def C_LINE_2 = gfx.color_hex("#292832")
-def C_ACCENT = gfx.color_hex("#b6a0ff")
-def C_ACCENT_2 = gfx.color_hex("#d6d3e6")
-def C_CYAN = gfx.color_hex("#8ccfff")
-def C_OK = gfx.color_hex("#8bdc9a")
-def C_CHIP = gfx.color_hex("#050506")
+fn _light_canvas() bool { float(gui.theme_color("bg_canvas")[0])>0.6 }
+
+def C_BG = gfx.color_alpha(gui.theme_color("bg_canvas"), 1.0)
+def C_RAIL = gfx.color_alpha(gui.theme_color("surface_dock"), 1.0)
+def C_PANE = gfx.color_alpha(gui.theme_color("bg_canvas"), 1.0)
+def C_PANE_2 = gui.theme_color("surface_panel")
+def C_TEXT = gfx.color_alpha(gui.theme_color("text"), 1.0)
+def C_MUTED = gfx.color_alpha(gui.theme_color("text_dim"), 1.0)
+def C_DIM = gfx.color_alpha(gui.theme_color("text_muted"), 1.0)
+def C_LINE = gfx.color_alpha(gui.theme_color("surface_panel"), 1.0)
+def C_LINE_2 = gui.theme_color("surface_control")
+def C_ACCENT = gfx.color_alpha(gui.theme_color("accent"), 1.0)
+def C_ACCENT_2 = gui.theme_color("text_dim")
+def C_CYAN = gfx.color_hex(_light_canvas() ? "#125986" : "#8ccfff")
+def C_OK = gfx.color_alpha(gui.theme_color("ok"), 1.0)
+def C_CHIP = gfx.color_alpha(gui.theme_color("surface_panel"), 1.0)
 ;; Syntax palette: one hue per role, all readable on the black canvas.
-def C_KEYWORD = gfx.color_hex("#c099ff")
-def C_TYPE = gfx.color_hex("#4fd6be")
-def C_STRING = gfx.color_hex("#c3e88d")
-def C_NUMBER = gfx.color_hex("#ff966c")
-def C_COMMENT = gfx.color_hex("#6e76a6")
-def C_FUNC = gfx.color_hex("#82aaff")
-def C_OPERATOR = gfx.color_hex("#89ddff")
-def C_PUNCT = gfx.color_hex("#8790b8")
-def C_PREPROC = gfx.color_hex("#fca7ea")
-def C_PROPERTY = gfx.color_hex("#ffc777")
-def C_PARAM = gfx.color_hex("#ff98a4")
-def C_VAR = gfx.color_hex("#d6ddf8")
-def C_WARN = gfx.color_hex("#ff9580")
-def C_SELECT = gfx.color_hex("#b6a0ff")
+def C_KEYWORD = gfx.color_hex(_light_canvas() ? "#66329c" : "#c099ff")
+def C_TYPE = gfx.color_hex(_light_canvas() ? "#016558" : "#8bd9cf")
+def C_STRING = gfx.color_hex(_light_canvas() ? "#3a6517" : "#c5dba3")
+def C_NUMBER = gfx.color_hex(_light_canvas() ? "#894704" : "#f0b788")
+def C_COMMENT = gfx.color_alpha(gui.theme_color("text_muted"), 1.0)
+def C_FUNC = gfx.color_hex(_light_canvas() ? "#105293" : "#98caff")
+def C_OPERATOR = gfx.color_hex(_light_canvas() ? "#185863" : "#97d3df")
+def C_PUNCT = gfx.color_alpha(gui.theme_color("text_dim"), 1.0)
+def C_PREPROC = gfx.color_hex(_light_canvas() ? "#8e3184" : "#fca7ea")
+def C_PROPERTY = gfx.color_hex(_light_canvas() ? "#7e4c00" : "#ffc777")
+def C_PARAM = gfx.color_hex(_light_canvas() ? "#993347" : "#ff98a4")
+def C_VAR = gfx.color_alpha(gui.theme_color("text"), 1.0)
+def C_WARN = gfx.color_alpha(gui.theme_color("warn"), 1.0)
+def C_SELECT = gfx.color_alpha(gui.theme_color("accent"), 1.0)
 
 fn _flush_rects() int { ui_batch.flush() }
 
@@ -656,6 +666,7 @@ _editor_values["outline_scroll_accum"] = 0.0
 _editor_values["git_scroll_accum"] = 0.0
 _editor_values["timeline_scroll_accum"] = 0.0
 _editor_values["project_state"] = project.new(common.env_trim("NY_EDITOR_PROJECT_ROOT"))
+_editor_get("project_state")["show_hidden"]=common.env_truthy("NY_EDITOR_SHOW_HIDDEN")
 def auto_dump_delay = ui_dump.auto_dump_delay_frames(8)
 def timeout_limit = ui_runtime.timeout_ns(0)
 
@@ -1317,7 +1328,7 @@ def int FONT_ZOOM_MAX = 42
 fn _apply_editor_fonts() int {
    _editor_values["font_title"] = _load_editor_font(TITLE_FONT_CANDIDATES, int(_editor_get("font_title_size")))
    _editor_values["font_body"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_body_size")))
-   _editor_values["font_small"] = _load_editor_font(UI_FONT_CANDIDATES, int(_editor_get("font_small_size")))
+   _editor_values["font_small"] = _load_editor_font(CHROME_FONT_CANDIDATES, int(_editor_get("font_small_size")))
    _editor_values["font_modeline"] = _load_editor_font(MODELINE_FONT_CANDIDATES, int(_editor_get("font_modeline_size")))
    def body_advance = _measure_ui(int(_editor_get("font_body")), "0", 0.0)
    def small_advance = _measure_ui(int(_editor_get("font_small")), "0", 0.0)
@@ -4755,41 +4766,13 @@ fn _quick_file_index() list {
    files
 }
 
-fn _quick_file_score(str query, str name, str relative) int {
-   if query.len == 0 { return 3 }
-   def n = str.lower(name)
-   def rel = str.lower(relative)
-   if str.startswith(n, query) { return 0 }
-   if str.startswith(rel, query) || str.str_contains(n, query) { return 1 }
-   if str.str_contains(rel, query) { return 2 }
-   ;; Subsequence matching handles abbreviated paths such as coed for core/editor.
-   mut qi = 0
-   mut i = 0
-   while qi < query.len && i < rel.len {
-      if load8(query, qi) == load8(rel, i) { qi += 1 }
-      i += 1
-   }
-   qi == query.len ? 4 : -1
-}
-
 fn _quick_file_refresh() int {
    def ps = _editor_get("palette_state")
-   def query = str.lower(str.strip(pal.query(ps)))
    def items = _editor_get("quick_file_index")
    mut rows = []
-   mut score = 0
-   while score <= 4 && rows.len < 160 {
-      mut i = 0
-      while i < items.len && rows.len < 160 {
-         def item = items.get(i)
-         def name = to_str(item.get(0, ""))
-         def rel = to_str(item.get(2, ""))
-         if _quick_file_score(query, name, rel) == score {
-            rows = rows.append([rel, "file:" + to_str(i), "", rel, "file"])
-         }
-         i += 1
-      }
-      score += 1
+   for i in finder.ranked(items,pal.query(ps),160) {
+      def rel=to_str(items[i][2])
+      rows=rows.append([rel,"file:"+to_str(i),"",rel,"file"])
    }
    _editor_values["palette_state"] = pal.replace_results(ps, rows)
    0
@@ -5636,10 +5619,10 @@ fn _lsp_apply_workspace(dict by_path, str what) int {
 
 ;; ---- drawing ----
 
-def C_DIAG_ERROR = gfx.color_hex("#ff6b7a")
-def C_DIAG_WARN = gfx.color_hex("#f2c56b")
-def C_DIAG_INFO = gfx.color_hex("#6bb8ff")
-def C_DIAG_HINT = gfx.color_hex("#8a8f98")
+def C_DIAG_ERROR = gfx.color_alpha(gui.theme_color("danger"), 1.0)
+def C_DIAG_WARN = gfx.color_alpha(gui.theme_color("warn"), 1.0)
+def C_DIAG_INFO = gfx.color_hex(_light_canvas() ? "#155b92" : "#6bb8ff")
+def C_DIAG_HINT = gfx.color_alpha(gui.theme_color("text_muted"), 1.0)
 
 fn _diag_color(int severity) any {
    severity == 1 ? C_DIAG_ERROR : (severity == 2 ? C_DIAG_WARN : (severity == 3 ? C_DIAG_INFO : C_DIAG_HINT))
@@ -5841,8 +5824,8 @@ fn _draw_lsp_popup(dict lay, f64 sw, f64 sh) int {
 ;; C-SPC d n/s/f step over/in/out, C-SPC d q stops. Execution stops jump to
 ;; the source line; a panel shows the stack, variables and program output.
 
-def C_BREAK = gfx.color_hex("#ff5f6d")
-def C_EXEC = gfx.color_hex("#ffc777")
+def C_BREAK = gfx.color_alpha(gui.theme_color("danger"), 1.0)
+def C_EXEC = gfx.color_alpha(gui.theme_color("warn"), 1.0)
 
 fn _dap() dict { _editor_get("dap_state") }
 
@@ -6785,6 +6768,15 @@ fn _handle_key(any data) int {
    if prompt.rename_is_open(_editor_get("rename_state")) { _handle_rename_key(data) return 0 }
    if pal.is_open(_editor_get("palette_state")) { _handle_palette_key(data) return 0 }
    if find.is_open(_editor_get("find_state")) { _handle_find_key(data) return 0 }
+   if _ctrl(data) && window.event_key_is(data, key.KEY_PERIOD) {
+      def model = _editor_get("project_state")
+      def show = !model.get("show_hidden",false)
+      model["show_hidden"]=show
+      _editor_values["project_state"]=project.refresh(model)
+      _editor_get("st")["tree_scroll"]=0
+      _status(show ? "Showing hidden files" : "Hiding hidden files")
+      return 0
+   }
    if _handle_ctrl_space(data) { return 0 }
    if _completion_handle_key(data) { return 0 }
    def key_chord = chord.event_chord(data)
@@ -8987,7 +8979,7 @@ fn _draw_rail_tabs(f64 x, f64 y, f64 w) int {
       def text_y = _row_text_y(int(_editor_get("font_small")), y, RAIL_TABS_H)
       def bg_color = on ? _pack(gfx.color_alpha(C_ACCENT, 0.13)) : _pack(C_PANE_2)
       _fill_rect(tx, y, tab_w, RAIL_TABS_H, bg_color)
-      _stroke_rect(tx, y, tab_w, RAIL_TABS_H, on ? C_ACCENT : C_LINE, 1.0)
+      _fill_rect(tx, y + RAIL_TABS_H - 2.0, tab_w, on ? 2.0 : 1.0, on ? C_ACCENT : C_LINE)
       def int font = int(_editor_get("font_small"))
       def label = to_str(t.get(2, ""))
       def f64 label_w = _measure_ui(font, label, 32.0)
@@ -9084,7 +9076,27 @@ fn _draw_timeline_panel(f64 x, f64 y, f64 w, f64 h) int {
 }
 
 fn _draw_tree_disclosure(bool open, f64 x, f64 y, any tint) int {
-   _draw_icon(open ? "collapse" : "chevron", x, y, 12.0, tint)
+   mut i = 0
+   while i < 4 {
+      def f64 d = float(i)
+      if open { _fill_rect(x + 2.0 + d, y + 4.0 + d, 8.0 - 2.0*d, 1.0, tint) }
+      else { _fill_rect(x + 4.0 + d, y + 2.0 + d, 1.0, 8.0 - 2.0*d, tint) }
+      i += 1
+   }
+   0
+}
+
+fn _draw_tree_item(dict entry, f64 x, f64 y, bool active) {
+   if entry.get("dir", false) {
+      _fill_rect(x + 1.0, y + 3.0, 6.0, 2.0, C_ACCENT)
+      _stroke_rect(x + 1.0, y + 5.0, 14.0, 9.0, C_ACCENT)
+      if entry.get("open", false) { _fill_rect(x + 2.0, y + 7.0, 12.0, 6.0, gfx.color_alpha(C_ACCENT, 0.3)) }
+   } else {
+      def ink = active ? C_ACCENT : C_MUTED
+      _stroke_rect(x + 3.0, y + 2.0, 10.0, 12.0, ink)
+      _fill_rect(x + 5.0, y + 6.0, 6.0, 1.0, ink)
+      _fill_rect(x + 5.0, y + 9.0, 4.0, 1.0, ink)
+   }
 }
 
 fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
@@ -9092,8 +9104,8 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
    def counts = project.counts(_editor_get("project_state"))
    def dirty = int(counts.get("modified", 0)) + int(counts.get("added", 0)) + int(counts.get("deleted", 0)) + int(counts.get("untracked", 0))
    def branch = project.branch(_editor_get("project_state"))
-   def right = (branch.len > 0 ? branch : "cwd") + (dirty > 0 ? " +" + to_str(dirty) : "")
-   _draw_section_title("tree", ospath.basename(project.root(_editor_get("project_state"))), x, y, w, right)
+   def right = (branch.len > 0 ? branch : "") + (dirty > 0 ? " +" + to_str(dirty) : "")
+   _draw_section_title("tree", "Project", x, y, w, right)
    def rows = project.tree(_editor_get("project_state"))
    def visible = project.visible_count(h)
    def scroll = project.clamp_scroll(int(_editor_get("st").get("tree_scroll", 0)), rows.len, visible)
@@ -9123,7 +9135,7 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
       def text_x = file_x + 24.0
       def baseline_y = _row_baseline_y(int(_editor_get("font_small")), yy, row_h)
       def text_y = _row_text_y_from_baseline(int(_editor_get("font_small")), baseline_y, row_h)
-      _draw_icon(_editor_file_icon(e), file_x, _center_y(yy, row_h, 16.0), 16.0, (active || selected) ? C_ACCENT : C_MUTED)
+      _draw_tree_item(e, file_x, _center_y(yy, row_h, 16.0), active || selected)
       runs = _append_text_run(runs, _fit_chrome_text(int(_editor_get("font_small")), to_str(e.get("name", "")), x + w - text_x - 30.0), text_x, text_y, (active || selected) ? U_TEXT : U_MUTED)
       runs = _queue_git_badge(runs, to_str(e.get("git", "")), x + w - 8.0, yy)
       i += 1
@@ -9143,7 +9155,7 @@ fn _draw_project_tree_uncached(f64 x, f64 y, f64 w, f64 h) int {
 
 fn _draw_outline_uncached(f64 x, f64 y, f64 w, f64 h) int {
    def syms = _outline_symbols()
-   _draw_section_title("tree", "OUTLINE", x, y, w, to_str(syms.len))
+   _draw_section_title("tree", "Outline", x, y, w, to_str(syms.len))
    def visible = _outline_visible(h)
    def scroll = _outline_clamp(int(_editor_get("st").get("outline_scroll", 0)), syms.len, visible)
    _editor_get("st")["outline_scroll"] = scroll
@@ -9466,9 +9478,9 @@ fn _git_inline_refresh() int {
    if root.len == 0 { root = ospath.dirname(path) }
    def int cursor = int(_editor_get("st").get("cursor_line", 0))
    def int lo = max(1, cursor + 1 - 40)
-   def cap = run_capture(["git", "-C", root, "blame", "--line-porcelain", "-L", to_str(lo) + ",+160", "--", path], [], nil, false)
+   def cap = project.file_git(root, path, lo)
    if int(cap.get("code", 1)) != 0 {
-      print("[git-inline] blame failed path=" + path + " root=" + root + " code=" + to_str(cap.get("code", -1)) + " err=" + to_str(cap.get("stderr", "")))
+      print("[git-inline] blame failed path=" + path + " root=" + root + " code=" + to_str(cap.get("code", -1)) + " err=" + to_str(cap.get("stdout", "")))
       _status("git blame unavailable")
       return 0
    }
@@ -9511,7 +9523,7 @@ fn _git_inline_refresh() int {
       _status("no blame for this file")
       return 0
    }
-   def diff = run_capture(["git", "-C", root, "diff", "--unified=0", "--no-color", "--", path], [], nil, false)
+   def diff = project.file_git(root, path, 0)
    mut dict hunks = dict(32)
    def diff_out = to_str(diff.get("stdout", ""))
    mut int dpos = 0
@@ -10469,7 +10481,6 @@ fn _draw_status(dict lay) int {
    def untracked_n = int(counts.get("untracked", 0))
    def dirty = mod_n + add_n + del_n + untracked_n
    def branch = _modeline_text(project.branch(_editor_get("project_state")))
-   def run_hint = _modeline_text(to_str(meta.get("run_hint", "no-runner")))
    def language = _modeline_text(to_str(meta.get("language", "text")))
    def mode = b.get("readonly", false) ? "RO" : (b.get("dirty", false) ? "MOD" : "OK")
    def line = int(_editor_get("st").get("cursor_line", 0)) + 1
@@ -10478,23 +10489,20 @@ fn _draw_status(dict lay) int {
    ;; Position through the file: the first line is 0% and the last is 100%.
    def pos_pct = total > 1 ? to_str(((line - 1) * 100) / (total - 1)) + "%" : "All"
    def loc = "Ln " + to_str(line) + ":" + to_str(col) + "  " + pos_pct
-   def page = "buf " + to_str(int(_editor_get("st").get("active", 0)) + 1) + "/" + to_str(_editor_get("st").get("buffers", []).len)
    def git = branch.len > 0 ? branch + (dirty > 0 ? " +" + to_str(dirty) : "") : "no git"
    def diff = "+" + to_str(add_n) + " ~" + to_str(mod_n) + " -" + to_str(del_n) + (untracked_n > 0 ? " ?" + to_str(untracked_n) : "")
    def sel = _modeline_selection()
    def cursors = _extra_cursor_count() > 0 ? "cur " + to_str(_extra_cursor_count() + 1) : ""
-   def term = termpane.is_open(_editor_get("term_state")) ? "term:" + termpane.mode(_editor_get("term_state")) : "term:off"
-   def lsp_label = _editor_get("lsp_state").get("active", false) ? "lsp:on" : "lsp:off"
    def int ms10 = int(max(0, int(float(_editor_get("st").get("frame_ms", 0.0)) * 10.0)))
-   def fps = "FPS " + to_str(int(_editor_get("st").get("fps", 0))) + " " + to_str(ms10 / 10) + "." + to_str(ms10 % 10) + "ms"
+   def fps = to_str(int(_editor_get("st").get("fps", 0))) + " fps   " + to_str(ms10 / 10) + "." + to_str(ms10 % 10) + " ms"
    def seen = _modeline_text(interact.show_key(_editor_get("ui_state")))
    def key_hint = chord.pending(_editor_get("chord_state")) ? ("prefix " + chord.describe(_editor_get("chord_state"))) : (seen.len > 0 ? ("key " + seen) : "C-SPC leader")
-   def state_icon = mode == "MOD" ? "MOD" : (mode == "RO" ? "RO" : "OK")
-   def left = state_icon + "  " + page + "  " + to_str(_editor_get("st").get("focus", "editor")) + "  " + _preview_modeline(display_path, sw * 0.18)
-   def mid = key_hint + "  " + git + "  " + diff + "  " + language + "  " + run_hint
-   def right_state = fps + "  " + loc + (sel.len > 0 ? "  " + sel : "") + (cursors.len > 0 ? "  " + cursors : "") + "  " + lsp_label + "  " + term
+   def state_icon = mode == "MOD" ? "Modified   " : (mode == "RO" ? "Read only   " : "")
+   def left = state_icon + _preview_modeline(display_path, sw * 0.30)
+   def mid = chord.pending(_editor_get("chord_state")) ? key_hint : (language + (branch.len>0 ? "    " + git : "") + (dirty>0 ? "    " + diff : ""))
    def live_status = _modeline_text(interact.status(_editor_get("ui_state")))
-   def right = live_status != "ready" ? fps + "  " + live_status + "  " + loc + (sel.len > 0 ? "  " + sel : "") + (cursors.len > 0 ? "  " + cursors : "") + "  " + lsp_label + "  " + term : right_state
+   def feedback = live_status!="ready" && live_status.len>0 ? live_status+"    " : ""
+   def right = fps+"    "+feedback+loc+(sel.len>0 ? "    "+sel : "")+(cursors.len>0 ? "    "+cursors : "")
    def f64 content_w = float(max(1.0, sw - pad * 2.0 - 16.0))
    ;; Each zone takes the width its text needs, capped so the other two keep
    ;; a share. Fixed fractions truncated short text while the bar sat empty.

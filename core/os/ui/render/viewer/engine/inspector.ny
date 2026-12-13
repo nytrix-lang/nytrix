@@ -623,7 +623,7 @@ fn _pose_tab(dict st) dict {
          if center || disable || x!=xyz[0] || y!=xyz[1] || z!=xyz[2] || abs(blend-weight)>0.0005 {
             def a=ik.body(w,5)
             def ok=center ? simulation.look(sim,read_f(w,a),read_f(w,a+1),read_f(w,a+2)+1.0,1.0) :
-               simulation.look(sim,float(xyz[0]),float(xyz[1]),float(xyz[2]),disable ? 0.0 : blend)
+            simulation.look(sim,float(xyz[0]),float(xyz[1]),float(xyz[2]),disable ? 0.0 : blend)
             if ok { st["action"]="physics_pose" }
             else { gui.text_colored("Cannot update the current recording.","warn") }
          }

@@ -16,7 +16,7 @@ use core.os.ui.render (
    get_active_backend_name, get_backend_type, get_swapchain_image_count,
    init_mock_surface, init_window,
    request_frame_capture, set_backend_type, apply_backend_env, apply_backend_argv, set_clear_color, set_win_size,
-   snapshot
+   snapshot, draw_text, draw_rect
 )
 
 use core.os.ui.window
@@ -38,6 +38,7 @@ mut dict vt = dict(0)
 mut f64 win_w = 1280.0
 mut f64 win_h = 720.0
 def START_FONT_SIZE = 16.0
+mut f64 _margin = 0.0
 mut f64 font_size = START_FONT_SIZE
 mut last_esc_ms = 0
 mut _has_framebuffer_transparency = false
@@ -366,6 +367,8 @@ fn _term_print_help() any {
    _term_help_line("-vk, --vk", "use Vulkan")
    _term_help_line("-auto", "auto-select renderer")
    _term_help_line("-mock, -cpu", "software/headless mock renderer")
+   _term_help_line("Ctrl+Shift+F", "search screen and scrollback, Enter next, Shift+Enter previous, Esc restore")
+   _term_help_line("Ctrl+Shift+Home/End", "oldest output or follow the live terminal")
    _term_help_line("--window", "force GUI terminal even for simple commands")
    _term_help_line("--direct", "force direct host-terminal command passthrough")
    print("")
@@ -375,6 +378,7 @@ fn _term_print_help() any {
    _term_help_line("--trace-spam", "last-resort per-stage/per-glyph/per-frame tracing")
    print("")
    print(_term_color("1;33", "Useful env"))
+   _term_help_line("NY_TERM_PADDING=n", "terminal inset in pixels (0–32)")
    _term_help_line("NY_TERM_FONT_REG=path", "regular font override")
    _term_help_line("NY_TERM_FONT_BOLD/ITAL/EMOJI=path", "optional weight and emoji font overrides")
    _term_help_line("NY_TERM_FONT_FILTER=nearest|linear", "terminal font filtering")
@@ -672,13 +676,15 @@ fn startup() any {
 }
 
 fn _init_vt() any {
+   _margin = float(common.env_int_clamped("NY_TERM_PADDING", 10, 0, 32))
+   vterm.set_viewport(_margin, _margin)
    def cell = view.terminal_cell_size(font, font_size)
    def f64 cw = max_f64(7.0, float(cell.get(0, font_size * 0.6)))
    def f64 ch = max_f64(14.0, float(cell.get(1, max_f64(font_size, 20.0))))
-   def grid = view.terminal_grid_size(win_w, win_h, cw, ch, 320, 160)
+   def grid = view.terminal_grid_size(win_w - 2.0*_margin, win_h - 2.0*_margin, cw, ch, 320, 160)
    mut cols, rows = int(grid.get(0, 0)), int(grid.get(1, 0))
    if cols <= 0 { cols = 80 } if rows <= 0 { rows = 24 }
-   vt = vterm.new(cols, rows, _font_map(), 0, 0)
+   vt = vterm.new(cols, rows, _font_map(), 0, 0,true)
    if !vt || !is_dict(vt) {
       print("[term] failed to allocate terminal state")
       _term_exit(1)
@@ -688,6 +694,7 @@ fn _init_vt() any {
    vt["px_w"] = int(float(cols) * cw)
    vt["px_h"] = int(float(rows) * ch)
    vt["window_id"] = win_id
+   if !common.env_present("NY_TERM_SEL_BG") { vt["sel_bg"]=(int(vt.get("match_bg"))&0x00ffffff)|0x73000000 }
    if common.env_truthy("NYTRIX_UI_REPLAY") {
       vt = vterm.put_text(vt, "Nytrix terminal replay\r\nfixed input and resize fixture\r\n")
       return 0
@@ -1082,6 +1089,89 @@ fn _event_pending(any event) bool {
    !!event
 }
 
+mut bool _find_open=false
+mut str _find_query=""
+mut list _find_hit=[0,-1,-1,0,0]
+mut int _find_origin=0
+
+fn _find_refresh(int ordinal= -1) {
+   _find_hit=vterm.search(vt,_find_query,ordinal)
+   if _find_hit[0]==0 { vterm.scroll_to(vt,_find_origin) }
+   _request_redraw(2)
+}
+
+fn _find_key(int k,int mods) bool {
+   def shortcut=(mods & (MOD_CONTROL|MOD_SHIFT))==(MOD_CONTROL|MOD_SHIFT)
+   if shortcut && (k==ui.KEY_HOME || k==ui.KEY_END) {
+      vterm.scroll_to(vt,k==ui.KEY_END ? 0 : vt.get("history",[]).len)
+      return true
+   }
+   if shortcut && k==ui.KEY_F {
+      if !_find_open { _find_origin=vterm.scroll_offset(vt) }
+      _find_open=true _find_query=""
+      _term_repeat_clear()
+      _find_refresh()
+      return true
+   }
+   if !_find_open { return false }
+   if k==ui.KEY_ESCAPE {
+      _find_open=false
+      vt["match_row"]= -1
+      vterm.scroll_to(vt,_find_origin)
+   } elif k==ui.KEY_BACKSPACE {
+      def n=str.utf8_len(_find_query)
+      if n>0 { _find_query=str.utf8_slice(_find_query,0,n-1) _find_refresh() }
+   } elif k==ui.KEY_ENTER || k==ui.KEY_DOWN || k==ui.KEY_UP {
+      def count=int(_find_hit[0])
+      def reverse=k==ui.KEY_UP || (mods&MOD_SHIFT)!=0
+      if count>0 { _find_refresh((int(_find_hit[1])+count+(reverse ? -1 : 1))%count) }
+   } elif (mods&MOD_CONTROL)!=0 && k==ui.KEY_V {
+      def text=window.get_clipboard(win)
+      _find_query=str.utf8_slice(str.split(text,"\n").get(0,""),0,128)
+      _find_refresh()
+   } elif (mods&MOD_CONTROL)!=0 && k==ui.KEY_U {
+      _find_query="" _find_refresh()
+   }
+   true
+}
+
+fn _find_input(any data) bool {
+   if !_find_open { return false }
+   def cp=int(data.get("char",data.get("codepoint",data.get("unicode",0))))
+   def md=view.normalize_mod(data.get("mod",data.get("mods",0)))
+   if cp>=32 && cp!=127 && cp<=0x10ffff && (md&MOD_CONTROL)==0 && str.utf8_len(_find_query)<128 {
+      _find_query+=chr(cp)
+      _find_refresh()
+   }
+   true
+}
+
+fn _draw_find_bar() {
+   def ch=float(vt.get("char_h",20.0))
+   def cw=float(vt.get("char_w",9.0))
+   def offset=vterm.scroll_offset(vt)
+   if !_find_open && offset==0 { return }
+   def row=int(_find_hit[2])-vt.get("history",[]).len+offset
+   def y=_find_open && row>=int(vt.get("rows"))-2 ? 0.0 : win_h-ch-12.0
+   draw_rect(0.0,y,win_w,ch+12.0,vt.get("find_bg"))
+   draw_rect(0.0,y,3.0,ch+12.0,vt.get("match_bg"))
+   if !_find_open {
+      draw_text(font,to_str(offset)+" lines up    Ctrl+Shift+End to follow",12.0,y+6.0,vt.get("find_hint"))
+      return
+   }
+   def count=int(_find_hit[0])
+   def status=_find_query.len==0 ? "Type to search" : count==0 ? "No matches" : to_str(int(_find_hit[1])+1)+" / "+to_str(count)
+   def hint=win_w>=78.0*cw ? status+"    Enter next    Shift+Enter previous    Esc close" : status
+   def space=int(win_w/cw)-hint.len-12
+   def length=str.utf8_len(_find_query)
+   def start=max_int(0,length-max_int(1,space))
+   def text=str.utf8_slice(_find_query,start,length)
+   draw_text(font,"Find",12.0,y+6.0,vt.get("match_bg"))
+   draw_text(font,text,12.0+cw*6.0,y+6.0,vt.get("find_text"))
+   draw_rect(12.0+cw*float(6+length-start),y+5.0,2.0,ch,vt.get("match_bg"))
+   if space>0 { draw_text(font,hint,win_w-cw*float(hint.len)-14.0,y+6.0,vt.get("find_hint")) }
+}
+
 fn _handle_app_key(int k, int md) bool {
    if _esc_close_enabled && k == ui.KEY_ESCAPE && (md & (MOD_SHIFT|MOD_CONTROL|MOD_ALT|MOD_SUPER|MOD_META)) == 0 && vt != 0 {
       def int st = int(vt.get("state", 0))
@@ -1163,7 +1253,7 @@ fn update(int now_ticks) any {
          if _term_synth_repeat_enabled() { _term_repeat_arm(k, md) }
          else { _term_repeat_clear() }
 
-         if action == 1 && _handle_app_key(k, md) {
+         if _find_key(k,md) || (action == 1 && _handle_app_key(k, md)) {
             ;; App layer consumed this key (e.g. Ctrl-= for font zoom). Cancel
             ;; the synth-repeat we just armed for it so subsequent repeats of
             ;; the held key are not double-dispatched to vterm alongside the
@@ -1189,7 +1279,7 @@ fn update(int now_ticks) any {
       } elif typ == EVENT_KEY_CHAR {
          input_hot = true
          key_input_hot = true
-         if _consume_zoom_plus_char(data) || _consume_terminal_control_char(data) {
+         if _find_input(data) || _consume_zoom_plus_char(data) || _consume_terminal_control_char(data) {
             _request_redraw(1)
             e = window.check_event(win)
             event_count += 1
@@ -1295,13 +1385,14 @@ fn update(int now_ticks) any {
          break
       }
    }
+   if updates > 0 && _find_open && _find_query.len > 0 { _find_refresh() }
    if updates >= max_updates && last_update_bytes > 0 { pty_backlog_hot = true }
    def str cur_title = to_str(vterm.get_title(vt))
    if cur_title != _last_title {
       window.set_title(win, cur_title)
       _last_title = cur_title
    }
-   if !vterm.is_running(vt) {
+   if !vterm.is_running(vt) && !ui_dump.env_truthy_cached("NYTRIX_UI_REPLAY") {
       if !_shell_exit_reported {
          if common.env_truthy("NY_TERM_REPORT_EXIT") || ui_dump.debug_verbose_enabled() {
             eprint("[term] shell exited")
@@ -1328,7 +1419,7 @@ fn _resize_term() any {
    def cell = view.terminal_cell_size(font, font_size)
    def f64 cw = max_f64(7.0, float(cell.get(0, float(font_size) * 0.6)))
    def f64 ch = max_f64(14.0, float(cell.get(1, max_f64(float(font_size), 20.0))))
-   def grid = view.terminal_grid_size(win_w, win_h, cw, ch, 320, 160)
+   def grid = view.terminal_grid_size(win_w - 2.0*_margin, win_h - 2.0*_margin, cw, ch, 320, 160)
    def cols, rows = int(grid.get(0, 0)), int(grid.get(1, 0))
    ;; Bail BEFORE updating the internal window size so the renderer keeps using
    ;; the old (consistent) win_w/win_h + vt dimensions. Calling set_win_size
@@ -1338,6 +1429,7 @@ fn _resize_term() any {
    if cols <= 0 || rows <= 0 { return 0 }
    set_win_size(int(win_w), int(win_h))
    vt = vterm.resize(vt, cols, rows)
+   if _find_open { _find_refresh() }
    vt = vt.set("char_w", cw).set("char_h", ch).set("px_w", int(float(cols) * cw)).set("px_h", int(float(rows) * ch))
 }
 
@@ -1376,7 +1468,8 @@ fn draw() any {
    if ui_dump.debug_verbose_enabled() { eprint("[term:draw] begin ok; projection.before") }
    set_ortho_2d(0.0, win_w, 0.0, win_h)
    if ui_dump.debug_verbose_enabled() { eprint("[term:draw] projection.after; vterm.before") }
-   vt = vterm.draw(vt, win_w, win_h)
+   vt = vterm.draw(vt, win_w - 2.0*_margin, win_h - 2.0*_margin)
+   _draw_find_bar()
    if ui_dump.debug_verbose_enabled() { eprint("[term:draw] vterm.after; present.before") }
    def presented = end_frame()
    if presented && !_term_window_shown {

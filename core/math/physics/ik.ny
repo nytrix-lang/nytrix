@@ -13,7 +13,7 @@ def list labels=["Pelvis","Left hand","Right hand","Left foot","Right foot","Hea
 
 fn bind(ptr w,str name,int handle) {
    def slot=name=="hips" ? 0 : name=="hand.l" ? 1 : name=="hand.r" ? 2 :
-      name=="foot.l" ? 3 : name=="foot.r" ? 4 : name=="head" ? 5 : -1
+   name=="foot.l" ? 3 : name=="foot.r" ? 4 : name=="head" ? 5 : -1
    if slot<0 { return }
    def a=st.resolve(w,handle)
    if !a { return }
@@ -120,7 +120,7 @@ fn ground(ptr w,int slot,bool at_target=false) f64 {
       z=_reach(z,read_f(w,j+2),weight)
    }
    if cast.sphere(q,tree,x,y+0.32,z,0.0,-0.78,0.0,read_f(w,a+7)) &&
-      !cast.start_solid(q) && cast.normal(q,1)>0.62 { return y+0.32-0.78*cast.fraction(q) }
+   !cast.start_solid(q) && cast.normal(q,1)>0.62 { return y+0.32-0.78*cast.fraction(q) }
    y
 }
 

@@ -3,6 +3,7 @@
 module core.os.ui.render.framework.scenes(bind, id, entity, active_scene, clear)
 use core
 use core.math.hash as hash
+
 mut any active_scene=nil
 
 fn id(int source,int kind,int index) int {

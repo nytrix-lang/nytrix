@@ -8,7 +8,6 @@ use core
 use core.common as common
 use core.os.args as process_args
 use core.str as str
-
 use core.os.ui.render.viewer.engine.museum as museum
 
 def str museum_path = museum.park
@@ -195,6 +194,8 @@ fn parse_options(args) dict {
          i = next_i
       } elif _parse_mode_option(out, key) || _parse_switch_option(out, key) {
          0
+      } elif key == "--files" {
+         post_cmds = post_cmds.append("files")
       } elif key == "--mesh" {
          post_cmds = post_cmds.append("mesh")
       } elif key == "--map" {
@@ -261,7 +262,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
       }
       if token_l == "-vulkan" || token_l == "--vulkan" ||
       token_l == "-vk" || token_l == "--vk" ||
-      token_l == "--mesh" || token_l == "--map" || token_l == "--pose" || token_l == "--blender" || token_l == "--overcast" || token_l == "--studio" || token_l == "-gl" || token_l == "--gl" ||
+      token_l == "--files" || token_l == "--mesh" || token_l == "--map" || token_l == "--pose" || token_l == "--blender" || token_l == "--overcast" || token_l == "--studio" || token_l == "-gl" || token_l == "--gl" ||
       token_l == "-opengl" || token_l == "--opengl" ||
       token_l == "-webgl" || token_l == "--webgl" ||
       token_l == "-mock" || token_l == "--mock" ||
@@ -351,6 +352,7 @@ fn print_help() any {
    _ui_help_line("--museum", "open Meridian Court in the full museum park")
    _ui_help_line("--museum-motion", "open Motion Lab in Museum.glb (scene 23)")
    _ui_help_line("--mesh", "open the vertex editor for a rigid mesh")
+   _ui_help_line("--files", "open the folder browser (Ctrl+O)")
    _ui_help_line("--map", "open the camera map and searchable view list (M)")
    _ui_help_line("--pose", "start on the Pose tab when the editor opens")
    _ui_help_line("--blender", "G/R/S transforms, middle orbit and Shift+middle pan in the editor")

@@ -2,7 +2,7 @@
 ;; Defines shared glTF constants, records, and caches for model loading.
 ;; References:
 ;; - core.math.parse.3d.gltf
-module core.math.parse.3d.gltf.shared(GLTF_COMP_NONE, GLTF_COMP_BYTE, GLTF_COMP_UBYTE, GLTF_COMP_SHORT, GLTF_COMP_USHORT, GLTF_COMP_UINT, GLTF_COMP_FLOAT, GLTF_TYPE_SCALAR, GLTF_TYPE_VEC2, GLTF_TYPE_VEC3, GLTF_TYPE_VEC4, GLTF_TYPE_MAT2, GLTF_TYPE_MAT3, GLTF_TYPE_MAT4, _GLB_MAGIC, _GLB_CHUNK_JSON, _GLB_CHUNK_BIN, _gltf_is_json_ws, GltfCompSize, GltfTypeCount, GltfTypeCols, GltfTypeRows, GltfImageMimeSupported, GltfImageExtFromMime, GltfExtensionStatus, _gltf_img_uri_cache, _gltf_material_infos_cache, _gltf_anim_info_cache, _gltf_acc_res_cache, _gltf_anim_sample_cache, _gltf_node_local_mats_cache, _gltf_skin_inv_bind_cache, _gltf_mesh_inv_cache, _gltf_visibility_flag_cache, _gltf_disable_skinning_mode, _gltf_skin_raw_off_mode, _gltf_skin_validate_mode, _gltf_skin_no_mesh_inv_mode, _gltf_skin_transpose_inv_bind_mode, _gltf_skin_invbind_first_mode, _gltf_anim_fast_mode, _gltf_anim_fast_skin_mode, _gltf_ensure_caches, _gltf_env_truthy_flag, _gltf_env_toggle_flag, _gltf_disable_skinning_enabled, _gltf_skin_raw_off_enabled, _gltf_skin_validate_enabled, _gltf_skin_no_mesh_inv_enabled, _gltf_skin_transpose_inv_bind_enabled, _gltf_skin_invbind_first_enabled, _gltf_anim_fast_enabled, _gltf_anim_fast_skin_enabled, _gltf_cache_key_from_g, _gltf_cache_key_from_data, _gltf_stamp_cache_key, _GLTF_CACHE_LIMIT_SMALL, _GLTF_CACHE_LIMIT_MED, _GLTF_CACHE_LIMIT_BIG, GLTF_MODE_TRIANGLES, _GLTF_VTX_STRIDE, _GLTF_VTX_OFF_X, _GLTF_VTX_OFF_Y, _GLTF_VTX_OFF_Z, _GLTF_VTX_OFF_U, _GLTF_VTX_OFF_V, _GLTF_VTX_OFF_C, _GLTF_VTX_OFF_NX, _GLTF_VTX_OFF_NY, _GLTF_VTX_OFF_NZ, _GLTF_VTX_OFF_TX, _GLTF_VTX_OFF_TY, _GLTF_VTX_OFF_TZ, _GLTF_VTX_OFF_TW, _GLTF_VTX_OFF_U2, _GLTF_VTX_OFF_V2, _GLTF_VTX_OFF_TEX, _GLTF_INV_255, _GLTF_INV_127, _GLTF_INV_65535, _GLTF_INV_32767, _gltf_copy_bytes, _gltf_copy_blob_bytes, _gltf_blob_ptr, _gltf_is_path_sep, _gltf_path_dirname, _gltf_url_decode, _gltf_float_bad, _gltf_float3_bad, _gltf_float6_bad, _gltf_list_has_bad_float, _gltf_mat3x4_bad, _gltf_num_or, _gltf_vec3, _gltf_vec4, _gltf_anim_duration_valid, _gltf_doc_has_invalid_node_trs, _gltf_align_up, _gltf_elem_size, _gltf_read_f32_fast, _gltf_read_f32_acc, _gltf_read_index_acc, _gltf_node_local_mats, _gltf_node_visit_key, _gltf_make_material_slot, _gltf_alpha_mode_code, _gltf_prim_mode_expands_to_vertices, _gltf_apply_prim_mode_opts, _gltf_active_scene_idx, _gltf_vertex_color_u32, _gltf_make_uv_xform, _gltf_mat3x4_num, _gltf_mat3_num, _gltf_pack_uv_xform_words_from_values, _gltf_pack_uv_xform_words, _gltf_uv_xf_force_uv0, _gltf_pick_primary_uv_props, _gltf_extension_status, _gltf_extension_required_supported, gltf_supported_extension_caps, gltf_extensions_report, gltf_required_extension_failures, _gltf_meshes, _gltf_transform_aabb, _gltf_comp_size, _gltf_type_count)
+module core.math.parse.3d.gltf.shared(GLTF_COMP_NONE, GLTF_COMP_BYTE, GLTF_COMP_UBYTE, GLTF_COMP_SHORT, GLTF_COMP_USHORT, GLTF_COMP_UINT, GLTF_COMP_FLOAT, GLTF_TYPE_SCALAR, GLTF_TYPE_VEC2, GLTF_TYPE_VEC3, GLTF_TYPE_VEC4, GLTF_TYPE_MAT2, GLTF_TYPE_MAT3, GLTF_TYPE_MAT4, _GLB_MAGIC, _GLB_CHUNK_JSON, _GLB_CHUNK_BIN, _gltf_is_json_ws, GltfCompSize, GltfTypeCount, GltfTypeCols, GltfTypeRows, GltfImageMimeSupported, GltfImageExtFromMime, GltfExtensionStatus, _gltf_img_uri_cache, _gltf_material_infos_cache, _gltf_anim_info_cache, _gltf_acc_res_cache, _gltf_anim_sample_cache, _gltf_node_local_mats_cache, _gltf_skin_inv_bind_cache, _gltf_mesh_inv_cache, _gltf_visibility_flag_cache, _gltf_disable_skinning_mode, _gltf_skin_raw_off_mode, _gltf_skin_validate_mode, _gltf_skin_no_mesh_inv_mode, _gltf_skin_transpose_inv_bind_mode, _gltf_skin_invbind_first_mode, _gltf_anim_fast_mode, _gltf_anim_fast_skin_mode, _gltf_ensure_caches, _gltf_env_truthy_flag, _gltf_env_toggle_flag, _gltf_disable_skinning_enabled, _gltf_skin_raw_off_enabled, _gltf_skin_validate_enabled, _gltf_skin_no_mesh_inv_enabled, _gltf_skin_transpose_inv_bind_enabled, _gltf_skin_invbind_first_enabled, _gltf_anim_fast_enabled, _gltf_anim_fast_skin_enabled, _gltf_cache_key_from_g, _gltf_cache_key_from_data, _gltf_stamp_cache_key, _GLTF_CACHE_LIMIT_SMALL, _GLTF_CACHE_LIMIT_MED, _GLTF_CACHE_LIMIT_BIG, GLTF_MODE_TRIANGLES, _GLTF_VTX_STRIDE, _GLTF_VTX_OFF_X, _GLTF_VTX_OFF_Y, _GLTF_VTX_OFF_Z, _GLTF_VTX_OFF_U, _GLTF_VTX_OFF_V, _GLTF_VTX_OFF_C, _GLTF_VTX_OFF_NX, _GLTF_VTX_OFF_NY, _GLTF_VTX_OFF_NZ, _GLTF_VTX_OFF_TX, _GLTF_VTX_OFF_TY, _GLTF_VTX_OFF_TZ, _GLTF_VTX_OFF_TW, _GLTF_VTX_OFF_U2, _GLTF_VTX_OFF_V2, _GLTF_VTX_OFF_TEX, _GLTF_INV_255, _GLTF_INV_127, _GLTF_INV_65535, _GLTF_INV_32767, _gltf_copy_bytes, _gltf_copy_blob_bytes, _gltf_blob_ptr, _gltf_is_path_sep, _gltf_path_dirname, _gltf_url_decode, _gltf_float_bad, _gltf_float3_bad, _gltf_float6_bad, _gltf_list_has_bad_float, _gltf_mat3x4_bad, _gltf_num_or, _gltf_vec3, _gltf_vec4, _gltf_anim_duration_valid, _gltf_doc_has_invalid_node_trs, _gltf_align_up, _gltf_elem_size, _gltf_read_f32_fast, _gltf_read_f32_acc, _gltf_read_index_acc, _gltf_node_local_mats, _gltf_subtree_visit, _gltf_override_subtree_order, _gltf_override_subtree_cached, _gltf_node_visit_key, _gltf_make_material_slot, _gltf_alpha_mode_code, _gltf_prim_mode_expands_to_vertices, _gltf_apply_prim_mode_opts, _gltf_active_scene_idx, _gltf_vertex_color_u32, _gltf_make_uv_xform, _gltf_mat3x4_num, _gltf_mat3_num, _gltf_pack_uv_xform_words_from_values, _gltf_pack_uv_xform_words, _gltf_uv_xf_force_uv0, _gltf_pick_primary_uv_props, _gltf_extension_status, _gltf_extension_required_supported, gltf_supported_extension_caps, gltf_extensions_report, gltf_required_extension_failures, _gltf_meshes, _gltf_transform_aabb, _gltf_comp_size, _gltf_type_count)
 use core
 use core.math.bin
 use core.math
@@ -509,6 +509,76 @@ fn _gltf_node_local_mats(any g) list {
       32
    )
    mats
+}
+
+fn _gltf_subtree_visit(list nodes, int node_idx, int parent_idx, bool parent_marked, list marks, list order) list {
+   if node_idx < 0 || node_idx >= nodes.len { return order }
+   def node = nodes[node_idx]
+   if !is_dict(node) { return order }
+   def marked = parent_marked || bool(marks[node_idx])
+   if marked { order = order.append([node_idx, parent_idx]) }
+   def children = node.get("children")
+   if is_list(children) {
+      for c in children {
+         def child_idx = int(c)
+         if child_idx >= 0 && child_idx != node_idx {
+            order = _gltf_subtree_visit(nodes, child_idx, node_idx, marked, marks, order)
+         }
+      }
+   }
+   order
+}
+
+fn _gltf_override_subtree_order(dict gltf_data, str cache_key, list nodes, list sig, list roots) list {
+   "[node, parent] pairs, parents first and in scene walk order, for the nodes
+   listed in `sig` and everything under them. Kept on the document under
+   `cache_key` while `sig` stays the same."
+   def cached = gltf_data.get(cache_key, 0)
+   if is_list(cached) && cached.len == 3 {
+      def old_sig = cached.get(0, [])
+      if is_list(old_sig) && old_sig.len == sig.len {
+         mut same = true
+         mut i = 0
+         while i < sig.len {
+            if int(old_sig[i]) != int(sig[i]) {
+               same = false
+               break
+            }
+            i += 1
+         }
+         if same { return cached.get(1, []) }
+      }
+   }
+   def nodes_n = nodes.len
+   mut marks = list(nodes_n)
+   if nodes_n > 0 { __list_set_len(marks, nodes_n) }
+   mut mi = 0
+   while mi < nodes_n {
+      marks[mi] = false
+      mi += 1
+   }
+   for idx in sig {
+      if idx >= 0 && idx < nodes_n { marks[idx] = true }
+   }
+   mut list order = []
+   for root in roots { order = _gltf_subtree_visit(nodes, int(root), -1, false, marks, order) }
+   ;; Every node the order reaches, for callers that test membership.
+   mut reached = list(nodes_n)
+   if nodes_n > 0 { __list_set_len(reached, nodes_n) }
+   mi = 0
+   while mi < nodes_n {
+      reached[mi] = false
+      mi += 1
+   }
+   for pair in order { reached[int(pair[0])] = true }
+   gltf_data[cache_key] = [sig, order, reached]
+   order
+}
+
+fn _gltf_override_subtree_cached(dict gltf_data, str cache_key) list {
+   "[sig, order, reached] last stored under `cache_key`, or [] when none."
+   def cached = gltf_data.get(cache_key, 0)
+   (is_list(cached) && cached.len == 3) ? cached : []
 }
 
 fn _gltf_node_visit_key(int node_idx) str {

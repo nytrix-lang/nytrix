@@ -13,6 +13,8 @@ module core.math.parse.3d.gltf(
    _gltf_pack_uv_xform_words,
    _pack_material_word,
    gltf_to_mesh_group_indexed,
+   gltf_morph_repack,
+   gltf_override_subtree_cached,
    gltf_scene_punctual_lights,
    gltf_camera_count,
    gltf_camera_info,
@@ -81,7 +83,11 @@ fn gltf_material_feature_mask(any a) any = sub_material.gltf_material_feature_ma
 
 fn gltf_to_mesh_group_indexed(any a, any b, any c) any = sub_mesh.gltf_to_mesh_group_indexed(a, b, c)
 
-fn gltf_scene_punctual_lights(any a, any b) any = sub_scene.gltf_scene_punctual_lights(a, b)
+fn gltf_morph_repack(any a) any = sub_mesh.gltf_morph_repack(a)
+
+fn gltf_override_subtree_cached(any a, any b) any = sub_shared._gltf_override_subtree_cached(a, b)
+
+fn gltf_scene_punctual_lights(any a, any b=0, any c=0, any d=0) any = sub_scene.gltf_scene_punctual_lights(a, b, c, d)
 
 fn gltf_camera_count(any a) any = sub_scene.gltf_camera_count(a)
 
@@ -105,7 +111,7 @@ fn gltf_animation_info(any a, any b) any = sub_anim.gltf_animation_info(a, b)
 
 fn gltf_sample_animation(any a, any b, any c) any = sub_anim.gltf_sample_animation(a, b, c)
 
-fn gltf_rebuild_animated_mats(any a, any b) any = sub_anim.gltf_rebuild_animated_mats(a, b)
+fn gltf_rebuild_animated_mats(any a, any b, bool c=false) any = sub_anim.gltf_rebuild_animated_mats(a, b, c)
 
 fn gltf_skin_joint_mats(any a, any b, any c, any d) any = sub_anim.gltf_skin_joint_mats(a, b, c, d)
 

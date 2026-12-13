@@ -32,7 +32,9 @@ fn effort(ptr w) f64 {
 
 ;; Stored in the world header so rewinding also restores controller timers.
 def list states=["Balance","Stumble","Step recovery","Brace","Catch fall","Grab","Flail","Fall","Get up"]
+
 fn mode(ptr w) int { int(read_f(w,56)) }
+
 fn override(ptr w,int index) bool {
    if index< -1 || index>=states.len { return false }
    write_f(w,58,float(index+1))

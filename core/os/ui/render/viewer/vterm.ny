@@ -2,7 +2,7 @@
 ;; Virtual terminal state helpers for console-like UI surfaces.
 ;; References:
 ;; - core.os.ui.render.viewer.term
-module core.os.ui.render.viewer.vterm(new, open, dispose, update, draw, handle_event, put_text, send_input, resize, set_fonts, cell_size, grid_size, set_viewport, is_running, get_title, cursor_blink_phase, needs_visual_refresh, idle_sleep_ms, default_shell_path, default_shell_args, env_bg_color, abgr_to_color, selection_dragging, pointer_dragging, selection_any, clear_selection)
+module core.os.ui.render.viewer.vterm(new, open, dispose, update, draw, handle_event, put_text, send_input, resize, set_fonts, cell_size, grid_size, set_viewport, is_running, get_title, cursor_blink_phase, needs_visual_refresh, idle_sleep_ms, default_shell_path, default_shell_args, env_bg_color, abgr_to_color, selection_dragging, pointer_dragging, selection_any, clear_selection, search, scroll_offset, scroll_to)
 use core
 use core.mem (__copy_mem)
 use core.os (environ, file_read, file_exists, msleep, ticks)
@@ -15,6 +15,8 @@ use core.str as str
 use core.math.encoding.base as str_base
 use core.math
 use core.math.parse.img.png as png_img
+use core.os.ui.theme as appearance
+use core.os.ui.render.shared (color_u32)
 use core.os.ui.window.consts
 use core.os.ui.render (
    BACKEND_MOCK, _font_get, color_pack, draw_rect, draw_rect_fast,
@@ -634,11 +636,11 @@ fn _terminal_ascii_cache() list {
    cache
 }
 
-fn new(int cols, int rows, dict fonts, int bg_color=0, int text_color=0) any {
+fn new(int cols, int rows, dict fonts, int bg_color=0, int text_color=0,bool studio=false) any {
    "Creates a new virtual terminal instance."
    mut vt = {"cols": cols, "rows": rows, "fonts": fonts}
-   def theme_bg = _theme_wal_special_abgr("background", 0)
-   def theme_fg = _theme_wal_special_abgr("foreground", 0)
+   def theme_bg = studio ? 0 : _theme_wal_special_abgr("background", 0)
+   def theme_fg = studio ? 0 : _theme_wal_special_abgr("foreground", 0)
    mut dbg = _env_abgr("NY_TERM_BG", theme_bg ? theme_bg : SYS_BASE)
    mut dfg = _env_abgr("NY_TERM_FG", theme_fg ? theme_fg : SYS_TEXT)
    if bg_color != 0 { dbg = bg_color }
@@ -660,6 +662,18 @@ fn new(int cols, int rows, dict fonts, int bg_color=0, int text_color=0) any {
             if ifg >= 0 && ifg < 16 { dfg = _palette_get(palette, ifg, dfg) }
             if theme_bg == 0 && ibg >= 0 && ibg < 16 { dbg = _with_alpha_abgr(_palette_get(palette, ibg, dbg), DEFAULT_BG_ALPHA) }
          }
+      }
+   }
+   if studio {
+      def colors=appearance.palette(appearance.preferred())
+      vt["find_bg"]=color_u32(colors.get("header"))
+      vt["find_text"]=color_u32(colors.get("text"))
+      vt["find_hint"]=color_u32(colors.get("text_dim"))
+      vt["match_bg"]=color_u32(colors.get("accent"))
+      vt["match_fg"]=color_u32(colors.get("bg_canvas"))
+      if !common.env_present("COLORFGBG") && !common.env_present("NY_TERM_PALETTE") {
+         if !bg_color && !common.env_present("NY_TERM_BG") { dbg=vt.get("match_fg") }
+         if !text_color && !common.env_present("NY_TERM_FG") { dfg=vt.get("find_text") }
       }
    }
    ;; Keep the background alpha from NY_TERM_BG/theme colors so cells can blend
@@ -2346,9 +2360,11 @@ fn _tscrollup_fast(dict vt, ptr st, int co, int ro, ptr g, int dfg, int dbg, int
       mut h = vt.get("history", [])
       def max_h = vt.get("max_history", 5000)
       mut i = 0 while i < nn {
-         def line_ptr = malloc(co * 16)
+         def cap=int(vt.get("history_width",co))
+         def line_ptr = malloc(cap * 16)
          if !line_ptr { i += 1 continue }
          __copy_mem_raw(line_ptr, ptr_add(g, (orig + i) * co * 16), co * 16)
+         if cap>co { memset(line_ptr+co*16,0,(cap-co)*16) }
          h = h.append(line_ptr)
          i += 1
       }
@@ -3640,6 +3656,11 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
    def sel_active = _vterm_selection_visible(vt, st)
    mut text_runs = []
    mut row_bars = []
+   def hit_bg=int(vt.get("match_bg",0xffffa0b6))
+   def hit_fg=int(vt.get("match_fg",0xff170f11))
+   def hit_row=int(vt.get("match_row",-1))
+   def hit_first=int(vt.get("match_start",0))
+   def hit_last=int(vt.get("match_end",0))
    mut s_col, s_row = load32(st, OFF_SEL_SX), load32(st, OFF_SEL_SY)
    mut e_col, e_row = load32(st, OFF_SEL_EX), load32(st, OFF_SEL_EY)
    if sel_active && (s_row > e_row || (s_row == e_row && s_col > e_col)) {
@@ -3650,7 +3671,7 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
    while r <= ro {
       def abs_r = (hist_len - scroll_off) + r
       if abs_r < 0 || abs_r >= hist_len + ro { r += 1 continue }
-      def line_ptr = _vterm_draw_line_ptr(g, history, hist_len, co, abs_r)
+      def ptr line_ptr = _vterm_draw_line_ptr(g, history, hist_len, co, abs_r)
       def ry = floor((float(r) + scroll_frac_r) * ch + py + 0.5)
       if ry + ch < py || ry > py + wh { r += 1 continue }
       mut sel_in_row = false
@@ -3683,6 +3704,7 @@ fn _vterm_draw_cpu(dict vt, ptr st, int co, int ro, ptr g, list history, int his
          } elif text_visible {
             rfg = load32(line_ptr, off + 4) | 0xFF000000
          }
+         if abs_r==hit_row && c>=hit_first && c<=hit_last { rbg=hit_bg rfg=hit_fg }
          if sel_in_row && c >= sel_s && c <= sel_e { rbg = _blend_abgr_over(sel_bg, (rbg == 0) ? db : rbg) }
          def rx = floor(px + float(c) * cw + 0.5)
          if rbg != db && rbg != 0 && (rbg & 0xFF000000) != 0 { draw_rect(rx, ry, cw, ch, rbg) }
@@ -3772,8 +3794,9 @@ fn _vterm_overlay_color(dict vt, str key, int fallback) int {
 }
 
 fn _vterm_draw_line_ptr(ptr g, list history, int hist_len, int co, int abs_r) ptr {
-   if abs_r < hist_len { return history.get(abs_r) }
-   g + ((abs_r - hist_len) * co * 16)
+   ;; Row bases are aligned allocations. Unbox values crossing the list and dictionary boundary.
+   if abs_r < hist_len { return __ffi_untag_ptr(history.get(abs_r)) }
+   ptr_add(__ffi_untag_ptr(g), (abs_r - hist_len) * co * 16)
 }
 
 mut f64 _scroll_smooth_cache = -1.0
@@ -4687,8 +4710,92 @@ fn put_text(dict vt, str s) dict {
    nvt
 }
 
+fn scroll_offset(dict vt) int {
+   def st=vt.get("state",0)
+   st && !vt.get("disposed",false) ? load32(st,OFF_SCROLL) : 0
+}
+
+fn scroll_to(dict vt,int rows) {
+   def st=vt.get("state",0)
+   if st && !vt.get("disposed",false) { _scroll_set(st,rows,vt.get("history",[]).len) }
+}
+
+fn _fold_ascii(int cp) int { cp>=65 && cp<=90 ? cp+32 : cp }
+
+fn search(dict vt,str query,int ordinal= -1) list {
+   "Find on physical lines. Return hit count, ordinal, row, first and last column. A negative ordinal selects the newest hit."
+   def st=vt.get("state",0)
+   vt["match_row"]= -1
+   def n=str.utf8_len(query)
+   if !st || vt.get("disposed",false) || n==0 || n>256 { return [0,-1,-1,0,0] }
+   def co=int(vt.get("cols"))
+   def ro=int(vt.get("rows"))
+   def hist=vt.get("history",[])
+   def start=(load32(st,OFF_MODE)&MODE_ALTSCREEN)!=0 ? hist.len : 0
+   def ptr grid=vt.get("grid")
+   def needle=malloc(n*4)
+   if !needle { return [0,-1,-1,0,0] }
+   mut i=0
+   while i<n { store32(needle,_fold_ascii(str.ord_at(query,i)),i*4) i+=1 }
+   mut count,row,left,right,chosen=0,-1,0,0,-1
+   mut r=start
+   while r<hist.len+ro {
+      def ptr line=_vterm_draw_line_ptr(grid,hist,hist.len,co,r)
+      mut c=0
+      while c<=co-n {
+         def cp=load32(line,16*c)
+         if _fold_ascii(cp)==load32(needle,0) && (load32(line,16*c+12)&ATTR_WDUMMY)==0 {
+            mut k,x=0,c
+            while x<co && k<n {
+               def flags=load32(line,16*x+12)
+               if (flags&ATTR_WDUMMY)!=0 { x+=1 continue }
+               if (flags&(ATTR_INVIS|ATTR_IMAGE))!=0 || _fold_ascii(load32(line,16*x))!=load32(needle,4*k) { break }
+               x+=1 k+=1
+            }
+            if k==n {
+               if ordinal<0 || ordinal==count || count==0 {
+                  row=r left=c right=x-1 chosen=count
+               }
+               count+=1
+            }
+         }
+         c+=1
+      }
+      r+=1
+   }
+   free(needle)
+   if count {
+      scroll_to(vt,hist.len-row+int(ro/2))
+      vt["match_row"]=row vt["match_start"]=left vt["match_end"]=right
+   }
+   [count,chosen,row,left,right]
+}
+
+;; Every retained line is at least as wide as the widest viewport seen so
+;; far. Shrinking then expanding preserves the text to the right of the crop.
+fn _grow_history(dict vt,int cols,int old_cols) bool {
+   def capacity=int(vt.get("history_width",old_cols))
+   if cols<=capacity { vt["history_width"]=capacity return true }
+   def history=vt.get("history",[])
+   mut next=[]
+   for line in history {
+      def dst=malloc(cols*16)
+      if !dst {
+         for temp in next { free(temp) }
+         return false
+      }
+      __copy_mem_raw(dst,line,capacity*16)
+      memset(dst+capacity*16,0,(cols-capacity)*16)
+      next=next.append(dst)
+   }
+   for line in history { free(line) }
+   vt["history"]=next vt["history_width"]=cols
+   true
+}
+
 fn resize(dict vt, int cols, int rows) dict {
-   "Resizes resize."
+   "Resize the grid and keep retained lines safe for display and search."
+   if cols<1 || rows<1 || cols>16384 || rows>16384 { return vt }
    if bool(vt.get("disposed", false)) { return vt }
    def int old_cols = int(vt.get("cols", 0))
    def int old_rows = int(vt.get("rows", 0))
@@ -4729,6 +4836,11 @@ fn resize(dict vt, int cols, int rows) dict {
          def ptr src = ptr_add(prim, pr * old_cols * 16)
          __copy_mem_raw(dst, src, copy_cols * 16)
       }
+   }
+   if !_grow_history(vt,cols,old_cols) {
+      free(ng)
+      if pnew { free(pnew) }
+      return vt
    }
    mut nvt = vt.set("grid", ng)
    nvt = nvt.set("cols", cols)

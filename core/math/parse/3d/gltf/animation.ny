@@ -275,7 +275,12 @@ fn gltf_free_skin_mats_cache(any skin_mats_cache) bool {
    true
 }
 
-fn _gltf_apply_skinning_slab(any vptr, any bind_vptr, any joints_ptr, any weights_ptr, int vcnt, any skin_slab, int mat_count, bool copy_static_attrs=true) bool {
+fn _gltf_skin_f64_bad(f64 v) bool {
+   "NaN, infinite, or beyond 1e6 in magnitude, as _gltf_float_bad, without boxing."
+   v != v || v > 1000000.0 || v < -1000000.0
+}
+
+fn _gltf_apply_skinning_slab(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
    ;; The whole vertex record only needs to be copied once: UVs, color,
    ;; material ids, tangents, and other static attributes do not change during
@@ -365,7 +370,7 @@ fn _gltf_apply_skinning_slab(any vptr, any bind_vptr, any joints_ptr, any weight
          sx *= inv_w
          sy *= inv_w
          sz *= inv_w
-         if shr._gltf_float_bad(sx) || shr._gltf_float_bad(sy) || shr._gltf_float_bad(sz) {
+         if _gltf_skin_f64_bad(sx) || _gltf_skin_f64_bad(sy) || _gltf_skin_f64_bad(sz) {
             store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
             store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
             store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
@@ -379,7 +384,7 @@ fn _gltf_apply_skinning_slab(any vptr, any bind_vptr, any joints_ptr, any weight
             sny *= inv_w
             snz *= inv_w
             def nl = sqrt(snx * snx + sny * sny + snz * snz)
-            if nl > 0.000001 && !shr._gltf_float_bad(nl) {
+            if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
                def inv_n = 1.0 / nl
                store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
                store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
@@ -405,7 +410,7 @@ fn _gltf_apply_skinning_slab(any vptr, any bind_vptr, any joints_ptr, any weight
    true
 }
 
-fn _gltf_apply_skinning_slab_single(any vptr, any bind_vptr, any joints_ptr, any weights_ptr, int vcnt, any skin_slab, int mat_count, bool copy_static_attrs=true) bool {
+fn _gltf_apply_skinning_slab_single(ptr vptr, ptr bind_vptr, ptr joints_ptr, ptr weights_ptr, int vcnt, ptr skin_slab, int mat_count, bool copy_static_attrs=true) bool {
    if !vptr || !bind_vptr || !joints_ptr || !weights_ptr || !skin_slab || vcnt <= 0 || mat_count <= 0 { return false }
    if copy_static_attrs { memcpy(vptr, bind_vptr, vcnt * shr._GLTF_VTX_STRIDE) }
    mut vi = 0
@@ -434,7 +439,7 @@ fn _gltf_apply_skinning_slab_single(any vptr, any bind_vptr, any joints_ptr, any
          def sx = m00 * px + m10 * py + m20 * pz + m30
          def sy = m01 * px + m11 * py + m21 * pz + m31
          def sz = m02 * px + m12 * py + m22 * pz + m32
-         if shr._gltf_float_bad(sx) || shr._gltf_float_bad(sy) || shr._gltf_float_bad(sz) {
+         if _gltf_skin_f64_bad(sx) || _gltf_skin_f64_bad(sy) || _gltf_skin_f64_bad(sz) {
             store32_f32(vptr, px, boff + shr._GLTF_VTX_OFF_X)
             store32_f32(vptr, py, boff + shr._GLTF_VTX_OFF_Y)
             store32_f32(vptr, pz, boff + shr._GLTF_VTX_OFF_Z)
@@ -451,7 +456,7 @@ fn _gltf_apply_skinning_slab_single(any vptr, any bind_vptr, any joints_ptr, any
             def sny = m01 * nx0 + m11 * ny0 + m21 * nz0
             def snz = m02 * nx0 + m12 * ny0 + m22 * nz0
             def nl = sqrt(snx * snx + sny * sny + snz * snz)
-            if nl > 0.000001 && !shr._gltf_float_bad(nl) {
+            if nl > 0.000001 && !_gltf_skin_f64_bad(nl) {
                def inv_n = 1.0 / nl
                store32_f32(vptr, snx * inv_n, boff + shr._GLTF_VTX_OFF_NX)
                store32_f32(vptr, sny * inv_n, boff + shr._GLTF_VTX_OFF_NY)
@@ -1307,7 +1312,7 @@ fn _gltf_anim_fast_value(any rec, f64 time_sec) list {
    ]
 }
 
-fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec) any {
+fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec, bool node_list=true) any {
    if !shr._gltf_anim_fast_enabled() { return 0 }
    def g = gltf_data.get("gltf", 0)
    def skins = is_dict(g) ? g.get("skins", 0) : 0
@@ -1316,15 +1321,17 @@ fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec) any {
    if !is_list(records) { return 0 }
    def nodes = is_dict(g) ? g.get("nodes", 0) : 0
    def nodes_n = is_list(nodes) ? nodes.len : 0
-   mut overrides = dict(max(64, nodes_n * 4 + 16))
-   mut node_slots = dict(max(32, nodes_n * 2 + 8))
+   ;; Sized by the clip's channels, not the scene's nodes: a merged sample
+   ;; makes one of these per clip every frame.
+   def rec_n = records.len
+   mut overrides = dict(max(16, rec_n * 4 + 8))
+   mut node_slots = dict(max(8, rec_n * 2))
    mut node_ids = list(0)
    mut node_keys = list(0)
    mut t_values = list(0)
    mut r_values = list(0)
    mut s_values = list(0)
    mut node_overrides = list(0)
-   def rec_n = records.len
    mut i = 0
    while i < rec_n {
       def rec = records[i]
@@ -1332,7 +1339,7 @@ fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec) any {
       def path_code = int(rec.get(1, 0))
       def val = _gltf_anim_fast_value(rec, time_sec)
       def node_key = to_str(node_idx)
-      mut slot = int(node_slots.get(node_key, -1))
+      mut slot = int(node_slots.get(node_idx, -1))
       if slot < 0 || slot >= node_ids.len {
          slot = node_ids.len
          node_ids = node_ids.append(node_idx)
@@ -1340,17 +1347,20 @@ fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec) any {
          t_values = t_values.append(0)
          r_values = r_values.append(0)
          s_values = s_values.append(0)
-         node_slots[node_key] = slot
+         node_slots[node_idx] = slot
       }
       if path_code == 1 { t_values[slot] = val }
       elif path_code == 2 { r_values[slot] = val }
       elif path_code == 3 { s_values[slot] = val }
       i += 1
    }
-   mut fast_node_overrides = list(nodes_n)
-   if nodes_n > 0 { __list_set_len(fast_node_overrides, nodes_n) }
+   ;; The per-node lookup list costs a store per scene node; merged samples
+   ;; never read it.
+   def fast_n = node_list ? nodes_n : 0
+   mut fast_node_overrides = list(fast_n)
+   if fast_n > 0 { __list_set_len(fast_node_overrides, fast_n) }
    mut ni = 0
-   while ni < nodes_n {
+   while ni < fast_n {
       fast_node_overrides[ni] = 0
       ni += 1
    }
@@ -1367,13 +1377,13 @@ fn _gltf_sample_animation_fast(any gltf_data, int anim_idx, f64 time_sec) any {
       if is_list(rv) { node_ov["R"] = rv }
       if is_list(sv) { node_ov["S"] = sv }
       node_overrides = node_overrides.append(node_ov)
-      if node_idx >= 0 && node_idx < nodes_n { fast_node_overrides[node_idx] = node_ov }
+      if node_idx >= 0 && node_idx < fast_n { fast_node_overrides[node_idx] = node_ov }
       overrides[node_idx] = node_ov
       overrides[node_key] = node_ov
       oi += 1
    }
    overrides["__nodes"] = node_overrides
-   overrides["__fast_node_overrides"] = fast_node_overrides
+   if node_list { overrides["__fast_node_overrides"] = fast_node_overrides }
    overrides["__fast_numeric"] = true
    overrides
 }
@@ -1452,10 +1462,11 @@ fn _gltf_anim_wrap_time(any gltf_data, int anim_idx, f64 time_sec) f64 {
    _gltf_anim_wrap_time_value(time_sec, dur)
 }
 
-fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec) any {
-   "Sample animation at time_sec. Returns {node_idx: {T:[x,y,z], R:[x,y,z,w], S:[x,y,z]}} overrides."
+fn gltf_sample_animation(any gltf_data, int anim_idx, f64 time_sec, bool node_list=true) any {
+   "Sample animation at time_sec. Returns {node_idx: {T:[x,y,z], R:[x,y,z,w], S:[x,y,z]}} overrides.
+   node_list=false skips the per-node lookup list a single clip's pose uses."
    def sample_t = _gltf_anim_wrap_time(gltf_data, anim_idx, time_sec)
-   def fast = _gltf_sample_animation_fast(gltf_data, anim_idx, sample_t)
+   def fast = _gltf_sample_animation_fast(gltf_data, anim_idx, sample_t, node_list)
    if is_dict(fast) { return fast }
    def g = gltf_data.get("gltf", 0)
    if !is_dict(g) { return 0 }
@@ -1525,71 +1536,55 @@ fn gltf_sample_animation_merged(any gltf_data, f64 time_sec) any {
    def anims = g.get("animations", 0)
    if !is_list(anims) || anims.len == 0 { return 0 }
    def anims_n = anims.len
-   def node_defs = g.get("nodes", 0)
-   mut merged = dict(is_list(node_defs) ? max(16, node_defs.len * 2) : 16)
+   mut merged = dict(64)
+   mut list merged_nodes = []
+   ;; node index -> position in merged_nodes; replaces a scan of the list
+   ;; for every channel record.
+   mut merged_pos = dict(64)
+   mut list merged_ptrs = []
+   mut bool have_ptrs = false
    mut ai = 0
    while ai < anims_n {
       def clip_t = _gltf_anim_wrap_time(gltf_data, ai, time_sec)
-      def clip = gltf_sample_animation(gltf_data, ai, clip_t)
+      def clip = gltf_sample_animation(gltf_data, ai, clip_t, false)
       if is_dict(clip) {
          def clip_nodes = clip.get("__nodes", [])
          if is_list(clip_nodes) {
-            def clip_nodes_n = clip_nodes.len
-            mut ni = 0
-            while ni < clip_nodes_n {
-               def rec = clip_nodes[ni]
-               if is_dict(rec) {
-                  def node_idx = int(rec.get("node", -1))
-                  if node_idx >= 0 {
-                     ;; Merge channels per node instead of replacing the whole
-                     ;; node override record. Multi-channel/multi-clip assets can
-                     ;; target translation, rotation, scale, visibility, and
-                     ;; weights independently for the same node.
-                     mut merged_rec = merged.get(node_idx, merged.get(to_str(node_idx), 0))
-                     if !is_dict(merged_rec) { merged_rec = {"node": node_idx, "node_key": to_str(node_idx)} }
-                     merged_rec["node"] = node_idx
-                     merged_rec["node_key"] = to_str(node_idx)
-                     if rec.contains("T") { merged_rec["T"] = rec.get("T") }
-                     if rec.contains("R") { merged_rec["R"] = rec.get("R") }
-                     if rec.contains("S") { merged_rec["S"] = rec.get("S") }
-                     if rec.contains("W") { merged_rec["W"] = rec.get("W") }
-                     if rec.contains("VIS") { merged_rec["VIS"] = rec.get("VIS") }
-                     merged[node_idx] = merged_rec
-                     merged[to_str(node_idx)] = merged_rec
-                     mut merged_nodes = merged.get("__nodes", [])
-                     mut found = false
-                     mut mi = 0
-                     def merged_nodes_n = is_list(merged_nodes) ? merged_nodes.len : 0
-                     while mi < merged_nodes_n {
-                        def prev = merged_nodes[mi]
-                        if is_dict(prev) && int(prev.get("node", -1)) == node_idx {
-                           merged_nodes[mi] = merged_rec
-                           found = true
-                           break
-                        }
-                        mi += 1
-                     }
-                     if !found { merged_nodes = merged_nodes.append(merged_rec) }
-                     merged["__nodes"] = merged_nodes
-                  }
+            for rec in clip_nodes {
+               if !is_dict(rec) { continue }
+               def node_idx = int(rec.get("node", -1))
+               if node_idx < 0 { continue }
+               ;; Merge channels per node instead of replacing the whole
+               ;; node override record. Multi-channel/multi-clip assets can
+               ;; target translation, rotation, scale, visibility, and
+               ;; weights independently for the same node.
+               def int pos = int(merged_pos.get(node_idx, -1))
+               mut merged_rec = pos >= 0 ? merged_nodes[pos] : 0
+               if !is_dict(merged_rec) {
+                  def node_key = to_str(node_idx)
+                  merged_rec = {"node": node_idx, "node_key": node_key}
+                  merged_pos[node_idx] = merged_nodes.len
+                  merged_nodes = merged_nodes.append(merged_rec)
+                  merged[node_idx] = merged_rec
+                  merged[node_key] = merged_rec
                }
-               ni += 1
+               if rec.contains("T") { merged_rec["T"] = rec.get("T") }
+               if rec.contains("R") { merged_rec["R"] = rec.get("R") }
+               if rec.contains("S") { merged_rec["S"] = rec.get("S") }
+               if rec.contains("W") { merged_rec["W"] = rec.get("W") }
+               if rec.contains("VIS") { merged_rec["VIS"] = rec.get("VIS") }
             }
          }
          def ptrs = clip.get("__pointers", [])
-         if is_list(ptrs) {
-            mut merged_ptrs = merged.get("__pointers", [])
-            def ptrs_n = ptrs.len
-            mut pi = 0
-            while pi < ptrs_n {
-               merged_ptrs = merged_ptrs.append(ptrs[pi])
-               pi += 1
-            }
-            merged["__pointers"] = merged_ptrs
+         if is_list(ptrs) && ptrs.len > 0 {
+            for pr in ptrs { merged_ptrs = merged_ptrs.append(pr) }
+            have_ptrs = true
          }
       }
       ai += 1
    }
+   if merged_nodes.len > 0 { merged["__nodes"] = merged_nodes }
+   if have_ptrs { merged["__pointers"] = merged_ptrs }
    merged
 }
 
@@ -1687,7 +1682,110 @@ fn _gltf_build_node_world_mats_animated_fast(list nodes, any base_local_mats, li
    node_world_mats
 }
 
-fn gltf_rebuild_animated_mats(any gltf_data, any overrides) dict {
+fn _gltf_anim_world_list_new(int nodes_n) list {
+   mut world_list = list(nodes_n)
+   if nodes_n > 0 { __list_set_len(world_list, nodes_n) }
+   mut wi = 0
+   while wi < nodes_n {
+      world_list[wi] = 0
+      wi += 1
+   }
+   world_list
+}
+
+fn _gltf_anim_static_world(dict gltf_data, list nodes, any base_local_mats, list roots) list {
+   "Rest-pose world matrices of the nodes under the active scene roots (0 for
+   the rest), kept on the document. They come from the cached node local
+   matrices, so they go stale exactly when those do."
+   def nodes_n = nodes.len
+   def cached = gltf_data.get("__anim_static_world", 0)
+   if is_list(cached) && cached.len == nodes_n { return cached }
+   mut world_list = _gltf_anim_world_list_new(nodes_n)
+   mut scratch = dict(max(16, nodes_n * 2))
+   def id = gltf_math.mat4_identity()
+   for root in roots {
+      scratch = _gltf_build_node_world_mats_animated_fast(nodes, base_local_mats, world_list, 0, int(root), id, scratch, dict(0))
+   }
+   gltf_data["__anim_static_world"] = world_list
+   world_list
+}
+
+fn _gltf_rebuild_animated_mats_incremental(dict gltf_data, list nodes, any base_local_mats, list roots, list ov_nodes, any overrides, bool reuse=false) dict {
+   "Starts from the cached rest pose and recomputes only the nodes an override
+   reaches ; same result as walking the whole hierarchy."
+   def nodes_n = nodes.len
+   def static_world = _gltf_anim_static_world(gltf_data, nodes, base_local_mats, roots)
+   mut list sig = []
+   for rec in ov_nodes {
+      if is_dict(rec) { sig = sig.append(int(rec.get("node", -1))) }
+   }
+   def order = shr._gltf_override_subtree_order(gltf_data, "__anim_dynamic_order", nodes, sig, roots)
+   def fast_node_overrides = overrides.get("__fast_node_overrides", 0)
+   def bool have_fast = is_list(fast_node_overrides) && fast_node_overrides.len == nodes_n
+   ;; With `reuse` the previous result is updated in place: only the nodes in
+   ;; `order` change, so the 1k-entry dict and list are not rebuilt (and
+   ;; collected) every frame. Callers that edit the returned matrices must
+   ;; not ask for it.
+   mut any node_world_mats = 0
+   mut any world_list = 0
+   if reuse {
+      def prev = gltf_data.get("__anim_mats_reuse", 0)
+      if is_list(prev) && prev.len == 3 {
+         def ptr prev_order = __ffi_untag_ptr(prev.get(0, 0))
+         def ptr cur_order = __ffi_untag_ptr(order)
+         def prev_list = prev.get(2, 0)
+         if prev_order != 0 && prev_order == cur_order && is_list(prev_list) && prev_list.len == nodes_n {
+            node_world_mats = prev.get(1, 0)
+            world_list = prev_list
+         }
+      }
+   }
+   def bool fresh = !is_list(world_list)
+   if fresh {
+      world_list = list(nodes_n)
+      if nodes_n > 0 { __list_set_len(world_list, nodes_n) }
+      mut wi = 0
+      while wi < nodes_n {
+         world_list[wi] = static_world[wi]
+         wi += 1
+      }
+      node_world_mats = dict(max(16, nodes_n * 2))
+   }
+   def id = gltf_math.mat4_identity()
+   for pair in order {
+      def int node_idx = int(pair[0])
+      def int parent_idx = int(pair[1])
+      def node = nodes[node_idx]
+      mut anim_ov = have_fast ? fast_node_overrides[node_idx] : 0
+      if !is_dict(anim_ov) { anim_ov = overrides.get(node_idx, overrides.get(to_str(node_idx), 0)) }
+      mut any local_m = 0
+      if is_dict(anim_ov) {
+         def t = anim_ov.get("T", node.get("translation", [0.0,0.0,0.0]))
+         def r = _gltf_normalize_quat(anim_ov.get("R", node.get("rotation", [0.0,0.0,0.0,1.0])))
+         def sc = anim_ov.get("S", node.get("scale", [1.0,1.0,1.0]))
+         local_m = gltf_math.mat4_from_trs(t, r, sc)
+      } else {
+         local_m = base_local_mats.get(node_idx, gltf_math.mat4_identity())
+      }
+      def parent_m = parent_idx >= 0 ? world_list[parent_idx] : id
+      def world_m = gltf_math.mat4_mul(parent_m, local_m)
+      world_list[node_idx] = world_m
+      if !fresh { node_world_mats[node_idx] = world_m }
+   }
+   if fresh {
+      mut ni = 0
+      while ni < nodes_n {
+         def m = world_list[ni]
+         if is_list(m) { node_world_mats[ni] = m }
+         ni += 1
+      }
+      node_world_mats["__world_list"] = world_list
+   }
+   if reuse { gltf_data["__anim_mats_reuse"] = [order, node_world_mats, world_list] }
+   node_world_mats
+}
+
+fn gltf_rebuild_animated_mats(any gltf_data, any overrides, bool reuse=false) dict {
    "Rebuild world matrices for all nodes applying TRS overrides from gltf_sample_animation.
    Returns {node_idx: mat4} dict. Pass result node_idx lookups to update gpu_parts model matrices."
    def g = gltf_data.get("gltf", 0)
@@ -1697,6 +1795,16 @@ fn gltf_rebuild_animated_mats(any gltf_data, any overrides) dict {
    def nodes_n = is_list(nodes) ? nodes.len : 0
    mut node_world_mats = dict(max(16, nodes_n * 2))
    def base_local_mats = shr._gltf_node_local_mats(g)
+   def ov_nodes_all = overrides.get("__nodes", 0)
+   def scenes_all = g.get("scenes")
+   def active_scene_idx = shr._gltf_active_scene_idx(g, gltf_data)
+   if is_list(nodes) && is_list(ov_nodes_all) && is_list(base_local_mats) && base_local_mats.len == nodes_n &&
+   is_list(scenes_all) && active_scene_idx >= 0 && active_scene_idx < scenes_all.len {
+      def active_roots = scenes_all.get(active_scene_idx).get("nodes")
+      if is_list(active_roots) {
+         return _gltf_rebuild_animated_mats_incremental(gltf_data, nodes, base_local_mats, active_roots, ov_nodes_all, overrides, reuse)
+      }
+   }
    mut world_list = list(nodes_n)
    if nodes_n > 0 { __list_set_len(world_list, nodes_n) }
    mut wi = 0

@@ -580,6 +580,7 @@ fn _gui_dock_default_layout() bool {
 }
 
 mut bool _drawer_docked=false
+
 fn _gui_dock_begin_frame(f64 inset=0.0,bool drawer=false) bool {
    "Restores or builds the layout once, runs the dockspace, and writes the layout file when the arrangement has changed."
    def preset = _gui_layout_preset_env()

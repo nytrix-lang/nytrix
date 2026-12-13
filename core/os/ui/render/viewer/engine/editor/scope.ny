@@ -17,10 +17,12 @@ def list ranges=["Auto fit","8.33 ms","16.67 ms","33.33 ms","100 ms"]
 def list bounds=[0.0,8.33333,16.66667,33.33333,100.0]
 
 fn clear() { size=0 cursor=0 }
+
 fn release() {
    if samples { free(samples) samples=0 }
    clear()
 }
+
 fn sample(f64 frame,f64 render,f64 ui,f64 physics) {
    if paused || frame<=0.0 || is_nan(frame) || is_inf(frame) { return }
    if !samples { samples=malloc(32*capacity) }

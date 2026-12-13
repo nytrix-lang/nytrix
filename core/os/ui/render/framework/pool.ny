@@ -23,11 +23,17 @@ fn create(int slots,int bytes) ptr {
 }
 
 fn release(ptr p) { if p { free(p) } }
+
 fn slot_count(ptr p) int { p ? i64buf_load(p,3) : 0 }
+
 fn _valid(ptr p,int k) bool { p && k>0 && k<=slot_count(p) }
+
 fn guid(ptr p,int k) int { _valid(p,k) ? i64buf_load(p,k*8) : 0 }
+
 fn byte_size(ptr p,int k) int { _valid(p,k) ? i64buf_load(p,k*8+2) : 0 }
+
 fn version(ptr p,int k) int { _valid(p,k) ? i64buf_load(p,k*8+4) : 0 }
+
 fn data(ptr p,int k) ptr {
    if !_valid(p,k) { return 0 }
    p+i64buf_load(p,k*8+1)

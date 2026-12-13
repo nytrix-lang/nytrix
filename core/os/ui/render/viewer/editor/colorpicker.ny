@@ -13,6 +13,7 @@ use core
 use core.str as str
 use core.math (clamp, max, min)
 use core.os.ui.render.viewer.gui as gui
+use core.str (hex_digit)
 
 ;; Returns the result of the `state` operation.
 fn state() dict {
@@ -44,14 +45,7 @@ fn start(dict st) int { int(st.get("start", 0)) }
 
 fn end(dict st) int { int(st.get("end", 0)) }
 
-fn _hex_digit_value(int c) int {
-   if c >= 48 && c <= 57 { return c - 48 }
-   if c >= 65 && c <= 70 { return c - 55 }
-   if c >= 97 && c <= 102 { return c - 87 }
-   -1
-}
-
-fn _is_hex_digit(int c) bool { _hex_digit_value(c) >= 0 }
+fn _is_hex_digit(int c) bool { hex_digit(c) >= 0 }
 
 ;; Returns the result of the `normalize` operation.
 fn normalize(str text) str {
@@ -138,7 +132,7 @@ fn swatches_visible(list lines, int scroll, int rows, int draw_limit) list {
 }
 
 fn _hex_byte(str hx, int off) int {
-   _hex_digit_value(load8(hx, off)) * 16 + _hex_digit_value(load8(hx, off + 1))
+   hex_digit(load8(hx, off)) * 16 + hex_digit(load8(hx, off + 1))
 }
 
 ;; Returns the result of the `rgb` operation.
@@ -170,14 +164,14 @@ fn _byte_unit(int v) f64 { float(max(0, min(255, v))) / 255.0 }
 
 fn _hex_pair_byte(str text, int off, int fallback) int {
    if off + 1 >= text.len { return fallback }
-   def hi = _hex_digit_value(load8(text, off))
-   def lo = _hex_digit_value(load8(text, off + 1))
+   def hi = hex_digit(load8(text, off))
+   def lo = hex_digit(load8(text, off + 1))
    (hi < 0 || lo < 0) ? fallback : hi * 16 + lo
 }
 
 fn _hex_nibble_byte(str text, int off, int fallback) int {
    if off >= text.len { return fallback }
-   def v = _hex_digit_value(load8(text, off))
+   def v = hex_digit(load8(text, off))
    v < 0 ? fallback : v * 17
 }
 

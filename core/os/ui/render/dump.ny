@@ -351,11 +351,22 @@ fn env_trim_cached(any name) str {
    return common.env_trim(raw)
 }
 
+mut dict _env_lower_cache = dict(16)
+mut int _env_lower_cache_gen = 0
+
 fn env_lower_cached(any name) str {
-   "Returns a lower-cased environment value without requiring cache initialization."
+   "Returns a lower-cased environment value, cached until the environment
+   generation changes. Draw paths ask for trace switches once per part ; each
+   call used to read the environment and allocate a lower-cased copy."
    def raw = _key(name)
-   if _ny_trace_has_value(raw) { return str.lower(_ny_trace_value(raw)) }
-   return common.env_lower(raw)
+   if _env_lower_cache_gen != _env_gen {
+      _env_lower_cache = dict(16)
+      _env_lower_cache_gen = _env_gen
+   }
+   if _env_lower_cache.contains(raw) { return to_str(_env_lower_cache.get(raw, "")) }
+   def str value = _ny_trace_has_value(raw) ? str.lower(_ny_trace_value(raw)) : common.env_lower(raw)
+   _env_lower_cache[raw] = value
+   value
 }
 
 fn mode_truthy_cached(any mode, any name) int {
@@ -374,9 +385,16 @@ fn debug_verbose_enabled() bool {
    env_truthy_cached("NY_DEBUG_VERBOSE")
 }
 
+mut bool _debug_deep_on = false
+mut int _debug_deep_gen = 0
+
 fn debug_deep_enabled() bool {
-   "Returns true when NY_DEBUG_DEEP is enabled."
-   env_truthy_cached("NY_DEBUG_DEEP")
+   "Returns true when NY_DEBUG_DEEP is enabled (checked once per environment generation: draw paths ask per part)."
+   if _debug_deep_gen != _env_gen {
+      _debug_deep_on = env_truthy_cached("NY_DEBUG_DEEP")
+      _debug_deep_gen = _env_gen
+   }
+   _debug_deep_on
 }
 
 fn gfx_frame_trace_enabled() bool {

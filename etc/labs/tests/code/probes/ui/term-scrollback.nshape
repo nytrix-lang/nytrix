@@ -1,0 +1,31 @@
+shape terminal_find {
+  family "runtime-ui"
+  generator "embedded"
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_message "SCROLLBACK-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.render.viewer.vterm as vt
+mut t=vt.new(18,3,{"regular":0})
+assert(is_dict(t),"terminal")
+t=vt.put_text(t,"First A\r\nHello\r\nfirst B\r\nλ model\r\nFirst C")
+def newest=vt.search(t,"first")
+assert(newest[0]==3 && newest[1]==2,"newest hit")
+def first=vt.search(t,"FIRST",0)
+assert(first[2]==0 && first[3]==0 && first[4]==4 && vt.scroll_offset(t)>0,"older hit")
+t=vt.resize(t,60,8)
+assert(vt.search(t,"first")[0]==3 && vt.search(t,"λ")[0]==1,"wider history and Unicode")
+t=vt.resize(t,12,3)
+t=vt.put_text(t,"\r\nthird\r\nmore\r\nlast")
+t=vt.resize(t,72,9)
+assert(vt.search(t,"third")[0]==1 && vt.search(t,"missing")[0]==0,"new narrow lines also grow")
+vt.scroll_to(t,100000)
+assert(vt.scroll_offset(t)==t.get("history").len,"clamp")
+vt.scroll_to(t,0)
+assert(vt.scroll_offset(t)==0 && !vt.selection_any(t),"resume without changing selection")
+vt.dispose(t)
+print("SCROLLBACK-OK")
+NY
+}

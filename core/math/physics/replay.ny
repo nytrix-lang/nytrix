@@ -18,6 +18,7 @@ def int Nudge=5
 def int Tether=6
 def int Override=7
 def int Push=8
+
 ;; Look stores the blend in thousandths in the integer command field.
 def int Look=9
 

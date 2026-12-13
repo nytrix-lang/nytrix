@@ -8,7 +8,7 @@ module core.os.ui.render.viewer.editor.project(
    new, refresh, refresh_status, refresh_git, toggle, create_file, rename_entry, move_entry,
    trash_entry, undo_file_op, redo_file_op, can_undo_file_op, can_redo_file_op,
    set_file_history, file_undo_stack, file_redo_stack, tree, root, branch, counts,
-   changes, diff_text, tree_height, visible_count, clamp_scroll, hit_entry,
+   changes, diff_text, file_git, tree_height, visible_count, clamp_scroll, hit_entry,
    row_y, row_at, file_kind, file_icon, git_code, status_label
 )
 
@@ -105,6 +105,15 @@ fn _git_change_rows(dict model, dict git) list {
    out
 }
 
+fn file_git(str folder, str path, int first_line) dict {
+   "Read a bounded blame window, or the working diff when first_line is zero."
+   def args = first_line>0 ? ["blame", "--line-porcelain", "-L", to_str(first_line)+",+160"] : ["diff", "--unified=0", "--no-color"]
+   mut argv = ["git", "-C", folder]
+   for arg in args { argv = argv.append(arg) }
+   argv = argv.append("--").append(path)
+   run_capture(argv, [], nil, false)
+}
+
 fn _git_refresh(dict model) dict {
    mut status = dict(64)
    mut dirs = dict(64)
@@ -185,6 +194,7 @@ fn _project_scan_tree(dict model, str dir, int depth, int max_depth, int limit) 
       mut i = 0
       while i < names.len && out.len < limit {
          def name = to_str(names.get(i, ""))
+         if !model.get("show_hidden",true) && str.startswith(name,".") { i+=1 continue }
          def full = ospath.join(dir, name)
          def dirp = osfs.is_dir(full)
          if (pass == 0 && dirp) || (pass == 1 && !dirp) {

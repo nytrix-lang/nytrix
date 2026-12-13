@@ -11,11 +11,17 @@ def list orders=["Spiral","Hilbert","Scanline"]
 def list passes=["Beauty","Albedo","Normal","Depth","AO","GI","Direct","Indirect"]
 
 fn tiles(ptr p) int { int(read_f(p,9)) }
+
 fn completed(ptr p) int { int(read_f(p,10)) }
+
 fn finished(ptr p) bool { completed(p)>=tiles(p)*int(read_f(p,8)) }
+
 fn linear(ptr p) ptr { p+8*(40+tiles(p)) }
+
 fn pixels(ptr p) ptr { linear(p)+32*int(read_f(p,6))*int(read_f(p,7)) }
+
 fn release(ptr p) { if p { free(p) } }
+
 fn tile(ptr p,int k) int { k>=0 && k<tiles(p) ? int(read_f(p,40+k)) : -1 }
 
 fn _schedule(ptr p,int w,int h,int order) {
@@ -59,7 +65,7 @@ fn _schedule(ptr p,int w,int h,int order) {
 
 fn create(ptr tree,list inverse,int w,int h,int size,int order,int spp,int pass_id,int bounces=1) ptr {
    if !tree || inverse.len!=18 || w<1 || h<1 || w>8192 || h>8192 || w*h>16777216 ||
-      size<4 || size>256 || order<0 || order>2 || spp<1 || spp>4096 || pass_id<0 || pass_id>=8 || bounces<0 || bounces>8 { return 0 }
+   size<4 || size>256 || order<0 || order>2 || spp<1 || spp>4096 || pass_id<0 || pass_id>=8 || bounces<0 || bounces>8 { return 0 }
    def cols=int((w+size-1)/size)
    def rows=int((h+size-1)/size)
    def bytes=8*(40+cols*rows)+36*w*h

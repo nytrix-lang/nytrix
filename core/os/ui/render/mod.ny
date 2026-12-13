@@ -7529,6 +7529,19 @@ fn set_model_matrix(any mat) bool {
    true
 }
 
+fn _set_model_matrix_owned(list mat, any f32_copy=0) bool {
+   "set_model_matrix for a render-layout matrix the caller keeps unchanged
+   while it is current(a part's cached draw matrix): no scratch copy. With
+   its f32 copy, Vulkan takes the 64 bytes directly."
+   _model_matrix = mat
+   if _backend == BACKEND_VK {
+      def ptr raw = __ffi_untag_ptr(f32_copy)
+      if raw { lib_vkr.set_model_matrix_f32(raw) } else { lib_vkr.set_model_matrix(mat) }
+   }
+   elif _backend == BACKEND_GL { lib_glr.set_model_matrix(mat) }
+   true
+}
+
 fn log(any msg) bool {
    "Prints a formatted GFX log message."
    ui_profile.print_text("[GFX] " + str(msg))
@@ -11482,11 +11495,14 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
    }
    _mesh_diag("source")
    def index_type=idx_u32 ? 1 : 0
-   def material_slab=m.get("material_slab",0)
+   ;; A typed pointer: its field loads below compile to plain loads instead
+   ;; of a checked runtime load each (registry and map lookups per field).
+   def ptr material_slab=_scene_gpu_slab_ptr(m.get("material_slab",0))
    mut cpu_tex_id,mesh_alpha_u32= -1,0
    mut mesh_lines,mesh_points,mesh_unlit,mesh_flip=false,false,false,false
    if material_slab {
-      cpu_tex_id=_slab_i32(material_slab,20)
+      cpu_tex_id=int(load32(material_slab,20))
+      if cpu_tex_id > 2147483647 { cpu_tex_id -= 4294967296 }
       if cpu_tex_id<=0 { cpu_tex_id=int(m.get("tex_id",-1)) }
       mesh_lines=load32(material_slab,120)!=0
       mesh_points=load32(material_slab,140)!=0
@@ -11803,6 +11819,109 @@ fn _scene_set_unlit_if_changed(bool part_unlit, int last_unlit) int {
    last_unlit
 }
 
+;; Bumped whenever the matrix a CPU scene group is drawn under changes, so a
+;; part's cached draw matrix is reused only under the same scene matrix.
+mut int _scene_draw_epoch = 1
+mut list _scene_draw_epoch_model = []
+mut bool _scene_draw_epoch_have = false
+mut bool _scene_draw_epoch_baked = false
+
+fn _scene_draw_epoch_note(any saved_model, bool have_saved_model, bool parts_baked) int {
+   mut same = _scene_draw_epoch_have == have_saved_model && _scene_draw_epoch_baked == parts_baked &&
+   _scene_draw_epoch_model.len == 18 && is_list(saved_model) && saved_model.len == 18
+   mut i = 2
+   while same && i < 18 {
+      if float(_scene_draw_epoch_model[i]) != float(saved_model[i]) { same = false }
+      i += 1
+   }
+   if !same {
+      _scene_draw_epoch += 1
+      mut copy = mat4_identity()
+      if is_list(saved_model) && saved_model.len == 18 {
+         mut k = 2
+         while k < 18 {
+            copy[k] = float(saved_model[k])
+            k += 1
+         }
+      }
+      _scene_draw_epoch_model = copy
+      _scene_draw_epoch_have = have_saved_model
+      _scene_draw_epoch_baked = parts_baked
+   }
+   _scene_draw_epoch
+}
+
+fn _scene_part_draw_model(dict part, any saved_model, bool have_saved_model, bool parts_baked) any {
+   "The matrix a CPU part is drawn with: its model in render layout, under the
+   scene matrix unless baked. Kept on the part while its model list and the
+   scene matrix(epoch) stay the same, so static parts skip the conversion
+   and the multiply every frame. 0 means the part draws with the scene
+   matrix itself."
+   def model_src = part.get("model", 0)
+   def cached = part.get("__draw_model", 0)
+   ;; Compared by address: model lists are replaced, never edited in place,
+   ;; and the part keeps the source alive so its address cannot be reused.
+   def ptr src_addr = __ffi_untag_ptr(model_src)
+   def ptr cached_src_addr = __ffi_untag_ptr(part.get("__draw_src", 0))
+   if is_list(cached) && int(part.get("__draw_epoch", 0)) == _scene_draw_epoch && src_addr != 0 &&
+   src_addr == cached_src_addr {
+      return cached
+   }
+   def render_model = _model_matrix_to_render_mat(model_src)
+   mut have_render_model = false
+   if is_list(render_model) { if render_model.len == 18 { have_render_model = true } }
+   if !have_render_model { return 0 }
+   mut out = is_list(cached) && cached.len == 18 ? cached : mat4_identity()
+   if parts_baked {
+      mut k = 2
+      while k < 18 {
+         out[k] = float(render_model[k])
+         k += 1
+      }
+   } elif have_saved_model {
+      mat4_mul_into(saved_model, render_model, out)
+   } else {
+      return 0
+   }
+   part["__draw_model"] = out
+   part["__draw_src"] = model_src
+   part["__draw_epoch"] = _scene_draw_epoch
+   part["__draw_ver"] = int(part.get("__draw_ver", 0)) + 1
+   ;; A native f32 copy for the Vulkan push constants (see _set_model_matrix_owned).
+   mut ptr f32m = __ffi_untag_ptr(part.get("__draw_model_f32", 0))
+   if !f32m {
+      f32m = malloc(64)
+      if f32m { part["__draw_model_f32"] = f32m }
+   }
+   if f32m {
+      mut k = 0
+      while k < 16 {
+         store32_f32(f32m, float(out[2 + k]), k * 4)
+         k += 1
+      }
+   }
+   out
+}
+
+fn _scene_part_planes_visible(dict part, list draw_model) bool {
+   "Frustum test of a part drawn with its cached draw matrix. Its world box is
+   kept with the matrix version, so a static part pays six plane tests."
+   if !part.contains("local_bounds") || int(part.get("skin_idx",-1))>=0 ||
+   part.get("morphable",false) || part.get("baked_vertices",false) { return true }
+   def int ver = int(part.get("__draw_ver", 0))
+   mut ptr box = __ffi_untag_ptr(part.get("__world_box", 0))
+   if !box || int(part.get("__world_box_ver", -1)) != ver {
+      if !box {
+         box = malloc(48)
+         if !box { return true }
+         part["__world_box"] = box
+      }
+      if !clusters.world_box(part.get("local_bounds"), draw_model, box) { return true }
+      part["__world_box_ver"] = ver
+   }
+   clusters.intersects_box(_scene_planes, box)
+}
+
 fn _scene_draw_cpu_part(
    dict part,
    any saved_model,
@@ -11812,19 +11931,21 @@ fn _scene_draw_cpu_part(
 ) int {
    if !is_dict(part) || !part.get("visible", true) { return last_unlit }
    def mesh = part.get("mesh", 0)
-   def render_model = _model_matrix_to_render_mat(part.get("model", 0))
-   mut have_render_model = false
-   if is_list(render_model) { if render_model.len == 18 { have_render_model = true } }
-   mut draw_model = saved_model
-   if parts_baked && have_render_model { draw_model = render_model } elif have_saved_model && have_render_model {
-      mat4_mul_into(saved_model, render_model, _scratch_model_mul)
-      draw_model = _scratch_model_mul
-   }
-   if !_scene_part_frustum_visible(part, draw_model) { return last_unlit }
+   def part_model = _scene_part_draw_model(part, saved_model, have_saved_model, parts_baked)
+   def draw_model = is_list(part_model) ? part_model : saved_model
+   if _planes_ready && is_list(part_model) {
+      if !_scene_part_planes_visible(part, part_model) { return last_unlit }
+   } elif !_scene_part_frustum_visible(part, draw_model) { return last_unlit }
    def part_lines=part.get("is_lines",false)
    def part_unlit=part.get("unlit",false)
    def part_width=float(part.get("width",1.0))
-   set_model_matrix(draw_model)
+   ;; The part owns its cached draw matrix and rewrites it only when it is
+   ;; drawn again, so it can be current without a copy.
+   if is_list(part_model) {
+      _set_model_matrix_owned(part_model, part.get("__draw_model_f32", 0))
+   } else {
+      set_model_matrix(draw_model)
+   }
    last_unlit = _scene_set_unlit_if_changed(part_unlit, last_unlit)
    draw_mesh(mesh, part_lines, part_width)
    last_unlit
@@ -12100,6 +12221,7 @@ fn _scene_draw_group_cpu(
    }
    _bind_scene_lights_for_draw(have_scene_lights, group_scene_light_slab, group_scene_light_count, group_scene_lights)
    if _backend == BACKEND_VK { lib_vkr.set_mask(0) }
+   _ = _scene_draw_epoch_note(saved_model2, have_saved_model, cpu_parts_baked)
    if cpu_optical_start > 0 {
       mut i = 0
       while i < cpu_optical_start {
@@ -12340,7 +12462,7 @@ fn _scene_part_frustum_visible(any part, any model) bool {
    if !is_dict(part) { return true }
    if _planes_ready {
       if !part.contains("local_bounds") || !_mat4_valid(model) || int(part.get("skin_idx",-1))>=0 ||
-         part.get("morphable",false) || part.get("baked_vertices",false) { return true }
+      part.get("morphable",false) || part.get("baked_vertices",false) { return true }
       return clusters.intersects(_scene_planes,part.get("local_bounds"),model)
    }
    if !_gltf_frustum_cull_enabled() || !_mat4_valid(_mvp_matrix) || _active_scene_skip_part_cull { return true }

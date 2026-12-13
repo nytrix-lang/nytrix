@@ -62,9 +62,11 @@ fn _gltf_root_relevant_for_mesh_limit(any g, int node_idx, int mesh_limit) bool 
    true
 }
 
-fn gltf_scene_punctual_lights(any gltf_data, any overrides=0) list {
+fn gltf_scene_punctual_lights(any gltf_data, any overrides=0, any posed_mats=0, any posed_vis=0) list {
    "Returns a list of world-space KHR_lights_punctual lights for the active scene.
-   When `overrides` are provided, light transforms and visibility follow animated TRS/visibility."
+   When `overrides` are provided, light transforms and visibility follow animated TRS/visibility.
+   A caller that already posed the scene for `overrides` passes its world matrices
+   and visibility map so they are not computed a second time."
    def g = gltf_data.get("gltf", 0)
    if !is_dict(g) { return [] }
    def exts = g.get("extensions", 0)
@@ -75,10 +77,12 @@ fn gltf_scene_punctual_lights(any gltf_data, any overrides=0) list {
    def nodes_n = nodes.len
    def lights_n = lights.len
    mut node_world_mats = dict(max(16, nodes_n * 2))
-   def vis_map = gltf_resolve_node_visibility(gltf_data, overrides)
+   def vis_map = is_dict(posed_vis) ? posed_vis : gltf_resolve_node_visibility(gltf_data, overrides)
    def scenes = g.get("scenes")
    def scene_idx = shr._gltf_active_scene_idx(g, gltf_data)
-   if is_list(scenes) && scene_idx >= 0 && scene_idx < scenes.len {
+   if is_dict(posed_mats) && is_dict(overrides) {
+      node_world_mats = posed_mats
+   } elif is_list(scenes) && scene_idx >= 0 && scene_idx < scenes.len {
       def scene = scenes.get(scene_idx)
       def roots = scene.get("nodes")
       if is_list(roots) {
@@ -269,12 +273,63 @@ fn gltf_has_node_visibility(any gltf_data, any overrides=0) bool {
    false
 }
 
+fn _gltf_static_node_visibility(dict gltf_data, dict g, list nodes, list roots) dict {
+   "Effective visibility without overrides, kept on the document. Node defaults
+   come from the file and are not edited at run time."
+   def cached = gltf_data.get("__static_visibility", 0)
+   if is_list(cached) && cached.len == 2 && int(cached.get(0, -1)) == nodes.len { return cached.get(1) }
+   mut vis_map = dict(max(16, nodes.len * 2))
+   for root in roots { vis_map = _gltf_build_node_visibility_map(g, int(root), true, vis_map, 0) }
+   gltf_data["__static_visibility"] = [nodes.len, vis_map]
+   vis_map
+}
+
 fn gltf_resolve_node_visibility(any gltf_data, any overrides=0) dict {
-   "Returns {node_idx: bool} effective visibility map for active scene roots."
+   "Returns {node_idx: bool} effective visibility map for active scene roots.
+   The map may be shared with later calls: read it, do not edit it."
    if !gltf_has_node_visibility(gltf_data, overrides) { return dict(0) }
    def g = gltf_data.get("gltf", 0)
    if !is_dict(g) { return dict(0) }
    def nodes = g.get("nodes", 0)
+   def scenes_all = g.get("scenes", 0)
+   def active_idx = shr._gltf_active_scene_idx(g, gltf_data)
+   def active_scene = (is_list(scenes_all) && active_idx >= 0 && active_idx < scenes_all.len) ? scenes_all[active_idx] : 0
+   def active_roots = is_dict(active_scene) ? active_scene.get("nodes", 0) : 0
+   def ov_nodes = is_dict(overrides) ? overrides.get("__nodes", 0) : 0
+   if is_list(nodes) && is_list(active_roots) && (!is_dict(overrides) || is_list(ov_nodes)) {
+      ;; Start from the cached rest visibility and redo only the subtrees under
+      ;; nodes whose visibility is overridden.
+      def base = _gltf_static_node_visibility(gltf_data, g, nodes, active_roots)
+      mut list sig = []
+      if is_list(ov_nodes) {
+         for rec in ov_nodes {
+            if is_dict(rec) && rec.contains("VIS") { sig = sig.append(int(rec.get("node", -1))) }
+         }
+      }
+      ;; The map is read-only to its users: without animated visibility the
+      ;; cached rest map itself is the answer, and with it last frame's map
+      ;; is rewritten in place for the same overridden subtrees.
+      if sig.len == 0 { return base }
+      def order = shr._gltf_override_subtree_order(gltf_data, "__vis_dynamic_order", nodes, sig, active_roots)
+      mut any vis_map = 0
+      def prev = gltf_data.get("__vis_map_reuse", 0)
+      if is_list(prev) && prev.len == 2 {
+         def ptr prev_order = __ffi_untag_ptr(prev.get(0, 0))
+         def ptr cur_order = __ffi_untag_ptr(order)
+         if prev_order != 0 && prev_order == cur_order && is_dict(prev.get(1, 0)) { vis_map = prev.get(1, 0) }
+      }
+      if !is_dict(vis_map) {
+         vis_map = dict_clone(base)
+         gltf_data["__vis_map_reuse"] = [order, vis_map]
+      }
+      for pair in order {
+         def int node_idx = int(pair[0])
+         def int parent_idx = int(pair[1])
+         def bool parent_visible = parent_idx < 0 || bool(vis_map.get(parent_idx, true))
+         vis_map[node_idx] = parent_visible && _gltf_node_local_visibility(g, node_idx, overrides)
+      }
+      return vis_map
+   }
    mut vis_map = dict(is_list(nodes) ? max(16, nodes.len * 2) : 16)
    def scenes = g.get("scenes", 0)
    def scene_idx = shr._gltf_active_scene_idx(g, gltf_data)

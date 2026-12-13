@@ -573,9 +573,9 @@ fn _ensure_mesh_alpha_flip_pipeline() bool {
 comptime emit _mesh_pipeline_ensure_fn(_ensure_mesh_alpha_nocull_pipeline, _mesh_alpha_nocull_pipeline, true, true, false)
 comptime emit _mesh_pipeline_ensure_fn(_ensure_mesh_alpha_nocull_flip_pipeline, _mesh_alpha_nocull_flip_pipeline, true, true, true)
 
-fn _pipe_eq(any a, any b) bool { to_int(a) == to_int(b) }
+fn _pipe_eq(?handle a, ?handle b) bool { a == b }
 
-fn _engine_pipeline_handle(any p) bool {
+fn _engine_pipeline_handle(?handle p) bool {
    _pipe_eq(p, _pipeline) ||
    _pipe_eq(p, _nocull_pipeline) ||
    _pipe_eq(p, _unlit_pipeline) ||

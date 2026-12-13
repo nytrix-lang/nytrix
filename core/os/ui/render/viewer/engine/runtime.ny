@@ -7,6 +7,7 @@ module core.os.ui.render.viewer.engine.runtime(create, from_env, startup, maybe_
 use core
 use core.os.ui.render.viewer.engine.editor.preview as preview
 use core.os.ui.render.viewer.engine.editor.distance as detail
+use core.os.ui.render.viewer.engine.editor.files as file_panel
 use core.os.ui.render.framework.scenes (active_scene, bind)
 use core.os.ui.render.framework.layers as layer_bus
 use core.os.ui.render.viewer.engine.editor.scope as scope_timer
@@ -1125,6 +1126,7 @@ fn _hotkey_toggle_editor() {
 }
 
 fn _gui_focus_asset_search() {
+   file_panel.close()
    if _collection_only { _collection_only=false _gui_invalidate_model_filter_cache() }
    _gui_visible = true
    _gui_browser_tab = 0
@@ -3020,6 +3022,15 @@ fn _exec_selection_cmd(cmd, parts) bool {
       _invalidate_chrome_frame(4)
       return true
    }
+   if cmd=="files" {
+      if !_gui_show_editor { _gui_open_default_editor() }
+      _gui_visible=true
+      _gui_editor_tab=0
+      file_panel.open(to_str(_preferences.get("collection",".")))
+      gui.focus_window("editor_main")
+      _invalidate_chrome_frame(4)
+      return true
+   }
    if cmd == "assets" { _gui_focus_asset_search() return true }
    if cmd == "snap" {
       _gizmo_snap = common.parse_toggle_arg(parts, _gizmo_snap, !_gizmo_snap)
@@ -3464,6 +3475,7 @@ fn _draw_gui_console_panel() {
 mut int _drawer=0
 def list _drawer_tabs=["Console","Frame profiler"]
 def dict _drawer_options={"closable":false,"collapsible":false}
+
 fn _draw_studio_drawer() {
    if gui.begin_window("studio_drawer","Output",0.0,float(_win_h)-264.0,float(_win_w),264.0,_drawer_options) {
       def width=max(145.0,min(306.0,gui.remaining_w()-100.0))
@@ -3551,10 +3563,22 @@ fn _editor_catalog_tab(bool dense) {
       _collection = viewer_catalog.collection(catalog,collection)
       if _collection.len==0 { _collection_only=false }
    }
-   if _collection.len>0 {
-      def scoped = gui.tab_strip("catalog_scope",[_preferences.get("collection_title","Collection"),"All assets"],_collection_only ? 0 : 1,0.0,28.0)==0
-      if scoped!=_collection_only { _collection_only=scoped _gui_invalidate_model_filter_cache() }
+   def has_suite=_collection.len>0
+   def title=_preferences.get("collection_title","Collection")
+   def short=gui.remaining_w()<345.0*gui.scale()
+   def tabs=has_suite ? [short && title=="Museum suite" ? "Museum" : title,short ? "All" : "All assets","Files"] : ["All assets","Files"]
+   def current=file_panel.active ? tabs.len-1 : has_suite && _collection_only ? 0 : tabs.len-2
+   def section=gui.tab_strip("catalog_scope",tabs,current,0.0,28.0)
+   if section==tabs.len-1 {
+      file_panel.open(collection)
+      def file=file_panel.draw(_app_win)
+      if file.len>0 { _ = _queue_gui_model_load(file) }
+      _gui_draw_load_status()
+      return
    }
+   file_panel.close()
+   def scoped=has_suite && section==0
+   if scoped!=_collection_only { _collection_only=scoped _gui_invalidate_model_filter_cache() }
    def names = _collection_only ? _collection : catalog
    def prev_filter = _gui_model_filter
    _gui_model_filter = gui.input_text("editor_asset_model_filter", "", _gui_model_filter, "Search assets    Ctrl+K", 0.0)
@@ -3612,6 +3636,7 @@ fn _editor_hierarchy_tab(bool dense) {
 
 mut str _theme_file=""
 mut str _theme_status=""
+
 fn _editor_style_tab() {
    mut dict style_state = dict(4)
    style_state["scale"] = _gui_scale
@@ -5730,6 +5755,7 @@ fn _app_handle_key_released(data) {
 ;; Use the same framebuffer coordinates for the grab origin and subsequent
 ;; motion. Polling the desktop cursor can race queued events and UI replay.
 mut list _edit_pointer=[]
+
 fn _app_handle_mouse_pos(data, gui_on_event) {
    if _mesh_active() && is_dict(data) && !data.get("relative",false) {
       _edit_pointer=_event_mouse_xy_view(data)
@@ -7830,6 +7856,7 @@ fn _main_loop_count_frame(rendered, now) {
       replay_state += " scene=" + replay_scene_name
       replay_state += " clip=" + to_str(_anim_idx) + " time=" + to_str(_anim_time) + " snap=" + to_str(_gizmo_snap)
       replay_state += " hud=" + to_str(APP_STATS)
+      if file_panel.active { replay_state += " files=true" }
       replay_state += " tab=" + to_str(_gui_inspector_tab) + " hover=" + gui.hovered_id() + " held=" + gui.active_id() + " focus=" + gui.focused_id()
       if _pose_active() {
          def p = active_scene.get("pose_layer")
@@ -7960,22 +7987,39 @@ fn _run_main_loop() {
 }
 
 mut dict _layers={}
+
 fn _render_event(kind,code,data) bool {
    if kind==layer_bus.Resize { _handle_window_resize_event(data,true,true,true) }
    if kind==layer_bus.NewFrameRendered && APP_STATS { perf_hud.presented(ticks()) }
    false
 }
+
 fn _sim_update(dt) {
    if simulation.playing(active_scene) && simulation.advance(active_scene, float(dt)) { _publish_physics_pose() }
 }
+
 fn _editor_event(kind,code,data) bool {
-   kind==layer_bus.Input && _ui_handle_menu_hotkey(code,data,false)
+   if kind!=layer_bus.Input { return false }
+   if code==EVENT_KEY_PRESSED && !_term_open && is_dict(data) && !_scene_loading_input_guard_active() {
+      def k=uin.event_key(data)
+      def mods=ui_app.app_effective_mods(data.get("mod",0),k,data.get("scancode",0),_move_shift,_move_ctrl)
+      def ctrl=(mods & MOD_CONTROL)!=0
+      if ctrl && k==uin.KEY_O {
+         exec_cmd("files")
+         file_panel.focus_filter()
+         return true
+      }
+      if _gui_show_editor && _gui_editor_tab==0 && file_panel.active && str.startswith(gui.focused_id(),"editor_main::file_") &&
+      file_panel.shortcut(k,ctrl,(mods & MOD_ALT)!=0) { return true }
+   }
+   _ui_handle_menu_hotkey(code,data,false)
 }
+
 fn _mount_layers() {
    _layers=layer_bus.create()
-   _ = layer_bus.push(_layers,"RenderLayer",0,0,0,fn(k,c,d){_render_event(k,c,d)})
-   _ = layer_bus.push(_layers,"SimLayer",0,0,fn(dt){_sim_update(dt)},0)
-   _ = layer_bus.push(_layers,"EditorLayer",0,0,0,fn(k,c,d){_editor_event(k,c,d)})
+   _ = layer_bus.push(_layers,"RenderLayer",0,0,0,fn(k,c,d) {_render_event(k,c,d)})
+   _ = layer_bus.push(_layers,"SimLayer",0,0,fn(dt) {_sim_update(dt)},0)
+   _ = layer_bus.push(_layers,"EditorLayer",0,0,0,fn(k,c,d) {_editor_event(k,c,d)})
    for spec in _preferences.get("layers",[]) {
       _ = layer_bus.push(_layers,spec.get("name"),spec.get("on_attach",0),spec.get("on_detach",0),spec.get("on_update",0),spec.get("on_event",0))
    }

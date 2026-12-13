@@ -17,6 +17,7 @@ def int BODY=48
 def int CONTACT=46
 def int JOINT=32
 def int ROWS=12
+
 ;; Header 64..69 holds a world look target, blend and bounded yaw/pitch.
 def int HEAD=72
 
