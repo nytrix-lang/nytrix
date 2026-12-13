@@ -1,11 +1,161 @@
 <!-- nytrix-doc: {"audience":"user","featured":true,"group":"project","order":530,"summary":"Release highlights and notable changes for each version."} -->
 # Changelog
 
-Each release starts with a short summary, followed by details when useful.
-Entries describe notable changes in that release; measurements and local
-artifacts, where mentioned, are not a fresh test of the current checkout.
+All notable changes to Nytrix are documented in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release versions
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Measurements
+and local artifacts, where mentioned, describe validation performed for that
+release rather than a fresh run of the current checkout.
 
-## [0.10] - 2026-10-13
+## [Unreleased]
+
+## [0.11.0] - 2026-12-13
+
+- **Compiler & NYR/x86-64:** faster `-O3` codegen and compilation across
+  numeric, graph, string, and container benchmarks (`iv_elim` loop-invariant
+  accumulator folding, guarded-scan & backward-shift AVX2 vectorization,
+  16-word reductions, `loop_packetize` integration, post-vectorize/alloca
+  LICM, write-only alloca DSE, cross-block SIB LEAs, callee-saved GPR
+  promotion, 10-register SysV loop FPR pool, `FNMADD` fusion, real encoder bytes
+  and disassembly in `--emit asm`).
+- **Runtime & safety:** per-thread raw chunk/page caches, fast `rt_store64_idx`
+  raw path, consolidated atomic allocator state + 16B zero fill, chunk0
+  `bf_ptr` fast path, inline SHA-NI, and single-pass word hashing; fixed
+  `--heap=safe` `free(NULL)` aborts, weak-reference GC pruning/relocation,
+  bump-alloc negative-cache invalidation, GC exclusions in `free`/`realloc`,
+  `rt_memset` bounds checking, `rt_store64_idx` `NY_MAGIC1` guards, and
+  `/dev/urandom` fallback PRNG seeding.
+- **Language & standard library:** added typed-ptr `f32` access, pure-Nytrix
+  verified crypto with `@constant_time` NYIR verification, `ogg_page_crc`,
+  modularized stdlib helpers, and fixes for comptime template-param
+  assignment, shadowed/imported module globals, `%` sign semantics, and
+  stdlib proof-policy gating (`NYTRIX_PROOF_STDLIB=1`).
+- **Networking & TLS 1.3:** pure-Ny HTTPS client with connection pooling and
+  unified redirect handling, bidirectional TLS 1.3 `KeyUpdate`, `_t_wipe`
+  secret zeroization, and hardened HTTP/1.1, HTTP/2, HTTP/3, QUIC, QPACK,
+  URI, and X.509 validation backed by strictness probes.
+- **3D engine, render & Studio UI:** versioned geometry storage and spatial
+  cuts, progressive diffuse tile rendering with AOV export, grounded physics rigs
+  (seam crossing, head gaze aiming, ordered replay), expanded glTF
+  mesh/animation/camera/scene loading, native Studio editor inside the render
+  framework, Midnight Violet default theme + 4 shared themes, asset file
+  finder, display-zoom scaling, and vterm scrollback.
+- **Fuzzing, formatting & build:** migrated native fuzz kernel and grammar
+  mutator suites, lossless Ny lexer and compiled `ny-fmt-structure` worker,
+  shared `nyr_core` object library, on-demand `ny-backend-test` binary, and
+  modular `src/cmd/tools/fmt/c/` tools.
+
+<details>
+<summary>Details</summary>
+
+- Development period: 2026-12-06–2026-12-13 (`4ae28c6a..6df6dbd5`).
+
+### Added
+
+- Pure-Nytrix verified cryptography suite (`core.math.cipher` / crypto probes)
+  and `@constant_time` NYIR verification pass; `core.checksum.ogg_page_crc`.
+- Native fuzz kernel, grammar mutator, and migrated compiler/runtime fuzz
+  suites.
+- Pure-Ny HTTPS client with connection pooling and unified redirect handling,
+  bidirectional TLS 1.3 `KeyUpdate`, and strictness probes for HTTP, HTTP/2,
+  HTTP/3, QUIC, QPACK, URI, and X.509 trust/EKU/KeyUsage validation.
+- Versioned geometry storage, spatial cuts, progressive diffuse tile
+  rendering with AOV export, expanded glTF mesh/animation/scene/camera loading,
+  and grounded physics rig locomotion/gaze/replay controls.
+- Native Studio editor integrated into the render framework, Midnight Violet
+  default theme + 4 shared Studio themes, file manager/finder (`finder.ny`,
+  `files.ny`), vterm scrollback, and UI/physics probes (`engine-finder`,
+  `term-scrollback`, `museum-throughput`).
+- Lossless Ny lexer (`ny-fmt`) and cached `ny-fmt-structure` source analysis
+  worker; typed-ptr `f32` load/store support and real encoder byte +
+  disassembly output under `--emit asm`.
+- Missing `NYIR_EFFECT_*` runtime summaries (`rt_ptr_add/sub/_i64`,
+  `rt_load32_f64`/`rt_store32_f64`, `rt_str_*`, `rt_malloc_i64`,
+  `rt_calloc_raw_i64`, `rt_zalloc_raw`, FENV/ALLOCATION alignment) gated by
+  `NYTRIX_NO_RUNTIME_EFFECT_SUMMARIES`.
+
+### Changed
+
+- Moved the macOS Cocoa text input client from C into Ny, refactored stdlib
+  helpers (`core/checksum.ny`, `core/str.ny`, `core/math/parse/data/`), and
+  removed repeated module self-test duplication.
+- Shared the neutral backend via `nyr_core` and split the ~170 backend C test
+  units into the on-demand `ny-backend-test` executable (`ny-full
+  --backend-test`).
+- Gated standard-library proof solver runs behind `NYTRIX_PROOF_STDLIB=1` so
+  user builds with `refine` do not re-prove `core` self-tests by default.
+- Seeded the fallback PRNG once from OS CSPRNG (`/dev/urandom` / Windows
+  entropy) on first use rather than a fixed compile-time seed while keeping
+  deterministic `rt_srand()`.
+- Normalized `etc/labs/` benchmark scoreboards and overall gate reporting so
+  serial confirmation medians update stored rows and `overall` reports the
+  true worst `>=1ms` `NYR/LLVM` fixture.
+
+### Performance
+
+- **NYIR passes & loops:** `iv_elim` loop-invariant additive accumulator
+  folding, single-trip loop collapse (`NYTRIX_NO_SINGLE_TRIP`),
+  edge-dominated equality propagation (`nyr_loop_exit_eq_prop`), multi-block
+  loop peeling, post-vectorize reassociated-address & unwritten-alloca LICM,
+  write-only local alloca DSE, integrated `loop_packetize`, late
+  `iv_merge` + `addr_const_sink`, dominating-guard comparison folding, tiny
+  call-free loop-leaf inlining, and `strength_reduce` re-runs after in-place
+  rewrites.
+- **Vectorization & x86-64 codegen:** guarded-scan AVX2 vectorization
+  (`argmin` / conditional relaxation), backward-shift loop vectorization,
+  16-word reductions, `VPSRAD`/`VPBLENDD` `V256_I64` arithmetic shifts, cross-
+  block SIB LEA folding, single-use loop temp demotion, callee-saved GPR
+  promotion for call-crossing scalars, 10-register SysV scalar loop FPR pool,
+  scalar VEX `vzeroupper` elimination, `FNMADD` encoding, memory add-imm RMW
+  folding, scalarized AVX2 gather via `vpand`, and `NYIR_COPY` / value-table
+  sizing speedups.
+- **Runtime & strings:** per-thread raw chunk/page caches, raw `rt_store64_idx`
+  fast path, single `_Atomic uint32_t` fast-state init + 16-byte vector
+  zeroing in `rt_calloc_raw_i64`, relaxed release store in `rt_free_raw`,
+  chunk0 live-bitmap fast path in `bf_ptr`, inline SHA-NI block transform,
+  single-pass word hashing with growing dict registry, `tbuf_copy` in
+  Reed-Solomon, unboxed JPEG entropy reader, and `print(i64_to_cstr)`
+  peephole folding into `rt_print_i64_raw`.
+
+### Security
+
+- Fixed `rt_free(NULL)` abort (`_exit(134)`) under `--heap=safe` in
+  `sh_find`/`sh_owns`/`sh_release`/`sh_check_double_free`.
+- Bounded `rt_memset` in the tagged ABI (`rt_check_oob`), bounded audited C
+  string helpers, excluded GC-owned pointers from `rt_free_direct` /
+  `rt_realloc` pool paths, and guarded `rt_store64_idx` header-fixup with
+  `NY_MAGIC1`.
+- Hardened TLS 1.3 secret zeroization (`_t_wipe`), X.509 `serverAuth` EKU /
+  `digitalSignature` KeyUsage checks, HTTP/2 header/authority/path
+  validation, and HTTP/3/QUIC/URI strictness.
+
+### Fixed
+
+- Pruned and relocated `g_weak_table` entries during minor and major GC
+  cycles to eliminate dangling weak-reference reads; invalidated negative
+  cache on bump allocation; wired `nyGcAllocFallback` into `nyGcAllocFast`.
+- Initialized omitted operand slots (`a..f = -1`) in `strength_reduce.c` and
+  `opt.h` (`nyr_opt_phi`) so `nyr_compact` succeeds after loop elimination.
+- Normalized `NY_IMM_TRUE` / `NY_IMM_FALSE` to `1` / `0` in
+  `rt_store8_idx` / `rt_store16_idx` / `rt_store32_idx`.
+- Fixed comptime template-param assignment, return-assignment tails,
+  shadowed/imported module globals, narrow extern integer sign/zero
+  extension, `V256_I64` arithmetic shifts above 32, spilled-add `RAX` clobber
+  handling in x64 codegen, audio mixer playback noise / IMA4 channel lists,
+  CET landing-pad emulation in `core.os.dis`, and ASan fatal signal handler
+  preservation.
+
+### Removed
+
+- Dropped unused platform MIDI backends (`core/os/sound/midi/coremidi.ny`,
+  `core/os/sound/midi/winmm.ny`), legacy `src/cmd/ny/repl/` dead helpers,
+  and redundant backend cache env-key / static helpers.
+
+</details>
+
+## [0.10.0] - 2026-12-06
+
+- Development period: 2026-09-09–2026-12-06.
 
 - **Compiler latency:** eligible native runs reuse a cached executable image
   before parsing. Parser invariant checks are deferred until needed, and
