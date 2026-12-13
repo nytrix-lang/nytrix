@@ -18286,10 +18286,11 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
         job->native_llvm_confirmation_passed = retry_ratio <= llvm_limit;
       }
     }
+    int c_valid = 0;
     if (c_over && retry_ny > 0.0 && retry_c > 0.0) {
       double retry_ratio = retry_ny / retry_c;
-      int c_valid = confirmation_valid &&
-          strcmp(job->result.c.checksum, retry.result.c.checksum) == 0;
+      c_valid = confirmation_valid &&
+                strcmp(job->result.c.checksum, retry.result.c.checksum) == 0;
       printf("[bench] isolated confirmation %s: NYR/C %.2fx (initial %.2fx)%s\n",
              job->name, retry_ratio, c_ratio,
              c_valid && retry_ratio <= c_budget
@@ -18302,8 +18303,19 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
       }
     }
     /*
-     * Preserve original measurements; confirmation only adjudicates timing noise.
+     * Overwrite stale parallel medians with the isolated serial result when
+     * confirmation passes so Hotspots, Geomeans, Per-class gates, and
+     * Startup-floor tables reflect the confirmed serial timings.
      */
+    int replace_llvm = llvm_over && confirmation_valid &&
+                       job->native_llvm_confirmation_passed &&
+                       (!c_over || c_valid);
+    int replace_c = c_over && c_valid && job->native_c_confirmation_passed;
+    if ((replace_llvm || replace_c) && !retry.result.ny.unstable &&
+        !retry.result.llvm.unstable) {
+      job->result = retry.result;
+      job->serial_rerun = 1;
+    }
   }
   /*
    * Under multi-worker execution, a transient OS preemption can leave one
@@ -18417,6 +18429,12 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
           job->native_c_confirmation_ratio = retry_ratio;
           job->native_c_confirmation_passed = 1;
         }
+        if (!retry.result.ny.unstable &&
+            !(best_is_llvm ? retry.result.llvm.unstable
+                           : retry.result.c.unstable)) {
+          job->result = retry.result;
+          job->serial_rerun = 1;
+        }
       } else if (valid) {
         /*
          * The isolated re-run still shows a real gap, so the parallel
@@ -18425,6 +18443,7 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
          * serial machine actually loses.
          */
         job->result = retry.result;
+        job->serial_rerun = 1;
       }
     }
   }
@@ -18502,6 +18521,11 @@ run_benchmarks(const char *bin, const char *std_path, const char *std_bc,
             job->native_llvm_confirmation_seen = 1;
             job->native_llvm_confirmation_ratio = retry_ratio;
             job->native_llvm_confirmation_passed = retry_ratio <= fixture_limit;
+            if (job->native_llvm_confirmation_passed &&
+                !retry.result.ny.unstable && !retry.result.llvm.unstable) {
+              job->result = retry.result;
+              job->serial_rerun = 1;
+            }
           }
         }
       }
