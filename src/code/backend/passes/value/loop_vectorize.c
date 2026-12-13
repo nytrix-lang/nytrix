@@ -8016,6 +8016,1753 @@ static bool nyr_loop_vectorize_f64_update(nyr_func_t *f) {
 #undef FU_REJECT
 
 /*
+ * Guarded-scan AVX2 vectorization for Dijkstra-style inner loops:
+ *   1. Argmin selection scan:
+ *      for (v = lo; v < hi; ++v)
+ *        if (done[v] == 0 && dist[v] < bd) { bd = dist[v]; best = v; }
+ *   2. Conditional-store relaxation scan:
+ *      for (u = lo; u < hi; ++u)
+ *        if (done[u] == 0 && (bd + w[row + u]) < dist[u]) dist[u] = bd + w[row + u];
+ *
+ * Soundness invariants:
+ *   - Speculative vector loads of `dist[i..i+3]` under `done[i] != 0` never trap
+ *     because `gs_ptr_proven_mapped` requires either a known-extent private
+ *     allocation covering [lo, hi) or a dominating unconditional loop in the
+ *     same function (with no intervening calls/deallocations) that already
+ *     accessed every element of `dist[lo..hi)`.
+ *   - Conditional-store loops additionally require `gs_ptr_proven_mapped(...,
+ *     need_writable=true)` on the store base, emit a runtime non-aliasing
+ *     guard proving the stored [lo, hi) slice is disjoint from every read
+ *     slice (plus `n >= 4 && n < (1 << 30)` so byte spans never overflow), and
+ *     use `VEC8_SELECT_I64` blend + `VEC8_STORE_I64` inside the single-block
+ *     vector body (leaving non-matching lanes bitwise unchanged; sound because
+ *     [lo, hi) is already proven mapped/writable with no intervening calls or
+ *     shared concurrency).
+ *   - Argmin reduces 4 vector lanes with exact smaller-index tie-breaking
+ *     `(dk < cur_bd) || (dk == cur_bd && bk < cur_best)`, matching scalar
+ *     strict-`<` order for arbitrary i64 values.
+ *   - Every transform runs on a cloned function and commits only after
+ *     `const_fold` + `nyr_ir_verify` succeed on a probe copy.
+ *   - NYTRIX_NO_VEC_GUARDED_SCAN=1 disables this transform.
+ */
+extern bool nyr_const_fold(nyr_func_t *f);
+
+static bool gs_disabled(void) {
+  static _Atomic int disabled = -1;
+  if (disabled < 0) {
+    const char *env = getenv("NYTRIX_NO_VEC_GUARDED_SCAN");
+    disabled = env && *env && strcmp(env, "0") != 0;
+  }
+  return disabled != 0;
+}
+
+static bool gs_trace(void) {
+  return getenv("NYTRIX_TRACE_GUARDED_SCAN") || nyr_vector_trace_enabled();
+}
+
+enum {
+  GS_MAX_PTR_PHIS = 2,
+  GS_MAX_GUARDS = 4,
+  GS_MAX_LOADS = 8,
+  GS_MAX_BODY_OPS = 64,
+  GS_MAX_ALIAS = 8
+};
+
+typedef struct {
+  bool ok;
+  int base;
+  int row_elems;
+  int ptr_phi;
+  int ptr_init;
+  int ptr_next;
+} gs_addr_t;
+
+typedef struct {
+  int phi_dst;
+  int init_val;
+  int next_val;
+} gs_ptr_phi_t;
+
+typedef struct {
+  nyr_func_t *f;
+  nyr_cfg_t cfg;
+  int *defs;
+  bool *in_loop;
+  size_t header, latch, preheader, body_entry, exit_block;
+  int iv, lo, hi, iv_next;
+  bool is_argmin;
+  /*
+   * Argmin fields
+   */
+  int bd_phi, bd_init, best_phi, best_init;
+  gs_addr_t argmin_guard_addr, argmin_cand_addr;
+  /*
+   * Conditional-store fields
+   */
+  gs_ptr_phi_t ptr_phis[GS_MAX_PTR_PHIS];
+  size_t ptr_phi_count;
+  size_t chain_blocks[GS_MAX_GUARDS + 2];
+  size_t chain_len;
+  int guard_conds[GS_MAX_GUARDS];
+  bool guard_invert[GS_MAX_GUARDS];
+  size_t guard_count;
+  gs_addr_t store_addr;
+  int store_val;
+  gs_addr_t alias_addrs[GS_MAX_ALIAS];
+  size_t alias_count;
+  const int64_t *done_headers;
+  size_t done_count;
+} gs_ctx_t;
+
+static void gs_free(gs_ctx_t *c) {
+  free(c->in_loop);
+  c->in_loop = NULL;
+  free(c->defs);
+  c->defs = NULL;
+  nyr_cfg_free(&c->cfg);
+}
+
+static int gs_resolve(const gs_ctx_t *c, int v) {
+  return nyr_vectorize_resolve_value(c->f, c->defs, v);
+}
+
+static bool gs_in_loop(const gs_ctx_t *c, int v) {
+  if (v < 0 || v >= c->f->next_value || c->defs[v] < 0)
+    return false;
+  return c->in_loop[c->cfg.inst_block[(size_t)c->defs[v]]];
+}
+
+static nyr_cmp_t gs_invert_cmp(nyr_cmp_t cmp) {
+  switch (cmp) {
+  case NYIR_CMP_EQ:
+    return NYIR_CMP_NE;
+  case NYIR_CMP_NE:
+    return NYIR_CMP_EQ;
+  case NYIR_CMP_LT:
+    return NYIR_CMP_GE;
+  case NYIR_CMP_GE:
+    return NYIR_CMP_LT;
+  case NYIR_CMP_LE:
+    return NYIR_CMP_GT;
+  case NYIR_CMP_GT:
+    return NYIR_CMP_LE;
+  default:
+    return cmp;
+  }
+}
+
+static bool gs_same_value(const nyr_func_t *f, const int *defs, int a, int b) {
+  a = nyr_vectorize_resolve_value(f, defs, a);
+  b = nyr_vectorize_resolve_value(f, defs, b);
+  if (a >= 0 && a == b)
+    return true;
+  int64_t ca = 0, cb = 0;
+  return nyr_const_i64(f, defs, a, &ca) && nyr_const_i64(f, defs, b, &cb) &&
+         ca == cb;
+}
+
+static bool gs_is_plain_mem64(const nyr_inst_t *in) {
+  return in && (in->op == NYIR_LOAD_I64 || in->op == NYIR_STORE_I64) &&
+         in->scalar_class != NYIR_SCALAR_F64 &&
+         in->scalar_class != NYIR_SCALAR_F32 &&
+         !(in->flags & (NYIR_INST_F_MEM_BYTE | NYIR_INST_F_MEM_U16 |
+                        NYIR_INST_F_MEM_I32 | NYIR_INST_F_MEM_VOLATILE |
+                        NYIR_INST_F_MEM_SEG_FS | NYIR_INST_F_MEM_SEG_GS));
+}
+
+static bool gs_is_ptr_phi(const nyr_func_t *f, const int *defs,
+                          const nyr_cfg_t *cfg, const bool *in_loop,
+                          size_t header, size_t preheader, size_t latch,
+                          int value, int *init_out, int *next_out) {
+  value = nyr_vectorize_resolve_value(f, defs, value);
+  if (value < 0 || value >= f->next_value || defs[value] < 0)
+    return false;
+  if (cfg->inst_block[(size_t)defs[value]] != header)
+    return false;
+  const nyr_inst_t *phi = &f->data[(size_t)defs[value]];
+  if (phi->op != NYIR_PHI || phi->phi_incoming_len != 2)
+    return false;
+  int pre_v = -1, back_v = -1;
+  for (size_t k = 0; k < 2; ++k) {
+    if (phi->phi_incoming[k].predecessor_label == cfg->block_label[preheader])
+      pre_v = phi->phi_incoming[k].value;
+    else if (phi->phi_incoming[k].predecessor_label == cfg->block_label[latch])
+      back_v = phi->phi_incoming[k].value;
+  }
+  if (pre_v < 0 || back_v < 0 || defs[back_v] < 0)
+    return false;
+  size_t pre_b =
+      defs[pre_v] >= 0 ? cfg->inst_block[(size_t)defs[pre_v]] : SIZE_MAX;
+  if (pre_b < cfg->block_count && in_loop[pre_b])
+    return false;
+  const nyr_inst_t *upd = &f->data[(size_t)defs[back_v]];
+  if (upd->op != NYIR_ADD_I64 || !in_loop[cfg->inst_block[(size_t)defs[back_v]]])
+    return false;
+  int step_op = -1;
+  if (nyr_vectorize_resolve_value(f, defs, upd->a) == value)
+    step_op = upd->b;
+  else if (nyr_vectorize_resolve_value(f, defs, upd->b) == value)
+    step_op = upd->a;
+  int64_t step = 0;
+  if (step_op < 0 || !nyr_const_i64(f, defs, step_op, &step) || step != 8)
+    return false;
+  if (init_out)
+    *init_out = pre_v;
+  if (next_out)
+    *next_out = back_v;
+  return true;
+}
+
+static bool gs_is_scaled8_idx(const nyr_func_t *f, const int *defs,
+                              const nyr_cfg_t *cfg, const bool *in_loop,
+                              int val, int iv, int *row_elems_out) {
+  val = nyr_vectorize_resolve_value(f, defs, val);
+  if (val < 0 || val >= f->next_value || defs[val] < 0)
+    return false;
+  const nyr_inst_t *in = &f->data[(size_t)defs[val]];
+  int idx = -1;
+  int64_t k = 0;
+  if (in->op == NYIR_SHL_I64 && nyr_const_i64(f, defs, in->b, &k) && k == 3)
+    idx = in->a;
+  else if (in->op == NYIR_MUL_I64) {
+    if (nyr_const_i64(f, defs, in->b, &k) && k == 8)
+      idx = in->a;
+    else if (nyr_const_i64(f, defs, in->a, &k) && k == 8)
+      idx = in->b;
+  }
+  if (idx < 0)
+    return false;
+  idx = nyr_vectorize_resolve_value(f, defs, idx);
+  if (idx == iv) {
+    *row_elems_out = -1;
+    return true;
+  }
+  if (idx < 0 || idx >= f->next_value || defs[idx] < 0)
+    return false;
+  const nyr_inst_t *add = &f->data[(size_t)defs[idx]];
+  if (add->op != NYIR_ADD_I64)
+    return false;
+  int a = nyr_vectorize_resolve_value(f, defs, add->a);
+  int b = nyr_vectorize_resolve_value(f, defs, add->b);
+  if (a == iv && (defs[b] < 0 || !in_loop[cfg->inst_block[(size_t)defs[b]]])) {
+    *row_elems_out = b;
+    return true;
+  }
+  if (b == iv && (defs[a] < 0 || !in_loop[cfg->inst_block[(size_t)defs[a]]])) {
+    *row_elems_out = a;
+    return true;
+  }
+  return false;
+}
+
+static bool gs_decompose_addr(const nyr_func_t *f, const int *defs,
+                              const nyr_cfg_t *cfg, const bool *in_loop,
+                              size_t header, size_t preheader, size_t latch,
+                              int addr, int iv, gs_addr_t *out) {
+  memset(out, 0, sizeof(*out));
+  out->base = -1;
+  out->row_elems = -1;
+  out->ptr_phi = -1;
+  out->ptr_init = -1;
+  out->ptr_next = -1;
+  addr = nyr_vectorize_resolve_value(f, defs, addr);
+  if (addr < 0 || addr >= f->next_value || defs[addr] < 0)
+    return false;
+  int p_init = -1, p_next = -1;
+  if (gs_is_ptr_phi(f, defs, cfg, in_loop, header, preheader, latch, addr,
+                    &p_init, &p_next)) {
+    out->ok = true;
+    out->base = p_init;
+    out->ptr_phi = addr;
+    out->ptr_init = p_init;
+    out->ptr_next = p_next;
+    return true;
+  }
+  const nyr_inst_t *in = &f->data[(size_t)defs[addr]];
+  if (in->op != NYIR_ADD_I64)
+    return false;
+  int a = nyr_vectorize_resolve_value(f, defs, in->a);
+  int b = nyr_vectorize_resolve_value(f, defs, in->b);
+  int row = -1;
+  if ((defs[a] < 0 || !in_loop[cfg->inst_block[(size_t)defs[a]]]) &&
+      gs_is_scaled8_idx(f, defs, cfg, in_loop, b, iv, &row)) {
+    out->ok = true;
+    out->base = a;
+    out->row_elems = row;
+    return true;
+  }
+  if ((defs[b] < 0 || !in_loop[cfg->inst_block[(size_t)defs[b]]]) &&
+      gs_is_scaled8_idx(f, defs, cfg, in_loop, a, iv, &row)) {
+    out->ok = true;
+    out->base = b;
+    out->row_elems = row;
+    return true;
+  }
+  return false;
+}
+
+static bool gs_same_addr(const nyr_func_t *f, const int *defs, gs_addr_t a,
+                         gs_addr_t b) {
+  if (!a.ok || !b.ok)
+    return false;
+  if (a.ptr_phi >= 0 || b.ptr_phi >= 0)
+    return a.ptr_phi >= 0 && a.ptr_phi == b.ptr_phi;
+  if (!gs_same_value(f, defs, a.base, b.base))
+    return false;
+  if (a.row_elems < 0 && b.row_elems < 0)
+    return true;
+  return a.row_elems >= 0 && b.row_elems >= 0 &&
+         gs_same_value(f, defs, a.row_elems, b.row_elems);
+}
+
+static bool gs_has_intervening_unsafe_effect(const nyr_func_t *f,
+                                             const nyr_cfg_t *cfg,
+                                             size_t from_block,
+                                             size_t to_block) {
+  if (from_block >= cfg->block_count || to_block >= cfg->block_count)
+    return true;
+  bool *from_dom = calloc(cfg->block_count, sizeof(*from_dom));
+  bool *can_reach = calloc(cfg->block_count, sizeof(*can_reach));
+  size_t *stack = malloc(cfg->block_count * sizeof(*stack));
+  if (!from_dom || !can_reach || !stack) {
+    free(from_dom);
+    free(can_reach);
+    free(stack);
+    return true;
+  }
+  size_t sp = 0;
+  can_reach[to_block] = true;
+  stack[sp++] = to_block;
+  while (sp) {
+    size_t b = stack[--sp];
+    for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b + 1]; ++e) {
+      size_t p = cfg->pred_blocks[e];
+      if (p == from_block || !nyr_cfg_dominates(cfg, from_block, p) ||
+          can_reach[p])
+        continue;
+      can_reach[p] = true;
+      stack[sp++] = p;
+    }
+  }
+  bool unsafe = false;
+  for (size_t b = 0; b < cfg->block_count && !unsafe; ++b) {
+    if (b != from_block && !can_reach[b])
+      continue;
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      nyr_effect_t eff = (nyr_effect_t)(in->effects | nyr_inst_effects(in));
+      if (in->op != NYIR_ALLOCA &&
+          (in->op == NYIR_CALL ||
+           (eff & (NYIR_EFFECT_CALL | NYIR_EFFECT_UNKNOWN_SIDE_EFFECT)))) {
+        unsafe = true;
+        break;
+      }
+    }
+  }
+  free(from_dom);
+  free(can_reach);
+  free(stack);
+  return unsafe;
+}
+
+static bool gs_match_header_iv(const nyr_func_t *f, const int *defs,
+                               const nyr_cfg_t *cfg, const bool *in_loop,
+                               size_t header, size_t preheader, size_t latch,
+                               int *iv_out, int *lo_out, int *hi_out,
+                               int *iv_next_out, size_t *body_entry_out,
+                               size_t *exit_block_out) {
+  int iv = -1, lo = -1, iv_next = -1;
+  for (size_t i = cfg->block_start[header]; i < cfg->block_end[header]; ++i) {
+    const nyr_inst_t *phi = &f->data[i];
+    if (phi->op != NYIR_PHI || phi->dst < 0 || phi->phi_incoming_len != 2)
+      continue;
+    int pre_in = -1, back_in = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      if (phi->phi_incoming[k].predecessor_label == cfg->block_label[preheader])
+        pre_in = phi->phi_incoming[k].value;
+      else if (phi->phi_incoming[k].predecessor_label == cfg->block_label[latch])
+        back_in = phi->phi_incoming[k].value;
+    }
+    if (pre_in < 0 || back_in < 0 || defs[back_in] < 0)
+      continue;
+    const nyr_inst_t *upd = &f->data[(size_t)defs[back_in]];
+    if (upd->op != NYIR_ADD_I64 ||
+        !in_loop[cfg->inst_block[(size_t)defs[back_in]]])
+      continue;
+    int step_v = -1;
+    if (nyr_vectorize_resolve_value(f, defs, upd->a) == phi->dst)
+      step_v = upd->b;
+    else if (nyr_vectorize_resolve_value(f, defs, upd->b) == phi->dst)
+      step_v = upd->a;
+    int64_t step = 0;
+    if (step_v >= 0 && nyr_const_i64(f, defs, step_v, &step) && step == 1) {
+      iv = phi->dst;
+      lo = pre_in;
+      iv_next = back_in;
+      break;
+    }
+  }
+  if (iv < 0)
+    return false;
+  size_t ctrl_pc = SIZE_MAX;
+  for (size_t i = cfg->block_end[header]; i > cfg->block_start[header]; --i) {
+    if (f->data[i - 1].op == NYIR_BR_IF) {
+      ctrl_pc = i - 1;
+      break;
+    }
+  }
+  if (ctrl_pc == SIZE_MAX)
+    return false;
+  const nyr_inst_t *br = &f->data[ctrl_pc];
+  if (br->a < 0 || br->a >= f->next_value || defs[br->a] < 0)
+    return false;
+  size_t cmp_pc = (size_t)defs[br->a];
+  const nyr_inst_t *cmp = &f->data[cmp_pc];
+  if (cmp->op == NYIR_CMP_I64 && cmp->cmp == NYIR_CMP_NE) {
+    int64_t zero = 1;
+    int inner = nyr_vectorize_resolve_value(f, defs, cmp->a);
+    int other = nyr_vectorize_resolve_value(f, defs, cmp->b);
+    if (inner >= 0 && other >= 0 && nyr_const_i64(f, defs, other, &zero) &&
+        zero == 0 && defs[inner] >= 0) {
+      cmp_pc = (size_t)defs[inner];
+      cmp = &f->data[cmp_pc];
+    }
+  }
+  if (cmp_pc < cfg->block_start[header] || cmp_pc >= ctrl_pc ||
+      cmp->op != NYIR_CMP_I64 || cmp->cmp != NYIR_CMP_LT ||
+      nyr_vectorize_resolve_value(f, defs, cmp->a) != iv)
+    return false;
+  int hi = cmp->b;
+  if (hi < 0 || hi >= f->next_value ||
+      (defs[hi] >= 0 && in_loop[cfg->inst_block[(size_t)defs[hi]]]))
+    return false;
+  size_t body_entry = SIZE_MAX, exit_block = SIZE_MAX;
+  if (!nyr_cfg_block_for_label(cfg, br->imm, &body_entry) ||
+      body_entry == header || !in_loop[body_entry])
+    return false;
+  if (cfg->succ_offsets[header + 1] - cfg->succ_offsets[header] != 2)
+    return false;
+  for (size_t e = cfg->succ_offsets[header]; e < cfg->succ_offsets[header + 1];
+       ++e) {
+    size_t succ = cfg->succ_blocks[e];
+    if (succ != body_entry)
+      exit_block = succ;
+  }
+  if (exit_block >= cfg->block_count || in_loop[exit_block])
+    return false;
+  *iv_out = iv;
+  *lo_out = lo;
+  *hi_out = hi;
+  *iv_next_out = iv_next;
+  *body_entry_out = body_entry;
+  *exit_block_out = exit_block;
+  return true;
+}
+
+static bool gs_ptr_proven_mapped(const nyr_func_t *f, const int *defs,
+                                 const nyr_cfg_t *cfg, int ptr_base, int lo,
+                                 int hi, size_t target_block,
+                                 bool need_writable) {
+  ptr_base = nyr_vectorize_resolve_value(f, defs, ptr_base);
+  if (ptr_base < 0 || ptr_base >= f->next_value)
+    return false;
+  int64_t lo_c = 0, hi_c = 0;
+  bool lo_nonneg =
+      (nyr_const_i64(f, defs, lo, &lo_c) && lo_c >= 0) ||
+      (defs[lo] >= 0 && f->data[(size_t)defs[lo]].range.has_min &&
+       f->data[(size_t)defs[lo]].range.min >= 0);
+  if (!lo_nonneg)
+    return false;
+  int64_t bytes = 0;
+  if (known_alloc_bytes(f, defs, ptr_base, &bytes)) {
+    if (nyr_const_i64(f, defs, hi, &hi_c) && hi_c >= 0 &&
+        hi_c <= bytes / 8)
+      return true;
+    if (defs[hi] >= 0 && f->data[(size_t)defs[hi]].range.has_max &&
+        f->data[(size_t)defs[hi]].range.max >= 0 &&
+        f->data[(size_t)defs[hi]].range.max <= bytes / 8)
+      return true;
+  }
+  bool *d_in_loop = calloc(cfg->block_count, sizeof(*d_in_loop));
+  if (!d_in_loop)
+    return false;
+  for (size_t d_latch = 0; d_latch < cfg->block_count; ++d_latch) {
+    for (size_t e = cfg->succ_offsets[d_latch];
+         e < cfg->succ_offsets[d_latch + 1]; ++e) {
+      if (!cfg->backedge_edges[e])
+        continue;
+      size_t d_hdr = cfg->succ_blocks[e];
+      if (d_hdr == d_latch || d_hdr == target_block)
+        continue;
+      memset(d_in_loop, 0, cfg->block_count * sizeof(*d_in_loop));
+      if (!nyr_cfg_natural_loop_blocks(cfg, d_latch, d_hdr, d_in_loop,
+                                       cfg->block_count))
+        continue;
+      size_t d_pre = SIZE_MAX;
+      if (!unique_loop_preheader(cfg, d_in_loop, d_hdr, &d_pre))
+        continue;
+      int d_iv = -1, d_lo = -1, d_hi = -1, d_iv_next = -1;
+      size_t d_body = SIZE_MAX, d_exit = SIZE_MAX;
+      if (!gs_match_header_iv(f, defs, cfg, d_in_loop, d_hdr, d_pre, d_latch,
+                              &d_iv, &d_lo, &d_hi, &d_iv_next, &d_body,
+                              &d_exit))
+        continue;
+      if (!nyr_cfg_dominates(cfg, d_exit, target_block) ||
+          !gs_same_value(f, defs, d_lo, lo) ||
+          !gs_same_value(f, defs, d_hi, hi))
+        continue;
+      /*
+       * Check that every exit of d_in_loop goes to d_exit and body runs unconditionally
+       */
+      bool single_exit = true;
+      for (size_t b = 0; b < cfg->block_count && single_exit; ++b) {
+        if (!d_in_loop[b])
+          continue;
+        for (size_t se = cfg->succ_offsets[b]; se < cfg->succ_offsets[b + 1];
+             ++se) {
+          size_t s = cfg->succ_blocks[se];
+          if (!d_in_loop[s] && s != d_exit)
+            single_exit = false;
+        }
+      }
+      if (!single_exit)
+        continue;
+      /*
+       * Walk unconditional single-path from d_body to d_latch
+       */
+      bool found_access = false;
+      size_t cur = d_body;
+      for (size_t steps = 0; steps < cfg->block_count; ++steps) {
+        for (size_t i = cfg->block_start[cur]; i < cfg->block_end[cur]; ++i) {
+          const nyr_inst_t *in = &f->data[i];
+          if (in->op != NYIR_STORE_I64 &&
+              (need_writable || in->op != NYIR_LOAD_I64))
+            continue;
+          if (!gs_is_plain_mem64(in))
+            continue;
+          gs_addr_t acc = {0};
+          if (gs_decompose_addr(f, defs, cfg, d_in_loop, d_hdr, d_pre, d_latch,
+                                in->a, d_iv, &acc) &&
+              acc.row_elems < 0 && acc.ptr_phi < 0 &&
+              gs_same_value(f, defs, acc.base, ptr_base)) {
+            found_access = true;
+            break;
+          }
+        }
+        if (cur == d_latch)
+          break;
+        if (cfg->succ_offsets[cur + 1] - cfg->succ_offsets[cur] != 1) {
+          found_access = false;
+          break;
+        }
+        cur = cfg->succ_blocks[cfg->succ_offsets[cur]];
+        if (!d_in_loop[cur] || cur == d_hdr) {
+          found_access = false;
+          break;
+        }
+      }
+      if (found_access &&
+          !gs_has_intervening_unsafe_effect(f, cfg, d_exit, target_block)) {
+        free(d_in_loop);
+        return true;
+      }
+    }
+  }
+  free(d_in_loop);
+  return false;
+}
+
+static bool gs_block_pure_no_uses_outside(const gs_ctx_t *c) {
+  for (size_t i = 0; i < c->f->len; ++i) {
+    size_t b = c->cfg.inst_block[i];
+    if (c->in_loop[b])
+      continue;
+    const nyr_inst_t *in = &c->f->data[i];
+    int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (int k = 0; k < 6; ++k) {
+      int v = ops[k];
+      if (v >= 0 && gs_in_loop(c, v)) {
+        if (!c->is_argmin || (v != c->bd_phi && v != c->best_phi))
+          return false;
+      }
+    }
+    for (size_t k = 0; k < in->phi_incoming_len; ++k) {
+      int v = in->phi_incoming[k].value;
+      if (v >= 0 && gs_in_loop(c, v)) {
+        if (!c->is_argmin || (v != c->bd_phi && v != c->best_phi))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool gs_match_argmin(gs_ctx_t *c) {
+  const nyr_func_t *f = c->f;
+  const nyr_cfg_t *cfg = &c->cfg;
+  c->is_argmin = true;
+  c->bd_phi = c->bd_init = c->best_phi = c->best_init = -1;
+  int other_phis[2] = {-1, -1};
+  int other_inits[2] = {-1, -1};
+  int other_backs[2] = {-1, -1};
+  size_t n_other = 0;
+  for (size_t i = cfg->block_start[c->header]; i < cfg->block_end[c->header];
+       ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_PHI)
+      continue;
+    if (in->dst == c->iv)
+      continue;
+    if (in->phi_incoming_len != 2 || n_other >= 2)
+      return false;
+    int pre_v = -1, back_v = -1;
+    for (size_t k = 0; k < 2; ++k) {
+      if (in->phi_incoming[k].predecessor_label == cfg->block_label[c->preheader])
+        pre_v = in->phi_incoming[k].value;
+      else if (in->phi_incoming[k].predecessor_label ==
+               cfg->block_label[c->latch])
+        back_v = in->phi_incoming[k].value;
+    }
+    if (pre_v < 0 || back_v < 0 || gs_in_loop(c, pre_v))
+      return false;
+    other_phis[n_other] = in->dst;
+    other_inits[n_other] = pre_v;
+    other_backs[n_other] = back_v;
+    ++n_other;
+  }
+  if (n_other != 2)
+    return false;
+  /*
+   * body_entry -> cmp_block / skip_block -> latch
+   */
+  size_t b0 = c->body_entry;
+  if (b0 == c->latch || cfg->succ_offsets[b0 + 1] - cfg->succ_offsets[b0] != 2)
+    return false;
+  size_t br0_pc = SIZE_MAX;
+  for (size_t i = cfg->block_end[b0]; i > cfg->block_start[b0]; --i) {
+    if (f->data[i - 1].op == NYIR_BR_IF) {
+      br0_pc = i - 1;
+      break;
+    }
+  }
+  if (br0_pc == SIZE_MAX)
+    return false;
+  const nyr_inst_t *br0 = &f->data[br0_pc];
+  int gcond_v = gs_resolve(c, br0->a);
+  if (gcond_v < 0 || c->defs[gcond_v] < 0)
+    return false;
+  const nyr_inst_t *gcmp = &f->data[(size_t)c->defs[gcond_v]];
+  int64_t zero = 1;
+  int g_val = -1;
+  bool g_is_eq = false;
+  if (gcmp->op == NYIR_CMP_I64 &&
+      (gcmp->cmp == NYIR_CMP_EQ || gcmp->cmp == NYIR_CMP_NE)) {
+    if (nyr_const_i64(f, c->defs, gcmp->b, &zero) && zero == 0) {
+      g_val = gs_resolve(c, gcmp->a);
+      g_is_eq = gcmp->cmp == NYIR_CMP_EQ;
+    } else if (nyr_const_i64(f, c->defs, gcmp->a, &zero) && zero == 0) {
+      g_val = gs_resolve(c, gcmp->b);
+      g_is_eq = gcmp->cmp == NYIR_CMP_EQ;
+    }
+  }
+  if (g_val < 0 || c->defs[g_val] < 0 ||
+      cfg->inst_block[(size_t)c->defs[g_val]] != b0)
+    return false;
+  const nyr_inst_t *gload = &f->data[(size_t)c->defs[g_val]];
+  if (gload->op != NYIR_LOAD_I64 || !gs_is_plain_mem64(gload) ||
+      !gs_decompose_addr(f, c->defs, cfg, c->in_loop, c->header, c->preheader,
+                         c->latch, gload->a, c->iv, &c->argmin_guard_addr) ||
+      c->argmin_guard_addr.ptr_phi >= 0)
+    return false;
+  /*
+   * Check b0 has no other memory ops or side effects
+   */
+  for (size_t i = cfg->block_start[b0]; i < cfg->block_end[b0]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL || in->op == NYIR_NOP || in->op == NYIR_BR ||
+        in->op == NYIR_BR_IF || in->op == NYIR_COPY || in->op == NYIR_SHL_I64 ||
+        in->op == NYIR_MUL_I64 || in->op == NYIR_ADD_I64 ||
+        in->dst == gcond_v || in->dst == g_val)
+      continue;
+    return false;
+  }
+  size_t t_blk = SIZE_MAX, f_blk = SIZE_MAX;
+  if (!nyr_cfg_block_for_label(cfg, br0->imm, &t_blk))
+    return false;
+  for (size_t e = cfg->succ_offsets[b0]; e < cfg->succ_offsets[b0 + 1]; ++e)
+    if (cfg->succ_blocks[e] != t_blk)
+      f_blk = cfg->succ_blocks[e];
+  size_t cmp_blk = g_is_eq ? t_blk : f_blk;
+  size_t skip_blk = g_is_eq ? f_blk : t_blk;
+  if (cmp_blk >= cfg->block_count || skip_blk >= cfg->block_count ||
+      !c->in_loop[cmp_blk] || !c->in_loop[skip_blk] || cmp_blk == c->latch ||
+      cmp_blk == skip_blk)
+    return false;
+  if (skip_blk != c->latch) {
+    if (cfg->succ_offsets[skip_blk + 1] - cfg->succ_offsets[skip_blk] != 1 ||
+        cfg->succ_blocks[cfg->succ_offsets[skip_blk]] != c->latch)
+      return false;
+    for (size_t i = cfg->block_start[skip_blk]; i < cfg->block_end[skip_blk];
+         ++i) {
+      nyr_op_t op = f->data[i].op;
+      if (op != NYIR_LABEL && op != NYIR_NOP && op != NYIR_BR && op != NYIR_COPY)
+        return false;
+    }
+  }
+  if (cfg->succ_offsets[cmp_blk + 1] - cfg->succ_offsets[cmp_blk] != 1 ||
+      cfg->succ_blocks[cfg->succ_offsets[cmp_blk]] != c->latch)
+    return false;
+  /*
+   * Identify cand load, lt compare, and two selects in cmp_blk
+   */
+  int cand_val = -1, lt_cond = -1;
+  int sel_bd = -1, sel_best = -1;
+  int bd_idx = -1;
+  for (size_t i = cfg->block_start[cmp_blk]; i < cfg->block_end[cmp_blk]; ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LOAD_I64) {
+      if (cand_val >= 0 || !gs_is_plain_mem64(in) ||
+          !gs_decompose_addr(f, c->defs, cfg, c->in_loop, c->header,
+                             c->preheader, c->latch, in->a, c->iv,
+                             &c->argmin_cand_addr) ||
+          c->argmin_cand_addr.ptr_phi >= 0)
+        return false;
+      cand_val = in->dst;
+    } else if (in->op == NYIR_CMP_I64) {
+      int a = gs_resolve(c, in->a), b = gs_resolve(c, in->b);
+      if (lt_cond >= 0 || cand_val < 0)
+        return false;
+      for (int k = 0; k < 2; ++k) {
+        if ((in->cmp == NYIR_CMP_LT && a == cand_val &&
+             b == other_phis[k]) ||
+            (in->cmp == NYIR_CMP_GT && a == other_phis[k] &&
+             b == cand_val)) {
+          bd_idx = k;
+          lt_cond = in->dst;
+        }
+      }
+      if (lt_cond < 0)
+        return false;
+    } else if (in->op == NYIR_SELECT_I64) {
+      if (lt_cond < 0 || gs_resolve(c, in->a) != lt_cond)
+        return false;
+      int tv = gs_resolve(c, in->b), fv = gs_resolve(c, in->c);
+      if (tv == cand_val && fv == other_phis[bd_idx])
+        sel_bd = in->dst;
+      else if (tv == c->iv && fv == other_phis[1 - bd_idx])
+        sel_best = in->dst;
+      else
+        return false;
+    } else if (in->op == NYIR_LABEL || in->op == NYIR_NOP ||
+               in->op == NYIR_COPY || in->op == NYIR_SHL_I64 ||
+               in->op == NYIR_MUL_I64 || in->op == NYIR_ADD_I64 ||
+               in->op == NYIR_BR) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  if (cand_val < 0 || lt_cond < 0 || sel_bd < 0 || sel_best < 0 || bd_idx < 0)
+    return false;
+  c->bd_phi = other_phis[bd_idx];
+  c->bd_init = other_inits[bd_idx];
+  c->best_phi = other_phis[1 - bd_idx];
+  c->best_init = other_inits[1 - bd_idx];
+  int bd_back = other_backs[bd_idx];
+  int best_back = other_backs[1 - bd_idx];
+  if (c->defs[bd_back] < 0 || c->defs[best_back] < 0 ||
+      cfg->inst_block[(size_t)c->defs[bd_back]] != c->latch ||
+      cfg->inst_block[(size_t)c->defs[best_back]] != c->latch)
+    return false;
+  const nyr_inst_t *phi_bd_next = &f->data[(size_t)c->defs[bd_back]];
+  const nyr_inst_t *phi_best_next = &f->data[(size_t)c->defs[best_back]];
+  if (phi_bd_next->op != NYIR_PHI || phi_bd_next->phi_incoming_len != 2 ||
+      phi_best_next->op != NYIR_PHI || phi_best_next->phi_incoming_len != 2)
+    return false;
+  int64_t cmp_lbl = cfg->block_label[cmp_blk];
+  int64_t skip_lbl = cfg->block_label[skip_blk];
+  bool bd_ok = false, best_ok = false;
+  for (size_t k = 0; k < 2; ++k) {
+    int64_t l0 = phi_bd_next->phi_incoming[k].predecessor_label;
+    int64_t l1 = phi_bd_next->phi_incoming[1 - k].predecessor_label;
+    if (l0 == cmp_lbl &&
+        gs_resolve(c, phi_bd_next->phi_incoming[k].value) == sel_bd &&
+        l1 == skip_lbl &&
+        gs_resolve(c, phi_bd_next->phi_incoming[1 - k].value) == c->bd_phi)
+      bd_ok = true;
+  }
+  for (size_t k = 0; k < 2; ++k) {
+    int64_t l0 = phi_best_next->phi_incoming[k].predecessor_label;
+    int64_t l1 = phi_best_next->phi_incoming[1 - k].predecessor_label;
+    if (l0 == cmp_lbl &&
+        gs_resolve(c, phi_best_next->phi_incoming[k].value) == sel_best &&
+        l1 == skip_lbl &&
+        gs_resolve(c, phi_best_next->phi_incoming[1 - k].value) == c->best_phi)
+      best_ok = true;
+  }
+  if (!bd_ok || !best_ok)
+    return false;
+  /*
+   * Check latch has only those two PHIs, iv_next, and BR header
+   */
+  for (size_t i = cfg->block_start[c->latch]; i < cfg->block_end[c->latch];
+       ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL || in->op == NYIR_NOP || in->op == NYIR_BR ||
+        in->dst == c->iv_next || in->dst == bd_back || in->dst == best_back)
+      continue;
+    return false;
+  }
+  /*
+   * Check no other loop blocks and no unsafe escaping uses
+   */
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (!c->in_loop[b])
+      continue;
+    if (b != c->header && b != b0 && b != cmp_blk && b != skip_blk &&
+        b != c->latch)
+      return false;
+  }
+  if (!gs_block_pure_no_uses_outside(c))
+    return false;
+  if (c->argmin_cand_addr.row_elems >= 0 ||
+      !gs_ptr_proven_mapped(f, c->defs, cfg, c->argmin_cand_addr.base, c->lo,
+                            c->hi, c->header, false))
+    return false;
+  return true;
+}
+
+static bool gs_vec_op_supported(const gs_ctx_t *c, const nyr_inst_t *in,
+                                bool *allow_addr_only) {
+  if (allow_addr_only)
+    *allow_addr_only = false;
+  switch (in->op) {
+  case NYIR_LABEL:
+  case NYIR_NOP:
+  case NYIR_CONST_I64:
+  case NYIR_COPY:
+  case NYIR_BR:
+  case NYIR_BR_IF:
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+  case NYIR_AND_I64:
+  case NYIR_OR_I64:
+  case NYIR_XOR_I64:
+  case NYIR_MUL_I64:
+  case NYIR_CMP_I64:
+    return true;
+  case NYIR_SHL_I64: {
+    int64_t sh = -1;
+    return nyr_const_i64(c->f, c->defs, in->b, &sh) && sh >= 0 && sh <= 63;
+  }
+  case NYIR_LOAD_I64:
+  case NYIR_STORE_I64:
+    return gs_is_plain_mem64(in);
+  default:
+    return false;
+  }
+}
+
+static bool gs_match_cond_store(gs_ctx_t *c) {
+  const nyr_func_t *f = c->f;
+  const nyr_cfg_t *cfg = &c->cfg;
+  c->is_argmin = false;
+  c->ptr_phi_count = 0;
+  c->chain_len = 0;
+  c->guard_count = 0;
+  c->alias_count = 0;
+  c->store_val = -1;
+  for (size_t i = cfg->block_start[c->header]; i < cfg->block_end[c->header];
+       ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_PHI || in->dst == c->iv)
+      continue;
+    int p_init = -1, p_next = -1;
+    if (c->ptr_phi_count >= GS_MAX_PTR_PHIS ||
+        !gs_is_ptr_phi(f, c->defs, cfg, c->in_loop, c->header, c->preheader,
+                       c->latch, in->dst, &p_init, &p_next))
+      return false;
+    c->ptr_phis[c->ptr_phi_count++] = (gs_ptr_phi_t){
+        .phi_dst = in->dst, .init_val = p_init, .next_val = p_next};
+  }
+  /*
+   * Latch must have no PHIs and only update iv + ptr_phis
+   */
+  for (size_t i = cfg->block_start[c->latch]; i < cfg->block_end[c->latch];
+       ++i) {
+    const nyr_inst_t *in = &f->data[i];
+    if (in->op == NYIR_LABEL || in->op == NYIR_NOP || in->op == NYIR_BR ||
+        in->dst == c->iv_next)
+      continue;
+    bool is_p = false;
+    for (size_t k = 0; k < c->ptr_phi_count; ++k)
+      if (in->dst == c->ptr_phis[k].next_val)
+        is_p = true;
+    if (is_p)
+      continue;
+    return false;
+  }
+  /*
+   * Walk guard chain body_entry -> ... -> store_block -> latch
+   */
+  size_t cur = c->body_entry;
+  bool *visited = calloc(cfg->block_count, sizeof(*visited));
+  if (!visited)
+    return false;
+  while (cur != c->latch) {
+    if (cur >= cfg->block_count || !c->in_loop[cur] || cur == c->header ||
+        visited[cur] || c->chain_len >= GS_MAX_GUARDS + 1) {
+      free(visited);
+      return false;
+    }
+    visited[cur] = true;
+    c->chain_blocks[c->chain_len++] = cur;
+    size_t sb = cfg->succ_offsets[cur], se = cfg->succ_offsets[cur + 1];
+    if (se - sb == 1) {
+      if (cfg->succ_blocks[sb] != c->latch) {
+        free(visited);
+        return false;
+      }
+      break;
+    }
+    if (se - sb != 2 || c->guard_count >= GS_MAX_GUARDS) {
+      free(visited);
+      return false;
+    }
+    size_t br_pc = SIZE_MAX;
+    for (size_t i = cfg->block_end[cur]; i > cfg->block_start[cur]; --i) {
+      if (f->data[i - 1].op == NYIR_BR_IF) {
+        br_pc = i - 1;
+        break;
+      }
+    }
+    size_t t_blk = SIZE_MAX, f_blk = SIZE_MAX;
+    if (br_pc == SIZE_MAX ||
+        !nyr_cfg_block_for_label(cfg, f->data[br_pc].imm, &t_blk)) {
+      free(visited);
+      return false;
+    }
+    for (size_t e = sb; e < se; ++e)
+      if (cfg->succ_blocks[e] != t_blk)
+        f_blk = cfg->succ_blocks[e];
+    int cond_v = gs_resolve(c, f->data[br_pc].a);
+    if (cond_v < 0 || c->defs[cond_v] < 0 ||
+        f->data[(size_t)c->defs[cond_v]].op != NYIR_CMP_I64) {
+      free(visited);
+      return false;
+    }
+    if (t_blk == c->latch && f_blk != c->latch) {
+      c->guard_conds[c->guard_count] = cond_v;
+      c->guard_invert[c->guard_count] = true;
+      c->guard_count++;
+      cur = f_blk;
+    } else if (f_blk == c->latch && t_blk != c->latch) {
+      c->guard_conds[c->guard_count] = cond_v;
+      c->guard_invert[c->guard_count] = false;
+      c->guard_count++;
+      cur = t_blk;
+    } else {
+      free(visited);
+      return false;
+    }
+  }
+  /*
+   * Ensure no stray blocks inside loop
+   */
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (c->in_loop[b] && b != c->header && b != c->latch && !visited[b]) {
+      free(visited);
+      return false;
+    }
+  }
+  free(visited);
+  if (c->guard_count == 0 || c->chain_len < 2)
+    return false;
+  /*
+   * Validate all instructions in chain_blocks; store only in final block
+   */
+  size_t store_blk = c->chain_blocks[c->chain_len - 1];
+  bool saw_store = false;
+  bool *is_addr_val = calloc((size_t)f->next_value + 1, sizeof(*is_addr_val));
+  if (!is_addr_val)
+    return false;
+  for (size_t bi = 0; bi < c->chain_len; ++bi) {
+    size_t b = c->chain_blocks[bi];
+    for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (!gs_vec_op_supported(c, in, NULL)) {
+        free(is_addr_val);
+        return false;
+      }
+      if (in->op == NYIR_LOAD_I64) {
+        gs_addr_t acc = {0};
+        if (!gs_decompose_addr(f, c->defs, cfg, c->in_loop, c->header,
+                               c->preheader, c->latch, in->a, c->iv, &acc)) {
+          free(is_addr_val);
+          return false;
+        }
+        if (in->a >= 0 && in->a < f->next_value)
+          is_addr_val[in->a] = true;
+        if (bi > 0) {
+          /*
+           * Conditional load must be proven mapped
+           */
+          if (acc.row_elems >= 0 || acc.ptr_phi >= 0 ||
+              !gs_ptr_proven_mapped(f, c->defs, cfg, acc.base, c->lo, c->hi,
+                                    c->header, false)) {
+            free(is_addr_val);
+            return false;
+          }
+        }
+        bool dup = false;
+        for (size_t k = 0; k < c->alias_count; ++k)
+          if (gs_same_addr(f, c->defs, c->alias_addrs[k], acc))
+            dup = true;
+        if (!dup) {
+          if (c->alias_count >= GS_MAX_ALIAS) {
+            free(is_addr_val);
+            return false;
+          }
+          c->alias_addrs[c->alias_count++] = acc;
+        }
+      } else if (in->op == NYIR_STORE_I64) {
+        if (b != store_blk || saw_store) {
+          free(is_addr_val);
+          return false;
+        }
+        if (!gs_decompose_addr(f, c->defs, cfg, c->in_loop, c->header,
+                               c->preheader, c->latch, in->a, c->iv,
+                               &c->store_addr)) {
+          free(is_addr_val);
+          return false;
+        }
+        if (in->a >= 0 && in->a < f->next_value)
+          is_addr_val[in->a] = true;
+        c->store_val = in->c;
+        saw_store = true;
+      }
+    }
+  }
+  free(is_addr_val);
+  if (!saw_store || c->store_val < 0)
+    return false;
+  if (c->store_addr.row_elems >= 0 || c->store_addr.ptr_phi >= 0 ||
+      !gs_ptr_proven_mapped(f, c->defs, cfg, c->store_addr.base, c->lo, c->hi,
+                            c->header, true))
+    return false;
+  if (!gs_block_pure_no_uses_outside(c))
+    return false;
+  return true;
+}
+
+static bool gs_analyse(gs_ctx_t *c, size_t latch, size_t header) {
+  const nyr_func_t *f = c->f;
+  const nyr_cfg_t *cfg = &c->cfg;
+  c->header = header;
+  c->latch = latch;
+  free(c->in_loop);
+  c->in_loop = NULL;
+  if (latch == header || cfg->block_label[header] < 0 ||
+      cfg->block_label[latch] < 0)
+    return false;
+  for (size_t d = 0; d < c->done_count; ++d)
+    if (c->done_headers[d] == cfg->block_label[header])
+      return false;
+  if (cfg->succ_offsets[latch + 1] - cfg->succ_offsets[latch] != 1 ||
+      cfg->succ_blocks[cfg->succ_offsets[latch]] != header)
+    return false;
+  c->in_loop = calloc(cfg->block_count, sizeof(*c->in_loop));
+  if (!c->in_loop || !nyr_cfg_natural_loop_blocks(cfg, latch, header, c->in_loop,
+                                                  cfg->block_count))
+    return false;
+  if (!unique_loop_preheader(cfg, c->in_loop, header, &c->preheader) ||
+      cfg->block_label[c->preheader] < 0)
+    return false;
+  if (!gs_match_header_iv(f, c->defs, cfg, c->in_loop, header, c->preheader,
+                          latch, &c->iv, &c->lo, &c->hi, &c->iv_next,
+                          &c->body_entry, &c->exit_block))
+    return false;
+  /*
+   * Never re-vectorize the scalar remainder of an already-vectorized loop
+   */
+  int lo_r = gs_resolve(c, c->lo);
+  const nyr_inst_t *lod = nyr_value_def(f, c->defs, lo_r);
+  if (lod && lod->op == NYIR_PHI &&
+      cfg->inst_block[(size_t)c->defs[lo_r]] == c->preheader)
+    return false;
+  int64_t lo_c = 0, hi_c = 0;
+  if (nyr_const_i64(f, c->defs, c->lo, &lo_c) &&
+      nyr_const_i64(f, c->defs, c->hi, &hi_c) && hi_c - lo_c < 4)
+    return false;
+  for (size_t b = 0; b < cfg->block_count; ++b) {
+    if (!c->in_loop[b] || b == header)
+      continue;
+    for (size_t e = cfg->succ_offsets[b]; e < cfg->succ_offsets[b + 1]; ++e)
+      if (!c->in_loop[cfg->succ_blocks[e]])
+        return false;
+  }
+  return gs_match_argmin(c) || gs_match_cond_store(c);
+}
+
+static int gs_emit_eff_base(nyr_func_t *f, gs_addr_t addr) {
+  if (addr.ptr_phi >= 0 || addr.row_elems < 0)
+    return addr.base;
+  int row_bytes = fu_i64(f, NYIR_SHL_I64, addr.row_elems,
+                         fu_const_value(f, 3), NYIR_CMP_EQ);
+  if (row_bytes < 0)
+    return -1;
+  return fu_i64(f, NYIR_ADD_I64, addr.base, row_bytes, NYIR_CMP_EQ);
+}
+
+static int gs_emit_slice_start(nyr_func_t *f, const int *defs, gs_addr_t addr,
+                               int lo) {
+  if (addr.ptr_phi >= 0)
+    return addr.ptr_init;
+  int eff = gs_emit_eff_base(f, addr);
+  if (eff < 0)
+    return -1;
+  int64_t lo_c = 0;
+  if (nyr_const_i64(f, defs, lo, &lo_c) && lo_c == 0)
+    return eff;
+  int lo_bytes = fu_i64(f, NYIR_SHL_I64, lo, fu_const_value(f, 3), NYIR_CMP_EQ);
+  if (lo_bytes < 0)
+    return -1;
+  return fu_i64(f, NYIR_ADD_I64, eff, lo_bytes, NYIR_CMP_EQ);
+}
+
+static bool gs_retarget_header_and_preheader(gs_ctx_t *c, int64_t vp,
+                                             int64_t vx, const int *phi_dsts,
+                                             const int *resumes,
+                                             size_t phi_count) {
+  nyr_func_t *f = c->f;
+  const nyr_cfg_t *cfg = &c->cfg;
+  const int64_t pre_label = cfg->block_label[c->preheader];
+  const int64_t header_label = cfg->block_label[c->header];
+  for (size_t i = cfg->block_start[c->header]; i < cfg->block_end[c->header];
+       ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if (in->op != NYIR_PHI)
+      continue;
+    int new_v = -1;
+    for (size_t k = 0; k < phi_count; ++k)
+      if (in->dst == phi_dsts[k])
+        new_v = resumes[k];
+    if (new_v < 0)
+      continue;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      if (in->phi_incoming[k].predecessor_label == pre_label) {
+        in->phi_incoming[k].predecessor_label = vx;
+        in->phi_incoming[k].value = new_v;
+      }
+    nyr_clear_derived_facts(in);
+  }
+  bool retargeted = false, explicit_branch = false;
+  for (size_t i = cfg->block_start[c->preheader];
+       i < cfg->block_end[c->preheader]; ++i) {
+    nyr_inst_t *in = &f->data[i];
+    if ((in->op == NYIR_BR || in->op == NYIR_BR_IF) &&
+        in->imm == header_label) {
+      in->imm = vp;
+      retargeted = true;
+    }
+    if (in->op == NYIR_BR)
+      explicit_branch = true;
+  }
+  if (!explicit_branch) {
+    size_t at = cfg->block_end[c->preheader];
+    if (!nir_ensure_inst_space(f, 1))
+      return false;
+    memmove(&f->data[at + 1], &f->data[at], (f->len - at) * sizeof(*f->data));
+    f->len += 1;
+    f->data[at] = (nyr_inst_t){.op = NYIR_BR,
+                               .dst = -1,
+                               .a = -1,
+                               .b = -1,
+                               .c = -1,
+                               .d = -1,
+                               .e = -1,
+                               .f = -1,
+                               .imm = vp};
+    f->data[at].effects = nyr_inst_effects(&f->data[at]);
+    retargeted = true;
+  }
+  return retargeted;
+}
+
+static bool gs_emit_argmin(gs_ctx_t *c) {
+  nyr_func_t *f = c->f;
+  int64_t base = nyr_fresh_label(f);
+  if (base < 0)
+    return false;
+  const int64_t vp = base, vps = base + 1, vp_ok = base + 2,
+                v_hdr = base + 3, v_body = base + 4, v_red = base + 5,
+                vx = base + 6;
+  bool ok = nyr_emit_ctl(f, NYIR_LABEL, -1, vp);
+  int n = fu_i64(f, NYIR_SUB_I64, c->hi, c->lo, NYIR_CMP_EQ);
+  int guard = fu_i64(f, NYIR_CMP_I64, n, fu_const_value(f, 3), NYIR_CMP_GT);
+  ok = ok && n >= 0 && guard >= 0 &&
+       nyr_emit_ctl(f, NYIR_BR_IF, guard, vp_ok) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, vps) && nyr_emit_ctl(f, NYIR_LABEL, -1, vps) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, vx) && nyr_emit_ctl(f, NYIR_LABEL, -1, vp_ok);
+  if (!ok)
+    return false;
+  int vend = fu_i64(f, NYIR_ADD_I64, c->lo,
+                    fu_i64(f, NYIR_AND_I64, n, fu_const_value(f, -4),
+                           NYIR_CMP_EQ),
+                    NYIR_CMP_EQ);
+  int zero_s = fu_const_value(f, 0);
+  int zero_v = fu_emit(f, NYIR_VEC8_SET1_I64, zero_s, -1, -1, 0, NYIR_CMP_EQ,
+                       NYIR_SCALAR_UNKNOWN);
+  int bd_init_v = fu_emit(f, NYIR_VEC8_SET1_I64, c->bd_init, -1, -1, 0,
+                          NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  int best_init_v = fu_emit(f, NYIR_VEC8_SET1_I64, c->best_init, -1, -1, 0,
+                            NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  int guard_base = gs_emit_eff_base(f, c->argmin_guard_addr);
+  int cand_base = gs_emit_eff_base(f, c->argmin_cand_addr);
+  int iv_init_v = f->next_value++;
+  int step4_v = f->next_value++;
+  int64_t lo_c = 0;
+  bool lo_const = nyr_const_i64(f, c->defs, c->lo, &lo_c);
+  size_t ins = 0;
+  if (vend < 0 || zero_s < 0 || zero_v < 0 || bd_init_v < 0 ||
+      best_init_v < 0 || guard_base < 0 || cand_base < 0 ||
+      !emit_vec8_iv_init(f, f->len, lo_const, lo_c, c->lo, 1, iv_init_v,
+                         step4_v, &ins))
+    return false;
+  /*
+   * Top-tested header avoids critical backedge spills on vector PHIs
+   */
+  if (!nyr_emit_ctl(f, NYIR_BR, -1, v_hdr) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, v_hdr))
+    return false;
+  size_t vu_at = SIZE_MAX, viv_at = SIZE_MAX, vbd_at = SIZE_MAX,
+         vbest_at = SIZE_MAX;
+  int vu = fu_phi(f, vp_ok, c->lo, v_body, -1, &vu_at);
+  int viv = fu_phi(f, vp_ok, iv_init_v, v_body, -1, &viv_at);
+  int vbd = fu_phi(f, vp_ok, bd_init_v, v_body, -1, &vbd_at);
+  int vbest = fu_phi(f, vp_ok, best_init_v, v_body, -1, &vbest_at);
+  int cont = fu_i64(f, NYIR_CMP_I64, vu, vend, NYIR_CMP_LT);
+  if (vu < 0 || viv < 0 || vbd < 0 || vbest < 0 || cont < 0 ||
+      !nyr_emit_ctl(f, NYIR_BR_IF, cont, v_body) ||
+      !nyr_emit_ctl(f, NYIR_BR, -1, v_red) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, v_body))
+    return false;
+  int u_bytes = fu_i64(f, NYIR_SHL_I64, vu, fu_const_value(f, 3), NYIR_CMP_EQ);
+  int g_addr = fu_i64(f, NYIR_ADD_I64, guard_base, u_bytes, NYIR_CMP_EQ);
+  int g_v = fu_emit(f, NYIR_VEC8_LOAD_I64, g_addr, -1, -1, 0, NYIR_CMP_EQ,
+                    NYIR_SCALAR_UNKNOWN);
+  int m_undone = fu_emit(f, NYIR_VEC8_CMP_I64, g_v, zero_v, -1, 0, NYIR_CMP_EQ,
+                         NYIR_SCALAR_UNKNOWN);
+  int c_addr = fu_i64(f, NYIR_ADD_I64, cand_base, u_bytes, NYIR_CMP_EQ);
+  int c_v = fu_emit(f, NYIR_VEC8_LOAD_I64, c_addr, -1, -1, 0, NYIR_CMP_EQ,
+                    NYIR_SCALAR_UNKNOWN);
+  int m_lt = fu_emit(f, NYIR_VEC8_CMP_I64, c_v, vbd, -1, 0, NYIR_CMP_LT,
+                     NYIR_SCALAR_UNKNOWN);
+  int m_take = fu_emit(f, NYIR_VEC8_AND_I64, m_undone, m_lt, -1, 0, NYIR_CMP_EQ,
+                       NYIR_SCALAR_UNKNOWN);
+  int vbd_next = fu_emit(f, NYIR_VEC8_SELECT_I64, m_take, c_v, vbd, 0,
+                         NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  int vbest_next = fu_emit(f, NYIR_VEC8_SELECT_I64, m_take, viv, vbest, 0,
+                           NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  int viv_next = fu_emit(f, NYIR_VEC8_ADD_I64, viv, step4_v, -1, 0, NYIR_CMP_EQ,
+                         NYIR_SCALAR_UNKNOWN);
+  int vu_next = fu_i64(f, NYIR_ADD_I64, vu, fu_const_value(f, 4), NYIR_CMP_EQ);
+  if (u_bytes < 0 || g_addr < 0 || g_v < 0 || m_undone < 0 || c_addr < 0 ||
+      c_v < 0 || m_lt < 0 || m_take < 0 || vbd_next < 0 || vbest_next < 0 ||
+      viv_next < 0 || vu_next < 0 || !nyr_emit_ctl(f, NYIR_BR, -1, v_hdr))
+    return false;
+  f->data[vu_at].phi_incoming[1].value = vu_next;
+  f->data[viv_at].phi_incoming[1].value = viv_next;
+  f->data[vbd_at].phi_incoming[1].value = vbd_next;
+  f->data[vbest_at].phi_incoming[1].value = vbest_next;
+
+  if (!nyr_emit_ctl(f, NYIR_LABEL, -1, v_red))
+    return false;
+  int slot_bd = fu_emit(f, NYIR_ALLOCA, -1, -1, -1, 32, NYIR_CMP_EQ,
+                        NYIR_SCALAR_POINTER);
+  int slot_best = fu_emit(f, NYIR_ALLOCA, -1, -1, -1, 32, NYIR_CMP_EQ,
+                          NYIR_SCALAR_POINTER);
+  int st0 = fu_emit(f, NYIR_VEC8_STORE_I64, slot_bd, vbd, -1, 0,
+                    NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  if (st0 >= 0)
+    f->data[f->len - 1].dst = -1;
+  int st1 = fu_emit(f, NYIR_VEC8_STORE_I64, slot_best, vbest, -1, 0,
+                    NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN);
+  if (st1 >= 0)
+    f->data[f->len - 1].dst = -1;
+  if (slot_bd < 0 || slot_best < 0)
+    return false;
+  int cur_bd = c->bd_init, cur_best = c->best_init;
+  for (int lane = 0; lane < 4; ++lane) {
+    int p_bd = slot_bd, p_best = slot_best;
+    if (lane > 0) {
+      int off = fu_const_value(f, (int64_t)lane * 8);
+      p_bd = fu_i64(f, NYIR_ADD_I64, slot_bd, off, NYIR_CMP_EQ);
+      p_best = fu_i64(f, NYIR_ADD_I64, slot_best, off, NYIR_CMP_EQ);
+    }
+    int dk = fu_i64(f, NYIR_LOAD_I64, p_bd, -1, NYIR_CMP_EQ);
+    int bk = fu_i64(f, NYIR_LOAD_I64, p_best, -1, NYIR_CMP_EQ);
+    int lt = fu_i64(f, NYIR_CMP_I64, dk, cur_bd, NYIR_CMP_LT);
+    int eq = fu_i64(f, NYIR_CMP_I64, dk, cur_bd, NYIR_CMP_EQ);
+    int blt = fu_i64(f, NYIR_CMP_I64, bk, cur_best, NYIR_CMP_LT);
+    int tied = fu_i64(f, NYIR_AND_I64, eq, blt, NYIR_CMP_EQ);
+    int take = fu_i64(f, NYIR_OR_I64, lt, tied, NYIR_CMP_EQ);
+    cur_bd = fu_emit(f, NYIR_SELECT_I64, take, dk, cur_bd, 0, NYIR_CMP_EQ,
+                     NYIR_SCALAR_I64_RAW);
+    cur_best = fu_emit(f, NYIR_SELECT_I64, take, bk, cur_best, 0, NYIR_CMP_EQ,
+                       NYIR_SCALAR_I64_RAW);
+    if (cur_bd < 0 || cur_best < 0)
+      return false;
+  }
+  if (!nyr_emit_ctl(f, NYIR_BR, -1, vx) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, vx))
+    return false;
+  int res_iv = fu_phi(f, vps, c->lo, v_red, vend, NULL);
+  int res_bd = fu_phi(f, vps, c->bd_init, v_red, cur_bd, NULL);
+  int res_best = fu_phi(f, vps, c->best_init, v_red, cur_best, NULL);
+  if (res_iv < 0 || res_bd < 0 || res_best < 0 ||
+      !nyr_emit_ctl(f, NYIR_BR, -1, c->cfg.block_label[c->header]))
+    return false;
+  int phi_dsts[3] = {c->iv, c->bd_phi, c->best_phi};
+  int resumes[3] = {res_iv, res_bd, res_best};
+  return gs_retarget_header_and_preheader(c, vp, vx, phi_dsts, resumes, 3);
+}
+
+static int gs_vec_operand(gs_ctx_t *c, int *vmap, int *bcast, int orig_values,
+                          int v) {
+  v = gs_resolve(c, v);
+  if (v < 0 || v >= orig_values)
+    return -1;
+  if (vmap[v] >= 0)
+    return vmap[v];
+  if (gs_in_loop(c, v))
+    return -1;
+  if (bcast[v] < 0)
+    bcast[v] = fu_emit(c->f, NYIR_VEC8_SET1_I64, v, -1, -1, 0, NYIR_CMP_EQ,
+                       NYIR_SCALAR_UNKNOWN);
+  return bcast[v];
+}
+
+static int gs_emit_vec_addr(nyr_func_t *f, gs_addr_t acc, int eff_base,
+                            int u_bytes, const int *vp_phi,
+                            const gs_ptr_phi_t *ptr_phis, size_t ptr_phi_count) {
+  if (acc.ptr_phi >= 0) {
+    for (size_t k = 0; k < ptr_phi_count; ++k)
+      if (ptr_phis[k].phi_dst == acc.ptr_phi)
+        return vp_phi[k];
+    return -1;
+  }
+  return fu_i64(f, NYIR_ADD_I64, eff_base, u_bytes, NYIR_CMP_EQ);
+}
+
+static bool gs_emit_vec_slice(gs_ctx_t *c, const int *roots, size_t nroots,
+                              int orig_values, int u_bytes, const int *vp_phi,
+                              const int *alias_eff, int *vmap, int *bcast,
+                              int *loaded_store_vec) {
+  nyr_func_t *f = c->f;
+  for (int v = 0; v < orig_values; ++v)
+    vmap[v] = -1;
+  if (loaded_store_vec)
+    *loaded_store_vec = -1;
+  bool *need_vec = calloc((size_t)orig_values + 1, sizeof(*need_vec));
+  if (!need_vec)
+    return false;
+  for (size_t r = 0; r < nroots; ++r) {
+    int rr = gs_resolve(c, roots[r]);
+    if (rr >= 0 && rr < orig_values && gs_in_loop(c, rr))
+      need_vec[rr] = true;
+  }
+  for (size_t bi = c->chain_len; bi > 0; --bi) {
+    size_t b = c->chain_blocks[bi - 1];
+    for (size_t i = c->cfg.block_end[b]; i > c->cfg.block_start[b]; --i) {
+      const nyr_inst_t *in = &f->data[i - 1];
+      if (in->dst < 0 || in->dst >= orig_values || !need_vec[in->dst])
+        continue;
+      if (in->op == NYIR_LOAD_I64 || in->op == NYIR_CONST_I64)
+        continue;
+      if (in->op == NYIR_COPY) {
+        int ra = gs_resolve(c, in->a);
+        if (ra >= 0 && ra < orig_values && gs_in_loop(c, ra))
+          need_vec[ra] = true;
+        continue;
+      }
+      int ra = gs_resolve(c, in->a);
+      int rb = in->op == NYIR_SHL_I64 ? -1 : gs_resolve(c, in->b);
+      if (ra >= 0 && ra < orig_values && gs_in_loop(c, ra))
+        need_vec[ra] = true;
+      if (rb >= 0 && rb < orig_values && gs_in_loop(c, rb))
+        need_vec[rb] = true;
+    }
+  }
+
+  bool ok = true;
+  for (size_t bi = 0; bi < c->chain_len && ok; ++bi) {
+    size_t b = c->chain_blocks[bi];
+    for (size_t i = c->cfg.block_start[b]; i < c->cfg.block_end[b] && ok; ++i) {
+      const nyr_inst_t *in = &f->data[i];
+      if (in->dst < 0 || in->dst >= orig_values || !need_vec[in->dst])
+        continue;
+      if (in->op == NYIR_COPY) {
+        int rv = gs_resolve(c, in->a);
+        if (rv == c->iv || !gs_in_loop(c, rv))
+          continue;
+        vmap[in->dst] = vmap[rv];
+        continue;
+      }
+      if (in->op == NYIR_LOAD_I64) {
+        gs_addr_t acc = {0};
+        if (!gs_decompose_addr(f, c->defs, &c->cfg, c->in_loop, c->header,
+                               c->preheader, c->latch, in->a, c->iv, &acc)) {
+          ok = false;
+          break;
+        }
+        int eff = -1;
+        if (acc.ptr_phi < 0) {
+          for (size_t k = 0; k < c->alias_count; ++k)
+            if (gs_same_addr(f, c->defs, c->alias_addrs[k], acc))
+              eff = alias_eff[k];
+        }
+        int vaddr = gs_emit_vec_addr(f, acc, eff, u_bytes, vp_phi, c->ptr_phis,
+                                     c->ptr_phi_count);
+        int ldv = vaddr >= 0 ? fu_emit(f, NYIR_VEC8_LOAD_I64, vaddr, -1, -1, 0,
+                                       NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN)
+                             : -1;
+        if (ldv < 0) {
+          ok = false;
+          break;
+        }
+        vmap[in->dst] = ldv;
+        if (loaded_store_vec && gs_same_addr(f, c->defs, acc, c->store_addr))
+          *loaded_store_vec = ldv;
+        continue;
+      }
+      if (in->op == NYIR_SHL_I64) {
+        int64_t sh = 0;
+        (void)nyr_const_i64(f, c->defs, in->b, &sh);
+        int va = gs_vec_operand(c, vmap, bcast, orig_values, in->a);
+        vmap[in->dst] = va >= 0 ? fu_emit(f, NYIR_VEC8_SHL_I64, va, -1, -1, sh,
+                                          NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN)
+                                : -1;
+        if (vmap[in->dst] < 0)
+          ok = false;
+        continue;
+      }
+      if (in->op == NYIR_CMP_I64) {
+        int va = gs_vec_operand(c, vmap, bcast, orig_values, in->a);
+        int vb = gs_vec_operand(c, vmap, bcast, orig_values, in->b);
+        nyr_cmp_t cmp_op = in->cmp;
+        for (size_t g = 0; g < c->guard_count; ++g)
+          if (c->guard_conds[g] == in->dst && c->guard_invert[g])
+            cmp_op = gs_invert_cmp(cmp_op);
+        vmap[in->dst] = (va >= 0 && vb >= 0)
+                            ? fu_emit(f, NYIR_VEC8_CMP_I64, va, vb, -1, 0,
+                                      cmp_op, NYIR_SCALAR_UNKNOWN)
+                            : -1;
+        if (vmap[in->dst] < 0)
+          ok = false;
+        continue;
+      }
+      nyr_op_t vop = vec_i64_bin(in->op, 4);
+      int va = gs_vec_operand(c, vmap, bcast, orig_values, in->a);
+      int vb = gs_vec_operand(c, vmap, bcast, orig_values, in->b);
+      vmap[in->dst] = (vop != NYIR_NOP && va >= 0 && vb >= 0)
+                          ? fu_emit(f, vop, va, vb, -1, 0, NYIR_CMP_EQ,
+                                    NYIR_SCALAR_UNKNOWN)
+                          : -1;
+      if (vmap[in->dst] < 0)
+        ok = false;
+    }
+  }
+  free(need_vec);
+  return ok;
+}
+
+static bool gs_emit_cond_store(gs_ctx_t *c) {
+  nyr_func_t *f = c->f;
+  int64_t base = nyr_fresh_label(f);
+  if (base < 0)
+    return false;
+  const int64_t vp = base, vps = base + 1, vp_ok = base + 2,
+                v_hdr = base + 3, v_body = base + 4, vx = base + 5;
+  int orig_values = f->next_value;
+  int *vmap = malloc((size_t)orig_values * sizeof(*vmap));
+  int *bcast = malloc((size_t)orig_values * sizeof(*bcast));
+  if (!vmap || !bcast) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  for (int v = 0; v < orig_values; ++v)
+    vmap[v] = bcast[v] = -1;
+
+  bool ok = nyr_emit_ctl(f, NYIR_LABEL, -1, vp);
+  int n = fu_i64(f, NYIR_SUB_I64, c->hi, c->lo, NYIR_CMP_EQ);
+  int guard = fu_i64(
+      f, NYIR_AND_I64,
+      fu_i64(f, NYIR_CMP_I64, n, fu_const_value(f, 3), NYIR_CMP_GT),
+      fu_i64(f, NYIR_CMP_I64, n, fu_const_value(f, 1LL << 30), NYIR_CMP_LT),
+      NYIR_CMP_EQ);
+  int span = fu_i64(f, NYIR_SHL_I64, n, fu_const_value(f, 3), NYIR_CMP_EQ);
+  int s_start = gs_emit_slice_start(f, c->defs, c->store_addr, c->lo);
+  int ptr_hi = fu_const_value(f, 1LL << 60);
+  int zero_c = fu_const_value(f, 0);
+  int s_ok = fu_i64(f, NYIR_AND_I64,
+                    fu_i64(f, NYIR_CMP_I64, s_start, zero_c, NYIR_CMP_GE),
+                    fu_i64(f, NYIR_CMP_I64, s_start, ptr_hi, NYIR_CMP_LT),
+                    NYIR_CMP_EQ);
+  guard = fu_i64(f, NYIR_AND_I64, guard, s_ok, NYIR_CMP_EQ);
+  int s_end = fu_i64(f, NYIR_ADD_I64, s_start, span, NYIR_CMP_EQ);
+  for (size_t k = 0; ok && k < c->alias_count; ++k) {
+    if (gs_same_addr(f, c->defs, c->alias_addrs[k], c->store_addr))
+      continue;
+    int q_start = gs_emit_slice_start(f, c->defs, c->alias_addrs[k], c->lo);
+    int q_ok = fu_i64(f, NYIR_AND_I64,
+                      fu_i64(f, NYIR_CMP_I64, q_start, zero_c, NYIR_CMP_GE),
+                      fu_i64(f, NYIR_CMP_I64, q_start, ptr_hi, NYIR_CMP_LT),
+                      NYIR_CMP_EQ);
+    int q_end = fu_i64(f, NYIR_ADD_I64, q_start, span, NYIR_CMP_EQ);
+    int dis = fu_i64(f, NYIR_OR_I64,
+                     fu_i64(f, NYIR_CMP_I64, s_end, q_start, NYIR_CMP_LE),
+                     fu_i64(f, NYIR_CMP_I64, q_end, s_start, NYIR_CMP_LE),
+                     NYIR_CMP_EQ);
+    guard = fu_i64(f, NYIR_AND_I64, guard,
+                   fu_i64(f, NYIR_AND_I64, q_ok, dis, NYIR_CMP_EQ),
+                   NYIR_CMP_EQ);
+    if (q_start < 0 || q_ok < 0 || q_end < 0 || dis < 0 || guard < 0)
+      ok = false;
+  }
+  ok = ok && guard >= 0 && span >= 0 && s_start >= 0 && s_end >= 0 &&
+       nyr_emit_ctl(f, NYIR_BR_IF, guard, vp_ok) &&
+       nyr_emit_ctl(f, NYIR_BR, -1, vps) &&
+       nyr_emit_ctl(f, NYIR_LABEL, -1, vps) && nyr_emit_ctl(f, NYIR_BR, -1, vx) &&
+       nyr_emit_ctl(f, NYIR_LABEL, -1, vp_ok);
+  if (!ok) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  int vend = fu_i64(f, NYIR_ADD_I64, c->lo,
+                    fu_i64(f, NYIR_AND_I64, n, fu_const_value(f, -4),
+                           NYIR_CMP_EQ),
+                    NYIR_CMP_EQ);
+  int store_eff_base = gs_emit_eff_base(f, c->store_addr);
+  int alias_eff[GS_MAX_ALIAS];
+  for (size_t k = 0; k < c->alias_count; ++k) {
+    alias_eff[k] = gs_emit_eff_base(f, c->alias_addrs[k]);
+    if (alias_eff[k] < 0)
+      ok = false;
+  }
+  if (!ok || vend < 0 || store_eff_base < 0 ||
+      !nyr_emit_ctl(f, NYIR_BR, -1, v_hdr) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, v_hdr)) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  size_t vu_at = SIZE_MAX, vp_at[GS_MAX_PTR_PHIS];
+  int vu = fu_phi(f, vp_ok, c->lo, v_body, -1, &vu_at);
+  int vp_phi[GS_MAX_PTR_PHIS], vp_next[GS_MAX_PTR_PHIS];
+  for (size_t k = 0; k < c->ptr_phi_count; ++k) {
+    vp_phi[k] =
+        fu_phi(f, vp_ok, c->ptr_phis[k].init_val, v_body, -1, &vp_at[k]);
+    if (vp_phi[k] < 0)
+      ok = false;
+  }
+  int done = vu >= 0 ? fu_i64(f, NYIR_CMP_I64, vu, vend, NYIR_CMP_GE) : -1;
+  if (!ok || vu < 0 || done < 0 ||
+      !nyr_emit_ctl(f, NYIR_BR_IF, done, vx) ||
+      !nyr_emit_ctl(f, NYIR_BR, -1, v_body) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, v_body)) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  int u_bytes = fu_i64(f, NYIR_SHL_I64, vu, fu_const_value(f, 3), NYIR_CMP_EQ);
+  if (u_bytes < 0) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+
+  /*
+   * store_addr is already proven mapped & writable over [lo, hi) and
+   * runtime-disjoint from all other loop arrays, so branchless blend+store
+   * inside v_body keeps all vectors in YMM registers with zero block-edge spills.
+   */
+  int roots[GS_MAX_GUARDS + 1];
+  size_t nroots = 0;
+  for (size_t g = 0; g < c->guard_count; ++g)
+    roots[nroots++] = c->guard_conds[g];
+  roots[nroots++] = c->store_val;
+  int loaded_store_vec = -1;
+  ok = gs_emit_vec_slice(c, roots, nroots, orig_values, u_bytes, vp_phi,
+                         alias_eff, vmap, bcast, &loaded_store_vec);
+  int m_store = ok && c->guard_conds[0] < orig_values
+                    ? vmap[c->guard_conds[0]]
+                    : -1;
+  for (size_t g = 1; ok && g < c->guard_count; ++g) {
+    int mg = c->guard_conds[g] < orig_values ? vmap[c->guard_conds[g]] : -1;
+    if (m_store < 0 || mg < 0) {
+      ok = false;
+      break;
+    }
+    m_store = fu_emit(f, NYIR_VEC8_AND_I64, m_store, mg, -1, 0, NYIR_CMP_EQ,
+                      NYIR_SCALAR_UNKNOWN);
+  }
+  int store_val_vec = ok ? gs_vec_operand(c, vmap, bcast, orig_values,
+                                          c->store_val)
+                         : -1;
+  int store_vaddr = gs_emit_vec_addr(f, c->store_addr, store_eff_base, u_bytes,
+                                     vp_phi, c->ptr_phis, c->ptr_phi_count);
+  int old_vec = loaded_store_vec >= 0
+                    ? loaded_store_vec
+                    : (store_vaddr >= 0
+                           ? fu_emit(f, NYIR_VEC8_LOAD_I64, store_vaddr, -1, -1,
+                                     0, NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN)
+                           : -1);
+  int merged = (m_store >= 0 && store_val_vec >= 0 && old_vec >= 0)
+                   ? fu_emit(f, NYIR_VEC8_SELECT_I64, m_store, store_val_vec,
+                             old_vec, 0, NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN)
+                   : -1;
+  int vst = (store_vaddr >= 0 && merged >= 0)
+                ? fu_emit(f, NYIR_VEC8_STORE_I64, store_vaddr, merged, -1, 0,
+                          NYIR_CMP_EQ, NYIR_SCALAR_UNKNOWN)
+                : -1;
+  if (vst >= 0)
+    f->data[f->len - 1].dst = -1;
+  if (!ok || store_vaddr < 0 || old_vec < 0 || merged < 0 || vst < 0) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  int vu_next = fu_i64(f, NYIR_ADD_I64, vu, fu_const_value(f, 4), NYIR_CMP_EQ);
+  for (size_t k = 0; k < c->ptr_phi_count; ++k) {
+    vp_next[k] = fu_i64(f, NYIR_ADD_I64, vp_phi[k], fu_const_value(f, 32),
+                        NYIR_CMP_EQ);
+    if (vp_next[k] < 0)
+      ok = false;
+  }
+  if (!ok || vu_next < 0 ||
+      !nyr_emit_ctl(f, NYIR_BR, -1, v_hdr) ||
+      !nyr_emit_ctl(f, NYIR_LABEL, -1, vx)) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  f->data[vu_at].phi_incoming[1].value = vu_next;
+  for (size_t k = 0; k < c->ptr_phi_count; ++k)
+    f->data[vp_at[k]].phi_incoming[1].value = vp_next[k];
+
+  int phi_dsts[1 + GS_MAX_PTR_PHIS];
+  int resumes[1 + GS_MAX_PTR_PHIS];
+  phi_dsts[0] = c->iv;
+  resumes[0] = fu_phi(f, vps, c->lo, v_hdr, vend, NULL);
+  if (resumes[0] < 0) {
+    free(vmap);
+    free(bcast);
+    return false;
+  }
+  for (size_t k = 0; k < c->ptr_phi_count; ++k) {
+    phi_dsts[1 + k] = c->ptr_phis[k].phi_dst;
+    resumes[1 + k] =
+        fu_phi(f, vps, c->ptr_phis[k].init_val, v_hdr, vp_phi[k], NULL);
+    if (resumes[1 + k] < 0) {
+      free(vmap);
+      free(bcast);
+      return false;
+    }
+  }
+  ok = nyr_emit_ctl(f, NYIR_BR, -1, c->cfg.block_label[c->header]) &&
+       gs_retarget_header_and_preheader(c, vp, vx, phi_dsts, resumes,
+                                        1 + c->ptr_phi_count);
+  free(vmap);
+  free(bcast);
+  return ok;
+}
+
+static bool gs_probe_fold_and_verify(const nyr_func_t *f, char *err,
+                                     size_t err_len) {
+  if (!nyr_ir_verify(f, err, err_len))
+    return false;
+  nyr_func_t probe = {0};
+  if (!nyr_ir_func_clone(f, &probe))
+    return false;
+  bool ok = nyr_const_fold(&probe) && nyr_ir_verify(&probe, err, err_len);
+  nyr_ir_func_free(&probe);
+  return ok;
+}
+
+static int gs_try(nyr_func_t *f, int64_t *done_headers, size_t *done_count,
+                  size_t done_cap) {
+  gs_ctx_t c = {.f = f, .done_headers = done_headers, .done_count = *done_count};
+  if (f->next_value <= 0 || !nyr_cfg_build(f, &c.cfg))
+    return 0;
+  c.defs = nyr_build_defs(f);
+  if (!c.defs) {
+    nyr_cfg_free(&c.cfg);
+    return -1;
+  }
+  int result = 0;
+  for (size_t latch = 0; latch < c.cfg.block_count && result == 0; ++latch) {
+    for (size_t e = c.cfg.succ_offsets[latch];
+         e < c.cfg.succ_offsets[latch + 1] && result == 0; ++e) {
+      if (!c.cfg.backedge_edges[e] ||
+          !gs_analyse(&c, latch, c.cfg.succ_blocks[e]))
+        continue;
+      int64_t hdr_label = c.cfg.block_label[c.header];
+      nyr_func_t work = {0};
+      if (!nyr_ir_func_clone(f, &work)) {
+        result = -1;
+        break;
+      }
+      c.f = &work;
+      bool done = c.is_argmin ? gs_emit_argmin(&c) : gs_emit_cond_store(&c);
+      c.f = f;
+      char err[256] = {0};
+      if (done && gs_probe_fold_and_verify(&work, err, sizeof(err))) {
+        work.vectorized_loops++;
+        nyr_func_replace(f, &work);
+        if (hdr_label >= 0 && *done_count < done_cap)
+          done_headers[(*done_count)++] = hdr_label;
+        result = 1;
+      } else {
+        if (gs_trace())
+          fprintf(stderr, "guarded-scan-vectorize: rejected %s (%s)\n",
+                  c.is_argmin ? "argmin" : "cond-store",
+                  done ? err : "transform");
+        nyr_ir_func_free(&work);
+      }
+    }
+  }
+  gs_free(&c);
+  return result;
+}
+
+static bool lv_hoist_const_iv_inits(nyr_func_t *f);
+
+static bool nyr_loop_vectorize_guarded_scan(nyr_func_t *f) {
+  if (gs_disabled() || !f || f->len == 0 || !nyr_has_loop(f))
+    return true;
+  int64_t done_headers[8];
+  size_t done_count = 0;
+  bool any = false;
+  for (int n = 0; n < 8; ++n) {
+    int r = gs_try(f, done_headers, &done_count, 8);
+    if (r < 0)
+      return false;
+    if (r == 0)
+      break;
+    any = true;
+    if (gs_trace())
+      fprintf(stderr, "guarded-scan-vectorize: widened a loop (len=%zu)\n",
+              f->len);
+  }
+  if (any)
+    lv_hoist_const_iv_inits(f);
+  return true;
+}
+
+/*
  * A constant-start IV vector ({c, c+s, c+2s, c+3s}) is built in the loop's
  * preheader as four stack stores and a vector load. When that preheader sits
  * in an outer loop, every outer iteration rebuilds it and the 32-byte load
@@ -8142,7 +9889,8 @@ static bool nyr_loop_vectorize_impl(nyr_func_t *f,
     f->vectorized_loops = work.vectorized_loops;
     nyr_ir_func_free(&work);
     if (supports_vec8_i64_broadcast && f->len <= 4096)
-      return nyr_loop_vectorize_f64_update(f);
+      return nyr_loop_vectorize_f64_update(f) &&
+             nyr_loop_vectorize_guarded_scan(f);
     return true;
   }
   lv_hoist_const_iv_inits(&work);
@@ -8157,7 +9905,8 @@ static bool nyr_loop_vectorize_impl(nyr_func_t *f,
   }
   nyr_func_replace(f, &work);
   if (supports_vec8_i64_broadcast && f->len <= 4096 &&
-      !nyr_loop_vectorize_f64_update(f))
+      (!nyr_loop_vectorize_f64_update(f) ||
+       !nyr_loop_vectorize_guarded_scan(f)))
     return false;
   const char *dump_env = getenv("NY_TRACE_VECTORIZE_DUMP");
   if (dump_env && dump_env[0] && ny_dbg_function_selected(NULL))

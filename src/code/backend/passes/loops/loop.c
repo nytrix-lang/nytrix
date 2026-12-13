@@ -4315,6 +4315,974 @@ bool nyr_loop_single_trip(nyr_func_t *f) {
   return true;
 }
 
+static bool exit_eq_replace_val(int *slot, const int *equiv, size_t n_equiv,
+                                int replacement) {
+  if (!slot || *slot < 0)
+    return false;
+  for (size_t i = 0; i < n_equiv; ++i) {
+    if (*slot == equiv[i]) {
+      *slot = replacement;
+      return true;
+    }
+  }
+  return false;
+}
+
+/*
+ * Edge-dominated equality propagation: when a reachable block H ends with
+ * `br.if (x == c) -> T; br -> F` (or `x != c` where the equality edge is F)
+ * and the equality target E has H as its sole predecessor, every block B
+ * dominated by E (and every incoming PHI edge from a block dominated by E)
+ * can only be reached via H -> E after x and c were evaluated, so x == c holds
+ * throughout E's dominance subtree. Any loop backedge to H exits E's dominance
+ * subtree and must pass H -> E again to re-enter.
+ *
+ * Only replaces uses with a dominating NYIR_CONST_I64 (never changing H itself
+ * or values defined inside E's dominance subtree), preserving traps and
+ * side effects, and validates candidate rewrites with const_fold + nyr_ir_verify.
+ */
+bool nyr_loop_exit_eq_prop(nyr_func_t *f);
+bool nyr_loop_exit_eq_prop(nyr_func_t *f) {
+  if (!f || f->len < 4 || f->next_value <= 0 ||
+      getenv("NYTRIX_NO_LOOP_EXIT_EQ_PROP"))
+    return true;
+  bool has_cmp = false, has_br_if = false;
+  for (size_t i = 0; i < f->len; ++i) {
+    if (f->data[i].op == NYIR_CMP_I64)
+      has_cmp = true;
+    else if (f->data[i].op == NYIR_BR_IF)
+      has_br_if = true;
+    if (has_cmp && has_br_if)
+      break;
+  }
+  if (!has_cmp || !has_br_if)
+    return true;
+
+  for (unsigned round = 0; round < 3; ++round) {
+    nyr_cfg_t cfg = {0};
+    if (!nyr_cfg_build(f, &cfg))
+      return false;
+    int *defs = nyr_build_defs(f);
+    if (!defs) {
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+    nyr_func_t candidate = {0};
+    if (!nyr_ir_func_clone(f, &candidate)) {
+      free(defs);
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+
+    const size_t nb = cfg.block_count;
+    const unsigned forbidden =
+        NYIR_INST_F_NARROW32 | NYIR_INST_F_CONSTANT_TIME | NYIR_INST_F_ASSUME;
+    bool changed = false;
+
+    for (size_t h = 0; h < nb; ++h) {
+      if (!cfg.reachable[h] ||
+          cfg.succ_offsets[h + 1] - cfg.succ_offsets[h] != 2)
+        continue;
+      size_t guard = SIZE_MAX;
+      bool bad_term = false;
+      for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+        if (f->data[i].op == NYIR_BR_IF) {
+          if (guard != SIZE_MAX) {
+            bad_term = true;
+            break;
+          }
+          guard = i;
+        }
+      }
+      if (bad_term || guard == SIZE_MAX)
+        continue;
+      int cond_v = f->data[guard].a;
+      if (cond_v < 0 || cond_v >= f->next_value || defs[cond_v] < 0)
+        continue;
+      const nyr_inst_t *cmp = &f->data[defs[cond_v]];
+      if (cmp->op != NYIR_CMP_I64 || (cmp->flags & forbidden) ||
+          nyr_effective_effects(cmp))
+        continue;
+      if (cmp->cmp != NYIR_CMP_EQ && cmp->cmp != NYIR_CMP_NE)
+        continue;
+
+      size_t taken = SIZE_MAX, other = SIZE_MAX;
+      for (size_t e = cfg.succ_offsets[h]; e < cfg.succ_offsets[h + 1]; ++e) {
+        size_t to = cfg.succ_blocks[e];
+        if (cfg.block_label[to] == f->data[guard].imm)
+          taken = to;
+        else
+          other = to;
+      }
+      if (taken >= nb || other >= nb || taken == other)
+        continue;
+      size_t eq_blk = (cmp->cmp == NYIR_CMP_EQ) ? taken : other;
+      if (eq_blk == 0 || eq_blk == h || !cfg.reachable[eq_blk])
+        continue;
+      if (cfg.pred_offsets[eq_blk + 1] - cfg.pred_offsets[eq_blk] != 1 ||
+          cfg.pred_blocks[cfg.pred_offsets[eq_blk]] != h)
+        continue;
+
+      /*
+       * Resolve constant side (stripping pure NYIR_COPY chain).
+       */
+      int var_root = -1, const_val = -1;
+      for (int side = 0; side < 2 && const_val < 0; ++side) {
+        int cand = (side == 0) ? cmp->b : cmp->a;
+        int other_side = (side == 0) ? cmp->a : cmp->b;
+        int cur = cand;
+        for (int depth = 0; depth < 8 && cur >= 0 && cur < f->next_value &&
+                            defs[cur] >= 0;
+             ++depth) {
+          const nyr_inst_t *di = &f->data[defs[cur]];
+          if ((di->flags & forbidden) || nyr_effective_effects(di))
+            break;
+          if (di->op == NYIR_CONST_I64) {
+            const_val = cur;
+            var_root = other_side;
+            break;
+          }
+          if (di->op == NYIR_COPY) {
+            cur = di->a;
+            continue;
+          }
+          break;
+        }
+      }
+      if (const_val < 0 || var_root < 0)
+        continue;
+      size_t c_blk = cfg.inst_block[(size_t)defs[const_val]];
+      if (!cfg.reachable[c_blk] || nyr_cfg_dominates(&cfg, eq_blk, c_blk) ||
+          !nyr_cfg_dominates(&cfg, c_blk, eq_blk))
+        continue;
+
+      /*
+       * Collect pure NYIR_COPY chain equivalents of var_root dominating E.
+       */
+      int equiv[8];
+      size_t n_equiv = 0;
+      int cur = var_root;
+      for (int depth = 0;
+           depth < 8 && n_equiv < 8 && cur >= 0 && cur < f->next_value &&
+           defs[cur] >= 0;
+           ++depth) {
+        if (cur == const_val)
+          break;
+        size_t db = cfg.inst_block[(size_t)defs[cur]];
+        if (!cfg.reachable[db] || nyr_cfg_dominates(&cfg, eq_blk, db) ||
+            !nyr_cfg_dominates(&cfg, db, eq_blk))
+          break;
+        const nyr_inst_t *di = &f->data[defs[cur]];
+        if (di->op == NYIR_CONST_I64)
+          break;
+        equiv[n_equiv++] = cur;
+        if (di->op == NYIR_COPY && !(di->flags & forbidden) &&
+            !nyr_effective_effects(di)) {
+          cur = di->a;
+          continue;
+        }
+        break;
+      }
+      if (!n_equiv)
+        continue;
+
+      for (size_t b = 0; b < nb; ++b) {
+        if (!cfg.reachable[b])
+          continue;
+        bool b_dom = nyr_cfg_dominates(&cfg, eq_blk, b);
+        for (size_t idx = cfg.block_start[b]; idx < cfg.block_end[b]; ++idx) {
+          nyr_inst_t *in = &candidate.data[idx];
+          if (in->op == NYIR_PHI) {
+            for (size_t q = 0; q < in->phi_incoming_len; ++q) {
+              int64_t plbl = in->phi_incoming[q].predecessor_label;
+              size_t pred = SIZE_MAX;
+              for (size_t pb = 0; pb < nb; ++pb)
+                if (cfg.block_label[pb] == plbl) {
+                  pred = pb;
+                  break;
+                }
+              if (pred < nb && cfg.reachable[pred] &&
+                  (nyr_cfg_dominates(&cfg, eq_blk, pred) ||
+                   (b == eq_blk && pred == h))) {
+                if (exit_eq_replace_val(&in->phi_incoming[q].value, equiv,
+                                        n_equiv, const_val))
+                  changed = true;
+              }
+            }
+            continue;
+          }
+          if (!b_dom)
+            continue;
+          int *ops[] = {&in->a, &in->b, &in->c, &in->d, &in->e, &in->f};
+          for (size_t q = 0; q < sizeof(ops) / sizeof(*ops); ++q)
+            if (exit_eq_replace_val(ops[q], equiv, n_equiv, const_val))
+              changed = true;
+          for (size_t q = 0; q < in->extra_args_len; ++q)
+            if (exit_eq_replace_val(&in->extra_args[q], equiv, n_equiv,
+                                    const_val))
+              changed = true;
+        }
+      }
+    }
+
+    bool committed = false;
+    if (changed) {
+      char err[256] = {0};
+      nyr_func_t probe = {0};
+      if (nyr_ir_verify(&candidate, err, sizeof(err)) &&
+          nyr_ir_func_clone(&candidate, &probe)) {
+        if (nyr_const_fold(&probe) && nyr_ir_verify(&probe, err, sizeof(err))) {
+          nyr_func_replace(f, &candidate);
+          committed = true;
+        }
+        nyr_ir_func_free(&probe);
+      }
+    }
+    nyr_ir_func_free(&candidate);
+    free(defs);
+    nyr_cfg_free(&cfg);
+    if (!committed)
+      break;
+  }
+  return true;
+}
+
+static bool unswitch_copy_inst(const nyr_inst_t *src, nyr_inst_t *dst);
+
+static bool peel_mb_uses_loop_def(const nyr_inst_t *in, const nyr_cfg_t *cfg,
+                                  const int *defs, int nv,
+                                  const bool *members) {
+  const int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+  for (int q = 0; q < 6; ++q) {
+    int v = ops[q];
+    if (v >= 0 && v < nv && defs[v] >= 0 &&
+        members[cfg->inst_block[(size_t)defs[v]]])
+      return true;
+  }
+  for (size_t q = 0; q < in->extra_args_len; ++q) {
+    int v = in->extra_args[q];
+    if (v >= 0 && v < nv && defs[v] >= 0 &&
+        members[cfg->inst_block[(size_t)defs[v]]])
+      return true;
+  }
+  return false;
+}
+
+static bool peel_mb_derive_iv(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                              const int *defs, const bool *members, int v,
+                              int iv, unsigned depth) {
+  if (v == iv)
+    return true;
+  if (!depth || v < 0 || v >= f->next_value || defs[v] < 0)
+    return false;
+  if (!members[cfg->inst_block[(size_t)defs[v]]])
+    return false;
+  const nyr_inst_t *in = &f->data[defs[v]];
+  switch (in->op) {
+  case NYIR_COPY:
+    return peel_mb_derive_iv(f, cfg, defs, members, in->a, iv, depth - 1);
+  case NYIR_ADD_I64:
+  case NYIR_SUB_I64:
+  case NYIR_MUL_I64:
+  case NYIR_SHL_I64:
+  case NYIR_AND_I64:
+    return peel_mb_derive_iv(f, cfg, defs, members, in->a, iv, depth - 1) ||
+           peel_mb_derive_iv(f, cfg, defs, members, in->b, iv, depth - 1);
+  default:
+    return false;
+  }
+}
+
+/*
+ * Multi-block front-peeling for loops with a constant initial IV whose first
+ * 1-2 iterations unlock inner-loop or guard specialization (e.g. fannkuch's
+ * rotation `while true` loop whose `r==1` and `r==2` trips collapse inner `i < r`
+ * shift loops once exit-equality propagation proves initial `r == 1`).
+ *
+ * Soundness invariant: clones all loop blocks in source order K times before
+ * the header, keeps all internal control flow and side exits intact, redirects
+ * the unique preheader edge into clone 0, chains latch k -> header k+1 ->
+ * original header, appends cloned incoming edges to external side-exit PHIs,
+ * rejects any non-PHI escape of loop-defined values, and probes the rewrite
+ * with nyr_const_fold + nyr_ir_verify before committing.
+ */
+static bool peel_mb_reject(const nyr_scev_loop_t *loop, const char *reason) {
+  if (ny_dbg_is_enabled(NY_DBG_HEURISTIC))
+    ny_dbg_heuristic_event("PEEL_MB", "header=L%lld reject=%s",
+                           (long long)(loop ? loop->header_label : -1), reason);
+  return false;
+}
+
+static bool peel_multiblock_try_one(nyr_func_t *work,
+                                    const nyr_scev_loop_t *loop) {
+  if (!work || !loop || !loop->init_is_const || loop->step == 0 ||
+      work->next_value <= 0)
+    return peel_mb_reject(loop, "init-or-step");
+  if (loop->trip_count_known && loop->trip_count <= 2)
+    return peel_mb_reject(loop, "small-known-trips");
+
+  nyr_cfg_t cfg = {0};
+  if (!nyr_cfg_build(work, &cfg))
+    return false;
+  int *defs = nyr_build_defs(work);
+  const size_t nb = cfg.block_count;
+  bool *members = calloc(nb ? nb : 1, sizeof(*members));
+  if (!defs || !members) {
+    free(defs);
+    free(members);
+    nyr_cfg_free(&cfg);
+    return false;
+  }
+
+  bool ok = false;
+  bool clones_transferred = false;
+  nyr_inst_t *clones = NULL;
+  size_t clone_len = 0;
+  nyr_inst_t *rebuilt = NULL;
+  int64_t *peeled_labels = NULL;
+  int64_t *synth_exit_labels = NULL;
+  int *maps[2] = {NULL, NULL};
+  int *phi_init = NULL;
+  int *phi_next = NULL;
+  int *cur_phi = NULL;
+
+  const size_t h = loop->header_block;
+  const size_t l = loop->latch_block;
+  const size_t p = loop->preheader_block;
+  if (h >= nb || l >= nb || p >= nb || h == l) {
+    peel_mb_reject(loop, "bad-blk-idx");
+    goto cleanup;
+  }
+  if (!nyr_cfg_natural_loop_blocks(&cfg, l, h, members, nb)) {
+    peel_mb_reject(loop, "nat-loop");
+    goto cleanup;
+  }
+  if (!members[h] || !members[l] || members[p] || cfg.block_label[p] < 0 ||
+      cfg.block_label[h] < 0 || cfg.block_label[l] < 0) {
+    peel_mb_reject(loop, "preheader-label");
+    goto cleanup;
+  }
+
+  size_t first_block = nb, last_block = 0, member_blocks = 0, loop_insts = 0;
+  int64_t next_label = 0;
+  for (size_t b = 0; b < nb; ++b) {
+    if (cfg.block_label[b] >= next_label)
+      next_label = cfg.block_label[b] + 1;
+    if (!members[b])
+      continue;
+    if (cfg.block_start[b] >= cfg.block_end[b]) {
+      peel_mb_reject(loop, "empty-member");
+      goto cleanup;
+    }
+    if (b < first_block)
+      first_block = b;
+    if (b > last_block)
+      last_block = b;
+    ++member_blocks;
+    for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i)
+      if (work->data[i].op != NYIR_NOP)
+        ++loop_insts;
+  }
+  if (member_blocks <= 2 || member_blocks > 12 || loop_insts == 0 ||
+      loop_insts > 64 || next_label <= 0) {
+    peel_mb_reject(loop, "size");
+    goto cleanup;
+  }
+  const size_t K = (loop_insts <= 48) ? 2 : 1;
+
+  /*
+   * Unique entry p -> h and unique backedge l -> h.
+   */
+  if (cfg.pred_offsets[h + 1] - cfg.pred_offsets[h] != 2) {
+    peel_mb_reject(loop, "header-preds");
+    goto cleanup;
+  }
+  bool seen_p = false, seen_l = false;
+  for (size_t e = cfg.pred_offsets[h]; e < cfg.pred_offsets[h + 1]; ++e) {
+    size_t pr = cfg.pred_blocks[e];
+    if (pr == p)
+      seen_p = true;
+    else if (pr == l)
+      seen_l = true;
+  }
+  if (!seen_p || !seen_l) {
+    peel_mb_reject(loop, "header-pred-match");
+    goto cleanup;
+  }
+  for (size_t b = 0; b < nb; ++b) {
+    if (members[b])
+      continue;
+    for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e) {
+      size_t to = cfg.succ_blocks[e];
+      if (members[to] && !(b == p && to == h)) {
+        peel_mb_reject(loop, "multi-entry");
+        goto cleanup;
+      }
+    }
+  }
+  if (cfg.succ_offsets[l + 1] - cfg.succ_offsets[l] != 1 ||
+      cfg.succ_blocks[cfg.succ_offsets[l]] != h) {
+    peel_mb_reject(loop, "latch-succ");
+    goto cleanup;
+  }
+
+  /*
+   * Require specialization trigger: inner loop or branch driven by header IV.
+   */
+  bool profitable = false;
+  for (size_t b = first_block; b <= last_block && !profitable; ++b) {
+    if (!members[b] || b == h)
+      continue;
+    for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e) {
+      size_t to = cfg.succ_blocks[e];
+      if (members[to] && to != h && nyr_cfg_dominates(&cfg, to, b)) {
+        for (size_t j = cfg.block_start[to]; j < cfg.block_end[to]; ++j) {
+          const nyr_inst_t *in = &work->data[j];
+          if (in->op == NYIR_CMP_I64 &&
+              (peel_mb_derive_iv(work, &cfg, defs, members, in->a, loop->iv,
+                                 4) ||
+               peel_mb_derive_iv(work, &cfg, defs, members, in->b, loop->iv,
+                                 4))) {
+            profitable = true;
+            break;
+          }
+        }
+      }
+      if (profitable)
+        break;
+    }
+    if (!profitable) {
+      for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+        const nyr_inst_t *in = &work->data[i];
+        if (in->op == NYIR_CMP_I64 &&
+            (peel_mb_derive_iv(work, &cfg, defs, members, in->a, loop->iv, 4) ||
+             peel_mb_derive_iv(work, &cfg, defs, members, in->b, loop->iv, 4))) {
+          profitable = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!profitable) {
+    peel_mb_reject(loop, "not-profitable");
+    goto cleanup;
+  }
+
+  /*
+   * Check legality of loop body instructions, PHIs, and side exits.
+   */
+  size_t header_phi_count = 0;
+  for (size_t b = first_block; b <= last_block; ++b) {
+    if (!members[b])
+      continue;
+    for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+      const nyr_inst_t *in = &work->data[i];
+      if (in->flags & (NYIR_INST_F_CONSTANT_TIME |
+                       NYIR_INST_F_LABEL_ADDRESS_TAKEN | NYIR_INST_F_ASSUME)) {
+        peel_mb_reject(loop, "flags");
+        goto cleanup;
+      }
+      if (in->op == NYIR_CALL || in->op == NYIR_BR_INDIRECT ||
+          in->op == NYIR_ALLOCA) {
+        peel_mb_reject(loop, "op");
+        goto cleanup;
+      }
+      if (in->op == NYIR_PHI) {
+        if (b == h) {
+          if (in->phi_incoming_len != 2 || in->dst < 0) {
+            peel_mb_reject(loop, "h-phi");
+            goto cleanup;
+          }
+          bool has_p = false, has_l = false;
+          for (size_t q = 0; q < 2; ++q) {
+            if (in->phi_incoming[q].predecessor_label == cfg.block_label[p])
+              has_p = true;
+            if (in->phi_incoming[q].predecessor_label == cfg.block_label[l])
+              has_l = true;
+          }
+          if (!has_p || !has_l) {
+            peel_mb_reject(loop, "h-phi-pred");
+            goto cleanup;
+          }
+          ++header_phi_count;
+        } else {
+          if (in->dst < 0 || in->phi_incoming_len == 0) {
+            peel_mb_reject(loop, "inner-phi");
+            goto cleanup;
+          }
+          for (size_t q = 0; q < in->phi_incoming_len; ++q) {
+            int64_t plbl = in->phi_incoming[q].predecessor_label;
+            bool pred_in = false;
+            for (size_t pb = first_block; pb <= last_block; ++pb)
+              if (members[pb] && plbl >= 0 && cfg.block_label[pb] == plbl) {
+                pred_in = true;
+                break;
+              }
+            if (!pred_in) {
+              peel_mb_reject(loop, "inner-phi-ext");
+              goto cleanup;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!header_phi_count) {
+    peel_mb_reject(loop, "no-h-phi");
+    goto cleanup;
+  }
+
+  /*
+   * Reject any non-PHI escape of loop-defined values; validate side exits.
+   */
+  synth_exit_labels = malloc(nb * sizeof(*synth_exit_labels));
+  if (!synth_exit_labels)
+    goto cleanup;
+  for (size_t b = 0; b < nb; ++b)
+    synth_exit_labels[b] = -1;
+
+  for (size_t b = 0; b < nb; ++b) {
+    if (members[b]) {
+      for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e) {
+        size_t ext = cfg.succ_blocks[e];
+        if (members[ext])
+          continue;
+        if (cfg.block_label[ext] < 0) {
+          if (cfg.pred_offsets[ext + 1] - cfg.pred_offsets[ext] != 1 ||
+              cfg.pred_blocks[cfg.pred_offsets[ext]] != b) {
+            peel_mb_reject(loop, "unlabeled-exit-pred");
+            goto cleanup;
+          }
+          for (size_t i = cfg.block_start[ext]; i < cfg.block_end[ext]; ++i)
+            if (work->data[i].op == NYIR_PHI) {
+              peel_mb_reject(loop, "unlabeled-exit-phi");
+              goto cleanup;
+            }
+          if (synth_exit_labels[ext] < 0)
+            synth_exit_labels[ext] = next_label++;
+        } else {
+          for (size_t i = cfg.block_start[ext]; i < cfg.block_end[ext]; ++i) {
+            const nyr_inst_t *in = &work->data[i];
+            if (in->op != NYIR_PHI)
+              continue;
+            bool found = false;
+            for (size_t q = 0; q < in->phi_incoming_len; ++q)
+              if (in->phi_incoming[q].predecessor_label == cfg.block_label[b]) {
+                found = true;
+                break;
+              }
+            if (!found) {
+              peel_mb_reject(loop, "exit-phi-missing");
+              goto cleanup;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+      const nyr_inst_t *in = &work->data[i];
+      if (in->op == NYIR_PHI) {
+        for (size_t q = 0; q < in->phi_incoming_len; ++q) {
+          int64_t plbl = in->phi_incoming[q].predecessor_label;
+          size_t pb = SIZE_MAX;
+          for (size_t xb = 0; xb < nb; ++xb)
+            if (plbl >= 0 && cfg.block_label[xb] == plbl) {
+              pb = xb;
+              break;
+            }
+          if (pb >= nb || !members[pb]) {
+            int v = in->phi_incoming[q].value;
+            if (v >= 0 && v < work->next_value && defs[v] >= 0 &&
+                members[cfg.inst_block[(size_t)defs[v]]]) {
+              peel_mb_reject(loop, "phi-escape");
+              goto cleanup;
+            }
+          }
+        }
+        continue;
+      }
+      if (peel_mb_uses_loop_def(in, &cfg, defs, work->next_value, members)) {
+        peel_mb_reject(loop, "direct-escape");
+        goto cleanup;
+      }
+    }
+  }
+
+  /*
+   * Verify preheader has clean rewiring shape into h.
+   */
+  bool pre_has_explicit_edge = false;
+  for (size_t i = cfg.block_start[p]; i < cfg.block_end[p]; ++i) {
+    const nyr_inst_t *in = &work->data[i];
+    if ((in->op == NYIR_BR || in->op == NYIR_BR_IF) &&
+        in->imm == cfg.block_label[h])
+      pre_has_explicit_edge = true;
+  }
+  if (!pre_has_explicit_edge) {
+    size_t end_p = cfg.block_end[p];
+    while (end_p > cfg.block_start[p] && work->data[end_p - 1].op == NYIR_NOP)
+      --end_p;
+    if (end_p == cfg.block_start[p] || work->data[end_p - 1].op == NYIR_BR ||
+        work->data[end_p - 1].op == NYIR_RET)
+      goto cleanup;
+  }
+
+  const size_t value_count = (size_t)work->next_value;
+  peeled_labels = malloc(K * nb * sizeof(*peeled_labels));
+  phi_init = malloc(header_phi_count * sizeof(*phi_init));
+  phi_next = malloc(header_phi_count * sizeof(*phi_next));
+  cur_phi = malloc(header_phi_count * sizeof(*cur_phi));
+  if (!peeled_labels || !phi_init || !phi_next || !cur_phi)
+    goto cleanup;
+
+  for (size_t k = 0; k < K; ++k) {
+    maps[k] = malloc(value_count * sizeof(*maps[k]));
+    if (!maps[k])
+      goto cleanup;
+    for (size_t v = 0; v < value_count; ++v)
+      maps[k][v] = -1;
+    for (size_t b = 0; b < nb; ++b)
+      peeled_labels[k * nb + b] = members[b] ? next_label++ : -1;
+  }
+
+  size_t phi_idx = 0;
+  for (size_t i = cfg.block_start[h]; i < cfg.block_end[h]; ++i) {
+    const nyr_inst_t *in = &work->data[i];
+    if (in->op != NYIR_PHI)
+      continue;
+    for (size_t q = 0; q < 2; ++q) {
+      if (in->phi_incoming[q].predecessor_label == cfg.block_label[p])
+        phi_init[phi_idx] = in->phi_incoming[q].value;
+      if (in->phi_incoming[q].predecessor_label == cfg.block_label[l])
+        phi_next[phi_idx] = in->phi_incoming[q].value;
+    }
+    cur_phi[phi_idx] = phi_init[phi_idx];
+    ++phi_idx;
+  }
+
+  size_t raw_loop_insts = 0;
+  for (size_t b = first_block; b <= last_block; ++b)
+    if (members[b])
+      raw_loop_insts += cfg.block_end[b] - cfg.block_start[b] + 2;
+  const size_t clone_cap = K * raw_loop_insts + 8;
+  clones = calloc(clone_cap, sizeof(*clones));
+  if (!clones)
+    goto cleanup;
+
+  for (size_t k = 0; k < K; ++k) {
+    /*
+     * Pre-allocate SSA value ids for all definitions inside members (handles
+     * inner-loop PHI backedges in a single cloning pass).
+     */
+    for (size_t b = first_block; b <= last_block; ++b) {
+      if (!members[b])
+        continue;
+      for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+        int dst = work->data[i].dst;
+        if (dst >= 0 && (size_t)dst < value_count && maps[k][dst] < 0)
+          maps[k][dst] = work->next_value++;
+      }
+    }
+
+    for (size_t b = first_block; b <= last_block; ++b) {
+      if (!members[b])
+        continue;
+      clones[clone_len++] = (nyr_inst_t){.op = NYIR_LABEL,
+                                         .dst = -1,
+                                         .a = -1,
+                                         .b = -1,
+                                         .c = -1,
+                                         .d = -1,
+                                         .e = -1,
+                                         .f = -1,
+                                         .imm = peeled_labels[k * nb + b]};
+      size_t p_idx = 0;
+      bool ended_explicit = false;
+      size_t br_if_idx = SIZE_MAX;
+      for (size_t i = cfg.block_start[b]; i < cfg.block_end[b]; ++i) {
+        const nyr_inst_t *src = &work->data[i];
+        if (src->op == NYIR_LABEL || src->op == NYIR_NOP)
+          continue;
+        if (b == h && src->op == NYIR_PHI) {
+          nyr_inst_t cp = nyr_make_inst(NYIR_COPY, maps[k][src->dst],
+                                        cur_phi[p_idx++], -1);
+          cp.scalar_class = src->scalar_class;
+          cp.debug = src->debug;
+          clones[clone_len++] = cp;
+          continue;
+        }
+        nyr_inst_t copy;
+        if (!unswitch_copy_inst(src, &copy))
+          goto cleanup;
+        nyr_clear_derived_facts(&copy);
+        if (copy.dst >= 0 && (size_t)copy.dst < value_count &&
+            maps[k][copy.dst] >= 0)
+          copy.dst = maps[k][copy.dst];
+        int *ops[] = {&copy.a, &copy.b, &copy.c, &copy.d, &copy.e, &copy.f};
+        for (size_t q = 0; q < sizeof(ops) / sizeof(*ops); ++q) {
+          int v = *ops[q];
+          if (v >= 0 && (size_t)v < value_count && maps[k][v] >= 0)
+            *ops[q] = maps[k][v];
+        }
+        for (size_t q = 0; q < copy.extra_args_len; ++q) {
+          int v = copy.extra_args[q];
+          if (v >= 0 && (size_t)v < value_count && maps[k][v] >= 0)
+            copy.extra_args[q] = maps[k][v];
+        }
+        for (size_t q = 0; q < copy.phi_incoming_len; ++q) {
+          int64_t plbl = copy.phi_incoming[q].predecessor_label;
+          size_t pb = SIZE_MAX;
+          for (size_t xb = first_block; xb <= last_block; ++xb)
+            if (members[xb] && plbl >= 0 && cfg.block_label[xb] == plbl) {
+              pb = xb;
+              break;
+            }
+          if (pb >= nb) {
+            nyr_inst_discard(&copy);
+            goto cleanup;
+          }
+          copy.phi_incoming[q].predecessor_label = peeled_labels[k * nb + pb];
+          int v = copy.phi_incoming[q].value;
+          if (v >= 0 && (size_t)v < value_count && maps[k][v] >= 0)
+            copy.phi_incoming[q].value = maps[k][v];
+        }
+        if (copy.op == NYIR_BR || copy.op == NYIR_BR_IF) {
+          size_t target = SIZE_MAX;
+          for (size_t tb = 0; tb < nb; ++tb)
+            if (src->imm >= 0 && cfg.block_label[tb] == src->imm) {
+              target = tb;
+              break;
+            }
+          if (target >= nb) {
+            nyr_inst_discard(&copy);
+            goto cleanup;
+          }
+          if (b == l && target == h)
+            copy.imm = (k + 1 < K) ? peeled_labels[(k + 1) * nb + h]
+                                   : cfg.block_label[h];
+          else if (members[target])
+            copy.imm = peeled_labels[k * nb + target];
+          else
+            copy.imm = cfg.block_label[target] >= 0 ? cfg.block_label[target]
+                                                    : synth_exit_labels[target];
+          if (copy.op == NYIR_BR)
+            ended_explicit = true;
+          else
+            br_if_idx = i;
+        } else if (copy.op == NYIR_RET) {
+          ended_explicit = true;
+        }
+        clones[clone_len++] = copy;
+      }
+
+      if (!ended_explicit) {
+        size_t ft = SIZE_MAX;
+        if (br_if_idx != SIZE_MAX) {
+          for (size_t e = cfg.succ_offsets[b]; e < cfg.succ_offsets[b + 1]; ++e) {
+            size_t to = cfg.succ_blocks[e];
+            if (cfg.block_label[to] != work->data[br_if_idx].imm) {
+              ft = to;
+              break;
+            }
+          }
+        } else if (cfg.succ_offsets[b + 1] - cfg.succ_offsets[b] == 1) {
+          ft = cfg.succ_blocks[cfg.succ_offsets[b]];
+        }
+        if (ft >= nb)
+          goto cleanup;
+        int64_t ft_lbl;
+        if (b == l && ft == h)
+          ft_lbl = (k + 1 < K) ? peeled_labels[(k + 1) * nb + h]
+                               : cfg.block_label[h];
+        else if (members[ft])
+          ft_lbl = peeled_labels[k * nb + ft];
+        else
+          ft_lbl = cfg.block_label[ft] >= 0 ? cfg.block_label[ft]
+                                            : synth_exit_labels[ft];
+        if (ft_lbl < 0)
+          goto cleanup;
+        clones[clone_len++] = (nyr_inst_t){.op = NYIR_BR,
+                                           .dst = -1,
+                                           .a = -1,
+                                           .b = -1,
+                                           .c = -1,
+                                           .d = -1,
+                                           .e = -1,
+                                           .f = -1,
+                                           .imm = ft_lbl,
+                                           .effects = NYIR_EFFECT_CONTROL};
+      }
+    }
+
+    for (size_t j = 0; j < header_phi_count; ++j) {
+      int nv = phi_next[j];
+      cur_phi[j] = (nv >= 0 && (size_t)nv < value_count && maps[k][nv] >= 0)
+                       ? maps[k][nv]
+                       : nv;
+    }
+  }
+
+  /*
+   * Rebuild function: splice clones before header h, rewire preheader p,
+   * add synthesized exit labels, update original h PHIs and side-exit PHIs.
+   */
+  size_t extra_synth = 0;
+  for (size_t b = 0; b < nb; ++b)
+    if (synth_exit_labels[b] >= 0)
+      ++extra_synth;
+  size_t rebuilt_cap = work->len + clone_len + extra_synth + 2;
+  rebuilt = calloc(rebuilt_cap, sizeof(*rebuilt));
+  if (!rebuilt)
+    goto cleanup;
+
+  size_t out = 0;
+  bool clones_emitted = false;
+  for (size_t i = 0; i < work->len; ++i) {
+    size_t b = cfg.inst_block[i];
+    if (!clones_emitted && i == cfg.block_start[h]) {
+      memcpy(&rebuilt[out], clones, clone_len * sizeof(*clones));
+      out += clone_len;
+      clones_emitted = true;
+    }
+    if (synth_exit_labels[b] >= 0 && i == cfg.block_start[b]) {
+      rebuilt[out++] = (nyr_inst_t){.op = NYIR_LABEL,
+                                    .dst = -1,
+                                    .a = -1,
+                                    .b = -1,
+                                    .c = -1,
+                                    .d = -1,
+                                    .e = -1,
+                                    .f = -1,
+                                    .imm = synth_exit_labels[b]};
+    }
+    nyr_inst_t moved = work->data[i];
+    if (b == p && (moved.op == NYIR_BR || moved.op == NYIR_BR_IF) &&
+        moved.imm == cfg.block_label[h]) {
+      moved.imm = peeled_labels[0 * nb + h];
+    }
+    if (b == h && moved.op == NYIR_PHI) {
+      size_t idx_p = 0;
+      for (size_t ii = cfg.block_start[h]; ii < i; ++ii)
+        if (work->data[ii].op == NYIR_PHI)
+          ++idx_p;
+      for (size_t q = 0; q < moved.phi_incoming_len; ++q) {
+        if (moved.phi_incoming[q].predecessor_label == cfg.block_label[p]) {
+          moved.phi_incoming[q].predecessor_label =
+              peeled_labels[(K - 1) * nb + l];
+          moved.phi_incoming[q].value = cur_phi[idx_p];
+          break;
+        }
+      }
+    }
+    if (!members[b] && moved.op == NYIR_PHI && moved.phi_incoming_len > 0) {
+      size_t extra_in = 0;
+      for (size_t q = 0; q < moved.phi_incoming_len; ++q) {
+        int64_t plbl = moved.phi_incoming[q].predecessor_label;
+        for (size_t pb = first_block; pb <= last_block; ++pb)
+          if (members[pb] && plbl >= 0 && cfg.block_label[pb] == plbl) {
+            extra_in += K;
+            break;
+          }
+      }
+      if (extra_in > 0) {
+        size_t orig_len = moved.phi_incoming_len;
+        nyr_phi_incoming_t *grown = realloc(
+            moved.phi_incoming, (orig_len + extra_in) * sizeof(*grown));
+        if (!grown) {
+          rebuilt[out++] = moved;
+          for (size_t r = i + 1; r < work->len; ++r)
+            rebuilt[out++] = work->data[r];
+          free(work->data);
+          work->data = rebuilt;
+          work->len = out;
+          work->cap = out;
+          rebuilt = NULL;
+          clones_transferred = true;
+          goto cleanup;
+        }
+        moved.phi_incoming = grown;
+        for (size_t q = 0; q < orig_len; ++q) {
+          int64_t plbl = moved.phi_incoming[q].predecessor_label;
+          int orig_v = moved.phi_incoming[q].value;
+          size_t match_pb = SIZE_MAX;
+          for (size_t pb = first_block; pb <= last_block; ++pb)
+            if (members[pb] && plbl >= 0 && cfg.block_label[pb] == plbl) {
+              match_pb = pb;
+              break;
+            }
+          if (match_pb >= nb)
+            continue;
+          for (size_t k = 0; k < K; ++k) {
+            int mv = (orig_v >= 0 && (size_t)orig_v < value_count &&
+                      maps[k][orig_v] >= 0)
+                         ? maps[k][orig_v]
+                         : orig_v;
+            moved.phi_incoming[moved.phi_incoming_len++] =
+                (nyr_phi_incoming_t){
+                    .predecessor_label = peeled_labels[k * nb + match_pb],
+                    .value = mv};
+          }
+        }
+      }
+    }
+    rebuilt[out++] = moved;
+    if (!pre_has_explicit_edge && b == p && i + 1 == cfg.block_end[p]) {
+      rebuilt[out++] = (nyr_inst_t){.op = NYIR_BR,
+                                    .dst = -1,
+                                    .a = -1,
+                                    .b = -1,
+                                    .c = -1,
+                                    .d = -1,
+                                    .e = -1,
+                                    .f = -1,
+                                    .imm = peeled_labels[0 * nb + h],
+                                    .effects = NYIR_EFFECT_CONTROL};
+    }
+  }
+  if (!clones_emitted || out > rebuilt_cap)
+    goto cleanup;
+
+  free(work->data);
+  work->data = rebuilt;
+  work->len = out;
+  work->cap = out;
+  rebuilt = NULL;
+  clones_transferred = true;
+
+  char err[256] = {0};
+  nyr_func_t probe = {0};
+  if (nyr_ir_verify(work, err, sizeof(err))) {
+    if (nyr_ir_func_clone(work, &probe)) {
+      if (nyr_const_fold(&probe) && nyr_ir_verify(&probe, err, sizeof(err)))
+        ok = true;
+      else
+        peel_mb_reject(loop, err[0] ? err : "probe-verify");
+      nyr_ir_func_free(&probe);
+    }
+  } else {
+    peel_mb_reject(loop, err[0] ? err : "verify");
+  }
+
+cleanup:
+  if (!ok && !clones_transferred && clones)
+    for (size_t i = 0; i < clone_len; ++i)
+      nyr_inst_discard(&clones[i]);
+  free(clones);
+  free(rebuilt);
+  free(peeled_labels);
+  free(synth_exit_labels);
+  free(maps[0]);
+  free(maps[1]);
+  free(phi_init);
+  free(phi_next);
+  free(cur_phi);
+  free(defs);
+  free(members);
+  nyr_cfg_free(&cfg);
+  return ok;
+}
+
 bool nyr_loop_peel(nyr_func_t *f) {
   if (!f || f->len == 0)
     return true;
@@ -4348,6 +5316,23 @@ bool nyr_loop_peel(nyr_func_t *f) {
       }
     }
     nyr_ir_func_free(&candidate);
+  }
+
+  if (!getenv("NYTRIX_NO_MULTI_BLOCK_PEEL")) {
+    for (size_t i = 0; i < info.count; ++i) {
+      const nyr_scev_loop_t *loop = &info.loops[i];
+      nyr_func_t candidate = {0};
+      if (!nyr_ir_func_clone(f, &candidate)) {
+        nyr_scev_free(&info);
+        return false;
+      }
+      if (peel_multiblock_try_one(&candidate, loop)) {
+        nyr_func_replace(f, &candidate);
+        nyr_scev_free(&info);
+        return true;
+      }
+      nyr_ir_func_free(&candidate);
+    }
   }
 
   nyr_scev_free(&info);
@@ -9568,14 +10553,28 @@ static bool lu_tiny_trip(const nyr_func_t *f, const nyr_cfg_t *cfg,
       defs[next] < 0 || cfg->inst_block[defs[next]] != l)
     return false;
   const nyr_inst_t *up = &f->data[defs[next]];
-  if ((up->flags & forbidden) || nyr_effective_effects(up) ||
-      up->op != NYIR_ADD_I64 || up->a != iv ||
+  /*
+   * narrow() marks NYIR_ADD_I64 with NYIR_INST_F_NARROW32 when both operands
+   * and the result stay within [0, UINT32_MAX] (non-negative 32-bit register
+   * ops zero-extend identically to 64-bit). Allow it on the tiny-trip step
+   * update when the range metadata and simulated trips stay in [0, UINT32_MAX].
+   */
+  bool up_narrow_ok =
+      !(up->flags & NYIR_INST_F_NARROW32) ||
+      (!getenv("NYTRIX_NO_TINY_UNROLL_NARROW32") && up->range.has_min &&
+       up->range.has_max && up->range.min >= 0 &&
+       up->range.max <= (int64_t)UINT32_MAX);
+  if ((up->flags & NYIR_INST_F_CONSTANT_TIME) || !up_narrow_ok ||
+      nyr_effective_effects(up) || up->op != NYIR_ADD_I64 || up->a != iv ||
       !lu_tiny_const(f, defs, up->b, &step) || !step)
     return false;
   unsigned trips = 0;
   for (; trips <= 2; ++trips) {
     ny_i128 wide = (ny_i128)start + (ny_i128)step * trips;
     if (wide < INT64_MIN || wide > INT64_MAX)
+      return false;
+    if ((up->flags & NYIR_INST_F_NARROW32) &&
+        (wide < 0 || wide > (ny_i128)UINT32_MAX))
       return false;
     int64_t x = (int64_t)wide;
     bool pred;

@@ -69,7 +69,7 @@ static int rt_simmd_x86_has_lzcnt(void) {
          ((ecx & (UINT32_C(1) << 5)) != 0);
 }
 
-static int rt_simmd_x86_has_sha(void) {
+static inline int rt_simmd_x86_has_sha(void) {
   /*
    * CPUID is serializing and more expensive than short SHA-NI digests. CPU
    * features are process-wide, so probe once instead of on every digest or
@@ -632,6 +632,116 @@ static void rt_simmd_sha256_block_sw(uint32_t state[8],
  * SHA256RNDS2 consumes two rounds and alternates the ABEF/CDGH state
  * registers; SHA256MSG1/MSG2 produce each following group of four words.
  */
+static inline __attribute__((always_inline, target("sha,ssse3,sse4.1"))) void
+rt_simmd_sha256_block_sha_regs(__m128i *state0_io, __m128i *state1_io,
+                               const uint8_t block[64]) {
+  __m128i state0 = *state0_io;
+  __m128i state1 = *state1_io;
+  __m128i save0 = state0;
+  __m128i save1 = state1;
+
+  const __m128i byte_swap =
+      _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+  __m128i msg0 = _mm_shuffle_epi8(
+      _mm_loadu_si128((const __m128i *)(const void *)(block + 0)), byte_swap);
+  __m128i msg1 = _mm_shuffle_epi8(
+      _mm_loadu_si128((const __m128i *)(const void *)(block + 16)), byte_swap);
+  __m128i msg2 = _mm_shuffle_epi8(
+      _mm_loadu_si128((const __m128i *)(const void *)(block + 32)), byte_swap);
+  __m128i msg3 = _mm_shuffle_epi8(
+      _mm_loadu_si128((const __m128i *)(const void *)(block + 48)), byte_swap);
+
+  for (unsigned i = 0; i < 64; i += 4) {
+    __m128i wk = _mm_add_epi32(
+        msg0,
+        _mm_loadu_si128((const __m128i *)(const void *)&rt_simmd_sha256_k[i]));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, wk);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, _mm_shuffle_epi32(wk, 0x0e));
+    if (i + 4 < 64) {
+      __m128i next = _mm_sha256msg1_epu32(msg0, msg1);
+      next = _mm_add_epi32(next, _mm_alignr_epi8(msg3, msg2, 4));
+      next = _mm_sha256msg2_epu32(next, msg3);
+      msg0 = msg1;
+      msg1 = msg2;
+      msg2 = msg3;
+      msg3 = next;
+    }
+  }
+
+  *state0_io = _mm_add_epi32(state0, save0);
+  *state1_io = _mm_add_epi32(state1, save1);
+}
+
+/*
+ * Whole-message SHA-NI fast path (gated by NYTRIX_NO_SHA256_FAST=1):
+ * Keeps the ABEF/CDGH state in XMM registers across all blocks and tail
+ * padding and stores the big-endian 32-byte digest with two PSHUFB+MOVDQU
+ * stores instead of per-block memory round-trips and 32 scalar byte stores.
+ */
+__attribute__((target("sha,ssse3,sse4.1"))) static void
+rt_simmd_sha256_digest_sha_ni(const uint8_t *data, size_t len, uint8_t *out) {
+  static const uint32_t init0[4] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u,
+                                    0xa54ff53au};
+  static const uint32_t init1[4] = {0x510e527fu, 0x9b05688cu, 0x1f83d9abu,
+                                    0x5be0cd19u};
+  __m128i s0 = _mm_loadu_si128((const __m128i *)init0);
+  __m128i s1 = _mm_loadu_si128((const __m128i *)init1);
+  __m128i tmp = _mm_shuffle_epi32(s0, 0xb1);
+  s1 = _mm_shuffle_epi32(s1, 0x1b);
+  s0 = _mm_alignr_epi8(tmp, s1, 8);
+  s1 = _mm_blend_epi16(s1, tmp, 0xf0);
+
+  size_t full_blocks = len >> 6;
+  for (size_t i = 0; i < full_blocks; ++i)
+    rt_simmd_sha256_block_sha_regs(&s0, &s1, data + (i << 6));
+
+  size_t rem = len & 63u;
+  uint64_t bit_len_be = __builtin_bswap64((uint64_t)len * 8u);
+  if (__builtin_expect(rem < 56u, 1)) {
+    uint8_t tail[64] __attribute__((aligned(16)));
+    __m128i z = _mm_setzero_si128();
+    _mm_store_si128((__m128i *)(tail + 0), z);
+    _mm_store_si128((__m128i *)(tail + 16), z);
+    _mm_store_si128((__m128i *)(tail + 32), z);
+    _mm_store_si128((__m128i *)(tail + 48), z);
+    if (rem)
+      memcpy(tail, data + (full_blocks << 6), rem);
+    tail[rem] = 0x80u;
+    memcpy(tail + 56, &bit_len_be, sizeof(bit_len_be));
+    rt_simmd_sha256_block_sha_regs(&s0, &s1, tail);
+  } else {
+    uint8_t tail[128] __attribute__((aligned(16)));
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, data + (full_blocks << 6), rem);
+    tail[rem] = 0x80u;
+    memcpy(tail + 120, &bit_len_be, sizeof(bit_len_be));
+    rt_simmd_sha256_block_sha_regs(&s0, &s1, tail);
+    rt_simmd_sha256_block_sha_regs(&s0, &s1, tail + 64);
+  }
+
+  tmp = _mm_shuffle_epi32(s0, 0x1b);
+  s1 = _mm_shuffle_epi32(s1, 0xb1);
+  s0 = _mm_blend_epi16(tmp, s1, 0xf0);
+  s1 = _mm_alignr_epi8(s1, tmp, 8);
+  const __m128i byte_swap =
+      _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+  _mm_storeu_si128((__m128i *)(void *)(out + 0),
+                   _mm_shuffle_epi8(s0, byte_swap));
+  _mm_storeu_si128((__m128i *)(void *)(out + 16),
+                   _mm_shuffle_epi8(s1, byte_swap));
+}
+
+static inline bool rt_sha256_fast_disabled(void) {
+  static _Atomic int disabled = -1;
+  int v = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(v >= 0, 1))
+    return v != 0;
+  const char *e = getenv("NYTRIX_NO_SHA256_FAST");
+  int dis = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  atomic_store_explicit(&disabled, dis, memory_order_relaxed);
+  return dis != 0;
+}
+
 __attribute__((target("sha,ssse3,sse4.1"))) static void
 rt_simmd_sha256_block_sha(uint32_t state[8], const uint8_t block[64]) {
   __m128i state0 = _mm_loadu_si128((const __m128i *)&state[0]);
@@ -783,7 +893,8 @@ int64_t rt_simmd_sha256_digest_mem_into(int64_t data_v, int64_t len_v,
                                         int64_t out_v) {
   const uint8_t *data = rt_simmd_ptr(data_v);
   if (len_v < 0 || (!data && len_v != 0) || out_v <= 16 ||
-      !rt_header_readable_cached((uintptr_t)out_v - 16, 16))
+      (!is_heap_ptr(out_v) &&
+       !rt_header_readable_cached((uintptr_t)out_v - 16, 16)))
     return NY_IMM_FALSE;
 #if SIZE_MAX < INT64_MAX
   if ((uint64_t)len_v > SIZE_MAX)
@@ -797,11 +908,17 @@ int64_t rt_simmd_sha256_digest_mem_into(int64_t data_v, int64_t len_v,
       rt_untag_v(tagged_len) < 32)
     return NY_IMM_FALSE;
 
+  size_t len = (size_t)len_v;
+  int have_sha = rt_simmd_x86_has_sha();
+#if NY_SIMMD_SHA_NI_COMPILED
+  if (__builtin_expect(have_sha && !rt_sha256_fast_disabled(), 1)) {
+    rt_simmd_sha256_digest_sha_ni(data, len, (uint8_t *)(uintptr_t)out_v);
+    return NY_IMM_TRUE;
+  }
+#endif
   uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-  size_t len = (size_t)len_v;
   size_t full_blocks = len / 64;
-  int have_sha = rt_simmd_x86_has_sha();
   for (size_t i = 0; i < full_blocks; ++i)
     rt_simmd_sha256_block_dispatch(state, data + i * 64, have_sha);
 

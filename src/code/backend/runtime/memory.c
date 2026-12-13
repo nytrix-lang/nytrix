@@ -714,8 +714,11 @@ bool rt_user_alloc_injected_failure(void) { return rt_oom_inject(); }
 /*
  * Called from the lowered program's entry prologue under `--heap=safe`.
  */
+static _Atomic uint32_t g_raw_alloc_fast_state = 0; /* 0 uninit, 1 ok, 2 slow */
+
 int64_t rt_safe_heap_arm(void) {
   atomic_store_explicit(&g_sh_state, 1, memory_order_relaxed);
+  atomic_store_explicit(&g_raw_alloc_fast_state, 2u, memory_order_relaxed);
   return 0;
 }
 
@@ -1916,6 +1919,32 @@ static inline bool raw_chunk_alloc_enabled(void) {
 #endif
 }
 
+static inline bool rt_raw_alloc_fast_ready(void) {
+  /* Invariant: raw-chunk bump/TLS allocation is valid iff OOM injection, safe-heap, and chunk-opt-out are all disabled. */
+  uint32_t st =
+      atomic_load_explicit(&g_raw_alloc_fast_state, memory_order_relaxed);
+  if (__builtin_expect(st == 1u, 1))
+    return true;
+  if (st == 2u)
+    return false;
+  if (!raw_chunk_alloc_enabled() || sh_enabled()) {
+    atomic_store_explicit(&g_raw_alloc_fast_state, 2u, memory_order_relaxed);
+    return false;
+  }
+  if (atomic_load_explicit(&g_oom_budget, memory_order_relaxed) == -2) {
+    const char *e = getenv("NYTRIX_FAIL_ALLOC_AFTER");
+    long v = e && *e ? strtol(e, NULL, 10) : -1;
+    long expected = -2;
+    atomic_compare_exchange_strong(&g_oom_budget, &expected, v < 0 ? -1 : v);
+  }
+  if (atomic_load_explicit(&g_oom_budget, memory_order_relaxed) != -1) {
+    atomic_store_explicit(&g_raw_alloc_fast_state, 2u, memory_order_relaxed);
+    return false;
+  }
+  atomic_store_explicit(&g_raw_alloc_fast_state, 1u, memory_order_relaxed);
+  return true;
+}
+
 static inline const rt_raw_chunk_t *rt_raw_chunk_find_tls(rt_alloc_tls_t *tls,
                                                           uintptr_t p) {
   const rt_raw_chunk_t *last = tls->raw_last_chunk;
@@ -2354,12 +2383,16 @@ static __attribute__((noinline)) int64_t rt_calloc_raw_slow(size_t n) {
 
 int64_t rt_calloc_raw_i64(int64_t size) {
   int64_t n = size <= 0 ? 1 : size;
-  if (__builtin_expect(rt_oom_inject(), 0))
-    return 0;
-  if (__builtin_expect(sh_enabled() || !raw_chunk_alloc_enabled() ||
+  if (__builtin_expect(!rt_raw_alloc_fast_ready() ||
                            (size_t)n > RT_RAW_CHUNK_MAX_ALLOC,
-                       0))
-    return rt_calloc_raw_slow((size_t)n);
+                       0)) {
+    if (__builtin_expect(rt_oom_inject(), 0))
+      return 0;
+    if (__builtin_expect(sh_enabled() || !raw_chunk_alloc_enabled() ||
+                             (size_t)n > RT_RAW_CHUNK_MAX_ALLOC,
+                         0))
+      return rt_calloc_raw_slow((size_t)n);
+  }
   size_t un = (size_t)n;
   size_t cls = (un + 15u) >> 4;
   rt_alloc_tls_t *tls = rt_alloc_tls_get();
@@ -2369,7 +2402,7 @@ int64_t rt_calloc_raw_i64(int64_t size) {
     const rt_raw_chunk_t *c = node->chunk;
     size_t slot = ((uintptr_t)node - c->start) >> 4;
     atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
-    rt_zero_16_aligned(node, cls << 4);
+    memset(node, 0, cls << 4);
     return (int64_t)(uintptr_t)node;
   }
   size_t bytes = cls << 4;
@@ -2752,6 +2785,18 @@ static __attribute__((noinline)) int64_t rt_free_raw_slow(int64_t ptr) {
   return 0;
 }
 
+static inline bool rt_raw_free_relaxed_disabled(void) {
+  /* Invariant: TLS raw-pool nodes are recycled on the owning thread; a release store of CACHED preserves double-free detection without a locked CAS. */
+  static _Atomic int disabled = -1;
+  int cached = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(cached < 0, 0)) {
+    const char *env = getenv("NYTRIX_NO_RAW_FREE_RELAXED");
+    cached = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&disabled, cached, memory_order_relaxed);
+  }
+  return cached != 0;
+}
+
 int64_t rt_free_raw(int64_t ptr) {
   if (__builtin_expect(rt_mem_free_epoch_enabled(), 0))
     atomic_fetch_add_explicit(&rt_mem_free_epoch, 1, memory_order_release);
@@ -2768,11 +2813,15 @@ int64_t rt_free_raw(int64_t ptr) {
       if (__builtin_expect(cur == 0 || (cur & RAW_PTR_SLOT_CACHED) != 0, 0))
         return 0;
       uint16_t want = (uint16_t)(cur | RAW_PTR_SLOT_CACHED);
-      if (__builtin_expect(!atomic_compare_exchange_strong_explicit(
-                               &c->sizes[slot], &cur, want,
-                               memory_order_relaxed, memory_order_relaxed),
-                           0))
+      if (!rt_raw_free_relaxed_disabled()) {
+        atomic_store_explicit(&c->sizes[slot], want, memory_order_release);
+      } else if (__builtin_expect(!atomic_compare_exchange_strong_explicit(
+                                     &c->sizes[slot], &cur, want,
+                                     memory_order_relaxed,
+                                     memory_order_relaxed),
+                                 0)) {
         return 0;
+      }
       size_t cls = ((size_t)cur + 15u) >> 4;
       if (__builtin_expect(cls == 0 || cls >= RT_RAW_CHUNK_CLASSES, 0))
         return 0;
@@ -3653,6 +3702,18 @@ static inline bool rt_raw_store_page_cached(uintptr_t page) {
   return rt_raw_store_pages[page & (RT_RAW_STORE_PAGES - 1u)] == page + 1u;
 }
 
+static inline bool rt_raw_store64_fast_disabled(void) {
+  /* Invariant: TLS raw-chunk and unregistered readable pages carry no managed object bounds and may store directly after page validation. */
+  static _Atomic int disabled = -1;
+  int cached = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(cached < 0, 0)) {
+    const char *env = getenv("NYTRIX_NO_RAW_STORE64_FAST");
+    cached = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    atomic_store_explicit(&disabled, cached, memory_order_relaxed);
+  }
+  return cached != 0;
+}
+
 static inline bool rt_raw_store_fast(int64_t addr, int64_t idx, size_t n) {
   uintptr_t a = (uintptr_t)addr;
   uintptr_t q = a + (uintptr_t)idx;
@@ -3670,7 +3731,14 @@ static inline bool rt_raw_store_fast(int64_t addr, int64_t idx, size_t n) {
   if (g_sh_cap ||
       atomic_load_explicit(&g_rt_gc_heap_used, memory_order_relaxed))
     return false;
-  return !rt_oracle_page_known(a >> 12);
+  if (!rt_oracle_page_known(a >> 12))
+    return true;
+  if (!rt_raw_store64_fast_disabled()) {
+    const rt_raw_chunk_t *c = rt_raw_chunk_find_tls(rt_alloc_tls_get(), a);
+    if (c && q >= c->start && q <= c->end - n)
+      return true;
+  }
+  return false;
 }
 
 /*
@@ -3726,6 +3794,18 @@ int64_t rt_store32_idx(int64_t addr, int64_t idx, int64_t val) {
 }
 
 int64_t rt_store64_idx(int64_t addr, int64_t idx, int64_t val) {
+  if (!rt_raw_store64_fast_disabled()) {
+    int64_t off = is_int(idx) ? (idx >> 1) : idx;
+    if (rt_raw_store_fast(addr, off, 8)) {
+      uintptr_t p = (uintptr_t)addr + (uintptr_t)off;
+      if ((p & (uintptr_t)7u) == 0) {
+        *(int64_t *)p = val;
+      } else {
+        memcpy((void *)p, &val, sizeof(val));
+      }
+      return val;
+    }
+  }
   if (is_int(idx) && is_heap_ptr(addr)) {
     intptr_t off = (intptr_t)(idx >> 1);
     if (off >= 0) {
@@ -3774,6 +3854,8 @@ int64_t rt_store64_idx(int64_t addr, int64_t idx, int64_t val) {
     return val;
   if (!hdr && !heap && !rt_addr_access_ok(p, 8))
     return val;
+  if (!hdr && !heap && !rt_raw_store64_fast_disabled())
+    rt_raw_store_note(p, 8);
   int64_t raw = val;
   if (heap && (idx == -8 || idx == -16) &&
       *(const uint64_t *)((const char *)(uintptr_t)addr - 32) == NY_MAGIC1) {

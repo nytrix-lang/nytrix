@@ -1898,6 +1898,22 @@ int64_t rt_any_to_i64(int64_t value) {
       return decoded;
   }
   /*
+   * Even words other than boxed floats and native handles (handled above)
+   * convert only when they are a heap BigInt; strings, containers and raw
+   * addresses all come back unchanged. Skip the string and object probes,
+   * which cost two registry lookups per call in raw-buffer loops (glTF
+   * vertex packing did four per vertex).
+   */
+  if ((value & 1) == 0) {
+    /* A managed object's tag is its header word (what rt_value_tag reads
+     * first for heap objects); the generic classifier's foreign-buffer
+     * probes are not needed to recognize a BigInt. */
+    if ((value & 15) == 0 && is_heap_ptr(value) &&
+        *(const int64_t *)((const char *)(uintptr_t)value - 8) == TAG_BIGINT)
+      return rt_bigint_to_i64_raw(value);
+    return value;
+  }
+  /*
    * Headerless JIT string constants may have an odd address. Check both
    * string representations before the low-bit integer test, otherwise a raw
    * C-string pointer is shifted as though it were tagged integer data.
@@ -2629,6 +2645,19 @@ int64_t rt_tbuf_set_f64_bits(int64_t buffer, int64_t index, int64_t bits) {
  * boundary supplies a raw index; keeping index and value contracts separate
  * is required because odd raw indices are valid positions.
  */
+/* NY_DBG_STORE traces float stores into descriptor lists. Read it once:
+ * a getenv on every store was a visible share of UI frame time. */
+static bool rt_dbg_store_enabled(void) {
+  static _Atomic int enabled = -1;
+  int v = atomic_load_explicit(&enabled, memory_order_relaxed);
+  if (__builtin_expect(v >= 0, 1))
+    return v != 0;
+  const char *e = getenv("NY_DBG_STORE");
+  int on = e && *e ? 1 : 0;
+  atomic_store_explicit(&enabled, on, memory_order_relaxed);
+  return on != 0;
+}
+
 int64_t rt_tbuf_set_tagged(int64_t buffer, int64_t index, int64_t value) {
   /*
    * Native NYIR callers pass a raw machine index.  Only the value is
@@ -2694,7 +2723,7 @@ int64_t rt_tbuf_set_tagged(int64_t buffer, int64_t index, int64_t value) {
        */
       if (tag == TAG_FLOAT) {
         payload = rt_f64_bits(rt_flt_unbox_double(value));
-        if (getenv("NY_DBG_STORE"))
+        if (rt_dbg_store_enabled())
           fprintf(stderr, "[set_tagged f] val=%llx is_v_flt=%d payload=%llx\n",
                   (unsigned long long)value, (int)is_v_flt(value),
                   (unsigned long long)payload);
@@ -3533,7 +3562,8 @@ int64_t rt_bytes_get_raw(int64_t buffer, int64_t index, int64_t fallback) {
 }
 
 int64_t rt_bytes_index_read_raw(int64_t buffer, int64_t index) {
-  if (!buffer || !rt_header_readable_cached((uintptr_t)buffer - 16, 16)) {
+  if (!buffer || (!is_heap_ptr(buffer) &&
+                  !rt_header_readable_cached((uintptr_t)buffer - 16, 16))) {
     return rt_index_oob();
   }
   int64_t tag = *(int64_t *)((uintptr_t)buffer - 8);
@@ -3903,13 +3933,34 @@ static inline void ny_native_dict_set_ctrl(ny_native_dict_t *dict, size_t idx,
  */
 #define NY_NATIVE_DICT_REGISTRY_BITS 16u
 #define NY_NATIVE_DICT_REGISTRY_SIZE (1u << NY_NATIVE_DICT_REGISTRY_BITS)
-#define NY_NATIVE_DICT_REGISTRY_MASK (NY_NATIVE_DICT_REGISTRY_SIZE - 1u)
 /*
- * This is an optional provenance cache. Keep misses and insertion bounded
- * after saturation; uncached dictionaries use the checked header path.
+ * The table doubles while live entries exceed a quarter of it, so a miss
+ * (every non-dict word that reaches a classifier) ends after a few probes.
+ * A fixed 64 Ki table filled up in a glTF scene with more dictionaries than
+ * slots: each miss then walked the full probe budget and every unregistered
+ * dictionary fell through to the checked header path.
  */
+#define NY_NATIVE_DICT_REGISTRY_MAX_BITS 24u
 #define NY_NATIVE_DICT_REGISTRY_MAX_PROBES 64u
-static _Atomic(uintptr_t) ny_native_dict_registry[NY_NATIVE_DICT_REGISTRY_SIZE];
+typedef struct ny_native_dict_registry_table {
+  size_t mask;
+  _Atomic(uintptr_t) *slots;
+} ny_native_dict_registry_table_t;
+static _Atomic(uintptr_t)
+    ny_native_dict_registry_initial[NY_NATIVE_DICT_REGISTRY_SIZE];
+static ny_native_dict_registry_table_t ny_native_dict_registry_initial_table = {
+    NY_NATIVE_DICT_REGISTRY_SIZE - 1u, ny_native_dict_registry_initial};
+/*
+ * Lookups load the current table without a lock. A replaced table is zeroed,
+ * not freed, so a lookup still probing it ends at an empty slot and takes the
+ * checked path, which is always correct.
+ */
+static _Atomic(ny_native_dict_registry_table_t *) ny_native_dict_registry =
+    &ny_native_dict_registry_initial_table;
+/* Writers (add, remove, grow) serialize on this lock. */
+static atomic_flag ny_native_dict_registry_lock = ATOMIC_FLAG_INIT;
+static size_t ny_native_dict_registry_live;
+static size_t ny_native_dict_registry_occupied; /* live + tombstones */
 static _Thread_local uintptr_t ny_native_dict_last_address;
 static _Thread_local ny_native_dict_t *ny_native_dict_last;
 /*
@@ -3928,18 +3979,19 @@ static inline size_t ny_native_dict_registry_slot(uintptr_t value) {
   x ^= x >> 27;
   x *= UINT64_C(0x94d049bb133111eb);
   x ^= x >> 31;
-  return (size_t)x & NY_NATIVE_DICT_REGISTRY_MASK;
+  return (size_t)x;
 }
 
 static ny_native_dict_t *ny_native_dict_registry_find(uintptr_t value) {
   if (!value)
     return NULL;
+  ny_native_dict_registry_table_t *table =
+      atomic_load_explicit(&ny_native_dict_registry, memory_order_acquire);
+  size_t mask = table->mask;
   size_t start = ny_native_dict_registry_slot(value);
   for (size_t probe = 0; probe < NY_NATIVE_DICT_REGISTRY_MAX_PROBES; ++probe) {
-    uintptr_t seen = atomic_load_explicit(
-        &ny_native_dict_registry[(start + probe) &
-                                 NY_NATIVE_DICT_REGISTRY_MASK],
-        memory_order_acquire);
+    uintptr_t seen = atomic_load_explicit(&table->slots[(start + probe) & mask],
+                                          memory_order_acquire);
     if (seen == value)
       return (ny_native_dict_t *)(value - 16);
     if (!seen)
@@ -3948,59 +4000,135 @@ static ny_native_dict_t *ny_native_dict_registry_find(uintptr_t value) {
   return NULL;
 }
 
-static void ny_native_dict_registry_add(uintptr_t value) {
-  if (!value)
-    return;
-  size_t start = ny_native_dict_registry_slot(value);
-  _Atomic(uintptr_t) *reusable = NULL;
-  for (size_t probe = 0; probe < NY_NATIVE_DICT_REGISTRY_MAX_PROBES; ++probe) {
-    _Atomic(uintptr_t) *slot =
-        &ny_native_dict_registry[(start + probe) &
-                                 NY_NATIVE_DICT_REGISTRY_MASK];
-    uintptr_t seen = atomic_load_explicit(slot, memory_order_acquire);
-    if (seen == value)
-      return;
-    if (seen == NY_NATIVE_DICT_REGISTRY_TOMBSTONE) {
-      if (!reusable)
-        reusable = slot;
-      continue;
-    }
-    if (seen)
-      continue;
-    if (reusable)
-      break;
-    uintptr_t empty = 0;
-    if (atomic_compare_exchange_strong_explicit(
-            slot, &empty, value, memory_order_acq_rel, memory_order_acquire))
-      return;
-    if (empty == value)
-      return;
-  }
-  if (reusable) {
-    uintptr_t tombstone = NY_NATIVE_DICT_REGISTRY_TOMBSTONE;
-    (void)atomic_compare_exchange_strong_explicit(
-        reusable, &tombstone, value, memory_order_acq_rel,
-        memory_order_acquire);
+static void ny_native_dict_registry_lock_acquire(void) {
+  while (atomic_flag_test_and_set_explicit(&ny_native_dict_registry_lock,
+                                           memory_order_acquire)) {
   }
 }
 
-static void ny_native_dict_registry_remove(uintptr_t value) {
-  if (!value)
+static void ny_native_dict_registry_lock_release(void) {
+  atomic_flag_clear_explicit(&ny_native_dict_registry_lock,
+                             memory_order_release);
+}
+
+/* Inserts into a table no reader can see yet; no probe limit applies. */
+static void ny_native_dict_registry_put_fresh(ny_native_dict_registry_table_t *t,
+                                              uintptr_t value) {
+  size_t i = ny_native_dict_registry_slot(value) & t->mask;
+  while (atomic_load_explicit(&t->slots[i], memory_order_relaxed))
+    i = (i + 1) & t->mask;
+  atomic_store_explicit(&t->slots[i], value, memory_order_relaxed);
+}
+
+/* Rebuilds the table without tombstones, doubling it when live entries need
+ * it. Called with the writer lock held. Returns false when no larger table
+ * could be made; the registry then stays as it is (it is only a cache). */
+static bool ny_native_dict_registry_grow_locked(void) {
+  ny_native_dict_registry_table_t *old =
+      atomic_load_explicit(&ny_native_dict_registry, memory_order_relaxed);
+  size_t cap = old->mask + 1u;
+  size_t want = cap;
+  while (want < ((size_t)1 << NY_NATIVE_DICT_REGISTRY_MAX_BITS) &&
+         (ny_native_dict_registry_live + 1u) * 4u > want)
+    want <<= 1;
+  if ((ny_native_dict_registry_live + 1u) * 2u > want)
+    return false;
+  /* At the size limit, rebuild only to drop a sizeable share of tombstones. */
+  if (want == cap &&
+      ny_native_dict_registry_occupied - ny_native_dict_registry_live < cap / 4u)
+    return false;
+  ny_native_dict_registry_table_t *fresh = malloc(sizeof(*fresh));
+  _Atomic(uintptr_t) *slots =
+      fresh ? calloc(want, sizeof(_Atomic(uintptr_t))) : NULL;
+  if (!slots) {
+    free(fresh);
+    return false;
+  }
+  fresh->mask = want - 1u;
+  fresh->slots = slots;
+  size_t live = 0;
+  for (size_t i = 0; i < cap; ++i) {
+    uintptr_t seen = atomic_load_explicit(&old->slots[i], memory_order_relaxed);
+    if (seen > NY_NATIVE_DICT_REGISTRY_TOMBSTONE) {
+      ny_native_dict_registry_put_fresh(fresh, seen);
+      ++live;
+    }
+  }
+  atomic_store_explicit(&ny_native_dict_registry, fresh, memory_order_release);
+  ny_native_dict_registry_live = live;
+  ny_native_dict_registry_occupied = live;
+  for (size_t i = 0; i < cap; ++i)
+    atomic_store_explicit(&old->slots[i], 0, memory_order_release);
+  return true;
+}
+
+static void ny_native_dict_registry_add(uintptr_t value) {
+  if (value <= NY_NATIVE_DICT_REGISTRY_TOMBSTONE)
     return;
+  ny_native_dict_registry_lock_acquire();
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    ny_native_dict_registry_table_t *t =
+        atomic_load_explicit(&ny_native_dict_registry, memory_order_relaxed);
+    if ((ny_native_dict_registry_occupied + 1u) * 2u > t->mask + 1u &&
+        ny_native_dict_registry_grow_locked())
+      t = atomic_load_explicit(&ny_native_dict_registry, memory_order_relaxed);
+    size_t start = ny_native_dict_registry_slot(value);
+    _Atomic(uintptr_t) *reusable = NULL;
+    _Atomic(uintptr_t) *empty = NULL;
+    for (size_t probe = 0; probe < NY_NATIVE_DICT_REGISTRY_MAX_PROBES;
+         ++probe) {
+      _Atomic(uintptr_t) *slot = &t->slots[(start + probe) & t->mask];
+      uintptr_t seen = atomic_load_explicit(slot, memory_order_relaxed);
+      if (seen == value) {
+        ny_native_dict_registry_lock_release();
+        return;
+      }
+      if (seen == NY_NATIVE_DICT_REGISTRY_TOMBSTONE) {
+        if (!reusable)
+          reusable = slot;
+        continue;
+      }
+      if (!seen) {
+        empty = slot;
+        break;
+      }
+    }
+    if (reusable || empty) {
+      atomic_store_explicit(reusable ? reusable : empty, value,
+                            memory_order_release);
+      ++ny_native_dict_registry_live;
+      if (!reusable)
+        ++ny_native_dict_registry_occupied;
+      ny_native_dict_registry_lock_release();
+      return;
+    }
+    /* The probe budget ran out: rebuild once and retry. */
+    if (!ny_native_dict_registry_grow_locked())
+      break;
+  }
+  ny_native_dict_registry_lock_release();
+}
+
+static void ny_native_dict_registry_remove(uintptr_t value) {
+  if (value <= NY_NATIVE_DICT_REGISTRY_TOMBSTONE)
+    return;
+  ny_native_dict_registry_lock_acquire();
+  ny_native_dict_registry_table_t *t =
+      atomic_load_explicit(&ny_native_dict_registry, memory_order_relaxed);
   size_t start = ny_native_dict_registry_slot(value);
   for (size_t probe = 0; probe < NY_NATIVE_DICT_REGISTRY_MAX_PROBES; ++probe) {
-    _Atomic(uintptr_t) *slot =
-        &ny_native_dict_registry[(start + probe) &
-                                 NY_NATIVE_DICT_REGISTRY_MASK];
-    uintptr_t seen = atomic_load_explicit(slot, memory_order_acquire);
+    _Atomic(uintptr_t) *slot = &t->slots[(start + probe) & t->mask];
+    uintptr_t seen = atomic_load_explicit(slot, memory_order_relaxed);
     if (!seen)
       break;
     if (seen == value) {
       atomic_store_explicit(slot, NY_NATIVE_DICT_REGISTRY_TOMBSTONE,
                             memory_order_release);
+      --ny_native_dict_registry_live;
       break;
     }
   }
+  ny_native_dict_registry_lock_release();
   atomic_fetch_add_explicit(&ny_native_dict_epoch, 1, memory_order_release);
 }
 
@@ -5078,6 +5206,41 @@ static bool ny_native_word_is_space(unsigned char c) {
   return c == 32 || (c >= 9 && c <= 13);
 }
 
+static inline bool ny_word_slice_eq_fast(const unsigned char *a,
+                                         const unsigned char *b, size_t len) {
+  if (len <= 8) {
+    if (len >= 4) {
+      uint32_t a0, b0, a1, b1;
+      memcpy(&a0, a, 4);
+      memcpy(&b0, b, 4);
+      memcpy(&a1, a + len - 4, 4);
+      memcpy(&b1, b + len - 4, 4);
+      return a0 == b0 && a1 == b1;
+    }
+    if (len == 0)
+      return true;
+    if (a[0] != b[0])
+      return false;
+    if (len >= 2 && a[1] != b[1])
+      return false;
+    if (len >= 3 && a[2] != b[2])
+      return false;
+    return true;
+  }
+  return memcmp(a, b, len) == 0;
+}
+
+static bool rt_word_freq_fast_disabled(void) {
+  static _Atomic int disabled = -1;
+  int v = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(v >= 0, 1))
+    return v != 0;
+  const char *env = getenv("NYTRIX_NO_WORD_FREQ_FAST");
+  int dis = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  atomic_store_explicit(&disabled, dis, memory_order_relaxed);
+  return dis != 0;
+}
+
 int64_t rt_dict_word_frequency_raw(int64_t value) {
   int64_t result = rt_dict_new_raw(8);
   if (!result || !rt_is_str(value))
@@ -5096,6 +5259,16 @@ int64_t rt_dict_word_frequency_raw(int64_t value) {
   while (end > start && ny_native_word_is_space(text[end - 1]))
     --end;
 
+  /*
+   * Single-pass ASCII fast path (gated by NYTRIX_NO_WORD_FREQ_FAST=1):
+   * Bytes > 32 are guaranteed neither literal spaces (32), edge whitespace
+   * (9..13), nor NUL (0), so token scanning and DJB2 hashing execute in one
+   * loop without per-token trimming. Any token hitting <= 31 or >= 4096 bytes
+   * falls back to the exact space-split + edge-trim + NUL-bounded path.
+   * All keys in `dict` are allocated here via rt_malloc_i64 + rt_init_str_raw,
+   * so slot->key[-2] holds rt_tag_v(stored_len) for O(1) length + memcmp.
+   */
+  bool fast_path = !rt_word_freq_fast_disabled();
   size_t scan = start;
   while (scan < end) {
     while (scan < end && text[scan] == 32)
@@ -5104,23 +5277,73 @@ int64_t rt_dict_word_frequency_raw(int64_t value) {
       break;
 
     size_t token_start = scan;
-    while (scan < end && text[scan] != 32)
-      ++scan;
     size_t token_end = scan;
-    while (token_start < token_end &&
-           ny_native_word_is_space(text[token_start]))
-      ++token_start;
-    while (token_end > token_start &&
-           ny_native_word_is_space(text[token_end - 1]))
-      --token_end;
-    if (token_start == token_end)
-      continue;
+    uint32_t hash = 5381;
+    bool slow_token = !fast_path;
+
+    if (fast_path) {
+      unsigned char c = 0;
+      while (scan < end && (c = text[scan]) > 32) {
+        hash = hash * 33u + c;
+        ++scan;
+      }
+      token_end = scan;
+      if (__builtin_expect((scan < end && c != 32) ||
+                               (token_end - token_start) >= 4096u,
+                           0)) {
+        scan = token_start;
+        slow_token = true;
+      }
+    }
+
+    if (slow_token) {
+      while (scan < end && text[scan] != 32)
+        ++scan;
+      token_end = scan;
+      while (token_start < token_end &&
+             ny_native_word_is_space(text[token_start]))
+        ++token_start;
+      while (token_end > token_start &&
+             ny_native_word_is_space(text[token_end - 1]))
+        --token_end;
+      if (token_start == token_end)
+        continue;
+      const unsigned char *tok = text + token_start;
+      size_t tlen = token_end - token_start;
+      hash = 5381;
+      for (size_t i = 0; i < tlen && i < 4096 && tok[i]; ++i)
+        hash = hash * 33u + tok[i];
+    }
 
     const unsigned char *token = text + token_start;
     size_t token_len = token_end - token_start;
-    uint32_t hash = 5381;
-    for (size_t i = 0; i < token_len && i < 4096 && token[i]; ++i)
-      hash = hash * 33u + token[i];
+
+    if (__builtin_expect(!slow_token, 1)) {
+      uint64_t mask = (uint64_t)dict->capacity - 1;
+      uint64_t base = (uint64_t)hash & mask;
+      uint8_t h2 = NY_NATIVE_DICT_H2(hash);
+      int64_t tagged_tlen = rt_tag_v((int64_t)token_len);
+      bool hit = false;
+      for (uint64_t probe = 0; probe < 4; ++probe) {
+        uint64_t pos = (base + probe) & mask;
+        uint8_t ctrl = dict->ctrl[pos];
+        if (ctrl == 0)
+          break;
+        if (ctrl == h2) {
+          ny_native_dict_slot_t *home = &dict->slots[pos];
+          if (home->hash == hash && home->key_is_string == 1 &&
+              ((const int64_t *)(uintptr_t)home->key)[-2] == tagged_tlen &&
+              ny_word_slice_eq_fast((const unsigned char *)(uintptr_t)home->key,
+                                    token, token_len)) {
+            home->value += 2;
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit)
+        continue;
+    }
 
     if (dict->length >= dict->resize_at &&
         !ny_native_dict_resize(dict, dict->capacity * 2))
@@ -6733,6 +6956,17 @@ static int64_t rt_len_native_dict(int64_t value) {
   return rt_dict_len_raw(value);
 }
 
+static inline bool rt_len_fast_disabled(void) {
+  static _Atomic int disabled = -1;
+  int v = atomic_load_explicit(&disabled, memory_order_relaxed);
+  if (__builtin_expect(v >= 0, 1))
+    return v != 0;
+  const char *e = getenv("NYTRIX_NO_LEN_FAST");
+  int dis = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  atomic_store_explicit(&disabled, dis, memory_order_relaxed);
+  return dis != 0;
+}
+
 int64_t rt_len(int64_t value) {
   if (!value)
     return 0;
@@ -6752,10 +6986,33 @@ int64_t rt_len(int64_t value) {
       int64_t count = *(int64_t *)(uintptr_t)managed;
       return is_int(count) ? rt_untag_v(count) : count;
     }
+    case TAG_BYTES:
+      if (!rt_len_fast_disabled()) {
+        int64_t len_v = *(int64_t *)((char *)(uintptr_t)managed - 16);
+        return is_int(len_v) ? (len_v >> 1) : len_v;
+      }
+      break;
     case TAG_STR:
     case TAG_STR_CONST:
-    case TAG_BYTES:
+      if (!rt_len_fast_disabled()) {
+        int64_t tagged_len = 0;
+        memcpy(&tagged_len, (const void *)((uintptr_t)managed - 16),
+               sizeof(tagged_len));
+        return is_int(tagged_len) ? (tagged_len >> 1) : 0;
+      }
+      break;
     case TAG_RANGE:
+      if (!rt_len_fast_disabled()) {
+        int64_t start = *(int64_t *)((char *)(uintptr_t)managed + 0);
+        int64_t stop = *(int64_t *)((char *)(uintptr_t)managed + 8);
+        int64_t step = *(int64_t *)((char *)(uintptr_t)managed + 16);
+        if (step == 0)
+          return 0;
+        if (step > 0)
+          return stop <= start ? 0 : (stop - start + step - 1) / step;
+        return stop >= start ? 0 : (start - stop - step - 1) / (-step);
+      }
+      break;
     case TAG_SET:
       break;
     default:
@@ -9938,6 +10195,14 @@ int64_t rt_native_is_int(int64_t v) {
     if (rt_tbuf_header_valid(hdr)) {
       return 0;
     }
+    /*
+     * A list promoted to descriptor storage leaves a forwarding header at
+     * its old address; holders such as a dict slot still name that address.
+     * It is a list, not an integer word (boxing it as 2p+1 lost the list).
+     */
+    if ((uint64_t)hdr[0] == (uint64_t)NY_NATIVE_TBUF_FORWARD_MAGIC &&
+        rt_tbuf_registered_handle((uintptr_t)v))
+      return 0;
   }
   if (is_heap_ptr(v))
     return 0;
@@ -12168,8 +12433,15 @@ void rt_fc_dict_free(uintptr_t payload) {
 size_t rt_fc_core_excludes(uintptr_t (*out)[2], size_t cap) {
   size_t n = 0;
   if (n < cap) {
-    out[n][0] = (uintptr_t)ny_native_dict_registry;
-    out[n][1] = out[n][0] + sizeof(ny_native_dict_registry);
+    out[n][0] = (uintptr_t)ny_native_dict_registry_initial;
+    out[n][1] = out[n][0] + sizeof(ny_native_dict_registry_initial);
+    ++n;
+  }
+  ny_native_dict_registry_table_t *dict_table =
+      atomic_load_explicit(&ny_native_dict_registry, memory_order_acquire);
+  if (n < cap && dict_table != &ny_native_dict_registry_initial_table) {
+    out[n][0] = (uintptr_t)dict_table->slots;
+    out[n][1] = out[n][0] + (dict_table->mask + 1u) * sizeof(uintptr_t);
     ++n;
   }
   uint32_t count =
