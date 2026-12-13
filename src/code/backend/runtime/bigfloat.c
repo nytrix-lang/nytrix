@@ -90,11 +90,49 @@ static int64_t bf_precision_arg(int64_t p) {
   return p;
 }
 
+static _Atomic int g_bf_chunk0_fast_disabled = -1;
+
+static __attribute__((noinline, cold)) bool rt_bf_chunk0_fast_init(void) {
+  const char *env = getenv("NYTRIX_NO_BF_CHUNK0_FAST");
+  int dis = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+  atomic_store_explicit(&g_bf_chunk0_fast_disabled, dis, memory_order_relaxed);
+  return dis != 0;
+}
+
+static inline __attribute__((always_inline)) bool
+rt_bf_chunk0_fast_disabled(void) {
+  /* Invariant: chunk0 live bitmap entries with TAG_BIGFLOAT at -8 identify valid BigFloat objects without general registry lookup. */
+  int cached = atomic_load_explicit(&g_bf_chunk0_fast_disabled,
+                                    memory_order_relaxed);
+  if (__builtin_expect(cached >= 0, 1))
+    return cached != 0;
+  return rt_bf_chunk0_fast_init();
+}
+
 static inline __attribute__((always_inline)) ny_bigfloat_t *bf_ptr(
     int64_t v) {
-  if (!is_ptr(v) || !is_heap_ptr(v))
+  if (!is_ptr(v))
     return NULL;
-  if (*(int64_t *)((char *)(uintptr_t)v - 8) != TAG_BIGFLOAT)
+  if (!rt_bf_chunk0_fast_disabled()) {
+    uintptr_t c_end =
+        atomic_load_explicit(&g_rt_chunk0_end, memory_order_acquire);
+    uintptr_t c_start =
+        atomic_load_explicit(&g_rt_chunk0_start, memory_order_relaxed);
+    uintptr_t p = (uintptr_t)v;
+    if (__builtin_expect(p - c_start < c_end - c_start && !(p & 15u), 1)) {
+      const _Atomic(uint8_t) *live = (const _Atomic(uint8_t) *)
+          atomic_load_explicit(&g_rt_chunk0_live, memory_order_relaxed);
+      if (atomic_load_explicit(&live[(p - c_start) >> 4],
+                               memory_order_acquire) != 0) {
+        return *(const int64_t *)(p - 8) == TAG_BIGFLOAT ? (ny_bigfloat_t *)p
+                                                         : NULL;
+      }
+      return NULL;
+    }
+  }
+  if (!is_heap_ptr(v))
+    return NULL;
+  if (*(const int64_t *)((const char *)(uintptr_t)v - 8) != TAG_BIGFLOAT)
     return NULL;
   return (ny_bigfloat_t *)(uintptr_t)v;
 }

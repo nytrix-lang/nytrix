@@ -714,11 +714,19 @@ bool rt_user_alloc_injected_failure(void) { return rt_oom_inject(); }
 /*
  * Called from the lowered program's entry prologue under `--heap=safe`.
  */
+#if defined(__GNUC__) || defined(__clang__)
+#define RT_COLD_NOINLINE __attribute__((noinline, cold))
+#else
+#define RT_COLD_NOINLINE
+#endif
+
 static _Atomic uint32_t g_raw_alloc_fast_state = 0; /* 0 uninit, 1 ok, 2 slow */
+static _Atomic uint32_t g_raw_free_fast_state = 0;  /* 0 uninit, 1 ok, 2 slow */
 
 int64_t rt_safe_heap_arm(void) {
   atomic_store_explicit(&g_sh_state, 1, memory_order_relaxed);
   atomic_store_explicit(&g_raw_alloc_fast_state, 2u, memory_order_relaxed);
+  atomic_store_explicit(&g_raw_free_fast_state, 2u, memory_order_relaxed);
   return 0;
 }
 
@@ -759,6 +767,7 @@ static bool sh_grow(void) {
   free(g_sh_tab);
   g_sh_tab = tab;
   g_sh_cap = cap;
+  atomic_store_explicit(&g_raw_free_fast_state, 2u, memory_order_relaxed);
   g_sh_used = used;
   return true;
 }
@@ -1919,14 +1928,7 @@ static inline bool raw_chunk_alloc_enabled(void) {
 #endif
 }
 
-static inline bool rt_raw_alloc_fast_ready(void) {
-  /* Invariant: raw-chunk bump/TLS allocation is valid iff OOM injection, safe-heap, and chunk-opt-out are all disabled. */
-  uint32_t st =
-      atomic_load_explicit(&g_raw_alloc_fast_state, memory_order_relaxed);
-  if (__builtin_expect(st == 1u, 1))
-    return true;
-  if (st == 2u)
-    return false;
+static RT_COLD_NOINLINE bool rt_raw_alloc_fast_init(void) {
   if (!raw_chunk_alloc_enabled() || sh_enabled()) {
     atomic_store_explicit(&g_raw_alloc_fast_state, 2u, memory_order_relaxed);
     return false;
@@ -1943,6 +1945,17 @@ static inline bool rt_raw_alloc_fast_ready(void) {
   }
   atomic_store_explicit(&g_raw_alloc_fast_state, 1u, memory_order_relaxed);
   return true;
+}
+
+static inline bool rt_raw_alloc_fast_ready(void) {
+  /* Invariant: raw-chunk bump/TLS allocation is valid iff OOM injection, safe-heap, and chunk-opt-out are all disabled. */
+  uint32_t st =
+      atomic_load_explicit(&g_raw_alloc_fast_state, memory_order_relaxed);
+  if (__builtin_expect(st == 1u, 1))
+    return true;
+  if (__builtin_expect(st == 2u, 0))
+    return false;
+  return rt_raw_alloc_fast_init();
 }
 
 static inline const rt_raw_chunk_t *rt_raw_chunk_find_tls(rt_alloc_tls_t *tls,
@@ -1986,7 +1999,7 @@ rt_raw_chunk_register(uintptr_t start, size_t bytes, _Atomic(uint16_t) *sizes) {
   return reg;
 }
 
-static __attribute__((noinline)) void *
+static RT_COLD_NOINLINE void *
 rt_raw_bump_refill(rt_alloc_tls_t *tls, size_t bytes) {
   size_t chunk =
       tls->raw_chunks_made >= 1u ? (RT_RAW_CHUNK_BYTES * 4u)
@@ -2043,10 +2056,20 @@ rt_raw_bump_refill(rt_alloc_tls_t *tls, size_t bytes) {
 }
 
 static inline void rt_zero_16_aligned(void *p, size_t aligned_bytes) {
+#if defined(__GNUC__) || defined(__clang__)
+  __extension__ typedef uint64_t ny_v2u64_t
+      __attribute__((__vector_size__(16), __may_alias__));
+  ny_v2u64_t *v16 = (ny_v2u64_t *)p;
+  ny_v2u64_t z16 = {0, 0};
+  size_t n16 = aligned_bytes >> 4;
+  for (size_t i = 0; i < n16; ++i)
+    v16[i] = z16;
+#else
   uint64_t *w = (uint64_t *)p;
   size_t qwords = aligned_bytes >> 3;
   for (size_t i = 0; i < qwords; ++i)
     w[i] = 0;
+#endif
 }
 
 static inline int raw_alloc_cache_class(size_t size) {
@@ -2362,7 +2385,7 @@ int64_t rt_malloc_raw_i64(int64_t size) {
   return (int64_t)(uintptr_t)p;
 }
 
-static __attribute__((noinline)) int64_t rt_calloc_raw_slow(size_t n) {
+static RT_COLD_NOINLINE int64_t rt_calloc_raw_slow(size_t n) {
   if (sh_enabled()) {
     void *sp = sh_alloc(n, 0, true);
     if (!sp)
@@ -2402,7 +2425,7 @@ int64_t rt_calloc_raw_i64(int64_t size) {
     const rt_raw_chunk_t *c = node->chunk;
     size_t slot = ((uintptr_t)node - c->start) >> 4;
     atomic_store_explicit(&c->sizes[slot], (uint16_t)un, memory_order_release);
-    memset(node, 0, cls << 4);
+    rt_zero_16_aligned(node, cls << 4);
     return (int64_t)(uintptr_t)node;
   }
   size_t bytes = cls << 4;
@@ -2727,7 +2750,7 @@ int64_t rt_free_temp_loop(int64_t old_v, int64_t init_v, int64_t next_v,
   return rt_free_temp(old_v);
 }
 
-static __attribute__((noinline)) int64_t rt_free_raw_slow(int64_t ptr) {
+static RT_COLD_NOINLINE int64_t rt_free_raw_slow(int64_t ptr) {
   if (g_sh_cap) {
     ptr = sh_normalize(ptr);
     if (!ptr)
@@ -2797,7 +2820,55 @@ static inline bool rt_raw_free_relaxed_disabled(void) {
   return cached != 0;
 }
 
+static RT_COLD_NOINLINE bool rt_raw_free_fast_init(void) {
+  if (rt_mem_free_epoch_enabled() || g_sh_cap != 0 ||
+      !raw_chunk_alloc_enabled() || rt_raw_free_relaxed_disabled()) {
+    atomic_store_explicit(&g_raw_free_fast_state, 2u, memory_order_relaxed);
+    return false;
+  }
+  atomic_store_explicit(&g_raw_free_fast_state, 1u, memory_order_relaxed);
+  return true;
+}
+
+static inline bool rt_raw_free_fast_ready(void) {
+  /* Invariant: raw-chunk TLS free fast path holds iff free-epoch, safe-heap, chunk-opt-out, and relaxed-free-opt-out are all inactive. */
+  uint32_t st =
+      atomic_load_explicit(&g_raw_free_fast_state, memory_order_relaxed);
+  if (__builtin_expect(st == 1u, 1))
+    return true;
+  if (__builtin_expect(st == 2u, 0))
+    return false;
+  return rt_raw_free_fast_init();
+}
+
 int64_t rt_free_raw(int64_t ptr) {
+  if (__builtin_expect(rt_raw_free_fast_ready(), 1)) {
+    if (!ptr)
+      return 1;
+    if (__builtin_expect((ptr & 15) == 0, 1)) {
+      rt_alloc_tls_t *tls = rt_alloc_tls_get();
+      const rt_raw_chunk_t *c = rt_raw_chunk_find_tls(tls, (uintptr_t)ptr);
+      if (__builtin_expect(c != NULL, 1)) {
+        size_t slot = ((uintptr_t)ptr - c->start) >> 4;
+        uint16_t cur =
+            atomic_load_explicit(&c->sizes[slot], memory_order_relaxed);
+        if (__builtin_expect(cur == 0 || (cur & RAW_PTR_SLOT_CACHED) != 0, 0))
+          return 0;
+        size_t cls = ((size_t)cur + 15u) >> 4;
+        if (__builtin_expect(cls == 0 || cls >= RT_RAW_CHUNK_CLASSES, 0))
+          return 0;
+        atomic_store_explicit(&c->sizes[slot],
+                              (uint16_t)(cur | RAW_PTR_SLOT_CACHED),
+                              memory_order_release);
+        rt_raw_pool_node_t *node = (rt_raw_pool_node_t *)(uintptr_t)ptr;
+        node->next = tls->raw_pools[cls];
+        node->chunk = c;
+        tls->raw_pools[cls] = node;
+        return 1;
+      }
+    }
+    return rt_free_raw_slow(ptr);
+  }
   if (__builtin_expect(rt_mem_free_epoch_enabled(), 0))
     atomic_fetch_add_explicit(&rt_mem_free_epoch, 1, memory_order_release);
   if (__builtin_expect(g_sh_cap != 0, 0))
