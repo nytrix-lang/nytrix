@@ -153,6 +153,8 @@ typedef struct {
    * Dedicated callee-saved colors for loop PHIs and COPY snapshots.
    */
   int *loop_gpr;
+  uint8_t *sib_xblk_elidable;
+  uint32_t *block_sole_pred;
   int *loop_fpr;
   uint16_t *loop_fpr_entry;
   bool no_sticky;         /* disable sticky rax (multi-block safety) */
@@ -562,6 +564,10 @@ static void mach_free_remat_maps(nyr_x64_mach_enc_t *e) {
   e->vec_seg_end_offsets = e->vec_seg_end_vregs = NULL;
   free(e->loop_gpr);
   e->loop_gpr = NULL;
+  free(e->sib_xblk_elidable);
+  e->sib_xblk_elidable = NULL;
+  free(e->block_sole_pred);
+  e->block_sole_pred = NULL;
   free(e->select_test_src);
   free(e->select_test_mask);
   free(e->select_test_equal);
@@ -2316,11 +2322,15 @@ typedef struct {
   size_t def_pc;
   bool carried;
   bool single_use_const_div;
+  bool call_crosser;
+  bool local_single_use;
 } mach_loop_cand_t;
 
 static int mach_loop_cand_cmp(const void *pa, const void *pb) {
   const mach_loop_cand_t *a = (const mach_loop_cand_t *)pa;
   const mach_loop_cand_t *b = (const mach_loop_cand_t *)pb;
+  if (a->local_single_use != b->local_single_use)
+    return a->local_single_use ? 1 : -1;
   if (a->rank != b->rank)
     return a->rank > b->rank ? -1 : 1;
   if (a->score != b->score)
@@ -2373,6 +2383,20 @@ static bool mach_loop_root_boost(const nyr_mach_func_t *m, size_t def_pc) {
   }
   return true;
 }
+
+static bool mach_xblk_sib_lea_disabled(void) {
+  /* Invariant: a single-def scaled LEA whose uses are all scalar memory ops in its def block or sole-pred successors with live loop_gpr base/index may be elided and folded as SIB. */
+  static _Atomic int disabled = -1;
+  int cached = disabled;
+  if (cached < 0) {
+    const char *env = getenv("NYTRIX_NO_XBLK_SIB_LEA");
+    cached = (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
+    disabled = cached;
+  }
+  return cached != 0;
+}
+
+static size_t mach_block_for_inst(const nyr_x64_mach_enc_t *e, size_t inst);
 
 static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
                                     bool private_spill_homes) {
@@ -2569,6 +2593,17 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
   }
   free(loop_stamp);
   free(loop_work);
+  if (!mach_xblk_sib_lea_disabled() && m->block_len > 0) {
+    uint32_t *bsp = malloc(m->block_len * sizeof(*bsp));
+    if (bsp) {
+      for (size_t b = 0; b < m->block_len; ++b) {
+        size_t n_pred = cfg.pred_off[b + 1] - cfg.pred_off[b];
+        bsp[b] = n_pred == 1 ? (uint32_t)cfg.pred_list[cfg.pred_off[b]]
+                             : UINT32_MAX;
+      }
+      e->block_sole_pred = bsp;
+    }
+  }
   mach_cfg_free(&cfg);
   unsigned *block_local_defs = calloc(m->block_len, sizeof(*block_local_defs));
   uint32_t *block_color_mask = calloc(m->block_len, sizeof(*block_color_mask));
@@ -2777,6 +2812,187 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
              ? (def_depth[v] == UINT_MAX ? 0 : def_depth[v]) < max_use_depth[v]
              : (def_depth[v] != UINT_MAX && def_depth[v] < max_use_depth[v]));
   size_t gp_limit = mach_gpr_color_count(m, e->target);
+  if (!mach_xblk_sib_lea_disabled() && !e->force_stack_reads &&
+      e->block_sole_pred && m->vreg_len > 0 && m->block_len > 0) {
+    uint8_t *is_cand = calloc(m->vreg_len, 1);
+    uint8_t *saw_use = calloc(m->vreg_len, 1);
+    uint8_t *saw_xblk = calloc(m->vreg_len, 1);
+    uint32_t *lea_def_blk = calloc(m->vreg_len, sizeof(*lea_def_blk));
+    uint32_t *lea_base = calloc(m->vreg_len, sizeof(*lea_base));
+    uint32_t *lea_idx = calloc(m->vreg_len, sizeof(*lea_idx));
+    if (is_cand && saw_use && saw_xblk && lea_def_blk && lea_base && lea_idx) {
+      for (uint32_t v = 0; v < m->vreg_len; ++v) {
+        if (defs[v] != 1 || loop_carried[v] ||
+            m->vreg_types[v] != NYR_MACH_TYPE_I64 || folded_known[v] ||
+            frame_addr_known[v] || def_pc[v] >= m->inst_len)
+          continue;
+        const nyr_mach_inst_t *di = &m->insts[def_pc[v]];
+        if (di->opcode != NYR_MACH_LEA || di->dst.kind != NYR_MACH_OPERAND_VREG ||
+            di->dst.as.reg != v || di->src0.kind != NYR_MACH_OPERAND_VREG ||
+            di->src1.kind != NYR_MACH_OPERAND_VREG ||
+            di->src2.kind != NYR_MACH_OPERAND_IMM ||
+            (di->src2.as.imm != 2 && di->src2.as.imm != 4 &&
+             di->src2.as.imm != 8))
+          continue;
+        uint32_t bv = di->src0.as.reg, iv = di->src1.as.reg;
+        if (bv >= m->vreg_len || iv >= m->vreg_len || folded_known[bv] ||
+            folded_known[iv] || frame_addr_known[bv] || frame_addr_known[iv] ||
+            !store_safe[bv] || !store_safe[iv])
+          continue;
+        size_t db = mach_block_for_inst(e, def_pc[v]);
+        if (db >= m->block_len)
+          continue;
+        is_cand[v] = 1;
+        lea_def_blk[v] = (uint32_t)db;
+        lea_base[v] = bv;
+        lea_idx[v] = iv;
+      }
+      for (size_t b = 0; b < m->block_len; ++b) {
+        const nyr_mach_block_t *blk = &m->blocks[b];
+        size_t bend = blk->first_inst + blk->inst_count;
+        if (bend > m->inst_len)
+          bend = m->inst_len;
+        for (size_t pc = blk->first_inst; pc < bend; ++pc) {
+          const nyr_mach_inst_t *in = &m->insts[pc];
+          const nyr_mach_operand_t *ops[4] = {&in->src0, &in->src1, &in->src2,
+                                              &in->dst};
+          for (size_t ok = 0; ok < 4; ++ok) {
+            const nyr_mach_operand_t *op = ops[ok];
+            if (op->kind != NYR_MACH_OPERAND_VREG || op->as.reg >= m->vreg_len)
+              continue;
+            uint32_t u = op->as.reg;
+            if (!is_cand[u])
+              continue;
+            if (ok == 3 && in->opcode != NYR_MACH_STORE)
+              continue;
+            bool is_scalar_mem =
+                (ok == 0 && in->opcode == NYR_MACH_LOAD &&
+                 mach_op_is_vreg(&in->src0, u) && !mach_op_is_vreg(&in->dst, u) &&
+                 !mach_is_float(m, &in->dst) && !mach_is_v128(m, &in->dst)) ||
+                (ok == 3 && in->opcode == NYR_MACH_STORE &&
+                 mach_op_is_vreg(&in->dst, u) &&
+                 !mach_op_is_vreg(&in->src0, u) &&
+                 !mach_is_float(m, &in->src0) && !mach_is_v128(m, &in->src0));
+            bool blk_ok =
+                (b == lea_def_blk[u] && pc > def_pc[u]) ||
+                (b != lea_def_blk[u] && e->block_sole_pred[b] == lea_def_blk[u]);
+            if (!is_scalar_mem || !blk_ok) {
+              is_cand[u] = 0;
+              continue;
+            }
+            saw_use[u] = 1;
+            if (b != lea_def_blk[u])
+              saw_xblk[u] = 1;
+          }
+          for (size_t ai = 0; in->args && ai < in->args_len; ++ai)
+            if (in->args[ai].kind == NYR_MACH_OPERAND_VREG &&
+                in->args[ai].as.reg < m->vreg_len)
+              is_cand[in->args[ai].as.reg] = 0;
+        }
+      }
+      uint8_t *elid = calloc(m->vreg_len, 1);
+      if (elid) {
+        for (uint32_t v = 0; v < m->vreg_len; ++v) {
+          if (!is_cand[v] || !saw_use[v] || !saw_xblk[v])
+            continue;
+          uint32_t db = lea_def_blk[v], bv = lea_base[v], iv = lea_idx[v];
+          bool ok = nyr_mach_regalloc_live_out(&e->regalloc, db, bv) &&
+                    nyr_mach_regalloc_live_out(&e->regalloc, db, iv);
+          if (!ok)
+            continue;
+          const nyr_mach_block_t *dblk = &m->blocks[db];
+          size_t db_end = dblk->first_inst + dblk->inst_count;
+          if (db_end > m->inst_len)
+            db_end = m->inst_len;
+          for (size_t pc = def_pc[v] + 1; ok && pc < db_end; ++pc) {
+            const nyr_mach_inst_t *in = &m->insts[pc];
+            if (in->opcode != NYR_MACH_STORE &&
+                in->dst.kind == NYR_MACH_OPERAND_VREG &&
+                (in->dst.as.reg == bv || in->dst.as.reg == iv))
+              ok = false;
+          }
+          for (size_t ub = 0; ok && ub < m->block_len; ++ub) {
+            if (e->block_sole_pred[ub] != db)
+              continue;
+            const nyr_mach_block_t *ublk = &m->blocks[ub];
+            size_t ustart = ublk->first_inst,
+                   uend = ustart + ublk->inst_count;
+            if (uend > m->inst_len)
+              uend = m->inst_len;
+            size_t max_use = 0;
+            bool has_u = false;
+            for (size_t pc = ustart; pc < uend; ++pc) {
+              const nyr_mach_inst_t *in = &m->insts[pc];
+              if (mach_inst_uses_vreg(in, v)) {
+                max_use = pc;
+                has_u = true;
+              }
+            }
+            if (!has_u)
+              continue;
+            if (!nyr_mach_regalloc_live_in(&e->regalloc, ub, bv) ||
+                !nyr_mach_regalloc_live_in(&e->regalloc, ub, iv)) {
+              ok = false;
+              break;
+            }
+            bool bv_live = nyr_mach_regalloc_live_out(&e->regalloc, ub, bv);
+            bool iv_live = nyr_mach_regalloc_live_out(&e->regalloc, ub, iv);
+            for (size_t pc = ustart; pc < uend; ++pc) {
+              const nyr_mach_inst_t *in = &m->insts[pc];
+              if (pc < max_use && in->opcode != NYR_MACH_STORE &&
+                  in->dst.kind == NYR_MACH_OPERAND_VREG &&
+                  (in->dst.as.reg == bv || in->dst.as.reg == iv)) {
+                ok = false;
+                break;
+              }
+              if (pc >= max_use && in->opcode != NYR_MACH_STORE &&
+                  in->dst.kind == NYR_MACH_OPERAND_VREG &&
+                  in->dst.as.reg == bv && !mach_inst_input_uses_vreg(in, bv))
+                break;
+              if (pc >= max_use && mach_inst_uses_vreg(in, bv))
+                bv_live = true;
+            }
+            for (size_t pc = max_use; ok && pc < uend; ++pc) {
+              const nyr_mach_inst_t *in = &m->insts[pc];
+              if (in->opcode != NYR_MACH_STORE &&
+                  in->dst.kind == NYR_MACH_OPERAND_VREG &&
+                  in->dst.as.reg == iv && !mach_inst_input_uses_vreg(in, iv))
+                break;
+              if (mach_inst_uses_vreg(in, iv))
+                iv_live = true;
+            }
+            if (!bv_live || !iv_live)
+              ok = false;
+          }
+          if (ok)
+            elid[v] = 1;
+        }
+        e->sib_xblk_elidable = elid;
+      }
+    }
+    free(is_cand);
+    free(saw_use);
+    free(saw_xblk);
+    free(lea_def_blk);
+    free(lea_base);
+    free(lea_idx);
+  }
+  /* Invariant: non-loop scalar i64 values live across calls may use leftover callee-saved GPRs when store_safe and call_safe_callee hold and no loop candidate conflicts. */
+  static _Atomic int no_call_cross_callee_cache = -1;
+  int no_call_cross_callee = no_call_cross_callee_cache;
+  if (no_call_cross_callee < 0) {
+    const char *env = getenv("NYTRIX_NO_CALL_CROSS_CALLEE_GPR");
+    no_call_cross_callee = env && *env && strcmp(env, "0") != 0 ? 1 : 0;
+    no_call_cross_callee_cache = no_call_cross_callee;
+  }
+  /* Invariant: single-block single-use non-carried loop temporaries sort after cross-block/carried candidates and do not take callee-saved GPRs. */
+  static _Atomic int no_local_temp_demote_cache = -1;
+  int no_local_temp_demote = no_local_temp_demote_cache;
+  if (no_local_temp_demote < 0) {
+    const char *env = getenv("NYTRIX_NO_LOOP_LOCAL_TEMP_DEMOTE");
+    no_local_temp_demote = env && *env && strcmp(env, "0") != 0 ? 1 : 0;
+    no_local_temp_demote_cache = no_local_temp_demote;
+  }
   mach_loop_cand_t *cands = malloc(m->vreg_len * sizeof(*cands));
   size_t cand_len = 0;
   if (cands) {
@@ -2789,25 +3005,34 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
        * than the reserved color, which costs a single move at the definition
        * and saves a home load per access/iteration.
        */
-      bool call_root = loop_root[v] && defs[v] == 1 &&
-                       def_pc[v] < m->inst_len &&
-                       m->insts[def_pc[v]].opcode == NYR_MACH_CALL;
+      bool call_def = defs[v] == 1 && def_pc[v] < m->inst_len &&
+                      m->insts[def_pc[v]].opcode == NYR_MACH_CALL;
+      bool call_root = loop_root[v] && call_def;
       bool call_invariant =
-          call_root || (defs[v] == 1 && def_pc[v] < m->inst_len &&
-                        m->insts[def_pc[v]].opcode == NYR_MACH_CALL &&
-                        has_loop_activity[v] && def_depth[v] != UINT_MAX &&
+          call_root || (call_def && has_loop_activity[v] &&
+                        def_depth[v] != UINT_MAX &&
                         def_depth[v] < max_use_depth[v]);
-      if (!defs[v] || (other_def[v] && !call_invariant) ||
+      bool call_crosser = !no_call_cross_callee && !has_loop_activity[v] &&
+                          !call_safe_caller[v] && call_safe_callee[v] &&
+                          (defs[v] + uses[v] >= 3u || uses[v] >= 2u);
+      if (!defs[v] ||
+          (other_def[v] && !call_invariant && !(call_crosser && call_def)) ||
           m->vreg_types[v] != NYR_MACH_TYPE_I64 || folded_known[v] ||
-          frame_addr_known[v] || !store_safe[v])
+          frame_addr_known[v] || !store_safe[v] ||
+          (e->sib_xblk_elidable && e->sib_xblk_elidable[v]))
         continue;
       bool single_use_const_div =
           defs[v] == 1 && uses[v] == 1 && def_pc[v] < m->inst_len &&
           m->insts[def_pc[v]].opcode == NYR_MACH_DIV &&
           m->insts[def_pc[v]].src1.kind == NYR_MACH_OPERAND_IMM;
-      if (!call_root && !loop_carried[v] &&
+      if (!call_root && !loop_carried[v] && !call_crosser &&
           (!has_loop_activity[v] || score[v] < 32) && !single_use_const_div)
         continue;
+      bool local_single_use =
+          !no_local_temp_demote && !loop_carried[v] &&
+          !(cross_block_loop && cross_block_loop[v]) && !call_root &&
+          !call_crosser && !single_use_const_div && defs[v] == 1 &&
+          uses[v] <= 1;
       size_t rank = score[v];
       if (loop_root[v] && mach_loop_root_boost(m, def_pc[v]))
         rank *= 2u;
@@ -2817,6 +3042,8 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
        */
       if (loop_carried[v] && !loop_def[v] && !call_safe_caller[v])
         rank *= 4u;
+      if (call_crosser && rank == 0)
+        rank = 1u + uses[v];
       cands[cand_len++] = (mach_loop_cand_t){
           .vreg = v,
           .score = score[v],
@@ -2825,6 +3052,8 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
           .def_pc = def_pc[v],
           .carried = loop_carried[v],
           .single_use_const_div = single_use_const_div,
+          .call_crosser = call_crosser,
+          .local_single_use = local_single_use,
       };
     }
     if (cand_len > 1)
@@ -2857,7 +3086,9 @@ static void mach_allocate_loop_gprs(nyr_x64_mach_enc_t *e, const char *name,
       continue;
     ++considered;
     bool allow_callee =
-        cand->carried || (has_loop_activity[v] && score[v] >= 32);
+        !cand->local_single_use &&
+        (cand->carried || cand->call_crosser ||
+         (has_loop_activity[v] && score[v] >= 32));
     int hint_color = -1;
     if (hint_peer[v] < m->vreg_len && colors[hint_peer[v]] >= 0)
       hint_color = colors[hint_peer[v]];
@@ -7008,6 +7239,69 @@ static bool mach_sib_inputs_stable(const nyr_x64_mach_enc_t *e,
   return true;
 }
 
+static bool mach_sib_xblk_inputs_stable(const nyr_x64_mach_enc_t *e,
+                                        const nyr_mach_inst_t *def,
+                                        size_t def_index, size_t use_index) {
+  if (mach_xblk_sib_lea_disabled() || !e || !e->mach || e->force_stack_reads ||
+      !e->sib_xblk_elidable || !e->block_sole_pred || !e->loop_gpr || !def ||
+      def->dst.kind != NYR_MACH_OPERAND_VREG ||
+      def->dst.as.reg >= e->mach->vreg_len ||
+      !e->sib_xblk_elidable[def->dst.as.reg])
+    return false;
+  size_t def_block = mach_block_for_inst(e, def_index);
+  size_t use_block = mach_block_for_inst(e, use_index);
+  if (def_block >= e->mach->block_len || use_block >= e->mach->block_len)
+    return false;
+  if (use_block == def_block && def_index >= use_index)
+    return false;
+  if (use_block != def_block && e->block_sole_pred[use_block] != def_block)
+    return false;
+  if (def->src0.kind != NYR_MACH_OPERAND_VREG ||
+      def->src1.kind != NYR_MACH_OPERAND_VREG)
+    return false;
+  uint32_t inputs[2] = {def->src0.as.reg, def->src1.as.reg};
+  for (size_t n = 0; n < 2; ++n) {
+    uint32_t in_v = inputs[n];
+    if (in_v >= e->mach->vreg_len || e->loop_gpr[in_v] < 0)
+      return false;
+  }
+  const nyr_mach_block_t *dblk = &e->mach->blocks[def_block];
+  size_t db_end = dblk->first_inst + dblk->inst_count;
+  if (db_end > e->mach->inst_len)
+    db_end = e->mach->inst_len;
+  size_t seg1_end = (use_block == def_block) ? use_index : db_end;
+  for (size_t n = 0; n < 2; ++n) {
+    uint32_t input = inputs[n];
+    int in_color = e->loop_gpr[input];
+    bool caller_saved = in_color >= MIR_CALLEE_COLOR_N;
+    for (size_t r = 0; r < 2; ++r) {
+      size_t start = (r == 0) ? def_index + 1 : e->mach->blocks[use_block].first_inst;
+      size_t end = (r == 0) ? seg1_end : use_index;
+      if (r == 1 && use_block == def_block)
+        break;
+      for (size_t i = start; i < end; ++i) {
+        const nyr_mach_inst_t *at = &e->mach->insts[i];
+        if (caller_saved && at->opcode == NYR_MACH_CALL)
+          return false;
+        if (at->opcode == NYR_MACH_STORE ||
+            at->dst.kind != NYR_MACH_OPERAND_VREG)
+          continue;
+        uint32_t other = at->dst.as.reg;
+        if (other == input)
+          return false;
+        if (other < e->mach->vreg_len && e->loop_gpr[other] == in_color)
+          return false;
+        if (other < e->mach->vreg_len) {
+          const nyr_mach_live_segment_t *seg = mach_segment_at(e, other, i);
+          if (seg && seg->color == in_color)
+            return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /*
  * Decompose an indexed LEA at a memory use even when the address also feeds
  * another memory operation (for example, the load and store of an array
@@ -7023,10 +7317,17 @@ static bool mach_sib_lea_mem_use(const nyr_x64_mach_enc_t *e, uint32_t vreg,
       use_index >= e->mach->inst_len)
     return false;
   size_t def_index = e->def_inst[vreg];
-  if (def_index == SIZE_MAX || def_index >= use_index)
+  if (def_index == SIZE_MAX)
     return false;
   size_t block = mach_block_for_inst(e, def_index);
-  if (block == SIZE_MAX || mach_block_for_inst(e, use_index) != block)
+  size_t use_block = mach_block_for_inst(e, use_index);
+  if (block == SIZE_MAX || use_block == SIZE_MAX)
+    return false;
+  bool same_blk = (use_block == block && def_index < use_index);
+  bool xblk = !same_blk && !mach_xblk_sib_lea_disabled() &&
+              e->sib_xblk_elidable && e->sib_xblk_elidable[vreg] &&
+              e->block_sole_pred && e->block_sole_pred[use_block] == block;
+  if (!same_blk && !xblk)
     return false;
   const nyr_mach_inst_t *def = &e->mach->insts[def_index];
   const nyr_mach_inst_t *use = &e->mach->insts[use_index];
@@ -7040,9 +7341,16 @@ static bool mach_sib_lea_mem_use(const nyr_x64_mach_enc_t *e, uint32_t vreg,
       def->src2.kind != NYR_MACH_OPERAND_IMM ||
       (def->src2.as.imm != 2 && def->src2.as.imm != 4 &&
        def->src2.as.imm != 8) ||
-      (!is_load && !is_store) ||
-      !mach_sib_inputs_stable(e, def, def_index, use_index))
+      (!is_load && !is_store))
     return false;
+  if (same_blk && !xblk) {
+    if (!mach_sib_inputs_stable(e, def, def_index, use_index) &&
+        !mach_sib_xblk_inputs_stable(e, def, def_index, use_index))
+      return false;
+  } else {
+    if (!mach_sib_xblk_inputs_stable(e, def, def_index, use_index))
+      return false;
+  }
   if (base_out)
     *base_out = &def->src0;
   if (index_out)
@@ -7054,8 +7362,9 @@ static bool mach_sib_lea_mem_use(const nyr_x64_mach_enc_t *e, uint32_t vreg,
 
 /*
  * A multi-use address LEA may be omitted only if every use is itself a
- * memory address in this block.  Each access can then reconstruct the same
- * SIB address directly from the LEA's SSA inputs.
+ * memory address in this block (or sole-pred successor when xblk elidable).
+ * Each access can then reconstruct the same SIB address directly from the LEA's
+ * SSA inputs.
  */
 static bool mach_sib_lea_all_uses_mem(const nyr_x64_mach_enc_t *e,
                                       uint32_t vreg, size_t def_index) {
@@ -7065,6 +7374,35 @@ static bool mach_sib_lea_all_uses_mem(const nyr_x64_mach_enc_t *e,
   size_t block = mach_block_for_inst(e, def_index);
   if (block == SIZE_MAX)
     return false;
+  if (!mach_xblk_sib_lea_disabled() && e->sib_xblk_elidable &&
+      e->sib_xblk_elidable[vreg] && e->block_sole_pred) {
+    const nyr_mach_inst_t *def = &e->mach->insts[def_index];
+    bool found = false;
+    for (size_t b = 0; b < e->mach->block_len; ++b) {
+      if (b != block && e->block_sole_pred[b] != block)
+        continue;
+      const nyr_mach_block_t *blk = &e->mach->blocks[b];
+      size_t start = (b == block) ? def_index + 1 : blk->first_inst;
+      size_t end = blk->first_inst + blk->inst_count;
+      if (end > e->mach->inst_len)
+        end = e->mach->inst_len;
+      for (size_t i = start; i < end; ++i) {
+        const nyr_mach_inst_t *in = &e->mach->insts[i];
+        if (!mach_inst_uses_vreg(in, vreg))
+          continue;
+        bool is_load =
+            in->opcode == NYR_MACH_LOAD && mach_op_is_vreg(&in->src0, vreg);
+        bool is_store =
+            in->opcode == NYR_MACH_STORE && mach_op_is_vreg(&in->dst, vreg);
+        if (!is_load && !is_store)
+          return false;
+        if (!mach_sib_xblk_inputs_stable(e, def, def_index, i))
+          return false;
+        found = true;
+      }
+    }
+    return found;
+  }
   const mach_ref_extent_t *r = mach_ref_extents(e);
   if (r) {
     if (r[vreg].any <= def_index + 1 || r[vreg].non_address > def_index + 1)
@@ -17917,6 +18255,10 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
       free(e->loop_gpr);
       e->loop_gpr = NULL;
     }
+    free(e->sib_xblk_elidable);
+    e->sib_xblk_elidable = NULL;
+    free(e->block_sole_pred);
+    e->block_sole_pred = NULL;
     for (size_t i = 0; i < e->regalloc.segment_len; ++i) {
       nyr_mach_live_segment_t *seg = &e->regalloc.segments[i];
       if (seg->color < 0)

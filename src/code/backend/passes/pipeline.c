@@ -412,6 +412,7 @@ void nyr_reconcile_local_scalar_classes(nyr_func_t *f) {
 }
 
 bool nyr_loop_unswitch(nyr_func_t *f);
+bool nyr_loop_exit_eq_prop(nyr_func_t *f);
 bool nyr_iv_elim(nyr_func_t *f);
 bool nyr_gvn_pre(nyr_func_t *f);
 bool nyr_loop_vectorize(nyr_func_t *f);
@@ -1096,6 +1097,7 @@ static const nyr_pass_control_t nyr_pass_controls[] = {
     {nyr_irce, "irce"},
     {nyr_loop_idiom, "loop_idiom"},
     {nyr_loop_eq_step, "loop_eq_step"},
+    {nyr_loop_exit_eq_prop, "loop_exit_eq_prop"},
     {nyr_loop_memset, "loop_memset"},
     {nyr_loop_last_overwrite, "loop_last_overwrite"},
     {nyr_loop_rotate, "loop_rotate"},
@@ -2253,6 +2255,15 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_seq(f, post_per, 8, stats, dump, &ok);
       }
     }
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      uint64_t pre_eq_fp = nyr_debug_fingerprint(f);
+      nyr_run_pass(f, nyr_loop_exit_eq_prop, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_eq_fp) {
+        static bool (*const post_eq_o2[])(nyr_func_t *) = {
+            nyr_const_fold, nyr_copy_prop, nyr_dce};
+        nyr_run_seq(f, post_eq_o2, 3, stats, dump, &ok);
+      }
+    }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_loop_unroll_ssa, stats, dump, &ok);
     /*
@@ -2286,8 +2297,18 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
                    stats, dump, &ok);
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_iv_elim, stats, dump, &ok);
-    if (ok && !nyr_pass_stopped && nyr_has_loop(f))
+    if (ok && !nyr_pass_stopped && nyr_has_loop(f)) {
+      uint64_t pre_peel_fp = nyr_debug_fingerprint(f);
       nyr_run_pass(f, nyr_loop_peel, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_peel_fp) {
+        static bool (*const post_peel_o2[])(nyr_func_t *) = {
+            nyr_const_fold,       nyr_copy_prop, nyr_cfg_simplify,
+            nyr_dce,              nyr_loop_single_trip,
+            nyr_loop_unroll_tiny, nyr_const_fold, nyr_copy_prop,
+            nyr_dce};
+        nyr_run_seq(f, post_peel_o2, 9, stats, dump, &ok);
+      }
+    }
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
       nyr_run_pass(f, nyr_unroll_jam, stats, dump, &ok);
     if (ok && !nyr_pass_stopped && nyr_has_loop(f))
@@ -2438,6 +2459,15 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
        */
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_compact_if_sparse, stats, dump, &ok);
+      if (ok && !nyr_pass_stopped) {
+        uint64_t pre_eq_fp = nyr_debug_fingerprint(f);
+        nyr_run_pass(f, nyr_loop_exit_eq_prop, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped && nyr_debug_fingerprint(f) != pre_eq_fp) {
+          static bool (*const post_eq_o3[])(nyr_func_t *) = {
+              nyr_const_fold, nyr_copy_prop, nyr_dce};
+          nyr_run_seq(f, post_eq_o3, 3, stats, dump, &ok);
+        }
+      }
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_loop_unswitch, stats, dump, &ok);
       if (ok && !nyr_pass_stopped) {
@@ -2537,8 +2567,19 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
         nyr_run_pass(f, nyr_overflow_check_elim, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_cse, stats, dump, &ok);
-      if (ok && !nyr_pass_stopped)
+      if (ok && !nyr_pass_stopped) {
+        uint64_t pre_peel_fp = nyr_debug_fingerprint(f);
         nyr_run_pass(f, nyr_loop_peel, stats, dump, &ok);
+        if (ok && !nyr_pass_stopped &&
+            nyr_debug_fingerprint(f) != pre_peel_fp) {
+          static bool (*const post_peel_o3[])(nyr_func_t *) = {
+              nyr_const_fold,       nyr_copy_prop, nyr_cfg_simplify,
+              nyr_dce,              nyr_loop_single_trip,
+              nyr_loop_unroll_tiny, nyr_const_fold, nyr_copy_prop,
+              nyr_dce};
+          nyr_run_seq(f, post_peel_o3, 9, stats, dump, &ok);
+        }
+      }
       if (ok && !nyr_pass_stopped)
         nyr_run_pass(f, nyr_unroll_jam, stats, dump, &ok);
       if (ok && !nyr_pass_stopped)
@@ -2636,6 +2677,19 @@ static bool nyr_optimize_pipeline(nyr_func_t *f, nyr_opt_stats_t *stats,
           nyr_copy_prop,        nyr_gvn_pre,            nyr_range_check_fold,
           nyr_dce,              nyr_compact_if_sparse};
       nyr_run_seq(f, gvn_cleanup, 11, stats, dump, &ok);
+      /* Invariant: running iv_merge after address reassociation/GVN merges newly exposed constant-offset sibling IVs while preserving SSA verified by iv_merge's nyr_ir_verify. */
+      static _Atomic int no_late_ivm_cache = -1;
+      int no_late_ivm = no_late_ivm_cache;
+      if (no_late_ivm < 0) {
+        const char *env = getenv("NYTRIX_NO_LATE_IV_MERGE");
+        no_late_ivm = env && *env && strcmp(env, "0") != 0 ? 1 : 0;
+        no_late_ivm_cache = no_late_ivm;
+      }
+      if (ok && !nyr_pass_stopped && !no_late_ivm && nyr_has_loop(f)) {
+        static bool (*const late_ivm[])(nyr_func_t *) = {
+            nyr_iv_merge, nyr_addr_const_sink, nyr_dce};
+        nyr_run_seq(f, late_ivm, 3, stats, dump, &ok);
+      }
     }
     if (ok && !nyr_pass_stopped)
       nyr_run_pass(f, nyr_ipa_constprop, stats, dump, &ok);
