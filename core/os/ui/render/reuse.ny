@@ -13,6 +13,12 @@ module core.os.ui.render.reuse(
 use core
 use core.os.ui.render.dump as ui_profile
 use core.os.ui.render as gfx
+use core.os.ui.anim as anim
+
+def list input_flags = ["input_active", "ui_active"]
+def list motion_axes = ["mouse_dx", "mouse_dy", "scroll_dx", "scroll_dy", "scroll_z"]
+def list capture_flags = ["capture_active", "capture_request", "pending_capture", "auto_capture", "dump_suite", "batch_dump"]
+def list activity_flags = ["dynamic_active", "async_load", "startup_load", "animated", "animation_busy", "meters_active"]
 
 fn make() dict {
    "Creates frame-reuse controller state."
@@ -160,22 +166,21 @@ fn size_stable(dict st, any opts) bool {
 
 fn input_active(dict st, any opts) bool {
    "Returns whether input or scroll movement invalidates reuse."
-   events_seen(st) || _any_opt_bool(opts, ["input_active", "ui_active"]) ||
-   _any_opt_abs_gt(opts, ["mouse_dx", "mouse_dy", "scroll_dx", "scroll_dy", "scroll_z"], _opt_f64(opts, "input_epsilon", 0.001))
+   events_seen(st) || _any_opt_bool(opts, input_flags) ||
+   _any_opt_abs_gt(opts, motion_axes, _opt_f64(opts, "input_epsilon", 0.001))
 }
 
 fn capture_active(any opts) bool {
-   "Returns whether capture/dump work must force a full frame."
-   _any_opt_bool(opts, ["capture_active", "capture_request", "pending_capture", "auto_capture", "dump_suite", "batch_dump"])
+   "Returns whether capture or dump work must force a full frame."
+   _any_opt_bool(opts, capture_flags)
 }
 
 fn dynamic_active(any opts) bool {
-   "Returns whether animation or loading must force a full frame."
-   def static_pose = _opt_bool(opts, "static_pose_ready", false) && !_opt_bool(opts, "animated", false)
-   if static_pose {
-      return _any_opt_bool(opts, ["dynamic_active", "async_load", "startup_load", "animated"])
-   }
-   _any_opt_bool(opts, ["dynamic_active", "async_load", "startup_load", "animated"]) ||
+   "A static 3D pose does not imply a static UI."
+   if _any_opt_bool(opts, activity_flags) { return true }
+   def animator = is_dict(opts) ? opts.get("animator", nil) : nil
+   if is_dict(animator) && anim.busy(animator) { return true }
+   if _opt_bool(opts, "static_pose_ready", false) { return false }
    _opt_int(opts, "animation_count", 0) > 0 ||
    _opt_int(opts, "skin_count", 0) > 0 ||
    _opt_int(opts, "morph_target_count", 0) > 0

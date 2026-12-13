@@ -11,7 +11,9 @@ use core
 use core.os.ui.render.viewer.gui as gui
 def initial = gui.accent()
 assert(is_list(initial) && initial.len == 4, "default palette exists")
-assert(float(initial.get(0)) == 0.714 && float(initial.get(2)) == 1.0, "default accent is the shared violet")
+use core.os.ui.theme as appearance
+assert(gui.theme()==appearance.preferred(), "startup theme follows saved preference")
+assert(gui.set_theme("Obsidian Slate"), "select slate")
 def dim = gui.theme_color("text_dim")
 def txt = gui.theme_color("text")
 def danger = gui.theme_color("danger")

@@ -1,0 +1,38 @@
+shape idle_motion {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui animation]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "IDLE-MOTION-OK"
+  source ny <<'NY'
+use core
+use core.os.ui.anim as anim
+use core.os.ui.render.reuse as reuse
+def a=anim.animator()
+def state=reuse.make()
+mut opts={"enabled":true,"warmup":1,"gui_frame":true,"win_w":640,"win_h":480,
+   "static_pose_ready":true,"skin_count":1,"animator":a}
+assert(reuse.candidate(state,opts),"static scene is reusable")
+anim.step(a,0.016)
+anim.value(a,"toggle",0.0)
+anim.step(a,0.016)
+anim.value(a,"toggle",1.0)
+assert(anim.busy(a) && !reuse.candidate(state,opts),"redraw moving control")
+mut i=0
+while anim.busy(a) && i<180 {
+   anim.step(a,0.016)
+   anim.value(a,"toggle",1.0)
+   i+=1
+}
+assert(reuse.candidate(state,opts),"idle after settling")
+for key in ["animation_busy","meters_active","animated","input_active","capture_request","startup_load"] {
+   opts[key]=true
+   assert(!reuse.candidate(state,opts),"activity interrupts reuse")
+   opts[key]=false
+   assert(reuse.candidate(state,opts),"idle again")
+}
+print("IDLE-MOTION-OK")
+NY
+}

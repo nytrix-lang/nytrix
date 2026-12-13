@@ -14,6 +14,7 @@ shape gui-toolkit-widgets {
 ;; fields, the disabled scope, tables, drag and drop, item status, themes.
 use core
 use core.os.ui.render as gfx
+use core.os.ui.theme as appearance
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.window.consts
 
@@ -364,7 +365,7 @@ chk(!gui.drag_active(), "drag ends after the release")
 ;; --- status
 chk(bool(R.get("status_ok", false)) && !bool(R.get("status_bad", true)), "item_status accepts known kinds only")
 ;; --- themes
-chk(gui.theme() == "dark" && gui.set_theme("light") && gui.theme() == "light", "light theme selects")
+chk(gui.theme()==appearance.preferred() && gui.set_theme("light") && gui.theme() == "light", "light theme selects")
 def lt, lw = gui.theme_color("text"), gui.theme_color("window")
 chk(float(lt.get(0)) < 0.3 && float(lw.get(0)) > 0.8, "light theme has dark text on a light surface")
 chk(!gui.set_theme("neon") && gui.theme() == "light", "unknown theme is rejected")

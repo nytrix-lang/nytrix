@@ -1028,6 +1028,7 @@ fn _editor_reuse_opts(f64 sw, f64 sh) dict {
    opts["input_active"] = bool(_editor_get("frame_events_seen"))
    ;; Dynamic state probing is unnecessary when present-only reuse is disabled.
    if reuse_enabled {
+      opts["animation_busy"] = gui.animation_busy()
       opts["dynamic_active"] = bool(_editor_get("perf_visible")) || _editor_dynamic_ui_active()
    } else {
       opts["dynamic_active"] = false

@@ -3,9 +3,11 @@
 ;; References:
 ;; - core.os.ui.render.viewer.batch
 ;; - core.os.ui.window
-module core.os.ui.render.viewer.gui(paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
+module core.os.ui.render.viewer.gui(paint_rect, paint_text, item_hovered, mouse_xy, remaining_w, set_enabled, enabled, set_scale, scale, set_fonts, set_accent, accent, theme_color, theme_color_alpha, set_theme_color, generate_palette, apply_palette, button_style_map, export_theme, save_theme_file, load_theme_file, watch_theme_file, unwatch_theme_file, poll_theme_file, theme_editor, set_debug_overlay, debug_overlay, rect, inset, center_rect, clamp_rect, split_cols, split_rows, apply_window_rect, apply_window_rect_if_visible, tile_editor_shell, tile_editor_shell_preset, prepare_input, feed_event, feed_touch, take_touch_gestures, key_pressed, begin_frame, end_frame, reset_state, accessibility_tree, accessibility_action, animate_value, animation_busy, overlay_offset, list_view, dialog_open, dialog_close, dialog_is_open, message_dialog, text_input_dialog, file_dialog, icon_pack_load, icon_pack_save, icon_pack_clear, icon_pack_count, icon_pack_glyph, icon_pack_text, icon_pack_define, wants_mouse, wants_keyboard, hit_test, suppress_mouse_clicks, hovered_id, active_id, focused_id, mouse_down, mouse_press_seq, last_item_rect, focus_window, request_focus, clear_focus, show_window, window_visible, window_closed, set_window_pos, set_window_size, window_rect, reset_window_scroll, warm_text_pipeline, begin_window, end_window, begin_scroll_area, set_scroll_area_content_hint, scroll_area_ensure_visible, end_scroll_area, scroll_area_scroll_y, scroll_area_visible_h, push_clip_rect, pop_clip_rect, same_line, spacing, spacer_px, reset_cursor, layout_gap, remaining_h, text, label, text_colored, property_row, title_input_text, button, button_at, draw_flex_commands, measure_flex_text, small_button, image, icon_button, selectable, selectable_file, input_text, checkbox, toggle, radio_button, tab_strip, tab_strip_slot, combo_box, slider_float, slider_int, progress_bar, stat_card, plot_lines, grid_canvas, node_canvas, collapsing_header, color_edit4, color_picker4, set_headless_input, set_theme, theme, theme_picker, push_id, pop_id, indent, unindent, layout_row, begin_columns, next_column, end_columns, begin_disabled, end_disabled, item_status, tooltip, set_tooltip_delay, open_popup, close_popup, close_all_popups, popup_open, any_popup_open, begin_popup, end_popup, begin_menu_bar, end_menu_bar, begin_menu, end_menu, menu_item, menu_separator, begin_context_menu, tree_node, tree_pop, drag_float, drag_int, begin_table, table_next_row, table_next_column, table_text, table_row_clicked, table_sort_column, table_sort_descending, end_table, drag_source, drop_target, drag_active, last_item_id, dockspace, dock_window, undock_window, window_docked, dock_windows, dock_split_ratio, dock_layout_save, dock_layout_load, dock_spacer_rect, panel_state)
 use core
 use core.os.ui.anim as ui_anim
+use core.os.ui.theme as appearance
+use core.os.ui.render.viewer.widgets as viewer_widgets
 use core.math
 use core.os.ui.window.consts
 use core.os.ui.render
@@ -172,7 +174,7 @@ mut _tbl_n, _tbl_col, _tbl_row = 0, -1, -1
 mut _tbl_x, _tbl_w, _tbl_row_y, _tbl_row_bottom, _tbl_row_h = 0.0, 0.0, 0.0, 0.0, 0.0
 mut _tbl_base_x, _tbl_base_w = 0.0, 0.0
 mut _tbl_row_hit = false
-mut _theme_name = "dark"
+mut _theme_name = "Obsidian Slate"
 mut _theme_button_styles = dict(0)
 mut _theme_file_path = ""
 mut _theme_file_snapshot = ""
@@ -205,15 +207,15 @@ def int _TEXT_COPY = -9002
 def int _TEXT_CUT = -9003
 def int _TEXT_PASTE = -9004
 mut _theme_dirty, _theme_ready = true, false
-mut _accent_rgba = [0.714, 0.627, 1.000, 1.00]
-mut _press_rgba = [0.290, 0.243, 0.447, 1.00]
-mut _window_bg_rgba = [0.020, 0.020, 0.024, 1.00]
-mut _window_body_rgba = [0.031, 0.031, 0.039, 0.98]
-mut _window_hdr_rgba = [0.055, 0.055, 0.067, 1.00]
-mut _panel_rgba = [0.067, 0.067, 0.082, 1.00]
-mut _panel_hover_rgba = [0.102, 0.102, 0.125, 1.00]
-mut _panel_active_rgba = [0.141, 0.141, 0.173, 1.00]
-mut _popup_rgba = [0.047, 0.047, 0.059, 1.00]
+mut _accent_rgba = nil
+mut _press_rgba = nil
+mut _window_bg_rgba = nil
+mut _window_body_rgba = nil
+mut _window_hdr_rgba = nil
+mut _panel_rgba = nil
+mut _panel_hover_rgba = nil
+mut _panel_active_rgba = nil
+mut _popup_rgba = nil
 
 fn _ensure_text_caches() any {
    if _text_caches_ready { return 0 }
@@ -245,13 +247,13 @@ fn _ui_text(any txt) str {
    is_str(s) ? s : ""
 }
 
-mut _border_rgba = [0.149, 0.149, 0.180, 1.00]
-mut _text_rgba = [0.941, 0.941, 0.953, 1.00]
-mut _text_dim_rgba = [0.643, 0.643, 0.682, 1.00]
-mut _ok_rgba = [0.545, 0.863, 0.604, 1.00]
-mut _warn_rgba = [0.949, 0.784, 0.475, 1.00]
-mut _danger_rgba = [1.000, 0.478, 0.420, 1.00]
-mut _text_faint_rgba = [0.435, 0.435, 0.478, 1.00]
+mut _border_rgba = nil
+mut _text_rgba = nil
+mut _text_dim_rgba = nil
+mut _ok_rgba = nil
+mut _warn_rgba = nil
+mut _danger_rgba = nil
+mut _text_faint_rgba = nil
 mut _accent_u32 = 0
 mut _accent_soft_u32 = 0
 mut _press_u32 = 0
@@ -641,22 +643,7 @@ fn tile_editor_shell_preset(str name, f64 ww, f64 wh, f64 gap=10.0) dict {
 }
 
 fn _ensure_theme_colors() any {
-   if !is_list(_accent_rgba) { _accent_rgba = [0.714, 0.627, 1.000, 1.00] }
-   if !is_list(_press_rgba) { _press_rgba = [0.290, 0.243, 0.447, 1.00] }
-   if !is_list(_window_bg_rgba) { _window_bg_rgba = [0.020, 0.020, 0.024, 1.00] }
-   if !is_list(_window_body_rgba) { _window_body_rgba = [0.031, 0.031, 0.039, 0.98] }
-   if !is_list(_window_hdr_rgba) { _window_hdr_rgba = [0.055, 0.055, 0.067, 1.00] }
-   if !is_list(_panel_rgba) { _panel_rgba = [0.067, 0.067, 0.082, 1.00] }
-   if !is_list(_panel_hover_rgba) { _panel_hover_rgba = [0.102, 0.102, 0.125, 1.00] }
-   if !is_list(_panel_active_rgba) { _panel_active_rgba = [0.141, 0.141, 0.173, 1.00] }
-   if !is_list(_popup_rgba) { _popup_rgba = [0.047, 0.047, 0.059, 1.00] }
-   if !is_list(_border_rgba) { _border_rgba = [0.149, 0.149, 0.180, 1.00] }
-   if !is_list(_text_rgba) { _text_rgba = [0.941, 0.941, 0.953, 1.00] }
-   if !is_list(_text_dim_rgba) { _text_dim_rgba = [0.643, 0.643, 0.682, 1.00] }
-   if !is_list(_ok_rgba) { _ok_rgba = [0.545, 0.863, 0.604, 1.00] }
-   if !is_list(_warn_rgba) { _warn_rgba = [0.949, 0.784, 0.475, 1.00] }
-   if !is_list(_danger_rgba) { _danger_rgba = [1.000, 0.478, 0.420, 1.00] }
-   if !is_list(_text_faint_rgba) { _text_faint_rgba = [0.435, 0.435, 0.478, 1.00] }
+   if !is_list(_accent_rgba) { _ = set_theme(appearance.preferred()) }
    0
 }
 
@@ -720,7 +707,7 @@ fn apply_palette(any palette) bool {
    for key in keys { if key != "press" { set_theme_color(to_str(key), palette.get(key)) } }
    _press_rgba = _palette_color(palette.get("press"))
    _theme_button_styles = dict(0)
-   _window_bg_rgba = _palette_color(palette.get("window"))
+   _window_bg_rgba = _palette_color(palette.get("bg_canvas",palette.get("window")))
    _theme_name = "custom"
    _theme_dirty = true
    true
@@ -728,9 +715,10 @@ fn apply_palette(any palette) bool {
 
 fn _theme_refresh() any {
    ;; Packs the semantic palette once per change. Widgets read only the packed
-   ;; tokens below, so a theme is these fifteen RGBA lists and nothing else.
+   ;; tokens below, including the canvas for focused text fields.
    if !_theme_dirty && _theme_ready { return 0 }
    _ensure_theme_colors()
+   viewer_widgets.apply_colors(export_theme().get("parts"))
    _accent_u32 = _theme_pack(_accent_rgba)
    _press_u32 = _theme_pack(_press_rgba)
    _press_soft_u32 = color_pack(float(_press_rgba.get(0, 0.0)), float(_press_rgba.get(1, 0.0)), float(_press_rgba.get(2, 0.0)), 0.58)
@@ -764,21 +752,22 @@ fn _theme_refresh() any {
 
 fn _theme_token_index(str name) int {
    ;; One table for both the getter and the setter, aliases included.
-   if name == "text" { return 0 }
-   if name == "text_dim" || name == "muted" { return 1 }
-   if name == "text_faint" || name == "faint" || name == "disabled" { return 2 }
+   if name == "text_primary" || name == "text" { return 0 }
+   if name == "text_secondary" || name == "text_dim" || name == "muted" { return 1 }
+   if name == "text_muted" || name == "text_faint" || name == "faint" || name == "disabled" { return 2 }
    if name == "accent" || name == "info" { return 3 }
    if name == "ok" || name == "success" { return 4 }
    if name == "warn" || name == "warning" { return 5 }
    if name == "danger" || name == "error" { return 6 }
-   if name == "surface" || name == "panel" { return 7 }
+   if name == "surface_control" || name == "surface" || name == "panel" { return 7 }
    if name == "surface_hover" { return 8 }
    if name == "surface_active" { return 9 }
-   if name == "window" { return 10 }
-   if name == "header" { return 11 }
-   if name == "popup" { return 12 }
-   if name == "border" { return 13 }
+   if name == "surface_dock" || name == "window" { return 10 }
+   if name == "surface_panel" || name == "header" { return 11 }
+   if name == "surface_popover" || name == "popup" { return 12 }
+   if name == "divider" || name == "border" { return 13 }
    if name == "press" { return 14 }
+   if name == "bg_canvas" { return 15 }
    -1
 }
 
@@ -800,6 +789,7 @@ fn theme_color(str name) list {
    if idx == 12 { return _popup_rgba }
    if idx == 13 { return _border_rgba }
    if idx == 14 { return _press_rgba }
+   if idx == 15 { return _window_bg_rgba }
    _text_rgba
 }
 
@@ -832,6 +822,7 @@ fn set_theme_color(str name, list rgba) bool {
    elif idx == 11 { _window_hdr_rgba = c }
    elif idx == 12 { _popup_rgba = c }
    elif idx == 13 { _border_rgba = c }
+   elif idx == 15 { _window_bg_rgba = c }
    else { _press_rgba = c }
    _theme_dirty = true
    true
@@ -5739,44 +5730,26 @@ fn _overlay_tag(str txt, f64 x, f64 y, int edge) any {
 
 ;; ---- themes ---------------------------------------------------------------
 fn set_theme(str name) bool {
-   "Selects a built-in palette: \"dark\" (default) or \"light\". Token overrides made with set_theme_color are replaced."
-   if name == "light" {
-      _accent_rgba = [0.380, 0.270, 0.800, 1.00]
-      _press_rgba = [0.760, 0.710, 0.950, 1.00]
-      _window_bg_rgba = [0.930, 0.930, 0.950, 1.00]
-      _window_body_rgba = [0.965, 0.965, 0.975, 0.98]
-      _window_hdr_rgba = [0.900, 0.900, 0.925, 1.00]
-      _panel_rgba = [0.915, 0.915, 0.935, 1.00]
-      _panel_hover_rgba = [0.870, 0.870, 0.900, 1.00]
-      _panel_active_rgba = [0.810, 0.810, 0.860, 1.00]
-      _popup_rgba = [0.985, 0.985, 0.990, 1.00]
-      _border_rgba = [0.740, 0.740, 0.790, 1.00]
-      _text_rgba = [0.090, 0.090, 0.120, 1.00]
-      _text_dim_rgba = [0.330, 0.330, 0.390, 1.00]
-      _text_faint_rgba = [0.550, 0.550, 0.610, 1.00]
-      _ok_rgba = [0.100, 0.520, 0.240, 1.00]
-      _warn_rgba = [0.660, 0.430, 0.020, 1.00]
-      _danger_rgba = [0.780, 0.160, 0.120, 1.00]
-   } elif name == "dark" {
-      _accent_rgba = [0.714, 0.627, 1.000, 1.00]
-      _press_rgba = [0.290, 0.243, 0.447, 1.00]
-      _window_bg_rgba = [0.020, 0.020, 0.024, 1.00]
-      _window_body_rgba = [0.031, 0.031, 0.039, 0.98]
-      _window_hdr_rgba = [0.055, 0.055, 0.067, 1.00]
-      _panel_rgba = [0.067, 0.067, 0.082, 1.00]
-      _panel_hover_rgba = [0.102, 0.102, 0.125, 1.00]
-      _panel_active_rgba = [0.141, 0.141, 0.173, 1.00]
-      _popup_rgba = [0.047, 0.047, 0.059, 1.00]
-      _border_rgba = [0.149, 0.149, 0.180, 1.00]
-      _text_rgba = [0.941, 0.941, 0.953, 1.00]
-      _text_dim_rgba = [0.643, 0.643, 0.682, 1.00]
-      _text_faint_rgba = [0.435, 0.435, 0.478, 1.00]
-      _ok_rgba = [0.545, 0.863, 0.604, 1.00]
-      _warn_rgba = [0.949, 0.784, 0.475, 1.00]
-      _danger_rgba = [1.000, 0.478, 0.420, 1.00]
-   } else {
-      return false
-   }
+   "Switch built-in palette without writing user preferences."
+   def palette = appearance.palette(name)
+   if !is_dict(palette) || palette.len == 0 { return false }
+   viewer_widgets.apply_colors(palette)
+   _accent_rgba = palette.get("accent")
+   _press_rgba = palette.get("press")
+   _window_bg_rgba = palette.get("bg_canvas")
+   _window_body_rgba = palette.get("window")
+   _window_hdr_rgba = palette.get("header")
+   _panel_rgba = palette.get("surface")
+   _panel_hover_rgba = palette.get("surface_hover")
+   _panel_active_rgba = palette.get("surface_active")
+   _popup_rgba = palette.get("popup")
+   _border_rgba = palette.get("border")
+   _text_rgba = palette.get("text")
+   _text_dim_rgba = palette.get("text_dim")
+   _ok_rgba = palette.get("ok")
+   _warn_rgba = palette.get("warn")
+   _danger_rgba = palette.get("danger")
+   _text_faint_rgba = palette.get("text_faint")
    _theme_name = name
    _theme_button_styles = dict(0)
    _theme_file_path = ""
@@ -5785,7 +5758,19 @@ fn set_theme(str name) bool {
    true
 }
 
-fn theme() str { "Returns the name of the active built-in palette." _theme_name }
+fn theme() str { _ensure_theme_colors() _theme_name }
+
+fn theme_picker(str id) bool {
+   "Persist only an explicit selection. Programmatic changes and imported themes stay local."
+   def current = appearance.index(theme())
+   def choices = current<0 ? clone(appearance.names).append(_theme_name) : appearance.names
+   def selected = combo_box(id, "Theme", choices, current<0 ? appearance.names.len : current, 0.0, 5)
+   if selected<0 || selected==current || selected>=appearance.names.len { return false }
+   def name = to_str(appearance.names[selected])
+   if !set_theme(name) { return false }
+   if !appearance.remember(name) { text_colored("Could not save theme preference.", "warn") }
+   true
+}
 
 fn _theme_file_color_valid(any value) bool {
    if !is_list(value) || value.len != 4 { return false }
@@ -5827,7 +5812,8 @@ fn _theme_file_apply(str source) bool {
    if !is_dict(parts) { return false }
    def token_names = ["text", "text_dim", "text_faint", "accent", "ok", "warn", "danger", "surface", "surface_hover", "surface_active", "window", "header", "popup", "border", "press"]
    for token in token_names { if !_theme_file_color_valid(parts.get(to_str(token), nil)) { return false } }
-   for key in parts.keys() { if !token_names.contains(to_str(key)) { return false } }
+   if parts.contains("bg_canvas") && !_theme_file_color_valid(parts.get("bg_canvas")) { return false }
+   for key in parts.keys() { if key!="bg_canvas" && !token_names.contains(to_str(key)) { return false } }
    mut state_styles = dict(8)
    def states = doc.get("states", dict(0))
    if !_theme_file_states_valid(states) { return false }
@@ -5835,6 +5821,7 @@ fn _theme_file_apply(str source) bool {
    ;; All input is validated before mutating the live palette.
    for token in token_names { set_theme_color(to_str(token), parts.get(to_str(token))) }
    _theme_name = name
+   _window_bg_rgba = _palette_color(parts.get("bg_canvas", parts.get("window")))
    _theme_button_styles = state_styles
    _theme_dirty = true
    true
@@ -5844,6 +5831,7 @@ fn export_theme() dict {
    "Returns the active theme as versioned parts plus button-state styles in the nytrix-ui-theme JSON schema."
    def token_names = ["text", "text_dim", "text_faint", "accent", "ok", "warn", "danger", "surface", "surface_hover", "surface_active", "window", "header", "popup", "border", "press"]
    mut parts = dict(20)
+   parts["bg_canvas"] = theme_color("bg_canvas")
    for token in token_names { parts[to_str(token)] = theme_color(to_str(token)) }
    {"format": "nytrix-ui-theme", "version": 1, "name": _theme_name, "parts": parts, "states": {"button": _theme_button_styles}}
 }
@@ -6097,8 +6085,8 @@ fn theme_editor(any id, str path="") dict {
    def editor_id = _wid(id)
    def opened = begin_window(id, "Theme Editor", 24.0, 24.0, 410.0, 650.0)
    if !opened { return {"open": window_visible(id), "path": file_path, "saved": false, "watched": false} }
-   text("Theme: " + _theme_name)
-   def parts = ["text", "text_dim", "text_faint", "accent", "ok", "warn", "danger", "surface", "surface_hover", "surface_active", "window", "header", "popup", "border", "press"]
+   _ = theme_picker(to_str(id) + ".theme")
+   def parts = ["bg_canvas", "text", "text_dim", "text_faint", "accent", "ok", "warn", "danger", "surface", "surface_hover", "surface_active", "window", "header", "popup", "border", "press"]
    mut part_idx = int(_state_get_num(editor_id, "part", 0.0))
    part_idx = combo_box(to_str(id) + ".part", "Semantic color", parts, part_idx)
    _state_set_num(editor_id, "part", float(part_idx))

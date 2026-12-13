@@ -1,0 +1,53 @@
+shape gui_studio_palettes {
+  family "probe-suite"
+  generator "regression"
+  features [ny ui gui theme]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  expect compile_and_run
+  expect_stdout "STUDIO-PALETTES-OK"
+  source ny <<'NY'
+use core
+use core.math (pow,abs)
+use core.os.ui.theme as appearance
+use core.os.ui.render.viewer.widgets as widgets
+use core.os.ui.render.viewer.gui as gui
+
+fn linear(f64 c) f64 {
+   c<=0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4)
+}
+
+fn light(str key) f64 {
+   def c=gui.theme_color(key)
+   linear(float(c[0]))*0.2126+linear(float(c[1]))*0.7152+linear(float(c[2]))*0.0722
+}
+
+fn contrast(str key,f64 bg) f64 {
+   def ink=light(key)
+   ink>bg ? (ink+0.05)/(bg+0.05) : (bg+0.05)/(ink+0.05)
+}
+
+assert(appearance.names.len==4,"four built-ins")
+for name in appearance.names {
+   assert(gui.set_theme(name) && gui.theme()==name,"switch in place")
+   def ink=gui.theme_color("text")
+   assert(abs(float(widgets.C_TEXT[0])-float(ink[0]))<1e-6,"viewer widgets follow live changes")
+   mut last=0.0
+   for role in ["bg_canvas","surface_dock","surface_panel","surface_control","surface_popover"] {
+      def bg=light(role)
+      assert(bg>last && bg<1.0,"ordered elevations")
+      last=bg
+      for token in ["text_primary","text_secondary","text_muted"] {
+         assert(contrast(token,bg)>=4.5,name+" "+role+" "+token)
+      }
+      for token in ["accent","ok","warn","danger","info"] {
+         assert(contrast(token,bg)>=3.0,name+" "+role+" "+token)
+      }
+   }
+   def divider=gui.theme_color("divider")
+   assert(abs(float(divider[3])-(name=="Daylight Studio" ? 0.09 : 0.08))<1e-6,"divider opacity")
+   assert(light("surface_control")==light("surface") && light("text_primary")==light("text"),"component aliases")
+}
+print("STUDIO-PALETTES-OK")
+NY
+}

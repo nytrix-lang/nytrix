@@ -41,8 +41,8 @@ use core.os.ui.assets.batch as asset_batch
 use core.os.ui.render.viewer.bootstrap as ui_bootstrap
 use core.os.ui.render.viewer.engine.browser as viewer_browser
 use core.os.ui.render.viewer.engine.catalog as viewer_catalog
-use core.os.ui.render.viewer.engine.cli as viewer_cli
 use core.os.ui.render.viewer.engine.museum as museum
+use core.os.ui.render.viewer.engine.cli as viewer_cli
 use core.os.ui.render.viewer.dock as ui_editor
 use core.os.ui.render.viewer.engine.editor.chrome as demo_editor
 use core.os.ui.render.viewer.engine.hierarchy as viewer_hierarchy
@@ -1766,7 +1766,6 @@ fn _init_fonts() {
          " ui_filter=" + to_str(ui_font_filter) +
          " title_filter=" + to_str(title_font_filter))
    }
-   if _preferences.get("studio_theme",true) { demo_editor.apply_studio_theme() }
    def editor_paths = ui_assets.EDITOR_FONT_CANDIDATES
    def label_paths = ["/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -4512,6 +4511,7 @@ fn _idle_opts(gui_now_frame, want_auto_capture=false) dict {
    opts["async_load"] = _scene_load_async_active()
    opts["startup_load"] = _startup_post_load_pending
    opts["dynamic_active"] = _gui_show_gallery || _gui_show_probe || _gui_show_profiler || _gui_asset_load_wait_mouse_up
+   opts["animation_busy"] = gui.animation_busy() || preview.busy() || simulation.playing(active_scene)
    opts["animated"] = anim_live
    opts["static_pose_ready"] = static_pose_ready
    opts["animation_count"] = (static_pose_ready || !anim_live) ? 0 : _anim_count

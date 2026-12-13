@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.editor.mod
 ;; - core.os.ui.render.viewer.engine.editor.mod
-module core.os.ui.render.viewer.engine.editor.chrome(apply_studio_theme, EDITOR_TAB_ITEMS, SHOT_PRESET_ITEMS, graph_node, graph_nodes, graph_links, selected_graph_node, standalone_now, standalone_rect, visibility_changed, visibility_snapshot, chrome_metrics, draw_header, draw_footer, draw_style_tab, draw_layout_tab, draw_graph_body)
+module core.os.ui.render.viewer.engine.editor.chrome(EDITOR_TAB_ITEMS, SHOT_PRESET_ITEMS, graph_node, graph_nodes, graph_links, selected_graph_node, standalone_now, standalone_rect, visibility_changed, visibility_snapshot, chrome_metrics, draw_header, draw_footer, draw_style_tab, draw_layout_tab, draw_graph_body)
 use core
 use core.math (clamp)
 use core.os.ui.render.viewer.gui as gui
@@ -26,22 +26,6 @@ def SHOT_PRESET_ITEMS = [
    "inspector_scene", "inspector_settings",
    "graph", "profiler"
 ]
-
-fn apply_studio_theme() {
-   "Set engine-only defaults once. Theme panel changes persist across frames."
-   gui.set_theme_color("window", [0.063,0.090,0.110,1.0])
-   gui.set_theme_color("header", [0.084,0.122,0.149,1.0])
-   gui.set_theme_color("surface", [0.098,0.141,0.169,1.0])
-   gui.set_theme_color("surface_hover", [0.126,0.181,0.211,1.0])
-   gui.set_theme_color("surface_active", [0.155,0.239,0.263,1.0])
-   gui.set_theme_color("popup", [0.084,0.122,0.149,1.0])
-   gui.set_theme_color("border", [0.192,0.263,0.298,1.0])
-   gui.set_theme_color("press", [0.112,0.267,0.268,1.0])
-   gui.set_theme_color("text", [0.902,0.937,0.941,1.0])
-   gui.set_theme_color("text_dim", [0.679,0.748,0.785,1.0])
-   gui.set_theme_color("text_faint", [0.520,0.607,0.645,1.0])
-   gui.set_theme_color("warn", [0.949,0.671,0.420,1.0])
-}
 
 fn graph_node(any title, any x, any y, any inputs, any outputs, any selected=false, any w=180.0) dict { ui_app.app_graph_node(title, x, y, inputs, outputs, selected, w) }
 
@@ -272,15 +256,20 @@ fn draw_footer(any last_dump_path, any last_probe_text, bool trace=false, any ed
 }
 
 fn draw_style_tab(dict st) dict {
-   "Draws draw style tab."
+   "Live workspace style settings."
    mut out = st
+   if gui.theme_picker("studio_palette") {
+      out["accent"] = gui.accent()
+      out["bg"] = gui.theme_color("bg_canvas")
+      out["bg_changed"] = true
+   }
    out["scale"] = gui.slider_float("ui_scale", "UI Scale", float(st.get("scale", 1.0)), 0.70, 1.80)
    out["gap"] = float(gui.slider_int("layout_gap", "Panel Gap", int(st.get("gap", 0.0)), 0, 16))
    def bg0 = colorpicker.rgba(st.get("bg", [0.0, 0.0, 0.0, 1.0]), [0.0, 0.0, 0.0, 1.0])
    def accent0 = colorpicker.rgba(st.get("accent", [0.76, 0.76, 0.76, 1.0]), [0.76, 0.76, 0.76, 1.0])
    out["bg"] = colorpicker.edit4("clear_color", "Clear Color", bg0, [0.0, 0.0, 0.0, 1.0])
    out["accent"] = colorpicker.edit4("accent_color", "UI Accent", accent0, [0.76, 0.76, 0.76, 1.0])
-   out["bg_changed"] = colorpicker.changed(bg0, out.get("bg", bg0))
+   out["bg_changed"] = bool(out.get("bg_changed",false)) || colorpicker.changed(bg0, out.get("bg", bg0))
    out["accent_changed"] = colorpicker.changed(accent0, out.get("accent", accent0))
    out
 }
