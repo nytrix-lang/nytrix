@@ -494,6 +494,7 @@ void ny_proof_debug(int level, const char *fmt, ...);
  * ranges; unknown results fall through to the existing const-eval path.
  * `cex` (optional) receives a counterexample description when the solver
  * finds one. */
+extern int ny_proof_lemma_active;
 bool ny_proof_try_solver(codegen_t *cg, scope *scopes, size_t depth,
                          expr_t *proposition, char *cex, size_t cex_cap);
 /* Requires-call proof variant: every arithmetic intermediate must fit i64. */

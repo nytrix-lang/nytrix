@@ -1472,8 +1472,7 @@ static void hm_env_push_ctx(ny_hm_env_list *env, const char *name,
  */
 static inline uint32_t hm_name_hash(const char *name) {
   uint32_t h = 2166136261u;
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-    h = (h ^ *p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   return h | 1u;
 }
 
@@ -9042,6 +9041,43 @@ static ny_hm_type_t *hm_infer_expr_impl(ny_hm_state_t *hm, ny_hm_env_list *env,
           return hm_call_function_type(hm, env, local, &e->as.call.args, e->tok,
                                        self_name, "local call");
       }
+      /*
+       * A same-file declaration placed after the call shadows an imported
+       * function only from that point on: call lowering and comptime
+       * evaluation bind the earlier call to the import. Type it the same
+       * way, or `unwrap(ok(41)) + 1` above a local `fn unwrap() int` adds
+       * to core.unwrap's boxed result as if it were a raw int.
+       */
+      if (name && !strchr(name, '.') && hm && hm->ctx && hm->ctx->cg &&
+          e->tok.filename) {
+        ny_hm_scheme_t *declared = hm_find_scheme(hm, name);
+        if (declared && declared->stmt && declared->stmt->kind == NY_S_FUNC &&
+            !ny_is_stdlib_tok(declared->stmt->tok) &&
+            declared->stmt->tok.filename &&
+            strcmp(declared->stmt->tok.filename, e->tok.filename) == 0 &&
+            declared->stmt->tok.line > e->tok.line) {
+          fun_sig *imported =
+              lookup_use_module_fun(hm->ctx->cg, name, e->as.call.args.len);
+          if (imported && imported->name && imported->stmt_t &&
+              imported->stmt_t != declared->stmt &&
+              hm_find_scheme(hm, imported->name)) {
+            /* Typed as a dynamic value: the import's own scheme names its
+             * types by their defining module, which the caller's
+             * annotations may spell unqualified. Arguments still infer. */
+            for (size_t ai = 0; ai < e->as.call.args.len; ++ai)
+              (void)hm_infer_expr_dynamic_literal_ok(
+                  hm, env, e->as.call.args.data[ai].val, self_name, true);
+            ny_hm_type_t *result = hm_any(hm);
+            /* Replace a binding an earlier pass made to the later
+             * declaration; persisting keeps an existing target. */
+            e->semantic.canonical_callee =
+                ny_intern_get(ny_intern_cstr(imported->name));
+            e->semantic.canonical_callee_stmt = imported->stmt_t;
+            hm_note_stmt_needed(hm, imported->stmt_t);
+            return result;
+          }
+        }
+      }
       ny_hm_type_t *result = hm_call_named(hm, env, name, NULL,
                                            &e->as.call.args, e->tok, self_name);
       hm_persist_named_call_target(hm, e, name, self_name);
@@ -10095,10 +10131,7 @@ static _Thread_local struct {
 } hm_method_index;
 
 static size_t hm_method_hash(const char *s) {
-  size_t h = 2166136261u;
-  for (; *s; ++s)
-    h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
+  return ny_fnv1a32_str(NY_FNV1A32_OFFSET_BASIS, s);
 }
 
 static int32_t hm_method_first(ny_hm_state_t *hm, const char *method) {

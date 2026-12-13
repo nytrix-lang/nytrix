@@ -1,0 +1,62 @@
+shape comptime_template_param_assign {
+  family "runtime/compiler"
+  generator "regression"
+  features ["ny", "comptime", "globals"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-only -O2; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_message "TEMPLATE-PARAM-ASSIGN-OK"
+  source ny <<'NY'
+use core
+
+;; A bare template parameter that names a global is read as that global, and
+;; must be written as it too. The assignment used to create a local named
+;; after the parameter, so a lazily created cache (Vulkan pipelines) was
+;; rebuilt on every call and the global stayed empty.
+mut int made = 0
+mut int cached_a = 0
+mut int cached_b = 0
+mut int counter = 10
+
+fn make() int {
+   made += 1
+   made * 100
+}
+
+comptime template ensure(name, slot) {
+   fn ${name}() int {
+      if slot { return slot }
+      slot = make()
+      slot
+   }
+}
+
+comptime template bump(name, slot) {
+   fn ${name}() int {
+      slot += 5
+      slot
+   }
+}
+
+comptime template local_shadow(name, slot) {
+   fn ${name}() int {
+      mut copy = slot
+      copy = copy + 1
+      copy
+   }
+}
+
+comptime emit ensure(ensure_a, cached_a)
+comptime emit ensure(ensure_b, cached_b)
+comptime emit bump(bump_counter, counter)
+comptime emit local_shadow(counter_plus_one, counter)
+
+for i in 0..4 { ensure_a() }
+assert(made == 1 && cached_a == 100, "first template cached its value: made=" + to_str(made))
+for i in 0..4 { ensure_b() }
+assert(made == 2 && cached_b == 200 && cached_a == 100, "second template has its own slot")
+assert(bump_counter() == 15 && counter == 15, "compound assignment writes the bound global")
+assert(counter_plus_one() == 16 && counter == 15, "template-local declarations stay local")
+print("TEMPLATE-PARAM-ASSIGN-OK")
+NY
+}

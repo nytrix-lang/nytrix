@@ -1191,8 +1191,3 @@ void ny_pipeline_visit_program_links_for_options(const program_t *prog,
   for (size_t i = 0; i < prog->body.len; ++i)
     ny_pipeline_visit_stmt_links(prog->body.data[i], opt, visitor, ctx);
 }
-
-void ny_pipeline_visit_program_links(const program_t *prog,
-                                     nyr_link_visitor_t visitor, void *ctx) {
-  ny_pipeline_visit_program_links_for_options(prog, NULL, visitor, ctx);
-}

@@ -3282,7 +3282,7 @@ static stmt_t *parse_extern_block(parser_t *p, token_t tok, const char *lib) {
   vec_reserve_arena(p->arena, &blk->as.block.body, 8);
   if (lib && *lib) {
     stmt_t *link = stmt_new(p->arena, NY_S_LINK, tok);
-    link->as.link.lib = lib;
+    link->as.link.lib = parser_resolve_link_lib(p, lib);
     vec_push_arena(p->arena, &blk->as.block.body, link);
   }
   while (p->cur.kind != NY_T_RBRACE && p->cur.kind != NY_T_EOF) {
@@ -3315,8 +3315,8 @@ static stmt_t *parse_extern(parser_t *p) {
         return NULL;
       }
       stmt_t *s = stmt_new(p->arena, NY_S_LINK, tok);
-      s->as.link.lib =
-          arena_strndup(p->arena, p->cur.lexeme + 1, p->cur.len - 2);
+      s->as.link.lib = parser_resolve_link_lib(
+          p, arena_strndup(p->arena, p->cur.lexeme + 1, p->cur.len - 2));
       parser_advance(p);
         return s;
     }

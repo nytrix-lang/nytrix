@@ -1278,6 +1278,15 @@ static bool ny_proof_z3_env(codegen_t *cg, scope *scopes, size_t depth,
     return false;
   Z3_config cfg = Z3_mk_config();
   Z3_set_param_value(cfg, "model", "true");
+  /*
+   * Bound every proof query: an unknown result fails closed ("not proved"),
+   * whereas an unbounded check hung the default NYR compile of the
+   * relational-refinement fixtures. NYTRIX_PROOF_TIMEOUT_MS overrides.
+   */
+  {
+    const char *tmo = getenv("NYTRIX_PROOF_TIMEOUT_MS");
+    Z3_set_param_value(cfg, "timeout", tmo && *tmo ? tmo : "3000");
+  }
   Z3_context ctx = Z3_mk_context(cfg);
   ny_smt_z3_t z;
   memset(&z, 0, sizeof(z));
@@ -1480,13 +1489,27 @@ static bool ny_proof_try_solverr_cache_make_key(
  * Public entry point: prove `proposition` with the configured solver.
  * Mode is the raw --proof-solver string ("none"|"presburger"|"z3"|"auto").
  * Returns true only on a genuine proof (negation unsatisfiable).
+ * Nonzero while a `lemma` is being proved: lemmas must always reach the
+ * solver, including the standard library's own.
  */
+int ny_proof_lemma_active = 0;
+
 bool ny_proof_try_solver(codegen_t *cg, scope *scopes, size_t depth,
                          expr_t *proposition, char *cex, size_t cex_cap) {
   if (!cg || !proposition)
     return false;
   const char *mode = cg->proof_solver ? cg->proof_solver : "auto";
   if (!mode || strcmp(mode, "none") == 0 || strcmp(mode, "off") == 0)
+    return false;
+  /*
+   * Standard-library obligations stay unknown (see policy.c); every caller
+   * funnels through here, including the HM refinement checks.
+   */
+  static int prove_stdlib = -1;
+  if (prove_stdlib < 0)
+    prove_stdlib = getenv("NYTRIX_PROOF_STDLIB") ? 1 : 0;
+  if (!prove_stdlib && !ny_proof_lemma_active &&
+      ny_is_stdlib_tok(proposition->tok))
     return false;
   uint64_t prop_hash = 0, ctx_hash = 0, mode_hash = 0;
   bool have_cache_key = ny_proof_try_solverr_cache_make_key(

@@ -336,6 +336,52 @@ static bool nyr_global_declared_any(nyr_builder_t *b, const char *name) {
   return false;
 }
 
+/* An untyped top-level global whose declaration is not initialized by a
+ * literal (`mut _stride = _UBO_SIZE`, `mut _n = f()`) is a tagged cell:
+ * readers only treat literal-initialized untyped globals as raw ints (see
+ * nyr_ident_global_is_raw_int), so every store must tag integer payloads. */
+static bool nyr_global_untyped_nonliteral(nyr_builder_t *b, const char *name) {
+  const stmt_t *decl = name ? nyr_find_top_level_var_stmt(b, name) : NULL;
+  if (!decl || decl->kind != NY_S_VAR)
+    return false;
+  const char *leaf = strrchr(name, '.');
+  leaf = leaf ? leaf + 1 : name;
+  for (size_t i = 0; i < decl->as.var.names.len; ++i) {
+    const char *candidate = decl->as.var.names.data[i];
+    if (!candidate)
+      continue;
+    const char *cleaf = strrchr(candidate, '.');
+    cleaf = cleaf ? cleaf + 1 : candidate;
+    if (strcmp(cleaf, leaf) != 0)
+      continue;
+    const char *type =
+        i < decl->as.var.types.len ? decl->as.var.types.data[i] : NULL;
+    if (type && *type)
+      return false;
+    const expr_t *init =
+        i < decl->as.var.exprs.len ? decl->as.var.exprs.data[i] : NULL;
+    return init && init->kind != NY_E_LITERAL;
+  }
+  return false;
+}
+
+/* A call to a user function with no declared return type: its result
+ * reaches untyped globals through the tagged read ABI. Builtins and typed
+ * callees (`i64buf_load`, `fn f() int`) keep their raw contract. */
+static bool nyr_untyped_user_call(nyr_builder_t *b, const expr_t *call) {
+  if (!call || call->kind != NY_E_CALL)
+    return false;
+  const stmt_t *callee = call->semantic.canonical_callee_stmt;
+  if (!callee && call->as.call.callee &&
+      call->as.call.callee->kind == NY_E_IDENT &&
+      call->as.call.callee->as.ident.name)
+    callee = nyr_find_user_function(b, call->as.call.callee->as.ident.name);
+  return callee && callee->kind == NY_S_FUNC && !callee->as.fn.is_extern &&
+         !callee->as.fn.link_name &&
+         (!callee->as.fn.return_type || !*callee->as.fn.return_type) &&
+         !ny_is_stdlib_tok(callee->tok);
+}
+
 static bool nyr_value_is_tagged_dynamic_call(const nyr_builder_t *b,
                                              int value) {
   if (!b || value < 0)
@@ -1370,7 +1416,50 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       bool inferred_dynamic_global =
           raw_bitwise_initializer &&
           (i >= v->types.len || !v->types.data[i] || global_decl_any);
-      if (value >= 0 && (global_decl_any || inferred_dynamic_global) &&
+      /* Readers treat an untyped global as a raw int cell only when its
+       * declaration is initialized by a literal (nyr_ident_global_is_raw_int).
+       * Any other untyped declaration (`mut _h = _K + 1`, `mut _i = f()`) is
+       * a tagged cell, so its initializer must be tagged too; storing the raw
+       * word read back as 256 for 513 (Vulkan UBO stride nil -> GL fallback).
+       * NYTRIX_NO_UNTYPED_GLOBAL_TAG restores the old raw store. */
+      static int untyped_global_tag = -1;
+      if (untyped_global_tag < 0)
+        untyped_global_tag = getenv("NYTRIX_NO_UNTYPED_GLOBAL_TAG") ? 0 : 1;
+      /* Module globals only: the main script's own top-level cells keep the
+       * entry's raw/inferred ABI (tagging `mut acc = (a * k + b) % m` there
+       * printed 131073 for 65536). */
+      bool module_scope_global =
+          (b->module_name && *b->module_name) || ny_native_stmt_is_stdlib(s) ||
+          (global_symbol && strchr(global_symbol, '.') != NULL);
+      bool untyped_nonliteral_decl =
+          untyped_global_tag && module_scope_global &&
+          (v->is_decl
+               ? ((i >= v->types.len || !v->types.data[i] ||
+                   !*v->types.data[i]) &&
+                  global_init && global_init->kind != NY_E_LITERAL)
+               : (global_symbol
+                      /* The qualified cell decides; a bare-name lookup can
+                       * hit an unrelated same-named binding elsewhere. */
+                      ? nyr_global_untyped_nonliteral(b, global_symbol)
+                      : nyr_global_untyped_nonliteral(b, name)));
+      /* Keep the store in step with nyr_load_global_scalar: an untyped
+       * global whose non-literal initializer is not a proven raw integer is
+       * read as a tagged word, so a raw producer (`mut v = helper_val()`
+       * from an untyped file module) must be tagged here (123 read as 61). */
+      if (value >= 0 && untyped_global_tag && v->is_decl && global_symbol &&
+          (i >= v->types.len || !v->types.data[i] || !*v->types.data[i]) &&
+          global_init && global_init->kind == NY_E_CALL &&
+          nyr_untyped_user_call(b, global_init) &&
+          !nyr_expr_is_raw_int(global_init) &&
+          !nyr_expr_is_bool(b, global_init) &&
+          !nyr_expr_is_f64(b, global_init) &&
+          !nyr_expr_is_f32(b, global_init) &&
+          nyr_value_scalar_class(b, value) == NYIR_SCALAR_I64_RAW) {
+        value = nyr_emit_runtime_call(b, "rt_tag", value, -1, -1, 1,
+                                      NYIR_SCALAR_I64_TAGGED);
+      } else if (value >= 0 &&
+          (global_decl_any || inferred_dynamic_global ||
+           untyped_nonliteral_decl) &&
           global_init && !global_init_tagged_call &&
           global_init->tok.kind != NY_T_NIL &&
           !nyr_value_is_tagged_dynamic_call(b, value) &&
@@ -1401,7 +1490,7 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
       /* A float result stored into a dynamic cell must be boxed: the raw
        * IEEE bits read back as an unrelated word (`k = k + 1` with
        * `mut any k = 1.5` printed 0). */
-      if (value >= 0 && global_decl_any &&
+      if (value >= 0 && (global_decl_any || untyped_nonliteral_decl) &&
           (nyr_value_scalar_class(b, value) == NYIR_SCALAR_F64 ||
            nyr_value_scalar_class(b, value) == NYIR_SCALAR_F32)) {
         int as_f64 = nyr_value_scalar_class(b, value) == NYIR_SCALAR_F32
@@ -2676,7 +2765,13 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
                        !ny_native_type_name_is_list(owner->as.fn.return_type) &&
                        !ny_native_type_name_is_f64(owner->as.fn.return_type) &&
                        !ny_native_type_name_is_f32(owner->as.fn.return_type);
-      if (raw_owner && nyr_expr_is_bitwise_tree(b, v->exprs.data[i], 0)) {
+      /* Like the bitwise-call rule above, an assignment into a slot that is
+       * already dynamic keeps it dynamic: flipping here inside one arm of an
+       * `if` left the other path's tagged word at the join (`flags = c ? K :
+       * 0; if u { flags = flags | 2 }; if ix { flags = flags | 8 }` gave 9,
+       * drawing glTF triangles as lines). */
+      if (raw_owner && (v->is_decl || !l->is_any) &&
+          nyr_expr_is_bitwise_tree(b, v->exprs.data[i], 0)) {
         is_any = false;
         l->is_any = false;
         l->semantic_rep = NY_SEM_REP_RAW_INT;
@@ -2970,7 +3065,10 @@ static bool nyr_lower_var(nyr_builder_t *b, const stmt_t *s) {
        * tagged value; decode once so the raw slot holds the true scalar
        * (otherwise the bound name reads 23 where the source said 11).
        */
-      if (val >= 0 && !is_any && v->exprs.data[i] &&
+      /* Float slots (`mut a, b = 0.0, 0.0` then `a, b = l.get(0), ...`) take
+       * the ordinary f64 conversion below; an i64 decode here truncated
+       * -1.5 to -1 (halved glTF scene bounds in the engine). */
+      if (val >= 0 && !is_any && !is_f64 && !is_f32 && v->exprs.data[i] &&
           (prior_raw_integer_slot || v->exprs.data[i]->kind == NY_E_CALL ||
            v->exprs.data[i]->kind == NY_E_MEMCALL) &&
           nyr_value_scalar_class(b, val) != NYIR_SCALAR_I64_RAW &&
@@ -6120,14 +6218,6 @@ static int nyr_emit_cmp(nyr_builder_t *b, int a, int rhs, nyr_cmp_t cmp) {
   return v;
 }
 
-static int nyr_emit_bool_binop(nyr_builder_t *b, nyr_op_t op, int a, int rhs) {
-  int v = nyr_ir_emit(&b->nyir,
-                      (nyr_inst_t){.op = op, .dst = -1, .a = a, .b = rhs});
-  if (v < 0)
-    nyr_fail(b, NY_NATIVE_ALLOC_FAIL);
-  return v;
-}
-
 static int nyr_lower_match_pattern(nyr_builder_t *b, int test_value,
                                    const expr_t *pat, bool test_any) {
   if (nyr_pattern_is_wildcard(pat))
@@ -6149,7 +6239,7 @@ static int nyr_lower_match_pattern(nyr_builder_t *b, int test_value,
       int zero = nyr_emit_const(b, 0);
       int ge = nyr_emit_cmp(b, cmp_lo, zero, NYIR_CMP_GE);
       int le = nyr_emit_cmp(b, cmp_hi, zero, NYIR_CMP_LE);
-      return nyr_emit_bool_binop(b, NYIR_AND_I64, ge, le);
+      return nyr_emit_binop(b, NYIR_AND_I64, ge, le);
     }
     if (nyr_expr_is_f64(b, pat->as.binary.left) ||
         (pat->as.binary.left && pat->as.binary.left->kind == NY_E_LITERAL &&
@@ -6164,7 +6254,7 @@ static int nyr_lower_match_pattern(nyr_builder_t *b, int test_value,
                                                   .a = test_value,
                                                   .b = hi,
                                                   .cmp = NYIR_CMP_LE});
-      return nyr_emit_bool_binop(b, NYIR_AND_I64, ge, le);
+      return nyr_emit_binop(b, NYIR_AND_I64, ge, le);
     }
     /* A dynamic match subject carries the tagged NyValue encoding.  Literal
      * arms box their constants before comparing; range arms must untag the
@@ -6180,7 +6270,7 @@ static int nyr_lower_match_pattern(nyr_builder_t *b, int test_value,
     int le = nyr_emit_cmp(b, cmp_subject, hi, NYIR_CMP_LE);
     if (ge < 0 || le < 0)
       return -1;
-    return nyr_emit_bool_binop(b, NYIR_AND_I64, ge, le);
+    return nyr_emit_binop(b, NYIR_AND_I64, ge, le);
   }
 
   /*
@@ -6541,7 +6631,7 @@ static int nyr_lower_match_patterns(nyr_builder_t *b, int test_value,
     if (cur < 0)
       return -1;
     combined =
-        combined < 0 ? cur : nyr_emit_bool_binop(b, NYIR_OR_I64, combined, cur);
+        combined < 0 ? cur : nyr_emit_binop(b, NYIR_OR_I64, combined, cur);
     if (combined < 0)
       return -1;
   }
@@ -9955,6 +10045,12 @@ static bool nyr_build_function(const program_t *prog, const stmt_t *fn,
                                (ny_native_type_name_is_f64(
                                     fn->as.fn.return_type) ||
                                 strcmp(fn->as.fn.return_type, "f32") == 0))));
+      /* An assignment or declaration tail (`_ = paint()`, `def z = f()`) is
+       * a statement as well. Beside a bare `return` (nil) the stored value
+       * can be another ABI class: an f64 tail failed NYIR verification. */
+      if (tail && tail->kind == NY_S_VAR && !fn->as.fn.return_type &&
+          nyr_stmt_has_bare_return(fn->as.fn.body, 0))
+        tail_without_value = true;
     }
     int ret = b.last_value >= 0 && !tail_without_value ? b.last_value
                                                        : nyr_emit_const(&b, 0);
@@ -11277,6 +11373,16 @@ static bool nyr_build_rt_main(const program_t *prog, nyr_func_t *out,
         return false;
       }
     }
+    /* The implicit `ny file` route matches the JIT: a script's tail value
+     * is not its process status (explicit exit() still is). */
+    if (options && options->run_default_native && ret_val >= 0) {
+      ret_val = nyr_emit_const(&b, 0);
+      if (ret_val < 0) {
+        nyr_ir_func_free(&b.nyir);
+        nyr_builder_dispose(&b);
+        return false;
+      }
+    }
     if (!nyr_emit_defers(&b, 0)) {
       nyr_ir_func_free(&b.nyir);
       nyr_builder_dispose(&b);
@@ -11522,8 +11628,7 @@ static size_t ny_native_collector_fn_slot(const stmt_t *fn, size_t mask) {
 
 static size_t ny_native_collector_name_slot(const char *name, size_t mask) {
   uint32_t h = 2166136261u;
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-    h = (h ^ *p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   return (size_t)h & mask;
 }
 
@@ -12620,7 +12725,16 @@ static void ny_native_add_reachable_fn(ny_native_fn_collector_t *col,
                                        const char *name) {
   if (!col || !col->funcs || col->max_funcs == 0 || !name || !*name)
     return;
-  if (ny_native_collector_index_init(col) &&
+  /* The by-name shortcut is only sound when the spelling identifies one
+   * function. An unqualified name seen from inside a module can resolve to
+   * a different function than an already collected program-level one: a
+   * user `fn set_idx` shadowing the builtin made the stdlib's implicit
+   * `core.set_idx` look collected, so AOT links failed with an undefined
+   * ny_fn_core.set_idx. Resolve such names in their own scope first. */
+  bool scoped_unqualified =
+      !strchr(name, '.') && ny_native_collector_scope_module(col) != NULL &&
+      !getenv("NYTRIX_NO_SCOPED_REACH_NAMES");
+  if (!scoped_unqualified && ny_native_collector_index_init(col) &&
       ny_native_collector_has_name(col, name)) {
     if (ny_trace_enabled("NY_TRACE_NATIVE_REACHABLE_MISSES")) {
       const char *from = col->scope_fn && col->scope_fn->as.fn.name
@@ -12632,7 +12746,9 @@ static void ny_native_add_reachable_fn(ny_native_fn_collector_t *col,
     }
     return;
   }
-  for (size_t i = 0; !col->seen_name_slots && i < col->count; ++i) {
+  for (size_t i = 0; !scoped_unqualified && !col->seen_name_slots &&
+                     i < col->count;
+       ++i) {
     if (col->funcs[i] && col->funcs[i]->as.fn.name &&
         strcmp(col->funcs[i]->as.fn.name, name) == 0)
       return;
@@ -13503,6 +13619,36 @@ static void ny_native_scan_expr_for_calls(const expr_t *e,
      */
     const char *semantic_callee = e->semantic.canonical_callee;
     bool semantic_decl_collected = ny_native_add_semantic_callee(col, e);
+    /*
+     * Lowering calls the explicit import, not the same-file declaration,
+     * when that declaration comes after the call (call lowering's
+     * position rule: a later `fn code_expr` shadows only later uses). Collect
+     * the import too, or its body is never built and the link fails with an
+     * undefined ny_fn_core.compiler.ast.code_expr.
+     */
+    const stmt_t *semantic_fn = e->semantic.canonical_callee_stmt;
+    if (e->as.call.callee && e->as.call.callee->kind == NY_E_IDENT &&
+        e->as.call.callee->as.ident.name && semantic_fn &&
+        semantic_fn->kind == NY_S_FUNC && e->tok.filename &&
+        semantic_fn->tok.filename &&
+        nyr_same_source_file(semantic_fn->tok.filename, e->tok.filename) &&
+        semantic_fn->tok.line > e->tok.line) {
+      nyr_builder_impl_t import_probe = {
+          .prog = col->prog,
+          .options = col->opt,
+          .module_name = ny_native_collector_scope_module(col),
+          .source_file = e->tok.filename,
+          .cache_owner = col->shared_cache};
+      const stmt_t *imported = nyr_find_imported_function(
+          &import_probe, e->as.call.callee->as.ident.name);
+      if (imported && imported != semantic_fn &&
+          nyr_native_user_fn_accepts_arity(imported, e->as.call.args.len)) {
+        expr_t resolved = {0};
+        resolved.semantic.canonical_callee = imported->as.fn.name;
+        resolved.semantic.canonical_callee_stmt = (stmt_t *)imported;
+        (void)ny_native_add_semantic_callee(col, &resolved);
+      }
+    }
     if (semantic_callee && !semantic_decl_collected) {
       ny_native_add_reachable_fn(col, semantic_callee);
       if (strncmp(semantic_callee, "core.", sizeof("core.") - 1) == 0)
@@ -16804,76 +16950,104 @@ static bool nyr_program_symbol_is_private_global(const program_t *prog,
   return found && !exported;
 }
 
+/* Symbol occurrence table for the entry-global prune: one pass over every
+ * function and the entry replaces the per-global rescans (G x all-insts
+ * strcmp), which cost ~17 s on the engine. */
+typedef struct {
+  const char *name;
+  uint32_t fn_refs;     /* references from non-entry functions */
+  uint32_t entry_addrs; /* NYIR_ADDR_SYMBOL occurrences in the entry */
+  uint32_t entry_other; /* other entry instructions naming the symbol */
+  int8_t private_global; /* -1 unknown, 0 no, 1 yes */
+} nyr_gprune_slot_t;
+
+typedef struct {
+  nyr_gprune_slot_t *slots;
+  size_t mask;
+} nyr_gprune_table_t;
+
+static nyr_gprune_slot_t *nyr_gprune_slot(nyr_gprune_table_t *t,
+                                          const char *name) {
+  size_t slot = (size_t)nyr_build_name_hash(name) & t->mask;
+  for (;;) {
+    nyr_gprune_slot_t *e = &t->slots[slot];
+    if (!e->name) {
+      e->name = name;
+      e->private_global = -1;
+      return e;
+    }
+    if (e->name == name || strcmp(e->name, name) == 0)
+      return e;
+    slot = (slot + 1) & t->mask;
+  }
+}
+
 static bool nyr_prune_unreferenced_entry_global_stores(
     const program_t *prog, nyr_func_t *entry, const nyr_func_t *functions,
     size_t function_count) {
   if (!prog || !entry || !entry->len)
     return true;
-  nyr_use_def_t uses = {0};
-  if (!nyr_build_use_def(entry, &uses))
+  size_t total = entry->len;
+  for (size_t fi = 0; fi < function_count; ++fi)
+    total += functions[fi].len;
+  size_t cap = 64;
+  while (cap < total * 2)
+    cap <<= 1;
+  nyr_gprune_table_t table = {calloc(cap, sizeof(nyr_gprune_slot_t)),
+                              cap - 1};
+  if (!table.slots)
     return false;
+  for (size_t fi = 0; fi < function_count; ++fi)
+    for (size_t ii = 0; ii < functions[fi].len; ++ii)
+      if (functions[fi].data[ii].symbol)
+        nyr_gprune_slot(&table, functions[fi].data[ii].symbol)->fn_refs++;
+  for (size_t ii = 0; ii < entry->len; ++ii) {
+    const nyr_inst_t *in = &entry->data[ii];
+    if (!in->symbol)
+      continue;
+    nyr_gprune_slot_t *e = nyr_gprune_slot(&table, in->symbol);
+    if (in->op == NYIR_ADDR_SYMBOL)
+      e->entry_addrs++;
+    else
+      e->entry_other++;
+  }
+  nyr_use_def_t uses = {0};
+  if (!nyr_build_use_def(entry, &uses)) {
+    free(table.slots);
+    return false;
+  }
   bool *remove = calloc(entry->len, sizeof(*remove));
   if (!remove) {
     nyr_use_def_free(&uses);
+    free(table.slots);
     return false;
   }
   for (size_t i = 0; i < entry->len; ++i) {
     const nyr_inst_t *addr = &entry->data[i];
     if (addr->op != NYIR_ADDR_SYMBOL || !addr->symbol || addr->dst < 0 ||
-        (size_t)addr->dst >= uses.value_count ||
-        !nyr_program_symbol_is_private_global(prog, addr->symbol))
+        (size_t)addr->dst >= uses.value_count)
       continue;
-    bool referenced = false;
-    for (size_t fi = 0; fi < function_count && !referenced; ++fi) {
-      for (size_t ii = 0; ii < functions[fi].len; ++ii) {
-        const nyr_inst_t *in = &functions[fi].data[ii];
-        if (in->symbol && strcmp(in->symbol, addr->symbol) == 0) {
-          referenced = true;
-          break;
-        }
-      }
-    }
-    if (referenced)
+    nyr_gprune_slot_t *e = nyr_gprune_slot(&table, addr->symbol);
+    /* Same rule as before: unreferenced by any function, exactly one
+     * address in the entry, no other entry instruction names it, and that
+     * address feeds exactly one initializer store. */
+    if (e->fn_refs || e->entry_other || e->entry_addrs != 1)
       continue;
-    size_t addr_count = 0;
-    size_t store_index = SIZE_MAX;
-    bool only_initializer_store = true;
-    for (size_t ai = 0; ai < entry->len && only_initializer_store; ++ai) {
-      const nyr_inst_t *candidate = &entry->data[ai];
-      if (candidate->symbol && strcmp(candidate->symbol, addr->symbol) == 0 &&
-          candidate->op != NYIR_ADDR_SYMBOL) {
-        only_initializer_store = false;
-        break;
-      }
-      if (candidate->op != NYIR_ADDR_SYMBOL || !candidate->symbol ||
-          strcmp(candidate->symbol, addr->symbol) != 0)
-        continue;
-      ++addr_count;
-      if (candidate->dst < 0 ||
-          (size_t)candidate->dst >= uses.value_count) {
-        only_initializer_store = false;
-        break;
-      }
-      size_t begin = uses.offsets[candidate->dst];
-      size_t end = uses.offsets[candidate->dst + 1];
-      if (end - begin != 1) {
-        only_initializer_store = false;
-        break;
-      }
-      size_t user_index = uses.users[begin];
-      const nyr_inst_t *user = &entry->data[user_index];
-      if (user->op != NYIR_STORE_I64 || user->a != candidate->dst ||
-          user->c < 0 || store_index != SIZE_MAX) {
-        only_initializer_store = false;
-        break;
-      }
-      store_index = user_index;
-    }
-    if (only_initializer_store && addr_count == 1 &&
-        store_index != SIZE_MAX) {
-      remove[i] = true;
-      remove[store_index] = true;
-    }
+    if (e->private_global < 0)
+      e->private_global =
+          nyr_program_symbol_is_private_global(prog, addr->symbol) ? 1 : 0;
+    if (!e->private_global)
+      continue;
+    size_t begin = uses.offsets[addr->dst];
+    size_t end = uses.offsets[addr->dst + 1];
+    if (end - begin != 1)
+      continue;
+    size_t user_index = uses.users[begin];
+    const nyr_inst_t *user = &entry->data[user_index];
+    if (user->op != NYIR_STORE_I64 || user->a != addr->dst || user->c < 0)
+      continue;
+    remove[i] = true;
+    remove[user_index] = true;
   }
   size_t removed = 0;
   for (size_t i = 0; i < entry->len; ++i) {
@@ -16882,6 +17056,7 @@ static bool nyr_prune_unreferenced_entry_global_stores(
     nyr_inst_discard(&entry->data[i]);
     ++removed;
   }
+  free(table.slots);
   if (removed) {
     if (!nyr_dce(entry) || !nyr_compact(entry)) {
       free(remove);

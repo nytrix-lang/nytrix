@@ -4880,10 +4880,17 @@ static int nyr_lower_expr_impl(nyr_builder_t *b, const expr_t *e) {
         const char *m_rcv = m_target->as.ident.name;
         const expr_t *global_value =
             nyr_find_bound_top_level_value(b, m_rcv, m_target->tok.filename);
+        /* A global declared in an imported module (`mut list xs` in a
+         * sibling module) has no same-file top-level binding, but it is a
+         * runtime receiver all the same. Treating it as a namespace dropped
+         * the receiver argument, so `xs.append(v)` called the one-argument
+         * shape of `list.append` and failed as an undefined symbol. */
+        bool imported_global = !global_value && nyr_global_symbol(b, m_rcv);
         namespace_target = (!nyr_find_local(b, m_rcv) &&
                             nyr_resolve_use_alias(b, m_rcv) != NULL) ||
                            (!nyr_find_local(b, m_rcv) &&
-                            !nyr_find_user_function(b, m_rcv) && !global_value);
+                            !nyr_find_user_function(b, m_rcv) &&
+                            !global_value && !imported_global);
       }
       call_arg_t args[NYIR_CALL_MAX_ARGS];
       size_t arg_count;

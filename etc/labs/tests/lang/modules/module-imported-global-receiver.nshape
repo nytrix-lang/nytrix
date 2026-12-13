@@ -1,0 +1,46 @@
+shape module_imported_global_receiver {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "globals", "methods"]
+  template ny-test-case
+  flags "--native-only"
+  timeout 180
+  expect compile_and_run
+  expect_message "IMPORTED-GLOBAL-RECEIVER-OK"
+  source ny <<'NY'
+use core
+use core.os (env, file_remove, file_write, pid, run_capture, temp_dir)
+
+;; A typed list global declared in another module file has no top-level
+;; binding in the importing file. Native lowering took such a bare target
+;; for a module namespace and dropped it from the arguments, so
+;; `cmds = cmds.append(c)` became the one-argument `list.append` and failed
+;; to compile as an undefined symbol (the engine's post-load commands).
+def ny = env("NYTRIX_NY_FULL_BIN")
+assert(is_str(ny) && ny.len > 0, "full compiler is available")
+def dir = temp_dir() + "/ny-global-receiver-" + to_str(pid())
+def state_path = dir + "/grstate.ny"
+def user_path = dir + "/gruser.ny"
+def main_path = dir + "/main.ny"
+run_capture(["mkdir", "-p", dir], [], nil, false)
+defer {
+   file_remove(state_path)
+   file_remove(user_path)
+   file_remove(main_path)
+}
+def state_src = "module grstate *\nuse core\nmut list _gr_cmds = []\n"
+def user_src = "module gruser(run)\nuse core\nuse grstate\nfn setup(dict opts) {\n   _gr_cmds = opts.get(\"cmds\", [])\n   for c in [\"a\", \"b\"] { _gr_cmds = _gr_cmds.append(c) }\n}\nfn run() int {\n   setup({\"cmds\": [\"x\"]})\n   if _gr_cmds.len > 0 { _gr_cmds = _gr_cmds.append(\"tail\") }\n   _gr_cmds.len\n}\n"
+def main_src = "use core\nuse gruser (run)\nprint(\"count\", run())\n"
+assert(is_ok(file_write(state_path, state_src)), "write state module")
+assert(is_ok(file_write(user_path, user_src)), "write user module")
+assert(is_ok(file_write(main_path, main_src)), "write main")
+for route in [["--native-only"], ["--native-only", "-O2"], ["--native-backend=llvm", "--jit"], ["--run=aot"]] {
+   mut args = [ny]
+   for flag in route { args = args.append(flag) }
+   def out = run_capture(args.append(main_path), [], nil, false)
+   def text = to_str(out.get("stdout", ""))
+   assert(out.get("code", 127) == 0 && text.contains("count 4"), "route " + to_str(route) + " -> " + text + to_str(out.get("stderr", "")))
+}
+print("IMPORTED-GLOBAL-RECEIVER-OK")
+NY
+}

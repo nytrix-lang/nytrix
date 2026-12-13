@@ -1,0 +1,52 @@
+shape return_assignment_tail {
+  family "runtime/compiler"
+  generator "regression"
+  features ["ny", "functions", "return", "floats"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-only -O2; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_message "RETURN-ASSIGNMENT-TAIL-OK"
+  source ny <<'NY'
+use core
+
+;; An untyped function with a bare `return` that ends in an assignment or
+;; declaration. The tail stored an f64 while the bare return produced nil, and
+;; native NYIR verification rejected the mixed return ABI (the engine's
+;; bucket-preview `_image` failed to compile this way).
+mut int texture = 1
+mut f64 painted = 0.0
+
+fn paint(f64 x) f64 {
+   painted += x
+   x * 2.0
+}
+
+fn discard_tail() {
+   if texture < 0 { return }
+   def w = 3.0
+   _ = paint(w)
+}
+
+fn decl_tail() {
+   if texture < 0 { return }
+   def z = paint(1.5)
+}
+
+fn assign_tail() {
+   if texture < 0 { return }
+   mut q = 1.0
+   q = paint(q)
+}
+
+discard_tail()
+decl_tail()
+assign_tail()
+assert(painted == 5.5, "every tail statement ran: " + to_str(painted))
+texture = -1
+discard_tail()
+decl_tail()
+assign_tail()
+assert(painted == 5.5, "bare return skipped the tails")
+print("RETURN-ASSIGNMENT-TAIL-OK")
+NY
+}

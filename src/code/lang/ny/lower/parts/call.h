@@ -1935,6 +1935,32 @@ static int nyr_emit_abi_metadata(nyr_builder_t *b, const char *symbol,
   return result;
 }
 
+/*
+ * True when the identifier call `e` names a function declared later in the
+ * same source file while an explicit import of that name accepts the call.
+ * Lowering, comptime evaluation and inference bind such a call to the
+ * import: a local declaration shadows an import only from its position on.
+ */
+static bool nyr_call_precedes_shadowing_decl(nyr_builder_t *b,
+                                             const expr_t *e) {
+  if (!b || !e || e->kind != NY_E_CALL || !e->as.call.callee ||
+      e->as.call.callee->kind != NY_E_IDENT ||
+      !e->as.call.callee->as.ident.name || !e->tok.filename)
+    return false;
+  const char *name = e->as.call.callee->as.ident.name;
+  if (strchr(name, '.'))
+    return false;
+  const stmt_t *local = nyr_find_user_function(b, name);
+  if (!local || local->kind != NY_S_FUNC || ny_is_stdlib_tok(local->tok) ||
+      !local->tok.filename ||
+      !nyr_same_source_file(local->tok.filename, e->tok.filename) ||
+      local->tok.line <= e->tok.line)
+    return false;
+  const stmt_t *imported = nyr_find_imported_function(b, name);
+  return imported && imported != local &&
+         nyr_native_user_fn_accepts_arity(imported, e->as.call.args.len);
+}
+
 static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
   if (!nyr_check_type_param_consistency(b, e))
     return -1;
@@ -2124,9 +2150,14 @@ static int nyr_lower_call(nyr_builder_t *b, const expr_t *e) {
     canon_leaf = "";
 
   /* Source declarations own their calls even when their leaf spelling is
-   * also an intrinsic. Apply this before every early intrinsic family. */
+   * also an intrinsic. Apply this before every early intrinsic family.
+   * A declaration placed after the call does not own it when an import of
+   * the name accepts the call (the ordinary-call path below binds such a
+   * call to the import): `unwrap(r)` above a local `fn unwrap` keeps the
+   * builtin result decoding. */
   if (e->as.call.callee && e->as.call.callee->kind == NY_E_IDENT &&
-      nyr_user_defined_fn(b, e->as.call.callee->as.ident.name))
+      nyr_user_defined_fn(b, e->as.call.callee->as.ident.name) &&
+      !nyr_call_precedes_shadowing_decl(b, e))
     goto ordinary_call;
   /* A source-level callback marker is shared with the LLVM callback bridge,
    * whose dynamic formals use value/length/tag triples. Native NYIR and
@@ -4520,6 +4551,18 @@ ordinary_call:
     if (runtime_idx < 0)
       return -1;
     if (!store) {
+      /*
+       * A statically typed `ptr` loads its f32 inline, as load32/load16 do
+       * through nyr_raw_sized_mem_ok. The runtime bridge validates the
+       * address against the heap registries on every element; skinning and
+       * vertex loops paid that for each component.
+       */
+      if (strcmp(canon_leaf, "load32_f32") == 0 &&
+          nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+        int raw_addr = nyr_raw_byte_address(b, addr, idx);
+        int f32 = raw_addr < 0 ? -1 : nyr_emit_load_f32(b, raw_addr);
+        return f32 < 0 ? -1 : nyr_emit_f32_to_f64(b, f32);
+      }
       if (strcmp(canon_leaf, "load32_f32") == 0)
         return nyr_emit_runtime_call(b, "rt_load32_f64", addr, runtime_idx, -1,
                                      2, NYIR_SCALAR_F64);
@@ -4569,6 +4612,15 @@ ordinary_call:
                   : nyr_emit_i64_to_f64(b, value);
       if (value < 0)
         return -1;
+    }
+    if (strcmp(canon_leaf, "store32_f32") == 0 &&
+        nyr_raw_sized_mem_ok(b, e->as.call.args.data[0].val)) {
+      /* Typed `ptr`: narrow and store the four bytes inline (see the load). */
+      int raw_addr = nyr_raw_byte_address(b, addr, idx);
+      int narrowed = raw_addr < 0 ? -1 : nyr_emit_f64_to_f32(b, value);
+      return narrowed < 0 || !nyr_emit_store_i64(b, raw_addr, narrowed)
+                 ? -1
+                 : value;
     }
     if (strcmp(canon_leaf, "store32_f32") == 0)
       return nyr_emit_runtime_call(b, "rt_store32_f64", addr, runtime_idx,
@@ -4822,8 +4874,15 @@ ordinary_call:
         ((set_key_expr->kind == NY_E_LITERAL &&
           set_key_expr->as.literal.kind == NY_LIT_STR) ||
          nyr_expr_is_cstr(b, set_key_expr));
-    bool unproven_read_receiver = !target_is_dict && !nyr_expr_is_list(b, target_expr) &&
-                                  nyr_expr_is_dict_read(b, target_expr);
+    /* Only a direct chained read (`st.get(k, {}).set(...)`). A local bound
+     * from a dict read (`def records = ctx.get("gb"); records[i] = v`) keeps
+     * the list setter: routing it to the dict setter replaced ctx["gb"] with
+     * an integer and broke the MP3 decoder on every route. */
+    bool unproven_read_receiver =
+        !target_is_dict && !nyr_expr_is_list(b, target_expr) &&
+        target_expr &&
+        (target_expr->kind == NY_E_CALL || target_expr->kind == NY_E_MEMCALL) &&
+        nyr_expr_is_dict_read(b, target_expr);
     if (target_is_list && (string_key || unproven_read_receiver))
       target_is_list = false;
     int dict = nyr_lower_expr(b, target_expr);

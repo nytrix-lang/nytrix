@@ -114,8 +114,16 @@ static bool ny_pipeline_write_callgraph_for_program(const program_t *prog,
   return ok;
 }
 
+/*
+ * Temporary executables built only to run a program (the default `ny file`
+ * route and --run=aot) are not user artifacts; don't announce them.
+ */
+static bool ny_is_temp_run_artifact(const char *path) {
+  return path && strstr(path, "ny_aot_run_") != NULL;
+}
+
 static void ny_log_saved_native_artifact(const char *path) {
-  if (!path)
+  if (!path || ny_is_temp_run_artifact(path))
     return;
 #ifndef _WIN32
   struct stat st;
@@ -2865,11 +2873,13 @@ int ny_pipeline_run(ny_options *opt) {
 #endif
           if (ny_valid_native_artifact(output_path)) {
             NY_LOG_V2("AOT cache hit: %s\n", aot_cache_path);
+            if (!ny_is_temp_run_artifact(output_path)) {
 #ifdef _WIN32
-            NY_LOG_SUCCESS("Saved EXE: %s\n", output_path);
+              NY_LOG_SUCCESS("Saved EXE: %s\n", output_path);
 #else
-            NY_LOG_SUCCESS("Saved ELF: %s\n", output_path);
+              NY_LOG_SUCCESS("Saved ELF: %s\n", output_path);
 #endif
+            }
             ny_trace_file_size("emit_native_cache_hit", output_path);
             if (opt->run_aot) {
               char **program_argv = NULL;
@@ -4661,11 +4671,13 @@ skip_compilation:
 #ifndef _WIN32
       chmod(output_path, 0755);
 #endif
+      if (!ny_is_temp_run_artifact(output_path)) {
 #ifdef _WIN32
-      NY_LOG_SUCCESS("Saved EXE: %s\n", output_path);
+        NY_LOG_SUCCESS("Saved EXE: %s\n", output_path);
 #else
-      NY_LOG_SUCCESS("Saved ELF: %s\n", output_path);
+        NY_LOG_SUCCESS("Saved ELF: %s\n", output_path);
 #endif
+      }
       ny_trace_file_size("emit_native", output_path);
     }
     if (show_progress)

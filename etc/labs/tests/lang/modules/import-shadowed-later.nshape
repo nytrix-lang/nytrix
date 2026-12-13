@@ -1,0 +1,69 @@
+shape import_shadowed_by_later_declaration {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "imports", "shadowing"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-only -O2; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_message "IMPORT-SHADOWED-LATER-OK"
+  source ny <<'NY'
+use core
+
+;; A local declaration shadows an imported function only from its position
+;; on. Calls above it use the import (core.unwrap here) everywhere: in the
+;; collected function set, in inference, and in lowering. They disagreed:
+;; the import's body was never built (undefined ny_fn_core.unwrap at link),
+;; and the call was typed with the local `int` result while lowering called
+;; the import, adding 1 to its boxed payload word (84 instead of 42).
+fn early_unwrap() int {
+   return unwrap(ok(41)) + 1
+}
+
+assert(early_unwrap() == 42, "a call above the local declaration uses core.unwrap: " + to_str(early_unwrap()))
+
+fn unwrap(any value) int { return 107 }
+
+fn late_unwrap() int {
+   return unwrap(ok(41))
+}
+
+assert(late_unwrap() == 107, "a call below the local declaration uses it")
+print("IMPORT-SHADOWED-LATER-OK")
+NY
+}
+
+shape comptime_helper_import_shadowed_later {
+  family "runtime/modules"
+  generator "regression"
+  features ["ny", "modules", "comptime", "shadowing"]
+  template ny-test-case
+  expect compile_and_run
+  expect_message "COMPTIME-IMPORT-SHADOWED-LATER-OK"
+  source ny <<'NY'
+use core
+use core.compiler.ast (code_expr)
+
+;; Helpers used only by `comptime emit` still reach the program. One that
+;; calls the imported code_expr/unwrap above local declarations of the same
+;; names must have the imported bodies collected (lang/comptime/comptime
+;; failed to link with undefined ny_fn_core.compiler.ast.code_expr).
+fn typed_value() Code<CodeExpr> {
+   return unwrap(code_expr(quote{ 40 + 2 }))
+}
+
+comptime template make_value(value: code<expr>) {
+   fn early_value() int { return ${value} }
+}
+comptime emit make_value(typed_value())
+assert(early_value() == 42, "the helper uses the imported code_expr")
+
+fn code_expr(any syntax) any { return quote{ 101 } }
+fn unwrap(any value) any { return value }
+comptime template make_shadowed(value: code<expr>) {
+   fn shadowed_value() int { return ${value} }
+}
+comptime emit make_shadowed(unwrap(code_expr(quote{ 1 + 2 })))
+assert(shadowed_value() == 101, "later local declarations shadow the imports")
+print("COMPTIME-IMPORT-SHADOWED-LATER-OK")
+NY
+}

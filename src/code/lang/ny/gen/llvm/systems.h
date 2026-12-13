@@ -32,29 +32,8 @@ typedef struct {
   bool aggressive_inline; /* Aggressive inlining */
 } systems_mode_t;
 
-/* Check if function has @sys attribute */
-bool ny_is_sys_function(stmt_t *fn);
-
-/* Check if function has @nogc attribute */
-bool ny_is_nogc_function(stmt_t *fn);
-
-/* Generate raw i64 value (no tag) */
-LLVMValueRef gen_raw_int(codegen_t *cg, int64_t value);
-
 /* Generate raw binary operation (no tag checks) */
 LLVMValueRef gen_raw_binary(codegen_t *cg, const char *op, LLVMValueRef l,
                             LLVMValueRef r);
-
-/* Stack allocate variable */
-LLVMValueRef alloc_stack_var(codegen_t *cg, const char *name, LLVMTypeRef type);
-
-/* Mark function for aggressive optimization */
-void apply_sys_optimizations(codegen_t *cg, LLVMValueRef fn);
-
-/* Enable SIMD vectorization hints */
-void add_simd_hints(codegen_t *cg, LLVMValueRef loop);
-
-/* Unroll loop */
-void unroll_loop(codegen_t *cg, LLVMValueRef loop, int factor);
 
 #endif /* NY_LANG_LLVM_SYSTEMS_H */

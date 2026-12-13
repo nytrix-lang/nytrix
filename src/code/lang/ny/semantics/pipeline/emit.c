@@ -171,27 +171,6 @@ static void tp_emit_operator_obligations_stmt(ny_tp_json_t *j, ny_tp_ctx_t *ctx,
                                               bool *first);
 static void tp_validate_abi_program(ny_tp_ctx_t *ctx);
 
-int ny_type_pipeline_validate_hm(program_t *prog, codegen_t *cg,
-                                 const char *source_name, bool include_std,
-                                 bool emit_diagnostics) {
-  ny_tp_ctx_t ctx;
-  tp_ctx_build(&ctx, prog, cg, source_name, include_std);
-  ny_hm_state_t hm;
-  hm_run(&hm, &ctx);
-  int count = (int)ctx.diagnostics.len;
-  if (emit_diagnostics) {
-    for (size_t i = 0; i < ctx.diagnostics.len; ++i) {
-      const ny_tp_diag_t *d = &ctx.diagnostics.data[i];
-      tp_emit_user_diag(d, "HM validation failed");
-    }
-  }
-  if (emit_diagnostics && ctx.diagnostics.len == 0)
-    (void)tp_emit_fallback_warnings(&ctx);
-  hm_dispose(&hm);
-  tp_ctx_dispose(&ctx);
-  return count;
-}
-
 static void tp_ctx_build_fact_only(ny_tp_ctx_t *ctx, program_t *prog,
                                    codegen_t *cg, const char *source_name) {
   memset(ctx, 0, sizeof(*ctx));
@@ -5341,31 +5320,6 @@ char *ny_type_pipeline_resolved_json(program_t *prog, codegen_t *cg,
   return tp_take(&j, "{\"schema\":\"resolved.v1\",\"operators\":[]}");
 }
 
-int ny_type_pipeline_validate_trait(program_t *prog, codegen_t *cg,
-                                    const char *source_name, bool include_std,
-                                    bool emit_diagnostics) {
-  ny_tp_ctx_t ctx;
-  tp_ctx_build(&ctx, prog, cg, source_name, include_std);
-  tp_validate_operator_decls(&ctx);
-  tp_validate_impl_coherence(&ctx);
-  bool first = true;
-  ny_tp_env_t env = {0};
-  for (size_t i = 0; prog && i < prog->body.len; ++i)
-    tp_emit_operator_obligations_stmt(NULL, &ctx, &env, prog->body.data[i],
-                                      &first);
-  tp_env_dispose(&env);
-  int count = (int)ctx.diagnostics.len;
-  if (emit_diagnostics) {
-    for (size_t i = 0; i < ctx.diagnostics.len; ++i) {
-      const ny_tp_diag_t *d = &ctx.diagnostics.data[i];
-      ny_diag_error(d->tok, "%s",
-                    d->message ? d->message : "type validation failed");
-    }
-  }
-  tp_ctx_dispose(&ctx);
-  return count;
-}
-
 typedef struct ny_tp_flow_len_t {
   const char *name;
   int64_t len;
@@ -6066,24 +6020,6 @@ static void tp_validate_abi_program(ny_tp_ctx_t *ctx) {
     if (tp_stmt_in_scope(ctx, s))
       tp_validate_abi_stmt(ctx, s);
   }
-}
-
-int ny_type_pipeline_validate_abi(program_t *prog, codegen_t *cg,
-                                  const char *source_name, bool include_std,
-                                  bool emit_diagnostics) {
-  ny_tp_ctx_t ctx;
-  tp_ctx_build(&ctx, prog, cg, source_name, include_std);
-  tp_validate_abi_program(&ctx);
-  int count = (int)ctx.diagnostics.len;
-  if (emit_diagnostics) {
-    for (size_t i = 0; i < ctx.diagnostics.len; ++i) {
-      const ny_tp_diag_t *d = &ctx.diagnostics.data[i];
-      ny_diag_error(d->tok, "%s",
-                    d->message ? d->message : "ABI validation failed");
-    }
-  }
-  tp_ctx_dispose(&ctx);
-  return count;
 }
 
 char *ny_type_pipeline_lowered_json(program_t *prog, codegen_t *cg,

@@ -329,6 +329,7 @@ static const char *ny_native_runtime_symbol_impl(const char *name);
  * Kept sorted because runtime-symbol resolution uses binary search.
  */
 const nyr_runtime_alias_t nyr_runtime_aliases[] = {
+    {"__axpy_strided3_f32", "rt_axpy_strided3_f32_raw"},
     {"__bigfloat_abs", "rt_bigfloat_abs"},
     {"__bigfloat_add", "rt_bigfloat_add"},
     {"__bigfloat_add_into", "rt_bigfloat_add_into"},
@@ -390,6 +391,8 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__contains", "rt_contains_raw"},
     {"__copy_mem", "rt_copy_mem_raw"},
     {"__copy_mem_raw", "rt_copy_mem_raw"},
+    {"__copy_strided32", "rt_copy_strided32_raw"},
+    {"__copy_uint_strided", "rt_copy_uint_strided_raw"},
     {"__cstr_to_str", "rt_cstr_to_str"},
     {"__cstr_to_str_len", "rt_cstr_to_str_len"},
     {"__dict_clear", "rt_dict_clear_raw"},
@@ -415,6 +418,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__dict_set_str_raw", "rt_native_dict_set_str_compact"},
     {"__dict_values", "rt_dict_values_raw"},
     {"__f64_to_json_str", "rt_f64_to_json_str"},
+    {"__fill_strided32", "rt_fill_strided32_raw"},
     {"__free", "rt_free"},
     {"__free_raw", "rt_free_raw"},
     {"__free_temp", "rt_free_temp"},
@@ -446,6 +450,7 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"__mutex_lock64", "rt_mutex_lock64"},
     {"__mutex_new", "rt_mutex_new"},
     {"__mutex_unlock64", "rt_mutex_unlock64"},
+    {"__normalize_strided3_f32", "rt_normalize_strided3_f32_raw"},
     {"__open", "rt_open_raw"},
     {"__print_flush", "rt_print_flush_raw"},
     {"__ptr_add", "rt_ptr_add_i64"},
@@ -546,9 +551,14 @@ const nyr_runtime_alias_t nyr_runtime_aliases[] = {
     {"canvas_set", "rt_canvas_set"},
     {"color", "rt_color_raw"},
     {"contains", "rt_contains_raw"},
+    {"core.__axpy_strided3_f32", "rt_axpy_strided3_f32_raw"},
+    {"core.__copy_strided32", "rt_copy_strided32_raw"},
+    {"core.__copy_uint_strided", "rt_copy_uint_strided_raw"},
+    {"core.__fill_strided32", "rt_fill_strided32_raw"},
     {"core.__memcmp", "rt_memcmp_raw"},
     {"core.__memcpy", "rt_memcpy_raw"},
     {"core.__memset", "rt_memset_raw"},
+    {"core.__normalize_strided3_f32", "rt_normalize_strided3_f32_raw"},
     {"core.any.long", "rt_long"},
     {"core.bytes", "rt_bytes_new_raw"},
     {"core.bytes.long", "rt_long"},
@@ -852,6 +862,11 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                            NY_NATIVE_RUNTIME_ABI_VALUE_CONVERSION |
                            NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                        NY_NATIVE_VM_I64_UNARY_TO_I64, i64_unary_i64, rt_atoi),
+    NY_NATIVE_ENTRY("rt_axpy_strided3_f32_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY_FN(
         "rt_bigfloat_abs", NY_NATIVE_RUNTIME_ABI_RESULT_TAGGED_VALUE,
         NY_NATIVE_VM_I64_UNARY_TO_I64, i64_unary_i64, rt_bigfloat_abs),
@@ -1347,6 +1362,16 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_copy_mem_raw", NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING,
                     NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_copy_strided32_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_copy_uint_strided_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY_FN("rt_cos_f64", NY_NATIVE_RUNTIME_ABI_RESULT_F64,
                        NY_NATIVE_VM_F64_UNARY_TO_F64, f64_unary_f64,
                        rt_cos_f64),
@@ -1531,6 +1556,11 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_file_exists_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
+    NY_NATIVE_ENTRY("rt_fill_strided32_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
                     NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_flt_acos",
@@ -1748,6 +1778,11 @@ const ny_native_runtime_abi_decl_t ny_native_runtime_abi_decls[] = {
                        i64_binary_i64, rt_native_has_tag),
     NY_NATIVE_ENTRY_FN("rt_native_is_int", 0, NY_NATIVE_VM_I64_UNARY_TO_I64,
                        i64_unary_i64, rt_native_is_int),
+    NY_NATIVE_ENTRY("rt_normalize_strided3_f32_raw",
+                    NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
+                        NY_NATIVE_RUNTIME_ABI_RESULT_RAW_INT,
+                    NY_NATIVE_VM_CALL_NONE),
     NY_NATIVE_ENTRY("rt_open_raw",
                     NY_NATIVE_RUNTIME_ABI_NO_DYNAMIC_BOXING |
                         NY_NATIVE_RUNTIME_ABI_RESULT_RAW_WORD |
@@ -4732,8 +4767,7 @@ ny_native_fn_index_generation(const nyr_builder_impl_t *builder);
 
 static inline uint32_t ny_resolve_hash(const char *name, ny_sym_id source_id) {
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   h ^= source_id;
   h *= 16777619u;
   return h;
@@ -5706,8 +5740,7 @@ static void ny_tlv_add(nyr_builder_impl_t *owner, const char *name,
   if (!name || !val)
     return;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   h %= NY_TLV_BUCKETS;
   if (owner->tlv_len == owner->tlv_cap) {
     size_t cap = owner->tlv_cap ? owner->tlv_cap * 2u : 4096u;
@@ -13220,8 +13253,7 @@ static void ny_native_fn_index_free(ny_native_fn_index_t *index) {
 
 static uint32_t ny_fn_name_hash(const char *name) {
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   return h;
 }
 
@@ -13711,8 +13743,7 @@ static uint32_t ny_alias_cache_hash(const char *source_file,
     for (const char *p = module_name; *p; ++p)
       h = (h ^ (uint8_t)*p) * 16777619u;
   }
-  for (const char *p = alias; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, alias);
   return h;
 }
 
@@ -14510,8 +14541,7 @@ static const stmt_t *nyr_find_user_function(const nyr_builder_impl_t *b,
   ny_native_treefall_entry_t *treefall =
       treefall_index ? treefall_index->treefall : NULL;
   uint32_t tf_h = 2166136261u;
-  for (const char *p = lookup_name; *p; ++p)
-    tf_h = (tf_h ^ (uint8_t)*p) * 16777619u;
+  tf_h = ny_fnv1a32_str(tf_h, lookup_name);
   const stmt_t *treefall_hit = NULL;
   bool treefall_known = false;
   size_t treefall_insert = NY_TREEFALL_CACHE_SIZE;
@@ -15612,14 +15642,11 @@ static bool nyr_user_defined_fn(nyr_builder_impl_t *b, const char *name) {
   if (!b || !b->prog || !name)
     return false;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   if (b->source_file)
-    for (const char *p = b->source_file; *p; ++p)
-      h = (h ^ (uint8_t)*p) * 16777619u;
+    h = ny_fnv1a32_str(h, b->source_file);
   if (b->module_name)
-    for (const char *p = b->module_name; *p; ++p)
-      h = (h ^ (uint8_t)*p) * 16777619u;
+    h = ny_fnv1a32_str(h, b->module_name);
   uint32_t idx = h % NY_USER_FN_CACHE_SIZE;
   nyr_builder_impl_t *cache = b->cache_owner ? b->cache_owner : b;
   cache->cache_owner = cache;
@@ -15667,8 +15694,7 @@ nyr_find_top_level_value_uncached(const nyr_builder_impl_t *b,
   const expr_t *fallback = NULL;
   {
     uint32_t h = 2166136261u;
-    for (const char *p = name; *p; ++p)
-      h = (h ^ (uint8_t)*p) * 16777619u;
+    h = ny_fnv1a32_str(h, name);
     h %= NY_TLV_BUCKETS;
     for (int32_t it = owner->tlv_head ? owner->tlv_head[h] : -1; it >= 0;
          it = owner->tlv_ents[it].next) {
@@ -15700,8 +15726,7 @@ nyr_find_top_level_value_uncached(const nyr_builder_impl_t *b,
         snprintf(qualified, sizeof(qualified), "%s.%s", b->module_name, name);
     if (n > 0 && (size_t)n < sizeof(qualified)) {
       uint32_t qh = 2166136261u;
-      for (const char *p = qualified; *p; ++p)
-        qh = (qh ^ (uint8_t)*p) * 16777619u;
+      qh = ny_fnv1a32_str(qh, qualified);
       qh %= NY_TLV_BUCKETS;
       for (int32_t it = owner->tlv_head ? owner->tlv_head[qh] : -1; it >= 0;
            it = owner->tlv_ents[it].next) {
@@ -15742,8 +15767,7 @@ static const expr_t *nyr_find_top_level_value(const nyr_builder_impl_t *b,
       b->cache_owner ? b->cache_owner : (nyr_builder_t *)b;
   mutable_b->cache_owner = mutable_b;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   uint32_t idx = h % NY_TOP_VAL_CACHE_SIZE;
   if (!mutable_b->top_val_cache) {
     mutable_b->top_val_cache =
@@ -15780,8 +15804,7 @@ static const expr_t *nyr_find_top_level_value_in_source_uncached(
   const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;
   if (owner->tlv_head && owner->tlv_complete) {
     uint32_t slot = 2166136261u;
-    for (const char *p = name; *p; ++p)
-      slot = (slot ^ (uint8_t)*p) * 16777619u;
+    slot = ny_fnv1a32_str(slot, name);
     slot %= NY_TLV_BUCKETS;
     const stmt_t *skipped_root = NULL;
     for (int32_t i = owner->tlv_head[slot]; i >= 0;
@@ -16013,6 +16036,20 @@ static int nyr_load_global_scalar(nyr_builder_impl_t *b, int address,
             strcmp(init->as.unary.op, "+") == 0 ||
             strcmp(init->as.unary.op, "~") == 0))
       init = init->as.unary.right;
+    /*
+     * The store side keeps a raw cell for any raw-integer initializer
+     * (`global_raw_integer` in the var lowering), not only literals:
+     * `mut v = helper_val()` stored raw 123 and a print decoded it as 61.
+     * Stamp the load the same way so dynamic consumers box it once.
+     */
+    bool raw_int_init =
+        init && init->kind != NY_E_LITERAL && !nyr_expr_is_bool(b, init) &&
+        nyr_expr_is_raw_int(init) && !getenv("NYTRIX_NO_RAW_GLOBAL_LOAD_STAMP");
+    if (raw_int_init && b->nyir.len &&
+        b->nyir.data[b->nyir.len - 1].dst == value) {
+      b->nyir.data[b->nyir.len - 1].scalar_class = NYIR_SCALAR_I64_RAW;
+      return value;
+    }
     if (init && init->kind == NY_E_LITERAL &&
         init->as.literal.kind == NY_LIT_INT && init->tok.kind != NY_T_NIL) {
       if (b->nyir.len && b->nyir.data[b->nyir.len - 1].dst == value)
@@ -16785,8 +16822,7 @@ ny_native_alias_cache_key_equal(const ny_resolve_alias_cache_entry_t *entry,
  */
 static uint32_t ny_native_alias_name_hash(const char *name) {
   uint32_t hash = 2166136261u;
-  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-    hash = (hash ^ *p) * 16777619u;
+  hash = ny_fnv1a32_str(hash, name);
   return hash;
 }
 
@@ -17135,8 +17171,7 @@ nyr_find_qualified_value_direct(const nyr_builder_impl_t *b, const char *name) {
   if (!owner->tlv_head || !owner->tlv_ents)
     return NULL;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   for (int32_t it = owner->tlv_head[h % NY_TLV_BUCKETS]; it >= 0;
        it = owner->tlv_ents[it].next) {
     const ny_tlv_ent_t *entry = &owner->tlv_ents[it];
@@ -17821,12 +17856,9 @@ static const expr_t *nyr_find_imported_value(const nyr_builder_impl_t *b,
         if (!old->resolved)
           continue;
         uint32_t old_hash = 2166136261u;
-        for (const char *p = old->name; *p; ++p)
-          old_hash = (old_hash ^ (uint8_t)*p) * 16777619u;
-        for (const char *p = old->module_name; *p; ++p)
-          old_hash = (old_hash ^ (uint8_t)*p) * 16777619u;
-        for (const char *p = old->source_file; *p; ++p)
-          old_hash = (old_hash ^ (uint8_t)*p) * 16777619u;
+        old_hash = ny_fnv1a32_str(old_hash, old->name);
+        old_hash = ny_fnv1a32_str(old_hash, old->module_name);
+        old_hash = ny_fnv1a32_str(old_hash, old->source_file);
         size_t slot = old_hash % new_cap;
         while (grown[slot].resolved)
           slot = (slot + 1) % new_cap;
@@ -17840,12 +17872,9 @@ static const expr_t *nyr_find_imported_value(const nyr_builder_impl_t *b,
   if (owner->imported_val_cache_len >= owner->imported_val_cache_cap)
     return nyr_find_imported_value_uncached(b, name);
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
-  for (const char *p = module_name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
-  for (const char *p = source_file; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
+  h = ny_fnv1a32_str(h, module_name);
+  h = ny_fnv1a32_str(h, source_file);
   size_t slot = h % owner->imported_val_cache_cap;
   while (owner->imported_val_cache[slot].resolved) {
     ny_imported_val_cache_entry_t *hit = &owner->imported_val_cache[slot];
@@ -19106,8 +19135,7 @@ static bool nyr_fold_top_level_int_impl(const nyr_builder_impl_t *b,
     ny_native_tlv_ensure_build(b, prog);
     const nyr_builder_impl_t *owner = b->cache_owner ? b->cache_owner : b;
     uint32_t h = 2166136261u;
-    for (const char *p = e->as.ident.name; *p; ++p)
-      h = (h ^ (uint8_t)*p) * 16777619u;
+    h = ny_fnv1a32_str(h, e->as.ident.name);
     h %= NY_TLV_BUCKETS;
     for (int32_t it = owner->tlv_head ? owner->tlv_head[h] : -1; it >= 0;
          it = owner->tlv_ents[it].next) {
@@ -19311,12 +19339,10 @@ static bool nyr_fold_top_level_int_in_module(const nyr_builder_impl_t *b,
     const nyr_builder_impl_t *cache = b->cache_owner ? b->cache_owner : b;
     const char *owner = nyr_module_for_initializer_expr(prog, initializer);
     uint32_t h = 2166136261u;
-    for (const char *p = e->as.member.name; *p; ++p)
-      h = (h ^ (uint8_t)*p) * 16777619u;
+    h = ny_fnv1a32_str(h, e->as.member.name);
     uint32_t qualified_h = 2166136261u;
     if (owner) {
-      for (const char *p = owner; *p; ++p)
-        qualified_h = (qualified_h ^ (uint8_t)*p) * 16777619u;
+      qualified_h = ny_fnv1a32_str(qualified_h, owner);
       qualified_h = (qualified_h ^ (uint8_t)'.') * 16777619u;
       for (const char *p = e->as.member.name; *p; ++p)
         qualified_h = (qualified_h ^ (uint8_t)*p) * 16777619u;
@@ -19388,8 +19414,7 @@ static bool nyr_fold_top_level_int_in_module(const nyr_builder_impl_t *b,
                            e->as.ident.name);
     if (n > 0 && (size_t)n < sizeof(qualified)) {
       uint32_t h = 2166136261u;
-      for (const char *p = qualified; *p; ++p)
-        h = (h ^ (uint8_t)*p) * 16777619u;
+      h = ny_fnv1a32_str(h, qualified);
       h %= NY_TLV_BUCKETS;
       for (int32_t it = owner->tlv_head ? owner->tlv_head[h] : -1; it >= 0;
            it = owner->tlv_ents[it].next) {
@@ -21291,8 +21316,7 @@ static const stmt_t *nyr_find_layout_stmt(const nyr_builder_impl_t *b,
   }
   const program_t *prog = b->prog;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   h ^= (uint32_t)((uintptr_t)s >> 3);
   for (int probe = 0; probe < 8; ++probe) {
     ny_layout_cache_entry_t *hit =
@@ -21382,8 +21406,7 @@ static const stmt_t *nyr_find_refine_stmt(const nyr_builder_impl_t *b,
     return nyr_find_refine_stmt_impl(b, s, name);
   const program_t *prog = b->prog;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
   h ^= (uint32_t)((uintptr_t)s >> 3);
   for (int probe = 0; probe < 8; ++probe) {
     ny_refine_cache_entry_t *hit =
@@ -21477,10 +21500,8 @@ ny_native_prog_query_slot(const nyr_builder_impl_t *b, const program_t *prog,
     return NULL;
   }
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
-  for (const char *p = src; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
+  h = ny_fnv1a32_str(h, src);
   h ^= (uint32_t)((uintptr_t)prog >> 4);
   h = h * 16777619u ^ (uint32_t)kind * 2654435761u;
   for (uint32_t probe = 0; probe < 8; ++probe) {
@@ -21522,10 +21543,8 @@ static void ny_native_prog_query_store(const nyr_builder_impl_t *b,
   if (!owner->prog_query_cache)
     return;
   uint32_t h = 2166136261u;
-  for (const char *p = name; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
-  for (const char *p = src; *p; ++p)
-    h = (h ^ (uint8_t)*p) * 16777619u;
+  h = ny_fnv1a32_str(h, name);
+  h = ny_fnv1a32_str(h, src);
   h ^= (uint32_t)((uintptr_t)prog >> 4);
   h = h * 16777619u ^ (uint32_t)kind * 2654435761u;
   size_t insert = h % NY_PROG_QUERY_CACHE_SIZE;

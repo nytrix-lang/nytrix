@@ -1305,6 +1305,7 @@ static bool ny_tiny_aot_cache_path(const ny_options *opt, bool object_only,
   h = ny_fnv1a64_cstr(opt->command_string ? opt->command_string : "", h);
   h = ny_fnv1a64_cstr(ny_builder_choose_cc(), h);
   h = ny_fnv1a64(&opt->native_backend, sizeof(opt->native_backend), h);
+  h = ny_fnv1a64(&opt->run_default_native, sizeof(opt->run_default_native), h);
   h = ny_fnv1a64_cstr(opt->host_triple ? opt->host_triple : "", h);
   bool aarch64 = ny_tiny_target_is_aarch64(opt);
   h = ny_fnv1a64(&aarch64, sizeof(aarch64), h);

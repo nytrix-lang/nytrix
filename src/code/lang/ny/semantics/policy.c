@@ -588,8 +588,18 @@ bool ny_proof_policy_decide(codegen_t *cg, scope *scopes, size_t depth,
 
   /*
    * 3. solver kernels (by_solver / by_z3 / by_range / default)
+   * Standard-library obligations (including module self-test blocks that a
+   * from-source NYR build type-checks) are not the program's to prove: they
+   * stay unknown instead of running the solver. A user program with
+   * `refine` otherwise spent minutes re-proving core's self-tests.
+   * NYTRIX_PROOF_STDLIB=1 proves them anyway.
    */
-  if (policy.tactics & NY_POL_TACTIC_SOLVER) {
+  static int prove_stdlib = -1;
+  if (prove_stdlib < 0)
+    prove_stdlib = getenv("NYTRIX_PROOF_STDLIB") ? 1 : 0;
+  bool solver_allowed = prove_stdlib || ny_proof_lemma_active ||
+                        !proposition || !ny_is_stdlib_tok(proposition->tok);
+  if ((policy.tactics & NY_POL_TACTIC_SOLVER) && solver_allowed) {
     char cex[NY_PROOF_POLICY_CEX_MAX] = {0};
     bool proved;
     const char *saved = cg ? cg->proof_solver : NULL;

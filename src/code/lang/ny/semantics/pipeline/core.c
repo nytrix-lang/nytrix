@@ -506,7 +506,18 @@ static bool tp_fallback_warning_interesting(const ny_tp_fallback_t *fb) {
    * Report that evidence uniformly; the global cap keeps normal builds
    * readable, while the source token and fallback code identify the site.
    */
-  return fb && fb->code && fb->tok.line > 0;
+  if (!fb || !fb->code || fb->tok.line <= 0)
+    return false;
+  /*
+   * Standard-library fallbacks are not actionable for the program being
+   * compiled. Routes that type-check core from source (the default NYR build)
+   * otherwise surface hundreds of them, and --warn=all turned them into a
+   * failing exit. NYTRIX_TYPE_FALLBACK_WARN_STD=1 shows them for core work.
+   */
+  static int show_std = -1;
+  if (show_std < 0)
+    show_std = ny_env_enabled("NYTRIX_TYPE_FALLBACK_WARN_STD") ? 1 : 0;
+  return show_std || !ny_is_stdlib_tok(fb->tok);
 }
 
 static const char *tp_fallback_hint(const ny_tp_fallback_t *fb) {
@@ -1400,10 +1411,7 @@ static void tp_env_dispose(ny_tp_env_t *env) {
  * cached name hash first so mismatching entries cost one integer compare.
  */
 static uint32_t tp_env_name_hash(const char *name) {
-  uint32_t h = 2166136261u;
-  for (; *name; ++name)
-    h = (h ^ (unsigned char)*name) * 16777619u;
-  return h;
+  return ny_fnv1a32_str(NY_FNV1A32_OFFSET_BASIS, name);
 }
 
 static ny_tp_env_entry_t *tp_env_find(ny_tp_env_t *env, const char *name,
@@ -1456,10 +1464,7 @@ static _Thread_local struct {
 } tp_func_index;
 
 static size_t tp_func_hash(const char *s) {
-  size_t h = 2166136261u;
-  for (; *s; ++s)
-    h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
+  return ny_fnv1a32_str(NY_FNV1A32_OFFSET_BASIS, s);
 }
 
 static void tp_func_index_insert(const char *key, uint32_t value) {
@@ -1546,10 +1551,7 @@ static _Thread_local struct {
 } tp_sig_index;
 
 static size_t tp_sig_hash(const char *s) {
-  size_t h = 2166136261u;
-  for (; *s; ++s)
-    h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
+  return ny_fnv1a32_str(NY_FNV1A32_OFFSET_BASIS, s);
 }
 
 static void tp_sig_index_insert(const char *key, uint32_t index) {

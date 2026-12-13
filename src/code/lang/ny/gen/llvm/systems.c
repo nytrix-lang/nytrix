@@ -6,22 +6,6 @@
 #include "code/lang/ny/gen/internal.h"
 #include <string.h>
 
-bool ny_is_sys_function(stmt_t *fn) {
-  if (!fn || fn->kind != NY_S_FUNC)
-    return false;
-  return fn->as.fn.attr_sys;
-}
-
-bool ny_is_nogc_function(stmt_t *fn) {
-  if (!fn || fn->kind != NY_S_FUNC)
-    return false;
-  return fn->as.fn.attr_nogc;
-}
-
-LLVMValueRef gen_raw_int(codegen_t *cg, int64_t value) {
-  return LLVMConstInt(cg->type_i64, (uint64_t)value, false);
-}
-
 LLVMValueRef gen_raw_binary(codegen_t *cg, const char *op, LLVMValueRef l,
                             LLVMValueRef r) {
   LLVMValueRef result = NULL;
@@ -83,42 +67,4 @@ LLVMValueRef gen_raw_binary(codegen_t *cg, const char *op, LLVMValueRef l,
   }
 
   return result;
-}
-
-LLVMValueRef alloc_stack_var(codegen_t *cg, const char *name,
-                             LLVMTypeRef type) {
-  LLVMValueRef ptr = LLVMBuildAlloca(cg->builder, type, name);
-  LLVMSetAlignment(ptr, 16);
-  return ptr;
-}
-
-void apply_sys_optimizations(codegen_t *cg, LLVMValueRef fn) {
-  if (!cg || !fn)
-    return;
-
-  LLVMAddAttributeAtIndex(
-      fn, LLVMAttributeFunctionIndex,
-      LLVMCreateEnumAttribute(
-          cg->ctx, LLVMGetEnumAttributeKindForName("alwaysinline", 12), 0));
-
-  LLVMAddAttributeAtIndex(
-      fn, LLVMAttributeFunctionIndex,
-      LLVMCreateEnumAttribute(cg->ctx,
-                              LLVMGetEnumAttributeKindForName("hot", 3), 0));
-
-  LLVMAddAttributeAtIndex(
-      fn, LLVMAttributeFunctionIndex,
-      LLVMCreateEnumAttribute(
-          cg->ctx, LLVMGetEnumAttributeKindForName("noinline", 8), 0));
-}
-
-void add_simd_hints(codegen_t *cg, LLVMValueRef loop) {
-  (void)cg;
-  (void)loop;
-}
-
-void unroll_loop(codegen_t *cg, LLVMValueRef loop, int factor) {
-  (void)cg;
-  (void)loop;
-  (void)factor;
 }

@@ -2286,6 +2286,7 @@ bool ny_proof_check_lemma_definition(codegen_t *cg, stmt_t *lemma_stmt) {
    */
   expr_t *proposition = lemma_stmt->as.lemma.proposition;
   bool proved = false;
+  ny_proof_lemma_active++;
   if (proposition->kind == NY_E_CALL || proposition->kind == NY_E_MEMCALL) {
     ny_proof_call_env_t empty_env = {cg, sc, 0, NULL, NULL, 0, NULL};
     proved =
@@ -2297,6 +2298,7 @@ bool ny_proof_check_lemma_definition(codegen_t *cg, stmt_t *lemma_stmt) {
                                      &policy_result);
     proved = decided && policy_result.verdict == NY_PROOF_VERDICT_PROVED;
   }
+  ny_proof_lemma_active--;
   vec_free(&sc[0].vars);
   cg->proof_solver = saved_solver;
   if (proved)

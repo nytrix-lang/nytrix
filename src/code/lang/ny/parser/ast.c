@@ -66,7 +66,6 @@ stmt_t *stmt_new(arena_t *arena, stmt_kind_t kind, token_t tok) {
   return s;
 }
 
-void expr_free_members(expr_t *e) { (void)e; }
 void stmt_free_members(stmt_t *s) { (void)s; }
 
 void program_free(program_t *prog, arena_t *arena) {

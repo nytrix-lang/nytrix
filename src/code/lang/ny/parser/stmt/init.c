@@ -27,6 +27,47 @@ static expr_t *make_zero_arg_call_expr(parser_t *p, token_t tok,
                                        const char *callee_name);
 static stmt_t *parse_module_profile_stmt(parser_t *p, bool is_internal);
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+/*
+ * A relative library path in `#link "../x/libfoo.so"` or
+ * `extern "../x/libfoo.so" { ... }` is relative to the declaring source
+ * file. Native links run from the caller's working directory, so rewrite it
+ * to the file-relative path when that exists and the cwd spelling does not.
+ */
+static const char *parser_resolve_link_lib(parser_t *p, const char *lib) {
+#ifndef _WIN32
+  if (!p || !lib || lib[0] == '/' || lib[0] == '-' || !strchr(lib, '/') ||
+      access(lib, F_OK) == 0)
+    return lib;
+  /*
+   * Bundled parses name the whole unit "<stdlib>"; tokens keep the real
+   * source file.
+   */
+  const char *file = p->cur.filename ? p->cur.filename : p->filename;
+  const char *slash = file ? strrchr(file, '/') : NULL;
+  if (!slash && p->filename && file != p->filename) {
+    file = p->filename;
+    slash = strrchr(file, '/');
+  }
+  if (!slash)
+    return lib;
+  size_t dir_len = (size_t)(slash - file), lib_len = strlen(lib);
+  char *path = arena_alloc(p->arena, dir_len + 1 + lib_len + 1);
+  if (!path)
+    return lib;
+  memcpy(path, file, dir_len);
+  path[dir_len] = '/';
+  memcpy(path + dir_len + 1, lib, lib_len + 1);
+  return access(path, F_OK) == 0 ? path : lib;
+#else
+  (void)p;
+  return lib;
+#endif
+}
+
 #include "comptime.c"
 #include "core.c"
 #include "dispatch.c"

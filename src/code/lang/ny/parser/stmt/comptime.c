@@ -2909,9 +2909,23 @@ static stmt_t *ct_clone_stmt(parser_t *p, stmt_t *s, ct_reflect_ctx_t *ctx) {
   case NY_S_VAR:
     memset(&out->as.var.names, 0, sizeof(out->as.var.names));
     memset(&out->as.var.types, 0, sizeof(out->as.var.types));
-    for (size_t i = 0; i < s->as.var.names.len; i++)
-      vec_push_arena(p->arena, &out->as.var.names,
-                     ct_substitute_name(p, s->as.var.names.data[i], ctx));
+    for (size_t i = 0; i < s->as.var.names.len; i++) {
+      const char *name = s->as.var.names.data[i];
+      const char *substituted = ct_substitute_name(p, name, ctx);
+      /*
+       * A bare template parameter read in an expression becomes the bound
+       * identifier, so an assignment to it must write that identifier too.
+       * Left alone, `slot = make()` assigned a fresh local and a cache
+       * global passed as `slot` was never filled. Declarations keep their
+       * own name.
+       */
+      if (!s->as.var.is_decl && substituted == name && name) {
+        const ct_value_t *bound = ct_find_bind(ctx, name);
+        if (bound && bound->kind == CT_VALUE_IDENT && bound->s)
+          substituted = parser_intern(p, bound->s, strlen(bound->s));
+      }
+      vec_push_arena(p->arena, &out->as.var.names, substituted);
+    }
     for (size_t i = 0; i < s->as.var.types.len; i++)
       vec_push_arena(
           p->arena, &out->as.var.types,
@@ -4897,7 +4911,8 @@ static stmt_t *parse_hash_stmt(parser_t *p) {
     return NULL;
   }
   stmt_t *s = stmt_new(p->arena, NY_S_LINK, tok);
-  s->as.link.lib = arena_strndup(p->arena, p->cur.lexeme + 1, p->cur.len - 2);
+  s->as.link.lib = parser_resolve_link_lib(
+      p, arena_strndup(p->arena, p->cur.lexeme + 1, p->cur.len - 2));
   parser_advance(p);
   return s;
 }

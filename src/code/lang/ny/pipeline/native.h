@@ -83,8 +83,6 @@ bool ny_pipeline_load_jit_links(const program_t *program,
 bool ny_pipeline_jit_compile(const program_t *program,
                              const ny_options *options, nyr_jit_image_t *image,
                              char *err, size_t err_len);
-void ny_pipeline_visit_program_links(const program_t *program,
-                                     nyr_link_visitor_t visitor, void *ctx);
 void ny_pipeline_visit_program_links_for_options(const program_t *program,
                                                  const ny_options *options,
                                                  nyr_link_visitor_t visitor,

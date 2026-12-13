@@ -393,6 +393,19 @@ static time_t ny_runtime_latest_dep_mtime(const char *root) {
   return latest;
 }
 
+/*
+ * NYTRIX_RUNTIME_FRAME_POINTERS=1 keeps frame pointers in an optimized
+ * runtime so `perf --call-graph=fp` can attribute runtime samples to the
+ * Nytrix functions that call them. Without it every runtime sample is a
+ * single leaf frame.
+ */
+static bool ny_runtime_frame_pointers(bool debug) {
+  if (debug)
+    return true;
+  const char *env = getenv("NYTRIX_RUNTIME_FRAME_POINTERS");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
 static void ny_runtime_cache_path(char *out, size_t out_len, const char *cc,
                                   const char *root, bool debug, int speed_level,
                                   bool native_tune,
@@ -407,7 +420,9 @@ static void ny_runtime_cache_path(char *out, size_t out_len, const char *cc,
    * isolated from the ordinary cache.  Such objects carry unresolved ASan or
    * UBSan symbols and must never be restored for an unsanitized link.
    */
-  const char *cache_rev = "rtcache-v18-runtime-archive";
+  const char *cache_rev = ny_runtime_frame_pointers(debug) && !debug
+                              ? "rtcache-v18-runtime-archive-fp"
+                              : "rtcache-v18-runtime-archive";
   char dwarf_key[16];
   if (debug)
     snprintf(dwarf_key, sizeof(dwarf_key), "d%d", ny_builder_dwarf_version());
@@ -883,9 +898,15 @@ static bool ny_runtime_compile_unit(size_t u, void *opaque) {
     args[n++] = "-fno-asynchronous-unwind-tables";
     args[n++] = "-fno-ident";
   }
-  args[n++] = ctx->debug ? "-fno-omit-frame-pointer" : "-fomit-frame-pointer";
+  bool frame_pointers = ny_runtime_frame_pointers(ctx->debug);
   args[n++] =
-      ctx->debug ? "-fno-optimize-sibling-calls" : "-foptimize-sibling-calls";
+      frame_pointers ? "-fno-omit-frame-pointer" : "-fomit-frame-pointer";
+#if defined(__x86_64__) || defined(__aarch64__)
+  if (frame_pointers && !ctx->debug)
+    args[n++] = "-mno-omit-leaf-frame-pointer";
+#endif
+  args[n++] = frame_pointers ? "-fno-optimize-sibling-calls"
+                             : "-foptimize-sibling-calls";
 #if !defined(_WIN32)
   if (!ctx->debug && ctx->native_tune && !ctx->target_windows)
     args[n++] = "-march=native";
@@ -1231,10 +1252,12 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
     runtime_args[ra_i++] = "-fno-asynchronous-unwind-tables";
     runtime_args[ra_i++] = "-fno-ident";
   }
-  runtime_args[ra_i++] =
-      debug ? "-fno-omit-frame-pointer" : "-fomit-frame-pointer";
-  runtime_args[ra_i++] =
-      debug ? "-fno-optimize-sibling-calls" : "-foptimize-sibling-calls";
+  runtime_args[ra_i++] = ny_runtime_frame_pointers(debug)
+                              ? "-fno-omit-frame-pointer"
+                              : "-fomit-frame-pointer";
+  runtime_args[ra_i++] = ny_runtime_frame_pointers(debug)
+                              ? "-fno-optimize-sibling-calls"
+                              : "-foptimize-sibling-calls";
 #if !defined(_WIN32)
   if (!debug && native_tune && !target_windows)
     runtime_args[ra_i++] = "-march=native";
@@ -1286,10 +1309,12 @@ bool ny_builder_compile_runtime(const char *cc, const char *out_runtime,
     runtime_args[ra_i++] = "-fno-asynchronous-unwind-tables";
     runtime_args[ra_i++] = "-fno-ident";
   }
-  runtime_args[ra_i++] =
-      debug ? "-fno-omit-frame-pointer" : "-fomit-frame-pointer";
-  runtime_args[ra_i++] =
-      debug ? "-fno-optimize-sibling-calls" : "-foptimize-sibling-calls";
+  runtime_args[ra_i++] = ny_runtime_frame_pointers(debug)
+                              ? "-fno-omit-frame-pointer"
+                              : "-fomit-frame-pointer";
+  runtime_args[ra_i++] = ny_runtime_frame_pointers(debug)
+                              ? "-fno-optimize-sibling-calls"
+                              : "-foptimize-sibling-calls";
   if (!debug && native_tune && !target_windows)
     runtime_args[ra_i++] = "-march=native";
 #if defined(__arm__) && !defined(__aarch64__)
@@ -2013,6 +2038,28 @@ static bool ny_builder_link_impl(
       argv[idx++] = link_buf_storage[link_buf_idx++];
       continue;
     }
+#if !defined(_WIN32) && !defined(__APPLE__)
+    /*
+     * A shared object linked by path (`#link "../x/libfoo.so"`) is recorded
+     * by soname only; give the executable an rpath to its directory or it
+     * fails to start outside that directory.
+     */
+    if (lib && lib[0] != '-' && strchr(lib, '/') && strstr(lib, ".so") &&
+        idx + 2 < NY_MAX_LINK_ARGS &&
+        custom_link_arg_copy_count <
+            sizeof(custom_link_arg_copies) / sizeof(custom_link_arg_copies[0])) {
+      char resolved[PATH_MAX];
+      const char *full = realpath(lib, resolved) ? resolved : lib;
+      const char *slash = strrchr(full, '/');
+      size_t dir_len = slash ? (size_t)(slash - full) : 0;
+      char *rpath = dir_len ? (char *)malloc(dir_len + 16) : NULL;
+      if (rpath) {
+        snprintf(rpath, dir_len + 16, "-Wl,-rpath,%.*s", (int)dir_len, full);
+        custom_link_arg_copies[custom_link_arg_copy_count++] = rpath;
+        argv[idx++] = rpath;
+      }
+    }
+#endif
     append_link_arg_preserving_custom(
         lib, argv, &idx, NY_MAX_LINK_ARGS, custom_link_arg_copies,
         &custom_link_arg_copy_count,

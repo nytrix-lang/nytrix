@@ -1,0 +1,53 @@
+shape typed_ptr_f32_access {
+  family "runtime/memory"
+  generator "regression"
+  features ["ny", "memory", "floats", "ptr"]
+  template ny-test-case
+  flags_matrix "--native-only; --native-only -O2; --native-backend=llvm --jit"
+  expect compile_and_run
+  expect_message "TYPED-PTR-F32-OK"
+  source ny <<'NY'
+use core
+
+;; load32_f32/store32_f32 through a statically typed `ptr` lower to inline
+;; four-byte accesses (they went through the checked runtime bridge on every
+;; element). The LLVM route has to keep them four bytes wide too: an f32
+;; store there once wrote eight bytes over the next field, and the load read
+;; a double.
+fn fill(ptr p, int n) {
+   mut i = 0
+   while i < n {
+      store32_f32(p, float(i) * 1.5 - 3.25, i * 8 + 4)
+      i += 1
+   }
+}
+
+fn total(ptr p, int n) f64 {
+   mut f64 s = 0.0
+   mut i = 0
+   while i < n {
+      s += load32_f32(p, i * 8 + 4)
+      i += 1
+   }
+   s
+}
+
+def ptr p = malloc(16 * 8 + 8)
+mut k = 0
+while k < 34 {
+   store32(p, 0x7f7f7f7f, k * 4)
+   k += 1
+}
+fill(p, 16)
+assert(total(p, 16) == 128.0, "typed f32 round trip: " + to_str(total(p, 16)))
+mut g = 0
+while g < 16 {
+   assert(load32(p, g * 8) == 0x7f7f7f7f, "f32 store kept the neighbouring word " + to_str(g))
+   g += 1
+}
+def any q = p
+assert(load32_f32(q, 4) == -3.25 && load32_f32(q, 12) == -1.75, "dynamic carrier reads the same floats")
+free(p)
+print("TYPED-PTR-F32-OK")
+NY
+}
