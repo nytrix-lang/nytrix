@@ -19,6 +19,7 @@ use core.os.ui.window.consts
 
 mut any R = dict(64)
 mut val = 1.0
+mut any drag_style = nil
 mut ival = 5
 mut dropped = ""
 mut show_disabled = false
@@ -93,7 +94,7 @@ fn ui() any {
          gui.tree_pop()
       }
       gui.button("aftertree", "y", 50.0, 24.0)  note("r_aftertree")
-      val = gui.drag_float("df", "Drag", val, 0.5, 0.0, 100.0, 2, 200.0)
+      val = gui.drag_float("df", "Drag", val, 0.5, 0.0, 100.0, 2, 200.0, drag_style)
       note("r_df")
       ival = gui.drag_int("di", "", ival, 0.25, 0, 0, 200.0)
       note("r_di")
@@ -298,6 +299,9 @@ chk(my == tree_closed_y, "Left collapses the focused tree row")
 at("r_df") down() frame()
 mx = mx + 20.0 frame() frame()
 chk(val == 11.0, "dragging 20 px at speed 0.5 adds 10")
+drag_style = {"pixels_per_step": 10.0}
+mx = mx + 20.0 frame()
+chk(val == 3.0, "40 px at ten pixels per half-unit adds two")
 mx = mx + 4000.0 frame()
 chk(val == 100.0, "drag clamps to the maximum")
 up() frame()

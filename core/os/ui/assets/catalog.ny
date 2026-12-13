@@ -459,6 +459,10 @@ fn gltf_catalog_resolve(dict catalog, any spec) str {
    while ri < roots.len {
       def root = to_str(roots[ri])
       def direct = ospath.join(root, rel)
+      if simple_name {
+         def local = _first_existing_file([direct + ".glb", direct + ".gltf"])
+         if local.len > 0 { return _catalog_store(catalog, raw, local, mu) }
+      }
       if osfs.is_file(direct) { return _catalog_store(catalog, raw, direct, mu) }
       if osfs.is_dir(direct) {
          def found = first_gltf_in_dir(direct, ospath.basename(direct))

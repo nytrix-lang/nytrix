@@ -5,6 +5,7 @@
 ;; - core.os.ui.render.viewer.runtime
 module core.os.ui.render.viewer.engine.state *
 use core
+use core.os.ui.render.framework.scenes (active_scene)
 use core.os.ui.render.matrix as rmat
 
 mut int APP_MSAA = 4
@@ -12,7 +13,7 @@ mut bool APP_VSYNC = false
 mut bool APP_FILTER_LINEAR = false
 mut list APP_BG = own([0.055, 0.070, 0.095, 1.0])
 mut bool APP_WIRE = false
-mut bool APP_STATS = true
+mut bool APP_STATS = false
 mut bool print_to_stdout = false
 mut list cam = []
 mut list camthreed = []
@@ -77,7 +78,6 @@ mut int res_font = 0
 mut int res_font_ui = 0
 mut int res_font_title = 0
 mut int res_font_small = 0
-mut any active_scene = nil
 mut str _loaded_scene_name = ""
 mut list _model_names = own([])
 mut list _gui_filtered_model_names = own([])
@@ -237,7 +237,7 @@ mut bool _gui_show_inspector = false
 mut f64 _gui_scale = 1.0
 mut f64 _gui_dpi_scale = 1.0
 mut bool _gui_scale_manual = false
-mut list _gui_accent = [0.714, 0.627, 1.0, 1.0]
+mut list _gui_accent = [0.467, 0.831, 0.780, 1.0]
 mut str _gui_last_probe_text = ""
 mut str _gui_shot_name = ""
 mut str _gui_console_input = ""
@@ -384,7 +384,7 @@ mut bool _gui_probe_bootstrapped = false
 mut bool _hotkey_f1_down = false
 mut int _hotkey_f1_last_ns = 0
 mut int _hotkey_text_suppress_until_ns = 0
-mut list _gui_editor_tab_items = ["Catalog", "Tree", "Theme", "Console"]
+mut list _gui_editor_tab_items = ["Catalog", "Tree", "Theme", "Layout"]
 mut list _gui_layout_preset_items = ["default", "probe", "graph", "compact"]
 mut list _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"]
 mut list _gui_msaa_items = ["1x off", "2x", "4x", "8x"]
@@ -419,7 +419,7 @@ fn _ensure_ui_lists() bool {
    ;; (they read back as empty non-lists), which left the editor tab strip and
    ;; every preset combo without items. Rebuild them on first use, as
    ;; ensure_matrices does for the matrices.
-   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Catalog", "Tree", "Theme", "Console"] }
+   if !is_list(_gui_editor_tab_items) || _gui_editor_tab_items.len == 0 { _gui_editor_tab_items = ["Catalog", "Tree", "Theme", "Layout"] }
    if !is_list(_gui_layout_preset_items) || _gui_layout_preset_items.len == 0 { _gui_layout_preset_items = ["default", "probe", "graph", "compact"] }
    if !is_list(_gui_env_mode_items) || _gui_env_mode_items.len == 0 { _gui_env_mode_items = ["Auto", "Studio", "Neutral", "Raw Sky", "None"] }
    if !is_list(_gui_msaa_items) || _gui_msaa_items.len == 0 { _gui_msaa_items = ["1x off", "2x", "4x", "8x"] }
@@ -440,7 +440,7 @@ fn _ensure_ui_lists() bool {
          "Profiling", "Build / Export", "Automation", "Validation"
       ]
    }
-   if !is_list(_gui_accent) || _gui_accent.len < 4 { _gui_accent = [0.714, 0.627, 1.0, 1.0] }
+   if !is_list(_gui_accent) || _gui_accent.len < 4 { _gui_accent = [0.467, 0.831, 0.780, 1.0] }
    if !is_list(_selection_overlay_panel_rect) || _selection_overlay_panel_rect.len < 4 { _selection_overlay_panel_rect = [0.0, 0.0, 0.0, 0.0] }
    if !is_list(_selection_overlay_toolbar_rect) || _selection_overlay_toolbar_rect.len < 4 { _selection_overlay_toolbar_rect = [0.0, 0.0, 0.0, 0.0] }
    if !is_list(_selection_overlay_move_rect) || _selection_overlay_move_rect.len < 4 { _selection_overlay_move_rect = [0.0, 0.0, 0.0, 0.0] }

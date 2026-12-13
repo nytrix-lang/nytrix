@@ -10,6 +10,7 @@ use core.os.ui.render.matrix as rmat
 
 mut _cached_fps = -1
 mut _cached_fps_str = ""
+mut f64 _cached_fps_w = 0.0
 mut _refresh_frames = 0
 mut _color_diag_bg = 0
 mut _color_diag_bar = 0
@@ -54,15 +55,18 @@ fn draw_fps(int font, int fps_value, bool reuse_color=false) bool {
    def fv = int(fps_value)
    if fv != _cached_fps {
       _cached_fps = fv
-      ;; Zero-padded so the badge width stays stable.
-      _cached_fps_str = f"FPS {max(0, min(fv, 9999)):04}"
+      ;; Label left, number right-aligned inside the fixed badge: stable
+      ;; width with a proportional font and no "FPS 0060" zero padding.
+      _cached_fps_str = to_str(int(max(0, min(fv, 9999))))
+      _cached_fps_w = float(gfx.measure_text(font, _cached_fps_str).get(0, 0.0))
       _refresh_frames = 8
    }
    if reuse_color && _refresh_frames <= 0 { return true }
    def col = (fv >= 100) ? _color_fps_g : ((fv >= 50) ? _color_fps_w : _color_fps_b)
    gfx.draw_rect_fast(3.0, 3.0, 112.0, 21.0, _color_diag_bg)
    gfx.draw_rect_fast(3.0, 3.0, 2.0, 21.0, _color_diag_bar)
-   gfx.draw_text(font, _cached_fps_str, 5.0, 5.0, col)
+   gfx.draw_text(font, "FPS", 9.0, 5.0, _color_fps_w)
+   gfx.draw_text(font, _cached_fps_str, 109.0 - _cached_fps_w, 5.0, col)
    if reuse_color && _refresh_frames > 0 { _refresh_frames -= 1 }
    true
 }

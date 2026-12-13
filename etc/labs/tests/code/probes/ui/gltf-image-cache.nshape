@@ -1,0 +1,63 @@
+shape gltf_image_working_set {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  timeout 120
+  expect compile_and_run
+  expect_message "GLTF-IMAGE-CACHE-OK"
+  source ny <<'NY'
+use core
+use core.mem (cstr)
+use core.os (file_exists, file_remove, file_read)
+use core.os.fs as fs
+use core.os.path as path
+use core.os.subprocess (run_capture)
+use core.math.parse.3d.gltf.material as material
+use core.str as str
+
+extern "" { fn setenv(ptr name, ptr value, i32 overwrite) i32 }
+
+fn exercise() {
+   def tmp = run_capture("mktemp", ["-d", path.join(path.temp_dir(), "ny-image-XXXXXX")], nil, false)
+   assert(tmp.get("ok", false), "temporary cache")
+   def root = str.strip(tmp.get("stdout", ""))
+   assert(root.len > 0 && setenv(cstr("NYTRIX_CACHE_DIR"), cstr(root), 1) == 0 && path.cache_dir() == root, "isolated cache")
+   defer {
+      for name in fs.list_dir(root) { _ = file_remove(path.join(root, name)) }
+      _ = fs.remove_dir(root)
+   }
+   ;; Distinct embedded byte slices exercise discovery before texture decoding.
+   mut images = []
+   mut views = []
+   mut bytes = ""
+   mut i = 0
+   while i < 140 {
+      def payload = "image-" + to_str(i)
+      views = views.append({"byteOffset":bytes.len, "byteLength":payload.len})
+      images = images.append({"bufferView":i, "mimeType":"image/png"})
+      bytes += payload
+      i += 1
+   }
+   def data = {"gltf":{"images":images,"bufferViews":views,"materials":[{}]}, "binary_data":bytes}
+   mut paths = []
+   i = 0
+   while i < images.len {
+      paths = paths.append(material._gltf_extract_embedded_image(data, i))
+      i += 1
+   }
+   for uri in paths { assert(file_exists(uri), "material discovery evicted an active texture") }
+   _ = material.gltf_material_infos(data)
+   assert(is_ok(file_remove(paths[0])), "simulate eviction between loads")
+   _ = material.gltf_material_infos(data)
+   assert(unwrap(file_read(paths[0])) == "image-0", "cache hit restored an evicted texture")
+   def next = {"gltf":{"images":images,"bufferViews":views}, "binary_data":"other-0"}
+   def other = material._gltf_extract_embedded_image(next, 0)
+   assert(file_exists(other) && fs.list_dir(root).len <= 128, "release the previous working set")
+}
+exercise()
+print("GLTF-IMAGE-CACHE-OK")
+NY
+}

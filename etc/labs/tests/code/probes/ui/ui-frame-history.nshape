@@ -11,6 +11,7 @@ shape ui_frame_history_append {
 use core
 use core.os.ui.render.viewer.app as app
 use core.os.ui.render.viewer.loop as loop
+use core.os.ui.render.viewer.engine.editor.scope as scopes
 
 mut history = [1.0]
 history = app.app_push_hist_sample(history, 2.5)
@@ -27,6 +28,13 @@ def due = loop.sample_fps([], 1, 0, 1000000000)
 def fps_samples = due.get("samples", [])
 assert(bool(due.get("sampled", false)) && fps_samples.len == 1 && float(fps_samples[0]) == 1.0,
    "FPS sampling appends its first measured interval")
+mut n=1
+while n<=250 { scopes.sample(float(n),0.25,0.5,0.75) n+=1 }
+assert(scopes.read(0,0)==250.0 && scopes.read(0,239)==11.0 && scopes.read(0,240)==0.0,"wrap")
+assert(scopes.read(2,173)==0.5 && scopes.read(3,239)==0.75,"phase alignment")
+scopes.clear()
+assert(scopes.read(0,0)==0.0,"empty")
+scopes.release()
 print("UI-FRAME-HISTORY-OK")
 NY
 }

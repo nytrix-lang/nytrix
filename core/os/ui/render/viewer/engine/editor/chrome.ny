@@ -3,7 +3,7 @@
 ;; References:
 ;; - core.os.ui.render.viewer.editor.mod
 ;; - core.os.ui.render.viewer.engine.editor.mod
-module core.os.ui.render.viewer.engine.editor.chrome(EDITOR_TAB_ITEMS, SHOT_PRESET_ITEMS, graph_node, graph_nodes, graph_links, selected_graph_node, standalone_now, standalone_rect, visibility_changed, visibility_snapshot, chrome_metrics, draw_header, draw_footer, draw_style_tab, draw_layout_tab, draw_graph_body)
+module core.os.ui.render.viewer.engine.editor.chrome(apply_studio_theme, EDITOR_TAB_ITEMS, SHOT_PRESET_ITEMS, graph_node, graph_nodes, graph_links, selected_graph_node, standalone_now, standalone_rect, visibility_changed, visibility_snapshot, chrome_metrics, draw_header, draw_footer, draw_style_tab, draw_layout_tab, draw_graph_body)
 use core
 use core.math (clamp)
 use core.os.ui.render.viewer.gui as gui
@@ -11,7 +11,7 @@ use core.os.ui.render.viewer.editor.colorpicker as colorpicker
 use core.os.ui.render.viewer.app as ui_app
 use core.os.ui.render.dump as ui_profile
 
-def EDITOR_TAB_ITEMS = ["Catalog", "Hierarchy", "Theme", "Console"]
+def EDITOR_TAB_ITEMS = ["Catalog", "Hierarchy", "Theme", "Layout"]
 def SHOT_PRESET_ITEMS = [
    "full_editor",
    "full_editor_workspace",
@@ -26,6 +26,22 @@ def SHOT_PRESET_ITEMS = [
    "inspector_scene", "inspector_settings",
    "graph", "profiler"
 ]
+
+fn apply_studio_theme() {
+   "Set engine-only defaults once. Theme panel changes persist across frames."
+   gui.set_theme_color("window", [0.063,0.090,0.110,1.0])
+   gui.set_theme_color("header", [0.084,0.122,0.149,1.0])
+   gui.set_theme_color("surface", [0.098,0.141,0.169,1.0])
+   gui.set_theme_color("surface_hover", [0.126,0.181,0.211,1.0])
+   gui.set_theme_color("surface_active", [0.155,0.239,0.263,1.0])
+   gui.set_theme_color("popup", [0.084,0.122,0.149,1.0])
+   gui.set_theme_color("border", [0.192,0.263,0.298,1.0])
+   gui.set_theme_color("press", [0.112,0.267,0.268,1.0])
+   gui.set_theme_color("text", [0.902,0.937,0.941,1.0])
+   gui.set_theme_color("text_dim", [0.679,0.748,0.785,1.0])
+   gui.set_theme_color("text_faint", [0.520,0.607,0.645,1.0])
+   gui.set_theme_color("warn", [0.949,0.671,0.420,1.0])
+}
 
 fn graph_node(any title, any x, any y, any inputs, any outputs, any selected=false, any w=180.0) dict { ui_app.app_graph_node(title, x, y, inputs, outputs, selected, w) }
 
@@ -193,7 +209,7 @@ fn draw_header(any scene_name, any fps_value, any layout_name, any active_shot, 
    gui.same_line()
    if _toolbar_button("toolbar_theme", theme_icon, dense ? "" : "Theme", toolbar_w, selected == 2) { selected = 2 }
    gui.same_line()
-   if _toolbar_button("toolbar_console", console_icon, dense ? "" : "Console", toolbar_w_console, selected == 3) { selected = 3 }
+   if _toolbar_button("toolbar_console", console_icon, dense ? "" : "Layout", toolbar_w_console, selected == 3) { selected = 3 }
    if compact_header {
       return selected
    }

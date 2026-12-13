@@ -58,7 +58,7 @@ module core.os.ui.render(
    clear_depth, request_frame_capture, set_backend_type, get_backend_type,
    apply_backend_name, apply_backend_env, apply_backend_argv, apply_verbose_argv, scissor_push,
    scissor_pop, texture_load, texture_load_ex, texture_load_gltf,
-   texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba,
+   texture_try_load_cached_ex, texture_disk_cache_ready, texture_upload_image_ex, texture_create_rgba, texture_update_rgba,
    texture_destroy, texture_destroy_generation, texture_bind, texture_bind_default,
    texture_last_created_id, texture_count,
    texture_size, draw_texture, draw_sprite, draw_underline, draw_squiggly_underline, create_cubemap, FONT_FILTER_DEFAULT, FONT_FILTER_NEAREST,
@@ -80,6 +80,8 @@ module core.os.ui.render(
 )
 
 use core
+use core.os.ui.render.framework.geometry as clusters
+use core.os.ui.render.framework.pool as assets
 use core.os.args as process_args
 use core.mem
 use core.error
@@ -272,6 +274,8 @@ mut _shape_scratch_used = 0
 mut any _proj_matrix = nil
 mut any _view_matrix = nil
 mut any _mvp_matrix = nil
+mut ptr _scene_planes=0
+mut bool _planes_ready=false
 mut _raw_mvp = 0
 mut _3d_proj = 0
 mut _3d_view = 0
@@ -412,8 +416,21 @@ fn _deep_should_log_mesh() bool {
    (_deep_log_mesh_counter % 600) == 1
 }
 
+mut int _mesh_diag_gen= -1
+mut bool _mesh_diag_enabled=false
+mut bool _mesh_pipe_trace=false
+
+fn _refresh_mesh_diag() {
+   def gen=ui_profile.env_generation()
+   if gen==_mesh_diag_gen { return }
+   _mesh_diag_gen=gen
+   _mesh_pipe_trace=ui_profile.env_truthy_cached("NY_MESH_PIPE_TRACE")
+   _mesh_diag_enabled=_mesh_pipe_trace || ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG")
+}
+
+@inline
 fn _mesh_diag(str msg) any {
-   if !(ui_profile.env_truthy_cached("NY_GLTF_FORCE_GROUP_DIAG") || ui_profile.env_truthy_cached("NY_MESH_PIPE_TRACE")) { return 0 }
+   if !_mesh_diag_enabled { return 0 }
    if _mesh_diag_counter < 24 { ui_profile.print_text("[mesh:diag] " + msg) }
    _mesh_diag_counter += 1
    0
@@ -889,11 +906,7 @@ fn _anim_sync_rigid_gpu_state(dict group, any parts) dict {
 
 fn _group_rigid_gpu_anim_draw_ready(any group) bool {
    if !is_dict(group) { return false }
-   ;; Keep live node animation on the conservative per-part model path by
-   ;; default.  The packed rigid GPU path is still available for profiling via
-   ;; NY_GLTF_RIGID_GPU_ANIM=1, but it was the path where stale slab model keys
-   ;; made AnimatedCube appear to jump between keyframes.
-   if !ui_profile.env_toggle_cached("NY_GLTF_RIGID_GPU_ANIM", false) { return false }
+   ;; Only the sync pass can mark a fully matched slab ready for this pose.
    bool(group.get("anim_gpu_rigid_ready", false)) && bool(group.get("gpu_parts_slab", 0)) && int(group.get("gpu_parts_count", 0)) > 0
 }
 
@@ -940,8 +953,7 @@ fn _apply_group_gltf_animation(dict group) dict {
          group["anim_parts_node_identity_ready"] = true
       }
       ;; Rigid TRS animation does not mutate geometry or material payloads.
-      ;; Keep this opt-in until the stale-slab keyframe issue is fully resolved.
-      rigid_gpu_fast = ui_profile.env_toggle_cached("NY_GLTF_RIGID_GPU_ANIM", false) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(group.get("gpu_parts", 0)) && group.get("gpu_parts", []).len == parts.len && int(group.get("gpu_parts_count", 0)) == parts.len && bool(group.get("gpu_parts_slab", 0))
+      rigid_gpu_fast = ui_profile.env_toggle_cached("NY_GLTF_RIGID_GPU_ANIM", bool(group.get("rigid_resident", false))) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(group.get("gpu_parts", 0)) && group.get("gpu_parts", []).len == parts.len && int(group.get("gpu_parts_count", 0)) == parts.len && bool(group.get("gpu_parts_slab", 0))
       if !rigid_gpu_fast {
          group["gpu_parts"] = []
          group["gpu_parts_slab"] = 0
@@ -4831,6 +4843,7 @@ fn set_ortho_zoom(f64 zoom) bool {
 }
 
 fn _sync_combined_vp() bool {
+   _planes_ready=false
    if !_proj_matrix { _proj_matrix = _scratch_proj }
    if !_view_matrix { _view_matrix = _scratch_view }
    mat4_mul_into(_proj_matrix, _view_matrix, _scratch_mvp)
@@ -4844,6 +4857,7 @@ fn end_mode_3d() bool {
    "Exits 3D rendering mode, restoring the 2D default projection."
    _proj_matrix = nil
    _view_matrix = nil
+   _planes_ready=false
    _mvp_matrix = nil
    _line_view_proj = nil
    if _backend == BACKEND_VK {
@@ -5112,13 +5126,20 @@ fn push_vertex(
    true
 }
 
-fn set_view_proj(any mat) bool {
+fn set_view_proj(any mat,bool cull_rigid=false) bool {
    "Sets the View-Projection matrix for 3D rendering."
    ;; The matrix is also kept for the screen-space line helpers (draw_line_px,
    ;; pixel_world_size); without it they had no camera and fell back to
    ;; world-width lines. It is kept apart from _mvp_matrix on purpose: that
    ;; one also switches CPU frustum culling and the mock 3D path on.
-   if _mat4_valid(mat) { _line_view_proj = mat }
+   _planes_ready=false
+   if _mat4_valid(mat) {
+      _line_view_proj=mat
+      if cull_rigid && _backend!=BACKEND_MOCK && _gltf_frustum_cull_enabled() {
+         if !_scene_planes { _scene_planes=clusters.create(1) }
+         _planes_ready=clusters.frustum(_scene_planes,mat)
+      }
+   }
    if _backend == BACKEND_VK { lib_vkr.set_mvp(mat) return true }
    if _backend == BACKEND_GL { lib_glr.set_mvp(mat) return true }
    false
@@ -7414,6 +7435,8 @@ fn init() bool {
 }
 
 fn shutdown() bool {
+   if _scene_planes { clusters.release(_scene_planes) _scene_planes=0 }
+   _planes_ready=false
    "Shuts down the graphics library and releases all resources."
    _texture_cache_writer_flush()
    close_window()
@@ -8967,6 +8990,14 @@ fn texture_destroy(int tex) bool {
    else { return false }
    _texture_destroy_gen += 1
    true
+}
+
+fn texture_update_rgba(int tex,int w,int h,ptr pixels) bool {
+   "Replace a preview texture without allocating another descriptor."
+   if tex<0 || w<=0 || h<=0 || !pixels { return false }
+   if _backend==BACKEND_VK { return lib_vkr.update_texture_rect(tex,0,0,w,h,pixels) }
+   if _backend==BACKEND_GL { return lib_glr.update_texture_rect(tex,0,0,w,h,pixels) }
+   false
 }
 
 fn texture_create_rgba(int w, int h, any pixels, int format=37, int filter=1, int wrap_s=10497, int wrap_t=10497, bool use_mipmaps=false) int {
@@ -10604,6 +10635,10 @@ fn mesh_destroy(any m) bool {
          free(gpu_draw_slab)
          m["gpu_draw_slab"] = 0
       }
+      if m.get("asset_pool",0) {
+         assets.release(m.get("asset_pool"))
+         m["asset_pool"]=0
+      }
       mut seen_ptrs = dict(2)
       seen_ptrs = _free_ptr_list_once([m.get("ptr", 0), m.get("idx_ptr", 0)], seen_ptrs)
       m["ptr"] = 0
@@ -11423,29 +11458,47 @@ fn _mesh_draw_primitive_markers(?ptr p, int count, bool lines, bool points, f64 
 
 fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_unlit=true) bool {
    if !is_dict(m) || _backend != BACKEND_VK { return false }
+   _refresh_mesh_diag()
    _mesh_diag("start")
-   def gpu_slab = m.get("gpu_draw_slab", 0)
-   def source = _mesh_unpack_draw_source(m, gpu_slab)
+   def gpu_slab=m.get("gpu_draw_slab",0)
+   mut sbuf_handle,sbuf_offset,ibuf,ibuf_offset=0,0,0,0
+   mut draw_count,idx_count,gpu_flags=0,0,0
+   mut idx_u32,_has_gpu=false,false
+   if gpu_slab {
+      sbuf_handle=load_layout(gpu_slab,"MeshGpuDrawSlab","sbuf_handle")
+      sbuf_offset=load_layout(gpu_slab,"MeshGpuDrawSlab","sbuf_offset")
+      ibuf=load_layout(gpu_slab,"MeshGpuDrawSlab","ibuf")
+      ibuf_offset=load_layout(gpu_slab,"MeshGpuDrawSlab","ibuf_offset")
+      draw_count=load_layout(gpu_slab,"MeshGpuDrawSlab","draw_count")
+      idx_count=load_layout(gpu_slab,"MeshGpuDrawSlab","idx_count")
+      gpu_flags=load_layout(gpu_slab,"MeshGpuDrawSlab","flags")
+      idx_u32=load_layout(gpu_slab,"MeshGpuDrawSlab","idx_u32")!=0
+      _has_gpu=true
+   } else {
+      def source=_mesh_unpack_draw_source(m,0)
+      sbuf_handle=source[0] sbuf_offset=source[1] ibuf=source[2] ibuf_offset=source[3]
+      draw_count=int(source[4]) idx_count=int(source[5]) gpu_flags=int(source[6])
+      idx_u32=bool(source[7]) _has_gpu=bool(source[8])
+   }
    _mesh_diag("source")
-   def sbuf_handle = _list_any_safe(source, 0, 0)
-   def sbuf_offset = _list_any_safe(source, 1, 0)
-   def ibuf = _list_any_safe(source, 2, 0)
-   def ibuf_offset = _list_any_safe(source, 3, 0)
-   def draw_count = int(_list_any_safe(source, 4, 0))
-   def idx_count = int(_list_any_safe(source, 5, 0))
-   def gpu_flags = int(_list_any_safe(source, 6, 0))
-   def idx_u32 = !!_list_any_safe(source, 7, false)
-   def _has_gpu = !!_list_any_safe(source, 8, false)
-   def index_type  = idx_u32 ? 1 : 0
-   def material_slab = m.get("material_slab", 0)
-   def mat_state = _mesh_unpack_material_state(m, material_slab)
+   def index_type=idx_u32 ? 1 : 0
+   def material_slab=m.get("material_slab",0)
+   mut cpu_tex_id,mesh_alpha_u32= -1,0
+   mut mesh_lines,mesh_points,mesh_unlit,mesh_flip=false,false,false,false
+   if material_slab {
+      cpu_tex_id=_slab_i32(material_slab,20)
+      if cpu_tex_id<=0 { cpu_tex_id=int(m.get("tex_id",-1)) }
+      mesh_lines=load32(material_slab,120)!=0
+      mesh_points=load32(material_slab,140)!=0
+      mesh_unlit=load32(material_slab,128)!=0
+      mesh_flip=load32(material_slab,156)!=0
+      mesh_alpha_u32=load32(material_slab,24)
+   } else {
+      def fields=_mesh_unpack_material_state(m,0)
+      cpu_tex_id=int(fields[0]) mesh_lines=bool(fields[1]) mesh_points=bool(fields[2])
+      mesh_unlit=bool(fields[3]) mesh_flip=bool(fields[4]) mesh_alpha_u32=int(fields[5])
+   }
    _mesh_diag("material state")
-   def cpu_tex_id = int(_list_any_safe(mat_state, 0, -1))
-   def mesh_lines = !!_list_any_safe(mat_state, 1, false)
-   def mesh_points = !!_list_any_safe(mat_state, 2, false)
-   def mesh_unlit = !!_list_any_safe(mat_state, 3, false)
-   def mesh_flip = !!_list_any_safe(mat_state, 4, false)
-   def mesh_alpha_u32 = int(_list_any_safe(mat_state, 5, 0))
    def mesh_bsdf0_u32 = material_slab ? load32(material_slab, 36) : int(m.get("bsdf0_u32", 0))
    def mesh_bsdf5_u32 = material_slab ? load32(material_slab, 148) : int(m.get("bsdf5_u32", 0))
    def mesh_optical = band(bshr(mesh_bsdf0_u32, 16), 255) > 0 || band(mesh_bsdf5_u32, 0xffff) > 0
@@ -11480,7 +11533,7 @@ fn _draw_mesh_vk_fast(dict m, bool is_lines=false, f64 width=1.0, bool restore_u
       use_nocull,
       cpu_rewind ? false : mesh_flip)
    _mesh_diag("pipeline")
-   if ui_profile.env_truthy_cached("NY_MESH_PIPE_TRACE") {
+   if _mesh_pipe_trace {
       ui_profile.print_text("[mesh:pipe] draw=" + to_str(draw_count) +
          " idx=" + to_str(idx_count) +
          " tex=" + to_str(cpu_tex_id) +
@@ -11740,28 +11793,6 @@ fn _bind_scene_lights_for_draw(
    true
 }
 
-fn _scene_cpu_part_draw_info(any part, any saved_model, bool have_saved_model, bool parts_baked) any {
-   if !is_dict(part) || !part.get("visible", true) { return 0 }
-   def mesh = part.get("mesh", 0)
-   def render_model = _model_matrix_to_render_mat(part.get("model", 0))
-   mut have_render_model = false
-   if is_list(render_model) { if render_model.len == 18 { have_render_model = true } }
-   mut draw_model = saved_model
-   if parts_baked && have_render_model { draw_model = render_model } elif have_saved_model && have_render_model {
-      mat4_mul_into(saved_model, render_model, _scratch_model_mul)
-      draw_model = _scratch_model_mul
-   }
-   if !_scene_part_frustum_visible(part, draw_model) { return 0 }
-   [mesh,
-      part.get("is_lines",
-         false),
-      part.get("unlit",
-         false),
-      float(part.get("width",
-            1.0)),
-      draw_model]
-}
-
 fn _scene_set_unlit_if_changed(bool part_unlit, int last_unlit) int {
    def want_unlit = part_unlit ? 1 : 0
    if _backend != BACKEND_VK { return want_unlit }
@@ -11779,13 +11810,20 @@ fn _scene_draw_cpu_part(
    bool parts_baked,
    int last_unlit
 ) int {
-   def draw_info = _scene_cpu_part_draw_info(part, saved_model, have_saved_model, parts_baked)
-   if !draw_info { return last_unlit }
-   def mesh = draw_info.get(0, 0)
-   def part_lines = draw_info.get(1, false)
-   def part_unlit = draw_info.get(2, false)
-   def part_width = draw_info.get(3, 1.0)
-   def draw_model = draw_info.get(4, saved_model)
+   if !is_dict(part) || !part.get("visible", true) { return last_unlit }
+   def mesh = part.get("mesh", 0)
+   def render_model = _model_matrix_to_render_mat(part.get("model", 0))
+   mut have_render_model = false
+   if is_list(render_model) { if render_model.len == 18 { have_render_model = true } }
+   mut draw_model = saved_model
+   if parts_baked && have_render_model { draw_model = render_model } elif have_saved_model && have_render_model {
+      mat4_mul_into(saved_model, render_model, _scratch_model_mul)
+      draw_model = _scratch_model_mul
+   }
+   if !_scene_part_frustum_visible(part, draw_model) { return last_unlit }
+   def part_lines=part.get("is_lines",false)
+   def part_unlit=part.get("unlit",false)
+   def part_width=float(part.get("width",1.0))
    set_model_matrix(draw_model)
    last_unlit = _scene_set_unlit_if_changed(part_unlit, last_unlit)
    draw_mesh(mesh, part_lines, part_width)
@@ -12299,8 +12337,13 @@ fn _is_aabb_visible_xform(list min, list max, list mvp, any model=0) bool {
 fn _is_aabb_visible_model(any min, any max, any model, any mvp) bool { _is_aabb_visible_xform(min, max, mvp, model) }
 
 fn _scene_part_frustum_visible(any part, any model) bool {
-   if !_gltf_frustum_cull_enabled() || !_mat4_valid(_mvp_matrix) || _active_scene_skip_part_cull { return true }
    if !is_dict(part) { return true }
+   if _planes_ready {
+      if !part.contains("local_bounds") || !_mat4_valid(model) || int(part.get("skin_idx",-1))>=0 ||
+         part.get("morphable",false) || part.get("baked_vertices",false) { return true }
+      return clusters.intersects(_scene_planes,part.get("local_bounds"),model)
+   }
+   if !_gltf_frustum_cull_enabled() || !_mat4_valid(_mvp_matrix) || _active_scene_skip_part_cull { return true }
    def bmin = part.get("min", 0)
    def bmax = part.get("max", 0)
    if !_scene_bounds_cullable(bmin, bmax) { return true }

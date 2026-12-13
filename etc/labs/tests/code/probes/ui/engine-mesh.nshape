@@ -1,0 +1,81 @@
+shape engine_mesh {
+  ci windows-skip
+  family "runtime-ui"
+  generator "embedded"
+  features [gltf renderer]
+  template ny-test-case
+  flags_matrix "--native-only -O0"
+  expect compile_and_run
+  expect_message "VERTEX-OK"
+  source ny <<'NY'
+use core
+use core.os (file_remove)
+use core.os.ui.render.viewer.engine.editor.mesh as tool
+use core.os.ui.render.matrix as mat
+use core.os.ui.window.consts
+use core.os.ui.render.viewer.engine.editor.navigation as nav
+use core.math.parse.3d.gltf.load as ld
+use core.math.parse.3d.gltf.vertices as vertices
+
+def src="etc/assets/models/test/Triangle.gltf"
+def dest="/tmp/ny-vertex-"+to_str(ticks())+".gltf"
+def data=ld.load_gltf_file(src)
+def mesh=vertices.open_mesh(data,0)
+assert(mesh.get("count",0)==3 && vertices.index_at(mesh,2)==2,"triangle and indices")
+assert(vertices.index_at(mesh,3)==-1 && vertices.original(mesh,-1).len==0,"bounds")
+assert(vertices.change(mesh,0,[-1.0,0.0,0.0]),"begin drag")
+assert(vertices.change(mesh,0,[-2.0,0.0,0.0],false),"continued drag")
+assert(vertices.history(mesh,false) && vertices.position(mesh,0)[0]==-0.5,"one undo per drag")
+assert(!vertices.change(mesh,0,[-0.5,-0.5,0.0]) && mesh.get("undo").len==0,"unchanged fields keep redo history")
+assert(vertices.history(mesh,true) && vertices.position(mesh,0)[0]==-2.0,"redo")
+assert(vertices.change(mesh,1,[2.0,0.0,0.0]),"other vertex")
+assert(vertices.save_copy(mesh,src,dest),"save variant")
+assert(!vertices.save_copy(mesh,src,dest),"no overwrite")
+def copy=ld.load_gltf_file(dest)
+def saved=vertices.open_mesh(copy,0)
+assert(vertices.original(saved,0)[0]==-2.0 && vertices.original(saved,1)[0]==2.0,"reload positions")
+assert(vertices.original(mesh,0)[0]==-0.5 && vertices.position(mesh,0)[0]==-2.0,"export is isolated")
+def g=copy.get("gltf")
+assert(g.get("accessors")[2].get("max")[0]==2.0,"bounds updated")
+assert(g.get("meshes")[0].get("primitives")[0].get("attributes").get("POSITION")==0,"shared source preserved")
+assert(vertices.index_at(saved,1)==1,"index stream retained")
+g.get("bufferViews")[2]["byteLength"]=4
+assert(vertices.open_mesh(copy,0).len==0,"reject truncated view")
+def draft=vertices.open_mesh(data,0)
+draft["mvp"]=mat.mat4_identity()
+draft["height"]=400.0
+draft["width"]=400.0
+draft["screen"]=[[100.0,300.0,0.0],[300.0,300.0,0.0],[200.0,100.0,0.0]]
+assert(tool.pick(draft,301.0,300.0) && draft.get("selected")==1,"screen pick")
+assert(tool.key(draft,KEY_G,0,320.0,310.0) && tool.key(draft,KEY_X,0,320.0,310.0),"grab and lock")
+assert(tool.motion(draft,367.0,350.0,false,true,2) && tool.finish(draft,false),"commit")
+assert(abs(vertices.position(draft,1)[0]-0.7)<1e-6 && vertices.position(draft,1)[1]==-0.5,"snap locked axis with cursor offset")
+assert(tool.key(draft,KEY_Z,MOD_CONTROL,0.0,0.0) && vertices.position(draft,1)[0]==0.5,"undo")
+assert(tool.key(draft,KEY_G,0,300.0,300.0) && tool.motion(draft,400.0,300.0,true,false,2),"precision")
+assert(abs(draft.get("preview")[0]-0.55)<1e-6,"fine delta")
+assert(tool.key(draft,KEY_ESCAPE,0,400.0,300.0) && vertices.position(draft,1)[0]==0.5,"cancel")
+draft["mvp"]=[4,4,70.15,0.0,0.0,0.0,0.0,124.7076,0.0,0.0,0.0,0.0,-72.0072,-72.0,0.0,0.0,92.0337,92.1245]
+draft["height"]=1080.0
+draft["width"]=1920.0
+draft["selected"]=2
+assert(tool.key(draft,KEY_G,0,960.0,175.0) && tool.key(draft,KEY_X,0,960.0,175.0),"perspective grab")
+assert(tool.motion(draft,1080.0,225.0,false,false,2) && tool.finish(draft,false),"perspective motion")
+assert(abs(vertices.position(draft,2)[0]-0.16416)<0.0001 && vertices.position(draft,2)[1]==0.5,"pixel delta near far plane")
+def orbit=nav.begin([0.0,0.0,4.0,0.0,0.0,0.0,0.0,0.0],0.0,0.0,4.0,false)
+assert(nav.update(orbit,10.0,0.0,400.0,60.0,0.5,1.0)[3]==5.0,"custom orbit gain")
+def removed=file_remove(dest)
+def glb="etc/assets/models/test/Suzanne.glb"
+def out="/tmp/ny-vertex-"+to_str(ticks())+".glb"
+def binary=ld.load_gltf_file(glb)
+def head=vertices.open_mesh(binary,0)
+assert(head.get("count",0)>1,"binary mesh")
+def v=vertices.position(head,1)
+assert(vertices.change(head,1,[3.25,v[1],v[2]]),"binary edit")
+assert(vertices.save_copy(head,glb,out),"binary copy")
+def variant=ld.load_gltf_file(out)
+def edited=vertices.open_mesh(variant,0)
+assert(vertices.original(edited,1)[0]==3.25 && vertices.index_at(edited,3)==vertices.index_at(head,3),"GLB reload")
+def discarded=file_remove(out)
+print("VERTEX-OK")
+NY
+}

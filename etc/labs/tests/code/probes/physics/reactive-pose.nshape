@@ -1,0 +1,61 @@
+shape reactive-pose {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "REACTION-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.storage as st
+use core.math.physics.reaction as response
+use core.math.physics.solver as solver
+use core.math.physics.ragdoll as rig
+use core.math.physics.replay as tape
+use core.math.physics.bvh (write_f,read_f)
+
+fn check(dict data) {
+   def w=st.create(32,0)
+   assert(rig.bind(w,data)==21 && response.chest(w)>0,"torso binding")
+   write_f(w,8,0.0)
+   def track=tape.begin(w,128)
+   assert(tape.record(track,5,3,4.0,1.5,6.0),"react while recording")
+   assert(response.mode(w)==3,"impact starts brace")
+   assert(response.effort(w)>0.1,"respond to actual torso velocity")
+   mut i=0
+   mut reached=false
+   while i<st.joint_count(w) {
+      def j=st.joint(w,i)
+      if read_f(w,j+21)==2.0 && read_f(w,j+26)>read_f(w,j+7)+0.01 { reached=true }
+      i+=1
+   }
+   assert(reached,"arms extend along travel")
+   def int before=__runtime_alloc_count()
+   i=0
+   while i<110 {
+      assert(tape.record(track) && rig.max_error(w)<0.04,"bounded response")
+      i+=1
+   }
+   assert(__runtime_alloc_count()==before,"no per-tick allocations")
+   assert(response.mode(w)==0,"recover balance")
+   assert(response.effort(w)<0.02,"relax when disturbance stops")
+   def first=solver.checksum(w)
+   assert(tape.play(track)==0 && first==solver.checksum(w),"reproducible brace")
+   assert(tape.record(track,4) && response.effort(w)==0.0,"release")
+   assert(tape.play(track)==0,"replay release")
+   assert(response.enable(w,true) && response.tether(w,true),"anchor")
+   assert(solver.step(w) && response.mode(w)==5,"grab")
+   assert(response.tether(w,false) && response.override(w,4) && solver.step(w) && response.mode(w)==4,"catch override")
+   assert(response.override(w,-1),"automatic")
+   tape.release(track)
+   st.destroy(w)
+}
+mut compact=gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
+compact["scene_index"]=23
+check(compact)
+print("REACTION-OK")
+NY
+}

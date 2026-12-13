@@ -1,0 +1,182 @@
+;; One humanoid controller per world. Persistent effector handles (24..29),
+;; xyz and weight (30..53), motor gain and grounding (54..55) travel with
+;; snapshots and replays. The candidate pose lives after the query buffer.
+module core.math.physics.ik(bind,body,target,enable,solve,ground,stiffness,labels)
+use core
+use core.math (sqrt,cos,sin)
+use core.math.physics.storage as st
+use core.math.physics.trace as cast
+use core.math.physics.joints as constraints
+use core.math.physics.bvh (read_f,write_f,low,high)
+
+def list labels=["Pelvis","Left hand","Right hand","Left foot","Right foot","Head"]
+
+fn bind(ptr w,str name,int handle) {
+   def slot=name=="hips" ? 0 : name=="hand.l" ? 1 : name=="hand.r" ? 2 :
+      name=="foot.l" ? 3 : name=="foot.r" ? 4 : name=="head" ? 5 : -1
+   if slot<0 { return }
+   def a=st.resolve(w,handle)
+   if !a { return }
+   write_f(w,24+slot,float(handle))
+   def j=30+slot*4
+   write_f(w,j,read_f(w,a)) write_f(w,j+1,read_f(w,a+1)) write_f(w,j+2,read_f(w,a+2))
+}
+
+fn body(ptr w,int slot) int {
+   if slot<0 || slot>5 { return 0 }
+   st.resolve(w,int(read_f(w,24+slot)))
+}
+
+fn target(ptr w,int slot,f64 x,f64 y,f64 z,f64 weight) bool {
+   def a=body(w,slot)
+   if !a || !(weight>=0.0 && weight<=1.0) { return false }
+   def j=30+slot*4
+   write_f(w,j,x) write_f(w,j+1,y) write_f(w,j+2,z) write_f(w,j+3,weight)
+   st.wake(w,a)
+   true
+}
+
+fn stiffness(ptr w,int index,f64 value) bool {
+   if index<0 || index>=st.joint_count(w) || value<0.0 || value>1.0 { return false }
+   write_f(w,st.joint(w,index)+30,value)
+   true
+}
+
+fn enable(ptr w,f64 gain,f64 grounding=1.0) bool {
+   if !body(w,0) || gain<0.0 || gain>1.0 { return false }
+   write_f(w,54,gain) write_f(w,55,low(1.0,high(0.0,grounding)))
+   mut i=0
+   while i<st.joint_count(w) {
+      def j=st.joint(w,i)
+      if read_f(w,j+21)>0.0 {
+         write_f(w,j+22,gain>0.0 ? 2.0 : 0.0)
+         write_f(w,j+19,0.0)
+         def a=st.resolve(w,int(read_f(w,j+1)))
+         if a { st.wake(w,a) }
+      }
+      i+=1
+   }
+   true
+}
+
+fn ground(ptr w,int slot) f64 {
+   def a=body(w,slot)
+   if !a { return 0.0 }
+   def y=read_f(w,a+1)
+   def tree=st.geometry(w)
+   if !tree { return y }
+   def q=st.scratch(w)
+   if cast.sphere(q,tree,read_f(w,a),y+0.32,read_f(w,a+2),0.0,-0.78,0.0,read_f(w,a+7)) &&
+      !cast.start_solid(q) && cast.normal(q,1)>0.62 { return y+0.32-0.78*cast.fraction(q) }
+   y
+}
+
+fn _effector(ptr w,ptr pose,int slot,f64 floor_y) {
+   def a=body(w,slot)
+   if !a { return }
+   def idx=30+4*slot
+   def weight=read_f(w,idx+3)
+   def base=int((a-st.HEAD)/st.BODY)*3
+   mut axis=0
+   while axis<3 {
+      def old=read_f(pose,base+axis)
+      mut v=old+weight*low(0.18,high(-0.18,read_f(w,idx+axis)-old))
+      if (slot==3 || slot==4) && axis==1 { v+=(floor_y-v)*read_f(w,55) }
+      write_f(pose,base+axis,v)
+      axis+=1
+   }
+}
+
+fn _link(ptr w,ptr pose,int j,bool inward,bool motor) {
+   if read_f(w,j+21)==0.0 { return }
+   def a=st.resolve(w,int(read_f(w,j)))
+   def b=st.resolve(w,int(read_f(w,j+1)))
+   if !a || !b { return }
+   def ia=int((a-st.HEAD)/st.BODY)*3
+   def ib=int((b-st.HEAD)/st.BODY)*3
+   def x,y,z=read_f(pose,ib)-read_f(pose,ia),read_f(pose,ib+1)-read_f(pose,ia+1),read_f(pose,ib+2)-read_f(pose,ia+2)
+   def d=sqrt(x*x+y*y+z*z)
+   def rest=read_f(w,j+4)
+   if d<1e-10 || rest<1e-10 { return }
+   def rx,ry,rz=read_f(w,j+5),read_f(w,j+6),read_f(w,j+7)
+   def stiff=read_f(w,j+30)
+   mut dx,dy,dz=x*rest/d,y*rest/d,z*rest/d
+   if inward {
+      ;; Let distal errors reach the pelvis without translating a whole tree.
+      def pull=0.68*(1.0-stiff)
+      write_f(pose,ia,read_f(pose,ia)+pull*(x-dx))
+      write_f(pose,ia+1,read_f(pose,ia+1)+pull*(y-dy))
+      write_f(pose,ia+2,read_f(pose,ia+2)+pull*(z-dz))
+      return
+   }
+   dx+=(rx-dx)*stiff dy+=(ry-dy)*stiff dz+=(rz-dz)*stiff
+   if int(read_f(w,j+2))==constraints.REVOLUTE {
+      ;; Imported humanoid hinges use the local X axis.
+      def theta=constraints._hinge_angle(ry*dz-rz*dy,ry*dy+rz*dz)
+      def angle=low(read_f(w,j+12),high(read_f(w,j+11),theta))
+      dx=rx dy=ry*cos(angle)-rz*sin(angle) dz=ry*sin(angle)+rz*cos(angle)
+   } else {
+      def dot=(dx*rx+dy*ry+dz*rz)/(rest*rest)
+      def limit=read_f(w,j+12)
+      if dot<cos(limit) {
+         def tx,ty,tz=dx-rx*dot,dy-ry*dot,dz-rz*dot
+         def s=rest*sin(limit)/high(1e-10,sqrt(tx*tx+ty*ty+tz*tz))
+         dx=rx*cos(limit)+tx*s dy=ry*cos(limit)+ty*s dz=rz*cos(limit)+tz*s
+      }
+   }
+   def scale=rest/high(1e-10,sqrt(dx*dx+dy*dy+dz*dz))
+   dx*=scale dy*=scale dz*=scale
+   write_f(pose,ib,read_f(pose,ia)+dx)
+   write_f(pose,ib+1,read_f(pose,ia+1)+dy)
+   write_f(pose,ib+2,read_f(pose,ia+2)+dz)
+   if motor {
+      write_f(w,j+19,read_f(w,54)*0.25)
+      write_f(w,j+24,dx) write_f(w,j+25,dy) write_f(w,j+26,dz)
+   }
+}
+
+fn solve(ptr w,bool kinematic=false) bool {
+   if read_f(w,54)<=0.0 { return false }
+   def pelvis=body(w,0)
+   if !pelvis { return false }
+   def pose=st.results(w)+8*st.capacity(w)
+   def left,right=ground(w,3),ground(w,4)
+   def count=st.body_count(w)
+   mut i=1
+   while i<=count {
+      def a=st.body(i)
+      if read_f(w,a+45)>0.0 {
+         write_f(pose,3*i,read_f(w,a)) write_f(pose,3*i+1,read_f(w,a+1)) write_f(pose,3*i+2,read_f(w,a+2))
+      }
+      i+=1
+   }
+   mut pass=0
+   while pass<6 {
+      i=1
+      while i<=5 { _effector(w,pose,i,i==3 ? left : right) i+=1 }
+      i=st.joint_count(w)
+      while i>0 { i-=1 _link(w,pose,st.joint(w,i),true,false) }
+      _effector(w,pose,0,0.0)
+      while i<st.joint_count(w) { _link(w,pose,st.joint(w,i),false,pass==5) i+=1 }
+      pass+=1
+   }
+   i=1
+   while i<=count {
+      def a=st.body(i)
+      if read_f(w,a+45)>0.0 {
+         mut k=0
+         while k<3 {
+            def value=read_f(pose,3*i+k)
+            if kinematic { write_f(w,a+k,value) write_f(w,a+3+k,0.0) }
+            else {
+               def speed=read_f(w,a+3+k)
+               def pd=90.0*(value-read_f(w,a+k))-8.0*speed
+               write_f(w,a+3+k,speed+read_f(w,4)*read_f(w,54)*low(18.0,high(-18.0,pd)))
+            }
+            k+=1
+         }
+      }
+      i+=1
+   }
+   true
+}

@@ -314,7 +314,7 @@ fn _create_uniform_buffer() bool {
    def align = 256
    def ubo_size = _ubo_size_value()
    _ubo_stride = (ubo_size + align - 1) & (-align)
-   def total = _ubo_stride * _frames_in_flight()
+   def int total = int(_ubo_stride) * _frames_in_flight()
    _buf_trace("uniform start ubo_size=" + to_str(ubo_size) + " stride=" + to_str(_ubo_stride) + " total=" + to_str(total))
    def b = _create_bound_buffer(total, _vk_usage_uniform(), _vk_memory_host_visible_coherent())
    if !b {

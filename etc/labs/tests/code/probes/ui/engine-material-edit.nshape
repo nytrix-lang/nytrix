@@ -12,6 +12,7 @@ shape engine_material_edit {
 use core
 use core.os.ui.render.scene as scene
 use core.math.physics.instances as instances
+use core.os.ui.render.viewer.engine.editor.finishes as finishes
 
 def parent={"node_idx":0,"mat_idx":0,"mesh":{"mat_idx":0}}
 def parts=instances.expand([parent],{},[{"source":0,"id":1}],true)
@@ -32,6 +33,21 @@ assert(raw.get("extensions").get("KHR_materials_transmission").get("transmission
 assert(raw.get("extensions").get("KHR_materials_ior").get("ior")==1.5,"ior")
 assert(raw.get("pbrMetallicRoughness").get("roughnessFactor")==0.4,"roughness")
 assert(state.get("material_tweak_revision")==3,"live revisions")
+def initial=[0.6,0.2,0.1,0.75]
+i=1
+while i<finishes.names.len-1 {
+   def preset=finishes.patch(state,0,i,initial,0.3,0.4)
+   assert(preset.get("base_color")[3]==0.75,"alpha retained")
+   state=scene.scene_apply_material_tweak(state,0,preset,0.0,0.0)
+   assert(raw.get("pbrMetallicRoughness").get("metallicFactor")==preset.get("metallic"),"preset metallic")
+   assert(raw.get("extensions").get("KHR_materials_transmission").get("transmissionFactor")==0.5,"optics retained")
+   i+=1
+}
+assert(!finishes.patch(state,1,i,initial,0.0,0.0).contains("mat_idx"),"per material")
+def restore=finishes.patch(state,0,i,[1,1,1,1],1.0,0.9)
+state=scene.scene_apply_material_tweak(state,0,restore,0.0,0.0)
+assert(raw.get("pbrMetallicRoughness").get("roughnessFactor")==0.4 && restore.get("base_color")[2]==0.1,"restore")
+assert(!finishes.patch(state,0,i,initial,0.0,0.0).contains("mat_idx"),"restore consumed")
 free(parent.get("material_slab"))
 print("EDIT-OK")
 NY

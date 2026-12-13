@@ -10,8 +10,8 @@ shape humanoid {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
-data["scene_index"] = 0
+mut data = gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
+data["scene_index"] = 23
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.math.physics.bvh as tri
@@ -19,14 +19,14 @@ use core.math.physics.trace as t
 use core.math.physics.collider as c
 def q=t.query()
 use core.math (abs)
-assert(parts.len>0,"Engine-Museum.glb must be present in etc/assets/models/test")
+assert(parts.len>0,"Museum.glb must be present in etc/assets/models/test")
 use core.math.physics.storage as st
 use core.math.physics.solver as solver
 use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.ragdoll as rig
 fn drop(ptr tree,dict data) int {
    def w=st.create(32,tree)
-   assert(rig.bind(w,data,0,-12.15,1.45,1.52)==21 && st.joint_count(w)==20,"skin auto-bind")
+   assert(rig.bind(w,data,-1,-12.15,1.45,1.52)==21 && st.joint_count(w)==20,"skin auto-bind")
    mut i=1
    while i<st.joint_count(w) {
       assert(read_f(w,st.joint(w,i-1)+3)>=read_f(w,st.joint(w,i)+3),"root-first")

@@ -176,7 +176,15 @@ fn _solve(ptr w,int j,f64 h,bool project) {
                gz=rz*cos(hi)+(nz*rest-rz*dot)*m
             }
          }
-         _correct(w,a,b,x-gx-factor*(rx-gx),y-gy-factor*(ry-gy),z-gz-factor*(rz-gz),0.8,true)
+         if read_f(w,j+22)>0.0 {
+            gx+=factor*(read_f(w,j+24)-gx)
+            gy+=factor*(read_f(w,j+25)-gy)
+            gz+=factor*(read_f(w,j+26)-gz)
+            def scale=rest/high(1e-10,sqrt(gx*gx+gy*gy+gz*gz))
+            _correct(w,a,b,x-gx*scale,y-gy*scale,z-gz*scale,0.8,true)
+         } else {
+            _correct(w,a,b,x-gx-factor*(rx-gx),y-gy-factor*(ry-gy),z-gz-factor*(rz-gz),0.8,true)
+         }
       }
    }
    if !project && (kind==MOTOR || kind==WELD || kind==REVOLUTE || kind==PRISMATIC || kind==WHEEL || kind==SWING_TWIST) {

@@ -3,12 +3,25 @@
 ;; References:
 ;; - core.os.ui.render.viewer.engine.state
 ;; - core.os.ui.render.scene
-module core.os.ui.render.viewer.engine.inspector(TAB_ITEMS, COUNTER_PROPS, draw_body)
+module core.os.ui.render.viewer.engine.inspector(TAB_ITEMS, COUNTER_PROPS, draw_body, compact_tabs)
 use core
+use core.os.ui.render.viewer.engine.editor.preview as preview
+use core.os.ui.render.viewer.engine.editor.distance as detail
+use core.os.ui.render.snapping as grid
+use core.os.ui.render.pose as pose
+use core.os.ui.render.viewer.engine.editor.bones as bones
+use core.os.ui.render.viewer.engine.editor.mesh as mesh_tool
+use core.os.ui.render.viewer.engine.editor.finishes as finishes
+use core.os.ui.render.viewer.engine.editor.timeline as timeline
+use core.os.ui.render.viewer.engine.editor.wayfinding as wayfinding
 use core.os.ui.render.viewer.engine.shots as shots
 use core.math.physics.instances as instances
+use core.math.physics.ik as ik
+use core.math.physics.reaction as reaction
+use core.math.physics.bvh (read_f)
+use core.os.ui.render.viewer.engine.editor.scope as scopes
 use core.str as str
-use core.math (clamp, floor, max)
+use core.math (clamp, max)
 use core.os.ui.render.viewer.app as ui_app
 use core.os.ui.render.viewer.gui as gui
 use core.os.ui.render.viewer.editor.colorpicker as colorpicker
@@ -17,16 +30,15 @@ use core.os.ui.render.dump as ui_profile
 use core.os.ui.render.shared as render_shared
 use core.os.ui.render.lighting as lighting
 
-def list TAB_ITEMS = ["Scene", "View", "Profile", "Camera", "Physics"]
+def list TAB_ITEMS = ["Scene", "View", "Render", "Cam", "Phys", "Pose", "Mesh"]
+def dict tab_style={"studio":true}
 def list COUNTER_PROPS = [
-   ["Draws", "draws"], ["Dynamic draws", "dynamic_draws"], ["Static draws", "static_draws"],
+   ["Triangles", "triangles"], ["Draws", "draws"], ["Dynamic draws", "dynamic_draws"], ["Static draws", "static_draws"],
    ["Indexed draws", "indexed_draws"], ["Flushes", "flushes"], ["Pipeline binds", "pipeline_binds"],
    ["Descriptor binds", "descriptor_binds"], ["Submitted vertices", "submitted_vertices"]
 ]
 
 def list ALPHA_MODE_ITEMS = ["OPAQUE", "MASK", "BLEND"]
-def list AXIS_ITEMS = ["Free", "X", "Y", "Z"]
-def list TRANSFORM_ACTION_ITEMS = ["Actions", "Reset", "Frame", "Unit Scale", "Zero Rotation", "Snap Values"]
 
 fn _bool_text(any v) str { bool(v) ? "on" : "off" }
 
@@ -77,23 +89,6 @@ fn _prop_bool(any label, any value) any {
    _prop(label, _bool_text(value), bool(value) ? [0.78, 0.78, 0.78, 1.0] : [0.58, 0.58, 0.58, 1.0])
 }
 
-fn _gizmo_label(any mode) str {
-   match int(mode) {
-      1 -> "rotate"
-      2 -> "scale"
-      _ -> "move"
-   }
-}
-
-fn _axis_label(any axis) str {
-   match int(axis) {
-      1 -> "X"
-      2 -> "Y"
-      3 -> "Z"
-      _ -> "Free"
-   }
-}
-
 fn _panel_w(any st, f64 fallback=390.0) f64 {
    def w = _num(is_dict(st) ? st.get("inspector_w", fallback) : fallback, fallback)
    w > 1.0 ? w : fallback
@@ -103,37 +98,29 @@ fn _packed_cell_w(any st) f64 {
    clamp((_panel_w(st) - 56.0) / 3.0, 92.0, 132.0)
 }
 
-fn _wide_panel(any st) bool { _panel_w(st) >= 430.0 }
+def dict axis_drag = {"axis": true}
+def dict snap_drag = {"axis": true,"pixels_per_step": 10.0}
+def dict fine_snap_drag = {"axis": true,"pixels_per_step": 40.0}
 
-fn _snap_value(any value, f64 step) f64 {
-   def s = max(float(step), 0.000001)
-   floor((_num(value) / s) + 0.5) * s
-}
-
-fn _slider3(str idp, str title, f64 x0, f64 y0, f64 z0, f64 lo, f64 hi, f64 cell_w, bool packed) list {
-   gui.text_colored(title, gui.theme_color_alpha("text_dim", 0.94))
-   if packed {
-      def x1 = gui.slider_float(idp + "_x", "X", x0, lo, hi, cell_w)
-      gui.same_line(4.0)
-      def y1 = gui.slider_float(idp + "_y", "Y", y0, lo, hi, cell_w)
-      gui.same_line(4.0)
-      def z1 = gui.slider_float(idp + "_z", "Z", z0, lo, hi, cell_w)
-      return [x1, y1, z1]
-   }
-   [
-      gui.slider_float(idp + "_x", "X", x0, lo, hi),
-      gui.slider_float(idp + "_y", "Y", y0, lo, hi),
-      gui.slider_float(idp + "_z", "Z", z0, lo, hi)
-   ]
+fn _numeric3(str idp, str title, f64 x, f64 y, f64 z, f64 speed, f64 lo, f64 hi, f64 w, any drag) list {
+   gui.text_colored(title, "text_dim")
+   def cell=(gui.remaining_w()-10.0)/3.0
+   def a = gui.drag_float(idp + "_x", "X", x, speed, lo, hi, 3, cell, drag)
+   gui.tooltip("Drag to adjust or double-click to type a value")
+   gui.same_line(5.0)
+   def b = gui.drag_float(idp + "_y", "Y", y, speed, lo, hi, 3, cell, drag)
+   gui.same_line(5.0)
+   def c = gui.drag_float(idp + "_z", "Z", z, speed, lo, hi, 3, cell, drag)
+   [a, b, c]
 }
 
 fn _mode_button(str id, str icon_name, str label, bool selected) bool {
-   def icon = ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS", false) ? icons.icon_sprite(icon_name) : -1
+   def icon = ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS", true) ? icons.icon_sprite(icon_name) : -1
    gui.icon_button(id, icon, label, 96.0, 30.0, selected)
 }
 
 fn _axis_button(str id, str label, bool selected) bool {
-   gui.icon_button(id, -1, label, 56.0, 30.0, selected)
+   gui.icon_button(id, icons.icon_sprite("axis_" + str.lower(label)), "", 44.0, 30.0, selected)
 }
 
 fn _props_int_dict(any src, any specs) any {
@@ -388,6 +375,16 @@ fn _material_section(any state) dict {
    def double0 = _material_double_sided(raw, rec)
    def emissive0 = _material_emissive_rgba(raw, rec)
    def emissive_strength0 = _material_emissive_strength(raw, rec)
+   def finish = gui.combo_box("inspect_surface_finish", "Surface", finishes.names, 0, 0.0, 8)
+   gui.tooltip("Apply to all parts sharing this material. Restore returns to the first finish.")
+   if finish > 0 {
+      def preset = finishes.patch(scene, mat_idx, finish, base0, metal0, rough0)
+      if preset.contains("mat_idx") {
+         st["material_changed"] = true
+         st["material_tweak"] = preset
+         return st
+      }
+   }
    def base1 = colorpicker.edit4("inspect_material_base", "Base Color", base0, [1, 1, 1, 1])
    _prop("Base hex", colorpicker.rgba_hex(base1))
    def emissive1 = colorpicker.edit4("inspect_material_emissive", "Emissive Color", emissive0, [0, 0, 0, 1])
@@ -480,7 +477,7 @@ fn _scene_tab(any state) dict {
 
 fn _object_transform_tab(any state) dict {
    mut st = state
-   if !gui.collapsing_header("inspect_object_transform", "Object Transform", true) { return st }
+   if !gui.collapsing_header("inspect_object_transform", "Object transform", true) { return st }
    if !bool(st.get("has_scene", false)) {
       gui.text_colored("No selected scene object.", gui.theme_color("text_dim"))
       return st
@@ -488,64 +485,38 @@ fn _object_transform_tab(any state) dict {
    def tx0, ty0, tz0 = _num(st.get("edit_tx", 0.0)), _num(st.get("edit_ty", 0.0)), _num(st.get("edit_tz", 0.0))
    def rx0, ry0, rz0 = _rad_to_deg(st.get("edit_rx", 0.0)), _rad_to_deg(st.get("edit_ry", 0.0)), _rad_to_deg(st.get("edit_rz", 0.0))
    def sx0, sy0, sz0 = _num(st.get("edit_sx", 1.0), 1.0), _num(st.get("edit_sy", 1.0), 1.0), _num(st.get("edit_sz", 1.0), 1.0)
-   def packed = _panel_w(st) >= 370.0
-   def cell_w = _packed_cell_w(st)
-   def pos1 = _slider3("inspect_obj_t", "Position XYZ", tx0, ty0, tz0, -200.0, 200.0, cell_w, packed)
-   st["edit_tx"] = pos1.get(0, tx0)
-   st["edit_ty"] = pos1.get(1, ty0)
-   st["edit_tz"] = pos1.get(2, tz0)
-   def rot1 = _slider3("inspect_obj_r", "Rotation XYZ deg", rx0, ry0, rz0, -360.0, 360.0, cell_w, packed)
-   st["edit_rx"] = _deg_to_rad(rot1.get(0, rx0))
-   st["edit_ry"] = _deg_to_rad(rot1.get(1, ry0))
-   st["edit_rz"] = _deg_to_rad(rot1.get(2, rz0))
-   def scl1 = _slider3("inspect_obj_s", "Scale XYZ", sx0, sy0, sz0, 0.02, 10.0, cell_w, packed)
-   st["edit_sx"] = scl1.get(0, sx0)
-   st["edit_sy"] = scl1.get(1, sy0)
-   st["edit_sz"] = scl1.get(2, sz0)
-   mut action_idx = int(st.get("transform_action_idx", 0))
-   if action_idx < 0 || action_idx >= TRANSFORM_ACTION_ITEMS.len { action_idx = 0 }
-   if _wide_panel(st) {
-      action_idx = gui.combo_box("inspect_obj_action", "Transform Action", TRANSFORM_ACTION_ITEMS, action_idx, 220.0, 6)
-      gui.same_line()
-      if gui.button("inspect_obj_action_apply", "Apply", 72.0) {
-         match action_idx {
-            1 -> { st["action"] = "reset_transform" }
-            2 -> { st["action"] = "lookat" }
-            3 -> { st["edit_sx"] = 1.0 st["edit_sy"] = 1.0 st["edit_sz"] = 1.0 }
-            4 -> { st["edit_rx"] = 0.0 st["edit_ry"] = 0.0 st["edit_rz"] = 0.0 }
-            5 -> {
-               st["edit_tx"] = _snap_value(st.get("edit_tx", tx0), 0.10)
-               st["edit_ty"] = _snap_value(st.get("edit_ty", ty0), 0.10)
-               st["edit_tz"] = _snap_value(st.get("edit_tz", tz0), 0.10)
-               st["edit_rx"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_rx", 0.0)), 15.0))
-               st["edit_ry"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_ry", 0.0)), 15.0))
-               st["edit_rz"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_rz", 0.0)), 15.0))
-               st["edit_sx"] = _snap_value(st.get("edit_sx", sx0), 0.10)
-               st["edit_sy"] = _snap_value(st.get("edit_sy", sy0), 0.10)
-               st["edit_sz"] = _snap_value(st.get("edit_sz", sz0), 0.10)
-            }
-            _ -> {}
-         }
-         action_idx = 0
-      }
-      st["transform_action_idx"] = action_idx
-   } else {
-      if gui.button("inspect_obj_reset", "Reset", 78.0) { st["action"] = "reset_transform" }
-      gui.same_line()
-      if gui.button("inspect_obj_fit", "Frame", 78.0) { st["action"] = "lookat" }
-      gui.same_line()
-      if gui.button("inspect_obj_snap", "Snap", 78.0) {
-         st["edit_tx"] = _snap_value(st.get("edit_tx", tx0), 0.10)
-         st["edit_ty"] = _snap_value(st.get("edit_ty", ty0), 0.10)
-         st["edit_tz"] = _snap_value(st.get("edit_tz", tz0), 0.10)
-         st["edit_rx"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_rx", 0.0)), 15.0))
-         st["edit_ry"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_ry", 0.0)), 15.0))
-         st["edit_rz"] = _deg_to_rad(_snap_value(_rad_to_deg(st.get("edit_rz", 0.0)), 15.0))
-         st["edit_sx"] = _snap_value(st.get("edit_sx", sx0), 0.10)
-         st["edit_sy"] = _snap_value(st.get("edit_sy", sy0), 0.10)
-         st["edit_sz"] = _snap_value(st.get("edit_sz", sz0), 0.10)
-      }
-   }
+   def cell = _panel_w(st) >= 300.0 ? _packed_cell_w(st) : 0.0
+   def fine = bool(st.get("gizmo_precise", false)) ? 0.25 : 1.0
+   def snap = bool(st.get("gizmo_snap", false))
+   def unit_step = snap ? grid.increment(0, int(st.get("move_grid", 2))) : fine * 0.01
+   def degree_step = snap ? _rad_to_deg(grid.increment(1, int(st.get("angle_grid", 2)))) : fine * 0.5
+   def size_step = snap ? grid.increment(2, int(st.get("scale_grid", 2))) : fine * 0.01
+   def any drag = snap ? (fine < 1.0 ? fine_snap_drag : snap_drag) : axis_drag
+   def pos1 = _numeric3("inspect_obj_t", "Position", tx0, ty0, tz0, unit_step, 0.0, 0.0, cell, drag)
+   def rot1 = _numeric3("inspect_obj_r", "Rotation   °", rx0, ry0, rz0, degree_step, 0.0, 0.0, cell, drag)
+   def scl1 = _numeric3("inspect_obj_s", "Scale", sx0, sy0, sz0, size_step, 0.02, 50.0, cell, drag)
+   def col=(gui.remaining_w()-10.0)/3.0
+   if gui.button("inspect_obj_reset","Reset",col) { st["action"]="reset_transform" }
+   gui.same_line(5.0)
+   if gui.button("inspect_obj_fit","Frame",col) { st["action"]="lookat" }
+   gui.same_line(5.0)
+   def force=gui.button("inspect_obj_snap","Snap",col)
+   gui.tooltip("Round position, rotation and scale to the current increments")
+   if gui.button("inspect_ground","Floor",col) { st["action"]="ground" }
+   gui.tooltip("Move the lowest point of the selection to Y = 0")
+   gui.same_line(5.0)
+   def straight=gui.button("inspect_obj_straight","Zero rot",col)
+   gui.same_line(5.0)
+   def unit=gui.button("inspect_obj_unit","Unit scale",col)
+   st["edit_tx"] = grid.component(st, 0, tx0, float(pos1.get(0, tx0)), force)
+   st["edit_rx"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(rx0), _deg_to_rad(rot1.get(0, rx0)), force)
+   st["edit_sx"] = unit ? 1.0 : grid.component(st, 2, sx0, float(scl1.get(0, sx0)), force)
+   st["edit_ty"] = grid.component(st, 0, ty0, float(pos1.get(1, ty0)), force)
+   st["edit_ry"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(ry0), _deg_to_rad(rot1.get(1, ry0)), force)
+   st["edit_sy"] = unit ? 1.0 : grid.component(st, 2, sy0, float(scl1.get(1, sy0)), force)
+   st["edit_tz"] = grid.component(st, 0, tz0, float(pos1.get(2, tz0)), force)
+   st["edit_rz"] = straight ? 0.0 : grid.component(st, 1, _deg_to_rad(rz0), _deg_to_rad(rot1.get(2, rz0)), force)
+   st["edit_sz"] = unit ? 1.0 : grid.component(st, 2, sz0, float(scl1.get(2, sz0)), force)
    def changed =
    _changed_f64(tx0, _num(st.get("edit_tx", tx0))) || _changed_f64(ty0, _num(st.get("edit_ty", ty0))) || _changed_f64(tz0, _num(st.get("edit_tz", tz0))) ||
    _changed_f64(_deg_to_rad(rx0), _num(st.get("edit_rx", 0.0))) || _changed_f64(_deg_to_rad(ry0), _num(st.get("edit_ry", 0.0))) || _changed_f64(_deg_to_rad(rz0), _num(st.get("edit_rz", 0.0))) ||
@@ -564,10 +535,13 @@ fn _camera_tab(any state) dict {
       st["cam_z"] = gui.slider_float("inspect_cam_z", "Position Z", pz0, -1000.0, 1000.0)
       st["yaw"] = gui.slider_float("inspect_cam_yaw", "Yaw", yaw0, -360.0, 360.0)
       st["pitch"] = gui.slider_float("inspect_cam_pitch", "Pitch", pitch0, -89.9, 89.9)
-      st["fov"] = gui.slider_float("inspect_cam_fov", "Field of View", fov0, 15.0, 120.0)
+      st["fov"] = gui.slider_float("inspect_cam_fov", "Field of view", fov0, 15.0, 120.0)
       if px0 != st.get("cam_x", px0) || py0 != st.get("cam_y", py0) || pz0 != st.get("cam_z", pz0) || yaw0 != st.get("yaw", yaw0) || pitch0 != st.get("pitch", pitch0) || fov0 != st.get("fov", fov0) { st["camera_changed"] = true }
    }
-   if gui.collapsing_header("inspect_camera_motion", "Camera Motion / Projection", false) {
+   if gui.collapsing_header("inspect_camera_motion", "Camera motion and projection", false) {
+      st["orbit_gain"] = gui.slider_float("inspect_orbit", "Orbit speed", float(st.get("orbit_gain",0.24)), 0.03, 0.8)
+      st["pan_gain"] = gui.slider_float("inspect_pan", "Pan speed", float(st.get("pan_gain",1.0)), 0.1, 3.0)
+      if gui.button("inspect_nav_reset", "Reset orbit and pan") { st["orbit_gain"] = 0.24 st["pan_gain"] = 1.0 }
       def speed0, sens0, rmb0 = float(st.get("speed", 0.0)), float(st.get("sens", 0.0)), float(st.get("rmb_sens", 0.0))
       def drag0, damp0 = float(st.get("drag", 0.0)), float(st.get("damp", 0.0))
       st["speed"] = gui.slider_float("inspect_cam_speed", "Move Speed", speed0, 20.0, 5000.0)
@@ -588,21 +562,115 @@ fn _camera_tab(any state) dict {
 
 fn _playback_tab(any state) dict {
    mut st = state
-   def open = int(st.get("anim_count", 0)) > 0
-   if gui.collapsing_header("inspect_view_playback", "Playback", open) {
-      _prop("Clips", int(st.get("anim_count", 0)))
-      _prop("Time", f"{float(st.get('anim_time', 0.0)):.3f}" + " / " + f"{float(st.get('anim_duration', 0.0)):.3f}")
-      st["anim_enabled"] = gui.checkbox("inspect_view_anim_enabled", "Animation Enabled", bool(st.get("anim_enabled", false)))
-      st["anim_speed"] = gui.slider_float("inspect_view_anim_speed", "Animation Speed", float(st.get("anim_speed", 1.0)), 0.0, 4.0)
+   def scene = st.get("scene", {})
+   def clips = scene.get("timeline", {})
+   def names = clips.get("names", [])
+   if names.len == 0 || !gui.collapsing_header("inspect_view_playback", "Animation", true) { return st }
+   if scene.get("physics", {}).get("ragdoll", false) {
+      gui.text_colored("Reset physics to edit the pose.", "text_dim")
+      return st
    }
+   def ids = clips.get("ids")
+   def index = int(st.get("anim_idx", 0))
+   mut int showing = 0
+   while showing < ids.len && int(ids.get(showing)) != index { showing += 1 }
+   if showing == ids.len { showing = 0 }
+   def selection = gui.combo_box("inspect_clip", "", names, showing, 0.0, 6)
+   if selection != showing { st["clip_request"] = ids.get(selection) }
+   def t = float(st.get("anim_time", 0.0))
+   def duration = float(st.get("anim_duration", 0.0))
+   def playing = bool(st.get("anim_enabled", false))
+   if duration > 0.0 {
+      def at = gui.slider_float("clip_time", "Time   /   " + f"{duration:.2f}" + " s", t, 0.0, duration)
+      if _changed_f64(t, at) { st["seek"] = at }
+   }
+   if gui.icon_button("clip_play", icons.icon_sprite(playing ? "pause" : "play"), playing ? "Pause" : "Play", 92.0, 28.0, playing) {
+      st["anim_enabled"] = !playing
+   }
+   gui.same_line()
+   if gui.small_button("clip_previous", "-1 f", 56.0) { st["seek"] = timeline.step(t, -1, duration) }
+   gui.same_line()
+   if gui.small_button("clip_next", "+1 f", 56.0) { st["seek"] = timeline.step(t, 1, duration) }
+   gui.same_line()
+   if gui.small_button("clip_home", "Start", 62.0) { st["seek"] = 0.0 }
+   st["anim_speed"] = gui.slider_float("inspect_view_anim_speed", "Speed", float(st.get("anim_speed", 1.0)), 0.0, 4.0)
    st
+}
+
+fn _pose_tab(dict st) dict {
+   def scene = st.get("scene", {})
+   if !scene.contains("gltf_data") { return st }
+   if scene.get("physics", {}).get("ragdoll", false) {
+      gui.text_colored("Reset the ragdoll to edit joints.", "text_dim")
+      return st
+   }
+   mut p = scene.get("pose_layer", {})
+   if !p.contains("ids") {
+      p = pose.open_skin(scene)
+      if !p.contains("ids") { gui.text_colored("No skin in this scene.", "text_dim") return st }
+      st["pose_changed"] = true
+   }
+   def skins = p.get("skins")
+   if skins.len > 1 {
+      def before = bones.index_of(skins, int(p.get("skin")))
+      def next = gui.combo_box("pose_skin","Armature",p.get("names"),before)
+      if before != next {
+         p = pose.open_skin(scene,int(skins[next]))
+         st["pose_changed"] = true
+      }
+   }
+   def ids = p.get("ids")
+   def index = bones.index_of(ids,int(p.get("selected")))
+   def choice = gui.combo_box("pose_joint","Joint",p.get("labels"),index,0.0,9)
+   if choice != index { pose.select_joint(p,int(ids[choice])) }
+   p["visible"] = gui.checkbox("pose_draw","Show bones",p.get("visible",true))
+   def xyz = pose.angles(p)
+   def snapped = bool(st.get("gizmo_snap", false))
+   def angle = int(st.get("angle_grid",2))
+   def step = _rad_to_deg(grid.increment(1,angle))
+   def fields = _numeric3("pose_angles","Local rotation   °",float(xyz[0]),float(xyz[1]),float(xyz[2]),
+      snapped ? step : 0.5,-180.0,180.0,_panel_w(st)>=300.0 ? _packed_cell_w(st) : 0.0,snapped ? snap_drag : axis_drag)
+   if snapped {
+      mut i = 0
+      while i < 3 {
+         if _changed_f64(xyz[i], fields[i]) { fields[i] = grid.quantize(float(fields[i]), step) }
+         i += 1
+      }
+   }
+   def edited = _changed_f64(xyz[0],fields[0]) || _changed_f64(xyz[1],fields[1]) || _changed_f64(xyz[2],fields[2])
+   if edited && !p.get("drag",{}).contains("start") && pose.set_angles(p,fields,!p.get("editing",false)) {
+      p["editing"] = gui.mouse_down()
+      st["pose_changed"] = true
+   }
+   if !gui.mouse_down() { p["editing"] = false }
+   mut axis = int(p.get("axis",2))
+   if _axis_button("pose_x","X",axis==0) { axis = 0 }
+   gui.same_line()
+   if _axis_button("pose_y","Y",axis==1) { axis = 1 }
+   gui.same_line()
+   if _axis_button("pose_z","Z",axis==2) { axis = 2 }
+   p["axis"] = axis
+   gui.same_line()
+   st["gizmo_snap"] = gui.icon_button("pose_snap",icons.icon_sprite("tool_snap"),"Snap",88.0,30.0,snapped) ? !snapped : snapped
+   if snapped { st["angle_grid"] = gui.combo_box("pose_step","Angle",grid.angle_labels,angle) }
+   if gui.button("pose_zero","Clear joint",112.0) && pose.set_angles(p,[0.0,0.0,0.0]) { st["pose_changed"] = true }
+   gui.same_line()
+   if gui.button("pose_clear","Clear pose",112.0) { pose.reset(p) st["pose_changed"] = true }
+   if gui.button("pose_undo","Undo",82.0) && pose.history(p,false) { st["pose_changed"] = true }
+   gui.same_line()
+   if gui.button("pose_redo","Redo",82.0) && pose.history(p,true) { st["pose_changed"] = true }
+   gui.text_colored("Pick a joint and drag its ring.", "text_dim")
+   gui.text_colored("R rotate    X Y Z axis    Alt R clear", "text_dim")
+   _playback_tab(st)
 }
 
 fn _transform_tab(any state) dict {
    mut st = state
-   if gui.collapsing_header("inspect_view_transform", "Transform Gizmo", true) {
+   if gui.collapsing_header("inspect_view_transform", "Transform gizmo", true) {
       mut mode = int(st.get("gizmo_mode", 0))
       if mode < 0 || mode > 2 { mode = 0 }
+      st["blender_keys"] = gui.checkbox("blender_keys","Blender controls",bool(st.get("blender_keys",false)))
+      gui.tooltip("G move, R rotate, S scale, Shift Tab snap. Middle drag orbits, Shift pans.")
       def before = mode
       if _mode_button("inspect_gizmo_move", "tool_move", "Move", mode == 0) { mode = 0 }
       gui.same_line()
@@ -614,43 +682,38 @@ fn _transform_tab(any state) dict {
       mut axis = int(st.get("gizmo_axis", 0))
       if axis < 0 || axis > 3 { axis = 0 }
       def axis0 = axis
-      if _wide_panel(st) {
-         axis = gui.combo_box("inspect_axis_combo", "Axis Constraint", AXIS_ITEMS, axis, 142.0, 4)
+      if gui.icon_button("inspect_axis_free", icons.icon_sprite("tool_transform"), "Free", 76.0, 30.0, axis == 0) { axis = 0 }
+      gui.same_line()
+      if _axis_button("inspect_axis_x", "X", axis == 1) { axis = axis == 1 ? 0 : 1 }
+      gui.same_line()
+      if _axis_button("inspect_axis_y", "Y", axis == 2) { axis = axis == 2 ? 0 : 2 }
+      gui.same_line()
+      if _axis_button("inspect_axis_z", "Z", axis == 3) { axis = axis == 3 ? 0 : 3 }
+      def snap = bool(st.get("gizmo_snap", false))
+      def fine = bool(st.get("gizmo_precise", false))
+      def ruler = bool(st.get("gizmo_ruler", true))
+      st["gizmo_snap"] = gui.icon_button("inspect_snap", icons.icon_sprite("tool_snap"), "Snap", 88.0, 30.0, snap) ? !snap : snap
+      gui.tooltip("Hold Ctrl during a drag to snap temporarily")
+      gui.same_line()
+      st["gizmo_precise"] = gui.icon_button("inspect_precise", icons.icon_sprite("tool_precise"), "Fine", 86.0, 30.0, fine) ? !fine : fine
+      gui.tooltip("Hold Shift for quarter-speed motion")
+      gui.same_line()
+      st["gizmo_ruler"] = gui.icon_button("inspect_ruler", icons.icon_sprite("tool_ruler"), "Ruler", 88.0, 30.0, ruler) ? !ruler : ruler
+      if gui.collapsing_header("snap_steps", "Snap increments", snap) {
+         def w = max(76.0, _packed_cell_w(st))
+         st["move_grid"] = gui.combo_box("move_grid", "Move", grid.move_labels, int(st.get("move_grid", 2)), w, 7)
          gui.same_line()
-         st["gizmo_snap"] = gui.icon_button("inspect_snap", -1, "Snap", 72.0, 30.0, bool(st.get("gizmo_snap", false))) ? !bool(st.get("gizmo_snap", false)) : bool(st.get("gizmo_snap", false))
+         st["angle_grid"] = gui.combo_box("angle_grid", "Rotate", grid.angle_labels, int(st.get("angle_grid", 2)), w, 6)
          gui.same_line()
-         st["gizmo_precise"] = gui.icon_button("inspect_precise", -1, "Precise", 108.0, 30.0, bool(st.get("gizmo_precise", false))) ? !bool(st.get("gizmo_precise", false)) : bool(st.get("gizmo_precise", false))
-      } else {
-         gui.text_colored("Axis constraint", gui.theme_color_alpha("text_dim", 0.94))
-         def free_icon = ui_profile.env_toggle_cached("NY_UI_SVG_INSPECTOR_ICONS", false) ? icons.icon_sprite("tool_transform") : -1
-         if gui.icon_button("inspect_axis_free", free_icon, "Free", 70.0, 30.0, axis == 0) { axis = 0 }
-         gui.same_line()
-         if _axis_button("inspect_axis_x", "X", axis == 1) { axis = (axis == 1) ? 0 : 1 }
-         gui.same_line()
-         if _axis_button("inspect_axis_y", "Y", axis == 2) { axis = (axis == 2) ? 0 : 2 }
-         gui.same_line()
-         if _axis_button("inspect_axis_z", "Z", axis == 3) { axis = (axis == 3) ? 0 : 3 }
+         st["scale_grid"] = gui.combo_box("scale_grid", "Scale", grid.scale_labels, int(st.get("scale_grid", 2)), w, 6)
       }
-      def ruler0 = bool(st.get("gizmo_ruler", true))
-      st["gizmo_ruler"] = gui.icon_button("inspect_ruler", -1, "Ruler", 76.0, 30.0, ruler0) ? !ruler0 : ruler0
-      if !_wide_panel(st) {
-         gui.same_line()
-         def snap0 = bool(st.get("gizmo_snap", false))
-         st["gizmo_snap"] = gui.icon_button("inspect_snap", -1, "Snap", 72.0, 30.0, snap0) ? !snap0 : snap0
-         gui.same_line()
-         def precise0 = bool(st.get("gizmo_precise", false))
-         st["gizmo_precise"] = gui.icon_button("inspect_precise", -1, "Fine", 72.0, 30.0, precise0) ? !precise0 : precise0
-      }
-      _prop("Current", _gizmo_label(mode) + " / " + _axis_label(axis) +
-         " / snap " + _bool_text(st.get("gizmo_snap", false)) +
-         " / ruler " + _bool_text(st.get("gizmo_ruler", true)))
       st["gizmo_axis"] = axis
       if axis != axis0 { st["gizmo_axis_changed"] = true }
       def sel0 = bool(st.get("scene_selected", false))
-      st["scene_selected"] = gui.checkbox("inspect_scene_selected", "Scene Selected", sel0)
+      st["scene_selected"] = gui.checkbox("inspect_scene_selected", "Scene selected", sel0)
       if sel0 != bool(st.get("scene_selected", sel0)) { st["selection_changed"] = true }
       def rect0 = bool(st.get("selection_rect", true))
-      st["selection_rect"] = gui.checkbox("inspect_selection_bounds", "Bounds Box", rect0)
+      st["selection_rect"] = gui.checkbox("inspect_selection_bounds", "Bounding box", rect0)
       if rect0 != bool(st.get("selection_rect", rect0)) { st["selection_changed"] = true }
    }
    st
@@ -659,7 +722,7 @@ fn _transform_tab(any state) dict {
 fn _viewport_tab(any state) dict {
    mut st = state
    if gui.collapsing_header("inspect_viewport_flags", "Viewport Flags", false) {
-      st["stats"] = gui.checkbox("inspect_stats", "Stats Overlay", bool(st.get("stats", true)))
+      st["stats"] = gui.checkbox("inspect_stats", "Performance HUD   F3", bool(st.get("stats", false)))
       def wire0 = bool(st.get("wire", false))
       st["wire"] = gui.checkbox("inspect_wire", "Wireframe", wire0)
       if wire0 != bool(st.get("wire", wire0)) { st["wire_changed"] = true }
@@ -802,11 +865,18 @@ fn _renderer_tab(any state) dict {
       _prop("Draw", f"{_num(st.get('last_draw_ms', 0.0)):.3f} ms")
       _prop("UI", f"{_num(st.get('last_ui_ms', 0.0)):.3f} ms")
       gui.progress_bar("inspect_frame_budget", clamp(_num(st.get("last_frame_ms", 0.0)) / 16.667, 0.0, 1.0), "Frame budget")
-      def frame_stats = ui_app.app_hist_mean_max(st.get("frame_ms_samples", []))
-      def avg = float(frame_stats.get(0, 0.0))
-      def peak = float(frame_stats.get(1, 0.0))
-      gui.progress_bar("inspect_frame_average", clamp(avg / 16.667, 0.0, 1.0), "Avg " + f"{avg:.2f} ms")
-      gui.text_colored("Peak " + f"{peak:.2f} ms", [0.86, 0.78, 0.58, 1.0])
+      if scopes.size>0 {
+         mut sum,peak=0.0,0.0
+         mut i=0
+         while i<scopes.size {
+            def sample=scopes.read(0,i)
+            sum+=sample peak=max(peak,sample)
+            i+=1
+         }
+         def avg=sum/float(scopes.size)
+         _prop("Mean",f"{avg:.2f} ms")
+         _prop("Peak",f"{peak:.2f} ms")
+      }
    }
    st
 }
@@ -832,6 +902,8 @@ fn _diag_tab(any state) dict {
 }
 
 fn _render_diag_tab(any state) dict {
+   detail.panel()
+   preview.panel()
    mut st = _renderer_tab(state)
    _diag_tab(st)
 }
@@ -893,6 +965,49 @@ fn _body_controls(dict st, dict scene) dict {
    _action(st, "body_edit")
 }
 
+def list reactions=["Automatic","Balance","Stumble","Step recovery","Brace","Catch fall","Grab","Flail","Fall","Get up"]
+
+fn _motor_panel(dict sim) {
+   def w=sim.get("world",0)
+   if !w || !ik.body(w,0) { return }
+   def reactive=sim.get("react",false)
+   if reactive { _prop("Response",reaction.states[reaction.mode(w)]) }
+   if sim.get("recording",false) {
+      gui.text_colored("Set targets before starting a recording.","text_dim")
+      return
+   }
+   if reactive {
+      def old=int(read_f(w,58))
+      def next=gui.combo_box("reaction_mode","Override",reactions,old,0.0,9)
+      if next!=old { _ = reaction.override(w,next-1) }
+      def grip=read_f(w,59)>0.0
+      if gui.button("sim_grab",grip ? "Release hand" : "Pin left hand",134.0) { _ = reaction.tether(w,!grip) }
+   }
+   if !gui.collapsing_header("ik_settings","Full-body IK",false) { return }
+   def before=read_f(w,54)
+   def gain=gui.slider_float("ik_gain","Motor gain",before,0.0,1.0)
+   def grounding=gui.slider_float("ik_ground","Ground feet",float(sim.get("grounding",1.0)),0.0,1.0)
+   if gain!=before || (gain>0.0 && grounding!=read_f(w,55)) {
+      sim["grounding"]=grounding
+      sim["drive"]=false sim["react"]=false
+      _ = ik.enable(w,gain,grounding)
+   }
+   if gain<=0.0 { gui.text_colored("Raise motor gain to drive targets.","text_dim") return }
+   def slot=gui.combo_box("ik_target","Effector",ik.labels,int(sim.get("effector",1)),0.0,6)
+   sim["effector"]=slot
+   def a=ik.body(w,slot)
+   if !a { gui.text_colored("No matching bone in this skin.","warn") return }
+   def j=30+slot*4
+   def x,y,z=read_f(w,j),read_f(w,j+1),read_f(w,j+2)
+   def pos=_numeric3("effector_"+to_str(slot),"World target",x,y,z,0.005,0.0,0.0,100.0,nil)
+   def weight=gui.slider_float("ik_weight","Weight",read_f(w,j+3),0.0,1.0)
+   if gui.button("ik_current","Use current pose",154.0) {
+      _ = ik.target(w,slot,read_f(w,a),read_f(w,a+1),read_f(w,a+2),weight)
+   } elif weight!=read_f(w,j+3) || x!=pos[0] || y!=pos[1] || z!=pos[2] {
+      _ = ik.target(w,slot,pos[0],pos[1],pos[2],weight)
+   }
+}
+
 fn _physics_tab(dict st) dict {
    def scene = st.get("scene", {})
    def sim = scene.get("physics", {})
@@ -905,7 +1020,14 @@ fn _physics_tab(dict st) dict {
    gui.same_line()
    if gui.button("sim_one", "Step", 64.0) { cmd = "step" }
    gui.same_line()
-   if gui.button("sim_clear", "Reset", 70.0) { cmd = "reset" }
+   if sim.get("edit_world",0) {
+      if gui.button("sim_stop","Stop",72.0) { cmd="stop" }
+   } elif gui.button("sim_clear","Reset",72.0) { cmd="reset" }
+   if sim.get("world",0) {
+      def rate=gui.combo_box("sim_speed","Playback speed",["1×","1/2×","1/4×","1/8×","1/16×"],int(sim.get("speed_index",0)))
+      sim["speed_index"]=rate
+      sim["rate"]=1.0/float(1<<rate)
+   }
    _prop("Tick", sim.get("frame", 0))
    _prop("Physics ms", f"{float(sim.get('ms', 0.0)):.2f}")
    _prop("Active / asleep", to_str(sim.get("active", 0)) + " / " + to_str(sim.get("sleeping", 0)))
@@ -922,6 +1044,14 @@ fn _physics_tab(dict st) dict {
          gui.same_line()
          def on = bool(sim.get("drive", false))
          if gui.checkbox("sim_drive", "Pose drive", on) != on { cmd = "drive" }
+         if sim.get("has_torso", false) {
+            def active = bool(sim.get("react", false))
+            if gui.checkbox("sim_react", "Reactive pose", active) != active { cmd = "react" }
+            gui.same_line()
+            if gui.button("sim_nudge", "Nudge", 72.0) { cmd = "nudge" }
+            _motor_panel(sim)
+            if active { _prop("Brace", f"{float(sim.get('brace', 0.0)) * 100.0:.0f}%") }
+         }
       }
    }
    def walk = bool(sim.get("walk", false))
@@ -958,41 +1088,44 @@ fn _shots_tab(any state) dict {
       return st
    }
    def idx = int(st.get("shot", -1))
-   def shown = idx < 0 ? 0 : idx
-   _prop("Saved cameras", names.len)
-   mut chosen = gui.combo_box("inspect_shot", "Camera", names, shown, 0.0, 8)
-   if gui.button("shot_prev", "Prev", 66.0) { chosen = shots.resolve(book, idx, "prev") }
+   mut chosen = -1
+   if gui.button("shot_prev", "Previous", 86.0) { chosen = shots.resolve(book, idx, "prev") }
    gui.same_line()
-   if gui.button("shot_next", "Next", 66.0) { chosen = shots.resolve(book, idx, "next") }
-   gui.same_line()
-   if gui.button("shot_reset", "Recall", 80.0) || chosen != shown {
-      st["shot"] = chosen
+   if gui.button("shot_next", "Next", 62.0) { chosen = shots.resolve(book, idx, "next") }
+   if idx >= 0 {
+      gui.same_line()
+      if gui.button("shot_reset", "Recall", 72.0) { chosen = idx }
+   }
+   gui.text_colored(to_str(names.len) + " saved views", "text_dim")
+   def target = wayfinding.draw(book, idx)
+   if target >= 0 || chosen >= 0 {
+      st["shot"] = target >= 0 ? target : chosen
       return _action(st, "shot")
    }
-   def inst = book.get("views").get(shown)
-   def cam = inst.get("camera", {})
-   _prop("Projection", cam.get("type", ""))
-   def extras = inst.get("extras", {})
-   if is_dict(extras) && extras.contains("pavilion") { _prop("Pavilion", extras.get("pavilion")) }
    st
+}
+
+fn compact_tabs(f64 width,f64 scale,int count) bool {
+   ;; Allow the longest label, Render, 46 logical pixels plus two 6 px insets.
+   count<=0 || width<58.0*scale*float(count)
 }
 
 fn draw_body(any state) dict {
    "Draws the inspector body and returns updated state plus an optional action."
    mut st = is_dict(state) ? state : dict(0)
    st["action"] = ""
-   def scene_name = st.get("scene_name", "") ? to_str(st.get("scene_name", "")) : ""
-   def rs = st.get("renderer", dict(0))
-   gui.text_colored((scene_name.len > 0 ? scene_name : "No scene") +
-      "  Parts " + to_str(_intv(st.get("part_count", 0))) +
-      "  Draws " + to_str(_intv(rs.get("draws", 0))), [0.64, 0.69, 0.72, 1.0])
-   st["tab"] = gui.tab_strip("inspector_tabs", st.get("tab_items", TAB_ITEMS), int(st.get("tab", 0)))
-   gui.separator()
+   def tabs=st.get("tab_items",TAB_ITEMS)
+   def current=int(st.get("tab",0))
+   if compact_tabs(gui.remaining_w(),gui.scale(),tabs.len) {
+      st["tab"]=gui.combo_box("inspector_section","",tabs,current,0.0,7)
+   } else { st["tab"]=gui.tab_strip("inspector_tabs",tabs,current,0.0,30.0,tab_style) }
    match int(st.get("tab", 0)) {
       0 -> { return _scene_tab(st) }
       1 -> { return _view_env_tab(st) }
       3 -> { return _shots_tab(st) }
       4 -> { return _physics_tab(st) }
+      5 -> { return _pose_tab(st) }
+      6 -> { return mesh_tool.panel(st) }
       _ -> { return _render_diag_tab(st) }
    }
 }

@@ -1108,6 +1108,26 @@ fn _gui_rect_fast(f64 x, f64 y, f64 w, f64 h, int color) bool {
    gui_batch.queue_rect(_snap(x), _snap(y), max(1.0, _snap(w)), max(1.0, _snap(h)), color)
 }
 
+;; Short scanlines share the regular quad batch, including in deferred docks.
+fn _corner_fill(f64 x,f64 y,f64 w,f64 h,int color,bool large) {
+   def r=large ? 4.0 : 2.0
+   _gui_rect_fast(x,y+r,w,h-2.0*r,color)
+   _gui_rect_fast(x+1.0,y+r-1.0,w-2.0,1.0,color)
+   _gui_rect_fast(x+1.0,y+h-r,w-2.0,1.0,color)
+   if large {
+      _gui_rect_fast(x+2.0,y+1.0,w-4.0,2.0,color)
+      _gui_rect_fast(x+2.0,y+h-3.0,w-4.0,2.0,color)
+   }
+   _gui_rect_fast(x+r,y,w-2.0*r,1.0,color)
+   _gui_rect_fast(x+r,y+h-1.0,w-2.0*r,1.0,color)
+}
+
+fn _corner_field(f64 x,f64 y,f64 w,f64 h,int edge,int bg,bool large) {
+   if h<12.0 || w<12.0 { _gui_rect_fast(x,y,w,h,bg) return }
+   _corner_fill(x,y,w,h,edge,large)
+   _corner_fill(x+1.0,y+1.0,w-2.0,h-2.0,bg,large)
+}
+
 fn _gui_rect_outline_fast(f64 x, f64 y, f64 w, f64 h, int color) bool {
    if _ov_depth > 0 { return _ov_push(1, _snap(x), _snap(y), max(1.0, _snap(w)), max(1.0, _snap(h)), color) }
    gui_batch.queue_outline(_snap(x), _snap(y), max(1.0, _snap(w)), max(1.0, _snap(h)), color)
@@ -3329,6 +3349,8 @@ fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool sele
    def hovered = _iw_hovered
    def held = _iw_held
    def focused = _kbd_focus_id == full
+   def accessible = has_txt ? txt : (is_dict(tex_id) ? to_str(tex_id.get("name", id)) : to_str(id))
+   _accessibility_record(full, "button", accessible, "", rect, false, selected)
    def a11y_activate = _accessibility_take(full, "activate")
    def clicked = _iw_clicked || _widget_key_activate(full) || a11y_activate.get("found", false)
    if visible {
@@ -3339,21 +3361,22 @@ fn icon_button(any id, any tex_id, any label="", f64 w=0.0, f64 h=0.0, bool sele
       def default_edge = held || selected || focused ? _accent_u32 : _border_u32
       def colors = _button_style(style, state, default_bg, default_edge, selected || focused || hovered || held ? _text_u32 : _text_dim_u32)
       def bg, edge, fg = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
-      _gui_rect_fast(x, y, rwf, rhf, bg)
-      if selected || focused || hovered || held { _gui_rect_fast(x, y, rwf, held ? _sx(3.0) : _sx(2.0), _accent_u32) }
-      _gui_rect_outline_fast(x, y, rwf, rhf, edge)
-      def ix, iy = x + _item_pad_x(), y + max(0.0, (rhf - icon_sz) * 0.5)
-      if _tex_ref_id(tex_id) >= 0 { _gui_tex_ref_uv(ix, iy, icon_sz, icon_sz, tex_id, 1.0, 1.0, 1.0, 0.96) } else {
-         _gui_rect_fast(ix + icon_sz * 0.25,
-            iy + icon_sz * 0.25,
-            icon_sz * 0.50,
-            icon_sz * 0.50,
-            selected ? _accent_u32 : _text_dim_u32)
+      if is_dict(style) && style.get("round",false) {
+         _corner_field(x,y,rwf,rhf,edge,selected ? _panel_active_u32 : bg,false)
+      } else {
+         _gui_rect_fast(x, y, rwf, rhf, bg)
+         if selected || focused || hovered || held { _gui_rect_fast(x, y, rwf, held ? _sx(3.0) : _sx(2.0), _accent_u32) }
+         _gui_rect_outline_fast(x, y, rwf, rhf, edge)
       }
+      def has_icon = _tex_ref_id(tex_id) >= 0
+      def ix = x + (has_txt ? _item_pad_x() : max(0.0, (rwf - icon_sz) * 0.5))
+      def iy = y + max(0.0, (rhf - icon_sz) * 0.5)
+      if has_icon { _gui_tex_ref_uv(ix, iy, icon_sz, icon_sz, tex_id, 1.0, 1.0, 1.0, 0.96) }
       if has_txt {
-         def text_x = ix + icon_sz + _tiny_gap()
+         def inset = has_icon ? icon_sz + _tiny_gap() : 0.0
+         def text_x = ix + inset
          def text_y = _text_center_y_for(_font_small_id(), y, rhf)
-         def text_w = max(1.0, rwf - icon_sz - _item_pad_x() * 2.0 - _tiny_gap())
+         def text_w = max(1.0, rwf - inset - _item_pad_x() * 2.0)
          def text_clip = _clip_rect_inset(x, y, rwf, rhf, 1.0)
          _draw_text_ui_small_clipped(txt, text_x, text_y, fg, text_w, text_clip)
       }
@@ -3988,7 +4011,17 @@ fn tab_strip(any id, list labels, int selected=0, f64 w=0.0, f64 h=0.0, any styl
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       if is_dict(state_style) && is_list(state_style.get("border", nil)) { _gui_rect_outline_fast(tx, y, tw, hh, edge) }
       if focused { _gui_focus_ring(tx, y, tw, hh) }
-      if active { _gui_rect_fast(tx, y + hh - _sx(2.0), tw, _sx(2.0), _accent_u32) }
+      if active && is_dict(style) && style.get("studio",false) {
+         ;; One shallow bevel on the selected tab. Stay in the quad batch.
+         mut strip=0
+         while strip<6 {
+            def top=floor(hh*float(strip)/6.0)
+            def bottom=floor(hh*float(strip+1)/6.0)
+            _gui_rect_fast(tx+5.0-float(strip),y+top,tw-5.0,bottom-top,_panel_active_u32)
+            strip+=1
+         }
+         _gui_rect_fast(tx,y+hh-_sx(2.0),tw-5.0,_sx(2.0),_accent_u32)
+      } elif active { _gui_rect_fast(tx, y + hh - _sx(2.0), tw, _sx(2.0), _accent_u32) }
       _draw_centered_text(to_str(labels.get(i, "")), tx, y, tw, hh, fg)
       i += 1
    }
@@ -5333,7 +5366,7 @@ fn begin_window(any id, any title, f64 x, f64 y, f64 w, f64 h, any opts=0) bool 
    }
    ;; Beside a dockspace, floating windows are recorded and replayed in
    ;; z-order at end_frame so they stay above the docked panels.
-   def layered = !docked && _dock_frame_active
+   def layered = !docked && _dock_frame_active && !(is_dict(opts) && opts.get("pinned",false))
    st["layered"] = layered
    if layered { _layer_begin() }
    _focus_collect_active = _focus_collect_for_window(id)
@@ -7018,10 +7051,12 @@ fn _fmt_fixed(f64 v, int decimals) str {
    (neg && scaled > 0) ? ("-" + out) : out
 }
 
+fn _axis_field(str label,any style) bool { is_dict(style) && style.get("axis",false) && (label=="X" || label=="Y" || label=="Z") }
+
 fn drag_float(any id, any label, f64 value, f64 speed=0.01, f64 min_v=0.0, f64 max_v=0.0, int decimals=3, f64 w=0.0, any style=nil) f64 {
-   "Draws a numeric field edited by dragging horizontally or with the arrow keys; optional state styles control field, fill, border and text colors."
+   "Drag horizontally or use the arrow keys. The optional pixels_per_step style sets how far to drag for one keyboard increment."
    def lbl = _ui_text(label)
-   def rect = _layout_rect(_pick_positive(w, _current_body_w()), _labelled_h(lbl))
+   def rect = _layout_rect(_pick_positive(w, _current_body_w()), _axis_field(lbl,style) ? _item_h() : _labelled_h(lbl))
    _drag_float_at(id, lbl, value, speed, min_v, max_v, decimals, rect, style)
 }
 
@@ -7030,7 +7065,8 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
    def bounded = max_v > min_v
    def x, y = float(rect.get(0, 0.0)), float(rect.get(1, 0.0))
    def rwf = float(rect.get(2, 0.0))
-   def cap_h = lbl.len > 0 ? _label_h() : 0.0
+   def axis = _axis_field(lbl,style)
+   def cap_h = !axis && lbl.len > 0 ? _label_h() : 0.0
    def fy, fh = y + cap_h, float(rect.get(3, 0.0)) - cap_h
    if fh <= 0.0 { return out }
    def full = _wid(id)
@@ -7067,7 +7103,8 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
          wst["drag_v"] = out
       }
       if _iw_held && _mouse_drag_ready() && !start {
-         out = float(wst.get("drag_v", out)) + (_mouse_x - float(wst.get("drag_x", _mouse_x))) * speed
+         def pixels = is_dict(style) ? max(1.0, float(style.get("pixels_per_step", 1.0))) : 1.0
+         out = float(wst.get("drag_v", out)) + (_mouse_x - float(wst.get("drag_x", _mouse_x))) * speed / pixels
       }
       if _kbd_focus_id == full && _disabled_on == 0 {
          if _key_event_present(KEY_LEFT) || _key_event_present(KEY_DOWN) { out = out - speed }
@@ -7097,14 +7134,15 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
       def bg, edge, text_col = int(colors.get(0)), int(colors.get(1)), int(colors.get(2))
       def state_style = is_dict(style) ? style.get(state, nil) : nil
       def fill = is_dict(state_style) && is_list(state_style.get("fill", nil)) ? int(colors.get(3, _accent_u32)) : _accent_u32
-      _gui_rect_fast(x, fy, rwf, fh, bg)
-      if bounded && !editing {
+      if axis { _corner_field(x,fy,rwf,fh,edge,bg,true) }
+      else { _gui_rect_fast(x, fy, rwf, fh, bg) }
+      if bounded && !editing && !axis {
          def t = clamp((out - min_v) / (max_v - min_v), 0.0, 1.0)
          if t > 0.0 { _gui_rect_fast(x + 1.0, fy + fh - _sx(3.0), max(1.0, (rwf - 2.0) * t), _sx(2.0), fill) }
       }
-      _gui_rect_outline_fast(x, fy, rwf, fh, edge)
+      if !axis { _gui_rect_outline_fast(x, fy, rwf, fh, edge) }
       if focused && !editing { _gui_focus_ring(x, fy, rwf, fh) }
-      if lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
+      if !axis && lbl.len > 0 { _draw_text_ui_small_clipped(lbl, x, y, is_nil(style) ? _text_dim_u32 : text_col, rwf, _clip_rect_inset(x, y, rwf, _label_h(), 0.0)) }
       def shown = editing ? buf : _fmt_fixed(out, decimals)
       if editing {
          def tx = x + _item_pad_x()
@@ -7115,14 +7153,20 @@ fn _drag_float_at(any id, str lbl, f64 value, f64 speed, f64 min_v, f64 max_v, i
          }
          _draw_text_ui_clipped(shown, tx, ty, text_col, rwf - _item_pad_x() * 2.0, _clip_rect_inset(x, fy, rwf, fh, 1.0))
       } else {
-         _draw_centered_text(shown, x, fy, rwf, fh, text_col)
+         if axis {
+            def tint=lbl=="X" ? color_pack(0.98,0.52,0.51,1.0) : lbl=="Y" ? color_pack(0.55,0.84,0.57,1.0) : color_pack(0.51,0.72,1.0,1.0)
+            _draw_centered_text(lbl,x,fy,_sx(22.0),fh,tint)
+            _draw_centered_text(shown,x+_sx(18.0),fy,rwf-_sx(18.0),fh,text_col)
+         } else { _draw_centered_text(shown, x, fy, rwf, fh, text_col) }
       }
       if !editing && _iw_hovered {
          _ensure_cursors()
          _want_cursor(_cursor_resize)
       }
    }
-   _last_item = [x, fy, rwf, fh]
+   ;; Inline placement must use the top of the label, while hit tests and
+   ;; accessibility describe the editable field underneath.
+   _last_item = rect
    if editing {
       _accessibility_record(full, "spinbutton", lbl, buf, [x, fy, rwf, fh], false, false, false, _disabled_on > 0, {"min": bounded ? min_v : nil, "max": bounded ? max_v : nil, "decimals": decimals})
    } else {

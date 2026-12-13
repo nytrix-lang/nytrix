@@ -79,7 +79,10 @@ fn _icon_missing(any icon) bool {
 
 fn _node_icon(node, parity_lock, camera_icon, model_icon, node_icon) any {
    if parity_lock { return -1 }
-   if !ui_profile.env_toggle_cached("NY_UI_SVG_HIERARCHY_ICONS", false) { return -1 }
+   if !ui_profile.env_toggle_cached("NY_UI_SVG_HIERARCHY_ICONS", true) { return -1 }
+   if node.contains("camera") { return _icon_missing(camera_icon) ? icons.icon_sprite("asset_camera") : camera_icon }
+   if node.contains("skin") { return icons.icon_sprite("asset_animation") }
+   if node.get("extensions", {}).contains("KHR_lights_punctual") { return icons.icon_sprite("asset_light") }
    mut mesh_icon = model_icon
    mut fallback_icon = node_icon
    if _icon_missing(mesh_icon) { mesh_icon = icons.icon_sprite("asset_model") }
@@ -144,7 +147,7 @@ fn _draw_parts(idp, parts, win_w, list_h, max_rows, parity_lock, model_icon) int
    mut pi = first_row
    ;; Zero selects the scroll body width, including its scrollbar inset.
    def row_w = 0.0
-   def icon = (parity_lock || !ui_profile.env_toggle_cached("NY_UI_SVG_HIERARCHY_ICONS", false)) ? -1 : (_icon_missing(model_icon) ? icons.icon_sprite("asset_model") : model_icon)
+   def icon = (parity_lock || !ui_profile.env_toggle_cached("NY_UI_SVG_HIERARCHY_ICONS", true)) ? -1 : (_icon_missing(model_icon) ? icons.icon_sprite("asset_model") : model_icon)
    while pi < last_row {
       def part = parts[pi]
       def node_idx = is_dict(part) ? int(part.get("node_idx", -1)) : -1

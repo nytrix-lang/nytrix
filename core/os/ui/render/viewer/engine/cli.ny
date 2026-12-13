@@ -3,10 +3,14 @@
 ;; References:
 ;; - core.os.args
 ;; - core.os.ui.assets.viewer
-module core.os.ui.render.viewer.engine.cli(argv_list, parse_options, startup_plan, option_takes_value)
+module core.os.ui.render.viewer.engine.cli(has_help_arg, print_help, museum_path, motion_scene, argv_list, parse_options, startup_plan, option_takes_value)
 use core
+use core.common as common
 use core.os.args as process_args
 use core.str as str
+
+def str museum_path = "etc/assets/models/test/Museum.glb"
+def int motion_scene = 23
 
 fn argv_list() list {
    "Returns process argv as a Nytrix list."
@@ -68,7 +72,9 @@ fn _set_headless(out, bool bench=false, bool sim=false) {
 }
 
 fn _parse_mode_option(out, str key) bool {
-   if key == "--headless" {
+   if key == "--museum-motion" {
+      if !out.contains("scene_index") { out["scene_index"] = motion_scene }
+   } elif key == "--headless" {
       _set_headless(out)
    } elif key == "--compare-headless" || key == "--surfaced-headless" {
       out["surfaced_headless"] = true
@@ -90,6 +96,10 @@ fn _parse_switch_option(out, str key) bool {
       out["overcast"] = true
    } elif key == "--studio" {
       out["studio"] = true
+   } elif key == "--pose" {
+      out["pose_editor"] = true
+   } elif key == "--blender" {
+      out["blender_keys"] = true
    } elif key == "--dump" {
       out["dump_requested"] = true
    } elif key == "--frame-hash" || key == "--fbhash" {
@@ -183,6 +193,10 @@ fn parse_options(args) dict {
          i = next_i
       } elif _parse_mode_option(out, key) || _parse_switch_option(out, key) {
          0
+      } elif key == "--mesh" {
+         post_cmds = post_cmds.append("mesh")
+      } elif key == "--map" {
+         post_cmds = post_cmds.append("map")
       } elif key == "--autofit" {
          post_cmds = post_cmds.append("autofit")
       } elif key == "--lookat" {
@@ -215,8 +229,14 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
          i += 1
          continue
       }
+      if token_l == "--museum-motion" {
+         direct_scene = museum_path
+         actions = actions.append({"kind":"scene","value":direct_scene})
+         i += 1
+         continue
+      }
       if token_l == "--museum" || token_l == "--museum-park" {
-         direct_scene = token_l == "--museum" ? "etc/assets/models/test/Engine-Museum.glb" : "tmp/projects/museum/viewer/public/glTF-PBR-Museum.glb"
+         direct_scene = museum_path
          actions = actions.append({"kind": "scene", "value": direct_scene})
          i += 1
          continue
@@ -239,7 +259,7 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
       }
       if token_l == "-vulkan" || token_l == "--vulkan" ||
       token_l == "-vk" || token_l == "--vk" ||
-      token_l == "--overcast" || token_l == "--studio" || token_l == "-gl" || token_l == "--gl" ||
+      token_l == "--mesh" || token_l == "--map" || token_l == "--pose" || token_l == "--blender" || token_l == "--overcast" || token_l == "--studio" || token_l == "-gl" || token_l == "--gl" ||
       token_l == "-opengl" || token_l == "--opengl" ||
       token_l == "-webgl" || token_l == "--webgl" ||
       token_l == "-mock" || token_l == "--mock" ||
@@ -282,4 +302,79 @@ fn startup_plan(args, one_arg_cmds=[]) dict {
    assert(to_str(opt.get("gui_shot", "")) == "probe" && bool(opt.get("gui_probe", false)) && to_str(plan.get("direct_scene", "")) == "Avocado", "viewer cli startup")
    assert(is_list(actions) && actions.len == 1 && actions.get(0, {}).get("kind", "") == "scene", "viewer cli action order")
    print("✓ core.os.ui.render.viewer.engine.cli self-test passed")
+}
+
+fn _ui_cli_color(str code, str text) str {
+   if common.env_truthy("NO_COLOR") { return text }
+   def esc = chr(27)
+   esc + "[" + code + "m" + text + esc + "[0m"
+}
+
+fn has_help_arg() bool {
+   def cli_argv = process_args.args()
+   mut i = 1
+   while i < cli_argv.len {
+      def str a = str.lower(str.strip(to_str(cli_argv.get(i, ""))))
+      if a == "-h" || a == "--help" || a == "help" { return true }
+      i += 1
+   }
+   false
+}
+
+fn _ui_help_line(str left, str right) any {
+   print("  " + _ui_cli_color("1;36", left) + "  " + right)
+   0
+}
+
+fn print_help() any {
+   print(_ui_cli_color("1;37", "Nytrix UI Engine"))
+   print(_ui_cli_color("90", "Renderer, model viewer, GUI/editor shell, diagnostics, and benchmark harness"))
+   print("")
+   print(_ui_cli_color("1;33", "Usage"))
+   print("  ./make ny etc/labs/engine.ny " + _ui_cli_color("36", "[options]") + " " + _ui_cli_color("90", "[load MODEL | commands]") )
+   print("")
+   print(_ui_cli_color("1;33", "Renderer"))
+   _ui_help_line("-gl, --gl", "use OpenGL")
+   _ui_help_line("-vk, --vk", "use Vulkan")
+   _ui_help_line("-auto", "auto-select Vulkan/OpenGL/mock")
+   _ui_help_line("-mock, -cpu", "software/headless mock renderer")
+   print("")
+   print(_ui_cli_color("1;33", "Scenes / commands"))
+   _ui_help_line("load NAME", "load asset/model by catalog name")
+   _ui_help_line("--studio", "Vulkan shadows, contact AO, bloom and ACES")
+   _ui_help_line("--spawn NODE", "Duplicate a mesh from the active glTF by node index")
+   _ui_help_line("--physics ACTION", "play, pause, step N, reset, ragdoll, drive, react, nudge, walk, fly, record, replay, colliders, bvh, hide")
+   _ui_help_line("--shading MODE", "Vulkan view: lit, normals, mr or ao")
+   _ui_help_line("F3", "toggle frame times, draw calls, triangles and physics")
+   _ui_help_line("--museum", "open Meridian Court in the full museum park")
+   _ui_help_line("--museum-motion", "open the simplified articulated motion chamber")
+   _ui_help_line("--mesh", "open the vertex editor for a rigid mesh")
+   _ui_help_line("--map", "open the camera map and searchable view list (M)")
+   _ui_help_line("--pose", "start on the Pose tab when the editor opens")
+   _ui_help_line("--blender", "G/R/S transforms, middle orbit and Shift+middle pan in the editor")
+   _ui_help_line("--museum-park", "alias for --museum")
+   _ui_help_line("--camera NAME", "select an embedded camera by name or number")
+   _ui_help_line("--save-camera FILE", "append current view to a new glTF or GLB copy")
+   _ui_help_line("--scene-index N", "load a zero-based glTF scene")
+   _ui_help_line("-gltf PATH", "load a glTF file")
+   _ui_help_line("-ex CMD", "run viewer command after startup")
+   _ui_help_line("--gui-shot NAME", "open a GUI tool/panel for dumps")
+   print("")
+   print(_ui_cli_color("1;33", "Headless / test"))
+   _ui_help_line("--headless", "headless mock/no-surface run")
+   _ui_help_line("--headless-sim", "headless simulation/benchmark path")
+   _ui_help_line("--dump", "capture output frame")
+   _ui_help_line("--dump-path PATH", "capture to PATH")
+   _ui_help_line("--timeout SEC", "auto-close after idle timeout")
+   print("")
+   print(_ui_cli_color("1;33", "Debug"))
+   _ui_help_line("-v, --verbose", "bounded startup/input/render diagnostics")
+   _ui_help_line("-vv", "compact deep diagnostics/profiler summaries")
+   _ui_help_line("--trace-spam", "last-resort per-stage/per-glyph/per-frame tracing")
+   _ui_help_line("--render-trace", "print render frame trace")
+   print("")
+   print(_ui_cli_color("1;33", "Examples"))
+   print("  ./make ny etc/labs/engine.ny -v -vk load BoxAnimated")
+   print("  ./make ny etc/labs/engine.ny --headless --inspect load Avocado")
+   0
 }

@@ -5,6 +5,7 @@
 ;; - core.os.ui.render.scene
 module core.os.ui.render.viewer.engine.gizmo(_draw_scene_world_gizmo, _scene_world_gizmo_pick, _scene_world_gizmo_axis_tangent, _scene_world_gizmo_axis_drag_coord)
 use core
+use core.os.ui.render.framework.scenes (active_scene)
 use core.math
 use core.os.ui.render.matrix as rmat
 use core.os.ui.render as gfx
@@ -53,7 +54,7 @@ fn _gizmo_draw_transform(list b) bool {
 }
 
 fn _scene_world_gizmo_pick(any x, any y) dict {
-   if !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
+   if (_gui_show_inspector && _gui_inspector_tab==3) || !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
       return {"hit": false, "axis": 0, "mode": _gizmo_mode}
    }
    def b = _gizmo_selection_bounds()
@@ -62,7 +63,7 @@ fn _scene_world_gizmo_pick(any x, any y) dict {
 }
 
 fn _scene_world_gizmo_axis_tangent(any axis) dict {
-   if !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
+   if (_gui_show_inspector && _gui_inspector_tab==3) || !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
       return {"ok": false, "axis": int(axis), "screen_axis_x": 0.0, "screen_axis_y": 0.0}
    }
    def b = _gizmo_selection_bounds()
@@ -246,7 +247,7 @@ fn _gizmo_drag_point(any bounds, int axis, any x, any y, any plane_normal=0) dic
 }
 
 fn _scene_world_gizmo_axis_drag_coord(any axis, any x, any y, any bounds=[], any plane_normal=0) dict {
-   if !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
+   if (_gui_show_inspector && _gui_inspector_tab==3) || !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
       return {"ok": false, "axis": int(axis), "coord": 0.0, "wx": 0.0, "wy": 0.0, "wz": 0.0}
    }
    def b = (is_list(bounds) && bounds.len >= 6) ? bounds : _gizmo_selection_bounds()
@@ -265,7 +266,7 @@ fn _gizmo_sync_overlay_rects() bool {
 }
 
 fn _draw_scene_world_gizmo() bool {
-   if !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
+   if (_gui_show_inspector && _gui_inspector_tab==3) || !_scene_selected || !_scene_selection_rect || !is_dict(active_scene) || !show_scene {
       _gizmo_sync_overlay_rects()
       return false
    }
@@ -275,6 +276,10 @@ fn _draw_scene_world_gizmo() bool {
       return false
    }
    _gizmo_sync_overlay_rects()
+   ;; The gizmo is a tool, not scene geometry: clear depth so walls, floors and
+   ;; the selected mesh itself never hide its handles. Postfx depth is a
+   ;; separate pre-pass target, so this only affects later world draws.
+   gfx.clear_depth()
    gfx.set_model_matrix(M_ID)
    gfx.set_unlit(true)
    _gizmo_draw_transform(b)

@@ -11,6 +11,7 @@ use core.math.physics.solver as solver
 use core.math.physics.character as mover
 use core.math.physics.trace as cast
 use core.math.physics.ragdoll as rig
+use core.math.physics.reaction as reaction
 use core.math.physics.bvh (read_f,low,high)
 
 fn playing(any scene) bool {
@@ -29,6 +30,7 @@ fn _stats(dict state,int start) {
    }
    state["active"]=awake state["sleeping"]=asleep
    state["contacts"]=st.contact_count(w)
+   if state.get("react",false) { state["brace"]=reaction.effort(w) }
    state["frame"]=int(read_f(w,3))
    state["ms"]=float(ticks()-start)*0.000001
 }
@@ -36,9 +38,17 @@ fn _stats(dict state,int start) {
 fn _tick(dict state) bool {
    def ptr w=state.get("world")
    if state.get("recording",false) {
-      def op=state.get("changed",false) ? 3 : 0
+      def change=state.get("changed",false)
+      def active=state.get("react",false)
+      def drive=state.get("drive",false)
       state["changed"]=false
-      return tape.record(state.get("tape"),op,0,state.get("drive",false) ? 1.0 : 0.0)
+      if state.get("nudge",false) {
+         state["nudge"]=false
+         def mode=!change ? 0 : active ? 3 : drive ? 2 : 1
+         return tape.record(state.get("tape"),5,mode,4.0,1.5,6.0)
+      }
+      def op=!change ? 0 : active ? 4 : 3
+      return tape.record(state.get("tape"),op,0,drive || active ? 1.0 : 0.0)
    }
    solver.step(w)
 }
@@ -46,7 +56,7 @@ fn _tick(dict state) bool {
 fn advance(dict scene,f64 dt) bool {
    def state=scene.get("physics",{})
    if !state.get("playing",false) { return false }
-   mut clock=float(state.get("clock",0.0))+low(0.1,high(0.0,dt))
+   mut clock=float(state.get("clock",0.0))+low(0.1,high(0.0,dt))*float(state.get("rate",1.0))
    def start=ticks()
    def step=1.0/60.0
    mut changed=false
@@ -68,6 +78,11 @@ fn command(dict scene,str action,int count=1) str {
    mut state=scene.get("physics",{})
    def data=scene.get("gltf_data",0)
    if !is_dict(data) { return "Load a glTF scene first" }
+   if action=="stop" {
+      if !state.get("edit_world",0) { return "Already stopped" }
+      scene["physics"]=world.end_play(state)
+      return "Edit state restored"
+   }
    if action=="reset" {
       world.release(state)
       scene["physics"]={}
@@ -108,7 +123,16 @@ fn command(dict scene,str action,int count=1) str {
       scene["parts"]=instances.expand(scene.get("original_parts"),edits,copies,true)
       world.release(state)
       state=next
+      state["has_torso"]=reaction.chest(state.get("world"))>0
       scene["physics"]=state
+   }
+   if action=="play" || action=="step" || action=="start" || action=="ragdoll" || action=="record" {
+      if !state.get("edit_world",0) {
+         def copy=world.begin_play(state)
+         if !copy.get("world",0) { return "Could not allocate simulation snapshot" }
+         scene["physics"]=copy
+         state=copy
+      }
    }
    def ptr w=state.get("world")
    def start=ticks()
@@ -121,7 +145,23 @@ fn command(dict scene,str action,int count=1) str {
       state["walk"]=true
       return "Walk camera"
    }
+   if action=="nudge" {
+      def id=reaction.chest(w)
+      if !id { return "Bind a rig with a chest first" }
+      if state.get("recording",false) { state["nudge"]=true }
+      elif !solver.impulse(w,id,4.0,1.5,6.0) { return "Missing torso" }
+      return "Torso impulse"
+   }
+   if action=="react" {
+      if !reaction.chest(w) { return "Bind a rig with a chest first" }
+      state["drive"]=false
+      state["react"]=!state.get("react",false)
+      if state.get("recording",false) { state["changed"]=true }
+      else { _ = reaction.enable(w,state.get("react")) }
+      return state.get("react") ? "Reactive pose on" : "Reactive pose off"
+   }
    if action=="drive" {
+      state["react"]=false
       if !state.get("ragdoll",false) { return "Bind a ragdoll first" }
       state["drive"]=!state.get("drive",false)
       if state.get("recording",false) { state["changed"]=true }
@@ -137,6 +177,7 @@ fn command(dict scene,str action,int count=1) str {
    }
    if action=="replay" {
       state["recording"]=false state["playing"]=false
+      state["changed"]=false state["nudge"]=false
       def result=tape.play(state.get("tape",0))
       _stats(state,start)
       if result<0 { return "No recording" }
@@ -175,6 +216,7 @@ fn constrain(dict scene,dict sim,f64 px,f64 py,f64 pz,f64 dt) {
 
 fn edit(dict scene,int idx,str action,dict settings) str {
    "Commit a rigid node edit atomically. Keep the prior world if classification fails."
+   if scene.get("physics",{}).get("edit_world",0) { return "Stop playback before editing rigid bodies" }
    def nodes=scene.get("gltf_data",{}).get("gltf",{}).get("nodes",[])
    def old=scene.get("physics_edits",{})
    def copies=scene.get("copies",[])

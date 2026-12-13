@@ -10,8 +10,8 @@ shape museum-character {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
-data["scene_index"] = 0
+mut data = gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
+data["scene_index"] = 23
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.math.physics.bvh as tri
@@ -19,7 +19,7 @@ use core.math.physics.trace as t
 use core.math.physics.collider as c
 def q=t.query()
 use core.math (abs)
-assert(parts.len>0,"Engine-Museum.glb must be present in etc/assets/models/test")
+assert(parts.len>0,"Museum.glb must be present in etc/assets/models/test")
 use core.math.physics.character as mover
 def tree=c.from_parts(parts)
 mut y,z=0.181,2.85

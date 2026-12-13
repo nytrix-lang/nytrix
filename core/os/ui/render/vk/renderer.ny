@@ -1668,7 +1668,9 @@ fn _draw_flat_part_buffers_loaded(
 ) int {
    def is_lines = topo == 1
    def is_points = topo == 2
-   mut use_pipe = pipe ? pipe : 0
+   ;; Decode the Ny integer at the slab boundary. Passing the boxed value
+   ;; directly to a typed parameter can send a tagged handle to Vulkan.
+   mut ?handle use_pipe = int(pipe)
    if topo == 0 && _is_wireframe && _wire_pipeline && _geometry_pass == 0 { use_pipe = _wire_pipeline }
    if topo == 0 && use_pipe && flat_fast_on && _draw_static_mesh_part_fast(sbuf, soff, ibuf, ioff, idx_count, draw_count, index_type, use_pipe) {
       return 1
@@ -1806,7 +1808,7 @@ fn _draw_part_flat_base_no_restore(?ptr base) int {
    drawn
 }
 
-fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_count, int draw_count, int index_type, any pipe) bool {
+fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_count, int draw_count, int index_type, ?handle pipe) bool {
    if !vk_state.frame_open() || !sbuf || (!ibuf && draw_count <= 0) || (ibuf && idx_count <= 0) || !pipe { return false }
    if _vertex_offset != _last_flush_offset {
       _flush_reason = 3
@@ -1854,9 +1856,11 @@ fn _draw_static_mesh_part_fast(any sbuf, int soff, any ibuf, int ioff, int idx_c
          _flush_diag("static indexed count=" + to_str(idx_count) + " first=" + to_str(first_index) + " vertex=" + to_str(first_vertex))
       }
       cmd_draw_indexed(cb, idx_count, 1, first_index, first_vertex, 0)
+      vk_state.record_triangles(idx_count)
       vk_state.record_static_vertices(idx_count)
    } else {
       cmd_draw(cb, draw_count, 1, first_vertex, 0)
+      vk_state.record_triangles(draw_count)
       vk_state.record_static_vertices(draw_count)
    }
    vk_state.record_draw_call(false, ibuf && idx_count > 0)
@@ -2162,6 +2166,9 @@ fn _vk_begin_frame_record_commands(bool _deep_on, bool has_surface) bool {
    store32_f32(_ptr_vp, 0.0, 16)
    store32_f32(_ptr_vp, 1.0, 20)
    cmd_set_viewport(cb, 0, 1, _ptr_vp)
+   ;; Polygon-line draws can precede any explicit line stream. Set the
+   ;; dynamic width in each new command buffer along with viewport state.
+   cmd_set_line_width(cb, 1.0)
    def _t_vp = _deep_on ? ticks() : 0
    _vk_stage("begin.scissor")
    store32(_ptr_sci, 0, 0)
@@ -2190,7 +2197,7 @@ fn begin_frame() bool {
    _vk_refresh_frame_env_cache()
    _vk_stage("begin.enter")
    def _prof_on = _vk_profile_on
-   def _t_begin = _prof_on ? ticks() : 0
+   def _t_begin = ticks()
    def _profile_frame = _total_frames + 1
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
    def _t_begin_deep = _deep_on ? ticks() : 0
@@ -2256,10 +2263,10 @@ fn begin_frame() bool {
    _prim_text_calls = 0
    _prim_text_glyphs = 0
    vk_state.reset_frame_draw_stats()
-   _frame_begin_cpu_us = 0
-   _frame_end_cpu_us = 0
-   _frame_flush_cpu_us = 0
-   _frame_sync_pc_cpu_us = 0
+   _frame_begin_cpu_us = 0.0
+   _frame_end_cpu_us = 0.0
+   _frame_flush_cpu_us = 0.0
+   _frame_sync_pc_cpu_us = 0.0
    _vk_deep_emit_frame = 0
    if _deep_on || _prof_on {
       _vk_deep_begin_recreate_ms = 0.0
@@ -2372,7 +2379,7 @@ fn begin_frame() bool {
    _pc_dirty = true
    _last_is_mask = 0
    _last_is_unlit = _current_is_unlit
-   if _prof_on { _frame_begin_cpu_us = float(ticks() - _t_begin) / 1000.0 }
+   _frame_begin_cpu_us = float(ticks() - _t_begin) / 1000.0
    if _deep_on { _vk_deep_begin_total_ms = ui_profile.elapsed_ms(_t_begin_deep) }
    _vk_stage("begin.done open=" + to_str(vk_state.frame_open()))
    true
@@ -3041,7 +3048,7 @@ fn _sync_scene_light_ubo() bool {
    def frame = int(_current_frame)
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-frame] " + to_str(frame)) }
    if frame < 0 || frame >= _frames_in_flight() { return false }
-   def bo = frame * _ubo_stride
+   def bo = frame * int(_ubo_stride)
    if _trace_light_bind { ui_profile.print_text("[vk:ubo-bo] " + to_str(bo)) }
    if bo < 0 || bo + light_ubo_size > int(_ubo_map_size) { return false }
    store32_f32(_scene_light_ubo_slab, _scene_unit_scale, _scene_params_ubo_offset())
@@ -3492,6 +3499,7 @@ fn _flush() any {
    if _vk_markers_enabled { vk_debug_marker_begin(cb, "Flush Batch", 0x00FF00FF) }
    _flush_diag("before draw")
    cmd_draw(cb, count, 1, first_vert, 0)
+   vk_state.record_triangles(count)
    _flush_diag("after draw")
    if _vk_markers_enabled { vk_debug_marker_end(cb) }
    vk_state.record_draw_call(true, false)
@@ -3677,7 +3685,7 @@ fn _vk_end_frame_present_image(bool backend_is_win32, bool _deep_on) bool {
 
 fn _end_frame_internal(bool present) bool {
    def _prof_on = _vk_profile_on
-   def _t_end = _prof_on ? ticks() : 0
+   def _t_end = ticks()
    def _profile_frame = _total_frames
    def _deep_on = (_vk_deep_debug == 1) && ((_prof_on && ((_profile_frame % _vk_profile_every()) == 0)) || ((_profile_frame % _vk_deep_every()) == 0))
    def _t_end_deep = _deep_on ? ticks() : 0
@@ -3761,7 +3769,7 @@ fn _end_frame_internal(bool present) bool {
    _last_prim_raw_points = _prim_raw_points
    _last_prim_text_calls = _prim_text_calls
    _last_prim_text_glyphs = _prim_text_glyphs
-   if _prof_on { _frame_end_cpu_us = float(ticks() - _t_end) / 1000.0 }
+   _frame_end_cpu_us = float(ticks() - _t_end) / 1000.0
    _last_frame_begin_cpu_us = _frame_begin_cpu_us
    _last_frame_end_cpu_us = _frame_end_cpu_us
    _last_frame_flush_cpu_us = _frame_flush_cpu_us
@@ -5885,7 +5893,7 @@ fn _create_ubo_descriptor_sets() bool {
       def ds = load64_h(ds_ptr, 0)
       mut buf_info = _renderer_alloc(24)
       store64_h(buf_info, _ubo_buffer, 0)
-      store64_h(buf_info, i * _ubo_stride, 8)
+      store64_h(buf_info, i * int(_ubo_stride), 8)
       store64_h(buf_info, _ubo_size_value(), 16)
       mut write = _renderer_alloc(64)
       store32(write, _vk_stype_write_descriptor_set(), 0)
@@ -5943,10 +5951,10 @@ fn get_swapchain_image_count() int {
 
 fn frame_stats() dict {
    "Returns live frame draw/vertex/flush/CPU timing counters for the Vulkan backend."
-   def begin_us = int(_last_frame_begin_cpu_us)
-   def syncpc_us = int(_last_frame_sync_pc_cpu_us)
-   def flush_us = int(_last_frame_flush_cpu_us)
-   def end_us = int(_last_frame_end_cpu_us)
+   def f64 begin_us = _last_frame_begin_cpu_us
+   def f64 syncpc_us = _last_frame_sync_pc_cpu_us
+   def f64 flush_us = _last_frame_flush_cpu_us
+   def f64 end_us = _last_frame_end_cpu_us
    {
       "draws": vk_state._last_frame_draw_calls,
       "dynamic_draws": vk_state._last_frame_dynamic_draw_calls,
@@ -5957,6 +5965,7 @@ fn frame_stats() dict {
       "pipeline_binds": _last_pipeline_bind_count,
       "descriptor_binds": _last_descriptor_bind_count,
       "submitted_vertices": _last_submitted_vertices,
+      "triangles": vk_state._last_triangles,
       "begin_ms": float(begin_us) / 1000.0,
       "syncpc_ms": float(syncpc_us) / 1000.0,
       "flush_ms": float(flush_us) / 1000.0,

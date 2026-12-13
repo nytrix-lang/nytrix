@@ -19,16 +19,21 @@ use core.math.parse.3d.gltf.math as gltf_math
 use core.math.parse.3d.gltf.shared as shr
 use core.math.parse.3d.gltf.load as ld
 
-;; Content-addressed files are verified before reuse. Keep the on-disk cache
-;; bounded by entry count and size; prefer evicting entries not used this run.
+;; Material discovery precedes GPU upload. Keep this document's working set
+;; intact even if it exceeds the normal 128-file cache budget. A later model
+;; may evict these files, so rehydrate missing paths on a material cache hit.
 mut dict _gltf_image_recent = dict(128)
 
-fn _gltf_cache_image(str bytes, str mime) str {
+fn _gltf_cache_image(dict document, int index, str bytes, str mime) str {
    if bytes.len <= 0 || bytes.len > 32 * 1024 * 1024 { return "" }
    def root = ospath.cache_dir()
    def digest = lib_hash.sha256_hex(bytes)
    def name = "ny_gltf_v2_" + digest + shr._gltf_image_ext_from_mime(mime)
    def path = ospath.join(root, name)
+   mut pins = document.get("_ny_image_files", 0)
+   if !is_dict(pins) { pins = dict(32) }
+   pins[name] = index
+   document["_ny_image_files"] = pins
    def existing = file_read(path)
    if !is_ok(existing) || lib_hash.sha256_hex(unwrap(existing)) != digest {
       def temp = subprocess.run_capture("mktemp", ["-d", ospath.join(root, ".ny-gltf-XXXXXX")], nil, false)
@@ -43,11 +48,12 @@ fn _gltf_cache_image(str bytes, str mime) str {
    for item in osfs.list_dir(root) {
       if str.find(item, "ny_gltf_v2_") == 0 { entries = entries.append(item) }
    }
-   while entries.len > 128 {
+   def budget = max(128, pins.len)
+   while entries.len > budget {
       mut victim = ""
       mut int oldest = 0
       for item in entries {
-         if item != name {
+         if !pins.contains(item) {
             def int seen = int(_gltf_image_recent.get(item, 0))
             if victim.len == 0 || seen < oldest { victim = item  oldest = seen }
          }
@@ -81,7 +87,8 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
    def memo_key = to_str(img_idx)
    def memo = gltf_data.get("_ny_image_path_cache", 0)
    if is_dict(memo) && memo.contains(memo_key) {
-      return to_str(memo.get(memo_key, ""))
+      def path = to_str(memo.get(memo_key, ""))
+      if path.len == 0 || file_exists(path) { return path }
    }
    def img = images[img_idx]
    def base_path = to_str(gltf_data.get("base_path", ""))
@@ -98,7 +105,7 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
             if semi > 5 { mime = shr._gltf_copy_bytes(uri, 5, semi - 5) }
             elif comma > 5 { mime = shr._gltf_copy_bytes(uri, 5, comma - 5) }
          }
-         out_path = _gltf_cache_image(decoded, mime)
+         out_path = _gltf_cache_image(gltf_data, img_idx, decoded, mime)
       } else {
          out_path = ospath.join(base_path, shr._gltf_url_decode(uri))
       }
@@ -126,7 +133,7 @@ fn _gltf_extract_embedded_image(any gltf_data, int img_idx) str {
    def bytes = shr._gltf_copy_blob_bytes(bin_blob, off, blen)
    if !is_str(bytes) || bytes.len <= 0 { return "" }
    def mime = to_str(img.get("mimeType", "application/octet-stream"))
-   out_path = _gltf_cache_image(bytes, mime)
+   out_path = _gltf_cache_image(gltf_data, img_idx, bytes, mime)
    _gltf_memo_image_path(gltf_data, memo_key, out_path)
 }
 
@@ -773,6 +780,17 @@ fn _gltf_pack_emissive_word(any info) int {
    bor(bor(rn, bshl(gn, 8)), bor(bshl(bn, 16), bshl(scale_u8, 24)))
 }
 
+fn _gltf_restore_images(dict document) {
+   def files = document.get("_ny_image_files", 0)
+   if !is_dict(files) || files.len == 0 { return }
+   def root = ospath.cache_dir()
+   for name in files.keys() {
+      if !file_exists(ospath.join(root, name)) {
+         _ = _gltf_extract_embedded_image(document, int(files.get(name)))
+      }
+   }
+}
+
 fn gltf_material_infos(any gltf_data) list {
    "Returns normalized glTF material records suitable for future PBR/IBL pipeline binding."
    shr._gltf_ensure_caches()
@@ -782,7 +800,10 @@ fn gltf_material_infos(any gltf_data) list {
    if !is_list(materials) { return [] }
    def materials_n = materials.len
    mut cache_key = shr._gltf_cache_key_from_data(gltf_data)
-   if _gltf_material_infos_cache.contains(cache_key) { return _gltf_material_infos_cache.get(cache_key, []) }
+   if _gltf_material_infos_cache.contains(cache_key) {
+      _gltf_restore_images(gltf_data)
+      return _gltf_material_infos_cache.get(cache_key, [])
+   }
    mut out = list(materials_n)
    mut i = 0
    while i < materials_n {
@@ -809,7 +830,10 @@ fn gltf_material_infos_limited(any gltf_data, int limit=0) list {
    def lim = max(0, limit)
    mut cache_key = shr._gltf_cache_key_from_data(gltf_data)
    cache_key = cache_key + "|limit=" + to_str(lim)
-   if _gltf_material_infos_cache.contains(cache_key) { return _gltf_material_infos_cache.get(cache_key, []) }
+   if _gltf_material_infos_cache.contains(cache_key) {
+      _gltf_restore_images(gltf_data)
+      return _gltf_material_infos_cache.get(cache_key, [])
+   }
    mut out = list(lim)
    mut i = 0
    while i < lim {

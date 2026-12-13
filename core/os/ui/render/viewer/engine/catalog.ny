@@ -3,9 +3,11 @@
 ;; References:
 ;; - core.os.ui.assets.catalog
 ;; - core.os.ui.assets.viewer
-module core.os.ui.render.viewer.engine.catalog(draw_grid, filter_cached, grid_h, invalidate_caches, model_index, pick_index_cached, refresh_names, sync_selected)
+module core.os.ui.render.viewer.engine.catalog(collection, draw_grid, filter_cached, grid_h, invalidate_caches, model_index, pick_index_cached, refresh_names, sync_selected)
 use core
 use core.math (max, min)
+use core.os.path as path
+use core.str as str
 use core.os.ui.assets.catalog as asset_catalog
 use core.os.ui.assets.viewer as ui_assets
 use core.os.ui.render.viewer.gui as gui
@@ -220,4 +222,16 @@ fn draw_grid(idp, suffix, model_names, win_w, list_h, compact=false, any opts=0)
    assert(filter_cached(names, "ces").get("items", []).len == 1, "catalog filter")
    assert(pick_index_cached({}, names, "CesiumMan", "").get("idx", -1) == 1, "catalog pick cache")
    print("✓ core.os.ui.render.viewer.engine.catalog self-test passed")
+}
+
+fn collection(list names, str directory) list {
+   "Keep catalog ordering and valid load keys when narrowing the library to a project folder."
+   mut items=[]
+   def dir=directory.replace("\\","/")
+   if dir.len==0 { return items }
+   for key in names {
+      def folder=path.dirname(ui_assets.resolve_gltf_asset_path(key)).replace("\\","/")
+      if folder==dir || str.endswith(folder,"/"+dir) { items=items.append(key) }
+   }
+   items
 }

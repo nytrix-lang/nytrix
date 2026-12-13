@@ -11,6 +11,7 @@ shape engine_commands {
 use core
 use core.os.ui.render.viewer.engine.editor.commands as commands
 use core.os.ui.render.viewer.engine.hierarchy as tree
+use core.os.ui.render.viewer.engine.editor.wayfinding as guide
 use core.os.ui.render.viewer.engine.cli as cli
 use core.os.ui.window.input as key
 use core.math.physics.instances as instances
@@ -19,6 +20,15 @@ assert(commands.hotkey(key.KEY_W,false,true,true,7)=="gizmo move","move")
 assert(commands.hotkey(key.KEY_S,true,true,true,7)=="camera save","save shortcut")
 assert(commands.hotkey(key.KEY_7,false,false,false,7)=="camera 7","authored shot")
 assert(commands.hotkey(key.KEY_PERIOD,false,true,true,7)=="physics step","step")
+assert(commands.hotkey(key.KEY_M,false,false,false,71)=="map","map shortcut from viewport")
+assert(commands.hotkey(key.KEY_M,false,true,false,0)=="","no map without a camera")
+def gallery=["Wing A","Wing C","Wing E","Wing B","Wing D","Wing F","Meridian Court","Classic Forms","Museum / Campus","Museum / East concourse"]
+def plan=guide.plan({"names":gallery})
+assert(plan.len==10 && plan.get(0)==2 && plan.get(5)==3,"pavilion order follows promenade")
+assert(guide.plan({"names":["Other scene"]}).len==0,"no museum links in other models")
+assert(guide.matches(["Overlook","Cam_02_Humanoid_Full"],"humanoid full").get(0)==1,"camera name lookup")
+assert(guide.matches(["Overlook","Pose"],"2").get(0)==1,"camera slot")
+assert(cli.parse_options(["engine","--museum","--map"]).get("post_load_cmds").get(0)=="map","open camera map")
 mut scene={"edit_tx":1.0}
 commands.remember(scene)
 scene["edit_tx"]=3.0
@@ -46,6 +56,17 @@ source["material_slab"]=23
 assert(display.get(1).get("instance_source").get("material_slab")==23,"one material owner")
 def options=cli.parse_options(["engine","--physics","record","--physics","step 60","--physics","replay"])
 assert(options.get("post_load_cmds").get(1)=="physics step 60","ordered CLI")
+mut actions=[]
+for row in commands.rows { actions=actions.append(row.get(2)) }
+assert(actions.contains("physics react") && actions.contains("physics nudge"),"reactive commands")
+for opt in ["--museum","--museum-park"] {
+   assert(cli.startup_plan(["engine",opt]).get("direct_scene")=="etc/assets/models/test/Museum.glb","full museum")
+}
+assert(cli.startup_plan(["engine","--museum-motion"]).get("direct_scene")=="etc/assets/models/test/Museum.glb","motion lab shortcut")
+assert(cli.parse_options(["engine","--museum-motion"]).get("scene_index")==23,"embedded lab")
+assert(cli.parse_options(["engine","--museum-motion","--scene-index","24"]).get("scene_index")==24,"override")
+def pose_opts=cli.parse_options(["engine","--pose","--blender","--museum-motion"])
+assert(pose_opts.get("pose_editor") && pose_opts.get("blender_keys") && pose_opts.get("scene_index")==23,"pose startup")
 print("EDITOR-OK")
 NY
 }

@@ -1,8 +1,9 @@
 ;; Bind authored joint pivots in topological order, independent of node ids.
-module core.math.physics.ragdoll(bind,drive,max_error,pose)
+module core.math.physics.ragdoll(preferred_skin,bind,drive,max_error,pose)
 use core
 use core.math (sqrt)
 use core.math.physics.storage as arena
+use core.math.physics.ik as ik
 use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.joints as links
 use core.math.parse.3d.gltf as gltf
@@ -17,11 +18,20 @@ fn _parent(list nodes,list joints,int index) int {
    -1
 }
 
-fn bind(ptr w,dict data,int skin=0,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
+fn preferred_skin(dict data) int {
+   def g = data.get("gltf", {})
+   def idx = int(data.get("scene_index", g.get("scene", 0)))
+   def extras = g.get("scenes", []).get(idx, {}).get("extras", {})
+   def skin = is_dict(extras) ? int(extras.get("motionSkin", -1)) : -1
+   skin >= 0 && skin < g.get("skins", []).len ? skin : -1
+}
+
+fn bind(ptr w,dict data,int skin= -1,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
    "Build an articulated particle chain from one glTF skin. Ignore a non-deforming root marker."
    def doc=data.get("gltf",{})
    def nodes=doc.get("nodes",[])
-   def joints=doc.get("skins",[]).get(skin,{}).get("joints",[])
+   def selected = skin < 0 ? preferred_skin(data) : skin
+   def joints=doc.get("skins",[]).get(selected < 0 ? 0 : selected,{}).get("joints",[])
    if joints.len<2 || arena.body_count(w)+joints.len>arena.capacity(w) { return 0 }
    def matrices=gltf.gltf_rebuild_animated_mats(data,{})
    def start=arena.body_count(w)
@@ -47,6 +57,7 @@ fn bind(ptr w,dict data,int skin=0,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
          def h=arena.add_body(w,arena.DYNAMIC,arena.SPHERE,x+float(mat[12]),y+float(mat[13]),z+float(mat[14]),r,r,r,mass,0.65)
          def a=arena.resolve(w,h)
          ids[i]=h levels[i]=level
+         ik.bind(w,name,h)
          write_f(w,a+34,2.0) write_f(w,a+35,65533.0)
          write_f(w,a+45,1.8)
          write_f(w,a+41,float(i))
@@ -59,6 +70,9 @@ fn bind(ptr w,dict data,int skin=0,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
             def k=links.attach(w,parent,h,joint_type,1000-level,1.0,0.0,0.0,
                knee ? -2.35 : -0.3,elbow ? 2.45 : knee ? 0.15 : 1.65)
             if k<0 { return 0 }
+            def upper=str.find(parent_name,"upperarm")>=0
+            def role=upper ? 2 : elbow ? 3 : parent_name=="chest" ? 4 : knee ? 5 : 1
+            write_f(w,arena.joint(w,k)+21,float(role))
          }
          progress=true
       }
@@ -69,10 +83,13 @@ fn bind(ptr w,dict data,int skin=0,f64 x=0.0,f64 y=0.0,f64 z=0.0) int {
 }
 
 fn drive(ptr w,bool enabled) {
+   write_f(w,54,0.0)
    "Drive toward the imported rest axes. Disabled links retain passive angular limits."
    mut i=0
    while i<arena.joint_count(w) {
       def j=arena.joint(w,i)
+      if read_f(w,j+21)==0.0 { i+=1 continue }
+      write_f(w,j+22,0.0) write_f(w,j+23,0.0)
       write_f(w,j+19,enabled ? 0.18 : 0.0)
       arena.wake(w,arena.resolve(w,int(read_f(w,j))))
       arena.wake(w,arena.resolve(w,int(read_f(w,j+1))))

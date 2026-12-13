@@ -7,6 +7,8 @@ use core.math.physics.bvh (read_f,write_f,low,high)
 use core.math.physics.storage as arena
 use core.math.physics.contacts as contacts
 use core.math.physics.joints as constraints
+use core.math.physics.reaction as reaction
+use core.math.physics.ik as ik
 use core.math.physics.trace as cast
 use core.math.physics.broadphase as db
 
@@ -192,6 +194,7 @@ fn step(ptr w,f64 dt=0.016666666666666666,int iterations=8) bool {
    write_f(w,4,dt) write_f(w,10,0.0) write_f(w,15,0.0)
    contacts.generate(w)
    constraints.prepare(w)
+   if read_f(w,54)>0.0 { _ = ik.solve(w) } else { reaction.update(w) }
    def end=arena.body(arena.body_count(w)+1)
    mut s=0
    while s<steps {

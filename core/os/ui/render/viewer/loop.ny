@@ -22,11 +22,16 @@ fn sample_fps(list samples, int frames, int last_tick, int now, int cap=256) dic
       out["sampled"] = false
       return out
    }
-   if frames > 0 { out["samples"] = ui_app.app_push_hist_sample(samples, float(frames), cap) }
+   ;; The window is at least 1 s but often longer (a slow frame straddles the
+   ;; boundary), so scale frames by the real elapsed time instead of reporting
+   ;; the raw count, which over-read FPS after every hitch.
+   def int elapsed = now - last_tick
+   def int rate = (frames * 1000000000 + elapsed / 2) / elapsed
+   if rate > 0 { out["samples"] = ui_app.app_push_hist_sample(samples, float(rate), cap) }
    else { out["samples"] = samples }
    out["frames"] = __box_i64(0)
    out["last"] = __box_i64(now)
-   out["fps"] = __box_i64(frames)
+   out["fps"] = __box_i64(rate)
    out["sampled"] = true
    out
 }

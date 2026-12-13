@@ -5,7 +5,7 @@
 ;; - core.os.ui.render.matrix
 module core.os.ui.render.scene(
    scene_asset_name_from_gltf_path, first_gltf_in_dir, prefetch_gltf_asset_path, format_name_list,
-   load_scene_mesh, load_scene_path, destroy_scene, unload_scene, scene_apply_fit,
+   sync_indexed_pool, load_scene_mesh, load_scene_path, destroy_scene, unload_scene, scene_apply_fit,
    build_material_records, scene_apply_material_tweak, apply_gltf_animation,
    scene_mesh_num, scene_mesh_int, scene_mesh_bool, scene_model_baked_for_draw,
    scene_edit_scale, scene_has_edit_transform, scene_edit_transform_matrix_into,
@@ -20,6 +20,10 @@ module core.os.ui.render.scene(
 )
 
 use core
+use core.os.ui.render.framework.pool as assets
+use core.os.ui.render.framework.scenes as identities
+use core.math.hash as digest
+use core.os.ui.render.snapping as grid
 use core.os.fs as osfs
 use core.os.info
 use core.os.path as ospath
@@ -32,6 +36,7 @@ use core.os.ui.assets.catalog as asset_catalog
 use core.math.parse.img as lib_img
 use core.math.parse.3d.gltf as gltf
 use core.math.physics.world as dynamics
+use core.os.ui.render.pose as posing
 use core.math.physics.instances as instances
 use core.common as common
 use core.os.ui.render.viewer.term as terminal
@@ -471,7 +476,8 @@ fn scene_asset_name_from_gltf_path(str path) str {
       }
       _ -> {}
    }
-   dir_base
+   def stem = to_str(ospath.splitext(ospath.basename(path))[0])
+   stem.len > 0 ? stem : dir_base
 }
 
 fn _gltf_prefetch_mutex() any {
@@ -1146,7 +1152,11 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       def gpu_state_anim_pose = scene.get("gpu_draw_state", 0)
       scene["gpu_draw_state"] = _scene_gpu_state_clear_model_flag(gpu_state_anim_pose)
    }
-   def overrides = world ? dict(0) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t)
+   mut overrides = world ? dict(0) : _scene_anim_overrides(gltf_data, anim_count, anim_idx, t)
+   def pose_layer = scene.get("pose_layer", 0)
+   if is_dict(pose_layer) && !phys.get("ragdoll", false) && is_dict(overrides) {
+      overrides = posing.apply(pose_layer, gltf_data.get("gltf").get("nodes"), overrides)
+   }
    if !is_dict(overrides) {
       scene["anim_gpu_rigid_ready"] = false
       return scene
@@ -1156,6 +1166,7 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
    if common.env_truthy("NY_GLTF_SKIN_BIND_POSE") { anim_mats = gltf.gltf_rebuild_animated_mats(gltf_data, dict(0)) }
    if scene.contains("physics_edits") { instances.matrices(anim_mats, scene.get("physics_edits"), scene.get("copies", [])) }
    if world { dynamics.pose(world, anim_mats) }
+   if is_dict(pose_layer) { pose_layer["matrices"] = anim_mats }
    def fast_numeric_anim = overrides.get("__fast_numeric", false) ? true : false
    def use_vis_map = fast_numeric_anim ? false : gltf.gltf_has_node_visibility(gltf_data, overrides)
    def vis_map = use_vis_map ? gltf.gltf_resolve_node_visibility(gltf_data, overrides) : 0
@@ -1177,8 +1188,10 @@ fn _scene_apply_gltf_animation(any scene, int anim_idx=0, f64 now_sec=0.0) any {
       } else {
          scene["anim_parts_node_identity_ready"] = true
       }
-      ;; Optional rigid GPU update path; keep the conservative CPU path by default.
-      rigid_gpu_fast = common.env_toggle("NY_GLTF_RIGID_GPU_ANIM", false) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(scene.get("gpu_parts", 0)) && scene.get("gpu_parts", []).len == parts.len && int(scene.get("gpu_parts_count", 0)) == parts.len && bool(scene.get("gpu_parts_slab", 0))
+      ;; Retain the indexed buffers for pure transform clips. Re-expanding a
+      ;; large rigid model for every depth and lighting pass can exhaust the
+      ;; streaming buffer. The sync pass validates all node matches first.
+      rigid_gpu_fast = common.env_toggle("NY_GLTF_RIGID_GPU_ANIM", bool(scene.get("rigid_resident", false))) && !use_vis_map && !have_ptr_overrides && is_list(parts) && is_list(scene.get("gpu_parts", 0)) && scene.get("gpu_parts", []).len == parts.len && int(scene.get("gpu_parts_count", 0)) == parts.len && bool(scene.get("gpu_parts_slab", 0))
       scene["parts"] = parts
       scene["parts_count"] = is_list(parts) ? parts.len : 0
       scene["static_pose_gpu_ready"] = false
@@ -2381,6 +2394,9 @@ fn scene_drag_begin_state(any scene, any x, any y, any mode=0, any opts=0) dict 
       "axis": int(options.get("axis", 0)),
       "precise": bool(options.get("precise", false)),
       "snap": bool(options.get("snap", false)),
+      "move_step": float(options.get("move_step", 0.0)),
+      "angle_step": float(options.get("angle_step", PI / 12.0)),
+      "scale_step": float(options.get("scale_step", 0.1)),
       "screen_axis_x": sax,
       "screen_axis_y": say,
       "axis_world_per_pixel": axis_wpp,
@@ -2442,12 +2458,6 @@ fn scene_drag_pixel_scale(any bounds, f64 cam_px=0.0, f64 cam_py=0.0, f64 cam_pz
 
 fn _scene_drag_clamp_pixels(any v, f64 limit=72.0) f64 {
    float(v)
-}
-
-fn _scene_drag_snap(any value, any step) f64 {
-   def s = float(step)
-   if s <= 0.000001 { return float(value) }
-   floor((float(value) / s) + 0.5) * s
 }
 
 fn _scene_drag_axis_delta(f64 dx, f64 dy) f64 {
@@ -2531,7 +2541,7 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
    def snap = bool(st.get("snap", false))
    match int(st.get("mode", 0)) {
       1 -> {
-         def rot_step = PI / 12.0
+         def rot_step = float(st.get("angle_step", PI / 12.0))
          def amt = _scene_drag_projected_delta_for_axis(dx, dy, st, axis) * 0.005
          mut rx = float(st.get("start_rx", 0.0))
          mut ry = float(st.get("start_ry", 0.0))
@@ -2543,14 +2553,14 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
             rx += dy * 0.004
             ry += dx * 0.004
          }
-         scene["edit_rx"] = snap ? _scene_drag_snap(rx, rot_step) : rx
-         scene["edit_ry"] = snap ? _scene_drag_snap(ry, rot_step) : ry
-         scene["edit_rz"] = snap ? _scene_drag_snap(rz, rot_step) : rz
+         scene["edit_rx"] = snap && (axis == 0 || axis == 1) && rx != float(st.get("start_rx", 0.0)) ? grid.quantize(rx, rot_step) : rx
+         scene["edit_ry"] = snap && (axis == 0 || axis == 2) && ry != float(st.get("start_ry", 0.0)) ? grid.quantize(ry, rot_step) : ry
+         scene["edit_rz"] = snap && (axis == 0 || axis == 3) && rz != float(st.get("start_rz", 0.0)) ? grid.quantize(rz, rot_step) : rz
       }
       2 -> {
          def scale_delta = (axis > 0) ? _scene_drag_projected_delta_for_axis(dx, dy, st, axis) : (dx - dy)
          def factor = exp(scale_delta * 0.0035)
-         def scale_step = 0.10
+         def scale_step = float(st.get("scale_step", 0.1))
          mut sx = clamp(float(st.get("start_sx", st.get("start_scale", 1.0))) * factor, 0.02, 50.0)
          mut sy = clamp(float(st.get("start_sy", st.get("start_scale", 1.0))) * factor, 0.02, 50.0)
          mut sz = clamp(float(st.get("start_sz", st.get("start_scale", 1.0))) * factor, 0.02, 50.0)
@@ -2565,9 +2575,9 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
             sy = float(st.get("start_sy", sy))
          }
          if snap {
-            sx = clamp(_scene_drag_snap(sx, scale_step), 0.02, 50.0)
-            sy = clamp(_scene_drag_snap(sy, scale_step), 0.02, 50.0)
-            sz = clamp(_scene_drag_snap(sz, scale_step), 0.02, 50.0)
+            if axis == 0 || axis == 1 { sx = grid.quantize(sx, scale_step, true) }
+            if axis == 0 || axis == 2 { sy = grid.quantize(sy, scale_step, true) }
+            if axis == 0 || axis == 3 { sz = grid.quantize(sz, scale_step, true) }
          }
          scene["edit_sx"] = sx
          scene["edit_sy"] = sy
@@ -2602,7 +2612,7 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
             mut axis_delta = 0.0
             mut axis_source = "screen"
             if bool(st.get("axis_world_delta_ok", false)) && bool(st.get("ray_update_ok", true)) {
-               axis_delta = float(st.get("axis_world_delta", 0.0))
+               axis_delta = float(st.get("axis_world_delta", 0.0)) * mul
                axis_source = "ray"
             } else {
                mut axis_scale = float(st.get("axis_world_per_pixel", 0.0))
@@ -2621,9 +2631,9 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
             mut vz = (adx * right_z - ady * up_z) * s
             mut vec_source = "camera"
             if bool(st.get("ray_world_delta_ok", false)) && bool(st.get("ray_update_ok", true)) {
-               vx = float(st.get("ray_world_dx", vx))
-               vy = float(st.get("ray_world_dy", vy))
-               vz = float(st.get("ray_world_dz", vz))
+               vx = float(st.get("ray_world_dx", 0.0)) * mul
+               vy = float(st.get("ray_world_dy", 0.0)) * mul
+               vz = float(st.get("ray_world_dz", 0.0)) * mul
                vec_source = "ray"
             }
             tx += vx
@@ -2635,10 +2645,11 @@ fn scene_drag_apply(any scene, any state, any x, any y, any yaw_deg, any bounds=
             st["drag_vec_source"] = vec_source
          }
          if snap {
-            def step = _scene_drag_snap_step(bounds)
-            tx = _scene_drag_snap(tx, step)
-            ty = _scene_drag_snap(ty, step)
-            tz = _scene_drag_snap(tz, step)
+            def spacing = float(st.get("move_step", 0.0))
+            def step = spacing > 0.0 ? spacing : _scene_drag_snap_step(bounds)
+            if (axis == 0 || axis == 1) && tx != float(st.get("start_tx", 0.0)) { tx = grid.quantize(tx, step) }
+            if (axis == 0 || axis == 2) && ty != float(st.get("start_ty", 0.0)) { ty = grid.quantize(ty, step) }
+            if (axis == 0 || axis == 3) && tz != float(st.get("start_tz", 0.0)) { tz = grid.quantize(tz, step) }
          }
          st["cur_tx"] = tx
          st["cur_ty"] = ty
@@ -6871,14 +6882,45 @@ fn _scene_gpu_record_for_part(
    ]
 }
 
+fn sync_indexed_pool(ptr pool,any resident=0) any {
+   "Upload a packed vertex/u32 pair on revision changes. Success transfers pool ownership to the returned mesh."
+   if assets.slot_count(pool)!=2 || !assets.version(pool,1) || !assets.version(pool,2) { return 0 }
+   def vb,ib=assets.byte_size(pool,1),assets.byte_size(pool,2)
+   if vb%VERTEX_STRIDE!=0 || ib%4!=0 { return 0 }
+   if is_dict(resident) {
+      if resident.get("asset_pool",0)!=pool { return 0 }
+      if !assets.dirty(pool,1) && !assets.dirty(pool,2) && resident.get("sbuf_handle",0) { return resident }
+   }
+   def vrev,irev=assets.version(pool,1),assets.version(pool,2)
+   def next=mesh_create_indexed(assets.data(pool,1),int(vb/VERTEX_STRIDE),assets.data(pool,2),int(ib/4),
+      {"storage":"static","index_type_u32":true})
+   if !is_dict(next) { return 0 }
+   ;; The two interior pointers are borrowed views. The resource owns one
+   ;; allocation and must never pass either view to the legacy mesh free path.
+   next["ptr"]=0 next["idx_ptr"]=0
+   if !next.get("sbuf_handle",0) { mesh_destroy(next) return 0 }
+   next["asset_pool"]=pool
+   if is_dict(resident) { resident["asset_pool"]=0 mesh_destroy(resident) }
+   _ = assets.uploaded(pool,1,vrev)
+   _ = assets.uploaded(pool,2,irev)
+   next
+}
+
 fn _upload_scene_gpu_parts_packed(any parts, f64 scene_area_like) any {
    if !_scene_pack_upload_candidate(parts) { return 0 }
    def counts = _scene_parts_vertex_index_counts(parts)
    def parts_n = counts[0]
    def total_v = counts[1]
    def total_i = counts[2]
-   def vout, iout = malloc(total_v * VERTEX_STRIDE), malloc(total_i * 4)
-   if !vout || !iout { return _scene_free_two(vout, iout) }
+   def vbytes=total_v*VERTEX_STRIDE
+   def ibytes=total_i*4
+   def pool=assets.create(2,vbytes+ibytes+15)
+   if !pool { return 0 }
+   def ns=digest.xxh32(to_str(parts[0].get("scene_name","")))
+   def verts=assets.reserve(pool,identities.id(ns,12,0),assets.Mesh,vbytes)
+   def faces=assets.reserve(pool,identities.id(ns,12,1),assets.Mesh,ibytes)
+   if !verts || !faces { assets.release(pool) return 0 }
+   def vout,iout=assets.data(pool,verts),assets.data(pool,faces)
    mut vbase = 0
    mut iwrite = 0
    mut source_resources = list(0)
@@ -6899,16 +6941,12 @@ fn _upload_scene_gpu_parts_packed(any parts, f64 scene_area_like) any {
       iwrite += icnt
       i += 1
    }
-   mut gpu_opts = dict(4)
-   gpu_opts["storage"] = "static"
-   gpu_opts["index_type_u32"] = true
-   def gpu_part = mesh_create_indexed(vout, total_v, iout, total_i, gpu_opts)
-   if !gpu_part { return _scene_free_two(vout, iout) }
-   def sbuf_h = gpu_part.get("sbuf_handle",0)
-   if !sbuf_h {
-      mesh_destroy(gpu_part)
-      return 0
-   }
+   _ = assets.touch(pool,verts)
+   _ = assets.touch(pool,faces)
+   def gpu_part=sync_indexed_pool(pool)
+   if !gpu_part { assets.release(pool) return 0 }
+   if common.env_truthy("NY_UI_STUDIO_BENCH") { print("[studio:pool]",parts_n,total_v,total_i,vbytes+ibytes) }
+   def sbuf_h=gpu_part.get("sbuf_handle",0)
    def sbuf_off = gpu_part.get("sbuf_offset",0)
    def ibuf = gpu_part.get("ibuf",0)
    def ibuf_off = gpu_part.get("ibuf_offset",0)
@@ -7166,7 +7204,7 @@ fn _scene_finalize_cpu_mesh_part(any mesh, any part, bool baked_ok=false) list {
    def tagged = _scene_attach_mesh_metadata(mesh, part, true)
    mesh, part = tagged.get(0, mesh), tagged.get(1, part)
    part["mesh"] = mesh
-   if baked_ok { part["model"] = _identity_model_mat4() }
+   if baked_ok { part["model"] = _identity_model_mat4() part["baked_vertices"]=true }
    [mesh, part]
 }
 
@@ -7345,6 +7383,7 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
    mut total_i = 0
    mut built_meshes = 0
    mut failed_meshes = 0
+   mut int retained_count = 0
    mut expanded_indexed = 0
    mut expanded_failed = 0
    mut has_blend = false
@@ -7418,10 +7457,22 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
                mesh = exp_ptr ? mesh_create_cpu(exp_ptr, icnt, is_lines, opts) : nil
                if !is_dict(mesh) && exp_ptr { free(exp_ptr) }
             } else {
-               if skinned_indexed {
-                  if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " mesh_indexed_cpu") }
+               ;; A skin elsewhere in the scene does not deform rigid primitives.
+               ;; Upload their vertices once and keep the per-part transform live.
+               ;; Expanding a large indexed model on every shadow, depth and color
+               ;; pass can exhaust the transient vertex buffer before the sky draw.
+               def resident = render.vk_available() && !skinned_indexed &&
+               !part.get("morphable", false) && icnt >= 768
+               if resident {
+                  retained_count += 1
+                  opts["storage"] = "static"
                   mesh = mesh_create_indexed(vptr, vcnt, iptr, icnt, opts, is_lines)
-               } else {
+               }
+               if !is_dict(mesh) && (skinned_indexed || resident) {
+                  opts["storage"] = "cpu"
+                  mesh = mesh_create_indexed(vptr, vcnt, iptr, icnt, opts, is_lines)
+               }
+               if !is_dict(mesh) {
                   if group_trace { terminal.log("[cpu_parts] part=" + to_str(pi) + " expand_indexed") }
                   def idx_u32 = opts.get("index_type_u32", false)
                   def exp_ptr = render_utils.gltf_expand_indexed_vertices(vptr, vcnt, iptr, icnt, idx_u32)
@@ -7464,6 +7515,7 @@ fn _build_scene_cpu_parts(any parts, bool fallback_unlit=false) list {
    _sort_cpu_parts_by_blend_tex(out)
    if group_trace { terminal.log("[cpu_parts] done out=" + to_str(out.len) + " built=" + to_str(built_meshes) + " failed=" + to_str(failed_meshes)) }
    if diag_on { terminal.log("[cpu_parts] src=" + to_str(parts.len) + " built=" + to_str(built_meshes) + " failed=" + to_str(failed_meshes) + " v=" + to_str(total_v) + " i=" + to_str(total_i)) }
+   if common.env_truthy("NY_UI_STUDIO_TRACE") { print("[studio] indexed rigid",retained_count,total_v,total_i,expanded_indexed) }
    [out, total_v, total_i, has_blend]
 }
 
@@ -7503,6 +7555,7 @@ fn _scene_tag_parts_scene_name(any src_parts, str scene_name) any {
       def scene_part = src_parts.get(scene_part_i, 0)
       if is_dict(scene_part) {
          scene_part["scene_name"] = scene_name
+         if scene_part.get("morphable", false) { scene_part["morph_source"] = scene_part_i }
          tagged = tagged.append(scene_part)
       } else {
          tagged = tagged.append(scene_part)
@@ -8177,6 +8230,9 @@ fn load_scene_mesh(str gltf_path, str scene_name="Scene", any cam3d=0, any M_SP=
    def material_feature_mask = _scene_material_feature_mask_from_infos(material_infos)
    def scene_env_sensitive_materials = band(material_feature_mask, _SCENE_ENV_SENSITIVE_MASK) != 0
    mesh = _scene_set_fields(mesh, [
+         ;; Four studio passes at 64 bytes per expanded index use 64 MiB
+         ;; at 262144 indices. Keep small node clips on the per-part path.
+         ["rigid_resident", gpu_i_count >= 262144],
          ["camera_instances", gltf.gltf_camera_count(gltf_data) > 0 ? gltf.gltf_camera_instances(gltf_data) : []],
          ["gltf_data", gltf_data], ["anim_count", anim_cnt], ["skin_count", skin_cnt],
          ["morph_target_count", morph_cnt], ["gltf_path", gltf_path], ["scene_name", scene_name],

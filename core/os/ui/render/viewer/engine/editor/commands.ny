@@ -1,41 +1,65 @@
 ;; Command descriptions are shared by the dock, keyboard and scripted editor.
-module core.os.ui.render.viewer.engine.editor.commands(rows,hotkey,draw,remember,restore)
+module core.os.ui.render.viewer.engine.editor.commands(sprites,rows,hotkey,draw,remember,restore)
 use core
 use core.os.ui.window.input as key
 use core.os.ui.render.viewer.gui as gui
+use core.os.ui.render.viewer.icons as icons
+use core.os.ui.render.viewer.engine.cli as cli
 
-def list sections=["File","Edit","View","Scene","Camera","Physics","Debug"]
+def list sprites=[
+   "asset_grid", "asset_model", "asset_fit", "asset_refresh", "asset_loaded",
+   "asset_camera", "asset_light", "asset_texture", "asset_animation", "node",
+   "scene_data", "console", "preferences", "tool_move", "tool_rotate",
+   "tool_scale", "tool_transform", "tool_snap", "tool_precise", "tool_ruler",
+   "sim_step", "sim_reset", "shot_prev", "shot_next", "axis_x",
+   "axis_y", "axis_z", "play", "pause", "save",
+   "asset_material", "asset_unload", "tree"
+]
+
+def list sections=["File","Edit","Render","Scene","View","Physics","Debug"]
 def list rows=[
    [0,"Save camera copy","camera save","Ctrl+S",key.KEY_S,true],
+   [0,"Museum","load "+cli.museum_path,"",0,false],
+   [0,"Motion Lab only","museum motion","",0,false],
    [0,"Asset browser","assets","Ctrl+K",key.KEY_K,true],
+   [1,"Edit mesh","mesh","",0,false],
    [1,"Undo transform","undo","Ctrl+Z",key.KEY_Z,true],
    [1,"Redo transform","redo","Ctrl+Y",key.KEY_Y,true],
    [2,"Focus","focus","F",key.KEY_F,false],
    [2,"Fit scene","autofit","",0,false],
+   [2,"Render view in tiles","bucket","",0,false],
    [2,"Lit","shading lit","",0,false],
    [2,"Wireframe","shading wireframe","",0,false],
    [2,"Normals","shading normals","",0,false],
    [2,"Roughness / metallic","shading mr","",0,false],
    [2,"Ambient occlusion","shading ao","",0,false],
+   [3,"Toggle snapping","snap","G",key.KEY_G,false],
+   [3,"Place on floor","ground","",0,false],
    [3,"Select","select","Q",key.KEY_Q,false],
    [3,"Move","gizmo move","W",key.KEY_W,false],
    [3,"Rotate","gizmo rotate","E",key.KEY_E,false],
    [3,"Scale","gizmo scale","R",key.KEY_R,false],
+   [4,"Map and saved views","map","M",key.KEY_M,false],
    [4,"Previous","camera prev","",0,false],
    [4,"Next","camera next","",0,false],
    [4,"Walk","physics walk","",0,false],
    [4,"Fly","physics fly","",0,false],
    [5,"Play / pause","physics toggle","Space",key.KEY_SPACE,false],
+   [5,"Stop and restore","physics stop","",0,false],
    [5,"Step","physics step",".",key.KEY_PERIOD,false],
    [5,"Reset","physics reset","",0,false],
    [5,"Record","physics record","",0,false],
    [5,"Replay","physics replay","",0,false],
    [5,"Drop rig","physics ragdoll","",0,false],
    [5,"Toggle pose motors","physics drive","",0,false],
+   [5,"Reactive pose","physics react","",0,false],
+   [5,"Nudge torso","physics nudge","",0,false],
    [6,"Colliders","physics colliders","",0,false],
    [6,"BVH / SDF","physics bvh","",0,false],
    [6,"Hide overlays","physics hide","",0,false],
-   [6,"Statistics","stats","",0,false]
+   [6,"Console","drawer console","",0,false],
+   [6,"Frame profiler","drawer profiler","Shift+F3",0,false],
+   [6,"Performance HUD","stats","F3",key.KEY_F3,false]
 ]
 
 def list keys=["edit_tx","edit_ty","edit_tz","edit_rx","edit_ry","edit_rz","edit_sx","edit_sy","edit_sz","edit_scale"]
@@ -44,7 +68,8 @@ fn hotkey(int code,bool ctrl,bool editor,bool selected,int cameras) str {
    if !ctrl && code>=key.KEY_1 && code<=key.KEY_9 && code-key.KEY_1<cameras {
       return "camera "+to_str(code-key.KEY_1+1)
    }
-   if !editor && code!=key.KEY_F { return "" }
+   if !editor && code!=key.KEY_F && code!=key.KEY_M { return "" }
+   if code==key.KEY_M && cameras==0 { return "" }
    if !selected && !ctrl && (code==key.KEY_W || code==key.KEY_E || code==key.KEY_R) { return "" }
    for row in rows {
       if code>0 && int(row.get(4))==code && bool(row.get(5))==ctrl { return to_str(row.get(2)) }
@@ -58,9 +83,11 @@ fn _section(dict state,list names,int index,int section) str {
    for row in rows {
       if int(row.get(0))==section {
          def cmd=to_str(row.get(2))
-         def enabled=cmd=="assets" || (state.contains("gltf_data") &&
+         def enabled=cmd=="drawer console" || cmd=="drawer profiler" || cmd=="assets" || (section==0 && cmd!="camera save") || (state.contains("gltf_data") &&
+            ((cmd!="map" && cmd!="camera next" && cmd!="camera prev") || names.len>0) &&
             (cmd!="physics ragdoll" || int(state.get("skin_count",0))>0) &&
             (cmd!="physics drive" || state.get("physics",{}).get("ragdoll",false)) &&
+            ((cmd!="physics react" && cmd!="physics nudge") || state.get("physics",{}).get("has_torso",false)) &&
             (cmd!="physics replay" || state.get("physics",{}).get("tape",0)))
          if gui.menu_item("action_"+to_str(i),row.get(1),row.get(3),false,enabled) { chosen=cmd }
       }
@@ -76,38 +103,61 @@ fn _section(dict state,list names,int index,int section) str {
    chosen
 }
 
-fn draw(dict state,list names,int index,f64 width) str {
+def dict tool_style={"round":true}
+
+fn _tool(str id,str icon,str label,str hint,f64 width,bool active=false) bool {
+   def sprite=icons.icon_sprite(icon)
+   def clicked=gui.icon_button(id,sprite,label,width,28.0,active,tool_style)
+   gui.tooltip(hint)
+   clicked
+}
+
+fn draw(dict state,list names,int index,f64 width,bool mesh=false,int mode=0,bool snap=false) str {
    if !gui.begin_menu_bar() { return "" }
    mut chosen=""
    mut section=0
-   def compact=width<490.0
-   if !compact || gui.begin_menu("studio","Studio") {
-      for label in sections {
-         if gui.begin_menu("studio_"+label,label) {
-            def action=_section(state,names,index,section)
-            if action.len>0 { chosen=action }
-            gui.end_menu()
-         }
-         section+=1
+   ;; Keep the frequently used menus directly reachable on small docks.
+   def available=gui.remaining_w()/gui.scale()
+   def direct=available>=475.0 ? 7 : available>=300.0 ? 4 : available>=170.0 ? 2 : 0
+   for label in sections {
+      if section==direct && !gui.begin_menu("studio",direct==0 ? "Studio" : "More") { break }
+      if gui.begin_menu("studio_"+label,label) {
+         def action=_section(state,names,index,section)
+         if action.len>0 { chosen=action }
+         gui.end_menu()
       }
-      if compact { gui.end_menu() }
+      section+=1
    }
+   if direct<7 && section==7 { gui.end_menu() }
    gui.end_menu_bar()
    if state.contains("gltf_data") && width>=244.0 {
       def running=state.get("physics",{}).get("playing",false)
-      if gui.small_button("sim_toggle",running ? "Pause" : "Play",55.0) { chosen="physics toggle" }
+      def full=width>=440.0
+      def medium=width>=330.0
+      if _tool("sim_toggle",running ? "pause" : "play",medium ? (running ? "Pause" : "Play") : "","Play or pause physics   Space",medium ? 86.0 : 32.0,running) { chosen="physics toggle" }
       gui.same_line(3.0)
-      if gui.small_button("sim_step","Step",48.0) { chosen="physics step" }
+      if _tool("sim_step","sim_step",full ? "Step" : "","Advance one physics tick   .",full ? 86.0 : 32.0) { chosen="physics step" }
       gui.same_line(3.0)
-      if gui.small_button("sim_reset","Reset",52.0) { chosen="physics reset" }
-      if names.len>0 && width>=300.0 {
-         gui.same_line(3.0)
-         if gui.small_button("shot_prev","<",26.0) { chosen="camera prev" }
-         gui.same_line(3.0)
-         if gui.small_button("shot_next",">",26.0) { chosen="camera next" }
+      def session=state.get("physics",{}).get("edit_world",0)
+      if _tool("sim_reset","sim_reset",full ? (session ? "Stop" : "Reset") : "",session ? "Stop and restore edit state" : "Reset simulation and rigid edits",full ? 86.0 : 32.0) { chosen=session ? "physics stop" : "physics reset" }
+      if names.len>0 && width>=390.0 && width<1240.0 {
+         gui.same_line(9.0)
+         if _tool("shot_prev","shot_prev","","Previous camera",30.0) { chosen="camera prev" }
+         gui.same_line(2.0)
+         if _tool("shot_next","shot_next","","Next camera",30.0) { chosen="camera next" }
       }
       gui.same_line(3.0)
-      if gui.small_button("shot_save","Save",48.0) { chosen="camera save" }
+      if _tool("shot_save","save",medium ? "Save" : "",mesh ? "Save mesh copy   Ctrl+S" : "Save camera copy   Ctrl+S",medium ? 86.0 : 32.0) { chosen=mesh ? "save_mesh" : "camera save" }
+      if width>=880.0 {
+         gui.same_line(16.0)
+         if _tool("bar_move","tool_move","Move","Translate the selection",86.0,mode==0) { chosen="gizmo move" }
+         gui.same_line(3.0)
+         if _tool("bar_rotate","tool_rotate","Rotate","Rotate the selection",92.0,mode==1) { chosen="gizmo rotate" }
+         gui.same_line(3.0)
+         if _tool("bar_scale","tool_scale","Scale","Scale the selection",86.0,mode==2) { chosen="gizmo scale" }
+         gui.same_line(8.0)
+         if _tool("bar_snap","tool_snap","Snap","Snap to increments",82.0,snap) { chosen="snap" }
+      }
    }
    chosen
 }

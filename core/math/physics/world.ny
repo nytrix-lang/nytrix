@@ -1,6 +1,6 @@
 ;; Scene-owned collision resources. Dictionary access is confined to import,
 ;; editing and the render boundary. The solver receives just one arena pointer.
-module core.math.physics.world(build,release,pose,attach)
+module core.math.physics.world(build,release,pose,attach,begin_play,end_play)
 use core
 use core.math.physics.storage as arena
 use core.math.physics.instances as instances
@@ -11,10 +11,39 @@ use core.math.physics.collider as collider
 use core.math.physics.ragdoll as rig
 use core.math.physics.replay as tape
 
-fn release(dict state) {
+fn begin_play(dict edit) dict {
+   if edit.get("edit_world",0) { return edit }
+   def copy=arena.snapshot(edit.get("world",0))
+   if !copy { return {} }
+   def state=dict_clone(edit)
+   state["world"]=copy
+   state["edit_world"]=edit
+   state["tape"]=0
+   state["lines"]=0
+   state["recording"]=false
+   state["clock"]=0.0
+   state
+}
+
+fn _release_dynamic(dict state) {
    tape.release(state.get("tape",0))
    if state.get("lines",0) { free(state.get("lines")) state["lines"]=0 }
    arena.destroy(state.get("world",0))
+   state["tape"]=0 state["world"]=0 state["playing"]=false
+}
+
+fn end_play(dict state) dict {
+   def edit=state.get("edit_world",0)
+   if !is_dict(edit) { return state }
+   _release_dynamic(state)
+   state["edit_world"]=0
+   state["tree"]=0 state["hulls"]=[] state["fields"]={}
+   edit
+}
+
+fn release(dict state) {
+   if state.get("edit_world",0) { release(end_play(state)) return }
+   _release_dynamic(state)
    tri.destroy(state.get("tree",0))
    for hull in state.get("hulls",[]) { tri.destroy(hull) }
    sdf.release(state.get("fields",{}))
@@ -48,13 +77,18 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
    "Partition once, using optional node motion metadata. Static meshes remain exact."
    def nodes=data.get("gltf",{}).get("nodes",[])
    mut fixed=[]
+   mut active_skin=rig.preferred_skin(data)
    mut groups=dict(64)
    mut order=[]
    mut settings=dict(64)
    for part in parts {
       def idx=int(part.get("node_idx",-1))
       def node=nodes.get(idx,{})
-      if ragdoll && node.contains("skin") { continue }
+      if ragdoll && node.contains("skin") {
+         ;; A multi-scene GLB can have a different rig in each scene.
+         if active_skin<0 { active_skin=int(node.get("skin")) }
+         if active_skin==int(node.get("skin")) { continue }
+      }
       def extras=node.get("extras",{})
       def meta=is_dict(extras) ? extras : {}
       def mode=instances.base_mode(node)
@@ -77,7 +111,7 @@ fn build(dict data,list parts,bool ragdoll,dict edits) dict {
       if !id { release(state) return {"error":"Invalid collider on node "+to_str(idx)} }
       ids[idx]=id
    }
-   if ragdoll && rig.bind(w,data)==0 { release(state) return {"error":"Missing skin"} }
+   if ragdoll && (active_skin<0 || rig.bind(w,data,active_skin)==0) { release(state) return {"error":"Missing skin"} }
    state
 }
 

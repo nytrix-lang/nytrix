@@ -455,6 +455,7 @@ fn _draw_raw_stream_current_material(any p, int vertex_count, ?handle pipe) bool
    __copy_mem(dst, p, bytes)
    _vkr_bind_dynamic_vertex_buffer(cb)
    cmd_draw(cb, vertex_count, 1, first_vert, 0)
+   if pipe != _point_pipeline && pipe != _line_pipeline { vk_state.record_triangles(vertex_count) }
    _vertex_offset += bytes
    _last_flush_offset = _vertex_offset
    true
@@ -484,6 +485,7 @@ fn _draw_static_cpu_copy(any p,
    __copy_mem(dst, p, bytes)
    _vkr_bind_dynamic_vertex_buffer(cb)
    cmd_draw(cb, count, 1, first_vert, 0)
+   if !is_lines && !is_points { vk_state.record_triangles(count) }
    _vertex_offset += bytes
    _last_flush_offset = _vertex_offset
    vk_state.record_draw_call(false, false)
@@ -774,6 +776,7 @@ fn draw_vertices_raw(any p, int count, int tex_id=-1, ?handle pipe_override=0) b
    __copy_mem(dst, p, bytes)
    _vkr_bind_dynamic_vertex_buffer(cb)
    cmd_draw(cb, count, 1, first_vert, 0)
+   vk_state.record_triangles(count)
    _vertex_offset += bytes
    _last_flush_offset = _vertex_offset
    vk_state.record_draw_call(true, true)
@@ -817,17 +820,18 @@ fn draw_vertices_indexed_raw(any p,
       _last_static_ibuf_type = index_type
    }
    cmd_draw_indexed(cb, index_count, 1, 0, first_vert, 0)
+   if !is_lines && !is_points { vk_state.record_triangles(index_count) }
    _vertex_offset += bytes
    _last_flush_offset = _vertex_offset
    vk_state.record_draw_call(true, true)
    true
 }
 
-fn draw_lines_raw(any p, int line_count, f64 _line_width) bool {
+fn draw_lines_raw(any p, int line_count, f64 line_width) bool {
    "Draws lines using pre-baked raw vertex buffer. Immediate line draw path."
    if !_line_pipeline { _ = _ensure_line_pipeline() }
    if !vk_state.frame_open() || line_count <= 0 || !p || !_line_pipeline { return false }
-   if !_draw_raw_stream_current_material(p, line_count * 2, _line_pipeline) { return false }
+   if !_draw_static_cpu_copy(p, line_count * 2, true, line_width) { return false }
    _prim_raw_lines += line_count
    true
 }
@@ -1671,6 +1675,7 @@ fn draw_static_buffer_raw(any buf,
    def first_vertex = _bind_static_vertex_buffer(cb, buf, voff)
    if first_vertex < 0 { return false }
    cmd_draw(cb, count, 1, first_vertex, 0)
+   if !is_lines && !is_points { vk_state.record_triangles(count) }
    vk_state.record_static_vertices(count)
    vk_state.record_draw_call(false, false)
    true
@@ -1710,6 +1715,7 @@ fn draw_static_buffer_indexed_raw(any buf,
    if first_vertex < 0 { return false }
    def first_index = _bind_static_index_buffer(cb, idx_buf, ioff, index_type)
    cmd_draw_indexed(cb, index_count, 1, first_index, first_vertex, 0)
+   if !is_lines && !is_points { vk_state.record_triangles(index_count) }
    vk_state.record_static_vertices(index_count)
    vk_state.record_draw_call(false, true)
    true
@@ -1953,6 +1959,7 @@ fn _vk_draw_shader_rect(f64 x, f64 y, f64 w, f64 h, ?handle pipe_override, ?ptr 
    _push_rect_tex_direct(dst, x, y, w, h, 0.0, 0.0, 1.0, 1.0, 0xffffffff, 0)
    _vkr_bind_dynamic_vertex_buffer(cb)
    cmd_draw(cb, 6, 1, first_vert, 0)
+   vk_state.record_triangles(6)
    _vertex_offset += _VKR_VERT_STRIDE * 6
    _last_flush_offset = _vertex_offset
    _prim_rect_quads += 1

@@ -10,8 +10,8 @@ shape museum-replay {
   source ny <<'NY'
 use core
 use core.math.parse.3d.gltf as gltf
-mut data = gltf.load_gltf_file("etc/assets/models/test/Engine-Museum.glb")
-data["scene_index"] = 0
+mut data = gltf.load_gltf_file("etc/assets/models/test/Museum.glb")
+data["scene_index"] = 23
 def group = gltf.gltf_to_mesh_group_indexed(data,0,0)
 def parts = group.get("parts",[])
 use core.os.ui.render.viewer.engine.physics as sim
@@ -58,6 +58,16 @@ assert(ball_id>=0,"drop ball node")
 print(sim.edit(scene,ball_id,"spawn",{"mass":2.0,"friction":0.5,"bounce":0.1}))
 def ptr expanded=scene.get("physics").get("world")
 assert(st.body_count(expanded)==18 && scene.get("parts").len==parts.len+1,"spawn")
+def baseline=solver.checksum(expanded)
+print(sim.command(scene,"play"))
+def preview=scene.get("physics")
+assert(preview.get("world")!=expanded && st.layer(preview.get("world"))!=st.layer(expanded),"separate live world")
+assert(st.geometry(preview.get("world"))==st.geometry(expanded),"share static BVH")
+preview["rate"]=0.0625
+assert(!sim.advance(scene,0.1) && !sim.advance(scene,0.1) && sim.advance(scene,0.1),"slow motion")
+assert(solver.checksum(expanded)==baseline && solver.checksum(preview.get("world"))!=baseline,"isolated edit pose")
+assert(sim.command(scene,"stop")=="Edit state restored" && !sim.playing(scene),"stop")
+assert(scene.get("physics").get("world")==expanded && solver.checksum(expanded)==baseline,"exact restore")
 assert(sim.command(scene,"colliders")=="Overlay colliders","colliders")
 assert(sim.command(scene,"bvh")=="Overlay bvh","BVH overlay")
 assert(sim.command(scene,"hide")=="Overlay hide","hide overlays")

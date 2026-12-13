@@ -1024,6 +1024,10 @@ fn _gltf_indexed_append_instance_parts(
             prim_mode,
             world_bounds,
             packed_color)
+         ;; Preserve accessor space for camera and shadow frusta. The min/max
+         ;; pair above is already transformed and is used by scene fitting.
+         if is_list(lbs) && lbs.len>=2 { part["local_bounds"]=lbs }
+         if int(meta.get("morph_target_count", 0)) > 0 { part["morphable"] = true }
          if bool(meta.get("is_backdrop", false)) { part["is_backdrop"] = true }
          if bool(meta.get("is_label", false)) { part["is_label"] = true }
          parts = parts.append(part)

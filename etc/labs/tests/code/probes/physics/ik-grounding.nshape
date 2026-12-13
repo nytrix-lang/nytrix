@@ -1,0 +1,45 @@
+shape ik_grounding {
+  family "physics"
+  generator "embedded"
+  features [physics]
+  template ny-test-case
+  flags_matrix "--native-only -O0; --native-only -O2"
+  timeout 240
+  expect compile_and_run
+  expect_message "GROUNDING-OK"
+  source ny <<'NY'
+use core
+use core.math.parse.3d.gltf as gltf
+use core.math.physics.storage as st
+use core.math.physics.ik as ik
+use core.math.physics.ragdoll as rig
+use core.math.physics.solver as solver
+use core.math.physics.bvh as tri
+use core.math.physics.bvh (write_f,read_f)
+def data=gltf.load_gltf_file("etc/assets/models/test/Mannequin.glb")
+def tree=tri.create(2)
+assert(tri.add(tree,-4.0,0.12,-4.0,-4.0,0.12,4.0,4.0,0.12,4.0),"floor")
+assert(tri.add(tree,-4.0,0.12,-4.0,4.0,0.12,4.0,4.0,0.12,-4.0) && tri.build(tree),"floor")
+def w=st.create(32,tree)
+assert(rig.bind(w,data)==21,"authored skin")
+mut k=0
+while k<6 { assert(ik.body(w,k)>0,"effector bound") k+=1 }
+def foot=ik.body(w,3)
+def hand=ik.body(w,1)
+def before=read_f(w,hand+2)
+assert(ik.enable(w,0.65,1.0),"enable")
+assert(abs(ik.ground(w,3)-0.172)<1e-5,"swept foot against raised terrain")
+assert(ik.target(w,1,read_f(w,hand),read_f(w,hand+1),before+0.18,1.0),"hand")
+assert(ik.solve(w,true),"pose")
+assert(read_f(w,hand+2)-before>0.1 && read_f(w,foot+1)>0.15,"reach and lift")
+assert(rig.max_error(w)<0.00001,"rest lengths")
+def allocs=__runtime_alloc_count()
+mut n=0
+while n<12 { assert(solver.step(w),"simulate") n+=1 }
+def extra=__runtime_alloc_count()-allocs
+assert(extra==0 && rig.max_error(w)<0.03,"bounded allocation-free motor drive")
+st.destroy(w)
+tri.destroy(tree)
+print("GROUNDING-OK")
+NY
+}

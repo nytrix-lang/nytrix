@@ -64,7 +64,7 @@ fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
    def joints=contacts+2*CONTACT*ROWS*n
    def events=joints+JOINT*n*2
    def tmp=events+3*(ROWS+2)*n
-   def bytes=8*(tmp+2048+n)
+   def bytes=8*(tmp+2048+n+3*(n+1))
    def w=malloc(bytes)
    if !w { return 0 }
    def broad=db.create(n+1)
@@ -84,6 +84,19 @@ fn create(int n,ptr tree=0,int steps=4,f64 hz=55.0,f64 damping=1.0) ptr {
       i+=1
    }
    w
+}
+
+fn snapshot(ptr w) ptr {
+   "Copy the integration state, constraints, pair cache and moving tree. Static geometry is borrowed."
+   if !w { return 0 }
+   def n=capacity(w)
+   def copy=create(n,geometry(w))
+   if !copy { return 0 }
+   def moving=layer(copy)
+   memcpy(copy,w,8*int(read_f(w,19)))
+   store64(copy,moving,104)
+   memcpy(moving,layer(w),8*db.offset((n+1)*2))
+   copy
 }
 
 fn destroy(ptr w) {

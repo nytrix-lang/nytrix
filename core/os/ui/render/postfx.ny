@@ -372,17 +372,17 @@ fn _fit_sun(dict mesh, f64 dx, f64 dy, f64 dz) {
    matrices.mat4_mul_into(_sun_projection,_sun_view,_sun_vp)
 }
 
-fn _geometry_pass(dict mesh, list model, list vp, int pass_id) bool {
+fn _geometry_pass(dict mesh, list model, list vp, int pass_id,any surface) bool {
    if !vk_pass.begin_geometry_pass(pass_id) { return false }
-   gfx.set_view_proj(vp)
+   gfx.set_view_proj(vp,true)
    gfx.set_model_matrix(model)
    gfx.reset_overlay_state()
    gfx.set_unlit(false)
-   def drawn = gfx.draw_mesh_group(mesh)
+   def drawn = is_dict(surface) ? gfx.draw_mesh(surface) : gfx.draw_mesh_group(mesh)
    vk_pass.finish_geometry_pass() && drawn
 }
 
-fn prepare_scene(dict mesh, list model, list view_proj, any background) bool {
+fn prepare_scene(dict mesh, list model, list view_proj, any background,any surface=0) bool {
    "Render optional depth and emission inputs before the sky and opaque buckets."
    if !gfx.vk_available() { return false }
    def active = lighting.active()
@@ -405,14 +405,14 @@ fn prepare_scene(dict mesh, list model, list view_proj, any background) bool {
    def length = sqrt(dx*dx+dy*dy+dz*dz)
    if cast && length > 0.00001 {
       _fit_sun(mesh, dx/length, dy/length, dz/length)
-      shadow = _geometry_pass(mesh, model, _sun_vp, 1)
+      shadow = _geometry_pass(mesh, model, _sun_vp, 1,surface)
    }
    def contact = lighting.display == 3 && lighting.contact == 0.0 ? 1.0 : lighting.contact
    def reflect = lighting.reflections && lighting.display == 0
    if contact > 0.0 || lighting.bloom > 0.0 || reflect {
-      depth = _geometry_pass(mesh, model, view_proj, 2)
+      depth = _geometry_pass(mesh, model, view_proj, 2,surface)
    }
-   def specular = reflect && depth && _geometry_pass(mesh,model,view_proj,3)
+   def specular = reflect && depth && _geometry_pass(mesh,model,view_proj,3,surface)
    if cast || contact > 0.0 || lighting.bloom > 0.0 || reflect {
       gfx.clear_background(background)
       gfx.set_view_proj(view_proj)

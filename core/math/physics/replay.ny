@@ -7,6 +7,7 @@ use core.math.physics.bvh (read_f,write_f)
 use core.math.physics.broadphase as db
 use core.math.physics.solver as solver
 use core.math.physics.ragdoll as rig
+use core.math.physics.reaction as reaction
 
 fn length(ptr tape) int { int(read_f(tape,0)) }
 
@@ -30,6 +31,14 @@ fn _input(ptr w,int op,int id,f64 x,f64 y,f64 z) bool {
    if op==1 { return solver.impulse(w,id,x,y,z) }
    if op==2 { return arena.velocity(w,id,x,y,z) }
    if op==3 { rig.drive(w,x>0.0) return true }
+   if op==4 { return reaction.enable(w,x>0.0) }
+   ;; An inspector nudge can coincide with a drive toggle on a paused tick.
+   if op==5 {
+      if id==1 { rig.drive(w,false) }
+      if id==2 { rig.drive(w,true) }
+      if id==3 && !reaction.enable(w,true) { return false }
+      return solver.impulse(w,reaction.chest(w),x,y,z)
+   }
    op==0
 }
 
