@@ -18772,15 +18772,52 @@ static bool mach_encode_function(nyr_x64_mach_enc_t *e, const char *name,
           cold_ends_br = false;
         }
       }
+      /*
+       * Invariant: sinking cold block i+1 (ends in BR) past bottom-tested latch i+2 preserves CFG via inverted br_if in i and explicit exit BR or post-block fallthrough fixup in i+2.
+       */
+      static _Atomic int no_cold_latch_br_if_sink = -1;
+      if (no_cold_latch_br_if_sink < 0) {
+        const char *env = getenv("NYTRIX_NO_COLD_LATCH_BR_IF_SINK");
+        no_cold_latch_br_if_sink = env && *env && strcmp(env, "0") != 0 ? 1 : 0;
+      }
       bool latch_backedge_br = false;
+      const nyr_mach_inst_t *last_in = NULL;
+      const nyr_mach_inst_t *prev_in = NULL;
       for (size_t li = latch->inst_count; cold_ok && li > 0; --li) {
         const nyr_mach_inst_t *lin = &mach->insts[latch->first_inst + li - 1];
         if (lin->opcode == NYR_MACH_NOP)
           continue;
-        latch_backedge_br = lin->opcode == NYR_MACH_BR &&
-                            lin->src1.kind == NYR_MACH_OPERAND_BLOCK &&
-                            lin->src1.as.block_index <= i;
-        break;
+        if (!last_in) {
+          last_in = lin;
+          if (lin->opcode != NYR_MACH_BR)
+            break;
+        } else {
+          prev_in = lin;
+          break;
+        }
+      }
+      if (last_in) {
+        if (last_in->opcode == NYR_MACH_BR &&
+            last_in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+            last_in->src1.as.block_index <= i) {
+          latch_backedge_br = true;
+        } else if (!no_cold_latch_br_if_sink) {
+          if (last_in->opcode == NYR_MACH_BR &&
+              last_in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+              last_in->src1.as.block_index != i + 1 && prev_in &&
+              prev_in->opcode == NYR_MACH_BR_IF &&
+              prev_in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+              prev_in->src1.as.block_index <= i) {
+            latch_backedge_br = true;
+          } else if (last_in->opcode == NYR_MACH_BR_IF &&
+                     last_in->src1.kind == NYR_MACH_OPERAND_BLOCK &&
+                     last_in->src1.as.block_index <= i &&
+                     i + 3 < mach->block_len &&
+                     e->block_order[i + 3] == i + 3 &&
+                     !(e->skip_block && e->skip_block[i + 3])) {
+            latch_backedge_br = true;
+          }
+        }
       }
       if (cold_ok && cold_has_work && cold_ends_br && latch_backedge_br) {
         e->block_order[i + 1] = i + 2;
