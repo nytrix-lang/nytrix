@@ -2519,5 +2519,50 @@ bool nyr_peephole(nyr_func_t *f) {
     }
     free(residue_facts);
   }
+  /* Raw i64-proven rt_i64_to_cstr_raw feeding adjacent single-use rt_print_cstr folds to zero-alloc rt_print_i64_raw. */
+  if (f->len >= 2 && f->has_symbol_calls && !getenv("NYTRIX_NO_PRINT_I64_FOLD")) {
+    int *pdefs = nyr_build_defs(f);
+    uint32_t *puse = pdefs ? nir_count_value_uses(f) : NULL;
+    if (pdefs && puse) {
+      int nvals = f->next_value;
+      for (size_t i = 0; i < f->len; ++i) {
+        nyr_inst_t *conv = &f->data[i];
+        if (conv->op != NYIR_CALL || !conv->symbol || conv->dst < 0 ||
+            conv->dst >= nvals || conv->a < 0 || conv->a >= nvals ||
+            conv->imm != 1 || strcmp(conv->symbol, "rt_i64_to_cstr_raw") != 0 ||
+            puse[conv->dst] != 1)
+          continue;
+        int def_idx = pdefs[conv->a];
+        if (def_idx < 0 || (size_t)def_idx >= f->len)
+          continue;
+        const nyr_inst_t *arg_def = &f->data[(size_t)def_idx];
+        if (arg_def->scalar_class != NYIR_SCALAR_I64_RAW &&
+            arg_def->op != NYIR_CONST_I64)
+          continue;
+        size_t j = i + 1;
+        while (j < f->len && f->data[j].op == NYIR_NOP)
+          ++j;
+        if (j >= f->len)
+          continue;
+        nyr_inst_t *pr = &f->data[j];
+        if (pr->op != NYIR_CALL || !pr->symbol || pr->a != conv->dst ||
+            pr->imm != 1 || strcmp(pr->symbol, "rt_print_cstr") != 0 ||
+            (pr->dst >= 0 && (pr->dst >= nvals || puse[pr->dst] != 0)))
+          continue;
+        int raw_val = conv->a;
+        nyr_inst_discard(conv);
+        pr->symbol = "rt_print_i64_raw";
+        pr->a = raw_val;
+        pr->dst = -1;
+        pr->scalar_class = NYIR_SCALAR_UNKNOWN;
+        memset(pr->arg_contracts, 0, sizeof(pr->arg_contracts));
+        nyr_clear_derived_facts(pr);
+        pr->effects = nyr_inst_effects(pr);
+        i = j;
+      }
+    }
+    free(puse);
+    free(pdefs);
+  }
   return true;
 }

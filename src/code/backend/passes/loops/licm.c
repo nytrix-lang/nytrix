@@ -1770,7 +1770,125 @@ bool nyr_licm(nyr_func_t *f) {
   return true;
 }
 
+static bool licm_reassoc_inv_operand(const nyr_func_t *f, const nyr_cfg_t *cfg,
+                                    const int *defs, const bool *in_loop,
+                                    size_t header, int v) {
+  if (v < 0 || (size_t)v >= (size_t)f->next_value)
+    return false;
+  int def_idx = defs[v];
+  if (def_idx < 0)
+    return v < (int)f->param_count;
+  const nyr_inst_t *def = &f->data[def_idx];
+  if (def->op == NYIR_ALLOCA || def->op == NYIR_ADDR_LOCAL)
+    return false;
+  size_t b = cfg->inst_block[(size_t)def_idx];
+  return !in_loop[b] && nyr_cfg_dominates(cfg, b, header);
+}
+
+/* Reassociate outer add(inv1, inner add(var, inv2)) into add(add(inv1, inv2), var) so post-vectorize LICM hoists the invariant base+offset addition. */
+static bool licm_reassoc_invariant_adds(nyr_func_t *f) {
+  const char *no_env = getenv("NYTRIX_NO_LICM_INV_ADD_REASSOC");
+  if (no_env && *no_env && strcmp(no_env, "0") != 0)
+    return true;
+  if (!f || f->len < 4 || f->next_value <= 0)
+    return true;
+  bool any_changed = false;
+  for (int round = 0; round < 2; ++round) {
+    nyr_cfg_t cfg = {0};
+    if (!nyr_cfg_build(f, &cfg))
+      return false;
+    int *defs = nyr_build_defs(f);
+    nyr_use_def_t uses = {0};
+    bool *in_loop = calloc(cfg.block_count ? cfg.block_count : 1, sizeof(bool));
+    unsigned char *touched = calloc(f->len, 1);
+    if (!defs || !in_loop || !touched || !nyr_build_use_def(f, &uses)) {
+      free(defs);
+      free(in_loop);
+      free(touched);
+      nyr_use_def_free(&uses);
+      nyr_cfg_free(&cfg);
+      return false;
+    }
+    size_t nv = (size_t)f->next_value;
+    bool round_changed = false;
+    for (size_t header = 0; header < cfg.block_count; ++header) {
+      for (size_t p = cfg.pred_offsets[header];
+           p < cfg.pred_offsets[header + 1]; ++p) {
+        size_t latch = cfg.pred_blocks[p];
+        if (!nyr_cfg_is_backedge(&cfg, latch, header) ||
+            !nyr_cfg_natural_loop_blocks(&cfg, latch, header, in_loop,
+                                         cfg.block_count))
+          continue;
+        for (size_t i = 0; i < f->len; ++i) {
+          if (touched[i] || !in_loop[cfg.inst_block[i]])
+            continue;
+          nyr_inst_t *outer = &f->data[i];
+          if (outer->op != NYIR_ADD_I64 || outer->a < 0 || outer->b < 0 ||
+              outer->a == outer->b || (size_t)outer->a >= nv ||
+              (size_t)outer->b >= nv)
+            continue;
+          for (int oside = 0; oside < 2; ++oside) {
+            int op_inv1 = oside ? outer->b : outer->a;
+            int op_inner = oside ? outer->a : outer->b;
+            if (!licm_reassoc_inv_operand(f, &cfg, defs, in_loop, header,
+                                          op_inv1))
+              continue;
+            int def_inner = defs[op_inner];
+            if (def_inner < 0 || touched[def_inner] ||
+                !in_loop[cfg.inst_block[(size_t)def_inner]])
+              continue;
+            if ((size_t)op_inner + 1 >= uses.value_count + 1 ||
+                uses.offsets[op_inner + 1] - uses.offsets[op_inner] != 1)
+              continue;
+            nyr_inst_t *inner = &f->data[def_inner];
+            if (inner->op != NYIR_ADD_I64 || inner->a < 0 || inner->b < 0 ||
+                (size_t)inner->a >= nv || (size_t)inner->b >= nv)
+              continue;
+            bool matched = false;
+            for (int iside = 0; iside < 2; ++iside) {
+              int op_inv2 = iside ? inner->b : inner->a;
+              int op_var = iside ? inner->a : inner->b;
+              if (!licm_reassoc_inv_operand(f, &cfg, defs, in_loop, header,
+                                            op_inv2))
+                continue;
+              if (defs[op_var] < 0 ||
+                  !in_loop[cfg.inst_block[(size_t)defs[op_var]]])
+                continue;
+              inner->a = op_inv1;
+              inner->b = op_inv2;
+              nyr_clear_derived_facts(inner);
+              inner->flags = 0;
+              outer->a = op_inner;
+              outer->b = op_var;
+              outer->flags &= ~NYIR_INST_F_AFFINE_ADDR_BASE;
+              touched[def_inner] = 1;
+              touched[i] = 1;
+              round_changed = true;
+              any_changed = true;
+              matched = true;
+              break;
+            }
+            if (matched)
+              break;
+          }
+        }
+      }
+    }
+    free(defs);
+    free(in_loop);
+    free(touched);
+    nyr_use_def_free(&uses);
+    nyr_cfg_free(&cfg);
+    if (!round_changed)
+      break;
+  }
+  (void)any_changed;
+  return true;
+}
+
 bool nyr_licm_post_vectorize(nyr_func_t *f) {
+  if (!licm_reassoc_invariant_adds(f))
+    return false;
   licm_allow_address_hoist = true;
   bool ok = nyr_licm(f);
   licm_allow_address_hoist = false;

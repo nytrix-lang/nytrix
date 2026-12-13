@@ -395,20 +395,28 @@ static bool iv_trace_enabled(void) {
 }
 
 static bool iv_loop_removal_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
-                                 const bool *member, size_t header_idx,
-                                 size_t exit_idx) {
-  if (!f || !cfg || !member || header_idx >= exit_idx)
+                                 const bool *member, const iv_loop_t *lp,
+                                 size_t header_idx, size_t exit_idx,
+                                 int acc_value, int iv_exit_ok) {
+  if (!f || !cfg || !member || !lp || header_idx >= exit_idx)
     return false;
+  size_t trailing_blocks = 0;
   for (size_t b = 0; b < cfg->block_count; ++b) {
     size_t bs = cfg->block_start[b];
     size_t be = cfg->block_end[b];
-    if (be <= header_idx + 1 || bs >= exit_idx)
-      continue; /* no overlap with the deleted range */
     if (member[b]) {
       /*
-       * Loop body: removed with the loop -- but only instruction by
-       * instruction when nothing inside is observable.
+       * Loop body: check every member block regardless of layout order so
+       * trailing latch/body blocks removed after exit_idx are also safe.
        */
+      if (bs >= exit_idx) {
+        if (++trailing_blocks > 64)
+          return false;
+        if (b != lp->header_block)
+          for (size_t e = cfg->pred_offsets[b]; e < cfg->pred_offsets[b + 1]; ++e)
+            if (!member[cfg->pred_blocks[e]])
+              return false;
+      }
       for (size_t i = bs; i < be; ++i)
         if (!iv_member_deletable(&f->data[i])) {
           if (iv_trace_enabled())
@@ -421,6 +429,8 @@ static bool iv_loop_removal_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
         }
       continue;
     }
+    if (be <= header_idx + 1 || bs >= exit_idx)
+      continue; /* no overlap with the deleted range */
     /*
      * Non-member block inside the deletion range must be removable glue.
      */
@@ -445,7 +455,44 @@ static bool iv_loop_removal_safe(const nyr_func_t *f, const nyr_cfg_t *cfg,
       }
     }
   }
-  return true;
+  /*
+   * Reject if any value other than acc_value (or static exit-known iv) defined
+   * in a loop member block escapes to a non-member instruction.
+   */
+  bool *removed_def = calloc((size_t)(f->next_value > 0 ? f->next_value : 1),
+                             sizeof(bool));
+  if (!removed_def)
+    return false;
+  for (size_t b = 0; b < cfg->block_count; ++b)
+    if (member[b])
+      for (size_t i = cfg->block_start[b]; i < cfg->block_end[b]; ++i) {
+        int dst = f->data[i].dst;
+        if (dst >= 0 && dst < f->next_value && dst != acc_value &&
+            dst != iv_exit_ok)
+          removed_def[dst] = true;
+      }
+  bool ok = true;
+  for (size_t i = 0; ok && i < f->len; ++i) {
+    size_t ub = cfg->inst_block[i];
+    if (ub < cfg->block_count && member[ub])
+      continue;
+    const nyr_inst_t *in = &f->data[i];
+    const int ops[6] = {in->a, in->b, in->c, in->d, in->e, in->f};
+    for (size_t k = 0; k < 6; ++k)
+      if (ops[k] >= 0 && ops[k] < f->next_value && removed_def[ops[k]])
+        ok = false;
+    for (size_t k = 0; k < in->extra_args_len; ++k)
+      if (in->extra_args[k] >= 0 && in->extra_args[k] < f->next_value &&
+          removed_def[in->extra_args[k]])
+        ok = false;
+    for (size_t k = 0; k < in->phi_incoming_len; ++k)
+      if (in->phi_incoming[k].value >= 0 &&
+          in->phi_incoming[k].value < f->next_value &&
+          removed_def[in->phi_incoming[k].value])
+        ok = false;
+  }
+  free(removed_def);
+  return ok;
 }
 
 static bool find_loops(const nyr_func_t *f, const nyr_cfg_t *cfg,
@@ -1056,14 +1103,10 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
   nyr_cmp_t cont_cmp = exit_taken_edge ? iv_cmp_invert(cmp->cmp) : cmp->cmp;
 
   /*
-   * Deleting [header_idx+1, exit_idx) is only safe when every block inside
-   * that range is loop body or glue reachable exclusively from the loop.
-   * (This replaces the old member==span "contiguous layout" test, which
-   * wrongly rejected the empty exit-gate block the front end leaves between
-   * the header and the latch.)
+   * Defer iv_loop_removal_safe until after acc_value is selected below so
+   * member blocks placed after exit_idx and escaping uses of non-accumulator
+   * values are both checked accurately.
    */
-  if (!iv_loop_removal_safe(f, cfg, loop_member, lp->header_idx, exit_idx))
-    IV_CF_REJECT("loop-has-nonremovable-instructions");
 
   /*
    * The loop counter has a constant init and step.  The bound is either a
@@ -1327,6 +1370,28 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       acc_power = 5;
       break;
     }
+    /* Invariant: adding loop-invariant inv (+ extra_c) T times equals acc_init + T*extra_c + T*inv mod 2^64; NYTRIX_NO_IV_INVARIANT_SUM=1 disables. */
+    if (!runtime_bound && dynamic_extra < 0 && other_root >= 0 &&
+        other_root < f->next_value && other_root != phi->dst &&
+        other_root != index->iv && !getenv("NYTRIX_NO_IV_INVARIANT_SUM")) {
+      int def = defs[other_root];
+      bool invariant = def < 0;
+      if (!invariant && (size_t)def < f->len) {
+        size_t db = cfg->inst_block[(size_t)def];
+        invariant = db < cfg->block_count && !loop_member[db] &&
+                    nyr_cfg_dominates(cfg, db, lp->header_block);
+      }
+      if (invariant) {
+        acc_value = phi->dst;
+        acc_init = initial;
+        acc_power = 5;
+        periodic_total = (iv_cycle_expr_t){
+            .c = (uint64_t)wrap_mul64(bound, extra_c),
+            .k = (uint64_t)bound};
+        periodic_invariant = other_root;
+        break;
+      }
+    }
     if (other_root >= 0 && other_root < f->next_value &&
         defs[other_root] >= 0) {
       const nyr_inst_t *term = &f->data[(size_t)defs[other_root]];
@@ -1428,6 +1493,13 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
 
   if (acc_value < 0)
     IV_CF_REJECT("no-supported-linear-accumulator");
+  /* Invariant: after T iterations from i0_for_trips by step, header IV equals i0_for_trips + T*step mod 2^64 at loop exit; NYTRIX_NO_IV_EXIT_VALUE=1 disables. */
+  int iv_exit_ok = (!runtime_bound && !getenv("NYTRIX_NO_IV_EXIT_VALUE"))
+                       ? index->iv
+                       : -1;
+  if (!iv_loop_removal_safe(f, cfg, loop_member, lp, lp->header_idx, exit_idx,
+                            acc_value, iv_exit_ok))
+    IV_CF_REJECT("loop-has-nonremovable-instructions");
   /*
    * Runtime formulas support linear accumulators (acc_power == 1) with any
    * constant initial value: the formula emits acc_init as a CONST_I64 and
@@ -1447,11 +1519,12 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
     step = wrap_mul64(step, acc_scale);
   }
 
-  nyr_inst_t formula[48] = {0};
+  nyr_inst_t formula[52] = {0};
   size_t formula_count = 0;
   if (need_bound_reload)
     formula[formula_count++] = bound_reload;
   int result_value = -1;
+  int iv_exit_value = -1;
   if (!runtime_bound && acc_offset_value < 0) {
     int64_t T = bound;
     /*
@@ -1542,6 +1615,19 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
           .op = NYIR_ADD_I64, .dst = combined, .a = result_value,
           .b = scaled, .c = -1, .d = -1, .e = -1, .f = -1};
       result_value = combined;
+    }
+    if (iv_exit_ok >= 0) {
+      iv_exit_value = f->next_value++;
+      formula[formula_count++] = (nyr_inst_t){
+          .op = NYIR_CONST_I64,
+          .dst = iv_exit_value,
+          .a = -1,
+          .b = -1,
+          .c = -1,
+          .d = -1,
+          .e = -1,
+          .f = -1,
+          .imm = wrap_add(i0_for_trips, wrap_mul64(bound, index->step))};
     }
   } else {
     int zero = f->next_value++;
@@ -1875,7 +1961,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
       break;
     if (in->op == NYIR_PHI)
       for (size_t k = 0; k < in->phi_incoming_len; ++k)
-        if (in->phi_incoming[k].value != acc_value)
+        if (in->phi_incoming[k].value != acc_value &&
+            (iv_exit_value < 0 || in->phi_incoming[k].value != index->iv))
           IV_CF_REJECT("exit-phi-uses-removed-loop-value");
   }
 
@@ -1900,6 +1987,21 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
    * reachable, so the CFG stays fully connected for the verifier; the loop
    * body [header_idx+1, exit_idx) is removed.
    */
+  /*
+   * Record any loop-member blocks located after exit_idx so they can be
+   * neutralized once the tail is shifted; otherwise dangling instructions in
+   * unreachable trailing blocks reference the deleted header PHIs.
+   */
+  size_t trailing_starts[64];
+  size_t trailing_ends[64];
+  size_t trailing_count = 0;
+  for (size_t b = 0; b < cfg->block_count && trailing_count < 64; ++b) {
+    if (loop_member[b] && cfg->block_start[b] >= exit_idx) {
+      trailing_starts[trailing_count] = cfg->block_start[b];
+      trailing_ends[trailing_count] = cfg->block_end[b];
+      trailing_count++;
+    }
+  }
   size_t body_removed = exit_idx - (lp->header_idx + 1);
   size_t tail_len = f->len - exit_idx;
   if (!nir_ensure_inst_space(f, formula_count + 1))
@@ -1920,6 +2022,18 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
                    .imm = exit_label,
                    .effects = NYIR_EFFECT_CONTROL};
   f->len = f->len - body_removed + formula_count + 1;
+  ssize_t shift_delta = (ssize_t)(formula_count + 1) - (ssize_t)body_removed;
+  for (size_t k = 0; k < trailing_count; ++k) {
+    size_t s = (size_t)((ssize_t)trailing_starts[k] + shift_delta);
+    size_t e = (size_t)((ssize_t)trailing_ends[k] + shift_delta);
+    for (size_t i = s; i < e && i < f->len; ++i) {
+      free(f->data[i].phi_incoming);
+      free(f->data[i].extra_args);
+      free(f->data[i].arg_sizes);
+      f->data[i] = (nyr_inst_t){.op = NYIR_NOP, .dst = -1, .a = -1, .b = -1,
+                                .c = -1, .d = -1, .e = -1, .f = -1};
+    }
+  }
 
   /*
    * The exit block now sits right after the constant + branch.  Fix its
@@ -1942,6 +2056,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
         continue; /* latch edge died with the loop */
       if (in->phi_incoming[k].value == acc_value)
         in->phi_incoming[k].value = result_value;
+      else if (iv_exit_value >= 0 && in->phi_incoming[k].value == index->iv)
+        in->phi_incoming[k].value = iv_exit_value;
       if (out != k)
         in->phi_incoming[out] = in->phi_incoming[k];
       out++;
@@ -1973,6 +2089,8 @@ static bool closed_form_constant_sum(nyr_func_t *f, const nyr_cfg_t *cfg,
    */
   if (!nyr_replace_all_uses(f, acc_value, result_value))
     IV_CF_REJECT("accumulator-use-rewrite-failed");
+  if (iv_exit_value >= 0 && !nyr_replace_all_uses(f, index->iv, iv_exit_value))
+    IV_CF_REJECT("iv-exit-use-rewrite-failed");
 #undef IV_CF_REJECT
   free(loop_member);
   return true;
