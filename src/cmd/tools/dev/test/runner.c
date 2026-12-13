@@ -15924,7 +15924,14 @@ static int bench_print_geomean(const BenchTable *t, bool enforce_budgets) {
        * Show the fixture closest to its own limit: the largest ratio can
        * pass while a fixture with a tighter budget is the one that fails.
        */
-      if (ratio / ratio_limit > max_nl_ratio / max_nl_limit) {
+      bool cur_fail = ratio > ratio_limit;
+      bool best_fail = max_nl_name != NULL && max_nl_ratio > max_nl_limit;
+      bool take = !max_nl_name ||
+                  (cur_fail && !best_fail) ||
+                  (cur_fail && best_fail &&
+                   ratio / ratio_limit > max_nl_ratio / max_nl_limit) ||
+                  (!cur_fail && !best_fail && ratio > max_nl_ratio);
+      if (take) {
         max_nl_ratio = ratio;
         max_nl_name = r->name;
         max_nl_limit = ratio_limit;
